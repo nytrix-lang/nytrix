@@ -27,6 +27,7 @@ use core.dict as _d
 use core.str
 use core.math.parse.data.json as jsonlib
 use core.encoding as codec
+use core.os.net.text (net_has_ctl)
 
 fn _requests_empty_response(any url, any method, str transport="requests", str error="") dict {
    mut out = _d.dict(12)
@@ -220,16 +221,6 @@ fn _strip_ctl(str s, bool strip_quotes=false) str {
    out
 }
 
-fn _has_auth_ctl(str s) bool {
-   mut i = 0
-   while i < s.len {
-      def c = load8(s, i) & 255
-      if c < 32 || c == 127 { return true }
-      i += 1
-   }
-   false
-}
-
 fn _multipart_contains(any fields, any files, str needle) bool {
    if is_dict(fields) {
       def items = _d.dict_items(fields)
@@ -299,7 +290,7 @@ fn _multipart_body(any fields, any files, str boundary) str {
 
 fn _apply_auth(dict spec, dict headers, dict curl_opts) list {
    def bearer = _str_opt(spec, "bearer", _str_opt(spec, "token", ""))
-   if bearer.len > 0 && !_has_auth_ctl(bearer) {
+   if bearer.len > 0 && !net_has_ctl(bearer) {
       headers = _header_set_default(headers, "Authorization", "Bearer " + bearer)
       curl_opts["auth_type"] = "bearer"
       return [headers, curl_opts]
@@ -311,12 +302,12 @@ fn _apply_auth(dict spec, dict headers, dict curl_opts) list {
       def user = _str_opt(auth_spec, "username", _str_opt(auth_spec, "user", ""))
       def password = _str_opt(auth_spec, "password", _str_opt(auth_spec, "pass", ""))
       def token = _str_opt(auth_spec, "token", "")
-      if token.len > 0 && !_has_auth_ctl(token) {
+      if token.len > 0 && !net_has_ctl(token) {
          headers = _header_set_default(headers, "Authorization", "Bearer " + token)
          curl_opts["auth_type"] = "bearer"
          return [headers, curl_opts]
       }
-      if (user.len > 0 || password.len > 0) && !_has_auth_ctl(user) && !_has_auth_ctl(password) {
+      if (user.len > 0 || password.len > 0) && !net_has_ctl(user) && !net_has_ctl(password) {
          curl_opts["username"] = user
          curl_opts["password"] = password
          curl_opts["auth_type"] = typ
@@ -329,7 +320,7 @@ fn _apply_auth(dict spec, dict headers, dict curl_opts) list {
       mut password = ""
       if auth_spec.len >= 1 { user = to_str(auth_spec.get(0)) }
       if auth_spec.len >= 2 { password = to_str(auth_spec.get(1)) }
-      if (user.len > 0 || password.len > 0) && !_has_auth_ctl(user) && !_has_auth_ctl(password) {
+      if (user.len > 0 || password.len > 0) && !net_has_ctl(user) && !net_has_ctl(password) {
          curl_opts["username"] = user
          curl_opts["password"] = password
          curl_opts["auth_type"] = "basic"
@@ -345,7 +336,7 @@ fn _apply_auth(dict spec, dict headers, dict curl_opts) list {
          user = _substr(auth_spec, 0, c)
          password = _substr(auth_spec, c + 1, auth_spec.len)
       }
-      if (user.len > 0 || password.len > 0) && !_has_auth_ctl(user) && !_has_auth_ctl(password) {
+      if (user.len > 0 || password.len > 0) && !net_has_ctl(user) && !net_has_ctl(password) {
          curl_opts["username"] = user
          curl_opts["password"] = password
          curl_opts["auth_type"] = "basic"

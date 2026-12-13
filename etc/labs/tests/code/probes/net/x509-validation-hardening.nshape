@@ -47,7 +47,9 @@ def root = {"ok":true, "der":[2], "issuer":name, "subject":name,
    "is_ca":true, "path_len":-1, "has_key_usage":true, "key_cert_sign":true}
 
 fn leaf_for(list dns, list ips) dict {
-   {"ok":true, "der":[1], "issuer":name, "subject":name, "pubkey":key,
+   ;; Byte-identical to the root so this shape isolates hostname matching from
+   ;; the cross-sign anchor rule (the leaf is a directly trusted anchor here).
+   {"ok":true, "der":[2], "issuer":name, "subject":name, "pubkey":key,
     "not_before":1700000000, "not_after":1900000000, "is_ca":true,
     "path_len":-1, "san_present":true, "san_dns":dns, "san_ip":ips}
 }

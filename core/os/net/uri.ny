@@ -14,15 +14,10 @@ use core
 use core.str (_substr)
 use core.str (startswith, split)
 use core.os.net.err (NET_OK, NET_EINVAL)
-
-fn _is_alpha(int c) bool {
-   (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
-}
-
-fn _is_digit(int c) bool { c >= 48 && c <= 57 }
+use core.str (ascii_is_digit, ascii_is_alpha)
 
 fn _is_scheme_char(int c) bool {
-   _is_alpha(c) || _is_digit(c) || c == 43 || c == 45 || c == 46
+   ascii_is_alpha(c) || ascii_is_digit(c) || c == 43 || c == 45 || c == 46
 }
 
 fn _has_ctl(str s) bool {
@@ -68,7 +63,7 @@ fn uri_parse(str s) dict {
    mut p = 0
    mut scheme_len = 0
    ;; scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"
-   if _is_alpha(load8(s, 0)) {
+   if ascii_is_alpha(load8(s, 0)) {
       mut q = 1
       while q < n && _is_scheme_char(load8(s, q)) { q += 1 }
       if q < n && load8(s, q) == 58 {
@@ -134,7 +129,7 @@ fn uri_parse(str s) dict {
             mut pv = 0
             while j < b {
                def c = load8(s, j)
-               if !_is_digit(c) { return u }
+               if !ascii_is_digit(c) { return u }
                pv = pv * 10 + (c - 48)
                if pv > 65535 { return u }
                j += 1
@@ -160,7 +155,7 @@ fn uri_parse(str s) dict {
             mut pv2 = 0
             while j2 < b {
                def c2 = load8(s, j2)
-               if !_is_digit(c2) { return u }
+               if !ascii_is_digit(c2) { return u }
                pv2 = pv2 * 10 + (c2 - 48)
                if pv2 > 65535 { return u }
                j2 += 1
@@ -202,6 +197,13 @@ fn uri_parse(str s) dict {
    }
    def scheme = (scheme_len > 0) ? _substr(s, 0, scheme_len) : ""
    def host = (host_off >= 0 && host_len > 0) ? _substr(s, host_off, host_off + host_len) : ""
+   ;; A network URI with an empty authority ("http:///path") names no host;
+   ;; callers that dial it would resolve an empty name. `file:///path` and
+   ;; other non-network schemes keep their empty-host form.
+   if has_auth && host_len == 0 &&
+   (scheme == "http" || scheme == "https" || scheme == "ws" || scheme == "wss" || scheme == "ftp") {
+      return u
+   }
    if !explicit_port { port = uri_default_port(scheme) }
    u = u.set("ok", true)
    u = u.set("error", NET_OK)

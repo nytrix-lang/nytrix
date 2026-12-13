@@ -1,59 +1,93 @@
-shape x509_rsa_trust_anchor_requires_same_key {
+shape x509_trust_anchor_cross_sign_rules {
   family "code/probes/net"
   generator "regression"
-  features ["x509", "rsa", "trust-anchor", "offline"]
+  features ["x509", "trust-anchor", "ed25519", "offline"]
   template ny-test-case
   expect compile_and_run
   source ny <<'NY'
 use core
+use core.math.bin (str_to_bytes)
 use core.os.net.x509 (x509_verify_chain_with_roots)
 use core.os.net.err (NET_ENOTFOUND)
+use core.math.public_key.ecc.edwards (v_ed25519_sign)
 
 ;; Exercise the parsed-certificate contract of the trust-anchor matcher without
-;; depending on the host's CA bundle or any network service. The sole chain
-;; certificate and anchor have matching subjects but different DER encodings,
-;; as can happen with a cross-signed root.
-def key = {"alg":"rsa", "n":[0, 0x81, 0x23], "e":[1, 0, 1]}
+;; depending on the host's CA bundle or any network service. A real Ed25519
+;; signature lets a two-certificate chain pass the issuer checks, so the
+;; cross-sign shortcut can be tested apart from signature verification.
+def seed = str_to_bytes("nytrix x509 cross-sign test seed")
+def signed = v_ed25519_sign(seed, str_to_bytes("leaf-tbs"))
+assert(signed.get("ok", false), "test key signs the leaf TBS")
+def key = {"alg":"ed25519", "point":signed.get("public")}
 def name = [48, 3, 49, 1, 0]
-def leaf = {"ok":true, "der":[1], "issuer":name, "subject":name,
-   "pubkey":key, "not_before":1700000000, "not_after":1900000000,
-   "is_ca":true, "path_len":-1, "san_present":true,
-   "san_dns":[[101,120,97,109,112,108,101,46,99,111,109]], "san_ip":[]}
-def root = {"ok":true, "der":[2], "issuer":name, "subject":name,
-   "pubkey":key, "not_before":1700000000, "not_after":1900000000,
-   "is_ca":true, "path_len":-1, "has_key_usage":true, "key_cert_sign":true}
-assert(x509_verify_chain_with_roots([leaf],[root],"example.com",1800000000)["ok"],
-   "same RSA subject and public key can match a trusted cross-sign anchor")
+def other = [48, 3, 49, 1, 1]
 
-def unrelated = root.set("pubkey",{"alg":"rsa", "n":[0, 0x81, 0x24], "e":[1, 0, 1]})
-def mismatched = x509_verify_chain_with_roots([leaf],[unrelated],"example.com",1800000000)
+;; record constructors: dict.set mutates, so every case starts from a fresh map.
+fn leaf_record() dict {
+   {"ok":true, "der":[1], "tbs":str_to_bytes("leaf-tbs"),
+    "sig":signed.get("sig"), "sig_alg":"ed25519",
+    "issuer":name, "subject":other, "pubkey":key,
+    "not_before":1700000000, "not_after":1900000000,
+    "is_ca":false, "path_len":-1, "has_key_usage":false,
+    "digital_signature":false, "key_cert_sign":false,
+    "extended_key_usage_present":false, "server_auth":false,
+    "any_extended_key_usage":false,
+    "san_present":true, "san_dns":[str_to_bytes("example.com")], "san_ip":[]}
+}
+
+fn root_record() dict {
+   {"ok":true, "der":[3], "issuer":name, "subject":name,
+    "pubkey":key, "not_before":1700000000, "not_after":1900000000,
+    "is_ca":true, "path_len":-1, "has_key_usage":true, "key_cert_sign":true,
+    "sig_alg":"ed25519", "sig":[]}
+}
+
+;; A cross-signed CA can stand in for a trusted root: same subject and public
+;; key, but a different DER encoding, as a re-issued root would have.
+def cross = root_record().set("der",[2])
+
+;; The same bytes presented as the peer leaf must not be an anchor: subject and
+;; SPKI are public, so a self-signed copy with a made-up signature would
+;; otherwise authenticate any host.
+def copied = leaf_record().set("der",[4]).set("subject",name).set("issuer",name)
+   .set("pubkey",key).set("is_ca",true).set("sig",[0,0])
+def as_leaf = x509_verify_chain_with_roots([copied],[root_record()],"example.com",1800000000)
+assert(!as_leaf["ok"] && as_leaf["error"]==NET_ENOTFOUND,
+   "a peer leaf cannot become a trust anchor by copying a root's subject and key")
+
+;; The same certificate below the leaf is a legitimate cross-signed CA.
+assert(x509_verify_chain_with_roots([leaf_record(), cross],[root_record()],"example.com",1800000000)["ok"],
+   "a cross-signed CA may anchor a chain when it is not the peer leaf")
+
+;; A subject match alone must not trust a different public key.
+def unrelated = root_record().set("der",[6]).set("pubkey",{"alg":"ed25519", "point":[1, 2]})
+def mismatched = x509_verify_chain_with_roots([leaf_record(), root_record()],[unrelated],"example.com",1800000000)
 assert(!mismatched["ok"] && mismatched["error"]==NET_ENOTFOUND,
-   "RSA subject match alone must not trust a different modulus")
-def different_exponent = root.set("pubkey",{"alg":"rsa", "n":[0, 0x81, 0x23], "e":[3]})
-assert(!x509_verify_chain_with_roots([leaf],[different_exponent],"example.com",1800000000)["ok"],
-   "RSA subject match must also check the public exponent")
+   "subject match alone must not trust a different public key")
 
 ;; TLS server authentication must honor leaf KeyUsage and EKU restrictions.
-def client_only = leaf.set("extended_key_usage_present",true)
+def client_only = leaf_record().set("extended_key_usage_present",true)
    .set("server_auth",false).set("any_extended_key_usage",false)
-assert(!x509_verify_chain_with_roots([client_only],[root],"example.com",1800000000,"tls_server")["ok"],
+assert(!x509_verify_chain_with_roots([client_only, root_record()],[root_record()],"example.com",1800000000,"tls_server")["ok"],
    "a clientAuth-only certificate cannot authenticate a TLS server")
-def no_signing = leaf.set("has_key_usage",true).set("digital_signature",false)
-assert(!x509_verify_chain_with_roots([no_signing],[root],"example.com",1800000000,"tls_server")["ok"],
+def no_signing = leaf_record().set("has_key_usage",true).set("digital_signature",false)
+assert(!x509_verify_chain_with_roots([no_signing, root_record()],[root_record()],"example.com",1800000000,"tls_server")["ok"],
    "TLS server certificates with KeyUsage must allow digital signatures")
-def server_cert = leaf.set("has_key_usage",true).set("digital_signature",true)
+def server_cert = leaf_record().set("has_key_usage",true).set("digital_signature",true)
    .set("extended_key_usage_present",true).set("server_auth",true)
-def valid_root = {"ok":true, "der":[2], "issuer":name, "subject":name,
-   "pubkey":key, "not_before":1700000000, "not_after":1900000000,
-   "is_ca":true, "path_len":-1, "has_key_usage":true, "key_cert_sign":true}
-assert(x509_verify_chain_with_roots([server_cert],[valid_root],"example.com",1800000000,"tls_server")["ok"],
+assert(x509_verify_chain_with_roots([server_cert, root_record()],[root_record()],"example.com",1800000000,"tls_server")["ok"],
    "serverAuth and digitalSignature permit TLS server authentication")
 
-def signing_forbidden = valid_root.set("key_cert_sign",false)
-assert(!x509_verify_chain_with_roots([leaf],[signing_forbidden],"example.com",1800000000)["ok"],
+;; A trusted root's KeyUsage still gates the anchor itself.
+def signing_forbidden = root_record().set("key_cert_sign",false)
+assert(!x509_verify_chain_with_roots([leaf_record(), root_record()],[signing_forbidden],"example.com",1800000000)["ok"],
    "a trusted root's KeyUsage must allow certificate signing")
-def exact_signing_forbidden = signing_forbidden.set("der",leaf["der"])
-assert(!x509_verify_chain_with_roots([leaf],[exact_signing_forbidden],"example.com",1800000000)["ok"],
+def exact = leaf_record().set("der",[5]).set("subject",name).set("issuer",name)
+   .set("is_ca",true).set("sig",[0,0])
+def exact_anchor = root_record().set("der",[5]).set("key_cert_sign",false)
+assert(!x509_verify_chain_with_roots([exact],[exact_anchor],"example.com",1800000000)["ok"],
    "an exact-DER trust anchor cannot bypass its KeyUsage")
+print("X509-ANCHOR-OK")
 NY
+  expect_message "X509-ANCHOR-OK"
 }

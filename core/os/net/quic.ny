@@ -1492,6 +1492,8 @@ fn quic_unprotect_initial(list destination_cid,list packet,bool server=false) di
    def mask=aes_encrypt_block(aes_init(keys["hp"]),sample)
    if !is_list(mask)||mask.len<5 { return {"ok":false,"error":NET_EPROTO} }
    def unmasked_first=(first^(int(mask[0])&15))&255
+   ;; RFC 9001 §17.2.1: reserved bits are protected but MUST decode to zero.
+   if (unmasked_first&12)!=0 { return {"ok":false,"error":NET_EPROTO} }
    def pn_len=(unmasked_first&3)+1
    if p+pn_len>packet.len { return {"ok":false,"error":NET_EPROTO} }
    mut header=list(p+pn_len)
@@ -1568,7 +1570,10 @@ fn quic_unprotect_packet(list key,list iv,list hp,list packet,int pn_offset,bool
    int suite=4865,int largest_received=-1) dict {
    "Authenticate and unprotect a QUIC packet with a known packet-number offset."
    def key_len=suite==4865?16:32
-   if (suite!=4865&&suite!=4866&&suite!=4867)||key.len!=key_len||iv.len!=12||hp.len!=key_len||pn_offset<1||packet.len>QUIC_MAX_PACKET||pn_offset+4+16>packet.len||largest_received< -1||largest_received>=QUIC_MAX_VARINT { return {"ok":false,"error":NET_EINVAL} }
+   def min_offset=long_header?7:1
+   if (suite!=4865&&suite!=4866&&suite!=4867)||key.len!=key_len||iv.len!=12||hp.len!=key_len||
+   pn_offset<min_offset||packet.len>QUIC_MAX_PACKET||pn_offset+4+16>packet.len||
+   largest_received< -1||largest_received>=QUIC_MAX_VARINT { return {"ok":false,"error":NET_EINVAL} }
    mut sample=list(16)
    __list_set_len(sample,16)
    mut i=0
@@ -1579,6 +1584,12 @@ fn quic_unprotect_packet(list key,list iv,list hp,list packet,int pn_offset,bool
    def mask=_q_hp_mask(suite,hp,sample)
    if !is_list(mask)||mask.len<5 { return {"ok":false,"error":NET_EPROTO} }
    def first=(int(packet[0])&255)^(int(mask[0])&(long_header?15:31))
+   ;; Header-form, fixed and reserved bits(RFC 9000 §17.2, RFC 9001 §17.2/17.3).
+   if long_header {
+      if (first&128)==0||(first&64)==0||(first&12)!=0 { return {"ok":false,"error":NET_EPROTO} }
+   } else {
+      if (first&128)!=0||(first&64)==0||(first&24)!=0 { return {"ok":false,"error":NET_EPROTO} }
+   }
    def pn_len=(first&3)+1
    if pn_offset+pn_len>packet.len { return {"ok":false,"error":NET_EPROTO} }
    mut aad=list(pn_offset+pn_len)
@@ -1741,19 +1752,42 @@ fn quic_recovery_expired(dict recovery,int now_ms) dict {
    {"ok":true,"expired":expired,"recovery":recovery}
 }
 
+def QUIC_DEFAULT_MAX_STREAM_DATA=262144
+def QUIC_DEFAULT_MAX_DATA=1048576
+def QUIC_MAX_TRACKED_STREAMS=64
+
 fn quic_stream_store(dict connection,int stream_id,list bytes) dict {
-   if stream_id<0||stream_id>QUIC_MAX_VARINT||bytes.len>QUIC_MAX_PACKET*16 { return {"ok":false,"error":NET_EINVAL,"connection":connection} }
+   "Buffer in-order STREAM data under the connection receive window.
+   Callers deliver stream bytes in order ; the per-stream and per-connection
+   windows bound reassembly until MAX_DATA/MAX_STREAM_DATA updates arrive."
+   if stream_id<0||stream_id>QUIC_MAX_VARINT||!is_list(bytes)||bytes.len>QUIC_MAX_PACKET*16 {
+      return {"ok":false,"error":NET_EINVAL,"connection":connection}
+   }
    def dict streams=connection.get("streams",dict())
-   def current=streams.get(to_str(stream_id),[])
-   streams=streams.set(to_str(stream_id),net_cat(current,bytes))
+   def key=to_str(stream_id)
+   if !streams.has(key)&&streams.len>=int(connection.get("max_streams",QUIC_MAX_TRACKED_STREAMS)) {
+      return {"ok":false,"error":NET_EOVERFLOW,"connection":connection}
+   }
+   def raw=streams.get(key,[])
+   def current=is_list(raw)?raw:[]
+   def stream_limit=int(connection.get("max_stream_data",QUIC_DEFAULT_MAX_STREAM_DATA))
+   def total_limit=int(connection.get("max_data",QUIC_DEFAULT_MAX_DATA))
+   if stream_limit<0||total_limit<0 { return {"ok":false,"error":NET_EINVAL,"connection":connection} }
+   def total=int(connection.get("stream_total",0))
+   if current.len+bytes.len>stream_limit||total+bytes.len>total_limit {
+      return {"ok":false,"error":NET_EOVERFLOW,"connection":connection}
+   }
+   streams=streams.set(key,net_cat(current,bytes))
    connection["streams"]=streams
-   {"ok":true,"connection":connection}
+   connection["stream_total"]=total+bytes.len
+   {"ok":true,"connection":connection,"stream_bytes":current.len+bytes.len,"total_bytes":total+bytes.len}
 }
 
 fn quic_stream_read(dict connection,int stream_id,int max_bytes=65536) dict {
    if stream_id<0||max_bytes<0 { return {"ok":false,"error":NET_EINVAL} }
    def dict streams=connection.get("streams",dict())
-   def current=streams.get(to_str(stream_id),[])
+   def raw=streams.get(to_str(stream_id),[])
+   def current=is_list(raw)?raw:[]
    def n=current.len<max_bytes?current.len:max_bytes
    mut list<int> out=list(n)
    mut list<int> remain=list(current.len-n)
@@ -1769,7 +1803,10 @@ fn quic_stream_read(dict connection,int stream_id,int max_bytes=65536) dict {
       i+=1
    }
    connection["streams"]=streams.set(to_str(stream_id),remain)
-   {"ok":true,"data":out,"connection":connection,"eof":current.len==0}
+   mut buffered=int(connection.get("stream_total",0))-n
+   if buffered<0 { buffered=0 }
+   connection["stream_total"]=buffered
+   {"ok":true,"data":out,"connection":connection,"eof":current.len==0,"total_bytes":buffered}
 }
 
 fn _q_u8(int v) str { bytes_to_str([v&255]) }

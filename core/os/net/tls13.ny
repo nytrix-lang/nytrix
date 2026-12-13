@@ -370,6 +370,19 @@ fn _t_take(list b, int p, int n) list<int> {
    out
 }
 
+fn _t_session_id_echo_ok(dict sh, list sent) bool {
+   ;; RFC 8446 section 4.1.3: legacy_session_id_echo must match the value the
+   ;; client sent in its ClientHello, including on a HelloRetryRequest.
+   def got=sh.get("session_id",[])
+   if !is_list(got) || got.len!=sent.len { return false }
+   mut i=0
+   while i<sent.len {
+      if (int(got[i])&255)!=(int(sent[i])&255) { return false }
+      i+=1
+   }
+   true
+}
+
 fn _t_hrr_random(list b) bool {
    def h=[207,33,173,116,229,154,97,17,190,29,140,2,30,101,184,145,194,162,17,22,122,187,140,94,7,158,9,226,200,168,51,156]
    if b.len!=32 { return false }
@@ -400,6 +413,7 @@ fn tls13_parse_server_hello(list b) dict {
    mut version_ok=false
    mut group=-1
    mut share=[]
+   mut seen=[]
    def hrr=_t_hrr_random(random)
    while p<b.len {
       if p+4>b.len { return {"ok":false,"error":NET_EBADRESP} }
@@ -407,6 +421,15 @@ fn tls13_parse_server_hello(list b) dict {
       def n=net_be16(b,p+2)
       p+=4
       if n<0 || p+n>b.len { return {"ok":false,"error":NET_EBADRESP} }
+      ;; RFC 8446 section 4.2: an extension MUST NOT appear twice. Reject
+      ;; duplicates so the client and any middlebox cannot disagree on which
+      ;; copy is authoritative.
+      mut si=0
+      while si<seen.len {
+         if int(seen[si])==typ { return {"ok":false,"error":NET_EPROTO} }
+         si+=1
+      }
+      seen=seen.append(typ)
       if typ==43 {
          if n!=2 || net_be16(b,p)!=0x0304 { return {"ok":false,"error":NET_EPROTO} }
          version_ok=true
@@ -441,12 +464,22 @@ fn tls13_parse_encrypted_extensions(list b) dict {
    mut alpn=""
    mut quic_transport_parameters=[]
    mut quic_transport_parameters_seen=false
+   mut seen=[]
    while p<b.len {
       if p+4>b.len { return {"ok":false,"error":NET_EBADRESP} }
       def typ=net_be16(b,p)
       def size=net_be16(b,p+2)
       p+=4
       if size<0 || p+size>b.len { return {"ok":false,"error":NET_EBADRESP} }
+      ;; RFC 8446 section 4.2: no repeated extensions. This also covers ALPN
+      ;; and QUIC transport parameters, which were the two that could differ
+      ;; between a parser and an intermediary.
+      mut si=0
+      while si<seen.len {
+         if int(seen[si])==typ { return {"ok":false,"error":NET_EPROTO} }
+         si+=1
+      }
+      seen=seen.append(typ)
       if typ==16 {
          if size<3 { return {"ok":false,"error":NET_EBADRESP} }
          def list_len=net_be16(b,p)
@@ -459,7 +492,6 @@ fn tls13_parse_encrypted_extensions(list b) dict {
          if alpn=="" { return {"ok":false,"error":NET_EPROTO} }
       }
       if typ==57 {
-         if quic_transport_parameters_seen { return {"ok":false,"error":NET_EPROTO} }
          quic_transport_parameters_seen=true
          quic_transport_parameters=_t_take(b,p,size)
       }
@@ -794,6 +826,7 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
    "Perform a verified TLS 1.3 client handshake on an already-connected TCP socket."
    if fd<0 || host.len==0 { return {"ok":false,"error":NET_EINVAL} }
    mut session=tls13_new_session()
+   def client_session_id=[]
    if socket_set_timeout_ms(fd,timeout_ms)<0 { return _t_handshake_error(fd,session,NET_EPROTO) }
    def random=tls13_random_bytes(32)
    mut raw_priv=tls13_random_bytes(32)
@@ -809,7 +842,7 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
       _=_t_wipe(raw_priv)
       return _t_handshake_error(fd,session,NET_EPROTO)
    }
-   def ch=tls13_client_hello(host,random,pub,[],alpn_preference)
+   def ch=tls13_client_hello(host,random,pub,client_session_id,alpn_preference)
    session["ephem_priv"]=priv
    session["transcript"]=ch
    def start_state=tls13_state_accept(session,1)
@@ -836,6 +869,7 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
    if !sh["ok"] || int(sh["type"])!=2 { return _t_handshake_error(fd,session,NET_EPROTO) }
    mut shv=tls13_parse_server_hello(sh["body"])
    if !shv["ok"] { return _t_handshake_error(fd,session,NET_EPROTO) }
+   if !_t_session_id_echo_ok(shv,client_session_id) { return _t_handshake_error(fd,session,NET_EPROTO) }
    mut p256_retry=false
    mut retry_suite=0
    if shv["hrr"] {
@@ -847,7 +881,7 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
       def kp=_t_p256_keypair()
       if !kp["ok"] { return _t_handshake_error(fd,session,NET_EPROTO) }
       session["ephem_priv"]=kp["private"]
-      def ch2=tls13_client_hello(host,random,kp["public"],[],alpn_preference,23)
+      def ch2=tls13_client_hello(host,random,kp["public"],client_session_id,alpn_preference,23)
       if ch2.len==0 || !_t_send_record(fd,22,ch2) { return _t_handshake_error(fd,session,NET_EBADRESP) }
       session=_t_append_transcript(session,ch2)
       mut retry_msg=[]
@@ -873,6 +907,7 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
       if !shv["ok"] || shv["hrr"] || int(shv["group"])!=23 || int(shv["suite"])!=retry_suite {
          return _t_handshake_error(fd,session,NET_EPROTO)
       }
+      if !_t_session_id_echo_ok(shv,client_session_id) { return _t_handshake_error(fd,session,NET_EPROTO) }
       p256_retry=true
    }
    def suite=int(shv["suite"])

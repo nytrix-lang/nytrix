@@ -310,6 +310,7 @@ fn qpack_apply_encoder_stream(dict state,list instructions) dict {
 }
 
 fn qpack_apply_decoder_stream(dict state,list instructions) dict {
+   if instructions.len>1048576 { return {"ok":false,"error":NET_EOVERFLOW,"state":state} }
    mut p=0
    while p<instructions.len {
       def first=int(instructions[p])&255
@@ -505,8 +506,10 @@ fn _qp_absolute_entry(dict state,int absolute,int required) dict {
    dict()
 }
 
-fn qpack_decode_field_section(dict state,int stream_id,list block,int max_fields=256) dict {
-   if stream_id<0||block.len<2||block.len>1048576||max_fields<1||max_fields>4096 { return {"ok":false,"error":NET_EPROTO,"state":state} }
+fn qpack_decode_field_section(dict state,int stream_id,list block,int max_fields=256,int max_list=65536) dict {
+   if stream_id<0||block.len<2||block.len>1048576||max_fields<1||max_fields>4096||max_list<0||max_list>1048576 {
+      return {"ok":false,"error":NET_EPROTO,"state":state}
+   }
    def ric=_qp_int_decode(block,0,8)
    if !ric.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"state":state} }
    def required_result=_qp_decode_ric(state,int(ric.get("value",0)))
@@ -525,6 +528,7 @@ fn qpack_decode_field_section(dict state,int stream_id,list block,int max_fields
    mut p=int(delta.get("next",0))
    mut list<dict> fields=[]
    mut refs=[]
+   mut total=0
    while p<block.len {
       def first=int(block[p])&255
       mut name=""
@@ -600,6 +604,8 @@ fn qpack_decode_field_section(dict state,int stream_id,list block,int max_fields
          value=to_str(val.get("value","")) p=int(val.get("next",0))
       } else { return {"ok":false,"error":NET_EPROTO,"state":state} }
       if name.len==0||fields.len>=max_fields { return {"ok":false,"error":NET_EOVERFLOW,"state":state} }
+      total+=name.len+value.len+32
+      if total>max_list { return {"ok":false,"error":NET_EOVERFLOW,"state":state} }
       fields=fields.append({"name":name,"value":value,"never_index":never_index})
    }
    if refs.len>0 {

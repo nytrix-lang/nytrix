@@ -1,0 +1,99 @@
+shape h3_and_server_header_strictness {
+  family "code/probes/net"
+  generator "regression"
+  features ["net", "http3", "qpack", "http-server", "offline"]
+  template ny-test-case
+  expect compile_and_run
+  flags "--native-only"
+  source ny <<'NY'
+use core
+use core.math.bin (bytes_to_str)
+use core.os.net.h3 (h3_qpack_decode_headers, h3_qpack_encode_headers, h3_encode_frame,
+   h3_response_new, h3_response_feed, h3_response_feed_qpack)
+use core.os.net.qpack (qpack_state_new, qpack_encode_field_section, qpack_decode_field_section,
+   qpack_apply_decoder_stream)
+use core.os.net.server (parse_request)
+
+;; A minimal field section: required insert count 0, delta 0, then static
+;; indexes for :method GET, :scheme https and :path /.
+def valid = h3_qpack_decode_headers(bytes_to_str([0, 0, 209, 215, 193]))
+assert(valid.get("ok", false) && to_str(valid.get("headers", {}).get(":method", "")) == "GET",
+   "a valid static QPACK field section decodes")
+
+;; RFC 9114 §4.3: pseudo-headers appear at most once and before regular fields.
+def dup_pseudo = h3_qpack_decode_headers(bytes_to_str([0, 0, 209, 215, 193, 193]))
+assert(!dup_pseudo.get("ok", false), "duplicate pseudo-header is rejected")
+
+;; Literal regular field "a: b" followed by a :path pseudo-header.
+def late_pseudo = h3_qpack_decode_headers(bytes_to_str([0, 0, 33, 97, 1, 98, 193]))
+assert(!late_pseudo.get("ok", false), "pseudo-header after a regular field is rejected")
+
+;; content-length twice is a framing ambiguity, not a comma-joined value.
+def dup_cl = h3_qpack_decode_headers(bytes_to_str([0, 0, 196, 196]))
+assert(!dup_cl.get("ok", false), "duplicate content-length is rejected")
+
+;; A colon inside a field name and a CR in a field value are both invalid.
+def bad_name = h3_qpack_decode_headers(bytes_to_str([0, 0, 35, 97, 58, 98, 1, 99]))
+assert(!bad_name.get("ok", false), "a colon inside a field name is rejected")
+def bad_value = h3_qpack_decode_headers(bytes_to_str([0, 0, 33, 97, 1, 13]))
+assert(!bad_value.get("ok", false), "a CR in a field value is rejected")
+
+;; The stateful QPACK path applies the same header rules.
+def frame = h3_encode_frame(1, bytes_to_str([0, 0, 209, 209]))
+def fed = h3_response_feed_qpack(h3_response_new(1024), frame, false, qpack_state_new(0), 0)
+assert(!fed.get("ok", false), "stateful QPACK path rejects duplicate pseudo-headers")
+
+;; A field list larger than the advertised 64 KiB limit is rejected on both the
+;; static and the stateful QPACK decoding paths.
+mut big_value=[]
+mut bi=0
+while bi<33000 { big_value=big_value.append(97) bi+=1 }
+def big_text=bytes_to_str(big_value)
+def oversized=h3_qpack_encode_headers("GET","https","example.com","/",
+   [{"name":"x-a","value":big_text},{"name":"x-b","value":big_text}])
+assert(oversized.len>0&&!h3_qpack_decode_headers(oversized).get("ok",false),
+   "reject a static field list above the advertised limit")
+def empty_qstate=qpack_state_new(0)
+def oversized_section=qpack_encode_field_section(empty_qstate,0,
+   [{"name":"x-a","value":big_text},{"name":"x-b","value":big_text}])
+assert(oversized_section.get("ok",false)&&
+   !qpack_decode_field_section(empty_qstate,0,oversized_section.get("block",[])).get("ok",false),
+   "stateful QPACK field sections share the header-list limit")
+
+;; DATA frames are coalesced into chunks and joined once at FIN instead of
+;; re-copying the whole body per frame.
+def status_head=h3_encode_frame(1,bytes_to_str([0,0,217]))
+mut body_wire=status_head
+mut fi=0
+while fi<600 { body_wire=body_wire+h3_encode_frame(0,"a") fi+=1 }
+def body_feed=h3_response_feed(h3_response_new(1024),body_wire,true)
+assert(body_feed.get("ok",false)&&body_feed.get("complete",false)&&
+   int(body_feed.get("body_len",-1))==600&&to_str(body_feed.get("state",dict()).get("body","")).len==600&&
+   body_feed.get("state",dict()).get("body_chunks",[]).len<600,
+   "coalesce DATA chunks and assemble the body once at FIN")
+def body_over=h3_response_feed(h3_response_new(4),status_head+h3_encode_frame(0,"abcde"),true)
+assert(!body_over.get("ok",false),"reject a body past max_body")
+
+def qfeed_state=qpack_state_new(0)
+def qheaders=qpack_encode_field_section(qfeed_state,4,[{"name":":status","value":"200"}])
+def qwire=h3_encode_frame(1,bytes_to_str(qheaders.get("block",[])))+h3_encode_frame(0,"hello")
+def qbody=h3_response_feed_qpack(h3_response_new(1024),qwire,true,qfeed_state,4)
+assert(qbody.get("ok",false)&&int(qbody.get("body_len",-1))==5&&
+   to_str(qbody.get("state",dict()).get("body",""))=="hello",
+   "stateful QPACK feed assembles the body once at FIN")
+
+mut list<int> huge_decoder=list(1048577)
+__list_set_len(huge_decoder,1048577)
+assert(!qpack_apply_decoder_stream(qpack_state_new(0),huge_decoder).get("ok",false),
+   "bound decoder-stream instruction batches")
+
+;; Absolute-form request targets are validated, not silently rewritten to "/".
+def bad = parse_request("GET http:// HTTP/1.1\r\nHost: a\r\n\r\n")
+assert(!bad.get("ok", false), "malformed absolute-form target is rejected")
+def good = parse_request("GET http://example.com/x HTTP/1.1\r\nHost: a\r\n\r\n")
+assert(good.get("ok", false) && to_str(good.get("path", "")) == "/x",
+   "a valid absolute-form target keeps its path")
+print("H3-SERVER-OK")
+NY
+  expect_message "H3-SERVER-OK"
+}

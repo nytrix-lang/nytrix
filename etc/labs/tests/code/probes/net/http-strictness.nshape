@@ -1,0 +1,32 @@
+shape http_request_target_and_head_framing {
+  family "code/probes/net"
+  generator "regression"
+  features ["net", "http", "framing", "offline"]
+  template ny-test-case
+  expect compile_and_run
+  flags "--native-only"
+  source ny <<'NY'
+use core
+use core.os.net.http (http_parse_response, http_get, http_parse_url_ex)
+
+;; A HEAD response never carries a body, whatever Content-Length says.
+def head = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n"
+assert(http_parse_response(head, "HEAD")["ok"], "HEAD ignores Content-Length")
+assert(!http_parse_response(head, "GET")["ok"], "GET still requires the declared body")
+
+;; 304 likewise has no body.
+def not_modified = http_parse_response("HTTP/1.1 304 Not Modified\r\nContent-Length: 10\r\n\r\n")
+assert(not_modified["body"] == "", "304 has no body")
+
+;; SP and HTAB terminate a request-line in strict parsers; reject them before
+;; dialing anything (no network is touched for these two calls).
+assert(http_get("127.0.0.1", 1, "/a b") == "", "SP in the request target is rejected")
+assert(http_get("127.0.0.1", 1, "/a\tb") == "", "HTAB in the request target is rejected")
+
+;; Network URIs without a host are rejected; normal ones still parse.
+assert(!http_parse_url_ex("http:///path")["ok"], "empty http authority is rejected")
+assert(http_parse_url_ex("http://example.com/path")["ok"], "normal URL still parses")
+print("HTTP-STRICTNESS-OK")
+NY
+  expect_message "HTTP-STRICTNESS-OK"
+}

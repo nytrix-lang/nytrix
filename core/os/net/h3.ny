@@ -23,6 +23,7 @@ use core.os.net.qpack (qpack_static_entry, qpack_huffman_encode,
 use core.os.net.err (NET_OK, NET_EINVAL, NET_EPROTO, NET_EOVERFLOW, NET_EAGAIN)
 
 def H3_MAX_FRAME=16777216
+def H3_MAX_FIELD_SECTION=65536
 
 fn _h3_join(str left,str right) str {
    mut raw=[]
@@ -77,7 +78,8 @@ fn _h3_header_name_safe(str name) bool {
    mut i=0
    while i<name.len {
       def c=load8(name,i)
-      if !((c>=97&&c<=122)||(c>=48&&c<=57)||c==45||c==95||c==46||c==58) { return false }
+      ;; ':' is legal only as the pseudo-header prefix, never inside a name.
+      if !((c>=97&&c<=122)||(c>=48&&c<=57)||c==45||c==95||c==46||(c==58&&i==0)) { return false }
       i+=1
    }
    true
@@ -175,10 +177,34 @@ fn _h3_qpack_static(int index) dict {
    qpack_static_entry(index)
 }
 
-fn h3_qpack_decode_headers(str block) dict {
+;; RFC 9114 §4.3: pseudo-headers precede regular fields, appear at most once and
+;; never in trailers; a repeated content-length is a framing ambiguity.
+fn _h3_header_add(dict headers, str name, str value, bool regular_seen) dict {
+   "Validate and merge one decoded field; returns its RFC 7541 entry size."
+   if name.len == 0 || !_h3_header_name_safe(name) { return {"ok": false} }
+   mut k = 0
+   while k < value.len {
+      def c = load8(value, k) & 255
+      if (c < 32 && c != 9) || c == 127 { return {"ok": false} }
+      k += 1
+   }
+   if load8(name, 0) == 58 {
+      if regular_seen || headers.has(name) { return {"ok": false} }
+   } else {
+      if name == "content-length" && headers.has(name) { return {"ok": false} }
+      regular_seen = true
+   }
+   headers[name] = headers.has(name) ? to_str(headers[name]) + ", " + value : value
+   {"ok": true, "regular": regular_seen, "size": name.len + value.len + 32}
+}
+
+fn h3_qpack_decode_headers(str block,int max_list=H3_MAX_FIELD_SECTION) dict {
    "Decode the static and literal QPACK field forms supported by the zero-dynamic-table encoder. Huffman and dynamic references fail closed."
    if block.len<2||load8(block,0)!=0||load8(block,1)!=0 { return {"ok":false,"error":NET_EUNSUP} }
+   if max_list<0||max_list>1048576 { return {"ok":false,"error":NET_EINVAL} }
    mut headers={}
+   mut regular_seen=false
+   mut total=0
    mut p=2
    mut count=0
    while p<block.len {
@@ -190,7 +216,11 @@ fn h3_qpack_decode_headers(str block) dict {
          if field.len==0 { return {"ok":false,"error":NET_EUNSUP} }
          def name=to_str(field["name"])
          def value=to_str(field["value"])
-         headers[name]=headers.has(name)?to_str(headers[name])+", "+value:value
+         def added=_h3_header_add(headers,name,value,regular_seen)
+         if !added.get("ok",false) { return {"ok":false,"error":NET_EPROTO} }
+         total+=int(added.get("size",0))
+         if total>max_list { return {"ok":false,"error":NET_EOVERFLOW} }
+         regular_seen=bool(added.get("regular",false))
          p=int(idx.get("next",0))
       } elif (first&224)==32 {
          def name_field=_h3_read_prefixed_int(block,p,3)
@@ -212,7 +242,11 @@ fn h3_qpack_decode_headers(str block) dict {
          def value_field=_h3_read_qpack_string(block,name_start+name_size,7,true)
          if !value_field.get("ok",false) { return value_field }
          def value=to_str(value_field.get("value",""))
-         headers[name]=headers.has(name)?to_str(headers[name])+", "+value:value
+         def added=_h3_header_add(headers,name,value,regular_seen)
+         if !added.get("ok",false) { return {"ok":false,"error":NET_EPROTO} }
+         total+=int(added.get("size",0))
+         if total>max_list { return {"ok":false,"error":NET_EOVERFLOW} }
+         regular_seen=bool(added.get("regular",false))
          p=int(value_field.get("next",0))
       } elif (first&192)==64 {
          def name_idx=_h3_read_prefixed_int(block,p,4)
@@ -223,7 +257,11 @@ fn h3_qpack_decode_headers(str block) dict {
          if !value_field.get("ok",false) { return value_field }
          def name=to_str(field["name"])
          def value=to_str(value_field.get("value",""))
-         headers[name]=headers.has(name)?to_str(headers[name])+", "+value:value
+         def added=_h3_header_add(headers,name,value,regular_seen)
+         if !added.get("ok",false) { return {"ok":false,"error":NET_EPROTO} }
+         total+=int(added.get("size",0))
+         if total>max_list { return {"ok":false,"error":NET_EOVERFLOW} }
+         regular_seen=bool(added.get("regular",false))
          p=int(value_field.get("next",0))
       } else { return {"ok":false,"error":NET_EUNSUP} }
       count+=1
@@ -273,11 +311,43 @@ fn h3_encode_request(str method,str authority,str path,str body="",list headers=
 }
 
 fn h3_response_new(int max_body=67108864) dict {
-   {"buffer":"","headers":dict(),"trailers":dict(),"body":"","max_body":max_body,"complete":false,"headers_seen":false}
+   {"buffer":"","headers":dict(),"trailers":dict(),"body":"","body_chunks":[],"body_len":0,
+      "max_body":max_body,"complete":false,"headers_seen":false}
+}
+
+;; DATA payloads are retained as coalesced chunks and joined once at FIN, so a
+;; peer sending many small DATA frames cannot force quadratic reassembly. A
+;; chunk is merged while it is below 4 KiB, which also bounds the chunk count.
+fn _h3_body_push(dict state,str payload) bool {
+   def used=int(state.get("body_len",0))
+   if used<0||used+payload.len>int(state.get("max_body",0)) { return false }
+   mut chunks=state.get("body_chunks",[])
+   if chunks.len>0&&to_str(chunks[chunks.len-1]).len<4096 {
+      chunks[chunks.len-1]=to_str(chunks[chunks.len-1])+payload
+   } else { chunks=chunks.append(payload) }
+   state["body_chunks"]=chunks
+   state["body_len"]=used+payload.len
+   true
+}
+
+fn _h3_body_finish(dict state) {
+   mut raw=[]
+   def chunks=state.get("body_chunks",[])
+   mut i=0
+   while i<chunks.len {
+      def chunk=to_str(chunks[i])
+      mut j=0
+      while j<chunk.len { raw=raw.append(load8(chunk,j)&255) j+=1 }
+      i+=1
+   }
+   state["body"]=bytes_to_str(raw)
 }
 
 fn h3_response_feed(dict state,str data,bool fin=false) dict {
-   if int(state.get("max_body",0))<0||to_str(state.get("body","")).len+data.len>int(state.get("max_body",0))+65536 { return {"ok":false,"error":NET_EOVERFLOW,"state":state} }
+   if int(state.get("max_body",0))<0||
+   int(state.get("body_len",0))+to_str(state.get("buffer","")).len+data.len>int(state.get("max_body",0))+H3_MAX_FIELD_SECTION {
+      return {"ok":false,"error":NET_EOVERFLOW,"state":state}
+   }
    mut buffer=_h3_join(to_str(state.get("buffer","")),data)
    mut p=0
    mut frames=0
@@ -298,8 +368,7 @@ fn h3_response_feed(dict state,str data,bool fin=false) dict {
          } else { state["trailers"]=decoded.get("headers",dict()) }
       } elif typ==0 {
          if !state.get("headers_seen",false) { return {"ok":false,"error":NET_EPROTO,"state":state} }
-         if to_str(state.get("body","")).len+payload.len>int(state.get("max_body",0)) { return {"ok":false,"error":NET_EOVERFLOW,"state":state} }
-         state["body"]=_h3_join(to_str(state.get("body","")),payload)
+         if !_h3_body_push(state,payload) { return {"ok":false,"error":NET_EOVERFLOW,"state":state} }
       } elif typ==4 { return {"ok":false,"error":NET_EPROTO,"state":state} }
       p=int(frame.get("consumed",0))
       frames+=1
@@ -308,9 +377,10 @@ fn h3_response_feed(dict state,str data,bool fin=false) dict {
    state["buffer"]=_h3_sub(buffer,p,buffer.len)
    if fin {
       if to_str(state.get("buffer","")).len!=0||!state.get("headers_seen",false) { return {"ok":false,"error":NET_EPROTO,"state":state} }
+      _h3_body_finish(state)
       state["complete"]=true
    }
-   {"ok":true,"state":state,"complete":state.get("complete",false)}
+   {"ok":true,"state":state,"complete":state.get("complete",false),"body_len":int(state.get("body_len",0))}
 }
 
 fn h3_qpack_encoder_stream(list instructions,bool include_stream_type=true) list<int> {
@@ -373,7 +443,10 @@ fn _h3_str_bytes(str input) list<int> {
 
 fn h3_response_feed_qpack(dict state,str data,bool fin,dict qpack_state,int stream_id) dict {
    "Feed an HTTP/3 response while decoding field sections against a stateful QPACK table."
-   if int(state.get("max_body",0))<0||to_str(state.get("body","")).len+data.len>int(state.get("max_body",0))+65536 { return {"ok":false,"error":NET_EOVERFLOW,"state":state,"qpack_state":qpack_state} }
+   if int(state.get("max_body",0))<0||
+   int(state.get("body_len",0))+to_str(state.get("buffer","")).len+data.len>int(state.get("max_body",0))+H3_MAX_FIELD_SECTION {
+      return {"ok":false,"error":NET_EOVERFLOW,"state":state,"qpack_state":qpack_state}
+   }
    mut buffer=_h3_join(to_str(state.get("buffer","")),data)
    mut p=0
    mut frames=0
@@ -391,15 +464,25 @@ fn h3_response_feed_qpack(dict state,str data,bool fin,dict qpack_state,int stre
          if !decoded.get("ok",false) { return {"ok":false,"error":int(decoded.get("error",NET_EPROTO)),"blocked":decoded.get("blocked",false),"state":state,"qpack_state":qstate} }
          qstate=decoded.get("state",qstate)
          mut headers=dict()
+         ;; Trailers may not carry pseudo-headers, so a pseudo in a second block
+         ;; fails the same duplicate/ordering rule seen by the static decoder.
+         mut regular_seen=bool(state.get("headers_seen",false))
          def fields=decoded.get("fields",[])
+         mut total=0
          mut i=0
-         while i<fields.len { headers[to_str(fields[i].get("name",""))]=to_str(fields[i].get("value","")) i+=1 }
+         while i<fields.len {
+            def added=_h3_header_add(headers,to_str(fields[i].get("name","")),to_str(fields[i].get("value","")),regular_seen)
+            if !added.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"state":state,"qpack_state":qstate} }
+            total+=int(added.get("size",0))
+            if total>H3_MAX_FIELD_SECTION { return {"ok":false,"error":NET_EOVERFLOW,"state":state,"qpack_state":qstate} }
+            regular_seen=bool(added.get("regular",false))
+            i+=1
+         }
          if !state.get("headers_seen",false) { state["headers"]=headers state["headers_seen"]=true }
          else { state["trailers"]=headers }
       } elif typ==0 {
          if !state.get("headers_seen",false) { return {"ok":false,"error":NET_EPROTO,"state":state,"qpack_state":qstate} }
-         if to_str(state.get("body","")).len+payload.len>int(state.get("max_body",0)) { return {"ok":false,"error":NET_EOVERFLOW,"state":state,"qpack_state":qstate} }
-         state["body"]=_h3_join(to_str(state.get("body","")),payload)
+         if !_h3_body_push(state,payload) { return {"ok":false,"error":NET_EOVERFLOW,"state":state,"qpack_state":qstate} }
       }
       p=int(frame.get("consumed",0))
       frames+=1
@@ -408,12 +491,14 @@ fn h3_response_feed_qpack(dict state,str data,bool fin,dict qpack_state,int stre
    state["buffer"]=_h3_sub(buffer,p,buffer.len)
    if fin {
       if to_str(state.get("buffer","")).len!=0||!state.get("headers_seen",false) { return {"ok":false,"error":NET_EPROTO,"state":state,"qpack_state":qstate} }
+      _h3_body_finish(state)
       state["complete"]=true
    }
    def feedback=qpack_drain_decoder_stream(qstate)
    qstate=feedback.get("state",qstate)
    def decoder_stream=h3_qpack_decoder_stream(feedback.get("data",[]),true)
    {"ok":true,"state":state,"qpack_state":qstate,"complete":state.get("complete",false),
+      "body_len":int(state.get("body_len",0)),
       "decoder_stream":bytes_to_str(decoder_stream),"decoder_stream_id":10}
 }
 

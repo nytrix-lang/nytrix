@@ -247,28 +247,18 @@ fn _make_sockaddr(int ip, int port) any {
 }
 
 fn socket_connect(str host, int port) int {
-   "Connect to host:port(TCP). Returns fd or -1."
+   "Connect to host:port(TCP) with a 30s deadline. Returns fd or -1."
    if port < 1 || port > 65535 { return -1 }
-   def ip = _resolve_host(host)
-   if ip == 0 { return -1 }
-   mut fd_cleanup = [-1]
-   defer { if fd_cleanup[0] >= 0 { _net_close(fd_cleanup[0]) } }
-   def fd = _net_socket(AF_INET, SOCK_STREAM, 0)
-   if fd < 0 { return -1 }
-   fd_cleanup[0] = fd
-   mut sa_cleanup = [0]
-   defer { if sa_cleanup[0] { free(sa_cleanup[0]) } }
-   def sa = _make_sockaddr(ip, port)
-   if sa == 0 {
-      return -1
+   if !is_str(host) || host.len == 0 { return -1 }
+   ;; A literal address, including IPv6, goes straight to the non-blocking
+   ;; connect; names resolve through the hosts file and the system resolver.
+   mut ip = host
+   if find(host, ":") < 0 && ipv4_parse(host) == 0 {
+      def resolved = gethostbyname(host)
+      if resolved == 0 { return -1 }
+      ip = ipv4_format(resolved)
    }
-   sa_cleanup[0] = sa
-   def rc = _c_connect(fd, sa, 16)
-   if rc < 0 {
-      return -1
-   }
-   fd_cleanup[0] = -1
-   return fd
+   _wait_connect(_connect_start(ip, port), 30000)
 }
 
 fn socket_connect_async(str host, int port) any {

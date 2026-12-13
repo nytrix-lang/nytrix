@@ -15,15 +15,10 @@ use core.os.net.line (netline_read, netline_write)
 use core.os.net.tls13 (tls13_client_handshake, tls13_write_application, tls13_read_application, tls13_close)
 use core.math.bin (str_to_bytes, bytes_to_str, zero_list)
 use core.os.net.err (NET_OK, NET_EINVAL, NET_EPROTO, NET_EIO, NET_EOVERFLOW, NET_ETIMEDOUT)
+use core.os.net.text (net_has_ctl)
 
 def FTP_MAX_REPLY = 32768
 def FTP_MAX_FILE = 67108864
-
-fn _ftp_has_crlf(str s) bool {
-   mut i = 0
-   while i < s.len { def c = load8(s, i) & 255 if c < 32 || c == 127 { return true } i += 1 }
-   false
-}
 
 fn ftp_parse_reply(str raw) dict {
    "Parse a single or RFC 959 multiline reply; code and final line must agree."
@@ -118,7 +113,7 @@ fn ftp_command(dict session, str command, str argument="") dict {
    "Send one safe FTP command and parse its complete reply."
    def fd = int(session.get("fd", -1))
    def verb = upper(strip(command))
-   if fd < 0 || session.get("closed", false) || _ftp_has_crlf(verb) || _ftp_has_crlf(argument) ||
+   if fd < 0 || session.get("closed", false) || net_has_ctl(verb) || net_has_ctl(argument) ||
    (argument.len > 0 && verb == "QUIT") {
       return {"ok": false, "error": NET_EINVAL, "code": 0, "session": session}
    }
@@ -133,7 +128,7 @@ fn ftp_command(dict session, str command, str argument="") dict {
 
 fn ftp_login(dict session, str user, str password) dict {
    "Authenticate with USER/PASS; password is not returned in the result."
-   if _ftp_has_crlf(user) || _ftp_has_crlf(password) { return {"ok": false, "error": NET_EINVAL, "session": session} }
+   if net_has_ctl(user) || net_has_ctl(password) { return {"ok": false, "error": NET_EINVAL, "session": session} }
    def u = ftp_command(session, "USER", user)
    if !u.get("ok", false) { return u }
    def code = int(u.get("code", 0))
@@ -252,7 +247,7 @@ fn ftp_port_argument(str ipv4, int port) str {
 
 fn _ftp_transfer(dict session, str command, str name, str upload="", int max_bytes=FTP_MAX_FILE) dict {
    if max_bytes <= 0 || max_bytes > FTP_MAX_FILE { return {"ok": false, "error": NET_EINVAL, "session": session, "body": ""} }
-   if (command == "RETR" || command == "STOR") && (name.len == 0 || _ftp_has_crlf(name)) { return {"ok": false, "error": NET_EINVAL, "session": session, "body": ""} }
+   if (command == "RETR" || command == "STOR") && (name.len == 0 || net_has_ctl(name)) { return {"ok": false, "error": NET_EINVAL, "session": session, "body": ""} }
    mut p={"ok":false,"session":session,"data_fd":-1}
    if session.get("active",false) { p={"ok":true,"session":session,"data_fd":-1} }
    else {

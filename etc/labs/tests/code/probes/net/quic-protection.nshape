@@ -284,6 +284,38 @@ assert(!timeout_result.get("ok",false)&&to_str(timeout_result.get("stage",""))==
    to_str(timeout_result.get("state",dict()).get("stage",""))=="closed",
    "timeout retransmission returns a zeroized handshake state")
 
+;; Reserved bits are inside header protection: a packet whose AEAD is valid but
+;; whose unmasked reserved bits are set must still be rejected.
+def list<int> reserved_long_header=[0xec,0,0,0,1,1,7]
+def reserved_long=quic_protect_packet(keys.get("key",[]),keys.get("iv",[]),keys.get("hp",[]),
+   reserved_long_header,5,2,[1,2,3,4],true)
+def reserved_long_open=quic_unprotect_packet(keys.get("key",[]),keys.get("iv",[]),keys.get("hp",[]),
+   reserved_long.get("packet",[]),7,true,4865)
+assert(reserved_long.get("ok",false)&&!reserved_long_open.get("ok",false),
+   "reject long-header reserved bits after header protection")
+def list<int> form_clear_header=[0x60,0,0,0,1,1,7]
+def form_clear=quic_protect_packet(keys.get("key",[]),keys.get("iv",[]),keys.get("hp",[]),
+   form_clear_header,5,2,[1,2,3,4],true)
+def form_clear_open=quic_unprotect_packet(keys.get("key",[]),keys.get("iv",[]),keys.get("hp",[]),
+   form_clear.get("packet",[]),7,true,4865)
+assert(form_clear.get("ok",false)&&!form_clear_open.get("ok",false),
+   "reject a long header with the header-form bit clear")
+def list<int> reserved_short_header=[0x59,9,9]
+def reserved_short=quic_protect_packet(keys.get("key",[]),keys.get("iv",[]),keys.get("hp",[]),
+   reserved_short_header,3,2,[1,2,3,4],false)
+def reserved_short_open=quic_unprotect_packet(keys.get("key",[]),keys.get("iv",[]),keys.get("hp",[]),
+   reserved_short.get("packet",[]),3,false,4865)
+assert(reserved_short.get("ok",false)&&!reserved_short_open.get("ok",false),
+   "reject short-header reserved bits after header protection")
+def list<int> short_form_header=[0xc1]
+def short_form=quic_protect_packet(keys.get("key",[]),keys.get("iv",[]),keys.get("hp",[]),
+   short_form_header,1,1,[1,2,3],false)
+def short_form_open=quic_unprotect_packet(keys.get("key",[]),keys.get("iv",[]),keys.get("hp",[]),
+   short_form.get("packet",[]),1,false,4865)
+assert(short_form.get("ok",false)&&!short_form_open.get("ok",false),
+   "reject a short header carrying the long-header form bit")
+
+
 def list<int> short_header = [64,1,2,3]
 def dict short_packet = quic_protect_packet(keys.get("key",[]),keys.get("iv",[]),keys.get("hp",[]),short_header,257,2,[10,20,30,40,50,60],false)
 def dict short_opened = quic_unprotect_packet(keys.get("key",[]),keys.get("iv",[]),keys.get("hp",[]),short_packet.get("packet",[]),4,false)
@@ -334,6 +366,28 @@ def dict parsed_stream = quic_stream_frame_parse(encoded_stream)
 def list<int> parsed_stream_data = parsed_stream.get("data",[])
 assert(parsed_stream.get("ok",false) && int(parsed_stream.get("stream_id",-1)) == 4 && int(parsed_stream.get("offset",-1)) == 9 && parsed_stream.get("fin",false) && parsed_stream_data == [2,4,6], "STREAM frame round trip")
 
+;; RFC 9001 Appendix A.5: ChaCha20-Poly1305 short header with a 3-byte packet
+;; number, including the raw-ChaCha20 header-protection mask.
+def list<int> chacha_vector_secret = "9ac312a7f877468ebe69422748ad00a15443f18203a07d6060f688f30f21632b".unhex
+def dict chacha_vector_keys = quic_derive_packet_keys(4867,chacha_vector_secret)
+assert(chacha_vector_keys.get("ok",false)&&
+   bytes_to_hex(chacha_vector_keys.get("key",[]))=="c6d98ff3441c3fe1b2182094f69caa2ed4b716b65488960a7a984979fb23e1c8"&&
+   bytes_to_hex(chacha_vector_keys.get("iv",[]))=="e0459b3474bdd0e44a41c144"&&
+   bytes_to_hex(chacha_vector_keys.get("hp",[]))=="25a282b9e82f06f21f488917a4fc8f1b73573685608597d0efcb076b0ab7a7a4",
+   "RFC 9001 A.5 ChaCha20 packet keys")
+def list<int> chacha_vector_packet = "4cfe4189655e5cd55c41f69080575d7999c25a5bfb".unhex
+def dict chacha_vector_open = quic_unprotect_packet(chacha_vector_keys.get("key",[]),
+   chacha_vector_keys.get("iv",[]),chacha_vector_keys.get("hp",[]),chacha_vector_packet,1,false,4867,654360563)
+assert(chacha_vector_open.get("ok",false)&&
+   int(chacha_vector_open.get("packet_number",-1))==654360564&&
+   chacha_vector_open.get("plaintext",[])==[1],
+   "RFC 9001 A.5 ChaCha20 header protection and AEAD")
+def dict chacha_vector_seal = quic_protect_packet(chacha_vector_keys.get("key",[]),
+   chacha_vector_keys.get("iv",[]),chacha_vector_keys.get("hp",[]),[0x42],654360564,3,[1],false,4867)
+assert(chacha_vector_seal.get("ok",false)&&
+   bytes_to_hex(chacha_vector_seal.get("packet",[]))==bytes_to_hex(chacha_vector_packet),
+   "RFC 9001 A.5 ChaCha20 protect reproduces the wire packet")
+
 def str qpack = h3_qpack_encode_headers("GET","https","example.com","/",[{"name":"accept","value":"*/*"}])
 def dict decoded_headers = h3_qpack_decode_headers(qpack)
 def dict header_map = decoded_headers.get("headers",dict())
@@ -345,6 +399,42 @@ def dict response_result = h3_response_feed(response,response_frame,true)
 response = response_result.get("state",dict())
 def dict response_headers = response.get("headers",dict())
 assert(response_result.get("ok",false) && response_result.get("complete",false) && response_headers.get(":status","") == "200", "HTTP/3 response HEADERS semantics")
+
+;; Receive-window accounting bounds stream reassembly per stream and per
+;; connection, and draining a stream releases that credit.
+mut dict flow = quic_recovery_new()
+flow["max_stream_data"]=8
+flow["max_data"]=12
+def flow_six=quic_stream_store(flow,0,[1,2,3,4,5,6])
+flow=flow_six.get("connection",flow)
+assert(flow_six.get("ok",false)&&int(flow_six.get("stream_bytes",-1))==6,"stream window accounting")
+def flow_over_stream=quic_stream_store(flow,0,[7,8,9])
+assert(!flow_over_stream.get("ok",false),"reject data past the per-stream window")
+def flow_other=quic_stream_store(flow,4,[10,11,12,13,14,15])
+flow=flow_other.get("connection",flow)
+assert(flow_other.get("ok",false)&&int(flow_other.get("total_bytes",-1))==12,
+   "connection window accounting")
+def flow_over_total=quic_stream_store(flow,8,[1])
+assert(!flow_over_total.get("ok",false),"reject data past the connection window")
+def flow_drained=quic_stream_read(flow,0,6)
+flow=flow_drained.get("connection",flow)
+assert(flow_drained.get("data",[])==[1,2,3,4,5,6]&&int(flow_drained.get("total_bytes",-1))==6,
+   "reading releases receive credit")
+def flow_after=quic_stream_store(flow,0,[9])
+assert(flow_after.get("ok",false),"freed credit is reusable")
+
+mut dict bounded=quic_recovery_new()
+bounded["max_stream_data"]=1
+bounded["max_data"]=1000000
+mut int tracked=0
+mut bool capped=false
+while tracked<70 {
+   def added=quic_stream_store(bounded,tracked*4,[1])
+   bounded=added.get("connection",bounded)
+   if !added.get("ok",false) { capped=true break }
+   tracked+=1
+}
+assert(capped&&tracked==64,"bound the number of tracked receive streams")
 
 def list<int> ack_bytes = quic_ack_encode(10,0,2,[{"gap":1,"range":1}])
 def dict ack = quic_ack_parse(ack_bytes)

@@ -23,6 +23,7 @@ use core.os.net.http as http
 use core.os.net.h1 (h1_chunked_new, h1_chunked_feed)
 use core.math.parse.data.json as jsonlib
 use core.os.time as time
+use core.os.net.text (net_has_ctl)
 
 fn status_text(int status) str {
    "Returns a standard HTTP reason phrase for common status codes."
@@ -223,18 +224,8 @@ fn json(any value, int status=200, any headers=0) dict { json_response(value, st
 
 fn redirect(str location, int status=302) dict {
    "Builds a redirect response."
-   if location.len == 0 || _has_any_ctl(location) { return bad_request("Invalid Redirect\n") }
+   if location.len == 0 || net_has_ctl(location) { return bad_request("Invalid Redirect\n") }
    response("", status, {"location": location, "content-type": "text/plain; charset=utf-8"})
-}
-
-fn _has_any_ctl(str s) bool {
-   mut i = 0
-   while i < s.len {
-      def c = load8(s, i) & 255
-      if c < 32 || c == 127 { return true }
-      i += 1
-   }
-   false
 }
 
 fn _has_value_ctl(str s) bool {
@@ -333,14 +324,14 @@ fn parse_request(any raw, any peer="") dict {
    def lines = split(head, "\r\n")
    if lines.len == 0 { return req }
    def first = to_str(lines[0])
-   if first.len == 0 || first.len > 8192 || _has_any_ctl(first) { return req }
+   if first.len == 0 || first.len > 8192 || net_has_ctl(first) { return req }
    def parts = split(first, " ")
    if parts.len != 3 { return req }
    def method = to_str(parts[0])
    if method.len > 32 || !net_is_token(method) { return req }
    req["method"] = method
    def request_target = to_str(parts[1])
-   if request_target.len == 0 || request_target.len > 8192 || _has_any_ctl(request_target) { return req }
+   if request_target.len == 0 || request_target.len > 8192 || net_has_ctl(request_target) { return req }
    req["target"] = request_target
    def version = to_str(parts[2])
    if version != "HTTP/1.0" && version != "HTTP/1.1" { return req }
@@ -348,7 +339,10 @@ fn parse_request(any raw, any peer="") dict {
    mut target = request_target
    if startswith(lower(target), "http://") || startswith(lower(target), "https://") {
       def u = http.http_parse_url_ex(target)
-      target = u.get("target", "/")
+      ;; An absolute-form target must parse cleanly; rewriting a malformed one to
+      ;; "/" would route a bad request to the server root instead of rejecting it.
+      if !u.get("ok", false) { return req }
+      target = to_str(u.get("target", "/"))
    }
    def qpos = find(target, "?")
    mut path = target

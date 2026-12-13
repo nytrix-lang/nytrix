@@ -15,6 +15,7 @@ use core.dict as _d
 use core.str
 use core.common as common
 use core.encoding as codec
+use core.str (ascii_is_digit)
 
 def _HTTP_MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 
@@ -27,15 +28,13 @@ fn _http_strip_cr(any s) str {
    s
 }
 
-fn _http_is_digit(int c) bool { c >= 48 && c <= 57 }
-
 fn _http_all_digits(any s) bool {
    if !is_str(s) { return false }
    def n = s.len
    if n == 0 { return false }
    mut i = 0
    while i < n {
-      if !_http_is_digit(load8(s, i)) { return false }
+      if !ascii_is_digit(load8(s, i)) { return false }
       i += 1
    }
    true
@@ -156,6 +155,9 @@ fn _http_parse_url_ex(any url) dict {
    def authority = _http_substr(u, pos, auth_end)
    def auth = _http_authority_parts(authority, default_port)
    def userinfo, host, port = auth[0], auth[1], auth[2]
+   ;; "http:///path" names no host; reject it here so callers never dial an
+   ;; empty name. Non-network schemes keep their empty-authority form.
+   if host.len == 0 && (scheme == "http" || scheme == "https") { return out }
    mut path = "/"
    mut query = ""
    mut fragment = ""
@@ -283,17 +285,31 @@ fn _http_normalize_target(any path) str {
    "/" + target
 }
 
+fn _http_target_ok(any target) bool {
+   ;; RFC 9112 section 3: the request-target is a visible-byte sequence. SP,
+   ;; HTAB and CTLs end the request-line, so a strict proxy and a lenient
+   ;; origin would split "GET /a b HTTP/1.1" differently.
+   if !is_str(target) || target.len == 0 { return false }
+   mut i = 0
+   while i < target.len {
+      def c = load8(target, i) & 255
+      if c <= 32 || c == 127 { return false }
+      i += 1
+   }
+   true
+}
+
 fn _http_request(any method, any host, int port, any path, any data=0, any headers=0) str {
    if !net_is_token(method) { return "" }
    if !is_str(host) || host.len == 0 || net_has_ctl_header(host) { return "" }
+   mut body = ""
+   if data != 0 { body = is_str(data) ? data : f"{data}" }
+   mut target = _http_normalize_target(path)
+   if !_http_target_ok(target) { return "" }
    def fd = socket_connect(host, port)
    if fd < 0 { return "" }
    defer { close_socket(fd) }
    _ = socket_set_timeout_ms(fd, netctx.timeout_ms(30000))
-   mut body = ""
-   if data != 0 { body = is_str(data) ? data : f"{data}" }
-   mut target = _http_normalize_target(path)
-   if net_has_ctl_header(target) { return "" }
    mut b = Builder(512)
    b = builder_append(b, f"{method} {target} HTTP/1.1\r\n")
    mut host_hdr = host
@@ -313,8 +329,9 @@ fn _http_request(any method, any host, int port, any path, any data=0, any heade
    _http_read_all(fd, _HTTP_MAX_RESPONSE_BYTES)
 }
 
-fn http_parse_response(any raw) dict {
-   "Parses raw HTTP response into map with status, headers, and body."
+fn http_parse_response(any raw, any method="GET") dict {
+   "Parses raw HTTP response into map with status, headers, and body.
+   `method` applies HEAD response framing ; responses to HEAD never carry a body."
    mut out = _http_response_fields(raw)
    if !is_str(raw) { return out }
    def parsed_head = h1_parse_response_head(raw)
@@ -328,7 +345,12 @@ fn http_parse_response(any raw) dict {
    def headers = parsed_head.get("headers", _d.dict(16))
    mut parsed_body = body
    mut body_ok = true
-   if headers.has("transfer-encoding") {
+   def method_name = upper(to_str(method))
+   if method_name == "HEAD" || status == 204 || status == 304 || (status >= 100 && status < 200) {
+      ;; These responses carry no body regardless of Content-Length or
+      ;; Transfer-Encoding; framing headers describe the selected response.
+      parsed_body = ""
+   } elif headers.has("transfer-encoding") {
       def te = lower(strip(to_str(headers.get("transfer-encoding", ""))))
       if te != "chunked" {
          body_ok = false
@@ -363,7 +385,7 @@ fn http_request_raw(any method, any host, int port, any path, any data=0, any he
 
 fn _http_request_host(any method, any host, int port, any path, any data=0, any headers=0, bool parsed=false) any {
    def raw = _http_request(method, host, port, path, data, headers)
-   if parsed { return http_parse_response(raw) }
+   if parsed { return http_parse_response(raw, method) }
    raw
 }
 

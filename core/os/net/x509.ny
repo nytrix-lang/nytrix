@@ -722,9 +722,13 @@ fn x509_verify_chain_with_roots(list chain, list roots, str host, int now=0, str
             if net_bytes_eq(c["der"],root["der"]) && root["is_ca"] &&
             (!root.get("has_key_usage",false) || root.get("key_cert_sign",false)) &&
             now>=root["not_before"] && now<=root["not_after"] { trusted=true }
-            ;; Cross-signed certificates can represent a trusted anchor when
-            ;; the system store has the same subject and public key.
-            if !trusted && net_bytes_eq(c["subject"],root["subject"]) && root["is_ca"] &&
+            ;; A cross-signed CA may stand in for a trusted root when the
+            ;; system store holds the same subject and public key. Never let
+            ;; the peer leaf itself take this shortcut: its subject and SPKI
+            ;; are public data, so a self-signed copy would otherwise become
+            ;; a trust anchor for any host. Only a CA below the leaf may use
+            ;; it.
+            if !trusted && i > 0 && c["is_ca"] && net_bytes_eq(c["subject"],root["subject"]) && root["is_ca"] &&
             (!root.get("has_key_usage",false) || root.get("key_cert_sign",false)) &&
             now>=root["not_before"] && now<=root["not_after"] &&
             (root["path_len"]<0 || chain.len-2<=root["path_len"]) &&

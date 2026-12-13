@@ -1,0 +1,31 @@
+shape constant_time_order_and_uri_authority {
+  family "code/probes/net"
+  generator "regression"
+  features ["ct", "uri", "offline"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.ct (ct_lt, ct_le, ct_gt, ct_ge, ct_min, ct_max)
+use core.os.net.uri (uri_parse)
+
+def hi = 1000000000000000000
+def lo = 0 - hi
+
+;; Operands straddling zero are ordered by their sign bits, independent of the
+;; subtraction's sign.
+assert(ct_lt(lo, hi) == 1, "opposite-sign operands order by sign")
+assert(ct_lt(hi, lo) == 0, "reverse opposite-sign order")
+assert(ct_lt(-1, 1) == 1 && ct_lt(1, -1) == 0 && ct_lt(5, 5) == 0, "ordinary ordering")
+assert(ct_le(5, 5) == 1 && ct_ge(5, 5) == 1 && ct_gt(6, 5) == 1, "derived comparisons")
+assert(ct_min(lo, hi) == lo && ct_max(lo, hi) == hi, "min/max use the same order")
+
+;; A network URI with an authority but no host cannot be dialled.
+assert(!uri_parse("http:///path")["ok"], "http authority with no host is invalid")
+assert(!uri_parse("https:///path")["ok"], "https authority with no host is invalid")
+assert(uri_parse("file:///etc/hosts")["ok"], "file URI keeps its empty authority")
+assert(uri_parse("http://example.com/path")["ok"], "absolute http URI still parses")
+print("CT-URI-OK")
+NY
+  expect_message "CT-URI-OK"
+}
