@@ -1,7 +1,7 @@
 ;; One humanoid controller per world. Persistent effector handles (24..29),
 ;; xyz and weight (30..53), motor gain and grounding (54..55) travel with
 ;; snapshots and replays. The candidate pose lives after the query buffer.
-module core.math.physics.ik(bind,body,target,enable,solve,ground,stiffness,labels,look_at,update_look,look_axis)
+module core.math.physics.ik(centre_of_mass,balance,spine,bind,body,target,enable,solve,ground,stiffness,labels,look_at,update_look,look_axis)
 use core
 use core.math (sqrt,cos,sin)
 use core.math.physics.storage as st
@@ -186,6 +186,49 @@ fn _link(ptr w,ptr pose,int j,bool inward,bool motor) {
       write_f(w,j+19,read_f(w,54)*0.25)
       write_f(w,j+24,dx) write_f(w,j+25,dy) write_f(w,j+26,dz)
    }
+}
+
+fn centre_of_mass(ptr w) list {
+   "Mass-weighted centre of the rig bodies as [x, y, z, mass]; mass is 0 when none move."
+   def count=st.body_count(w)
+   mut sx,sy,sz,sm=0.0,0.0,0.0,0.0
+   mut i=1
+   while i<=count {
+      def a=st.body(i)
+      def inv=read_f(w,a+6)
+      if read_f(w,a+45)>0.0 && inv>0.0 {
+         def m=1.0/inv
+         sx+=m*read_f(w,a) sy+=m*read_f(w,a+1) sz+=m*read_f(w,a+2) sm+=m
+      }
+      i+=1
+   }
+   if sm<=0.0 { return [0.0,0.0,0.0,0.0] }
+   [sx/sm,sy/sm,sz/sm,sm]
+}
+
+fn balance(ptr w,f64 gain) bool {
+   "Pull the pelvis target so the centre of mass sits over the midpoint of the feet.
+   `gain` is the fraction of the horizontal error corrected per call (0..1)."
+   if !(gain>=0.0 && gain<=1.0) { return false }
+   def lf,rf,pelvis=body(w,3),body(w,4),body(w,0)
+   if !lf || !rf || !pelvis { return false }
+   def c=centre_of_mass(w)
+   if c[3]<=0.0 { return false }
+   def mx=0.5*(read_f(w,lf)+read_f(w,rf))
+   def mz=0.5*(read_f(w,lf+2)+read_f(w,rf+2))
+   def weight=read_f(w,33)
+   target(w,0,read_f(w,pelvis)+gain*(mx-c[0]),read_f(w,31),read_f(w,pelvis+2)+gain*(mz-c[2]),weight>0.0 ? weight : 1.0)
+}
+
+fn spine(ptr w,f64 gain) bool {
+   "Pull the head target over the pelvis so the spine stands upright.
+   `gain` is the fraction of the horizontal lean corrected per call (0..1)."
+   if !(gain>=0.0 && gain<=1.0) { return false }
+   def pelvis,head=body(w,0),body(w,5)
+   if !pelvis || !head { return false }
+   def weight=read_f(w,30+5*4+3)
+   target(w,5,read_f(w,head)+gain*(read_f(w,pelvis)-read_f(w,head)),read_f(w,head+1),
+      read_f(w,head+2)+gain*(read_f(w,pelvis+2)-read_f(w,head+2)),weight>0.0 ? weight : 1.0)
 }
 
 fn solve(ptr w,bool kinematic=false) bool {

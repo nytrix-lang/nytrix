@@ -50,6 +50,13 @@ fn motor(ptr w,int index,f64 target,f64 hz,f64 damping=1.0,f64 max_speed=8.0) bo
    true
 }
 
+fn torque_limit(ptr w,int index,f64 max_torque) bool {
+   "Bound the angular impulse a joint motor may apply (torque x step); 0 removes the bound."
+   if index<0 || index>=arena.joint_count(w) || max_torque<0.0 { return false }
+   write_f(w,arena.joint(w,index)+27,max_torque)
+   true
+}
+
 fn prepare(ptr w) {
    mut i=0
    while i<arena.joint_count(w) {
@@ -206,7 +213,10 @@ fn _solve(ptr w,int j,f64 h,bool project) {
          def ia,ib=read_f(w,a+27+k),read_f(w,b+27+k)
          def rel=read_f(w,b+20+k)-read_f(w,a+20+k)
          def error=kind==SWING_TWIST ? (spin-goal)*read_f(w,j+8+k) : rel-goal*read_f(w,j+8+k)
-         def torque=error/high(1e-12,ia+ib)
+         def cap=read_f(w,j+27)*h
+         def raw=error/high(1e-12,ia+ib)
+         ;; A torque drive is a motor with a bounded angular impulse per step.
+         def torque=cap>0.0 ? low(cap,high(-cap,raw)) : raw
          write_f(w,a+20+k,read_f(w,a+20+k)+ia*torque)
          write_f(w,b+20+k,read_f(w,b+20+k)-ib*torque)
          k+=1

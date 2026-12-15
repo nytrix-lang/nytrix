@@ -329,9 +329,9 @@ def cursor_arrow = window.create_standard_cursor(window.ARROW_CURSOR)
 def cursor_text = window.create_standard_cursor(window.IBEAM_CURSOR)
 def cursor_resize = window.create_standard_cursor(window.RESIZE_EW_CURSOR)
 def cursor_resize_ns = window.create_standard_cursor(window.RESIZE_NS_CURSOR)
-def body_advance = _measure_ui(int(_editor_get("font_body")), "0", 0.0)
-def small_advance = _measure_ui(int(_editor_get("font_small")), "0", 0.0)
-def modeline_advance = _measure_ui(int(_editor_get("font_modeline")), "0", 0.0)
+def body_advance = gfx.font_cell_advance(int(_editor_get("font_body")))
+def small_advance = gfx.font_cell_advance(int(_editor_get("font_small")))
+def modeline_advance = gfx.font_cell_advance(int(_editor_get("font_modeline")))
 _editor_values["FONT_BODY_ADV"] = body_advance >= 2.0 && body_advance <= float(int(_editor_get("font_body_size"))) * 2.0 ? body_advance : float(int(_editor_get("font_body_size"))) * 0.6
 _editor_values["FONT_SMALL_ADV"] = small_advance >= 2.0 && small_advance <= float(int(_editor_get("font_small_size"))) * 2.0 ? small_advance : float(int(_editor_get("font_small_size"))) * 0.6
 _editor_values["FONT_MODELINE_ADV"] = modeline_advance >= 2.0 && modeline_advance <= float(int(_editor_get("font_modeline_size"))) * 2.0 ? modeline_advance : float(int(_editor_get("font_modeline_size"))) * 0.6
@@ -1109,15 +1109,18 @@ fn _draw_icon(str name, f64 x, f64 y, f64 size, any tint=C_TEXT) int {
       return 0
    }
    def sprite = _editor_icon(name,size)
-   if !is_dict(sprite) || int(sprite["tex"])<0 { return 0 }
-   def uv = sprite["uv"]
-   def edge = float(sprite["px"])
-   def offset = (size - edge) * 0.5
-   def ink = sprite.get("tintable", false)
-   def gain = EDITOR_ICON_GAIN
-   ui_batch.draw_tex_uv(_snap_px(x + offset), _snap_px(y + offset), edge, edge, int(sprite["tex"]),
-      float(uv[0]), float(uv[1]), float(uv[2]), float(uv[3]),
-      ink ? float(tint[0]) : gain, ink ? float(tint[1]) : gain, ink ? float(tint[2]) : gain)
+   if !is_dict(sprite) { return 0 }
+   def int tex = int(sprite.get("tex", -1))
+   if tex < 0 { return 0 }
+   def list uv = sprite.get("uv", [0.0, 0.0, 1.0, 1.0])
+   def f64 edge = float(sprite.get("px", size))
+   def f64 offset = (size - edge) * 0.5
+   def bool ink = bool(sprite.get("tintable", false))
+   def f64 gain = EDITOR_ICON_GAIN
+   def list rgb = is_list(tint) ? tint : [1.0, 1.0, 1.0]
+   ui_batch.draw_tex_uv(_snap_px(x + offset), _snap_px(y + offset), edge, edge, tex,
+      float(uv.get(0, 0.0)), float(uv.get(1, 0.0)), float(uv.get(2, 1.0)), float(uv.get(3, 1.0)),
+      ink ? float(rgb.get(0, 1.0)) : gain, ink ? float(rgb.get(1, 1.0)) : gain, ink ? float(rgb.get(2, 1.0)) : gain)
    0
 }
 
@@ -1343,9 +1346,9 @@ fn _apply_editor_fonts() int {
    _editor_values["font_body"] = _load_editor_font(UI_FONT_CANDIDATES, int(_editor_get("font_body_size")))
    _editor_values["font_small"] = _load_editor_font(CHROME_FONT_CANDIDATES, int(_editor_get("font_small_size")))
    _editor_values["font_modeline"] = _load_editor_font(MODELINE_FONT_CANDIDATES, int(_editor_get("font_modeline_size")))
-   def body_advance = _measure_ui(int(_editor_get("font_body")), "0", 0.0)
-   def small_advance = _measure_ui(int(_editor_get("font_small")), "0", 0.0)
-   def modeline_advance = _measure_ui(int(_editor_get("font_modeline")), "0", 0.0)
+   def body_advance = gfx.font_cell_advance(int(_editor_get("font_body")))
+   def small_advance = gfx.font_cell_advance(int(_editor_get("font_small")))
+   def modeline_advance = gfx.font_cell_advance(int(_editor_get("font_modeline")))
    _editor_values["FONT_BODY_ADV"] = body_advance >= 2.0 && body_advance <= float(int(_editor_get("font_body_size"))) * 2.0 ? body_advance : float(int(_editor_get("font_body_size"))) * 0.6
    _editor_values["FONT_SMALL_ADV"] = small_advance >= 2.0 && small_advance <= float(int(_editor_get("font_small_size"))) * 2.0 ? small_advance : float(int(_editor_get("font_small_size"))) * 0.6
    _editor_values["FONT_MODELINE_ADV"] = modeline_advance >= 2.0 && modeline_advance <= float(int(_editor_get("font_modeline_size"))) * 2.0 ? modeline_advance : float(int(_editor_get("font_modeline_size"))) * 0.6

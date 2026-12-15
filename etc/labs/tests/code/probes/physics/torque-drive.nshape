@@ -1,0 +1,45 @@
+shape torque_drive {
+  family "physics"
+  generator "regression"
+  features [physics joints]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "TORQUE-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.storage as st
+use core.math.physics.joints as joint
+use core.math.physics.solver as solver
+use core.math.physics.bvh (read_f,write_f)
+
+;; A speed motor spins a body about z. An uncapped drive reaches the goal; a
+;; torque-limited drive reaches it more slowly, and the cap changes nothing
+;; once it is removed.
+fn spin_after(f64 cap,int steps) f64 {
+   def w=st.create(3)
+   write_f(w,8,0.0)
+   def base=st.add_body(w,0,1,0.0,0.0,0.0,0.05,0.05,0.05)
+   def id=st.add_body(w,1,2,1.0,0.0,0.0,0.1,0.1,0.1)
+   def a=st.resolve(w,id)
+   def row=joint.attach(w,base,id,joint.MOTOR,0,0.0,0.0,1.0,-0.5,0.5)
+   assert(row==0,"attach")
+   assert(joint.motor(w,row,2.0,6.0,1.0,3.0),"motor")
+   assert(joint.torque_limit(w,row,cap),"cap")
+   mut i=0
+   while i<steps { assert(solver.step(w),"step") i+=1 }
+   def v=read_f(w,a+22)
+   st.destroy(w)
+   v
+}
+assert(!joint.torque_limit(st.create(3),0,1.0),"no such joint")
+def free=spin_after(0.0,6)
+def capped=spin_after(0.0005,6)
+assert(free>0.2,"uncapped motor spins up")
+assert(capped>0.0 && capped<0.5*free,"capped motor lags the free one")
+assert(abs(spin_after(0.0,6)-free)<1e-12,"cap 0 removes the bound")
+print("TORQUE-OK")
+NY
+}

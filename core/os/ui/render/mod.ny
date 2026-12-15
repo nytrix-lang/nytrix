@@ -64,7 +64,7 @@ module core.os.ui.render(
    texture_size, draw_texture, draw_sprite, draw_underline, draw_squiggly_underline, create_cubemap, FONT_FILTER_DEFAULT, FONT_FILTER_NEAREST,
    FONT_FILTER_LINEAR, FONT_FILTER_BILINEAR, font_load, font_load_lcd, font_load_first, font_at_size, font_destroy,
    font_allow_color_fallback, _font_get, font_prepare, draw_text, draw_text_3d, measure_text,
-   font_line_height, font_ascent, mesh_load, mesh_create, mesh_create_cpu,
+   font_line_height, font_cell_advance, font_ascent, mesh_load, mesh_create, mesh_create_cpu,
    draw_text_centered, draw_text_centered_x, draw_text_pair,
    mesh_create_static, mesh_create_ex, mesh_create_indexed, mesh_create_cpu_part_from_raw,
    mesh_set_bounds, mesh_fit_world, mesh_fit_perspective, mesh_fit_camera, mesh_destroy,
@@ -9548,6 +9548,23 @@ fn font_line_height(int font) f64 {
    def f = _font_metric_source(font)
    if !f { return 0.0 }
    _font_metric_line_height(f)
+}
+
+fn font_cell_advance(int font, int cp=48) f64 {
+   "Pen advance the glyph atlas draws for `cp` (ASCII), in pixels. Hinted rasterizers round
+   it to whole pixels, so it can differ from `measure_text`; lay out monospace grids with this."
+   def font_id = _resolve_text_font(font)
+   def f = _font_get(font_id)
+   def fallback = measure_text(font, chr(cp))
+   if !f || cp < 0 || cp > 255 { return fallback.len > 0 ? float(fallback.get(0, 0.0)) : 0.0 }
+   _font_maybe_prime_string(font_id, chr(cp))
+   def glyphs_ptr = f.get("fast_glyphs", 0)
+   def page0 = glyphs_ptr ? load64(glyphs_ptr, 0) : 0
+   if page0 {
+      def g_off = ptr_add(page0, cp * 48)
+      if load32(g_off, 40) != 0 { return load32_f32(g_off, 0) }
+   }
+   fallback.len > 0 ? float(fallback.get(0, 0.0)) : 0.0
 }
 
 fn font_ascent(int font) f64 {

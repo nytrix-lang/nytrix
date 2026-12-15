@@ -1,6 +1,6 @@
 ;; Fixed arena. The first 64 bytes describe capacity, then fixed-size records
 ;; and 16-byte aligned payloads. A handle is a 1-based slot in this arena.
-module core.os.ui.render.framework.pool(create, release, reserve, write, touch, data, byte_size, version, dirty, uploaded, invalidate, guid, slot_count, Mesh, Meshlet, Bvh, Voxel, Texture)
+module core.os.ui.render.framework.pool(create, release, reserve, write, touch, data, byte_size, version, dirty, uploaded, invalidate, invalidate_all, dirty_count, guid, slot_count, Mesh, Meshlet, Bvh, Voxel, Texture)
 use core
 use core.tbuf (i64buf_load, i64buf_store)
 
@@ -85,4 +85,19 @@ fn uploaded(ptr p,int k,int stamp) bool {
 
 fn invalidate(ptr p,int k) {
    if _valid(p,k) { i64buf_store(p,8*k+5,0) }
+}
+
+fn invalidate_all(ptr p) int {
+   "Mark every slot as not uploaded, as after a lost device or a swapchain rebuild."
+   mut n=0
+   mut k=1
+   while k<=slot_count(p) { i64buf_store(p,8*k+5,0) n+=1 k+=1 }
+   n
+}
+
+fn dirty_count(ptr p) int {
+   mut n=0
+   mut k=1
+   while k<=slot_count(p) { if dirty(p,k) { n+=1 } k+=1 }
+   n
 }

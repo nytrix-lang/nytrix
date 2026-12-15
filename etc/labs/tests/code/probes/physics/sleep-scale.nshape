@@ -1,0 +1,49 @@
+shape sleep_scale {
+  family "physics"
+  generator "regression"
+  features [physics sleep]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 300
+  expect compile_and_run
+  expect_stdout "SLEEP-SCALE-OK"
+  source ny <<'NY'
+use core
+use core.math.physics.storage as st
+use core.math.physics.solver as solver
+use core.math.physics.bvh (read_f)
+
+;; Twelve separate stacks of six blocks (72 bodies plus their floors). Every
+;; stack must fall asleep on its own, and nudging one block must wake that
+;; island only, not the world.
+def w=st.create(96)
+mut tops=[]
+mut s=0
+while s<12 {
+   def x=float(s)*4.0
+   st.add_body(w,st.KINEMATIC,st.BOX,x,-0.25,0.0,1.5,0.25,1.5)
+   mut k=0
+   while k<6 {
+      def h=st.add_body(w,st.DYNAMIC,st.BOX,x,float(k)+0.5,0.0,0.5,0.5,0.5)
+      if k==5 { tops=tops.append(h) }
+      k+=1
+   }
+   s+=1
+}
+mut i=0
+while i<240 { assert(solver.step(w),"contact rows fit") i+=1 }
+assert(st.active_count(w)==0,"every stack sleeps")
+def rest=solver.checksum(w)
+i=0
+while i<30 { assert(solver.step(w),"step") i+=1 }
+assert(rest==solver.checksum(w),"no drift while all asleep")
+assert(st.velocity(w,tops[4],0.5,0.0,0.0),"nudge one stack")
+assert(solver.step(w),"wake step")
+assert(st.active_count(w)==6,"only the nudged island wakes")
+i=0
+while i<400 { assert(solver.step(w),"settle") i+=1 }
+assert(st.active_count(w)==0,"the woken island sleeps again")
+st.destroy(w)
+print("SLEEP-SCALE-OK")
+NY
+}

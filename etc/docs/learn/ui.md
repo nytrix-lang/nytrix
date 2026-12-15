@@ -407,7 +407,7 @@ These are local engine fixtures. The catalog combines original work with third-p
 | [Helmet](../../../etc/assets/models/test/Helmet.glb) | ctxwing · CC-BY-4.0, theblueturtle_ · CC-BY-NC-4.0 · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/DamagedHelmet/LICENSE.md) |
 | [Lamp](../../../etc/assets/models/test/Lamp.glb) | Eric Chadwick (Wayfair) · CC-BY-4.0 · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/StainedGlassLamp/LICENSE.md) |
 | [Lantern](../../../etc/assets/models/test/Lantern.glb) | sbtron (Microsoft) · CC0-1.0, Frank Galligan · CC0-1.0 · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/Lantern/LICENSE.md) |
-| [Mannequin](../../../etc/assets/models/test/Mannequin.glb) | Meridian museum project |
+| [Mannequin](../../../etc/assets/models/test/Mannequin.glb) | Prism museum project |
 | [Milky](../../../etc/assets/models/test/Milky.glb) | [Keenan Crane](https://www.cs.cmu.edu/~kmcrane/Projects/ModelRepository/), CC0 |
 | [Sofa](../../../etc/assets/models/test/Sofa.glb) | Eric Chadwick (Wayfair, LLC) · CC-BY-4.0 · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/GlamVelvetSofa/LICENSE.md) |
 | [Suzanne](../../../etc/assets/models/test/Suzanne.glb) | Blender Suzanne mesh |

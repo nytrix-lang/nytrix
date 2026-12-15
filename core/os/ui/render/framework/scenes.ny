@@ -1,6 +1,6 @@
 ;; Scene-owned identity. Stable IDs are two 32-bit words. Local indices and
 ;; kind form an injective low word within each canonical glTF source.
-module core.os.ui.render.framework.scenes(bind, id, entity, active_scene, clear)
+module core.os.ui.render.framework.scenes(bind, id, entity, active_scene, clear, snapshot, restore)
 use core
 use core.math.hash as hash
 
@@ -37,3 +37,31 @@ fn entity(dict scene,int node) int {
 }
 
 fn clear() { active_scene=nil }
+
+fn _deep(any x) any {
+   if is_list(x) {
+      mut out=[]
+      for item in x { out=out.append(_deep(item)) }
+      return out
+   }
+   if is_dict(x) {
+      mut out={}
+      for key in x.keys() { out[key]=_deep(x.get(key)) }
+      return out
+   }
+   x
+}
+
+fn snapshot(dict scene) dict {
+   "Deep copy of a scene's data (nodes, materials, identities) for undo or play-mode restore."
+   _deep(scene)
+}
+
+fn restore(dict scene, dict snap) dict {
+   "Replace the scene's contents in place from a snapshot; the snapshot stays reusable."
+   mut old=[]
+   for key in scene.keys() { old=old.append(key) }
+   for key in old { dict_remove(scene,key) }
+   for key in snap.keys() { scene[key]=_deep(snap.get(key)) }
+   scene
+}

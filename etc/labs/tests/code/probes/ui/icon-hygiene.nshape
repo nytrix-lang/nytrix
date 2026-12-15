@@ -1,0 +1,55 @@
+shape icon_hygiene {
+  family "ui"
+  generator "regression"
+  features [ui icons svg]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "ICON-HYGIENE-OK"
+  source ny <<'NY'
+use core
+use core.os.fs as fs
+use core.str as str
+
+;; Every icon is a 24x24 vector drawing painted either with `currentColor`
+;; (tinted by the theme) or with one of the shared semantic accents below. A new
+;; hard-coded colour must be added to this list on purpose, and the number of
+;; hard-coded icons may only go down.
+def accents = ["#22d3ee","#34d399","#38bdf8","#3b82f6","#4ade80","#60a5fa","#63dec5","#70ddcf","#78b6ff",
+   "#818cf8","#85d5ff","#86d698","#88d9ad","#8ccfff","#93b7d5","#93c5fd","#a78bfa","#b6a0ff",
+   "#b8a44e","#c084fc","#c3a7ff","#c6c6ca","#dbc979","#eab308","#f472b6","#f59e0b","#f87171",
+   "#facc15","#fb923c","#fbbf24","#ff8780","#ffcf80"]
+def dir = "etc/assets/images/icons"
+mut total = 0
+mut tinted = 0
+mut fixed = 0
+for f in fs.list_dir(dir) {
+   def name = to_str(f)
+   if !str.endswith(name, ".svg") { continue }
+   def r = file_read(dir + "/" + name)
+   assert(is_ok(r), "read " + name)
+   def text = to_str(unwrap(r))
+   total += 1
+   assert(str.str_contains(text, "viewBox=\"0 0 24 24\""), name + " is 24x24")
+   assert(!str.str_contains(text, "<text") && !str.str_contains(text, "<image") && !str.str_contains(text, "style="), name + " is plain vector paths")
+   mut hard = false
+   mut at = 0
+   while true {
+      def i = str.find(str._substr(text, at, text.len), "=\"#")
+      if i < 0 { break }
+      def start = at + i + 2
+      def hex = str.lower(str._substr(text, start, start + 7))
+      assert(accents.contains(hex), name + " uses an unlisted colour " + hex)
+      hard = true
+      at = start + 7
+   }
+   if str.str_contains(text, "currentColor") { tinted += 1 }
+   if hard { fixed += 1 }
+}
+assert(total == 152, "icon count changed: " + to_str(total))
+assert(tinted >= 48, "tinted icons only grow: " + to_str(tinted))
+assert(fixed <= 109, "hard-coded icons only shrink: " + to_str(fixed))
+print("ICON-HYGIENE-OK")
+NY
+}

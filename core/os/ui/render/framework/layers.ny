@@ -1,5 +1,5 @@
 ;; Callbacks are registered once. No transient event envelopes or list copies.
-module core.os.ui.render.framework.layers(create, push, close, dispatch, update, Input, Resize, NewFrameRendered)
+module core.os.ui.render.framework.layers(create, push, detach, close, dispatch, update, Input, Resize, NewFrameRendered)
 use core
 
 def int Input=1
@@ -14,6 +14,26 @@ fn push(dict stack, str name, any on_attach, any on_detach, any on_update, any o
    if on_attach && !on_attach() { return false }
    stack["layers"]=stack.get("layers").append([name,on_detach,on_update,on_event])
    true
+}
+
+fn detach(dict stack, str name) bool {
+   "Remove one layer and run its detach hook. Refused while events or updates are running."
+   if stack.get("closed",false) || stack.get("depth")!=0 { return false }
+   def list items=stack.get("layers")
+   mut i=0
+   while i<items.len {
+      if items[i][0]==name {
+         def hook=items[i][1]
+         mut kept=[]
+         mut k=0
+         while k<items.len { if k!=i { kept=kept.append(items[k]) } k+=1 }
+         stack["layers"]=kept
+         if hook { hook() }
+         return true
+      }
+      i+=1
+   }
+   false
 }
 
 fn dispatch(dict stack,int kind,int code,any payload) bool {
