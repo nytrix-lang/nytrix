@@ -11,15 +11,12 @@
  */
 #include <ctype.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-/*
- * string builder
- */
-
-#include "sb.h"
+#include "py2ny.h"
 
 /*
  * tokenizer
@@ -1937,7 +1934,7 @@ static void pny_parse_top(pny_t *p) {
   }
 }
 
-static int pny_convert(const char *src, size_t n, cny_sb_t *out) {
+int pny_convert(const char *src, size_t n, cny_sb_t *out) {
   pny_toks_t toks = {0};
   pny_lex(src, n, &toks);
   pny_t p;
@@ -1966,7 +1963,7 @@ static int pny_convert(const char *src, size_t n, cny_sb_t *out) {
  * selftest
  */
 
-static int py2ny_selftest(void) {
+int ny_py2ny_selftest(void) {
   static const char probe[] = "def classify(x):\n"
                               "    if x < 0:\n"
                               "        return -1\n"

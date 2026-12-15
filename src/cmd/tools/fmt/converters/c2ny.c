@@ -10,17 +10,15 @@
  */
 #include <ctype.h>
 #include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "code/lang/c/parser/parse.h"
 #include <nyr/text.h>
 
-/*
- * string builder
- */
-
-#include "sb.h"
+#include "c2ny.h"
 
 /*
  * tokenizer
@@ -3514,7 +3512,7 @@ static void cny_parse_top(cny_t *p) {
  * entry point
  */
 
-static int cny_convert(const char *src, size_t n, cny_sb_t *out) {
+int cny_convert(const char *src, size_t n, cny_sb_t *out) {
   cny_toks_t toks = {0};
   cny_lex(src, n, &toks);
   if (toks.failed) {
@@ -3725,9 +3723,9 @@ error:
  * smaller instruction vocabulary than the native backend.  Check the whole
  * module before writing it to disk so the caller never receives invalid NYR.
  */
-static int cny_convert_nyc_nyr(const char *src, size_t n,
-                               const char *input_path, cny_sb_t *out,
-                               char *err, size_t err_len) {
+int cny_convert_nyc_nyr(const char *src, size_t n,
+                        const char *input_path, cny_sb_t *out,
+                        char *err, size_t err_len) {
   char local_include[4096];
   const char *slash = strrchr(input_path, '/');
   size_t prefix = slash ? (size_t)(slash - input_path + 1) : 0;
@@ -4357,9 +4355,9 @@ static void cny_ny_print_simple(cny_sb_t *out, const nyr_func_t *f,
   cny_sb_add(out, "}\n\n");
 }
 
-static int cny_convert_nyc_ny(const char *src, size_t n,
-                              const char *input_path, cny_sb_t *out,
-                              char *err, size_t err_len) {
+int cny_convert_nyc_ny(const char *src, size_t n,
+                       const char *input_path, cny_sb_t *out,
+                       char *err, size_t err_len) {
   cny_sb_t intermediate = {0};
   if (cny_convert_nyc_nyr(src, n, input_path, &intermediate, err, err_len)) {
     free(intermediate.data);
@@ -4582,7 +4580,7 @@ static int cny_convert_nyc_ny(const char *src, size_t n,
  * focused round-trip regression: catches literal leaks, brace doubling,
  * missing statement newlines, broken const evaluation, and case fall-through
  */
-static int c2ny_selftest(void) {
+int ny_c2ny_selftest(void) {
   static const char probe[] = "#define BASE 10\n"
                               "int fact(int n) {\n"
                               "  int r = 1;\n"

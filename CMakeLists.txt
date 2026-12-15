@@ -2294,6 +2294,10 @@ function(nytrix_add_tool tool_target tool_name)
   if ("${tool_name}" STREQUAL "fmt")
     list(APPEND _tool_sources
       "${NYTRIX_ROOT}/src/cmd/tools/fmt/init.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/fmt/converters/sb.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/fmt/converters/c2ny.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/fmt/converters/py2ny.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/fmt/converters/convert.c"
       "${NYTRIX_ROOT}/src/base/process.c"
     )
   elseif ("${tool_name}" STREQUAL "perf")
