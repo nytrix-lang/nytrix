@@ -19,14 +19,14 @@ use core.os.ui.theme as appearance
 use core.os.ui.render.shared (color_u32)
 use core.os.ui.window.consts
 use core.os.ui.render (
-   BACKEND_MOCK, _font_get, color_pack, draw_rect, draw_rect_fast,
-   draw_rect_tex_uv, draw_text, draw_text_runs_flat_colors, font_prepare,
+   BACKEND_MOCK, _font_get, color_pack, font_prepare,
    get_active_backend, measure_text, reset_overlay_state, set_unlit,
    texture_bind, texture_bind_default, texture_create_rgba, texture_destroy,
    terminal_fast_text_supported, draw_terminal_line_fast_ptr, draw_text_glyph_fast,
    font_fast_glyph_present, font_fast_glyph_texture
 )
 
+use core.os.ui.render.viewer.batch as ui_batch
 use core.os.ui.window as uiw
 use core.os.ui.window.input
 use core.common as common
@@ -1569,14 +1569,14 @@ fn _kg_draw_stripe(dict vt,
       def v1, v2 = (iy1 - fit_y) / fit_h, (iy2 - fit_y) / fit_h
       def dx, dy = box_x + ix1, box_y + iy1
       def dw, dh = ix2 - ix1, iy2 - iy1
-      draw_rect_tex_uv(dx, dy, dw, dh, tex, u1, v1, u2, v2, 1.0, 1.0, 1.0, 1.0)
+      ui_batch.queue_rect_tex_uv(dx, dy, dw, dh, tex, u1, v1, u2, v2, 1.0, 1.0, 1.0, 1.0)
       return 0
    }
    def u1, u2 = float(img_col_start - 1) / float(total_cols), float(img_col_end) / float(total_cols)
    def v1, v2 = float(img_row - 1) / float(total_rows), float(img_row) / float(total_rows)
    def dx, dy = float(screen_x_cell) * cw + _px, screen_y_pix
    def dw, dh = float(img_col_end - img_col_start + 1) * cw, ch
-   draw_rect_tex_uv(dx, dy, dw, dh, tex, u1, v1, u2, v2, 1.0, 1.0, 1.0, 1.0)
+   ui_batch.queue_rect_tex_uv(dx, dy, dw, dh, tex, u1, v1, u2, v2, 1.0, 1.0, 1.0, 1.0)
    0
 }
 
@@ -1722,7 +1722,7 @@ fn _kg_draw_visible_images(dict vt,
                         def fit_w = float(iw) * sc
                         def fit_h = float(ih) * sc
                         def fit_x, fit_y = 0.0, 0.0
-                        draw_rect_tex_uv(dx + fit_x,
+                        ui_batch.queue_rect_tex_uv(dx + fit_x,
                            dy + fit_y,
                            fit_w,
                            fit_h,
@@ -1736,7 +1736,7 @@ fn _kg_draw_visible_images(dict vt,
                            1.0,
                            1.0)
                      } else {
-                        draw_rect_tex_uv(dx, dy, dw, dh, tex, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
+                        ui_batch.queue_rect_tex_uv(dx, dy, dw, dh, tex, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
                      }
                   }
                }
@@ -3639,8 +3639,8 @@ fn _vterm_draw_scrollbar(ptr st, int ro, int hist_len, int scroll_off, any vis, 
    def max_off = max(1.0, float(hist_len))
    def scroll_thumb = 1.0 - (vis / max_off)
    def thumb_y = py + (track_h - thumb_h) * scroll_thumb
-   draw_rect(sb_x, py, sb_w, float(wh), 0x22000000)
-   draw_rect(sb_x, thumb_y, sb_w, thumb_h, (scroll_off > 0) ? 0xDD999999 : 0x88999999)
+   ui_batch.queue_rect(sb_x, py, sb_w, float(wh), 0x22000000)
+   ui_batch.queue_rect(sb_x, thumb_y, sb_w, thumb_h, (scroll_off > 0) ? 0xDD999999 : 0x88999999)
 }
 
 fn _vterm_append_text_run(list runs, ptr builder, f64 x, f64 y, int fg) list {
@@ -3707,7 +3707,7 @@ fn _vterm_draw_cpu(dict vt, ptr st, int co, int ro, ptr g, list history, int his
          if abs_r==hit_row && c>=hit_first && c<=hit_last { rbg=hit_bg rfg=hit_fg }
          if sel_in_row && c >= sel_s && c <= sel_e { rbg = _blend_abgr_over(sel_bg, (rbg == 0) ? db : rbg) }
          def rx = floor(px + float(c) * cw + 0.5)
-         if rbg != db && rbg != 0 && (rbg & 0xFF000000) != 0 { draw_rect(rx, ry, cw, ch, rbg) }
+         if rbg != db && rbg != 0 && (rbg & 0xFF000000) != 0 { ui_batch.queue_rect(rx, ry, cw, ch, rbg) }
          if text_visible {
             if replay_cells == 0 { replay_x = rx replay_fg = rfg }
             replay_cells += 1
@@ -3749,11 +3749,11 @@ fn _vterm_draw_cpu(dict vt, ptr st, int co, int ro, ptr g, list history, int his
             def y = float(row_bars.get(i + 1, 0.0))
             def color = int(row_bars.get(i + 2, 0))
             def cells = int(row_bars.get(i + 3, 0))
-            draw_rect_fast(x, y + 8.0, min(max(3.0, float(cells) * 6.5), 4096.0), 2.0, color)
+            ui_batch.queue_rect(x, y + 8.0, min(max(3.0, float(cells) * 6.5), 4096.0), 2.0, color)
             i += 4
          }
       } else {
-         draw_text_runs_flat_colors(f_reg, text_runs)
+         ui_batch.queue_text_runs_flat_colors(f_reg, text_runs)
       }
    }
    if load8(st, OFF_CURSOR_VISIBLE) != 0 && scroll_off == 0 && !sel_active {
@@ -3772,12 +3772,12 @@ fn _vterm_draw_cpu(dict vt, ptr st, int co, int ro, ptr g, list history, int his
          def cur_bg = _vterm_cursor_color(vt, "cursor_bg", 0xffffffff)
          if cursor_style == 3 {
             def uh = max(2.0, floor(ch * 0.12 + 0.5))
-            draw_rect(rx, ry + ch - uh, cw, uh, cur_bg)
+            ui_batch.queue_rect(rx, ry + ch - uh, cw, uh, cur_bg)
          } elif cursor_style == 2 {
             def bw = max(2.0, floor(cw * 0.12 + 0.5))
-            draw_rect(rx, ry, bw, ch, cur_bg)
+            ui_batch.queue_rect(rx, ry, bw, ch, cur_bg)
          } else {
-            draw_rect(rx, ry, cw, ch, cur_bg)
+            ui_batch.queue_rect(rx, ry, cw, ch, cur_bg)
          }
       }
    }
@@ -3852,14 +3852,17 @@ fn draw(dict vt, any ww, any wh) any {
    def replay_bars = get_active_backend() == BACKEND_MOCK &&
    common.env_truthy("NYTRIX_UI_REPLAY") &&
    (mock_text_mode == "bar" || mock_text_mode == "bars")
-   set_unlit(true)
-   if get_active_backend() != BACKEND_MOCK { texture_bind_default() }
-   draw_rect(px, py, ww, wh, db)
+   if !ui_batch.packet_recording() {
+      set_unlit(true)
+      if get_active_backend() != BACKEND_MOCK { texture_bind_default() }
+   }
+   ui_batch.queue_rect(px, py, ww, wh, db)
    ;; Keep VTerm on the shared batched text path. The packed atlas line path
    ;; corrupts terminal glyphs on both GL and Vulkan backends.
    _vterm_draw_cpu(vt, st, co, ro, g, history, hist_len, scroll_off, scroll_frac_r, cw, ch, wh, px, py, f_reg, gy_reg, db, replay_bars)
    _kg_draw_visible_images(vt, co, ro, g, history, hist_len, scroll_off, scroll_frac_r, cw, ch, wh)
    _vterm_draw_scrollbar(st, ro, hist_len, scroll_off, vis, ww, wh, px, py)
+   if !ui_batch.packet_recording() { ui_batch.flush() }
    vt
 }
 
