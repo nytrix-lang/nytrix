@@ -1,0 +1,53 @@
+shape nan_float_compare_is_unordered {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 float compare]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "NAN-FLOAT-COMPARE-OK"
+  source ny <<'NY'
+use core
+use core.tbuf
+def b = f64buf_new(6)
+f64buf_store(b, 0, 0.0)
+f64buf_store(b, 1, 1.0)
+mut big = 1.0
+mut q = 0
+while q < 2000 { big = big * 10.0
+ q += 1 }
+f64buf_store(b, 2, (f64buf_load(b, 0) + big) - big)
+f64buf_store(b, 3, 5.0)
+f64buf_store(b, 4, -2.0)
+f64buf_store(b, 5, big)
+;; Every ordered comparison, as a branch, as a stored value and against
+;; another loaded value. b[2] is inf - inf = NaN.
+mut code = 0
+mut i = 0
+while i < 6 {
+   def v = f64buf_load(b, i)
+   mut k = 0
+   while k < 6 {
+      def w = f64buf_load(b, k)
+      mut m = 0
+      if v == w { m += 1 }
+      if v < w { m += 2 }
+      if v <= w { m += 4 }
+      if v > w { m += 8 }
+      if v >= w { m += 16 }
+      def eq = v == w
+      def lt = v < w
+      def le = v <= w
+      if eq { m += 32 }
+      if lt { m += 64 }
+      if le { m += 128 }
+      if !(v < w) { m += 256 }
+      code = (code * 131 + m) % 1000000007
+      k += 1
+   }
+   i += 1
+}
+assert(code == 562733435, "nan compare code: " + to_str(code))
+print("NAN-FLOAT-COMPARE-OK")
+NY
+}

@@ -1,0 +1,33 @@
+shape and_mul_demanded_bits_drops_inner_mask {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 peephole demanded-bits]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "AND-MUL-DEMANDED-OK"
+  source ny <<'NY'
+;; `((t & M) * n) & M` with M = 2^k - 1 drops the inner mask (the low k bits
+;; of a product depend only on the low k bits of its operands). The rewrite
+;; must not fire when the product's high bits are also read (keep_high).
+use core
+fn low16_mix(int t, int n) int {
+   ;; (t & M) * n & M == (t * n) & M for M = 2^k - 1
+   ((t & 0xffff) * n) & 0xffff
+}
+fn keep_high(int t, int n) int {
+   ;; the product's high bits are also used: the inner mask must stay
+   def p = (t & 0xff) * n
+   (p & 0xff) * 1000003 + (p >> 8)
+}
+mut acc = 0
+mut i = 1
+while i < 200000 {
+   def t = i * 2654435761 + 12345
+   acc = (acc * 31 + low16_mix(t, 40503 + i) + keep_high(t, i * 977)) % 1000000007
+   i += 1
+}
+assert(acc == 220214164, "masked products: " + to_str(acc))
+print("AND-MUL-DEMANDED-OK")
+NY
+}

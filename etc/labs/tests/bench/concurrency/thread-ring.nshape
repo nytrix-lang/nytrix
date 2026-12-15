@@ -17,6 +17,9 @@ use core.os.thread
 
 def N = 8
 def HOPS = 1000
+;; One cache line per slot: workers write their own slot, so sharing a line
+;; makes every hop an invalidate.
+def SLOT = 64
 
 fn ring_worker(ptr ctx) int {
    def slots = load64(ctx, 0)
@@ -29,33 +32,34 @@ fn ring_worker(ptr ctx) int {
    def next_mu = load64_i(mus, next * 8)
    while true {
       __mutex_lock64(own_mu)
-      def int t = load64_i(slots, id * 8)
+      def int t = load64_i(slots, id * SLOT)
       if t == 0 {
          __mutex_unlock64(own_mu)
          continue
       }
-      store64_i(slots, 0, id * 8)
+      store64_i(slots, 0, id * SLOT)
       __mutex_unlock64(own_mu)
 
       __mutex_lock64(next_mu)
       if t == -1 {
-         store64_i(slots, -1, next * 8)
+         store64_i(slots, -1, next * SLOT)
          __mutex_unlock64(next_mu)
          store64_i(ctx, hops, 24)
          return 0
       }
       hops += 1
       if t == 1 {
-         store64_i(slots, -1, next * 8)
+         store64_i(slots, -1, next * SLOT)
       } else {
-         store64_i(slots, t - 1, next * 8)
+         store64_i(slots, t - 1, next * SLOT)
       }
       __mutex_unlock64(next_mu)
    }
    hops
 }
 
-def slots = i64buf_new(N)
+;; eight i64 per slot keeps one cache line between neighbouring workers
+def slots = i64buf_new(N * 8)
 def mus = i64buf_new(N)
 def handles = i64buf_new(N)
 def contexts = malloc(N * 32)
@@ -124,7 +128,9 @@ static int64_t now_ns(void) {
 #define HOPS 1000
 
 static pthread_mutex_t mu[N];
-static int64_t slots[N];
+/* one cache line per slot, matching the Ny side (SLOT = 64 bytes / 8) */
+#define SLOT_I64 8
+static int64_t slots[N * SLOT_I64];
 struct ring_context {
   int64_t *slots;
   pthread_mutex_t *mus;
@@ -140,22 +146,22 @@ static void *worker(void *arg) {
   long hops = 0;
   for (;;) {
     pthread_mutex_lock(&mus[id]);
-    int64_t t = slots[id];
+    int64_t t = slots[id * SLOT_I64];
     if (t == 0) {
       pthread_mutex_unlock(&mus[id]);
       continue;
     }
-    slots[id] = 0;
+    slots[id * SLOT_I64] = 0;
     pthread_mutex_unlock(&mus[id]);
 
     pthread_mutex_lock(&mus[next]);
     if (t == -1) {
-      slots[next] = -1;
+      slots[next * SLOT_I64] = -1;
       pthread_mutex_unlock(&mus[next]);
       return (void *)(uintptr_t)hops;
     }
     hops++;
-    slots[next] = (t == 1) ? -1 : t - 1;
+    slots[next * SLOT_I64] = (t == 1) ? -1 : t - 1;
     pthread_mutex_unlock(&mus[next]);
   }
 }
@@ -165,7 +171,7 @@ int main(void) {
   struct ring_context ctx[N];
   for (int i = 0; i < N; i++) {
     pthread_mutex_init(&mu[i], NULL);
-    slots[i] = 0;
+    slots[i * SLOT_I64] = 0;
     ctx[i] = (struct ring_context){slots, mu, i};
   }
   int64_t launch0 = now_ns();

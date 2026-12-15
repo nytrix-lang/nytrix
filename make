@@ -6695,6 +6695,30 @@ def _gate_source_changes(paths, before):
     return changed
 
 
+def check_pass_switches(build_root: Path) -> int:
+    """Fail when a changed backend pass has no NYTRIX_NO_* kill switch.
+
+    The rule is enforced by `ny-test check-pass-switches`, which exempts the
+    legacy pass files that predate the convention. Skipped when the test binary
+    is not built, so `./make check` on a fresh tree still works.
+    """
+    exe = build_root / "ny-test"
+    if not exe.exists():
+        kv("pass switch gate", "skipped (ny-test not built)")
+        return 0
+    proc = subprocess.run([str(exe), "check-pass-switches"], cwd=ROOT,
+                          text=True, capture_output=True, check=False)
+    if proc.returncode == 0:
+        kv("pass switch gate", (proc.stdout or "ok").strip())
+        return 0
+    if proc.stdout:
+        sys.stderr.write(proc.stdout)
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+    kv("pass switch gate", "failed", code="err")
+    return proc.returncode
+
+
 def check_source_hygiene() -> int:
     """Reject accidental binary source and temporary print-debugging probes."""
     source_roots = (ROOT / "src", ROOT / "core", ROOT / "etc" / "labs" / "tests")
@@ -9672,6 +9696,9 @@ def main() -> int:
             kv("check reports", report_label)
             step("check source hygiene")
             rc = check_source_hygiene()
+            if rc == 0:
+                step("check pass kill switches")
+                rc = check_pass_switches(build_root)
             if rc == 0:
                 rc = run_check_tool(build_root, active_kind, "tidy", ["--tidy"], report_dir)
             if rc == 0:

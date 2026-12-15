@@ -7,8 +7,6 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Measurements
 and local artifacts, where mentioned, describe validation performed for that
 release rather than a fresh run of the current checkout.
 
-## [Unreleased]
-
 ## [0.11.0] - 2026-12-13
 
 - **Compiler & NYR/x86-64:** faster `-O3` codegen and compilation across
@@ -39,16 +37,27 @@ release rather than a fresh run of the current checkout.
   (seam crossing, head gaze aiming, ordered replay), expanded glTF
   mesh/animation/camera/scene loading, native Studio editor inside the render
   framework, Midnight Violet default theme + 4 shared themes, asset file
-  finder, display-zoom scaling, and vterm scrollback.
+  finder, display-zoom scaling, and vterm scrollback. The animated museum scene
+  went from about 0.25 to about 20 frames per second (headless Vulkan): morph,
+  pose, visibility, light and draw work now touches only what animates.
 - **Fuzzing, formatting & build:** migrated native fuzz kernel and grammar
   mutator suites, lossless Ny lexer and compiled `ny-fmt-structure` worker,
   shared `nyr_core` object library, on-demand `ny-backend-test` binary, and
-  modular `src/cmd/tools/fmt/c/` tools.
+  modular `src/cmd/tools/fmt/converters/c/` tools.
 
 <details>
 <summary>Details</summary>
 
-- Development period: 2026-12-06–2026-12-13 (`4ae28c6a..6df6dbd5`).
+- Development period: 2026-12-06–2026-12-13 (`4ae28c6a..24351b78`).
+- 172 commits (57 perf, 54 fix, 26 feat, 13 refactor, 7 style, 5 chore, 4
+  test, 4 docs, 1 build, 1 ci); 1045 files changed, +84865 / -25420 lines.
+- Tests: 84 fixture files added, 11 removed; standard library: 66 modules
+  added, 2 removed.
+- Largest areas of change: backend: optimizer passes (57 files, +19468/-2936);
+  stdlib: UI / render / engine (83 files, +15817/-1099); src: other (82 files,
+  +9604/-2424); tests (275 files, +8034/-2654); etc: other (257 files,
+  +1685/-8455); stdlib: math / crypto / parsers (79 files, +7595/-688); tools
+  and CLI (28 files, +6340/-930); stdlib: networking (33 files, +2912/-1913).
 
 ### Added
 
@@ -69,6 +78,20 @@ release rather than a fresh run of the current checkout.
 - Lossless Ny lexer (`ny-fmt`) and cached `ny-fmt-structure` source analysis
   worker; typed-ptr `f32` load/store support and real encoder byte +
   disassembly output under `--emit asm`.
+- `NYTRIX_RUNTIME_FRAME_POINTERS=1` keeps frame pointers in the optimized
+  AOT runtime (own runtime cache key) so `perf --call-graph=fp` attributes
+  runtime samples to their Nytrix callers.
+- `axpy_strided3_f32` strided multiply-add primitive (runtime raw/tagged
+  pair, `core` wrapper) used for bulk morph-target application, alongside
+  `copy_strided32`, `fill_strided32`, `normalize_strided3_f32` and
+  `copy_uint_strided` for glTF vertex and index packing.
+- `NYTRIX_REGALLOC_CERT=1` re-verifies the register assignment the x86-64
+  encoder emits, after its own recoloring passes, in the spirit of certified
+  graph colouring (Dold et al., CP 2026): legal colours, no two live values in
+  one register, and loop homes checked by interference on the machine IR. It
+  passes on every bench source; the `regalloc-certificate` fixture runs it.
+- Bench report gates list per-fixture gaps and link per-fixture artifacts;
+  `ny-lint` embeds optional C oracles and parses its database safely.
 - Missing `NYIR_EFFECT_*` runtime summaries (`rt_ptr_add/sub/_i64`,
   `rt_load32_f64`/`rt_store32_f64`, `rt_str_*`, `rt_malloc_i64`,
   `rt_calloc_raw_i64`, `rt_zalloc_raw`, FENV/ALLOCATION alignment) gated by
@@ -87,11 +110,74 @@ release rather than a fresh run of the current checkout.
 - Seeded the fallback PRNG once from OS CSPRNG (`/dev/urandom` / Windows
   entropy) on first use rather than a fixed compile-time seed while keeping
   deterministic `rt_srand()`.
+- Unified environment flag parsing in `src/base`, typed the builtin
+  attribute callbacks, shortened the rounded-rect shader filename, and
+  reformatted C sources and comments repo-wide.
+- Engine scroll zoom scales the field of view by a constant ratio per notch
+  and eases toward it with frame-time-independent damping (`NY_UI_ZOOM_EASE=0`
+  applies it at once); uncaptured mouse look clamps spikes in proportion to
+  the frame time instead of dropping motion beyond 60 px on slow frames.
+- The engine starts on the bare viewport with the F1 editor closed;
+  `NY_UI_START_EDITOR=1` opens it at startup for scene-less runs.
+- x86-64 register allocation: a carried value whose predecessor segment an
+  encoder eviction recolored now reloads its home instead of trusting a
+  register that no longer holds it (`sha256` in `bench/pbkdf2`; switch
+  `NYTRIX_NO_CARRIED_COLOR_REPAIR`).
+- `towers`, `call-chain`, `knucleotide` (algorithms) and `inline` take their
+  seed from a runtime-opaque `NYTRIX_BENCH_*` value on both the Ny and C sides
+  (defaults keep the checksums), so they measure runtime work instead of
+  NYR/LLVM folding the whole program into a constant (`LOW` rows). Rows where
+  a route finishes under the 100 ns timer floor beside a measurable reference
+  with the same checksum show the bound `<0.01x` instead of `—`; gates and
+  geomeans still exclude them.
+- `ny-test bench-compare` / `bench-gate` key rows as `group/name`, so
+  reports with same-named fixtures in two groups (`pbkdf2`) can be gated.
+- The odd-residue native fixture compiles its nested program without shared
+  core bytecode when run outside `./make check`.
+- The measurements page (`spec/stats.md`) gained "Optimizer roadmap and measured status": how to
+  split a gap between runtime, language and codegen, how to read the
+  module-wide spill and vector counters, the vectorizer's measured value
+  (1.129x geomean over 46 fixtures, concentrated in four) and rejection
+  taxonomy, and the unscheduled allocator, alias and code-motion work with its
+  switch names and the register-allocation certificate rule.
+- The measurements page records three measured dead ends on `qrsyndrome` and
+  `nqueens` (a wrapping counter for an invariant-offset modulo: 40.1M to 33.6M
+  instructions but 9.4M to 10.4M cycles; a fallthrough layout for `x != 0`
+  bodies: 1.6M fewer instructions, about 3% slower; dead literal and `not`
+  encodings: no measurable change), and what remains of both gaps.
+- Specified the sign of `%` for ints and BigInts; documented the public fuzz
+  APIs; trimmed the README.
 - Normalized `etc/labs/` benchmark scoreboards and overall gate reporting so
   serial confirmation medians update stored rows and `overall` reports the
   true worst `>=1ms` `NYR/LLVM` fixture.
 
+### Fixed
+
+Found by differential fuzzing (about 1,800 random loop programs compiled at `-O0`, `-O3` and both LLVM routes and compared); each has a fixture, a kill switch and a mutation check, and none changes the code of any benchmark.
+
+- `loop_last_overwrite` collapsed a loop to its last trip but dropped the header's extra run, so a value computed from the loop variable in the header and read after the loop was one step stale (`t = i - 2` printed 28, not 29). It now declines such loops. Fixture `last-overwrite-header-exit`; `NYTRIX_NO_LAST_OVERWRITE_HEADER_CHECK=1` restores the old behaviour.
+- `outer_loop_vectorize` inserted a branch into the vector prologue of a conditional preheader and so hijacked the fallthrough into the other copy of an unswitched loop; `-O3` always ran the wrong arm (523780 instead of 7). Fixture `unswitch-outer-vec-dispatch`; `NYTRIX_NO_OUTER_VEC_FALLTHROUGH_CHECK=1`.
+- `phiopt` turned a phi into a copy of a value defined later in program order (the vectorizer appends its blocks at the end), so `-O3` failed to compile with `invalid unary value operand`. Fixture `phiopt-copy-program-order`; `NYTRIX_NO_PHIOPT_TEXT_ORDER=1`.
+- Value-range analysis could creep one step per visit around a cyclic recurrence and never settle, so the LLVM route hung compiling a nine-line function. Ranges now widen after 1024 changes. Fixture `vrp-range-creep-terminates`; `NYTRIX_NO_VRP_CHANGE_CAP=1`.
+- `polyhedral_nest` tagged the increment of a loop that never runs with the range `[start, last]`, which contradicts its operands and made the LLVM route fail to compile. Fixture `poly-nest-zero-trip-range`; `NYTRIX_NO_POLY_BODY_RANGES=1`.
+- When the register-allocating encoder rejected the program entry, the direct encoder that took over never called `_ny_aot_set_args`, so `argc()` was 0 and `def int z = argc() - 1` was -1 in the built executable. Fixture `probes/entry/entry-fallback-argc`; `NYTRIX_NO_ENTRY_FALLBACK_ARGS=1`.
+- `loop_vectorize` rewrote the loop counter's update `i + 1` to `i + vf`, but when `a[i + 1]` shared that value (the two sums are merged) the index read `i + vf` too, so `t += c[i + 1]` summed `c[i + 4]` and dropped three elements per lane at `-O3` (68128 instead of 68320). It now declines a loop whose counter update is read by code that is not rewritten for the vector form. Fixture `vec-iv-update-index`; `NYTRIX_NO_VEC_IV_UPDATE_USES=1`.
+
 ### Performance
+
+- A `t % C` followed by `t / C` a few instructions later (a store between them) computes one quotient: `pidigits` 6.16 → 5.86 µs. `NYTRIX_NO_DIVREM_CONST_WINDOW=1` disables it.
+
+- Signed `%` and `/` by a constant skip the sign fix-up, and use 32-bit division when it fits, for a value carried through a loop nest (`seed = (seed * a + b) % m`): `sha256` 596 → 525 µs, `havlak` 2.87 → 2.73 ms. `NYTRIX_NO_DIVIDEND_NONNEG_NEST=1` disables it.
+
+- x64: `x*{3,5,9} + k` becomes a single `lea` also when only the low 32 bits of the sum are used (a sum feeding a mask): `currying` 19.51 → 15.67 µs, `mixed-static-island` 30.46 → 24.40 µs, both level with clang. `NYTRIX_NO_X64_MUL_ADD_LEA_NARROW=1` disables it.
+
+- NYR x86-64: `a[i] = a[i] + x` with a loop-counter update between the add and the store now becomes one read-modify-write on memory; `string/knucleotide` 81 -> 77 µs (-4.7%, pinned, median of 15), checksum identical. `NYTRIX_NO_RMW_STORE_HOIST=1` disables it.
+
+- NYR AVX2 vectorizer: a sum reduction with a long body (5-16 vector ops) unrolls 2x when the trip count splits into two-vector steps; `memory/bitcount` 2.26 -> 2.11 ms (-7%, the only bench fixture whose code changes), checksum identical. `NYTRIX_NO_VEC_UNROLL_WIDE_SUM=1` disables it.
+
+- NYR AVX2 vectorizer: `i64` remainder by a constant vectorizes as `x - (x / C) * C`, including memory-free reductions over the induction variable (`r += (i + seed) % 501`); `call-chain` 630 -> 338 µs, `inline` 71 -> 36 µs (15 alternating runs), checksums identical; no other bench fixture moves. `NYTRIX_NO_VEC_CONST_MOD=1` disables it.
+
+- NYR x86-64: the unsigned-compare fusion now follows single-predecessor block chains, so `x >= 0 && x < W && y >= 0 && y < H` drops the sign-bias XOR and its two pinned constants; `fhourstones` 1150 -> 1106 µs (the only bench fixture whose code changes), checksum identical. `NYTRIX_NO_UNSIGNED_CMP_CHAIN=1` disables it.
 
 - **NYIR passes & loops:** `iv_elim` loop-invariant additive accumulator
   folding, single-trip loop collapse (`NYTRIX_NO_SINGLE_TRIP`),
@@ -109,6 +195,139 @@ release rather than a fresh run of the current checkout.
   scalar VEX `vzeroupper` elimination, `FNMADD` encoding, memory add-imm RMW
   folding, scalarized AVX2 gather via `vpand`, and `NYIR_COPY` / value-table
   sizing speedups.
+- **More NYIR passes:** `iv_merge` after `addr_reassoc` and `gvn_pre`;
+  reassociation of `NO_OVERFLOW` adds on loop-carried chains; residue IVs for
+  invariant-scaled remainders and odd-residue `%`; join-load folding and
+  jump-threading fixes; switch-table arm sinking and compare-to-select
+  sinking; CSE of identical vector splats and of unrolled address offsets onto
+  a shared base; unrolling of call loops whose work is an IV-only slice; DSE
+  through loop-PHI roots and packed i64 stores; LICM skipped without a
+  backedge (`NYTRIX_LICM_HOLD_ADDR`); a size cap for `loop_unroll_ssa`.
+- **More x86-64:** cold blocks sunk past `br_if` latches, no `vzeroupper` in
+  VEX-encoded scalar float blocks, one-`mov` small literals, dead splat
+  publishes skipped, frame bases folded into LEA with resident address reuse,
+  a shared immediate-fold map with a reworked loop-GPR home policy, operand
+  fusions with indexed RLE disjointness, and trimmed loop rotation, register
+  allocation and encodings.
+- **Compile speed:** slab-allocated CFG, pre-filtered loop clones and
+  table-driven metadata, value-numbering tables sized per function, no AST
+  clone for single-shot compiles, a lighter native prepare step, and exact
+  string-builder reserves without dead `strlen` calls.
+- **3D engine (museum scene, about 0.25 to 20 fps):** morph targets repack only
+  the morphing primitives through a recorded plan, using bulk strided
+  multiply-adds instead of per-vertex accessor reads; world matrices,
+  visibility and light poses recompute only nodes under animated ones; only
+  animated, skinned or material-animated parts are revisited each frame; part
+  draw matrices and world boxes are cached per part and uploaded as raw f32;
+  animation clips are sampled with channel-sized tables and an indexed
+  merge. Vulkan mesh pipelines are cached again (they were rebuilt on every
+  draw), pipeline binds skip diagnostics and known-pipeline scans when
+  already bound, and the runtime dict registry grows instead of saturating at
+  64k entries.
+- **Engine draw and text (museum scene):** static glTF parts are drawn from a
+  GPU part slab in opaque, optical and blended ranges, and only animated or
+  skinned parts take the per-part CPU path; the performance HUD reports GPU,
+  dynamic and culled part counts and simulation time. Plain ASCII labels are
+  measured and drawn straight from the glyph atlas when the shaper leaves the
+  string unchanged (decided once per font and string), so kerned pairs and
+  ligatures still go through the shaper.
+- **Vector functions keep their float loop registers, and repeated fills
+  vectorize:** a function containing any vectorized loop used to allow one
+  loop-pinned scalar float for the whole function, so a float accumulator in
+  another loop lived in a stack slot (a store and reload per iteration); it
+  now allows four (`NYTRIX_VEC_LOOP_FPR_MAX`, `1` restores the old limit; six
+  measured slower). Stores of a loop-invariant value in a loop nested inside
+  another loop now vectorize as splat stores (`NYTRIX_NO_VEC_INVARIANT_STORE`);
+  one-off setup fills stay scalar because they gained nothing and shifted
+  sssp and stringsearch. Across all 110 bench fixtures, the 10 whose code
+  changed kept identical checksums: `dgemm` 38.4 to 27.0 us, `page-rank` 6.55
+  to 5.01 us (now ahead of gcc's 4.97), `spectral` 43.4 to 36.9 us, the rest
+  within 0.7%. Fixture `vec-invariant-store` (mutation-checked).
+- **Shift-over-add reassociation in loop recurrences:** `ilp_reassociate`
+  rewrites `((x + b) << k) + c` as `(x << k) + ((b << k) + c)` when `x` is the
+  loop-carried leaf, folding nested constant shifts, so a bit-packing chain
+  `acc = (acc << 1) + bit` repeated six times becomes `acc << 6` plus an
+  independent tree of the bits. `float-cmp-oracle` 15.4 to 13.0 us (now ahead
+  of clang's 13.7); it is the only bench fixture whose code changed.
+  Switch `NYTRIX_NO_ILP_SHL_ADD`, fixture `ilp-shl-add` (mutation-checked,
+  includes a chain that wraps past 2^64).
+- **Scalar floats stay in registers in functions that call sin/cos:** any
+  x87 `sin`/`cos` used to switch the whole function's floats to stack homes;
+  the trig encoder now stages a register-resident operand through the
+  result's home instead. `fft` 14.6 to 9.0 us (ahead of the LLVM route's 12.2
+  and gcc's 12.0), the only bench fixture whose code changed. Switch
+  `NYTRIX_NO_FP_TRIG_FAST`, fixture `x87-trig-fp-registers` (mutation-checked).
+  Found by Neon from a pack of the fft source and both routes' assembly.
+- **Invariant subtraction reassociation before post-vectorize LICM:**
+  `inv1 + (inv2 - var)` becomes `(inv1 + inv2) - var` for scalar and packed
+  i64 (and the packed `inv1 + (var + inv2)` form joins the scalar one), so the
+  invariant sum is hoisted. `cd` 1.216 to 1.130 ms, `povray` 1.395 to 1.290 ms,
+  `binary` and `viterbi` about 1% faster, identical checksums. Switch
+  `NYTRIX_NO_LICM_INV_SUB_REASSOC`, fixture `licm-inv-sub-reassoc`
+  (mutation-checked). Proposed by Neon from cd's vector loop.
+- **Quotient and remainder share one division across stores:** the
+  `strength_reduce` pairing of `n / d` with `n % d` stopped at any memory
+  effect, so `store(a, i, cur / m); rem = cur % m` paid two `idiv`s. Both
+  operations read only SSA values and the shared quotient sits where the first
+  one trapped, so only control flow ends the window now. `pidigits` 8.2 to
+  6.4 us (LLVM route 5.4), the only bench fixture whose code changed. Switch
+  `NYTRIX_NO_DIVREM_ACROSS_EFFECTS`, fixture `divrem-share-across-stores`
+  (mutation-checked).
+- **Non-negative dividends drop the signed fix-up:** `overflow_check_elim`
+  proves `x % C` and `x / C` (C > 1 constant) have `x` in [0, 2^63) with an
+  interval evaluation that assumes a loop accumulator fed only by the
+  remainder stays in [0, C-1] (the induction closes when the dividend cannot
+  overflow), and feeds proven ranges into later remainders. Such operations
+  skip `sar 63; sub` on the critical path, and take the existing U31 path when
+  the bound fits. `licm-math` 4.38 to 4.06 ms, `loop` 1.10 to 1.02 ms,
+  `float-cmp-oracle` 12.9 to 12.0 us, `time-profile` -6%, `statemate` -4%,
+  identical checksums. Switch `NYTRIX_NO_DIVIDEND_NONNEG`, fixture
+  `dividend-nonneg-accumulator` (mutation-checked). Suggested by Neon from
+  statemate's checksum loop.
+- **Selects between two constants fuse with their compare:** they used to
+  materialize the predicate (`setcc; movzx; test; cmov`); now `cmp; mov; mov;
+  cmov` with flag-neutral moves. `statemate` 1.255 to 1.163 ms, `dict` -3.5%,
+  `radix-tree` -3%, `pbkdf2` -6%, `list-dynamic` -1%, others within noise on a
+  15-run recheck. Switch `NYTRIX_NO_SELECT_TWO_CONST`, fixture
+  `select-two-const-fuse` (mutation-checked).
+- **Fused BigInt multiply-divide in loops** reuses the accumulator's dead
+  buffer: `temp_recycle` now turns loop-carried `rt_bigint_mul_div` into the
+  new `rt_bigint_mul_div_into_loop` (same ownership contract as
+  `rt_bigint_div_into_loop`), removing an allocation and a free per
+  iteration. `bigint-oracle` 6.24 to 5.92 ms with an identical checksum.
+  Switch `NYTRIX_NO_BIGINT_MUL_DIV_INTO`, fixture `bigint-mul-div-into`
+  (designed with Neon from a pack of the real runtime and pass sources).
+- **Demanded bits through multiplies:** `((t & M) * n) & M` with `M = 2^k - 1`
+  drops the inner mask when the product has no other use (`mont64` 2.54 to
+  2.28 ms, level with the LLVM route; only `mont64` changes across the bench
+  suite). Switch `NYTRIX_NO_AND_MUL_DEMANDED`, fixture `and-mul-demanded`.
+- **Induction-variable merge:** in loops with six or more invariant
+  `base + constant` address bases (unrolled accesses over the same arrays),
+  merged streams address `(base + index) + constant` so the constants fold
+  into displacements instead of each holding a base register. `sssp` 2.76 to
+  2.14 ms, now ahead of the LLVM route (2.28 ms); every other bench binary is
+  byte-identical. Switch `NYTRIX_NO_IV_MERGE_DISP`, fixture
+  `iv-merge-displacement`.
+- **Parameters that die before any call** may move straight from their
+  argument register into a caller-saved register, skipping the stack home
+  (functions without backward branches whose uses all precede the first
+  call). `towers` 33.4 to 30.2 ms, now ahead of the LLVM route (31.7 ms);
+  `radix-tree` and `list-any-append` 3-7% faster; 36 bench binaries change,
+  all with identical checksums (`deltablue`/`json-parser` move by layout only:
+  their hot code is instruction-identical). Switch
+  `NYTRIX_NO_PARAM_DIRECT_CALLER`.
+- **Entry parameters:** when a parameter's register is still another
+  parameter's incoming argument register, that argument is copied out first,
+  so the remaining parameters move register to register instead of through
+  their stack homes (`towers` 37.3 to 33.4 ms, same checksum; switch
+  `NYTRIX_NO_PARAM_PARALLEL_MOVE`, fixture `param-parallel-move`).
+- **Large typed buffers:** buffers of 2 MiB and more start on a 2 MiB boundary
+  so transparent huge pages cover them whole, and are zeroed with
+  `MADV_DONTNEED` instead of `calloc` (Linux; `NYTRIX_NO_TBUF_HUGEPAGE=1`
+  restores `calloc`). In a same-run bench, `records` went from 44.5 to
+  22.6 ms, `graph-bfs` from 18.0 to 11.9 ms, `list-any-append` from 9.0 to
+  3.1 ms and `gcbench` from 16.1 to 13.6 ms; NYR/C geomean over 46 fixtures
+  0.96 of before.
 - **Runtime & strings:** per-thread raw chunk/page caches, raw `rt_store64_idx`
   fast path, single `_Atomic uint32_t` fast-state init + 16-byte vector
   zeroing in `rt_calloc_raw_i64`, relaxed release store in `rt_free_raw`,
@@ -131,6 +350,15 @@ release rather than a fresh run of the current checkout.
 
 ### Fixed
 
+- Vectorizer: after a vectorized loop with a scalar tail, the induction variable kept the vector loop's final value (`i < 1023` left `i == 1020`), on both the NYR and LLVM routes.
+- Vectorizer: unrolling a vector body copied only the instructions before the induction update, so a store placed after it ran once per unrolled step (a copy loop wrote one element in four; LLVM route).
+- Vectorizer: a loop with a second induction and a scalar tail read the same element in every tail iteration (wrong sum on the LLVM route). Such loops now stay scalar.
+
+- Test runner: crash dumps are off unless `NYTRIX_TEST_CORE_DUMPS=1`, so the AArch64 bare fixture no longer leaves `qemu_*.core` files in the working directory.
+- Loop dependence test (opt-in `NYTRIX_DEPTEST`): overlapping accesses whose addresses are never equal were reported independent, `(trip-1)*stride` could overflow, and the vectorizer passed a whole-loop span as the access width and compared offsets across unequal strides.
+
+- NYR x86-64: float comparisons with a NaN operand no longer come out true. `v == v`, `<` and `<=` now answer false as the LLVM route does (`!(v < 5.0)` is true). `NYTRIX_NO_NAN_SAFE_FCMP=1` restores the old encoding.
+
 - Pruned and relocated `g_weak_table` entries during minor and major GC
   cycles to eliminate dangling weak-reference reads; invalidated negative
   cache on bump allocation; wired `nyGcAllocFallback` into `nyGcAllocFast`.
@@ -145,8 +373,41 @@ release rather than a fresh run of the current checkout.
   CET landing-pad emulation in `core.os.dis`, and ASan fatal signal handler
   preservation.
 
+- Calls placed before a same-file declaration that shadows an import now
+  use the import consistently: function collection builds the import's body
+  (no undefined `ny_fn_core.compiler.ast.code_expr` / `ny_fn_core.unwrap` at
+  link), inference types the call from the import, and builtin calls such as
+  `unwrap` keep their builtin lowering.
+- An imported module's `#main` self-test, whose guard is false in the
+  importing program, is no longer type-checked there; a program's own
+  `fn sha256(ptr, ...)` broke `hkdf`/`pss` self-tests (`bench/pbkdf2`).
+- `load32_f32`/`store32_f32` through a typed `ptr` lower to inline 4-byte
+  accesses, and the LLVM emitter now emits f32-class loads and stores as
+  4 bytes (an f32 store overwrote the next field); the per-frame
+  `set_model_matrix_f32` no longer clears a pending model update.
+- `list.append` on a typed global declared in another module file no longer
+  drops its receiver (`undefined symbol 'list.append'`).
+- x86-64: no stale home reads for resident operands, resident ALU sources,
+  the GNU-stack note is emitted, and name fallbacks and two diagnostics are
+  quieter; register allocation guards empty functions and recomputes nested
+  loop depth; native parity restored with tighter compiler regressions.
+- Lowering and runtime: six bugs found during the net overhaul; list slicing
+  keeps element values; dynamic string metadata refreshes on reassignment;
+  type checking preserves a dynamic index representation; `list<str>` is
+  matched exactly when classifying indexed C strings; worker frames are read
+  without unaligned loads; reflection validates frozen semantic envelopes.
+- `ny-fmt`: overload-aware duplicate-function analysis, exact matching of
+  unsafe C helper calls, corrected scan offsets, and released converter
+  buffers.
+- Studio docked cameras are centered and compact controls adapt; CI
+  cross-platform failures resolved; the glTF catalog probe tolerates extra
+  models.
+
 ### Removed
 
+- Removed `etc/assets/models/test/README.md` (the model list now lives in the
+  UI guide) and the duplicate Avocado camera model; `SheenChair.glb` is now
+  `Chair.glb`.
 - Dropped unused platform MIDI backends (`core/os/sound/midi/coremidi.ny`,
   `core/os/sound/midi/winmm.ny`), legacy `src/cmd/ny/repl/` dead helpers,
   and redundant backend cache env-key / static helpers.

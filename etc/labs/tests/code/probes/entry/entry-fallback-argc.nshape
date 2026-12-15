@@ -1,0 +1,34 @@
+shape entry_fallback_argc {
+  family "probe/entry"
+  generator "regression"
+  features ["native", "x86_64", "entry", "runtime", "executable"]
+  template ny-test-case
+  flags "--native-only"
+  timeout 300
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+use core.str as str
+
+;; Builds a standalone executable whose entry function falls back to the direct
+;; encoder and checks that the runtime still received argc.
+def ny = env("NYTRIX_NY_FULL_BIN")
+def cmake = env("NYTRIX_CMAKE_COMMAND")
+def root = env("NYTRIX_ROOT")
+assert(is_str(ny) && ny.len > 0, "test runner exports the full compiler")
+assert(is_str(cmake) && cmake.len > 0, "CMake exposes its executable path")
+assert(is_str(root) && root.len > 0, "CTest exposes the source root")
+def exe = temp_dir() + "/entry-fallback-argc-" + to_str(pid())
+def source = root + "/etc/labs/tests/code/probes/entry/entry-fallback-argc-input.ny"
+def build = run_capture(
+   [cmake, "-E", "env", "NYTRIX_AOT_CACHE=0", ny, "--native-only", "-O3",
+    "--run=none", "-o", exe, source], [], nil, false)
+assert(build.get("code", 127) == 0, "build failed: " + build.get("stdout", "") + build.get("stderr", ""))
+def ran = run_capture([exe], [], nil, false)
+def text = ran.get("stdout", "")
+assert(str.startswith(text, "true\n23 -1 -25 0\n"), "argc() was not set, got: " + text)
+print("ok")
+NY
+  expect_stdout "ok"
+}

@@ -1,0 +1,36 @@
+shape select_two_const_fuse {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 select]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "SELECT-TWO-CONST-OK"
+  source ny <<'NY'
+;; Selects whose two arms are both constants fuse with their compare
+;; (cmp; mov; mov; cmov). Covers zero arms (the XOR zero idiom would clobber
+;; flags), two selects on one compare (flag reuse), negative and 64-bit
+;; constants, and a result that lands in a compared register.
+use core
+fn table(int n) int {
+   mut s = 0
+   mut lcg = 12345
+   mut i = 0
+   while i < n {
+      lcg = (lcg * 1103515245 + 12345) & 0x7fffffff
+      def st = (lcg >> 16) % 7
+      def a = if st == 4 { 0x5043 } else { 0x5021 }
+      def b = if st == 4 { 0 } else { 77 }
+      def c = if st < 3 { -5 } else { 0 }
+      def d = if st != 6 { 0x123456789ab } else { -0x7fffffff0 }
+      def e = if lcg > 1000000000 { 1 } else { 0 }
+      s = s * 31 + a + b * 3 + c + (d >> 3) + e + st
+      i += 1
+   }
+   s
+}
+def t = table(200000)
+assert(t == -1519498283582155626, "selects: " + to_str(t))
+print("SELECT-TWO-CONST-OK")
+NY
+}

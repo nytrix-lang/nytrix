@@ -1,0 +1,29 @@
+shape unswitch_outer_vec_dispatch {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 optimization loops vector]
+  template ny-test-case
+  flags_matrix "--native-backend=llvm --jit -O2; --native-only -O3; --native-only -O2; --native-only -O0"
+  expect compile_and_run
+  expect_stdout "0 7\n7"
+  source ny <<'NY'
+use core
+
+;; The condition is loop-invariant, so the loop is unswitched and one copy is
+;; vectorized. The vector prologue then hijacked the other copy's dispatch edge
+;; and -O3 always took the wrong arm.
+def int z = argc() - 1
+fn f1(int z) int {
+   mut int s = z
+   mut int t = z + 5
+   mut int i = 0
+   while i < 1025 {
+      if (((s >> 6) ^ (s ^ 3)) & 3) == 0 { t += ((i & i) - (s * 5 + 1)) } else { t = t ^ (i % 3) }
+      i += 1
+   }
+   print(s, t)
+   s + t
+}
+print(f1(z))
+NY
+}

@@ -1,0 +1,232 @@
+shape vec_const_mod_reduction_matches_scalar_remainder {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 optimization vectorizer remainder reduction]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "VEC-CONST-MOD-OK"
+  source ny <<'NY'
+;; `r += (i + s) % C` with no memory access vectorizes as x - (x / C) * C.
+;; The remainder must stay truncated (sign of the dividend) for negative
+;; dividends, negative and very large divisors, odd trip counts, and loops
+;; with more remainders than the expansion table holds.
+use core
+use core.common (parse_nonneg_int)
+use core.os.prim (env)
+def int z = parse_nonneg_int(env("MODSTRESS_Z"))
+mut acc = 0
+fn t3(int s) int {
+   mut r = 0
+   mut i = 0
+   while i < 1001 {
+      r += (i + s) % 7
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t3(z - 777777)) % 1000000007
+fn t4(int s) int {
+   mut r = 0
+   mut i = 5
+   while i < 4102 {
+      r += (i + s) % 7
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t4(z + 1099511627776)) % 1000000007
+fn t6(int s) int {
+   mut r = 0
+   mut i = 1
+   while i < 1003 {
+      r += (i + s) % 501
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t6(z + 1099511627776)) % 1000000007
+fn t7(int s) int {
+   mut r = 0
+   mut i = -70000
+   while i < -3 {
+      r += (i + s) % 501
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t7(z - 9000000000000)) % 1000000007
+fn t9(int s) int {
+   mut r = 0
+   mut i = -1000
+   while i < 2002 {
+      r += (i + s) % 1024
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t9(z - 9000000000000)) % 1000000007
+fn t10(int s) int {
+   mut r = 0
+   mut i = 2147483000
+   while i < 2147490007 {
+      r += (i + s) % 1024
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t10(z + 3)) % 1000000007
+fn t18(int s) int {
+   mut r = 0
+   mut i = 2147483000
+   while i < 2147490007 {
+      r += (i + s) % 4294967296
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t18(z + 1099511627776)) % 1000000007
+fn t19(int s) int {
+   mut r = 0
+   mut i = 0
+   while i < 1001 {
+      r += (i + s) % 4294967296
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t19(z - 9000000000000)) % 1000000007
+fn t24(int s) int {
+   mut r = 0
+   mut i = 0
+   while i < 500000 {
+      r += (i + s) % -7
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t24(z + 3)) % 1000000007
+fn t25(int s) int {
+   mut r = 0
+   mut i = -1000
+   while i < 2002 {
+      r += (i + s) % -7
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t25(z - 777777)) % 1000000007
+fn t27(int s) int {
+   mut r = 0
+   mut i = 0
+   while i < 1001 {
+      r += (i + s) % -501
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t27(z - 777777)) % 1000000007
+fn t28(int s) int {
+   mut r = 0
+   mut i = 5
+   while i < 4102 {
+      r += (i + s) % -501
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t28(z + 1099511627776)) % 1000000007
+fn t33(int s) int {
+   mut r = 0
+   mut i = -1000
+   while i < 2002 {
+      r += (i + s) % -1000000007
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t33(z - 9000000000000)) % 1000000007
+fn t34(int s) int {
+   mut r = 0
+   mut i = 2147483000
+   while i < 2147490007 {
+      r += (i + s) % -1000000007
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t34(z + 3)) % 1000000007
+fn t36(int s) int {
+   mut r = 0
+   mut i = 5
+   while i < 4102 {
+      r += (i + s) % 4611686018427387847
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t36(z + 3)) % 1000000007
+fn t37(int s) int {
+   mut r = 0
+   mut i = 1099511627000
+   while i < 1099511628003 {
+      r += (i + s) % 4611686018427387847
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t37(z - 777777)) % 1000000007
+fn t39(int s) int {
+   mut r = 0
+   mut i = -70000
+   while i < -3 {
+      r += (i + s) % 1
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t39(z - 777777)) % 1000000007
+fn t40(int s) int {
+   mut r = 0
+   mut i = 0
+   while i < 500000 {
+      r += (i + s) % 1
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t40(z + 1099511627776)) % 1000000007
+fn many(int s) int {
+   mut r = 0
+   mut i = 0
+   while i < 100003 {
+      r += (i + s) % 3
+      r += (i + s) % 5
+      r += (i + s) % 7
+      r += (i + s) % 11
+      r += (i + s) % 13
+      r += (i + s) % 17
+      r += (i + s) % 19
+      r += (i + s) % 23
+      r += (i + s) % 29
+      r += (i + s) % 31
+      r += (i + s) % 37
+      r += (i + s) % 41
+      r += (i + s) % 43
+      r += (i + s) % 47
+      r += (i + s) % 53
+      r += (i + s) % 59
+      r += (i + s) % 61
+      r += (i + s) % 67
+      r += (i + s) % 71
+      r += (i + s) % 73
+      i += 1
+   }
+   r
+}
+def got = acc + many(z - 41) + many(z + 3) * 3
+print("got=", got)
+assert(got == 292843365, "vector remainder reductions: " + to_str(got))
+print("VEC-CONST-MOD-OK")
+NY
+}

@@ -24,6 +24,7 @@
 #include "cmd/tools/dev/bench/compare.h"
 #include "cmd/tools/dev/bench/compiler.h"
 #include "cmd/tools/dev/test/ui/replay.h"
+#include "code/backend/passes/verify/depend.h"
 #include "runner.h"
 
 #include <ctype.h>
@@ -1833,11 +1834,17 @@ static void configure_test_cache_defaults(void) {
   test_setenv_default("NYTRIX_AOT_CACHE", "0");
 }
 
-static void enable_core_dumps(void) {
+/*
+ * Fixtures that crash on purpose, or under qemu (which writes its own
+ * qemu_*.core into the working directory), must not litter the tree, so core
+ * dumps stay off unless NYTRIX_TEST_CORE_DUMPS=1 asks for them.
+ */
+static void apply_core_dump_policy(void) {
 #if defined(__APPLE__) || defined(__linux__)
   struct rlimit lim;
-  lim.rlim_cur = RLIM_INFINITY;
-  lim.rlim_max = RLIM_INFINITY;
+  if (getrlimit(RLIMIT_CORE, &lim) != 0)
+    return;
+  lim.rlim_cur = test_env_truthy("NYTRIX_TEST_CORE_DUMPS") ? lim.rlim_max : 0;
   (void)setrlimit(RLIMIT_CORE, &lim);
 #endif
 }
@@ -3712,7 +3719,7 @@ static int run_debug_argv_capture(char *const argv[], int timeout_sec,
    */
   if (isatty(STDERR_FILENO))
     ny_setenv("FORCE_COLOR", "1", 1);
-  enable_core_dumps();
+  apply_core_dump_policy();
   (void)use_path_lookup;
   ny_test_proc_t proc = ny_test_spawn_argv(argv, output_path, 0, 0);
   if (!ny_test_proc_valid(proc))
@@ -3733,7 +3740,7 @@ static int run_debug_argv_capture(char *const argv[], int timeout_sec,
      */
     if (isatty(STDERR_FILENO))
       ny_setenv("FORCE_COLOR", "1", 1);
-    enable_core_dumps();
+    apply_core_dump_policy();
     int out_fd = output_path
                      ? open(output_path, O_WRONLY | O_CREAT | O_TRUNC, 0644)
                      : STDERR_FILENO;
@@ -7912,7 +7919,18 @@ static void print_test_help(void) {
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
   nyt_subheading("Benchmarks");
   printf("  %sbench-compare BASELINE.json CANDIDATE.json "
-         "[--metric FIELD --max-regression-pct PCT]%s\n",
+         "[--metric FIELD --max-regression-pct PCT] [--ignore-unavailable]%s\n",
+         nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
+  printf("  %sbench-gate BASELINE.json CANDIDATE.json%s  Gate spills/reloads/code bytes "
+         "at 2%%, vectorized loops at 0%% (rc 0 pass, 1 regression, 2 unjudgeable)\n",
+         nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
+  printf("  %sbench-spill-split REPORT [--json]%s  Program vs linked-core spills, "
+         "top offenders\n",
+         nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
+  printf("  %scheck-pass-switches [--base REV] [--files ...] [--no-allowlist]%s\n",
+         nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
+  printf("  %scapture-matrix [--dry-run] [--out DIR] [--theme NAME]%s  Studio capture "
+         "sweep\n",
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
   printf("  %s--bench [--bench-run N --bench-warmup N --bench-opt LVL "
          "--bench-tier TIER%s\n",
@@ -8178,7 +8196,466 @@ static int ny_test_dispatch_subcmd(int argc, char **argv) {
   return -1;
 }
 
+/* -------------------------------------------------------------------------
+ * In-suite dev checks. These used to live as scripts under etc/tools; the
+ * suite owns them now so one binary covers bench, gate and layout checks.
+ * ---------------------------------------------------------------------- */
+
+static unsigned long long bench_field_between(const char *start,
+                                              const char *end,
+                                              const char *key) {
+  size_t klen = strlen(key);
+  const char *p = start;
+  while ((p = strstr(p, key)) != NULL && p < end) {
+    const char *v = p + klen;
+    unsigned long long n = 0;
+    int any = 0;
+    while (v < end && *v >= '0' && *v <= '9') {
+      n = n * 10ull + (unsigned long long)(*v - '0');
+      ++v;
+      any = 1;
+    }
+    if (any)
+      return n;
+    p = v > p ? v : p + klen;
+  }
+  return 0;
+}
+
+typedef struct {
+  char name[160];
+  unsigned long long spills;
+  unsigned long long reloads;
+} bench_spill_row_t;
+
+static void bench_spill_keep_top(bench_spill_row_t *top, size_t *count,
+                                 size_t cap, const char *name,
+                                 unsigned long long spills,
+                                 unsigned long long reloads) {
+  if (*count == cap && spills <= top[cap - 1].spills)
+    return;
+  size_t slot = *count < cap ? (*count)++ : cap - 1;
+  while (slot > 0 && top[slot - 1].spills < spills) {
+    top[slot] = top[slot - 1];
+    --slot;
+  }
+  snprintf(top[slot].name, sizeof(top[slot].name), "%s", name);
+  top[slot].spills = spills;
+  top[slot].reloads = reloads;
+}
+
+static void bench_spill_split_text(const char *text, size_t len,
+                                   unsigned long long *prog_spills,
+                                   unsigned long long *core_spills,
+                                   unsigned long long *prog_reloads,
+                                   unsigned long long *core_reloads) {
+  *prog_spills = *core_spills = *prog_reloads = *core_reloads = 0;
+  static const char marker[] = "function_regalloc name=";
+  const char *end_of_buf = text + len;
+  const char *p = text;
+  while ((p = strstr(p, marker)) != NULL) {
+    const char *name = p + sizeof(marker) - 1;
+    const char *nl = strchr(name, '\n');
+    const char *line_end = nl && nl < end_of_buf ? nl : end_of_buf;
+    if (name >= line_end) {
+      p = line_end;
+      continue;
+    }
+    unsigned long long sp = bench_field_between(name, line_end, "gpr_spilled=") +
+                            bench_field_between(name, line_end, "fpr_spilled=") +
+                            bench_field_between(name, line_end, "vector_spilled=");
+    unsigned long long rl = bench_field_between(name, line_end, "gpr_reloads=") +
+                            bench_field_between(name, line_end, "fpr_reloads=") +
+                            bench_field_between(name, line_end, "vector_reloads=");
+    if (!strncmp(name, "core.", 5) || !strncmp(name, "rt_", 3)) {
+      *core_spills += sp;
+      *core_reloads += rl;
+    } else {
+      *prog_spills += sp;
+      *prog_reloads += rl;
+    }
+    p = line_end;
+  }
+}
+
+static int bench_spill_split_main(int argc, char **argv) {
+  const char *path = NULL;
+  int json = 0;
+  for (int i = 1; i < argc; ++i) {
+    if (strcmp(argv[i], "--json") == 0)
+      json = 1;
+    else if (argv[i][0] != '-')
+      path = argv[i];
+  }
+  if (!path) {
+    fprintf(stderr, "usage: ny-test bench-spill-split REPORT [--json]\n");
+    return 2;
+  }
+  FILE *f = fopen(path, "rb");
+  if (!f) {
+    fprintf(stderr, "bench-spill-split: cannot open %s\n", path);
+    return 2;
+  }
+  fseek(f, 0, SEEK_END);
+  long size = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  if (size <= 0) {
+    fclose(f);
+    fprintf(stderr, "bench-spill-split: empty report %s\n", path);
+    return 2;
+  }
+  char *buf = (char *)malloc((size_t)size + 1);
+  if (!buf) {
+    fclose(f);
+    return 2;
+  }
+  size_t got = fread(buf, 1, (size_t)size, f);
+  buf[got] = '\0';
+  fclose(f);
+
+  static const char marker[] = "function_regalloc name=";
+  const char *end_of_buf = buf + got;
+  const char *p = buf;
+  unsigned long long prog_spills = 0, core_spills = 0;
+  unsigned long long prog_reloads = 0, core_reloads = 0;
+  size_t functions = 0, prog_functions = 0, core_functions = 0;
+  bench_spill_row_t top[8];
+  size_t top_count = 0;
+  memset(top, 0, sizeof(top));
+
+  while ((p = strstr(p, marker)) != NULL) {
+    const char *name = p + sizeof(marker) - 1;
+    const char *nl = strchr(name, '\n');
+    const char *line_end = nl && nl < end_of_buf ? nl : end_of_buf;
+    char nm[160];
+    size_t n = 0;
+    while (name + n < line_end && name[n] != ' ' && n + 1 < sizeof(nm)) {
+      nm[n] = name[n];
+      ++n;
+    }
+    nm[n] = '\0';
+    p = line_end;
+    if (n == 0)
+      continue;
+    unsigned long long spills =
+        bench_field_between(name, line_end, "gpr_spilled=") +
+        bench_field_between(name, line_end, "fpr_spilled=") +
+        bench_field_between(name, line_end, "vector_spilled=");
+    unsigned long long reloads =
+        bench_field_between(name, line_end, "gpr_reloads=") +
+        bench_field_between(name, line_end, "fpr_reloads=") +
+        bench_field_between(name, line_end, "vector_reloads=");
+    int is_core = strncmp(nm, "core.", 5) == 0 || strncmp(nm, "rt_", 3) == 0;
+    ++functions;
+    if (is_core) {
+      ++core_functions;
+      core_spills += spills;
+      core_reloads += reloads;
+    } else {
+      ++prog_functions;
+      prog_spills += spills;
+      prog_reloads += reloads;
+    }
+    bench_spill_keep_top(top, &top_count, sizeof(top) / sizeof(top[0]), nm,
+                         spills, reloads);
+  }
+  free(buf);
+
+  if (functions == 0) {
+    fprintf(stderr, "bench-spill-split: no function_regalloc rows in %s\n",
+            path);
+    return 2;
+  }
+  unsigned long long total = prog_spills + core_spills;
+  if (json) {
+    printf("{\"functions\":%zu,\"program_functions\":%zu,"
+           "\"core_functions\":%zu,\"program_spills\":%llu,"
+           "\"core_spills\":%llu,\"program_reloads\":%llu,"
+           "\"core_reloads\":%llu,\"total_function_spills\":%llu,"
+           "\"top\":[",
+           functions, prog_functions, core_functions, prog_spills, core_spills,
+           prog_reloads, core_reloads, total);
+    for (size_t i = 0; i < top_count; ++i)
+      printf("%s{\"name\":\"%s\",\"spills\":%llu,\"reloads\":%llu}",
+             i ? "," : "", top[i].name, top[i].spills, top[i].reloads);
+    printf("]}\n");
+    return 0;
+  }
+  printf("report           %s\n", path);
+  printf("functions        %zu (%zu program, %zu core)\n", functions,
+         prog_functions, core_functions);
+  printf("program spills   %8llu  reloads %llu\n", prog_spills, prog_reloads);
+  printf("core spills      %8llu  reloads %llu\n", core_spills, core_reloads);
+  printf("function total   %8llu  (the aggregate mach_regalloc line is not \
+this sum)\n",
+         total);
+  printf("top spillers:\n");
+  for (size_t i = 0; i < top_count; ++i)
+    printf("  %8llu  %s\n", top[i].spills, top[i].name);
+  return 0;
+}
+
+static int bench_gate_main(int argc, char **argv) {
+  if (argc != 3) {
+    fprintf(stderr, "usage: ny-test bench-gate BASELINE.json CANDIDATE.json\n");
+    return 2;
+  }
+  /* only fields bench-compare knows; the old shell gate named ny_vectorized,
+   * which compare rejects, so it failed on every run regardless of the code */
+  static const char *metrics[] = {"ny_spills", "ny_reloads", "ny_code_bytes",
+                                 "ny_vectorized"};
+  static const char *pcts[] = {"2", "2", "2", "0"};
+  int rc = 0;
+  for (size_t i = 0; i < sizeof(metrics) / sizeof(metrics[0]); ++i) {
+    char *sub[8];
+    sub[0] = (char *)"bench-compare";
+    sub[1] = argv[1];
+    sub[2] = argv[2];
+    sub[3] = (char *)"--metric";
+    sub[4] = (char *)metrics[i];
+    sub[5] = (char *)"--max-regression-pct";
+    sub[6] = (char *)pcts[i];
+    sub[7] = (char *)"--ignore-unavailable";
+    int r = ny_bench_compare_main(8, sub);
+    if (r != 0) {
+      if (r != 1)
+        fprintf(stderr,
+                "bench-gate: %s could not be judged (compare exit %d); reports "
+                "with duplicate benchmark keys cannot be gated\n",
+                metrics[i], r);
+      else
+        fprintf(stderr, "bench-gate: %s regressed by more than %s%%\n",
+                metrics[i], pcts[i]);
+      if (rc == 0 || r != 1)
+        rc = r == 1 ? 1 : 2;
+    }
+  }
+  return rc;
+}
+
+static const char *const bench_pass_switch_allow[] = {
+    "src/code/backend/passes/flow/compact.c",
+    "src/code/backend/passes/flow/adce.c",
+    "src/code/backend/passes/flow/dead_arg_elim.c",
+    "src/code/backend/passes/flow/devirtualize.c",
+    "src/code/backend/passes/flow/phi_elim.c",
+    "src/code/backend/passes/flow/ssa.c",
+    "src/code/backend/passes/flow/tail_call.c",
+    "src/code/backend/passes/loops/irce.c",
+    "src/code/backend/passes/loops/loop_pipeline.c",
+    "src/code/backend/passes/loops/polyhedral/model.c",
+    "src/code/backend/passes/loops/polyhedral/pass.c",
+    "src/code/backend/passes/loops/polyhedral/profile.c",
+    "src/code/backend/passes/loops/polyhedral/regenerate.c",
+    "src/code/backend/passes/loops/polyhedral/relation.c",
+    "src/code/backend/passes/loops/polyhedral/schedule.c",
+    "src/code/backend/passes/loops/prefetch_insert.c",
+    "src/code/backend/passes/mem/dse.c",
+    "src/code/backend/passes/mem/escape_sroa.c",
+    "src/code/backend/passes/mem/null_check_elim.c",
+    "src/code/backend/passes/value/const_fold.c",
+    "src/code/backend/passes/value/cvp.c",
+    "src/code/backend/passes/value/egraph.c",
+    "src/code/backend/passes/value/loop_packetize.c",
+    "src/code/backend/passes/value/outer_vectorize.c",
+    "src/code/backend/passes/verify/alias.c",
+    "src/code/backend/passes/verify/differential.c",
+    "src/code/backend/passes/verify/overflow_check_elim.c",
+    "src/code/backend/passes/verify/passes.c",
+    "src/code/backend/passes/verify/rules.c",
+    "src/code/backend/passes/verify/validate.c",
+};
+
+static int bench_check_pass_switches_main(int argc, char **argv) {
+  const char *base = "origin/dev";
+  int use_allow = 1;
+  const char *files[64];
+  int file_count = 0;
+  for (int i = 1; i < argc; ++i) {
+    if (strcmp(argv[i], "--no-allowlist") == 0)
+      use_allow = 0;
+    else if (strcmp(argv[i], "--base") == 0 && i + 1 < argc)
+      base = argv[++i];
+    else if (strcmp(argv[i], "--files") == 0)
+      while (i + 1 < argc && strncmp(argv[i + 1], "--", 2) != 0 &&
+             file_count < (int)(sizeof(files) / sizeof(files[0])))
+        files[file_count++] = argv[++i];
+  }
+  if (file_count == 0) {
+    static char list_buf[1 << 16];
+    static char names[64][512];
+    char cmd[1024];
+    snprintf(cmd, sizeof(cmd), "git diff --name-only %s...HEAD 2>/dev/null",
+             base);
+    FILE *pipe = popen(cmd, "r");
+    if (!pipe) {
+      fprintf(stderr, "check-pass-switches: git diff failed\n");
+      return 2;
+    }
+    size_t used = fread(list_buf, 1, sizeof(list_buf) - 1, pipe);
+    list_buf[used] = '\0';
+    pclose(pipe);
+    int n = 0;
+    for (char *line = strtok(list_buf, "\n");
+         line && n < (int)(sizeof(names) / sizeof(names[0]));
+         line = strtok(NULL, "\n")) {
+      static const char pass_prefix[] = "src/code/backend/passes/";
+      if (!strncmp(line, pass_prefix, sizeof(pass_prefix) - 1) &&
+          strlen(line) > 2 && !strcmp(line + strlen(line) - 2, ".c")) {
+        snprintf(names[n], sizeof(names[n]), "%s", line);
+        files[n] = names[n];
+        ++n;
+      }
+    }
+    file_count = n;
+  }
+  int bad = 0;
+  for (int i = 0; i < file_count; ++i) {
+    if (use_allow) {
+      int exempt = 0;
+      for (size_t k = 0;
+           k < sizeof(bench_pass_switch_allow) /
+                   sizeof(bench_pass_switch_allow[0]);
+           ++k) {
+        if (strcmp(files[i], bench_pass_switch_allow[k]) == 0) {
+          exempt = 1;
+          break;
+        }
+      }
+      if (exempt)
+        continue;
+    }
+    FILE *f = fopen(files[i], "rb");
+    if (!f)
+      continue;
+    int covered = 0;
+    char chunk[8192];
+    size_t got;
+    while (!covered && (got = fread(chunk, 1, sizeof(chunk) - 1, f)) > 0) {
+      chunk[got] = '\0';
+      if (strstr(chunk, "NYTRIX_NO_"))
+        covered = 1;
+    }
+    fclose(f);
+    if (!covered) {
+      fprintf(stderr, "check-pass-switches: %s has no NYTRIX_NO_* switch\n",
+              files[i]);
+      ++bad;
+    }
+  }
+  if (bad) {
+    fprintf(stderr,
+            "check-pass-switches: %d file(s) failed; add a getenv switch or "
+            "exempt it in bench_pass_switch_allow\n",
+            bad);
+    return 1;
+  }
+  printf("check-pass-switches: %d changed pass file(s) covered\n", file_count);
+  return 0;
+}
+
+static int bench_capture_matrix_main(int argc, char **argv) {
+  const char *out = "tmp/promts/studio/violet";
+  const char *themes[8];
+  int theme_count = 0;
+  int dry = 0;
+  for (int i = 1; i < argc; ++i) {
+    if (strcmp(argv[i], "--dry-run") == 0)
+      dry = 1;
+    else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc)
+      out = argv[++i];
+    else if (strcmp(argv[i], "--theme") == 0 && i + 1 < argc &&
+             theme_count < (int)(sizeof(themes) / sizeof(themes[0])))
+      themes[theme_count++] = argv[++i];
+  }
+  if (theme_count == 0) {
+    themes[theme_count++] = "Midnight Violet";
+    themes[theme_count++] = "Daylight Studio";
+  }
+  static const struct {
+    int w, h;
+    const char *scale;
+  } sizes[] = {{640, 480, "1"},   {1024, 640, "1.25"},
+               {1280, 720, "1.5"}, {1920, 1080, "2"},
+               {1280, 800, "1"}};
+  const char *ny_bin = getenv("NY_BIN");
+  if (!ny_bin || !*ny_bin)
+    ny_bin = "build/release/ny-full";
+  const char *settle = getenv("NY_SETTLE");
+  if (!settle || !*settle)
+    settle = "4";
+  /* the child inherits these, so no shell quoting is needed for theme names */
+  ny_setenv("NY_UI_RENDER_BACKEND", "vk", 1);
+  ny_setenv("NYTRIX_VK_ALLOW_HEADLESS", "1", 1);
+  ny_setenv("NY_UI_BACKEND", "none", 1);
+  ny_setenv("NY_UI_HEADLESS_GUI", "1", 1);
+  ny_setenv("NY_UI_GUI_PROBE", "1", 1);
+  char cmd[4096];
+  int captures = 0;
+  if (!dry) {
+    snprintf(cmd, sizeof(cmd), "mkdir -p %s", out);
+    if (system(cmd) != 0) {
+      fprintf(stderr, "capture-matrix: cannot create %s\n", out);
+      return 1;
+    }
+  }
+  for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); ++s) {
+    for (int t = 0; t < theme_count; ++t) {
+      char slug[128];
+      size_t k = 0;
+      for (const char *c = themes[t]; *c && k + 1 < sizeof(slug); ++c)
+        slug[k++] = *c == ' ' ? '-' : *c;
+      slug[k] = '\0';
+      char width[16], height[16], fw[16], fh[16];
+      char layout[512];
+      snprintf(width, sizeof(width), "%d", sizes[s].w);
+      snprintf(height, sizeof(height), "%d", sizes[s].h);
+      snprintf(fw, sizeof(fw), "%d", sizes[s].w);
+      snprintf(fh, sizeof(fh), "%d", sizes[s].h);
+      snprintf(layout, sizeof(layout), "%s/%s-%dx%d-%sx.layout.txt", out, slug,
+               sizes[s].w, sizes[s].h, sizes[s].scale);
+      if (dry) {
+        printf("NY_UI_THEME=%s NY_UI_WIDTH=%s NY_UI_HEIGHT=%s NY_UI_SCALE=%s "
+               "NY_UI_LAYOUT_FILE=%s %s",
+               themes[t], width, height, sizes[s].scale, layout, ny_bin);
+      } else {
+        ny_setenv("NY_UI_THEME", themes[t], 1);
+        ny_setenv("NY_UI_WIDTH", width, 1);
+        ny_setenv("NY_UI_HEIGHT", height, 1);
+        ny_setenv("NY_UI_SCALE", sizes[s].scale, 1);
+        ny_setenv("NYTRIX_FIXTURE_WIDTH", fw, 1);
+        ny_setenv("NYTRIX_FIXTURE_HEIGHT", fh, 1);
+        ny_setenv("NY_UI_LAYOUT_FILE", layout, 1);
+        printf("NY_UI_THEME=%s %dx%d@%s", themes[t], sizes[s].w, sizes[s].h,
+               sizes[s].scale);
+      }
+      snprintf(cmd, sizeof(cmd),
+               "xvfb-run -a %s --run=jit --warn=none --no-progress "
+               "etc/labs/engine.ny -- -vk --headless --studio --museum-motion "
+               "--camera 2 --gui-shot full_editor --dump-path %s/%s-%dx%d-%sx.png "
+               "--dump-png-level 2 --dump-settle-frames %s",
+               ny_bin, out, slug, sizes[s].w, sizes[s].h, sizes[s].scale, settle);
+      if (dry) {
+        printf(" # %s\n", cmd);
+      } else if (system(cmd) != 0) {
+        fprintf(stderr, "\ncapture-matrix: capture failed: %s %dx%d@%s\n",
+                themes[t], sizes[s].w, sizes[s].h, sizes[s].scale);
+        return 1;
+      } else {
+        printf(" ok\n");
+      }
+      ++captures;
+    }
+  }
+  if (dry)
+    printf("dry run: %d captures\n", captures);
+  else
+    printf("wrote %d captures to %s\n", captures, out);
+  return 0;
+}
+
 int ny_test_main(int argc, char **argv) {
+  apply_core_dump_policy();
   for (int i = 0, used = 0; i < argc && argv && argv[i]; ++i) {
     int n = snprintf(bench_command_line + used, sizeof(bench_command_line) - (size_t)used,
                      "%s%s", i ? " " : "", argv[i]);
@@ -8197,6 +8674,26 @@ int ny_test_main(int argc, char **argv) {
   }
   if (argc > 1 && strcmp(argv[1], "bench-compare") == 0)
     return ny_bench_compare_main(argc - 1, argv + 1);
+  if (argc > 1 && strcmp(argv[1], "depend-selftest") == 0) {
+    char err[256] = {0};
+    size_t cases = 0;
+    size_t failures = nyr_depend_selftest(err, sizeof(err), &cases);
+    if (failures) {
+      fprintf(stderr, "depend-selftest: %zu of %zu cases failed: %s\n",
+              failures, cases, err);
+      return 1;
+    }
+    printf("depend-selftest: %zu cases passed\n", cases);
+    return 0;
+  }
+  if (argc > 1 && strcmp(argv[1], "bench-spill-split") == 0)
+    return bench_spill_split_main(argc - 1, argv + 1);
+  if (argc > 1 && strcmp(argv[1], "bench-gate") == 0)
+    return bench_gate_main(argc - 1, argv + 1);
+  if (argc > 1 && strcmp(argv[1], "check-pass-switches") == 0)
+    return bench_check_pass_switches_main(argc - 1, argv + 1);
+  if (argc > 1 && strcmp(argv[1], "capture-matrix") == 0)
+    return bench_capture_matrix_main(argc - 1, argv + 1);
   if (argc > 1 && strcmp(argv[1], "ui-replay") == 0)
     return ny_test_ui_replay_main(argc - 1, argv + 1);
   {
@@ -9417,6 +9914,10 @@ typedef struct {
   size_t ny_vector_rejected;
   size_t ny_vectorized;
   size_t ny_spills;
+  size_t ny_program_spills;
+  size_t ny_core_spills;
+  size_t ny_program_reloads;
+  size_t ny_core_reloads;
   size_t ny_reloads;
   int ny_static_metrics_seen;
   uint64_t ny_hw_cycles;
@@ -9966,6 +10467,11 @@ static int bench_run_capture_usage(char *const argv[], int timeout_sec,
   ny_test_proc_close(proc);
   return timed_out ? NY_TEST_TIMEOUT_RC : rc;
 #else
+  /*
+   * perf starts the measured binary as a grandchild, which no parent-death
+   * signal reaches: register the group so an interrupted run takes it down.
+   */
+  ny_test_install_group_cleanup();
   ny_test_proc_t pid = fork();
   if (pid == 0) {
     ny_test_isolate_child_group();
@@ -10000,6 +10506,7 @@ static int bench_run_capture_usage(char *const argv[], int timeout_sec,
   }
   if (pid <= 0)
     return 127;
+  ny_test_track_group(pid, true);
   int status = 0;
   double start_ms = now_ms();
   double timeout_ms = (double)timeout_sec * 1000.0;
@@ -10024,15 +10531,27 @@ static int bench_run_capture_usage(char *const argv[], int timeout_sec,
       }
 #endif
       if (WIFEXITED(status))
-        return WEXITSTATUS(status);
+        {
+          ny_test_track_group(pid, false);
+          return WEXITSTATUS(status);
+        }
       if (WIFSIGNALED(status))
-        return 128 + WTERMSIG(status);
-      return 128;
+        {
+          ny_test_track_group(pid, false);
+          return 128 + WTERMSIG(status);
+        }
+      {
+        ny_test_track_group(pid, false);
+        return 128;
+      }
     }
     if (r < 0) {
       if (errno == EINTR)
         continue;
-      return 127;
+      {
+        ny_test_track_group(pid, false);
+        return 127;
+      }
     }
     if (now_ms() - start_ms >= timeout_ms) {
       ny_test_kill_group(pid);
@@ -10054,7 +10573,10 @@ static int bench_run_capture_usage(char *const argv[], int timeout_sec,
       while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
       }
 #endif
-      return NY_TEST_TIMEOUT_RC;
+      {
+        ny_test_track_group(pid, false);
+        return NY_TEST_TIMEOUT_RC;
+      }
     }
     poll_sleep();
   }
@@ -10161,6 +10683,10 @@ typedef struct {
   size_t vectorized;
   size_t spills;
   size_t reloads;
+  size_t program_spills;
+  size_t core_spills;
+  size_t program_reloads;
+  size_t core_reloads;
   int static_metrics_seen;
   uint64_t hw_cycles;
   uint64_t hw_instructions;
@@ -11923,6 +12449,14 @@ static void bench_measure_ny_code_size(const char *bin, const char *ny_path,
         stats->spills = gpr_spills + fpr_spills + vec_spills;
       if (reload_seen)
         stats->reloads = gpr_reloads + fpr_reloads + vec_reloads;
+      {
+        unsigned long long psp = 0, csp = 0, prl = 0, crl = 0;
+        bench_spill_split_text(report, strlen(report), &psp, &csp, &prl, &crl);
+        stats->program_spills = (size_t)psp;
+        stats->core_spills = (size_t)csp;
+        stats->program_reloads = (size_t)prl;
+        stats->core_reloads = (size_t)crl;
+      }
       stats->static_metrics_seen = facts_seen || spill_seen || reload_seen;
     }
     free(report);
@@ -13855,6 +14389,25 @@ static void bench_live_ratio(char *out, size_t cap, double numerator,
   bench_ratio_text(out, cap, ratio);
 }
 
+/*
+ * A route under the 100ns timer floor beside a reference that does measurable
+ * work with the same checksum is at least floor/reference as fast: show
+ * "<0.01x" instead of "—" when that bound is below 0.01. Display only.
+ */
+static void bench_live_ratio_bound(char *out, size_t cap,
+                                   const bench_stats_t *a,
+                                   const bench_stats_t *b, int ok) {
+  if (ok || !a || !b || a->count <= 0 || b->count <= 0 || a->failure_count ||
+      b->failure_count || a->unstable || b->unstable || !a->checksum_seen ||
+      !b->checksum_seen || !a->checksum_consistent ||
+      !b->checksum_consistent || !a->checksum[0] ||
+      strcmp(a->checksum, b->checksum) != 0 || a->median <= 0.0 ||
+      bench_signal(a->median) || !bench_ratio_signal(b->median) ||
+      0.0001 / b->median >= 0.01)
+    return;
+  snprintf(out, cap, "<0.01x");
+}
+
 static void bench_live_mark_fallback(char *text, size_t cap, int fallback) {
   if (!fallback || !text || !*text || strcmp(text, "—") == 0)
     return;
@@ -13978,6 +14531,19 @@ static void bench_live_fixture_result(const char *name,
                    result->llvm.median, nl_ok);
   bench_live_ratio(nyc_c, sizeof(nyc_c), result->nyc.median, result->c.median,
                    cn_ok);
+  if (!timer_control) {
+    /* Same below-floor bound as the summary rows (bench_print_ratio_or_bound). */
+    bench_live_ratio_bound(native_c, sizeof(native_c), &result->ny, &result->c,
+                           nc_ok);
+    bench_live_ratio_bound(native_gcc, sizeof(native_gcc), &result->ny,
+                           &result->gcc, ng_ok);
+    bench_live_ratio_bound(llvm_c, sizeof(llvm_c), &result->llvm, &result->c,
+                           lc_ok);
+    bench_live_ratio_bound(native_llvm, sizeof(native_llvm), &result->ny,
+                           &result->llvm, nl_ok);
+    bench_live_ratio_bound(nyc_c, sizeof(nyc_c), &result->nyc, &result->c,
+                           cn_ok);
+  }
   const char *status = "ok";
   if (result->ny.failure_count || result->llvm.failure_count ||
       result->c.failure_count || result->gcc.failure_count ||
@@ -14359,6 +14925,10 @@ static void bench_record_result(
   row.ny_vectorized = result->ny.vectorized;
   row.ny_spills = result->ny.spills;
   row.ny_reloads = result->ny.reloads;
+  row.ny_program_spills = result->ny.program_spills;
+  row.ny_core_spills = result->ny.core_spills;
+  row.ny_program_reloads = result->ny.program_reloads;
+  row.ny_core_reloads = result->ny.core_reloads;
   row.ny_static_metrics_seen = result->ny.static_metrics_seen;
   row.ny_hw_cycles = result->ny.hw_cycles;
   row.ny_hw_instructions = result->ny.hw_instructions;
@@ -14895,6 +15465,31 @@ static void bench_print_ratio(double ratio, int valid, int width,
   printf("%s", nyt_clr(NYT_RESET));
 }
 
+/*
+ * Ratio cell with the below-floor bound described at the call site. `num` is
+ * the route under test, `den` the reference; both must have run, agree on the
+ * checksum and be stable, the numerator must sit under the 100ns floor and the
+ * reference must clear the ratio floor.
+ */
+static void bench_print_ratio_or_bound(double ratio, int valid, double num_ms,
+                                       int num_runs, const char *num_ck,
+                                       double den_ms, int den_runs,
+                                       const char *den_ck, const BenchRow *r,
+                                       int width, bool timer_control,
+                                       bool shown) {
+  if (valid || timer_control || !shown || !r || !r->checksum_ok ||
+      bench_row_unstable(r) || num_runs <= 0 || den_runs <= 0 ||
+      num_ms <= 0.0 || !num_ck || !den_ck || !num_ck[0] || !den_ck[0] ||
+      strcmp(num_ck, den_ck) != 0 || bench_signal(num_ms) ||
+      !bench_ratio_signal(den_ms) || 0.0001 / den_ms >= 0.01) {
+    bench_print_ratio(ratio, valid, width, timer_control);
+    return;
+  }
+  printf("%s", nyt_clr(bench_ratio_color(0.0001 / den_ms)));
+  bench_right("<0.01x", width);
+  printf("%s", nyt_clr(NYT_RESET));
+}
+
 static void bench_header_cell(const char *text, int width) {
   printf("%s", nyt_clr(NYT_BOLD));
   bench_left(text, width);
@@ -15102,27 +15697,42 @@ static void bench_print_row(const BenchRow *r, int show_c, int show_llvm) {
   bench_right(nyc, l.nyc);
   printf("%s", nyt_clr(NYT_RESET));
   putchar(' ');
-  bench_print_ratio(native_ratio, native_ratio_valid, l.ratio,
-                    bench_timer_floor_name(r->name));
+  /*
+   * Display only: a route that finishes under the timer floor while the
+   * reference does measurable work (same checksum) is known to be at least
+   * floor/reference as fast. Show that bound ("<0.01x") instead of "—" when it
+   * is below 0.01; gates and geomeans keep the strict predicates above.
+   */
+  const bool timer_ctl = bench_timer_floor_name(r->name);
+  bench_print_ratio_or_bound(native_ratio, native_ratio_valid, r->ny_ms,
+                             r->ny_runs, r->ny_checksum, r->c_ms, r->c_runs,
+                             r->c_checksum, r, l.ratio, timer_ctl, show_c);
   if (bench_gcc_shown) {
     putchar(' ');
-    bench_print_ratio(native_gcc_ratio, native_gcc_ratio_valid, l.ratio_gcc,
-                      bench_timer_floor_name(r->name));
+    bench_print_ratio_or_bound(native_gcc_ratio, native_gcc_ratio_valid,
+                               r->ny_ms, r->ny_runs, r->ny_checksum, r->gcc_ms,
+                               r->gcc_runs, r->gcc_checksum, r, l.ratio_gcc,
+                               timer_ctl, show_c);
   }
   if (l.tier >= 3) {
     putchar(' ');
-    bench_print_ratio(llvm_ratio, llvm_ratio_valid, l.ratio,
-                      bench_timer_floor_name(r->name));
+    bench_print_ratio_or_bound(llvm_ratio, llvm_ratio_valid, r->llvm_ms,
+                               r->llvm_runs, r->llvm_checksum, r->c_ms,
+                               r->c_runs, r->c_checksum, r, l.ratio, timer_ctl,
+                               show_llvm);
   }
   if (l.tier >= 2) {
     putchar(' ');
-    bench_print_ratio(native_llvm_ratio, native_llvm_ratio_valid, l.ratio_wide,
-                      bench_timer_floor_name(r->name));
+    bench_print_ratio_or_bound(native_llvm_ratio, native_llvm_ratio_valid,
+                               r->ny_ms, r->ny_runs, r->ny_checksum, r->llvm_ms,
+                               r->llvm_runs, r->llvm_checksum, r, l.ratio_wide,
+                               timer_ctl, show_llvm);
   }
   if (l.tier >= 3) {
     putchar(' ');
-    bench_print_ratio(nyc_c_ratio, nyc_c_ratio_valid, l.ratio,
-                      bench_timer_floor_name(r->name));
+    bench_print_ratio_or_bound(nyc_c_ratio, nyc_c_ratio_valid, r->nyc_ms,
+                               r->nyc_runs, r->nyc_checksum, r->c_ms, r->c_runs,
+                               r->c_checksum, r, l.ratio, timer_ctl, show_c);
   }
   printf("\n");
   if (!r->checksum_ok) {
@@ -16539,6 +17149,8 @@ static void bench_write_json(FILE *f, const BenchTable *t,
         "\"ny_alias_unresolved\":%zu,\"ny_vector_attempted\":%zu,"
         "\"ny_vector_rejected\":%zu,\"ny_vectorized\":%zu,"
         "\"ny_spills\":%zu,\"ny_reloads\":%zu,"
+        "\"ny_program_spills\":%zu,\"ny_core_spills\":%zu,"
+        "\"ny_program_reloads\":%zu,\"ny_core_reloads\":%zu,"
         "\"ny_hw_counters_seen\":%s,\"ny_hw_cycles\":%" PRIu64 ","
         "\"ny_hw_instructions\":%" PRIu64 ",\"ny_hw_branches\":%" PRIu64 ","
         "\"ny_hw_branch_misses\":%" PRIu64 ",\"ny_hw_cache_misses\":%" PRIu64
@@ -16567,7 +17179,9 @@ static void bench_write_json(FILE *f, const BenchTable *t,
         r->ny_heap_allocations, r->ny_bounds_checks, r->ny_direct_calls,
         r->ny_indirect_calls, r->ny_unknown_effects, r->ny_alias_unresolved,
         r->ny_vector_attempted, r->ny_vector_rejected, r->ny_vectorized,
-        r->ny_spills, r->ny_reloads, r->ny_hw_counters_seen ? "true" : "false",
+        r->ny_spills, r->ny_reloads, r->ny_program_spills, r->ny_core_spills,
+        r->ny_program_reloads, r->ny_core_reloads,
+        r->ny_hw_counters_seen ? "true" : "false",
         r->ny_hw_cycles, r->ny_hw_instructions, r->ny_hw_branches,
         r->ny_hw_branch_misses, r->ny_hw_cache_misses,
         r->llvm_hw_counters_seen ? "true" : "false", r->llvm_hw_cycles,

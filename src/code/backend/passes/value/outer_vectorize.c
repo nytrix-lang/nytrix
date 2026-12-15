@@ -2200,7 +2200,16 @@ static bool ov_transform(ov_ctx_t *c) {
       retargeted = true;
     }
   }
-  if (!pt || pt->op != NYIR_BR) {
+  /*
+   * A conditional preheader may fall through somewhere else (the other copy of
+   * an unswitched loop); a branch inserted there would hijack that edge.
+   * NYTRIX_NO_OUTER_VEC_FALLTHROUGH_CHECK=1 restores the old behaviour.
+   */
+  const char *env = getenv("NYTRIX_NO_OUTER_VEC_FALLTHROUGH_CHECK");
+  bool falls_into_header =
+      (env && *env && strcmp(env, "0") != 0) ||
+      cfg->block_end[c->preheader] == cfg->block_start[c->header];
+  if ((!pt || pt->op != NYIR_BR) && falls_into_header) {
     /*
      * Fallthrough into the header: insert an explicit branch.
      */

@@ -1,0 +1,31 @@
+shape vec_iv_update_index {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 optimization loops vector]
+  template ny-test-case
+  flags_matrix "--native-backend=llvm --jit -O2; --native-backend=llvm --jit -O3; --native-only -O3; --native-only -O0"
+  expect compile_and_run
+  expect_stdout "68320\n204960"
+  source ny <<'NY'
+use core
+use core.tbuf
+
+;; `i + 1` is both the loop counter's update and the index of c[i + 1] (the two
+;; were merged). The vectorizer turned the update into `i + 4` and so loaded
+;; c[i + 4], dropping three elements per lane: 68128 and 204384.
+fn run(int k0, int m) int {
+   def c = i64buf_new(1100)
+   mut int f = 0
+   while f < 1100 { i64buf_store(c, f, 1100 - f)  f += 1 }
+   mut int t = 0
+   mut int i1 = 0
+   while i1 < 64 {
+      t += m * i64buf_load(c, i1 + 1)
+      i1 += 1
+   }
+   t
+}
+print(run(7, 1))
+print(run(7, 3))
+NY
+}

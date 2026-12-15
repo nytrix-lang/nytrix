@@ -4549,7 +4549,14 @@ static int64_t _bi_mul_div_slow(int64_t a, int64_t b, int64_t d) {
   return r;
 }
 
-int64_t rt_bigint_mul_div(int64_t a, int64_t b, int64_t d) {
+/*
+ * floor-toward-zero (a * b) / d with the quotient written into `dst` when its
+ * `dst_words` limbs suffice (dst = 0: allocate). Shared by rt_bigint_mul_div
+ * and its loop-carried `_into` form so both produce bit-identical results.
+ */
+static inline __attribute__((always_inline)) int64_t
+_bi_mul_div_dst(int64_t a, int64_t b, int64_t d, int64_t dst,
+                size_t dst_words) {
   int as = 0, bs = 0, ds = 0;
   size_t aw = 0, bw = 0, dw = 0;
   uint64_t asmall[1], bsmall[1], dsmall[1];
@@ -4563,13 +4570,40 @@ int64_t rt_bigint_mul_div(int64_t a, int64_t b, int64_t d) {
   if (aw > 16u || bw > 16u || aw + bw > 16u || dw < 2u || dw > 8u)
     return _bi_mul_div_slow(a, b, d);
   if (aw == 0 || bw == 0)
-    return _bi_from_i64_dst(0, 0, 0);
+    return _bi_from_i64_dst(0, dst, dst_words);
   uint64_t product[17];
   _bn_words_mul(product, al, aw, bl, bw, NULL);
   size_t pw = _bi_norm_words(product, aw + bw);
   if (pw < dw)
-    return _bi_from_i64_dst(0, 0, 0);
-  return _bi_div_short_heap(as == bs ? 1 : -1, product, pw, ds, dl, dw, 0, 0);
+    return _bi_from_i64_dst(0, dst, dst_words);
+  return _bi_div_short_heap(as == bs ? 1 : -1, product, pw, ds, dl, dw, dst,
+                            dst_words);
+}
+
+int64_t rt_bigint_mul_div(int64_t a, int64_t b, int64_t d) {
+  return _bi_mul_div_dst(a, b, d, 0, 0);
+}
+
+/*
+ * Loop-carried fused multiply-divide into `old`, the dead previous value of
+ * the accumulator (same ownership and freeing contract as
+ * rt_bigint_div_into_loop). Every input is read into stack limbs (product,
+ * normalised divisor and dividend) before `old` is written, so `old` may alias
+ * a, b or d. Without it each bigint_div(bigint_mul(...)) in a loop paid an
+ * allocation and a free of the previous value.
+ */
+int64_t rt_bigint_mul_div_into_loop(int64_t old, int64_t owned, int64_t init,
+                                    int64_t a, int64_t b, int64_t d) {
+  size_t words = 0;
+  if (owned && old && old != init) {
+    size_t body = rt_temp_reuse_bytes(old, TAG_BIGINT);
+    if (body >= 16u)
+      words = (body - 16u) / sizeof(uint64_t);
+  }
+  int64_t r = _bi_mul_div_dst(a, b, d, words ? old : 0, words);
+  if (r != old)
+    (void)rt_free_temp_loop(old, init, r, owned);
+  return r;
 }
 
 /*

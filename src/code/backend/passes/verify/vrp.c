@@ -1712,6 +1712,13 @@ static bool vrp_prove_inductive_phis(
   return improved;
 }
 
+/*
+ * A range in a cyclic recurrence can creep one step per visit and never settle
+ * (the compiler then spins). After this many changes a value is widened to
+ * unknown, which is always sound. NYTRIX_NO_VRP_CHANGE_CAP=1 removes the cap.
+ */
+enum { VRP_MAX_CHANGES = 1024 };
+
 static void vrp_run_worklist(const nyr_func_t *f, const int *defs,
                              const nyr_cfg_t *cfg, const nyr_scev_info_t *scev,
                              vrp_range_t *ranges, vrp_range_t *new_ranges,
@@ -1719,6 +1726,13 @@ static void vrp_run_worklist(const nyr_func_t *f, const int *defs,
                              const vrp_buf_info_t *buf_info, bool *in_worklist,
                              size_t *worklist, size_t *wl_head, size_t *wl_tail,
                              size_t num_values) {
+  static _Atomic int cap_off = -1;
+  if (cap_off < 0) {
+    const char *env = getenv("NYTRIX_NO_VRP_CHANGE_CAP");
+    cap_off = env && *env && strcmp(env, "0") != 0;
+  }
+  /* Without the counters (allocation failure) the analysis just runs uncapped. */
+  uint16_t *changes = cap_off ? NULL : calloc(num_values, sizeof(*changes));
   while (*wl_head < *wl_tail) {
     size_t block = worklist[(*wl_head)++ % cfg->block_count];
     in_worklist[block] = false;
@@ -1735,8 +1749,12 @@ static void vrp_run_worklist(const nyr_func_t *f, const int *defs,
       vrp_range_t *dr = &new_ranges[in->dst];
       vrp_eval_inst_range(f, defs, num_values, scev, ranges, affines,
                           scev_seeded, buf_info, in, dr);
+      if (changes && changes[in->dst] >= VRP_MAX_CHANGES)
+        *dr = (vrp_range_t){0};
 
       if (!vrp_ranges_equal(dr, &ranges[in->dst])) {
+        if (changes && changes[in->dst] < VRP_MAX_CHANGES)
+          ++changes[in->dst];
         ranges[in->dst] = *dr;
         for (size_t e = cfg->succ_offsets[block];
              e < cfg->succ_offsets[block + 1]; ++e) {
@@ -1749,6 +1767,7 @@ static void vrp_run_worklist(const nyr_func_t *f, const int *defs,
       }
     }
   }
+  free(changes);
 }
 
 bool nyr_vrp(nyr_func_t *f) {

@@ -1,0 +1,63 @@
+shape iv_merge_keeps_constant_offsets_as_displacements {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 iv-merge addressing register-pressure]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "IV-MERGE-DISP-OK"
+  source ny <<'NY'
+;; A four-way unrolled edge loop over two arrays reads ev[k + e] and ew[k + e].
+;; iv_merge used to give every unrolled access its own invariant base
+;; (ev + 8e, ew + 8e: eight registers, one spilled per iteration); with six or
+;; more such bases in a loop it now addresses (ev + idx) + 8e so the offsets
+;; fold into displacements. The relaxation result must not change.
+use core
+use core.tbuf
+def V = 512
+def D = 4
+def ev = i64buf_new(V * D)
+def ew = i64buf_new(V * D)
+mut i = 0
+while i < V * D {
+   i64buf_store(ev, i, ((i / D) * 37 + (i % D) * 13) % V)
+   i64buf_store(ew, i, ((i / D + i % D) % 23) + 1)
+   i += 1
+}
+def dist = i64buf_new(V)
+mut j = 0
+while j < V {
+   i64buf_store(dist, j, 1000000000)
+   j += 1
+}
+i64buf_store(dist, 0, 0)
+mut round = 0
+while round < 64 {
+   mut u = 0
+   while u < V {
+      def du = i64buf_load(dist, u)
+      if du < 1000000000 {
+         mut e = 0
+         while e < D {
+            def k = u * D + e
+            def v = i64buf_load(ev, k)
+            def nd = du + i64buf_load(ew, k)
+            if nd < i64buf_load(dist, v) { i64buf_store(dist, v, nd) }
+            e += 1
+         }
+      }
+      u += 1
+   }
+   round += 1
+}
+mut acc = 0
+mut s = 0
+while s < V {
+   def d = i64buf_load(dist, s)
+   if d < 1000000000 { acc = (acc * 31 + d + s) % 1000000007 }
+   s += 1
+}
+assert(acc == 279336128, "relaxation checksum: " + to_str(acc))
+print("IV-MERGE-DISP-OK")
+NY
+}

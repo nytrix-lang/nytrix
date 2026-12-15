@@ -380,6 +380,118 @@ static int ilp_try_add_chain(ilp_state_t *s, nyr_func_t *f, size_t at) {
 }
 
 /*
+ * A pure, unflagged wrapping i64 SHL by a constant in [0, 63].
+ */
+static bool ilp_plain_shl(const ilp_state_t *s, const nyr_func_t *f,
+                          const nyr_inst_t *in, int64_t *k) {
+  return in->op == NYIR_SHL_I64 && in->dst >= 0 && in->a >= 0 && in->b >= 0 &&
+         in->flags == 0 && in->extra_args_len == 0 &&
+         nyr_effective_effects(in) == NYIR_EFFECT_NONE &&
+         (in->scalar_class == NYIR_SCALAR_I64_RAW ||
+          in->scalar_class == NYIR_SCALAR_UNKNOWN) &&
+         ilp_const(f, s->defs, in->b, k) && *k >= 0 && *k < 64;
+}
+
+static bool ilp_shl_add_disabled(void) {
+  static _Atomic int off = -1; /* NYTRIX_NO_ILP_SHL_ADD=1 */
+  if (off < 0) {
+    const char *env = getenv("NYTRIX_NO_ILP_SHL_ADD");
+    off = env && *env && strcmp(env, "0") != 0;
+  }
+  return off;
+}
+
+/*
+ * Distribute a shift over a sum whose late leaf is a loop-carried value:
+ *
+ *   w = (u << k) + c,  u = x + b   ->   w = (x << k) + ((b << k) + c)
+ *
+ * and fold `x = y << j` (single use) into `y << (j + k)`. Exact for
+ * wrapping i64 (a shift by k is a multiply by 2^k). Repeated, it turns a
+ * Horner-style bit-packing chain `acc = (acc << 1) + bit` (float-cmp-oracle,
+ * six steps per iteration) into `acc << 6` plus a tree of the bits, so the
+ * loop-carried path is one shift and one add instead of six scaled LEAs.
+ */
+static int ilp_try_shl_add(ilp_state_t *s, nyr_func_t *f, size_t at) {
+  if (ilp_shl_add_disabled())
+    return 0;
+  const nyr_inst_t *w = &f->data[at];
+  if (w->op != NYIR_ADD_I64 || !ilp_plain_addsub(w))
+    return 0;
+  size_t block = s->cfg.inst_block[at];
+  for (int side = 0; side < 2; ++side) {
+    int sh_value = side ? w->b : w->a, c = side ? w->a : w->b;
+    size_t sh_at = 0, u_at = 0;
+    int64_t k = 0;
+    const nyr_inst_t *sh = ilp_def(s, f, sh_value, &sh_at);
+    if (!sh || sh_at >= at || s->cfg.inst_block[sh_at] != block ||
+        s->uses[sh_value] != 1 || !ilp_plain_shl(s, f, sh, &k))
+      continue;
+    const nyr_inst_t *u = ilp_def(s, f, sh->a, &u_at);
+    if (!u || u->op != NYIR_ADD_I64 || !ilp_plain_addsub(u) || u_at >= sh_at ||
+        s->cfg.inst_block[u_at] != block || s->uses[sh->a] != 1)
+      continue;
+    for (int us = 0; us < 2; ++us) {
+      int x = us ? u->b : u->a, b = us ? u->a : u->b;
+      int tx = ilp_time(s, f, x), tb = ilp_time(s, f, b),
+          tc = ilp_time(s, f, c);
+      /* x must be the late leaf for the rewrite to shorten its path. */
+      if (tx <= tb || tx <= tc)
+        continue;
+      /* Fold a single-use constant shift feeding x. */
+      int base = x;
+      int64_t total = k, j = 0;
+      size_t x_at = 0;
+      const nyr_inst_t *xd = ilp_def(s, f, x, &x_at);
+      if (xd && x_at < at && s->cfg.inst_block[x_at] == block &&
+          s->uses[x] == 1 && ilp_plain_shl(s, f, xd, &j) && j + k < 64) {
+        base = xd->a;
+        total = j + k;
+      }
+      int tbase = ilp_time(s, f, base);
+      int old_time = ilp_max(ilp_max(tx, tb) + 1 + 1, tc) + 1;
+      int new_time = ilp_max(tbase + 1, ilp_max(tb + 1, tc) + 1) + 1;
+      if (new_time >= old_time)
+        continue;
+      if (f->next_value > INT32_MAX - 4 || !nir_ensure_inst_space(f, 4))
+        return -1;
+      w = &f->data[at];
+      const nyr_scalar_class_t cls = w->scalar_class;
+      const nyr_debug_loc_t debug = w->debug;
+      const int dst = w->dst, kv = f->data[(size_t)s->defs[sh_value]].b;
+      int tk = f->next_value++, bk = f->next_value++, rest = f->next_value++,
+          xk = f->next_value++;
+      nyr_inst_t ins[4];
+      ins[0] = (nyr_inst_t){.op = NYIR_CONST_I64, .dst = tk, .a = -1, .b = -1,
+                            .c = -1, .d = -1, .e = -1, .f = -1,
+                            .imm = total, .effects = NYIR_EFFECT_NONE,
+                            .scalar_class = NYIR_SCALAR_I64_RAW,
+                            .debug = debug};
+      ins[1] = ilp_make_add(xk, base, tk, cls, debug);
+      ins[1].op = NYIR_SHL_I64;
+      ins[2] = ilp_make_add(bk, b, kv, cls, debug);
+      ins[2].op = NYIR_SHL_I64;
+      ins[3] = ilp_make_add(rest, bk, c, cls, debug);
+      /*
+       * The SHL and its ADD source (and a folded inner SHL) have w as their
+       * only transitive user; discard them before inserting.
+       */
+      nyr_inst_discard(&f->data[sh_at]);
+      nyr_inst_discard(&f->data[u_at]);
+      if (base != x)
+        nyr_inst_discard(&f->data[x_at]);
+      memmove(&f->data[at + 4], &f->data[at], (f->len - at) * sizeof(*f->data));
+      f->len += 4;
+      memcpy(&f->data[at], ins, sizeof(ins));
+      nyr_inst_t *root = &f->data[at + 4];
+      *root = ilp_make_add(dst, xk, rest, cls, debug);
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/*
  * Run one rewrite on an innermost loop. Returns 1 on change, 0 if none,
  * -1 on allocation failure.
  */
@@ -427,6 +539,8 @@ static int ilp_rewrite_once(nyr_func_t *f) {
           result = ilp_try_select_add(&s, f, i);
           if (result == 0)
             result = ilp_try_add_chain(&s, f, i);
+          if (result == 0)
+            result = ilp_try_shl_add(&s, f, i);
         }
       }
     }

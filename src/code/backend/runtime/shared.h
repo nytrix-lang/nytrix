@@ -1373,6 +1373,8 @@ int64_t rt_bigint_mul_into_loop(int64_t old, int64_t owned, int64_t init,
                                 int64_t a, int64_t b);
 int64_t rt_bigint_div_into_loop(int64_t old, int64_t owned, int64_t init,
                                 int64_t a, int64_t b);
+int64_t rt_bigint_mul_div_into_loop(int64_t old, int64_t owned, int64_t init,
+                                    int64_t a, int64_t b, int64_t d);
 int64_t rt_bigfloat_add_into(int64_t old, int64_t a, int64_t b);
 int64_t rt_bigfloat_sub_into(int64_t old, int64_t a, int64_t b);
 int64_t rt_bigfloat_mul_into(int64_t old, int64_t a, int64_t b);

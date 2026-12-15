@@ -13,8 +13,9 @@ def compiler = env("NYTRIX_NY_FULL_BIN")
 def core_bc = env("NYTRIX_TEST_CORE_BC")
 assert(is_str(compiler) && compiler.len > 0,
        "test runner provides the native compiler path")
-assert(is_str(core_bc) && core_bc.len > 0,
-       "test runner provides shared core bytecode")
+;; `./make check` shares its frozen core bytecode; a direct ny-test run has
+;; none, and the nested compile then builds core itself.
+def have_core_bc = is_str(core_bc) && core_bc.len > 0
 
 def source = "use core\nuse core.os.time\nuse core.tbuf\n" +
 "fn record_case(int n) int {\n" +
@@ -77,8 +78,10 @@ fn compile_and_run(str mode, str kill_switch) dict {
   args = args.append("--native-backend")
   args = args.append("x86_64")
   args = args.append("-O" + mode)
-  args = args.append("--core-bc")
-  args = args.append(core_bc)
+  if have_core_bc {
+    args = args.append("--core-bc")
+    args = args.append(core_bc)
+  }
   args = args.append("-o")
   args = args.append(executable)
   args = args.append(source_path)

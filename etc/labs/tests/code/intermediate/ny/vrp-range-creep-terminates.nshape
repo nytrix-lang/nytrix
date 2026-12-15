@@ -1,0 +1,27 @@
+shape vrp_range_creep_terminates {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 optimization range]
+  template ny-test-case
+  flags_matrix "--native-backend=llvm --jit -O2; --native-backend=llvm --jit -O3; --native-only -O3; --native-only -O0"
+  expect compile_and_run
+  expect_stdout "84"
+  source ny <<'NY'
+use core
+
+;; The value ranges of s and t through the branch arms creep forever unless the
+;; range analysis widens them; this used to hang the LLVM route at -O2. Keep the
+;; program exactly this shape: small additions make the ranges settle.
+fn f1(ptr a, ptr b, int z) int {
+   mut int s = 42
+   mut int t = 0
+   mut int i2 = 0
+   while i2 < 1 {
+      if ((((((t) | (-1))) | (((s) << 1)))) & 7) == 0 { t += ((((s) >> 4)) ^ (t)) } else { t = t ^ s }
+      i2 += 1
+   }
+   s + t
+}
+print(f1(0, 0, 0))
+NY
+}

@@ -1183,11 +1183,39 @@ static bool sr_share_divrem(nyr_func_t *f) {
        * quotient live range in a larger block can cost more than it saves.
        */
     }
-    for (size_t j = i + 1; j < f->len && j - i <= (literal_divisor ? 1u : 8u); ++j) {
+    /*
+     * Memory effects between the pair do not matter: both operations read
+     * only SSA values, and the shared quotient is computed at the first
+     * one's position, which is where the original first operation trapped
+     * (same operands, same trap). pidigits' `store(a, i, cur / m); rem =
+     * cur % m` put a store between them and paid two idivs per limb.
+     * Control flow still ends the window. NYTRIX_NO_DIVREM_ACROSS_EFFECTS=1
+     * restores the effect-free window.
+     */
+    static _Atomic int strict_window = -1;
+    if (strict_window < 0) {
+      const char *env = getenv("NYTRIX_NO_DIVREM_ACROSS_EFFECTS");
+      strict_window = env && *env && strcmp(env, "0") != 0;
+    }
+    /*
+     * `store(a, i, t % C); c = t / C` computes the reciprocal quotient twice.
+     * A remainder that comes first produces that quotient anyway, so looking
+     * a few instructions further adds no work.
+     * NYTRIX_NO_DIVREM_CONST_WINDOW=1 keeps constant pairs adjacent.
+     */
+    static _Atomic int const_window_off = -1;
+    if (const_window_off < 0) {
+      const char *env = getenv("NYTRIX_NO_DIVREM_CONST_WINDOW");
+      const_window_off = env && *env && strcmp(env, "0") != 0;
+    }
+    size_t const_window = !const_window_off && a->op == NYIR_MOD_I64 ? 8u : 1u;
+    for (size_t j = i + 1;
+         j < f->len && j - i <= (literal_divisor ? const_window : 8u); ++j) {
       const nyr_inst_t *b = &f->data[j];
       if (b->op == NYIR_LABEL || b->op == NYIR_BR || b->op == NYIR_BR_IF ||
           b->op == NYIR_RET || b->op == NYIR_PHI ||
-          nyr_effective_effects(b) & ~NYIR_EFFECT_MAY_TRAP)
+          (strict_window &&
+           (nyr_effective_effects(b) & ~NYIR_EFFECT_MAY_TRAP)))
         break;
       if (!sr_divrem_op(b) || a->op == b->op || a->a != b->a || a->b != b->b ||
           a->scalar_class != b->scalar_class || b->dst >= f->next_value ||

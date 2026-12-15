@@ -100,7 +100,18 @@ static bool mach_configure_function_features(nyr_x64_mach_enc_t *e) {
   }
   e->vec_fast_path = vector_fast_eligible;
   e->fp_fast_path = mach_float_fast_eligible(mach);
-  for (size_t i = 0; e->fp_fast_path && i < mach->inst_len; ++i)
+  /*
+   * x87 sin/cos now stage register-resident operands through the result's
+   * home (see the SIN/COS encoder), so one trig call no longer sends every
+   * float in the function to the stack (fft). NYTRIX_NO_FP_TRIG_FAST=1
+   * restores the function-wide fallback.
+   */
+  static _Atomic int no_trig_fast = -1;
+  if (no_trig_fast < 0) {
+    const char *env = getenv("NYTRIX_NO_FP_TRIG_FAST");
+    no_trig_fast = env && *env && strcmp(env, "0") != 0;
+  }
+  for (size_t i = 0; no_trig_fast && e->fp_fast_path && i < mach->inst_len; ++i)
     if (mach->insts[i].opcode == NYR_MACH_SIN ||
         mach->insts[i].opcode == NYR_MACH_COS)
       e->fp_fast_path = false;

@@ -10304,6 +10304,12 @@ static bool nyr_polyhedral_is_header_exit_cmp(const nyr_func_t *f,
   return true;
 }
 
+/* NYTRIX_NO_POLY_BODY_RANGES=1 tags increments even where they never run. */
+static bool nyr_polyhedral_keep_all_ranges(void) {
+  const char *env = getenv("NYTRIX_NO_POLY_BODY_RANGES");
+  return env && *env && strcmp(env, "0") != 0;
+}
+
 static void nyr_polyhedral_descending_ranges(nyr_func_t *f,
                                              const nyr_cfg_t *cfg) {
   if (!f || !cfg || f->len < 8)
@@ -10406,6 +10412,9 @@ static void nyr_polyhedral_descending_ranges(nyr_func_t *f,
     int64_t iv_min = (int64_t)fail;
     for (size_t j = 0; j < f->len; ++j) {
       if (f->data[j].dst != iv && f->data[j].dst != back_value)
+        continue;
+      if (f->data[j].dst != iv && !nyr_polyhedral_keep_all_ranges() &&
+          (span <= 0 || j < (size_t)(cmp - f->data)))
         continue;
       if (f->data[j].op != NYIR_PHI && f->data[j].op != NYIR_COPY &&
           f->data[j].op != NYIR_SUB_I64 && f->data[j].op != NYIR_ADD_I64)
@@ -10537,6 +10546,14 @@ bool nyr_polyhedral_nest(nyr_func_t *f) {
       if (positive_step) {
         for (size_t j = 0; j < f->len; ++j) {
           if (f->data[j].dst != iv && f->data[j].dst != back_op)
+            continue;
+          /*
+           * The increment has this range only if it runs inside the body: a
+           * zero-trip loop never computes it, and one in the header also runs
+           * on the exit test.
+           */
+          if (f->data[j].dst != iv && !nyr_polyhedral_keep_all_ranges() &&
+              (entry_imm >= trip || j < i))
             continue;
           if (f->data[j].op == NYIR_COPY || f->data[j].op == NYIR_ADD_I64 ||
               f->data[j].op == NYIR_PHI) {

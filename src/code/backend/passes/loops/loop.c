@@ -5729,6 +5729,47 @@ static void last_overwrite_replace_outside_uses(nyr_func_t *f,
   }
 }
 
+/*
+ * The header runs once more than the body. A value it computes (not a phi or a
+ * constant) and that is read after the loop takes its final value in that extra
+ * run, which the one-trip rewrite does not perform.
+ * NYTRIX_NO_LAST_OVERWRITE_HEADER_CHECK=1 restores the old (wrong) behaviour.
+ */
+static bool last_overwrite_header_value_escapes(const nyr_func_t *f,
+                                                const nyr_cfg_t *cfg,
+                                                const bool *in_loop,
+                                                size_t header) {
+  const char *env = getenv("NYTRIX_NO_LAST_OVERWRITE_HEADER_CHECK");
+  if (env && *env && strcmp(env, "0") != 0)
+    return false;
+  bool *computed = calloc((size_t)f->next_value, sizeof(*computed));
+  if (!computed)
+    return true;
+  for (size_t i = cfg->block_start[header]; i < cfg->block_end[header]; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op != NYIR_PHI && in->op != NYIR_CONST_I64 && in->dst >= 0 &&
+        in->dst < f->next_value)
+      computed[in->dst] = true;
+  }
+#define ESCAPED(v) ((v) >= 0 && (v) < f->next_value && computed[(v)])
+  bool escapes = false;
+  for (size_t i = 0; i < f->len && !escapes; ++i) {
+    size_t block = cfg->inst_block[i];
+    if (block < cfg->block_count && in_loop[block])
+      continue;
+    const nyr_inst_t *in = &f->data[i];
+    escapes = ESCAPED(in->a) || ESCAPED(in->b) || ESCAPED(in->c) ||
+              ESCAPED(in->d) || ESCAPED(in->e) || ESCAPED(in->f);
+    for (size_t k = 0; k < in->extra_args_len && !escapes; ++k)
+      escapes = ESCAPED(in->extra_args[k]);
+    for (size_t k = 0; k < in->phi_incoming_len && !escapes; ++k)
+      escapes = ESCAPED(in->phi_incoming[k].value);
+  }
+#undef ESCAPED
+  free(computed);
+  return escapes;
+}
+
 static bool last_overwrite_try_loop(nyr_func_t *f, const nyr_cfg_t *cfg,
                                     const int *defs,
                                     const nyr_scev_loop_t *loop,
@@ -5897,6 +5938,9 @@ static bool last_overwrite_try_loop(nyr_func_t *f, const nyr_cfg_t *cfg,
        ++i)
     if (f->data[i].op == NYIR_PHI)
       LAST_OVERWRITE_REJECT("exit-phi-needs-edge-repair");
+
+  if (last_overwrite_header_value_escapes(f, cfg, in_loop, loop->header_block))
+    LAST_OVERWRITE_REJECT("header-value-read-after-loop");
 
   size_t latch_branch = SIZE_MAX;
   for (size_t i = cfg->block_start[loop->latch_block];

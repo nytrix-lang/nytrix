@@ -253,6 +253,7 @@ typedef struct {
   const nyr_func_t *nyir;
   nyr_x64_obj_valmap_t valmap;
   bool bare_syscalls;
+  char set_args_symbol[96]; /* non-empty: entry calls it first */
   bool omit_frame_pointer;
   bool position_independent;
   bool retpoline_indirect_calls;

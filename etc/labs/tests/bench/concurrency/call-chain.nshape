@@ -12,6 +12,8 @@ shape bench_call_chain {
   source ny <<'NY'
 use core
 use core.os.time
+use core.os.prim (env)
+use core.common (parse_nonneg_int)
 fn add(int a, int b) int { a + b }
 fn mul(int a, int b) int { a * b }
 fn chain(int n) int {
@@ -24,7 +26,10 @@ fn chain(int n) int {
 ;; sensitive to how many arguments each route's launcher passes (Ny native,
 ;; Ny LLVM, and the C host all count argv differently under the bench
 ;; harness, so identical computation disagreed by a few units).
-def seed = 3
+;; Runtime-opaque seed (3 unless NYTRIX_BENCH_CALL_SEED is set) on both sides,
+;; so the call chain runs instead of folding to a constant.
+def int seed_in = parse_nonneg_int(env("NYTRIX_BENCH_CALL_SEED"))
+def seed = seed_in == 0 ? 3 : seed_in
 mut r = 0
 mut i = 0
 def int t0 = ticks()
@@ -38,6 +43,7 @@ print("elapsed_ns=", t1 - t0)
 NY
   source c <<'C'
 #include <stdint.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <time.h>
 
@@ -58,7 +64,10 @@ int main(int argc, char **argv) {
   (void)argc;
   /* Match Ny's 64-bit integer operations; int32 let C vectorize a different
      arithmetic width and made the native/C ratio misleading. */
-  int64_t seed = 3;
+  const char *seed_env = getenv("NYTRIX_BENCH_CALL_SEED");
+  int64_t seed = seed_env ? strtoll(seed_env, NULL, 10) : 0;
+  if (seed <= 0)
+    seed = 3;
   int64_t t0 = now_ns();
   int64_t r = 0;
   for (int64_t i = 0; i < 500000; i++)

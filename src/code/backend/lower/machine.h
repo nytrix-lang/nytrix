@@ -194,6 +194,8 @@ typedef struct {
   bool narrow32;
   /* DIV/MOD dividend is proven in [0, 2^31). */
   bool dividend_u31;
+  /* DIV/MOD by a positive constant: dividend proven in [0, 2^63). */
+  bool dividend_nonneg;
   unsigned effects;
   uint32_t source_pc;
 } nyr_mach_inst_t;

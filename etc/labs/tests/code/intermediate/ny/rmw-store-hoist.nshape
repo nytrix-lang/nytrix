@@ -1,0 +1,58 @@
+shape rmw_store_hoist_keeps_memory_updates {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 optimization memory peephole]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "RMW-STORE-HOIST-OK"
+  source ny <<'NY'
+use core
+use core.tbuf
+use core.common (parse_nonneg_int)
+use core.os.prim (env)
+;; In-place memory updates with a loop counter between the add and the store:
+;; same index twice in a row, several strides, and a value also used later.
+def int z = parse_nonneg_int(env("RMW_Z"))
+def codes = u8buf_new(5000)
+mut seed = 42 + z
+mut i = 0
+while i < 5000 {
+   seed = (seed * 3877 + 29573) % 139968
+   u8buf_store(codes, i, seed % 4)
+   i += 1
+}
+def cnt = i64buf_new(16)
+i = 0
+while i < 4999 {
+   def idx = u8buf_load(codes, i) * 4 + u8buf_load(codes, i + 1)
+   i64buf_store(cnt, idx, i64buf_load(cnt, idx) + 1)
+   i += 1
+}
+def big = i64buf_new(8)
+mut last = 0
+i = 0
+while i < 4000 {
+   def k = u8buf_load(codes, i)
+   def v = i64buf_load(big, k) + 1000003
+   i64buf_store(big, k, v)
+   last = (last * 31 + v) % 1000000007
+   def w = i64buf_load(big, k) + (0 - 7)
+   i64buf_store(big, k, w)
+   i += 3
+}
+mut ck = last
+mut c = 0
+while c < 16 {
+   ck = (ck * 131 + i64buf_load(cnt, c)) % 1000000007
+   c += 1
+}
+c = 0
+while c < 8 {
+   ck = (ck * 131 + i64buf_load(big, c)) % 1000000007
+   c += 1
+}
+assert(ck == 138036097, "rmw totals: " + to_str(ck))
+print("RMW-STORE-HOIST-OK")
+NY
+}

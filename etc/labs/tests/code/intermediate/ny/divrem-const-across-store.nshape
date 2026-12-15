@@ -1,0 +1,36 @@
+shape divrem_constant_pair_shares_quotient_across_store {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 optimization arithmetic]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "7171451477700158 -1886938027290987"
+  source ny <<'NY'
+use core
+use core.tbuf
+
+;; `t % C` stored, then `t / C`: one reciprocal quotient, with a store between.
+;; Different divisors must not be paired; negative dividends stay exact.
+def int z = argc() - 1
+fn run(int n, int off) int {
+   def a = i64buf_new(2)
+   mut s = 0
+   mut c = 0
+   mut i = 0
+   while i < n {
+      def int t = (i * i * 7919 - off) + c
+      i64buf_store(a, 0, t % 1000000000)
+      c = t / 1000000000
+      s += i64buf_load(a, 0) * 3 + c
+      def int u = t - 12345
+      i64buf_store(a, 1, u % 1000)
+      def int w = u / 10
+      s += i64buf_load(a, 1) * 7 + w
+      i += 1
+   }
+   s
+}
+print(run(30000, z), run(30000, 3000000000000 + z))
+NY
+}

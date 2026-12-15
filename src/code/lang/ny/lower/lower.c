@@ -372,6 +372,7 @@ const nyr_runtime_alias_t nyr_runtime_aliases[] = {
     {"__bigint_mod", "rt_bigint_mod"},
     {"__bigint_mul", "rt_bigint_mul"},
     {"__bigint_mul_div", "rt_bigint_mul_div"},
+    {"__bigint_mul_div_into_loop", "rt_bigint_mul_div_into_loop"},
     {"__bigint_mul_into", "rt_bigint_mul_into"},
     {"__bigint_mul_into_loop", "rt_bigint_mul_into_loop"},
     {"__bigint_or", "rt_bigint_or"},
@@ -1052,6 +1053,9 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
     NY_NATIVE_ENTRY("rt_bigint_mul_div",
                     NY_NATIVE_RUNTIME_ABI_BIGINT_VALUES |
                         NY_NATIVE_RUNTIME_ABI_RESULT_BIGINT,
+                    NY_NATIVE_VM_CALL_NONE),
+    NY_NATIVE_ENTRY("rt_bigint_mul_div_into_loop",
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
                     NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_bigint_mul_div_small",
                     NY_NATIVE_RUNTIME_ABI_BIGINT_VALUES |

@@ -1,0 +1,48 @@
+shape ilp_shift_over_add_reassociation {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 ilp-reassociate]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "ILP-SHL-ADD-OK"
+  source ny <<'NY'
+;; A Horner-style bit-packing chain `acc = (acc << k) + leaf` is reassociated
+;; into `acc << sum(k)` plus a tree of shifted leaves (ilp_reassociate). The
+;; chains below wrap past 2^64, mix shift amounts, and keep a leaf that is
+;; itself a shifted value, so a wrong fold of nested shifts changes the result.
+use core
+fn pack_bits(int n) int {
+   mut acc = 0
+   mut i = 0
+   while i < n {
+      def a = i % 37
+      def b = i % 41
+      acc = (acc << 1) + (if a < b { 1 } else { 0 })
+      acc = (acc << 1) + (if a <= b { 1 } else { 0 })
+      acc = (acc << 1) + (if a == b { 1 } else { 0 })
+      acc = (acc << 1) + (if a != b { 1 } else { 0 })
+      acc = acc % 1000000007
+      i += 1
+   }
+   acc
+}
+fn wrap_chain(int n) int {
+   ;; no modulo: the accumulator wraps modulo 2^64 every few iterations
+   mut acc = 12345
+   mut i = 0
+   while i < n {
+      acc = (acc << 3) + i
+      acc = (acc << 5) + (i * 7)
+      acc = (acc << 2) + ((i << 4) + 1)
+      i += 1
+   }
+   acc
+}
+def p = pack_bits(5000)
+def w = wrap_chain(3000)
+assert(p == 693129706, "bit packing: " + to_str(p))
+assert(w == 5062675701641052917, "wrapping chain: " + to_str(w))
+print("ILP-SHL-ADD-OK")
+NY
+}

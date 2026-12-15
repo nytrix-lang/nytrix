@@ -23,6 +23,7 @@
 #include "base/debug.h"
 #include "code/backend/core/nyr.h"
 #include "code/backend/passes/util.h"
+#include "code/backend/passes/verify/depend.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,9 +57,32 @@ typedef struct {
 
 static _Thread_local nyr_vector_reject_counts_t *nyr_active_reject_counts;
 
+/*
+ * Set while the vectorizer re-scans a function it has already widened. Later
+ * rounds cannot widen those loops again, so their rejections are not missed
+ * opportunities: counting or printing them made every reject table read far
+ * worse than the pass is. Round 0 sees each original loop exactly once.
+ */
+static _Thread_local bool nyr_vector_suppress_reject_report;
+
+/*
+ * Reject probes answer the same question as the [vrej] lines, so they obey the
+ * same round-0-only rule. A later round re-scans loops this pass already
+ * widened; their induction now steps by the lane count and their addresses are
+ * vector PHIs, so an ungated probe reports a shape the source loop never had.
+ */
+static bool nyr_vector_reject_debug(void) {
+  return getenv("NYTRIX_VECTOR_REJECT_DEBUG") != NULL &&
+         !nyr_vector_suppress_reject_report;
+}
+
 static void nyr_vector_count_reject(const char *reason, const char *source) {
   nyr_vector_reject_counts_t *counts = nyr_active_reject_counts;
-  if (!counts || !reason)
+  if (!reason || nyr_vector_suppress_reject_report)
+    return;
+  if (getenv("NYTRIX_VECTOR_REJECT_DEBUG"))
+    fprintf(stderr, "[vrej] %s | %s\n", reason, source ? source : "-");
+  if (!counts)
     return;
   for (size_t i = 0; i < counts->len; ++i) {
     const char *entry_source = counts->entries[i].source;
@@ -96,6 +120,37 @@ static void nyr_vector_report_reject_counts(
 
 static void nyr_vector_trace(const nyr_func_t *f, size_t pc, const char *status,
                              const char *reason, int vf) {
+  /*
+   * The reason alone cannot say whether a fixture's own code or the slice of
+   * `core` it links is being rejected: the pass counters are module-wide and
+   * nyr_func_t carries no name. Report the source site and pc instead, so a
+   * reject distribution can be attributed without a second instrumented
+   * build.
+   */
+  if (getenv("NYTRIX_VECTOR_REJECT_DEBUG") &&
+      !nyr_vector_suppress_reject_report && status &&
+      strcmp(status, "reject") == 0) {
+    const char *loc = "<unknown>";
+    unsigned line = 0;
+    if (f && pc < f->len) {
+      const nyr_inst_t *site = &f->data[pc];
+      if (!site->debug.file || site->debug.line == 0) {
+        for (size_t i = pc + 1; i < f->len && f->data[i].op != NYIR_LABEL; ++i) {
+          if (f->data[i].debug.file && f->data[i].debug.line != 0) {
+            site = &f->data[i];
+            break;
+          }
+        }
+      }
+      if (site->debug.file) {
+        loc = site->debug.file;
+        line = site->debug.line;
+      }
+    }
+    fprintf(stderr, "[vrej] %s | %s:%u pc=%zu op=%s\n", reason ? reason : "-",
+            loc, line, pc,
+            f && pc < f->len ? nyr_op_name(f->data[pc].op) : "-");
+  }
   if (!nyr_vector_trace_enabled())
     return;
   const nyr_inst_t *in = f && pc < f->len ? &f->data[pc] : NULL;
@@ -608,11 +663,29 @@ static bool lv_const_div_use_disabled(void) {
   return disabled != 0;
 }
 
+static bool lv_const_mod_disabled(void) {
+  static int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_VEC_CONST_MOD");
+    disabled = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
+  }
+  return disabled != 0;
+}
+
 static bool lv_red_copy_use_disabled(void) {
   static int disabled = -1;
   if (disabled < 0) {
     const char *env = getenv("NYTRIX_NO_VEC_RED_COPY_USE");
     disabled = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
+  }
+  return disabled != 0;
+}
+
+static bool lv_unroll_wide_sum_disabled(void) {
+  static _Atomic int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_VEC_UNROLL_WIDE_SUM");
+    disabled = env && *env && strcmp(env, "0") != 0;
   }
   return disabled != 0;
 }
@@ -821,6 +894,9 @@ static int tbuf_payload_root(const nyr_func_t *f, const int *defs, int value,
       defs[value] < 0)
     return -1;
   const nyr_inst_t *in = &f->data[(size_t)defs[value]];
+  if (in->op == NYIR_CALL && nyr_vector_reject_debug())
+    fprintf(stderr, "[vroot] call symbol=%s\n",
+            in->symbol ? in->symbol : "(null)");
   if (in->op == NYIR_CALL && in->symbol &&
       (strcmp(in->symbol, "rt_tbuf_new_raw") == 0 ||
        strcmp(in->symbol, "rt_tbuf_new_typed_raw") == 0))
@@ -908,12 +984,20 @@ static tbuf_offset_t tbuf_offset_value(const nyr_func_t *f, const int *defs,
     ny_i128 stride = (ny_i128)a.stride +
                       (in->op == NYIR_SUB_I64 ? -(ny_i128)b.stride : b.stride);
     if (!a.ok || !b.ok || off < INT64_MIN || off > INT64_MAX ||
-        stride < INT64_MIN || stride > INT64_MAX)
+        stride < INT64_MIN || stride > INT64_MAX) {
+      if (nyr_vector_reject_debug() && depth < 4)
+        fprintf(stderr, "[voff] add fails a_ok=%d b_ok=%d depth=%u\n", a.ok,
+                b.ok, depth);
       return bad;
+    }
     bool has_dynamic_key = false;
     int dynamic_key = -1;
-    if (!tbuf_merge_dynamic_key(a, b, &has_dynamic_key, &dynamic_key))
+    if (!tbuf_merge_dynamic_key(a, b, &has_dynamic_key, &dynamic_key)) {
+      if (nyr_vector_reject_debug() && depth < 4)
+        fprintf(stderr, "[voff] key merge fails a_dyn=%d b_dyn=%d ka=%d kb=%d\n",
+                a.dynamic, b.dynamic, a.dynamic_key, b.dynamic_key);
       return bad;
+    }
     out = (tbuf_offset_t){.ok = true,
                           .dynamic = a.dynamic || b.dynamic,
                           .has_dynamic_key = has_dynamic_key,
@@ -964,6 +1048,28 @@ static bool value_range_under_guards(const nyr_func_t *f, const int *defs,
  * that lead to a recognized private allocation; every remaining term still
  * passes the same affine/range and overflow checks as a flat address.
  */
+/* Debug-only shape dump for address-chain rejections. */
+static void tbuf_debug_value(const nyr_func_t *f, const int *defs, int v,
+                             char *out, size_t cap, unsigned depth) {
+  if (v < 0 || v >= f->next_value || defs[v] < 0) {
+    snprintf(out, cap, "?");
+    return;
+  }
+  const nyr_inst_t *in = &f->data[(size_t)defs[v]];
+  if (in->op == NYIR_CONST_I64) {
+    snprintf(out, cap, "const(%lld)", (long long)in->imm);
+    return;
+  }
+  if (depth == 0) {
+    snprintf(out, cap, "%s", nyr_op_name(in->op));
+    return;
+  }
+  char a[128], b[96];
+  tbuf_debug_value(f, defs, in->a, a, sizeof(a), depth - 1);
+  tbuf_debug_value(f, defs, in->b, b, sizeof(b), depth - 1);
+  snprintf(out, cap, "%s(%s, %s)", nyr_op_name(in->op), a, b);
+}
+
 static bool tbuf_address_parts(const nyr_func_t *f, const int *defs,
                                const nyr_cfg_t *cfg, const bool *in_loop,
                                int address, int iv, int64_t init, int64_t trip,
@@ -1054,6 +1160,23 @@ static bool tbuf_address_parts(const nyr_func_t *f, const int *defs,
     return false;
   }
   if (in->op != NYIR_ADD_I64) {
+    if (nyr_vector_reject_debug()) {
+      char d1[256];
+      tbuf_debug_value(f, defs, in->a, d1, sizeof(d1), 2);
+      char d2[256];
+      tbuf_debug_value(f, defs, in->b, d2, sizeof(d2), 1);
+      const char *use_op = "-";
+      int use_a = -1;
+      if (use_pc < f->len) {
+        use_op = nyr_op_name(f->data[use_pc].op);
+        use_a = f->data[use_pc].a;
+      }
+      char raw[256];
+      tbuf_debug_value(f, defs, use_a, raw, sizeof(raw), 3);
+      fprintf(stderr,
+              "[vop] use=%s a_is_addr=%d raw=%s :: %s(%s, %s)\n", use_op,
+              use_a == address, raw, nyr_op_name(in->op), d1, d2);
+    }
     if (why)
       *why = "address is not a payload+offset add chain";
     return false;
@@ -1098,6 +1221,12 @@ static bool tbuf_address_parts(const nyr_func_t *f, const int *defs,
     ny_i128 stride = (ny_i128)base.stride + term.stride;
     ny_i128 min = (ny_i128)base.min + term.min;
     ny_i128 max = (ny_i128)base.max + term.max;
+    if (nyr_vector_reject_debug())
+      fprintf(stderr,
+              "[vside] side=%u root=%d base_ok=%d term_ok=%d dyn=%d off=%lld "
+              "stride=%lld range=%d\n",
+              side, root, base.ok, term.ok, term.dynamic,
+              (long long)term.offset, (long long)term.stride, term.has_range);
     if (root < 0 || !base.ok || !term.ok || offset < INT64_MIN ||
         offset > INT64_MAX || stride < INT64_MIN || stride > INT64_MAX ||
         !base.has_range || !term.has_range || min < INT64_MIN ||
@@ -1142,6 +1271,45 @@ static const char *vector_mixed_operand_reason(const nyr_func_t *f,
            "mixed %s operand v%d (def op=%s) is not loop-invariant", kind,
            value, d ? nyr_op_name(d->op) : "none");
   return vector_mixed_operand_buf;
+}
+
+/*
+ * True when `header` lies inside another natural loop, so a fill there runs
+ * once per outer iteration. A one-off fill in straight-line setup code is not
+ * worth vectorizing: it gains nothing measurable and switches the whole
+ * function to the vector register mode (sssp, stringsearch measured slower).
+ */
+static bool lv_loop_is_nested(const nyr_cfg_t *cfg, size_t header) {
+  if (!cfg || header >= cfg->block_count)
+    return false;
+  bool *member = calloc(cfg->block_count, sizeof(*member));
+  if (!member)
+    return false;
+  bool nested = false;
+  for (size_t b = 0; b < cfg->block_count && !nested; ++b) {
+    for (size_t k = cfg->succ_offsets[b]; k < cfg->succ_offsets[b + 1]; ++k) {
+      size_t h = cfg->succ_blocks[k];
+      if (h == header || !nyr_cfg_dominates(cfg, h, b))
+        continue;
+      memset(member, 0, cfg->block_count * sizeof(*member));
+      if (nyr_cfg_natural_loop_blocks(cfg, b, h, member, cfg->block_count) &&
+          member[header]) {
+        nested = true;
+        break;
+      }
+    }
+  }
+  free(member);
+  return nested;
+}
+
+static bool lv_invariant_store_disabled(void) {
+  static _Atomic int off = -1;
+  if (off < 0) {
+    const char *env = getenv("NYTRIX_NO_VEC_INVARIANT_STORE");
+    off = env && *env && strcmp(env, "0") != 0;
+  }
+  return off;
 }
 
 static bool tbuf_affine_memory_safe(const nyr_func_t *f, const int *defs,
@@ -2263,7 +2431,8 @@ static bool use_allowed(const nyr_func_t *f, const nyr_cfg_t *cfg,
        in->op == NYIR_CMP_I64 || in->op == NYIR_SELECT_I64 ||
        in->op == NYIR_I64_TO_F64 ||
        (op_is_vec_i64_bin(in->op) && use_iv_vec && use_iv_vec[user]) ||
-       (in->op == NYIR_DIV_I64 && !lv_const_div_use_disabled())) &&
+       (in->op == NYIR_DIV_I64 && !lv_const_div_use_disabled()) ||
+       (in->op == NYIR_MOD_I64 && !lv_const_mod_disabled())) &&
       rewritten && rewritten[user])
     return true;
   if (!op_is_vec_i64_bin(in->op) && !op_is_vec_f64_bin(in->op))
@@ -2299,6 +2468,26 @@ static void replace_uses_outside_loop(nyr_func_t *f, const nyr_cfg_t *cfg,
       if (in->phi_incoming[k].value == old_value)
         in->phi_incoming[k].value = new_value;
   }
+}
+
+static bool value_used_outside_loop(const nyr_func_t *f, const nyr_cfg_t *cfg,
+                                    const bool *in_loop, int value) {
+  for (size_t i = 0; i < f->len; ++i) {
+    if (in_loop[cfg->inst_block[i]])
+      continue;
+    const nyr_inst_t *in = &f->data[i];
+    const int ops[] = {in->a, in->b, in->c, in->d, in->e, in->f};
+    for (size_t k = 0; k < sizeof(ops) / sizeof(ops[0]); ++k)
+      if (ops[k] == value)
+        return true;
+    for (size_t k = 0; k < in->extra_args_len; ++k)
+      if (in->extra_args[k] == value)
+        return true;
+    for (size_t k = 0; k < in->phi_incoming_len; ++k)
+      if (in->phi_incoming[k].value == value)
+        return true;
+  }
+  return false;
 }
 
 static int vec_resolve_copy(const nyr_func_t *f, const int *defs,
@@ -2756,9 +2945,12 @@ static bool value_uses_pure_i64_arith(
       }
       if (uin->op == NYIR_COPY || op_is_vec_i64_bin(uin->op) ||
           uin->op == NYIR_SHL_I64 || uin->op == NYIR_SAR_I64 ||
-          uin->op == NYIR_CMP_I64 || uin->op == NYIR_SELECT_I64) {
-        if ((uin->op == NYIR_SHL_I64 || uin->op == NYIR_SAR_I64) &&
-            uin->a != cur) {
+          uin->op == NYIR_CMP_I64 || uin->op == NYIR_SELECT_I64 ||
+          (uin->op == NYIR_DIV_I64 && lv_const_div_enabled()) ||
+          (uin->op == NYIR_MOD_I64 && !lv_const_mod_disabled())) {
+        if ((uin->op == NYIR_SHL_I64 || uin->op == NYIR_SAR_I64 ||
+             uin->op == NYIR_DIV_I64 || uin->op == NYIR_MOD_I64) &&
+            (uin->a != cur || uin->b == cur)) {
           ok = false;
           break;
         }
@@ -3050,6 +3242,15 @@ static bool vector_unroll_shape(const nyr_func_t *f, const nyr_cfg_t *cfg,
     if (op == NYIR_PHI || op == NYIR_BR || op == NYIR_BR_IF || op == NYIR_RET ||
         f->data[i].phi_incoming_len != 0 || f->data[i].extra_args_len != 0)
       return false;
+    /*
+     * Only instructions before the induction update are copied, while the
+     * step still grows by the unroll factor. A load or store left after the
+     * update would run once per unrolled iteration and skip the rest.
+     */
+    if (i > update_idx && (nyr_effective_effects(&f->data[i]) &
+                           (NYIR_EFFECT_READ_MEMORY |
+                            NYIR_EFFECT_WRITE_MEMORY)))
+      return false;
   }
   return true;
 }
@@ -3337,7 +3538,7 @@ static bool emit_scalar_tail(nyr_func_t *f, const nyr_inst_t *saved_body,
                              int64_t dispatch_label, int64_t scalar_label,
                              int64_t scalar_latch_label, int old_reduction_phi,
                              int vector_reduction_v, int old_reduction_update,
-                             int tail_acc_v) {
+                             int tail_acc_v, int tail_iv_v) {
   /*
    * Allocate remap: old value ID → new value ID.  Size to f->next_value
    * before we start allocating new values.  A variable-trip reduction uses a
@@ -3352,7 +3553,7 @@ static bool emit_scalar_tail(nyr_func_t *f, const nyr_inst_t *saved_body,
   for (int v = 0; v < remap_cap; ++v)
     remap[v] = -1;
 
-  int siv = f->next_value++;        /* scalar IV */
+  int siv = tail_iv_v >= 0 ? tail_iv_v : f->next_value++; /* scalar IV */
   int siv_next_v = f->next_value++; /* scalar IV + 1 */
   int scmp = f->next_value++;       /* scalar cmp */
   if (old_iv >= 0 && old_iv < old_max)
@@ -3743,10 +3944,31 @@ static bool values_structurally_equal(const nyr_func_t *f, const int *defs,
   }
 }
 
+/*
+ * Two byte-based affine streams that were rejected for differing offsets can
+ * still be proven disjoint. Only equal strides qualify: offsets are relative
+ * to the induction value, whose start cancels out only then. Each iteration
+ * touches at most 8 bytes per stream (byte_begin/byte_end span the whole loop
+ * and are not an access width). Unknown trip or a dynamic offset stays
+ * dependent: the test must be a proof, never a guess.
+ */
+static bool access_proves_independent(const affine_t *prior,
+                                      const affine_t *access, int64_t trip) {
+  if (trip <= 0 || !getenv("NYTRIX_DEPTEST"))
+    return false;
+  if (!prior->ok || !access->ok || prior->has_dynamic_key ||
+      access->has_dynamic_key || prior->stride != access->stride)
+    return false;
+  nyr_depend_acc_t a = {prior->offset, prior->stride, 8, 1};
+  nyr_depend_acc_t b = {access->offset, access->stride, 8, 1};
+  return nyr_depend_pair_1d(&a, &b, trip) == NYR_DEPEND_INDEPENDENT;
+}
+
 static bool track_root_access(const nyr_func_t *f, const int *defs,
                               root_access_t *seen, size_t *seen_count,
                               size_t seen_cap, affine_t access,
-                              bool dynamic_offset, bool is_store) {
+                              bool dynamic_offset, bool is_store,
+                              int64_t trip) {
   for (size_t r = 0; r < *seen_count; ++r) {
     affine_t prior_access = seen[r].access;
     int root = access.root;
@@ -3781,8 +4003,13 @@ static bool track_root_access(const nyr_func_t *f, const int *defs,
                     values_structurally_equal(f, defs, prior_access.dynamic_key,
                                               access.dynamic_key, 0) &&
                     access.stride == 8;
-    if (!same_stream)
+    if (!same_stream) {
+      /* a proven-disjoint stream is not a dependence, even though its
+       * offset or stride differs from the one already recorded */
+      if (access_proves_independent(&prior_access, &access, trip))
+        continue;
       return false;
+    }
   }
   if (*seen_count >= seen_cap)
     return false;
@@ -4226,37 +4453,58 @@ static bool lv_indexed_base_unescaped(const nyr_func_t *f,
   return true;
 }
 
+/*
+ * Why the last indexed-read attempt failed. The prover has eight independent
+ * preconditions and a bare `false` cannot say which one a fixture misses, so
+ * debug builds name it. Costs nothing when the env switch is unset.
+ */
+static _Thread_local const char *lv_idx_why;
+
 static bool lv_prove_indexed_read(const nyr_func_t *f, const int *defs,
                                   const nyr_cfg_t *cfg, const bool *in_loop,
                                   const nyr_use_def_t *uses, size_t load_pc,
                                   size_t header, size_t latch, int iv,
                                   int64_t init, int64_t trip,
                                   lv_indexed_read_t *out) {
+#define LV_IDX_FAIL(msg)                                                       \
+  do {                                                                         \
+    lv_idx_why = (msg);                                                        \
+    return false;                                                              \
+  } while (0)
+  lv_idx_why = "ok";
   const nyr_inst_t *load = &f->data[load_pc];
-  if (load->op != NYIR_LOAD_I64 || load->a < 0 || load->dst < 0 ||
-      load->scalar_class != NYIR_SCALAR_I64_RAW || load->flags ||
-      !nyr_cfg_dominates(cfg, cfg->inst_block[load_pc], latch))
-    return false;
+  if (load->op != NYIR_LOAD_I64)
+    LV_IDX_FAIL("not an i64 load");
+  if (load->a < 0 || load->dst < 0)
+    LV_IDX_FAIL("load has no address or destination");
+  if (load->scalar_class != NYIR_SCALAR_I64_RAW)
+    LV_IDX_FAIL("load is not a raw i64 lane");
+  if (load->flags)
+    LV_IDX_FAIL("load carries flags");
+  if (!nyr_cfg_dominates(cfg, cfg->inst_block[load_pc], latch))
+    LV_IDX_FAIL("load does not dominate the latch");
   lv_indexed_read_t candidate = {.load_pc = load_pc};
   int address = load->a;
   size_t next_use = load_pc;
   for (;;) {
-    if (address < 0 || address >= f->next_value || defs[address] < 0 ||
-        candidate.address_len >= 64 ||
-        uses->offsets[address + 1] != uses->offsets[address] + 1 ||
+    if (candidate.address_len >= 64)
+      LV_IDX_FAIL("address chain too deep");
+    if (address < 0 || address >= f->next_value || defs[address] < 0)
+      LV_IDX_FAIL("address value has no definition");
+    if (uses->offsets[address + 1] != uses->offsets[address] + 1 ||
         uses->users[uses->offsets[address]] != next_use)
-      return false;
+      LV_IDX_FAIL("address value is shared or reused");
     size_t pc = (size_t)defs[address];
     const nyr_inst_t *in = &f->data[pc];
     if (pc >= next_use || !in_loop[cfg->inst_block[pc]])
-      return false;
+      LV_IDX_FAIL("address is computed outside the loop");
     candidate.address_chain[candidate.address_len++] = pc;
     if (in->op == NYIR_ADD_I64) {
       candidate.address_pc = pc;
       break;
     }
     if (in->op != NYIR_COPY)
-      return false;
+      LV_IDX_FAIL("address chain has a non-add, non-copy node");
     next_use = pc;
     address = in->a;
   }
@@ -4267,39 +4515,72 @@ static bool lv_prove_indexed_read(const nyr_func_t *f, const int *defs,
     int root = nyr_vectorize_resolve_value(f, defs, bases[k]);
     int64_t bytes = 0, min = 0, max = 0;
     bool has_iv = false;
-    if (root < 0 || root >= f->next_value || defs[root] < 0)
+    if (root < 0 || root >= f->next_value || defs[root] < 0) {
+      lv_idx_why = "addend is not a value";
       continue;
+    }
     const nyr_inst_t *origin = &f->data[(size_t)defs[root]];
     bool direct_private = origin->op == NYIR_ALLOCA ||
                           (origin->op == NYIR_CALL && origin->symbol &&
                            (strcmp(origin->symbol, "rt_tbuf_new_typed_raw") == 0 ||
                             strcmp(origin->symbol, "rt_tbuf_new_raw") == 0));
-    if (!direct_private ||
-        value_defined_in_loop(f, defs, cfg, in_loop, root) ||
-        !nyr_cfg_dominates(cfg, cfg->inst_block[(size_t)defs[root]], header) ||
-        !root_is_private_memory(f, defs, root) ||
-        !known_alloc_bytes(f, defs, root, &bytes) || bytes < 8 ||
-        !lv_indexed_offset_shape(f, defs, cfg, in_loop, offsets[k], iv,
-                                 load_pc, 0, &has_iv) ||
-        !has_iv ||
-        !lv_indexed_offset_range(f, defs, offsets[k], iv, init, trip, 0,
-                                 &min, &max) ||
-        min < 0 || (ny_i128)max + 8 > bytes)
+    if (!direct_private) {
+      lv_idx_why = "base is not a direct private allocation";
       continue;
+    }
+    if (value_defined_in_loop(f, defs, cfg, in_loop, root)) {
+      lv_idx_why = "base is defined in the loop";
+      continue;
+    }
+    if (!nyr_cfg_dominates(cfg, cfg->inst_block[(size_t)defs[root]], header)) {
+      lv_idx_why = "base does not dominate the header";
+      continue;
+    }
+    if (!root_is_private_memory(f, defs, root)) {
+      lv_idx_why = "base is not private memory";
+      continue;
+    }
+    if (!known_alloc_bytes(f, defs, root, &bytes) || bytes < 8) {
+      lv_idx_why = "allocation extent unknown";
+      continue;
+    }
+    if (!lv_indexed_offset_shape(f, defs, cfg, in_loop, offsets[k], iv,
+                                 load_pc, 0, &has_iv)) {
+      lv_idx_why = "offset is not a pure arithmetic DAG";
+      continue;
+    }
+    if (!has_iv) {
+      lv_idx_why = "offset does not depend on the induction";
+      continue;
+    }
+    if (!lv_indexed_offset_range(f, defs, offsets[k], iv, init, trip, 0,
+                                 &min, &max)) {
+      lv_idx_why = "offset range is unprovable";
+      continue;
+    }
+    if (min < 0 || (ny_i128)max + 8 > bytes) {
+      lv_idx_why = "offset range exceeds the allocation";
+      continue;
+    }
     bool *visited = calloc(uses->value_count, sizeof(*visited));
     if (!visited)
       return false;
     bool unescaped = lv_indexed_base_unescaped(f, uses, root, visited, 0);
     free(visited);
-    if (!unescaped)
+    if (!unescaped) {
+      lv_idx_why = "base escapes its allocation";
       continue;
+    }
     candidate.valid = true;
     candidate.base = bases[k];
     candidate.offset = offsets[k];
-    *out = candidate;
+          *out = candidate;
     return true;
   }
+  if (!lv_idx_why)
+    lv_idx_why = "no addend resolved to a private bounded stream";
   return false;
+#undef LV_IDX_FAIL
 }
 
 /*
@@ -4344,6 +4625,76 @@ static bool vec_invariant_load_hoistable(
                                            why);
 }
 
+/* Any op that only exists after a widening. */
+static bool lv_op_is_vector(nyr_op_t op) {
+  switch (op) {
+  case NYIR_VEC4_LOAD_F64:
+  case NYIR_VEC4_STORE_F64:
+  case NYIR_VEC4_ADD_F64:
+  case NYIR_VEC4_SUB_F64:
+  case NYIR_VEC4_MUL_F64:
+  case NYIR_VEC4_DIV_F64:
+  case NYIR_VEC4_FMA_F64:
+  case NYIR_VEC4_SET1_F64:
+  case NYIR_VEC4_SHUFFLE_F64:
+  case NYIR_VEC4_REDUCE_ADD_F64:
+  case NYIR_VEC8_LOAD_F32:
+  case NYIR_VEC8_STORE_F32:
+  case NYIR_VEC8_ADD_F32:
+  case NYIR_VEC8_SUB_F32:
+  case NYIR_VEC8_MUL_F32:
+  case NYIR_VEC8_DIV_F32:
+  case NYIR_VEC8_FMA_F32:
+  case NYIR_VEC8_SET1_F32:
+  case NYIR_VEC8_SHUFFLE_F32:
+  case NYIR_VEC4_LOAD_I64:
+  case NYIR_VEC4_STORE_I64:
+  case NYIR_VEC4_ADD_I64:
+  case NYIR_VEC4_SUB_I64:
+  case NYIR_VEC4_AND_I64:
+  case NYIR_VEC4_OR_I64:
+  case NYIR_VEC4_XOR_I64:
+  case NYIR_VEC4_SHL_I64:
+  case NYIR_VEC4_SAR_I64:
+  case NYIR_VEC4_REDUCE_ADD_I64:
+  case NYIR_VEC4_SET1_I64:
+  case NYIR_VEC4_I64_TO_F64:
+  case NYIR_VEC8_LOAD_I64:
+  case NYIR_VEC8_STORE_I64:
+  case NYIR_VEC8_ADD_I64:
+  case NYIR_VEC8_SUB_I64:
+  case NYIR_VEC8_AND_I64:
+  case NYIR_VEC8_OR_I64:
+  case NYIR_VEC8_XOR_I64:
+  case NYIR_VEC8_MUL_I64:
+  case NYIR_VEC8_REDUCE_ADD_I64:
+  case NYIR_VEC8_SET1_I64:
+  case NYIR_VEC8_SAR_I64:
+  case NYIR_VEC8_SHR_I64:
+  case NYIR_VEC8_SHL_I64:
+  case NYIR_VEC8_CMP_I64:
+  case NYIR_VEC8_SELECT_I64:
+  case NYIR_VEC8_DIV_CONST_I64:
+  case NYIR_VEC8_GATHER_I64:
+    return true;
+  default:
+    return false;
+  }
+}
+
+/* True when any block of the natural loop already holds a vector op. */
+static bool lv_loop_has_vector_op(const nyr_func_t *f, const nyr_cfg_t *cfg,
+                                  const bool *in_loop) {
+  for (size_t b = 0; b < cfg->block_count; ++b) {
+    if (!in_loop[b])
+      continue;
+    for (size_t i = cfg->block_start[b]; i < cfg->block_end[b]; ++i)
+      if (lv_op_is_vector(f->data[i].op))
+        return true;
+  }
+  return false;
+}
+
 static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
   nyr_cfg_t cfg = {0};
   if (!nyr_cfg_build(f, &cfg))
@@ -4354,7 +4705,16 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
     return -1;
   }
 
-  for (size_t back = 0; back < f->len; ++back) {
+  /*
+   * Widening appends blocks, so `f->len` grows while this loop runs and a late
+   * `back` reaches a loop this same call already created. Such a loop cannot be
+   * widened again (its induction now steps by the lane count), so scanning it
+   * only re-rejects this pass's own output: it inflated the [vrej]/[vphi] trace
+   * with headers that hold vec8 PHIs, which made a widened loop look like a
+   * source loop with no induction PHI. Bound the scan at the entry length.
+   */
+  size_t scan_len = f->len;
+  for (size_t back = 0; back < scan_len; ++back) {
     nyr_inst_t *br = &f->data[back];
     if (br->op != NYIR_BR || br->imm < 0)
       continue;
@@ -4383,6 +4743,20 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
       free(defs);
       nyr_cfg_free(&cfg);
       return -1;
+    }
+    /*
+     * A loop that already contains vector ops was widened by an earlier
+     * invocation of this pass on the same function (a function can be optimized
+     * twice per run, and the later invocation starts at round 0 again). It
+     * cannot be widened a second time, so counting or tracing it reports this
+     * pass's own output as a missed opportunity: the header's PHIs then step by
+     * the lane count, the induction test fails, and the trace reads as "no
+     * canonical +1 induction PHI" on a loop that was in fact widened. Counts
+     * stay per source loop; `vectorized` still accumulates across rounds.
+     */
+    if (lv_loop_has_vector_op(f, &cfg, in_loop)) {
+      free(in_loop);
+      continue;
     }
     int64_t latch_label = cfg.block_label[latch];
 
@@ -4413,8 +4787,15 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
       }
       int64_t step_value = 0;
       if (step_v < 0 || !nyr_const_i64(f, defs, step_v, &step_value) ||
-          step_value != 1)
+          step_value != 1) {
+        if (nyr_vector_reject_debug())
+          fprintf(stderr,
+                  "[vphi] pc=%zu dst=v%d back=v%d pre=v%d upd=%s step_v=%d "
+                  "step=%lld latch=%lld\n",
+                  i, phi->dst, back_in, pre_in, nyr_op_name(update->op), step_v,
+                  (long long)step_value, (long long)latch_label);
         continue;
+      }
       iv = phi->dst;
       init_v = pre_in;
       update_v = back_in;
@@ -4970,10 +5351,20 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         bool dynamic_offset = false;
         if (vector_memory_affine(f, defs, &cfg, in_loop, f->data[i].a,
                                  iv, init, false, fixed_trip, 0, 0, i,
-                                 &affine, &dynamic_offset, NULL))
+                                 &affine, &dynamic_offset, NULL)) {
+          if (nyr_vector_reject_debug())
+            fprintf(stderr, "[vidx] pc=%zu contiguous stride=%lld\n", i,
+                    (long long)affine.stride);
           continue;
-        if (lv_prove_indexed_read(f, defs, &cfg, in_loop, &uses, i, header,
-                                  latch, iv, init, fixed_trip, &indexed)) {
+        }
+        bool indexed_ok = lv_prove_indexed_read(
+            f, defs, &cfg, in_loop, &uses, i, header, latch, iv, init,
+            fixed_trip, &indexed);
+        if (nyr_vector_reject_debug())
+          fprintf(stderr, "[vidx] pc=%zu %s:%s\n", i,
+                  indexed_ok ? "proved" : "refused",
+                  lv_idx_why ? lv_idx_why : "?");
+        if (indexed_ok) {
           need_iv_vec = true;
           has_i64_mul = true; /* Preserve the four-lane vector width. */
           nyr_vector_trace(f, i, "note", "bounded private indexed read", vf);
@@ -5110,7 +5501,8 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         }
         if (access_ok && !read_only_loop &&
             !track_root_access(f, defs, seen_roots, &seen_count, 64, a,
-                               dynamic_offset, false)) {
+                               dynamic_offset, false,
+                               fixed_trip > 0 ? fixed_trip : window_trip)) {
           access_ok = false;
           mem_why = "load has an unproven dependence on another stream";
         }
@@ -5398,6 +5790,54 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         }
       }
 
+      size_t mods_before = 0;
+      if (in->op == NYIR_MOD_I64)
+        for (size_t k = head_idx + 1; k < i; ++k)
+          mods_before += rewrite[k] && f->data[k].op == NYIR_MOD_I64;
+      /* The expansion below records each remainder in a 16-slot table. */
+      if (!lv_const_mod_disabled() && in->op == NYIR_MOD_I64 && in->dst >= 0 &&
+          mods_before < 16 && vf == 4 && supports_vec8_i64_broadcast) {
+        bool va =
+            in->a >= 0 && (size_t)in->a < scalar_value_count && vec[in->a];
+        bool vb =
+            in->b >= 0 && (size_t)in->b < scalar_value_count && vec[in->b];
+        bool ma =
+            in->a >= 0 && (size_t)in->a < scalar_value_count && vmask[in->a];
+        int64_t mod_c = 0;
+        if (!vb && !ma && nyr_const_i64(f, defs, in->b, &mod_c) &&
+            mod_c != 0 && mod_c != -1 && mod_c != INT64_MIN) {
+          if (!va && in->a >= 0) {
+            int ra = vec_resolve_copy(f, defs, scalar_value_count, in->a);
+            bool a_iv = ra == iv;
+            bool a_iv1 = !a_iv && update_v >= 0 && ra == update_v;
+            if ((a_iv || a_iv1) &&
+                value_uses_pure_i64_arith(
+                    f, &cfg, in_loop, &uses, scalar_value_count, in->dst,
+                    SIZE_MAX, SIZE_MAX, reduction_update_idx, reduction_cmp_idx,
+                    &indexed)) {
+              va = true;
+              if (a_iv1)
+                need_iv_vec_plus1 = true;
+              need_iv_vec = true;
+              use_iv_vec[i] = true;
+            }
+          }
+          if (va && (mod_c == 1 ||
+                     broadcast_operand_hoistable(f, defs, &cfg, in_loop,
+                                                 scalar_value_count, hoist_load,
+                                                 in->b))) {
+            if (mod_c != 1)
+              broadcast_value[in->b] = true;
+            vec[in->dst] = true;
+            rewrite[i] = true;
+            is_i64 = true;
+            has_i64_mul = true;
+            vec_ops += 5;
+            continue;
+          }
+        }
+      }
+
       /*
        * f64 vector arithmetic
        */
@@ -5464,12 +5904,32 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         }
         continue;
       }
+      /*
+       * A store of a loop-invariant value (a fill repeated by an outer loop:
+       * page-rank's `newrank[j] = (1 - d) / N`, dgemm's row zeroing) stores
+       * its splat. The value is hoisted and broadcast like a mixed binary
+       * operand. NYTRIX_NO_VEC_INVARIANT_STORE=1 keeps such loops scalar.
+       */
+      bool invariant_store = false;
       if (in->op == NYIR_STORE_I64 && in->c >= 0 &&
-          (vec[in->c] ||
+          (size_t)in->c < scalar_value_count && !vec[in->c] &&
+          !lv_invariant_store_disabled() &&
+          vec_resolve_copy(f, defs, scalar_value_count, in->c) != iv &&
+          lv_loop_is_nested(&cfg, header) &&
+          (in->scalar_class == NYIR_SCALAR_F64
+               ? !is_i64
+               : (vf == 4 && supports_vec8_i64_broadcast && !is_f64)) &&
+          broadcast_operand_hoistable(f, defs, &cfg, in_loop,
+                                      scalar_value_count, hoist_load, in->c)) {
+        invariant_store = true;
+        broadcast_value[in->c] = in->scalar_class == NYIR_SCALAR_F64 ? 2 : 1;
+      }
+      if (in->op == NYIR_STORE_I64 && in->c >= 0 &&
+          (vec[in->c] || invariant_store ||
            (vf == 4 && supports_vec8_i64_broadcast && !is_f64 &&
             in->scalar_class != NYIR_SCALAR_F64 &&
             vec_resolve_copy(f, defs, scalar_value_count, in->c) == iv))) {
-        if (!vec[in->c]) {
+        if (!invariant_store && !vec[in->c]) {
           need_iv_vec = true;
           use_iv_vec[i] = true;
         }
@@ -5482,7 +5942,9 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
             f, defs, &cfg, in_loop, in->a, iv, init, is_var_trip, fixed_trip,
             window_init, window_trip, i, &a, &dynamic_offset, &mem_why);
         if (access_ok && !track_root_access(f, defs, seen_roots, &seen_count,
-                                            64, a, dynamic_offset, true)) {
+                                            64, a, dynamic_offset, true,
+                                            fixed_trip > 0 ? fixed_trip
+                                                           : window_trip)) {
           access_ok = false;
           mem_why = "store has an unproven dependence on another stream";
         }
@@ -5871,6 +6333,34 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         }
       }
     }
+    /*
+     * The loop counter's update (`i + 1`) becomes `i + vf`. Any other reader
+     * of that value (the same sum used as an `a[i + 1]` index, because the
+     * two were merged) would silently read `i + vf`, so only readers that
+     * are rewritten for the vector form may remain.
+     * NYTRIX_NO_VEC_IV_UPDATE_USES=1 skips this check.
+     */
+    if (!bad && update_v >= 0 && (size_t)update_v < uses.value_count) {
+      const char *env_iu = getenv("NYTRIX_NO_VEC_IV_UPDATE_USES");
+      if (!(env_iu && *env_iu && strcmp(env_iu, "0") != 0)) {
+        for (size_t u = uses.offsets[update_v]; u < uses.offsets[update_v + 1];
+             ++u) {
+          size_t user = uses.users[u];
+          if (user >= f->len || !in_loop[cfg.inst_block[user]] ||
+              f->data[user].op == NYIR_PHI || user == reduction_cmp_idx ||
+              (user < f->len && use_iv_vec[user]))
+            continue;
+          const nyr_inst_t *ui = &f->data[user];
+          /* The loop-control compare reads the updated counter by design. */
+          if (ui->op == NYIR_CMP_I64 && control && ui->dst == control->a)
+            continue;
+          bad = true;
+          reject_reason = "induction update is also read by the loop body";
+          reject_pc = user;
+          break;
+        }
+      }
+    }
     int invariant_reduction_term = -1;
     size_t drop_reduction_add = SIZE_MAX;
     if (!bad && reduction_kind == VEC_RED_ADD && vector_accumulator_safe &&
@@ -6051,6 +6541,7 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
     size_t preheader_insert_at = SIZE_MAX;
     int vec_end_v = -1;
     int tail_acc_v = -1;
+    int tail_iv_v = -1;
     int vector_unroll_factor = 1;
     bool vector_accumulator = false;
     bool unroll_reduction = !vector_accumulator_safe && !is_var_trip &&
@@ -6072,12 +6563,23 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
                               reduction_update_idx < update_idx &&
                               fixed_trip >= 8 * vf && vec_ops <= 4;
     /*
+     * A longer sum body still pays for one extra copy when the trip count
+     * splits evenly; 2x keeps the added register pressure small.
+     */
+    bool unroll_wide_sum =
+        !lv_unroll_wide_sum_disabled() && vector_accumulator_safe &&
+        extra_phi_count == 0 && !need_iv_vec && !need_iv_vec_plus1 &&
+        reduction_kind == VEC_RED_ADD &&
+        reduction_update_idx >= cfg.block_start[latch] &&
+        reduction_update_idx < update_idx && fixed_trip >= 8 * vf &&
+        fixed_trip % (2 * vf) == 0 && vec_ops > 4 && vec_ops <= 16;
+    /*
      * Keep multi-store vector bodies looped: cloning currently drops later
      * store streams, which changes program data.
      */
     if (vec_stores <= 1 &&
         (unroll_fixed_body || unroll_var_body || unroll_reduction ||
-         unroll_accumulator) &&
+         unroll_accumulator || unroll_wide_sum) &&
         body_target == latch &&
         vector_unroll_shape(f, &cfg, latch, update_idx)) {
       uint64_t chunks = unroll_var_body
@@ -6126,8 +6628,10 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
           factor = fixed_trip % (4 * vf) == 0   ? 4
                    : fixed_trip % (2 * vf) == 0 ? 2
                                                 : 1;
+        } else if (unroll_wide_sum) {
+          factor = 2;
         }
-        if ((unroll_reduction || vec_ops <= 4) &&
+        if ((unroll_reduction || unroll_wide_sum || vec_ops <= 4) &&
             body_inst_count <= 2048 / (size_t)factor)
           vector_unroll_factor = (int)factor;
       }
@@ -6135,8 +6639,13 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
     int vector_step = vector_unroll_factor * vf;
     bool needs_scalar_tail =
         is_var_trip || ((uint64_t)fixed_trip % (uint64_t)vector_step != 0);
+    /*
+     * The scalar tail restarts only the induction variable and the reduction.
+     * Any other loop PHI (a strength-reduced address, a second counter) would
+     * stay at its vector-exit value for every tail iteration.
+     */
     if (needs_scalar_tail &&
-        (extra_phi_count > 1 || vec_arith_count > 0 || need_iv_vec ||
+        (extra_phi_count > 0 || vec_arith_count > 0 || need_iv_vec ||
          is_minmax_red)) {
       f->vectorize_rejected_loops++;
       nyr_vector_trace(f, head_idx, "reject",
@@ -6252,6 +6761,31 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         tail_acc_v = f->next_value++;
         replace_uses_outside_loop(f, &cfg, in_loop, reduction_phi_dst,
                                   tail_acc_v);
+      }
+      /*
+       * Uses of the induction variable after the loop must see where the
+       * scalar tail stopped, not where the vector loop did.
+       */
+      if (value_used_outside_loop(f, &cfg, in_loop, iv)) {
+        if (false_block >= cfg.block_count ||
+            cfg.pred_offsets[false_block + 1] - cfg.pred_offsets[false_block] !=
+                1) {
+          free(saved_body);
+          free(vec);
+          free(rewrite);
+          free(use_iv_vec);
+          free(broadcast_value);
+          free(broadcast_map);
+          free(in_loop);
+          f->vectorize_rejected_loops++;
+          nyr_vector_trace(f, head_idx, "reject",
+                           "scalar-tail induction exit is not "
+                           "single-predecessor",
+                           vf);
+          continue;
+        }
+        tail_iv_v = f->next_value++;
+        replace_uses_outside_loop(f, &cfg, in_loop, iv, tail_iv_v);
       }
     }
 
@@ -6371,6 +6905,16 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
       }
     }
 
+    typedef struct {
+      int dst;
+      int x;
+      int q_v;
+      int p_v;
+      int bcast_d;
+      int64_t div_c;
+    } lv_mod_expand_t;
+    lv_mod_expand_t mod_expands[16];
+    size_t mod_expand_count = 0;
     for (size_t i = head_idx + 1; i < back; ++i) {
       if (!in_loop[cfg.inst_block[i]])
         continue;
@@ -6521,6 +7065,9 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         nyr_clear_derived_facts(in);
       } else if (in->op == NYIR_STORE_I64) {
         in->op = vstore_op;
+        if (in->c >= 0 && (size_t)in->c < scalar_value_count &&
+            broadcast_map[in->c] >= 0)
+          in->c = broadcast_map[in->c];
         in->b = in->c;
         in->c = -1;
         in->effects = nyr_inst_effects(in);
@@ -6582,6 +7129,33 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
           in->imm = div_c;
         }
         in->b = -1;
+        in->c = in->d = in->e = in->f = -1;
+        in->flags = 0;
+        in->effects = nyr_inst_effects(in);
+        nyr_clear_derived_facts(in);
+      } else if (in->op == NYIR_MOD_I64) {
+        int64_t mod_c = 0;
+        (void)nyr_const_i64(f, defs, in->b, &mod_c);
+        if (mod_c == 1) {
+          in->op = NYIR_VEC8_SUB_I64;
+          in->b = in->a;
+        } else if (mod_expand_count <
+                       sizeof(mod_expands) / sizeof(mod_expands[0]) &&
+                   in->b >= 0 && (size_t)in->b < scalar_value_count &&
+                   broadcast_map[in->b] >= 0) {
+          int q_v = f->next_value++;
+          int p_v = f->next_value++;
+          mod_expands[mod_expand_count++] = (lv_mod_expand_t){
+              .dst = in->dst,
+              .x = in->a,
+              .q_v = q_v,
+              .p_v = p_v,
+              .bcast_d = broadcast_map[in->b],
+              .div_c = mod_c};
+          in->op = NYIR_VEC8_SUB_I64;
+          in->b = p_v;
+        }
+        in->imm = 0;
         in->c = in->d = in->e = in->f = -1;
         in->flags = 0;
         in->effects = nyr_inst_effects(in);
@@ -6979,6 +7553,40 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
       }
     }
 
+    for (size_t m = 0; m < mod_expand_count; ++m) {
+      size_t at = SIZE_MAX;
+      for (size_t k = 0; k < f->len; ++k) {
+        if (f->data[k].dst == mod_expands[m].dst) {
+          at = k;
+          break;
+        }
+      }
+      if (at == SIZE_MAX || !nir_ensure_inst_space(f, 2)) {
+        free(saved_body);
+        free(vec);
+        free(rewrite);
+        free(use_iv_vec);
+        free(broadcast_value);
+        free(broadcast_map);
+        free(in_loop);
+        free(defs);
+        nyr_cfg_free(&cfg);
+        return -1;
+      }
+      memmove(&f->data[at + 2], &f->data[at], (f->len - at) * sizeof(*f->data));
+      f->data[at] = lv_make_inst(NYIR_VEC8_DIV_CONST_I64, mod_expands[m].q_v,
+                                 mod_expands[m].x, -1, -1, mod_expands[m].div_c,
+                                 NYIR_CMP_EQ, NYIR_SCALAR_UNKNOWN);
+      f->data[at + 1] = lv_make_inst(NYIR_VEC8_MUL_I64, mod_expands[m].p_v,
+                                     mod_expands[m].q_v, mod_expands[m].bcast_d,
+                                     -1, 0, NYIR_CMP_EQ, NYIR_SCALAR_UNKNOWN);
+      f->len += 2;
+      lv_shift_tracked_indices(at, 2, &cmp_idx, &control_idx, &update_idx,
+                               &phi_idx,
+                               needs_scalar_tail ? &preheader_insert_at : NULL,
+                               extra_phis, extra_phi_count);
+    }
+
     size_t vector_clone_count = 0;
     if (vector_unroll_factor > 1) {
       if (!vector_unroll_body(
@@ -7192,7 +7800,8 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
                             scalar_latch_label, reduction_phi_dst,
                             vector_accumulator ? vector_acc_result
                                                : reduction_phi_dst,
-                            reduction_update_value, tail_acc_v)) {
+                            reduction_update_value, tail_acc_v,
+                            tail_iv_v)) {
         if (nyr_vector_trace_enabled())
           ny_trace_line("VECTORIZE", "vectorize: failed to emit scalar tail");
         free(saved_body);
@@ -9870,9 +10479,29 @@ static bool nyr_loop_vectorize_impl(nyr_func_t *f,
       nyr_active_reject_counts;
   nyr_active_reject_counts = &reject_counts;
   bool changed = false;
+  /*
+   * Every round re-scans the whole function, including the loops the previous
+   * round widened. Those loops cannot be widened again (their induction now
+   * steps by the lane count), so each round re-rejected them and
+   * `vector_rejected` grew with the pass's own output instead of with missed
+   * opportunities. Round 0 sees every original loop exactly once, so it is the
+   * only round whose attempt/reject counts mean anything; `vectorized` still
+   * accumulates because a loop may first be widened in a later round.
+   */
+  unsigned first_attempted = 0;
+  unsigned first_rejected = 0;
   for (unsigned round = 0; round < 32; ++round) {
+    nyr_vector_suppress_reject_report = round > 0;
     int rc = vectorize_once(&work, supports_vec8_i64_broadcast);
+    if (round == 0) {
+      first_attempted = work.vectorize_attempted_loops;
+      first_rejected = work.vectorize_rejected_loops;
+    } else {
+      work.vectorize_attempted_loops = first_attempted;
+      work.vectorize_rejected_loops = first_rejected;
+    }
     if (rc < 0) {
+      nyr_vector_suppress_reject_report = false;
       nyr_active_reject_counts = previous_reject_counts;
       nyr_ir_func_free(&work);
       return false;
@@ -9881,6 +10510,7 @@ static bool nyr_loop_vectorize_impl(nyr_func_t *f,
       break;
     changed = true;
   }
+  nyr_vector_suppress_reject_report = false;
   nyr_active_reject_counts = previous_reject_counts;
   nyr_vector_report_reject_counts(&reject_counts);
   if (!changed) {

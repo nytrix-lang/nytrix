@@ -2309,6 +2309,7 @@ function(nytrix_add_tool tool_target tool_name)
   elseif ("${tool_name}" STREQUAL "test")
     list(APPEND _tool_sources
       "${NYTRIX_ROOT}/src/cmd/tools/dev/test/runner.c"
+      "${NYTRIX_ROOT}/src/code/backend/passes/verify/depend.c"
       "${NYTRIX_ROOT}/src/code/backend/runtime/disasm.c"
       "${NYTRIX_ROOT}/src/cmd/tools/dev/bench/compare.c"
       "${NYTRIX_ROOT}/src/cmd/tools/dev/bench/compiler.c"

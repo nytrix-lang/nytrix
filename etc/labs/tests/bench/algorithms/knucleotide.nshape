@@ -7,7 +7,12 @@ shape knucleotide {
   source ny <<'NY'
 use core
 use core.os.time
-mut i32 seed = 42
+use core.os.prim (env)
+use core.common (parse_nonneg_int)
+;; The seed is runtime-opaque (42 unless NYTRIX_BENCH_KNUC_SEED is set) on both
+;; sides, so neither compiler can fold the whole stream at compile time.
+def int seed_in = parse_nonneg_int(env("NYTRIX_BENCH_KNUC_SEED"))
+mut i32 seed = seed_in == 0 ? 42 : seed_in
 mut i64 checksum = 0
 def int t0 = ticks()
 seed = (seed * 3877 + 29573) % 139968
@@ -39,7 +44,10 @@ static int64_t now_ns(void) {
 
 int main(void) {
   const int N = 100000;
-  int seed = 42;
+  const char *seed_env = getenv("NYTRIX_BENCH_KNUC_SEED");
+  int seed = seed_env ? atoi(seed_env) : 0;
+  if (seed <= 0)
+    seed = 42;
   int64_t ck = 0;
   int64_t start = now_ns();
   seed = (seed * 3877 + 29573) % 139968;

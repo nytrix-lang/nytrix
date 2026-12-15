@@ -1023,6 +1023,51 @@ int64_t rt_zfree_raw(int64_t ptr) {
   return 0;
 }
 
+static int rt_tbuf_hugepage_enabled(void) {
+  static int tbuf_hugepage = -1;
+  if (tbuf_hugepage < 0) {
+    const char *v = getenv("NYTRIX_NO_TBUF_HUGEPAGE");
+    tbuf_hugepage = (v && v[0] == '1' && !v[1]) ? 0 : 1;
+  }
+  return tbuf_hugepage;
+}
+
+/*
+ * Large typed buffers start on a 2 MiB boundary so transparent huge pages
+ * cover the whole buffer. calloc returns mmap regions at an arbitrary 4 KiB
+ * offset, which left up to 2 MiB at each end on 4 KiB pages (records: about
+ * 1,300 page faults for 57 MiB of buffers). MADV_DONTNEED zeroes private
+ * anonymous memory without writing it (pages refault as zero), so reused heap
+ * memory is cleared at the cost of a calloc, and the result is still an
+ * ordinary malloc block for free() and realloc(). Linux only; elsewhere and
+ * with NYTRIX_NO_TBUF_HUGEPAGE=1 the caller falls back to calloc.
+ */
+static unsigned char *rt_tbuf_alloc_large_zeroed(size_t bytes,
+                                                 bool zero_elements) {
+#if defined(__linux__) && defined(MADV_HUGEPAGE) && defined(MADV_DONTNEED)
+  const size_t huge = (size_t)2 << 20;
+  const size_t page = 4096u;
+  if (!zero_elements || bytes < huge || !rt_tbuf_hugepage_enabled())
+    return NULL;
+  size_t rounded = (bytes + page - 1u) & ~(page - 1u);
+  if (rounded < bytes)
+    return NULL;
+  unsigned char *base = (unsigned char *)aligned_alloc(huge, rounded);
+  if (!base)
+    return NULL;
+  (void)madvise(base, rounded, MADV_HUGEPAGE);
+  if (madvise(base, rounded, MADV_DONTNEED) != 0) {
+    free(base);
+    return NULL;
+  }
+  return base;
+#else
+  (void)bytes;
+  (void)zero_elements;
+  return NULL;
+#endif
+}
+
 static int64_t rt_tbuf_new_impl(int64_t count, int64_t elem_size, int tracked,
                                 bool zero_elements) {
   if (count < 0)
@@ -1036,17 +1081,14 @@ static int64_t rt_tbuf_new_impl(int64_t count, int64_t elem_size, int tracked,
   unsigned char *base =
       tracked ? (unsigned char *)rt_fc_block_alloc(bytes) : NULL;
   if (!base)
+    base = rt_tbuf_alloc_large_zeroed(bytes, zero_elements);
+  if (!base)
     base = zero_elements ? calloc(1, bytes) : (unsigned char *)malloc(bytes);
   if (!base)
     return 0;
 #if !defined(_WIN32) && defined(MADV_HUGEPAGE)
   if (bytes >= ((size_t)2 << 20)) {
-    static int tbuf_hugepage = -1;
-    if (tbuf_hugepage < 0) {
-      const char *v = getenv("NYTRIX_NO_TBUF_HUGEPAGE");
-      tbuf_hugepage = (v && v[0] == '1' && !v[1]) ? 0 : 1;
-    }
-    if (tbuf_hugepage) {
+    if (rt_tbuf_hugepage_enabled()) {
       uintptr_t start = ((uintptr_t)base + 4095u) & ~(uintptr_t)4095u;
       uintptr_t end = ((uintptr_t)base + bytes) & ~(uintptr_t)4095u;
       if (end > start)

@@ -42,6 +42,33 @@ static bool ivm_scaled_enabled(void) {
   return !disabled;
 }
 
+/*
+ * Constant offsets stay displacements. Unrolled loops address neighbours
+ * through invariant bases B_k = B0 + C_k (C_k constant), one per unrolled
+ * access, and the rewrite below kept each B_k: sssp's four edges over two
+ * arrays held eight base registers and spilled the last one every iteration
+ * (2.80 ms; 2.28 ms with iv_merge off). When B_k = B0 + C_k with a 32-bit
+ * C_k, the use becomes (B0 + idx) + C_k: the streams of one array share
+ * B0 + idx after GVN and the encoder folds C_k into the displacement, which
+ * is LLVM's [B0 + i*s + 8k]. NYTRIX_NO_IV_MERGE_DISP=1 keeps the B_k bases.
+ */
+static bool ivm_disp_enabled(void) {
+  static int disabled = -1;
+  if (disabled < 0) {
+    const char *e = getenv("NYTRIX_NO_IV_MERGE_DISP");
+    disabled = (e && e[0] && e[0] != '0') ? 1 : 0;
+  }
+  return !disabled;
+}
+
+/*
+ * Register-pressure gate for the displacement rewrite: the number of
+ * distinct invariant `B + constant` bases the loop's address adds read.
+ */
+static size_t ivm_b0_streams(const nyr_func_t *f, const nyr_cfg_t *cfg,
+                             const int *defs, const bool *member, int defs_count,
+                             int b0);
+
 typedef struct {
   size_t at; /* phi instruction index */
   int phi;
@@ -400,6 +427,9 @@ static int ivm_rewrite_loop(nyr_func_t *f, const nyr_cfg_t *cfg,
   if (control)
     return control;
   bool allow_scaled = ivm_scaled_enabled();
+  /* Counted before this loop is rewritten: rewriting consumes the bases. */
+  const size_t loop_bases =
+      ivm_disp_enabled() ? ivm_b0_streams(f, cfg, defs, member, defs_count, -1) : 0;
   bool merged_any = false;
   bool dead[IVM_MAX_PHIS] = {false};
   ivm_insert_t ins[IVM_MAX_PHIS * (IVM_MAX_BASES * 3 + 8)];
@@ -546,6 +576,36 @@ static int ivm_rewrite_loop(nyr_func_t *f, const nyr_cfg_t *cfg,
               ins[nins++] = (ivm_insert_t){i, kci};
               ins[nins++] = (ivm_insert_t){
                   i, nyr_make_inst(NYIR_SHL_I64, repl_idx, p1->phi, kc)};
+            }
+            /* new_base = B0 + C (C a 32-bit constant): (B0 + idx) + C. */
+            const nyr_inst_t *bdef =
+                new_base >= 0 && new_base < (int)defs_count && defs[new_base] >= 0
+                    ? &f->data[defs[new_base]]
+                    : NULL;
+            if (ivm_disp_enabled() && bdef && bdef->op == NYIR_ADD_I64 &&
+                bdef->a != bdef->b && !bdef->extra_args_len) {
+              int b0 = -1, cv = -1;
+              int64_t cimm = 0;
+              if (ivm_const(f, defs, defs_count, bdef->b, &cimm)) {
+                b0 = bdef->a;
+                cv = bdef->b;
+              } else if (ivm_const(f, defs, defs_count, bdef->a, &cimm)) {
+                b0 = bdef->b;
+                cv = bdef->a;
+              }
+              if (b0 >= 0 && cimm >= INT32_MIN && cimm <= INT32_MAX &&
+                  ivm_invariant(cfg, defs, member, defs_count, b0) &&
+                  loop_bases >= 6 &&
+                  nins + 1 <= ins_cap) {
+                int t = f->next_value++;
+                nyr_inst_t add = nyr_make_inst(NYIR_ADD_I64, t, b0, repl_idx);
+                add.scalar_class = in->scalar_class;
+                ins[nins++] = (ivm_insert_t){i, add};
+                in->a = t;
+                in->b = cv;
+                nyr_clear_derived_facts(in);
+                continue;
+              }
             }
             if (in->a == p2->phi) {
               in->a = repl_idx;
@@ -730,4 +790,44 @@ bool nyr_iv_merge(nyr_func_t *f) {
       break;
   }
   return true;
+}
+
+static size_t ivm_b0_streams(const nyr_func_t *f, const nyr_cfg_t *cfg,
+                             const int *defs, const bool *member, int defs_count,
+                             int b0) {
+  (void)b0;
+  /*
+   * Distinct invariant bases of the form B + constant that loop address adds
+   * read. Each one is a register for the whole loop; the displacement
+   * rewrite pays only when they crowd the register file (sssp: eight, the
+   * eighth spilled). With few bases a folded [B_k + i*s] beats the extra add
+   * the rewrite introduces (xz, cmov-sort).
+   */
+  enum { IVM_BASE_SEEN = 64 };
+  int seen[IVM_BASE_SEEN];
+  size_t n = 0;
+  for (size_t i = 0; i < f->len && n < IVM_BASE_SEEN; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op != NYIR_ADD_I64 || cfg->inst_block[i] >= cfg->block_count ||
+        !member[cfg->inst_block[i]])
+      continue;
+    for (int side = 0; side < 2; ++side) {
+      int x = side ? in->b : in->a;
+      if (x < 0 || x >= defs_count || defs[x] < 0 ||
+          !ivm_invariant(cfg, defs, member, defs_count, x))
+        continue;
+      const nyr_inst_t *d = &f->data[defs[x]];
+      int64_t c = 0;
+      if (d->op != NYIR_ADD_I64 ||
+          !(ivm_const(f, defs, defs_count, d->b, &c) ||
+            ivm_const(f, defs, defs_count, d->a, &c)))
+        continue;
+      size_t k = 0;
+      while (k < n && seen[k] != x)
+        ++k;
+      if (k == n)
+        seen[n++] = x;
+    }
+  }
+  return n;
 }

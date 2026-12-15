@@ -1,0 +1,42 @@
+shape divrem_share_across_stores {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 strength-reduce]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "DIVREM-SHARE-OK"
+  source ny <<'NY'
+;; A quotient and remainder of the same operands share one division even with
+;; stores between them (r = n - q*d, exact for C-style truncating `/` and `%`).
+;; Covers negative dividends and divisors and both operation orders.
+use core
+use core.tbuf
+def N = 64
+def qs = i64buf_new(N)
+def rs = i64buf_new(N)
+fn mix(ptr qs, ptr rs, int seed) int {
+   mut acc = 0
+   mut i = 0
+   while i < N {
+      def n = (i * 7919 - 250) * seed
+      def d = (i % 11) - 5 + (if (i % 11) - 5 == 0 { 3 } else { 0 })
+      i64buf_store(qs, i, n / d)
+      def r = n % d
+      i64buf_store(rs, i, r)
+      ;; remainder first, then quotient, with a store between
+      def r2 = (n + 99991) % (d * 3 + 1)
+      i64buf_store(rs, (i + 1) % N, r2)
+      def q2 = (n + 99991) / (d * 3 + 1)
+      acc = acc * 31 + r * 7 + q2 + i64buf_load(qs, i) + i64buf_load(rs, i)
+      i += 1
+   }
+   acc
+}
+def a = mix(qs, rs, 3)
+def b = mix(qs, rs, -17)
+assert(a == 4034225053474863913, "seed 3: " + to_str(a))
+assert(b == 6831963414994568074, "seed -17: " + to_str(b))
+print("DIVREM-SHARE-OK")
+NY
+}

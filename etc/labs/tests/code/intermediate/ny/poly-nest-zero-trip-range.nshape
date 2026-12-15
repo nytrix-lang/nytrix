@@ -1,0 +1,28 @@
+shape poly_nest_zero_trip_range {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 optimization loops range]
+  template ny-test-case
+  flags_matrix "--native-backend=llvm --jit -O2; --native-backend=llvm --jit -O3; --native-only -O3; --native-only -O0"
+  expect compile_and_run
+  expect_stdout "0"
+  source ny <<'NY'
+use core
+use core.tbuf
+
+;; The inner loop never runs (j starts at i and tests j < i). The nest analysis
+;; still tagged the increment j + 1 with the range [i, i], which contradicts
+;; its operands and made the LLVM route fail to compile.
+fn run(int n, int k0, int z) int {
+   def a = i64buf_new(1100)
+   mut int i1 = 0
+   while i1 < 3 {
+      mut int j1 = i1
+      mut int acc = 0
+      while j1 < i1 { acc += i64buf_load(a, (i1 * 8 + j1) & 1023)  j1 += 1 }
+      i1 += 1
+   }
+}
+print(run(1, 0, 0))
+NY
+}

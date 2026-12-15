@@ -1,0 +1,52 @@
+shape x87_trig_with_register_floats {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 regalloc trig]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "X87-TRIG-FP-OK"
+  source ny <<'NY'
+;; sin/cos (x87) in functions whose other floats are register-allocated: the
+;; operand may live only in an XMM register and the result must land in one.
+;; Checks rotation recurrences, trig of loop-carried values, values that stay
+;; live across the trig, and trig feeding trig.
+use core
+
+fn rotate(int n) int {
+   mut wr = 1.0
+   mut wi = 0.0
+   mut acc = 0.0
+   mut k = 0
+   while k < n {
+      def theta = float(k) * 0.001
+      def f64 c = __flt_cos(theta)
+      def f64 s = __flt_sin(theta)
+      def nwr = wr * c - wi * s
+      def nwi = wr * s + wi * c
+      wr = nwr
+      wi = nwi
+      acc += wr * 0.5 + wi * 0.25 + c - s
+      k += 1
+   }
+   int(acc * 1000000.0) + int(wr * 1000000000.0) + int(wi * 1000000000.0)
+}
+fn nested(int n) int {
+   mut x = 0.3
+   mut total = 0.0
+   mut i = 0
+   while i < n {
+      def keep = x * 3.0 + 1.0
+      x = __flt_sin(__flt_cos(x) + 0.1) * 0.9 + 0.05
+      total += keep - x
+      i += 1
+   }
+   int(total * 1000000.0) + int(x * 1000000000.0)
+}
+def r = rotate(4000)
+def q = nested(3000)
+assert(r == -1983634705, "rotation: " + to_str(r))
+assert(q == 8075177879, "nested trig: " + to_str(q))
+print("X87-TRIG-FP-OK")
+NY
+}

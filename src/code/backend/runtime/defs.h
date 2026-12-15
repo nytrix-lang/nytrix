@@ -390,6 +390,9 @@ RT_DEF("__bigint_mul_div", rt_bigint_mul_div, 3,
 RT_DEF("__bigint_div_into_loop", rt_bigint_div_into_loop, 5,
        "fn __bigint_div_into_loop(old, owned, init, a, b)",
        "Loop-carried BigInt div reusing the dead previous accumulator.")
+RT_DEF("__bigint_mul_div_into_loop", rt_bigint_mul_div_into_loop, 6,
+       "fn __bigint_mul_div_into_loop(old, owned, init, a, b, divisor)",
+       "Loop-carried fused BigInt mul-div reusing the dead previous accumulator.")
 RT_DEF("__bigfloat_add_into", rt_bigfloat_add_into, 3,
        "fn __bigfloat_add_into(old, a, b)",
        "BigFloat add reusing the dead temporary old for the result.")

@@ -1,0 +1,64 @@
+shape dividend_nonneg_carried_through_loop_nest {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 optimization range]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "99944544 91507248"
+  source ny <<'NY'
+use core
+
+;; A generator carried across a loop nest: its value goes inner header -> outer
+;; header -> inner header. Starting non-negative, `%` needs no sign fix-up;
+;; starting negative, it must stay signed.
+def int z = argc() - 1
+fn run(int start) int {
+   mut seed = start
+   mut ck = 0
+   mut rep = 0
+   while rep < 200 {
+      mut i = 0
+      while i < 1000 {
+         seed = (seed * 3877 + 29573) % 139968
+         ck += seed % 1000
+         i += 1
+      }
+      rep += 1
+   }
+   ck
+}
+@inline fn nest_from_42(int z) int {
+   mut seed = 42 + z
+   mut ck = 0
+   mut rep = 0
+   while rep < 200 {
+      mut i = 0
+      while i < 1000 {
+         seed = (seed * 3877 + 29573) % 139968
+         ck += seed % 1000
+         i += 1
+      }
+      rep += 1
+   }
+   ck
+}
+fn nest_from_negative(int z) int {
+   mut seed = -50000 + z
+   mut ck = 0
+   mut rep = 0
+   while rep < 200 {
+      mut i = 0
+      while i < 1000 {
+         seed = (seed * 3877 + 29573) % 139968
+         ck += seed % 1000
+         i += 1
+      }
+      rep += 1
+   }
+   ck
+}
+print(nest_from_42(z), nest_from_negative(z))
+assert(run(42 + z) == nest_from_42(z), "same nest, seed passed in")
+NY
+}

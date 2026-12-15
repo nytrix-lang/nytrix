@@ -1,0 +1,72 @@
+shape regalloc_certificate_holds_on_benchmarks {
+  ci windows-skip
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 regalloc certificate miscompile]
+  template ny-test-case
+  timeout 300
+  flags "--native --run --color=never"
+  expect compile_and_run
+  expect_stdout "REGALLOC-CERT-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os (env, file_read, file_remove, file_write, pid, run_capture, temp_dir)
+
+;; NYTRIX_REGALLOC_CERT=1 re-verifies the register assignment the x86 encoder
+;; actually emits, after its own recoloring passes (legal colours, no two live
+;; values in one register, loop homes checked by interference on the machine
+;; IR). pbkdf2's sha256 failed it: a block-local eviction recolored a segment
+;; a successor was carried from, so the successor's register no longer held
+;; the value. json-parser covers core reflection/string code, graph-bfs loop
+;; homes.
+def compiler = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(compiler) && compiler.len > 0, "test runner provides the native compiler path")
+def core_bc = env("NYTRIX_TEST_CORE_BC")
+def have_core_bc = is_str(core_bc) && core_bc.len > 0
+
+fn bench_source(str path) str {
+   def text = match file_read(path) {
+      ok(content) -> to_str(content)
+      err(_) -> ""
+   }
+   def open_tag = "source ny <<'NY'\n"
+   def a = str.find(text, open_tag)
+   assert(a >= 0, "benchmark source found in " + path)
+   def body = str._substr(text, a + open_tag.len, text.len)
+   def b = str.find(body, "\nNY\n")
+   assert(b > 0, "benchmark source terminator in " + path)
+   str._substr(body, 0, b + 1)
+}
+
+mut int failures = 0
+for name in ["numeric/pbkdf2", "string/json-parser", "algorithms/graph-bfs"] {
+   for opt in ["-O1", "-O3"] {
+      def src = temp_dir() + "/ny-regalloc-cert-" + to_str(pid()) + ".ny"
+      def out = temp_dir() + "/ny-regalloc-cert-" + to_str(pid()) + ".bin"
+      assert(file_write(src, bench_source("etc/labs/tests/bench/" + name + ".nshape")).is_ok(), "source written")
+      mut args = ["env", "NYTRIX_REGALLOC_CERT=1", "NYTRIX_AOT_CACHE=0", "NYTRIX_JIT_NATIVE_CACHE=0",
+                  compiler, "--color=never", "--native-backend", "x86_64", opt]
+      if have_core_bc {
+         args = args.append("--core-bc")
+         args = args.append(core_bc)
+      }
+      args = args.append("--run=none")
+      args = args.append("-o")
+      args = args.append(out)
+      args = args.append(src)
+      def compiled = run_capture(args, [], nil, false)
+      def log = to_str(compiled.get("stdout", ""))
+      assert(compiled.get("code", 127) == 0, name + " " + opt + " compiles: " + log)
+      if str.find(log, "[regalloc-cert]") >= 0 {
+         print(name + " " + opt + ": " + log)
+         failures += 1
+      }
+      file_remove(src)
+      file_remove(out)
+   }
+}
+assert(failures == 0, "register-allocation certificate holds")
+print("REGALLOC-CERT-OK")
+NY
+}

@@ -18,12 +18,15 @@ typedef struct {
   const char *end;
 } JsonSpan;
 
+/* stay in step with the metrics table below */
+#define BENCH_METRIC_COUNT 9
+
 typedef struct {
   char name[256], backend[128], engine[128], cache[128];
   char status[128], checksum[256], ny_checksum[256], llvm_checksum[256];
   char c_checksum[256];
-  double metrics[7];
-  bool metric_seen[7];
+  double metrics[BENCH_METRIC_COUNT];
+  bool metric_seen[BENCH_METRIC_COUNT];
   bool checksum_ok;
 } BenchRow;
 
@@ -36,6 +39,7 @@ typedef struct {
   const char *field;
   const char *label;
   const char *seen_field;
+  bool higher_is_better; /* counts, not timings: a drop is the regression */
 } Metric;
 
 static const Metric metrics[] = {
@@ -47,6 +51,11 @@ static const Metric metrics[] = {
     {"ny_reloads", "NYR reloads", "ny_static_metrics_seen"},
     {"ny_peak_compiler_rss_kb", "NYR peak RSS KiB",
      "ny_peak_compiler_rss_seen"},
+    /* Counts, so the sign of a good change is inverted: fewer vectorized loops
+     * or fewer attempts is the regression, not the win. */
+    {"ny_vectorized", "NYR vectorized loops", "ny_static_metrics_seen", true},
+    {"ny_vector_attempted", "NYR vector attempts", "ny_static_metrics_seen",
+     true},
 };
 
 static const char *const config_keys[] = {
@@ -337,6 +346,32 @@ static bool parse_rows(const char *path, JsonSpan array, BenchRows *rows) {
       fprintf(stderr, "error: %s: malformed or oversized benchmark row\n", path);
       return false;
     }
+    /*
+     * Fixture names repeat across groups (algorithms/pbkdf2 and
+     * numeric/pbkdf2), so rows carrying a path are keyed as group/name, the
+     * same qualification --pattern accepts.
+     */
+    char fixture_path[1024] = "";
+    if (field_text(obj, "path", fixture_path, sizeof(fixture_path)) &&
+        fixture_path[0]) {
+      const char *slash = strrchr(fixture_path, '/');
+      const char *group = NULL;
+      size_t group_len = 0;
+      if (slash && slash > fixture_path) {
+        const char *g = slash;
+        while (g > fixture_path && g[-1] != '/')
+          --g;
+        group = g;
+        group_len = (size_t)(slash - g);
+      }
+      if (group && group_len > 0) {
+        char qualified[sizeof(row.name)];
+        int n = snprintf(qualified, sizeof(qualified), "%.*s/%s",
+                         (int)group_len, group, row.name);
+        if (n > 0 && (size_t)n < sizeof(qualified))
+          memcpy(row.name, qualified, (size_t)n + 1);
+      }
+    }
     (void)span_bool(object_field(obj, "checksum_ok"), &row.checksum_ok);
     for (size_t i = 0; i < sizeof(metrics) / sizeof(metrics[0]); ++i) {
       bool seen = true;
@@ -401,7 +436,8 @@ static const BenchRow *find_row(const BenchRows *rows, const BenchRow *key) {
 }
 
 static int compare_reports(const char *before_path, const char *after_path,
-                           size_t metric, double max_regression) {
+                           size_t metric, double max_regression,
+                           bool ignore_unavailable) {
   char *before_json = read_all(before_path);
   char *after_json = read_all(after_path);
   if (!before_json || !after_json) {
@@ -473,7 +509,8 @@ static int compare_reports(const char *before_path, const char *after_path,
     if (strcmp(a->status, "ok") || strcmp(b->status, "ok")) {
       printf("%-28s %12s %12s %10s  status %s → %s\n",
              a->name, "—", "—", "—", a->status, b->status);
-      ++failures;
+      if (!ignore_unavailable)
+        ++failures;
       continue;
     }
     if (!checksum_pair(a, b)) {
@@ -485,14 +522,18 @@ static int compare_reports(const char *before_path, const char *after_path,
     if (!a->metric_seen[metric] || !b->metric_seen[metric]) {
       printf("%-28s %12s %12s %10s  metric unavailable\n",
              a->name, "—", "—", "—");
-      ++failures;
+      if (!ignore_unavailable)
+        ++failures;
       continue;
     }
     double delta = a->metrics[metric] == 0
                       ? (b->metrics[metric] == 0 ? 0 : INFINITY)
                       : (b->metrics[metric] / a->metrics[metric] - 1.0) * 100.0;
-    const char *result = delta <= max_regression ? "pass" : "REGRESSION";
-    if (delta > max_regression) ++failures;
+    const bool regressed = metrics[metric].higher_is_better
+                               ? delta < -max_regression
+                               : delta > max_regression;
+    const char *result = regressed ? "REGRESSION" : "pass";
+    if (regressed) ++failures;
     ++compared;
     char delta_text[32];
     if (isfinite(delta)) snprintf(delta_text, sizeof(delta_text), "%+.2f%%", delta);
@@ -514,14 +555,18 @@ int ny_bench_compare_main(int argc, char **argv) {
   const char *paths[2] = {0};
   size_t path_count = 0, metric = 0;
   double max_regression = 2.0;
+  bool ignore_unavailable = false;
   for (int i = 1; i < argc; ++i) {
     if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
       puts("Compare two saved ny-test benchmark reports.");
       puts("usage: ny-test bench-compare baseline.json candidate.json "
-           "[--metric FIELD] [--max-regression-pct PCT]");
+           "[--metric FIELD] [--max-regression-pct PCT] "
+           "[--ignore-unavailable]");
       puts("metrics: ny_native_ms, ny_compile_ms, ny_total_ms, "
            "ny_code_bytes, ny_spills, ny_reloads, ny_peak_compiler_rss_kb");
       return 0;
+    } else if (strcmp(argv[i], "--ignore-unavailable") == 0) {
+      ignore_unavailable = true;
     } else if (strcmp(argv[i], "--metric") == 0 && i + 1 < argc) {
       const char *name = argv[++i];
       bool found = false;
@@ -576,5 +621,6 @@ int ny_bench_compare_main(int argc, char **argv) {
           "[--metric FIELD] [--max-regression-pct PCT]\n", stderr);
     return 2;
   }
-  return compare_reports(paths[0], paths[1], metric, max_regression);
+  return compare_reports(paths[0], paths[1], metric, max_regression,
+                         ignore_unavailable);
 }

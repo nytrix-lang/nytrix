@@ -9,6 +9,8 @@ shape towers {
   source ny <<'NY'
 use core
 use core.os.time
+use core.os.prim (env)
+use core.common (parse_nonneg_int)
 ;; Recursive Tower of Hanoi. The checksum folds each move's peg pair so the
 ;; traversal order, not just the move count, is compared against C.
 fn hanoi(int n, int from, int to, int via) int {
@@ -18,11 +20,15 @@ fn hanoi(int n, int from, int to, int via) int {
    acc = (acc + hanoi(n - 1, via, to, from)) % 1000000007
    acc
 }
+;; Runtime-opaque peg (0 unless NYTRIX_BENCH_TOWERS_FROM is set), matching the
+;; C side's `static volatile int zero`: without it the whole recursion folds at
+;; compile time and the timing measures nothing.
+def int from_peg = parse_nonneg_int(env("NYTRIX_BENCH_TOWERS_FROM"))
 def int t0 = ticks()
 mut total = 0
 mut rep = 0
 while rep < 8 {
-   total = (total + hanoi(19 + (total & 1), 0, 2, 1)) % 1000000007
+   total = (total + hanoi(19 + (total & 1), from_peg, 2, 1)) % 1000000007
    rep += 1
 }
 def int t1 = ticks()

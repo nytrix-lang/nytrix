@@ -1,0 +1,78 @@
+shape bigint_mul_div_into_loop_reuses_dead_quotient {
+  family "runtime-native"
+  generator "regression"
+  features [native bigint runtime temp-recycle]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "BIGINT-MUL-DIV-INTO-OK"
+  source ny <<'NY'
+;; Loop-carried `ox = bigint_div(bigint_mul(a, b), S)` is fused into
+;; rt_bigint_mul_div and then into rt_bigint_mul_div_into_loop, which writes
+;; the quotient into ox's dead previous buffer. The initial value (oa) must
+;; never be overwritten and every result must match the unfused arithmetic.
+use core
+use core.math.big
+use core.math.nt (Z)
+use core.os.time
+
+def S = bigint_from_str("1000000000000000000000000000000000000000000000000000000000000")
+def oa = bigint_mul(Z(3), S)
+def ob = bigint_mul(Z(7), S)
+def na = bf_from_int(3)
+def nb = bf_from_int(7)
+
+def n1 = 20000
+mut i = 0
+mut x = na
+while i < n1 { x = bf_add(na, nb) i += 1 }
+i = 0
+mut ox = oa
+while i < n1 { ox = bigint_add(oa, ob) i += 1 }
+i = 0
+while i < n1 { x = bf_sub(nb, na) i += 1 }
+i = 0
+while i < n1 { ox = bigint_sub(ob, oa) i += 1 }
+def n2 = 5000
+i = 0
+while i < n2 { x = bf_mul(na, nb) i += 1 }
+i = 0
+while i < n2 { ox = bigint_div(bigint_mul(oa, ob), S) i += 1 }
+i = 0
+while i < n2 { x = bf_div(nb, na) i += 1 }
+i = 0
+while i < n2 { ox = bigint_div(bigint_mul(ob, S), oa) i += 1 }
+def n3 = 300
+def f_two = bf_from_int(2)
+i = 0
+while i < n3 { x = bf_sqrt(f_two) i += 1 }
+def two = bigint_mul(Z(2), S)
+def temp = bigint_mul(two, S)
+mut guess = bigint_from_str("1414213562373095048801688724209698078569671875376948073176679")
+i = 0
+while i < n3 {
+  mut r = guess
+  mut j = 0
+  while j < 20 { r = bigint_div(bigint_add(r, bigint_div(temp, r)), Z(2)) j += 1 }
+  ox = r
+  i += 1
+}
+def n4 = 1000
+i = 0
+while i < n4 { x = bf_pow_int(na, 9) i += 1 }
+i = 0
+while i < n4 {
+  mut r = S
+  mut base = oa
+  mut e = 9
+  while e > 0 { if e % 2 == 1 { r = bigint_div(bigint_mul(r, base), S) } base = bigint_div(bigint_mul(base, base), S) e = e / 2 }
+  ox = r
+  i += 1
+}
+def int checksum = int(bf_to_float(x)) * 100 + bigint_to_str(ox).len
+assert(checksum == 1968365, "bigint oracle checksum: " + to_str(checksum))
+assert(bigint_to_str(ox) == "19683000000000000000000000000000000000000000000000000000000000000", "last quotient")
+assert(bigint_to_str(oa) == "3000000000000000000000000000000000000000000000000000000000000", "initial value untouched")
+print("BIGINT-MUL-DIV-INTO-OK")
+NY
+}

@@ -1,0 +1,51 @@
+shape licm_invariant_sub_reassociation {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 licm loop-vectorize]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "LICM-INV-SUB-OK"
+  source ny <<'NY'
+;; `inv1 + (inv2 - var)` is reassociated to `(inv1 + inv2) - var` so the
+;; invariant half is hoisted (licm_post_vectorize), for packed and scalar i64.
+;; The pair-count loop vectorizes (cd's shape); the scalar loop keeps the
+;; same algebra; values wrap past 2^63 so a sign or order slip shows up.
+use core
+use core.tbuf
+def N = 203
+def xs = i64buf_new(N)
+def ys = i64buf_new(N)
+mut i = 0
+while i < N {
+   i64buf_store(xs, i, (i * 7919 + 13) % 1021)
+   i64buf_store(ys, i, (i * 104729 + 7) % 997)
+   i += 1
+}
+mut hits = 0
+mut wsum = 0
+i = 0
+while i < N {
+   def xi = i64buf_load(xs, i)
+   def yi = i64buf_load(ys, i)
+   mut j = 0
+   while j < N {
+      def ax = xi - i64buf_load(xs, j)
+      def ay = yi - i64buf_load(ys, j)
+      ;; abs(ax) < 40 && abs(ay) < 40 via a biased unsigned-style range test
+      if ax + 39 >= 0 && ax + 39 < 79 && ay + 39 >= 0 && ay + 39 < 79 { hits += 1 }
+      j += 1
+   }
+   ;; scalar: invariant + (invariant - var), wrapping
+   mut k = 0
+   while k < N {
+      wsum = wsum * 3 + (9223372036854775000 + (xi * 1000003 - i64buf_load(ys, k)))
+      k += 1
+   }
+   i += 1
+}
+assert(hits == 507, "pair hits: " + to_str(hits))
+assert(wsum == -670021470328996922, "wrapping sum: " + to_str(wsum))
+print("LICM-INV-SUB-OK")
+NY
+}

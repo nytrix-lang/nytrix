@@ -5224,6 +5224,11 @@ bool nyr_mach_regalloc_build_class(const nyr_mach_func_t *mach,
  * from the home the predecessor wrote; later segments carried from it stay
  * valid. Returns the number of segments repaired.
  */
+static bool regalloc_no_carried_color_repair(void) {
+  static _Atomic int disabled = -1;
+  return ny_env_flag_cached(&disabled, "NYTRIX_NO_CARRIED_COLOR_REPAIR", false);
+}
+
 size_t nyr_mach_regalloc_repair_carried(const nyr_mach_func_t *mach,
                                         nyr_mach_regalloc_t *a) {
   if (!mach || !a || !a->segment_len || a->block_count != mach->block_len ||
@@ -5264,6 +5269,16 @@ size_t nyr_mach_regalloc_repair_carried(const nyr_mach_func_t *mach,
          * segment carried from it would see an unloaded register.
          */
         if (from && (from->color < 0 || lazy[from - a->segments]))
+          stack_pred = true;
+        /*
+         * Encoder passes may also recolor the predecessor's segment (a
+         * block-local eviction does not see that a successor is carried from
+         * it). The register then no longer holds the value on this edge, so
+         * load the home instead, as for a demoted predecessor. Found by the
+         * register-allocation certificate (sha256 in bench/pbkdf2).
+         */
+        if (from && from->color >= 0 && from->color != s->color &&
+            !regalloc_no_carried_color_repair())
           stack_pred = true;
       }
       if (!stack_pred)

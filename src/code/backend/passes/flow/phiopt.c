@@ -381,7 +381,14 @@ bool nyr_phiopt(nyr_func_t *f) {
       bool dominates = def_block == phi_block
                            ? def_idx < i
                            : nyr_cfg_dominates(&cfg, def_block, phi_block);
-      if (!dominates)
+      /*
+       * A COPY must also follow its source in program order, which dominance
+       * does not give: the vectorizer appends its blocks at the end.
+       * NYTRIX_NO_PHIOPT_TEXT_ORDER=1 restores the old check.
+       */
+      const char *no_order = getenv("NYTRIX_NO_PHIOPT_TEXT_ORDER");
+      if (!dominates ||
+          (def_idx >= i && !(no_order && *no_order && strcmp(no_order, "0"))))
         continue;
       nir_make_copy(phi, unique_v);
       made[i] = true;

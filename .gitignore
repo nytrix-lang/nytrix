@@ -23,3 +23,8 @@ __pycache__
 *.so
 *.dll
 *.dylib
+
+# Generated scratch directories; never create these at the repository root.
+/Testing/
+/__pycache__/
+/studio/

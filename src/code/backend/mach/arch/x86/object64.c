@@ -153,6 +153,11 @@ typedef struct {
    * Dedicated callee-saved colors for loop PHIs and COPY snapshots.
    */
   int *loop_gpr;
+  /* Loop-home live ranges kept for the register-allocation certificate
+   * (NYTRIX_REGALLOC_CERT=1 only): per vreg and block, UINT32_MAX = none. */
+  uint32_t *cert_home_starts;
+  uint32_t *cert_home_ends;
+  size_t cert_home_block_len;
   uint8_t *sib_xblk_elidable;
   uint32_t *block_sole_pred;
   int *loop_fpr;
@@ -371,6 +376,13 @@ typedef struct {
   uint8_t *select_skip_alu;
   int8_t *direct_param_source;
   bool *direct_param_slots;
+  /* Parallel-move ordering of entry parameters: at inst i, first copy
+   * incoming register direct_param_hoist_src[i] into
+   * direct_param_hoist_dst[i] (a later parameter whose argument register the
+   * load at i overwrites); that later load then only commits. -1 = none. */
+  int8_t *direct_param_hoist_src;
+  int8_t *direct_param_hoist_dst;
+  bool *direct_param_hoisted;
   bool bare_syscalls;
   /*
    * Encoder dry runs used by dead-home analysis must not pollute metrics.
@@ -578,6 +590,9 @@ static void mach_free_remat_maps(nyr_x64_mach_enc_t *e) {
   free(e->select_skip_alu);
   free(e->direct_param_source);
   free(e->direct_param_slots);
+  free(e->direct_param_hoist_src);
+  free(e->direct_param_hoist_dst);
+  free(e->direct_param_hoisted);
   e->vreg_has_ret_use = NULL;
   e->vreg_last_call_arg_inst = NULL;
   e->vreg_literal_rhs_only = NULL;
@@ -592,6 +607,9 @@ static void mach_free_remat_maps(nyr_x64_mach_enc_t *e) {
   e->select_skip_alu = NULL;
   e->direct_param_source = NULL;
   e->direct_param_slots = NULL;
+  e->direct_param_hoist_src = NULL;
+  e->direct_param_hoist_dst = NULL;
+  e->direct_param_hoisted = NULL;
 }
 
 static void mach_enc_free_scratch(nyr_x64_mach_enc_t *e) {
@@ -1244,6 +1262,264 @@ static void mach_decolor_literals(nyr_x64_mach_enc_t *e,
     free(owned_value);
     free(owned_known);
   }
+}
+
+/*
+ * Register-allocation certificate, after the checkable-colouring idea in
+ * Dold, Katsirelos, Koops, Myreen, Nordström, Oertel, Tan, "End-to-end
+ * certified graph colouring" (CP 2026, LIPIcs 379, paper 21): re-derive the
+ * colouring claim from the result instead of trusting the allocator. The allocator verifies its
+ * own result at the end of nyr_mach_regalloc_build_*, but the encoder then
+ * recolors evicted locals, assigns loop homes, repairs carried chains and
+ * extends vector carries. With NYTRIX_REGALLOC_CERT=1 the final assignment,
+ * the one actually encoded, is re-verified (legal colours, no two values
+ * sharing a register while both are live, nothing live across a fixed
+ * clobber). A failure prints one line and counts; it never changes codegen.
+ * NYTRIX_NO_REGALLOC_CERT=1 turns the check off even when requested.
+ */
+static _Atomic size_t mach_regalloc_cert_failures;
+
+static bool mach_regalloc_cert_enabled(void) {
+  static _Atomic int requested = -1;
+  static _Atomic int disabled = -1;
+  return ny_env_flag_cached(&requested, "NYTRIX_REGALLOC_CERT", false) &&
+         !ny_env_flag_cached(&disabled, "NYTRIX_NO_REGALLOC_CERT", false);
+}
+
+static void mach_regalloc_cert_fail(const char *name,
+                                    nyr_mach_reg_class_t reg_class,
+                                    const char *stage, size_t segments,
+                                    const char *why) {
+  size_t n = ++mach_regalloc_cert_failures;
+  fprintf(stderr,
+          "[regalloc-cert] FAIL fn=%s class=%s stage=%s segments=%zu%s%s "
+          "(failure %zu; rerun with NY_REGALLOC_VERIFY_DEBUG=1)\n",
+          name ? name : "?",
+          reg_class == NYR_MACH_REGCLASS_VECTOR ? "vector" : "gpr", stage,
+          segments, why ? " " : "", why ? why : "", n);
+}
+
+/*
+ * A loop home owns its colour only over its proven per-block live range;
+ * outside it the value lives in its stack home even though its segment keeps
+ * the colour. So the claim is checked in two parts: ordinary segments with
+ * the generic verifier (loop-home segments taken out), then every coloured
+ * ordinary segment against the loop-home ranges of the same colour, touching
+ * counting as overlap, and loop homes of one colour against each other.
+ */
+static bool mach_regalloc_cert_loop_homes(const nyr_mach_func_t *m,
+                                          const nyr_mach_regalloc_t *alloc,
+                                          const int *loop_gpr,
+                                          const uint32_t *starts,
+                                          const uint32_t *ends,
+                                          size_t block_len, char *why,
+                                          size_t why_len) {
+  for (size_t v = 0; v < m->vreg_len; ++v) {
+    int c = loop_gpr[v];
+    if (c < 0)
+      continue;
+    for (size_t b = 0; b < block_len; ++b) {
+      size_t at = v * block_len + b;
+      if (starts[at] == UINT32_MAX)
+        continue;
+      size_t hs = starts[at], he = ends[at];
+      for (size_t i = 0; i < alloc->segment_len; ++i) {
+        const nyr_mach_live_segment_t *g = &alloc->segments[i];
+        if (g->color != c || g->vreg == v || g->start > he || hs > g->end)
+          continue;
+        if (g->vreg < m->vreg_len && loop_gpr[g->vreg] >= 0)
+          continue; /* home vs home: compared below by range */
+        snprintf(why, why_len,
+                 "why=v%u[%zu,%zu] in loop-home colour %d of v%zu[%zu,%zu]",
+                 g->vreg, g->start, g->end, c, v, hs, he);
+        return false;
+      }
+    }
+  }
+  /*
+   * Loop homes of one colour may share it (a latch producer is coalesced into
+   * its home), so overlap of their ranges proves nothing. Use the
+   * graph-colouring interference rule on the machine IR instead: a value
+   * defined at pc conflicts with a same-colour home that is live after pc
+   * inside its home range, unless the definition copies that home (both then
+   * hold one value). Liveness is a backward scan from the block's live-out.
+   */
+  uint32_t *group = malloc(m->vreg_len * sizeof(*group));
+  bool *live = calloc(m->vreg_len ? m->vreg_len : 1, sizeof(*live));
+  bool ok = group && live;
+  for (size_t b = 0; ok && b < block_len && b < m->block_len; ++b) {
+    const nyr_mach_block_t *blk = &m->blocks[b];
+    if (!blk->inst_count)
+      continue;
+    for (int c = 0; ok && c < 64; ++c) {
+      size_t gn = 0;
+      for (size_t v = 0; v < m->vreg_len; ++v)
+        if (loop_gpr[v] == c && starts[v * block_len + b] != UINT32_MAX)
+          group[gn++] = (uint32_t)v;
+      if (gn < 2)
+        continue;
+      for (size_t k = 0; k < gn; ++k)
+        live[group[k]] = nyr_mach_regalloc_live_out(alloc, b, group[k]);
+      for (size_t pc = (size_t)blk->first_inst + blk->inst_count;
+           ok && pc-- > blk->first_inst;) {
+        const nyr_mach_inst_t *in = &m->insts[pc];
+        if (in->dst.kind == NYR_MACH_OPERAND_VREG) {
+          uint32_t d = in->dst.as.reg;
+          size_t dat = (size_t)d * block_len + b;
+          bool d_in_group = d < m->vreg_len && loop_gpr[d] == c &&
+                            starts[dat] != UINT32_MAX && starts[dat] <= pc &&
+                            pc <= ends[dat];
+          if (d_in_group) {
+            for (size_t k = 0; k < gn && ok; ++k) {
+              uint32_t x = group[k];
+              size_t xat = (size_t)x * block_len + b;
+              if (x == d || !live[x] || starts[xat] > pc || pc > ends[xat])
+                continue;
+              if (in->opcode == NYR_MACH_COPY &&
+                  in->src0.kind == NYR_MACH_OPERAND_VREG &&
+                  in->src0.as.reg == x)
+                continue;
+              snprintf(why, why_len,
+                       "why=loop home v%u written at pc=%zu while same-colour "
+                       "home v%u (colour %d) is live",
+                       d, pc, x, c);
+              if (getenv("NY_REGALLOC_VERIFY_DEBUG")) {
+                const nyr_mach_inst_t *cl = &m->insts[pc];
+                fprintf(stderr,
+                        "[regalloc-cert] pc=%zu %s dst=v%u src0=%d src1=%d "
+                        "| v%u home [%zu,%zu] v%u home [%zu,%zu] block=%zu\n",
+                        pc, nyr_mach_opcode_name(cl->opcode), d,
+                        cl->src0.kind == NYR_MACH_OPERAND_VREG
+                            ? (int)cl->src0.as.reg
+                            : -1,
+                        cl->src1.kind == NYR_MACH_OPERAND_VREG
+                            ? (int)cl->src1.as.reg
+                            : -1,
+                        x, (size_t)starts[(size_t)x * block_len + b],
+                        (size_t)ends[(size_t)x * block_len + b], d,
+                        (size_t)starts[(size_t)d * block_len + b],
+                        (size_t)ends[(size_t)d * block_len + b], b);
+                size_t lo = starts[(size_t)x * block_len + b];
+                size_t hi = ends[(size_t)d * block_len + b];
+                lo = lo > 3 ? lo - 3 : 0;
+                hi = hi + 1 < blk->first_inst + blk->inst_count
+                         ? hi + 1
+                         : (size_t)blk->first_inst + blk->inst_count - 1;
+                for (size_t q = lo; q <= hi && q < m->inst_len; ++q) {
+                  const nyr_mach_inst_t *qi = &m->insts[q];
+                  fprintf(stderr,
+                          "    pc=%zu %s dst=%d s0=%d s1=%d s2=%d%s%s\n", q,
+                          nyr_mach_opcode_name(qi->opcode),
+                          qi->dst.kind == NYR_MACH_OPERAND_VREG
+                              ? (int)qi->dst.as.reg
+                              : -1,
+                          qi->src0.kind == NYR_MACH_OPERAND_VREG
+                              ? (int)qi->src0.as.reg
+                              : -1,
+                          qi->src1.kind == NYR_MACH_OPERAND_VREG
+                              ? (int)qi->src1.as.reg
+                              : -1,
+                          qi->src2.kind == NYR_MACH_OPERAND_VREG
+                              ? (int)qi->src2.as.reg
+                              : -1,
+                          q == pc ? "   <-- def" : "",
+                          (q == lo || q == hi) ? "" : "");
+                }
+              }
+              ok = false;
+            }
+          }
+          if (d < m->vreg_len)
+            live[d] = false;
+        }
+        for (size_t k = 0; k < gn; ++k)
+          if (mach_inst_input_uses_vreg(in, group[k]))
+            live[group[k]] = true;
+      }
+      for (size_t k = 0; k < gn; ++k)
+        live[group[k]] = false;
+    }
+  }
+  free(group);
+  free(live);
+  return ok;
+}
+
+static void mach_regalloc_certify_ex(const nyr_mach_func_t *m,
+                                     const nyr_mach_regalloc_t *alloc,
+                                     nyr_mach_reg_class_t reg_class,
+                                     const char *name, const char *stage,
+                                     const int *loop_gpr,
+                                     const uint32_t *home_starts,
+                                     const uint32_t *home_ends,
+                                     size_t home_block_len) {
+  if (!mach_regalloc_cert_enabled() || !m || !alloc)
+    return;
+  bool ok;
+  if (loop_gpr && alloc->segment_len) {
+    nyr_mach_regalloc_t view = *alloc;
+    view.segments = malloc(alloc->segment_len * sizeof(*view.segments));
+    if (!view.segments)
+      return;
+    memcpy(view.segments, alloc->segments,
+           alloc->segment_len * sizeof(*view.segments));
+    for (size_t i = 0; i < view.segment_len; ++i) {
+      nyr_mach_live_segment_t *g = &view.segments[i];
+      if (g->vreg < m->vreg_len && loop_gpr[g->vreg] >= 0) {
+        g->color = -1;
+        g->carried = g->acyclic_carried = false;
+      }
+    }
+    ok = nyr_mach_regalloc_verify(m, &view, reg_class);
+    free(view.segments);
+    if (ok && home_starts && home_ends && home_block_len) {
+      char why[160];
+      if (!mach_regalloc_cert_loop_homes(m, alloc, loop_gpr, home_starts,
+                                         home_ends, home_block_len, why,
+                                         sizeof(why))) {
+        mach_regalloc_cert_fail(name, reg_class, stage, alloc->segment_len,
+                                why);
+        return;
+      }
+    }
+  } else {
+    ok = nyr_mach_regalloc_verify(m, alloc, reg_class);
+  }
+  if (ok) {
+    /*
+     * Positive evidence for the certificate: without this, a passing run is
+     * indistinguishable from a certificate that never executed. Used by the
+     * acceptance check over the ok fixture set (§PC14), not during normal
+     * builds.
+     */
+    if (getenv("NY_REGALLOC_CERT_REPORT") != NULL)
+      fprintf(stderr,
+              "[regalloc-cert] ok fn=%s class=%s stage=%s segments=%zu\n",
+              name ? name : "?",
+              reg_class == NYR_MACH_REGCLASS_VECTOR ? "vector" : "gpr", stage,
+              alloc->segment_len);
+    return;
+  }
+  if (getenv("NY_REGALLOC_CERT_DUMP") && alloc->segments) {
+    for (size_t i = 0; i < alloc->segment_len; ++i) {
+      const nyr_mach_live_segment_t *g = &alloc->segments[i];
+      fprintf(stderr,
+              "  seg v%u b%u [%zu,%zu] color=%d reload=%d spill=%d carried=%d "
+              "acyclic=%d reason=%d loop_home=%d\n",
+              g->vreg, g->block, g->start, g->end, g->color, g->reload,
+              g->spill, g->carried, g->acyclic_carried, (int)g->spill_reason,
+              loop_gpr && g->vreg < m->vreg_len ? loop_gpr[g->vreg] : -1);
+    }
+  }
+  mach_regalloc_cert_fail(name, reg_class, stage, alloc->segment_len, NULL);
+}
+
+static void mach_regalloc_certify(const nyr_mach_func_t *m,
+                                  const nyr_mach_regalloc_t *alloc,
+                                  nyr_mach_reg_class_t reg_class,
+                                  const char *name, const char *stage) {
+  mach_regalloc_certify_ex(m, alloc, reg_class, name, stage, NULL, NULL, NULL,
+                           0);
 }
 
 static void mach_recolor_local_spills(nyr_x64_mach_enc_t *e,
@@ -2403,6 +2679,10 @@ static size_t mach_block_for_inst(const nyr_x64_mach_enc_t *e, size_t inst);
 static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
                                     bool private_spill_homes) {
   const nyr_mach_func_t *m = e->mach;
+  free(e->cert_home_starts);
+  free(e->cert_home_ends);
+  e->cert_home_starts = e->cert_home_ends = NULL;
+  e->cert_home_block_len = 0;
   /*
    * Keep an escape hatch for benchmarking and diagnosis. Values proven
    * loop-carried by the CFG analysis below may use dedicated homes. A
@@ -3318,8 +3598,23 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
                 (e->loop_gpr[w] >= 0 && e->loop_gpr[w] == color) ||
                 nyr_mach_regalloc_live_out(&e->regalloc, b, w))
               continue;
+            /*
+             * The SELECT writes dst at sel_pc, so an arm read after sel_pc
+             * would observe dst's value. Bound the deadness window by sel_pc,
+             * not copy_pc: when the copy consuming dst comes later
+             * (copy_pc > sel_pc) the old bound accepted an arm that is still
+             * read in between, which gave core.atoi at -O1 two values the same
+             * loop-home colour over overlapping ranges (v55 [76,85] and
+             * v63 [84,86], caught by NYTRIX_REGALLOC_CERT).
+             */
+            const bool arm_live_check =
+                getenv("NYTRIX_NO_SELECT_ARM_LIVE_CHECK") == NULL;
+            if (arm_live_check &&
+                ranges.ends[(size_t)w * ranges.block_len + b] > sel_pc)
+              continue;
+            const size_t window_end = arm_live_check ? sel_pc : copy_pc;
             size_t in_window = 0;
-            for (size_t pc = def_pc[w] + 1; pc <= copy_pc; ++pc)
+            for (size_t pc = def_pc[w] + 1; pc <= window_end; ++pc)
               in_window += mach_inst_input_uses_vreg(&m->insts[pc], w);
             if (in_window == uses[w] &&
                 mach_recolor_interval_safe(e, &ranges, depth, vector_safe,
@@ -3466,6 +3761,15 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
   free(folded_known);
   free(frame_addr);
   free(frame_addr_known);
+  if (mach_regalloc_cert_enabled() && ranges.starts && ranges.ends &&
+      ranges.block_len && m->vreg_len <= SIZE_MAX / ranges.block_len) {
+    free(e->cert_home_starts);
+    free(e->cert_home_ends);
+    e->cert_home_starts = ranges.starts;
+    e->cert_home_ends = ranges.ends;
+    e->cert_home_block_len = ranges.block_len;
+    ranges.starts = ranges.ends = NULL;
+  }
   free(ranges.starts);
   free(ranges.ends);
   free(hazard.counts);
@@ -5291,6 +5595,15 @@ static bool mach_mul_preg_imm_from_preg(nyr_x64_mach_enc_t *e, int dst, int src,
   if (dst == 10)
     mach_r10_index_invalidate(e);
   return true;
+}
+
+static bool mach_select_two_const_enabled(void) {
+  static _Atomic int off = -1;
+  if (off < 0) {
+    const char *env = getenv("NYTRIX_NO_SELECT_TWO_CONST");
+    off = env && *env && strcmp(env, "0") != 0;
+  }
+  return !off;
 }
 
 static bool mach_alu_preg_preg(nyr_x64_mach_enc_t *e, nyr_mach_opcode_t op,
@@ -8687,7 +9000,17 @@ static int mach_try_mul_add_lea(nyr_x64_mach_enc_t *e,
   const nyr_mach_inst_t *next = &mach->insts[ni];
   uint32_t t = in->dst.as.reg;
   int64_t k = 0;
-  if (next->opcode != NYR_MACH_ADD || next->narrow32 ||
+  /*
+   * narrow32 only says the upper half is not demanded; this encoder emits the
+   * 64-bit add either way, so the 64-bit lea is the same value.
+   * NYTRIX_NO_X64_MUL_ADD_LEA_NARROW=1 keeps such adds separate.
+   */
+  static _Atomic int narrow_disabled = -1;
+  if (narrow_disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_X64_MUL_ADD_LEA_NARROW");
+    narrow_disabled = env && *env && strcmp(env, "0") != 0;
+  }
+  if (next->opcode != NYR_MACH_ADD || (narrow_disabled && next->narrow32) ||
       next->dst.kind != NYR_MACH_OPERAND_VREG || next->dst.as.reg == t ||
       !mach_is_i64(mach, &next->dst) || !mach_op_is_vreg(&next->src0, t) ||
       mach_inst_input_uses_vreg(next, t) != 1 ||
@@ -9099,8 +9422,9 @@ static bool mach_prepare_select_bit_test(nyr_x64_mach_enc_t *e,
          * generic path is correct there and the select should already have
          * folded. Keep fusion to at most one materialized arm.
          */
-        !(mach_select_cmp_rhs_imm(e, &select->src1, &(int64_t){0}) &&
-          mach_select_cmp_rhs_imm(e, &select->src2, &(int64_t){0})) &&
+        (mach_select_two_const_enabled() ||
+         !(mach_select_cmp_rhs_imm(e, &select->src1, &(int64_t){0}) &&
+           mach_select_cmp_rhs_imm(e, &select->src2, &(int64_t){0}))) &&
         mach_vreg_colored_at(e, select->dst.as.reg, si)) {
       e->select_cmp_inst[cond] = ci;
       e->select_test_equal[cond] = select->condition == NYR_MACH_COND_EQ;
@@ -11392,6 +11716,20 @@ static bool mach_store_xmm(nyr_x64_mach_enc_t *e, int off, bool f32,
          mach_u8(e, 0x0f) && mach_u8(e, 0x11) && mach_rbp_disp(e, reg, off);
 }
 
+/* movsd [rbp+off], reg without the redundant-home-store elision. */
+static bool mach_store_xmm_force(nyr_x64_mach_enc_t *e, int off, unsigned reg) {
+  if (reg >= 16)
+    return mach_err(e, "x64 machine form encode: unsupported XMM register");
+  if (!mach_note_rbp_ref(e))
+    return false;
+  if (e->vex)
+    return mach_vex(e, 3, false, reg, 0, 5, 0, 0x11) &&
+           mach_rbp_disp(e, reg, off);
+  return mach_u8(e, 0xf2) &&
+         (reg >= 8 ? mach_rex(e, false, true, false, false) : true) &&
+         mach_u8(e, 0x0f) && mach_u8(e, 0x11) && mach_rbp_disp(e, reg, off);
+}
+
 static bool mach_load_xmm0(nyr_x64_mach_enc_t *e, int off, bool f32) {
   return mach_load_xmm(e, off, f32, 0);
 }
@@ -11455,6 +11793,15 @@ static bool mach_sse_op_mem_reg(nyr_x64_mach_enc_t *e, unsigned dst, int off,
   return mach_u8(e, f32 ? 0xf3 : 0xf2) &&
          (dst >= 8 ? mach_rex(e, false, true, false, false) : true) &&
          mach_u8(e, 0x0f) && mach_u8(e, opc) && mach_rbp_disp(e, dst, off);
+}
+
+static bool mach_nan_cmp_disabled(void) {
+  static _Atomic int off = -1;
+  if (off < 0) {
+    const char *env = getenv("NYTRIX_NO_NAN_SAFE_FCMP");
+    off = env && *env && strcmp(env, "0") != 0;
+  }
+  return off != 0;
 }
 
 static bool mach_sse_cmp_reg(nyr_x64_mach_enc_t *e, unsigned lhs, unsigned rhs,
@@ -15078,6 +15425,25 @@ static bool mach_loop_fpr_keep_wide_vec_disabled(void) {
   return disabled != 0;
 }
 
+/*
+ * Loop-pinned scalar floats allowed in a function that also uses the vector
+ * fast path. One (MVEC_SHARED_FPR_COLOR_N) left a float accumulator in a
+ * stack home whenever any loop in the function vectorized; four measured
+ * best (spectral 43.4 -> 36.8 us, stringsearch 472 -> 421 us), six was
+ * slower (spectral 46.1 us). The narrow-bank check in mach_allocate_loop_fprs
+ * falls back to the ordinary scalar/vector split when the loop colors do
+ * not fit. NYTRIX_VEC_LOOP_FPR_MAX=1 restores the old limit.
+ */
+static unsigned mach_vec_loop_fpr_max(void) {
+  static _Atomic int v = -1;
+  if (v < 0) {
+    const char *env = getenv("NYTRIX_VEC_LOOP_FPR_MAX");
+    int n = env && *env ? atoi(env) : 4;
+    v = n < 1 ? 1 : n > 7 ? 7 : n;
+  }
+  return (unsigned)v;
+}
+
 static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
   const nyr_mach_func_t *m = e->mach;
   size_t nv = m->vreg_len, nb = m->block_len;
@@ -15160,7 +15526,7 @@ static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
   unsigned count = 0;
   bool is_sysv = e->target && e->target->abi == NY_NATIVE_ABI_SYSV;
   unsigned max_loop_fprs =
-      e->vec_fast_path ? MVEC_SHARED_FPR_COLOR_N : (is_sysv ? 10u : 6u);
+      e->vec_fast_path ? mach_vec_loop_fpr_max() : (is_sysv ? 10u : 6u);
   for (; count < max_loop_fprs && count < e->fp_color_limit; ++count) {
     size_t best = SIZE_MAX, weight = 0;
     for (size_t v = 0; v < nv; ++v)
@@ -15641,8 +16007,115 @@ static bool mach_prepare_direct_params(nyr_x64_mach_enc_t *e) {
         source_regs[slot] < 16)
       pending_arg_mask |= UINT32_C(1) << (unsigned)source_regs[slot];
   size_t prefix_end = entry->first_inst + entry->inst_count;
+  /*
+   * Parallel-move ordering (NYTRIX_NO_PARAM_PARALLEL_MOVE=1 disables it).
+   * The loads run in program order, so a load whose register is still an
+   * incoming argument of a later parameter used to end the direct window for
+   * every parameter after it (towers' `n` lands in %rsi, which still holds
+   * the second argument). Copy that later argument out first, at the load
+   * that would overwrite it, when its own register is untouched until its
+   * load; the later load then only commits.
+   */
+  const bool parallel_move = !getenv("NYTRIX_NO_PARAM_PARALLEL_MOVE");
+  int slot_preg[6];
+  bool hoisted[6] = {false};
+  int8_t hoist_src_at[6], hoist_dst_at[6];
+  size_t hoist_pc_at[6];
+  size_t hoist_n = 0;
+  for (size_t slot = 0; slot < mach->param_count; ++slot) {
+    slot_preg[slot] = -1;
+    if (load_inst[slot] == SIZE_MAX)
+      continue;
+    const nyr_mach_inst_t *li = &mach->insts[load_inst[slot]];
+    size_t saved_inst = e->cur_inst;
+    e->cur_inst = load_inst[slot];
+    slot_preg[slot] = mach_vreg_def_preg(e, li->dst.as.reg);
+    e->cur_inst = saved_inst;
+  }
   for (size_t i = entry->first_inst; i < prefix_end; ++i) {
     const nyr_mach_inst_t *in = &mach->insts[i];
+    if (parallel_move && in->opcode == NYR_MACH_LOAD &&
+        in->src0.kind == NYR_MACH_OPERAND_FRAME &&
+        in->src0.as.frame_index < mach->param_count &&
+        load_inst[in->src0.as.frame_index] == i &&
+        hoisted[in->src0.as.frame_index]) {
+      /* Already copied at an earlier load; its argument is consumed. */
+      continue;
+    }
+    if (parallel_move && incoming_args_live && in->opcode == NYR_MACH_LOAD &&
+        in->src0.kind == NYR_MACH_OPERAND_FRAME &&
+        in->src0.as.frame_index < mach->param_count &&
+        load_inst[in->src0.as.frame_index] == i) {
+      int here = slot_preg[in->src0.as.frame_index];
+      for (size_t t = 0; here >= 0 && here < 16 && t < mach->param_count; ++t) {
+        int tp = slot_preg[t];
+        if (t == in->src0.as.frame_index || hoisted[t] ||
+            load_inst[t] == SIZE_MAX || load_inst[t] <= i ||
+            source_regs[t] != here || tp < 0 || tp >= 16 || tp == here ||
+            !((tp == 3 || (tp >= 12 && tp <= 15)) ||
+              (allow_caller_direct && tp != 0 && tp != 4 && tp != 5)) ||
+            (pending_arg_mask & (UINT32_C(1) << (unsigned)tp)) != 0)
+          continue;
+        /* Window (i, load_inst[t]) must leave register tp alone: only
+         * parameter loads, frame stores and constant copies, none of them
+         * defining or reading a value assigned to tp. */
+        bool safe = true;
+        for (size_t k = i; safe && k < load_inst[t]; ++k) {
+          const nyr_mach_inst_t *w = &mach->insts[k];
+          bool kind_ok =
+              (w->opcode == NYR_MACH_LOAD &&
+               w->src0.kind == NYR_MACH_OPERAND_FRAME &&
+               w->src0.as.frame_index < mach->param_count) ||
+              (w->opcode == NYR_MACH_STORE &&
+               w->dst.kind == NYR_MACH_OPERAND_FRAME) ||
+              (w->opcode == NYR_MACH_COPY &&
+               w->src0.kind == NYR_MACH_OPERAND_IMM);
+          if (!kind_ok) {
+            safe = false;
+            break;
+          }
+          size_t saved_inst = e->cur_inst;
+          e->cur_inst = k;
+          if (w->dst.kind == NYR_MACH_OPERAND_VREG &&
+              w->dst.as.reg < mach->vreg_len &&
+              mach_vreg_def_preg(e, w->dst.as.reg) == tp)
+            safe = false;
+          if (w->opcode == NYR_MACH_STORE &&
+              w->src0.kind == NYR_MACH_OPERAND_VREG) {
+            /* The stored value must be a parameter loaded in this prefix,
+             * whose register is known; anything else is not proven. */
+            bool known = false;
+            for (size_t q = 0; q < mach->param_count; ++q)
+              if (load_inst[q] != SIZE_MAX && load_inst[q] < k &&
+                  mach->insts[load_inst[q]].dst.as.reg == w->src0.as.reg) {
+                known = slot_preg[q] != tp;
+                break;
+              }
+            if (!known)
+              safe = false;
+          }
+          e->cur_inst = saved_inst;
+        }
+        if (!safe || hoist_n >= 6)
+          continue;
+        hoisted[t] = true;
+        direct_sources[t] = (int8_t)source_regs[t];
+        direct_slots[t] = true;
+        hoist_src_at[hoist_n] = (int8_t)source_regs[t];
+        hoist_dst_at[hoist_n] = (int8_t)tp;
+        hoist_pc_at[hoist_n] = i;
+        ++hoist_n;
+        pending_arg_mask &= ~(UINT32_C(1) << (unsigned)source_regs[t]);
+        if (trace) {
+          ny_dbg_enter_context(e->debug_name);
+          ny_dbg_heuristic_event("X64_PARAM_DIRECT",
+                                 "parallel move slot=%zu src=%d dst=%d at=%zu",
+                                 t, source_regs[t], tp, i);
+          ny_dbg_exit_context(e->debug_name);
+        }
+        break;
+      }
+    }
     /*
      * Parameter lowering commonly interleaves a LOAD with its local-home
      * STORE. A fixed frame store only reads a value and writes memory; it
@@ -15695,6 +16168,48 @@ static bool mach_prepare_direct_params(nyr_x64_mach_enc_t *e) {
         preg >= 0 &&
         ((preg == 3 || (preg >= 12 && preg <= 15)) ||
          (allow_caller_direct && preg != 0 && preg != 4 && preg != 5));
+    /*
+     * A caller-saved register is also fine when the parameter dies before
+     * any call: every use sits in the entry block ahead of its first call and
+     * the value is not live out of it, so nothing ever reloads it from the
+     * home this direct path skips (towers' `n` lives only until `n - 1`).
+     * NYTRIX_NO_PARAM_DIRECT_CALLER=1 disables it.
+     */
+    if (!preg_ok && preg >= 0 && preg != 0 && preg != 4 && preg != 5 &&
+        preg < 16 && !getenv("NYTRIX_NO_PARAM_DIRECT_CALLER") &&
+        in->dst.kind == NYR_MACH_OPERAND_VREG) {
+      /*
+       * With no backward branch, execution only moves forward through the
+       * instruction order, so a use placed before the first CALL precedes
+       * every call on every path.
+       */
+      uint32_t v = in->dst.as.reg;
+      size_t first_call = mach->inst_len;
+      bool forward_only = true;
+      for (size_t k = 0; k < mach->inst_len; ++k) {
+        const nyr_mach_inst_t *w = &mach->insts[k];
+        if (w->opcode == NYR_MACH_CALL && first_call == mach->inst_len)
+          first_call = k;
+        if ((w->opcode == NYR_MACH_BR || w->opcode == NYR_MACH_BR_IF) &&
+            w->src1.kind == NYR_MACH_OPERAND_BLOCK &&
+            w->src1.as.block_index < mach->block_len &&
+            mach->blocks[w->src1.as.block_index].first_inst <= k)
+          forward_only = false;
+        if ((w->opcode == NYR_MACH_BR || w->opcode == NYR_MACH_BR_IF) &&
+            w->src0.kind == NYR_MACH_OPERAND_BLOCK &&
+            w->src0.as.block_index < mach->block_len &&
+            mach->blocks[w->src0.as.block_index].first_inst <= k)
+          forward_only = false;
+      }
+      bool dies_early = forward_only && first_call < mach->inst_len;
+      for (size_t k = 0; dies_early && k < mach->inst_len; ++k) {
+        if (k == i || !mach_inst_input_uses_vreg(&mach->insts[k], v))
+          continue;
+        if (k < i || k >= first_call)
+          dies_early = false;
+      }
+      preg_ok = dies_early;
+    }
     if (trace) {
       ny_dbg_enter_context(e->debug_name);
       ny_dbg_heuristic_event(
@@ -15711,7 +16226,9 @@ static bool mach_prepare_direct_params(nyr_x64_mach_enc_t *e) {
           (pending_arg_mask & (UINT32_C(1) << (unsigned)preg)) != 0)
         incoming_args_live = false;
     } else if (preg >= 0 && (preg == 7 || preg == 6 || preg == 2 || preg == 1 ||
-                             preg == 8 || preg == 9)) {
+                             preg == 8 || preg == 9) &&
+               (!parallel_move ||
+                (pending_arg_mask & (UINT32_C(1) << (unsigned)preg)) != 0)) {
       incoming_args_live = false;
     }
   }
@@ -15734,6 +16251,30 @@ static bool mach_prepare_direct_params(nyr_x64_mach_enc_t *e) {
     memcpy(param_slots, direct_slots, mach->param_count * sizeof(*param_slots));
     e->direct_param_source = inst_sources;
     e->direct_param_slots = param_slots;
+    if (hoist_n) {
+      size_t n = mach->inst_len ? mach->inst_len : 1;
+      int8_t *hs = malloc(n * sizeof(*hs));
+      int8_t *hd = malloc(n * sizeof(*hd));
+      bool *hz = calloc(n, sizeof(*hz));
+      if (!hs || !hd || !hz) {
+        free(hs);
+        free(hd);
+        free(hz);
+        return mach_err(e, "x64 machine form encode: OOM (parameter moves)");
+      }
+      memset(hs, -1, n * sizeof(*hs));
+      memset(hd, -1, n * sizeof(*hd));
+      for (size_t h = 0; h < hoist_n; ++h) {
+        hs[hoist_pc_at[h]] = hoist_src_at[h];
+        hd[hoist_pc_at[h]] = hoist_dst_at[h];
+      }
+      for (size_t slot = 0; slot < mach->param_count; ++slot)
+        if (hoisted[slot])
+          hz[load_inst[slot]] = true;
+      e->direct_param_hoist_src = hs;
+      e->direct_param_hoist_dst = hd;
+      e->direct_param_hoisted = hz;
+    }
   }
   if (trace) {
     ny_dbg_enter_context(e->debug_name);
@@ -18062,19 +18603,41 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
     bool alloc_ok = nyr_mach_regalloc_build_x64_class(
         e->mach, NYR_MACH_REGCLASS_GPR, gp_color_count, &e->regalloc);
     if (alloc_ok) {
+      mach_regalloc_certify(e->mach, &e->regalloc, NYR_MACH_REGCLASS_GPR, name,
+                            "build");
+      /* NY_REGALLOC_CERT_STAGES=1 also certifies the intermediate states;
+       * carried chains are legitimately broken until repair_carried. */
+      const bool cert_stages = getenv("NY_REGALLOC_CERT_STAGES") != NULL;
       mach_decolor_literals(e, e->mach);
+      if (cert_stages)
+        mach_regalloc_certify(e->mach, &e->regalloc, NYR_MACH_REGCLASS_GPR,
+                              name, "decolor-literals");
       mach_allocate_loop_gprs(e, name, private_spill_homes);
+      if (cert_stages)
+        mach_regalloc_certify_ex(e->mach, &e->regalloc, NYR_MACH_REGCLASS_GPR,
+                                 name, "loop-gprs", e->loop_gpr, NULL, NULL, 0);
       /*
        * With loop registers the eviction pass recolors under their
        * reservations; without any, nothing is reserved.
        */
       if (!e->loop_gpr)
         mach_recolor_local_spills(e, e->mach);
+      if (cert_stages)
+        mach_regalloc_certify_ex(e->mach, &e->regalloc, NYR_MACH_REGCLASS_GPR,
+                                 name, "recolor-locals", e->loop_gpr, NULL,
+                                 NULL, 0);
       /*
        * The passes above may demote a segment to its stack home after a
        * later segment was marked carried from it; repair those chains.
        */
       (void)nyr_mach_regalloc_repair_carried(e->mach, &e->regalloc);
+      mach_regalloc_certify_ex(e->mach, &e->regalloc, NYR_MACH_REGCLASS_GPR,
+                               name, "final", e->loop_gpr, e->cert_home_starts,
+                               e->cert_home_ends, e->cert_home_block_len);
+      free(e->cert_home_starts);
+      free(e->cert_home_ends);
+      e->cert_home_starts = e->cert_home_ends = NULL;
+      e->cert_home_block_len = 0;
     }
     e->mach = saved_mach;
     free(alloc_inst_copy);
@@ -18199,9 +18762,12 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
   mach_try_build_fast_regalloc(mach, &e->vec_fast_path, &e->vec_color_seeded,
                                vec_color_seeded_stack, &e->vec_colors_len,
                                e->vec_color_n, &e->vec_regalloc, true);
-  if (e->vec_fast_path)
+  if (e->vec_fast_path) {
     (void)nyr_mach_regalloc_extend_carried(mach, &e->vec_regalloc,
                                            NYR_MACH_REGCLASS_VECTOR);
+    mach_regalloc_certify(mach, &e->vec_regalloc, NYR_MACH_REGCLASS_VECTOR,
+                          name, "final");
+  }
   e->vec_color_seeded_heap =
       e->vec_color_seeded && e->vec_color_seeded != vec_color_seeded_stack;
   if (wanted_vector_fast_path && !e->vec_fast_path && e->loop_fpr)
@@ -19692,7 +20258,18 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           int preg = in->dst.kind == NYR_MACH_OPERAND_VREG
                          ? mach_vreg_def_preg(e, in->dst.as.reg)
                          : -1;
-          if (incoming >= 0 && preg >= 0) {
+          if (e->direct_param_hoist_src && e->cur_inst < mach->inst_len &&
+              e->direct_param_hoist_src[e->cur_inst] >= 0 &&
+              !mach_mov_preg_preg(e, e->direct_param_hoist_dst[e->cur_inst],
+                                  e->direct_param_hoist_src[e->cur_inst]))
+            return false;
+          if (incoming >= 0 && preg >= 0 && e->direct_param_hoisted &&
+              e->cur_inst < mach->inst_len &&
+              e->direct_param_hoisted[e->cur_inst]) {
+            /* Copied ahead by the parallel move; the register holds it. */
+            if (!mach_commit_preg(e, &in->dst, dst, (unsigned)preg, false))
+              return false;
+          } else if (incoming >= 0 && preg >= 0) {
             if (ny_dbg_is_enabled(NY_DBG_DEEP)) {
               ny_dbg_enter_context(e->debug_name);
               ny_dbg_heuristic_event("X64_PARAM_DIRECT",
@@ -20516,6 +21093,35 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
       case NYR_MACH_COS:
         if (!mach_is_f64(mach, &in->dst) || !mach_is_f64(mach, &in->src0))
           return mach_err(e, "x64 machine form encode: unsupported trig type");
+        if (e->fp_fast_path) {
+          /*
+           * With scalar floats register-resident, the operand's home may be
+           * stale. Stage the live value in the destination's home (its slot
+           * belongs to dst from here on), run x87 there, and load the result
+           * into dst's register when it has one. x87 touches no XMM state.
+           */
+          unsigned src_reg = 14;
+          if (!mach_load_float_operand(e, &in->src0, false, 14, &src_reg) ||
+              !mach_store_xmm_force(e, dst, src_reg))
+            return false;
+          if (e->last_rax_valid && e->last_rax_off == dst)
+            mach_rax_invalidate(e);
+          if (!mach_u8(e, 0xdd) || !mach_rbp_disp(e, 0, dst) ||
+              !mach_u8(e, 0xd9) ||
+              !mach_u8(e, in->opcode == NYR_MACH_SIN ? 0xfe : 0xff) ||
+              !mach_u8(e, 0xdd) || !mach_rbp_disp(e, 3, dst))
+            return false;
+          int assigned = in->dst.kind == NYR_MACH_OPERAND_VREG
+                             ? mach_vreg_fpreg(e, in->dst.as.reg)
+                             : -1;
+          if (assigned >= 0) {
+            if (!mach_load_xmm(e, dst, false, (unsigned)assigned))
+              return false;
+            if (e->fp_color_seeded)
+              e->fp_color_seeded[in->dst.as.reg] = true;
+          }
+          break;
+        }
         if (!mach_u8(e, 0xdd) || !mach_rbp_disp(e, 0, a) || !mach_u8(e, 0xd9) ||
             !mach_u8(e, in->opcode == NYR_MACH_SIN ? 0xfe : 0xff) ||
             !mach_u8(e, 0xdd) || !mach_rbp_disp(e, 3, dst))
@@ -23334,10 +23940,16 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                 (!mach_rex(e, true, false, false, false) || !mach_u8(e, 0xc1) ||
                  !mach_u8(e, 0xfa) || !mach_u8(e, (unsigned char)mshift)))
               return false;
-            if (!mach_mov_preg_preg(e, 0, 10) ||
-                !mach_rex(e, true, false, false, false) || !mach_u8(e, 0xc1) ||
-                !mach_u8(e, 0xf8) || !mach_u8(e, 63) ||
-                !mach_alu_preg_preg(e, NYR_MACH_SUB, 2, 0))
+            /*
+             * q -= x >> 63 corrects the truncation for negative x; a
+             * dividend proven non-negative needs none (three instructions
+             * off the critical path of `acc = (acc * k + v) % M`).
+             */
+            if (!in->dividend_nonneg &&
+                (!mach_mov_preg_preg(e, 0, 10) ||
+                 !mach_rex(e, true, false, false, false) || !mach_u8(e, 0xc1) ||
+                 !mach_u8(e, 0xf8) || !mach_u8(e, 63) ||
+                 !mach_alu_preg_preg(e, NYR_MACH_SUB, 2, 0)))
               return false;
             if (negate && (!mach_rex(e, true, false, false, false) ||
                            !mach_u8(e, 0xf7) || !mach_u8(e, 0xda)))
@@ -23652,7 +24264,9 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           int false_arm = mach_vreg_preg(e, in->src2.as.reg);
           int64_t true_imm = true_arm_const;
           int64_t false_imm = false_arm_const;
-          if (true_arm < 0 && true_is_imm) {
+          bool two_const = true_is_imm && false_is_imm &&
+                           mach_select_two_const_enabled();
+          if (true_arm < 0 && true_is_imm && !two_const) {
             /*
              * R10 is the encoder's scratch; R11 belongs to the allocator, so
              * two constant arms cannot both be staged in registers.  By
@@ -23664,14 +24278,15 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
             true_arm = scratch;
             reuse_flags = false;
           }
-          if (false_arm < 0 && false_is_imm) {
+          if (false_arm < 0 && false_is_imm && !two_const) {
             if (!mach_mov_preg_imm(e, 10, false_imm))
               return false;
             false_arm = 10;
             reuse_flags = false;
           }
           int result_preg = mach_vreg_def_preg(e, in->dst.as.reg);
-          if (cc < 0 || true_arm < 0 || false_arm < 0 || result_preg < 0 ||
+          if (cc < 0 || ((true_arm < 0 || false_arm < 0) && !two_const) ||
+              result_preg < 0 || (two_const && result_preg == 10) ||
               (!reuse_flags && (lhs_preg < 0 || (!rhs_imm && rhs_preg < 0))))
             return mach_err(e, "x64 machine form encode: fused select "
                                "compare operands are not in registers");
@@ -23699,6 +24314,27 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                                 (unsigned char)(0xc0 | ((rhs_preg & 7) << 3) |
                                                 (lhs_preg & 7))))
               return false;
+          }
+          if (two_const) {
+            /*
+             * Both arms constant (statemate's `state == 4 ? 0x5043 : 0x5021`):
+             * after the compare, load them with flag-neutral MOVs (never the
+             * XOR zero idiom) into the result and R10, then CMOV. Loading
+             * after the CMP also lets the result reuse a compared register.
+             * NYTRIX_NO_SELECT_TWO_CONST=1 keeps such selects unfused.
+             */
+            if (!mach_mov_preg_imm_keep_flags(e, (unsigned)result_preg,
+                                              false_imm) ||
+                !mach_mov_preg_imm_keep_flags(e, 10, true_imm) ||
+                !mach_rex(e, true, result_preg >= 8, false, true) ||
+                !mach_u8(e, 0x0f) || !mach_u8(e, (unsigned char)(0x40 | cc)) ||
+                !mach_u8(e, (unsigned char)(0xc0 | ((result_preg & 7) << 3) |
+                                            (10 & 7))) ||
+                !mach_commit_preg(e, &in->dst, dst, (unsigned)result_preg,
+                                  false))
+              return false;
+            e->live_cmp_inst = fused_cmp;
+            break;
           }
           /*
            * MOV and CMOVcc keep RFLAGS intact, so a consecutive SELECT on the
@@ -23972,22 +24608,38 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
         }
         if (mach_is_float(mach, &in->src0)) {
           bool f32 = mach_is_f32(mach, &in->src0);
+          /*
+           * ucomis reports unordered as ZF=PF=CF=1, so "below" and "equal"
+           * would hold for NaN. Test a < b as b > a (false when unordered),
+           * and force ZF=0 after an unordered equality test.
+           */
+          nyr_mach_cond_t fcond = in->condition;
+          bool swap = !mach_nan_cmp_disabled() &&
+                      (fcond == NYR_MACH_COND_LT || fcond == NYR_MACH_COND_LE);
+          if (swap)
+            fcond = fcond == NYR_MACH_COND_LT ? NYR_MACH_COND_GT
+                                              : NYR_MACH_COND_GE;
           if (e->fp_fast_path) {
             unsigned lhs = 14, rhs = 15;
             if (!mach_load_float_operand(e, &in->src0, f32, 14, &lhs) ||
                 !mach_load_float_operand(e, &in->src1, f32, 15, &rhs) ||
-                !mach_sse_cmp_reg(e, lhs, rhs, f32))
+                !mach_sse_cmp_reg(e, swap ? rhs : lhs, swap ? lhs : rhs, f32))
               return false;
           } else {
             if (!mach_load_xmm0(e, a, f32) || !mach_load_xmm1(e, b, f32) ||
-                !mach_sse_cmp_reg(e, 0, 1, f32))
+                !mach_sse_cmp_reg(e, swap ? 1 : 0, swap ? 0 : 1, f32))
               return false;
           }
+          /* jnp +3; test rsp, rsp */
+          if (fcond == NYR_MACH_COND_EQ && !mach_nan_cmp_disabled() &&
+              (!mach_u8(e, 0x7b) || !mach_u8(e, 0x03) || !mach_u8(e, 0x48) ||
+               !mach_u8(e, 0x85) || !mach_u8(e, 0xe4)))
+            return false;
           if (fuse_branch) {
-            e->fused_jcc = mach_cond_jcc(in->condition, true);
+            e->fused_jcc = mach_cond_jcc(fcond, true);
             break;
           }
-          unsigned char setcc = mach_cond_setcc(in->condition, true);
+          unsigned char setcc = mach_cond_setcc(fcond, true);
           if (!setcc)
             return mach_err(e, "x64 machine form encode: bad float cond");
           int direct_set = mach_setcc_into_def_preg(e, &in->dst, dst, setcc);

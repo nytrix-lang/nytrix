@@ -2349,7 +2349,7 @@ static bool nyr_x64_obj_append_function_debug_options(
     bool tag_return, bool omit_frame_pointer, bool position_independent,
     bool retpoline_indirect_calls, bool retpoline_inline_calls,
     bool function_return_thunk_extern, bool cf_protection_branch,
-    bool bare_syscalls, const nyr_func_t *source,
+    bool bare_syscalls, bool ny_entry, const nyr_func_t *source,
     nyr_native_debug_line_t **debug_lines, size_t *debug_line_count,
     size_t *debug_line_cap, char *err, size_t err_len,
     size_t **inst_offsets_out, size_t *inst_offsets_count) {
@@ -2383,6 +2383,21 @@ static bool nyr_x64_obj_append_function_debug_options(
                            .cf_protection_branch = cf_protection_branch,
                            .err = err,
                            .err_len = err_len};
+  /*
+   * The program entry must record argc/argv/envp for the runtime, as the
+   * machine-form encoder does; this is its fallback for shapes it rejects.
+   * NYTRIX_NO_ENTRY_FALLBACK_ARGS=1 restores the old (broken) behaviour.
+   */
+  const char *entry_base = symbol_name;
+  size_t prefix_len = target->symbol_prefix ? strlen(target->symbol_prefix) : 0;
+  if (prefix_len && strncmp(entry_base, target->symbol_prefix, prefix_len) == 0)
+    entry_base += prefix_len;
+  const char *no_entry_args = getenv("NYTRIX_NO_ENTRY_FALLBACK_ARGS");
+  if (ny_entry && strcmp(entry_base, "main") == 0 &&
+      target->abi == NY_NATIVE_ABI_SYSV &&
+      !(no_entry_args && *no_entry_args && strcmp(no_entry_args, "0")))
+    snprintf(ctx.set_args_symbol, sizeof(ctx.set_args_symbol),
+             "%s_ny_aot_set_args", target->symbol_prefix ? target->symbol_prefix : "");
   if (!nyr_x64_obj_emit_code(&ctx, nyir, tag_return)) {
     nyr_x64_obj_ctx_free(&ctx);
     return false;
@@ -2486,7 +2501,7 @@ bool nyr_x64_obj_append_function_debug(
     size_t **inst_offsets_out, size_t *inst_offsets_count) {
   return nyr_x64_obj_append_function_debug_options(
       code, defs, def_count, relocs, reloc_count, nyir, target, symbol_name,
-      tag_return, false, false, false, false, false, false, bare_syscalls,
+      tag_return, false, false, false, false, false, false, bare_syscalls, true,
       source, debug_lines, debug_line_count, debug_line_cap, err, err_len,
       inst_offsets_out, inst_offsets_count);
 }
@@ -2503,8 +2518,8 @@ bool nyr_x64_obj_append_function_with_frame(
       code, defs, def_count, relocs, reloc_count, nyir, target, symbol_name,
       false, omit_frame_pointer, position_independent, retpoline_indirect_calls,
       retpoline_inline_calls, function_return_thunk_extern,
-      cf_protection_branch, false, NULL, NULL, NULL, NULL, err, err_len, NULL,
-      NULL);
+      cf_protection_branch, false, false, NULL, NULL, NULL, NULL, err, err_len,
+      NULL, NULL);
 }
 
 bool nyr_x64_obj_append_function(nyr_obj_buf_t *code,
@@ -6549,6 +6564,12 @@ bool nyr_x64_obj_emit_code(nyr_x64_obj_ctx_t *c, const nyr_func_t *nyir,
       return false;
   }
   if (!ny_x64_obj_save_callee(c))
+    return false;
+  if (c->set_args_symbol[0] &&
+      (!ny_x64_obj_bytes(c, (const unsigned char[]){0xe8}, 1) ||
+       !ny_x64_obj_i32(c, 0) ||
+       !ny_x64_obj_add_reloc(c, c->set_args_symbol, c->code.len - 4,
+                             NY_RELOC_PLT32)))
     return false;
   if (!ny_x64_obj_emit_agg_home_ptrs(c, nyir))
     return false;

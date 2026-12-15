@@ -1,0 +1,52 @@
+shape dividend_nonneg_accumulator {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 overflow-check-elim division]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "DIVIDEND-NONNEG-OK"
+  source ny <<'NY'
+;; `% C` with a dividend proven in [0, 2^63) drops the signed sign fix-up. The
+;; proof assumes a loop accumulator fed only by the remainder stays in
+;; [0, C-1]; accumulators that can go negative must keep the signed path.
+use core
+fn positive() int {
+   mut acc = 0
+   mut i = 0
+   while i < 300000 {
+      acc = (acc * 31 + (i & 1023) * 7 + 3) % 1000000007
+      i += 1
+   }
+   acc
+}
+fn negative() int {
+   ;; acc can go negative: the subtraction is not proven non-negative
+   mut acc = 5
+   mut i = 0
+   while i < 300000 {
+      acc = (acc * 31 - (i % 97) * 1000003) % 1000000007
+      i += 1
+   }
+   acc
+}
+fn mixed() int {
+   ;; the remainder is non-negative but the phi receives it shifted down, so
+   ;; the accumulator is often negative and the hypothesis must fail
+   mut acc = 0
+   mut i = 0
+   while i < 300000 {
+      acc = (acc * 131 + i) % 998244353 - 499122176
+      i += 1
+   }
+   acc
+}
+def a = positive()
+def b = negative()
+def c = mixed()
+assert(a == 372786276, "positive: " + to_str(a))
+assert(b == -604124161, "negative: " + to_str(b))
+assert(c == -590310222, "shifted: " + to_str(c))
+print("DIVIDEND-NONNEG-OK")
+NY
+}

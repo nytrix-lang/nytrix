@@ -1,0 +1,32 @@
+shape last_overwrite_header_exit {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 optimization loops]
+  template ny-test-case
+  flags_matrix "--native-backend=llvm --jit -O2; --native-only -O3; --native-only -O2; --native-only -O0"
+  expect compile_and_run
+  expect_stdout "0 29 29\n29"
+  source ny <<'NY'
+use core
+
+;; `s` is overwritten every trip, so the loop collapses to its last one, but `t`
+;; is derived from the induction variable in the header, which runs once more
+;; than the body: the collapsed loop reported t=28.
+def int z = argc() - 1
+fn f(int z) int {
+   mut int s = z
+   mut int t = 1
+   mut int i = 3
+   while i < 31 {
+      s = ((t - i) / 139968) % 139968
+      t += -3
+      t += 7
+      t += -3
+      i += 1
+   }
+   print(s, t, s + t)
+   s + t
+}
+print(f(z))
+NY
+}

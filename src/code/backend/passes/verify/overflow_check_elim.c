@@ -230,6 +230,195 @@ static void oce_base_offset(const nyr_func_t *f, const int *defs, int v,
 }
 
 /*
+ * Interval of an i64 value for the non-negative dividend proof, with an
+ * optimistic hypothesis for loop accumulators: a PHI whose incoming values
+ * are all either `target` (the remainder being proven, through copies) or
+ * values already inside [0, hyp_hi] is assumed to lie in [0, hyp_hi]. If the
+ * dividend then evaluates inside [0, INT64_MAX] with no overflow, the
+ * remainder is in [0, hyp_hi] on every iteration by induction, so the
+ * hypothesis holds (checksum loops `acc = (acc * 31 + v) % M`).
+ */
+typedef struct {
+  const nyr_func_t *f;
+  const int *defs;
+  const nyr_value_fact_t *facts;
+  int target;
+  int64_t hyp_hi;
+  int phi_depth;
+  /*
+   * PHIs on the current proof path. A loop-carried value of a nest goes
+   * inner header -> outer header -> inner header; reaching one of these again
+   * is the same induction hypothesis as reaching the target.
+   */
+  int open_phi[3];
+  int open_phis;
+  /* Ranges proven for earlier DIV/MOD results in this function. */
+  const bool *pknown;
+  const int64_t *plo, *phi_hi;
+} oce_ivl_ctx_t;
+
+static bool oce_ivl(oce_ivl_ctx_t *c, int v, int depth, int64_t *lo,
+                    int64_t *hi);
+
+static bool oce_dividend_nonneg_nest_disabled(void) {
+  static _Atomic int off = -1;
+  if (off < 0) {
+    const char *env = getenv("NYTRIX_NO_DIVIDEND_NONNEG_NEST");
+    off = env && *env && strcmp(env, "0") != 0;
+  }
+  return off;
+}
+
+/* True when `v` (through copies) is assumed to be in the hypothesis range. */
+static bool oce_ivl_strip(oce_ivl_ctx_t *c, int v) {
+  for (int k = 0; k < 8 && v >= 0 && v < c->f->next_value && c->defs[v] >= 0;
+       ++k) {
+    const nyr_inst_t *d = &c->f->data[c->defs[v]];
+    if (d->op != NYIR_COPY || d->a < 0)
+      break;
+    v = d->a;
+  }
+  if (v == c->target)
+    return true;
+  for (int i = 0; i < c->open_phis; ++i)
+    if (c->open_phi[i] == v)
+      return true;
+  return false;
+}
+
+static bool oce_ivl(oce_ivl_ctx_t *c, int v, int depth, int64_t *lo,
+                    int64_t *hi) {
+  if (depth > 12 || v < 0 || v >= c->f->next_value)
+    return false;
+  if (c->pknown && c->pknown[v]) {
+    *lo = c->plo[v];
+    *hi = c->phi_hi[v];
+    return true;
+  }
+  const nyr_range_t *fr = &c->facts[v].range;
+  int at = c->defs[v];
+  if (at < 0)
+    goto from_facts;
+  const nyr_inst_t *in = &c->f->data[at];
+  if (in->extra_args_len)
+    goto from_facts;
+  int64_t alo, ahi, blo, bhi, k;
+  switch (in->op) {
+  case NYIR_CONST_I64:
+    *lo = *hi = in->imm;
+    return true;
+  case NYIR_COPY:
+    return oce_ivl(c, in->a, depth + 1, lo, hi);
+  case NYIR_ADD_I64:
+  case NYIR_SUB_I64:
+    if (!oce_ivl(c, in->a, depth + 1, &alo, &ahi) ||
+        !oce_ivl(c, in->b, depth + 1, &blo, &bhi))
+      goto from_facts;
+    if (in->op == NYIR_ADD_I64) {
+      if (__builtin_add_overflow(alo, blo, lo) ||
+          __builtin_add_overflow(ahi, bhi, hi))
+        return false;
+    } else if (__builtin_sub_overflow(alo, bhi, lo) ||
+               __builtin_sub_overflow(ahi, blo, hi)) {
+      return false;
+    }
+    return true;
+  case NYIR_MUL_I64:
+    if (!oce_ivl(c, in->a, depth + 1, &alo, &ahi) ||
+        !oce_ivl(c, in->b, depth + 1, &blo, &bhi))
+      goto from_facts;
+    if (alo < 0 || blo < 0)
+      goto from_facts;
+    if (__builtin_mul_overflow(alo, blo, lo) ||
+        __builtin_mul_overflow(ahi, bhi, hi))
+      return false;
+    return true;
+  case NYIR_SHL_I64:
+    if (!get_const_value(c->f, c->defs, in->b, &k) || k < 0 || k > 62 ||
+        !oce_ivl(c, in->a, depth + 1, &alo, &ahi) || alo < 0)
+      goto from_facts;
+    if (ahi > (INT64_MAX >> k))
+      return false;
+    *lo = alo << k;
+    *hi = ahi << k;
+    return true;
+  case NYIR_AND_I64:
+    if ((get_const_value(c->f, c->defs, in->b, &k) ||
+         get_const_value(c->f, c->defs, in->a, &k)) &&
+        k >= 0) {
+      *lo = 0;
+      *hi = k;
+      return true;
+    }
+    goto from_facts;
+  case NYIR_MOD_I64:
+    /* x % m with m > 0 and x >= 0 lies in [0, min(x_hi, m - 1)]. */
+    if (get_const_value(c->f, c->defs, in->b, &k) && k > 0 &&
+        oce_ivl(c, in->a, depth + 1, &alo, &ahi) && alo >= 0) {
+      *lo = 0;
+      *hi = ahi < k - 1 ? ahi : k - 1;
+      return true;
+    }
+    goto from_facts;
+  case NYIR_SELECT_I64:
+    if (!oce_ivl(c, in->b, depth + 1, &alo, &ahi) ||
+        !oce_ivl(c, in->c, depth + 1, &blo, &bhi))
+      goto from_facts;
+    *lo = alo < blo ? alo : blo;
+    *hi = ahi > bhi ? ahi : bhi;
+    return true;
+  case NYIR_CMP_I64:
+    *lo = 0;
+    *hi = 1;
+    return true;
+  case NYIR_PHI: {
+    if (c->phi_depth > 2)
+      goto from_facts;
+    bool ok = in->phi_incoming_len > 0;
+    c->phi_depth++;
+    bool opened = !oce_dividend_nonneg_nest_disabled() && c->open_phis < 3;
+    if (opened)
+      c->open_phi[c->open_phis++] = in->dst;
+    for (size_t q = 0; ok && q < in->phi_incoming_len; ++q) {
+      int iv = in->phi_incoming[q].value;
+      if (oce_ivl_strip(c, iv))
+        continue;
+      int64_t plo, phi_hi;
+      ok = oce_ivl(c, iv, depth + 1, &plo, &phi_hi) && plo >= 0 &&
+           phi_hi <= c->hyp_hi;
+    }
+    c->phi_depth--;
+    if (opened)
+      c->open_phis--;
+    if (ok) {
+      *lo = 0;
+      *hi = c->hyp_hi;
+      return true;
+    }
+    goto from_facts;
+  }
+  default:
+    goto from_facts;
+  }
+from_facts:
+  if (fr->has_min && fr->has_max) {
+    *lo = fr->min;
+    *hi = fr->max;
+    return true;
+  }
+  return false;
+}
+
+static bool oce_dividend_nonneg_disabled(void) {
+  static _Atomic int off = -1;
+  if (off < 0) {
+    const char *env = getenv("NYTRIX_NO_DIVIDEND_NONNEG");
+    off = env && *env && strcmp(env, "0") != 0;
+  }
+  return off;
+}
+
+/*
  * Main overflow check elimination pass.
  * Uses range facts from SCCP and SCEV loop-invariant bounds.
  */
@@ -256,6 +445,54 @@ bool nyr_overflow_check_elim(nyr_func_t *f) {
    * needed by the current proof rules.
    */
   (void)nyr_scev_analyze(f, &scev_info);
+
+  /*
+   * Non-negative dividends of DIV/MOD by a positive constant (interval proof
+   * with optimistic accumulator PHIs, see oce_ivl). Proven result ranges feed
+   * later rounds, so `seed % 4` after `seed = (seed * a + b) % m` is covered
+   * too. A dividend proven below 2^31 also gets DIVIDEND_U31.
+   * NYTRIX_NO_DIVIDEND_NONNEG=1 disables both.
+   */
+  if (!oce_dividend_nonneg_disabled()) {
+    size_t nvals = (size_t)f->next_value;
+    bool *pknown = calloc(nvals, sizeof(*pknown));
+    int64_t *plo = calloc(nvals, sizeof(*plo));
+    int64_t *phi_hi = calloc(nvals, sizeof(*phi_hi));
+    for (int round = 0; pknown && plo && phi_hi && round < 3; ++round) {
+      bool grew = false;
+      for (size_t i = 0; i < f->len; ++i) {
+        nyr_inst_t *in = &f->data[i];
+        int64_t cdiv = 0;
+        if ((in->op != NYIR_DIV_I64 && in->op != NYIR_MOD_I64) || in->a < 0 ||
+            in->dst < 0 || (size_t)in->dst >= nvals || pknown[in->dst] ||
+            !get_const_value(f, defs, in->b, &cdiv) || cdiv <= 1)
+          continue;
+        oce_ivl_ctx_t ctx = {.f = f, .defs = defs, .facts = facts,
+                             .target = in->op == NYIR_MOD_I64 ? in->dst : -1,
+                             .hyp_hi = cdiv - 1, .phi_depth = 0,
+                             .pknown = pknown, .plo = plo, .phi_hi = phi_hi};
+        int64_t xlo = 0, xhi = 0;
+        if (!oce_ivl(&ctx, in->a, 0, &xlo, &xhi) || xlo < 0)
+          continue;
+        in->flags |= NYIR_INST_F_DIVIDEND_NONNEG;
+        if (xhi <= INT32_MAX)
+          in->flags |= NYIR_INST_F_DIVIDEND_U31;
+        pknown[in->dst] = true;
+        plo[in->dst] = 0;
+        phi_hi[in->dst] = in->op == NYIR_MOD_I64
+                              ? (xhi < cdiv - 1 ? xhi : cdiv - 1)
+                              : xhi / cdiv;
+        grew = true;
+        nyr_oce_trace(f, i, "mark dividend non-negative",
+                      "interval proof (optimistic accumulator PHIs)");
+      }
+      if (!grew)
+        break;
+    }
+    free(pknown);
+    free(plo);
+    free(phi_hi);
+  }
 
   for (size_t i = 0; i < f->len; ++i) {
     nyr_inst_t *in = &f->data[i];
@@ -287,6 +524,7 @@ bool nyr_overflow_check_elim(nyr_func_t *f) {
       const nyr_range_t *rb = &facts[in->b].range;
       if (ra->has_min && ra->has_max && ra->min >= 0 && ra->max <= INT32_MAX)
         in->flags |= NYIR_INST_F_DIVIDEND_U31;
+
       if (ra->has_min && ra->has_max && rb->has_min && rb->has_max) {
         /*
          * Division traps on zero divisors AND on INT64_MIN / -1.

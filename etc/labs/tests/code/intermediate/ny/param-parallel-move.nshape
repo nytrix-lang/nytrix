@@ -1,0 +1,58 @@
+shape param_parallel_move_keeps_argument_order {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 abi parameters register-moves]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "PARAM-PARALLEL-MOVE-OK"
+  source ny <<'NY'
+use core
+
+;; Entry parameters are copied straight from their argument registers. When a
+;; parameter's register is another parameter's incoming argument register
+;; (towers: `n` lands in %rsi, which still holds the second argument), the
+;; later argument is copied out first. Recursion that permutes its arguments
+;; checks every parameter still reads its own value.
+fn rot(int n, int a, int b, int c) int {
+   if n == 0 { return a * 7 + b * 3 + c }
+   mut acc = rot(n - 1, b, c, a)
+   acc = (acc * 31 + a * 5 + b * 3 + c) % 1000000007
+   acc = (acc + rot(n - 1, c, a, b)) % 1000000007
+   acc
+}
+
+fn swap4(int a, int b, int c, int d) int {
+   if a <= 0 { return b * 1000 + c * 10 + d }
+   (swap4(a - 1, d, b, c) * 13 + swap4(a - 2, c, d, b)) % 1000000007
+}
+
+def got_rot = rot(12, 1, 2, 3)
+def got_swap = swap4(14, 4, 5, 6)
+assert(got_rot == 644307927, "rot keeps parameter order: " + to_str(got_rot))
+assert(got_swap == 878425594, "swap4 keeps parameter order: " + to_str(got_swap))
+;; A caller-saved register may hold a parameter only when it dies before every
+;; call (early_only's n and m); one read after a call (after_call's x, y) must
+;; keep a home or a callee-saved register.
+fn pd_leaf(int k) int { (k * 2654435761 + 7) % 1000003 }
+fn after_call(int n, int x, int y) int {
+   if n <= 0 { return x - y }
+   def a = pd_leaf(n)
+   def b = pd_leaf(x + n)
+   (a * 31 + b + x * 7 - y) % 1000000007
+}
+fn early_only(int n, int m, int k) int {
+   if n == 0 { return k }
+   def t = n * 3 + m
+   pd_leaf(t) + pd_leaf(k)
+}
+mut pd_acc = 0
+mut pd_i = 0
+while pd_i < 50000 {
+   pd_acc = (pd_acc * 131 + after_call(pd_i % 97, pd_i, pd_i % 13) + early_only(pd_i % 7, pd_i % 11, pd_i)) % 1000000007
+   pd_i += 1
+}
+assert(pd_acc == 361718431, "parameters read after a call keep their values: " + to_str(pd_acc))
+print("PARAM-PARALLEL-MOVE-OK")
+NY
+}

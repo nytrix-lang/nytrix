@@ -1883,6 +1883,15 @@ bool nyr_licm(nyr_func_t *f) {
   return true;
 }
 
+static bool licm_inv_sub_reassoc_disabled(void) {
+  static _Atomic int off = -1;
+  if (off < 0) {
+    const char *env = getenv("NYTRIX_NO_LICM_INV_SUB_REASSOC");
+    off = env && *env && strcmp(env, "0") != 0;
+  }
+  return off;
+}
+
 static bool licm_reassoc_inv_operand(const nyr_func_t *f, const nyr_cfg_t *cfg,
                                     const int *defs, const bool *in_loop,
                                     size_t header, int v) {
@@ -1938,10 +1947,19 @@ static bool licm_reassoc_invariant_adds(nyr_func_t *f) {
           if (touched[i] || !in_loop[cfg.inst_block[i]])
             continue;
           nyr_inst_t *outer = &f->data[i];
-          if (outer->op != NYIR_ADD_I64 || outer->a < 0 || outer->b < 0 ||
+          /*
+           * Scalar and packed i64 adds (cd's vectorized `(px[i] - px[j]) +
+           * bias`: the broadcast and the bias are both invariant).
+           */
+          bool vec_kind = outer->op == NYIR_VEC8_ADD_I64;
+          if ((outer->op != NYIR_ADD_I64 &&
+               !(vec_kind && !licm_inv_sub_reassoc_disabled())) ||
+              outer->a < 0 || outer->b < 0 ||
               outer->a == outer->b || (size_t)outer->a >= nv ||
               (size_t)outer->b >= nv)
             continue;
+          nyr_op_t add_op = vec_kind ? NYIR_VEC8_ADD_I64 : NYIR_ADD_I64;
+          nyr_op_t sub_op = vec_kind ? NYIR_VEC8_SUB_I64 : NYIR_SUB_I64;
           for (int oside = 0; oside < 2; ++oside) {
             int op_inv1 = oside ? outer->b : outer->a;
             int op_inner = oside ? outer->a : outer->b;
@@ -1956,11 +1974,18 @@ static bool licm_reassoc_invariant_adds(nyr_func_t *f) {
                 uses.offsets[op_inner + 1] - uses.offsets[op_inner] != 1)
               continue;
             nyr_inst_t *inner = &f->data[def_inner];
-            if (inner->op != NYIR_ADD_I64 || inner->a < 0 || inner->b < 0 ||
-                (size_t)inner->a >= nv || (size_t)inner->b >= nv)
+            /*
+             * inv1 + (inv2 - var) == (inv1 + inv2) - var in wrapping i64;
+             * only the minuend may be the invariant leaf.
+             * NYTRIX_NO_LICM_INV_SUB_REASSOC=1 keeps the old ADD-only rule.
+             */
+            bool inner_sub = inner->op == sub_op && !licm_inv_sub_reassoc_disabled();
+            if ((inner->op != add_op && !inner_sub) || inner->a < 0 ||
+                inner->b < 0 || (size_t)inner->a >= nv ||
+                (size_t)inner->b >= nv || inner->flags & ~NYIR_INST_F_NO_OVERFLOW)
               continue;
             bool matched = false;
-            for (int iside = 0; iside < 2; ++iside) {
+            for (int iside = 0; iside < (inner_sub ? 1 : 2); ++iside) {
               int op_inv2 = iside ? inner->b : inner->a;
               int op_var = iside ? inner->a : inner->b;
               if (!licm_reassoc_inv_operand(f, &cfg, defs, in_loop, header,
@@ -1969,12 +1994,16 @@ static bool licm_reassoc_invariant_adds(nyr_func_t *f) {
               if (defs[op_var] < 0 ||
                   !in_loop[cfg.inst_block[(size_t)defs[op_var]]])
                 continue;
+              inner->op = add_op;
               inner->a = op_inv1;
               inner->b = op_inv2;
+              inner->effects = nyr_inst_effects(inner);
               nyr_clear_derived_facts(inner);
               inner->flags = 0;
+              outer->op = inner_sub ? sub_op : add_op;
               outer->a = op_inner;
               outer->b = op_var;
+              outer->effects = nyr_inst_effects(outer);
               outer->flags &= ~NYIR_INST_F_AFFINE_ADDR_BASE;
               touched[def_inner] = 1;
               touched[i] = 1;

@@ -7,6 +7,8 @@ shape bench_inline {
   source ny <<'NY'
 use core
 use core.os.time
+use core.os.prim (env)
+use core.common (parse_nonneg_int)
 ;; Function Inlining (Benchmark)
 @inline fn add(int a, int b) int { a + b }
 @inline fn mul(int a, int b) int { a * b }
@@ -20,7 +22,10 @@ use core.os.time
   sum
 }
 ;; Keep the benchmark input identical across Ny and C launchers.
-def int seed = 3
+;; Runtime-opaque seed (3 unless NYTRIX_BENCH_INLINE_SEED is set) on both sides:
+;; inlining is still exercised, but the loop is not folded away entirely.
+def int seed_in = parse_nonneg_int(env("NYTRIX_BENCH_INLINE_SEED"))
+def int seed = seed_in == 0 ? 3 : seed_in
 mut int r = 0
 mut int i = 0
 def int t0 = ticks()
@@ -34,6 +39,7 @@ print("elapsed_ns=", t1 - t0)
 NY
   source c <<'C'
 #include <stdint.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <time.h>
 
@@ -55,7 +61,9 @@ static int64_t loop(int64_t n) {
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
-    int64_t seed = 3;
+    const char *seed_env = getenv("NYTRIX_BENCH_INLINE_SEED");
+    int64_t seed = seed_env ? strtoll(seed_env, NULL, 10) : 0;
+    if (seed <= 0) seed = 3;
     int64_t start = now_ns();
     int64_t r = 0;
     for (int i = 0; i < 50000; i++) r += loop(100 + (i + seed) % 5);

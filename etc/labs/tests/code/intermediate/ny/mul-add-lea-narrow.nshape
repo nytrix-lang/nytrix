@@ -1,0 +1,30 @@
+shape mul_add_lea_narrow_keeps_scale_and_constant {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 optimization peephole]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "816265625 885985210 855905091 492128876"
+  source ny <<'NY'
+use core
+
+;; x*{3,5,9} + k feeding a mask: the add is 32-bit-demanded, and the pair is
+;; still one lea. The multiplier and the constant must both survive. One chain
+;; per loop, so each multiply stays next to its add.
+def int z = argc() - 1
+mut int a = 1 + z
+mut int b = 2 + z
+mut int c = 3 + z
+mut int d = 4 + z
+mut int i = 0
+while i < 5000 { a = ((a ^ i) * 3 + 1) & 1073741823 i += 1 }
+i = 0
+while i < 5000 { b = ((b ^ i) * 5 + 77) & 1073741823 i += 1 }
+i = 0
+while i < 5000 { c = ((c ^ i) * 9 + 100000) & 1073741823 i += 1 }
+i = 0
+while i < 5000 { d = ((d ^ i) * 3 + -7) & 1073741823 i += 1 }
+print(a, b, c, d)
+NY
+}

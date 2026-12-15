@@ -1041,6 +1041,21 @@ static size_t tr_fuse_mul_div(nyr_func_t *f, int *defs) {
   return fused;
 }
 
+/*
+ * Loop-carried `x = rt_bigint_mul_div(a, b, d)` (the fused div(mul(a, b), d))
+ * reuses x's dead previous buffer through rt_bigint_mul_div_into_loop, like
+ * the binary ops below; without it every iteration allocated the quotient and
+ * freed the old one. NYTRIX_NO_BIGINT_MUL_DIV_INTO=1 keeps the plain call.
+ */
+static bool tr_mul_div_into_disabled(void) {
+  static int cached = -1;
+  if (cached < 0) {
+    const char *v = getenv("NYTRIX_NO_BIGINT_MUL_DIV_INTO");
+    cached = (v && v[0] && strcmp(v, "0") != 0) ? 1 : 0;
+  }
+  return cached != 0;
+}
+
 static size_t tr_fuse_into(nyr_func_t *f) {
   if (tr_into_disabled())
     return 0;
@@ -1072,13 +1087,19 @@ static size_t tr_fuse_into(nyr_func_t *f) {
       continue;
     bool unary = pr->imm == 1;
     bool binary = pr->imm == 2;
-    if ((!binary && !(ext && unary)) || pr->a < 0 || (binary && pr->b < 0))
+    bool ternary = loop && pr->imm == 3 && !tr_mul_div_into_disabled() &&
+                   strcmp(pr->symbol, "rt_bigint_mul_div") == 0;
+    if ((!binary && !ternary && !(ext && unary)) || pr->a < 0 ||
+        ((binary || ternary) && pr->b < 0) || (ternary && pr->c < 0))
       continue;
-    bool self_alias = pr->a == p || (binary && pr->b == p);
+    bool self_alias = pr->a == p || ((binary || ternary) && pr->b == p) ||
+                      (ternary && pr->c == p);
     if (self_alias && !(loop && ext))
       continue;
     const char *into = NULL;
-    if (unary) {
+    if (ternary) {
+      into = "rt_bigint_mul_div_into_loop";
+    } else if (unary) {
       if (strcmp(pr->symbol, "rt_bigfloat_sqrt") == 0)
         into = loop ? "rt_bigfloat_sqrt_into_loop" : "rt_bigfloat_sqrt_into";
     } else if (strcmp(pr->symbol, "rt_bigint_add") == 0)
@@ -1162,12 +1183,31 @@ static size_t tr_fuse_into(nyr_func_t *f) {
     const char *sym = nyr_func_own_symbol_copy(f, into);
     if (!sym)
       continue;
-    int a = pr->a, b = binary ? pr->b : -1;
+    int a = pr->a, b = (binary || ternary) ? pr->b : -1;
+    int dv = ternary ? pr->c : -1;
     nyr_scalar_class_t pc = nyr_call_arg_class_get(fr, 0);
     nyr_scalar_class_t ac = nyr_call_arg_class_get(pr, 0);
-    nyr_scalar_class_t bc =
-        binary ? nyr_call_arg_class_get(pr, 1) : NYIR_SCALAR_UNKNOWN;
-    if (loop) {
+    nyr_scalar_class_t bc = (binary || ternary) ? nyr_call_arg_class_get(pr, 1)
+                                                : NYIR_SCALAR_UNKNOWN;
+    nyr_scalar_class_t dc =
+        ternary ? nyr_call_arg_class_get(pr, 2) : NYIR_SCALAR_UNKNOWN;
+    if (loop && ternary) {
+      nyr_scalar_class_t oc = nyr_call_arg_class_get(fr, 3);
+      nyr_scalar_class_t ic = nyr_call_arg_class_get(fr, 1);
+      nyr_call_arg_class_set(pr->arg_scalar_classes, 0, pc);
+      nyr_call_arg_class_set(pr->arg_scalar_classes, 1, oc);
+      nyr_call_arg_class_set(pr->arg_scalar_classes, 2, ic);
+      nyr_call_arg_class_set(pr->arg_scalar_classes, 3, ac);
+      nyr_call_arg_class_set(pr->arg_scalar_classes, 4, bc);
+      nyr_call_arg_class_set(pr->arg_scalar_classes, 5, dc);
+      pr->imm = 6;
+      pr->a = p;
+      pr->b = fr->d;
+      pr->c = fr->b;
+      pr->d = a;
+      pr->e = b;
+      pr->f = dv;
+    } else if (loop) {
       nyr_scalar_class_t oc = nyr_call_arg_class_get(fr, 3);
       nyr_scalar_class_t ic = nyr_call_arg_class_get(fr, 1);
       nyr_call_arg_class_set(pr->arg_scalar_classes, 0, pc);

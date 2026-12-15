@@ -1,0 +1,30 @@
+shape phiopt_copy_program_order {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 optimization loops vector]
+  template ny-test-case
+  flags_matrix "--native-backend=llvm --jit -O2; --native-only -O3; --native-only -O2; --native-only -O0"
+  expect compile_and_run
+  expect_stdout "7 3 0\n0\n-1 4854 0\n0"
+  source ny <<'NY'
+use core
+
+;; After inlining, the vectorized loop's scalar tail is dead and its phi has one
+;; input, defined in the vector blocks at the end of the function. phiopt turned
+;; it into a copy placed before that definition and -O3 failed to compile.
+def int z = 0
+fn run(int n, int k0, int z) int {
+   mut int s = k0
+   mut int t = z + 3
+   mut int u = 0
+   mut int i1 = 0
+   while i1 < n - 1 {
+      t += i1
+      i1 += 1
+   }
+   print(s, t, u)
+}
+print(run(1, 7 + z, z))
+print(run(100, -1 + z, z))
+NY
+}

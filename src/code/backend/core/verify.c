@@ -266,7 +266,7 @@ static bool nir_flags_valid(const nyr_inst_t *in) {
   case NYIR_DIV_I64:
   case NYIR_MOD_I64:
     allowed = NYIR_INST_F_NARROW32 | NYIR_INST_F_NO_OVERFLOW |
-              NYIR_INST_F_DIVIDEND_U31;
+              NYIR_INST_F_DIVIDEND_U31 | NYIR_INST_F_DIVIDEND_NONNEG;
     break;
   case NYIR_VEC8_DIV_CONST_I64:
     allowed = NYIR_INST_F_DIVIDEND_U31 | NYIR_INST_F_DIVIDEND_I31;

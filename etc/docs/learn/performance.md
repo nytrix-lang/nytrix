@@ -427,6 +427,12 @@ them. Confirm code-generation hypotheses with a matching Nytrix fixture before
 calling a result a compiler performance claim. These probes do not replace
 `./make bench` for scored results.
 
+## Optimizer roadmap and rejected experiments
+
+The measured status of the remaining native-backend work, the vectorizer and register
+allocation notes, and the rejected experiments are recorded in
+[Recorded measurements](../spec/stats.md#optimizer-roadmap-and-measured-status).
+
 ## Recording a result
 
 Keep the exact command, identities, checksum, time/memory samples, spread,

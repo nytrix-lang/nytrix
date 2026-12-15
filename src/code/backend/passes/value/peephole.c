@@ -844,6 +844,21 @@ static bool nir_peep_reassoc_const(nyr_func_t *f, size_t *i, int x, int64_t imm,
   return true;
 }
 
+/* Uses of v as an operand anywhere in f (operands, call args, phi inputs). */
+static size_t nir_value_use_count(const nyr_func_t *f, int v) {
+  size_t n = 0;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    n += (in->a == v) + (in->b == v) + (in->c == v) + (in->d == v) +
+         (in->e == v) + (in->f == v);
+    for (size_t k = 0; k < in->extra_args_len; ++k)
+      n += in->extra_args[k] == v;
+    for (size_t k = 0; k < in->phi_incoming_len; ++k)
+      n += in->phi_incoming[k].value == v;
+  }
+  return n;
+}
+
 static bool peep_mul_cmp_select_disabled(void) {
   static int disabled = -1;
   if (disabled < 0) {
@@ -1525,6 +1540,49 @@ bool nyr_peephole(nyr_func_t *f) {
       break;
     }
     case NYIR_AND_I64:
+      /*
+       * Demanded bits: in `(mul(x & M, y)) & M` with M = 2^k - 1 the low k
+       * bits of the product depend only on the low k bits of its operands, so
+       * the inner mask is dead (mont64's `(t & 0xffff) * n0inv & 0xffff`
+       * paid a movzx and a copy for it every Montgomery round). The multiply
+       * must have this AND as its only use: dropping the mask changes its
+       * high bits. NYTRIX_NO_AND_MUL_DEMANDED=1 disables it.
+       */
+      if (defs && f->len == defs_len && ((ak && av > 0) || (bk && bv > 0))) {
+        static int no_and_mul = -1;
+        if (no_and_mul < 0) {
+          const char *env = getenv("NYTRIX_NO_AND_MUL_DEMANDED");
+          no_and_mul = env && *env && strcmp(env, "0") != 0;
+        }
+        int64_t mask = (ak && av > 0) ? av : bv;
+        int prod = (ak && av > 0) ? in->b : in->a;
+        nyr_inst_t *m = (!no_and_mul && ((uint64_t)mask & ((uint64_t)mask + 1)) == 0 &&
+                         prod >= 0 && prod < (int)defs_count && defs[prod] >= 0)
+                            ? &f->data[defs[prod]]
+                            : NULL;
+        if (m && m->op == NYIR_MUL_I64 && !m->extra_args_len &&
+            nir_value_use_count(f, prod) == 1) {
+          for (int side = 0; side < 2; ++side) {
+            int *opnd = side ? &m->b : &m->a;
+            if (*opnd < 0 || *opnd >= (int)defs_count || defs[*opnd] < 0)
+              continue;
+            const nyr_inst_t *mk = &f->data[defs[*opnd]];
+            if (mk->op != NYIR_AND_I64 || mk->extra_args_len)
+              continue;
+            int inner = -1;
+            if (mk->b >= 0 && mk->b < f->next_value && known[mk->b] &&
+                kind[mk->b] == 1 && value[mk->b] == mask)
+              inner = mk->a;
+            else if (mk->a >= 0 && mk->a < f->next_value && known[mk->a] &&
+                     kind[mk->a] == 1 && value[mk->a] == mask)
+              inner = mk->b;
+            if (inner >= 0) {
+              *opnd = inner;
+              nyr_clear_derived_facts(m);
+            }
+          }
+        }
+      }
       /*
        * `1 & c` where c is directly a raw CMP_I64 result: the compare itself
        * writes exactly 0 or 1, so the mask is the identity. Unlike the

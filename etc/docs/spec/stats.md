@@ -24,6 +24,8 @@ section is not stored here: `./make bench` writes it to
 [Reading the results](#reading-the-results)
 [Measurement log](#measurement-log): investigations, profiles, and rejected
   experiments
+[Optimizer roadmap and measured status](#optimizer-roadmap-and-measured-status) and
+  [Rejected native-backend experiments](#rejected-native-backend-experiments)
 [Measurement and profiling method](../learn/performance.md)
 
 <!-- AUTO_MEASUREMENT_CHARTS_BEGIN -->
@@ -6059,3 +6061,230 @@ Findings:
   these edits.
 
 The patches are preserved outside the repo in `~/nytrix-rejected-0648c3f1/`.
+
+## Optimizer roadmap and measured status
+
+This section records what is known about the remaining native-backend work, measured on an AMD EPYC
+7642 (Zen 2: AVX2, no AVX-512) in December 2026. Re-measure before acting on any number here.
+
+### Where the time goes now
+
+- Against clang `-O3 -march=native`, NYR is a 0.71x geomean over 70 valid comparisons. The
+  remaining losses are small and mostly not codegen: split each one with
+  `ny-test --bench --bench-isolate --pattern GROUP/NAME`. If the LLVM route is as slow as NYR, the
+  cost is in the runtime or library. If NYC (the C source through NYR) matches C, the cost is
+  language overhead.
+- `bigint-oracle` (NYR 6.0 ms, LLVM route 6.0 ms, C + GMP 3.7 ms) is runtime-bound. A 20-run
+  20 kHz profile puts 26% in `_bi_div_short_heap` (already Möller–Granlund with a cached
+  reciprocal, `bigint.c` `_bi_reciprocal_cached`), 18% in `bf_op_into`, 11% in `_bi_addsub_into`
+  and about 10% in allocator and temporary churn (`rt_malloc_impl`, `rt_free_temp`,
+  `rt_temp_reuse_bytes`). A short run gives too few samples to annotate: aggregate with
+  `perf record -F 20000 -- sh -c 'for i in $(seq 20); do ./prog; done'`.
+- `fannkuch` is 4% behind the LLVM route and ahead of C; `gcbench` is about 17% behind LLVM.
+  `nqueens`, `records` and `graph-bfs` measure at parity or better when isolated.
+- Unrolled loops can spend their registers on address bases: strength reduction gives each
+  unrolled access `base + 8k` its own stream, and `iv_merge` used to keep one invariant base per
+  stream (`sssp`: eight, the eighth spilled every iteration). With six or more such bases in a
+  loop it now emits `(base + index) + 8k` (`NYTRIX_NO_IV_MERGE_DISP` restores the old form). Find
+  this class by bisecting `--nyr-disable-pass=NAME` and counting distinct `[reg + reg*s]` bases in
+  the hot loop.
+- Large typed buffers are allocated 2 MiB-aligned and zeroed with `MADV_DONTNEED`
+  (`rt_tbuf_alloc_large_zeroed`, switch `NYTRIX_NO_TBUF_HUGEPAGE`). On `records` this removed
+  three quarters of the page faults and halved the time.
+
+### Reading the static counters
+
+- `ny_spills`, `ny_reloads` and `ny_vector_*` are summed over every function in the compiled unit,
+  including the linked `core`. They rank how much of `core` a fixture pulls in, not the quality of
+  its own code. `json-parser`'s own `parse_numbers` spills 26 times. Two reflection functions,
+  `core.reflect.get` and `core.reflect._type_error`, hold 89.9% of the named spill rows.
+- The unit-level `mach_regalloc spilled=` total over-counts the per-function rows by 2.63x. Use
+  `ny-test bench-spill-split REPORT` (program vs core) or the `function_regalloc` rows, both from
+  the same `core.bc` as the run.
+- `ny_vector_rejected` counts round 0 only. The reason comes from `NYTRIX_VECTOR_REJECT_DEBUG=1`,
+  whose `[vrej]` lines carry `file:line pc= op=`; `[vroot]`, `[voff]`, `[vside]`, `[vphi]` and
+  `[vidx]` explain address and PHI decisions.
+- `--bench` without a report skips the statistics recompile and prints `0 spills`. Cold AOT
+  compiles cost seconds (5.7 s for `json-parser`), while the console shows the warm figure.
+
+### Vectorizer
+
+- Today the vectorizer is worth a 1.129x geomean over 46 fixtures of at least 1 ms
+  (`--nyr-disable-pass=loop_vectorize` A/B). The gain is concentrated in `bce-matrix` (6.5x), `cd`
+  (4.3x), `dijkstra` (3.3x) and `bitcount` (1.9x). No fixture where C still beats NYR is
+  vectorization-bound, so wider coverage would extend leads rather than close gaps.
+- Round-0 rejection lines over 107 bench sources:
+
+  | Reason | Lines |
+  | --- | ---: |
+  | unsupported loop-carried PHI | 7,698 |
+  | no canonical +1 induction | 6,936 |
+  | not a flat 64-bit lane | 2,472 |
+  | control/local/call effect | 1,770 |
+  | guard not canonical | 1,238 |
+  | no provable window | 558 |
+
+  None names an alias or dependence reason. The GCD/Banerjee/direction test (`verify/depend.c`,
+  opt-in `NYTRIX_DEPTEST`, `ny-test depend-selftest`) exists and fires on no benchmark loop.
+- `bigint-oracle` per-operation costs (Neon analysis checked against the source, December 2026):
+  the remaining gap is fixed overhead, not arithmetic. `rt_bigint_mul_div` always allocates its
+  quotient (`_bi_div_short_heap(..., dst = 0)`) and the caller frees the previous value, so each
+  `bigint_div(bigint_mul(a, b), S)` pays an `rt_malloc_impl`/`rt_free_temp` pair (8% together);
+  `_into` variants pay `rt_temp_reuse_bytes` (3%) to prove the destination is uniquely owned. The
+  lever is a destination-reusing fused multiply-divide (`rt_bigint_mul_div_into`) plus a cheaper
+  ownership check. Measured dead ends: inlining the 4-limb multiply-subtract in place of the ADX
+  helper (about 0.5%, within noise), and removing the 4x4 product's `t[8]` copy (it is already
+  register-resident after full unrolling).
+- `fhourstones` (NYR 1.16 ms, LLVM 0.95 ms): `evaluate`'s inner loop is fully unrolled, but each
+  cell's score update is `phi(score + 3, select(v != 0, score - 3, score))`, so the loop-carried
+  chain runs through lea and two cmovs per cell. Rewriting the select to
+  `score + select(c, -3, 0)` (looking through copies) and letting `arm_sink` move the add below
+  the join is the right shape, but a later canonicalization distributes the add back into the
+  select arms (`select(c, x - 3, x + 0)`), and the scoring selects only appear after the second
+  late if-conversion. An attempt (December 2026) was exact but slower and was removed; the fix
+  needs that reverse rule found and the sink run after the final if-conversion.
+- Strength-reducing `x * (2^k - 1)` to `(x << k) - x` for wide masks (0x7fff, 0xffff) was tried
+  on `mont64` and measured slower (2.51 to 2.77 ms): in a register-starved Montgomery loop the
+  two-operand form adds copies and spills that outweigh the freed multiplier port. It stays
+  limited to k <= 6. `havlak`'s remaining gap (analysed with Neon) is x86-encoder work: a loop
+  pointer spilled to the stack, two 64-bit `movabs` division magics rematerialised inside the
+  loop instead of hoisted, and an unrotated inner loop.
+- `qrsyndrome` (NYR 9.4M cycles / 40.1M instructions, LLVM route 8.9M / 31.9M): three
+  instruction-saving changes were measured slower and removed (December 2026), so the remaining
+  gap is not instruction count. Turning `(p + off) % 200` (off invariant, proven in [0, 199])
+  into a wrapping counter, as `strength_reduce.c` already does for `(j * p) % 255`, cut
+  instructions to 33.6M but raised cycles to 10.4M; LLVM keeps the reciprocal-multiply form for
+  that modulo. Laying out the `if a != 0` body as the fallthrough (one taken branch per
+  iteration instead of three, matching LLVM's layout) cut 1.6M instructions and cost about 3%.
+  In a reduced function the wrapping counter also made the encoder spill the other residue's
+  `select` through a stack slot (`setge`/`movzx` plus `cmovne` from memory), doubling the time.
+  The difference that remains is LLVM's address folding (`[base + q*-1600 + p*8]`) and
+  `xor reg, [mem]` load folding.
+- `dgemm` (NYR 27.0 us, gcc 18.1 us after the December 2026 loop-float fix): C compilers contract
+  `C + a*B` into FMA by default (`-ffp-contract=on`), halving the float operations; NYR keeps
+  the separate multiply and add because contraction changes rounding. Closing it is a language
+  decision (an opt-in contraction mode), not a codegen gap. The fourth broadcast in the
+  four-row unroll also spills (six vector colors), costing one load per iteration.
+- Rotating loops that carry a vector accumulator into bottom-tested form (the skipped case in
+  `mach_rotate_scalar_loops`) was measured slower: `cd` 1.128 to 1.221 ms, `spectral` 36.8 to
+  46.5 us, because `coalesce_loop_edges` then cannot keep the accumulator resident. Fixing the
+  coalescer for rotated loops would have to come first.
+- `linpack` (NYR 121 us, LLVM route 79 us): the inner multiply-subtract loop matches LLVM's; the
+  gap is per-row overhead in a large `main`, where the row and column counters, row pointers and
+  the multiplier live in stack homes and about ten are reloaded per row. Lowering the `iv_merge`
+  displacement threshold (6 to 2 bases) does not change it. Hoisting the invariant `piv == 0`
+  division panic out of the row loop (a body-entry guard, tested in `loop_guard_hoist`) removed
+  1% of instructions and about 0.7% of time but not the spills, so the in-loop panic call is not
+  what causes them; it was not kept.
+- `nqueens`: NYR matches clang (67M vs 68M cycles); GCC's lead (53M) comes from inlining the
+  recursion several levels deep (`solve.constprop`, 1.4 KB). The encoder's waste in the hot
+  clone (dead literal publishes at entry, `xor r,-1` for `not`, a spilled commutative LHS reloaded
+  and copied instead of folded) is real but removing the `not` and literal cases did not move
+  cycles or the instruction count measurably.
+- Memory-free reductions do not vectorize: the vectorizer requires a memory stream
+  (`[vrej] loop has no vectorizable memory stream`). `call-chain` (NYR 0.64 ms, clang 0.43 ms) and
+  `inline` (0.072 vs 0.038 ms) are sums of `f((i + seed) % k)` over the index alone; clang widens
+  the index to four lanes and computes the constant modulo with a `vpmuludq` multiply-high
+  sequence (AVX2 has no 64-bit `mulhi`). Supporting them needs a vector induction variable plus a
+  vector unsigned remainder-by-constant lowering; the LLVM route is as slow as NYR here.
+- Strided reads already lower to `NYIR_VEC8_GATHER_I64` (`lv_prove_indexed_read`), and
+  `matmul-int`'s inner loop vectorizes with gathers. Strided stores have no scatter, and on AVX2 a
+  scatter would be per-lane stores, so `transpose`'s store side stays scalar.
+- Open shapes, if coverage becomes the goal:
+  - The indexed-read path is gated to read-only loops with no extra PHIs.
+  - `tbuf_merge_dynamic_key` refuses two distinct loop-invariant addends (`[voff] key merge
+    fails`). The sound fix is to hoist invariant addends into the base and compare key multisets
+    in `track_root_access`.
+  - Descending (`sge`, step −1) inductions are not matched.
+  - A subtracting f64 reduction `s -= a*b` is exact as `s + a*b*-1.0` in ascending lane order.
+
+### Register allocation
+
+- The x86 allocator is a colour-graph builder with coalescing retry and no optimistic colouring
+  (`passes/value/regalloc.c`). Candidate improvements, unscheduled because no measured runtime gap
+  points at them:
+  - optimistic (Briggs) colouring, switch name reserved `NYTRIX_NO_OPT_COLOR`;
+  - spilling around uses instead of whole ranges (`NYTRIX_NO_SPILL_USES`);
+  - address rematerialization with a remat-before-slot policy (`NYTRIX_NO_REMAT`). Constant
+    remat already exists in `ny_x64_nir_try_remat_i64`.
+- Loop-pinned scalar floats are chosen function-wide by use count, one register per value, never
+  shared between loops whose values do not overlap. In a function with any vectorized loop the
+  pool is `NYTRIX_VEC_LOOP_FPR_MAX` (4; it was 1, which sent page-rank's and spectral's
+  accumulators to the stack). Sharing colors between non-interfering loop values would lift
+  the limit for good, but it needs per-vreg validity in the `loop_fpr_entry` dataflow rather
+  than the current per-color bits.
+- Any allocator or encoder-recoloring change must keep the register-allocation certificate passing
+  (`NYTRIX_REGALLOC_CERT=1`, fixture `code/intermediate/ny/regalloc-certificate`). The idea follows
+  Dold et al., "End-to-end certified graph colouring" (CP 2026): re-verify the encoded assignment
+  instead of trusting the allocator. Run it cold (`NYTRIX_AOT_CACHE=0 NYTRIX_AOT_IR_CACHE=0`); a
+  warm cache skips the compile and proves nothing. `NY_REGALLOC_CERT_REPORT=1` prints the passing
+  functions, so a run that checked nothing is visible.
+
+### Analysis and code motion
+
+- `core/effects.c` is a hand-written runtime effect table (`nyr_runtime_effects[]`,
+  `nyr_effect_summary`). A call-graph fixpoint of effect and alias summaries would replace manual
+  `pure`/`allocation` annotations, keeping `NYTRIX_NO_RUNTIME_EFFECT_SUMMARIES` as the diff baseline.
+- `loops/licm.c` hoists pure ops and provably safe loads but has no earliest/latest placement. A
+  lazy-code-motion rewrite (Knoop–Rüthing–Steffen as varied by Drechsler and Stadel, PLDI 1993) is
+  the structured alternative. `linpack`'s guard-hoist case is the known regression to guard.
+- There is no loop fusion, distribution or Carr–Kennedy blocking. The polyhedral scheduler
+  (`loops/polyhedral/schedule.c`) does interchange, skew, tiling and wavefront.
+
+Work on any of these lands one patch at a time, behind its own `NYTRIX_NO_*` switch, with a
+`bench-gate` before/after (`--bench-out-json`, not `--report`) and a fixture that fails without it.
+
+## Rejected native-backend experiments
+
+- Coalescing Ny loop-copy (PHI edge) pairs in the machine IR, as C code already
+  does: `euler9` -9% and `xz` -8%, but `sieve` 1.8-2.2x, `povray` 1.7x,
+  `richards` 1.43x, `susan` 1.18x, `mont64` 1.17x (15 alternating runs).
+- Spill-choice change preferring to evict hoisted constants and carrying
+  loop-invariant GPRs: `fhourstones` 1.27x, `lbm` 1.09x, no significant win.
+- Folding `base + index + disp` into every vector access that shares one
+  address (instead of one `lea` per stream): `sor` retires 19% fewer
+  instructions but runs only 1.1% faster (it is bound by L2 traffic), only
+  `sor` and `pbkdf2` change, and finding the uses rescans the whole function.
+- Rotating chained loops with inverted header polarity and sinking cold exit
+  blocks (machine IR): `dijkstra` 12x slower, `xz` and `revcomp` 4.7x, `fft`
+  fails to compile.
+- Unrolling max/min vector-accumulator loops 2x: `viterbi` 9% slower
+  (unrolling only sum reductions is judged separately).
+- A patch to `peephole.c` for `knucleotide`: no timing change in any fixture
+  and `hash` and `radix-tree` stop building. A `sieve` vectorizer patch: within
+  noise.
+- Model-written patches for a 128-bit vector epilogue, multi-induction-variable
+  merging and select-arm coalescing compiled but changed no bench fixture's
+  code; their ideas are still untested.
+- Merging `r*W+c` index IVs that are already strength-reduced to shift and
+  subtract: it fires, but the four fixtures whose code changes show no gain
+  (`fhourstones` 1.02x).
+- Unrolling in-order `f64` sums that carry a strided pointer 2x (`spectral`):
+  5% slower (12.91M vs 12.29M cycles, median of 15, 200 iterations). A C
+  intrinsics version of the same loop gains 7%, but in `main` the vector code
+  has only `ymm8`-`ymm13`, because scalar floats use `xmm0`-`xmm7` somewhere in
+  the function, so the second copy spills. Sharing registers per loop instead
+  of per function has to come first.
+- Unrolling variable-trip integer sum loops 2x: only `cd` changes, 2-3% faster
+  over 15 alternating runs, inside this host's noise band.
+- **Tagging read-only user calls with their effect summary** (so they stop looking like unknown
+  calls): correct, but only three small correctness fixtures changed code and no benchmark did;
+  LICM, dead-store removal and store promotion treat every call as a barrier regardless. Reverted.
+- **Spill-count reduction as a speed lever:** the programs with the most spills (`pbkdf2`,
+  `graph-bfs`, `dijkstra`) run at 0.22x, 0.68x and 0.51x of the best C time.
+- **Vectorizing `i <= C` loops as `i < C + 1`:** exact and it vectorizes them, but only `fft` and
+  `stringsearch` changed code and neither got faster (best times within 0.4%). `<=` and `>=`
+  loops remain the largest group of rejected loop guards.
+- **Rotating loops that carry vector values:** `matrix` 8.4 → 19.1 µs, `dijkstra`, `binary` and
+  `povray` about 2x slower, `matmul-int` stopped producing output. The exclusion in
+  `mach_rotate_scalar_loops` is required.
+- **Gluing `x*{3,5,9}` to its `+ k` after scheduling:** 4.6% on a four-chain loop, but no fixture
+  or benchmark changed code.
+- **Unrolled limb loops in big-integer add and a reciprocal for every short division:** no gain on
+  `bigint-oracle` (6.25 ms against 6.03 ms before).
+- **Allowing 8-instruction loop-rotation guards:** changes only `pbkdf2`, no gain.
+- **Capping loop-alignment padding at 15 bytes (fall back from 32 to 16):** the `nop`s run on every
+  loop entry and `json-parser` gained 14%, but `fibonacci` lost 40% and `expression-tree` 26%
+  (geomean 0.987 over 86 benchmarks). Per-loop alignment needs an execution-frequency signal.
+  Restricting it to loops with a second exit (`break`) as that signal: `json-parser` still +15%, but
+  `collatz` -9% and `word-frequency-scan` -7.5% (geomean 1.0015 over 41 changed benchmarks).

@@ -1,0 +1,54 @@
+shape unsigned_cmp_fuses_across_bound_branches {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 machine-ir compare]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "UNSIGNED-CMP-CHAIN-OK"
+  source ny <<'NY'
+;; `r >= 0 && r < H && c >= 0 && c < W` flips both values for the unsigned
+;; compares before the first branch, so the second compare sits one block
+;; below its flip. The fold must follow that single-predecessor chain and keep
+;; every negative and out-of-range value outside the board.
+use core
+use core.tbuf
+def W = 7
+def H = 6
+fn walk(ptr board, int row, int col, int dr, int dc) int {
+   mut r = row
+   mut c = col
+   mut n = 0
+   while r >= 0 && r < H && c >= 0 && c < W && i64buf_load(board, r * W + c) != 0 {
+      n = n * 10 + i64buf_load(board, r * W + c)
+      r += dr
+      c += dc
+   }
+   n * 100 + (r + 8) * 10 + (c + 8)
+}
+def board = i64buf_new(W * H)
+mut i = 0
+while i < W * H {
+   i64buf_store(board, i, i % 9 + 1)
+   i += 1
+}
+mut acc = 0
+mut row = -2
+while row < 9 {
+   mut col = -2
+   while col < 10 {
+      mut d = 0
+      while d < 8 {
+         def dr = d < 3 ? -1 : (d < 5 ? 0 : 1)
+         def dc = (d == 0 || d == 3 || d == 5) ? -1 : ((d == 1 || d == 6) ? 0 : 1)
+         acc = (acc * 131 + walk(board, row, col, dr, dc)) % 1000000007
+         d += 1
+      }
+      col += 1
+   }
+   row += 1
+}
+assert(acc == 387789933, "board walks: " + to_str(acc))
+print("UNSIGNED-CMP-CHAIN-OK")
+NY
+}

@@ -252,6 +252,86 @@ static void mach_sink_store_address(nyr_mach_func_t *m, size_t start,
   }
 }
 
+static bool mach_rmw_hoist_disabled(void) {
+  static _Atomic int off = -1;
+  if (off < 0) {
+    const char *env = getenv("NYTRIX_NO_RMW_STORE_HOIST");
+    off = env && *env && strcmp(env, "0") != 0;
+  }
+  return off != 0;
+}
+
+/*
+ * `[a] = [a] + x` often reaches here as LOAD a; ADD; pure ops; [a2 = a]; STORE
+ * a2, with a loop-counter update in the middle. Move the STORE (and the address
+ * copy feeding it) up to the ADD, the shape the encoder turns into one
+ * read-modify-write on memory. Only pure register ops are crossed, and none may
+ * define anything the moved instructions read or read the moved address.
+ */
+static void mach_hoist_rmw_stores(nyr_mach_func_t *m) {
+  if (mach_rmw_hoist_disabled() || !m || !m->blocks || !m->insts)
+    return;
+  for (size_t b = 0; b < m->block_len; ++b) {
+    const nyr_mach_block_t *blk = &m->blocks[b];
+    size_t end = (size_t)blk->first_inst + blk->inst_count;
+    if (end > m->inst_len)
+      continue;
+    for (size_t i = blk->first_inst; i + 3 < end; ++i) {
+      const nyr_mach_inst_t *ld = &m->insts[i], *add = &m->insts[i + 1];
+      if (ld->opcode != NYR_MACH_LOAD || add->opcode != NYR_MACH_ADD ||
+          ld->dst.kind != NYR_MACH_OPERAND_VREG ||
+          ld->src0.kind != NYR_MACH_OPERAND_VREG ||
+          add->dst.kind != NYR_MACH_OPERAND_VREG ||
+          !mach_addr_reads(add, ld->dst.as.reg))
+        continue;
+      uint32_t sum = add->dst.as.reg;
+      for (size_t st = i + 3; st < end && st <= i + 6; ++st) {
+        const nyr_mach_inst_t *s = &m->insts[st];
+        if (s->opcode != NYR_MACH_STORE)
+          continue;
+        if (s->dst.kind != NYR_MACH_OPERAND_VREG || s->args || s->arg_sizes ||
+            s->src0.kind != NYR_MACH_OPERAND_VREG || s->src0.as.reg != sum ||
+            (s->effects & ~(unsigned)NYR_MACH_EFFECT_WRITE_MEMORY))
+          break;
+        size_t first = st;
+        const nyr_mach_inst_t *dup = &m->insts[st - 1];
+        if (s->dst.as.reg != ld->src0.as.reg) {
+          if ((dup->opcode != NYR_MACH_LEA && dup->opcode != NYR_MACH_ADD) ||
+              dup->effects || dup->dst.kind != NYR_MACH_OPERAND_VREG ||
+              dup->dst.as.reg != s->dst.as.reg)
+            break;
+          first = st - 1;
+        }
+        if (first <= i + 2 || st - first > 1)
+          break;
+        bool safe = true;
+        for (size_t k = i + 2; safe && k < first; ++k) {
+          const nyr_mach_inst_t *mid = &m->insts[k];
+          if (!mach_is_pure_store_cross_op(mid)) {
+            safe = false;
+            break;
+          }
+          uint32_t d = mid->dst.as.reg;
+          for (size_t q = first; q <= st; ++q)
+            if (mach_addr_reads(&m->insts[q], d) ||
+                mach_addr_reads(mid, s->dst.as.reg) ||
+                d == s->dst.as.reg || d == sum)
+              safe = false;
+        }
+        if (!safe)
+          break;
+        nyr_mach_inst_t group[2];
+        size_t n = st - first + 1;
+        memcpy(group, &m->insts[first], n * sizeof(*group));
+        memmove(&m->insts[i + 2 + n], &m->insts[i + 2],
+                (first - (i + 2)) * sizeof(*m->insts));
+        memcpy(&m->insts[i + 2], group, n * sizeof(*group));
+        break;
+      }
+    }
+  }
+}
+
 static void mach_pair_addr_add_store(nyr_mach_func_t *m) {
   static _Atomic int disabled = -1;
   if (disabled < 0) {
@@ -260,6 +340,7 @@ static void mach_pair_addr_add_store(nyr_mach_func_t *m) {
   }
   if (disabled || !m || !m->blocks || !m->insts)
     return;
+  mach_hoist_rmw_stores(m);
   static _Atomic int sink_disabled = -1;
   if (sink_disabled < 0) {
     const char *env = getenv("NYTRIX_NO_PAIR_ADDR_STORE_SINK");
@@ -1362,6 +1443,39 @@ static bool mach_cc_interferes(const nyr_mach_func_t *m, const uint64_t *out,
 }
 
 /*
+ * Predecessor count and, when it is one, the predecessor of every block, from
+ * explicit branches and fallthrough. The caller zeroes pred_count and fills
+ * only_pred with UINT32_MAX.
+ */
+static void mach_unique_preds(const nyr_mach_func_t *mach, uint32_t *only_pred,
+                              size_t *pred_count) {
+  for (size_t b = 0; b < mach->block_len; ++b) {
+    const nyr_mach_block_t *block = &mach->blocks[b];
+    bool has_unconditional = false, has_return = false, has_conditional = false;
+    for (size_t n = 0; n < block->inst_count; ++n) {
+      const nyr_mach_inst_t *in = &mach->insts[block->first_inst + n];
+      if ((in->opcode == NYR_MACH_BR || in->opcode == NYR_MACH_BR_IF) &&
+          in->src1.kind == NYR_MACH_OPERAND_BLOCK &&
+          in->src1.as.block_index < mach->block_len) {
+        uint32_t target = in->src1.as.block_index;
+        if (only_pred[target] != b) {
+          only_pred[target] = (uint32_t)b;
+          ++pred_count[target];
+        }
+        has_unconditional |= in->opcode == NYR_MACH_BR;
+        has_conditional |= in->opcode == NYR_MACH_BR_IF;
+      }
+      has_return |= in->opcode == NYR_MACH_RET;
+    }
+    if ((has_conditional || (!has_unconditional && !has_return)) &&
+        b + 1 < mach->block_len && only_pred[b + 1] != b) {
+      only_pred[b + 1] = (uint32_t)b;
+      ++pred_count[b + 1];
+    }
+  }
+}
+
+/*
  * C unsigned comparisons reach NYIR as signed compares of sign-flipped
  * operands: `a <u b` is `(a ^ MIN) <s (b ^ MIN)` (NYIR has no unsigned
  * condition). x86 compares unsigned directly: compare the unflipped values
@@ -1369,24 +1483,44 @@ static bool mach_cc_interferes(const nyr_mach_func_t *m, const uint64_t *out,
  * constant operand is flipped in place when this compare is its only user.
  * NYTRIX_NO_UNSIGNED_CMP=1 disables it.
  */
+static bool ucmp_range_keeps(const nyr_mach_func_t *m, uint32_t v, size_t from,
+                             size_t to) {
+  for (size_t i = from; i < to; ++i) {
+    const nyr_mach_inst_t *in = &m->insts[i];
+    if (in->opcode == NYR_MACH_CALL ||
+        (mach_cc_is_def(in) && in->dst.as.reg == v))
+      return false;
+  }
+  return true;
+}
+
+/*
+ * The compare may sit below the flip's block along single-predecessor blocks
+ * (`x >= 0 && x < W && y >= 0 && ...` flips x before the other bound's
+ * branch). NYTRIX_NO_UNSIGNED_CMP_CHAIN=1 keeps the same-block rule.
+ */
 static bool ucmp_unchanged_between(const nyr_mach_func_t *m, uint32_t v,
-                                   size_t from, size_t to) {
+                                   size_t from, size_t to,
+                                   const uint32_t *only_pred,
+                                   const size_t *pred_count) {
   if (from >= to || to >= m->inst_len)
     return false;
-  for (size_t b = 0; b < m->block_len; ++b) {
+  size_t b = 0;
+  while (b < m->block_len &&
+         !(to >= m->blocks[b].first_inst &&
+           to < (size_t)m->blocks[b].first_inst + m->blocks[b].inst_count))
+    ++b;
+  size_t end = to;
+  for (size_t steps = 0; b < m->block_len && steps < 16; ++steps) {
     size_t lo = m->blocks[b].first_inst;
-    size_t hi = lo + m->blocks[b].inst_count;
-    if (from < lo || from >= hi)
-      continue;
-    if (to >= hi)
-      return false; /* different blocks */
-    for (size_t i = from + 1; i < to; ++i) {
-      const nyr_mach_inst_t *in = &m->insts[i];
-      if (in->opcode == NYR_MACH_CALL ||
-          (mach_cc_is_def(in) && in->dst.as.reg == v))
-        return false;
-    }
-    return true;
+    if (from >= lo && from < lo + m->blocks[b].inst_count)
+      return from < end && ucmp_range_keeps(m, v, from + 1, end);
+    if (!only_pred || pred_count[b] != 1 || !ucmp_range_keeps(m, v, lo, end))
+      return false;
+    b = only_pred[b];
+    if (b >= m->block_len)
+      return false;
+    end = (size_t)m->blocks[b].first_inst + m->blocks[b].inst_count;
   }
   return false;
 }
@@ -1404,8 +1538,22 @@ static bool mach_fuse_unsigned_cmp(nyr_mach_func_t *m) {
   uint32_t *uses = calloc(nv, sizeof(*uses));
   uint8_t *defs = calloc(nv, 1);
   size_t *def_at = malloc(nv * sizeof(*def_at));
+  uint32_t *only_pred = NULL;
+  size_t *pred_count = NULL;
   if (!uses || !defs || !def_at)
     goto done;
+  const char *chain = getenv("NYTRIX_NO_UNSIGNED_CMP_CHAIN");
+  if ((!chain || !*chain || strcmp(chain, "0") == 0) && m->block_len) {
+    only_pred = malloc(m->block_len * sizeof(*only_pred));
+    pred_count = calloc(m->block_len, sizeof(*pred_count));
+    if (!only_pred || !pred_count) {
+      free(only_pred);
+      only_pred = NULL;
+    } else {
+      memset(only_pred, 0xff, m->block_len * sizeof(*only_pred));
+      mach_unique_preds(m, only_pred, pred_count);
+    }
+  }
   for (size_t i = 0; i < m->inst_len; ++i) {
     const nyr_mach_inst_t *in = &m->insts[i];
     if (mach_cc_is_def(in) && in->dst.as.reg < nv) {
@@ -1488,7 +1636,7 @@ static bool mach_fuse_unsigned_cmp(nyr_mach_func_t *m) {
       if (flip_src[k] < 0 || defs[flip_src[k]] == 1)
         continue;
       stable = ucmp_unchanged_between(m, (uint32_t)flip_src[k], flip_def[k],
-                                      i);
+                                      i, only_pred, pred_count);
     }
     if (!stable)
       continue;
@@ -1534,6 +1682,8 @@ done:
   free(uses);
   free(defs);
   free(def_at);
+  free(only_pred);
+  free(pred_count);
   return changed;
 }
 
@@ -2775,33 +2925,7 @@ static void mach_propagate_single_pred_copies(nyr_mach_func_t *mach) {
   for (size_t v = 0; v < mach->vreg_len; ++v)
     use_block[v] = UINT32_MAX;
 
-  /*
-   * Record unique predecessor blocks for explicit branches and fallthrough.
-   */
-  for (size_t b = 0; b < mach->block_len; ++b) {
-    const nyr_mach_block_t *block = &mach->blocks[b];
-    bool has_unconditional = false, has_return = false, has_conditional = false;
-    for (size_t n = 0; n < block->inst_count; ++n) {
-      const nyr_mach_inst_t *in = &mach->insts[block->first_inst + n];
-      if ((in->opcode == NYR_MACH_BR || in->opcode == NYR_MACH_BR_IF) &&
-          in->src1.kind == NYR_MACH_OPERAND_BLOCK &&
-          in->src1.as.block_index < mach->block_len) {
-        uint32_t target = in->src1.as.block_index;
-        if (only_pred[target] != b) {
-          only_pred[target] = (uint32_t)b;
-          ++pred_count[target];
-        }
-        has_unconditional |= in->opcode == NYR_MACH_BR;
-        has_conditional |= in->opcode == NYR_MACH_BR_IF;
-      }
-      has_return |= in->opcode == NYR_MACH_RET;
-    }
-    if ((has_conditional || (!has_unconditional && !has_return)) &&
-        b + 1 < mach->block_len && only_pred[b + 1] != b) {
-      only_pred[b + 1] = (uint32_t)b;
-      ++pred_count[b + 1];
-    }
-  }
+  mach_unique_preds(mach, only_pred, pred_count);
 
   /*
    * Destination uses must be confined to one successor block.
@@ -7546,6 +7670,8 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
       inst.src0 = mach_vreg(&lowered, values[in->a]);
       inst.narrow32 = (in->flags & NYIR_INST_F_NARROW32) != 0;
       inst.dividend_u31 = (in->flags & NYIR_INST_F_DIVIDEND_U31) != 0;
+      inst.dividend_nonneg = (in->op == NYIR_DIV_I64 || in->op == NYIR_MOD_I64) &&
+                             (in->flags & NYIR_INST_F_DIVIDEND_NONNEG) != 0;
       /*
        * Untyped source parameters may already acquire the destination's
        * floating type through their call sites.  A conversion between equal
