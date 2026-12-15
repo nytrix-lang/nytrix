@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
   <title>Format</title>
-  <path fill="#8ccfff" d="M3 3.5H15.5A1 1 0 0 1 16.5 4.5V7H11.5V20H8V7H3Z"/>
-  <path fill="#8ccfff" d="M14 11H21V13.5H14Z M14 16H21V18.5H14Z"/>
+  <path fill="currentColor" d="M3 3.5H15.5A1 1 0 0 1 16.5 4.5V7H11.5V20H8V7H3Z"/>
+  <path fill="currentColor" d="M14 11H21V13.5H14Z M14 16H21V18.5H14Z"/>
 </svg>

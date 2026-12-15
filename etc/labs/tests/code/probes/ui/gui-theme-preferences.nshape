@@ -1,0 +1,57 @@
+shape gui_theme_preferences {
+  ci windows-skip
+  family "probe-suite"
+  generator "regression"
+  features [ny ui gui theme]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "THEME-PREFERENCES-OK"
+  source ny <<'NY'
+use core
+use core.mem (cstr)
+use core.os (file_remove, file_write)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.subprocess (run_capture)
+use core.os.ui.theme as theme
+use core.str as str
+
+extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 }
+fn exercise() {
+   def tmp = run_capture("mktemp", ["-d", path.join(path.temp_dir(), "ny-theme-XXXXXX")], nil, false)
+   assert(tmp.get("ok", false), "temporary home")
+   def root = str.strip(tmp.get("stdout", ""))
+   assert(root.len > 0, "private home")
+   def config = path.join(root, "first/config")
+   assert(setenv(cstr("XDG_CONFIG_HOME"), cstr(config), 1) == 0, "private config")
+   assert(setenv(cstr("NY_UI_THEME"), cstr(""), 1) == 0, "no override")
+   #macos {
+      assert(setenv(cstr("HOME"), cstr(root), 1) == 0, "private HOME")
+   } #endif
+   def actual = path.config_dir()
+   assert(str.startswith(actual, root + "/"), "isolated config")
+   defer {
+      _ = file_remove(path.join(actual, "nytrix/ui-theme.txt"))
+      _ = fs.remove_dir(path.join(actual, "nytrix"))
+      _ = fs.remove_dir(actual)
+      _ = fs.remove_dir(path.dirname(actual))
+      _ = fs.remove_dir(root)
+   }
+   assert(!fs.is_dir(actual) && theme.preferred() == "Midnight Violet", "first launch")
+   assert(!theme.remember("unavailable") && !fs.is_dir(actual), "invalid choice makes no files")
+   for name in theme.names {
+      assert(theme.remember(name) && theme.preferred() == name, "save and reload " + name)
+   }
+   assert(setenv(cstr("NY_UI_THEME"), cstr("Graphite Studio"), 1) == 0, "override")
+   assert(theme.preferred() == "Graphite Studio", "override wins")
+   assert(setenv(cstr("NY_UI_THEME"), cstr(""), 1) == 0, "clear override")
+   assert(theme.preferred() == "Daylight Studio", "override leaves preference intact")
+   assert(theme.remember(theme.default_name()) && theme.preferred() == "Midnight Violet", "reset")
+   _ = file_write(path.join(actual, "nytrix/ui-theme.txt"), "removed preset")
+   assert(theme.preferred() == theme.default_name(), "unknown preference")
+}
+exercise()
+print("THEME-PREFERENCES-OK")
+NY
+}

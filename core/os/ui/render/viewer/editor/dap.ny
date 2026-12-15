@@ -459,7 +459,8 @@ fn pump(dict st) list {
    def c = st.get("conn", nil)
    if !is_dict(c) { return [] }
    mut out = []
-   for m in rpc.poll(c, 0) {
+   def list messages = rpc.poll(c, 0)
+   for m in messages {
       if !is_dict(m) { continue }
       def t = to_str(m.get("type", ""))
       if t == "response" { out = out.extend(_response(st, m)) }

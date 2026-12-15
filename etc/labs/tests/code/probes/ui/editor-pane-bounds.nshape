@@ -10,6 +10,28 @@ shape editor_pane_bounds_selection {
   source ny <<'NY'
 use core
 use core.os.ui.render.viewer.editor.window as panes
+use core.os.ui.render.viewer.editor.geom as geom
+
+;; File and terminal rows share their overflow calculations.
+for minimum in [144.0, 88.0] {
+   for width in [72.0, 84.0, 144.0, 324.0, 619.0, 1208.0, 1908.0] {
+      def visible = geom.tab_capacity(width, 32, minimum)
+      def tw = geom.tab_width(width, 32, visible, 208.0)
+      def reserved = visible < 32 && width >= 84.0 ? 48.0 : 0.0
+      assert(visible >= 1 && tw >= 36.0, "active tab fits narrow row")
+      assert(tw * float(visible) + reserved <= width + 0.001, "no partial last tab")
+      mut first = 0
+      for active in [0, 1, 21, 31, 30, 2, 0] {
+         first = geom.tab_first(32, visible, active, first)
+         assert(first <= active && active < first + visible, "active tab remains visible")
+         assert(first >= 0 && first + visible <= 32, "visible range valid")
+         assert(geom.tab_first(32, visible, active, first) == first, "stable between frames")
+      }
+   }
+}
+assert(geom.tab_capacity(1208.0, 0, 144.0) == 0, "empty strip")
+assert(geom.tab_capacity(432.0, 3, 144.0) == 3, "all fit without arrows")
+assert(geom.tab_first(2, 2, 1, 12) == 0, "closing tabs clears stale scroll")
 
 mut tree = panes.split_right(panes.root(7), 7)
 tree = panes.split_below(tree, 8)

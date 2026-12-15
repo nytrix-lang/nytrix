@@ -67,6 +67,29 @@ fn _tag(str d, int o) str {
 fn _has(str d, int o, int n) bool { o > 0 && n >= 0 && o + n <= d.len }
 
 ;; ----------------------------------------------------------------- font ----
+fn _layout_header(str d, str tag, int off, int size) bool {
+   ;; Ignore optional layout tables with an unsupported or displaced header.
+   ;; Their first offsets must never be interpreted as versions or counts.
+   if tag != "GSUB" && tag != "GPOS" && tag != "GDEF" { return true }
+   if size < 10 || _u16(d, off) != 1 { return false }
+   def minor = _u16(d, off + 2)
+   if tag == "GDEF" {
+      if minor == 0 { return size >= 12 }
+      if minor == 2 { return size >= 14 }
+      return minor == 3 && size >= 18
+   }
+   if minor > 1 { return false }
+   def header = minor == 0 ? 10 : 14
+   if size < header { return false }
+   for field in [4, 6, 8] {
+      def start = _u16(d, off + field)
+      if start < header || start + 2 > size { return false }
+      def stride = field == 8 ? 2 : 6
+      if start + 2 + stride * _u16(d, off + start) > size { return false }
+   }
+   true
+}
+
 fn load_font(str path) any {
    "Parses(and caches) the tables the shaper needs; 0 if the file is not an sfnt font."
    def cached = _fonts.get(path, 0)
@@ -85,7 +108,8 @@ fn load_font(str path) any {
       def rec = base + 12 + i * 16
       def off = _u32(raw, rec + 8)
       def len = _u32(raw, rec + 12)
-      if off > 0 && off + len <= raw.len { tables[_tag(raw, rec)] = off }
+      def tag = _tag(raw, rec)
+      if off > 0 && off + len <= raw.len && _layout_header(raw, tag, off, len) { tables[tag] = off }
       i += 1
    }
    def head = tables.get("head", 0)

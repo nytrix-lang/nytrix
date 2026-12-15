@@ -30,7 +30,7 @@ use core.math.parse.data.json
 use core.str as text
 use core.common as common
 
-fn _renderer_alloc(int size) any {
+fn _renderer_alloc(int size) ptr {
    def p = zalloc(size)
    if !p { panic("vulkan renderer allocation failed") }
    p
@@ -482,7 +482,7 @@ fn _vk_frame_targets_ready(any has_surface=-1) bool {
    true
 }
 
-fn _vk_alloc_handle_slab(any old, int count) any {
+fn _vk_alloc_handle_slab(?ptr old, int count) ?ptr {
    _vk_stage("handle_slab.enter")
    if old {
       _vk_stage("handle_slab.free")

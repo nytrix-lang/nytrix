@@ -1,0 +1,52 @@
+shape ui_motion_budget {
+  family "probe-suite"
+  generator "regression"
+  features [ny ui animation]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "UI-MOTION-BUDGET-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.anim as anim
+use core.os.ui.render.reuse as reuse
+
+fn check_idle(dict state, dict opts) {
+   mut int redraws = 0
+   mut int i = 0
+   def int before = __runtime_alloc_count()
+   while i < 120 {
+      if !reuse.should_present(state, opts) { redraws += 1 }
+      i += 1
+   }
+   def int allocations = __runtime_alloc_count() - before
+   assert(redraws == 0, "warmed static frame requested a redraw")
+   assert(allocations == 0, "idle reuse decisions allocated " + to_str(allocations))
+}
+
+def state = reuse.make()
+mut opts = {"enabled": true, "trace": false, "warmup": 1, "gui_frame": true,
+   "win_w": 640, "win_h": 480, "animator": anim.animator(), "static_pose_ready": true}
+mut n = 0
+while n < 16 && !reuse.should_present(state, opts) {
+   reuse.note_full_draw(state, opts)
+   n += 1
+}
+assert(reuse.should_present(state, opts), "swapchain warmed")
+check_idle(state, opts)
+for curve in ["cubic", "quint"] {
+   def start = anim.tween(0.0, 1.0, 0.0, 0.16, curve)
+   def early = anim.tween(0.0, 1.0, 0.06, 0.16, curve)
+   def late = anim.tween(0.0, 1.0, 0.12, 0.16, curve)
+   def end = anim.tween(0.0, 1.0, 0.16, 0.16, curve)
+   assert(start == 0.0 && end == 1.0 && early > start && early < late && late < end, "monotone transition")
+   assert(early - start > late - early && late - early > end - late, "ease out")
+}
+opts["input_active"] = true
+assert(!reuse.should_present(state, opts), "input interrupts immediately")
+opts["input_active"] = false
+assert(!reuse.should_present(state, opts), "input retires stale image")
+print("UI-MOTION-BUDGET-OK")
+NY
+}

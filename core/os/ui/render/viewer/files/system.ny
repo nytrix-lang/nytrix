@@ -1,15 +1,5 @@
-#!/usr/bin/env ny
-
-;; Keywords: ui gui os proc system monitor task-manager processes cpu memory disk network sensors
-;; Task manager: live processes (sort, filter, details, pidfd-safe signals),
-;; per-core CPU, memory and swap history, disk and network throughput,
-;; hwmon sensors and batteries, PSI pressure, a disk-space scanner and a
-;; socket viewer, read straight from /proc and /sys through core.os.proc.
-;; Pages: F1 Processes, F2 Performance, F3 Disks, F4 Network, F6 Hardware,
-;; F7 Pressure, F9 Space, F10 Tools, F11 Overview. F5 refresh, F8 pause sampling.
-;; Env: NY_GTOP_PROBE=1 prints one headless sample; NY_GTOP_PAGE,
-;; NY_GTOP_FRAMES and NY_GTOP_SNAPSHOT=PATH drive scripted runs.
-
+;; Linux task, performance, hardware, socket and storage views for Manager.
+module core.os.ui.render.viewer.files.system(system_probes, system_input, system_draw, system_close, analyze_folder, system_suspend, system_page)
 use core
 use core.common as common
 use core.str as s
@@ -22,11 +12,8 @@ use core.format as fmt
 use core.os.sys as sys
 use core.os.ffi as ffi
 use core.os.ui.render as gfx
-use core.math.parse.img.svg as svg
-use core.os.ui.render.viewer as viewer
-use core.os.ui.render.viewer.bootstrap as bootstrap
+use core.os.ui.render.viewer.icons as icons
 use core.os.ui.render.viewer.gui as gui
-use core.os.ui.window as window
 use core.os.ui.window.consts
 
 fn num(any x) int { s.atoi(to_str(x)) }
@@ -80,9 +67,8 @@ mut uptime = "", load = "", threads = 0, running = 0
 mut last_sample = 0
 mut sample_ms = 0.0
 mut proc_errors = 0
-mut user_names = proc.users()
-def host = info.hostname()
-def cpu_model = info.cpu_name()
+mut user_names = {}
+mut host = "", cpu_model = ""
 mut logical = 1
 
 mut dict gpu_metrics = {}, gpu_series = {}, device_series = {}, cpu_freq = {}, battery_rows = {}
@@ -514,7 +500,7 @@ mut pending = []
 mut f64 view_w = 1280.0, view_h = 820.0
 mut bool paused = false
 mut int interval = 1
-mut int page = int(max(0, min(8, s.atoi(common.env_trim("NY_GTOP_PAGE")))))
+mut dict navigation_state = {}
 mut selected_row = []
 mut detail_pid, detail_start = 0, -1
 mut int state_filter = 0
@@ -546,8 +532,7 @@ fn query_matches(list p, str q) bool {
    true
 }
 
-def own_pid = os.pid()
-def own_uid = os.uid()
+mut int own_pid = 0, own_uid = 0
 fn before(list a, list b, int col, bool desc) bool {
    if col == 1 || col == 2 || col == 7 {
       def str x = s.lower(to_str(a.get(col, "")))
@@ -759,39 +744,11 @@ fn palette(str mode) any {
       green = [0.26, 0.76, 0.59, 1.0]
       purple = [0.67, 0.56, 0.96, 1.0]
       orange = [0.97, 0.66, 0.35, 1.0]
-      gui.set_theme_color("window", [0.0, 0.0, 0.0, 1.0])
-      gui.set_theme_color("header", [0.070, 0.075, 0.080, 1.0])
-      gui.set_theme_color("surface", [0.040, 0.043, 0.047, 1.0])
-      gui.set_theme_color("surface_hover", [0.095, 0.13, 0.15, 1.0])
-      gui.set_theme_color("surface_active", [0.09, 0.20, 0.23, 1.0])
-      gui.set_theme_color("popup", [0.07, 0.08, 0.095, 1.0])
-      gui.set_theme_color("border", [0.14, 0.16, 0.18, 1.0])
-      gui.set_theme_color("text", [0.91, 0.94, 0.98, 1.0])
-      gui.set_theme_color("text_dim", [0.62, 0.67, 0.73, 1.0])
-      gui.set_theme_color("text_faint", [0.45, 0.52, 0.62, 1.0])
-      gui.set_theme_color("accent", blue)
-      gui.set_theme_color("ok", green)
-      gui.set_theme_color("warn", orange)
-      gui.set_theme_color("danger", [0.98, 0.34, 0.38, 1.0])
    } else {
       blue = [0.05, 0.42, 0.68, 1.0]
       green = [0.08, 0.48, 0.32, 1.0]
       purple = [0.38, 0.24, 0.72, 1.0]
       orange = [0.75, 0.38, 0.04, 1.0]
-      gui.set_theme_color("window", [1.0, 1.0, 1.0, 1.0])
-      gui.set_theme_color("header", [0.94, 0.95, 0.97, 1.0])
-      gui.set_theme_color("surface", [0.97, 0.98, 0.99, 1.0])
-      gui.set_theme_color("surface_hover", [0.89, 0.92, 0.96, 1.0])
-      gui.set_theme_color("surface_active", [0.82, 0.88, 0.95, 1.0])
-      gui.set_theme_color("popup", [1.0, 1.0, 1.0, 1.0])
-      gui.set_theme_color("border", [0.78, 0.81, 0.86, 1.0])
-      gui.set_theme_color("text", [0.05, 0.06, 0.08, 1.0])
-      gui.set_theme_color("text_dim", [0.28, 0.31, 0.37, 1.0])
-      gui.set_theme_color("text_faint", [0.48, 0.52, 0.59, 1.0])
-      gui.set_theme_color("accent", blue)
-      gui.set_theme_color("ok", green)
-      gui.set_theme_color("warn", orange)
-      gui.set_theme_color("danger", [0.78, 0.14, 0.14, 1.0])
    }
    0
 }
@@ -931,34 +888,6 @@ fn graph(str id, str title, list values, f64 ceiling, list color, f64 h=104.0,st
    gui.pop_clip_rect()
    0
 }
-def icon_names = ["database","play","timer","history","gear","back","forward","close","nytrix","folder","home","search","copy","pause","refresh","sun","moon"]
-def int ICON_RASTER = 192
-mut dict ui_icons = {}
-fn load_icons() int {
-   mut int i = 0
-   while i < icon_names.len {
-      def str name = icon_names.get(i, "")
-      def str path = "etc/assets/images/icons/" + name + ".svg"
-      def im = svg.load_path(path, ICON_RASTER)
-      if is_dict(im) {
-         def int tex = gfx.texture_upload_image_ex(im, path, 37, true, false, 1, 33071, 33071, "gtop-icon:" + name, true)
-         if tex > 0 { ui_icons = ui_icons.set(name, tex) }
-      }
-      i += 1
-   }
-   ui_icons.len
-}
-fn icon_ref(str name) int { int(ui_icons.get(name, -1)) }
-fn free_icons() int {
-   mut int i = 0
-   while i < icon_names.len {
-      def int tex = icon_ref(icon_names.get(i, ""))
-      if tex > 0 { gfx.texture_destroy(tex) }
-      i += 1
-   }
-   ui_icons = {}
-   0
-}
 fn aligned_label(str label) any {
    gui.text("")
    def list rect = gui.last_item_rect()
@@ -970,8 +899,8 @@ fn aligned_label(str label) any {
    0
 }
 fn ibtn(str id, str icon, str label, bool active=false, f64 h=28.0) bool {
-   def int tex = icon_ref(icon)
-   if tex <= 0 { return gui.button(id, label.len > 0 ? label : icon, 0.0, h * gui.scale()) }
+   def tex = icons.icon_sprite(icon)
+   if !is_dict(tex) { return gui.button(id, label.len > 0 ? label : icon, 0.0, h * gui.scale()) }
    gui.icon_button(id, tex, label, 0.0, h * gui.scale(), active)
 }
 fn menu_anchor(str id) any {
@@ -1032,7 +961,7 @@ fn navigation_popups(int selected,bool compact) int {
 }
 fn settings_menu() any {
    if gui.begin_popup("settings_popup",float(min(210.0*gui.scale(),view_w-12.0*gui.scale()))) {
-      if gui.menu_item("theme","Light theme","",gui.theme() == "light") { palette(gui.theme() == "dark" ? "light" : "dark") }
+      if gui.menu_item("theme","Light theme","",gui.theme() == "Daylight Studio") { palette(gui.theme() != "Daylight Studio" ? "light" : "dark") }
       gui.menu_separator()
       def labels = ["0.5 seconds","1 second","2 seconds","5 seconds"]
       mut int i = 0
@@ -1250,7 +1179,7 @@ fn process_page() any {
       }
       if visible.len == 0 {
          gui.spacing(2.0)
-         gui.text_colored("No matching processes. Clear or change the filters.", "text_dim")
+         gui.text_colored(scan_active && processes.len == 0 ? "Reading processes…" : "No matching processes. Clear or change the filters.", "text_dim")
          if filtered && gui.button("clear_proc_filters", "Clear filters", 110.0 * z, 26.0 * z) {
             query = "" tree_mode = false own_only = false state_filter = 0 filter_changed()
          }
@@ -1425,7 +1354,7 @@ fn mount_table() any {
    gui.layout_row([0.0, 155.0 * gui.scale()])
    gui.text("Local filesystems")
    gui.begin_disabled(mount_choice.len == 0)
-   if ibtn("mount_analyze", "folder", "Analyze usage") { space_path = own(mount_choice) space_start(mount_choice) page = 6 }
+   if ibtn("mount_analyze", "folder", "Analyze usage") { space_path = own(mount_choice) space_start(mount_choice) navigation_state["page"] = 6 }
    gui.end_disabled()
    if gui.begin_table("mounts", ["Mount point", "Filesystem", "Total", "Available", "Used"], [2.4, 1.0, 1.0, 1.0, 0.9]) {
       mut int i = 0
@@ -1439,7 +1368,7 @@ fn mount_table() any {
                   mount_choice = own(mp)
                   space_path = own(mp)
                   space_start(mp)
-                  page = 6
+                  navigation_state["page"] = 6
                   last_mount_click = ""
                } else {
                   mount_choice = own(mp)
@@ -1568,7 +1497,7 @@ fn overview_page() any {
          while i < top.len && i < 12 {
             def list p = top.get(i,[])
             if gui.table_next_row(int(p.get(0,0)) == selected_pid) {
-               if gui.table_row_clicked() { select_process(p) page = 0 }
+               if gui.table_row_clicked() { select_process(p) navigation_state["page"] = 0 }
                gui.table_text(p.get(1,""))
                gui.table_text(pid_label(p.get(0,-1)),"text_dim")
                gui.table_text(usage(float(p.get(3,-1.0))))
@@ -1610,7 +1539,7 @@ fn hardware_page() any {
    0
 }
 
-mut str space_path = os.home_dir(), space_root = "", space_status = "Choose a folder to analyze."
+mut str space_path = "", space_root = "", space_status = "Choose a folder to analyze."
 mut bool space_running = false, space_paused = false, space_dirty = true
 mut int space_count = 0, space_files = 0, space_dirs = 0, space_skipped = 0, space_errors = 0, space_links = 0
 mut int space_bytes = 0, space_logical = 0, space_started = 0, space_elapsed = 0
@@ -2137,7 +2066,7 @@ fn system_rows() list {
       }
       i += 1
    }
-   [["Operating system", os_name], ["Kernel", release], ["Hostname", host], ["CPU", cpu_model], ["Logical processors", to_str(logical)], ["Physical memory", fmt.fmt_bytes(float(mem_total))], ["Swap capacity", fmt.fmt_bytes(float(swap_total))], ["Uptime", to_str(round(s.atof(uptime) / 3600.0, 2)) + " hours"], ["Load average", load], ["Processes / threads", to_str(processes.len) + " / " + to_str(threads)], ["User ID", to_str(own_uid)], ["gtop PID", to_str(own_pid)], ["Home", os.home_dir()], ["Working directory", os.getcwd()]]
+   [["Operating system", os_name], ["Kernel", release], ["Hostname", host], ["CPU", cpu_model], ["Logical processors", to_str(logical)], ["Physical memory", fmt.fmt_bytes(float(mem_total))], ["Swap capacity", fmt.fmt_bytes(float(swap_total))], ["Uptime", to_str(round(s.atof(uptime) / 3600.0, 2)) + " hours"], ["Load average", load], ["Processes / threads", to_str(processes.len) + " / " + to_str(threads)], ["User ID", to_str(own_uid)], ["Manager PID", to_str(own_pid)], ["Home", os.home_dir()], ["Working directory", os.getcwd()]]
 }
 mut list inventory_cache = []
 mut int inventory_stamp = -1
@@ -2149,7 +2078,7 @@ fn tools_page() any {
       gui.layout_row([0.0, 140.0 * gui.scale()])
       gui.text_colored("Live host inventory and quick access", "text_dim")
       if ibtn("tool_copy", "copy", "Copy report") {
-         mut str report = "gtop / System information\n"
+         mut str report = "Manager / System information\n"
          mut int i = 0
          while i < rows.len {
             def list r = rows.get(i, [])
@@ -2170,9 +2099,9 @@ fn tools_page() any {
       gui.separator()
       gui.text("Analyze disk usage")
       gui.layout_row([0.0, 0.0, 0.0])
-      if ibtn("tool_home", "home", "Home folder") { space_path = os.home_dir() space_start(space_path) page = 6 }
-      if ibtn("tool_cwd", "folder", "Working directory") { space_path = os.getcwd() space_start(space_path) page = 6 }
-      if ibtn("tool_root", "database", "Root filesystem") { space_path = "/" space_start(space_path) page = 6 }
+      if ibtn("tool_home", "home", "Home folder") { space_path = os.home_dir() space_start(space_path) navigation_state["page"] = 6 }
+      if ibtn("tool_cwd", "folder", "Working directory") { space_path = os.getcwd() space_start(space_path) navigation_state["page"] = 6 }
+      if ibtn("tool_root", "database", "Root filesystem") { space_path = "/" space_start(space_path) navigation_state["page"] = 6 }
       gui.text_colored(active_status(tool_message, tool_message_until), "text_dim")
       }
       gui.end_scroll_area()
@@ -2239,234 +2168,205 @@ fn tools_page() any {
    0
 }
 
-#linux {} #else { panic("gtop currently requires Linux") } #endif
-def str space_probe = common.env_trim("NY_GTOP_SPACE_PROBE")
-if space_probe.len > 0 {
-   assert(space_start(space_probe), space_status)
-   while space_running { space_step(4096, 100) }
-   print("GTOP_SPACE " + to_str(space_bytes) + " " + to_str(space_logical) + " files=" + to_str(space_files) + " dirs=" + to_str(space_dirs) + " aliases=" + to_str(space_links) + " skipped=" + to_str(space_skipped) + " errors=" + to_str(space_errors))
-   print("GTOP_SPACE_ROWS " + to_str(space_rows))
-   print("GTOP_SPACE_TYPES " + to_str(space_types))
-   os.exit(0)
+
+mut bool initialized = false
+mut bool refresh_requested = false, manual_scan = false
+def intervals = [500, 1000, 2000, 5000]
+
+fn system_page() int { int(navigation_state.get("page", 0)) }
+
+fn initialize() {
+   if initialized { return }
+   initialized = true
+   navigation_state = {"page":common.env_int_clamped("NY_GTOP_PAGE", 0, 0, 8)}
+   space_path = os.home_dir()
+   user_names = proc.users()
+   host = info.hostname()
+   cpu_model = info.cpu_name()
+   own_pid = os.pid()
+   own_uid = os.uid()
+   tools_view = common.env_int_clamped("NY_GTOP_TOOLS_VIEW", 0, 0, 1)
 }
-if common.env_truthy("NY_GTOP_PROBE") {
-   def str root = common.env_trim("NY_GTOP_GPU_FIXTURE")
-   if root.len > 0 {
-      def dict m = gpu_sample(root+"/",["card0","test",73.0,1024.0,2048.0])
-      assert(float(m.get("vram",-1.0)) == 50.0,"GPU memory percent")
-      assert(float(m.get("temp",-1.0)) == 55.0,"GPU temperature")
-      assert(float(m.get("power",-1.0)) == 125.0,"GPU power")
-      assert(float(m.get("clock",-1.0)) == 1800.0,"GPU clock")
-      assert(float(m.get("fan",-1.0)) == 1200.0,"GPU fan")
-      assert(float(m.get("hotspot",-1.0)) == 70.0,"GPU hotspot")
-      print("GTOP_GPU_OK")
-      if common.env_truthy("NY_GTOP_NVML_PROBE") {
-         def dict nv = nvml_metrics("0000:01:00.0",m)
-         assert(to_str(nv.get("name","")) == "NVML fixture","NVML name")
-         assert(float(nv.get("load",-1.0)) == 67.0,"NVML load")
-         assert(float(nv.get("vram",-1.0)) == 25.0,"NVML VRAM")
-         assert(float(nv.get("power",-1.0)) == 100.0,"NVML power")
-         assert(float(nv.get("memclock",-1.0)) == 7000.0,"NVML memory clock")
-         nvml_stop()
-         print("GTOP_NVML_OK")
+
+fn system_probes() {
+   if common.env_trim("NY_GTOP_SPACE_PROBE") == "" && !common.env_truthy("NY_GTOP_PROBE") { return }
+   initialize()
+   def str space_probe = common.env_trim("NY_GTOP_SPACE_PROBE")
+   if space_probe.len > 0 {
+      assert(space_start(space_probe), space_status)
+      while space_running { space_step(4096, 100) }
+      print("GTOP_SPACE " + to_str(space_bytes) + " " + to_str(space_logical) + " files=" + to_str(space_files) + " dirs=" + to_str(space_dirs) + " aliases=" + to_str(space_links) + " skipped=" + to_str(space_skipped) + " errors=" + to_str(space_errors))
+      print("GTOP_SPACE_ROWS " + to_str(space_rows))
+      print("GTOP_SPACE_TYPES " + to_str(space_types))
+      os.exit(0)
+   }
+   if common.env_truthy("NY_GTOP_PROBE") {
+      def str root = common.env_trim("NY_GTOP_GPU_FIXTURE")
+      if root.len > 0 {
+         def dict m = gpu_sample(root+"/",["card0","test",73.0,1024.0,2048.0])
+         assert(float(m.get("vram",-1.0)) == 50.0,"GPU memory percent")
+         assert(float(m.get("temp",-1.0)) == 55.0,"GPU temperature")
+         assert(float(m.get("power",-1.0)) == 125.0,"GPU power")
+         assert(float(m.get("clock",-1.0)) == 1800.0,"GPU clock")
+         assert(float(m.get("fan",-1.0)) == 1200.0,"GPU fan")
+         assert(float(m.get("hotspot",-1.0)) == 70.0,"GPU hotspot")
+         print("GTOP_GPU_OK")
+         if common.env_truthy("NY_GTOP_NVML_PROBE") {
+            def dict nv = nvml_metrics("0000:01:00.0",m)
+            assert(to_str(nv.get("name","")) == "NVML fixture","NVML name")
+            assert(float(nv.get("load",-1.0)) == 67.0,"NVML load")
+            assert(float(nv.get("vram",-1.0)) == 25.0,"NVML VRAM")
+            assert(float(nv.get("power",-1.0)) == 100.0,"NVML power")
+            assert(float(nv.get("memclock",-1.0)) == 7000.0,"NVML memory clock")
+            nvml_stop()
+            print("GTOP_NVML_OK")
+         }
+      }
+      collect()
+      assert(to_str(proc.pid_stat("42 (name ) with spaces) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21").get(1, "")) == "name ) with spaces")
+      assert(proc.kv_int("Uid:\t1000 1000\nVmRSS:   42 kB\n", "Uid") == 1000 && proc.kv_int("Uid:\t1000 1000\nVmRSS:   42 kB\n", "VmRSS") == 42 && proc.kv_int("notUid: 5", "Uid") == -1, "process counter parsing")
+      assert(endpoint("0100007F:1F90") == "127.0.0.1:8080", "IPv4 endpoint")
+      assert(endpoint("00000000000000000000000001000000:0016") == "[0000:0000:0000:0000:0000:0000:0000:0001]:22", "IPv6 endpoint")
+      assert(cpu_prev.contains("cpu"), "missing CPU counters")
+      assert(state_matches("Z", 4) && !state_matches("Z", 2), "state filter")
+      assert(before([1, "", "", 1.0], [2, "", "", -1.0], 3, false), "unknown values sorted first")
+      assert(proc.read("/proc/self/stat", 16).len == 16, "bounded read")
+      assert(identity_matches(own_pid, proc.pid_stat(proc.read("/proc/self/stat")).get(7, -1)), "identity check")
+      assert(mem_total > 0, "missing memory counters")
+      assert(processes.len > 0, "missing processes")
+      os.msleep(150)
+      def int prior_count = processes.len
+      collect_begin()
+      collect_step(1,1)
+      assert(!scan_active || processes.len == prior_count,"partial process snapshot leaked")
+      while scan_active { collect_step(2,5) }
+      print("GTOP_INCREMENTAL_OK")
+      rebuild()
+      assert(visible.len == processes.len, "process order lost entries")
+      assert(cpu_usage >= 0.0 && cpu_usage <= 100.0, "invalid CPU rate")
+      tree_mode = true
+      rebuild()
+      assert(visible.len == processes.len, "process tree lost entries")
+      tree_mode = false
+      query = "999999999999999999"
+      rebuild()
+      assert(visible.len == 0, "filter failed")
+      def capacity = proc.fs_capacity("/")
+      print("GTOP_STORAGE " + to_str(capacity))
+      assert(int(capacity.get(0, -1)) > 0 && int(capacity.get(1, -1)) >= 0, "filesystem capacity failed")
+      def exe = proc.readlink("/proc/self/exe")
+      assert(exe.len > 0, "readlink failed")
+      print("GTOP_EXE " + exe)
+      def test_pid = common.env_int_clamped("NY_GTOP_TEST_PID", 0, 0, 2147483647)
+      if test_pid > 1 {
+         def st = proc.pid_stat(proc.read("/proc/" + to_str(test_pid) + "/stat"))
+         assert(st.len == 10, "test child missing")
+         def int start = st.get(7, -1)
+         assert(s.find(send_signal(test_pid, start + 1, 0), "Signal sent") < 0, "stale identity accepted")
+         assert(s.find(send_signal(test_pid, start, 0), "Signal sent") == 0, "pidfd signal probe failed")
+      }
+      print("GTOP_OK tasks=" + to_str(processes.len) + " cores=" + to_str(logical) + " sample_ms=" + to_str(sample_ms))
+      nvml_stop()
+      os.exit(0)
+   }
+}
+
+fn analyze_folder(str folder) {
+   initialize()
+   navigation_state["page"] = 6
+   space_path = folder
+   _ = space_start(folder)
+}
+
+fn system_input(int typ, any data) {
+   if !initialized { initialize() }
+   if typ == EVENT_MOUSE_BUTTON_PRESSED && int(data.get("button",-1)) == 1 { secondary_pressed = true }
+   if typ == EVENT_FOCUS_OUT { secondary_pressed = false menu_key = false gui.close_all_popups() }
+   if typ == EVENT_KEY_PRESSED {
+      def int key = int(data.get("key", 0))
+      if key == KEY_MENU { menu_key = true }
+      elif key == KEY_F5 { refresh_requested = true }
+      elif key == KEY_F8 { paused = !paused }
+      elif key == KEY_ESCAPE && !gui.any_popup_open() {
+         if inspector_open {
+            inspector_open = false
+            gui.show_window("inspector",false)
+            gui.focus_window("main")
+         } else { gui.clear_focus() }
+      }
+      elif !gui.any_popup_open() && !inspector_open {
+         if key == KEY_F1 { navigation_state["page"] = 0 }
+         elif key == KEY_F2 { navigation_state["page"] = 1 }
+         elif key == KEY_F3 { navigation_state["page"] = 2 }
+         elif key == KEY_F4 { navigation_state["page"] = 3 }
+         elif key == KEY_F6 { navigation_state["page"] = 4 }
+         elif key == KEY_F7 { navigation_state["page"] = 5 }
+         elif key == KEY_F9 { navigation_state["page"] = 6 }
+         elif key == KEY_F10 { navigation_state["page"] = 7 tools_view = 0 }
+         elif key == KEY_F11 { navigation_state["page"] = 8 }
+         elif system_page() == 0 && !gui.wants_keyboard() {
+            if key == KEY_UP { step_process_selection(-1) }
+            elif key == KEY_DOWN { step_process_selection(1) }
+            elif key == KEY_PAGE_UP && process_page_index > 0 { process_page_index -= 1 }
+            elif key == KEY_PAGE_DOWN {
+               def int per_page = int(page_sizes.get(page_size_index, 50))
+               def int pages = int(max(1, (visible.len + per_page - 1) / per_page))
+               if process_page_index + 1 < pages { process_page_index += 1 }
+            }
+            elif key == KEY_ENTER && selected_pid > 0 { inspect_selected() }
+            elif key == KEY_DELETE && selected_pid > 1 && selected_pid != own_pid { queue_signal(15, "Terminate") }
+         }
       }
    }
-   collect()
-   assert(to_str(proc.pid_stat("42 (name ) with spaces) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21").get(1, "")) == "name ) with spaces")
-   assert(proc.kv_int("Uid:\t1000 1000\nVmRSS:   42 kB\n", "Uid") == 1000 && proc.kv_int("Uid:\t1000 1000\nVmRSS:   42 kB\n", "VmRSS") == 42 && proc.kv_int("notUid: 5", "Uid") == -1, "process counter parsing")
-   assert(endpoint("0100007F:1F90") == "127.0.0.1:8080", "IPv4 endpoint")
-   assert(endpoint("00000000000000000000000001000000:0016") == "[0000:0000:0000:0000:0000:0000:0000:0001]:22", "IPv6 endpoint")
-   assert(cpu_prev.contains("cpu"), "missing CPU counters")
-   assert(state_matches("Z", 4) && !state_matches("Z", 2), "state filter")
-   assert(before([1, "", "", 1.0], [2, "", "", -1.0], 3, false), "unknown values sorted first")
-   assert(proc.read("/proc/self/stat", 16).len == 16, "bounded read")
-   assert(identity_matches(own_pid, proc.pid_stat(proc.read("/proc/self/stat")).get(7, -1)), "identity check")
-   assert(mem_total > 0, "missing memory counters")
-   assert(processes.len > 0, "missing processes")
-   os.msleep(150)
-   def int prior_count = processes.len
-   collect_begin()
-   collect_step(1,1)
-   assert(!scan_active || processes.len == prior_count,"partial process snapshot leaked")
-   while scan_active { collect_step(2,5) }
-   print("GTOP_INCREMENTAL_OK")
-   rebuild()
-   assert(visible.len == processes.len, "process order lost entries")
-   assert(cpu_usage >= 0.0 && cpu_usage <= 100.0, "invalid CPU rate")
-   tree_mode = true
-   rebuild()
-   assert(visible.len == processes.len, "process tree lost entries")
-   tree_mode = false
-   query = "999999999999999999"
-   rebuild()
-   assert(visible.len == 0, "filter failed")
-   def capacity = proc.fs_capacity("/")
-   print("GTOP_STORAGE " + to_str(capacity))
-   assert(int(capacity.get(0, -1)) > 0 && int(capacity.get(1, -1)) >= 0, "filesystem capacity failed")
-   def exe = proc.readlink("/proc/self/exe")
-   assert(exe.len > 0, "readlink failed")
-   print("GTOP_EXE " + exe)
-   def test_pid = common.env_int_clamped("NY_GTOP_TEST_PID", 0, 0, 2147483647)
-   if test_pid > 1 {
-      def st = proc.pid_stat(proc.read("/proc/" + to_str(test_pid) + "/stat"))
-      assert(st.len == 10, "test child missing")
-      def int start = st.get(7, -1)
-      assert(s.find(send_signal(test_pid, start + 1, 0), "Signal sent") < 0, "stale identity accepted")
-      assert(s.find(send_signal(test_pid, start, 0), "Signal sent") == 0, "pidfd signal probe failed")
-   }
-   print("GTOP_OK tasks=" + to_str(processes.len) + " cores=" + to_str(logical) + " sample_ms=" + to_str(sample_ms))
-   nvml_stop()
-   os.exit(0)
 }
-gfx.apply_backend_env()
-gfx.apply_backend_argv()
-bootstrap.apply_identity_hints("Gtop", "gtop")
-def bool offscreen = gfx.get_backend_type() == int(gfx.BACKEND_MOCK) || common.env_truthy("NY_UI_HEADLESS") || common.env_truthy("NYTRIX_UI_REPLAY")
-fn startup_error(str reason) any {
-   eprint("gtop: " + reason)
-   eprint("  platform=" + window.backend() + "  renderer=" + gfx.get_active_backend_name())
-   eprint("  WAYLAND_DISPLAY=" + common.env_trim("WAYLAND_DISPLAY") + "  DISPLAY=" + common.env_trim("DISPLAY"))
-   eprint("  XDG_RUNTIME_DIR=" + common.env_trim("XDG_RUNTIME_DIR") + "  NY_UI_BACKEND=" + common.env_trim("NY_UI_BACKEND"))
-   eprint("  Run from a graphical session as your desktop user. For Wayland: NY_UI_BACKEND=wayland NY_UI_RENDER_BACKEND=gl")
-   eprint("  Set NY_UI_DEBUG_WINDOW=1 to diagnose platform initialization; NY_GTOP_PROBE=1 tests without a window.")
-   os.exit(1)
-}
-if !offscreen && !common.env_present("WAYLAND_DISPLAY") && !common.env_present("DISPLAY") {
-   startup_error("No graphical display in the session environment.")
-}
-if common.env_truthy("NY_GTOP_TRACE") { eprint("gtop: initializing window") }
-def win = gfx.init_window(1280, 820, "gtop | Task Manager", consts.WINDOW_CENTER | consts.WINDOW_FOCUS_ON_SHOW, false, true, 1)
-if !win { startup_error(gfx.window_error()) }
-if !offscreen && gfx.get_active_backend() == int(gfx.BACKEND_MOCK) {
-   def str reason = gfx.window_error()
-   gfx.close_window()
-   startup_error(reason.len > 0 ? reason : "No visible graphics renderer initialized.")
-}
-window.set_exit_key(win, consts.KEY_NULL)
-if common.env_truthy("NY_GTOP_TRACE") { eprint("gtop: window ready") }
-collect_begin()
-if common.env_truthy("NY_GTOP_TRACE") { eprint("gtop: initial sample started") }
-dirty = true
-mut font_scale = 0.0
-mut int frame = 0
-mut int surface_failures = 0
-mut bool refresh_requested = false, manual_scan = false
-def fonts = extend(["etc/assets/fonts/maplemono.ttf", "etc/assets/fonts/jetbrains.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"], viewer.FONT_CANDIDATES)
-def heading_fonts = fonts
-load_icons()
-if common.env_truthy("NY_GTOP_TRACE") { eprint("gtop: icon textures ready") }
-tools_view = common.env_int_clamped("NY_GTOP_TOOLS_VIEW", 0, 0, 1)
-def str space_initial = common.env_trim("NY_GTOP_SCAN")
-if space_initial.len > 0 { space_start(space_initial) }
-palette(common.env_trim("NY_GTOP_THEME") == "light" ? "light" : "dark")
-def int frame_limit = common.env_int_clamped("NY_GTOP_FRAMES", 0, 0, 1000000)
-def snapshot = common.env_trim("NY_GTOP_SNAPSHOT")
-def intervals = [500, 1000, 2000, 5000]
-mut int last_esc_ticks = 0
-mut bool quit_requested = false
-while !gfx.window_should_close(win) && !quit_requested {
+
+fn system_suspend() {
+   if !initialized { return }
+   collect_cancel()
+   manual_scan = false
    secondary_pressed = false
    menu_key = false
-   mut bool refresh_now = refresh_requested
-   refresh_requested = false
-   mut int events = 0
-   while events < 128 {
-      def e = window.check_event(win)
-      if is_nil(e) || (is_int(e) && int(e) == 0) { break }
-      events += 1
-      def typ = window.event_type(e), data = window.event_data(e)
-      if typ == EVENT_MOUSE_BUTTON_PRESSED && int(data.get("button",-1)) == 1 { secondary_pressed = true }
-      if typ == EVENT_FOCUS_OUT { secondary_pressed = false menu_key = false gui.close_all_popups() }
-      if typ == EVENT_KEY_PRESSED {
-         def int key = int(data.get("key", 0))
-         if key == KEY_MENU { menu_key = true }
-         elif key == KEY_F5 { refresh_now = true }
-         elif key == KEY_F8 { paused = !paused }
-         elif key == KEY_ESCAPE {
-            if inspector_open && !gui.any_popup_open() {
-               inspector_open = false gui.show_window("inspector",false) gui.focus_window("main") last_esc_ticks = 0
-            } elif !gui.any_popup_open() && !inspector_open && !gui.wants_keyboard() {
-               def int now_ticks = os.ticks()
-               if last_esc_ticks > 0 && now_ticks - last_esc_ticks < 450000000 { quit_requested = true }
-               else { last_esc_ticks = now_ticks set_action_status("Press Esc again to exit") }
-            }
-         }
-         elif !gui.any_popup_open() && !inspector_open {
-            if key >= KEY_F1 && key <= KEY_F4 { page = key - KEY_F1 }
-            elif key == KEY_F6 { page = 4 }
-            elif key == KEY_F7 { page = 5 }
-            elif key == KEY_F9 { page = 6 }
-            elif key == KEY_F10 { page = 7 tools_view = 0 }
-            elif key == KEY_F11 { page = 8 }
-            elif page == 0 && !gui.wants_keyboard() {
-               if key == KEY_UP { step_process_selection(-1) }
-               elif key == KEY_DOWN { step_process_selection(1) }
-               elif key == KEY_PAGE_UP && process_page_index > 0 { process_page_index -= 1 }
-               elif key == KEY_PAGE_DOWN {
-                  def int per_page = int(page_sizes.get(page_size_index, 50))
-                  def int pages = int(max(1, (visible.len + per_page - 1) / per_page))
-                  if process_page_index + 1 < pages { process_page_index += 1 }
-               }
-               elif key == KEY_ENTER && selected_pid > 0 { inspect_selected() }
-               elif key == KEY_DELETE && selected_pid > 1 && selected_pid != own_pid { queue_signal(15, "Terminate") }
-            }
-         }
-      }
-      gui.feed_event(typ, data)
+   inspector_open = false
+   pending = []
+   gui.show_window("inspector", false)
+   gui.show_window("main", false)
+}
+
+fn system_close() {
+   if !initialized { return }
+   collect_cancel()
+   space_finish("Closed")
+   nvml_stop()
+}
+
+fn system_draw(f64 y, f64 sw, f64 sh, int body, int small) {
+   if !initialized {
+      initialize()
+      def initial = common.env_trim("NY_GTOP_SCAN")
+      if initial != "" { _ = space_start(initial) }
+      if common.env_trim("NY_GTOP_THEME") == "light" { palette("light") }
    }
-   if refresh_now { manual_scan = true collect_begin() }
+   font_body, font_small = body, small
+   def dpi = gui.scale()
+   def h = sh - y
+   if sw != view_w || sh != view_h { gui.close_all_popups() }
+   view_w, view_h = sw, sh
+   if refresh_requested { refresh_requested = false  manual_scan = true collect_begin() }
    if paused && !manual_scan && scan_active { collect_cancel() }
    if !paused && !scan_active && os.ticks()-last_sample >= int(intervals.get(interval,1000))*1000000 && os.ticks()-scan_completed >= int(max(150, int(intervals.get(interval,1000))/4))*1000000 { collect_begin() }
    if scan_active && (!paused || manual_scan) {
       if collect_step() { dirty = true manual_scan = false }
    }
    space_step()
-   def fb = gfx.framebuffer_size_f64(1280, 820)
-   def f64 sw = float(fb.get(0, 1280)), sh = float(fb.get(1, 820))
-   if sw <= 0.0 || sh <= 0.0 { os.msleep(32) continue }
-   if sw != view_w || sh != view_h { gui.close_all_popups() }
-   view_w, view_h = sw, sh
-   def f64 raw_dpi = float(max(0.75, float(window.get_window_content_scale(win).get(0, 1.0))))
-   def f64 preferred = float(min(1.20, max(0.75, raw_dpi * 0.90)))
-   def f64 fitted = float(max(0.75, min(preferred,min(sw/560.0,sh/440.0))))
-   def f64 dpi = float(round(fitted*8.0,0))/8.0
-   def f64 font_dpi = dpi
-   if font_dpi != font_scale {
-      def int nf = gfx.font_load_first(fonts, int(16.0 * font_dpi + 0.5))
-      def int nt = gfx.font_load_first(heading_fonts, int(24.0 * font_dpi + 0.5))
-      def int ns = gfx.font_load_first(fonts, int(14.0 * font_dpi + 0.5))
-      if nf > 0 && nt > 0 && ns > 0 {
-         if font_body > 0 { gfx.font_destroy(font_body) }
-         if font_title > 0 { gfx.font_destroy(font_title) }
-         if font_small > 0 { gfx.font_destroy(font_small) }
-         font_body, font_title, font_small, font_scale = nf, nt, ns, font_dpi
-      } else {
-         if nf > 0 { gfx.font_destroy(nf) }
-         if nt > 0 { gfx.font_destroy(nt) }
-         if ns > 0 { gfx.font_destroy(ns) }
-         font_scale = font_dpi
-      }
-   }
-   gui.set_enabled(true)
-   gui.set_scale(dpi)
-   gui.set_fonts(font_body, font_title, font_small)
-   gui.prepare_input(win, sw, sh)
-   if !gfx.begin_frame_clear(gui.theme_color("window")) {
-      surface_failures += 1
-      if surface_failures >= 180 { eprint("gtop: graphics surface unavailable") break }
-      os.msleep(32)
-      continue
-   }
-   gfx.set_ortho_2d(0.0, sw, sh, 0.0)
-   gui.begin_frame(0, font_body, sw, sh)
-   gui.apply_window_rect("main", [0.0, 0.0, sw, sh])
-   if gui.begin_window("main", "gtop / " + host, 0.0, 0.0, sw, sh, {"closable": false, "collapsible": false, "resizable": false, "movable": false, "titlebar": false, "scrollable": false}) {
+   if !gui.window_visible("main") { gui.show_window("main", true) }
+   gui.apply_window_rect("main", [0.0, y, sw, h])
+   if gui.begin_window("main", host, 0.0, y, sw, h, {"closable": false, "collapsible": false, "resizable": false, "movable": false, "titlebar": false, "scrollable": false}) {
       gui.begin_disabled(inspector_open)
       def bool compact = narrow(840.0)
       def str status = scan_active ? "Scanning "+to_str(scan_index)+"/"+to_str(scan_pids.len) : (paused ? "Paused" : (scan_wall_ms > float(intervals.get(interval,1000)) ? "Slow" : "Live"))
       if compact { gui.layout_row([0.0,30.0*dpi,30.0*dpi,30.0*dpi,30.0*dpi],4.0*dpi) }
-      else { gui.layout_row([96.0*dpi,106.0*dpi,122.0*dpi,106.0*dpi,0.0,30.0*dpi,30.0*dpi,30.0*dpi,30.0*dpi],4.0*dpi) }
-      page = navigation(page,compact)
+      else { gui.layout_row([122.0*dpi,134.0*dpi,134.0*dpi,110.0*dpi,0.0,30.0*dpi,30.0*dpi,30.0*dpi,30.0*dpi],4.0*dpi) }
+      def selected = navigation(system_page(),compact)
       if !compact {
          aligned_label(status+" / "+to_str(round(sample_ms,1))+" ms")
          gui.tooltip("Scan work / wall time "+to_str(round(scan_wall_ms,1))+" ms")
@@ -2475,25 +2375,26 @@ while !gfx.window_should_close(win) && !quit_requested {
       gui.tooltip(status+" / Pause or resume sampling (F8)")
       if ibtn("refresh","refresh","",false,26.0) { refresh_requested = true }
       gui.tooltip("Refresh now (F5)")
-      if ibtn("theme_toggle",gui.theme() == "dark" ? "sun" : "moon","",false,26.0) { palette(gui.theme() == "dark" ? "light" : "dark") }
+      if ibtn("theme_toggle",gui.theme() != "Daylight Studio" ? "sun" : "moon","",false,26.0) { palette(gui.theme() != "Daylight Studio" ? "light" : "dark") }
       gui.tooltip("Toggle light/dark theme")
       if ibtn("settings","gear","",false,26.0) { menu_anchor("settings_popup") }
       gui.tooltip("Sampling interval and theme")
-      page = navigation_popups(page,compact)
+      def int active = navigation_popups(selected,compact)
+      if active != system_page() { navigation_state["page"] = active }
       settings_menu()
       gui.separator()
-      if page == 0 && !compact && gui.remaining_h() > 470.0*dpi { cards() }
-      elif page == 0 { gui.text_colored("CPU "+usage(cpu_usage)+"  /  RAM "+usage(memory_usage)+"  /  "+to_str(processes.len)+" tasks","text_dim") }
-      if page == 0 { process_page() }
-      elif page == 1 { performance_page() }
-      elif page == 6 { space_page() }
-      elif page == 7 { tools_page() }
-      elif page == 8 { overview_page() }
+      if active == 0 && !compact && gui.remaining_h() > 470.0*dpi { cards() }
+      elif active == 0 { gui.text_colored("CPU "+usage(cpu_usage)+"  /  RAM "+usage(memory_usage)+"  /  "+to_str(processes.len)+" tasks","text_dim") }
+      if active == 0 { process_page() }
+      elif active == 1 { performance_page() }
+      elif active == 6 { space_page() }
+      elif active == 7 { tools_page() }
+      elif active == 8 { overview_page() }
       else {
-         if gui.begin_scroll_area("resource_page_" + to_str(page), 0.0, max(80.0, gui.remaining_h())) {
-            if page == 2 { io_page(true) mount_table() }
-            elif page == 3 { io_page(false) }
-            elif page == 4 { hardware_page() }
+         if gui.begin_scroll_area("resource_page_" + to_str(active), 0.0, max(80.0, gui.remaining_h())) {
+            if active == 2 { io_page(true) mount_table() }
+            elif active == 3 { io_page(false) }
+            elif active == 4 { hardware_page() }
             else { pressure_page() }
          }
          gui.end_scroll_area()
@@ -2503,27 +2404,6 @@ while !gfx.window_should_close(win) && !quit_requested {
    }
    gui.end_window()
    inspector_window()
-   gui.end_frame()
-   frame += 1
-   if frame_limit > 0 && frame >= frame_limit && snapshot.len > 0 { gfx.snapshot(snapshot) }
-   if frame_limit > 0 && frame >= frame_limit { print("GTOP_GUI page=" + to_str(page) + " frames=" + to_str(frame) + " cpu=" + to_str(cpu_usage)) }
-   if !gfx.end_frame() {
-      surface_failures += 1
-      if surface_failures >= 180 { eprint("gtop: presentation failed") break }
-      os.msleep(32)
-   } else {
-      surface_failures = 0
-      if frame == 1 && common.env_truthy("NY_GTOP_TRACE") { eprint("gtop: first frame presented") }
-   }
-   if frame_limit > 0 && frame >= frame_limit { break }
-   os.msleep(scan_active ? 25 : 40)
+   secondary_pressed = false
+   menu_key = false
 }
-collect_cancel()
-space_finish("Closed")
-nvml_stop()
-if font_body > 0 { gfx.font_destroy(font_body) }
-if font_title > 0 { gfx.font_destroy(font_title) }
-if font_small > 0 { gfx.font_destroy(font_small) }
-free_icons()
-gfx.close_window()
-os.exit(surface_failures >= 180 ? 1 : 0)

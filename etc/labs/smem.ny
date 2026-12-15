@@ -1,8 +1,8 @@
 #!/usr/bin/env ny
 
 ;; Keywords: ui memory scanner process proc hex viewer tool
-;; smem: process memory scanner and visualizer for Linux /proc, a port of
-;; x3ric/smem. The scanner is core.os.memscan; this file is the UI.
+;; smem: process memory scanner and visualizer for Linux /proc
+;; The scanner is core.os.memscan; this file is the UI.
 ;;
 ;;   ny etc/labs/smem.ny [pid]
 ;;   ny etc/labs/smem.ny <command> ...   (headless, no window)

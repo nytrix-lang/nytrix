@@ -1,0 +1,61 @@
+shape editor-flow {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "sys", "editor"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect_stdout "EDITOR-FLOW-OK"
+  source ny <<'NY'
+use core
+use core.os (ticks, pid, file_remove)
+use core.os.path as path
+use core.os.ui.render.viewer.editor as ed
+use core.os.ui.render.viewer.editor.session as session
+use core.os.ui.render.viewer.editor.history as history
+
+fn open_fresh(str file) dict {
+   session.open_file(ed.state([ed.buffer("scratch", "", "keep me")]), file)
+}
+fn text(dict st) str { ed.join_lines(ed.current_lines(st)) }
+fn dirty(dict st) bool { bool(ed.current_buffer(st).get("dirty", false)) }
+
+def file = path.temp_dir() + "/editor-flow-" + to_str(pid()) + "-" + to_str(ticks()) + ".ny"
+defer { file_remove(file) }
+def original = ";; café"
+def code = "fn x() int { return 41 }"
+assert(session.write_text(file, original), "create fixture")
+def opened = open_fresh(file)
+assert(text(opened) == original && !dirty(opened), "open clean UTF-8 source")
+def inserted = history.insert_text(history.new(), opened, code)
+assert(text(inserted["st"]) == code + original && dirty(inserted["st"]), "insert into active tab")
+def split = history.newline(inserted["hist"], inserted["st"])
+def edited = code + "\n" + original
+assert(text(split["st"]) == edited, "enter separates code and comment")
+def joined = history.undo(split["hist"], split["st"])
+assert(text(joined["st"]) == code + original, "undo line break")
+def restored = history.undo(joined["hist"], joined["st"])
+assert(text(restored["st"]) == original, "undo insertion")
+def again = history.redo(restored["hist"], restored["st"])
+def ready = history.redo(again["hist"], again["st"])
+assert(text(ready["st"]) == edited && dirty(ready["st"]), "redo both edits")
+assert(session.read_text(file) == original, "edits stay in memory until save")
+def saved = session.save(ready["st"])
+assert(!dirty(saved) && session.read_text(file) == edited, "save marks the active file clean")
+saved["cursor_line"] = 1
+saved["cursor_col"] = 6
+saved["scroll"] = 1
+def sibling = ed.select_buffer(saved, 0)
+assert(text(sibling) == "keep me", "sibling tab unchanged")
+assert(int(sibling["cursor_line"]) == 0 && int(sibling["scroll"]) == 0, "fresh sibling viewport")
+sibling["cursor_col"] = 3
+def back = ed.switch_buffer(sibling, 1)
+assert(int(back["cursor_line"]) == 1 && int(back["cursor_col"]) == 6 && int(back["scroll"]) == 1, "restore caret and scroll")
+assert(int(ed.select_buffer(back, 1)["cursor_col"]) == 6, "reselecting the active tab preserves the caret")
+assert(int(ed.switch_buffer(back, -1)["cursor_col"]) == 3, "independent sibling caret")
+def reopened = open_fresh(file)
+assert(text(reopened) == edited && !dirty(reopened), "fresh session reads saved bytes")
+print("EDITOR-FLOW-OK")
+NY
+}

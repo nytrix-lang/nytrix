@@ -1,0 +1,50 @@
+shape files_ops {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-OPS-OK"
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+use core.os (file_write, file_read, file_exists, file_remove, msleep, ticks)
+use core.os.fs as fs
+use core.str as str
+use core.os.ui.render.viewer.files.ops as ops
+fn wait_job(dict task) int {
+   def deadline = ticks() + 5000000000
+   while ops.poll(task) == 1 && ticks() < deadline { msleep(4) }
+   if ops.poll(task) == 1 { ops.close(task) panic("transfer timed out") }
+   ops.poll(task)
+}
+fn exercise() {
+   def dir = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
+   assert(dir.len > 1 && fs.is_dir(dir), "private directory")
+   defer {
+      for name in fs.list_dir(dir) { _ = file_remove(dir + "/" + name) }
+      _ = fs.remove_dir(dir)
+   }
+   def src = dir + "/original.bin"
+   def dest = dir + "/copied.bin"
+   def moved = dir + "/moved.bin"
+   def binary = unwrap(file_read("etc/assets/fonts/jetbrains.ttf"))
+   assert(!is_err(file_write(src, binary)), "binary fixture")
+   def copy = ops.start(src, dest, false)
+   assert(wait_job(copy) == 0 && copy.get("done") == binary.len && copy.get("total") == binary.len, "bytes transferred")
+   assert(unwrap(file_read(dest)) == binary, "binary contents")
+   assert(!is_err(file_write(src, "different")), "source updated")
+   assert(wait_job(ops.start(src, dest, false)) == -17 && unwrap(file_read(dest)) == binary, "copy never replaces")
+   assert(wait_job(ops.start(src, dest, true)) == -17 && file_exists(src), "move never replaces")
+   assert(wait_job(ops.start(src, moved, true)) == 0 && !file_exists(src) && unwrap(file_read(moved)) == "different", "move")
+   assert(wait_job(ops.start(src, dir + "/absent", false)) < 0 && !file_exists(dir + "/absent"), "failed copy leaves no file")
+   def cancel = ops.start(dest, src, false)
+   ops.cancel(cancel)
+   def result = wait_job(cancel)
+   assert((result == -125 && !file_exists(src)) || (result == 0 && unwrap(file_read(src)) == binary), "cancel publishes no partial file")
+}
+if ops.supported() { exercise() }
+print("FILES-OPS-OK")
+NY
+}

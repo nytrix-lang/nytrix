@@ -16,6 +16,7 @@ mut style = {"active": {"background": [1.0, 0.0, 0.0, 1.0]}, "hovered": {"backgr
 fn style_for_state(any state) any { style.get(to_str(state), dict(0)) }
 mut rect = []
 mut choice_rect = []
+mut int mark_mode = 0
 mut selectable_rect = []
 mut tab_rect = []
 mut combo_rect = []
@@ -42,7 +43,9 @@ fn frame() any {
       rect = gui.last_item_rect()
       gui.button("animated", "", 100.0, 30.0)
       animated_rect = gui.last_item_rect()
-      gui.checkbox("c", "Choice", false, style)
+      if mark_mode == 0 { gui.checkbox("c", "Choice", false, style) }
+      elif mark_mode == 1 { gui.checkbox("c", "Choice", true) }
+      else { gui.radio_button("c", "Choice", true) }
       choice_rect = gui.last_item_rect()
       gui.toggle("t", "Toggle", false, style)
       gui.selectable("s", "Row", false, 100.0, 24.0, "", -1, true, style)
@@ -94,10 +97,10 @@ fn sample() list {
    color
 }
 @effects(all)
-fn sample_choice() list {
+fn sample_choice(int dx=7) list {
    def fb = gfx.read_framebuffer()
    def ptr pixels = __ffi_untag_ptr(fb.get("data", 0))
-   def int x = int(float(choice_rect.get(0)) + 7.0)
+   def int x = int(float(choice_rect.get(0)) + dx)
    def int y = int(float(choice_rect.get(1)) + float(choice_rect.get(3)) * 0.5)
    def int off = (y * 240 + x) * 4
    def color = [load8(pixels, off), load8(pixels, off + 1), load8(pixels, off + 2)]
@@ -312,6 +315,19 @@ mx = float(rect.get(0)) + 10.0 my = float(rect.get(1)) + 10.0
 frame() frame()
 def callback_green = sample()
 assert(int(callback_green.get(1)) > 240 && int(callback_green.get(0)) < 10, "function-derived hover style renders")
+for name in ["Midnight Violet", "Obsidian Slate", "Graphite Studio", "Nordic Frost", "Daylight Studio"] {
+   assert(gui.set_theme(name), "apply " + name)
+   mark_mode = 1
+   frame()
+   def check = sample_choice(6)
+   mark_mode = 2
+   frame()
+   def dot = sample_choice(10)
+   def expected = name == "Daylight Studio" ? 255 : 0
+   for channel in [0, 1, 2] {
+      assert(check[channel] == expected && dot[channel] == expected, "visible check and radio on " + name)
+   }
+}
 print("button styles passed")
 NY
 }

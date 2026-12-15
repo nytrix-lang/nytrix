@@ -32,7 +32,6 @@ use core.os.ui.render.shared as render_shared
 use core.os.ui.render.lighting as lighting
 
 def list TAB_ITEMS = ["Scene", "View", "Render", "Cam", "Phys", "Pose", "Mesh"]
-def dict tab_style={"studio":true}
 def list COUNTER_PROPS = [
    ["Triangles", "triangles"], ["Draws", "draws"], ["Dynamic draws", "dynamic_draws"], ["Static draws", "static_draws"],
    ["Indexed draws", "indexed_draws"], ["Flushes", "flushes"], ["Pipeline binds", "pipeline_binds"],
@@ -1153,7 +1152,7 @@ fn draw_body(any state) dict {
    def current=int(st.get("tab",0))
    if compact_tabs(gui.remaining_w(),gui.scale(),tabs.len) {
       st["tab"]=gui.combo_box("inspector_section","",tabs,current,0.0,7)
-   } else { st["tab"]=gui.tab_strip("inspector_tabs",tabs,current,0.0,30.0,tab_style) }
+   } else { st["tab"]=gui.tab_strip("inspector_tabs",tabs,current,0.0,30.0*gui.scale()) }
    match int(st.get("tab", 0)) {
       0 -> { return _scene_tab(st) }
       1 -> { return _view_env_tab(st) }

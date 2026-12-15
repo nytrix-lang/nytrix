@@ -1,0 +1,78 @@
+shape files_properties {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect compile_and_run
+  expect_message "FILES-PROPERTIES-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os (file_write, file_remove, ticks, msleep)
+use core.os.fs as fs
+use core.os.subprocess (run_capture)
+use core.os.ui.render.viewer.files.ops as ops
+use core.os.ui.render.viewer.files.properties as props
+use core.os.ui.render.viewer.files.preview as preview
+fn exercise() {
+   def dir = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
+   assert(dir.len > 1 && fs.is_dir(dir), "private folder")
+   def file = dir + "/sample.bin"
+   def link = dir + "/alias"
+   def s = preview.create()
+   defer {
+      preview.close(s)
+      _ = file_remove(link)
+      _ = file_remove(file)
+      _ = fs.remove_dir(dir)
+   }
+   assert(props.inspect(dir, true).get("type") == "Folder", "folder")
+   assert(props.inspect(file).contains("error"), "missing")
+   ;; Independent reference vectors for padding boundaries and 256 KiB reads.
+   def vectors = [
+   [0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+   [1, "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"],
+   [55, "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"],
+   [56, "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"],
+   [63, "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34"],
+   [64, "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"],
+   [65, "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0"],
+   [262143, "0379854ae435b4c82999632f674694ce1f98103f645f44ba68c901a83a2b00fd"],
+   [262144, "dd3dde87623d9a6b354c68c943d189c89c63652d945e7bbdf0986cae91a49521"],
+   [262145, "c592f4a6b099700b5050ce8bc67367f0c8f44810203124e86405c3e7b6f1a2ba"],
+   [524344, "5df87133af5e04a90e3585dbcd7ad33e57f40786e652a34f6d8b355b4bb400fd"]
+   ]
+   for pair in vectors {
+      assert(is_ok(file_write(file, str.repeat("a", pair[0]))), "fixture")
+      def item = props.inspect(file, true)
+      assert(item.get("size") == pair[0] && item.get("regular"), "size")
+      assert(item.get("digest") == pair[1], "SHA-256 " + to_str(pair[0]) + " got " + to_str(item.get("digest")))
+   }
+   _ = run_capture("ln", ["-s", file, link], nil, false)
+   def alias = props.inspect(link, true)
+   assert(alias.get("type") == "Symbolic link" && !alias.contains("digest"), "do not follow links")
+   for content in ["abcd", "abcd", "abce"] {
+      assert(is_ok(file_write(file, content)), "rewrite binary")
+      def hit = s.get("cache", []).len > 0 && content == "abcd"
+      preview.request(s, file)
+      def limit = ticks() + 10000000000
+      while s.get("thread") && ticks() < limit {
+         _ = preview.poll(s)
+         msleep(1)
+      }
+      assert(s.get("hit") == hit && s.get("result").get("bytes") == content, "cache checks current bytes")
+   }
+   preview.request(s, file, false, 0, true, true)
+   preview.request(s, dir, false, 0, true)
+   def deadline = ticks() + 10000000000
+   while s.get("thread") && ticks() < deadline {
+      _ = preview.poll(s)
+      msleep(1)
+   }
+   assert(s.get("result").get("type") == "Folder", "superseded checksum")
+}
+if ops.supported() { exercise() }
+print("FILES-PROPERTIES-OK")
+NY
+}

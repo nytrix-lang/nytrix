@@ -1,0 +1,113 @@
+shape files_folders {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-FOLDERS-OK"
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+use core.os (file_write, file_read, file_exists, file_remove, msleep, ticks)
+use core.os.fs as fs
+use core.os.proc as proc
+use core.str as str
+use core.os.ui.render.viewer.files.ops as ops
+use core.os.ui.render.viewer.files.staging as stage
+use core.os.ui.render.viewer.files.transfers as jobs
+fn settle(dict q) str {
+   def deadline = ticks() + 20000000000
+   while ticks() < deadline {
+      def state = jobs.advance(q)
+      if state != "running" { return state }
+      msleep(2)
+   }
+   jobs.shutdown(q)
+   panic("batch timed out")
+}
+fn exercise() {
+   def base = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
+   assert(str.startswith(base, "/") && base.len > 8 && fs.is_dir(base), "private folder")
+   def src = base + "/Notes v1"
+   def dest = base + "/target"
+   def tree = src + "/documents"
+   def first = tree + "/café.txt"
+   def other = base + "/@notes.txt"
+   def payload = "alpha β"
+   assert(is_ok(fs.make_dir(src)) && is_ok(fs.make_dir(tree)) && is_ok(fs.make_dir(dest)), "fixture folders")
+   defer {
+      _ = run_capture("/usr/bin/rm", ["-rf", "--", base], nil, false)
+   }
+   assert(is_ok(file_write(first, payload)) && is_ok(file_write(other, "two")), "contents")
+   _ = run_capture("ln", ["-s", "documents/café.txt", src + "/ref"], nil, false)
+   def rows = [["Notes v1", src, "", true, false]]
+   def q = jobs.batch(rows, dest, false)
+   assert(settle(q) == "done", "copy tree")
+   assert(unwrap(file_read(dest + "/Notes v1/documents/café.txt")) == payload, "folder content")
+   assert(proc.readlink(dest + "/Notes v1/ref") == "documents/café.txt", "copy link without dereferencing")
+   def again = jobs.batch(rows, dest, false)
+   assert(settle(again) == "conflict" && !jobs.can_replace(again), "never replace a folder")
+   jobs.resolve_conflict(again, "keep")
+   assert(settle(again) == "done" && fs.is_dir(dest + "/Notes v1 (1)"), "keep both")
+   def nested = jobs.batch(rows, tree, false)
+   assert(settle(nested) == "failed" && !fs.is_dir(tree + "/Notes v1"), "nested copy refused")
+   def alias = base + "/alias"
+   _ = run_capture("ln", ["-s", tree, alias], nil, false)
+   assert(settle(jobs.batch(rows, alias, false)) == "failed", "nested via symlink refused")
+   if stage.archive_tool() {
+      ;; Use real compression so cancellation runs while the helper is writing.
+      if proc.kv_int(proc.read("/proc/self/io", 512), "wchar", -1) >= 0 {
+         def large = base + "/large"
+         def fixture = run_capture("/usr/bin/dd", ["if=/dev/urandom", "of=" + large, "bs=1M", "count=16"], nil, false)
+         assert(fixture.get("code") == 0, "archive cancellation fixture")
+         def pending = jobs.archive([["large", large, "", false, false]], false)
+         def until = ticks() + 20000000000
+         mut written = 0
+         while ticks() < until && jobs.advance(pending) == "running" {
+            written = int(pending.get("worker").get("done", 0))
+            if written > 0 { break }
+            msleep(2)
+         }
+         jobs.stop(pending)
+         assert(settle(pending) == "canceled" && written > 0, "cancel after helper progress")
+         assert(file_exists(large) && !file_exists(large + ".zip"), "keep source and discard partial output")
+      }
+      def zip = jobs.archive([rows[0], ["@notes.txt", other, "", false, false]], false)
+      assert(settle(zip) == "done", "create ZIP")
+      def bundle = [["Archive.zip", base + "/Archive.zip", "", false, false]]
+      def extract = jobs.archive(bundle, true)
+      assert(settle(extract) == "done", "extract ZIP")
+      def out = base + "/Archive (extracted)"
+      assert(unwrap(file_read(out + "/Notes v1/documents/café.txt")) == payload, "nested round trip")
+      assert(unwrap(file_read(out + "/@notes.txt")) == "two", "literal member names")
+      assert(settle(jobs.archive(bundle, true)) == "conflict", "preserve extracted folder")
+      def bad = jobs.archive([["@notes.txt", other, "", false, false]], true)
+      assert(settle(bad) == "failed" && !file_exists(base + "/@notes (extracted)"), "failed extraction unpublished")
+   }
+   def to = base + "/other"
+   _ = fs.make_dir(to)
+   assert(settle(jobs.batch(rows, to, true)) == "done" && !fs.is_dir(src), "move folder")
+   assert(unwrap(file_read(to + "/Notes v1/documents/café.txt")) == payload, "move content")
+   if fs.is_dir("/dev/shm") {
+      def tmp = run_capture("mktemp", ["-d", "/dev/shm/ny-files-XXXXXX"], nil, false)
+      if tmp.get("code") == 0 {
+         def dir = str.strip(tmp.get("stdout"))
+         def moved = dir + "/@notes.txt"
+         defer { _ = file_remove(moved) _ = fs.remove_dir(dir) }
+         _ = run_capture("touch", ["-t", "200301010101", other], nil, false)
+         _ = run_capture("chmod", ["751", other], nil, false)
+         def before = run_capture("stat", ["-c", "%Y %a", other]).get("stdout")
+         def move = jobs.batch([["@notes.txt",other,"",false,false]], dir, true)
+         assert(settle(move) == "done" && !file_exists(other) && unwrap(file_read(moved)) == "two", "cross-device move")
+         assert(run_capture("stat", ["-c", "%Y %a", moved]).get("stdout") == before, "mtime and mode")
+      }
+   }
+   for dir in [base, dest, tree, to] {
+      for name in fs.list_dir(dir) { assert(!str.startswith(name, ".ny-stage-"), "no leftover staging folders") }
+   }
+}
+if ops.supported() { exercise() }
+print("FILES-FOLDERS-OK")
+NY
+}

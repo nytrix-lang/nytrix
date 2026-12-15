@@ -1,0 +1,70 @@
+shape files_model {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-MODEL-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read, msleep, ticks)
+use core.checksum as crc
+use core.os.atomic as atom
+use core.os.ui.render.viewer.files.geometry as geo
+use core.os.ui.render.viewer.files.turntable as orbit
+
+def quad = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n"
+assert(geo.decode(quad, "quad.obj").get("triangles") == 2, "fan")
+assert(geo.decode(quad + "f 2 3 9\n", "broken.obj").len == 0, "indices")
+def stl = "solid s\nfacet normal 0 0 1\nouter loop\n vertex 0 0 0\n vertex 1 0 0\n vertex 0 1 0\nendloop\nendfacet\nendsolid\n"
+assert(geo.decode(stl, "sample.stl").get("triangles") == 1, "ASCII STL")
+def buf = bytes_new_raw(135)
+memset(buf, 0, 135)
+store32(buf, 1, 80)
+store32_f32(buf, 1.0, 108)
+store32_f32(buf, 1.0, 124)
+assert(geo.decode(init_str(buf, 134), "mesh.stl").get("triangles") == 1, "binary STL")
+def gltf = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"count\":3,\"componentType\":5126,\"type\":\"VEC3\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"nodes\":[{\"mesh\":0}]}"
+assert(geo.decode(gltf, "example.gltf").get("triangles") == 1, "embedded glTF")
+def cow = unwrap(file_read("etc/assets/models/test/Cow.glb"))
+def model = geo.decode(cow, "Cow.glb")
+assert(model.get("triangles") == 5804, "indexed GLB")
+def points = model.get("points")
+def a = orbit.render(points, 0.55, 0.22, 1.0)
+def b = orbit.render(points, 1.60, 0.78, 1.0)
+assert(crc.crc32(a.get("data")) != crc.crc32(b.get("data")), "orbit changes pixels")
+for img in [a, b] {
+   def pixels = img.get("data")
+   mut count = 0
+   mut i = 3
+   while i < pixels.len {
+      if load8(pixels, i) > 0 {
+         def x = int(i / 4) % orbit.edge
+         def y = int(i / (orbit.edge * 4))
+         assert(x > 4 && y > 4 && x < orbit.edge - 4 && y < orbit.edge - 4, "fitted model remains in bounds")
+         count += 1
+      }
+      i += 4
+   }
+   assert(count > 12000, "solid model")
+}
+def stop = atom.atomic_i64()
+atom.atomic_store(stop, 1)
+assert(orbit.render(points, 0.0, 0.0, 1.0, stop).len == 0, "cancel")
+atom.atomic_free(stop)
+def state = dict(24)
+state["yaw"] = 0.8
+state["tilt"] = 0.2
+state["magnify"] = 1.0
+assert(orbit.launch(state, points), "rotate worker")
+def deadline = ticks() + 10000000000
+while state.get("rotation") && ticks() < deadline {
+   assert(!orbit.poll(state, true), "discard previous selection")
+   msleep(1)
+}
+assert(!state.get("rotation"), "joined")
+orbit.close(state)
+print("FILES-MODEL-OK")
+NY
+}

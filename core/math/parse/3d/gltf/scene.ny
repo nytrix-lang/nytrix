@@ -73,40 +73,62 @@ fn gltf_scene_punctual_lights(any gltf_data, any overrides=0, any posed_mats=0, 
    def khr_lights = is_dict(exts) ? exts.get("KHR_lights_punctual", 0) : 0
    def lights = is_dict(khr_lights) ? khr_lights.get("lights", 0) : 0
    def nodes = g.get("nodes", 0)
-   if !is_list(lights) || !is_list(nodes) { return [] }
+   if !is_list(lights) || lights.len == 0 || !is_list(nodes) { return [] }
    def nodes_n = nodes.len
    def lights_n = lights.len
-   mut node_world_mats = dict(max(16, nodes_n * 2))
-   def vis_map = is_dict(posed_vis) ? posed_vis : gltf_resolve_node_visibility(gltf_data, overrides)
+   mut light_nodes = gltf_data.get("__light_nodes", 0)
+   if !is_list(light_nodes) {
+      mut collected = []
+      mut ci = 0
+      while ci < nodes_n {
+         def cnode = nodes[ci]
+         def cext = is_dict(cnode) ? cnode.get("extensions", 0) : 0
+         def clref = is_dict(cext) ? cext.get("KHR_lights_punctual", 0) : 0
+         def lidx = is_dict(clref) ? int(clref.get("light", -1)) : -1
+         if lidx >= 0 && lidx < lights_n {
+            collected = collected.append([ci, lidx])
+         }
+         ci += 1
+      }
+      light_nodes = collected
+      gltf_data["__light_nodes"] = light_nodes
+   }
+   if light_nodes.len == 0 { return [] }
+   def has_vis = is_dict(posed_vis) || gltf_has_node_visibility(gltf_data, overrides)
+   def vis_map = is_dict(posed_vis) ? posed_vis : (has_vis ? gltf_resolve_node_visibility(gltf_data, overrides) : 0)
    def scenes = g.get("scenes")
    def scene_idx = shr._gltf_active_scene_idx(g, gltf_data)
+   mut node_world_mats = 0
    if is_dict(posed_mats) && is_dict(overrides) {
       node_world_mats = posed_mats
-   } elif is_list(scenes) && scene_idx >= 0 && scene_idx < scenes.len {
-      def scene = scenes.get(scene_idx)
-      def roots = scene.get("nodes")
-      if is_list(roots) {
-         def roots_n = roots.len
-         def id = gltf_math.mat4_identity()
-         if is_dict(overrides) {
-            node_world_mats = anim.gltf_rebuild_animated_mats(gltf_data, overrides)
-         } else {
-            mut ri = 0
-            while ri < roots_n {
-               node_world_mats = _gltf_build_node_world_mats(g, int(roots[ri]), id, node_world_mats)
-               ri += 1
+   } else {
+      node_world_mats = dict(max(16, nodes_n * 2))
+      if is_list(scenes) && scene_idx >= 0 && scene_idx < scenes.len {
+         def scene = scenes.get(scene_idx)
+         def roots = scene.get("nodes")
+         if is_list(roots) {
+            def roots_n = roots.len
+            def id = gltf_math.mat4_identity()
+            if is_dict(overrides) {
+               node_world_mats = anim.gltf_rebuild_animated_mats(gltf_data, overrides)
+            } else {
+               mut ri = 0
+               while ri < roots_n {
+                  node_world_mats = _gltf_build_node_world_mats(g, int(roots[ri]), id, node_world_mats)
+                  ri += 1
+               }
             }
          }
       }
    }
    mut out = []
-   mut i = 0
-   while i < nodes_n {
-      def node = nodes[i]
-      if !vis_map.get(i, true) { i += 1 continue }
-      def node_ext = is_dict(node) ? node.get("extensions", 0) : 0
-      def lref = is_dict(node_ext) ? node_ext.get("KHR_lights_punctual", 0) : 0
-      def light_idx = is_dict(lref) ? int(lref.get("light", -1)) : -1
+   mut li = 0
+   def ln = light_nodes.len
+   while li < ln {
+      def pair = light_nodes[li]
+      def int i = int(pair[0])
+      def int light_idx = int(pair[1])
+      if is_dict(vis_map) && !vis_map.get(i, true) { li += 1 continue }
       if light_idx >= 0 && light_idx < lights_n && (is_list(node_world_mats.get(i, 0)) || !is_list(scenes) || scenes.len == 0) {
          def light = lights.get(light_idx, 0)
          def world_m = node_world_mats.get(i, gltf_math.mat4_identity())
@@ -124,7 +146,7 @@ fn gltf_scene_punctual_lights(any gltf_data, any overrides=0, any posed_mats=0, 
          }
          out = out.append(rec)
       }
-      i += 1
+      li += 1
    }
    out
 }

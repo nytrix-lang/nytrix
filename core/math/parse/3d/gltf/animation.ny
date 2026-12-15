@@ -1481,7 +1481,7 @@ fn gltf_sample_animation(any gltf_data, int anim_idx, f64 time_sec, bool node_li
    def channels_n = is_list(channels) ? channels.len : 0
    def samplers_n = is_list(samplers) ? samplers.len : 0
    def nodes_n = is_list(nodes) ? nodes.len : 0
-   mut overrides = dict(max(16, nodes_n * 2))
+   mut overrides = dict(max(16, channels_n * 4 + 8))
    mut ci = 0
    while ci < channels_n {
       def ch = channels.get(ci)
@@ -1601,6 +1601,52 @@ fn gltf_apply_morph_weights(any gltf_data, any overrides) list {
    def nodes_n = nodes.len
    def meshes_n = meshes.len
    mut changed = false
+   def ov_nodes = overrides.get("__nodes", 0)
+   if is_list(ov_nodes) {
+      def ov_n = ov_nodes.len
+      if ov_n <= 0 { return [gltf_data, false] }
+      mut oi = 0
+      while oi < ov_n {
+         def node_ov = ov_nodes[oi]
+         if is_dict(node_ov) {
+            def w = node_ov.get("W", 0)
+            if is_list(w) {
+               def ni = int(node_ov.get("node", -1))
+               if ni >= 0 && ni < nodes_n {
+                  mut node = nodes[ni]
+                  if is_dict(node) {
+                     def mesh_idx = int(node.get("mesh", -1))
+                     if mesh_idx >= 0 && mesh_idx < meshes_n {
+                        def w_n = w.len
+                        mut out_w = list(w_n)
+                        mut wi = 0
+                        mut same = false
+                        def old_w = node.get("weights", 0)
+                        if is_list(old_w) && old_w.len == w_n { same = true }
+                        while wi < w_n {
+                           def next_w = float(w[wi])
+                           __store_item_fast(out_w, wi, next_w)
+                           if same && abs(float(old_w.get(wi, 0.0)) - next_w) > 0.00001 { same = false }
+                           wi += 1
+                        }
+                        __list_set_len(out_w, w_n)
+                        if !same {
+                           node["weights"] = out_w
+                           nodes[ni] = node
+                           changed = true
+                        }
+                     }
+                  }
+               }
+            }
+         }
+         oi += 1
+      }
+      if !changed { return [gltf_data, false] }
+      g["nodes"] = nodes
+      gltf_data["gltf"] = g
+      return [gltf_data, true]
+   }
    mut ni = 0
    while ni < nodes_n {
       mut node = nodes[ni]
@@ -1793,7 +1839,6 @@ fn gltf_rebuild_animated_mats(any gltf_data, any overrides, bool reuse=false) di
    if !is_dict(overrides) { return dict(0) }
    def nodes = g.get("nodes", 0)
    def nodes_n = is_list(nodes) ? nodes.len : 0
-   mut node_world_mats = dict(max(16, nodes_n * 2))
    def base_local_mats = shr._gltf_node_local_mats(g)
    def ov_nodes_all = overrides.get("__nodes", 0)
    def scenes_all = g.get("scenes")
@@ -1805,6 +1850,7 @@ fn gltf_rebuild_animated_mats(any gltf_data, any overrides, bool reuse=false) di
          return _gltf_rebuild_animated_mats_incremental(gltf_data, nodes, base_local_mats, active_roots, ov_nodes_all, overrides, reuse)
       }
    }
+   mut node_world_mats = dict(max(16, nodes_n * 2))
    mut world_list = list(nodes_n)
    if nodes_n > 0 { __list_set_len(world_list, nodes_n) }
    mut wi = 0

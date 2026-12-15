@@ -1,0 +1,82 @@
+shape files_preview {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-PREVIEW-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os (msleep, ticks)
+use core.os.ui.font.freetype as ft
+use core.os.ui.render.viewer.files.preview as preview
+fn result(dict state) dict {
+   def deadline = ticks() + 15000000000
+   while ticks() < deadline {
+      def item = preview.poll(state)
+      if item.len > 0 { return item }
+      msleep(4)
+   }
+   panic("preview timed out")
+}
+def state = preview.create()
+preview.request(state, "etc/assets/images/prototype/prototype_grid_dark_large.png")
+def png = result(state)
+assert(png.get("kind") == "Image" && png.get("width") > 0, "PNG decode")
+preview.request(state, "etc/assets/images/icons/folder.svg")
+def icon = result(state)
+assert(icon.get("kind") == "Image" && icon.get("width") == 1024, "high-resolution SVG decode")
+icon["mode"] = 2
+preview.request(state, "etc/assets/images/icons/folder.svg")
+def cached = result(state)
+assert(state.get("hit") && cached.get("mode", 0) == 0 && cached.get("width") == 1024, "cache excludes UI state")
+if ft.available() {
+   preview.request(state, "etc/assets/fonts/jetbrains.ttf")
+   def face = result(state)
+   assert(face.get("kind") == "Font" && face.get("glyphs") > 100, "scalable font")
+   def pixels = face.get("image").get("data")
+   mut count = 0
+   mut top = 0
+   mut bottom = 0
+   mut off = 3
+   while off < pixels.len {
+      if load8(pixels, off) > 0 {
+         count += 1
+         if off < 1200000 { top += 1 }
+         if off > 3000000 { bottom += 1 }
+      }
+      off += 64
+   }
+   assert(top > 200 && bottom > 200 && count < 50000, "visible specimen")
+}
+preview.request(state, "etc/assets/fonts/jetbrains.ttf", true)
+def binary = result(state)
+assert(binary.get("kind") == "Hex" && binary.get("lines").len == 256 && binary.get("limited"), "bounded hex")
+preview.request(state, "etc/assets/images/prototype/prototype_grid_dark_large.png")
+preview.cancel(state)
+preview.request(state, "etc/labs/manager.ny")
+def source = result(state)
+assert(source.get("kind") == "Text" && source.get("lines")[0] == "#!/usr/bin/env ny", "latest request wins")
+assert(source.get("runs").len == source.get("lines").len, "highlight source")
+mut colored = false
+mut index = 0
+for row in source.get("runs") {
+   mut parts = []
+   for run in row {
+      parts = parts.append(run[0])
+      if run[1] == "accent" { colored = true }
+   }
+   def str original = source.get("lines")[index]
+   assert(str.join(parts, "") == original, "preserve all source bytes")
+   index += 1
+}
+assert(colored, "tokens use theme colors")
+preview.request(state, "etc/labs/does-not-exist")
+assert(result(state).contains("error"), "unreadable file")
+preview.close(state)
+assert(preview.poll(state).len == 0, "release")
+print("FILES-PREVIEW-OK")
+NY
+}

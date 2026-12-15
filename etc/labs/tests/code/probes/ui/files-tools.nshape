@@ -1,0 +1,42 @@
+shape files_tools {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-TOOLS-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.render.viewer.files.system as tasks
+use core.os.ui.render.viewer.files.effects as effects
+use core.os.ui.render.postfx as fx
+use core.os.ui.window.consts as key
+
+#linux {
+   def keys = [key.KEY_F1, key.KEY_F2, key.KEY_F3, key.KEY_F4, key.KEY_F6, key.KEY_F7, key.KEY_F9, key.KEY_F10, key.KEY_F11]
+   mut i = 0
+   while i < keys.len {
+      tasks.system_input(key.EVENT_KEY_PRESSED, {"key":keys[i]})
+      assert(tasks.system_page() == i, "System shortcut " + to_str(i))
+      i += 1
+   }
+   tasks.system_suspend()
+   tasks.system_close()
+} #endif
+effects.init_effects()
+effects.effect_key(key.KEY_0)
+assert(fx.enabled_mask() == 0, "clear all")
+for k in [key.KEY_1, key.KEY_2, key.KEY_3, key.KEY_4, key.KEY_5, key.KEY_6, key.KEY_7, key.KEY_8] {
+   effects.effect_key(k)
+}
+assert(fx.enabled_mask() == 255, "all effects")
+effects.effect_key(key.KEY_TAB)
+assert(!effects.panel_visible(), "hide panel")
+effects.toggle_panel()
+assert(effects.panel_visible(), "show panel")
+effects.effect_key(key.KEY_0)
+assert(fx.enabled_mask() == 0, "disable all")
+print("FILES-TOOLS-OK")
+NY
+}

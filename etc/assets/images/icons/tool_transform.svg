@@ -1,4 +1,4 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
   <title>Tool transform</title>
-  <path fill="none" stroke="#bed1e4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 3V13L4 20 M12 13L21 19 M9 6L12 3L15 6 M4 15V20H9 M16 20L21 19L20 14"/>
+  <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 3V13L4 20 M12 13L21 19 M9 6L12 3L15 6 M4 15V20H9 M16 20L21 19L20 14"/>
 </svg>

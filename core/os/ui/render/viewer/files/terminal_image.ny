@@ -1,14 +1,7 @@
-#!/usr/bin/env ny
-
-;; Keywords: cli terminal image graphics braille unicode ansi
-;; Img - native terminal image renderer
-;; Modes: braille (2x4), block (2x2), half (1x2), ascii.
-;; Colors: TrueColor, ANSI 256, monochrome.
-;; Usage: ny img.ny [options] IMAGE
-;;        ny img.ny --help
-
+;; Image sampling and terminal cell rendering for Manager and Quick Look.
+module core.os.ui.render.viewer.files.terminal_image(run_image, ascii_preview)
 use core
-use core.os (argv, env, exit)
+use core.os (env)
 use core.os.sys (sys_ioctl)
 use core.math.parse.img as image
 use core.str as txt
@@ -18,7 +11,7 @@ def blocks = [" ","▘","▝","▀","▖","▌","▞","▛","▗","▚","▐","�
 def halves = [" ","▀","▄","█"]
 def ramp = " .:-=+*#%@"
 def bayer = [0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5]
-def esc = txt.chr(27) + "["
+def esc = "\x1b["
 
 fn lo(int a,int b) int { a < b ? a : b }
 fn hi(int a,int b) int { a > b ? a : b }
@@ -149,7 +142,7 @@ fn ansi(int p,bool fg,str colors) str {
    if colors == "256" { return prefix+"5;"+to_str(palette(p))+"m" }
    prefix+"2;"+to_str(red(p))+";"+to_str(green(p))+";"+to_str(blue(p))+"m"
 }
-fn render(any im,int w,int h,str mode,str colors,int threshold,bool invert,bool dither,int bg) int {
+fn render(any im,int w,int h,str mode,str colors,int threshold,bool invert,bool dither,int bg,any output=nil) int {
    def iw=int(im.get("width",0))
    def ih=int(im.get("height",0))
    def ch=int(im.get("channels",4))
@@ -197,13 +190,15 @@ fn render(any im,int w,int h,str mode,str colors,int threshold,bool invert,bool 
          }
       }
       if colors != "none" && mode != "ascii" { row=txt.builder_append(row,esc+"0m") }
-      print(txt.builder_to_str(row))
+      def line=txt.builder_to_str(row)
+      if is_dict(output) { output["lines"]=output.get("lines").append(line) }
+      else { print(line) }
       txt.builder_free(row)
    }
    0
 }
 fn usage() {
-   print("img [options] IMAGE\n  -m, --mode braille|block|half|ascii\n  -c, --colors auto|full|256|none\n  -w, --width COLS\n  -H, --height ROWS\n  -t, --threshold 0..255\n  -i, --invert       invert monochrome\n  -d, --dither       ordered monochrome dithering\n  --bg black|white   alpha compositing\n  --selftest\n  -h, --help")
+   print("manager img [options] IMAGE\n  -m, --mode braille|block|half|ascii\n  -c, --colors auto|full|256|none\n  -w, --width COLS\n  -H, --height ROWS\n  -t, --threshold 0..255\n  -i, --invert       invert monochrome\n  -d, --dither       ordered monochrome dithering\n  --bg black|white   alpha compositing\n  --selftest\n  -h, --help")
 }
 fn fail(str msg) int { eprint("img: "+msg) 2 }
 fn selftest() int {
@@ -222,6 +217,7 @@ fn selftest() int {
    def solid=fit(p,8)
    assert(solid.get(0) == 0 && solid.get(2) == 0x123456,"solid color")
    assert(palette(0xff) == 196,"red palette")
+   assert(ansi(0xff,true,"256") == txt.chr(27)+"[38;5;196m","ANSI color escape")
    store32(p,0xff0000ff,0)
    store32(p,0xff000000,4)
    assert(sample(p,2,1,4,0,0,1,1,0) == 128,"area filter")
@@ -230,7 +226,7 @@ fn selftest() int {
    print("img: selftest passed")
    0
 }
-fn main() int {
+fn run_image(list args) int {
    def term=terminal()
    mut w=int(term.get(0))
    mut h=int(term.get(1))
@@ -244,19 +240,19 @@ fn main() int {
    mut i=1
    mut explicitw=false
    mut explicith=false
-   while i < argc() {
-      def a=str(argv(i))
+   while i < args.len {
+      def a=to_str(args[i])
       if a == "-h" || a == "--help" { usage() return 0 }
       if a == "--selftest" { return selftest() }
       if a == "-i" || a == "--invert" { invert=true }
       elif a == "-d" || a == "--dither" { dither=true }
       elif a == "--" {
-         if i+1 >= argc() || path != "" { return fail("expected image after --") }
-         i+=1 path=str(argv(i))
+         if i+1 >= args.len || path != "" { return fail("expected image after --") }
+         i+=1 path=to_str(args[i])
       } elif a == "-w" || a == "--width" || a == "-H" || a == "--height" || a == "-m" || a == "--mode" || a == "-c" || a == "--colors" || a == "-t" || a == "--threshold" || a == "--bg" {
-         if i+1 >= argc() { return fail("missing value for "+a) }
+         if i+1 >= args.len { return fail("missing value for "+a) }
          i+=1
-         def v=str(argv(i))
+         def v=to_str(args[i])
          if a == "-w" || a == "--width" { if !txt.ascii_all_digit(v) { return fail("invalid width") } w=txt.atoi(v) explicitw=true }
          elif a == "-H" || a == "--height" { if !txt.ascii_all_digit(v) { return fail("invalid height") } h=txt.atoi(v) explicith=true }
          elif a == "-m" || a == "--mode" { mode=v }
@@ -288,4 +284,14 @@ fn main() int {
    if w > 4096 || h > 4096 || w*h > 1000000 { return fail("output too large; specify smaller dimensions") }
    render(im,w,h,mode,colors,threshold,invert,dither,bg)
 }
-exit(main())
+
+fn ascii_preview(dict im, int cols=80, int rows=32) list {
+   def iw=int(im.get("width",0))
+   def ih=int(im.get("height",0))
+   if iw < 1 || ih < 1 { return [] }
+   def w=clip((2*rows*iw+ih/2)/ih,1,cols)
+   def h=clip((w*ih+iw)/(2*iw),1,rows)
+   def output={"lines":[]}
+   _ = render(im,w,h,"ascii","none",128,false,false,0,output)
+   output.get("lines")
+}

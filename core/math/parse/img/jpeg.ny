@@ -8,11 +8,12 @@
 ;; References:
 ;; - core.math.parse.img
 ;; - core.math.parse
-module core.math.parse.img.jpeg(encode, decode)
+module core.math.parse.img.jpeg(encode, decode, decode_bounded)
 use core
 use core.dict
 use core.math
 use core.os (file_read)
+use core.os.atomic as atom
 use core.math.bin as pbin
 use core.str as str
 use core.common as common
@@ -101,7 +102,7 @@ fn _jd_load_turbo() bool {
    true
 }
 
-fn _jpeg_decode_turbo(any data) any {
+fn _jpeg_decode_turbo(any data, int max_pixels) any {
    "Decodes through the system libjpeg-turbo(NYTRIX_C_LIB route only)."
    if !_jd_load_turbo() { return 0 }
    def handle = ffi.any0(_jd_fn_init)
@@ -114,7 +115,7 @@ fn _jpeg_decode_turbo(any data) any {
    def hdr_res = ffi.any7(_jd_fn_header, handle, _raw_ptr(data), data.len, hdr, hdr + 4, hdr + 8, hdr + 12)
    def w, h = load32(hdr, 0), load32(hdr, 4)
    free(hdr)
-   if (int(hdr_res) & 4294967295) != 0 || w <= 0 || h <= 0 || w > 32768 || h > 32768 {
+   if (int(hdr_res) & 4294967295) != 0 || w <= 0 || h <= 0 || w > 32768 || h > 32768 || w * h > max_pixels {
       ffi.any1(_jd_fn_destroy, handle)
       return 0
    }
@@ -624,7 +625,7 @@ fn _jd_decode_ac_refine(int c, int bi, ptr act, int ss, int se, int al) any {
    0
 }
 
-fn _jd_decode_scan(int ss, int se, int ah, int al, bool progressive, int restart, int mcux, int mcuy) bool {
+fn _jd_decode_scan(int ss, int se, int ah, int al, bool progressive, int restart, int mcux, int mcuy, ptr stop) bool {
    _jd_run_bad = false
    _jd_rst_n = 0
    _jd_reset_bits()
@@ -647,6 +648,7 @@ fn _jd_decode_scan(int ss, int se, int ah, int al, bool progressive, int restart
       if (!progressive || ss != 0) && !act { return false }
       mut int by = 0
       while by < hib {
+         if stop && atom.atomic_load(stop) != 0 { return false }
          mut int bx = 0
          while bx < wib {
             if restart > 0 && mcu_count > 0 && mcu_count % restart == 0 {
@@ -680,6 +682,7 @@ fn _jd_decode_scan(int ss, int se, int ah, int al, bool progressive, int restart
    }
    mut int my = 0
    while my < mcuy {
+      if stop && atom.atomic_load(stop) != 0 { return false }
       mut int mx = 0
       while mx < mcux {
          if restart > 0 && mcu_count > 0 && mcu_count % restart == 0 {
@@ -1067,7 +1070,7 @@ fn _ja_block(int c, int bi, int ss, int se, int ah, int al, bool progressive) {
    }
 }
 
-fn _ja_decode_scan(int ss, int se, int ah, int al, bool progressive, int restart, int mcux, int mcuy) bool {
+fn _ja_decode_scan(int ss, int se, int ah, int al, bool progressive, int restart, int mcux, int mcuy, ptr stop) bool {
    _ja_at_marker = false
    _ja_reset_scan_state(ss, ah, progressive)
    mut int mcu_count = 0
@@ -1078,6 +1081,7 @@ fn _ja_decode_scan(int ss, int se, int ah, int al, bool progressive, int restart
       def int bw = _cg(c, _C_BW)
       mut int by = 0
       while by < hib {
+         if stop && atom.atomic_load(stop) != 0 { return false }
          mut int bx = 0
          while bx < wib {
             if restart > 0 && mcu_count > 0 && mcu_count % restart == 0 { _ja_restart(ss, ah, progressive) }
@@ -1091,6 +1095,7 @@ fn _ja_decode_scan(int ss, int se, int ah, int al, bool progressive, int restart
    }
    mut int my = 0
    while my < mcuy {
+      if stop && atom.atomic_load(stop) != 0 { return false }
       mut int mx = 0
       while mx < mcux {
          if restart > 0 && mcu_count > 0 && mcu_count % restart == 0 { _ja_restart(ss, ah, progressive) }
@@ -1254,7 +1259,7 @@ fn _jd_clamp255(int v) int {
    v
 }
 
-fn _jd_decode_native(any data) any {
+fn _jd_decode_native(any data, int max_pixels, ptr stop) any {
    _jd_data = __any_to_cstr(data)
    _jd_len = data.len
    if !_jd_nat {
@@ -1347,7 +1352,7 @@ fn _jd_decode_native(any data) any {
          height = _jd_u16(body + 1)
          width = _jd_u16(body + 3)
          def int nf = load8(_jd_data, body + 5)
-         if width <= 0 || height <= 0 || width > 32768 || height > 32768 || (nf != 1 && nf != 3 && nf != 4) || seg < 8 + nf * 3 {
+         if width <= 0 || height <= 0 || width > 32768 || height > 32768 || width * height > max_pixels || (nf != 1 && nf != 3 && nf != 4) || seg < 8 + nf * 3 {
             ok = false
             break
          }
@@ -1535,8 +1540,8 @@ fn _jd_decode_native(any data) any {
             }
          }
          _jd_pos = seg_end
-         def bool scanned = arith ? _ja_decode_scan(ss, se, ah, al, progressive, restart, mcux, mcuy)
-         : _jd_decode_scan(ss, se, ah, al, progressive, restart, mcux, mcuy)
+         def bool scanned = arith ? _ja_decode_scan(ss, se, ah, al, progressive, restart, mcux, mcuy, stop)
+         : _jd_decode_scan(ss, se, ah, al, progressive, restart, mcux, mcuy, stop)
          if !scanned {
             ok = false
             break
@@ -1572,6 +1577,7 @@ fn _jd_decode_native(any data) any {
             def int wib = _cg(c, _C_WIB)
             mut by = 0
             while by < hib {
+               if stop && atom.atomic_load(stop) != 0 { ok = false break }
                mut bx = 0
                while bx < wib {
                   _jd_idct_block(coef, (by * bw + bx) * 64, qt, ws, plane, by * 8 * stride + bx * 8, stride)
@@ -1614,6 +1620,7 @@ fn _jd_decode_native(any data) any {
    def int nc = _jd_nc
    mut y = 0
    while y < height {
+      if stop && atom.atomic_load(stop) != 0 { break }
       _jd_up_row(0, y, maxh, maxv, width, r0)
       def ob = y * width * 4
       if nc == 1 {
@@ -1674,15 +1681,22 @@ fn _jd_decode_native(any data) any {
    free(r0, r1, r2, r3)
    _jd_free_frame()
    _jd_data = 0
+   if y != height { free(pix) return 0 }
    _jd_result(init_str(pix, pix_len), width, height)
 }
 
 fn decode(any data) any {
    "Decodes a baseline or progressive JPEG byte string into an RGBA image dictionary."
+   decode_bounded(data, 32768 * 32768)
+}
+
+fn decode_bounded(any data, int max_pixels, ptr stop=0) any {
+   "Reject oversized frames before allocating coefficient or RGBA buffers."
+   if max_pixels < 1 || (stop && atom.atomic_load(stop) != 0) { return 0 }
    if !is_str(data) || data.len < 4 { return 0 }
    if load8(data, 0) != 255 || load8(data, 1) != 216 { return 0 }
-   if _jd_c_lib("turbojpeg") { return _jpeg_decode_turbo(data) }
-   _jd_decode_native(data)
+   if _jd_c_lib("turbojpeg") { return _jpeg_decode_turbo(data, max_pixels) }
+   _jd_decode_native(data, max_pixels, stop)
 }
 
 fn _m_hm(list b, list val_list) list {

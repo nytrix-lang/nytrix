@@ -3,7 +3,7 @@
 ;; References:
 ;; - https://www.rfc-editor.org/rfc/rfc1321
 ;; - https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf
-module core.math.hash(crc32, adler32, fnv1a, xxh32, sha1, md5, md5_bytes, md5_into, sha256, sha256_into, sha512, sha512_into, sha512_bytes, sha384, sha384_bytes, sha384_hex, sha384_into, sha384_hmac, digest_mem, ripemd160_bytes, ripemd160_hex, sha3_256, sha3_512, blake2s, sha256_hex, sha256_bytes, sha256_hmac, sha256_hmac_bytes, pbkdf2_sha256, md5_hmac, md4_bytes, md4_hex, ntlm_hash, dcc_hash, dcc2_hash, native_available, native_backend_name, native_last_error, md5_padding, sha1_padding, sha256_padding, birthday, rainbow, length_extension, hash_dict_crack, hash_brute_crack)
+module core.math.hash(crc32, adler32, fnv1a, xxh32, sha1, md5, md5_bytes, md5_into, sha256, sha256_start, sha256_finish, sha256_into, sha512, sha512_into, sha512_bytes, sha384, sha384_bytes, sha384_hex, sha384_into, sha384_hmac, digest_mem, ripemd160_bytes, ripemd160_hex, sha3_256, sha3_512, blake2s, sha256_hex, sha256_bytes, sha256_hmac, sha256_hmac_bytes, pbkdf2_sha256, md5_hmac, md4_bytes, md4_hex, ntlm_hash, dcc_hash, dcc2_hash, native_available, native_backend_name, native_last_error, md5_padding, sha1_padding, sha256_padding, birthday, rainbow, length_extension, hash_dict_crack, hash_brute_crack)
 use core
 use core.mem (zalloc, zalloc_size, malloc, free, memcpy, __copy_mem)
 use core.math.bin (
@@ -175,15 +175,17 @@ fn _hash_simmd_digest_bytes(any data) any {
          copy_i += 1
       }
    }
-   store8(msg, 128, msg_len)
-   def bit_len = msg_len * 8
-   mut i = 7
-   while i >= 0 {
-      store8(msg, (bit_len >> (i * 8)) & 255, total_len - 8 + (7 - i))
-      i -= 1
-   }
-   def state = zalloc(32)
+   def state = sha256_start()
    if !state { free(msg) return nil }
+   def result = sha256_finish(state, msg, msg_len, msg_len)
+   free(msg, state)
+   result
+}
+
+fn sha256_start() ptr {
+   "Create a SHA-256 compression state. The caller frees it after finishing or canceling."
+   def state = malloc(32)
+   if !state { return 0 }
    store32(state, 0x6a09e667, 0)
    store32(state, 0xbb67ae85, 4)
    store32(state, 0x3c6ef372, 8)
@@ -192,7 +194,21 @@ fn _hash_simmd_digest_bytes(any data) any {
    store32(state, 0x9b05688c, 20)
    store32(state, 0x1f83d9ab, 24)
    store32(state, 0x5be0cd19, 28)
-   simmd.sha256_blocks(state, msg, total_len / 64)
+   state
+}
+
+fn sha256_finish(ptr state, ptr tail, int used, int total) list {
+   "Finalize after complete 64-byte blocks. Reserve used + 72 writable bytes at tail."
+   if !state || !tail || used < 0 || total < used || (total - used) % 64 != 0 { return [] }
+   def padded = ((used + 72) / 64) * 64
+   memset(ptr_add(tail, used), 0, padded - used)
+   store8(tail, 128, used)
+   mut i = 0
+   while i < 8 {
+      store8(tail, ((total * 8) >> (i * 8)) & 255, padded - 1 - i)
+      i += 1
+   }
+   _ = simmd.sha256_blocks(state, tail, padded / 64)
    mut result = list(32)
    __list_set_len(result, 32)
    mut k = 0
@@ -205,7 +221,6 @@ fn _hash_simmd_digest_bytes(any data) any {
       __store_item_fast(result, base + 3, hi & 255)
       k += 1
    }
-   free(msg, state)
    result
 }
 

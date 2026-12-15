@@ -1,0 +1,51 @@
+shape tbuf_large_buffers_zeroed_and_reusable {
+  family "runtime/memory"
+  generator "regression"
+  features ["ny", "tbuf", "memory", "hugepage"]
+  template ny-test-case
+  flags_matrix "--native-only; --native-only -O3; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "TBUF-LARGE-ZEROED-OK"
+  source ny <<'NY'
+use core
+use core.tbuf
+
+;; Typed buffers of 2 MiB and more are allocated 2 MiB-aligned and zeroed with
+;; MADV_DONTNEED instead of calloc. Memory freed and handed out again must
+;; still read as zero, including the rounded last page of an odd size.
+fn fill_and_check(int n, int round) int {
+   def ptr buf = i64buf_new(n)
+   mut int i = 0
+   mut int nonzero = 0
+   while i < n {
+      if i64buf_load(buf, i) != 0 { nonzero += 1 }
+      i64buf_store(buf, i, i * 7 + round)
+      i += 1
+   }
+   assert(i64buf_load(buf, n - 1) == (n - 1) * 7 + round, "large buffer keeps its last element")
+   free(buf)
+   nonzero
+}
+
+mut int round = 1
+while round <= 4 {
+   assert(fill_and_check(600000, round) == 0, "a large typed buffer starts zeroed, round " + to_str(round))
+   assert(fill_and_check(300001, round) == 0, "an odd-sized large typed buffer starts zeroed")
+   round += 1
+}
+
+def int bytes_n = 2100003
+def ptr bytes = u8buf_new(bytes_n)
+mut int zero_bytes = 0
+mut int k = 0
+while k < bytes_n {
+   if u8buf_load(bytes, k) == 0 { zero_bytes += 1 }
+   k += 1
+}
+assert(zero_bytes == bytes_n, "an odd-sized large byte buffer is zero through its last byte")
+assert(tbuf_len(bytes) == bytes_n, "the byte buffer keeps its length")
+def ptr reals = f64buf_new(300000)
+assert(f64buf_load(reals, 0) == 0.0 && f64buf_load(reals, 299999) == 0.0, "a large f64 buffer starts zeroed")
+print("TBUF-LARGE-ZEROED-OK")
+NY
+}

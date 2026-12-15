@@ -4,9 +4,10 @@
 ;; FLAC and MPEG retain compressed bytes and decode bounded PCM blocks.
 ;; FLAC uses seek points; MPEG restores reservoir/overlap state on backward seeks.
 ;; Vorbis may use optional libsndfile.
-module core.os.sound.stream(open, close, read, read_range, seek, tell, length, format)
+module core.os.sound.stream(read_preview, open, close, read, read_range, seek, tell, length, format)
 use core
 use core.os.sound.wav as wav
+use core.os.atomic as atom
 use core.os.sound.aiff as aiff
 use core.os.sound.au as au
 use core.os.sound.flac as flac
@@ -69,6 +70,33 @@ fn _sf_open(str filename) any {
    {"file": snd, "kind": "sndfile", "frames": frames, "cursor": 0,
       "channels": channels, "rate": rate, "bits": 16,
       "format": [channels, rate, 16], "frame_size": channels * 2}
+}
+
+fn read_preview(str filename, int seconds=15, ptr stop=0) dict {
+   "Read a bounded interleaved S16 preview from a supported libsndfile stream."
+   if seconds < 1 || seconds > 30 { return {} }
+   def st = _sf_open(filename)
+   if !is_dict(st) { return {} }
+   defer { _ = close(st) }
+   def rate = int(st.get("rate"))
+   def channels = int(st.get("channels"))
+   if channels > 2 || rate < 8000 || rate > 192000 { return {} }
+   def total = int(st.get("frames"))
+   mut count = total
+   if count > rate * seconds { count = rate * seconds }
+   if count > 1440000 { count = 1440000 }
+   def stride = channels * 2
+   def ptr out = bytes_new_raw(count * stride + 1)
+   if !out { return {} }
+   mut at = 0
+   while at < count {
+      if stop && atom.atomic_load(stop) != 0 { return {} }
+      def block = count - at > 8192 ? 8192 : count - at
+      def got = int(ffi.any3(_sf_read_frames_fn, st.get("file"), ptr_add(out, at * stride), block))
+      if got <= 0 || got > block { return {} }
+      at += got
+   }
+   {"pcm":init_str(out, at * stride), "frames":at, "rate":rate, "channels":channels, "limited":at < total}
 }
 
 fn _sf_range(any st, int start, int count) any {

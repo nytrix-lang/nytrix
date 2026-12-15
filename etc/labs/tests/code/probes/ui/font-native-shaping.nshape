@@ -19,6 +19,17 @@ assert(shaper.supports("office AV"), "Latin text is supported")
 assert(!shaper.supports("नमस्ते"), "unsupported Indic reordering fails closed")
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK), "mock renderer is available")
 def font_path = "etc/assets/fonts/jetbrains.ttf"
+;; Some releases of this font have displaced optional layout headers. Only
+;; expose tables that begin with a supported major version, even after repacks.
+def face = shaper.load_font(font_path)
+for table in ["gsub", "gpos"] {
+   def off = int(face.get(table, 0))
+   if off > 0 {
+      assert(load8(face.get("data"), off) == 0 && load8(face.get("data"), off + 1) == 1, "layout table header")
+   }
+}
+def long_label = "00000-" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + ".txt"
+assert(long_label.len == 120 && shaper.shape(font_path, 14, long_label).len == 120, "long file label")
 def font = gfx.font_load(font_path, 20)
 assert(font > 0, "bundled font loads")
 def shaped = shaper.shape(font_path, 20, "office")

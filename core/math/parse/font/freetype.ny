@@ -8,7 +8,7 @@
 ;; References:
 ;; - core.os.ui.font.truetype
 ;; - core.os
-module core.os.ui.font.freetype(load, load_path, unload, shutdown, available, set_hinting, get_vmetrics, get_hmetrics, get_kern, get_glyph_index, get_glyph_bitmap, get_glyph_bitmap_lcd, get_glyph_box)
+module core.os.ui.font.freetype(load, load_worker, load_path, unload, shutdown, available, set_hinting, get_vmetrics, get_hmetrics, get_kern, get_glyph_index, get_glyph_bitmap, get_glyph_bitmap_lcd, get_glyph_box)
 use core
 use core.mem
 use core.math.checked (checked_mul)
@@ -129,11 +129,34 @@ fn available() bool {
 fn load(any data, int index=0) any {
    "Loads a font face from in-memory font bytes."
    if !_init() { return 0 }
+   _memory_face(data, index, _FT_library)
+}
+
+fn load_worker(str data) any {
+   "Create a face with its own FreeType library for background rasterization."
+   if !_load_dyn() || !_FT_ptr_done_free_type { return 0 }
+   def ptr slot = malloc(8)
+   if !slot { return 0 }
+   defer { free(slot) }
+   store64_h(slot, 0, 0)
+   if _rc(calls.any1(_FT_ptr_init, slot)) != 0 { return 0 }
+   def library = load64_h(slot, 0)
+   if !library { return 0 }
+   def result = _memory_face(data, 0, library)
+   if !is_dict(result) {
+      _ = calls.any1(_FT_ptr_done_free_type, _raw_ptr(library))
+      return 0
+   }
+   result["private_library"] = library
+   result
+}
+
+fn _memory_face(any data, int index, any library) any {
    if !is_str(data) || data.len < 4 { return 0 }
    def face_ptr = malloc(8)
    if !face_ptr { return 0 }
    store64_h(face_ptr, 0, 0)
-   def int rc = _rc(calls.any5(_FT_ptr_new_memory_face, _raw_ptr(_FT_library), data, data.len, index, face_ptr))
+   def int rc = _rc(calls.any5(_FT_ptr_new_memory_face, _raw_ptr(library), data, data.len, index, face_ptr))
    if rc != 0 {
       free(face_ptr)
       return 0
@@ -204,6 +227,11 @@ fn unload(any info) any {
    }
    def ps_ptr = info.get("ps_ptr", 0)
    if ps_ptr { free(ps_ptr) }
+   def library = info.get("private_library", 0)
+   if library {
+      _ = calls.any1(_FT_ptr_done_free_type, _raw_ptr(library))
+      info["private_library"] = 0
+   }
    info["face"] = 0
    info["ps_ptr"] = 0
    0

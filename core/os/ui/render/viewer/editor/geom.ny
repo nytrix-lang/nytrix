@@ -5,7 +5,7 @@
 module core.os.ui.render.viewer.editor.geom(
    LINE_H, STATUS_H, editor_layout, visible_rows,
    with_bottom_dock, pane_at, focus_next,
-   row_at, col_at, buffer_at, divider_hit
+   row_at, col_at, buffer_at, divider_hit, tab_capacity, tab_first, tab_width
 )
 
 use core
@@ -20,6 +20,28 @@ def MIN_EDIT_W = 56.0
 def MIN_BODY_H = 32.0
 def MIN_DOCK_H = 34.0
 def MIN_EDIT_H = 28.0
+
+fn tab_capacity(f64 width, int count, f64 minimum) int {
+   "Reserve two 24 px navigation targets only when tabs overflow."
+   if count <= 0 || width < 36.0 { return 0 }
+   if float(count) * minimum <= width { return count }
+   if width < 84.0 { return 1 }
+   max(1, int((width - 48.0) / max(36.0, minimum)))
+}
+
+fn tab_first(int count, int visible, int active, int previous) int {
+   "Scroll just enough to reveal the active tab without shifting its visible neighbors."
+   if visible <= 0 || count <= visible { return 0 }
+   def start = min(previous, active)
+   max(0, min(count - visible, max(start, active - visible + 1)))
+}
+
+fn tab_width(f64 width, int count, int visible, f64 maximum) f64 {
+   "The last visible tab ends before the navigation buttons."
+   if visible <= 0 { return 0.0 }
+   def reserved = visible < count && width >= 84.0 ? 48.0 : 0.0
+   min(maximum, (width - reserved) / float(visible))
+}
 
 fn editor_layout(f64 sw, f64 sh, f64 rail_w=250.0, f64 top_h=32.0) dict {
    "Computes pane rectangles for the editor shell."

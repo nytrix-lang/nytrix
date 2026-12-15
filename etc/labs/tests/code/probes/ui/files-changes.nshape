@@ -1,0 +1,84 @@
+shape files_changes {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect compile_and_run
+  expect_message "FILES-CHANGES-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os (file_read, file_write, file_remove, file_exists, ticks, msleep)
+use core.os.fs as fs
+use core.os.atomic as atom
+use core.os.subprocess (run_capture)
+use core.os.ui.render.viewer.files.changes as edits
+use core.os.ui.render.viewer.files.ops as ops
+use core.os.ui.render.viewer.files.desktop as desktop
+assert(edits.compact_name("café-abcdef-001.txt", 11) == "café-…1.txt", "UTF-8 head and extension")
+assert(edits.compact_name("a😀é", 3) == "a😀é", "already fits")
+assert(edits.compact_name("αβγ", 1) == "…", "single column")
+fn exercise() {
+   def dir = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
+   assert(dir.len > 1 && fs.is_dir(dir), "private folder")
+   defer {
+      for name in fs.list_dir(dir) { _ = file_remove(dir + "/" + name) }
+      _ = fs.remove_dir(dir)
+   }
+   assert(!desktop.launch("relative"), "never launch in an ambiguous folder")
+   def first = dir + "/café.txt"
+   def second = dir + "/b.txt"
+   def rows = [["café.txt", first, "", false], ["b.txt", second, "", false]]
+   assert(is_ok(file_write(first, "one")) && is_ok(file_write(second, "two")), "fixture")
+   assert(edits.pattern("{name}-{n}{ext}", ".hidden", false, 120) == ".hidden-120", "dot file")
+   assert(edits.pattern("{name}-{nn}{ext}", "{n}.v1", true, 2) == "{n}.v1-02", "literal folder")
+   assert(edits.names(rows, "../{n}", {}).get("error") != "", "no traversal")
+   def repeated = edits.names(rows, "x", {})
+   assert(repeated.get("error") != "" && repeated.get("count") == 0, "no duplicates")
+   for pair in repeated.get("pairs") { assert(pair[2] == "Duplicate name", "mark every collision") }
+   assert(edits.names(rows, "{other}", {}).get("error") != "", "no unknown placeholders")
+   assert(edits.names(rows, "{n}", {"1":true}).get("error") != "", "visible conflict")
+   assert(edits.names(rows, "-", {}, {"mode":1,"offset":4}).get("pairs")[0][1] == "café-.txt", "UTF-8 insert")
+   assert(edits.names(rows, "", {}, {"mode":2,"upper":true}).get("pairs")[0][1] == "CAFé.txt", "case preserves extension")
+   def opts = {"mode":3,"replacement":"photo-\\1"}
+   assert(edits.names(rows, "(", {}, opts).get("error") != "", "incomplete regex")
+   assert(edits.names(rows, "^(ca)f", {}, opts).get("pairs")[0][1] == "photo-caé.txt", "regex capture")
+   def pairs = edits.names(rows, "Report-{nn}{ext}", {}).get("pairs")
+   def a = dir + "/Report-01.txt"
+   def b = dir + "/Report-02.txt"
+   def plan = edits.plan("rename", rows, pairs)
+   def stop = atom.atomic_i64()
+   atom.atomic_store(stop, 1)
+   assert(edits.run_batch(plan, stop).contains("error") && file_exists(first), "interrupt")
+   atom.atomic_free(stop)
+   _ = file_write(b, "late arrival")
+   assert(edits.run_batch(plan).contains("error") && !file_exists(a), "rollback on late collision")
+   assert(unwrap(file_read(first)) == "one" && unwrap(file_read(b)) == "late arrival", "preserve both")
+   _ = file_remove(b)
+   def job = edits.launch("rename", rows, pairs)
+   def deadline = ticks() + 12000000000
+   mut result = {}
+   while ticks() < deadline {
+      result = edits.poll(job)
+      if result.len > 0 { break }
+      msleep(1)
+   }
+   assert(result.contains("steps") && unwrap(file_read(a)) == "one", "publish")
+   def state = dict(8)
+   edits.remember(state, result)
+   def undo = edits.run_batch(edits.recall(state, "undo"))
+   assert(undo.contains("steps") && unwrap(file_read(second)) == "two", "undo")
+   edits.remember(state, undo, "undo")
+   assert(edits.recall(state, "undo").len == 0, "undo consumed")
+   def redo = edits.run_batch(edits.recall(state, "redo"))
+   assert(redo.contains("steps") && unwrap(file_read(b)) == "two", "redo")
+   edits.remember(state, redo, "redo")
+   assert(ops.rename_new(a, dir + "/old") == 0 && is_ok(file_write(a, "external")), "replacement")
+   assert(edits.run_batch(edits.recall(state, "undo")).contains("error"), "identity mismatch")
+   assert(unwrap(file_read(a)) == "external" && unwrap(file_read(b)) == "two", "preserve replacement")
+}
+if ops.supported() { exercise() }
+print("FILES-CHANGES-OK")
+NY
+}

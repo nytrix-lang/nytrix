@@ -35,7 +35,7 @@ comptime table VkTextureWrapMode {
    33071 -> 2
 }
 
-fn _tex_alloc(any size) any {
+fn _tex_alloc(any size) ptr {
    def p = zalloc(size)
    if !p { panic("vulkan texture allocation failed") }
    p

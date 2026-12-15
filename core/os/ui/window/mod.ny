@@ -3087,12 +3087,12 @@ fn add_gamepad_mapping(str mapping) bool {
    ui_gamepad.add_gamepad_mapping(mapping)
 }
 
-fn set_clipboard(any win, str s) any {
-   "Sets the system clipboard to string `s`."
+fn set_clipboard(any win, str s, list files=[]) any {
+   "Copy text and optionally offer absolute file paths to desktop file managers."
    win = _get_win(win)
    if _is_window(win) {
       def h = win.get("handle", 0)
-      if h { ui_backend.set_clipboard(h, s) }
+      if h { ui_backend.set_clipboard(h, s, files) }
    }
 }
 

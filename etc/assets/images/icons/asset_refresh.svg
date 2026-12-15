@@ -1,4 +1,4 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
   <title>Asset refresh</title>
-  <path fill="none" stroke="#bed1e4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M21 5V11H15 M3 19V13H9 M21 11C19 1 7 1 4 8 M3 13C5 23 17 23 20 16"/>
+  <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M21 5V11H15 M3 19V13H9 M21 11C19 1 7 1 4 8 M3 13C5 23 17 23 20 16"/>
 </svg>

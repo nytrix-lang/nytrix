@@ -954,7 +954,8 @@ fn pump(dict st) list {
    def c = _conn(st)
    if !is_dict(c) { return [] }
    mut events = []
-   for m in rpc.poll(c, 0) {
+   def list messages = rpc.poll(c, 0)
+   for m in messages {
       if !is_dict(m) { continue }
       if m.contains("method") && m.contains("id") { events = events.extend(_server_request(st, m)) continue }
       if m.contains("method") {

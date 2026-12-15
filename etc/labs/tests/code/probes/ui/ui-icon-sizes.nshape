@@ -1,0 +1,31 @@
+shape ui-icon-sizes {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "render", "icons"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0"
+  timeout 240
+  expect_stdout "UI-ICON-SIZES-OK"
+  source ny <<'NY'
+use core
+;; icon_tex() uploads, so it needs a live render context; the size contract it
+;; depends on is the SVG rasterizer, which is context-free and testable here.
+use core.math.parse.img.svg as svg
+def icons=["etc/assets/images/icons/add.svg",
+           "etc/assets/images/icons/alert.svg",
+           "etc/assets/images/icons/alloc.svg"]
+for path in icons {
+   for sz in [16,20,24,48,64] {
+      def im=svg.load_path(path,sz)
+      assert(im!=0 && is_dict(im),"decode "+path+" at "+to_str(sz)+" err="+svg.last_error())
+      def w=int(im.get("width",0))
+      def h=int(im.get("height",0))
+      assert(w>0 && h>0,"dims "+path+" at "+to_str(sz))
+      assert(int(im.get("channels",0))==4,"rgba "+path+" at "+to_str(sz))
+      assert(to_str(im.get("data","")).len==w*h*4,"payload "+path+" at "+to_str(sz))
+   }
+}
+print("UI-ICON-SIZES-OK")
+NY
+}

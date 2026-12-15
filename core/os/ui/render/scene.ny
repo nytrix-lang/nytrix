@@ -819,7 +819,7 @@ fn _scene_anim_sample_time(any now_sec, any anim_dur) f64 {
 fn _scene_anim_overrides(any gltf_data, int anim_count, int anim_idx, f64 t) dict {
    if anim_count <= 0 { return dict(0) }
    if anim_idx < 0 { return gltf.gltf_sample_animation_merged(gltf_data, t) }
-   gltf.gltf_sample_animation(gltf_data, anim_idx, t)
+   gltf.gltf_sample_animation(gltf_data, anim_idx, t, false)
 }
 
 fn _scene_apply_anim_morphs(dict scene, any gltf_data, dict overrides, any mat_records, any parts, int morph_count_total) list {
@@ -943,12 +943,24 @@ fn _scene_anim_override_sig(any overrides, bool vis_only) list {
    sig
 }
 
+fn _scene_int_list_eq(any a, any b) bool {
+   if !is_list(a) || !is_list(b) { return false }
+   def int n = a.len
+   if n != b.len { return false }
+   mut i = 0
+   while i < n {
+      if int(a[i]) != int(b[i]) { return false }
+      i += 1
+   }
+   true
+}
+
 fn _scene_anim_reached_nodes(any gltf_data, str key, list sig) any {
    "Nodes under the overridden ones, from the cache the pose step filled this frame, or 0 when that cache is for other overrides."
    if !is_dict(gltf_data) { return 0 }
    def cached = gltf.gltf_override_subtree_cached(gltf_data, key)
    if !is_list(cached) || cached.len != 3 { return 0 }
-   cached.get(0, 0) == sig ? cached.get(2, 0) : 0
+   _scene_int_list_eq(cached.get(0, 0), sig) ? cached.get(2, 0) : 0
 }
 
 fn _scene_anim_part_material(dict part) int {
@@ -1006,7 +1018,7 @@ fn _scene_apply_anim_parts(list parts, any gltf_data, dict anim_mats, any vis_ma
       def first = parts.get(0, 0)
       def last = parts.get(parts_n - 1, 0)
       reuse = is_dict(first) && is_dict(last) && int(first.get("__anim_tok", -2)) == tok && int(last.get("__anim_tok", -2)) == tok &&
-      sel.get(2, 0) == anim_sig && sel.get(3, 0) == vis_sig && sel.get(4, 0) == ptr_materials
+      _scene_int_list_eq(sel.get(2, 0), anim_sig) && _scene_int_list_eq(sel.get(3, 0), vis_sig) && _scene_int_list_eq(sel.get(4, 0), ptr_materials)
    }
    if reuse {
       for idx in sel.get(6, []) {
@@ -1039,7 +1051,22 @@ fn _scene_apply_anim_parts(list parts, any gltf_data, dict anim_mats, any vis_ma
    parts
 }
 
+fn _scene_gltf_has_punctual_lights(any gltf_data) bool {
+   if !is_dict(gltf_data) { return false }
+   if gltf_data.contains("__has_punctual_lights") { return bool(gltf_data.get("__has_punctual_lights", false)) }
+   def g = gltf_data.get("gltf", 0)
+   def exts = is_dict(g) ? g.get("extensions", 0) : 0
+   def khr = is_dict(exts) ? exts.get("KHR_lights_punctual", 0) : 0
+   def lights = is_dict(khr) ? khr.get("lights", 0) : 0
+   def has = is_list(lights) && lights.len > 0
+   gltf_data["__has_punctual_lights"] = has
+   has
+}
+
 fn _scene_refresh_anim_lights(dict scene, any gltf_data, dict overrides, any posed_mats=0, any posed_vis=0) dict {
+   if !_scene_gltf_has_punctual_lights(gltf_data) && int(scene.get("scene_lights_count", 0)) == 0 {
+      return scene
+   }
    def fit_scale = float(scene.get("fit_scale", 1.0))
    def fit_tx = float(scene.get("fit_tx", 0.0))
    def fit_ty = float(scene.get("fit_ty", 0.0))
@@ -8241,6 +8268,256 @@ fn _scene_load_finish_logs(dict mesh0, any gltf_data, str scene_name, any src_pa
    mesh
 }
 
+fn _scene_parse_nonneg_int_segment(str s) int {
+   if s.len <= 0 { return -1 }
+   mut i = 0
+   mut out = 0
+   while i < s.len {
+      def ch = load8(s, i)
+      if ch < 48 || ch > 57 { return -1 }
+      out = out * 10 + (ch - 48)
+      i += 1
+   }
+   out
+}
+
+fn _scene_collect_dynamic_sets(dict gltf_data, list parts) list {
+   "Computes union of all node and material indices that can change under any clip, skin, morph target, or pointer channel."
+   mut dyn_node_set = dict(64)
+   mut dyn_mat_set = dict(16)
+   def g = gltf_data.get("gltf", 0)
+   def nodes = is_dict(g) ? g.get("nodes", []) : []
+   def meshes = is_dict(g) ? g.get("meshes", []) : []
+   def anims = is_dict(g) ? g.get("animations", []) : []
+   def int nodes_n = is_list(nodes) ? nodes.len : 0
+   def int meshes_n = is_list(meshes) ? meshes.len : 0
+   if is_list(anims) {
+      for anim in anims {
+         if !is_dict(anim) { continue }
+         def chs = anim.get("channels", [])
+         if !is_list(chs) { continue }
+         for ch in chs {
+            if !is_dict(ch) { continue }
+            def tgt = ch.get("target", 0)
+            if !is_dict(tgt) { continue }
+            def int nidx = int(tgt.get("node", -1))
+            if nidx >= 0 { dyn_node_set[nidx] = true }
+            def tgt_ext = tgt.get("extensions", 0)
+            def ptr_ext = is_dict(tgt_ext) ? tgt_ext.get("KHR_animation_pointer", 0) : 0
+            def ptr_str = is_dict(ptr_ext) ? to_str(ptr_ext.get("pointer", "")) : ""
+            if ptr_str.len > 0 {
+               def segs = str.split(ptr_str, "/")
+               if is_list(segs) && segs.len >= 3 {
+                  def kind = to_str(segs[1])
+                  def idx = _scene_parse_nonneg_int_segment(to_str(segs[2]))
+                  if idx >= 0 {
+                     if kind == "nodes" { dyn_node_set[idx] = true }
+                     elif kind == "materials" { dyn_mat_set[idx] = true }
+                  }
+               }
+            }
+         }
+      }
+   }
+   mut list morph_mesh_flags = []
+   if meshes_n > 0 {
+      mut mi = 0
+      while mi < meshes_n {
+         mut is_morph = false
+         def m = meshes[mi]
+         if is_dict(m) {
+            if m.contains("weights") { is_morph = true }
+            else {
+               def prims = m.get("primitives", [])
+               if is_list(prims) {
+                  for pr in prims {
+                     if is_dict(pr) {
+                        def tgts = pr.get("targets", 0)
+                        if is_list(tgts) && tgts.len > 0 { is_morph = true break }
+                     }
+                  }
+               }
+            }
+         }
+         morph_mesh_flags = morph_mesh_flags.append(is_morph)
+         mi += 1
+      }
+   }
+   mut ni = 0
+   while ni < nodes_n {
+      def nd = nodes[ni]
+      if is_dict(nd) {
+         if nd.contains("skin") || nd.contains("weights") { dyn_node_set[ni] = true }
+         def midx = int(nd.get("mesh", -1))
+         if midx >= 0 && midx < morph_mesh_flags.len && bool(morph_mesh_flags[midx]) {
+            dyn_node_set[ni] = true
+         }
+      }
+      ni += 1
+   }
+   for part in parts {
+      if is_dict(part) {
+         if int(part.get("skin_idx", -1)) >= 0 || int(part.get("morph_source", -1)) >= 0 ||
+         bool(part.get("morphable", false)) || bool(part.get("dynamic_vertices", false)) ||
+         bool(part.get("is_skinned", false)) {
+            def pnode = int(part.get("node_idx", -1))
+            if pnode >= 0 { dyn_node_set[pnode] = true }
+         }
+      }
+   }
+   if dyn_node_set.len > 0 && nodes_n > 0 {
+      mut list queue = []
+      mut qi = 0
+      while qi < nodes_n {
+         if dyn_node_set.contains(qi) { queue = queue.append(qi) }
+         qi += 1
+      }
+      mut head = 0
+      while head < queue.len {
+         def cur = int(queue[head])
+         head += 1
+         if cur >= 0 && cur < nodes_n {
+            def nd = nodes[cur]
+            def kids = is_dict(nd) ? nd.get("children", 0) : 0
+            if is_list(kids) {
+               for kid in kids {
+                  def kidx = int(kid)
+                  if kidx >= 0 && !dyn_node_set.contains(kidx) {
+                     dyn_node_set[kidx] = true
+                     queue = queue.append(kidx)
+                  }
+               }
+            }
+         }
+      }
+   }
+   [dyn_node_set, dyn_mat_set]
+}
+
+fn _scene_part_is_optical_hybrid(any part) bool {
+   if !is_dict(part) { return false }
+   def m = part.get("mesh", 0)
+   def int bsdf0 = int(part.get("bsdf0_u32", is_dict(m) ? m.get("bsdf0_u32", 0) : 0))
+   def int bsdf5 = int(part.get("bsdf5_u32", is_dict(m) ? m.get("bsdf5_u32", 0) : 0))
+   ((bshr(bsdf0, 16) & 255) > 0) || ((bsdf5 & 255) > 0) || ((bshr(bsdf5, 8) & 255) > 0)
+}
+
+fn _scene_part_is_translucent_hybrid(any part) bool {
+   if !is_dict(part) { return false }
+   if (int(part.get("alpha_u32", 0)) & 3) == 2 { return true }
+   _scene_part_is_optical_hybrid(part)
+}
+
+fn _scene_build_hybrid_gpu_stage(any mesh_in, int scene_lights_count, bool prof_on) any {
+   ;; Invariant: static parts exclude the union of all animation/skin/morph/pointer target subtrees & materials, so static GPU buffers stay valid across clip switches.
+   mut mesh = mesh_in
+   if !is_dict(mesh) {
+      _scene_prof_skip(prof_on, "hybrid_gpu", "not_dict_in type=" + to_str(type(mesh)) + " val=" + to_str(mesh) + " slc=" + to_str(scene_lights_count))
+      return mesh
+   }
+   if common.env_enabled("NY_GLTF_DISABLE_HYBRID_GPU") {
+      _scene_prof_skip(prof_on, "hybrid_gpu", "env_disabled")
+      return mesh
+   }
+   if !render.renderer_gpu_ready() {
+      _scene_prof_skip(prof_on, "hybrid_gpu", "gpu_not_ready")
+      return mesh
+   }
+   if common.env_enabled("NY_GLTF_FORCE_CPU_GROUPED") || common.env_enabled("NY_GLTF_DISABLE_GROUPED_GPU") {
+      _scene_prof_skip(prof_on, "hybrid_gpu", "grouped_gpu_disabled")
+      return mesh
+   }
+   def parts = mesh.get("parts", 0)
+   def gltf_data = mesh.get("gltf_data", 0)
+   if !is_list(parts) || len(parts) < 32 || !is_dict(gltf_data) {
+      _scene_prof_skip(prof_on, "hybrid_gpu",
+         "too_few_parts_or_no_gltf list=" + to_str(is_list(parts)) +
+         " len=" + to_str(is_list(parts) ? len(parts) : -1) +
+         " gd=" + to_str(is_dict(gltf_data)) +
+         " mkeys=" + to_str(is_dict(mesh) ? len(mesh) : -1))
+      return mesh
+   }
+   def t0 = ticks()
+   def dyn_sets = _scene_collect_dynamic_sets(gltf_data, parts)
+   def dyn_node_set = dyn_sets.get(0, dict(0))
+   def dyn_mat_set = dyn_sets.get(1, dict(0))
+   mut list static_upload_parts = []
+   mut list dyn_opaque = []
+   mut list dyn_translucent = []
+   mut bool dyn_has_optical = false
+   def int parts_n = parts.len
+   mut int i = 0
+   while i < parts_n {
+      def part = parts[i]
+      mut bool is_dyn = !is_dict(part)
+      if !is_dyn {
+         def int node_idx = int(part.get("node_idx", -1))
+         def int mat_idx = int(part.get("mat_idx", part.get("material_idx", -1)))
+         if int(part.get("skin_idx", -1)) >= 0 || int(part.get("morph_source", -1)) >= 0 ||
+         bool(part.get("morphable", false)) || bool(part.get("dynamic_vertices", false)) ||
+         bool(part.get("is_skinned", false)) ||
+         (node_idx >= 0 && dyn_node_set.contains(node_idx)) ||
+         (mat_idx >= 0 && dyn_mat_set.contains(mat_idx)) ||
+         !part.get("vptr", 0) || int(part.get("vcnt", 0)) <= 0 ||
+         !part.get("iptr", 0) || int(part.get("icnt", 0)) <= 0 ||
+         int(part.get("primitive_mode", 4)) != 4 ||
+         _scene_part_bool_field(part, "instanced_part", false) ||
+         !_scene_part_indices_valid(part) {
+            is_dyn = true
+         }
+      }
+      if is_dyn {
+         if _scene_part_is_optical_hybrid(part) { dyn_has_optical = true }
+         if _scene_part_is_translucent_hybrid(part) {
+            dyn_translucent = dyn_translucent.append(i)
+         } else {
+            dyn_opaque = dyn_opaque.append(i)
+         }
+      } else {
+         static_upload_parts = static_upload_parts.append(_scene_static_pose_upload_part(part))
+      }
+      i += 1
+   }
+   def int dyn_total = dyn_opaque.len + dyn_translucent.len
+   if static_upload_parts.len < 32 || static_upload_parts.len <= dyn_total {
+      _scene_prof(prof_on, "stage=hybrid_gpu skip=partition static=" + to_str(static_upload_parts.len) + " dyn=" + to_str(dyn_total))
+      return mesh
+   }
+   def upload = _upload_scene_gpu_parts(static_upload_parts)
+   if !is_dict(upload) || int(upload.get("upload_ok", 0)) <= 0 {
+      _scene_prof(prof_on, "stage=hybrid_gpu skip=upload_failed static=" + to_str(static_upload_parts.len) + " dyn=" + to_str(dyn_total) + " fail=" + to_str(is_dict(upload) ? upload.get("upload_fail", -1) : -1))
+      return mesh
+   }
+   def hybrid_gpu_parts = upload.get("gpu_parts", [])
+   if !is_list(hybrid_gpu_parts) || hybrid_gpu_parts.len <= 0 {
+      _scene_prof_skip(prof_on, "hybrid_gpu", "empty_gpu_parts")
+      return mesh
+   }
+   def hybrid_gpu_slab = _pack_scene_gpu_parts_slab(hybrid_gpu_parts, scene_lights_count <= 0)
+   if !hybrid_gpu_slab {
+      _scene_prof_skip(prof_on, "hybrid_gpu", "slab_failed")
+      return mesh
+   }
+   mesh["hybrid_gpu_slab"] = hybrid_gpu_slab
+   mesh["hybrid_gpu_parts"] = hybrid_gpu_parts
+   mesh["hybrid_gpu_count"] = hybrid_gpu_parts.len
+   mesh["hybrid_optical_start"] = int(upload.get("gpu_optical_start", 0))
+   mesh["hybrid_blend_start"] = int(upload.get("gpu_blend_start", hybrid_gpu_parts.len))
+   mesh["hybrid_has_optical"] = bool(upload.get("has_optical", false))
+   mesh["hybrid_has_blend"] = bool(upload.get("has_blend", false))
+   mesh["hybrid_resources"] = upload.get("gpu_resources", [])
+   mesh["hybrid_dyn_opaque"] = dyn_opaque
+   mesh["hybrid_dyn_translucent"] = dyn_translucent
+   mesh["hybrid_dyn_has_optical"] = dyn_has_optical
+   mesh["hybrid_parts_len"] = parts_n
+   _scene_prof(prof_on, "stage=hybrid_gpu static=" + to_str(hybrid_gpu_parts.len) +
+      " dyn=" + to_str(dyn_total) +
+      " dyn_op=" + to_str(dyn_opaque.len) +
+      " dyn_tr=" + to_str(dyn_translucent.len) +
+      " ms=" + to_str(ui_profile.elapsed_ms(t0)))
+   mesh
+}
+
 fn load_scene_mesh(str gltf_path, str scene_name="Scene", any cam3d=0, any M_SP=0, any M_PT=0, any M_PS=0, any morph_overrides=0, int scene_index=-1) any {
    "Loads a glTF file, uploads all GPU parts, computes fit transform.
    Returns a mesh group dict with fit_*, gpu_parts, anim_* keys, or 0 on failure.
@@ -8395,6 +8672,12 @@ fn load_scene_mesh(str gltf_path, str scene_name="Scene", any cam3d=0, any M_SP=
    mesh = _scene_store_gpu_upload_state(mesh, gpu_upload_usable, upload_gpu_parts, upload_gpu_slab, upload_gpu_optical_start, upload_gpu_blend_start, upload_gpu_resources, upload_has_optical, upload_has_blend, render_has_optical, scene_lights_slab, scene_lights_count, group_model_baked)
    _scene_prof_elapsed(prof_on, "render_parts", t_render0)
    mesh = _scene_load_anim_fit_stage(mesh, anim_cnt, skin_cnt, morph_cnt, scene_lights_pipeline_raw, scene_name, sp_sc, fit_tx, fit_ty, fit_tz, prof_on)
+   if prof_on {
+      _scene_prof(prof_on, "stage=pre_hybrid type=" + to_str(type(mesh)) + " is_dict=" + to_str(is_dict(mesh)) + " val=" + to_str(to_int(mesh)) + " force_cpu=" + to_str(force_cpu_group) + " gpu_usable=" + to_str(gpu_upload_usable))
+   }
+   if force_cpu_group && !gpu_upload_usable {
+      mesh = _scene_build_hybrid_gpu_stage(mesh, scene_lights_count, prof_on)
+   }
    if anim_cnt > 0 || skin_cnt > 0 || morph_cnt > 0 {
       mesh["anim_playing"] = false
       mesh = _scene_upload_static_pose_gpu(mesh, prof_on)

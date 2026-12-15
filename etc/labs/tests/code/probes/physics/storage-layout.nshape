@@ -1,0 +1,31 @@
+shape storage_layout {
+  family "physics"
+  generator "regression"
+  features ["physics", "storage"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "STORAGE-LAYOUT-OK"
+  source ny <<'NY'
+use core
+use core.math.physics.storage as st
+def w=st.create(32)
+def d=st.describe(w)
+;; The audit reports the layout instead of assuming one: fixed-stride rows, one
+;; header of 72 doubles, and event rows of three doubles.
+assert(d["body_stride"]==48,"body stride")
+assert(d["contact_stride"]==46,"contact stride")
+assert(d["joint_stride"]==32,"joint stride")
+assert(d["event_stride"]==3,"event stride")
+assert(d["head"]==72 && d["rows"]==12,"head and rows")
+assert(d["capacity"]==32,"capacity")
+assert(d["bodies"]==st.body_count(w),"body count")
+assert(d["contacts"]==st.contact_count(w),"contact count")
+assert(d["joints"]==st.joint_count(w),"joint count")
+assert(st.body(5)==72+5*48,"row address derives from the reported stride")
+assert(st.body(d["bodies"])<=8*int(read_f(w,19)),"body rows stay inside the arena")
+assert(d["arena_bytes"]>=8*72,"arena bytes covers the header")
+print("STORAGE-LAYOUT-OK")
+NY
+}

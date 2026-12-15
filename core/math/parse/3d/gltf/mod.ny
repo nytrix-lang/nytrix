@@ -109,7 +109,7 @@ fn gltf_animation_count(any a) any = sub_anim.gltf_animation_count(a)
 
 fn gltf_animation_info(any a, any b) any = sub_anim.gltf_animation_info(a, b)
 
-fn gltf_sample_animation(any a, any b, any c) any = sub_anim.gltf_sample_animation(a, b, c)
+fn gltf_sample_animation(any a, any b, any c, bool node_list=true) any = sub_anim.gltf_sample_animation(a, b, c, node_list)
 
 fn gltf_rebuild_animated_mats(any a, any b, bool c=false) any = sub_anim.gltf_rebuild_animated_mats(a, b, c)
 

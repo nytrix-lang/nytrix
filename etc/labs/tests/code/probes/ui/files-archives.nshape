@@ -1,0 +1,49 @@
+shape files_archives {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect compile_and_run
+  expect_message "FILES-ARCHIVES-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.atomic as atom
+use core.math.parse.data.archive as archive
+
+fn bytes_from_hex(str hex) str {
+   def bytes = hex.unhex
+   def p = bytes_new_raw(bytes.len + 1)
+   for i in range(bytes.len) { store8(p, bytes[i], i) }
+   init_str(p, bytes.len)
+}
+
+;; A deflated file with an archive comment, generated with Python zipfile.
+def zip = bytes_from_hex("504b0304140000080800179a8e5d127076950b0000008403000009000000636166c3a92e747874aba81805a360140c240000504b01021403140000080800179a8e5d127076950b00000084030000090000000000000000000000800100000000636166c3a92e747874504b0506000000000100010037000000320000000300616263")
+def listing = archive.zip_entries(zip)
+assert(listing.get("entries")[0][0] == "café.txt", "UTF-8 member")
+assert(listing.get("entries")[0][1] == 900 && !listing.get("limited"), "uncompressed size")
+def empty = bytes_from_hex("504b0506000000000000000000000000000000000000")
+assert(archive.zip_entries(empty).get("entries").len == 0, "empty zip")
+for n in range(zip.len) {
+   assert(archive.zip_entries(str._substr(zip, 0, n)).len == 0, "short zip")
+}
+def zeros = str.repeat(bytes_from_hex("00"), 512)
+;; A POSIX USTAR header with a one-byte payload and padding.
+def header = "note.txt" + str._substr(zeros, 0, 92) + bytes_from_hex("303030303634340030303030303030003030303030303000303030303030303030303100303030303030303030303000303037343432002030") + str._substr(zeros, 157, 257) + "ustar" + bytes_from_hex("003030") + str._substr(zeros, 265, 512)
+def entry = header + "x" + str._substr(zeros, 1, 512)
+def tar = entry + zeros + zeros
+def rows = archive.tar_entries(tar).get("entries")
+assert(rows.len == 1 && rows[0][0] == "note.txt" && rows[0][1] == 1, "tar member")
+assert(archive.tar_entries(header).len == 0, "tar payload required")
+assert(archive.tar_entries("a" + str._substr(tar, 1, tar.len)).len == 0, "tar checksum")
+def many = archive.tar_entries(str.repeat(entry, 513) + zeros)
+assert(many.get("limited") && many.get("entries").len == 512, "bounded listing")
+def stop = atom.atomic_i64()
+atom.atomic_store(stop, 1)
+assert(archive.zip_entries(zip, stop).len == 0 && archive.tar_entries(tar, stop).len == 0, "cancel")
+atom.atomic_free(stop)
+print("FILES-ARCHIVES-OK")
+NY
+}

@@ -54,7 +54,7 @@ fn palette(str name) dict {
          [0xeaf0f8,0xc6d7eb,0xb7c9df],[0x94cfff,0x87dcc0,0xf6c783,0xff9fa9],false)
    }
    if i==4 {
-      return _roles([0xc3cdd5,0xd1dbe2,0xdfe7ed,0xecf1f5,0xf8fafb,0xdce9ee,0xc3dce4,0xbcd8dd],
+      return _roles([0xcad5de,0xd5dfe6,0xdfe7ed,0xecf1f5,0xf8fafb,0xdce9ee,0xc3dce4,0xbcd8dd],
          [0x182631,0x354857,0x40515f],[0x00616b,0x146139,0x824700,0x9e2938],true)
    }
    dict(0)
@@ -73,10 +73,18 @@ fn preferred() str {
    default_name()
 }
 
+fn _ensure_dir(str dir) bool {
+   if fs.is_dir(dir) { return true }
+   def parent = path.dirname(dir)
+   if parent == dir || !_ensure_dir(parent) { return false }
+   _ = fs.make_dir(dir)
+   fs.is_dir(dir)
+}
+
 fn remember(str name) bool {
    if index(name)<0 { return false }
    def dir=path.config_dir()+"/nytrix"
-   if !fs.is_dir(dir) { _ = fs.make_dir(dir) }
+   if !_ensure_dir(dir) { return false }
    match file_write(dir+"/ui-theme.txt",name) {
       ok(_) -> true
       err(_) -> false

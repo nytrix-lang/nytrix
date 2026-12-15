@@ -8,7 +8,7 @@ module core.os.ui.render.vk.state(set_window_ref, window_ref, _frame_draw_calls,
 use core
 use core.os.ui.render.matrix
 
-fn _state_alloc(any size) any {
+fn _state_alloc(any size) ptr {
    def p = zalloc(size)
    if !p { panic("vulkan state allocation failed") }
    p

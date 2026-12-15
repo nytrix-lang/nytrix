@@ -73,7 +73,7 @@ assert(int(result.get("code", 127)) == 0, "input native, JIT, and VM replay pass
 NY
 }
 
-shape ui_replay_monitor {
+shape ui_replay_manager {
   ci windows-skip
   source ny <<'NY'
 use core
@@ -82,10 +82,10 @@ def test_bin = env("NYTRIX_NY_TEST_BIN")
 def compiler = env("NYTRIX_NY_FULL_BIN")
 assert(is_str(test_bin) && test_bin.len > 0, "runner provides ny-test executable")
 assert(is_str(compiler) && compiler.len > 0, "runner provides compiler")
-def result = run_capture([test_bin, "ui-replay", "--compiler", compiler, "--apps", "monitor", "--timeout", "290"], [], nil, false)
+def result = run_capture([test_bin, "ui-replay", "--compiler", compiler, "--apps", "manager", "--timeout", "290"], [], nil, false)
 print(result.get("stdout", ""))
 print(result.get("stderr", ""))
-assert(int(result.get("code", 127)) == 0, "monitor native, JIT, and VM replay pass")
+assert(int(result.get("code", 127)) == 0, "manager native, JIT, and VM replay pass")
 NY
 }
 

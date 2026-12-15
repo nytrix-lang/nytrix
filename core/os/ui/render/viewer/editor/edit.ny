@@ -141,21 +141,28 @@ fn delete_char(dict st) dict {
 fn switch_buffer(dict st, int dir) dict {
    def bs = st.get("buffers", [])
    if bs.len <= 0 { return st }
-   st["active"] = (int(st.get("active", 0)) + dir + bs.len) % bs.len
-   st["cursor_line"] = 0
-   st["cursor_col"] = 0
-   st["scroll"] = 0
-   st
+   select_buffer(st, (int(st.get("active", 0)) + dir + bs.len) % bs.len)
 }
 
-;; Updates the buffer and returns the resulting state.
 fn select_buffer(dict st, int idx) dict {
+   "Keep each tab's caret and viewport with its buffer, even when tabs move."
    def bs = st.get("buffers", [])
    if idx < 0 || idx >= bs.len { return st }
-   st["active"] = idx
-   st["cursor_line"] = 0
-   st["cursor_col"] = 0
+   def previous = int(st.get("active", -1))
+   if previous == idx { return clamp_cursor(st) }
+   if previous >= 0 && previous < bs.len {
+      def old = bs[previous]
+      old["view_line"] = st.get("cursor_line", 0)
+      old["view_col"] = st.get("cursor_col", 0)
+      old["view_scroll"] = st.get("scroll", 0)
+   }
+   def target = bs[idx]
+   st["active"] = __box_i64(idx)
+   st["cursor_line"] = target.get("view_line", 0)
+   st["cursor_col"] = target.get("view_col", 0)
    st["sel_active"] = false
-   st["scroll"] = 0
-   st
+   st["drag_select"] = false
+   if st.contains("extra_cursors") { st["extra_cursors"] = [] }
+   st["scroll"] = target.get("view_scroll", 0)
+   clamp_cursor(st)
 }

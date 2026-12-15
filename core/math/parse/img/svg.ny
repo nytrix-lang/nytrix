@@ -1,5 +1,5 @@
 ;; Keywords: image svg vector parse
-;; Native SVG image loader for Nytrix using librsvg + cairo.
+;; Native SVG image loader for Nytrix with 4 x 4 sample coverage.
 ;; References:
 ;; - core.math.parse.img
 ;; - core.math.parse
@@ -9,6 +9,7 @@ use core.dict as dict_api
 use core.str as str
 use core.math as math
 use core.os as os
+use core.os.atomic as atom
 use core.str (ascii_is_digit, ascii_is_alpha)
 
 mut _svg_last_error = ""
@@ -542,7 +543,9 @@ fn _state_root(list transform) dict {
    s["stroke_linejoin"] = "miter"
    s["opacity"] = 1.0
    s["fill_rule"] = "nonzero"
-   s["color"] = _rgba(255, 255, 255, 1.0)
+   def ink = _rgba(255, 255, 255, 1.0)
+   ink["contextual"] = true
+   s["color"] = ink
    s["visibility"] = "visible"
    s["transform"] = transform
    s
@@ -613,9 +616,17 @@ fn _apply_path(list paths, list m) list {
    out
 }
 
-fn _append_cubic(list cur, f64 x0, f64 y0, f64 x1, f64 y1, f64 x2, f64 y2, f64 x3, f64 y3) list {
+fn _arc_steps(f64 sweep, f64 radius, f64 scale, int minimum) int {
+   ;; For a circular arc, sagitta <= r * angle² / 8. Keep chord error
+   ;; under a quarter pixel for large previews, with a bounded path budget.
+   if scale <= 0.0 { return minimum }
+   int(max(float(minimum), min(256.0, math.ceil(math.abs(sweep) * math.sqrt(radius * scale * 0.5)))))
+}
+
+fn _append_cubic(list cur, f64 x0, f64 y0, f64 x1, f64 y1, f64 x2, f64 y2, f64 x3, f64 y3, f64 scale) list {
    def rough = max(max(math.abs(x1 - x0) + math.abs(y1 - y0), math.abs(x2 - x1) + math.abs(y2 - y1)), math.abs(x3 - x2) + math.abs(y3 - y2))
-   mut seg = int(max(8.0, min(32.0, rough * 2.0)))
+   def int base_steps = int(max(8.0, min(32.0, rough * 2.0)))
+   def int seg = max(base_steps, int(min(192.0, math.ceil(math.sqrt(rough * scale * 6.0)))))
    mut i = 1
    while i <= seg {
       def t = float(i) / float(seg)
@@ -628,8 +639,8 @@ fn _append_cubic(list cur, f64 x0, f64 y0, f64 x1, f64 y1, f64 x2, f64 y2, f64 x
    cur
 }
 
-fn _append_quad(list cur, f64 x0, f64 y0, f64 x1, f64 y1, f64 x2, f64 y2) list {
-   _append_cubic(cur, x0, y0, x0 + (2.0 / 3.0) * (x1 - x0), y0 + (2.0 / 3.0) * (y1 - y0), x2 + (2.0 / 3.0) * (x1 - x2), y2 + (2.0 / 3.0) * (y1 - y2), x2, y2)
+fn _append_quad(list cur, f64 x0, f64 y0, f64 x1, f64 y1, f64 x2, f64 y2, f64 scale) list {
+   _append_cubic(cur, x0, y0, x0 + (2.0 / 3.0) * (x1 - x0), y0 + (2.0 / 3.0) * (y1 - y0), x2 + (2.0 / 3.0) * (x1 - x2), y2 + (2.0 / 3.0) * (y1 - y2), x2, y2, scale)
 }
 
 fn _angle_between(f64 ux, f64 uy, f64 vx, f64 vy) f64 {
@@ -638,7 +649,7 @@ fn _angle_between(f64 ux, f64 uy, f64 vx, f64 vy) f64 {
    math.atan2(det, dot)
 }
 
-fn _append_arc(list cur, f64 x0, f64 y0, f64 rx0, f64 ry0, f64 rot_deg, int large_arc, int sweep, f64 x, f64 y) list {
+fn _append_arc(list cur, f64 x0, f64 y0, f64 rx0, f64 ry0, f64 rot_deg, int large_arc, int sweep, f64 x, f64 y, f64 scale) list {
    mut f64 rx = math.abs(rx0)
    mut f64 ry = math.abs(ry0)
    if rx <= 0.000001 || ry <= 0.000001 || (math.abs(x - x0) < 0.000001 && math.abs(y - y0) < 0.000001) {
@@ -677,7 +688,8 @@ fn _append_arc(list cur, f64 x0, f64 y0, f64 rx0, f64 ry0, f64 rot_deg, int larg
    mut f64 delta = _angle_between(ux, uy, vx, vy)
    if sweep == 0 && delta > 0.0 { delta -= 2.0 * math.PI }
    if sweep != 0 && delta < 0.0 { delta += 2.0 * math.PI }
-   def int seg = int(max(4.0, min(48.0, math.ceil(math.abs(delta) / (math.PI / 8.0)))))
+   def minimum = int(max(4.0, min(48.0, math.ceil(math.abs(delta) / (math.PI / 8.0)))))
+   def int seg = _arc_steps(delta, max(rx, ry), scale, minimum)
    mut int i = 1
    while i <= seg {
       def f64 a = theta + delta * float(i) / float(seg)
@@ -693,7 +705,7 @@ fn _path_finish(list paths, list cur) list {
    cur.len > 0 ? paths.append(cur) : paths
 }
 
-fn _path_flatten(any raw) list {
+fn _path_flatten(any raw, f64 scale) list {
    def d = to_str(raw)
    mut paths = []
    mut cur = []
@@ -806,7 +818,7 @@ fn _path_flatten(any raw) list {
             def y2 = (rel ? y : 0.0) + float(r4.get(1, 0.0))
             def x3 = (rel ? x : 0.0) + float(r5.get(1, 0.0))
             def y3 = (rel ? y : 0.0) + float(r6.get(1, 0.0))
-            cur = _append_cubic(cur, x, y, x1, y1, x2, y2, x3, y3)
+            cur = _append_cubic(cur, x, y, x1, y1, x2, y2, x3, y3, scale)
             x = x3
             y = y3
             last_cx = x2
@@ -828,7 +840,7 @@ fn _path_flatten(any raw) list {
             def y2 = (rel ? y : 0.0) + float(r2.get(1, 0.0))
             def x3 = (rel ? x : 0.0) + float(r3.get(1, 0.0))
             def y3 = (rel ? y : 0.0) + float(r4.get(1, 0.0))
-            cur = _append_cubic(cur, x, y, x1, y1, x2, y2, x3, y3)
+            cur = _append_cubic(cur, x, y, x1, y1, x2, y2, x3, y3, scale)
             x = x3
             y = y3
             last_cx = x2
@@ -848,7 +860,7 @@ fn _path_flatten(any raw) list {
             def y1 = (rel ? y : 0.0) + float(r2.get(1, 0.0))
             def x2 = (rel ? x : 0.0) + float(r3.get(1, 0.0))
             def y2 = (rel ? y : 0.0) + float(r4.get(1, 0.0))
-            cur = _append_quad(cur, x, y, x1, y1, x2, y2)
+            cur = _append_quad(cur, x, y, x1, y1, x2, y2, scale)
             x = x2
             y = y2
             last_qx = x1
@@ -866,7 +878,7 @@ fn _path_flatten(any raw) list {
             def y1 = (last_cmd == 81 || last_cmd == 84) ? (2.0 * y - last_qy) : y
             def x2 = (rel ? x : 0.0) + float(r1.get(1, 0.0))
             def y2 = (rel ? y : 0.0) + float(r2.get(1, 0.0))
-            cur = _append_quad(cur, x, y, x1, y1, x2, y2)
+            cur = _append_quad(cur, x, y, x1, y1, x2, y2, scale)
             x = x2
             y = y2
             last_qx = x1
@@ -887,7 +899,7 @@ fn _path_flatten(any raw) list {
             if p <= group_start { break }
             def nx = (rel ? x : 0.0) + float(r6.get(1, 0.0))
             def ny = (rel ? y : 0.0) + float(r7.get(1, 0.0))
-            cur = _append_arc(cur, x, y, float(r1.get(1, 0.0)), float(r2.get(1, 0.0)), float(r3.get(1, 0.0)), int(r4.get(1, 0.0)) != 0 ? 1 : 0, int(r5.get(1, 0.0)) != 0 ? 1 : 0, nx, ny)
+            cur = _append_arc(cur, x, y, float(r1.get(1, 0.0)), float(r2.get(1, 0.0)), float(r3.get(1, 0.0)), int(r4.get(1, 0.0)) != 0 ? 1 : 0, int(r5.get(1, 0.0)) != 0 ? 1 : 0, nx, ny, scale)
             x = nx
             y = ny
          }
@@ -903,44 +915,45 @@ fn _path_flatten(any raw) list {
    _path_finish(paths, cur)
 }
 
-fn _rect_path(f64 x, f64 y, f64 w, f64 h, f64 rx=0.0, f64 ry=0.0) list {
+fn _rect_path(f64 x, f64 y, f64 w, f64 h, f64 rx, f64 ry, f64 scale) list {
    if w <= 0.0 || h <= 0.0 { return [] }
    rx = min(math.abs(rx), w * 0.5)
    ry = min(math.abs(ry), h * 0.5)
    if rx <= 0.0 || ry <= 0.0 { return [[_pt(x, y), _pt(x + w, y), _pt(x + w, y + h), _pt(x, y + h), _pt(x, y)]] }
+   def n = _arc_steps(math.PI * 0.5, max(rx, ry), scale, 6)
    mut p = []
    mut i = 0
-   while i <= 6 {
-      def a = -math.PI * 0.5 + float(i) * (math.PI * 0.5 / 6.0)
+   while i <= n {
+      def a = -math.PI * 0.5 + float(i) * (math.PI * 0.5 / float(n))
       p = p.append(_pt(x + w - rx + math.cos(a) * rx, y + ry + math.sin(a) * ry))
       i += 1
    }
    i = 0
-   while i <= 6 {
-      def a = float(i) * (math.PI * 0.5 / 6.0)
+   while i <= n {
+      def a = float(i) * (math.PI * 0.5 / float(n))
       p = p.append(_pt(x + w - rx + math.cos(a) * rx, y + h - ry + math.sin(a) * ry))
       i += 1
    }
    i = 0
-   while i <= 6 {
-      def a = math.PI * 0.5 + float(i) * (math.PI * 0.5 / 6.0)
+   while i <= n {
+      def a = math.PI * 0.5 + float(i) * (math.PI * 0.5 / float(n))
       p = p.append(_pt(x + rx + math.cos(a) * rx, y + h - ry + math.sin(a) * ry))
       i += 1
    }
    i = 0
-   while i <= 6 {
-      def a = math.PI + float(i) * (math.PI * 0.5 / 6.0)
+   while i <= n {
+      def a = math.PI + float(i) * (math.PI * 0.5 / float(n))
       p = p.append(_pt(x + rx + math.cos(a) * rx, y + ry + math.sin(a) * ry))
       i += 1
    }
    [p.append(p[0])]
 }
 
-fn _ellipse_path(f64 cx, f64 cy, f64 rx, f64 ry) list {
+fn _ellipse_path(f64 cx, f64 cy, f64 rx, f64 ry, f64 scale) list {
    if rx <= 0.0 || ry <= 0.0 { return [] }
    mut p = []
    mut i = 0
-   def n = 40
+   def n = _arc_steps(2.0 * math.PI, max(rx, ry), scale, 40)
    while i <= n {
       def a = float(i) * (2.0 * math.PI / float(n))
       p = p.append(_pt(cx + math.cos(a) * rx, cy + math.sin(a) * ry))
@@ -1128,7 +1141,158 @@ fn _blend(any out, int off, dict color, f64 alpha) any {
    0
 }
 
-fn _draw_paths(any out, int w, int h, list paths, dict color, f64 opacity, str mode, f64 stroke_width=1.0, str fill_rule="nonzero", str stroke_linecap="butt", str stroke_linejoin="miter") any {
+fn _fill_events(list paths, list bounds, f64 y, int width) list {
+   ;; A crossing contributes +/-1 from the left bound of its path up to
+   ;; the crossing. Locate the first excluded 1/4-pixel sample by the same
+   ;; strict cross-product test used for winding. No division at vertices.
+   mut events = []
+   mut int i = 0
+   while i < paths.len {
+      def list b = bounds[i]
+      if y >= float(b[1]) && y <= float(b[3]) {
+         def list path = paths[i]
+         def first = int(max(0.0, min(float(width * 4), math.ceil(float(b[0]) * 4.0 - 0.5))))
+         mut int j = 0
+         while j + 1 < path.len {
+            def list a = path[j]
+            def list z = path[j + 1]
+            j += 1
+            def f64 y0 = float(a[1])
+            def f64 y1 = float(z[1])
+            if (y0 <= y) == (y1 <= y) { continue }
+            def f64 x0 = float(a[0])
+            def f64 lhs = (float(z[0]) - x0) * (y - y0)
+            def f64 dy = y1 - y0
+            mut int lo = first
+            mut int hi = width * 4
+            while lo < hi {
+               def int mid = (lo + hi) / 2
+               def f64 side = lhs - ((float(mid) + 0.5) * 0.25 - x0) * dy
+               if dy > 0.0 ? side > 0.0 : side < 0.0 { lo = mid + 1 }
+               else { hi = mid }
+            }
+            if lo > first {
+               def positive = dy > 0.0 ? 1 : 0
+               events = events.append(first * 2 + positive)
+               events = events.append(lo * 2 + 1 - positive)
+            }
+         }
+      }
+      i += 1
+   }
+   sort(events)
+}
+
+fn _stroke_events(list paths, list bounds, f64 y, int width, f64 r, bool round_cap) list {
+   ;; The points within a radius of one segment form a convex capsule.
+   ;; At fixed y its hit samples occupy one interval. Find a hit near the
+   ;; closest point, then bisect both boundaries using the distance test.
+   mut events = []
+   def f64 r2 = r * r
+   mut int i = 0
+   while i < paths.len {
+      def list path = paths[i]
+      def list b = bounds[i]
+      i += 1
+      if y < float(b[1]) - r || y > float(b[3]) + r { continue }
+      mut int j = 0
+      def count = path.len == 1 && round_cap ? 1 : path.len - 1
+      while j < count {
+         def list a = path[j]
+         def list z = path[min(j + 1, path.len - 1)]
+         j += 1
+         def f64 y0 = float(a[1])
+         def f64 y1 = float(z[1])
+         if y < min(y0, y1) - r || y > max(y0, y1) + r { continue }
+         def f64 x0 = float(a[0])
+         def f64 x1 = float(z[0])
+         def f64 t = y1 == y0 ? 0.5 : _clamp01((y - y0) / (y1 - y0))
+         def f64 center = x0 + t * (x1 - x0)
+         def int last = width * 4 - 1
+         mut int hit = int(max(0.0, min(float(last), math.floor(center * 4.0 - 0.5))))
+         if _seg_dist2((float(hit) + 0.5) * 0.25, y, x0, y0, x1, y1) > r2 {
+            hit += 1
+            if hit > last || _seg_dist2((float(hit) + 0.5) * 0.25, y, x0, y0, x1, y1) > r2 { continue }
+         }
+         mut int lo = 0
+         mut int hi = hit
+         while lo < hi {
+            def int mid = (lo + hi) / 2
+            if _seg_dist2((float(mid) + 0.5) * 0.25, y, x0, y0, x1, y1) <= r2 { hi = mid }
+            else { lo = mid + 1 }
+         }
+         events = events.append(lo * 2 + 1)
+         lo = hit + 1
+         hi = last + 1
+         while lo < hi {
+            def int mid = (lo + hi) / 2
+            if _seg_dist2((float(mid) + 0.5) * 0.25, y, x0, y0, x1, y1) <= r2 { lo = mid + 1 }
+            else { hi = mid }
+         }
+         events = events.append(lo * 2)
+      }
+   }
+   sort(events)
+}
+
+fn _fill_samples(ptr delta, list events, bool evenodd) {
+   ;; Two adjacent changes encode a step between samples. A single prefix
+   ;; sum then gives the exact 4 x 4 coverage for every pixel of this row.
+   mut int winding = 0
+   mut inside = false
+   for event in events {
+      def int sample = int(event) / 2
+      winding += (int(event) & 1) == 1 ? 1 : -1
+      def on = evenodd ? (winding & 1) != 0 : winding != 0
+      if on == inside { continue }
+      inside = on
+      def int sign = on ? 1 : -1
+      def int off = (sample / 4) * 8
+      def int part = sample & 3
+      store64(delta, load64_i(delta, off) + sign * (4 - part), off)
+      if part != 0 { store64(delta, load64_i(delta, off + 8) + sign * part, off + 8) }
+   }
+}
+
+fn _raster_rows(any out, int w, list paths, list bounds, list box, dict color, f64 alpha, bool evenodd, f64 radius, bool round_cap, ptr stop) bool {
+   def bytes = (w + 1) * 8
+   def ptr delta = malloc(bytes)
+   if !delta { return false }
+   defer { free(delta) }
+   def int r = int(color.get("r"))
+   def int g = int(color.get("g"))
+   def int b = int(color.get("b"))
+   mut int y = int(box[1])
+   while y <= int(box[3]) {
+      if stop && atom.atomic_load(stop) != 0 { return true }
+      memset(delta, 0, bytes)
+      mut int sy = 0
+      while sy < 4 {
+         def py = float(y) + (float(sy) + 0.5) * 0.25
+         if radius > 0.0 {
+            _fill_samples(delta, _stroke_events(paths, bounds, py, w, radius, round_cap), false)
+         } else { _fill_samples(delta, _fill_events(paths, bounds, py, w), evenodd) }
+         sy += 1
+      }
+      mut int cov = 0
+      mut int x = int(box[0])
+      while x <= int(box[2]) {
+         cov += load64_i(delta, x * 8)
+         def int off = (y * w + x) * 4
+         if cov == 16 && alpha == 1.0 {
+            store8(out, r, off)
+            store8(out, g, off + 1)
+            store8(out, b, off + 2)
+            store8(out, 255, off + 3)
+         } elif cov > 0 { _blend(out, off, color, alpha * float(cov) * 0.0625) }
+         x += 1
+      }
+      y += 1
+   }
+   true
+}
+
+fn _draw_paths(any out, int w, int h, list paths, dict color, f64 opacity, str mode, f64 stroke_width=1.0, str fill_rule="nonzero", str stroke_linecap="butt", str stroke_linejoin="miter", ptr stop=0) any {
    def f64 ca = _color_alpha(color, opacity)
    if ca <= 0.0 || paths.len == 0 { return 0 }
    def evenodd = fill_rule == "evenodd"
@@ -1136,8 +1300,11 @@ fn _draw_paths(any out, int w, int h, list paths, dict color, f64 opacity, str m
    def list b = _path_bounds(paths, pad, w, h)
    if int(b[2]) < int(b[0]) || int(b[3]) < int(b[1]) { return 0 }
    def list sub_bounds = _sub_path_bounds(paths)
+   def radius = mode == "stroke" ? stroke_width * 0.5 : 0.0
+   if _raster_rows(out, w, paths, sub_bounds, b, color, ca, evenodd, radius, stroke_linecap == "round", stop) { return 0 }
    mut int y = int(b[1])
    while y <= int(b[3]) {
+      if stop && atom.atomic_load(stop) != 0 { return 0 }
       mut int x = int(b[0])
       while x <= int(b[2]) {
          mut int cov = 0
@@ -1197,10 +1364,10 @@ fn _collect_defs(any node, dict defs) any {
    0
 }
 
-fn _node_paths(str name, any attrs) list {
+fn _node_paths(str name, any attrs, f64 scale) list {
    if name == "path" {
       def raw_d = _attr(attrs, "d", "")
-      def flat = _path_flatten(raw_d)
+      def flat = _path_flatten(raw_d, scale)
       return flat
    }
    if name == "rect" {
@@ -1211,10 +1378,10 @@ fn _node_paths(str name, any attrs) list {
       mut rx = _num(_attr(attrs, "rx", 0.0), 0.0)
       mut ry = _num(_attr(attrs, "ry", rx), rx)
       if rx == 0.0 && ry > 0.0 { rx = ry }
-      return _rect_path(x, y, w, h, rx, ry)
+      return _rect_path(x, y, w, h, rx, ry, scale)
    }
-   if name == "circle" { return _ellipse_path(_num(_attr(attrs, "cx", 0.0), 0.0), _num(_attr(attrs, "cy", 0.0), 0.0), _num(_attr(attrs, "r", 0.0), 0.0), _num(_attr(attrs, "r", 0.0), 0.0)) }
-   if name == "ellipse" { return _ellipse_path(_num(_attr(attrs, "cx", 0.0), 0.0), _num(_attr(attrs, "cy", 0.0), 0.0), _num(_attr(attrs, "rx", 0.0), 0.0), _num(_attr(attrs, "ry", 0.0), 0.0)) }
+   if name == "circle" { return _ellipse_path(_num(_attr(attrs, "cx", 0.0), 0.0), _num(_attr(attrs, "cy", 0.0), 0.0), _num(_attr(attrs, "r", 0.0), 0.0), _num(_attr(attrs, "r", 0.0), 0.0), scale) }
+   if name == "ellipse" { return _ellipse_path(_num(_attr(attrs, "cx", 0.0), 0.0), _num(_attr(attrs, "cy", 0.0), 0.0), _num(_attr(attrs, "rx", 0.0), 0.0), _num(_attr(attrs, "ry", 0.0), 0.0), scale) }
    if name == "polygon" { return _points_path(_attr(attrs, "points", ""), true) }
    if name == "polyline" { return _points_path(_attr(attrs, "points", ""), false) }
    if name == "line" { return _line_path(_num(_attr(attrs, "x1", 0.0), 0.0), _num(_attr(attrs, "y1", 0.0), 0.0), _num(_attr(attrs, "x2", 0.0), 0.0), _num(_attr(attrs, "y2", 0.0), 0.0)) }
@@ -1234,7 +1401,8 @@ fn _open_path_tag(str name) int {
    0
 }
 
-fn _draw_node(any out, int w, int h, any node, dict state, dict defs, int depth=0) any {
+fn _draw_node(any out, int w, int h, any node, dict state, dict defs, int depth=0, ptr stop=0) any {
+   if stop && atom.atomic_load(stop) != 0 { return 0 }
    if !is_dict(node) || depth > 16 { return 0 }
    def name = str.lower(to_str(node.get("name", "")))
    if name == "defs" || name == "lineargradient" || name == "radialgradient" || name == "clippath" || name == "mask" || name == "style" { return 0 }
@@ -1272,15 +1440,21 @@ fn _draw_node(any out, int w, int h, any node, dict state, dict defs, int depth=
          def tx = _num(attrs.get("x", 0.0), 0.0)
          def ty = _num(attrs.get("y", 0.0), 0.0)
          if tx != 0.0 || ty != 0.0 { use_state["transform"] = _mat_mul(use_state.get("transform", _mat_identity()), _mat_translate(tx, ty)) }
-         _draw_node(out, w, h, defs[href], use_state, defs, depth + 1)
+         _draw_node(out, w, h, defs[href], use_state, defs, depth + 1, stop)
       }
       return 0
    }
    def vis = to_str(st.get("visibility", "visible"))
    if vis == "hidden" || vis == "collapse" { return 0 }
-   def raw_paths = _node_paths(name, attrs)
+   def matrix = st.get("transform", _mat_identity())
+   mut pixel_scale = 0.0
+   if w > 64 || h > 64 {
+      pixel_scale = max(math.abs(float(matrix[0])) + math.abs(float(matrix[1])),
+         math.abs(float(matrix[2])) + math.abs(float(matrix[3])))
+   }
+   def raw_paths = _node_paths(name, attrs, pixel_scale)
    if raw_paths.len > 0 {
-      def paths = _apply_path(raw_paths, st.get("transform", _mat_identity()))
+      def paths = _apply_path(raw_paths, matrix)
       def opacity = float(st.get("opacity", 1.0))
       mut fill = st.get("fill", _rgba_none())
       def fill_url = st.get("_fill_url", 0)
@@ -1296,7 +1470,8 @@ fn _draw_node(any out, int w, int h, any node, dict state, dict defs, int depth=
       }
       if _color_alpha(fill, opacity) > 0.0 {
          if _open_path_tag(name) == 0 {
-            _draw_paths(out, w, h, paths, fill, opacity, "fill", 1.0, to_str(st.get("fill_rule", "nonzero")))
+            if !fill.get("contextual", false) { defs["__fixed_paint"] = true }
+            _draw_paths(out, w, h, paths, fill, opacity, "fill", 1.0, to_str(st.get("fill_rule", "nonzero")), "butt", "miter", stop)
          }
       }
       mut stroke = st.get("stroke", _rgba_none())
@@ -1312,15 +1487,16 @@ fn _draw_node(any out, int w, int h, any node, dict state, dict defs, int depth=
          }
       }
       if _color_alpha(stroke, opacity) > 0.0 {
+         if !stroke.get("contextual", false) { defs["__fixed_paint"] = true }
          def m = st.get("transform", _mat_identity())
          def scale = max(math.sqrt(float(m[0]) * float(m[0]) + float(m[1]) * float(m[1])), math.sqrt(float(m[2]) * float(m[2]) + float(m[3]) * float(m[3])))
-         _draw_paths(out, w, h, paths, stroke, opacity, "stroke", max(0.5, float(st.get("stroke_width", 1.0)) * scale), "nonzero", to_str(st.get("stroke_linecap", "butt")), to_str(st.get("stroke_linejoin", "miter")))
+         _draw_paths(out, w, h, paths, stroke, opacity, "stroke", max(0.5, float(st.get("stroke_width", 1.0)) * scale), "nonzero", to_str(st.get("stroke_linecap", "butt")), to_str(st.get("stroke_linejoin", "miter")), stop)
       }
    }
    def children = node.get("children", [])
    mut i = 0
    while i < children.len {
-      _draw_node(out, w, h, children.get(i), st, defs, depth + 1)
+      _draw_node(out, w, h, children.get(i), st, defs, depth + 1, stop)
       i += 1
    }
    0
@@ -1354,7 +1530,7 @@ fn _viewport(any root) list {
    [0.0, 0.0, width, height, width, height]
 }
 
-fn _decode_root(any root, int raster_size=0) any {
+fn _decode_root(any root, int raster_size=0, ptr stop=0) any {
    if !is_dict(root) || str(str.lower(to_str(root.get("name", "")))) != "svg" {
       _svg_set_error("missing <svg> root")
       return 0
@@ -1392,14 +1568,17 @@ fn _decode_root(any root, int raster_size=0) any {
       rs["color"] = root_color
       if !_style_attr(root.get("attr", dict()), "fill", 0) { rs["fill"] = root_color }
    }
-   _draw_node(ptr, out_w, out_h, root, rs, defs)
+   _draw_node(ptr, out_w, out_h, root, rs, defs, 0, stop)
+   if stop && atom.atomic_load(stop) != 0 { return 0 }
    def rgba = init_str(ptr, byte_count)
    cleanup[0] = 0
    _svg_last_error = ""
-   {"data": rgba, "width": out_w, "height": out_h, "channels": 4}
+   ;; A plain currentColor drawing can be tinted at submission. A single
+   ;; authored paint, including an inherited color, keeps the artwork intact.
+   {"data": rgba, "width": out_w, "height": out_h, "channels": 4, "tintable": !defs.contains("__fixed_paint")}
 }
 
-fn decode(any data, any _source_path="", int raster_size=0) any {
+fn decode(any data, any _source_path="", int raster_size=0, ptr stop=0) any {
    "Decodes SVG bytes through the native Ny rasterizer."
    if !_looks_like_svg(data) {
       _svg_set_error("input does not look like SVG")
@@ -1410,7 +1589,7 @@ fn decode(any data, any _source_path="", int raster_size=0) any {
       _svg_set_error("SVG XML parse failed")
       return 0
    }
-   _decode_root(root, raster_size)
+   _decode_root(root, raster_size, stop)
 }
 
 fn load_path(any path, int raster_size=0) any {

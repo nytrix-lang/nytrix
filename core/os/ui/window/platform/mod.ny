@@ -1896,13 +1896,13 @@ fn text_input_state(any win) dict {
    wayland_backend.text_input_state(_native_window(win))
 }
 
-fn set_clipboard(any win, any text) any {
+fn set_clipboard(any win, any text, list files=[]) any {
    "Sets system clipboard text for the active native backend."
    def b = _select_backend_name()
    def native = _native_window(win)
    if b == "x11" {
       native["clipboard_string"] = to_str(text)
-      def ok = x11_backend.set_clipboard(native, text)
+      def ok = x11_backend.set_clipboard(native, text, files)
       native["clipboard_owned"] = ok
       _store_updated_native_window(native)
       return ok

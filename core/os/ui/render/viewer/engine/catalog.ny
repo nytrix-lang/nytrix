@@ -158,9 +158,9 @@ fn draw_grid(idp, suffix, model_names, win_w, list_h, compact=false, any opts=0)
    def cols = max(1, file_list ? 1 : asset_catalog.asset_grid_cols(grid_w, compact))
    def tile_gap = file_list ? 0.0 : 4.0
    def detail_enabled = !hide_detail && !file_list
-   def tile_h = file_list ? 24.0 : (detail_enabled ? max(30.0, asset_catalog.asset_tile_h(show_paths) - 8.0) : (bool(compact) ? 28.0 : 34.0))
+   def tile_h = file_list ? float(int(24.0 * gui.scale() + 0.5)) : (detail_enabled ? max(30.0, asset_catalog.asset_tile_h(show_paths) - 8.0) : (bool(compact) ? 28.0 : 34.0))
    def tile_w = bool(compact) ? grid_w : max(120.0, (grid_w - float(cols - 1) * tile_gap) / float(cols))
-   def row_step = tile_h + (file_list ? 2.0 : gui.layout_gap())
+   def row_step = tile_h + float(int(gui.layout_gap() + 0.5))
    def total_items = items.len
    def total_rows = (total_items + cols - 1) / cols
    def scroll_id = to_str(idp) + "_" + to_str(suffix) + "_model_catalog"

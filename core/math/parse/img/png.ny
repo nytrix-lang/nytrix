@@ -10,6 +10,7 @@ use core.dict
 use core.mem as core_mem
 use core.os
 use core.os.sys
+use core.os.atomic as atom
 use core.os.path
 use core.math as math
 use core.math.hash as math_hash
@@ -454,7 +455,7 @@ fn _png_expand_row_gray_alpha8(any dst, int dst_off, any src, int w) any {
 fn _png_decode_fast_rows8(
    any raw, int raw_len, any pixels, int w, int h, int stride,
    int bytes_per_pixel, int color_type, int trns_r, int trns_g, int trns_b,
-   any idat, any palette, any palette_alpha, any gray_lut, any palette_lut
+   any idat, any palette, any palette_alpha, any gray_lut, any palette_lut, ptr stop
 ) list {
    mut prev_raw = malloc(stride + 32)
    mut cur_raw = malloc(stride + 32)
@@ -474,6 +475,7 @@ fn _png_decode_fast_rows8(
    mut y = 0
    mut raw_p = 0
    while y < h {
+      if stop && atom.atomic_load(stop) != 0 { return [true, _png_decode_fail("canceled", raw, idat, palette, palette_alpha, gray_lut, palette_lut, prev_row, cur_row, pixels)] }
       if raw_p >= raw_len { return [true, _png_decode_fail("raw underrun before row " + to_str(y), raw, idat, palette, palette_alpha, gray_lut, palette_lut, prev_row, cur_row, pixels)] }
       def filter = load8(raw, raw_p)
       raw_p += 1
@@ -510,7 +512,7 @@ fn _png_decode_fast_rows8(
 fn _png_decode_packed_rows(
    any raw, int raw_len, any pixels, int w, int h, int stride,
    int bit_depth, int color_type,
-   any idat, any palette, any palette_alpha, any gray_lut, any palette_lut
+   any idat, any palette, any palette_alpha, any gray_lut, any palette_lut, ptr stop
 ) list {
    mut prev_raw = malloc(stride + 32)
    mut cur_raw = malloc(stride + 32)
@@ -531,6 +533,7 @@ fn _png_decode_packed_rows(
    mut raw_p = 0
    def packed_mask = (1 << bit_depth) - 1
    while y < h {
+      if stop && atom.atomic_load(stop) != 0 { return [true, _png_decode_fail("canceled", raw, idat, palette, palette_alpha, gray_lut, palette_lut, prev_row, cur_row, pixels)] }
       if raw_p >= raw_len { return [true, _png_decode_fail("raw underrun before packed row " + to_str(y), raw, idat, palette, palette_alpha, gray_lut, palette_lut, prev_row, cur_row, pixels)] }
       def filter = load8(raw, raw_p)
       raw_p += 1
@@ -841,13 +844,14 @@ fn _png_try_fast_decode_paths(any raw,
    any palette,
    any palette_alpha,
    any gray_lut,
-   any palette_lut) list {
+   any palette_lut,
+   ptr stop) list {
    if interlace_method == 0 && bit_depth == 8 {
-      def fast8 = _png_decode_fast_rows8(raw, raw_len, pixels, w, h, stride, bytes_per_pixel, color_type, trns_r, trns_g, trns_b, idat, palette, palette_alpha, gray_lut, palette_lut)
+      def fast8 = _png_decode_fast_rows8(raw, raw_len, pixels, w, h, stride, bytes_per_pixel, color_type, trns_r, trns_g, trns_b, idat, palette, palette_alpha, gray_lut, palette_lut, stop)
       if fast8.get(0, false) { return [true, fast8.get(1, 0)] }
    }
    if interlace_method == 0 && bit_depth < 8 && (color_type == 0 || color_type == 3) {
-      def packed = _png_decode_packed_rows(raw, raw_len, pixels, w, h, stride, bit_depth, color_type, idat, palette, palette_alpha, gray_lut, palette_lut)
+      def packed = _png_decode_packed_rows(raw, raw_len, pixels, w, h, stride, bit_depth, color_type, idat, palette, palette_alpha, gray_lut, palette_lut, stop)
       if packed.get(0, false) { return [true, packed.get(1, 0)] }
    }
    [false, 0]
@@ -968,7 +972,7 @@ fn _png_write_row(any pixels, int w, int y, any raw, int raw_p, list ctx) any {
    true
 }
 
-fn _png_decode_adam7_rows(any raw, int raw_len, any pixels, list ctx, any idat, any palette, any palette_alpha) any {
+fn _png_decode_adam7_rows(any raw, int raw_len, any pixels, list ctx, any idat, any palette, any palette_alpha, ptr stop) any {
    def w = int(ctx.get(0, 0))
    def h = int(ctx.get(1, 0))
    def channels = int(ctx.get(2, 1))
@@ -988,6 +992,7 @@ fn _png_decode_adam7_rows(any raw, int raw_len, any pixels, list ctx, any idat, 
          def pass_stride = _png_decode_stride(pw, channels, bit_depth, bytes_per_sample)
          mut py = 0
          while py < ph {
+            if stop && atom.atomic_load(stop) != 0 { return _png_decode_fail("canceled", raw, idat, palette, palette_alpha, gray_lut, palette_lut, 0, 0, pixels) }
             if raw_p >= raw_len { return _png_decode_fail("raw underrun before interlace pass " + to_str(pi), raw, idat, palette, palette_alpha, gray_lut, palette_lut, 0, 0, pixels) }
             def filter = load8(raw, raw_p)
             raw_p += 1
@@ -1017,7 +1022,7 @@ fn _png_decode_adam7_rows(any raw, int raw_len, any pixels, list ctx, any idat, 
    _png_decode_result_clean(pixels, w, h, raw, idat, gray_lut, palette_lut, palette, palette_alpha)
 }
 
-fn _png_decode_flat_rows(any raw, int raw_len, any pixels, list ctx, any idat, any palette, any palette_alpha) any {
+fn _png_decode_flat_rows(any raw, int raw_len, any pixels, list ctx, any idat, any palette, any palette_alpha, ptr stop) any {
    def w = int(ctx.get(0, 0))
    def h = int(ctx.get(1, 0))
    def channels = int(ctx.get(2, 1))
@@ -1031,6 +1036,7 @@ fn _png_decode_flat_rows(any raw, int raw_len, any pixels, list ctx, any idat, a
    mut y = 0
    mut raw_p = 0
    while y < h {
+      if stop && atom.atomic_load(stop) != 0 { return _png_decode_fail("canceled", raw, idat, palette, palette_alpha, gray_lut, palette_lut, 0, 0, pixels) }
       if raw_p >= raw_len { return _png_decode_fail("raw underrun before row " + to_str(y), raw, idat, palette, palette_alpha, gray_lut, palette_lut, 0, 0, pixels) }
       def filter = load8(raw, raw_p)
       raw_p += 1
@@ -1150,11 +1156,12 @@ fn _png_attach_metadata(any result, any scan) any {
    result
 }
 
-fn decode(any data) any {
+fn decode(any data, ptr stop=0) any {
    "Decodes PNG bytes into an image dict with RGBA8 pixel data.
    16-bit samples are reduced to their high byte ; colorspace metadata does not alter samples."
    if !is_str(data) || data.len < 8 { return _fail("bad input type/size") }
    if !_png_signature_ok(data) { return _fail("bad signature") }
+   if stop && atom.atomic_load(stop) != 0 { return 0 }
    def scan = _png_scan_decode_chunks(data)
    if !scan.get("ok", false) { return _fail(to_str(scan.get("error", "bad chunks"))) }
    def idat_ranges = scan.get("idat_ranges", [])
@@ -1192,9 +1199,11 @@ fn decode(any data) any {
    def stride = _png_decode_stride(w, channels, bit_depth, bytes_per_sample)
    def expect_raw = _png_expected_raw(w, h, channels, bytes_per_sample, stride, interlace_method, bit_depth)
    if expect_raw <= 0 || expect_raw > 512 * 1024 * 1024 { return _png_decode_fail("raw size invalid " + to_str(expect_raw), 0, idat, palette, palette_alpha) }
+   if stop && atom.atomic_load(stop) != 0 { return _png_decode_fail("canceled", 0, idat, palette, palette_alpha) }
    def raw = _png_decode_raw_payload(idat, expect_raw, palette, palette_alpha)
    if !raw { return 0 }
    def raw_len = raw.len
+   if stop && atom.atomic_load(stop) != 0 { return _png_decode_fail("canceled", raw, idat, palette, palette_alpha) }
    def pixels_raw = malloc(w * h * 4 + 32)
    if !pixels_raw { return _png_decode_fail("pixel buffer alloc failed", raw, idat, palette, palette_alpha) }
    def pixels = init_str(pixels_raw, w * h * 4)
@@ -1209,11 +1218,11 @@ fn decode(any data) any {
    def palette_lut = luts.get(3, 0)
    palette = luts.get(4, 0)
    palette_alpha = luts.get(5, 0)
-   def fast_decode = _png_try_fast_decode_paths(raw, raw_len, pixels, w, h, stride, bytes_per_pixel, bit_depth, color_type, interlace_method, trns_r, trns_g, trns_b, idat, palette, palette_alpha, gray_lut, palette_lut)
+   def fast_decode = _png_try_fast_decode_paths(raw, raw_len, pixels, w, h, stride, bytes_per_pixel, bit_depth, color_type, interlace_method, trns_r, trns_g, trns_b, idat, palette, palette_alpha, gray_lut, palette_lut, stop)
    if fast_decode.get(0, false) { return _png_attach_metadata(fast_decode.get(1, 0),scan) }
    def ctx = _png_pixel_ctx(w, h, channels, bytes_per_sample, bytes_per_pixel, bit_depth, color_type, trns_gray, trns_r, trns_g, trns_b, gray_lut, palette_lut)
-   if interlace_method == 1 { return _png_attach_metadata(_png_decode_adam7_rows(raw, raw_len, pixels, ctx, idat, palette, palette_alpha),scan) }
-   _png_attach_metadata(_png_decode_flat_rows(raw, raw_len, pixels, ctx, idat, palette, palette_alpha),scan)
+   if interlace_method == 1 { return _png_attach_metadata(_png_decode_adam7_rows(raw, raw_len, pixels, ctx, idat, palette, palette_alpha, stop),scan) }
+   _png_attach_metadata(_png_decode_flat_rows(raw, raw_len, pixels, ctx, idat, palette, palette_alpha, stop),scan)
 }
 
 fn _png_chunk_crc(ptr chunk, int count) int { csum.crc32_raw(0, int(chunk), count) }

@@ -901,7 +901,8 @@ fn _ui_view_input_active() bool {
    _move_w || _move_a || _move_s || _move_d || _move_space || _move_shift ||
    _move_ctrl || _rmb_look_active || _scene_drag_active || skip_mouse_frames > 0 ||
    ui_app.app_absf(_mouse_dx_acc) > 0.001 || ui_app.app_absf(_mouse_dy_acc) > 0.001 ||
-   ui_app.app_absf(_spdx) > 0.001 || ui_app.app_absf(_spdy) > 0.001 || ui_app.app_absf(_spd_z) > 0.001
+   ui_app.app_absf(_spdx) > 0.001 || ui_app.app_absf(_spdy) > 0.001 || ui_app.app_absf(_spd_z) > 0.001 ||
+   _cam_fov_target > 0.0
 }
 
 fn _ui_static_world_fast_enabled() bool {
@@ -3480,7 +3481,7 @@ fn _draw_studio_drawer() {
    if gui.begin_window("studio_drawer","Output",0.0,float(_win_h)-264.0,float(_win_w),264.0,_drawer_options) {
       def width=max(145.0,min(306.0,gui.remaining_w()-100.0))
       def previous=_drawer==1 ? 0 : 1
-      def page=gui.tab_strip("drawer_tab",_drawer_tabs,previous,width,28.0,_studio_tabs)
+      def page=gui.tab_strip("drawer_tab",_drawer_tabs,previous,width,28.0*gui.scale())
       _drawer=page==0 ? 1 : 2
       if ui_profile.env_truthy_cached("NY_UI_STUDIO_BENCH") { print("[studio:drawer]",previous,page,_drawer,scope_timer.size) }
       gui.same_line(8.0)
@@ -3495,7 +3496,6 @@ mut f64 _smooth_frame=0.0
 mut f64 _smooth_world=0.0
 mut f64 _smooth_sim=0.0
 def dict _bar_options={"pinned":true,"movable":false,"resizable":false,"titlebar":false,"closable":false,"collapsible":false,"scrollable":false}
-def dict _studio_tabs={"studio":true}
 
 fn _studio_bar(f64 height) {
    def w=float(_win_w)
@@ -3549,7 +3549,7 @@ fn _editor_draw_header(rs, editor_w) {
    if gui.remaining_w()<284.0*gui.scale() {
       return gui.combo_box("engine_editor_section","",_gui_editor_tab_items,_gui_editor_tab,0.0,4)
    }
-   gui.tab_strip("engine_editor_tabs", _gui_editor_tab_items, _gui_editor_tab, 0.0, 30.0,_studio_tabs)
+   gui.tab_strip("engine_editor_tabs", _gui_editor_tab_items, _gui_editor_tab, 0.0, 30.0*gui.scale())
 }
 
 fn _editor_catalog_tab(bool dense) {
@@ -3568,7 +3568,7 @@ fn _editor_catalog_tab(bool dense) {
    def short=gui.remaining_w()<345.0*gui.scale()
    def tabs=has_suite ? [short && title=="Museum suite" ? "Museum" : title,short ? "All" : "All assets","Files"] : ["All assets","Files"]
    def current=file_panel.active ? tabs.len-1 : has_suite && _collection_only ? 0 : tabs.len-2
-   def section=gui.tab_strip("catalog_scope",tabs,current,0.0,28.0)
+   def section=gui.tab_strip("catalog_scope",tabs,current,0.0,28.0*gui.scale())
    if section==tabs.len-1 {
       file_panel.open(collection)
       def file=file_panel.draw(_app_win)
@@ -4252,7 +4252,18 @@ fn _draw_runtime_stats_overlay_fast(reuse_color=false) {
       def clear = gui.dock_spacer_rect("engine", "@viewport")
       if clear.len == 4 && float(clear.get(2)) > 0.0 { viewport = clear }
    }
-   perf_hud.draw(_ui_small_font(), ticks(), viewport, active_scene, _last_update_ms, _last_world_ms, _last_ui_ms)
+   mut int gpu_p, dyn_p, cull_p = 0, 0, 0
+   if is_dict(active_scene) {
+      if active_scene.contains("hybrid_gpu_slab") && int(active_scene.get("hybrid_gpu_slab", 0)) != 0 {
+         gpu_p = int(active_scene.get("hybrid_gpu_visible", active_scene.get("hybrid_gpu_count", 0)))
+         dyn_p = int(active_scene.get("hybrid_dyn_drawn", 0))
+         cull_p = int(active_scene.get("hybrid_gpu_culled", 0))
+      } else {
+         gpu_p = int(active_scene.get("gpu_parts_count", 0))
+         dyn_p = int(active_scene.get("parts_count", 0))
+      }
+   }
+   perf_hud.draw(_ui_small_font(), ticks(), viewport, active_scene, _last_update_ms, _last_world_ms, _last_ui_ms, _last_sim_ms, gpu_p, dyn_p, cull_p)
 }
 
 fn _draw_runtime_overlay_after_world(reuse_color=false) {
@@ -4872,13 +4883,10 @@ fn _startup_config_auto_dump() {
 }
 
 fn _startup_editor_default_enabled() bool {
-   if ui_profile.env_present_cached("NY_UI_START_EDITOR") {
-      return ui_profile.env_toggle_cached("NY_UI_START_EDITOR", false)
-   }
-   if !_chrome_visible() || _batch_dump_enabled() || ui_profile.ui_bench_enabled() {
-      return false
-   }
-   true
+   ;; The engine starts on the bare viewport; F1 opens the editor shell.
+   ;; NY_UI_START_EDITOR=1 opens it at startup (scene-less runs only).
+   if !ui_profile.env_toggle_cached("NY_UI_START_EDITOR", false) { return false }
+   _chrome_visible() && !_batch_dump_enabled() && !ui_profile.ui_bench_enabled()
 }
 
 fn _startup_open_editor_default() bool {
@@ -4954,7 +4962,7 @@ fn _warm_gui_editor_resources() bool {
    if !_chrome_visible() || !_gui_enabled_now() || !ui_profile.env_toggle_cached("NY_UI_WARM_EDITOR_RESOURCES", true) {
       return false
    }
-   viewer_icons.warm_sprites(commands.sprites) >= 0
+   viewer_icons.warm_sprites(commands.sprites,viewer_icons.sprite_pixels(18.0,_gui_scale)) >= 0
 }
 
 fn _startup_init_timers_and_skybox() {
@@ -5205,6 +5213,7 @@ fn _batch_dump_update_fast(dt) {
 
 fn _app_simulate_camera_frame(dt, bool prep_gui, bool gui_nav_blocking) {
    def _discard_f1_poll = _app_poll_f1_hotkey()
+   def _discard_zoom = _app_ease_camera_zoom(float(dt))
    if _scene_loading_input_guard_active() {
       _release_scene_loading_input("scene load camera block")
       return
@@ -6082,10 +6091,45 @@ fn _app_handle_scroll(data, gui_enabled_frame, gui_event_consumed=false) {
       _proj_dirty = true
    }
    elif camera_scroll {
-      _cam_fov = clamp(_cam_fov - dy * 5.0, 15.0, 120.0)
-      _cam_fov_user = _cam_fov
+      ;; Zoom is multiplicative (each notch scales the field of view by the same
+      ;; ratio, so it feels alike at 20 and 90 degrees) and eases toward its
+      ;; target in _app_ease_camera_zoom instead of jumping 5 degrees.
+      ;; NY_UI_ZOOM_EASE=0 applies it at once.
+      def base = _cam_fov_target > 0.0 ? _cam_fov_target : _cam_fov
+      _cam_fov_target = clamp(base * exp(0.0 - dy * 0.085), 15.0, 120.0)
+      _cam_fov_user = _cam_fov_target
+      if !ui_profile.env_toggle_cached("NY_UI_ZOOM_EASE", true) {
+         _cam_fov = _cam_fov_target
+         _cam_fov_target = -1.0
+      }
       _proj_dirty = true
    }
+}
+
+mut f64 _cam_fov_target = -1.0
+mut f64 _cam_fov_eased = -1.0
+
+fn _app_ease_camera_zoom(f64 dt) bool {
+   "Moves the field of view toward the scroll target at a frame-rate independent rate."
+   if _cam_fov_target <= 0.0 { return false }
+   ;; A field of view set elsewhere (fov command, inspector, scene load) while
+   ;; easing wins over the scroll target.
+   def f64 live = float(camthreed.get(16, _cam_fov))
+   if _cam_fov_eased > 0.0 && abs(live - _cam_fov_eased) > 0.001 {
+      _cam_fov_target, _cam_fov_eased = -1.0, -1.0
+      return false
+   }
+   _cam_fov = live
+   def f64 step = 1.0 - exp(0.0 - 16.0 * clamp(dt, 0.0, 0.25))
+   _cam_fov = _cam_fov + (_cam_fov_target - _cam_fov) * step
+   if abs(_cam_fov - _cam_fov_target) < 0.01 {
+      _cam_fov = _cam_fov_target
+      _cam_fov_target = -1.0
+   }
+   camthreed[16] = _cam_fov
+   _cam_fov_eased = _cam_fov_target > 0.0 ? _cam_fov : -1.0
+   _proj_dirty = true
+   true
 }
 
 fn _app_handle_terminal_event(typ, data) {

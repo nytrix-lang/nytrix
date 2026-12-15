@@ -1,4 +1,4 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
   <title>Preferences</title>
-  <path fill="none" stroke="#bed1e4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3 6H7 M11 6H21 M7 4H11V8H7Z M3 12H14 M18 12H21 M14 10H18V14H14Z M3 18H6 M10 18H21 M6 16H10V20H6Z"/>
+  <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3 6H7 M11 6H21 M7 4H11V8H7Z M3 12H14 M18 12H21 M14 10H18V14H14Z M3 18H6 M10 18H21 M6 16H10V20H6Z"/>
 </svg>

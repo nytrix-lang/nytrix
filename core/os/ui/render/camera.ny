@@ -516,7 +516,10 @@ fn simulate_frame_state(dict state) dict {
          }
          look_dx, look_dy = rmb_dx_smooth, rmb_dy_smooth
       } elif !bool(state.get("prep_gui", false)) {
-         look_dx, look_dy = clamp(look_dx, -60.0, 60.0), clamp(look_dy, -60.0, 60.0)
+         ;; Spike guard sized to the frame: a fixed 60 px cap dropped real
+         ;; motion on slow frames, so turn speed depended on frame rate.
+         def cap = 60.0 * clamp(dt * 60.0, 1.0, 8.0)
+         look_dx, look_dy = clamp(look_dx, 0.0 - cap, cap), clamp(look_dy, 0.0 - cap, cap)
       }
       def look_sens = float(state.get("sens", 0.08)) * (fps_mouse_look ? float(state.get("rmb_sens_mul", 1.0)) : 1.0)
       yaw += look_dx * look_sens

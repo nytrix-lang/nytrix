@@ -4,12 +4,15 @@ shape ui-icon-cache {
   features ["ny", "render", "icons"]
   template ny-test-case
   expect compile_and_run
-  flags_matrix "--native-only -O0"
+  flags_matrix "--native-only -O0; --native-only -O2"
   timeout 180
   expect_stdout "UI-ICON-CACHE-OK"
   source ny <<'NY'
 use core
 use core.os.ui.render.viewer.icons as icons
+use core.os.ui.render as gfx
+use core.math (abs)
+use core.math.parse.img.svg as svg
 assert(int(icons.icon_sprite("nytrix-regression-missing-sprite")) == -1, "cold missing sprite")
 assert(int(icons.icon_sprite("nytrix-regression-missing-sprite")) == -1, "cached missing sprite preserves result")
 icons.clear_cache()
@@ -17,6 +20,51 @@ assert(int(icons.icon_sprite("nytrix-regression-missing-sprite")) == -1, "missin
 assert(int(icons.icon_sprite("nytrix-regression-missing-sprite")) == -1, "initialized negative cache preserves result")
 assert(icons.icon_tex("nytrix-regression-missing-texture") == -1, "missing texture")
 assert(icons.icon_tex("nytrix-regression-missing-texture") == -1, "cached missing texture")
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(200,100,"icon cache"),"offscreen")
+assert(icons.sprite_pixels(18.0,1.25)==23 && icons.sprite_pixels(18.0,1.5)==27,"fractional physical sizes")
+assert(icons.stable_texture_id(23)==23 && icons.stable_texture_id(-1)==-1,"upload identity")
+assert(icons.warm_sprites(["save"," SAVE ","play"],20)==2,"pack each icon once")
+assert(icons.warm_sprites(["play","save"],20)==0,"reuse warmed size")
+assert(icons.warm_sprites(["play"],24)==1,"warm second size")
+mut last=0.0
+for px in [16,20,24,48,64] {
+   def spr=icons.icon_sprite("tool_move",px)
+   assert(is_dict(spr) && int(spr.get("px",0))==px,"sprite size")
+   def uv=spr["uv"]
+   assert(abs((float(uv[2])-float(uv[0]))*1024.0-float(px))<1e-6,"requested pixel width")
+   assert(abs((float(uv[3])-float(uv[1]))*1024.0-float(px))<1e-6,"requested pixel height")
+   assert(float(uv[0])>last,"distinct packed slots")
+   last=float(uv[2])
+   assert(icons.icon_sprite(" TOOL_MOVE ",px)["uv"]==uv,"reuse placement")
+   def image=svg.load_path("etc/assets/images/icons/shot_prev.svg",px)
+   def data=image["data"]
+   def ptr pixels=__ffi_untag_ptr(data)
+   mut partial=0
+   mut i=3
+   while i<px*px*4 {
+      def alpha=load8(pixels,i)
+      if alpha>0 && alpha<255 { partial+=1 }
+      i+=4
+   }
+   assert(partial>px/2,"antialias diagonal arrow edges")
+}
+for key in ["tool_move","view_files","view_system","view_windows","view_pixels","view_monitor","zoom_in","zoom_out"] {
+   assert(icons.icon_sprite(key,23).get("tintable",false),"theme mask "+key)
+}
+for key in ["file","file_code","folder","nyc","text_file"] {
+   assert(!icons.icon_sprite(key,23).get("tintable",true),"keep multitone paint "+key)
+}
+def folder=svg.load_path("etc/assets/images/icons/folder.svg",24)
+def ptr rgba=__ffi_untag_ptr(folder["data"])
+assert(load8(rgba,4*(8*24+12)+1)==191 && load8(rgba,4*(15*24+12)+1)==158,"inherit root color and retain second fill")
+icons.set_scale(1.25)
+def sized=icons.icon_sprite("tool_move")
+assert(int(sized["px"])==23,"default tracks scale")
+icons.set_scale(1.0)
+assert(int(icons.icon_sprite("tool_move")["px"])==18,"reset to 1x")
+assert(icons.icon_sprite("tool_move",23)["uv"]==sized["uv"],"retain previous display size")
+icons.clear_cache()
+gfx.shutdown()
 print("UI-ICON-CACHE-OK")
 NY
 }

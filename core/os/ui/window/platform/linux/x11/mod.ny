@@ -12,6 +12,7 @@ use core.math.checked (checked_mul)
 use core.os.prim
 use core.os.time
 use core.str as str
+use core.encoding (percent_encode)
 use core.os.ui.render.vk.vulkan (vk_create_xcb_surface_khr, vk_create_xlib_surface_khr, vkGetPhysicalDeviceSurfaceCapabilitiesKHR, vkGetPhysicalDeviceSurfaceSupportKHR)
 use core.os.ui.window.consts
 use core.os.ui.window.event as ui_event
@@ -2617,7 +2618,7 @@ fn _send_selection_notify(any display, any requestor, any selection, any target,
    store64_h(ev, target, 48)
    store64_h(ev, property, 56)
    store64_h(ev, time, 64)
-   def ok = XSendEvent(_x11_raw(display), _x11_raw(requestor), 0, 0, _x11_raw(ev)) != 0
+   def ok = _c_xsend_event(_x11_raw(display), _x11_raw(requestor), 0, 0, _x11_raw(ev)) != 0
    free(ev)
    flush(display)
    ok
@@ -3743,6 +3744,39 @@ fn _xrandr_poll_outputs(any win, list events) any {
    win
 }
 
+fn _file_selection(dict win, list paths) dict {
+   def uri = win.get("text_uri_list", 0)
+   def gnome = win.get("gnome_files", 0)
+   if paths.len == 0 || !uri || !gnome { return {} }
+   mut urls = []
+   for path in paths {
+      if !is_str(path) || !str.startswith(path, "/") { return {} }
+      def escaped = percent_encode(path)
+      if escaped.len == 0 { return {} }
+      urls = urls.append("file://" + str.str_replace(escaped, "%2F", "/"))
+   }
+   {"uri":uri, "gnome":gnome, "list":str.join(urls, "\r\n") + "\r\n", "copy":"copy\n" + str.join(urls, "\n")}
+}
+
+fn _file_offer(dict win, any selection) dict {
+   if selection == win.get("clipboard_atom", 0) { return win.get("clipboard_files", {}) }
+   {}
+}
+
+fn _write_selection_bytes(any display, any requestor, any property, any target, str payload) {
+   _c_xchange_property(_x11_raw(display), _x11_raw(requestor), _x11_raw(property), _x11_raw(target),
+      8, PropModeReplace, cstr(payload), payload.len)
+}
+
+fn _selection_payload(any target, str text, any utf8, dict files) any {
+   if target == utf8 || target == XA_STRING { return text }
+   if files.len > 0 {
+      if target == files.get("uri") { return files.get("list") }
+      if target == files.get("gnome") { return files.get("copy") }
+   }
+   nil
+}
+
 fn _write_selection_to_property(any display,
    any requestor,
    any property,
@@ -3752,19 +3786,26 @@ fn _write_selection_to_property(any display,
    any targets_atom,
    any multiple_atom=0,
    any atom_pair_atom=0,
-   any save_targets_atom=0) any {
+   any save_targets_atom=0,
+   dict files={}) any {
    "Writes clipboard data for a SelectionRequest and returns the reply property."
    if !display || !requestor || !property || !target { return NoAtom }
    if !is_str(text) { text = to_str(text) }
    if target == targets_atom {
-      def target_count = multiple_atom ? 4 : 3
+      def base = multiple_atom ? 4 : 3
+      def target_count = base + (files.len > 0 ? 2 : 0)
       def targets = zalloc(target_count * 8)
       if !targets { return NoAtom }
       store64_h(targets, targets_atom, 0)
       if multiple_atom { store64_h(targets, multiple_atom, 8) }
       store64_h(targets, common.value_or(utf8_string_atom, XA_STRING), multiple_atom ? 16 : 8)
       store64_h(targets, XA_STRING, multiple_atom ? 24 : 16)
-      XChangeProperty(_x11_raw(display), requestor, property, XA_ATOM, 32, PropModeReplace, targets, target_count)
+      if files.len > 0 {
+         store64_h(targets, files.get("uri"), base * 8)
+         store64_h(targets, files.get("gnome"), (base + 1) * 8)
+      }
+      _c_xchange_property(_x11_raw(display), _x11_raw(requestor), _x11_raw(property), XA_ATOM,
+         32, PropModeReplace, targets, target_count)
       free(targets)
       return property
    }
@@ -3781,8 +3822,9 @@ fn _write_selection_to_property(any display,
       while i + 1 < count {
          def pair_target = load64_h(pairs, i * 8)
          def pair_property = load64_h(pairs, (i + 1) * 8)
-         if pair_target == utf8_string_atom || pair_target == XA_STRING {
-            XChangeProperty(_x11_raw(display), requestor, pair_property, pair_target, 8, PropModeReplace, text, text.len)
+         def payload = _selection_payload(pair_target, text, utf8_string_atom, files)
+         if is_str(payload) {
+            _write_selection_bytes(display, requestor, pair_property, pair_target, payload)
          } elif save_targets_atom && pair_target == save_targets_atom {
             XChangeProperty(_x11_raw(display), requestor, pair_property, NoAtom, 32, PropModeReplace, 0, 0)
          } else {
@@ -3798,12 +3840,9 @@ fn _write_selection_to_property(any display,
       XChangeProperty(_x11_raw(display), requestor, property, NoAtom, 32, PropModeReplace, 0, 0)
       return property
    }
-   if target == utf8_string_atom || target == XA_STRING {
-      mut payload = text
-      if target == XA_STRING {
-         payload = text
-      }
-      XChangeProperty(_x11_raw(display), requestor, property, target, 8, PropModeReplace, payload, payload.len)
+   def payload = _selection_payload(target, text, utf8_string_atom, files)
+   if is_str(payload) {
+      _write_selection_bytes(display, requestor, property, target, payload)
       return property
    }
    NoAtom
@@ -3872,9 +3911,10 @@ fn _read_selection_property_text(any display, any win, any selection_property_at
    text
 }
 
-fn set_clipboard(any win, any text) bool {
+fn set_clipboard(any win, any text, list files=[]) bool {
    "Claims the X11 clipboard selection for `win` and stores `text` locally."
    if !win || !is_dict(win) { return false }
+   win["clipboard_files"] = _file_selection(win, files)
    win["clipboard_string"] = to_str(text)
    def ok = _set_selection_owner(win, "clipboard_atom")
    win["clipboard_owned"] = ok
@@ -4112,7 +4152,7 @@ fn _push_selection_to_manager(any win, int timeout_ms=250) bool {
                win.get("targets_atom", 0),
                win.get("multiple_atom", 0),
                win.get("atom_pair_atom", 0),
-               save_targets)
+               save_targets, _file_offer(win, selection))
             _send_selection_notify(display, requestor, selection, target, reply_property, time)
          } elif typ == SelectionNotify && load64_h(event_buf, 56) == save_targets {
             free(event_buf)
@@ -5117,7 +5157,7 @@ fn _translate_selection_request_event(any win, any event_ptr, any display) bool 
    def save_targets = win.get("save_targets", 0)
    def reply_property = _write_selection_to_property(
       display, requestor, property, target, _selection_text_for_request(win, selection),
-      utf8_string, targets_atom, multiple_atom, atom_pair_atom, save_targets,
+      utf8_string, targets_atom, multiple_atom, atom_pair_atom, save_targets, _file_offer(win, selection),
    )
    _send_selection_notify(display, requestor, selection, target, reply_property, time)
    true
@@ -5852,7 +5892,7 @@ fn _x11_window_atom_state(any display) dict {
          "UTF8_STRING", "_NET_WM_NAME", "_NET_WM_ICON", "_NET_WM_ICON_NAME",
          "NYTRIX_SELECTION", "XdndAware", "XdndEnter", "XdndLeave", "XdndPosition",
          "XdndStatus", "XdndActionCopy", "XdndDrop", "XdndFinished",
-         "XdndSelection", "XdndTypeList", "text/uri-list",
+         "XdndSelection", "XdndTypeList", "text/uri-list", "x-special/gnome-copied-files",
       ])
    {
       "wm_protocols": raw.get("WM_PROTOCOLS", 0),
@@ -5899,6 +5939,7 @@ fn _x11_window_atom_state(any display) dict {
       "xdnd_selection": raw.get("XdndSelection", 0),
       "xdnd_type_list": raw.get("XdndTypeList", 0),
       "text_uri_list": raw.get("text/uri-list", 0),
+      "gnome_files": raw.get("x-special/gnome-copied-files", 0),
    }
 }
 

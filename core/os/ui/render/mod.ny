@@ -3738,8 +3738,8 @@ fn color_hex(any hex) vec4 {
 
 fn color_lerp(vec4 a, vec4 b, f64 t) vec4 {
    "Linearly interpolates between two colors."
-   def ar, ag, ab, aa = a.get(0), a.get(1), a.get(2), a.get(3)
-   def br, bg, bb, ba = b.get(0), b.get(1), b.get(2), b.get(3)
+   def ar, ag, ab, aa = _color_at(a, 0), _color_at(a, 1), _color_at(a, 2), _color_at(a, 3)
+   def br, bg, bb, ba = _color_at(b, 0), _color_at(b, 1), _color_at(b, 2), _color_at(b, 3)
    def r, g = ar + (br - ar) * t, ag + (bg - ag) * t
    def bl, al = ab + (bb - ab) * t, aa + (ba - aa) * t
    vec4(r, g, bl, al)
@@ -9194,6 +9194,28 @@ fn measure_text(int font, any text, f64 letter_spacing=0.0) list {
    def before_prime = _font_get(font_id)
    if !before_prime { return [0.0, 0.0] }
    def line_h = before_prime.get("line_height", 16.0)
+   def glyphs_ptr0 = before_prime.get("fast_glyphs", 0)
+   if glyphs_ptr0 && letter_spacing == 0.0 && _text_is_simple_ascii(text) && !ui_profile.env_truthy_cached("NY_VK_FORCE_SHAPE_ASCII") &&
+      _ascii_text_shapes_plainly(font_id, text) {
+      _font_maybe_prime_string(font_id, text)
+      def page0 = load64(glyphs_ptr0, 0)
+      if page0 {
+         mut pen_ascii = 0.0
+         mut ok_ascii = true
+         def tn = text.len
+         mut ti = 0
+         while ti < tn {
+            def g_off = ptr_add(page0, (load8(text, ti) & 255) * 48)
+            if load32(g_off, 40) == 0 {
+               ok_ascii = false
+               break
+            }
+            pen_ascii += load32_f32(g_off, 0)
+            ti += 1
+         }
+         if ok_ascii { return [pen_ascii, line_h] }
+      }
+   }
    if !lib_shape.supports(text) { return [0.0, line_h] }
    _font_prime_string(font_id, text)
    def f = _font_get(font_id)
@@ -10127,6 +10149,68 @@ fn _resolve_text_font(int font) int {
    font_id
 }
 
+fn _ascii_text_shapes_plainly(int font_id, str text) bool {
+   ;; The ASCII fast paths read per-codepoint atlas advances and skip the
+   ;; shaper, which is exact only when shaping maps each byte to its cmap glyph
+   ;; with no offsets and no kerning, ligature, or contextual change. Decide
+   ;; that once per font and string with the shaper itself, so kerned pairs
+   ;; ("AV") and ligatures ("ffi") keep shaped output while plain UI labels
+   ;; stay on the fast path.
+   if !_font_get(font_id) { return false }
+   _font_maybe_prime_string(font_id, text)
+   def font_obj = _font_get(font_id)
+   mut memo = font_obj.get("_ascii_plain", 0)
+   if !is_dict(memo) || memo.len > 8192 {
+      memo = dict(256)
+      font_obj["_ascii_plain"] = memo
+   }
+   def known = int(memo.get(text, 0))
+   if known != 0 { return known == 1 }
+   mut plain = true
+   def glyphs_ptr = font_obj.get("fast_glyphs", 0)
+   def path = to_str(font_obj.get("path", ""))
+   if !glyphs_ptr || !lib_shape.available() || path.len == 0 {
+      plain = false
+   } else {
+      def shaped = lib_shape.shape(path, int(font_obj.get("size", 16)), text)
+      def face = lib_shape.load_font(path)
+      def page0 = load64(glyphs_ptr, 0)
+      if !is_list(shaped) || shaped.len != text.len || !is_dict(face) || !page0 {
+         plain = false
+      } else {
+         mut i = 0
+         while plain && i < shaped.len {
+            def item = shaped[i]
+            def cp = load8(text, i) & 255
+            def g_off = ptr_add(page0, cp * 48)
+            if int(item.get(0, 0)) != lib_shape.glyph_index(face, cp) ||
+               int(item.get(1, -1)) != i ||
+               float(item.get(3, 0.0)) != 0.0 || float(item.get(4, 0.0)) != 0.0 ||
+               float(item.get(5, 0.0)) != 0.0 || load32(g_off, 40) == 0 ||
+               abs(float(item.get(2, 0.0)) - load32_f32(g_off, 0)) > 0.01 {
+               plain = false
+            }
+            i += 1
+         }
+      }
+   }
+   memo[text] = plain ? 1 : 2
+   plain
+}
+
+@jit
+fn _text_is_simple_ascii(str s) bool {
+   def n = s.len
+   if n <= 0 { return false }
+   mut i = 0
+   while i < n {
+      def b = load8(s, i) & 255
+      if b < 32 || b > 126 { return false }
+      i += 1
+   }
+   true
+}
+
 @jit
 fn _draw_text_impl(int font, any text, f64 x, f64 y, any color=WHITE) bool {
    if !is_str(text) { text = to_str(text) }
@@ -10141,6 +10225,24 @@ fn _draw_text_impl(int font, any text, f64 x, f64 y, any color=WHITE) bool {
       return _draw_text_builtin(text, x, y, color)
    }
    def font_id = _resolve_text_font(font)
+   ;; Only once a GPU renderer is live (`_backend` defaults to Vulkan before
+   ;; init), and only for strings the shaper leaves unchanged.
+   def simple_ascii = _active_win && (_backend == BACKEND_VK || _backend == BACKEND_GL) &&
+      _text_is_simple_ascii(text)
+   if simple_ascii && font_id > 0 && _ascii_text_shapes_plainly(font_id, text) {
+      if _backend == BACKEND_VK && _font_can_use_fast_vk_text() && !ui_profile.env_truthy_cached("NY_VK_FORCE_SHAPE_ASCII") {
+         def packed = _pack_color_from(color, 1.0, 1.0, 1.0, 1.0, true)
+         if _draw_text_ttf_fast(font_id, text, x, y, packed) { return true }
+      }
+      if _backend == BACKEND_GL && _font_can_use_fast_gl_text() && !_font_uses_lcd(font_id) && !ui_profile.env_truthy_cached("NY_GL_FORCE_SHAPE_ASCII") {
+         def f = _font_get(font_id)
+         def glyphs_ptr = f ? f.get("fast_glyphs", 0) : 0
+         if glyphs_ptr {
+            def packed = _pack_color_from(color, 1.0, 1.0, 1.0, 1.0, true)
+            if _gl_draw_text_fast_inner(font_id, text, x, y, packed, glyphs_ptr, f.get("ascent", 0.0), f.get("line_height", f.get("size", 16.0))) { return true }
+         }
+      }
+   }
    if !lib_shape.supports(text) { return true }
    def use_native_shape = font_id > 0 && _shape_eligible(text) && lib_shape.available()
    if use_native_shape && (_backend == BACKEND_VK || _backend == BACKEND_GL) {
@@ -10830,6 +10932,8 @@ fn _destroy_group_textures_once(any group) bool {
 fn _mesh_group_clear_destroyed_state(any group) bool {
    if !is_dict(group) { return false }
    group["gpu_resources"] = []
+   group["hybrid_resources"] = []
+   group["hybrid_gpu_count"] = 0
    group["parts"] = []
    group["gpu_parts"] = []
    group["gpu_parts_count"] = 0
@@ -10863,11 +10967,29 @@ fn mesh_group_destroy(any group) bool {
    def gpu_parts_slab = group.get("gpu_parts_slab", 0)
    freed_ptrs = _free_ptr_once(gpu_parts_slab, freed_ptrs)
    if gpu_parts_slab { group["gpu_parts_slab"] = 0 }
+   def hybrid_gpu_slab = group.get("hybrid_gpu_slab", 0)
+   freed_ptrs = _free_ptr_once(hybrid_gpu_slab, freed_ptrs)
+   if hybrid_gpu_slab { group["hybrid_gpu_slab"] = 0 }
    def scene_lights_slab = group.get("scene_lights_slab", 0)
    freed_ptrs = _free_ptr_once(scene_lights_slab, freed_ptrs)
    if scene_lights_slab { group["scene_lights_slab"] = 0 }
    _destroy_group_textures_once(group)
    if group.get("mat_records", 0) { group["mat_records"] = [] }
+   def hybrid_resources = group.get("hybrid_resources", [])
+   if is_list(hybrid_resources) {
+      mut hi = 0
+      def hybrid_resources_n = hybrid_resources.len
+      while hi < hybrid_resources_n {
+         mut hm = hybrid_resources[hi]
+         if is_dict(hm) {
+            def hprep = _mesh_prepare_for_destroy(hm, freed_ptrs)
+            hm, freed_ptrs = hprep.get(0, hm), hprep.get(1, freed_ptrs)
+            mesh_destroy(hm)
+            hybrid_resources[hi] = hm
+         }
+         hi += 1
+      }
+   }
    def gpu_resources = group.get("gpu_resources", [])
    if is_list(gpu_resources) {
       mut gi = 0
@@ -12290,6 +12412,111 @@ fn _scene_group_edit_active(any group) bool {
    abs(float(group.get("edit_scale", 1.0)) - 1.0) > 0.000001
 }
 
+fn _scene_draw_group_hybrid(
+   any group,
+   any render_parts,
+   bool have_scene_lights,
+   any group_scene_light_slab,
+   int group_scene_light_count,
+   any group_scene_lights
+) bool {
+   if !is_dict(group) || _backend != BACKEND_VK || !is_list(render_parts) { return false }
+   def ptr hybrid_slab = _scene_gpu_slab_ptr(group.get("hybrid_gpu_slab", 0))
+   def int hybrid_count = int(group.get("hybrid_gpu_count", 0))
+   if !hybrid_slab || hybrid_count <= 0 { return false }
+   if int(group.get("hybrid_parts_len", -1)) != render_parts.len { return false }
+   if group.contains("physics_edits") { return false }
+   def phys = group.get("physics", 0)
+   if is_dict(phys) && phys.get("world", 0) { return false }
+   if _gltf_force_cpu_blend_enabled() { return false }
+   if !_mat4_valid(_scratch_model_saved_b) {
+      _scratch_model_saved_b = mat4_identity()
+   }
+   mut saved_model2 = _scratch_model_saved_b
+   mut have_saved_model = false
+   if is_list(_model_matrix) && len(_model_matrix) == 18 {
+      mut si = 0
+      while si < 18 {
+         saved_model2[si] = _model_matrix[si]
+         si += 1
+      }
+      have_saved_model = true
+   }
+   def hybrid_parts_baked = bool(group.get("parts_model_baked", false))
+   def prev_skip_cull = _active_scene_skip_part_cull
+   _active_scene_skip_part_cull = false
+   def gpu_visible = _scene_update_gpu_visibility_slab(hybrid_slab, hybrid_count, 0, group.get("hybrid_gpu_parts", 0), hybrid_parts_baked)
+   _active_scene_skip_part_cull = prev_skip_cull
+   _bind_scene_lights_for_draw(have_scene_lights, group_scene_light_slab, group_scene_light_count, group_scene_lights)
+   lib_vkr.set_mask(0)
+   _ = _scene_draw_epoch_note(saved_model2, have_saved_model, hybrid_parts_baked)
+   mut int hybrid_optical_start = int(group.get("hybrid_optical_start", hybrid_count))
+   mut int hybrid_blend_start = int(group.get("hybrid_blend_start", hybrid_count))
+   if hybrid_optical_start < 0 { hybrid_optical_start = 0 }
+   if hybrid_optical_start > hybrid_count { hybrid_optical_start = hybrid_count }
+   if hybrid_blend_start < 0 { hybrid_blend_start = 0 }
+   if hybrid_blend_start > hybrid_count { hybrid_blend_start = hybrid_count }
+   def hybrid_has_optical = bool(group.get("hybrid_has_optical", false))
+   def hybrid_has_blend = bool(group.get("hybrid_has_blend", false))
+   def dyn_has_optical = bool(group.get("hybrid_dyn_has_optical", false))
+   def any_optical = hybrid_has_optical || dyn_has_optical
+   def int opaque_end = any_optical ? hybrid_optical_start : (hybrid_has_blend ? hybrid_blend_start : hybrid_count)
+   if gpu_visible > 0 && opaque_end > 0 {
+      _ = lib_vkr.draw_parts_flat_range_no_restore(hybrid_slab, 0, opaque_end, 0)
+   }
+   mut int last_unlit = -1
+   mut int dyn_drawn = 0
+   def dyn_opaque = group.get("hybrid_dyn_opaque", [])
+   if is_list(dyn_opaque) {
+      for idx in dyn_opaque {
+         def int pi = int(idx)
+         if pi >= 0 && pi < render_parts.len {
+            last_unlit = _scene_draw_cpu_part(render_parts[pi], saved_model2, have_saved_model, hybrid_parts_baked, last_unlit)
+            dyn_drawn += 1
+         }
+      }
+   }
+   def dyn_trans = group.get("hybrid_dyn_translucent", [])
+   def have_static_trans = gpu_visible > 0 && opaque_end < hybrid_count
+   def have_dyn_trans = is_list(dyn_trans) && dyn_trans.len > 0
+   if have_static_trans || have_dyn_trans {
+      if have_saved_model { set_model_matrix(saved_model2) }
+      if any_optical {
+         lib_vkr.capture_scene_color_resume_pass()
+         if have_static_trans {
+            _ = lib_vkr.draw_parts_flat_range_no_restore(hybrid_slab, opaque_end, hybrid_count, 0)
+         }
+      } else {
+         if have_static_trans {
+            if opaque_end < hybrid_blend_start {
+               _ = lib_vkr.draw_parts_flat_range_no_restore(hybrid_slab, opaque_end, hybrid_blend_start, 0)
+            }
+            if hybrid_blend_start < hybrid_count {
+               _ = lib_vkr.draw_parts_flat_range_no_restore(hybrid_slab, hybrid_blend_start, hybrid_count, 1)
+            }
+         }
+      }
+      if have_dyn_trans {
+         for idx in dyn_trans {
+            def int pi = int(idx)
+            if pi >= 0 && pi < render_parts.len {
+               last_unlit = _scene_draw_cpu_part(render_parts[pi], saved_model2, have_saved_model, hybrid_parts_baked, last_unlit)
+               dyn_drawn += 1
+            }
+         }
+      }
+   }
+   group["hybrid_gpu_visible"] = gpu_visible
+   group["hybrid_gpu_culled"] = max(0, hybrid_count - gpu_visible)
+   group["hybrid_dyn_drawn"] = dyn_drawn
+   lib_vkr.clear_scene_color_capture()
+   if have_saved_model { set_model_matrix(saved_model2) }
+   _reset_material_state()
+   lib_vkr.set_mask(0)
+   lib_vkr.set_unlit(false)
+   true
+}
+
 fn draw_mesh_group(any group) bool {
    "Draws a grouped mesh scene, binding per-part textures when present."
    if !is_dict(group) { return false }
@@ -12366,6 +12593,14 @@ fn draw_mesh_group(any group) bool {
    ;; GPU-only scene has no CPU records to index when GPU submission fails.
    def int render_count = min((_active_scene_count > 0) ? _active_scene_count : len(render_parts), len(render_parts))
    if render_count <= 0 { return false }
+   if !group_has_edit && _scene_draw_group_hybrid(
+      group,
+      render_parts,
+      have_scene_lights,
+      group_scene_light_slab,
+      group_scene_light_count,
+      group_scene_lights
+   ){ return true }
    _scene_draw_group_cpu(
       render_parts,
       render_count,

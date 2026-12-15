@@ -34,7 +34,7 @@ int ny_test_ui_replay_main(int argc, char **argv) {
 #endif
 
 static const char *apps[] = {"animation", "editor", "engine", "input",
-                             "monitor",   "pong",   "synth",  "term"};
+                             "manager",   "pong",   "synth",  "term"};
 static const char *routes[] = {"native", "jit", "vm"};
 static char root[PATH_MAX];
 static int failures;
@@ -188,12 +188,12 @@ static pid_t child_start(const char *compiler, const char *app,
   int width = (!strcmp(app, "engine") || !strcmp(app, "synth")) ? 32
               : !strcmp(app, "input")                           ? 64
               : !strcmp(app, "term")                            ? 128
-              : (!strcmp(app, "editor") || !strcmp(app, "monitor")) ? 160
+              : (!strcmp(app, "editor") || !strcmp(app, "manager")) ? 160
                                                                 : 320;
   int height = (!strcmp(app, "engine") || !strcmp(app, "synth")) ? 24
                : !strcmp(app, "input")                           ? 48
                : !strcmp(app, "term")                            ? 96
-               : (!strcmp(app, "editor") || !strcmp(app, "monitor")) ? 120
+               : (!strcmp(app, "editor") || !strcmp(app, "manager")) ? 120
                                                                  : 240;
   replay_env(app, width, height);
   char *args[16];
@@ -373,12 +373,12 @@ static int validate_log(const char *app, const char *route, const char *path,
   int width = (!strcmp(app, "engine") || !strcmp(app, "synth")) ? 32
               : !strcmp(app, "input")                           ? 64
               : !strcmp(app, "term")                            ? 128
-              : (!strcmp(app, "editor") || !strcmp(app, "monitor")) ? 160
+              : (!strcmp(app, "editor") || !strcmp(app, "manager")) ? 160
                                                                 : 320;
   int height = (!strcmp(app, "engine") || !strcmp(app, "synth")) ? 24
                : !strcmp(app, "input")                           ? 48
                : !strcmp(app, "term")                            ? 96
-               : (!strcmp(app, "editor") || !strcmp(app, "monitor")) ? 120
+               : (!strcmp(app, "editor") || !strcmp(app, "manager")) ? 120
                                                                  : 240;
   size_t used = 0, cap = 0;
   while (line) {

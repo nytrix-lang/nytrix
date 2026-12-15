@@ -9,6 +9,8 @@ shape gui_studio_palettes {
   source ny <<'NY'
 use core
 use core.math (pow,abs)
+use core.os (ticks,file_remove)
+use core.os.path as path
 use core.os.ui.theme as appearance
 use core.os.ui.render.viewer.widgets as widgets
 use core.os.ui.render.viewer.gui as gui
@@ -27,18 +29,15 @@ fn contrast(str key,f64 bg) f64 {
    ink>bg ? (ink+0.05)/(bg+0.05) : (bg+0.05)/(ink+0.05)
 }
 
-assert(appearance.names.len==5 && appearance.names[0]=="Midnight Violet","default and legacy themes")
-assert(gui.set_theme("Daylight Studio") && gui.reset_theme() && gui.theme()==appearance.default_name(),"reset")
-assert(abs(float(gui.accent()[0])-182.0/255.0)<1e-6,"lavender focus")
-for name in appearance.names {
-   assert(gui.set_theme(name) && gui.theme()==name,"switch in place")
-   def ink=gui.theme_color("text")
-   assert(abs(float(widgets.C_TEXT[0])-float(ink[0]))<1e-6,"viewer widgets follow live changes")
+fn check_surfaces(str name) {
    mut last=0.0
    for role in ["bg_canvas","surface_dock","surface_panel","surface_control","surface_popover"] {
       def bg=light(role)
       assert(bg>last && bg<1.0,"ordered elevations")
       last=bg
+   }
+   for role in ["bg_canvas","surface_dock","surface_panel","surface_control","surface_popover","surface_hover","surface_active","press"] {
+      def bg=light(role)
       for token in ["text_primary","text_secondary","text_muted"] {
          assert(contrast(token,bg)>=4.5,name+" "+role+" "+token)
       }
@@ -46,10 +45,29 @@ for name in appearance.names {
          assert(contrast(token,bg)>=3.0,name+" "+role+" "+token)
       }
    }
+}
+
+assert(appearance.names.len==5 && appearance.names[0]=="Midnight Violet","default and legacy themes")
+assert(gui.set_theme("Daylight Studio") && gui.reset_theme() && gui.theme()==appearance.default_name(),"reset")
+assert(abs(float(gui.accent()[0])-182.0/255.0)<1e-6,"lavender focus")
+for name in appearance.names {
+   assert(gui.set_theme(name) && gui.theme()==name,"switch in place")
+   def ink=gui.theme_color("text")
+   assert(abs(float(widgets.C_TEXT[0])-float(ink[0]))<1e-6,"viewer widgets follow live changes")
+   check_surfaces(name)
    def divider=gui.theme_color("divider")
    assert(abs(float(divider[3])-(name=="Daylight Studio" ? 0.09 : 0.08))<1e-6,"divider opacity")
    assert(light("surface_control")==light("surface") && light("text_primary")==light("text"),"component aliases")
 }
+;; Use a distinct canvas so a fallback to the window color cannot pass.
+def fixture=path.temp_dir()+"/ny-studio-import-"+to_str(ticks())+".json"
+defer { file_remove(fixture) }
+assert(gui.reset_theme(),"start with violet")
+assert(gui.set_theme_color("bg_canvas",[0.035,0.025,0.060,1.0]),"custom canvas")
+assert(gui.save_theme_file(fixture),"export v1 palette")
+assert(gui.set_theme("Daylight Studio") && gui.load_theme_file(fixture),"load over light theme")
+assert(abs(float(gui.theme_color("bg_canvas")[2])-0.060)<1e-6,"canvas survives import")
+check_surfaces("imported violet")
 print("STUDIO-PALETTES-OK")
 NY
 }

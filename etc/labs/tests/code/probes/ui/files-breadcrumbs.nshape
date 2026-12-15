@@ -1,0 +1,30 @@
+shape files_breadcrumbs {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-PANES-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.render.viewer.files.panes as panes
+use core.os.ui.render.viewer.finder as finder
+use core.os.path as path
+def trail = panes.crumbs("/tmp//one/../two/three/")
+assert(trail.len == 4 && trail[0][1] == "/" && trail[2][0] == "two" && trail[3][1] == "/tmp/two/three", "normalized paths")
+def state = panes.create("etc")
+def left = panes.current(state, 0)
+assert(panes.complete(left, "lab") == path.join(left.get("dir"), "labs") + "/", "complete folder")
+panes.open_tab(state, 0)
+assert(finder.visit(panes.current(state, 0), "labs"), "independent new tab")
+panes.split_view(state)
+def right = panes.current(state, 1)
+panes.close_tab(state, 0)
+assert(left.get("dir") != right.get("dir") && panes.current(state, 0).get("dir") == left.get("dir"), "independent histories")
+state["active"] = 1
+panes.split_view(state)
+assert(state.get("active") == 0 && !state.get("dual"), "fold second pane")
+print("FILES-PANES-OK")
+NY
+}

@@ -42,13 +42,13 @@ shape ui_native_input {
   source ny file "etc/labs/input.ny"
 }
 
-shape ui_native_monitor {
+shape ui_native_manager {
   ci windows-skip
-  features [native ui monitor x86_64]
+  features [native ui manager x86_64]
   estimate_ms 36000
   timeout 180
-  flags "--native-only --native-backend=x86_64 --native-tier=baseline -emit-only -o /tmp/nytrix-ui-monitor.o --no-progress --color=never"
-  source ny file "etc/labs/monitor.ny"
+  flags "--native-only --native-backend=x86_64 --native-tier=baseline -emit-only -o /tmp/nytrix-ui-manager.o --no-progress --color=never"
+  source ny file "etc/labs/manager.ny"
 }
 
 shape ui_native_pong {

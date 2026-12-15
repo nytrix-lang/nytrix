@@ -13,7 +13,102 @@ The repository has focused programs under [`etc/labs/`](../../../etc/labs/):
 
 - `engine.ny` exercises the renderer and asset viewer.
 - `input.ny` displays keyboard and gamepad input.
-- `monitor.ny` inspects monitor and framebuffer state.
+- [`manager.ny`](../../../etc/labs/manager.ny) combines Files, Monitor, Framebuffer,
+  Windows and System. Set `NY_MANAGER_ROOT` to choose the initial folder.
+  Use Ctrl+plus or Ctrl+minus to zoom all pages and Ctrl+0 to reset to the
+  display density. Set `NY_UI_SCALE` for the initial zoom and `NY_UI_WIDTH`
+  and `NY_UI_HEIGHT` for the initial window size.
+  - **Browse** with Ctrl+L and Tab completion, Ctrl+F to filter and Ctrl+H for
+    hidden files. Ctrl+T opens a folder tab, Ctrl+Tab cycles tabs and Ctrl+W
+    closes one. Expand branches in the folder tree independently of the active
+    pane. Ctrl+N creates a folder and F2 starts a rename. On Linux, F7
+    opens a terminal in the current folder. Right-click a folder to launch
+    there instead. Set `TERMINAL` to an executable name or absolute path.
+  - **Rename several items** with F2 on Linux x86-64 or AArch64. Review
+    the current and proposed names before pressing Enter. Esc cancels.
+    Pattern accepts `{name}`, `{ext}` (including the dot) and `{n}` through
+    `{nnnn}` for numbering in display order. Insert counts Unicode characters.
+    Case changes ASCII letters. Regex replaces the first POSIX extended
+    match in each stem and accepts `\1` through `\9` for capture groups.
+    Duplicate and occupied names stop the batch.
+  - **Trash and restore** on those Linux targets with Delete or a drop on
+    Trash in Places. Select items in Trash and press Ctrl+R to restore.
+    This uses the desktop home Trash on the same filesystem and keeps
+    recovery information across launches. Ctrl+Z undoes renames, Trash,
+    restores and same-filesystem moves. Undoing a copy, link, compression
+    or extraction moves the outputs to Trash. Ctrl+Shift+Z or Ctrl+Y
+    redoes the operation. History holds 32 batches in this session.
+    Batches with replacements or cross-device moves have no undo entry.
+  - **Select** with Ctrl+click, Shift+click, Ctrl+A, the arrow keys or a drag
+    rectangle. Right-click a file for Quick Look, View as hex and file actions.
+    Ctrl+C copies the selected paths. On X11 it also offers a URI list and
+    GNOME copied files for pasting into a desktop file manager.
+    On Linux x86-64 and AArch64, Alt+Enter or **Properties** shows the type,
+    location, modification time, access bits and numeric owner and group.
+    For regular files, choose **Calculate SHA-256** and then **Copy SHA-256**.
+    Escape cancels the read.
+  - **Preview pane** follows the selection. Press F4 in single-pane mode
+    at 740 logical pixels or wider. At 880 pixels the toolbar also has a
+    Preview button. The pane highlights supported source files, displays
+    binary data in hex and shows images with SVGs rendered up to 1024 pixels
+    on the long edge. It reuses up to four previews after checking the file
+    contents, with a 16 MiB budget for input bytes and decoded pixels.
+  - **Quick Look** opens the selected file with Space or Enter. Space or Esc
+    closes the viewer.
+    Images open with the effects panel alongside the picture. Keys 1–8 toggle
+    tint, glow, invert, fade, grain, scanlines, vignette and letterbox.
+    Adjust the strength and the RGB sliders for tint, glow and fade. Choose
+    **Original** to compare without losing the edits. Use 0 to clear all effects
+    and Tab to hide or show the panel. Effects only change the preview.
+    Switch to ASCII or Hex to inspect the same image.
+    PNG, JPEG and SVG previews accept files up to 8 MiB. PNG and JPEG frames
+    have a 16,777,216-pixel limit. Text previews show up to 16 KiB or 512 lines.
+    FreeType renders scalable TTF and OTF specimens up to 8 MiB. Choose Hex
+    to inspect the header. Unsupported fonts open as binary files.
+    Audio shows a waveform for the first 15 seconds or 1,440,000 frames,
+    whichever is shorter. Play starts a quiet preview. Stop, close the
+    viewer or select another item to end it. Mono and stereo WAV, FLAC,
+    Ogg, Opus, MP3, AIFF and AU support depends on libsndfile.
+    In the pane or Quick Look, drag a GLB, glTF, OBJ or STL preview to
+    rotate it. **Left** and **Right** turn the model, **−** and **+** zoom,
+    and **Fit** restores the starting view. The preview shades up to 100,000
+    static triangles without materials or animation. The input limit is 8 MiB
+    for GLB, glTF and binary STL, or 2 MiB for OBJ and ASCII STL. glTF accepts
+    embedded buffers and, on Linux, local buffers in the same folder.
+    The Contents tab lists up to 512 entries from classic ZIP and plain TAR
+    archives up to 8 MiB. It shows names and uncompressed sizes without
+    extracting files. Larger archives and unsupported formats such as ZIP64
+    or TAR with extended headers fall back to Hex.
+    Binary files open as 4 KiB pages with absolute offsets and printable ASCII.
+    Choose **View as hex** for paged access to any regular file.
+  - **Transfer** with F3 for split panes and Tab to change panes. On Linux
+    x86-64 and AArch64, F5 copies files and folders and F6 moves them.
+    Folder moves stay on one filesystem. Regular files can cross devices.
+    Keep both, Skip or Cancel on conflicts. Replace is available only for
+    regular files. Apply to all sets the policy for the rest of the batch.
+    Drag selected items to a folder, the tree, a breadcrumb, a tab, Places
+    or a pane. Hold over a folder or tab to open it. Release to copy, hold
+    Shift to move or Alt to make symbolic links. Links never replace existing
+    files. Escape cancels the drag. Folder copies and filesystems without
+    unnamed temporary files use GNU cp in a private staging directory.
+  - **Archives** use bsdtar on Linux. Ctrl+Shift+A creates a ZIP from the
+    selection. Ctrl+Shift+E extracts one archive to a new sibling folder.
+    Right-click an archive for the same actions. When Linux exposes helper
+    I/O counters, the progress bar shows bytes written, including diagnostics.
+    This count can differ from the final size. Cancel stops the helper and
+    Manager removes its unpublished output before starting another operation.
+  - **System** on Linux includes processes (F1), CPU and memory (F2), disks
+    (F3), network (F4), sensors (F6), pressure (F7), disk usage (F9), system
+    information and sockets (F10), and overview (F11). F5 refreshes and F8
+    pauses sampling. Right-click a folder in Files and choose **Analyze disk
+    usage** to open its breakdown directly. Monitor, Framebuffer and Windows
+    contain the display diagnostics.
+  - **Launch** with `ny etc/labs/manager.ny -- view FILE` for Quick Look,
+    `-- system` for system monitoring or `-- postfx` for the effects test scene.
+    Set `NY_POSTFX_MASK` to choose initial effects by bit in shortcut order.
+    `ny etc/labs/manager.ny -- img --help` lists terminal image modes.
+    `ny etc/labs/manager.ny -- hexdump -s 256 -n 64 -w 16 FILE` prints four
+    hex rows starting at byte 256. Both terminal commands run without a display.
 - `term.ny` demonstrates terminal rendering.
 
 Run a project only on a host with its required display, graphics backend, and
@@ -256,6 +351,68 @@ The test skips without a seat driver. Headless Weston can test rendering and
 protocol behavior but has no seat or input method by itself. Keep its runtime
 directory private, use a unique socket, and stop the compositor after the
 probe. Never capture or reuse the user's desktop session for these checks.
+
+## Museum and test models
+
+[`etc/assets/models/test/Museum.glb`](../../../etc/assets/models/test/Museum.glb) contains the sculpture park, material galleries, and Motion Lab in one file. Use scene 23 for the isolated Motion Lab with seven authored cameras. The camera, traversal, rig, and collision integration probes require this local park file. The smaller `.glb` files under [`etc/assets/models/test/`](../../../etc/assets/models/test/) are standalone test cases with their own cameras, and [`Triangle.gltf`](../../../etc/assets/models/test/Triangle.gltf) is the minimal engine replay fixture.
+
+Run the viewer from the repository root with `--run=jit`:
+
+```bash
+build/release/ny-full --run=jit --no-progress etc/labs/engine.ny -- -vk --studio --museum --camera "Museum / East concourse"
+build/release/ny-full --run=jit --no-progress etc/labs/engine.ny -- -vk --studio --museum-motion --camera 2 --pose --blender
+build/release/ny-full --run=jit --no-progress etc/labs/engine.ny -- -vk --studio load etc/assets/models/test/Chess.glb --camera 1
+```
+
+For headless GPU FPS profiling (Vulkan offscreen hardware rendering without a display server):
+
+```bash
+env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+  NY_UI_BACKEND=none NY_UI_HEADLESS=1 NY_UI_HEADLESS_GUI=1 NY_UI_OFFSCREEN_CAPTURE=1 \
+  NYTRIX_VK_ALLOW_HEADLESS=1 NY_UI_RENDER_FALLBACK=0 NY_UI_FULLSCREEN=0 \
+  NY_UI_WIDTH=1600 NY_UI_HEIGHT=900 NY_UI_WINDOW_W=1600 NY_UI_WINDOW_H=900 \
+  NY_UI_FPS_LOG=1 NY_UI_STATS=1 \
+  build/release/ny-full --run=jit --no-progress etc/labs/engine.ny -- -vk --museum --ms-profile --timeout 4
+```
+
+Open the editor with **F1** and the performance HUD with **F3**. The Camera tab lists 71 views in the park. Choose **Museum / Campus** for a plan view, **Museum / From the lab** for the directory, or **Museum / Silhouette** for geometry resolution. Scene 23 isolates the Motion Lab. The white Motion mannequin with an orange visor is the only humanoid in the file.
+
+| Saved camera | What to check |
+| --- | --- |
+| Cam_02_Humanoid_Full | Switch between the reach and step clips. Check shoulder rotation and foot contact. |
+| Museum / Silhouette | Compare 12, 24 and 48 line pairs. The center of each target shows where thin geometry breaks up. |
+| Normal matrix | Each column compares a nonuniform node scale with the equivalent baked mesh. Check highlight direction. |
+| Orrery | Play the nested transforms clip. The moon should orbit the moving planet. |
+| Cascade | Play the dynamics clip. Ten tiles tip on fixed edges in sequence. |
+| Cam_06_Physics_Bay | Test the stack, hollow vessel and rings with live physics. |
+
+In the Pose tab, click a joint and drag its ring. **R** starts rotation and **X**, **Y**, **Z** set the local axis. **Esc** cancels. **Shift+Tab** toggles snapping. The optional `--blender` controls enable **G**, **R**, **S** on the selected scene, middle drag for orbit, and Shift+middle drag for pan.
+
+### Test model provenance
+
+These are local engine fixtures. The catalog combines original work with third-party models, including material and texture variants. Museum preparation includes mesh cleanup, texture packing, transforms, and camera bookmarks. Review the upstream terms before redistributing either the combined scene or the individual studies. In particular, the [Damaged Helmet source metadata](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/DamagedHelmet/metadata.json) lists a noncommercial contribution, and the Cow source table gives no clear license.
+
+| File | Source and credits |
+| --- | --- |
+| [Abalone](../../../etc/assets/models/test/Abalone.glb) | Abby Crawford · CC-BY-4.0, Eric Chadwick · CC-BY-4.0 · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/IridescenceAbalone/LICENSE.md) |
+| [Armadillo](../../../etc/assets/models/test/Armadillo.glb) | [Stanford Computer Graphics Laboratory](https://graphics.stanford.edu/data/3Dscanrep/) |
+| [Avocado](../../../etc/assets/models/test/Avocado.glb) | Microsoft (Public) · CC0-1.0 · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/Avocado/LICENSE.md) |
+| [Bunny](../../../etc/assets/models/test/Bunny.glb) | [Stanford Computer Graphics Laboratory](https://graphics.stanford.edu/data/3Dscanrep/) |
+| [CarbonFibre](../../../etc/assets/models/test/CarbonFibre.glb) | Eric Chadwick (Wayfair) · CC-BY-4.0 · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/CarbonFibre/LICENSE.md) |
+| [Chair](../../../etc/assets/models/test/Chair.glb) | Eric Chadwick (Wayfair, LLC) · CC0-1.0 · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/SheenChair/LICENSE.md) |
+| [Chess](../../../etc/assets/models/test/Chess.glb) | MaterialX Project (ASWF) · CC-BY-4.0, Ed Mackey · CC-BY-4.0 · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/ABeautifulGame/LICENSE.md) |
+| [Cow](../../../etc/assets/models/test/Cow.glb) | [Viewpoint Animation Engineering / Sun Microsystems, via Alec Jacobson](https://github.com/alecjacobson/common-3d-test-models) |
+| [Dragon](../../../etc/assets/models/test/Dragon.glb) | Stanford University Computer Graphics Laboratory · LicenseRef-Stanford-Graphics, Morgan McGuire's Computer Graphics Archive (Morgan McGuire) · LicenseRef-Stanford-Graphics, Adobe (Public) · CC0-1.0 · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/DragonAttenuation/LICENSE.md) |
+| [Duck](../../../etc/assets/models/test/Duck.glb) | Sony · SCEA · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/Duck/LICENSE.md) |
+| [Helmet](../../../etc/assets/models/test/Helmet.glb) | ctxwing · CC-BY-4.0, theblueturtle_ · CC-BY-NC-4.0 · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/DamagedHelmet/LICENSE.md) |
+| [Lamp](../../../etc/assets/models/test/Lamp.glb) | Eric Chadwick (Wayfair) · CC-BY-4.0 · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/StainedGlassLamp/LICENSE.md) |
+| [Lantern](../../../etc/assets/models/test/Lantern.glb) | sbtron (Microsoft) · CC0-1.0, Frank Galligan · CC0-1.0 · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/Lantern/LICENSE.md) |
+| [Mannequin](../../../etc/assets/models/test/Mannequin.glb) | Meridian museum project |
+| [Milky](../../../etc/assets/models/test/Milky.glb) | [Keenan Crane](https://www.cs.cmu.edu/~kmcrane/Projects/ModelRepository/), CC0 |
+| [Sofa](../../../etc/assets/models/test/Sofa.glb) | Eric Chadwick (Wayfair, LLC) · CC-BY-4.0 · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/GlamVelvetSofa/LICENSE.md) |
+| [Suzanne](../../../etc/assets/models/test/Suzanne.glb) | Blender Suzanne mesh |
+| [Teapot](../../../etc/assets/models/test/Teapot.glb) | [Martin Newell, University of Utah, 1975](https://graphics.cs.utah.edu/teapot/) |
+| [Watch](../../../etc/assets/models/test/Watch.glb) | Eric Chadwick (Darmstadt Graphics Group GmbH) · CC-BY-4.0, Non-copyrightable logo (Khronos Group) · LicenseRef-LegalMark-Khronos, Copyrightable logo (Darmstadt Graphics Group GmbH) · LicenseRef-LegalMark-DGG · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/ChronographWatch/LICENSE.md) |
 
 Next:
 

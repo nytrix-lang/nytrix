@@ -1,0 +1,95 @@
+shape files_transfers {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-TRANSFERS-OK"
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+use core.os (file_write, file_read, file_exists, file_remove, msleep, ticks)
+use core.os.fs as fs
+use core.str as str
+use core.os.ui.render.viewer.files.ops as ops
+use core.os.ui.render.viewer.files.transfers as jobs
+fn settle(dict q, int limit=1000) str {
+   def deadline = ticks() + 20000000000
+   while q.get("index") < limit && ticks() < deadline {
+      def state = jobs.advance(q)
+      if state != "running" { return state }
+      msleep(2)
+   }
+   assert(q.get("index") == limit, "batch timed out")
+   q.get("state")
+}
+fn exercise() {
+   def base = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
+   assert(base.len > 1 && fs.is_dir(base), "private folder")
+   def dest = base + "/target"
+   assert(is_ok(fs.make_dir(dest)), "destination")
+   defer {
+      for name in fs.list_dir(dest) { _ = file_remove(dest + "/" + name) }
+      _ = fs.remove_dir(dest)
+      for name in fs.list_dir(base) { _ = file_remove(base + "/" + name) }
+      _ = fs.remove_dir(base)
+   }
+   mut rows = []
+   mut i = 0
+   while i < 100 {
+      def name = to_str(i) + ".txt"
+      def src = base + "/" + name
+      assert(is_ok(file_write(src, "content " + name)), "fixture file")
+      rows = rows.append([name, src, name, false, false])
+      i += 1
+   }
+   def slot = dict(32)
+   def partial = jobs.batch(rows, dest, false, slot)
+   jobs.release_batch(slot)
+   assert(slot.get("state") == "running", "running queue must survive a release request")
+   assert(settle(partial, 50) == "running" && jobs.progress(partial) == 0.5, "halfway")
+   jobs.stop(partial)
+   assert(jobs.advance(partial) == "canceled" && fs.list_dir(dest).len == 50, "cancel stops scheduling")
+   jobs.release_batch(partial)
+   assert(slot.len == 0, "queue slot should be reusable after cancel")
+   def skip = jobs.batch(rows, dest, false, slot)
+   assert(settle(skip) == "conflict", "pause on conflict")
+   jobs.resolve_conflict(skip, "skip", true)
+   assert(settle(skip) == "done" && skip.get("skipped") == 50 && skip.get("completed") == 50, "skip remaining")
+   for row in rows { assert(unwrap(file_read(dest + "/" + row[0])) == "content " + row[0], "byte check") }
+   def two = [rows[0], rows[1]]
+   _ = file_write(dest + "/0 (1).txt", "reserved")
+   def keep = jobs.batch(two, dest, false)
+   assert(settle(keep) == "conflict", "second conflict")
+   jobs.resolve_conflict(keep, "keep", true)
+   assert(settle(keep) == "done" && file_exists(dest + "/1 (1).txt") && file_exists(dest + "/0 (2).txt"), "unique suffix")
+   assert(unwrap(file_read(dest + "/0 (1).txt")) == "reserved", "existing suffix untouched")
+   _ = file_write(rows[0][1], "revised")
+   def replace = jobs.batch(two, dest, false)
+   assert(settle(replace) == "conflict", "replace is opt in")
+   jobs.resolve_conflict(replace, "replace")
+   assert(settle(replace) == "conflict" && unwrap(file_read(dest + "/0.txt")) == "revised", "replace one only")
+   jobs.stop(replace)
+   assert(jobs.advance(replace) == "canceled", "cancel while paused")
+   def move = jobs.batch(two, dest, true)
+   assert(settle(move) == "conflict", "move asks")
+   jobs.resolve_conflict(move, "replace", true)
+   assert(settle(move) == "done" && !file_exists(rows[1][1]) && !file_exists(rows[0][1]), "replace move")
+   assert(jobs.batch(rows, base, true).len == 0, "same folder refused")
+   assert(jobs.batch([["target", dest, "target", true, false]], base, false).len == 0, "no partial folder jobs")
+   assert(fs.list_dir(dest).len == 103, "no unpublished siblings")
+   def links = jobs.batch([rows[2]], dest, false, nil, true)
+   assert(settle(links) == "conflict", "link collision")
+   jobs.resolve_conflict(links, "replace")
+   assert(links.get("state") == "conflict", "links cannot replace files")
+   jobs.resolve_conflict(links, "keep")
+   assert(settle(links) == "done", "link with suffix")
+   _ = file_write(rows[2][1], "after linking")
+   assert(unwrap(file_read(dest + "/2 (1).txt")) == "after linking", "link follows source")
+   assert(unwrap(file_read(dest + "/2.txt")) == "content 2.txt", "copy untouched")
+}
+if ops.supported() { exercise() }
+print("FILES-TRANSFERS-OK")
+NY
+}

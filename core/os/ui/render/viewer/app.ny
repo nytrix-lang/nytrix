@@ -173,9 +173,9 @@ fn _app_clamp_f64(any value, any lo, any hi) f64 {
    out
 }
 
-fn app_window_extent_from_env(any headless=false) list {
+fn app_window_extent_from_env(any headless=false, int start_w=1280, int start_h=720) list {
    "Returns startup window size from env with sane fallbacks."
-   def fallback_w, fallback_h = bool(headless) ? 1920 : 1280, bool(headless) ? 1080 : 720
+   def fallback_w, fallback_h = bool(headless) ? 1920 : start_w, bool(headless) ? 1080 : start_h
    def env_w = common.env_int_clamped("NY_UI_WIDTH", fallback_w, 320, 16384)
    def env_h = common.env_int_clamped("NY_UI_HEIGHT", fallback_h, 240, 16384)
    [
