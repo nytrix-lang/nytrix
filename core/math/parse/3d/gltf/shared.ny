@@ -944,7 +944,7 @@ fn _gltf_pointer_material_target(any pointer) any {
    def parts = str.split(p, "/")
    if parts.len < 4 { return 0 }
    if to_str(parts[1]) != "materials" { return 0 }
-   def mat_idx = int(parts[2])
+   def mat_idx = core.str.parse_int(to_str(parts[2]), 10)
    if mat_idx < 0 { return 0 }
    if parts.len >= 5
    && to_str(parts[3]) == "pbrMetallicRoughness"

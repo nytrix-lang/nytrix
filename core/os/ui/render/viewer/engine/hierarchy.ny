@@ -61,7 +61,7 @@ fn gltf_list(g, key) {
 fn _summary(nodes, parts, meshes, materials, animations) int {
    def node_count = is_list(nodes) ? nodes.len : 0
    def part_count = is_list(parts) ? parts.len : 0
-   gui.text_colored("Hierarchy", [0.78, 0.86, 0.88, 1.0])
+   gui.text_colored("Hierarchy", "text")
    gui.text(
       to_str(node_count) + " nodes   "
       + to_str(part_count) + " parts   "
@@ -131,7 +131,7 @@ fn _virtual_row_range(total_rows, row_step, overscan=3) {
 }
 
 fn _draw_parts(idp, parts, win_w, list_h, max_rows, parity_lock, model_icon) int {
-   gui.text_colored("Draw Parts", [0.78, 0.86, 0.88, 1.0])
+   gui.text_colored("Draw Parts", "text")
    if !is_list(parts) || parts.len == 0 {
       gui.text_colored("No draw parts available.", gui.theme_color("text_dim"))
       return 0

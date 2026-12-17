@@ -1,9 +1,11 @@
 ;; Joint outlines use the same projected points for rendering and hit tests.
 module core.os.ui.render.viewer.engine.editor.bones(draw, hit, drag, point, index_of)
 use core
+use core.os.ui.render.viewer.gui as gui
 use core.math (sqrt, abs, atan2, clamp)
 use core.os.ui.render.viewer.gizmo as gizmo
 use core.os.ui.render as gfx
+use core.os.ui.render.shared (color_u32)
 use core.os.ui.render.pose as pose
 use core.os.ui.render.snapping as grid
 
@@ -65,9 +67,9 @@ fn draw(dict p, list mvp, f64 w, f64 h, int font) {
    def selected = int(p.get("selected"))
    def parents = p.get("parents")
    mut points = {}
-   def accent = gfx.color_pack(1.0,0.68,0.16,1.0)
-   def light = gfx.color_pack(0.39,0.95,0.88,0.96)
-   def shadow = gfx.color_pack(0.02,0.04,0.06,0.9)
+   def accent = gui.theme_color_u32("accent",1.0)
+   def light = gui.theme_color_u32("text",0.96)
+   def shadow = gui.theme_color_u32("bg_canvas",0.9)
    for joint in ids {
       def id = int(joint)
       points[id] = point(mats,id,mvp,w,h)
@@ -103,7 +105,7 @@ fn draw(dict p, list mvp, f64 w, f64 h, int font) {
    if center.len < 2 { return }
    def cx, cy = float(center[0]), float(center[1])
    def axis = int(p.get("axis",2))
-   def col = axis == 0 ? gfx.color_pack(1.0,0.34,0.31,1.0) : (axis == 1 ? gfx.color_pack(0.42,0.91,0.38,1.0) : gfx.color_pack(0.29,0.62,1.0,1.0))
+   def col = color_u32(gui.theme_axis(axis))
    gfx.draw_circle_lines(cx,cy,38.0,shadow,4.0,48)
    gfx.draw_circle_lines(cx,cy,38.0,col,2.0,48)
    def label = to_str(p.get("labels").get(index_of(ids,selected))) + "   " + ["X","Y","Z"][axis] + "  " + f"{float(pose.angles(p)[axis]):.1f}" + "°"

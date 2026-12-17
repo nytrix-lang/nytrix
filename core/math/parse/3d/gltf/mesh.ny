@@ -18,6 +18,22 @@ use core.math.parse.3d.gltf.material as mat
 use core.math.parse.3d.gltf.animation as anim
 use core.math.parse.3d.gltf.scene as scn
 
+mut int _mr_calls = 0
+mut int _mr_emit_ns = 0
+mut int _mr_entries = 0
+mut int _mr_bulk = 0
+mut int _mr_fallback = 0
+mut int _mr_verts = 0
+mut int _mr_vpack_ns = 0
+mut int _mr_ipack_ns = 0
+mut int _mr_append_ns = 0
+mut int _mr_coll_ns = 0
+mut int _mr_base_ns = 0
+mut int _mr_axpy_ns = 0
+mut int _mr_bounds_ns = 0
+mut int _mr_skin_ns = 0
+mut int _mr_make_ns = 0
+
 fn _gltf_make_indexed_part_from_state(
    any vptr, int vcnt, any iptr, int icnt, dict part_opts,
    dict material_state, int mat_idx, int uv_set, any model,
@@ -405,11 +421,12 @@ fn _gltf_packed_position_bounds(any buf, int count) any {
 }
 
 fn _gltf_apply_morph_vec3(list morph_targets, int morph_targets_n, int vi, f64 x, f64 y, f64 z, str res_key) list {
-   mut ox, oy = x, y
-   mut oz, mi = z, 0
+   mut f64 ox, oy = x, y
+   mut f64 oz = z
+   mut mi = 0
    while mi < morph_targets_n {
       def mt = morph_targets[mi]
-      def mt_w = float(mt.get("weight", 0.0))
+      def f64 mt_w = float(mt.get("weight", 0.0))
       if abs(mt_w) <= 0.0000001 {
          mi += 1
          continue
@@ -432,12 +449,12 @@ fn _gltf_apply_morph_vec3(list morph_targets, int morph_targets_n, int vi, f64 x
 }
 
 fn _gltf_apply_morph_vec3_into(list morph_targets, int morph_targets_n, int vi, f64 x, f64 y, f64 z, str res_key, list out) list {
-   mut ox, oy = x, y
-   mut oz = z
+   mut f64 ox, oy = x, y
+   mut f64 oz = z
    mut mi = 0
    while mi < morph_targets_n {
       def mt = morph_targets[mi]
-      def mt_w = float(mt.get("weight", 0.0))
+      def f64 mt_w = float(mt.get("weight", 0.0))
       if abs(mt_w) > 0.0000001 {
          def mt_res = mt.get(res_key, 0)
          if is_dict(mt_res) && vi < int(mt_res.get("count", 0)) {
@@ -525,7 +542,10 @@ fn _gltf_pack_unique_vertices(dict g, any data, dict meta, int packed_color, int
       _gltf_release_vertex_pack_accessors(pos_res, uv0_res, uv1_res, c_res, n_res, t_res)
       return 0
    }
+   def pk_on = common.env_truthy("NY_UI_PERF_TEST")
+   def pk_c0 = pk_on ? ticks() : 0
    def morph_targets = anim._gltf_collect_morph_targets(g, data, meta.get("targets", 0), meta.get("morph_weights", 0))
+   if pk_c0 { _mr_coll_ns += ticks() - pk_c0 }
    def morph_targets_n = morph_targets.len
    mut morph_has_norm = false
    mut morph_has_tan = false
@@ -572,13 +592,23 @@ fn _gltf_pack_unique_vertices(dict g, any data, dict meta, int packed_color, int
    ;; per-vertex loop below decoded every component through the generic
    ;; accessor reader (about 8 us a vertex on an animated frame).
    if morph_targets_n > 0 && _gltf_morph_targets_plain_f32(morph_targets) {
-      if _gltf_try_pack_vertices_pnc_raw(buf, count, pos_ptr, pos_comp, pos_norm, pos_stride,
+      def pk_b0 = pk_on ? ticks() : 0
+      def pk_base_ok = _gltf_try_pack_vertices_pnc_raw(buf, count, pos_ptr, pos_comp, pos_norm, pos_stride,
          uv0_valid, uv0_ptr, uv0_cnt, uv0_comp, uv0_norm, uv0_stride, uv1_valid, uv1_ptr, uv1_cnt, uv1_comp, uv1_norm, uv1_stride,
          n_valid, n_ptr, n_cnt, n_comp, n_norm, n_stride,
          t_valid, t_ptr, t_cnt, t_comp, t_norm, t_stride,
          c_valid, c_ptr, c_cnt, c_stride, c_comp, c_type_count, c_norm,
-         tex_id, 0) && _gltf_apply_morph_targets_bulk(buf, count, morph_targets) {
+         tex_id, 0)
+      if pk_b0 { _mr_base_ns += ticks() - pk_b0 }
+      def pk_a0 = pk_on ? ticks() : 0
+      def pk_axpy_ok = pk_base_ok && _gltf_apply_morph_targets_bulk(buf, count, morph_targets)
+      if pk_a0 { _mr_axpy_ns += ticks() - pk_a0 }
+      if pk_axpy_ok {
+         def pk_bo0 = pk_on ? ticks() : 0
          def lbs = _gltf_packed_position_bounds(buf, count)
+         if pk_bo0 { _mr_bounds_ns += ticks() - pk_bo0 }
+         _mr_bulk += 1
+         _mr_verts += count
          _gltf_release_vertex_pack_accessors(pos_res, uv0_res, uv1_res, c_res, n_res, t_res)
          anim._gltf_release_morph_targets(morph_targets)
          buf_cleanup = 0
@@ -590,6 +620,8 @@ fn _gltf_pack_unique_vertices(dict g, any data, dict meta, int packed_color, int
       }
    }
    ;; Pre-compute morph target flat arrays so the per-vertex loop avoids dict lookups
+   _mr_fallback += 1
+   _mr_verts += count
    mut mt_weight = list(morph_targets_n)
    mut mt_pos_ptr = list(morph_targets_n)
    mut mt_pos_cnt = list(morph_targets_n)
@@ -654,16 +686,16 @@ fn _gltf_pack_unique_vertices(dict g, any data, dict meta, int packed_color, int
       }
       mi += 1
    }
-   mut morph_min_x, morph_min_y, morph_min_z = 1e9, 1e9, 1e9
-   mut morph_max_x, morph_max_y, morph_max_z = -1e9, -1e9, -1e9
+   mut f64 morph_min_x, morph_min_y, morph_min_z = 1e9, 1e9, 1e9
+   mut f64 morph_max_x, morph_max_y, morph_max_z = -1e9, -1e9, -1e9
    mut vi = 0
    if vi < count {
       while vi < count {
          def pbase = vi * pos_stride
-         def px = shr._gltf_read_f32_acc(pos_ptr, pbase + pos_cs * 0, pos_comp, pos_norm)
-         def py = shr._gltf_read_f32_acc(pos_ptr, pbase + pos_cs * 1, pos_comp, pos_norm)
-         def pz = shr._gltf_read_f32_acc(pos_ptr, pbase + pos_cs * 2, pos_comp, pos_norm)
-         mut mx, my, mz = px, py, pz
+         def f64 px = shr._gltf_read_f32_acc(pos_ptr, pbase + pos_cs * 0, pos_comp, pos_norm)
+         def f64 py = shr._gltf_read_f32_acc(pos_ptr, pbase + pos_cs * 1, pos_comp, pos_norm)
+         def f64 pz = shr._gltf_read_f32_acc(pos_ptr, pbase + pos_cs * 2, pos_comp, pos_norm)
+         mut f64 mx, my, mz = px, py, pz
          mi = 0
          while mi < morph_targets_n {
             def f64 w = float(mt_weight[mi])
@@ -687,8 +719,8 @@ fn _gltf_pack_unique_vertices(dict g, any data, dict meta, int packed_color, int
             if my > morph_max_y { morph_max_y = my }
             if mz > morph_max_z { morph_max_z = mz }
          }
-         mut nx, ny = 0.0, 0.0
-         mut nz = 0.0
+         mut f64 nx, ny = 0.0, 0.0
+         mut f64 nz = 0.0
          if n_valid && vi < n_cnt {
             def nbase = vi * n_stride
             nx = shr._gltf_read_f32_acc(n_ptr, nbase + n_cs * 0, n_comp, n_norm)
@@ -712,10 +744,10 @@ fn _gltf_pack_unique_vertices(dict g, any data, dict meta, int packed_color, int
                mi += 1
             }
          }
-         def nl = sqrt(nx * nx + ny * ny + nz * nz)
+         def f64 nl = sqrt(nx * nx + ny * ny + nz * nz)
          if nl > 0.00001 { nx /= nl ny /= nl nz /= nl }
-         mut tx, ty = 0.0, 0.0
-         mut tz, tw = 0.0, 1.0
+         mut f64 tx, ty = 0.0, 0.0
+         mut f64 tz, tw = 0.0, 1.0
          if t_valid && vi < t_cnt {
             def tbase = vi * t_stride
             tx = shr._gltf_read_f32_acc(t_ptr, tbase + t_cs * 0, t_comp, t_norm)
@@ -740,7 +772,7 @@ fn _gltf_pack_unique_vertices(dict g, any data, dict meta, int packed_color, int
                mi += 1
             }
          }
-         def tl = sqrt(tx * tx + ty * ty + tz * tz)
+         def f64 tl = sqrt(tx * tx + ty * ty + tz * tz)
          if tl > 0.00001 { tx /= tl ty /= tl tz /= tl }
          def off = ptr_add(buf, vi * shr._GLTF_VTX_STRIDE)
          def color_u32 = shr._gltf_vertex_color_u32(c_res, vi, 0xffffffff)
@@ -1036,18 +1068,26 @@ fn _gltf_pack_primitive_buffers(any g, any data, any meta, int packed_color, int
       def vk = _gltf_pack_vertex_cache_key(meta, packed_color, tex_id, uv_set, uv_xform)
       verts = vcache.get(vk, 0)
       if !is_dict(verts) {
+         def vp0 = common.env_truthy("NY_UI_PERF_TEST") ? ticks() : 0
          verts = _gltf_pack_unique_vertices(g, data, meta, packed_color, tex_id, uv_set, uv_xform)
+         if vp0 { _mr_vpack_ns += ticks() - vp0 }
          if is_dict(verts) { vcache[vk] = verts }
       }
       def ik = _gltf_pack_index_cache_key(meta)
       inds = icache.get(ik, 0)
       if !is_dict(inds) {
+         def ip0 = common.env_truthy("NY_UI_PERF_TEST") ? ticks() : 0
          inds = _gltf_pack_indices(g, data, meta)
+         if ip0 { _mr_ipack_ns += ticks() - ip0 }
          if is_dict(inds) { icache[ik] = inds }
       }
    } else {
+      def vp0 = common.env_truthy("NY_UI_PERF_TEST") ? ticks() : 0
       verts = _gltf_pack_unique_vertices(g, data, meta, packed_color, tex_id, uv_set, uv_xform)
+      if vp0 { _mr_vpack_ns += ticks() - vp0 }
+      def ip0 = common.env_truthy("NY_UI_PERF_TEST") ? ticks() : 0
       inds = _gltf_pack_indices(g, data, meta)
+      if ip0 { _mr_ipack_ns += ticks() - ip0 }
    }
    [verts, inds, vcache, icache]
 }
@@ -1089,7 +1129,11 @@ fn _gltf_indexed_append_instance_parts(
          if flip_winding { part_opts["flip_winding"] = true }
          def world_bounds = mat._gltf_part_world_bounds(lbs, model)
          if part_visible { scene_bounds = mat._gltf_scene_bounds_accum_part(scene_bounds, world_bounds) }
+         def ap_on = common.env_truthy("NY_UI_PERF_TEST")
+         def ap_sk0 = ap_on ? ticks() : 0
          def skin_state = scn._gltf_resolve_part_skin(gltf_data, g, data, nodes, part_node_idx, meta, vptr, vcnt)
+         if ap_sk0 { _mr_skin_ns += ticks() - ap_sk0 }
+         def ap_mk0 = ap_on ? ticks() : 0
          mut part = _gltf_make_indexed_part_from_state(vptr,
             vcnt,
             iptr,
@@ -1106,6 +1150,7 @@ fn _gltf_indexed_append_instance_parts(
             prim_mode,
             world_bounds,
             packed_color)
+         if ap_mk0 { _mr_make_ns += ticks() - ap_mk0 }
          ;; Preserve accessor space for camera and shadow frusta. The min/max
          ;; pair above is already transformed and is used by scene fitting.
          if is_list(lbs) && lbs.len>=2 { part["local_bounds"]=lbs }
@@ -1183,10 +1228,197 @@ fn _gltf_indexed_emit_primitive(
    }
    def mesh_opts = mat._gltf_indexed_mesh_opts(material_state, idx_u32, meta_inst, prim_mode, use_static)
    def part_lbs = (has_morph_targets && is_list(verts.get("local_bounds", 0))) ? verts.get("local_bounds", lbs) : lbs
+   def ap0 = common.env_truthy("NY_UI_PERF_TEST") ? ticks() : 0
    def emitted = _gltf_indexed_append_instance_parts(parts, bounds, gltf_data, g, data, nodes, emit_instances,
       node_vis_map, meta_inst, vptr, vcnt, iptr, icnt, mesh_opts, material_state,
       uv_set, packed_color, prim_mode, part_lbs)
+   if ap0 { _mr_append_ns += ticks() - ap0 }
    [emitted.get(0, parts), emitted.get(1, bounds), vcache, icache]
+}
+
+fn _gltf_morph_build_fast_plan(any gltf_data, list plan, dict g, any data, any nodes, any node_vis_map, int packed_color) any {
+   def entries = plan.get(0, 0)
+   if !is_list(entries) || entries.len <= 0 { return 0 }
+   mut list caches = []
+   def entries_n = entries.len
+   mut ei = 0
+   while ei < entries_n {
+      def entry = entries.get(ei, 0)
+      if !is_list(entry) || entry.len < 13 { return 0 }
+      def int first = int(entry.get(0, 0))
+      def int pcount = int(entry.get(1, 0))
+      def int mesh_idx = int(entry.get(2, 0))
+      def meta = entry.get(3, 0)
+      def inst_pair = entry.get(4, 0)
+      def int inst_node_idx = int(entry.get(5, -1))
+      def int tex_id = int(entry.get(8, -1))
+      def int uv_set = int(entry.get(9, 0))
+      def uv_xform = entry.get(10, 0)
+      def int prim_mode = int(entry.get(11, shr.GLTF_MODE_TRIANGLES))
+      if pcount != 1 || !is_dict(meta) || prim_mode != shr.GLTF_MODE_TRIANGLES { return 0 }
+      def is_mat_pair = is_list(inst_pair) && inst_pair.len == 2 && is_list(inst_pair.get(0))
+      def base_model = is_mat_pair ? inst_pair.get(0) : inst_pair
+      def int part_node_idx = is_mat_pair ? int(inst_pair.get(1, -1)) : -1
+      if part_node_idx >= 0 && part_node_idx < nodes.len {
+         def node_obj = nodes.get(part_node_idx, 0)
+         if is_dict(node_obj) {
+            if int(node_obj.get("skin", -1)) >= 0 && bool(meta.get("is_skinned_candidate", false)) { return 0 }
+         }
+      }
+      def model = gltf_math.safe_model_mat4(base_model)
+      def bool part_visible = part_node_idx < 0 || bool(node_vis_map.get(part_node_idx, true))
+      def targets_n = int(meta.get("morph_target_count", 0))
+      def targets_raw = meta.get("targets", 0)
+      if targets_n <= 0 || !is_list(targets_raw) || targets_raw.len != targets_n { return 0 }
+      mut zero_w = list(targets_n)
+      __list_set_len(zero_w, targets_n)
+      mut zi = 0
+      while zi < targets_n { zero_w[zi] = 0.0 zi += 1 }
+      def mts = anim._gltf_collect_morph_targets(g, data, targets_raw, zero_w)
+      if !is_list(mts) || mts.len != targets_n { return 0 }
+      mut mts_cleanup = mts
+      defer { if is_list(mts_cleanup) { anim._gltf_release_morph_targets(mts_cleanup) } }
+      if !_gltf_morph_targets_plain_f32(mts) { return 0 }
+      mut list p_ptrs = []
+      mut list p_strides = []
+      mut list p_counts = []
+      mut list n_ptrs = []
+      mut list n_strides = []
+      mut list n_counts = []
+      mut list t_ptrs = []
+      mut list t_strides = []
+      mut list t_counts = []
+      mut has_norm = false
+      mut has_tan = false
+      mut ti = 0
+      while ti < targets_n {
+         def mt = mts.get(ti, 0)
+         def pr = mt.get("pos_res", 0)
+         if !is_dict(pr) { return 0 }
+         p_ptrs = p_ptrs.append(pr.get("ptr", 0))
+         p_strides = p_strides.append(int(pr.get("stride", 0)))
+         p_counts = p_counts.append(int(pr.get("count", 0)))
+         def nr = mt.get("norm_res", 0)
+         if is_dict(nr) {
+            n_ptrs = n_ptrs.append(nr.get("ptr", 0))
+            n_strides = n_strides.append(int(nr.get("stride", 0)))
+            n_counts = n_counts.append(int(nr.get("count", 0)))
+            has_norm = true
+         } else {
+            n_ptrs = n_ptrs.append(0)
+            n_strides = n_strides.append(0)
+            n_counts = n_counts.append(0)
+         }
+         def tr = mt.get("tan_res", 0)
+         if is_dict(tr) {
+            t_ptrs = t_ptrs.append(tr.get("ptr", 0))
+            t_strides = t_strides.append(int(tr.get("stride", 0)))
+            t_counts = t_counts.append(int(tr.get("count", 0)))
+            has_tan = true
+         } else {
+            t_ptrs = t_ptrs.append(0)
+            t_strides = t_strides.append(0)
+            t_counts = t_counts.append(0)
+         }
+         ti += 1
+      }
+      def meta0 = dict_clone(meta)
+      meta0["morph_weights"] = zero_w
+      def base = _gltf_pack_unique_vertices(g, data, meta0, packed_color, tex_id, uv_set, uv_xform)
+      if !is_dict(base) { return 0 }
+      def base_ptr = base.get("ptr", 0)
+      def int vcount = int(base.get("count", 0))
+      if !base_ptr || vcount <= 0 { return 0 }
+      def inds = _gltf_pack_indices(g, data, meta)
+      if !is_dict(inds) { return 0 }
+      def iptr = inds.get("ptr", 0)
+      def int icnt = int(inds.get("count", 0))
+      if !iptr || icnt <= 0 { return 0 }
+      def idx_u32 = bool(inds.get("u32", false))
+      def raw = {"vptr": base_ptr, "vcnt": vcount, "iptr": iptr, "icnt": icnt,
+         "tex_id": tex_id, "index_type_u32": idx_u32, "model": model,
+         "node_idx": part_node_idx, "visible": part_visible}
+      def c = {"first": first, "mesh_idx": mesh_idx, "weight_node": inst_node_idx,
+         "targets_n": targets_n, "vcount": vcount, "base_ptr": base_ptr,
+         "base_bytes": vcount * shr._GLTF_VTX_STRIDE,
+         "p_ptrs": p_ptrs, "p_strides": p_strides, "p_counts": p_counts,
+         "n_ptrs": n_ptrs, "n_strides": n_strides, "n_counts": n_counts,
+         "t_ptrs": t_ptrs, "t_strides": t_strides, "t_counts": t_counts,
+         "has_norm": has_norm, "has_tan": has_tan,
+         "iptr": iptr, "icnt": icnt, "idx_u32": idx_u32, "tex_id": tex_id,
+         "model": model, "visible": part_visible, "raw": raw, "mts_keep": mts}
+      mts_cleanup = 0
+      caches = caches.append(c)
+      ei += 1
+   }
+   caches
+}
+
+fn _gltf_morph_repack_fast(any gltf_data, list fast, dict g, list plan) any {
+   mut bounds = mat._gltf_scene_bounds_accum_part(mat._gltf_scene_bounds_new(), plan.get(1, mat._gltf_scene_bounds_new()))
+   mut list out = []
+   def fast_n = fast.len
+   mut ci = 0
+   while ci < fast_n {
+      def c = fast.get(ci, 0)
+      if !is_dict(c) { return 0 }
+      def int targets_n = int(c.get("targets_n", 0))
+      def weights = _gltf_node_or_mesh_morph_weights(g, int(c.get("mesh_idx", 0)), int(c.get("weight_node", -1)), targets_n)
+      def int vcount = int(c.get("vcount", 0))
+      def int base_bytes = int(c.get("base_bytes", 0))
+      def base_ptr = c.get("base_ptr", 0)
+      def buf = malloc(base_bytes)
+      if !buf { return 0 }
+      memcpy(buf, base_ptr, base_bytes)
+      def list p_ptrs = c.get("p_ptrs", [])
+      def list p_strides = c.get("p_strides", [])
+      def list p_counts = c.get("p_counts", [])
+      def list n_ptrs = c.get("n_ptrs", [])
+      def list n_strides = c.get("n_strides", [])
+      def list n_counts = c.get("n_counts", [])
+      def list t_ptrs = c.get("t_ptrs", [])
+      def list t_strides = c.get("t_strides", [])
+      def list t_counts = c.get("t_counts", [])
+      mut normals = false
+      mut tangents = false
+      mut ti = 0
+      while ti < targets_n {
+         def f64 w = float(weights.get(ti, 0.0))
+         if abs(w) > 0.0000001 {
+            def pp = p_ptrs.get(ti, 0)
+            def int rows = min(vcount, int(p_counts.get(ti, 0)))
+            if pp && rows > 0 {
+               axpy_strided3_f32(ptr_add(buf, shr._GLTF_VTX_OFF_X), shr._GLTF_VTX_STRIDE, pp, int(p_strides.get(ti, 0)), rows, w)
+            }
+            def np = n_ptrs.get(ti, 0)
+            def int nrows = min(vcount, int(n_counts.get(ti, 0)))
+            if np && nrows > 0 {
+               axpy_strided3_f32(ptr_add(buf, shr._GLTF_VTX_OFF_NX), shr._GLTF_VTX_STRIDE, np, int(n_strides.get(ti, 0)), nrows, w)
+               normals = true
+            }
+            def tp = t_ptrs.get(ti, 0)
+            def int trows = min(vcount, int(t_counts.get(ti, 0)))
+            if tp && trows > 0 {
+               axpy_strided3_f32(ptr_add(buf, shr._GLTF_VTX_OFF_TX), shr._GLTF_VTX_STRIDE, tp, int(t_strides.get(ti, 0)), trows, w)
+               tangents = true
+            }
+         }
+         ti += 1
+      }
+      if normals { normalize_strided3_f32(ptr_add(buf, shr._GLTF_VTX_OFF_NX), shr._GLTF_VTX_STRIDE, vcount) }
+      if tangents { normalize_strided3_f32(ptr_add(buf, shr._GLTF_VTX_OFF_TX), shr._GLTF_VTX_STRIDE, vcount) }
+      def lbs = _gltf_packed_position_bounds(buf, vcount)
+      def raw = c.get("raw", 0)
+      raw["vptr"] = buf
+      raw["vcnt"] = vcount
+      if bool(c.get("visible", true)) && is_list(lbs) {
+         bounds = mat._gltf_scene_bounds_accum_part(bounds, mat._gltf_part_world_bounds(lbs, c.get("model", 0)))
+      }
+      out = out.append([int(c.get("first", 0)), raw])
+      ci += 1
+   }
+   def final_bounds = mat._gltf_scene_bounds_result(bounds)
+   {"parts": out, "min": final_bounds.get(0), "max": final_bounds.get(1), "count": int(plan.get(3, 0))}
 }
 
 fn gltf_morph_repack(any gltf_data) any {
@@ -1203,10 +1435,22 @@ fn gltf_morph_repack(any gltf_data) any {
    def node_vis_map = plan.get(2, 0)
    if !is_list(nodes) || !is_dict(node_vis_map) { return 0 }
    def packed_color = mat._gltf_indexed_default_color(gltf_data)
+   def cached_fast = gltf_data.get("__morph_fast_plan", 0)
+   if !is_list(cached_fast) && cached_fast == 0 {
+      cached_fast = _gltf_morph_build_fast_plan(gltf_data, plan, g, data, nodes, node_vis_map, packed_color)
+      if !is_list(cached_fast) { cached_fast = -1 }
+      gltf_data["__morph_fast_plan"] = cached_fast
+   }
+   if is_list(cached_fast) {
+      def fast_result = _gltf_morph_repack_fast(gltf_data, cached_fast, g, plan)
+      if is_dict(fast_result) { return fast_result }
+   }
    mut use_static = gltf_data.get("storage", "static")
+   def mr_on = common.env_truthy("NY_UI_PERF_TEST")
    ;; The cached static bounds are only read; accumulation writes in place.
    mut bounds = mat._gltf_scene_bounds_accum_part(mat._gltf_scene_bounds_new(), plan.get(1, mat._gltf_scene_bounds_new()))
    mut list out = []
+   def plan_entries_n = plan.get(0, []).len
    for entry in plan.get(0, []) {
       def int first = int(entry.get(0, 0))
       def int count = int(entry.get(1, 0))
@@ -1215,10 +1459,12 @@ fn gltf_morph_repack(any gltf_data) any {
       if !is_dict(meta) { return 0 }
       mut meta_inst = dict_clone(meta)
       meta_inst["morph_weights"] = _gltf_node_or_mesh_morph_weights(g, mesh_idx, int(entry.get(5, -1)), int(meta.get("morph_target_count", 0)))
+      def mr_e0 = mr_on ? ticks() : 0
       def emitted = _gltf_indexed_emit_primitive([], bounds, gltf_data, g, data, nodes, [entry.get(4, 0)], node_vis_map,
          meta_inst, entry.get(6, {}), int(entry.get(7, packed_color)), int(entry.get(8, -1)), int(entry.get(9, 0)),
          entry.get(10, 0), int(entry.get(11, shr.GLTF_MODE_TRIANGLES)), entry.get(12, 0), true, use_static,
          packed_color, false, 0, 0)
+      if mr_on { _mr_emit_ns += ticks() - mr_e0 _mr_entries += 1 }
       def fresh = emitted.get(0, [])
       if !is_list(fresh) || fresh.len != count { return 0 }
       bounds = emitted.get(1, bounds)
@@ -1226,6 +1472,13 @@ fn gltf_morph_repack(any gltf_data) any {
       while k < count {
          out = out.append([first + k, fresh.get(k)])
          k += 1
+      }
+   }
+   if mr_on {
+      _mr_calls += 1
+      if _mr_calls >= 24 {
+         print("[morphprof] calls=" + to_str(_mr_calls) + " emit_us=" + to_str(float(_mr_emit_ns) / 1000.0 / float(_mr_calls)) + " vpack_us=" + to_str(float(_mr_vpack_ns) / 1000.0 / float(_mr_calls)) + " ipack_us=" + to_str(float(_mr_ipack_ns) / 1000.0 / float(_mr_calls)) + " append_us=" + to_str(float(_mr_append_ns) / 1000.0 / float(_mr_calls)) + " coll_us=" + to_str(float(_mr_coll_ns) / 1000.0 / float(_mr_calls)) + " base_us=" + to_str(float(_mr_base_ns) / 1000.0 / float(_mr_calls)) + " axpy_us=" + to_str(float(_mr_axpy_ns) / 1000.0 / float(_mr_calls)) + " bounds_us=" + to_str(float(_mr_bounds_ns) / 1000.0 / float(_mr_calls)) + " skin_us=" + to_str(float(_mr_skin_ns) / 1000.0 / float(_mr_calls)) + " make_us=" + to_str(float(_mr_make_ns) / 1000.0 / float(_mr_calls)) + " entries=" + to_str(_mr_entries) + " plan_entries=" + to_str(plan_entries_n) + " bulk=" + to_str(_mr_bulk) + " fallback=" + to_str(_mr_fallback) + " verts=" + to_str(_mr_verts))
+         _mr_calls, _mr_emit_ns, _mr_entries, _mr_bulk, _mr_fallback, _mr_verts, _mr_vpack_ns, _mr_ipack_ns, _mr_append_ns, _mr_coll_ns, _mr_base_ns, _mr_axpy_ns, _mr_bounds_ns, _mr_skin_ns, _mr_make_ns = 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
       }
    }
    def final_bounds = mat._gltf_scene_bounds_result(bounds)
@@ -1395,6 +1648,7 @@ fn gltf_to_mesh_group_indexed(any gltf_data, any color=0, any material_tex_ids=0
    if morph_rebuild {
       gltf_data["__morph_static_parts"] = static_segments
       gltf_data["__morph_plan"] = [morph_plan, static_bounds, node_vis_map, parts.len]
+      gltf_data["__morph_fast_plan"] = 0
    }
    if morph_rebuild && pack_cache_enabled {
       gltf_data["__morph_vertex_cache"] = vertex_pack_cache

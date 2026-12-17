@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.os.ui.render.viewer.batch
 ;; - core.os.ui.window
-module core.os.ui.render.viewer.gui(reset_theme, paint_rect, paint_text, item_hovered, mouse_xy, remaining_w, inline_space, menu_label_width, set_enabled, enabled, set_scale, scale, set_fonts, set_accent, accent, theme_color, theme_color_alpha, set_theme_color, generate_palette, apply_palette, button_style_map, export_theme, save_theme_file, load_theme_file, watch_theme_file, unwatch_theme_file, poll_theme_file, theme_editor, set_debug_overlay, debug_overlay, rect, inset, center_rect, clamp_rect, split_cols, split_rows, apply_window_rect, apply_window_rect_if_visible, tile_editor_shell, tile_editor_shell_preset, prepare_input, feed_event, feed_touch, take_touch_gestures, key_pressed, begin_frame, end_frame, reset_state, accessibility_tree, accessibility_action, animate_value, animation_busy, overlay_offset, list_view, dialog_open, dialog_close, dialog_is_open, message_dialog, text_input_dialog, file_dialog, icon_pack_load, icon_pack_save, icon_pack_clear, icon_pack_count, icon_pack_glyph, icon_pack_text, icon_pack_define, wants_mouse, wants_keyboard, hit_test, suppress_mouse_clicks, hovered_id, active_id, focused_id, editing_text, mouse_down, mouse_press_seq, last_item_rect, focus_window, request_focus, clear_focus, show_window, window_visible, window_closed, set_window_pos, set_window_size, window_rect, reset_window_scroll, warm_text_pipeline, begin_window, end_window, begin_scroll_area, set_scroll_area_content_hint, scroll_area_ensure_visible, end_scroll_area, scroll_area_scroll_y, scroll_area_visible_h, push_clip_rect, pop_clip_rect, same_line, spacing, spacer_px, reset_cursor, layout_gap, remaining_h, text, label, text_colored, property_row, title_input_text, button, button_at, draw_flex_commands, measure_flex_text, small_button, image, icon_button, selectable, selectable_file, input_text, checkbox, toggle, radio_button, tab_strip, tab_strip_slot, combo_box, slider_float, slider_int, progress_bar, stat_card, plot_lines, grid_canvas, node_canvas, collapsing_header, color_edit4, color_picker4, set_headless_input, set_theme, theme, reset_theme, theme_picker, push_id, pop_id, indent, unindent, layout_row, begin_columns, next_column, end_columns, begin_disabled, end_disabled, item_status, tooltip, set_tooltip_delay, open_popup, close_popup, close_all_popups, popup_open, any_popup_open, begin_popup, end_popup, begin_menu_bar, end_menu_bar, begin_menu, end_menu, menu_height, menu_capacity, menu_reveal_row, menu_item, menu_separator, begin_context_menu, tree_node, tree_pop, drag_float, drag_int, knob, fader, begin_table, table_next_row, table_next_column, table_text, table_row_clicked, table_sort_column, table_sort_descending, end_table, drag_source, drop_target, drag_active, drag_feedback, cancel_drag, last_item_id, dockspace, dock_window, undock_window, window_docked, dock_windows, dock_split_ratio, dock_layout_save, dock_layout_load, dock_spacer_rect, panel_state)
+module core.os.ui.render.viewer.gui(reset_theme, paint_rect, paint_text, item_hovered, mouse_xy, remaining_w, inline_space, menu_label_width, set_enabled, enabled, set_scale, scale, set_fonts, set_accent, accent, theme_color, theme_color_alpha, theme_color_u32, theme_revision, theme_axis, set_theme_color, generate_palette, apply_palette, button_style_map, export_theme, save_theme_file, load_theme_file, watch_theme_file, unwatch_theme_file, poll_theme_file, theme_editor, set_debug_overlay, debug_overlay, rect, inset, center_rect, clamp_rect, split_cols, split_rows, apply_window_rect, apply_window_rect_if_visible, tile_editor_shell, tile_editor_shell_preset, prepare_input, feed_event, feed_touch, take_touch_gestures, key_pressed, begin_frame, end_frame, reset_state, accessibility_tree, accessibility_action, animate_value, animation_busy, overlay_offset, list_view, dialog_open, dialog_close, dialog_is_open, message_dialog, text_input_dialog, file_dialog, icon_pack_load, icon_pack_save, icon_pack_clear, icon_pack_count, icon_pack_glyph, icon_pack_text, icon_pack_define, wants_mouse, wants_keyboard, hit_test, suppress_mouse_clicks, hovered_id, active_id, focused_id, editing_text, mouse_down, mouse_press_seq, last_item_rect, focus_window, request_focus, clear_focus, show_window, window_visible, window_closed, set_window_pos, set_window_size, window_rect, reset_window_scroll, warm_text_pipeline, begin_window, end_window, begin_scroll_area, set_scroll_area_content_hint, scroll_area_ensure_visible, end_scroll_area, scroll_area_scroll_y, scroll_area_visible_h, push_clip_rect, pop_clip_rect, same_line, spacing, spacer_px, reset_cursor, layout_gap, remaining_h, text, label, text_colored, property_row, title_input_text, button, button_at, draw_flex_commands, measure_flex_text, small_button, image, icon_button, selectable, selectable_file, input_text, checkbox, toggle, radio_button, tab_strip, tab_strip_slot, combo_box, slider_float, slider_int, progress_bar, stat_card, plot_lines, grid_canvas, node_canvas, collapsing_header, color_edit4, color_picker4, set_headless_input, set_theme, theme, reset_theme, theme_picker, push_id, pop_id, indent, unindent, layout_row, begin_columns, next_column, end_columns, begin_disabled, end_disabled, item_status, tooltip, set_tooltip_delay, open_popup, close_popup, close_all_popups, popup_open, any_popup_open, begin_popup, end_popup, begin_menu_bar, end_menu_bar, begin_menu, end_menu, menu_height, menu_capacity, menu_reveal_row, menu_item, menu_separator, begin_context_menu, tree_node, tree_pop, drag_float, drag_int, knob, fader, begin_table, table_next_row, table_next_column, table_text, table_row_clicked, table_sort_column, table_sort_descending, end_table, drag_source, drop_target, drag_active, drag_feedback, cancel_drag, last_item_id, dockspace, dock_window, undock_window, window_docked, dock_windows, dock_split_ratio, dock_layout_save, dock_layout_load, dock_spacer_rect, panel_state)
 use core
 use core.os.ui.anim as ui_anim
 use core.os.ui.theme as appearance
@@ -36,6 +36,7 @@ mut any _win = nil
 mut int _font = 0
 mut int _font_title = 0
 mut int _font_small = 0
+mut int _font_numbers = 0
 mut _fb_w, _fb_h = 0.0, 0.0
 mut _mouse_x, _mouse_y = 0.0, 0.0
 mut _mouse_down0, _mouse_down0_prev = false, false
@@ -212,6 +213,7 @@ def int _TEXT_COPY = -9002
 def int _TEXT_CUT = -9003
 def int _TEXT_PASTE = -9004
 mut _theme_dirty, _theme_ready = true, false
+mut int _theme_revision = 0
 mut _accent_rgba = nil
 mut _press_rgba = nil
 mut _window_bg_rgba = nil
@@ -779,6 +781,7 @@ fn _theme_refresh() any {
    _danger_u32 = _theme_pack(_danger_rgba)
    _theme_dirty = false
    _theme_ready = true
+   _theme_revision += 1
 }
 
 fn _theme_token_index(str name) int {
@@ -822,6 +825,24 @@ fn theme_color(str name) list {
    if idx == 14 { return _press_rgba }
    if idx == 15 { return _window_bg_rgba }
    _text_rgba
+}
+
+fn theme_color_u32(str name, f64 alpha=-1.0) int {
+   "Packs a semantic role for raw geometry or terminal drawing."
+   def list color = theme_color(name)
+   if alpha<0.0 { return _theme_pack(color) }
+   color_pack(float(color[0]),float(color[1]),float(color[2]),clamp(alpha,0.0,1.0))
+}
+
+fn theme_revision() int {
+   "Reports the current palette revision for downstream caches."
+   _theme_refresh()
+   _theme_revision
+}
+
+fn theme_axis(int axis,f64 alpha=1.0) list {
+   "Resolves the shared X, Y and Z axis colors against the current theme."
+   appearance.axis_color(axis,appearance.light_canvas(theme_color("bg_canvas")),alpha)
 }
 
 fn theme_color_alpha(str name, f64 alpha) list {
@@ -910,15 +931,17 @@ fn _reset_font_metric_caches() any {
    _cached_body_h, _cached_title_h, _cached_small_h = 0.0, 0.0, 0.0
 }
 
-fn set_fonts(int body_font, int title_font=0, int small_font=0) any {
-   "Sets body, title, and small font handles used by GUI text."
-   def old_body, old_title, old_small = _font, _font_title, _font_small
+fn set_fonts(int body_font, int title_font=0, int small_font=0, int number_font=0) any {
+   "Sets body, title, small text and optional tabular numeric font handles."
+   def old_body, old_title, old_small, old_numbers = _font, _font_title, _font_small, _font_numbers
    if is_int(body_font) && body_font > 0 { _font = int(body_font) }
    _font_title = _font
    if is_int(title_font) && title_font > 0 { _font_title = int(title_font) }
    _font_small = _font
    if is_int(small_font) && small_font > 0 { _font_small = int(small_font) }
-   if old_body != _font || old_title != _font_title || old_small != _font_small { _reset_font_metric_caches() }
+   _font_numbers = max(0, number_font)
+   if old_body != _font || old_title != _font_title || old_small != _font_small ||
+   old_numbers != _font_numbers { _reset_font_metric_caches() }
 }
 
 fn set_scale(f64 v) any {
@@ -973,6 +996,8 @@ fn _font_small_id() int {
    if _font_small > 0 { return _font_small }
    _font_body()
 }
+
+fn _numeric_font(int fallback) int { _font_numbers > 0 ? _font_numbers : fallback }
 
 fn _measure_text_ui(int font_id, any txt) list {
    if !_text_caches_ready { _ensure_text_caches() }
@@ -1878,8 +1903,13 @@ fn feed_event(int typ, dict data) bool {
       if mods == MOD_CONTROL && (k == KEY_PAGE_UP || k == KEY_PAGE_DOWN) && _popup_stack.len == 0 {
          if _cycle_dock(k == KEY_PAGE_UP ? -1 : 1) { return true }
       }
+      if k==KEY_ESCAPE && mods==0 && str.startswith(_focused_window,"stockdlg:") {
+         _queue_key_event(k)
+         return true
+      }
       ;; Escape closes the innermost popup before it clears any focus.
-      if k == KEY_ESCAPE && !text_active && _popup_stack.len > 0 {
+      if k == KEY_ESCAPE && mods == 0 && _popup_stack.len > 0 &&
+      (!text_active || _popup_index(_full_id_window_id(_text_focus_id)) >= 0) {
          _popup_close_from(_popup_stack.len - 1)
          return true
       }
@@ -2485,6 +2515,9 @@ fn _register_focusable(any full_id) bool {
    if fid.len == 0 { return false }
    if _disabled_on > 0 {
       if _kbd_focus_id == fid { _kbd_focus_id = "" }
+      if _text_focus_id == fid { _text_focus_id = "" }
+      if _active_widget_id == fid { _active_widget_id = "" }
+      if _nav_focus_target == fid { _nav_focus_target, _nav_focus_window = "", "" }
       return false
    }
    if !_focus_collect_active { return false }
@@ -4580,14 +4613,16 @@ fn _slider_float_at(any id, any label, f64 value, f64 min_v, f64 max_v, list rec
       def norm = (hi > lo) ? clamp((out - lo) / (hi - lo), 0.0, 1.0) : 0.0
       def clip = _clip_rect_inset(x, y, rw, float(rect.get(3, 0.0)), 0.0)
       def val_s = f"{out:.3f}"
-      def val_w = float(_measure_text_ui(_font_small_id(), val_s).get(0, 0.0))
+      def value_font = _numeric_font(_font_small_id())
+      def val_w = float(_measure_text_ui(value_font, val_s).get(0, 0.0))
       def hot = _iw_hovered || _iw_held || _kbd_focus_id == full
       def state = _disabled_on > 0 ? "disabled" : (_iw_held ? "pressed" : (_iw_hovered ? "hovered" : "active"))
       def colors = _button_style(style, state, _panel_active_u32, _window_bg_u32, _text_u32)
       def text_col, edge = int(colors.get(2, _text_u32)), int(colors.get(1, _window_bg_u32))
       def track, fill, knob = int(colors.get(0, _panel_active_u32)), int(colors.get(3, _accent_u32)), int(colors.get(4, hot ? _text_u32 : _text_dim_u32))
       _draw_text_ui_small_clipped(_ui_text(label), x, y, is_nil(style) ? _text_dim_u32 : text_col, max(1.0, rw - val_w - _sx(12.0)), clip)
-      _draw_text_ui_small_clipped(val_s, x + rw - val_w - _item_pad_x(), y, text_col, val_w + _item_pad_x(), clip)
+      _draw_text_ui_ex_clipped(value_font, val_s, x + rw - val_w - _item_pad_x(),
+         _text_center_y_for(value_font, y, _label_h()), text_col, 0.0, val_w + _item_pad_x(), clip)
       _surface(rx,ry,tw,track_h,track,track_h*0.5)
       if norm>0.0 { _surface(rx,ry,tw*norm,track_h,fill,track_h*0.5) }
       def knob_w, knob_h = _sx(8.0), min(band_h, _sx(14.0))
@@ -4603,7 +4638,7 @@ fn _slider_float_at(any id, any label, f64 value, f64 min_v, f64 max_v, list rec
 fn slider_int(any id, any label, any value, any min_v, any max_v, any w=0.0, any style=nil) int {
    "Draws an integer slider and returns the rounded adjusted value. Optional state styles use slider_float's color contract."
    def fv = slider_float(id, label, float(value), float(min_v), float(max_v), w, style)
-   int(fv + 0.5)
+   int(fv + (fv < 0.0 ? -0.5 : 0.5))
 }
 
 fn progress_bar(any id, any value, any label="", any w=0.0, any style=nil) any {
@@ -4622,7 +4657,8 @@ fn progress_bar(any id, any value, any label="", any w=0.0, any style=nil) any {
       def rw = float(rect.get(2, 0.0))
       def clip = _clip_rect_inset(x, y, rw, float(rect.get(3, 0.0)), 0.0)
       def pct = f"{p * 100.0:.0f}%"
-      def pct_w = float(_measure_text_ui(_font_small_id(), pct).get(0, 0.0))
+      def value_font = _numeric_font(_font_small_id())
+      def pct_w = float(_measure_text_ui(value_font, pct).get(0, 0.0))
       def pct_draw_w = pct_w + _sx(6.0)
       def state = _disabled_on > 0 ? "disabled" : "active"
       def colors = _button_style(style, state, _panel_active_u32, _border_u32, _text_u32)
@@ -4631,7 +4667,8 @@ fn progress_bar(any id, any value, any label="", any w=0.0, any style=nil) any {
       def default_fill = (p >= 1.0) ? _ok_u32 : _accent_u32
       def styled_fill = is_dict(state_style) && is_list(state_style.get("fill", nil)) ? int(colors.get(3, default_fill)) : default_fill
       _draw_text_ui_small_clipped((label_s.len > 0) ? label_s : to_str(id), x, y, is_nil(style) ? _text_dim_u32 : text_col, max(1.0, rw - pct_draw_w - _sx(6.0)), clip)
-      _draw_text_ui_small_clipped(pct, x + rw - pct_w, y, text_col, pct_draw_w, _clip_rect_inset(x, y, rw + _sx(6.0), float(rect.get(3, 0.0)), 0.0))
+      _draw_text_ui_ex_clipped(value_font, pct, x + rw - pct_w,
+         _text_center_y_for(value_font, y, _label_h()), text_col, 0.0, pct_draw_w, clip)
       def by, bh = y + _label_h() + _sx(2.0), _sx(4.0)
       _gui_rect_fast(x, by, rw, bh, track)
       if is_dict(state_style) && is_list(state_style.get("border", nil)) { _gui_rect_outline_fast(x, by, rw, bh, edge) }
@@ -6701,10 +6738,12 @@ fn _bar_key(int k) bool {
 
 fn _popup_index(str pid) int { _list_find_text(_popup_stack, pid) }
 
-fn _popup_close_from(int idx) any {
+fn _popup_close_from(int idx, bool restore=true) any {
    "Closes the popup at stack position `idx` and everything opened from it."
    def n = _popup_stack.len
    if idx < 0 || idx >= n { return 0 }
+   def restore_focus = restore && _popup_index(_focused_window) >= idx
+   def root = _windows.get(to_str(_popup_stack.get(idx, "")), {})
    mut keep = []
    mut i = 0
    while i < n {
@@ -6722,12 +6761,18 @@ fn _popup_close_from(int idx) any {
          if _full_id_window_id(_kbd_focus_id) == pid { _kbd_focus_id = "" }
          if _full_id_window_id(_text_focus_id) == pid { _text_focus_id = "" }
          if _full_id_window_id(_active_widget_id) == pid { _active_widget_id = "" }
+         if _nav_focus_window == pid { _nav_focus_window, _nav_focus_target = "", "" }
          if _menubar_open == pid { _menubar_open = "" }
          _popup_dismissed = _popup_dismissed.append(pid)
       }
       i += 1
    }
    _popup_stack = keep
+   if restore_focus {
+      _focused_window = to_str(root.get("owner_window", ""))
+      _kbd_focus_id = to_str(root.get("owner_keyboard", ""))
+      _text_focus_id = to_str(root.get("owner_text", ""))
+   }
 }
 
 fn _popup_dismiss_outside() any {
@@ -6744,7 +6789,7 @@ fn _popup_dismiss_outside() any {
       }
       i -= 1
    }
-   _popup_close_from(0)
+   _popup_close_from(0, false)
 }
 
 fn _popup_open_at(str pid, f64 x, f64 y, int parent_depth) any {
@@ -6753,6 +6798,9 @@ fn _popup_open_at(str pid, f64 x, f64 y, int parent_depth) any {
    mut st = dict(24)
    st["id"] = pid
    st["popup"] = true
+   st["owner_window"] = _focused_window
+   st["owner_keyboard"] = _kbd_focus_id
+   st["owner_text"] = _text_focus_id
    st["open"] = true
    st["ax"] = x
    st["ay"] = y
@@ -6944,7 +6992,9 @@ fn dialog_open(any id, f64 w=340.0) bool {
    "Opens the stock dialog `id`; draw it with message_dialog or text_input_dialog."
    _ensure_gui_state()
    mut d = _dialogs.get(to_str(id), 0)
-   if !is_dict(d) { d = dict(4) }
+   if !is_dict(d) {
+      d = {"restore": focused_id(), "first": true}
+   }
    d["open"] = true
    d["w"] = w
    _dialogs[to_str(id)] = d
@@ -6954,7 +7004,14 @@ fn dialog_open(any id, f64 w=340.0) bool {
 fn dialog_close(any id) any {
    "Closes the stock dialog `id` without a choice."
    _ensure_gui_state()
-   _dialogs = _dialogs.delete(to_str(id))
+   def str key=to_str(id)
+   def d=_dialogs.get(key)
+   if is_dict(d) {
+      def str restore=to_str(d.get("restore",""))
+      _dialogs=_dialogs.delete(key)
+      if restore!="" { _=request_focus(restore) }
+      else { clear_focus() }
+   }
    0
 }
 
@@ -6968,30 +7025,35 @@ fn dialog_is_open(any id) bool {
 fn _dialog_begin(str key, any title, f64 w, f64 h) bool {
    def d = _dialogs.get(key, nil)
    if !is_dict(d) || !bool(d.get("open", false)) { return false }
-   def dw = min(max(220.0, w), max(220.0, _gui_view_w - 32.0))
-   def dh = max(1.0, h)
-   def x = max(16.0, (_gui_view_w - dw) * 0.5)
-   def y = max(16.0, (_gui_view_h - dh) * 0.5)
-   begin_window("stockdlg:" + key, title, x, y, dw, dh, {"closable": false, "movable": false, "resizable": false, "collapsible": false})
+   def f64 margin=min(_sx(16.0),min(_gui_view_w,_gui_view_h)*0.05)
+   def f64 preferred=w!=340.0 ? w : float(d.get("w",w))
+   def f64 dw=max(1.0,min(max(_sx(180.0),_sx(preferred)),_gui_view_w-2.0*margin))
+   def f64 dh=max(1.0,min(_sx(h),_gui_view_h-2.0*margin))
+   def f64 x=(_gui_view_w-dw)*0.5
+   def f64 y=(_gui_view_h-dh)*0.5
+   begin_window("stockdlg:" + key, title, x, y, dw, dh, {"closable": false, "movable": false, "resizable": false, "collapsible": false, "pinned": true})
 }
 
 fn _dialog_buttons(list labels) int {
-   if labels.len <= 0 { return -1 }
-   def gap = _sx(8.0)
-   def bw = max(64.0, (_current_body_w() - gap * float(labels.len - 1)) / float(labels.len))
-   mut widths = []
-   mut i = 0
-   while i < labels.len { widths = widths.append(bw) i += 1 }
-   layout_row(widths, gap)
-   mut chosen = -1
-   i = 0
-   while i < labels.len {
-      push_id("dlgbtn" + to_str(i))
-      if button("b", labels.get(i), bw, _sx(26.0)) { chosen = i }
+   if labels.len<=0 { return -1 }
+   def f64 room=_current_body_w()
+   def f64 gap=_sx(8.0)
+   def int columns=max(1,min(labels.len,int((room+gap)/(_sx(74.0)+gap))))
+   def f64 width=max(1.0,(room-gap*float(columns-1))/float(columns))
+   mut int chosen= -1
+   for i in range(labels.len) {
+      if i%columns!=0 { same_line(gap) }
+      push_id("dlgbtn"+to_str(i))
+      if button("b",labels.get(i),width,_sx(30.0)) { chosen=i }
       pop_id()
-      i += 1
    }
    chosen
+}
+
+fn _dialog_initial_focus(dict dialog,str id) {
+   if !dialog.get("first",false) { return }
+   dialog["first"]=false
+   _=request_focus(_wid(id))
 }
 
 fn message_dialog(any id, any title, any text, any buttons=0, f64 w=340.0) int {
@@ -7000,12 +7062,14 @@ fn message_dialog(any id, any title, any text, any buttons=0, f64 w=340.0) int {
    def d = _dialogs.get(key, nil)
    if !is_dict(d) || !bool(d.get("open", false)) { return -1 }
    if !_dialog_begin(key, title, w, 168.0) { return -1 }
+   _dialog_initial_focus(d,"dlgbtn0/b")
    text_colored(text, "text")
    spacing(1.0)
    def labels = is_list(buttons) && buttons.len > 0 ? buttons : ["OK"]
-   def chosen = _dialog_buttons(labels)
+   def int chosen = _dialog_buttons(labels)
+   def bool cancelled=chosen<0 && _key_event_present(KEY_ESCAPE)
    end_window()
-   if chosen >= 0 { _dialogs = _dialogs.delete(key) }
+   if cancelled || chosen>=0 { dialog_close(key) }
    chosen
 }
 
@@ -7018,16 +7082,19 @@ fn text_input_dialog(any id, any title, any caption, any value, any buttons=0, f
    mut st = d
    if !st.contains("text") { st["text"] = initial }
    if !_dialog_begin(key, title, w, 176.0) { return {"done": false, "ok": false, "text": to_str(st.get("text", initial))} }
+   _dialog_initial_focus(st,"stockdlg_field")
+   def bool submit=_kbd_focus_id==_wid("stockdlg_field") && _key_event_present(KEY_ENTER)
    def edited = input_text("stockdlg_field", caption, to_str(st.get("text", initial)), "", 0.0)
    st["text"] = edited
    _dialogs[key] = st
    spacing(1.0)
    def labels = is_list(buttons) && buttons.len > 0 ? buttons : ["OK", "Cancel"]
-   def chosen = _dialog_buttons(labels)
+   mut int chosen = _dialog_buttons(labels)
+   def bool cancelled=chosen<0 && _key_event_present(KEY_ESCAPE)
+   if chosen<0 && !cancelled && submit { chosen=0 }
    end_window()
-   def ok = chosen == 0
-   if chosen >= 0 { _dialogs = _dialogs.delete(key) }
-   {"done": chosen >= 0, "ok": ok, "text": edited}
+   if cancelled || chosen>=0 { dialog_close(key) }
+   {"done": cancelled || chosen>=0, "ok": chosen==0, "text": edited}
 }
 
 ;; ---- menus ----------------------------------------------------------------
@@ -7130,6 +7197,7 @@ fn begin_menu(any id, any label, bool enabled=true, any style=nil) bool {
          if !is_nil(style) || lit || _iw_hovered || focused { _gui_rect_fast(x, y, w, h, bg) }
          def state_style = is_dict(style) ? style.get(state, nil) : nil
          if is_dict(state_style) && is_list(state_style.get("border", nil)) { _gui_rect_outline_fast(x, y, w, h, edge) }
+         if focused { _gui_focus_ring(x, y, w, h) }
          def ty = _text_center_y_for(fid, y, h)
          _draw_text_ui_small_clipped(txt, x + _sx(22.0), ty, text_col, max(1.0, w - _sx(40.0)), _clip_rect_inset(x, y, w, h, 0.0))
          _gui_chevron(x + w - _sx(10.0), y + h * 0.5, _sx(8.0), false, text_col)
@@ -7206,7 +7274,7 @@ fn menu_item(any id, any label, any shortcut="", bool checked=false, bool enable
       def colors = _button_style(style, state, default_bg, _border_u32, default_text)
       def bg, edge, text_col = int(colors.get(0)), int(colors.get(1)), int(colors.get(2))
       if !is_nil(style) || _iw_held || hover || focused { _gui_rect_fast(x, y, w, h, bg) }
-      if focused { _gui_rect_fast(x, y, _sx(2.0), h, _accent_u32) }
+      if focused { _gui_focus_ring(x, y, w, h) }
       def state_style = is_dict(style) ? style.get(state, nil) : nil
       if is_dict(state_style) && is_list(state_style.get("border", nil)) { _gui_rect_outline_fast(x, y, w, h, edge) }
       def ty = _text_center_y_for(fid, y, h)
@@ -7417,7 +7485,7 @@ fn _mixer_control(int mode,str label,str shown,f64 x,f64 y,f64 w,f64 h,f64 t,f64
       _field(cx-grip,center-_sx(7.0),grip*2.0,_sx(14.0),border,bg,_sx(4.0),focused)
       _gui_rect_fast(cx-grip*0.65,center,grip*1.3,1.0,ink)
    }
-   _draw_centered_text_ex(_font_small_id(),shown,x,bottom,w,_sx(20.0),focused ? _focus_u32 : ink)
+   _draw_centered_text_ex(_numeric_font(_font_small_id()),shown,x,bottom,w,_sx(20.0),focused ? _focus_u32 : ink)
 }
 
 fn _drag_float_at(any id, str lbl, f64 value, f64 speed, f64 min_v, f64 max_v, int decimals, list rect, any style,int mode=0,f64 modulation=0.0) f64 {
@@ -7508,27 +7576,29 @@ fn _drag_float_at(any id, str lbl, f64 value, f64 speed, f64 min_v, f64 max_v, i
       if mode!=0 && !editing && bounded {
          _mixer_control(mode,lbl,_fmt_fixed(out,decimals),x,fy,rwf,fh,(out-min_v)/(max_v-min_v),modulation/(max_v-min_v),focused,bg,edge,text_col)
       } else {
-         _field(x,fy,rwf,fh,edge,bg,_sx(4.0),focused && !editing)
+         _field(x,fy,rwf,fh,edge,bg,_sx(4.0),focused && !invalid)
          if bounded && !editing && !axis {
             def t = clamp((out - min_v) / (max_v - min_v), 0.0, 1.0)
             if t>0.0 { _surface(x+_sx(4.0),fy+fh-_sx(4.0),(rwf-_sx(8.0))*t,_sx(2.0),fill,_sx(1.0)) }
          }
          if !axis && lbl.len > 0 { _draw_text_ui_small_clipped(lbl, x, y, is_nil(style) ? _text_dim_u32 : text_col, rwf, _clip_rect_inset(x, y, rwf, _label_h(), 0.0)) }
          def shown = editing ? buf : _fmt_fixed(out, decimals)
+         def value_font = _numeric_font(_font_body())
          if editing {
             def tx = x + _item_pad_x()
-            def ty = _text_center_y_for(_font_body(), fy, fh)
+            def ty = _text_center_y_for(value_font, fy, fh)
             if _text_selected_all(full) && buf.len > 0 {
-               def measured_buf = _measure_text_ui(_font_body(), buf)
+               def measured_buf = _measure_text_ui(value_font, buf)
                _gui_rect_fast(tx - 1.0, fy + _sx(4.0), min(rwf - _item_pad_x() * 2.0, float(measured_buf.get(0, 0.0)) + _sx(3.0)), max(_sx(8.0), fh - _sx(8.0)), _select_u32)
             }
-            _draw_text_ui_clipped(shown, tx, ty, text_col, rwf - _item_pad_x() * 2.0, _clip_rect_inset(x, fy, rwf, fh, 1.0))
+            _draw_text_ui_ex_clipped(value_font, shown, tx, ty, text_col, 0.0,
+               rwf - _item_pad_x() * 2.0, _clip_rect_inset(x, fy, rwf, fh, 1.0))
          } else {
             if axis {
                def tint=lbl=="X" ? _danger_u32 : lbl=="Y" ? _ok_u32 : _accent_u32
                _draw_centered_text(lbl,x,fy,_sx(22.0),fh,tint)
-               _draw_centered_text(shown,x+_sx(18.0),fy,rwf-_sx(18.0),fh,text_col)
-            } else { _draw_centered_text(shown, x, fy, rwf, fh, text_col) }
+               _draw_centered_text_ex(value_font,shown,x+_sx(18.0),fy,rwf-_sx(18.0),fh,text_col)
+            } else { _draw_centered_text_ex(value_font,shown,x,fy,rwf,fh,text_col) }
          }
       }
       if mode==0 && !editing && _iw_hovered {

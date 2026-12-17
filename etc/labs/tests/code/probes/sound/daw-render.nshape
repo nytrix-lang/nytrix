@@ -10,11 +10,42 @@ shape daw_render {
   source ny <<'NY'
 use core
 use core.os.sound.daw.engine as engine
+use core.os.sound.daw.keyboard_synth as synth
+use core.os.sound.daw.plugin.notes as capture
+use core.os.sound.source as source
 use core.os.sound.daw.timeline as tl
 use core.os.sound.daw.plan as plan
+use core.os.sound.daw.voices as voice_state
 use core.os.sound.daw.exchange as slot
 use core.os.sound.daw.device as device
-use core.tbuf (i64buf_load)
+use core.tbuf (i64buf_load,f64buf_load)
+assert(synth.presets.len==7 && synth.settings("missing").len==0,"keyboard synth preset catalog")
+assert(synth.settings("wide")["hpf"]==42.0 && synth.settings("crush")["crush"]==0.48 &&
+   synth.settings("flange")["flanger"]==0.32,"keyboard synth preset parity")
+def list sounds=synth.sources()
+assert(source.length(sounds[0])==30720 && source.length(sounds[1])==4800,"keyboard synth layers")
+for layer in sounds { free(layer[1]["ptr"]) }
+def score=tl.project(false)
+score["tracks"][0]["patterns"][0][0]=60
+score["tracks"][0]["patterns"][0][1]=62
+def ptr sequencer=engine.create()
+def ptr note_block=capture.create(0)
+def ptr mix=zalloc(4096)
+assert(engine.submit(sequencer,score)>0 && engine.command(sequencer,engine.PLAY),"launch external instrument track")
+for chunk in range(12) {
+   assert(engine.process(sequencer,mix,512,true,true,note_block),"capture generated notes")
+   if chunk==0 {
+      assert(load32(note_block)==1 && load32(capture.offset(note_block,0))==0,"initial pattern note at block start")
+   } elif chunk==11 {
+      def ptr prior=capture.offset(note_block,0)
+      def ptr next=capture.offset(note_block,1)
+      assert(load32(note_block)==2 && load32(prior)==368 && load32(next)==368 &&
+         load16(prior,8)==1 && load16(next,8)==0,"sub-block gate ends before next note")
+   }
+}
+assert(engine.note(sequencer,0,72,100) && engine.process(sequencer,mix,512,true,true,note_block) &&
+   load16(capture.offset(note_block,0),12)==72,"live keyboard note follows selected lane")
+free(note_block) free(mix) engine.release(sequencer)
 def q=slot.create()
 for j in range(4) {
    for i in range(255) { assert(slot.push(q,i),"ring fill") }
@@ -90,6 +121,54 @@ for patch in [0,1,2,3,4,5,6,7,8,9,10,12] {
    assert(ok && count==0 && engine.peak(e)>0,"non-silent preset without heap work "+to_str(patch))
    engine.release(e)
 }
+def modded=tl.project()
+def voice=modded["tracks"][1]
+voice["solo"]=true
+def plain=engine.create()
+assert(engine.submit(plain,modded)>0 && engine.note(plain,1,45) && engine.process(plain,a,4096),"unmodulated reference")
+engine.release(plain)
+voice["envelope"]=[[0.0,0.0,0.0,0.25],[0.2,0.9,0.7,1.0],[1.0,0.0,0.2,0.0]]
+voice["routes"]=[
+   {"source":4,"target":2,"math":0,"lane":0,"rate":7.0,"depth":0.8},
+   {"source":2,"target":0,"math":2,"lane":0,"rate":19.0,"depth":0.5},
+   {"source":5,"target":1,"math":0,"lane":1,"rate":20.0,"depth":0.4},
+   {"source":14,"target":1,"math":3,"lane":0,"rate":2.0,"depth":-0.5}]
+modded["macros"][7]=0.6
+def reloaded=tl.decode(tl.encode(modded))
+assert(reloaded["macros"][7]==0.6 && reloaded["tracks"][1]["routes"].len==4,"modulation persistence")
+def mod_a=engine.create()
+def mod_b=engine.create()
+assert(engine.submit(mod_a,reloaded)>0 && engine.submit(mod_b,reloaded)>0,"publish routes")
+assert(engine.note(mod_a,1,45) && engine.note(mod_b,1,45),"modulated notes")
+def int before_mod=__runtime_alloc_count()
+def played_mod=engine.process(mod_a,b,4096)
+def int mod_cost=__runtime_alloc_count()-before_mod
+assert(played_mod && mod_cost==0 && engine.peak(mod_a)>0 && memcmp(a,b,16384)!=0,"audible modulation without allocations")
+assert(device.render(mod_b,a,4096,127) && memcmp(a,b,16384)==0,"modulation is independent of buffer size")
+reloaded["tracks"][1]["routes"][0]["source"]=15
+assert(!tl.valid(reloaded),"invalid route rejected")
+engine.release(mod_a) engine.release(mod_b)
+def mpe=engine.create()
+assert(engine.submit(mpe,tl.project())>0,"MPE project")
+assert(engine.mpe_expression(mpe,1,0,10240) && engine.mpe_note(mpe,1,1,60,100) && engine.mpe_note(mpe,1,2,60,100),"two same-pitch members")
+assert(engine.mpe_expression(mpe,2,1,100) && engine.mpe_expression(mpe,1,2,127),"per-member pressure and slide")
+def int before_mpe=__runtime_alloc_count()
+def played_mpe=engine.process(mpe,b,1024)
+def int mpe_cost=__runtime_alloc_count()-before_mpe
+assert(played_mpe && mpe_cost==0,"allocation-free MPE callback")
+def int first_voice=voice_state.first(1,0)
+def int second_voice=voice_state.first(1,1)
+assert(i64buf_load(mpe,first_voice+29)!=0 && i64buf_load(mpe,second_voice+29)==0,"bend is applied only to its member")
+assert(i64buf_load(mpe,first_voice+30)==0 && i64buf_load(mpe,second_voice+30)!=0,"pressure is isolated")
+assert(engine.mpe_note(mpe,1,1,60,0) && engine.process(mpe,b,256),"release first member")
+assert(i64buf_load(mpe,first_voice+2)==1024 && i64buf_load(mpe,second_voice+2)==2147483647,"release preserves independent unison notes")
+assert(engine.command(mpe,engine.STOP) && engine.mpe_expression(mpe,0,0,10240,24) && engine.mpe_note(mpe,1,0,60,100),"upper zone channel one")
+assert(engine.process(mpe,b,512),"render custom bend range")
+def f64 ratio=1.0+f64buf_load(mpe,first_voice+29)
+assert(ratio>1.414 && ratio<1.415,"quarter of 24 semitones is half an octave")
+assert(engine.mpe_note(mpe,1,0,60,0) && engine.process(mpe,b,128),"release channel one")
+assert(i64buf_load(mpe,first_voice+2)==512,"upper member release")
+engine.release(mpe)
 free(a) free(b)
 print("DAW-RENDER-OK")
 NY

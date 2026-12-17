@@ -2,6 +2,7 @@
 module core.os.ui.render.viewer.engine.colliders(draw,pack)
 use core
 use core.os.ui.render as gfx
+use core.os.ui.render.viewer.gui as gui
 use core.math.physics.storage as st
 use core.math.physics.broadphase as db
 use core.math.physics.bvh as tri
@@ -36,13 +37,20 @@ fn _bounds(ptr p,int n,ptr tree,int a,int color) int {
 }
 
 fn pack(ptr w,ptr p,bool detailed) int {
+   def int awake=gui.theme_color_u32("ok")
+   def int asleep=gui.theme_color_u32("text_dim")
+   def int active=gui.theme_color_u32("accent")
+   def int samples=gui.theme_color_u32("accent",0.6)
+   def int joint=gui.theme_color_u32("text")
+   def int contact=gui.theme_color_u32("danger")
+   def int static_geometry=gui.theme_color_u32("warn")
    mut n=0
    mut i=1
    while i<=st.body_count(w) && n<limit {
       def a=st.body(i)
       def x,y,z=read_f(w,a),read_f(w,a+1),read_f(w,a+2)
       if detailed && read_f(st.layer(w),db.offset(i)+11)>0.0 {
-         n=_bounds(p,n,st.layer(w),db.offset(i),0xff76ef44)
+         n=_bounds(p,n,st.layer(w),db.offset(i),awake)
       } else {
          def q=st.scratch(w)
          mut k=0
@@ -51,14 +59,14 @@ fn pack(ptr w,ptr p,bool detailed) int {
             write_f(q,k+3,read_f(w,a+k)+read_f(w,a+7+k))
             k+=1
          }
-         n=_bounds(p,n,q,0,read_f(w,a+14)>0.0 ? 0xffffac55 : 0xff27f7ff)
+         n=_bounds(p,n,q,0,read_f(w,a+14)>0.0 ? asleep : active)
       }
       def field=st.shape(w,a)
       if detailed && field {
          mut k=0
          while k<sdf.surface_count(field) && n<limit {
             def u,v,t=x+sdf.surface(field,k,0),y+sdf.surface(field,k,1),z+sdf.surface(field,k,2)
-            n=_line(p,n,u,v,t,u,v+0.012,t,0xfffc8bff)
+            n=_line(p,n,u,v,t,u,v+0.012,t,samples)
             k+=4
          }
       }
@@ -68,7 +76,7 @@ fn pack(ptr w,ptr p,bool detailed) int {
    while i<st.joint_count(w) && n<limit {
       def j=st.joint(w,i)
       def a,b=st.resolve(w,int(read_f(w,j))),st.resolve(w,int(read_f(w,j+1)))
-      n=_line(p,n,read_f(w,a),read_f(w,a+1),read_f(w,a+2),read_f(w,b),read_f(w,b+1),read_f(w,b+2),0xff44ccff)
+      n=_line(p,n,read_f(w,a),read_f(w,a+1),read_f(w,a+2),read_f(w,b),read_f(w,b+1),read_f(w,b+2),joint)
       i+=1
    }
    i=0
@@ -80,11 +88,11 @@ fn pack(ptr w,ptr p,bool detailed) int {
          mut k=0
          while k<patch.point_count(w,j) {
             def u,v,t=patch.contact_point(w,j,k,0),patch.contact_point(w,j,k,1),patch.contact_point(w,j,k,2)
-            n=_line(p,n,u,v,t,u+read_f(w,j+2)*0.13,v+read_f(w,j+3)*0.13,t+read_f(w,j+4)*0.13,0xff455aff)
+            n=_line(p,n,u,v,t,u+read_f(w,j+2)*0.13,v+read_f(w,j+3)*0.13,t+read_f(w,j+4)*0.13,contact)
             k+=1
          }
       } else {
-         n=_line(p,n,x,y,z,x+read_f(w,j+2)*0.4,y+read_f(w,j+3)*0.4,z+read_f(w,j+4)*0.4,0xff455aff)
+         n=_line(p,n,x,y,z,x+read_f(w,j+2)*0.4,y+read_f(w,j+3)*0.4,z+read_f(w,j+4)*0.4,contact)
       }
       i+=1
    }
@@ -96,7 +104,7 @@ fn pack(ptr w,ptr p,bool detailed) int {
       mut leaf=0
       while k<end && n<limit {
          if read_f(tree,k+7)>0.0 {
-            if leaf%skip==0 { n=_bounds(p,n,tree,k,0xffd7915d) }
+            if leaf%skip==0 { n=_bounds(p,n,tree,k,static_geometry) }
             leaf+=1
          }
          k+=tri.stride

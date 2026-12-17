@@ -12,7 +12,7 @@ module core.os.ui.render(
    backend_capabilities, portable_contract, get_active_backend_name, renderer_frame_stats,
    renderer_vertex_offset, renderer_capture_requested, renderer_frame_index,
    renderer_gpu_ready, renderer_wait_idle, renderer_packed_scene_supported, renderer_mesh_pipeline,
-   renderer_set_mask, renderer_set_scene_lights_slab, renderer_set_scene_unit_scale, set_scene_lights,
+   renderer_set_mask, renderer_set_scene_lights_slab, renderer_set_voxel_irradiance, renderer_set_scene_unit_scale, set_scene_lights,
    renderer_draw_part0_flat_no_restore, renderer_draw_part0_flat_state_no_restore, renderer_draw_part0_flat_direct,
    renderer_draw_parts_flat_range_no_restore, renderer_draw_parts_flat_range_state_no_restore,
    renderer_capture_scene_color_resume_pass, renderer_clear_scene_color_capture,
@@ -74,7 +74,7 @@ module core.os.ui.render(
    layout_x, layout_y, layout_size, layout_rect, get_swapchain_image_count,
    renderer_config, set_window_pos, draw_rect_fast,
    draw_rect_outline_fast, draw_rects_fast_ptr, draw_lines_2d_fast_ptr, draw_text_batch,
-   draw_text_runs, draw_text_runs_flat, draw_text_runs_flat_colors, measure_text_fast,
+   draw_text_runs, draw_text_runs_flat, draw_text_runs_flat_colors, measure_text_fast, measure_text_plain,
    terminal_fast_text_supported, draw_terminal_line_fast_ptr, draw_text_glyph_fast,
    font_fast_glyph_present, font_fast_glyph_texture
 )
@@ -1108,8 +1108,8 @@ mut _last_ortho2d_t = 0.0
 mut _last_ortho2d_valid = false
 mut _ortho2d_active = false
 mut _backend_pref = 2
-mut _backend_requested = 5
-mut _backend_auto_requested = true
+mut _backend_requested = 2
+mut _backend_auto_requested = false
 
 ;; The CPU surface is presented to the controlling terminal (see render.tty).
 mut bool _tty_mode = false
@@ -3877,6 +3877,10 @@ fn renderer_set_mask(int mask) bool {
    true
 }
 
+fn renderer_set_voxel_irradiance(int texture,int res,int tiles,list world_to_cell,int reflection=-1) {
+   if _backend==BACKEND_VK { lib_vkr.set_voxel_irradiance(texture,res,tiles,world_to_cell,reflection) }
+}
+
 fn renderer_set_scene_unit_scale(f64 scale) bool {
    "Binds the viewer fit/edit scale(world units per authored unit) for lit shading."
    if _backend == BACKEND_VK { lib_vkr.set_scene_unit_scale(scale) return true }
@@ -4232,14 +4236,8 @@ fn init_window(int width, int height, str title, int flags=0, any vsync=false, b
    "Initializes a window with renderer config and graphics context. Returns window dict or false; window_error() says why when no window of the requested backend appeared."
    _ensure_matrix_scratch()
    _window_error = ""
-   ;; Without a display server, an automatic choice draws into the terminal.
-   ;; BACKEND_NONE means the backend was never configured: fresh processes read
-   ;; the mutable defaults as zero in generated code, so an unconfigured
-   ;; backend must still count as automatic here.
-   ;; Prefer the requested-backend value: a fresh process can read the
-   ;; auto-requested default as false in generated code even though AUTO is
-   ;; the active choice.
-   def auto_choice = _backend_requested == BACKEND_AUTO || _backend_auto_requested
+   ;; An explicit automatic request can choose a CPU terminal surface.
+   def auto_choice = _backend_requested == BACKEND_AUTO
    if !_tty_mode && auto_choice && render_tty.auto_selected() {
       set_backend_type(BACKEND_TTY)
    }
@@ -4280,6 +4278,7 @@ fn init_window(int width, int height, str title, int flags=0, any vsync=false, b
    if !_init_with_window(win, !use_gl) {
       lib_uiw.close(win)
       lib_uiw._remove_win(win)
+      if !_backend_fallback_enabled() { return _window_fail("the renderer could not initialise on the window") }
       if _backend_auto_requested {
          if headless { return init_mock_surface(width, height) }
          if _is_debug() { ui_profile.print_text("[gfx] Vulkan init failed; retrying auto backend with OpenGL") }
@@ -4292,16 +4291,15 @@ fn init_window(int width, int height, str title, int flags=0, any vsync=false, b
          if gl_win && _init_with_window(gl_win, false) {
             win = gl_win
          } else {
-            if gl_win { lib_uiw.close(gl_win) }
-            if _backend_fallback_enabled() {
-               if _is_debug() { ui_profile.print_text("[gfx] Auto backend GPU fallback failed; using mock renderer") }
-               _window_fail("neither Vulkan nor OpenGL could initialise; drawing to the off-screen mock surface")
-               return init_mock_surface(width, height)
+            if gl_win {
+               lib_uiw.close(gl_win)
+               lib_uiw._remove_win(gl_win)
             }
-            return _window_fail("neither Vulkan nor OpenGL could initialise on the window")
+            if _is_debug() { ui_profile.print_text("[gfx] Auto backend GPU fallback failed; using mock renderer") }
+            _window_fail("neither Vulkan nor OpenGL could initialise; drawing to the off-screen mock surface")
+            return init_mock_surface(width, height)
          }
       } else {
-         if !_backend_fallback_enabled() { return _window_fail("the renderer could not initialise on the window") }
          def try_gl = _backend_pref != BACKEND_GL
          if _is_debug() {
             ui_profile.print_text("[gfx] requested " + _requested_backend_name() + " backend failed; retrying " + (try_gl ? "OpenGL" : "Vulkan"))
@@ -4319,7 +4317,10 @@ fn init_window(int width, int height, str title, int flags=0, any vsync=false, b
          if alt_win && _init_with_window(alt_win, !try_gl) {
             win = alt_win
          } else {
-            if alt_win { lib_uiw.close(alt_win) }
+            if alt_win {
+               lib_uiw.close(alt_win)
+               lib_uiw._remove_win(alt_win)
+            }
             if _is_debug() { ui_profile.print_text("[gfx] GPU fallback failed; using mock renderer") }
             _window_fail("no GPU backend could initialise; drawing to the off-screen mock surface")
             return init_mock_surface(width, height)
@@ -4347,6 +4348,7 @@ fn init_window(int width, int height, str title, int flags=0, any vsync=false, b
 fn _init_requested_window(any win) bool {
    if _backend_auto_requested {
       if _init_with_window(win, true) { return true }
+      if !_backend_fallback_enabled() { return false }
       if _is_debug() { ui_profile.print_text("[gfx] Auto backend: retrying existing window with OpenGL") }
       return _init_with_window(win, false)
    }
@@ -7838,13 +7840,11 @@ fn apply_backend_name(any requested_backend) bool {
       requested_backend = replay_backend
    }
    def backend = lib_str.lower(lib_str.strip(to_str(requested_backend)))
-   if backend == "" || backend == "auto" {
-      return set_backend_type(BACKEND_AUTO)
-   }
+   if backend == "auto" { return set_backend_type(BACKEND_AUTO) }
    if backend == "gl" || backend == "opengl" || backend == "webgl" {
       return set_backend_type(BACKEND_GL)
    }
-   if backend == "vk" || backend == "vulkan" {
+   if backend == "" || backend == "vk" || backend == "vulkan" {
       return set_backend_type(BACKEND_VK)
    }
    if backend == "native" || backend == "gpu" {
@@ -7864,7 +7864,9 @@ fn apply_backend_env(str name="NY_UI_RENDER_BACKEND") bool {
    if ui_profile.env_truthy_cached("NYTRIX_UI_REPLAY") {
       return apply_backend_name("mock")
    }
-   apply_backend_name(ui_profile.env_lower_cached(name))
+   def str requested = ui_profile.env_lower_cached(name)
+   if requested == "" && render_tty.auto_selected() { return set_backend_type(BACKEND_TTY) }
+   apply_backend_name(requested)
 }
 
 fn apply_verbose_argv(int start_index=1) bool {
@@ -9276,6 +9278,28 @@ fn measure_text(int font, any text, f64 letter_spacing=0.0) list {
    }
    if pen_x > max_x { max_x = pen_x }
    [max_x, float(lines) * line_h2]
+}
+
+fn measure_text_plain(int font, any text) f64 {
+   "Fast unshaped advance sum for ASCII UI fitting. Avoids shaper calls per unique string."
+   if !is_str(text) { text = to_str(text) }
+   def font_id = _resolve_text_font(font)
+   def f = _font_get(font_id)
+   if !f { return 0.0 }
+   def f64 line_h = float(f.get("line_height", 16.0))
+   def n = text.len
+   def glyphs_ptr = f.get("fast_glyphs", 0)
+   if !glyphs_ptr || n <= 0 { return float(n) * line_h * 0.5 }
+   def page0 = load64(glyphs_ptr, 0)
+   if !page0 { return float(n) * line_h * 0.5 }
+   mut f64 pen = 0.0
+   mut i = 0
+   while i < n {
+      def g_off = ptr_add(page0, (load8(text, i) & 255) * 48)
+      if load32(g_off, 40) != 0 { pen += load32_f32(g_off, 0) } else { pen += line_h * 0.5 }
+      i += 1
+   }
+   pen
 }
 
 mut _mt_cache = dict(256)
@@ -11455,14 +11479,15 @@ fn _mesh_unpack_draw_source(dict m, any gpu_slab) list {
    mut draw_count = 0
    mut idx_count = 0
    if gpu_slab {
-      sbuf_handle = load_layout(gpu_slab, "MeshGpuDrawSlab", "sbuf_handle")
-      sbuf_offset = load_layout(gpu_slab, "MeshGpuDrawSlab", "sbuf_offset")
-      ibuf = load_layout(gpu_slab, "MeshGpuDrawSlab", "ibuf")
-      ibuf_offset = load_layout(gpu_slab, "MeshGpuDrawSlab", "ibuf_offset")
-      draw_count = load_layout(gpu_slab, "MeshGpuDrawSlab", "draw_count")
-      idx_count = load_layout(gpu_slab, "MeshGpuDrawSlab", "idx_count")
-      gpu_flags = load_layout(gpu_slab, "MeshGpuDrawSlab", "flags")
-      idx_u32 = load_layout(gpu_slab, "MeshGpuDrawSlab", "idx_u32") != 0
+      def ptr gslab = _scene_gpu_slab_ptr(gpu_slab)
+      sbuf_handle = load64_h(gslab, 0)
+      sbuf_offset = load64_h(gslab, 8)
+      ibuf = load64_h(gslab, 16)
+      ibuf_offset = load64_h(gslab, 24)
+      draw_count = load32_h(gslab, 32)
+      idx_count = load32_h(gslab, 36)
+      gpu_flags = load32_h(gslab, 40)
+      idx_u32 = load32_h(gslab, 44) != 0
    } elif _has_gpu {
       sbuf_handle, sbuf_offset = gpu_draw.get(0, 0), gpu_draw.get(1, 0)
       ibuf, ibuf_offset = gpu_draw.get(2, 0), gpu_draw.get(3, 0)
@@ -11653,6 +11678,8 @@ fn _mesh_draw_primitive_markers(?ptr p, int count, bool lines, bool points, f64 
 
 fn _draw_mesh_vk_fast(dict m, bool is_lines=false, f64 width=1.0, bool restore_unlit=true) bool {
    if !is_dict(m) || _backend != BACKEND_VK { return false }
+   def dm_prof = _hy_prof_on
+   def dm_t0 = dm_prof ? ticks() : 0
    _refresh_mesh_diag()
    _mesh_diag("start")
    def gpu_slab=m.get("gpu_draw_slab",0)
@@ -11660,14 +11687,15 @@ fn _draw_mesh_vk_fast(dict m, bool is_lines=false, f64 width=1.0, bool restore_u
    mut draw_count,idx_count,gpu_flags=0,0,0
    mut idx_u32,_has_gpu=false,false
    if gpu_slab {
-      sbuf_handle=load_layout(gpu_slab,"MeshGpuDrawSlab","sbuf_handle")
-      sbuf_offset=load_layout(gpu_slab,"MeshGpuDrawSlab","sbuf_offset")
-      ibuf=load_layout(gpu_slab,"MeshGpuDrawSlab","ibuf")
-      ibuf_offset=load_layout(gpu_slab,"MeshGpuDrawSlab","ibuf_offset")
-      draw_count=load_layout(gpu_slab,"MeshGpuDrawSlab","draw_count")
-      idx_count=load_layout(gpu_slab,"MeshGpuDrawSlab","idx_count")
-      gpu_flags=load_layout(gpu_slab,"MeshGpuDrawSlab","flags")
-      idx_u32=load_layout(gpu_slab,"MeshGpuDrawSlab","idx_u32")!=0
+      def ptr gslab = _scene_gpu_slab_ptr(gpu_slab)
+      sbuf_handle=load64_h(gslab,0)
+      sbuf_offset=load64_h(gslab,8)
+      ibuf=load64_h(gslab,16)
+      ibuf_offset=load64_h(gslab,24)
+      draw_count=load32_h(gslab,32)
+      idx_count=load32_h(gslab,36)
+      gpu_flags=load32_h(gslab,40)
+      idx_u32=load32_h(gslab,44)!=0
       _has_gpu=true
    } else {
       def source=_mesh_unpack_draw_source(m,0)
@@ -11723,6 +11751,30 @@ fn _draw_mesh_vk_fast(dict m, bool is_lines=false, f64 width=1.0, bool restore_u
       cpu_ptr = m.get("ptr", 0)
       if idx_count > 0 { cpu_idx_ptr = m.get("idx_ptr", 0) }
    }
+   ;; Lazily promote stable CPU indexed meshes to an immutable GPU buffer so
+   ;; they avoid re-expanding and re-uploading vertices on every frame.
+   if !sbuf_handle && !dynamic_vertices && idx_count > 0 && cpu_ptr && cpu_idx_ptr && !m.get("__vk_lazy_tried", false) {
+      m["__vk_lazy_tried"] = true
+      if _backend == BACKEND_VK {
+         mut lazy_opts = 0
+         if idx_u32 {
+            lazy_opts = dict(4)
+            lazy_opts["index_type_u32"] = true
+         }
+         def lazy_sbuf = lib_vkr.create_static_indexed_buffer(cpu_ptr, draw_count, cpu_idx_ptr, idx_count, lazy_opts)
+         if is_dict(lazy_sbuf) && lazy_sbuf.get("handle", 0) {
+            sbuf_handle = lazy_sbuf.get("handle", 0)
+            sbuf_offset = lazy_sbuf.get("offset", 0)
+            ibuf = lazy_sbuf.get("ibuf", 0)
+            ibuf_offset = lazy_sbuf.get("ioffset", 0)
+            def lazy_slab = _mesh_gpu_draw_slab(sbuf_handle, sbuf_offset, ibuf, ibuf_offset, draw_count, idx_count, gpu_flags, idx_u32)
+            if lazy_slab {
+               m["gpu_draw_slab"] = lazy_slab
+               m["gpu_draw"] = [sbuf_handle, sbuf_offset, ibuf, ibuf_offset, draw_count, idx_count, gpu_flags, idx_u32]
+            }
+         }
+      }
+   }
    def cpu_rewind = mesh_flip && cpu_ptr && !sbuf_handle && !lines && !points
    def pipe_override = _mesh_pipe_override(lines,
       points,
@@ -11747,6 +11799,8 @@ fn _draw_mesh_vk_fast(dict m, bool is_lines=false, f64 width=1.0, bool restore_u
          " rewind=" + to_str(cpu_rewind))
    }
    if log_mesh { ui_profile.print_text("[mesh_fast] draw=" + to_str(draw_count) + " idx=" + to_str(idx_count) + " lines=" + to_str(lines) + " points=" + to_str(points) + " unlit=" + to_str(use_unlit) + " nocull=" + to_str(use_nocull) + " gpu=" + to_str(_has_gpu) + " cpu=" + to_str(cpu_ptr != 0)) }
+   def dm_t1 = dm_prof ? ticks() : 0
+   if dm_prof { _dm_src_ns += dm_t1 - dm_t0 _dm_calls += 1 if dynamic_vertices { _dm_dyn += 1 } }
    _mesh_diag("before unlit")
    if use_unlit { lib_vkr.set_unlit(true) }
    else { lib_vkr.set_unlit(false) }
@@ -11772,11 +11826,25 @@ fn _draw_mesh_vk_fast(dict m, bool is_lines=false, f64 width=1.0, bool restore_u
          return true
       }
    }
+   def dm_t2 = dm_prof ? ticks() : 0
+   if dm_prof { _dm_bind_ns += dm_t2 - dm_t1 }
    _mesh_diag("before dispatch")
-   if dynamic_vertices && ibuf != 0 && idx_count > 0 && cpu_ptr { lib_vkr.draw_vertices_indexed_raw(cpu_ptr, draw_count, ibuf, ibuf_offset, idx_count, index_type, cpu_tex_id, lines, width, pipe_override, points) } elif sbuf_handle {
+   if dynamic_vertices && ibuf != 0 && idx_count > 0 && cpu_ptr {
+      def dd0 = dm_prof ? ticks() : 0
+      lib_vkr.draw_vertices_indexed_raw(cpu_ptr, draw_count, ibuf, ibuf_offset, idx_count, index_type, cpu_tex_id, lines, width, pipe_override, points)
+      if dm_prof { _dm_disp_dyn_ns += ticks() - dd0 _dm_disp_dyn_n += 1 }
+   } elif sbuf_handle {
+      def ds0 = dm_prof ? ticks() : 0
       if ibuf != 0 && idx_count > 0 { lib_vkr.draw_static_buffer_indexed_raw(sbuf_handle, sbuf_offset, ibuf, ibuf_offset, idx_count, lines, width, pipe_override, index_type, points) } else { lib_vkr.draw_static_buffer_raw(sbuf_handle, sbuf_offset, draw_count, lines, width, pipe_override, points) }
+      if dm_prof { _dm_disp_static_ns += ticks() - ds0 _dm_disp_static_n += 1 }
    } elif idx_count > 0 && cpu_ptr && cpu_idx_ptr {
+      def de0 = dm_prof ? ticks() : 0
+      if dm_prof && _dm_dbg_prints < 3 {
+         _dm_dbg_prints += 1
+         print("[dmdbg] keys=" + to_str(dict_keys(m)) + " dynv=" + to_str(m.get("dynamic_vertices", 0)) + " gpu=" + to_str(m.get("gpu_draw", 0)) + " slab=" + to_str(int(m.get("gpu_draw_slab", 0))) + " sbufh=" + to_str(sbuf_handle) + " ibuf=" + to_str(ibuf) + " draw=" + to_str(draw_count) + " idx=" + to_str(idx_count) + " cpu=" + to_str(bool(cpu_ptr)) + " cpuidx=" + to_str(bool(cpu_idx_ptr)))
+      }
       def exp = render_utils.gltf_expand_indexed_vertices(cpu_ptr, draw_count, cpu_idx_ptr, idx_count, idx_u32)
+      if dm_prof { _dm_expand_ns += ticks() - de0 _dm_expand_n += 1 }
       if exp {
          if _deep_should_log_mesh() {
             def ax, ay, az = load32_f32(exp, _VKR_OFF_X), load32_f32(exp, _VKR_OFF_Y), load32_f32(exp, _VKR_OFF_Z)
@@ -11799,6 +11867,7 @@ fn _draw_mesh_vk_fast(dict m, bool is_lines=false, f64 width=1.0, bool restore_u
       _mesh_draw_dispatch(m.get("ptr"), draw_count, -1, lines, points, width, 0)
    }
    _mesh_diag("after dispatch")
+   if dm_prof { _dm_disp_ns += ticks() - dm_t2 }
    if restore_unlit && use_unlit { lib_vkr.set_unlit(false) }
    true
 }
@@ -12111,13 +12180,23 @@ fn _scene_draw_cpu_part(
    bool parts_baked,
    int last_unlit
 ) int {
+   def cprof = _hy_prof_on
+   def cp_t0 = cprof ? ticks() : 0
    if !is_dict(part) || !part.get("visible", true) { return last_unlit }
    def mesh = part.get("mesh", 0)
    def part_model = _scene_part_draw_model(part, saved_model, have_saved_model, parts_baked)
    def draw_model = is_list(part_model) ? part_model : saved_model
    if _planes_ready && is_list(part_model) {
-      if !_scene_part_planes_visible(part, part_model) { return last_unlit }
-   } elif !_scene_part_frustum_visible(part, draw_model) { return last_unlit }
+      if !_scene_part_planes_visible(part, part_model) {
+         if cprof { _hy_cpu_vis_ns += ticks() - cp_t0 }
+         return last_unlit
+      }
+   } elif !_scene_part_frustum_visible(part, draw_model) {
+      if cprof { _hy_cpu_vis_ns += ticks() - cp_t0 }
+      return last_unlit
+   }
+   def cp_t1 = cprof ? ticks() : 0
+   if cprof { _hy_cpu_vis_ns += cp_t1 - cp_t0 }
    def part_lines=part.get("is_lines",false)
    def part_unlit=part.get("unlit",false)
    def part_width=float(part.get("width",1.0))
@@ -12129,7 +12208,10 @@ fn _scene_draw_cpu_part(
       set_model_matrix(draw_model)
    }
    last_unlit = _scene_set_unlit_if_changed(part_unlit, last_unlit)
+   def cp_t2 = cprof ? ticks() : 0
+   if cprof { _hy_cpu_model_ns += cp_t2 - cp_t1 }
    draw_mesh(mesh, part_lines, part_width)
+   if cprof { _hy_cpu_mesh_ns += ticks() - cp_t2 }
    last_unlit
 }
 
@@ -12201,6 +12283,33 @@ fn _scene_cache_group(dict group) bool {
    true
 }
 
+mut int _hy_calls = 0
+mut int _hy_vis_ns = 0
+mut int _hy_gpu_ns = 0
+mut int _hy_cpu_ns = 0
+mut bool _hy_prof_on = false
+mut int _hy_cpu_vis_ns = 0
+mut int _hy_cpu_model_ns = 0
+mut int _hy_cpu_mesh_ns = 0
+mut int _dm_src_ns = 0
+mut int _dm_bind_ns = 0
+mut int _dm_disp_ns = 0
+mut int _dm_calls = 0
+mut int _dm_dyn = 0
+mut int _dm_disp_static_ns = 0
+mut int _dm_disp_dyn_ns = 0
+mut int _dm_disp_other_ns = 0
+mut int _dm_disp_static_n = 0
+mut int _dm_disp_dyn_n = 0
+mut int _dm_disp_other_n = 0
+mut int _dm_expand_n = 0
+mut int _dm_expand_ns = 0
+mut int _dm_quiet_n = 0
+mut int _dm_dbg_prints = 0
+mut int _gp_calls = 0
+mut int _gp_vis_ns = 0
+mut int _gp_gpu_ns = 0
+
 fn _scene_draw_group_gpu(
    any gpu_slab, int gpu_part_count, int gpu_optical_start, int gpu_blend_start,
    any render_parts_cached, any gpu_parts_cached,
@@ -12212,7 +12321,10 @@ fn _scene_draw_group_gpu(
       return _scene_draw_group_gpu_gl(gpu_slab, gpu_part_count, render_parts_cached, gpu_parts_cached, group_model_baked, force_cpu_draw)
    }
    if _backend != BACKEND_VK || gpu_part_count <= 0 || !bool(gpu_slab) || force_cpu_draw { return false }
+   def gp_on = ui_profile.env_truthy_cached("NY_UI_PERF_TEST")
+   def gp_v0 = gp_on ? ticks() : 0
    def gpu_visible_count = _scene_update_gpu_visibility_slab(gpu_slab, gpu_part_count, render_parts_cached, gpu_parts_cached, group_model_baked)
+   if gp_on { _gp_vis_ns += ticks() - gp_v0 }
    _bind_scene_lights_for_draw(have_scene_lights, group_scene_light_slab, group_scene_light_count, group_scene_lights)
    if gpu_visible_count <= 0 {
       lib_vkr.set_mask(0)
@@ -12226,6 +12338,7 @@ fn _scene_draw_group_gpu(
    ;; rotate with the final model.
    lib_vkr.set_mask(0)
    mut gpu_drawn = 0
+   def gp_g0 = gp_on ? ticks() : 0
    if gpu_part_count == 1
    && gpu_optical_start == 0
    && gpu_blend_start >= gpu_part_count
@@ -12249,6 +12362,14 @@ fn _scene_draw_group_gpu(
       }
    }
    lib_vkr.clear_scene_color_capture()
+   if gp_on {
+      _gp_gpu_ns += ticks() - gp_g0
+      _gp_calls += 1
+      if _gp_calls >= 24 {
+         print("[gpprof] calls=" + to_str(_gp_calls) + " vis_us=" + to_str(float(_gp_vis_ns) / 1000.0 / float(_gp_calls)) + " gpu_us=" + to_str(float(_gp_gpu_ns) / 1000.0 / float(_gp_calls)) + " count=" + to_str(gpu_part_count) + " visible=" + to_str(gpu_visible_count))
+         _gp_calls, _gp_vis_ns, _gp_gpu_ns = 0, 0, 0
+      }
+   }
    if gpu_drawn <= 0 {
       lib_vkr.set_mask(0)
       return false
@@ -12480,15 +12601,17 @@ fn _scene_draw_group_hybrid(
    int group_scene_light_count,
    any group_scene_lights
 ) bool {
+   def bool _hy_trace = ui_profile.env_truthy_cached("NY_HYBRID_TRACE")
+   if _hy_trace { ui_profile.print_text("[hybrid:trace] enter is_dict=" + to_str(is_dict(group)) + " backend_ok=" + to_str(_backend == BACKEND_VK) + " list=" + to_str(is_list(render_parts)) + " parts=" + to_str(is_list(render_parts) ? render_parts.len : -1) + " hlen=" + to_str(int(group.get("hybrid_parts_len", -999))) + " hcount=" + to_str(int(group.get("hybrid_gpu_count", 0))) + " hslab=" + to_str(to_int(group.get("hybrid_gpu_slab", 0)) != 0)) }
    if !is_dict(group) || _backend != BACKEND_VK || !is_list(render_parts) { return false }
    def ptr hybrid_slab = _scene_gpu_slab_ptr(group.get("hybrid_gpu_slab", 0))
    def int hybrid_count = int(group.get("hybrid_gpu_count", 0))
-   if !hybrid_slab || hybrid_count <= 0 { return false }
-   if int(group.get("hybrid_parts_len", -1)) != render_parts.len { return false }
-   if group.contains("physics_edits") { return false }
+   if !hybrid_slab || hybrid_count <= 0 { if _hy_trace { ui_profile.print_text("[hybrid:trace] fail slab/count slab=" + to_str(bool(hybrid_slab)) + " count=" + to_str(hybrid_count)) } return false }
+   if int(group.get("hybrid_parts_len", -1)) != render_parts.len { if _hy_trace { ui_profile.print_text("[hybrid:trace] fail parts_len") } return false }
+   if group.contains("physics_edits") { if _hy_trace { ui_profile.print_text("[hybrid:trace] fail physics_edits") } return false }
    def phys = group.get("physics", 0)
-   if is_dict(phys) && phys.get("world", 0) { return false }
-   if _gltf_force_cpu_blend_enabled() { return false }
+   if is_dict(phys) && phys.get("world", 0) { if _hy_trace { ui_profile.print_text("[hybrid:trace] fail physics_world") } return false }
+   if _gltf_force_cpu_blend_enabled() { if _hy_trace { ui_profile.print_text("[hybrid:trace] fail force_cpu_blend") } return false }
    if !_mat4_valid(_scratch_model_saved_b) {
       _scratch_model_saved_b = mat4_identity()
    }
@@ -12503,10 +12626,14 @@ fn _scene_draw_group_hybrid(
       have_saved_model = true
    }
    def hybrid_parts_baked = bool(group.get("parts_model_baked", false))
+   def hy_on = ui_profile.env_truthy_cached("NY_UI_PERF_TEST")
+   _hy_prof_on = hy_on
+   def hy_v0 = hy_on ? ticks() : 0
    def prev_skip_cull = _active_scene_skip_part_cull
    _active_scene_skip_part_cull = false
    def gpu_visible = _scene_update_gpu_visibility_slab(hybrid_slab, hybrid_count, 0, group.get("hybrid_gpu_parts", 0), hybrid_parts_baked)
    _active_scene_skip_part_cull = prev_skip_cull
+   if hy_on { _hy_vis_ns += ticks() - hy_v0 }
    _bind_scene_lights_for_draw(have_scene_lights, group_scene_light_slab, group_scene_light_count, group_scene_lights)
    lib_vkr.set_mask(0)
    _ = _scene_draw_epoch_note(saved_model2, have_saved_model, hybrid_parts_baked)
@@ -12521,11 +12648,14 @@ fn _scene_draw_group_hybrid(
    def dyn_has_optical = bool(group.get("hybrid_dyn_has_optical", false))
    def any_optical = hybrid_has_optical || dyn_has_optical
    def int opaque_end = any_optical ? hybrid_optical_start : (hybrid_has_blend ? hybrid_blend_start : hybrid_count)
+   def hy_g0 = hy_on ? ticks() : 0
    if gpu_visible > 0 && opaque_end > 0 {
       _ = lib_vkr.draw_parts_flat_range_no_restore(hybrid_slab, 0, opaque_end, 0)
    }
+   if hy_on { _hy_gpu_ns += ticks() - hy_g0 }
    mut int last_unlit = -1
    mut int dyn_drawn = 0
+   def hy_c0 = hy_on ? ticks() : 0
    def dyn_opaque = group.get("hybrid_dyn_opaque", [])
    if is_list(dyn_opaque) {
       for idx in dyn_opaque {
@@ -12536,11 +12666,13 @@ fn _scene_draw_group_hybrid(
          }
       }
    }
+   if hy_on { _hy_cpu_ns += ticks() - hy_c0 }
    def dyn_trans = group.get("hybrid_dyn_translucent", [])
    def have_static_trans = gpu_visible > 0 && opaque_end < hybrid_count
    def have_dyn_trans = is_list(dyn_trans) && dyn_trans.len > 0
    if have_static_trans || have_dyn_trans {
       if have_saved_model { set_model_matrix(saved_model2) }
+      def hy_gt0 = hy_on ? ticks() : 0
       if any_optical {
          lib_vkr.capture_scene_color_resume_pass()
          if have_static_trans {
@@ -12556,6 +12688,8 @@ fn _scene_draw_group_hybrid(
             }
          }
       }
+      if hy_on { _hy_gpu_ns += ticks() - hy_gt0 }
+      def hy_ct0 = hy_on ? ticks() : 0
       if have_dyn_trans {
          for idx in dyn_trans {
             def int pi = int(idx)
@@ -12565,6 +12699,7 @@ fn _scene_draw_group_hybrid(
             }
          }
       }
+      if hy_on { _hy_cpu_ns += ticks() - hy_ct0 }
    }
    group["hybrid_gpu_visible"] = gpu_visible
    group["hybrid_gpu_culled"] = max(0, hybrid_count - gpu_visible)
@@ -12574,6 +12709,19 @@ fn _scene_draw_group_hybrid(
    _reset_material_state()
    lib_vkr.set_mask(0)
    lib_vkr.set_unlit(false)
+   if hy_on {
+      _hy_calls += 1
+      if _hy_calls >= 24 {
+         print("[hyprof] calls=" + to_str(_hy_calls) + " vis_us=" + to_str(float(_hy_vis_ns) / 1000.0 / float(_hy_calls)) + " gpu_us=" + to_str(float(_hy_gpu_ns) / 1000.0 / float(_hy_calls)) + " cpu_us=" + to_str(float(_hy_cpu_ns) / 1000.0 / float(_hy_calls)) + " cvis_us=" + to_str(float(_hy_cpu_vis_ns) / 1000.0 / float(_hy_calls)) + " cmodel_us=" + to_str(float(_hy_cpu_model_ns) / 1000.0 / float(_hy_calls)) + " cmesh_us=" + to_str(float(_hy_cpu_mesh_ns) / 1000.0 / float(_hy_calls)) + " gpu=" + to_str(hybrid_count) + " visible=" + to_str(gpu_visible) + " dyn=" + to_str(dyn_drawn) + " vc_hit=" + to_str(_vis_cache_hits) + " vc_miss=" + to_str(_vis_cache_misses) + " vc_reason=" + to_str(_vis_miss_reason) + " dm_src=" + to_str(float(_dm_src_ns) / 1000.0 / float(_hy_calls)) + " dm_bind=" + to_str(float(_dm_bind_ns) / 1000.0 / float(_hy_calls)) + " dm_disp=" + to_str(float(_dm_disp_ns) / 1000.0 / float(_hy_calls)) + " dm_calls=" + to_str(_dm_calls) + " dm_dyn=" + to_str(_dm_dyn) + " dstat=" + to_str(float(_dm_disp_static_ns) / 1000.0 / float(_hy_calls)) + "/" + to_str(_dm_disp_static_n) + " ddyn=" + to_str(float(_dm_disp_dyn_ns) / 1000.0 / float(_hy_calls)) + "/" + to_str(_dm_disp_dyn_n) + " dexp=" + to_str(float(_dm_expand_ns) / 1000.0 / float(_hy_calls)) + "/" + to_str(_dm_expand_n) + " dq=" + to_str(_dm_quiet_n) + " fr=" + to_str(_gltf_frustum_cull_enabled()) + " mvpv=" + to_str(_mat4_valid(_mvp_matrix)) + " skip=" + to_str(_active_scene_skip_part_cull))
+         _hy_calls, _hy_vis_ns, _hy_gpu_ns, _hy_cpu_ns = 0, 0, 0, 0
+         _hy_cpu_vis_ns, _hy_cpu_model_ns, _hy_cpu_mesh_ns = 0, 0, 0
+         _vis_cache_hits, _vis_cache_misses, _vis_miss_reason = 0, 0, 0
+         _dm_src_ns, _dm_bind_ns, _dm_disp_ns, _dm_calls, _dm_dyn = 0, 0, 0, 0, 0
+         _dm_disp_static_ns, _dm_disp_dyn_ns, _dm_disp_static_n, _dm_disp_dyn_n = 0, 0, 0, 0
+         _dm_expand_ns, _dm_expand_n, _dm_quiet_n = 0, 0, 0
+      }
+   }
+   if _hy_trace { ui_profile.print_text("[hybrid:trace] done gpu_visible=" + to_str(gpu_visible) + " dyn_drawn=" + to_str(dyn_drawn) + " count=" + to_str(hybrid_count)) }
    true
 }
 
@@ -12676,6 +12824,7 @@ fn draw_mesh_group(any group) bool {
    true
 }
 
+@inline
 fn _mat4_data_off(any m) int {
    if !is_list(m) { return -1 }
    def int n = len(m)
@@ -12684,6 +12833,7 @@ fn _mat4_data_off(any m) int {
    -1
 }
 
+@inline
 fn _mat4_valid(any m) bool { _mat4_data_off(m) >= 0 }
 
 fn horizontal_mul_mvp(f64 x, f64 y, f64 z, int row, any m) f64 {
@@ -12693,62 +12843,109 @@ fn horizontal_mul_mvp(f64 x, f64 y, f64 z, int row, any m) f64 {
    x * float(m.get(off + row, 0.0)) + y * float(m.get(off + 4 + row, 0.0)) + z * float(m.get(off + 8 + row, 0.0)) + float(m.get(off + 12 + row, 0.0))
 }
 
+@inline
 fn _scene_bounds_cullable(any min, any max) bool {
    if !is_list(min) || !is_list(max) || min.len < 3 || max.len < 3 { return false }
-   def sx = abs(float(max.get(0, 0.0)) - float(min.get(0, 0.0)))
-   def sy = abs(float(max.get(1, 0.0)) - float(min.get(1, 0.0)))
-   def sz = abs(float(max.get(2, 0.0)) - float(min.get(2, 0.0)))
+   def f64 sx = abs(float(max.get(0, 0.0)) - float(min.get(0, 0.0)))
+   def f64 sy = abs(float(max.get(1, 0.0)) - float(min.get(1, 0.0)))
+   def f64 sz = abs(float(max.get(2, 0.0)) - float(min.get(2, 0.0)))
    (sx + sy + sz) > 0.000001
 }
 
+@inline
 fn _is_aabb_visible_xform(list min, list max, list mvp, any model=0) bool {
    if !_mat4_valid(mvp) { return true }
    if !_scene_bounds_cullable(min, max) { return true }
    def mo = _mat4_data_off(mvp)
-   def x1, y1, z1 = float(min.get(0, 0.0)), float(min.get(1, 0.0)), float(min.get(2, 0.0))
-   def x2, y2, z2 = float(max.get(0, 0.0)), float(max.get(1, 0.0)), float(max.get(2, 0.0))
-   def p00, p10 = float(mvp.get(mo + 0, 0.0)), float(mvp.get(mo + 1, 0.0))
-   def p20, p30 = float(mvp.get(mo + 2, 0.0)), float(mvp.get(mo + 3, 1.0))
-   def p01, p11 = float(mvp.get(mo + 4, 0.0)), float(mvp.get(mo + 5, 0.0))
-   def p21, p31 = float(mvp.get(mo + 6, 0.0)), float(mvp.get(mo + 7, 0.0))
-   def p02, p12 = float(mvp.get(mo + 8, 0.0)), float(mvp.get(mo + 9, 0.0))
-   def p22, p32 = float(mvp.get(mo + 10, 0.0)), float(mvp.get(mo + 11, 0.0))
-   def p03, p13 = float(mvp.get(mo + 12, 0.0)), float(mvp.get(mo + 13, 0.0))
-   def p23, p33 = float(mvp.get(mo + 14, 0.0)), float(mvp.get(mo + 15, 1.0))
+   def f64 x1 = float(min.get(0, 0.0))
+   def f64 y1 = float(min.get(1, 0.0))
+   def f64 z1 = float(min.get(2, 0.0))
+   def f64 x2 = float(max.get(0, 0.0))
+   def f64 y2 = float(max.get(1, 0.0))
+   def f64 z2 = float(max.get(2, 0.0))
+   def f64 p00 = float(mvp.get(mo + 0, 0.0))
+   def f64 p10 = float(mvp.get(mo + 1, 0.0))
+   def f64 p20 = float(mvp.get(mo + 2, 0.0))
+   def f64 p30 = float(mvp.get(mo + 3, 1.0))
+   def f64 p01 = float(mvp.get(mo + 4, 0.0))
+   def f64 p11 = float(mvp.get(mo + 5, 0.0))
+   def f64 p21 = float(mvp.get(mo + 6, 0.0))
+   def f64 p31 = float(mvp.get(mo + 7, 0.0))
+   def f64 p02 = float(mvp.get(mo + 8, 0.0))
+   def f64 p12 = float(mvp.get(mo + 9, 0.0))
+   def f64 p22 = float(mvp.get(mo + 10, 0.0))
+   def f64 p32 = float(mvp.get(mo + 11, 0.0))
+   def f64 p03 = float(mvp.get(mo + 12, 0.0))
+   def f64 p13 = float(mvp.get(mo + 13, 0.0))
+   def f64 p23 = float(mvp.get(mo + 14, 0.0))
+   def f64 p33 = float(mvp.get(mo + 15, 1.0))
    def use_model = _mat4_valid(model)
-   mut m00, m10, m20, m01, m11, m21 = 1.0, 0.0, 0.0, 0.0, 1.0, 0.0
-   mut m02, m12, m22, m03, m13, m23 = 0.0, 0.0, 1.0, 0.0, 0.0, 0.0
+   mut f64 m00, f64 m10, f64 m20, f64 m01, f64 m11, f64 m21 = 1.0, 0.0, 0.0, 0.0, 1.0, 0.0
+   mut f64 m02, f64 m12, f64 m22, f64 m03, f64 m13, f64 m23 = 0.0, 0.0, 1.0, 0.0, 0.0, 0.0
    if use_model {
       def oo = _mat4_data_off(model)
-      m00, m10 = float(model.get(oo + 0, 1.0)), float(model.get(oo + 1, 0.0))
+      m00 = float(model.get(oo + 0, 1.0))
+      m10 = float(model.get(oo + 1, 0.0))
       m20 = float(model.get(oo + 2, 0.0))
-      m01, m11 = float(model.get(oo + 4, 0.0)), float(model.get(oo + 5, 1.0))
+      m01 = float(model.get(oo + 4, 0.0))
+      m11 = float(model.get(oo + 5, 1.0))
       m21 = float(model.get(oo + 6, 0.0))
-      m02, m12 = float(model.get(oo + 8, 0.0)), float(model.get(oo + 9, 0.0))
+      m02 = float(model.get(oo + 8, 0.0))
+      m12 = float(model.get(oo + 9, 0.0))
       m22 = float(model.get(oo + 10, 1.0))
-      m03, m13 = float(model.get(oo + 12, 0.0)), float(model.get(oo + 13, 0.0))
+      m03 = float(model.get(oo + 12, 0.0))
+      m13 = float(model.get(oo + 13, 0.0))
       m23 = float(model.get(oo + 14, 0.0))
    }
-   mut out_bits = 63
-   def eps = 0.0001
-   mut i = 0
-   while i < 8 {
-      def px, py = (i & 1) ? x2 : x1, (i & 2) ? y2 : y1
-      def pz = (i & 4) ? z2 : z1
-      def tx = use_model ? (px*m00 + py*m01 + pz*m02 + m03) : px
-      def ty = use_model ? (px*m10 + py*m11 + pz*m12 + m13) : py
-      def tz = use_model ? (px*m20 + py*m21 + pz*m22 + m23) : pz
-      def cx, cy = tx*p00 + ty*p01 + tz*p02 + p03, tx*p10 + ty*p11 + tz*p12 + p13
-      def cz, cw = tx*p20 + ty*p21 + tz*p22 + p23, tx*p30 + ty*p31 + tz*p32 + p33
-      mut bits = 0
-      if cx < (0.0 - cw - eps) { bits = bits | 1 } if cx > (cw + eps) { bits = bits | 2 }
-      if cy < (0.0 - cw - eps) { bits = bits | 4 } if cy > (cw + eps) { bits = bits | 8 }
-      if cz < (0.0 - eps) { bits = bits | 16 } if cz > (cw + eps) { bits = bits | 32 }
-      out_bits = out_bits & bits
-      if out_bits == 0 { return true }
-      i += 1
+   def f64 midx = (x1 + x2) * 0.5
+   def f64 midy = (y1 + y2) * 0.5
+   def f64 midz = (z1 + z2) * 0.5
+   def f64 ex = abs(x2 - x1) * 0.5
+   def f64 ey = abs(y2 - y1) * 0.5
+   def f64 ez = abs(z2 - z1) * 0.5
+   mut f64 ax, f64 bx, f64 cx, f64 dx = 0.0, 0.0, 0.0, 0.0
+   mut f64 ay, f64 by, f64 cy, f64 dy = 0.0, 0.0, 0.0, 0.0
+   mut f64 az, f64 bz, f64 cz, f64 dz = 0.0, 0.0, 0.0, 0.0
+   mut f64 aw, f64 bw, f64 cw, f64 dw = 0.0, 0.0, 0.0, 0.0
+   if use_model {
+      ax = p00*m00 + p01*m10 + p02*m20
+      bx = p00*m01 + p01*m11 + p02*m21
+      cx = p00*m02 + p01*m12 + p02*m22
+      dx = p00*m03 + p01*m13 + p02*m23 + p03
+      ay = p10*m00 + p11*m10 + p12*m20
+      by = p10*m01 + p11*m11 + p12*m21
+      cy = p10*m02 + p11*m12 + p12*m22
+      dy = p10*m03 + p11*m13 + p12*m23 + p13
+      az = p20*m00 + p21*m10 + p22*m20
+      bz = p20*m01 + p21*m11 + p22*m21
+      cz = p20*m02 + p21*m12 + p22*m22
+      dz = p20*m03 + p21*m13 + p22*m23 + p23
+      aw = p30*m00 + p31*m10 + p32*m20
+      bw = p30*m01 + p31*m11 + p32*m21
+      cw = p30*m02 + p31*m12 + p32*m22
+      dw = p30*m03 + p31*m13 + p32*m23 + p33
+   } else {
+      ax = p00 bx = p01 cx = p02 dx = p03
+      ay = p10 by = p11 cy = p12 dy = p13
+      az = p20 bz = p21 cz = p22 dz = p23
+      aw = p30 bw = p31 cw = p32 dw = p33
    }
-   false
+   def f64 ccx = ax*midx + bx*midy + cx*midz + dx
+   def f64 ccy = ay*midx + by*midy + cy*midz + dy
+   def f64 ccz = az*midx + bz*midy + cz*midz + dz
+   def f64 ccw = aw*midx + bw*midy + cw*midz + dw
+   def f64 eex = abs(ax)*ex + abs(bx)*ey + abs(cx)*ez
+   def f64 eey = abs(ay)*ex + abs(by)*ey + abs(cy)*ez
+   def f64 eez = abs(az)*ex + abs(bz)*ey + abs(cz)*ez
+   def f64 eew = abs(aw)*ex + abs(bw)*ey + abs(cw)*ez
+   def f64 eps = 0.0001
+   if ccx + ccw + eex + eew < -eps { return false }
+   if ccw - ccx + eew + eex < -eps { return false }
+   if ccy + ccw + eey + eew < -eps { return false }
+   if ccw - ccy + eew + eey < -eps { return false }
+   if ccz + eez < -eps { return false }
+   if ccw - ccz + eew + eez < -eps { return false }
+   true
 }
 
 fn _is_aabb_visible_model(any min, any max, any model, any mvp) bool { _is_aabb_visible_xform(min, max, mvp, model) }
@@ -12800,6 +12997,23 @@ fn _scene_gpu_part_frame_visible_from_rec(any rec, any scene_model, bool group_m
    _is_aabb_visible_model(bmin, bmax, model, _mvp_matrix)
 }
 
+mut list _vis_mvp_scene = []
+mut int _vis_cache_slab = 0
+mut int _vis_cache_count = 0
+mut int _vis_cache_parts_addr = 0
+mut bool _vis_cache_baked = false
+mut list _vis_cache_mvp = []
+mut list _vis_cache_model = []
+mut int _vis_cache_result = 0
+mut int _vis_cache_hits = 0
+mut int _vis_cache_misses = 0
+mut int _vis_miss_reason = 0
+mut int _vis_flat_slab = 0
+mut int _vis_flat_count = 0
+mut int _vis_flat_parts = 0
+mut int _vis_flat_result = 0
+mut bool _vis_flat_valid = false
+
 fn _scene_update_gpu_visibility_slab(ptr slab_ptr, int count, any render_parts, any gpu_parts, bool group_model_baked) int {
    if !slab_ptr || count <= 0 { return 0 }
    def rec_stride = lib_vkr.CULL_PART_STRIDE
@@ -12815,6 +13029,138 @@ fn _scene_update_gpu_visibility_slab(ptr slab_ptr, int count, any render_parts, 
       return count
    }
    def frustum_on = _gltf_frustum_cull_enabled() && _mat4_valid(_mvp_matrix) && !_active_scene_skip_part_cull
+   if have_gpu_parts && !have_render_parts {
+      if !frustum_on {
+         def ptr flat_parts_ptr = __ffi_untag_ptr(gpu_parts)
+         if _vis_flat_valid && int(slab_ptr) == _vis_flat_slab && count == _vis_flat_count && int(flat_parts_ptr) == _vis_flat_parts {
+            _vis_cache_hits += 1
+            return _vis_flat_result
+         }
+         _vis_cache_misses += 1
+         _vis_miss_reason = 8
+         mut gi = 0
+         mut gvis = 0
+         while gi < count {
+            def rec = gpu_parts.get(gi, 0)
+            mut vis = true
+            if is_list(rec) && rec.len > 37 { vis = int(rec.get(37, 1)) != 0 }
+            store32(slab_ptr + gi * rec_stride, vis ? 1 : 0, vis_off)
+            if vis { gvis += 1 }
+            gi += 1
+         }
+         _vis_flat_slab = int(slab_ptr)
+         _vis_flat_count = count
+         _vis_flat_parts = int(flat_parts_ptr)
+         _vis_flat_result = gvis
+         _vis_flat_valid = true
+         return gvis
+      }
+      def ptr cache_parts_ptr = __ffi_untag_ptr(gpu_parts)
+      mut bool vis_cache_ok = int(slab_ptr) == _vis_cache_slab && _vis_cache_count == count &&
+      int(cache_parts_ptr) == _vis_cache_parts_addr && _vis_cache_baked == group_model_baked &&
+      is_list(_vis_cache_mvp) && _vis_cache_mvp.len == 16 && is_list(_vis_cache_model) && _vis_cache_model.len == 16
+      if vis_cache_ok {
+         def moff = _mat4_data_off(_mvp_matrix)
+         mut ck = 0
+         while ck < 16 && vis_cache_ok {
+            if float(_mvp_matrix.get(moff + ck, 0.0)) != float(_vis_cache_mvp.get(ck, 0.0)) { vis_cache_ok = false }
+            ck += 1
+         }
+         if vis_cache_ok {
+            if _mat4_valid(_model_matrix) {
+               def soff = _mat4_data_off(_model_matrix)
+               ck = 0
+               while ck < 16 && vis_cache_ok {
+                  if float(_model_matrix.get(soff + ck, 0.0)) != float(_vis_cache_model.get(ck, 0.0)) { vis_cache_ok = false }
+                  ck += 1
+               }
+            } else {
+               ck = 0
+               while ck < 16 && vis_cache_ok {
+                  def iv = (ck == 0 || ck == 5 || ck == 10 || ck == 15) ? 1.0 : 0.0
+                  if float(_vis_cache_model.get(ck, 0.0)) != iv { vis_cache_ok = false }
+                  ck += 1
+               }
+            }
+         }
+      }
+      if vis_cache_ok {
+         _vis_cache_hits += 1
+         return _vis_cache_result
+      }
+      _vis_cache_misses += 1
+      if int(slab_ptr) != _vis_cache_slab { _vis_miss_reason = 1 }
+      elif _vis_cache_count != count { _vis_miss_reason = 2 }
+      elif int(cache_parts_ptr) != _vis_cache_parts_addr { _vis_miss_reason = 3 }
+      elif _vis_cache_baked != group_model_baked { _vis_miss_reason = 4 }
+      elif !(is_list(_vis_cache_mvp) && _vis_cache_mvp.len == 16) { _vis_miss_reason = 5 }
+      else {
+         def moffd = _mat4_data_off(_mvp_matrix)
+         mut dk = 0
+         mut mv_ok = true
+         while dk < 16 && mv_ok {
+            if float(_mvp_matrix.get(moffd + dk, 0.0)) != float(_vis_cache_mvp.get(dk, 0.0)) { mv_ok = false }
+            dk += 1
+         }
+         if !mv_ok { _vis_miss_reason = 6 }
+         else { _vis_miss_reason = 7 }
+      }
+      mut any vis_mvp = _mvp_matrix
+      if _mat4_valid(_model_matrix) {
+         if !is_list(_vis_mvp_scene) || _vis_mvp_scene.len != 18 { _vis_mvp_scene = mat4_identity() }
+         mat4_mul_into(_mvp_matrix, _model_matrix, _vis_mvp_scene)
+         vis_mvp = _vis_mvp_scene
+      }
+      mut gcount = 0
+      mut i = 0
+      while i < count {
+         def rec = gpu_parts.get(i, 0)
+         mut vis = true
+         if is_list(rec) && rec.len > 37 {
+            if int(rec.get(37, 1)) == 0 { vis = false }
+            elif rec.len > 39 {
+               def bmin = rec.get(38, 0)
+               def bmax = rec.get(39, 0)
+               if is_list(bmin) && is_list(bmax) && bmin.len >= 3 && bmax.len >= 3 {
+                  def raw_model = rec.get(10, 0)
+                  mut rmodel = 0
+                  if is_list(raw_model) {
+                     def rlen = raw_model.len
+                     if rlen == 18 {
+                        def m0, m1 = raw_model.get(0, 0), raw_model.get(1, 0)
+                        if (is_int(m0) || is_float(m0)) && (is_int(m1) || is_float(m1)) && int(m0) == 4 && int(m1) == 4 { rmodel = raw_model }
+                        else { rmodel = _model_matrix_to_render_mat(raw_model) }
+                     } elif rlen == 16 { rmodel = _model_matrix_to_render_mat(raw_model) }
+                  }
+                  vis = _is_aabb_visible_xform(bmin, bmax, vis_mvp, rmodel)
+               }
+            }
+         }
+         store32(slab_ptr + i * rec_stride, vis ? 1 : 0, vis_off)
+         if vis { gcount += 1 }
+         i += 1
+      }
+      def list z16 = [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]
+      if !is_list(_vis_cache_mvp) || _vis_cache_mvp.len != 16 { _vis_cache_mvp = z16 }
+      if !is_list(_vis_cache_model) || _vis_cache_model.len != 16 { _vis_cache_model = z16 }
+      def cmo = _mat4_data_off(_mvp_matrix)
+      mut ci = 0
+      while ci < 16 {
+         _vis_cache_mvp[ci] = float(_mvp_matrix.get(cmo + ci, 0.0))
+         if _mat4_valid(_model_matrix) {
+            _vis_cache_model[ci] = float(_model_matrix.get(_mat4_data_off(_model_matrix) + ci, 0.0))
+         } else {
+            _vis_cache_model[ci] = (ci == 0 || ci == 5 || ci == 10 || ci == 15) ? 1.0 : 0.0
+         }
+         ci += 1
+      }
+      _vis_cache_slab = int(slab_ptr)
+      _vis_cache_count = count
+      _vis_cache_parts_addr = int(cache_parts_ptr)
+      _vis_cache_baked = group_model_baked
+      _vis_cache_result = gcount
+      return gcount
+   }
    if count <= 2 || !frustum_on {
       mut visible_count_fast = 0
       mut fi = 0

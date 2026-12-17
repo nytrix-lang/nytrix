@@ -2,6 +2,8 @@
 ;; once per boundary so odd sample rates never accumulate step-length drift.
 module core.os.sound.daw.timeline(PPQ,STEPS,BARS,PATTERNS,TRACKS,patches,block,paste,command,order,project,valid,compile_map,decode,encode,step_tick)
 use core
+use core.os.sound.daw.plugin.config as plugins
+use core.os.sound.daw.modulation as modulator
 use core.os.sound.daw.curves as curves
 use core.os.sound.daw.rack as rack
 use core.math.parse.data.json (json_encode,json_try_decode)
@@ -69,28 +71,28 @@ fn _track(str name,int patch,f64 gain,f64 pan,list notes) dict {
       for i in range(STEPS) {
          mut note=int(notes.get(i,0))
          if clip==1 && note>0 && patch!=0 { note+=5 }
-         if clip==1 && patch==0 && i==15 { note=38 }
+         if notes.len>0 && clip==1 && patch==0 && i==15 { note=38 }
          if clip>=2 { note=0 }
          cells=cells.append(note)
       }
       patterns=patterns.append(cells)
    }
    {"rack":[],"voice_rack":[],"send_rack":[],"group":0,"phase":false,"pre":false,"depth":0.0,"modulation":0,"ratio":2.0,"warp":0.0,
-      "name":name,"patch":patch,"gain":gain,"pan":pan,"pan_depth":0.0,"pan_hz":0.35,"mute":false,"solo":false,
+      "routes":[],"envelope":[],"mod_steps":modulator.default_steps(),"name":name,"patch":patch,"gain":gain,"pan":pan,"pan_depth":0.0,"pan_hz":0.35,"mute":false,"solo":false,
       "tone":0.65,"send":0.1,"drive":0.1,"width":0.65,"unison":patch==3 ? 5 : (patch==2 ? 2 : 1),
       "detune":0.012,"attack":patch==5 ? 0.1 : 0.002,"decay":0.11,"sustain":patch==5 ? 0.72 : 0.32,
       "release":0.12,"gain_curve":[],"warp_markers":[],"sample":"","zones":[],"root":60,"one_shot":false,"stretch":1.0,"choke":0,"sends":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"reverse":false,"start":0.0,"end":1.0,"patterns":patterns,"commands":_commands()}
 }
 
-fn project() dict {
+fn project(bool demo=true) dict {
    def tracks=[
-      _track("Drums",0,0.68,0.0,[36,0,42,0,38,0,42,36,36,0,42,0,38,42,42,0]),
-      _track("Bass",1,0.6,0.0,[33,0,0,33,0,40,0,0,36,0,0,33,0,0,40,0]),
-      _track("Keys",6,0.37,-0.27,[69,0,76,0,0,72,0,0,67,0,0,64,0,72,0,0]),
-      _track("Air",7,0.26,0.32,[0,0,0,0,0,0,0,81,0,0,0,0,0,0,76,0]),
-      _track("Pad",5,0.26,0.04,[57,0,0,0,0,0,0,0,60]),
-      _track("Texture",9,0.17,0.52,[0,0,0,0,0,0,42,0,0,0,0,0,0,0,42])]
-   {"format":"nydaw-1","midi":{"input":"","output":""},"markers":["",""],"buses":[[],[],[],[]],"delay_ms":314.0,"feedback":0.39,"master":0.82,"swing":0.09,"tracks":tracks,"bars":[[0,116,4,4],[1,116,4,4]]}
+      _track("Drums",0,0.68,0.0,demo ? [36,0,42,0,38,0,42,36,36,0,42,0,38,42,42,0] : []),
+      _track("Bass",1,0.6,0.0,demo ? [33,0,0,33,0,40,0,0,36,0,0,33,0,0,40,0] : []),
+      _track("Keys",6,0.37,-0.27,demo ? [69,0,76,0,0,72,0,0,67,0,0,64,0,72,0,0] : []),
+      _track("Air",7,0.26,0.32,demo ? [0,0,0,0,0,0,0,81,0,0,0,0,0,0,76,0] : []),
+      _track("Pad",5,0.26,0.04,demo ? [57,0,0,0,0,0,0,0,60] : []),
+      _track("Texture",9,0.17,0.52,demo ? [0,0,0,0,0,0,42,0,0,0,0,0,0,0,42] : [])]
+   {"format":"nydaw-1","macros":modulator.default_macros(),"midi":{"input":"","output":"","mpe_zone":0,"mpe_members":15,"mpe_range":48},"markers":demo ? ["",""] : [""],"buses":[[],[],[],[]],"delay_ms":314.0,"feedback":0.39,"master":0.82,"swing":demo ? 0.09 : 0.0,"tracks":tracks,"bars":demo ? [[0,116,4,4],[1,116,4,4]] : [[0,120,4,4]]}
 }
 
 fn _between(any x,f64 lo,f64 hi) bool {
@@ -121,19 +123,40 @@ fn order(list tracks) list {
    result
 }
 
+fn _valid_insert(any effect) bool {
+   if !is_dict(effect) { return false }
+   def file=effect.get("file")
+   def id=effect.get("id")
+   def state=effect.get("state","")
+   def track=effect.get("track",-1)
+   if !is_str(file) || !is_str(id) || !is_str(state) ||
+   file.len==0 || file.len>4096 || id.len==0 || id.len>512 || state.len>4096 ||
+   !is_int(track) || track< -1 || track>=TRACKS { return false }
+   if endswith(file,".clap") { return true }
+   endswith(file,".vst3") && id.len==32 && state=="" && track== -1
+}
+
 fn valid(any doc) bool {
    if !is_dict(doc) || doc.get("format")!="nydaw-1" || !_between(doc.get("master"),0.0,1.0) ||
    !_between(doc.get("delay_ms"),1.0,1000.0) || !_between(doc.get("feedback"),0.0,0.96) ||
    !_between(doc.get("swing"),0.0,0.48) { return false }
+   if doc.contains("master_insert") && !_valid_insert(doc.get("master_insert")) { return false }
+   if doc.contains("plugin_rack") && !plugins.valid(doc.get("plugin_rack")) { return false }
    def bars=doc.get("bars")
    def tracks=doc.get("tracks")
    if !is_list(bars) || bars.len<1 || bars.len>BARS || !is_list(tracks) || tracks.len!=TRACKS { return false }
+   if !modulator.valid_macros(doc.get("macros",modulator.default_macros())) { return false }
    def devices=doc.get("midi")
    if !is_dict(devices) { return false }
    for key in ["input","output"] {
       def port=devices.get(key,nil)
       if !is_str(port) || port.len>512 { return false }
    }
+   def zone=devices.get("mpe_zone",0)
+   def members=devices.get("mpe_members",15)
+   def range_semitones=devices.get("mpe_range",48)
+   if !is_int(zone) || zone<0 || zone>2 || !is_int(members) || members<1 || members>15 ||
+   !is_int(range_semitones) || range_semitones<1 || range_semitones>96 { return false }
    def markers=doc.get("markers")
    if is_list(markers) {
       if markers.len!=bars.len { return false }
@@ -161,6 +184,7 @@ fn valid(any doc) bool {
       if !is_bool(t.get("one_shot",false)) || !_between(t.get("stretch"),0.25,4.0) || !is_int(t.get("choke")) || !_between(t["choke"],0.0,8.0) ||
       !is_int(t.get("root")) || !_between(t["root"],1.0,127.0) { return false }
       if !curves.valid(t.get("gain_curve",[]),false) || !curves.valid(t.get("warp_markers",[]),true) { return false }
+      if !modulator.valid(t) { return false }
       def zones=t.get("zones")
       if !is_list(zones) || zones.len>4 { return false }
       mut keys=[int(t["root"])]
@@ -212,6 +236,7 @@ fn decode(str text) dict {
    def r=json_try_decode(text)
    def doc=r.get("value",nil)
    if !r.get("ok",false) || !is_dict(doc) { return {} }
+   if !doc.contains("macros") { doc["macros"]=modulator.default_macros() }
    if !doc.contains("midi") { doc["midi"]={"input":"","output":""} }
    if !doc.contains("markers") && is_list(doc.get("bars")) {
       mut labels=[]
@@ -240,6 +265,9 @@ fn decode(str text) dict {
          if !t.contains("choke") { t["choke"]=0 }
          if !t.contains("gain_curve") { t["gain_curve"]=[] }
          if !t.contains("warp_markers") { t["warp_markers"]=[] }
+         if !t.contains("routes") { t["routes"]=[] }
+         if !t.contains("mod_steps") { t["mod_steps"]=modulator.default_steps() }
+         if !t.contains("envelope") { t["envelope"]=[] }
          if !t.contains("one_shot") { t["one_shot"]=false }
          if !t.contains("stretch") { t["stretch"]=1.0 }
          if !t.contains("voice_rack") { t["voice_rack"]=[] }

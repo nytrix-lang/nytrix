@@ -1,0 +1,46 @@
+shape midi_ump {
+  ci windows-skip
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "UMP-TRANSPORT-OK"
+  source ny <<'NY'
+use core
+use core.os.sound.ump as packet
+use core.os.sound.midi as midi
+
+extern "" { fn make_pipe(ptr fd) i32 as "pipe" }
+def ptr fds=zalloc(16)
+assert(make_pipe(fds)==0)
+def int reading=load32(fds)
+def int writing=load32(fds,4)
+def ptr transfer=zalloc(1024)
+def dict in_handle={"open":true,"fd":reading,"buf":transfer}
+def dict in_stream={"open":true,"backend":"alsa-ump","kind":"in","handle":in_handle}
+def dict out_handle={"open":true,"fd":writing,"buf":zalloc(1024)}
+def dict out_stream={"open":true,"backend":"alsa-ump","kind":"out","handle":out_handle}
+def list message=[0x4a923c00,0xabcd0123]
+assert(packet.valid(message))
+assert(!packet.valid([0x4a923c00]),"reject an incomplete packet")
+assert(!packet.valid([0x20923c7f,0]),"reject extra words for a short packet")
+def ptr scratch=zalloc(4096)
+store32(scratch,message[0])
+assert(__write_fd_raw(writing,scratch,4)==4)
+assert(midi.read_messages(in_stream).len==0 && in_handle["ump_pending"]==4)
+store32(scratch,message[1])
+assert(__write_fd_raw(writing,scratch,4)==4)
+def list incoming=midi.read_messages(in_stream)
+assert(incoming.len==1 && incoming[0]["words"]==message)
+assert(midi.write_message(out_stream,incoming[0]))
+assert(__read_fd_raw(reading,scratch,8)==8 && load32(scratch)==message[0] && load32(scratch,4)==message[1])
+assert(midi.write_message(out_stream,midi.note_on(2,60,127)))
+assert(__read_fd_raw(reading,scratch,4)==4 && load32(scratch)==0x20923c7f)
+assert(midi.write_message(out_stream,midi.sysex([0xf0,1,2,3,4,5,6,7,0xf7])))
+assert(__read_fd_raw(reading,scratch,16)==16 && load32(scratch)==0x30160102 && load32(scratch,8)==0x30310700)
+assert(midi.close_stream(in_stream) && midi.close_stream(out_stream))
+free(scratch) free(fds)
+print("UMP-TRANSPORT-OK")
+NY
+}

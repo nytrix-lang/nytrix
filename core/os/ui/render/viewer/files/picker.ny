@@ -131,6 +131,15 @@ fn _navigate(dict model) {
    gui.tooltip(model.get("dir"))
 }
 
+fn _only_hidden(list groups) bool {
+   for rows in groups {
+      for row in rows {
+         if !str.startswith(row[0],".") { return false }
+      }
+   }
+   true
+}
+
 fn _list(dict model,list rows,f64 h) {
    def id="file_entries"
    def row_h=float(int(26.0*gui.scale()+0.5))
@@ -148,18 +157,30 @@ fn _list(dict model,list rows,f64 h) {
    def end=min(rows.len,int(range[1]))
    if i>0 { gui.spacer_px(float(i)*step) }
    if !rows.len {
-      if model.get("query")!="" {
+      def groups=model.get("groups",[])
+      if groups.len!=2 {
+         gui.text_colored("Folder unavailable","warn")
+         if gui.button("file_retry","Retry") && finder.visit(model,model.get("address",model.get("dir"))) {
+            model["focus"]=true
+         }
+      } elif groups[0].len==0 && groups[1].len==0 {
+         gui.text_colored("Folder is empty","text_dim")
+      } elif model.get("query")!="" {
          gui.text_colored("No matching files","text_dim")
          if gui.button("file_clear","Clear filter") {
             model["query"]="" model["dirty"]=true model["focus"]=true
          }
-      } elif !model.get("groups",[]).len {
-         gui.text_colored("Folder unavailable","warn")
-         if gui.button("file_retry","Retry") { _=finder.visit(model,model.get("address")) }
+      } elif !model.get("hidden",false) && _only_hidden(groups) {
+         gui.text_colored("This folder contains hidden items","text_dim")
+         if gui.button("file_reveal_hidden","Show hidden files") {
+            model["hidden"]=true model["dirty"]=true model["focus"]=true
+         }
       } elif model.get("models") {
          gui.text_colored(model["audio"] ? "No audio or projects" : "No 3D models","text_dim")
-         if gui.button("file_all","Show all files") { model["models"]=false model["dirty"]=true }
-      } else { gui.text_colored("Folder is empty","text_dim") }
+         if gui.button("file_all","Show all files") {
+            model["models"]=false model["dirty"]=true model["focus"]=true
+         }
+      }
    }
    while i<end {
       def row=rows[i]

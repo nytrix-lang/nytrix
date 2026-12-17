@@ -116,8 +116,6 @@ fn _render_vertex_offset() int { gfx.renderer_vertex_offset() }
 
 fn _render_reset_overlay_state() bool { gfx.reset_overlay_state() }
 def STARTUP_ONE_ARG_CMDS = own(["load", "timeout", "skybox", "anim", "gizmo"])
-def HUD_BG_U32 = 0xE6000000
-def WHITE_U32 = 0xFFFFFFFF
 mut str _gui_pending_model_load_name = ""
 mut bool _gui_pending_unload_scene = false
 mut int _gui_last_asset_load_press_seq = 0
@@ -203,6 +201,10 @@ fn _ui_apply_cli_options() bool {
    _cli_gui_shot = to_str(opts.get("gui_shot", ""))
    _cli_render_backend = to_str(opts.get("render_backend", ""))
    lighting.studio(bool(opts.get("studio", false)))
+   if opts.contains("sun_diameter") {
+      _=lighting.set_sun_diameter(float(opts.get("sun_diameter")))
+      _=lighting.set_surface(lighting.display,lighting.tone,lighting.exposure,true,lighting.contact,lighting.bloom)
+   }
    lighting.set_overcast(bool(opts.get("overcast", false)))
    if !lighting.set_view(to_str(opts.get("shading", "lit"))) { print("[viewer] Invalid shading mode") }
    if _cli_gui_layout.len > 0 { _gui_layout_preset_name = _cli_gui_layout }
@@ -1798,7 +1800,7 @@ fn _refresh_scaled_fonts() {
    def old = [res_font, res_font_ui, res_font_title, res_font_small]
    _init_fonts(true)
    terminal.set_font(res_font)
-   gui.set_fonts(_ui_font(), _ui_title_font(), _ui_small_font())
+   gui.set_fonts(_ui_font(), _ui_title_font(), _ui_small_font(), res_font)
    _=ui_runtime.retire_fonts(old,[res_font,res_font_ui,res_font_title,res_font_small])
    _invalidate_chrome_frame(2)
 }
@@ -2766,9 +2768,11 @@ fn _draw_infinite_world_grid(cam_px, cam_pz, include_axes=false) {
    if trace_grid { ui_profile.print_text("[ui:grid] matrix.after") }
    gfx.set_model_matrix(M_PR)
    if trace_grid { ui_profile.print_text("[ui:grid] pair.before") }
+   def fine_ink=gui.theme_color_alpha("text_faint",0.17)
+   def major_ink=gui.theme_color_alpha("text_dim",0.34)
    draw_grid_pair(
-      fine_span, fine_cell, [0.30,0.30,0.36,0.42], [0.30,0.30,0.36,0.42], line_w,
-      major_span, major_cell, [0.44,0.44,0.52,0.70], [0.44,0.44,0.52,0.70], major_w,
+      fine_span, fine_cell, fine_ink, fine_ink, line_w,
+      major_span, major_cell, major_ink, major_ink, major_w,
       mx - gx, mz - gz, true
    )
    if trace_grid { ui_profile.print_text("[ui:grid] pair.after") }
@@ -2778,9 +2782,9 @@ fn _draw_infinite_world_grid(cam_px, cam_pz, include_axes=false) {
       ;; X and Z run along the ground; Y is a short up marker at the origin so
       ;; it orients the view without cutting the viewport in half.
       ;; Screen-space lines: two pixels wide at the camera and at the horizon.
-      draw_line_px([ax - len,ay,az], [ax + len,ay,az], [0.90,0.30,0.33,1.0], 2.0)
-      draw_line_px([ax,0.0,az], [ax,major_cell * 0.5,az], [0.45,0.80,0.40,1.0], 2.0)
-      draw_line_px([ax,ay,az - len], [ax,ay,az + len], [0.30,0.52,0.95,1.0], 2.0)
+      draw_line_px([ax - len,ay,az], [ax + len,ay,az], gui.theme_axis(0), 2.0)
+      draw_line_px([ax,0.0,az], [ax,major_cell * 0.5,az], gui.theme_axis(1), 2.0)
+      draw_line_px([ax,ay,az - len], [ax,ay,az + len], gui.theme_axis(2), 2.0)
    }
    true
 }
@@ -3482,13 +3486,15 @@ fn _draw_studio_drawer(bool overlay) {
    def id=overlay ? "studio_output_overlay" : "studio_drawer"
    if overlay { gui.apply_window_rect(id,[0.0,y,float(_win_w),h]) }
    if gui.begin_window(id,"Output",0.0,y,float(_win_w),h,overlay ? _drawer_float : _drawer_options) {
-      def width=max(80.0*scale,min(306.0*scale,gui.remaining_w()-96.0*scale))
+      def f64 space=gui.remaining_w()
+      def bool inline_close=space>=302.0*scale
+      def f64 width=min(306.0*scale,space-(inline_close ? 80.0*scale : 0.0))
       def previous=_drawer==1 ? 0 : 1
       def page=gui.tab_strip("drawer_tab",_drawer_tabs,previous,width,28.0*gui.scale())
       _drawer=page==0 ? 1 : 2
       if ui_profile.env_truthy_cached("NY_UI_STUDIO_BENCH") { print("[studio:drawer]",previous,page,_drawer,scope_timer.size) }
-      gui.same_line(8.0)
-      if gui.button("drawer_close","Close",72.0*scale) { _drawer=0 }
+      if inline_close { gui.same_line(8.0*scale) }
+      if gui.button("drawer_close","Close",min(72.0*scale,gui.remaining_w())) { _drawer=0 }
       if _drawer==2 { scope_timer.draw() }
       elif _drawer==1 { _draw_gui_console_panel() }
    }
@@ -4221,8 +4227,11 @@ fn _draw_gui_workspace() {
 
 ;; overlay
 fn _prepare_gui_overlay_pass() {
+   def pt_p_on = ui_profile.env_truthy_cached("NY_UI_PERF_TEST")
+   def pt_p0 = pt_p_on ? ticks() : 0
    viewer_overlay.prepare_pass(_win_w, _win_h, M_UI_OVERLAY)
    set_font(_ui_font())
+   if pt_p_on { _pt_ns_prep += ticks() - pt_p0 }
 }
 
 fn _draw_editor_backdrop(phase, ww, wh) {
@@ -4266,7 +4275,10 @@ fn _draw_runtime_stats_overlay_fast(reuse_color=false) {
          dyn_p = int(active_scene.get("parts_count", 0))
       }
    }
-   perf_hud.draw(_ui_small_font(), ticks(), viewport, active_scene, _last_update_ms, _last_world_ms, _last_ui_ms, _last_sim_ms, gpu_p, dyn_p, cull_p)
+   def pt_s_on = ui_profile.env_truthy_cached("NY_UI_PERF_TEST")
+   def pt_s0 = pt_s_on ? ticks() : 0
+   perf_hud.draw(res_font ? res_font : _ui_small_font(), ticks(), viewport, active_scene, _last_update_ms, _last_world_ms, _last_ui_ms, _last_sim_ms, gpu_p, dyn_p, cull_p)
+   if pt_s_on { _pt_ns_stats += ticks() - pt_s0 }
 }
 
 fn _draw_runtime_overlay_after_world(reuse_color=false) {
@@ -4348,9 +4360,9 @@ fn _draw_gui_safe_overlay(phase, ww, wh) bool {
    def f64 h = 118.0
    def f64 x = float(ww) * 0.5 - w * 0.5
    def f64 y = max(24.0, float(wh) * 0.12)
-   gfx.draw_rect_fast(x, y, w, h, gfx.color_pack(0.0, 0.0, 0.0, 0.82))
-   gfx.draw_rect_fast(x, y, w, 2.0, gfx.color_pack(0.86, 0.86, 0.86, 0.86))
-   gfx.draw_rect_fast(x, y + h - 1.0, w, 1.0, gfx.color_pack(0.22, 0.22, 0.22, 0.84))
+   gfx.draw_rect_fast(x, y, w, h, gui.theme_color_u32("popup",0.82))
+   gfx.draw_rect_fast(x, y, w, 2.0, gui.theme_color_u32("accent",0.86))
+   gfx.draw_rect_fast(x, y + h - 1.0, w, 1.0, gui.theme_color_u32("border",0.84))
    gfx.draw_text(_ui_title_font(), "NYTRIX", x + 20.0, y + 20.0, gui.theme_color("text"))
    gfx.draw_text(_ui_font(), "F1 closes this overlay. Unset NY_UI_SAFE_EDITOR_OVERLAY for the full editor shell.", x + 20.0, y + 66.0, gui.theme_color("text_dim"))
    true
@@ -4470,7 +4482,7 @@ fn _draw_editor_gui(phase) {
    gui.set_scale(_gui_scale)
    gui.set_accent(_gui_accent)
    gui.set_debug_overlay(_gui_probe_overlay)
-   gui.set_fonts(_ui_font(), _ui_title_font(), _ui_small_font())
+   gui.set_fonts(_ui_font(), _ui_title_font(), _ui_small_font(), res_font)
    _main_loop_trace_once("[ui:editor-gui] begin_frame.before")
    gui.begin_frame(0, _ui_font(), _win_w, _win_h)
    _main_loop_trace_once("[ui:editor-gui] layout.before")
@@ -4921,7 +4933,7 @@ fn _startup_init_window_runtime() {
       _init_fonts()
       _startup_trace("fonts", stage_t0)
       stage_t0 = ticks()
-      terminal.init(res_font, HUD_BG_U32, WHITE_U32)
+      terminal.init(res_font,gui.theme_color_u32("bg_canvas",0.9),gui.theme_color_u32("text"))
       _startup_trace("terminal_init", stage_t0)
    } else {
       res_font = 0
@@ -5482,6 +5494,8 @@ fn _edit_modal_key(int k, int mods) bool {
       if k==uin.KEY_S && mods==MOD_CONTROL { mesh_tool.save(active_scene) return true }
       def cursor = _edit_pointer.len==2 ? _edit_pointer : _cursor_xy_view()
       if mesh_tool.key(mesh_tool.session(active_scene),k,mods,cursor[0],cursor[1]) {
+         detail.invalidate_irradiance()
+         preview.invalidate_geometry()
          _static_world_redraw(2)
          return true
       }
@@ -5606,6 +5620,8 @@ fn _edit_pointer_move(any data) bool {
       def precise = _gizmo_precise || key_down(_app_win,uin.KEY_LEFT_SHIFT) || key_down(_app_win,uin.KEY_RIGHT_SHIFT)
       def snapped = _gizmo_snap || key_down(_app_win,uin.KEY_LEFT_CONTROL) || key_down(_app_win,uin.KEY_RIGHT_CONTROL)
       mesh_tool.motion(mesh_tool.session(active_scene),xy[0],xy[1],precise,snapped,_move_grid)
+      detail.invalidate_irradiance()
+      preview.invalidate_geometry()
       _static_world_redraw(2)
       return true
    }
@@ -6518,7 +6534,10 @@ fn _app_update_simulation(dt, bench, prep_gui, gui_nav_blocking, trace, deep_tra
       _static_world_redraw(2)
    }
    _ui_set_update_stage("animation")
+   def pt_anim_on = ui_profile.env_truthy_cached("NY_UI_PERF_TEST")
+   def pt_anim_t = pt_anim_on ? ticks() : 0
    _batch_dump_update_anim_fast(dt)
+   if pt_anim_on { _pt_ns_anim += ticks() - pt_anim_t }
    _last_sim_ms = (trace && deep_trace) ? ui_profile.elapsed_ms(t_sim0) : 0.0
 }
 
@@ -6536,7 +6555,7 @@ fn app_update(dt) {
    _ui_set_update_stage("fast-path")
    layer_bus.update(_layers,float(dt))
    if total_frames>0 && detail.changed { detail.apply(active_scene) _static_world_redraw(2) }
-   if total_frames>0 && preview.busy() { preview.advance(active_scene,M_VP,_ui_projection_aspect()) _static_world_redraw(2) }
+   if total_frames>0 && preview.advance(active_scene,M_VP,_ui_projection_aspect()) { _static_world_redraw(2) }
    if _app_update_fast_path(dt) { return }
    if _app_update_bench_frame(dt, trace, deep_trace, t_evt0) { return }
    _ui_set_update_stage("events")
@@ -6607,6 +6626,8 @@ fn _draw_world_grid_and_scene(phase, cam_px, cam_pz, chrome_on, gui_probe_on, gu
          " state_slab=" + to_str(scene_state_slab) +
          " state_count=" + to_str(scene_state_count))
    }
+   def pt_gs_on = ui_profile.env_truthy_cached("NY_UI_PERF_TEST")
+   def pt_gs_t = pt_gs_on ? ticks() : 0
    if chrome_on && !(_gui_show_inspector && _gui_inspector_tab==3) && (!have_scene || ui_profile.world_grid_enabled(_gui_visible, _scene_selected, _gui_probe_mode_enabled()) || (_gizmo_ruler && _gui_editor_shell_open())) && !clean_proof && !(gui_probe_on && !have_scene) {
       if ui_profile.env_truthy_cached("NY_UI_GROUP_TRACE") { ui_profile.print_text("[ui:world] grid.begin") }
       gfx.set_unlit(true)
@@ -6620,6 +6641,9 @@ fn _draw_world_grid_and_scene(phase, cam_px, cam_pz, chrome_on, gui_probe_on, gu
       gfx.set_unlit(false)
       if ui_profile.env_truthy_cached("NY_UI_GROUP_TRACE") { ui_profile.print_text("[ui:world] grid.cleaned") }
    }
+   if pt_gs_on { _pt_ns_w_grid += ticks() - pt_gs_t }
+   def pt_sc_on = pt_gs_on
+   def pt_sc_t = pt_sc_on ? ticks() : 0
    if have_scene {
       gfx.clear_depth()
       gfx.reset_overlay_state()
@@ -6630,13 +6654,18 @@ fn _draw_world_grid_and_scene(phase, cam_px, cam_pz, chrome_on, gui_probe_on, gu
          _ = gfx.draw_mesh(surface)
       } else { _draw_active_scene_fast_or_fallback() }
    }
+   if pt_sc_on { _pt_ns_w_scene += ticks() - pt_sc_t }
 }
 
 fn _draw_world(phase, cam_px, cam_py, cam_pz) {
+   def pt_w_on = ui_profile.env_truthy_cached("NY_UI_PERF_TEST")
+   def pt_w0 = pt_w_on ? ticks() : 0
    if ui_profile.ui_bench_enabled() {
       _draw_world_bench_fast(cam_px, cam_py, cam_pz)
       return
    }
+   def pt_we_on = ui_profile.env_truthy_cached("NY_UI_PERF_TEST")
+   def pt_we_t = pt_we_on ? ticks() : 0
    def chrome_on = _chrome_visible()
    def batch_on = _batch_dump_enabled()
    def proof_on = _proof_dump_active()
@@ -6701,24 +6730,36 @@ fn _draw_world(phase, cam_px, cam_py, cam_pz) {
    _world_trace_parity(env_tex, env_spec_tex, draw_env_background, scene_mat_mask, batch_on, proof_on, gui_probe_on)
    _cam_px_cache, _cam_py_cache = cam_px, cam_py
    _cam_pz_cache = cam_pz
+   if pt_we_on { _pt_ns_w_env += ticks() - pt_we_t }
+   def pt_wp_on = pt_we_on
+   def pt_wp_t = pt_wp_on ? ticks() : 0
    mut any surface=0
    if gui_probe_has_scene && is_dict(active_scene) {
       def model=_active_scene_model_matrix()
-      def authored=detail.has_surfaces() ? _authoring_matrix(model) : model
+      def authored=detail.has_surfaces() || detail.uses_irradiance() ? _authoring_matrix(model) : model
+      detail.bind_irradiance(authored,!_pose_active() && !_mesh_active())
       if detail.has_surfaces() { surface=detail.select_mesh(authored,cam_px,cam_py,cam_pz) }
       postfx.prepare_scene(active_scene, is_dict(surface) ? authored : model, M_VP, APP_BG,surface)
-   }
+   } elif detail.uses_irradiance() { detail.bind_irradiance(M_ID,false) }
+   def pt_wsky_on = pt_we_on
+   def pt_wsky_t = pt_wsky_on ? ticks() : 0
+   if pt_wp_on { _pt_ns_w_post += pt_wsky_t - pt_wp_t }
    _draw_world_skybox(draw_env_background, env_tex)
+   if pt_wsky_on { _pt_ns_w_sky += ticks() - pt_wsky_t }
    _main_loop_trace_once("[ui:world] grid_scene.before")
    if ui_profile.env_truthy_cached("NY_UI_GROUP_TRACE") { ui_profile.print_text("[ui:world] grid_scene.begin") }
    _draw_world_grid_and_scene(phase, cam_px, cam_pz, chrome_on, gui_probe_on, gui_probe_has_scene,surface)
    if ui_profile.env_truthy_cached("NY_UI_GROUP_TRACE") { ui_profile.print_text("[ui:world] grid_scene.after") }
    _main_loop_trace_once("[ui:world] gizmo.before")
    if ui_profile.env_truthy_cached("NY_UI_GROUP_TRACE") { ui_profile.print_text("[ui:world] gizmo.begin") }
+   def pt_wg_on = ui_profile.env_truthy_cached("NY_UI_PERF_TEST")
+   def pt_wg_t = pt_wg_on ? ticks() : 0
    if !_pose_active() && !_mesh_active() { _draw_scene_world_gizmo() }
+   if pt_wg_on { _pt_ns_w_gizmo += ticks() - pt_wg_t }
    if ui_profile.env_truthy_cached("NY_UI_GROUP_TRACE") { ui_profile.print_text("[ui:world] gizmo.after") }
    _main_loop_trace_once("[ui:world] done")
    if ui_profile.env_truthy_cached("NY_UI_GROUP_TRACE") { ui_profile.print_text("[ui:world] done") }
+   if pt_w_on { _pt_ns_world += ticks() - pt_w0 _pt_upd_calls += 1 }
    return
 }
 
@@ -6771,6 +6812,8 @@ fn render_thread_obj() bool {
    }
    _main_loop_trace_once("[ui:render] begin_frame.before")
    _ui_set_update_stage("render.begin_frame")
+   def pt_b_on = ui_profile.env_truthy_cached("NY_UI_PERF_TEST")
+   def pt_b_t = pt_b_on ? ticks() : 0
    if !gfx.begin_frame() {
       if ui_profile.gui_trace_enabled() {
          def _discard_72 = ui_profile.print_text("[ui:frame] skip reason=begin_frame_false")
@@ -6778,17 +6821,24 @@ fn render_thread_obj() bool {
       _main_loop_trace_once("[ui:render] begin_frame.false")
       return false
    }
+   if pt_b_on { _pt_ns_begin += ticks() - pt_b_t }
    _main_loop_trace_once("[ui:render] begin_frame.after")
    _main_loop_trace_once("[ui:render] draw.before")
    _ui_set_update_stage("render.draw")
    if render_trace { ui_profile.print_text("[ui:render] draw_frame.begin") }
+   def pt_draw_on = ui_profile.env_truthy_cached("NY_UI_PERF_TEST")
+   def pt_draw_t = pt_draw_on ? ticks() : 0
    _draw_frame(phase, _term_open)
+   if pt_draw_on { _pt_ns_draw += ticks() - pt_draw_t }
    if render_trace { ui_profile.print_text("[ui:render] draw_frame.after") }
    _main_loop_trace_once("[ui:render] draw.after")
    _main_loop_trace_once("[ui:render] end_frame.before")
    _ui_set_update_stage("render.end_frame")
    if render_trace { ui_profile.print_text("[ui:render] end_frame.begin") }
+   def pt_e_on = ui_profile.env_truthy_cached("NY_UI_PERF_TEST")
+   def pt_e_t = pt_e_on ? ticks() : 0
    def _discard_78 = gfx.end_frame()
+   if pt_e_on { _pt_ns_end += ticks() - pt_e_t }
    if render_trace { ui_profile.print_text("[ui:render] end_frame.after") }
    _main_loop_trace_once("[ui:render] end_frame.after")
    true
@@ -8038,6 +8088,25 @@ fn _run_main_loop() {
       if ui_profile.env_truthy_cached("NY_UI_GROUP_TRACE") { ui_profile.print_text("[ui:loop] count.after") }
       if ui_profile.env_truthy_cached("NY_UI_GROUP_TRACE") { ui_profile.print_text("[ui:loop] frame.after") }
    }
+   if ui_profile.env_truthy_cached("NY_UI_PERF_TEST") {
+      def pn = float(max(1, total_frames))
+      def un = float(max(1, _pt_upd_calls))
+      print("[ui:perf] frames=" + to_str(total_frames) +
+         " anim_us=" + to_str(float(_pt_ns_anim) / 1000.0 / un) +
+         " world_us=" + to_str(float(_pt_ns_world) / 1000.0 / un) +
+         " draw_us=" + to_str(float(_pt_ns_draw) / 1000.0 / un) +
+         " begin_us=" + to_str(float(_pt_ns_begin) / 1000.0 / un) +
+         " end_us=" + to_str(float(_pt_ns_end) / 1000.0 / un) +
+         " prep_us=" + to_str(float(_pt_ns_prep) / 1000.0 / un) +
+         " stats_us=" + to_str(float(_pt_ns_stats) / 1000.0 / un) +
+         " w_env_us=" + to_str(float(_pt_ns_w_env) / 1000.0 / un) +
+         " w_grid_us=" + to_str(float(_pt_ns_w_grid) / 1000.0 / un) +
+         " w_scene_us=" + to_str(float(_pt_ns_w_scene) / 1000.0 / un) +
+         " w_post_us=" + to_str(float(_pt_ns_w_post) / 1000.0 / un) +
+         " w_sky_us=" + to_str(float(_pt_ns_w_sky) / 1000.0 / un) +
+         " w_gizmo_us=" + to_str(float(_pt_ns_w_gizmo) / 1000.0 / un) +
+         " upd_calls=" + to_str(_pt_upd_calls))
+   }
    _print_fps_summary(start_t, total_frames, true)
    _main_loop_restore_cursor()
    detail.release()
@@ -8047,6 +8116,25 @@ fn _run_main_loop() {
 }
 
 mut dict _layers={}
+mut int _pt_ns_anim = 0
+mut int _pt_ns_cam = 0
+mut int _pt_ns_evt = 0
+mut int _pt_ns_upd = 0
+mut int _pt_ns_ui = 0
+mut int _pt_ns_prep = 0
+mut int _pt_ns_stats = 0
+mut int _pt_ns_world = 0
+mut int _pt_ns_draw = 0
+mut int _pt_ns_begin = 0
+mut int _pt_ns_end = 0
+mut int _pt_ns_w_env = 0
+mut int _pt_ns_w_grid = 0
+mut int _pt_ns_w_scene = 0
+mut int _pt_ns_w_sky = 0
+mut int _pt_ns_w_post = 0
+mut int _pt_ns_w_gizmo = 0
+mut int _pt_ui_calls = 0
+mut int _pt_upd_calls = 0
 
 fn _render_event(kind,code,data) bool {
    if kind==layer_bus.Resize { _handle_window_resize_event(data,true,true,true) }
@@ -8102,7 +8190,7 @@ fn _mount_layers() {
 fn run(any app=0) {
    "Run the demo UI frame loop."
    _mount_layers()
-   detail.request(common.env_int_clamped("NY_UI_GEOMETRY",0,0,3))
+   detail.request(common.env_int_clamped("NY_UI_GEOMETRY",0,0,5))
    if ui_profile.env_truthy_cached("NY_UI_BUCKET") { exec_cmd("bucket") }
    _run_main_loop()
    _ = layer_bus.close(_layers)

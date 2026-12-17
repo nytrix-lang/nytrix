@@ -121,6 +121,8 @@ fn _parse_switch_option(out, str key) bool {
       out["frame_trace"] = true
    } elif key == "-vk" || key == "--vk" || key == "-vulkan" || key == "--vulkan" {
       out["render_backend"] = "vk"
+   } elif key == "-auto" || key == "--auto" || key == "--render-auto" {
+      out["render_backend"] = "auto"
    } elif key == "-gl" || key == "--gl" || key == "-opengl" || key == "--opengl" {
       out["render_backend"] = "gl"
    } elif key == "-webgl" || key == "--webgl" {
@@ -140,6 +142,8 @@ fn _parse_value_option(args, int i, str key, out) int {
    def raw = _value(args, i)
    if key == "--shading" {
       out["shading"] = raw
+   } elif key == "--sun-angle" {
+      out["sun_diameter"] = float(str.atof(raw))
    } elif key == "--scene-index" {
       out["scene_index"] = int(str.atof(raw))
    } elif key == "--timeout" {
@@ -338,8 +342,8 @@ fn print_help() any {
    print("")
    print(_ui_cli_color("1;33", "Renderer"))
    _ui_help_line("-gl, --gl", "use OpenGL")
-   _ui_help_line("-vk, --vk", "use Vulkan")
-   _ui_help_line("-auto", "auto-select Vulkan/OpenGL/mock")
+   _ui_help_line("-vk, --vk", "use Vulkan (default)")
+   _ui_help_line("-auto, --auto", "auto-select Vulkan/OpenGL/mock")
    _ui_help_line("-mock, -cpu", "software/headless mock renderer")
    print("")
    print(_ui_cli_color("1;33", "Scenes / commands"))
@@ -360,6 +364,7 @@ fn print_help() any {
    _ui_help_line("--camera NAME", "select an embedded camera by name or number")
    _ui_help_line("--save-camera FILE", "append current view to a new glTF or GLB copy")
    _ui_help_line("--scene-index N", "load a zero-based glTF scene")
+   _ui_help_line("--sun-angle DEG", "set the Vulkan directional light diameter (0–12 degrees)")
    _ui_help_line("-gltf PATH", "load a glTF file")
    _ui_help_line("-ex CMD", "run viewer command after startup")
    _ui_help_line("--gui-shot NAME", "open a GUI tool/panel for dumps")

@@ -3,11 +3,14 @@
 ;; Native tracker and sample workstation. The same renderer handles offline exports.
 use core
 use core.math (max)
-use core.os (exit, msleep, file_exists)
+use core.os (exit, msleep, file_exists, getcwd)
+use core.os.path as path
 use core.str as str
 use core.os.ui.render.viewer.daw.ui as daw
 use core.os.ui.render.viewer.daw.session as session
+use core.os.ui.render.viewer.daw.synth as synth
 use core.os.sound.daw.device as device
+use core.os.sound.daw.plugin.cli as plugins
 use core.os.args as cli
 use core.os.fixture (ready, start_ui, tick_ui, quit_key, next_ui_key, exit_status)
 use core.os.ui.render as gfx
@@ -21,17 +24,69 @@ use core.os.ui.window.consts as key
 def options = cli.args()
 def int first = to_str(options.get(1, "")) == "--" ? 2 : 1
 def str command = to_str(options.get(first, ""))
+if command=="--synth" { exit(synth.run()) }
+if command=="--describe-plugin" { exit(plugins.run(options,first)) }
+if command=="--scan-plugins" { exit(plugins.run(options,first+1)) }
+if command=="--render-clap" { exit(plugins.render_mix(options,first+1)) }
+if command=="--render-clap-child" { exit(plugins.render_child(options,first)) }
+def live_rack=command=="--rack"
+def live_instrument=command=="--instrument"
+def live_insert=command=="--plugin" || live_instrument
+def int plugin_arg=first+(live_instrument ? 2 : 1)
 def stems=command=="--stems"
 def export=command=="--render" || stems
 if command=="--help" || command=="-h" {
    print("daw [song.nydaw]    or    daw --render|--stems mix.wav|.flac|.ogg [song.nydaw]")
+   print("daw --synth    Open the keyboard instrument.")
+   print("daw --scan-plugins [--retry] [CLAP files, VST3 bundles or directories]")
+   print("daw --plugin effect.clap|effect.vst3 PLUGIN-ID [song.nydaw] [--state CLAP-STATE]")
+   print("daw --rack rack.json [song.nydaw]")
+   print("daw --instrument TRACK instrument.clap PLUGIN-ID [song.nydaw] [--state CLAP-STATE]")
+   print("daw --render-clap mix.wav effect.clap PLUGIN-ID song.nydaw [--state file] [--param ID VALUE]")
+   print("NY_AUDIO_BACKEND selects pipewire, jack, pulse, alsa, wasapi, winmm or coreaudio.")
    exit(0)
 }
-def str file=export ? to_str(options.get(first+2,"")) : command
+mut str file=command
+if export || live_rack { file=to_str(options.get(first+2,"")) }
+elif live_insert {
+   def str item=to_str(options.get(plugin_arg+2,""))
+   file=item=="--state" ? "" : item
+}
 def state=session.create(file!="" ? file : "Untitled.nydaw")
 if file!="" && (!str.endswith(file,".nydaw") || !session.load(state,file)) {
    eprint("Cannot open project "+file)
    exit(1)
+}
+if live_rack && !session.load_rack(state,to_str(options.get(first+1,""))) { eprint(state["message"]) exit(2) }
+if live_insert {
+   def str plugin=to_str(options.get(plugin_arg,""))
+   def str plugin_id=to_str(options.get(plugin_arg+1,""))
+   if plugin_id=="" || !(str.endswith(plugin,".clap") || str.endswith(plugin,".vst3")) {
+      eprint("Select a CLAP or VST3 effect and its ID from --scan-plugins.")
+      exit(2)
+   }
+   if live_instrument {
+      def str track=to_str(options.get(first+1,""))
+      def int lane=str.atoi(track)-1
+      if track.len!=1 || lane<0 || lane>=6 || !str.endswith(plugin,".clap") {
+         eprint("Select a CLAP instrument and track 1 to 6.")
+         exit(2)
+      }
+      state["insert_track"]=lane
+   }
+   state["insert_file"]=path.normalize(path.is_abs(plugin) ? plugin : path.join(getcwd(),plugin))
+   state["insert_id"]=plugin_id
+   def int cursor=plugin_arg+(file=="" ? 2 : 3)
+   if options.len>cursor {
+      if !str.endswith(plugin,".clap") || to_str(options.get(cursor,""))!="--state" || options.len!=cursor+2 {
+         eprint("Use --state FILE after the optional project with a CLAP plug-in.")
+         exit(2)
+      }
+      def str saved=to_str(options.get(cursor+1,""))
+      if saved=="" || !file_exists(saved) { eprint("Cannot open plug-in state "+saved) exit(2) }
+      state["insert_state"]=saved
+   }
+   state["message"]=(live_instrument ? "Track instrument  " : "Master insert  ")+path.basename(plugin)
 }
 if export {
    def str target=to_str(options.get(first+1,""))
@@ -50,7 +105,7 @@ window.set_exit_key(win, key.KEY_NULL)
 ready("daw")
 def delay = auto_dump_delay_frames(8)
 def timeout = runtime.timeout_ns(0)
-def fx = start_ui((auto_dump_enabled() ? delay + 2 : 0), 0, win.get("_mock", false))
+def fx = start_ui((auto_dump_enabled() ? delay + 2 : 0), 0, win.get("_mock", false),false)
 mut fps = runtime.fps_begin()
 def fonts = ["etc/assets/fonts/jetbrains.ttf", "etc/assets/fonts/maplemono.ttf"]
 mut body, small = 0, 0

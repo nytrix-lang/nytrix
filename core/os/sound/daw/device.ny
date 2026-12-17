@@ -1,9 +1,10 @@
 ;; Blocking drivers run outside the render callback. The offline device uses
 ;; the identical block renderer, with no connection to a system audio server.
-module core.os.sound.daw.device(open,close,healthy,render,write_mix,write_stems)
+module core.os.sound.daw.device(open,close,healthy,service,insert_status,parameter,save_insert,insert_event,insert_latency,insert_parameters,insert_instance,send_ump,reset_ump,render,write_mix,write_stems)
 use core
+use core.common as common
 use core.os.sound.daw.monitor as monitor
-use core.os (thread_spawn,thread_join,file_exists)
+use core.os (os,msleep,ticks,thread_spawn,thread_join,file_exists)
 use core.os.path as path
 use core.os.sound.res as res
 use core.os.sound.daw.timeline as tl
@@ -12,25 +13,119 @@ use core.os.atomic as atom
 use core.os.sound.backend.io as io
 use core.os.sound.source as source
 use core.os.sound.daw.engine as engine
+use core.os.sound.daw.plugin.insert as insert
+use core.os.sound.daw.plugin.chain as graph
+use core.os.sound.daw.plugin.config as plugin_config
+use core.os.sound.daw.plugin.block as fx_block
+use core.os.sound.daw.plugin.notes as notes
+use core.os.sound.daw.plugin.track_buffer as trackbuf
+
+fn _render_rack(ptr e,ptr raw,ptr pcm,ptr captured,ptr clock,ptr tracks) bool {
+   if !tracks {
+      if !engine.process(e,pcm,512,true,true,captured,clock) { return false }
+      graph.process(raw,pcm,512,captured,clock)
+      return true
+   }
+   mut int first=0
+   while first<512 {
+      def ptr slice=ptr_add(pcm,8*first)
+      mut ptr timing=0
+      if clock { timing=ptr_add(clock,4*first) }
+      if !engine.process(e,slice,trackbuf.frames,true,true,captured,timing,tracks) { return false }
+      graph.finish_tracks(raw,tracks,captured,first)
+      first+=trackbuf.frames
+   }
+   graph.align_master_clock(raw,clock,512)
+   graph.process(raw,pcm,512,0,clock)
+   true
+}
 
 fn _worker(dict device) {
    def ptr e=device.get("engine")
    def ptr block=device.get("buffer")
    def ptr flag=device.get("status")
-   def stream=device.get("stream")
    def ptr meter=device.get("meter",0)
+   def int rate=int(device.get("rate",48000))
+   def list choices=device.get("choices",[""])
+   mut context=nil
+   mut stream=nil
+   for choice in choices {
+      def ctx=choice=="" ? io.connect(io.create()) : io.connect_backend(io.create(),choice)
+      if !ctx || io.get_output_device_count(ctx)<1 { continue }
+      def dev=io.get_output_device(ctx,io.get_default_output_device_index(ctx))
+      def opened=io.outstream_open(io.outstream_create(dev),io.FORMAT_S16LE,rate,2,nil)
+      if opened && io.outstream_start(opened) {
+         context=ctx stream=opened
+         break
+      }
+      if opened { io.outstream_destroy(opened) }
+      io.disconnect(ctx)
+   }
+   if !stream { atom.atomic_store(flag,-1) return }
+   defer { io.outstream_destroy(stream) io.disconnect(context) }
+   atom.atomic_store(flag,int(context.get("backend",0)),8)
+   def dict effects=device.get("chain",{})
+   def ptr chain=effects.get("raw",0)
+   def ptr scratch=device.get("insert_pcm",0)
+   def ptr clock=device.get("automation_clock",0)
+   def ptr captured=device.get("instrument",0)
+   def ptr tracks=graph.track_buffer(chain)
+   graph.start(chain)
+   if !atom.atomic_compare_exchange(flag,2,1) { graph.stop(chain) return }
    while atom.atomic_load(flag)==1 {
-      if !engine.process(e,block,512) { atom.atomic_store(flag,-1) break }
+      if chain {
+         mut ptr active_notes=0
+         if captured && graph.status(effects)==1 { active_notes=captured }
+         if !_render_rack(e,chain,scratch,active_notes,clock,tracks) { atom.atomic_store(flag,-1) break }
+         fx_block.pcm16(scratch,block,512)
+      } elif !engine.process(e,block,512) { atom.atomic_store(flag,-1) break }
       if meter { monitor.capture(meter,block) }
       if !io.outstream_write_frames(stream,block,512) {
          atom.atomic_store(flag,-1)
          break
       }
    }
+   graph.stop(chain)
 }
 
 fn healthy(dict device) bool {
    device.len>0 && device.get("status",0) && atom.atomic_load(device.get("status"))==1
+}
+
+fn service(dict device) {
+   for handle in device.get("chain",{}).get("handles",[]) { insert.service(handle) }
+}
+
+fn insert_status(dict device,int slot_index=0) int { graph.status(device.get("chain",{}),slot_index) }
+
+fn insert_latency(dict device) int { graph.latency(device.get("chain",{})) }
+
+fn insert_event(dict device,int slot_index=0) dict { insert.event(graph.slot(device.get("chain",{}),slot_index)) }
+
+fn insert_parameters(dict device,int index) list {
+   insert.parameters(graph.slot(device.get("chain",{}),index))
+}
+
+fn insert_instance(dict device,int index) ptr {
+   def handle=graph.slot(device.get("chain",{}),index)
+   if !handle.get("vst",false) { return 0 }
+   handle.get("instance",0)
+}
+
+fn send_ump(dict device,list words) bool {
+   device.get("instrument",0) && insert_status(device,0)==1 && insert.send_ump(device["insert"],words)
+}
+
+fn reset_ump(dict device) {
+   if device.get("instrument",0) { insert.reset_ump(device["insert"]) }
+}
+
+fn parameter(dict device,int id,f64 value,int slot_index=0) bool {
+   insert_status(device,slot_index)==1 && insert.parameter(graph.slot(device.get("chain",{}),slot_index),id,value)
+}
+
+fn save_insert(dict device,str path,int slot_index=0) bool {
+   insert.save_state(graph.slot(device.get("chain",{}),slot_index),path)
 }
 
 fn close(dict device) {
@@ -38,32 +133,61 @@ fn close(dict device) {
    def ptr flag=device.get("status",0)
    if flag { atom.atomic_store(flag,0) }
    if device.get("thread",0) { _=thread_join(device.get("thread")) }
-   if device.get("stream",0) { io.outstream_destroy(device.get("stream")) }
-   if device.get("context",0) { io.disconnect(device.get("context")) }
+   graph.close(device.get("chain",{}))
+   def ptr clock=device.get("automation_clock",0)
+   if clock { free(clock) device["automation_clock"]=0 }
+   def ptr scratch=device.get("insert_pcm",0)
+   if scratch { free(scratch) device["insert_pcm"]=0 }
+   def ptr captured=device.get("instrument",0)
+   if captured { free(captured) device["instrument"]=0 }
    monitor.release(device.get("meter",0)) device["meter"]=0
    if device.get("buffer",0) { free(device.get("buffer")) }
-   if flag { atom.atomic_free(flag) }
+   if flag { free(flag) }
    if device.get("engine",0) { engine.release(device.get("engine")) }
    device["thread"]=0 device["status"]=0 device["engine"]=0
-   device["buffer"]=0 device["stream"]=0 device["context"]=0
+   device["buffer"]=0
 }
 
-fn open(dict doc,int rate=48000) dict {
+fn open(dict doc,int rate=48000,str plugin_file="",str plugin_id="",str plugin_state="",int instrument=-1,list plugins=[]) dict {
+   mut list settings=plugins
+   if plugin_file!="" {
+      if settings.len>0 { return {} }
+      settings=[{"file":plugin_file,"id":plugin_id,"state":plugin_state,"track":instrument}]
+   }
+   if !plugin_config.valid(settings) || (instrument>=0 && settings.len==0) { return {} }
+   if settings.len>0 { instrument=int(settings[0].get("track",-1)) }
    def e=engine.create(rate)
    if !e { return {} }
-   def state={"engine":e,"meter":rate==48000 ? monitor.create() : 0,"status":atom.atomic_i64(1),"buffer":malloc(2048),"thread":0,"stream":0,"context":0}
-   if !state.get("status") || !state.get("buffer") || engine.submit(e,doc)<=0 { close(state) return {} }
-   def ctx=io.connect(io.create())
-   state["context"]=ctx
-   if !ctx || io.get_output_device_count(ctx)<1 { close(state) return {} }
-   def dev=io.get_output_device(ctx,io.get_default_output_device_index(ctx))
-   def stream=io.outstream_open(io.outstream_create(dev),io.FORMAT_S16LE,rate,2,nil)
-   state["stream"]=stream
-   if !stream || !io.outstream_start(stream) { close(state) return {} }
-   state["name"]=io.get_backend_name(ctx)
+   def forced=common.env_lower("NY_AUDIO_BACKEND")
+   mut list choices=[""]
+   if !forced || forced=="auto" {
+      def platform=os()
+      if platform=="linux" { choices=["pipewire","pulse","alsa","jack"] }
+      elif platform=="windows" { choices=["wasapi","winmm"] }
+      elif platform=="macos" { choices=["coreaudio"] }
+   }
+   mut dict effect={}
+   if settings.len>0 {
+      effect=graph.open(settings,rate)
+      if !effect.get("raw",0) { engine.release(e) return {} }
+   }
+   def ptr flag=zalloc(16)
+   def state={"engine":e,"meter":rate==48000 ? monitor.create() : 0,"status":flag,
+      "buffer":malloc(2048),"thread":0,"rate":rate,"choices":choices,"chain":effect,
+      "insert":graph.slot(effect,0),"automation_clock":effect.get("automated",false) ? malloc(2048) : 0,"insert_pcm":effect.len>0 ? malloc(4096) : 0,
+      "instrument":instrument>=0 ? notes.create(instrument) : 0}
+   if !flag || !state.get("buffer") || (effect.len>0 && !state.get("insert_pcm")) ||
+   (instrument>=0 && !state.get("instrument")) ||
+   (effect.get("automated",false) && !state.get("automation_clock")) || engine.submit(e,doc)<=0 { close(state) return {} }
+   atom.atomic_store(flag,2)
    def worker=thread_spawn(_worker,state)
    if int(worker)<=0 { close(state) return {} }
    state["thread"]=worker
+   def int deadline=ticks()+4000000000
+   while atom.atomic_load(flag)==2 && ticks()<deadline { msleep(2) }
+   if !healthy(state) { close(state) return {} }
+   def list names=["none","pulse","alsa","winmm","jack","pipewire","coreaudio","wasapi"]
+   state["name"]=names.get(int(atom.atomic_load(flag,8)),"none")
    state
 }
 

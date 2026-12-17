@@ -8,6 +8,8 @@ use core
 use core.math (PI, abs, clamp, cos, max, min, sin, sqrt)
 use core.os.ui.render.dump as ui_profile
 use core.os.ui.render as render
+use core.os.ui.render.shared (color_u32)
+use core.os.ui.render.viewer.gui as gui
 
 fn compact_view(win_w, win_h) bool {
    "Returns whether the viewport needs compact gizmos."
@@ -537,10 +539,10 @@ fn draw_overlay(mvp, win_w, win_h, px, py, pz, axis_len, mode) bool {
    if !is_list(c) { return false }
    def cx = float(c.get(0, 0.0))
    def cy = float(c.get(1, 0.0))
-   def red = render.color_pack(0.98, 0.18, 0.14, 0.92)
-   def green = render.color_pack(0.18, 0.92, 0.34, 0.92)
-   def blue = render.color_pack(0.20, 0.50, 1.00, 0.92)
-   def white = render.color_pack(0.92, 0.96, 0.96, 0.90)
+   def red = color_u32(gui.theme_axis(0,0.92))
+   def green = color_u32(gui.theme_axis(1,0.92))
+   def blue = color_u32(gui.theme_axis(2,0.92))
+   def white = gui.theme_color_u32("text",0.90)
    render.draw_circle(cx, cy, 3.8, white)
    if int(mode) == 1 {
       render.draw_circle_lines(cx, cy, 17.0, red, 2.0, 40)

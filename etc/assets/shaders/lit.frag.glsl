@@ -43,6 +43,61 @@ float bayer4x4(vec2 fragXY){
   const float table[16] = float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0) ;
   return (table[p.x + p.y * 4] + 0.5) / 16.0 ;
 }
+vec3 sampleVoxelIrradiance(vec3 world){
+  if(scene.voxelAtlas.x < 1.0) return vec3(0.0);
+  uint tex = uint(scene.voxelAtlas.x) - 1u;
+  int res = int(scene.voxelAtlas.y), tiles = int(scene.voxelAtlas.z);
+  vec3 p = (scene.worldToVoxel * vec4(world,1.0)).xyz;
+  if(any(lessThan(p,vec3(-0.002))) || any(greaterThan(p,vec3(float(res)+0.002)))) return vec3(0.0);
+  p = clamp(p-vec3(0.5),vec3(0.0),vec3(res-1));
+  ivec3 cell = ivec3(floor(p));
+  vec3 f = fract(p);
+  vec3 energy = vec3(0.0);
+  float support = 0.0;
+  for(int z=0;z<2;z++){
+    for(int y=0;y<2;y++){
+      for(int x=0;x<2;x++){
+        ivec3 q = min(cell+ivec3(x,y,z),ivec3(res-1));
+        ivec2 uv = q.xy + ivec2(q.z%tiles,q.z/tiles)*res;
+        vec4 baked = texelFetch(texSamplers[nonuniformEXT(tex)],uv,0);
+        float weight = baked.a * (x==0 ? 1.0-f.x : f.x) * (y==0 ? 1.0-f.y : f.y) * (z==0 ? 1.0-f.z : f.z);
+        support += weight;
+        energy += weight*baked.rgb*baked.rgb;
+      }
+    }
+  }
+  return energy/max(support,0.25);
+}
+
+vec4 traceVoxelReflection(vec3 world, vec3 ray, vec3 normal){
+  if(scene.voxelAtlas.w < 1.0) return vec4(0.0);
+  uint tex = uint(scene.voxelAtlas.w)-1u;
+  int res = int(scene.voxelAtlas.y), tiles = int(scene.voxelAtlas.z);
+  vec3 p = (scene.worldToVoxel*vec4(world,1.0)).xyz;
+  mat3 basis = mat3(scene.worldToVoxel);
+  vec3 dir = normalize(basis*ray);
+  p += normalize(basis*normal)*0.25;
+  ivec3 cell = ivec3(floor(p));
+  ivec3 stepAxis = ivec3(sign(dir));
+  vec3 stepTime = 1.0/max(abs(dir),vec3(1e-8));
+  vec3 next = mix(fract(p),1.0-fract(p),greaterThan(dir,vec3(0.0)))*stepTime;
+  bool crossedEmpty = false;
+  for(int iteration=0;iteration<3*res;iteration++){
+    if(any(lessThan(cell,ivec3(0))) || any(greaterThanEqual(cell,ivec3(res)))) break;
+    ivec2 uv = cell.xy+ivec2(cell.z%tiles,cell.z/tiles)*res;
+    vec4 baked = texelFetch(texSamplers[nonuniformEXT(tex)],uv,0);
+    if(baked.a<0.5){crossedEmpty=true;}
+    else if(crossedEmpty){
+      return vec4(baked.rgb*baked.rgb,1.0);
+    }
+    float time = min(next.x,min(next.y,next.z));
+    bvec3 hit = lessThanEqual(next,vec3(time+1e-6));
+    cell += mix(ivec3(0),stepAxis,hit);
+    next += mix(vec3(0.0),stepTime,hit);
+  }
+  return vec4(0.0);
+}
+
 vec3 unpackEmissive(uint p){ float s = float((p >> 24u) & 255u) * (64.0 / 255.0) ; if(s <= 0.0) return vec3(0.0); return vec3(float(p & 255u), float((p >> 8u) & 255u), float((p >> 16u) & 255u)) * (s / 255.0); }
 vec4 unpackColor(uint p){ return vec4(float(p & 255u), float((p >> 8u) & 255u), float((p >> 16u) & 255u), float((p >> 24u) & 255u)) / 255.0 ; }
 vec3 unpackRgb8(uint p){ return vec3(float(p & 255u), float((p >> 8u) & 255u), float((p >> 16u) & 255u)) / 255.0 ; }
@@ -441,6 +496,36 @@ float depthAt(int id, ivec2 pixel){
   vec3 b = texelFetch(texSamplers[nonuniformEXT(uint(id))], pixel, 0).rgb ;
   return dot(b, vec3(65536.0,256.0,1.0)) * (255.0 / 16777215.0) ;
 }
+// Blocker search followed by a distance-dependent filter for an orthographic
+// directional shadow map. Disk offsets are fixed across frames.
+const vec2 SUN_DISK[12] = vec2[12](
+  vec2(-0.174,-0.239), vec2(0.188,0.009), vec2(-0.254,0.394), vec2(0.341,-0.412),
+  vec2(0.508,0.264), vec2(-0.536,0.036), vec2(-0.567,-0.491), vec2(0.069,-0.809),
+  vec2(0.184,0.709), vec2(-0.317,0.830), vec2(0.851,-0.144), vec2(0.702,0.661)
+) ;
+float softSunVisibility(int id, vec3 q, vec2 center, ivec2 sz, vec2 slope, float angularDiameter){
+  // d(depth)/d(world) and d(U)/d(world) convert blocker separation into texels.
+  float invDepthScale = 1.0/max(length(transpose(mat3(scene.sunVP))[2]),1e-6) ;
+  float uvScale = 0.5*length(transpose(mat3(scene.sunVP))[0]) ;
+  float spread = tan(radians(0.5*angularDiameter))*invDepthScale*uvScale*float(sz.x) ;
+  float searchRadius = clamp(q.z*spread, 2.0, 16.0) ;
+  float bias = 0.34/float(min(sz.x,sz.y)) ;
+  float gap = 0.0, blockers = 0.0 ;
+  for(int i=0;i<12;i++){
+    ivec2 px=clamp(ivec2(center+searchRadius*SUN_DISK[i]),ivec2(0),sz-1) ;
+    float receiver=q.z+dot(slope,(vec2(px)+0.5-center)/vec2(sz)) ;
+    float separation=receiver-depthAt(id,px)-bias ;
+    if(separation>0.0){gap+=separation; blockers+=1.0;}
+  }
+  float radius=clamp(gap/max(blockers,1.0)*spread,1.0,24.0) ;
+  float visibility=0.0 ;
+  for(int i=0;i<12;i++){
+    ivec2 px=clamp(ivec2(center+radius*SUN_DISK[i]),ivec2(0),sz-1) ;
+    float receiver=q.z+dot(slope,(vec2(px)+0.5-center)/vec2(sz)) ;
+    visibility+=step(receiver-bias,depthAt(id,px)) ;
+  }
+  return visibility/12.0 ;
+}
 float sunVisibility(vec3 geomNormal, vec3 L){
   int id = int(scene.targets.x)-1 ;
   if(id < 0 || id >= 1024){ return 1.0 ; }
@@ -450,12 +535,14 @@ float sunVisibility(vec3 geomNormal, vec3 L){
   ivec2 sz = textureSize(texSamplers[nonuniformEXT(uint(id))], 0) ;
   // Extrapolate the receiver plane to each tap before comparison. The
   // slope in UV follows from the three rows of the orthographic light basis.
-  vec3 plane = normalize(cross(dFdx(vWorldPos),dFdy(vWorldPos))) ;
+  vec3 plane = cross(dFdx(vWorldPos),dFdy(vWorldPos)) ;
+  plane = dot(plane,plane)>1e-14 ? normalize(plane) : geomNormal ;
   if(dot(plane,L)<0.0){plane = -plane;}
   vec3 n = mat3(scene.sunVP)*plane ;
   vec2 slope = n.xy*vec2(1.0,-1.0)*(2.0*length(transpose(mat3(scene.sunVP))[2])
                 / max(dot(plane,L),0.12)) / pow(length(transpose(mat3(scene.sunVP))[0]),2.0) ;
   vec2 center = uv*vec2(sz) ;
+  if(scene.shadowOptions.x>0.0){return softSunVisibility(id,q,center,sz,slope,scene.shadowOptions.x);}
   float visibility = 0.0, sum = 0.0 ;
   for(int j=-1;j<=1;j++){
     for(int i=-1;i<=1;i++){
@@ -1018,10 +1105,16 @@ void main(){
   vec3 incoming = sampleEnvSpec(R,effRoughness) ;
   if(scene.sunColor.w>0.5){incoming *= 1.0 - 0.38*smoothstep(0.0,0.35,-R.y);}
   if(geometryPass==0 && scene.probes.z>0.5 && max3(FssEss)>0.04 && effRoughness<0.44){
-    incoming = reflectScene(R,effRoughness,incoming) ;
+    vec4 traced = traceVoxelReflection(vWorldPos,R,N);
+    if(traced.a>0.0){
+      incoming = mix(incoming,traced.rgb,1.0-smoothstep(0.18,0.44,effRoughness));
+    }else{
+      incoming = reflectScene(R,effRoughness,incoming);
+    }
   }
   vec3 specIbl = incoming * FssEss * s.energyComp * ao ;
-  vec3 diffuseBrdf = (irradiance * ao + screen.rgb) * s.diffuseColor ;
+  vec3 bakedIndirect = geometryPass==0 ? sampleVoxelIrradiance(vWorldPos) : vec3(0.0) ;
+  vec3 diffuseBrdf = (irradiance * ao + screen.rgb + bakedIndirect) * s.diffuseColor ;
   vec3 base = diffuseBrdf ;
 #ifndef NY_LIT_FAST
   if(s.diffuseTransmission > 0.0){

@@ -15,6 +15,7 @@ fn select(str name, int expected) {
    assert(gfx.apply_backend_name(name), "apply renderer name")
    assert(gfx.get_backend_type() == expected, "renderer selection: " + name)
 }
+assert(gfx.get_backend_type() == gfx.BACKEND_VK, "Vulkan is the startup default")
 select("gl", 1)
 select("VULKAN", 2)
 select("cpu", 3)
@@ -23,7 +24,7 @@ select("mock", 3)
 select("auto", 5)
 select("webgl", 1)
 select("unrecognized", 1)
-select("", 5)
+select("", 2)
 print("UI-BACKEND-SELECTION-OK")
 NY
 }

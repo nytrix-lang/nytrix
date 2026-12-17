@@ -12,6 +12,9 @@ use core.os.sound.diag as sound_debug
 use core.os.sound.backend.alsa as audio_alsa
 use core.os.sound.backend.pulse as audio_pulse
 use core.os.sound.backend.jack as audio_jack
+use core.os.sound.backend.pipewire as audio_pipewire
+use core.os.sound.backend.coreaudio as audio_coreaudio
+use core.os.sound.backend.wasapi as audio_wasapi
 use core.os.sound.backend.winmm as audio_winmm
 use core.os.sound.backend.shared as shared
 
@@ -49,6 +52,21 @@ fn _connect_backend(dict ctx, str backend) any {
       id = 4
       name = "jack"
       if audio_jack.is_available() { new_ctx = audio_jack.init(ctx) }
+   }
+   elif backend == "pipewire" {
+      id = 5
+      name = "pipewire"
+      new_ctx = audio_pipewire.init(ctx)
+   }
+   elif backend == "coreaudio" {
+      id=6
+      name="coreaudio"
+      new_ctx=audio_coreaudio.init(ctx)
+   }
+   elif backend == "wasapi" {
+      id=7
+      name="wasapi"
+      new_ctx=audio_wasapi.init(ctx)
    }
    if new_ctx { return _set_backend(new_ctx, id, name) }
    0
@@ -96,6 +114,8 @@ fn connect(any ctx) any {
    "Connects to the best available audio backend."
    if !ctx { return 0 }
    def forced = _forced_backend()
+   if forced=="coreaudio" || forced=="wasapi" { return _connect_backend(ctx,forced) }
+   if forced == "pipewire" { return _connect_backend(ctx, "pipewire") }
    if forced == "pulse" { return _connect_backend(ctx, "pulse") } elif forced == "alsa" {
       return _connect_backend(ctx, "alsa")
    } elif forced == "jack" {
@@ -193,6 +213,9 @@ fn outstream_open(any stream, int format, int sample_rate, int channels, ?fnptr 
    elif backend == 2 { opened = audio_alsa.stream_open(stream) }
    elif backend == 4 { opened = audio_jack.stream_open(stream) }
    elif backend == 3 { opened = audio_winmm.stream_open(stream) }
+   elif backend == 5 { opened = audio_pipewire.stream_open(stream) }
+   elif backend == 6 { opened=audio_coreaudio.stream_open(stream) }
+   elif backend == 7 { opened=audio_wasapi.stream_open(stream) }
    if opened { opened = opened.set("backend", backend) }
    return opened
 }
@@ -207,6 +230,9 @@ fn outstream_start(any stream) bool {
    elif b == 2 { ok = audio_alsa.stream_start(stream) }
    elif b == 4 { ok = audio_jack.stream_start(stream) }
    elif b == 3 { ok = audio_winmm.stream_start(stream) }
+   elif b == 5 { ok = audio_pipewire.stream_start(stream) }
+   elif b == 6 { ok=audio_coreaudio.stream_start(stream) }
+   elif b == 7 { ok=audio_wasapi.stream_start(stream) }
    if ok { stream = stream.set("running", true) }
    ok
 }
@@ -220,6 +246,9 @@ fn outstream_stop(any stream) any {
    elif b == 2 { audio_alsa.stream_stop(stream) }
    elif b == 4 { audio_jack.stream_stop(stream) }
    elif b == 3 { audio_winmm.stream_stop(stream) }
+   elif b == 5 { audio_pipewire.stream_stop(stream) }
+   elif b == 6 { audio_coreaudio.stream_stop(stream) }
+   elif b == 7 { audio_wasapi.stream_stop(stream) }
    stream = stream.set("running", false)
 }
 
@@ -244,6 +273,15 @@ fn outstream_write(any stream, any buf, int bytes) bool {
       return audio_jack.write(handle, buf, nbytes / frame_bytes, frame_bytes)
    }
    elif b == 3 { return audio_winmm.write(handle, buf, nbytes) }
+   elif b == 5 {
+      def int stride=_stream_frame_bytes(stream)
+      return stride>0 && nbytes%stride==0 && audio_pipewire.write(handle,buf,nbytes/stride,stride)
+   }
+   elif b == 6 { return audio_coreaudio.write(handle,buf,nbytes) }
+   elif b == 7 {
+      def int stride=_stream_frame_bytes(stream)
+      return stride>0 && nbytes%stride==0 && audio_wasapi.write(handle,buf,nbytes/stride,stride)
+   }
    false
 }
 
@@ -260,6 +298,9 @@ fn outstream_write_frames(dict stream, any buf, int frames) bool {
    elif b == 2 { return audio_alsa.write(handle, buf, frames, frame_bytes) }
    elif b == 4 { return audio_jack.write(handle, buf, frames, frame_bytes) }
    elif b == 3 { return audio_winmm.write(handle, buf, bytes) }
+   elif b == 5 { return audio_pipewire.write(handle,buf,frames,frame_bytes) }
+   elif b == 6 { return audio_coreaudio.write(handle,buf,bytes) }
+   elif b == 7 { return audio_wasapi.write(handle,buf,frames,frame_bytes) }
    false
 }
 

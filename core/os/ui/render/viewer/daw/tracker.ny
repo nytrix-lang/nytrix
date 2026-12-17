@@ -10,6 +10,7 @@ use core.os.ui.render.viewer.gui as gui
 use core.os.ui.window.consts as key
 
 def list names=["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"]
+
 fn pitch_name(int note) str { names.get(note%12,"?")+to_str(int(note/12)-1) }
 
 fn style(str role,str ink) dict {
@@ -106,7 +107,7 @@ fn draw(dict s,f64 scale) {
    def int first=(cursor/16)*16
    def int rows=min(count-first,16)
    def tracks=song["tracks"]
-   s["write"]=gui.toggle("write","Step input",s.get("write",true))
+   s["write"]=gui.toggle("write","Input",s.get("write",true))
    gui.same_line()
    s["advance"]=gui.drag_int("advance","Advance",int(s.get("advance",1)),0.2,0,8,115.0*scale)
    gui.same_line()
@@ -224,7 +225,6 @@ fn tools(dict s,dict track,int clip,int count,f64 scale,bool expanded=false) {
    }
    def code=tl.command(op,value)
    if code>=0 && code!=cmd { commands[int(pos)]=int(code) session.edit(s) }
-
    def compact=gui.remaining_w()<605.0*scale
    if gui.button("copyNotes","Copy",68.0*scale) { _action(s,"copy") }
    gui.same_line()

@@ -5,9 +5,11 @@
 ;; - core.os.ui.render.dump
 module core.os.ui.render.viewer.engine.overlay(init, prepare_pass, fps_skip_reuse, draw_fps, draw_backdrop, draw_crosshair_pixels, draw_crosshair)
 use core
+use core.os.ui.render.viewer.gui as gui
 use core.os.ui.render as gfx
 use core.os.ui.render.matrix as rmat
 
+mut int _colors_revision = -1
 mut _cached_fps = -1
 mut _cached_fps_str = ""
 mut f64 _cached_fps_w = 0.0
@@ -25,14 +27,22 @@ fn init() bool {
    _cached_fps = -1
    _cached_fps_str = ""
    _refresh_frames = 0
-   _color_diag_bg = gfx.color_pack(0.0, 0.0, 0.0, 1.0)
-   _color_diag_bar = gfx.color_pack(0.64, 0.86, 0.84, 0.48)
-   _color_fps_g = gfx.color_pack(0.1, 1.0, 0.4, 0.9)
-   _color_fps_w = gfx.color_pack(1.0, 0.7, 0.0, 0.9)
-   _color_fps_b = gfx.color_pack(1.0, 0.2, 0.1, 1.0)
-   _color_cross_c = gfx.color_pack(1.0, 1.0, 1.0, 0.7)
-   _color_cross_o = gfx.color_pack(1.0, 1.0, 1.0, 0.4)
+   _colors_revision = -1
    true
+}
+
+fn _theme_colors() {
+   def int revision=gui.theme_revision()
+   if revision==_colors_revision { return }
+   _color_diag_bg = gui.theme_color_u32("popup",1.0)
+   _color_diag_bar = gui.theme_color_u32("accent",0.48)
+   _color_fps_g = gui.theme_color_u32("ok",0.9)
+   _color_fps_w = gui.theme_color_u32("warn",0.9)
+   _color_fps_b = gui.theme_color_u32("danger",1.0)
+   _color_cross_c = gui.theme_color_u32("text",0.7)
+   _color_cross_o = gui.theme_color_u32("text",0.4)
+   _colors_revision = revision
+   _refresh_frames = 8
 }
 
 fn prepare_pass(f64 win_w, f64 win_h, any model_matrix) bool {
@@ -46,12 +56,14 @@ fn prepare_pass(f64 win_w, f64 win_h, any model_matrix) bool {
 
 fn fps_skip_reuse(bool reuse_color, int fps_value) bool {
    "Returns whether cached FPS text/color can be reused."
+   _theme_colors()
    reuse_color && fps_value == _cached_fps && _refresh_frames <= 0
 }
 
 fn draw_fps(int font, int fps_value, bool reuse_color=false) bool {
    "Draws the compact FPS badge."
    if !font { return false }
+   _theme_colors()
    def fv = int(fps_value)
    if fv != _cached_fps {
       _cached_fps = fv
@@ -73,12 +85,13 @@ fn draw_fps(int font, int fps_value, bool reuse_color=false) bool {
 
 fn draw_backdrop(f64 ww, f64 wh, f64 alpha=0.86) bool {
    "Draws a full-window translucent backdrop."
-   gfx.draw_rect_fast(0.0, 0.0, float(ww), float(wh), gfx.color_pack(0.0, 0.0, 0.0, alpha))
+   gfx.draw_rect_fast(0.0, 0.0, float(ww), float(wh), gui.theme_color_u32("bg_canvas",alpha))
    true
 }
 
 fn draw_crosshair_pixels(f64 ww, f64 wh) bool {
    "Draws the pixel fallback crosshair."
+   _theme_colors()
    mut ix = int(float(ww) * 0.5)
    mut iy = int(float(wh) * 0.5)
    ix -= 1

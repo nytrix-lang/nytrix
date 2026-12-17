@@ -5,6 +5,7 @@
 ;; - core.os.ui.render.viewer.gui
 module core.os.ui.render.viewer.engine.panels(console_body, probe_body, workspace_body, profiler_body, gallery_body)
 use core
+use core.os.ui.window.consts (KEY_ENTER)
 use core.str as str
 use core.math (clamp, max, min, sin)
 use core.os.ui.render.viewer.gui as gui
@@ -42,19 +43,24 @@ fn _severity(str line) int {
 
 fn console_body(input, history) dict {
    "Runs the console body operation."
-   gui.text_colored("Integrated Console", gui.theme_color("text_dim"))
-   mut next_input = gui.input_text("console_cmd", "Command", input, "help, load Lantern, autofit, lookat, snapshot...")
-   if gui.button("console_run", "Run", 82.0) {
-      def cmd_line = str.strip(next_input)
-      if cmd_line.len > 0 { return _action("command", "", cmd_line) }
-   }
-   gui.same_line()
-   if gui.button("console_help", "Help", 82.0) { return _action("command", next_input, "help") }
-   gui.same_line()
-   if gui.button("console_clear", "Clear", 82.0) { return _action("clear", next_input) }
-   if gui.button("console_fit", "Autofit", 88.0) { return _action("fit", next_input) }
-   gui.same_line()
-   if gui.button("console_lookat", "Look At", 88.0) { return _action("lookat", next_input) }
+   def f64 scale=gui.scale()
+   def f64 gap=4.0*scale
+   def f64 room=gui.remaining_w()
+   def int cols=max(1,min(5,int((room+gap)/(82.0*scale+gap))))
+   def f64 width=min(96.0*scale,(room-gap*float(cols-1))/float(cols))
+   def bool submit=str.endswith(gui.focused_id(),"::console_cmd") && gui.key_pressed(KEY_ENTER)
+   def str next_input=gui.input_text("console_cmd","Command",input,"Type help for available commands")
+   def bool run=gui.button("console_run","Run",width)
+   def str line=str.strip(next_input)
+   if (run || submit) && line!="" { return _action("command","",line) }
+   if 1%cols!=0 { gui.same_line(gap) }
+   if gui.button("console_help","Help",width) { return _action("command",next_input,"help") }
+   if 2%cols!=0 { gui.same_line(gap) }
+   if gui.button("console_clear","Clear",width) { return _action("clear",next_input) }
+   if 3%cols!=0 { gui.same_line(gap) }
+   if gui.button("console_fit","Frame",width) { return _action("fit",next_input) }
+   if 4%cols!=0 { gui.same_line(gap) }
+   if gui.button("console_lookat","Look at",width) { return _action("lookat",next_input) }
    gui.separator()
    _log_level = gui.combo_box("log_severity", "Show", ["All", "Info", "Warning", "Error"], _log_level)
    def lines = is_list(history) ? history : []
@@ -110,9 +116,9 @@ fn probe_body(state) dict {
       " h=" + to_str(rect_h))
    gui.text("scene: " + scene)
    gui.text("fps: " + to_str(fps))
-   gui.stat_card("probe_hover_card", "Hover", hovered, "active " + active, card_w, 64.0, [0.58, 0.86, 1.0, 1.0])
+   gui.stat_card("probe_hover_card", "Hover", hovered, "active " + active, card_w, 64.0, gui.theme_color("accent"))
    gui.same_line()
-   gui.stat_card("probe_focus_card", "Focus", focused, layout_name, card_w, 64.0, [0.34, 0.88, 0.52, 1.0])
+   gui.stat_card("probe_focus_card", "Focus", focused, layout_name, card_w, 64.0, gui.theme_color("ok"))
    if probe_w >= 560.0 {
       gui.same_line()
       gui.stat_card("probe_frame_card", "Frame", f"{last_frame_ms:.2f}ms", to_str(int(fps)) + " fps", card_w, 64.0, gui.theme_color("text_dim"))
@@ -134,26 +140,26 @@ fn workspace_body(f64 canvas_h, f64 grid, int major, f64 cam_x, f64 cam_y, f64 c
    mut out_major = gui.slider_int("workspace_major", "Major Step", int(major), 2, 8)
    gui.text_colored("Grid " + f"{out_grid:.0f}px" + "   Major " + to_str(out_major) +
       "   Camera(" + f"{float(cam_x):.1f}" + ", " + f"{float(cam_y):.1f}" + ", " + f"{float(cam_z):.1f}" + ")",
-      [0.68, 0.68, 0.68, 1.0])
+      gui.theme_color("text_dim"))
    def rect = gui.grid_canvas("workspace_canvas", "Viewport overlay grid", 0.0, float(canvas_h), out_grid, out_major)
    def rx, ry, rw, rh = float(rect.get(0, 0.0)), float(rect.get(1, 0.0)), float(rect.get(2, 0.0)), float(rect.get(3, 0.0))
    def cx, cy = rx + rw * 0.5, ry + rh * 0.5
    render.draw_line_2d(cx, ry, cx, ry + rh, gui.theme_color_alpha("text_dim", 0.9), 1.5)
    render.draw_line_2d(rx, cy, rx + rw, cy, gui.theme_color_alpha("text_dim", 0.9), 1.5)
-   render.draw_rect_fast(cx - 3.0, cy - 3.0, 6.0, 6.0, render.color_pack(0.78, 0.78, 0.78, 0.90))
-   render.draw_rect_fast(rx + 14.0, ry + 14.0, max(24.0, rw - 28.0), max(24.0, rh - 28.0), render.color_pack(0.00, 0.00, 0.00, 0.18))
+   render.draw_rect_fast(cx - 3.0, cy - 3.0, 6.0, 6.0, gui.theme_color_u32("accent",0.9))
+   render.draw_rect_fast(rx + 14.0, ry + 14.0, max(24.0, rw - 28.0), max(24.0, rh - 28.0), gui.theme_color_u32("bg_canvas",0.18))
    def node_w, node_h = clamp(rw * 0.18, 118.0, 180.0), 44.0
    def n1x, n1y = rx + rw * 0.18, ry + rh * 0.28
    def n2x, n2y = rx + rw * 0.42, min(ry + rh - node_h - 18.0, cy + 26.0)
    def n3x, n3y = rx + rw * 0.66, ry + rh * 0.34
    render.draw_line_2d(n1x + node_w, n1y + node_h * 0.5, n2x, n2y + node_h * 0.5, gui.theme_color_alpha("text_dim", 0.34), 2.0)
    render.draw_line_2d(n2x + node_w, n2y + node_h * 0.5, n3x, n3y + node_h * 0.5, gui.theme_color_alpha("text_dim", 0.34), 2.0)
-   render.draw_rect_fast(n1x, n1y, node_w, node_h, render.color_pack(0.000, 0.000, 0.000, 0.78))
-   render.draw_rect_fast(n2x, n2y, node_w, node_h, render.color_pack(0.000, 0.000, 0.000, 0.78))
-   render.draw_rect_fast(n3x, n3y, node_w, node_h, render.color_pack(0.000, 0.000, 0.000, 0.78))
-   render.draw_rect_fast(n1x, n1y, node_w, 2.0, render.color_pack(0.78, 0.78, 0.78, 0.66))
-   render.draw_rect_fast(n2x, n2y, node_w, 2.0, render.color_pack(0.64, 0.64, 0.64, 0.64))
-   render.draw_rect_fast(n3x, n3y, node_w, 2.0, render.color_pack(0.86, 0.86, 0.86, 0.62))
+   render.draw_rect_fast(n1x, n1y, node_w, node_h, gui.theme_color_u32("popup",0.78))
+   render.draw_rect_fast(n2x, n2y, node_w, node_h, gui.theme_color_u32("popup",0.78))
+   render.draw_rect_fast(n3x, n3y, node_w, node_h, gui.theme_color_u32("popup",0.78))
+   render.draw_rect_fast(n1x, n1y, node_w, 2.0, gui.theme_color_u32("text",0.66))
+   render.draw_rect_fast(n2x, n2y, node_w, 2.0, gui.theme_color_u32("text_dim",0.64))
+   render.draw_rect_fast(n3x, n3y, node_w, 2.0, gui.theme_color_u32("accent",0.62))
    render.draw_text(font, "Camera", n1x + 10.0, n1y + 12.0, gui.theme_color_alpha("text", 0.94))
    render.draw_text(font, "Selection", n2x + 10.0, n2y + 12.0, gui.theme_color_alpha("text_dim", 0.94))
    render.draw_text(font, "Inspector", n3x + 10.0, n3y + 12.0, gui.theme_color_alpha("text", 0.92))
@@ -191,11 +197,11 @@ fn _profiler_breakdown(p, mini_w) int {
    gui.same_line()
    gui.stat_card("prof_ui_card", "UI", f"{last_ui:.2f}ms", "avg " + f"{avg_ui:.2f}ms", mini_w, 72.0, gui.theme_color("text"))
    gui.same_line()
-   gui.stat_card("prof_events_card", "Events", f"{last_events:.2f}ms", "input dispatch", mini_w, 72.0, [0.80, 0.78, 0.70, 1.0])
+   gui.stat_card("prof_events_card", "Events", f"{last_events:.2f}ms", "input dispatch", mini_w, 72.0, gui.theme_color("warn"))
    gui.same_line()
-   gui.stat_card("prof_gui_prep_card", "GUI prep", f"{last_gui_prep:.2f}ms", "layout + input", mini_w, 72.0, [0.72, 0.82, 0.78, 1.0])
+   gui.stat_card("prof_gui_prep_card", "GUI prep", f"{last_gui_prep:.2f}ms", "layout + input", mini_w, 72.0, gui.theme_color("ok"))
    gui.same_line()
-   gui.stat_card("prof_sim_card", "Simulation", f"{last_sim:.2f}ms", "app update", mini_w, 72.0, [0.78, 0.76, 0.88, 1.0])
+   gui.stat_card("prof_sim_card", "Simulation", f"{last_sim:.2f}ms", "app update", mini_w, 72.0, gui.theme_color("accent"))
    gui.progress_bar("frame_budget", clamp(last_frame / 16.667, 0.0, 1.0), "16.67ms frame budget")
    gui.progress_bar("draw_budget", clamp(last_draw / 16.667, 0.0, 1.0), "Draw share")
    0
@@ -252,7 +258,7 @@ fn _gallery_result(state, action="", progress=0.0) dict {
       "progress": progress,
       "float": float(state.get("float", 1.0)),
       "int": int(state.get("int", 0)),
-      "accent": state.get("accent", [0.72, 0.58, 0.96, 1.0]),
+      "accent": state.get("accent", gui.theme_color("accent")),
       "action": action
    }
 }
@@ -260,9 +266,9 @@ fn _gallery_result(state, action="", progress=0.0) dict {
 fn _gallery_basics(state, card_w, phase) dict {
    mut out = _gallery_result(state, "", 0.5 + 0.5 * sin(phase * 0.7))
    def items = state.get("context_items", ["Scene"])
-   gui.stat_card("gallery_ctx_card", "Context", _gallery_context_label(items, out.get("combo", 0)), "active widgets", card_w, 60.0, [0.72, 0.82, 0.86, 1.0])
+   gui.stat_card("gallery_ctx_card", "Context", _gallery_context_label(items, out.get("combo", 0)), "active widgets", card_w, 60.0, gui.theme_color("text"))
    gui.same_line()
-   gui.stat_card("gallery_state_card", "Mode", _gallery_mode_label(out.get("radio", 0)), bool(out.get("toggle_a", true)) ? "bloom on" : "bloom off", card_w, 60.0, [0.68, 0.82, 0.74, 1.0])
+   gui.stat_card("gallery_state_card", "Mode", _gallery_mode_label(out.get("radio", 0)), bool(out.get("toggle_a", true)) ? "bloom on" : "bloom off", card_w, 60.0, gui.theme_color("ok"))
    out["combo"] = gui.combo_box("demo_context", "Editor Context", items, int(out.get("combo", 0)), 0.0, 6)
    if gui.button("primary_btn", "Primary Button", 150.0) { out["action"] = "primary" }
    gui.same_line()
@@ -281,9 +287,9 @@ fn _gallery_metrics(state, card_w, compact, phase) dict {
    def rs = state.get("frame_stats", {})
    def fps = float(state.get("fps", 0.0))
    def last_frame_ms = float(state.get("last_frame_ms", 0.0))
-   gui.stat_card("gallery_metric_fps", "Frame", f"{last_frame_ms:.2f}ms", to_str(int(fps)) + " fps", card_w, 64.0, [0.58, 0.86, 1.0, 1.0])
+   gui.stat_card("gallery_metric_fps", "Frame", f"{last_frame_ms:.2f}ms", to_str(int(fps)) + " fps", card_w, 64.0, gui.theme_color("accent"))
    gui.same_line()
-   gui.stat_card("gallery_metric_draw", "Draws", to_str(_intv(rs.get("draws", 0))), _txt(state.get("renderer_hotspot", ""), "steady"), card_w, 64.0, [0.34, 0.88, 0.52, 1.0])
+   gui.stat_card("gallery_metric_draw", "Draws", to_str(_intv(rs.get("draws", 0))), _txt(state.get("renderer_hotspot", ""), "steady"), card_w, 64.0, gui.theme_color("ok"))
    if !compact {
       gui.same_line()
       gui.stat_card("gallery_metric_mem", "Budget", "streaming", "cache warm", card_w, 64.0, gui.theme_color("text_dim"))
@@ -301,9 +307,9 @@ fn _gallery_metrics(state, card_w, compact, phase) dict {
 
 fn _gallery_theme(state) dict {
    mut out = _gallery_result(state, "", float(state.get("progress", 0.0)))
-   out["accent"] = colorpicker.edit4("gallery_accent", "Accent Tuning", out.get("accent", [0.72, 0.58, 0.96, 1.0]), [0.72, 0.58, 0.96, 1.0])
-   gui.set_accent(out.get("accent", [0.72, 0.58, 0.96, 1.0]))
-   gui.text_colored("Immediate mode theme preview", out.get("accent", [0.72, 0.58, 0.96, 1.0]))
+   out["accent"] = colorpicker.edit4("gallery_accent", "Accent Tuning", out.get("accent", gui.theme_color("accent")), gui.theme_color("accent"))
+   gui.set_accent(out.get("accent", gui.theme_color("accent")))
+   gui.text_colored("Immediate mode theme preview", out.get("accent", gui.theme_color("accent")))
    out
 }
 

@@ -494,6 +494,12 @@ fn gltf_anim_apply_uv_pointer_override(any out, any mesh, any slab, str slot, st
    [out, mesh, true]
 }
 
+fn _anim_pointer_material_idx(any v) int {
+   if is_int(v) { return int(v) }
+   if is_str(v) { return core.str.parse_int(to_str(v), 10) }
+   -2
+}
+
 fn gltf_anim_apply_material_pointer_overrides(any part, any ptr_overrides) any {
    "Applies KHR_animation_pointer material overrides to a CPU render part/material slab."
    if !is_dict(part) || !is_list(ptr_overrides) || ptr_overrides.len == 0 { return part }
@@ -511,7 +517,7 @@ fn gltf_anim_apply_material_pointer_overrides(any part, any ptr_overrides) any {
    def overrides_n = ptr_overrides.len
    while oi < overrides_n {
       def pr = ptr_overrides.get(oi, 0)
-      if is_dict(pr) && int(pr.get("material", -2)) == mat_idx {
+      if is_dict(pr) && _anim_pointer_material_idx(pr.get("material", -2)) == mat_idx {
          def kind = to_str(pr.get("kind", ""))
          def kind_code = comptime match GltfAnimPointerKind(kind, 0)
          def val = pr.get("value", [])

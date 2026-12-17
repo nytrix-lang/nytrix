@@ -96,7 +96,7 @@ fn draw_gallery(any state) dict {
             "tab": st.get("tab", 0), "context_items": st.get("context_items", []), "combo": st.get("combo", 0),
             "radio": st.get("radio", 0), "toggle_a": st.get("toggle_a", true), "toggle_b": st.get("toggle_b", false),
             "progress": st.get("progress", 0.25), "float": st.get("float", 1.0), "int": st.get("int", 0),
-            "accent": st.get("accent", [0.86, 0.86, 0.86, 0.96]), "phase": st.get("phase", 0.0),
+            "accent": st.get("accent", gui.theme_color("accent")), "phase": st.get("phase", 0.0),
             "card_w": ui_app.app_card_w("widget_gallery", compact ? 2 : 3, 8.0, 104.0), "compact": compact,
             "frame_stats": st.get("frame_stats", dict(0)), "renderer_hotspot": st.get("renderer_hotspot", ""),
             "last_frame_ms": st.get("last_frame_ms", 0.0), "last_draw_ms": st.get("last_draw_ms", 0.0),

@@ -82,10 +82,10 @@ fn _gltf_pack_skin_sidecars(dict g, any data, int joints_acc_idx, int weights_ac
    while vi < use_count {
       def joff, woff = vi * joints_stride, vi * weights_stride
       mut sj0 = 0
-      mut sw0 = 0.0
-      mut sw1 = 0.0
-      mut sw2 = 0.0
-      mut sw3 = 0.0
+      mut f64 sw0 = 0.0
+      mut f64 sw1 = 0.0
+      mut f64 sw2 = 0.0
+      mut f64 sw3 = 0.0
       mut k = 0
       while k < 4 {
          mut jv = 0
@@ -100,7 +100,7 @@ fn _gltf_pack_skin_sidecars(dict g, any data, int joints_acc_idx, int weights_ac
          }
          store32(joints_sidecar, int(jv), vi * 16 + k * 4)
          if k == 0 { sj0 = int(jv) }
-         def wv = shr._gltf_read_f32_acc(
+         def f64 wv = shr._gltf_read_f32_acc(
             weights_ptr,
             woff + k * max(1, shr._gltf_comp_size(weights_comp)),
             weights_comp,
@@ -280,6 +280,7 @@ fn _gltf_skin_f64_bad(f64 v) bool {
    v != v || v > 1000000.0 || v < -1000000.0
 }
 
+@jit
 fn _gltf_apply_skinning_slab(ptr vptr, ptr bind_vptr, ptr joints_ptr, ptr weights_ptr, int vcnt, ptr skin_slab, int mat_count, bool copy_static_attrs=true) bool {
    if !vptr || !bind_vptr || !joints_ptr || !weights_ptr || !skin_slab || vcnt <= 0 || mat_count <= 0 { return false }
    ;; The whole vertex record only needs to be copied once: UVs, color,
@@ -290,39 +291,39 @@ fn _gltf_apply_skinning_slab(ptr vptr, ptr bind_vptr, ptr joints_ptr, ptr weight
    mut vi = 0
    while vi < vcnt {
       def boff = vi * shr._GLTF_VTX_STRIDE
-      def px = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_X)
-      def py = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_Y)
-      def pz = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_Z)
-      def nx0 = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_NX)
-      def ny0 = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_NY)
-      def nz0 = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_NZ)
+      def f64 px = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_X)
+      def f64 py = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_Y)
+      def f64 pz = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_Z)
+      def f64 nx0 = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_NX)
+      def f64 ny0 = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_NY)
+      def f64 nz0 = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_NZ)
       def has_norm = (nx0 * nx0 + ny0 * ny0 + nz0 * nz0) > 0.000001
       def side_off = vi * 16
       def j0 = int(load32(joints_ptr, side_off + 0))
       def j1 = int(load32(joints_ptr, side_off + 4))
       def j2 = int(load32(joints_ptr, side_off + 8))
       def j3 = int(load32(joints_ptr, side_off + 12))
-      def w0 = load32_f32(weights_ptr, side_off + 0)
-      def w1 = load32_f32(weights_ptr, side_off + 4)
-      def w2 = load32_f32(weights_ptr, side_off + 8)
-      def w3 = load32_f32(weights_ptr, side_off + 12)
+      def f64 w0 = load32_f32(weights_ptr, side_off + 0)
+      def f64 w1 = load32_f32(weights_ptr, side_off + 4)
+      def f64 w2 = load32_f32(weights_ptr, side_off + 8)
+      def f64 w3 = load32_f32(weights_ptr, side_off + 12)
       def use0 = w0 > 0.000001 && j0 >= 0 && j0 < mat_count
       def use1 = w1 > 0.000001 && j1 >= 0 && j1 < mat_count
       def use2 = w2 > 0.000001 && j2 >= 0 && j2 < mat_count
       def use3 = w3 > 0.000001 && j3 >= 0 && j3 < mat_count
-      def ew0 = use0 ? w0 : 0.0
-      def ew1 = use1 ? w1 : 0.0
-      def ew2 = use2 ? w2 : 0.0
-      def ew3 = use3 ? w3 : 0.0
-      def wsum = ew0 + ew1 + ew2 + ew3
+      def f64 ew0 = use0 ? w0 : 0.0
+      def f64 ew1 = use1 ? w1 : 0.0
+      def f64 ew2 = use2 ? w2 : 0.0
+      def f64 ew3 = use3 ? w3 : 0.0
+      def f64 wsum = ew0 + ew1 + ew2 + ew3
       if wsum > 0.000001 {
-         def inv_w = 1.0 / wsum
-         mut sx = 0.0
-         mut sy = 0.0
-         mut sz = 0.0
-         mut snx = 0.0
-         mut sny = 0.0
-         mut snz = 0.0
+         def f64 inv_w = 1.0 / wsum
+         mut f64 sx = 0.0
+         mut f64 sy = 0.0
+         mut f64 sz = 0.0
+         mut f64 snx = 0.0
+         mut f64 sny = 0.0
+         mut f64 snz = 0.0
          if use0 {
             def mb = j0 * 64
             sx += ew0 * (load32_f32(skin_slab, mb + 0) * px + load32_f32(skin_slab, mb + 16) * py + load32_f32(skin_slab, mb + 32) * pz + load32_f32(skin_slab, mb + 48))
@@ -383,9 +384,9 @@ fn _gltf_apply_skinning_slab(ptr vptr, ptr bind_vptr, ptr joints_ptr, ptr weight
             snx *= inv_w
             sny *= inv_w
             snz *= inv_w
-            def nl = sqrt(snx * snx + sny * sny + snz * snz)
+            def f64 nl = sqrt(snx * snx + sny * sny + snz * snz)
             if nl > 0.000001 && !_gltf_skin_f64_bad(nl) {
-               def inv_n = 1.0 / nl
+               def f64 inv_n = 1.0 / nl
                store32_f32(vptr, snx * inv_n, boff + shr._GLTF_VTX_OFF_NX)
                store32_f32(vptr, sny * inv_n, boff + shr._GLTF_VTX_OFF_NY)
                store32_f32(vptr, snz * inv_n, boff + shr._GLTF_VTX_OFF_NZ)
@@ -410,6 +411,7 @@ fn _gltf_apply_skinning_slab(ptr vptr, ptr bind_vptr, ptr joints_ptr, ptr weight
    true
 }
 
+@jit
 fn _gltf_apply_skinning_slab_single(ptr vptr, ptr bind_vptr, ptr joints_ptr, ptr weights_ptr, int vcnt, ptr skin_slab, int mat_count, bool copy_static_attrs=true) bool {
    if !vptr || !bind_vptr || !joints_ptr || !weights_ptr || !skin_slab || vcnt <= 0 || mat_count <= 0 { return false }
    if copy_static_attrs { memcpy(vptr, bind_vptr, vcnt * shr._GLTF_VTX_STRIDE) }
@@ -418,27 +420,27 @@ fn _gltf_apply_skinning_slab_single(ptr vptr, ptr bind_vptr, ptr joints_ptr, ptr
       def boff = vi * shr._GLTF_VTX_STRIDE
       def side_off = vi * 16
       def j0 = int(load32(joints_ptr, side_off))
-      def w0 = load32_f32(weights_ptr, side_off)
-      def px = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_X)
-      def py = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_Y)
-      def pz = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_Z)
+      def f64 w0 = load32_f32(weights_ptr, side_off)
+      def f64 px = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_X)
+      def f64 py = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_Y)
+      def f64 pz = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_Z)
       if j0 >= 0 && j0 < mat_count && w0 > 0.000001 {
          def mb = j0 * 64
-         def m00 = load32_f32(skin_slab, mb + 0)
-         def m01 = load32_f32(skin_slab, mb + 4)
-         def m02 = load32_f32(skin_slab, mb + 8)
-         def m10 = load32_f32(skin_slab, mb + 16)
-         def m11 = load32_f32(skin_slab, mb + 20)
-         def m12 = load32_f32(skin_slab, mb + 24)
-         def m20 = load32_f32(skin_slab, mb + 32)
-         def m21 = load32_f32(skin_slab, mb + 36)
-         def m22 = load32_f32(skin_slab, mb + 40)
-         def m30 = load32_f32(skin_slab, mb + 48)
-         def m31 = load32_f32(skin_slab, mb + 52)
-         def m32 = load32_f32(skin_slab, mb + 56)
-         def sx = m00 * px + m10 * py + m20 * pz + m30
-         def sy = m01 * px + m11 * py + m21 * pz + m31
-         def sz = m02 * px + m12 * py + m22 * pz + m32
+         def f64 m00 = load32_f32(skin_slab, mb + 0)
+         def f64 m01 = load32_f32(skin_slab, mb + 4)
+         def f64 m02 = load32_f32(skin_slab, mb + 8)
+         def f64 m10 = load32_f32(skin_slab, mb + 16)
+         def f64 m11 = load32_f32(skin_slab, mb + 20)
+         def f64 m12 = load32_f32(skin_slab, mb + 24)
+         def f64 m20 = load32_f32(skin_slab, mb + 32)
+         def f64 m21 = load32_f32(skin_slab, mb + 36)
+         def f64 m22 = load32_f32(skin_slab, mb + 40)
+         def f64 m30 = load32_f32(skin_slab, mb + 48)
+         def f64 m31 = load32_f32(skin_slab, mb + 52)
+         def f64 m32 = load32_f32(skin_slab, mb + 56)
+         def f64 sx = m00 * px + m10 * py + m20 * pz + m30
+         def f64 sy = m01 * px + m11 * py + m21 * pz + m31
+         def f64 sz = m02 * px + m12 * py + m22 * pz + m32
          if _gltf_skin_f64_bad(sx) || _gltf_skin_f64_bad(sy) || _gltf_skin_f64_bad(sz) {
             store32_f32(vptr, px, boff + shr._GLTF_VTX_OFF_X)
             store32_f32(vptr, py, boff + shr._GLTF_VTX_OFF_Y)
@@ -448,16 +450,16 @@ fn _gltf_apply_skinning_slab_single(ptr vptr, ptr bind_vptr, ptr joints_ptr, ptr
             store32_f32(vptr, sy, boff + shr._GLTF_VTX_OFF_Y)
             store32_f32(vptr, sz, boff + shr._GLTF_VTX_OFF_Z)
          }
-         def nx0 = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_NX)
-         def ny0 = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_NY)
-         def nz0 = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_NZ)
+         def f64 nx0 = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_NX)
+         def f64 ny0 = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_NY)
+         def f64 nz0 = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_NZ)
          if (nx0 * nx0 + ny0 * ny0 + nz0 * nz0) > 0.000001 {
-            def snx = m00 * nx0 + m10 * ny0 + m20 * nz0
-            def sny = m01 * nx0 + m11 * ny0 + m21 * nz0
-            def snz = m02 * nx0 + m12 * ny0 + m22 * nz0
-            def nl = sqrt(snx * snx + sny * sny + snz * snz)
+            def f64 snx = m00 * nx0 + m10 * ny0 + m20 * nz0
+            def f64 sny = m01 * nx0 + m11 * ny0 + m21 * nz0
+            def f64 snz = m02 * nx0 + m12 * ny0 + m22 * nz0
+            def f64 nl = sqrt(snx * snx + sny * sny + snz * snz)
             if nl > 0.000001 && !_gltf_skin_f64_bad(nl) {
-               def inv_n = 1.0 / nl
+               def f64 inv_n = 1.0 / nl
                store32_f32(vptr, snx * inv_n, boff + shr._GLTF_VTX_OFF_NX)
                store32_f32(vptr, sny * inv_n, boff + shr._GLTF_VTX_OFF_NY)
                store32_f32(vptr, snz * inv_n, boff + shr._GLTF_VTX_OFF_NZ)
@@ -579,6 +581,12 @@ fn _gltf_apply_skinning_fallback(
    part
 }
 
+mut int _sk_rec_ns = 0
+mut int _sk_loop_ns = 0
+mut int _sk_calls = 0
+mut int _sk_verts = 0
+mut int _sk_single = 0
+
 fn gltf_apply_skinning(any part, any gltf_data, any node_world_mats, any skin_mats_cache=0) any {
    "Applies CPU skinning in-place to a loaded part if it carries skin sidecars."
    if !is_dict(part) || !is_dict(gltf_data) || !is_dict(node_world_mats) { return part }
@@ -596,18 +604,36 @@ fn gltf_apply_skinning(any part, any gltf_data, any node_world_mats, any skin_ma
    mut mesh_bind_world = node_idx >= 0 ? node_world_mats.get(node_idx, part.get("model", 0)) : part.get("model", 0)
    if !is_list(mesh_bind_world)|| mesh_bind_world.len < 16 { mesh_bind_world = part.get("skin_mesh_bind_world", part.get("model", 0)) }
    if !is_dict(skin_mats_cache) { skin_mats_cache = dict(4) }
+   def sk_on = core.common.env_truthy("NY_UI_PERF_TEST")
+   def sk_t0 = sk_on ? ticks() : 0
    def skin_rec = _gltf_skin_mats_cache_record(gltf_data, skin_idx, node_world_mats, mesh_bind_world, skin_mats_cache)
+   if sk_on { _sk_rec_ns += ticks() - sk_t0 }
    mut list skin_mats = is_list(skin_rec) ? skin_rec.get(0, 0) : []
    def skin_slab = is_list(skin_rec) ? skin_rec.get(1, 0) : 0
    def skin_mat_count = is_list(skin_rec) ? int(skin_rec.get(2, 0)) : 0
    if skin_slab && skin_mat_count > 0 && !shr._gltf_skin_raw_off_enabled() {
       def copy_static_attrs = !bool(part.get("skin_static_attrs_ready", false)) || bool(part.get("skin_force_static_copy", false)) || int(part.get("morph_target_count", 0)) > 0
+      def sk_t1 = sk_on ? ticks() : 0
       if bool(part.get("skin_single_influence", false)) {
          _gltf_apply_skinning_slab_single(vptr, bind_vptr, joints_ptr, weights_ptr, vcnt, skin_slab, skin_mat_count, copy_static_attrs)
+         if sk_on { _sk_single += 1 }
       } else {
          _gltf_apply_skinning_slab(vptr, bind_vptr, joints_ptr, weights_ptr, vcnt, skin_slab, skin_mat_count, copy_static_attrs)
       }
       if copy_static_attrs && int(part.get("morph_target_count", 0)) <= 0 { part["skin_static_attrs_ready"] = true }
+      if sk_on {
+         _sk_loop_ns += ticks() - sk_t1
+         _sk_calls += 1
+         _sk_verts += vcnt
+         if _sk_calls >= 48 {
+            print("[skprof] calls=" + to_str(_sk_calls) + " single=" + to_str(_sk_single) +
+               " verts=" + to_str(_sk_verts) +
+               " rec_us=" + to_str(float(_sk_rec_ns) / 1000.0 / float(_sk_calls)) +
+               " loop_us=" + to_str(float(_sk_loop_ns) / 1000.0 / float(_sk_calls)) +
+               " vert_us=" + to_str(float(_sk_loop_ns) / 1000.0 / float(_sk_verts)))
+            _sk_rec_ns, _sk_loop_ns, _sk_calls, _sk_verts, _sk_single = 0, 0, 0, 0, 0
+         }
+      }
       return part
    }
    if !is_list(skin_mats) || skin_mats.len == 0 { return part }
@@ -800,6 +826,7 @@ fn _gltf_read_anim_tuple(any data, any output_res, int idx, int n_comp, bool pac
    _gltf_read_acc_components(data, output_res, idx, n_comp)
 }
 
+@jit
 fn _gltf_clamp01(f64 t) f64 {
    if is_nan(t) || is_inf(t) { return 0.0 }
    if t < 0.0 { return 0.0 }
@@ -812,24 +839,26 @@ fn _gltf_anim_interp_mode(any raw) str {
    mode.len > 0 ? mode : "LINEAR"
 }
 
+@jit
 fn _gltf_anim_alpha(f64 time_sec, f64 t_lo, f64 t_hi) f64 {
    ;; Keep this math explicitly floating-point.  A regression made the
    ;; bracket alpha collapse to 0/1 on some runtime paths, which made
    ;; LINEAR AnimatedCube look exactly like STEP/keyframe snapping.
-   def lo_f = float(t_lo)
-   def hi_f = float(t_hi)
-   def dt = hi_f - lo_f
+   def f64 lo_f = t_lo
+   def f64 hi_f = t_hi
+   def f64 dt = hi_f - lo_f
    if is_nan(dt) || is_inf(dt) || dt <= 0.00000001 { return 0.0 }
-   _gltf_clamp01((float(time_sec) - lo_f) / dt)
+   _gltf_clamp01((time_sec - lo_f) / dt)
 }
 
 fn _gltf_lerp_vec(list a, list b, f64 t, int n) list {
-   def tc = _gltf_clamp01(t)
+   def f64 tc = _gltf_clamp01(t)
    mut out = list(max(0, n))
    if n > 0 { __list_set_len(out, n) }
    mut i = 0
    while i < n {
-      def av, bv = 0.0 + a.get(i, 0.0), 0.0 + b.get(i, 0.0)
+      def f64 av = float(a.get(i, 0.0))
+      def f64 bv = float(b.get(i, 0.0))
       out[i] = av + (bv - av) * tc
       i += 1
    }
@@ -837,49 +866,61 @@ fn _gltf_lerp_vec(list a, list b, f64 t, int n) list {
 }
 
 fn _gltf_nlerp_quat(list a, list b, f64 t) list {
-   def tc = _gltf_clamp01(t)
+   def f64 tc = _gltf_clamp01(t)
    ;; glTF LINEAR rotation interpolation for quaternions should take the
    ;; shortest arc and keep the result normalized.  This is used by both the
    ;; generic and fast animation samplers.
-   def ax, ay = 0.0 + a.get(0, 0.0), 0.0 + a.get(1, 0.0)
-   def az, aw = 0.0 + a.get(2, 0.0), 0.0 + a.get(3, 1.0)
-   mut bx, by = 0.0 + b.get(0, 0.0), 0.0 + b.get(1, 0.0)
-   mut bz, bw = 0.0 + b.get(2, 0.0), 0.0 + b.get(3, 1.0)
-   mut dot = ax * bx + ay * by + az * bz + aw * bw
+   def f64 ax = float(a.get(0, 0.0))
+   def f64 ay = float(a.get(1, 0.0))
+   def f64 az = float(a.get(2, 0.0))
+   def f64 aw = float(a.get(3, 1.0))
+   mut f64 bx = float(b.get(0, 0.0))
+   mut f64 by = float(b.get(1, 0.0))
+   mut f64 bz = float(b.get(2, 0.0))
+   mut f64 bw = float(b.get(3, 1.0))
+   mut f64 dot = ax * bx + ay * by + az * bz + aw * bw
    if dot < 0.0 {
-      bx, by = -bx, -by
-      bz, bw = -bz, -bw
+      bx = -bx
+      by = -by
+      bz = -bz
+      bw = -bw
       dot = 0.0 - dot
    }
    if dot > 0.9995 {
-      def rx, ry = ax + (bx - ax) * tc, ay + (by - ay) * tc
-      def rz, rw = az + (bz - az) * tc, aw + (bw - aw) * tc
-      def len2 = rx * rx + ry * ry + rz * rz + rw * rw
-      def inv_len = len2 > 0.000001 ? 1.0 / sqrt(len2) : 1.0
+      def f64 rx = ax + (bx - ax) * tc
+      def f64 ry = ay + (by - ay) * tc
+      def f64 rz = az + (bz - az) * tc
+      def f64 rw = aw + (bw - aw) * tc
+      def f64 len2 = rx * rx + ry * ry + rz * rz + rw * rw
+      def f64 inv_len = len2 > 0.000001 ? 1.0 / sqrt(len2) : 1.0
       return [rx * inv_len, ry * inv_len, rz * inv_len, rw * inv_len]
    }
    if dot > 1.0 { dot = 1.0 }
-   def theta_0 = acos(dot)
-   def sin_theta_0 = sin(theta_0)
+   def f64 theta_0 = acos(dot)
+   def f64 sin_theta_0 = sin(theta_0)
    if abs(sin_theta_0) <= 0.000001 { return [ax, ay, az, aw] }
-   def theta = theta_0 * tc
-   def sin_theta = sin(theta)
-   def s0 = cos(theta) - dot * sin_theta / sin_theta_0
-   def s1 = sin_theta / sin_theta_0
-   def rx, ry = ax * s0 + bx * s1, ay * s0 + by * s1
-   def rz, rw = az * s0 + bz * s1, aw * s0 + bw * s1
-   def len2 = rx * rx + ry * ry + rz * rz + rw * rw
+   def f64 theta = theta_0 * tc
+   def f64 sin_theta = sin(theta)
+   def f64 s0 = cos(theta) - dot * sin_theta / sin_theta_0
+   def f64 s1 = sin_theta / sin_theta_0
+   def f64 rx = ax * s0 + bx * s1
+   def f64 ry = ay * s0 + by * s1
+   def f64 rz = az * s0 + bz * s1
+   def f64 rw = aw * s0 + bw * s1
+   def f64 len2 = rx * rx + ry * ry + rz * rz + rw * rw
    if len2 <= 0.000001 { return [0.0, 0.0, 0.0, 1.0] }
-   def inv_len = 1.0 / sqrt(len2)
+   def f64 inv_len = 1.0 / sqrt(len2)
    [rx * inv_len, ry * inv_len, rz * inv_len, rw * inv_len]
 }
 
 fn _gltf_normalize_quat(any q) list {
-   def x, y = 0.0 + q.get(0, 0.0), 0.0 + q.get(1, 0.0)
-   def z, w = 0.0 + q.get(2, 0.0), 0.0 + q.get(3, 1.0)
-   def len2 = x * x + y * y + z * z + w * w
+   def f64 x = float(q.get(0, 0.0))
+   def f64 y = float(q.get(1, 0.0))
+   def f64 z = float(q.get(2, 0.0))
+   def f64 w = float(q.get(3, 1.0))
+   def f64 len2 = x * x + y * y + z * z + w * w
    if len2 <= 0.000001 { return [0.0, 0.0, 0.0, 1.0] }
-   def inv_len = 1.0 / sqrt(len2)
+   def f64 inv_len = 1.0 / sqrt(len2)
    [x * inv_len, y * inv_len, z * inv_len, w * inv_len]
 }
 
@@ -907,30 +948,30 @@ fn _gltf_find_time_bracket(any data, any input_res, f64 time_sec) list {
    if !ptr || count <= 0 { return [0, 0, 0.0] }
    def stride = int(input_res.get("stride", 4))
    if count == 1 { return [0, 0, 0.0] }
-   def t_first = float(f32le(ptr, 0))
-   def t_last  = float(f32le(ptr, (count - 1) * stride))
+   def f64 t_first = f32le(ptr, 0)
+   def f64 t_last = f32le(ptr, (count - 1) * stride)
    if time_sec <= t_first { return [0, 0, 0.0] }
    if time_sec >= t_last { return [count-1, count-1, 0.0] }
    mut lo = 0
    mut hi = count - 1
    while hi - lo > 1 {
       def mid = (lo + hi) / 2
-      def t_mid = float(f32le(ptr, mid * stride))
+      def f64 t_mid = f32le(ptr, mid * stride)
       if t_mid <= time_sec { lo = mid }
       else { hi = mid }
    }
-   def t_lo = float(f32le(ptr, lo * stride))
-   def t_hi = float(f32le(ptr, hi * stride))
-   def alpha = _gltf_anim_alpha(time_sec, t_lo, t_hi)
+   def f64 t_lo = f32le(ptr, lo * stride)
+   def f64 t_hi = f32le(ptr, hi * stride)
+   def f64 alpha = _gltf_anim_alpha(time_sec, t_lo, t_hi)
    [lo, hi, alpha]
 }
 
-fn _gltf_sample_channel(any data, dict sampler, dict input_res, dict output_res, f64 time_sec, int n_comp, bool is_rotation, bool packed_scalar_tuple=false) list {
-   def interp = _gltf_anim_interp_mode(sampler.get("interpolation", "LINEAR"))
+fn _gltf_sample_channel(any data, dict sampler, dict input_res, dict output_res, f64 time_sec, int n_comp, bool is_rotation, bool packed_scalar_tuple=false, str interp_override="") list {
+   def interp = interp_override.len > 0 ? interp_override : _gltf_anim_interp_mode(sampler.get("interpolation", "LINEAR"))
    def bracket = _gltf_find_time_bracket(data, input_res, time_sec)
    def lo = int(bracket.get(0, 0))
    def hi = int(bracket.get(1, 0))
-   mut t = _gltf_clamp01(float(bracket.get(2, 0.0)))
+   mut f64 t = _gltf_clamp01(float(bracket.get(2, 0.0)))
    def rot_short_norm =
    is_rotation &&
    n_comp == 4 &&
@@ -957,24 +998,31 @@ fn _gltf_sample_channel(any data, dict sampler, dict input_res, dict output_res,
       return _gltf_read_anim_tuple(data, output_res, lo, n_comp, packed_scalar_tuple)
    }
    if eq(interp, "CUBICSPLINE") {
-      def tk = _gltf_read_acc_f32(data, input_res, lo, 0)
-      def tk1 = _gltf_read_acc_f32(data, input_res, hi, 0)
-      def td = tk1 - tk
+      def f64 tk = _gltf_read_acc_f32(data, input_res, lo, 0)
+      def f64 tk1 = _gltf_read_acc_f32(data, input_res, hi, 0)
+      def f64 td = tk1 - tk
       def vk = _gltf_read_anim_tuple(data, output_res, lo * 3 + 1, n_comp, packed_scalar_tuple)
       def bk = _gltf_read_anim_tuple(data, output_res, lo * 3 + 2, n_comp, packed_scalar_tuple)
       def ak1 = _gltf_read_anim_tuple(data, output_res, hi * 3 + 0, n_comp, packed_scalar_tuple)
       def vk1 = _gltf_read_anim_tuple(data, output_res, hi * 3 + 1, n_comp, packed_scalar_tuple)
-      def t2, t3 = t * t, t2 * t
-      def h00, h10 = 2.0 * t3 - 3.0 * t2 + 1.0, t3 - 2.0 * t2 + t
-      def h01, h11 = -2.0 * t3 + 3.0 * t2, t3 - t2
+      def f64 t2 = t * t
+      def f64 t3 = t2 * t
+      def f64 h00 = 2.0 * t3 - 3.0 * t2 + 1.0
+      def f64 h10 = t3 - 2.0 * t2 + t
+      def f64 h01 = -2.0 * t3 + 3.0 * t2
+      def f64 h11 = t3 - t2
       mut out = list(max(0, n_comp))
       if n_comp > 0 { __list_set_len(out, n_comp) }
       mut i = 0
       while i < n_comp {
-         out[i] = h00 * (0.0 + vk.get(i, 0.0)) +
-         h10 * td * (0.0 + bk.get(i, 0.0)) +
-         h01 * (0.0 + vk1.get(i, 0.0)) +
-         h11 * td * (0.0 + ak1.get(i, 0.0))
+         def f64 av = float(vk.get(i, 0.0))
+         def f64 bv = float(bk.get(i, 0.0))
+         def f64 cv = float(vk1.get(i, 0.0))
+         def f64 dv = float(ak1.get(i, 0.0))
+         out[i] = h00 * av +
+         h10 * td * bv +
+         h01 * cv +
+         h11 * td * dv
          i += 1
       }
       if is_rotation { return _gltf_normalize_quat(out) }
@@ -1166,44 +1214,47 @@ fn _gltf_anim_fast_records(any gltf_data, int anim_idx) any {
    records
 }
 
+@jit
 fn _gltf_anim_record_bracket(any rec, f64 time_sec) list {
    def in_ptr = rec.get(2, 0)
    def count = int(rec.get(4, 0))
    def stride = int(rec.get(5, 4))
    if !in_ptr || count <= 1 { return [0, 0, 0.0] }
-   def first_t = float(f32le(in_ptr, 0))
+   def f64 first_t = f32le(in_ptr, 0)
    if time_sec <= first_t {
       rec[8] = 0
       return [0, 0, 0.0]
    }
-   def last_t = float(f32le(in_ptr, (count - 1) * stride))
+   def f64 last_t = f32le(in_ptr, (count - 1) * stride)
    if time_sec >= last_t {
       rec[8] = count - 1
       return [count - 1, count - 1, 0.0]
    }
    mut lo = int(rec.get(8, 0))
    if lo < 0 || lo >= count - 1 { lo = 0 }
-   mut t_lo = float(f32le(in_ptr, lo * stride))
-   mut t_hi = float(f32le(in_ptr, (lo + 1) * stride))
+   mut f64 t_lo = f32le(in_ptr, lo * stride)
+   mut f64 t_hi = f32le(in_ptr, (lo + 1) * stride)
    while lo > 0 && time_sec < t_lo {
       lo -= 1
-      t_lo = float(f32le(in_ptr, lo * stride))
-      t_hi = float(f32le(in_ptr, (lo + 1) * stride))
+      t_lo = f32le(in_ptr, lo * stride)
+      t_hi = f32le(in_ptr, (lo + 1) * stride)
    }
    while lo + 1 < count - 1 && time_sec >= t_hi {
       lo += 1
       t_lo = t_hi
-      t_hi = float(f32le(in_ptr, (lo + 1) * stride))
+      t_hi = f32le(in_ptr, (lo + 1) * stride)
    }
    rec[8] = lo
-   def alpha = _gltf_anim_alpha(time_sec, t_lo, t_hi)
+   def f64 alpha = _gltf_anim_alpha(time_sec, t_lo, t_hi)
    [lo, lo + 1, alpha]
 }
 
+@jit
 fn _gltf_anim_clean_tiny(f64 v) f64 {
    abs(v) < 0.000000000001 ? 0.0 : v
 }
 
+@jit
 fn _gltf_anim_fast_tuple(any rec, int idx) list {
    def out_ptr = rec.get(3, 0)
    def stride = int(rec.get(6, 0))
@@ -1224,11 +1275,45 @@ fn _gltf_anim_fast_tuple(any rec, int idx) list {
    ]
 }
 
+@jit
 fn _gltf_anim_fast_value(any rec, f64 time_sec) list {
-   def br = _gltf_anim_record_bracket(rec, time_sec)
-   def lo = int(br.get(0, 0))
-   def hi = int(br.get(1, 0))
-   def t = _gltf_clamp01(float(br.get(2, 0.0)))
+   def in_ptr = rec.get(2, 0)
+   def count = int(rec.get(4, 0))
+   def in_stride = int(rec.get(5, 4))
+   mut lo = 0
+   mut hi = 0
+   mut f64 t = 0.0
+   if in_ptr && count > 1 {
+      def f64 first_t = f32le(in_ptr, 0)
+      if time_sec <= first_t {
+         rec[8] = 0
+      } else {
+         def f64 last_t = f32le(in_ptr, (count - 1) * in_stride)
+         if time_sec >= last_t {
+            lo = count - 1
+            hi = lo
+            rec[8] = lo
+         } else {
+            lo = int(rec.get(8, 0))
+            if lo < 0 || lo >= count - 1 { lo = 0 }
+            mut f64 t_lo = f32le(in_ptr, lo * in_stride)
+            mut f64 t_hi = f32le(in_ptr, (lo + 1) * in_stride)
+            while lo > 0 && time_sec < t_lo {
+               lo -= 1
+               t_lo = f32le(in_ptr, lo * in_stride)
+               t_hi = f32le(in_ptr, (lo + 1) * in_stride)
+            }
+            while lo + 1 < count - 1 && time_sec >= t_hi {
+               lo += 1
+               t_lo = t_hi
+               t_hi = f32le(in_ptr, (lo + 1) * in_stride)
+            }
+            rec[8] = lo
+            hi = lo + 1
+            t = _gltf_anim_alpha(time_sec, t_lo, t_hi)
+         }
+      }
+   }
    if lo == hi || int(rec.get(9, 0)) == 1 { return _gltf_anim_fast_tuple(rec, lo) }
    def out_ptr = rec.get(3, 0)
    def stride = int(rec.get(6, 0))
@@ -1236,24 +1321,24 @@ fn _gltf_anim_fast_value(any rec, f64 time_sec) list {
    def lo_off = lo * stride
    def hi_off = hi * stride
    if n_comp == 4 && int(rec.get(1, 0)) == 2 {
-      def ax = float(f32le(out_ptr, lo_off + 0))
-      def ay = float(f32le(out_ptr, lo_off + 4))
-      def az = float(f32le(out_ptr, lo_off + 8))
-      def aw = float(f32le(out_ptr, lo_off + 12))
-      mut bx = float(f32le(out_ptr, hi_off + 0))
-      mut by = float(f32le(out_ptr, hi_off + 4))
-      mut bz = float(f32le(out_ptr, hi_off + 8))
-      mut bw = float(f32le(out_ptr, hi_off + 12))
-      mut dot = ax * bx + ay * by + az * bz + aw * bw
+      def f64 ax = f32le(out_ptr, lo_off + 0)
+      def f64 ay = f32le(out_ptr, lo_off + 4)
+      def f64 az = f32le(out_ptr, lo_off + 8)
+      def f64 aw = f32le(out_ptr, lo_off + 12)
+      mut f64 bx = f32le(out_ptr, hi_off + 0)
+      mut f64 by = f32le(out_ptr, hi_off + 4)
+      mut f64 bz = f32le(out_ptr, hi_off + 8)
+      mut f64 bw = f32le(out_ptr, hi_off + 12)
+      mut f64 dot = ax * bx + ay * by + az * bz + aw * bw
       if dot < 0.0 { bx = -bx by = -by bz = -bz bw = -bw dot = 0.0 - dot }
       if dot > 0.9995 {
-         def rx = ax + (bx - ax) * t
-         def ry = ay + (by - ay) * t
-         def rz = az + (bz - az) * t
-         def rw = aw + (bw - aw) * t
-         def len2 = rx * rx + ry * ry + rz * rz + rw * rw
+         def f64 rx = ax + (bx - ax) * t
+         def f64 ry = ay + (by - ay) * t
+         def f64 rz = az + (bz - az) * t
+         def f64 rw = aw + (bw - aw) * t
+         def f64 len2 = rx * rx + ry * ry + rz * rz + rw * rw
          if len2 <= 0.000001 { return [0.0, 0.0, 0.0, 1.0] }
-         def inv_len = 1.0 / sqrt(len2)
+         def f64 inv_len = 1.0 / sqrt(len2)
          return [
             _gltf_anim_clean_tiny(rx * inv_len),
             _gltf_anim_clean_tiny(ry * inv_len),
@@ -1262,20 +1347,20 @@ fn _gltf_anim_fast_value(any rec, f64 time_sec) list {
          ]
       }
       if dot > 1.0 { dot = 1.0 }
-      def theta_0 = acos(dot)
-      def sin_theta_0 = sin(theta_0)
+      def f64 theta_0 = acos(dot)
+      def f64 sin_theta_0 = sin(theta_0)
       if abs(sin_theta_0) <= 0.000001 { return [ax, ay, az, aw] }
-      def theta = theta_0 * t
-      def sin_theta = sin(theta)
-      def s0 = cos(theta) - dot * sin_theta / sin_theta_0
-      def s1 = sin_theta / sin_theta_0
-      def rx = ax * s0 + bx * s1
-      def ry = ay * s0 + by * s1
-      def rz = az * s0 + bz * s1
-      def rw = aw * s0 + bw * s1
-      def len2 = rx * rx + ry * ry + rz * rz + rw * rw
+      def f64 theta = theta_0 * t
+      def f64 sin_theta = sin(theta)
+      def f64 s0 = cos(theta) - dot * sin_theta / sin_theta_0
+      def f64 s1 = sin_theta / sin_theta_0
+      def f64 rx = ax * s0 + bx * s1
+      def f64 ry = ay * s0 + by * s1
+      def f64 rz = az * s0 + bz * s1
+      def f64 rw = aw * s0 + bw * s1
+      def f64 len2 = rx * rx + ry * ry + rz * rz + rw * rw
       if len2 <= 0.000001 { return [0.0, 0.0, 0.0, 1.0] }
-      def inv_len = 1.0 / sqrt(len2)
+      def f64 inv_len = 1.0 / sqrt(len2)
       return [
          _gltf_anim_clean_tiny(rx * inv_len),
          _gltf_anim_clean_tiny(ry * inv_len),
@@ -1284,14 +1369,14 @@ fn _gltf_anim_fast_value(any rec, f64 time_sec) list {
       ]
    }
    if n_comp == 4 {
-      def ax = float(f32le(out_ptr, lo_off + 0))
-      def ay = float(f32le(out_ptr, lo_off + 4))
-      def az = float(f32le(out_ptr, lo_off + 8))
-      def aw = float(f32le(out_ptr, lo_off + 12))
-      def bx = float(f32le(out_ptr, hi_off + 0))
-      def by = float(f32le(out_ptr, hi_off + 4))
-      def bz = float(f32le(out_ptr, hi_off + 8))
-      def bw = float(f32le(out_ptr, hi_off + 12))
+      def f64 ax = f32le(out_ptr, lo_off + 0)
+      def f64 ay = f32le(out_ptr, lo_off + 4)
+      def f64 az = f32le(out_ptr, lo_off + 8)
+      def f64 aw = f32le(out_ptr, lo_off + 12)
+      def f64 bx = f32le(out_ptr, hi_off + 0)
+      def f64 by = f32le(out_ptr, hi_off + 4)
+      def f64 bz = f32le(out_ptr, hi_off + 8)
+      def f64 bw = f32le(out_ptr, hi_off + 12)
       return [
          _gltf_anim_clean_tiny(ax + (bx - ax) * t),
          _gltf_anim_clean_tiny(ay + (by - ay) * t),
@@ -1299,12 +1384,12 @@ fn _gltf_anim_fast_value(any rec, f64 time_sec) list {
          _gltf_anim_clean_tiny(aw + (bw - aw) * t)
       ]
    }
-   def ax = float(f32le(out_ptr, lo_off + 0))
-   def ay = float(f32le(out_ptr, lo_off + 4))
-   def az = float(f32le(out_ptr, lo_off + 8))
-   def bx = float(f32le(out_ptr, hi_off + 0))
-   def by = float(f32le(out_ptr, hi_off + 4))
-   def bz = float(f32le(out_ptr, hi_off + 8))
+   def f64 ax = f32le(out_ptr, lo_off + 0)
+   def f64 ay = f32le(out_ptr, lo_off + 4)
+   def f64 az = f32le(out_ptr, lo_off + 8)
+   def f64 bx = f32le(out_ptr, hi_off + 0)
+   def f64 by = f32le(out_ptr, hi_off + 4)
+   def f64 bz = f32le(out_ptr, hi_off + 8)
    [
       _gltf_anim_clean_tiny(ax + (bx - ax) * t),
       _gltf_anim_clean_tiny(ay + (by - ay) * t),
@@ -1409,7 +1494,9 @@ fn _gltf_anim_store_override(
 ) dict {
    if is_material_pointer {
       mut ptrs = overrides.get("__pointers", [])
-      ptrs = ptrs.append({"material": int(ptr_mat_target.get("material", -1)), "kind": to_str(ptr_mat_target.get("kind", "")), "slot": to_str(ptr_mat_target.get("slot", "")), "value": val})
+      def pmat = ptr_mat_target.get("material", -1)
+      def pmat_i = is_int(pmat) ? int(pmat) : (is_str(pmat) ? core.str.parse_int(to_str(pmat), 10) : -1)
+      ptrs = ptrs.append({"material": pmat_i, "kind": to_str(ptr_mat_target.get("kind", "")), "slot": to_str(ptr_mat_target.get("slot", "")), "value": val})
       overrides["__pointers"] = ptrs
       return overrides
    }
@@ -1529,6 +1616,184 @@ fn gltf_sample_animation(any gltf_data, int anim_idx, f64 time_sec, bool node_li
    overrides
 }
 
+fn _gltf_anim_slow_records(any gltf_data, int anim_idx) any {
+   def g = gltf_data.get("gltf", 0)
+   if !is_dict(g) { return 0 }
+   def anims = g.get("animations", 0)
+   if !is_list(anims) || anim_idx < 0 || anim_idx >= anims.len { return 0 }
+   def anim = anims.get(anim_idx)
+   if !is_dict(anim) { return 0 }
+   def data = ld._gltf_primary_data_ptr(gltf_data)
+   if !data { return 0 }
+   def channels = anim.get("channels", [])
+   def samplers = anim.get("samplers", [])
+   if !is_list(channels) || !is_list(samplers) { return 0 }
+   def channels_n = channels.len
+   def samplers_n = samplers.len
+   mut recs = []
+   mut ci = 0
+   while ci < channels_n {
+      def ch = channels.get(ci)
+      if is_dict(ch) {
+         def tgt = ch.get("target", 0)
+         def samp_idx = int(ch.get("sampler", -1))
+         if is_dict(tgt) && samp_idx >= 0 && samp_idx < samplers_n {
+            def tgt_ext = tgt.get("extensions", 0)
+            def ptr_ext = is_dict(tgt_ext) ? tgt_ext.get("KHR_animation_pointer", 0) : 0
+            def ptr = is_dict(ptr_ext) ? to_str(ptr_ext.get("pointer", "")) : ""
+            def node_idx = int(tgt.get("node", -1))
+            def path = to_str(tgt.get("path", ""))
+            def ptr_vis_node_idx = shr._gltf_pointer_node_visibility_idx(ptr)
+            def is_visibility_pointer = ptr_vis_node_idx >= 0
+            def ptr_mat_target = shr._gltf_pointer_material_target(ptr)
+            def is_material_pointer = is_dict(ptr_mat_target)
+            if (node_idx >= 0 && (eq(path, "translation") || eq(path, "rotation") || eq(path, "scale") || eq(path, "weights"))) || is_visibility_pointer || is_material_pointer {
+               def samp = samplers.get(samp_idx)
+               if is_dict(samp) {
+                  def input_idx = int(samp.get("input", -1))
+                  def output_idx = int(samp.get("output", -1))
+                  def input_res = ld._gltf_resolve_accessor_data(g, input_idx, data)
+                  def output_res = ld._gltf_resolve_accessor_data(g, output_idx, data)
+                  if is_dict(input_res) && is_dict(output_res) {
+                     def interp = _gltf_anim_interp_mode(samp.get("interpolation", "LINEAR"))
+                     def key_mult = eq(interp, "CUBICSPLINE") ? 3 : 1
+                     def n_comp = _gltf_anim_sample_component_count(path, is_visibility_pointer, ptr_mat_target, input_res, output_res, key_mult)
+                     def is_rot = eq(path, "rotation")
+                     def packed = eq(path, "weights") && int(output_res.get("type_count", 1)) == 1 && n_comp > 1
+                     if is_material_pointer {
+                        def pmat = ptr_mat_target.get("material", -1)
+                        def pmat_i = is_int(pmat) ? int(pmat) : (is_str(pmat) ? core.str.parse_int(to_str(pmat), 10) : -1)
+                        recs = recs.append({"mat": true, "mat_i": pmat_i, "kind": to_str(ptr_mat_target.get("kind", "")), "slot": to_str(ptr_mat_target.get("slot", "")), "n_comp": n_comp, "interp": interp, "packed": packed, "rot": is_rot, "in": input_res, "out": output_res})
+                     } else {
+                        def dst_node = is_visibility_pointer ? ptr_vis_node_idx : node_idx
+                        mut field = 0
+                        if is_visibility_pointer { field = 5 }
+                        elif eq(path, "translation") { field = 1 }
+                        elif eq(path, "rotation") { field = 2 }
+                        elif eq(path, "scale") { field = 3 }
+                        else { field = 4 }
+                        recs = recs.append({"mat": false, "node": dst_node, "field": field, "n_comp": n_comp, "interp": interp, "packed": packed, "rot": is_rot, "in": input_res, "out": output_res})
+                     }
+                  } else {
+                     ld._gltf_release_accessor_data(input_res)
+                     ld._gltf_release_accessor_data(output_res)
+                  }
+               }
+            }
+         }
+      }
+      ci += 1
+   }
+   recs
+}
+
+mut _gltf_merged_plan_cache = dict(8)
+mut int _mp_calls = 0
+mut int _mp_plan_ns = 0
+mut int _mp_fast_ns = 0
+mut int _mp_slow_ns = 0
+mut int _mp_fast_clips = 0
+mut int _mp_slow_clips = 0
+mut int _mp_fast_recs = 0
+mut int _mp_plan_misses = 0
+mut _mp_slow_by_clip = dict(16)
+mut bool _mp_dbg_once = false
+
+fn _gltf_merged_plan(any gltf_data, int anims_n) list {
+   def g = gltf_data.get("gltf", 0)
+   def fast_on = shr._gltf_anim_fast_enabled()
+   def skin_ok = shr._gltf_anim_fast_skin_enabled()
+   def pkey = to_str(anims_n) + "|" + to_str(fast_on ? 1 : 0) + to_str(skin_ok ? 1 : 0)
+   def stored = gltf_data.get("__merged_plan", 0)
+   if is_dict(stored) {
+      if to_str(stored.get("key", "")) == pkey {
+         def cached = stored.get("plan", 0)
+         if is_list(cached) { return cached }
+      }
+   }
+   _mp_plan_misses += 1
+   def skins = g.get("skins", 0)
+   def skin_blocks_fast = is_list(skins) && skins.len > 0 && !skin_ok
+   mut plan = []
+   mut ai = 0
+   while ai < anims_n {
+      def info = gltf_animation_info(gltf_data, ai)
+      def f64 dur = is_dict(info) ? float(info.get("duration", 0.0)) : 0.0
+      mut recs = 0
+      if fast_on && !skin_blocks_fast {
+         def fr = _gltf_anim_fast_records(gltf_data, ai)
+         if is_list(fr) { recs = fr }
+      }
+      mut slow_records = 0
+      if !is_list(recs) {
+         def sr = _gltf_anim_slow_records(gltf_data, ai)
+         if is_list(sr) { slow_records = sr }
+      }
+      plan = plan.append([recs, dur, slow_records])
+      ai += 1
+   }
+   ;; Drop fast channels overwritten by a later clip on the same node/path;
+   ;; the merged sampler only keeps the last writer, so sampling them is waste.
+   if plan.len > 1 {
+      mut last = dict(256)
+      mut fi = 0
+      while fi < plan.len {
+         def entry = plan[fi]
+         def recs = entry.get(0, 0)
+         if is_list(recs) {
+            mut ri = 0
+            while ri < recs.len {
+               def r = recs.get(ri, 0)
+               if is_list(r) {
+                  def n = int(r.get(0, -1))
+                  def pc = int(r.get(1, 0))
+                  if n >= 0 && pc >= 1 && pc <= 3 { last[to_str(n) + ":" + to_str(pc)] = to_str(fi) + ":" + to_str(ri) }
+               }
+               ri += 1
+            }
+         }
+         def srecs = entry.get(2, 0)
+         if is_list(srecs) {
+            for sr in srecs {
+               if is_dict(sr) && !bool(sr.get("mat", false)) {
+                  def n = int(sr.get("node", -1))
+                  def field = int(sr.get("field", 4))
+                  if n >= 0 && field >= 1 && field <= 3 { last[to_str(n) + ":" + to_str(field)] = "s" }
+               }
+            }
+         }
+         fi += 1
+      }
+      fi = 0
+      while fi < plan.len {
+         def entry = plan[fi]
+         def recs = entry.get(0, 0)
+         if is_list(recs) {
+            mut filt = []
+            mut ri = 0
+            while ri < recs.len {
+               def r = recs.get(ri, 0)
+               if is_list(r) {
+                  def n = int(r.get(0, -1))
+                  def pc = int(r.get(1, 0))
+                  if n >= 0 && pc >= 1 && pc <= 3 && to_str(last.get(to_str(n) + ":" + to_str(pc), "")) != to_str(fi) + ":" + to_str(ri) {
+                     ri += 1
+                     continue
+                  }
+               }
+               filt = filt.append(r)
+               ri += 1
+            }
+            entry[0] = filt
+            plan[fi] = entry
+         }
+         fi += 1
+      }
+   }
+   gltf_data["__merged_plan"] = {"key": pkey, "plan": plan}
+   plan
+}
+
 fn gltf_sample_animation_merged(any gltf_data, f64 time_sec) any {
    "Samples all animation clips at time_sec and merges their overrides."
    def g = gltf_data.get("gltf", 0)
@@ -1536,6 +1801,11 @@ fn gltf_sample_animation_merged(any gltf_data, f64 time_sec) any {
    def anims = g.get("animations", 0)
    if !is_list(anims) || anims.len == 0 { return 0 }
    def anims_n = anims.len
+   def mp_on = common.env_truthy("NY_UI_PERF_TEST")
+   def mp_t0 = mp_on ? ticks() : 0
+   def plan = _gltf_merged_plan(gltf_data, anims_n)
+   def data = ld._gltf_primary_data_ptr(gltf_data)
+   if mp_on { _mp_plan_ns += ticks() - mp_t0 _mp_calls += 1 }
    mut merged = dict(64)
    mut list merged_nodes = []
    ;; node index -> position in merged_nodes; replaces a scan of the list
@@ -1545,8 +1815,71 @@ fn gltf_sample_animation_merged(any gltf_data, f64 time_sec) any {
    mut bool have_ptrs = false
    mut ai = 0
    while ai < anims_n {
-      def clip_t = _gltf_anim_wrap_time(gltf_data, ai, time_sec)
+      def entry = plan[ai]
+      def recs = entry[0]
+      def slow_records = entry.get(2, 0)
+      def f64 clip_t = _gltf_anim_wrap_time_value(time_sec, float(entry[1]))
+      if is_list(recs) {
+         def mp_ft0 = mp_on ? ticks() : 0
+         for rec in recs {
+            def node_idx = int(rec.get(0, -1))
+            if node_idx < 0 { continue }
+            def path_code = int(rec.get(1, 0))
+            def val = _gltf_anim_fast_value(rec, clip_t)
+            def int pos = int(merged_pos.get(node_idx, -1))
+            mut merged_rec = pos >= 0 ? merged_nodes[pos] : 0
+            if !is_dict(merged_rec) {
+               def node_key = to_str(node_idx)
+               merged_rec = {"node": node_idx, "node_key": node_key}
+               merged_pos[node_idx] = merged_nodes.len
+               merged_nodes = merged_nodes.append(merged_rec)
+               merged[node_idx] = merged_rec
+               merged[node_key] = merged_rec
+            }
+            if path_code == 1 { merged_rec["T"] = val }
+            elif path_code == 2 { merged_rec["R"] = val }
+            elif path_code == 3 { merged_rec["S"] = val }
+         }
+         if mp_on { _mp_fast_ns += ticks() - mp_ft0 _mp_fast_clips += 1 _mp_fast_recs += recs.len }
+         ai += 1
+         continue
+      }
+      if is_list(slow_records) {
+         def mp_st0 = mp_on ? ticks() : 0
+         for sr in slow_records {
+            if !is_dict(sr) { continue }
+            def val = _gltf_sample_channel(data, dict(0), sr.get("in", 0), sr.get("out", 0), clip_t, int(sr.get("n_comp", 1)), bool(sr.get("rot", false)), bool(sr.get("packed", false)), to_str(sr.get("interp", "LINEAR")))
+            if bool(sr.get("mat", false)) {
+               merged_ptrs = merged_ptrs.append({"material": int(sr.get("mat_i", -1)), "kind": to_str(sr.get("kind", "")), "slot": to_str(sr.get("slot", "")), "value": val})
+               have_ptrs = true
+               continue
+            }
+            def node_idx = int(sr.get("node", -1))
+            if node_idx < 0 { continue }
+            def int pos = int(merged_pos.get(node_idx, -1))
+            mut merged_rec = pos >= 0 ? merged_nodes[pos] : 0
+            if !is_dict(merged_rec) {
+               def node_key = to_str(node_idx)
+               merged_rec = {"node": node_idx, "node_key": node_key}
+               merged_pos[node_idx] = merged_nodes.len
+               merged_nodes = merged_nodes.append(merged_rec)
+               merged[node_idx] = merged_rec
+               merged[node_key] = merged_rec
+            }
+            def int field = int(sr.get("field", 4))
+            if field == 5 { merged_rec["VIS"] = float(val.get(0, 1.0)) >= 0.5 }
+            elif field == 1 { merged_rec["T"] = val }
+            elif field == 2 { merged_rec["R"] = val }
+            elif field == 3 { merged_rec["S"] = val }
+            else { merged_rec["W"] = val }
+         }
+         if mp_on { def ns = ticks() - mp_st0 _mp_slow_ns += ns _mp_slow_clips += 1 _mp_slow_by_clip[ai] = int(_mp_slow_by_clip.get(ai, 0)) + ns }
+         ai += 1
+         continue
+      }
+      def mp_st0 = mp_on ? ticks() : 0
       def clip = gltf_sample_animation(gltf_data, ai, clip_t, false)
+      if mp_on { def ns = ticks() - mp_st0 _mp_slow_ns += ns _mp_slow_clips += 1 _mp_slow_by_clip[ai] = int(_mp_slow_by_clip.get(ai, 0)) + ns }
       if is_dict(clip) {
          def clip_nodes = clip.get("__nodes", [])
          if is_list(clip_nodes) {
@@ -1585,6 +1918,17 @@ fn gltf_sample_animation_merged(any gltf_data, f64 time_sec) any {
    }
    if merged_nodes.len > 0 { merged["__nodes"] = merged_nodes }
    if have_ptrs { merged["__pointers"] = merged_ptrs }
+   if mp_on && _mp_calls >= 24 {
+      print("[mprof] calls=" + to_str(_mp_calls) +
+         " plan_us=" + to_str(float(_mp_plan_ns) / 1000.0 / float(_mp_calls)) +
+         " fast_us=" + to_str(float(_mp_fast_ns) / 1000.0 / float(_mp_calls)) +
+         " slow_us=" + to_str(float(_mp_slow_ns) / 1000.0 / float(_mp_calls)) +
+         " fclips=" + to_str(_mp_fast_clips) + " sclips=" + to_str(_mp_slow_clips) +
+         " frecs=" + to_str(_mp_fast_recs) + " misses=" + to_str(_mp_plan_misses) +
+         " slowby=" + to_str(_mp_slow_by_clip))
+      _mp_calls, _mp_plan_ns, _mp_fast_ns, _mp_slow_ns, _mp_fast_clips, _mp_slow_clips, _mp_fast_recs, _mp_plan_misses = 0, 0, 0, 0, 0, 0, 0, 0
+      _mp_slow_by_clip = dict(16)
+   }
    merged
 }
 

@@ -29,6 +29,7 @@ mut _last_synced_skybox_tex = -1
 mut _last_synced_skybox_view = 0
 mut _last_synced_skybox_sampler = 0
 mut _last_created_texture_id = -1
+mut _bl_sync_cache = 0
 
 comptime table VkTextureWrapMode {
    33648 -> 1
@@ -285,6 +286,10 @@ fn _alloc_texture_slot() int {
 fn _store_texture_slot(int tex_id, any tex, any ds, int format) bool {
    _ensure_texture_state_lists()
    if tex_id < 0 || tex_id >= _max_textures_value() { return false }
+   if _bl_sync_cache != 0 {
+      store64_h(_bl_sync_cache, 0, tex_id * 16)
+      store64_h(_bl_sync_cache, 0, tex_id * 16 + 8)
+   }
    if tex_id < _textures.len {
       _textures[tex_id] = tex
       _texture_ds_cache[tex_id] = ds
@@ -456,6 +461,12 @@ fn bindless_sync_texture_slot(any tex_id) bool {
    "Runs the bindless sync texture slot operation."
    if !_bindless_ds { return false }
    if !is_int(tex_id) || tex_id < 0 || tex_id >= _textures.len { return false }
+   if !_bl_sync_cache { _bl_sync_cache = _tex_alloc(_max_textures_value() * 16) }
+   def cache = _bl_sync_cache
+   if cache != 0 {
+      def cached_view = load64_h(cache, int(tex_id) * 16)
+      if cached_view != 0 && !_tex_trace_sync_all() { return true }
+   }
    mut tex_obj = _textures.get(tex_id, 0)
    if !is_dict(tex_obj) { return false }
    def tex_view = tex_obj.get("view", 0)
@@ -475,7 +486,13 @@ fn bindless_sync_texture_slot(any tex_id) bool {
          " fmt=" + to_str(int(tex_obj.get("format", 0))) +
          " path=" + to_str(tex_obj.get("path", "")))
    }
-   if synced && synced_view == tex_view && synced_sampler == tex_sampler { return true }
+   if synced && synced_view == tex_view && synced_sampler == tex_sampler {
+      if cache != 0 {
+         store64_h(cache, tex_view, int(tex_id) * 16)
+         store64_h(cache, tex_sampler, int(tex_id) * 16 + 8)
+      }
+      return true
+   }
    mut im_info = _tex_alloc(24)
    mut write = _tex_alloc(64)
    memset(im_info, 0, 24)
@@ -496,6 +513,10 @@ fn bindless_sync_texture_slot(any tex_id) bool {
    tex_obj["bindless_synced_view"] = tex_view
    tex_obj["bindless_synced_sampler"] = tex_sampler
    _textures[tex_id] = tex_obj
+   if cache != 0 {
+      store64_h(cache, tex_view, int(tex_id) * 16)
+      store64_h(cache, tex_sampler, int(tex_id) * 16 + 8)
+   }
    true
 }
 
@@ -1043,6 +1064,10 @@ fn destroy_texture(any tex_id) any {
    if _batch_texture_id == tex_id {
       _batch_texture_id = _default_texture
       _batch_tex_index = (_default_texture >= 0) ? _default_texture : 0
+   }
+   if _bl_sync_cache != 0 {
+      store64_h(_bl_sync_cache, 0, tex_id * 16)
+      store64_h(_bl_sync_cache, 0, tex_id * 16 + 8)
    }
    _textures[tex_id] = 0
    _texture_ds_cache[tex_id] = 0

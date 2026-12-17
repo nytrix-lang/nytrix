@@ -273,6 +273,7 @@ fn set_frame_open(bool open) bool {
    _frame_open
 }
 
+@inline
 fn frame_open() bool {
    "Returns whether a frame is open."
    _frame_open

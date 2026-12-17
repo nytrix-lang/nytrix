@@ -1,6 +1,7 @@
 ;; Immediate-mode Manager layout. Keep folder state independent of the window.
-module core.os.ui.render.viewer.files.ui(create, external_drop, event, draw, close, open_preview, prepare_preview)
+module core.os.ui.render.viewer.files.ui(create, external_drop, drag_out, event, draw, draw_navigation, close, open_preview, prepare_preview)
 use core
+use core.encoding as encoding
 use core.str as str
 use core.math (min, max)
 use core.os (ticks, getcwd)
@@ -165,6 +166,32 @@ fn _enqueue(dict s, dict tab, list rows, str folder, bool move, bool link=false)
    s["applyAll"] = false
 }
 
+fn drag_out(dict s,any win) bool {
+   "Hand a held Manager selection to the operating system when it leaves the app."
+   if !gui.drag_active("manager-files") || !gui.mouse_down() { return false }
+   def rows=s.get("drag",{}).get("rows",[])
+   mut str uri_list=""
+   for row in rows {
+      def str file=to_str(row.get(1,""))
+      if file=="" || !path.is_abs(file) { return false }
+      ;; URI paths use forward slashes. Encode each byte, then restore
+      ;; structural slashes and the drive separator required by file URIs.
+      def str normalized=path.sep()=="\\" ? str.str_replace(file,"\\","/") : file
+      def str encoded=str.str_replace(encoding.percent_encode(normalized),"%2F","/")
+      if normalized.len>2 && normalized[1]==58 {
+         uri_list+="file:///"+slice(normalized,0,2)+slice(encoded,4,encoded.len)+"\r\n"
+      } elif str.startswith(normalized,"//") {
+         uri_list+="file:"+encoded+"\r\n"
+      } else {
+         uri_list+="file://"+encoded+"\r\n"
+      }
+   }
+   if uri_list=="" || !window.start_file_drag(win,uri_list) { return false }
+   gui.cancel_drag()
+   s["drag"]={}
+   true
+}
+
 fn external_drop(dict s, any data) bool {
    "Preview drops are read-only. File panes use the normal copy queue and conflict policy."
    if !is_dict(data) || s.get("page")!=0 || actions.reviewing(s) || gui.any_popup_open() { return false }
@@ -175,11 +202,17 @@ fn external_drop(dict s, any data) bool {
       open_preview(s,rows[0][1])
       return true
    }
-   def x,y=float(data.get("x",-1)),float(data.get("y",-1))
-   if y<float(s.get("paneTop",0.0)) || y>=float(s.get("paneBottom",0.0)) ||
-   x<float(s.get("paneLeft",0.0)) || x>=float(s.get("paneRight",0.0)) { return false }
-   def split=float(s.get("paneSplit",0.0))
-   def side=split>0.0 ? (x>=split ? 1 : 0) : int(s.get("active"))
+   mut int side=int(s.get("active"))
+   ;; Some native drop events carry only a URI list. In that case the
+   ;; focused pane is the destination. Coordinates, when present, must
+   ;; resolve to the visible file area.
+   if data.contains("x") && data.contains("y") {
+      def x,y=float(data["x"]),float(data["y"])
+      if y<float(s.get("paneTop",0.0)) || y>=float(s.get("paneBottom",0.0)) ||
+      x<float(s.get("paneLeft",0.0)) || x>=float(s.get("paneRight",0.0)) { return false }
+      def f64 split=float(s.get("paneSplit",0.0))
+      if split>0.0 { side=x>=split ? 1 : 0 }
+   }
    def tab=panes.current(s,side)
    if tab.get("editing","")!="" || tab.get("pending",{}).len>0 { return false }
    if rows.len==0 { tab["message"]="Drop existing local files or folders." return false }
@@ -582,7 +615,11 @@ fn _tabs(dict s, int side) {
       i += 1
    }
    def next = start + gui.tab_strip("folders", names, index - start, w, 28.0 * scale)
-   if next != index { p["index"] = next gui.clear_focus() }
+   if next != index {
+      p["index"] = next
+      def int next_start=max(0,min(tabs.len-slots,next-slots/2))
+      if next_start!=start { _=gui.request_focus("pane"+to_str(side)+"::folders#tab"+to_str(next-next_start)) }
+   }
    if gui.drag_active("manager-files") {
       def bar = gui.last_item_rect()
       mut j = 0
@@ -1281,6 +1318,48 @@ fn _hide(str id) {
    if gui.window_visible(id) { gui.show_window(id, false) }
 }
 
+fn draw_navigation(dict s,f64 sw) {
+   "Draws Manager views and shared folder actions."
+   def f64 scale=gui.scale()
+   def f64 bar=48.0*scale
+   def bool wide=sw>=740.0*scale
+   def int page=int(s.get("page",0))
+   def dict p=s.get("preview",{})
+   if !gui.window_visible("navigation") { gui.show_window("navigation", true) }
+   if gui.begin_window("navigation", "", 0.0, 0.0, sw, bar, fixed) {
+      def room = gui.remaining_w()
+      def reserve = !wide ? 0.0 : (sw > 960.0 * scale ? 346.0 : sw >= 880.0 * scale ? 270.0 : 130.0)
+      def width = min(680.0 * scale, room - reserve * scale)
+      def style = width < 635.0 * scale ? compact_style : page_style
+      def next = gui.tab_strip("views", pages, page, width, 32.0 * scale, style)
+      if next != page {
+         if page == 4 { tasks.system_suspend() }
+         s["page"] = next
+         s.get("frames")["sample"] = 0
+         gui.close_all_popups()
+      }
+      if next == 0 && wide && !_quick(p) {
+         gui.same_line(12.0 * scale)
+         if gui.button("split", s.get("dual") ? "Single   F3" : "Split   F3", 110.0 * scale, 30.0 * scale) {
+            panes.split_view(s)
+         }
+         if !s.get("dual") && sw >= 880.0 * scale {
+            gui.same_line(8.0 * scale)
+            if gui.button("previewPane", s.get("peek", false) ? "Hide preview" : "Preview   F4", 132.0 * scale) {
+               s["peek"] = !s.get("peek", false)
+            }
+         }
+         if s.get("dual") && ops.supported() && sw > 960.0 * scale {
+            gui.same_line(10.0 * scale)
+            if gui.button("copy", "Copy   F5", 102.0 * scale, 30.0 * scale) { _transfer(s, false) }
+            gui.same_line(4.0 * scale)
+            if gui.button("move", "Move   F6", 102.0 * scale, 30.0 * scale) { _transfer(s, true) }
+         }
+      }
+      gui.end_window()
+   }
+}
+
 fn draw(dict s, any win, f64 sw, f64 sh, int fps, int body, int small) {
    def scale = gui.scale()
    s["win"] = win
@@ -1306,7 +1385,6 @@ fn draw(dict s, any win, f64 sw, f64 sh, int fps, int body, int small) {
    def bar = 48.0 * scale
    def gap = 3.0 * scale
    def wide = sw >= 740.0 * scale
-   def page = int(s.get("page"))
    if actions.reviewing(s) {
       _hide("navigation")
       _hide("pane0")
@@ -1318,40 +1396,7 @@ fn draw(dict s, any win, f64 sw, f64 sh, int fps, int body, int small) {
       actions.draw_review(s, 0.0, sw, sh, fixed)
       return
    }
-   if !gui.window_visible("navigation") { gui.show_window("navigation", true) }
-   if gui.begin_window("navigation", "", 0.0, 0.0, sw, bar, fixed) {
-      def room = gui.remaining_w()
-      def reserve = !wide ? 0.0 : (sw > 960.0 * scale ? 346.0 : sw >= 880.0 * scale ? 270.0 : 130.0)
-      def width = min(680.0 * scale, room - reserve * scale)
-      def style = width < 635.0 * scale ? compact_style : page_style
-      def next = gui.tab_strip("views", pages, page, width, 32.0 * scale, style)
-      if next != page {
-         if page == 4 { tasks.system_suspend() }
-         s["page"] = next
-         s.get("frames")["sample"] = 0
-         gui.close_all_popups()
-         gui.clear_focus()
-      }
-      if next == 0 && wide && !_quick(p) {
-         gui.same_line(12.0 * scale)
-         if gui.button("split", s.get("dual") ? "Single   F3" : "Split   F3", 110.0 * scale, 30.0 * scale) {
-            panes.split_view(s)
-         }
-         if !s.get("dual") && sw >= 880.0 * scale {
-            gui.same_line(8.0 * scale)
-            if gui.button("previewPane", s.get("peek", false) ? "Hide preview" : "Preview   F4", 132.0 * scale) {
-               s["peek"] = !s.get("peek", false)
-            }
-         }
-         if s.get("dual") && ops.supported() && sw > 960.0 * scale {
-            gui.same_line(10.0 * scale)
-            if gui.button("copy", "Copy   F5", 102.0 * scale, 30.0 * scale) { _transfer(s, false) }
-            gui.same_line(4.0 * scale)
-            if gui.button("move", "Move   F6", 102.0 * scale, 30.0 * scale) { _transfer(s, true) }
-         }
-      }
-      gui.end_window()
-   }
+   draw_navigation(s,sw)
    def current = int(s.get("page"))
    def show_peek = current == 0 && !s.get("dual") && !_quick(p) && s.get("peek", false) && wide && s.get("deferred")
    if !show_peek {

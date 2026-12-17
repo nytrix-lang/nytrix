@@ -48,7 +48,7 @@ fn encode_exr(ptr job) any {
    pos=_attribute(out,pos,"screenWindowWidth","float",4)
    store32(out,0x3f800000,pos)
    if pos+5!=header { free(out) return 0 }
-   def linear=bucket.linear(job)
+   def linear=bucket.output_linear(job)
    mut y=0
    while y<h {
       def base=header+8*h+row*y

@@ -8,6 +8,9 @@ layout(set=1, binding=0, std140) uniform SceneBlock {
   vec4 sun ;             // direction toward source, intensity (-1 preserves file lights)
   vec4 sunColor ;        // RGB, overcast override
   vec4 probes ;          // opaque radiance index + 1, bounce gain, SSR enabled, view radius
+  vec4 shadowOptions ;   // directional light angular diameter in degrees
+  mat4 worldToVoxel ;
+  vec4 voxelAtlas ;       // irradiance texture + 1, resolution, tiles per row, outgoing radiance texture + 1
 } scene ;
 
 const vec3 OVERCAST_RADIANCE = vec3(0.49,0.57,0.60) ;

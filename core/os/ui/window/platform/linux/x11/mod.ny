@@ -3023,9 +3023,9 @@ fn _xdnd_source_send_enter(any win, any target) bool {
    def source = win.get("handle", 0)
    def target_handle = target.get("handle", 0)
    def enter_atom = win.get("xdnd_enter", 0)
-   def mime_atom = win.get("text_uri_list", 0)
+   def mime_atom = win.get("xdnd_drag_mime", 0)
    if !display || !source || !target_handle || !enter_atom || !mime_atom { return false }
-   def flags = bshl(int(target.get("version", XDND_VERSION)), 24) | 1
+   def flags = bshl(int(target.get("version", XDND_VERSION)), 24)
    _send_xdnd_client_message(display, target_handle, enter_atom, source, flags, mime_atom, 0, 0)
 }
 
@@ -3037,8 +3037,8 @@ fn _xdnd_source_send_position(any win, any target) bool {
    def position_atom = win.get("xdnd_position", 0)
    if !display || !source || !target_handle || !position_atom { return false }
    def packed = (band(int(target.get("x", 0)), 0xffff) << 16) | band(int(target.get("y", 0)), 0xffff)
-   _send_xdnd_client_message(display, target_handle, position_atom, source, packed,
-      CurrentTime, win.get("xdnd_action_copy", 0), 0)
+   _send_xdnd_client_message(display, target_handle, position_atom, source, 0, packed,
+      win.get("xdnd_drag_time", CurrentTime), win.get("xdnd_action_copy", 0))
 }
 
 fn _xdnd_source_motion(any win) any {
@@ -3055,6 +3055,7 @@ fn _xdnd_source_motion(any win) any {
       if target.get("handle", 0) != old_target {
          _xdnd_source_send_enter(win, target)
          win["xdnd_drag_accepted"] = false
+         win["xdnd_drag_selection_refresh"] = false
       }
       _xdnd_source_send_position(win, target)
       win["xdnd_drag_target"] = target.get("handle", 0)
@@ -3076,7 +3077,7 @@ fn _xdnd_source_finish(any win) any {
    if target {
       if win.get("xdnd_drag_accepted", false) {
          _send_xdnd_client_message(display, target, win.get("xdnd_drop", 0), source,
-            CurrentTime, 0, 0, 0)
+            0, win.get("xdnd_drag_time", CurrentTime), 0, 0)
       } else {
          _send_xdnd_client_message(display, target, win.get("xdnd_leave", 0), source)
          _c_xset_selection_owner(_x11_raw(display), win.get("xdnd_selection", 0), 0, CurrentTime)
@@ -5128,14 +5129,14 @@ fn _translate_selection_request_event(any win, any event_ptr, any display) bool 
    def property = load64_h(event_ptr, 64)
    def time = load64_h(event_ptr, 72)
    if selection == win.get("xdnd_selection", 0) {
-      def mime_atom = win.get("text_uri_list", 0)
+      def mime_atom = win.get("xdnd_drag_mime", 0)
       def property_atom = property ? property : target
       mut reply_property = NoAtom
       if property_atom && target == mime_atom {
          def payload = cstr(win.get("xdnd_drag_uri_list", ""))
          def text = to_str(win.get("xdnd_drag_uri_list", ""))
          if text.len > 0 && _c_xchange_property(_x11_raw(display), _x11_raw(requestor), _x11_raw(property_atom),
-            _x11_raw(mime_atom), 8, PropModeReplace, payload, text.len) == 0 {
+            _x11_raw(mime_atom), 8, PropModeReplace, payload, text.len) != 0 {
             reply_property = property_atom
          }
       } elif property_atom && target == win.get("targets_atom", 0) && mime_atom {
@@ -5143,11 +5144,21 @@ fn _translate_selection_request_event(any win, any event_ptr, any display) bool 
          if offered {
             store64_h(offered, mime_atom, 0)
             if _c_xchange_property(_x11_raw(display), _x11_raw(requestor), _x11_raw(property_atom), XA_ATOM, 32,
-               PropModeReplace, offered, 1) == 0 { reply_property = property_atom }
+               PropModeReplace, offered, 1) != 0 { reply_property = property_atom }
             free(offered)
          }
       }
       _send_selection_notify(display, requestor, selection, target, reply_property, time)
+      ;; Some file managers wait for URI metadata before accepting a
+      ;; position. Replay it once, after SelectionNotify, when the pointer
+      ;; may be stationary. A later real motion still supersedes it.
+      def dest = win.get("xdnd_drag_target", 0)
+      if reply_property && target == mime_atom && dest && win.get("xdnd_drag_active", false) &&
+      !win.get("xdnd_drag_accepted", false) && !win.get("xdnd_drag_selection_refresh", false) {
+         win["xdnd_drag_selection_refresh"] = true
+         _xdnd_source_send_position(win, {"handle": dest,"x": win.get("xdnd_drag_root_x",0),"y": win.get("xdnd_drag_root_y",0)})
+         flush(display)
+      }
       return true
    }
    def utf8_string = win.get("utf8_string", 0)
@@ -5251,10 +5262,12 @@ fn _translate_event_input_dispatch(
          win, events = out.get(0, win), out.get(1, events)
       }
       ButtonPress -> {
+         win["xdnd_drag_time"] = load64_h(event_ptr,56)
          def out = _translate_button_press_event(win, event_ptr, events, mouse_buttons)
          win, events = out.get(0, win), out.get(1, events)
       }
       ButtonRelease -> {
+         win["xdnd_drag_time"] = load64_h(event_ptr,56)
          def out = _translate_button_release_event(win, event_ptr, events, mouse_buttons)
          win, events = out.get(0, win), out.get(1, events)
          if load32(event_ptr, 84) == Button1 { win = _xdnd_source_finish(win) }
@@ -5273,6 +5286,7 @@ fn _translate_event_input_dispatch(
             win_w, win_h, mouse_x_prev, mouse_y_prev, display, window_handle,
          )
          win, events = out.get(0, win), out.get(1, events)
+         win["xdnd_drag_time"] = load64_h(event_ptr, 56)
          win = _xdnd_source_motion(win)
       }
       _ -> { return [false, win, events] }
@@ -6570,17 +6584,21 @@ fn xdnd_begin_drag(any win, any data, str mime_type="text/uri-list") bool {
    def display = win.get("display", 0)
    def handle = win.get("handle", 0)
    if !display || !handle { return false }
-   def xdnd_type_list = intern_atom(display, "XdndTypeList")
-   def xdnd_selection = intern_atom(display, "XdndSelection")
+   def xdnd_type_list = win.get("xdnd_type_list", 0)
+   def xdnd_selection = win.get("xdnd_selection", 0)
+   def action_list = intern_atom(display, "XdndActionList")
+   def copy = win.get("xdnd_action_copy", 0)
    def mime_atom = intern_atom(display, mime_type)
-   if !xdnd_type_list || !mime_atom { return false }
+   if !xdnd_type_list || !xdnd_selection || !action_list || !copy || !mime_atom || !is_str(data) || data.len == 0 { return false }
    def type_buf = zalloc(8)
    if !type_buf { return false }
-   store32(type_buf, mime_atom, 0)
+   store64_h(type_buf, mime_atom, 0)
    _c_xchange_property(_x11_raw(display), _x11_raw(handle), _x11_raw(xdnd_type_list), XA_ATOM, 32, PropModeReplace, type_buf, 1)
+   store64_h(type_buf, copy, 0)
+   _c_xchange_property(_x11_raw(display), _x11_raw(handle), _x11_raw(action_list), XA_ATOM, 32, PropModeReplace, type_buf, 1)
    free(type_buf)
-   if !is_str(data) || data.len == 0 || !xdnd_selection { return false }
-   _c_xset_selection_owner(_x11_raw(display), xdnd_selection, handle, CurrentTime)
+   win["xdnd_drag_mime"] = mime_atom
+   _c_xset_selection_owner(_x11_raw(display), xdnd_selection, handle, win.get("xdnd_drag_time", CurrentTime))
    if _c_xget_selection_owner(_x11_raw(display), xdnd_selection) != handle { return false }
    win["xdnd_drag_uri_list"] = data
    win["xdnd_drag_selection"] = xdnd_selection
@@ -6602,16 +6620,24 @@ fn xdnd_begin_drag(any win, any data, str mime_type="text/uri-list") bool {
 }
 
 fn _handle_xdnd_status(any win, any display, any event_ptr) any {
-   if !win || !display || !event_ptr { return win }
+   if !win || !display || !event_ptr || !win.get("xdnd_drag_active", false) { return win }
+   if load64_h(event_ptr,56) != win.get("xdnd_drag_target", 0) { return win }
    def accepted = band(load64_h(event_ptr, 64), 1) != 0
    win["xdnd_drag_accepted"] = accepted
    win
 }
 
 fn _handle_xdnd_finished(any win, any display, any event_ptr) any {
-   if !win || !display || !event_ptr { return win }
+   if !win || !display || !event_ptr || win.get("xdnd_drag_active", false) { return win }
+   if load64_h(event_ptr,56) != win.get("xdnd_drag_target", 0) { return win }
    def success = band(load64_h(event_ptr, 64), 1) != 0
    win["xdnd_drag_finished"] = success
+   win["xdnd_drag_target"] = 0
+   win["xdnd_drag_uri_list"] = ""
+   def selection=win.get("xdnd_selection", 0)
+   if selection && _c_xget_selection_owner(_x11_raw(display),selection)==win.get("handle", 0) {
+      _c_xset_selection_owner(_x11_raw(display), selection, 0, CurrentTime)
+   }
    _c_xungrab_pointer(_x11_raw(display), CurrentTime)
    flush(display)
    win

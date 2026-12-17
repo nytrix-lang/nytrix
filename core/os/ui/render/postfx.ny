@@ -422,5 +422,5 @@ fn prepare_scene(dict mesh, list model, list view_proj, any background,any surfa
    if pass_profile.env_truthy_cached("NY_UI_STUDIO_TRACE") { print("[studio] passes", shadow, depth, lighting.tone, lighting.display, dx, dy, dz, _sun_vp) }
    vk_pass.configure_lighting(_sun_vp, shadow, depth, contact, lighting.bloom,
       lighting.exposure, lighting.tone, lighting.display, dx, dy, dz,
-      lighting.override_sun ? lighting.intensity : -1.0, lighting.red, lighting.green, lighting.blue, lighting.overcast, captured, gain, reflect, lighting.radius)
+      lighting.override_sun ? lighting.intensity : -1.0, lighting.red, lighting.green, lighting.blue, lighting.overcast, captured, gain, reflect, lighting.radius, lighting.sun_diameter)
 }

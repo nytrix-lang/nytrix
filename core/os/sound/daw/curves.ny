@@ -64,7 +64,7 @@ fn compile(ptr buf,int base,list points,bool warp) bool {
 fn evaluate(ptr buf,int base,f64 x) f64 {
    mut lo=0
    mut hi=i64buf_load(buf,base)
-   if hi==0 { return 1.0 }
+   if hi<=0 || hi>=limit { return 1.0 }
    while hi-lo>1 {
       def mid=(lo+hi)>>1
       if x<f64buf_load(buf,base+1+6*mid) { hi=mid } else { lo=mid }

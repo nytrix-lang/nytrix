@@ -1,6 +1,7 @@
 ;; Studio-style transport, pattern grid, arrangement and instrument inspector.
 module core.os.ui.render.viewer.daw.ui(draw,event)
 use core
+use core.os.ui.render.viewer.daw.modulation as mod_ui
 use core.os.sound.daw.patterns as patterns
 use core.os.ui.render.viewer.daw.tracker as tracker
 use core.os.ui.render.viewer.daw.clips as clips
@@ -19,6 +20,7 @@ use core.os.ui.render.viewer.daw.performance as performance
 use core.os.ui.render.viewer.gui as gui
 use core.os.ui.render.viewer.icons as icons
 use core.os.ui.window.consts as key
+use core.os.ui.window.platform.api (ACTION_REPEAT)
 
 def fixed={"pinned":true,"titlebar":false,"movable":false,"resizable":false,"closable":false,"collapsible":false}
 def list piano_keys=[key.KEY_A,key.KEY_W,key.KEY_S,key.KEY_E,key.KEY_D,key.KEY_F,key.KEY_T,key.KEY_G,key.KEY_Y,key.KEY_H,key.KEY_U,key.KEY_J,key.KEY_K,key.KEY_O,key.KEY_L,key.KEY_P,key.KEY_SEMICOLON]
@@ -68,6 +70,14 @@ fn event(dict s,int typ,any data) bool {
    }
    if down && (gui.any_popup_open() || gui.editing_text()) { return false }
    if down && k>=key.KEY_F1 && k<=key.KEY_F6 { s["tab"]=k-key.KEY_F1 return true }
+   if down && k==key.KEY_F7 {
+      if s.get("narrow",false) { s["tab"]=6 }
+      else { _=gui.focus_window("instrument") }
+      return true
+   }
+   def focused=gui.focused_id()
+   def tab_focused=str.startswith(focused,"sequencer::view") || str.startswith(focused,"sequencer::bars#tab")
+   if down && tab_focused && (k==key.KEY_LEFT || k==key.KEY_RIGHT || k==key.KEY_HOME || k==key.KEY_END || k==key.KEY_SPACE) { return false }
    if down && s["tab"]==2 && tracker.shortcut(s,k,ctrl,(mods&key.MOD_SHIFT)!=0) { return true }
    if down && ctrl {
       if k==key.KEY_S { _save(s) return true }
@@ -81,7 +91,7 @@ fn event(dict s,int typ,any data) bool {
    if down && k==key.KEY_X { s["octave"]=min(8,int(s["octave"])+1) return true }
    for i in range(piano_keys.len) {
       if piano_keys[i]!=k { continue }
-      if down && s["tab"]==2 && !is_list(s["held"].get(to_str(i))) && !data.get("repeat",false) {
+      if down && s["tab"]==2 && !is_list(s["held"].get(to_str(i))) && int(data.get("action",0))!=ACTION_REPEAT {
          _=tracker.enter(s,(int(s["octave"])+1)*12+i)
       }
       return session.key_note(s,i,down)
@@ -95,7 +105,7 @@ fn _save(dict s) {
 }
 
 fn _icon(str id,str name,str tip,f64 scale,bool on=false) bool {
-   def hit=gui.icon_button(id,icons.icon_sprite(name),"",34.0*scale,32.0*scale,on)
+   def hit=gui.icon_button(id,icons.icon_sprite(name),"",34.0*scale,32.0*scale,on,nil,tip)
    _=gui.tooltip(tip)
    hit
 }
@@ -119,7 +129,7 @@ fn _bar(dict s,f64 width,f64 scale) {
       def swing=gui.drag_int("swing","Swing %",int(float(song["swing"])*100.0+0.5),0.25,0,48,128.0*scale)
       session.update(s,song,"swing",float(swing)*0.01)
    }
-   gui.same_line()
+   if width>=432.0*scale { gui.same_line() }
    if _icon("undo","undo","Undo   Ctrl Z",scale) { _=session.history(s,false) }
    gui.same_line()
    if _icon("redo","redo","Redo   Ctrl Y",scale) { _=session.history(s,true) }
@@ -268,8 +278,73 @@ fn _mixer(dict s,f64 scale) {
    }
 }
 
+fn _native_slot_label(dict s,dict entry,int index) str {
+   def int target=int(entry.get("effect_track",entry.get("track",-1)))
+   def str destination=target>=0 ? s["doc"]["tracks"][target]["name"] : "Master"
+   to_str(index+1)+"  "+path.basename(entry.get("file",""))+"  ·  "+destination
+}
+
+fn _plugin_automation(dict s) {
+   def list slots=session.insert_slots(s)
+   if slots.len==0 || !gui.collapsing_header("plugin_automation","Plug-in automation",false) { return }
+   mut list labels=[]
+   for i in range(slots.len) {
+      labels=labels.append(_native_slot_label(s,slots[i],i))
+   }
+   def int prev=int(s.get("curve_slot",-1))
+   def int slot=gui.combo_box("curve_slot","Slot",labels,max(0,int(s.get("insert_slot",0))))
+   def dict entry=slots.get(slot,{})
+   if entry.len==0 || int(entry.get("track",-1))>=0 {
+      gui.text_colored("Choose an effect slot to automate.","text_dim")
+      return
+   }
+   s["insert_slot"]=slot s["curve_slot"]=slot
+   def dict lane=entry.get("automation",{})
+   if slot!=prev {
+      def list points=lane.get("points",[])
+      s["curve_id"]=lane.len>0 ? to_str(lane["id"]) : ""
+      s["curve_time"]="0" s["curve_value"]=points.len>0 ? to_str(points[0][1]) : ""
+   }
+   def bool wide=gui.remaining_w()>=480.0*gui.scale()
+   if wide { gui.begin_columns(3,8.0*gui.scale()) }
+   def str param=gui.input_text("curve_id","Parameter ID",s.get("curve_id",""),"Numeric ID")
+   if wide { gui.next_column() }
+   def str time=gui.input_text("curve_time","Time · seconds",s.get("curve_time","0"),"0")
+   if wide { gui.next_column() }
+   def str value=gui.input_text("curve_value","Value",s.get("curve_value",""),"Parameter value")
+   if wide { gui.end_columns() }
+   s["curve_id"]=param s["curve_time"]=time s["curve_value"]=value
+   if gui.button("curve_write","Set point") {
+      _=session.edit_insert_automation(s,param,time,value)
+      return
+   }
+   def list points=lane.get("points",[])
+   if points.len==0 { return }
+   gui.same_line()
+   if gui.button("curve_clear","Clear lane") {
+      _=session.edit_insert_automation(s,param,"","",2)
+      return
+   }
+   for i in range(points.len) {
+      def list point=points[i]
+      def str at=to_str(point[0])
+      def str id="curve_point"+to_str(i)
+      if gui.button(id,at+" s   ·   "+to_str(point[1])) {
+         s["curve_time"]=at s["curve_value"]=to_str(point[1])
+      }
+      if i>0 {
+         gui.same_line()
+         if _icon(id+"remove","remove","Delete automation point",gui.scale()) {
+            _=session.edit_insert_automation(s,param,at,"",1)
+            return
+         }
+      }
+   }
+}
+
 fn _arrange(dict s,f64 scale) {
    clips.arrangement(s,scale)
+   _plugin_automation(s)
    if gui.button("variation","Make independent",176.0*scale) {
       def int dest=patterns.variation(s["doc"],int(s["bar"]))
       if dest<0 { gui.toast("No empty pattern bank available",true) }
@@ -322,6 +397,24 @@ fn _ports(dict s) {
    def output=gui.combo_box("output","Output",s.get("targets",["Off"]),s.get("outputIndex",0))
    if input!=s.get("inputIndex",0) { _=performance.connect(s,true,input) }
    if output!=s.get("outputIndex",0) { _=performance.connect(s,false,output) }
+   def config=s["doc"]["midi"]
+   def int old_zone=int(config.get("mpe_zone",0))
+   def int old_members=int(config.get("mpe_members",15))
+   def int old_range=int(config.get("mpe_range",48))
+   def int zone=gui.combo_box("mpe","MPE zone",["Off","Lower","Upper"],old_zone)
+   mut int members=old_members
+   mut int bend=old_range
+   if zone>0 {
+      members=gui.drag_int("mpe_members","Member channels",old_members,0.2,1,15)
+      bend=gui.drag_int("mpe_range","Bend range (semitones)",old_range,0.2,1,96)
+   }
+   if zone!=old_zone || members!=old_members || bend!=old_range {
+      session.release_keys(s)
+      _=engine.mpe_reset(s.get("engine",0))
+      s["mpePending"]={}
+      config["mpe_zone"]=zone config["mpe_members"]=members config["mpe_range"]=bend
+      session.edit(s)
+   }
    def follow=gui.checkbox("clock","Follow MIDI clock",s["clock"])
    if follow!=s["clock"] {
       s["clock"]=follow s["beatTime"]=0 s["clockBpm"]=0 s["sync"]=true
@@ -430,13 +523,14 @@ fn _point_value(dict s,str id,list point,int column,str label,f64 lo=0.0,f64 hi=
    }
 }
 
-fn _curve(dict s,dict track,bool warp) {
-   def id=warp ? "warp_markers" : "gain_curve"
-   if !gui.collapsing_header(id,warp ? "Warp markers" : "Gain automation",false) { return }
+fn _curve(dict s,dict track,bool warp,bool envelope=false) {
+   def str id=envelope ? "envelope" : (warp ? "warp_markers" : "gain_curve")
+   def str title=envelope ? "Voice envelope" : (warp ? "Warp markers" : "Gain automation")
+   if !gui.collapsing_header(id,title,false) { return }
    def points=track.get(id,[])
    def selection=id+"_point"
    if points.len==0 {
-      if gui.button(id+"_enable",warp ? "Add warp markers" : "Add gain curve") {
+      if gui.button(id+"_enable",envelope ? "Add envelope" : (warp ? "Add warp markers" : "Add gain curve")) {
          track[id]=warp ? [[0.0,0.0],[0.5,0.5],[1.0,1.0]] : [[0.0,1.0,1.0,1.0],[1.0,1.0,1.0,1.0]]
          s[selection]=warp ? 1 : 0
          session.edit(s)
@@ -451,7 +545,7 @@ fn _curve(dict s,dict track,bool warp) {
       s[cache]=curves.preview(points,warp)
       s[cache+"_key"]=key
    }
-   _=gui.plot_lines(id+"_plot",s[cache],warp ? "Source position" : "Song gain",0.0,104.0*scale)
+   _=gui.plot_lines(id+"_plot",s[cache],envelope ? "Envelope" : (warp ? "Source position" : "Song gain"),0.0,104.0*scale)
    mut names=[]
    for i in range(points.len) {
       names=names.append("Point "+to_str(i+1)+"   ·   "+str.to_fixed(float(points[i][0])*100.0,1)+"%")
@@ -462,7 +556,7 @@ fn _curve(dict s,dict track,bool warp) {
    def point=points[index]
    def inside=index>0 && index<last
    if inside {
-      _point_value(s,id,point,0,warp ? "Playback position" : "Song position",float(points[index-1][0])+0.001,float(points[index+1][0])-0.001)
+      _point_value(s,id,point,0,envelope ? "Voice time" : (warp ? "Playback position" : "Song position"),float(points[index-1][0])+0.001,float(points[index+1][0])-0.001)
    }
    if warp {
       if inside { _point_value(s,id,point,1,"Source position",float(points[index-1][1])+0.001,float(points[index+1][1])-0.001) }
@@ -496,10 +590,16 @@ fn _curve(dict s,dict track,bool warp) {
    }
    gui.end_disabled()
    gui.next_column()
+   mut can_clear=true
+   if envelope {
+      for route in track["routes"] { if route["source"]==4 { can_clear=false break } }
+   }
+   gui.begin_disabled(!can_clear)
    if gui.button(id+"_clear","Clear") {
       track[id]=[]
       session.edit(s)
    }
+   gui.end_disabled()
    gui.end_columns()
 }
 
@@ -559,6 +659,7 @@ fn _inspector(dict s) {
    _curve(s,t,false)
    _slider(s,t,"","Pan","pan",-1.0,1.0)
    _slider(s,t,"","Cutoff","tone")
+   mod_ui.assign(s,t,0)
    if gui.collapsing_header("amplitude","Amplitude",true) {
       _slider(s,t,"","Attack","attack")
       _slider(s,t,"","Decay","decay")
@@ -568,7 +669,8 @@ fn _inspector(dict s) {
    if patch!=0 && patch!=9 && patch!=10 && patch!=11 && gui.collapsing_header("voices","Unison",false) {
       session.update(s,t,"unison",gui.slider_int("count","Voices",t["unison"],1,8))
       _slider(s,t,"","Detune","detune",0.0,0.05)
-      _slider(s,t,"","Width","width")
+      _slider(s,t,"","Stereo width","width")
+      mod_ui.assign(s,t,3)
    }
    if patch!=0 && patch!=9 && patch!=10 && patch!=11 && gui.collapsing_header("modulation","Oscillator",false) {
       session.update(s,t,"modulation",gui.combo_box("modType","Mode",["Off","FM","PM","Ring","AM"],t["modulation"]))
@@ -578,8 +680,11 @@ fn _inspector(dict s) {
       }
       _slider(s,t,"","Phase warp","warp")
    }
+   _curve(s,t,false,true)
+   mod_ui.matrix(s,t)
    if gui.collapsing_header("fx","Effects",true) {
       _slider(s,t,"","Drive","drive")
+      mod_ui.assign(s,t,1)
       _slider(s,t,"","Delay send","send")
    }
    if gui.collapsing_header("delay","Delay return",false) {
@@ -609,17 +714,89 @@ fn _inspector(dict s) {
    if gui.collapsing_header("rack","Insert rack",false) { _rack(s,t) }
    gui.separator()
    _slider(s,song,"","Master","master")
+   _native_insert(s)
    if gui.collapsing_header("midi","MIDI",false) { _ports(s) }
    if gui.collapsing_header("bounceOptions","Export",false) { _export(s) }
+}
+
+fn _native_insert(dict s) {
+   def list slots=session.insert_slots(s)
+   def list saved=session.saved_slots(s)
+   if !gui.collapsing_header("native_insert","Native plug-ins",false) { return }
+   s["rack_path"]=gui.input_text("rack_path","Rack file",s.get("rack_path",""),"Path to a rack JSON file")
+   if gui.button("rack_load","Load rack") && session.load_rack(s,s["rack_path"]) { return }
+   if slots.len==0 {
+      if saved.len==0 { return }
+      gui.text_colored(to_str(saved.len)+" saved plug-in slots","accent")
+      if gui.button("insert_restore","Enable saved rack") { _=session.enable_saved_insert(s) }
+      if gui.button("insert_forget","Remove from project") { session.forget_insert(s) }
+      return
+   }
+   mut labels=[]
+   for i in range(slots.len) { labels=labels.append(_native_slot_label(s,slots[i],i)) }
+   def int prior=int(s.get("insert_slot",0))
+   def int slot=gui.combo_box("native_slot","Slot",labels,prior)
+   if slot!=prior {
+      s["insert_slot"]=slot s["insert_param_id"]="" s["insert_param_value"]="" s["insert_last_param"]=nil s["insert_last_event"]=nil
+      s["insert_parameters"]=[] s["insert_parameter_index"]=-1
+   }
+   def dict entry=slots.get(slot,{})
+   def str file=entry.get("file","")
+   if str.endswith(file,".clap") && int(entry.get("track",-1))<0 {
+      mut list destinations=["Master"]
+      for lane in s["doc"]["tracks"] { destinations=destinations.append(lane["name"]) }
+      def int prior_bus=int(entry.get("effect_track",-1))+1
+      def int bus=gui.combo_box("insert_bus","Insert on",destinations,prior_bus)
+      if bus!=prior_bus {
+         _=session.set_effect_track(s,slot,bus-1)
+         return
+      }
+   }
+   if entry.get("automation",{}).len>0 {
+      gui.text_colored("Automation · "+to_str(entry["automation"]["points"].len)+" points","text_dim")
+   }
+   if str.endswith(file,".vst3") && gui.button("insert_editor","Open editor") { _=session.open_insert_editor(s) }
+   if gui.button("insert_parameters","Read parameters") {
+      s["insert_parameters"]=session.read_insert_parameters(s) s["insert_parameter_index"]=-1
+   }
+   def list parameters=s.get("insert_parameters",[])
+   if parameters.len>0 {
+      mut names=[]
+      for parameter in parameters { names=names.append(parameter.get("name",to_str(parameter["id"]))) }
+      def int prior_parameter=int(s.get("insert_parameter_index",-1))
+      def int selected=gui.combo_box("insert_param_choice","Parameter",names,prior_parameter)
+      if selected>=0 && selected<parameters.len && selected!=prior_parameter {
+         def dict item=parameters[selected]
+         s["insert_parameter_index"]=selected
+         s["insert_param_id"]=to_str(item["id"]) s["insert_param_value"]=to_str(item["default"])
+      }
+   }
+   s["insert_param_id"]=gui.input_text("insert_param_id","Parameter ID",s.get("insert_param_id",""),"Numeric ID")
+   def str label=str.endswith(file,".vst3") ? "Normalized value" : "Value"
+   s["insert_param_value"]=gui.input_text("insert_param_value",label,s.get("insert_param_value",""),"Numeric value")
+   def last=s.get("insert_last_param")
+   if is_dict(last) { gui.text_colored("Parameter output  "+to_str(last["id"])+"  "+to_str(last["value"]),"text_dim") }
+   def output=s.get("insert_last_event")
+   if is_dict(output) { gui.text_colored("Event  "+to_str(output["type"])+"  ·  Sample "+to_str(output["sample"]),"text_dim") }
+   if gui.button("insert_param_apply","Apply parameter") {
+      _=session.set_insert_parameter(s,s["insert_param_id"],s["insert_param_value"])
+   }
+   if str.endswith(file,".clap") {
+      s["insert_save_path"]=gui.input_text("insert_save_path","State file",s.get("insert_save_path",""),"New file path")
+      if gui.button("insert_save","Save state") { _=session.save_insert(s,s["insert_save_path"]) }
+   }
+   if gui.button("insert_remember","Save settings to project") { _=session.remember_insert(s) }
+   if saved.len>0 && gui.button("insert_forget","Remove from project") { session.forget_insert(s) }
 }
 
 fn draw(dict s,f64 w,f64 h) {
    def scale=gui.scale()
    performance.poll(s)
-   def bar=56.0*scale
+   def f64 bar=(w<432.0*scale ? 94.0 : 56.0)*scale
    def gap=4.0*scale
    def side=w>=910.0*scale ? min(348.0*scale,w*0.28) : 0.0
    def main=w-side-(side>0.0 ? gap : 0.0)
+   s["narrow"]=side<=0.0
    s["lanes"]=[]
    if _window("transport",0.0,0.0,w,bar) {
       _bar(s,w,scale)
@@ -644,12 +821,20 @@ fn draw(dict s,f64 w,f64 h) {
       mut labels=[]
       for i in range(bars.len) {
          def b=bars[i]
-         labels=labels.append(to_str(i+1)+"   "+["A","B","C","D"][int(b[0])])
+         def bank=["A","B","C","D"][int(b[0])]
+         labels=labels.append(to_str(i+1)+(main<480.0*scale ? bank : "   "+bank))
       }
       def bar_index=gui.tab_strip("bars",labels,s["bar"])
       if bar_index!=s["bar"] { session.select_bar(s,bar_index) }
       def pages=side>0.0 ? ["Steps","Piano roll","Tracker","Session","Arrange","Mixer"] : ["Steps","Piano","Tracker","Session","Arrange","Mixer","Sound"]
-      s["tab"]=gui.tab_strip("view",pages,min(pages.len-1,int(s["tab"])))
+      def int selected=min(pages.len-1,int(s["tab"]))
+      if main<432.0*scale {
+         def int upper=gui.tab_strip("viewTop",slice(pages,0,4),selected<4 ? selected : -1)
+         def int lower=gui.tab_strip("viewBottom",slice(pages,4,pages.len),selected>=4 && upper<0 ? selected-4 : -1)
+         s["tab"]=lower>=0 ? lower+4 : (upper>=0 ? upper : selected)
+      } else {
+         s["tab"]=gui.tab_strip("view",pages,selected)
+      }
       gui.spacing(1.0)
       if s["tab"]==2 { tracker.draw(s,scale) }
       elif s["tab"]==3 { clips.matrix(s,scale) }
@@ -663,7 +848,8 @@ fn draw(dict s,f64 w,f64 h) {
       def level=e ? engine.peak(e) : 0
       gui.progress_bar("level",min(1.0,float(level)/32767.0),level>32767 ? "CLIP" : "Master")
       gui.text_colored(s["message"],"text_dim")
-      gui.text_colored("F1–F6   Views     Space   Play     A–K   Notes     Z/X   Octave "+to_str(s["octave"]),"text_dim")
+      if main<432.0*scale { gui.text_colored("F1–F7  Views    Space  Play","text_dim") }
+      else { gui.text_colored("F1–F7   Views     Space   Play     A–K   Notes     Z/X   Octave "+to_str(s["octave"]),"text_dim") }
       if s["tab"]==0 && main>=550.0*scale {
          gui.spacing(1.5)
          def lanes=song["tracks"]

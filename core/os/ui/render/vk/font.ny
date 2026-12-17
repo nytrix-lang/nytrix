@@ -191,8 +191,8 @@ fn _store_text_glyph_rect(any p, any tpl, int tex_id, f64 x,
    f64 u2,
    f64 v2,
    int c) any {
-   def x2 = x + w
-   def y2 = y + h
+   def f64 x2 = x + w
+   def f64 y2 = y + h
    if tpl {
       __copy_mem(p, tpl, _VKR_VERT_STRIDE * 6)
       mut bv = p
@@ -377,14 +377,17 @@ fn _vkr_draw_text_ascii_run(str text, int n, f64 pen_x, f64 pen_y, int color_u32
    while i < n {
       def cp = load8(text, i) & 255
       def g_off = ptr_add(page0, cp * 48)
-      def bw = load32_f32(g_off, 12)
+      def f64 bw = load32_f32(g_off, 12)
       if bw > 0.0 {
-         def gx = floor(pen_x + load32_f32(g_off, 4) + 0.5)
-         def bh = load32_f32(g_off, 16)
-         def gy = floor(pen_y - load32_f32(g_off, 8) + 0.5)
+         def f64 gx = floor(pen_x + load32_f32(g_off, 4) + 0.5)
+         def f64 bh = load32_f32(g_off, 16)
+         def f64 gy = floor(pen_y - load32_f32(g_off, 8) + 0.5)
          def c = (load32(g_off, 44) & 1) != 0 ? 0xFFFFFFFF : color_u32
-         _store_text_glyph_rect(p, tpl, tid, float(gx), float(gy), bw, bh,
-            load32_f32(g_off, 20), load32_f32(g_off, 24), load32_f32(g_off, 28), load32_f32(g_off, 32), c)
+         def f64 u1 = load32_f32(g_off, 20)
+         def f64 v1 = load32_f32(g_off, 24)
+         def f64 u2 = load32_f32(g_off, 28)
+         def f64 v2 = load32_f32(g_off, 32)
+         _store_text_glyph_rect(p, tpl, tid, gx, gy, bw, bh, u1, v1, u2, v2, c)
          p += quad_bytes
          glyph_count += 1
       }

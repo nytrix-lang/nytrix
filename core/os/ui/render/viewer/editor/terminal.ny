@@ -14,6 +14,7 @@ use core.common as common
 use core.math (max, min)
 use core.os (ticks)
 use core.os.ui.render.viewer.editor.tools as tools
+use core.os.ui.render.viewer.gui as gui
 use core.os.ui.render.viewer.vterm as vterm
 use core.os.ui.render.viewer.terminal as terminal_api
 use core.os.ui.window.consts
@@ -36,7 +37,7 @@ fn _fonts(any font) dict {
 }
 
 ;; Creates a new module state with the supplied configuration.
-fn new(any font, int bg=0xff070707, int fg=0xfff0f0f0) dict {
+fn new(any font, int bg=0, int fg=0) dict {
    {
       "open": false, "focus": false, "mode": "shell", "font": font,
       "bg": bg, "fg": fg, "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0,
@@ -77,8 +78,9 @@ fn _blank_vt(dict st) any {
          max(2, int(st.get("cols", 80))),
          max(2, int(st.get("rows", 18))),
          _fonts(st.get("font")),
-         int(st.get("bg", 0xff070707)),
-         int(st.get("fg", 0xfff0f0f0))
+         common.env_present("NY_TERM_BG") ? int(st.get("bg",0)) : int(st.get("bg",0) ? st["bg"] : gui.theme_color_u32("bg_canvas")),
+         common.env_present("NY_TERM_FG") ? int(st.get("fg",0)) : int(st.get("fg",0) ? st["fg"] : gui.theme_color_u32("text")),
+         true
       ))
 }
 

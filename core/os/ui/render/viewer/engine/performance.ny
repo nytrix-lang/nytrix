@@ -1,9 +1,12 @@
 ;; F3 reports frame cadence, percentile stability, stage breakdown, and GPU batch telemetry.
 module core.os.ui.render.viewer.engine.performance(reset, input, presented, sample, summary, describe, draw)
 use core
+use core.os.ui.render.viewer.gui as gui
 use core.math (min, max, floor)
 use core.tbuf (f64buf_new, f64buf_load, f64buf_store)
 use core.os.ui.render as gfx
+use core.common as common
+use core.str as str
 
 def int capacity = 120
 def int _rect_cap = 160
@@ -19,7 +22,7 @@ mut int pending_event = 0
 mut f64 last_input_ms = -1.0
 mut f64 _last_sample_ms = 0.0
 mut ptr _rect_buf = 0
-mut bool _colors_ready = false
+mut int _colors_revision = -1
 mut int _c_bg = 0
 mut int _c_track = 0
 mut int _c_border = 0
@@ -36,28 +39,40 @@ mut f64 _cached_vx = -1.0
 mut f64 _cached_vy = -1.0
 mut f64 _cached_w = -1.0
 mut f64 _cached_h = -1.0
+mut f64 _cached_scale = 0.0
+mut int _cached_font = 0
 mut dict _last_sum = {}
 mut dict _last_r = {}
 mut f64 _last_upd_v = 0.0
 mut f64 _last_sim_v = 0.0
 mut f64 _last_world_v = 0.0
 mut f64 _last_ui_v = 0.0
+mut int _pt_hud_rebuild = 0
+mut int _pt_hud_rects = 0
+mut int _pt_hud_text = 0
+mut int _pt_hud_calls = 0
+mut int _pt_hud_rfs_ns = 0
+mut int _pt_hud_sum_ns = 0
+mut int _pt_hud_fit_ns = 0
+mut int _pt_hud_label_ns = 0
 
 fn _ensure_colors() bool {
-   if _colors_ready { return true }
-   _c_bg = gfx.color_pack(0.024, 0.047, 0.075, 0.92)
-   _c_track = gfx.color_pack(0.08, 0.13, 0.19, 0.90)
-   _c_border = gfx.color_pack(0.24, 0.42, 0.54, 0.50)
-   _c_teal = gfx.color_pack(0.35, 0.91, 0.81, 1.0)
-   _c_cyan = gfx.color_pack(0.36, 0.78, 0.98, 1.0)
-   _c_violet = gfx.color_pack(0.68, 0.56, 0.98, 1.0)
-   _c_amber = gfx.color_pack(1.0, 0.72, 0.34, 1.0)
-   _c_red = gfx.color_pack(1.0, 0.40, 0.39, 1.0)
-   _c_text = gfx.color_pack(0.86, 0.92, 0.96, 1.0)
-   _c_dim = gfx.color_pack(0.58, 0.70, 0.80, 1.0)
-   _c_guide_60 = gfx.color_pack(0.35, 0.91, 0.81, 0.42)
-   _c_guide_30 = gfx.color_pack(1.0, 0.72, 0.34, 0.42)
-   _colors_ready = true
+   def int revision=gui.theme_revision()
+   if revision==_colors_revision { return true }
+   _c_bg = gui.theme_color_u32("popup",0.92)
+   _c_track = gui.theme_color_u32("surface",0.9)
+   _c_border = gui.theme_color_u32("border",0.5)
+   _c_teal = gui.theme_color_u32("ok",1.0)
+   _c_cyan = gui.theme_color_u32("text_dim",1.0)
+   _c_violet = gui.theme_color_u32("accent",1.0)
+   _c_amber = gui.theme_color_u32("warn",1.0)
+   _c_red = gui.theme_color_u32("danger",1.0)
+   _c_text = gui.theme_color_u32("text",1.0)
+   _c_dim = gui.theme_color_u32("text_dim",1.0)
+   _c_guide_60 = gui.theme_color_u32("ok",0.42)
+   _c_guide_30 = gui.theme_color_u32("warn",0.42)
+   _colors_revision = revision
+   _cached_w = -1.0
    true
 }
 
@@ -199,19 +214,41 @@ fn _fps_color(f64 fps_v) int {
 }
 
 fn _fit_line(int font, str line, f64 max_w) str {
-   if line.len <= 16 || !font { return line }
-   if float(gfx.measure_text(font, line).get(0, 0.0)) <= max_w { return line }
+   if !font { return line }
+   if gfx.measure_text_plain(font, line) <= max_w { return line }
    mut n = line.len - 1
-   while n > 8 {
-      def cand = str_slice(line, 0, n)
-      if float(gfx.measure_text(font, cand).get(0, 0.0)) <= max_w { return cand }
-      n -= 4
+   while n >= 0 {
+      def cand = str.strip(str_slice(line, 0, n)) + "..."
+      if gfx.measure_text_plain(font, cand) <= max_w { return cand }
+      n -= 1
    }
-   str_slice(line, 0, 8)
+   ""
 }
 
-fn _rebuild_hud_cache(int font, dict r, any scene, f64 update, f64 world, f64 ui, f64 sim, int gpu_parts, int dyn_parts, int culled_parts, f64 x, f64 y, f64 w, int max_rows) {
+fn _metric_rows(int font, str line, f64 width) list {
+   if !font || gfx.measure_text_plain(font, line) <= width { return [line] }
+   mut rows = []
+   mut str row = ""
+   for chunk in str.split(line, "  ") {
+      def str field = str.strip(chunk)
+      if field == "" { continue }
+      def str next = row == "" ? field : row + "  " + field
+      if row != "" && gfx.measure_text_plain(font, next) > width {
+         rows = rows.append(_fit_line(font, row, width))
+         row = field
+      } else {
+         row = next
+      }
+   }
+   if row != "" { rows = rows.append(_fit_line(font, row, width)) }
+   rows
+}
+
+fn _rebuild_hud_cache(int font, dict r, any scene, f64 update, f64 world, f64 ui, f64 sim, int gpu_parts, int dyn_parts, int culled_parts, f64 x, f64 y, f64 w, int max_rows, f64 zoom) {
+   def pt_rb_on = common.env_truthy("NY_UI_PERF_TEST")
+   def pt_rb_t0 = pt_rb_on ? ticks() : 0
    def h = summary()
+   if pt_rb_on { _pt_hud_sum_ns += ticks() - pt_rb_t0 }
    _last_sum = h
    _last_r = r
    _last_upd_v = update
@@ -253,61 +290,80 @@ fn _rebuild_hud_cache(int font, dict r, any scene, f64 update, f64 world, f64 ui
             _c_cyan
          ])
    }
-   def n = min(spec.len, max_rows)
-   def text_max_w = max(80.0, w - 24.0)
+   def pt_fit_t0 = pt_rb_on ? ticks() : 0
+   def text_x = x + 12.0 * zoom
+   def text_max_w = w - 24.0 * zoom
    mut runs = []
    mut text_rows = []
    mut i = 0
-   while i < n {
+   while i < spec.len && text_rows.len < max_rows {
       def item = spec[i]
-      def line = _fit_line(font, to_str(item[0]), text_max_w)
       def col = int(item[1])
-      def ry = (i == 0) ? (y + 8.0) : (y + 68.0 + 19.0 * float(i))
-      text_rows = text_rows.append(line)
-      runs = runs.append(line).append(x + 12.0).append(ry).append(col)
+      def text = to_str(item[0])
+      def lines = i == 0 ? [_fit_line(font, text, text_max_w)] : _metric_rows(font, text, text_max_w)
+      for line in lines {
+         def row = text_rows.len
+         if row >= max_rows { break }
+         def ry = y + (row == 0 ? 8.0 : 68.0 + 19.0 * float(row)) * zoom
+         text_rows = text_rows.append(line)
+         runs = runs.append(line).append(text_x).append(ry).append(col)
+      }
       i += 1
    }
    labels = own(text_rows)
    _cached_runs = own(runs)
+   if pt_rb_on { _pt_hud_fit_ns += ticks() - pt_fit_t0 }
 }
 
 fn draw(int font, int now, list viewport, any scene, f64 update, f64 world, f64 ui, f64 sim=0.0, int gpu_parts=0, int dyn_parts=0, int culled_parts=0) {
    def width = float(viewport.get(2, 0.0))
    def height = float(viewport.get(3, 0.0))
-   if width < 155.0 || height < 100.0 { return }
+   def zoom = gui.scale()
+   if width < 155.0 * zoom || height < 107.0 * zoom { return }
    _ensure_colors()
    def buf = _ensure_rect_buf()
    if !buf { return }
    if previous > 0 && now > previous { sample(float(now - previous) / 1000000.0) }
    previous = now
-   def f64 x = float(viewport.get(0)) + 12.0
-   def f64 y = float(viewport.get(1)) + 12.0
-   def f64 w = min(460.0, width - 24.0)
-   def int max_rows = int(max(1.0, floor((height - 100.0) / 19.0)))
-   def bool geom_changed = x != _cached_vx || y != _cached_vy || w != _cached_w || float(max_rows) != _cached_h
+   def f64 pad = 12.0 * zoom
+   def f64 x = float(viewport.get(0)) + pad
+   def f64 y = float(viewport.get(1)) + pad
+   def f64 w = min(460.0 * zoom, width - 2.0 * pad)
+   def int max_rows = int(floor((height / zoom - 88.0) / 19.0))
+   def bool geom_changed = x != _cached_vx || y != _cached_vy || w != _cached_w ||
+   float(max_rows) != _cached_h || zoom != _cached_scale || font != _cached_font
+   def pt_on = common.env_truthy("NY_UI_PERF_TEST")
+   def pt_t0 = pt_on ? ticks() : 0
    if count < 2 || now >= refresh || _cached_runs.len == 0 || geom_changed {
-      _rebuild_hud_cache(font, gfx.renderer_frame_stats(), scene, update, world, ui, sim, gpu_parts, dyn_parts, culled_parts, x, y, w, max_rows)
+      def pt_rfs0 = pt_on ? ticks() : 0
+      def fr_stats = gfx.renderer_frame_stats()
+      if pt_on { _pt_hud_rfs_ns += ticks() - pt_rfs0 }
+      _rebuild_hud_cache(font, fr_stats, scene, update, world, ui, sim, gpu_parts, dyn_parts, culled_parts, x, y, w, max_rows, zoom)
       _cached_vx = x
       _cached_vy = y
       _cached_w = w
       _cached_h = float(max_rows)
+      _cached_scale = zoom
+      _cached_font = font
       refresh = now + 200000000
    }
+   def pt_t1 = pt_on ? ticks() : 0
+   if pt_on { _pt_hud_rebuild += pt_t1 - pt_t0 }
    def int n = max(1, labels.len)
-   def f64 h = 76.0 + 19.0 * float(n)
+   def f64 h = (76.0 + 19.0 * float(n)) * zoom
    def f64 fps_v = float(_last_sum.get("fps", 0.0))
    def int head_col = count > 0 ? _fps_color(fps_v) : _c_teal
    mut int rn = 0
    rn = _push_rect(buf, rn, x, y, w, h, _c_bg)
-   rn = _push_rect(buf, rn, x, y, 2.0, h, head_col)
-   rn = _push_rect(buf, rn, x + 12.0, y + 31.0, w - 24.0, 38.0, _c_track)
+   rn = _push_rect(buf, rn, x, y, 2.0 * zoom, h, head_col)
    ;; Sparkline bars for the ring buffer
-   def f64 graph_x = x + 12.0
-   def f64 graph_y = y + 31.0
-   def f64 graph_w = w - 24.0
-   def f64 graph_h = 38.0
+   def f64 graph_x = x + pad
+   def f64 graph_y = y + 31.0 * zoom
+   def f64 graph_w = w - 2.0 * pad
+   def f64 graph_h = 38.0 * zoom
+   rn = _push_rect(buf, rn, graph_x, graph_y, graph_w, graph_h, _c_track)
    def f64 step = graph_w / float(capacity)
-   def f64 bar_w = max(1.0, step - 0.5)
+   def f64 bar_w = min(step, max(1.0, step - 0.5))
    mut int i = 0
    while i < count {
       def ms = f64buf_load(samples, (cursor + capacity - count + i) % capacity)
@@ -324,19 +380,38 @@ fn draw(int font, int now, list viewport, any scene, f64 update, f64 world, f64 
       rn = _push_rect(buf, rn, graph_x, g30_y, graph_w, 1.0, _c_guide_30)
    }
    ;; Stacked CPU + Driver stage bar (Upd/Sim | World | UI | Drv)
-   def f64 bar_y = y + 73.0
+   def f64 bar_y = y + 73.0 * zoom
+   def f64 bar_h = 4.0 * zoom
    def f64 drv_ms = float(_last_r.get("begin_ms", 0.0)) + float(_last_r.get("end_ms", 0.0))
    def f64 tot_stage = max(0.001, _last_upd_v + _last_world_v + _last_ui_v + drv_ms)
    def f64 w_upd = graph_w * (_last_upd_v / tot_stage)
    def f64 w_wld = graph_w * (_last_world_v / tot_stage)
    def f64 w_ui = graph_w * (_last_ui_v / tot_stage)
    def f64 w_drv = max(0.0, graph_w - w_upd - w_wld - w_ui)
-   rn = _push_rect(buf, rn, graph_x, bar_y, w_upd, 4.0, _c_amber)
-   rn = _push_rect(buf, rn, graph_x + w_upd, bar_y, w_wld, 4.0, _c_cyan)
-   rn = _push_rect(buf, rn, graph_x + w_upd + w_wld, bar_y, w_ui, 4.0, _c_violet)
-   rn = _push_rect(buf, rn, graph_x + w_upd + w_wld + w_ui, bar_y, w_drv, 4.0, _c_red)
+   rn = _push_rect(buf, rn, graph_x, bar_y, w_upd, bar_h, _c_amber)
+   rn = _push_rect(buf, rn, graph_x + w_upd, bar_y, w_wld, bar_h, _c_cyan)
+   rn = _push_rect(buf, rn, graph_x + w_upd + w_wld, bar_y, w_ui, bar_h, _c_violet)
+   rn = _push_rect(buf, rn, graph_x + w_upd + w_wld + w_ui, bar_y, w_drv, bar_h, _c_red)
    gfx.draw_rects_fast_ptr(buf, rn, 20)
+   def pt_t2 = pt_on ? ticks() : 0
+   if pt_on { _pt_hud_rects += pt_t2 - pt_t1 }
    if _cached_runs.len >= 4 {
       gfx.draw_text_runs_flat_colors(font, _cached_runs)
+   }
+   if pt_on {
+      _pt_hud_text += ticks() - pt_t2
+      _pt_hud_calls += 1
+      if _pt_hud_calls >= 16 {
+         print("[hudprof] calls=" + to_str(_pt_hud_calls) +
+            " rebuild_us=" + to_str(float(_pt_hud_rebuild) / 1000.0 / float(_pt_hud_calls)) +
+            " rects_us=" + to_str(float(_pt_hud_rects) / 1000.0 / float(_pt_hud_calls)) +
+            " text_us=" + to_str(float(_pt_hud_text) / 1000.0 / float(_pt_hud_calls)) +
+            " rfs_tot_us=" + to_str(float(_pt_hud_rfs_ns) / 1000.0) +
+            " sum_tot_us=" + to_str(float(_pt_hud_sum_ns) / 1000.0) +
+            " fit_tot_us=" + to_str(float(_pt_hud_fit_ns) / 1000.0))
+         _pt_hud_rebuild, _pt_hud_rects, _pt_hud_text = 0, 0, 0
+         _pt_hud_rfs_ns, _pt_hud_sum_ns, _pt_hud_fit_ns = 0, 0, 0
+         _pt_hud_calls = 0
+      }
    }
 }

@@ -9,6 +9,7 @@ use core.os.ui.render.framework.scenes (active_scene)
 use core.math
 use core.os.ui.render.matrix as rmat
 use core.os.ui.render as gfx
+use core.os.ui.render.viewer.gui as gui
 use core.os.ui.render.viewer.gizmo as viewer_gizmo
 use core.os.ui.render.viewer.engine.selection as ui_selection
 use core.os.ui.render.viewer.engine.state
@@ -36,10 +37,10 @@ fn _gizmo_draw_transform(list b) bool {
    def m = viewer_gizmo.metrics_screen(b, _gizmo_mode, M_VP, _win_w, _win_h)
    def pad = max(0.010, float(m.get(3, 1.0)) * 0.025)
    def span = float(m.get(3, 1.0))
-   def box_col = [1.0, 0.68, 0.20, 0.86]
-   def red = [1.00, 0.16, 0.12, 0.92]
-   def green = [0.20, 0.92, 0.26, 0.92]
-   def blue = [0.22, 0.42, 1.00, 0.92]
+   def box_col = gui.theme_color_alpha("accent",0.86)
+   def red = gui.theme_axis(0,0.92)
+   def green = gui.theme_axis(1,0.92)
+   def blue = gui.theme_axis(2,0.92)
    ;; Line weights and handle sizes are pixels, so the gizmo reads the same
    ;; whether the selection fills the view or sits at the horizon.
    def px = viewer_gizmo.metrics_pixels(_gizmo_mode, _win_w, _win_h)

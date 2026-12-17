@@ -1,8 +1,9 @@
 ;; Surface voxels for authored triangle scenes. A sparse table holds packed
 ;; 10-bit coordinates and a material word. The horizon mesh merges runs of
 ;; coplanar faces with identical material, without an instance buffer.
-module core.os.ui.render.framework.voxels(bake,release,occupied,surface)
+module core.os.ui.render.framework.voxels(bake,release,occupied,surface,radiance_surface,irradiance_atlas)
 use core
+use core.math (sqrt)
 use core.math.physics.bvh as tri
 use core.math.physics.bvh (low,high,read_f,write_f)
 use core.tbuf (i64buf_load,i64buf_store)
@@ -124,7 +125,7 @@ fn _quad(ptr tree,ptr p,int key,int axis,int side,int run,int rows,int color) {
    }
 }
 
-fn _emit(ptr p,ptr tree,bool merge) int {
+fn _emit(ptr p,ptr tree,bool merge,ptr light=0) int {
    def end=8+2*(i64buf_load(p,1)+1)
    mut i,faces=8,0
    while i<end {
@@ -154,7 +155,7 @@ fn _emit(ptr p,ptr tree,bool merge) int {
                   }
                }
                if run>0 {
-                  if tree { _quad(tree,p,key,axis,side,run,rows,color) }
+                  if tree { _quad(tree,p,key,axis,side,run,rows,light ? _radiance_color(light,i) : color) }
                   faces+=2
                }
             }
@@ -175,4 +176,179 @@ fn surface(ptr p,bool merge) ptr {
    _ = _emit(p,tree,merge)
    if !tri.build(tree,false) { tri.destroy(tree) return 0 }
    tree
+}
+
+;; Static diffuse irradiance preview. A sparse voxel stores one color, so
+;; transport represents each cell isotropically. Each axis ray must cross
+;; empty cells before exchanging energy with the first visible surface.
+fn _axis_receiver(ptr p,int key,int axis,int side,int resolution,int distance) int {
+   def int shift=axis*10
+   def int coordinate=(key>>shift)&1023
+   def int delta=side*(1<<shift)
+   mut int n=1
+   while n<=distance {
+      def int sample=coordinate+side*n
+      if sample<1 || sample>resolution { return 0 }
+      def int at=_slot(p,key+delta*n)
+      if i64buf_load(p,at)!=0 { return n==1 ? 0 : at }
+      n+=1
+   }
+   0
+}
+
+fn _lit_from_above(ptr p,int key,int resolution) bool {
+   mut int y=((key>>10)&1023)+1
+   mut int above=key+1024
+   while y<=resolution {
+      if i64buf_load(p,_slot(p,above))!=0 { return false }
+      y+=1
+      above+=1024
+   }
+   true
+}
+
+fn _albedo(int color,int channel) f64 {
+   def f64 encoded=float((color>>(channel*8))&255)/255.0
+   encoded*encoded
+}
+
+fn _radiance(ptr p,int bounces,bool incoming_only=false) ptr {
+   def int res=int(read_f(p,6))
+   if res<2 || res>64 || bounces<0 || bounces>4 { return 0 }
+   def int slots=i64buf_load(p,1)+1
+   ;; Per slot: 6 neighbor indices, 3 direct values, and two RGB buffers.
+   def ptr scratch=zalloc(60*slots)
+   if !scratch { return 0 }
+   def ptr direct=ptr_add(scratch,24*slots)
+   mut ptr src=ptr_add(direct,12*slots)
+   mut ptr dst=ptr_add(src,12*slots)
+   mut int slot=0
+   while slot<slots {
+      def int at=8+2*slot
+      def int key=i64buf_load(p,at)
+      if key!=0 {
+         def int color=i64buf_load(p,at+1)
+         def f64 sun=_lit_from_above(p,key,res) ? 0.8 : 0.0
+         mut int channel=0
+         while channel<3 {
+            def int offset=slot*12+4*channel
+            def f64 strength=channel==0 ? sun : (channel==1 ? sun*0.94 : sun*0.83)
+            def f64 flux=strength*_albedo(color,channel)
+            store32_f32(direct,flux,offset)
+            store32_f32(src,flux,offset)
+            channel+=1
+         }
+         if bounces>0 {
+            mut int side=0
+            while side<6 {
+               def int hit=_axis_receiver(p,key,side>>1,(side&1)==0 ? -1 : 1,res,12)
+               store32(scratch,hit,slot*24+side*4)
+               side+=1
+            }
+         }
+      }
+      slot+=1
+   }
+   if incoming_only && bounces==0 { memset(src,0,12*slots) }
+   mut int bounce=0
+   while bounce<bounces {
+      slot=0
+      def bool last=incoming_only && bounce==bounces-1
+      while slot<slots {
+         def int at=8+2*slot
+         if i64buf_load(p,at)!=0 {
+            def int color=i64buf_load(p,at+1)
+            mut f64 r=0.0
+            mut f64 g=0.0
+            mut f64 b=0.0
+            mut int side=0
+            while side<6 {
+               def int hit=load32(scratch,slot*24+side*4)
+               if hit!=0 {
+                  def int offset=((hit-8)/2)*12
+                  r+=load32_f32(src,offset)
+                  g+=load32_f32(src,offset+4)
+                  b+=load32_f32(src,offset+8)
+               }
+               side+=1
+            }
+            ;; Six samples at 0.105 each keep transport below unit gain
+            ;; even in a closed, perfectly reflecting cavity.
+            def int offset=slot*12
+            store32_f32(dst,last ? 0.105*r : load32_f32(direct,offset)+0.105*_albedo(color,0)*r,offset)
+            store32_f32(dst,last ? 0.105*g : load32_f32(direct,offset+4)+0.105*_albedo(color,1)*g,offset+4)
+            store32_f32(dst,last ? 0.105*b : load32_f32(direct,offset+8)+0.105*_albedo(color,2)*b,offset+8)
+         }
+         slot+=1
+      }
+      def ptr prior=src
+      src=dst
+      dst=prior
+      bounce+=1
+   }
+   ;; Move the selected RGB buffer into the beginning of the same allocation.
+   memcpy(scratch,src,12*slots)
+   scratch
+}
+
+fn _radiance_color(ptr radiance,int at) int {
+   def int offset=((at-8)/2)*12
+   def int r=int(255.0*sqrt(low(1.0,load32_f32(radiance,offset)))+0.5)
+   def int g=int(255.0*sqrt(low(1.0,load32_f32(radiance,offset+4)))+0.5)
+   def int b=int(255.0*sqrt(low(1.0,load32_f32(radiance,offset+8)))+0.5)
+   r|(g<<8)|(b<<16)
+}
+
+fn radiance_surface(ptr grid,int bounces=2) ptr {
+   "Build an unlit display mesh from the static, multi-bounce voxel cache without changing the source grid."
+   if !grid || occupied(grid)==0 { return 0 }
+   def ptr light=_radiance(grid,bounces)
+   if !light { return 0 }
+   defer { free(light) }
+   def int count=_emit(grid,0,false)
+   if count>2000000 { return 0 }
+   def ptr tree=tri.create(count)
+   if !tree { return 0 }
+   _=_emit(grid,tree,false,light)
+   if !tri.build(tree,false) { tri.destroy(tree) return 0 }
+   tree
+}
+
+fn irradiance_atlas(ptr grid,int bounces=2,bool incoming_only=true) ptr {
+   "Pack occupied cells into an owned atlas. Header: 4 i32 dimensions, f64 spacing and XYZ origin, followed by RGBA8 pixels."
+   if !grid || occupied(grid)==0 { return 0 }
+   def ptr light=_radiance(grid,bounces,incoming_only)
+   if !light { return 0 }
+   defer { free(light) }
+   def int res=int(read_f(grid,6))
+   ;; At most 512×512 under the supported 64-cell limit.
+   mut int tiles=1
+   while tiles*tiles<res { tiles+=1 }
+   def int width=tiles*res
+   def int height=((res+tiles-1)/tiles)*res
+   def ptr atlas=zalloc(48+width*height*4)
+   if !atlas { return 0 }
+   store32(atlas,width,0) store32(atlas,height,4)
+   store32(atlas,res,8) store32(atlas,tiles,12)
+   store64_f64(atlas,read_f(grid,5),16)
+   store64_f64(atlas,read_f(grid,2),24)
+   store64_f64(atlas,read_f(grid,3),32)
+   store64_f64(atlas,read_f(grid,4),40)
+   def ptr pixels=ptr_add(atlas,48)
+   def int end=8+2*(i64buf_load(grid,1)+1)
+   mut int cell=8
+   while cell<end {
+      def int key=i64buf_load(grid,cell)
+      if key!=0 {
+         def int x=(key&1023)-1
+         def int y=((key>>10)&1023)-1
+         def int z=(key>>20)-1
+         def int px=x+(z%tiles)*res
+         def int py=y+int(z/tiles)*res
+         ;; Square-root encoding preserves precision near black. Alpha marks occupancy.
+         store32(pixels,_radiance_color(light,cell)|0xff000000,4*(px+py*width))
+      }
+      cell+=2
+   }
+   atlas
 }

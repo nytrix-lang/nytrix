@@ -2,6 +2,7 @@
 ;; phases and a fixed delay line for the plucked string. All time is in frames.
 module core.os.sound.daw.voices(start,render,first,slots,end_offset)
 use core
+use core.os.sound.daw.modulation as modulator
 use core.os.sound.daw.curves as curves
 use core.os.sound.source.synth as oscillator
 use core.os.sound.daw.plan as plan
@@ -153,7 +154,7 @@ fn _osc(ptr s,ptr p,int a,int v,int patch,f64 phase,f64 dt,int age) f64 {
    _sample(s,p,a,v,patch,phase,dt,age)
 }
 
-fn render(ptr s,ptr p,int a,int v) {
+fn render(ptr s,ptr p,int a,int v,int modulation_offset) {
    def int note=get_i(s,v)
    def int age=get_i(s,v+1)
    def int gate=get_i(s,v+2)
@@ -184,12 +185,33 @@ fn render(ptr s,ptr p,int a,int v) {
    put_f(s,v+4,env)
    put_i(s,v+1,age+1)
    def int voices=patch==0 || patch==9 || patch==10 ? 1 : get_i(p,a+12)
-   def pitch=get_f(p,1760+note)
+   def f64 pitch=get_f(p,1760+note)*(1.0+get_f(s,v+29))
    def int modulation=get_i(p,a+13)
    def amount=get_f(p,a+14)
    def warp=get_f(p,a+16)
    mut wave=0.0
    if modulation>0 { wave=__flt_sin(tau*float(age)*pitch*get_f(p,a+15)) }
+   mut f64 cutoff=modulator.unit_range(get_f(p,a+3)+0.35*get_f(s,v+31))
+   mut f64 drive=get_f(p,a+5)
+   mut f64 amplitude=1.0+0.5*get_f(s,v+30)
+   mut f64 width=get_f(p,a+6)
+   def int routes=get_i(p,modulation_offset)
+   mut route=0
+   while route<routes {
+      def int target=get_i(p,modulation_offset+2+6*route)
+      def f64 delta=modulator.signal(s,p,modulation_offset,v,route,age)
+      if target==0 { cutoff+=delta }
+      elif target==1 { drive+=delta }
+      elif target==2 { amplitude+=delta }
+      else { width+=delta }
+      route+=1
+   }
+   if routes>0 {
+      cutoff=modulator.unit_range(cutoff)
+      drive=modulator.unit_range(drive)
+      amplitude=modulator.unit_range(amplitude*0.5)*2.0
+      width=modulator.unit_range(width)
+   }
    mut left,right=0.0,0.0
    mut i=0
    while i<voices {
@@ -212,13 +234,12 @@ fn render(ptr s,ptr p,int a,int v) {
       def f64 wrapped=next>=1.0 ? next-1.0 : next
       put_f(s,v+8+i,wrapped)
       if patch==7 && next>=1.0 { put_i(s,v+22,1-get_i(s,v+22)) }
-      def side=bias*get_f(p,a+6)
+      def side=bias*width
       left+=sample*(1.0-side)
       right+=sample*(1.0+side)
       i+=1
    }
-   def f64 gain=env*get_f(s,v+19)/float(voices)
-   def f64 cutoff=get_f(p,a+3)
+   def f64 gain=env*get_f(s,v+19)*amplitude/float(voices)
    def f64 shape=patch==4 ? env : 1.0
    def f64 alpha=0.012+0.97*cutoff*cutoff*shape
    def l=get_f(s,v+5)
@@ -226,7 +247,7 @@ fn render(ptr s,ptr p,int a,int v) {
    def lo=l+(left*gain-l)*alpha
    def ro=r+(right*gain-r)*alpha
    put_f(s,v+5,lo) put_f(s,v+18,ro)
-   def drive=get_f(p,a+5)*4.0
+   drive*=4.0
    def f64 abs_l=lo<0.0 ? -lo : lo
    def f64 abs_r=ro<0.0 ? -ro : ro
    put_f(s,v+16,lo*(1.0+drive)/(1.0+drive*abs_l))

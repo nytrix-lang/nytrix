@@ -12,7 +12,7 @@ mut int size=0
 mut bool paused=false
 mut int zoom=0
 def list lanes=["Frame","Render","UI","Physics"]
-def list colors=[[0.88,0.93,0.96,1.0],[0.46,0.83,0.78,1.0],[0.51,0.68,0.96,1.0],[0.94,0.68,0.41,1.0]]
+def list colors=["text","ok","accent","warn"]
 def list ranges=["Auto fit","8.33 ms","16.67 ms","33.33 ms","100 ms"]
 def list bounds=[0.0,8.33333,16.66667,33.33333,100.0]
 
@@ -23,14 +23,19 @@ fn release() {
    clear()
 }
 
+fn _valid_ms(f64 value) f64 {
+   if value<0.0 || is_nan(value) || is_inf(value) { return 0.0 }
+   value
+}
+
 fn sample(f64 frame,f64 render,f64 ui,f64 physics) {
    if paused || frame<=0.0 || is_nan(frame) || is_inf(frame) { return }
    if !samples { samples=malloc(32*capacity) }
    if !samples { return }
    f64buf_store(samples,cursor,frame)
-   f64buf_store(samples,capacity+cursor,render)
-   f64buf_store(samples,2*capacity+cursor,ui)
-   f64buf_store(samples,3*capacity+cursor,physics)
+   f64buf_store(samples,capacity+cursor,_valid_ms(render))
+   f64buf_store(samples,2*capacity+cursor,_valid_ms(ui))
+   f64buf_store(samples,3*capacity+cursor,_valid_ms(physics))
    cursor=(cursor+1)%capacity
    if size<capacity { size+=1 }
 }
@@ -41,20 +46,26 @@ fn read(int lane,int age) f64 {
 }
 
 fn draw() {
-   if gui.button("scope_pause",paused ? "Resume" : "Pause",86.0) { paused=!paused }
-   gui.same_line(5.0)
-   if gui.button("scope_clear","Clear",74.0) { clear() }
-   gui.same_line(8.0)
-   zoom=gui.combo_box("scope_zoom","",ranges,zoom,134.0,5)
+   def f64 scale=gui.scale()
+   def f64 gap=5.0*scale
+   def f64 room=gui.remaining_w()
+   def bool inline_range=room>=310.0*scale
+   def f64 action_width=min(86.0*scale,(room-gap)*0.5)
+   if gui.button("scope_pause",paused ? "Resume" : "Pause",action_width) { paused=!paused }
+   gui.same_line(gap)
+   if gui.button("scope_clear","Clear",action_width) { clear() }
+   if inline_range { gui.same_line(gap) }
+   zoom=gui.combo_box("scope_zoom","Range",ranges,zoom,min(126.0*scale,gui.remaining_w()),5)
    if size==0 { gui.text_colored(paused ? "Resume to collect frame timings." : "Waiting for a frame.","text_dim") return }
-   def h=max(78.0,gui.remaining_h(8.0))
+   def f64 h=gui.remaining_h(8.0*scale)
+   if h<32.0*scale { return }
    gui.spacer_px(h)
    def rect=gui.last_item_rect()
    def x,y,w=float(rect[0]),float(rect[1]),float(rect[2])
-   def wide=w>=604.0
-   def left=x+(wide ? 174.0 : 0.0)
+   def wide=w>=604.0*scale
+   def left=x+(wide ? 174.0*scale : 0.0)
    def width=w-(left-x)
-   def height=h-10.0
+   def height=h-10.0*scale
    mut limit=float(bounds[zoom])
    mut i=0
    if zoom==0 {
@@ -70,12 +81,12 @@ fn draw() {
    }
    mut lane=0
    while lane<4 {
-      def color=colors[lane]
+      def color=gui.theme_color(colors[lane])
       if wide {
-         def row=y+float(lane)*20.0
+         def row=y+float(lane)*20.0*scale
          gui.paint_text(x,row,lanes[lane],color)
          def value=read(lane,0)
-         gui.paint_text(x+75.0,row,f"{value:.2f}"+" ms")
+         gui.paint_text(x+75.0*scale,row,f"{value:.2f}"+" ms")
       }
       i=0
       mut prev=0.0
@@ -89,5 +100,5 @@ fn draw() {
       }
       lane+=1
    }
-   if wide && height>106.0 { gui.paint_text(x,y+88.0,"Range   "+f"{limit:.1f}"+" ms",gui.theme_color("text_dim")) }
+   if wide && height>106.0*scale { gui.paint_text(x,y+88.0*scale,"Range   "+f"{limit:.1f}"+" ms",gui.theme_color("text_dim")) }
 }

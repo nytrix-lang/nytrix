@@ -11,6 +11,7 @@ module core.os.sound.backend.midi.alsa(
    available, open_client, close_client, client_id, create_port, delete_port, devices,
    connect_input, connect_output, disconnect_input, disconnect_output, send, receive,
    raw_devices, raw_open, raw_close, raw_write_bytes, raw_read_bytes,
+   ump_devices, ump_receive, ump_write,
    PORT_INPUT, PORT_OUTPUT, PORT_DUPLEX
 )
 
@@ -18,6 +19,7 @@ use core
 use core.mem
 use core.os.sys as os_sys
 use core.os.fs as osfs
+use core.os.sound.ump as packet
 use core.str as str
 
 def PORT_INPUT = 1
@@ -540,4 +542,56 @@ fn raw_read_bytes(any handle, int timeout_ms=0) list {
       out = out.append(bytes)
    }
    out
+}
+
+fn ump_devices() list {
+   if !available() { return [] }
+   def list nodes=osfs.list_dir("/dev/snd")
+   mut list devices=[]
+   for item in nodes {
+      def str name=to_str(item)
+      if str.startswith(name,"umpC") {
+         def str file="/dev/snd/"+name
+         devices=devices.append({"id":"alsa-ump:"+name,"name":"UMP "+name,"backend":"alsa-ump",
+               "path":file,"input":true,"output":true})
+      }
+   }
+   devices
+}
+
+fn ump_receive(dict handle,int timeout_ms=0) list {
+   if !handle.get("open",false) { return [] }
+   def int fd=int(handle["fd"])
+   if timeout_ms!=0 && !_wait_readable(fd,timeout_ms) { return [] }
+   def ptr buffer=handle["buf"]
+   def int pending=int(handle.get("ump_pending",0))
+   def int got=__read_fd_raw(fd,ptr_add(buffer,pending),1024-pending)
+   if got<=0 { return [] }
+   def int bytes=got+pending
+   mut int off=0
+   mut list output=[]
+   while off+4<=bytes {
+      def ptr first=ptr_add(buffer,off)
+      def int count=packet.word_count(load32(first))
+      if off+4*count>bytes { break }
+      mut list words=[]
+      for i in range(count) { words=words.append(load32(first,4*i)) }
+      output=output.append({"type":"midi2","words":words})
+      off+=4*count
+   }
+   def int remain=bytes-off
+   mut int i=0
+   while i<remain {
+      store8(buffer,load8(buffer,off+i),i)
+      i+=1
+   }
+   handle["ump_pending"]=remain
+   output
+}
+
+fn ump_write(dict handle,list words) bool {
+   if !handle.get("open",false) || !packet.valid(words) { return false }
+   def ptr buffer=handle["buf"]
+   packet.write_words(buffer,words)
+   __write_fd_raw(int(handle["fd"]),buffer,4*words.len)==4*words.len
 }

@@ -98,9 +98,10 @@ fn start(int def_frames=0, int def_frame_ms=0, int def_timeout_ms=0) list {
    _state(max_frames, timeout, frame_ms, live)
 }
 
-fn start_ui(int def_frames=0, int def_timeout_ms=0, bool headless=false) list {
+fn start_ui(int def_frames=0, int def_timeout_ms=0, bool headless=false, bool numeric_arg=true) list {
    "Resolves frame and wall-time budgets for a GUI example. `headless` selects a one-frame default."
-   def want = process_args.first_positive_int()
+   mut int want=0
+   if numeric_arg { want=process_args.first_positive_int() }
    mut max_frames = def_frames
    if want > 0 {
       max_frames = want

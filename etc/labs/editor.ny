@@ -69,12 +69,13 @@ fn _editor_print_help() any {
    print("")
    print(_editor_color("1;33", "Renderer"))
    _editor_help_line("-gl, --gl", "use OpenGL")
-   _editor_help_line("-vk, --vk", "use Vulkan")
+   _editor_help_line("-vk, --vk", "use Vulkan (default)")
    _editor_help_line("-auto", "auto-select renderer")
    _editor_help_line("-mock, -cpu", "software/headless mock renderer")
    print("")
    print(_editor_color("1;33", "Editing shortcuts (one unified keymap)"))
    _editor_help_line("Ctrl+P / Ctrl+G", "open a file / go to line")
+   _editor_help_line("Ctrl+PageUp / Ctrl+PageDown", "switch tabs in the focused pane")
    _editor_help_line("Ctrl+C/X/V/Z/Y", "copy / cut / paste / undo / redo")
    _editor_help_line("Ctrl+Space", "show grouped actions: f files, x buffers/windows, e edit, h help")
    _editor_help_line("Ctrl+Shift+Space", "set a mark, then move to expand the region")
@@ -309,15 +310,15 @@ _editor_values["win"] = gfx.init_window(START_W, START_H, "Nytrix Editor", START
 if !_editor_get("win") { panic("window init failed") }
 window.set_exit_key(_editor_get("win"), key.KEY_NULL)
 if is_dict(_editor_get("win")) && !!_editor_get("win").get("_mock", false) && !common.env_truthy("NYTRIX_UI_REPLAY") {
-   if gfx.begin_frame_clear([0.015, 0.015, 0.018, 1.0]) { gfx.end_frame() }
+   if gfx.begin_frame_clear(gui.theme_color("bg_canvas")) { gfx.end_frame() }
    gfx.close_window()
    exit(0)
 }
 
 if gfx.get_active_backend_name() == "opengl" {
-   if gfx.begin_frame_clear([0.015, 0.015, 0.018, 1.0]) {
+   if gfx.begin_frame_clear(gui.theme_color("bg_canvas")) {
       gfx.set_ortho_2d(0.0, float(START_W), 0.0, float(START_H))
-      gfx.draw_rect_fast(0.0, 0.0, float(START_W), 2.0, 0xffd6c8ff)
+      gfx.draw_rect_fast(0.0, 0.0, float(START_W), 2.0, gui.theme_color_u32("accent"))
       gfx.end_frame()
    }
 }
@@ -537,8 +538,6 @@ def U_ACCENT_2 = _pack(C_ACCENT_2)
 def U_CYAN = _pack(C_CYAN)
 def U_WARN = _pack(C_WARN)
 def U_KEYWORD = _pack(C_KEYWORD)
-def TERM_BG = 0xff020101
-def TERM_FG = 0xfff6f5f5
 _editor_values["st"] = dict(0)
 _editor_values["hist"] = borrow(history.new())
 _editor_values["find_state"] = borrow(find.state())
@@ -577,7 +576,7 @@ _editor_values["git_inline_runs"] = []
 _editor_values["lsp_auto"] = ""
 _editor_values["lsp_auto_at"] = 0
 _editor_values["ui_state"] = borrow(interact.new())
-_editor_values["term_state"] = borrow(termpane.new(int(_editor_get("font_body")), TERM_BG, TERM_FG))
+_editor_values["term_state"] = borrow(termpane.new(int(_editor_get("font_body"))))
 _editor_values["completion_state"] = dict(6)
 _editor_get("completion_state")["open"] = false
 _editor_get("completion_state")["items"] = []
@@ -4575,9 +4574,10 @@ fn _tab_row_hit(f64 mx, f64 width, int count, int active, bool terminal) dict {
 fn _term_tab_hit(dict lay, f64 mx, f64 my) dict {
    if !termpane.is_open(_editor_get("term_state")) { return _tab_hit_result("", -1, false) }
    def y = float(lay.get("dock_y", 0.0))
-   if my < y || my >= y + TERM_TAB_H { return _tab_hit_result("", -1, false) }
+   def w = float(lay.get("dock_w", 0.0))
+   if my < y || my >= y + TERM_TAB_H || w < 36.0 { return _tab_hit_result("", -1, false) }
    def term = _editor_get("term_state")
-   _tab_row_hit(mx - float(lay.get("dock_x", 0.0)) - 6.0, max(0.0, float(lay.get("dock_w", 0.0)) - 36.0),
+   _tab_row_hit(mx - float(lay.get("dock_x", 0.0)) - 6.0, w - 36.0,
       termpane.tab_count(term), termpane.active_tab(term), true)
 }
 
@@ -6030,7 +6030,7 @@ fn _draw_debug_panel(dict lay, f64 sw, f64 sh) int {
    mut int i = 0
    while i < frames.len && i < 6 {
       def f = frames.get(i, dict(0))
-      rows = rows.append([(i == int(st.get("frame", 0)) ? "▸ " : "  ") + to_str(f.get("name", "?")), ospath.basename(to_str(f.get("path", ""))) + ":" + to_str(int(f.get("line", 0)) + 1), i == 0 ? U_TEXT : U_MUTED])
+      rows = rows.append([to_str(f.get("name", "?")), ospath.basename(to_str(f.get("path", ""))) + ":" + to_str(int(f.get("line", 0)) + 1), i == int(st.get("frame",0)) ? U_TEXT : U_MUTED])
       i += 1
    }
    for s in dap.variables(st) {
@@ -6062,12 +6062,14 @@ fn _draw_debug_panel(dict lay, f64 sw, f64 sh) int {
    body = _append_text_run(body, phase, x + 26.0, _row_text_y(bf, y + 2.0, 28.0), U_TEXT)
    small = _append_right_run(small, sf, _fit_chrome_text(sf, dap.status(st), w * 0.6), x + w - 12.0, _row_text_y(sf, y + 2.0, 28.0), U_DIM)
    _fill_rect(x + 10.0, y + head_h - 2.0, w - 20.0, 1.0, C_LINE)
+   def int frame_count=int(min(6,frames.len))
+   def int current=int(st.get("frame",0))
    mut int r = 0
    while r < rows.len {
       def row = rows.get(r, [])
       def f64 ry = y + head_h + float(r) * rh
-      def left = _fit_chrome_text(sf, to_str(row.get(0, "")), w * 0.48)
-      small = _append_text_run(small, left, x + 14.0, _row_text_y(sf, ry, rh), int(row.get(2, U_MUTED)))
+      def left = _fit_chrome_text(sf, to_str(row.get(0, "")), w * 0.48 - (r<frame_count ? 16.0 : 0.0))
+      small = _append_text_run(small, left, x + (r<frame_count ? 29.0 : 14.0), _row_text_y(sf, ry, rh), int(row.get(2, U_MUTED)))
       def right = _fit_chrome_text(sf, to_str(row.get(1, "")), w * 0.46)
       small = _append_right_run(small, sf, right, x + w - 14.0, _row_text_y(sf, ry, rh), U_DIM)
       r += 1
@@ -6082,6 +6084,9 @@ fn _draw_debug_panel(dict lay, f64 sw, f64 sh) int {
       }
    }
    _flush_rects()
+   if current>=0 && current<frame_count {
+      _draw_icon("chevron",x+12.0,_center_y(y+head_h+float(current)*rh,rh,14.0),14.0,C_ACCENT)
+   }
    if body.len > 0 { ui_batch.queue_text_runs_flat_colors(bf, body) }
    if small.len > 0 { ui_batch.queue_text_runs_flat_colors(sf, small) }
    0
@@ -7017,13 +7022,7 @@ fn _handle_mouse_press(dict lay, any data) int {
    def rail_h = float(lay.get("rail_h", 0.0))
    def tab_hit = (bool(_editor_get("st").get("show_hierarchy", true)) && rail_w > 1.0) ? _rail_tab_at(rail_x, rail_y, rail_w, mx, my) : ""
    if tab_hit.len > 0 {
-      def old_tab = _rail_tab()
-      _editor_get("st")["rail_tab"] = tab_hit
-      if tab_hit != old_tab {
-         _request_full_redraw(3)
-         if tab_hit == "git" { _ensure_project_git() }
-      }
-      _set_focus("project", false)
+      _select_rail_tab(tab_hit)
       return 0
    }
    _editor_values["context_state"] = prompt.context_close(_editor_get("context_state"))
@@ -7669,6 +7668,10 @@ fn _process_events(dict lay) int {
             if !_gui_overlay_open() && (window.event_key_is(data, window.KEY_MENU) || (_shift(data) && window.event_key_is(data, window.KEY_F10))) {
                _open_context(_layout_sw(lay) * 0.42, _layout_sh(lay) * 0.3, _editor_context_entry(), "editor")
                prompt.context_key(_editor_get("context_state"), window.KEY_HOME)
+               e = ev_count < EVENT_FRAME_LIMIT ? _next_event() : nil
+               continue
+            }
+            if _handle_tab_key(data) {
                e = ev_count < EVENT_FRAME_LIMIT ? _next_event() : nil
                continue
             }
@@ -8949,7 +8952,8 @@ fn _draw_top(dict lay, f64 mx, f64 my) int {
       _draw_icon(_editor_file_icon(b), x + 7.0, icon_y, 16.0, on ? C_ACCENT : C_MUTED)
       def close = (on || hot) && right - x >= 60.0
       def label = _modeline_text((b.get("dirty", false) ? "* " : "") + to_str(b.get("name", "buffer")))
-      runs = _append_text_run(runs, _fit_file_tab(font, label, right - x - 52.0), x + 28.0, text_y, on || hot ? U_TEXT : U_MUTED)
+      def label_w = right - x - (right - x >= 60.0 ? 52.0 : 32.0)
+      runs = _append_text_run(runs, _fit_file_tab(font, label, label_w), x + 28.0, text_y, on || hot ? U_TEXT : U_MUTED)
       if close { _draw_icon("close", right - 19.0, icon_y, 16.0) }
       i += 1
    }
@@ -8986,11 +8990,43 @@ fn _draw_section_title(str icon, str title, f64 x, f64 y, f64 w, str right="") i
 
 fn _rail_tab() str { to_str(_editor_get("st").get("rail_tab", "files")) }
 
+fn _select_rail_tab(str tab) int {
+   if tab != _rail_tab() {
+      _editor_get("st")["rail_tab"] = tab
+      _request_full_redraw(3)
+      if tab == "git" { _ensure_project_git() }
+   }
+   _set_focus("project", false)
+}
+
+fn _handle_tab_key(any data) bool {
+   if int(data.get("mods", data.get("mod", 0))) != key.MOD_CONTROL ||
+   _gui_overlay_open() || prompt.rename_is_open(_editor_get("rename_state")) ||
+   chord.pending(_editor_get("chord_state")) { return false }
+   def prev = window.event_key_is(data, key.KEY_PAGE_UP)
+   if !prev && !window.event_key_is(data, key.KEY_PAGE_DOWN) { return false }
+   def pane = to_str(_editor_get("st").get("focus", "editor"))
+   def step = prev ? -1 : 1
+   if pane == "terminal" && termpane.is_open(_editor_get("term_state")) {
+      _run_command(prev ? "terminal-prev" : "terminal-next")
+   } elif pane == "project" && bool(_editor_get("st").get("show_hierarchy", true)) {
+      def current = _rail_tab()
+      def idx = current == "files" ? 0 : (current == "timeline" ? 1 : 2)
+      def list tabs = ["files", "timeline", "git"]
+      _select_rail_tab(tabs[(idx + step + 3) % 3])
+   } else {
+      def st = _editor_get("st")
+      def count = st.get("buffers", []).len
+      if count > 1 { _select_top_tab((int(st.get("active", 0)) + step + count) % count) }
+   }
+   true
+}
+
 fn _rail_tab_at(f64 x, f64 y, f64 w, f64 mx, f64 my) str {
-   if !widgets.hit(mx, my, x, y, w, RAIL_TABS_H) { return "" }
-   def tab_w = w / 3.0
-   def idx = int((mx - x) / tab_w)
-   idx <= 0 ? "files" : (idx == 1 ? "timeline" : "git")
+   if mx < _snap_px(x) || mx >= _snap_px(x + w) || my < y || my >= y + RAIL_TABS_H { return "" }
+   if mx < _snap_px(x + w / 3.0) { return "files" }
+   if mx < _snap_px(x + 2.0 * w / 3.0) { return "timeline" }
+   "git"
 }
 
 fn _rail_section_at(dict lay, f64 mx, f64 my) str {
@@ -9038,13 +9074,14 @@ fn _toggle_rail_section(str section) int {
 fn _draw_rail_tabs(f64 x, f64 y, f64 w) int {
    def active = _rail_tab()
    def tabs = [["files", "tree", "Files"], ["timeline", "history", "Time"], ["git", "git_branch", "Git"]]
-   def tab_w = w / 3.0
+   def step = w / 3.0
    mut runs = []
    mut i = 0
    while i < tabs.len {
       def t = tabs.get(i)
       def id = to_str(t.get(0, ""))
-      def tx = _snap_px(x + float(i) * tab_w)
+      def tx = _snap_px(x + float(i) * step)
+      def tab_w = _snap_px(x + float(i + 1) * step) - tx
       def on = id == active
       def text_y = _row_text_y(int(_editor_get("font_small")), y, RAIL_TABS_H)
       def bg_color = on ? _pack(gfx.color_alpha(C_ACCENT, 0.13)) : _pack(C_PANE_2)
@@ -9502,6 +9539,7 @@ fn _queue_code_lenses(list runs, dict lay, list view, int start, int rows) list 
    def f64 right_edge = float(lay.get("edit_x", 0.0)) + float(lay.get("edit_w", 0.0)) - 20.0
    def lines = ed.current_lines(_editor_get("st"))
    def draw_limit = _line_limit(lay)
+   mut sprites=[]
    mut int i = 0
    while i < rows && start + i < view.len {
       def int li = int(view.get(start + i, -1))
@@ -9512,19 +9550,29 @@ fn _queue_code_lenses(list runs, dict lay, list view, int start, int rows) list 
          def line = _draw_line_text(to_str(lines.get(li, "")), draw_limit)
          mut f64 x = text_x + _visual_prefix(line, li, str.utf8_len(line)) + 12.0
          for lens in lenses {
-            def title = to_str(lens.get("title", ""))
-            def label = _fit_chrome_text(sf, title, max(0.0, right_edge - x - 10.0))
+            def str raw_title=to_str(lens.get("title",""))
+            def str command=to_str(lens.get("command",{}).get("command",""))
+            def bool decorated_run=str.startswith(raw_title,"▶ ")
+            def str title=decorated_run ? str.str_slice(raw_title,4,raw_title.len) : raw_title
+            def str icon=decorated_run ? "play" : command=="nytrix.debug" ? "debug" : ""
+            def f64 leading=icon=="" ? 0.0 : 17.0
+            def label = _fit_chrome_text(sf,title,max(0.0,right_edge-x-10.0-leading))
             if label.len <= 0 { break }
-            def f64 ww = _measure_ui(sf, label, 0.0) + 10.0
+            def f64 ww = _measure_ui(sf, label, 0.0) + 10.0+leading
             if x + ww > right_edge { break }
             _fill_rect(x, yy + 2.0, ww, float(ed.LINE_H) - 4.0, gfx.color_alpha(C_CHIP, 0.48))
             _stroke_rect(x, yy + 2.0, ww, float(ed.LINE_H) - 4.0, gfx.color_alpha(C_CYAN, 0.45), 1.0)
-            runs = _append_text_run(runs, label, x + 5.0, _row_text_y(sf, yy, ed.LINE_H), U_CYAN)
+            if icon!="" { sprites=sprites.append([icon,x+4.0,_center_y(yy,ed.LINE_H,14.0)]) }
+            runs = _append_text_run(runs, label, x + 5.0+leading, _row_text_y(sf, yy, ed.LINE_H), U_CYAN)
             _editor_values["code_lens_rects"] = _editor_get("code_lens_rects").append([x, yy + 1.0, ww, float(ed.LINE_H) - 2.0, lens])
             x += ww + 6.0
          }
       }
       i += 1
+   }
+   if sprites.len>0 {
+      _flush_rects()
+      for sprite in sprites { _draw_icon(sprite[0],float(sprite[1]),float(sprite[2]),14.0,C_CYAN) }
    }
    runs
 }
@@ -9864,7 +9912,8 @@ fn _draw_terminal(dict lay, f64 mx, f64 my) int {
       if on { _fill_rect(tx, y + TERM_TAB_H - 2.0, right - tx, 2.0, C_ACCENT) }
       _draw_icon("terminal", tx + 6.0, icon_y, 16.0)
       def title = termpane.tab_title(_editor_get("term_state"), first + i)
-      runs = _append_text_run(runs, _fit_chrome_text(font, title, right - tx - 50.0), tx + 26.0, text_y, on || hot ? U_TEXT : U_MUTED)
+      def label_w = right - tx - (right - tx >= 60.0 ? 50.0 : 30.0)
+      runs = _append_text_run(runs, _fit_chrome_text(font, title, label_w), tx + 26.0, text_y, on || hot ? U_TEXT : U_MUTED)
       if (on || hot) && right - tx >= 60.0 { _draw_icon("close", right - 19.0, icon_y, 16.0) }
       i += 1
    }
@@ -11312,7 +11361,18 @@ while !gfx.window_should_close(_editor_get("win")) {
       window.push_event(_editor_get("win"), window.EVENT_MOUSE_BUTTON_PRESSED, {"button": 0, "x": 6.0 + tab_w_probe + 18.0, "y": 10.0})
    }
    if probe_flags.get("TAB", false) && int(_editor_get("frame_count")) == 1 {
-      window.push_event(_editor_get("win"), window.EVENT_MOUSE_BUTTON_PRESSED, {"button": 0, "x": 18.0, "y": 10.0})
+      window.push_event(_editor_get("win"), window.EVENT_KEY_PRESSED, {"key": key.KEY_PAGE_UP, "mods": key.MOD_CONTROL})
+   }
+   if probe_flags.get("TAB", false) && int(_editor_get("frame_count")) == 2 {
+      _set_focus("project", false)
+      window.push_event(_editor_get("win"), window.EVENT_KEY_PRESSED, {"key": key.KEY_PAGE_DOWN, "mods": key.MOD_CONTROL})
+   }
+   if probe_flags.get("TAB", false) && int(_editor_get("frame_count")) == 3 {
+      def term = _editor_get("term_state")
+      term["tabs"] = [{"mode": "first", "vt": 0}, {"mode": "second", "vt": 0}]
+      _editor_values["term_state"] = termpane.select_tab(term, 0)
+      _set_focus("terminal", false)
+      window.push_event(_editor_get("win"), window.EVENT_KEY_PRESSED, {"key": key.KEY_PAGE_UP, "mods": key.MOD_CONTROL})
    }
    if probe_flags.get("GIT", false) && int(_editor_get("frame_count")) == 0 {
       def tab_w_git = rail_w / 3.0
@@ -11409,7 +11469,17 @@ while !gfx.window_should_close(_editor_get("win")) {
       assert(int(_editor_get("force_full_redraw")) > 0, "top tab switch requests redraw")
    }
    if probe_flags.get("TAB", false) && int(_editor_get("frame_count")) == 1 {
-      assert(int(_editor_get("st").get("active", -1)) == 0, "top tab selects first buffer")
+      assert(int(_editor_get("st").get("active", -1)) == 0, "keyboard selects first file tab")
+   }
+   if probe_flags.get("TAB", false) && int(_editor_get("frame_count")) == 2 {
+      assert(_rail_tab() == "timeline", "keyboard selects next sidebar tab")
+      assert(_rail_tab_at(0.0, 0.0, 251.0, 84.0, 10.0) == "timeline", "rounded sidebar boundary selects painted tab")
+   }
+   if probe_flags.get("TAB", false) && int(_editor_get("frame_count")) == 3 {
+      assert(termpane.active_tab(_editor_get("term_state")) == 1, "keyboard wraps terminal tabs")
+      assert(_term_tab_hit({"dock_x": 0.0, "dock_y": 0.0, "dock_w": 35.0}, 7.0, 9.0).get("action") == "",
+         "terminal row has no hidden add target")
+      print("EDITOR-TABS-OK")
       window.set_should_close(_editor_get("win"), true)
    }
    if probe_flags.get("GIT", false) && int(_editor_get("frame_count")) == 0 {

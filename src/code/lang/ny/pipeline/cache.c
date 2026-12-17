@@ -669,7 +669,7 @@ static uint64_t ny_build_std_cache_path(const ny_options *opt,
       ny_realpath(prebuilt_path, canonical_prebuilt))
     prebuilt_path = canonical_prebuilt;
   uint64_t h = NY_FNV1A64_OFFSET_BASIS;
-  h = ny_fnv1a64_cstr("std-cache-v16", h);
+  h = ny_fnv1a64_cstr("std-cache-v17", h);
   h = ny_hash64_u64(h, (uint64_t)std_mode);
   if (opt) {
     const unsigned opt_fields[] = {
@@ -682,6 +682,24 @@ static uint64_t ny_build_std_cache_path(const ny_options *opt,
   }
   h = ny_hash_cstrv(h, uses, use_count);
   h = ny_fnv1a64_cstr(prebuilt_path, h);
+  /*
+   * A standard-library source used as the compilation entry is excluded from
+   * its own bundled stdlib, because the entry is appended separately as user
+   * source. Include only that registered entry identity in the key so
+   * compiling core/set.ny cannot share a cache bundle with an ordinary user
+   * program that imports core.set.
+   */
+  const char *entry_path = opt ? opt->input_file : NULL;
+  if (entry_path && *entry_path && strcmp(entry_path, "-") != 0) {
+    char canonical_entry[PATH_MAX];
+    const char *entry_key = ny_realpath(entry_path, canonical_entry)
+                                ? canonical_entry
+                                : entry_path;
+    if (ny_std_find_module_id_by_path(entry_key) != NY_MODULE_ID_UNKNOWN) {
+      h = ny_fnv1a64_cstr("std-entry", h);
+      h = ny_fnv1a64_cstr(entry_key, h);
+    }
+  }
 
   if (prebuilt_path && *prebuilt_path &&
       !ny_std_path_is_generated_build_artifact(prebuilt_path)) {

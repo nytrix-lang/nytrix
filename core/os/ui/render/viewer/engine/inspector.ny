@@ -117,13 +117,17 @@ fn _numeric3(str idp, str title, f64 x, f64 y, f64 z, f64 speed, f64 lo, f64 hi,
    [a, b, c]
 }
 
-fn _mode_button(str id, str icon_name, str label, bool selected) bool {
-   def icon = ui_profile.env_toggle_cached("NY_UI_SVG_INSPECTOR_ICONS", true) ? icons.icon_sprite(icon_name) : -1
-   gui.icon_button(id, icon, label, 96.0, 30.0, selected)
+fn _gizmo_button(str id,str icon_name,str label,bool selected,f64 width,bool compact=false) bool {
+   def f64 scale=gui.scale()
+   def any icon=ui_profile.env_toggle_cached("NY_UI_SVG_INSPECTOR_ICONS",true) ? icons.icon_sprite(icon_name,int(18.0*scale+0.5)) : -1
+   def bool show_icon=is_dict(icon) && int(icon.get("tex",-1))>=0
+   def bool clicked=gui.icon_button(id,show_icon ? icon : -1,compact && show_icon ? "" : label,width,30.0*scale,selected,nil,label)
+   gui.tooltip(label)
+   clicked
 }
 
-fn _axis_button(str id, str label, bool selected) bool {
-   gui.icon_button(id, icons.icon_sprite("axis_" + str.lower(label)), "", 44.0, 30.0, selected)
+fn _axis_button(str id,str label,bool selected,f64 width) bool {
+   _gizmo_button(id,"axis_"+str.lower(label),label,selected,width,true)
 }
 
 fn _props_int_dict(any src, any specs) any {
@@ -511,7 +515,8 @@ fn _object_transform_tab(any state) dict {
    if 4%cols!=0 { gui.same_line(5.0) }
    def straight=gui.button("inspect_obj_straight","Zero rot",col)
    if 5%cols!=0 { gui.same_line(5.0) }
-   def unit=gui.button("inspect_obj_unit","Unit scale",col)
+   def unit=gui.button("inspect_obj_unit","1× scale",col)
+   gui.tooltip("Set scale on each axis to 1")
    st["edit_tx"] = grid.component(st, 0, tx0, float(pos1.get(0, tx0)), force)
    st["edit_rx"] = straight ? 0.0 : grid.component(st, 1, _deg_to_rad(rx0), _deg_to_rad(rot1.get(0, rx0)), force)
    st["edit_sx"] = unit ? 1.0 : grid.component(st, 2, sx0, float(scl1.get(0, sx0)), force)
@@ -671,14 +676,18 @@ fn _pose_tab(dict st) dict {
    }
    if !gui.mouse_down() { p["editing"] = false }
    mut axis = int(p.get("axis",2))
-   if _axis_button("pose_x","X",axis==0) { axis = 0 }
-   gui.same_line()
-   if _axis_button("pose_y","Y",axis==1) { axis = 1 }
-   gui.same_line()
-   if _axis_button("pose_z","Z",axis==2) { axis = 2 }
+   def f64 scale=gui.scale()
+   def f64 gap=4.0*scale
+   def f64 axis_w=min(44.0*scale,(gui.remaining_w()-2.0*gap)/3.0)
+   def bool inline_snap=gui.remaining_w()>=228.0*scale
+   if _axis_button("pose_x","X",axis==0,axis_w) { axis = 0 }
+   gui.same_line(gap)
+   if _axis_button("pose_y","Y",axis==1,axis_w) { axis = 1 }
+   gui.same_line(gap)
+   if _axis_button("pose_z","Z",axis==2,axis_w) { axis = 2 }
    p["axis"] = axis
-   gui.same_line()
-   st["gizmo_snap"] = gui.icon_button("pose_snap",icons.icon_sprite("tool_snap"),"Snap",88.0,30.0,snapped) ? !snapped : snapped
+   if inline_snap { gui.same_line(gap) }
+   st["gizmo_snap"] = _gizmo_button("pose_snap","tool_snap","Snap",snapped,88.0*scale) ? !snapped : snapped
    if snapped { st["angle_grid"] = gui.combo_box("pose_step","Angle",grid.angle_labels,angle) }
    if gui.button("pose_zero","Clear joint",112.0) && pose.set_angles(p,[0.0,0.0,0.0]) { st["pose_changed"] = true }
    gui.same_line()
@@ -699,39 +708,46 @@ fn _transform_tab(any state) dict {
       st["blender_keys"] = gui.checkbox("blender_keys","Blender controls",bool(st.get("blender_keys",false)))
       gui.tooltip("G move, R rotate, S scale, Shift Tab snap. Middle drag orbits, Shift pans.")
       def before = mode
-      if _mode_button("inspect_gizmo_move", "tool_move", "Move", mode == 0) { mode = 0 }
-      gui.same_line()
-      if _mode_button("inspect_gizmo_rotate", "tool_rotate", "Rotate", mode == 1) { mode = 1 }
-      gui.same_line()
-      if _mode_button("inspect_gizmo_scale", "tool_scale", "Scale", mode == 2) { mode = 2 }
+      def f64 scale=gui.scale()
+      def f64 gap=4.0*scale
+      def f64 width=gui.remaining_w()
+      def f64 tool_w=min(96.0*scale,(width-2.0*gap)/3.0)
+      def bool compact=tool_w<78.0*scale
+      if _gizmo_button("inspect_gizmo_move","tool_move","Move",mode==0,tool_w,compact) { mode=0 }
+      gui.same_line(gap)
+      if _gizmo_button("inspect_gizmo_rotate","tool_rotate","Rotate",mode==1,tool_w,compact) { mode=1 }
+      gui.same_line(gap)
+      if _gizmo_button("inspect_gizmo_scale","tool_scale","Scale",mode==2,tool_w,compact) { mode=2 }
       st["gizmo_mode"] = mode
       if mode != before { st["gizmo_mode_changed"] = true }
       mut axis = int(st.get("gizmo_axis", 0))
       if axis < 0 || axis > 3 { axis = 0 }
       def axis0 = axis
-      if gui.icon_button("inspect_axis_free", icons.icon_sprite("tool_transform"), "Free", 76.0, 30.0, axis == 0) { axis = 0 }
-      gui.same_line()
-      if _axis_button("inspect_axis_x", "X", axis == 1) { axis = axis == 1 ? 0 : 1 }
-      gui.same_line()
-      if _axis_button("inspect_axis_y", "Y", axis == 2) { axis = axis == 2 ? 0 : 2 }
-      gui.same_line()
-      if _axis_button("inspect_axis_z", "Z", axis == 3) { axis = axis == 3 ? 0 : 3 }
-      def snap = bool(st.get("gizmo_snap", false))
-      def fine = bool(st.get("gizmo_precise", false))
-      def ruler = bool(st.get("gizmo_ruler", true))
-      st["gizmo_snap"] = gui.icon_button("inspect_snap", icons.icon_sprite("tool_snap"), "Snap", 88.0, 30.0, snap) ? !snap : snap
+      def f64 axis_w=min(44.0*scale,(width-3.0*gap)/4.0)
+      if _gizmo_button("inspect_axis_free","tool_transform","Free",axis==0,axis_w,true) { axis=0 }
+      gui.same_line(gap)
+      if _axis_button("inspect_axis_x","X",axis==1,axis_w) { axis=axis==1 ? 0 : 1 }
+      gui.same_line(gap)
+      if _axis_button("inspect_axis_y","Y",axis==2,axis_w) { axis=axis==2 ? 0 : 2 }
+      gui.same_line(gap)
+      if _axis_button("inspect_axis_z","Z",axis==3,axis_w) { axis=axis==3 ? 0 : 3 }
+      def snap=bool(st.get("gizmo_snap",false))
+      def fine=bool(st.get("gizmo_precise",false))
+      def ruler=bool(st.get("gizmo_ruler",true))
+      st["gizmo_snap"]=_gizmo_button("inspect_snap","tool_snap","Snap",snap,tool_w,compact) ? !snap : snap
       gui.tooltip("Hold Ctrl during a drag to snap temporarily")
-      gui.same_line()
-      st["gizmo_precise"] = gui.icon_button("inspect_precise", icons.icon_sprite("tool_precise"), "Fine", 86.0, 30.0, fine) ? !fine : fine
+      gui.same_line(gap)
+      st["gizmo_precise"]=_gizmo_button("inspect_precise","tool_precise","Fine",fine,tool_w,compact) ? !fine : fine
       gui.tooltip("Hold Shift for quarter-speed motion")
-      gui.same_line()
-      st["gizmo_ruler"] = gui.icon_button("inspect_ruler", icons.icon_sprite("tool_ruler"), "Ruler", 88.0, 30.0, ruler) ? !ruler : ruler
+      gui.same_line(gap)
+      st["gizmo_ruler"]=_gizmo_button("inspect_ruler","tool_ruler","Ruler",ruler,tool_w,compact) ? !ruler : ruler
       if gui.collapsing_header("snap_steps", "Snap increments", snap) {
-         def w = max(76.0, _packed_cell_w(st))
+         def bool across=width>=240.0*scale
+         def f64 w=across ? (width-2.0*gap)/3.0 : width
          st["move_grid"] = gui.combo_box("move_grid", "Move", grid.move_labels, int(st.get("move_grid", 2)), w, 7)
-         gui.same_line()
+         if across { gui.same_line(gap) }
          st["angle_grid"] = gui.combo_box("angle_grid", "Rotate", grid.angle_labels, int(st.get("angle_grid", 2)), w, 6)
-         gui.same_line()
+         if across { gui.same_line(gap) }
          st["scale_grid"] = gui.combo_box("scale_grid", "Scale", grid.scale_labels, int(st.get("scale_grid", 2)), w, 6)
       }
       st["gizmo_axis"] = axis
@@ -809,6 +825,10 @@ fn _studio_controls(dict st) {
       def reflect = gui.checkbox("studio_ssr", "Screen-space reflections", lighting.reflections)
       if lighting.set_reflections(reflect) { st["lighting_changed"] = true }
       def shadow = gui.checkbox("studio_shadows", "Directional shadows", lighting.shadows)
+      if shadow {
+         def diameter=gui.slider_float("studio_sun_diameter","Sun diameter (°)",lighting.sun_diameter,0.0,12.0)
+         if lighting.set_sun_diameter(diameter) { st["lighting_changed"]=true }
+      }
       def ao = gui.slider_float("studio_ao", "Horizon AO", lighting.contact, 0.0, 3.0)
       def bounce = gui.slider_float("studio_gi", "Indirect light", lighting.indirect, 0.0, 2.0)
       def radius = gui.slider_float("studio_radius", "Screen light radius", lighting.radius, 0.02, 1.0)

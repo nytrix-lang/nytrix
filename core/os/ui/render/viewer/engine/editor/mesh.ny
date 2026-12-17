@@ -222,10 +222,10 @@ fn overlay(dict edit, list vp, f64 w, f64 h) {
    }
    edit["screen"]=points
    edit["first"]=start
-   def accent=gfx.color_pack(1.0,0.68,0.28,1.0)
-   def teal=gfx.color_pack(0.39,0.95,0.88,1.0)
-   def line=gfx.color_pack(0.31,0.88,0.82,0.64)
-   def shadow=gfx.color_pack(0.03,0.06,0.08,0.96)
+   def accent=gui.theme_color_u32("accent",1.0)
+   def teal=gui.theme_color_u32("text",1.0)
+   def line=gui.theme_color_u32("accent",0.64)
+   def shadow=gui.theme_color_u32("bg_canvas",0.96)
    ;; Build each page incrementally, capped at 512 triangle reads per frame.
    if edit.get("edge_page",-1)!=start {
       edit["edges"]=[]

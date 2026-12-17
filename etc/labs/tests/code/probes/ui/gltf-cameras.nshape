@@ -53,6 +53,9 @@ assert(other.get("names").len == 1 && other.get("names")[0] == "Detail","scene s
 def args = ["engine","--museum","--scene-index","1","--camera","My view","--save-camera","other.glb"]
 def opts = cli.parse_options(args)
 assert(opts.get("scene_index") == 1 && opts.get("post_load_cmds")[0] == "camera My view" && opts.get("post_load_cmds")[1] == "camera save other.glb","ordered camera commands")
+assert(opts.get("render_backend") == "", "no CLI renderer override")
+assert(cli.parse_options(["engine", "--auto"]).get("render_backend") == "auto", "explicit automatic policy")
+assert(cli.parse_options(["engine", "--auto", "--gl"]).get("render_backend") == "gl", "last explicit renderer wins")
 def lab = gltf.load_gltf_file(cli.museum_path)
 lab["scene_index"] = cli.motion_scene
 def scene = lab.get("gltf").get("scenes")[cli.motion_scene]

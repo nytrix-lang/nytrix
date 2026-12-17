@@ -1,5 +1,5 @@
 ;; Built-in sRGB primitives are expanded only when the user changes themes.
-module core.os.ui.theme(default_name,names,index,palette,light_canvas,syntax_palette,preferred,remember)
+module core.os.ui.theme(default_name,names,index,palette,light_canvas,axis_color,syntax_palette,preferred,remember)
 use core
 use core.common as common
 use core.os (file_read,file_write)
@@ -28,6 +28,15 @@ fn _rgb(int value) list {
 fn light_canvas(list canvas) bool {
    "Use all three sRGB channels so an imported canvas need not be neutral."
    float(canvas.get(0,0.0))*0.2126 + float(canvas.get(1,0.0))*0.7152 + float(canvas.get(2,0.0))*0.0722 >= 0.5
+}
+
+fn axis_color(int axis,bool light,f64 alpha=1.0) list {
+   "Conventional X, Y and Z hues with a light-surface contrast variant."
+   def int rgb=light ? (axis==0 ? 0x9a2734 : (axis==1 ? 0x176329 : 0x1b53a8)) :
+   (axis==0 ? 0xff615b : (axis==1 ? 0x71dc71 : 0x77a5ff))
+   def list color=_rgb(rgb)
+   color[3]=alpha
+   color
 }
 
 fn syntax_palette(list canvas) dict {

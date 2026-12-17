@@ -4,7 +4,7 @@
 ;; - core.os.ui.render.vk
 ;; - core.os.ui.render
 ;; - core.os.ui.render.matrix
-module core.os.ui.render.vk.renderer(meshlet_depth, begin_geometry_pass, finish_geometry_pass, configure_lighting, renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_model_matrix_f32, set_mvp, set_ortho, set_perspective, set_frame_time_sec, set_skip_default_mvp, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, frame_stats, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_scene_unit_scale, set_ui_material, set_material_from_slab, set_material_from_slab_base, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, draw_part0_flat_direct, debug_stage)
+module core.os.ui.render.vk.renderer(meshlet_depth, begin_geometry_pass, finish_geometry_pass, configure_lighting, set_voxel_irradiance, renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_model_matrix_f32, set_mvp, set_ortho, set_perspective, set_frame_time_sec, set_skip_default_mvp, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, frame_stats, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_scene_unit_scale, set_ui_material, set_material_from_slab, set_material_from_slab_base, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, draw_part0_flat_direct, debug_stage)
 use core
 use core.os.ui.render.vk.indirect as stream
 use core.os.ui.render.vk.depth as visibility
@@ -49,6 +49,7 @@ fn _vk_capture_trace() bool {
 mut int _flush_diag_gen = 0
 mut bool _flush_diag_on = false
 
+@inline
 fn _flush_diag_enabled() bool {
    def int gen = ui_profile.env_generation()
    if _flush_diag_gen != gen {
@@ -92,11 +93,11 @@ fn _handle_ok(any h) bool {
 fn _frames_in_flight() int { 4 }
 mut bool _queue_compute = false
 
-fn _ubo_size_value() int { 528 }
+fn _ubo_size_value() int { 624 }
 
 fn _scene_light_max_value() int { 8 }
 
-fn _scene_light_ubo_size_value() int { 528 }
+fn _scene_light_ubo_size_value() int { 624 }
 
 ;; Byte offset of the scene-parameter vec4 that follows the light arrays.
 fn _scene_params_ubo_offset() int { 384 }
@@ -231,6 +232,8 @@ mut int _pass_width = 0
 mut int _pass_height = 0
 mut any _lighting_block = 0
 mut bool _lighting_initialized = false
+mut ptr _voxel_lighting = 0
+mut int _voxel_texture = -1
 
 fn _release_geometry_targets() {
    if _sun_depth >= 0 { destroy_texture(_sun_depth) }
@@ -297,12 +300,12 @@ fn finish_geometry_pass(int revision=0) bool {
 
 fn configure_lighting(any sun_vp, bool shadow, bool depth, f64 ao, f64 bloom, f64 exposure,
    int tone, int display, f64 sx, f64 sy, f64 sz, f64 energy, f64 red, f64 green, f64 blue, bool overcast, bool captured,
-   f64 indirect=0.0, bool reflections=true, f64 radius=0.22) bool {
+   f64 indirect=0.0, bool reflections=true, f64 radius=0.22, f64 sun_diameter=0.0) bool {
    "Stage the std140 scene tail. The light slab may be rebound by later mesh buckets."
-   if !_lighting_block { _lighting_block = _renderer_alloc(140) }
+   if !_lighting_block { _lighting_block = _renderer_alloc(156) }
    if !_lighting_block { return false }
    def ptr buf = _lighting_block
-   memset(buf, 0, 140)
+   memset(buf, 0, 156)
    store32_f32(buf, exposure, 0)
    store32_f32(buf, float(tone), 4)
    store32_f32(buf, float(display), 8)
@@ -322,6 +325,7 @@ fn configure_lighting(any sun_vp, bool shadow, bool depth, f64 ao, f64 bloom, f6
    store32_f32(buf, captured ? indirect : 0.0, 128)
    store32_f32(buf, captured && reflections ? 1.0 : 0.0, 132)
    store32_f32(buf, radius, 136)
+   store32_f32(buf, sun_diameter, 140)
    _lighting_initialized = true
    _scene_light_frame_mask = 0
    _scene_lights_dirty = true
@@ -450,7 +454,10 @@ fn _vk_deep_every() int {
 
 mut int _vk_profile_gen = 0
 mut bool _vk_profile_on = false
+mut bool _pc_full_valid = false
+mut bool _pc_model_only_ok = false
 
+@inline
 fn _vk_profile_enabled() bool {
    def int gen = ui_profile.env_generation()
    if _vk_profile_gen != gen {
@@ -687,6 +694,8 @@ fn _vk_refresh_frame_env_cache() {
    _vk_stage_trace_on = ui_profile.env_truthy_cached("NY_VK_STAGE_TRACE")
    _vk_profile_gen = gen
    _vk_profile_on = ui_profile.env_truthy_cached("NY_VK_PROFILE_TRACE")
+   _flush_diag_gen = gen
+   _flush_diag_on = ui_profile.env_truthy_cached("NY_GLTF_FORCE_GROUP_DIAG") || ui_profile.env_truthy_cached("NY_VK_PIPE_TRACE")
    _vk_frame_sleep_ms_cached = ui_profile.env_present_cached("NY_VK_FRAME_SLEEP_MS") ? ui_profile.env_int_cached("NY_VK_FRAME_SLEEP_MS", 0, 0, 64) : 0
    _vk_trace_proc_cached = ui_profile.trace_process_enabled()
 }
@@ -1682,7 +1691,7 @@ fn _sync_flat_part_shading(?ptr base, bool sync_tex=true, bool sync_mat=true, bo
 
 @inline
 fn _vk_flat_fast_on_cached() bool {
-   if _flat_fast_on < 0 { _flat_fast_on = common.env_truthy("NY_VK_FLAT_FAST_ON") ? 1 : 0 }
+   if _flat_fast_on < 0 { _flat_fast_on = common.env_toggle("NY_VK_FLAT_FAST_ON", true) ? 1 : 0 }
    _flat_fast_on == 1
 }
 
@@ -1757,36 +1766,50 @@ fn _flat_range_reset_shading_cache() any {
 }
 
 @inline
-fn _flat_range_sync_shading_cache(?ptr base, bool sync_material_textures) any {
+fn _flat_range_sync_shading_cache(?ptr base, bool sync_material_textures) bool {
+   mut changed = false
    if sync_material_textures {
       def tex_id = load32_h(base, 0)
       if tex_id != _flat_cache_last_tex {
+         _fr_tex_changes += 1
+         def tx0 = ticks()
          if tex_id >= 0 { bind_texture(tex_id) }
          else { bind_default_texture() }
+         _fr_tex_ns += ticks() - tx0
          _flat_cache_last_tex = tex_id
+         changed = true
       }
    }
    def is_unlit = load32_h(base, 132) != 0
    def want_unlit = is_unlit ? 1 : 0
    if want_unlit != _flat_cache_last_unlit {
+      _fr_unlit_changes += 1
       set_unlit(is_unlit)
       _flat_cache_last_unlit = want_unlit
+      changed = true
    }
    def mat_ptr = base + 136
    def mat_key = load32_h(base, 128)
    if mat_key != 0 {
       if mat_key != _flat_cache_last_mat_key {
+         _fr_mat_changes += 1
+         def mx0 = ticks()
          if sync_material_textures { _set_material_from_part_slab_key(mat_ptr, mat_key) }
          else { _set_material_from_part_slab_key_no_sync(mat_ptr, mat_key) }
+         _fr_mat_ns += ticks() - mx0
          _flat_cache_last_mat_key = mat_key
          _flat_cache_last_mat_ptr = mat_ptr
+         changed = true
       }
    } elif mat_ptr != _flat_cache_last_mat_ptr {
-      if !_flat_cache_last_mat_ptr || memcmp(mat_ptr, _flat_cache_last_mat_ptr, 116) != 0 { _set_material_from_part_slab(mat_ptr) }
+      if !_flat_cache_last_mat_ptr || memcmp(mat_ptr, _flat_cache_last_mat_ptr, 116) != 0 {
+         _set_material_from_part_slab(mat_ptr)
+         changed = true
+      }
       _flat_cache_last_mat_key = 0
       _flat_cache_last_mat_ptr = mat_ptr
    }
-   0
+   changed
 }
 
 fn draw_part0_flat_no_restore(?ptr slab_ptr) int {
@@ -1842,13 +1865,88 @@ fn _draw_part_flat_base_no_restore(?ptr base) int {
    drawn
 }
 
+mut _flat_model_cache_slab = 0
+mut int _flat_model_cache_cap = 0
+mut int _flat_model_cache_used = 0
+mut int _flat_model_cache_slab_key = 0
+mut _flat_model_cache_meta = 0
+mut int _fr_calls = 0
+mut int _fr_parts = 0
+mut int _fr_model_ns = 0
+mut int _fr_shade_ns = 0
+mut int _fr_draw_ns = 0
+mut bool _fr_prof_on = false
+mut int _fr_chk_ns = 0
+mut int _fr_pipe_ns = 0
+mut int _fr_pc_ns = 0
+mut int _fr_vb_ns = 0
+mut int _fr_cmd_ns = 0
+mut int _fr_stat_ns = 0
+mut int _fr_tex_changes = 0
+mut int _fr_unlit_changes = 0
+mut int _fr_mat_changes = 0
+mut int _fr_mat_reloads = 0
+mut int _fr_tex_ns = 0
+mut int _fr_mat_ns = 0
+
+fn _flat_model_cache_prepare(?ptr slab_ptr, int end_idx, any base_model) ptr {
+   if !slab_ptr || !base_model || end_idx <= 0 { return 0 }
+   if !_flat_model_cache_meta { _flat_model_cache_meta = _renderer_alloc(128) }
+   def ptr meta = _flat_model_cache_meta
+   if !meta { return 0 }
+   def ptr slab_first = slab_ptr + 64
+   def ptr meta_first = meta + 64
+   mut valid = _flat_model_cache_slab_key == int(slab_ptr) && memcmp(meta, base_model, 64) == 0 &&
+      memcmp(meta_first, slab_first, 64) == 0
+   if !valid {
+      memcpy(meta, base_model, 64)
+      memcpy(meta + 64, slab_first, 64)
+      _flat_model_cache_slab_key = int(slab_ptr)
+      _flat_model_cache_used = 0
+   }
+   if end_idx > _flat_model_cache_cap {
+      mut new_cap = _flat_model_cache_cap
+      if new_cap < 64 { new_cap = 64 }
+      while new_cap < end_idx { new_cap = new_cap * 2 }
+      if _flat_model_cache_slab { free(_flat_model_cache_slab) }
+      _flat_model_cache_slab = _renderer_alloc(new_cap * 64)
+      _flat_model_cache_cap = new_cap
+      _flat_model_cache_used = 0
+   }
+   def ptr cache_ptr = _flat_model_cache_slab
+   if !cache_ptr { return 0 }
+   mut fi = _flat_model_cache_used
+   while fi < end_idx {
+      def ptr mp = slab_ptr + fi * 256 + 64
+      def ptr cp = cache_ptr + fi * 64
+      _mat4_ptr_mul_store(base_model, mp, cp)
+      fi += 1
+   }
+   if end_idx > _flat_model_cache_used { _flat_model_cache_used = end_idx }
+   cache_ptr
+}
+
+@inline
+fn _flat_range_sync_model_cache_cached(?ptr base, int idx, ptr cache_base, int last_model_key) int {
+   def model_key = load32_h(base, 252)
+   if model_key != 0 && model_key == last_model_key && !_model_dirty { return last_model_key }
+   def ptr src = cache_base + idx * 64
+   memcpy(_current_model, src, 64)
+   _model_dirty = true
+   model_key
+}
+
 fn _draw_static_mesh_part_fast(any sbuf, int soff, any ibuf, int ioff, int idx_count, int draw_count, int index_type, ?handle pipe) bool {
+   def fp = true
+   def t0 = fp ? ticks() : 0
    if !vk_state.frame_open() || !sbuf || (!ibuf && draw_count <= 0) || (ibuf && idx_count <= 0) || !pipe { return false }
    if _vertex_offset != _last_flush_offset {
       _flush_reason = 3
       _flush()
    }
    def cb = _current_frame_cb
+   if fp { _fr_chk_ns += ticks() - t0 }
+   def t1 = fp ? ticks() : 0
    if !_vkr_bind_pipeline_if_needed(cb, pipe) { return false }
    def ubo_ds = _current_frame_ubo_ds
    if _bindless_ds && (_bindless_ds != _last_bound_ds || ubo_ds != _last_bound_ubo_ds) {
@@ -1859,7 +1957,11 @@ fn _draw_static_mesh_part_fast(any sbuf, int soff, any ibuf, int ioff, int idx_c
       _last_bound_ubo_ds = ubo_ds
       _descriptor_bind_count += 1
    }
+   def t2 = fp ? ticks() : 0
+   if fp { _fr_pipe_ns += t2 - t1 }
    _sync_pc()
+   def t3 = fp ? ticks() : 0
+   if fp { _fr_pc_ns += t3 - t2 }
    if !_static_vbo_ptr || !_static_off_ptr {
       _flush_diag("static mesh binding scratch unavailable")
       return false
@@ -1886,18 +1988,29 @@ fn _draw_static_mesh_part_fast(any sbuf, int soff, any ibuf, int ioff, int idx_c
          _last_static_ibuf_off = ibo_bind_off
          _last_static_ibuf_type = index_type
       }
-      if _flush_diag_enabled() {
+      if _flush_diag_on && _flush_diag_counter < 24 {
          _flush_diag("static indexed count=" + to_str(idx_count) + " first=" + to_str(first_index) + " vertex=" + to_str(first_vertex))
       }
+      def t4 = fp ? ticks() : 0
+      if fp { _fr_vb_ns += t4 - t3 }
       stream.indexed(cb, idx_count, first_index, first_vertex)
+      def t5 = fp ? ticks() : 0
+      if fp { _fr_cmd_ns += t5 - t4 }
       vk_state.record_triangles(idx_count)
       vk_state.record_static_vertices(idx_count)
+      vk_state.record_draw_call(false, true)
+      if fp { _fr_stat_ns += ticks() - t5 }
    } else {
+      def t4 = fp ? ticks() : 0
+      if fp { _fr_vb_ns += t4 - t3 }
       cmd_draw(cb, draw_count, 1, first_vertex, 0)
+      def t5 = fp ? ticks() : 0
+      if fp { _fr_cmd_ns += t5 - t4 }
       vk_state.record_triangles(draw_count)
       vk_state.record_static_vertices(draw_count)
+      vk_state.record_draw_call(false, false)
+      if fp { _fr_stat_ns += ticks() - t5 }
    }
-   vk_state.record_draw_call(false, ibuf && idx_count > 0)
    true
 }
 
@@ -1923,16 +2036,23 @@ fn _draw_parts_flat_range_impl(
    _flat_range_reset_shading_cache()
    def flat_fast_on = _vk_flat_fast_on_cached()
    def base_model_identity = !base_model || _mat4_ptr_is_identity(base_model)
+   mut ptr cache_base = 0
+   if !base_model_identity { cache_base = _flat_model_cache_prepare(slab_ptr, int(end_idx), base_model) }
    def trace_part_models = _trace_light_detail
    mut last_model_key = 0
    mut traced_part = 0
+   def fr_on = common.env_truthy("NY_UI_PERF_TEST")
+   _fr_prof_on = fr_on
    def trace_group_end = _trace_group ? (int(start_idx) + common.env_int_clamped("NY_UI_GROUP_TRACE_LIMIT", 6, 1, 4096)) : 0
    mut i = int(start_idx)
    while i < int(end_idx) {
       def base = slab_ptr + i * 256
       if !_flat_part_active(base) { i += 1 continue }
+      def fr_t0 = fr_on ? ticks() : 0
       if base_model_identity { last_model_key = _flat_range_sync_model_cache_raw(base, last_model_key) }
+      elif cache_base { last_model_key = _flat_range_sync_model_cache_cached(base, i, cache_base, last_model_key) }
       else { last_model_key = _flat_range_sync_model_cache_composed(base, last_model_key, base_model) }
+      if fr_on { def fr_t1 = ticks() _fr_model_ns += fr_t1 - fr_t0 _fr_parts += 1 }
       if trace_part_models && traced_part < 6 {
          print("[vk:part] idx=" + to_str(i) + " model_t=(" +
             to_str(load32_f32(base + 64, 48)) + "," +
@@ -1940,7 +2060,10 @@ fn _draw_parts_flat_range_impl(
             to_str(load32_f32(base + 64, 56)) + ")")
          traced_part += 1
       }
-      _flat_range_sync_shading_cache(base, sync_material_textures)
+      def fr_s0 = fr_on ? ticks() : 0
+      def shade_changed = _flat_range_sync_shading_cache(base, sync_material_textures)
+      if fr_on { _fr_shade_ns += ticks() - fr_s0 }
+      _pc_model_only_ok = _model_dirty && !shade_changed && _pc_full_valid && !_mvp_dirty && !_use_custom_pc
       def sbuf = load64(base, 16)
       if !sbuf { i += 1 continue }
       def soff = load64_h(base, 24)
@@ -1967,7 +2090,10 @@ fn _draw_parts_flat_range_impl(
             " matTex=" + to_str(load32_h(mat_ptr, 20)) +
             " normal=0x" + text.to_hex(load32_h(mat_ptr, 100)))
       }
+      def fr_d0 = fr_on ? ticks() : 0
       def part_drawn = _draw_flat_part_buffers_loaded(base, sbuf, soff, ibuf, ioff, idx_count, draw_count, index_type, topo, pipe, flat_fast_on)
+      _pc_model_only_ok = false
+      if fr_on { _fr_draw_ns += ticks() - fr_d0 }
       if _trace_group && i < trace_group_end {
          ui_profile.print_text("[group:draw-result] part=" + to_str(i) +
             " result=" + to_str(part_drawn) +
@@ -1986,6 +2112,16 @@ fn _draw_parts_flat_range_impl(
       _restore_flat_base_model(base_model)
    }
    if _current_is_unlit { set_unlit(false) }
+   if fr_on {
+      _fr_calls += 1
+      if _fr_calls >= 24 {
+         print("[frprof] calls=" + to_str(_fr_calls) + " parts=" + to_str(_fr_parts) + " model_us=" + to_str(float(_fr_model_ns) / 1000.0 / float(_fr_calls)) + " shade_us=" + to_str(float(_fr_shade_ns) / 1000.0 / float(_fr_calls)) + " draw_us=" + to_str(float(_fr_draw_ns) / 1000.0 / float(_fr_calls)) + " chk_us=" + to_str(float(_fr_chk_ns) / 1000.0 / float(_fr_calls)) + " pipe_us=" + to_str(float(_fr_pipe_ns) / 1000.0 / float(_fr_calls)) + " pc_us=" + to_str(float(_fr_pc_ns) / 1000.0 / float(_fr_calls)) + " vb_us=" + to_str(float(_fr_vb_ns) / 1000.0 / float(_fr_calls)) + " cmd_us=" + to_str(float(_fr_cmd_ns) / 1000.0 / float(_fr_calls)) + " stat_us=" + to_str(float(_fr_stat_ns) / 1000.0 / float(_fr_calls)) + " fpflag=" + to_str(_fr_prof_on) + " base_id=" + to_str(base_model_identity) + " tch=" + to_str(_fr_tex_changes) + " uch=" + to_str(_fr_unlit_changes) + " mch=" + to_str(_fr_mat_changes) + " mrl=" + to_str(_fr_mat_reloads) + " tex_ms=" + to_str(float(_fr_tex_ns)/1000.0/float(_fr_calls)) + " mat_ms=" + to_str(float(_fr_mat_ns)/1000.0/float(_fr_calls)))
+         _fr_calls, _fr_parts, _fr_model_ns, _fr_shade_ns, _fr_draw_ns = 0, 0, 0, 0, 0
+         _fr_chk_ns, _fr_pipe_ns, _fr_pc_ns, _fr_vb_ns, _fr_cmd_ns, _fr_stat_ns = 0, 0, 0, 0, 0, 0
+         _fr_tex_changes, _fr_unlit_changes, _fr_mat_changes, _fr_mat_reloads = 0, 0, 0, 0
+         _fr_tex_ns, _fr_mat_ns = 0, 0
+      }
+   }
    drawn
 }
 
@@ -2413,6 +2549,8 @@ fn begin_frame() bool {
    _mvp_dirty = false
    _model_dirty = false
    _pc_dirty = true
+   _pc_full_valid = false
+   _pc_model_only_ok = false
    _last_is_mask = 0
    _last_is_unlit = _current_is_unlit
    _frame_begin_cpu_us = float(ticks() - _t_begin) / 1000.0
@@ -2975,6 +3113,7 @@ fn _set_material_from_part_slab_key_impl(?ptr p, int key, bool bind_base_texture
       _flush_reason = 2
       _flush()
    }
+   _fr_mat_reloads += 1
    _load_current_part_material(p, key)
    if bind_base_texture && _current_base_tex_id >= 0 { bind_texture(_current_base_tex_id) }
    _sync_current_material_texture_slots_impl(!bind_base_texture)
@@ -3088,8 +3227,10 @@ fn _sync_scene_light_ubo() bool {
    if _trace_light_bind { ui_profile.print_text("[vk:ubo-bo] " + to_str(bo)) }
    if bo < 0 || bo + light_ubo_size > int(_ubo_map_size) { return false }
    store32_f32(_scene_light_ubo_slab, _scene_unit_scale, _scene_params_ubo_offset())
-   if _lighting_initialized { __copy_mem(_scene_light_ubo_slab + 388, _lighting_block, 140) }
-   else { memset(_scene_light_ubo_slab + 388, 0, 140) }
+   if _lighting_initialized { __copy_mem(_scene_light_ubo_slab + 388, _lighting_block, 156) }
+   else { memset(_scene_light_ubo_slab + 388, 0, 156) }
+   if _voxel_texture>=0 && _voxel_lighting { __copy_mem(_scene_light_ubo_slab+544,_voxel_lighting,80) }
+   else { memset(_scene_light_ubo_slab+544,0,80) }
    __copy_mem(_ubo_map + bo, _scene_light_ubo_slab, light_ubo_size)
    if _trace_light_bind {
       print(
@@ -3233,6 +3374,30 @@ fn set_scene_lights(any lights) any {
    _pack_light_ubo_slab()
    if _sync_scene_light_ubo() { _scene_lights_dirty = false }
    0
+}
+
+fn set_voxel_irradiance(int texture,int res,int tiles,list world_to_cell,int reflection=-1) {
+   if texture<0 && _voxel_texture<0 { return }
+   if texture>=0 {
+      if !_voxel_lighting { _voxel_lighting=_renderer_alloc(80) }
+      if !_voxel_lighting { return }
+      if texture!=_voxel_texture { _=bindless_sync_texture_slot(texture) }
+      if reflection>=0 && (texture!=_voxel_texture || load32_f32(_voxel_lighting,76)!=float(reflection+1)) {
+         _=bindless_sync_texture_slot(reflection)
+      }
+      store32_f32(_voxel_lighting,float(texture+1),64)
+      store32_f32(_voxel_lighting,float(res),68)
+      store32_f32(_voxel_lighting,float(tiles),72)
+      store32_f32(_voxel_lighting,float(reflection+1),76)
+      mut int i=0
+      while i<16 {
+         store32_f32(_voxel_lighting,float(world_to_cell.get(2+i,0.0)),i*4)
+         i+=1
+      }
+   }
+   _voxel_texture=texture
+   _scene_light_frame_mask=0
+   if _sync_scene_light_ubo() { _scene_light_frame_mask=1<<int(_current_frame) }
 }
 
 fn set_scene_unit_scale(f64 scale) any {
@@ -3380,11 +3545,23 @@ fn set_mask(int m) any {
 }
 
 fn _sync_pc() any {
-   def _prof_on = _vk_profile_enabled()
+   def _prof_on = _vk_profile_on
    def _t0 = _prof_on ? ticks() : 0
    ;; An expression joining two optional pointers would yield a tagged word.
    mut ptr pc_ptr = _pc_buffer
    if _use_custom_pc { pc_ptr = _pc_buffer_custom }
+   if _pc_model_only_ok {
+      _pc_model_only_ok = false
+      def fast_cb = _current_frame_cb
+      if !_use_custom_pc && _pc_full_valid && !_mvp_dirty && _model_dirty && fast_cb && _pipeline_layout {
+         memcpy(pc_ptr + 64, _current_model, 64)
+         _model_dirty = false
+         _pc_dirty = false
+         cmd_push_constants(fast_cb, _pipeline_layout, 0x00000001 | 0x00000010, 64, 64, pc_ptr + 64)
+         if _prof_on { _frame_sync_pc_cpu_us += float(ticks() - _t0) / 1000.0 }
+         return 0
+      }
+   }
    if !_use_custom_pc {
       if _current_is_unlit != _last_is_unlit { _last_is_unlit = _current_is_unlit _pc_dirty = true }
       if _current_vc_mode != _last_vc_mode { _last_vc_mode = _current_vc_mode _pc_dirty = true }
@@ -3457,6 +3634,7 @@ fn _sync_pc() any {
       }
       cmd_push_constants(cb, _pipeline_layout, 0x00000001 | 0x00000010, 0, shader_pc_bytes(), pc_ptr)
       _pc_dirty = false
+      _pc_full_valid = true
    }
    if _prof_on { _frame_sync_pc_cpu_us += float(ticks() - _t0) / 1000.0 }
    0
@@ -4128,6 +4306,8 @@ fn shutdown() any {
    stream.release()
    vk_state.set_frame_open(false)
    _release_geometry_targets()
+   if _voxel_lighting { free(_voxel_lighting) _voxel_lighting=0 }
+   _voxel_texture=-1
    _destroy_scene_color_capture_tex()
    _destroy_sync_objects()
    _destroy_swapchain_objects()

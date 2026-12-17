@@ -182,10 +182,10 @@ fn draw_header(any scene_name, any fps_value, any layout_name, any active_shot, 
    def layout_now = to_str(layout_name)
    mut selected = int(tab)
    if compact_header {
-      gui.text_colored(shown_scene + "  " + to_str(int(fps_value)) + " fps", [0.74, 0.74, 0.74, 0.92])
+      gui.text_colored(shown_scene + "  " + to_str(int(fps_value)) + " fps", gui.theme_color("text_dim"))
    } else {
-      gui.text_colored("Nytrix Editor", [0.94, 0.94, 0.94, 0.98])
-      gui.text_colored(shown_scene + "  " + to_str(int(fps_value)) + " fps  " + layout_now, [0.66, 0.66, 0.66, 0.90])
+      gui.text_colored("Nytrix Editor", gui.theme_color("text"))
+      gui.text_colored(shown_scene + "  " + to_str(int(fps_value)) + " fps  " + layout_now, gui.theme_color("text_dim"))
    }
    if _toolbar_button("toolbar_catalog", scene_icon, dense ? "" : "Catalog", dense ? toolbar_w : 76.0, selected == 0) { selected = 0 }
    gui.same_line()
@@ -204,7 +204,7 @@ fn draw_header(any scene_name, any fps_value, any layout_name, any active_shot, 
          to_str(int(renderer_stats.get("draws", 0))) + " draws  " +
          hotspot + "  " +
          _ellipsize_middle(active_shot, 28),
-         [0.68, 0.68, 0.68, 0.92])
+         gui.theme_color("text_dim"))
       return selected
    }
    _stat_card("editor_scene_card",
@@ -212,7 +212,7 @@ fn draw_header(any scene_name, any fps_value, any layout_name, any active_shot, 
       (to_str(scene_name).len > 0) ? to_str(scene_name) : "<none>",
       "layout " + layout_now,
       float(card_w), 50.0,
-      [0.86, 0.86, 0.86, 0.96])
+      gui.theme_color("accent"))
    if summary_cols > 1 { gui.same_line() }
    def frame_ms = float(renderer_stats.get("frame_ms", 0.0))
    _stat_card("editor_runtime_card",
@@ -220,7 +220,7 @@ fn draw_header(any scene_name, any fps_value, any layout_name, any active_shot, 
       to_str(int(fps_value)) + " fps",
       f"{frame_ms:.2f}ms frame",
       float(card_w), 50.0,
-      [0.74, 0.74, 0.74, 0.94])
+      gui.theme_color("text_dim"))
    if summary_cols > 2 { gui.same_line() }
    if !compact {
       def hotspot = _txt(renderer_hotspot, "steady")
@@ -229,9 +229,9 @@ fn draw_header(any scene_name, any fps_value, any layout_name, any active_shot, 
          to_str(int(renderer_stats.get("draws", 0))) + " draws",
          hotspot,
          float(card_w), 50.0,
-         [0.82, 0.82, 0.82, 0.94])
+         gui.theme_color("ok"))
    }
-   gui.text_colored("Shot: " + to_str(active_shot), [0.66, 0.66, 0.66, 0.90])
+   gui.text_colored("Shot: " + to_str(active_shot), gui.theme_color("text_dim"))
    selected
 }
 
@@ -245,13 +245,13 @@ fn draw_footer(any last_dump_path, any last_probe_text, bool trace=false, any ed
    def dump_path = to_str(last_dump_path)
    if dump_path.len > 0 && gui.remaining_h(0.0) >= 16.0 {
       if trace { ui_profile.print_text("[ui:gui-editor] footer_dump") }
-      gui.text_colored("Last dump: " + _footer_path(dump_path, max(8, budget - 11)), [0.66, 0.66, 0.66, 0.92])
+      gui.text_colored("Last dump: " + _footer_path(dump_path, max(8, budget - 11)), gui.theme_color("text_dim"))
    }
    if trace { ui_profile.print_text("[ui:gui-editor] footer_probe_check") }
    def probe_text = to_str(last_probe_text)
    if probe_text.len > 0 && gui.remaining_h(0.0) >= 16.0 {
       if trace { ui_profile.print_text("[ui:gui-editor] footer_probe") }
-      gui.text_colored("Probe: " + _ellipsize_middle(probe_text, max(8, budget - 7)), [0.72, 0.72, 0.72, 0.94])
+      gui.text_colored("Probe: " + _ellipsize_middle(probe_text, max(8, budget - 7)), gui.theme_color("text_dim"))
    }
 }
 
@@ -266,9 +266,9 @@ fn draw_style_tab(dict st) dict {
    out["scale"] = gui.slider_float("ui_scale", "UI Scale", float(st.get("scale", 1.0)), 0.75, 3.00)
    out["gap"] = float(gui.slider_int("layout_gap", "Panel Gap", int(st.get("gap", 0.0)), 0, 16))
    def bg0 = colorpicker.rgba(st.get("bg", [0.0, 0.0, 0.0, 1.0]), [0.0, 0.0, 0.0, 1.0])
-   def accent0 = colorpicker.rgba(st.get("accent", [0.76, 0.76, 0.76, 1.0]), [0.76, 0.76, 0.76, 1.0])
+   def accent0 = colorpicker.rgba(st.get("accent", gui.theme_color("accent")), gui.theme_color("accent"))
    out["bg"] = colorpicker.edit4("clear_color", "Clear Color", bg0, [0.0, 0.0, 0.0, 1.0])
-   out["accent"] = colorpicker.edit4("accent_color", "UI Accent", accent0, [0.76, 0.76, 0.76, 1.0])
+   out["accent"] = colorpicker.edit4("accent_color", "UI Accent", accent0, gui.theme_color("accent"))
    out["bg_changed"] = bool(out.get("bg_changed",false)) || colorpicker.changed(bg0, out.get("bg", bg0))
    out["accent_changed"] = colorpicker.changed(accent0, out.get("accent", accent0))
    out
@@ -330,14 +330,14 @@ fn draw_graph_body(any nodes, any links, any selected, any card_w, any canvas_h,
       to_str(is_list(nodes) ? nodes.len : 0),
       "graph blocks",
       float(card_w), 58.0,
-      [0.84, 0.84, 0.84, 1.0])
+      gui.theme_color("text"))
    gui.same_line()
    _stat_card("graph_links_card",
       "Links",
       to_str(is_list(links) ? links.len : 0),
       "edges",
       float(card_w), 58.0,
-      [0.76, 0.76, 0.76, 1.0])
+      gui.theme_color("accent"))
    gui.same_line()
    def sel_title = is_dict(selected) ? to_str(selected.get("title", "Node")) : "<none>"
    def sel_hint = is_dict(selected) ? "live details below" : "click a node header"
@@ -346,7 +346,7 @@ fn draw_graph_body(any nodes, any links, any selected, any card_w, any canvas_h,
       sel_title,
       sel_hint,
       float(card_w), 58.0,
-      [0.78, 0.78, 0.78, 1.0])
+      gui.theme_color("text_dim"))
    mut out = gui.node_canvas("editor_graph",
       is_list(nodes) ? nodes : [],
       is_list(links) ? links : [],

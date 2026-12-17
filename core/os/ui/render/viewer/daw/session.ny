@@ -1,22 +1,25 @@
 ;; Persistent song data stays separate from window state and driver handles.
-module core.os.ui.render.viewer.daw.session(create,close,load,save,export_mix,drop,edit,history,playback,launch,scene,jump,perform,release_keys,panic_midi,capture,key_note,flush,update,select_bar,cell,changed)
+module core.os.ui.render.viewer.daw.session(create,close,load,save,export_mix,drop,edit,history,playback,launch,scene,jump,perform,release_keys,panic_midi,route_ump,reset_ump,capture,key_note,flush,set_insert_parameter,set_effect_track,save_insert,insert_slots,read_insert_parameters,open_insert_editor,edit_insert_automation,saved_slots,load_rack,enable_saved_insert,remember_insert,forget_insert,update,select_bar,cell,changed)
 use core
 use core.str as str
-use core.os (file_read,file_write,file_exists,file_remove,ticks)
+use core.math.parse.data.json (json_try_decode)
+use core.os (file_read,file_write,file_exists,file_remove,ticks,getcwd)
 use core.os.fs as fs
 use core.os.path as path
 use core.os.sound.res as res
 use core.os.sound.midi as midi
 use core.os.sound.daw.engine as engine
+use core.os.sound.daw.plugin.config as plugin_config
 use core.os.sound.daw.device as device
 use core.os.sound.daw.timeline as tl
+use core.os.ui.render.viewer.daw.native_editor as native
 
-fn create(str file="Untitled.nydaw") dict {
-   def song=tl.project()
+fn create(str file="Untitled.nydaw",bool demo=false) dict {
+   def song=tl.project(demo)
    def encoded=tl.encode(song)
    {"doc":song,"file":file,"last":encoded,"saved":encoded,"undo":[],"redo":[],"dirty":false,
       "sync":false,"playing":false,"driver":{},"bar":0,"page":0,"track":0,"octave":4,"note":60,
-      "held":{},"arm":-1,"message":"Drop a sample onto a track or open a .nydaw project","bindings":{},"parameter":0,"learn":false,"clock":false,"clockBpm":0,
+      "held":{},"arm":-1,"message":"Click a step or drop a sample","bindings":{},"parameter":0,"learn":false,"clock":false,"clockBpm":0,
       "format":0,"tail":1000,"normalize":false,"dither":false,"stems":false,"rate":1,
       "tab":0,"engine":0,"length":0,"loaded":false,"preview":false}
 }
@@ -36,6 +39,12 @@ fn close(dict s) {
       s[port]=0 s[port+"Index"]=0
    }
    s["clockBpm"]=0 s["beatTime"]=0
+   _close_audio(s)
+}
+
+fn _close_audio(dict s) {
+   native.close(s.get("insert_editor",{}))
+   s["insert_editor"]={} s["insert_parameters"]=[] s["insert_parameter_index"]=-1
    device.close(s.get("driver",{}))
    s["driver"]={} s["engine"]=0 s["playing"]=false s["held"]={}
 }
@@ -70,7 +79,74 @@ fn _live_song(dict s) dict {
    song
 }
 
+fn insert_slots(dict s) list {
+   def list chain=s.get("insert_rack",[])
+   if chain.len>0 { return chain }
+   def str file=s.get("insert_file","")
+   if file=="" { return [] }
+   [{"file":file,"id":s.get("insert_id",""),"state":s.get("insert_state",""),"track":int(s.get("insert_track",-1))}]
+}
+
+fn saved_slots(dict s) list {
+   def doc=s["doc"]
+   def list chain=doc.get("plugin_rack",[])
+   if chain.len>0 { return chain }
+   def dict effect=doc.get("master_insert",{})
+   effect.len==0 ? [] : [effect]
+}
+
+fn _insert_events(dict s) {
+   def driver=s["driver"]
+   def output=s.get("output")
+   for index in range(insert_slots(s).len) {
+      for n in range(8) {
+         def dict event=device.insert_event(driver,index)
+         if event.len==0 { break }
+         def str kind=event.get("type","")
+         if index==int(s.get("insert_slot",0)) {
+            if kind=="param" { s["insert_last_param"]=event }
+            else { s["insert_last_event"]=event }
+         }
+         if kind!="param" && is_dict(output) { _outgoing_insert(output,event) }
+      }
+   }
+}
+
+fn _outgoing_insert(dict output,dict event) {
+   def str kind=event.get("type","")
+   if kind=="midi2" { _=midi.write_message(output,event) return }
+   if kind=="sysex" { _=midi.write_message(output,midi.sysex(event["data"])) return }
+   if kind=="note" {
+      def int channel=int(event.get("channel",-1))
+      def int key=int(event.get("key",-1))
+      def f64 value=float(event.get("velocity",0))
+      if channel>=0 && channel<16 && key>=0 && key<128 && value>=0.0 && value<=1.0 {
+         def int velocity=int(127.0*value+0.5)
+         if event.get("on",false) { _=midi.write_message(output,midi.note_on(channel,key,velocity)) }
+         else { _=midi.write_message(output,midi.note_off(channel,key,velocity)) }
+      }
+      return
+   }
+   if kind!="midi" { return }
+   def int status=int(event.get("status",0))
+   def int a=int(event.get("a",0))
+   def int b=int(event.get("b",0))
+   if a>127 || b>127 { return }
+   def int channel=status&15
+   match status&240 {
+      128 -> midi.write_message(output,midi.note_off(channel,a,b))
+      144 -> midi.write_message(output,midi.note_on(channel,a,b))
+      176 -> midi.write_message(output,midi.control_change(channel,a,b))
+      192 -> midi.write_message(output,midi.program_change(channel,a))
+      208 -> midi.write_message(output,midi.channel_pressure(channel,a))
+      224 -> midi.write_message(output,midi.pitch_bend(channel,a+128*b-8192))
+      _ -> nil
+   }
+}
+
 fn flush(dict s,bool dragging=false) {
+   def dict shell=s.get("insert_editor",{})
+   if shell.len>0 && !native.poll(shell) { s["insert_editor"]={} }
    if s.get("dirty") && !dragging {
       def next=tl.encode(s.get("doc"))
       if next=="" { s["message"]="Invalid project settings" return }
@@ -83,6 +159,16 @@ fn flush(dict s,bool dragging=false) {
    if s.get("engine") && !device.healthy(s["driver"]) {
       close(s)
       s["message"]="Audio device disconnected"
+   }
+   if s.get("engine") && (s.get("insert_file","")!="" || s.get("insert_rack",[]).len>0) {
+      device.service(s["driver"])
+      _insert_events(s)
+      for index in range(insert_slots(s).len) {
+         if device.insert_status(s["driver"],index)<0 && !s.get("insert_failed",false) {
+            s["insert_failed"]=true
+            s["message"]="Plug-in slot "+to_str(index+1)+" bypassed."
+         }
+      }
    }
    if s.get("sync") && s.get("engine") && !dragging {
       def n=engine.submit(s.get("engine"),_live_song(s))
@@ -116,6 +202,11 @@ fn load(dict s,str file) bool {
    def doc=tl.decode(unwrap(data))
    if doc.len==0 { s["message"]="Invalid .nydaw project" return false }
    close(s)
+   for field in ["insert_file","insert_id","insert_state","insert_param_id","insert_param_value","insert_save_path"] {
+      s[field]=""
+   }
+   s["insert_track"]= -1
+   s["insert_rack"]=[] s["insert_slot"]=0
    s["doc"]=doc s["file"]=file s["loaded"]=true
    s["undo"]=[] s["redo"]=[] s["last"]=tl.encode(doc) s["saved"]=s["last"]
    s["message"]="Opened "+path.basename(file)
@@ -195,12 +286,236 @@ fn drop(dict s,any data,int index,bool zone=false) bool {
 
 fn _open(dict s) bool {
    if s.get("engine") { return true }
-   def d=device.open(_live_song(s))
-   if !device.healthy(d) { s["message"]="Check the audio device and sample paths. WAV export works offline." return false }
+   def list slots=insert_slots(s)
+   def d=device.open(_live_song(s),48000,plugins=slots)
+   if !device.healthy(d) {
+      s["message"]=slots.len==0 ? "Check the audio device and sample paths. WAV export works offline." : "Check the audio device and selected plug-in."
+      return false
+   }
+   s["insert_failed"]=false
    s["driver"]=d s["engine"]=d.get("engine") s["sync"]=true
    if is_dict(s.get("output")) { _=engine.midi_output(s["engine"],true) }
    s["message"]="Output   "+d.get("name")+"    48 kHz"
+   if slots.len>0 {
+      def int samples=device.insert_latency(d)
+      s["message"]=to_str(slots.len)+" native plug-in"+(slots.len==1 ? "" : "s")+
+      (samples>0 ? "   "+to_str(samples)+" samples" : "")
+   }
    true
+}
+
+fn set_insert_parameter(dict s,str id,str value) bool {
+   def id_data=json_try_decode(id)
+   def value_data=json_try_decode(value)
+   def any number=value_data.get("value")
+   def any parameter=id_data.get("value")
+   if !id_data.get("ok",false) || !value_data.get("ok",false) ||
+   !is_int(parameter) || !(is_int(number) || is_float(number)) {
+      s["message"]="Enter a numeric parameter ID and value."
+      return false
+   }
+   if !_open(s) || !device.parameter(s.get("driver",{}),int(parameter),float(number),int(s.get("insert_slot",0))) {
+      s["message"]="Could not queue the parameter. Check its ID and range."
+      return false
+   }
+   s["message"]="Queued plug-in parameter "+id
+   true
+}
+
+fn route_ump(dict s,list words) bool {
+   if !_open(s) { return false }
+   if device.send_ump(s["driver"],words) { return true }
+   s["message"]="UMP needs a running CLAP instrument with a MIDI 2 input."
+   false
+}
+
+fn reset_ump(dict s) {
+   device.reset_ump(s.get("driver",{}))
+}
+
+fn read_insert_parameters(dict s) list {
+   if !_open(s) { return [] }
+   def list items=device.insert_parameters(s["driver"],int(s.get("insert_slot",0)))
+   if items.len==0 { s["message"]="This plug-in exposes no editable parameters." }
+   items
+}
+
+fn open_insert_editor(dict s) bool {
+   if !_open(s) { return false }
+   def int slot=int(s.get("insert_slot",0))
+   def dict previous=s.get("insert_editor",{})
+   if previous.len>0 && int(previous["slot"])==slot { return native.focus(previous) }
+   native.close(previous)
+   def str file=insert_slots(s)[slot]["file"]
+   def ptr instance=device.insert_instance(s["driver"],slot)
+   def dict shell=native.open(instance,path.basename(file))
+   s["insert_editor"]=shell
+   if shell.len==0 {
+      s["message"]="This slot could not open a native X11 editor."
+      return false
+   }
+   shell["slot"]=slot
+   true
+}
+
+fn save_insert(dict s,str filename) bool {
+   if !_open(s) { return false }
+   def int index=int(s.get("insert_slot",0))
+   def bool ok=device.save_insert(s.get("driver",{}),filename,index)
+   if ok {
+      def str saved=path.normalize(path.is_abs(filename) ? filename : path.join(getcwd(),filename))
+      def list slots=s.get("insert_rack",[])
+      if slots.len>0 { slots[index]["state"]=saved }
+      else { s["insert_state"]=saved }
+   }
+   s["message"]=ok ? "Saved plug-in state" : "Choose a new file and a CLAP effect that supports state."
+   ok
+}
+
+fn _configure_rack(dict s,list entries,str folder) bool {
+   if entries.len==0 || !plugin_config.valid(entries) { return false }
+   mut rack=[]
+   for entry in entries {
+      def copy=dict_clone(entry)
+      def str file=copy["file"]
+      def str state=copy.get("state","")
+      copy["file"]=path.normalize(path.is_abs(file) ? file : path.join(folder,file))
+      copy["state"]=state=="" || path.is_abs(state) ? state : path.normalize(path.join(folder,state))
+      rack=rack.append(copy)
+   }
+   if s.get("engine",0) { _close_audio(s) }
+   s["insert_rack"]=rack s["insert_slot"]=0 s["insert_last_param"]=nil s["insert_last_event"]=nil
+   s["curve_slot"]=-1
+   s["message"]=to_str(rack.len)+" native plug-in slots ready"
+   true
+}
+
+fn load_rack(dict s,str filename) bool {
+   def data=file_read(filename)
+   if is_err(data) { s["message"]="Could not read the rack file." return false }
+   def str content=unwrap(data)
+   if content.len>1048576 { s["message"]="Rack file exceeds 1 MiB." return false }
+   def decoded=json_try_decode(content)
+   def entries=decoded.get("value")
+   if !decoded.get("ok",false) || !is_list(entries) ||
+   !_configure_rack(s,entries,path.dirname(filename)) {
+      s["message"]="Invalid rack. Check plug-in paths, wet mixes and automation points."
+      return false
+   }
+   true
+}
+
+fn _number(str text) any {
+   def dict result=json_try_decode(text)
+   def value=result.get("value")
+   result.get("ok",false) && (is_int(value) || is_float(value)) ? value : nil
+}
+
+fn set_effect_track(dict s,int slot,int track) bool {
+   "Move an effect, or its entire parallel group, to a source strip."
+   def list slots=insert_slots(s)
+   def dict selected=slots.get(slot,{})
+   if selected.len==0 || track< -1 || track>=tl.TRACKS ||
+   int(selected.get("track",-1))>=0 || !str.endswith(selected["file"],".clap") { return false }
+   def int group=int(selected.get("parallel",0))
+   mut list next=[]
+   for i in range(slots.len) {
+      def dict copy=dict_clone(slots[i])
+      if i==slot || (group>0 && int(copy.get("parallel",0))==group) {
+         if track>=0 { copy["effect_track"]=track }
+         else { _=copy.delete("effect_track") }
+      }
+      next=next.append(copy)
+   }
+   if !plugin_config.valid(next) {
+      s["message"]="This rack contains a plug-in that cannot move to the selected track."
+      return false
+   }
+   if s.get("engine",0) { _close_audio(s) }
+   s["insert_rack"]=next
+   _=remember_insert(s)
+   s["message"]="Routing saved. Play to apply the updated rack."
+   true
+}
+
+fn edit_insert_automation(dict s,str parameter,str seconds,str value,int remove=0) bool {
+   "Apply one edit to a stepped lane. Restart the rack at the next Play."
+   def list slots=insert_slots(s)
+   def int selected=int(s.get("insert_slot",0))
+   def dict current=slots.get(selected,{})
+   if current.len==0 || int(current.get("track",-1))>=0 { return false }
+   def dict lane=current.get("automation",{})
+   def list points=lane.get("points",[])
+   def item=_number(parameter)
+   def time=_number(seconds)
+   def gain=_number(value)
+   if remove==1 && !(is_int(time) || is_float(time)) { return false }
+   if remove==0 && (!is_int(item) || !(is_int(time) || is_float(time)) || !(is_int(gain) || is_float(gain))) {
+      s["message"]="Enter a parameter ID, time in seconds, and value."
+      return false
+   }
+   mut list next=[]
+   def f64 stamp=(is_int(time) || is_float(time)) ? float(time) : 0.0
+   if remove!=2 {
+      mut bool inserted=remove==1
+      for i in range(points.len) {
+         def list point=points[i]
+         def f64 at=float(point[0])
+         if !inserted && stamp<=at {
+            next=next.append([stamp,gain])
+            inserted=true
+         }
+         if at!=stamp { next=next.append(point) }
+      }
+      if !inserted { next=next.append([stamp,gain]) }
+   }
+   mut list proposed=[]
+   for i in range(slots.len) {
+      def dict copy=dict_clone(slots[i])
+      if i==selected {
+         if next.len==0 { _=copy.delete("automation") }
+         else { copy["automation"]={"id":remove==0 ? item : lane["id"],"points":next} }
+      }
+      proposed=proposed.append(copy)
+   }
+   if !plugin_config.valid(proposed) {
+      s["message"]="Start each lane at 0 seconds. Times must increase and stay within 600 seconds."
+      return false
+   }
+   if s.get("engine",0) { _close_audio(s) }
+   s["insert_rack"]=proposed
+   _=remember_insert(s)
+   s["message"]="Automation saved. Play to apply the updated rack."
+   true
+}
+
+fn enable_saved_insert(dict s) bool {
+   _configure_rack(s,saved_slots(s),path.dirname(s.get("file",""))) && _open(s)
+}
+
+fn remember_insert(dict s) bool {
+   def list slots=insert_slots(s)
+   if slots.len==0 { return false }
+   def doc=s["doc"]
+   if s.get("insert_rack",[]).len>0 {
+      _=doc.delete("master_insert")
+      doc["plugin_rack"]=slots
+   } else {
+      _=doc.delete("plugin_rack")
+      doc["master_insert"]=slots[0]
+   }
+   edit(s)
+   s["message"]="Plug-in settings added to this project."
+   true
+}
+
+fn forget_insert(dict s) {
+   def doc=s["doc"]
+   if doc.contains("master_insert") || doc.contains("plugin_rack") {
+      _=doc.delete("master_insert")
+      _=doc.delete("plugin_rack")
+      edit(s)
+   }
 }
 
 fn playback(dict s,int action) bool {
@@ -247,11 +562,14 @@ fn capture(dict s,int position,int pitch,int velocity) bool {
    true
 }
 
-fn perform(dict s,str key,int pitch,int velocity,bool send=true) bool {
+fn perform(dict s,str key,int pitch,int velocity,bool send=true,int member=-1) bool {
    def held=s.get("held")
    def item=held.get(key,nil)
    if velocity==0 {
-      if !is_list(item) || !engine.note(s.get("engine"),item[0],item[1],0) { return false }
+      if !is_list(item) { return false }
+      def int channel=int(item.get(3,-1))
+      def sent=channel>=0 ? engine.mpe_note(s.get("engine"),item[0],channel,item[1],0) : engine.note(s.get("engine"),item[0],item[1],0)
+      if !sent { return false }
       if item[2] && is_dict(s.get("output")) { _=midi.write_message(s["output"],midi.note_off(item[0],item[1])) }
       held[key]=nil
       return true
@@ -260,14 +578,25 @@ fn perform(dict s,str key,int pitch,int velocity,bool send=true) bool {
    if pitch<1 || pitch>127 || velocity<0 || velocity>127 || !_open(s) { return false }
    def arm=int(s.get("arm",-1))
    def lane=arm>=0 ? arm : int(s["track"])
-   if !engine.note(s.get("engine"),lane,pitch,velocity) { return false }
+   if member>=0 {
+      def pending=s.get("mpePending",{})
+      def queued=pending.get(member)
+      if is_dict(queued) {
+         for control in dict_keys(queued) {
+            if !engine.mpe_expression(s["engine"],member,int(control),int(queued[control]),int(s["doc"]["midi"].get("mpe_range",48))) { return false }
+         }
+         pending[member]=nil
+      }
+   }
+   def sent=member>=0 ? engine.mpe_note(s.get("engine"),lane,member,pitch,velocity) : engine.note(s.get("engine"),lane,pitch,velocity)
+   if !sent { return false }
    if arm>=0 && s["playing"] {
       def pos=engine.play_cell(s["engine"])
       def clip=engine.clip_state(s["engine"],lane)&255
       if pos>=0 { _=capture(s,clip>0 ? (clip-1)*tl.STEPS+(pos&31) : pos,pitch,velocity) }
    }
    if send && is_dict(s.get("output")) { _=midi.write_message(s["output"],midi.note_on(lane,pitch,velocity)) }
-   held[key]=[lane,pitch,send] s["note"]=pitch
+   held[key]=[lane,pitch,send,member] s["note"]=pitch
    true
 }
 

@@ -60,6 +60,22 @@ for zoom in [0.75,1.0,1.25,1.5,2.0,3.0] {
    assert(m["filtered"].len==0 && !finder.selected(m).len,"empty filter clears selection")
    assert(!finder.visit(m,"__missing_directory_123456") && m["message"]!="" && m["history"].len==1,"failed navigation does not replace history")
 }
+fn has_control(list nodes,str id) bool {
+   for node in nodes { if node.get("id","")==id { return true } }
+   false
+}
+def empty=picker.create("etc/assets/models/test","files",true)
+empty["groups"]=[[],[]] empty["defaultRows"]=nil empty["dirty"]=true
+assert(!has_control(frame(empty,1.0),"files::file_all"),"empty folder is independent of the file-kind filter")
+empty["groups"]=[[],[[".clip.wav","/unused/.clip.wav",".clip.wav",false,false]]]
+empty["defaultRows"]=nil empty["dirty"]=true
+assert(has_control(frame(empty,1.0),"files::file_reveal_hidden"),"hidden-only folder can be revealed")
+assert(gui.accessibility_action("files::file_reveal_hidden","activate"),"reveal via keyboard accessibility")
+_=frame(empty,1.0)
+_=frame(empty,1.0)
+assert(empty["hidden"] && empty["filtered"].len==1,"reveals one valid audio sample")
+empty["groups"]=[] empty["dirty"]=true empty["query"]="test"
+assert(has_control(frame(empty,1.0),"files::file_retry"),"folder error takes precedence over search")
 gui.set_scale(1.0)
 gfx.close_window()
 print("FILES-PICKER-OK")

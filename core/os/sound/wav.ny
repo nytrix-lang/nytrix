@@ -86,13 +86,13 @@ fn encode_bytes(any src, bool rf64=false) bytes {
    out
 }
 
-def _MS_ADAPT = [230, 230, 230, 230, 307, 409, 512, 614,
+def list<int> _MS_ADAPT = [230, 230, 230, 230, 307, 409, 512, 614,
    768, 614, 512, 409, 307, 230, 230, 230]
 def _MS_COEF1 = [256, 512, 0, 192, 240, 460, 392]
 def _MS_COEF2 = [0, -256, 0, 64, 0, -208, -232]
-def _IMA_INDEX = [-1, -1, -1, -1, 2, 4, 6, 8,
+def list<int> _IMA_INDEX = [-1, -1, -1, -1, 2, 4, 6, 8,
    -1, -1, -1, -1, 2, 4, 6, 8]
-def _IMA_STEP = [
+def list<int> _IMA_STEP = [
    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
    50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
    253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
@@ -101,20 +101,6 @@ def _IMA_STEP = [
    11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794,
    32767
 ]
-
-fn _table(list values) ptr {
-   def out = i64buf_new(values.len)
-   mut i = 0
-   while i < values.len {
-      i64buf_store(out, i, int(values[i]))
-      i += 1
-   }
-   out
-}
-
-def _ms_adapt = _table(_MS_ADAPT)
-def _ima_index = _table(_IMA_INDEX)
-def _ima_step = _table(_IMA_STEP)
 
 fn _u16(any d, int at, bool big) int {
    big ? (load8(d, at) << 8) | load8(d, at + 1) : load8(d, at) | (load8(d, at + 1) << 8)
@@ -417,7 +403,7 @@ fn _decode_ms_adpcm(any d, int at, int size, dict fmt) any {
          def int value = _clamp16(guess + signed * delta)
          i64buf_store(state, 6 + c, s1)
          i64buf_store(state, 4 + c, value)
-         def int adapted = (i64buf_load(_ms_adapt, n) * delta) >> 8
+         def int adapted = (_MS_ADAPT[n] * delta) >> 8
          i64buf_store(state, 2 + c, adapted < 16 ? 16 : adapted)
          store16(out, value, written * 2)
          written += 1
@@ -473,7 +459,7 @@ fn _decode_ima_adpcm(any d, int at, int size, dict fmt) any {
             if offset < body_len {
                def int packed = load8(d, body + offset)
                def int n = k % 2 == 0 ? packed & 15 : (packed >> 4) & 15
-               def int stepped = i64buf_load(_ima_step, i64buf_load(state, 2 + c))
+               def int stepped = _IMA_STEP[i64buf_load(state, 2 + c)]
                mut int diff = stepped >> 3
                if (n & 1) != 0 { diff += stepped >> 2 }
                if (n & 2) != 0 { diff += stepped >> 1 }
@@ -481,7 +467,7 @@ fn _decode_ima_adpcm(any d, int at, int size, dict fmt) any {
                if (n & 8) != 0 { diff = -diff }
                def int value = _clamp16(i64buf_load(state, c) + diff)
                i64buf_store(state, c, value)
-               def int moved = i64buf_load(state, 2 + c) + i64buf_load(_ima_index, n)
+               def int moved = i64buf_load(state, 2 + c) + _IMA_INDEX[n]
                i64buf_store(state, 2 + c, moved < 0 ? 0 : (moved > 88 ? 88 : moved))
                store16(out, value, (written + k * channels + c) * 2)
             } else {

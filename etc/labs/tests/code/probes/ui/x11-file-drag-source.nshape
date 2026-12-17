@@ -40,6 +40,14 @@ assert(source.get("xdnd_last_tree_fallback", false),
   "XQueryTree fallback resolves the target when XQueryPointer provides no child")
 mut target_result = x11.poll_window_events(target)
 target = target_result.get(0, target)
+mut saw_position = false
+for event in target_result.get(1, []) {
+  if ui_event.event_type(event) == ui_consts.EVENT_DATA_DRAG {
+    def position = ui_event.event_data(event)
+    saw_position = position.get("x", -1) == 30 && position.get("y", -1) == 25
+  }
+}
+assert(saw_position, "XdndPosition transmits the coordinates in the protocol's third word")
 mut source_result = x11.poll_window_events(source)
 source = source_result.get(0, source)
 assert(source.get("xdnd_drag_accepted", false), "XdndStatus accepts the offered URI list")

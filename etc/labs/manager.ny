@@ -21,7 +21,7 @@ use core.os.ui.window
 use core.os.ui.window.consts as key
 
 def options = cli.args()
-def first = options.get(1, "") == "--" ? 2 : 1
+def int first = to_str(options.get(1, "")) == "--" ? 2 : 1
 def str command = to_str(options.get(first, ""))
 if command == "img" { exit(terminal.run_image(slice(options, first, options.len))) }
 if command == "hexdump" { exit(hexview.run_hex(slice(options, first, options.len))) }
@@ -85,7 +85,15 @@ while !gfx.window_should_close(win) && tick_ui(fx) {
          }
       }
       if int(state.get("page")) == 4 { tasks.system_input(typ, data) }
+      mut bool outside=typ==key.EVENT_MOUSE_LEAVE
+      if typ==key.EVENT_MOUSE_POS_CHANGED && gui.drag_active("manager-files") {
+         def extent=window.size(win)
+         def f64 x=float(data.get("x",0.0))
+         def f64 y=float(data.get("y",0.0))
+         outside=x<0.0 || y<0.0 || x>=float(extent.get(0)) || y>=float(extent.get(1))
+      }
       if typ == key.EVENT_DATA_DROP { _ = files.external_drop(state, data) }
+      elif outside && files.drag_out(state, win) { }
       elif typ != key.EVENT_KEY_PRESSED || !files.event(state, win, data) { gui.feed_event(typ, data) }
       e = window.check_event(win)
    }

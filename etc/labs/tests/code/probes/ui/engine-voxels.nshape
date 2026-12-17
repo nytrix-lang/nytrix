@@ -52,6 +52,36 @@ for i in range(64) {
    if hit { assert(tri.read_f(q,4)==material && tri.read_f(q,0)==depth,"same material and depth") }
 }
 tri.destroy(plain) tri.destroy(joined)
+;; The lower plate sits beneath an opaque lit roof. Direct visibility is
+;; blocked. Radiance can still reach it across the intervening empty voxels.
+def room=tri.create(4)
+for y in [0.0,3.0] {
+   assert(tri.add(room,0.0,y,0.0,4.0,y,0.0,4.0,y,4.0,0xffffff),"room plate")
+   assert(tri.add(room,0.0,y,0.0,4.0,y,4.0,0.0,y,4.0,0xffffff),"room plate")
+}
+assert(tri.build(room,false),"room tree")
+def light_grid=volume.bake(room,8)
+tri.destroy(room)
+def base=volume.radiance_surface(light_grid,0)
+def bounce=volume.radiance_surface(light_grid,2)
+def source_colors=volume.surface(light_grid,false)
+assert(base && bounce && source_colors && tri.face_count(base)==tri.face_count(bounce),"transport preserves geometry")
+assert(rays.hit(q,base,1.25,1.5,1.25,0.0,-1.0,0.0,6.0) && tri.read_f(q,4)==0.0,"roof blocks direct sun")
+assert(rays.hit(q,bounce,1.25,1.5,1.25,0.0,-1.0,0.0,6.0) && tri.read_f(q,4)>0.0,"diffuse exchange crosses empty space")
+assert(rays.hit(q,source_colors,1.25,1.5,1.25,0.0,-1.0,0.0,6.0) && int(tri.read_f(q,4))==0xffffff,"bake leaves original materials alone")
+;; Atlas encodes incoming light rather than tinting it with receiver material.
+;; Without a bounce, the lower plate is occupied but contributes no GI.
+def zero=volume.irradiance_atlas(light_grid,0)
+def lit=volume.irradiance_atlas(light_grid,2)
+assert(zero && lit && load32(lit,0)==24 && load32(lit,4)==24,"bounded tiled atlas")
+def ptr dark_pixels=ptr_add(zero,48)
+def ptr lit_pixels=ptr_add(lit,48)
+def int offset=4*(2+2*8)
+assert(load32(dark_pixels,offset)==0xff000000,"occupied zero-bounce receiver")
+assert((load32(lit_pixels,offset)&0xffffff)>0,"incoming bounced light")
+assert(load32(lit_pixels,offset+4*load32(lit,0))==0,"empty cell mask")
+free(zero) free(lit)
+tri.destroy(base) tri.destroy(bounce) tri.destroy(source_colors) volume.release(light_grid)
 free(q)
 print("VOXELS-OK")
 NY

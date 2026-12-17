@@ -1,6 +1,6 @@
 ;; UI owns the job lifetime. Geometry is frozen once from authored glTF
 ;; primitives, independent of temporary GPU handles and physics worlds.
-module core.os.ui.render.viewer.engine.editor.preview(request,release,advance,panel,busy,authored)
+module core.os.ui.render.viewer.engine.editor.preview(request,release,advance,panel,busy,authored,invalidate_geometry)
 use core
 use core.math (min,max)
 use core.math.parse.3d.gltf as gltf
@@ -22,12 +22,16 @@ mut int order=0
 mut int pass_id=0
 mut int samples=2
 mut int bounces=1
+mut bool denoise=false
 mut int size_index=1
 mut int size=16
 mut int resolution=1
 mut bool pending=false
 mut bool paused=false
 mut bool discard=false
+mut bool follow=false
+mut bool geometry_invalid=false
+mut list last_view=[]
 mut str status=""
 mut str destination="Render"
 def list sizes=["8 px","16 px","32 px","64 px"]
@@ -38,12 +42,16 @@ fn release() {
    if texture>=0 { _ = gfx.texture_destroy(texture) texture= -1 }
    if job { bucket.release(job) job=0 }
    if tree { tri.destroy(tree) tree=0 }
-   pending=false paused=false discard=false status=""
+   pending=false paused=false discard=false geometry_invalid=false status="" last_view=[]
 }
 
 fn request() { pending=true }
 
-fn busy() bool { pending || discard || (job && !paused && !bucket.finished(job)) }
+fn busy() bool { pending || discard || geometry_invalid || (job && !paused && !bucket.finished(job)) }
+
+fn invalidate_geometry() {
+   if follow && job { geometry_invalid=true }
+}
 
 fn authored(dict scene) ptr {
    if !scene.contains("physics_source") {
@@ -60,6 +68,16 @@ fn authored(dict scene) ptr {
    collider.from_parts(parts,64,false,false)
 }
 
+fn _inverse(dict scene,list vp) list {
+   def scale=float(scene.get("fit_scale",1.0))
+   def fit=mat.mat4_identity()
+   fit[2]=scale fit[7]=scale fit[12]=scale
+   fit[14]=float(scene.get("fit_tx",0.0))
+   fit[15]=float(scene.get("fit_ty",0.0))
+   fit[16]=float(scene.get("fit_tz",0.0))
+   mat.mat4_inverse(mat.mat4_mul(vp,fit))
+}
+
 fn _begin(dict scene,list vp,f64 aspect) {
    release()
    if !scene.contains("gltf_data") { status="Load a glTF model first." return }
@@ -68,24 +86,35 @@ fn _begin(dict scene,list vp,f64 aspect) {
    width=160<<resolution
    height=int(max(1.0,min(4096.0,float(width)/max(0.1,aspect)+0.5)))
    size=8<<size_index
-   def scale=float(scene.get("fit_scale",1.0))
-   def fit=mat.mat4_identity()
-   fit[2]=scale fit[7]=scale fit[12]=scale
-   fit[14]=float(scene.get("fit_tx",0.0))
-   fit[15]=float(scene.get("fit_ty",0.0))
-   fit[16]=float(scene.get("fit_tz",0.0))
-   def inverse=mat.mat4_inverse(mat.mat4_mul(vp,fit))
-   job=bucket.create(tree,inverse,width,height,size,order,samples,pass_id,bounces)
+   job=bucket.create(tree,_inverse(scene,vp),width,height,size,order,samples,pass_id,bounces,denoise)
+   if follow && job { last_view=own(slice(vp,0,vp.len)) }
    if !job { release() status="Choose a smaller output." }
 }
 
-fn advance(any scene,list vp,f64 aspect) {
-   if discard { release() return }
+fn advance(any scene,list vp,f64 aspect) bool {
+   if discard { release() return true }
+   if geometry_invalid {
+      release()
+      status="Geometry changed. Start a new preview of the authored mesh."
+      return true
+   }
+   def starting=pending
    if pending {
-      if !is_dict(scene) { release() return }
+      if !is_dict(scene) { release() return true }
       _begin(scene,vp,aspect)
    }
-   if !job || paused || bucket.finished(job) { return }
+   if !job || paused { return starting }
+   if follow && height!=int(max(1.0,min(4096.0,float(width)/max(0.1,aspect)+0.5))) {
+      _begin(scene,vp,aspect)
+      return true
+   }
+   if follow && tree && vp!=last_view {
+      if bucket.retarget(job,tree,_inverse(scene,vp)) {
+         if texture>=0 { _=gfx.texture_destroy(texture) texture=-1 }
+      }
+      last_view=own(slice(vp,0,vp.len))
+   }
+   if bucket.finished(job) { return starting }
    def start=ticks()
    while bucket.next(job) {
       if ticks()-start>=3000000 { break }
@@ -94,7 +123,8 @@ fn advance(any scene,list vp,f64 aspect) {
    elif !gfx.texture_update_rgba(texture,width,height,bucket.pixels(job)) {
       status="Preview update failed. Export is still available."
    }
-   if bucket.finished(job) { tri.destroy(tree) tree=0 }
+   if bucket.finished(job) && !follow { tri.destroy(tree) tree=0 }
+   true
 }
 
 fn _save(bool hdr) {
@@ -108,7 +138,7 @@ fn _image() {
    def w=gui.remaining_w()
    def h=w*float(height)/float(width)
    def rect=gui.image("bucket_image",texture,w,h)
-   if bucket.finished(job) { return }
+   if bucket.finished(job) || bucket.filtering(job) { return }
    def id=bucket.tile(job,bucket.completed(job)%bucket.tiles(job))
    def cols=int((width+size-1)/size)
    def scale=w/float(width)
@@ -129,12 +159,19 @@ fn panel() {
    gui.text_colored("CPU preview of authored geometry and base colors.","text_dim")
    if job {
       _image()
-      gui.text_colored(bucket.passes[pass_id]+"    "+to_str(bucket.completed(job))+" / "+to_str(bucket.tiles(job)*samples)+" tiles","text_dim")
+      if bucket.filtering(job) { gui.text_colored("Filtering the accumulated image","text_dim") }
+      else { gui.text_colored(bucket.passes[pass_id]+"    "+to_str(bucket.completed(job))+" / "+to_str(bucket.tiles(job)*samples)+" tiles","text_dim") }
       if !bucket.finished(job) {
          if gui.button("bucket_pause",paused ? "Resume" : "Pause",92.0) { paused=!paused }
          gui.same_line()
          if gui.button("bucket_cancel","Cancel",86.0) { discard=true }
       } else {
+         if bucket.filter_ready(job) {
+            def show=gui.checkbox("bucket_filtered","Show denoised image",bucket.filtered(job))
+            if bucket.show_filtered(job,show) && texture>=0 {
+               _=gfx.texture_update_rgba(texture,width,height,bucket.pixels(job))
+            }
+         }
          destination=gui.input_text("bucket_dest","Output name",destination,"Path without extension",0.0)
          if gui.button("bucket_png","Save PNG",98.0) { _save(false) }
          gui.same_line()
@@ -152,6 +189,12 @@ fn panel() {
       size_index=gui.combo_box("bucket_size","Tile size",sizes,size_index,half,4)
       samples=gui.slider_int("bucket_samples","Samples per pixel",samples,1,128)
       bounces=gui.slider_int("bucket_bounces","Diffuse bounces",bounces,1,8)
+      follow=gui.checkbox("bucket_follow","Follow camera",follow)
+      _=gui.tooltip("Restart samples when the view changes. Renders authored geometry.")
+      if pass_id==0 || pass_id>=4 {
+         denoise=gui.checkbox("bucket_denoise","Denoise",denoise)
+         _=gui.tooltip("Filter the accumulated image using surface depth, normals and material")
+      }
       if gui.button("bucket_run","Render view",132.0) { request() }
    }
    if status.len>0 { gui.text_colored(status,"text_dim") }

@@ -45,6 +45,11 @@ fn connect(dict s,bool input,int index,bool remember=true) bool {
    if index<0 || index>choices.len { return false }
    if is_dict(s.get(name)) {
       session.release_keys(s)
+      if input {
+         _=engine.mpe_reset(s.get("engine",0))
+         session.reset_ump(s)
+         s["mpePending"]={}
+      }
       if !input {
          session.panic_midi(s)
          _=engine.midi_output(s.get("engine"),false)
@@ -81,8 +86,23 @@ fn _clock(dict s,int now) {
    } else { s["pulses"]=pulses }
 }
 
+fn _expression(dict s,int member,int control,int value) bool {
+   def ptr e=s.get("engine",0)
+   if e { return engine.mpe_expression(e,member,control,value,int(s["doc"]["midi"].get("mpe_range",48))) }
+   def pending=s.get("mpePending",{})
+   def queued=pending.get(member,{})
+   queued[control]=value
+   pending[member]=queued
+   s["mpePending"]=pending
+   true
+}
+
 fn receive(dict s,dict ev,int now) bool {
    def kind=ev.get("type","")
+   if kind=="midi2" {
+      def words=ev.get("words",[])
+      return is_list(words) && session.route_ump(s,words)
+   }
    def channel=int(ev.get("channel",0))
    if s.get("clock",false) {
       if kind=="clock" { _clock(s,now) return true }
@@ -90,10 +110,23 @@ fn receive(dict s,dict ev,int now) bool {
       if kind=="continue" { return session.playback(s,engine.PLAY) }
       if kind=="stop" { return session.playback(s,engine.STOP) }
    }
+   def config=s["doc"]["midi"]
+   def int zone=int(config.get("mpe_zone",0))
+   def int members=int(config.get("mpe_members",15))
+   def bool in_zone=(zone==1 && channel>=1 && channel<=members) ||
+   (zone==2 && channel>=15-members && channel<15)
+   def int member=in_zone ? channel : -1
+   if in_zone {
+      if kind=="pitch_bend" { return _expression(s,member,0,int(ev.get("value",0))+8192) }
+      if kind=="channel_pressure" { return _expression(s,member,1,int(ev.get("pressure",0))) }
+      if kind=="control_change" && ev.get("controller",-1)==74 {
+         return _expression(s,member,2,int(ev.get("value",0)))
+      }
+   }
    if kind=="note_on" || kind=="note_off" {
       def pitch=int(ev.get("note",0))
       def vel=kind=="note_on" ? int(ev.get("velocity",0)) : 0
-      return session.perform(s,"m"+to_str(channel)+"/"+to_str(pitch),pitch,vel,false)
+      return session.perform(s,"m"+to_str(channel)+"/"+to_str(pitch),pitch,vel,false,member)
    }
    if kind!="control_change" { return false }
    def cc=int(ev.get("controller",-1))

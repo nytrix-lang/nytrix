@@ -22,6 +22,7 @@ mut override_sun = false
 mut f64 azimuth = -38.66
 mut f64 elevation = 47.55
 mut f64 intensity = 2.25
+mut f64 sun_diameter = 0.0
 mut f64 red = 1.0
 mut f64 green = 0.94
 mut f64 blue = 0.855
@@ -30,6 +31,7 @@ fn studio(bool enabled) {
    "Enable the optional auxiliary passes. Preserve file lights and the active lens."
    reflections = enabled
    shadows = enabled
+   sun_diameter = 0.0
    indirect = enabled ? 0.45 : 0.0
    radius = 0.22
    contact = enabled ? 1.35 : 0.0
@@ -77,6 +79,15 @@ fn set_sun(bool enabled, f64 az, f64 el, f64 energy, f64 r, f64 g, f64 b) bool {
    red = clamp(r,0.0,1.0)
    green = clamp(g,0.0,1.0)
    blue = clamp(b,0.0,1.0)
+   true
+}
+
+fn set_sun_diameter(f64 degrees) bool {
+   "Set the angular diameter in degrees. Zero keeps the compact shadow filter."
+   if !(degrees>=0.0 || degrees<0.0) { return false }
+   def diameter=clamp(degrees,0.0,12.0)
+   if diameter==sun_diameter { return false }
+   sun_diameter=diameter
    true
 }
 

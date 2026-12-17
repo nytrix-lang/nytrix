@@ -3181,9 +3181,11 @@ int ny_pipeline_run(ny_options *opt) {
       vec_reserve_arena(arena, &prog.body, std_len + user_len);
       for (size_t i = 0; i < std_len; i++) {
         stmt_t *s = g_std_ast_cache.prog.body.data[i];
-        /* std AST is owned by g_std_ast_cache.arena (process lifetime),
+        /*
+         * std AST is owned by g_std_ast_cache.arena (process lifetime),
          * which outlives this compilation, so reuse pointers directly
-         * instead of deep-cloning every stdlib statement. */
+         * instead of deep-cloning every stdlib statement.
+         */
         vec_push_arena(arena, &prog.body, s);
       }
       for (size_t i = 0; i < user_len; i++) {

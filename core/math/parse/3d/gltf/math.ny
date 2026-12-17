@@ -16,21 +16,57 @@ fn mat4_identity() list {
 @jit
 fn mat4_mul(any a, any b) list {
    "Runs the mat4 mul operation."
-   mut o = [0.0, 0.0, 0.0, 0.0,  0.0, 0.0, 0.0, 0.0,  0.0, 0.0, 0.0, 0.0,  0.0, 0.0, 0.0, 0.0, "mat4", 400]
-   mut int c = 0
-   while c < 4 {
-      mut int r = 0
-      while r < 4 {
-         def val = (0.0 + a.get(int(0 * 4 + r), 0.0)) * (0.0 + b.get(int(c * 4 + 0), 0.0)) +
-         (0.0 + a.get(int(1 * 4 + r), 0.0)) * (0.0 + b.get(int(c * 4 + 1), 0.0)) +
-         (0.0 + a.get(int(2 * 4 + r), 0.0)) * (0.0 + b.get(int(c * 4 + 2), 0.0)) +
-         (0.0 + a.get(int(3 * 4 + r), 0.0)) * (0.0 + b.get(int(c * 4 + 3), 0.0))
-         o[r + c * 4] = val
-         r += 1
-      }
-      c += 1
-   }
-   o
+   def f64 a0 = float(a.get(0, 0.0))
+   def f64 a1 = float(a.get(1, 0.0))
+   def f64 a2 = float(a.get(2, 0.0))
+   def f64 a3 = float(a.get(3, 0.0))
+   def f64 a4 = float(a.get(4, 0.0))
+   def f64 a5 = float(a.get(5, 0.0))
+   def f64 a6 = float(a.get(6, 0.0))
+   def f64 a7 = float(a.get(7, 0.0))
+   def f64 a8 = float(a.get(8, 0.0))
+   def f64 a9 = float(a.get(9, 0.0))
+   def f64 a10 = float(a.get(10, 0.0))
+   def f64 a11 = float(a.get(11, 0.0))
+   def f64 a12 = float(a.get(12, 0.0))
+   def f64 a13 = float(a.get(13, 0.0))
+   def f64 a14 = float(a.get(14, 0.0))
+   def f64 a15 = float(a.get(15, 0.0))
+   def f64 b0 = float(b.get(0, 0.0))
+   def f64 b1 = float(b.get(1, 0.0))
+   def f64 b2 = float(b.get(2, 0.0))
+   def f64 b3 = float(b.get(3, 0.0))
+   def f64 b4 = float(b.get(4, 0.0))
+   def f64 b5 = float(b.get(5, 0.0))
+   def f64 b6 = float(b.get(6, 0.0))
+   def f64 b7 = float(b.get(7, 0.0))
+   def f64 b8 = float(b.get(8, 0.0))
+   def f64 b9 = float(b.get(9, 0.0))
+   def f64 b10 = float(b.get(10, 0.0))
+   def f64 b11 = float(b.get(11, 0.0))
+   def f64 b12 = float(b.get(12, 0.0))
+   def f64 b13 = float(b.get(13, 0.0))
+   def f64 b14 = float(b.get(14, 0.0))
+   def f64 b15 = float(b.get(15, 0.0))
+   [
+      a0*b0 + a4*b1 + a8*b2 + a12*b3,
+      a1*b0 + a5*b1 + a9*b2 + a13*b3,
+      a2*b0 + a6*b1 + a10*b2 + a14*b3,
+      a3*b0 + a7*b1 + a11*b2 + a15*b3,
+      a0*b4 + a4*b5 + a8*b6 + a12*b7,
+      a1*b4 + a5*b5 + a9*b6 + a13*b7,
+      a2*b4 + a6*b5 + a10*b6 + a14*b7,
+      a3*b4 + a7*b5 + a11*b6 + a15*b7,
+      a0*b8 + a4*b9 + a8*b10 + a12*b11,
+      a1*b8 + a5*b9 + a9*b10 + a13*b11,
+      a2*b8 + a6*b9 + a10*b10 + a14*b11,
+      a3*b8 + a7*b9 + a11*b10 + a15*b11,
+      a0*b12 + a4*b13 + a8*b14 + a12*b15,
+      a1*b12 + a5*b13 + a9*b14 + a13*b15,
+      a2*b12 + a6*b13 + a10*b14 + a14*b15,
+      a3*b12 + a7*b13 + a11*b14 + a15*b15,
+      "mat4", 400
+   ]
 }
 
 fn node_local_matrix(any node) list {
@@ -75,25 +111,25 @@ fn mat4_apply_dir(any m, any x, any y, any z) list {
 
 fn mat4_from_trs(any t, any r, any s) list {
    "Builds a tagged column-major mat4 from translation, rotation(quat xyzw) and scale lists."
-   def tx = 0.0 + t.get(0, 0.0)
-   def ty = 0.0 + t.get(1, 0.0)
-   def tz = 0.0 + t.get(2, 0.0)
-   def sx = 0.0 + s.get(0, 1.0)
-   def sy = 0.0 + s.get(1, 1.0)
-   def sz = 0.0 + s.get(2, 1.0)
-   def qx = 0.0 + r.get(0, 0.0)
-   def qy = 0.0 + r.get(1, 0.0)
-   def qz = 0.0 + r.get(2, 0.0)
-   def qw = 0.0 + r.get(3, 1.0)
-   def xx = qx*qx
-   def yy = qy*qy
-   def zz = qz*qz
-   def xy = qx*qy
-   def xz = qx*qz
-   def yz = qy*qz
-   def wx = qw*qx
-   def wy = qw*qy
-   def wz = qw*qz
+   def f64 tx = float(t.get(0, 0.0))
+   def f64 ty = float(t.get(1, 0.0))
+   def f64 tz = float(t.get(2, 0.0))
+   def f64 sx = float(s.get(0, 1.0))
+   def f64 sy = float(s.get(1, 1.0))
+   def f64 sz = float(s.get(2, 1.0))
+   def f64 qx = float(r.get(0, 0.0))
+   def f64 qy = float(r.get(1, 0.0))
+   def f64 qz = float(r.get(2, 0.0))
+   def f64 qw = float(r.get(3, 1.0))
+   def f64 xx = qx*qx
+   def f64 yy = qy*qy
+   def f64 zz = qz*qz
+   def f64 xy = qx*qy
+   def f64 xz = qx*qz
+   def f64 yz = qy*qz
+   def f64 wx = qw*qx
+   def f64 wy = qw*qy
+   def f64 wz = qw*qz
    [
       (1.0 - 2.0*(yy+zz))*sx, (2.0*(xy+wz))*sx,       (2.0*(xz-wy))*sx,       0.0,
       (2.0*(xy-wz))*sy,       (1.0 - 2.0*(xx+zz))*sy, (2.0*(yz+wx))*sy,       0.0,

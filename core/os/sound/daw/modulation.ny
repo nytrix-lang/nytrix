@@ -1,6 +1,6 @@
 ;; Four voice routes per lane. A published plan contains only scalar controls,
 ;; eight steps and a compiled envelope. The callback never reads the project.
-module core.os.sound.daw.modulation(words,sources,targets,operations,valid,compile,signal,clamp)
+module core.os.sound.daw.modulation(words,sources,targets,operations,default_steps,default_macros,valid_macros,valid,compile,signal,unit_range)
 use core
 use core.os.sound.daw.curves as curves
 use core.tbuf (i64buf_store as put_i,i64buf_load as get_i,f64buf_store as put_f,f64buf_load as get_f)
@@ -14,10 +14,20 @@ fn _in(any x,f64 lo,f64 hi) bool {
    (is_float(x) || is_int(x)) && float(x)>=lo && float(x)<=hi
 }
 
+fn default_steps() list { [1.0,0.5,-0.5,0.0,0.75,-1.0,0.25,-0.25] }
+
+fn default_macros() list { [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0] }
+
+fn valid_macros(any values) bool {
+   if !is_list(values) || values.len!=8 { return false }
+   for value in values { if !_in(value,0.0,1.0) { return false } }
+   true
+}
+
 fn valid(dict t) bool {
-   def steps=t.get("mod_steps")
-   def routes=t.get("routes")
-   if !is_list(steps) || steps.len!=8 || !is_list(routes) || routes.len>4 || !curves.valid(t.get("envelope"),false) { return false }
+   def steps=t.get("mod_steps",default_steps())
+   def routes=t.get("routes",[])
+   if !is_list(steps) || steps.len!=8 || !is_list(routes) || routes.len>4 || !curves.valid(t.get("envelope",[]),false) { return false }
    for step in steps { if !_in(step,-1.0,1.0) { return false } }
    for r in routes {
       if !is_dict(r) || !is_int(r.get("source")) || !_in(r["source"],0.0,14.0) ||
@@ -29,7 +39,7 @@ fn valid(dict t) bool {
 }
 
 fn compile(ptr p,int base,dict t,list macros,int hz) bool {
-   def routes=t["routes"]
+   def routes=t.get("routes",[])
    put_i(p,base,routes.len)
    for i in range(routes.len) {
       def r=routes.get(i)
@@ -43,12 +53,13 @@ fn compile(ptr p,int base,dict t,list macros,int hz) bool {
       if source==5 { put_i(p,a+5,int(r["lane"])) }
       elif source>=7 { put_f(p,a+5,float(macros[source-7])) }
    }
-   for i in range(8) { put_f(p,base+25+i,float(t["mod_steps"][i])) }
-   curves.compile(p,base+33,t["envelope"],false)
+   def steps=t.get("mod_steps",default_steps())
+   for i in range(8) { put_f(p,base+25+i,float(steps[i])) }
+   curves.compile(p,base+33,t.get("envelope",[]),false)
 }
 
 @inline
-fn clamp(f64 x) f64 { x>1.0 ? 1.0 : (x<0.0 ? 0.0 : x) }
+fn unit_range(f64 x) f64 { x>1.0 ? 1.0 : (x<0.0 ? 0.0 : x) }
 
 fn signal(ptr s,ptr p,int base,int v,int index,int age) f64 {
    def int a=base+1+index*6
@@ -66,10 +77,10 @@ fn signal(ptr s,ptr p,int base,int v,int index,int age) f64 {
          def int seed=((whole+get_i(s,v)*13+index)*1103515245+12345)&2147483647
          x=float((seed*1664525+1013904223)&2147483647)/1073741824.0-1.0
       } elif source==3 { x=get_f(p,base+25+(whole&7)) }
-      else { x=curves.evaluate(p,base+33,clamp(cycles)) }
+      else { x=curves.evaluate(p,base+33,unit_range(cycles)) }
    } elif source==5 {
       ;; Previous-frame detector avoids a dependency on mixer traversal order.
-      def f64 input=clamp(get_f(s,118+get_i(p,a+5)))
+      def f64 input=unit_range(get_f(s,118+get_i(p,a+5)))
       def f64 last=get_f(s,v+24+index)
       x=last+(input-last)*speed*(input>last ? 32.0 : 2.0)
       put_f(s,v+24+index,x)
@@ -79,5 +90,8 @@ fn signal(ptr s,ptr p,int base,int v,int index,int age) f64 {
    if op==1 && x<0.0 { x= -x }
    elif op==2 { x*=x }
    elif op==3 { x= -x }
+   ;; At full positive depth an envelope-to-amplitude route follows the
+   ;; authored levels. Zero depth leaves the ADSR alone.
+   if source==4 && get_i(p,a+1)==2 { x-=1.0 }
    x*get_f(p,a+3)
 }

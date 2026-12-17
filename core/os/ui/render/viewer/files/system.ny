@@ -744,10 +744,11 @@ fn send_signal(int pid, int start, int sig) str {
 }
 
 fn queue_signal(int sig, str label) any {
-   if selected_row.len > 0 && selected_pid > 1 && selected_pid != own_pid {
-      pending = own([selected_pid, selected_start, sig, label, selected_row.get(1, "?")])
-      gui.open_popup("confirm")
+   if selected_row.len == 0 || !target_valid(selected_pid, selected_start) {
+      return set_action_status("Process exited, changed identity or is protected.")
    }
+   pending = own([selected_pid, selected_start, sig, label, selected_row.get(1, "?")])
+   gui.open_popup("confirm")
    0
 }
 
@@ -766,15 +767,28 @@ fn action_popup() any {
          }
       }
       gui.end_popup()
+   } elif !gui.popup_open("confirm") && pending.len > 0 {
+      pending = []
    }
    0
 }
 
 mut int font_body = 0, font_title = 0, font_small = 0
-mut list blue = [0.18, 0.76, 0.88, 1.0]
-mut list green = [0.26, 0.76, 0.59, 1.0]
-mut list purple = [0.67, 0.56, 0.96, 1.0]
-mut list orange = [0.97, 0.66, 0.35, 1.0]
+mut list blue=[], green=[], purple=[], orange=[]
+mut list space_colors=[]
+mut int chart_theme=-1
+
+fn _chart_colors() {
+   def int revision=gui.theme_revision()
+   if revision==chart_theme { return }
+   chart_theme=revision
+   blue=gui.theme_color("accent")
+   green=gui.theme_color("ok")
+   purple=gui.theme_color("text_dim")
+   orange=gui.theme_color("warn")
+   space_colors=[blue,green,purple,orange,gui.theme_color("danger"),gui.theme_color("text_faint")]
+}
+
 def page_names = ["Processes", "Performance", "Disks", "Network", "Hardware", "Pressure", "Space", "Tools", "Overview"]
 def page_subtitles = ["Inspect, filter and manage running tasks", "CPU, memory and resource history", "Device throughput and mounted filesystems", "Interface traffic and link status", "Graphics, temperatures, fans and power", "Kernel stalls and memory accounting", "Read-only disk space analysis", "System inventory and connections", "CPU, GPU, memory, disks, network and top processes"]
 
@@ -784,18 +798,7 @@ fn usage(f64 v) str { v < 0.0 ? "N/A" : fmt.fmt_pct(v) }
 
 fn palette(str mode) any {
    gui.set_theme(mode)
-   if mode == "dark" {
-      blue = [0.18, 0.76, 0.88, 1.0]
-      green = [0.26, 0.76, 0.59, 1.0]
-      purple = [0.67, 0.56, 0.96, 1.0]
-      orange = [0.97, 0.66, 0.35, 1.0]
-   } else {
-      blue = [0.05, 0.42, 0.68, 1.0]
-      green = [0.08, 0.48, 0.32, 1.0]
-      purple = [0.38, 0.24, 0.72, 1.0]
-      orange = [0.75, 0.38, 0.04, 1.0]
-   }
-   0
+   _chart_colors()
 }
 
 fn measure_small(str t) f64 { float(gfx.measure_text_fast(font_small,t).get(0,0.0)) }
@@ -1625,7 +1628,6 @@ mut str space_filter = "", space_copy_status = ""
 mut list space_stack = [], space_rows = [], space_top = [], space_top_logical = [], space_display = []
 mut dict space_seen = {}, space_types = {}
 mut ptr space_stat = 0
-def space_colors = [[0.18, 0.39, 0.65, 1.0], [0.16, 0.48, 0.42, 1.0], [0.39, 0.32, 0.62, 1.0], [0.55, 0.34, 0.19, 1.0], [0.30, 0.43, 0.59, 1.0], [0.42, 0.30, 0.45, 1.0]]
 
 fn space_join(str base, str name) str { base == "/" ? "/" + name : base + "/" + name }
 
@@ -2450,6 +2452,7 @@ fn system_draw(f64 y, f64 sw, f64 sh, int body, int small) {
       if initial != "" { _ = space_start(initial) }
       if common.env_trim("NY_GTOP_THEME") == "light" { palette("light") }
    }
+   _chart_colors()
    font_body, font_small = body, small
    def dpi = gui.scale()
    def h = sh - y

@@ -1,7 +1,8 @@
 ;; Control-thread compilation. Each plan owns its decoded mono tables until
 ;; the audio thread returns the slot. Nothing in a published plan is mutable.
-module core.os.sound.daw.plan(create,release,compile,track,routing,lines,frames,cell,at,rate)
+module core.os.sound.daw.plan(create,release,compile,track,modulation_at,routing,lines,frames,cell,at,rate)
 use core
+use core.os.sound.daw.modulation as modulator
 use core.os.sound.daw.curves as curves
 use core.os.sound.daw.latency as latency
 use core.os.sound.daw.rack as rack
@@ -20,7 +21,17 @@ def int lines=routing+6*10
 
 ;; Word 799 is between the timing sentinel and the first track.
 def int automation=lines+latency.lines
-def int size=automation+2*tl.TRACKS*curves.words
+def int modulation_base=automation+12*curves.words
+def int size=modulation_base+6*modulator.words
+
+@inline
+fn modulation_at(int index) int { modulation_base+index*modulator.words }
+
+@noinline
+fn _curve_base(int controls) int {
+   if controls<800 || controls>=1760 { return -1 }
+   automation+((controls-800)/160)*(2*curves.words)
+}
 
 @inline
 fn zone_map(int index) int { rack.limit+144*index }
@@ -152,6 +163,7 @@ fn compile(ptr p,dict doc,int hz) bool {
    def order=tl.order(doc["tracks"])
    if order.len!=tl.TRACKS { return false }
    i64buf_store(p,15,latency.compile(p,lines,doc,order))
+   def macros=doc.get("macros",modulator.default_macros())
    mut solo=false
    for t in doc["tracks"] { if t.get("solo",false) { solo=true } }
    mut i=0
@@ -165,7 +177,7 @@ fn compile(ptr p,dict doc,int hz) bool {
          f64buf_store(p,row+2+j,amount)
          if amount>0.0 { mask=mask | (1<<j) }
       }
-      if mask!=0 { i64buf_store(p,799,1) }
+      if mask!=0 { i64buf_store(p,799,i64buf_load(p,799) | 1) }
       i64buf_store(p,row+1,mask)
       i64buf_store(p,a,int(t["patch"]))
       def muted=t.get("mute",false) || (solo && !t.get("solo",false))
@@ -198,14 +210,24 @@ fn compile(ptr p,dict doc,int hz) bool {
       ;; Track slots 29 and 30 hold offsets, or zero for the fast bypass.
       def gain=t.get("gain_curve",[])
       def warp=t.get("warp_markers",[])
-      def base=automation+2*i*curves.words
-      if gain.len>0 {
-         if !curves.compile(p,base,gain,false) { return false }
-         i64buf_store(p,a+29,base)
+      if gain.len>0 || warp.len>0 {
+         def int base=_curve_base(a)
+         if base<0 { return false }
+         if gain.len>0 {
+            if !curves.compile(p,base,gain,false) { return false }
+            i64buf_store(p,a+29,base)
+         }
+         if warp.len>0 {
+            if !curves.compile(p,base+curves.words,warp,true) { return false }
+            i64buf_store(p,a+30,base+curves.words)
+         }
       }
-      if warp.len>0 {
-         if !curves.compile(p,base+curves.words,warp,true) { return false }
-         i64buf_store(p,a+30,base+curves.words)
+      def routes=t.get("routes",[])
+      if routes.len>0 {
+         if !modulator.compile(p,modulation_at(i),t,macros,hz) { return false }
+         for route in routes {
+            if route["source"]==5 { i64buf_store(p,799,i64buf_load(p,799) | 2) }
+         }
       }
       if !_zones(p,i,t) { return false }
       k=0

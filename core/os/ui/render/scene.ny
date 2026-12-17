@@ -824,7 +824,10 @@ fn _scene_anim_overrides(any gltf_data, int anim_count, int anim_idx, f64 t) dic
 
 fn _scene_apply_anim_morphs(dict scene, any gltf_data, dict overrides, any mat_records, any parts, int morph_count_total) list {
    if morph_count_total <= 0 { return [scene, gltf_data, parts] }
+   def mp_on = common.env_truthy("NY_UI_PERF_TEST")
+   def mp_t0 = mp_on ? ticks() : 0
    def morph_apply = gltf.gltf_apply_morph_weights(gltf_data, overrides)
+   if mp_on { _ap_mw_ns += ticks() - mp_t0 }
    def morph_gltf = morph_apply.get(0, gltf_data)
    def morph_changed = morph_apply.get(1, false) ? true : false
    if is_dict(morph_gltf) {
@@ -834,17 +837,31 @@ fn _scene_apply_anim_morphs(dict scene, any gltf_data, dict overrides, any mat_r
    if morph_changed && is_list(parts) {
       ;; After the first rebuild only the morph-target primitives change:
       ;; repack those and leave every static part as it is.
+      def mp_r0 = mp_on ? ticks() : 0
       def repacked = gltf.gltf_morph_repack(gltf_data)
+      if mp_on { _ap_rep_ns += ticks() - mp_r0 }
       if is_dict(repacked) {
+         def mp_s0 = mp_on ? ticks() : 0
          mut by_source = dict(16)
          for pair in repacked.get("parts", []) { by_source[int(pair.get(0, -1))] = pair.get(1, 0) }
+         mut mparts = scene.get("__morph_parts_cache", 0)
+         if !is_list(mparts) || to_int(scene.get("__morph_parts_cache_src", 0)) != to_int(parts) {
+            mut built = []
+            for part in parts {
+               if int(part.get("morph_source", -1)) >= 0 { built = built.append(part) }
+            }
+            mparts = built
+            scene["__morph_parts_cache"] = mparts
+            scene["__morph_parts_cache_src"] = parts
+         }
          mut matched = 0
-         for part in parts {
+         for part in mparts {
             def raw = by_source.get(int(part.get("morph_source", -1)), 0)
             if !is_dict(raw) || int(part.get("node_idx", -1)) != int(raw.get("node_idx", -2)) { continue }
             def synced = render_utils.gltf_sync_drawable_part_from_raw(part, raw, false, false)
             matched += 1
          }
+         if mp_on { _ap_sync_ns += ticks() - mp_s0 }
          if matched > 0 {
             scene["parts"] = parts
             scene["parts_count"] = parts.len
@@ -857,6 +874,7 @@ fn _scene_apply_anim_morphs(dict scene, any gltf_data, dict overrides, any mat_r
       }
    }
    if morph_changed {
+      scene["__morph_parts_cache"] = 0
       ;; Morph rebuilds reuse cached buffers for static primitives; only the
       ;; morphable parts below are taken from the result.
       gltf_data["__morph_rebuild"] = true
@@ -905,6 +923,10 @@ fn _scene_apply_anim_morphs(dict scene, any gltf_data, dict overrides, any mat_r
    [scene, gltf_data, parts]
 }
 
+mut int _pp_skin_ns = 0
+mut int _pp_skin_calls = 0
+mut int _pp_skin_parts = 0
+
 fn _scene_apply_anim_part(dict part, any gltf_data, dict anim_mats, any vis_map, bool use_vis_map, any ptr_overrides, any skin_mats_cache) dict {
    def node_idx = int(part.get("node_idx", -1))
    def skin_idx = int(part.get("skin_idx", -1))
@@ -916,7 +938,10 @@ fn _scene_apply_anim_part(dict part, any gltf_data, dict anim_mats, any vis_map,
    }
    if is_list(ptr_overrides)&& ptr_overrides.len > 0 { part = render_utils.gltf_anim_apply_material_pointer_overrides(part, ptr_overrides) }
    if skin_idx >= 0 {
+      def pp_on = common.env_truthy("NY_UI_PERF_TEST")
+      def pp_t0 = pp_on ? ticks() : 0
       part = gltf.gltf_apply_skinning(part, gltf_data, anim_mats, skin_mats_cache)
+      if pp_on { _pp_skin_ns += ticks() - pp_t0 _pp_skin_calls += 1 _pp_skin_verts += int(part.get("skin_vcnt", part.get("vcnt", 0))) }
       if common.env_truthy("NY_GLTF_SKIN_MODEL_IDENTITY") {
          part["model"] = [
             1.0, 0.0, 0.0, 0.0,
@@ -943,13 +968,25 @@ fn _scene_anim_override_sig(any overrides, bool vis_only) list {
    sig
 }
 
+fn _scene_anim_material_idx(any v) int {
+   if is_int(v) { return int(v) }
+   if is_str(v) { return str.parse_int(to_str(v), 10) }
+   -2
+}
+
 fn _scene_int_list_eq(any a, any b) bool {
    if !is_list(a) || !is_list(b) { return false }
    def int n = a.len
    if n != b.len { return false }
    mut i = 0
    while i < n {
-      if int(a[i]) != int(b[i]) { return false }
+      def av = a[i]
+      def bv = b[i]
+      if is_int(av) && is_int(bv) {
+         if int(av) != int(bv) { return false }
+      } elif to_str(av) != to_str(bv) {
+         return false
+      }
       i += 1
    }
    true
@@ -993,7 +1030,24 @@ fn _scene_anim_dynamic_part_indices(list parts, any anim_reached, any vis_reache
    out
 }
 
+mut int _pp_sig_ns = 0
+mut int _pp_loop_ns = 0
+mut int _pp_calls = 0
+mut int _pp_reuse_n = 0
+mut int _pp_sel_n = 0
+mut int _pp_tok_n = 0
+mut int _pp_sig_eq_n = 0
+mut int _pp_vis_eq_n = 0
+mut int _pp_mat_eq_n = 0
+mut int _pp_dyn_parts = 0
+mut int _pp_total_parts = 0
+mut int _pp_skin_verts = 0
+mut int _pp_dbg = 0
+
 fn _scene_apply_anim_parts(list parts, any gltf_data, dict anim_mats, any vis_map, bool use_vis_map, any ptr_overrides, int skin_count, bool fast_numeric_anim=false, any overrides=0) list {
+   def pp_on = common.env_truthy("NY_UI_PERF_TEST")
+   def pp_start = pp_on ? ticks() : 0
+   mut pp_t = pp_start
    def skin_mats_cache = skin_count > 0 ? dict(max(4, skin_count * 2)) : 0
    def parts_n = parts.len
    ;; Static parts keep the model, visibility and material a full pass gave
@@ -1005,7 +1059,7 @@ fn _scene_apply_anim_parts(list parts, any gltf_data, dict anim_mats, any vis_ma
    mut list ptr_materials = []
    if is_list(ptr_overrides) {
       for pr in ptr_overrides {
-         if is_dict(pr) { ptr_materials = ptr_materials.append(int(pr.get("material", -2))) }
+         if is_dict(pr) { ptr_materials = ptr_materials.append(_scene_anim_material_idx(pr.get("material", -2))) }
       }
    }
    def anim_reached = anim_sig.len > 0 ? _scene_anim_reached_nodes(gltf_data, "__anim_dynamic_order", anim_sig) : 0
@@ -1019,6 +1073,19 @@ fn _scene_apply_anim_parts(list parts, any gltf_data, dict anim_mats, any vis_ma
       def last = parts.get(parts_n - 1, 0)
       reuse = is_dict(first) && is_dict(last) && int(first.get("__anim_tok", -2)) == tok && int(last.get("__anim_tok", -2)) == tok &&
       _scene_int_list_eq(sel.get(2, 0), anim_sig) && _scene_int_list_eq(sel.get(3, 0), vis_sig) && _scene_int_list_eq(sel.get(4, 0), ptr_materials)
+   }
+   if pp_on { def nt = ticks() _pp_sig_ns += nt - pp_t pp_t = nt }
+   if pp_on {
+      if is_list(sel) && sel.len == 7 { _pp_sel_n += 1 }
+      if is_list(sel) && sel.len == 7 && int(sel.get(1, -1)) == parts_n && bool(sel.get(5, false)) == use_vis_map {
+         def int tok0 = int(sel.get(0, -1))
+         def first0 = parts.get(0, 0)
+         def last0 = parts.get(parts_n - 1, 0)
+         if is_dict(first0) && is_dict(last0) && int(first0.get("__anim_tok", -2)) == tok0 && int(last0.get("__anim_tok", -2)) == tok0 { _pp_tok_n += 1 }
+         if _scene_int_list_eq(sel.get(2, 0), anim_sig) { _pp_sig_eq_n += 1 }
+         if _scene_int_list_eq(sel.get(3, 0), vis_sig) { _pp_vis_eq_n += 1 }
+         if _scene_int_list_eq(sel.get(4, 0), ptr_materials) { _pp_mat_eq_n += 1 }
+      }
    }
    if reuse {
       for idx in sel.get(6, []) {
@@ -1048,6 +1115,33 @@ fn _scene_apply_anim_parts(list parts, any gltf_data, dict anim_mats, any vis_ma
       }
    }
    gltf.gltf_free_skin_mats_cache(skin_mats_cache)
+   if pp_on {
+      _pp_loop_ns += ticks() - pp_t
+      _pp_calls += 1
+      if reuse { _pp_reuse_n += 1 }
+      _pp_dyn_parts += reuse ? sel.get(6, []).len : parts_n
+      _pp_total_parts += parts_n
+      if _pp_calls >= 24 {
+         print("[partprof] calls=" + to_str(_pp_calls) +
+            " reuse=" + to_str(_pp_reuse_n) +
+            " sel=" + to_str(_pp_sel_n) +
+            " tok=" + to_str(_pp_tok_n) +
+            " sigeq=" + to_str(_pp_sig_eq_n) +
+            " viseq=" + to_str(_pp_vis_eq_n) +
+            " mateq=" + to_str(_pp_mat_eq_n) +
+            " dyn_avg=" + to_str(float(_pp_dyn_parts) / float(_pp_calls)) +
+            " parts_avg=" + to_str(float(_pp_total_parts) / float(_pp_calls)) +
+            " sig_us=" + to_str(float(_pp_sig_ns) / 1000.0 / float(_pp_calls)) +
+            " loop_us=" + to_str(float(_pp_loop_ns) / 1000.0 / float(_pp_calls)) +
+            " skin_us=" + to_str(float(_pp_skin_ns) / 1000.0 / float(_pp_calls)) +
+            " skin_calls=" + to_str(_pp_skin_calls) +
+            " skin_avg=" + to_str(_pp_skin_calls > 0 ? float(_pp_skin_ns) / 1000.0 / float(_pp_skin_calls) : 0.0) +
+            " skin_verts=" + to_str(_pp_skin_verts))
+         _pp_sig_ns, _pp_loop_ns, _pp_skin_ns, _pp_calls, _pp_reuse_n = 0, 0, 0, 0, 0
+         _pp_sel_n, _pp_tok_n, _pp_sig_eq_n, _pp_vis_eq_n, _pp_mat_eq_n = 0, 0, 0, 0, 0
+         _pp_dyn_parts, _pp_total_parts, _pp_skin_calls, _pp_skin_verts = 0, 0, 0, 0
+      }
+   }
    parts
 }
 
@@ -1295,6 +1389,17 @@ fn _scene_sync_rigid_anim_gpu(dict scene, any parts) dict {
    scene
 }
 
+mut int _ap_ov_ns = 0
+mut int _ap_mat_ns = 0
+mut int _ap_morph_ns = 0
+mut int _ap_parts_ns = 0
+mut int _ap_lights_ns = 0
+mut int _ap_other_ns = 0
+mut int _ap_mw_ns = 0
+mut int _ap_rep_ns = 0
+mut int _ap_sync_ns = 0
+mut int _ap_calls = 0
+
 fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
    "Applies glTF animation overrides to part visibility and model matrices in-place."
    if !is_dict(scene) { return scene }
@@ -1325,7 +1430,11 @@ fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
       def gpu_state_anim_pose = scene.get("gpu_draw_state", 0)
       scene["gpu_draw_state"] = _scene_gpu_state_clear_model_flag(gpu_state_anim_pose)
    }
+   def ap_on = common.env_truthy("NY_UI_PERF_TEST")
+   def ap_start = ap_on ? ticks() : 0
+   mut ap_t = ap_start
    mut overrides = world ? dict(0) : _scene_anim_overrides(gltf_data, anim_count, anim_idx, t)
+   if ap_on { def nt = ticks() _ap_ov_ns += nt - ap_t ap_t = nt }
    def pose_layer = scene.get("pose_layer", 0)
    if is_dict(pose_layer) && !phys.get("ragdoll", false) && is_dict(overrides) {
       overrides = posing.apply(pose_layer, gltf_data.get("gltf").get("nodes"), overrides)
@@ -1338,6 +1447,7 @@ fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
    ;; Reuse last frame's matrices in place unless something below edits them.
    def reuse_anim_mats = !world && !scene.contains("physics_edits") && !is_dict(pose_layer)
    mut anim_mats = gltf.gltf_rebuild_animated_mats(gltf_data, overrides, reuse_anim_mats)
+   if ap_on { def nt = ticks() _ap_mat_ns += nt - ap_t ap_t = nt }
    if common.env_truthy("NY_GLTF_SKIN_BIND_POSE") { anim_mats = gltf.gltf_rebuild_animated_mats(gltf_data, dict(0)) }
    if scene.contains("physics_edits") { instances.matrices(anim_mats, scene.get("physics_edits"), scene.get("copies", [])) }
    if world { dynamics.pose(world, anim_mats) }
@@ -1380,12 +1490,14 @@ fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
       }
    }
    def morph_state = _scene_apply_anim_morphs(scene, gltf_data, overrides, mat_records, parts, morph_count_total)
+   if ap_on { def nt = ticks() _ap_morph_ns += nt - ap_t ap_t = nt }
    scene, gltf_data, parts = morph_state.get(0, scene), morph_state.get(1, gltf_data), morph_state.get(2, parts)
    if !is_list(parts) {
       scene["anim_gpu_rigid_ready"] = false
       return scene
    }
    parts = _scene_apply_anim_parts(parts, gltf_data, anim_mats, vis_map, use_vis_map, ptr_overrides, skin_count, fast_numeric_anim, overrides)
+   if ap_on { def nt = ticks() _ap_parts_ns += nt - ap_t ap_t = nt }
    if scene.contains("physics_edits") { instances.visible(parts, scene.get("physics_edits")) }
    scene["parts"] = parts
    scene["parts_count"] = parts.len
@@ -1394,10 +1506,29 @@ fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
    ;; the matrices after sampling.
    def light_mats = (!world && !scene.contains("physics_edits") && !common.env_truthy("NY_GLTF_SKIN_BIND_POSE")) ? anim_mats : 0
    scene = _scene_refresh_anim_lights(scene, gltf_data, overrides, light_mats, use_vis_map ? vis_map : 0)
+   if ap_on { def nt = ticks() _ap_lights_ns += nt - ap_t ap_t = nt }
    if rigid_gpu_fast {
       scene = _scene_sync_rigid_anim_gpu(scene, parts)
    } else {
       scene["anim_gpu_rigid_ready"] = false
+   }
+   if ap_on {
+      _ap_calls += 1
+      if _ap_calls >= 24 {
+         print("[animprof] calls=" + to_str(_ap_calls) +
+            " ov_us=" + to_str(float(_ap_ov_ns) / 1000.0 / float(_ap_calls)) +
+            " mat_us=" + to_str(float(_ap_mat_ns) / 1000.0 / float(_ap_calls)) +
+            " morph_us=" + to_str(float(_ap_morph_ns) / 1000.0 / float(_ap_calls)) +
+            " mw_us=" + to_str(float(_ap_mw_ns) / 1000.0 / float(_ap_calls)) +
+            " mrep_us=" + to_str(float(_ap_rep_ns) / 1000.0 / float(_ap_calls)) +
+            " msync_us=" + to_str(float(_ap_sync_ns) / 1000.0 / float(_ap_calls)) +
+            " parts_us=" + to_str(float(_ap_parts_ns) / 1000.0 / float(_ap_calls)) +
+            " lights_us=" + to_str(float(_ap_lights_ns) / 1000.0 / float(_ap_calls)) +
+            " total_us=" + to_str(float(ticks() - ap_start) / 1000.0))
+         _ap_ov_ns, _ap_mat_ns, _ap_morph_ns, _ap_parts_ns, _ap_lights_ns = 0, 0, 0, 0, 0
+         _ap_mw_ns, _ap_rep_ns, _ap_sync_ns = 0, 0, 0
+         _ap_calls = 0
+      }
    }
    scene["anim_last_idx"] = anim_idx
    scene["anim_last_time"] = t
@@ -8206,14 +8337,18 @@ fn _scene_load_anim_fit_stage(dict mesh0, int anim_cnt, int skin_cnt, int morph_
    mut mesh = mesh0
    mut scene_lights_pipeline = scene_lights_pipeline_raw
    if !is_list(scene_lights_pipeline) { scene_lights_pipeline = [] }
+   if prof_on { _scene_prof(true, "stage=anim_fit_pre is_dict=" + to_str(is_dict(mesh)) + " type=" + to_str(type(mesh)) + " tagof=" + to_str(__tagof(mesh))) }
    mut load_anim_fit = skin_cnt > 0 || morph_cnt > 0
    if common.env_present("NY_GLTF_LOAD_ANIM_FIT") { load_anim_fit = common.env_enabled("NY_GLTF_LOAD_ANIM_FIT") }
    if (anim_cnt > 0 || skin_cnt > 0 || morph_cnt > 0) && load_anim_fit {
       def t_anim_fit0 = ticks()
       mesh = _scene_apply_gltf_animation(mesh, 0, 0.0)
+      if prof_on { _scene_prof(true, "stage=anim_fit_after_apply is_dict=" + to_str(is_dict(mesh)) + " type=" + to_str(type(mesh))) }
       mesh = _scene_refresh_bounds_from_parts(mesh)
+      if prof_on { _scene_prof(true, "stage=anim_fit_after_bounds is_dict=" + to_str(is_dict(mesh)) + " type=" + to_str(type(mesh))) }
       if morph_cnt > 0 && skin_cnt == 0 { mesh = _scene_refresh_orbit_from_parts(mesh, true) }
       mesh = _scene_recompute_fit_from_bounds(mesh)
+      if prof_on { _scene_prof(true, "stage=anim_fit_after_fit is_dict=" + to_str(is_dict(mesh)) + " type=" + to_str(type(mesh))) }
       def fit_scale_live, fit_tx_live = _scene_mesh_num(mesh, "fit_scale", sp_sc), _scene_mesh_num(mesh, "fit_tx", fit_tx)
       def fit_ty_live, fit_tz_live = _scene_mesh_num(mesh, "fit_ty", fit_ty), _scene_mesh_num(mesh, "fit_tz", fit_tz)
       def scene_lights_slab_live = _pack_scene_lights_slab(scene_lights_pipeline, fit_scale_live, fit_tx_live, fit_ty_live, fit_tz_live, true)
@@ -8411,7 +8546,7 @@ fn _scene_part_is_translucent_hybrid(any part) bool {
 fn _scene_build_hybrid_gpu_stage(any mesh_in, int scene_lights_count, bool prof_on) any {
    ;; Invariant: static parts exclude the union of all animation/skin/morph/pointer target subtrees & materials, so static GPU buffers stay valid across clip switches.
    mut mesh = mesh_in
-   if !is_dict(mesh) {
+   if mesh == 0 {
       _scene_prof_skip(prof_on, "hybrid_gpu", "not_dict_in type=" + to_str(type(mesh)) + " val=" + to_str(mesh) + " slc=" + to_str(scene_lights_count))
       return mesh
    }
@@ -8672,8 +8807,11 @@ fn load_scene_mesh(str gltf_path, str scene_name="Scene", any cam3d=0, any M_SP=
    mesh = _scene_store_gpu_upload_state(mesh, gpu_upload_usable, upload_gpu_parts, upload_gpu_slab, upload_gpu_optical_start, upload_gpu_blend_start, upload_gpu_resources, upload_has_optical, upload_has_blend, render_has_optical, scene_lights_slab, scene_lights_count, group_model_baked)
    _scene_prof_elapsed(prof_on, "render_parts", t_render0)
    mesh = _scene_load_anim_fit_stage(mesh, anim_cnt, skin_cnt, morph_cnt, scene_lights_pipeline_raw, scene_name, sp_sc, fit_tx, fit_ty, fit_tz, prof_on)
+   if prof_on { _scene_prof(true, "stage=post_anim_fit is_dict=" + to_str(is_dict(mesh)) + " type=" + to_str(type(mesh))) }
    if prof_on {
-      _scene_prof(prof_on, "stage=pre_hybrid type=" + to_str(type(mesh)) + " is_dict=" + to_str(is_dict(mesh)) + " val=" + to_str(to_int(mesh)) + " force_cpu=" + to_str(force_cpu_group) + " gpu_usable=" + to_str(gpu_upload_usable))
+      _scene_prof(true, "stage=pre_hybrid type=" + to_str(type(mesh)) +
+         " is_dict=" + to_str(is_dict(mesh)) +
+         " force_cpu=" + to_str(force_cpu_group) + " gpu_usable=" + to_str(gpu_upload_usable))
    }
    if force_cpu_group && !gpu_upload_usable {
       mesh = _scene_build_hybrid_gpu_stage(mesh, scene_lights_count, prof_on)

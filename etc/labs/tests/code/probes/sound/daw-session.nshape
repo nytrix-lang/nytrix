@@ -23,14 +23,83 @@ use core.os.sound.daw.voices as voices
 use core.tbuf (i64buf_load as read_sample_word)
 use core.os.sound.daw.timeline as tl
 use core.os.subprocess (run_capture)
-use core.os (file_exists,file_remove)
+use core.os (file_exists,file_remove,file_write)
 use core.os.fs as fs
 use core.str as str
 def dir=str.strip(run_capture("mktemp",["-d"],nil,false).get("stdout",""))
 assert(dir.len>1,"private directory")
 def project=dir+"/Song.nydaw"
 def sample=dir+"/Song.wav"
-def state=session.create(project)
+def native=session.create()
+native["insert_file"]="/fixture/Example.clap"
+native["insert_id"]="org.test.plugin"
+native["insert_state"]="/fixture/Example.clapstate"
+native["insert_track"]=2
+assert(session.remember_insert(native),"remember instrument selection")
+def saved=tl.decode(tl.encode(native["doc"]))["master_insert"]
+assert(saved["track"]==2 && saved["state"]=="/fixture/Example.clapstate","project insert and state recall")
+native["doc"]["master_insert"]["track"]=6
+assert(tl.encode(native["doc"])=="","reject invalid instrument lane")
+session.forget_insert(native)
+assert(tl.valid(native["doc"]) && !native["doc"].contains("master_insert"),"remove saved plug-in selection")
+def rack_file=dir+"/Rack.json"
+assert(is_ok(file_write(rack_file,"[{\"file\":\"Gain.clap\",\"id\":\"fixture.gain\",\"parallel\":1,\"automation\":{\"id\":91,\"points\":[[0,0.5],[1,0.7]]}},{\"file\":\"Delay.vst3\",\"id\":\"2A112233445566778899AABBCCDDEEFF\",\"parallel\":1,\"wet\":0.5}]")))
+assert(session.load_rack(native,rack_file) && session.remember_insert(native),"load and remember an explicit rack")
+def list stored=tl.decode(tl.encode(native["doc"]))["plugin_rack"]
+assert(stored.len==2 && stored[0]["file"]==dir+"/Gain.clap","resolve plug-in paths against the rack file")
+assert(stored[0]["automation"]["points"].len==2 && stored[1]["wet"]==0.5,"persist automation and wet mix")
+assert(session.edit_insert_automation(native,"91","0.5","0.25"),"insert a point between existing points")
+def list edited=native["doc"]["plugin_rack"][0]["automation"]["points"]
+assert(edited.len==3 && edited[1][0]==0.5 && edited[1][1]==0.25,"ordered timeline point")
+assert(session.edit_insert_automation(native,"91","0.5","0.125") && native["doc"]["plugin_rack"][0]["automation"]["points"][1][1]==0.125,
+   "replace a point at the same time")
+assert(session.edit_insert_automation(native,"91","0.5","",1) && native["doc"]["plugin_rack"][0]["automation"]["points"].len==2,
+   "remove a point")
+assert(!session.edit_insert_automation(native,"91","0","",1),"preserve the time-zero start")
+native["doc"]["plugin_rack"][1]["parallel"]=0
+assert(tl.encode(native["doc"])=="","reject a parallel group with one branch")
+native["doc"]["plugin_rack"][1]["parallel"]=1
+native["doc"]["plugin_rack"][0]["automation"]["points"][1]=[0,0.75]
+assert(tl.encode(native["doc"])=="","reject duplicate automation times")
+session.forget_insert(native)
+assert(tl.valid(native["doc"]) && !native["doc"].contains("plugin_rack"),"forget a saved rack")
+_=file_remove(rack_file)
+def native_track=session.create()
+native_track["insert_rack"]=[{"file":"/fixture/One.clap","id":"fixture.first","parallel":1},
+   {"file":"/fixture/Two.clap","id":"fixture.second","parallel":1}]
+assert(session.set_effect_track(native_track,0,2),"move both branches to a track")
+def list strip=tl.decode(tl.encode(native_track["doc"]))["plugin_rack"]
+assert(strip[0]["effect_track"]==2 && strip[1]["effect_track"]==2,"persist the shared destination")
+assert(session.set_effect_track(native_track,1,-1) && !native_track["doc"]["plugin_rack"][0].contains("effect_track"),
+   "retarget a track chain to master")
+def blank=session.create()
+assert(blank["doc"]["bars"].len==1 && !session.changed(blank),"blank project opens clean")
+for track in blank["doc"]["tracks"] {
+   for pattern in track["patterns"] {
+      for note in pattern { assert(note==0,"no preloaded notes in any bank") }
+   }
+}
+gui.prepare_input(0,390.0,720.0)
+gui.begin_frame(0,0,390.0,720.0)
+daw.draw(blank,390.0,720.0)
+gui.end_frame()
+mut visible_export=false
+mut visible_sound=false
+for panel in gui.accessibility_tree().get("children",[]) {
+   for node in panel.get("children",[]) {
+      def id=node.get("id","")
+      if id=="transport::export" {
+         def rect=node["bounds"]
+         visible_export=float(rect[0])+float(rect[2])<=390.0 && float(rect[1])+float(rect[3])<=94.0
+         assert(to_str(node["name"]).len>0,"transport icon has an accessible name")
+      }
+      if id=="sequencer::viewBottom#tab2" { visible_sound=true }
+   }
+}
+assert(visible_export && visible_sound,"compact transport and views remain available")
+assert(daw.event(blank,EVENT_KEY_PRESSED,{"key":KEY_F7}) && blank["tab"]==6,"compact inspector shortcut")
+session.close(blank)
+def state=session.create(project,true)
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1280,800,"DAW"),"offscreen")
 gui.set_headless_input(true)
 ;; Operate the real inspector through its accessibility actions. Opening a
@@ -118,7 +187,7 @@ def int marker_delta=__runtime_alloc_count()-marker_before
 assert(warped && marker_delta==0 && engine.track_peak(sampler_engine,2)>0 && memcmp(stretched_pcm,original_pcm,16384)!=0,"warp changes actual sample playback without allocating")
 free(stretched_pcm) free(original_pcm)
 engine.release(sampler_engine)
-def controls=session.create()
+def controls=session.create("Untitled.nydaw",true)
 def port={"backend":"alsa","name":"Keys"}
 assert(performance.match_port([port],"alsa/Keys")==1 && performance.match_port([port,port],"alsa/Keys")==0,"recall only a unique named port")
 controls["doc"]["midi"]["output"]="alsa/Keys"

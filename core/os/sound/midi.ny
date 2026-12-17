@@ -65,6 +65,7 @@ module core.os.sound.midi(
 use core
 use core.str as str
 use core.os.sound.backend.midi.alsa as seq
+use core.os.sound.ump as ump
 use core.os.sound.backend.midi.winmm as mm_winmm
 use core.os.sound.backend.midi.coremidi as mm_coremidi
 
@@ -403,7 +404,7 @@ fn list_devices() list {
       }
       i += 1
    }
-   out
+   out+seq.ump_devices()
 }
 
 fn find_device(str query, bool input=true) any {
@@ -449,6 +450,10 @@ fn open_input(any dev) any {
       def h = mm_coremidi.open_input(int(d.get("index", 0)))
       return is_dict(h) ? _stream(b, "in", d, h) : 0
    }
+   if b=="alsa-ump" {
+      def h=seq.raw_open(d.get("path",""),seq.PORT_INPUT)
+      return is_dict(h) ? _stream(b,"in",d,h) : 0
+   }
    if b != "alsa" { return 0 }
    def cl = _alsa_client()
    def port = seq.create_port(cl, "in " + to_str(d.get("name", "")), seq.PORT_INPUT)
@@ -472,6 +477,10 @@ fn open_output(any dev) any {
    if b == "coremidi" {
       def h = mm_coremidi.open_output(int(d.get("index", 0)))
       return is_dict(h) ? _stream(b, "out", d, h) : 0
+   }
+   if b=="alsa-ump" {
+      def h=seq.raw_open(d.get("path",""),seq.PORT_OUTPUT)
+      return is_dict(h) ? _stream(b,"out",d,h) : 0
    }
    if b != "alsa" { return 0 }
    def cl = _alsa_client()
@@ -545,6 +554,10 @@ fn read_messages(any stream, int timeout_ms=0, any filter=0) list {
       }
       return _stamp(out, dev)
    }
+   if b=="alsa-ump" {
+      if _filtered(filter,"midi2") { _=seq.ump_receive(stream["handle"],timeout_ms) return [] }
+      return _stamp(seq.ump_receive(stream["handle"],timeout_ms),dev)
+   }
    if b != "alsa" { return [] }
    ;; The shared client's fd carries every port: sort events into per-port
    ;; queues so several open inputs never steal each other's messages.
@@ -573,6 +586,17 @@ fn write_message(any stream, dict msg) bool {
    def b = to_str(stream.get("backend", ""))
    if b == "winmm" { return mm_winmm.write_bytes(stream.get("handle", 0), encode(msg)) }
    if b == "coremidi" { return mm_coremidi.write_bytes(stream.get("handle", 0), encode(msg)) }
+   if b=="alsa-ump" {
+      def dict handle=stream["handle"]
+      if msg.get("type","")=="midi2" {
+         def words=msg.get("words",[])
+         return is_list(words) && seq.ump_write(handle,words)
+      }
+      def list packets=ump.legacy(encode(msg))
+      for packet in packets { if !seq.ump_write(handle,packet) { return false } }
+      return packets.len>0
+   }
+   if msg.get("type","")=="midi2" { return false }
    if b != "alsa" { return false }
    seq.send(_alsa_client(), int(stream.get("handle", {}).get("port", -1)), msg)
 }
@@ -584,6 +608,7 @@ fn close_stream(any stream) bool {
    stream["open"] = false
    if b == "winmm" { return mm_winmm.close(stream.get("handle", 0)) }
    if b == "coremidi" { return mm_coremidi.close(stream.get("handle", 0)) }
+   if b=="alsa-ump" { return seq.raw_close(stream["handle"]) }
    if b != "alsa" { return false }
    def h = stream.get("handle", {})
    def port = int(h.get("port", -1))

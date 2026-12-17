@@ -3199,7 +3199,7 @@ static bool iv_same_initial(const nyr_func_t *f, const int *defs,
     return false;
   const nyr_inst_t *x = &f->data[defs[a]], *y = &f->data[defs[b]];
   const unsigned forbidden = NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME;
-  if ((x->flags | y->flags) & forbidden ||
+  if (((x->flags ^ y->flags) & forbidden) ||
       nyr_effective_effects(x) || nyr_effective_effects(y) ||
       x->scalar_class != y->scalar_class)
     return false;
@@ -3220,6 +3220,393 @@ static bool iv_same_initial(const nyr_func_t *f, const int *defs,
   return (x->op == NYIR_ADD_I64 || x->op == NYIR_MUL_I64) &&
          iv_same_initial(f, defs, x->a, y->b, depth - 1) &&
          iv_same_initial(f, defs, x->b, y->a, depth - 1);
+}
+
+static bool iv_exact_add_step(const nyr_func_t *f, const int *defs,
+                              const basic_iv_t *iv, int64_t *step);
+static bool iv_mem_addr_operand(const nyr_inst_t *in, int v) {
+  if (!in || in->a != v || v < 0)
+    return false;
+  switch (in->op) {
+  case NYIR_LOAD_I64:
+  case NYIR_STORE_I64:
+  case NYIR_VEC4_LOAD_F64:
+  case NYIR_VEC4_STORE_F64:
+  case NYIR_VEC8_LOAD_F32:
+  case NYIR_VEC8_STORE_F32:
+  case NYIR_VEC4_LOAD_I64:
+  case NYIR_VEC4_STORE_I64:
+  case NYIR_VEC8_LOAD_I64:
+  case NYIR_VEC8_STORE_I64:
+    return in->b != v && in->c != v;
+  default:
+    return false;
+  }
+}
+
+static bool iv_phi_step_const(const nyr_func_t *f, const int *defs,
+                              int up, int phi, int64_t *step) {
+  if (up < 0 || up >= f->next_value || defs[up] < 0)
+    return false;
+  const nyr_inst_t *d = &f->data[defs[up]];
+  if (d->op != NYIR_ADD_I64 || d->a < 0 || d->b < 0 ||
+      (d->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME)))
+    return false;
+  if (d->a == phi && nyr_const_i64(f, defs, d->b, step))
+    return true;
+  if (d->b == phi && nyr_const_i64(f, defs, d->a, step))
+    return true;
+  return false;
+}
+
+static size_t iv_block_label_at(const nyr_func_t *f, size_t at) {
+  while (at > 0) {
+    --at;
+    if (f->data[at].op == NYIR_LABEL)
+      return (size_t)f->data[at].imm;
+  }
+  return SIZE_MAX;
+}
+
+/*
+ * Prove `b == a + delta` modulo 2^64 for additive address expressions and
+ * matched loop phis. Constants, copies, nested adds/subtracts, equal-constant
+ * mul/shl and same-step phis are handled; every step is exact wrapping i64
+ * arithmetic, and ambiguous shapes return false.
+ */
+static bool iv_expr_delta(const nyr_func_t *f, const int *defs, int a, int b,
+                          unsigned depth, int64_t *out) {
+  if (a == b) {
+    *out = 0;
+    return true;
+  }
+  if (depth == 0 || a < 0 || b < 0 || a >= f->next_value ||
+      b >= f->next_value)
+    return false;
+  const nyr_inst_t *da = defs[a] >= 0 ? &f->data[defs[a]] : NULL;
+  const nyr_inst_t *db = defs[b] >= 0 ? &f->data[defs[b]] : NULL;
+  if (da && da->op == NYIR_COPY)
+    return iv_expr_delta(f, defs, da->a, b, depth - 1, out);
+  if (db && db->op == NYIR_COPY)
+    return iv_expr_delta(f, defs, a, db->a, depth - 1, out);
+  int64_t ca = 0, cb = 0;
+  bool a_const = nyr_const_i64(f, defs, a, &ca);
+  bool b_const = nyr_const_i64(f, defs, b, &cb);
+  if (a_const && b_const) {
+    uint64_t u = (uint64_t)cb - (uint64_t)ca;
+    *out = (int64_t)u;
+    return true;
+  }
+  if (db && db->op == NYIR_ADD_I64 && db->a >= 0 && db->b >= 0) {
+    int other = -1;
+    int64_t c = 0;
+    if (nyr_const_i64(f, defs, db->b, &c))
+      other = db->a;
+    else if (nyr_const_i64(f, defs, db->a, &c))
+      other = db->b;
+    if (other >= 0) {
+      int64_t d = 0, sum = 0;
+      if (iv_expr_delta(f, defs, a, other, depth - 1, &d) &&
+          !__builtin_add_overflow(d, c, &sum)) {
+        *out = sum;
+        return true;
+      }
+    }
+  }
+  if (da && da->op == NYIR_ADD_I64 && da->a >= 0 && da->b >= 0) {
+    int other = -1;
+    int64_t c = 0;
+    if (nyr_const_i64(f, defs, da->b, &c))
+      other = da->a;
+    else if (nyr_const_i64(f, defs, da->a, &c))
+      other = da->b;
+    if (other >= 0) {
+      int64_t d = 0, diff = 0;
+      if (iv_expr_delta(f, defs, other, b, depth - 1, &d) &&
+          !__builtin_sub_overflow(d, c, &diff)) {
+        *out = diff;
+        return true;
+      }
+    }
+  }
+  if (da && db && da->op == NYIR_SUB_I64 && db->op == NYIR_SUB_I64 &&
+      da->a >= 0 && da->b >= 0 && db->a >= 0 && db->b >= 0) {
+    int64_t csub_a = 0, csub_b = 0;
+    if (iv_expr_delta(f, defs, da->a, db->a, depth - 1, &csub_a) &&
+        iv_expr_delta(f, defs, da->b, db->b, depth - 1, &csub_b)) {
+      int64_t diff = 0;
+      if (!__builtin_sub_overflow(csub_a, csub_b, &diff)) {
+        *out = diff;
+        return true;
+      }
+    }
+  }
+  if (da && db && da->op == NYIR_ADD_I64 && db->op == NYIR_ADD_I64 &&
+      da->a >= 0 && da->b >= 0 && db->a >= 0 && db->b >= 0) {
+    int aa[2] = {da->a, da->b}, bb[2] = {db->a, db->b};
+    for (int swap = 0; swap < 2; ++swap) {
+      int x = bb[swap], y = bb[1 - swap];
+      if (iv_same_initial(f, defs, aa[0], x, 5)) {
+        int64_t d = 0;
+        if (iv_expr_delta(f, defs, aa[1], y, depth - 1, &d)) {
+          *out = d;
+          return true;
+        }
+      }
+      if (iv_same_initial(f, defs, aa[1], x, 5)) {
+        int64_t d = 0;
+        if (iv_expr_delta(f, defs, aa[0], y, depth - 1, &d)) {
+          *out = d;
+          return true;
+        }
+      }
+    }
+  }
+  if (da && db && da->op == NYIR_SHL_I64 && db->op == NYIR_SHL_I64 &&
+      da->a >= 0 && da->b >= 0 && db->a >= 0 && db->b >= 0) {
+    if (iv_same_initial(f, defs, da->b, db->b, 4) || da->b == db->b) {
+      int64_t shift = 0;
+      if (nyr_const_i64(f, defs, da->b, &shift) && shift >= 0 && shift < 31) {
+        int64_t d = 0, scaled = 0;
+        if (iv_expr_delta(f, defs, da->a, db->a, depth - 1, &d) &&
+            !__builtin_mul_overflow(d, (int64_t)1 << shift, &scaled)) {
+          *out = scaled;
+          return true;
+        }
+      }
+    }
+  }
+  if (da && db && da->op == NYIR_MUL_I64 && db->op == NYIR_MUL_I64 &&
+      da->a >= 0 && da->b >= 0 && db->a >= 0 && db->b >= 0) {
+    int64_t c1 = 0, c2 = 0;
+    int a_other = -1, b_other = -1;
+    if (nyr_const_i64(f, defs, da->b, &c1))
+      a_other = da->a;
+    else if (nyr_const_i64(f, defs, da->a, &c1))
+      a_other = da->b;
+    if (nyr_const_i64(f, defs, db->b, &c2))
+      b_other = db->a;
+    else if (nyr_const_i64(f, defs, db->a, &c2))
+      b_other = db->b;
+    if (a_other >= 0 && b_other >= 0 && c1 == c2) {
+      int64_t d = 0, scaled = 0;
+      if (iv_expr_delta(f, defs, a_other, b_other, depth - 1, &d) &&
+          !__builtin_mul_overflow(d, c1, &scaled)) {
+        *out = scaled;
+        return true;
+      }
+    }
+  }
+  if (da && db && da->op == NYIR_PHI && db->op == NYIR_PHI &&
+      da->dst == a && db->dst == b &&
+      da->phi_incoming_len == db->phi_incoming_len &&
+      da->phi_incoming_len > 0 &&
+      iv_block_label_at(f, defs[a]) == iv_block_label_at(f, defs[b])) {
+    bool have = false;
+    int64_t d = 0;
+    bool ok = true;
+    for (size_t i = 0; i < da->phi_incoming_len && ok; ++i) {
+      int64_t label = da->phi_incoming[i].predecessor_label;
+      int va = da->phi_incoming[i].value;
+      int vb = -1;
+      for (size_t j = 0; j < db->phi_incoming_len; ++j)
+        if (db->phi_incoming[j].predecessor_label == label) {
+          vb = db->phi_incoming[j].value;
+          break;
+        }
+      if (vb < 0) {
+        ok = false;
+        break;
+      }
+      int64_t sa = 0, sb = 0;
+      bool step_a = iv_phi_step_const(f, defs, va, a, &sa);
+      bool step_b = iv_phi_step_const(f, defs, vb, b, &sb);
+      if (va == a && vb == b)
+        continue;
+      if (step_a && step_b && sa == sb)
+        continue;
+      int64_t d2 = 0;
+      if (!iv_expr_delta(f, defs, va, vb, depth - 1, &d2)) {
+        ok = false;
+        break;
+      }
+      if (!have) {
+        d = d2;
+        have = true;
+      } else if (d != d2) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok && have) {
+      *out = d;
+      return true;
+    }
+  }
+  return false;
+}
+
+static int iv_emit_preheader_const(nyr_func_t *f, int64_t pre_label,
+                                   int64_t value) {
+  size_t lbl = find_label_idx(f, pre_label);
+  if (lbl == SIZE_MAX)
+    return -1;
+  size_t at = lbl + 1;
+  while (at < f->len) {
+    nyr_op_t op = f->data[at].op;
+    if (op == NYIR_LABEL || op == NYIR_BR || op == NYIR_BR_IF ||
+        op == NYIR_RET)
+      break;
+    ++at;
+  }
+  int dst = f->next_value++;
+  nyr_inst_t c = {.op = NYIR_CONST_I64,
+                  .dst = dst,
+                  .a = -1, .b = -1, .c = -1, .d = -1, .e = -1, .f = -1,
+                  .imm = value};
+  c.effects = nyr_inst_effects(&c);
+  if (!insert_inst(f, at, c))
+    return -1;
+  return dst;
+}
+
+/*
+ * Merge a second pointer recurrence whose preheader init is base+C into the
+ * base recurrence, rewriting each memory-address use as `shared + C` placed
+ * directly before the access. The encoder folds that adjacent add into a
+ * base+displacement memory operand, so one pointer increment serves both
+ * unrolled chunks and the extra loop-home GPR color is freed.
+ */
+static int iv_merge_offset_promoted_once(nyr_func_t *f, const int *defs,
+                                         const iv_loop_t *lp,
+                                         const nyr_use_def_t *uses) {
+  if (getenv("NYTRIX_NO_PROMOTED_IV_DISP_MERGE"))
+    return 0;
+  for (size_t i = 0; i < lp->iv_count; ++i) {
+    const basic_iv_t *a = &lp->ivs[i];
+    int64_t sa;
+    if (!iv_exact_add_step(f, defs, a, &sa))
+      continue;
+    for (size_t j = 0; j < lp->iv_count; ++j) {
+      if (j == i)
+        continue;
+      const basic_iv_t *b = &lp->ivs[j];
+      int64_t sb = 0, delta = 0;
+      bool same_step = iv_exact_add_step(f, defs, b, &sb) && sa == sb;
+      bool delta_ok = same_step &&
+                      iv_expr_delta(f, defs, a->init_v, b->init_v, 24, &delta);
+      if (a->pre_label != b->pre_label || a->latch_label != b->latch_label ||
+          f->data[a->phi_idx].scalar_class != f->data[b->phi_idx].scalar_class ||
+          !value_only_used_by(uses, b->update_v, b->phi_idx) ||
+          !same_step || !delta_ok ||
+          delta == 0 || delta > INT32_MAX || delta < INT32_MIN)
+        continue;
+      if (b->iv < 0 || b->iv >= f->next_value ||
+          uses->offsets[b->iv] == uses->offsets[b->iv + 1])
+        continue;
+      /*
+       * Every non-update use of b must be a direct memory-address operand.
+       * Anything else (compare, return, phi incoming, another arithmetic
+       * op) is left for a future exact rule rather than adding an unfolded
+       * add per use.
+       */
+      size_t mem_uses = 0;
+      bool ok = true;
+      for (size_t u = uses->offsets[b->iv]; u < uses->offsets[b->iv + 1];
+           ++u) {
+        size_t user = uses->users[u];
+        if (user >= f->len) {
+          ok = false;
+          break;
+        }
+        if (user == b->update_idx)
+          continue;
+        if (!iv_mem_addr_operand(&f->data[user], b->iv)) {
+          ok = false;
+          break;
+        }
+        ++mem_uses;
+      }
+      if (!ok || mem_uses == 0)
+        continue;
+      int const_v = iv_emit_preheader_const(f, a->pre_label, delta);
+      if (const_v < 0)
+        return -1;
+      /*
+       * The preheader insertion shifts indices; find each address use again.
+       */
+      size_t *sites = malloc(mem_uses * sizeof(*sites));
+      if (!sites)
+        return -1;
+      size_t ns = 0;
+      for (size_t k = 0; k < f->len; ++k)
+        if (iv_mem_addr_operand(&f->data[k], b->iv)) {
+          if (ns >= mem_uses) {
+            free(sites);
+            return -1;
+          }
+          sites[ns++] = k;
+        }
+      if (ns != mem_uses) {
+        free(sites);
+        return -1;
+      }
+      /*
+       * Insert in descending index order so earlier sites stay valid.
+       */
+      for (size_t k = ns; k-- > 0;) {
+        size_t at = sites[k];
+        int t = f->next_value++;
+        nyr_inst_t add = {.op = NYIR_ADD_I64,
+                          .dst = t,
+                          .a = a->iv,
+                          .b = const_v,
+                          .c = -1, .d = -1, .e = -1, .f = -1,
+                          .scalar_class = NYIR_SCALAR_I64_RAW,
+                          .effects = NYIR_EFFECT_NONE};
+        add.effects = nyr_inst_effects(&add);
+        if (!insert_inst(f, at, add)) {
+          free(sites);
+          return -1;
+        }
+        nyr_inst_t *use = &f->data[at + 1];
+        if (use->a != b->iv) {
+          free(sites);
+          return -1;
+        }
+        use->a = t;
+        nyr_clear_derived_facts(use);
+      }
+      free(sites);
+      /*
+       * Find the (possibly shifted) phi and update instructions.
+       */
+      size_t phi_at = SIZE_MAX, upd_at = SIZE_MAX;
+      for (size_t k = 0; k < f->len; ++k) {
+        if (f->data[k].op == NYIR_PHI && f->data[k].dst == b->iv &&
+            phi_at == SIZE_MAX)
+          phi_at = k;
+        if (f->data[k].dst == b->update_v && upd_at == SIZE_MAX)
+          upd_at = k;
+      }
+      if (phi_at == SIZE_MAX || upd_at == SIZE_MAX) {
+        return -1;
+      }
+      if (phi_at > upd_at) {
+        nyr_erase_instruction(f, phi_at);
+        nyr_erase_instruction(f, upd_at);
+      } else {
+        nyr_erase_instruction(f, upd_at);
+        nyr_erase_instruction(f, phi_at);
+      }
+      if (iv_trace_enabled())
+        fprintf(stderr,
+                "[iv-elim] merge offset pointer IV L%lld v%d into v%d delta=%lld\n",
+                (long long)lp->header_label, b->iv, a->iv, (long long)delta);
+      return 1;
+    }
+  }
+  return 0;
 }
 
 static bool iv_exact_add_step(const nyr_func_t *f, const int *defs,
@@ -3268,7 +3655,7 @@ static int iv_merge_promoted_once(nyr_func_t *f, const int *defs,
       return 1;
     }
   }
-  return 0;
+  return iv_merge_offset_promoted_once(f, defs, lp, uses);
 }
 
 /*
