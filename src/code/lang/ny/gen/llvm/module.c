@@ -2,6 +2,7 @@
  * Module codegen: compiles Nytrix module declarations to LLVM IR,
  * managing module-level metadata, imports, and symbol visibility.
  */
+#include "base/common.h"
 #include "base/loader.h"
 #include "base/trace.h"
 #include "base/util.h"
@@ -316,11 +317,10 @@ static void ny_alias_index_insert_new(codegen_t *cg, bool user_only, size_t idx,
         *slot_ptr, *cap_ptr, ny_alias_bindings(cg, user_only), idx, alias_hash);
 }
 
-static void ny_push_import_alias_unique_ex(codegen_t *cg, bool user_only,
-                                           const char *alias,
-                                           const char *full_name,
-                                           bool replace_existing) {
-  if (!cg || !alias || !*alias || !full_name || !*full_name)
+static void ny_push_import_alias_unique_ex_hashed(
+    codegen_t *cg, bool user_only, const char *alias, size_t alias_len,
+    uint64_t alias_hash, const char *full_name, bool replace_existing) {
+  if (!cg || !alias || !*alias || alias_len == 0 || !full_name || !*full_name)
     return;
   binding *data =
       user_only ? cg->user_import_aliases.data : cg->import_aliases.data;
@@ -328,8 +328,6 @@ static void ny_push_import_alias_unique_ex(codegen_t *cg, bool user_only,
       user_only ? &cg->user_import_alias_hashes : &cg->import_alias_hashes;
   uint64_t *bloom =
       user_only ? cg->user_import_alias_bloom : cg->import_alias_bloom;
-  size_t alias_len = strlen(alias);
-  uint64_t alias_hash = ny_hash_name(alias, alias_len);
   long found_idx =
       ny_alias_bloom_maybe_has((const uint64_t *)bloom, alias_hash)
           ? ny_alias_index_find(cg, user_only, alias, alias_len, alias_hash)
@@ -374,11 +372,18 @@ static void ny_push_import_alias_unique_ex(codegen_t *cg, bool user_only,
     return;
   }
   binding alias_bind = {0};
-  alias_bind.name = ny_strdup(alias);
+  if (cg->arena) {
+    alias_bind.name = arena_strndup(cg->arena, alias, alias_len);
+    alias_bind.stmt_t =
+        (stmt_t *)arena_strndup(cg->arena, full_name, strlen(full_name));
+    alias_bind.owned = false;
+  } else {
+    alias_bind.name = ny_strdup(alias);
+    alias_bind.stmt_t = (stmt_t *)ny_strdup(full_name);
+    alias_bind.owned = true;
+  }
   alias_bind.name_len = (uint32_t)alias_len;
   alias_bind.name_hash = alias_hash;
-  alias_bind.stmt_t = (stmt_t *)ny_strdup(full_name);
-  alias_bind.owned = true;
   if (user_only)
     vec_push(&cg->user_import_aliases, alias_bind);
   else
@@ -390,6 +395,18 @@ static void ny_push_import_alias_unique_ex(codegen_t *cg, bool user_only,
     ny_alias_bloom_add(bloom, alias_hash);
   }
   ny_alias_index_insert_new(cg, user_only, new_idx, alias_hash);
+}
+
+static void ny_push_import_alias_unique_ex(codegen_t *cg, bool user_only,
+                                           const char *alias,
+                                           const char *full_name,
+                                           bool replace_existing) {
+  if (!cg || !alias || !*alias || !full_name || !*full_name)
+    return;
+  size_t alias_len = strlen(alias);
+  ny_push_import_alias_unique_ex_hashed(
+      cg, user_only, alias, alias_len, ny_hash_name(alias, alias_len),
+      full_name, replace_existing);
 }
 
 /*
@@ -639,6 +656,7 @@ static void ny_module_stmt_index_build(codegen_t *cg) {
 }
 
 static void ny_module_public_surface_cache_clear(codegen_t *cg);
+static void ny_export_source_memo_reset(void);
 
 void codegen_module_graph_changed(codegen_t *cg) {
   if (!cg)
@@ -650,6 +668,7 @@ void codegen_module_graph_changed(codegen_t *cg) {
   free(cg->module_stmt_lookup_cache);
   cg->module_stmt_lookup_cache = NULL;
   ny_module_public_surface_cache_clear(cg);
+  ny_export_source_memo_reset();
 }
 
 stmt_t *ny_module_lookup_stmt_by_name(codegen_t *cg, const char *name) {
@@ -1088,8 +1107,9 @@ static bool ny_use_module_has(const codegen_t *cg, bool user_only,
     return false;
   char **data = user_only ? cg->user_use_modules.data : cg->use_modules.data;
   size_t len = user_only ? cg->user_use_modules.len : cg->use_modules.len;
+  char first = value[0];
   for (size_t i = 0; i < len; ++i) {
-    if (data[i] && strcmp(data[i], value) == 0)
+    if (data[i] && data[i][0] == first && strcmp(data[i], value) == 0)
       return true;
   }
   return false;
@@ -1358,12 +1378,92 @@ static void ny_collect_module_public_surface_inner(codegen_t *cg, stmt_t *mod,
                                                    const char *profile,
                                                    bool include_child_uses,
                                                    int depth);
+static const str_list *ny_collect_module_public_surface_cached(codegen_t *cg,
+                                                         stmt_t *mod,
+                                                         const char *profile,
+                                                         bool include_child_uses);
 
-static bool ny_module_has_explicit_child_use(codegen_t *cg, stmt_t *mod,
-                                             const char *child_path,
-                                             const char *leaf) {
-  if (!mod || mod->kind != NY_S_MODULE || !child_path || !*child_path)
-    return false;
+typedef struct {
+  char *full;
+  char *leaf;
+  uint32_t full_len;
+  uint32_t leaf_len;
+} ny_child_use_item_t;
+
+typedef struct {
+  const codegen_t *cg;
+  stmt_t *mod;
+  const void *body_data;
+  size_t body_len;
+  size_t extra_len;
+  ny_child_use_item_t *items;
+  size_t len;
+  bool built;
+} ny_child_use_entry_t;
+
+typedef struct {
+  const void *mod_key;
+  ny_child_use_entry_t *entries;
+  size_t cap;
+} ny_child_use_table_t;
+
+static _Thread_local ny_child_use_table_t g_child_use_table;
+
+static void ny_child_use_item_clear(ny_child_use_entry_t *e) {
+  for (size_t i = 0; i < e->len; ++i) {
+    free(e->items[i].full);
+    free(e->items[i].leaf);
+  }
+  free(e->items);
+  e->items = NULL;
+  e->len = 0;
+  e->built = false;
+}
+
+static ny_child_use_entry_t *ny_child_use_entry_get(codegen_t *cg, stmt_t *mod) {
+  if (!g_child_use_table.entries) {
+    g_child_use_table.cap = 512;
+    g_child_use_table.entries =
+        calloc(g_child_use_table.cap, sizeof(ny_child_use_entry_t));
+    if (!g_child_use_table.entries) {
+      g_child_use_table.cap = 0;
+      return NULL;
+    }
+  }
+  size_t mask = g_child_use_table.cap - 1u;
+  uint64_t h = ny_module_mix64(0x9e3779b97f4a7c15ULL,
+                               (uint64_t)(uintptr_t)mod);
+  size_t pos = (size_t)h & mask;
+  for (size_t probe = 0; probe < g_child_use_table.cap; ++probe) {
+    ny_child_use_entry_t *e = &g_child_use_table.entries[pos];
+    if (!e->mod) {
+      e->cg = cg;
+      e->mod = mod;
+      e->body_data = mod->as.module.body.data;
+      e->body_len = mod->as.module.body.len;
+      e->extra_len = cg->extra_progs.len;
+      return e;
+    }
+    if (e->mod == mod) {
+      if (e->cg != cg || e->body_data != mod->as.module.body.data ||
+          e->body_len != mod->as.module.body.len ||
+          e->extra_len != cg->extra_progs.len) {
+        ny_child_use_item_clear(e);
+        e->cg = cg;
+        e->body_data = mod->as.module.body.data;
+        e->body_len = mod->as.module.body.len;
+        e->extra_len = cg->extra_progs.len;
+      }
+      return e;
+    }
+    pos = (pos + 1u) & mask;
+  }
+  return NULL;
+}
+
+static void ny_child_use_entry_build(codegen_t *cg, stmt_t *mod,
+                                     ny_child_use_entry_t *e) {
+  e->built = true;
   for (size_t i = 0; i < mod->as.module.body.len; ++i) {
     stmt_t *s = mod->as.module.body.data[i];
     if (!s || s->kind != NY_S_USE || ny_stmt_is_bare_core_use(s))
@@ -1381,11 +1481,48 @@ static bool ny_module_has_explicit_child_use(codegen_t *cg, stmt_t *mod,
         continue;
       used = owned;
     }
+    char *full = ny_strdup(used);
     const char *used_leaf = ny_name_leaf(used);
-    bool hit = strcmp(used, child_path) == 0 ||
-               (leaf && used_leaf && strcmp(used_leaf, leaf) == 0);
+    char *leaf = (used_leaf && *used_leaf) ? ny_strdup(used_leaf) : NULL;
     free(owned);
-    if (hit)
+    if (!full) {
+      free(leaf);
+      continue;
+    }
+    ny_child_use_item_t *grown =
+        realloc(e->items, (e->len + 1u) * sizeof(*e->items));
+    if (!grown) {
+      free(full);
+      free(leaf);
+      continue;
+    }
+    e->items = grown;
+    e->items[e->len++] = (ny_child_use_item_t){
+        .full = full,
+        .leaf = leaf,
+        .full_len = (uint32_t)strlen(full),
+        .leaf_len = leaf ? (uint32_t)strlen(leaf) : 0};
+  }
+}
+
+static bool ny_module_has_explicit_child_use(codegen_t *cg, stmt_t *mod,
+                                             const char *child_path,
+                                             const char *leaf) {
+  if (!mod || mod->kind != NY_S_MODULE || !child_path || !*child_path)
+    return false;
+  ny_child_use_entry_t *e = ny_child_use_entry_get(cg, mod);
+  if (!e)
+    return false;
+  if (!e->built)
+    ny_child_use_entry_build(cg, mod, e);
+  size_t child_len = strlen(child_path);
+  size_t leaf_len = leaf ? strlen(leaf) : 0;
+  for (size_t i = 0; i < e->len; ++i) {
+    ny_child_use_item_t *it = &e->items[i];
+    if ((it->full && it->full_len == child_len &&
+         strcmp(it->full, child_path) == 0) ||
+        (leaf && it->leaf && it->leaf_len == leaf_len &&
+         strcmp(it->leaf, leaf) == 0))
       return true;
   }
   return false;
@@ -1479,8 +1616,18 @@ static void ny_add_module_alias_binding_unique(codegen_t *cg, const char *alias,
  */
 static bool ny_join_scoped_name(char *buf, size_t buf_size, const char *base,
                                 const char *leaf) {
-  int nw = snprintf(buf, buf_size, "%s.%s", base, leaf);
-  return nw > 0 && (size_t)nw < buf_size;
+  if (!buf || buf_size == 0 || !base || !leaf)
+    return false;
+  size_t blen = strlen(base);
+  size_t llen = strlen(leaf);
+  if (blen > buf_size - 1u || llen > buf_size - 1u - blen - 1u ||
+      blen + llen + 1u >= buf_size)
+    return false;
+  memcpy(buf, base, blen);
+  buf[blen] = '.';
+  memcpy(buf + blen + 1u, leaf, llen);
+  buf[blen + llen + 1u] = '\0';
+  return true;
 }
 
 /*
@@ -1490,9 +1637,16 @@ static bool ny_join_scoped_name(char *buf, size_t buf_size, const char *base,
 static bool ny_join_scoped_name_unless_dotted(char *buf, size_t buf_size,
                                               const char *base,
                                               const char *name) {
-  int nw = strchr(name, '.') ? snprintf(buf, buf_size, "%s", name)
-                             : snprintf(buf, buf_size, "%s.%s", base, name);
-  return nw > 0 && (size_t)nw < buf_size;
+  if (!buf || buf_size == 0 || !name)
+    return false;
+  if (strchr(name, '.')) {
+    size_t nlen = strlen(name);
+    if (nlen >= buf_size)
+      return false;
+    memcpy(buf, name, nlen + 1u);
+    return true;
+  }
+  return ny_join_scoped_name(buf, buf_size, base, name);
 }
 
 static void ny_add_scoped_module_alias(codegen_t *cg, const char *alias,
@@ -1624,9 +1778,14 @@ static void ny_collect_exported_child_module_surface(codegen_t *cg, stmt_t *mod,
       if (!child_mod)
         continue;
       ny_str_list_push_unique_owned(exports, ny_strdup(path));
-
-      ny_collect_module_public_surface_inner(cg, child_mod, exports, profile,
-                                             false, depth + 1);
+      const str_list *child_surface =
+          ny_collect_module_public_surface_cached(cg, child_mod, profile,
+                                                  false);
+      if (child_surface) {
+        for (size_t k = 0; k < child_surface->len; ++k)
+          ny_str_list_push_unique_owned(
+              exports, ny_strdup(child_surface->data[k]));
+      }
     }
   }
 }
@@ -2165,8 +2324,9 @@ static void ny_process_exported_child_module_imports(codegen_t *cg,
   str_list exports = {0};
   bool user_use = !ny_is_stdlib_tok(mod->tok);
   ny_collect_exported_child_module_surface(cg, mod, &exports, NULL, 0);
+  bool trace_imports = ny_trace_imports_enabled();
   for (size_t i = 0; i < exports.len; ++i) {
-    if (ny_trace_imports_enabled())
+    if (trace_imports)
       ny_module_trace_event("IMPORTS", "module-export alias %s -> %s\n",
                             mod->as.module.name ? mod->as.module.name
                                                 : "(module)",
@@ -2221,12 +2381,18 @@ static void ny_add_import_aliases_from_full_scoped_weak(codegen_t *cg,
     if (leaf && *leaf) {
       char scoped[512];
       if (ny_join_scoped_name(scoped, sizeof(scoped), cg->current_module_name,
-                              leaf))
-        if (!lookup_fun_exact(cg, scoped) && !lookup_global_exact(cg, scoped)) {
-          ny_push_import_alias_unique_ex(cg, false, scoped, full_name, false);
+                              leaf)) {
+        size_t scoped_len = strlen(scoped);
+        uint64_t scoped_hash = ny_hash_name(scoped, scoped_len);
+        if (!lookup_fun_exact_hashed(cg, scoped, scoped_len, scoped_hash) &&
+            !lookup_global_exact_hashed(cg, scoped, scoped_len, scoped_hash)) {
+          ny_push_import_alias_unique_ex_hashed(
+              cg, false, scoped, scoped_len, scoped_hash, full_name, false);
           if (user_use)
-            ny_push_import_alias_unique_ex(cg, true, scoped, full_name, false);
+            ny_push_import_alias_unique_ex_hashed(
+                cg, true, scoped, scoped_len, scoped_hash, full_name, false);
         }
+      }
     }
     return;
   }
@@ -2349,7 +2515,8 @@ void process_use_imports(codegen_t *cg, stmt_t *s) {
           mod_stmt ? ny_collect_module_public_surface_cached(
                          cg, mod_stmt, s->as.use.profile, true)
                    : NULL;
-      if (ny_trace_imports_enabled()) {
+      bool trace_imports = ny_trace_imports_enabled();
+      if (trace_imports) {
         ny_module_trace_event(
             "IMPORTS", "use %s%s%s%s mod_stmt=%s export_list=%d exports=%zu\n",
             mod, s->as.use.profile ? ":" : "",
@@ -2359,13 +2526,13 @@ void process_use_imports(codegen_t *cg, stmt_t *s) {
             exports ? exports->len : 0u);
       }
       if (!mod_stmt || !exports || exports->len == 0) {
-        if (ny_trace_imports_enabled())
+        if (trace_imports)
           ny_module_trace_event("IMPORTS", "fallback prefix %s\n", mod);
         add_imports_from_prefix(cg, user_use, mod);
       } else {
         const char *module_leaf = ny_name_leaf(mod);
         for (size_t i = 0; i < exports->len; ++i) {
-          if (ny_trace_imports_enabled())
+          if (trace_imports)
             ny_module_trace_event("IMPORTS", "alias %s\n", exports->data[i]);
           char resolved_export[1024];
           const char *export_target = ny_resolve_export_source(
@@ -2495,11 +2662,15 @@ const char *ny_lookup_module_alias(codegen_t *cg, scope *scopes, size_t depth,
 
   char scoped[1024];
   if (cg->current_module_name && *cg->current_module_name) {
-    int nw = snprintf(scoped, sizeof(scoped), "%s.%.*s",
-                      cg->current_module_name, (int)name_len, name);
-    if (nw > 0 && (size_t)nw < sizeof(scoped)) {
+    size_t mlen = strlen(cg->current_module_name);
+    if (mlen + 1u + name_len < sizeof(scoped)) {
+      memcpy(scoped, cg->current_module_name, mlen);
+      scoped[mlen] = '.';
+      memcpy(scoped + mlen + 1u, name, name_len);
+      size_t nw = mlen + 1u + name_len;
+      scoped[nw] = '\0';
       const char *scoped_target = ny_lookup_module_alias_indexed(
-          cg, scoped, (size_t)nw, ny_hash_name(scoped, (size_t)nw));
+          cg, scoped, nw, ny_hash_name(scoped, nw));
       if (scoped_target)
         return scoped_target;
     }
@@ -2693,10 +2864,9 @@ static _Thread_local size_t g_local_import_memo_cap, g_local_import_memo_len;
 static uint64_t ny_local_import_memo_hash(const codegen_t *cg,
                                           const stmt_t *mod,
                                           const char *name) {
-  uint64_t h = 1469598103934665603ULL ^ (uint64_t)(uintptr_t)cg;
-  h = (h ^ (uint64_t)(uintptr_t)mod) * 1099511628211ULL;
-  for (const unsigned char *p = (const unsigned char *)name; *p; ++p)
-    h = (h ^ *p) * 1099511628211ULL;
+  uint64_t h = ny_hash64_fast_cstr(name);
+  h = ny_module_mix64(h, (uint64_t)(uintptr_t)cg);
+  h = ny_module_mix64(h, (uint64_t)(uintptr_t)mod);
   return h ? h : 1;
 }
 
@@ -3048,6 +3218,7 @@ typedef struct {
 typedef struct ny_child_export_t {
   char *path;
   stmt_t *mod;
+  size_t order;
 } ny_child_export_t;
 
 static _Thread_local ny_stmt_fact_t *g_stmt_facts;
@@ -3255,6 +3426,7 @@ static ny_stmt_fact_t *ny_module_ensure_child_exports(codegen_t *cg,
     return NULL;
   if (!facts->children_ready) {
     facts->children_ready = true;
+    size_t ordinal = 0;
     for (size_t i = 0; i < mod->as.module.body.len; ++i) {
       stmt_t *child = mod->as.module.body.data[i];
       if (!child || child->kind != NY_S_EXPORT || child->as.exprt.is_internal)
@@ -3262,6 +3434,7 @@ static ny_stmt_fact_t *ny_module_ensure_child_exports(codegen_t *cg,
       if (!ny_export_profile_visible(child->as.exprt.profile, NULL))
         continue;
       for (size_t j = 0; j < child->as.exprt.names.len; ++j) {
+        size_t cur_order = ordinal++;
         const char *name = child->as.exprt.names.data[j];
         if (!name || !*name)
           continue;
@@ -3289,7 +3462,8 @@ static ny_stmt_fact_t *ny_module_ensure_child_exports(codegen_t *cg,
         }
         facts->children = grown;
         facts->children[facts->child_len++] =
-            (ny_child_export_t){.path = dup, .mod = child_mod};
+            (ny_child_export_t){.path = dup, .mod = child_mod,
+                                .order = cur_order};
       }
       if (facts->child_failed)
         break;
@@ -3312,7 +3486,8 @@ static bool ny_module_exported_child_target(codegen_t *cg, stmt_t *mod,
     for (size_t k = 0; k < facts->child_len; ++k) {
       const char *child_path = facts->children[k].path;
       const char *child_leaf = ny_name_leaf(child_path);
-      if (child_leaf && strcmp(child_leaf, target) == 0)
+      if (child_leaf && child_leaf[0] == target[0] &&
+          strcmp(child_leaf, target) == 0)
         return ny_module_path_write(out, out_cap, child_path, NULL);
       if (ny_module_public_target(cg, facts->children[k].mod, target, out,
                                   out_cap, NULL, true, depth + 1))
@@ -3342,7 +3517,8 @@ static bool ny_module_exported_child_target(codegen_t *cg, stmt_t *mod,
       if (!child_mod)
         continue;
       const char *child_leaf = ny_name_leaf(child_path);
-      if (child_leaf && strcmp(child_leaf, target) == 0) {
+      if (child_leaf && child_leaf[0] == target[0] &&
+          strcmp(child_leaf, target) == 0) {
         return ny_module_path_write(out, out_cap, child_path, NULL);
       }
       if (ny_module_public_target(cg, child_mod, target, out, out_cap, NULL,
@@ -3384,6 +3560,8 @@ ny_module_public_target_uncached(codegen_t *cg, stmt_t *mod, const char *target,
             ? ny_module_ensure_child_exports(cg, mod)
             : NULL;
     bool use_child_facts = child_facts && !child_facts->child_failed;
+    size_t ordinal = 0;
+    size_t child_cursor = 0;
     for (size_t i = 0; i < mod->as.module.body.len; ++i) {
       stmt_t *child = mod->as.module.body.data[i];
       if (!child || child->kind != NY_S_EXPORT || child->as.exprt.is_internal)
@@ -3391,22 +3569,38 @@ ny_module_public_target_uncached(codegen_t *cg, stmt_t *mod, const char *target,
       if (!ny_export_profile_visible(child->as.exprt.profile, profile))
         continue;
       for (size_t j = 0; j < child->as.exprt.names.len; ++j) {
+        size_t cur_order = ordinal++;
         const char *name = child->as.exprt.names.data[j];
         if (!name || !*name)
           continue;
         const char *name_leaf = ny_name_leaf(name);
-        bool leaf_match = name_leaf && strcmp(name_leaf, target) == 0;
+        bool leaf_match = name_leaf && name_leaf[0] == target[0] &&
+                          strcmp(name_leaf, target) == 0;
         if (!leaf_match &&
             (!include_child_uses ||
              (use_child_facts && child_facts->child_len == 0)))
           continue;
+        stmt_t *child_mod = NULL;
+        bool need_full = leaf_match || (include_child_uses && !use_child_facts);
+        if (include_child_uses && use_child_facts) {
+          while (child_cursor < child_facts->child_len &&
+                 child_facts->children[child_cursor].order < cur_order)
+            child_cursor++;
+          if (child_cursor < child_facts->child_len &&
+              child_facts->children[child_cursor].order == cur_order)
+            child_mod = child_facts->children[child_cursor++].mod;
+          if (!need_full && !child_mod)
+            continue;
+        }
         char full[1024];
-        bool copied =
-            strchr(name, '.')
-                ? ny_module_path_write(full, sizeof(full), name, NULL)
-                : ny_module_path_write(full, sizeof(full), mod_name, name);
-        if (!copied)
-          continue;
+        if (need_full) {
+          bool copied =
+              strchr(name, '.')
+                  ? ny_module_path_write(full, sizeof(full), name, NULL)
+                  : ny_module_path_write(full, sizeof(full), mod_name, name);
+          if (!copied)
+            continue;
+        }
         if (leaf_match) {
           if (lookup_fun_exact(cg, full) || lookup_global_exact(cg, full) ||
               ny_module_lookup_stmt_by_name(cg, full)) {
@@ -3420,17 +3614,8 @@ ny_module_public_target_uncached(codegen_t *cg, stmt_t *mod, const char *target,
         }
         if (!include_child_uses)
           continue;
-        stmt_t *child_mod = NULL;
-        if (use_child_facts) {
-          for (size_t k = 0; k < child_facts->child_len; ++k) {
-            if (strcmp(child_facts->children[k].path, full) == 0) {
-              child_mod = child_facts->children[k].mod;
-              break;
-            }
-          }
-        } else {
+        if (!use_child_facts)
           child_mod = ny_module_lookup_stmt_by_name(cg, full);
-        }
         if (child_mod &&
             ny_module_public_target(cg, child_mod, target, out, out_cap,
                                     profile, true, depth + 1))
@@ -3445,6 +3630,7 @@ ny_module_public_target_uncached(codegen_t *cg, stmt_t *mod, const char *target,
       if (!child)
         continue;
       if (child->kind == NY_S_FUNC && child->as.fn.name &&
+          child->as.fn.name[0] == target[0] &&
           strcmp(child->as.fn.name, target) == 0 &&
           !ny_module_name_is_internal(mod, child->as.fn.name)) {
         const char *q = codegen_qname(cg, child->as.fn.name, mod_name);
@@ -3453,7 +3639,7 @@ ny_module_public_target_uncached(codegen_t *cg, stmt_t *mod, const char *target,
       if (child->kind == NY_S_VAR) {
         for (size_t j = 0; j < child->as.var.names.len; ++j) {
           const char *name = child->as.var.names.data[j];
-          if (name && strcmp(name, target) == 0 &&
+          if (name && name[0] == target[0] && strcmp(name, target) == 0 &&
               !ny_module_name_is_internal(mod, name)) {
             const char *q = codegen_qname(cg, name, mod_name);
             return ny_module_path_write(out, out_cap, q, NULL);
@@ -3628,9 +3814,9 @@ static bool ny_module_local_import_target(codegen_t *cg, stmt_t *mod,
   return false;
 }
 
-static const char *ny_resolve_export_source(codegen_t *cg, const char *source,
-                                            char *out, size_t out_cap,
-                                            int depth) {
+static const char *
+ny_resolve_export_source_uncached(codegen_t *cg, const char *source, char *out,
+                                  size_t out_cap, int depth) {
   if (!cg || !source || !*source || !out || out_cap == 0 || depth > 16)
     return source;
   if (lookup_fun_exact(cg, source) || lookup_global_exact(cg, source))
@@ -3674,11 +3860,140 @@ static const char *ny_resolve_export_source(codegen_t *cg, const char *source,
   return out;
 }
 
+typedef struct ny_export_source_memo_t {
+  uint64_t hash;
+  const codegen_t *cg;
+  size_t extra_len;
+  size_t fun_len;
+  size_t global_len;
+  char *source;
+  char *resolved;
+} ny_export_source_memo_t;
+
+static _Thread_local ny_export_source_memo_t *g_export_source_memo;
+static _Thread_local size_t g_export_source_memo_cap, g_export_source_memo_len;
+static _Thread_local const codegen_t *g_export_source_memo_cg;
+static _Thread_local size_t g_export_source_memo_extra_len = SIZE_MAX;
+static _Thread_local size_t g_export_source_memo_fun_len = SIZE_MAX;
+static _Thread_local size_t g_export_source_memo_global_len = SIZE_MAX;
+
+static void ny_export_source_memo_reset(void) {
+  for (size_t i = 0; i < g_export_source_memo_cap; ++i) {
+    free(g_export_source_memo[i].source);
+    free(g_export_source_memo[i].resolved);
+  }
+  free(g_export_source_memo);
+  g_export_source_memo = NULL;
+  g_export_source_memo_cap = 0;
+  g_export_source_memo_len = 0;
+  g_export_source_memo_cg = NULL;
+  g_export_source_memo_extra_len = SIZE_MAX;
+  g_export_source_memo_fun_len = SIZE_MAX;
+  g_export_source_memo_global_len = SIZE_MAX;
+}
+
+static bool ny_export_source_memo_disabled(void) {
+  static _Atomic int disabled = -1;
+  return ny_env_flag_cached(&disabled, "NYTRIX_NO_EXPORT_SOURCE_MEMO", false);
+}
+
+static uint64_t ny_export_source_memo_hash(const codegen_t *cg,
+                                           const char *source) {
+  uint64_t h = ny_hash64_fast_cstr(source);
+  h = ny_module_mix64(h, (uint64_t)(uintptr_t)cg);
+  h ^= (uint64_t)cg->extra_progs.len * 1099511628211ULL;
+  h ^= (uint64_t)cg->fun_sigs.len * 1099511628211ULL;
+  h ^= (uint64_t)cg->global_vars.len * 1099511628211ULL;
+  return h ? h : 1;
+}
+
+static bool ny_export_source_memo_grow(void) {
+  size_t cap = g_export_source_memo_cap ? g_export_source_memo_cap * 2 : 2048;
+  ny_export_source_memo_t *t = calloc(cap, sizeof(*t));
+  if (!t)
+    return false;
+  for (size_t i = 0; i < g_export_source_memo_cap; ++i) {
+    ny_export_source_memo_t *e = &g_export_source_memo[i];
+    if (!e->hash)
+      continue;
+    size_t at = (size_t)(e->hash & (cap - 1));
+    while (t[at].hash)
+      at = (at + 1) & (cap - 1);
+    t[at] = *e;
+  }
+  free(g_export_source_memo);
+  g_export_source_memo = t;
+  g_export_source_memo_cap = cap;
+  return true;
+}
+
+static const char *ny_resolve_export_source(codegen_t *cg, const char *source,
+                                            char *out, size_t out_cap,
+                                            int depth) {
+  if (!cg || !source || !*source || !out || out_cap == 0 || depth > 16)
+    return source;
+  if (depth != 0 || ny_export_source_memo_disabled())
+    return ny_resolve_export_source_uncached(cg, source, out, out_cap, depth);
+  if (g_export_source_memo_cg != cg) {
+    ny_export_source_memo_reset();
+    g_export_source_memo_cg = cg;
+    g_export_source_memo_extra_len = cg->extra_progs.len;
+    g_export_source_memo_fun_len = cg->fun_sigs.len;
+    g_export_source_memo_global_len = cg->global_vars.len;
+  } else if (g_export_source_memo_extra_len != cg->extra_progs.len ||
+             g_export_source_memo_fun_len != cg->fun_sigs.len ||
+             g_export_source_memo_global_len != cg->global_vars.len) {
+    return ny_resolve_export_source_uncached(cg, source, out, out_cap, depth);
+  }
+  uint64_t h = ny_export_source_memo_hash(cg, source);
+  if ((g_export_source_memo_len + 1) * 10 >= g_export_source_memo_cap * 7 &&
+      !ny_export_source_memo_grow())
+    return ny_resolve_export_source_uncached(cg, source, out, out_cap, depth);
+  size_t mask = g_export_source_memo_cap - 1;
+  size_t at = (size_t)(h & mask);
+  while (g_export_source_memo[at].hash) {
+    ny_export_source_memo_t *e = &g_export_source_memo[at];
+    if (e->hash == h && e->cg == cg && strcmp(e->source, source) == 0) {
+      if (!e->resolved)
+        return source;
+      size_t len = strlen(e->resolved);
+      if (len >= out_cap)
+        return ny_resolve_export_source_uncached(cg, source, out, out_cap,
+                                                 depth);
+      memcpy(out, e->resolved, len + 1);
+      return out;
+    }
+    at = (at + 1) & mask;
+  }
+  const char *res = ny_resolve_export_source_uncached(cg, source, out, out_cap,
+                                                      depth);
+  char *key = ny_strdup(source);
+  char *val = (res == out) ? ny_strdup(out) : NULL;
+  if (!key || (res == out && !val)) {
+    free(key);
+    free(val);
+    return res;
+  }
+  g_export_source_memo[at] = (ny_export_source_memo_t){
+      .hash = h,
+      .cg = cg,
+      .extra_len = cg->extra_progs.len,
+      .fun_len = cg->fun_sigs.len,
+      .global_len = cg->global_vars.len,
+      .source = key,
+      .resolved = val};
+  g_export_source_memo_len++;
+  return res;
+}
+
 static bool ny_copy_module_path(char *out, size_t out_cap, const char *path) {
   if (!out || out_cap == 0 || !path || !*path)
     return false;
-  int nw = snprintf(out, out_cap, "%s", path);
-  return nw > 0 && (size_t)nw < out_cap;
+  size_t len = strlen(path);
+  if (len >= out_cap)
+    return false;
+  memcpy(out, path, len + 1u);
+  return true;
 }
 
 static bool ny_copy_function_path(char *out, size_t out_cap, const char *path) {

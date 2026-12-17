@@ -827,7 +827,7 @@ struct codegen_t {
 };
 
 void codegen_init(codegen_t *cg, program_t *prog, arena_t *arena,
-                  const char *name);
+                  const char *name, bool skip_llvm_setup);
 void codegen_init_with_context(codegen_t *cg, program_t *prog, arena_t *arena,
                                LLVMModuleRef mod, LLVMContextRef ctx,
                                LLVMBuilderRef builder);

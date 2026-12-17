@@ -276,7 +276,7 @@ void codegen_init_with_context(codegen_t *cg, program_t *prog,
 }
 
 void codegen_init(codegen_t *cg, program_t *prog, struct arena_t *arena,
-                  const char *name) {
+                   const char *name, bool skip_llvm_setup) {
   memset(cg, 0, sizeof(codegen_t));
   cg->prog = prog;
   cg->arena = arena;
@@ -336,8 +336,10 @@ void codegen_init(codegen_t *cg, program_t *prog, struct arena_t *arena,
   vec_init(&cg->ffi.defines);
   ny_cg_init_types(cg);
   ny_cg_init_options(cg);
-  add_builtins(cg);
-  LLVMAddGlobal(cg->module, cg->type_i64, "__NYTRIX__");
+  if (!skip_llvm_setup) {
+    add_builtins(cg);
+    LLVMAddGlobal(cg->module, cg->type_i64, "__NYTRIX__");
+  }
 
   cg->opt_enabled = cg->debug_opt_level > 0 ||
                     ny_env_enabled("NYTRIX_ENABLE_OPTIMIZE") ||

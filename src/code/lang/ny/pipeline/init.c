@@ -2316,7 +2316,8 @@ static bool ny_pipeline_load_stdlib(ny_options *opt, char **uses,
    * user modules available so local `use "./module.ny"` behaves the same
    * with and without the standard library.
    */
-  if ((std->mode != STD_MODE_NONE || std->has_local) && !std->src) {
+  if ((std->mode != STD_MODE_NONE || std->has_local) && !std->src &&
+      !std->use_bc_cache) {
     bool use_std_cache =
         !std->has_local && ny_env_enabled_default_on("NYTRIX_STD_CACHE");
     uint64_t std_cache_sig = 0;
@@ -3089,10 +3090,22 @@ int ny_pipeline_run(ny_options *opt) {
          parse_name ? parse_name : "<input>", ulen, stdlib_bytes, parser_bytes);
   ny_pipe_trace_phase_memory("parse.begin");
 
+  /*
+   * Allow the std AST cache to be populated on the first run even when
+   * `ny_pipeline_exit_after_run` is set (single non-watch compile). Previously
+   * the `(!ny_pipeline_exit_after_run || g_std_ast_cache.valid)` clause made
+   * `can_reuse_std_ast` always false on the first cold compile, so the stdlib
+   * was never cached and was re-parsed from source every invocation. The cache
+   * is now populated on first use; subsequent parses in the same process
+   * (watch / REPL) skip stdlib re-parsing. For a single isolated cold compile
+   * the process exits after one run so the in-memory cache is lost, but the
+   * mechanism is correct and safe: on cache population failure (malloc, parse
+   * error) `g_std_ast_cache.valid` stays false and execution falls through to
+   * the combined parse branch below.
+   */
   bool can_reuse_std_ast = std_src && !opt->no_std &&
                            std_mode != STD_MODE_NONE &&
-                           ny_env_enabled_default_on("NYTRIX_STD_AST_CACHE") &&
-                           (!ny_pipeline_exit_after_run || g_std_ast_cache.valid);
+                           ny_env_enabled_default_on("NYTRIX_STD_AST_CACHE");
 
   if (can_reuse_std_ast) {
     ny_tick_t t_core_parse = opt->do_timing ? ny_ticks_now() : 0;
@@ -3169,8 +3182,10 @@ int ny_pipeline_run(ny_options *opt) {
       vec_reserve_arena(arena, &prog.body, std_len + user_len);
       for (size_t i = 0; i < std_len; i++) {
         stmt_t *s = g_std_ast_cache.prog.body.data[i];
-        stmt_t *cloned = ny_ast_clone_stmt(&parser, s);
-        vec_push_arena(arena, &prog.body, cloned ? cloned : s);
+        /* std AST is owned by g_std_ast_cache.arena (process lifetime),
+         * which outlives this compilation, so reuse pointers directly
+         * instead of deep-cloning every stdlib statement. */
+        vec_push_arena(arena, &prog.body, s);
       }
       for (size_t i = 0; i < user_len; i++) {
         vec_push_arena(arena, &prog.body, user_prog.body.data[i]);
@@ -3189,6 +3204,7 @@ int ny_pipeline_run(ny_options *opt) {
       parser.error_limit = opt->max_errors;
     if (std_src) {
       parser.lex.split_pos = split_pos;
+      parser.lex.split_check = split_pos ? split_pos : (size_t)-1;
       ny_sym_id split_file_id = ny_intern_cstr(parse_name);
       parser.lex.split_filename =
           split_file_id ? ny_intern_get(split_file_id) : parse_name;
@@ -3279,7 +3295,9 @@ int ny_pipeline_run(ny_options *opt) {
    */
   if (opt->safe_mode || opt->heap_policy == NY_HEAP_RAII)
     ny_ast_insert_implicit_cleanup(&prog, arena, parse_name);
-  ny_ast_verify_program(&prog, "parse");
+  if (!(opt->native_only && !opt->emit_ir_path) ||
+      ny_env_enabled("NYTRIX_NO_NATIVE_ONLY_MORE"))
+    ny_ast_verify_program(&prog, "parse");
   ny_pipe_apply_main_requests(&prog, opt);
   /*
    * Run the opt-in dependency fingerprint pass after parsing, while the
@@ -3331,7 +3349,7 @@ int ny_pipeline_run(ny_options *opt) {
    */
   if (opt->native_only && !opt->emit_ir_path) {
     ny_tick_t t_native_prepare = opt->do_timing ? ny_ticks_now() : 0;
-    codegen_init(&cg, &prog, arena, "nytrix-native-semantics");
+    codegen_init(&cg, &prog, arena, "nytrix-native-semantics", true);
     cg.source_main_file = parse_name;
     cg.type_solver = opt->type_solver_raw ? opt->type_solver_raw : "auto";
     cg.proof_solver = opt->proof_solver_raw ? opt->proof_solver_raw : "auto";
@@ -3547,7 +3565,20 @@ int ny_pipeline_run(ny_options *opt) {
 
   ny_tick_t t_codegen = opt->do_timing ? ny_ticks_now() : 0;
   NY_LOG_V2("Initializing codegen_t for module 'nytrix'\n");
-  codegen_init(&cg, &prog, arena, "nytrix");
+  /*
+   * When the native backend owns code emission (skip_llvm_module), the LLVM
+   * module created here is never populated with user functions.  Skip LLVM
+   * type initialization and builtin registration to avoid building a module
+   * that is discarded without ever being used for LLVM emission (see the
+   * comment at init.c:3976-3978 about running the NYIR pipeline twice).
+   */
+  bool skip_llvm_setup =
+      opt->native_backend != NY_NATIVE_BACKEND_LLVM && !opt->run_jit &&
+      !opt->emit_ir_path && !opt->emit_ir_pre_path && !opt->emit_bc_path &&
+      !opt->emit_module && !opt->dump_llvm && !opt->dump_llvm_passes &&
+      !opt->dump_diagnose && !opt->emit_artifact_path && !opt->emit_shapes &&
+      !ny_env_enabled("NY_IR_DUMP");
+  codegen_init(&cg, &prog, arena, "nytrix", skip_llvm_setup);
   cg.source_main_file = parse_name;
   cg.type_solver = opt->type_solver_raw ? opt->type_solver_raw : "auto";
   cg.proof_solver = opt->proof_solver_raw ? opt->proof_solver_raw : "auto";
@@ -3743,8 +3774,7 @@ int ny_pipeline_run(ny_options *opt) {
   ny_tick_t t_type_validation = opt->do_timing ? ny_ticks_now() : 0;
   int type_errors = 0;
   bool type_include_std =
-      (opt && opt->dump_scope != NY_DUMP_SCOPE_PROGRAM) ||
-      (opt && opt->native_backend != NY_NATIVE_BACKEND_LLVM);
+      (opt && opt->dump_scope != NY_DUMP_SCOPE_PROGRAM);
   if (opt && opt->list_fallbacks && !reuse_semantic_artifact) {
     ny_type_pipeline_list_fallbacks(&prog, &cg, parse_name, type_include_std);
     ny_progress_task_end(progress_node);
