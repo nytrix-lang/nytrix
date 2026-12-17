@@ -2316,8 +2316,7 @@ static bool ny_pipeline_load_stdlib(ny_options *opt, char **uses,
    * user modules available so local `use "./module.ny"` behaves the same
    * with and without the standard library.
    */
-  if ((std->mode != STD_MODE_NONE || std->has_local) && !std->src &&
-      !std->use_bc_cache) {
+  if ((std->mode != STD_MODE_NONE || std->has_local) && !std->src) {
     bool use_std_cache =
         !std->has_local && ny_env_enabled_default_on("NYTRIX_STD_CACHE");
     uint64_t std_cache_sig = 0;
