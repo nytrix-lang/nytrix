@@ -7,7 +7,7 @@ layout(set=1, binding=0, std140) uniform SceneBlock {
   vec4 targets ;         // texture indices + 1, contact strength, emissive bloom
   vec4 sun ;             // direction toward source, intensity (-1 preserves file lights)
   vec4 sunColor ;        // RGB, overcast override
-  vec4 probes ;          // opaque radiance index + 1, reserved
+  vec4 probes ;          // opaque radiance index + 1, bounce gain, SSR enabled, view radius
 } scene ;
 
 const vec3 OVERCAST_RADIANCE = vec3(0.49,0.57,0.60) ;

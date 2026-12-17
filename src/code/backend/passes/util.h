@@ -28,7 +28,7 @@ static inline bool nyr_op_has_single_memory_address(nyr_op_t op) {
   }
 }
 
-/* Linear label -> block lookup shared by analysis passes.  Returns false for
+/* Indexed label -> block lookup shared by analysis passes. Returns false for
  * unknown labels or a null config and stores the block through out_block
  * when one is requested. */
 bool nyr_cfg_block_for_label(const nyr_cfg_t *cfg, int64_t label,
@@ -164,6 +164,8 @@ bool nyr_analyze_local_escapes(const nyr_func_t *f,
 
 /* Function-level queries used by the optimization pipeline. */
 bool nyr_has_control_flow(const nyr_func_t *f);
+/* Conservative prefilter; callers requiring proof must use nyr_has_loop. */
+bool nyr_may_have_loop(const nyr_func_t *f);
 bool nyr_has_loop(const nyr_func_t *f);
 bool nyr_has_local_mem(const nyr_func_t *f);
 /* SSA def index shared by loop/vectorizer passes. */

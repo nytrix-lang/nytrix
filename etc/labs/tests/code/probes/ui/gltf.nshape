@@ -197,7 +197,7 @@ for exhibit in [
    assert(paths.get(exhibit,"")==path, "missing exhibit " + exhibit)
    assert(catalog.gltf_catalog_resolve(stock,exhibit)==path, "wrong named asset " + exhibit)
 }
-assert(!names.contains("Meridian-Humanoid") && !names.contains("Meridian-Servo"), "archive rigs stay outside the engine catalog")
+assert(!names.contains("Prism-Humanoid") && !names.contains("Prism-Servo"), "archive rigs stay outside the engine catalog")
 assert(names.contains("Triangle"), "catalog discovers glTF fixture")
 assert(paths.get("Triangle", "") == "etc/assets/models/test/Triangle.gltf", "catalog retains model path")
 print("UI-GLTF-CATALOG-OK")

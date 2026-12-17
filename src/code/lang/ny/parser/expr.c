@@ -10,6 +10,16 @@
 #include <limits.h>
 #include <stdint.h>
 
+static inline bool expr_ast_build_fast(void) {
+  static _Atomic int no_ast_build_fast = -1;
+  return !ny_env_flag_cached(&no_ast_build_fast, "NYTRIX_NO_AST_BUILD_FAST", false);
+}
+
+static inline bool expr_binop_dedup_enabled(void) {
+  static _Atomic int no_ast_name_dedup = -1;
+  return !ny_env_flag_cached(&no_ast_name_dedup, "NYTRIX_NO_AST_NAME_DEDUP", false);
+}
+
 static bool suffix_eq(const char *s, size_t len, const char *lit) {
   size_t llen = strlen(lit);
   if (len != llen)
@@ -384,12 +394,12 @@ static bool expr_is_type_like_ident(expr_t *e) {
 static bool expr_lbrace_starts_named_fields(parser_t *p) {
   if (!p || p->cur.kind != NY_T_LBRACE)
     return false;
-  parser_t scan = *p;
-  parser_advance(&scan);
-  if (scan.cur.kind != NY_T_IDENT && scan.cur.kind != NY_T_STRING)
+  lexer_t lx = p->lex;
+  token_t tok = lexer_next(&lx);
+  if (tok.kind != NY_T_IDENT && tok.kind != NY_T_STRING)
     return false;
-  parser_advance(&scan);
-  return scan.cur.kind == NY_T_COLON;
+  tok = lexer_next(&lx);
+  return tok.kind == NY_T_COLON;
 }
 
 static void expr_skip_balanced_brace(parser_t *p) {
@@ -472,7 +482,7 @@ static bool parse_numeric_suffix(const char *s, size_t len, size_t *num_len,
 
 static char *numeric_literal_value_buf(parser_t *p, const char *s, size_t len,
                                        size_t *out_len) {
-  char *out = arena_alloc(p->arena, len + 1);
+  char *out = arena_alloc_uninit(p->arena, len + 1);
   size_t at = 0;
   for (size_t i = 0; i < len; i++) {
     if (s[i] != '_')
@@ -584,7 +594,7 @@ static bool parse_type_name(parser_t *p, char **out_name) {
     len = owner_len;
   }
   size_t total = nullable_depth + ptr_depth + len;
-  char *out = arena_alloc(p->arena, total + 1);
+  char *out = arena_alloc_uninit(p->arena, total + 1);
   size_t at = 0;
   for (size_t i = 0; i < nullable_depth; i++)
     out[at++] = '?';
@@ -660,7 +670,7 @@ static const char *expr_parse_type_ref(parser_t *p, const char *err_msg) {
       if (!proof_type)
         return NULL;
       size_t total = nullable_depth + ptr_depth + strlen(proof_type);
-      char *out = arena_alloc(p->arena, total + 1);
+      char *out = arena_alloc_uninit(p->arena, total + 1);
       size_t at = 0;
       for (size_t i = 0; i < nullable_depth; i++)
         out[at++] = '?';
@@ -739,7 +749,7 @@ static const char *expr_parse_type_ref(parser_t *p, const char *err_msg) {
     buf = generic;
   }
   size_t total = nullable_depth + ptr_depth + len;
-  char *out = arena_alloc(p->arena, total + 1);
+  char *out = arena_alloc_uninit(p->arena, total + 1);
   size_t at = 0;
   for (size_t i = 0; i < nullable_depth; i++)
     out[at++] = '?';
@@ -804,7 +814,7 @@ static const char *decode_fstring_part(parser_t *p, const char *s, size_t len,
 
 static char *decode_fstring_expr(parser_t *p, const char *s, size_t len,
                                  char quote) {
-  char *out = arena_alloc(p->arena, len + 1);
+  char *out = arena_alloc_uninit(p->arena, len + 1);
   if (!out)
     return NULL;
   size_t j = 0;
@@ -1139,7 +1149,7 @@ static void parse_call_arg_list(parser_t *p, ny_call_arg_list *args,
     if (p->cur.kind == NY_T_IDENT) {
       token_t next = parser_peek(p);
       if (next.kind == NY_T_ASSIGN || next.kind == NY_T_COLON) {
-        arg.name = arena_strndup(p->arena, p->cur.lexeme, p->cur.len);
+        arg.name = parser_intern_tok(p, p->cur);
         parser_advance(p);
         parser_advance(p);
         arg.val = p_parse_expr(p, 0);
@@ -1377,7 +1387,7 @@ static expr_t *parse_primary(parser_t *p) {
       parser_advance(p);
       parser_advance(p);
       size_t n = 1 + (size_t)next.len;
-      char *name = arena_alloc(p->arena, n + 1);
+      char *name = arena_alloc_uninit(p->arena, n + 1);
       name[0] = '?';
       memcpy(name + 1, next.lexeme, (size_t)next.len);
       name[n] = '\0';
@@ -1540,7 +1550,7 @@ static expr_t *parse_primary(parser_t *p) {
       return lit;
     }
     expr_t *id = expr_new(p->arena, NY_E_IDENT, tok);
-    id->as.ident.name = parser_intern_hash(p, tok.lexeme, tok.len, tok.hash);
+    id->as.ident.name = parser_intern_tok(p, tok);
     id->as.ident.sym_id = tok.sym_id;
     id->as.ident.hash = tok.hash;
     id->as.ident.syntax_ctx = p->current_syntax_ctx;
@@ -1701,8 +1711,7 @@ static expr_t *parse_primary(parser_t *p) {
       return NULL;
     }
     expr_t *e = expr_new(p->arena, NY_E_INFERRED_MEMBER, tok);
-    e->as.inferred_member.name =
-        arena_strndup(p->arena, p->cur.lexeme, p->cur.len);
+    e->as.inferred_member.name = parser_intern_tok(p, p->cur);
     parser_advance(p);
     return e;
   }
@@ -1994,7 +2003,9 @@ static expr_t *parse_postfix(parser_t *p) {
         return expr;
       }
       token_t id_tok = p->cur;
-      char *name = arena_strndup(p->arena, id_tok.lexeme, id_tok.len);
+      const char *name = expr_ast_build_fast()
+                             ? parser_intern_tok(p, id_tok)
+                             : arena_strndup(p->arena, id_tok.lexeme, id_tok.len);
       parser_advance(p);
       /*
        * A '(' starting the next line begins a new statement, not a call on
@@ -2025,7 +2036,9 @@ static expr_t *parse_postfix(parser_t *p) {
         return expr;
       }
       token_t id_tok = p->cur;
-      char *name = arena_strndup(p->arena, id_tok.lexeme, id_tok.len);
+      const char *name = expr_ast_build_fast()
+                             ? parser_intern_tok(p, id_tok)
+                             : arena_strndup(p->arena, id_tok.lexeme, id_tok.len);
       parser_advance(p);
 
       expr_t *target = expr;
@@ -2290,12 +2303,12 @@ static expr_t *parse_expr_impl(parser_t *p, int prec) {
        * A proof type ends in `> name`, `> )`, `> {`, or `> =`.  Looking two
        * tokens ahead keeps ordinary `left > right` comparisons intact.
        */
-      parser_t look = *p;
-      parser_advance(&look);
-      token_kind after = look.cur.kind;
+      lexer_t look = p->lex;
+      token_t look_tok = lexer_next(&look);
+      token_kind after = look_tok.kind;
       if (after == NY_T_IDENT) {
-        parser_advance(&look);
-        after = look.cur.kind;
+        look_tok = lexer_next(&look);
+        after = look_tok.kind;
       }
       if (after == NY_T_COMMA || after == NY_T_RPAREN || after == NY_T_LBRACE ||
           after == NY_T_ASSIGN || after == NY_T_ARROW)
@@ -2326,7 +2339,9 @@ static expr_t *parse_expr_impl(parser_t *p, int prec) {
           return left;
         }
         token_t id_tok = p->cur;
-        char *name = arena_strndup(p->arena, id_tok.lexeme, id_tok.len);
+        const char *name = expr_ast_build_fast()
+                               ? parser_intern_tok(p, id_tok)
+                               : arena_strndup(p->arena, id_tok.lexeme, id_tok.len);
         parser_advance(p);
         if (p->cur.kind == NY_T_LPAREN) {
           parser_advance(p);
@@ -2396,8 +2411,10 @@ static expr_t *parse_expr_impl(parser_t *p, int prec) {
       left = bin;
     } else {
       expr_t *bin = expr_new(p->arena, NY_E_BINARY, op);
-      bin->as.binary.op = op.kind == NY_T_POW || op.kind == NY_T_BITXOR
+      bin->as.binary.op = (op.kind == NY_T_POW || op.kind == NY_T_BITXOR)
                               ? parser_token_name(op.kind)
+                          : expr_binop_dedup_enabled()
+                              ? parser_intern_fast(p, op.lexeme, op.len)
                               : arena_strndup(p->arena, op.lexeme, op.len);
       bin->as.binary.left = left;
       bin->as.binary.right = right;

@@ -12,6 +12,7 @@ use core.os.ui.render.viewer.files.tree as tree
 use core.os.ui.render.viewer.files.selection as sel
 
 fn busy(dict s) bool { s.get("editJob", {}).len > 0 }
+
 fn reviewing(dict s) bool { s.get("review", {}).len > 0 }
 
 fn _note(dict s, str message, bool error=false) {

@@ -10,14 +10,26 @@
 #include <ctype.h>
 #include <stdbool.h>
 #include <string.h>
+#if defined(__AVX2__)
+#include <immintrin.h>
+#elif defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 static const uint8_t ny_lex_table[256] = {
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 1, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0, 0, 0, 0, 0, 0, 0, 2,
     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
     2, 2, 2, 0, 0, 0, 0, 2, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0};
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+};
 
 static void lexer_set_module_identity(lexer_t *lx) {
   if (!lx)
@@ -25,20 +37,52 @@ static void lexer_set_module_identity(lexer_t *lx) {
   lx->module_id = ny_std_find_module_id_by_path(lx->filename);
   lx->module_features = lx->filename && *lx->filename ? NY_MODULE_FEATURE_USER
                                                       : NY_MODULE_FEATURE_NONE;
-  for (size_t i = 0;
-       lx->module_id != NY_MODULE_ID_UNKNOWN && i < ny_std_module_count();
-       ++i) {
-    if (ny_std_module_id(i) == lx->module_id) {
-      lx->module_features = ny_std_module_features(i);
-      break;
-    }
+  if (lx->module_id != NY_MODULE_ID_UNKNOWN) {
+    uint32_t features = ny_std_module_features_by_id(lx->module_id);
+    if (features != NY_MODULE_FEATURE_NONE)
+      lx->module_features = features;
   }
 }
 
 #define IS_SPACE(c) (ny_lex_table[(uint8_t)(c)] & 1)
+#define IS_HSPACE(c) (ny_lex_table[(uint8_t)(c)] & 8)
 #define IS_ALPHA(c) (ny_lex_table[(uint8_t)(c)] & 2)
 #define IS_DIGIT(c) (ny_lex_table[(uint8_t)(c)] & 4)
 #define IS_ALNUM(c) (ny_lex_table[(uint8_t)(c)] & 6)
+
+static inline bool ny_lexer_scan_fast_enabled(void) {
+  static int cached = -1;
+  if (__builtin_expect(cached < 0, 0))
+    cached = ny_env_enabled("NYTRIX_NO_LEXER_SCAN_FAST") ? 0 : 1;
+  return cached != 0;
+}
+
+static inline bool ny_lexer_loop_fast_enabled(void) {
+  static int cached = -1;
+  if (__builtin_expect(cached < 0, 0))
+    cached = ny_env_enabled("NYTRIX_NO_LEXER_LOOP_FAST") ? 0 : 1;
+  return cached != 0;
+}
+
+static inline uint64_t ny_kw_pack8(const char *s, size_t len) {
+  uint64_t v = 0;
+  memcpy(&v, s, len);
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && \
+    (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+  v = __builtin_bswap64(v);
+#endif
+  return v;
+}
+
+static inline uint64_t ny_kw_lit8(const char lit[8], size_t len) {
+  uint64_t v = 0;
+  memcpy(&v, lit, len);
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && \
+    (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+  v = __builtin_bswap64(v);
+#endif
+  return v;
+}
 
 static token_t make_token(lexer_t *lx, token_kind kind, size_t start);
 static void lexer_error(lexer_t *lx, size_t start, const char *msg,
@@ -93,11 +137,54 @@ static bool ny_lex_utf8(const unsigned char *p, size_t n, uint32_t *out,
   return true;
 }
 
-static inline bool ny_is_alnum8(const unsigned char *p) {
-  return (ny_lex_table[p[0]] & 6) && (ny_lex_table[p[1]] & 6) &&
-         (ny_lex_table[p[2]] & 6) && (ny_lex_table[p[3]] & 6) &&
-         (ny_lex_table[p[4]] & 6) && (ny_lex_table[p[5]] & 6) &&
-         (ny_lex_table[p[6]] & 6) && (ny_lex_table[p[7]] & 6);
+static __attribute__((noinline)) const unsigned char *ny_scan_ident_ascii(
+    const unsigned char *p, const unsigned char *end) {
+#if defined(__AVX2__)
+  const __m256i lo_a = _mm256_set1_epi8('a' - 1);
+  const __m256i hi_z = _mm256_set1_epi8('z' + 1);
+  const __m256i lo_0 = _mm256_set1_epi8('0' - 1);
+  const __m256i hi_9 = _mm256_set1_epi8('9' + 1);
+  const __m256i us = _mm256_set1_epi8('_');
+  const __m256i bit20 = _mm256_set1_epi8(0x20);
+  while (p + 32 <= end) {
+    __m256i v = _mm256_loadu_si256((const __m256i *)p);
+    __m256i lower = _mm256_or_si256(v, bit20);
+    __m256i alpha = _mm256_and_si256(_mm256_cmpgt_epi8(lower, lo_a),
+                                     _mm256_cmpgt_epi8(hi_z, lower));
+    __m256i digit = _mm256_and_si256(_mm256_cmpgt_epi8(v, lo_0),
+                                     _mm256_cmpgt_epi8(hi_9, v));
+    __m256i under = _mm256_cmpeq_epi8(v, us);
+    __m256i alnum = _mm256_or_si256(_mm256_or_si256(alpha, digit), under);
+    unsigned mask = (unsigned)_mm256_movemask_epi8(alnum);
+    if (mask != 0xFFFFFFFFu)
+      return p + __builtin_ctz(~mask);
+    p += 32;
+  }
+#elif defined(__SSE2__)
+  const __m128i lo_a = _mm_set1_epi8('a' - 1);
+  const __m128i hi_z = _mm_set1_epi8('z' + 1);
+  const __m128i lo_0 = _mm_set1_epi8('0' - 1);
+  const __m128i hi_9 = _mm_set1_epi8('9' + 1);
+  const __m128i us = _mm_set1_epi8('_');
+  const __m128i bit20 = _mm_set1_epi8(0x20);
+  while (p + 16 <= end) {
+    __m128i v = _mm_loadu_si128((const __m128i *)p);
+    __m128i lower = _mm_or_si128(v, bit20);
+    __m128i alpha = _mm_and_si128(_mm_cmpgt_epi8(lower, lo_a),
+                                  _mm_cmpgt_epi8(hi_z, lower));
+    __m128i digit = _mm_and_si128(_mm_cmpgt_epi8(v, lo_0),
+                                  _mm_cmpgt_epi8(hi_9, v));
+    __m128i under = _mm_cmpeq_epi8(v, us);
+    __m128i alnum = _mm_or_si128(_mm_or_si128(alpha, digit), under);
+    unsigned mask = (unsigned)_mm_movemask_epi8(alnum) & 0xFFFFu;
+    if (mask != 0xFFFFu)
+      return p + __builtin_ctz(~mask & 0xFFFFu);
+    p += 16;
+  }
+#endif
+  while (p < end && IS_ALNUM(*p))
+    p++;
+  return p;
 }
 
 static inline bool ny_is_digit8(const unsigned char *p) {
@@ -120,21 +207,50 @@ static inline bool ny_is_bindigit(char c) { return c == '0' || c == '1'; }
 
 static inline bool ny_is_octdigit(char c) { return c >= '0' && c <= '7'; }
 
-static inline bool ny_is_xdigit(char c) { return isxdigit((unsigned char)c); }
+static inline bool ny_is_xdigit(char c) {
+  unsigned char u = (unsigned char)c;
+  unsigned char lo = (unsigned char)(u | 0x20u);
+  return (u >= '0' && u <= '9') || (lo >= 'a' && lo <= 'f');
+}
 
-static token_t lex_radix_number(lexer_t *lx, size_t start, bool (*digit)(char),
-                                bool require_digit, const char *err,
-                                const char *hint) {
+static token_t lex_radix_number_kind(lexer_t *lx, size_t start, int radix_kind,
+                                     bool require_digit, const char *err,
+                                     const char *hint) {
   const char *src = lx->src;
   lx->pos++;
   lx->col++;
-  if (require_digit && !digit(src[lx->pos])) {
+  bool (*digit_fn)(char) = (radix_kind == 16)   ? ny_is_xdigit
+                           : (radix_kind == 2) ? ny_is_bindigit
+                                               : ny_is_octdigit;
+  if (require_digit && !digit_fn(src[lx->pos])) {
     lexer_error(lx, start, err, hint);
     return make_token(lx, NY_T_ERROR, start);
   }
-  while (digit(src[lx->pos]) || ny_digit_sep_before(src, lx->pos, digit)) {
-    lx->pos++;
-    lx->col++;
+  if (ny_lexer_loop_fast_enabled()) {
+    size_t pos = lx->pos;
+    if (radix_kind == 16) {
+      while (ny_is_xdigit(src[pos]) ||
+             (src[pos] == '_' && ny_is_xdigit(src[pos + 1])))
+        pos++;
+    } else if (radix_kind == 2) {
+      while (ny_is_bindigit(src[pos]) ||
+             (src[pos] == '_' && ny_is_bindigit(src[pos + 1])))
+        pos++;
+    } else {
+      while (ny_is_octdigit(src[pos]) ||
+             (src[pos] == '_' && ny_is_octdigit(src[pos + 1])))
+        pos++;
+    }
+    if (pos != lx->pos) {
+      lx->col += (int)(pos - lx->pos);
+      lx->pos = pos;
+    }
+  } else {
+    while (digit_fn(src[lx->pos]) ||
+           ny_digit_sep_before(src, lx->pos, digit_fn)) {
+      lx->pos++;
+      lx->col++;
+    }
   }
   lex_number_suffix_digits(lx, false);
   token_t tok = make_token(lx, NY_T_NUMBER, start);
@@ -144,15 +260,20 @@ static token_t lex_radix_number(lexer_t *lx, size_t start, bool (*digit)(char),
 
 static void lex_decimal_digits(lexer_t *lx) {
   const char *src = lx->src;
-  const unsigned char *end = (const unsigned char *)(src + lx->len);
-  while ((const unsigned char *)(src + lx->pos) + 8 <= end &&
-         ny_is_digit8((const unsigned char *)(src + lx->pos))) {
-    lx->pos += 8;
-    lx->col += 8;
+  size_t pos = lx->pos;
+  if (ny_lexer_loop_fast_enabled()) {
+    const unsigned char *end = (const unsigned char *)(src + lx->len);
+    while ((const unsigned char *)(src + pos) + 8 <= end &&
+           ny_is_digit8((const unsigned char *)(src + pos))) {
+      pos += 8;
+    }
   }
-  while (IS_DIGIT(src[lx->pos]) || ny_digit_sep_before_digit(src, lx->pos)) {
-    lx->pos++;
-    lx->col++;
+  while (IS_DIGIT(src[pos]) || (src[pos] == '_' && IS_DIGIT(src[pos + 1]))) {
+    pos++;
+  }
+  if (pos != lx->pos) {
+    lx->col += (int)(pos - lx->pos);
+    lx->pos = pos;
   }
 }
 
@@ -212,6 +333,7 @@ void lexer_init(lexer_t *lx, const char *src, const char *filename) {
   lx->real_line = 1;
   lx->col = 1;
   lx->split_pos = 0;
+  lx->split_check = (size_t)-1;
   lx->split_filename = NULL;
   lx->skipped_newline = false;
   lx->intern_identifiers = true;
@@ -234,15 +356,20 @@ void lexer_add_module_features(lexer_t *lx, uint32_t features) {
   }
 }
 
-static inline char advance(lexer_t *lx) {
-  if (lx->src[lx->pos] == '\0')
-    return '\0';
-  if (lx->split_pos > 0 && lx->pos == lx->split_pos) {
+static inline void lexer_enter_split(lexer_t *lx) {
+  if (lx->pos == lx->split_check) {
+    lx->split_check = (size_t)-1;
     lx->line = 1;
     lx->col = 1;
     lx->filename = lx->split_filename;
     lexer_set_module_identity(lx);
   }
+}
+
+static inline char advance(lexer_t *lx) {
+  if (lx->src[lx->pos] == '\0')
+    return '\0';
+  lexer_enter_split(lx);
   char c = lx->src[lx->pos++];
   if (c == '\n') {
     lx->line++;
@@ -263,7 +390,8 @@ static char peek_next(lexer_t *lx) {
   return lx->src[lx->pos + 1];
 }
 
-static bool match(lexer_t *lx, char expected) {
+static inline __attribute__((always_inline)) bool match(lexer_t *lx,
+                                                        char expected) {
   if (peek(lx) == expected) {
     advance(lx);
     return true;
@@ -271,7 +399,8 @@ static bool match(lexer_t *lx, char expected) {
   return false;
 }
 
-static token_t make_token(lexer_t *lx, token_kind kind, size_t start) {
+static inline __attribute__((always_inline)) token_t
+make_token(lexer_t *lx, token_kind kind, size_t start) {
   token_t tok;
   tok.kind = kind;
   tok.lexeme = lx->src + start;
@@ -318,22 +447,42 @@ static void lexer_error(lexer_t *lx, size_t start, const char *msg,
 
 static void skip_whitespace(lexer_t *lx) {
   for (;;) {
+    /*
+     * Fast whitespace/comment scans can stop exactly at split_pos, and a
+     * leading newline in user source would otherwise be consumed by the
+     * fast path without ever switching from the stdlib identity to the
+     * user file.
+     */
+    lexer_enter_split(lx);
     char c = peek(lx);
     if (IS_SPACE(c)) {
-      if (c != '\n') {
+      if (c != '\n' && ny_lexer_loop_fast_enabled()) {
         const char *src = lx->src;
         size_t pos = lx->pos;
-        size_t limit = (lx->split_pos > 0 && pos < lx->split_pos)
-                           ? lx->split_pos
-                           : (size_t)-1;
-        while (src[pos] != '\0' && IS_SPACE(src[pos]) && src[pos] != '\n') {
-          if (pos == limit)
-            break;
+        size_t limit = (lx->split_pos > pos) ? lx->split_pos : lx->len;
+        while (pos < limit && IS_HSPACE(src[pos])) {
           pos++;
         }
         if (pos != lx->pos) {
           lx->col += (int)(pos - lx->pos);
           lx->pos = pos;
+          continue;
+        }
+      } else if (c == '\n' && ny_lexer_loop_fast_enabled()) {
+        const char *src = lx->src;
+        size_t pos = lx->pos;
+        size_t limit = (lx->split_pos > pos) ? lx->split_pos : lx->len;
+        size_t nl = 0;
+        while (pos < limit && src[pos] == '\n') {
+          pos++;
+          nl++;
+        }
+        if (nl > 0) {
+          lx->pos = pos;
+          lx->line += (int)nl;
+          lx->real_line += (int)nl;
+          lx->col = 1;
+          lx->skipped_newline = true;
           continue;
         }
       }
@@ -364,8 +513,22 @@ static void skip_whitespace(lexer_t *lx) {
           lexer_error(lx, semi_pos, "unterminated block comment",
                       "close the block comment with '};'");
       } else {
-        while (peek(lx) != '\n' && peek(lx) != '\0')
-          advance(lx);
+        if (ny_lexer_loop_fast_enabled()) {
+          const char *src = lx->src;
+          size_t pos = lx->pos;
+          size_t limit = (lx->split_pos > pos) ? lx->split_pos : lx->len;
+          while (pos < limit && src[pos] != '\n' && src[pos] != '\0')
+            pos++;
+          if (pos != lx->pos) {
+            lx->col += (int)(pos - lx->pos);
+            lx->pos = pos;
+          }
+          if (lx->pos < lx->len && src[lx->pos] == '\n')
+            advance(lx);
+        } else {
+          while (peek(lx) != '\n' && peek(lx) != '\0')
+            advance(lx);
+        }
       }
     } else if (c == '#') {
       size_t start_pos = lx->pos;
@@ -432,6 +595,132 @@ static void skip_whitespace(lexer_t *lx) {
     } else {
       break;
     }
+  }
+}
+
+static token_kind identifier_type_fast(lexer_t *lx, const char *start,
+                                       size_t len) {
+  if (len < 2 || len > 8)
+    return NY_T_IDENT;
+  uint64_t w = ny_kw_pack8(start, len);
+  switch (len) {
+  case 2:
+    if (w == ny_kw_lit8("as", 2)) return NY_T_AS;
+    if (w == ny_kw_lit8("fn", 2)) return NY_T_FN;
+    if (w == ny_kw_lit8("if", 2)) return NY_T_IF;
+    if (w == ny_kw_lit8("in", 2)) return NY_T_IN;
+    return NY_T_IDENT;
+  case 3:
+    if (w == ny_kw_lit8("def", 3)) return NY_T_DEF;
+    if (w == ny_kw_lit8("mut", 3)) return NY_T_MUT;
+    if (w == ny_kw_lit8("nil", 3)) return NY_T_NIL;
+    if (w == ny_kw_lit8("use", 3)) return NY_T_USE;
+    if (w == ny_kw_lit8("for", 3)) return NY_T_FOR;
+    if (w == ny_kw_lit8("try", 3)) return NY_T_TRY;
+    if (w == ny_kw_lit8("del", 3)) return NY_T_DEL;
+    if (w == ny_kw_lit8("asm", 3)) return NY_T_ASM;
+    if (w == ny_kw_lit8("var", 3)) {
+      lexer_error(lx, (size_t)(start - lx->src),
+                  "'var' is not a keyword in Nytrix",
+                  "use 'mut' or 'def' instead");
+      return NY_T_IDENT;
+    }
+    return NY_T_IDENT;
+  case 4:
+    if (w == ny_kw_lit8("else", 4)) return NY_T_ELSE;
+    if (w == ny_kw_lit8("elif", 4)) return NY_T_ELIF;
+    if (w == ny_kw_lit8("enum", 4)) return NY_T_ENUM;
+    if (w == ny_kw_lit8("true", 4)) return NY_T_TRUE;
+    if (w == ny_kw_lit8("none", 4)) return NY_T_NIL;
+    if (w == ny_kw_lit8("goto", 4)) return NY_T_GOTO;
+    if (w == ny_kw_lit8("case", 4)) {
+      lexer_error(lx, (size_t)(start - lx->src),
+                  "'case' is not used in Nytrix", "use 'match' instead");
+      return NY_T_IDENT;
+    }
+    if (w == ny_kw_lit8("NULL", 4)) {
+      lexer_error(lx, (size_t)(start - lx->src),
+                  "'NULL' is not used in Nytrix", "use 'nil' instead");
+      return NY_T_IDENT;
+    }
+    if (w == ny_kw_lit8("void", 4)) {
+      lexer_error(lx, (size_t)(start - lx->src),
+                  "'void' is not used in Nytrix",
+                  "simply omit it or use 'none'");
+      return NY_T_IDENT;
+    }
+    return NY_T_IDENT;
+  case 5:
+    if (w == ny_kw_lit8("break", 5)) return NY_T_BREAK;
+    if (w == ny_kw_lit8("catch", 5)) return NY_T_CATCH;
+    if (w == ny_kw_lit8("defer", 5)) return NY_T_DEFER;
+    if (w == ny_kw_lit8("embed", 5)) return NY_T_EMBED;
+    if (w == ny_kw_lit8("false", 5)) return NY_T_FALSE;
+    if (w == ny_kw_lit8("match", 5)) return NY_T_MATCH;
+    if (w == ny_kw_lit8("while", 5)) return NY_T_WHILE;
+    if (w == ny_kw_lit8("const", 5)) {
+      lexer_error(lx, (size_t)(start - lx->src),
+                  "'const' is not a keyword in Nytrix",
+                  "use 'def' for constants");
+      return NY_T_IDENT;
+    }
+    if (w == ny_kw_lit8("quote", 5)) {
+      if (lx && lx->src && start > lx->src) {
+        const char *b = start - 1;
+        while (b > lx->src && (*b == ' ' || *b == '\t'))
+          b--;
+        char c = *b;
+        char c0 = b > lx->src ? b[-1] : 0;
+        bool comparison = c == '=' && (c0 == '=' || c0 == '!' || c0 == '<' ||
+                                       c0 == '>');
+        if (comparison || c == '<' || c == '>' || c == '&' || c == '|' ||
+            c == '+' || c == '-' || c == '*' || c == '/' || c == '%')
+          return NY_T_IDENT;
+      }
+      const char *q = start + 5;
+      while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')
+        q++;
+      if (*q == '$') {
+        q++;
+        while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')
+          q++;
+      }
+      if (*q == '{')
+        return NY_T_QUOTE;
+      return NY_T_IDENT;
+    }
+    return NY_T_IDENT;
+  case 6:
+    if (w == ny_kw_lit8("extern", 6)) return NY_T_EXTERN;
+    if (w == ny_kw_lit8("layout", 6)) return NY_T_STRUCT;
+    if (w == ny_kw_lit8("module", 6)) return NY_T_MODULE;
+    if (w == ny_kw_lit8("return", 6)) return NY_T_RETURN;
+    if (w == ny_kw_lit8("sizeof", 6)) return NY_T_SIZEOF;
+    if (w == ny_kw_lit8("struct", 6)) return NY_T_STRUCT;
+    if (w == ny_kw_lit8("import", 6)) {
+      lexer_error(lx, (size_t)(start - lx->src),
+                  "'import' is not used in Nytrix", "use 'use' instead");
+      return NY_T_IDENT;
+    }
+    if (w == ny_kw_lit8("lambda", 6)) {
+      lexer_error(lx, (size_t)(start - lx->src),
+                  "'lambda' is not used in Nytrix", "use 'fn' instead");
+      return NY_T_IDENT;
+    }
+    if (w == ny_kw_lit8("printf", 6)) {
+      lexer_error(lx, (size_t)(start - lx->src),
+                  "'printf' is not used in Nytrix", "use 'print' instead");
+      return NY_T_IDENT;
+    }
+    return NY_T_IDENT;
+  case 7:
+    return NY_T_IDENT;
+  case 8:
+    if (w == ny_kw_lit8("continue", 8)) return NY_T_CONTINUE;
+    if (w == ny_kw_lit8("comptime", 8)) return NY_T_COMPTIME;
+    return NY_T_IDENT;
+  default:
+    return NY_T_IDENT;
   }
 }
 
@@ -651,6 +940,115 @@ static token_kind identifier_type(lexer_t *lx, const char *start, size_t len) {
   return NY_T_IDENT;
 }
 
+static size_t lex_scan_string_body(const char *src, size_t pos, size_t limit,
+                                   char quote, int *newlines_out,
+                                   size_t *last_nl_idx_out, bool *saw_nl_out) {
+  int newlines = 0;
+  size_t last_nl_idx = 0;
+  bool saw_nl = false;
+#if defined(__AVX2__)
+  const __m256i v256_q = _mm256_set1_epi8(quote);
+  const __m256i v256_bs = _mm256_set1_epi8('\\');
+  const __m256i v256_nl = _mm256_set1_epi8('\n');
+#endif
+#if defined(__SSE2__)
+  const __m128i v_q = _mm_set1_epi8(quote);
+  const __m128i v_bs = _mm_set1_epi8('\\');
+  const __m128i v_nl = _mm_set1_epi8('\n');
+#endif
+  while (pos < limit) {
+    bool at_special = false;
+#if defined(__AVX2__)
+    while (pos + 32 <= limit) {
+      __m256i v = _mm256_loadu_si256((const __m256i *)(src + pos));
+      __m256i m = _mm256_or_si256(
+          _mm256_cmpeq_epi8(v, v256_q),
+          _mm256_or_si256(_mm256_cmpeq_epi8(v, v256_bs),
+                          _mm256_cmpeq_epi8(v, v256_nl)));
+      unsigned mask = (unsigned)_mm256_movemask_epi8(m);
+      unsigned nl_mask =
+          (unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, v256_nl));
+      if (mask) {
+        unsigned offset = (unsigned)__builtin_ctz(mask);
+        unsigned before = nl_mask & ((1u << offset) - 1u);
+        if (before) {
+          newlines += __builtin_popcount(before);
+          last_nl_idx = pos + (31u - (unsigned)__builtin_clz(before));
+          saw_nl = true;
+        }
+        pos += offset;
+        at_special = true;
+        break;
+      }
+      if (nl_mask) {
+        newlines += __builtin_popcount(nl_mask);
+        last_nl_idx = pos + (31u - (unsigned)__builtin_clz(nl_mask));
+        saw_nl = true;
+      }
+      pos += 32;
+    }
+#endif
+#if defined(__SSE2__)
+    if (!at_special) {
+      while (pos + 16 <= limit) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(src + pos));
+        __m128i m = _mm_or_si128(
+            _mm_cmpeq_epi8(v, v_q),
+            _mm_or_si128(_mm_cmpeq_epi8(v, v_bs),
+                         _mm_cmpeq_epi8(v, v_nl)));
+        unsigned mask = (unsigned)_mm_movemask_epi8(m);
+        unsigned nl_mask =
+            (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(v, v_nl));
+        if (mask) {
+          unsigned offset = (unsigned)__builtin_ctz(mask);
+          unsigned before = nl_mask & ((1u << offset) - 1u);
+          if (before) {
+            newlines += __builtin_popcount(before);
+            last_nl_idx = pos + (31u - (unsigned)__builtin_clz(before));
+            saw_nl = true;
+          }
+          pos += offset;
+          break;
+        }
+        if (nl_mask) {
+          newlines += __builtin_popcount(nl_mask);
+          last_nl_idx = pos + (31u - (unsigned)__builtin_clz(nl_mask));
+          saw_nl = true;
+        }
+        pos += 16;
+      }
+    }
+#endif
+    if (pos >= limit)
+      break;
+    char c = src[pos];
+    if (c == quote)
+      break;
+    if (c == '\\' && pos + 1 < limit && src[pos + 1] != '\0') {
+      if (src[pos + 1] == '\n') {
+        newlines++;
+        last_nl_idx = pos + 1;
+        saw_nl = true;
+      }
+      pos += 2;
+      continue;
+    }
+    if (c == '\n') {
+      newlines++;
+      last_nl_idx = pos;
+      saw_nl = true;
+    }
+    pos++;
+  }
+  if (newlines_out)
+    *newlines_out = newlines;
+  if (last_nl_idx_out)
+    *last_nl_idx_out = last_nl_idx;
+  if (saw_nl_out)
+    *saw_nl_out = saw_nl;
+  return pos;
+}
+
 token_t lexer_next(lexer_t *lx) {
   lx->skipped_newline = false;
   skip_whitespace(lx);
@@ -661,19 +1059,13 @@ token_t lexer_next(lexer_t *lx) {
   if (src[pos] == '\0') {
     return make_token(lx, NY_T_EOF, start);
   }
-  char c;
-  if (lx->split_pos > 0 && pos == lx->split_pos) {
-    c = advance(lx);
-    pos = lx->pos;
-    col = lx->col;
-  } else {
-    c = src[pos++];
-    col++;
-    lx->pos = pos;
-    lx->col = col;
-  }
-  if (c == 'f' && (peek(lx) == '"' || peek(lx) == '\'')) {
-    char quote = peek(lx);
+  char c = src[pos++];
+  col++;
+  lx->pos = pos;
+  lx->col = col;
+  if (c == 'f') {
+    char quote = src[lx->pos];
+    if (quote == '"' || quote == '\'') {
     advance(lx);
     bool terminated = false;
     if (peek(lx) == quote && peek_next(lx) == quote) {
@@ -691,10 +1083,31 @@ token_t lexer_next(lexer_t *lx) {
         advance(lx);
       }
     } else {
-      while (peek(lx) != quote && peek(lx) != '\0') {
-        if (peek(lx) == '\\' && peek_next(lx) != '\0')
+      if (ny_lexer_loop_fast_enabled()) {
+        const char *src = lx->src;
+        size_t pos = lx->pos;
+        size_t limit = (lx->split_pos > pos) ? lx->split_pos : lx->len;
+        int newlines = 0;
+        size_t last_nl_idx = 0;
+        bool saw_nl = false;
+        pos = lex_scan_string_body(src, pos, limit, quote, &newlines,
+                                   &last_nl_idx, &saw_nl);
+        size_t consumed = pos - lx->pos;
+        lx->pos = pos;
+        if (saw_nl) {
+          lx->line += newlines;
+          lx->real_line += newlines;
+          lx->col = 1 + (int)(pos - (last_nl_idx + 1));
+          lx->skipped_newline = true;
+        } else {
+          lx->col += (int)consumed;
+        }
+      } else {
+        while (peek(lx) != quote && peek(lx) != '\0') {
+          if (peek(lx) == '\\' && peek_next(lx) != '\0')
+            advance(lx);
           advance(lx);
-        advance(lx);
+        }
       }
       if (peek(lx) == quote) {
         advance(lx);
@@ -706,6 +1119,7 @@ token_t lexer_next(lexer_t *lx) {
     lexer_error(lx, start, "unterminated f-string",
                 "check for missing closing quote");
     return make_token(lx, NY_T_ERROR, start);
+    }
   }
   /*
    * UTF-8 RIGHTWARDS ARROW (U+2192, bytes E2 86 92) is the lemma
@@ -744,34 +1158,40 @@ token_t lexer_next(lexer_t *lx) {
     }
     const unsigned char *p = (const unsigned char *)(src + lx->pos);
     const unsigned char *end = (const unsigned char *)(src + lx->len);
-    while (p + 8 <= end && ny_is_alnum8(p)) {
-      p += 8;
-    }
-    while (p < end) {
-      if (IS_ALNUM(*p)) {
-        p++;
-        continue;
+    p = ny_scan_ident_ascii(p, end);
+    if (p < end && *p >= 0x80) {
+      while (p < end) {
+        if (IS_ALNUM(*p)) {
+          p++;
+          continue;
+        }
+        if (*p >= 0x80) {
+          uint32_t cp = 0;
+          size_t w = 0;
+          if (!ny_lex_utf8(p, (size_t)(end - p), &cp, &w) ||
+              !ny_unicode_xid_continue(cp))
+            break;
+          p += w;
+          continue;
+        }
+        break;
       }
-      if (*p >= 0x80) {
-        uint32_t cp = 0;
-        size_t w = 0;
-        if (!ny_lex_utf8(p, (size_t)(end - p), &cp, &w) ||
-            !ny_unicode_xid_continue(cp))
-          break;
-        p += w;
-        continue;
-      }
-      break;
     }
-    p = scan_template_ident_tail(p);
+    if (p < end && *p == '$')
+      p = scan_template_ident_tail(p);
     size_t len = (size_t)((const char *)p - (src + lx->pos));
     lx->pos = (size_t)((const char *)p - src);
     lx->col += (int)len;
     token_t tok = make_token(lx, NY_T_IDENT, start);
-    tok.hash = ny_hash64(tok.lexeme, tok.len);
-    if (lx->intern_identifiers)
-      tok.sym_id = ny_intern_str_hashed(tok.lexeme, tok.len, tok.hash);
-    tok.kind = identifier_type(lx, tok.lexeme, tok.len);
+    bool scan_fast = ny_lexer_scan_fast_enabled();
+    tok.kind = scan_fast
+                   ? identifier_type_fast(lx, tok.lexeme, tok.len)
+                   : identifier_type(lx, tok.lexeme, tok.len);
+    if (tok.kind == NY_T_IDENT) {
+      tok.hash = ny_hash64(tok.lexeme, tok.len);
+      if (lx->intern_identifiers)
+        tok.sym_id = ny_intern_str_hashed(tok.lexeme, tok.len, tok.hash);
+    }
     return tok;
   }
   /*
@@ -837,16 +1257,16 @@ token_t lexer_next(lexer_t *lx) {
   }
   if (IS_DIGIT(c)) {
     if (c == '0' && (src[lx->pos] == 'x' || src[lx->pos] == 'X')) {
-      return lex_radix_number(lx, start, ny_is_xdigit, false, NULL, NULL);
+      return lex_radix_number_kind(lx, start, 16, false, NULL, NULL);
     }
     if (c == '0' && (src[lx->pos] == 'b' || src[lx->pos] == 'B')) {
-      return lex_radix_number(
-          lx, start, ny_is_bindigit, true, "malformed binary numeric constant",
+      return lex_radix_number_kind(
+          lx, start, 2, true, "malformed binary numeric constant",
           "binary literals need at least one 0 or 1 digit after 0b");
     }
     if (c == '0' && (src[lx->pos] == 'o' || src[lx->pos] == 'O')) {
-      return lex_radix_number(
-          lx, start, ny_is_octdigit, true, "malformed octal numeric constant",
+      return lex_radix_number_kind(
+          lx, start, 8, true, "malformed octal numeric constant",
           "octal literals need at least one 0..7 digit after 0o");
     }
     lex_decimal_digits(lx);
@@ -894,10 +1314,31 @@ token_t lexer_next(lexer_t *lx) {
         advance(lx);
       }
     } else {
-      while (peek(lx) != quote && peek(lx) != '\0') {
-        if (peek(lx) == '\\' && peek_next(lx) != '\0')
+      if (ny_lexer_loop_fast_enabled()) {
+        const char *p_src = lx->src;
+        size_t pos = lx->pos;
+        size_t limit = (lx->split_pos > pos) ? lx->split_pos : lx->len;
+        int newlines = 0;
+        size_t last_nl_idx = 0;
+        bool saw_nl = false;
+        pos = lex_scan_string_body(p_src, pos, limit, quote, &newlines,
+                                   &last_nl_idx, &saw_nl);
+        size_t consumed = pos - lx->pos;
+        lx->pos = pos;
+        if (saw_nl) {
+          lx->line += newlines;
+          lx->real_line += newlines;
+          lx->col = 1 + (int)(pos - (last_nl_idx + 1));
+          lx->skipped_newline = true;
+        } else {
+          lx->col += (int)consumed;
+        }
+      } else {
+        while (peek(lx) != quote && peek(lx) != '\0') {
+          if (peek(lx) == '\\' && peek_next(lx) != '\0')
+            advance(lx);
           advance(lx);
-        advance(lx);
+        }
       }
       if (peek(lx) == quote) {
         advance(lx);

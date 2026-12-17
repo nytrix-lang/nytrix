@@ -15,7 +15,7 @@
 ;;   AAC/M4A, WMA, AMR, Speex            unsupported
 ;; Env: NY_SNDFILE_DISABLE=1 or NY_SOUND_DISABLE_LIBSNDFILE=1 forces pure-Ny;
 ;; NY_WAV_DISABLE / NY_AU_DISABLE skip those native decoders.
-module core.os.sound.res(init, shutdown, load, get_sound_info, get_image_info, clear_cache, is_cached)
+module core.os.sound.res(write_encoded, init, shutdown, load, get_sound_info, get_image_info, clear_cache, is_cached)
 use core
 use core.error
 use core.dict
@@ -84,6 +84,25 @@ fn _snd_load() bool {
    _snd_handle = lib
    _snd_ok = true
    true
+}
+
+fn write_encoded(str file, ptr pcm, int frames, int rate, bool vorbis=false) bool {
+   "Write interleaved stereo PCM16 to FLAC or Ogg Vorbis using the optional codec library."
+   if !pcm || frames < 1 || rate < 1 || !_snd_load() { return false }
+   def write = ffi.dlsym(_snd_handle, "sf_writef_short")
+   if !write { return false }
+   def info = malloc(64)
+   if !info { return false }
+   defer { free(info) }
+   memset(info, 0, 64)
+   store32(info, rate, 8)
+   store32(info, 2, 12)
+   store32(info, vorbis ? 0x200060 : 0x170002, 16)
+   def sf = ffi.any3(_snd_fn_open, cstr(file), 0x20, info)
+   if !sf { return false }
+   def n = ffi.any3(write, sf, pcm, frames)
+   def result = ffi.any1(_snd_fn_close, sf)
+   n == frames && result == 0
 }
 
 fn _snd_available() bool {

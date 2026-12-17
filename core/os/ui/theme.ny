@@ -1,5 +1,5 @@
 ;; Built-in sRGB primitives are expanded only when the user changes themes.
-module core.os.ui.theme(default_name,names,index,palette,preferred,remember)
+module core.os.ui.theme(default_name,names,index,palette,light_canvas,syntax_palette,preferred,remember)
 use core
 use core.common as common
 use core.os (file_read,file_write)
@@ -23,6 +23,30 @@ fn index(str name) int {
 
 fn _rgb(int value) list {
    [float((value>>16)&255)/255.0,float((value>>8)&255)/255.0,float(value&255)/255.0,1.0]
+}
+
+fn light_canvas(list canvas) bool {
+   "Use all three sRGB channels so an imported canvas need not be neutral."
+   float(canvas.get(0,0.0))*0.2126 + float(canvas.get(1,0.0))*0.7152 + float(canvas.get(2,0.0))*0.0722 >= 0.5
+}
+
+fn syntax_palette(list canvas) dict {
+   "Resolve code and diagnostic colors once for the current canvas."
+   def light=light_canvas(canvas)
+   {
+      "cyan":_rgb(light ? 0x0f4d73 : 0x8ccfff),
+      "keyword":_rgb(light ? 0x582b86 : 0xc099ff),
+      "type":_rgb(light ? 0x01574c : 0x8bd9cf),
+      "string":_rgb(light ? 0x325714 : 0xc5dba3),
+      "number":_rgb(light ? 0x763d03 : 0xf0b788),
+      "func":_rgb(light ? 0x0e477e : 0x98caff),
+      "operator":_rgb(light ? 0x154c55 : 0x97d3df),
+      "preproc":_rgb(light ? 0x7a2a72 : 0xfca7ea),
+      "property":_rgb(light ? 0x6c4100 : 0xffc777),
+      "param":_rgb(light ? 0x842c3d : 0xff98a4),
+      "diag_info":_rgb(light ? 0x124e7e : 0x6bb8ff),
+      "match":_rgb(light ? 0xffdc8a : 0xf5c27c)
+   }
 }
 
 fn _roles(list surfaces,list ink,list signals,bool light) dict {

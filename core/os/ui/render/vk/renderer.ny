@@ -4,8 +4,10 @@
 ;; - core.os.ui.render.vk
 ;; - core.os.ui.render
 ;; - core.os.ui.render.matrix
-module core.os.ui.render.vk.renderer(begin_geometry_pass, finish_geometry_pass, configure_lighting, renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_model_matrix_f32, set_mvp, set_ortho, set_perspective, set_frame_time_sec, set_skip_default_mvp, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, frame_stats, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_scene_unit_scale, set_ui_material, set_material_from_slab, set_material_from_slab_base, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, draw_part0_flat_direct, debug_stage)
+module core.os.ui.render.vk.renderer(meshlet_depth, begin_geometry_pass, finish_geometry_pass, configure_lighting, renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_model_matrix_f32, set_mvp, set_ortho, set_perspective, set_frame_time_sec, set_skip_default_mvp, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, frame_stats, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_scene_unit_scale, set_ui_material, set_material_from_slab, set_material_from_slab_base, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, draw_part0_flat_direct, debug_stage)
 use core
+use core.os.ui.render.vk.indirect as stream
+use core.os.ui.render.vk.depth as visibility
 use core.mem
 use core.math
 use core.math.matrix
@@ -88,6 +90,7 @@ fn _handle_ok(any h) bool {
 }
 
 fn _frames_in_flight() int { 4 }
+mut bool _queue_compute = false
 
 fn _ubo_size_value() int { 528 }
 
@@ -270,7 +273,15 @@ fn begin_geometry_pass(int mode) bool {
    true
 }
 
-fn finish_geometry_pass() bool {
+fn meshlet_depth(int revision) ptr {
+   "Borrow this frame's completed Hi-Z pyramid for geometry.select_cut.
+   Use a unique positive revision per occluder set, changing it on any
+   geometry, transform, visibility or opacity edit. Zero disables reuse."
+   if !vk_state.frame_open() { return 0 }
+   visibility.matching(_current_mvp,revision)
+}
+
+fn finish_geometry_pass(int revision=0) bool {
    "Copy the packed target, then restore the normal material shader path."
    if _geometry_pass == 0 { return false }
    _flush()
@@ -279,13 +290,14 @@ fn finish_geometry_pass() bool {
    _geometry_pass = 0
    _is_wireframe = _restore_wireframe
    _pc_dirty = true
-   def ok = _copy_frame_attachment(target, levels, false)
+   def ok = _copy_frame_attachment(target, levels, false, target == _view_depth ? revision : 0)
    clear_depth()
    ok
 }
 
 fn configure_lighting(any sun_vp, bool shadow, bool depth, f64 ao, f64 bloom, f64 exposure,
-   int tone, int display, f64 sx, f64 sy, f64 sz, f64 energy, f64 red, f64 green, f64 blue, bool overcast, bool reflections) bool {
+   int tone, int display, f64 sx, f64 sy, f64 sz, f64 energy, f64 red, f64 green, f64 blue, bool overcast, bool captured,
+   f64 indirect=0.0, bool reflections=true, f64 radius=0.22) bool {
    "Stage the std140 scene tail. The light slab may be rebound by later mesh buckets."
    if !_lighting_block { _lighting_block = _renderer_alloc(140) }
    if !_lighting_block { return false }
@@ -306,7 +318,10 @@ fn configure_lighting(any sun_vp, bool shadow, bool depth, f64 ao, f64 bloom, f6
    store32_f32(buf, green, 112)
    store32_f32(buf, blue, 116)
    store32_f32(buf, overcast ? 1.0 : 0.0, 120)
-   if reflections { store32_f32(buf, float(_reflection_source+1), 124) }
+   if captured { store32_f32(buf, float(_reflection_source+1), 124) }
+   store32_f32(buf, captured ? indirect : 0.0, 128)
+   store32_f32(buf, captured && reflections ? 1.0 : 0.0, 132)
+   store32_f32(buf, radius, 136)
    _lighting_initialized = true
    _scene_light_frame_mask = 0
    _scene_lights_dirty = true
@@ -900,7 +915,7 @@ fn capture_scene_color_resume_pass() bool {
    return _copy_frame_attachment(_scene_color_capture_tex_id, _scene_color_capture_levels, true)
 }
 
-fn _copy_frame_attachment(int target, int levels, bool use_for_transmission) bool {
+fn _copy_frame_attachment(int target, int levels, bool use_for_transmission, int revision=0) bool {
    if target < 0 || !_current_frame_cb || !vk_state.frame_open() { return false }
    def tex_obj = _textures.get(target, 0)
    if !is_dict(tex_obj) { return false }
@@ -910,6 +925,7 @@ fn _copy_frame_attachment(int target, int levels, bool use_for_transmission) boo
    if !_handle_ok(src_image) { return false }
    _flush()
    cmd_end_render_pass(_current_frame_cb)
+   if revision > 0 { visibility.record_depth(_current_frame_cb, _depth_image, _current_mvp, revision) }
    if !_scene_capture_slab {
       _scene_capture_slab = _renderer_alloc(_scene_capture_slab_bytes())
       if !_scene_capture_slab { return false }
@@ -1044,7 +1060,7 @@ fn _store_attachment_desc(
    store32(atts, format, off + 4)
    store32(atts, samples, off + 8)
    store32(atts, load_op, off + 12)
-   def safe_store_op = store_op == 2 ? 1 : store_op
+   def safe_store_op = off == 36 && format == 126 && visibility.enabled() ? 0 : (store_op == 2 ? 1 : store_op)
    def safe_stencil_store_op = stencil_store_op == 2 ? 1 : stencil_store_op
    store32(atts, safe_store_op, off + 16)
    store32(atts, stencil_load_op, off + 20)
@@ -1318,6 +1334,7 @@ fn init(any win) bool {
    if _command_buffers_count < 1 { ui_profile.print_text("[gfx:vulkan] command buffer allocation failed: none allocated") return false }
    _vk_init_trace("create_command_buffers", stage_t0)
    if !_vk_init_run_vertex_buffer() { return false }
+   _ = stream.init(_frames_in_flight(), _queue_compute)
    if !_vk_init_run_staging_buffer() { return false }
    if !_vk_init_run_descriptor_pool() { return false }
    if !_vk_init_run_uniform_buffer() { return false }
@@ -1872,7 +1889,7 @@ fn _draw_static_mesh_part_fast(any sbuf, int soff, any ibuf, int ioff, int idx_c
       if _flush_diag_enabled() {
          _flush_diag("static indexed count=" + to_str(idx_count) + " first=" + to_str(first_index) + " vertex=" + to_str(first_vertex))
       }
-      cmd_draw_indexed(cb, idx_count, 1, first_index, first_vertex, 0)
+      stream.indexed(cb, idx_count, first_index, first_vertex)
       vk_state.record_triangles(idx_count)
       vk_state.record_static_vertices(idx_count)
    } else {
@@ -2129,6 +2146,8 @@ fn _vk_begin_frame_record_commands(bool _deep_on, bool has_surface) bool {
    _vk_stage("begin.command.begin")
    if begin_command_buffer(cb, _ptr_bi) { return _vk_begin_false("begin_command_buffer_failed") }
    _vk_stage("begin.command.began")
+   stream.begin(cb, _current_frame)
+   visibility.rotate(_current_frame)
    if _deep_on { _vk_deep_begin_cmd_ms = ui_profile.elapsed_ms(_t_begin_cmd) }
    if _vk_markers_enabled { vk_debug_marker_begin(cb, "Frame " + to_str(_total_frames), 0xFFFFFFFF) }
    _vk_stage("begin.renderpass.setup")
@@ -3712,6 +3731,7 @@ fn _end_frame_internal(bool present) bool {
    if !_handles_valid && !_vk_frame_targets_ready(has_surface) { return false }
    def _t_flush = _deep_on ? ticks() : 0
    if _vertex_offset != _last_flush_offset { _flush() }
+   stream.seal()
    if _deep_on { _vk_deep_end_flush_ms = ui_profile.elapsed_ms(_t_flush) }
    def cb = load64(_cmd_bufs_slab, _current_frame * 8)
    cmd_end_render_pass(cb)
@@ -3917,6 +3937,7 @@ fn _destroy_surface_storage() any {
 }
 
 fn _destroy_depth_msaa_resources() any {
+   visibility.release()
    if _depth_view != 0 { destroy_image_view(_device, _depth_view, 0) _depth_view = 0 }
    if _depth_image != 0 { destroy_image(_device, _depth_image, 0) _depth_image = 0 }
    if _depth_memory { free_memory(_device, _depth_memory, 0) _depth_memory = 0 }
@@ -4104,6 +4125,7 @@ fn shutdown() any {
       return 0
    }
    device_wait_idle(_device)
+   stream.release()
    vk_state.set_frame_open(false)
    _release_geometry_targets()
    _destroy_scene_color_capture_tex()
@@ -4634,12 +4656,15 @@ fn _pick_physical_device() bool {
       free(c_ptr, p_ptr)
       return false
    }
-   mut props = _renderer_alloc(1024)
+   ;; The second enumeration can return fewer devices than the initial query.
+   def int available = min(count, load32(c_ptr, 0))
+   free(c_ptr)
+   if available <= 0 { free(p_ptr) return false }
+   def ptr props = _renderer_alloc(1024)
    mut best_dev = load64(p_ptr, 0)
    mut best_score = -1
-   mut best_name = ""
    mut di = 0
-   while di < count {
+   while di < available {
       def cand = load64(p_ptr, di * 8)
       get_physical_device_properties(cand, props)
       def dtype = load32(props, 16)
@@ -4651,13 +4676,24 @@ fn _pick_physical_device() bool {
       if score > best_score {
          best_score = score
          best_dev = cand
-         best_name = text.cstr_to_str(props, 20)
       }
       di += 1
    }
    _physical_device = best_dev
-   def device_name = best_name
    if vk_state._debug_gfx_enabled {
+      ;; deviceName is an inline UTF-8 array, not a string literal. Read
+      ;; only the selected adapter and keep the scan inside its 256 bytes.
+      get_physical_device_properties(_physical_device, props)
+      mut name = text.Builder(256)
+      mut i = 0
+      while i < 256 {
+         def byte = load8(props, 20 + i) & 255
+         if byte == 0 { break }
+         name = text.builder_append_byte(name, byte)
+         i += 1
+      }
+      def device_name = text.builder_to_str(name)
+      text.builder_free(name)
       def rawp = _renderer_alloc(8)
       store64(rawp, _physical_device, 0)
       ui_profile.print_text("[gfx:vulkan] physical raw_dec=" + to_str(load64(rawp, 0)))
@@ -4723,6 +4759,7 @@ fn _create_logical_device() bool {
       if vk_state._debug_gfx_enabled { ui_profile.print_text("[gfx:vulkan] no present-capable queue family for surface") }
       return false
    }
+   _queue_compute = (load32(props, graphics_family * prop_stride) & 2) != 0
    _graphics_family_index = graphics_family
    _present_family_index = present_family
    mut priorities = _renderer_alloc(4)
@@ -4963,8 +5000,24 @@ fn _choose_present_mode() int {
    }
 }
 
+mut list _headless_memory = []
+
+;; A surface owns its swapchain images. The headless path allocates them
+;; itself and must release each pair after its framebuffer and view.
+fn _release_headless_images() {
+   mut i = 0
+   while i < _headless_memory.len {
+      destroy_image(_device, _swapchain_images.get(i), 0)
+      free_memory(_device, _headless_memory.get(i), 0)
+      i += 1
+   }
+   _headless_memory = []
+}
+
 fn _create_headless_image(int w, int h) any {
-   mut img_ci = _renderer_alloc(88)
+   def scratch = _renderer_alloc(184)
+   defer { free(scratch) }
+   def img_ci = scratch
    store32(img_ci, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, 0)
    store32(img_ci, 1, 20)
    store32(img_ci, 37, 24)
@@ -4980,21 +5033,28 @@ fn _create_headless_image(int w, int h) any {
       56)
    store32(img_ci, 0, 60)
    store32(img_ci, 0, 80)
-   mut p = _renderer_alloc(8)
+   def p = scratch + 88
    if create_image(_device, img_ci, 0, p) != 0 { return 0 }
    def img = load64_h(p, 0)
    if img == 0 { return 0 }
-   mut req = _renderer_alloc(24)
+   def req = scratch + 96
    get_image_memory_requirements(_device, img, req)
    def mem_type = _find_memory_type(load32(req, 16), VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
-   mut ai = _renderer_alloc(64)
+   def ai = scratch + 120
    store32(ai, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, 0)
    store64_h(ai, load64_h(req, 0), 16)
    store32(ai, mem_type, 24)
-   if allocate_memory(_device, ai, 0, p) != 0 { return 0 }
+   if mem_type < 0 || allocate_memory(_device, ai, 0, p) != 0 {
+      destroy_image(_device, img, 0)
+      return 0
+   }
    def mem = load64_h(p, 0)
-   if mem == 0 { return 0 }
-   if bind_image_memory(_device, img, mem, 0) != 0 { return 0 }
+   if mem == 0 || bind_image_memory(_device, img, mem, 0) != 0 {
+      destroy_image(_device, img, 0)
+      if mem { free_memory(_device, mem, 0) }
+      return 0
+   }
+   _headless_memory = _headless_memory.append(mem)
    img
 }
 
@@ -5093,6 +5153,7 @@ fn _vk_create_headless_swapchain(any win) bool {
       def img = _create_headless_image(_swapchain_extent_w, _swapchain_extent_h)
       if img == 0 {
          if vk_state._debug_gfx_enabled { ui_profile.print_text("[gfx:vulkan] headless image creation failed index=" + to_str(i)) }
+         _release_headless_images()
          _swapchain_images = []
          _swapchain_image_count = 0
          return false
@@ -5363,7 +5424,9 @@ fn _destroy_swapchain_objects() any {
    }
    _swapchain_image_views = []
    _swapchain_image_views_count = 0
-   if _swapchain != 0 && _swapchain != _headless_swapchain_sentinel() {
+   _release_headless_images()
+   if _swapchain == _headless_swapchain_sentinel() { _swapchain = 0 }
+   elif _swapchain != 0 {
       destroy_swapchain_khr(_device, _swapchain, 0)
       _swapchain = 0
    }
@@ -5401,6 +5464,7 @@ fn _recreate_swapchain() bool {
    }
    _swapchain_image_views = []
    _swapchain_image_views_count = 0
+   _release_headless_images()
    _swapchain_images = []
    _swapchain_image_count = 0
    _destroy_depth_msaa_resources()
@@ -5602,7 +5666,8 @@ fn _create_depth_resources() bool {
    store32(img_ci, 1, 44)
    store32(img_ci, samples, 48)
    store32(img_ci, 0, 52)
-   store32(img_ci, 32, 56)
+   def capture = samples == 1 && depth_format == 126 && visibility.init(_swapchain_extent_w, _swapchain_extent_h, _frames_in_flight())
+   store32(img_ci, capture ? 33 : 32, 56)
    store32(img_ci, 0, 60)
    store32(img_ci, 0, 64)
    store32(img_ci, 0, 80)
@@ -5977,6 +6042,7 @@ fn frame_stats() dict {
       "dynamic_draws": vk_state._last_frame_dynamic_draw_calls,
       "static_draws": vk_state._last_frame_static_draw_calls,
       "indexed_draws": vk_state._last_frame_indexed_draw_calls,
+      "indirect_draws": stream.submitted(),
       "current_draws": vk_state._frame_draw_calls,
       "flushes": _last_flush_total,
       "pipeline_binds": _last_pipeline_bind_count,

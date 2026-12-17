@@ -1,0 +1,136 @@
+shape studio_menus {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_message "MENUS-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.render as gfx
+use core.os.ui.render.viewer.gui as gui
+use core.os.ui.render.viewer.engine.editor.commands as commands
+use core.os.ui.render.viewer.editor.prompt as prompt
+use core.os.ui.window.consts
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,800,"Menu"),"offscreen")
+gui.set_headless_input(true)
+fn frame(int k=0,f64 width=920.0) str {
+   if k!=0 { assert(gui.feed_event(EVENT_KEY_PRESSED,{"key":k}),"menu key "+to_str(k)) }
+   gui.prepare_input(0,1000.0,800.0)
+   gui.begin_frame(0,0,1000.0,800.0)
+   gui.begin_window("Studio","",0.0,0.0,width,150.0,{"titlebar":false,"pinned":true})
+   def action=commands.draw({"gltf_data":{}},["A","B"],0,width-24.0)
+   _=gui.button_at("target","Test",[214.0,94.0,55.0,23.0])
+   assert(gui.last_item_rect()[0]==214.0 && gui.last_item_rect()[2]==55.0,"tooltip belongs to positioned button")
+   gui.end_window()
+   gui.end_frame()
+   action
+}
+frame()
+frame(KEY_F10)
+assert(gui.any_popup_open(),"open")
+frame(KEY_RIGHT)
+frame(KEY_DOWN)
+assert(frame(KEY_ENTER)=="mesh" && !gui.any_popup_open(),"accept Edit")
+frame(KEY_F10)
+frame(KEY_LEFT)
+frame(KEY_UP)
+assert(frame(KEY_ENTER)=="stats","wrap to Debug and last item")
+frame(KEY_F10)
+frame(KEY_ESCAPE)
+assert(!gui.any_popup_open(),"escape")
+def state=prompt.context_state()
+prompt.context_open(state,0.0,0.0,{"scope":"editor"})
+def actions=prompt.context_actions_for(state)
+prompt.context_key(state,KEY_UP)
+assert(prompt.context_key(state,KEY_ENTER)==actions[actions.len-1][1],"context wrap")
+prompt.context_key(state,KEY_DOWN)
+assert(prompt.context_key(state,KEY_ENTER)==actions[0][1],"first command")
+state["page"]=gui.menu_capacity(148.0)
+prompt.context_key(state,KEY_PAGE_DOWN)
+assert(state["selection"]==state["page"],"page follows measured menu height")
+prompt.context_key(state,KEY_PAGE_UP)
+assert(state["selection"]==0,"page up clamps at first command")
+prompt.context_key(state,KEY_ESCAPE)
+assert(!prompt.context_is_open(state),"dismiss")
+;; A short, titleless menu must still show its final command on End.
+;; Retain that scroll position across frames, then wrap back to Home.
+fn menu_frame(int row, int target) {
+   gui.prepare_input(0,1000.0,800.0)
+   gui.begin_frame(0,0,1000.0,800.0)
+   gui.begin_window("short","",20.0,20.0,320.0,148.0,{"titlebar":false,"movable":false,"resizable":false,"pinned":true})
+   assert(gui.menu_height(18)>148.0,"short menu needs a scrollbar")
+   if row>=0 { gui.menu_reveal_row(row,18) }
+   mut i=0
+   while i<18 {
+      gui.menu_item(to_str(i),"Command")
+      if i==target {
+         def r=gui.last_item_rect()
+         assert(float(r[1])>=20.0 && float(r[1])+float(r[3])<=168.0,"focused command visible")
+      }
+      i+=1
+   }
+   gui.end_window()
+   gui.end_frame()
+}
+menu_frame(17,17)
+menu_frame(-1,17)
+menu_frame(0,0)
+fn tabs(int k,int current) int {
+   if k!=0 { assert(gui.feed_event(EVENT_KEY_PRESSED,{"key":k}),"tab key") }
+   gui.prepare_input(0,1000.0,800.0)
+   gui.begin_frame(0,0,1000.0,800.0)
+   gui.begin_window("view","",0.0,0.0,415.0,190.0,{"titlebar":false,"pinned":true})
+   def page=gui.tab_strip("page",["File","Tree","Style"],current,313.0,30.0)
+   assert(gui.tab_strip("other",["One","Two"],0,313.0,30.0)==0,"other strip unchanged")
+   gui.end_window()
+   gui.end_frame()
+   page
+}
+tabs(0,0)
+gui.request_focus("view::page#tab0")
+tabs(0,0)
+assert(tabs(KEY_LEFT,0)==2 && gui.focused_id()=="view::page#tab2","wrap left and move focus")
+assert(tabs(KEY_RIGHT,2)==0 && gui.focused_id()=="view::page#tab0","wrap right once")
+assert(tabs(KEY_END,0)==2 && tabs(KEY_HOME,2)==0,"first and last")
+assert(tabs(KEY_RIGHT,0)==1 && tabs(KEY_ENTER,1)==1,"one key advances one slot")
+;; Test the submitted bounds, including the actual gaps and font advances.
+fn toolbar(f64 zoom,f64 width) {
+   gui.set_scale(zoom)
+   def w=float(int(width*zoom+0.5))
+   gui.prepare_input(0,w,600.0)
+   gui.begin_frame(0,0,w,600.0)
+   gui.begin_window("bar","",0.0,0.0,w,260.0,{"titlebar":false,"pinned":true,"scrollable":false,"movable":false,"resizable":false})
+   _=commands.draw({"gltf_data":{}},["A","B"],0,gui.remaining_w()/zoom)
+   gui.end_window()
+   gui.end_frame()
+   def nodes=gui.accessibility_tree()["children"][0]["children"]
+   mut menu_y=-1.0
+   mut tools_y=-1.0
+   mut right=0.0
+   mut tools=0
+   for node in nodes {
+      def r=node["bounds"]
+      def y=float(r[1])
+      if menu_y<0.0 { menu_y=y }
+      if y!=menu_y {
+         if tools_y<0.0 { tools_y=y right=0.0 }
+         assert(y==tools_y,"toolbar never wraps under viewport")
+         assert(float(r[2])>=zoom*28.0-0.5 && node["name"]!="","named, usable control")
+         tools+=1
+      }
+      assert(float(r[0])>=right,"no overlapping hits")
+      right=float(r[0])+float(r[2])
+      assert(right<=w,"right edge stays on screen")
+   }
+   assert(tools>=4,"transport available at narrow widths")
+   if width>=420.0 && width<1320.0 { assert(tools==10,"camera and transform groups") }
+}
+for zoom in [0.75,1.0,1.25,1.5,2.0,3.0] {
+   for width in [224.0,315.0,331.0,390.0,420.0,600.0,820.0,1320.0] { toolbar(zoom,width) }
+}
+gfx.shutdown()
+print("MENUS-OK")
+NY
+}

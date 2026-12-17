@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.os.sound
 ;; - core.os
-module core.os.sound.mixer(mix_sounds, clamp_s16, load16_s, set_fx_enabled, fx_enabled, set_fx_param, get_fx_param, reset_fx, fx_preset)
+module core.os.sound.mixer(sample_at, mix_sounds, clamp_s16, load16_s, set_fx_enabled, fx_enabled, set_fx_param, get_fx_param, reset_fx, fx_preset)
 use core
 use core.math
 use core.os (mutex_lock, mutex_unlock)
@@ -91,7 +91,7 @@ fn _load32_s(?ptr p, int off) any {
    v
 }
 
-fn _sample_at(?ptr p, int frame_idx, int channel_idx, int channels, int sample_fmt, int bits) f64 {
+fn sample_at(?ptr p, int frame_idx, int channel_idx, int channels, int sample_fmt, int bits) f64 {
    ;; Typed on purpose: with `any` parameters the byte offset reached
    ;; load32_f32 still tagged (0 read as 1), so every f32 sample was read one
    ;; byte late and float sources (Vorbis/Opus decodes) played as noise.
@@ -178,13 +178,13 @@ fn _mix_one_generic(?ptr acc, ?ptr s_ptr, int s_channels, int s_fmt, int s_bits,
       mut idx_next = idx + 1
       if idx_next >= total_frames { idx_next = looping ? 0 : (total_frames - 1) }
       def frac = current - (idx + 0.0)
-      def f64 l0 = _sample_at(s_ptr, idx, 0, s_channels, s_fmt, s_bits)
-      def f64 l1 = _sample_at(s_ptr, idx_next, 0, s_channels, s_fmt, s_bits)
+      def f64 l0 = sample_at(s_ptr, idx, 0, s_channels, s_fmt, s_bits)
+      def f64 l1 = sample_at(s_ptr, idx_next, 0, s_channels, s_fmt, s_bits)
       def f64 left = l0 + (l1 - l0) * frac
       mut f64 right = left
       if s_channels > 1 {
-         def f64 r0 = _sample_at(s_ptr, idx, 1, s_channels, s_fmt, s_bits)
-         def f64 r1 = _sample_at(s_ptr, idx_next, 1, s_channels, s_fmt, s_bits)
+         def f64 r0 = sample_at(s_ptr, idx, 1, s_channels, s_fmt, s_bits)
+         def f64 r1 = sample_at(s_ptr, idx_next, 1, s_channels, s_fmt, s_bits)
          right = r0 + (r1 - r0) * frac
       }
       def ai = f * 2

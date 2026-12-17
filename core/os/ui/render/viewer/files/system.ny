@@ -17,17 +17,23 @@ use core.os.ui.render.viewer.gui as gui
 use core.os.ui.window.consts
 
 fn num(any x) int { s.atoi(to_str(x)) }
+
 fn field(list a, int i) int { num(a.get(i, "0")) }
+
 fn words(str x) list { s.split_words(x) }
+
 fn delta(int now, int old) int { int(max(0, now - old)) }
+
 fn val(dict d, str key, int fallback=-1) int {
    if !d.contains(key) { return fallback }
    num(words(to_str(d.get(key, "0"))).get(0, "0"))
 }
+
 fn history(list h, f64 v) list {
    mut out = h.len >= 120 ? slice(h, h.len - 119, h.len) : h
    out.append(v)
 }
+
 fn pair_rates(dict now, dict old, f64 dt, bool disk) list {
    mut out = []
    def names = sorted(now.keys())
@@ -46,6 +52,7 @@ fn pair_rates(dict now, dict old, f64 dt, bool disk) list {
    }
    out
 }
+
 fn sensor_value(str path, f64 divisor) f64 {
    def v = s.strip(proc.read(path,512))
    if v.len == 0 { return -1.0 }
@@ -70,7 +77,6 @@ mut proc_errors = 0
 mut user_names = {}
 mut host = "", cpu_model = ""
 mut logical = 1
-
 mut dict gpu_metrics = {}, gpu_series = {}, device_series = {}, cpu_freq = {}, battery_rows = {}
 mut list freq_hist = [], temp_hist = [], power_hist = []
 mut f64 frequency = -1.0, temperature = -1.0, package_power = -1.0
@@ -78,7 +84,9 @@ mut dict energy_prev = {}
 mut str gpu_choice = "", disk_choice = "", net_choice = ""
 mut int watch_pid = 0, watch_start = -1
 mut dict watch_hist = {}
+
 fn metric(f64 v,str unit) str { v < 0.0 ? "N/A" : to_str(round(v,1))+" "+unit }
+
 fn first_sensor(str base,list paths,f64 div) f64 {
    mut int i = 0
    while i < paths.len {
@@ -88,6 +96,7 @@ fn first_sensor(str base,list paths,f64 div) f64 {
    }
    -1.0
 }
+
 fn dpm_clock(str path) f64 {
    def lines = s.split(proc.read(path,4096),"\n")
    mut int i = 0
@@ -98,10 +107,12 @@ fn dpm_clock(str path) f64 {
    }
    -1.0
 }
+
 fn gpu_key(list g) str { to_str(g.get(0,""))+":"+to_str(g.get(1,"")) }
 mut any nvml_lib = 0
 mut bool nvml_attempted = false
 mut dict nvml_symbols = {}
+
 fn nvml_symbol(str n) any {
    if !nvml_lib { return 0 }
    if nvml_symbols.contains(n) { return nvml_symbols.get(n,0) }
@@ -109,6 +120,7 @@ fn nvml_symbol(str n) any {
    nvml_symbols = own(nvml_symbols.set(n,f))
    f
 }
+
 fn nvml_start() bool {
    if nvml_attempted { return !(!nvml_lib) }
    nvml_attempted = true
@@ -118,6 +130,7 @@ fn nvml_start() bool {
    if !f || ffi.int32zero(f) != 0 { ffi.dlclose(nvml_lib) nvml_lib = 0 nvml_symbols = {} return false }
    true
 }
+
 fn nvml_stop() any {
    if !(!nvml_lib) {
       def f = nvml_symbol("nvmlShutdown")
@@ -128,6 +141,7 @@ fn nvml_stop() any {
    }
    0
 }
+
 fn pci_slot(str base) str {
    def lines = s.split(proc.read(base+"uevent",4096),"\n")
    mut int i = 0
@@ -138,12 +152,14 @@ fn pci_slot(str base) str {
    }
    ""
 }
+
 fn nvml_u32(any dev,ptr buf,str name,int arg=-1,f64 scale=1.0) f64 {
    def f = nvml_symbol(name)
    if !f { return -1.0 }
    def int rc = arg < 0 ? int(ffi.any2(f,dev,buf)) : int(ffi.any3(f,dev,arg,buf))
    rc == 0 ? float(load32(buf,0))/scale : -1.0
 }
+
 fn nvml_metrics(str slot,dict fallback) dict {
    if slot.len == 0 || !nvml_start() { return fallback }
    def handle = nvml_symbol("nvmlDeviceGetHandleByPciBusId_v2")
@@ -179,6 +195,7 @@ fn nvml_metrics(str slot,dict fallback) dict {
    free(buf)
    out
 }
+
 fn gpu_sample(str base,list g) dict {
    mut f64 clock = dpm_clock(base+"pp_dpm_sclk")
    if clock < 0.0 { clock = first_sensor(base,["gt_cur_freq_mhz","gt/gt0/rps_cur_freq_mhz","tile0/gt0/freq0/cur_freq"],1.0) }
@@ -203,6 +220,7 @@ fn gpu_sample(str base,list g) dict {
    if s.find(to_str(g.get(1,"")),"0x10de:") == 0 { return nvml_metrics(pci_slot(base),metrics) }
    metrics
 }
+
 fn collect_extra(f64 dt) any {
    mut dict gm = {}, gs = {}, ds = {}, cp = {}, ep = {}, batteries = {}
    mut int i = 0
@@ -295,12 +313,14 @@ mut f64 scan_dt = 0.0, scan_wall_ms = 0.0
 mut int scan_threads = 0, scan_running = 0, scan_sleeping = 0, scan_stopped = 0, scan_zombies = 0, scan_errors = 0
 mut list scan_pids = [], scan_rows = []
 mut dict scan_next = {}
+
 fn stat_parent(str raw) int {
    def int pos = s.find_last(raw,")")
    if pos < 0 { return -1 }
    def list f = words(slice(raw,pos+1,raw.len))
    f.len >= 2 ? num(f.get(1,"-1")) : -1
 }
+
 fn collect_begin() any {
    if scan_active { return 0 }
    def started = os.ticks()
@@ -411,6 +431,7 @@ fn collect_begin() any {
    scan_active = true
    0
 }
+
 fn collect_cancel() any {
    scan_active = false
    scan_pids = []
@@ -418,6 +439,7 @@ fn collect_cancel() any {
    scan_next = {}
    0
 }
+
 fn collect_step(int limit=64,int budget=5) bool {
    if !scan_active { return false }
    def int began = os.ticks()
@@ -478,6 +500,7 @@ fn collect_step(int limit=64,int budget=5) bool {
    collect_cancel()
    true
 }
+
 fn collect() any {
    collect_begin()
    while scan_active { collect_step(1024,1000) }
@@ -513,6 +536,7 @@ mut detail_lines = []
 def page_sizes = [50, 100, 250]
 def state_labels = ["All states", "Running", "Sleeping", "Stopped", "Zombie"]
 def table_labels = ["Overview", "Memory / I/O"]
+
 fn state_matches(str state, int filter) bool {
    if filter == 0 { return true }
    if filter == 1 { return state == "R" }
@@ -520,6 +544,7 @@ fn state_matches(str state, int filter) bool {
    if filter == 4 { return state == "Z" }
    state != "R" && state != "T" && state != "t" && state != "Z"
 }
+
 fn query_matches(list p, str q) bool {
    if q.len == 0 { return true }
    def hay = s.lower(to_str(p.get(1, "")) + " " + to_str(p.get(0, 0)) + " " + to_str(p.get(2, "")) + " " + to_str(p.get(10, 0)))
@@ -533,6 +558,7 @@ fn query_matches(list p, str q) bool {
 }
 
 mut int own_pid = 0, own_uid = 0
+
 fn before(list a, list b, int col, bool desc) bool {
    if col == 1 || col == 2 || col == 7 {
       def str x = s.lower(to_str(a.get(col, "")))
@@ -555,6 +581,7 @@ fn before(list a, list b, int col, bool desc) bool {
    if x == y { return int(a.get(0, 0)) <= int(b.get(0, 0)) }
    desc ? x > y : x < y
 }
+
 fn merge_sort(list a, int col, bool desc) list {
    if a.len < 2 { return a }
    def half = int(a.len / 2)
@@ -567,6 +594,7 @@ fn merge_sort(list a, int col, bool desc) list {
    }
    out
 }
+
 fn tree_add(list out, dict children, int pid, int depth) list {
    if depth >= 128 { return out }
    mut rows = out
@@ -580,6 +608,7 @@ fn tree_add(list out, dict children, int pid, int depth) list {
    }
    rows
 }
+
 fn rebuild() any {
    mut filtered = list(processes.len), known = {}, children = {}, rows = list(processes.len)
    def q = s.lower(s.strip(query))
@@ -624,10 +653,15 @@ fn rebuild() any {
    if selected_row.len == 0 { selected_pid = 0 selected_start = -1 selected_command = "" }
    0
 }
+
 fn set_action_status(str msg) any { action_status = own(msg) action_status_until = os.ticks() + 4000000000 0 }
+
 fn set_tool_message(str msg) any { tool_message = own(msg) tool_message_until = os.ticks() + 4000000000 0 }
+
 fn set_space_copy_status(str msg) any { space_copy_status = own(msg) space_copy_until = os.ticks() + 4000000000 0 }
+
 fn active_status(str msg, int until) str { until > 0 && os.ticks() < until ? msg : "" }
+
 fn select_process(list p) any {
    selected_pid = int(p.get(0, 0))
    selected_start = int(p.get(11, -1))
@@ -638,6 +672,7 @@ fn select_process(list p) any {
    if !identity_matches(selected_pid, selected_start) { selected_command = "Process exited or changed identity." }
    0
 }
+
 fn step_process_selection(int delta_idx) any {
    if visible.len == 0 { return 0 }
    mut int cur = -1
@@ -656,7 +691,9 @@ fn step_process_selection(int delta_idx) any {
    }
    0
 }
+
 fn identity_matches(int pid, int start) bool { proc.pid_stat_valid(pid, start) }
+
 fn detail_refresh() any {
    def base = "/proc/" + to_str(detail_pid) + "/"
    if !identity_matches(detail_pid, detail_start) {
@@ -690,10 +727,12 @@ fn detail_refresh() any {
    detail_loaded = detail_tab
    0
 }
+
 fn target_valid(int pid, int start) bool {
    if pid <= 1 || pid == own_pid || start < 0 { return false }
    identity_matches(pid, start)
 }
+
 fn send_signal(int pid, int start, int sig) str {
    if !target_valid(pid, start) { return "Process exited, changed identity or is protected." }
    def fd = proc.pidfd_open(pid)
@@ -703,6 +742,7 @@ fn send_signal(int pid, int start, int sig) str {
    def rc = proc.pidfd_signal(fd, sig)
    rc == 0 ? "Signal sent to PID " + to_str(pid) : "Signal failed: " + to_str(rc)
 }
+
 fn queue_signal(int sig, str label) any {
    if selected_row.len > 0 && selected_pid > 1 && selected_pid != own_pid {
       pending = own([selected_pid, selected_start, sig, label, selected_row.get(1, "?")])
@@ -710,6 +750,7 @@ fn queue_signal(int sig, str label) any {
    }
    0
 }
+
 fn action_popup() any {
    if gui.begin_popup("confirm", float(min(420.0 * gui.scale(), view_w - 24.0 * gui.scale()))) {
       if pending.len == 5 {
@@ -728,6 +769,7 @@ fn action_popup() any {
    }
    0
 }
+
 mut int font_body = 0, font_title = 0, font_small = 0
 mut list blue = [0.18, 0.76, 0.88, 1.0]
 mut list green = [0.26, 0.76, 0.59, 1.0]
@@ -735,8 +777,11 @@ mut list purple = [0.67, 0.56, 0.96, 1.0]
 mut list orange = [0.97, 0.66, 0.35, 1.0]
 def page_names = ["Processes", "Performance", "Disks", "Network", "Hardware", "Pressure", "Space", "Tools", "Overview"]
 def page_subtitles = ["Inspect, filter and manage running tasks", "CPU, memory and resource history", "Device throughput and mounted filesystems", "Interface traffic and link status", "Graphics, temperatures, fans and power", "Kernel stalls and memory accounting", "Read-only disk space analysis", "System inventory and connections", "CPU, GPU, memory, disks, network and top processes"]
+
 fn narrow(f64 width=760.0) bool { gui.remaining_w() < width * gui.scale() }
+
 fn usage(f64 v) str { v < 0.0 ? "N/A" : fmt.fmt_pct(v) }
+
 fn palette(str mode) any {
    gui.set_theme(mode)
    if mode == "dark" {
@@ -752,12 +797,15 @@ fn palette(str mode) any {
    }
    0
 }
+
 fn measure_small(str t) f64 { float(gfx.measure_text_fast(font_small,t).get(0,0.0)) }
+
 fn axis_value(f64 v,f64 ceiling,str unit) str {
    if unit == "bytes" { return fmt.fmt_bytes(v) }
    if unit != "" { return metric(v,unit) }
    ceiling > 0.0 ? fmt.fmt_pct(v) : fmt.fmt_rate(v)
 }
+
 fn plot_series(int plot_x, int plot_y, int plot_w, int plot_h, list values, int start_idx, int total_slots, f64 limit, list color, f64 fill_alpha, f64 stroke_h) any {
    def int count = values.len - start_idx
    if count <= 0 || plot_w <= 0 || plot_h <= 0 || total_slots <= 0 { return 0 }
@@ -814,6 +862,7 @@ fn plot_series(int plot_x, int plot_y, int plot_w, int plot_h, list values, int 
    gui.pop_clip_rect()
    0
 }
+
 fn graph(str id, str title, list values, f64 ceiling, list color, f64 h=104.0,str unit="") any {
    mut f64 top = ceiling
    if top <= 0.0 {
@@ -888,6 +937,7 @@ fn graph(str id, str title, list values, f64 ceiling, list color, f64 h=104.0,st
    gui.pop_clip_rect()
    0
 }
+
 fn aligned_label(str label) any {
    gui.text("")
    def list rect = gui.last_item_rect()
@@ -898,15 +948,18 @@ fn aligned_label(str label) any {
    gui.pop_clip_rect()
    0
 }
+
 fn ibtn(str id, str icon, str label, bool active=false, f64 h=28.0) bool {
    def tex = icons.icon_sprite(icon)
    if !is_dict(tex) { return gui.button(id, label.len > 0 ? label : icon, 0.0, h * gui.scale()) }
    gui.icon_button(id, tex, label, 0.0, h * gui.scale(), active)
 }
+
 fn menu_anchor(str id) any {
    def list r = gui.last_item_rect()
    gui.open_popup(id,float(r.get(0,0.0)),float(r.get(1,0.0))+float(r.get(3,0.0)))
 }
+
 fn resource_menu(int selected) int {
    mut int next = selected
    if gui.menu_item("cpu","CPU / memory","F2",selected == 1) { next = 1 }
@@ -916,6 +969,7 @@ fn resource_menu(int selected) int {
    if gui.menu_item("pressure","Pressure","F7",selected == 5) { next = 5 }
    next
 }
+
 fn utility_menu(int selected) int {
    mut int next = selected
    if gui.menu_item("space","Disk space","F9",selected == 6) { next = 6 }
@@ -923,6 +977,7 @@ fn utility_menu(int selected) int {
    if gui.menu_item("connections","Connections","",selected == 7 && tools_view == 1) { next = 7 tools_view = 1 }
    next
 }
+
 fn navigation(int selected,bool compact) int {
    mut int next = selected
    def f64 z = gui.scale()
@@ -942,6 +997,7 @@ fn navigation(int selected,bool compact) int {
    }
    next
 }
+
 fn navigation_popups(int selected,bool compact) int {
    mut int next = selected
    def f64 z = gui.scale()
@@ -959,6 +1015,7 @@ fn navigation_popups(int selected,bool compact) int {
    }
    next
 }
+
 fn settings_menu() any {
    if gui.begin_popup("settings_popup",float(min(210.0*gui.scale(),view_w-12.0*gui.scale()))) {
       if gui.menu_item("theme","Light theme","",gui.theme() == "Daylight Studio") { palette(gui.theme() != "Daylight Studio" ? "light" : "dark") }
@@ -973,12 +1030,14 @@ fn settings_menu() any {
    }
    0
 }
+
 fn filter_changed() any {
    dirty = true
    process_page_index = 0
    previous_page_index = -1
    0
 }
+
 fn process_options() any {
    if gui.begin_popup("process_options",float(min(225.0*gui.scale(),view_w-12.0*gui.scale()))) {
       if gui.menu_item("tree","Process tree","",tree_mode) { tree_mode = !tree_mode filter_changed() }
@@ -1013,7 +1072,9 @@ fn process_options() any {
    }
    0
 }
+
 fn context_hit() bool { secondary_pressed && !inspector_open && !gui.any_popup_open() && gui.item_hovered() }
+
 fn inspect_selected() any {
    if selected_pid <= 0 || selected_row.len == 0 { return 0 }
    detail_pid = selected_pid
@@ -1026,6 +1087,7 @@ fn inspect_selected() any {
    gui.focus_window("inspector")
    0
 }
+
 fn process_actions() any {
    mut int signal = 0
    mut str label = ""
@@ -1064,6 +1126,7 @@ fn card_meter(list rect, f64 value, list color, list samples) any {
    plot_series(gx0, gy0, gw_i, gh_i, samples, int(max(0, samples.len-40)), 40, 100.0, color, 0.14, max(1.5, 1.5*z))
    0
 }
+
 fn cards() any {
    def f64 z = gui.scale()
    def bool two = narrow(1100.0)
@@ -1076,7 +1139,9 @@ fn cards() any {
    gui.stat_card("load", "LOAD AVERAGE / 1m", to_str(averages.get(0,"-")), "5m " + to_str(averages.get(2,"-")) + " / 15m " + to_str(averages.get(4,"-")), 0.0, 96.0*z, orange)
    0
 }
+
 fn pid_label(any v) str { is_int(v) && int(v) >= 0 ? to_str(int(v)) : "N/A" }
+
 fn process_page() any {
    def f64 z = gui.scale()
    def bool tiny = narrow(760.0)
@@ -1197,6 +1262,7 @@ fn process_page() any {
    gui.tooltip(live_status.len > 0 ? live_status : "Visible / total tasks and running count")
    0
 }
+
 fn inspector_window() any {
    if !inspector_open { return 0 }
    if !gui.any_popup_open() { gui.focus_window("inspector") }
@@ -1259,6 +1325,7 @@ fn core_meter(int i, list c) any {
    gui.tooltip(name+" / "+label+" / "+metric(float(cpu_freq.get(name,-1.0)),"MHz"))
    0
 }
+
 fn performance_page() any {
    if gui.begin_scroll_area("performance_scroll", 0.0, max(70.0, gui.remaining_h())) {
       gui.text(cpu_model)
@@ -1295,7 +1362,9 @@ fn performance_page() any {
    gui.end_scroll_area()
    0
 }
+
 fn last_rate(list a) f64 { def int n = int(a.len) n > 0 ? float(a.get(int(n-1),-1.0)) : -1.0 }
+
 fn io_page(bool disk) any {
    def list rows = disk ? disk_rows : net_rows
    mut list names = ["All devices"]
@@ -1318,7 +1387,6 @@ fn io_page(bool disk) any {
    graph("write", (disk ? "Write " : "Transmit ") + fmt.fmt_rate(last_rate(b)), b, 0.0, blue, 170.0)
    if disk { gui.text_colored("Whole block devices; stacked devices can count the same I/O twice.", "text_dim") }
    else { gui.text_colored("All interfaces; aggregate history excludes loopback.", "text_dim") }
-
    if disk && ix > 0 { graph("busy","Device busy",hh.get(2,[]),100.0,orange,100.0) }
    if ix > 0 {
       def list totals = disk ? disk_prev.get(selected,[]) : net_prev.get(selected,[])
@@ -1348,7 +1416,9 @@ fn io_page(bool disk) any {
    }
    0
 }
+
 mut str mount_choice = ""
+
 fn mount_table() any {
    gui.separator()
    gui.layout_row([0.0, 155.0 * gui.scale()])
@@ -1389,6 +1459,7 @@ fn mount_table() any {
    }
    0
 }
+
 fn pressure_page() any {
    gui.text("Pressure stall information")
    gui.text_colored("Time stalled on CPU, memory or I/O; some = at least one task, full = all non-idle tasks.", "text_dim")
@@ -1420,6 +1491,7 @@ fn pressure_page() any {
    }
    0
 }
+
 fn gpu_panel(bool full) any {
    gui.text("Graphics devices / "+to_str(gpu_rows.len))
    if gpu_rows.len == 0 { gui.text_colored("No readable GPU devices.","text_dim") return 0 }
@@ -1473,8 +1545,10 @@ fn gpu_panel(bool full) any {
    gui.text_colored("Unavailable readings depend on GPU driver and permissions.","text_dim")
    0
 }
+
 mut list overview_top = []
 mut int overview_stamp = -1
+
 fn overview_page() any {
    if gui.begin_scroll_area("overview_scroll",0.0,max(70.0,gui.remaining_h())) {
       cards()
@@ -1511,6 +1585,7 @@ fn overview_page() any {
    gui.end_scroll_area()
    0
 }
+
 fn hardware_page() any {
    gpu_panel(true)
    gui.separator()
@@ -1550,25 +1625,31 @@ mut str space_filter = "", space_copy_status = ""
 mut list space_stack = [], space_rows = [], space_top = [], space_top_logical = [], space_display = []
 mut dict space_seen = {}, space_types = {}
 mut ptr space_stat = 0
-
 def space_colors = [[0.18, 0.39, 0.65, 1.0], [0.16, 0.48, 0.42, 1.0], [0.39, 0.32, 0.62, 1.0], [0.55, 0.34, 0.19, 1.0], [0.30, 0.43, 0.59, 1.0], [0.42, 0.30, 0.45, 1.0]]
+
 fn space_join(str base, str name) str { base == "/" ? "/" + name : base + "/" + name }
+
 fn space_parent(str path) str {
    def int p = s.find_last(path, "/")
    p <= 0 ? "/" : to_str(slice(path, 0, p))
 }
+
 fn space_statx(int fd, str name, int flags) bool {
    mut int call = 332
    #aarch64 { call = 291 } #endif
    sys.syscall(call, fd, name, flags, 0x17ff, space_stat) == 0 && (int(load32(space_stat, 0)) & 0x71f) == 0x71f
 }
+
 fn space_dev() int { (int(load32(space_stat, 136)) << 32) | int(load32(space_stat, 140)) }
+
 fn space_mnt() int { (int(load32(space_stat, 0)) & 0x1000) != 0 ? load64_i(space_stat, 144) : 0 }
+
 fn space_dir_open(int fd, str name) int {
    mut int call = 257, flags = 0x0b0000
    #aarch64 { call = 56 flags = 0x80000 | 0xc000 } #endif
    sys.syscall(call, fd, name, flags, 0)
 }
+
 fn space_pop() any {
    if space_stack.len == 0 { return 0 }
    def list f = space_stack.get(space_stack.len - 1, [])
@@ -1578,6 +1659,7 @@ fn space_pop() any {
    space_stack = slice(space_stack, 0, space_stack.len - 1)
    0
 }
+
 fn space_finish(str status) any {
    while space_stack.len > 0 { space_pop() }
    if bool(space_stat) { free(space_stat) space_stat = 0 }
@@ -1588,12 +1670,14 @@ fn space_finish(str status) any {
    space_dirty = true
    0
 }
+
 fn space_push(int fd, str path, int group) bool {
    def ptr buf = malloc(8192)
    if !buf { sys.sys_close_quiet(fd) return false }
    space_stack = space_stack.append([fd, buf, 0, 0, path, group])
    true
 }
+
 fn space_start(str input) bool {
    space_finish("Ready")
    if input.len == 0 { space_status = "Enter a valid directory." return false }
@@ -1624,6 +1708,7 @@ fn space_start(str input) bool {
    space_status = "Scanning" space_running = true
    true
 }
+
 fn space_top_insert(list rows, list item, int col) list {
    def int weight = item.get(col, 0)
    if rows.len >= 64 && weight <= int(rows.get(63, []).get(col, 0)) { return rows }
@@ -1635,12 +1720,14 @@ fn space_top_insert(list rows, list item, int col) list {
    while j < rows.len && out.len < 64 { out = out.append(rows.get(j, [])) j += 1 }
    out
 }
+
 fn space_top_add(str path, int allocated, int logical_size) any {
    def list item = [path, false, allocated, logical_size, 1, 0]
    if allocated > 0 { space_top = space_top_insert(space_top, item, 2) }
    if logical_size > 0 { space_top_logical = space_top_insert(space_top_logical, item, 3) }
    0
 }
+
 fn space_type(str name, int allocated, int logical_size) any {
    def int p = s.find_last(name, ".")
    mut str ext = p > 0 && p + 1 < name.len ? s.lower(to_str(slice(name, p + 1, name.len))) : "(no extension)"
@@ -1649,6 +1736,7 @@ fn space_type(str name, int allocated, int logical_size) any {
    space_types = space_types.set(ext, [int(old.get(0, 0)) + allocated, int(old.get(1, 0)) + logical_size, int(old.get(2, 0)) + 1])
    0
 }
+
 fn space_step(int budget=256, int millis=5) any {
    if !space_running || space_paused { return 0 }
    def int deadline = os.ticks() + millis * 1000000
@@ -1718,6 +1806,7 @@ fn space_step(int budget=256, int millis=5) any {
    if space_stack.len == 0 { space_finish(space_errors + space_skipped > 0 ? "Complete with skipped or unreadable entries" : "Complete") }
    0
 }
+
 fn space_before(list a, list b, int col, bool desc) bool {
    if col == 0 {
       def str x = s.lower(to_str(a.get(0, "")))
@@ -1729,6 +1818,7 @@ fn space_before(list a, list b, int col, bool desc) bool {
    if x == y { return to_str(a.get(0, "")) <= to_str(b.get(0, "")) }
    desc ? x > y : x < y
 }
+
 fn space_order(list rows, int col, bool desc) list {
    if rows.len < 2 { return rows }
    def int mid = rows.len / 2
@@ -1741,10 +1831,12 @@ fn space_order(list rows, int col, bool desc) list {
    }
    out
 }
+
 mut list space_map = []
 mut str space_choice = ""
 mut bool space_choice_dir = false
 mut int space_last_ui = 0
+
 fn space_rebuild() any {
    mut list rows = space_view == 0 ? space_rows : (space_metric == 0 ? space_top : space_top_logical)
    if space_view == 2 {
@@ -1771,10 +1863,12 @@ fn space_rebuild() any {
    space_dirty = false space_last_ui = os.ticks()
    0
 }
+
 fn space_short(str path) str {
    def int p = s.find_last(path, "/")
    p < 0 ? path : to_str(slice(path, p + 1, path.len))
 }
+
 fn space_tiles(list rows, int lo, int hi, f64 x, f64 y, f64 w, f64 h, int col, bool hit, f64 mx, f64 my) any {
    if hi <= lo || w < 1.0 || h < 1.0 { return 0 }
    if hi - lo == 1 {
@@ -1818,6 +1912,7 @@ fn space_tiles(list rows, int lo, int hi, f64 x, f64 y, f64 w, f64 h, int col, b
    }
    0
 }
+
 fn space_treemap() any {
    def int col = space_metric == 0 ? 2 : 3
    mut list top = []
@@ -1839,6 +1934,7 @@ fn space_treemap() any {
    gui.pop_clip_rect()
    0
 }
+
 fn space_page() any {
    def f64 z = gui.scale()
    def bool compact = narrow(760.0)
@@ -1860,11 +1956,11 @@ fn space_page() any {
    gui.end_disabled()
    gui.tooltip("Stop scanning")
    if !compact && gui.remaining_h() > 440.0 * z {
-   gui.layout_row([0.0, 0.0, 0.0, 0.0], 6.0 * z)
-   gui.stat_card("space_alloc", "ALLOCATED", fmt.fmt_bytes(float(space_bytes)), "On-disk blocks", 0.0, 79.0 * z, blue)
-   gui.stat_card("space_logical", "LOGICAL", fmt.fmt_bytes(float(space_logical)), "Entry lengths", 0.0, 79.0 * z, purple)
-   gui.stat_card("space_files", "FILES", to_str(space_files), to_str(space_links) + " hardlink aliases", 0.0, 79.0 * z, green)
-   gui.stat_card("space_folders", "FOLDERS", to_str(space_dirs), to_str(space_errors) + " errors / " + to_str(space_skipped) + " skipped", 0.0, 79.0 * z, orange)
+      gui.layout_row([0.0, 0.0, 0.0, 0.0], 6.0 * z)
+      gui.stat_card("space_alloc", "ALLOCATED", fmt.fmt_bytes(float(space_bytes)), "On-disk blocks", 0.0, 79.0 * z, blue)
+      gui.stat_card("space_logical", "LOGICAL", fmt.fmt_bytes(float(space_logical)), "Entry lengths", 0.0, 79.0 * z, purple)
+      gui.stat_card("space_files", "FILES", to_str(space_files), to_str(space_links) + " hardlink aliases", 0.0, 79.0 * z, green)
+      gui.stat_card("space_folders", "FOLDERS", to_str(space_dirs), to_str(space_errors) + " errors / " + to_str(space_skipped) + " skipped", 0.0, 79.0 * z, orange)
    } else { gui.text_colored(fmt.fmt_bytes(float(space_bytes)) + " allocated / " + to_str(space_files) + " files", "text_dim") }
    gui.text_colored(space_status+" / "+to_str(space_count)+" entries / "+to_str(round(float(space_elapsed)/1000000000.0,1))+" s",space_running ? "accent" : (space_errors > 0 ? "warn" : "text_dim"))
    if space_dirty || (space_running && os.ticks()-space_last_ui > 350000000) { space_rebuild() }
@@ -1956,6 +2052,7 @@ mut bool socket_desc = false, socket_dirty = true
 mut str tool_message = "", socket_query = "", socket_selected = ""
 mut list socket_rows = [], socket_display = []
 mut int socket_stamp = 0, socket_unavailable = 0
+
 fn hexnum(str value) int {
    mut int n = 0, i = 0
    while i < value.len {
@@ -1968,6 +2065,7 @@ fn hexnum(str value) int {
    }
    n
 }
+
 fn endpoint(str raw) str {
    def int p = s.find(raw, ":")
    if p != 8 && p != 32 { return raw }
@@ -1987,11 +2085,13 @@ fn endpoint(str raw) str {
    }
    to_str(s.lower(out)) + "]:" + port
 }
+
 fn socket_state(str protocol, str raw) str {
    if protocol == "UDP" || protocol == "UDP6" { return raw == "07" ? "Unconnected" : (raw == "01" ? "Connected" : raw) }
    def states = {"01": "Established", "02": "SYN sent", "03": "SYN received", "04": "FIN wait 1", "05": "FIN wait 2", "06": "Time wait", "07": "Closed", "08": "Close wait", "09": "Last ACK", "0A": "Listening", "0B": "Closing", "0C": "New SYN received"}
    states.get(raw, raw)
 }
+
 fn sockets_refresh() any {
    socket_rows = [] socket_unavailable = 0
    def paths = ["tcp", "tcp6", "udp", "udp6"]
@@ -2017,6 +2117,7 @@ fn sockets_refresh() any {
    socket_stamp = os.ticks() socket_dirty = true socket_selected = ""
    0
 }
+
 fn socket_rebuild() any {
    mut list rows = []
    def str q = s.lower(socket_query)
@@ -2032,6 +2133,7 @@ fn socket_rebuild() any {
    socket_dirty = false
    0
 }
+
 fn text_rows_sort(list rows, int col, bool desc) list {
    if rows.len < 2 { return rows }
    def int mid = rows.len / 2
@@ -2051,6 +2153,7 @@ fn text_rows_sort(list rows, int col, bool desc) list {
    }
    out
 }
+
 fn system_rows() list {
    def str release = s.strip(proc.read("/proc/sys/kernel/osrelease", 512))
    def str distro = s.strip(proc.read("/etc/os-release", 8192))
@@ -2068,41 +2171,43 @@ fn system_rows() list {
    }
    [["Operating system", os_name], ["Kernel", release], ["Hostname", host], ["CPU", cpu_model], ["Logical processors", to_str(logical)], ["Physical memory", fmt.fmt_bytes(float(mem_total))], ["Swap capacity", fmt.fmt_bytes(float(swap_total))], ["Uptime", to_str(round(s.atof(uptime) / 3600.0, 2)) + " hours"], ["Load average", load], ["Processes / threads", to_str(processes.len) + " / " + to_str(threads)], ["User ID", to_str(own_uid)], ["Manager PID", to_str(own_pid)], ["Home", os.home_dir()], ["Working directory", os.getcwd()]]
 }
+
 mut list inventory_cache = []
 mut int inventory_stamp = -1
+
 fn tools_page() any {
    if tools_view == 0 {
       if gui.begin_scroll_area("system_scroll", 0.0, max(80.0, gui.remaining_h())) {
-      if inventory_stamp != last_sample || inventory_cache.len == 0 { inventory_cache = own(system_rows()) inventory_stamp = last_sample }
-      def rows = inventory_cache
-      gui.layout_row([0.0, 140.0 * gui.scale()])
-      gui.text_colored("Live host inventory and quick access", "text_dim")
-      if ibtn("tool_copy", "copy", "Copy report") {
-         mut str report = "Manager / System information\n"
-         mut int i = 0
-         while i < rows.len {
-            def list r = rows.get(i, [])
-            report += to_str(r.get(0, "")) + ": " + to_str(r.get(1, "")) + "\n"
-            i += 1
+         if inventory_stamp != last_sample || inventory_cache.len == 0 { inventory_cache = own(system_rows()) inventory_stamp = last_sample }
+         def rows = inventory_cache
+         gui.layout_row([0.0, 140.0 * gui.scale()])
+         gui.text_colored("Live host inventory and quick access", "text_dim")
+         if ibtn("tool_copy", "copy", "Copy report") {
+            mut str report = "Manager / System information\n"
+            mut int i = 0
+            while i < rows.len {
+               def list r = rows.get(i, [])
+               report += to_str(r.get(0, "")) + ": " + to_str(r.get(1, "")) + "\n"
+               i += 1
+            }
+            set_tool_message(os.set_clipboard_text(report) ? "Report copied" : "Clipboard unavailable")
          }
-         set_tool_message(os.set_clipboard_text(report) ? "Report copied" : "Clipboard unavailable")
-      }
-      if gui.begin_table("system_info", ["Property", "Value"], [1.0, 3.0]) {
-         mut int i = 0
-         while i < rows.len {
-            def list r = rows.get(i, [])
-            if gui.table_next_row() { gui.table_text(r.get(0, ""), "text_dim") gui.table_text(r.get(1, "")) }
-            i += 1
+         if gui.begin_table("system_info", ["Property", "Value"], [1.0, 3.0]) {
+            mut int i = 0
+            while i < rows.len {
+               def list r = rows.get(i, [])
+               if gui.table_next_row() { gui.table_text(r.get(0, ""), "text_dim") gui.table_text(r.get(1, "")) }
+               i += 1
+            }
+            gui.end_table()
          }
-         gui.end_table()
-      }
-      gui.separator()
-      gui.text("Analyze disk usage")
-      gui.layout_row([0.0, 0.0, 0.0])
-      if ibtn("tool_home", "home", "Home folder") { space_path = os.home_dir() space_start(space_path) navigation_state["page"] = 6 }
-      if ibtn("tool_cwd", "folder", "Working directory") { space_path = os.getcwd() space_start(space_path) navigation_state["page"] = 6 }
-      if ibtn("tool_root", "database", "Root filesystem") { space_path = "/" space_start(space_path) navigation_state["page"] = 6 }
-      gui.text_colored(active_status(tool_message, tool_message_until), "text_dim")
+         gui.separator()
+         gui.text("Analyze disk usage")
+         gui.layout_row([0.0, 0.0, 0.0])
+         if ibtn("tool_home", "home", "Home folder") { space_path = os.home_dir() space_start(space_path) navigation_state["page"] = 6 }
+         if ibtn("tool_cwd", "folder", "Working directory") { space_path = os.getcwd() space_start(space_path) navigation_state["page"] = 6 }
+         if ibtn("tool_root", "database", "Root filesystem") { space_path = "/" space_start(space_path) navigation_state["page"] = 6 }
+         gui.text_colored(active_status(tool_message, tool_message_until), "text_dim")
       }
       gui.end_scroll_area()
       return 0
@@ -2167,7 +2272,6 @@ fn tools_page() any {
    gui.text_colored(to_str(socket_unavailable) + " unavailable or truncated sources / max 20,000 sockets / " + to_str(round(float(os.ticks() - socket_stamp) / 1000000000.0, 1)) + " s since refresh" + (tmsg.len > 0 ? " / " + tmsg : ""), socket_unavailable > 0 ? "warn" : "text_dim")
    0
 }
-
 
 mut bool initialized = false
 mut bool refresh_requested = false, manual_scan = false

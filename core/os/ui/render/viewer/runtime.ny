@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.os.ui.window
 ;; - core.os.ui.render.dump
-module core.os.ui.render.viewer.runtime(dbg, default_font_size, default_font_filter, font_from_candidates, mono_font, ui_font_from_candidates, timeout_ns, timeout_hit, close_on_timeout, deadline_passed, fps_begin, fps_tick, fps_current, fps_finish, auto_close, auto_close_if_idle, open_fullscreen, open_windowed, handle_close_events, step, build_crosshair_mesh, load_equirect_skybox)
+module core.os.ui.render.viewer.runtime(retire_fonts, studio_fonts, dbg, default_font_size, default_font_filter, font_from_candidates, mono_font, ui_font_from_candidates, timeout_ns, timeout_hit, close_on_timeout, deadline_passed, fps_begin, fps_tick, fps_current, fps_finish, auto_close, auto_close_if_idle, open_fullscreen, open_windowed, handle_close_events, step, build_crosshair_mesh, load_equirect_skybox)
 use core
 use core.str as str
 use core.os (ticks)
@@ -107,6 +107,30 @@ fn font_from_candidates(int size, any candidates, int font_filter=-1, str pixel_
       i += 1
    }
    0
+}
+
+fn retire_fonts(list previous,list active) int {
+   "Release each superseded handle once, on the render thread after its last frame."
+   mut count=0
+   for i in range(previous.len) {
+      def id=int(previous[i])
+      if id<=0 { continue }
+      mut keep=false
+      for current in active { if int(current)==id { keep=true break } }
+      if keep { continue }
+      mut j=0
+      while j<i && int(previous[j])!=id { j+=1 }
+      if j==i && font_destroy(id) { count+=1 }
+   }
+   count
+}
+
+fn studio_fonts(list candidates,f64 scale) list {
+   "Load both roles before retiring the current set. A failed load preserves the old scale."
+   def body=font_load_first(candidates,int(14.0*scale+0.5))
+   if body<=0 { return [] }
+   def small=font_load_first(candidates,int(13.0*scale+0.5))
+   [body,small>0 ? small : body]
 }
 
 fn mono_font(int size, any candidates=0, int font_filter=-1) int { font_from_candidates(size, candidates, font_filter, "monocraft") }

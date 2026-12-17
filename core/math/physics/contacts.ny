@@ -24,6 +24,8 @@ fn record(ptr w,int ca,int cb,f64 x,f64 y,f64 z,f64 gap,int key) {
    write_f(w,j,float(a)) write_f(w,j+1,float(b))
    write_f(w,j+2,x) write_f(w,j+3,y) write_f(w,j+4,z) write_f(w,j+5,gap)
    memset(w+(j+6)*8,0,4*8)
+   ;; Pair friction is the geometric mean. Sliding caps the impulse at
+   ;; 80% of that shared static limit, independent of body ordering.
    write_f(w,j+10,sqrt(read_f(w,a+12)*read_f(w,b+12)))
    write_f(w,j+11,speed< -1.0 ? -speed*high(read_f(w,a+13),read_f(w,b+13)) : 0.0)
    write_f(w,j+12,float(feature))

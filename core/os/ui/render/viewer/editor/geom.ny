@@ -39,8 +39,9 @@ fn tab_first(int count, int visible, int active, int previous) int {
 fn tab_width(f64 width, int count, int visible, f64 maximum) f64 {
    "The last visible tab ends before the navigation buttons."
    if visible <= 0 { return 0.0 }
-   def reserved = visible < count && width >= 84.0 ? 48.0 : 0.0
-   min(maximum, (width - reserved) / float(visible))
+   ;; In overflow the add button follows the arrows, even for one wide tab.
+   if visible < count && width >= 84.0 { return (width - 48.0) / float(visible) }
+   min(maximum, width / float(visible))
 }
 
 fn editor_layout(f64 sw, f64 sh, f64 rail_w=250.0, f64 top_h=32.0) dict {

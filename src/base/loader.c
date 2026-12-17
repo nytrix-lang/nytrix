@@ -16,6 +16,11 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#if defined(__AVX2__)
+#include <immintrin.h>
+#elif defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 #include <errno.h>
 #include <inttypes.h>
 #include <stdbool.h>
@@ -60,6 +65,8 @@ typedef struct {
 
 static ny_mod_slot *ny_std_mod_ht = NULL;
 static size_t ny_std_mod_ht_cap = 0;
+static ny_mod_slot *ny_std_prefix_ht = NULL;
+static size_t ny_std_prefix_ht_cap = 0;
 static ny_pkg_slot *ny_std_pkg_ht = NULL;
 static size_t ny_std_pkg_ht_cap = 0;
 static time_t ny_std_latest_src_mtime = 0;
@@ -68,6 +75,78 @@ static uint64_t ny_std_latest_src_fingerprint = 0;
 static int ny_std_latest_src_fingerprint_known = 0;
 static int ny_std_mods_init = 0;
 static uint64_t ny_std_tree_meta_hash = 0;
+
+#define NY_LOADER_LOOKUP_CACHE_CAP 4096
+#define NY_STD_PUSH_HT_CAP 4096
+
+static const char *ny_std_push_ht[NY_STD_PUSH_HT_CAP];
+
+typedef struct {
+  char *key;
+  uint64_t hash;
+  uint64_t value;
+  uint8_t used;
+} ny_loader_name_cache_slot;
+
+static ny_loader_name_cache_slot ny_std_path_id_cache[NY_LOADER_LOOKUP_CACHE_CAP];
+static size_t ny_std_path_id_cache_len = 0;
+static ny_loader_name_cache_slot ny_std_name_idx_cache[NY_LOADER_LOOKUP_CACHE_CAP];
+static size_t ny_std_name_idx_cache_len = 0;
+
+static void ny_loader_lookup_cache_clear(ny_loader_name_cache_slot *cache,
+                                         size_t *len) {
+  for (size_t i = 0; i < NY_LOADER_LOOKUP_CACHE_CAP; ++i) {
+    if (cache[i].used) {
+      free(cache[i].key);
+      cache[i].key = NULL;
+      cache[i].used = 0;
+    }
+  }
+  *len = 0;
+}
+
+static bool ny_loader_lookup_cache_get(ny_loader_name_cache_slot *cache,
+                                       const char *key, uint64_t hash,
+                                       uint64_t *value) {
+  size_t pos = (size_t)(hash & (NY_LOADER_LOOKUP_CACHE_CAP - 1));
+  for (size_t probe = 0; probe < NY_LOADER_LOOKUP_CACHE_CAP; ++probe) {
+    ny_loader_name_cache_slot *slot = &cache[pos];
+    if (!slot->used)
+      return false;
+    if (slot->hash == hash && slot->key && strcmp(slot->key, key) == 0) {
+      *value = slot->value;
+      return true;
+    }
+    pos = (pos + 1) & (NY_LOADER_LOOKUP_CACHE_CAP - 1);
+  }
+  return false;
+}
+
+static void ny_loader_lookup_cache_put(ny_loader_name_cache_slot *cache,
+                                       size_t *len, const char *key,
+                                       uint64_t hash, uint64_t value) {
+  if (*len * 4 >= NY_LOADER_LOOKUP_CACHE_CAP * 3)
+    return;
+  size_t pos = (size_t)(hash & (NY_LOADER_LOOKUP_CACHE_CAP - 1));
+  for (size_t probe = 0; probe < NY_LOADER_LOOKUP_CACHE_CAP; ++probe) {
+    ny_loader_name_cache_slot *slot = &cache[pos];
+    if (!slot->used) {
+      slot->key = ny_strdup(key);
+      if (!slot->key)
+        return;
+      slot->hash = hash;
+      slot->value = value;
+      slot->used = 1;
+      (*len)++;
+      return;
+    }
+    if (slot->hash == hash && strcmp(slot->key, key) == 0) {
+      slot->value = value;
+      return;
+    }
+    pos = (pos + 1) & (NY_LOADER_LOOKUP_CACHE_CAP - 1);
+  }
+}
 
 static ny_module_id_t ny_loader_module_id(const char *name) {
   uint64_t hash = UINT64_C(1469598103934665603);
@@ -182,9 +261,15 @@ static void std_push_mod(const char *name, const char *path,
                          const char *package) {
   if (!name || !path || !package)
     return;
-  for (size_t i = 0; i < ny_std_mods_len; ++i) {
-    if (ny_std_mods[i].name && strcmp(ny_std_mods[i].name, name) == 0)
+  size_t push_mask = NY_STD_PUSH_HT_CAP - 1u;
+  size_t push_pos = (size_t)(ny_hash64_cstr(name) & push_mask);
+  for (size_t probe = 0; probe < NY_STD_PUSH_HT_CAP; ++probe) {
+    const char *seen = ny_std_push_ht[push_pos];
+    if (!seen)
+      break;
+    if (strcmp(seen, name) == 0)
       return;
+    push_pos = (push_pos + 1u) & push_mask;
   }
   ny_module_id_t id = ny_loader_module_id(name);
   for (size_t i = 0; i < ny_std_mods_len; ++i) {
@@ -211,14 +296,30 @@ static void std_push_mod(const char *name, const char *path,
       .path = ny_loader_xstrdup(path),
       .package = ny_loader_xstrdup(package),
   };
+  ny_std_push_ht[push_pos] = ny_std_mods[ny_std_mods_len - 1u].name;
 }
+
+static void ny_std_path_cache_free(void);
 
 void ny_std_free_modules(void) {
   ny_std_mods_init = 0;
+  memset(ny_std_push_ht, 0, sizeof(ny_std_push_ht));
   ny_std_tree_meta_hash = 0;
+  ny_std_path_cache_free();
+  ny_loader_lookup_cache_clear(ny_std_path_id_cache,
+                               &ny_std_path_id_cache_len);
+  ny_loader_lookup_cache_clear(ny_std_name_idx_cache,
+                               &ny_std_name_idx_cache_len);
   free(ny_std_mod_ht);
   ny_std_mod_ht = NULL;
   ny_std_mod_ht_cap = 0;
+  if (ny_std_prefix_ht) {
+    for (size_t i = 0; i < ny_std_prefix_ht_cap; ++i)
+      free((void *)ny_std_prefix_ht[i].key);
+    free(ny_std_prefix_ht);
+    ny_std_prefix_ht = NULL;
+    ny_std_prefix_ht_cap = 0;
+  }
   free(ny_std_pkg_ht);
   ny_std_pkg_ht_cap = 0;
   ny_std_pkg_ht = NULL;
@@ -414,6 +515,13 @@ static void ny_std_build_mod_lookup(void) {
   free(ny_std_mod_ht);
   ny_std_mod_ht = NULL;
   ny_std_mod_ht_cap = 0;
+  if (ny_std_prefix_ht) {
+    for (size_t i = 0; i < ny_std_prefix_ht_cap; ++i)
+      free((void *)ny_std_prefix_ht[i].key);
+    free(ny_std_prefix_ht);
+    ny_std_prefix_ht = NULL;
+    ny_std_prefix_ht_cap = 0;
+  }
   if (ny_std_mods_len == 0)
     return;
   if (ny_std_mods_len > (SIZE_MAX - 16) / 2)
@@ -446,6 +554,42 @@ static void ny_std_build_mod_lookup(void) {
   next_mod:
     (void)0;
   }
+  size_t pcap = ny_next_pow2(ny_std_mods_len * 4 + 16);
+  if (!pcap || pcap > SIZE_MAX / sizeof(ny_mod_slot))
+    return;
+  ny_std_prefix_ht = (ny_mod_slot *)calloc(pcap, sizeof(ny_mod_slot));
+  if (!ny_std_prefix_ht)
+    return;
+  ny_std_prefix_ht_cap = pcap;
+  size_t pmask = pcap - 1;
+  for (size_t i = 0; i < ny_std_mods_len; ++i) {
+    const char *k = ny_std_mods[i].name;
+    if (!k || !*k)
+      continue;
+    const char *dot = strchr(k, '.');
+    while (dot) {
+      size_t plen = (size_t)(dot - k);
+      char *prefix = (char *)malloc(plen + 1);
+      if (!prefix)
+        break;
+      memcpy(prefix, k, plen);
+      prefix[plen] = '\0';
+      uint64_t h = ny_hash64_cstr(prefix);
+      size_t pos = (size_t)(h & (uint64_t)pmask);
+      for (size_t probe = 0; probe < pcap; ++probe) {
+        if (!ny_std_prefix_ht[pos].key) {
+          ny_std_prefix_ht[pos].key = prefix;
+          prefix = NULL;
+          break;
+        }
+        if (strcmp(ny_std_prefix_ht[pos].key, prefix) == 0)
+          break;
+        pos = (pos + 1) & pmask;
+      }
+      free(prefix);
+      dot = strchr(dot + 1, '.');
+    }
+  }
 }
 
 static int ny_std_lookup_exact_fast(const char *name) {
@@ -462,6 +606,41 @@ static int ny_std_lookup_exact_fast(const char *name) {
     pos = (pos + 1) & mask;
   }
   return -1;
+}
+
+static bool ny_std_child_module_exists(const char *parent, const char *leaf,
+                                       size_t leaf_len) {
+  if (!parent || !leaf)
+    return false;
+  if (!(strncmp(parent, "core.", 5) == 0 || strncmp(parent, "lib.", 4) == 0))
+    return true;
+  size_t plen = strlen(parent);
+  if (plen + 1 + leaf_len >= 512)
+    return true;
+  char buf[512];
+  memcpy(buf, parent, plen);
+  buf[plen] = '.';
+  memcpy(buf + plen + 1, leaf, leaf_len);
+  size_t base_len = plen + 1 + leaf_len;
+  buf[base_len] = '\0';
+  if (ny_std_lookup_exact_fast(buf) >= 0)
+    return true;
+  static const char *const suffixes[] = {".mod", ".core"};
+  for (size_t s = 0; s < sizeof(suffixes) / sizeof(suffixes[0]); ++s) {
+    size_t slen = strlen(suffixes[s]);
+    if (base_len + slen < sizeof(buf)) {
+      memcpy(buf + base_len, suffixes[s], slen + 1);
+      if (ny_std_lookup_exact_fast(buf) >= 0)
+        return true;
+    }
+  }
+  if (!(leaf_len >= 4 && memcmp(leaf + leaf_len - 4, "_mod", 4) == 0) &&
+      base_len + 4 < sizeof(buf)) {
+    memcpy(buf + base_len, "_mod", 5);
+    if (ny_std_lookup_exact_fast(buf) >= 0)
+      return true;
+  }
+  return false;
 }
 
 static bool ny_scan_recursive_if_dir(const char *root, const char *dir,
@@ -867,6 +1046,7 @@ static void ny_std_save_cache(long long current_mtime) {
 static void ny_std_init_modules(void) {
   if (ny_std_mods_init)
     return;
+  memset(ny_std_push_ht, 0, sizeof(ny_std_push_ht));
 
   const char *root = ny_src_root();
   long long m1 = ny_get_dir_mtime(root);
@@ -1022,6 +1202,16 @@ const char *ny_std_module_path_by_id(ny_module_id_t id) {
   return NULL;
 }
 
+uint32_t ny_std_module_features_by_id(ny_module_id_t id) {
+  if (id == NY_MODULE_ID_UNKNOWN)
+    return NY_MODULE_FEATURE_NONE;
+  size_t count = ny_std_module_count();
+  for (size_t i = 0; i < count; ++i)
+    if (ny_std_mods[i].id == id)
+      return ny_std_mods[i].features;
+  return NY_MODULE_FEATURE_NONE;
+}
+
 static bool ny_loader_normalize_path(char *dst, size_t dst_len,
                                      const char *src) {
   if (!dst || dst_len == 0 || !src)
@@ -1043,6 +1233,117 @@ static bool ny_loader_canonical_path(char *dst, size_t dst_len,
       !ny_realpath(normalized, resolved))
     return false;
   return ny_loader_normalize_path(dst, dst_len, resolved);
+}
+
+typedef struct {
+  const char *key;
+  ny_module_id_t id;
+} ny_std_path_slot;
+
+static char **ny_std_norm_paths = NULL;
+static char **ny_std_canon_paths = NULL;
+static size_t ny_std_path_cache_count = 0;
+static ny_std_path_slot *ny_std_norm_ht = NULL;
+static size_t ny_std_norm_ht_cap = 0;
+static ny_std_path_slot *ny_std_canon_ht = NULL;
+static size_t ny_std_canon_ht_cap = 0;
+
+static void ny_std_path_cache_free(void) {
+  if (ny_std_norm_paths) {
+    for (size_t i = 0; i < ny_std_path_cache_count; ++i)
+      free(ny_std_norm_paths[i]);
+    free(ny_std_norm_paths);
+    ny_std_norm_paths = NULL;
+  }
+  if (ny_std_canon_paths) {
+    for (size_t i = 0; i < ny_std_path_cache_count; ++i)
+      free(ny_std_canon_paths[i]);
+    free(ny_std_canon_paths);
+    ny_std_canon_paths = NULL;
+  }
+  free(ny_std_norm_ht);
+  ny_std_norm_ht = NULL;
+  ny_std_norm_ht_cap = 0;
+  free(ny_std_canon_ht);
+  ny_std_canon_ht = NULL;
+  ny_std_canon_ht_cap = 0;
+  ny_std_path_cache_count = 0;
+}
+
+static void ny_std_path_ht_build(ny_std_path_slot **ht_out, size_t *cap_out,
+                                 char **paths) {
+  size_t cap = ny_next_pow2(ny_std_mods_len * 2u + 16u);
+  if (!cap)
+    return;
+  ny_std_path_slot *ht = calloc(cap, sizeof(*ht));
+  if (!ht)
+    return;
+  size_t mask = cap - 1u;
+  for (size_t i = 0; i < ny_std_mods_len; ++i) {
+    const char *key = paths[i];
+    if (!key)
+      continue;
+    size_t pos = (size_t)(ny_hash64_cstr(key) & mask);
+    while (ht[pos].key) {
+      if (strcmp(ht[pos].key, key) == 0)
+        goto next_path;
+      pos = (pos + 1u) & mask;
+    }
+    ht[pos].key = key;
+    ht[pos].id = ny_std_mods[i].id;
+  next_path:;
+  }
+  *ht_out = ht;
+  *cap_out = cap;
+}
+
+static void ny_std_norm_paths_build(void) {
+  if (ny_std_norm_paths || ny_std_mods_len == 0)
+    return;
+  char **paths = calloc(ny_std_mods_len, sizeof(*paths));
+  if (!paths)
+    return;
+  for (size_t i = 0; i < ny_std_mods_len; ++i) {
+    char norm[4096];
+    if (ny_loader_normalize_path(norm, sizeof(norm), ny_std_mods[i].path))
+      paths[i] = ny_loader_xstrdup(norm);
+  }
+  ny_std_norm_paths = paths;
+  ny_std_path_cache_count = ny_std_mods_len;
+  ny_std_path_ht_build(&ny_std_norm_ht, &ny_std_norm_ht_cap, paths);
+}
+
+static void ny_std_canon_paths_build(void) {
+  if (ny_std_canon_paths || ny_std_mods_len == 0)
+    return;
+  char **paths = calloc(ny_std_mods_len, sizeof(*paths));
+  if (!paths)
+    return;
+  for (size_t i = 0; i < ny_std_mods_len; ++i) {
+    char canon[4096];
+    if (ny_loader_canonical_path(canon, sizeof(canon), ny_std_mods[i].path))
+      paths[i] = ny_loader_xstrdup(canon);
+  }
+  ny_std_canon_paths = paths;
+  if (ny_std_path_cache_count != ny_std_mods_len)
+    ny_std_path_cache_count = ny_std_mods_len;
+  ny_std_path_ht_build(&ny_std_canon_ht, &ny_std_canon_ht_cap, paths);
+}
+
+static ny_module_id_t ny_std_path_ht_lookup(ny_std_path_slot *ht, size_t cap,
+                                            const char *path) {
+  if (!ht || cap == 0 || !path || !*path)
+    return NY_MODULE_ID_UNKNOWN;
+  size_t mask = cap - 1u;
+  size_t pos = (size_t)(ny_hash64_cstr(path) & mask);
+  for (size_t probe = 0; probe < cap; ++probe) {
+    if (!ht[pos].key)
+      return NY_MODULE_ID_UNKNOWN;
+    if (strcmp(ht[pos].key, path) == 0)
+      return ht[pos].id;
+    pos = (pos + 1u) & mask;
+  }
+  return NY_MODULE_ID_UNKNOWN;
 }
 
 static bool ny_loader_path_equal(const char *a, const char *b) {
@@ -1067,27 +1368,47 @@ static bool ny_loader_path_is_absolute(const char *path) {
 #endif
 }
 
-ny_module_id_t ny_std_find_module_id_by_path(const char *path) {
-  if (!path || !*path || path[0] == '<')
-    return NY_MODULE_ID_UNKNOWN;
+static ny_module_id_t ny_std_find_module_id_by_path_uncached(const char *path) {
   size_t count = ny_std_module_count();
   char normalized[4096];
   if (!ny_loader_normalize_path(normalized, sizeof(normalized), path))
     return NY_MODULE_ID_UNKNOWN;
-  char rooted[4096] = {0};
+  char rooted[4096];
+  rooted[0] = '\0';
   const char *root = ny_src_root();
   if (root && *root && !ny_loader_path_is_absolute(normalized)) {
     int n = snprintf(rooted, sizeof(rooted), "%s/%s", root, normalized);
     if (n < 0 || (size_t)n >= sizeof(rooted))
       rooted[0] = '\0';
   }
-  for (size_t i = 0; i < count; ++i) {
-    char registered[4096];
-    ny_loader_normalize_path(registered, sizeof(registered),
-                             ny_std_mods[i].path);
-    if (ny_loader_path_equal(registered, normalized) ||
-        (rooted[0] && ny_loader_path_equal(registered, rooted)))
-      return ny_std_mods[i].id;
+  ny_std_norm_paths_build();
+  if (ny_std_norm_ht) {
+    ny_module_id_t id =
+        ny_std_path_ht_lookup(ny_std_norm_ht, ny_std_norm_ht_cap, normalized);
+    if (id != NY_MODULE_ID_UNKNOWN)
+      return id;
+    if (rooted[0]) {
+      id = ny_std_path_ht_lookup(ny_std_norm_ht, ny_std_norm_ht_cap, rooted);
+      if (id != NY_MODULE_ID_UNKNOWN)
+        return id;
+    }
+  } else {
+    for (size_t i = 0; i < count; ++i) {
+      const char *registered =
+          (ny_std_norm_paths && i < ny_std_path_cache_count)
+              ? ny_std_norm_paths[i]
+              : NULL;
+      char registered_buf[4096];
+      if (!registered) {
+        if (!ny_loader_normalize_path(registered_buf, sizeof(registered_buf),
+                                      ny_std_mods[i].path))
+          continue;
+        registered = registered_buf;
+      }
+      if (ny_loader_path_equal(registered, normalized) ||
+          (rooted[0] && ny_loader_path_equal(registered, rooted)))
+        return ny_std_mods[i].id;
+    }
   }
 
   /*
@@ -1095,26 +1416,58 @@ ny_module_id_t ny_std_find_module_id_by_path(const char *path) {
    * for a registered source. Exact spelling above stays cheap for the normal
    * path; canonicalization is only needed on a miss.
    */
-  char canonical[4096] = {0};
-  char rooted_canonical[4096] = {0};
+  char canonical[4096];
+  char rooted_canonical[4096];
+  rooted_canonical[0] = '\0';
   bool have_canonical =
       ny_loader_canonical_path(canonical, sizeof(canonical), normalized);
-  if (rooted[0])
-    (void)ny_loader_canonical_path(rooted_canonical, sizeof(rooted_canonical),
-                                   rooted);
-  if (!have_canonical && !rooted_canonical[0])
+  bool have_rooted_canonical =
+      rooted[0] &&
+      ny_loader_canonical_path(rooted_canonical, sizeof(rooted_canonical),
+                               rooted);
+  if (!have_canonical && !have_rooted_canonical)
     return NY_MODULE_ID_UNKNOWN;
+  ny_std_canon_paths_build();
+  if (ny_std_canon_ht) {
+    if (have_canonical) {
+      ny_module_id_t id =
+          ny_std_path_ht_lookup(ny_std_canon_ht, ny_std_canon_ht_cap, canonical);
+      if (id != NY_MODULE_ID_UNKNOWN)
+        return id;
+    }
+    if (have_rooted_canonical)
+      return ny_std_path_ht_lookup(ny_std_canon_ht, ny_std_canon_ht_cap,
+                                   rooted_canonical);
+    return NY_MODULE_ID_UNKNOWN;
+  }
   for (size_t i = 0; i < count; ++i) {
-    char registered[4096];
-    if (!ny_loader_canonical_path(registered, sizeof(registered),
-                                  ny_std_mods[i].path))
+    const char *registered =
+        (ny_std_canon_paths && i < ny_std_path_cache_count)
+            ? ny_std_canon_paths[i]
+            : NULL;
+    if (!registered)
       continue;
     if ((have_canonical && ny_loader_path_equal(registered, canonical)) ||
-        (rooted_canonical[0] &&
+        (have_rooted_canonical &&
          ny_loader_path_equal(registered, rooted_canonical)))
       return ny_std_mods[i].id;
   }
   return NY_MODULE_ID_UNKNOWN;
+}
+
+ny_module_id_t ny_std_find_module_id_by_path(const char *path) {
+  if (!path || !*path || path[0] == '<')
+    return NY_MODULE_ID_UNKNOWN;
+  if (!ny_std_mods_init)
+    ny_std_init_modules();
+  uint64_t hash = ny_hash64_cstr(path);
+  uint64_t cached = 0;
+  if (ny_loader_lookup_cache_get(ny_std_path_id_cache, path, hash, &cached))
+    return (ny_module_id_t)cached;
+  ny_module_id_t id = ny_std_find_module_id_by_path_uncached(path);
+  ny_loader_lookup_cache_put(ny_std_path_id_cache, &ny_std_path_id_cache_len,
+                             path, hash, (uint64_t)id);
+  return id;
 }
 
 size_t ny_std_package_count(void) {
@@ -1322,9 +1675,8 @@ static const char *strip_core_prefix(const char *name) {
 static int ny_find_module_exact_name(const char *name) {
   if (!name)
     return -1;
-  int fast = ny_std_lookup_exact_fast(name);
-  if (fast >= 0)
-    return fast;
+  if (ny_std_mod_ht && ny_std_mod_ht_cap)
+    return ny_std_lookup_exact_fast(name);
   size_t lo = 0, hi = ny_std_mods_len;
   while (lo < hi) {
     size_t mid = lo + ((hi - lo) >> 1);
@@ -1344,41 +1696,81 @@ static int ny_find_module_prefixed_name(const char *name) {
     return -1;
   if (strncmp(name, "core.", 5) == 0 || strncmp(name, "lib.", 4) == 0)
     return -1;
+  size_t name_len = strlen(name);
   char pbuf[512];
-  snprintf(pbuf, sizeof(pbuf), "core.%s", name);
+  if (name_len + 6u < sizeof(pbuf)) {
+    memcpy(pbuf, "core.", 5);
+    memcpy(pbuf + 5, name, name_len + 1u);
+  } else {
+    snprintf(pbuf, sizeof(pbuf), "core.%s", name);
+  }
   int idx = ny_find_module_exact_name(pbuf);
   if (idx >= 0)
     return idx;
-  snprintf(pbuf, sizeof(pbuf), "lib.%s", name);
+  if (name_len + 5u < sizeof(pbuf)) {
+    memcpy(pbuf, "lib.", 4);
+    memcpy(pbuf + 4, name, name_len + 1u);
+  } else {
+    snprintf(pbuf, sizeof(pbuf), "lib.%s", name);
+  }
   return ny_find_module_exact_name(pbuf);
+}
+
+static int ny_std_find_module_by_name_uncached(const char *name) {
+  int idx = ny_find_module_exact_name(name);
+  if (idx >= 0)
+    return idx;
+  idx = ny_find_module_prefixed_name(name);
+  if (idx >= 0)
+    return idx;
+  size_t name_len = strlen(name);
+  char buf[256];
+  static const char *const suffixes[] = {".mod", ".core"};
+  for (size_t s = 0; s < sizeof(suffixes) / sizeof(suffixes[0]); ++s) {
+    size_t slen = strlen(suffixes[s]);
+    if (name_len + slen < sizeof(buf)) {
+      memcpy(buf, name, name_len);
+      memcpy(buf + name_len, suffixes[s], slen + 1u);
+    } else {
+      snprintf(buf, sizeof(buf), "%s%s", name, suffixes[s]);
+    }
+    idx = ny_find_module_exact_name(buf);
+    if (idx >= 0)
+      return idx;
+    idx = ny_find_module_prefixed_name(buf);
+    if (idx >= 0)
+      return idx;
+  }
+  if (!(name_len >= 4 && strcmp(name + name_len - 4, "_mod") == 0)) {
+    if (name_len + 4u < sizeof(buf)) {
+      memcpy(buf, name, name_len);
+      memcpy(buf + name_len, "_mod", 5);
+    } else {
+      snprintf(buf, sizeof(buf), "%s_mod", name);
+    }
+    idx = ny_find_module_exact_name(buf);
+    if (idx >= 0)
+      return idx;
+    idx = ny_find_module_prefixed_name(buf);
+    if (idx >= 0)
+      return idx;
+  }
+  return -1;
 }
 
 int ny_std_find_module_by_name(const char *name) {
   if (!name || !*name)
     return -1;
-  ny_std_init_modules();
-  const char *tries[5] = {name, NULL, NULL, NULL, NULL};
-  char buf_mod[256], buf_core[256], buf_compat_mod[256] = "";
-  snprintf(buf_mod, sizeof(buf_mod), "%s.mod", name);
-  snprintf(buf_core, sizeof(buf_core), "%s.core", name);
-  size_t name_len = strlen(name);
-  if (!(name_len >= 4 && strcmp(name + name_len - 4, "_mod") == 0))
-    snprintf(buf_compat_mod, sizeof(buf_compat_mod), "%s_mod", name);
-  tries[1] = buf_mod;
-  tries[2] = buf_core;
-  tries[3] = buf_compat_mod[0] ? buf_compat_mod : NULL;
-  for (int t = 0; t < 4; t++) {
-    const char *curr = tries[t];
-    if (!curr)
-      continue;
-    int idx = ny_find_module_exact_name(curr);
-    if (idx >= 0)
-      return idx;
-    idx = ny_find_module_prefixed_name(curr);
-    if (idx >= 0)
-      return idx;
-  }
-  return -1;
+  if (!ny_std_mods_init)
+    ny_std_init_modules();
+  uint64_t hash = ny_hash64_cstr(name);
+  uint64_t cached = 0;
+  if (ny_loader_lookup_cache_get(ny_std_name_idx_cache, name, hash, &cached))
+    return (int)cached;
+  int idx = ny_std_find_module_by_name_uncached(name);
+  ny_loader_lookup_cache_put(ny_std_name_idx_cache, &ny_std_name_idx_cache_len,
+                             name, hash, (uint64_t)idx);
+  return idx;
 }
 
 static int find_module_index(const char *name) {
@@ -1891,6 +2283,7 @@ typedef struct {
   char *canonical_path;
   char *name;
   bool processed;
+  char *file_txt;
   char *bundle_txt;
   size_t bundle_len;
   bool skip_entry;
@@ -1899,6 +2292,11 @@ typedef struct {
   size_t deps_len;
   size_t deps_cap;
 } mod_entry;
+
+static bool ny_loader_scan_fast_enabled(void) {
+  static _Atomic int cached = -1;
+  return !ny_env_flag_cached(&cached, "NYTRIX_NO_LOADER_SCAN_FAST", false);
+}
 
 typedef struct {
   mod_entry *entries;
@@ -2214,15 +2612,19 @@ static void add_module_dependency_ex(mod_list *list, const char *raw,
 }
 
 static bool ny_std_module_has_descendant(const char *module_name) {
-  if (!module_name || !*module_name)
+  if (!module_name || !*module_name || !ny_std_prefix_ht ||
+      ny_std_prefix_ht_cap == 0)
     return false;
-  size_t n = strlen(module_name);
-  for (size_t i = 0; i < ny_std_mods_len; ++i) {
-    const char *cur = ny_std_mods[i].name;
-    if (!cur || !*cur)
-      continue;
-    if (strncmp(cur, module_name, n) == 0 && cur[n] == '.')
+  size_t mask = ny_std_prefix_ht_cap - 1;
+  size_t pos =
+      (size_t)(ny_hash64_cstr(module_name) & (uint64_t)mask);
+  for (size_t probe = 0; probe < ny_std_prefix_ht_cap; ++probe) {
+    const char *k = ny_std_prefix_ht[pos].key;
+    if (!k)
+      return false;
+    if (strcmp(k, module_name) == 0)
       return true;
+    pos = (pos + 1) & mask;
   }
   return false;
 }
@@ -2269,6 +2671,11 @@ scan_module_export_dependencies(mod_list *list, const char *module_name,
     }
     if (paren_depth != 1 || t.kind != NY_T_IDENT)
       continue;
+    if (!prefer_local && child_export_depth < 0)
+      continue;
+    if (child_export_depth == 1 &&
+        !ny_std_child_module_exists(module_name, t.lexeme, t.len))
+      continue;
 
     char *leaf = dup_token_lexeme(t);
     if (!leaf)
@@ -2304,14 +2711,16 @@ static int ny_std_load_threads(size_t work_items) {
 }
 #endif
 
-static char *ny_build_module_chunk(const char *path, const char *name,
-                                   size_t *out_len, bool append_module_use) {
-  if (!path || !name)
+static char *ny_build_module_chunk_from_src(const char *path, const char *name,
+                                            char *txt, size_t *out_len,
+                                            bool append_module_use) {
+  if (!path || !name) {
+    free(txt);
     return NULL;
+  }
   if (ny_std_trace_enabled()) {
     fprintf(stderr, "STD_TRACE chunk: %s\n", path);
   }
-  char *txt = ny_read_file(path);
   if (!txt)
     return NULL;
   size_t total = 0, cap = strlen(txt) + 256;
@@ -2383,6 +2792,15 @@ static char *ny_build_module_chunk(const char *path, const char *name,
   return bundle;
 }
 
+static char *ny_build_module_chunk(const char *path, const char *name,
+                                   size_t *out_len, bool append_module_use) {
+  if (!path || !name)
+    return NULL;
+  char *txt = ny_read_file(path);
+  return ny_build_module_chunk_from_src(path, name, txt, out_len,
+                                        append_module_use);
+}
+
 #ifndef _WIN32
 typedef struct {
   mod_entry *entries;
@@ -2406,16 +2824,954 @@ static void *ny_std_source_worker(void *arg) {
       continue;
     if (e->skip_entry)
       continue;
-    e->bundle_txt = ny_build_module_chunk(e->path, e->name, &e->bundle_len,
-                                          ctx->append_module_uses);
+    if (e->file_txt) {
+      char *src = e->file_txt;
+      e->file_txt = NULL;
+      e->bundle_txt = ny_build_module_chunk_from_src(
+          e->path, e->name, src, &e->bundle_len, ctx->append_module_uses);
+    } else {
+      e->bundle_txt = ny_build_module_chunk(e->path, e->name,
+                                            &e->bundle_len,
+                                            ctx->append_module_uses);
+    }
   }
   return NULL;
 }
 #endif
 
+static bool ny_scan_log_enabled(void) {
+  static _Atomic int cached = -1;
+  return ny_env_flag_cached(&cached, "NYTRIX_LOG_SCAN", false);
+}
+
+/*
+ * Dependency scanning only inspects top-level `module` headers and `use`
+ * statements. Once a top-level `{` opens a body, skip its balanced contents
+ * byte-wise instead of constructing every token in the body.
+ */
+static void ny_lexer_skip_brace_body(lexer_t *lx) {
+  if (!lx || !lx->src)
+    return;
+  const char *src = lx->src;
+  size_t len = lx->len ? lx->len : strlen(src);
+  size_t pos = lx->pos;
+  int depth = 1;
+  int lines = 0;
+  size_t last_nl = SIZE_MAX;
+  while (pos < len && depth > 0) {
+    char c = src[pos];
+    if (c == '\n') {
+      lines++;
+      last_nl = pos;
+      pos++;
+      continue;
+    }
+    if (c == ';') {
+      if (pos + 1 < len && src[pos + 1] == '{') {
+        pos += 2;
+        while (pos + 1 < len &&
+               !(src[pos] == '}' && src[pos + 1] == ';')) {
+          if (src[pos] == '\n') {
+            lines++;
+            last_nl = pos;
+          }
+          pos++;
+        }
+        if (pos + 1 < len)
+          pos += 2;
+        continue;
+      }
+      while (pos < len && src[pos] != '\n')
+        pos++;
+      continue;
+    }
+    if (c == '"' || c == '\'') {
+      char quote = c;
+      if (pos + 2 < len && src[pos + 1] == quote && src[pos + 2] == quote) {
+        pos += 3;
+        while (pos + 2 < len &&
+               !(src[pos] == quote && src[pos + 1] == quote &&
+                 src[pos + 2] == quote)) {
+          if (src[pos] == '\n') {
+            lines++;
+            last_nl = pos;
+          }
+          pos++;
+        }
+        if (pos + 2 < len)
+          pos += 3;
+        continue;
+      }
+      pos++;
+      while (pos < len && src[pos] != quote) {
+        if (src[pos] == '\\' && pos + 1 < len) {
+          if (src[pos + 1] == '\n') {
+            lines++;
+            last_nl = pos + 1;
+          }
+          pos += 2;
+          continue;
+        }
+        if (src[pos] == '\n') {
+          lines++;
+          last_nl = pos;
+        }
+        pos++;
+      }
+      if (pos < len)
+        pos++;
+      continue;
+    }
+    if (c == '{') {
+      depth++;
+    } else if (c == '}') {
+      depth--;
+      if (depth == 0) {
+        pos++;
+        break;
+      }
+    }
+    pos++;
+  }
+  size_t consumed = pos - lx->pos;
+  lx->pos = pos;
+  if (lines > 0) {
+    lx->line += lines;
+    lx->real_line += lines;
+    lx->col = 1 + (int)(pos - (last_nl == SIZE_MAX ? pos : last_nl + 1));
+    lx->skipped_newline = true;
+  } else {
+    lx->col += (int)consumed;
+  }
+}
+
+typedef struct {
+  const char *src;
+  size_t len;
+  size_t pos;
+  int line;
+} dep_scanner_t;
+
+enum {
+  DEP_TK_EOF = 0,
+  DEP_TK_IDENT,
+  DEP_TK_STRING,
+  DEP_TK_NUMBER,
+  DEP_TK_DOT,
+  DEP_TK_STAR,
+  DEP_TK_LPAREN,
+  DEP_TK_RPAREN,
+  DEP_TK_LBRACE,
+  DEP_TK_RBRACE,
+  DEP_TK_LBRACK,
+  DEP_TK_RBRACK,
+  DEP_TK_USE,
+  DEP_TK_MODULE,
+  DEP_TK_OTHER,
+};
+
+typedef struct {
+  int kind;
+  const char *lexeme;
+  size_t len;
+  size_t start;
+  size_t end;
+  int line;
+} dep_tok_t;
+
+typedef struct {
+  const char *word;
+  size_t len;
+  int kind;
+} dep_kw_t;
+
+static const dep_kw_t dep_keywords[] = {
+    {"as", 2, DEP_TK_OTHER},     {"fn", 2, DEP_TK_OTHER},
+    {"if", 2, DEP_TK_OTHER},     {"in", 2, DEP_TK_OTHER},
+    {"def", 3, DEP_TK_OTHER},    {"mut", 3, DEP_TK_OTHER},
+    {"nil", 3, DEP_TK_OTHER},    {"use", 3, DEP_TK_USE},
+    {"for", 3, DEP_TK_OTHER},    {"try", 3, DEP_TK_OTHER},
+    {"del", 3, DEP_TK_OTHER},    {"asm", 3, DEP_TK_OTHER},
+    {"else", 4, DEP_TK_OTHER},   {"elif", 4, DEP_TK_OTHER},
+    {"enum", 4, DEP_TK_OTHER},   {"true", 4, DEP_TK_OTHER},
+    {"none", 4, DEP_TK_OTHER},   {"goto", 4, DEP_TK_OTHER},
+    {"break", 5, DEP_TK_OTHER},  {"catch", 5, DEP_TK_OTHER},
+    {"defer", 5, DEP_TK_OTHER},  {"embed", 5, DEP_TK_OTHER},
+    {"false", 5, DEP_TK_OTHER},  {"match", 5, DEP_TK_OTHER},
+    {"while", 5, DEP_TK_OTHER},  {"extern", 6, DEP_TK_OTHER},
+    {"layout", 6, DEP_TK_OTHER}, {"module", 6, DEP_TK_MODULE},
+    {"return", 6, DEP_TK_OTHER}, {"sizeof", 6, DEP_TK_OTHER},
+    {"struct", 6, DEP_TK_OTHER}, {"import", 6, DEP_TK_OTHER},
+    {"pub", 3, DEP_TK_OTHER},    {"impl", 4, DEP_TK_OTHER},
+    {"type", 4, DEP_TK_OTHER},   {"trait", 5, DEP_TK_OTHER},
+    {"where", 5, DEP_TK_OTHER},  {"macro", 5, DEP_TK_OTHER},
+    {"quote", 5, DEP_TK_OTHER},  {"operator", 8, DEP_TK_OTHER},
+    {"comptime", 8, DEP_TK_OTHER}, {"yield", 5, DEP_TK_OTHER},
+    {"switch", 6, DEP_TK_OTHER}, {"export", 6, DEP_TK_OTHER},
+};
+
+static bool dep_is_ident_start(char c) {
+  unsigned char uc = (unsigned char)c;
+  return isalpha(uc) || c == '_' || c == '$';
+}
+
+static bool dep_is_ident_char(char c) {
+  unsigned char uc = (unsigned char)c;
+  return isalnum(uc) || c == '_' || c == '$';
+}
+
+static int dep_ident_kind(const char *s, size_t len) {
+  if (len < 2 || len > 8)
+    return DEP_TK_IDENT;
+  for (size_t i = 0; i < sizeof(dep_keywords) / sizeof(dep_keywords[0]); ++i) {
+    if (dep_keywords[i].len == len && memcmp(dep_keywords[i].word, s, len) == 0)
+      return dep_keywords[i].kind;
+  }
+  return DEP_TK_IDENT;
+}
+
+static void dep_scanner_skip_space(dep_scanner_t *s) {
+  const char *src = s->src;
+  size_t len = s->len;
+  while (s->pos < len) {
+    char c = src[s->pos];
+    if (c == ' ' || c == '\t' || c == '\r') {
+      s->pos++;
+      continue;
+    }
+    if (c == '\n') {
+      s->line++;
+      s->pos++;
+      continue;
+    }
+    if (c == ';') {
+      s->pos++;
+      if (s->pos < len && src[s->pos] == '{') {
+        s->pos++;
+        while (s->pos + 1 < len) {
+          if (src[s->pos] == '\n')
+            s->line++;
+          if (src[s->pos] == '}' && src[s->pos + 1] == ';') {
+            s->pos += 2;
+            break;
+          }
+          s->pos++;
+        }
+      } else {
+        while (s->pos < len && src[s->pos] != '\n')
+          s->pos++;
+      }
+      continue;
+    }
+    if (c == '#') {
+      while (s->pos < len && src[s->pos] != '\n')
+        s->pos++;
+      continue;
+    }
+    break;
+  }
+}
+
+static void dep_scanner_skip_quoted(dep_scanner_t *s, char quote) {
+  const char *src = s->src;
+  size_t len = s->len;
+  bool triple = s->pos + 2 < len && src[s->pos + 1] == quote &&
+                src[s->pos + 2] == quote;
+  s->pos += triple ? 3 : 1;
+  while (s->pos < len) {
+    char c = src[s->pos];
+    if (c == '\n') {
+      s->line++;
+      s->pos++;
+      continue;
+    }
+    if (triple) {
+      if (c == quote && s->pos + 2 < len && src[s->pos + 1] == quote &&
+          src[s->pos + 2] == quote) {
+        s->pos += 3;
+        return;
+      }
+      s->pos++;
+      continue;
+    }
+    if (c == '\\' && s->pos + 1 < len) {
+      if (src[s->pos + 1] == '\n')
+        s->line++;
+      s->pos += 2;
+      continue;
+    }
+    if (c == quote) {
+      s->pos++;
+      return;
+    }
+    s->pos++;
+  }
+}
+
+static void dep_scanner_next(dep_scanner_t *s, dep_tok_t *out) {
+  dep_scanner_skip_space(s);
+  out->start = s->pos;
+  out->line = s->line;
+  if (s->pos >= s->len) {
+    out->kind = DEP_TK_EOF;
+    out->lexeme = s->src + s->pos;
+    out->len = 0;
+    out->end = s->pos;
+    return;
+  }
+  const char *src = s->src;
+  size_t len = s->len;
+  char c = src[s->pos];
+  bool have_lexeme = true;
+  if (c == '"' || c == '\'') {
+    have_lexeme = false; /* Populate the complete quoted span below. */
+    dep_scanner_skip_quoted(s, c);
+    out->kind = DEP_TK_STRING;
+  } else if (c == '.' || c == '*' || c == '(' || c == ')' || c == '{' ||
+             c == '}' || c == '[' || c == ']') {
+    have_lexeme = false;
+    s->pos++;
+    switch (c) {
+    case '.': out->kind = DEP_TK_DOT; break;
+    case '*': out->kind = DEP_TK_STAR; break;
+    case '(': out->kind = DEP_TK_LPAREN; break;
+    case ')': out->kind = DEP_TK_RPAREN; break;
+    case '{': out->kind = DEP_TK_LBRACE; break;
+    case '}': out->kind = DEP_TK_RBRACE; break;
+    case '[': out->kind = DEP_TK_LBRACK; break;
+    default: out->kind = DEP_TK_RBRACK; break;
+    }
+  } else if (dep_is_ident_start(c) || (unsigned char)c >= 0x80) {
+    size_t start = s->pos;
+    s->pos++;
+    while (s->pos < len &&
+           (dep_is_ident_char(src[s->pos]) ||
+            (unsigned char)src[s->pos] >= 0x80))
+      s->pos++;
+    out->lexeme = src + start;
+    out->len = s->pos - start;
+    out->kind = dep_ident_kind(out->lexeme, out->len);
+  } else if (c >= '0' && c <= '9') {
+    size_t start = s->pos;
+    s->pos++;
+    while (s->pos < len &&
+           (dep_is_ident_char(src[s->pos]) || src[s->pos] == '.'))
+      s->pos++;
+    out->lexeme = src + start;
+    out->len = s->pos - start;
+    out->kind = DEP_TK_NUMBER;
+  } else {
+    have_lexeme = false;
+    s->pos++;
+    out->kind = DEP_TK_OTHER;
+  }
+  if (!have_lexeme) {
+    out->lexeme = src + out->start;
+    out->len = s->pos - out->start;
+  }
+  out->end = s->pos;
+}
+
+static char *dep_parse_use_name(dep_scanner_t *s, const dep_tok_t *entry,
+                                dep_tok_t *out_last) {
+  dep_tok_t t = *entry;
+  if (t.kind == DEP_TK_STRING) {
+    size_t head = 1, tail = 1;
+    if (t.len >= 6 && t.lexeme[0] == t.lexeme[1] &&
+        t.lexeme[1] == t.lexeme[2]) {
+      head = 3;
+      tail = 3;
+    }
+    size_t n = t.len >= head + tail ? t.len - head - tail : 0;
+    char *name = malloc(n + 1);
+    if (name) {
+      memcpy(name, t.lexeme + head, n);
+      name[n] = '\0';
+    }
+    dep_scanner_next(s, out_last);
+    return name;
+  }
+  if (t.kind != DEP_TK_IDENT && t.kind != DEP_TK_NUMBER) {
+    *out_last = t;
+    return NULL;
+  }
+  size_t cap = 64, n = t.len;
+  char *buf = malloc(cap);
+  if (!buf) {
+    *out_last = t;
+    return NULL;
+  }
+  if (n + 1 > cap) {
+    cap = (n + 1) * 2;
+    char *nb = realloc(buf, cap);
+    if (!nb) {
+      free(buf);
+      *out_last = t;
+      return NULL;
+    }
+    buf = nb;
+  }
+  memcpy(buf, t.lexeme, n);
+  dep_tok_t next;
+  for (;;) {
+    dep_scanner_next(s, &next);
+    if (next.kind != DEP_TK_IDENT || next.start != t.end)
+      break;
+    if (n + next.len + 1 > cap) {
+      cap = (n + next.len + 1) * 2;
+      char *nb = realloc(buf, cap);
+      if (!nb) {
+        free(buf);
+        *out_last = next;
+        return NULL;
+      }
+      buf = nb;
+    }
+    memcpy(buf + n, next.lexeme, next.len);
+    n += next.len;
+    t = next;
+  }
+  dep_tok_t tok = next;
+  for (;;) {
+    if (tok.kind == DEP_TK_DOT) {
+      dep_tok_t id;
+      dep_scanner_next(s, &id);
+      if (id.kind != DEP_TK_IDENT && id.kind != DEP_TK_NUMBER) {
+        free(buf);
+        *out_last = id;
+        return NULL;
+      }
+      if (n + 1 + id.len + 1 > cap) {
+        cap = (n + 1 + id.len + 1) * 2;
+        char *nb = realloc(buf, cap);
+        if (!nb) {
+          free(buf);
+          *out_last = id;
+          return NULL;
+        }
+        buf = nb;
+      }
+      buf[n++] = '.';
+      memcpy(buf + n, id.lexeme, id.len);
+      n += id.len;
+      t = id;
+      for (;;) {
+        dep_scanner_next(s, &next);
+        if (next.kind != DEP_TK_IDENT || next.start != t.end)
+          break;
+        if (n + next.len + 1 > cap) {
+          cap = (n + next.len + 1) * 2;
+          char *nb = realloc(buf, cap);
+          if (!nb) {
+            free(buf);
+            *out_last = next;
+            return NULL;
+          }
+          buf = nb;
+        }
+        memcpy(buf + n, next.lexeme, next.len);
+        n += next.len;
+        t = next;
+      }
+      tok = next;
+    } else {
+      *out_last = tok;
+      break;
+    }
+  }
+  buf[n] = '\0';
+  return buf;
+}
+
+static const uint8_t dep_brace_class[256] = {
+    ['\n'] = 1, [';'] = 2, ['"'] = 4, ['\''] = 4,
+    ['{'] = 8,  ['}'] = 16,
+};
+
+static void dep_skip_brace_body(dep_scanner_t *s) {
+  const char *src = s->src;
+  size_t len = s->len;
+  size_t pos = s->pos;
+  int depth = 1;
+#if defined(__AVX2__)
+  const __m256i v256_nl = _mm256_set1_epi8('\n');
+  const __m256i v256_semi = _mm256_set1_epi8(';');
+  const __m256i v256_dq = _mm256_set1_epi8('"');
+  const __m256i v256_sq = _mm256_set1_epi8('\'');
+  const __m256i v256_lb = _mm256_set1_epi8('{');
+  const __m256i v256_rb = _mm256_set1_epi8('}');
+#endif
+#if defined(__SSE2__)
+  const __m128i v_nl = _mm_set1_epi8('\n');
+  const __m128i v_semi = _mm_set1_epi8(';');
+  const __m128i v_dq = _mm_set1_epi8('"');
+  const __m128i v_sq = _mm_set1_epi8('\'');
+  const __m128i v_lb = _mm_set1_epi8('{');
+  const __m128i v_rb = _mm_set1_epi8('}');
+#endif
+  while (pos < len && depth > 0) {
+    bool at_special = false;
+#if defined(__AVX2__)
+    while (pos + 32 <= len) {
+      __m256i v = _mm256_loadu_si256((const __m256i *)(src + pos));
+      __m256i m = _mm256_or_si256(
+          _mm256_or_si256(_mm256_cmpeq_epi8(v, v256_semi),
+                          _mm256_cmpeq_epi8(v, v256_dq)),
+          _mm256_or_si256(
+              _mm256_or_si256(_mm256_cmpeq_epi8(v, v256_sq),
+                              _mm256_cmpeq_epi8(v, v256_lb)),
+              _mm256_cmpeq_epi8(v, v256_rb)));
+      unsigned mask = (unsigned)_mm256_movemask_epi8(m);
+      unsigned nl_mask = (unsigned)_mm256_movemask_epi8(
+          _mm256_cmpeq_epi8(v, v256_nl));
+      if (mask) {
+        unsigned offset = (unsigned)__builtin_ctz(mask);
+        if (nl_mask && offset)
+          s->line += __builtin_popcount(nl_mask & ((1u << offset) - 1u));
+        pos += offset;
+        at_special = true;
+        break;
+      }
+      if (nl_mask)
+        s->line += __builtin_popcount(nl_mask);
+      pos += 32;
+    }
+#endif
+#if defined(__SSE2__)
+    if (!at_special) {
+      while (pos + 16 <= len) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(src + pos));
+        __m128i m = _mm_or_si128(
+            _mm_or_si128(_mm_cmpeq_epi8(v, v_semi), _mm_cmpeq_epi8(v, v_dq)),
+            _mm_or_si128(
+                _mm_or_si128(_mm_cmpeq_epi8(v, v_sq), _mm_cmpeq_epi8(v, v_lb)),
+                _mm_cmpeq_epi8(v, v_rb)));
+        unsigned mask = (unsigned)_mm_movemask_epi8(m);
+        unsigned nl_mask =
+            (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(v, v_nl));
+        if (mask) {
+          unsigned offset = (unsigned)__builtin_ctz(mask);
+          if (nl_mask && offset)
+            s->line += __builtin_popcount(nl_mask & ((1u << offset) - 1u));
+          pos += offset;
+          break;
+        }
+        if (nl_mask)
+          s->line += __builtin_popcount(nl_mask);
+        pos += 16;
+      }
+    }
+#endif
+    if (pos >= len)
+      break;
+    uint8_t kind = dep_brace_class[(unsigned char)src[pos]];
+    if (!kind) {
+      pos++;
+      continue;
+    }
+    char c = src[pos];
+    if (kind == 1) {
+      s->line++;
+      pos++;
+      continue;
+    }
+    if (kind == 2) {
+      if (pos + 1 < len && src[pos + 1] == '{') {
+        pos += 2;
+        while (pos + 1 < len && !(src[pos] == '}' && src[pos + 1] == ';')) {
+          if (src[pos] == '\n')
+            s->line++;
+          pos++;
+        }
+        if (pos + 1 < len)
+          pos += 2;
+        continue;
+      }
+      const char *nl = memchr(src + pos, '\n', len - pos);
+      pos = nl ? (size_t)(nl - src) : len;
+      continue;
+    }
+    if (kind == 4) {
+      char quote = c;
+      if (pos + 2 < len && src[pos + 1] == quote && src[pos + 2] == quote) {
+        pos += 3;
+        while (pos + 2 < len &&
+               !(src[pos] == quote && src[pos + 1] == quote &&
+                 src[pos + 2] == quote)) {
+          if (src[pos] == '\n')
+            s->line++;
+          pos++;
+        }
+        if (pos + 2 < len)
+          pos += 3;
+        continue;
+      }
+      pos++;
+#if defined(__AVX2__)
+      const __m256i v256_bs = _mm256_set1_epi8('\\');
+      const __m256i v256_q = _mm256_set1_epi8(quote);
+#endif
+#if defined(__SSE2__)
+      const __m128i v_bs = _mm_set1_epi8('\\');
+      const __m128i v_q = _mm_set1_epi8(quote);
+#endif
+      while (pos < len) {
+        bool str_special = false;
+#if defined(__AVX2__)
+        while (pos + 32 <= len) {
+          __m256i v = _mm256_loadu_si256((const __m256i *)(src + pos));
+          __m256i m = _mm256_or_si256(
+              _mm256_cmpeq_epi8(v, v256_q),
+              _mm256_or_si256(_mm256_cmpeq_epi8(v, v256_bs),
+                              _mm256_cmpeq_epi8(v, v256_nl)));
+          unsigned mask = (unsigned)_mm256_movemask_epi8(m);
+          unsigned nl_mask = (unsigned)_mm256_movemask_epi8(
+              _mm256_cmpeq_epi8(v, v256_nl));
+          if (mask) {
+            unsigned offset = (unsigned)__builtin_ctz(mask);
+            if (nl_mask && offset)
+              s->line +=
+                  __builtin_popcount(nl_mask & ((1u << offset) - 1u));
+            pos += offset;
+            str_special = true;
+            break;
+          }
+          if (nl_mask)
+            s->line += __builtin_popcount(nl_mask);
+          pos += 32;
+        }
+#endif
+#if defined(__SSE2__)
+        if (!str_special) {
+          while (pos + 16 <= len) {
+            __m128i v = _mm_loadu_si128((const __m128i *)(src + pos));
+            __m128i m = _mm_or_si128(
+                _mm_cmpeq_epi8(v, v_q),
+                _mm_or_si128(_mm_cmpeq_epi8(v, v_bs),
+                             _mm_cmpeq_epi8(v, v_nl)));
+            unsigned mask = (unsigned)_mm_movemask_epi8(m);
+            unsigned nl_mask =
+                (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(v, v_nl));
+            if (mask) {
+              unsigned offset = (unsigned)__builtin_ctz(mask);
+              if (nl_mask && offset)
+                s->line +=
+                    __builtin_popcount(nl_mask & ((1u << offset) - 1u));
+              pos += offset;
+              break;
+            }
+            if (nl_mask)
+              s->line += __builtin_popcount(nl_mask);
+            pos += 16;
+          }
+        }
+#endif
+        if (pos >= len)
+          break;
+        char sc = src[pos];
+        if (sc == quote) {
+          pos++;
+          break;
+        }
+        if (sc == '\\' && pos + 1 < len) {
+          if (src[pos + 1] == '\n')
+            s->line++;
+          pos += 2;
+          continue;
+        }
+        if (sc == '\n')
+          s->line++;
+        pos++;
+      }
+      continue;
+    }
+    if (c == '{') {
+      depth++;
+    } else {
+      depth--;
+      if (depth == 0) {
+        pos++;
+        break;
+      }
+    }
+    pos++;
+  }
+  s->pos = pos;
+}
+
+static void scan_use_dependency(mod_list *list, size_t idx, const char *raw,
+                                const char *base_dir, bool prefer_local) {
+  bool dep_is_std = false;
+  char *dep_path =
+      resolve_module_path(raw, base_dir, prefer_local, &dep_is_std);
+  if (!dep_path)
+    return;
+  if (!(list->skip_std && dep_is_std)) {
+    char *mname = ny_bundle_module_name(raw, dep_path, dep_is_std);
+    mod_list_add_ex(list, dep_path, mname, dep_is_std, -1);
+    long dep_id = mod_list_find_index_by_path(list, dep_path);
+    if (!dep_is_std)
+      free(mname);
+    if (dep_id >= 0)
+      mod_entry_add_dep(&list->entries[idx], (size_t)dep_id);
+  }
+  free(dep_path);
+}
+
+static void dep_raw_skip_space(const char *src, size_t len, size_t *pos_ref,
+                               int *line_ref) {
+  size_t pos = *pos_ref;
+  int line = *line_ref;
+  while (pos < len) {
+    char c = src[pos];
+    if (c == ' ' || c == '\t' || c == '\r') {
+      pos++;
+      continue;
+    }
+    if (c == '\n') {
+      line++;
+      pos++;
+      continue;
+    }
+    if (c == ';') {
+      pos++;
+      if (pos < len && src[pos] == '{') {
+        pos++;
+        while (pos + 1 < len) {
+          if (src[pos] == '\n')
+            line++;
+          if (src[pos] == '}' && src[pos + 1] == ';') {
+            pos += 2;
+            break;
+          }
+          pos++;
+        }
+      } else {
+        const char *nl = memchr(src + pos, '\n', len - pos);
+        pos = nl ? (size_t)(nl - src) : len;
+      }
+      continue;
+    }
+    if (c == '#') {
+      while (pos < len && src[pos] != '\n')
+        pos++;
+      continue;
+    }
+    break;
+  }
+  *pos_ref = pos;
+  *line_ref = line;
+}
+
+static void dep_scan_directive(mod_list *list, size_t idx, dep_scanner_t *sp,
+                               int kind, const char *base_dir, bool prefer_local,
+                               dep_tok_t *out_tok, bool *has_out) {
+  *has_out = false;
+  if (kind == DEP_TK_MODULE) {
+    dep_tok_t mod_tok;
+    dep_scanner_next(sp, &mod_tok);
+    char *module_name = NULL;
+    dep_tok_t t = mod_tok;
+    if (mod_tok.kind == DEP_TK_IDENT || mod_tok.kind == DEP_TK_NUMBER)
+      module_name = dep_parse_use_name(sp, &mod_tok, &t);
+    if (module_name && list->entries[idx].export_depth != 0) {
+      int child_depth = list->entries[idx].export_depth > 0
+                            ? list->entries[idx].export_depth - 1
+                            : module_export_child_depth(module_name);
+      if (t.kind == DEP_TK_LPAREN) {
+        int paren_depth = 1;
+        for (;;) {
+          dep_scanner_next(sp, &t);
+          if (t.kind == DEP_TK_EOF)
+            break;
+          if (t.kind == DEP_TK_LPAREN) {
+            paren_depth++;
+            continue;
+          }
+          if (t.kind == DEP_TK_RPAREN) {
+            paren_depth--;
+            if (paren_depth == 0) {
+              dep_scanner_next(sp, &t);
+              break;
+            }
+            continue;
+          }
+          if (paren_depth != 1 || t.kind != DEP_TK_IDENT)
+            continue;
+          if (!prefer_local && child_depth < 0)
+            continue;
+          if (child_depth == 1 &&
+              !ny_std_child_module_exists(module_name, t.lexeme, t.len))
+            continue;
+          size_t mod_len = strlen(module_name);
+          size_t leaf_len = t.len;
+          size_t full_len = mod_len + 1 + leaf_len;
+          char *child = malloc(full_len + 1);
+          if (child) {
+            memcpy(child, module_name, mod_len);
+            child[mod_len] = '.';
+            memcpy(child + mod_len + 1, t.lexeme, leaf_len);
+            child[full_len] = '\0';
+            add_module_dependency_ex(list, child, base_dir, prefer_local,
+                                     child_depth);
+            free(child);
+          }
+        }
+      }
+    }
+    free(module_name);
+    if (t.kind != DEP_TK_EOF) {
+      *out_tok = t;
+      *has_out = true;
+    }
+    return;
+  }
+  dep_tok_t mod_tok;
+  dep_scanner_next(sp, &mod_tok);
+  dep_tok_t t = mod_tok;
+  if (mod_tok.kind == DEP_TK_IDENT || mod_tok.kind == DEP_TK_STRING) {
+    dep_tok_t next_tok;
+    char *raw = dep_parse_use_name(sp, &mod_tok, &next_tok);
+    if (raw) {
+      if (strcmp(raw, "core") == 0 && next_tok.kind == DEP_TK_IDENT &&
+          next_tok.line == mod_tok.line) {
+        dep_tok_t after_tail;
+        char *tail = dep_parse_use_name(sp, &next_tok, &after_tail);
+        if (tail && *tail) {
+          size_t raw_len = strlen(raw);
+          size_t full_len = raw_len + 1 + strlen(tail);
+          char *full = malloc(full_len + 1);
+          if (full) {
+            memcpy(full, raw, raw_len);
+            full[raw_len] = '.';
+            memcpy(full + raw_len + 1, tail, strlen(tail) + 1);
+            free(raw);
+            raw = full;
+            next_tok = after_tail;
+          }
+        }
+        free(tail);
+      }
+      scan_use_dependency(list, idx, raw, base_dir, prefer_local);
+      free(raw);
+    }
+    t = next_tok;
+  }
+  if (t.kind != DEP_TK_EOF) {
+    *out_tok = t;
+    *has_out = true;
+  }
+}
+
+static void scan_dependencies_raw(mod_list *list, size_t idx, const char *txt,
+                                  const char *base_dir, bool prefer_local) {
+  dep_scanner_t s = {.src = txt, .len = strlen(txt), .pos = 0, .line = 1};
+  const char *src = s.src;
+  size_t len = s.len;
+  size_t pos = 0;
+  int line = 1;
+  int paren_depth = 0;
+  dep_tok_t pending;
+  bool has_pending = false;
+  while (has_pending || pos < len) {
+    if (has_pending) {
+      dep_tok_t t = pending;
+      has_pending = false;
+      if (t.kind == DEP_TK_EOF)
+        break;
+      if (t.kind == DEP_TK_LBRACE) {
+        if (paren_depth == 0) {
+          s.pos = pos;
+          s.line = line;
+          dep_skip_brace_body(&s);
+          pos = s.pos;
+          line = s.line;
+        }
+        continue;
+      }
+      if (t.kind == DEP_TK_LPAREN || t.kind == DEP_TK_LBRACK) {
+        paren_depth++;
+        continue;
+      }
+      if (t.kind == DEP_TK_RPAREN || t.kind == DEP_TK_RBRACK) {
+        if (paren_depth > 0)
+          paren_depth--;
+        continue;
+      }
+      if (paren_depth == 0 &&
+          (t.kind == DEP_TK_MODULE || t.kind == DEP_TK_USE)) {
+        s.pos = pos;
+        s.line = line;
+        dep_scan_directive(list, idx, &s, t.kind, base_dir, prefer_local,
+                           &pending, &has_pending);
+        pos = s.pos;
+        line = s.line;
+      }
+      continue;
+    }
+    dep_raw_skip_space(src, len, &pos, &line);
+    if (pos >= len)
+      break;
+    char c = src[pos];
+    if (c == '"' || c == '\'') {
+      s.pos = pos;
+      s.line = line;
+      dep_scanner_skip_quoted(&s, c);
+      pos = s.pos;
+      line = s.line;
+      continue;
+    }
+    if (c == '{') {
+      if (paren_depth == 0) {
+        s.pos = pos + 1;
+        s.line = line;
+        dep_skip_brace_body(&s);
+        pos = s.pos;
+        line = s.line;
+      } else {
+        pos++;
+      }
+      continue;
+    }
+    if (c == '(' || c == '[') {
+      paren_depth++;
+      pos++;
+      continue;
+    }
+    if (c == ')' || c == ']') {
+      if (paren_depth > 0)
+        paren_depth--;
+      pos++;
+      continue;
+    }
+    if (paren_depth == 0 && (dep_is_ident_start(c) || (unsigned char)c >= 0x80)) {
+      size_t start = pos;
+      pos++;
+      while (pos < len &&
+             (dep_is_ident_char(src[pos]) ||
+              (unsigned char)src[pos] >= 0x80))
+        pos++;
+      size_t wlen = pos - start;
+      if ((wlen == 3 && memcmp(src + start, "use", 3) == 0) ||
+          (wlen == 6 && memcmp(src + start, "module", 6) == 0)) {
+        int kind = wlen == 3 ? DEP_TK_USE : DEP_TK_MODULE;
+        s.pos = pos;
+        s.line = line;
+        dep_scan_directive(list, idx, &s, kind, base_dir, prefer_local,
+                           &pending, &has_pending);
+        pos = s.pos;
+        line = s.line;
+      }
+      continue;
+    }
+    pos++;
+  }
+}
+
 static void scan_dependencies(mod_list *list, size_t idx) {
   if (list->entries[idx].processed)
     return;
+  bool fast_scan = ny_loader_scan_fast_enabled();
   if (ny_std_trace_enabled()) {
     fprintf(stderr, "STD_TRACE scan: %s\n", list->entries[idx].path);
   }
@@ -2423,10 +3779,15 @@ static void scan_dependencies(mod_list *list, size_t idx) {
    * Compact: the Include-module flow below already names every module;
    * per-module scan lines doubled the report. Opt in via NYTRIX_LOG_SCAN.
    */
-  if (getenv("NYTRIX_LOG_SCAN"))
+  if (ny_scan_log_enabled())
     NY_LOG_V2("Scanning dependencies for %s\n", list->entries[idx].path);
   list->entries[idx].processed = true;
-  char *txt = ny_read_file(list->entries[idx].path);
+  char *txt = fast_scan ? list->entries[idx].file_txt : NULL;
+  if (!txt) {
+    txt = ny_read_file(list->entries[idx].path);
+    if (txt && fast_scan)
+      list->entries[idx].file_txt = txt;
+  }
   if (!txt) {
     NY_LOG_V2("Failed to read file: %s\n", list->entries[idx].path);
     return;
@@ -2435,6 +3796,12 @@ static void scan_dependencies(mod_list *list, size_t idx) {
   char *base_dir = dir_from_path(list->entries[idx].path);
   bool prefer_local =
       (list->entries[idx].features & NY_MODULE_FEATURE_STDLIB) == 0;
+
+  if (fast_scan) {
+    scan_dependencies_raw(list, idx, txt, base_dir, prefer_local);
+    free(base_dir);
+    return;
+  }
 
   lexer_t lx;
   lexer_init(&lx, txt, list->entries[idx].path);
@@ -2446,6 +3813,10 @@ static void scan_dependencies(mod_list *list, size_t idx) {
       break;
 
   process_tok:
+    if (t.kind == NY_T_LBRACE && depth == 0 && fast_scan) {
+      ny_lexer_skip_brace_body(&lx);
+      continue;
+    }
     if (t.kind == NY_T_LBRACE || t.kind == NY_T_LPAREN ||
         t.kind == NY_T_LBRACK) {
       depth++;
@@ -2519,7 +3890,8 @@ static void scan_dependencies(mod_list *list, size_t idx) {
   }
 
   free(base_dir);
-  free(txt);
+  if (!fast_scan)
+    free(txt);
 }
 
 char *ny_build_std_source_ex(const char **modules, size_t module_count,
@@ -2613,10 +3985,12 @@ char *ny_build_std_source_ex(const char **modules, size_t module_count,
         changed = true;
     }
   }
-  for (size_t i = 0; i < mods.len; ++i) {
-    if (mods.entries[i].processed)
-      continue;
-    scan_dependencies(&mods, i);
+  if (!ny_loader_scan_fast_enabled()) {
+    for (size_t i = 0; i < mods.len; ++i) {
+      if (mods.entries[i].processed)
+        continue;
+      scan_dependencies(&mods, i);
+    }
   }
   mod_list_sort_for_bundle(&mods);
   if (entry_path) {
@@ -2766,6 +4140,7 @@ char *ny_build_std_source_ex(const char **modules, size_t module_count,
     free(mods.entries[i].canonical_path);
     free(mods.entries[i].name);
     free(mods.entries[i].deps);
+    free(mods.entries[i].file_txt);
     if (mods.entries[i].bundle_txt)
       free(mods.entries[i].bundle_txt);
   }

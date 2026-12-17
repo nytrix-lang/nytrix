@@ -1,4 +1,6 @@
-/* Language-neutral converter dispatch and file I/O. */
+/*
+ * Language-neutral converter dispatch and file I/O.
+ */
 #include "converter.h"
 
 #include <stdio.h>
@@ -139,7 +141,9 @@ int ny_convert_file(const NyConvertOptions *options, const char *input_path,
   NyConvertOptions local = *options;
   if (local.target == NY_CONVERT_TARGET_AUTO)
     local.target = ny_convert_target_for_path(output_path);
-  /* Python has no typed-NYR path; keep the historical text output. */
+  /*
+   * Python has no typed-NYR path; keep the historical text output.
+   */
   if (local.lang == NY_CONVERT_LANG_PYTHON &&
       local.target == NY_CONVERT_TARGET_NYR)
     local.target = NY_CONVERT_TARGET_RAW;
@@ -160,7 +164,9 @@ int ny_convert_file(const NyConvertOptions *options, const char *input_path,
        local.target == NY_CONVERT_TARGET_NYR)) {
     ny_convert_result_free(result);
     *result = raw;
-    /* Nothing was written; do not report a receipt for partial text. */
+    /*
+     * Nothing was written; do not report a receipt for partial text.
+     */
     free(result->text.data);
     result->text.data = NULL;
     result->text.len = 0;

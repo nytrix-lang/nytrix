@@ -105,12 +105,16 @@ static bool parser_diag_should_emit(const char *filename, int line, int col,
 }
 
 static bool parser_intern_grow(parser_t *p) {
-  size_t new_cap = p->intern_cap ? p->intern_cap * 2 : 1024;
+  static _Atomic int no_cap_fast = -1;
+  bool cap_fast = !ny_env_flag_cached(&no_cap_fast,
+                                      "NYTRIX_NO_PARSER_INTERN_CAP_FAST", false);
+  size_t new_cap = p->intern_cap ? p->intern_cap * 2 : (cap_fast ? 4096 : 1024);
   parser_intern_entry *new_tbl = (parser_intern_entry *)arena_alloc(
       p->arena, new_cap * sizeof(parser_intern_entry));
   if (!new_tbl)
     return false;
-  memset(new_tbl, 0, new_cap * sizeof(parser_intern_entry));
+  if (!cap_fast)
+    memset(new_tbl, 0, new_cap * sizeof(parser_intern_entry));
   for (size_t i = 0; i < p->intern_cap; ++i) {
     parser_intern_entry *e = &p->intern_table[i];
     if (!e->str)
@@ -363,9 +367,9 @@ static void print_error_line(parser_t *p, const char *filename, int line,
   p->last_error_line = line;
   p->last_error_col = col;
   p->last_error_end_col = col + (span_len > 0 ? span_len : 1);
-  snprintf(p->last_error_msg, sizeof(p->last_error_msg), "%s", msg);
-  snprintf(p->last_error_hint, sizeof(p->last_error_hint), "%s",
-           hint ? hint : "");
+  p->last_error_msg = msg ? arena_strndup(p->arena, msg, strlen(msg)) : "";
+  p->last_error_hint =
+      hint && *hint ? arena_strndup(p->arena, hint, strlen(hint)) : NULL;
   if (!p->quiet) {
     fprintf(stderr, "%s:%d:%d: %s[parse]%s %serror:%s %s (got %s)\n", out_file,
             line, col, clr(NY_CLR_BRIGHT_CYAN), clr(NY_CLR_RESET),
@@ -451,7 +455,7 @@ char *parser_unescape_string(arena_t *arena, const char *cur, size_t len,
   if (len == SIZE_MAX)
     return NULL;
   const char *end = cur + len;
-  char *out = arena_alloc(arena, len + 1);
+  char *out = arena_alloc_uninit(arena, len + 1);
   size_t oi = 0;
   while (cur < end) {
     if (*cur == '\\' && cur + 1 < end) {
@@ -613,8 +617,8 @@ static void parser_init_with_arena_opts(parser_t *p, const char *src,
   p->last_error_line = 0;
   p->last_error_col = 0;
   p->last_error_end_col = 0;
-  p->last_error_msg[0] = '\0';
-  p->last_error_hint[0] = '\0';
+  p->last_error_msg = NULL;
+  p->last_error_hint = NULL;
   p->block_depth = 0;
   p->loop_depth = 0;
   p->current_syntax_ctx = 0;

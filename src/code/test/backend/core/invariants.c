@@ -13,6 +13,7 @@
  */
 #include "opt.h"
 #include "code/backend/core/internal.h"
+#include "code/backend/passes/util.h"
 
 static int failures;
 
@@ -326,7 +327,64 @@ static void case_signed_div_magic_domain(void) {
     ++failures;
 }
 
+static void case_clone_ownership_and_invalid_payload(void) {
+  /*
+   * Different source identities, guaranteed not to collide in the small
+   * identity cache, and a nonconsecutive repetition of the first one.
+   */
+  char names[64] = "first";
+  memcpy(names + 16, "second", sizeof("second"));
+  nyr_func_t f, clone = {0};
+  nyr_opt_begin(&f);
+  nyr_opt_const(&f, 1);
+  nyr_opt_const(&f, 2);
+  nyr_opt_const(&f, 3);
+  f.data[0].debug.file = names;
+  f.data[1].debug.file = names + 16;
+  f.data[2].debug.file = names;
+  bool ok = nyr_ir_func_clone(&f, &clone) && clone.len == f.len &&
+            clone.data[0].debug.file != names &&
+            clone.data[0].debug.file == clone.data[2].debug.file &&
+            strcmp(clone.data[1].debug.file, "second") == 0;
+  nyr_ir_func_free(&clone);
+  /*
+   * A malformed late payload must leave no partially initialized clone.
+   */
+  f.data[2].extra_args_len = 1;
+  ok = ok && !nyr_ir_func_clone(&f, &clone) && !clone.data && !clone.len &&
+       !clone.owned_symbols;
+  f.data[2].extra_args_len = 0;
+  nyr_ir_func_free(&clone);
+  nyr_ir_func_free(&f);
+  if (!ok) {
+    fprintf(stderr, "[invariants] clone ownership or failure cleanup failed\n");
+    ++failures;
+  }
+}
+
+static void case_local_equivalence_clobbers(void) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int a = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  int b = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  bool ok = nir_operands_same_value(&f, a, b, f.len);
+  int addr = nyr_opt_emit_imm(&f, NYIR_ADDR_LOCAL, 0);
+  int v = nyr_opt_const(&f, 7);
+  nyr_opt_emit_abc(&f, NYIR_STORE_I64, addr, v, -1);
+  int c = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  ok = ok && !nir_operands_same_value(&f, b, c, f.len);
+  int d = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  ok = ok && nir_operands_same_value(&f, c, d, f.len);
+  nyr_ir_func_free(&f);
+  if (!ok) {
+    fprintf(stderr, "[invariants] escaped-local equivalence failed\n");
+    ++failures;
+  }
+}
+
 int main(void) {
+  case_clone_ownership_and_invalid_payload();
+  case_local_equivalence_clobbers();
   case_call_count_width();
   case_signed_div_magic_domain();
   case_incremental_type_cache();

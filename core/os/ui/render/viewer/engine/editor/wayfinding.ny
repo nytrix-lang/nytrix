@@ -11,7 +11,7 @@ def list destinations = [
    ["Wing E","E   Spectrum"], ["Wing F","F   Kinetics"],
    ["Wing C","C   Optics"], ["Wing D","D   Microstructure"],
    ["Wing A","A   Surface"], ["Wing B","B   Texture"],
-   ["Meridian Court","Entrance court"], ["Classic Forms","Classic forms"],
+   ["Prism Court","Entrance court"], ["Classic Forms","Classic forms"],
    ["Museum / Campus","Campus"], ["Museum / East concourse","Motion Lab"]
 ]
 
@@ -113,7 +113,7 @@ fn draw(dict book,int current) int {
    if i>0 { gui.spacer_px(float(i)*step) }
    while i<end {
       def idx=int(rows.get(i))
-      def label=to_str(names.get(idx)).replace("_"," ")
+      def label=to_str(book.get("labels",names).get(idx))
       if gui.selectable("saved_view_"+to_str(idx),to_str(idx+1)+"    "+label,current==idx,0.0,26.0) { chosen=idx }
       i+=1
    }

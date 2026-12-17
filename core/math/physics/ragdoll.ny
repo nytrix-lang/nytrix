@@ -59,7 +59,8 @@ fn bind(ptr w,dict data,int skin= -1,f64 x=0.0,f64 y=0.0,f64 z=0.0) int {
          ids[i]=h levels[i]=level
          ik.bind(w,name,h)
          write_f(w,a+34,2.0) write_f(w,a+35,65533.0)
-         write_f(w,a+45,1.8)
+         ;; Linear damping in inverse seconds for the articulated particles.
+         write_f(w,a+45,1.9)
          write_f(w,a+41,float(i))
          write_f(w,a+42,float(mat[12])) write_f(w,a+43,float(mat[13])) write_f(w,a+44,float(mat[14]))
          if parent>0 {

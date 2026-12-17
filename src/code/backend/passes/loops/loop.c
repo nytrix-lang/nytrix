@@ -555,7 +555,7 @@ static bool nir_bitasm_fold_once(nyr_func_t *f) {
   nyr_scev_info_t info = {0};
   nyr_use_def_t uses = {0};
   int *defs = nyr_build_defs(f);
-  if (!defs || !nyr_cfg_build(f, &cfg) || !nyr_scev_analyze(f, &info) ||
+  if (!defs || !nyr_cfg_build(f, &cfg) || !nyr_scev_analyze_with_cfg(f, &info, &cfg, defs, NULL) ||
       !nyr_build_use_def(f, &uses)) {
     free(defs);
     nyr_cfg_free(&cfg);
@@ -959,7 +959,7 @@ static bool loop_idiom_fold_eq_step_once(nyr_func_t *f) {
   nyr_scev_info_t info = {0};
   int *defs = nyr_build_defs(f);
   nyr_use_def_t uses = {0};
-  if (!defs || !nyr_cfg_build(f, &cfg) || !nyr_scev_analyze(f, &info) ||
+  if (!defs || !nyr_cfg_build(f, &cfg) || !nyr_scev_analyze_with_cfg(f, &info, &cfg, defs, NULL) ||
       !nyr_build_use_def(f, &uses)) {
     free(defs);
     nyr_use_def_free(&uses);
@@ -1352,7 +1352,7 @@ bool nyr_loop_idiom(nyr_func_t *f) {
   nyr_cfg_t cfg = {0};
   nyr_scev_info_t info = {0};
   int *defs = nyr_build_defs(f);
-  if (!defs || !nyr_cfg_build(f, &cfg) || !nyr_scev_analyze(f, &info)) {
+  if (!defs || !nyr_cfg_build(f, &cfg) || !nyr_scev_analyze_with_cfg(f, &info, &cfg, defs, NULL)) {
     free(defs);
     nyr_cfg_free(&cfg);
     nyr_scev_free(&info);
@@ -3216,7 +3216,7 @@ bool nyr_loop_interchange(nyr_func_t *f) {
   nyr_scev_info_t info = {0};
   nyr_cfg_t cfg = {0};
   int *defs = nyr_build_defs(f);
-  if (!defs || !nyr_scev_analyze(f, &info) || !nyr_cfg_build(f, &cfg)) {
+  if (!defs || !nyr_cfg_build(f, &cfg) || !nyr_scev_analyze_with_cfg(f, &info, &cfg, defs, NULL)) {
     free(defs);
     nyr_scev_free(&info);
     nyr_cfg_free(&cfg);
@@ -4315,17 +4315,74 @@ bool nyr_loop_single_trip(nyr_func_t *f) {
   return true;
 }
 
-static bool exit_eq_replace_val(int *slot, const int *equiv, size_t n_equiv,
-                                int replacement) {
-  if (!slot || *slot < 0)
+/*
+ * A value-use index identifies instructions, not individual operand slots.
+ * Recheck the slots: earlier guards in this round may have rewritten them.
+ */
+static bool exit_eq_rewrite_use(nyr_inst_t *in, const nyr_cfg_t *cfg,
+                                size_t b, size_t h, size_t eq_blk, int value,
+                                int replacement, bool apply) {
+  bool changed = false;
+  if (!cfg->reachable[b])
     return false;
-  for (size_t i = 0; i < n_equiv; ++i) {
-    if (*slot == equiv[i]) {
-      *slot = replacement;
-      return true;
+  if (in->op == NYIR_PHI) {
+    for (size_t q = 0; q < in->phi_incoming_len; ++q) {
+      if (in->phi_incoming[q].value != value)
+        continue;
+      int64_t label = in->phi_incoming[q].predecessor_label;
+      size_t pred = SIZE_MAX;
+      /*
+       * Ordinary PHIs name actual CFG predecessors. The negative implicit
+       * label retains the original first-label lookup semantics.
+       */
+      if (label < 0) {
+        (void)nyr_cfg_block_for_label(cfg, label, &pred);
+      } else {
+        for (size_t e = cfg->pred_offsets[b]; e < cfg->pred_offsets[b + 1];
+             ++e) {
+          size_t p = cfg->pred_blocks[e];
+          if (cfg->block_label[p] == label) {
+            pred = p;
+            break;
+          }
+        }
+      }
+      if (pred < cfg->block_count && cfg->reachable[pred] &&
+          (nyr_cfg_dominates(cfg, eq_blk, pred) || (b == eq_blk && pred == h))) {
+        if (!apply)
+          return true;
+        in->phi_incoming[q].value = replacement;
+        changed = true;
+      }
     }
+    return changed;
   }
-  return false;
+  if (!nyr_cfg_dominates(cfg, eq_blk, b))
+    return false;
+  /*
+   * Asm-goto's c operand is a label, not a value (see nyr_build_use_def).
+   */
+  bool c_is_label = in->op == NYIR_INLINE_ASM &&
+                    (in->imm == -14 || in->imm == -82 || in->imm == -83);
+  int *ops[] = {&in->a, &in->b, c_is_label ? NULL : &in->c,
+                &in->d, &in->e, &in->f};
+  for (size_t q = 0; q < sizeof(ops) / sizeof(*ops); ++q) {
+    if (!ops[q] || *ops[q] != value)
+      continue;
+    if (!apply)
+      return true;
+    *ops[q] = replacement;
+    changed = true;
+  }
+  for (size_t q = 0; q < in->extra_args_len; ++q) {
+    if (in->extra_args[q] != value)
+      continue;
+    if (!apply)
+      return true;
+    in->extra_args[q] = replacement;
+    changed = true;
+  }
+  return changed;
 }
 
 /*
@@ -4368,18 +4425,15 @@ bool nyr_loop_exit_eq_prop(nyr_func_t *f) {
       return false;
     }
     nyr_func_t candidate = {0};
-    if (!nyr_ir_func_clone(f, &candidate)) {
-      free(defs);
-      nyr_cfg_free(&cfg);
-      return false;
-    }
+    nyr_use_def_t uses = {0};
+    bool ok = true;
 
     const size_t nb = cfg.block_count;
     const unsigned forbidden =
         NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME | NYIR_INST_F_ASSUME;
     bool changed = false;
 
-    for (size_t h = 0; h < nb; ++h) {
+    for (size_t h = 0; h < nb && ok; ++h) {
       if (!cfg.reachable[h] ||
           cfg.succ_offsets[h + 1] - cfg.succ_offsets[h] != 2)
         continue;
@@ -4486,47 +4540,47 @@ bool nyr_loop_exit_eq_prop(nyr_func_t *f) {
       if (!n_equiv)
         continue;
 
-      for (size_t b = 0; b < nb; ++b) {
-        if (!cfg.reachable[b])
-          continue;
-        bool b_dom = nyr_cfg_dominates(&cfg, eq_blk, b);
-        for (size_t idx = cfg.block_start[b]; idx < cfg.block_end[b]; ++idx) {
-          nyr_inst_t *in = &candidate.data[idx];
-          if (in->op == NYIR_PHI) {
-            for (size_t q = 0; q < in->phi_incoming_len; ++q) {
-              int64_t plbl = in->phi_incoming[q].predecessor_label;
-              size_t pred = SIZE_MAX;
-              for (size_t pb = 0; pb < nb; ++pb)
-                if (cfg.block_label[pb] == plbl) {
-                  pred = pb;
-                  break;
-                }
-              if (pred < nb && cfg.reachable[pred] &&
-                  (nyr_cfg_dominates(&cfg, eq_blk, pred) ||
-                   (b == eq_blk && pred == h))) {
-                if (exit_eq_replace_val(&in->phi_incoming[q].value, equiv,
-                                        n_equiv, const_val))
-                  changed = true;
-              }
+      /*
+       * Build once per round, only if a usable equality was found. All
+       * replacements are constants, and constants never enter equiv[].
+       * Consequently rewriting can remove indexed uses but cannot create a
+       * new use of any eligible value. The original index remains complete.
+       */
+      if (!uses.offsets && !nyr_build_use_def(f, &uses)) {
+        ok = false;
+        break;
+      }
+      for (size_t v = 0; v < n_equiv && ok; ++v) {
+        int value = equiv[v];
+        size_t previous = SIZE_MAX;
+        for (size_t u = uses.offsets[value]; u < uses.offsets[value + 1]; ++u) {
+          size_t idx = uses.users[u];
+          /*
+           * Use-def lists are in instruction order; one instruction may
+           * contain the same operand multiple times.
+           */
+          if (idx == previous)
+            continue;
+          previous = idx;
+          size_t b = cfg.inst_block[idx];
+          if (!changed) {
+            if (!exit_eq_rewrite_use(&f->data[idx], &cfg, b, h, eq_blk,
+                                     value, const_val, false))
+              continue;
+            if (!nyr_ir_func_clone(f, &candidate)) {
+              ok = false;
+              break;
             }
-            continue;
+            changed = true;
           }
-          if (!b_dom)
-            continue;
-          int *ops[] = {&in->a, &in->b, &in->c, &in->d, &in->e, &in->f};
-          for (size_t q = 0; q < sizeof(ops) / sizeof(*ops); ++q)
-            if (exit_eq_replace_val(ops[q], equiv, n_equiv, const_val))
-              changed = true;
-          for (size_t q = 0; q < in->extra_args_len; ++q)
-            if (exit_eq_replace_val(&in->extra_args[q], equiv, n_equiv,
-                                    const_val))
-              changed = true;
+          (void)exit_eq_rewrite_use(&candidate.data[idx], &cfg, b, h, eq_blk,
+                                    value, const_val, true);
         }
       }
     }
 
     bool committed = false;
-    if (changed) {
+    if (ok && changed) {
       char err[256] = {0};
       nyr_func_t probe = {0};
       if (nyr_ir_verify(&candidate, err, sizeof(err)) &&
@@ -4539,8 +4593,11 @@ bool nyr_loop_exit_eq_prop(nyr_func_t *f) {
       }
     }
     nyr_ir_func_free(&candidate);
+    nyr_use_def_free(&uses);
     free(defs);
     nyr_cfg_free(&cfg);
+    if (!ok)
+      return false;
     if (!committed)
       break;
   }
@@ -6503,7 +6560,7 @@ bool nyr_loop_forward_window(nyr_func_t *f) {
   nyr_cfg_t cfg={0}; nyr_scev_info_t scev={0};
   int *defs=NULL; bool *member=NULL; nyr_value_fact_t *facts=NULL;
   nyr_use_def_t use={0};
-  if (!nyr_cfg_build(f,&cfg) || !nyr_scev_analyze(f,&scev)) goto done;
+  if (!nyr_cfg_build(f,&cfg) || !nyr_scev_analyze_with_cfg(f,&scev,&cfg,NULL,NULL)) goto done;
   defs=nyr_build_defs(f); member=calloc(cfg.block_count,sizeof(*member));
   if (!defs || !member || !nyr_build_use_def(f,&use)) goto done;
   for (size_t li=0;li<scev.count && li<32;++li) {
@@ -7314,7 +7371,7 @@ bool nyr_loop_last_overwrite(nyr_func_t *f) {
   nyr_cfg_t cfg = {0};
   nyr_scev_info_t scev = {0};
   int *defs = nyr_build_defs(f);
-  if (!defs || !nyr_cfg_build(f, &cfg) || !nyr_scev_analyze(f, &scev)) {
+  if (!defs || !nyr_cfg_build(f, &cfg) || !nyr_scev_analyze_with_cfg(f, &scev, &cfg, defs, NULL)) {
     free(defs);
     nyr_cfg_free(&cfg);
     nyr_scev_free(&scev);
@@ -10727,7 +10784,7 @@ bool nyr_loop_unroll_ssa(nyr_func_t *f) {
   for (size_t round = 0; round < 8; ++round) {
     nyr_scev_info_t info = {0};
     nyr_cfg_t cfg = {0};
-    if (!nyr_scev_analyze(f, &info) || !nyr_cfg_build(f, &cfg)) {
+    if (!nyr_cfg_build(f, &cfg) || !nyr_scev_analyze_with_cfg(f, &info, &cfg, NULL, NULL)) {
       nyr_scev_free(&info);
       nyr_cfg_free(&cfg);
       return false;

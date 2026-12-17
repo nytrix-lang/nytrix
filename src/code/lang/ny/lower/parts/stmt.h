@@ -8885,12 +8885,16 @@ static bool nyr_finalize_fail(const nyr_func_t *f, const char *fn_name,
    * post-optimization IR of the failing
    * function for offline diagnosis.
    */
-  fprintf(stderr,
-          "native NYIR repro function=%s "
-          "(optimize/verify failed): %s\n",
-          fn_name ? fn_name : "<unknown>",
+  size_t focus = (size_t)-1;
+  const char *inst_tag = err ? strstr(err, "inst ") : NULL;
+  if (inst_tag) {
+    size_t parsed = 0;
+    if (sscanf(inst_tag, "inst %zu", &parsed) == 1)
+      focus = parsed;
+  }
+  fprintf(stderr, "NYIR failed %s: %s\n", fn_name ? fn_name : "<unknown>",
           err && err[0] ? err : "unknown error");
-  nyr_dump_compact(stderr, f, "<failed>");
+  nyr_dump_compact_at(stderr, f, "<failed>", focus);
   const char *fail_ir = getenv("NYTRIX_FAIL_IR");
   if (fail_ir && fail_ir[0]) {
     FILE *ir_out = fopen(fail_ir, "w");
@@ -9246,6 +9250,8 @@ static void nyr_build_trace(const stmt_t *fn, const char *stage,
 static void nyr_trace_function_boundary(size_t index, size_t count,
                                         const stmt_t *fn, const char *stage) {
   if (!ny_trace_enabled("NY_TRACE_PHASE_MEMORY"))
+    return;
+  if (!getenv("NYTRIX_VERBOSE_RAW") && !getenv("NYTRIX_TRACE_FUNCTION_MEMORY"))
     return;
   fprintf(stderr,
           "[resource] "
@@ -16671,16 +16677,21 @@ static void nyr_prune_unreachable_funcs(const ny_options *opt,
                                         nyr_func_t *funcs,
                                         const char **func_names,
                                         size_t *func_count_io,
-                                        bool trace_timing) {
+                                        bool trace_timing,
+                                        unsigned char *keep_out) {
   static int enabled = -1;
   if (enabled < 0) {
     const char *v = getenv("NYTRIX_NO_NYIR_DEAD_FN_PRUNE");
     enabled = (v && v[0] == '1' && !v[1]) ? 0 : 1;
   }
-  if (!enabled || !rt_main || !funcs || !func_names || !func_count_io ||
-      *func_count_io == 0 || nyr_prune_keep_all(opt))
+  if (!rt_main || !funcs || !func_names || !func_count_io ||
+      *func_count_io == 0)
     return;
   size_t n = *func_count_io;
+  if (keep_out)
+    memset(keep_out, 1, n);
+  if (!enabled || nyr_prune_keep_all(opt))
+    return;
   nyr_build_name_map_t map = {0};
   nyr_prune_index_t pidx = {0};
   size_t miss_cap = 1024;
@@ -16719,6 +16730,8 @@ static void nyr_prune_unreachable_funcs(const ny_options *opt,
       nyr_prune_mark_symbol(&map, &pidx, miss_seen, miss_mask,
                             f->data[k].symbol, keep, queue, &tail);
   }
+  if (keep_out)
+    memcpy(keep_out, keep, n);
   size_t kept = 0;
   for (size_t i = 0; i < n; ++i) {
     if (keep[i]) {
@@ -17589,6 +17602,7 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
    */
   nyr_inline_callee_t *inline_callees = NULL;
   size_t inline_count = 0;
+  bool early_rt_main_done = false;
   /* Always register inline callees so that @inline functions and other
    * candidates are available for the inliner and IPA optimizations
    * (constant propagation, raw_load/raw_store, etc.). The previous
@@ -17742,7 +17756,7 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
         ny_dbg_enter_context(trace_fn);
       if (ny_trace_enabled("NY_TRACE_LOWER") &&
           ny_dbg_function_selected(trace_fn))
-        if (ny_dbg_verbosity() >= 6)
+        if (ny_dbg_verbosity() >= 6 && getenv("NYTRIX_VERBOSE_RAW"))
           fprintf(stderr,
                   "[build_nir] "
                   "inline_general fn %zu\n",
@@ -17776,6 +17790,87 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
       return false;
     }
     NY_NATIVE_STAGE_TIMED("function-general-inline");
+    /*
+     * Reachability prune before the expensive post-inline optimization
+     * pipeline. Lower rt_main first so its direct call graph is known,
+     * then drop collected functions that rt_main never references. This
+     * avoids running O3 over hundreds of unused stdlib wrappers.
+     */
+    size_t old_count_before_early = *func_count;
+    size_t old_inline_func_count = inline_func_count;
+    if (!nyr_prune_keep_all(opt) && !getenv("NYTRIX_NO_EARLY_DEAD_FN_PRUNE") &&
+        old_count_before_early > 0) {
+      unsigned char *early_keep =
+          calloc(old_count_before_early, sizeof(*early_keep));
+      if (early_keep) {
+        if (ny_trace_enabled("NY_TRACE_LOWER"))
+          ny_trace_line("LOWER", "building rt_main");
+        if (!nyr_build_rt_main(prog, rt_main_out, &externs, err, err_len,
+                               opt_level, opt, &compilation_cache, funcs_out,
+                               *func_count)) {
+          free(early_keep);
+          free(inline_changed);
+          for (size_t j = 0; j < *func_count; ++j)
+            nyr_ir_func_free(&funcs_out[j]);
+          *func_count = 0;
+          nyr_set_inline_callees(NULL, 0);
+          free(inline_callees);
+          free(all_fns);
+          free(func_names);
+          ny_native_profile_clear();
+          ny_extern_table_free(&externs);
+          nyr_builder_dispose(&compilation_cache);
+          return false;
+        }
+        early_rt_main_done = true;
+        NY_NATIVE_STAGE_TIMED("early-rt-main-lowering");
+        nyr_prune_unreachable_funcs(opt, rt_main_out, funcs_out, func_names,
+                                    func_count, trace_stage_timing, early_keep);
+        size_t new_count = *func_count;
+        size_t new_inline_count = 0;
+        size_t new_inline_func_count = new_count < 512 ? new_count : 512;
+        bool *new_inline_changed =
+            new_inline_func_count
+                ? calloc(new_inline_func_count, sizeof(*new_inline_changed))
+                : NULL;
+        size_t kept_idx = 0;
+        for (size_t i = 0; i < old_count_before_early; ++i) {
+          if (!early_keep[i])
+            continue;
+          const char *name = func_names[kept_idx];
+          bool eligible = name != NULL;
+          bool force = false;
+          if (i < all_fn_count && all_fns[i] && all_fns[i]->kind == NY_S_FUNC) {
+            if (all_fns[i]->as.fn.attr_noinline)
+              eligible = false;
+            force = all_fns[i]->as.fn.attr_inline;
+            if (opt_level <= 0 && !force &&
+                !ny_is_stdlib_tok(all_fns[i]->tok))
+              eligible = false;
+          }
+          if (eligible) {
+            inline_callees[new_inline_count].name = name;
+            inline_callees[new_inline_count].func = &funcs_out[kept_idx];
+            inline_callees[new_inline_count].force = force;
+            if (new_inline_changed && new_inline_count < new_inline_func_count)
+              new_inline_changed[new_inline_count] =
+                  (i < old_inline_func_count && inline_changed)
+                      ? inline_changed[i]
+                      : (i >= old_inline_func_count ? true : false);
+            new_inline_count++;
+          }
+          kept_idx++;
+        }
+        free(inline_changed);
+        inline_changed = new_inline_changed;
+        inline_func_count = new_inline_func_count;
+        inline_count = new_inline_count;
+        nyr_set_inline_callees(inline_callees, inline_count);
+        nyr_set_symbol_reference_funcs(funcs_out, *func_count);
+        free(early_keep);
+        NY_NATIVE_STAGE_TIMED("early-dead-fn-prune");
+      }
+    }
     /*
      * Function bodies were initially
      * finalized before the callee registry
@@ -17822,7 +17917,7 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
       if (ny_trace_enabled("NY_TRACE_LOWER") &&
           ny_dbg_function_selected(func_names && func_names[i] ? func_names[i]
                                                                : "<anonymous>"))
-        if (ny_dbg_verbosity() >= 6)
+        if (ny_dbg_verbosity() >= 6 && getenv("NYTRIX_VERBOSE_RAW"))
           fprintf(stderr,
                   "[build_nir] post-inline "
                   "optimize fn %zu\n",
@@ -18027,10 +18122,13 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
     ny_trace_line("LOWER", "building rt_main");
   if (opt && opt->native_oracle_per_pass && funcs_out && func_count)
     nyr_set_per_pass_oracle(true, ny_native_per_pass_oracle_cb, &oracle_ctx);
-  bool ok = nyr_build_rt_main(prog, rt_main_out, &externs, err, err_len,
-                              opt_level, opt, &compilation_cache, funcs_out,
-                              func_count ? *func_count : 0);
-  NY_NATIVE_STAGE_TIMED("rt-main-lowering");
+  bool ok = true;
+  if (!early_rt_main_done) {
+    ok = nyr_build_rt_main(prog, rt_main_out, &externs, err, err_len,
+                           opt_level, opt, &compilation_cache, funcs_out,
+                           func_count ? *func_count : 0);
+    NY_NATIVE_STAGE_TIMED("rt-main-lowering");
+  }
   /*
    * Tag rt_main's direct calls to pure user
    * functions before the first optimization
@@ -18199,8 +18297,9 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
   }
   NY_NATIVE_STAGE_TIMED("rt-main-post-inline-opt");
   if (ok) {
-    nyr_prune_unreachable_funcs(opt, rt_main_out, funcs_out, func_names,
-                                func_count, trace_stage_timing);
+    if (!early_rt_main_done)
+      nyr_prune_unreachable_funcs(opt, rt_main_out, funcs_out, func_names,
+                                  func_count, trace_stage_timing, NULL);
     if (!nyr_prune_unreferenced_entry_global_stores(
             prog, rt_main_out, funcs_out, func_count ? *func_count : 0)) {
       nyr_set_error(err, err_len,

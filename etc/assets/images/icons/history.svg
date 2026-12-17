@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
   <title>History</title>
   <desc>History and time icon.</desc>
-  <path fill="#f472b6" fill-rule="evenodd" d="M12 2.6A9.4 9.4 0 1 1 12 21.4A9.4 9.4 0 0 1 12 2.6ZM12 5.2A6.8 6.8 0 1 0 12 18.8A6.8 6.8 0 0 0 12 5.2Z"/>
-  <path fill="#f472b6" d="M11.1 7.2H12.9V12.2H16.2V13.9H11.1Z"/>
+  <path fill="currentColor" fill-rule="evenodd" d="M12 2.6A9.4 9.4 0 1 1 12 21.4A9.4 9.4 0 0 1 12 2.6ZM12 5.2A6.8 6.8 0 1 0 12 18.8A6.8 6.8 0 0 0 12 5.2Z"/>
+  <path fill="currentColor" d="M11.1 7.2H12.9V12.2H16.2V13.9H11.1Z"/>
 </svg>

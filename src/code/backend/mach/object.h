@@ -187,6 +187,7 @@ typedef struct {
   bool function_symbol;
   bool is_local;
   bool is_weak;
+  size_t literal_bytes; /* trailing inline data, not executable symbol extent */
 } nyr_x64_obj_symbol_def_t;
 
 typedef struct {

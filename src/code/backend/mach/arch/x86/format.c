@@ -2123,8 +2123,11 @@ static bool ny_native_emit_elf64_x64_object_bundle_code(
                      : def_group < named_count ? named[def_group].data_idx
                      : in_data                 ? sec_data
                                                : 1;
+    size_t symbol_size = defs[i].size;
+    if (!in_data && defs[i].literal_bytes <= symbol_size)
+      symbol_size -= defs[i].literal_bytes;
     if (!nyr_obj_elf64_write_sym(&file, def_name_offs[i], info, shndx, value,
-                                 defs[i].size))
+                                 symbol_size))
       goto done;
   }
   for (size_t i = 0; i < reloc_symbol_count; ++i) {

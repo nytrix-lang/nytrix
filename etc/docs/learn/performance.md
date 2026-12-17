@@ -169,10 +169,61 @@ frozen snapshot where supported; it never hard-links the mutable build output.
 | Poor thread scaling | Fixed worker/affinity matrix and cache-line contention evidence | Distinguish true sharing, false sharing, serial work, and bandwidth. |
 | Wrong benchmark result | Exact output, checksum, route, and first divergence | Resolve correctness before interpreting time. |
 
+### Built-in compiler profiling
+
+```sh
+ny perf compile etc/labs/tests/bench/numeric/bigint-oracle.nshape --samples 3 -- --threads=1
+```
+
+`ny perf compile` accepts `.ny` files and Ny benchmark `.nshape` fixtures. It
+runs native O3/peak with the native compilation caches disabled by default;
+`--warm` leaves caching as configured. Compiler flags can follow `--`.
+Every sample keeps its stdout and stderr in the reported session directory.
+The report includes frontend and native-build phases, aggregate pass invocation
+counts, inclusive pass time, input instruction counts, compiler-reported JIT
+compile latency, process wall/CPU time and child-process resource statistics.
+It does not require `perf`, root privileges, ptrace, or another profiler.
+
+Pass totals are sums across workers, and nested work can overlap; they are
+not disjoint wall-clock phases. The process wall and resource measurements
+include the execution of the compiled program. Peak child RSS is the high-water
+mark across children, not an allocation profile or an individual sample's RSS.
+Use uninstrumented `./make bench --bench-cache cold` for final latency gates;
+profiled runs are diagnostic. `ny perf profile` remains the hardware sampling
+route when an external profiler is available.
+
 `--bench-show-ir`, `--bench-show-asm`, `--bench-show-passes`, and
 `--bench-profile` are diagnostic controls. The last reports compiler phases,
-not a generated-loop runtime profile. Use [Compiler debugging](debugging.md)
-for pass, value, ABI, and allocator filters.
+not a generated-loop runtime profile. A single selected benchmark prints an
+AOT machine-code listing automatically **after** the measurement summary.
+Suite runs are timing-only by default; pass `--bench-show-asm` to audit every
+selected fixture. Use `--no-bench-show-asm` to suppress automatic assembly.
+Focus, isolate and correctness-only runs do not enable it automatically.
+The listing reports
+actual function bytes and relocation targets; an external decoder is used on
+the same object if the internal decoder cannot cover it. Oracle comparison
+checks addresses, mnemonics and operands (NOP alignment excluded). Inline
+vector constants are not counted as instructions. Set
+`NYTRIX_BENCH_MIXED_ASM=1` to also show the NYIR/MIR/native correlation.
+For bounded terminal logs, `NYTRIX_BENCH_ASM_MAX_LINES=180` keeps the start
+and end of each assembly listing and reports the exact omitted line count.
+Unset it (or use `0`) for full listings. The oracle and `--bench-report-md`
+retain the uncapped assembly, so display limits cannot improve agreement.
+On x86-64, AVX cleanup tracks potentially dirty upper YMM state across
+machine control-flow edges. Scalar calls and returns in mixed vector/scalar
+functions omit `vzeroupper` when the state is known clean. Wide vector work,
+unknown foreign or indirect calls, and inline assembly remain conservative.
+Set `NYTRIX_X64_STRICT_VZEROUPPER=1` to retain unconditional call/return
+cleanup in functions using YMM (subject to the existing vector-return ABI
+rules). Compare with the default using cold-cache runs. The setting is an
+emitter diagnostic, not a workload change.
+
+Ordinary integer stack arguments in signed imm32 range can be written
+straight to outgoing slots; values outside that range retain the full-width
+materialization. Native regressions check the exact encoding, both signed
+boundaries, executed ABI results and the AVX cleanup count across joins.
+
+Use [Compiler debugging](debugging.md) for pass, value, ABI, and allocator filters.
 
 `--bench-focus` runs the complete suite and prints only the rows worth acting
 on: fixtures whose kernel is at least 10% slower than the fastest available

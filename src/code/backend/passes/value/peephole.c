@@ -844,7 +844,9 @@ static bool nir_peep_reassoc_const(nyr_func_t *f, size_t *i, int x, int64_t imm,
   return true;
 }
 
-/* Uses of v as an operand anywhere in f (operands, call args, phi inputs). */
+/*
+ * Uses of v as an operand anywhere in f (operands, call args, phi inputs).
+ */
 static size_t nir_value_use_count(const nyr_func_t *f, int v) {
   size_t n = 0;
   for (size_t i = 0; i < f->len; ++i) {
@@ -925,29 +927,25 @@ static bool nir_fold_mul_cmp_select(nyr_func_t *f) {
   if (!any_mul)
     return true;
 
-  nyr_func_t cand = {0};
-  if (!nyr_ir_func_clone(f, &cand))
-    return false;
-  int *defs = nyr_build_defs(&cand);
+  int *defs = nyr_build_defs(f);
   peep_mul_cmp_match_t *matches =
-      (peep_mul_cmp_match_t *)malloc(cand.len * sizeof(*matches));
+      (peep_mul_cmp_match_t *)malloc(f->len * sizeof(*matches));
   if (!defs || !matches) {
     free(defs);
     free(matches);
-    nyr_ir_func_free(&cand);
     return false;
   }
 
   size_t mcount = 0;
-  for (size_t i = 0; i < cand.len; ++i) {
-    const nyr_inst_t *in = &cand.data[i];
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
     if (in->op != NYIR_MUL_I64 || in->dst < 0 || in->a < 0 || in->b < 0 ||
         in->scalar_class != NYIR_SCALAR_I64_RAW)
       continue;
-    int cmp_v = nir_extract_raw_cmp_bool(&cand, defs, in->a);
+    int cmp_v = nir_extract_raw_cmp_bool(f, defs, in->a);
     int val = in->b;
     if (cmp_v < 0) {
-      cmp_v = nir_extract_raw_cmp_bool(&cand, defs, in->b);
+      cmp_v = nir_extract_raw_cmp_bool(f, defs, in->b);
       val = in->a;
     }
     if (cmp_v >= 0)
@@ -957,23 +955,38 @@ static bool nir_fold_mul_cmp_select(nyr_func_t *f) {
 
   if (mcount == 0) {
     free(matches);
-    nyr_ir_func_free(&cand);
     return true;
   }
 
+  /*
+   * Discovery is read-only. Most multiply instructions are not masks, so
+   * do not duplicate an entire function until a match actually exists.
+   */
+  nyr_func_t cand = {0};
+  if (!nyr_ir_func_clone(f, &cand)) {
+    free(matches);
+    return false;
+  }
   if (!nir_ensure_inst_space(&cand, mcount)) {
     free(matches);
     nyr_ir_func_free(&cand);
     return false;
   }
 
-  for (size_t m = mcount; m > 0; --m) {
-    const peep_mul_cmp_match_t mt = matches[m - 1];
-    nyr_inst_t orig = cand.data[mt.pc];
+  /*
+   * Merge matches into the expanded array in one backwards traversal.
+   * Assign new ids in the original reverse-match order.
+   */
+  size_t m = mcount, out = cand.len + mcount;
+  for (size_t pc = cand.len; pc-- > 0;) {
+    if (!m || matches[m - 1].pc != pc) {
+      --out;
+      if (out != pc) cand.data[out] = cand.data[pc];
+      continue;
+    }
+    const peep_mul_cmp_match_t mt = matches[--m];
+    nyr_inst_t orig = cand.data[pc];
     int zero = cand.next_value++;
-    memmove(&cand.data[mt.pc + 1], &cand.data[mt.pc],
-            (cand.len - mt.pc) * sizeof(*cand.data));
-    ++cand.len;
     nyr_inst_t zero_in = {.op = NYIR_CONST_I64,
                           .dst = zero,
                           .a = -1,
@@ -998,9 +1011,10 @@ static bool nir_fold_mul_cmp_select(nyr_func_t *f) {
                       .debug = orig.debug};
     nyr_clear_derived_facts(&sel);
     sel.effects = nyr_inst_effects(&sel);
-    cand.data[mt.pc] = zero_in;
-    cand.data[mt.pc + 1] = sel;
+    cand.data[--out] = sel;
+    cand.data[--out] = zero_in;
   }
+  cand.len += mcount;
   free(matches);
 
   char err[256] = {0};

@@ -502,6 +502,67 @@ static void compute_multiple(nyr_scev_loop_t *l) {
 }
 
 /*
+ * Walk only the dominator chain rather than testing every block. Preserve
+ * block order: the bounded fact buffer and select resolver depend on it.
+ * Fall back to the original scan for unusually deep chains or missing idoms.
+ */
+#define SCEV_DOM_CHAIN_CAP 128u
+static const size_t *scev_dom_chain(const nyr_cfg_t *cfg, size_t at_block,
+                                     size_t *blocks, size_t *count) {
+  *count = cfg->block_count;
+  if (!cfg->idom)
+    return NULL;
+  size_t len = 0;
+  for (size_t b = at_block; b < cfg->block_count;) {
+    if (len == SCEV_DOM_CHAIN_CAP)
+      return NULL;
+    blocks[len++] = b;
+    int parent = cfg->idom[b];
+    if (parent < 0 || (size_t)parent == b)
+      break;
+    b = (size_t)parent;
+  }
+  /*
+   * Most CFGs have reverse source order along the chain. Insertion sort
+   * also handles arbitrary layout, bounded by the small stack array.
+   */
+  for (size_t i = 1; i < len; ++i) {
+    size_t b = blocks[i], j = i;
+    while (j && blocks[j - 1] > b) {
+      blocks[j] = blocks[j - 1];
+      --j;
+    }
+    blocks[j] = b;
+  }
+  *count = len;
+  return blocks;
+}
+
+/*
+ * A direct conditional's target is one of its CFG successors. No global
+ * label lookup is needed. Retain the implicit-label fallback.
+ */
+static bool scev_branch_edges(const nyr_cfg_t *cfg, size_t b, int64_t label,
+                               size_t *taken, size_t *other) {
+  *taken = *other = SIZE_MAX;
+  if (label < 0 && !nyr_cfg_block_for_label(cfg, label, taken))
+    return false;
+  for (size_t e = cfg->succ_offsets[b]; e < cfg->succ_offsets[b + 1]; ++e) {
+    size_t succ = cfg->succ_blocks[e];
+    if (label >= 0 && cfg->block_label[succ] == label)
+      *taken = succ;
+  }
+  if (*taken >= cfg->block_count)
+    return false;
+  for (size_t e = cfg->succ_offsets[b]; e < cfg->succ_offsets[b + 1]; ++e) {
+    size_t succ = cfg->succ_blocks[e];
+    if (succ != *taken)
+      *other = succ;
+  }
+  return *other != SIZE_MAX;
+}
+
+/*
  * Resolve a `select` to the arm selected on every path to `at`.
  *
  * This is the expression-level half of guard facts: when a dominating branch
@@ -531,8 +592,11 @@ static int scev_resolve_select_at(const nyr_func_t *f, const int *defs,
   size_t at_block = cfg->inst_block[at];
   if (at_block >= cfg->block_count)
     return value;
-  for (size_t b = 0; b < cfg->block_count; ++b) {
-    if (b == at_block || !nyr_cfg_dominates(cfg, b, at_block))
+  size_t chain[SCEV_DOM_CHAIN_CAP], count;
+  const size_t *blocks = scev_dom_chain(cfg, at_block, chain, &count);
+  for (size_t i = 0; i < count; ++i) {
+    size_t b = blocks ? blocks[i] : i;
+    if (b == at_block || (!blocks && !nyr_cfg_dominates(cfg, b, at_block)))
       continue;
     size_t end = nyr_block_last_non_nop(f, cfg, b);
     if (end <= cfg->block_start[b])
@@ -540,17 +604,8 @@ static int scev_resolve_select_at(const nyr_func_t *f, const int *defs,
     const nyr_inst_t *term = &f->data[end - 1];
     if (term->op != NYIR_BR_IF || root_copy(f, defs, term->a) != cond)
       continue;
-    size_t taken = SIZE_MAX;
-    if (!nyr_cfg_block_for_label(cfg, term->imm, &taken) ||
-        taken >= cfg->block_count)
-      continue;
-    size_t other = SIZE_MAX;
-    for (size_t e = cfg->succ_offsets[b]; e < cfg->succ_offsets[b + 1]; ++e) {
-      size_t succ = cfg->succ_blocks[e];
-      if (succ != taken)
-        other = succ;
-    }
-    if (other == SIZE_MAX)
+    size_t taken, other;
+    if (!scev_branch_edges(cfg, b, term->imm, &taken, &other))
       continue;
     bool took_taken = nyr_cfg_dominates(cfg, taken, at_block);
     bool took_other = nyr_cfg_dominates(cfg, other, at_block);
@@ -589,36 +644,50 @@ static bool scev_sext32_safe(const nyr_scev_loop_t *l) {
   return false;
 }
 
-bool nyr_scev_analyze(const nyr_func_t *f, nyr_scev_info_t *out) {
+bool nyr_scev_analyze_with_cfg(const nyr_func_t *f, nyr_scev_info_t *out,
+                               const nyr_cfg_t *borrowed_cfg,
+                               const int *borrowed_defs,
+                               const nyr_value_fact_t *borrowed_facts) {
   if (!out)
     return false;
   memset(out, 0, sizeof(*out));
   if (!f || f->next_value <= 0)
     return true;
+  /*
+   * Borrow only analyses of this exact, unchanged instruction stream.
+   * The local CFG view is read-only and its storage remains caller-owned.
+   */
   nyr_cfg_t cfg = {0};
-  int *defs = nyr_build_defs(f);
-  if (!defs || !nyr_cfg_build(f, &cfg)) {
-    free(defs);
+  if (borrowed_cfg)
+    cfg = *borrowed_cfg;
+  else if (!nyr_cfg_build(f, &cfg))
+    return false;
+  bool has_backedge = false;
+  for (size_t b = 0; b < cfg.block_count && !has_backedge; ++b)
+    for (size_t e = cfg.succ_offsets[b]; e < cfg.succ_offsets[b + 1]; ++e)
+      if (cfg.backedge_edges[e]) {
+        has_backedge = true;
+        break;
+      }
+  if (!has_backedge) {
+    if (!borrowed_cfg)
+      nyr_cfg_free(&cfg);
+    return true;
+  }
+  int *owned_defs = borrowed_defs ? NULL : nyr_build_defs(f);
+  const int *defs = borrowed_defs ? borrowed_defs : owned_defs;
+  if (!defs) {
+    if (!borrowed_cfg)
+      nyr_cfg_free(&cfg);
     return false;
   }
   /*
-   * Range facts for operands that are not literals. They let a counted loop
-   * with a symbolic start or limit export a constant IV interval. The facts
-   * are optional: when they are unavailable, analysis continues and only the
-   * constant paths below apply.
+   * The value analyzer is expensive. Only primary signed recurrences query
+   * its results; loop-free functions and unsupported loops need no table.
    */
-  nyr_value_fact_t *facts = NULL;
-  if (!getenv("NYTRIX_NO_SCEV_RANGE_BOUNDS")) {
-    nyr_value_fact_t *table = calloc((size_t)f->next_value, sizeof(*table));
-    if (table) {
-      if (nyr_analyze_values(f, table, (size_t)f->next_value, NULL, 0))
-        facts = table;
-      /*
-       * On failure the analyzer may already have released its argument (its
-       * contradiction path does), so the table is not freed here.
-       */
-    }
-  }
+  const nyr_value_fact_t *facts = NULL;
+  nyr_value_fact_t *owned_facts = NULL;
+  bool facts_attempted = false;
   for (size_t latch = 0; latch < cfg.block_count; ++latch) {
     for (size_t e = cfg.succ_offsets[latch]; e < cfg.succ_offsets[latch + 1];
          ++e) {
@@ -639,9 +708,10 @@ bool nyr_scev_analyze(const nyr_func_t *f, nyr_scev_info_t *out) {
       bool *in_loop = calloc(cfg.block_count, sizeof(*in_loop));
       if (!in_loop) {
         nyr_scev_free(out);
-        nyr_cfg_free(&cfg);
-        free(facts);
-        free(defs);
+        if (!borrowed_cfg)
+          nyr_cfg_free(&cfg);
+        free(owned_facts);
+        free(owned_defs);
         return false;
       }
       size_t header_end = nyr_block_last_non_nop(f, &cfg, header);
@@ -657,6 +727,7 @@ bool nyr_scev_analyze(const nyr_func_t *f, nyr_scev_info_t *out) {
         free(in_loop);
         continue;
       }
+      int control_root = root_copy(f, defs, control->a);
       uint64_t trip_count = 0;
       bool trip_known = false;
 
@@ -726,7 +797,7 @@ bool nyr_scev_analyze(const nyr_func_t *f, nyr_scev_info_t *out) {
               int lim_val = -1;
               bool unsigned_cmp = false;
               if (cmp->op != NYIR_CMP_I64 || cmp->dst < 0 ||
-                  root_copy(f, defs, control->a) != cmp->dst ||
+                  control_root != cmp->dst ||
                   !scev_match_iv_cmp(f, defs, cmp, phi->dst, start,
                                      start_is_const, &lim, &lim_const, &lim_val,
                                      &unsigned_cmp))
@@ -787,7 +858,7 @@ bool nyr_scev_analyze(const nyr_func_t *f, nyr_scev_info_t *out) {
               int lim_val = -1;
               bool ucmp = false;
               if (cmp->op != NYIR_CMP_I64 || cmp->dst < 0 ||
-                  root_copy(f, defs, control->a) != cmp->dst ||
+                  control_root != cmp->dst ||
                   !scev_match_iv_cmp(f, defs, cmp, phi->dst, start,
                                      start_is_const, &lim, &lim_const, &lim_val,
                                      &ucmp))
@@ -814,6 +885,23 @@ bool nyr_scev_analyze(const nyr_func_t *f, nyr_scev_info_t *out) {
                * literal even when no exact trip count exists. Only the
                * primary IV carries the exit test, so only it gets bounds.
                */
+              if (!unsigned_cmp && !facts_attempted) {
+                facts_attempted = true;
+                if (!getenv("NYTRIX_NO_SCEV_RANGE_BOUNDS")) {
+                  if (borrowed_facts) {
+                    facts = borrowed_facts;
+                  } else {
+                    nyr_value_fact_t *table =
+                        calloc((size_t)f->next_value, sizeof(*table));
+                    if (table && nyr_analyze_values(f, table,
+                            (size_t)f->next_value, NULL, 0))
+                      facts = owned_facts = table;
+                    /*
+                     * Preserve the analyzer's existing failure ownership.
+                     */
+                  }
+                }
+              }
               if (!unsigned_cmp && facts && cmp_at < f->len)
                 compute_range_bounds(f, facts, &cfg, in_loop, defs, cmp_at,
                                      &loop);
@@ -829,9 +917,10 @@ bool nyr_scev_analyze(const nyr_func_t *f, nyr_scev_info_t *out) {
             if (!append_loop(out, &loop)) {
               free(in_loop);
               nyr_scev_free(out);
-              nyr_cfg_free(&cfg);
-              free(facts);
-              free(defs);
+              if (!borrowed_cfg)
+                nyr_cfg_free(&cfg);
+              free(owned_facts);
+              free(owned_defs);
               return false;
             }
           }
@@ -840,10 +929,15 @@ bool nyr_scev_analyze(const nyr_func_t *f, nyr_scev_info_t *out) {
       free(in_loop);
     }
   }
-  nyr_cfg_free(&cfg);
-  free(facts);
-  free(defs);
+  if (!borrowed_cfg)
+    nyr_cfg_free(&cfg);
+  free(owned_facts);
+  free(owned_defs);
   return true;
+}
+
+bool nyr_scev_analyze(const nyr_func_t *f, nyr_scev_info_t *out) {
+  return nyr_scev_analyze_with_cfg(f, out, NULL, NULL, NULL);
 }
 
 void nyr_scev_free(nyr_scev_info_t *info) {
@@ -1484,11 +1578,14 @@ static bool scev_collect_le_facts(const nyr_func_t *f, const int *defs,
   size_t at_block = cfg->inst_block[at];
   if (at_block >= cfg->block_count)
     return false;
-  for (size_t b = 0; b < cfg->block_count; ++b) {
+  size_t chain[SCEV_DOM_CHAIN_CAP], block_count;
+  const size_t *blocks = scev_dom_chain(cfg, at_block, chain, &block_count);
+  for (size_t i = 0; i < block_count; ++i) {
+    size_t b = blocks ? blocks[i] : i;
     /*
      * The guard must be on the way to the query, not the query's own block.
      */
-    if (b == at_block || !nyr_cfg_dominates(cfg, b, at_block))
+    if (b == at_block || (!blocks && !nyr_cfg_dominates(cfg, b, at_block)))
       continue;
     size_t end = nyr_block_last_non_nop(f, cfg, b);
     if (end <= cfg->block_start[b])
@@ -1502,17 +1599,8 @@ static bool scev_collect_le_facts(const nyr_func_t *f, const int *defs,
     const nyr_inst_t *cmp = &f->data[def];
     if (cmp->op != NYIR_CMP_I64 || cmp->a < 0 || cmp->b < 0)
       continue;
-    size_t taken = SIZE_MAX;
-    if (!nyr_cfg_block_for_label(cfg, term->imm, &taken) ||
-        taken >= cfg->block_count)
-      continue;
-    size_t other = SIZE_MAX;
-    for (size_t e = cfg->succ_offsets[b]; e < cfg->succ_offsets[b + 1]; ++e) {
-      size_t succ = cfg->succ_blocks[e];
-      if (succ != taken)
-        other = succ;
-    }
-    if (other == SIZE_MAX)
+    size_t taken, other;
+    if (!scev_branch_edges(cfg, b, term->imm, &taken, &other))
       continue;
     bool took_taken = nyr_cfg_dominates(cfg, taken, at_block);
     bool took_other = nyr_cfg_dominates(cfg, other, at_block);
@@ -1532,25 +1620,24 @@ static bool scev_collect_le_facts(const nyr_func_t *f, const int *defs,
    * must still dominate the query, and in the same block it must precede it.
    */
   bool allow_assume = !getenv("NYTRIX_NO_SCEV_ASSUME_FACTS");
-  for (size_t j = 0; j < f->len && j <= at && allow_assume; ++j) {
-    const nyr_inst_t *cmp = &f->data[j];
-    if (cmp->op != NYIR_CMP_I64 || !(cmp->flags & NYIR_INST_F_ASSUME) ||
-        cmp->a < 0 || cmp->b < 0)
+  for (size_t i = 0; i < block_count && allow_assume; ++i) {
+    size_t b = blocks ? blocks[i] : i;
+    if (cfg->block_start[b] > at)
+      break;
+    if (!blocks && b != at_block && !nyr_cfg_dominates(cfg, b, at_block))
       continue;
-    size_t cb = cfg->inst_block[j];
-    if (cb >= cfg->block_count)
-      continue;
-    if (cb != at_block) {
-      if (!nyr_cfg_dominates(cfg, cb, at_block))
+    for (size_t j = cfg->block_start[b]; j < cfg->block_end[b] && j <= at;
+         ++j) {
+      const nyr_inst_t *cmp = &f->data[j];
+      if (cmp->op != NYIR_CMP_I64 || !(cmp->flags & NYIR_INST_F_ASSUME) ||
+          cmp->a < 0 || cmp->b < 0)
         continue;
-    } else if (j > at) {
-      continue;
+      int x = scev_resolve_select_at(f, defs, cfg, at,
+                                     root_copy(f, defs, cmp->a), 0);
+      int y = scev_resolve_select_at(f, defs, cfg, at,
+                                     root_copy(f, defs, cmp->b), 0);
+      scev_push_order_facts(x, y, cmp->cmp, facts, count, cap);
     }
-    int x = scev_resolve_select_at(f, defs, cfg, at,
-                                   root_copy(f, defs, cmp->a), 0);
-    int y = scev_resolve_select_at(f, defs, cfg, at,
-                                   root_copy(f, defs, cmp->b), 0);
-    scev_push_order_facts(x, y, cmp->cmp, facts, count, cap);
   }
   return *count > 0;
 }

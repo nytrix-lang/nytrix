@@ -3,6 +3,7 @@
  */
 #include "code/lang/ny/parser/ast.h"
 #include "opt.h"
+#include "code/backend/core/nyr.h"
 
 static void raw_phi(nyr_func_t *f, int64_t pred0, int value0, int64_t pred1,
                     int value1) {
@@ -580,8 +581,39 @@ static int run_batched_phi_chain(void) {
   return ok ? 0 : 1;
 }
 
+static int run_change_contract(void) {
+  const char *name = "pass-change-contract";
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int v = nyr_opt_const(&f, 42);
+  nyr_opt_ret(&f, v);
+  bool changed = true;
+  bool ok = nyr_compact_with_changes(&f, &changed) && !changed &&
+            nyr_dce_with_changes(&f, &changed) && !changed &&
+            nyr_copy_prop_with_changes(&f, &changed) && !changed &&
+            nyr_cfg_simplify_with_changes(&f, &changed) && !changed &&
+            nyr_if_convert_with_changes(&f, &changed) && !changed;
+  ++f.next_value;
+  f.data[f.len - 1].a = f.next_value - 1;
+  ok = ok && !nyr_compact_with_changes(&f, &changed);
+  f.data[f.len - 1].a = v;
+  ok = ok && nyr_compact_with_changes(&f, &changed) && changed;
+  f.data[0].dst = 7;
+  f.data[f.len - 1].a = 7;
+  f.next_value = 8;
+  ok = ok && nyr_compact_with_changes(&f, &changed) && changed &&
+       nyr_opt_verify(&f, name) && nyr_opt_eval(&f, name) == 42;
+  nyr_ir_func_free(&f);
+  build_diamond(&f, 4, false, false, false);
+  ok = ok && nyr_if_convert_with_changes(&f, &changed) && changed &&
+       nyr_opt_verify(&f, name) && nyr_opt_eval(&f, name) == 6;
+  nyr_ir_func_free(&f);
+  if (!ok) fprintf(stderr, "[%s] failed\n", name);
+  return ok ? 0 : 1;
+}
+
 int main(void) {
-  return run_batched_phi_chain() || run_short_circuit_phi_case() ||
+  return run_change_contract() || run_batched_phi_chain() || run_short_circuit_phi_case() ||
          run_phi_metadata_case() || run_unclassified_phi_case(0) ||
          run_unclassified_phi_case(1) || run_unclassified_phi_case(2) ||
          run_unclassified_phi_case(3) ||

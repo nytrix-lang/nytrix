@@ -32,8 +32,9 @@ static void collect_attached_method_sig(codegen_t *cg, stmt_t *method,
                                         const char *owner_type) {
   if (!cg || !method)
     return;
+  size_t before = cg->fun_sigs.len;
   collect_sigs(cg, method);
-  for (size_t i = 0; i < cg->fun_sigs.len; ++i) {
+  for (size_t i = before; i < cg->fun_sigs.len; ++i) {
     fun_sig *sig = &cg->fun_sigs.data[i];
     if (sig->stmt_t == method) {
       sig->is_attached_method = true;
@@ -87,7 +88,6 @@ void collect_sigs(codegen_t *cg, stmt_t *s) {
     return;
   if (s->kind == NY_S_FUNC) {
     sema_func_t *sema_func = arena_alloc(cg->arena, sizeof(sema_func_t));
-    memset(sema_func, 0, sizeof(sema_func_t));
     bool use_native_abi = ny_fn_uses_native_abi(cg, s);
     sema_func->resolved_return_type = ny_fn_resolve_user_abi_type(
         cg, s, use_native_abi, s->as.fn.return_type, s->tok);
@@ -97,10 +97,18 @@ void collect_sigs(codegen_t *cg, stmt_t *s) {
           ny_fn_resolve_user_abi_type(cg, s, use_native_abi, ptype, s->tok);
       vec_push_arena(cg->arena, &sema_func->resolved_param_types, param_ty);
     }
-    s->sema = (void *)sema_func;
-    s->sema_kind = NY_STMT_SEMA_FUNC;
     const char *final_name =
         codegen_qname(cg, s->as.fn.name, cg->current_module_name);
+    /*
+     * Deduplicate signature collection: if a function with this qualified
+     * name has already been registered (e.g. the same stdlib declaration
+     * appearing in multiple imported modules), skip re-registration to avoid
+     * redundant LLVM API calls, string duplication, and fun_sigs growth.
+     */
+    if (lookup_fun_exact(cg, final_name))
+      return;
+    s->sema = (void *)sema_func;
+    s->sema_kind = NY_STMT_SEMA_FUNC;
     ny_resolve_fn_attrs(cg, s);
     LLVMTypeRef ft = NULL;
     LLVMValueRef f = NULL;
@@ -173,7 +181,6 @@ void collect_sigs(codegen_t *cg, stmt_t *s) {
     vec_push(&cg->registry.lemmas, def);
   } else if (s->kind == NY_S_EXTERN) {
     sema_func_t *sema_func = arena_alloc(cg->arena, sizeof(sema_func_t));
-    memset(sema_func, 0, sizeof(sema_func_t));
     sema_func->resolved_return_type =
         resolve_abi_type_name(cg, s->as.ext.return_type, s->tok);
     for (size_t j = 0; j < s->as.ext.params.len; j++) {
@@ -282,6 +289,8 @@ void collect_sigs(codegen_t *cg, stmt_t *s) {
             }
           }
         }
+        if (found)
+          continue;
         binding b = {0};
         b.name = ny_strdup(final_name);
         b.value = g;

@@ -10,6 +10,8 @@
  * and evaluate identically.
  */
 #include "code/backend/passes/verify/loop.h"
+#include "code/backend/passes/flow/cfg_cache.h"
+#include "code/backend/passes/util.h"
 #include "opt.h"
 
 static bool false_branch_preserves_debug(void) {
@@ -133,8 +135,7 @@ static bool dominators_handle_loops_and_unreachable_blocks(void) {
   return ok;
 }
 
-static bool dominators_use_rpo_for_large_reverse_chains(void) {
-  const int64_t last_label = 63;
+static bool dominators_use_rpo_for_large_reverse_chains(int64_t last_label) {
   nyr_func_t f;
   nyr_opt_begin(&f);
   int result = nyr_opt_const(&f, 42);
@@ -152,10 +153,11 @@ static bool dominators_use_rpo_for_large_reverse_chains(void) {
   size_t rpo_len = 0;
   bool ok = nyr_cfg_build(&f, &cfg) &&
             nyr_cfg_reverse_postorder(&cfg, &rpo, &rpo_len) &&
-            cfg.block_count == 64 && rpo_len == 64;
+            cfg.block_count == (size_t)last_label + 1 &&
+            rpo_len == cfg.block_count;
   if (ok) {
     for (size_t order = 0; order < rpo_len; ++order) {
-      size_t expected = order == 0 ? 0 : (size_t)(64 - order);
+      size_t expected = order == 0 ? 0 : (size_t)last_label + 1 - order;
       if (rpo[order] != expected) {
         fprintf(stderr, "[cfg] rpo[%zu]=%zu expected=%zu\n", order, rpo[order],
                 expected);
@@ -187,11 +189,164 @@ static bool dominators_use_rpo_for_large_reverse_chains(void) {
   return ok;
 }
 
+/*
+ * Exercise both stack and heap index construction, sparse labels, the
+ * implicit unlabeled entry, absent labels, and repeated CFG rebuilding.
+ */
+static bool indexed_sparse_labels(void) {
+  const int64_t base = INT64_C(1) << 42;
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int result = nyr_opt_const(&f, 42);
+  nyr_opt_br(&f, base);
+  for (size_t i = 0; i < 160; ++i) {
+    nyr_opt_label(&f, base + (int64_t)i * 65537);
+    if (i == 159)
+      nyr_opt_ret(&f, result);
+    else
+      nyr_opt_br(&f, base + (int64_t)(i + 1) * 65537);
+  }
+  nyr_cfg_t cfg = {0};
+  bool ok = true;
+  for (int topology = 0; topology < 2 && ok; ++topology) {
+    ok = topology ? nyr_cfg_build_topology(&f, &cfg) : nyr_cfg_build(&f, &cfg);
+    size_t block = SIZE_MAX;
+    ok = ok && cfg.block_count == 161 && cfg.label_capacity != 0 &&
+         nyr_cfg_block_for_label(&cfg, -1, &block) && block == 0;
+    for (size_t i = 0; i < 160 && ok; ++i)
+      ok = nyr_cfg_block_for_label(&cfg, base + (int64_t)i * 65537, &block) &&
+           block == i + 1;
+    block = 99;
+    ok = ok && !nyr_cfg_block_for_label(&cfg, base + 1, &block) && block == 99;
+  }
+  nyr_cfg_free(&cfg);
+  nyr_ir_func_free(&f);
+  if (!ok)
+    fprintf(stderr, "[cfg] retained sparse-label index failed\n");
+  return ok;
+}
+
+/*
+ * Compare cached results against independent canonical builds, including
+ * direct mutations that never call an IR insertion helper.
+ */
+static bool same_cfg(const nyr_cfg_t *a, const nyr_cfg_t *b, size_t n) {
+  if (a->block_count != b->block_count) return false;
+  size_t blocks = a->block_count;
+  size_t edges = a->succ_offsets[blocks];
+  if (edges != b->succ_offsets[blocks]) return false;
+#define SAME(field, count) (!(count) || !memcmp(a->field, b->field, (count) * sizeof(*a->field)))
+  bool ok = SAME(block_start, blocks) && SAME(block_end, blocks) &&
+      SAME(block_label, blocks) && SAME(inst_block, n) &&
+      SAME(reachable, blocks) && SAME(succ_offsets, blocks+1) &&
+      SAME(pred_offsets, blocks+1) && SAME(succ_blocks, edges) &&
+      SAME(pred_blocks, edges) && (!!a->idom == !!b->idom);
+  if (a->idom && b->idom)
+    ok &= SAME(idom, blocks) && SAME(dom_tin, blocks) &&
+          SAME(dom_tout, blocks) && SAME(backedge_edges, edges);
+#undef SAME
+  return ok;
+}
+
+static bool cfg_cache_exact_invalidation(void) {
+  const char *env = getenv("NYTRIX_CFG_CACHE");
+  char *saved = env ? strdup(env) : NULL;
+  if ((env && !saved) || nyr_opt_setenv("NYTRIX_CFG_CACHE", "1") != 0) {
+    free(saved);
+    return false;
+  }
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int result = nyr_opt_const(&f, 42);
+  size_t entry = f.len;
+  nyr_opt_br(&f, 1000);
+  for (size_t i = 0; i < 80; ++i) {
+    nyr_opt_label(&f, 1000 + (int64_t)i);
+    if (i == 79) nyr_opt_ret(&f, result);
+    else nyr_opt_br(&f, 1001 + (int64_t)i);
+  }
+  nyr_cfg_t cached = {0}, reference = {0};
+  bool ok = true;
+  for (int topology = 0; topology < 2 && ok; ++topology) {
+    bool (*build)(const nyr_func_t *, nyr_cfg_t *) = topology
+        ? nyr_cfg_build_topology : nyr_cfg_build;
+    for (int change = 0; change < 5 && ok; ++change) {
+      if (change == 1) f.data[0].imm ^= 1; /* ordinary operand: reuse */
+      if (change == 2) f.data[entry].imm = 1001; /* same-length branch edit */
+      if (change == 3) f.data[entry].op = NYIR_NOP; /* boundary disappears */
+      if (change == 4) {
+        f.data[entry].op = NYIR_BR_INDIRECT;
+        f.data[entry + 1].flags |= NYIR_INST_F_LABEL_ADDRESS_TAKEN;
+      }
+      ok = build(&f, &reference);
+      nyr_cfg_cache_begin();
+      ok = ok && build(&f, &cached) && same_cfg(&cached, &reference, f.len);
+      if (ok) {
+        /*
+         * A caller owns its returned slab and may mutate reachability.
+         */
+        cached.reachable[0] = false;
+        ok = build(&f, &cached) && same_cfg(&cached, &reference, f.len);
+      }
+      nyr_cfg_cache_end();
+    }
+    f.data[entry].op = NYIR_BR;
+    f.data[entry].imm = 1000;
+    f.data[entry + 1].flags &= ~NYIR_INST_F_LABEL_ADDRESS_TAKEN;
+  }
+  /*
+   * Keep the same scope through a direct branch edit so a cache hit must
+   * invalidate rather than relying on scope teardown.
+   */
+  nyr_cfg_cache_begin();
+  ok = ok && nyr_cfg_build(&f, &cached);
+  f.data[entry].imm = 1001;
+  ok = ok && nyr_cfg_build(&f, &cached) && !cached.reachable[1];
+  nyr_cfg_cache_end();
+  nyr_cfg_free(&cached);
+  nyr_cfg_free(&reference);
+  nyr_ir_func_free(&f);
+  int restore = saved ? nyr_opt_setenv("NYTRIX_CFG_CACHE", saved)
+                      : nyr_opt_unsetenv("NYTRIX_CFG_CACHE");
+  free(saved);
+  ok = ok && restore == 0;
+  if (!ok) fprintf(stderr, "[cfg] cache reuse/invalidation failed\n");
+  return ok;
+}
+
+static bool single_block_cfg_initialization(void) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  nyr_opt_label(&f, 42);
+  nyr_opt_br(&f, 42);
+  nyr_cfg_t cfg = {0};
+  bool ok = true;
+  for (int topology = 0; topology < 2 && ok; ++topology) {
+    ok = topology ? nyr_cfg_build_topology(&f, &cfg) : nyr_cfg_build(&f, &cfg);
+    ok = ok && cfg.block_count == 1 && cfg.reachable[0] &&
+         cfg.block_start[0] == 0 && cfg.block_end[0] == f.len &&
+         cfg.succ_offsets[0] == 0 && cfg.succ_offsets[1] == 1 &&
+         cfg.pred_offsets[0] == 0 && cfg.pred_offsets[1] == 1 &&
+         cfg.succ_blocks[0] == 0 && cfg.pred_blocks[0] == 0;
+    for (size_t i = 0; ok && i < f.len; ++i)
+      ok = cfg.inst_block[i] == 0;
+    if (!topology)
+      ok = ok && cfg.idom[0] == -1 && cfg.dom_tin[0] == 1 &&
+           cfg.dom_tout[0] == 1 && !cfg.backedge_edges[0];
+  }
+  nyr_cfg_free(&cfg);
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
 int main(void) {
-  if (!false_branch_preserves_debug() ||
+  if (!cfg_cache_exact_invalidation() || !indexed_sparse_labels() ||
+      !false_branch_preserves_debug() ||
       !sparse_labels_thread_without_linear_scans() ||
       !dominators_handle_loops_and_unreachable_blocks() ||
-      !dominators_use_rpo_for_large_reverse_chains())
+      !dominators_use_rpo_for_large_reverse_chains(63) ||
+      !dominators_use_rpo_for_large_reverse_chains(383) ||
+      !single_block_cfg_initialization())
     return 1;
   /*
    * Before fusion: trampolines exist, headers still have PHIs.

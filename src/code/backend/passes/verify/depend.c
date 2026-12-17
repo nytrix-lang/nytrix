@@ -64,7 +64,9 @@ static nyr_depend_result_t dep_pair_1d(int64_t base_a, int64_t stride_a,
   if (width_b <= 0)
     width_b = 1;
 
-  /* Exact: no integer pair can make the byte ranges overlap. */
+  /*
+   * Exact: no integer pair can make the byte ranges overlap.
+   */
   if (!nyr_depend_gcd_solvable(base_a, stride_a, base_b, stride_b,
                                (unsigned)width_a, (unsigned)width_b))
     return NYR_DEPEND_INDEPENDENT;
@@ -101,8 +103,10 @@ nyr_depend_result_t nyr_depend_pair_nd(const nyr_depend_acc_nd_t *a,
   if (a->dims <= 0 || b->dims <= 0 || a->dims != b->dims)
     return NYR_DEPEND_DEPENDENT;
 
-  /* A dependence must hold in every dimension, so one proven-independent
-   * dimension is enough to prove the pair independent. */
+  /*
+   * A dependence must hold in every dimension, so one proven-independent
+   * dimension is enough to prove the pair independent.
+   */
   int unproven = 0;
   for (int k = 0; k < a->dims && k < NYR_DEPEND_MAX_DIMS; ++k) {
     if (trip[k] <= 0)
@@ -117,8 +121,6 @@ nyr_depend_result_t nyr_depend_pair_nd(const nyr_depend_acc_nd_t *a,
   return unproven ? NYR_DEPEND_DEPENDENT : NYR_DEPEND_INDEPENDENT;
 }
 
-/* ------------------------------------------------------------------------- */
-
 typedef struct {
   const char *name;
   nyr_depend_acc_t a;
@@ -131,39 +133,57 @@ static const dep_case_t dep_cases[] = {
     {"read/read", {0, 1, 8, 0}, {0, 1, 8, 0}, 128, NYR_DEPEND_INDEPENDENT},
     {"same-root store/load", {0, 1, 8, 1}, {0, 1, 8, 0}, 128,
      NYR_DEPEND_DEPENDENT},
-    /* a[i] = a[i+1]: stencil shift of one element overlaps by width - stride. */
+    /*
+     * a[i] = a[i+1]: stencil shift of one element overlaps by width - stride.
+     */
     {"shifted by one", {0, 1, 4, 1}, {1, 1, 4, 0}, 128,
      NYR_DEPEND_DEPENDENT},
-    /* Disjoint arrays: offset 1000, span 128*8 = 1024 - 8 + 8 stays clear. */
+    /*
+     * Disjoint arrays: offset 1000, span 128*8 = 1024 - 8 + 8 stays clear.
+     */
     {"separate buffers", {0, 1, 8, 1}, {4096, 1, 8, 0}, 128,
      NYR_DEPEND_INDEPENDENT},
-    /* Stride 2 vs stride 2 at an odd offset: no integer solution. */
+    /*
+     * Stride 2 vs stride 2 at an odd offset: no integer solution.
+     */
     {"even strides, odd offset", {0, 2, 1, 1}, {1, 2, 1, 0}, 64,
      NYR_DEPEND_INDEPENDENT},
-    /* Stride 2 at offset 2 does meet. */
+    /*
+     * Stride 2 at offset 2 does meet.
+     */
     {"even strides, even offset", {0, 2, 4, 1}, {2, 2, 4, 0}, 64,
      NYR_DEPEND_DEPENDENT},
-    /* Widening store vs narrow load, stride 4, offset 2: 0,4,8 vs 2,6,10 with
-     * widths 2/2 -> the ranges touch at 2..? no: [0,2) [2,4) disjoint. */
+    /*
+     * Widening store vs narrow load, stride 4, offset 2: 0,4,8 vs 2,6,10 with
+     * widths 2/2 -> the ranges touch at 2..? no: [0,2) [2,4) disjoint.
+     */
     {"narrow, stride-wide", {0, 4, 2, 1}, {2, 4, 2, 0}, 32,
      NYR_DEPEND_INDEPENDENT},
     {"negative stride", {0, -1, 8, 1}, {0, -1, 8, 0}, 64,
      NYR_DEPEND_DEPENDENT},
-    /* Descending from 63 to 0 meets ascending from 0 to 63. */
+    /*
+     * Descending from 63 to 0 meets ascending from 0 to 63.
+     */
     {"negative vs positive", {63, -1, 8, 1}, {0, 1, 8, 0}, 64,
      NYR_DEPEND_DEPENDENT},
-    /* Descending into negative indices never meets an ascending positive run. */
+    /*
+     * Descending into negative indices never meets an ascending positive run.
+     */
     {"negative run, positive run", {0, -1, 8, 1}, {63, 1, 8, 0}, 64,
      NYR_DEPEND_INDEPENDENT},
     {"trip 1 same address", {0, 1, 8, 1}, {0, 1, 8, 0}, 1,
      NYR_DEPEND_DEPENDENT},
     {"trip 0", {0, 1, 8, 1}, {0, 1, 8, 0}, 0, NYR_DEPEND_INDEPENDENT},
-    /* Addresses never equal, but the 8-byte ranges overlap by four. */
+    /*
+     * Addresses never equal, but the 8-byte ranges overlap by four.
+     */
     {"partial overlap", {0, 8, 8, 1}, {4, 8, 8, 0}, 16,
      NYR_DEPEND_DEPENDENT},
     {"gap between wide strides", {0, 16, 8, 1}, {8, 16, 8, 0}, 16,
      NYR_DEPEND_INDEPENDENT},
-    /* (trip-1)*stride exceeds int64: must not wrap into "independent". */
+    /*
+     * (trip-1)*stride exceeds int64: must not wrap into "independent".
+     */
     {"huge stride", {0, INT64_MAX / 2, 8, 1}, {0, 1, 8, 0}, 8,
      NYR_DEPEND_DEPENDENT},
 };
@@ -196,8 +216,10 @@ size_t nyr_depend_selftest(char *err, size_t err_len, size_t *cases) {
     ++failures;
   }
 
-  /* Multi-dimension: a 2D nest whose column stride separates the references
-   * is independent even though the row stride alone would look dependent. */
+  /*
+   * Multi-dimension: a 2D nest whose column stride separates the references
+   * is independent even though the row stride alone would look dependent.
+   */
   nyr_depend_acc_nd_t na = {{0, 0}, {1, 8}, 8, 2, 1};
   nyr_depend_acc_nd_t nb = {{0, 0}, {1, 8}, 8, 2, 0};
   int64_t trip2[NYR_DEPEND_MAX_DIMS] = {64, 64};

@@ -80,13 +80,12 @@ fn _prop_value(any value) str {
    "<value>"
 }
 
-fn _prop(any label, any value, any tone=[0.74, 0.74, 0.74, 1.0]) any {
-   def c = is_list(tone) ? tone : [0.74, 0.74, 0.74, 1.0]
-   gui.property_row("prop_" + _safe_id(label), label, _prop_value(value), c)
+fn _prop(any label, any value, any tone=0) any {
+   gui.property_row("prop_" + _safe_id(label), label, _prop_value(value), tone)
 }
 
 fn _prop_bool(any label, any value) any {
-   _prop(label, _bool_text(value), bool(value) ? [0.78, 0.78, 0.78, 1.0] : [0.58, 0.58, 0.58, 1.0])
+   _prop(label, _bool_text(value), bool(value) ? "text" : "text_dim")
 }
 
 fn _panel_w(any st, f64 fallback=390.0) f64 {
@@ -449,12 +448,11 @@ fn _scene_tab(any state) dict {
    if gui.collapsing_header("inspect_scene_summary", "Scene Summary", true) {
       _prop("Loaded", to_str(st.get("scene_name", "")).len > 0 ? st.get("scene_name", "") : "<none>")
       _prop_bool("Visible", bool(st.get("show_scene", false)) && bool(st.get("has_scene", false)))
-      _prop("Resolved", st.get("selected_path", "<no selected model>"))
+      _prop("Cameras", st.get("shots",{}).get("names",[]).len)
       _prop("Draw parts", int(st.get("part_count", 0)))
-      _prop("Optical start", bool(st.get("has_scene", false)) ? int(scene.get("gpu_optical_start", 0)) : 0)
-      _prop("Blend start", bool(st.get("has_scene", false)) ? int(scene.get("gpu_blend_start", 0)) : 0)
-      _prop_bool("Has optical pass", bool(st.get("has_scene", false)) && bool(scene.get("has_optical", false)))
-      _prop_bool("Has blend pass", !bool(st.get("has_scene", false)) || bool(scene.get("has_blend", true)))
+      def optical = bool(scene.get("has_optical", false))
+      def blend = bool(scene.get("has_blend", false))
+      _prop("Extra passes", optical ? (blend ? "Optics + blend" : "Optics") : (blend ? "Blend" : "None"))
       _prop("Lights", bool(st.get("has_scene", false)) ? int(scene.get("scene_lights_count", 0)) : 0)
       _prop("Features", ui_app.app_scene_feature_names(mat_mask))
    }
@@ -689,7 +687,7 @@ fn _pose_tab(dict st) dict {
    gui.same_line()
    if gui.button("pose_redo","Redo",82.0) && pose.history(p,true) { st["pose_changed"] = true }
    gui.text_colored("Pick a joint and drag its ring.", "text_dim")
-   gui.text_colored("R rotate    X Y Z axis    Alt R clear", "text_dim")
+   gui.text_colored("R rotate · X Y Z lock · Alt R reset", "text_dim")
    _playback_tab(st)
 }
 
@@ -803,7 +801,7 @@ fn _studio_controls(dict st) {
    def backend = str.lower(to_str(st.get("backend", "")))
    if backend != "vk" && backend != "vulkan" { return }
    if gui.collapsing_header("inspect_studio", "Lighting and shading", false) {
-      def view = gui.combo_box("studio_view", "Shading", lighting.VIEWS, lighting.display, 0.0, 4)
+      def view = gui.combo_box("studio_view", "Shading", lighting.VIEWS, lighting.display, 0.0, 5)
       def curve = gui.combo_box("studio_curve", "Tone map", lighting.TONES, lighting.tone, 0.0, 3)
       def ev = gui.slider_float("studio_ev", "Exposure EV", lighting.exposure, -8.0, 8.0)
       def sky = gui.checkbox("studio_overcast", "Overcast environment", lighting.overcast)
@@ -811,7 +809,10 @@ fn _studio_controls(dict st) {
       def reflect = gui.checkbox("studio_ssr", "Screen-space reflections", lighting.reflections)
       if lighting.set_reflections(reflect) { st["lighting_changed"] = true }
       def shadow = gui.checkbox("studio_shadows", "Directional shadows", lighting.shadows)
-      def ao = gui.slider_float("studio_ao", "Contact AO", lighting.contact, 0.0, 3.0)
+      def ao = gui.slider_float("studio_ao", "Horizon AO", lighting.contact, 0.0, 3.0)
+      def bounce = gui.slider_float("studio_gi", "Indirect light", lighting.indirect, 0.0, 2.0)
+      def radius = gui.slider_float("studio_radius", "Screen light radius", lighting.radius, 0.02, 1.0)
+      if lighting.set_indirect(bounce,radius) { st["lighting_changed"] = true }
       def glow = gui.slider_float("studio_bloom", "Emissive bloom", lighting.bloom, 0.0, 2.0)
       def custom = gui.checkbox("studio_sun", "Override sun", lighting.override_sun)
       def az = gui.slider_float("studio_azimuth", "Azimuth", lighting.azimuth, -180.0, 180.0)
@@ -882,10 +883,16 @@ fn _settings_tab(any state) dict {
 fn _renderer_tab(any state) dict {
    mut st = state
    def rs = st.get("renderer", dict(0))
+   if bool(st.get("has_scene",false)) && gui.collapsing_header("inspect_batches","Scene batches",false) {
+      def scene=st.get("scene",{})
+      _prop("Source",st.get("selected_path",""))
+      _prop("Optical start",int(scene.get("gpu_optical_start",0)))
+      _prop("Blend start",int(scene.get("gpu_blend_start",0)))
+   }
    if gui.collapsing_header("inspect_renderer_stats", "Renderer Counters", true) {
       _prop("Backend", rs.get("backend", st.get("backend", "")))
       _props_int_dict(rs, COUNTER_PROPS)
-      _prop("Hotspot", _txt(st.get("renderer_hotspot", ""), "steady"), [0.78, 0.78, 0.78, 1.0])
+      _prop("Hotspot", _txt(st.get("renderer_hotspot", ""), "steady"))
    }
    if gui.collapsing_header("inspect_renderer_timing", "Timing", true) {
       _prop("Frame", f"{_num(st.get('last_frame_ms', 0.0)):.3f} ms")

@@ -1,8 +1,9 @@
 ;; Flatten meshopt hierarchy records once. A cut emits a child exactly when
 ;; its parent error exceeds the pixel budget and its own error fits.
-module core.os.ui.render.framework.geometry(create,release,put,pack,select_cut,visible,plane,frustum,intersects,world_box,intersects_box,tier,Near,Mid,Voxel,Proxy)
+module core.os.ui.render.framework.geometry(create,release,put,pack,select_cut,reset_cut,indirect,visible,plane,frustum,intersects,world_box,intersects_box,tier,Near,Mid,Voxel,Proxy)
 use core
 use core.math (sqrt)
+use core.os.ui.render.framework.hiz as hiz
 use core.tbuf (f64buf_new,f64buf_load,f64buf_store,i64buf_store,i64buf_load)
 
 def int Near=0
@@ -12,7 +13,7 @@ def int Proxy=3
 
 fn create(int count) ptr {
    if count<1 || count>16777216 { return 0 }
-   def bytes=8*(32+11*count)
+   def bytes=8*(32+12*count)
    def p=malloc(bytes)
    if p { memset(p,0,bytes) i64buf_store(p,0,count) }
    p
@@ -25,6 +26,7 @@ fn put(ptr p,int i,f64 x,f64 y,f64 z,f64 radius,f64 ax,f64 ay,f64 az,f64 cutoff,
    def n=i64buf_load(p,0)
    if i>=n { return false }
    def a=32+i
+   i64buf_store(p,a+11*n,0)
    f64buf_store(p,a,x) f64buf_store(p,a+n,y) f64buf_store(p,a+2*n,z)
    f64buf_store(p,a+3*n,radius)
    f64buf_store(p,a+4*n,ax) f64buf_store(p,a+5*n,ay) f64buf_store(p,a+6*n,az)
@@ -62,8 +64,18 @@ fn tier(f64 distance,f64 near_limit,f64 voxel_limit,f64 proxy_limit) int {
    distance>=near_limit ? Mid : Near
 }
 
-fn select_cut(ptr p,f64 cx,f64 cy,f64 cz,f64 focal_pixels,f64 budget,bool cones=true,bool frustum=true) int {
-   if !p || focal_pixels<=0.0 || budget<0.0 { return 0 }
+fn reset_cut(ptr p) {
+   "Discard projected error history after changing camera or mesh hierarchy."
+   if !p { return }
+   def n=i64buf_load(p,0)
+   memset(ptr_add(p,8*(32+11*n)),0,8*n)
+   i64buf_store(p,1,0)
+}
+
+fn select_cut(ptr p,f64 cx,f64 cy,f64 cz,f64 focal_pixels,f64 budget,bool cones=true,bool frustum=true,f64 hysteresis=0.1,ptr depth=0) int {
+   if !p { return 0 }
+   i64buf_store(p,1,0)
+   if focal_pixels<=0.0 || budget<0.0 || hysteresis<0.0 || hysteresis>=1.0 { return 0 }
    def n=i64buf_load(p,0)
    mut i=0
    mut written=0
@@ -77,8 +89,18 @@ fn select_cut(ptr p,f64 cx,f64 cy,f64 cz,f64 focal_pixels,f64 budget,bool cones=
       def dy=y-cy
       def dz=z-cz
       def distance=sqrt(dx*dx+dy*dy+dz*dz)
-      def projected=budget*(distance>r+0.001 ? distance-r : 0.001)
-      mut accept=f64buf_load(p,a+8*n)*focal_pixels<=projected && f64buf_load(p,a+9*n)*focal_pixels>projected
+      ;; Filter the shared error threshold, not the visibility decision.
+      ;; Adjacent cuts therefore agree at their half-open LOD boundary.
+      def raw=budget*(distance>r+0.001 ? distance-r : 0.001)/focal_pixels
+      def old=f64buf_load(p,a+11*n)
+      mut projected=raw
+      if old>0.0 && hysteresis>0.0 {
+         def lower=raw/(1.0+hysteresis)
+         def upper=raw/(1.0-hysteresis)
+         projected=old<lower ? lower : (old>upper ? upper : old)
+      }
+      f64buf_store(p,a+11*n,projected)
+      mut accept=f64buf_load(p,a+8*n)<=projected && f64buf_load(p,a+9*n)>projected
       if accept && cones && distance>r {
          def facing=dx*f64buf_load(p,a+4*n)+dy*f64buf_load(p,a+5*n)+dz*f64buf_load(p,a+6*n)
          def cutoff=f64buf_load(p,a+7*n)
@@ -89,6 +111,7 @@ fn select_cut(ptr p,f64 cx,f64 cy,f64 cz,f64 focal_pixels,f64 budget,bool cones=
          if x*f64buf_load(p,j)+y*f64buf_load(p,j+1)+z*f64buf_load(p,j+2)+f64buf_load(p,j+3)< -r { accept=false }
          j+=4
       }
+      if accept && depth && hiz.occluded(depth,x,y,z,r) { accept=false }
       if accept { i64buf_store(p,32+10*n+written,i) written+=1 }
       i+=1
    }
@@ -186,4 +209,24 @@ fn intersects(ptr p,list bounds,list m) bool {
       j+=4
    }
    true
+}
+
+fn indirect(ptr p,ptr source,int source_count,ptr out,int capacity,ptr dispatch,int group_size=64) int {
+   "Compact a distinct array of 20-byte indexed draw records for the last cut.
+   Write the three uint32 workgroup counts for a follow-up compute dispatch."
+   if !dispatch { return -1 }
+   store32(dispatch,0,0) store32(dispatch,1,4) store32(dispatch,1,8)
+   if !p || !source || !out || source==out || group_size<=0 || group_size>1024 { return -1 }
+   def count=i64buf_load(p,1)
+   if capacity<count || source_count<i64buf_load(p,0) { return -1 }
+   def groups=int((count+group_size-1)/group_size)
+   if groups>65535 { return -1 }
+   mut i=0
+   while i<count {
+      def id=visible(p,i)
+      memcpy(ptr_add(out,20*i),ptr_add(source,20*id),20)
+      i+=1
+   }
+   store32(dispatch,groups,0)
+   count
 }

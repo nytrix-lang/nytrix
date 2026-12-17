@@ -44,7 +44,7 @@ assert(rank_output == embedded_output,
 def expected = [
    "etc/docs/spec/syntax.md#Syntax",
    "etc/docs/spec/errors.md#Related",
-   "etc/docs/CHANGELOG.md#Added",
+   "etc/docs/CHANGELOG.md#[0.2] - 2026-03-09",
 ]
 mut previous = -1
 for expected_entry in expected {

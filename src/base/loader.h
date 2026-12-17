@@ -23,6 +23,7 @@ char *ny_std_generate_c_symbols_header(std_mode_t mode);
 size_t ny_std_module_count(void);
 ny_module_id_t ny_std_module_id(size_t idx);
 uint32_t ny_std_module_features(size_t idx);
+uint32_t ny_std_module_features_by_id(ny_module_id_t id);
 const char *ny_std_module_name(size_t idx);
 const char *ny_std_module_path(size_t idx);
 const char *ny_std_module_path_by_id(ny_module_id_t id);

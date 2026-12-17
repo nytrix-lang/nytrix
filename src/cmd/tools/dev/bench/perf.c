@@ -31,6 +31,7 @@ int ny_perf_main(int argc, char **argv) {
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/resource.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -1131,6 +1132,149 @@ static int run_profile_command_mode(const char *target_label, int freq,
   return 0;
 }
 
+/*
+ * Compiler-native profiling works without Linux perf, ptrace or root.
+ * Raw phase/pass records and program output are retained for every sample.
+ */
+static int run_compile_profile(const char *bin, const char *path,
+                               const char *out_root, const StrVec *extra,
+                               int samples, int timeout_sec, bool warm) {
+  if (!nyt_is_file(path) || !ny_mkdir_p(out_root))
+    return 1;
+  char session[PATH_MAX];
+  if (snprintf(session, sizeof(session), "%s/compile-XXXXXX", out_root) >=
+          (int)sizeof(session) || !mkdtemp(session)) {
+    nyt_err("ny-perf", "cannot create compiler profile directory");
+    return 1;
+  }
+  char materialized[PATH_MAX];
+  const char *run_path = path;
+  if (nyt_ends_with(path, ".nshape")) {
+    nyt_path_join(materialized, sizeof(materialized), session, "fixture.ny");
+    if (!ny_perf_extract_shape_source(path, "ny", "NY", materialized)) {
+      nyt_err("ny-perf", "could not materialize %s", path);
+      return 1;
+    }
+    run_path = materialized;
+  }
+  size_t argc = 6 + extra->len;
+  char **args = calloc(argc + 1, sizeof(*args));
+  if (!args)
+    return 1;
+  size_t k = 0;
+  args[k++] = (char *)bin;
+  args[k++] = "-O3";
+  args[k++] = "--native-only";
+  args[k++] = "-time";
+  for (size_t i = 0; i < extra->len; ++i)
+    args[k++] = extra->items[i];
+  args[k++] = "-run";
+  args[k++] = (char *)run_path;
+  args[k] = NULL;
+  ny_setenv("NYTRIX_OPT_PROFILE", "peak", 1);
+  ny_setenv("NYTRIX_PROFILE_COMPILER_PASSES", "1", 1);
+  ny_setenv("NYTRIX_TRACE_TYPE_PIPELINE_TIMING", "1", 1);
+  ny_setenv("NYTRIX_TRACE_PREPARE_TIMING", "1", 1);
+  ny_setenv("NYTRIX_TRACE_NYIR_EMIT_TIMING", "1", 1);
+  ny_setenv("NYTRIX_TRACE_CACHE_TIMING", "1", 1);
+  ny_setenv("NYTRIX_TRACE_NATIVE_JIT_TIMING", "1", 1);
+  if (!warm) {
+    ny_setenv("NYTRIX_TEST_CACHE", "0", 1);
+    ny_setenv("NYTRIX_TEST_NO_NATIVE_CACHE", "1", 1);
+    ny_setenv("NYTRIX_JIT_CACHE", "0", 1);
+    ny_setenv("NYTRIX_AOT_CACHE", "0", 1);
+    ny_setenv("NYTRIX_STENCIL_CACHE", "0", 1);
+  }
+  nyt_heading("Nytrix Compiler Profile");
+  nyt_kv("target", "%s", path);
+  nyt_kv("cache", "%s", warm ? "as configured (warm allowed)" : "cold native caches");
+  nyt_kv("session", "%s", session);
+  double elapsed[32] = {0}, compile_ms[32] = {0}, total_ms[32] = {0};
+  int compile_n = 0, total_n = 0;
+  int result = 0;
+  for (int i = 0; i < samples; ++i) {
+    char name[64], out[PATH_MAX], err[PATH_MAX];
+    snprintf(name, sizeof(name), "sample-%02d.stdout", i + 1);
+    nyt_path_join(out, sizeof(out), session, name);
+    snprintf(name, sizeof(name), "sample-%02d.stderr", i + 1);
+    nyt_path_join(err, sizeof(err), session, name);
+    struct rusage before = {0}, after = {0};
+    bool measured = getrusage(RUSAGE_CHILDREN, &before) == 0;
+    int rc = run_cmd_timeout(args, out, err, timeout_sec, &elapsed[i]);
+    measured = measured && getrusage(RUSAGE_CHILDREN, &after) == 0;
+    if (measured) {
+      double user = (after.ru_utime.tv_sec - before.ru_utime.tv_sec) * 1000.0 +
+                    (after.ru_utime.tv_usec - before.ru_utime.tv_usec) / 1000.0;
+      double sys = (after.ru_stime.tv_sec - before.ru_stime.tv_sec) * 1000.0 +
+                   (after.ru_stime.tv_usec - before.ru_stime.tv_usec) / 1000.0;
+      printf("sample %d: wall=%.3fms user=%.3fms system=%.3fms peak_child_rss=%ld (%s) minor_faults=%ld major_faults=%ld rc=%d\n",
+             i + 1, elapsed[i], user, sys, after.ru_maxrss,
+#ifdef __APPLE__
+             "bytes",
+#else
+             "platform rusage units; KiB on Linux",
+#endif
+             after.ru_minflt - before.ru_minflt, after.ru_majflt - before.ru_majflt, rc);
+    } else
+      printf("sample %d: wall=%.3fms rc=%d\n", i + 1, elapsed[i], rc);
+    size_t err_len = 0;
+    char *timings = ny_read_file_raw(err, &err_len);
+    if (timings) {
+      double compile = parse_label_seconds_ms(timings, "JIT Compile:");
+      double total = parse_label_seconds_ms(timings, "Total time:");
+      if (compile > 0.0)
+        compile_ms[compile_n++] = compile;
+      if (total > 0.0)
+        total_ms[total_n++] = total;
+      if (compile > 0.0)
+        printf("sample %d: compiler-reported JIT compile=%.3fms\n", i + 1, compile);
+      free(timings);
+    }
+    if (i == 0 || rc != 0) {
+      FILE *fp = fopen(err, "r");
+      if (fp) {
+        char *line = NULL;
+        size_t cap = 0;
+        while (getline(&line, &cap, fp) > 0)
+          fputs(line, stdout);
+        free(line);
+        fclose(fp);
+      }
+    }
+    if (rc != 0) {
+      result = rc;
+      break;
+    }
+  }
+  if (!result) {
+    for (int i = 1; i < samples; ++i) {
+      double value = elapsed[i];
+      int j = i;
+      while (j > 0 && elapsed[j - 1] > value) {
+        elapsed[j] = elapsed[j - 1];
+        --j;
+      }
+      elapsed[j] = value;
+    }
+    printf("profiled process wall median=%.3fms min=%.3fms max=%.3fms (includes program execution)\n",
+           (elapsed[(samples - 1) / 2] + elapsed[samples / 2]) / 2.0,
+           elapsed[0], elapsed[samples - 1]);
+    if (compile_n) {
+      PerfSampleStats st = perf_sample_stats(compile_ms, compile_n);
+      printf("compiler-reported JIT compile: median=%.3fms p95=%.3fms min=%.3fms max=%.3fms n=%d\n",
+             st.median_ms, st.p95_ms, st.min_ms, st.max_ms, compile_n);
+    }
+    if (total_n) {
+      PerfSampleStats st = perf_sample_stats(total_ms, total_n);
+      printf("compiler-reported total: median=%.3fms p95=%.3fms n=%d\n",
+             st.median_ms, st.p95_ms, total_n);
+    }
+  }
+  nyt_msg("SAVED", NYT_GREEN, "compiler profile: %s", session);
+  free(args);
+  return result;
+}
+
 static int run_profile_mode(const char *repo, const char *bin,
                             const char *script, int freq, const char *out_root,
                             const StrVec *script_args) {
@@ -1995,7 +2139,7 @@ static int run_compare_mode(const char *repo, const char *bin,
 static void usage(void) {
   nyt_heading("Nytrix Performance");
   nyt_subheading("Usage");
-  printf("%susage:%s %sny perf%s %s[options] {gate,matrix,profile,compare,bench,loops} "
+  printf("%susage:%s %sny perf%s %s[options] {gate,matrix,profile,compile,compare,bench,loops} "
          "[target] [-- args...]%s\n",
          nyt_clr(NYT_BOLD), nyt_clr(NYT_RESET), nyt_clr(NYT_CYAN),
          nyt_clr(NYT_RESET), nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
@@ -2004,6 +2148,8 @@ static void usage(void) {
          nyt_clr(NYT_RESET));
   printf("  %smatrix%s   quick dispatch matrix smoke\n", nyt_clr(NYT_CYAN),
          nyt_clr(NYT_RESET));
+  printf("  %scompile%s  built-in compiler phase/pass/resource profile (no external profiler)\n",
+         nyt_clr(NYT_CYAN), nyt_clr(NYT_RESET));
   printf("  %sprofile%s  real perf profile for a Ny script or executable\n",
          nyt_clr(NYT_CYAN), nyt_clr(NYT_RESET));
   printf(
@@ -2018,6 +2164,7 @@ static void usage(void) {
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
   printf("  %s--samples N --scale PCT --limit N --timeout SEC%s\n",
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
+  printf("  compile: --warm allows configured caches; default disables native caches\n");
   nyt_subheading("Execution targets");
   printf("  %s--exec ELF --elf ELF --target NAME=ELF -- args...%s\n",
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
@@ -2025,6 +2172,8 @@ static void usage(void) {
   printf("  %s--color MODE --no-color%s\n\n", nyt_clr(NYT_GREEN),
          nyt_clr(NYT_RESET));
   nyt_subheading("Examples");
+  printf("  %sny perf compile etc/labs/tests/bench/numeric/bigint-oracle.nshape --samples 3 -- --threads=1%s\n",
+         nyt_clr(NYT_CYAN), nyt_clr(NYT_RESET));
   printf("  %sny perf gate --bin build/release/ny%s\n", nyt_clr(NYT_CYAN),
          nyt_clr(NYT_RESET));
   printf("  %sNYTRIX_PERF_COLD=1 ny perf gate%s\n", nyt_clr(NYT_CYAN),
@@ -2075,6 +2224,7 @@ int ny_perf_main(int argc, char **argv) {
   int out_set = 0;
   StrVec script_args = {0};
   int pass_through = 0;
+  bool compile_warm = false;
   char err[256];
 
   for (int i = 1; i < argc; i++) {
@@ -2196,12 +2346,16 @@ int ny_perf_main(int argc, char **argv) {
       mode = "compare";
       continue;
     }
+    if (strcmp(a, "--warm") == 0) {
+      compile_warm = true;
+      continue;
+    }
     if (strcmp(a, "--write-baseline") == 0) {
       write_bl = 1;
       continue;
     }
     if (strcmp(a, "gate") == 0 || strcmp(a, "matrix") == 0 ||
-        strcmp(a, "profile") == 0 || strcmp(a, "compare") == 0 ||
+        strcmp(a, "profile") == 0 || strcmp(a, "compile") == 0 || strcmp(a, "compare") == 0 ||
         strcmp(a, "bench") == 0) {
       mode = a;
       if (strcmp(a, "bench") == 0) {
@@ -2225,6 +2379,11 @@ int ny_perf_main(int argc, char **argv) {
         sv_free(&script_args);
         return rc;
       }
+      continue;
+    }
+    if (!script && strcmp(mode, "compile") == 0 &&
+        (nyt_ends_with(a, ".ny") || nyt_ends_with(a, ".nshape"))) {
+      script = a;
       continue;
     }
     if (!script && nyt_ends_with(a, ".ny")) {
@@ -2258,6 +2417,7 @@ int ny_perf_main(int argc, char **argv) {
   }
 
   int needs_ny_bin = strcmp(mode, "gate") == 0 || strcmp(mode, "matrix") == 0 ||
+                      strcmp(mode, "compile") == 0 ||
                       (strcmp(mode, "profile") == 0 && !profile_exec[0]) ||
                       (strcmp(mode, "compare") == 0 && exec_target_count == 0) ||
                       strcmp(mode, "bench") == 0;
@@ -2279,6 +2439,17 @@ int ny_perf_main(int argc, char **argv) {
             "matrix mode validates ny-perf dispatch and binary execution path");
     sv_free(&script_args);
     return 0;
+  }
+
+  if (strcmp(mode, "compile") == 0) {
+    if (!script) {
+      nyt_err("ny-perf", "compile requires a .ny or .nshape file");
+      sv_free(&script_args);
+      return 2;
+    }
+    int rc = run_compile_profile(bin, script, out_dir, &script_args, samples, timeout_sec, compile_warm);
+    sv_free(&script_args);
+    return rc;
   }
 
   if (strcmp(mode, "profile") == 0) {

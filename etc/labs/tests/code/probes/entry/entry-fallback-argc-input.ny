@@ -7,6 +7,7 @@ use core.tbuf
 ;; built executable.
 def int z = argc() - 1
 print(argc() >= 1)
+
 fn run(int n, int k0, int z) int {
    def a = i64buf_new(1100)
    def b = i64buf_new(1100)
@@ -26,5 +27,6 @@ fn run(int n, int k0, int z) int {
    while f < 1100 { u = (u * 31 + i64buf_load(a, f) + i64buf_load(b, f) * 3 + i64buf_load(c, f) * 7) % 1000000007  f += 1 }
    print(s, t, u)
 }
+
 print(run(0, -1 + z, z))
 print(run(63, 7 + z, z))

@@ -211,6 +211,8 @@ bool ny_pipeline_load_jit_links(const program_t *program,
                                               &needs_links);
   if (options->link_libs.len)
     return true;
+  if (!ny_env_enabled("NYTRIX_NO_NATIVE_ONLY_UNUSED"))
+    return needs_links;
   for (size_t i = 0; program && i < program->body.len; ++i)
     if (ny_pipeline_has_user_links(program->body.data[i], options))
       return true;

@@ -1,0 +1,58 @@
+shape gl_text_runs {
+  family "runtime/ui"
+  generator "regression"
+  features [ui opengl font framebuffer]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_stdout "GL-TEXT-RUNS"
+  source ny <<'NY'
+use core
+use core.common as common
+use core.os.ui.render as gfx
+
+assert(gfx.apply_backend_name("gl"), "select OpenGL")
+def win = gfx.init_window(128, 80, "GL text runs", 0, false, false, 1)
+if !win || gfx.get_active_backend_name() != "opengl" {
+   assert(!common.env_truthy("NYTRIX_TEST_ALLOW_DISPLAY"), gfx.window_error())
+   if win { gfx.close_window() }
+   print("GL-TEXT-RUNS-SKIP")
+} else {
+   def font = gfx.font_load("etc/assets/fonts/maplemono.ttf", 18)
+   assert(font > 0, "load regular atlas")
+   def red = gfx.color_pack(1.0, 0.0, 0.0, 1.0)
+   def green = gfx.color_pack(0.0, 1.0, 0.0, 1.0)
+   mut long = "H"
+   for i in range(10) { long = long + long }
+   ;; Fill a complete batch offscreen. Two colored labels should share
+   ;; the second draw, even with an empty run and a trailing newline.
+   assert(gfx.request_frame_capture(), "request GL pixels")
+   assert(gfx.begin_frame_clear([0.0, 0.0, 0.0, 1.0]), "start frame")
+   gfx.set_ortho_2d(0.0, 128.0, 80.0, 0.0)
+   assert(gfx.draw_text_runs_flat_colors(font, [long, 150.0, 0.0, red,
+      "HH", 12.0, 8.0, red, "", 0.0, 0.0, green, "HH\n", 76.0, 8.0, green]), "draw text")
+   assert(gfx.end_frame(), "finish frame")
+   def draws = int(gfx.renderer_frame_stats().get("draws", 0))
+   assert(draws == 2, "expected two GL text batches, got " + to_str(draws))
+   def fb = gfx.read_framebuffer()
+   def ptr pixels = __ffi_untag_ptr(fb.get("data", 0))
+   def w = int(fb.get("width", 0))
+   def h = int(fb.get("height", 0))
+   assert(pixels && w > 0 && h > 0, "GL pixels")
+   mut left = 0
+   mut right = 0
+   mut i = 0
+   while i < w * h {
+      def r = load8(pixels, i * 4) & 255
+      def g = load8(pixels, i * 4 + 1) & 255
+      if i % w < w / 2 && r > g + 64 { left += 1 }
+      if i % w >= w / 2 && g > r + 64 { right += 1 }
+      i += 1
+   }
+   free(pixels)
+   assert(left > 8 && right > 8, "run positions and distinct vertex colors survive a batch boundary")
+   gfx.close_window()
+   print("GL-TEXT-RUNS-OK")
+}
+NY
+}

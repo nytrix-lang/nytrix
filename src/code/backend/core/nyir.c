@@ -362,8 +362,7 @@ bool nyr_type_map_init(nyr_type_map_t *map, const nyr_func_t *nyir,
    * A function usually carries only one or two scalar or vector classes. Give
    * each class that actually occurs its own flag region and let every unused
    * class share one zeroed region, instead of always zeroing 14 full-size
-   * arrays. The shared region is only ever written false by the scatter below
-   * because it receives no class bit that occurs anywhere in the function.
+   * arrays. The scatter below skips unused classes entirely.
    */
   unsigned used_classes = 0;
   for (size_t i = 0; i < node_count; ++i)
@@ -396,7 +395,7 @@ bool nyr_type_map_init(nyr_type_map_t *map, const nyr_func_t *nyir,
       nyr_type_map_free(map);
       return false;
     }
-    map->storage = calloc(regions * flag_count, sizeof(bool));
+    map->storage = malloc(regions * flag_count * sizeof(bool));
     if (!map->storage) {
       free(workspace);
       nyr_type_map_free(map);
@@ -404,6 +403,8 @@ bool nyr_type_map_init(nyr_type_map_t *map, const nyr_func_t *nyir,
     }
     bool *unused_region =
         class_slots < 7 ? map->storage + class_slots * flag_count : NULL;
+    if (unused_region)
+      memset(unused_region, 0, flag_count * sizeof(bool));
     size_t next_region = 0;
     for (unsigned c = 0; c < 7; ++c) {
       bool *region = (used_classes & class_bit[c])
@@ -426,26 +427,20 @@ bool nyr_type_map_init(nyr_type_map_t *map, const nyr_func_t *nyir,
     return false;
   }
 
-  for (size_t i = 0; i < map->value_count; ++i) {
-    unsigned char type = root_types[nyr_type_root(parents, i)];
-    map->value_f64[i] = (type & 1u) != 0;
-    map->value_f32[i] = (type & 2u) != 0;
-    map->value_v128_i64[i] = (type & 4u) != 0;
-    map->value_v256_i64[i] = (type & 32u) != 0;
-    map->value_v128_f64[i] = (type & 8u) != 0;
-    map->value_v128_f32[i] = (type & 16u) != 0;
-    map->value_v256_f64[i] = (type & 64u) != 0;
-  }
-  for (size_t i = 0; i < local_count; ++i) {
-    unsigned char type =
-        root_types[nyr_type_root(parents, map->value_count + i)];
-    map->local_f64[i] = (type & 1u) != 0;
-    map->local_f32[i] = (type & 2u) != 0;
-    map->local_v128_i64[i] = (type & 4u) != 0;
-    map->local_v256_i64[i] = (type & 32u) != 0;
-    map->local_v128_f64[i] = (type & 8u) != 0;
-    map->local_v128_f32[i] = (type & 16u) != 0;
-    map->local_v256_f64[i] = (type & 64u) != 0;
+  /*
+   * Flatten once, then scatter only the classes actually used. Root nodes
+   * retain their original bits, so filling non-root entries is safe. The
+   * contiguous flag stores are amenable to host compiler auto-vectorization.
+   */
+  for (size_t i = 0; i < node_count; ++i)
+    root_types[i] = root_types[nyr_type_root(parents, i)];
+  for (unsigned c = 0; c < 7; ++c) {
+    unsigned mask = class_bit[c];
+    if (!(used_classes & mask))
+      continue;
+    bool *region = *value_flags[c];
+    for (size_t i = 0; i < node_count; ++i)
+      region[i] = (root_types[i] & mask) != 0;
   }
   free(workspace);
   return true;
@@ -1210,17 +1205,6 @@ bool nyr_ir_func_clone(const nyr_func_t *src, nyr_func_t *dst) {
       src->owned_symbols_cap > SIZE_MAX / sizeof(*src->owned_symbols) ||
       (src->owned_symbols_cap && !src->owned_symbols))
     return false;
-  for (size_t i = 0; i < src->len; ++i) {
-    const nyr_inst_t *inst = &src->data[i];
-    if ((inst->extra_args_len && !inst->extra_args) ||
-        (inst->phi_incoming_len && !inst->phi_incoming) ||
-        inst->extra_args_len > SIZE_MAX / sizeof(*inst->extra_args) ||
-        inst->phi_incoming_len > SIZE_MAX / sizeof(*inst->phi_incoming) ||
-        (inst->arg_sizes &&
-         (inst->imm <= 0 || inst->imm > NYIR_CALL_MAX_ARGS ||
-          (uint64_t)inst->imm > SIZE_MAX / sizeof(*inst->arg_sizes))))
-      return false;
-  }
   memset(dst, 0, sizeof(*dst));
   dst->next_value = src->next_value;
   dst->has_symbol_calls = src->has_symbol_calls;
@@ -1322,7 +1306,7 @@ bool nyr_ir_func_clone(const nyr_func_t *src, nyr_func_t *dst) {
     nyr_ir_func_free(dst);
     return false;
   }
-  dst->data = (nyr_inst_t *)calloc(src->len, sizeof(nyr_inst_t));
+  dst->data = malloc(src->len * sizeof(*dst->data));
   if (!dst->data) {
     nyr_ir_func_free(dst);
     return false;
@@ -1332,8 +1316,26 @@ bool nyr_ir_func_clone(const nyr_func_t *src, nyr_func_t *dst) {
   const char *last_dst_file = NULL;
   const char *last_src_sym = NULL;
   const char *last_dst_sym = NULL;
+  /*
+   * Reuse nonconsecutive immutable strings within this clone. Collisions
+   * only lose reuse; dst owns its strings independently of src.
+   */
+  struct { const char *src, *dst; } strings[64] = {{0}};
   for (size_t i = 0; i < src->len; ++i) {
     const nyr_inst_t *s = &src->data[i];
+    /*
+     * Validate before copying; only initialized slots count in len.
+     */
+    if ((s->extra_args_len && !s->extra_args) ||
+        (s->phi_incoming_len && !s->phi_incoming) ||
+        s->extra_args_len > SIZE_MAX / sizeof(*s->extra_args) ||
+        s->phi_incoming_len > SIZE_MAX / sizeof(*s->phi_incoming) ||
+        (s->arg_sizes &&
+         (s->imm <= 0 || s->imm > NYIR_CALL_MAX_ARGS ||
+          (uint64_t)s->imm > SIZE_MAX / sizeof(*s->arg_sizes)))) {
+      nyr_ir_func_free(dst);
+      return false;
+    }
     nyr_inst_t d = *s;
     d.extra_args = NULL;
     d.extra_args_len = 0;
@@ -1347,11 +1349,16 @@ bool nyr_ir_func_clone(const nyr_func_t *src, nyr_func_t *dst) {
           (s->symbol == last_src_sym || strcmp(s->symbol, last_src_sym) == 0)) {
         d.symbol = last_dst_sym;
       } else {
-        d.symbol = nyr_func_own_symbol_copy(dst, s->symbol);
+        size_t slot = ((uintptr_t)s->symbol >> 3) & 63u;
+        d.symbol = strings[slot].src == s->symbol
+                       ? strings[slot].dst
+                       : nyr_func_own_symbol_copy(dst, s->symbol);
         if (!d.symbol) {
           nyr_ir_func_free(dst);
           return false;
         }
+        strings[slot].src = s->symbol;
+        strings[slot].dst = d.symbol;
         last_src_sym = s->symbol;
         last_dst_sym = d.symbol;
       }
@@ -1361,11 +1368,16 @@ bool nyr_ir_func_clone(const nyr_func_t *src, nyr_func_t *dst) {
                             strcmp(s->debug.file, last_src_file) == 0)) {
         d.debug.file = last_dst_file;
       } else {
-        d.debug.file = nyr_func_own_symbol_copy(dst, s->debug.file);
+        size_t slot = ((uintptr_t)s->debug.file >> 3) & 63u;
+        d.debug.file = strings[slot].src == s->debug.file
+                       ? strings[slot].dst
+                       : nyr_func_own_symbol_copy(dst, s->debug.file);
         if (!d.debug.file) {
           nyr_ir_func_free(dst);
           return false;
         }
+        strings[slot].src = s->debug.file;
+        strings[slot].dst = d.debug.file;
         last_src_file = s->debug.file;
         last_dst_file = d.debug.file;
       }
@@ -2357,32 +2369,35 @@ bool nyr_err(char *err, size_t err_len, const char *fmt, ...) {
   return false;
 }
 
+static const char *nyr_loc_short(const char *path) {
+  if (!path || !path[0])
+    return "<source>";
+  const char *slash = strrchr(path, '/');
+  return slash && slash[1] ? slash + 1 : path;
+}
+
 bool nyr_inst_err(char *err, size_t err_len, const nyr_inst_t *in, size_t index,
                   const char *reason) {
-  if (in && in->debug.line) {
-    if (in->debug.file && in->debug.file[0]) {
-      return nyr_err(
-          err, err_len,
-          "native NYIR verify: inst %zu opcode=%s dst=v%d a=v%d b=v%d "
-          "c=v%d d=v%d e=v%d f=v%d imm=%" PRId64 " at %s:%u:%u: %s",
-          index, nyr_op_name(in->op), in->dst, in->a, in->b, in->c, in->d,
-          in->e, in->f, in->imm, in->debug.file, in->debug.line,
-          in->debug.column, reason ? reason : "invalid instruction");
-    }
-    return nyr_err(err, err_len,
-                   "native NYIR verify: inst %zu opcode=%s dst=v%d a=v%d b=v%d "
-                   "c=v%d d=v%d e=v%d f=v%d imm=%" PRId64 " at line %u:%u: %s",
-                   index, nyr_op_name(in->op), in->dst, in->a, in->b, in->c,
-                   in->d, in->e, in->f, in->imm, in->debug.line,
-                   in->debug.column, reason ? reason : "invalid instruction");
+  const char *why = reason ? reason : "invalid instruction";
+  if (!in)
+    return nyr_err(err, err_len, "native NYIR verify: inst %zu <null>: %s",
+                   index, why);
+  char dst[32];
+  dst[0] = '\0';
+  if (in->dst >= 0)
+    snprintf(dst, sizeof(dst), " v%d", in->dst);
+  if (in->debug.line) {
+    const char *file = nyr_loc_short(in->debug.file);
+    if (in->debug.column > 1)
+      return nyr_err(err, err_len,
+                     "native NYIR verify: inst %zu %s%s @%s:%u:%u: %s",
+                     index, nyr_op_name(in->op), dst, file, in->debug.line,
+                     in->debug.column, why);
+    return nyr_err(err, err_len, "native NYIR verify: inst %zu %s%s @%s:%u: %s",
+                   index, nyr_op_name(in->op), dst, file, in->debug.line, why);
   }
-  return nyr_err(err, err_len,
-                 "native NYIR verify: inst %zu opcode=%s dst=v%d a=v%d b=v%d "
-                 "c=v%d d=v%d e=v%d f=v%d imm=%" PRId64 ": %s",
-                 index, in ? nyr_op_name(in->op) : "<null>", in ? in->dst : -1,
-                 in ? in->a : -1, in ? in->b : -1, in ? in->c : -1,
-                 in ? in->d : -1, in ? in->e : -1, in ? in->f : -1,
-                 in ? in->imm : 0, reason ? reason : "invalid instruction");
+  return nyr_err(err, err_len, "native NYIR verify: inst %zu %s%s: %s", index,
+                 nyr_op_name(in->op), dst, why);
 }
 
 static const char *nyr_dump_color(FILE *out, const char *code) {
@@ -2741,7 +2756,7 @@ static void nyr_dump_full_inst(FILE *out, const nyr_inst_t *in) {
   if (in->ret_aggregate_size)
     fprintf(out, " [aggregate=%u,classes=%u/%u]", (unsigned)in->ret_aggregate_size,
             (unsigned)in->ret_aggregate_classes[0], (unsigned)in->ret_aggregate_classes[1]);
-  if (in->debug.line) fprintf(out, " @%s:%u:%u", in->debug.file ? in->debug.file : "<source>",
+  if (in->debug.line) fprintf(out, " @%s:%u:%u", nyr_loc_short(in->debug.file),
                               in->debug.line, in->debug.column ? in->debug.column : 1);
 }
 
@@ -2782,8 +2797,9 @@ void nyr_dump(FILE *out, const nyr_func_t *f, const char *name) {
     }
     return;
   }
-  const int per_line = 5;
+  const size_t line_target = 160;
   int on_line = 0;
+  size_t line_len = 0;
   size_t nop_run = 0;
   char ibuf[1024];
   for (size_t i = 0; i <= f->len; ++i) {
@@ -2794,17 +2810,21 @@ void nyr_dump(FILE *out, const nyr_func_t *f, const char *name) {
       continue;
     }
     if (nop_run) {
+      char nbuf[32];
+      int nn = snprintf(nbuf, sizeof(nbuf), "---%zunop", nop_run);
+      if (on_line > 0 && line_len + (size_t)nn + 2 > line_target) {
+        fputc('\n', out);
+        on_line = 0;
+        line_len = 0;
+      }
       if (on_line == 0)
         fprintf(out, "  %s%3zu%s ", muted, i - nop_run, reset);
       else
         fputs("  ", out);
-      fprintf(out, "%s---%zunop%s", muted, nop_run, reset);
+      fprintf(out, "%s%s%s", muted, nbuf, reset);
       ++on_line;
+      line_len += (size_t)nn + 2;
       nop_run = 0;
-      if (on_line >= per_line) {
-        fputc('\n', out);
-        on_line = 0;
-      }
     }
     if (end)
       break;
@@ -2858,12 +2878,15 @@ void nyr_dump(FILE *out, const nyr_func_t *f, const char *name) {
     if (f->data[i].debug.line) {
       size_t used = strlen(ibuf);
       if (used + 16 < sizeof(ibuf))
-        snprintf(ibuf + used, sizeof(ibuf) - used, " @%s:%u:%u",
-                 f->data[i].debug.file && f->data[i].debug.file[0]
-                     ? f->data[i].debug.file
-                     : "<source>",
-                 f->data[i].debug.line,
-                 f->data[i].debug.column ? f->data[i].debug.column : 1);
+        snprintf(ibuf + used, sizeof(ibuf) - used, " @%s:%u",
+                 nyr_loc_short(f->data[i].debug.file),
+                 f->data[i].debug.line);
+    }
+    size_t item_len = strlen(ibuf);
+    if (on_line > 0 && line_len + item_len + 2 > line_target) {
+      fputc('\n', out);
+      on_line = 0;
+      line_len = 0;
     }
     if (on_line == 0)
       fprintf(out, "  %s%3zu%s ", muted, i, reset);
@@ -2871,11 +2894,12 @@ void nyr_dump(FILE *out, const nyr_func_t *f, const char *name) {
       fputs("  ", out);
     fprintf(out, "%s%s%s", opcode, ibuf, reset);
     ++on_line;
-    if (on_line >= per_line || f->data[i].op == NYIR_LABEL ||
-        f->data[i].op == NYIR_BR || f->data[i].op == NYIR_BR_IF ||
-        f->data[i].op == NYIR_RET) {
+    line_len += item_len + 2;
+    if (f->data[i].op == NYIR_LABEL || f->data[i].op == NYIR_BR ||
+        f->data[i].op == NYIR_BR_IF || f->data[i].op == NYIR_RET) {
       fputc('\n', out);
       on_line = 0;
+      line_len = 0;
     }
   }
   if (on_line)
@@ -2954,9 +2978,8 @@ static void nyr_dump_instruction_line(FILE *out, const nyr_inst_t *inst,
   }
   if (inst->debug.line && used + 16 < sizeof(buffer))
     snprintf(buffer + used, sizeof(buffer) - used, " @%s:%u:%u",
-             inst->debug.file && inst->debug.file[0] ? inst->debug.file
-                                                     : "<source>",
-             inst->debug.line, inst->debug.column ? inst->debug.column : 1);
+             nyr_loc_short(inst->debug.file), inst->debug.line,
+             inst->debug.column ? inst->debug.column : 1);
   fprintf(out, "  %04zu  %s%s%s\n", index, opcode, buffer, reset);
 }
 
@@ -3017,27 +3040,39 @@ bool nyr_dump_program_instructions(FILE *out, const nyr_func_t *entry,
   return !ferror(out);
 }
 
-void nyr_dump_compact(FILE *out, const nyr_func_t *f, const char *name) {
+void nyr_dump_compact_at(FILE *out, const nyr_func_t *f, const char *name,
+                         size_t focus) {
   if (!out)
     out = stderr;
   if (!f) {
     fprintf(out, "nyir %s unavailable\n", name && name[0] ? name : "<anon>");
     return;
   }
-  fprintf(out, "nyir %s %dv/%zu ", name && name[0] ? name : "<anon>",
+  bool has_focus = focus < f->len;
+  fprintf(out, "nyir %s %dv/%zu", name && name[0] ? name : "<anon>",
           f->next_value, f->len);
+  if (has_focus)
+    fprintf(out, " @%zu", focus);
+  fputc(' ', out);
   char ibuf[256];
   size_t shown = 0;
   size_t shown_cap = 12;
-  {
-    const char *env = getenv("NY_DUMP_COMPACT_LIMIT");
-    if (env && *env) {
-      long v = strtol(env, NULL, 10);
-      if (v >= 0)
-        shown_cap = (size_t)v;
-    }
+  const char *limit_env = getenv("NY_DUMP_COMPACT_LIMIT");
+  if (limit_env && *limit_env) {
+    long v = strtol(limit_env, NULL, 10);
+    if (v >= 0)
+      shown_cap = (size_t)v;
   }
-  for (size_t i = 0; i < f->len; ++i) {
+  if (shown_cap == 0) {
+    fputs("<empty>\n", out);
+    return;
+  }
+  size_t start = 0;
+  if (has_focus)
+    start = focus > shown_cap / 2 ? focus - shown_cap / 2 : 0;
+  if (start > 0)
+    fputs("... | ", out);
+  for (size_t i = start; i < f->len; ++i) {
     if (f->data[i].op == NYIR_NOP)
       continue;
     if (shown == shown_cap) {
@@ -3060,6 +3095,10 @@ void nyr_dump_compact(FILE *out, const nyr_func_t *f, const char *name) {
   fputc('\n', out);
 }
 
+void nyr_dump_compact(FILE *out, const nyr_func_t *f, const char *name) {
+  nyr_dump_compact_at(out, f, name, (size_t)-1);
+}
+
 void nyr_dump_diff(FILE *out, const nyr_func_t *before, const nyr_func_t *after,
                    const char *pass_tag) {
   if (!out)
@@ -3078,8 +3117,20 @@ void nyr_dump_diff(FILE *out, const nyr_func_t *before, const nyr_func_t *after,
   char abuf[4096], bbuf[4096];
   size_t shown = 0;
   bool full = getenv("NYTRIX_FULL_NYIR_DUMP") != NULL;
-  size_t limit = full ? SIZE_MAX : 400;
+  size_t limit = full ? SIZE_MAX : 5;
   int per_line = full ? 1 : 5;
+  size_t total_changes = 0;
+  for (size_t i = 0; i < n; ++i) {
+    const nyr_inst_t *bi = before && i < blen ? &before->data[i] : NULL;
+    const nyr_inst_t *ai = i < alen ? &after->data[i] : NULL;
+    bool bnop = !bi || bi->op == NYIR_NOP;
+    bool anop = !ai || ai->op == NYIR_NOP;
+    if (bnop && anop)
+      continue;
+    if (bi && ai && nyr_inst_same(bi, ai))
+      continue;
+    ++total_changes;
+  }
 
   /*
    * Packed changes under the -- <pass> status line: ~i:new  -i  +i:new
@@ -3122,8 +3173,8 @@ void nyr_dump_diff(FILE *out, const nyr_func_t *before, const nyr_func_t *after,
   }
   if (shown == 0)
     fprintf(out, "%s(unchanged)%s", muted, reset);
-  else if (shown >= limit)
-    fprintf(out, "  %s---%s", muted, reset);
+  else if (total_changes > shown)
+    fprintf(out, "  %s--- +%zu more%s", muted, total_changes - shown, reset);
   fputc('\n', out);
 }
 
@@ -3385,6 +3436,30 @@ void nyr_dump_stats(FILE *out, const nyr_opt_stats_t *stats) {
                      : agg[slot].after_insts - agg[slot].before_insts;
       if (d > agg[slot].max_delta)
         agg[slot].max_delta = d;
+    }
+    if (agg_count + quiet_rows > 12 && !getenv("NYTRIX_PASS_STATS_FULL") &&
+        !getenv("NYTRIX_VERBOSE_RAW")) {
+      size_t listed = 0, moved = 0;
+      for (size_t i = 0; i < agg_count; ++i)
+        if (agg[i].max_delta > 0)
+          moved++;
+      fprintf(out, "  passes: %zu rows, %.2fms; ", stats->pass_count,
+              stats->total_time_ms);
+      for (size_t i = 0; i < agg_count && listed < 6; ++i) {
+        if (agg[i].max_delta == 0)
+          continue;
+        fprintf(out, "%s%s×%zu(-%zu)", listed ? ", " : "moved: ", agg[i].name,
+                agg[i].count, agg[i].max_delta);
+        listed++;
+      }
+      if (moved > listed)
+        fprintf(out, " +%zu", moved - listed);
+      if (moved == 0)
+        fputs("no net instruction changes", out);
+      if (quiet_rows)
+        fprintf(out, "; quiet %zu rows %.2fms", quiet_rows, quiet_ms);
+      fputc('\n', out);
+      return;
     }
     size_t max_delta = 0;
     for (size_t i = 0; i < agg_count; ++i)

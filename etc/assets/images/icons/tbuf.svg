@@ -1,6 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
   <title>Tbuf</title>
-  <path fill="#c084fc" fill-rule="evenodd" d="M5 2.5H19A2.5 2.5 0 0 1 21.5 5V19A2.5 2.5 0 0 1 19 21.5H5A2.5 2.5 0 0 1 2.5 19V5A2.5 2.5 0 0 1 5 2.5ZM5.5 5V19H18.5V5Z"/>
-  <path fill="#c084fc" d="M7.5 7.5H16.5V10H7.5Z M7.5 12H13V14.5H7.5Z M7.5 16.5H11V18.3H7.5Z"/>
-  <path fill="#c084fc" d="M14 12H17V18.3H14Z"/>
+  <rect x="3" y="3" width="18" height="18" rx="3"
+        fill="none" stroke="currentColor" stroke-width="2"/>
+  <path d="M7.5 8H16.5M7.5 12H13.5M7.5 16H11"
+        fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round"/>
+  <rect x="15" y="14.75" width="2.5" height="2.5"
+        rx=".65" fill="currentColor"/>
 </svg>

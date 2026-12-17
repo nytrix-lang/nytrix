@@ -148,7 +148,7 @@ fn _load(str file, bool raw, int offset, ptr stop, dict job) dict {
    def binary = raw || ext == ".bin" || ext == ".exe" || ext == ".so" || ext == ".o"
    def model = ext == ".glb" || ext == ".gltf" || ext == ".obj" || ext == ".stl"
    def sound = ext == ".wav" || ext == ".flac" || ext == ".ogg" || ext == ".mp3" || ext == ".aif" ||
-      ext == ".aiff" || ext == ".opus" || ext == ".au"
+   ext == ".aiff" || ext == ".opus" || ext == ".au"
    def font = ext == ".ttf" || ext == ".otf"
    def packed = ext == ".zip" || ext == ".tar"
    def int limit = binary || sound ? 4096 : (graphic || packed || font || model ? 8388608 : 16384)

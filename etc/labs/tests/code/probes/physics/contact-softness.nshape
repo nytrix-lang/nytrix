@@ -1,0 +1,46 @@
+shape contact_softness {
+  family "physics"
+  generator "regression"
+  features [physics solver]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "contact-softness-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.storage as st
+use core.math.physics.solver as solver
+use core.math.physics.bvh (read_f)
+
+fn correction(f64 hz,f64 damping,int steps) f64 {
+   def w=st.create(4,0,steps,hz,damping)
+   _ = st.add_body(w,st.STATIC,st.BOX,0.0,-0.25,0.0,4.0,0.25,4.0)
+   def block=st.add_body(w,st.DYNAMIC,st.BOX,0.0,0.46,0.0,0.5,0.5,0.5)
+   def b=st.resolve(w,block)
+   assert(solver.step(w),"initial overlap")
+   def delta=read_f(w,b+1)-0.46
+   def hw=6.283185307179586*hz/(60.0*float(steps))
+   assert(abs(read_f(w,23)-1.0/(1.0+hw*(2.0*damping+hw)))<1e-10,"softness uses substep time")
+   assert(delta>0.0 && delta<0.04 && abs(read_f(w,b+4))<1e-6,"bounded recovery without launch")
+   mut t=0
+   while t<120 { assert(solver.step(w),"relax") t+=1 }
+   ;; Soft contacts have finite static compression under gravity. Check the
+   ;; load-bearing displacement separately from zero drift once asleep.
+   def rest=read_f(w,b+1)
+   assert(rest>0.46+delta && rest<=0.5 && st.active_count(w)==0,"settles under load")
+   if hz>=55.0 { assert(0.5-rest<0.001,"submillimetre compression at the default frequency") }
+   else { assert(0.5-rest>0.01 && 0.5-rest<0.02,"compliant low-frequency support") }
+   assert(solver.step(w) && read_f(w,b+1)==rest && read_f(w,b+4)==0.0,"no energy drift")
+   st.destroy(w)
+   delta
+}
+
+def firm=correction(55.0,1.0,4)
+assert(firm>correction(5.0,1.0,4),"higher frequency corrects faster")
+assert(firm>correction(55.0,3.0,4),"overdamping slows correction")
+_ = correction(55.0,0.0,8)
+print("contact-softness-OK")
+NY
+}

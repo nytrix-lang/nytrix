@@ -63,14 +63,13 @@ static stmt_t *ny_dispatch_make_aug_stmt(parser_t *p, token_t stmt_tok,
 static bool stmt_looks_type_value_binding(parser_t *p) {
   if (!p || p->cur.kind != NY_T_IDENT)
     return false;
-  token_t second = parser_peek(p);
+  lexer_t lx = p->lex;
+  token_t second = lexer_next(&lx);
   if (second.kind != NY_T_IDENT || second.len != 4 || !second.lexeme ||
       strncmp(second.lexeme, "Type", 4) != 0)
     return false;
-  parser_t probe = *p;
-  parser_advance(&probe);
-  parser_advance(&probe);
-  return probe.cur.kind == NY_T_ASSIGN;
+  token_t third = lexer_next(&lx);
+  return third.kind == NY_T_ASSIGN;
 }
 
 /*
@@ -185,7 +184,8 @@ static bool parse_var_binding_target(parser_t *p, stmt_t *s) {
     nlen = (size_t)written;
     mangled = true;
   }
-  const char *name_s = arena_strndup(p->arena, final_name, nlen);
+  const char *name_s = mangled ? parser_intern_fast(p, final_name, nlen)
+                               : parser_intern_tok(p, ident);
   if (mangled)
     free(final_name);
   vec_push_arena(p->arena, &s->as.var.names, name_s);
@@ -735,8 +735,9 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
          */
         if (lhs->kind == NY_E_IDENT) {
           expr_t *read = expr_new(p->arena, NY_E_IDENT, lhs->tok);
-          read->as.ident.name = arena_strndup(p->arena, lhs->as.ident.name,
-                                              strlen(lhs->as.ident.name));
+          read->as.ident.name =
+              parser_intern_fast(p, lhs->as.ident.name,
+                                 strlen(lhs->as.ident.name));
           read->as.ident.sym_id = lhs->as.ident.sym_id;
           bin->as.binary.left = read;
         } else {
@@ -833,8 +834,7 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
     token_t ident_tok = p->cur;
     parser_advance(p);
     expr_t *ident_expr = expr_new(p->arena, NY_E_IDENT, ident_tok);
-    ident_expr->as.ident.name =
-        arena_strndup(p->arena, ident_tok.lexeme, ident_tok.len);
+    ident_expr->as.ident.name = parser_intern_tok(p, ident_tok);
     ident_expr->as.ident.sym_id = ident_tok.sym_id;
     expr_t *one = expr_new(p->arena, NY_E_LITERAL, op_tok);
     one->as.literal.kind = NY_LIT_INT;

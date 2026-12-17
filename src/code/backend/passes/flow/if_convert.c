@@ -1801,19 +1801,8 @@ static bool ifc_empty_bridge_block(const nyr_func_t *f, const nyr_cfg_t *cfg,
  * branches to the same join; the split below then isolates {T, bridge} and
  * the inner diamond converts to a SELECT. Returns 1/0/-1 like the split.
  */
-static int ifc_unshare_bridge(nyr_func_t *f) {
-  static int disabled = -1;
-  if (disabled < 0) {
-    const char *env = getenv("NYTRIX_NO_IFCONV_SPLIT_JOIN");
-    disabled = env && *env && strcmp(env, "0") != 0;
-  }
-  if (disabled || !nyr_ifconv_late)
-    return 0;
-  nyr_cfg_t cfg = {0};
-  if (!nyr_cfg_build(f, &cfg)) {
-    nyr_cfg_free(&cfg);
-    return 0;
-  }
+static int ifc_unshare_bridge(nyr_func_t *f, const nyr_cfg_t *input) {
+  const nyr_cfg_t cfg = *input;
   int result = 0;
   for (size_t e = 0; e < cfg.block_count && result == 0; ++e) {
     size_t ebr = 0;
@@ -1918,7 +1907,7 @@ static int ifc_unshare_bridge(nyr_func_t *f) {
         seq[n++] = label;
         seq[n++] = to_join;
       } else {
-        last->imm = fresh;
+        f->data[xend - 1].imm = fresh;
         at = ebr + 1; /* after E's unconditional branch */
         seq[n++] = label;
         seq[n++] = to_join;
@@ -1930,23 +1919,11 @@ static int ifc_unshare_bridge(nyr_func_t *f) {
       result = 1;
     }
   }
-  nyr_cfg_free(&cfg);
   return result;
 }
 
-static int ifc_split_shared_join(nyr_func_t *f) {
-  static int disabled = -1;
-  if (disabled < 0) {
-    const char *env = getenv("NYTRIX_NO_IFCONV_SPLIT_JOIN");
-    disabled = env && *env && strcmp(env, "0") != 0;
-  }
-  if (disabled || !nyr_ifconv_late)
-    return 0;
-  nyr_cfg_t cfg = {0};
-  if (!nyr_cfg_build(f, &cfg)) {
-    nyr_cfg_free(&cfg);
-    return 0;
-  }
+static int ifc_split_shared_join(nyr_func_t *f, const nyr_cfg_t *input) {
+  const nyr_cfg_t cfg = *input;
   int result = 0;
   for (size_t join = 0; join < cfg.block_count && result == 0; ++join) {
     size_t np = cfg.pred_offsets[join + 1] - cfg.pred_offsets[join];
@@ -2095,7 +2072,39 @@ static int ifc_split_shared_join(nyr_func_t *f) {
       }
     }
   }
-  nyr_cfg_free(&cfg);
+  return result;
+}
+
+/*
+ * Both discovery passes only need topology, and a failed search does not
+ * mutate the IR. Share that analysis until a rewrite actually commits.
+ */
+static int ifc_prepare_shared_join(nyr_func_t *f, nyr_cfg_t *retained) {
+  static _Atomic int disabled = -1;
+  if (!nyr_ifconv_late)
+    return 0;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_IFCONV_SPLIT_JOIN");
+    disabled = env && *env && strcmp(env, "0") != 0;
+  }
+  if (disabled)
+    return 0;
+  nyr_cfg_t cfg = {0};
+  /*
+   * Conversion needs dominance immediately after the final failed split.
+   * Retain that graph rather than constructing the same topology twice.
+   */
+  if (!nyr_cfg_build(f, &cfg)) {
+    nyr_cfg_free(&cfg);
+    return 0;
+  }
+  int result = ifc_unshare_bridge(f, &cfg);
+  if (result == 0)
+    result = ifc_split_shared_join(f, &cfg);
+  if (result == 0)
+    *retained = cfg;
+  else
+    nyr_cfg_free(&cfg);
   return result;
 }
 
@@ -2107,7 +2116,7 @@ static int ifc_split_shared_join(nyr_func_t *f) {
  */
 static int ifc_thread_forwarders(nyr_func_t *f) {
   nyr_cfg_t cfg = {0};
-  if (!nyr_cfg_build(f, &cfg)) {
+  if (!nyr_cfg_build_topology(f, &cfg)) {
     nyr_cfg_free(&cfg);
     return 0;
   }
@@ -2177,7 +2186,8 @@ static int ifc_thread_forwarders(nyr_func_t *f) {
   return done;
 }
 
-static bool ifc_convert_all(nyr_func_t *f, bool *any_change);
+static bool ifc_convert_all(nyr_func_t *f, bool *any_change,
+                            nyr_cfg_t *retained);
 
 /*
  * Experimental memory-aware short-circuit conversion.  Unlike the ordinary
@@ -2510,7 +2520,8 @@ static bool ifc_try_private_short_circuit(nyr_func_t *f, const nyr_cfg_t *cfg,
   return true;
 }
 
-bool nyr_if_convert(nyr_func_t *f) {
+bool nyr_if_convert_with_changes(nyr_func_t *f, bool *any_change) {
+  *any_change = false;
   if (!f || f->next_value <= 0)
     return true;
   /*
@@ -2520,17 +2531,20 @@ bool nyr_if_convert(nyr_func_t *f) {
    */
   for (int round = 0; round < 8; ++round) {
     int splits = 0;
+    nyr_cfg_t retained = {0};
     for (; splits < 256; ++splits) {
-      int r = ifc_unshare_bridge(f);
-      if (r == 0)
-        r = ifc_split_shared_join(f);
+      int r = ifc_prepare_shared_join(f, &retained);
       if (r < 0)
         return false;
       if (r == 0)
         break;
+      *any_change = true;
     }
     bool changed = false;
-    if (!ifc_convert_all(f, &changed))
+    bool ok = ifc_convert_all(f, &changed, &retained);
+    nyr_cfg_free(&retained);
+    *any_change |= changed;
+    if (!ok)
       return false;
     if (!splits || !changed)
       return true;
@@ -2589,12 +2603,27 @@ typedef struct {
   bool normalize;
 } ifc_batch_item_t;
 
-static bool ifc_convert_all(nyr_func_t *f, bool *any_change) {
+bool nyr_if_convert(nyr_func_t *f) {
+  bool changed;
+  return nyr_if_convert_with_changes(f, &changed);
+}
+
+static bool ifc_convert_all(nyr_func_t *f, bool *any_change,
+                            nyr_cfg_t *retained) {
   for (;;) {
-    nyr_cfg_t cfg = {0};
+    bool has_conditional = false;
+    for (size_t i = 0; i < f->len; ++i)
+      if (f->data[i].op == NYIR_BR_IF) {
+        has_conditional = true;
+        break;
+      }
+    if (!has_conditional)
+      return true;
+    nyr_cfg_t cfg = *retained;
+    *retained = (nyr_cfg_t){0};
     int *defs = nyr_build_defs(f);
     nyr_type_map_t types = {0};
-    if (!defs || !nyr_cfg_build(f, &cfg) ||
+    if (!defs || (!cfg.block_count && !nyr_cfg_build(f, &cfg)) ||
         !nyr_type_map_init(&types, f, nyr_max_local(f))) {
       free(defs);
       nyr_cfg_free(&cfg);

@@ -825,6 +825,11 @@ ny_sem_rep_t ny_semantic_rep_for_type(const char *type_name) {
   const char *leaf = ny_name_leaf(type_skip_nullable(type_name));
   if (!leaf || leaf[0] == '\'' || ny_type_name_is_any(type_name))
     return NY_SEM_REP_TAGGED_DYNAMIC;
+  /*
+   * An unresolved placeholder type must not acquire an aggregate ABI.
+   */
+  if (strcmp(leaf, "unknown") == 0)
+    return NY_SEM_REP_UNRESOLVED;
   if (is_float_type_name(type_name)) {
     if (classify_builtin_type_tail(type_name) == NY_BT_F32 ||
         strcmp(leaf, "float32") == 0)
@@ -4094,21 +4099,20 @@ LLVMTypeRef resolve_abi_type_name(codegen_t *cg, const char *type_name,
     return cg->type_i64;
   }
   const char *resolved_name = type_skip_nullable(type_name);
-  if (is_any_type_name(resolved_name))
-    return cg->type_i64;
-  if (is_sigma_type_name(resolved_name))
-    return cg->type_i64;
-  if (ny_name_tail_is(resolved_name, "number"))
-    return cg->type_i64;
-  if (strcmp(resolved_name, "fnptr") == 0) {
-    return cg->type_i8ptr;
+  ny_builtin_type_kind_t builtin = classify_builtin_type_tail(resolved_name);
+  if (builtin == NY_BT_UNKNOWN) {
+    if (is_any_type_name(resolved_name))
+      return cg->type_i64;
+    if (is_sigma_type_name(resolved_name))
+      return cg->type_i64;
+    if (ny_name_tail_is(resolved_name, "number"))
+      return cg->type_i64;
+    if (resolved_name[0] == '*')
+      return cg->type_i8ptr;
+    if (is_vector_type_name(resolved_name))
+      return cg->type_i64;
   }
-  if (resolved_name[0] == '*') {
-    return cg->type_i8ptr;
-  }
-  if (is_vector_type_name(resolved_name))
-    return cg->type_i64;
-  switch (classify_builtin_type_tail(resolved_name)) {
+  switch (builtin) {
   case NY_BT_INT:
   case NY_BT_NUMBER:
   case NY_BT_STR:

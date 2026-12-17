@@ -122,6 +122,27 @@ static inline const char *parser_intern(parser_t *p, const char *s,
                                         size_t len) {
   return parser_intern_hash(p, s, len, 0);
 }
+static inline bool parser_intern_fast_disabled(void) {
+  static _Atomic int disabled = -1;
+  return ny_env_flag_cached(&disabled, "NYTRIX_NO_PARSER_INTERN_FAST", false);
+}
+static inline const char *parser_intern_hash_fast(parser_t *p, const char *s,
+                                                 size_t len, uint64_t hash) {
+  if (parser_intern_fast_disabled())
+    return arena_strndup(p->arena, s, len);
+  return parser_intern_hash(p, s, len, hash);
+}
+static inline const char *parser_intern_fast(parser_t *p, const char *s,
+                                             size_t len) {
+  return parser_intern_hash_fast(p, s, len, 0);
+}
+static inline const char *parser_intern_tok(parser_t *p, token_t tok) {
+  if (parser_intern_fast_disabled())
+    return arena_strndup(p->arena, tok.lexeme, tok.len);
+  if (tok.sym_id)
+    return ny_intern_get(tok.sym_id);
+  return parser_intern_hash(p, tok.lexeme, tok.len, tok.hash);
+}
 
 static inline bool parser_token_is_builtin_type(token_t tok) {
   if (tok.kind != NY_T_IDENT)

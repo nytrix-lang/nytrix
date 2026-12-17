@@ -188,6 +188,44 @@ static bool test_rotate_clears_alias(void) {
   return ok;
 }
 
+/*
+ * Several matching multiplications, including one consuming the result of
+ * another, must retain their original execution and definition order.
+ */
+static bool test_multiple_masked_multiplications(void) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int address = nyr_opt_const(&f, (int64_t)(intptr_t)&bool_cell_left);
+  int x = nyr_opt_emit_abc(&f, NYIR_LOAD_I64, address, -1, -1);
+  int boundary = nyr_opt_const(&f, 5);
+  int a = nyr_opt_cmp(&f, x, boundary, NYIR_CMP_LT);
+  f.data[f.len - 1].scalar_class = NYIR_SCALAR_I64_RAW;
+  int b = nyr_opt_cmp(&f, x, boundary, NYIR_CMP_GT);
+  f.data[f.len - 1].scalar_class = NYIR_SCALAR_I64_RAW;
+  int u = nyr_opt_binop(&f, NYIR_MUL_I64, a, x);
+  f.data[f.len - 1].scalar_class = NYIR_SCALAR_I64_RAW;
+  int v = nyr_opt_binop(&f, NYIR_MUL_I64, x, b);
+  f.data[f.len - 1].scalar_class = NYIR_SCALAR_I64_RAW;
+  int w = nyr_opt_binop(&f, NYIR_MUL_I64, b, u);
+  f.data[f.len - 1].scalar_class = NYIR_SCALAR_I64_RAW;
+  int total = nyr_opt_binop(&f, NYIR_ADD_I64, u, v);
+  int result = nyr_opt_binop(&f, NYIR_ADD_I64, total, w);
+  nyr_opt_ret(&f, result);
+  bool ok = nyr_opt_verify(&f, "multi-mask-before") && nyr_peephole(&f) &&
+            nyr_opt_verify(&f, "multi-mask-after") &&
+            count_op(&f, NYIR_MUL_I64) == 0;
+  const int64_t inputs[] = {-8, 5, 8};
+  for (size_t i = 0; ok && i < sizeof(inputs) / sizeof(inputs[0]); ++i) {
+    bool_cell_left = inputs[i];
+    ok = nyr_opt_eval(&f, "multi-mask-after") ==
+         (inputs[i] == 5 ? 0 : inputs[i]);
+  }
+  if (!ok) nyr_dump(stderr, &f, "multi-mask-after");
+  bool_cell_left = 8;
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
 int main(void) {
   const char *name = "boolean-compare-peephole";
   nyr_func_t f;
@@ -238,7 +276,7 @@ int main(void) {
   }
   nyr_ir_func_free(&f);
   return ok && before == after && test_subtract_constants() && test_mask_boolean() && test_mod_parity() &&
-                 test_rotate_clears_alias()
+                 test_rotate_clears_alias() && test_multiple_masked_multiplications()
              ? 0
              : 1;
 }

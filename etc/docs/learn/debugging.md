@@ -122,7 +122,22 @@ process, including in-process execution, not individual function costs.
 The deep trace reports enabled/disabled trace-tag counts by default. Set
 `NYTRIX_TRACE_CONFIG_VERBOSE=1` to include the tag names.
 Symbol-resolution records use compact key-value fields for lookup steps,
-cache state, aliases, and final results.
+cache state, aliases, and final results. Repeated verbose records are folded
+by default: heuristic events are grouped by numeric/symbol-normalized shape
+with context samples, identical memory/ABI/regalloc-block records carry a
+`(×N)` count, and contiguous vreg homes or register allocations print as
+ranges and summaries. `IR_FINGERPRINT` and `OPT REGRESSION CANDIDATE` records
+aggregate per pass, unchanged full-IR pass dumps report one total, and IR diffs
+show the first few changes plus `+N more`. Large functions print one-line IR
+summaries (`insts/values/blocks loads/stores/branches/calls`) instead of full
+listings once a run is large; functions with many pass-stat rows collapse to a
+moved-pass summary. Set `NYTRIX_VERBOSE_RAW=1` to disable all compaction,
+`NYTRIX_FULL_NYIR_DUMP=1` for full IR listings and diffs,
+`NYTRIX_TRACE_FINGERPRINT_FULL=1` for per-pass fingerprint hashes,
+`NYTRIX_PASS_STATS_FULL=1` for complete pass-stat tables,
+`NYTRIX_DBG_REGALLOC_FULL=1` to restore the complete register-assignment map,
+or `NYTRIX_TRACE_FUNCTION_MEMORY=1` for per-function memory-boundary lines.
+Use `--dbg-filter=func:NAME` to keep full IR listings for one function.
 
 Explicit `NY_TRACE_<FEATURE>=0` settings can disable a centralized trace.
 A master switch bypasses per-category defaults: `NYTRIX_TRACE=all` enables

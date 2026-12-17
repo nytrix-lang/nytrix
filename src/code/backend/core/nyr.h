@@ -10,7 +10,17 @@ bool nyr_inst_err(char *err, size_t err_len, const nyr_inst_t *inst,
                   size_t index, const char *reason);
 bool nyr_local_label_symbol_id(const char *symbol, int64_t *label);
 bool nyr_label_referenced(const nyr_func_t *f, int64_t label);
+/* Internal pass contracts: success is separate from IR mutation. A false
+ * changed result means the function was not modified; true may conservatively
+ * include a rewrite that happened to reconstruct equivalent IR. */
+bool nyr_cfg_simplify_with_changes(nyr_func_t *f, bool *changed);
+bool nyr_if_convert_with_changes(nyr_func_t *f, bool *changed);
+bool nyr_dce_with_changes(nyr_func_t *f, bool *changed);
+bool nyr_compact_with_changes(nyr_func_t *f, bool *changed);
+bool nyr_copy_prop_with_changes(nyr_func_t *f, bool *changed);
 bool nyr_prune_phis(nyr_func_t *f);
+/* Borrow only topology for the current instruction layout. */
+bool nyr_prune_phis_with_cfg(nyr_func_t *f, const nyr_cfg_t *cfg);
 bool nyr_temp_recycle(nyr_func_t *f);
 bool nyr_promote_private_entry_globals(nyr_func_t *f);
 bool nyr_recursive_add_to_loop(nyr_func_t *f, const char *func_name);

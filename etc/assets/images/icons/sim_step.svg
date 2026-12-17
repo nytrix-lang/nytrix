@@ -1,4 +1,4 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
   <title>Sim step</title>
-  <path fill="none" stroke="#85d5ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M5 5L15 12L5 19Z M19 5V19"/>
+  <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M5 5L15 12L5 19Z M19 5V19"/>
 </svg>

@@ -102,16 +102,16 @@ typedef enum token_kind {
 
 typedef struct token_t {
   token_kind kind;
-  const char *lexeme;
-  size_t len;
-  ny_sym_id sym_id;
-  uint64_t hash;
   int line;
   int real_line;
   int col;
-  const char *filename;
-  uint64_t module_id;
   uint32_t module_features;
+  ny_sym_id sym_id;
+  const char *lexeme;
+  const char *filename;
+  size_t len;
+  uint64_t hash;
+  uint64_t module_id;
 } token_t;
 
 typedef struct lexer_t {
@@ -124,6 +124,7 @@ typedef struct lexer_t {
   int real_line;
   int col;
   size_t split_pos;
+  size_t split_check;
   const char *split_filename;
   bool skipped_newline;
   bool intern_identifiers;

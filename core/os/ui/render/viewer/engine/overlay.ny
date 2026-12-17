@@ -63,8 +63,8 @@ fn draw_fps(int font, int fps_value, bool reuse_color=false) bool {
    }
    if reuse_color && _refresh_frames <= 0 { return true }
    def col = (fv >= 100) ? _color_fps_g : ((fv >= 50) ? _color_fps_w : _color_fps_b)
-   gfx.draw_rect_fast(3.0, 3.0, 112.0, 21.0, _color_diag_bg)
-   gfx.draw_rect_fast(3.0, 3.0, 2.0, 21.0, _color_diag_bar)
+   gfx.draw_rect_rounded_sdf(3.0, 3.0, 112.0, 21.0, 6.0, _color_diag_bg)
+   gfx.draw_rect_rounded_sdf(5.0, 7.0, 2.0, 13.0, 1.0, _color_diag_bar)
    gfx.draw_text(font, "FPS", 9.0, 5.0, _color_fps_w)
    gfx.draw_text(font, _cached_fps_str, 109.0 - _cached_fps_w, 5.0, col)
    if reuse_color && _refresh_frames > 0 { _refresh_frames -= 1 }

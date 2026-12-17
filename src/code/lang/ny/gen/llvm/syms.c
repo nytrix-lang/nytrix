@@ -99,6 +99,7 @@ typedef struct ny_alias_lookup_cache_entry_t {
   uint64_t hash;
   uint16_t len;
   uint8_t state;
+  uint32_t gen;
   char key[NY_LOOKUP_KEY_MAX];
   const char *value;
 } ny_alias_lookup_cache_entry_t;
@@ -192,6 +193,7 @@ typedef struct ny_module_used_cache_t {
 typedef struct ny_sym_state_t {
   ny_lookup_stamp_cache_t stamp_cache;
   ny_module_used_cache_t module_used_cache;
+  uint32_t alias_cache_gen;
 
   ny_fun_lookup_cache_entry_t fun_lookup_cache[NY_LOOKUP_CACHE_SLOTS];
   ny_global_lookup_cache_entry_t global_lookup_cache[NY_LOOKUP_CACHE_SLOTS];
@@ -1020,13 +1022,12 @@ NY_DEFINE_EXACT_INDEX_REBUILD(ny_global_exact_index_rebuild, global_exact,
 
 #undef NY_DEFINE_EXACT_INDEX_REBUILD
 
-fun_sig *lookup_fun_exact(codegen_t *cg, const char *name) {
-  if (!name || !*name)
+fun_sig *lookup_fun_exact_hashed(codegen_t *cg, const char *name, size_t len,
+                                uint64_t hash) {
+  if (!cg || !name || !*name || len == 0)
     return NULL;
-  size_t len = strlen(name);
   bool rebuilt_after_stale = false;
   uint64_t stamp = 0;
-  uint64_t hash = 0;
   size_t pos = 0;
 retry:
   stamp = ny_fun_index_version(cg);
@@ -1035,7 +1036,6 @@ retry:
     ny_fun_exact_index_rebuild(cg, stamp);
     s = ny_get_sym_state(cg);
   }
-  hash = ny_hash_name_cached(cg, name, len);
   pos = (size_t)(hash & (NY_LOOKUP_EXACT_INDEX_SLOTS - 1u));
   for (size_t probe = 0; probe < NY_LOOKUP_EXACT_INDEX_SLOTS; ++probe) {
     ny_fun_exact_index_entry_t *e = &s->fun_exact[pos];
@@ -1060,17 +1060,23 @@ retry:
   return NULL;
 }
 
-binding *lookup_global_exact(codegen_t *cg, const char *name) {
+fun_sig *lookup_fun_exact(codegen_t *cg, const char *name) {
   if (!name || !*name)
     return NULL;
   size_t len = strlen(name);
+  return lookup_fun_exact_hashed(cg, name, len, ny_hash_name_cached(cg, name, len));
+}
+
+binding *lookup_global_exact_hashed(codegen_t *cg, const char *name, size_t len,
+                                   uint64_t hash) {
+  if (!cg || !name || !*name || len == 0)
+    return NULL;
   uint64_t stamp = ny_global_index_version(cg);
   ny_sym_state_t *s = ny_get_sym_state(cg);
   if (!s->global_exact_ready || s->global_exact_stamp != stamp) {
     ny_global_exact_index_rebuild(cg, stamp);
     s = ny_get_sym_state(cg);
   }
-  uint64_t hash = ny_hash_name_cached(cg, name, len);
   size_t pos = (size_t)(hash & (NY_LOOKUP_EXACT_INDEX_SLOTS - 1u));
   for (size_t probe = 0; probe < NY_LOOKUP_EXACT_INDEX_SLOTS; ++probe) {
     ny_global_exact_index_entry_t *e = &s->global_exact[pos];
@@ -1091,6 +1097,14 @@ binding *lookup_global_exact(codegen_t *cg, const char *name) {
     pos = (pos + 1u) & (NY_LOOKUP_EXACT_INDEX_SLOTS - 1u);
   }
   return NULL;
+}
+
+binding *lookup_global_exact(codegen_t *cg, const char *name) {
+  if (!name || !*name)
+    return NULL;
+  size_t len = strlen(name);
+  return lookup_global_exact_hashed(cg, name, len,
+                                    ny_hash_name_cached(cg, name, len));
 }
 
 static bool ny_cacheable_name(const char *name, size_t *out_len) {
@@ -1222,7 +1236,8 @@ static int ny_alias_cache_get(codegen_t *cg, const char *name,
   ny_sym_state_t *s = ny_get_sym_state(cg);
   ny_alias_lookup_cache_entry_t *e =
       &s->alias_lookup_cache[hash & (NY_LOOKUP_CACHE_SLOTS - 1u)];
-  if (!NY_CACHE_ENTRY_MATCH(e, cg, stamp, hash, len, name))
+  if (e->gen != s->alias_cache_gen ||
+      !NY_CACHE_ENTRY_MATCH(e, cg, stamp, hash, len, name))
     return -1;
   if (e->state == 2u) {
     *out = e->value;
@@ -1241,13 +1256,18 @@ static void ny_alias_cache_put(codegen_t *cg, const char *name,
   ny_alias_lookup_cache_entry_t *e =
       &s->alias_lookup_cache[hash & (NY_LOOKUP_CACHE_SLOTS - 1u)];
   NY_CACHE_ENTRY_FILL(e, cg, name, len, hash, value);
+  e->gen = s->alias_cache_gen;
 }
 
 void ny_alias_lookup_cache_clear(codegen_t *cg) {
   if (!cg)
     return;
   ny_sym_state_t *s = ny_get_sym_state(cg);
-  memset(s->alias_lookup_cache, 0, sizeof(s->alias_lookup_cache));
+  s->alias_cache_gen++;
+  if (s->alias_cache_gen == 0) {
+    memset(s->alias_lookup_cache, 0, sizeof(s->alias_lookup_cache));
+    s->alias_cache_gen = 1;
+  }
   s->stamp_cache.ready = false;
 }
 

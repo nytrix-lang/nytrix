@@ -2,7 +2,7 @@
 ;; Set construction, membership, mutation, and set algebra operations.
 ;; References:
 ;; - core
-module core.set(set, new_set, _set_new, add, sub, contains, len, clear, values, is_empty, _set_add, _set_remove, _set_contains, _set_len, _set_values, _set_clear)
+module core.set(set, new_set, _set_new, add, sub, contains, len, clear, values, is_empty, _set_add, _set_remove, _set_contains, _set_len, _set_values, _set_clear, _set_from_sequence)
 use core
 use core.reflect as core_ref
 
@@ -170,6 +170,20 @@ fn _set_add(any s, any key) set {
       return _set_insert(ns, key)
    }
    return _set_insert(s, key)
+}
+
+;; Native lowering uses the same constructor for typed and erased sequences.
+;; The source implementation remains available to other execution tiers.
+@returns_owned
+fn _set_from_sequence(any sequence) set {
+   def int n = sequence.len
+   mut s = _set_new(n * 2 + 8)
+   mut i = 0
+   while i < n {
+      s = _set_add(s, sequence[i])
+      i += 1
+   }
+   s
 }
 
 @inline

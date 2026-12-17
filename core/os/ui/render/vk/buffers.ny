@@ -4,7 +4,7 @@
 ;; - core.os.ui.render.vk
 ;; - core.os.ui.render
 ;; - core.os.ui.render.matrix
-module core.os.ui.render.vk.buffers(create_static_buffer, create_static_index_buffer, create_static_indexed_buffer, buffer_device_address, static_buffer_address, create_gpu_storage_buffer, create_gpu_indirect_buffer, _create_vertex_buffer, _create_staging_buffer, _create_uniform_buffer, _create_descriptor_pool, _find_memory_type, _copy_buffer, _ensure_upload_cb, _begin_upload_cb, _submit_upload_cb)
+module core.os.ui.render.vk.buffers(mapped_readback, mapped_commands, create_static_buffer, create_static_index_buffer, create_static_indexed_buffer, buffer_device_address, static_buffer_address, create_gpu_storage_buffer, create_gpu_indirect_buffer, _create_vertex_buffer, _create_staging_buffer, _create_uniform_buffer, _create_descriptor_pool, _find_memory_type, _copy_buffer, _ensure_upload_cb, _begin_upload_cb, _submit_upload_cb)
 use core
 use core.mem (__copy_mem)
 use core.os.ui.render.dump as ui_profile
@@ -48,9 +48,9 @@ fn _vk_usage_transfer_src() int { 0x00000001 }
 
 fn _vk_usage_transfer_dst() int { 0x00000002 }
 
-fn _vk_usage_storage() int { 0x00000200 }
+fn _vk_usage_storage() int { 0x00000020 }
 
-fn _vk_usage_indirect() int { 0x00000800 }
+fn _vk_usage_indirect() int { 0x00000100 }
 
 fn _vk_usage_shader_device_address() int { 0x00020000 }
 
@@ -585,6 +585,29 @@ fn create_gpu_indirect_buffer(int draw_count, bool indexed=true) any {
       out["indexed"] = indexed
    }
    out
+}
+
+fn mapped_commands(int size) ?ptr {
+   "Allocate a coherent storage and indirect buffer. Return [buffer,memory,map]."
+   _mapped_buffer(size, _vk_usage_storage() | _vk_usage_indirect())
+}
+
+fn mapped_readback(int size) ?ptr {
+   "Allocate a coherent transfer destination. Return [buffer,memory,map]."
+   _mapped_buffer(size, _vk_usage_transfer_dst())
+}
+
+fn _mapped_buffer(int size, int usage) ?ptr {
+   def b = _create_bound_buffer(size, usage, _vk_memory_host_visible_coherent())
+   if !b { return 0 }
+   def p = _map_memory_ptr(load64_h(b,8), load64_h(b,16))
+   if !p {
+      _destroy_bound_buffer(load64_h(b,0), load64_h(b,8))
+      free(b)
+      return 0
+   }
+   store64(b,p,16)
+   b
 }
 
 fn _create_vertex_buffer() bool {

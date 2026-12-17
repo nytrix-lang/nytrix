@@ -10,6 +10,11 @@ shape studio_scale {
 use core
 use core.os.ui.window.consts
 use core.os.ui.render.viewer.app as app
+use core.os.ui.render.viewer.runtime as runtime
+use core.os.ui.render as gfx
+use core.os.ui.render.viewer.engine.workspace as workspace
+use core.os.ui.render.viewer.engine.state
+use core.os.ui.render.viewer.gui as gui
 
 assert(app.app_effective_scale(1.25,1.5)==1.875,"multiply before clamping")
 assert(app.app_effective_scale(1.0,0.5)==0.75,"minimum")
@@ -24,6 +29,33 @@ for dpi in [1.0,1.25,1.5,1.75,2.0] {
    assert(app.app_zoom_key(KEY_KP_SUBTRACT,plus,dpi)==dpi,"keypad reverse")
    assert(app.app_zoom_key(KEY_A,dpi,dpi)==0.0,"leave unrelated shortcuts untouched")
 }
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(800,600,"Retirement"),"mock")
+workspace._gui_move_display(1.0)
+workspace._gui_set_zoom(2.0)
+workspace._gui_move_display(2.0)
+assert(_gui_scale==3.0,"high DPI clamps only the result")
+def saved=workspace._gui_capture_layout_state()
+workspace._gui_move_display(1.0)
+assert(_gui_scale==2.0,"zoom survives a round trip through the ceiling")
+workspace._gui_set_zoom(1.0)
+assert(workspace._gui_apply_layout_state(saved) && _gui_scale==2.0,"layout keeps monitor-independent zoom")
+workspace._gui_set_zoom(0.625)
+workspace._gui_move_display(1.5)
+assert(_gui_scale==0.9375,"zoom survives minimum clamp")
+gui.set_headless_input(true)
+gui.request_focus("panel::search")
+assert(!gui.feed_event(EVENT_KEY_PRESSED,{"key":KEY_EQUAL,"mods":MOD_CONTROL}) && gui.editing_text(),"text fields pass zoom through")
+assert(gui.feed_event(EVENT_KEY_PRESSED,{"key":KEY_A,"mods":MOD_CONTROL}),"select all stays local")
+def fonts=["etc/assets/fonts/jetbrains.ttf","etc/assets/fonts/maplemono.ttf"]
+def pair=runtime.studio_fonts(fonts,1.0)
+assert(pair.len==2 && pair[0]!=pair[1],"body and small")
+def next=runtime.studio_fonts(fonts,1.08)
+assert(next[1]==pair[0],"roles can share a face after a scale step")
+assert(runtime.retire_fonts([pair[0],pair[1],pair[0],pair[1],0],next)==1,"one stale handle, shared handles survive")
+def reset=runtime.studio_fonts(fonts,1.0)
+assert(reset[0]==pair[0] && reset[1]!=pair[1],"reload retired size, reuse shared body")
+assert(runtime.retire_fonts(next,reset)==1 && runtime.retire_fonts(reset,[])==2,"reset and close")
+gfx.close_window()
 print("STUDIO-SCALE-OK")
 NY
 }

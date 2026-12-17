@@ -1509,8 +1509,9 @@ static bool analyze_text(const char *text, lsp_diag_vec_t *out, bool goals) {
   parser_init_quiet(&parser, text, "<lsp>");
   parser.error_limit = 0;
   program_t prog = parse_program(&parser);
-  (void)prog;
-  program_free(&prog, parser.arena);
+  /*
+   * Copy diagnostics before releasing the parser's arena.
+   */
   if (parser.error_count > 0) {
     int line = parser.last_error_line > 0 ? parser.last_error_line - 1 : 0;
     int col = parser.last_error_col > 0 ? parser.last_error_col - 1 : 0;
@@ -1518,9 +1519,11 @@ static bool analyze_text(const char *text, lsp_diag_vec_t *out, bool goals) {
         parser.last_error_end_col > 0 ? parser.last_error_end_col - 1 : col + 1;
     diag_vec_push(
         out, line, col, line, end_col, 1, "NYPARSE1001",
-        parser.last_error_msg[0] ? parser.last_error_msg : "parse error",
-        parser.last_error_hint[0] ? parser.last_error_hint : NULL, "nytrix");
+        parser.last_error_msg && *parser.last_error_msg ? parser.last_error_msg
+                                                       : "parse error",
+        parser.last_error_hint, "nytrix");
   }
+  program_free(&prog, parser.arena);
   analyze_style_hints(text, out);
   if (goals && parser.error_count == 0)
     analyze_goals(text, out);

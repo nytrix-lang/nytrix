@@ -19,10 +19,12 @@ assert(commands.hotkey(key.KEY_W,false,true,false,7)=="","fly movement preserved
 assert(commands.hotkey(key.KEY_W,false,true,true,7)=="gizmo move","move")
 assert(commands.hotkey(key.KEY_S,true,true,true,7)=="camera save","save shortcut")
 assert(commands.hotkey(key.KEY_7,false,false,false,7)=="camera 7","authored shot")
+assert(commands.hotkey(key.KEY_8,false,true,true,7)=="" && commands.hotkey(key.KEY_9,false,true,true,9)=="camera 9","bound and unbound camera slots")
+assert(commands.hotkey(key.KEY_SPACE,false,true,true,7)=="physics toggle","transport")
 assert(commands.hotkey(key.KEY_PERIOD,false,true,true,7)=="physics step","step")
 assert(commands.hotkey(key.KEY_M,false,false,false,71)=="map","map shortcut from viewport")
 assert(commands.hotkey(key.KEY_M,false,true,false,0)=="","no map without a camera")
-def gallery=["Wing A","Wing C","Wing E","Wing B","Wing D","Wing F","Meridian Court","Classic Forms","Museum / Campus","Museum / East concourse"]
+def gallery=["Wing A","Wing C","Wing E","Wing B","Wing D","Wing F","Prism Court","Classic Forms","Museum / Campus","Museum / East concourse"]
 def plan=guide.plan({"names":gallery})
 assert(plan.len==10 && plan.get(0)==2 && plan.get(5)==3,"pavilion order follows promenade")
 assert(guide.plan({"names":["Other scene"]}).len==0,"no museum links in other models")

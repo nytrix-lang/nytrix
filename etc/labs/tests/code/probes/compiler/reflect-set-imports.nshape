@@ -1,0 +1,45 @@
+shape reflect_set_imports {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "lang", "test"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.reflect as reflect
+use core
+
+fn make_set(any input) any { set(input) }
+fn has_key(any container, any key) bool { container.contains(key) }
+
+assert(reflect.mul(48, 6) == 288, "reflect import before core")
+def empty = make_set(32)
+assert(is_set(empty) && empty.len == 0, "capacity constructor")
+mut items = make_set([1, 2, 2, 3])
+assert(is_set(items) && items.len == 3, "sequence constructor")
+assert(items.contains(1), "erased set membership: 1")
+assert(items.contains(2), "erased set membership: 2")
+assert(items.contains(3), "erased set membership: 3")
+assert(has_key(items, 1) && has_key(items, 2) && has_key(items, 3), "tagged key membership")
+assert(!has_key(items, 0) && !has_key(items, 5), "tagged key misses")
+assert(contains(items, 2) && reflect.contains(items, 3), "generic set membership")
+assert(!reflect.contains(items, 99), "generic missing key")
+def members = reflect.items(items)
+assert(members.len == 3 && members.contains(1) && members.contains(2) && members.contains(3),
+   "reflected set items preserve tagged keys")
+def tuple_items = make_set((4, 4, 5))
+assert(is_set(tuple_items) && tuple_items.len == 2, "tuple constructor")
+assert(tuple_items.contains(4) && tuple_items.contains(5), "tuple membership")
+assert(!tuple_items.contains(2) && !tuple_items.contains(9), "tuple missing keys")
+items = items.add(4)
+items = items.sub(1)
+assert(items.len == 3 && items.contains(4) && !items.contains(1), "set mutation")
+assert(make_set(items).len == 3, "existing set constructor")
+def remaining = items.values()
+assert(remaining.len == 3 && remaining.contains(2) && remaining.contains(3) && remaining.contains(4),
+   "set values")
+assert(!reflect.contains(items, 1), "reflected removal")
+items = items.clear()
+assert(items.len == 0, "set clear")
+assert(!reflect.contains(items, 4) && reflect.items(items).len == 0, "reflected clear")
+NY
+}

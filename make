@@ -10075,23 +10075,6 @@ def main() -> int:
                         "start a new run to copy its report")
                 return bench_run_lock.returncode
             bench_extra = [arg for arg in extra if arg not in ("--no-progress", "--no-build")]
-            # Auto-enable --bench-show-asm on manual targeted benchmark runs unless explicitly disabled
-            if "--list-bench" not in bench_extra:
-                has_target = any(
-                    arg == "--pattern" or arg.startswith("--pattern=") or arg.endswith(".nshape")
-                    for arg in bench_extra
-                )
-                no_asm = any(
-                    arg in ("--no-bench-show-asm", "--bench-no-show-asm", "--no-asm")
-                    for arg in bench_extra
-                )
-                focused = any(
-                    arg == "--focus" or arg.startswith("--bench-focus")
-                    for arg in bench_extra
-                )
-                if (has_target and "--bench-isolate" not in bench_extra and not focused
-                        and not no_asm and "--bench-show-asm" not in bench_extra):
-                    bench_extra.append("--bench-show-asm")
             # Dispatch-specific value flags go first: `--list-bench` treats the
             # following token as an optional root dir, so trailing `--jobs N`
             # used to be consumed as `--jobs/etc/labs/tests/bench`.

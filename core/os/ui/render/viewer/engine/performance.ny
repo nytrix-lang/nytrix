@@ -238,9 +238,9 @@ fn _rebuild_hud_cache(int font, dict r, any scene, f64 update, f64 world, f64 ui
    ]
    if is_dict(scene) || gpu_parts > 0 || dyn_parts > 0 || culled_parts > 0 {
       spec = spec.append([
-         "Scene  GPU " + to_str(gpu_parts) + "  Dyn " + to_str(dyn_parts) + "  Cull " + to_str(culled_parts) + "   Host " + _ms1(r.get("begin_ms", 0.0)) + "+" + _ms1(r.get("end_ms", 0.0)) + " ms",
-         _c_teal
-      ])
+            "Scene  GPU " + to_str(gpu_parts) + "  Dyn " + to_str(dyn_parts) + "  Cull " + to_str(culled_parts) + "   Host " + _ms1(r.get("begin_ms", 0.0)) + "+" + _ms1(r.get("end_ms", 0.0)) + " ms",
+            _c_teal
+         ])
    }
    if last_input_ms >= 0.0 {
       spec = spec.append(["Event->Present  " + _ms(last_input_ms) + " ms", _c_amber])
@@ -248,10 +248,10 @@ fn _rebuild_hud_cache(int font, dict r, any scene, f64 update, f64 world, f64 ui
    if is_dict(scene) && scene.contains("physics") {
       def psim = scene.get("physics")
       spec = spec.append([
-         "Physics " + _ms(psim.get("ms", 0.0)) + " ms   Contacts " + to_str(psim.get("contacts", 0)) +
-         "   Awake " + to_str(psim.get("active", 0)) + "/" + to_str(psim.get("sleeping", 0)),
-         _c_cyan
-      ])
+            "Physics " + _ms(psim.get("ms", 0.0)) + " ms   Contacts " + to_str(psim.get("contacts", 0)) +
+            "   Awake " + to_str(psim.get("active", 0)) + "/" + to_str(psim.get("sleeping", 0)),
+            _c_cyan
+         ])
    }
    def n = min(spec.len, max_rows)
    def text_max_w = max(80.0, w - 24.0)

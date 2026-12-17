@@ -45,6 +45,7 @@ fn init_effects(bool demo=false) {
 }
 
 fn panel_visible() bool { _panel }
+
 fn toggle_panel() { _panel = !_panel }
 
 fn backdrop(dict p, f64 w, f64 h, f64 top) {

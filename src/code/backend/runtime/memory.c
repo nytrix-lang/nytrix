@@ -517,7 +517,7 @@ typedef struct ny_rc_entry {
 #define NY_RC_BUCKETS 4096u
 static atomic_flag g_rc_lock = ATOMIC_FLAG_INIT;
 static ny_rc_entry_t *g_rc_table[NY_RC_BUCKETS] = {0};
-static int g_rc_enabled = -1;
+int g_rc_enabled = -1;
 
 void rt_rc_set_enabled(int enabled) { g_rc_enabled = enabled != 0; }
 
@@ -655,7 +655,7 @@ typedef struct {
 
 static pthread_mutex_t g_sh_lock = PTHREAD_MUTEX_INITIALIZER;
 static sh_entry_t *g_sh_tab;
-static size_t g_sh_cap;
+size_t g_sh_cap;
 static size_t g_sh_used;
 static uintptr_t g_sh_quarantine[SH_QUARANTINE_MAX];
 static size_t g_sh_q_head, g_sh_q_len, g_sh_q_bytes;

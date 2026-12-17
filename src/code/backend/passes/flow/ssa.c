@@ -2,12 +2,14 @@
  * NYIR SSA builder: constructs static-single-assignment form from
  * lowered IR with dominance frontiers and phi-node insertion.
  */
+#include "code/backend/passes/flow/cfg_cache.h"
 #include "base/compat.h"
 #include "base/debug.h"
 #include "base/trace.h"
 #include "code/backend/core/nyr.h"
 #include "code/backend/passes/util.h"
 #include <limits.h>
+#include <stdatomic.h>
 #include <nyr/ir.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,14 +21,10 @@
 #define NYR_LABEL_MAP_STACK_CAP 128u
 
 typedef struct {
-  int64_t *keys;
-  size_t *values;
-  bool *used;
+  const int64_t *labels;
+  size_t *slots;
   size_t cap;
-  int64_t keys_s[NYR_LABEL_MAP_STACK_CAP];
-  size_t values_s[NYR_LABEL_MAP_STACK_CAP];
-  bool used_s[NYR_LABEL_MAP_STACK_CAP];
-  bool heap;
+  size_t slots_s[NYR_LABEL_MAP_STACK_CAP];
 } nyr_label_map_t;
 
 static size_t cfg_label_hash(int64_t label, size_t cap) {
@@ -40,88 +38,88 @@ static size_t cfg_label_hash(int64_t label, size_t cap) {
 }
 
 static void cfg_label_map_free(nyr_label_map_t *map) {
-  if (!map)
-    return;
-  if (map->heap) {
-    free(map->keys);
-    free(map->values);
-    free(map->used);
-  }
-  map->keys = NULL;
-  map->values = NULL;
-  map->used = NULL;
+  if (map->slots && map->slots != map->slots_s)
+    free(map->slots);
+  map->slots = NULL;
   map->cap = 0;
-  map->heap = false;
 }
 
-static bool cfg_label_map_init(nyr_label_map_t *map, size_t count) {
-  if (!map)
-    return false;
+static bool cfg_label_map_init(nyr_label_map_t *map, const int64_t *labels,
+                                size_t count) {
   if (count > SIZE_MAX / 2)
     return false;
-  size_t need = count * 2;
   size_t cap = 16;
-  while (cap < need) {
+  while (cap < count * 2) {
     if (cap > SIZE_MAX / 2)
       return false;
     cap *= 2;
   }
-  if (cap <= NYR_LABEL_MAP_STACK_CAP) {
-    map->keys = map->keys_s;
-    map->values = map->values_s;
-    map->used = map->used_s;
-    memset(map->used, 0, cap * sizeof(*map->used));
-    map->cap = cap;
-    map->heap = false;
-    return true;
-  }
-  if (cap > SIZE_MAX / sizeof(*map->keys) ||
-      cap > SIZE_MAX / sizeof(*map->values)) {
+  map->labels = labels;
+  map->slots = cap <= NYR_LABEL_MAP_STACK_CAP
+                   ? map->slots_s : ny_calloc_array(cap, sizeof(*map->slots));
+  if (!map->slots)
     return false;
-  }
-  map->keys = ny_calloc_array(cap, sizeof(*map->keys));
-  map->values = ny_calloc_array(cap, sizeof(*map->values));
-  map->used = ny_calloc_array(cap, sizeof(*map->used));
-  map->heap = true;
-  if (!map->keys || !map->values || !map->used) {
-    cfg_label_map_free(map);
-    return false;
-  }
+  if (map->slots == map->slots_s)
+    memset(map->slots, 0, cap * sizeof(*map->slots));
   map->cap = cap;
   return true;
 }
 
 static bool cfg_label_map_insert(nyr_label_map_t *map, int64_t label,
                                  size_t block) {
-  if (!map || map->cap == 0)
-    return false;
   size_t slot = cfg_label_hash(label, map->cap);
   for (size_t probe = 0; probe < map->cap; ++probe) {
-    if (!map->used[slot]) {
-      map->used[slot] = true;
-      map->keys[slot] = label;
-      map->values[slot] = block;
+    size_t entry = map->slots[slot];
+    if (!entry) {
+      map->slots[slot] = block + 1;
       return true;
     }
-    if (map->keys[slot] == label)
+    if (map->labels[entry - 1] == label)
       return false;
     slot = (slot + 1) & (map->cap - 1);
   }
   return false;
 }
 
-static int cfg_label_map_find(const nyr_label_map_t *map, int64_t label) {
-  if (!map || map->cap == 0)
-    return -1;
-  size_t slot = cfg_label_hash(label, map->cap);
-  for (size_t probe = 0; probe < map->cap; ++probe) {
-    if (!map->used[slot])
-      return -1;
-    if (map->keys[slot] == label)
-      return map->values[slot] <= INT_MAX ? (int)map->values[slot] : -1;
-    slot = (slot + 1) & (map->cap - 1);
+static size_t cfg_label_lookup(const int64_t *labels, const size_t *slots,
+                               size_t cap, int64_t label) {
+  size_t slot = cfg_label_hash(label, cap);
+  for (size_t probe = 0; probe < cap; ++probe) {
+    size_t entry = slots[slot];
+    if (!entry)
+      return SIZE_MAX;
+    if (labels[entry - 1] == label)
+      return entry - 1;
+    slot = (slot + 1) & (cap - 1);
   }
-  return -1;
+  return SIZE_MAX;
+}
+
+static int cfg_label_map_find(const nyr_label_map_t *map, int64_t label) {
+  size_t b = cfg_label_lookup(map->labels, map->slots, map->cap, label);
+  return b <= INT_MAX ? (int)b : -1;
+}
+
+bool nyr_cfg_block_for_label(const nyr_cfg_t *cfg, int64_t label,
+                             size_t *out_block) {
+  if (!cfg)
+    return false;
+  if (label >= 0 && cfg->label_capacity) {
+    size_t b = cfg_label_lookup(cfg->block_label, cfg->label_slots,
+                                cfg->label_capacity, label);
+    if (b == SIZE_MAX)
+      return false;
+    if (out_block)
+      *out_block = b;
+    return true;
+  }
+  for (size_t b = 0; b < cfg->block_count; ++b)
+    if (cfg->block_label[b] == label) {
+      if (out_block)
+        *out_block = b;
+      return true;
+    }
+  return false;
 }
 
 static bool cfg_add_successor(size_t *successors, size_t *counts, size_t stride,
@@ -151,11 +149,13 @@ static bool cfg_slab_add(size_t *total, size_t count, size_t elem_size) {
 }
 
 static bool cfg_alloc_slab(nyr_cfg_t *cfg, size_t blocks, size_t n,
-                           size_t edge_count, bool need_dominance) {
+                           size_t edge_count, bool need_dominance,
+                           size_t label_capacity) {
   size_t total = 0;
   if (!cfg_slab_add(&total, blocks, sizeof(*cfg->block_start)) ||
       !cfg_slab_add(&total, blocks, sizeof(*cfg->block_end)) ||
       !cfg_slab_add(&total, blocks, sizeof(*cfg->block_label)) ||
+      !cfg_slab_add(&total, label_capacity, sizeof(*cfg->label_slots)) ||
       !cfg_slab_add(&total, n, sizeof(*cfg->inst_block)) ||
       !cfg_slab_add(&total, blocks + 1u, sizeof(*cfg->succ_offsets)) ||
       !cfg_slab_add(&total, blocks + 1u, sizeof(*cfg->pred_offsets)) ||
@@ -174,7 +174,12 @@ static bool cfg_alloc_slab(nyr_cfg_t *cfg, size_t blocks, size_t n,
       !cfg_slab_add(&total, edge_count, sizeof(*cfg->backedge_edges)))
     return false;
 
-  char *slab = calloc(1, total ? total : 1);
+  /*
+   * Builders overwrite the structural arrays in full. Only initialize the
+   * analysis bits that are read before being assigned (unreachable blocks).
+   * In particular, inst_block can be much larger than the graph itself.
+   */
+  char *slab = malloc(total ? total : 1);
   if (!slab)
     return false;
   char *p = slab;
@@ -185,6 +190,11 @@ static bool cfg_alloc_slab(nyr_cfg_t *cfg, size_t blocks, size_t n,
   p += blocks * sizeof(*cfg->block_end);
   cfg->block_label = (int64_t *)p;
   p += blocks * sizeof(*cfg->block_label);
+  if (label_capacity) {
+    cfg->label_slots = (size_t *)p;
+    cfg->label_capacity = label_capacity;
+    p += label_capacity * sizeof(*cfg->label_slots);
+  }
   if (n) {
     cfg->inst_block = (size_t *)p;
     p += n * sizeof(*cfg->inst_block);
@@ -213,6 +223,11 @@ static bool cfg_alloc_slab(nyr_cfg_t *cfg, size_t blocks, size_t n,
     p += blocks * sizeof(*cfg->dom_tout);
   }
   cfg->reachable = (bool *)p;
+  memset(cfg->reachable, 0, blocks * sizeof(*cfg->reachable));
+  if (need_dominance) {
+    memset(cfg->dom_tin, 0, blocks * sizeof(*cfg->dom_tin));
+    memset(cfg->dom_tout, 0, blocks * sizeof(*cfg->dom_tout));
+  }
   p += blocks * sizeof(*cfg->reachable);
   if (need_dominance && edge_count)
     cfg->backedge_edges = (bool *)p;
@@ -229,32 +244,31 @@ void nyr_cfg_free(nyr_cfg_t *cfg) {
 }
 
 static bool nyr_cfg_reverse_postorder_into(const nyr_cfg_t *cfg,
-                                           size_t *rpo_out, size_t *out_len) {
+                                           size_t *rpo_out, size_t *out_len,
+                                           bool *reachable) {
   size_t count = cfg->block_count;
   bool seen_s[256];
-  size_t stack_s[256], next_succ_s[256], post_s[256];
+  size_t stack_s[256], next_succ_s[256];
   bool heap = count > 256;
-  bool *seen = heap ? ny_calloc_array(count, sizeof(*seen)) : seen_s;
+  bool *seen = reachable ? reachable :
+      (heap ? ny_calloc_array(count, sizeof(*seen)) : seen_s);
   size_t *stack = heap ? ny_malloc_array(count, sizeof(*stack)) : stack_s;
   size_t *next_succ =
-      heap ? ny_calloc_array(count, sizeof(*next_succ)) : next_succ_s;
-  size_t *post = heap ? ny_malloc_array(count, sizeof(*post)) : post_s;
-  if (!heap) {
+      heap ? ny_malloc_array(count, sizeof(*next_succ)) : next_succ_s;
+  if (!heap && !reachable)
     memset(seen_s, 0, count * sizeof(*seen_s));
-    memset(next_succ_s, 0, count * sizeof(*next_succ_s));
-  }
-  if (!seen || !stack || !next_succ || !post) {
+  if (!seen || !stack || !next_succ) {
     if (heap) {
-      free(seen);
+      if (!reachable) free(seen);
       free(stack);
       free(next_succ);
-      free(post);
     }
     return false;
   }
   size_t depth = 0;
   size_t post_len = 0;
   stack[depth++] = 0;
+  next_succ[0] = 0;
   seen[0] = true;
   while (depth > 0) {
     size_t block = stack[depth - 1];
@@ -271,16 +285,19 @@ static bool nyr_cfg_reverse_postorder_into(const nyr_cfg_t *cfg,
       }
       continue;
     }
-    post[post_len++] = block;
+    rpo_out[count - 1 - post_len++] = block;
     --depth;
   }
-  for (size_t i = 0; i < post_len; ++i)
-    rpo_out[i] = post[post_len - 1 - i];
+  /*
+   * Write RPO directly from the end. Only a graph with unreachable blocks
+   * needs a final move, and no separate postorder array is necessary.
+   */
+  if (post_len != count)
+    memmove(rpo_out, rpo_out + count - post_len, post_len * sizeof(*rpo_out));
   if (heap) {
-    free(seen);
+    if (!reachable) free(seen);
     free(stack);
     free(next_succ);
-    free(post);
   }
   *out_len = post_len;
   return true;
@@ -298,7 +315,7 @@ bool nyr_cfg_reverse_postorder(const nyr_cfg_t *cfg, size_t **out_blocks,
   if (!rpo)
     return false;
   size_t post_len = 0;
-  if (!nyr_cfg_reverse_postorder_into(cfg, rpo, &post_len)) {
+  if (!nyr_cfg_reverse_postorder_into(cfg, rpo, &post_len, NULL)) {
     free(rpo);
     return false;
   }
@@ -367,15 +384,22 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
       if (target_label == lbl)
         edge_count = 1;
     }
-    if (!cfg_alloc_slab(cfg, 1, n, edge_count, need_dominance))
+    if (!cfg_alloc_slab(cfg, 1, n, edge_count, need_dominance, 0))
       return false;
     cfg->block_count = 1;
     cfg->block_start[0] = 0;
     cfg->block_end[0] = n;
     cfg->block_label[0] = lbl;
     cfg->reachable[0] = true;
+    memset(cfg->inst_block, 0, n * sizeof(*cfg->inst_block));
+    cfg->succ_offsets[0] = cfg->pred_offsets[0] = 0;
     cfg->succ_offsets[1] = edge_count;
     cfg->pred_offsets[1] = edge_count;
+    if (edge_count) {
+      cfg->succ_blocks[0] = cfg->pred_blocks[0] = 0;
+      if (need_dominance)
+        cfg->backedge_edges[0] = false; /* preserve single-block CFG convention */
+    }
     if (need_dominance) {
       cfg->idom[0] = -1;
       cfg->dom_tin[0] = 1;
@@ -426,7 +450,7 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
   if (boundary_heap)
     free(boundary);
   nyr_label_map_t labels = {0};
-  if (!cfg_label_map_init(&labels, blocks)) {
+  if (!cfg_label_map_init(&labels, bl, blocks)) {
     if (blk_heap) {
       free(bs);
       free(be);
@@ -465,13 +489,12 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
   size_t successors_s[512], successor_counts_s[256];
   bool succ_heap = blocks > 256 || successor_stride != 2;
   size_t *successors =
-      succ_heap ? ny_calloc_array(successor_cap, sizeof(*successors))
+      succ_heap ? ny_malloc_array(successor_cap, sizeof(*successors))
                 : successors_s;
   size_t *successor_counts =
       succ_heap ? ny_calloc_array(blocks, sizeof(*successor_counts))
                 : successor_counts_s;
   if (!succ_heap) {
-    memset(successors_s, 0, successor_cap * sizeof(*successors_s));
     memset(successor_counts_s, 0, blocks * sizeof(*successor_counts_s));
   }
   if (!successors || !successor_counts) {
@@ -497,8 +520,8 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
        * Successors are the label addresses that this function can produce.
        * A C computed goto to an address from another function is undefined.
        */
-      for (size_t target = 0; target < n; ++target) {
-        const nyr_inst_t *label = &f->data[target];
+      for (size_t target = 0; target < blocks; ++target) {
+        const nyr_inst_t *label = &f->data[bs[target]];
         if (label->op != NYIR_LABEL ||
             !(label->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN))
           continue;
@@ -585,7 +608,6 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
       }
     }
   }
-  cfg_label_map_free(&labels);
   for (size_t from = 0; from < blocks; ++from) {
     so[from + 1] = successor_counts[from];
     for (size_t i = 0; i < successor_counts[from]; ++i)
@@ -596,7 +618,14 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
     po[block + 1] += po[block];
   }
   size_t edge_count = so[blocks];
-  if (!cfg_alloc_slab(cfg, blocks, n, edge_count, need_dominance)) {
+  /*
+   * Small CFGs are cheaper to search linearly. Larger ones retain the
+   * already-built hash index, without another allocation or rehash.
+   */
+  size_t label_capacity = blocks > 8 ? labels.cap : 0;
+  if (!cfg_alloc_slab(cfg, blocks, n, edge_count, need_dominance,
+                      label_capacity)) {
+    cfg_label_map_free(&labels);
     if (succ_heap) {
       free(successors);
       free(successor_counts);
@@ -614,6 +643,10 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
   memcpy(cfg->block_start, bs, blocks * sizeof(*bs));
   memcpy(cfg->block_end, be, blocks * sizeof(*be));
   memcpy(cfg->block_label, bl, blocks * sizeof(*bl));
+  if (label_capacity)
+    memcpy(cfg->label_slots, labels.slots,
+           label_capacity * sizeof(*labels.slots));
+  cfg_label_map_free(&labels);
   memcpy(cfg->succ_offsets, so, (blocks + 1u) * sizeof(*so));
   memcpy(cfg->pred_offsets, po, (blocks + 1u) * sizeof(*po));
   if (blk_heap) {
@@ -650,31 +683,32 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
     free(successor_counts);
     free(pred_next);
   }
-  size_t reach_work_s[256];
-  size_t *reach_work =
-      succ_heap ? ny_malloc_array(blocks, sizeof(*reach_work)) : reach_work_s;
-  if (!reach_work) {
-    nyr_cfg_free(cfg);
-    return false;
-  }
-  size_t reach_len = 0;
-  cfg->reachable[0] = true;
-  reach_work[reach_len++] = 0;
-  for (size_t i = 0; i < reach_len; ++i) {
-    size_t from = reach_work[i];
-    for (size_t edge = cfg->succ_offsets[from];
-         edge < cfg->succ_offsets[from + 1]; ++edge) {
-      size_t to = cfg->succ_blocks[edge];
-      if (!cfg->reachable[to]) {
-        cfg->reachable[to] = true;
-        reach_work[reach_len++] = to;
+  if (!need_dominance) {
+    size_t reach_work_s[256];
+    size_t *reach_work =
+        succ_heap ? ny_malloc_array(blocks, sizeof(*reach_work)) : reach_work_s;
+    if (!reach_work) {
+      nyr_cfg_free(cfg);
+      return false;
+    }
+    size_t reach_len = 0;
+    cfg->reachable[0] = true;
+    reach_work[reach_len++] = 0;
+    for (size_t i = 0; i < reach_len; ++i) {
+      size_t from = reach_work[i];
+      for (size_t edge = cfg->succ_offsets[from];
+           edge < cfg->succ_offsets[from + 1]; ++edge) {
+        size_t to = cfg->succ_blocks[edge];
+        if (!cfg->reachable[to]) {
+          cfg->reachable[to] = true;
+          reach_work[reach_len++] = to;
+        }
       }
     }
-  }
-  if (succ_heap)
-    free(reach_work);
-  if (!need_dominance)
+    if (succ_heap)
+      free(reach_work);
     return true;
+  }
   /*
    * Solve immediate dominators in reverse postorder by intersecting ancestor
    * chains (Cooper-Harvey-Kennedy), then compute O(B) Euler-tour timestamps
@@ -690,7 +724,7 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
                              : rpo_position_s;
   size_t rpo_len = 0;
   if (!rpo_blocks || !rpo_position ||
-      !nyr_cfg_reverse_postorder_into(cfg, rpo_blocks, &rpo_len)) {
+      !nyr_cfg_reverse_postorder_into(cfg, rpo_blocks, &rpo_len, cfg->reachable)) {
     if (succ_heap) {
       free(rpo_position);
       free(rpo_blocks);
@@ -700,6 +734,9 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
   }
   for (b = 0; b < blocks; ++b)
     cfg->idom[b] = -1;
+  /*
+   * The RPO walk also populated reachable.
+   */
   for (size_t order = 0; order < rpo_len; ++order)
     rpo_position[rpo_blocks[order]] = order;
   cfg->idom[0] = 0;
@@ -834,15 +871,182 @@ static bool nyr_cfg_build_frontiers(nyr_cfg_t *cfg) {
   return true;
 }
 
+/*
+ * Optimizer-scoped, thread-local cache. The IR still permits direct writes,
+ * so a generation alone cannot establish validity. Compare the exact fields
+ * read by cfg_build_impl; ordinary non-control operands are irrelevant.
+ * Callers receive their own slab: passes may edit reachability/labels and
+ * lazily allocate frontiers, without changing the saved graph.
+ */
+
+typedef struct {
+  int64_t argument;
+  unsigned char kind;
+} cfg_key_inst_t;
+
+typedef struct {
+  const nyr_func_t *function;
+  size_t len, capacity;
+  cfg_key_inst_t *key;
+  nyr_cfg_t graph;
+} cfg_cache_entry_t;
+
+static _Thread_local struct {
+  unsigned depth;
+  bool enabled, profile;
+  cfg_cache_entry_t entry[2];
+} cfg_cache;
+static _Atomic uint64_t cfg_hits, cfg_misses, cfg_uncached;
+static atomic_flag cfg_profile_registered = ATOMIC_FLAG_INIT;
+
+static void cfg_profile_report(void) {
+  fprintf(stderr, "NYPROFILE analysis=cfg hits=%llu misses=%llu uncached=%llu\n",
+          (unsigned long long)atomic_load_explicit(&cfg_hits, memory_order_relaxed),
+          (unsigned long long)atomic_load_explicit(&cfg_misses, memory_order_relaxed),
+          (unsigned long long)atomic_load_explicit(&cfg_uncached, memory_order_relaxed));
+}
+
+void nyr_cfg_cache_begin(void) {
+  if (cfg_cache.depth++)
+    return;
+  /*
+   * Experimental until exact validation + slab copying consistently beats
+   * rebuilding. No caching overhead is required on the normal route.
+   */
+  const char *on = getenv("NYTRIX_CFG_CACHE");
+  cfg_cache.enabled = on && strcmp(on, "1") == 0;
+  const char *profile = getenv("NYTRIX_PROFILE_COMPILER_PASSES");
+  cfg_cache.profile = profile && *profile && strcmp(profile, "0") != 0;
+  if (cfg_cache.profile && !atomic_flag_test_and_set_explicit(
+                              &cfg_profile_registered, memory_order_relaxed))
+    atexit(cfg_profile_report);
+}
+
+void nyr_cfg_cache_end(void) {
+  if (!cfg_cache.depth || --cfg_cache.depth)
+    return;
+  for (size_t i = 0; i < 2; ++i) {
+    cfg_cache_entry_t *entry = &cfg_cache.entry[i];
+    nyr_cfg_free(&entry->graph);
+    free(entry->key);
+    *entry = (cfg_cache_entry_t){0};
+  }
+  cfg_cache.enabled = cfg_cache.profile = false;
+}
+
+static inline unsigned char cfg_key_kind(const nyr_inst_t *in) {
+  switch (in->op) {
+  case NYIR_NOP: return 1;
+  case NYIR_LABEL: return (in->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN) ? 3 : 2;
+  case NYIR_BR: return 4;
+  case NYIR_BR_IF: return 5;
+  case NYIR_BR_INDIRECT: return 6;
+  case NYIR_RET: return 7;
+  case NYIR_INLINE_ASM:
+    return (in->imm == -14 || in->imm == -82 || in->imm == -83) ? 8 : 0;
+  default: return 0;
+  }
+}
+
+static inline int64_t cfg_key_argument(const nyr_inst_t *in, unsigned char kind) {
+  if (kind >= 2 && kind <= 5)
+    return in->imm;
+  return kind == 8 ? in->c : 0;
+}
+
+static bool cfg_cache_matches(const cfg_cache_entry_t *entry,
+                              const nyr_func_t *f) {
+  if (entry->function != f || entry->len != f->len || !entry->graph.slab)
+    return false;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    unsigned char kind = cfg_key_kind(in);
+    if (kind != entry->key[i].kind ||
+        (kind >= 2 && cfg_key_argument(in, kind) != entry->key[i].argument))
+      return false;
+  }
+  return true;
+}
+
+/*
+ * The canonical builder owns one slab containing every eager analysis array.
+ * Copy and rebase its pointers, not the lazily derived bitsets.
+ */
+static bool cfg_copy_eager(const nyr_cfg_t *from, nyr_cfg_t *to) {
+  if (!from->slab || !from->block_count || from->dominators || from->frontiers)
+    return false;
+  const char *base = from->slab;
+  const char *end = from->backedge_edges
+      ? (const char *)(from->backedge_edges + from->succ_offsets[from->block_count])
+      : (const char *)(from->reachable + from->block_count);
+  size_t bytes = (size_t)(end - base);
+  char *copy = malloc(bytes);
+  if (!copy)
+    return false;
+  memcpy(copy, base, bytes);
+  nyr_cfg_free(to);
+  *to = *from;
+  to->slab = copy;
+#define REBASE(field) do { if (from->field) to->field = (void *)(copy + ((const char *)from->field - base)); } while (0)
+  REBASE(block_start); REBASE(block_end); REBASE(block_label);
+  REBASE(inst_block); REBASE(succ_offsets); REBASE(succ_blocks);
+  REBASE(pred_offsets); REBASE(pred_blocks); REBASE(reachable);
+  REBASE(backedge_edges); REBASE(idom); REBASE(dom_tin); REBASE(dom_tout);
+  REBASE(label_slots);
+#undef REBASE
+  return true;
+}
+
+static bool cfg_build_cached(const nyr_func_t *f, nyr_cfg_t *cfg,
+                             bool dominance) {
+  /*
+   * Bound cache overhead for tiny bodies and extreme generated IR.
+   */
+  if (!cfg_cache.enabled || !f || !cfg || f->len < 128 || f->len > 65536) {
+    if (cfg_cache.profile)
+      atomic_fetch_add_explicit(&cfg_uncached, 1, memory_order_relaxed);
+    return nyr_cfg_build_impl(f, cfg, dominance);
+  }
+  cfg_cache_entry_t *entry = &cfg_cache.entry[dominance ? 1 : 0];
+  if (cfg_cache_matches(entry, f) && cfg_copy_eager(&entry->graph, cfg)) {
+    if (cfg_cache.profile)
+      atomic_fetch_add_explicit(&cfg_hits, 1, memory_order_relaxed);
+    return true;
+  }
+  if (cfg_cache.profile)
+    atomic_fetch_add_explicit(&cfg_misses, 1, memory_order_relaxed);
+  if (!nyr_cfg_build_impl(f, cfg, dominance))
+    return false;
+  if (cfg->block_count < 8)
+    return true;
+  if (entry->capacity < f->len) {
+    cfg_key_inst_t *key = realloc(entry->key, f->len * sizeof(*key));
+    if (!key)
+      return true;
+    entry->key = key;
+    entry->capacity = f->len;
+  }
+  if (!cfg_copy_eager(cfg, &entry->graph))
+    return true;
+  for (size_t i = 0; i < f->len; ++i) {
+    unsigned char kind = cfg_key_kind(&f->data[i]);
+    entry->key[i].kind = kind;
+    entry->key[i].argument = cfg_key_argument(&f->data[i], kind);
+  }
+  entry->function = f;
+  entry->len = f->len;
+  return true;
+}
+
 bool nyr_cfg_build(const nyr_func_t *f, nyr_cfg_t *cfg) {
-  return nyr_cfg_build_impl(f, cfg, true);
+  return cfg_build_cached(f, cfg, true);
 }
 
 bool nyr_cfg_build_topology(const nyr_func_t *f, nyr_cfg_t *cfg) {
-  return nyr_cfg_build_impl(f, cfg, false);
+  return cfg_build_cached(f, cfg, false);
 }
 
-bool nyr_prune_phis(nyr_func_t *f) {
+bool nyr_prune_phis_with_cfg(nyr_func_t *f, const nyr_cfg_t *borrowed) {
   if (!f)
     return false;
   bool has_phi = false;
@@ -859,7 +1063,9 @@ bool nyr_prune_phis(nyr_func_t *f) {
    * dominators and frontiers here repeats expensive work that this pass never
    * queries, especially on generated CFGs with many join blocks.
    */
-  if (!nyr_cfg_build_topology(f, &cfg))
+  if (borrowed)
+    cfg = *borrowed;
+  else if (!nyr_cfg_build_topology(f, &cfg))
     return false;
   for (size_t i = 0; i < f->len; ++i) {
     nyr_inst_t *phi = &f->data[i];
@@ -884,7 +1090,8 @@ bool nyr_prune_phis(nyr_func_t *f) {
         phi->phi_incoming[out++] = phi->phi_incoming[k];
     }
     if (out == 0) {
-      nyr_cfg_free(&cfg);
+      if (!borrowed)
+        nyr_cfg_free(&cfg);
       return false;
     }
     /*
@@ -898,8 +1105,13 @@ bool nyr_prune_phis(nyr_func_t *f) {
     }
     phi->phi_incoming_len = out;
   }
-  nyr_cfg_free(&cfg);
+  if (!borrowed)
+    nyr_cfg_free(&cfg);
   return true;
+}
+
+bool nyr_prune_phis(nyr_func_t *f) {
+  return nyr_prune_phis_with_cfg(f, NULL);
 }
 
 bool nyr_cfg_dominates(const nyr_cfg_t *cfg, size_t dominator, size_t block) {
@@ -934,7 +1146,9 @@ bool nyr_cfg_natural_loop_blocks(const nyr_cfg_t *cfg, size_t latch,
       !nyr_cfg_is_backedge(cfg, latch, header))
     return false;
   memset(member, 0, cfg->block_count * sizeof(*member));
-  size_t *work = ny_malloc_array(cfg->block_count, sizeof(*work));
+  size_t small_work[256];
+  size_t *work = cfg->block_count <= 256 ? small_work :
+      ny_malloc_array(cfg->block_count, sizeof(*work));
   if (!work)
     return false;
   size_t len = 0;
@@ -955,7 +1169,8 @@ bool nyr_cfg_natural_loop_blocks(const nyr_cfg_t *cfg, size_t latch,
         work[len++] = pred;
     }
   }
-  free(work);
+  if (work != small_work)
+    free(work);
   return true;
 }
 
@@ -2037,6 +2252,7 @@ bool nyr_memory_ssa_forward(nyr_func_t *f) {
           cfg.block_end[bb]++;
       }
       cfg.block_label[b] = label_id;
+      cfg.label_capacity = 0;
     }
   }
 

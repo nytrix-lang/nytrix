@@ -229,7 +229,7 @@ static unsigned char *nir_call_arg_values(const nyr_func_t *f) {
  * lets copy propagation collapse redundant `[abi=i64-raw]` mov noise after
  * mem2reg without weakening ownership contracts on dynamic/object values.
  */
-static nyr_scalar_class_t *nir_value_classes(nyr_func_t *f) {
+static nyr_scalar_class_t *nir_value_classes(nyr_func_t *f, bool *mutated) {
   if (!f || f->next_value <= 0)
     return NULL;
   nyr_scalar_class_t *vclass = calloc((size_t)f->next_value, sizeof(*vclass));
@@ -275,6 +275,7 @@ static nyr_scalar_class_t *nir_value_classes(nyr_func_t *f) {
       if (valid && joined != NYIR_SCALAR_UNKNOWN) {
         vclass[in->dst] = joined;
         in->scalar_class = joined;
+        if (mutated) *mutated = true;
         changed = true;
       }
     }
@@ -282,23 +283,28 @@ static nyr_scalar_class_t *nir_value_classes(nyr_func_t *f) {
   return vclass;
 }
 
-static void nir_call_refresh_argument_ownership(nyr_func_t *f, nyr_inst_t *in,
+static bool nir_call_refresh_argument_ownership(nyr_func_t *f, nyr_inst_t *in,
                                                 const int *defs) {
   if (!f || !in || in->op != NYIR_CALL || !defs)
-    return;
+    return false;
   int args[NYIR_CALL_MAX_ARGS];
   int argc = 0;
   if (!nyr_call_args(in, f->next_value, args, NYIR_CALL_MAX_ARGS, &argc, NULL,
                      0))
-    return;
+    return false;
+  bool changed = false;
   for (int i = 0; i < argc; ++i) {
     int value = args[i];
     if (value < 0 || value >= f->next_value || defs[value] < 0)
       continue;
     uint8_t ownership = f->data[(size_t)defs[value]].semantic_ownership;
-    if (ownership != NY_SEM_OWN_UNKNOWN)
+    if (ownership != NY_SEM_OWN_UNKNOWN &&
+        ownership != nyr_call_arg_ownership_get(in, (size_t)i)) {
       nyr_call_arg_ownership_set(in, (size_t)i, ownership);
+      changed = true;
+    }
   }
+  return changed;
 }
 
 static int nir_alias_for_use(const int *alias, const size_t *alias_blk,
@@ -332,7 +338,7 @@ static int nir_alias_for_use(const int *alias, const size_t *alias_blk,
  */
 static bool copy_prop_cfg(nyr_func_t *f) {
   int *defs = nyr_build_defs(f);
-  nyr_scalar_class_t *vclass = nir_value_classes(f);
+  nyr_scalar_class_t *vclass = nir_value_classes(f, NULL);
   unsigned char *call_used = nir_call_arg_values(f);
   unsigned char *addr_only = nir_addr_only_values(f);
   nyr_cfg_t cfg = {0};
@@ -558,9 +564,42 @@ static bool copy_prop_cfg(nyr_func_t *f) {
   return true;
 }
 
-bool nyr_copy_prop(nyr_func_t *f) {
+bool nyr_copy_prop_with_changes(nyr_func_t *f, bool *changed) {
+  *changed = false;
   if (!f || f->next_value <= 0)
     return true;
+  /*
+   * With no COPY, every alias is the identity. The old path still performed
+   * two useful metadata operations: scalar-class inference for PHIs and
+   * argument ownership repair for calls. Preserve those without building
+   * CFG, dominance, alias, address-only or call-use maps.
+   */
+  bool has_copy = false, has_phi = false, has_call = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_COPY) { has_copy = true; break; }
+    has_phi |= in->op == NYIR_PHI && in->scalar_class == NYIR_SCALAR_UNKNOWN;
+    has_call |= in->op == NYIR_CALL;
+  }
+  if (!has_copy) {
+    int *defs = has_call ? nyr_build_defs(f) : NULL;
+    if (has_call && !defs) return false;
+    if (has_phi) {
+      nyr_scalar_class_t *classes = nir_value_classes(f, changed);
+      if (!classes) { free(defs); return false; }
+      free(classes);
+    }
+    if (has_call)
+      for (size_t i = 0; i < f->len; ++i)
+        if (f->data[i].op == NYIR_CALL)
+          *changed |= nir_call_refresh_argument_ownership(f, &f->data[i], defs);
+    free(defs);
+    return true;
+  }
+  /*
+   * Conservatively invalidate until every copy rewrite is audited.
+   */
+  *changed = true;
   /*
    * The linear alias map below is sound only for straight-line NYIR; for
    * control flow the dominator-checked walk above keeps every rewrite on a
@@ -571,7 +610,7 @@ bool nyr_copy_prop(nyr_func_t *f) {
   size_t nv = (size_t)f->next_value;
   int stk_alias[256];
   int *alias = nv <= 256 ? stk_alias : (int *)malloc(nv * sizeof(int));
-  nyr_scalar_class_t *vclass = nir_value_classes(f);
+  nyr_scalar_class_t *vclass = nir_value_classes(f, NULL);
   unsigned char *call_used = nir_call_arg_values(f);
   int *defs = nyr_build_defs(f);
   unsigned char *addr_only = nir_addr_only_values(f);
@@ -636,4 +675,9 @@ bool nyr_copy_prop(nyr_func_t *f) {
   free(defs);
   free(addr_only);
   return true;
+}
+
+bool nyr_copy_prop(nyr_func_t *f) {
+  bool changed;
+  return nyr_copy_prop_with_changes(f, &changed);
 }

@@ -2,7 +2,7 @@
 ;; Asset catalog indexing, filtering, and grid data for UI asset browsers.
 ;; References:
 ;; - core.os.ui.assets
-module core.os.ui.assets.catalog(catalog_filter_key, catalog_pick_cache, catalog_row_id, catalog_filter, scene_part_count, hierarchy_node_label, hierarchy_node_detail, indent_prefix, virtual_row_range, asset_grid_cols, asset_grid_usable_w, asset_tile_h, asset_grid_content_h, asset_grid_fit_h, asset_grid_view_h, format_name_list, asset_icon_name, asset_detail, asset_dirs_from_env, first_gltf_in_dir, gltf_catalog_make, gltf_catalog_roots, gltf_catalog_scan, gltf_catalog_ensure, gltf_catalog_resolve, gltf_catalog_names)
+module core.os.ui.assets.catalog(gltf_drop_target, catalog_filter_key, catalog_pick_cache, catalog_row_id, catalog_filter, scene_part_count, hierarchy_node_label, hierarchy_node_detail, indent_prefix, virtual_row_range, asset_grid_cols, asset_grid_usable_w, asset_tile_h, asset_grid_content_h, asset_grid_fit_h, asset_grid_view_h, format_name_list, asset_icon_name, asset_detail, asset_dirs_from_env, first_gltf_in_dir, gltf_catalog_make, gltf_catalog_roots, gltf_catalog_scan, gltf_catalog_ensure, gltf_catalog_resolve, gltf_catalog_names)
 use core
 use core.str as str
 use core.math (clamp)
@@ -434,6 +434,21 @@ fn _catalog_store(dict catalog, str raw, str path, any mu=0) str {
    catalog["cache"] = cache
    if mu { mutex_unlock(mu) }
    path
+}
+
+fn gltf_drop_target(any data) str {
+   "Pick the first local glTF file from a normalized drop. A folder opens Files when no model was supplied."
+   if !is_dict(data) { return "" }
+   def paths=data.get("paths",[])
+   if !is_list(paths) { return "" }
+   mut folder=""
+   for p in paths {
+      if !is_str(p) || !ospath.is_abs(p) || str.str_contains(p,"://") { continue }
+      def ext=str.lower(ospath.extname(p))
+      if (ext==".gltf" || ext==".glb") && osfs.is_file(p) { return p }
+      if folder=="" && osfs.is_dir(p) { folder=p }
+   }
+   folder
 }
 
 fn gltf_catalog_resolve(dict catalog, any spec) str {

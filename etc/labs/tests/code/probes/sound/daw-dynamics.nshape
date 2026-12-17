@@ -1,0 +1,51 @@
+shape daw_dynamics {
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "DYNAMICS-OK"
+  source ny <<'NY'
+use core
+use core.os.sound.daw.dynamics as dyn
+use core.tbuf (f64buf_load as gf)
+
+fn mag(f64 x) f64 { x<0.0 ? -x : x }
+fn check(ptr e,f64 rate) {
+   memset(e,0,2048)
+   mut a,b,c=0.0,0.0,0.0
+   mut input,output,overs=0.0,0.0,0.0
+   mut i=0
+   def int before=__runtime_alloc_count()
+   while i<32000 {
+      def raw=__flt_sin(6.28318530718*float(i)*1100.0/rate)
+      def sample=i<16000 ? raw*0.0001 : raw
+      dyn.compress(e,0,sample,-sample,0.2,0.6,rate)
+      def filtered=gf(e,8)
+      if i>=8000 && i<16000 { input+=sample*sample output+=filtered*filtered }
+      if i>24000 { overs+=filtered*filtered }
+      def x=i%4<2 ? -0.78 : 0.78
+      dyn.limit(e,96,x,x*0.5,0.8,0.5,rate)
+      def d=gf(e,104)
+      if mag(d)>0.800001 || mag(gf(e,105)*2.0-d)>0.000001 { panic("ceiling or stereo link") }
+      if mag((-a+9.0*b+9.0*c-d)/16.0)>0.800001 || mag((-7.0*a+105.0*b+35.0*c-5.0*d)/128.0)>0.800001 ||
+      mag((-5.0*a+35.0*b+105.0*c-7.0*d)/128.0)>0.800001 { panic("intersample peak") }
+      if i<3 && d!=0.0 { panic("lookahead") }
+      a=b b=c c=d
+      i+=1
+   }
+   def int count=__runtime_alloc_count()-before
+   assert(count==0,"allocation-free dynamics")
+   assert(output/input>0.996 && output/input<1.004,"flat crossover sum below threshold")
+   assert(overs>2.0 && overs<1500.0,"gain reduction")
+   assert(mag(c)>0.55 && mag(c)<0.78,"intersample overshoot detected below sample ceiling")
+}
+def e=malloc(2048)
+check(e,44100.0)
+check(e,48000.0)
+check(e,96000.0)
+free(e)
+print("DYNAMICS-OK")
+NY
+}

@@ -130,10 +130,10 @@ fn sample_tab() list {
    color
 }
 @effects(all)
-fn sample_combo() list {
+fn sample_combo(f64 inset=9.0) list {
    def fb = gfx.read_framebuffer()
    def ptr pixels = __ffi_untag_ptr(fb.get("data", 0))
-   def int x = int(float(combo_rect.get(0)) + 1.0)
+   def int x = int(float(combo_rect.get(0)) + inset)
    def int y = int(float(combo_rect.get(1)) + 1.0)
    def int off = (y * 240 + x) * 4
    def color = [load8(pixels, off), load8(pixels, off + 1), load8(pixels, off + 2)]
@@ -218,10 +218,10 @@ fn sample_table_row() list {
    color
 }
 @effects(all)
-fn sample_input() list {
+fn sample_input(f64 inset=9.0) list {
    def fb = gfx.read_framebuffer()
    def ptr pixels = __ffi_untag_ptr(fb.get("data", 0))
-   def int x = int(float(input_rect.get(0)) + 1.0)
+   def int x = int(float(input_rect.get(0)) + inset)
    def int y = int(float(input_rect.get(1)) + 1.0)
    def int off = (y * 240 + x) * 4
    def color = [load8(pixels, off), load8(pixels, off + 1), load8(pixels, off + 2)]
@@ -240,6 +240,7 @@ assert(int(selectable_red.get(0)) > 240 && int(selectable_red.get(1)) < 10, "sel
 def tab_red = sample_tab()
 assert(int(tab_red.get(0)) > 240 && int(tab_red.get(1)) < 10, "tab consumes state style colors")
 def combo_red = sample_combo()
+assert(sample_combo(1.0)!=combo_red,"rounded combo corner differs from the filled interior")
 assert(int(combo_red.get(0)) > 240 && int(combo_red.get(1)) < 10, "combo field consumes state style colors")
 mx = float(combo_rect.get(0)) + 10.0 my = float(combo_rect.get(1)) + 10.0
 gui.feed_event(EVENT_MOUSE_BUTTON_PRESSED, {"button": 0, "x": mx, "y": my}) frame()
@@ -257,6 +258,7 @@ assert(int(submenu_red.get(0)) > 240 && int(submenu_red.get(1)) < 10, "submenu r
 def table_row_red = sample_table_row()
 assert(int(table_row_red.get(0)) > 240 && int(table_row_red.get(1)) < 10, "table row consumes state style colors")
 def input_red = sample_input()
+assert(sample_input(1.0)!=input_red,"rounded input corner differs from the filled interior")
 assert(int(input_red.get(0)) > 240 && int(input_red.get(1)) < 10, "text field consumes state style colors")
 def idle_button = sample_animated()
 mx = float(animated_rect.get(0)) + 10.0 my = float(animated_rect.get(1)) + 10.0

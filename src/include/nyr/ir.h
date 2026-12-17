@@ -830,6 +830,10 @@ typedef struct {
    * Computed by nyr_cfg_build_topology when needed. */
   uint32_t *dom_tin;
   uint32_t *dom_tout;
+  /* Hash slots contain block index + 1; zero denotes an empty slot.
+   * Owned by slab. Clear capacity before editing block_label in place. */
+  size_t *label_slots;
+  size_t label_capacity;
   void *slab;
 } nyr_cfg_t;
 
@@ -965,6 +969,8 @@ bool nyr_dump_program_instructions(FILE *out, const nyr_func_t *entry,
                                    size_t function_count,
                                    const char *name_filter);
 void nyr_dump_compact(FILE *out, const nyr_func_t *f, const char *name);
+void nyr_dump_compact_at(FILE *out, const nyr_func_t *f, const char *name,
+                         size_t focus);
 /* Compact one-line-per-change dump: before → after. Skips unchanged/nops. */
 void nyr_dump_diff(FILE *out, const nyr_func_t *before, const nyr_func_t *after,
                    const char *pass_tag);

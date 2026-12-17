@@ -24,6 +24,7 @@ use core.os.ui.window.platform as platform
 use core.os.ui.window.input as ui
 use core.os.ui.render.dump as ui_dump
 use core.os.ui.render.viewer as view
+use core.os.ui.render.viewer.runtime as ui_runtime
 use core.os.ui.render.viewer.vterm as vterm
 use core.str as str
 use core.common as common
@@ -163,8 +164,9 @@ fn _font_zoom_repeat_ns() int {
 fn _set_font_size_live(float next_size) bool {
    def f64 clamped = max_f64(4.0, min_f64(96.0, next_size))
    if float(clamped) == float(font_size) { return false }
+   def previous = font_size
    font_size = clamped
-   _reload_fonts()
+   if !_reload_fonts() { font_size = previous return false }
    _request_redraw(_term_redraw_frames())
    true
 }
@@ -775,7 +777,9 @@ fn _reload_fonts() any {
    def font_filter = view.default_font_filter("term", FONT_FILTER_NEAREST)
    def emoji_filter = view.default_font_filter("term", FONT_FILTER_LINEAR, "EMOJI_FONT_FILTER")
    def emoji_on = common.env_present("NY_TERM_EMOJI") ? common.env_enabled("NY_TERM_EMOJI") : true
+   def previous = [font, font_bold, font_italic, font_emoji]
    def fonts = view.terminal_font_map(font_size, font_filter, emoji_filter, reg_path, bold_path, ital_path, emoji_path, emoji_on)
+   if int(fonts.get("regular", 0)) <= 0 { return false }
    font = fonts.get("regular", 0)
    font_bold = fonts.get("bold", font)
    font_italic = fonts.get("italic", font)
@@ -788,6 +792,8 @@ fn _reload_fonts() any {
       vt = vt.set("fonts", _font_map())
       _resize_term()
    }
+   _ = ui_runtime.retire_fonts(previous, [font, font_bold, font_italic, font_emoji])
+   true
 }
 
 fn _scale_event_xy(any ev_data) any {

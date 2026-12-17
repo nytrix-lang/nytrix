@@ -85,24 +85,21 @@ while !gfx.window_should_close(win) && tick_ui(fx) {
          }
       }
       if int(state.get("page")) == 4 { tasks.system_input(typ, data) }
-      if typ != key.EVENT_KEY_PRESSED || !files.event(state, win, data) { gui.feed_event(typ, data) }
+      if typ == key.EVENT_DATA_DROP { _ = files.external_drop(state, data) }
+      elif typ != key.EVENT_KEY_PRESSED || !files.event(state, win, data) { gui.feed_event(typ, data) }
       e = window.check_event(win)
    }
    frames.poll(state.get("frames"), win, state.get("page"))
    def target = app.app_effective_scale(dpi, zoom)
    if target != scale {
-      ;; Keep the previous pair valid until the replacement fonts are bound.
-      def next_body = gfx.font_load_first(fonts, int(14.0 * target + 0.5))
-      if next_body > 0 {
-         def old_body, old_small = body, small
-         def next_small = gfx.font_load_first(fonts, int(13.0 * target + 0.5))
-         body = next_body
-         small = next_small > 0 ? next_small : body
+      def pair = runtime.studio_fonts(fonts, target)
+      if pair.len == 2 {
+         def old = [body, small]
+         body, small = int(pair[0]), int(pair[1])
          scale = target
          gui.set_scale(scale)
          gui.set_fonts(body, body, small)
-         if old_body > 0 && old_body != body && old_body != small { gfx.font_destroy(old_body) }
-         if old_small > 0 && old_small != old_body && old_small != body && old_small != small { gfx.font_destroy(old_small) }
+         _ = runtime.retire_fonts(old, pair)
       }
    }
    gui.prepare_input(win, sw, sh)

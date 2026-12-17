@@ -1,6 +1,6 @@
 ;; Folder navigation and ranked filename matching for native tools. Rows
 ;; in quick open carry relative paths. Directory rows cache folded basenames.
-module core.os.ui.render.viewer.finder(create,scan_folder,accept_folder,visit,travel,refresh,ranked,visible,select_row,selected,change,pin,resolve)
+module core.os.ui.render.viewer.finder(audio_file,create,scan_folder,accept_folder,visit,travel,refresh,ranked,visible,select_row,selected,change,pin,resolve)
 use core
 use core.str as str
 use core.os.fs as fs
@@ -121,6 +121,12 @@ fn pin(dict s) {
    s["pins"]=result
 }
 
+fn audio_file(str folded) bool {
+   "Recognize lower-case audio filenames and workstation projects."
+   def ext=path.extname(folded)
+   ext==".nydaw" || ext==".ogg" || ext==".flac" || ext==".wav" || ext==".mp3" || ext==".aiff" || ext==".opus"
+}
+
 fn visible(dict s,str query,bool models,bool hidden,bool descending) list {
    if !s.get("dirty",true) && s.get("query")==query && s.get("models")==models &&
    s.get("hidden")==hidden && s.get("descending")==descending { return s.get("filtered") }
@@ -138,7 +144,7 @@ fn visible(dict s,str query,bool models,bool hidden,bool descending) list {
          def row=rows[descending ? rows.len-1-i : i]
          i+=1
          if !hidden && str.startswith(row[0],".") { continue }
-         if models && !row[3] && !row[4] { continue }
+         if models && !row[3] && !(s.get("audio",false) ? audio_file(row[2]) : row[4]) { continue }
          def score=_score(q,row[2],row[2])
          if score>=0 { bins[score]=bins[score].append(row) }
       }

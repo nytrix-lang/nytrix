@@ -578,10 +578,12 @@ static bool check_converging_iv(bool liveout) {
 
 int main(void) {
   if (!check_converging_iv(false) || !check_converging_iv(true)) return 1;
-  ny_dbg_init_from_verbosity(6);
+  bool trace = getenv("OPTCHECK_UNROLL_TRACE") != NULL;
+  if (trace) ny_dbg_init_from_verbosity(6);
   for (int trips = 0; trips <= 3; ++trips)
     for (int inv = 0; inv < 2; ++inv)
       if (!check_tiny_unroll(trips, inv != 0)) return 1;
+  if (trace) ny_dbg_init_from_verbosity(0);
   puts("[loop-unroll-tiny] 8 exact/inverted trip cases passed");
   nyr_func_t f;
   build_loop_with_unrelated_phi(&f);

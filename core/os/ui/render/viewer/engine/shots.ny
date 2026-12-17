@@ -8,6 +8,15 @@ use core.math.parse.3d.gltf.cameras as writer
 use core.os.ui.render.camera as camera
 use core.math.parse.3d.gltf as gltf
 
+fn _caption(str name) str {
+   ;; Display a generated Cam_NN_Name without repeating the shortcut number.
+   if name.len>7 && str.startswith(name,"Cam_") && str.str_slice(name,6,7)=="_" &&
+   str.find("0123456789",str.str_slice(name,4,5))>=0 && str.find("0123456789",str.str_slice(name,5,6))>=0 {
+      return str.str_slice(name,7,name.len).replace("_"," ")
+   }
+   name
+}
+
 fn catalog(any data, any cached=0) dict {
    "Collect named camera instances once per load. Scene extras can nominate a default."
    if !is_dict(data) { return {} }
@@ -19,12 +28,15 @@ fn catalog(any data, any cached=0) dict {
    def preferred = is_dict(extra) ? to_str(extra.get("defaultCamera", "")) : ""
    def views = is_list(cached) ? cached : gltf.gltf_camera_count(data) > 0 ? gltf.gltf_camera_instances(data) : []
    mut names = []
+   mut labels = []
    mut initial = views.len == 1 ? 0 : -1
    mut i = 0
    while i < views.len {
       def inst = views.get(i)
       def name = to_str(inst.get("name", ""))
-      names = names.append(name.len > 0 ? name : "Camera " + to_str(i + 1))
+      def raw = name.len > 0 ? name : "Camera " + to_str(i + 1)
+      names = names.append(raw)
+      labels = labels.append(_caption(raw))
       if preferred.len > 0 && name == preferred { initial = i }
       i += 1
    }
@@ -34,7 +46,7 @@ fn catalog(any data, any cached=0) dict {
       scene_names = scene_names.append(to_str(scenes.get(i).get("name", "Scene " + to_str(i + 1))))
       i += 1
    }
-   {"views": views, "names": names, "initial": initial, "scenes": scene_names, "scene": idx}
+   {"views": views, "names": names, "labels": labels, "initial": initial, "scenes": scene_names, "scene": idx}
 }
 
 fn resolve(dict book, int current, str query) int {
@@ -49,6 +61,12 @@ fn resolve(dict book, int current, str query) int {
    while i < names.len {
       if q == str.lower(names.get(i)) || q == to_str(i + 1) { return i }
       i += 1
+   }
+   def labels=book.get("labels",[])
+   i=0
+   while i<labels.len {
+      if q==str.lower(labels[i]) { return i }
+      i+=1
    }
    -1
 }

@@ -1,0 +1,87 @@
+shape gui_focus_pixels {
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FOCUS-PIXELS-OK"
+  source ny <<'NY'
+use core
+use core.math (pow,min)
+use core.os.ui.theme as appearance
+use core.os.ui.render as gfx
+use core.os.ui.render.viewer.gui as gui
+
+fn linear(f64 c) f64 {
+   c<=0.04045 ? c/12.92 : pow((c+0.055)/1.055,2.4)
+}
+
+;; The mock framebuffer stores the last submitted RGBA. Composite the two
+;; layers just as a renderer would before measuring visible pixel contrast.
+fn over(ptr pixels,int offset,list bg) list {
+   def a=float(load8(pixels,offset+3))/255.0
+   mut color=[]
+   mut i=0
+   while i<3 {
+      color=color.append(float(load8(pixels,offset+i))*a/255.0+float(bg[i])*(1.0-a))
+      i+=1
+   }
+   color
+}
+
+fn light(list c) f64 {
+   linear(c[0])*0.2126+linear(c[1])*0.7152+linear(c[2])*0.0722
+}
+
+fn contrast(f64 fg,f64 bg) f64 {
+   fg>bg ? (fg+0.05)/(bg+0.05) : (bg+0.05)/(fg+0.05)
+}
+
+@effects(all)
+fn check(bool selected) f64 {
+   gui.prepare_input(0,320.0,180.0)
+   gfx.begin_frame_clear([0.0,0.0,0.0,1.0])
+   gfx.set_ortho_2d(0.0,320.0,180.0,0.0)
+   gui.begin_frame(0,0,320.0,180.0)
+   assert(gui.begin_window("w","Files",0.0,0.0,320.0,180.0,{"closable":false,"movable":false}),"visible window")
+   _ = gui.selectable_file("above","",false,220.0,28.0)
+   def above=gui.last_item_rect()
+   _ = gui.request_focus("w::row")
+   _ = gui.selectable_file("row","",selected,220.0,28.0)
+   def r=gui.last_item_rect()
+   gui.end_window()
+   gui.end_frame()
+   gfx.end_frame()
+   def fb=gfx.read_framebuffer()
+   def ptr pixels=__ffi_untag_ptr(fb.get("data",0))
+   def x=int(r[0])+120
+   def y=int(r[1])
+   def base=gui.theme_color("window")
+   def inside=over(pixels,(320*(y+6)+x)*4,base)
+   def adjacent=over(pixels,(320*(int(above[1])+6)+x)*4,base)
+   def border=over(pixels,(320*y+x)*4,inside)
+   free(pixels)
+   min(contrast(light(border),light(inside)),contrast(light(border),light(adjacent)))
+}
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(320,180,"focus"),"framebuffer")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+for name in appearance.names {
+   assert(gui.set_theme(name),"switch")
+   def normal,selected=check(false),check(true)
+   print(name,normal,selected)
+   assert(normal>=3.0 && selected>=3.0,"file focus contrast against row and neighbour")
+}
+assert(gui.reset_theme(),"reset")
+def surface=gui.theme_color("surface")
+assert(gui.set_theme_color("accent",surface),"custom low contrast accent")
+def ordinary,chosen=check(false),check(true)
+print("Custom",ordinary,chosen)
+assert(ordinary>=3.0 && chosen>=3.0,"custom palette fallback")
+assert(gui.accent()==surface,"focus correction preserves user accent")
+gfx.shutdown()
+print("FOCUS-PIXELS-OK")
+NY
+}

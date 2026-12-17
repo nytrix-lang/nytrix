@@ -331,7 +331,7 @@ static void parser_report_missing_rbrace_once(parser_t *p, token_t at,
                                               const char *msg,
                                               int opened_line) {
   if (p->last_error_line == at.line && p->last_error_col == at.col &&
-      strcmp(p->last_error_msg, msg) == 0)
+      p->last_error_msg && strcmp(p->last_error_msg, msg) == 0)
     return;
   char hint[256];
   if (at.kind == NY_T_EOF) {
@@ -379,21 +379,22 @@ static expr_t *parse_assignment_rhs_expr(parser_t *p) {
 }
 
 static stmt_t *parse_leading_deref_assign_stmt(parser_t *p) {
-  if (!p || p->cur.kind != NY_T_STAR || parser_peek(p).kind != NY_T_IDENT)
+  if (!p || p->cur.kind != NY_T_STAR)
     return NULL;
-  parser_t save = *p;
+  lexer_t lx = p->lex;
+  token_t ident_tok = lexer_next(&lx);
+  if (ident_tok.kind != NY_T_IDENT)
+    return NULL;
+  token_t after_ident = lexer_next(&lx);
+  if (!parser_token_is_assign_op(after_ident))
+    return NULL;
   token_t first = p->cur;
   parser_advance(p);
-  token_t ident_tok = p->cur;
   expr_t *target = expr_new(p->arena, NY_E_IDENT, ident_tok);
   target->as.ident.name =
       arena_strndup(p->arena, ident_tok.lexeme, ident_tok.len);
   target->as.ident.sym_id = ident_tok.sym_id;
   parser_advance(p);
-  if (!parser_token_is_assign_op(p->cur)) {
-    *p = save;
-    return NULL;
-  }
   token_t assign_tok = p->cur;
   parser_advance(p);
   expr_t *rhs = parse_assignment_rhs_expr(p);
@@ -427,11 +428,16 @@ static stmt_t *parse_leading_deref_assign_stmt(parser_t *p) {
 
 static void parse_stmt_append_or_sync(parser_t *p, ny_stmt_list *out) {
   token_t before = p->cur;
-  parser_t saved = *p;
+  parser_t saved;
+  bool have_saved = false;
+  if (before.kind == NY_T_STAR) {
+    saved = *p;
+    have_saved = true;
+  }
   stmt_t *s = parse_leading_deref_assign_stmt(p);
   if (!s)
     s = p_parse_stmt(p);
-  if (before.kind == NY_T_STAR && parser_token_is_assign_op(p->cur)) {
+  if (have_saved && parser_token_is_assign_op(p->cur)) {
     *p = saved;
     s = parse_leading_deref_assign_stmt(p);
   }
@@ -470,15 +476,15 @@ static void stmt_list_push_flat(parser_t *p, ny_stmt_list *out, stmt_t *s) {
 static bool stmt_lbrace_starts_dict_literal(parser_t *p) {
   if (!p || p->cur.kind != NY_T_LBRACE)
     return false;
-  parser_t scan = *p;
-  parser_advance(&scan);
-  if (scan.cur.kind != NY_T_STRING && scan.cur.kind != NY_T_NUMBER)
+  lexer_t lx = p->lex;
+  token_t tok = lexer_next(&lx);
+  if (tok.kind != NY_T_STRING && tok.kind != NY_T_NUMBER)
     return false;
   int paren = 0;
   int bracket = 0;
   int brace = 0;
-  while (scan.cur.kind != NY_T_EOF) {
-    token_kind k = scan.cur.kind;
+  while (tok.kind != NY_T_EOF) {
+    token_kind k = tok.kind;
     if (paren == 0 && bracket == 0 && brace == 0) {
       if (k == NY_T_COLON)
         return true;
@@ -500,7 +506,7 @@ static bool stmt_lbrace_starts_dict_literal(parser_t *p) {
         return false;
       brace--;
     }
-    parser_advance(&scan);
+    tok = lexer_next(&lx);
   }
   return false;
 }
@@ -550,15 +556,15 @@ static bool stmt_looks_type_first_binding(parser_t *p) {
 static bool stmt_ident_lbrace_starts_named_fields(parser_t *p) {
   if (!p || p->cur.kind != NY_T_IDENT)
     return false;
-  parser_t scan = *p;
-  parser_advance(&scan);
-  if (scan.cur.kind != NY_T_LBRACE)
+  lexer_t lx = p->lex;
+  token_t tok = lexer_next(&lx);
+  if (tok.kind != NY_T_LBRACE)
     return false;
-  parser_advance(&scan);
-  if (scan.cur.kind != NY_T_IDENT && scan.cur.kind != NY_T_STRING)
+  tok = lexer_next(&lx);
+  if (tok.kind != NY_T_IDENT && tok.kind != NY_T_STRING)
     return false;
-  parser_advance(&scan);
-  return scan.cur.kind == NY_T_COLON;
+  tok = lexer_next(&lx);
+  return tok.kind == NY_T_COLON;
 }
 
 static void stmt_skip_named_field_literal(parser_t *p) {
@@ -752,16 +758,18 @@ bool parser_type_ref_is_type_universe(const char *type) {
          (leaf[4] == '\0' || leaf[4] == '<' || leaf[4] == ' ');
 }
 
-parser_type_alias *parser_find_type_alias(parser_t *p, const char *name) {
-  if (!p || !name || !*name)
+static parser_type_alias *parser_find_type_alias_parts(
+    parser_t *p, const char *name, size_t name_len, size_t qualifier_len,
+    bool has_dot) {
+  if (!p || !name || name_len == 0)
     return NULL;
-  const char *dot = strrchr(name, '.');
-  const char *leaf = dot ? dot + 1 : name;
-  size_t qualifier_len = dot ? (size_t)(dot - name) : 0;
+  const char *leaf = has_dot ? name + qualifier_len + 1 : name;
+  size_t leaf_len = name_len - (has_dot ? qualifier_len + 1 : 0);
   for (parser_type_alias *a = p->type_aliases; a; a = a->next) {
-    if (!a->name || strcmp(a->name, leaf) != 0)
+    if (!a->name || strncmp(a->name, leaf, leaf_len) != 0 ||
+        a->name[leaf_len] != '\0')
       continue;
-    if (dot) {
+    if (has_dot) {
       if (!a->module || strlen(a->module) != qualifier_len ||
           strncmp(a->module, name, qualifier_len) != 0)
         continue;
@@ -772,6 +780,15 @@ parser_type_alias *parser_find_type_alias(parser_t *p, const char *name) {
       return a;
   }
   return NULL;
+}
+
+parser_type_alias *parser_find_type_alias(parser_t *p, const char *name) {
+  if (!p || !name || !*name)
+    return NULL;
+  const char *dot = strrchr(name, '.');
+  return parser_find_type_alias_parts(p, name, strlen(name),
+                                      dot ? (size_t)(dot - name) : 0,
+                                      dot != NULL);
 }
 
 typedef struct alias_buf_t {
@@ -1132,20 +1149,20 @@ static const char *alias_expand_text(parser_t *p, const char *text,
     size_t start = i;
     while (alias_ident_char(text[i]))
       i++;
+    bool has_dot = false;
+    size_t qualifier_len = 0;
     while (text[i] == '.' && alias_ident_start(text[i + 1])) {
+      has_dot = true;
+      qualifier_len = i - start;
       i++;
       while (alias_ident_char(text[i]))
         i++;
     }
     size_t name_end = i;
-    char *name = ny_strndup(text + start, name_end - start);
-    if (!name)
-      return NULL;
-    parser_type_alias *a = parser_find_type_alias(p, name);
-    if (!a) {
-      free(name);
+    parser_type_alias *a = parser_find_type_alias_parts(
+        p, text + start, name_end - start, qualifier_len, has_dot);
+    if (!a)
       continue;
-    }
     if (a->expanding) {
       parser_error(p, a->tok,
                    "type-level definition is recursive and does not "
@@ -1153,7 +1170,6 @@ static const char *alias_expand_text(parser_t *p, const char *text,
                    "type-level functions must decrease or expand to a "
                    "different shape; rewrite the definition without a "
                    "self-reference");
-      free(name);
       return NULL;
     }
     const char *open = alias_skip_space(text + name_end);
@@ -1179,15 +1195,11 @@ static const char *alias_expand_text(parser_t *p, const char *text,
           }
         }
       }
-      if (close_at == 0) {
-        free(name);
+      if (close_at == 0)
         return NULL;
-      }
       char *inner = ny_strndup(text + open_at + 1, close_at - open_at - 1);
-      if (!inner) {
-        free(name);
+      if (!inner)
         return NULL;
-      }
       /*
        * Reuse the splitter through a fabricated application.
        */
@@ -1197,15 +1209,12 @@ static const char *alias_expand_text(parser_t *p, const char *text,
       alias_buf_puts(&scratch, ">");
       free(inner);
       char *wrapped = alias_buf_take(&scratch);
-      if (!wrapped) {
-        free(name);
+      if (!wrapped)
         return NULL;
-      }
       char **pargs = NULL;
       size_t parc = 0;
       if (!alias_split_apply(wrapped, &head, &pargs, &parc)) {
         free(wrapped);
-        free(name);
         return NULL;
       }
       free(wrapped);
@@ -1231,7 +1240,6 @@ static const char *alias_expand_text(parser_t *p, const char *text,
       if (!args_ok) {
         a->expanding = false;
         alias_free_args(owned_args, argc);
-        free(name);
         return NULL;
       }
       a->expanding = true;
@@ -1239,7 +1247,6 @@ static const char *alias_expand_text(parser_t *p, const char *text,
           p, a, argc <= 16 ? expanded_args : args, argc, a->tok, depth + 1);
       a->expanding = false;
       alias_free_args(owned_args, argc);
-      free(name);
       if (!expanded)
         return NULL;
       alias_buf_t out = {0};
@@ -1257,13 +1264,11 @@ static const char *alias_expand_text(parser_t *p, const char *text,
       parser_error(p, a->tok, "type-level definition requires type arguments",
                    "apply the definition to one argument per declared "
                    "parameter, e.g. 'Name<Arg>'");
-      free(name);
       return NULL;
     }
     a->expanding = true;
     const char *expanded = alias_expand_text(p, a->body, depth + 1);
     a->expanding = false;
-    free(name);
     if (!expanded)
       return NULL;
     alias_buf_t out = {0};
@@ -1689,7 +1694,8 @@ static const char *parse_type_ref(parser_t *p, const char *err_msg) {
    * malformed constraint is an error rather than a silent level 0.
    * `Type w A` where `w` was never declared as a level.
    */
-  if (parser_type_ref_is_type_universe(base) && p->cur.kind == NY_T_IDENT &&
+  bool base_is_universe = parser_type_ref_is_type_universe(base);
+  if (base_is_universe && p->cur.kind == NY_T_IDENT &&
       parser_peek(p).kind == NY_T_IDENT) {
     bool known = false;
     for (size_t i = 0; i < p->level_scope_len; ++i)
@@ -1705,8 +1711,7 @@ static const char *parse_type_ref(parser_t *p, const char *err_msg) {
   /*
    * `Type u` for a level variable in scope; `Type max(u, 3)`.
    */
-  if (parser_type_ref_is_type_universe(base) && p->cur.kind == NY_T_IDENT &&
-      p->level_scope_len > 0) {
+  if (base_is_universe && p->cur.kind == NY_T_IDENT && p->level_scope_len > 0) {
     for (size_t i = 0; i < p->level_scope_len; ++i) {
       if (strlen(p->level_scope[i]) == p->cur.len &&
           strncmp(p->level_scope[i], p->cur.lexeme, p->cur.len) == 0) {
@@ -1723,17 +1728,17 @@ static const char *parse_type_ref(parser_t *p, const char *err_msg) {
       }
     }
   }
-  if (parser_type_ref_is_type_universe(base) && p->cur.kind == NY_T_IDENT &&
-      p->cur.len == 3 && strncmp(p->cur.lexeme, "max", 3) == 0 &&
+  if (base_is_universe && p->cur.kind == NY_T_IDENT && p->cur.len == 3 &&
+      strncmp(p->cur.lexeme, "max", 3) == 0 &&
       parser_peek(p).kind == NY_T_LPAREN && p->level_scope_len > 0) {
-    parser_t probe = *p;
-    parser_advance(&probe);
-    parser_advance(&probe);
-    bool symbolic = probe.cur.kind == NY_T_IDENT;
-    parser_advance(&probe);
-    if (probe.cur.kind == NY_T_COMMA) {
-      parser_advance(&probe);
-      symbolic = symbolic || probe.cur.kind == NY_T_IDENT;
+    lexer_t probe_lx = p->lex;
+    token_t probe_tok = lexer_next(&probe_lx);
+    probe_tok = lexer_next(&probe_lx);
+    bool symbolic = probe_tok.kind == NY_T_IDENT;
+    probe_tok = lexer_next(&probe_lx);
+    if (probe_tok.kind == NY_T_COMMA) {
+      probe_tok = lexer_next(&probe_lx);
+      symbolic = symbolic || probe_tok.kind == NY_T_IDENT;
     }
     if (symbolic) {
       parser_advance(p); /* max */
@@ -1787,8 +1792,8 @@ static const char *parse_type_ref(parser_t *p, const char *err_msg) {
       return canon;
     }
   }
-  if (parser_type_ref_is_type_universe(base) && p->cur.kind == NY_T_IDENT &&
-      p->cur.len == 3 && strncmp(p->cur.lexeme, "max", 3) == 0 &&
+  if (base_is_universe && p->cur.kind == NY_T_IDENT && p->cur.len == 3 &&
+      strncmp(p->cur.lexeme, "max", 3) == 0 &&
       parser_peek(p).kind == NY_T_LPAREN) {
     parser_advance(p); /* max */
     parser_advance(p); /* ( */
@@ -1845,7 +1850,7 @@ static const char *parse_type_ref(parser_t *p, const char *err_msg) {
     free(base);
     return canon;
   }
-  if (parser_type_ref_is_type_universe(base) && p->cur.kind == NY_T_NUMBER) {
+  if (base_is_universe && p->cur.kind == NY_T_NUMBER) {
     bool digits = p->cur.len > 0 && p->cur.lexeme;
     unsigned long level = 0;
     for (size_t i = 0; digits && i < p->cur.len; ++i) {
@@ -1903,7 +1908,7 @@ static const char *parse_type_ref(parser_t *p, const char *err_msg) {
     }
     size_t total =
         strlen(index_type) + strlen(binder) + strlen(value_type) + 16;
-    char *sigma = arena_alloc(p->arena, total);
+    char *sigma = arena_alloc_uninit(p->arena, total);
     if (!sigma) {
       free(base);
       parser_error(p, p->cur, "out of memory", NULL);
@@ -1953,7 +1958,7 @@ static const char *parse_type_ref(parser_t *p, const char *err_msg) {
       if (!proof_type)
         return NULL;
       size_t total = nullable_depth + ptr_depth + strlen(proof_type);
-      char *out = arena_alloc(p->arena, total + 1);
+      char *out = arena_alloc_uninit(p->arena, total + 1);
       size_t at = 0;
       for (size_t i = 0; i < nullable_depth; i++)
         out[at++] = '?';
@@ -2049,7 +2054,7 @@ static const char *parse_type_ref(parser_t *p, const char *err_msg) {
   }
   size_t len = strlen(base);
   size_t total = nullable_depth + ptr_depth + len;
-  char *out = arena_alloc(p->arena, total + 1);
+  char *out = arena_alloc_uninit(p->arena, total + 1);
   size_t at = 0;
   for (size_t i = 0; i < nullable_depth; i++)
     out[at++] = '?';
@@ -3010,8 +3015,8 @@ static stmt_t *parse_func_impl(parser_t *p, ny_attribute_list attrs) {
     stmt_t *s0 = body->as.block.body.data[0];
     if (s0->kind == NY_S_EXPR && s0->as.expr.expr->kind == NY_E_LITERAL &&
         s0->as.expr.expr->as.literal.kind == NY_LIT_STR) {
-      doc = arena_strndup(p->arena, s0->as.expr.expr->as.literal.as.s.data,
-                          s0->as.expr.expr->as.literal.as.s.len);
+      doc = parser_intern_fast(p, s0->as.expr.expr->as.literal.as.s.data,
+                               s0->as.expr.expr->as.literal.as.s.len);
       memmove(body->as.block.body.data, body->as.block.body.data + 1,
               (body->as.block.body.len - 1) * sizeof(stmt_t *));
       body->as.block.body.len -= 1;
@@ -3422,7 +3427,7 @@ static stmt_t *parse_use_one(parser_t *p, token_t tok) {
         owned = full;
       }
     }
-    s->as.use.module = arena_strndup(p->arena, owned, strlen(owned));
+    s->as.use.module = parser_intern_fast(p, owned, strlen(owned));
     free(owned);
   } else {
     parser_error(p, p->cur, "use expects module identifier or string path",
@@ -3435,7 +3440,7 @@ static stmt_t *parse_use_one(parser_t *p, token_t tok) {
           p, p->cur, "expected export profile after ':'",
           "use module:debug imports the core profile plus debug exports");
     } else {
-      s->as.use.profile = arena_strndup(p->arena, p->cur.lexeme, p->cur.len);
+      s->as.use.profile = parser_intern_tok(p, p->cur);
       parser_advance(p);
     }
   }
@@ -3455,14 +3460,14 @@ static stmt_t *parse_use_one(parser_t *p, token_t tok) {
       }
       use_item_t item = {0};
       item.tok = p->cur;
-      item.name = arena_strndup(p->arena, p->cur.lexeme, p->cur.len);
+      item.name = parser_intern_tok(p, p->cur);
       parser_advance(p);
       if (parser_match(p, NY_T_AS)) {
         if (p->cur.kind != NY_T_IDENT) {
           parser_error(p, p->cur, "expected identifier after 'as'", NULL);
         } else {
           item.alias_tok = p->cur;
-          item.alias = arena_strndup(p->arena, p->cur.lexeme, p->cur.len);
+          item.alias = parser_intern_tok(p, p->cur);
           parser_advance(p);
         }
       }
@@ -3482,7 +3487,7 @@ static stmt_t *parse_use_one(parser_t *p, token_t tok) {
     if (p->cur.kind != NY_T_IDENT) {
       parser_error(p, p->cur, "expected identifier after 'as'", NULL);
     } else {
-      s->as.use.alias = arena_strndup(p->arena, p->cur.lexeme, p->cur.len);
+      s->as.use.alias = parser_intern_tok(p, p->cur);
       parser_advance(p);
     }
   } else if (s->as.use.import_all || s->as.use.imports.len > 0) {
@@ -3519,12 +3524,19 @@ static void parser_export_meta_push_unique(parser_t *p,
                                            const char *name) {
   if (!name || !*name)
     return;
+  size_t len = strlen(name);
+  uint64_t hash = ny_hash64_fast(name, len);
+  const char *iname = parser_intern_hash(p, name, len, hash);
+  if (!iname)
+    return;
   for (size_t i = 0; i < meta->exports.len; i++) {
-    if (strcmp(meta->exports.data[i], name) == 0)
+    if (meta->export_hashes.data[i] == hash &&
+        (meta->exports.data[i] == iname ||
+         strcmp(meta->exports.data[i], iname) == 0))
       return;
   }
-  vec_push_arena(p->arena, &meta->exports,
-                 parser_intern(p, name, strlen(name)));
+  vec_push_arena(p->arena, &meta->exports, iname);
+  vec_push_arena(p->arena, &meta->export_hashes, hash);
 }
 
 static void parser_register_layout_meta(parser_t *p, const char *name,
@@ -4331,8 +4343,7 @@ static stmt_t *parse_struct_with_attrs(parser_t *p,
           parser_error(p, p->cur, "expected derive name", NULL);
           break;
         }
-        vec_push_arena(p->arena, &derives,
-                       arena_strndup(p->arena, p->cur.lexeme, p->cur.len));
+        vec_push_arena(p->arena, &derives, parser_intern_tok(p, p->cur));
         parser_advance(p);
         if (!parser_match(p, NY_T_COMMA))
           break;
@@ -4438,7 +4449,7 @@ static stmt_t *parse_struct_with_attrs(parser_t *p,
         break;
       }
       token_t field_tok = p->cur;
-      const char *aname = arena_strndup(p->arena, p->cur.lexeme, p->cur.len);
+      const char *aname = parser_intern_tok(p, p->cur);
       parser_advance(p);
       layout_field_t af = {.tok = field_tok,
                            .name = aname,
@@ -4473,7 +4484,7 @@ static stmt_t *parse_struct_with_attrs(parser_t *p,
       break;
     }
     token_t field_tok = p->cur;
-    const char *fname = arena_strndup(p->arena, p->cur.lexeme, p->cur.len);
+    const char *fname = parser_intern_tok(p, p->cur);
     parser_advance(p);
     if (ptr_depth > 0) {
       size_t base_len = strlen(tname);
@@ -4887,7 +4898,7 @@ static attribute_t parse_attr(parser_t *p) {
   }
   attribute_t attr = {0};
   attr.tok = p->cur;
-  attr.name = arena_strndup(p->arena, p->cur.lexeme, p->cur.len);
+  attr.name = parser_intern_tok(p, p->cur);
   parser_advance(p);
   if (parser_match(p, NY_T_LPAREN)) {
     while (p->cur.kind != NY_T_RPAREN && p->cur.kind != NY_T_EOF) {

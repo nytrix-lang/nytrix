@@ -121,7 +121,7 @@ static bool irce_hoist_one_invariant_check(nyr_func_t *f, bool *moved) {
   nyr_scev_info_t info = {0};
   nyr_cfg_t cfg = {0};
   int *defs = nyr_build_defs(f);
-  if (!defs || !nyr_scev_analyze(f, &info) || !nyr_cfg_build(f, &cfg)) {
+  if (!defs || !nyr_cfg_build(f, &cfg) || !nyr_scev_analyze_with_cfg(f, &info, &cfg, defs, NULL)) {
     free(defs);
     nyr_scev_free(&info);
     nyr_cfg_free(&cfg);

@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
   <title>Timer</title>
   <desc>Timer and clock icon.</desc>
-  <path fill="#f59e0b" fill-rule="evenodd" d="M12 3.2A8.8 8.8 0 1 1 12 20.8A8.8 8.8 0 0 1 12 3.2ZM12 5.8A6.2 6.2 0 1 0 12 18.2A6.2 6.2 0 0 0 12 5.8Z"/>
-  <path fill="#f59e0b" d="M9.6 1.4H14.4V3.2H9.6Z"/>
-  <path fill="#f59e0b" d="M11.1 7.4H12.9V12.2H16V13.9H11.1Z"/>
+  <path fill="currentColor" fill-rule="evenodd" d="M12 3.2A8.8 8.8 0 1 1 12 20.8A8.8 8.8 0 0 1 12 3.2ZM12 5.8A6.2 6.2 0 1 0 12 18.2A6.2 6.2 0 0 0 12 5.8Z"/>
+  <path fill="currentColor" d="M9.6 1.4H14.4V3.2H9.6Z"/>
+  <path fill="currentColor" d="M11.1 7.4H12.9V12.2H16V13.9H11.1Z"/>
 </svg>

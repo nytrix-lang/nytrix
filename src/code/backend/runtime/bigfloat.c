@@ -139,6 +139,72 @@ static inline __attribute__((always_inline)) ny_bigfloat_t *bf_ptr(
   return (ny_bigfloat_t *)(uintptr_t)v;
 }
 
+typedef struct {
+  bool fast;
+  uintptr_t start, span;
+  const _Atomic(uint8_t) *live;
+} bf_c0_t;
+
+static inline __attribute__((always_inline)) void bf_c0_init(bf_c0_t *c) {
+  c->fast = false;
+  if (rt_bf_chunk0_fast_disabled())
+    return;
+  uintptr_t end =
+      atomic_load_explicit(&g_rt_chunk0_end, memory_order_acquire);
+  uintptr_t start =
+      atomic_load_explicit(&g_rt_chunk0_start, memory_order_relaxed);
+  if (end <= start)
+    return;
+  c->start = start;
+  c->span = end - start;
+  c->live = (const _Atomic(uint8_t) *)atomic_load_explicit(
+      &g_rt_chunk0_live, memory_order_relaxed);
+  c->fast = true;
+}
+
+static inline __attribute__((always_inline)) ny_bigfloat_t *
+bf_ptr_ctx(int64_t v, const bf_c0_t *c) {
+  if (!is_ptr(v))
+    return NULL;
+  if (c->fast) {
+    uintptr_t p = (uintptr_t)v;
+    if (__builtin_expect(p - c->start < c->span && !(p & 15u), 1)) {
+      if (atomic_load_explicit(&c->live[(p - c->start) >> 4],
+                               memory_order_acquire) != 0)
+        return *(const int64_t *)(p - 8) == TAG_BIGFLOAT ? (ny_bigfloat_t *)p
+                                                         : NULL;
+      return NULL;
+    }
+  }
+  return bf_ptr(v);
+}
+
+static inline __attribute__((always_inline)) size_t
+bf_reuse_bytes_ctx(int64_t old, const bf_c0_t *c) {
+  if (!old || (old & 15))
+    return 0;
+  if (c->fast) {
+    uintptr_t p = (uintptr_t)old;
+    if (__builtin_expect(p - c->start < c->span && g_rc_enabled == 0 &&
+                             g_sh_cap == 0,
+                         1)) {
+      if (!atomic_load_explicit(&c->live[(p - c->start) >> 4],
+                                memory_order_acquire))
+        return 0;
+      const char *base = (const char *)p - 32;
+      if (*(const uint64_t *)base != NY_MAGIC1 ||
+          *(const int64_t *)(base + 24) != TAG_BIGFLOAT ||
+          *(const uint64_t *)(base + 16) != 0)
+        return 0;
+      size_t body = *(const uint64_t *)(base + 8);
+      if (body & 1)
+        body >>= 1;
+      return body;
+    }
+  }
+  return rt_temp_reuse_bytes_fast(old, TAG_BIGFLOAT);
+}
+
 static void mag_free(bf_mag_t *a) {
   if (!a)
     return;
@@ -956,6 +1022,35 @@ static int64_t bf_from_u64_raw(uint64_t mag, int sign, int64_t exp2,
   return bf_from_u64_raw_dst(mag, sign, exp2, precision, 0, 0);
 }
 
+static inline __attribute__((always_inline)) int64_t
+bf_from_u64_256_dst(uint64_t mag, int sign, int64_t exp2, int64_t dst,
+                    size_t dst_bytes) {
+  if (!mag || sign == 0)
+    return bf_alloc_zero_dst(256u, dst, dst_bytes);
+  unsigned lz = bf_clz64(mag);
+  size_t bytes = sizeof(ny_bigfloat_t) + 4u * sizeof(uint64_t);
+  int64_t p = bf_out_alloc(bytes, dst, dst_bytes);
+  if (!p)
+    return 0;
+  *(int64_t *)((char *)(uintptr_t)p - 8) = TAG_BIGFLOAT;
+  ny_bigfloat_t *x = (ny_bigfloat_t *)(uintptr_t)p;
+  x->sign = sign < 0 ? -1 : 1;
+  x->exp2 = exp2 - (int64_t)(256u - (64u - lz));
+  x->precision = 256u;
+  x->words = 4u;
+  x->limb[0] = 0;
+  x->limb[1] = 0;
+  x->limb[2] = 0;
+  x->limb[3] = mag << lz;
+  return p;
+}
+
+static __attribute__((noinline)) int64_t
+bf_from_u64_generic_dst(uint64_t mag, int sign, int64_t exp2, uint32_t p,
+                        int64_t dst, size_t dst_bytes) {
+  return bf_from_u64_raw_dst(mag, sign, exp2, p, dst, dst_bytes);
+}
+
 static int64_t bf_clone_prec_shift_dst(const ny_bigfloat_t *x, uint32_t precision,
                                        int64_t exp2_shift, int64_t dst,
                                        size_t dst_bytes) {
@@ -1066,13 +1161,14 @@ bf_exact_i64(const ny_bigfloat_t *x, int64_t *out) {
     uint64_t t = x->limb[3];
     if (!t)
       return false;
-    int64_t trailing = 192 + (int64_t)__builtin_ctzll(t);
+    unsigned tz = (unsigned)__builtin_ctzll(t);
+    int64_t trailing = 192 + (int64_t)tz;
     if (x->exp2 < -trailing || x->exp2 > INT64_MAX - trailing)
       return false;
     int64_t shift = x->exp2 + trailing;
     if (shift < 0 || shift >= 64)
       return false;
-    uint64_t sig = t >> __builtin_ctzll(t);
+    uint64_t sig = t >> tz;
     if (sig > (limit >> (unsigned)shift))
       return false;
     uint64_t magnitude = sig << (unsigned)shift;
@@ -1183,23 +1279,36 @@ fail:
   return 0;
 }
 
-static inline __attribute__((always_inline)) int64_t
-bf_addsub_obj_dst(const ny_bigfloat_t *a, const ny_bigfloat_t *b, bool subtract,
-                  int64_t dst, size_t dst_bytes) {
-  uint32_t p = a->precision > b->precision ? a->precision : b->precision;
+static __attribute__((noinline)) int64_t
+bf_addsub_general_dst(const ny_bigfloat_t *a, const ny_bigfloat_t *b,
+                      bool subtract, uint32_t p, int64_t dst,
+                      size_t dst_bytes) {
   if (!a->sign)
     return bf_clone_prec_shift_dst(b, p, 0, dst, dst_bytes);
   if (!b->sign)
     return bf_clone_prec_shift_dst(a, p, 0, dst, dst_bytes);
-  int64_t ai = 0, bi = 0, ri = 0;
-  if (bf_exact_i64(a, &ai) && bf_exact_i64(b, &bi) &&
-      !(subtract ? __builtin_sub_overflow(ai, bi, &ri)
-                 : __builtin_add_overflow(ai, bi, &ri))) {
-    uint64_t magnitude = ri < 0 ? (uint64_t)(-(ri + 1)) + 1u : (uint64_t)ri;
-    return bf_from_u64_raw_dst(magnitude, ri < 0 ? -1 : ri > 0, 0, p, dst,
-                               dst_bytes);
-  }
   return bf_addsub_slow_dst(a, b, subtract, 0, p, dst, dst_bytes);
+}
+
+static inline __attribute__((always_inline)) int64_t
+bf_addsub_obj_dst(const ny_bigfloat_t *a, const ny_bigfloat_t *b, bool subtract,
+                  int64_t dst, size_t dst_bytes) {
+  uint32_t p = a->precision > b->precision ? a->precision : b->precision;
+  if (__builtin_expect(a->sign != 0 && b->sign != 0, 1)) {
+    int64_t ai = 0, bi = 0, ri = 0;
+    if (__builtin_expect(bf_exact_i64(a, &ai) && bf_exact_i64(b, &bi) &&
+                             !(subtract ? __builtin_sub_overflow(ai, bi, &ri)
+                                        : __builtin_add_overflow(ai, bi, &ri)),
+                         1)) {
+      uint64_t magnitude = ri < 0 ? (uint64_t)(-(ri + 1)) + 1u : (uint64_t)ri;
+      if (__builtin_expect(p == 256u, 1))
+        return bf_from_u64_256_dst(magnitude, ri < 0 ? -1 : ri > 0, 0, dst,
+                                   dst_bytes);
+      return bf_from_u64_generic_dst(magnitude, ri < 0 ? -1 : ri > 0, 0, p,
+                                     dst, dst_bytes);
+    }
+  }
+  return bf_addsub_general_dst(a, b, subtract, p, dst, dst_bytes);
 }
 
 static inline int64_t bf_addsub_obj(const ny_bigfloat_t *a,
@@ -1445,59 +1554,122 @@ int64_t rt_bigfloat_div(int64_t av, int64_t bv) {
  * rt_free_temp_guard3(old, result, a, b), or for the loop form like
  * rt_free_temp_loop(old, init, result, owned).
  */
-static int64_t bf_op_into(int64_t old, int64_t av, int64_t bv, int op,
-                          bool loop, int64_t owned, int64_t init) {
-  ny_bigfloat_t *a = bf_ptr(av), *b = bf_ptr(bv);
+static inline __attribute__((always_inline)) int64_t
+bf_addsub_into_core(int64_t old, int64_t av, int64_t bv, bool subtract) {
+  bf_c0_t c;
+  bf_c0_init(&c);
+  ny_bigfloat_t *a = bf_ptr_ctx(av, &c);
+  ny_bigfloat_t *b = bf_ptr_ctx(bv, &c);
   size_t dst_bytes = 0;
-  if (a && b && old &&
-      (loop ? (owned && old != init) : (old != av && old != bv)))
-    dst_bytes = rt_temp_reuse_bytes(old, TAG_BIGFLOAT);
+  if (a && b && old && old != av && old != bv)
+    dst_bytes = bf_reuse_bytes_ctx(old, &c);
+  int64_t dst = dst_bytes ? old : 0;
+  int64_t r = 0;
+  if (a && b)
+    r = bf_addsub_obj_dst(a, b, subtract, dst, dst_bytes);
+  if (r != old)
+    (void)rt_free_temp_guard3(old, r, av, bv);
+  return r;
+}
+
+static int64_t bf_addsub_into(int64_t old, int64_t av, int64_t bv,
+                              bool subtract) {
+  return bf_addsub_into_core(old, av, bv, subtract);
+}
+
+static int64_t bf_addsub_into_loop(int64_t old, int64_t owned, int64_t init,
+                                   int64_t av, int64_t bv, bool subtract) {
+  bf_c0_t c;
+  bf_c0_init(&c);
+  ny_bigfloat_t *a = bf_ptr_ctx(av, &c);
+  ny_bigfloat_t *b = bf_ptr_ctx(bv, &c);
+  size_t dst_bytes = 0;
+  if (a && b && old && owned && old != init)
+    dst_bytes = bf_reuse_bytes_ctx(old, &c);
+  int64_t dst = dst_bytes ? old : 0;
+  int64_t r = 0;
+  if (a && b)
+    r = bf_addsub_obj_dst(a, b, subtract, dst, dst_bytes);
+  if (r != old)
+    (void)rt_free_temp_loop(old, init, r, owned);
+  return r;
+}
+
+static inline __attribute__((always_inline)) int64_t
+bf_muldiv_into_core(int64_t old, int64_t av, int64_t bv, int op) {
+  bf_c0_t c;
+  bf_c0_init(&c);
+  ny_bigfloat_t *a = bf_ptr_ctx(av, &c);
+  ny_bigfloat_t *b = bf_ptr_ctx(bv, &c);
+  size_t dst_bytes = 0;
+  if (a && b && old && old != av && old != bv)
+    dst_bytes = bf_reuse_bytes_ctx(old, &c);
   int64_t dst = dst_bytes ? old : 0;
   int64_t r = 0;
   if (a && b) {
-    if (op == 0 || op == 1)
-      r = bf_addsub_obj_dst(a, b, op == 1, dst, dst_bytes);
-    else if (op == 2)
+    if (op == 2)
       r = bf_mul_obj_dst(a, b, dst, dst_bytes);
     else
       r = bf_div_obj_dst(a, b, dst, dst_bytes);
   }
-  if (r != old) {
-    if (loop)
-      (void)rt_free_temp_loop(old, init, r, owned);
+  if (r != old)
+    (void)rt_free_temp_guard3(old, r, av, bv);
+  return r;
+}
+
+static int64_t bf_muldiv_into(int64_t old, int64_t av, int64_t bv, int op) {
+  return bf_muldiv_into_core(old, av, bv, op);
+}
+
+static int64_t bf_muldiv_into_loop(int64_t old, int64_t owned, int64_t init,
+                                   int64_t av, int64_t bv, int op) {
+  bf_c0_t c;
+  bf_c0_init(&c);
+  ny_bigfloat_t *a = bf_ptr_ctx(av, &c);
+  ny_bigfloat_t *b = bf_ptr_ctx(bv, &c);
+  size_t dst_bytes = 0;
+  if (a && b && old && owned && old != init)
+    dst_bytes = bf_reuse_bytes_ctx(old, &c);
+  int64_t dst = dst_bytes ? old : 0;
+  int64_t r = 0;
+  if (a && b) {
+    if (op == 2)
+      r = bf_mul_obj_dst(a, b, dst, dst_bytes);
     else
-      (void)rt_free_temp_guard3(old, r, av, bv);
+      r = bf_div_obj_dst(a, b, dst, dst_bytes);
   }
+  if (r != old)
+    (void)rt_free_temp_loop(old, init, r, owned);
   return r;
 }
 
 int64_t rt_bigfloat_add_into(int64_t old, int64_t a, int64_t b) {
-  return bf_op_into(old, a, b, 0, false, 0, 0);
+  return bf_addsub_into(old, a, b, false);
 }
 int64_t rt_bigfloat_sub_into(int64_t old, int64_t a, int64_t b) {
-  return bf_op_into(old, a, b, 1, false, 0, 0);
+  return bf_addsub_into(old, a, b, true);
 }
 int64_t rt_bigfloat_mul_into(int64_t old, int64_t a, int64_t b) {
-  return bf_op_into(old, a, b, 2, false, 0, 0);
+  return bf_muldiv_into(old, a, b, 2);
 }
 int64_t rt_bigfloat_div_into(int64_t old, int64_t a, int64_t b) {
-  return bf_op_into(old, a, b, 3, false, 0, 0);
+  return bf_muldiv_into(old, a, b, 3);
 }
 int64_t rt_bigfloat_add_into_loop(int64_t old, int64_t owned, int64_t init,
                                   int64_t a, int64_t b) {
-  return bf_op_into(old, a, b, 0, true, owned, init);
+  return bf_addsub_into_loop(old, owned, init, a, b, false);
 }
 int64_t rt_bigfloat_sub_into_loop(int64_t old, int64_t owned, int64_t init,
                                   int64_t a, int64_t b) {
-  return bf_op_into(old, a, b, 1, true, owned, init);
+  return bf_addsub_into_loop(old, owned, init, a, b, true);
 }
 int64_t rt_bigfloat_mul_into_loop(int64_t old, int64_t owned, int64_t init,
                                   int64_t a, int64_t b) {
-  return bf_op_into(old, a, b, 2, true, owned, init);
+  return bf_muldiv_into_loop(old, owned, init, a, b, 2);
 }
 int64_t rt_bigfloat_div_into_loop(int64_t old, int64_t owned, int64_t init,
                                   int64_t a, int64_t b) {
-  return bf_op_into(old, a, b, 3, true, owned, init);
+  return bf_muldiv_into_loop(old, owned, init, a, b, 3);
 }
 
 int64_t rt_bigfloat_neg(int64_t av) {
@@ -1544,6 +1716,23 @@ int64_t rt_bigfloat_precision_raw(int64_t a) {
   return rt_untag_v(rt_bigfloat_precision(a));
 }
 
+static inline __attribute__((always_inline)) double bf_ldexp_fast(double x,
+                                                                  int e) {
+  if (x == 0.0)
+    return x;
+  uint64_t bits;
+  memcpy(&bits, &x, sizeof(bits));
+  int exp = (int)((bits >> 52) & 0x7ffu);
+  if (__builtin_expect(exp == 0 || exp == 0x7ff, 0))
+    return rt_big_ldexp(x, e);
+  int ne = exp + e;
+  if (__builtin_expect(ne <= 0 || ne >= 0x7ff, 0))
+    return rt_big_ldexp(x, e);
+  bits = (bits & ~(UINT64_C(0x7ff) << 52)) | ((uint64_t)ne << 52);
+  memcpy(&x, &bits, sizeof(x));
+  return x;
+}
+
 int64_t rt_bigfloat_to_f64(int64_t av) {
   ny_bigfloat_t *a = bf_ptr(av);
   double d = 0.0;
@@ -1561,7 +1750,7 @@ int64_t rt_bigfloat_to_f64(int64_t av) {
       else if (e < INT_MIN)
         d = 0.0;
       else
-        d = rt_big_ldexp((double)top, (int)e);
+        d = bf_ldexp_fast((double)top, (int)e);
       if (a->sign < 0)
         d = -d;
     }
@@ -1608,6 +1797,161 @@ static uint64_t mag_extract_top_u64(const bf_mag_t *a, size_t drop) {
   return v;
 }
 
+static bool bf_sqrt_256_fast(const ny_bigfloat_t *a, size_t shift,
+                             int64_t e_out, int64_t dst, size_t dst_bytes,
+                             int64_t *out) {
+  if (a->precision != 256u || a->words != 4u ||
+      (a->limb[3] >> 63) == 0)
+    return false;
+  size_t sh2 = shift - 2u;
+  uint64_t m0 = a->limb[0], m1 = a->limb[1];
+  uint64_t m2 = a->limb[2], m3 = a->limb[3];
+  uint64_t T[8];
+  if (sh2 == 256u) {
+    T[0] = T[1] = T[2] = T[3] = 0;
+    T[4] = m0;
+    T[5] = m1;
+    T[6] = m2;
+    T[7] = m3;
+  } else if (sh2 == 255u) {
+    T[0] = T[1] = T[2] = 0;
+    T[3] = m0 << 63;
+    T[4] = (m1 << 63) | (m0 >> 1);
+    T[5] = (m2 << 63) | (m1 >> 1);
+    T[6] = (m3 << 63) | (m2 >> 1);
+    T[7] = m3 >> 1;
+  } else {
+    return false;
+  }
+  if (!T[7])
+    return false;
+  /*
+   * T = S / 4 is exact (shift >= 2). Its integer square root r fits in four
+   * limbs; floor(sqrt(S)) is 2r or 2r+1, and rounding sqrt(S) to a 256-bit
+   * mantissa depends only on r, the odd bit, and whether T - r^2 is nonzero.
+   */
+  double d = bf_sqrt_f64_hw((double)T[7]);
+  uint64_t sd = (uint64_t)(d * 1073741824.0) + 2048u;
+  __uint128_t sv = (__uint128_t)sd << 2;
+  uint64_t x[4];
+  if (sv >> 64) {
+    x[0] = x[1] = x[2] = x[3] = UINT64_MAX;
+  } else {
+    x[0] = x[1] = x[2] = 0;
+    x[3] = (uint64_t)sv;
+  }
+  for (;;) {
+    uint64_t q[8];
+    (void)rt_bi_div_short_core_limbs(T, 8u, x, 4u, q);
+    __uint128_t carry = 0;
+    uint64_t sum[5];
+    for (int i = 0; i < 4; ++i) {
+      __uint128_t cur = (__uint128_t)x[i] + q[i] + carry;
+      sum[i] = (uint64_t)cur;
+      carry = cur >> 64;
+    }
+    sum[4] = q[4] + (uint64_t)carry;
+    if (sum[4] >= 2u)
+      break;
+    uint64_t next[4];
+    next[0] = (sum[1] << 63) | (sum[0] >> 1);
+    next[1] = (sum[2] << 63) | (sum[1] >> 1);
+    next[2] = (sum[3] << 63) | (sum[2] >> 1);
+    next[3] = (sum[4] << 63) | (sum[3] >> 1);
+    bool ge = true;
+    for (int i = 3; i >= 0; --i) {
+      if (next[i] != x[i]) {
+        ge = next[i] > x[i];
+        break;
+      }
+    }
+    if (ge)
+      break;
+    x[0] = next[0];
+    x[1] = next[1];
+    x[2] = next[2];
+    x[3] = next[3];
+  }
+  uint64_t sq[9] = {0};
+  for (int i = 0; i < 4; ++i) {
+    __uint128_t carry = 0;
+    for (int j = 0; j < 4; ++j) {
+      __uint128_t cur = (__uint128_t)x[i] * x[j] + sq[i + j] + carry;
+      sq[i + j] = (uint64_t)cur;
+      carry = cur >> 64;
+    }
+    size_t k = (size_t)i + 4u;
+    while (carry) {
+      __uint128_t cur = (__uint128_t)sq[k] + carry;
+      sq[k] = (uint64_t)cur;
+      carry = cur >> 64;
+      ++k;
+    }
+  }
+  uint64_t rem[8];
+  uint64_t borrow = 0;
+  for (int i = 0; i < 8; ++i) {
+    uint64_t ti = T[i];
+    uint64_t si = sq[i];
+    uint64_t sub = si + borrow;
+    rem[i] = ti - sub;
+    borrow = (borrow && sub == 0) || ti < sub;
+  }
+  if (borrow)
+    return false;
+  uint64_t sticky = 0;
+  for (int i = 0; i < 8; ++i)
+    sticky |= rem[i];
+  bool cmp4_gt_r = false;
+  if (!(rem[4] | rem[5] | rem[6] | rem[7])) {
+    for (int i = 3; i >= 0; --i) {
+      if (rem[i] != x[i]) {
+        cmp4_gt_r = rem[i] > x[i];
+        break;
+      }
+    }
+  } else {
+    cmp4_gt_r = true;
+  }
+  bool odd = cmp4_gt_r;
+  if (odd && (sticky != 0 || (x[0] & 1u))) {
+    uint64_t carry = 1;
+    for (int i = 0; i < 4 && carry; ++i) {
+      uint64_t v = x[i] + carry;
+      carry = v < x[i];
+      x[i] = v;
+    }
+    if (carry) {
+      x[0] = x[1] = x[2] = 0;
+      x[3] = UINT64_C(1) << 63;
+      if (e_out == INT64_MAX)
+        return false;
+      ++e_out;
+    }
+  }
+  if (e_out == INT64_MAX)
+    return false;
+  int64_t exp2 = e_out + 1;
+  size_t bytes = sizeof(ny_bigfloat_t) + 4u * sizeof(uint64_t);
+  int64_t o = bf_out_alloc(bytes, dst, dst_bytes);
+  if (!o) {
+    *out = 0;
+    return true;
+  }
+  *(int64_t *)((char *)(uintptr_t)o - 8) = TAG_BIGFLOAT;
+  ny_bigfloat_t *z = (ny_bigfloat_t *)(uintptr_t)o;
+  z->sign = 1;
+  z->exp2 = exp2;
+  z->precision = 256u;
+  z->words = 4u;
+  z->limb[0] = x[0];
+  z->limb[1] = x[1];
+  z->limb[2] = x[2];
+  z->limb[3] = x[3];
+  *out = o;
+  return true;
+}
+
 static int64_t bf_sqrt_impl(int64_t av, int64_t dst, size_t dst_bytes) {
   ny_bigfloat_t *a = bf_ptr(av);
   if (!a || a->sign <= 0)
@@ -1625,6 +1969,11 @@ static int64_t bf_sqrt_impl(int64_t av, int64_t dst, size_t dst_bytes) {
   if (a->exp2 < INT64_MIN + (int64_t)shift + 2)
     return bf_from_u64_raw_dst(0, 0, 0, p, dst, dst_bytes);
   int64_t e_out = (a->exp2 - (int64_t)shift) / 2;
+  if (p == 256u && a->words == 4u && (a->limb[3] >> 63) != 0) {
+    int64_t fast_out = 0;
+    if (bf_sqrt_256_fast(a, shift, e_out, dst, dst_bytes, &fast_out))
+      return fast_out;
+  }
 
   bf_mag_t s = {0}, x = {0}, q = {0}, next = {0};
   if (!mag_copy(&s, a->limb, a->words) || !mag_shl(&s, shift))
@@ -1692,7 +2041,7 @@ int64_t rt_bigfloat_sqrt(int64_t av) { return bf_sqrt_impl(av, 0, 0); }
 int64_t rt_bigfloat_sqrt_into(int64_t old, int64_t av) {
   size_t dst_bytes = 0;
   if (old && old != av)
-    dst_bytes = rt_temp_reuse_bytes(old, TAG_BIGFLOAT);
+    dst_bytes = rt_temp_reuse_bytes_fast(old, TAG_BIGFLOAT);
   int64_t r = bf_sqrt_impl(av, dst_bytes ? old : 0, dst_bytes);
   if (r != old)
     (void)rt_free_temp_guard2(old, r, av);
@@ -1703,7 +2052,7 @@ int64_t rt_bigfloat_sqrt_into_loop(int64_t old, int64_t owned, int64_t init,
                                    int64_t av) {
   size_t dst_bytes = 0;
   if (owned && old && old != init)
-    dst_bytes = rt_temp_reuse_bytes(old, TAG_BIGFLOAT);
+    dst_bytes = rt_temp_reuse_bytes_fast(old, TAG_BIGFLOAT);
   int64_t r = bf_sqrt_impl(av, dst_bytes ? old : 0, dst_bytes);
   if (r != old)
     (void)rt_free_temp_loop(old, init, r, owned);
@@ -1844,7 +2193,7 @@ int64_t rt_bigfloat_pow_int_raw(int64_t a, int64_t exponent) {
 int64_t rt_bigfloat_pow_int_into(int64_t old, int64_t av, int64_t ev) {
   size_t dst_bytes = 0;
   if (old && old != av && old != ev)
-    dst_bytes = rt_temp_reuse_bytes(old, TAG_BIGFLOAT);
+    dst_bytes = rt_temp_reuse_bytes_fast(old, TAG_BIGFLOAT);
   int64_t e = is_int(ev) ? rt_untag_v(ev) : ev;
   int64_t r = bf_pow_int_impl(av, e, dst_bytes ? old : 0, dst_bytes);
   if (r != old)
@@ -1856,7 +2205,7 @@ int64_t rt_bigfloat_pow_int_into_loop(int64_t old, int64_t owned, int64_t init,
                                       int64_t av, int64_t ev) {
   size_t dst_bytes = 0;
   if (owned && old && old != init)
-    dst_bytes = rt_temp_reuse_bytes(old, TAG_BIGFLOAT);
+    dst_bytes = rt_temp_reuse_bytes_fast(old, TAG_BIGFLOAT);
   int64_t e = is_int(ev) ? rt_untag_v(ev) : ev;
   int64_t r = bf_pow_int_impl(av, e, dst_bytes ? old : 0, dst_bytes);
   if (r != old)
@@ -1867,7 +2216,7 @@ int64_t rt_bigfloat_pow_int_into_loop(int64_t old, int64_t owned, int64_t init,
 int64_t rt_bigfloat_pow_int_raw_into(int64_t old, int64_t av, int64_t exponent) {
   size_t dst_bytes = 0;
   if (old && old != av && old != exponent)
-    dst_bytes = rt_temp_reuse_bytes(old, TAG_BIGFLOAT);
+    dst_bytes = rt_temp_reuse_bytes_fast(old, TAG_BIGFLOAT);
   int64_t r = bf_pow_int_impl(av, exponent, dst_bytes ? old : 0, dst_bytes);
   if (r != old)
     (void)rt_free_temp_guard3(old, r, av, exponent);
@@ -1879,7 +2228,7 @@ int64_t rt_bigfloat_pow_int_raw_into_loop(int64_t old, int64_t owned,
                                           int64_t exponent) {
   size_t dst_bytes = 0;
   if (owned && old && old != init)
-    dst_bytes = rt_temp_reuse_bytes(old, TAG_BIGFLOAT);
+    dst_bytes = rt_temp_reuse_bytes_fast(old, TAG_BIGFLOAT);
   int64_t r = bf_pow_int_impl(av, exponent, dst_bytes ? old : 0, dst_bytes);
   if (r != old)
     (void)rt_free_temp_loop(old, init, r, owned);

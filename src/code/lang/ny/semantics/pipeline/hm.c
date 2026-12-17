@@ -12,6 +12,9 @@ static char *hm_proof_compact(const char *text);
 static char *hm_proof_subst_args(ny_hm_state_t *hm, stmt_t *fn,
                                  const char *type_text, ny_call_arg_list *args,
                                  size_t arg_offset, size_t limit);
+static bool hm_resolve_stdlib_shadow(ny_hm_state_t *hm, const char *name,
+                                     const char *self_name, token_t tok,
+                                     size_t argc, char *out, size_t out_cap);
 
 static char *hm_arena_strdup(ny_hm_state_t *hm, const char *s) {
   if (!s)
@@ -4814,6 +4817,17 @@ static void hm_note_stmt_needed(ny_hm_state_t *hm, const stmt_t *stmt) {
   }
 }
 
+static ny_hm_type_t *hm_make_func_type(ny_hm_state_t *hm, stmt_t *fn,
+                                       const char *owner);
+
+static ny_hm_type_t *hm_scheme_type(ny_hm_state_t *hm, ny_hm_scheme_t *scheme) {
+  if (!hm || !scheme)
+    return NULL;
+  if (!scheme->type && scheme->stmt && scheme->stmt->kind == NY_S_FUNC)
+    scheme->type = hm_make_func_type(hm, scheme->stmt, scheme->owner);
+  return scheme->type;
+}
+
 static ny_hm_scheme_t *hm_find_scheme(ny_hm_state_t *hm, const char *name) {
   if (!hm || !name)
     return NULL;
@@ -4825,7 +4839,9 @@ static ny_hm_scheme_t *hm_find_scheme(ny_hm_state_t *hm, const char *name) {
         size_t index = hm->scheme_index[slot].scheme_plus_one - 1;
         if (index < hm->schemes.len) {
           hm_note_scheme_index_needed(hm, index);
-          return &hm->schemes.data[index];
+          ny_hm_scheme_t *scheme = &hm->schemes.data[index];
+          (void)hm_scheme_type(hm, scheme);
+          return scheme;
         }
         return NULL;
       }
@@ -4838,6 +4854,7 @@ static ny_hm_scheme_t *hm_find_scheme(ny_hm_state_t *hm, const char *name) {
     if ((s->full_name && strcmp(s->full_name, name) == 0) ||
         (s->name && strcmp(s->name, name) == 0)) {
       hm_note_scheme_index_needed(hm, i - 1);
+      (void)hm_scheme_type(hm, s);
       return s;
     }
   }
@@ -6578,7 +6595,9 @@ static const char *hm_sig_scheme_name(ny_hm_state_t *hm, const fun_sig *sig) {
   for (size_t i = 0; hm && i < hm->schemes.len; ++i) {
     ny_hm_scheme_t *scheme = &hm->schemes.data[i];
     if (scheme->stmt == sig->stmt_t)
-      return scheme->full_name ? scheme->full_name : scheme->name;
+      return scheme->full_name
+                 ? scheme->full_name
+                 : (scheme->name ? scheme->name : sig->name);
   }
   return sig->name;
 }
@@ -8933,34 +8952,16 @@ static ny_hm_type_t *hm_infer_expr_impl(ny_hm_state_t *hm, ny_hm_env_list *env,
        * Keep the common path unchanged: import resolution here is needed only
        * for an actual cross-module name collision.
        */
-      if (ny_is_stdlib_tok(e->tok) && self_name && *self_name && name &&
-          !strchr(name, '.')) {
-        ny_hm_scheme_t *shared = hm_find_scheme(hm, name);
-        if (shared && shared->stmt && shared->stmt->kind == NY_S_FUNC &&
-            !ny_is_stdlib_tok(shared->stmt->tok)) {
-          char *qualified = hm_full_name(self_name, name);
-          ny_hm_scheme_t *owned =
-              qualified ? hm_find_scheme(hm, qualified) : NULL;
-          if (owned) {
-            ny_hm_type_t *result = hm_call_named(
-                hm, env, qualified, NULL, &e->as.call.args, e->tok, self_name);
-            hm_persist_named_call_target(hm, e, qualified, self_name);
-            free(qualified);
-            return result;
-          }
-          free(qualified);
-          fun_sig *imported = hm && hm->ctx && hm->ctx->cg
-                                  ? lookup_use_module_fun(hm->ctx->cg, name,
-                                                          e->as.call.args.len)
-                                  : NULL;
-          if (imported && imported->name &&
-              hm_find_scheme(hm, imported->name)) {
-            ny_hm_type_t *result =
-                hm_call_named(hm, env, imported->name, NULL, &e->as.call.args,
-                              e->tok, self_name);
-            hm_persist_named_call_target(hm, e, imported->name, self_name);
-            return result;
-          }
+      {
+        char shadow_target[512];
+        if (hm_resolve_stdlib_shadow(hm, name, self_name, e->tok,
+                                     e->as.call.args.len, shadow_target,
+                                     sizeof(shadow_target))) {
+          ny_hm_type_t *result =
+              hm_call_named(hm, env, shadow_target, NULL, &e->as.call.args,
+                            e->tok, self_name);
+          hm_persist_named_call_target(hm, e, shadow_target, self_name);
+          return result;
         }
       }
       ny_hm_type_t *local =
@@ -9061,15 +9062,19 @@ static ny_hm_type_t *hm_infer_expr_impl(ny_hm_state_t *hm, ny_hm_env_list *env,
           if (imported && imported->name && imported->stmt_t &&
               imported->stmt_t != declared->stmt &&
               hm_find_scheme(hm, imported->name)) {
-            /* Typed as a dynamic value: the import's own scheme names its
+            /*
+             * Typed as a dynamic value: the import's own scheme names its
              * types by their defining module, which the caller's
-             * annotations may spell unqualified. Arguments still infer. */
+             * annotations may spell unqualified. Arguments still infer.
+             */
             for (size_t ai = 0; ai < e->as.call.args.len; ++ai)
               (void)hm_infer_expr_dynamic_literal_ok(
                   hm, env, e->as.call.args.data[ai].val, self_name, true);
             ny_hm_type_t *result = hm_any(hm);
-            /* Replace a binding an earlier pass made to the later
-             * declaration; persisting keeps an existing target. */
+            /*
+             * Replace a binding an earlier pass made to the later
+             * declaration; persisting keeps an existing target.
+             */
             e->semantic.canonical_callee =
                 ny_intern_get(ny_intern_cstr(imported->name));
             e->semantic.canonical_callee_stmt = imported->stmt_t;
@@ -10531,21 +10536,72 @@ static void hm_visit_semantic_completion(ny_visitor_t *visitor, stmt_t *s) {
   ny_visit_stmt(visitor, s);
 }
 
+/*
+ * A user declaration of a bare name shadows a stdlib import in the shared
+ * scheme index.  Inside a stdlib module, resolve that call back to the
+ * module's own declaration or scoped import, returning the qualified target.
+ */
+static bool hm_resolve_stdlib_shadow(ny_hm_state_t *hm, const char *name,
+                                     const char *self_name, token_t tok,
+                                     size_t argc, char *out, size_t out_cap) {
+  if (!hm || !name || !*name || strchr(name, '.') || !self_name ||
+      !*self_name || !ny_is_stdlib_tok(tok))
+    return false;
+  ny_hm_scheme_t *shared = hm_find_scheme(hm, name);
+  if (!shared || !shared->stmt || shared->stmt->kind != NY_S_FUNC ||
+      ny_is_stdlib_tok(shared->stmt->tok))
+    return false;
+  char *qualified = hm_full_name(self_name, name);
+  if (qualified && hm_find_scheme(hm, qualified)) {
+    int n = snprintf(out, out_cap, "%s", qualified);
+    free(qualified);
+    return n > 0 && (size_t)n < out_cap;
+  }
+  free(qualified);
+  if (!hm->ctx || !hm->ctx->cg)
+    return false;
+  const char *saved_module = hm->ctx->cg->current_module_name;
+  hm->ctx->cg->current_module_name = self_name;
+  char scoped[512];
+  int sn = snprintf(scoped, sizeof(scoped), "%s.%s", self_name, name);
+  fun_sig *imported = NULL;
+  if (sn > 0 && (size_t)sn < sizeof(scoped))
+    imported = lookup_use_module_fun(hm->ctx->cg, scoped, argc);
+  if (!imported)
+    imported = lookup_use_module_fun(hm->ctx->cg, name, argc);
+  hm->ctx->cg->current_module_name = saved_module;
+  if (!imported || !imported->name || !hm_find_scheme(hm, imported->name))
+    return false;
+  int n = snprintf(out, out_cap, "%s", imported->name);
+  return n > 0 && (size_t)n < out_cap;
+}
+
 static void hm_desugar_partial_call(ny_hm_state_t *hm, ny_hm_env_list *env,
                                     expr_t *e, const char *self_name) {
   if (!e || e->kind != NY_E_CALL || !e->as.call.callee || !hm->ctx ||
       !hm->ctx->cg)
     return;
   expr_t *callee = e->as.call.callee;
+  char shadow_target[512];
+  bool shadowed =
+      callee->kind == NY_E_IDENT && callee->as.ident.name &&
+      hm_resolve_stdlib_shadow(hm, callee->as.ident.name, self_name, e->tok,
+                               e->as.call.args.len, shadow_target,
+                               sizeof(shadow_target));
+  const char *shadow_direct_name = NULL;
+  if (callee->kind == NY_E_IDENT && callee->as.ident.name)
+    shadow_direct_name =
+        shadowed ? shadow_target
+                 : (e->semantic.canonical_callee
+                        ? e->semantic.canonical_callee
+                        : callee->as.ident.name);
   /*
    * Implicit value binders are filled before the call can look partial.
    */
   if (callee->kind == NY_E_IDENT && callee->as.ident.name &&
       !hm_env_get_ctx(env, callee->as.ident.name,
                       callee->as.ident.syntax_ctx)) {
-    ny_hm_scheme_t *direct = hm_find_scheme(
-        hm, e->semantic.canonical_callee ? e->semantic.canonical_callee
-                                         : callee->as.ident.name);
+    ny_hm_scheme_t *direct = hm_find_scheme(hm, shadow_direct_name);
     if (direct && direct->stmt)
       hm_fill_implicit_binders(hm, env, direct->stmt, &e->as.call.args, e->tok,
                                self_name);
@@ -10594,10 +10650,14 @@ static void hm_desugar_partial_call(ny_hm_state_t *hm, ny_hm_env_list *env,
     type =
         hm_env_get_ctx(env, callee->as.ident.name, callee->as.ident.syntax_ctx);
     if (!type) {
-      hm_persist_named_call_target(hm, e, callee->as.ident.name, self_name);
-      scheme = hm_find_scheme(hm, e->semantic.canonical_callee
-                                      ? e->semantic.canonical_callee
-                                      : callee->as.ident.name);
+      if (!shadowed)
+        hm_persist_named_call_target(hm, e, callee->as.ident.name, self_name);
+      const char *scheme_name =
+          shadowed ? shadow_target
+                   : (e->semantic.canonical_callee
+                          ? e->semantic.canonical_callee
+                          : callee->as.ident.name);
+      scheme = hm_find_scheme(hm, scheme_name);
       if (scheme)
         type = hm_instantiate(hm, scheme->type);
     }
@@ -11772,29 +11832,97 @@ static ny_hm_type_t *hm_make_func_type(ny_hm_state_t *hm, stmt_t *fn,
   return ft;
 }
 
+static bool hm_scheme_dedup_fast_enabled(void) {
+  static _Atomic int cached = -1;
+  return !ny_env_flag_cached(&cached, "NYTRIX_NO_SCHEME_DEDUP_FAST", false);
+}
+
+static char *hm_scheme_full_name_fast(const char *owner, const char *name) {
+  if (!name || !*name)
+    return hm_full_name(owner, name);
+  if (!hm_scheme_dedup_fast_enabled())
+    return hm_full_name(owner, name);
+  if (!owner || !*owner || strchr(name, '.'))
+    return NULL;
+  return hm_full_name(owner, name);
+}
+
+typedef struct hm_seen_stmts_t {
+  stmt_t **keys;
+  size_t cap;
+  size_t len;
+} hm_seen_stmts_t;
+
+static bool hm_seen_stmt_add(hm_seen_stmts_t *seen, stmt_t *s) {
+  if (!seen)
+    return true;
+  if (!seen->cap) {
+    seen->cap = 8192;
+    seen->keys = calloc(seen->cap, sizeof(*seen->keys));
+    if (!seen->keys) {
+      seen->cap = 0;
+      return true;
+    }
+  }
+  if ((seen->len + 1u) * 10u >= seen->cap * 7u) {
+    size_t cap = seen->cap * 2u;
+    stmt_t **t = calloc(cap, sizeof(*t));
+    if (t) {
+      size_t mask = cap - 1u;
+      for (size_t i = 0; i < seen->cap; ++i) {
+        stmt_t *k = seen->keys[i];
+        if (!k)
+          continue;
+        size_t pos =
+            (((uintptr_t)k >> 4) * UINT64_C(0x9E3779B97F4A7C15) >> 32) & mask;
+        while (t[pos])
+          pos = (pos + 1u) & mask;
+        t[pos] = k;
+      }
+      free(seen->keys);
+      seen->keys = t;
+      seen->cap = cap;
+    }
+  }
+  size_t mask = seen->cap - 1u;
+  size_t pos =
+      (((uintptr_t)s >> 4) * UINT64_C(0x9E3779B97F4A7C15) >> 32) & mask;
+  for (;;) {
+    stmt_t *k = seen->keys[pos];
+    if (!k) {
+      seen->keys[pos] = s;
+      seen->len++;
+      return true;
+    }
+    if (k == s)
+      return false;
+    pos = (pos + 1u) & mask;
+  }
+}
+
 static void hm_collect_program_schemes(ny_hm_state_t *hm, stmt_t *s,
-                                       const char *owner) {
+                                       const char *owner,
+                                       hm_seen_stmts_t *seen) {
   if (!hm || !s)
     return;
   if (s->kind == NY_S_MODULE) {
     const char *module_owner = s->as.module.name ? s->as.module.name : owner;
     for (size_t i = 0; i < s->as.module.body.len; ++i)
-      hm_collect_program_schemes(hm, s->as.module.body.data[i], module_owner);
+      hm_collect_program_schemes(hm, s->as.module.body.data[i], module_owner,
+                                 seen);
     return;
   }
   if (s->kind != NY_S_FUNC)
     return;
-  for (size_t i = 0; i < hm->schemes.len; ++i) {
-    if (hm->schemes.data[i].stmt == s)
-      return;
-  }
+  if (!hm_seen_stmt_add(seen, s))
+    return;
   ny_hm_scheme_t scheme = {
       .name = s->as.fn.name,
       .owner = owner,
       .stmt = s,
-      .type = hm_make_func_type(hm, s, owner),
+      .type = NULL,
   };
-  scheme.full_name = hm_full_name(owner, scheme.name);
+  scheme.full_name = hm_scheme_full_name_fast(owner, scheme.name);
   vec_push(&hm->schemes, scheme);
 }
 
@@ -11806,14 +11934,17 @@ static void hm_collect_function_schemes(ny_hm_state_t *hm) {
     ny_hm_scheme_t s = {.name = fact->name,
                         .owner = fact->owner,
                         .stmt = fact->stmt,
-                        .type = hm_make_func_type(hm, fact->stmt, fact->owner)};
-    s.full_name = hm_full_name(fact->owner, fact->name);
+                        .type = NULL};
+    s.full_name = hm_scheme_full_name_fast(fact->owner, fact->name);
     vec_push(&hm->schemes, s);
   }
   if (!hm || !hm->ctx || hm->ctx->funcs.len == 0) {
+    hm_seen_stmts_t seen = {0};
     for (size_t i = 0;
          hm && hm->ctx && hm->ctx->prog && i < hm->ctx->prog->body.len; ++i)
-      hm_collect_program_schemes(hm, hm->ctx->prog->body.data[i], NULL);
+      hm_collect_program_schemes(hm, hm->ctx->prog->body.data[i], NULL,
+                                 &seen);
+    free(seen.keys);
   }
   size_t cap = 16;
   while (cap < hm->schemes.len * 4)
@@ -11823,7 +11954,11 @@ static void hm_collect_function_schemes(ny_hm_state_t *hm) {
     hm->scheme_index_cap = cap;
     for (size_t i = 0; i < hm->schemes.len; ++i) {
       hm_scheme_index_put(hm, hm->schemes.data[i].name, i);
-      hm_scheme_index_put(hm, hm->schemes.data[i].full_name, i);
+      if (hm->schemes.data[i].full_name &&
+          (!hm->schemes.data[i].name ||
+           strcmp(hm->schemes.data[i].full_name,
+                  hm->schemes.data[i].name) != 0))
+        hm_scheme_index_put(hm, hm->schemes.data[i].full_name, i);
     }
   }
   if (hm->ctx && hm->ctx->lazy_std_inference && hm->schemes.len > 0) {
@@ -11912,7 +12047,9 @@ static void hm_infer_function_scheme(ny_hm_state_t *hm, ny_hm_scheme_t *scheme,
       (!hm->ctx->collect_semantic_artifact_facts ||
        fn->as.fn.return_semantic.hm_type_name))
     return;
-  ny_hm_type_t *ft = hm_prune(scheme->type);
+  ny_hm_type_t *ft = hm_prune(hm_scheme_type(hm, scheme));
+  if (!ft)
+    return;
   /*
    * Reachable native compilation already has the checked AST and only needs
    * semantic carrier facts here. Re-running HM over every expression in a
@@ -12456,7 +12593,7 @@ static void hm_emit_schemes_json(ny_tp_json_t *j, ny_hm_state_t *hm) {
   tp_append(j, "[");
   for (size_t i = 0; hm && i < hm->schemes.len; ++i) {
     ny_hm_scheme_t *s = &hm->schemes.data[i];
-    char *ts = hm_type_string(s->type);
+    char *ts = hm_type_string(hm_scheme_type(hm, s));
     if (i)
       tp_append(j, ",");
     tp_append(j, "{\"name\":");
@@ -12464,7 +12601,8 @@ static void hm_emit_schemes_json(ny_tp_json_t *j, ny_hm_state_t *hm) {
     tp_append(j, ",\"owner\":");
     tp_json_str(j, s->owner ? s->owner : "");
     tp_append(j, ",\"full_name\":");
-    tp_json_str(j, s->full_name ? s->full_name : "");
+    tp_json_str(j, s->full_name ? s->full_name
+                              : (s->name ? s->name : ""));
     tp_append(j, ",\"scheme\":");
     tp_json_str(j, ts ? ts : "any");
     tp_append(j, "}");

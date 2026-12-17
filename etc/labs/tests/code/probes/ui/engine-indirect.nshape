@@ -1,0 +1,29 @@
+shape engine_indirect {
+  family "runtime-ui"
+  generator "regression"
+  features [renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "INDIRECT-BOUNDS-OK"
+  source ny <<'SRC'
+use core
+use core.os.ui.render.vk.indirect as stream
+use core.os.ui.render.vk as vk
+def p=malloc(24)
+store32(p,1234567,16)
+for pair in [[0,0],[1,1],[63,1],[64,1],[65,2],[4096,64]] {
+   def n=int(pair[0])
+   def int before=__runtime_alloc_count()
+   def valid=stream.write_dispatch(p,n)
+   def int delta=__runtime_alloc_count()-before
+   assert(valid && delta==0,"allocation-free dispatch")
+   assert(load32(p,0)==pair[1] && load32(p,4)==1 && load32(p,8)==1 && load32(p,12)==n,"round up, count stays exact")
+}
+assert(!stream.write_dispatch(0,3) && !stream.write_dispatch(p,-1) && !stream.write_dispatch(p,stream.capacity+1),"reject invalid counts")
+assert(load32(p,16)==1234567,"no overwrite of first draw")
+assert(vk.draw_prepared({},0,0) && !vk.draw_prepared({},0,1),"empty cuts do not touch the driver")
+free(p)
+print("INDIRECT-BOUNDS-OK")
+SRC
+}

@@ -97,25 +97,33 @@ static bool ny_parallel_cpu_in_list(const char *list, int cpu) {
   return false;
 }
 
-static void ny_parallel_topology_linux(ny_parallel_topology_t *topology) {
+static void ny_parallel_topology_linux(ny_parallel_topology_t *topology,
+                                       bool detailed) {
   cpu_set_t allowed;
   CPU_ZERO(&allowed);
   bool have_affinity = sched_getaffinity(0, sizeof(allowed), &allowed) == 0;
   int cpu_limit = CPU_SETSIZE;
-  if (!have_affinity) {
+  int allowed_count = 0;
+  if (have_affinity) {
+    allowed_count = CPU_COUNT(&allowed);
+  } else {
     long online = sysconf(_SC_NPROCESSORS_ONLN);
     cpu_limit = online > 0 && online < CPU_SETSIZE ? (int)online : CPU_SETSIZE;
+    allowed_count = cpu_limit;
   }
+  topology->logical_threads = allowed_count > 0 ? allowed_count : 1;
+  topology->physical_cores = topology->logical_threads;
+  topology->l3_core_count = topology->logical_threads;
+  if (!detailed)
+    return;
   int package[CPU_SETSIZE];
   int core[CPU_SETSIZE];
   unsigned char present[CPU_SETSIZE] = {0};
   unsigned char have_ids[CPU_SETSIZE] = {0};
-  int allowed_count = 0;
   int core_count = 0;
   for (int cpu = 0; cpu < cpu_limit; ++cpu) {
     if (have_affinity ? !CPU_ISSET(cpu, &allowed) : false)
       continue;
-    ++allowed_count;
     char path[160];
     int n = snprintf(path, sizeof(path),
                      "/sys/devices/system/cpu/cpu%d/topology/core_id", cpu);
@@ -206,7 +214,9 @@ static void ny_parallel_topology_linux(ny_parallel_topology_t *topology) {
 }
 #endif
 
-static const ny_parallel_topology_t *ny_parallel_topology(void) {
+static _Atomic int g_topology_detail_state;
+
+static const ny_parallel_topology_t *ny_parallel_topology_ex(bool detailed) {
   int state = atomic_load_explicit(&g_topology_state, memory_order_acquire);
   if (state != 2) {
     int expected = 0;
@@ -215,7 +225,7 @@ static const ny_parallel_topology_t *ny_parallel_topology(void) {
             memory_order_acquire)) {
       ny_parallel_topology_t topology = {0};
 #if defined(__linux__)
-      ny_parallel_topology_linux(&topology);
+      ny_parallel_topology_linux(&topology, false);
 #elif defined(_WIN32)
       SYSTEM_INFO info;
       GetSystemInfo(&info);
@@ -245,7 +255,31 @@ static const ny_parallel_topology_t *ny_parallel_topology(void) {
         ;
     }
   }
+#if defined(__linux__)
+  if (detailed && atomic_load_explicit(&g_topology_detail_state,
+                                       memory_order_acquire) != 2) {
+    int expected = 0;
+    if (atomic_compare_exchange_strong_explicit(
+            &g_topology_detail_state, &expected, 1, memory_order_acq_rel,
+            memory_order_acquire)) {
+      ny_parallel_topology_t topology = g_topology;
+      ny_parallel_topology_linux(&topology, true);
+      g_topology = topology;
+      atomic_store_explicit(&g_topology_detail_state, 2, memory_order_release);
+    } else {
+      while (atomic_load_explicit(&g_topology_detail_state,
+                                  memory_order_acquire) != 2)
+        ;
+    }
+  }
+#else
+  (void)detailed;
+#endif
   return &g_topology;
+}
+
+static const ny_parallel_topology_t *ny_parallel_topology(void) {
+  return ny_parallel_topology_ex(false);
 }
 
 static void ny_parallel_report(void) {
@@ -314,11 +348,11 @@ int ny_parallel_threads(void) {
 }
 
 int ny_parallel_physical_cores(void) {
-  return ny_parallel_topology()->physical_cores;
+  return ny_parallel_topology_ex(true)->physical_cores;
 }
 
 int ny_parallel_l3_core_count(void) {
-  return ny_parallel_topology()->l3_core_count;
+  return ny_parallel_topology_ex(true)->l3_core_count;
 }
 
 size_t ny_parallel_min_work(void) {
@@ -357,7 +391,7 @@ static size_t ny_parallel_team(size_t count, size_t work_items) {
   int threads = ny_parallel_threads();
   if (threads < 2)
     return 1;
-  const ny_parallel_topology_t *topology = ny_parallel_topology();
+  const ny_parallel_topology_t *topology = ny_parallel_topology_ex(true);
   size_t team = count < (size_t)threads ? count : (size_t)threads;
   size_t physical = (size_t)topology->physical_cores;
   size_t logical = (size_t)topology->logical_threads;

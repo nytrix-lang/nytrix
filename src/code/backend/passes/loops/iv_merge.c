@@ -414,20 +414,17 @@ static int ivm_converging_control(nyr_func_t *f, const nyr_cfg_t *cfg,
  */
 static int ivm_rewrite_loop(nyr_func_t *f, const nyr_cfg_t *cfg,
                             const int *defs, const bool *member, size_t header,
-                            size_t pre, int64_t pre_label,
-                            int64_t latch_label) {
+                            size_t pre, int64_t latch_label,
+                            ivm_iv_t *ivs, size_t n) {
   const int defs_count=f->next_value;
-  ivm_iv_t ivs[IVM_MAX_PHIS];
-  size_t n = ivm_collect(f, cfg, defs, member, header, pre_label, latch_label,
-                         ivs);
-  if (n < 2)
-    return 0;
   int control = ivm_converging_control(f, cfg, defs, member, header, pre, ivs, n,
                                        latch_label);
   if (control)
     return control;
   bool allow_scaled = ivm_scaled_enabled();
-  /* Counted before this loop is rewritten: rewriting consumes the bases. */
+  /*
+   * Counted before this loop is rewritten: rewriting consumes the bases.
+   */
   const size_t loop_bases =
       ivm_disp_enabled() ? ivm_b0_streams(f, cfg, defs, member, defs_count, -1) : 0;
   bool merged_any = false;
@@ -577,7 +574,9 @@ static int ivm_rewrite_loop(nyr_func_t *f, const nyr_cfg_t *cfg,
               ins[nins++] = (ivm_insert_t){
                   i, nyr_make_inst(NYIR_SHL_I64, repl_idx, p1->phi, kc)};
             }
-            /* new_base = B0 + C (C a 32-bit constant): (B0 + idx) + C. */
+            /*
+             * new_base = B0 + C (C a 32-bit constant): (B0 + idx) + C.
+             */
             const nyr_inst_t *bdef =
                 new_base >= 0 && new_base < (int)defs_count && defs[new_base] >= 0
                     ? &f->data[defs[new_base]]
@@ -744,13 +743,24 @@ static int ivm_round(nyr_func_t *f, size_t *skip) {
         ++*skip;
         continue;
       }
+      /*
+       * Collect candidates before cloning: most loops have fewer than two
+       * compatible induction PHIs and can never be rewritten.
+       */
+      ivm_iv_t ivs[IVM_MAX_PHIS];
+      size_t n = ivm_collect(f, &cfg, defs, member, header,
+                             cfg.block_label[pre], cfg.block_label[latch], ivs);
+      if (n < 2) {
+        ++*skip;
+        continue;
+      }
       nyr_func_t cand = {0};
       if (!nyr_ir_func_clone(f, &cand)) {
         result = -1;
         break;
       }
       int r = ivm_rewrite_loop(&cand, &cfg, defs, member, header, pre,
-                               cfg.block_label[pre], cfg.block_label[latch]);
+                               cfg.block_label[latch], ivs, n);
       char err[256] = {0};
       if (r == 1 && nyr_ir_verify(&cand, err, sizeof(err))) {
         if (ny_dbg_is_enabled(NY_DBG_HEURISTIC))
@@ -779,7 +789,7 @@ bool nyr_iv_merge(nyr_func_t *f) {
     const char *env = getenv("NYTRIX_NO_IV_MERGE");
     disabled = env && *env && strcmp(env, "0") != 0;
   }
-  if (disabled || !f || !f->len || f->next_value <= 0 || !nyr_has_loop(f))
+  if (disabled || !f || !f->len || f->next_value <= 0 || !nyr_may_have_loop(f))
     return true;
   size_t skip = 0;
   for (int round = 0; round < IVM_MAX_ROUNDS; ++round) {

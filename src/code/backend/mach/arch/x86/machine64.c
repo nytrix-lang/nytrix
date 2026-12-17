@@ -8942,21 +8942,67 @@ static bool ny_x64_emit_ir_with_linkage(
   ny_dbg_mem_layout(name, 0, (size_t)ctx.frame_bytes, 16,
                     "x86-64 NYIR frame: local slots and value spill homes");
   if (ny_dbg_is_enabled(NY_DBG_MEM)) {
-    for (int slot = 0; slot < ctx.max_local_slot; ++slot) {
-      char row[96], detail[96];
-      snprintf(row, sizeof(row), "local[%d]", slot);
-      snprintf(detail, sizeof(detail), "rbp-relative=-%d", (slot + 1) * 8);
-      ny_dbg_mem_layout(row, (size_t)(slot + 1) * 8, 8, 8, detail);
+    if (ctx.max_local_slot > 0) {
+      char row[96], detail[128];
+      int bytes = ctx.max_local_slot * 8;
+      if (ctx.max_local_slot == 1)
+        snprintf(row, sizeof(row), "local[0]");
+      else
+        snprintf(row, sizeof(row), "local[0..%d]", ctx.max_local_slot - 1);
+      snprintf(detail, sizeof(detail),
+               "%d contiguous slots; rbp-relative=-8..-%d", ctx.max_local_slot,
+               bytes);
+      ny_dbg_mem_layout(row, 8, (size_t)bytes, 8, detail);
     }
-    for (int value = 0; value < ctx.nyir->next_value; ++value) {
-      int home = ny_x64_nir_slot(&ctx, value);
-      if (home < 0 || home + 1 >= NY_X64_NIR_MAX_SLOTS)
-        break;
-      char row[96], detail[96];
-      snprintf(row, sizeof(row), "v%d home", value);
-      snprintf(detail, sizeof(detail), "rbp-relative=-%d spill/home word",
-               ctx.slot_offset[home]);
-      ny_dbg_mem_layout(row, (size_t)ctx.slot_offset[home], 8, 8, detail);
+    /*
+     * Value spill homes are contiguous in the common case; emit one row per
+     * contiguous run instead of one row per value (36k+ rows on large
+     * functions).
+     */
+    size_t run_first = 0, run_last = 0, run_first_off = 0, run_last_off = 0;
+    bool run_active = false;
+    for (int value = 0; value <= ctx.nyir->next_value; ++value) {
+      bool valid = false;
+      size_t off = 0;
+      if (value < ctx.nyir->next_value) {
+        int home = ny_x64_nir_slot(&ctx, value);
+        if (home < 0 || home + 1 >= NY_X64_NIR_MAX_SLOTS)
+          value = ctx.nyir->next_value; /* preserve existing break semantics */
+        else {
+          off = (size_t)ctx.slot_offset[home];
+          valid = true;
+        }
+      }
+      if (valid && run_active && off == run_last_off + 8) {
+        run_last = (size_t)value;
+        run_last_off = off;
+        continue;
+      }
+      if (run_active) {
+        char row[96], detail[160];
+        size_t count = run_last - run_first + 1;
+        if (count == 1) {
+          snprintf(row, sizeof(row), "v%zu home", run_first);
+          snprintf(detail, sizeof(detail), "rbp-relative=-%zu spill/home word",
+                   run_first_off);
+          ny_dbg_mem_layout(row, run_first_off, 8, 8, detail);
+        } else {
+          snprintf(row, sizeof(row), "v%zu..v%zu home", run_first, run_last);
+          snprintf(detail, sizeof(detail),
+                   "%zu contiguous spill/home words; rbp-relative=-%zu..-%zu",
+                   count, run_first_off, run_last_off);
+          ny_dbg_mem_layout(row, run_first_off, count * 8, 8, detail);
+        }
+      }
+      if (!valid) {
+        run_active = false;
+        if (value >= ctx.nyir->next_value)
+          break;
+        continue;
+      }
+      run_first = run_last = (size_t)value;
+      run_first_off = run_last_off = off;
+      run_active = true;
     }
   }
 

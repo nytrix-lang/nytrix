@@ -1799,14 +1799,7 @@ fn _refresh_scaled_fonts() {
    _init_fonts(true)
    terminal.set_font(res_font)
    gui.set_fonts(_ui_font(), _ui_title_font(), _ui_small_font())
-   mut i=0
-   while i<old.len {
-      def id=int(old[i])
-      mut j=0
-      while j<i && int(old[j])!=id { j+=1 }
-      if j==i && id>0 && id!=res_font && id!=res_font_ui && id!=res_font_title && id!=res_font_small { gfx.font_destroy(id) }
-      i+=1
-   }
+   _=ui_runtime.retire_fonts(old,[res_font,res_font_ui,res_font_title,res_font_small])
    _invalidate_chrome_frame(2)
 }
 
@@ -2192,15 +2185,18 @@ fn _active_scene_model_matrix() {
    scene_engine.scene_active_model_matrix_into(active_scene, M_SP, M_ID, M_W, M_PT, M_PR, M_PS, M_PW, M_Ptmp)
 }
 
-fn _source_to_world() list {
+fn _authoring_matrix(list view) list {
    ;; GPU batches can already include the load-time fit. Authoring overlays
    ;; start with original glTF coordinates and always need exactly one fit.
-   def view = _active_scene_model_matrix()
    if !active_scene.get("fit_applied",false) || !scene_engine.scene_model_baked_for_draw(active_scene) { return view }
    def scale = float(active_scene.get("fit_scale",1.0))
-   def origin = rmat.mat4_translate(active_scene.get("fit_tx",0.0),active_scene.get("fit_ty",0.0),active_scene.get("fit_tz",0.0))
-   rmat.mat4_mul(view,rmat.mat4_mul(origin,rmat.mat4_scale(scale,scale,scale)))
+   _=rmat.mat4_translate_into(active_scene.get("fit_tx",0.0),active_scene.get("fit_ty",0.0),active_scene.get("fit_tz",0.0),M_PT)
+   _=rmat.mat4_scale_into(scale,scale,scale,M_PS)
+   _=rmat.mat4_mul_into(M_PT,M_PS,M_Ptmp)
+   rmat.mat4_mul_into(view,M_Ptmp,M_PW)
 }
+
+fn _source_to_world() list { _authoring_matrix(_active_scene_model_matrix()) }
 
 fn _source_to_clip() list { rmat.mat4_mul(M_VP,_source_to_world()) }
 
@@ -3028,6 +3024,7 @@ fn _exec_selection_cmd(cmd, parts) bool {
       _gui_visible=true
       _gui_editor_tab=0
       file_panel.open(to_str(_preferences.get("collection",".")))
+      file_panel.focus_filter()
       gui.focus_window("editor_main")
       _invalidate_chrome_frame(4)
       return true
@@ -3476,16 +3473,22 @@ fn _draw_gui_console_panel() {
 mut int _drawer=0
 def list _drawer_tabs=["Console","Frame profiler"]
 def dict _drawer_options={"closable":false,"collapsible":false}
+def dict _drawer_float={"pinned":true,"titlebar":false,"movable":false,"resizable":false,"closable":false,"collapsible":false}
 
-fn _draw_studio_drawer() {
-   if gui.begin_window("studio_drawer","Output",0.0,float(_win_h)-264.0,float(_win_w),264.0,_drawer_options) {
-      def width=max(145.0,min(306.0,gui.remaining_w()-100.0))
+fn _draw_studio_drawer(bool overlay) {
+   def scale=gui.scale()
+   def h=min(float(_win_h)*0.55,264.0*scale)
+   def y=float(_win_h)-h
+   def id=overlay ? "studio_output_overlay" : "studio_drawer"
+   if overlay { gui.apply_window_rect(id,[0.0,y,float(_win_w),h]) }
+   if gui.begin_window(id,"Output",0.0,y,float(_win_w),h,overlay ? _drawer_float : _drawer_options) {
+      def width=max(80.0*scale,min(306.0*scale,gui.remaining_w()-96.0*scale))
       def previous=_drawer==1 ? 0 : 1
       def page=gui.tab_strip("drawer_tab",_drawer_tabs,previous,width,28.0*gui.scale())
       _drawer=page==0 ? 1 : 2
       if ui_profile.env_truthy_cached("NY_UI_STUDIO_BENCH") { print("[studio:drawer]",previous,page,_drawer,scope_timer.size) }
       gui.same_line(8.0)
-      if gui.button("drawer_close","Close",72.0) { _drawer=0 }
+      if gui.button("drawer_close","Close",72.0*scale) { _drawer=0 }
       if _drawer==2 { scope_timer.draw() }
       elif _drawer==1 { _draw_gui_console_panel() }
    }
@@ -3501,25 +3504,25 @@ fn _studio_bar(f64 height) {
    def w=float(_win_w)
    if gui.begin_window("studio_bar","Studio",0.0,0.0,w,height,_bar_options) {
       def scene=is_dict(active_scene) ? active_scene : {}
-      def names=_shots.get("names",[])
+      def names=_shots.get("labels",[])
       def width=gui.remaining_w()/gui.scale()
       def chosen=commands.draw(scene,names,_shot,width,_mesh_active(),_gizmo_mode,_gizmo_snap)
       if chosen.len>0 { exec_cmd(chosen) }
-      if scene.contains("gltf_data") && width>=990.0 {
-         if names.len>0 && width>=1320.0 && _shot>=0 {
-            gui.same_line(14.0)
+      if scene.contains("gltf_data") && gui.inline_space()>=197.0*gui.scale() {
+         if names.len>0 && width>=1320.0 && _shot>=0 && gui.inline_space()>=477.0*gui.scale() {
+            gui.same_line(14.0*gui.scale())
             def lens=gui.combo_box("studio_lens","",names,_shot,265.0*gui.scale(),10)
             if lens!=_shot && lens>=0 { _ = _select_shot(lens) }
             gui.tooltip("Saved cameras   M opens the map")
          }
-         gui.same_line(10.0)
-         def mode=gui.combo_box("studio_shading","",lighting.VIEWS,lighting.display,186.0*gui.scale(),4)
-         if mode!=lighting.display { exec_cmd("shading "+["lit","normals","mr","ao"][mode]) }
+         gui.same_line(10.0*gui.scale())
+         def mode=gui.combo_box("studio_shading","",lighting.VIEWS,lighting.display,186.0*gui.scale(),5)
+         if mode!=lighting.display { exec_cmd("shading "+["lit","normals","mr","ao","gi"][mode]) }
       }
-      if width>=1540.0 {
-         gui.same_line(16.0)
+      if gui.inline_space()>=202.0*gui.scale() {
+         gui.same_line(16.0*gui.scale())
          if gui.icon_button("drawer_terminal",viewer_icons.icon_sprite("console"),"Console",96.0*gui.scale(),28.0*gui.scale(),_drawer==1) { exec_cmd("drawer console") }
-         gui.same_line(4.0)
+         gui.same_line(4.0*gui.scale())
          if gui.button("drawer_profiler","Profiler",84.0*gui.scale()) { exec_cmd("drawer profiler") }
          gui.tooltip("Frame timings   Shift+F3")
       }
@@ -3543,7 +3546,7 @@ fn _studio_bar(f64 height) {
 
 fn _editor_draw_header(rs, editor_w) {
    if !_gui_dock_enabled() {
-      def chosen=commands.draw(is_dict(active_scene) ? active_scene : {},_shots.get("names",[]),_shot,float(editor_w),_mesh_active())
+      def chosen=commands.draw(is_dict(active_scene) ? active_scene : {},_shots.get("labels",[]),_shot,gui.remaining_w()/gui.scale(),_mesh_active(),_gizmo_mode,_gizmo_snap)
       if chosen.len>0 { exec_cmd(chosen) }
    }
    if gui.remaining_w()<284.0*gui.scale() {
@@ -3646,7 +3649,7 @@ fn _editor_style_tab() {
    def st = demo_editor.draw_style_tab(style_state)
    def scale0 = _gui_scale
    _gui_scale = float(st.get("scale", _gui_scale))
-   if ui_app.app_absf(scale0 - _gui_scale) > 0.001 { _gui_scale_manual = true }
+   if ui_app.app_absf(scale0 - _gui_scale) > 0.001 { _gui_set_zoom(_gui_scale / _gui_dpi_scale) }
    gui.set_scale(_gui_scale)
    _gui_layout_gap = float(st.get("gap", _gui_layout_gap))
    APP_BG = st.get("bg", APP_BG)
@@ -4076,7 +4079,7 @@ fn _apply_inspector_result(st) any {
    if bool(st.get("bg_changed", false)) { set_clear_color(APP_BG) }
    def scale0 = _gui_scale
    _gui_scale = float(st.get("gui_scale", _gui_scale))
-   if bool(st.get("scale_changed", false)) || ui_app.app_absf(scale0 - _gui_scale) > 0.001 { _gui_scale_manual = true }
+   if bool(st.get("scale_changed", false)) || ui_app.app_absf(scale0 - _gui_scale) > 0.001 { _gui_set_zoom(_gui_scale / _gui_dpi_scale) }
    gui.set_scale(_gui_scale)
    def gap0 = _gui_layout_gap
    _gui_layout_gap = float(st.get("layout_gap", _gui_layout_gap))
@@ -4474,12 +4477,13 @@ fn _draw_editor_gui(phase) {
    ;; Resolve the right-hand workspace before building the dock tree. The
    ;; first inspector must never open as a floating window over the model.
    if _gui_show_editor && !_batch_dump_enabled() { _gui_sync_workspace_visibility() }
+   def output_overlay=float(_win_w)<1040.0*gui.scale() || float(_win_h)<720.0*gui.scale() || !_gui_dock_enabled()
    if _gui_dock_enabled() {
       def inset=_gui_show_editor ? max(60.0,70.0*gui.scale()) : 0.0
-      _gui_dock_begin_frame(inset,_drawer>0 && _gui_show_editor)
+      _gui_dock_begin_frame(inset,_drawer>0 && _gui_show_editor && !output_overlay,file_panel.active && file_panel.focus_pending)
       if inset>0.0 {
          _studio_bar(inset)
-         if _drawer>0 { _draw_studio_drawer() }
+         if _drawer>0 && !output_overlay { _draw_studio_drawer(false) }
       }
    }
    else { _gui_apply_tiled_layout(false) }
@@ -4521,6 +4525,7 @@ fn _draw_editor_gui(phase) {
       _gui_frame_trace(gui_trace, "browser")
       _draw_gui_asset_browser()
    }
+   if output_overlay && _gui_show_editor && _drawer>0 { _draw_studio_drawer(true) }
    _gui_frame_trace(gui_trace, "end_frame")
    _main_loop_trace_once("[ui:editor-gui] end_frame.before")
    gui.end_frame()
@@ -5716,11 +5721,22 @@ fn _app_handle_key_pressed(data, gui_blocks_world, gui_block_keys, gui_enabled_f
       if _app_handle_escape_key(k) { return true }
       return false
    }
+   if gui_enabled_frame && !_term_open && !gui_event_consumed && mods==MOD_ALT &&
+   k>=uin.KEY_1 && k<uin.KEY_1+viewer_inspector.TAB_ITEMS.len && !gui.any_popup_open() {
+      if !_gui_show_editor { _gui_open_default_editor() }
+      _gui_show_inspector=true
+      _gui_inspector_tab=k-uin.KEY_1
+      _start_pose=false
+      gui.show_window("inspector",true)
+      gui.focus_window("inspector")
+      _invalidate_chrome_frame(4)
+      return true
+   }
    if gui_enabled_frame && !_term_open && !gui_event_consumed && (mods & MOD_CONTROL)!=0 {
       def next_scale=ui_app.app_zoom_key(int(k), _gui_scale, _gui_dpi_scale)
       if next_scale>0.0 {
-         _gui_scale=next_scale
-         _gui_scale_manual=true
+         if k==uin.KEY_0 || k==uin.KEY_KP_0 { _gui_set_zoom(1.0) }
+         elif next_scale!=_gui_scale { _gui_set_zoom(next_scale/_gui_dpi_scale) }
          _invalidate_chrome_frame(2)
          return true
       }
@@ -6179,11 +6195,9 @@ fn _app_process_events() {
       def data = event_data(e)
       _ui_trace_event(typ, data)
       if typ==EVENT_SCALE_UPDATED {
-         def raw=is_dict(data) ? float(data.get("xscale",data.get("x",0.0))) : is_number(data) ? float(data) : 0.0
+         def raw=is_dict(data) ? float(data.get("xscale",data.get("x",0.0))) : (is_int(data) || is_float(data)) ? float(data) : 0.0
          def dpi=raw>0.0 ? ui_app.app_dpi_scale_from_env_or_metrics(raw,_win_h) : _ui_auto_dpi_scale()
-         def zoom=_gui_scale_manual ? _gui_scale/_gui_dpi_scale : ui_app.app_gui_scale_from_env()
-         _gui_dpi_scale=dpi
-         _gui_scale=ui_app.app_effective_scale(dpi,zoom)
+         _gui_move_display(dpi)
          _invalidate_chrome_frame(2)
       }
       _ui_set_update_stage("hotkey.text")
@@ -6689,8 +6703,10 @@ fn _draw_world(phase, cam_px, cam_py, cam_pz) {
    _cam_pz_cache = cam_pz
    mut any surface=0
    if gui_probe_has_scene && is_dict(active_scene) {
-      surface=detail.select_mesh(active_scene,cam_px,cam_py,cam_pz)
-      postfx.prepare_scene(active_scene, is_dict(surface) ? _source_to_world() : _active_scene_model_matrix(), M_VP, APP_BG,surface)
+      def model=_active_scene_model_matrix()
+      def authored=detail.has_surfaces() ? _authoring_matrix(model) : model
+      if detail.has_surfaces() { surface=detail.select_mesh(authored,cam_px,cam_py,cam_pz) }
+      postfx.prepare_scene(active_scene, is_dict(surface) ? authored : model, M_VP, APP_BG,surface)
    }
    _draw_world_skybox(draw_env_background, env_tex)
    _main_loop_trace_once("[ui:world] grid_scene.before")
@@ -8044,13 +8060,27 @@ fn _sim_update(dt) {
 
 fn _editor_event(kind,code,data) bool {
    if kind!=layer_bus.Input { return false }
+   if code==EVENT_DATA_DROP {
+      def path=asset_catalog.gltf_drop_target(data)
+      if path.len==0 {
+         exec_cmd("files")
+         if !_scene_load_async_active() { _set_scene_load_status("error","drop","Choose a local GLB, glTF or folder.") }
+      } elif osfs.is_dir(path) {
+         exec_cmd("files")
+         if file_panel.visit_folder(path) && !_scene_load_async_active() { _set_scene_load_status("","") }
+      } else {
+         ;; Defer upload until the event loop has drained, just like File > Open.
+         _ = _queue_gui_model_load(path)
+      }
+      _invalidate_chrome_frame(4)
+      return true
+   }
    if code==EVENT_KEY_PRESSED && !_term_open && is_dict(data) && !_scene_loading_input_guard_active() {
       def k=uin.event_key(data)
       def mods=ui_app.app_effective_mods(data.get("mod",0),k,data.get("scancode",0),_move_shift,_move_ctrl)
       def ctrl=(mods & MOD_CONTROL)!=0
       if ctrl && k==uin.KEY_O {
          exec_cmd("files")
-         file_panel.focus_filter()
          return true
       }
       if _gui_show_editor && _gui_editor_tab==0 && file_panel.active && str.startswith(gui.focused_id(),"editor_main::file_") &&

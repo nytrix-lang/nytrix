@@ -111,6 +111,34 @@ static bool check_bounded(const char *what, int64_t init_value, int64_t step,
    * the IV's interval at an instruction inside the body.
    */
   int *defs = nyr_build_defs(&f);
+  /*
+   * A caller-owned CFG and definitions must yield the same proof and remain
+   * usable after the borrowed SCEV result has been destroyed.
+   */
+  nyr_cfg_t cfg = {0};
+  nyr_scev_info_t borrowed = {0};
+  if (!defs || !nyr_cfg_build(&f, &cfg)) {
+    fail(what, "borrowed analysis setup failed");
+  } else {
+    bool analyzed = nyr_scev_analyze_with_cfg(&f, &borrowed, &cfg, defs, NULL);
+    const nyr_scev_loop_t *b = analyzed ? find_loop(&borrowed, iv) : NULL;
+    if (!b || borrowed.count != info.count ||
+        b->header_block != loop->header_block ||
+        b->latch_block != loop->latch_block ||
+        b->body_bounds_known != loop->body_bounds_known ||
+        b->body_min != loop->body_min || b->body_max != loop->body_max ||
+        b->iv_bounds_known != loop->iv_bounds_known ||
+        b->iv_min != loop->iv_min || b->iv_max != loop->iv_max ||
+        b->trip_bound_known != loop->trip_bound_known ||
+        b->trip_bound != loop->trip_bound ||
+        b->trip_count_known != loop->trip_count_known)
+      fail(what, "borrowed analysis differs from standalone analysis");
+    nyr_scev_free(&borrowed);
+    if (!nyr_cfg_dominates(&cfg, loop->header_block, loop->latch_block) ||
+        defs[iv] != (int)phi)
+      fail(what, "borrowed analysis corrupted caller-owned data");
+  }
+  nyr_cfg_free(&cfg);
   size_t next_at = SIZE_MAX;
   for (size_t i = 0; i < f.len; ++i)
     if (f.data[i].op == NYIR_ADD_I64 && f.data[i].a == iv)

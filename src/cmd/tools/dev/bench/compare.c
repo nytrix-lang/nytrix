@@ -18,7 +18,9 @@ typedef struct {
   const char *end;
 } JsonSpan;
 
-/* stay in step with the metrics table below */
+/*
+ * stay in step with the metrics table below
+ */
 #define BENCH_METRIC_COUNT 9
 
 typedef struct {
@@ -51,8 +53,10 @@ static const Metric metrics[] = {
     {"ny_reloads", "NYR reloads", "ny_static_metrics_seen"},
     {"ny_peak_compiler_rss_kb", "NYR peak RSS KiB",
      "ny_peak_compiler_rss_seen"},
-    /* Counts, so the sign of a good change is inverted: fewer vectorized loops
-     * or fewer attempts is the regression, not the win. */
+    /*
+     * Counts, so the sign of a good change is inverted: fewer vectorized loops
+     * or fewer attempts is the regression, not the win.
+     */
     {"ny_vectorized", "NYR vectorized loops", "ny_static_metrics_seen", true},
     {"ny_vector_attempted", "NYR vector attempts", "ny_static_metrics_seen",
      true},

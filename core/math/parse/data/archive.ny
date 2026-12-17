@@ -6,6 +6,7 @@ use core.str as str
 use core.os.atomic as atom
 
 fn _u16(str data, int i) int { load8(data, i) + load8(data, i + 1) * 256 }
+
 fn _u32(str data, int i) int { _u16(data, i) + _u16(data, i + 2) * 65536 }
 
 fn _name(str data, int start, int count) str {

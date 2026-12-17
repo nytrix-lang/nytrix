@@ -3,14 +3,16 @@
 ;; References:
 ;; - core.os.ui.render
 ;; - core.os.ui.render.viewer.gui
-module core.os.ui.render.viewer.batch(reset, shutdown, queued_count, flush, set_packet_recording, packet_recording, take_frame, begin_retained_group, end_retained_group, queue_retained_group, draw_frame, release_frame, queue_text, queue_text_center, queue_text_runs, queue_text_runs_flat_colors, queue_text_runs_flat, queue_begin_frame, queue_ortho, queue_end_frame, queue_frame_capture, queue_line_2d, queue_rect_rounded, queue_rect_rounded_lines_ex, queue_scissor_push, queue_scissor_pop, queue_rect, queue_outline, checker, static_checker, release_static_checker, rgba_mesh, release_mesh, draw_mesh, draw_tex_uv, queue_rect_tex, queue_rect_tex_uv)
+module core.os.ui.render.viewer.batch(reset, shutdown, queued_count, flush, set_packet_recording, packet_recording, take_frame, begin_retained_group, end_retained_group, queue_retained_group, draw_frame, release_frame, queue_text, queue_text_center, queue_text_runs, queue_text_runs_flat_colors, queue_text_runs_flat, queue_begin_frame, queue_ortho, queue_end_frame, queue_frame_capture, queue_line_2d, queue_rect_rounded, queue_rect_rounded_lines_ex, queue_scissor_push, queue_scissor_pop, queue_rect, queue_sdf, queue_outline, checker, static_checker, release_static_checker, rgba_mesh, release_mesh, draw_mesh, draw_tex_uv, queue_rect_tex, queue_rect_tex_uv)
 use core
 use core.math as math
 use core.os.ui.render as gfx
 use core.os.ui.render.shared (color_component as _color_component)
 use core.os.ui.render.matrix as rmat
 
-def RECT_STRIDE = 20
+;; Private packets append a signed radius to the five legacy lanes.
+;; Zero is a flat quad, positive a rounded fill, negative a popup shadow.
+def RECT_STRIDE = 24
 def TEX_STRIDE = 52
 def RECT_INITIAL_CAP = 65536
 def RECT_SOFT_FLUSH = 32768
@@ -22,6 +24,7 @@ mut _count = 0
 mut ptr _tex = 0
 mut _tex_cap = 0
 mut _tex_count = 0
+mut _shaped = false
 mut _last_rect_valid = false
 mut _last_rect_x, _last_rect_y, _last_rect_w, _last_rect_h = 0.0, 0.0, 0.0, 0.0
 mut _last_rect_color = 0
@@ -37,6 +40,7 @@ mut _mesh_ident = rmat.mat4_identity()
 fn reset() any {
    "Drops queued rectangles without releasing the backing buffer."
    _count = 0
+   _shaped=false
    _tex_count = 0
    _last_rect_valid = false
    _reserve(RECT_INITIAL_CAP)
@@ -99,6 +103,7 @@ fn _write(int idx, f64 x, f64 y, f64 w, f64 h, int color) any {
    store32_f32(rec, float(w), 8)
    store32_f32(rec, float(h), 12)
    store32(rec, int(color), 16)
+   store32(rec,0,20)
 }
 
 @inline
@@ -147,53 +152,87 @@ fn _flush_tex() int {
    n
 }
 
+fn _draw_rect_run(ptr data,int count) {
+   ;; Both immediate and retained playback must preserve painter order.
+   ;; Contiguous square records still take the bulk path.
+   mut start=0
+   mut i=0
+   while i<count {
+      def rec=ptr_add(data,i*RECT_STRIDE)
+      def radius=load32_f32(rec,20)
+      if radius!=0.0 {
+         if i>start { gfx.draw_rects_fast_ptr(ptr_add(data,start*RECT_STRIDE),i-start,RECT_STRIDE) }
+         def x,y=load32_f32(rec,0),load32_f32(rec,4)
+         def w,h=load32_f32(rec,8),load32_f32(rec,12)
+         def color=load32(rec,16)
+         if radius<0.0 {
+            gfx.draw_rect_rounded_shadow_sdf(x,y,w,h,-radius,-radius,0.0,-0.4*radius,color)
+         } else { gfx.draw_rect_rounded_sdf(x,y,w,h,radius,color) }
+         start=i+1
+      }
+      i+=1
+   }
+   if start<count { gfx.draw_rects_fast_ptr(ptr_add(data,start*RECT_STRIDE),count-start,RECT_STRIDE) }
+}
+
 fn flush() int {
    "Submits queued packed rectangles/textures and returns the submitted count. Packet recording leaves commands queued for take_frame."
-   if _packet_recording {
-      def segment = _take_segment()
-      if int(segment.get(1, 0)) > 0 || int(segment.get(3, 0)) > 0 { _frame_actions = _frame_actions.append([0, segment]) }
-      return int(segment.get(1, 0)) + int(segment.get(3, 0))
-   }
+   if _packet_recording { return _seal_records() }
    mut n = 0
    if _count <= 0 || !_rects {
       _count = 0
    } else {
       n = _count
       _count = 0
-      gfx.draw_rects_fast_ptr(_rects, n, RECT_STRIDE)
+      if _shaped { _draw_rect_run(_rects,n) }
+      else { gfx.draw_rects_fast_ptr(_rects,n,RECT_STRIDE) }
+      _shaped=false
    }
    _last_rect_valid = false
    n + _flush_tex()
 }
 
+fn _copy_records(ptr src, int count, int stride) ptr {
+   if count <= 0 { return 0 }
+   def ptr dst = malloc(count * stride)
+   if !dst { return 0 }
+   ;; Validate both spans and copy every 32-bit lane, including packed
+   ;; colors, signed radii and texture IDs, before publishing the frame.
+   if copy_strided32(dst, stride, src, stride, count, stride / 4) { return dst }
+   free(dst)
+   0
+}
+
 fn _take_segment() list {
-   def rect_count, tex_count = _count, _tex_count
-   def rect_bytes, tex_bytes = rect_count * RECT_STRIDE, tex_count * TEX_STRIDE
-   mut rect_packet, tex_packet = 0, 0
-   if rect_bytes > 0 {
-      rect_packet = malloc(rect_bytes)
-      if !rect_packet { return [] }
-      memcpy(rect_packet, _rects, rect_bytes)
+   def int rect_count = _count
+   def int tex_count = _tex_count
+   def ptr rect_packet = _copy_records(_rects, rect_count, RECT_STRIDE)
+   if rect_count > 0 && !rect_packet { return [] }
+   def ptr tex_packet = _copy_records(_tex, tex_count, TEX_STRIDE)
+   if tex_count > 0 && !tex_packet {
+      if rect_packet { free(rect_packet) }
+      return []
    }
-   if tex_bytes > 0 {
-      tex_packet = malloc(tex_bytes)
-      if !tex_packet {
-         if rect_packet { free(rect_packet) }
-         return []
-      }
-      memcpy(tex_packet, _tex, tex_bytes)
-   }
+   ;; Keep the flag numeric. A mixed bool/integer packet can collapse
+   ;; single-record counts into false on the native path.
+   def int shaped = _shaped ? 1 : 0
    _count, _tex_count = 0, 0
    _last_rect_valid = false
-   [rect_packet, rect_count, tex_packet, tex_count]
+   _shaped = false
+   [rect_packet, rect_count, tex_packet, tex_count, shaped]
+}
+
+fn _seal_records() int {
+   if _count == 0 && _tex_count == 0 { return 0 }
+   def segment = _take_segment()
+   if segment.len == 0 { return 0 }
+   _frame_actions = _frame_actions.append([0, segment])
+   int(segment.get(1, 0)) + int(segment.get(3, 0))
 }
 
 fn take_frame() list {
    "Seals queued commands into an ordered frame packet. Owned rectangle and texture storage must be released after consumption; texture handles are borrowed."
-   if _packet_recording { flush() } else {
-      def segment = _take_segment()
-      if int(segment.get(1, 0)) > 0 || int(segment.get(3, 0)) > 0 { _frame_actions = _frame_actions.append([0, segment]) }
-   }
+   _seal_records()
    def packet = _frame_actions
    _frame_actions = []
    packet
@@ -220,11 +259,14 @@ fn queue_retained_group(list group) bool {
 }
 
 fn _draw_segment(list segment) int {
-   def rects, rect_count = segment.get(0, 0), int(segment.get(1, 0))
-   def textures, texture_count = segment.get(2, 0), int(segment.get(3, 0))
+   def ptr rects = segment.get(0, 0)
+   def int rect_count = int(segment.get(1, 0))
+   def ptr textures = segment.get(2, 0)
+   def int texture_count = int(segment.get(3, 0))
    mut drawn = 0
    if rect_count > 0 && rects {
-      gfx.draw_rects_fast_ptr(rects, rect_count, RECT_STRIDE)
+      if int(segment.get(4, 0)) != 0 { _draw_rect_run(rects, rect_count) }
+      else { gfx.draw_rects_fast_ptr(rects,rect_count,RECT_STRIDE) }
       drawn += rect_count
    }
    mut i = 0
@@ -415,6 +457,20 @@ fn queue_scissor_pop() bool {
    flush()
    if !_packet_recording { return gfx.scissor_pop() }
    _frame_actions = _frame_actions.append([14])
+   true
+}
+
+fn queue_sdf(f64 x,f64 y,f64 w,f64 h,f64 radius,int color) bool {
+   "Record a shaped quad in the same raw buffer as its straight neighbors."
+   if w<=0.0 || h<=0.0 { return true }
+   if radius==0.0 { return queue_rect(x,y,w,h,color) }
+   if !_reserve(_count+1) { return false }
+   _write(_count,x,y,w,h,color)
+   store32_f32(_rects,radius,_count*RECT_STRIDE+20)
+   _shaped=true
+   _count+=1
+   _last_rect_valid=false
+   if !_packet_recording && _count>=RECT_SOFT_FLUSH { flush() }
    true
 }
 

@@ -1254,6 +1254,7 @@ static bool ny_a64_inline_bare_print(ny_a64_obj_ctx_t *c, const nyr_inst_t *in,
     if (!ny_a64_u32(c, 0xd100c3ffu) || /* sub sp,sp,#48 */
         !ny_a64_u32(c, 0xaa0003edu) || /* mov x13,x0 */
         !ny_a64_u32(c, 0x9100c3eeu) || /* add x14,sp,#48 */
+        !ny_a64_u32(c, 0xaa0e03e1u) || /* mov x1,x14 */
         !ny_a64_u32(c, 0xaa1f03e4u) || /* mov x4,xzr */
         !ny_a64_u32(c, 0xf100001fu))   /* cmp x0,#0 */
       return false;

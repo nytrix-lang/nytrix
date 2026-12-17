@@ -1,5 +1,5 @@
 ;; Workspace layout, dock persistence, panel visibility and selection caches.
-module core.os.ui.render.viewer.engine.workspace(_gui_layout_preset_env, _gui_shot_env, _batch_dump_enabled, _proof_dump_active, _chrome_visible, _gui_enabled_now, _ui_scene_visible, _gui_probe_mode_enabled, _gui_shell_show, _gui_shell_tabs, _gui_sanitize_workspace_state, _gui_sync_workspace_visibility, _gui_capture_layout_state, _gui_apply_layout_state, _gui_invalidate_model_filter_cache, _gui_invalidate_model_catalog_caches, _refresh_model_catalog, _gui_filtered_model_catalog, _gui_selected_pick_index, _gui_asset_derived_state, _gui_init_editor_graph, _scene_selection_bounds_cache_clear, _scene_selection_bounds, _scene_selection_bounds_cache_update, _selection_overlay_clear_rects, _selection_overlay_hit_test, _selection_overlay_handle_click, _apply_selection_overlay_probe_env, _gizmo_trace, _gui_apply_shell_shot, _gui_apply_probe_preset, _gui_close_editor_shell, _gui_editor_shell_open, _gui_any_panel_visible, _gui_close_tool_window, _gui_has_tiled_peer, _gui_pinned_tool_opts, _gui_fit_standalone_editor, _gui_fit_standalone_asset_browser, _gui_dock_enabled, _gui_dock_begin_frame, _gui_apply_tiled_layout, _gui_refresh_auto_scale, _scene_editor_tools_enabled, _gui_editor_rect, _gui_inspector_rect, _gui_dock_ready)
+module core.os.ui.render.viewer.engine.workspace(_gui_set_zoom, _gui_move_display, _gui_layout_preset_env, _gui_shot_env, _batch_dump_enabled, _proof_dump_active, _chrome_visible, _gui_enabled_now, _ui_scene_visible, _gui_probe_mode_enabled, _gui_shell_show, _gui_shell_tabs, _gui_sanitize_workspace_state, _gui_sync_workspace_visibility, _gui_capture_layout_state, _gui_apply_layout_state, _gui_invalidate_model_filter_cache, _gui_invalidate_model_catalog_caches, _refresh_model_catalog, _gui_filtered_model_catalog, _gui_selected_pick_index, _gui_asset_derived_state, _gui_init_editor_graph, _scene_selection_bounds_cache_clear, _scene_selection_bounds, _scene_selection_bounds_cache_update, _selection_overlay_clear_rects, _selection_overlay_hit_test, _selection_overlay_handle_click, _apply_selection_overlay_probe_env, _gizmo_trace, _gui_apply_shell_shot, _gui_apply_probe_preset, _gui_close_editor_shell, _gui_editor_shell_open, _gui_any_panel_visible, _gui_close_tool_window, _gui_has_tiled_peer, _gui_pinned_tool_opts, _gui_fit_standalone_editor, _gui_fit_standalone_asset_browser, _gui_dock_enabled, _gui_dock_begin_frame, _gui_apply_tiled_layout, _gui_refresh_auto_scale, _scene_editor_tools_enabled, _gui_editor_rect, _gui_inspector_rect, _gui_dock_ready)
 use core
 use core.os.ui.render.framework.scenes (active_scene)
 use core.math
@@ -135,14 +135,37 @@ fn _gui_sync_workspace_visibility() bool {
    true
 }
 
+;; Keep user intent in monitor-independent units. Reconstructing it from a
+;; clamped framebuffer scale loses zoom on a 1x -> 2x -> 1x round trip.
+mut f64 _manual_zoom = 1.0
+
+fn _gui_set_zoom(f64 zoom) {
+   if !(zoom > 0.0) { return }
+   _manual_zoom = zoom
+   _gui_scale_manual = true
+   _gui_scale = ui_app.app_effective_scale(_gui_dpi_scale, zoom)
+   _gui_layout_dirty = true
+   _gui_layout_warm_frames = 3
+}
+
+fn _gui_move_display(f64 dpi) {
+   if !(dpi > 0.0) { return }
+   _gui_dpi_scale = dpi
+   _gui_scale = ui_app.app_effective_scale(dpi, _gui_scale_manual ? _manual_zoom : ui_app.app_gui_scale_from_env())
+   _gui_layout_dirty = true
+   _gui_layout_warm_frames = 3
+}
+
 fn _gui_capture_layout_state() dict {
-   ui_shell.capture_layout_state(
+   def st = ui_shell.capture_layout_state(
       _gui_layout_preset_env(), _gui_workspace_mode, _gui_center_tab, _gui_side_tab,
       _gui_editor_tab, _gui_gallery_tab, _gui_browser_tab, _gui_inspector_tab,
       _gui_show_gallery, _gui_show_probe, _gui_show_browser, _gui_show_profiler,
       _gui_show_workspace, _gui_show_graph, _gui_show_inspector,
       _gui_scale, _gui_layout_gap
    )
+   st["zoom"] = _gui_scale_manual ? _manual_zoom : ui_app.app_gui_scale_from_env()
+   st
 }
 
 fn _gui_apply_layout_state(any st) bool {
@@ -162,7 +185,8 @@ fn _gui_apply_layout_state(any st) bool {
    _gui_show_workspace = bool(st.get("show_workspace", _gui_show_workspace))
    _gui_show_graph = bool(st.get("show_graph", _gui_show_graph))
    _gui_show_inspector = bool(st.get("show_inspector", _gui_show_inspector))
-   _gui_scale = float(st.get("scale", _gui_scale))
+   if st.contains("zoom") { _gui_set_zoom(float(st.get("zoom"))) }
+   elif st.contains("scale") { _gui_set_zoom(float(st.get("scale")) / _gui_dpi_scale) }
    _gui_layout_gap = float(st.get("gap", _gui_layout_gap))
    _gui_visible = _gui_enabled_now()
    _gui_layout_dirty = true
@@ -498,7 +522,7 @@ mut _gui_dock_ready = false
 mut _gui_dock_saved = ""
 mut _gui_dock_preset = ""
 mut int _gui_dock_tick = 0
-mut bool _compact_dock = false
+mut int _dock_class = -1
 
 fn _gui_dock_enabled() bool { ui_profile.env_trim_cached("NY_UI_DOCK") != "0" }
 
@@ -508,7 +532,8 @@ fn _gui_dock_path() str {
    if ui_profile.env_truthy_cached("NYTRIX_UI_REPLAY") { return "" }
    def base = ospath.config_dir()
    if base.len <= 0 { return "" }
-   base + (_compact_dock ? "/nytrix/engine-compact-layout.txt" : "/nytrix/engine-layout.txt")
+   if _dock_class==1 { return base + "/nytrix/engine-single-layout.txt" }
+   base + (_dock_class==0 ? "/nytrix/engine-compact-layout.txt" : "/nytrix/engine-layout.txt")
 }
 
 fn _gui_dock_default_layout() bool {
@@ -531,8 +556,10 @@ fn _gui_dock_default_layout() bool {
    gui.show_window("asset_browser", _gui_show_browser && !_gui_show_editor)
    if _gui_show_editor && _gui_show_inspector && !_gui_show_probe && !_gui_show_profiler &&
    !_gui_show_workspace && !_gui_show_graph && !_gui_show_gallery {
-      if _compact_dock {
-         return gui.dock_layout_load("engine", "dock1 [h 0.5700 {0 @viewport} {1 editor_main inspector}] |editor_main 0 26 420 320 1 |inspector 0 26 420 320 1")
+      if _dock_class<2 {
+         if !gui.dock_layout_load("engine", "dock1 [h 0.5700 {0 @viewport} {1 editor_main inspector}] |editor_main 0 26 420 320 1 |inspector 0 26 420 320 1") { return false }
+         if _dock_class==1 { return gui.dock_split_ratio("engine","",0.68) }
+         return true
       }
       return gui.dock_layout_load("engine", "dock1 [h 0.2400 {0 editor_main} [h 0.6600 {0 @viewport} {0 inspector}]] |editor_main 0 26 420 320 1 |inspector 1421 26 420 320 1")
    }
@@ -581,14 +608,14 @@ fn _gui_dock_default_layout() bool {
 
 mut bool _drawer_docked=false
 
-fn _gui_dock_begin_frame(f64 inset=0.0,bool drawer=false) bool {
+fn _gui_dock_begin_frame(f64 inset=0.0,bool drawer=false,bool files=false) bool {
    "Restores or builds the layout once, runs the dockspace, and writes the layout file when the arrangement has changed."
    def preset = _gui_layout_preset_env()
    def capture = _batch_dump_enabled()
    def dock_preset = capture ? ("capture:" + _gui_shot_name + ":" + preset) : preset
-   def compact = ui_shell.compact_studio(_win_w, _win_h, _gui_scale)
-   if !_gui_dock_ready || compact != _compact_dock {
-      _compact_dock = compact
+   def dock_kind = ui_shell.dock_class(_win_w, _win_h, _gui_scale)
+   if !_gui_dock_ready || dock_kind != _dock_class {
+      _dock_class = dock_kind
       _drawer_docked = false
       _gui_dock_ready = true
       _gui_dock_preset = dock_preset
@@ -619,6 +646,7 @@ fn _gui_dock_begin_frame(f64 inset=0.0,bool drawer=false) bool {
       }
       _drawer_docked=drawer
    }
+   if files { gui.focus_window("editor_main") }
    gui.dockspace("engine", 0.0, inset, _win_w, _win_h-inset)
    _gui_dock_tick += 1
    if !drawer && !capture && (_gui_dock_tick % 45) == 0 && !gui.mouse_down() {

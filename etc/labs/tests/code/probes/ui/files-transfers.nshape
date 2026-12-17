@@ -14,6 +14,8 @@ use core.os.fs as fs
 use core.str as str
 use core.os.ui.render.viewer.files.ops as ops
 use core.os.ui.render.viewer.files.transfers as jobs
+use core.os.ui.render.viewer.files.changes as edits
+extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 }
 fn settle(dict q, int limit=1000) str {
    def deadline = ticks() + 20000000000
    while q.get("index") < limit && ticks() < deadline {
@@ -27,9 +29,17 @@ fn settle(dict q, int limit=1000) str {
 fn exercise() {
    def base = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
    assert(base.len > 1 && fs.is_dir(base), "private folder")
+   def data = base + "/data"
+   assert(setenv(cstr("XDG_DATA_HOME"),cstr(data),1)==0 && edits.trash_dir()==data+"/Trash/files","isolated Trash")
    def dest = base + "/target"
    assert(is_ok(fs.make_dir(dest)), "destination")
    defer {
+      for sub in ["/Trash/files", "/Trash/info"] {
+         for name in fs.list_dir(data+sub) { _ = file_remove(data+sub+"/"+name) }
+         _ = fs.remove_dir(data+sub)
+      }
+      _ = fs.remove_dir(data+"/Trash")
+      _ = fs.remove_dir(data)
       for name in fs.list_dir(dest) { _ = file_remove(dest + "/" + name) }
       _ = fs.remove_dir(dest)
       for name in fs.list_dir(base) { _ = file_remove(base + "/" + name) }
@@ -72,10 +82,18 @@ fn exercise() {
    assert(settle(replace) == "conflict" && unwrap(file_read(dest + "/0.txt")) == "revised", "replace one only")
    jobs.stop(replace)
    assert(jobs.advance(replace) == "canceled", "cancel while paused")
+   assert(replace.get("reversible") && replace.get("steps").len==2,"recoverable replacement")
+   def undo = edits.run_batch(edits.inverse({"action":"create","steps":replace.get("steps")}))
+   assert(!undo.contains("error") && unwrap(file_read(dest+"/0.txt"))=="content 0.txt","recover old bytes")
+   assert(!edits.run_batch(edits.inverse(undo)).contains("error") && unwrap(file_read(dest+"/0.txt"))=="revised","redo replacement")
+   _ = file_write(rows[0][1], "moved")
    def move = jobs.batch(two, dest, true)
    assert(settle(move) == "conflict", "move asks")
    jobs.resolve_conflict(move, "replace", true)
    assert(settle(move) == "done" && !file_exists(rows[1][1]) && !file_exists(rows[0][1]), "replace move")
+   def back = edits.run_batch(edits.inverse({"action":"move","steps":move.get("steps")}))
+   assert(!back.contains("error") && unwrap(file_read(dest+"/0.txt"))=="revised" && unwrap(file_read(rows[0][1]))=="moved","undo overwrite move")
+   assert(!edits.run_batch(edits.inverse(back)).contains("error") && unwrap(file_read(dest+"/0.txt"))=="moved","redo overwrite move")
    assert(jobs.batch(rows, base, true).len == 0, "same folder refused")
    assert(jobs.batch([["target", dest, "target", true, false]], base, false).len == 0, "no partial folder jobs")
    assert(fs.list_dir(dest).len == 103, "no unpublished siblings")

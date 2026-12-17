@@ -4,7 +4,7 @@
 ;; - core.os.ui.render.viewer.editor.commands
 module core.os.ui.render.viewer.editor.prompt(
    context_actions, context_actions_for, context_state, context_open, context_close, context_is_open,
-   context_entry, context_x, context_y, context_clamp, context_hit, context_hover,
+   context_entry, context_key, context_x, context_y, context_clamp, context_hit, context_hover,
    rename_state, rename_start, rename_close, rename_is_open,
    rename_entry, rename_text, rename_rel, rename_handle_key, rename_handle_char
 )
@@ -119,10 +119,32 @@ fn context_state() dict {
 ;; Returns the result of the `context_open` operation.
 fn context_open(dict st, f64 x, f64 y, dict entry) dict {
    st["open"] = true
+   st["selection"] = -1
+   st["revealed"] = -1
    st["x"] = x
    st["y"] = y
    st["entry"] = entry
    st
+}
+
+fn context_key(dict st, int code) str {
+   "Navigate the available rows and return the selected command on Enter."
+   if !context_is_open(st) { return "" }
+   def rows = context_actions_for(st)
+   def n = rows.len
+   if code == KEY_ESCAPE { context_close(st) return "" }
+   if n == 0 { return "" }
+   def i = int(st.get("selection", -1))
+   if code == KEY_HOME { st["selection"] = 0 }
+   elif code == KEY_END { st["selection"] = n - 1 }
+   elif code == KEY_PAGE_DOWN { st["selection"] = min(n - 1, i + max(1, int(st.get("page", 1)))) }
+   elif code == KEY_PAGE_UP { st["selection"] = max(0, i - max(1, int(st.get("page", 1)))) }
+   elif code == KEY_DOWN { st["selection"] = (i + 1) % n }
+   elif code == KEY_UP { st["selection"] = i <= 0 ? n - 1 : i - 1 }
+   elif (code == KEY_ENTER || code == KEY_KP_ENTER) && i >= 0 && i < n {
+      return to_str(rows.get(i).get(1))
+   }
+   ""
 }
 
 ;; Returns the result of the `context_close` operation.

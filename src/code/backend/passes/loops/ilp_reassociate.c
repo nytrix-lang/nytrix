@@ -435,10 +435,14 @@ static int ilp_try_shl_add(ilp_state_t *s, nyr_func_t *f, size_t at) {
       int x = us ? u->b : u->a, b = us ? u->a : u->b;
       int tx = ilp_time(s, f, x), tb = ilp_time(s, f, b),
           tc = ilp_time(s, f, c);
-      /* x must be the late leaf for the rewrite to shorten its path. */
+      /*
+       * x must be the late leaf for the rewrite to shorten its path.
+       */
       if (tx <= tb || tx <= tc)
         continue;
-      /* Fold a single-use constant shift feeding x. */
+      /*
+       * Fold a single-use constant shift feeding x.
+       */
       int base = x;
       int64_t total = k, j = 0;
       size_t x_at = 0;

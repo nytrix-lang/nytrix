@@ -1360,6 +1360,37 @@ int64_t rt_free_temp_guard1(int64_t ptr, int64_t g0);
 int64_t rt_free_temp_guard2(int64_t ptr, int64_t g0, int64_t g1);
 int64_t rt_free_temp_guard3(int64_t ptr, int64_t g0, int64_t g1, int64_t g2);
 size_t rt_temp_reuse_bytes(int64_t ptr, int64_t tag);
+extern int g_rc_enabled;
+extern size_t g_sh_cap;
+static inline size_t rt_temp_reuse_bytes_fast(int64_t ptr, int64_t tag) {
+  if (!ptr || (ptr & 15))
+    return 0;
+  uintptr_t uptr = (uintptr_t)ptr;
+  uintptr_t c_end =
+      atomic_load_explicit(&g_rt_chunk0_end, memory_order_acquire);
+  uintptr_t c_start =
+      atomic_load_explicit(&g_rt_chunk0_start, memory_order_relaxed);
+  if (__builtin_expect(uptr - c_start < c_end - c_start && g_rc_enabled == 0 &&
+                           g_sh_cap == 0,
+                       1)) {
+    const _Atomic(uint8_t) *live =
+        (const _Atomic(uint8_t) *)atomic_load_explicit(&g_rt_chunk0_live,
+                                                       memory_order_relaxed);
+    if (!atomic_load_explicit(&live[(uptr - c_start) >> 4],
+                              memory_order_acquire))
+      return 0;
+    const char *base = (const char *)uptr - 32;
+    if (*(const uint64_t *)base != NY_MAGIC1 ||
+        *(const int64_t *)(base + 24) != tag ||
+        *(const uint64_t *)(base + 16) != 0)
+      return 0;
+    size_t body = *(const uint64_t *)(base + 8);
+    if (body & 1)
+      body >>= 1;
+    return body;
+  }
+  return rt_temp_reuse_bytes(ptr, tag);
+}
 uint64_t rt_alloc_count_total(void);
 int64_t rt_bigint_add_into(int64_t old, int64_t a, int64_t b);
 int64_t rt_bigint_sub_into(int64_t old, int64_t a, int64_t b);
@@ -1373,8 +1404,15 @@ int64_t rt_bigint_mul_into_loop(int64_t old, int64_t owned, int64_t init,
                                 int64_t a, int64_t b);
 int64_t rt_bigint_div_into_loop(int64_t old, int64_t owned, int64_t init,
                                 int64_t a, int64_t b);
+int64_t rt_bigint_mul_div_into(int64_t old, int64_t a, int64_t b, int64_t d);
 int64_t rt_bigint_mul_div_into_loop(int64_t old, int64_t owned, int64_t init,
                                     int64_t a, int64_t b, int64_t d);
+int64_t rt_bigint_newton_into_loop(int64_t old, int64_t owned, int64_t init,
+                                   int64_t temp, int64_t r, int64_t d);
+int64_t rt_bigint_newton2_into_loop(int64_t old, int64_t owned, int64_t init,
+                                    int64_t temp, int64_t r);
+size_t rt_bi_div_short_core_limbs(const uint64_t *al, size_t an,
+                                  const uint64_t *bl, size_t n, uint64_t *qd);
 int64_t rt_bigfloat_add_into(int64_t old, int64_t a, int64_t b);
 int64_t rt_bigfloat_sub_into(int64_t old, int64_t a, int64_t b);
 int64_t rt_bigfloat_mul_into(int64_t old, int64_t a, int64_t b);
@@ -1736,6 +1774,9 @@ int64_t rt_dict_new_internal_raw(int64_t capacity);
 int64_t rt_dict_word_frequency_raw(int64_t string);
 int64_t rt_set_new(int64_t capacity);
 int64_t rt_set_from_sequence(int64_t sequence);
+int64_t rt_set_key_from_any(int64_t key);
+int64_t rt_set_contains_raw(int64_t container, int64_t key);
+int64_t rt_contains_tagged_key(int64_t container, int64_t key);
 int64_t rt_set_add_raw(int64_t set, int64_t key);
 int64_t rt_set_remove(int64_t set, int64_t key);
 int64_t rt_set_remove_raw(int64_t set, int64_t key);

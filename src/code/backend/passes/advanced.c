@@ -257,9 +257,73 @@ static bool nyr_values_same_at(const nyr_func_t *f, const int *defs, int a,
  * value.  Address-taken locals are excluded so calls cannot invalidate the
  * proof behind our back.
  */
+typedef struct {
+  size_t last; /* one-based instruction position; zero = none */
+  unsigned char stores; /* saturates at two */
+  bool address_taken;
+} nyr_guard_slot_t;
+
+typedef struct {
+  const nyr_func_t *func;
+  const nyr_cfg_t *cfg;
+  size_t slot_count;
+  nyr_guard_slot_t *slots;
+  size_t *load_previous_store;
+} nyr_guard_query_t;
+
+/*
+ * Scoped to BCE's non-control, non-local rewrites. Other callers retain the
+ * uncached queries; concurrent optimizer workers never share this state.
+ */
+static _Thread_local const nyr_guard_query_t *nyr_guard_query;
+
+static void nyr_guard_query_init(nyr_guard_query_t *q, const nyr_func_t *f,
+                                 const nyr_cfg_t *cfg) {
+  *q = (nyr_guard_query_t){.func = f, .cfg = cfg};
+  size_t slots = nyr_max_local(f);
+  /*
+   * Sparse/malformed local ids should not turn into a huge allocation.
+   */
+  if (!slots || slots > 65536 || slots > SIZE_MAX / sizeof(*q->slots))
+    return;
+  q->slots = calloc(slots, sizeof(*q->slots));
+  q->load_previous_store = ny_malloc_array(f->len, sizeof(*q->load_previous_store));
+  if (!q->slots || !q->load_previous_store) {
+    free(q->slots);
+    free(q->load_previous_store);
+    q->slots = NULL;
+    q->load_previous_store = NULL;
+    return;
+  }
+  q->slot_count = slots;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->imm < 0 || (uint64_t)in->imm >= slots)
+      continue;
+    nyr_guard_slot_t *slot = &q->slots[in->imm];
+    if (in->op == NYIR_STORE_LOCAL) {
+      slot->last = i + 1;
+      if (slot->stores < 2) ++slot->stores;
+    } else if (in->op == NYIR_ADDR_LOCAL) {
+      slot->address_taken = true;
+    } else if (in->op == NYIR_LOAD_LOCAL) {
+      q->load_previous_store[i] = slot->last;
+    }
+  }
+}
+
+static const nyr_guard_slot_t *nyr_guard_slot(const nyr_func_t *f, int64_t slot) {
+  const nyr_guard_query_t *q = nyr_guard_query;
+  return q && q->func == f && slot >= 0 && (uint64_t)slot < q->slot_count
+             ? &q->slots[slot] : NULL;
+}
+
 static bool nyr_guard_local_address_taken(const nyr_func_t *f, int64_t slot) {
   if (!f || slot < 0)
     return true;
+  const nyr_guard_slot_t *cached = nyr_guard_slot(f, slot);
+  if (cached)
+    return cached->address_taken;
   for (size_t i = 0; i < f->len; ++i)
     if (f->data[i].op == NYIR_ADDR_LOCAL && f->data[i].imm == slot)
       return true;
@@ -270,6 +334,13 @@ static bool nyr_guard_unique_local_store(const nyr_func_t *f, int64_t slot,
                                          int *value_out) {
   if (!f || slot < 0 || !value_out || nyr_guard_local_address_taken(f, slot))
     return false;
+  const nyr_guard_slot_t *cached = nyr_guard_slot(f, slot);
+  if (cached) {
+    if (cached->stores != 1)
+      return false;
+    *value_out = f->data[cached->last - 1].a;
+    return true;
+  }
   bool found = false;
   int value = -1;
   for (size_t i = 0; i < f->len; ++i) {
@@ -303,6 +374,9 @@ static bool nyr_guard_loads_same_local_value(const nyr_func_t *f,
   if (da->imm == db->imm) {
     if (nyr_guard_local_address_taken(f, da->imm))
       return false;
+    if (nyr_guard_slot(f, da->imm))
+      return nyr_guard_query->load_previous_store[ai] ==
+             nyr_guard_query->load_previous_store[bi];
     size_t lo = (size_t)(ai < bi ? ai : bi);
     size_t hi = (size_t)(ai < bi ? bi : ai);
     for (size_t i = lo + 1; i < hi; ++i)
@@ -337,10 +411,15 @@ static bool nyr_guard_load_last_store_value(const nyr_func_t *f,
     return false;
 
   size_t store_i = SIZE_MAX;
-  for (size_t i = 0; i < f->len; ++i) {
-    const nyr_inst_t *in = &f->data[i];
-    if (in->op == NYIR_STORE_LOCAL && in->imm == load->imm)
-      store_i = i;
+  const nyr_guard_slot_t *cached = nyr_guard_slot(f, load->imm);
+  if (cached) {
+    if (cached->last) store_i = cached->last - 1;
+  } else {
+    for (size_t i = 0; i < f->len; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      if (in->op == NYIR_STORE_LOCAL && in->imm == load->imm)
+        store_i = i;
+    }
   }
   /*
    * The last store in the whole function cannot be changed by a loop backedge.
@@ -355,18 +434,22 @@ static bool nyr_guard_load_last_store_value(const nyr_func_t *f,
           value, (long long)load->imm, load_i, store_i);
     return false;
   }
-  nyr_cfg_t cfg = {0};
-  if (!nyr_cfg_build(f, &cfg))
-    return false;
-  bool dominates = nyr_cfg_dominates(&cfg, cfg.inst_block[store_i],
-                                     cfg.inst_block[(size_t)load_i]);
+  nyr_cfg_t owned = {0};
+  const nyr_cfg_t *cfg = nyr_guard_query && nyr_guard_query->func == f
+                             ? nyr_guard_query->cfg : NULL;
+  if (!cfg) {
+    if (!nyr_cfg_build(f, &owned)) return false;
+    cfg = &owned;
+  }
+  bool dominates = nyr_cfg_dominates(cfg, cfg->inst_block[store_i],
+                                     cfg->inst_block[(size_t)load_i]);
   if (ny_trace_enabled("NY_TRACE_BCE"))
     ny_trace_line("BCE",
                   "bce: last-store load=v%d slot=%lld load_i=%d store_i=%zu "
                   "dom=%d src=v%d",
                   value, (long long)load->imm, load_i, store_i,
                   dominates ? 1 : 0, f->data[store_i].a);
-  nyr_cfg_free(&cfg);
+  nyr_cfg_free(&owned);
   if (!dominates)
     return false;
   *stored_out = f->data[store_i].a;
@@ -675,16 +758,15 @@ static bool nyr_cmp_edge_proves_nonnegative(const nyr_func_t *f,
                                             bool true_edge, int value,
                                             size_t at) {
   if (!f || !defs || !cmp || cmp->op != NYIR_CMP_I64 || cmp->a < 0 ||
-      cmp->b < 0 || !nyr_guard_values_same_at(f, defs, cmp->a, value, at))
+      cmp->b < 0)
     return false;
   int64_t rhs = 0;
   if (!nyr_const_i64_value(f, defs, cmp->b, &rhs))
     return false;
-  if (true_edge)
-    return (cmp->cmp == NYIR_CMP_GE && rhs == 0) ||
-           (cmp->cmp == NYIR_CMP_GT && rhs == -1);
-  return (cmp->cmp == NYIR_CMP_LT && rhs == 0) ||
-         (cmp->cmp == NYIR_CMP_LE && rhs == -1);
+  bool proves = true_edge
+      ? (cmp->cmp == NYIR_CMP_GE && rhs == 0) || (cmp->cmp == NYIR_CMP_GT && rhs == -1)
+      : (cmp->cmp == NYIR_CMP_LT && rhs == 0) || (cmp->cmp == NYIR_CMP_LE && rhs == -1);
+  return proves && nyr_guard_values_same_at(f, defs, cmp->a, value, at);
 }
 
 static bool nyr_cfg_single_pred_from(const nyr_cfg_t *cfg, size_t block,
@@ -702,12 +784,23 @@ static bool nyr_guarded_index_nonnegative(const nyr_func_t *f, const int *defs,
                                           int value, size_t at) {
   if (!f || !defs || at >= f->len)
     return false;
-  nyr_cfg_t cfg = {0};
-  if (!nyr_cfg_build(f, &cfg))
-    return false;
-  size_t use_block = cfg.inst_block[at];
+  nyr_cfg_t owned = {0};
+  const nyr_cfg_t *cfg = nyr_guard_query && nyr_guard_query->func == f
+                             ? nyr_guard_query->cfg : NULL;
+  if (!cfg) {
+    if (!nyr_cfg_build(f, &owned)) return false;
+    cfg = &owned;
+  }
+  size_t use_block = cfg->inst_block[at];
   bool proven = false;
-  for (size_t i = 0; i < f->len && !proven; ++i) {
+  /*
+   * BR_IF terminates its block. Iterate those positions rather than
+   * inspecting every instruction for every guard proof. Block order is
+   * instruction order, preserving the prior search order.
+   */
+  for (size_t b = 0; b < cfg->block_count && !proven; ++b) {
+    if (cfg->block_end[b] <= cfg->block_start[b]) continue;
+    size_t i = cfg->block_end[b] - 1;
     const nyr_inst_t *br = &f->data[i];
     if (br->op != NYIR_BR_IF || br->a < 0 || br->a >= f->next_value)
       continue;
@@ -717,34 +810,33 @@ static bool nyr_guarded_index_nonnegative(const nyr_func_t *f, const int *defs,
     if (cmp_i < 0 || (size_t)cmp_i >= f->len)
       continue;
     const nyr_inst_t *cmp = &f->data[cmp_i];
-    size_t branch_block = cfg.inst_block[i];
+    size_t branch_block = cfg->inst_block[i];
     size_t true_block = 0;
-    if (nyr_cmp_edge_proves_nonnegative(f, defs, cmp, true, value, at) &&
-        nyr_cfg_block_for_label(&cfg, br->imm, &true_block) &&
-        nyr_cfg_single_pred_from(&cfg, true_block, branch_block) &&
-        nyr_cfg_dominates(&cfg, true_block, use_block)) {
+    if (nyr_cfg_block_for_label(cfg, br->imm, &true_block) &&
+        nyr_cfg_single_pred_from(cfg, true_block, branch_block) &&
+        nyr_cfg_dominates(cfg, true_block, use_block) &&
+        nyr_cmp_edge_proves_nonnegative(f, defs, cmp, true, value, at)) {
       proven = true;
       break;
     }
-    if (!nyr_cmp_edge_proves_nonnegative(f, defs, cmp, false, value, at))
-      continue;
     size_t target_block = 0;
-    if (!nyr_cfg_block_for_label(&cfg, br->imm, &target_block) ||
-        branch_block >= cfg.block_count ||
-        cfg.succ_offsets[branch_block + 1] - cfg.succ_offsets[branch_block] !=
+    if (!nyr_cfg_block_for_label(cfg, br->imm, &target_block) ||
+        branch_block >= cfg->block_count ||
+        cfg->succ_offsets[branch_block + 1] - cfg->succ_offsets[branch_block] !=
             2)
       continue;
     size_t false_block = SIZE_MAX;
-    for (size_t e = cfg.succ_offsets[branch_block];
-         e < cfg.succ_offsets[branch_block + 1]; ++e)
-      if (cfg.succ_blocks[e] != target_block)
-        false_block = cfg.succ_blocks[e];
+    for (size_t e = cfg->succ_offsets[branch_block];
+         e < cfg->succ_offsets[branch_block + 1]; ++e)
+      if (cfg->succ_blocks[e] != target_block)
+        false_block = cfg->succ_blocks[e];
     if (false_block != SIZE_MAX &&
-        nyr_cfg_single_pred_from(&cfg, false_block, branch_block) &&
-        nyr_cfg_dominates(&cfg, false_block, use_block))
+        nyr_cfg_single_pred_from(cfg, false_block, branch_block) &&
+        nyr_cfg_dominates(cfg, false_block, use_block) &&
+        nyr_cmp_edge_proves_nonnegative(f, defs, cmp, false, value, at))
       proven = true;
   }
-  nyr_cfg_free(&cfg);
+  nyr_cfg_free(&owned);
   return proven;
 }
 
@@ -1743,31 +1835,31 @@ static bool nyr_bounds_check_same_operands(const nyr_inst_t *a,
  * the earlier one already succeeded, so this preserves both safety and trap
  * ordering while avoiding repeated checks across common CFG joins/blocks.
  */
-static bool nyr_remove_dominated_bounds_checks(nyr_func_t *f) {
+static bool nyr_remove_dominated_bounds_checks(nyr_func_t *f,
+                                               nyr_cfg_t *cfg, bool *changed) {
   if (!f || f->len == 0)
     return true;
-  nyr_cfg_t cfg = {0};
-  if (!nyr_cfg_build(f, &cfg))
+  if (!nyr_cfg_build(f, cfg))
     return false;
   for (size_t i = 0; i < f->len; ++i) {
     nyr_inst_t *check = &f->data[i];
     if (check->op != NYIR_BOUNDS_CHECK)
       continue;
-    size_t use_block = cfg.inst_block[i];
+    size_t use_block = cfg->inst_block[i];
     for (size_t j = 0; j < i; ++j) {
       const nyr_inst_t *prior = &f->data[j];
       if (!nyr_bounds_check_same_operands(prior, check))
         continue;
-      size_t def_block = cfg.inst_block[j];
-      if (!nyr_cfg_dominates(&cfg, def_block, use_block))
+      size_t def_block = cfg->inst_block[j];
+      if (!nyr_cfg_dominates(cfg, def_block, use_block))
         continue;
       nyr_bce_trace(f, i, "eliminate",
                     "identical earlier bounds check dominates this check");
       nyr_inst_discard(check);
+      *changed = true;
       break;
     }
   }
-  nyr_cfg_free(&cfg);
   return true;
 }
 
@@ -1927,11 +2019,29 @@ static bool nyr_bce_static_scaled_guard(const nyr_func_t *f, const int *defs,
 bool nyr_bounds_check_elim(nyr_func_t *f) {
   if (!f || f->next_value <= 0)
     return true;
+  bool needs_guards = false, has_mask_compare = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_BOUNDS_CHECK || in->op == NYIR_SELECT_I64) {
+      needs_guards = true;
+      break;
+    }
+    if (in->op == NYIR_CMP_I64 && in->a >= 0 && in->b >= 0 &&
+        (in->cmp == NYIR_CMP_LT || in->cmp == NYIR_CMP_LE))
+      has_mask_compare = true;
+  }
+  /*
+   * Mask comparison folding is independent of CFG, ranges and SCEV.
+   * Functions without either kind of candidate need no BCE analysis.
+   */
+  if (!needs_guards && !has_mask_compare)
+    return true;
   bool *known = calloc((size_t)f->next_value, sizeof(bool));
   int64_t *value = calloc((size_t)f->next_value, sizeof(int64_t));
   int *defs = nyr_build_defs(f);
-  nyr_value_fact_t *facts = calloc((size_t)f->next_value, sizeof(*facts));
-  if (!known || !value || !defs || !facts) {
+  nyr_value_fact_t *facts = needs_guards ?
+      calloc((size_t)f->next_value, sizeof(*facts)) : NULL;
+  if (!known || !value || !defs || (needs_guards && !facts)) {
     free(known);
     free(value);
     free(defs);
@@ -1948,9 +2058,13 @@ bool nyr_bounds_check_elim(nyr_func_t *f) {
                                 .reach_capacity = 0,
                                 .reach_load_i = SIZE_MAX,
                                 .root_trace_remaining = 32};
-  bool have_facts =
+  bool have_facts = needs_guards &&
       nyr_analyze_values(f, facts, (size_t)f->next_value, NULL, 0);
-  if (!nyr_remove_dominated_bounds_checks(f)) {
+  nyr_cfg_t cfg = {0};
+  bool checks_changed = false;
+  if (needs_guards &&
+      !nyr_remove_dominated_bounds_checks(f, &cfg, &checks_changed)) {
+    nyr_cfg_free(&cfg);
     free(known);
     free(value);
     free(defs);
@@ -1958,14 +2072,20 @@ bool nyr_bounds_check_elim(nyr_func_t *f) {
     return false;
   }
   nyr_scev_info_t scev = {0};
-  bool have_scev = nyr_scev_analyze(f, &scev);
   /*
    * BCE only changes non-terminators below; reuse this CFG for every
    * dominating-guard and fresh-buffer proof in the function.
    */
-  nyr_cfg_t cfg = {0};
-  bool have_cfg = nyr_cfg_build(f, &cfg);
+  bool have_cfg = needs_guards &&
+      (!checks_changed || nyr_cfg_build(f, &cfg));
+  bool have_scev = have_cfg &&
+      nyr_scev_analyze_with_cfg(f, &scev, &cfg, NULL, NULL);
   roots.cfg = have_cfg ? &cfg : NULL;
+  nyr_guard_query_t query = {0};
+  if (needs_guards)
+    nyr_guard_query_init(&query, f, roots.cfg);
+  const nyr_guard_query_t *previous_query = nyr_guard_query;
+  nyr_guard_query = &query;
 
   size_t current_label_i = SIZE_MAX;
   int current_label = -1;
@@ -2103,8 +2223,15 @@ bool nyr_bounds_check_elim(nyr_func_t *f) {
     int64_t lim = value[in->b];
     /*
      * Find if a is AND with const mask.
+     * defs stores the last definition. When it precedes the comparison,
+     * it is also the nearest preceding definition, even in non-SSA IR.
+     * Otherwise keep the original backward search for redefinitions.
      */
-    for (size_t j = i; j > 0; --j) {
+    int last = in->a < f->next_value ? defs[in->a] : -1;
+    size_t start = last >= 0 && (size_t)last < i &&
+                           f->data[last].dst == in->a
+                       ? (size_t)last + 1 : i;
+    for (size_t j = start; j > 0; --j) {
       const nyr_inst_t *def = &f->data[j - 1];
       if (def->dst != in->a)
         continue;
@@ -2153,6 +2280,9 @@ bool nyr_bounds_check_elim(nyr_func_t *f) {
       nyr_bce_trace(f, i, "retain", reason);
     }
   }
+  nyr_guard_query = previous_query;
+  free(query.slots);
+  free(query.load_previous_store);
   if (have_cfg)
     nyr_cfg_free(&cfg);
   nyr_scev_free(&scev);
@@ -6880,7 +7010,7 @@ bool nyr_inline_general(nyr_func_t *f) {
     bool saw_symbol_call = false;
     if (ny_trace_enabled("NY_TRACE_LOWER") && ny_dbg_function_selected(NULL))
       if (ny_dbg_verbosity() >= 6)
-        fprintf(stderr, "[inline_general] round %zu len=%zu\n", iter, f->len);
+        ny_dbg_heuristic_event("INLINE_GENERAL", "round=%zu len=%zu", iter, f->len);
     bool changed = false;
     bool budget_exhausted = false;
     for (size_t i = 0; i < f->len; ++i) {
@@ -10304,7 +10434,9 @@ static bool nyr_polyhedral_is_header_exit_cmp(const nyr_func_t *f,
   return true;
 }
 
-/* NYTRIX_NO_POLY_BODY_RANGES=1 tags increments even where they never run. */
+/*
+ * NYTRIX_NO_POLY_BODY_RANGES=1 tags increments even where they never run.
+ */
 static bool nyr_polyhedral_keep_all_ranges(void) {
   const char *env = getenv("NYTRIX_NO_POLY_BODY_RANGES");
   return env && *env && strcmp(env, "0") != 0;

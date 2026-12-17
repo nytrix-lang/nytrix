@@ -52,11 +52,24 @@ for key in ["tool_move","view_files","view_system","view_windows","view_pixels",
    assert(icons.icon_sprite(key,23).get("tintable",false),"theme mask "+key)
 }
 for key in ["file","file_code","folder","nyc","text_file"] {
-   assert(!icons.icon_sprite(key,23).get("tintable",true),"keep multitone paint "+key)
+   def sprite=icons.icon_sprite(key,23)
+   assert(sprite.get("tintable",false),"theme ink "+key)
+   def src=svg.load_path("etc/assets/images/icons/"+key+".svg",48).get("data")
+   mut i,light,shade=0,0,0
+   while i<src.len {
+      def alpha=load8(src,i+3)
+      if alpha==255 { light+=1 }
+      if alpha>=172 && alpha<=175 { shade+=1 }
+      i+=4
+   }
+   assert(light>3 && shade>20,"both opacity levels survive "+key)
 }
+assert(icons.icon_sprite("axis_x",20)["ink"]=="danger" && icons.icon_sprite("axis_y",20)["ink"]=="ok" && icons.icon_sprite("axis_z",20)["ink"]=="accent","axis roles")
+assert(icons.icon_sprite("play",20)["ink"]=="ok" && icons.icon_sprite("trash",20)["ink"]=="danger","transport and file roles")
+assert(icons.icon_sprite("folder",20)["ink"]=="warn" && icons.icon_sprite("file_code",20)["ink"]=="accent","file roles")
 def folder=svg.load_path("etc/assets/images/icons/folder.svg",24)
 def ptr rgba=__ffi_untag_ptr(folder["data"])
-assert(load8(rgba,4*(8*24+12)+1)==191 && load8(rgba,4*(15*24+12)+1)==158,"inherit root color and retain second fill")
+assert(load8(rgba,4*(8*24+12)+3)==173 && load8(rgba,4*(15*24+12)+3)==255,"distinguish folder tab from body")
 icons.set_scale(1.25)
 def sized=icons.icon_sprite("tool_move")
 assert(int(sized["px"])==23,"default tracks scale")

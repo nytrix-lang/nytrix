@@ -515,27 +515,90 @@ vec3 reflectScene(vec3 ray, float roughness, vec3 fallback){
   }
   return fallback ;
 }
-float contactAO(vec3 N){
-  int id = int(scene.targets.y)-1 ;
-  if(id < 0 || id >= 1024 || scene.targets.z<=0.0 || abs(pc.vp[3][3])==1.0){return 1.0;}
-  ivec2 sz = textureSize(texSamplers[nonuniformEXT(uint(id))],0) ;
-  float radius = 0.22 * max(scene.params.x,0.0001) ;
-  vec3 t = normalize(cross(N,abs(N.y)<0.95 ? vec3(0,1,0) : vec3(1,0,0))) ;
-  vec3 b = cross(N,t) ;
-  float occ = 0.0 ;
-  for(int i=0;i<12;i++){
-    float a = float(i) * 2.39996323 ;
-    float h = (float(i)+0.5)/12.0 ;
-    vec3 dir = (cos(a)*t+sin(a)*b)*sqrt(1.0-h*h)+h*N ;
-    vec4 q = pc.vp * vec4(vWorldPos + (N*0.025 + dir*(0.24+0.76*fract(float(i)*0.417)))*radius, 1.0) ;
-    if(q.w<=0.0){continue;}
-    vec2 uv = q.xy/q.w*vec2(0.5,-0.5)+0.5 ;
-    if(any(lessThan(uv,vec2(0))) || any(greaterThanEqual(uv,vec2(1)))){continue;}
-    float surface = viewDistance(id,uv,sz) ;
-    float gap = q.w-surface ;
-    occ += step(radius*0.012,gap)*(1.0-smoothstep(radius*0.4,radius*1.6,gap)) ;
+// Integral of sin(theta) * cos(theta - normalAngle) over one side
+// of a view-aligned slice. The horizon is measured from the view ray.
+float sliceIntegral(float h, float angle) {
+  return 0.25 * (cos(angle) - cos(2.0*h-angle) + 2.0*h*sin(angle));
+}
+
+// RGB is incoming diffuse radiance from visible occluders, A is visibility.
+// The depth pass stores clip W, so reconstruct ray differentials from the
+// projection rows. A docked viewport has a shifted principal point, so
+// neither X nor Y is necessarily perpendicular to the forward axis.
+vec4 screenLight(vec3 N, vec3 V, bool bounce) {
+  int id = int(scene.targets.y)-1;
+  int color = int(scene.probes.x)-1;
+  bool gather = bounce && color>=0 && color<1024 && scene.probes.y>0.0;
+  if(id<0 || id>=1024 || (scene.targets.z<=0.0 && !gather) || length(transpose(pc.vp)[3].xyz)<1e-6)
+    return vec4(0,0,0,1);
+  // A smooth vertex normal can tilt behind its own triangle (e.g. bevels).
+  // Match the horizon to the actual receiver plane, leaving the BRDF smooth.
+  vec3 plane = cross(dFdx(vWorldPos),dFdy(vWorldPos));
+  if(dot(plane,plane)>1e-24) N = normalize(dot(plane,V)<0.0 ? -plane : plane);
+  ivec2 size = textureSize(texSamplers[nonuniformEXT(uint(id))],0);
+  vec2 invSize = 1.0 / vec2(size);
+  float depth = 1.0 / max(gl_FragCoord.w,1e-7);
+  mat4 rows = transpose(pc.vp);
+  vec3 forward = rows[3].xyz;
+  vec3 right = cross(rows[1].xyz,forward);
+  vec3 up = cross(forward,rows[0].xyz);
+  float det = dot(rows[0].xyz,right);
+  if(abs(det)<1e-8) return vec4(0,0,0,1);
+  vec2 ndc = gl_FragCoord.xy*invSize*vec2(2.0,-2.0)+vec2(-1,1);
+  vec3 ray = (ndc.x*right+ndc.y*up+cross(rows[0].xyz,rows[1].xyz))/det;
+  vec3 dx = right*(2.0*invSize.x/det);
+  vec3 dy = up*(-2.0*invSize.y/det);
+  V = -normalize(ray);
+  if(dot(N,V)<0.0) N = -N;
+  float radius = scene.probes.w * max(scene.params.x,0.0001);
+  float bias = max(0.007*radius,0.8*(1.0+depth)*(1.0+depth)/65535.0);
+  float visibility = 0.0;
+  float full = 0.0;
+  vec3 incoming = vec3(0);
+  const int slices = 3;
+  for(int s=0; s<slices; ++s) {
+    float a = PI*(float(s)+0.25)/float(slices);
+    vec2 axis = vec2(cos(a),sin(a));
+    vec3 stepRay = dx*axis.x+dy*axis.y;
+    vec3 tangent = normalize(stepRay - V*dot(stepRay,V));
+    vec2 projected = vec2(max(0.0001,dot(N,V)),dot(N,tangent));
+    float weight = length(projected);
+    float tilt = atan(projected.y,projected.x);
+    float span = clamp(radius/(depth*length(stepRay)),2.0,96.0);
+    for(int side=0; side<2; ++side) {
+      float signSide = side==0 ? 1.0 : -1.0;
+      float angle = signSide*tilt;
+      float horizon = PI*0.5+angle;
+      full += weight*sliceIntegral(horizon,angle);
+      // Near-to-far traversal. Only a new horizon can cover solid angle.
+      for(int tap=1; tap<=4; ++tap) {
+        float t = float(tap)*0.25;
+        vec2 delta = round(axis*signSide*(1.0+(span-1.0)*t*t));
+        vec2 uv = (gl_FragCoord.xy+delta)*invSize;
+        if(any(lessThan(uv,vec2(0))) || any(greaterThanEqual(uv,vec2(1)))) break;
+        float z = viewDistance(id,uv,size);
+        if(z<=0.0 || abs(z-depth)>radius) continue;
+        vec3 offset = (z-depth)*ray + z*(dx*delta.x+dy*delta.y);
+        float len = length(offset);
+        if(len<=bias || len>=radius || dot(N,offset)<=bias) continue;
+        vec3 dir = normalize(offset-bias*N);
+        float theta = acos(clamp(dot(V,dir),-1.0,1.0));
+        theta = mix(theta,PI*0.5+angle,smoothstep(0.35*radius,radius,len));
+        if(theta>=horizon) continue;
+        if(gather) {
+          float cover = max(0.0,sliceIntegral(horizon,angle)-sliceIntegral(theta,angle));
+          vec3 encoded = textureLod(texSamplers[nonuniformEXT(uint(color))],uv,0.0).rgb;
+          vec3 radiance = encoded/max(vec3(0.01),1.0-encoded);
+          incoming += min(radiance,vec3(8.0))*cover*weight;
+        }
+        horizon = theta;
+      }
+      visibility += weight*sliceIntegral(horizon,angle);
+    }
   }
-  return clamp(1.0 - scene.targets.z*occ/12.0,0.0,1.0) ;
+  float norm = 1.0/max(full,1e-4);
+  float ao = clamp(1.0-scene.targets.z*(1.0-visibility*norm),0.0,1.0);
+  return vec4(incoming*norm*scene.probes.y,ao);
 }
 vec3 glowRadiance(){
   int id = int(scene.targets.y)-1 ;
@@ -886,10 +949,12 @@ void main(){
 
   // ------------------------------------------------------------ punctual
   vec3 Lo = vec3(0.0) ;
-  int debugView = int(scene.params.w) ;
+  int debugView = geometryPass==0 ? int(scene.params.w) : 0 ;
   if(debugView==1){outColor=vec4(N*0.5+0.5,1.0);return;}
   if(debugView==2){outColor=vec4(0.0,roughness,metallic,1.0);return;}
-  ao *= contactAO(Ngeom) ;
+  vec4 screen = geometryPass==0 ? screenLight(Ngeom,V,true) : vec4(0,0,0,1);
+  ao *= screen.a;
+  if(debugView==4){outColor=vec4(linearToSrgb(screen.rgb/(1.0+screen.rgb)),1.0);return;}
   if(debugView==3){outColor=vec4(vec3(ao),1.0);return;}
   bool customSun = scene.sun.w >= 0.0 && dot(scene.sun.xyz,scene.sun.xyz)>0.5 ;
   bool anyLight = customSun ;
@@ -952,11 +1017,11 @@ void main(){
   // scene radiance below is a direct view of the background.
   vec3 incoming = sampleEnvSpec(R,effRoughness) ;
   if(scene.sunColor.w>0.5){incoming *= 1.0 - 0.38*smoothstep(0.0,0.35,-R.y);}
-  if(geometryPass==0 && max3(FssEss)>0.04 && effRoughness<0.44){
+  if(geometryPass==0 && scene.probes.z>0.5 && max3(FssEss)>0.04 && effRoughness<0.44){
     incoming = reflectScene(R,effRoughness,incoming) ;
   }
   vec3 specIbl = incoming * FssEss * s.energyComp * ao ;
-  vec3 diffuseBrdf = irradiance * s.diffuseColor * ao ;
+  vec3 diffuseBrdf = (irradiance * ao + screen.rgb) * s.diffuseColor ;
   vec3 base = diffuseBrdf ;
 #ifndef NY_LIT_FAST
   if(s.diffuseTransmission > 0.0){

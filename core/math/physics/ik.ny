@@ -6,6 +6,9 @@ use core
 use core.math (sqrt,cos,sin)
 use core.math.physics.storage as st
 use core.math.physics.trace as cast
+use core.math.physics.broadphase as db
+use core.math.physics.convex as convex
+use core.math.physics.sdf as sdf
 use core.math.physics.joints as constraints
 use core.math.physics.bvh (read_f,write_f,low,high)
 
@@ -103,12 +106,35 @@ fn _reach(f64 start,f64 goal,f64 weight) f64 {
    v
 }
 
+fn _field_ground(ptr w,int b,ptr q,f64 x,f64 y,f64 z,f64 radius,f64 floor_y) f64 {
+   ;; Trace the world-space foot sphere in the platform's local field.
+   ;; The trilinear grid can have gradient length up to sqrt(3).
+   def grid=st.shape(w,b)
+   convex.rotate(w,b,q,0,x-read_f(w,b),y-read_f(w,b+1),z-read_f(w,b+2),true)
+   def ox,oy,oz=read_f(q,0),read_f(q,1),read_f(q,2)
+   convex.rotate(w,b,q,0,0.0,1.0,0.0,true)
+   def ux,uy,uz=read_f(q,0),read_f(q,1),read_f(q,2)
+   mut t=0.0
+   mut i=0
+   while i<64 && y-t>floor_y {
+      def px,py,pz=ox-ux*t,oy-uy*t,oz-uz*t
+      def gap=sdf.sample(grid,px,py,pz)-radius
+      if gap<=0.00005 {
+         if gap< -0.00005 || !sdf.gradient(grid,q,px,py,pz) { return floor_y }
+         def normal=ux*read_f(q,0)+uy*read_f(q,1)+uz*read_f(q,2)
+         return normal>0.62 ? y-t : floor_y
+      }
+      t+=0.5*gap
+      i+=1
+   }
+   floor_y
+}
+
 fn ground(ptr w,int slot,bool at_target=false) f64 {
    def a=body(w,slot)
    if !a { return 0.0 }
    def y=read_f(w,a+1)
    def tree=st.geometry(w)
-   if !tree { return y }
    def q=st.scratch(w)
    mut x,z=read_f(w,a),read_f(w,a+2)
    if at_target {
@@ -119,9 +145,41 @@ fn ground(ptr w,int slot,bool at_target=false) f64 {
       x=_reach(x,read_f(w,j),weight)
       z=_reach(z,read_f(w,j+2),weight)
    }
-   if cast.sphere(q,tree,x,y+0.32,z,0.0,-0.78,0.0,read_f(w,a+7)) &&
-   !cast.start_solid(q) && cast.normal(q,1)>0.62 { return y+0.32-0.78*cast.fraction(q) }
-   y
+   def radius=read_f(w,a+7)
+   mut best=y-0.46
+   if tree && cast.sphere(q,tree,x,y+0.32,z,0.0,-0.78,0.0,radius) &&
+   !cast.start_solid(q) && cast.normal(q,1)>0.62 { best=y+0.32-0.78*cast.fraction(q) }
+   ;; Contacts refit the moving layer before the IK pass. Keep the highest
+   ;; walkable support in the same interval as the static triangle sweep.
+   def hits=st.results(w)
+   def count=db.sweep(st.layer(w),q,hits,st.capacity(w),x,y+0.32,z,0.0,-0.78,0.0,radius,radius,radius)
+   mut i=0
+   while i<count {
+      def b=st.body(int(read_f(hits,i)))
+      i+=1
+      if int(read_f(w,b+11))!=st.KINEMATIC || read_f(w,b+31)!=0.0 ||
+      (int(read_f(w,a+34)) & int(read_f(w,b+35)))==0 ||
+      (int(read_f(w,b+34)) & int(read_f(w,a+35)))==0 { continue }
+      def kind=int(read_f(w,b+10))
+      if kind==st.FIELD {
+         best=_field_ground(w,b,q,x,y+0.32,z,radius,best)
+         continue
+      }
+      if kind!=st.BOX { continue }
+      ;; Solve the sphere against the platform's local +Y plane, then
+      ;; reject contacts outside the face so an overhang cannot lift a foot.
+      convex.rotate(w,b,q,0,0.0,1.0,0.0)
+      def ny=read_f(q,1)
+      if ny<=0.62 { continue }
+      def dx,dz=x-read_f(w,b),z-read_f(w,b+2)
+      def dy=(read_f(w,b+8)+radius-dx*read_f(q,0)-dz*read_f(q,2))/ny
+      def top=read_f(w,b+1)+dy
+      if top<=best || top>y+0.32 { continue }
+      convex.rotate(w,b,q,0,dx,dy,dz,true)
+      if read_f(q,0)>= -read_f(w,b+7) && read_f(q,0)<=read_f(w,b+7) &&
+      read_f(q,2)>= -read_f(w,b+9) && read_f(q,2)<=read_f(w,b+9) { best=top }
+   }
+   best>y-0.46 ? best : y
 }
 
 fn _effector(ptr w,ptr pose,int slot,f64 floor_y) {
@@ -208,7 +266,7 @@ fn centre_of_mass(ptr w) list {
 
 fn balance(ptr w,f64 gain) bool {
    "Pull the pelvis target so the centre of mass sits over the midpoint of the feet.
-   `gain` is the fraction of the horizontal error corrected per call (0..1)."
+   `gain` is the fraction of the horizontal error corrected per call(0..1)."
    if !(gain>=0.0 && gain<=1.0) { return false }
    def lf,rf,pelvis=body(w,3),body(w,4),body(w,0)
    if !lf || !rf || !pelvis { return false }
@@ -222,7 +280,7 @@ fn balance(ptr w,f64 gain) bool {
 
 fn spine(ptr w,f64 gain) bool {
    "Pull the head target over the pelvis so the spine stands upright.
-   `gain` is the fraction of the horizontal lean corrected per call (0..1)."
+   `gain` is the fraction of the horizontal lean corrected per call(0..1)."
    if !(gain>=0.0 && gain<=1.0) { return false }
    def pelvis,head=body(w,0),body(w,5)
    if !pelvis || !head { return false }

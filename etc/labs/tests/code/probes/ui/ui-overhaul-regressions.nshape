@@ -74,7 +74,7 @@ use core.os.ui.render.viewer.engine.state
 ;; rebuilds them.
 assert(ensure_matrices(), "state initialises")
 assert(is_list(_gui_editor_tab_items) && _gui_editor_tab_items.len == 4, "editor tabs present")
-assert(to_str(_gui_editor_tab_items.get(0, "")) == "Catalog" && to_str(_gui_editor_tab_items.get(3, "")) == "Console", "editor tab order")
+assert(to_str(_gui_editor_tab_items.get(0, "")) == "Catalog" && to_str(_gui_editor_tab_items.get(3, "")) == "Layout", "editor tab order")
 assert(is_list(_gui_layout_preset_items) && _gui_layout_preset_items.len == 4, "layout presets present")
 assert(is_list(_gui_env_mode_items) && _gui_env_mode_items.len == 5, "environment modes present")
 assert(is_list(_gui_msaa_items) && _gui_msaa_items.len == 4, "msaa modes present")

@@ -432,6 +432,8 @@ bool builtin_allowed_comptime(const char *name);
 
 fun_sig *lookup_fun(codegen_t *cg, const char *name, uint64_t hash);
 fun_sig *lookup_fun_exact(codegen_t *cg, const char *name);
+fun_sig *lookup_fun_exact_hashed(codegen_t *cg, const char *name, size_t len,
+                                uint64_t hash);
 fun_sig *lookup_use_module_fun(codegen_t *cg, const char *name, size_t argc);
 const char *resolve_import_alias(codegen_t *cg, const char *name);
 const char *ny_resolve_used_module_export_alias(codegen_t *cg,
@@ -439,6 +441,8 @@ const char *ny_resolve_used_module_export_alias(codegen_t *cg,
 binding *lookup_global(codegen_t *cg, const char *name);
 binding *lookup_global_hash(codegen_t *cg, const char *name, uint64_t hash);
 binding *lookup_global_exact(codegen_t *cg, const char *name);
+binding *lookup_global_exact_hashed(codegen_t *cg, const char *name, size_t len,
+                                   uint64_t hash);
 fun_sig *resolve_overload(codegen_t *cg, const char *name, size_t argc,
                           uint64_t hash);
 binding *scope_lookup(scope *scopes, size_t depth, const char *name);

@@ -261,7 +261,8 @@ static unsigned cfg_cmp_rel_mask(nyr_cmp_t op, bool flipped) {
  * other uses may be reached without taking that edge. PHI repair remains
  * owned by the existing constant-branch folding below.
  */
-static int8_t *cfg_dominated_conditions(const nyr_func_t *f) {
+static int8_t *cfg_dominated_conditions(const nyr_func_t *f,
+                                         nyr_cfg_t *retained) {
   const bool allow_ord = !getenv("NYTRIX_NO_CFG_DOM_ORD_CMP");
   size_t comparisons = 0;
   for (size_t i = 0; i < f->len; ++i) {
@@ -365,17 +366,31 @@ static int8_t *cfg_dominated_conditions(const nyr_func_t *f) {
     }
   }
   free(defs);
-  nyr_cfg_free(&cfg);
+  *retained = cfg;
   return facts;
 }
 
-bool nyr_cfg_simplify(nyr_func_t *f) {
+bool nyr_cfg_simplify_with_changes(nyr_func_t *f, bool *changed) {
+  *changed = false;
   if (!f)
     return true;
 
+  /*
+   * Every rewrite below either folds, redirects, or removes an explicit
+   * branch. A branch-free function cannot change, and an unconditional-only
+   * function does not require the constant or dominance analysis.
+   */
+  bool has_branch = false;
+  size_t conditional_count = 0;
+  for (size_t i = 0; i < f->len; ++i) {
+    has_branch |= f->data[i].op == NYIR_BR || f->data[i].op == NYIR_BR_IF;
+    conditional_count += f->data[i].op == NYIR_BR_IF;
+  }
+  if (!has_branch)
+    return true;
   bool *known = NULL;
   int64_t *value = NULL;
-  if (f->next_value > 0) {
+  if (conditional_count && f->next_value > 0) {
     known = (bool *)calloc((size_t)f->next_value, sizeof(bool));
     value = (int64_t *)calloc((size_t)f->next_value, sizeof(int64_t));
     if (!known || !value) {
@@ -397,7 +412,9 @@ bool nyr_cfg_simplify(nyr_func_t *f) {
    * label values; linear scans remain only as an allocation-failure fallback.
    */
   (void)cfg_simplify_cache_build(f, &cache);
-  int8_t *dominated = cfg_dominated_conditions(f);
+  nyr_cfg_t retained = {0};
+  int8_t *dominated = conditional_count >= 2
+                          ? cfg_dominated_conditions(f, &retained) : NULL;
 
   for (size_t i = 0; i < f->len; ++i) {
     nyr_inst_t *in = &f->data[i];
@@ -417,6 +434,7 @@ bool nyr_cfg_simplify(nyr_func_t *f) {
       nyr_debug_loc_t debug = in->debug;
       nyr_inst_discard(in);
       in->debug = debug;
+      *changed = true;
     }
     if (in->op == NYIR_BR_IF && condition_known && condition != 0) {
       /*
@@ -432,6 +450,7 @@ bool nyr_cfg_simplify(nyr_func_t *f) {
           cfg_simplify_block_has_phi_cached(f, f->data[fallthrough].imm,
                                             &cache);
       if (!fallthrough_has_phi) {
+        *changed = true;
         nyr_debug_loc_t debug = in->debug;
         *in = (nyr_inst_t){.op = NYIR_BR,
                            .dst = -1,
@@ -502,6 +521,7 @@ bool nyr_cfg_simplify(nyr_func_t *f) {
         } else
           break;
       }
+      *changed |= in->imm != target;
       in->imm = target;
       if (hops && cfg_simplify_trace_enabled())
         ny_dbg_heuristic_event("CFG_SIMPLIFY",
@@ -519,10 +539,15 @@ bool nyr_cfg_simplify(nyr_func_t *f) {
    * no other predecessors and no PHIs). If-conversion leaves trivial
    * unconditional join blocks inside loop bodies; merging them collapses the
    * loop body back into a single block for vectorization and regalloc.
+   * The dominated-condition search already built this graph. No branch
+   * rewrite means its block layout and predecessor lists are still valid.
    */
+  if (*changed)
+    nyr_cfg_free(&retained);
   for (int pass = 0; pass < 8; ++pass) {
-    nyr_cfg_t mcfg = {0};
-    if (!nyr_cfg_build(f, &mcfg))
+    nyr_cfg_t mcfg = retained;
+    retained = (nyr_cfg_t){0};
+    if (!mcfg.block_count && !nyr_cfg_build_topology(f, &mcfg))
       break;
     bool merged = false;
     for (size_t b = 0; b + 1 < mcfg.block_count; ++b) {
@@ -623,6 +648,7 @@ bool nyr_cfg_simplify(nyr_func_t *f) {
       nyr_inst_discard(&f->data[br_pc]);
       nyr_inst_discard(&f->data[s_start]);
       merged = true;
+      *changed = true;
       break;
     }
     nyr_cfg_free(&mcfg);
@@ -635,4 +661,9 @@ bool nyr_cfg_simplify(nyr_func_t *f) {
   free(dominated);
   cfg_simplify_cache_free(&cache);
   return true;
+}
+
+bool nyr_cfg_simplify(nyr_func_t *f) {
+  bool changed;
+  return nyr_cfg_simplify_with_changes(f, &changed);
 }

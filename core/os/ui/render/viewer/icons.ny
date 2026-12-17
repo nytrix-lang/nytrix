@@ -2,7 +2,7 @@
 ;; Icon glyph names and compact drawing helpers for viewer and editor controls.
 ;; References:
 ;; - core.os.ui.render.viewer.gui
-module core.os.ui.render.viewer.icons(icon_tex, icon_sprite, sprite_pixels, set_scale, warm_sprites, stable_texture_id, clear_cache)
+module core.os.ui.render.viewer.icons(tone_mask, icon_tex, icon_sprite, sprite_pixels, set_scale, warm_sprites, stable_texture_id, clear_cache)
 use core
 use core.str as str
 use core.os.fs as osfs
@@ -96,6 +96,57 @@ fn _page(int pixels, bool fresh=false) any {
    page
 }
 
+fn _ink(str name) str {
+   match name {
+      "check", "add", "play", "asset_loaded", "proof", "test", "checklist" -> "ok"
+      "pause", "asset_unload", "timer", "file_3d", "folder" -> "warn"
+      "trash", "error", "debug" -> "danger"
+      "save", "info", "history", "home", "terminal", "term", "sim_step", "asset_camera", "asset_light", "asset_material", "asset_texture", "asset_animation", "nyc", "file_code" -> "accent"
+      "alert", "axis_x", "kernel", "lock" -> "danger"
+      "alloc", "atom", "axis_z", "book", "cache", "callable", "cloud", "code" -> "accent"
+      "collections", "compiler", "cps", "database", "dependent", "dice", "dict", "functional" -> "accent"
+      "gauge", "globe", "hash", "io", "iter", "library", "math", "mem" -> "accent"
+      "mod", "moon", "network", "nytrix", "os", "parser", "progress", "range" -> "accent"
+      "reflect", "regex", "repl", "report", "route", "runtime", "server", "set" -> "accent"
+      "sound", "str", "tbuf", "tree", "tuple", "unicode", "workflow" -> "accent"
+      "axis_y", "effect", "glob", "image", "prover", "refresh", "shield", "tactic" -> "ok"
+      "box", "comptime", "counter", "cpu", "git_branch", "key", "package", "primitives" -> "warn"
+      "rss", "script", "sun", "tag", "zap" -> "warn"
+      _ -> "text_dim"
+   }
+}
+
+fn tone_mask(str rgba) str {
+   "Map a two-tone icon to a neutral value ramp once at atlas insertion. Preserve edge coverage."
+   def n=rgba.len
+   if n<4 || n%4!=0 { return "" }
+   def ptr src=__ffi_untag_ptr(rgba)
+   mut lo,hi,i=1020,0,0
+   while i<n {
+      if load8(src,i+3)==255 {
+         def l=load8(src,i)+2*load8(src,i+1)+load8(src,i+2)
+         if l<lo { lo=l }
+         if l>hi { hi=l }
+      }
+      i+=4
+   }
+   if hi<=lo { return "" }
+   def ptr dst=malloc(n+1)
+   if !dst { return "" }
+   i=0
+   while i<n {
+      def l=load8(src,i)+2*load8(src,i+1)+load8(src,i+2)
+      def shade=l>=hi ? 255 : l<=lo ? 184 : 184+int((l-lo)*71/(hi-lo))
+      store8(dst,shade,i)
+      store8(dst,shade,i+1)
+      store8(dst,shade,i+2)
+      store8(dst,load8(src,i+3),i+3)
+      i+=4
+   }
+   store8(dst,0,n)
+   init_str(dst,n)
+}
+
 fn _pack(str name, int pixels, dict bucket) any {
    def path = assets.icon_path(name)
    if !osfs.is_file(path) { return -1 }
@@ -105,8 +156,13 @@ fn _pack(str name, int pixels, dict bucket) any {
       return -1
    }
    def w, h = int(im.get("width", 0)), int(im.get("height", 0))
-   def data = im.get("data", 0)
+   mut data = im.get("data", 0)
    if w <= 0 || h <= 0 || !data { return -1 }
+   mut shaded=false
+   if !im.get("tintable",false) && (name=="file" || name=="file_code" || name=="folder" || name=="nyc" || name=="text_file") {
+      def mask=tone_mask(data)
+      if mask.len>0 { data=mask shaded=true }
+   }
    ;; The same glyph can appear at several sizes in one frame. Only allocate
    ;; the packed atlas key on a cache miss, never on a hot draw.
    def id = name + "@" + to_str(pixels)
@@ -120,7 +176,7 @@ fn _pack(str name, int pixels, dict bucket) any {
       uv = atlas.atlas_add(a, id, w, h, data)
    }
    if !is_list(uv) || uv.len != 4 { return -1 }
-   def spr = {"name": name, "tintable": im.get("tintable", false), "px": pixels, "tex": -1, "uv": uv, "page": _pages.len - 1}
+   def spr = {"name": name, "ink": _ink(name), "shaded": shaded, "tintable": im.get("tintable", false), "px": pixels, "tex": -1, "uv": uv, "page": _pages.len - 1}
    bucket[name] = spr
    spr
 }

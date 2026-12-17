@@ -18,19 +18,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-bool nyr_cfg_block_for_label(const nyr_cfg_t *cfg, int64_t label,
-                             size_t *out_block) {
-  if (!cfg)
-    return false;
-  for (size_t b = 0; b < cfg->block_count; ++b)
-    if (cfg->block_label[b] == label) {
-      if (out_block)
-        *out_block = b;
-      return true;
-    }
-  return false;
-}
-
 size_t nyr_local_slot_count(const nyr_func_t *f) {
   if (!f)
     return 0;
@@ -468,7 +455,7 @@ bool nir_recover_load_local_range(const nyr_func_t *f,
       continue;
     if (def->op != NYIR_LOAD_LOCAL)
       return false;
-    bool escaped = nir_local_address_taken(f, def->imm);
+    bool known_unescaped = false;
     for (size_t k = j - 1; k > 0; --k) {
       const nyr_inst_t *store = &f->data[k - 1];
       if (store->op == NYIR_STORE_LOCAL && store->imm == def->imm) {
@@ -482,8 +469,11 @@ bool nir_recover_load_local_range(const nyr_func_t *f,
       if (store->op == NYIR_LABEL || store->op == NYIR_BR ||
           store->op == NYIR_BR_IF)
         return false;
-      if (escaped && nir_inst_may_clobber_escaped_local(store))
-        return false;
+      if (!known_unescaped && nir_inst_may_clobber_escaped_local(store)) {
+        if (nir_local_address_taken(f, def->imm))
+          return false;
+        known_unescaped = true;
+      }
     }
     return false;
   }
@@ -772,7 +762,7 @@ bool nir_value_range_at_with_cfg(const nyr_func_t *f,
     if (def_idx >= 0 && (size_t)def_idx < at && (size_t)def_idx < f->len &&
         f->data[(size_t)def_idx].op == NYIR_LOAD_LOCAL) {
       int64_t local = f->data[(size_t)def_idx].imm;
-      bool escaped = nir_local_address_taken(f, local);
+      bool known_unescaped = false;
       for (size_t k = (size_t)def_idx; k > 0; --k) {
         const nyr_inst_t *store = &f->data[k - 1];
         if (store->op == NYIR_STORE_LOCAL && store->imm == local) {
@@ -787,8 +777,11 @@ bool nir_value_range_at_with_cfg(const nyr_func_t *f,
         if (store->op == NYIR_LABEL || store->op == NYIR_BR ||
             store->op == NYIR_BR_IF)
           break;
-        if (escaped && nir_inst_may_clobber_escaped_local(store))
-          break;
+        if (!known_unescaped && nir_inst_may_clobber_escaped_local(store)) {
+          if (nir_local_address_taken(f, local))
+            break;
+          known_unescaped = true;
+        }
       }
     }
   }
@@ -825,8 +818,7 @@ bool nir_value_range_at_cached(const nyr_func_t *f,
       if (def_idx >= 0 && (size_t)def_idx < at && (size_t)def_idx < f->len &&
           f->data[(size_t)def_idx].op == NYIR_LOAD_LOCAL) {
         int64_t local = f->data[(size_t)def_idx].imm;
-        bool escaped =
-            cache->has_addr_local && nir_local_address_taken(f, local);
+        bool known_unescaped = !cache->has_addr_local;
         for (size_t k = (size_t)def_idx; k > 0; --k) {
           const nyr_inst_t *store = &f->data[k - 1];
           if (store->op == NYIR_STORE_LOCAL && store->imm == local) {
@@ -841,8 +833,11 @@ bool nir_value_range_at_cached(const nyr_func_t *f,
           if (store->op == NYIR_LABEL || store->op == NYIR_BR ||
               store->op == NYIR_BR_IF)
             break;
-          if (escaped && nir_inst_may_clobber_escaped_local(store))
-            break;
+          if (!known_unescaped && nir_inst_may_clobber_escaped_local(store)) {
+            if (nir_local_address_taken(f, local))
+              break;
+            known_unescaped = true;
+          }
         }
       }
     } else {
@@ -923,15 +918,22 @@ bool nir_operands_same_value_defs(const nyr_func_t *f, int a, int b,
     size_t lo = ia < ib ? ia : ib;
     size_t hi = ia < ib ? ib : ia;
     int64_t local = da->imm;
-    bool escaped = nir_local_address_taken(f, local);
+    /*
+     * Most adjacent loads have no intervening clobber. Only scan for an
+     * escaping address when that information can change the answer.
+     */
+    bool known_unescaped = false;
     for (size_t k = lo + 1; k < hi; ++k) {
       const nyr_inst_t *mid = &f->data[k];
       if (mid->op == NYIR_STORE_LOCAL && mid->imm == local)
         return false;
       if (mid->op == NYIR_LABEL || mid->op == NYIR_BR || mid->op == NYIR_BR_IF)
         return false;
-      if (escaped && nir_inst_may_clobber_escaped_local(mid))
-        return false;
+      if (!known_unescaped && nir_inst_may_clobber_escaped_local(mid)) {
+        if (nir_local_address_taken(f, local))
+          return false;
+        known_unescaped = true;
+      }
     }
     return true;
   }
@@ -1081,7 +1083,7 @@ bool nyr_has_control_flow(const nyr_func_t *f) {
   return false;
 }
 
-bool nyr_has_loop(const nyr_func_t *f) {
+bool nyr_may_have_loop(const nyr_func_t *f) {
   if (!f || f->len == 0)
     return false;
   /*
@@ -1108,7 +1110,11 @@ bool nyr_has_loop(const nyr_func_t *f) {
       break;
     }
   }
-  if (!possible_loop)
+  return possible_loop;
+}
+
+bool nyr_has_loop(const nyr_func_t *f) {
+  if (!nyr_may_have_loop(f))
     return false;
   nyr_cfg_t cfg = {0};
   if (!nyr_cfg_build(f, &cfg))

@@ -1,8 +1,8 @@
 ;; One background transfer per Manager. Publish complete copies and require
 ;; explicit conflict resolution before replacing another regular file.
-module core.os.ui.render.viewer.files.ops(rename_new, start, poll, cancel, close, supported)
+module core.os.ui.render.viewer.files.ops(relocate, rename_new, start, poll, cancel, close, supported)
 use core
-use core.os (thread_spawn, thread_join, file_remove, ticks)
+use core.os (thread_spawn, thread_join, file_remove, ticks, uid, gid)
 use core.os.atomic as atom
 use core.os.sys as sys
 use core.os.path as path
@@ -47,7 +47,7 @@ fn _staged(dict job, str action) int {
 
 fn _copy(dict job) int {
    ;; Open only a regular file. O_NONBLOCK prevents waiting on a named pipe.
-   def int input = __open_raw(job.get("src"), 0xA0800, 0)
+   def int input = __open_raw(job.get("src"), stage.read_flags(), 0)
    if input < 0 { return input }
    defer { sys.sys_close_quiet(input) }
    mut statx, sync, linkat = 332, 74, 265
@@ -60,13 +60,26 @@ fn _copy(dict job) int {
    if (mode & 61440) != 32768 { return -22 }
    def int size = load64_i(info, 40)
    atom.atomic_store(job.get("total"), size)
+   ;; Use the same metadata-preserving path as directory copies for files
+   ;; with extended attributes (including POSIX ACLs) or a different owner.
+   mut listattr=196
+   #aarch64 { listattr=13 } #endif
+   def attrs=sys.syscall(listattr,input,0,0)
+   if attrs>0 || load32(info,20)!=uid() || load32(info,24)!=gid() { return _staged(job,"copy") }
+   if attrs<0 && attrs!= -95 { return attrs }
    ;; O_TMPFILE | O_WRONLY | O_CLOEXEC. An interrupted or failed job needs
    ;; only a close. No temporary path can be mistaken for a finished file.
    def dest = job.get("dest")
-   def int output = __open_raw(path.dirname(dest), 0x490001, mode & 511)
-   if output == -95 || output == -22 || output == -21 { return _staged(job, "copy") }
+   def int output = __open_raw(path.dirname(dest), stage.temp_flags(), mode & 511)
+   if output == -95 || output == -22 || output == -21 || output == -38 { return _staged(job, "copy") }
    if output < 0 { return output }
    defer { sys.sys_close_quiet(output) }
+   ;; The source has no extended ACL. chmod alone only updates its mask,
+   ;; which could grant read access to a named user from the destination.
+   mut remove_attr=199
+   #aarch64 { remove_attr=16 } #endif
+   def acl=sys.syscall(remove_attr,output,"system.posix_acl_access")
+   if acl!=0 && acl!= -61 && acl!= -95 { return acl }
    def ptr buf = malloc(1048576)
    if !buf { return -12 }
    defer { free(buf) }
@@ -107,6 +120,7 @@ fn _copy(dict job) int {
 }
 
 fn _across(dict job) int {
+   if job.get("directory") { return stage.move_tree(job.get("src"),job.get("dest"),job.get("stop"),job.get("bytes")) }
    ;; Recheck source identity and modification time after publication. If the
    ;; source changed, leave both files in place and surface the conflict.
    mut statx = 332
@@ -127,12 +141,36 @@ fn _across(dict job) int {
    0
 }
 
+fn relocate(str src,str dest,ptr cancel=0) int {
+   "History and Trash share the queue's no-replace cross-device fallback."
+   def rc=rename_new(src,dest)
+   if rc!= -18 { return rc }
+   def stop=cancel ? cancel : atom.atomic_i64()
+   if !stop { return -12 }
+   defer { if !cancel { atom.atomic_free(stop) } }
+   def job={"src":src,"dest":dest,"paths":[src],"action":"","replace":false,"directory":false,
+      "stop":stop,"bytes":atom.atomic_i64(),"total":atom.atomic_i64()}
+   defer { atom.atomic_free(job.get("bytes")) atom.atomic_free(job.get("total")) }
+   if !job.get("bytes") || !job.get("total") { return -12 }
+   def valid=_validate(src,dest,false,job)
+   if valid!=0 { return valid }
+   _across(job)
+}
+
 fn _worker(dict job) {
    def src = job.get("src")
    def dest = job.get("dest")
-   def replace = job.get("replace")
+   mut replace = job.get("replace")
    mut result = _validate(src, dest, replace, job)
    if atom.atomic_load(job.get("stop")) != 0 { result = -125 }
+   ;; Only the Manager installs a history callback. Validate aliases before
+   ;; moving the old file, then publish with no-replace semantics.
+   def protect = job.get("protect")
+   if result == 0 && replace && !is_nil(protect) {
+      result = int(protect(job, false))
+      replace = false
+      job["replace"] = false
+   }
    if result == 0 {
       if job.get("action") != "" { result = _staged(job, job.get("action")) }
       elif job.get("link") {
@@ -143,9 +181,12 @@ fn _worker(dict job) {
       } elif job.get("move") {
          if replace { result = __rename_raw(src, dest) }
          else { result = rename_new(src, dest) }
-         if result == -18 && !job.get("directory") { job["crossed"] = true result = _across(job) }
+         if result == -18 { job["crossed"] = true result = _across(job) }
       } elif job.get("directory") { result = _staged(job, "copy") }
       else { result = _copy(job) }
+   }
+   if result != 0 && job.contains("backup") {
+      if int(protect(job, true)) != 0 { result = -116 }
    }
    atom.atomic_store(job.get("result"), result)
 }
@@ -154,12 +195,12 @@ fn _release(dict job) {
    for field in ["stop", "total", "bytes", "result"] { atom.atomic_free(job.get(field)) }
 }
 
-fn start(str src, str dest, bool move, bool replace=false, bool link=false, str action="", list paths=[]) dict {
+fn start(str src, str dest, bool move, bool replace=false, bool link=false, str action="", list paths=[], any protect=nil) dict {
    if !supported() || !path.is_abs(src) || !path.is_abs(dest) { return {} }
    if link && (move || replace) { return {} }
    if action != "" && action != "compress" && action != "extract" { return {} }
    if action != "" && (move || link || replace || paths.len == 0 || src != paths[0]) { return {} }
-   def job = {"crossed":false, "directory":false, "action":action, "paths":action == "" ? [src] : paths, "link":link, "src":src, "dest":dest, "move":move, "replace":replace, "stop":atom.atomic_i64(),
+   def job = {"protect":protect, "crossed":false, "directory":false, "action":action, "paths":action == "" ? [src] : paths, "link":link, "src":src, "dest":dest, "move":move, "replace":replace, "stop":atom.atomic_i64(),
       "total":atom.atomic_i64(), "bytes":atom.atomic_i64(), "result":atom.atomic_i64(1)}
    for field in ["stop", "total", "bytes", "result"] {
       if !job.get(field) { _release(job) return {} }

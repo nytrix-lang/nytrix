@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.os.sound.source
 ;; - core.os
-module core.os.sound.source.synth(make_sine_source, make_sine_loop_source, make_triangle_source, make_square_source, make_saw_source, make_pulse_source, make_supersaw_source, make_soft_pluck_source, write_synth_wav)
+module core.os.sound.source.synth(wave_sample, make_sine_source, make_sine_loop_source, make_triangle_source, make_square_source, make_saw_source, make_pulse_source, make_supersaw_source, make_soft_pluck_source, write_synth_wav)
 use core
 use core.math
 use core.os.sound.source as source
@@ -24,7 +24,7 @@ fn _clamp_duty(any d) f64 {
    clamp(d + 0.0, 0.01, 0.99)
 }
 
-fn _phase_wrap01(any x) f64 {
+fn _phase_wrap01(f64 x) f64 {
    mut v = x + 0.0
    while v >= 1.0 { v = v - 1.0 }
    while v < 0.0 { v += 1.0 }
@@ -47,7 +47,7 @@ fn _poly_blep(f64 t, f64 dt) f64 {
    return 0.0
 }
 
-fn _wave_sample(int kind, f64 phase, f64 duty, f64 step) f64 {
+fn wave_sample(int kind, f64 phase, f64 duty, f64 step) f64 {
    def p = phase / SYNTH_TAU
    mut dt = step / SYNTH_TAU
    if dt < 0.0 { dt = 0.0 - dt }
@@ -94,7 +94,7 @@ fn _pack_wave_s16_mono(int kind, int total_frames, f64 step, int rate, f64 amp, 
          if i < fade { env = i / (fade + 0.0) }
          elif i >= total_frames - fade { env = (total_frames - i) / (fade + 0.0) }
       }
-      def raw = _wave_sample(kind, phase, duty, step)
+      def raw = wave_sample(kind, phase, duty, step)
       mut val = raw * (amp + 0.0)
       val = val * env
       val = _clamp_unit(val)
@@ -250,8 +250,8 @@ fn make_supersaw_source(any freq, any dur_secs=2.0, any rate=44100, any amp=0.5,
          def pan = rel * w
          mut ph = phases[v]
          def st = steps[v]
-         def saw = _wave_sample(WAVE_SAW, ph, 0.5, st)
-         def tri = _wave_sample(WAVE_TRIANGLE, ph, 0.5, st)
+         def saw = wave_sample(WAVE_SAW, ph, 0.5, st)
+         def tri = wave_sample(WAVE_TRIANGLE, ph, 0.5, st)
          def sine = sin(ph)
          def tone = saw * (0.42 + abs(rel) * d * 2.5) + tri * 0.42 + sine * 0.16
          def gl = 0.5 * (1.0 - pan)

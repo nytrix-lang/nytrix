@@ -37,7 +37,7 @@ static size_t g_intern_ptr_map_len = 0;
  */
 static bool g_intern_ptr_map_complete = false;
 
-static size_t ny_intern_ptr_hash(const char *ptr) {
+static size_t ny_intern_ptr_slot_hash(const char *ptr) {
   uintptr_t x = (uintptr_t)ptr;
   x >>= 3;
   x ^= x >> 33;
@@ -65,7 +65,7 @@ static void ny_intern_ptr_map_resize(size_t new_cap) {
     if (!ptr)
       continue;
     size_t mask = g_intern_ptr_map_cap - 1;
-    size_t idx = ny_intern_ptr_hash(ptr) & mask;
+    size_t idx = ny_intern_ptr_slot_hash(ptr) & mask;
     while (g_intern_ptr_map[idx])
       idx = (idx + 1) & mask;
     g_intern_ptr_map[idx] = ptr;
@@ -91,7 +91,7 @@ static void ny_intern_ptr_map_put(const char *ptr) {
       ny_intern_ptr_map_resize(g_intern_ptr_map_cap * 2);
   }
   size_t mask = g_intern_ptr_map_cap - 1;
-  size_t idx = ny_intern_ptr_hash(ptr) & mask;
+  size_t idx = ny_intern_ptr_slot_hash(ptr) & mask;
   for (size_t probes = 0; probes < g_intern_ptr_map_cap; ++probes) {
     if (g_intern_ptr_map[idx] == ptr)
       return;
@@ -142,25 +142,53 @@ void ny_intern_init(void) {
   }
 }
 
-ny_sym_id ny_intern_str_hashed(const char *str, size_t len, uint64_t hash) {
-  if (!str || len == 0)
-    return 0;
-  if (!g_intern_table)
-    ny_intern_init();
-  if (!g_intern_table || !g_intern_map)
-    return 0;
-  size_t mask = g_intern_map_cap - 1;
-  size_t idx = hash & mask;
-
-  while (g_intern_map[idx] != 0) {
-    uint32_t entry_id = g_intern_map[idx];
-    ny_intern_entry *e = &g_intern_table[entry_id];
-    if (e->len == len && e->hash == hash && memcmp(e->str, str, len) == 0) {
-      return entry_id;
-    }
-    idx = (idx + 1) & mask;
+static inline bool ny_intern_bytes_eq(const char *a, const char *b,
+                                      size_t len) {
+  if (len < 4) {
+    for (size_t i = 0; i < len; ++i)
+      if (a[i] != b[i])
+        return false;
+    return true;
   }
+  if (len < 8) {
+    uint32_t a0, b0, a1, b1;
+    memcpy(&a0, a, 4);
+    memcpy(&b0, b, 4);
+    if (a0 != b0)
+      return false;
+    memcpy(&a1, a + len - 4, 4);
+    memcpy(&b1, b + len - 4, 4);
+    return a1 == b1;
+  }
+  uint64_t a0, b0;
+  memcpy(&a0, a, 8);
+  memcpy(&b0, b, 8);
+  if (a0 != b0)
+    return false;
+  if (len == 8)
+    return true;
+  uint64_t a1, b1;
+  memcpy(&a1, a + len - 8, 8);
+  memcpy(&b1, b + len - 8, 8);
+  if (a1 != b1)
+    return false;
+  if (len <= 16)
+    return true;
+  size_t off = 8;
+  size_t end = len - 8;
+  while (off < end) {
+    memcpy(&a0, a + off, 8);
+    memcpy(&b0, b + off, 8);
+    if (a0 != b0)
+      return false;
+    off += 8;
+  }
+  return true;
+}
 
+static __attribute__((noinline)) ny_sym_id
+ny_intern_str_hashed_slow(const char *str, size_t len, uint64_t hash,
+                          size_t idx) {
   if (g_intern_count >= g_intern_cap) {
     if (g_intern_cap > SIZE_MAX / 2)
       return 0;
@@ -223,6 +251,30 @@ ny_sym_id ny_intern_str_hashed(const char *str, size_t len, uint64_t hash) {
   return new_id;
 }
 
+ny_sym_id ny_intern_str_hashed(const char *str, size_t len, uint64_t hash) {
+  if (!str || len == 0)
+    return 0;
+  if (__builtin_expect(!g_intern_table, 0))
+    ny_intern_init();
+  uint32_t *map = g_intern_map;
+  ny_intern_entry *table = g_intern_table;
+  if (!table || !map)
+    return 0;
+  size_t mask = g_intern_map_cap - 1;
+  size_t idx = hash & mask;
+  for (;;) {
+    uint32_t entry_id = map[idx];
+    if (!entry_id)
+      break;
+    ny_intern_entry *e = &table[entry_id];
+    if (e->len == len && e->hash == hash &&
+        ny_intern_bytes_eq(e->str, str, len))
+      return entry_id;
+    idx = (idx + 1) & mask;
+  }
+  return ny_intern_str_hashed_slow(str, len, hash, idx);
+}
+
 ny_sym_id ny_intern_str(const char *str, size_t len) {
   return ny_intern_str_hashed(str, len, ny_hash64(str, len));
 }
@@ -247,7 +299,7 @@ bool ny_intern_contains_ptr(const char *str) {
     return true;
   if (g_intern_ptr_map && g_intern_ptr_map_cap != 0) {
     size_t mask = g_intern_ptr_map_cap - 1;
-    size_t idx = ny_intern_ptr_hash(str) & mask;
+    size_t idx = ny_intern_ptr_slot_hash(str) & mask;
     for (size_t probes = 0; probes < g_intern_ptr_map_cap; ++probes) {
       if (!g_intern_ptr_map[idx])
         break;

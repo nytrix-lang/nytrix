@@ -22,7 +22,7 @@ def full=volume.surface(grid,false)
 def horizon=volume.surface(grid,true)
 volume.release(grid)
 assert(full && horizon,"owned meshes")
-assert(tri.face_count(full)==320 && tri.face_count(horizon)==68,"internal faces removed and coplanar runs merged")
+assert(tri.face_count(full)==320 && tri.face_count(horizon)==12,"internal faces removed and coplanar rectangles merged")
 def q=malloc(64)
 for mesh in [full,horizon] {
    assert(rays.hit(q,mesh,1.1,-0.75,2.0,0.0,0.0,-1.0,5.0),"front face")
@@ -30,6 +30,28 @@ for mesh in [full,horizon] {
    assert(!rays.hit(q,mesh,2.01,-0.75,2.0,0.0,0.0,-1.0,5.0),"no spill")
    tri.destroy(mesh)
 }
+;; Unequal neighboring spans with a material boundary. Compare every
+;; cell center, including empty cells outside the triangular footprint.
+def mixed=tri.create(2)
+assert(tri.add(mixed,0.0,0.0,0.0,4.0,0.0,0.0,0.0,4.0,0.0,501),"red")
+assert(tri.add(mixed,4.0,0.0,0.0,8.0,0.0,0.0,4.0,4.0,0.0,702),"blue")
+assert(tri.build(mixed,false),"source")
+def sparse=volume.bake(mixed,8)
+tri.destroy(mixed)
+def plain=volume.surface(sparse,false)
+def joined=volume.surface(sparse,true)
+volume.release(sparse)
+assert(plain && joined && tri.face_count(joined)<tri.face_count(plain),"irregular merge")
+for i in range(64) {
+   def x=float(i%8)+0.5
+   def y=float(i/8)+0.5
+   def hit=rays.hit(q,plain,x,y,3.0,0.0,0.0,-1.0,6.0)
+   def material=tri.read_f(q,4)
+   def depth=tri.read_f(q,0)
+   assert(rays.hit(q,joined,x,y,3.0,0.0,0.0,-1.0,6.0)==hit,"same silhouette")
+   if hit { assert(tri.read_f(q,4)==material && tri.read_f(q,0)==depth,"same material and depth") }
+}
+tri.destroy(plain) tri.destroy(joined)
 free(q)
 print("VOXELS-OK")
 NY

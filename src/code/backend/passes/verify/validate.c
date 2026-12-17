@@ -1074,7 +1074,7 @@ static bool nyr_smt_alloca_cfg_supported(const nyr_func_t *f) {
   nyr_scev_info_t scev = {0};
   bool *members = NULL;
   bool supported = false;
-  if (!nyr_cfg_build(f, &cfg) || !nyr_scev_analyze(f, &scev))
+  if (!nyr_cfg_build(f, &cfg) || !nyr_scev_analyze_with_cfg(f, &scev, &cfg, NULL, NULL))
     goto done;
   members = calloc(cfg.block_count ? cfg.block_count : 1, sizeof(*members));
   if (!members)

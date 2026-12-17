@@ -1,6 +1,6 @@
 ;; Reversible Manager edits. Record identities as well as paths, and never
 ;; overwrite an entry that appeared after the user reviewed a batch.
-module core.os.ui.render.viewer.files.changes(identity, compact_name, pattern, names, trash_dir, ensure_trash, plan, run_batch, inverse, launch, poll, close, remember, recall)
+module core.os.ui.render.viewer.files.changes(protect, interrupted, recover, identity, compact_name, pattern, names, trash_dir, ensure_trash, plan, run_batch, inverse, launch, poll, close, remember, recall)
 use core
 use core.str as str
 use core.encoding as encoding
@@ -11,6 +11,7 @@ use core.os.sys as sys
 use core.os.atomic as atom
 use core.os.subprocess (run_capture)
 use core.os.ui.render.viewer.files.ops as ops
+use core.os.ui.render.viewer.files.staging as stage
 
 fn compact_name(str name, int columns) str {
    "Keep a distinguishing prefix, sequence number and extension in narrow reviews."
@@ -160,6 +161,46 @@ fn identity(str file) str {
    to_str(load64_i(buf, 136)) + "/" + to_str(load64_i(buf, 32)) + "/" + to_str(load64_i(buf, 80)) + "/" + to_str(load32(buf, 88))
 }
 
+fn _abandoned(str folder,str name) bool {
+   if !ops.supported() || !path.is_abs(folder) || !str.startswith(name,".ny-stage-") || !_leaf(name) { return false }
+   def parts=str.split(name,"-")
+   if parts.len!=4 || parts[2].len==0 || parts[2].len>7 || parts[3].len==0 || parts[3].len>20 { return false }
+   for part in [parts[2],parts[3]] {
+      for i in range(part.len) {
+         def c=load8(part,i)
+         if c<48 || c>57 { return false }
+      }
+   }
+   mut int owner=0
+   for i in range(parts[2].len) { owner=owner*10+load8(parts[2],i)-48 }
+   ;; Fail closed on permission errors and PID reuse. Never follow a link
+   ;; with a plausible name, or touch a different user's scratch folder.
+   if owner<1 || owner>4194304 || sys.sys_kill(owner,0)!= -3 { return false }
+   def ptr buf=malloc(256)
+   if !buf { return false }
+   defer { free(buf) }
+   if _stat(path.join(folder,name),buf)!=0 { return false }
+   load32(buf,20)==uid() && (load16(buf,28)&61440)==16384 && (load16(buf,28)&63)==0
+}
+
+fn interrupted(str folder,list folders) list {
+   for row in folders {
+      def name=row[0]
+      if _abandoned(folder,name) { return [name,identity(path.join(folder,name))] }
+   }
+   []
+}
+
+fn recover(str folder,list candidate) str {
+   "Make the interrupted transfer visible for review without merging or deleting files."
+   if candidate.len!=2 || candidate[1]=="" || !_abandoned(folder,candidate[0]) { return "" }
+   def src=path.join(folder,candidate[0])
+   if identity(src)!=candidate[1] { return "" }
+   def name="Recovered transfer "+str.str_slice(candidate[0],10,candidate[0].len)
+   if ops.rename_new(src,path.join(folder,name))!=0 { return "" }
+   name
+}
+
 fn trash_dir() str { path.join(path.data_dir(), "Trash/files") }
 
 fn _private(str dir, ptr buf) bool {
@@ -190,7 +231,7 @@ fn _info(str file) str {
 }
 
 fn _original(str file) str {
-   def int fd = __open_raw(_info(file), 0xA0800, 0)
+   def int fd = __open_raw(_info(file), stage.read_flags(), 0)
    if fd < 0 { return "" }
    defer { sys.sys_close_quiet(fd) }
    def ptr buf = bytes_new_raw(16386)
@@ -273,6 +314,29 @@ fn plan(str action, list rows, list pairs=[]) dict {
    {"action":action, "steps":steps}
 }
 
+fn protect(dict job, bool rollback) int {
+   "Keep a replaced file recoverable in the desktop Trash even after Manager exits."
+   if rollback {
+      def back = inverse(job.get("backup"))
+      return run_batch(back).contains("error") ? -116 : 0
+   }
+   def dest = job.get("dest")
+   if identity(dest) == "" { return 0 }
+   def batch = plan("trash", [[path.basename(dest), dest]])
+   if batch.contains("error") { return -13 }
+   def saved = run_batch(batch, job.get("stop"))
+   if saved.contains("error") { return -116 }
+   job["backup"] = saved
+   0
+}
+
+fn _reverse(str action) str {
+   if action == "trash" { return "restore" }
+   if action == "restore" { return "trash" }
+   if action == "create" { return "retire" }
+   action
+}
+
 fn inverse(dict batch) dict {
    def action = batch.get("action")
    mut steps = []
@@ -281,20 +345,22 @@ fn inverse(dict batch) dict {
    while i > 0 {
       i -= 1
       def row = source[i]
-      steps = steps.append([row[1], row[0], row[2]])
+      if row.len > 3 { steps = steps.append([row[1], row[0], row[2], _reverse(row[3])]) }
+      else { steps = steps.append([row[1], row[0], row[2]]) }
    }
-   if action == "create" { return {"action":"retire", "steps":steps} }
-   {"action":action == "trash" ? "restore" : (action == "restore" ? "trash" : action), "steps":steps}
+   {"action":_reverse(action), "steps":steps}
 }
 
-fn _move(str action, list row, str stamp) int {
+fn _move(str action, list row, str stamp,ptr stop=0) int {
    def src = row[0]
    def dest = row[1]
    if identity(src) != row[2] { return -116 }
    if action == "trash" && !_reserve(src, dest, stamp) { return -17 }
    if action == "restore" && _original(src) != dest { return -116 }
-   def code = ops.rename_new(src, dest)
-   if action == "trash" && code != 0 { _ = file_remove(_info(dest)) }
+   def code = ops.relocate(src, dest, stop)
+   ;; A cross-device retirement can fail after publication. Keep the
+   ;; restore record for that copy even if the source also survives.
+   if action == "trash" && code != 0 && (code!= -116 || identity(dest)=="") { _ = file_remove(_info(dest)) }
    if action == "restore" && code == 0 { _ = file_remove(_info(src)) }
    code
 }
@@ -302,43 +368,61 @@ fn _move(str action, list row, str stamp) int {
 fn run_batch(dict batch, ptr stop=0) dict {
    if batch.contains("error") { return batch }
    def action = batch.get("action")
-   if action == "retire" {
-      ;; Undo a copy, link or extraction by moving the exact published objects
-      ;; to Trash. A subsequent redo restores them even if the source is gone.
-      mut rows = []
-      for row in batch.get("steps") { rows = rows.append([path.basename(row[0]), row[0]]) }
+   ;; An undo may first remove the new entry, then restore its predecessor
+   ;; to that same path. Resolve all Trash names before moving anything.
+   mut rows = []
+   mut needs_trash = false
+   for row in batch.get("steps") {
+      def kind = row.get(3, action)
+      if kind == "retire" { rows = rows.append([path.basename(row[0]), row[0]]) }
+      if kind == "restore" || kind == "trash" || kind == "retire" { needs_trash = true }
+   }
+   if rows.len > 0 {
       def undo = plan("trash", rows)
       if undo.contains("error") { return undo }
       mut index = 0
-      for step in undo.get("steps") {
-         if step[2] != batch.get("steps")[index][2] { return {"error":"The destination has changed."} }
-         index += 1
+      mut steps = []
+      for row in batch.get("steps") {
+         if row.get(3, action) == "retire" {
+            def step = undo.get("steps")[index]
+            if step[2] != row[2] { return {"error":"The destination has changed."} }
+            steps = steps.append([step[0], step[1], step[2], "trash"])
+            index += 1
+         } else { steps = steps.append(row) }
       }
-      return run_batch(undo, stop)
+      return run_batch({"action":action == "retire" ? "trash" : action, "steps":steps}, stop)
    }
    mut stamp = ""
-   if action == "trash" || action == "restore" {
+   if needs_trash {
       if !ensure_trash() { return {"error":"Trash unavailable."} }
       stamp = str.strip(run_capture("/usr/bin/date", ["+%Y-%m-%dT%H:%M:%S"], nil, false).get("stdout", ""))
       if stamp.len != 19 { return {"error":"Cannot determine local deletion time."} }
    }
    mut done = []
    for row in batch.get("steps") {
-      def code = stop && atom.atomic_load(stop) != 0 ? -125 : _move(action, row, stamp)
+      def code = stop && atom.atomic_load(stop) != 0 ? -125 : _move(row.get(3, action), row, stamp, stop)
       if code != 0 {
          def back = inverse({"action":action, "steps":done})
          mut failed = 0
          for previous in back.get("steps") {
-            if _move(back.get("action"), previous, stamp) != 0 { failed += 1 }
+            if _move(previous.get(3, back.get("action")), previous, stamp) != 0 { failed += 1 }
+            else {
+               for original in done {
+                  if original[0]==previous[1] { original[2]=identity(previous[1]) }
+               }
+            }
          }
          if failed > 0 { return {"error":"Partial change. Inspect both folders before retrying."} }
          mut reason = "Cannot move this item"
          if code == -17 { reason = "Already exists" }
          elif code == -18 { reason = "Different filesystem" }
-         elif code == -116 { reason = "Item changed" }
+         elif code == -116 { reason = "Item changed. Check both locations" }
          elif code == -125 { reason = "Canceled" }
          return {"error":reason + "   " + path.basename(row[1])}
       }
+      ;; Moving across mounts creates a fresh inode. History must validate
+      ;; the new identity on redo and after an interrupted batch rollback.
+      row[2]=identity(row[1])
       done = done.append(row)
    }
    batch

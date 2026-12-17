@@ -1,0 +1,96 @@
+shape daw_render {
+  family "sound"
+  generator "regression"
+  features [audio]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "DAW-RENDER-OK"
+  source ny <<'NY'
+use core
+use core.os.sound.daw.engine as engine
+use core.os.sound.daw.timeline as tl
+use core.os.sound.daw.plan as plan
+use core.os.sound.daw.exchange as slot
+use core.os.sound.daw.device as device
+use core.tbuf (i64buf_load)
+def q=slot.create()
+for j in range(4) {
+   for i in range(255) { assert(slot.push(q,i),"ring fill") }
+   assert(!slot.push(q,65536),"backpressure")
+   for i in range(255) { assert(slot.pop(q)==i,"FIFO order") }
+   assert(slot.pop(q)== -1,"empty")
+}
+def next=slot.acquire(q)
+assert(next==1 && slot.publish(q,next) && slot.acquire(q)<0 && !slot.publish(q,next),"cannot overwrite published or in-flight plans")
+assert(slot.consume(q)==1 && slot.acquire(q)==0 && slot.abandon(q,0),"retire at block boundary")
+slot.release(q)
+def doc=tl.project()
+assert(tl.valid(tl.decode(tl.encode(doc))) && tl.decode("{}").len==0 && tl.decode("oops").len==0,"project roundtrip")
+doc["bars"]=[[0,120,4,4],[1,60,3,8]]
+doc["swing"]=0.25
+def n=12000
+def a=malloc(n*4)
+def b=malloc(n*4)
+def external=tl.project()
+external["tracks"][1]["solo"]=true
+external["tracks"][1]["commands"][0]=tl.command(1,50)
+def stream=engine.create()
+assert(engine.submit(stream,external)>0 && engine.midi_output(stream,true) && engine.command(stream,engine.RESTART),"arrangement MIDI")
+def int initial=__runtime_alloc_count()
+def rendered=engine.process(stream,a,1)
+def int allocations=__runtime_alloc_count()-initial
+assert(rendered && allocations==0,"allocation-free MIDI ring")
+assert(engine.midi_event(stream)==16384+33*128+64 && engine.midi_event(stream)== -1,"channel, note and velocity")
+assert(engine.command(stream,engine.PAUSE) && engine.process(stream,a,1) && engine.midi_event(stream)==16384+33*128,"pause releases notes")
+assert(engine.command(stream,engine.RESTART) && engine.process(stream,a,1) && engine.midi_event(stream)>0,"restart")
+assert(engine.process(stream,a,6775) && engine.midi_event(stream)== -1,"hold for swung step")
+assert(engine.process(stream,a,1) && engine.midi_event(stream)==16384+33*128,"timed note off")
+engine.release(stream)
+for rate in [44100,48000,96000] {
+   def p=plan.create()
+   assert(plan.compile(p,doc,rate),"compile tempo map")
+   assert(plan.frames(p)==rate*7/2 && plan.at(p,16)==2*rate && plan.cell(p,16)==32,"tempo and meter change")
+   assert(i64buf_load(p,21)==300 && i64buf_load(p,24)==480,"960 PPQ swing preserves beats")
+   plan.release(p)
+   def x=engine.create(rate)
+   def y=engine.create(rate)
+   assert(engine.submit(x,doc)>0 && engine.submit(y,doc)>0,"initial publish")
+   assert(engine.submit(x,doc)==0,"pending plan")
+   assert(engine.command(x,engine.PLAY) && engine.command(y,engine.PLAY),"start")
+   def int before=__runtime_alloc_count()
+   def ok=device.render(x,a,n,127) && device.render(y,b,n,512)
+   def int delta=__runtime_alloc_count()-before
+   assert(ok && delta==0,"offline DSP cannot allocate")
+   assert(engine.peak(x)>0 && engine.position(x)==n && memcmp(a,b,n*4)==0,"bit-exact stereo across arbitrary blocks")
+   doc["master"]=0.0
+   assert(engine.submit(x,doc)>0 && device.render(x,b,n,512) && engine.peak(x)==0,"live plan change")
+   doc["master"]=0.82
+   assert(engine.command(x,engine.STOP) && engine.process(x,a,256) && engine.position(x)==0,"stop resets")
+   engine.release(x) engine.release(y)
+}
+doc["markers"][1]="Turnaround"
+assert(tl.decode(tl.encode(doc))["markers"][1]=="Turnaround","named section")
+def live=engine.create()
+assert(engine.submit(live,doc)>0 && engine.launch(live,2,3) && engine.jump(live,1),"launch at a marker")
+assert(!engine.launch(live,6,0) && !engine.launch(live,1,4) && !engine.jump(live,8),"invalid slot")
+assert(engine.process(live,a,256) && engine.position(live)==96256 && engine.clip_state(live,2)==4,"sample-accurate marker and pattern")
+assert(engine.launch(live,2,-1) && engine.process(live,a,256) && engine.clip_state(live,2)==260,"wait for bar to return")
+assert(engine.jump(live,0) && engine.process(live,a,256) && engine.clip_state(live,2)==0,"return to arrangement")
+assert(engine.command(live,engine.STOP) && engine.process(live,a,256) && engine.position(live)==0,"clear live state")
+engine.release(live)
+for patch in [0,1,2,3,4,5,6,7,8,9,10,12] {
+   def e=engine.create()
+   for track in doc["tracks"] { track["patch"]=patch }
+   assert(engine.submit(e,doc)>0 && engine.command(e,engine.PLAY),"preset")
+   def int before=__runtime_alloc_count()
+   def ok=device.render(e,a,8192,256)
+   def int count=__runtime_alloc_count()-before
+   assert(ok && count==0 && engine.peak(e)>0,"non-silent preset without heap work "+to_str(patch))
+   engine.release(e)
+}
+free(a) free(b)
+print("DAW-RENDER-OK")
+NY
+}

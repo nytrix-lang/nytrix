@@ -1,5 +1,5 @@
 ;; Immediate-mode Manager layout. Keep folder state independent of the window.
-module core.os.ui.render.viewer.files.ui(create, event, draw, close, open_preview, prepare_preview)
+module core.os.ui.render.viewer.files.ui(create, external_drop, event, draw, close, open_preview, prepare_preview)
 use core
 use core.str as str
 use core.math (min, max)
@@ -33,9 +33,7 @@ use core.os.ui.render.viewer.files.hexview as hexview
 
 def fixed = {"pinned":true, "titlebar":false, "movable":false, "resizable":false,
    "collapsible":false, "closable":false, "scrollable":false}
-
 def pages = ["Files", "Monitor", "Framebuffer", "Windows", "System"]
-
 def page_icons = ["view_files", "view_monitor", "view_pixels", "view_windows", "view_system"]
 def page_style = {"icons":page_icons}
 def compact_style = {"icons":page_icons, "compact":true}
@@ -167,6 +165,31 @@ fn _enqueue(dict s, dict tab, list rows, str folder, bool move, bool link=false)
    s["applyAll"] = false
 }
 
+fn external_drop(dict s, any data) bool {
+   "Preview drops are read-only. File panes use the normal copy queue and conflict policy."
+   if !is_dict(data) || s.get("page")!=0 || actions.reviewing(s) || gui.any_popup_open() { return false }
+   def rows=jobs.incoming(data.get("paths",[]))
+   def p=s.get("preview")
+   if _quick(p) {
+      if rows.len==0 || rows[0][3] { return false }
+      open_preview(s,rows[0][1])
+      return true
+   }
+   def x,y=float(data.get("x",-1)),float(data.get("y",-1))
+   if y<float(s.get("paneTop",0.0)) || y>=float(s.get("paneBottom",0.0)) ||
+   x<float(s.get("paneLeft",0.0)) || x>=float(s.get("paneRight",0.0)) { return false }
+   def split=float(s.get("paneSplit",0.0))
+   def side=split>0.0 ? (x>=split ? 1 : 0) : int(s.get("active"))
+   def tab=panes.current(s,side)
+   if tab.get("editing","")!="" || tab.get("pending",{}).len>0 { return false }
+   if rows.len==0 { tab["message"]="Drop existing local files or folders." return false }
+   def folder=tab.get("dir")
+   if folder==s.get("trash","") { tab["message"]="Use Delete in Files to move items to Trash." return false }
+   s["active"]=side
+   _enqueue(s,tab,rows,folder,false)
+   tab.get("message","")==""
+}
+
 fn _archive(dict s, dict tab, bool unpack) {
    if tab.get("dir") == s.get("trash", "") { return }
    if actions.busy(s) || s.get("queue").len > 0 { return }
@@ -217,7 +240,7 @@ fn _poll(dict s) {
    def summary = verb + to_str(q.get("completed")) + " of " + to_str(q.get("count"))
    if status == "failed" {
       mut reason = "Transfer failed (" + to_str(q.get("error")) + ")."
-      if q.get("error") == -18 { reason = "Folder moves require the same filesystem." }
+      if q.get("error") == -18 { reason = "Cannot move a nested mount or special file between filesystems." }
       elif q.get("error") == -116 { reason = "Copied. Check both folders before removing the source." }
       elif q.get("error") == -22 { reason = "Invalid transfer or nested destination." }
       elif q.get("action") == "extract" { reason = "Cannot extract this archive." }
@@ -855,6 +878,19 @@ fn _pane(dict s, int side, f64 x, f64 y, f64 w, f64 h) {
       if view != int(tab.get("view", 0)) { tab["reveal"] = true }
       gui.separator()
    }
+   if tab.get("dirty",true) {
+      tab["interrupted"]=changes.interrupted(tab["dir"],tab.get("groups",[]).get(0,[]))
+   }
+   def interrupted=tab.get("interrupted",[])
+   if full && interrupted.len>0 && tab.get("pending",{}).len==0 {
+      gui.text_colored("Interrupted transfer · files may be incomplete","warn")
+      if gui.button("recoverStage","Recover in a separate folder") {
+         def saved=changes.recover(tab["dir"],interrupted)
+         panes.refresh_folder(s,tab["dir"])
+         tab["message"]=saved=="" ? "Folder changed or already recovered. Refresh to check." : saved+" · check contents before using"
+         if saved!="" { query="" }
+      }
+   }
    def rows = sel.visible(tab, query, hidden, desc)
    _rows(s, tab, rows, max(20.0, gui.remaining_h(full ? 28.0 * scale : 0.0)), side)
    if full {
@@ -1369,6 +1405,12 @@ fn draw(dict s, any win, f64 sw, f64 sh, int fps, int body, int small) {
    }
    def peek_w = show_peek ? min(480.0 * scale, float(int(sw * 0.34))) : 0.0
    def pane_w = dual ? float(int((sw - sidebar - gap) * 0.5)) : sw - sidebar - (show_peek ? peek_w + gap : 0.0)
+   ;; Use the last displayed geometry, including compact single-pane fallback.
+   s["paneTop"]=y
+   s["paneBottom"]=y+h
+   s["paneLeft"]=sidebar
+   s["paneSplit"]=dual ? sidebar+pane_w+gap : 0.0
+   s["paneRight"]=dual ? sw : sidebar+pane_w
    _pane(s, dual ? 0 : s.get("active"), sidebar, y, pane_w, h)
    if dual { _pane(s, 1, sidebar + pane_w + gap, y, pane_w, h) }
    elif show_peek && !_quick(p) { _preview_pane(s, sw - peek_w, y, peek_w, h) }

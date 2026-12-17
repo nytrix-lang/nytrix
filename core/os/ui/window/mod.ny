@@ -2487,7 +2487,7 @@ fn replay_window_frame(any win) bool {
 }
 
 fn _replay_load_events() list {
-   "Loads a test-only event script. Records use frame,type,arg1,arg2,arg3 and are separated by semicolons. Types: key_down, key_up(key, mods), char(code point), mouse_move(x, y), mouse_down, mouse_up(button, x, y), resize(w, h), close."
+   "Loads a test-only event script. Records use frame,type,arg1,arg2,arg3 and are separated by semicolons. Types: key_down, key_up(key, mods), char(code point), mouse_move(x, y), mouse_down, mouse_up(button, x, y), resize(w, h), drop(local path or file URI), close."
    def raw = common.env_trim("NYTRIX_FIXTURE_EVENTS")
    if raw == _replay_events_cache { return _replay_events_rows }
    _replay_events_cache = raw
@@ -2530,6 +2530,7 @@ fn _replay_apply_frame(any win, int frame, bool report_events=true) bool {
             "mouse_move" -> push_event(win, EVENT_MOUSE_POS_CHANGED, [a, b])
             "mouse_down", "mouse_press" -> push_event(win, EVENT_MOUSE_BUTTON_PRESSED, {"button": a, "x": b, "y": c})
             "mouse_up", "mouse_release" -> push_event(win, EVENT_MOUSE_BUTTON_RELEASED, {"button": a, "x": b, "y": c})
+            "drop" -> push_event(win, EVENT_DATA_DROP, {"text": row.get(2,"")})
             "resize" -> resize(win, a, b)
             "close" -> push_event(win, EVENT_QUIT, 0)
             _ -> 0

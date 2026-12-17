@@ -14,24 +14,37 @@ def bayer = [0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5]
 def esc = "\x1b["
 
 fn lo(int a,int b) int { a < b ? a : b }
+
 fn hi(int a,int b) int { a > b ? a : b }
+
 fn clip(int x,int a,int b) int { hi(a,lo(x,b)) }
+
 fn red(int p) int { p & 255 }
+
 fn green(int p) int { (p >> 8) & 255 }
+
 fn blue(int p) int { (p >> 16) & 255 }
+
 fn rgb(int r,int g,int b) int { r | (g << 8) | (b << 16) }
+
 fn lum(int p) int { (54*red(p)+183*green(p)+19*blue(p)+128)/256 }
+
 fn sq(int x) int { x*x }
+
 fn dist(int a,int b) int { 2*sq(red(a)-red(b))+4*sq(green(a)-green(b))+sq(blue(a)-blue(b)) }
+
 fn mean(int r,int g,int b,int n) int { rgb((r+n/2)/n,(g+n/2)/n,(b+n/2)/n) }
+
 fn gain(int r,int g,int b,int n,int p) int {
    2*(2*r*red(p)-n*sq(red(p)))+4*(2*g*green(p)-n*sq(green(p)))+2*b*blue(p)-n*sq(blue(p))
 }
+
 fn pop(int m) int {
    mut n=0
    while m != 0 { m=m & (m-1) n+=1 }
    n
 }
+
 fn glyph(str mode,int mask) str {
    if mode == "block" { return str(blocks.get(mask)) }
    if mode == "half" { return str(halves.get(mask)) }
@@ -39,12 +52,14 @@ fn glyph(str mode,int mask) str {
    for i in range(8) { if (mask & (1 << i)) != 0 { code=code | int(dots.get(i)) } }
    txt.chr(0x2800+code)
 }
+
 fn envnum(str name,int fallback) int {
    def v=env(name)
    if !is_str(v) { return fallback }
    def n=txt.atoi(v)
    n > 0 ? n : fallback
 }
+
 fn terminal() list {
    def p=zalloc(8)
    defer { free(p) }
@@ -62,6 +77,7 @@ fn terminal() list {
    }
    [w,hi(1,h-1),tty]
 }
+
 fn sample(any data,int iw,int ih,int ch,int x,int y,int dw,int dh,int bg) int {
    def x0=x*iw
    def x1=(x+1)*iw
@@ -89,6 +105,7 @@ fn sample(any data,int iw,int ih,int ch,int x,int y,int dw,int dh,int bg) int {
    def total=iw*ih*255
    mean(r,g,b,total)
 }
+
 fn fit(any cell,int n) list {
    mut tr=0
    mut tg=0
@@ -127,8 +144,11 @@ fn fit(any cell,int n) list {
    if pop(mask) > n/2 { return [mask ^ ((1 << n)-1),bg,fg] }
    [mask,fg,bg]
 }
+
 fn cube(int x) int { x < 48 ? 0 : (x < 115 ? 1 : (x-35)/40) }
+
 fn level(int x) int { x == 0 ? 0 : 55+40*x }
+
 fn palette(int p) int {
    def r=cube(red(p))
    def g=cube(green(p))
@@ -137,11 +157,13 @@ fn palette(int p) int {
    def v=8+10*gray
    dist(p,rgb(v,v,v)) < dist(p,rgb(level(r),level(g),level(b))) ? 232+gray : 16+36*r+6*g+b
 }
+
 fn ansi(int p,bool fg,str colors) str {
    def prefix=esc+(fg ? "38;" : "48;")
    if colors == "256" { return prefix+"5;"+to_str(palette(p))+"m" }
    prefix+"2;"+to_str(red(p))+";"+to_str(green(p))+";"+to_str(blue(p))+"m"
 }
+
 fn render(any im,int w,int h,str mode,str colors,int threshold,bool invert,bool dither,int bg,any output=nil) int {
    def iw=int(im.get("width",0))
    def ih=int(im.get("height",0))
@@ -197,10 +219,13 @@ fn render(any im,int w,int h,str mode,str colors,int threshold,bool invert,bool 
    }
    0
 }
+
 fn usage() {
    print("manager img [options] IMAGE\n  -m, --mode braille|block|half|ascii\n  -c, --colors auto|full|256|none\n  -w, --width COLS\n  -H, --height ROWS\n  -t, --threshold 0..255\n  -i, --invert       invert monochrome\n  -d, --dither       ordered monochrome dithering\n  --bg black|white   alpha compositing\n  --selftest\n  -h, --help")
 }
+
 fn fail(str msg) int { eprint("img: "+msg) 2 }
+
 fn selftest() int {
    assert(glyph("braille",1) == "⠁","dot 1")
    assert(glyph("braille",2) == "⠈","dot 4")
@@ -226,6 +251,7 @@ fn selftest() int {
    print("img: selftest passed")
    0
 }
+
 fn run_image(list args) int {
    def term=terminal()
    mut w=int(term.get(0))

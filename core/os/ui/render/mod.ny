@@ -9196,7 +9196,7 @@ fn measure_text(int font, any text, f64 letter_spacing=0.0) list {
    def line_h = before_prime.get("line_height", 16.0)
    def glyphs_ptr0 = before_prime.get("fast_glyphs", 0)
    if glyphs_ptr0 && letter_spacing == 0.0 && _text_is_simple_ascii(text) && !ui_profile.env_truthy_cached("NY_VK_FORCE_SHAPE_ASCII") &&
-      _ascii_text_shapes_plainly(font_id, text) {
+   _ascii_text_shapes_plainly(font_id, text) {
       _font_maybe_prime_string(font_id, text)
       def page0 = load64(glyphs_ptr0, 0)
       if page0 {
@@ -9552,7 +9552,7 @@ fn font_line_height(int font) f64 {
 
 fn font_cell_advance(int font, int cp=48) f64 {
    "Pen advance the glyph atlas draws for `cp` (ASCII), in pixels. Hinted rasterizers round
-   it to whole pixels, so it can differ from `measure_text`; lay out monospace grids with this."
+   it to whole pixels, so it can differ from `measure_text` ; lay out monospace grids with this."
    def font_id = _resolve_text_font(font)
    def f = _font_get(font_id)
    def fallback = measure_text(font, chr(cp))
@@ -9735,28 +9735,48 @@ fn _gl_fast_text_flush(ptr verts, int glyphs, int tex_id) bool {
    lib_glr.draw_vertices(verts, glyphs * 6, tex_id)
 }
 
-fn _gl_draw_text_fast_inner(int font_id, str text, f64 x, f64 y, int color_u32, any glyphs_ptr, f64 ascent, f64 line_h) bool {
-   if _backend != BACKEND_GL || !is_str(text) || text.len <= 0 || !glyphs_ptr { return false }
-   _font_maybe_prime_string(font_id, text)
-   _font_sync_and_ensure_gpu(font_id)
-   def cap = max(1, text.len) * VERTEX_STRIDE * 6
-   def verts = _shape_scratch_alloc(cap)
-   if !verts { return false }
+;; The header stores pending glyph count, atlas ID and capacity. Draws consume
+;; vertices immediately, so long lines reuse a bounded scratch span in order.
+def int GL_TEXT_BATCH_GLYPHS = 1024
+
+fn _gl_text_batch(int bytes) ptr {
+   if bytes <= 0 { return 0 }
+   def int limit = min(bytes, GL_TEXT_BATCH_GLYPHS)
+   def ptr batch = _shape_scratch_alloc(16 + limit * VERTEX_STRIDE * 6)
+   if !batch { return 0 }
+   store32(batch, 0, 0)
+   store32(batch, 0, 4)
+   store32(batch, limit, 8)
+   batch
+}
+
+fn _gl_finish_text_batch(ptr batch) {
+   def int count = load32(batch, 0)
+   if count > 0 { _gl_fast_text_flush(batch + 16, count, load32(batch, 4)) }
+}
+
+fn _gl_append_text(ptr batch, int font_id, str text, f64 x, f64 y, int color_u32, ptr glyphs_ptr, f64 ascent, f64 line_h) bool {
+   def ptr verts = batch + 16
    mut pen_x, pen_y = x, _gl_text_baseline_y(y, ascent)
    mut i = 0
    def n = text.len
    mut prev_gi = -1
    mut space_adv = -1.0
-   mut cur_tex = -999999
-   mut glyphs = 0
+   mut int cur_tex = load32(batch, 4)
+   mut int glyphs = load32(batch, 0)
+   def int limit = load32(batch, 8)
    mut total = 0
    while i < n {
-      def nxt = _utf8_next_cp(text, i, n)
-      mut cp = int(nxt.get(0, 63))
-      i = int(nxt.get(1, i + 1))
-      if cp < 0 { cp = 63 }
-      def ctrl = _ttf_apply_control_cp(font_id, cp, line_h, x, pen_x, pen_y, prev_gi, space_adv)
-      if _list_any_safe(ctrl, 0, false) {
+      mut int cp = load8(text, i) & 255
+      if cp < 128 { i += 1 }
+      else {
+         def nxt = _utf8_next_cp(text, i, n)
+         cp = int(nxt.get(0, 63))
+         i = int(nxt.get(1, i + 1))
+         if cp < 0 { cp = 63 }
+      }
+      if cp == 9 || cp == 10 || cp == 13 {
+         def ctrl = _ttf_apply_control_cp(font_id, cp, line_h, x, pen_x, pen_y, prev_gi, space_adv)
          pen_x, pen_y = _list_num_safe(ctrl, 1, pen_x), _list_num_safe(ctrl, 2, pen_y)
          prev_gi = int(_list_any_safe(ctrl, 3, prev_gi))
          space_adv = _list_num_safe(ctrl, 4, space_adv)
@@ -9780,7 +9800,7 @@ fn _gl_draw_text_fast_inner(int font_id, str text, f64 x, f64 y, int color_u32, 
          pen_x += load32_f32(g_off, render_shared.GLYPH_ADV)
          continue
       }
-      if cur_tex != tex_id && glyphs > 0 {
+      if glyphs >= limit || (cur_tex != tex_id && glyphs > 0) {
          _gl_fast_text_flush(verts, glyphs, cur_tex)
          glyphs = 0
       }
@@ -9799,24 +9819,47 @@ fn _gl_draw_text_fast_inner(int font_id, str text, f64 x, f64 y, int color_u32, 
       total += 1
       pen_x += load32_f32(g_off, render_shared.GLYPH_ADV)
    }
-   if glyphs > 0 { _gl_fast_text_flush(verts, glyphs, cur_tex) }
+   store32(batch, glyphs, 0)
+   store32(batch, cur_tex, 4)
    total > 0
+}
+
+fn _gl_draw_text_fast_inner(int font_id, str text, f64 x, f64 y, int color_u32, any glyphs_ptr, f64 ascent, f64 line_h) bool {
+   if _backend != BACKEND_GL || !is_str(text) || text.len <= 0 || !glyphs_ptr { return false }
+   _font_maybe_prime_string(font_id, text)
+   _font_sync_and_ensure_gpu(font_id)
+   def ptr batch = _gl_text_batch(text.len)
+   if !batch { return false }
+   def drew = _gl_append_text(batch, font_id, text, x, y, color_u32, glyphs_ptr, ascent, line_h)
+   _gl_finish_text_batch(batch)
+   drew
 }
 
 fn _gl_draw_text_runs_flat_inner(int font_id, list runs, int color_u32, any glyphs_ptr, f64 ascent, f64 line_h, int stride=3, int color_slot=-1) bool {
    if _backend != BACKEND_GL || !is_list(runs) || runs.len < stride || !glyphs_ptr { return false }
+   ;; The flat callers have primed the whole list and uploaded dirty pages.
+   ;; Per-run color travels in each vertex. Only atlas changes force a flush.
+   def int n = runs.len
+   mut int bytes = 0
+   mut int i = 0
+   while i + stride <= n && bytes < GL_TEXT_BATCH_GLYPHS {
+      def label = runs[i]
+      if is_str(label) { bytes += label.len }
+      i += stride
+   }
+   def ptr batch = _gl_text_batch(bytes)
+   if !batch { return false }
    mut drew = false
-   mut i = 0
-   def n = runs.len
-   def need = stride - 1
-   while i + need < n {
+   i = 0
+   while i + stride <= n {
       def text = runs[i]
       if is_str(text) && text.len > 0 {
-         def run_color = (color_slot >= 0) ? int(runs[i + color_slot]) : color_u32
-         drew = _gl_draw_text_fast_inner(font_id, text, float(runs[i + 1]), float(runs[i + 2]), run_color, glyphs_ptr, ascent, line_h) || drew
+         def run_color = color_slot >= 0 ? int(runs[i + color_slot]) : color_u32
+         if _gl_append_text(batch, font_id, text, float(runs[i + 1]), float(runs[i + 2]), run_color, glyphs_ptr, ascent, line_h) { drew = true }
       }
       i += stride
    }
+   _gl_finish_text_batch(batch)
    drew
 }
 
@@ -10201,10 +10244,10 @@ fn _ascii_text_shapes_plainly(int font_id, str text) bool {
             def cp = load8(text, i) & 255
             def g_off = ptr_add(page0, cp * 48)
             if int(item.get(0, 0)) != lib_shape.glyph_index(face, cp) ||
-               int(item.get(1, -1)) != i ||
-               float(item.get(3, 0.0)) != 0.0 || float(item.get(4, 0.0)) != 0.0 ||
-               float(item.get(5, 0.0)) != 0.0 || load32(g_off, 40) == 0 ||
-               abs(float(item.get(2, 0.0)) - load32_f32(g_off, 0)) > 0.01 {
+            int(item.get(1, -1)) != i ||
+            float(item.get(3, 0.0)) != 0.0 || float(item.get(4, 0.0)) != 0.0 ||
+            float(item.get(5, 0.0)) != 0.0 || load32(g_off, 40) == 0 ||
+            abs(float(item.get(2, 0.0)) - load32_f32(g_off, 0)) > 0.01 {
                plain = false
             }
             i += 1
@@ -10245,7 +10288,7 @@ fn _draw_text_impl(int font, any text, f64 x, f64 y, any color=WHITE) bool {
    ;; Only once a GPU renderer is live (`_backend` defaults to Vulkan before
    ;; init), and only for strings the shaper leaves unchanged.
    def simple_ascii = _active_win && (_backend == BACKEND_VK || _backend == BACKEND_GL) &&
-      _text_is_simple_ascii(text)
+   _text_is_simple_ascii(text)
    if simple_ascii && font_id > 0 && _ascii_text_shapes_plainly(font_id, text) {
       if _backend == BACKEND_VK && _font_can_use_fast_vk_text() && !ui_profile.env_truthy_cached("NY_VK_FORCE_SHAPE_ASCII") {
          def packed = _pack_color_from(color, 1.0, 1.0, 1.0, 1.0, true)

@@ -534,7 +534,7 @@ static int generate_website_og_svg(const char *path, const char *logo_path,
       "  </g>\n"
       "  <g font-family=\"NyOGDisplay, Quantico, Inter, DejaVu Sans, Arial, "
       "sans-serif\" font-size=\"21\" font-weight=\"400\">\n"
-      "    <text x=\"84\" y=\"584\" fill=\"#858a96\">nytrix.x3ric.com</text>\n"
+      "    <text x=\"84\" y=\"584\" fill=\"#858a96\">nytrix.org</text>\n"
       "    <text x=\"798\" y=\"584\" fill=\"#858a96\">learn / spec / changelog "
       "/ API</text>\n"
       "  </g>\n"
@@ -5683,7 +5683,7 @@ static char *mcp_doc_url(const char *repo_root, const char *display_path) {
   if (!route)
     return NULL;
   sb_t url = {0};
-  sb_add(&url, "https://nytrix.x3ric.com/");
+  sb_add(&url, "https://nytrix.org/");
   sb_add(&url, route);
   if (*route)
     sb_add(&url, "/");

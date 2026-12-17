@@ -387,12 +387,21 @@ RT_DEF("__bigint_mul_into_loop", rt_bigint_mul_into_loop, 5,
 RT_DEF("__bigint_mul_div", rt_bigint_mul_div, 3,
        "fn __bigint_mul_div(a, b, divisor)",
        "Divides the product of two BigInts without materializing it.")
+RT_DEF("__bigint_mul_div_into", rt_bigint_mul_div_into, 4,
+       "fn __bigint_mul_div_into(old, a, b, divisor)",
+       "Fused BigInt mul-div reusing the dead temporary old for the quotient.")
 RT_DEF("__bigint_div_into_loop", rt_bigint_div_into_loop, 5,
        "fn __bigint_div_into_loop(old, owned, init, a, b)",
        "Loop-carried BigInt div reusing the dead previous accumulator.")
 RT_DEF("__bigint_mul_div_into_loop", rt_bigint_mul_div_into_loop, 6,
        "fn __bigint_mul_div_into_loop(old, owned, init, a, b, divisor)",
        "Loop-carried fused BigInt mul-div reusing the dead previous accumulator.")
+RT_DEF("__bigint_newton_into_loop", rt_bigint_newton_into_loop, 6,
+       "fn __bigint_newton_into_loop(old, owned, init, temp, r, divisor)",
+       "Fused BigInt Newton step reusing the dead previous accumulator.")
+RT_DEF("__bigint_newton2_into_loop", rt_bigint_newton2_into_loop, 5,
+       "fn __bigint_newton2_into_loop(old, owned, init, temp, r)",
+       "Fused BigInt Newton step with constant divisor two.")
 RT_DEF("__bigfloat_add_into", rt_bigfloat_add_into, 3,
        "fn __bigfloat_add_into(old, a, b)",
        "BigFloat add reusing the dead temporary old for the result.")

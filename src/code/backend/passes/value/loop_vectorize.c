@@ -1047,8 +1047,8 @@ static bool value_range_under_guards(const nyr_func_t *f, const int *defs,
  * rather than one add with a direct payload operand. Peel only ADD/COPY nodes
  * that lead to a recognized private allocation; every remaining term still
  * passes the same affine/range and overflow checks as a flat address.
+ * Debug-only shape dump for address-chain rejections.
  */
-/* Debug-only shape dump for address-chain rejections. */
 static void tbuf_debug_value(const nyr_func_t *f, const int *defs, int v,
                              char *out, size_t cap, unsigned depth) {
   if (v < 0 || v >= f->next_value || defs[v] < 0) {
@@ -4004,8 +4004,10 @@ static bool track_root_access(const nyr_func_t *f, const int *defs,
                                               access.dynamic_key, 0) &&
                     access.stride == 8;
     if (!same_stream) {
-      /* a proven-disjoint stream is not a dependence, even though its
-       * offset or stride differs from the one already recorded */
+      /*
+       * a proven-disjoint stream is not a dependence, even though its
+       * offset or stride differs from the one already recorded
+       */
       if (access_proves_independent(&prior_access, &access, trip))
         continue;
       return false;
@@ -4625,7 +4627,9 @@ static bool vec_invariant_load_hoistable(
                                            why);
 }
 
-/* Any op that only exists after a widening. */
+/*
+ * Any op that only exists after a widening.
+ */
 static bool lv_op_is_vector(nyr_op_t op) {
   switch (op) {
   case NYIR_VEC4_LOAD_F64:
@@ -4682,7 +4686,9 @@ static bool lv_op_is_vector(nyr_op_t op) {
   }
 }
 
-/* True when any block of the natural loop already holds a vector op. */
+/*
+ * True when any block of the natural loop already holds a vector op.
+ */
 static bool lv_loop_has_vector_op(const nyr_func_t *f, const nyr_cfg_t *cfg,
                                   const bool *in_loop) {
   for (size_t b = 0; b < cfg->block_count; ++b) {
@@ -5794,7 +5800,9 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
       if (in->op == NYIR_MOD_I64)
         for (size_t k = head_idx + 1; k < i; ++k)
           mods_before += rewrite[k] && f->data[k].op == NYIR_MOD_I64;
-      /* The expansion below records each remainder in a 16-slot table. */
+      /*
+       * The expansion below records each remainder in a 16-slot table.
+       */
       if (!lv_const_mod_disabled() && in->op == NYIR_MOD_I64 && in->dst >= 0 &&
           mods_before < 16 && vf == 4 && supports_vec8_i64_broadcast) {
         bool va =
@@ -6351,7 +6359,9 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
               (user < f->len && use_iv_vec[user]))
             continue;
           const nyr_inst_t *ui = &f->data[user];
-          /* The loop-control compare reads the updated counter by design. */
+          /*
+           * The loop-control compare reads the updated counter by design.
+           */
           if (ui->op == NYIR_CMP_I64 && control && ui->dst == control->a)
             continue;
           bad = true;

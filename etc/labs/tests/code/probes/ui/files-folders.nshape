@@ -9,13 +9,15 @@ shape files_folders {
   source ny <<'NY'
 use core
 use core.os.subprocess (run_capture)
-use core.os (file_write, file_read, file_exists, file_remove, msleep, ticks)
+use core.os (file_write, file_read, file_exists, file_remove, msleep, ticks, pid)
 use core.os.fs as fs
 use core.os.proc as proc
 use core.str as str
 use core.os.ui.render.viewer.files.ops as ops
+use core.os.ui.render.viewer.files.changes as edits
 use core.os.ui.render.viewer.files.staging as stage
 use core.os.ui.render.viewer.files.transfers as jobs
+extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 }
 fn settle(dict q) str {
    def deadline = ticks() + 20000000000
    while ticks() < deadline {
@@ -29,6 +31,8 @@ fn settle(dict q) str {
 fn exercise() {
    def base = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
    assert(str.startswith(base, "/") && base.len > 8 && fs.is_dir(base), "private folder")
+   def data=base+"/isolated"
+   assert(setenv(cstr("XDG_DATA_HOME"),cstr(data),1)==0 && edits.trash_dir()==data+"/Trash/files","isolated Trash")
    def src = base + "/Notes v1"
    def dest = base + "/target"
    def tree = src + "/documents"
@@ -40,7 +44,45 @@ fn exercise() {
       _ = run_capture("/usr/bin/rm", ["-rf", "--", base], nil, false)
    }
    assert(is_ok(file_write(first, payload)) && is_ok(file_write(other, "two")), "contents")
+   ;; A terminated helper leaves a private directory. Recovery renames the
+   ;; container as a unit, never opens its contents or overwrites a sibling.
+   def abandoned=run_capture("/bin/sh",["-c","umask 077; cd \"$1\" || exit 1; mkdir .ny-stage-$$-123 && echo $$ && kill -9 $$","sh",base],nil,false)
+   def dead=str.strip(abandoned.get("stdout",""))
+   def suffix=dead+"-123"
+   def name=".ny-stage-"+suffix
+   def stale=base+"/"+name
+   def safe="Recovered transfer "+suffix
+   assert(dead!="" && fs.is_dir(stale) && is_ok(file_write(stale+"/Notes","partial")),"interrupted helper")
+   def owned=".ny-stage-"+to_str(pid())+"-456"
+   assert(is_ok(fs.make_dir(base+"/"+owned)),"active stage")
+   _=run_capture("chmod",["700",base+"/"+owned])
+   assert(edits.interrupted(base,[[owned]]).len==0,"live owner")
+   def candidate=edits.interrupted(base,[[name]])
+   assert(candidate.len==2 && is_ok(file_write(base+"/"+safe,"occupied")),"offer recovery")
+   assert(edits.recover(base,candidate)=="" && unwrap(file_read(base+"/"+safe))=="occupied","no clobber")
+   _=file_remove(base+"/"+safe)
+   assert(edits.recover(base,candidate)==safe && unwrap(file_read(base+"/"+safe+"/Notes"))=="partial","recover partial in separate folder")
+   _=run_capture("ln",["-s",base+"/"+safe,stale])
+   assert(edits.interrupted(base,[[name]]).len==0 && edits.recover(base,candidate)=="","reject links and stale actions")
+   _=file_remove(stale)
+   _=fs.remove_dir(base+"/"+owned)
    _ = run_capture("ln", ["-s", "documents/café.txt", src + "/ref"], nil, false)
+   if fs.is_file("/usr/bin/getfacl") && fs.is_file("/usr/bin/setfacl") {
+      def restricted=base+"/restricted"
+      assert(is_ok(fs.make_dir(restricted)),"private output")
+      _=run_capture("chmod",["700",restricted])
+      if run_capture("/usr/bin/setfacl",["-m","d:u:65534:r",restricted]).get("code")==0 {
+         for source in [first,"/usr/bin/true"] {
+            if !fs.is_file(source) { continue }
+            def name=source==first ? "café.txt" : "true"
+            def batch=jobs.batch([[name,source,"",false,false]],restricted,false)
+            assert(settle(batch)=="done","copy into a folder with a default ACL")
+            def before=run_capture("/usr/bin/getfacl",["-cpn",source]).get("stdout")
+            def after=run_capture("/usr/bin/getfacl",["-cpn",restricted+"/"+name]).get("stdout")
+            assert(after==before && before!="","no extra grants from inherited access list")
+         }
+      }
+   }
    def rows = [["Notes v1", src, "", true, false]]
    def q = jobs.batch(rows, dest, false)
    assert(settle(q) == "done", "copy tree")
@@ -97,10 +139,39 @@ fn exercise() {
          defer { _ = file_remove(moved) _ = fs.remove_dir(dir) }
          _ = run_capture("touch", ["-t", "200301010101", other], nil, false)
          _ = run_capture("chmod", ["751", other], nil, false)
-         def before = run_capture("stat", ["-c", "%Y %a", other]).get("stdout")
+         def attrs=run_capture("/usr/bin/setfattr",["-n","user.ny","-v","sample",other]).get("code")==0
+         def acl=run_capture("/usr/bin/setfacl",["-m","u:65534:r",other]).get("code")==0
+         def permissions=run_capture("/usr/bin/getfacl",["-cn",other]).get("stdout")
+         def before = run_capture("stat", ["-c", "%Y %a %u %g", other]).get("stdout")
          def move = jobs.batch([["@notes.txt",other,"",false,false]], dir, true)
          assert(settle(move) == "done" && !file_exists(other) && unwrap(file_read(moved)) == "two", "cross-device move")
-         assert(run_capture("stat", ["-c", "%Y %a", moved]).get("stdout") == before, "mtime and mode")
+         assert(run_capture("stat", ["-c", "%Y %a %u %g", moved]).get("stdout") == before, "mtime and mode")
+         if attrs { assert(run_capture("/usr/bin/getfattr",["--absolute-names","--only-values","-n","user.ny",moved]).get("stdout")=="sample","extended attributes") }
+         if acl { assert(run_capture("/usr/bin/getfacl",["-cn",moved]).get("stdout")==permissions,"access control list") }
+         assert(move.get("reversible") && move.get("steps").len==1,"history for cross-device move")
+         def undo=edits.run_batch(edits.inverse({"action":"move","steps":move.get("steps")}))
+         assert(!undo.contains("error") && !file_exists(moved) && unwrap(file_read(other))=="two","undo file across devices")
+         assert(!edits.run_batch(edits.inverse(undo)).contains("error") && file_exists(moved),"redo with new inode")
+         def deleted=edits.run_batch(edits.plan("trash",[["@notes.txt",moved]]))
+         assert(!deleted.contains("error") && !file_exists(moved),"Trash across mounts")
+         def trashed=deleted["steps"][0][1]
+         def meta=data+"/Trash/info/@notes.txt.trashinfo"
+         assert(file_exists(meta) && unwrap(file_read(trashed))=="two","Trash metadata and payload")
+         def restored=edits.run_batch(edits.plan("restore",[["@notes.txt",trashed]]))
+         assert(!restored.contains("error") && !file_exists(meta) && unwrap(file_read(moved))=="two","restore using persisted metadata")
+         def srcTree=to+"/Notes v1"
+         def movedTree=dir+"/Notes v1"
+         def folders=jobs.batch([["Notes v1",srcTree,"",true,false]],dir,true)
+         assert(settle(folders)=="done" && !fs.is_dir(srcTree) && unwrap(file_read(movedTree+"/ref"))==payload,"move nested tree across devices")
+         def trashedTree=edits.run_batch(edits.plan("trash",[["Notes v1",movedTree]]))
+         assert(!trashedTree.contains("error") && !fs.is_dir(movedTree),"Trash folder across volumes")
+         def restoredTree=edits.run_batch(edits.inverse(trashedTree))
+         assert(!restoredTree.contains("error") && unwrap(file_read(movedTree+"/ref"))==payload,"restore folder including links")
+         def back=edits.run_batch({"action":"move","steps":[[movedTree,srcTree,edits.identity(movedTree)]]})
+         assert(!back.contains("error") && !fs.is_dir(movedTree) && unwrap(file_read(srcTree+"/ref"))==payload,"undo nested move")
+         assert(is_ok(file_write(movedTree,"occupied")),"collision fixture")
+         assert(edits.run_batch(edits.inverse(back)).contains("error") && unwrap(file_read(movedTree))=="occupied","redo never overwrites a new entry")
+         _ = file_remove(movedTree)
       }
    }
    for dir in [base, dest, tree, to] {

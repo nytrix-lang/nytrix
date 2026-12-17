@@ -12,6 +12,38 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+static const uint16_t ny_expr_payload_zero_size[] = {
+    [NY_E_IDENT] = sizeof(((expr_t *)0)->as.ident),
+    [NY_E_LITERAL] = sizeof(((expr_t *)0)->as.literal),
+    [NY_E_UNARY] = sizeof(((expr_t *)0)->as.unary),
+    [NY_E_BINARY] = sizeof(((expr_t *)0)->as.binary),
+    [NY_E_LOGICAL] = sizeof(((expr_t *)0)->as.logical),
+    [NY_E_TERNARY] = sizeof(((expr_t *)0)->as.ternary),
+    [NY_E_CALL] = sizeof(((expr_t *)0)->as.call),
+    [NY_E_MEMCALL] = sizeof(((expr_t *)0)->as.memcall),
+    [NY_E_INDEX] = sizeof(((expr_t *)0)->as.index),
+    [NY_E_LAMBDA] = sizeof(((expr_t *)0)->as.lambda),
+    [NY_E_FN] = sizeof(((expr_t *)0)->as.lambda),
+    [NY_E_LIST] = sizeof(((expr_t *)0)->as.list_like),
+    [NY_E_TUPLE] = sizeof(((expr_t *)0)->as.list_like),
+    [NY_E_DICT] = sizeof(((expr_t *)0)->as.dict),
+    [NY_E_SET] = sizeof(((expr_t *)0)->as.list_like),
+    [NY_E_ASM] = sizeof(((expr_t *)0)->as.as_asm),
+    [NY_E_COMPTIME] = sizeof(((expr_t *)0)->as.comptime_expr),
+    [NY_E_FSTRING] = sizeof(((expr_t *)0)->as.fstring),
+    [NY_E_INFERRED_MEMBER] = sizeof(((expr_t *)0)->as.inferred_member),
+    [NY_E_EMBED] = sizeof(((expr_t *)0)->as.embed),
+    [NY_E_MATCH] = sizeof(((expr_t *)0)->as.match),
+    [NY_E_MEMBER] = sizeof(((expr_t *)0)->as.member),
+    [NY_E_PTR_TYPE] = sizeof(((expr_t *)0)->as.ptr_type),
+    [NY_E_DEREF] = sizeof(((expr_t *)0)->as.deref),
+    [NY_E_SIZEOF] = sizeof(((expr_t *)0)->as.szof),
+    [NY_E_TRY] = sizeof(((expr_t *)0)->as.try_expr),
+    [NY_E_QUOTE] = sizeof(((expr_t *)0)->as.quote),
+    [NY_E_SPLICE] = sizeof(((expr_t *)0)->as.splice),
+    [NY_E_EXISTS] = sizeof(((expr_t *)0)->as.exists),
+};
+
 expr_t *expr_new(arena_t *arena, expr_kind_t kind, token_t tok) {
   if (!arena) {
     NY_LOG_DEBUG("expr_new called with NULL arena!\n");
@@ -22,21 +54,65 @@ expr_t *expr_new(arena_t *arena, expr_kind_t kind, token_t tok) {
     arena->expr_pool = (char *)arena->expr_pool + sizeof(expr_t);
     arena->expr_pool_left--;
   } else if (arena) {
-#ifndef NY_EXPR_POOL_SIZE
-#define NY_EXPR_POOL_SIZE 256
+    static _Atomic int no_ast_build_fast = -1;
+#ifndef NY_EXPR_POOL_SIZE_FAST
+#define NY_EXPR_POOL_SIZE_FAST 1024
 #endif
+    size_t pool_sz = ny_env_flag_cached(&no_ast_build_fast, "NYTRIX_NO_AST_BUILD_FAST", false)
+                         ? 256
+                         : NY_EXPR_POOL_SIZE_FAST;
     expr_t *pool =
-        (expr_t *)arena_alloc(arena, sizeof(expr_t) * NY_EXPR_POOL_SIZE);
+        (expr_t *)arena_alloc_uninit(arena, sizeof(expr_t) * pool_sz);
     arena->expr_pool = (char *)pool + sizeof(expr_t);
-    arena->expr_pool_left = NY_EXPR_POOL_SIZE - 1;
+    arena->expr_pool_left = pool_sz - 1;
     e = pool;
   } else {
-    e = (expr_t *)arena_alloc(arena, sizeof(expr_t));
+    e = (expr_t *)arena_alloc_uninit(arena, sizeof(expr_t));
   }
+  size_t zero_len = sizeof(expr_t);
+  if ((unsigned)kind <= (unsigned)NY_E_EXISTS)
+    zero_len = offsetof(expr_t, as) + ny_expr_payload_zero_size[kind];
+  memset(e, 0, zero_len);
   e->kind = kind;
   e->tok = tok;
   return e;
 }
+
+static const uint16_t ny_stmt_payload_zero_size[] = {
+    [NY_S_BLOCK] = sizeof(((stmt_t *)0)->as.block),
+    [NY_S_USE] = sizeof(((stmt_t *)0)->as.use),
+    [NY_S_VAR] = sizeof(((stmt_t *)0)->as.var),
+    [NY_S_EXPR] = sizeof(((stmt_t *)0)->as.expr),
+    [NY_S_IF] = sizeof(((stmt_t *)0)->as.iff),
+    [NY_S_GUARD] = sizeof(((stmt_t *)0)->as.guard),
+    [NY_S_WHILE] = sizeof(((stmt_t *)0)->as.whl),
+    [NY_S_FOR] = sizeof(((stmt_t *)0)->as.fr),
+    [NY_S_TRY] = sizeof(((stmt_t *)0)->as.tr),
+    [NY_S_FUNC] = sizeof(((stmt_t *)0)->as.fn),
+    [NY_S_LEMMA] = sizeof(((stmt_t *)0)->as.lemma),
+    [NY_S_EXTERN] = sizeof(((stmt_t *)0)->as.ext),
+    [NY_S_LINK] = sizeof(((stmt_t *)0)->as.link),
+    [NY_S_RETURN] = sizeof(((stmt_t *)0)->as.ret),
+    [NY_S_LABEL] = sizeof(((stmt_t *)0)->as.label),
+    [NY_S_DEFER] = sizeof(((stmt_t *)0)->as.de),
+    [NY_S_GOTO] = sizeof(((stmt_t *)0)->as.go),
+    [NY_S_BREAK] = 0,
+    [NY_S_CONTINUE] = 0,
+    [NY_S_LAYOUT] = sizeof(((stmt_t *)0)->as.layout),
+    [NY_S_MATCH] = sizeof(((stmt_t *)0)->as.match),
+    [NY_S_MODULE] = sizeof(((stmt_t *)0)->as.module),
+    [NY_S_EXPORT] = sizeof(((stmt_t *)0)->as.exprt),
+    [NY_S_STRUCT] = sizeof(((stmt_t *)0)->as.struc),
+    [NY_S_ENUM] = sizeof(((stmt_t *)0)->as.enu),
+    [NY_S_MACRO] = sizeof(((stmt_t *)0)->as.macro),
+    [NY_S_INCLUDE] = sizeof(((stmt_t *)0)->as.inc),
+    [NY_S_DEFINE] = sizeof(((stmt_t *)0)->as.def),
+    [NY_S_OPERATOR] = sizeof(((stmt_t *)0)->as.oper),
+    [NY_S_IMPL] = sizeof(((stmt_t *)0)->as.impl),
+    [NY_S_REFINE] = sizeof(((stmt_t *)0)->as.refine),
+    [NY_S_TRAIT] = sizeof(((stmt_t *)0)->as.trait),
+    [NY_S_AUG] = sizeof(((stmt_t *)0)->as.aug),
+};
 
 stmt_t *stmt_new(arena_t *arena, stmt_kind_t kind, token_t tok) {
   if (!arena) {
@@ -48,17 +124,25 @@ stmt_t *stmt_new(arena_t *arena, stmt_kind_t kind, token_t tok) {
     arena->stmt_pool = (char *)arena->stmt_pool + sizeof(stmt_t);
     arena->stmt_pool_left--;
   } else if (arena) {
-#ifndef NY_STMT_POOL_SIZE
-#define NY_STMT_POOL_SIZE 128
+    static _Atomic int no_ast_build_fast = -1;
+#ifndef NY_STMT_POOL_SIZE_FAST
+#define NY_STMT_POOL_SIZE_FAST 512
 #endif
+    size_t pool_sz = ny_env_flag_cached(&no_ast_build_fast, "NYTRIX_NO_AST_BUILD_FAST", false)
+                         ? 128
+                         : NY_STMT_POOL_SIZE_FAST;
     stmt_t *pool =
-        (stmt_t *)arena_alloc(arena, sizeof(stmt_t) * NY_STMT_POOL_SIZE);
+        (stmt_t *)arena_alloc_uninit(arena, sizeof(stmt_t) * pool_sz);
     arena->stmt_pool = (char *)pool + sizeof(stmt_t);
-    arena->stmt_pool_left = NY_STMT_POOL_SIZE - 1;
+    arena->stmt_pool_left = pool_sz - 1;
     s = pool;
   } else {
-    s = (stmt_t *)arena_alloc(arena, sizeof(stmt_t));
+    s = (stmt_t *)arena_alloc_uninit(arena, sizeof(stmt_t));
   }
+  size_t zero_len = sizeof(stmt_t);
+  if ((unsigned)kind <= (unsigned)NY_S_AUG)
+    zero_len = offsetof(stmt_t, as) + ny_stmt_payload_zero_size[kind];
+  memset(s, 0, zero_len);
   s->kind = kind;
   s->tok = tok;
   s->sema = NULL;

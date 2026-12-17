@@ -1358,8 +1358,30 @@ static bool check_nonnegative_normalization(void) {
   return true;
 }
 
+static bool check_mask_only_bce(void) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int x = nyr_opt_const(&f, 27);
+  int mask = nyr_opt_const(&f, 7);
+  int lim = nyr_opt_const(&f, 8);
+  int y = nyr_opt_binop(&f, NYIR_AND_I64, x, mask);
+  int result = nyr_opt_cmp(&f, y, lim, NYIR_CMP_LT);
+  nyr_opt_ret(&f, result);
+  bool ok = nyr_opt_verify(&f, "bce/mask-before") &&
+            nyr_bounds_check_elim(&f) &&
+            nyr_opt_verify(&f, "bce/mask-after") &&
+            nyr_opt_eval(&f, "bce/mask-after") == 1;
+  bool folded = false;
+  for (size_t i = 0; i < f.len; ++i)
+    if (f.data[i].dst == result)
+      folded = f.data[i].op == NYIR_CONST_I64 && f.data[i].imm == 1;
+  nyr_ir_func_free(&f);
+  return ok && folded;
+}
+
 int main(void) {
-  return check_case("bce-matrix/affine", false, 0) &&
+  return check_mask_only_bce() &&
+                 check_case("bce-matrix/affine", false, 0) &&
                  check_case("bce-matrix/overflow", true, 1) &&
                  check_affine_constant("bce-matrix/fixed-bound", 24, false,
                                        false, 0) &&

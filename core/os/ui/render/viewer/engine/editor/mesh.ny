@@ -1,6 +1,6 @@
 ;; A scene owns its edit sessions. A live drag previews a single transaction,
 ;; separate from the authored buffers, object transforms and pose undo stack.
-module core.os.ui.render.viewer.engine.editor.mesh(describe, panel, overlay, pick, key, motion, finish, save, session, dragging)
+module core.os.ui.render.viewer.engine.editor.mesh(catalog, describe, panel, overlay, pick, key, motion, finish, save, session, dragging)
 use core
 use core.math (min,max,clamp)
 use core.str as str
@@ -38,9 +38,6 @@ fn _configure(dict scene, int node, int part) dict {
       def data = scene.get("gltf_data")
       def edit = vertices.open_mesh(data,node,part)
       if edit.len > 0 {
-         if !scene.contains("vertex_world") {
-            scene["vertex_world"] = animation.gltf_rebuild_animated_mats(data,{}).get("__world_list",[])
-         }
          def world = scene.get("vertex_world").get(node,0)
          if is_list(world) && world.len>=16 {
             mut model = mat.mat4_identity()
@@ -56,9 +53,16 @@ fn _configure(dict scene, int node, int part) dict {
    session(scene)
 }
 
-fn _catalog(dict scene) dict {
+fn catalog(dict scene) dict {
    if scene.contains("mesh_choices") { return scene.get("mesh_choices") }
-   def g = scene.get("gltf_data",{}).get("gltf",{})
+   def data = scene.get("gltf_data",{})
+   def g = data.get("gltf",{})
+   ;; Only nodes reached from the chosen glTF scene have a world matrix.
+   ;; Resolve before opening a mesh so an unrelated scene cannot be edited.
+   if !scene.contains("vertex_world") {
+      scene["vertex_world"] = animation.gltf_rebuild_animated_mats(data,{}).get("__world_list",[])
+   }
+   def world = scene.get("vertex_world")
    def nodes = g.get("nodes",[])
    def meshes = g.get("meshes",[])
    mut names = []
@@ -67,7 +71,7 @@ fn _catalog(dict scene) dict {
    mut i = 0
    for node in nodes {
       def id = int(node.get("mesh",-1))
-      if id>=0 && id<meshes.len && !node.contains("skin") {
+      if id>=0 && id<meshes.len && !node.contains("skin") && is_list(world.get(i,0)) {
          def label = node.get("name",meshes[id].get("name","Mesh"))
          rows[to_str(i)] = names.len
          ids=ids.append(i)
@@ -101,8 +105,8 @@ fn panel(dict st) dict {
       gui.text_colored("Load a glTF model to edit vertices.","text_dim")
       return st
    }
-   def catalog = _catalog(scene)
-   def names = catalog.get("names")
+   def choices = catalog(scene)
+   def names = choices.get("names")
    if names.len==0 {
       gui.text_colored("No rigid meshes. Use Pose for skinning.","text_dim")
       return st
@@ -110,11 +114,11 @@ fn panel(dict st) dict {
    def selected = int(st.get("selected_node",-1))
    if selected!=scene.get("tree_last",-2) {
       scene["tree_last"]=selected
-      scene["node_row"]=catalog.get("rows").get(to_str(selected),0)
+      scene["node_row"]=choices.get("rows").get(to_str(selected),0)
    }
    def row = gui.combo_box("mesh_node","Mesh node",names,int(scene.get("node_row",0)),0.0,9)
    scene["node_row"]=row
-   def node = int(catalog.get("ids")[row])
+   def node = int(choices.get("ids")[row])
    def g = scene.get("gltf_data").get("gltf")
    def index = int(g.get("nodes")[node].get("mesh"))
    def parts = g.get("meshes")[index].get("primitives",[]).len
@@ -158,7 +162,7 @@ fn panel(dict st) dict {
    def cell=(gui.remaining_w()-10.0)/3.0
    for label in ["X","Y","Z"] {
       if a>0 { gui.same_line(5.0) }
-      def value = gui.drag_float("vertex_"+to_str(a),label,float(xyz[a]),step,0.0,0.0,5,cell,axis_drag)
+      def value = gui.drag_float("vertex_"+to_str(a),label,float(xyz[a]),step,0.0,0.0,cell<110.0*gui.scale() ? 3 : 5,cell,axis_drag)
       if abs(value-float(xyz[a]))>1e-12 {
          next[a] = grid.component(st,0,float(xyz[a]),value)
          changed = true
@@ -181,13 +185,13 @@ fn panel(dict st) dict {
    if dragging(edit) {
       gui.text_colored("Enter to apply    Esc to cancel","accent")
    } else {
-      gui.text_colored("Pick a point, then G to move. X / Y / Z locks.","text_dim")
-      gui.text_colored("Double-click a coordinate to type.","text_dim")
+      gui.text_colored("G moves · X / Y / Z locks","text_dim")
+      gui.text_colored("Double-click a value to type","text_dim")
    }
-   gui.text_colored("Wire preview · saves this primitive only.","text_dim")
+   gui.text_colored("Save exports one primitive","text_dim")
    if count>256 {
       def first=int(edit.get("first",0))
-      gui.text_colored("Visible points   "+to_str(first)+" – "+to_str(first+255),"text_dim")
+      gui.text_colored("Visible points   "+to_str(first)+" – "+to_str(min(first+255,count-1)),"text_dim")
       if gui.button("vertex_back","−128",75.0) { edit["selected"]=max(0,id-128) }
       gui.same_line()
       if gui.button("vertex_fwd","+128",75.0) { edit["selected"]=min(count-1,id+128) }

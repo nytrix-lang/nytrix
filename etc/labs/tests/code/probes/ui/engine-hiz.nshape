@@ -1,0 +1,63 @@
+shape engine_hiz {
+  family "runtime-ui"
+  generator "regression"
+  features [renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "MESHLET-CUT-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.render.framework.geometry as geo
+use core.os.ui.render.framework.hiz as hiz
+def vp=[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
+def p=geo.create(2)
+assert(geo.put(p,0,0.0,0.0,0.7,0.1,0.0,0.0,0.0,1.0,0.0,1.0),"leaf")
+assert(geo.put(p,1,0.0,0.0,0.7,0.1,0.0,0.0,0.0,1.0,1.0,1e30),"parent")
+for test in [[0.8,0],[1.02,0],[0.99,0],[1.15,1],[0.97,1],[1.02,1],[0.85,0]] {
+   assert(geo.select_cut(p,0.0,0.0,10.8,10.0,test[0])==1 && geo.visible(p,0)==test[1],"no gaps or churn around shared threshold")
+}
+geo.reset_cut(p)
+assert(geo.select_cut(p,0.0,0.0,10.8,10.0,1.02)==1 && geo.visible(p,0)==1,"camera cut resets history")
+def z=hiz.create(33,17)
+def depth=malloc(33*17*4)
+def draws=malloc(40)
+def out=malloc(20)
+def dispatch=malloc(12)
+store32(draws,37,20)
+store32(draws,77,36)
+mut i=0
+while i<561 { store32_f32(depth,0.3,i*4) i+=1 }
+assert(hiz.build(z,depth,561,vp),"odd pyramid")
+assert(!hiz.occluded(z,0.0,0.0,0.4,0.1) && !hiz.occluded(z,0.0,0.0,0.01,0.1),"coplanar and near clip survive")
+assert(geo.select_cut(p,0.0,0.0,10.8,10.0,1.2,true,true,0.1,z)==0,"fully hidden")
+assert(geo.indirect(p,draws,2,out,1,dispatch)==0 && load32(dispatch,0)==0,"empty dispatch")
+store32_f32(depth,1.0,4*(8*33+16))
+assert(hiz.build(z,depth,561,vp),"depth hole")
+def int before=__runtime_alloc_count()
+def n=geo.select_cut(p,0.0,0.0,10.8,10.0,1.2,true,true,0.1,z)
+def k=geo.indirect(p,draws,2,out,1,dispatch)
+def int after=__runtime_alloc_count()
+assert(n==1 && k==1 && before==after,"conservative cut and no hot allocations")
+assert(load32(out,0)==37 && load32(out,16)==77 && load32(dispatch,0)==1 && load32(dispatch,8)==1,"all draw fields and group counts")
+assert(geo.indirect(p,draws,2,out,0,dispatch)<0 && load32(dispatch,0)==0,"capacity fail closes dispatch")
+assert(geo.select_cut(p,0.0,0.0,10.8,0.0,1.0)==0 && geo.indirect(p,draws,2,out,1,dispatch)==0,"invalid cut cannot replay stale draws")
+assert(hiz.build(z,depth,561,vp,true) && hiz.occluded(z,0.0,0.0,0.1,0.05),"reversed Z")
+assert(!hiz.build(z,depth,560,vp) && !hiz.occluded(z,0.0,0.0,0.7,0.1),"stale depth rejected")
+;; Negative viewport height reverses the y row of the projection. Check
+;; an asymmetric input so accidentally testing the centre cannot pass.
+def matrix=malloc(64)
+for j in range(16) { store32_f32(matrix,float(vp[j]),4*j) }
+for j in range(561) { store32_f32(depth,j<264 ? 0.3 : 1.0,4*j) }
+def int start=__runtime_alloc_count()
+def built=hiz.build_view(z,depth,561,matrix,true)
+def int delta=__runtime_alloc_count()-start
+assert(built && delta==0,"no per-frame pyramid allocations")
+assert(hiz.occluded(z,0.0,0.5,0.7,0.03) && !hiz.occluded(z,0.0,-0.5,0.7,0.03),"negative viewport direction")
+assert(!hiz.build_view(z,depth,561,0,true) && !hiz.occluded(z,0.0,0.5,0.7,0.03),"invalidate failed GPU readback")
+free(matrix)
+free(dispatch) free(out) free(draws) free(depth)
+hiz.release(z) geo.release(p)
+print("MESHLET-CUT-OK")
+NY
+}

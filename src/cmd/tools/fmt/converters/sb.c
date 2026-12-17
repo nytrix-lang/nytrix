@@ -1,4 +1,6 @@
-/* Growable NUL-terminated string builder shared by the source converters. */
+/*
+ * Growable NUL-terminated string builder shared by the source converters.
+ */
 #include "sb.h"
 
 #include <stdint.h>

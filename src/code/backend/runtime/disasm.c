@@ -1095,8 +1095,9 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
           : map == 1 && (opcode == 0x2e || opcode == 0x2f) &&
                   (pp == 0 || pp == 1)
               ? (pp == 0 ? 4 : 8)
-          : map == 2 && opcode == 0x19 ? 8
-          : map == 2 && opcode == 0x59 ? 8
+          : map == 2 && (opcode == 0x19 || opcode == 0x59) ? 8
+          : map == 2 && opcode == 0x18 ? 4
+          : map == 1 && opcode == 0xe6 && pp == 2 && vector_width == 128 ? 8
           : map == 1 && opcode >= 0x58 && opcode <= 0x5e &&
                   (opcode == 0x58 || opcode == 0x59 || opcode == 0x5c ||
                    opcode == 0x5e) &&
@@ -1107,12 +1108,17 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
           : map == 1 && opcode == 0x5a && (pp == 2 || pp == 3)
               ? (pp == 2 ? 4 : 8)
               : 0;
+      /*
+       * VCVTDQ2PD consumes half the destination width, even for L=1.
+       */
+      unsigned rm_vector_width = map == 1 && opcode == 0xe6 && pp == 2
+                                     ? 128 : vector_width;
       if ((mr >> 6) == 3) {
         unsigned rm = (mr & 7) + ((vex_rex & 1) ? 8 : 0);
         snprintf(rm_name, sizeof(rm_name), "%s%u",
-                 vector_width == 256 ? "ymm" : "xmm", rm);
+                 rm_vector_width == 256 ? "ymm" : "xmm", rm);
       } else {
-        if (!nyr_x64_vec_rm(b, n, &i, mr, vex_rex, vector_width, rm_width,
+        if (!nyr_x64_vec_rm(b, n, &i, mr, vex_rex, rm_vector_width, rm_width,
                             rm_name, sizeof(rm_name)))
           goto unsupported;
       }
@@ -1191,14 +1197,19 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
         const char *suffix = opcode == 0x71 ? "w" : opcode == 0x72 ? "d" : "q";
         DIS_SET(m, name);
         DIS_APPEND(m, suffix);
-        snprintf(args, sizeof(args), "%s, 0x%x", rm_name, b[i++]);
+        snprintf(args, sizeof(args), "%s%u, %s, 0x%x",
+                 vector_width == 256 ? "ymm" : "xmm", vector_vvvv,
+                 rm_name, b[i++]);
       } else if (map == 1 && pp == 1 && !(vex3 & 0x80) &&
                  (opcode == 0xd4 || opcode == 0xfb || opcode == 0xdb ||
-                  opcode == 0xeb || opcode == 0xef)) {
+                  opcode == 0xeb || opcode == 0xef || opcode == 0xfc ||
+                  opcode == 0xf6)) {
         const char *name = opcode == 0xd4   ? "vpaddq"
                            : opcode == 0xfb ? "vpsubq"
                            : opcode == 0xdb ? "vpand"
                            : opcode == 0xeb ? "vpor"
+                           : opcode == 0xfc ? "vpaddb"
+                           : opcode == 0xf6 ? "vpsadbw"
                                             : "vpxor";
         char vvvv_name[16];
         snprintf(vvvv_name, sizeof(vvvv_name), "%s%u",
@@ -1352,8 +1363,25 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
         DIS_SET(m, pp == 2 ? "vcvtss2sd" : "vcvtsd2ss");
         snprintf(args, sizeof(args), "%s, %s, %s", reg_name, vvvv_name,
                  rm_name);
-      } else if (map == 2 && pp == 1 && (vex3 & 0x80) && opcode == 0x59 &&
-                 (vex3 & 0x78) == 0x78 && vector_width == 256) {
+      } else if (map == 1 && pp == 2 && opcode == 0xe6 &&
+                 (vex3 & 0x78) == 0x78) {
+        /*
+         * VEX.F3.0F E6.WIG: packed signed dword to double.
+         */
+        DIS_SET(m, "vcvtdq2pd");
+        snprintf(args, sizeof(args), "%s, %s", reg_name, rm_name);
+      } else if (map == 2 && pp == 1 && opcode == 0x17 &&
+                 (vex3 & 0x78) == 0x78) {
+        /*
+         * VPTEST reads two vectors and writes flags, not a third vector.
+         */
+        DIS_SET(m, "vptest");
+        snprintf(args, sizeof(args), "%s, %s", reg_name, rm_name);
+      } else if (map == 2 && pp == 1 && opcode == 0x59 &&
+                 (vex3 & 0x78) == 0x78) {
+        /*
+         * VPBROADCASTQ is WIG in VEX (both W=0 and W=1 are legal).
+         */
         DIS_SET(m, "vpbroadcastq");
         if ((mr >> 6) == 3) {
           unsigned rm = (mr & 7) + ((vex_rex & 1) ? 8 : 0);
@@ -1395,17 +1423,26 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
         snprintf(args, sizeof(args), "%s, %s, %s, 0x%x", reg_name, vvvv_name,
                  rm_name, b[i++]);
       } else if (map == 1 && pp == 1 && !(vex3 & 0x80) &&
-                 (opcode == 0xf4 || opcode == 0x40)) {
+                 opcode == 0xf4) {
         /*
-         * VEX.66.0F F4/40: packed qword/dword multiply. AVX2 has no VPMULLQ,
+         * VEX.66.0F F4: packed unsigned dword-to-qword multiply. AVX2 has no VPMULLQ,
          * so the four-lane i64 product is built from VPMULUDQ lanes.
          */
         char vvvv_name[16];
         snprintf(vvvv_name, sizeof(vvvv_name), "%s%u",
                  vector_width == 256 ? "ymm" : "xmm", vector_vvvv);
-        DIS_SET(m, opcode == 0xf4 ? "vpmuludq" : "vpmulld");
+        DIS_SET(m, "vpmuludq");
         snprintf(args, sizeof(args), "%s, %s, %s", reg_name, vvvv_name,
                  rm_name);
+      } else if (map == 2 && pp == 1 && !(vex3 & 0x80) &&
+                 (opcode == 0x00 || opcode == 0x28 || opcode == 0x40)) {
+        /*
+         * AVX2 byte shuffle and signed dword multiply (0F38 map).
+         */
+        DIS_SET(m, opcode == 0x00 ? "vpshufb"
+                   : opcode == 0x28 ? "vpmuldq" : "vpmulld");
+        snprintf(args, sizeof(args), "%s, %s%u, %s", reg_name,
+                 vector_width == 256 ? "ymm" : "xmm", vector_vvvv, rm_name);
       } else if (map == 3 && pp == 1 && !(vex3 & 0x80) &&
                  (opcode == 0x4b || opcode == 0x4a) && i < n) {
         /*

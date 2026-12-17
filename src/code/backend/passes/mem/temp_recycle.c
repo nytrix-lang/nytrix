@@ -885,6 +885,311 @@ static bool tr_into_disabled(void) {
   return disabled != 0;
 }
 
+static bool tr_newton_disabled(void) {
+  static int disabled = -1;
+  if (__builtin_expect(disabled < 0, 0)) {
+    const char *e = getenv("NYTRIX_NO_BIGINT_NEWTON_FUSE");
+    disabled = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+  }
+  return disabled != 0;
+}
+
+static bool tr_fam_contains(const int *fam, size_t n, int v) {
+  for (size_t i = 0; i < n; ++i)
+    if (fam[i] == v)
+      return true;
+  return false;
+}
+
+static bool tr_inst_uses(const nyr_inst_t *in, int v);
+
+/*
+ * Fold a loop-carried Newton step
+ *
+ *   q = rt_bigint_div(temp, r)
+ *   s = rt_bigint_add(r, q)
+ *   old = rt_bigint_div_into_loop(old, owned, init, s, d)
+ *
+ * into rt_bigint_newton_into_loop(old, owned, init, temp, r, d). The
+ * quotient and sum temporaries, their copies and recycle guards disappear;
+ * the runtime kernel keeps both intermediates in stack limbs.
+ */
+static size_t tr_fuse_newton(nyr_func_t *f, int *defs) {
+  if (tr_newton_disabled())
+    return 0;
+  size_t fused = 0;
+  for (size_t oi = 0; oi < f->len; ++oi) {
+    nyr_inst_t *out = &f->data[oi];
+    if (out->op != NYIR_CALL || !out->symbol ||
+        strcmp(out->symbol, "rt_bigint_div_into_loop") != 0)
+      continue;
+    if ((out->flags & NYIR_INST_F_INDIRECT) || out->imm != 5 ||
+        out->extra_args || out->arg_sizes || out->a < 0 || out->b < 0 ||
+        out->c < 0 || out->d < 0 || out->e < 0)
+      continue;
+    int old_v = out->a, owned_v = out->b, init_v = out->c;
+    int sum_v = out->d, div_v = out->e;
+    int sum_root = nyr_strip_copy_chain(f, defs, sum_v, 0);
+    if (sum_root < 0 || sum_root >= f->next_value || defs[sum_root] < 0)
+      continue;
+    size_t ai = (size_t)defs[sum_root];
+    if (ai >= oi || ai >= f->len)
+      continue;
+    nyr_inst_t *add = &f->data[ai];
+    if (add->op != NYIR_CALL || !add->symbol || add->imm != 2 ||
+        (add->flags & NYIR_INST_F_INDIRECT) || add->extra_args ||
+        add->arg_sizes || strcmp(add->symbol, "rt_bigint_add") != 0 ||
+        add->a < 0 || add->b < 0)
+      continue;
+    int opnd[2] = {add->a, add->b};
+    int qsel = -1, qroot = -1, rroot = -1, r_v = -1;
+    for (int s = 0; s < 2; ++s) {
+      int root = nyr_strip_copy_chain(f, defs, opnd[s], 0);
+      if (root < 0 || root >= f->next_value || defs[root] < 0 ||
+          (size_t)defs[root] >= ai)
+        continue;
+      nyr_inst_t *cand = &f->data[defs[root]];
+      if (cand->op == NYIR_CALL && cand->symbol &&
+          strcmp(cand->symbol, "rt_bigint_div") == 0 && cand->imm == 2) {
+        qsel = s;
+        qroot = root;
+        rroot = nyr_strip_copy_chain(f, defs, opnd[1 - s], 0);
+        r_v = opnd[1 - s];
+      }
+    }
+    if (qsel < 0 || qroot < 0 || rroot < 0 || rroot >= f->next_value ||
+        defs[rroot] < 0 || (size_t)defs[rroot] >= ai)
+      continue;
+    size_t qi = (size_t)defs[qroot];
+    if (qi >= ai || qi >= f->len)
+      continue;
+    nyr_inst_t *qcall = &f->data[qi];
+    if (qcall->op != NYIR_CALL || !qcall->symbol || qcall->imm != 2 ||
+        (qcall->flags & NYIR_INST_F_INDIRECT) || qcall->extra_args ||
+        qcall->arg_sizes || strcmp(qcall->symbol, "rt_bigint_div") != 0 ||
+        qcall->a < 0 || qcall->b < 0)
+      continue;
+    int den_root = nyr_strip_copy_chain(f, defs, qcall->b, 0);
+    if (den_root != rroot)
+      continue;
+    int temp_v = qcall->a;
+    if (old_v == sum_root || owned_v == sum_root || init_v == sum_root ||
+        div_v == sum_root || qroot == sum_root || temp_v == sum_root ||
+        r_v == sum_root || temp_v == qroot || r_v == qroot || div_v == qroot)
+      continue;
+    /*
+     * Collect the q/sum value family through copies, then require every use
+     * outside the fused calls to be a copy or a recycle guard.
+     */
+    int fam[64];
+    size_t famn = 0;
+    fam[famn++] = qroot;
+    fam[famn++] = sum_root;
+    bool grew = true;
+    while (grew) {
+      grew = false;
+      for (size_t i = 0; i < f->len; ++i) {
+        const nyr_inst_t *in = &f->data[i];
+        if (in->op != NYIR_COPY || in->dst < 0 || in->a < 0)
+          continue;
+        if (!tr_fam_contains(fam, famn, in->a) ||
+            tr_fam_contains(fam, famn, in->dst))
+          continue;
+        if (famn >= sizeof(fam) / sizeof(fam[0])) {
+          famn = 0;
+          break;
+        }
+        fam[famn++] = in->dst;
+        grew = true;
+      }
+    }
+    if (famn == 0)
+      continue;
+    bool ok = true;
+    for (size_t i = 0; i < f->len && ok; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      bool uses = false;
+      for (size_t k = 0; k < famn; ++k)
+        if (tr_inst_uses(in, fam[k])) {
+          uses = true;
+          break;
+        }
+      if (!uses)
+        continue;
+      if (i == qi || i == ai || i == oi)
+        continue;
+      if (in->op == NYIR_COPY && in->dst >= 0 &&
+          tr_fam_contains(fam, famn, in->dst))
+        continue;
+      bool guard = in->op == NYIR_CALL && in->symbol && in->imm >= 2 &&
+                   in->imm <= 4 && !(in->flags & NYIR_INST_F_INDIRECT) &&
+                   strncmp(in->symbol, "rt_free_temp_guard", 18) == 0;
+      if (!guard)
+        ok = false;
+    }
+    if (!ok)
+      continue;
+    int d_root = nyr_strip_copy_chain(f, defs, div_v, 0);
+    bool div_two = false;
+    int fi_idx = -1, box_idx = -1;
+    int fam2[64];
+    size_t fam2n = 0;
+    if (d_root >= 0 && d_root < f->next_value && defs[d_root] >= 0 &&
+        (size_t)defs[d_root] < oi) {
+      size_t fi = (size_t)defs[d_root];
+      nyr_inst_t *fic = &f->data[fi];
+      if (fi != qi && fi != ai && fic->op == NYIR_CALL && fic->symbol &&
+          strcmp(fic->symbol, "rt_bigint_from_int") == 0 && fic->imm == 1 &&
+          !(fic->flags & NYIR_INST_F_INDIRECT) && !fic->extra_args &&
+          !fic->arg_sizes && fic->a >= 0) {
+        int broot = nyr_strip_copy_chain(f, defs, fic->a, 0);
+        if (broot >= 0 && broot < f->next_value && defs[broot] >= 0 &&
+            (size_t)defs[broot] < fi) {
+          size_t bi = (size_t)defs[broot];
+          nyr_inst_t *bc = &f->data[bi];
+          if (bi != qi && bi != ai && bc->op == NYIR_CALL && bc->symbol &&
+              strcmp(bc->symbol, "rt_box_i64") == 0 && bc->imm == 1 &&
+              !(bc->flags & NYIR_INST_F_INDIRECT) && !bc->extra_args &&
+              !bc->arg_sizes && bc->a >= 0) {
+            int croot = nyr_strip_copy_chain(f, defs, bc->a, 0);
+            if (croot >= 0 && croot < f->next_value && defs[croot] >= 0) {
+              const nyr_inst_t *ci = &f->data[defs[croot]];
+              if (ci->op == NYIR_CONST_I64 && ci->imm == 2) {
+                fam2[fam2n++] = d_root;
+                fam2[fam2n++] = broot;
+                bool g2 = true;
+                while (g2) {
+                  g2 = false;
+                  for (size_t i = 0; i < f->len; ++i) {
+                    const nyr_inst_t *in = &f->data[i];
+                    if (in->op != NYIR_COPY || in->dst < 0 || in->a < 0)
+                      continue;
+                    if (!tr_fam_contains(fam2, fam2n, in->a) ||
+                        tr_fam_contains(fam2, fam2n, in->dst))
+                      continue;
+                    if (fam2n >= sizeof(fam2) / sizeof(fam2[0])) {
+                      fam2n = 0;
+                      break;
+                    }
+                    fam2[fam2n++] = in->dst;
+                    g2 = true;
+                  }
+                }
+                bool ok2 = fam2n > 0 && out->dst >= 0;
+                int keep_vs[5] = {old_v, owned_v, init_v, sum_v, temp_v};
+                for (int k = 0; k < 5 && ok2; ++k)
+                  if (tr_fam_contains(fam2, fam2n, keep_vs[k]))
+                    ok2 = false;
+                if (ok2 && tr_fam_contains(fam2, fam2n, r_v))
+                  ok2 = false;
+                if (ok2)
+                  for (size_t k = 0; k < famn && ok2; ++k)
+                    if (tr_fam_contains(fam2, fam2n, fam[k]))
+                      ok2 = false;
+                for (size_t i = 0; i < f->len && ok2; ++i) {
+                  const nyr_inst_t *in = &f->data[i];
+                  bool uses2 = false;
+                  for (size_t k = 0; k < fam2n; ++k)
+                    if (tr_inst_uses(in, fam2[k])) {
+                      uses2 = true;
+                      break;
+                    }
+                  if (!uses2)
+                    continue;
+                  if (i == fi || i == bi || i == oi)
+                    continue;
+                  if (in->op == NYIR_COPY && in->dst >= 0 &&
+                      tr_fam_contains(fam2, fam2n, in->dst))
+                    continue;
+                  bool guard = in->op == NYIR_CALL && in->symbol &&
+                               in->imm >= 2 && in->imm <= 4 &&
+                               !(in->flags & NYIR_INST_F_INDIRECT) &&
+                               strncmp(in->symbol, "rt_free_temp_guard", 18) ==
+                                   0;
+                  if (!guard)
+                    ok2 = false;
+                }
+                if (ok2) {
+                  div_two = true;
+                  fi_idx = (int)fi;
+                  box_idx = (int)bi;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    const char *sym = nyr_func_own_symbol_copy(
+        f, div_two ? "rt_bigint_newton2_into_loop"
+                   : "rt_bigint_newton_into_loop");
+    if (!sym)
+      continue;
+    nyr_scalar_class_t c0 = nyr_call_arg_class_get(out, 0);
+    nyr_scalar_class_t c1 = nyr_call_arg_class_get(out, 1);
+    nyr_scalar_class_t c2 = nyr_call_arg_class_get(out, 2);
+    nyr_scalar_class_t c3 = nyr_call_arg_class_get(qcall, 0);
+    nyr_scalar_class_t c4 = nyr_call_arg_class_get(qcall, 1);
+    nyr_scalar_class_t c5 = nyr_call_arg_class_get(out, 4);
+    int result_v = out->dst;
+    for (size_t i = 0; i < f->len; ++i) {
+      nyr_inst_t *in = &f->data[i];
+      if (i == qi || i == ai ||
+          (div_two && ((int)i == fi_idx || (int)i == box_idx))) {
+        *in = tr_make_base(NYIR_NOP, -1);
+        continue;
+      }
+      if (in->op == NYIR_COPY && in->dst >= 0 &&
+          (tr_fam_contains(fam, famn, in->dst) ||
+           (div_two && tr_fam_contains(fam2, fam2n, in->dst)))) {
+        *in = tr_make_base(NYIR_NOP, -1);
+        continue;
+      }
+      if (in->op != NYIR_CALL || !in->symbol || in->imm < 2 || in->imm > 4 ||
+          (in->flags & NYIR_INST_F_INDIRECT) ||
+          strncmp(in->symbol, "rt_free_temp_guard", 18) != 0)
+        continue;
+      if (in->a >= 0 &&
+          (tr_fam_contains(fam, famn, in->a) ||
+           (div_two && tr_fam_contains(fam2, fam2n, in->a)))) {
+        *in = tr_make_base(NYIR_NOP, -1);
+        continue;
+      }
+      if (tr_fam_contains(fam, famn, in->b) ||
+          (div_two && tr_fam_contains(fam2, fam2n, in->b)))
+        in->b = result_v;
+      if (in->imm >= 3 &&
+          (tr_fam_contains(fam, famn, in->c) ||
+           (div_two && tr_fam_contains(fam2, fam2n, in->c))))
+        in->c = result_v;
+      if (in->imm >= 4 &&
+          (tr_fam_contains(fam, famn, in->d) ||
+           (div_two && tr_fam_contains(fam2, fam2n, in->d))))
+        in->d = result_v;
+    }
+    out = &f->data[oi];
+    out->symbol = sym;
+    out->imm = div_two ? 5 : 6;
+    out->a = old_v;
+    out->b = owned_v;
+    out->c = init_v;
+    out->d = temp_v;
+    out->e = r_v;
+    out->f = div_two ? -1 : div_v;
+    nyr_call_arg_class_set(out->arg_scalar_classes, 0, c0);
+    nyr_call_arg_class_set(out->arg_scalar_classes, 1, c1);
+    nyr_call_arg_class_set(out->arg_scalar_classes, 2, c2);
+    nyr_call_arg_class_set(out->arg_scalar_classes, 3, c3);
+    nyr_call_arg_class_set(out->arg_scalar_classes, 4, c4);
+    if (!div_two)
+      nyr_call_arg_class_set(out->arg_scalar_classes, 5, c5);
+    memset(out->arg_contracts, 0, sizeof(out->arg_contracts));
+    out->effects = nyr_inst_effects(out);
+    fused++;
+  }
+  return fused;
+}
+
 static bool tr_inst_uses(const nyr_inst_t *in, int v) {
   if (in->a == v || in->b == v || in->c == v || in->d == v || in->e == v ||
       in->f == v)
@@ -982,10 +1287,27 @@ static size_t tr_fuse_mul_div(nyr_func_t *f, int *defs) {
     size_t free_idx = (size_t)-1;
     for (size_t i = 0; i < f->len; ++i) {
       const nyr_inst_t *in = &f->data[i];
-      if (tr_inst_uses(in, head))
+      bool is_guard = in->op == NYIR_CALL && in->symbol &&
+                      !(in->flags & NYIR_INST_F_INDIRECT) && in->imm >= 2 &&
+                      in->imm <= 4 &&
+                      strncmp(in->symbol, "rt_free_temp_guard", 18) == 0;
+      /*
+       * A guard only compares its arguments by identity. Other value guards
+       * referring to the removed product or its copy are replaced by the
+       * divide result below; they are not semantic uses.
+       */
+      if (is_guard && in->a != head && in->a != root &&
+          tr_inst_uses(in, head)) {
+        /*
+         * counted by the root scan below as well
+         */
+      } else if (tr_inst_uses(in, head)) {
         ++uses_head;
+      }
       if (!tr_inst_uses(in, root))
         continue;
+      if (is_guard && in->a != root && in->a != head)
+        continue; /* guard arg on the root; patched after the fold */
       /*
        * The free of the product is not a semantic use: the fold removes it.
        * It must be the victim (first argument) and not a guard.
@@ -1016,6 +1338,7 @@ static size_t tr_fuse_mul_div(nyr_func_t *f, int *defs) {
     if (!clean)
       continue;
     int ra = mul->a, rb = mul->b, rd = dv->b;
+    int result_v = dv->dst;
     nyr_scalar_class_t ac = nyr_call_arg_class_get(mul, 0);
     nyr_scalar_class_t bc = nyr_call_arg_class_get(mul, 1);
     nyr_scalar_class_t dc = nyr_call_arg_class_get(dv, 1);
@@ -1036,6 +1359,19 @@ static size_t tr_fuse_mul_div(nyr_func_t *f, int *defs) {
     *mul = tr_make_base(NYIR_NOP, -1);
     if (free_idx != (size_t)-1)
       f->data[free_idx] = tr_make_base(NYIR_NOP, -1);
+    for (size_t i = 0; i < f->len; ++i) {
+      nyr_inst_t *in = &f->data[i];
+      if (in->op != NYIR_CALL || !in->symbol || in->imm < 2 ||
+          in->imm > 4 ||
+          strncmp(in->symbol, "rt_free_temp_guard", 18) != 0)
+        continue;
+      if (in->b == root || in->b == head)
+        in->b = result_v;
+      if (in->imm >= 3 && (in->c == root || in->c == head))
+        in->c = result_v;
+      if (in->imm >= 4 && (in->d == root || in->d == head))
+        in->d = result_v;
+    }
     fused++;
   }
   return fused;
@@ -1087,7 +1423,7 @@ static size_t tr_fuse_into(nyr_func_t *f) {
       continue;
     bool unary = pr->imm == 1;
     bool binary = pr->imm == 2;
-    bool ternary = loop && pr->imm == 3 && !tr_mul_div_into_disabled() &&
+    bool ternary = pr->imm == 3 && !tr_mul_div_into_disabled() &&
                    strcmp(pr->symbol, "rt_bigint_mul_div") == 0;
     if ((!binary && !ternary && !(ext && unary)) || pr->a < 0 ||
         ((binary || ternary) && pr->b < 0) || (ternary && pr->c < 0))
@@ -1098,7 +1434,7 @@ static size_t tr_fuse_into(nyr_func_t *f) {
       continue;
     const char *into = NULL;
     if (ternary) {
-      into = "rt_bigint_mul_div_into_loop";
+      into = loop ? "rt_bigint_mul_div_into_loop" : "rt_bigint_mul_div_into";
     } else if (unary) {
       if (strcmp(pr->symbol, "rt_bigfloat_sqrt") == 0)
         into = loop ? "rt_bigfloat_sqrt_into_loop" : "rt_bigfloat_sqrt_into";
@@ -1127,23 +1463,39 @@ static size_t tr_fuse_into(nyr_func_t *f) {
     if (!into)
       continue;
     if (!loop) {
-      /*
-       * The guards must be exactly {n, a[, b]}.
-       */
       int g[3] = {fr->b, fr->imm >= 3 ? fr->c : fr->b,
                   fr->imm >= 4 ? fr->d : fr->b};
-      int want[3] = {n, pr->a, binary ? pr->b : pr->a};
-      bool same = true;
-      for (int x = 0; x < 3 && same; ++x) {
-        bool hit = false;
-        for (int y = 0; y < 3; ++y)
-          hit |= g[y] == want[x];
-        same = hit;
+      if (ternary) {
+        /*
+         * The guard may mention the result and any subset of the operands;
+         * the runtime _into entry rechecks old against all inputs before it
+         * reuses or recycles old.
+         */
+        bool same = true, saw_n = false;
+        for (int y = 0; y < 3 && same; ++y) {
+          saw_n |= g[y] == n;
+          same = g[y] == n || g[y] == pr->a || g[y] == pr->b ||
+                 g[y] == pr->c;
+        }
+        if (!same || !saw_n)
+          continue;
+      } else {
+        /*
+         * The guards must be exactly {n, a[, b]}.
+         */
+        int want[3] = {n, pr->a, binary ? pr->b : pr->a};
+        bool same = true;
+        for (int x = 0; x < 3 && same; ++x) {
+          bool hit = false;
+          for (int y = 0; y < 3; ++y)
+            hit |= g[y] == want[x];
+          same = hit;
+        }
+        for (int y = 0; y < 3 && same; ++y)
+          same = g[y] == n || g[y] == pr->a || (binary && g[y] == pr->b);
+        if (!same)
+          continue;
       }
-      for (int y = 0; y < 3 && same; ++y)
-        same = g[y] == n || g[y] == pr->a || (binary && g[y] == pr->b);
-      if (!same)
-        continue;
     } else if (fr->b < 0 || fr->d < 0) {
       continue;
     }
@@ -1222,6 +1574,16 @@ static size_t tr_fuse_into(nyr_func_t *f) {
       pr->c = fr->b;
       pr->d = a;
       pr->e = b;
+    } else if (ternary) {
+      nyr_call_arg_class_set(pr->arg_scalar_classes, 0, pc);
+      nyr_call_arg_class_set(pr->arg_scalar_classes, 1, ac);
+      nyr_call_arg_class_set(pr->arg_scalar_classes, 2, bc);
+      nyr_call_arg_class_set(pr->arg_scalar_classes, 3, dc);
+      pr->imm = 4;
+      pr->a = p;
+      pr->b = a;
+      pr->c = b;
+      pr->d = dv;
     } else {
       nyr_call_arg_class_set(pr->arg_scalar_classes, 0, pc);
       nyr_call_arg_class_set(pr->arg_scalar_classes, 1, ac);
@@ -1238,6 +1600,7 @@ static size_t tr_fuse_into(nyr_func_t *f) {
     *fr = tr_make_base(NYIR_NOP, -1);
     fused++;
   }
+  fused += tr_fuse_newton(f, defs);
   free(defs);
   return fused;
 }

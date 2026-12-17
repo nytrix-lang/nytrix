@@ -320,7 +320,8 @@ static int64_t dce_effective_pred_label(const nyr_func_t *f,
   return cfg->block_label[pred];
 }
 
-bool nyr_dce(nyr_func_t *f) {
+bool nyr_dce_with_changes(nyr_func_t *f, bool *changed) {
+  *changed = false;
   if (!f || f->next_value <= 0)
     return true;
   size_t nv = (size_t)f->next_value;
@@ -356,6 +357,12 @@ bool nyr_dce(nyr_func_t *f) {
    */
   bool needs_reachability =
       has_phi || has_control_flow || return_with_live_tail;
+  bool pruned_phis = false;
+  /*
+   * PHI repair is not yet a change-reporting API. Conservatively invalidate
+   * whenever it could modify a PHI or convert it to a COPY.
+   */
+  *changed = has_phi;
   if (needs_reachability) {
     nyr_cfg_t cfg = {0};
     if (!nyr_cfg_build_topology(f, &cfg)) {
@@ -375,6 +382,7 @@ bool nyr_dce(nyr_func_t *f) {
     for (size_t b = 0; b < cfg.block_count; ++b)
       has_dead_blocks |= !cfg.reachable[b];
     if (has_dead_blocks) {
+      *changed = true;
       /*
        * Filter PHIs before erasing terminators: turning dead branches into
        * fallthrough would otherwise invent predecessors of live joins.
@@ -411,6 +419,21 @@ bool nyr_dce(nyr_func_t *f) {
           (void)nyr_erase_instruction(f, inst);
       }
     }
+    /*
+     * With no block removal the CFG is still current, including all PHI
+     * predecessor edges. Prune using it rather than rebuilding topology.
+     */
+    if (!has_dead_blocks) {
+      bool ok = nyr_prune_phis_with_cfg(f, &cfg);
+      if (!ok) {
+        nyr_cfg_free(&cfg);
+        if (nv > 256)
+          free(used);
+        free(work);
+        return false;
+      }
+      pruned_phis = true;
+    }
     nyr_cfg_free(&cfg);
     /*
      * Most optimization rounds have already reachable CFGs. Avoid repeatedly
@@ -423,7 +446,7 @@ bool nyr_dce(nyr_func_t *f) {
       return false;
     }
   }
-  if (!nyr_prune_phis(f)) {
+  if (!pruned_phis && !nyr_prune_phis(f)) {
     if (nv > 256)
       free(used);
     free(work);
@@ -583,8 +606,10 @@ bool nyr_dce(nyr_func_t *f) {
         in->op == NYIR_BR_IF || in->op == NYIR_BR_INDIRECT;
     if (in->op == NYIR_LABEL)
       side_effect = DCE_LABEL_REFERENCED(in->imm);
-    if (!side_effect && !(in->dst >= 0 && used[in->dst]))
+    if (!side_effect && !(in->dst >= 0 && used[in->dst])) {
+      *changed = true;
       (void)nyr_erase_instruction(f, i - 1);
+    }
   }
   dce_label_index_free(&labels);
   free(defs);
@@ -593,4 +618,9 @@ bool nyr_dce(nyr_func_t *f) {
   free(work);
 #undef DCE_LABEL_REFERENCED
   return true;
+}
+
+bool nyr_dce(nyr_func_t *f) {
+  bool changed;
+  return nyr_dce_with_changes(f, &changed);
 }

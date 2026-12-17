@@ -36,8 +36,8 @@ int main(void) {
       0xc4, 0xe1, 0x75, 0x55, 0xc2,       /* vandnpd ymm0,ymm1,ymm2 */
       0xc4, 0xe1, 0x75, 0x56, 0xc2,       /* vorpd ymm0,ymm1,ymm2 */
       0xc4, 0xe1, 0x75, 0x57, 0xc2,       /* vxorpd ymm0,ymm1,ymm2 */
-      0xc4, 0xe1, 0x7d, 0x73, 0xd5, 0x3f, /* vpsrlq ymm5,ymm5,63 */
-      0xc4, 0xe1, 0x7d, 0x72, 0xe2, 0x01, /* vpsrad ymm2,ymm2,1 */
+      0xc4, 0xe1, 0x55, 0x73, 0xd5, 0x3f, /* vpsrlq ymm5,ymm5,63 */
+      0xc4, 0xe1, 0x6d, 0x72, 0xe2, 0x01, /* vpsrad ymm2,ymm2,1 */
       0xc4, 0xe1, 0x05, 0x76, 0xff,       /* vpcmpeqd ymm7,ymm15,ymm7 */
   };
   const char *listing =
@@ -67,8 +67,8 @@ int main(void) {
       !strstr(listing, "4218\tvandnpd\tymm0, ymm1, ymm2\t5\t") ||
       !strstr(listing, "4223\tvorpd\tymm0, ymm1, ymm2\t5\t") ||
       !strstr(listing, "4228\tvxorpd\tymm0, ymm1, ymm2\t5\t") ||
-      !strstr(listing, "4233\tvpsrlq\tymm5, 0x3f\t6\t") ||
-      !strstr(listing, "4239\tvpsrad\tymm2, 0x1\t6\t") ||
+      !strstr(listing, "4233\tvpsrlq\tymm5, ymm5, 0x3f\t6\t") ||
+      !strstr(listing, "4239\tvpsrad\tymm2, ymm2, 0x1\t6\t") ||
       !strstr(listing, "4245\tvpcmpeqd\tymm7, ymm15, ymm7\t5\t") ||
       strstr(listing, "\tunsupported\t")) {
     fprintf(stderr, "[x64-disasm-vex] encoded VEX listing mismatch:\n%s",
@@ -94,6 +94,54 @@ int main(void) {
       strstr(listing, "\tunsupported\t")) {
     fprintf(stderr, "[x64-disasm-vex] FMA213 memory decode mismatch:\n%s",
             listing);
+    return 1;
+  }
+  static const unsigned char packed_integer[] = {
+      0xc4, 0xc1, 0x05, 0x73, 0xd0, 0x20, /* vpsrlq ymm15,ymm8,32 */
+      0xc5, 0x25, 0x73, 0xf1, 0x07,       /* vpsllq ymm11,ymm1,7 */
+      0xc4, 0x42, 0x15, 0x28, 0xd8,       /* vpmuldq ymm11,ymm13,ymm8 */
+      0xc4, 0x42, 0x15, 0x40, 0xd8,       /* vpmulld ymm11,ymm13,ymm8 */
+      0xc4, 0x42, 0x15, 0x00, 0xd8,       /* vpshufb ymm11,ymm13,ymm8 */
+      0xc4, 0x41, 0x05, 0xfc, 0xfe,       /* vpaddb ymm15,ymm15,ymm14 */
+      0xc4, 0x41, 0x05, 0xf6, 0xde,       /* vpsadbw ymm11,ymm15,ymm14 */
+  };
+  listing = nyr_internal_x64_disasm(packed_integer, sizeof(packed_integer), 0);
+  if (!strstr(listing, "0\tvpsrlq\tymm15, ymm8, 0x20\t6\t") ||
+      !strstr(listing, "6\tvpsllq\tymm11, ymm1, 0x7\t5\t") ||
+      !strstr(listing, "11\tvpmuldq\tymm11, ymm13, ymm8\t5\t") ||
+      !strstr(listing, "16\tvpmulld\tymm11, ymm13, ymm8\t5\t") ||
+      !strstr(listing, "21\tvpshufb\tymm11, ymm13, ymm8\t5\t") ||
+      !strstr(listing, "26\tvpaddb\tymm15, ymm15, ymm14\t5\t") ||
+      !strstr(listing, "31\tvpsadbw\tymm11, ymm15, ymm14\t5\t") ||
+      strstr(listing, "\tunsupported\t") || strstr(listing, "vex-unknown")) {
+    fprintf(stderr, "[x64-disasm-vex] packed integer mismatch:\n%s", listing);
+    return 1;
+  }
+  /*
+   * Independently assembled register and memory forms from the benchmark
+   * audit. Include the VEX2 conversion and both VPBROADCASTQ W encodings.
+   */
+  static const unsigned char audit_forms[] = {
+      0xc4, 0x42, 0x7d, 0x17, 0xdb,
+      0xc4, 0x42, 0x79, 0x17, 0x4c, 0x24, 0x20,
+      0xc4, 0x41, 0x7e, 0xe6, 0xce,
+      0xc4, 0xc1, 0x7a, 0xe6, 0x55, 0xf8,
+      0xc5, 0xfe, 0xe6, 0x50, 0x10,
+      0xc4, 0x42, 0x7d, 0x59, 0xf6,
+      0xc4, 0xc2, 0x79, 0x59, 0x5c, 0x24, 0x08,
+      0xc4, 0xe2, 0x7d, 0x18, 0x48, 0x04,
+  };
+  listing = nyr_internal_x64_disasm(audit_forms, sizeof(audit_forms), 0);
+  if (!strstr(listing, "0\tvptest\tymm11, ymm11\t5\t") ||
+      !strstr(listing, "5\tvptest\txmm9, xmmword ptr [r12+32]\t7\t") ||
+      !strstr(listing, "12\tvcvtdq2pd\tymm9, xmm14\t5\t") ||
+      !strstr(listing, "17\tvcvtdq2pd\txmm2, qword ptr [r13-8]\t6\t") ||
+      !strstr(listing, "23\tvcvtdq2pd\tymm2, xmmword ptr [rax+16]\t5\t") ||
+      !strstr(listing, "28\tvpbroadcastq\tymm14, xmm14\t5\t") ||
+      !strstr(listing, "33\tvpbroadcastq\txmm3, qword ptr [r12+8]\t7\t") ||
+      !strstr(listing, "40\tvbroadcastss\tymm1, dword ptr [rax+4]\t6\t") ||
+      strstr(listing, "unsupported") || strstr(listing, "vex-unknown")) {
+    fprintf(stderr, "[x64-disasm-vex] audit opcode mismatch:\n%s", listing);
     return 1;
   }
   static const unsigned char scalar_shuffle_forms[] = {

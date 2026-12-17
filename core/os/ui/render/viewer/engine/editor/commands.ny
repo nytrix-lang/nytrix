@@ -20,7 +20,7 @@ def list sections=["File","Edit","Render","Scene","View","Physics","Debug"]
 def list rows=[
    [0,"Save camera copy","camera save","Ctrl+S",key.KEY_S,true],
    [0,"Museum","load "+cli.museum_path,"",0,false],
-   [0,"Motion Lab only","museum motion","",0,false],
+   [0,"Museum · Motion Lab","museum motion","",0,false],
    [0,"Search assets","assets","Ctrl+K",key.KEY_K,true],
    [0,"Browse files","files","Ctrl+O",key.KEY_O,true],
    [1,"Edit mesh","mesh","",0,false],
@@ -34,6 +34,7 @@ def list rows=[
    [2,"Normals","shading normals","",0,false],
    [2,"Roughness / metallic","shading mr","",0,false],
    [2,"Ambient occlusion","shading ao","",0,false],
+   [2,"Indirect light","shading gi","",0,false],
    [3,"Toggle snapping","snap","G",key.KEY_G,false],
    [3,"Place on floor","ground","",0,false],
    [3,"Select","select","Q",key.KEY_Q,false],
@@ -78,7 +79,7 @@ fn hotkey(int code,bool ctrl,bool editor,bool selected,int cameras) str {
    ""
 }
 
-fn _section(dict state,list names,int index,int section) str {
+fn _section(dict state,list names,int index,int section,bool mesh,bool snap) str {
    mut chosen=""
    mut i=0
    for row in rows {
@@ -86,11 +87,16 @@ fn _section(dict state,list names,int index,int section) str {
          def cmd=to_str(row.get(2))
          def enabled=cmd=="drawer console" || cmd=="drawer profiler" || cmd=="assets" || (section==0 && cmd!="camera save") || (state.contains("gltf_data") &&
             ((cmd!="map" && cmd!="camera next" && cmd!="camera prev") || names.len>0) &&
+            (cmd!="undo" || state.get("undo",[]).len>0) &&
+            (cmd!="redo" || state.get("redo",[]).len>0) &&
             (cmd!="physics ragdoll" || int(state.get("skin_count",0))>0) &&
             (cmd!="physics drive" || state.get("physics",{}).get("ragdoll",false)) &&
             ((cmd!="physics react" && cmd!="physics nudge") || state.get("physics",{}).get("has_torso",false)) &&
             (cmd!="physics replay" || state.get("physics",{}).get("tape",0)))
-         if gui.menu_item("action_"+to_str(i),row.get(1),row.get(3),false,enabled) { chosen=cmd }
+         def save_mesh=cmd=="camera save" && mesh
+         def label=save_mesh ? "Save mesh copy" : row.get(1)
+         def checked=(cmd=="snap" && snap) || (cmd=="physics toggle" && state.get("physics",{}).get("playing",false))
+         if gui.menu_item("action_"+to_str(i),label,row.get(3),checked,enabled) { chosen=save_mesh ? "save_mesh" : cmd }
       }
       i+=1
    }
@@ -108,7 +114,7 @@ def dict tool_style={"round":true}
 
 fn _tool(str id,str icon,str label,str hint,f64 width,bool active=false) bool {
    def sprite=icons.icon_sprite(icon)
-   def clicked=gui.icon_button(id,sprite,label,width*gui.scale(),28.0*gui.scale(),active,tool_style)
+   def clicked=gui.icon_button(id,sprite,label,width*gui.scale(),28.0*gui.scale(),active,tool_style,hint)
    gui.tooltip(hint)
    clicked
 }
@@ -117,47 +123,67 @@ fn draw(dict state,list names,int index,f64 width,bool mesh=false,int mode=0,boo
    if !gui.begin_menu_bar() { return "" }
    mut chosen=""
    mut section=0
-   ;; Keep the frequently used menus directly reachable on small docks.
-   def available=gui.remaining_w()/gui.scale()
-   def direct=available>=475.0 ? 7 : available>=300.0 ? 4 : available>=170.0 ? 2 : 0
+   ;; Use the same font and padding as the submitted controls. Reserve More
+   ;; only if the entire bar cannot fit, including at fractional scales.
+   def scale=gui.scale()
+   def available=min(gui.remaining_w(),width*scale)
+   mut used=0.0
+   mut direct=0
+   def more=gui.menu_label_width("More")
+   for label in sections {
+      used+=gui.menu_label_width(label)
+      if used+more<=available { direct+=1 }
+   }
+   if used<=available { direct=sections.len }
    for label in sections {
       if section==direct && !gui.begin_menu("studio",direct==0 ? "Studio" : "More") { break }
       if gui.begin_menu("studio_"+label,label) {
-         def action=_section(state,names,index,section)
+         def action=_section(state,names,index,section,mesh,snap)
          if action.len>0 { chosen=action }
          gui.end_menu()
       }
       section+=1
    }
-   if direct<7 && section==7 { gui.end_menu() }
+   if direct<sections.len && section==sections.len { gui.end_menu() }
    gui.end_menu_bar()
-   if state.contains("gltf_data") && width>=244.0 {
+   ;; Budget full groups in rounded physical pixels. An overflowing same_line
+   ;; would wrap below the fixed-height Studio bar and hide the last tools.
+   def gap=float(int(3.0*scale+0.5))
+   def unit=float(int(32.0*scale+0.5))
+   def transport=4.0*unit+gap*2.0+float(int(10.0*scale+0.5))
+   if state.contains("gltf_data") && available>=transport {
+      def transform=4.0*unit+gap*2.0+float(int(16.0*scale+0.5))+float(int(8.0*scale+0.5))
+      def tools=available>=transport+transform
+      def camera=2.0*float(int(30.0*scale+0.5))+float(int(9.0*scale+0.5))+float(int(2.0*scale+0.5))
+      def compact=transport+(tools ? transform : 0.0)
+      def shots=names.len>0 && (width<1320.0 || index<0) && available>=compact+camera
+      def spare=available-compact-(shots ? camera : 0.0)
+      def extra=4.0*(float(int(86.0*scale+0.5))-unit)
       def running=state.get("physics",{}).get("playing",false)
-      def full=width>=440.0
-      def medium=width>=330.0
-      if _tool("sim_toggle",running ? "pause" : "play",medium ? (running ? "Pause" : "Play") : "","Play or pause physics   Space",medium ? 86.0 : 32.0,running) { chosen="physics toggle" }
-      gui.same_line(3.0)
+      def full=spare>=extra
+      if _tool("sim_toggle",running ? "pause" : "play",full ? (running ? "Pause" : "Play") : "","Play or pause physics   Space",full ? 86.0 : 32.0,running) { chosen="physics toggle" }
+      gui.same_line(3.0*scale)
       if _tool("sim_step","sim_step",full ? "Step" : "","Advance one physics tick   .",full ? 86.0 : 32.0) { chosen="physics step" }
-      gui.same_line(3.0)
+      gui.same_line(3.0*scale)
       def session=state.get("physics",{}).get("edit_world",0)
       if _tool("sim_reset","sim_reset",full ? (session ? "Stop" : "Reset") : "",session ? "Stop and restore edit state" : "Reset simulation and rigid edits",full ? 86.0 : 32.0) { chosen=session ? "physics stop" : "physics reset" }
-      if names.len>0 && width>=390.0 && width<1320.0 {
-         gui.same_line(9.0)
+      if shots {
+         gui.same_line(9.0*scale)
          if _tool("shot_prev","shot_prev","","Previous camera",30.0) { chosen="camera prev" }
-         gui.same_line(2.0)
+         gui.same_line(2.0*scale)
          if _tool("shot_next","shot_next","","Next camera",30.0) { chosen="camera next" }
       }
-      gui.same_line(10.0)
-      if _tool("shot_save","save",medium ? "Save" : "",mesh ? "Save mesh copy   Ctrl+S" : "Save camera copy   Ctrl+S",medium ? 86.0 : 32.0) { chosen=mesh ? "save_mesh" : "camera save" }
-      if width>=600.0 {
-         def labels=width>=820.0
-         gui.same_line(16.0)
+      gui.same_line(10.0*scale)
+      if _tool("shot_save","save",full ? "Save" : "",mesh ? "Save mesh copy   Ctrl+S" : "Save camera copy   Ctrl+S",full ? 86.0 : 32.0) { chosen=mesh ? "save_mesh" : "camera save" }
+      if tools {
+         def labels=spare>=extra*2.0+2.0*scale+2.0
+         gui.same_line(16.0*scale)
          if _tool("bar_move","tool_move",labels ? "Move" : "","Translate the selection",labels ? 86.0 : 32.0,mode==0) { chosen="gizmo move" }
-         gui.same_line(3.0)
+         gui.same_line(3.0*scale)
          if _tool("bar_rotate","tool_rotate",labels ? "Rotate" : "","Rotate the selection",labels ? 92.0 : 32.0,mode==1) { chosen="gizmo rotate" }
-         gui.same_line(3.0)
+         gui.same_line(3.0*scale)
          if _tool("bar_scale","tool_scale",labels ? "Scale" : "","Scale the selection",labels ? 86.0 : 32.0,mode==2) { chosen="gizmo scale" }
-         gui.same_line(8.0)
+         gui.same_line(8.0*scale)
          if _tool("bar_snap","tool_snap",labels ? "Snap" : "","Snap to increments",labels ? 82.0 : 32.0,snap) { chosen="snap" }
       }
    }

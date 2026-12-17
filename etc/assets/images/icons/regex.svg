@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
   <title>Regex</title>
   <desc>Regular expression pattern matching.</desc>
-  <path fill="#3b82f6" d="M5 14.5A2.2 2.2 0 1 0 5 18.9A2.2 2.2 0 1 0 5 14.5Z"/>
-  <path fill="#3b82f6" d="M15.5 5.5A1.3 1.3 0 0 1 16.8 6.8V17.2A1.3 1.3 0 0 1 14.2 17.2V6.8A1.3 1.3 0 0 1 15.5 5.5Z"/>
-  <path fill="#3b82f6" transform="rotate(60 15.5 12)" d="M15.5 5.5A1.3 1.3 0 0 1 16.8 6.8V17.2A1.3 1.3 0 0 1 14.2 17.2V6.8A1.3 1.3 0 0 1 15.5 5.5Z"/>
-  <path fill="#3b82f6" transform="rotate(120 15.5 12)" d="M15.5 5.5A1.3 1.3 0 0 1 16.8 6.8V17.2A1.3 1.3 0 0 1 14.2 17.2V6.8A1.3 1.3 0 0 1 15.5 5.5Z"/>
+  <path fill="currentColor" d="M5 14.5A2.2 2.2 0 1 0 5 18.9A2.2 2.2 0 1 0 5 14.5Z"/>
+  <path fill="currentColor" d="M15.5 5.5A1.3 1.3 0 0 1 16.8 6.8V17.2A1.3 1.3 0 0 1 14.2 17.2V6.8A1.3 1.3 0 0 1 15.5 5.5Z"/>
+  <path fill="currentColor" transform="rotate(60 15.5 12)" d="M15.5 5.5A1.3 1.3 0 0 1 16.8 6.8V17.2A1.3 1.3 0 0 1 14.2 17.2V6.8A1.3 1.3 0 0 1 15.5 5.5Z"/>
+  <path fill="currentColor" transform="rotate(120 15.5 12)" d="M15.5 5.5A1.3 1.3 0 0 1 16.8 6.8V17.2A1.3 1.3 0 0 1 14.2 17.2V6.8A1.3 1.3 0 0 1 15.5 5.5Z"/>
 </svg>

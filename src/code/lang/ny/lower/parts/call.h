@@ -7253,6 +7253,33 @@ ordinary_call:
                ? -1
                : nyr_emit_runtime_call(b, allocator, capacity, -1, -1, 1, 0);
   }
+  /* A sequence passed through an any formal must use the same set ABI as
+   * a statically typed sequence. The source wrapper is the non-native
+   * fallback; native lowering must not reconstruct its slots in Ny code. */
+  const char *set_helper = name;
+  if (e->semantic.canonical_callee_stmt &&
+      ny_is_stdlib_tok(e->semantic.canonical_callee_stmt->tok) &&
+      e->semantic.canonical_callee &&
+      strncmp(e->semantic.canonical_callee, "core.set.", 9) == 0)
+    set_helper = e->semantic.canonical_callee;
+  if (set_helper && strcmp(set_helper, "core.set._set_from_sequence") == 0 &&
+      e->as.call.args.len == 1 && !e->as.call.args.data[0].name) {
+    int sequence = nyr_lower_expr(b, e->as.call.args.data[0].val);
+    return sequence < 0 ? -1
+                        : nyr_emit_runtime_call(b, "rt_set_from_sequence",
+                                                sequence, -1, -1, 1,
+                                                NYIR_SCALAR_OBJECT);
+  }
+  if (set_helper && strcmp(set_helper, "core.set._set_contains") == 0 &&
+      e->as.call.args.len == 2 && !e->as.call.args.data[0].name &&
+      !e->as.call.args.data[1].name) {
+    int receiver = nyr_lower_expr(b, e->as.call.args.data[0].val);
+    int key = nyr_lower_expr(b, e->as.call.args.data[1].val);
+    return receiver < 0 || key < 0
+               ? -1
+               : nyr_emit_runtime_call(b, "rt_set_contains_raw", receiver,
+                                       key, -1, 2, 0);
+  }
   /* `set()` / `set(int capacity)` allocates an empty set directly.  Any
    * other single argument (a list or tuple literal, a variable) is the
    * set-from-collection constructor and must fall through to the standard

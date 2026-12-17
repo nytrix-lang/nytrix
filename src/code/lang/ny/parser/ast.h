@@ -131,46 +131,46 @@ typedef enum ny_sem_call_kind_t {
 } ny_sem_call_kind_t;
 
 typedef struct ny_expr_semantic_t {
-  ny_sem_rep_t rep;
   /* Canonical type-pipeline type for read-only semantic artifacts. Kept
    * separate from resolved_type_name, which backend selection interprets. */
   const char *hm_type_name;
   /* Exact source type inferred for cases where the representation alone is
    * insufficient (notably module-scoped overloaded operators). */
   const char *resolved_type_name;
-  ny_sem_ownership_t ownership;
-  uint32_t alias_class; /* zero means conservative/unknown */
-  bool mutable_value;
-  /* Set only by the strict ownership checker for a direct exclusive borrow
-   * whose source remains inaccessible for the borrow's lexical lifetime. */
-  bool exclusive_borrow_proven;
-  bool resolved;
-  bool requires_proven_by_caller; /* shared semantic proof of caller contract */
-  bool decreases_proven_by_caller; /* checked signed-i64 descent at this edge */
   struct expr_t *requires_obligation;
   struct expr_t *requires_premise;
-  bool requires_obligation_checked;
-  bool requires_obligation_proved;
   struct expr_t *decreases_descent_obligation;
   struct expr_t *decreases_lower_bound_obligation;
-  bool decreases_obligation_checked;
-  bool decreases_obligation_proved;
-  bool decreases_obligation_structural;
-  /* Final trusted effect analysis for this call expression. */
-  uint32_t call_effect_mask;
-  bool call_effect_known;
-  bool call_effect_resolved;
   const char *call_custom_effect_row;
-  bool call_custom_effect_row_known;
-  uint32_t expression_effect_mask;
-  bool expression_effect_known;
-  bool expression_effect_resolved;
   const char *expression_custom_effect_row;
-  bool expression_custom_effect_row_known;
-  bool requires_check_custom_operator; /* contract uses overloaded arithmetic */
-  ny_sem_call_kind_t member_call_kind;
   const char *canonical_callee;
   stmt_t *canonical_callee_stmt;
+  ny_sem_rep_t rep;
+  ny_sem_ownership_t ownership;
+  uint32_t alias_class; /* zero means conservative/unknown */
+  ny_sem_call_kind_t member_call_kind;
+  /* Final trusted effect analysis for this call expression. */
+  uint32_t call_effect_mask;
+  uint32_t expression_effect_mask;
+  uint32_t mutable_value : 1;
+  /* Set only by the strict ownership checker for a direct exclusive borrow
+   * whose source remains inaccessible for the borrow's lexical lifetime. */
+  uint32_t exclusive_borrow_proven : 1;
+  uint32_t resolved : 1;
+  uint32_t requires_proven_by_caller : 1; /* shared semantic proof of caller contract */
+  uint32_t decreases_proven_by_caller : 1; /* checked signed-i64 descent at this edge */
+  uint32_t requires_obligation_checked : 1;
+  uint32_t requires_obligation_proved : 1;
+  uint32_t decreases_obligation_checked : 1;
+  uint32_t decreases_obligation_proved : 1;
+  uint32_t decreases_obligation_structural : 1;
+  uint32_t call_effect_known : 1;
+  uint32_t call_effect_resolved : 1;
+  uint32_t call_custom_effect_row_known : 1;
+  uint32_t expression_effect_known : 1;
+  uint32_t expression_effect_resolved : 1;
+  uint32_t expression_custom_effect_row_known : 1;
+  uint32_t requires_check_custom_operator : 1; /* contract uses overloaded arithmetic */
 } ny_expr_semantic_t;
 
 typedef enum fstring_part_kind_t {

@@ -25,7 +25,6 @@ module core(bool, init_str, load8, load16, load32, load64, load32_h, load64_h, l
 use core.primitives
 use core.reflect as core_ref
 use core.dict
-use core.set
 use core.set as core_set
 use core.mem as core_mem
 use core.error as error
@@ -211,17 +210,8 @@ fn set(any obj=8, any key=nil, any val=nil) any {
    "Creates an empty/capacity set with set()/set(cap), a set from a list with
    set(list), or stores val with obj.set(key, val)."
    if key == nil && val == nil {
-      if is_int(obj) { return new_set(obj) }
-      if is_list(obj) || is_tuple(obj) {
-         def int capacity = obj.len * 2 + 8
-         mut s = new_set(capacity)
-         mut i = 0
-         while i < obj.len {
-            s = _set_add(s, obj[i])
-            i += 1
-         }
-         return s
-      }
+      if is_int(obj) { return core_set.new_set(obj) }
+      if is_list(obj) || is_tuple(obj) { return core_set._set_from_sequence(obj) }
       if is_set(obj) { return obj }
    }
    core_ref.set(obj, key, val)
@@ -1530,7 +1520,7 @@ impl any {
    fn put(any self, any key, any val) any { return core_ref.set(self, key, val) }
    @inline
    fn add(any self, any val) any {
-      if is_set(self) { return _set_add(self, val) }
+      if is_set(self) { return core_set._set_add(self, val) }
       if is_list(self) { return core_ref.append(self, val) }
       return core_ref.add(self, val)
    }
@@ -1591,7 +1581,7 @@ impl any {
    @inline
    fn clear(any self) any {
       if is_dict(self) { return dict_clear(self) }
-      if is_set(self) { return _set_clear(self) }
+      if is_set(self) { return core_set._set_clear(self) }
       if is_list(self) {
          __list_set_len_raw(self, 0)
          return self
@@ -1791,19 +1781,19 @@ impl set {
    @inline
    @returns_owned
    @consumes(self)
-   fn add(set self, any key) set { return _set_add(self, key) }
+   fn add(set self, any key) set { return core_set._set_add(self, key) }
    @inline
-   fn sub(set self, any key) set { return _set_remove(self, key) }
+   fn sub(set self, any key) set { return core_set._set_remove(self, key) }
    @inline
    fn remove(set self, any key) set { return core_set.sub(self, key) }
    @inline
    fn delete(set self, any key) set { return core_set.sub(self, key) }
    @inline
-   fn contains(set self, any key) bool { return _set_contains(self, key) }
+   fn contains(set self, any key) bool { return core_set._set_contains(self, key) }
    @inline
-   fn clear(set self) set { return _set_clear(self) }
+   fn clear(set self) set { return core_set._set_clear(self) }
    @inline
-   fn values(set self) list { return _set_values(self) }
+   fn values(set self) list { return core_set._set_values(self) }
 }
 
 impl bytes {
@@ -2037,7 +2027,7 @@ fn clear(any x) any {
       return x
    }
    if is_dict(x) { return dict_clear(x) }
-   if is_set(x) { return _set_clear(x) }
+   if is_set(x) { return core_set._set_clear(x) }
    if is_str(x) { return "" }
    if is_tuple(x) { return _empty_tuple() }
    x
@@ -2046,7 +2036,7 @@ fn clear(any x) any {
 fn add(any a, any b) any {
    "Generic addition for primitives and objects.
    Also appends to lists and inserts into sets."
-   if is_set(a) { return _set_add(a, b) }
+   if is_set(a) { return core_set._set_add(a, b) }
    if is_list(a) && !(is_list(b) || is_tuple(b)) { return a.append(b) }
    if __is_int(a) && __is_int(b) { return __add(a, b) }
    core_ref.add(a, b)
@@ -2055,7 +2045,7 @@ fn add(any a, any b) any {
 fn sub(any a, any b) any {
    "Generic subtraction for primitives and objects.
    Also removes `b` from sets."
-   if is_set(a) { return _set_remove(a, b) }
+   if is_set(a) { return core_set._set_remove(a, b) }
    if __is_int(a) && __is_int(b) { return __sub(a, b) }
    core_ref.sub(a, b)
 }

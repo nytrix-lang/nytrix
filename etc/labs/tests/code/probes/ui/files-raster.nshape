@@ -15,7 +15,7 @@ use core.math.parse.img.png as png
 use core.math.parse.img.jpeg as jpeg
 use core.checksum as checksum
 def icons = "etc/assets/images/icons/"
-for pair in [["alert",2638918886],["search",1040795797],["folder",2187423510],["refresh",544155]] {
+for pair in [["alert",3957085823],["search",2539831763],["folder",2766873823],["refresh",3883567816]] {
    def img = svg.load_path(icons + pair[0] + ".svg", 32)
    assert(checksum.crc32(img.get("data")) == pair[1], "small icon coverage " + pair[0])
 }

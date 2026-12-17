@@ -8196,10 +8196,10 @@ static int ny_test_dispatch_subcmd(int argc, char **argv) {
   return -1;
 }
 
-/* -------------------------------------------------------------------------
+/*
  * In-suite dev checks. These used to live as scripts under etc/tools; the
  * suite owns them now so one binary covers bench, gate and layout checks.
- * ---------------------------------------------------------------------- */
+ */
 
 static unsigned long long bench_field_between(const char *start,
                                               const char *end,
@@ -8400,8 +8400,10 @@ static int bench_gate_main(int argc, char **argv) {
     fprintf(stderr, "usage: ny-test bench-gate BASELINE.json CANDIDATE.json\n");
     return 2;
   }
-  /* only fields bench-compare knows; the old shell gate named ny_vectorized,
-   * which compare rejects, so it failed on every run regardless of the code */
+  /*
+   * only fields bench-compare knows; the old shell gate named ny_vectorized,
+   * which compare rejects, so it failed on every run regardless of the code
+   */
   static const char *metrics[] = {"ny_spills", "ny_reloads", "ny_code_bytes",
                                  "ny_vectorized"};
   static const char *pcts[] = {"2", "2", "2", "0"};
@@ -8584,7 +8586,9 @@ static int bench_capture_matrix_main(int argc, char **argv) {
   const char *settle = getenv("NY_SETTLE");
   if (!settle || !*settle)
     settle = "4";
-  /* the child inherits these, so no shell quoting is needed for theme names */
+  /*
+   * the child inherits these, so no shell quoting is needed for theme names
+   */
   ny_setenv("NY_UI_RENDER_BACKEND", "vk", 1);
   ny_setenv("NYTRIX_VK_ALLOW_HEADLESS", "1", 1);
   ny_setenv("NY_UI_BACKEND", "none", 1);
@@ -9057,7 +9061,7 @@ int ny_test_main(int argc, char **argv) {
     else if (!strcmp(a, "--bench-show-asm"))
       bench_show_asm = 1;
     else if (!strcmp(a, "--no-bench-show-asm") ||
-             !strcmp(a, "--bench-no-show-asm")) {
+             !strcmp(a, "--bench-no-show-asm") || !strcmp(a, "--no-asm")) {
       bench_show_asm = 0;
       ny_setenv("NYTRIX_BENCH_NO_ASM", "1", 1);
     } else if (!strcmp(a, "--bench-ny-verbose")) {
@@ -12626,7 +12630,9 @@ static void bench_print_mixed_disassembly(const char *mixed) {
 static char *bench_diag_capture(const char *bin, const char *opt_level,
                                 const char *tier, const char *engine,
                                 const char *target, char *const extra[],
-                                const char *ny_path) {
+                                const char *ny_path, int *status) {
+  if (status)
+    *status = -1;
   char *argv[40];
   int k = bench_ny_argv(argv, bin, opt_level, tier, engine, target);
   /*
@@ -12648,7 +12654,8 @@ static char *bench_diag_capture(const char *bin, const char *opt_level,
   int rc = bench_run_capture(argv, NY_BENCH_TIMEOUT_SEC, tmp);
   char *out = read_whole_file(tmp);
   remove(tmp);
-  (void)rc;
+  if (status)
+    *status = rc;
   return out;
 }
 
@@ -12755,24 +12762,11 @@ static const char *bench_mnemonic_color(const char *m, size_t len) {
   return "\033[1;37m";
 }
 
-static void bench_print_native_disassembly(const char *disasm) {
+static void bench_print_native_disassembly_full(const char *disasm) {
   if (!disasm || !*disasm)
     return;
   int color = nyt_color_enabled();
   const char *p = disasm;
-
-  while (*p) {
-    const char *eol = strchr(p, '\n');
-    size_t len = eol ? (size_t)(eol + 1 - p) : strlen(p);
-    if (len > 0 && strstr(p, "file format") == NULL &&
-        strstr(p, "Disassembly of section") == NULL && *p != '\n' &&
-        *p != '\r') {
-      break;
-    }
-    p += len;
-  }
-
-  int consecutive_nops = 0;
 
   while (*p) {
     const char *eol = strchr(p, '\n');
@@ -12788,7 +12782,6 @@ static void bench_print_native_disassembly(const char *disasm) {
 
     if (p[0] == '<' ||
         (len > 1 && p[0] != ' ' && p[0] != '\t' && p[len - 1] == ':')) {
-      consecutive_nops = 0;
       if (color)
         printf("%s%.*s%s\n", "\033[1;32m", (int)len, p, "\033[0m");
       else
@@ -12799,7 +12792,6 @@ static void bench_print_native_disassembly(const char *disasm) {
 
     const char *sym_start = (const char *)memchr(p, '<', len);
     if (sym_start && sym_start > p && p[len - 1] == ':') {
-      consecutive_nops = 0;
       if (color)
         printf("%s%.*s%s\n", "\033[1;32m", (int)len, p, "\033[0m");
       else
@@ -12825,23 +12817,6 @@ static void bench_print_native_disassembly(const char *disasm) {
     while (after_colon < end && (*after_colon == ' ' || *after_colon == '\t'))
       after_colon++;
 
-    if (bench_line_contains(after_colon, (size_t)(end - after_colon), "nop") ||
-        bench_line_contains(after_colon, (size_t)(end - after_colon), "int3")) {
-      consecutive_nops++;
-      if (consecutive_nops == 3) {
-        if (color)
-          printf("         \033[90m... [padding collapsed]\033[0m\n");
-        else
-          printf("         ... [padding collapsed]\n");
-      }
-      if (consecutive_nops >= 3) {
-        p = eol ? eol + 1 : p + len;
-        continue;
-      }
-    } else {
-      consecutive_nops = 0;
-    }
-
     if (!color) {
       printf("%.*s\n", (int)len, p);
       p = eol ? eol + 1 : p + len;
@@ -12851,35 +12826,8 @@ static void bench_print_native_disassembly(const char *disasm) {
     fwrite(p, 1, (size_t)(cur - p), stdout);
     printf("\033[36m%.*s:\033[0m", (int)addr_len, cur);
 
-    const char *tab =
-        (const char *)memchr(after_colon, '\t', (size_t)(end - after_colon));
     const char *mnem_start = after_colon;
-    const char *bytes_start = NULL;
-    size_t bytes_len = 0;
-
-    if (tab) {
-      bool has_hex_bytes = false;
-      const char *t = after_colon;
-      while (t < tab) {
-        if (isxdigit((unsigned char)*t)) {
-          has_hex_bytes = true;
-          break;
-        }
-        t++;
-      }
-      if (has_hex_bytes) {
-        bytes_start = after_colon;
-        bytes_len = (size_t)(tab - after_colon);
-        mnem_start = tab + 1;
-        while (mnem_start < end && (*mnem_start == ' ' || *mnem_start == '\t'))
-          mnem_start++;
-      }
-    }
-
-    if (bytes_start && bytes_len > 0)
-      printf("  \033[90m%-18.*s\033[0m ", (int)bytes_len, bytes_start);
-    else
-      printf("  ");
+    printf("  ");
 
     const char *mnem_end = mnem_start;
     while (mnem_end < end && *mnem_end != ' ' && *mnem_end != '\t')
@@ -12956,7 +12904,142 @@ static void bench_print_native_disassembly(const char *disasm) {
   }
 }
 
+/*
+ * Keep the full listing as the default. A terminal-only budget is useful
+ * for copying many benchmarks into a bounded log; the report and oracle
+ * always consume the original, uncapped listing.
+ */
+static size_t bench_asm_line_count(const char *s) {
+  size_t n = 0;
+  while (s && *s) {
+    ++n;
+    const char *eol = strchr(s, '\n');
+    if (!eol)
+      break;
+    s = eol + 1;
+  }
+  return n;
+}
+
+static const char *bench_asm_skip_lines(const char *s, size_t n) {
+  while (*s && n--) {
+    const char *eol = strchr(s, '\n');
+    s = eol ? eol + 1 : s + strlen(s);
+  }
+  return s;
+}
+
+static void bench_print_native_disassembly(const char *disasm) {
+  if (!disasm || !*disasm)
+    return;
+  const char *env = getenv("NYTRIX_BENCH_ASM_MAX_LINES");
+  char *end = NULL;
+  unsigned long long limit = env && isdigit((unsigned char)*env)
+                                 ? strtoull(env, &end, 10) : 0;
+  if (!limit || !end || *end || limit > SIZE_MAX) {
+    bench_print_native_disassembly_full(disasm);
+    return;
+  }
+  size_t budget = (size_t)limit;
+  size_t total = bench_asm_line_count(disasm);
+  if (total <= budget) {
+    bench_print_native_disassembly_full(disasm);
+    return;
+  }
+  size_t head = budget / 2, tail = budget - head - 1;
+  const char *head_end = bench_asm_skip_lines(disasm, head);
+  const char *tail_start = bench_asm_skip_lines(disasm, total - tail);
+  size_t prefix_len = (size_t)(head_end - disasm);
+  char *prefix = malloc(prefix_len + 1);
+  if (!prefix) {
+    bench_print_native_disassembly_full(disasm);
+    return;
+  }
+  memcpy(prefix, disasm, prefix_len);
+  prefix[prefix_len] = 0;
+  bench_print_native_disassembly_full(prefix);
+  free(prefix);
+  printf("    ... [%zu of %zu assembly lines omitted; "
+         "terminal budget only, oracle uses full listing]\n",
+         total - head - tail, total);
+  bench_print_native_disassembly_full(tail_start);
+}
+
 #if defined(__linux__) || defined(__ELF__)
+static bool bench_elf_range(uint64_t off, uint64_t len, size_t size) {
+  return off <= size && len <= size - off;
+}
+
+static void bench_elf_reloc_note(char *note, size_t cap,
+                                 const unsigned char *bytes, size_t size,
+                                 const Elf64_Ehdr *eh, const Elf64_Shdr *sections,
+                                 const bool *sorted,
+                                 const Elf64_Sym *fn, uint64_t addr,
+                                 uint64_t length) {
+  size_t used = 0;
+  for (size_t i = 0; i < eh->e_shnum; ++i) {
+    const Elf64_Shdr *rs = &sections[i];
+    if (rs->sh_type != SHT_RELA || rs->sh_info != fn->st_shndx ||
+        rs->sh_link >= eh->e_shnum || rs->sh_entsize != sizeof(Elf64_Rela) ||
+        !bench_elf_range(rs->sh_offset, rs->sh_size, size))
+      continue;
+    const Elf64_Shdr *ss = &sections[rs->sh_link];
+    if (ss->sh_link >= eh->e_shnum || ss->sh_entsize != sizeof(Elf64_Sym) ||
+        !bench_elf_range(ss->sh_offset, ss->sh_size, size))
+      continue;
+    const Elf64_Shdr *st = &sections[ss->sh_link];
+    if (!bench_elf_range(st->sh_offset, st->sh_size, size))
+      continue;
+    const Elf64_Rela *rels = (const Elf64_Rela *)(bytes + rs->sh_offset);
+    const Elf64_Sym *syms = (const Elf64_Sym *)(bytes + ss->sh_offset);
+    const char *names = (const char *)(bytes + st->sh_offset);
+    size_t nr = rs->sh_size / sizeof(*rels), first = 0;
+    if (sorted && sorted[i]) {
+      /*
+       * Relocations are usually ordered by offset. Find the first one in
+       * this instruction instead of scanning the entire relocation table.
+       */
+      size_t hi = nr;
+      while (first < hi) {
+        size_t mid = first + (hi - first) / 2;
+        if (rels[mid].r_offset < addr)
+          first = mid + 1;
+        else
+          hi = mid;
+      }
+    }
+    for (size_t j = first; j < nr; ++j) {
+      const Elf64_Rela *r = &rels[j];
+      if (r->r_offset < addr || r->r_offset - addr >= length) {
+        if (sorted && sorted[i])
+          break;
+        continue;
+      }
+      size_t si = ELF64_R_SYM(r->r_info);
+      if (si >= ss->sh_size / sizeof(*syms))
+        continue;
+      uint32_t no = syms[si].st_name;
+      if (no >= st->sh_size || !memchr(names + no, 0, st->sh_size - no))
+        continue;
+      unsigned type = ELF64_R_TYPE(r->r_info);
+      const char *kind = type == R_X86_64_PLT32 ? "PLT32"
+                         : type == R_X86_64_PC32 ? "PC32"
+                         : type == R_X86_64_GOTPCREL ? "GOTPCREL"
+                         : type == R_X86_64_64 ? "64"
+                         : type == R_X86_64_32S ? "32S" : NULL;
+      int n = kind ? snprintf(note + used, cap - used,
+                              "%s%s %s%+" PRId64, used ? ", " : " ; reloc ",
+                              kind, names + no, (int64_t)r->r_addend)
+                   : snprintf(note + used, cap - used,
+                              "%stype=%u %s%+" PRId64, used ? ", " : " ; reloc ",
+                              type, names + no, (int64_t)r->r_addend);
+      if (n < 0 || (size_t)n >= cap - used)
+        return;
+      used += (size_t)n;
+    }
+  }
+}
+
 static char *bench_disasm_elf_internal(const char *obj_path,
                                        const char *shape) {
   (void)shape;
@@ -12988,8 +13071,8 @@ static char *bench_disasm_elf_internal(const char *obj_path,
   if (memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0 ||
       eh->e_ident[EI_CLASS] != ELFCLASS64 || eh->e_machine != EM_X86_64 ||
       eh->e_shentsize != sizeof(Elf64_Shdr) ||
-      eh->e_shoff + (uint64_t)eh->e_shnum * sizeof(Elf64_Shdr) >
-          (size_t)fsize) {
+      !bench_elf_range(eh->e_shoff, (uint64_t)eh->e_shnum * sizeof(Elf64_Shdr),
+                       (size_t)fsize)) {
     free(bytes);
     return NULL;
   }
@@ -13007,7 +13090,9 @@ static char *bench_disasm_elf_internal(const char *obj_path,
     return NULL;
   }
   const Elf64_Shdr *strtab_sec = &sections[sections[symtab_idx].sh_link];
-  if (strtab_sec->sh_offset + strtab_sec->sh_size > (size_t)fsize) {
+  if (!bench_elf_range(strtab_sec->sh_offset, strtab_sec->sh_size, (size_t)fsize) ||
+      !bench_elf_range(sections[symtab_idx].sh_offset,
+                       sections[symtab_idx].sh_size, (size_t)fsize)) {
     free(bytes);
     return NULL;
   }
@@ -13025,6 +13110,21 @@ static char *bench_disasm_elf_internal(const char *obj_path,
   }
   out[0] = '\0';
   size_t funcs_disassembled = 0;
+  bool *sorted = calloc(eh->e_shnum, sizeof(*sorted));
+  if (sorted)
+    for (size_t i = 0; i < eh->e_shnum; ++i) {
+      const Elf64_Shdr *rs = &sections[i];
+      if (rs->sh_type != SHT_RELA || rs->sh_entsize != sizeof(Elf64_Rela) ||
+          !bench_elf_range(rs->sh_offset, rs->sh_size, (size_t)fsize))
+        continue;
+      const Elf64_Rela *rels = (const Elf64_Rela *)(bytes + rs->sh_offset);
+      sorted[i] = true;
+      for (size_t j = 1; j < rs->sh_size / sizeof(*rels); ++j)
+        if (rels[j - 1].r_offset > rels[j].r_offset) {
+          sorted[i] = false;
+          break;
+        }
+    }
 
   for (size_t i = 0; i < sym_count; i++) {
     const Elf64_Sym *sym = &symbols[i];
@@ -13035,7 +13135,7 @@ static char *bench_disasm_elf_internal(const char *obj_path,
       continue;
     const char *name =
         (sym->st_name < strtab_sec->sh_size) ? (strtab + sym->st_name) : "";
-    if (!name || !*name)
+    if (!*name || !memchr(name, 0, strtab_sec->sh_size - sym->st_name))
       continue;
     const Elf64_Shdr *sec = &sections[sym->st_shndx];
     if (!(sec->sh_flags & SHF_EXECINSTR))
@@ -13044,7 +13144,8 @@ static char *bench_disasm_elf_internal(const char *obj_path,
         strstr(name, "ny_") == NULL) {
       continue;
     }
-    if (sec->sh_offset + sym->st_value + sym->st_size > (size_t)fsize)
+    if (!bench_elf_range(sec->sh_offset, sec->sh_size, (size_t)fsize) ||
+        !bench_elf_range(sym->st_value, sym->st_size, sec->sh_size))
       continue;
 
     const unsigned char *fn_bytes = bytes + sec->sh_offset + sym->st_value;
@@ -13052,19 +13153,29 @@ static char *bench_disasm_elf_internal(const char *obj_path,
         fn_bytes, (int64_t)sym->st_size, (int64_t)sym->st_value);
     if (!listing || !*listing || strstr(listing, "\tunsupported\t") != NULL) {
       free(out);
+      free(sorted);
       free(bytes);
       return NULL;
     }
 
     char hdr[512];
     int hn = snprintf(hdr, sizeof(hdr), "<%s>:\n", name);
+    if (hn < 0 || (size_t)hn >= sizeof(hdr)) {
+      free(out);
+      free(sorted);
+      free(bytes);
+      return NULL;
+    }
     if (out_len + (size_t)hn + 2 >= out_cap) {
       out_cap = (out_cap + (size_t)hn + 4096) * 2;
-      out = (char *)realloc(out, out_cap);
-      if (!out) {
+      char *grown = (char *)realloc(out, out_cap);
+      if (!grown) {
+        free(out);
+        free(sorted);
         free(bytes);
         return NULL;
       }
+      out = grown;
     }
     memcpy(out + out_len, hdr, (size_t)hn);
     out_len += (size_t)hn;
@@ -13074,8 +13185,12 @@ static char *bench_disasm_elf_internal(const char *obj_path,
       const char *eol = strchr(lp, '\n');
       size_t line_len = eol ? (size_t)(eol - lp) : strlen(lp);
       char line_buf[512];
-      if (line_len >= sizeof(line_buf))
-        line_len = sizeof(line_buf) - 1;
+      if (line_len >= sizeof(line_buf)) {
+        free(out);
+        free(sorted);
+        free(bytes);
+        return NULL;
+      }
       memcpy(line_buf, lp, line_len);
       line_buf[line_len] = '\0';
 
@@ -13086,24 +13201,40 @@ static char *bench_disasm_elf_internal(const char *obj_path,
         char *mnem = tab1 + 1;
         char *tab2 = strchr(mnem, '\t');
         char *ops = "";
+        uint64_t insn_len = 0;
         if (tab2) {
           *tab2 = '\0';
           ops = tab2 + 1;
           char *tab3 = strchr(ops, '\t');
-          if (tab3)
+          if (tab3) {
             *tab3 = '\0';
+            insn_len = strtoull(tab3 + 1, NULL, 10);
+          }
         }
-        long long addr = atoll(addr_str);
-        char fmt_line[1024];
-        int flen = snprintf(fmt_line, sizeof(fmt_line), "   %4llx:\t%-10s %s\n",
-                            addr, mnem, ops);
+        uint64_t addr = strtoull(addr_str, NULL, 10);
+        char note[512] = "";
+        bench_elf_reloc_note(note, sizeof(note), bytes, (size_t)fsize, eh,
+                             sections, sorted, sym, addr, insn_len);
+        char fmt_line[2048];
+        int flen = snprintf(fmt_line, sizeof(fmt_line),
+                            "   %4" PRIx64 ":\t%-12s %s%s\n",
+                            addr, mnem, ops, note);
+        if (flen < 0 || (size_t)flen >= sizeof(fmt_line)) {
+          free(out);
+          free(sorted);
+          free(bytes);
+          return NULL;
+        }
         if (out_len + (size_t)flen + 2 >= out_cap) {
           out_cap = (out_cap + (size_t)flen + 4096) * 2;
-          out = (char *)realloc(out, out_cap);
-          if (!out) {
+          char *grown = (char *)realloc(out, out_cap);
+          if (!grown) {
+            free(out);
+            free(sorted);
             free(bytes);
             return NULL;
           }
+          out = grown;
         }
         memcpy(out + out_len, fmt_line, (size_t)flen);
         out_len += (size_t)flen;
@@ -13116,6 +13247,7 @@ static char *bench_disasm_elf_internal(const char *obj_path,
     funcs_disassembled++;
   }
 
+  free(sorted);
   free(bytes);
   if (funcs_disassembled == 0) {
     free(out);
@@ -13171,8 +13303,8 @@ static size_t bench_elf_code_spans(const char *obj_path,
   if (memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0 ||
       eh->e_ident[EI_CLASS] != ELFCLASS64 || eh->e_machine != EM_X86_64 ||
       eh->e_shentsize != sizeof(Elf64_Shdr) ||
-      eh->e_shoff + (uint64_t)eh->e_shnum * sizeof(Elf64_Shdr) >
-          (size_t)fsize) {
+      !bench_elf_range(eh->e_shoff, (uint64_t)eh->e_shnum * sizeof(Elf64_Shdr),
+                       (size_t)fsize)) {
     free(bytes);
     return 0;
   }
@@ -13190,7 +13322,9 @@ static size_t bench_elf_code_spans(const char *obj_path,
     return 0;
   }
   const Elf64_Shdr *strtab_sec = &sections[sections[symtab_idx].sh_link];
-  if (strtab_sec->sh_offset + strtab_sec->sh_size > (size_t)fsize) {
+  if (!bench_elf_range(strtab_sec->sh_offset, strtab_sec->sh_size, (size_t)fsize) ||
+      !bench_elf_range(sections[symtab_idx].sh_offset,
+                       sections[symtab_idx].sh_size, (size_t)fsize)) {
     free(bytes);
     return 0;
   }
@@ -13210,7 +13344,7 @@ static size_t bench_elf_code_spans(const char *obj_path,
       continue;
     const char *name =
         (sym->st_name < strtab_sec->sh_size) ? (strtab + sym->st_name) : "";
-    if (!name || !*name)
+    if (!*name || !memchr(name, 0, strtab_sec->sh_size - sym->st_name))
       continue;
     const Elf64_Shdr *sec = &sections[sym->st_shndx];
     if (!(sec->sh_flags & SHF_EXECINSTR))
@@ -13252,29 +13386,43 @@ static size_t bench_elf_code_spans(const char *obj_path,
  * compare two disassembly listings instruction-by-instruction.
  */
 typedef struct {
-  char **items;
+  char *text;
+  uint64_t addr;
+} bench_asm_row;
+
+typedef struct {
+  bench_asm_row *items;
   size_t count;
   size_t cap;
+  bool failed;
 } bench_strlist;
 
-static void bench_sl_push(bench_strlist *sl, const char *s) {
-  if (sl->count + 1 >= sl->cap) {
-    sl->cap = sl->cap ? sl->cap * 2 : 64;
-    char **ni = (char **)realloc(sl->items, sl->cap * sizeof(char *));
-    if (!ni)
+static void bench_sl_push(bench_strlist *sl, uint64_t addr, const char *s) {
+  if (sl->failed)
+    return;
+  if (sl->count == sl->cap) {
+    size_t cap = sl->cap ? sl->cap * 2 : 64;
+    bench_asm_row *ni = realloc(sl->items, cap * sizeof(*ni));
+    if (!ni) {
+      sl->failed = true;
       return;
+    }
     sl->items = ni;
+    sl->cap = cap;
   }
-  sl->items[sl->count] = strdup(s);
-  sl->count++;
+  char *copy = strdup(s);
+  if (!copy) {
+    sl->failed = true;
+    return;
+  }
+  sl->items[sl->count++] = (bench_asm_row){copy, addr};
 }
 
 static void bench_sl_free(bench_strlist *sl) {
   for (size_t i = 0; i < sl->count; i++)
-    free(sl->items[i]);
+    free(sl->items[i].text);
   free(sl->items);
-  sl->items = NULL;
-  sl->count = sl->cap = 0;
+  *sl = (bench_strlist){0};
 }
 
 /*
@@ -13287,7 +13435,7 @@ static void bench_sl_free(bench_strlist *sl) {
 static bench_strlist bench_sl_parse_listing(const char *text,
                                             const bench_code_span *spans,
                                             size_t span_count) {
-  bench_strlist sl = {NULL, 0, 0};
+  bench_strlist sl = {0};
   if (!text)
     return sl;
   const char *p = text;
@@ -13295,8 +13443,10 @@ static bench_strlist bench_sl_parse_listing(const char *text,
     const char *eol = strchr(p, '\n');
     size_t llen = eol ? (size_t)(eol - p) : strlen(p);
     char line[1024];
-    if (llen >= sizeof(line))
-      llen = sizeof(line) - 1;
+    if (llen >= sizeof(line)) {
+      sl.failed = true;
+      goto next_line;
+    }
     memcpy(line, p, llen);
     line[llen] = '\0';
     /*
@@ -13317,14 +13467,8 @@ static bench_strlist bench_sl_parse_listing(const char *text,
      */
     if (*hexend != ':' && *hexend != ' ' && *hexend != '\t' && *hexend != '\0')
       goto next_line;
+    uint64_t addr = strtoull(s, NULL, 16);
     if (spans && span_count) {
-      uint64_t addr = 0;
-      for (const char *q = s; q < hexend; q++) {
-        unsigned digit = (unsigned)(*q - '0');
-        if (digit > 9)
-          digit = (unsigned)((*q | 0x20) - 'a') + 10;
-        addr = (addr << 4) | digit;
-      }
       bool in_code = false;
       for (size_t k = 0; k < span_count; k++) {
         if (addr >= spans[k].start && addr < spans[k].end) {
@@ -13349,7 +13493,7 @@ static bench_strlist bench_sl_parse_listing(const char *text,
     /*
      * Skip function label lines like `0000000000000000 <ny_fn_foo>:`
      */
-    if (*mnem == '<')
+    if (*mnem == '<' || strncmp(mnem, "R_X86_64_", 9) == 0)
       goto next_line;
     char *tab = ops_start;
     while (*tab && *tab != ' ' && *tab != '\t')
@@ -13362,8 +13506,20 @@ static bench_strlist bench_sl_parse_listing(const char *text,
         ops++;
     }
     char entry[1024];
-    snprintf(entry, sizeof(entry), "%s\t%s", mnem, ops);
-    bench_sl_push(&sl, entry);
+    /*
+     * GNU objdump uses a bare hex address for direct branches. A symbol
+     * annotation identifies it unambiguously; do not touch register jumps.
+     */
+    const char *end = ops;
+    while (isxdigit((unsigned char)*end))
+      ++end;
+    if ((mnem[0] == 'j' || strcmp(mnem, "call") == 0) && end != ops &&
+        isspace((unsigned char)*end) && strchr(end, '<'))
+      snprintf(entry, sizeof(entry), "%s\t0x%.*s%s", mnem,
+               (int)(end - ops), ops, end);
+    else
+      snprintf(entry, sizeof(entry), "%s\t%s", mnem, ops);
+    bench_sl_push(&sl, addr, entry);
   next_line:
     if (!eol)
       break;
@@ -13373,77 +13529,63 @@ static bench_strlist bench_sl_parse_listing(const char *text,
 }
 
 /*
- * Normalize a disassembly operand string for comparison:
- * strip size specifiers, collapse whitespace, normalize hex/decimal.
+ * Normalize spelling, not operand count, register names or operand widths.
  */
 static void bench_norm_ops(char *dst, size_t cap, const char *src) {
   size_t w = 0;
-  for (const char *p = src; *p && w + 1 < cap; p++) {
-    char c = *p;
-    /*
-     * Strip all whitespace.
-     */
-    if (c == ' ' || c == '\t' || c == ',')
+  for (const char *p = src; *p && w + 1 < cap; ++p) {
+    unsigned char c = (unsigned char)*p;
+    if (c == '#' || c == ';')
+      break;
+    if (isspace(c))
       continue;
-    /*
-     * Strip size specifiers: qword ptr, dword ptr, word ptr, byte ptr.
-     */
-    if (strncasecmp(p, "qword ptr", 9) == 0 ||
-        strncasecmp(p, "qwordptr", 8) == 0 ||
-        strncasecmp(p, "dword ptr", 9) == 0 ||
-        strncasecmp(p, "dwordptr", 8) == 0 ||
-        strncasecmp(p, "word ptr", 8) == 0 ||
-        strncasecmp(p, "wordptr", 7) == 0 ||
-        strncasecmp(p, "byte ptr", 8) == 0 ||
-        strncasecmp(p, "byteptr", 7) == 0 || strncasecmp(p, "ptr", 3) == 0) {
-      while (*p && *p != ' ' && *p != '\t' && *p != ',')
-        p++;
-      p--;
-      continue;
-    }
-    /*
-     * Normalize NYIR-style immediate `#1` -> `1`.
-     */
-    if (c == '#')
-      continue;
-    /*
-     * Strip objdump symbol annotations: `<ny_fn_foo+0x3f>`.
-     */
     if (c == '<') {
       while (*p && *p != '>')
-        p++;
+        ++p;
+      if (!*p)
+        break;
       continue;
     }
-    /*
-     * Normalize hex literals `0xNN` to decimal.
-     */
-    if (c == '0' && p[1] == 'x') {
+    if (c == '0' && (p[1] == 'x' || p[1] == 'X') &&
+        isxdigit((unsigned char)p[2])) {
       char *end;
-      unsigned long v = strtoul(p + 2, &end, 16);
-      int n = snprintf(dst + w, cap - w, "%lu", v);
+      uint64_t v = strtoull(p + 2, &end, 16);
+      int n = snprintf(dst + w, cap - w, "%" PRIu64, v);
       if (n > 0 && (size_t)n < cap - w) {
         w += (size_t)n;
         p = end - 1;
-      } else {
-        dst[w++] = c;
+        continue;
       }
-      continue;
     }
-    dst[w++] = c;
+    dst[w++] = (char)tolower(c);
   }
-  if (w > 0 && dst[w - 1] == ' ')
-    w--;
   dst[w] = '\0';
   /*
-   * Zero displacements are optional in disassembly: lea rax,[rip+0] and
-   * lea rax,[rip] are the same instruction.  Whitespace is already gone,
-   * so the forms are rip+0 and rip.
+   * LLVM prints [base+8*index], NYR [base+index*8].
    */
+  bool in_mem = false;
+  for (size_t i = 0; dst[i]; ++i) {
+    if (dst[i] == '[')
+      in_mem = true;
+    else if (dst[i] == ']')
+      in_mem = false;
+    else if (in_mem && i > 0 && (dst[i-1] == '[' || dst[i-1] == '+') &&
+             strchr("1248", dst[i]) && dst[i+1] == '*' &&
+             isalpha((unsigned char)dst[i+2])) {
+      size_t end = i + 2;
+      while (isalnum((unsigned char)dst[end]))
+        ++end;
+      char scale = dst[i];
+      memmove(dst + i, dst + i + 2, end - i - 2);
+      dst[end - 2] = '*';
+      dst[end - 1] = scale;
+      i = end - 1;
+    }
+  }
   size_t r = 0, o = 0;
   while (dst[r]) {
-    if (dst[r] == '+' && dst[r + 1] == '0' &&
-        (dst[r + 2] == '\0' || dst[r + 2] == ']' || dst[r + 2] == '+' ||
-         dst[r + 2] == '-' || dst[r + 2] == '[')) {
+    if (dst[r] == '+' && dst[r+1] == '0' &&
+        (dst[r+2] == ']' || dst[r+2] == '+' || dst[r+2] == '-')) {
       r += 2;
       continue;
     }
@@ -13461,107 +13603,90 @@ static void bench_norm_ops(char *dst, size_t cap, const char *src) {
 static int bench_listing_line_is_nop(const char *line) {
   while (*line == ' ' || *line == '\t')
     ++line;
+  for (;;) {
+    if (strncmp(line, "data16 ", 7) == 0)
+      line += 7;
+    else if (strncmp(line, "cs ", 3) == 0)
+      line += 3;
+    else
+      break;
+  }
   if (strncasecmp(line, "nop", 3) == 0)
     return line[3] == '\0' || line[3] == '\t' || line[3] == ' ';
   /*
-   * int3 is the linker/compiler padding between functions; it is not part of
-   * either function body.
+   * GNU may spell redundant REX prefixes before a NOP. Keep those rows
+   * visible rather than guessing that an arbitrary prefix is padding.
    */
-  if (strncasecmp(line, "int3", 4) == 0)
-    return line[4] == '\0' || line[4] == '\t' || line[4] == ' ';
   return 0;
 }
 
-static void bench_decoder_oracle_check(const char *obj_path,
-                                       const char *shape) {
+static char *bench_objdump_capture(const char *obj_path, bool relocations) {
+  const char *tool = test_command_available("llvm-objdump") ? "llvm-objdump"
+                     : test_command_available("objdump") ? "objdump" : NULL;
+  if (!tool)
+    return NULL;
+  char path[PATH_MAX];
+  if (make_test_capture_path(path, sizeof(path), "bench-objdump") < 0)
+    return NULL;
+  char *argv[] = {(char *)tool, relocations ? "-dr" : "-d", "-M", "intel",
+                  "--no-show-raw-insn", (char *)obj_path, NULL};
+  int rc = bench_run_capture(argv, 30, path);
+  char *out = rc == 0 ? read_whole_file(path) : NULL;
+  remove(path);
+  return out;
+}
+
+static void bench_decoder_oracle_check(const char *obj_path, const char *shape,
+                                       const char *internal) {
   if (!obj_path)
     return;
-  const char *objdump = NULL;
-  if (access("llvm-objdump", X_OK) == 0)
-    objdump = "llvm-objdump";
-  else if (access("/usr/bin/llvm-objdump", X_OK) == 0)
-    objdump = "/usr/bin/llvm-objdump";
-  else if (access("objdump", X_OK) == 0)
-    objdump = "objdump";
-  else if (access("/usr/bin/objdump", X_OK) == 0)
-    objdump = "/usr/bin/objdump";
-  if (!objdump)
-    return; /* no oracle available */
-
-  /*
-   * Internal decoder view (may be NULL if unsupported encodings appear).
-   */
-  char *internal = bench_disasm_elf_internal(obj_path, shape);
-
-  /*
-   * Capture objdump text.
-   */
-  char cmd[PATH_MAX + 64];
-  snprintf(cmd, sizeof(cmd), "%s -d -M intel --no-show-raw-insn %s", objdump,
-           obj_path);
-  FILE *oracle = popen(cmd, "r");
-  if (!oracle) {
-    free(internal);
-    return;
-  }
-  char obuf[4096];
-  size_t ocap = 1 << 20, olen = 0;
-  char *out = (char *)malloc(ocap);
+  char *out = bench_objdump_capture(obj_path, false);
   if (!out) {
-    pclose(oracle);
-    free(internal);
+    printf("[decoder oracle] unavailable (objdump missing or failed)\n");
     return;
   }
-  out[0] = '\0';
-  while (fgets(obuf, sizeof(obuf), oracle)) {
-    size_t l = strlen(obuf);
-    if (olen + l + 1 >= ocap) {
-      ocap *= 2;
-      char *no = (char *)realloc(out, ocap);
-      if (!no)
-        break;
-      out = no;
-    }
-    memcpy(out + olen, obuf, l);
-    olen += l;
-    out[olen] = '\0';
-  }
-  pclose(oracle);
 
   bench_code_span *code_spans = NULL;
   size_t code_span_count = bench_elf_code_spans(obj_path, &code_spans);
+  if (!code_span_count) {
+    printf("[decoder oracle] unavailable (no supported ELF function spans)\n");
+    free(code_spans);
+    free(out);
+    return;
+  }
   bench_strlist oracle_sl =
       bench_sl_parse_listing(out, code_spans, code_span_count);
   bench_strlist internal_sl =
       internal ? bench_sl_parse_listing(internal, NULL, 0)
-               : (bench_strlist){NULL, 0, 0};
+               : (bench_strlist){0};
 
   size_t n_oracle = oracle_sl.count;
   size_t n_internal = internal_sl.count;
   size_t nonnop_oracle = 0, nonnop_internal = 0;
   for (size_t i = 0; i < n_oracle; ++i)
-    if (!bench_listing_line_is_nop(oracle_sl.items[i]))
+    if (!bench_listing_line_is_nop(oracle_sl.items[i].text))
       ++nonnop_oracle;
   for (size_t i = 0; i < n_internal; ++i)
-    if (!bench_listing_line_is_nop(internal_sl.items[i]))
+    if (!bench_listing_line_is_nop(internal_sl.items[i].text))
       ++nonnop_internal;
   size_t agree = 0, compared = 0;
   size_t first_div = (size_t)-1;
+  uint64_t first_oracle_addr = 0, first_internal_addr = 0;
   char first_oracle[1024] = "", first_internal[1024] = "";
   char onorm[1024], inorm[1024];
   size_t oi = 0, ii = 0;
   while (oi < n_oracle && ii < n_internal) {
-    while (oi < n_oracle && bench_listing_line_is_nop(oracle_sl.items[oi]))
+    while (oi < n_oracle && bench_listing_line_is_nop(oracle_sl.items[oi].text))
       ++oi;
-    while (ii < n_internal && bench_listing_line_is_nop(internal_sl.items[ii]))
+    while (ii < n_internal && bench_listing_line_is_nop(internal_sl.items[ii].text))
       ++ii;
     if (oi >= n_oracle || ii >= n_internal)
       break;
     /*
      * Split mnemonic\topernands on each side.
      */
-    char *o_line = oracle_sl.items[oi];
-    char *i_line = internal_sl.items[ii];
+    char *o_line = oracle_sl.items[oi].text;
+    char *i_line = internal_sl.items[ii].text;
     char *o_tab = strchr(o_line, '\t');
     char *i_tab = strchr(i_line, '\t');
     const char *o_mnem = o_line;
@@ -13593,7 +13718,7 @@ static void bench_decoder_oracle_check(const char *obj_path,
       snprintf(i_mnem_norm, sizeof(i_mnem_norm), "mov");
     int mnem_eq = strcasecmp(o_mnem_norm, i_mnem_norm) == 0;
     int ops_eq = strcmp(onorm, inorm) == 0;
-    if (mnem_eq && ops_eq)
+    if (mnem_eq && ops_eq && oracle_sl.items[oi].addr == internal_sl.items[ii].addr)
       ++agree;
     else if (first_div == (size_t)-1)
       first_div = compared;
@@ -13602,6 +13727,8 @@ static void bench_decoder_oracle_check(const char *obj_path,
     if (i_tab)
       *i_tab = '\t';
     if (first_div == compared) {
+      first_oracle_addr = oracle_sl.items[oi].addr;
+      first_internal_addr = internal_sl.items[ii].addr;
       snprintf(first_oracle, sizeof(first_oracle), "%s", o_line);
       snprintf(first_internal, sizeof(first_internal), "%s", i_line);
     }
@@ -13611,26 +13738,29 @@ static void bench_decoder_oracle_check(const char *obj_path,
   }
   size_t leftover_oracle = 0, leftover_internal = 0;
   for (; oi < n_oracle; ++oi)
-    if (!bench_listing_line_is_nop(oracle_sl.items[oi]))
+    if (!bench_listing_line_is_nop(oracle_sl.items[oi].text))
       ++leftover_oracle;
   for (; ii < n_internal; ++ii)
-    if (!bench_listing_line_is_nop(internal_sl.items[ii]))
+    if (!bench_listing_line_is_nop(internal_sl.items[ii].text))
       ++leftover_internal;
 
   const char *base = strrchr(shape, '/');
   base = base ? base + 1 : shape;
   printf("[decoder oracle · %s] internal=%zu oracle=%zu agree=%zu", base,
          nonnop_internal, nonnop_oracle, agree);
-  if (n_internal == 0 && !internal) {
-    printf("  (internal decoder produced unsupported rows, skipped)\n");
+  if (oracle_sl.failed || internal_sl.failed) {
+    printf("  INCOMPLETE (listing allocation failed)\n");
+  } else if (n_internal == 0 || nonnop_oracle == 0) {
+    printf("  UNVERIFIED (empty or unsupported decoder listing)\n");
   } else if (nonnop_internal == nonnop_oracle && agree == nonnop_oracle &&
              leftover_oracle == 0 && leftover_internal == 0) {
     printf("  OK (NOPs excluded; oracle matches function spans)\n");
   } else {
     printf("  DIVERGENCE");
     if (first_div != (size_t)-1)
-      printf(" first at inst %zu: oracle=%s internal=%s", first_div,
-             first_oracle, first_internal);
+      printf(" first at inst %zu: oracle@0x%" PRIx64 "=%s; NYR@0x%" PRIx64 "=%s",
+             first_div, first_oracle_addr, first_oracle, first_internal_addr,
+             first_internal);
     if (nonnop_internal != nonnop_oracle)
       printf("  (instruction count differs)");
     printf("\n");
@@ -13640,7 +13770,6 @@ static void bench_decoder_oracle_check(const char *obj_path,
   bench_sl_free(&internal_sl);
   free(code_spans);
   free(out);
-  free(internal);
 }
 
 static void bench_print_test_assembly(const char *assembly) {
@@ -13821,7 +13950,7 @@ static void bench_diag(const char *shape, int show_ir, int show_asm,
   if (profile) {
     char *extra[] = {"-prof", NULL};
     char *out = bench_diag_capture(bin, opt_level, tier, engine, target, extra,
-                                   ny_path);
+                                   ny_path, NULL);
     if (out) {
       printf("\n[phase profile: %s]\n", shape);
       bench_print_compact_diagnostics(out);
@@ -13867,7 +13996,7 @@ static void bench_diag(const char *shape, int show_ir, int show_asm,
       extra[n++] = "--nyr-dump=passes";
     extra[n] = NULL;
     char *out = bench_diag_capture(bin, opt_level, tier, engine, target, extra,
-                                   ny_path);
+                                   ny_path, NULL);
     if (out) {
       printf("\n[NYIR/pass diagnostics: %s]\n", shape);
       bench_print_compact_diagnostics(out);
@@ -13886,68 +14015,59 @@ static void bench_diag(const char *shape, int show_ir, int show_asm,
     snprintf(obj_tmp, sizeof(obj_tmp), "%s/ny-bench-native-%ld-%ld-%lu.o",
              nyt_temp_dir(), (long)getpid(), (long)now_ms(),
              bench_next_temp_id());
-    /*
-     * Mixed disassembly is the default asm report: the compiler prints the
-     * correlated NYIR -> MIR -> native groups during object emission.
-     */
-    char *obj_extra[] = {"-emit-only", "-o", obj_tmp, "--mixed-disasm", NULL};
+    const char *mix = getenv("NYTRIX_BENCH_MIXED_ASM");
+    bool want_mixed = mix && *mix && strcmp(mix, "0") != 0;
+    char *obj_extra[] = {"-emit-only", "-o", obj_tmp,
+                         want_mixed ? "--mixed-disasm" : NULL, NULL};
+    int object_rc = -1;
     char *out = bench_diag_capture(bin, opt_level, tier, "native", target,
-                                   obj_extra, ny_path);
+                                   obj_extra, ny_path, &object_rc);
     const char *mixed = out ? strstr(out, "=[mixed] ") : NULL;
-    if (mixed) {
-      const char *base = strrchr(shape, '/');
-      base = base ? base + 1 : shape;
-      printf("\n[mixed disasm · NYIR/MIR/x86-64: %s]\n", base);
+    const char *base = strrchr(shape, '/');
+    base = base ? base + 1 : shape;
+    if (mixed && want_mixed) {
+      printf("\n[mixed disasm · NYIR/MIR/native: %s]\n", base);
       bench_print_mixed_disassembly(mixed);
       if (report)
         bench_report_block(report, "NYR mixed disassembly (NYIR/MIR/native)",
                            "asm", mixed);
     }
-    if (!mixed) {
-      char *disasm = NULL;
-      if (access(obj_tmp, R_OK) == 0)
-        disasm = bench_disasm_elf_internal(obj_tmp, shape);
-      if (disasm) {
-        printf("\n[native machine code · internal x86-64: %s · %zu bytes]\n",
-               shape, strlen(disasm));
-        bench_print_native_disassembly(disasm);
-        if (report)
-          bench_report_block(report, "NYR native AOT object disassembly", "asm",
-                             disasm);
-        free(disasm);
-      } else {
-        /*
-         * Fallback to text emitter only if native object emission failed
-         */
-        char asm_tmp[PATH_MAX];
-        char flag[PATH_MAX + 32];
-        snprintf(asm_tmp, sizeof(asm_tmp), "%s/ny-bench-asm-%ld-%ld-%lu.s",
-                 nyt_temp_dir(), (long)getpid(), (long)now_ms(),
-                 bench_next_temp_id());
-        snprintf(flag, sizeof(flag), "--emit-asm=%s", asm_tmp);
-        char *asm_extra[] = {flag, NULL};
-        char *asm_out = bench_diag_capture(bin, opt_level, tier, engine, target,
-                                           asm_extra, ny_path);
-        char *asmout = read_whole_file(asm_tmp);
-        if (asmout) {
-          printf("\n[native text emitter assembly: %s · %zu bytes]\n", shape,
-                 strlen(asmout));
-          bench_print_test_assembly(asmout);
-          if (report)
-            bench_report_block(report, "NYR assembly (text emitter)", "asm",
-                               asmout);
-          free(asmout);
-          remove(asm_tmp);
-        }
-        free(asm_out);
+    if (object_rc == 0 && access(obj_tmp, R_OK) == 0) {
+      char *internal = bench_disasm_elf_internal(obj_tmp, shape);
+      char *fallback = NULL;
+      const char *listing = internal;
+      if (!internal || strstr(internal, "vex-unknown")) {
+        fallback = bench_objdump_capture(obj_tmp, true);
+        if (fallback)
+          listing = fallback;
       }
+      bench_code_span *spans = NULL;
+      size_t count = bench_elf_code_spans(obj_tmp, &spans);
+      uint64_t code_bytes = 0;
+      for (size_t i = 0; i < count; ++i)
+        code_bytes += spans[i].end - spans[i].start;
+      free(spans);
+      if (listing) {
+        printf("\n[NYR AOT machine code · %s · %s", base,
+               fallback ? "external decoder (same object)" : "internal x86-64");
+        if (count)
+          printf(" · %zu symbols · %" PRIu64 " function bytes", count, code_bytes);
+        printf("]\n");
+        bench_print_native_disassembly(listing);
+        if (report)
+          bench_report_block(report, "NYR AOT machine code", "asm", listing);
+      } else {
+        printf("\n[NYR AOT machine code unavailable · %s: no usable decoder]\n", base);
+      }
+      bench_decoder_oracle_check(obj_tmp, shape, internal);
+      free(fallback);
+      free(internal);
+    } else {
+      printf("\n[NYR AOT machine code unavailable · %s: object emission failed]\n", base);
+      if (out && *out)
+        bench_print_compact_diagnostics(out);
     }
-    /*
-     * Oracle check: validate the in-tree decoder against llvm-objdump on the
-     * emitted object.  Runs when an oracle disassembler is available.
-     */
-    if (access(obj_tmp, R_OK) == 0)
-      bench_decoder_oracle_check(obj_tmp, shape);
+    remove(obj_tmp);
     free(out);
   }
   /*
@@ -13973,7 +14093,7 @@ static void bench_diag(const char *shape, int show_ir, int show_asm,
     snprintf(asm_flag, sizeof(asm_flag), "--emit-asm=%s", llvm_asm_tmp);
     char *extra[] = {"-emit-only", ir_flag, show_asm ? asm_flag : NULL, NULL};
     char *out = bench_diag_capture(bin, opt_level, tier, "mcjit", "llvm", extra,
-                                   ny_path);
+                                   ny_path, NULL);
     char *llvm_ir = show_ir ? read_whole_file(llvm_ir_tmp) : NULL;
     char *llvm_asm = show_asm ? read_whole_file(llvm_asm_tmp) : NULL;
     if (llvm_ir || llvm_asm) {
@@ -14532,7 +14652,9 @@ static void bench_live_fixture_result(const char *name,
   bench_live_ratio(nyc_c, sizeof(nyc_c), result->nyc.median, result->c.median,
                    cn_ok);
   if (!timer_control) {
-    /* Same below-floor bound as the summary rows (bench_print_ratio_or_bound). */
+    /*
+     * Same below-floor bound as the summary rows (bench_print_ratio_or_bound).
+     */
     bench_live_ratio_bound(native_c, sizeof(native_c), &result->ny, &result->c,
                            nc_ok);
     bench_live_ratio_bound(native_gcc, sizeof(native_gcc), &result->ny,
@@ -14870,9 +14992,8 @@ static int bench_shape_size_limit(const char *shape, const char *key,
 }
 
 static void bench_record_result(
-    BenchTable *table, int *measured, int verbose, int show_ir, int show_asm,
-    int show_passes, int profile, int compare_llvm, const char *bin,
-    const char *opt_level, const char *tier, const char *engine,
+    BenchTable *table, int *measured, int verbose, int compare_llvm,
+    const char *engine,
     const char *target, const char *compile_profile, int warmup, int runs,
     int timeout_sec, const char *shape, const char *name,
     const bench_worker_result_t *result, int suppress_success_row,
@@ -15154,15 +15275,10 @@ static void bench_record_result(
     (*measured)++;
   }
   /*
-   * The focused table trims the display only, and compiler diagnostics follow
-   * the same decision so --bench-show-ir stays readable on a full suite.
+   * The focused table trims the display only; measurements are retained.
    */
   const int focus_visible = bench_focus_row_visible(&row);
   bench_rows_push(table, &row);
-  if (!bench_focus && focus_visible &&
-      (show_ir || show_asm || show_passes || profile))
-    bench_diag(shape, show_ir, show_asm, show_passes, profile, compare_llvm,
-               bin, opt_level, tier, engine, target, NULL);
   if (focus_visible && !suppress_success_row)
     bench_print_row(&row, 1, compare_llvm);
   (void)verbose;
@@ -18154,6 +18270,37 @@ static int run_bench_report_from_json(const char *json_path, const char *out,
 }
 
 static int run_bench_report_selftest(void) {
+  const char *listing = "one\ntwo\nthree";
+  if (bench_asm_line_count(listing) != 3 ||
+      bench_asm_line_count("one\n") != 1 ||
+      bench_asm_line_count("") != 0 ||
+      strcmp(bench_asm_skip_lines(listing, 2), "three") != 0 ||
+      *bench_asm_skip_lines(listing, 4))
+    return 1;
+  char a[128], b[128];
+  bench_norm_ops(a, sizeof(a), "r13, [8*r12]");
+  bench_norm_ops(b, sizeof(b), "r13, [r12*8+0]");
+  if (strcmp(a, b) != 0)
+    return 1;
+  bench_norm_ops(a, sizeof(a), "r12, QWORD PTR [rsp + 8*rbx + 0x508]");
+  bench_norm_ops(b, sizeof(b), "r12, qword ptr [rsp+rbx*8+1288] ; reloc PC32 foo-4");
+  if (strcmp(a, b) != 0)
+    return 1;
+  bench_norm_ops(b, sizeof(b), "r12, dword ptr [rsp+rbx*8+1288]");
+  if (strcmp(a, b) == 0)
+    return 1; /* operand width is not formatting noise */
+  bench_norm_ops(a, sizeof(a), "ymm8, ymm9, 0x20");
+  bench_norm_ops(b, sizeof(b), "ymm9, 32");
+  if (strcmp(a, b) == 0 || bench_listing_line_is_nop("int3\t"))
+    return 1;
+  bench_strlist parsed = bench_sl_parse_listing(
+      "0000000000000000 <main>:\n  0: call 2a <main+0x2a>\n  1: R_X86_64_PLT32 foo-4\n  5: int3\n", NULL, 0);
+  bool parsed_ok = !parsed.failed && parsed.count == 2 &&
+      parsed.items[0].addr == 0 && parsed.items[1].addr == 5 &&
+      strcmp(parsed.items[0].text, "call\t0x2a <main+0x2a>") == 0;
+  bench_sl_free(&parsed);
+  if (!parsed_ok)
+    return 1;
 #ifdef _WIN32
   return 0;
 #else
@@ -18740,13 +18887,14 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
   BenchTable table = {0};
   int measured = 0;
 
+  /*
+   * Automatically audit only a single selected fixture. Suite runs are
+   * timing-only unless --bench-show-asm is explicitly requested.
+   */
+  if (bench_count == 1 && !show_asm && !getenv("NYTRIX_BENCH_NO_ASM") &&
+      !correctness_only)
+    show_asm = 1;
   if (bench_count == 1) {
-    /*
-     * Singular targeted benchmark: default to showing assembly unless
-     * explicitly disabled, and suppress superfluous multi-line suite graphics.
-     */
-    if (!show_asm && !getenv("NYTRIX_BENCH_NO_ASM"))
-      show_asm = 1;
     char heading[512], qualified[256];
     bench_qualified_name(bench_jobs[0].shape, qualified, sizeof(qualified));
     snprintf(heading, sizeof(heading), "Nytrix Benchmark · %s", qualified);
@@ -19154,9 +19302,8 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
   }
   for (size_t i = 0; i < bench_count; i++) {
     BenchJob *job = &bench_jobs[i];
-    bench_record_result(&table, &measured, verbose, show_ir, show_asm,
-                        show_passes, profile, compare_llvm, bin, opt_level,
-                        tier, engine, target, compile_profile, warmup, runs,
+    bench_record_result(&table, &measured, verbose, compare_llvm,
+                        engine, target, compile_profile, warmup, runs,
                         timeout_sec, job->shape, job->name, &job->result, 1,
                         job->native_llvm_confirmation_seen,
                         job->native_llvm_confirmation_ratio,
@@ -19238,18 +19385,6 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
   }
   if (table.len > 1) {
     bench_print_hw_counters(&table);
-    /*
-     * A focused run prints one diagnostics block per fixture that needs work
-     * after the timing table, so per-fixture IR never interrupts the numbers.
-     */
-    if (bench_focus && (!bench_compact_report || show_asm || show_passes || profile) &&
-        (show_ir || show_asm || show_passes || profile))
-      for (size_t i = 0; i < table.len; i++) {
-        const BenchRow *r = &table.items[i];
-        if (bench_focus_row_visible(r))
-          bench_diag(r->path, show_ir, show_asm, show_passes, profile,
-                     compare_llvm, bin, opt_level, tier, engine, target, NULL);
-      }
     bench_print_compile_summary(&table, &bench_env);
     bench_print_hotspots(&table);
     bool enforce_geomean_budgets = runs >= 3 && table.len >= 60;
@@ -19263,10 +19398,18 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
     bench_print_hw_counters(&table);
     if (focus_visible) {
       bench_print_singular_stats(&table.items[0], &bench_env);
-      if (bench_focus &&
-          (!bench_compact_report || show_asm || show_passes || profile) &&
-          (show_ir || show_asm || show_passes || profile))
-        bench_diag(table.items[0].path, show_ir, show_asm, show_passes, profile,
+    }
+  }
+  /*
+   * Diagnostics are deliberately outside the measured benchmark loop.
+   */
+  if (show_ir || show_asm || show_passes || profile) {
+    for (size_t i = 0; i < table.len; ++i) {
+      const BenchRow *r = &table.items[i];
+      int visible = bench_focus_row_visible(r);
+      if (visible || show_asm)
+        bench_diag(r->path, visible && show_ir, show_asm,
+                   visible && show_passes, visible && profile,
                    compare_llvm, bin, opt_level, tier, engine, target, NULL);
     }
   }

@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.os.ui.render.viewer.batch
 ;; - core.os.ui.window
-module core.os.ui.render.viewer.gui(reset_theme, paint_rect, paint_text, item_hovered, mouse_xy, remaining_w, set_enabled, enabled, set_scale, scale, set_fonts, set_accent, accent, theme_color, theme_color_alpha, set_theme_color, generate_palette, apply_palette, button_style_map, export_theme, save_theme_file, load_theme_file, watch_theme_file, unwatch_theme_file, poll_theme_file, theme_editor, set_debug_overlay, debug_overlay, rect, inset, center_rect, clamp_rect, split_cols, split_rows, apply_window_rect, apply_window_rect_if_visible, tile_editor_shell, tile_editor_shell_preset, prepare_input, feed_event, feed_touch, take_touch_gestures, key_pressed, begin_frame, end_frame, reset_state, accessibility_tree, accessibility_action, animate_value, animation_busy, overlay_offset, list_view, dialog_open, dialog_close, dialog_is_open, message_dialog, text_input_dialog, file_dialog, icon_pack_load, icon_pack_save, icon_pack_clear, icon_pack_count, icon_pack_glyph, icon_pack_text, icon_pack_define, wants_mouse, wants_keyboard, hit_test, suppress_mouse_clicks, hovered_id, active_id, focused_id, mouse_down, mouse_press_seq, last_item_rect, focus_window, request_focus, clear_focus, show_window, window_visible, window_closed, set_window_pos, set_window_size, window_rect, reset_window_scroll, warm_text_pipeline, begin_window, end_window, begin_scroll_area, set_scroll_area_content_hint, scroll_area_ensure_visible, end_scroll_area, scroll_area_scroll_y, scroll_area_visible_h, push_clip_rect, pop_clip_rect, same_line, spacing, spacer_px, reset_cursor, layout_gap, remaining_h, text, label, text_colored, property_row, title_input_text, button, button_at, draw_flex_commands, measure_flex_text, small_button, image, icon_button, selectable, selectable_file, input_text, checkbox, toggle, radio_button, tab_strip, tab_strip_slot, combo_box, slider_float, slider_int, progress_bar, stat_card, plot_lines, grid_canvas, node_canvas, collapsing_header, color_edit4, color_picker4, set_headless_input, set_theme, theme, reset_theme, theme_picker, push_id, pop_id, indent, unindent, layout_row, begin_columns, next_column, end_columns, begin_disabled, end_disabled, item_status, tooltip, set_tooltip_delay, open_popup, close_popup, close_all_popups, popup_open, any_popup_open, begin_popup, end_popup, begin_menu_bar, end_menu_bar, begin_menu, end_menu, menu_item, menu_separator, begin_context_menu, tree_node, tree_pop, drag_float, drag_int, begin_table, table_next_row, table_next_column, table_text, table_row_clicked, table_sort_column, table_sort_descending, end_table, drag_source, drop_target, drag_active, drag_feedback, cancel_drag, last_item_id, dockspace, dock_window, undock_window, window_docked, dock_windows, dock_split_ratio, dock_layout_save, dock_layout_load, dock_spacer_rect, panel_state)
+module core.os.ui.render.viewer.gui(reset_theme, paint_rect, paint_text, item_hovered, mouse_xy, remaining_w, inline_space, menu_label_width, set_enabled, enabled, set_scale, scale, set_fonts, set_accent, accent, theme_color, theme_color_alpha, set_theme_color, generate_palette, apply_palette, button_style_map, export_theme, save_theme_file, load_theme_file, watch_theme_file, unwatch_theme_file, poll_theme_file, theme_editor, set_debug_overlay, debug_overlay, rect, inset, center_rect, clamp_rect, split_cols, split_rows, apply_window_rect, apply_window_rect_if_visible, tile_editor_shell, tile_editor_shell_preset, prepare_input, feed_event, feed_touch, take_touch_gestures, key_pressed, begin_frame, end_frame, reset_state, accessibility_tree, accessibility_action, animate_value, animation_busy, overlay_offset, list_view, dialog_open, dialog_close, dialog_is_open, message_dialog, text_input_dialog, file_dialog, icon_pack_load, icon_pack_save, icon_pack_clear, icon_pack_count, icon_pack_glyph, icon_pack_text, icon_pack_define, wants_mouse, wants_keyboard, hit_test, suppress_mouse_clicks, hovered_id, active_id, focused_id, editing_text, mouse_down, mouse_press_seq, last_item_rect, focus_window, request_focus, clear_focus, show_window, window_visible, window_closed, set_window_pos, set_window_size, window_rect, reset_window_scroll, warm_text_pipeline, begin_window, end_window, begin_scroll_area, set_scroll_area_content_hint, scroll_area_ensure_visible, end_scroll_area, scroll_area_scroll_y, scroll_area_visible_h, push_clip_rect, pop_clip_rect, same_line, spacing, spacer_px, reset_cursor, layout_gap, remaining_h, text, label, text_colored, property_row, title_input_text, button, button_at, draw_flex_commands, measure_flex_text, small_button, image, icon_button, selectable, selectable_file, input_text, checkbox, toggle, radio_button, tab_strip, tab_strip_slot, combo_box, slider_float, slider_int, progress_bar, stat_card, plot_lines, grid_canvas, node_canvas, collapsing_header, color_edit4, color_picker4, set_headless_input, set_theme, theme, reset_theme, theme_picker, push_id, pop_id, indent, unindent, layout_row, begin_columns, next_column, end_columns, begin_disabled, end_disabled, item_status, tooltip, set_tooltip_delay, open_popup, close_popup, close_all_popups, popup_open, any_popup_open, begin_popup, end_popup, begin_menu_bar, end_menu_bar, begin_menu, end_menu, menu_height, menu_capacity, menu_reveal_row, menu_item, menu_separator, begin_context_menu, tree_node, tree_pop, drag_float, drag_int, knob, fader, begin_table, table_next_row, table_next_column, table_text, table_row_clicked, table_sort_column, table_sort_descending, end_table, drag_source, drop_target, drag_active, drag_feedback, cancel_drag, last_item_id, dockspace, dock_window, undock_window, window_docked, dock_windows, dock_split_ratio, dock_layout_save, dock_layout_load, dock_spacer_rect, panel_state)
 use core
 use core.os.ui.anim as ui_anim
 use core.os.ui.theme as appearance
@@ -144,6 +144,7 @@ mut _popup_depth = 0
 mut _ctx_stack = []
 mut _menu_measure_w = 0.0
 mut _menubar_active, _menubar_open = false, ""
+mut _bar_targets, _menu_keys = [], false
 mut _menubar_x, _menubar_y, _menubar_h = 0.0, 0.0, 0.0
 mut _headless_input = false
 
@@ -165,6 +166,9 @@ mut _col_stack = []
 mut _tip_x, _tip_y = -1.0, -1.0
 mut _tip_frames, _tip_seen, _tip_delay = 0, -1, 30
 mut _tip_text = ""
+mut _toast_text = ""
+mut f64 _toast_left = 0.0
+mut _toast_error = false
 mut _last_item_id = ""
 mut _dnd_active, _dnd_type, _dnd_label, _dnd_source = false, "", "", ""
 mut any _dnd_payload = nil
@@ -715,6 +719,30 @@ fn apply_palette(any palette) bool {
    true
 }
 
+fn _focus_ink() int {
+   ;; Compute once per palette. A custom accent can match a field or a
+   ;; selected row, even when its contrast against the canvas is good.
+   def selected=_palette_mix(_window_body_rgba,_accent_rgba,0.22)
+   def surfaces=[_window_bg_rgba,_window_body_rgba,_window_hdr_rgba,_panel_rgba,
+      _panel_hover_rgba,_panel_active_rgba,_popup_rgba,_press_rgba,selected]
+   mut best=0.0
+   mut ink=_accent_u32
+   for candidate in [_accent_rgba,_text_rgba,[1.0,1.0,1.0],[0.0,0.0,0.0]] {
+      def lum=_palette_luminance(candidate)+0.05
+      mut worst=21.0
+      for surface in surfaces {
+         def bg=_palette_luminance(surface)+0.05
+         worst=min(worst,lum>bg ? lum/bg : bg/lum)
+      }
+      if worst>best {
+         ink=color_pack(float(candidate[0]),float(candidate[1]),float(candidate[2]),1.0)
+         if worst>=3.05 { return ink }
+         best=worst
+      }
+   }
+   ink
+}
+
 fn _theme_refresh() any {
    ;; Packs the semantic palette once per change. Widgets read only the packed
    ;; tokens below, including the canvas for focused text fields.
@@ -727,7 +755,7 @@ fn _theme_refresh() any {
    _press_soft_u32 = color_pack(float(_press_rgba.get(0, 0.0)), float(_press_rgba.get(1, 0.0)), float(_press_rgba.get(2, 0.0)), 0.58)
    _accent_soft_u32 = _accent_alpha(0.22)
    _select_u32 = _accent_alpha(0.30)
-   _focus_u32 = _accent_alpha(0.85)
+   _focus_u32 = _focus_ink()
    ;; A light surface needs a much fainter drop edge than a dark one.
    _shadow_u32 = color_pack(0.0, 0.0, 0.0, _palette_luminance(_panel_rgba) > 0.179 ? 0.12 : 0.35)
    _window_bg_u32 = _theme_pack(_window_bg_rgba)
@@ -859,6 +887,8 @@ fn reset_state() any {
    _ov_depth, _ov_discard, _popup_depth = 0, 0, 0
    _id_stack, _indent_stack, _col_stack, _row_n, _tbl_id = [], [], [], 0, ""
    _menubar_active, _menubar_open = false, ""
+   _bar_targets, _menu_keys = [], false
+   _toast_text, _toast_left = "", 0.0
    _tip_x, _tip_y, _tip_frames, _tip_seen, _tip_text = -1.0, -1.0, 0, -1, ""
    _dnd_active, _dnd_type, _dnd_label, _dnd_source = false, "", "", ""
    _dnd_payload = nil
@@ -1113,24 +1143,28 @@ fn _gui_rect_fast(f64 x, f64 y, f64 w, f64 h, int color) bool {
    gui_batch.queue_rect(_snap(x), _snap(y), max(1.0, _snap(w)), max(1.0, _snap(h)), color)
 }
 
-;; Short scanlines share the regular quad batch, including in deferred docks.
-fn _corner_fill(f64 x,f64 y,f64 w,f64 h,int color,bool large) {
-   def r=large ? 4.0 : 2.0
-   _gui_rect_fast(x,y+r,w,h-2.0*r,color)
-   _gui_rect_fast(x+1.0,y+r-1.0,w-2.0,1.0,color)
-   _gui_rect_fast(x+1.0,y+h-r,w-2.0,1.0,color)
-   if large {
-      _gui_rect_fast(x+2.0,y+1.0,w-4.0,2.0,color)
-      _gui_rect_fast(x+2.0,y+h-3.0,w-4.0,2.0,color)
-   }
-   _gui_rect_fast(x+r,y,w-2.0*r,1.0,color)
-   _gui_rect_fast(x+r,y+h-1.0,w-2.0*r,1.0,color)
+fn _surface(f64 x,f64 y,f64 w,f64 h,int color,f64 radius) {
+   if w<=0.0 || h<=0.0 { return }
+   def px=_snap(x)
+   def py=_snap(y)
+   def pw=max(1.0,_snap(x+w)-px)
+   def ph=max(1.0,_snap(y+h)-py)
+   ;; Overlay commands store the physical radius in the opcode, so
+   ;; recording a rounded field needs no separate shape list.
+   def r=int(_snap(radius))
+   if _ov_depth>0 { _ov_push(32+2*abs(r)+(r<0 ? 1 : 0),px,py,pw,ph,color) }
+   else { gui_batch.queue_sdf(px,py,pw,ph,float(r),color) }
 }
 
-fn _corner_field(f64 x,f64 y,f64 w,f64 h,int edge,int bg,bool large) {
-   if h<12.0 || w<12.0 { _gui_rect_fast(x,y,w,h,bg) return }
-   _corner_fill(x,y,w,h,edge,large)
-   _corner_fill(x+1.0,y+1.0,w-2.0,h-2.0,bg,large)
+fn _field(f64 x,f64 y,f64 w,f64 h,int edge,int bg,f64 radius,bool focus=false) {
+   def inset=focus ? 2.0 : 1.0
+   _surface(x,y,w,h,focus ? _focus_u32 : edge,radius)
+   _surface(x+inset,y+inset,w-2.0*inset,h-2.0*inset,bg,max(0.0,radius-inset))
+}
+
+fn _popup_surface(f64 x,f64 y,f64 w,f64 h,int edge,f64 radius) {
+   _surface(x,y,w,h,_shadow_u32,-radius)
+   _field(x,y,w,h,edge,_popup_u32,radius)
 }
 
 fn _gui_rect_outline_fast(f64 x, f64 y, f64 w, f64 h, int color) bool {
@@ -1775,6 +1809,7 @@ fn feed_event(int typ, dict data) bool {
    if typ == EVENT_TOUCH_MOVE { return feed_touch(data.get("id", nil), "move", float(data.get("x", 0.0)), float(data.get("y", 0.0)), pointer_touch) }
    if typ == EVENT_TOUCH_END { return feed_touch(data.get("id", nil), "up", float(data.get("x", 0.0)), float(data.get("y", 0.0)), pointer_touch) }
    if typ == EVENT_TOUCH_CANCEL { return feed_touch(data.get("id", nil), "cancel", float(data.get("x", 0.0)), float(data.get("y", 0.0)), pointer_touch) }
+   if typ == EVENT_MOUSE_POS_CHANGED || typ == EVENT_MOUSE_BUTTON_PRESSED { _menu_keys = false }
    if typ == EVENT_MOUSE_POS_CHANGED {
       if data.get("touch", false) { _touch_pointer_id = data.get("touch_id", "native-touch") }
       _capture_event_pointer_pos(data)
@@ -1835,10 +1870,14 @@ fn feed_event(int typ, dict data) bool {
       return false
    }
    if typ == EVENT_KEY_PRESSED {
-      def mods = int(data.get("mod", 0))
+      def mods = int(data.get("mods", data.get("mod", 0)))
       def k = int(data.get("key", 0))
+      if mods == 0 && _text_focus_id == "" && _bar_key(k) { return true }
       def text_active = _text_focus_id != ""
       def ctrl = (mods & MOD_CONTROL) != 0
+      if mods == MOD_CONTROL && (k == KEY_PAGE_UP || k == KEY_PAGE_DOWN) && _popup_stack.len == 0 {
+         if _cycle_dock(k == KEY_PAGE_UP ? -1 : 1) { return true }
+      }
       ;; Escape closes the innermost popup before it clears any focus.
       if k == KEY_ESCAPE && !text_active && _popup_stack.len > 0 {
          _popup_close_from(_popup_stack.len - 1)
@@ -1846,6 +1885,9 @@ fn feed_event(int typ, dict data) bool {
       }
       if text_active && (mods & (MOD_ALT | MOD_SUPER | MOD_META)) == 0 {
          if ctrl {
+            ;; Let the host change UI scale without blurring the text field.
+            if k == KEY_EQUAL || k == KEY_MINUS || k == KEY_0 || k == 43 ||
+            k == KEY_KP_ADD || k == KEY_KP_SUBTRACT || k == KEY_KP_0 { return false }
             if k == KEY_A { _queue_key_event(_TEXT_SELECT_ALL) }
             elif k == KEY_C { _queue_key_event(_TEXT_COPY) }
             elif k == KEY_X { _queue_key_event(_TEXT_CUT) }
@@ -2044,6 +2086,10 @@ fn begin_frame(any win=0, int font=0, f64 ww=0.0, f64 wh=0.0, f64 dt=0.016666667
    _overlay_offsets = dict(16)
    _theme_hot_reload_tick()
    ui_anim.step(_ui_animator, dt)
+   if _toast_left>0.0 {
+      _toast_left=max(0.0,_toast_left-max(0.0,dt))
+      if _toast_left<=0.0 { _toast_text="" }
+   }
    if _accessibility_request_count > 0 {
       for request_id in _accessibility_requests.keys() {
          def request = _accessibility_requests.get(request_id)
@@ -2085,6 +2131,7 @@ fn begin_frame(any win=0, int font=0, f64 ww=0.0, f64 wh=0.0, f64 dt=0.016666667
    _ov_depth, _ov_discard, _popup_depth = 0, 0, 0
    _ctx_stack, _id_stack, _indent_stack, _col_stack = [], [], [], []
    _row_n, _tbl_id, _menubar_active = 0, "", false
+   _bar_targets = []
    _tip_text, _last_item_id = "", ""
    if _disabled_on > 0 { _disabled_restore() }
    _disabled_depth = 0
@@ -2176,6 +2223,11 @@ fn hovered_id() str { "Returns the currently hovered widget id." _hot_id }
 
 fn active_id() str { "Returns the currently active widget id." _active_widget_id }
 
+fn editing_text() bool {
+   "True while a text or numeric field owns text events."
+   _text_focus_id != ""
+}
+
 fn focused_id() str {
    "Returns the active text or keyboard focus id."
    if _text_focus_id != "" { return _text_focus_id }
@@ -2199,6 +2251,15 @@ fn focus_window(any id) bool {
    if key.len == 0 { return false }
    _focused_window = key
    _window_order_touch(key, true)
+   ;; A programmatic focus request must also reveal a hidden dock tab.
+   def state=_window_lookup(key)
+   if is_dict(state) {
+      def space=to_str(state.get("dock",""))
+      if space!="" {
+         def sp=_dock_space(space)
+         sp["tree"]=_dk_set_active(sp.get("tree",0),key)
+      }
+   }
    true
 }
 
@@ -2209,7 +2270,7 @@ fn animate_value(any id, f64 target, dict spring=dict(0)) f64 {
 
 fn animation_busy() bool {
    "Returns whether any keyed GUI animation requested this frame still needs another frame."
-   ui_anim.busy(_ui_animator)
+   _toast_left>0.0 || ui_anim.busy(_ui_animator)
 }
 
 fn overlay_offset(any id, bool open, f64 distance=12.0) f64 {
@@ -2716,6 +2777,12 @@ fn remaining_w() f64 {
    _current_body_w()
 }
 
+fn inline_space() f64 {
+   "Physical pixels still available after the last item on its row."
+   if _last_item.len < 4 { return _current_body_w() }
+   max(0.0, _current_body_x_cache + _current_body_w_cache - float(_last_item.get(0)) - float(_last_item.get(2)))
+}
+
 fn remaining_h(any reserve=0.0) f64 {
    "Returns remaining vertical room in the current window body."
    max(0.0,
@@ -3041,12 +3108,19 @@ fn button(any id, any label, any w=0.0, any h=0.0, any style=nil) bool {
    button_at(id, txt, _layout_rect(bw, bh), style)
 }
 
-fn button_at(any id, any label, list rect, any style=nil) bool {
+fn segment(any id,str label,bool selected,f64 width,f64 height=0.0,bool toggle_mode=false) bool {
+   "A full-hit segmented choice using the button keyboard and accessibility path."
+   def rect=_layout_rect(width,height>0.0 ? height : _item_h())
+   button_at(id,label,rect,nil,true,selected,toggle_mode)
+}
+
+fn button_at(any id, any label, list rect, any style=nil, bool segmented=false, bool selected=false,bool toggle_mode=false) bool {
    "Draws an interactive button at a solved [x, y, w, h] rectangle without moving the window layout cursor."
    if !_enabled || _current_window_id_cache.len == 0 || rect.len < 4 { return false }
    if float(rect.get(2)) <= 0.0 || float(rect.get(3)) <= 0.0 { return false }
    def txt = _ui_text(label)
    def full = _wid(id)
+   _last_item = rect
    _register_focusable(full)
    def x, y = float(rect.get(0, 0.0)), float(rect.get(1, 0.0))
    def ww, hh = float(rect.get(2, 0.0)), float(rect.get(3, 0.0))
@@ -3059,7 +3133,7 @@ fn button_at(any id, any label, list rect, any style=nil) bool {
    if is_nil(active_style) && _theme_button_styles.keys().len > 0 { active_style = _theme_button_styles }
    def a11y_activate = _accessibility_take(full, "activate")
    def clicked = _iw_clicked || _widget_key_activate(full) || a11y_activate.get("found", false)
-   _accessibility_record(full, "button", txt, "", rect)
+   _accessibility_record(full, toggle_mode ? "switch" : (segmented ? "radio" : "button"), txt, "", rect, selected, selected)
    if visible {
       mut int bg = held ? _press_u32 : (hovered ? _panel_active_u32 : _panel_hover_u32)
       mut int edge = held ? _accent_u32 : (hovered ? _text_faint_u32 : _border_u32)
@@ -3073,9 +3147,11 @@ fn button_at(any id, any label, list rect, any style=nil) bool {
          def colors = _button_style(active_style, state, bg, edge, fg)
          bg, edge, fg = int(colors.get(0)), int(colors.get(1)), int(colors.get(2))
       }
-      _gui_rect_fast(x, y, ww, hh, bg)
-      _gui_rect_outline_fast(x, y, ww, hh, edge)
-      if focused { _gui_focus_ring(x, y, ww, hh) }
+      if segmented {
+         if selected { bg=_accent_soft_u32 edge=_accent_u32 }
+         elif !focused && !held && !hovered { bg=_panel_u32 fg=_text_dim_u32 }
+      }
+      _field(x,y,ww,hh,edge,bg,_sx(segmented ? 4.0 : 6.0),focused)
       _draw_centered_text(txt, x, y, ww, hh, fg)
    }
    clicked
@@ -3297,9 +3373,7 @@ fn small_button(any id, any label, any w=0.0, any h=0.0, any style=nil) bool {
          def colors = _button_style(style, state, bg, edge, fg)
          bg, edge, fg = int(colors.get(0)), int(colors.get(1)), int(colors.get(2))
       }
-      _gui_rect_fast(x, y, ww, hh, bg)
-      _gui_rect_outline_fast(x, y, ww, hh, edge)
-      if focused { _gui_focus_ring(x, y, ww, hh) }
+      _field(x,y,ww,hh,edge,bg,_sx(6.0),focused)
       _draw_centered_text_ex(_font_small_id(), txt, x, y, ww, hh, fg)
    }
    clicked
@@ -3336,8 +3410,8 @@ fn image(any id, any tex_id, any w, any h, any tint=0) list {
 }
 
 fn _draw_control_icon(any sprite, f64 x, f64 y, f64 edge, f64 alpha=1.0, bool highlighted=false) {
-   if is_dict(sprite) && sprite.get("tintable", false) {
-      def ink = _disabled_on > 0 ? _text_faint_rgba : (highlighted ? _accent_rgba : _text_dim_rgba)
+   if is_dict(sprite) && (sprite.get("tintable", false) || sprite.get("shaded", false)) {
+      def ink = _disabled_on > 0 ? _text_faint_rgba : (highlighted ? _accent_rgba : theme_color(sprite.get("ink","text_dim")))
       _gui_tex_ref_uv(x, y, edge, edge, sprite, float(ink[0]), float(ink[1]), float(ink[2]), alpha)
       return
    }
@@ -3347,7 +3421,7 @@ fn _draw_control_icon(any sprite, f64 x, f64 y, f64 edge, f64 alpha=1.0, bool hi
    _gui_tex_ref_uv(x, y, edge, edge, sprite, gain, gain, gain, _disabled_on > 0 ? 0.46 : light ? 1.0 : alpha)
 }
 
-fn icon_button(any id, any tex_id, any label="", f64 w=0.0, f64 h=0.0, bool selected=false, any style=nil) bool {
+fn icon_button(any id, any tex_id, any label="", f64 w=0.0, f64 h=0.0, bool selected=false, any style=nil, str accessible_name="") bool {
    "Draws an icon button with optional label, selected state, and state styles."
    def txt = _ui_text(label)
    def has_txt = str.len(txt) > 0
@@ -3376,7 +3450,7 @@ fn icon_button(any id, any tex_id, any label="", f64 w=0.0, f64 h=0.0, bool sele
    def hovered = _iw_hovered
    def held = _iw_held
    def focused = _kbd_focus_id == full
-   def accessible = has_txt ? txt : (is_dict(tex_id) ? to_str(tex_id.get("name", id)) : to_str(id))
+   def accessible = accessible_name != "" ? accessible_name : has_txt ? txt : (is_dict(tex_id) ? to_str(tex_id.get("name", id)) : to_str(id))
    _accessibility_record(full, "button", accessible, "", rect, false, selected)
    def a11y_activate = _accessibility_take(full, "activate")
    def clicked = _iw_clicked || _widget_key_activate(full) || a11y_activate.get("found", false)
@@ -3388,13 +3462,7 @@ fn icon_button(any id, any tex_id, any label="", f64 w=0.0, f64 h=0.0, bool sele
       def default_edge = held || selected || focused ? _accent_u32 : _border_u32
       def colors = _button_style(style, state, default_bg, default_edge, selected || focused || hovered || held ? _text_u32 : _text_dim_u32)
       def bg, edge, fg = int(colors.get(0)), int(colors.get(1)), int(colors.get(2))
-      if is_dict(style) && style.get("round",false) {
-         _corner_field(x,y,rwf,rhf,edge,selected ? _panel_active_u32 : bg,false)
-      } else {
-         _gui_rect_fast(x, y, rwf, rhf, bg)
-         if selected || focused || hovered || held { _gui_rect_fast(x, y, rwf, held ? _sx(3.0) : _sx(2.0), _accent_u32) }
-         _gui_rect_outline_fast(x, y, rwf, rhf, edge)
-      }
+      _field(x,y,rwf,rhf,selected ? _accent_u32 : edge,selected ? _panel_active_u32 : bg,_sx(6.0),focused)
       def has_icon = _tex_ref_id(tex_id) >= 0
       def available = max(1.0, min(rwf, rhf) - 4.0)
       def icon_sz = min(available, clamp(rhf - _sx(12.0), _sx(18.0), _sx(24.0)))
@@ -3534,8 +3602,9 @@ fn selectable_file(any id, any label, bool selected=false, f64 w=0.0, f64 h=0.0,
          if is_dict(state_style) && is_list(state_style.get("border", nil)) { _gui_rect_outline_fast(x, y, rwf, rhf, edge) }
       }
       if selected || hovered { _gui_rect_fast(x, y, selected ? _sx(4.0) : _sx(2.0), rhf, selected ? _accent_u32 : _border_u32) }
+      if _kbd_focus_id == full { _gui_focus_ring(x,y,rwf,rhf) }
       if icon_sz > 0.0 {
-         _draw_control_icon(tex_id, x + _item_pad_x(), y + (rhf - icon_sz) * 0.5, icon_sz, selected ? 1.0 : 0.82)
+         _draw_control_icon(tex_id, x + _item_pad_x(), y + (rhf - icon_sz) * 0.5, icon_sz, selected ? 1.0 : 0.92, selected || _kbd_focus_id == full)
       }
       _draw_text_ui_ex(_font_body(), txt, text_x, _text_center_y_for(_font_body(), y, rhf), text_col, 0.0, text_w)
    }
@@ -3793,8 +3862,7 @@ fn _input_text_at(any id, str lbl, any value, any placeholder, list rect, any st
       def default_edge = active_text ? _accent_u32 : (field_hover ? _text_faint_u32 : _border_u32)
       def colors = _button_style(style, state, default_bg, default_edge, _text_u32)
       def bg, edge, text_col = int(colors.get(0)), int(colors.get(1)), int(colors.get(2))
-      _gui_rect_fast(x, field_y, rwf, field_h, bg)
-      _gui_rect_outline_fast(x, field_y, rwf, field_h, edge)
+      _field(x,field_y,rwf,field_h,edge,bg,_sx(6.0),active_text)
       mut draw_s = (out.len > 0) ? out : ph
       mut draw_col = _text_faint_u32
       if out.len > 0 { draw_col = text_col }
@@ -3991,11 +4059,10 @@ fn toggle(any id, any label, any value, any style=nil) bool {
          label_color,
          ww - tw - _gap(),
          clip)
-      _gui_rect_fast(tx, ty, tw, th, track)
-      _gui_rect_outline_fast(tx, ty, tw, th, edge)
+      _field(tx,ty,tw,th,edge,track,th*0.5,_kbd_focus_id==full)
       def knob = th - _sx(4.0)
       def kx = out ? (tx + tw - knob - _sx(2.0)) : (tx + _sx(2.0))
-      _gui_rect_fast(kx, ty + _sx(2.0), knob, knob, out ? _accent_u32 : _text_dim_u32)
+      _surface(kx,ty+_sx(2.0),knob,knob,out ? _accent_u32 : _text_dim_u32,knob*0.5)
    }
    out
 }
@@ -4008,6 +4075,25 @@ fn tab_strip_slot(f64 x, f64 width, int count, int index) list {
    def slot_w = width / float(count)
    def slot_x = x + float(index) * slot_w
    [slot_x, (index == count - 1) ? (x + width - slot_x) : slot_w]
+}
+
+;; Move focus before submitting any tab. A right arrow must never be
+;; processed again by the newly focused widget later in this same frame.
+fn _tab_nav(str prefix, int count, int selected) int {
+   if _disabled_on > 0 || _kbd_focus_id == "" || !str.startswith(_kbd_focus_id, prefix) { return selected }
+   if _popup_stack.len > 0 && _current_window_id_cache != _popup_stack.get(_popup_stack.len - 1) { return selected }
+   def left = _key_event_present(KEY_LEFT)
+   def right = _key_event_present(KEY_RIGHT)
+   def first = _key_event_present(KEY_HOME)
+   def last = _key_event_present(KEY_END)
+   if !left && !right && !first && !last { return selected }
+   mut i = 0
+   while i < count && prefix + to_str(i) != _kbd_focus_id { i += 1 }
+   if i == count { return selected }
+   def target = first ? 0 : last ? count - 1 : (i + count + (left ? -1 : 1)) % count
+   _nav_focus_target, _nav_focus_window = "", ""
+   _kbd_focus_id, _text_focus_id = prefix + to_str(target), ""
+   target
 }
 
 fn tab_strip(any id, list labels, int selected=0, f64 w=0.0, f64 h=0.0, any style=nil) int {
@@ -4028,15 +4114,17 @@ fn tab_strip(any id, list labels, int selected=0, f64 w=0.0, f64 h=0.0, any styl
    def x, y = float(rect.get(0, 0.0)), float(rect.get(1, 0.0))
    def ww = float(rect.get(2, 0.0))
    def hh = float(rect.get(3, 0.0))
+   def prefix = _widget_id_prefix + id_s + "#tab"
+   out = _tab_nav(prefix, n, out)
    ;; Round both ends of each rule so adjoining tabs share the same pixel boundary.
    def baseline = _snap(y + hh)
    def thickness = max(1.0, _snap(_sx(2.0)))
    _gui_rect_fast(x, baseline - 1.0, ww, 1.0, _border_u32)
    mut i = 0
    while i < n {
-      def slot = tab_strip_slot(x, ww, n, i)
-      def tx, tw = float(slot.get(0, x)), float(slot.get(1, 0.0))
-      def full = _widget_id_prefix + id_s + "#tab" + to_str(i)
+      def tx = _snap(x + ww * float(i) / float(n))
+      def tw = _snap(x + ww * float(i + 1) / float(n)) - tx
+      def full = prefix + to_str(i)
       _register_focusable(full)
       _begin_interact_widget(full, tx, y, tw, hh, true)
       def hovered = _iw_hovered
@@ -4086,11 +4174,7 @@ fn tab_strip(any id, list labels, int selected=0, f64 w=0.0, f64 h=0.0, any styl
 }
 
 fn _draw_combo_popup_frame(f64 x, f64 popup_y, f64 rwf, f64 popup_h) any {
-   _gui_rect_fast(x + _sx(5.0), popup_y + _sx(7.0), rwf, popup_h, color_pack(0.0, 0.0, 0.0, 0.44))
-   _gui_rect_fast(x + _sx(2.0), popup_y + _sx(3.0), rwf, popup_h, color_pack(0.0, 0.0, 0.0, 0.30))
-   _gui_rect_fast(x, popup_y, rwf, popup_h, _popup_u32)
-   _gui_rect_fast(x + 1.0, popup_y + 1.0, max(1.0, rwf - 2.0), _sx(2.0), _accent_u32)
-   _gui_rect_outline_fast(x, popup_y, rwf, popup_h, _accent_u32)
+   _popup_surface(x,popup_y,rwf,popup_h,_border_u32,_sx(8.0))
 }
 
 fn _combo_popup_item_range(list values, f64 row_h, int popup_rows, f64 scroll_y) list {
@@ -4173,8 +4257,8 @@ fn _combo_popup_scrollbar(str popup_key, str full, f64 x, f64 rwf, f64 popup_y, 
       }
    }
    if draw_visual {
-      _gui_rect_fast(track_x, track_y, track_w, track_h, _scroll_track_u32)
-      _gui_rect_fast(track_x, thumb_y, track_w, thumb_h, (_active_widget_id == scroll_id || thumb_hover) ? _scroll_thumb_hot_u32 : _scroll_thumb_u32)
+      _surface(track_x,track_y,track_w,track_h,_scroll_track_u32,track_w*0.5)
+      _surface(track_x,thumb_y,track_w,thumb_h,(_active_widget_id == scroll_id || thumb_hover) ? _scroll_thumb_hot_u32 : _scroll_thumb_u32,track_w*0.5)
    }
    next_scroll
 }
@@ -4263,8 +4347,8 @@ fn _combo_popup_scrollbar_visual(str popup_key, f64 x, f64 rwf, f64 popup_y, f64
    def scroll_id = popup_key + "#thumb"
    def thumb_y = track_y + usable * ((max_scroll > 0.0) ? (scroll_y / max_scroll) : 0.0)
    def thumb_hover = _rect_hit(_mouse_x, _mouse_y, track_x, thumb_y, track_w, thumb_h)
-   _gui_rect_fast(track_x, track_y, track_w, track_h, _scroll_track_u32)
-   _gui_rect_fast(track_x, thumb_y, track_w, thumb_h, (_active_widget_id == scroll_id || thumb_hover) ? _scroll_thumb_hot_u32 : _scroll_thumb_u32)
+   _surface(track_x,track_y,track_w,track_h,_scroll_track_u32,track_w*0.5)
+   _surface(track_x,thumb_y,track_w,thumb_h,(_active_widget_id == scroll_id || thumb_hover) ? _scroll_thumb_hot_u32 : _scroll_thumb_u32,track_w*0.5)
 }
 
 fn _combo_popup_draw_labels(list labels, int first_i, int out, f64 x, f64 popup_y, f64 rwf, f64 popup_h, f64 row_h, f64 scroll_y, any style=nil) any {
@@ -4380,9 +4464,7 @@ fn _draw_combo_field(str full, str lbl, list values, int out, bool open, f64 x, 
    def default_edge = open ? _accent_u32 : (_iw_hovered ? _text_faint_u32 : _border_u32)
    def colors = _button_style(style, state, default_bg, default_edge, _text_u32)
    def bg, edge, text_col = int(colors.get(0)), int(colors.get(1)), int(colors.get(2))
-   _gui_rect_fast(x, field_y, rwf, field_h, bg)
-   _gui_rect_outline_fast(x, field_y, rwf, field_h, edge)
-   if focused && !open { _gui_focus_ring(x, field_y, rwf, field_h) }
+   _field(x,field_y,rwf,field_h,edge,bg,_sx(6.0),focused && !open)
    def show_txt = ((values.len > 0) && out >= 0 && out < values.len) ? _ui_text(values.get(out, "")) : "<empty>"
    def text_y = _text_center_y_for(_font_body(), field_y, field_h)
    def show_col = (values.len > 0) ? (is_nil(style) ? _text_u32 : text_col) : _text_faint_u32
@@ -4506,13 +4588,12 @@ fn _slider_float_at(any id, any label, f64 value, f64 min_v, f64 max_v, list rec
       def track, fill, knob = int(colors.get(0, _panel_active_u32)), int(colors.get(3, _accent_u32)), int(colors.get(4, hot ? _text_u32 : _text_dim_u32))
       _draw_text_ui_small_clipped(_ui_text(label), x, y, is_nil(style) ? _text_dim_u32 : text_col, max(1.0, rw - val_w - _sx(12.0)), clip)
       _draw_text_ui_small_clipped(val_s, x + rw - val_w - _item_pad_x(), y, text_col, val_w + _item_pad_x(), clip)
-      _gui_rect_fast(rx, ry, tw, track_h, track)
-      _gui_rect_fast(rx, ry, max(1.0, tw * norm), track_h, fill)
+      _surface(rx,ry,tw,track_h,track,track_h*0.5)
+      if norm>0.0 { _surface(rx,ry,tw*norm,track_h,fill,track_h*0.5) }
       def knob_w, knob_h = _sx(8.0), min(band_h, _sx(14.0))
       def knob_x = _snap(rx + tw * norm - knob_w * 0.5)
       def knob_y = _snap(ry + track_h * 0.5 - knob_h * 0.5)
-      _gui_rect_fast(knob_x, knob_y, knob_w, knob_h, knob)
-      _gui_rect_outline_fast(knob_x, knob_y, knob_w, knob_h, edge)
+      _field(knob_x,knob_y,knob_w,knob_h,edge,knob,_sx(4.0))
       if _kbd_focus_id == full { _gui_focus_ring(knob_x - _sx(2.0), knob_y - _sx(2.0), knob_w + _sx(4.0), knob_h + _sx(4.0)) }
    }
    _accessibility_record(full, "slider", _ui_text(label), out, rect, false, false, false, false, {"min": lo, "max": hi, "orientation": "horizontal"})
@@ -4631,8 +4712,8 @@ fn _begin_canvas_rect(any w, any h, any min_h) list {
    [rect, true, x, y, ww, hh]
 }
 
-fn plot_lines(any id, any values, any label="", any w=0.0, any h=120.0, any color=0) list {
-   "Draws a plot panel placeholder and returns its rectangle."
+fn plot_lines(any id, any values, any label="", any w=0.0, any h=120.0, any color=0, bool spectrum=false) list {
+   "Plot normalized samples in [-1,1] or a unipolar spectrum. Returns its rectangle."
    def c = _begin_canvas_rect(w, h, 84.0)
    def rect = c.get(0)
    if !c.get(1, false) { return rect }
@@ -4652,13 +4733,30 @@ fn plot_lines(any id, any values, any label="", any w=0.0, any h=120.0, any colo
             ww - _sx(70.0)),
          text_clip)
    }
-   _draw_text_ui_small_clipped("plot disabled",
-      x + _item_pad_x(),
-      y + _sx(28.0),
-      _text_dim_u32,
-      max(1.0,
-         ww - _sx(16.0)),
-      text_clip)
+   def count=is_list(values) ? values.len : 0
+   def width=ww-_sx(16.0)
+   def height=hh-_sx(34.0)
+   def origin=x+_sx(8.0)
+   def top=y+_sx(26.0)
+   if count>0 && width>0.0 && height>0.0 {
+      def ink=is_list(color) ? _theme_pack(color) : _accent_u32
+      def baseline=top+height*(spectrum ? 1.0 : 0.5)
+      _gui_rect_fast(origin,baseline,width,1.0,_border_u32)
+      def dx=width/float(count)
+      mut last=baseline
+      mut i=0
+      while i<count {
+         def value=clamp(float(values[i]),spectrum ? 0.0 : -1.0,1.0)
+         def py=baseline-value*height*(spectrum ? 1.0 : 0.5)
+         if spectrum { last=baseline }
+         def left=_snap(origin+float(i)*dx)
+         def right=_snap(origin+float(i+1)*dx)
+         if !spectrum || value>0.0 {
+            _gui_rect_fast(left,min(py,last),max(1.0,right-left),max(1.0,abs(py-last)+1.0),ink)
+         }
+         last=py i+=1
+      }
+   }
    pop_clip_rect()
    rect
 }
@@ -5322,13 +5420,8 @@ fn end_scroll_area() any {
             _active_widget_id = ""
          }
       }
-      _gui_rect_fast(track_x, track_y, track_w, track_h, _scroll_track_u32)
-      _gui_rect_outline_fast(track_x, track_y, track_w, track_h, _border_u32)
-      _gui_rect_fast(track_x,
-         thumb_y,
-         track_w,
-         thumb_h,
-         (_active_widget_id == scroll_id || thumb_hover) ? _scroll_thumb_hot_u32 : _scroll_thumb_u32)
+      _surface(track_x,track_y,track_w,track_h,_scroll_track_u32,track_w*0.5)
+      _surface(track_x,thumb_y,track_w,thumb_h,(_active_widget_id == scroll_id || thumb_hover) ? _scroll_thumb_hot_u32 : _scroll_thumb_u32,track_w*0.5)
    }
    _state_set_num(_scroll_area_id, "scroll_y", scroll_y)
    _scroll_area_active = false
@@ -5359,21 +5452,33 @@ fn _draw_window_frame(any id, any title, dict st, bool titlebar, bool collapsed,
    ;; One soft drop edge, one border, and a header that brightens with focus.
    ;; Hover alone never recolours the frame: with tiled panels the pointer is
    ;; always over one of them, and a frame that lights up under it is noise.
-   _gui_rect_fast(sx + _sx(2.0), sy + _sx(3.0), sw, sh, _shadow_u32)
-   _gui_rect_fast(sx, sy, sw, sh, _window_bg_u32)
-   if !collapsed {
-      _gui_rect_fast(sx + 1.0, sy + title_h, max(1.0, sw - 2.0), max(1.0, sh - title_h - 1.0), _window_body_u32)
+   def overlay=titlebar && (st.get("layered",false) || str.startswith(to_str(id),"stockdlg:"))
+   def header=is_focused ? _panel_hover_u32 : _window_hdr_u32
+   def border=is_focused ? _text_faint_u32 : _border_u32
+   if overlay {
+      def r=_sx(12.0)
+      _surface(sx,sy,sw,sh,_shadow_u32,-r)
+      _field(sx,sy,sw,sh,border,collapsed ? header : _window_body_u32,r)
+      if !collapsed {
+         _surface(sx+1.0,sy+1.0,sw-2.0,title_h-1.0,header,r-1.0)
+         _gui_rect_fast(sx+1.0,sy+title_h*0.5,sw-2.0,title_h*0.5,header)
+      }
+   } else {
+      _gui_rect_fast(sx, sy, sw, sh, _window_bg_u32)
+      if !collapsed {
+         _gui_rect_fast(sx + 1.0, sy + title_h, max(1.0, sw - 2.0), max(1.0, sh - title_h - 1.0), _window_body_u32)
+      }
+      if titlebar { _gui_rect_fast(sx+1.0,sy+1.0,sw-2.0,title_h-1.0,header) }
    }
    if titlebar {
-      _gui_rect_fast(sx + 1.0, sy + 1.0, max(1.0, sw - 2.0), max(1.0, title_h - 1.0), is_focused ? _panel_hover_u32 : _window_hdr_u32)
       if !collapsed { _gui_rect_fast(sx + 1.0, sy + title_h - 1.0, max(1.0, sw - 2.0), 1.0, _border_u32) }
-      if is_focused { _gui_rect_fast(sx + 1.0, sy + 1.0, _sx(3.0), max(1.0, title_h - 2.0), _accent_u32) }
+      if is_focused && !overlay { _gui_rect_fast(sx + 1.0, sy + 1.0, _sx(3.0), max(1.0, title_h - 2.0), _accent_u32) }
       def title_w = max(1.0, button_left - (sx + _pad()) - _sx(10.0))
       def title_hh = _font_h_for(_font_title_id())
       def title_y = _snap(float(sy) + max(0.0, (title_h - title_hh) * 0.5))
       _draw_text_ui_title_clipped(to_str(title), sx + _pad() + _sx(4.0), title_y, is_focused ? _text_u32 : _text_dim_u32, title_w, [sx + 1.0, sy + 1.0, max(1.0, title_w), max(1.0, title_h - 2.0)])
    }
-   _gui_rect_outline_fast(sx, sy, sw, sh, is_focused ? _text_faint_u32 : _border_u32)
+   if !overlay { _gui_rect_outline_fast(sx,sy,sw,sh,border) }
    if titlebar && collapsible {
       if collapse_hover { _gui_rect_fast(collapse_x, btn_y, collapse_btn_w, btn_h, _panel_active_u32) }
       def mcol = collapse_hover ? _text_u32 : _text_dim_u32
@@ -5570,21 +5675,22 @@ fn end_window() any {
       return 0
    }
    def sy, sh = float(st.get("y", 0.0)), float(st.get("h", 0.0))
-   def start_y = sy + _title_h() + _pad()
+   def title_h = st.get("titlebar", true) ? _title_h() : 0.0
+   def start_y = sy + title_h + _pad()
    st["cursor_y"] = _current_cursor_y_cache
    mut content_h = _current_cursor_y_cache - start_y + float(st.get("scroll_y", 0.0))
    if content_h < 0.0 { content_h = 0.0 }
    st["content_h"] = content_h
    def scrollable = st.get("scrollable", true)
-   def max_scroll = scrollable ? max(0.0, content_h - max(1.0, sh - _title_h() - _pad())) : 0.0
+   def max_scroll = scrollable ? max(0.0, content_h - max(1.0, sh - title_h - _pad())) : 0.0
    mut scroll_y = clamp(float(st.get("scroll_y", 0.0)), 0.0, max_scroll)
    st["scroll_y"] = scroll_y
    if scrollable && max_scroll > 1.0 {
       def track_w = _sx(6.0)
-      def bar_h = max(_sx(18.0), (sh - _title_h()) * ((sh - _title_h()) / max(content_h, 1.0)))
       def track_x = float(st.get("x", 0.0)) + float(st.get("w", 0.0)) - track_w - _sx(2.0)
-      def track_y = sy + _title_h()
-      def track_h = sh - _title_h()
+      def track_y = sy + title_h
+      def track_h = max(1.0, sh - title_h)
+      def bar_h = min(track_h, max(_sx(18.0), track_h * track_h / (track_h + max_scroll)))
       def avail = max(1.0, track_h - bar_h)
       def t = (max_scroll > 0.0) ? (scroll_y / max_scroll) : 0.0
       mut bar_y = track_y + avail * t
@@ -5617,12 +5723,8 @@ fn end_window() any {
             _active_widget_id = ""
          }
       }
-      _gui_rect_fast(track_x, track_y, track_w, track_h, _scroll_track_u32)
-      _gui_rect_fast(track_x,
-         bar_y,
-         track_w,
-         bar_h,
-         (_active_widget_id == scroll_id || thumb_hover) ? _scroll_thumb_hot_u32 : _scroll_thumb_u32)
+      _surface(track_x,track_y,track_w,track_h,_scroll_track_u32,track_w*0.5)
+      _surface(track_x,bar_y,track_w,bar_h,(_active_widget_id == scroll_id || thumb_hover) ? _scroll_thumb_hot_u32 : _scroll_thumb_u32,track_w*0.5)
    }
    _window_store(st)
    if st.get("layered", false) { _layer_end(win_id) }
@@ -5684,7 +5786,10 @@ fn _overlay_replay(list cmds) any {
       def int i3, i4 = i + 3, i + 4
       def int i5 = i + 5
       def kind = int(cmds.get(i, 0))
-      if kind == 0 {
+      if kind>=32 {
+         def radius=float((kind-32)>>1)*((kind&1)==1 ? -1.0 : 1.0)
+         gui_batch.queue_sdf(float(cmds[i1]),float(cmds[i2]),float(cmds[i3]),float(cmds[i4]),radius,int(cmds[i5]))
+      } elif kind == 0 {
          gui_batch.queue_rect(float(cmds.get(i1, 0.0)), float(cmds.get(i2, 0.0)), float(cmds.get(i3, 0.0)), float(cmds.get(i4, 0.0)), int(cmds.get(i5, 0)))
       } elif kind == 1 {
          gui_batch.queue_outline(float(cmds.get(i1, 0.0)), float(cmds.get(i2, 0.0)), float(cmds.get(i3, 0.0)), float(cmds.get(i4, 0.0)), int(cmds.get(i5, 0)))
@@ -5722,8 +5827,26 @@ fn _overlay_replay(list cmds) any {
    _flush_rect_batch()
 }
 
+fn toast(str message,bool error=false,f64 seconds=2.0) {
+   "Show a transient action result without taking keyboard or pointer focus."
+   _toast_text=message
+   _toast_error=error
+   _toast_left=message=="" ? 0.0 : clamp(seconds,0.2,10.0)
+}
+
 fn _overlay_finish() any {
    "Queues the drag preview and the tooltip, then replays the overlay above the windows."
+   if _toast_left>0.0 {
+      def w=min(_fb_w-_sx(24.0),_text_fit_width(_font_small_id(),_toast_text)+_sx(24.0))
+      def h=_font_h_for(_font_small_id())+_sx(16.0)
+      def x,y=_snap((_fb_w-w)*0.5),_fb_h-h-_sx(18.0)
+      if w>_sx(24.0) && y>0.0 {
+         _ov_depth+=1
+         _popup_surface(x,y,w,h,_toast_error ? _danger_u32 : _accent_u32,_sx(8.0))
+         _draw_centered_text_ex(_font_small_id(),_toast_text,x,y,w,h,_text_u32)
+         _ov_depth-=1
+      }
+   }
    if _dnd_active && _dnd_label.len > 0 { _overlay_tag(_dnd_label, _mouse_x + _sx(14.0), _mouse_y + _sx(10.0), _accent_u32) }
    if _tip_text.len > 0 {
       _overlay_tag(_tip_text, _mouse_x + _sx(12.0), _mouse_y + _sx(18.0), _border_u32)
@@ -5794,9 +5917,7 @@ fn _overlay_tag(str txt, f64 x, f64 y, int edge) any {
    if _fb_w > 0.0 && px + w > _fb_w { px = max(0.0, _fb_w - w) }
    if _fb_h > 0.0 && py + h > _fb_h { py = max(0.0, _mouse_y - h - _sx(4.0)) }
    _ov_depth += 1
-   _gui_rect_fast(px + _sx(2.0), py + _sx(2.0), w, h, _shadow_u32)
-   _gui_rect_fast(px, py, w, h, _popup_u32)
-   _gui_rect_outline_fast(px, py, w, h, edge)
+   _popup_surface(px,py,w,h,edge,_sx(6.0))
    _queue_text_ui(fid, txt, px + _sx(6.0), py + _sx(4.0), _text_u32, 0.0)
    _ov_depth -= 1
 }
@@ -5858,7 +5979,7 @@ fn theme_picker(str id) bool {
 fn _theme_file_color_valid(any value) bool {
    if !is_list(value) || value.len != 4 { return false }
    for channel in value {
-      if !is_number(channel) || float(channel) < 0.0 || float(channel) > 1.0 { return false }
+      if (!is_int(channel) && !is_float(channel)) || float(channel) < 0.0 || float(channel) > 1.0 { return false }
    }
    true
 }
@@ -6547,6 +6668,37 @@ fn _popup_key(any id) str {
    "~" + str.str_slice(full, 0, sep) + "~" + str.str_slice(full, sep + 2, full.len)
 }
 
+;; Use the last laid-out anchors so keyboard menus stay aligned after resize.
+fn _bar_key(int k) bool {
+   def count = _bar_targets.len
+   if count == 0 { return false }
+   mut target = 0
+   if k == KEY_F10 {
+      if _menubar_open != "" { _popup_close_from(0) return true }
+      if _popup_stack.len > 0 { return false }
+   } else {
+      if _menubar_open == "" { return false }
+      _menu_keys = true
+      if k != KEY_LEFT && k != KEY_RIGHT { return false }
+      if _popup_stack.len > 1 {
+         if k == KEY_RIGHT { return false }
+         _popup_close_from(_popup_stack.len - 1)
+         _focused_window = _popup_stack.get(_popup_stack.len - 1)
+         return true
+      }
+      if k == KEY_RIGHT && str.endswith(_kbd_focus_id, "#menu") { return false }
+      while target < count && _bar_targets.get(target).get(0) != _menubar_open { target += 1 }
+      if target == count { return false }
+      target = (target + count + (k == KEY_LEFT ? -1 : 1)) % count
+   }
+   def anchor = _bar_targets.get(target)
+   def pid = to_str(anchor.get(0))
+   _popup_open_at(pid, float(anchor.get(1)), float(anchor.get(2)), 0)
+   _menubar_open = pid
+   _menu_keys = true
+   true
+}
+
 fn _popup_index(str pid) int { _list_find_text(_popup_stack, pid) }
 
 fn _popup_close_from(int idx) any {
@@ -6692,9 +6844,7 @@ fn _popup_begin(str pid, f64 want_w, f64 pad) bool {
    _ov_stack = _ov_stack.append(_ov_cmds)
    _ov_cmds = []
    if measuring { _ov_discard += 1 }
-   _gui_rect_fast(x + _sx(3.0), y + _sx(4.0), w, h, _shadow_u32)
-   _gui_rect_fast(x, y, w, h, _popup_u32)
-   _gui_rect_outline_fast(x, y, w, h, _border_u32)
+   _popup_surface(x,y,w,h,_border_u32,_sx(8.0))
    def clip = [x + 1.0, y + 1.0, max(1.0, w - 2.0), measuring ? 100000.0 : max(1.0, h - 2.0)]
    st["body_x"] = x + pad
    st["body_y"] = y + pad
@@ -6881,6 +7031,11 @@ fn text_input_dialog(any id, any title, any caption, any value, any buttons=0, f
 }
 
 ;; ---- menus ----------------------------------------------------------------
+fn menu_label_width(str label) f64 {
+   "Physical width reserved for a menu bar entry, including horizontal padding."
+   _snap(_text_fit_width(_font_small_id(), label) + _sx(18.0))
+}
+
 fn begin_menu_bar() bool {
    "Reserves a menu bar row in the current window; follow with begin_menu calls and end_menu_bar."
    if !_enabled || _current_window_id_cache.len <= 0 { return false }
@@ -6913,9 +7068,10 @@ fn begin_menu(any id, any label, bool enabled=true, any style=nil) bool {
    def is_open = _popup_index(pid) >= 0
    def fid = _font_small_id()
    if _menubar_active {
-      def w = _text_fit_width(fid, txt) + _sx(18.0)
+      def w = menu_label_width(txt)
       def x, y, h = _menubar_x, _menubar_y, _menubar_h
       _menubar_x = x + w
+      if enabled { _bar_targets = _bar_targets.append([pid, x, y + h]) }
       if enabled { _register_focusable(full) }
       _begin_interact_widget(full, x, y, w, h, true)
       if !enabled { _iw_hovered = false }
@@ -6928,7 +7084,7 @@ fn begin_menu(any id, any label, bool enabled=true, any style=nil) bool {
                _popup_open_at(pid, x, y + h, 0)
                _menubar_open = pid
             }
-         } elif _iw_hovered && !is_open && _menubar_open != "" && _popup_index(_menubar_open) >= 0 {
+         } elif !_menu_keys && _iw_hovered && !is_open && _menubar_open != "" && _popup_index(_menubar_open) >= 0 {
             _popup_open_at(pid, x, y + h, 0)
             _menubar_open = pid
          }
@@ -6960,7 +7116,7 @@ fn begin_menu(any id, any label, bool enabled=true, any style=nil) bool {
       def focused = _kbd_focus_id == full
       if enabled && !is_open {
          def a11y_activate = _accessibility_take(full, "activate")
-         if _iw_hovered || _widget_key_activate(full) || a11y_activate.get("found", false) || (focused && _key_event_present(KEY_RIGHT)) {
+         if (!_menu_keys && _iw_hovered) || _widget_key_activate(full) || a11y_activate.get("found", false) || (focused && _key_event_present(KEY_RIGHT)) {
             _popup_open_at(pid, x + w - _sx(2.0), y - _sx(4.0), _popup_depth)
          }
       }
@@ -6985,11 +7141,41 @@ fn begin_menu(any id, any label, bool enabled=true, any style=nil) bool {
 
 fn end_menu() any { "Ends the menu started by begin_menu." _popup_end() }
 
-fn menu_item(any id, any label, any shortcut="", bool checked=false, bool enabled=true, any style=nil) bool {
-   "Draws a menu row with an optional shortcut hint and check mark. Optional state styles use the button style-map contract. Returns true when chosen."
+fn _menu_row_h() f64 { _small_item_h() + _sx(2.0) }
+
+fn menu_height(int rows) f64 {
+   "Height of a titleless menu window with uniform rows."
+   float(max(0, rows)) * _menu_row_h() + 2.0 * _pad()
+}
+
+fn menu_capacity(f64 height) int {
+   "Count whole menu commands for page navigation at the current UI scale."
+   max(1, int((height - _pad()) / _menu_row_h()))
+}
+
+fn menu_reveal_row(int row, int count) bool {
+   "Call immediately after begin_window when keyboard navigation changes the active menu row."
+   if row < 0 || row >= count { return false }
+   mut st = _current_window_state()
+   if !is_dict(st) || !st.get("scrollable", true) { return false }
+   def h = _menu_row_h()
+   def visible = max(1.0, _current_body_h_cache)
+   def old = float(st.get("scroll_y", 0.0))
+   def top = float(row) * h
+   def offset = max(0.0, min(top, max(old, top + h - visible)))
+   if old == offset { return false }
+   st["scroll_y"] = offset
+   st["body_y"] = _current_body_y_cache + old - offset
+   st["cursor_y"] = st["body_y"]
+   _sync_current_layout_cache(st)
+   true
+}
+
+fn menu_item(any id, any label, any shortcut="", bool checked=false, bool enabled=true, any style=nil, any icon=nil) bool {
+   "Draws a menu row. A check mark takes precedence over the optional icon. Returns true when chosen."
    def txt, sc = _ui_text(label), _ui_text(shortcut)
    def fid = _font_small_id()
-   def h = _small_item_h() + _sx(2.0)
+   def h = _menu_row_h()
    def rect = _layout_rect(_current_body_w(), h)
    _last_item = rect
    _current_cursor_y_cache = _current_cursor_y_cache - _gap()
@@ -7004,26 +7190,35 @@ fn menu_item(any id, any label, any shortcut="", bool checked=false, bool enable
    if enabled {
       def a11y_activate = _accessibility_take(full, "activate")
       clicked = _iw_clicked || _widget_key_activate(full) || a11y_activate.get("found", false)
-      if _iw_hovered && _popup_depth > 0 { _popup_close_from(_popup_depth) }
+      if !_menu_keys && _iw_hovered && _popup_depth > 0 { _popup_close_from(_popup_depth) }
    } else {
       _iw_hovered, _iw_held = false, false
    }
    _accessibility_record(full, "menuitem", txt, checked, rect, checked, false, false, !enabled, {"shortcut": sc})
    if _iw_visible {
-      def focused = _kbd_focus_id == full
-      def state = !enabled ? "disabled" : (_iw_held ? "pressed" : (_iw_hovered || focused ? "hovered" : "active"))
-      def default_bg = _iw_held ? _press_u32 : ((_iw_hovered || focused) ? _panel_active_u32 : 0)
+      ;; Keyboard navigation can scroll a different command under a still pointer.
+      def controlled = is_dict(style) && style.contains("focused")
+      def focused = controlled ? bool(style.get("focused", false)) : _kbd_focus_id == full
+      def hover = _iw_hovered && !_menu_keys && !(controlled && style.get("keyboard", false))
+      def state = !enabled ? "disabled" : (_iw_held ? "pressed" : (hover || focused ? "hovered" : "active"))
+      def default_bg = _iw_held ? _press_u32 : ((hover || focused) ? _panel_active_u32 : 0)
       def default_text = enabled ? _text_u32 : _text_faint_u32
       def colors = _button_style(style, state, default_bg, _border_u32, default_text)
       def bg, edge, text_col = int(colors.get(0)), int(colors.get(1)), int(colors.get(2))
-      if !is_nil(style) || _iw_held || _iw_hovered || focused { _gui_rect_fast(x, y, w, h, bg) }
+      if !is_nil(style) || _iw_held || hover || focused { _gui_rect_fast(x, y, w, h, bg) }
+      if focused { _gui_rect_fast(x, y, _sx(2.0), h, _accent_u32) }
       def state_style = is_dict(style) ? style.get(state, nil) : nil
       if is_dict(state_style) && is_list(state_style.get("border", nil)) { _gui_rect_outline_fast(x, y, w, h, edge) }
       def ty = _text_center_y_for(fid, y, h)
       def row_clip = _clip_rect_inset(x, y, w, h, 0.0)
-      if checked { _gui_check_mark(x + _sx(4.0), y + (h - _sx(14.0)) * 0.5, _sx(14.0), enabled ? _accent_u32 : _text_faint_u32) }
+      if checked {
+         _gui_check_mark(x + _sx(4.0), y + (h - _sx(14.0)) * 0.5, _sx(14.0), enabled ? _accent_u32 : _text_faint_u32)
+      } elif is_dict(icon) {
+         def edge_px = _sx(16.0)
+         _draw_control_icon(icon, x + _sx(1.0), y + (h - edge_px) * 0.5, edge_px, enabled ? 1.0 : 0.46, focused || hover)
+      }
       _draw_text_ui_small_clipped(txt, x + _sx(22.0), ty, text_col, max(1.0, w - sw - _sx(26.0)), row_clip)
-      if sc.len > 0 { _draw_text_ui_small_clipped(sc, x + w - sw + _sx(12.0), ty, _text_faint_u32, sw, row_clip) }
+      if sc.len > 0 { _draw_text_ui_small_clipped(sc, x + w - sw + _sx(12.0), ty, enabled ? _text_dim_u32 : _text_faint_u32, sw, row_clip) }
    }
    if clicked { _popup_close_from(0) }
    clicked
@@ -7131,7 +7326,101 @@ fn drag_float(any id, any label, f64 value, f64 speed=0.01, f64 min_v=0.0, f64 m
    _drag_float_at(id, lbl, value, speed, min_v, max_v, decimals, rect, style)
 }
 
-fn _drag_float_at(any id, str lbl, f64 value, f64 speed, f64 min_v, f64 max_v, int decimals, list rect, any style) f64 {
+fn _field_number(str buf) any {
+   ;; atof intentionally accepts numeric prefixes. An edit must consume the
+   ;; whole input, and huge exponents must never enter its scale loop.
+   def text = str.strip(buf)
+   def n = text.len
+   if n == 0 || n > 64 { return nil }
+   mut i = (load8(text,0) == 43 || load8(text,0) == 45) ? 1 : 0
+   mut digits = 0
+   mut point = false
+   while i < n {
+      def c = load8(text,i)
+      if c >= 48 && c <= 57 { digits += 1 }
+      elif c == 46 && !point { point = true }
+      else { break }
+      i += 1
+   }
+   if digits == 0 { return nil }
+   if i < n && (load8(text,i) == 69 || load8(text,i) == 101) {
+      i += 1
+      if i < n && (load8(text,i) == 43 || load8(text,i) == 45) { i += 1 }
+      if i == n { return nil }
+      mut power = 0
+      while i < n {
+         def c = load8(text,i)
+         if c < 48 || c > 57 { return nil }
+         power = power * 10 + c - 48
+         if power > 308 { return nil }
+         i += 1
+      }
+   }
+   if i != n { return nil }
+   def v = str.atof(text)
+   if !(v >= -3.4028234e38 && v <= 3.4028234e38) { return nil }
+   v
+}
+
+fn knob(any id,str label,f64 value,f64 lo=0.0,f64 hi=1.0,f64 modulation=0.0) f64 {
+   "Vertical drag, arrow keys or direct numeric entry. The outer ring shows bipolar modulation in parameter units."
+   def rect=_layout_rect(_current_body_w(),_label_h()+_sx(82.0))
+   _drag_float_at(id,label,value,(hi-lo)/160.0,lo,hi,2,rect,nil,1,modulation)
+}
+
+fn fader(any id,str label,f64 value,f64 lo=0.0,f64 hi=1.0,f64 height=156.0) f64 {
+   "Vertical fader using the same focus, keyboard and validation rules as a numeric scrub."
+   def size=max(72.0,height)
+   def rect=_layout_rect(_current_body_w(),_label_h()+_sx(size))
+   _drag_float_at(id,label,value,(hi-lo)/(size-32.0),lo,hi,2,rect,nil,2,0.0)
+}
+
+fn _rotary(f64 cx,f64 cy,f64 radius,f64 t,f64 depth,int edge,int bg,int ink) {
+   def r=max(3.0,radius-_sx(7.0))
+   _field(cx-r,cy-r,r*2.0,r*2.0,edge,bg,r)
+   mut i=0
+   while i<=24 {
+      def u=float(i)/24.0
+      def angle=(u*1.5-0.75)*PI
+      def dx,dy=sin(angle),-cos(angle)
+      def tick=_sx(2.0)
+      _gui_rect_fast(cx+dx*radius-tick*0.5,cy+dy*radius-tick*0.5,tick,tick,u<=t ? _accent_u32 : _text_faint_u32)
+      if depth>0.0 && abs(t-u)<=depth {
+         _gui_rect_fast(cx+dx*(radius+tick*2.0)-tick*0.5,cy+dy*(radius+tick*2.0)-tick*0.5,tick,tick,_ok_u32)
+      }
+      i+=1
+   }
+   def a=(t*1.5-0.75)*PI
+   def dot=_sx(5.0)
+   _surface(cx+sin(a)*r*0.67-dot*0.5,cy-cos(a)*r*0.67-dot*0.5,dot,dot,ink,dot*0.5)
+}
+
+fn _mixer_control(int mode,str label,str shown,f64 x,f64 y,f64 w,f64 h,f64 t,f64 depth,bool focused,int bg,int edge,int ink) {
+   def cx=x+w*0.5
+   def bottom=y+h-_sx(20.0)
+   def border=focused ? _focus_u32 : edge
+   _draw_centered_text_ex(_font_small_id(),label,x,y-_label_h(),w,_label_h(),_text_dim_u32)
+   if mode==1 {
+      _rotary(cx,(y+bottom)*0.5,min(_sx(24.0),w*0.5-_sx(6.0)),t,depth,border,bg,ink)
+   } else {
+      def top=y+_sx(7.0)
+      def span=max(1.0,bottom-top-_sx(7.0))
+      def center=top+span*(1.0-t)
+      def half=_sx(2.0)
+      _surface(cx-half,top,2.0*half,span,_panel_active_u32,half)
+      _surface(cx-half,center,2.0*half,span*t,_accent_u32,half)
+      for i in range(11) {
+         def tick=_sx(i%5==0 ? 8.0 : 4.0)
+         _gui_rect_fast(cx-_sx(10.0)-tick,top+span*float(i)*0.1,tick,1.0,_text_faint_u32)
+      }
+      def grip=min(_sx(18.0),w*0.4)
+      _field(cx-grip,center-_sx(7.0),grip*2.0,_sx(14.0),border,bg,_sx(4.0),focused)
+      _gui_rect_fast(cx-grip*0.65,center,grip*1.3,1.0,ink)
+   }
+   _draw_centered_text_ex(_font_small_id(),shown,x,bottom,w,_sx(20.0),focused ? _focus_u32 : ink)
+}
+
+fn _drag_float_at(any id, str lbl, f64 value, f64 speed, f64 min_v, f64 max_v, int decimals, list rect, any style,int mode=0,f64 modulation=0.0) f64 {
    mut out = value
    def bounded = max_v > min_v
    def x, y = float(rect.get(0, 0.0)), float(rect.get(1, 0.0))
@@ -7150,6 +7439,7 @@ fn _drag_float_at(any id, str lbl, f64 value, f64 speed, f64 min_v, f64 max_v, i
    mut wst = _widget_state.get(full, 0)
    if !is_dict(wst) { wst = dict(8) }
    mut editing = float(wst.get("edit", 0.0)) > 0.5
+   mut invalid = editing && wst.get("invalid",false)
    mut buf = to_str(wst.get("buf", ""))
    if editing {
       if _text_focus_id != full {
@@ -7159,9 +7449,17 @@ fn _drag_float_at(any id, str lbl, f64 value, f64 speed, f64 min_v, f64 max_v, i
          def edit = _text_edit_apply_input(full, buf, _text_state_cursor(full, buf.len))
          buf = to_str(edit.get(0, buf))
          _text_state_set_cursor(full, int(edit.get(1, buf.len)))
+         if buf != wst.get("buf","") { invalid = false }
          if enter {
-            out = str.atof(buf)
-            editing = false
+            def parsed = _field_number(buf)
+            invalid = is_nil(parsed) || (bounded && (float(parsed)<min_v || float(parsed)>max_v))
+            if invalid {
+               _text_focus_id = full
+               _text_set_selected_all(full,true)
+            } else {
+               out = float(parsed)
+               editing = false
+            }
             _kbd_focus_id = full
          }
       }
@@ -7170,12 +7468,13 @@ fn _drag_float_at(any id, str lbl, f64 value, f64 speed, f64 min_v, f64 max_v, i
       if _iw_hovered && _mouse_pressed0 {
          if float(_gui_frame_id) - float(wst.get("press_frame", -1000.0)) <= 24.0 { start = true }
          wst["press_frame"] = float(_gui_frame_id)
-         wst["drag_x"] = _mouse_x
+         wst["drag_x"] = mode==0 ? _mouse_x : -_mouse_y
          wst["drag_v"] = out
       }
       if _iw_held && _mouse_drag_ready() && !start {
          def pixels = is_dict(style) ? max(1.0, float(style.get("pixels_per_step", 1.0))) : 1.0
-         out = float(wst.get("drag_v", out)) + (_mouse_x - float(wst.get("drag_x", _mouse_x))) * speed / pixels
+         def position=mode==0 ? _mouse_x : -_mouse_y
+         out = float(wst.get("drag_v", out)) + (position-float(wst.get("drag_x",position)))*speed/(mode==0 ? pixels : _sx(1.0))
       }
       if _kbd_focus_id == full && _disabled_on == 0 {
          if _key_event_present(KEY_LEFT) || _key_event_present(KEY_DOWN) { out = out - speed }
@@ -7193,6 +7492,7 @@ fn _drag_float_at(any id, str lbl, f64 value, f64 speed, f64 min_v, f64 max_v, i
       }
    }
    if bounded { out = clamp(out, min_v, max_v) }
+   wst["invalid"] = editing && invalid
    wst["edit"] = editing ? 1.0 : 0.0
    wst["buf"] = buf
    _widget_state[full] = wst
@@ -7202,35 +7502,36 @@ fn _drag_float_at(any id, str lbl, f64 value, f64 speed, f64 min_v, f64 max_v, i
       def default_bg = editing ? _window_bg_u32 : (_iw_hovered ? _panel_hover_u32 : _panel_u32)
       def default_edge = editing ? _accent_u32 : (_iw_hovered ? _text_faint_u32 : _border_u32)
       def colors = _button_style(style, state, default_bg, default_edge, _text_u32)
-      def bg, edge, text_col = int(colors.get(0)), int(colors.get(1)), int(colors.get(2))
+      def bg, edge, text_col = int(colors.get(0)), (invalid && editing) ? _danger_u32 : int(colors.get(1)), int(colors.get(2))
       def state_style = is_dict(style) ? style.get(state, nil) : nil
       def fill = is_dict(state_style) && is_list(state_style.get("fill", nil)) ? int(colors.get(3, _accent_u32)) : _accent_u32
-      if axis { _corner_field(x,fy,rwf,fh,edge,bg,true) }
-      else { _gui_rect_fast(x, fy, rwf, fh, bg) }
-      if bounded && !editing && !axis {
-         def t = clamp((out - min_v) / (max_v - min_v), 0.0, 1.0)
-         if t > 0.0 { _gui_rect_fast(x + 1.0, fy + fh - _sx(3.0), max(1.0, (rwf - 2.0) * t), _sx(2.0), fill) }
-      }
-      if !axis { _gui_rect_outline_fast(x, fy, rwf, fh, edge) }
-      if focused && !editing { _gui_focus_ring(x, fy, rwf, fh) }
-      if !axis && lbl.len > 0 { _draw_text_ui_small_clipped(lbl, x, y, is_nil(style) ? _text_dim_u32 : text_col, rwf, _clip_rect_inset(x, y, rwf, _label_h(), 0.0)) }
-      def shown = editing ? buf : _fmt_fixed(out, decimals)
-      if editing {
-         def tx = x + _item_pad_x()
-         def ty = _text_center_y_for(_font_body(), fy, fh)
-         if _text_selected_all(full) && buf.len > 0 {
-            def measured_buf = _measure_text_ui(_font_body(), buf)
-            _gui_rect_fast(tx - 1.0, fy + _sx(4.0), min(rwf - _item_pad_x() * 2.0, float(measured_buf.get(0, 0.0)) + _sx(3.0)), max(_sx(8.0), fh - _sx(8.0)), _select_u32)
-         }
-         _draw_text_ui_clipped(shown, tx, ty, text_col, rwf - _item_pad_x() * 2.0, _clip_rect_inset(x, fy, rwf, fh, 1.0))
+      if mode!=0 && !editing && bounded {
+         _mixer_control(mode,lbl,_fmt_fixed(out,decimals),x,fy,rwf,fh,(out-min_v)/(max_v-min_v),modulation/(max_v-min_v),focused,bg,edge,text_col)
       } else {
-         if axis {
-            def tint=lbl=="X" ? color_pack(0.98,0.52,0.51,1.0) : lbl=="Y" ? color_pack(0.55,0.84,0.57,1.0) : color_pack(0.51,0.72,1.0,1.0)
-            _draw_centered_text(lbl,x,fy,_sx(22.0),fh,tint)
-            _draw_centered_text(shown,x+_sx(18.0),fy,rwf-_sx(18.0),fh,text_col)
-         } else { _draw_centered_text(shown, x, fy, rwf, fh, text_col) }
+         _field(x,fy,rwf,fh,edge,bg,_sx(4.0),focused && !editing)
+         if bounded && !editing && !axis {
+            def t = clamp((out - min_v) / (max_v - min_v), 0.0, 1.0)
+            if t>0.0 { _surface(x+_sx(4.0),fy+fh-_sx(4.0),(rwf-_sx(8.0))*t,_sx(2.0),fill,_sx(1.0)) }
+         }
+         if !axis && lbl.len > 0 { _draw_text_ui_small_clipped(lbl, x, y, is_nil(style) ? _text_dim_u32 : text_col, rwf, _clip_rect_inset(x, y, rwf, _label_h(), 0.0)) }
+         def shown = editing ? buf : _fmt_fixed(out, decimals)
+         if editing {
+            def tx = x + _item_pad_x()
+            def ty = _text_center_y_for(_font_body(), fy, fh)
+            if _text_selected_all(full) && buf.len > 0 {
+               def measured_buf = _measure_text_ui(_font_body(), buf)
+               _gui_rect_fast(tx - 1.0, fy + _sx(4.0), min(rwf - _item_pad_x() * 2.0, float(measured_buf.get(0, 0.0)) + _sx(3.0)), max(_sx(8.0), fh - _sx(8.0)), _select_u32)
+            }
+            _draw_text_ui_clipped(shown, tx, ty, text_col, rwf - _item_pad_x() * 2.0, _clip_rect_inset(x, fy, rwf, fh, 1.0))
+         } else {
+            if axis {
+               def tint=lbl=="X" ? _danger_u32 : lbl=="Y" ? _ok_u32 : _accent_u32
+               _draw_centered_text(lbl,x,fy,_sx(22.0),fh,tint)
+               _draw_centered_text(shown,x+_sx(18.0),fy,rwf-_sx(18.0),fh,text_col)
+            } else { _draw_centered_text(shown, x, fy, rwf, fh, text_col) }
+         }
       }
-      if !editing && _iw_hovered {
+      if mode==0 && !editing && _iw_hovered {
          _ensure_cursors()
          _want_cursor(_cursor_resize)
       }
@@ -7760,6 +8061,34 @@ fn _dock_space(str key) dict {
    sp
 }
 
+;; Only search the visible leaf containing the focused window. Keep closed
+;; siblings in the saved tree, and never move focus across a splitter.
+fn _dock_sibling(any node, str win, int delta) str {
+   if _dk_is_split(node) {
+      def left = _dock_sibling(node.get(3), win, delta)
+      return left != "" ? left : _dock_sibling(node.get(4), win, delta)
+   }
+   if !_dk_is_leaf(node) { return "" }
+   def ids = node.get(2)
+   def i = _list_find_text(ids, win)
+   if i < 0 || ids.len < 2 { return "" }
+   to_str(ids.get((i + ids.len + delta) % ids.len))
+}
+
+fn _cycle_dock(int delta) bool {
+   if _focused_window == "" { return false }
+   def st = _window_lookup(_focused_window)
+   if !is_dict(st) { return false }
+   def space = to_str(st.get("dock", ""))
+   if space == "" { return false }
+   def tree = _dock_space(space).get("tree", 0)
+   def target = _dock_sibling(_dk_filter(tree, ""), _focused_window, delta)
+   if target == "" || _dk_is_spacer_id(target) { return false }
+   clear_focus()
+   _nav_focus_target, _nav_focus_window = "", ""
+   focus_window(target)
+}
+
 fn _dock_tab_h() f64 { _small_item_h() + _sx(4.0) }
 
 fn _dock_window_state(str win) dict {
@@ -8107,22 +8436,23 @@ fn dockspace(any id, f64 x, f64 y, f64 w, f64 h) bool {
       chrome = chrome.append(tab_h)
       ;; Tabs share the bar: up to 180 px each, and when there are more than
       ;; fit at a comfortable width they all shrink so none is cut off.
-      mut tab_w = min(_sx(180.0), lw / float(n))
-      if tab_w < _sx(18.0) { tab_w = _sx(18.0) }
+      def stride = min(_sx(180.0), lw / float(n))
       mut t = 0
       while t < n {
          def win = to_str(ids.get(t, ""))
          mut st = _dock_window_state(win)
-         def tx = lx + float(t) * tab_w
+         def tx = _snap(lx + float(t) * stride)
+         def tab_w = _snap(lx + float(t + 1) * stride) - tx
          def tid = pseudo + "::tab:" + win
          def is_active = t == active
          def closable = bool(st.get("closable", true))
-         def close_w = closable && is_active ? _sx(18.0) : 0.0
+         def close_w = closable && is_active && tab_w >= _sx(42.0) ? _sx(18.0) : 0.0
          def hot = on_chrome && _rect_hit(_mouse_x, _mouse_y, tx, ly, tab_w, tab_h) && tx + tab_w <= lx + lw + 0.5
          def close_hot = hot && close_w > 0.0 && _mouse_x >= tx + tab_w - close_w
          if hot && _mouse_pressed0 {
             if close_hot { close_win = win }
             else {
+               if _focused_window != win { clear_focus() }
                _active_widget_id = tid
                _focused_window = win
                if !is_active { tree = _dk_set_active(tree, win) }

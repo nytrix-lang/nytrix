@@ -9,13 +9,13 @@ shape friction_regimes {
   expect_stdout "FRICTION-OK"
   source ny <<'NY'
 use core
-use core.math (abs)
+use core.math (abs,sqrt)
 use core.math.physics.storage as st
 use core.math.physics.solver as solver
-use core.math.physics.bvh (read_f,write_f)
-fn run(f64 mu, f64 speed, int n) f64 {
+use core.math.physics.bvh (read_f)
+fn run(f64 mu, f64 speed, int n,f64 floor_mu=0.65) f64 {
    def w=st.create(8)
-   def base=st.add_body(w,st.KINEMATIC,st.BOX,0.0,-0.25,0.0,40.0,0.25,4.0)
+   def base=st.add_body(w,st.KINEMATIC,st.BOX,0.0,-0.25,0.0,40.0,0.25,4.0,1.0,floor_mu)
    def b=st.add_body(w,st.DYNAMIC,st.BOX,0.0,0.5,0.0,0.5,0.5,0.5,1.0,mu)
    mut i=0
    while i<30 { solver.step(w) i+=1 }
@@ -36,7 +36,13 @@ assert(abs(run(0.0,0.25,55))<1e-9,"zero friction transfers nothing")
 def early=run(0.65,8.0,27)
 def late=run(0.65,8.0,55)
 assert(early>1.0 && late>early && late<8.0,"sliding block accelerates below platform speed")
-assert(run(0.2,8.0,55)<late,"less friction drags the block less")
+;; Coulomb drag is linear in pair friction, not either surface alone.
+def one=run(0.2,8.0,55)
+def both=run(0.2,8.0,55,0.2)
+assert(abs(late-0.8*0.65*9.81*55.0/60.0)<0.001,"kinetic friction budget")
+assert(abs(one/late-sqrt(0.2/0.65))<0.0001,"one surface uses the geometric mean")
+assert(abs(one-run(0.65,8.0,55,0.2))<0.0001,"mix is symmetric")
+assert(abs(both/late-0.2/0.65)<0.0001,"linear drag when both surfaces change")
 print("FRICTION-OK")
 NY
 }

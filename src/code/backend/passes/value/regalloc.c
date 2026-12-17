@@ -5134,19 +5134,54 @@ static bool nyr_mach_regalloc_build_class_mode_once(
      * Per-vreg home map: one row per colored vreg with its canonical home
      * offset (frame_slots*8 + vreg*8, 8 bytes) and machine type, so the
      * machine-code frame is as inspectable as the NYIR frame map.
+     *
+     * Collapse contiguous vreg home rows into runs: a large function has
+     * tens of thousands of identical 8-byte homes, and one line per value
+     * buries every useful record in the log.
      */
-    for (size_t v = 0; v < mach->vreg_len; ++v) {
-      if (!mach->vreg_types || mach->vreg_types[v] == NYR_MACH_TYPE_NONE)
+    size_t run_first = 0, run_last = 0, run_first_off = 0, run_last_off = 0;
+    const char *run_ty = NULL;
+    for (size_t v = 0; v <= mach->vreg_len; ++v) {
+      const char *ty = NULL;
+      size_t off = 0;
+      if (v < mach->vreg_len && mach->vreg_types &&
+          mach->vreg_types[v] != NYR_MACH_TYPE_NONE) {
+        ty = mach->vreg_types[v] == NYR_MACH_TYPE_F64        ? "f64"
+             : mach->vreg_types[v] == NYR_MACH_TYPE_V128_I64 ? "v128"
+             : mach->vreg_types[v] == NYR_MACH_TYPE_V256_I64 ? "v256"
+                                                             : "i64";
+        off = (frame_slots + v) * 8u + 8u;
+      }
+      if (ty && run_ty && off == run_last_off + 8u && strcmp(ty, run_ty) == 0) {
+        run_last = v;
+        run_last_off = off;
         continue;
-      char row[64], detail[128];
-      snprintf(row, sizeof(row), "v%u home", (unsigned)v);
-      const char *ty = mach->vreg_types[v] == NYR_MACH_TYPE_F64        ? "f64"
-                       : mach->vreg_types[v] == NYR_MACH_TYPE_V128_I64 ? "v128"
-                       : mach->vreg_types[v] == NYR_MACH_TYPE_V256_I64 ? "v256"
-                                                                       : "i64";
-      snprintf(detail, sizeof(detail), "rbp-relative=-%zu 8-byte word type=%s",
-               (frame_slots + (size_t)v) * 8u + 8u, ty);
-      ny_dbg_mem_layout(row, (frame_slots + (size_t)v) * 8u + 8u, 8, 8, detail);
+      }
+      if (run_ty) {
+        char row[96], detail[192];
+        size_t count = run_last - run_first + 1;
+        if (count == 1) {
+          snprintf(row, sizeof(row), "v%zu home", run_first);
+          snprintf(detail, sizeof(detail),
+                   "rbp-relative=-%zu 8-byte word type=%s", run_first_off,
+                   run_ty);
+          ny_dbg_mem_layout(row, run_first_off, 8, 8, detail);
+        } else {
+          snprintf(row, sizeof(row), "v%zu..v%zu home", run_first, run_last);
+          snprintf(detail, sizeof(detail),
+                   "%zu contiguous homes; rbp-relative=-%zu..-%zu "
+                   "8-byte word type=%s",
+                   count, run_first_off, run_last_off, run_ty);
+          ny_dbg_mem_layout(row, run_first_off, count * 8u, 8, detail);
+        }
+      }
+      if (!ty) {
+        run_ty = NULL;
+        continue;
+      }
+      run_first = run_last = v;
+      run_first_off = run_last_off = off;
+      run_ty = ty;
     }
   }
 

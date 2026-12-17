@@ -157,7 +157,7 @@ bool nyr_null_check_elim(nyr_func_t *f) {
     return false;
   }
 
-  (void)nyr_scev_analyze(f, &scev_info);
+  (void)nyr_scev_analyze_with_cfg(f, &scev_info, &cfg, defs, facts);
 
   bool changed = false;
 

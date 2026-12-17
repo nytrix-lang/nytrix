@@ -31,6 +31,7 @@
  *  LLVM — Pass Manager Documentation (llvm.org/docs/Passes.html)
  *   (canonical O2 pipeline order).
  */
+#include "code/backend/passes/flow/cfg_cache.h"
 #include "base/common.h"
 #include "base/compat.h"
 #include "base/debug.h"
@@ -41,6 +42,7 @@
 #include "code/backend/passes/util.h"
 #include "code/backend/passes/value/packetize.h"
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -156,9 +158,10 @@ nyr_pipeline_value_class(const nyr_func_t *f, const nyr_type_map_t *types,
  * verifier treats it as an ABI contract. This is metadata only: it does not
  * insert a conversion or change the stored bits.
  */
-static void nyr_stamp_local_store_classes(nyr_func_t *f) {
+static bool nyr_stamp_local_store_classes(nyr_func_t *f) {
   if (!f)
-    return;
+    return true;
+  bool stable = true;
   /*
    * This reconciliation only reads or writes LOAD_LOCAL and STORE_LOCAL.
    * Many optimized functions have no local slots at all (or only address
@@ -200,17 +203,17 @@ static void nyr_stamp_local_store_classes(nyr_func_t *f) {
       has_float_hint = true;
   }
   if (!has_local_store && !(has_unknown_ret && has_float_hint))
-    return;
+    return true;
   size_t local_count = max_local >= 0 ? (size_t)max_local + 1u : 0;
   nyr_type_map_t types = {0};
   if (!nyr_type_map_init(&types, f, local_count))
-    return;
+    return false;
   size_t value_count = (size_t)f->next_value;
   const nyr_inst_t **defs =
       value_count ? ny_calloc_array(value_count, sizeof(*defs)) : NULL;
   if (value_count && !defs) {
     nyr_type_map_free(&types);
-    return;
+    return false;
   }
   for (size_t i = 0; i < f->len; ++i) {
     int dst = f->data[i].dst;
@@ -231,13 +234,17 @@ static void nyr_stamp_local_store_classes(nyr_func_t *f) {
      * silently rewrite an explicit raw store into a floating ABI boundary.
      */
     if (actual != NYIR_SCALAR_UNKNOWN) {
-      if (in->scalar_class != actual)
+      if (in->scalar_class != actual) {
+        stable = false;
         in->scalar_class = actual;
+      }
     } else if (in->scalar_class == NYIR_SCALAR_UNKNOWN &&
                types.value_f64[in->a] && !types.value_f32[in->a]) {
+      stable = false;
       in->scalar_class = NYIR_SCALAR_F64;
     } else if (in->scalar_class == NYIR_SCALAR_UNKNOWN &&
                types.value_f32[in->a] && !types.value_f64[in->a]) {
+      stable = false;
       in->scalar_class = NYIR_SCALAR_F32;
     }
   }
@@ -286,11 +293,14 @@ static void nyr_stamp_local_store_classes(nyr_func_t *f) {
       if (slot_seen[slot] && !slot_mixed[slot] &&
           slot_class[slot] != NYIR_SCALAR_UNKNOWN &&
           in->scalar_class == NYIR_SCALAR_UNKNOWN) {
+        stable = false;
         in->scalar_class = slot_class[slot];
       }
       if (in->scalar_class == NYIR_SCALAR_UNKNOWN)
         needs_reaching_store = true;
     }
+  } else {
+    stable = false;
   }
   free(slot_class);
   free(slot_seen);
@@ -345,8 +355,10 @@ static void nyr_stamp_local_store_classes(nyr_func_t *f) {
             cls = NYIR_SCALAR_F32;
         }
         if (cls != NYIR_SCALAR_UNKNOWN &&
-            load->scalar_class == NYIR_SCALAR_UNKNOWN)
+            load->scalar_class == NYIR_SCALAR_UNKNOWN) {
+          stable = false;
           load->scalar_class = cls;
+        }
         break;
       }
       if (prev->op == NYIR_LABEL || prev->op == NYIR_BR ||
@@ -394,6 +406,7 @@ static void nyr_stamp_local_store_classes(nyr_func_t *f) {
       nyr_inst_t *ret = &f->data[i];
       if (ret->op != NYIR_RET || ret->scalar_class != NYIR_SCALAR_UNKNOWN)
         continue;
+      stable = false;
       ret->scalar_class = merged_return;
       if (ny_trace_enabled("NY_TRACE_ABI"))
         ny_trace_line("[abi-return]",
@@ -405,6 +418,7 @@ static void nyr_stamp_local_store_classes(nyr_func_t *f) {
   }
   free(defs);
   nyr_type_map_free(&types);
+  return stable;
 }
 
 void nyr_reconcile_local_scalar_classes(nyr_func_t *f) {
@@ -618,6 +632,29 @@ static void nyr_debug_pattern_candidates(const nyr_func_t *f,
   }
 }
 
+typedef struct {
+  nyr_func_t *owner;
+  bool clean, enabled, validate;
+} nyr_maintenance_scope_t;
+
+static _Thread_local nyr_maintenance_scope_t *nyr_maintenance_scope;
+static _Thread_local bool nyr_last_known_noop, nyr_last_maintenance_reused;
+
+typedef bool (*nyr_change_pass_t)(nyr_func_t *, bool *);
+static nyr_change_pass_t nyr_change_pass(bool (*pass)(nyr_func_t *)) {
+  if (pass == nyr_dce)
+    return nyr_dce_with_changes;
+  if (pass == nyr_cfg_simplify)
+    return nyr_cfg_simplify_with_changes;
+  if (pass == nyr_if_convert)
+    return nyr_if_convert_with_changes;
+  if (pass == nyr_compact)
+    return nyr_compact_with_changes;
+  if (pass == nyr_copy_prop)
+    return nyr_copy_prop_with_changes;
+  return NULL;
+}
+
 static bool timed_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
                        double *out_ms) {
   if (nyr_pass_is_skipped(pass)) {
@@ -721,15 +758,47 @@ static bool timed_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
     return false;
   }
   ny_tick_t t0_start = ny_ticks_now();
-  ok = pass(f);
+  nyr_maintenance_scope_t *scope = nyr_maintenance_scope;
+  nyr_change_pass_t change_pass = nyr_change_pass(pass);
+  bool pass_changed = true;
+  bool validate_change = change_pass && scope && scope->validate;
+  uint64_t before_change = validate_change ? nyr_debug_fingerprint(f) : 0;
+  ok = change_pass ? change_pass(f, &pass_changed) : pass(f);
+  nyr_last_known_noop = ok && change_pass && !pass_changed;
+  nyr_last_maintenance_reused = false;
+  if (ok && validate_change && !pass_changed &&
+      before_change != nyr_debug_fingerprint(f)) {
+    fprintf(stderr, "native NYIR: false no-op contract for %s\n", name);
+    ok = false;
+  }
   if (ny_dbg_enabled & NY_DBG_IR_FULL) {
     snprintf(ir_phase, sizeof(ir_phase), "%s output", name);
     NY_DBG_IR_FULL(f, ir_phase);
   }
-  if (ok)
-    nyr_refresh_metadata(f);
-  if (ok)
-    nyr_stamp_local_store_classes(f);
+  if (ok) {
+    /*
+     * A completed refresh followed by an unchanged scalar-class stamp is a
+     * fixed point. Only explicitly audited no-op passes preserve it. Any
+     * unknown or changed pass still executes the original maintenance.
+     */
+    bool reuse = nyr_last_known_noop && scope && scope->owner == f &&
+                 scope->clean && scope->enabled;
+    if (!reuse || scope->validate) {
+      uint64_t before_maintenance = reuse ? nyr_debug_fingerprint(f) : 0;
+      nyr_refresh_metadata(f);
+      bool stable = nyr_stamp_local_store_classes(f);
+      if (scope && scope->owner == f)
+        scope->clean = stable;
+      if (reuse && (!stable || before_maintenance != nyr_debug_fingerprint(f))) {
+        fprintf(stderr, "native NYIR: maintenance fixed point violated by %s\n", name);
+        ok = false;
+      }
+    } else {
+      nyr_last_maintenance_reused = true;
+    }
+  }
+  if (!ok && scope && scope->owner == f)
+    scope->clean = false;
   if (ok && nyr_global_inst_cap && f->len > nyr_global_inst_cap) {
     NY_DBG(NY_DBG_PASS, "GLOBAL INST CAP EXCEEDED pass='%s' insts=%zu cap=%zu",
            name, f->len, nyr_global_inst_cap);
@@ -767,10 +836,10 @@ static bool timed_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
              name, cloned && ran_a && ran_b && fp_a == fp_b ? "yes" : "no",
              (unsigned long long)before_fingerprint, (unsigned long long)fp_a,
              (unsigned long long)fp_b);
-    else
-      NY_DBG(NY_DBG_PASS,
-             "FLAKY CHECK pass='%s' deterministic=yes fingerprint=%016llx",
-             name, (unsigned long long)fp_a);
+    /*
+     * A deterministic check restates the fingerprint already reported by
+     * IR FINGERPRINT; only the failure path carries new information.
+     */
     nyr_ir_func_free(&trial_a);
     nyr_ir_func_free(&trial_b);
   }
@@ -936,9 +1005,15 @@ static bool timed_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
   }
   if (ok) {
     if (!suppress_repeated_log && !trace_heuristic) {
-      NY_DBG(NY_DBG_PASS, "pass='%s' insts=%zu->%zu values=%d->%d time=%.2fms",
-             name, before_insts, f->len, before_values, f->next_value,
-             elapsed_ms);
+      bool quiet = before_insts == f->len && before_values == f->next_value;
+      if (quiet) {
+        nyr_heu_noop_record(name, elapsed_ms);
+      } else {
+        nyr_heu_noop_flush();
+        NY_DBG(NY_DBG_PASS, "pass='%s' insts=%zu->%zu values=%d->%d time=%.2fms",
+               name, before_insts, f->len, before_values, f->next_value,
+               elapsed_ms);
+      }
     }
   } else {
     NY_DBG(NY_DBG_PASS,
@@ -1164,8 +1239,15 @@ static bool nyr_pass_control_valid(const char *name) {
   return true;
 }
 
+static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
+                                       int opt_level, unsigned options, FILE *dump);
 static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
-                                  int opt_level, unsigned options, FILE *dump);
+                                  int opt_level, unsigned options, FILE *dump) {
+  nyr_cfg_cache_begin();
+  bool ok = nyr_optimize_pipeline_impl(f, stats, opt_level, options, dump);
+  nyr_cfg_cache_end();
+  return ok;
+}
 
 bool nyr_optimize_with_stats(nyr_func_t *f, nyr_opt_stats_t *stats,
                              int opt_level) {
@@ -1729,6 +1811,19 @@ static void nyr_heu_noop_flush(void) {
   if (g_nyir_heu_noop.total == 0)
     return;
   if (!ny_dbg_is_enabled(NY_DBG_HEURISTIC)) {
+    if (ny_dbg_is_enabled(NY_DBG_PASS)) {
+      char grouped[1024] = {0};
+      size_t hidden = 0;
+      size_t tokens = 0;
+      nyr_format_pass_seq(grouped, sizeof(grouped), g_nyir_heu_noop.seq,
+                          g_nyir_heu_noop.len, 12, &tokens, &hidden);
+      if (hidden)
+        NY_DBG(NY_DBG_PASS, "no-op×%zu (%.2fms total):%s +%zu more",
+               g_nyir_heu_noop.total, g_nyir_heu_noop.ms, grouped, hidden);
+      else
+        NY_DBG(NY_DBG_PASS, "no-op×%zu (%.2fms total):%s",
+               g_nyir_heu_noop.total, g_nyir_heu_noop.ms, grouped);
+    }
     memset(&g_nyir_heu_noop, 0, sizeof(g_nyir_heu_noop));
     return;
   }
@@ -1930,7 +2025,61 @@ static void nyr_stats_append(nyr_opt_stats_t *stats, const char *name,
 
 /*
  * Shared O0–O3 pipeline. dump!=NULL enables verified+compact-diff mode.
+ * Opt-in process-wide totals; every worker contributes without serializing
+ * optimization. Pass time is inclusive (nested transformations can overlap).
+ * Normal builds pay only a thread-local branch at the pass boundary.
  */
+#define NYR_PROFILE_PASS_COUNT (sizeof(nyr_pass_controls) / sizeof(nyr_pass_controls[0]) + 1)
+static _Thread_local bool nyr_compile_profile_active;
+static atomic_flag nyr_compile_profile_registered = ATOMIC_FLAG_INIT;
+static struct {
+  _Atomic uint64_t calls, ns, input_insts, known_noops, maintenance_reused;
+} nyr_compile_profile_passes[NYR_PROFILE_PASS_COUNT];
+
+static void nyr_compile_profile_report(void) {
+  bool printed[NYR_PROFILE_PASS_COUNT] = {0};
+  for (size_t rank = 0; rank < NYR_PROFILE_PASS_COUNT; ++rank) {
+    size_t best = NYR_PROFILE_PASS_COUNT;
+    uint64_t best_ns = 0;
+    for (size_t i = 0; i < NYR_PROFILE_PASS_COUNT; ++i) {
+      uint64_t ns = atomic_load_explicit(&nyr_compile_profile_passes[i].ns,
+                                         memory_order_relaxed);
+      if (!printed[i] && atomic_load_explicit(&nyr_compile_profile_passes[i].calls,
+                                              memory_order_relaxed) &&
+          (best == NYR_PROFILE_PASS_COUNT || ns > best_ns)) {
+        best = i;
+        best_ns = ns;
+      }
+    }
+    if (best == NYR_PROFILE_PASS_COUNT)
+      break;
+    printed[best] = true;
+    fprintf(stderr, "NYPROFILE pass=%s calls=%llu inclusive_ms=%.3f input_insts=%llu known_noops=%llu maintenance_reused=%llu\n",
+            best + 1 == NYR_PROFILE_PASS_COUNT ? "unknown" : nyr_pass_controls[best].name,
+            (unsigned long long)atomic_load_explicit(&nyr_compile_profile_passes[best].calls, memory_order_relaxed),
+            (double)best_ns / 1000000.0,
+            (unsigned long long)atomic_load_explicit(&nyr_compile_profile_passes[best].input_insts, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&nyr_compile_profile_passes[best].known_noops, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&nyr_compile_profile_passes[best].maintenance_reused, memory_order_relaxed));
+  }
+}
+
+static void nyr_compile_profile_record(bool (*pass)(nyr_func_t *), double ms,
+                                       size_t input_insts) {
+  size_t i = 0;
+  while (i + 1 < NYR_PROFILE_PASS_COUNT && nyr_pass_controls[i].pass != pass)
+    ++i;
+  atomic_fetch_add_explicit(&nyr_compile_profile_passes[i].calls, 1, memory_order_relaxed);
+  atomic_fetch_add_explicit(&nyr_compile_profile_passes[i].ns,
+                            (uint64_t)(ms * 1000000.0), memory_order_relaxed);
+  atomic_fetch_add_explicit(&nyr_compile_profile_passes[i].input_insts,
+                            (uint64_t)input_insts, memory_order_relaxed);
+  if (nyr_last_known_noop)
+    atomic_fetch_add_explicit(&nyr_compile_profile_passes[i].known_noops, 1, memory_order_relaxed);
+  if (nyr_last_maintenance_reused)
+    atomic_fetch_add_explicit(&nyr_compile_profile_passes[i].maintenance_reused, 1, memory_order_relaxed);
+}
+
 static bool nyr_run_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
                          nyr_opt_stats_t *stats, FILE *dump, bool *ok) {
   bool skipped = nyr_pass_is_skipped(pass);
@@ -1942,10 +2091,13 @@ static bool nyr_run_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
   if (skipped && ny_dbg_is_enabled(NY_DBG_HEURISTIC))
     ny_dbg_heuristic_event("NYIR_PASS", "%s: skip", nyr_debug_pass_name(pass));
   double ms = 0;
+  nyr_last_known_noop = nyr_last_maintenance_reused = false;
   bool r = dump ? timed_pass_verified(f, pass, &ms, dump, ok)
                 : timed_pass(f, pass, &ms);
   if (!r)
     *ok = false;
+  if (nyr_compile_profile_active && !skipped)
+    nyr_compile_profile_record(pass, ms, before);
   /*
    * Stream all invocations independently of the bounded statistics array.
    */
@@ -1981,7 +2133,34 @@ static bool nyr_run_finish_scalar(nyr_func_t *f, nyr_opt_stats_t *stats,
 
   bool has_cf = nyr_has_control_flow(f);
   bool has_locals = nyr_has_local_mem(f);
-  if (f->len <= 2 && !has_locals && !has_cf) {
+  bool minimal_straightline = false;
+  if (!has_locals && !has_cf && f->len > 2 &&
+      !ny_env_enabled("NYTRIX_NO_TRIVIAL_SCALAR_CLEANUP")) {
+    size_t active_non_ret = 0;
+    size_t ret_count = 0;
+    bool has_barrier_or_alloca = false;
+    for (size_t i = 0; i < f->len; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      if (in->op == NYIR_NOP)
+        continue;
+      if (in->op == NYIR_RET) {
+        ret_count++;
+        continue;
+      }
+      if (nyr_is_barrier(in->op) || in->op == NYIR_ALLOCA ||
+          (nyr_effective_effects(in) & ~NYIR_EFFECT_READ_LOCAL) !=
+              NYIR_EFFECT_NONE) {
+        has_barrier_or_alloca = true;
+        break;
+      }
+      active_non_ret++;
+    }
+    if (!has_barrier_or_alloca && ret_count <= 1 && active_non_ret <= 1)
+      minimal_straightline = true;
+  }
+  if ((f->len <= 2 && !has_locals && !has_cf) || minimal_straightline) {
+    if (minimal_straightline)
+      nyr_run_pass(f, nyr_dce, stats, dump, ok);
     nyr_run_pass(f, nyr_compact, stats, dump, ok);
   } else {
     static bool (*const base[])(nyr_func_t *) = {nyr_const_fold,
@@ -2077,12 +2256,17 @@ static void nyr_run_post_inline_global_promote(nyr_func_t *f,
   }
 }
 
-static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
+static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
                                   int opt_level, unsigned options, FILE *dump) {
   /*
    * Read fast-math mode from env config each pipeline invocation.
    */
   nyr_set_fast_math(ny_env_enabled("NYTRIX_FAST_MATH"));
+  nyr_compile_profile_active = ny_env_enabled("NYTRIX_PROFILE_COMPILER_PASSES");
+  if (nyr_compile_profile_active &&
+      !atomic_flag_test_and_set_explicit(&nyr_compile_profile_registered,
+                                          memory_order_relaxed))
+    atexit(nyr_compile_profile_report);
   nyr_pass_stopped = false;
   if (!nyr_pass_control_valid(nyr_disabled_pass) ||
       !nyr_pass_control_valid(nyr_stop_after_pass)) {
@@ -2092,6 +2276,13 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
     fprintf(stderr, "native NYIR: unknown optimizer pass '%s'\n", bad);
     return false;
   }
+  nyr_maintenance_scope_t maintenance = {
+      .owner = f,
+      .enabled = !ny_env_enabled("NYTRIX_NO_PASS_NOOP_REUSE"),
+      .validate = ny_env_enabled("NYTRIX_VALIDATE_PASS_NOOP"),
+  };
+  nyr_maintenance_scope_t *outer_maintenance = nyr_maintenance_scope;
+  nyr_maintenance_scope = &maintenance;
   if (stats) {
     memset(stats, 0, sizeof(*stats));
     nyr_collect_stats(f, &stats->before_insts, &stats->before_values,
@@ -3055,6 +3246,7 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
     nyr_ir_func_free(&profile_before);
   nyr_heu_noop_flush();
   nyr_pass_burst_flush();
+  nyr_maintenance_scope = outer_maintenance;
   return ok;
 }
 

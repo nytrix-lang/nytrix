@@ -77,11 +77,31 @@ chk(rw("scene") + rw("assets") > 790.0 && rw("scene") + rw("assets") <= 800.0, "
 chk(ry("scene") > 0.0 && ry("scene") + rh("scene") == H, "panel body starts below its tab bar and reaches the bottom")
 chk(bool(shown.get("scene", false)) && bool(shown.get("console", false)) && !bool(shown.get("assets", true)), "only the active tab of a panel is drawn")
 
+;; Ctrl+PageUp/PageDown stays inside the focused leaf and skips closed tabs.
+chk(gui.focus_window("console"), "focus right pane")
+chk(gui.feed_event(EVENT_KEY_PRESSED, {"key":KEY_PAGE_DOWN,"mods":MOD_CONTROL}), "next dock tab")
+frame()
+chk(shown["assets"] && !shown["console"] && shown["scene"], "wrap to assets without touching scene")
+chk(gui.feed_event(EVENT_KEY_PRESSED, {"key":KEY_PAGE_UP,"mods":MOD_CONTROL}), "previous dock tab")
+frame()
+chk(!shown["assets"] && shown["console"], "wrap back to console")
+gui.show_window("assets", false)
+frame()
+chk(!gui.feed_event(EVENT_KEY_PRESSED, {"key":KEY_PAGE_DOWN,"mods":MOD_CONTROL}), "no other open tab")
+gui.show_window("assets", true)
+frame()
+
 ;; --- tab switching
 def tab_y = ry("assets") * 0.5
 mx = rx("assets") + 20.0 my = tab_y
 down() frame() up() frame() frame()
 chk(bool(shown.get("assets", false)) && !bool(shown.get("console", true)), "clicking a tab activates it")
+
+chk(gui.focus_window("console"), "focus a hidden dock tab")
+frame()
+chk(bool(shown.get("console",false)) && !bool(shown.get("assets",true)), "focus reveals the requested tab")
+chk(gui.focus_window("assets"), "restore assets")
+frame()
 
 ;; --- widgets inside a docked panel work
 mx = rx("scene") + 30.0 my = ry("scene") + 20.0

@@ -1,0 +1,184 @@
+shape daw_rack {
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "RACK-OK"
+  source ny <<'NY'
+use core
+use core.os.sound.daw.rack as rack
+use core.os.sound.daw.timeline as tl
+use core.os.sound.daw.engine as engine
+use core.os.sound.daw.device as dev
+use core.os.sound.daw.plan as plan
+use core.tbuf (f64buf_load)
+def a=malloc(65536)
+def b=malloc(65536)
+def doc=tl.project()
+def track=doc["tracks"][1]
+track["solo"]=true
+track["patch"]=3
+track["patterns"][0][2]=40
+track["group"]=1
+track["unison"]=8
+track["depth"]=0.7
+track["warp"]=0.21
+fn bounce(dict doc,ptr out,int block) {
+   def e=engine.create()
+   assert(engine.submit(e,doc)>0 && engine.command(e,engine.PLAY),"compile")
+   def int before=__runtime_alloc_count()
+   def ok=dev.render(e,out,16384,block)
+   def int delta=__runtime_alloc_count()-before
+   assert(ok && delta==0 && engine.track_peak(e,1)>0 && engine.track_peak(e,0)==0,"allocation-free inserts and solo")
+   engine.release(e)
+}
+for mode in range(5) {
+   track["modulation"]=mode
+   bounce(doc,a,257)
+   if mode>0 { assert(memcmp(a,b,65536)!=0,"audible modulation") }
+   memcpy(b,a,65536)
+}
+track["pan_depth"]=1.0
+track["pan_hz"]=4.0
+bounce(doc,a,257)
+assert(memcmp(a,b,65536)!=0,"pan modulation ring controls an audible LFO")
+track["pan_depth"]=0.0
+def clip=tl.block(track,0,0,4)
+assert(clip.len==2 && clip[0].len==4 && clip[0][0]==33,"copy notes and commands")
+track["commands"][0]=tl.command(3,12)
+bounce(doc,a,111)
+assert(memcmp(a,b,65536)!=0,"audible transpose")
+track["commands"][0]=tl.command(2,15)
+bounce(doc,a,231)
+assert(memcmp(a,b,65536)!=0,"short gate")
+track["commands"][0]=tl.command(1,30)
+bounce(doc,a,257)
+assert(memcmp(a,b,65536)!=0,"velocity")
+def clip2=tl.block(track,0,0,4)
+assert(tl.paste(track,3,28,clip2) && !tl.paste(track,3,29,clip2),"bounded block")
+assert(tl.paste(track,0,0,clip) && track["commands"][0]==0 && track["commands"][124]==286,"independent copy")
+assert(!tl.paste(track,0,0,[[36],[512]]) && track["patterns"][0][0]==33,"reject invalid command before writing")
+assert(tl.decode(tl.encode(doc))["tracks"][1]["commands"][124]==286,"commands saved")
+bounce(doc,a,333)
+assert(memcmp(a,b,65536)==0,"neutral commands")
+def sends=track["sends"]
+sends[6]=0.5
+bounce(doc,a,179)
+assert(memcmp(a,b,65536)!=0,"additional bus send")
+sends[6]=0.0
+sends[0]=0.5
+assert(tl.order(doc["tracks"])[0]==1,"reverse lane dependency")
+doc["tracks"][0]["sends"][1]=0.1
+assert(!tl.valid(doc),"cyclic routing rejected")
+doc["tracks"][0]["sends"][1]=0.0
+sends[0]=0.0
+def route_fx={"kind":3,"amount":0.55,"rate":0.55,"mix":0.7,"bypass":false}
+def pre_fx={"kind":0,"amount":0.25,"rate":0.5,"mix":1.0,"bypass":false}
+track["rack"]=[pre_fx,route_fx]
+for route in range(rack.routes.len) {
+   route_fx["route"]=int(route)
+   bounce(doc,a,123)
+   bounce(doc,b,479)
+   assert(memcmp(a,b,65536)==0,"block-independent "+rack.routes[route])
+}
+route_fx["route"]=0
+route_fx["kind"]=14
+route_fx["amount"]=0.01
+route_fx["key"]=1
+bounce(doc,a,128)
+route_fx["key"]=2
+bounce(doc,b,128)
+assert(memcmp(a,b,65536)!=0,"sidechain key follows the selected lane")
+track["rack"]=[]
+bounce(doc,b,257)
+def fx={"kind":0,"amount":0.74,"rate":0.36,"mix":0.85,"bypass":false}
+def compensation=tl.project()
+def lane=compensation["tracks"][1]
+lane["solo"]=true
+lane["patterns"][0][2]=40
+lane["sends"][6]=0.5
+lane["send"]=0.0
+lane["gain"]=0.1
+bounce(compensation,a,173)
+def guard={"kind":20,"amount":1.0,"rate":0.4,"mix":1.0,"bypass":false}
+compensation["buses"][0]=[guard]
+bounce(compensation,b,483)
+assert(memcmp(a,ptr_add(b,12),65536-12)==0,"direct and limited group are aligned with three-frame lookahead")
+compensation["buses"][0]=[guard,guard]
+bounce(compensation,b,227)
+assert(memcmp(a,ptr_add(b,24),65536-24)==0,"serial latency adds over the longest path")
+bounce(doc,b,257)
+doc["buses"][0]=[fx]
+for i in range(rack.kinds.len) {
+   fx["kind"]=i
+   if i>=22 { fx["bands"]=[6.0,-3.0,6.0,4.0,1.0,0.0,-2.0,-4.0] fx["amount"]=0.05 }
+   bounce(doc,a,128)
+   assert(memcmp(a,b,65536)!=0,"active processor "+rack.kinds[i])
+}
+fx["bypass"]=true
+bounce(doc,a,512)
+assert(memcmp(a,b,65536)==0,"transparent bypass")
+fx["bypass"]=false
+doc["buses"][3]=[fx,fx,fx,fx]
+track["rack"]=[fx]
+bounce(doc,a,127)
+bounce(doc,b,512)
+assert(memcmp(a,b,65536)==0,"block-independent master and instrument processing")
+doc["buses"][3]=[fx,fx,fx,fx,fx]
+assert(!tl.valid(doc),"slot budget")
+doc["buses"][3]=[]
+doc["buses"][0]=[]
+track["rack"]=[]
+track["send"]=1.0
+doc["delay_ms"]=40.0
+doc["feedback"]=0.0
+bounce(doc,a,128)
+doc["feedback"]=0.8
+bounce(doc,b,513)
+assert(memcmp(a,b,4*3840)==0 && memcmp(a,b,65536)!=0,"feedback arrives only at the second repeat")
+def effect={"kind":3,"amount":0.81,"rate":0.1,"mix":1.0,"bypass":false}
+track["send_rack"]=[effect]
+bounce(doc,a,111)
+assert(memcmp(a,b,4*1920)==0 && memcmp(a,b,65536)!=0,"send processing leaves dry path alone")
+track["voice_rack"]=[effect]
+def saved=tl.decode(tl.encode(doc))
+assert(saved["tracks"][1]["voice_rack"].len==1 && saved["tracks"][1]["send_rack"].len==1,"independent inserts saved")
+bounce(saved,b,257)
+assert(memcmp(a,b,4*1920)!=0,"voice processing precedes dry mix")
+bounce(saved,a,127)
+assert(memcmp(a,b,65536)==0,"independent processor state and tails are block independent")
+track["voice_rack"]=[]
+track["send_rack"]=[]
+doc["feedback"]=0.0
+bounce(doc,a,128)
+doc["delay_ms"]=80.0
+bounce(doc,b,256)
+assert(memcmp(a,b,4*1920)==0 && memcmp(a,b,4*3840)!=0,"tap position")
+doc["feedback"]=1.0
+assert(!tl.valid(doc),"unstable feedback rejected")
+doc["feedback"]=0.5
+doc["delay_ms"]=1001.0
+assert(!tl.valid(doc),"delay storage bound")
+def p=plan.create()
+def e=engine.create()
+fx["kind"]=17
+fx["mix"]=1.0
+rack.compile(p,0,[fx])
+mut early,late=0.0,0.0
+mut i=0
+while i<96000 {
+   rack.run(e,p,0,i==0 ? 1.0 : 0.0,0.0,48000.0)
+   def r=f64buf_load(e,97)
+   if i<24000 { early+=r*r }
+   if i>72000 { late+=r*r }
+   i+=1
+}
+assert(early>0.001 && late<early*0.001,"reverb diffuses a left impulse into a decaying stereo tail")
+plan.release(p)
+engine.release(e)
+free(a) free(b)
+print("RACK-OK")
+NY
+}

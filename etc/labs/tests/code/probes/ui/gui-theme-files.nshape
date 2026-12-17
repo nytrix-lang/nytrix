@@ -13,6 +13,14 @@ use core.os.path as ospath
 use core.math.parse.data.json as json
 use core.os.ui.render as gfx
 use core.os.ui.render.viewer.gui as gui
+use core.os.ui.theme as appearance
+
+def dark = appearance.syntax_palette(appearance.palette("Midnight Violet").get("bg_canvas"))
+def light = appearance.syntax_palette(appearance.palette("Daylight Studio").get("bg_canvas"))
+assert(int(float(dark["keyword"][0]) * 255.0 + 0.5) == 192, "violet keywords")
+assert(float(light["keyword"][0]) < 0.4 && float(light["func"][0]) < 0.2, "dark ink on light canvas")
+assert(appearance.light_canvas([0.25, 0.85, 0.95, 1.0]), "tinted light canvas")
+assert(!appearance.light_canvas([0.75, 0.04, 0.14, 1.0]), "red alone does not determine contrast")
 
 @effects(all)
 fn button_pixel() list {

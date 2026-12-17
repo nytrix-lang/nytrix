@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.os.ui.render.viewer.dock
 ;; - core.os.ui.render.viewer.gui
-module core.os.ui.render.viewer.engine.shell(TOOL_IDS, apply_tool_plan, hide_tools, reset_tool_scrolls, sanitize_workspace_state, workspace_visibility, focus_window_ids, capture_layout_state, shot_plan, compact_studio, dock_projection, tiled_layout_plan)
+module core.os.ui.render.viewer.engine.shell(TOOL_IDS, apply_tool_plan, hide_tools, reset_tool_scrolls, sanitize_workspace_state, workspace_visibility, focus_window_ids, capture_layout_state, shot_plan, dock_class, compact_studio, dock_projection, tiled_layout_plan)
 use core
 use core.math (max)
 use core.os.ui.render.viewer.gui as ui_layout
@@ -14,6 +14,12 @@ def TOOL_IDS = ["editor_main", "profiler", "node_graph", "inspector", "workspace
 fn compact_studio(f64 width, f64 height, f64 scale) bool {
    "Use one tabbed tool dock below 840 by 560 logical pixels."
    width < 840.0 * scale || height < 560.0 * scale
+}
+
+fn dock_class(f64 width, f64 height, f64 scale) int {
+   "0 for compact, 1 for a shared side panel, 2 for independent left and right panels."
+   if width>1360.0*scale { return 2 }
+   compact_studio(width,height,scale) ? 0 : 1
 }
 
 fn dock_projection(list projection, f64 dx, f64 dy, f64 height_ratio) list {

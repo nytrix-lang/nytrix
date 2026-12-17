@@ -379,7 +379,7 @@ fn _geometry_pass(dict mesh, list model, list vp, int pass_id,any surface) bool 
    gfx.reset_overlay_state()
    gfx.set_unlit(false)
    def drawn = is_dict(surface) ? gfx.draw_mesh(surface) : gfx.draw_mesh_group(mesh)
-   vk_pass.finish_geometry_pass() && drawn
+   vk_pass.finish_geometry_pass(pass_id==2 && drawn ? int(mesh.get("occlusion_revision",0)) : 0) && drawn
 }
 
 fn prepare_scene(dict mesh, list model, list view_proj, any background,any surface=0) bool {
@@ -409,16 +409,18 @@ fn prepare_scene(dict mesh, list model, list view_proj, any background,any surfa
    }
    def contact = lighting.display == 3 && lighting.contact == 0.0 ? 1.0 : lighting.contact
    def reflect = lighting.reflections && lighting.display == 0
-   if contact > 0.0 || lighting.bloom > 0.0 || reflect {
+   def gain = lighting.display == 4 ? 1.0 : (lighting.display == 0 ? lighting.indirect : 0.0)
+   def radiance = reflect || gain > 0.0
+   if contact > 0.0 || lighting.bloom > 0.0 || radiance {
       depth = _geometry_pass(mesh, model, view_proj, 2,surface)
    }
-   def specular = reflect && depth && _geometry_pass(mesh,model,view_proj,3,surface)
-   if cast || contact > 0.0 || lighting.bloom > 0.0 || reflect {
+   def captured = radiance && depth && _geometry_pass(mesh,model,view_proj,3,surface)
+   if cast || contact > 0.0 || lighting.bloom > 0.0 || radiance {
       gfx.clear_background(background)
       gfx.set_view_proj(view_proj)
    }
    if pass_profile.env_truthy_cached("NY_UI_STUDIO_TRACE") { print("[studio] passes", shadow, depth, lighting.tone, lighting.display, dx, dy, dz, _sun_vp) }
    vk_pass.configure_lighting(_sun_vp, shadow, depth, contact, lighting.bloom,
       lighting.exposure, lighting.tone, lighting.display, dx, dy, dz,
-      lighting.override_sun ? lighting.intensity : -1.0, lighting.red, lighting.green, lighting.blue, lighting.overcast, specular)
+      lighting.override_sun ? lighting.intensity : -1.0, lighting.red, lighting.green, lighting.blue, lighting.overcast, captured, gain, reflect, lighting.radius)
 }

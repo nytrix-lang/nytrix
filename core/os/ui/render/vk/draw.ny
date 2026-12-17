@@ -4,8 +4,9 @@
 ;; - core.os.ui.render.vk
 ;; - core.os.ui.render
 ;; - core.os.ui.render.matrix
-module core.os.ui.render.vk.draw(set_blend_mode, draw_rect_fast, draw_rect_outline_fast, draw_rects_fast_ptr, draw_line_fast, draw_lines_2d_fast_ptr, draw_rect, draw_rect_tex, draw_rect_tex_uv, draw_rect_tex_uv_rot, _vk_draw_shader_rect, draw_line, draw_glyph, _draw_triangle_2d, draw_triangle_3d, draw_quad_3d, draw_rect_lines_2d, draw_chamfer_rect_2d, draw_rounded_rect_2d, draw_rounded_rect_sdf, draw_glass_panel, draw_rounded_rect_sdf_clipped, draw_rounded_rect_outline_sdf, draw_rounded_rect_outline_sdf_clipped, draw_rounded_rect_shadow_sdf, draw_fan_2d, draw_ellipse_lines_2d, draw_arc_2d, draw_sector_2d, draw_star_2d, draw_vertices, draw_vertices_raw, draw_lines_raw, draw_vertices_indexed_raw, draw_line_3d, draw_grid_3d, draw_axes_3d, draw_cube_3d, draw_line_strip_2d, draw_points_raw, draw_static_buffer, draw_static_buffer_raw, draw_static_buffer_indexed, draw_static_buffer_indexed_raw, draw_circle_sdf, draw_ring_sdf, _ensure_default_triangle_pipeline, _draw_raw_stream_current_material, mesh_build_axes_3d)
+module core.os.ui.render.vk.draw(draw_prepared, set_blend_mode, draw_rect_fast, draw_rect_outline_fast, draw_rects_fast_ptr, draw_line_fast, draw_lines_2d_fast_ptr, draw_rect, draw_rect_tex, draw_rect_tex_uv, draw_rect_tex_uv_rot, _vk_draw_shader_rect, draw_line, draw_glyph, _draw_triangle_2d, draw_triangle_3d, draw_quad_3d, draw_rect_lines_2d, draw_chamfer_rect_2d, draw_rounded_rect_2d, draw_rounded_rect_sdf, draw_glass_panel, draw_rounded_rect_sdf_clipped, draw_rounded_rect_outline_sdf, draw_rounded_rect_outline_sdf_clipped, draw_rounded_rect_shadow_sdf, draw_fan_2d, draw_ellipse_lines_2d, draw_arc_2d, draw_sector_2d, draw_star_2d, draw_vertices, draw_vertices_raw, draw_lines_raw, draw_vertices_indexed_raw, draw_line_3d, draw_grid_3d, draw_axes_3d, draw_cube_3d, draw_line_strip_2d, draw_points_raw, draw_static_buffer, draw_static_buffer_raw, draw_static_buffer_indexed, draw_static_buffer_indexed_raw, draw_circle_sdf, draw_ring_sdf, _ensure_default_triangle_pipeline, _draw_raw_stream_current_material, mesh_build_axes_3d)
 use core
+use core.os.ui.render.vk.indirect as stream
 use core.mem
 use core.math
 use core.math.simd as simmd
@@ -819,7 +820,7 @@ fn draw_vertices_indexed_raw(any p,
       _last_static_ibuf_off = ioff
       _last_static_ibuf_type = index_type
    }
-   cmd_draw_indexed(cb, index_count, 1, 0, first_vert, 0)
+   stream.indexed(cb, index_count, 0, first_vert)
    if !is_lines && !is_points { vk_state.record_triangles(index_count) }
    _vertex_offset += bytes
    _last_flush_offset = _vertex_offset
@@ -1681,6 +1682,49 @@ fn draw_static_buffer_raw(any buf,
    true
 }
 
+fn draw_prepared(dict sbuf, ptr commands, int count) bool {
+   "Submit count tightly packed VkDrawIndexedIndirectCommand records from
+   geometry.indirect against one bound triangle mesh. Indices and base
+   vertices are relative to the mesh. Validate all spans before drawing."
+   if count==0 { return true }
+   if !commands || count<0 || !vk_state.frame_open() { return false }
+   def vbo=sbuf.get("handle",0)
+   def ibo=sbuf.get("ibuf",0)
+   def limit=int(sbuf.get("index_count",0))
+   if !vbo || !ibo || limit<=0 { return false }
+   mut i=0
+   while i<count {
+      def off=i*20
+      def n=load32_h(commands,off)
+      def first=load32_h(commands,off+8)
+      if n<0 || first<0 || first>limit || n>limit-first { return false }
+      i+=1
+   }
+   def cb=_begin_static_draw(false,1.0,0,false)
+   if !cb { return false }
+   def vertex=_bind_static_vertex_buffer(cb,vbo,sbuf.get("offset",0))
+   if vertex<0 { return false }
+   def first=_bind_static_index_buffer(cb,ibo,sbuf.get("ioffset",0),sbuf.get("index_type_u32",false) ? 1 : 0)
+   i=0
+   while i<count {
+      def off=i*20
+      def n=load32_h(commands,off)
+      def instances=load32_h(commands,off+4)
+      if n>0 && instances>0 {
+         def start=first+load32_h(commands,off+8)
+         def offset=vertex+load32_h(commands,off+12)
+         def instance=load32_h(commands,off+16)
+         if instances==1 && instance==0 { stream.indexed(cb,n,start,offset) }
+         else { cmd_draw_indexed(cb,n,instances,start,offset,instance) }
+         vk_state.record_triangles(n*instances)
+         vk_state.record_static_vertices(n*instances)
+         vk_state.record_draw_call(false,true)
+      }
+      i+=1
+   }
+   true
+}
+
 fn draw_static_buffer_indexed(dict sbuf,
    any idx_buf,
    int index_count,
@@ -1714,7 +1758,7 @@ fn draw_static_buffer_indexed_raw(any buf,
    def first_vertex = _bind_static_vertex_buffer(cb, buf, voff)
    if first_vertex < 0 { return false }
    def first_index = _bind_static_index_buffer(cb, idx_buf, ioff, index_type)
-   cmd_draw_indexed(cb, index_count, 1, first_index, first_vertex, 0)
+   stream.indexed(cb, index_count, first_index, first_vertex)
    if !is_lines && !is_points { vk_state.record_triangles(index_count) }
    vk_state.record_static_vertices(index_count)
    vk_state.record_draw_call(false, true)

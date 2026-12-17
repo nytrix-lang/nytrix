@@ -252,10 +252,10 @@ fn owner_row(ptr w,int row) int {
 fn describe(ptr w) dict {
    "Reports the row layout this arena actually uses, so an audit can diff it against the docs."
    { "body_stride":BODY,"contact_stride":CONTACT,"joint_stride":JOINT,"event_stride":3,
-     "head":HEAD,"rows":ROWS,"capacity":capacity(w),
-     "bodies":body_count(w),"contacts":contact_count(w),
-     "joints":joint_count(w),"events":event_count(w),
-     "arena_bytes":8*int(read_f(w,19)) }
+      "head":HEAD,"rows":ROWS,"capacity":capacity(w),
+      "bodies":body_count(w),"contacts":contact_count(w),
+      "joints":joint_count(w),"events":event_count(w),
+      "arena_bytes":8*int(read_f(w,19)) }
 }
 
 fn add_shape(ptr w,int parent,int kind,f64 x,f64 y,f64 z,f64 ex,f64 ey,f64 ez,

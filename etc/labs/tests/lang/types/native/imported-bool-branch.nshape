@@ -1,0 +1,33 @@
+shape imported_bool_branch {
+  family "native/typing"
+  generator "regression"
+  features ["ny", "import", "bool"]
+  template ny-test-case
+  flags "--native-only -O0"
+  expect compile_and_run
+  expect_stdout "IMPORTED-BOOL-BRANCH-OK"
+  source ny <<'NY'
+use core
+use core.os (file_remove)
+use core.os.subprocess (run_capture)
+use core.str as str
+
+;; The imported library has different use-site type information from a
+;; module declared inline. Exercise both a direct branch and a bool return.
+def compiler = env("NYTRIX_NY_FULL_BIN")
+def cmake = env("NYTRIX_CMAKE_COMMAND")
+def base = temp_dir() + "/ny-branch-" + to_str(pid())
+def lib = base + "-lib.ny"
+def app = base + "-main.ny"
+def source = "module core.branch_probe(set_flag,flag,branch)\nuse core\nmut active = false\nfn set_flag(bool b) { active = b }\nfn flag() bool { active }\nfn branch() int { if active { return 7 } 3 }\n"
+def main = "use core\nuse core.branch_probe as probe\nprint(probe.branch())\nprobe.set_flag(true)\nprint(probe.flag(),probe.branch())\nprobe.set_flag(false)\nprint(probe.flag(),probe.branch())\n"
+assert(is_ok(file_write(lib, source)) && is_ok(file_write(app, main)), "write prebuilt module and caller")
+for opt in ["-O0", "-O3"] {
+   def result = run_capture([cmake, "-E", "env", "NYTRIX_STD_PREBUILT=" + lib, "NYTRIX_STD_PREFER_PREBUILT=1", "NYTRIX_STD_BC_CACHE_AUTO=0", "--unset=NYTRIX_STD_BC_CACHE", compiler, "--native-only", opt, app], [], nil, false)
+   def output = str.strip(str.str_replace(to_str(result.get("stdout", "")), "\r", ""))
+   assert(int(result.get("code", 1)) == 0 && output == "3\ntrue 7\nfalse 3", "direct branch agrees with bool return at " + opt + " " + output)
+}
+assert(is_ok(file_remove(app)) && is_ok(file_remove(lib)), "remove probe files")
+print("IMPORTED-BOOL-BRANCH-OK")
+NY
+}

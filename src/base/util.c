@@ -1127,33 +1127,58 @@ uint64_t ny_hash64_fast(const void *data, size_t len) {
     h *= m;
     pos += 8;
   }
-  uint64_t v = 0;
+  size_t rem = len & 7;
+  if (rem) {
+    uint64_t v = 0;
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && \
+    __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    size_t shift = 0;
+    if (rem & 4) {
+      uint32_t w;
+      memcpy(&w, pos, sizeof(w));
+      v = w;
+      pos += 4;
+      shift = 32;
+    }
+    if (rem & 2) {
+      uint16_t w;
+      memcpy(&w, pos, sizeof(w));
+      v |= (uint64_t)w << shift;
+      pos += 2;
+      shift += 16;
+    }
+    if (rem & 1)
+      v |= (uint64_t)*pos << shift;
+#else
 #if defined(__GNUC__) || defined(__clang__)
 #define NY_UTIL_FALLTHROUGH __attribute__((fallthrough))
 #else
 #define NY_UTIL_FALLTHROUGH ((void)0)
 #endif
-  switch (len & 7) {
-  case 7:
-    v ^= (uint64_t)pos[6] << 48;
-    NY_UTIL_FALLTHROUGH;
-  case 6:
-    v ^= (uint64_t)pos[5] << 40;
-    NY_UTIL_FALLTHROUGH;
-  case 5:
-    v ^= (uint64_t)pos[4] << 32;
-    NY_UTIL_FALLTHROUGH;
-  case 4:
-    v ^= (uint64_t)pos[3] << 24;
-    NY_UTIL_FALLTHROUGH;
-  case 3:
-    v ^= (uint64_t)pos[2] << 16;
-    NY_UTIL_FALLTHROUGH;
-  case 2:
-    v ^= (uint64_t)pos[1] << 8;
-    NY_UTIL_FALLTHROUGH;
-  case 1:
-    v ^= (uint64_t)pos[0];
+    switch (rem) {
+    case 7:
+      v ^= (uint64_t)pos[6] << 48;
+      NY_UTIL_FALLTHROUGH;
+    case 6:
+      v ^= (uint64_t)pos[5] << 40;
+      NY_UTIL_FALLTHROUGH;
+    case 5:
+      v ^= (uint64_t)pos[4] << 32;
+      NY_UTIL_FALLTHROUGH;
+    case 4:
+      v ^= (uint64_t)pos[3] << 24;
+      NY_UTIL_FALLTHROUGH;
+    case 3:
+      v ^= (uint64_t)pos[2] << 16;
+      NY_UTIL_FALLTHROUGH;
+    case 2:
+      v ^= (uint64_t)pos[1] << 8;
+      NY_UTIL_FALLTHROUGH;
+    case 1:
+      v ^= (uint64_t)pos[0];
+    }
+#undef NY_UTIL_FALLTHROUGH
+#endif
     h ^= ny_fasthash_mix(v);
     h *= m;
   }

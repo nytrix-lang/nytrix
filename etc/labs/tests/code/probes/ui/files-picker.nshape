@@ -1,0 +1,67 @@
+shape files_picker {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_message "FILES-PICKER-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.render as gfx
+use core.os.ui.render.viewer.gui as gui
+use core.os.ui.render.viewer.files.picker as picker
+use core.os.ui.render.viewer.finder as finder
+use core.os.ui.window.consts
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1200,1600,"Picker"),"mock")
+gui.set_headless_input(true)
+fn frame(dict model,f64 zoom) list {
+   def w=288.0*zoom
+   def h=510.0*zoom
+   gui.set_scale(zoom)
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   gui.begin_window("files","",0.0,0.0,w,h,{"pinned":true,"titlebar":false,"movable":false,"resizable":false})
+   _=picker.draw(model,0)
+   gui.end_window()
+   gui.end_frame()
+   gui.accessibility_tree()["children"][0]["children"]
+}
+for zoom in [0.75,1.0,1.25,1.5,2.0,3.0] {
+   def m=picker.create("etc/assets/models/test","files")
+   m["focus"]=true
+   def nodes=frame(m,zoom)
+   def rows=m["filtered"]
+   assert(rows.len>10,"installed gallery")
+   assert(picker.shortcut(m,KEY_DOWN,false,false) && m["selected"]==rows[0][1],"first row")
+   assert(picker.shortcut(m,KEY_PAGE_DOWN,false,false) && m["index"]==m["pageRows"],"page by visible rows")
+   assert(picker.shortcut(m,KEY_END,false,false) && m["index"]==rows.len-1,"last row")
+   _=frame(m,zoom)
+   assert(picker.shortcut(m,KEY_PAGE_UP,false,false) && m["index"]==rows.len-1-m["pageRows"],"page up")
+   gui.request_focus("files::file_row_2")
+   assert(picker.shortcut(m,KEY_F2,false,false) && m["name"]==rows[2][0] && m["editing"]=="rename","rename focused row")
+   assert(picker.shortcut(m,KEY_ESCAPE,false,false) && m["editing"]=="","cancel without a filesystem change")
+   _=finder.select_row(m,5)
+   gui.request_focus("files::file_row_2")
+   assert(picker.shortcut(m,KEY_ENTER,false,false) && m.get("chosen")==rows[2][1],"tab focus beats stale selection")
+   assert(picker.shortcut(m,KEY_F,false,true)==false,"unrelated shortcut")
+   mut count=0
+   for node in nodes {
+      if node["role"]=="button" {
+         def rect=node["bounds"]
+         assert(node["name"]!="" && float(rect[2])>=zoom*26.0-1.0,"accessible button at physical size")
+         count+=1
+      }
+   }
+   assert(count>=8,"picker toolbar")
+   m["query"]="no-result-xyzt"
+   m["dirty"]=true
+   _=frame(m,zoom)
+   assert(m["filtered"].len==0 && !finder.selected(m).len,"empty filter clears selection")
+   assert(!finder.visit(m,"__missing_directory_123456") && m["message"]!="" && m["history"].len==1,"failed navigation does not replace history")
+}
+gui.set_scale(1.0)
+gfx.close_window()
+print("FILES-PICKER-OK")
+NY
+}

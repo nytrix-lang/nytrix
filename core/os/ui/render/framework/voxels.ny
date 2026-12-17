@@ -93,21 +93,34 @@ fn _exposed(ptr p,int key,int offset,int color) bool {
    i64buf_load(p,i)==key && i64buf_load(p,i+1)==color && i64buf_load(p,_slot(p,key+offset))==0
 }
 
-fn _quad(ptr tree,ptr p,int key,int axis,int side,int run,int color) {
+fn _span(ptr p,int key,int along,int offset,int color) int {
+   if !_exposed(p,key,offset,color) || _exposed(p,key-along,offset,color) { return 0 }
+   mut int n=1
+   while _exposed(p,key+along*n,offset,color) { n+=1 }
+   n
+}
+
+fn _quad(ptr tree,ptr p,int key,int axis,int side,int run,int rows,int color) {
+   ;; Compute both corners from integer grid coordinates so adjacent
+   ;; rectangles have identical endpoints after conversion to f32.
    def h=read_f(p,5)
-   def x=read_f(p,2)+h*float((key&1023)-1+(axis==0 ? side : 0))
-   def y=read_f(p,3)+h*float(((key>>10)&1023)-1+(axis==1 ? side : 0))
-   def z=read_f(p,4)+h*float((key>>20)-1+(axis==2 ? side : 0))
-   def l=h*float(run)
-   def ux,uy,uz=axis==2 ? l : 0.0,axis==0 ? l : 0.0,axis==1 ? l : 0.0
-   def vx,vy,vz=axis==1 ? h : 0.0,axis==2 ? h : 0.0,axis==0 ? h : 0.0
-   def a,b,c=x+ux+vx,y+uy+vy,z+uz+vz
+   def ix=(key&1023)-1+(axis==0 ? side : 0)
+   def iy=((key>>10)&1023)-1+(axis==1 ? side : 0)
+   def iz=(key>>20)-1+(axis==2 ? side : 0)
+   def x=read_f(p,2)+h*float(ix)
+   def y=read_f(p,3)+h*float(iy)
+   def z=read_f(p,4)+h*float(iz)
+   def a=read_f(p,2)+h*float(ix+(axis==2 ? run : axis==1 ? rows : 0))
+   def b=read_f(p,3)+h*float(iy+(axis==0 ? run : axis==2 ? rows : 0))
+   def c=read_f(p,4)+h*float(iz+(axis==1 ? run : axis==0 ? rows : 0))
+   def ux,uy,uz=axis==2 ? a : x,axis==0 ? b : y,axis==1 ? c : z
+   def vx,vy,vz=axis==1 ? a : x,axis==2 ? b : y,axis==0 ? c : z
    if side==1 {
-      _ = tri.add(tree,x,y,z,x+ux,y+uy,z+uz,a,b,c,color)
-      _ = tri.add(tree,x,y,z,a,b,c,x+vx,y+vy,z+vz,color)
+      _ = tri.add(tree,x,y,z,ux,uy,uz,a,b,c,color)
+      _ = tri.add(tree,x,y,z,a,b,c,vx,vy,vz,color)
    } else {
-      _ = tri.add(tree,x,y,z,a,b,c,x+ux,y+uy,z+uz,color)
-      _ = tri.add(tree,x,y,z,x+vx,y+vy,z+vz,a,b,c,color)
+      _ = tri.add(tree,x,y,z,a,b,c,ux,uy,uz,color)
+      _ = tri.add(tree,x,y,z,vx,vy,vz,a,b,c,color)
    }
 }
 
@@ -124,13 +137,26 @@ fn _emit(ptr p,ptr tree,bool merge) int {
             def side=face&1
             def offset=(1<<(10*axis))*(side==1 ? 1 : -1)
             def along=1<<(10*((axis+1)%3))
-            if i64buf_load(p,_slot(p,key+offset))==0 && (!merge || !_exposed(p,key-along,offset,color)) {
-               mut run=1
-               if merge && tree {
-                  while _exposed(p,key+along*run,offset,color) { run+=1 }
+            if i64buf_load(p,_slot(p,key+offset))==0 {
+               mut int run=1
+               mut int rows=1
+               if merge {
+                  ;; A unique lower-left corner owns each rectangle, independent
+                  ;; of sparse table iteration order. Never cross material seams,
+                  ;; holes or partially covered rows. No dense grid or visit set.
+                  def across=1<<(10*((axis+2)%3))
+                  run=_span(p,key,along,offset,color)
+                  if run>0 {
+                     if _span(p,key-across,along,offset,color)==run { run=0 }
+                     elif tree {
+                        while _span(p,key+across*rows,along,offset,color)==run { rows+=1 }
+                     }
+                  }
                }
-               if tree { _quad(tree,p,key,axis,side,run,color) }
-               faces+=2
+               if run>0 {
+                  if tree { _quad(tree,p,key,axis,side,run,rows,color) }
+                  faces+=2
+               }
             }
             face+=1
          }

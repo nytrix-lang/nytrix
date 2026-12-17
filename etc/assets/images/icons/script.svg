@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
   <title>Script</title>
-  <path fill="#fbbf24" fill-rule="evenodd" d="M5.5 2.5H13.5L20.5 9.5V19A2.5 2.5 0 0 1 18 21.5H5.5A2.5 2.5 0 0 1 3 19V5A2.5 2.5 0 0 1 5.5 2.5ZM5.7 9V18.8H17.8V11H13A2 2 0 0 1 11 9V5.3H5.7Z"/>
-  <path fill="#fbbf24" d="M8.2 11.2 11 14 8.2 16.8 6.7 15.3 8.5 14 6.7 12.7Z"/>
-  <path fill="#fbbf24" d="M12 15.7H16V17.6H12Z"/>
+  <path fill="currentColor" fill-rule="evenodd" d="M5.5 2.5H13.5L20.5 9.5V19A2.5 2.5 0 0 1 18 21.5H5.5A2.5 2.5 0 0 1 3 19V5A2.5 2.5 0 0 1 5.5 2.5ZM5.7 9V18.8H17.8V11H13A2 2 0 0 1 11 9V5.3H5.7Z"/>
+  <path fill="currentColor" d="M8.2 11.2 11 14 8.2 16.8 6.7 15.3 8.5 14 6.7 12.7Z"/>
+  <path fill="currentColor" d="M12 15.7H16V17.6H12Z"/>
 </svg>

@@ -4086,10 +4086,148 @@ int64_t rt_bigint_sub(int64_t a, int64_t b) {
  * enough; otherwise compute normally and recycle `old` like
  * rt_free_temp_guard3(old, result, a, b) would. Small-int operand pairs keep
  * the ordinary path, whose result representation differs.
+ *
+ * Fast path for the heavily looped 4-limb add/sub accumulator recycle:
+ * validate each BigInt once, compute the four-limb result in locals and write
+ * it back into `old`. Values outside this common shape fall back to the
+ * generic heap-destination path.
  */
-static int64_t _bi_addsub_into(int64_t old, int64_t a, int64_t b, int sub_b) {
-  if (old && old != a && old != b && (!is_int(a) || !is_int(b))) {
-    size_t body = rt_temp_reuse_bytes(old, TAG_BIGINT);
+static inline __attribute__((always_inline)) bool
+_bi_addsub_into_fast(int64_t old, int64_t a, int64_t b, int sub_b,
+                     int64_t *out) {
+  if (!old || old == a || old == b || ((old | a | b) & 15))
+    return false;
+  if ((((uint64_t)a | (uint64_t)b) & NY_VALUE_INT_TAG_BIT) != 0)
+    return false;
+  uintptr_t c_end =
+      atomic_load_explicit(&g_rt_chunk0_end, memory_order_acquire);
+  if (__builtin_expect(c_end == 0, 0))
+    return false;
+  uintptr_t c_start =
+      atomic_load_explicit(&g_rt_chunk0_start, memory_order_relaxed);
+  if (__builtin_expect(g_rc_enabled != 0 || g_sh_cap != 0, 0))
+    return false;
+  uintptr_t c_span = c_end - c_start;
+  const _Atomic(uint8_t) *live =
+      (const _Atomic(uint8_t) *)atomic_load_explicit(&g_rt_chunk0_live,
+                                                     memory_order_relaxed);
+  uintptr_t po = (uintptr_t)old - c_start;
+  uintptr_t pa = (uintptr_t)a - c_start;
+  uintptr_t pb = (uintptr_t)b - c_start;
+  if (__builtin_expect(po >= c_span || pa >= c_span || pb >= c_span, 0))
+    return false;
+  if (__builtin_expect(!atomic_load_explicit(&live[po >> 4],
+                                             memory_order_acquire) ||
+                           !atomic_load_explicit(&live[pa >> 4],
+                                                 memory_order_acquire) ||
+                           !atomic_load_explicit(&live[pb >> 4],
+                                                 memory_order_acquire),
+                       0))
+    return false;
+  const int64_t *oh = (const int64_t *)(uintptr_t)old;
+  const int64_t *ah = (const int64_t *)(uintptr_t)a;
+  const int64_t *bh = (const int64_t *)(uintptr_t)b;
+  if (__builtin_expect(oh[-1] != TAG_BIGINT || ah[-1] != TAG_BIGINT ||
+                           bh[-1] != TAG_BIGINT,
+                       0))
+    return false;
+  const char *base = (const char *)(uintptr_t)old - 32;
+  if (__builtin_expect(*(const uint64_t *)base != NY_MAGIC1 ||
+                           *(uint64_t *)(base + 16) != 0,
+                       0))
+    return false;
+  size_t body = *(const uint64_t *)(base + 8);
+  if (body & 1)
+    body >>= 1;
+  if (__builtin_expect(body < 16u, 0))
+    return false;
+  size_t dst_words = (body - 16u) / sizeof(uint64_t);
+  int64_t asv = ah[0], awv = ah[1], bsv = bh[0], bwv = bh[1];
+  if (__builtin_expect(((asv & awv & bsv & bwv) & 1) == 0, 0))
+    return false;
+  if (__builtin_expect((awv >> 1) != 4 || (bwv >> 1) != 4, 0))
+    return false;
+  const uint64_t *al = (const uint64_t *)((const char *)ah + 16);
+  const uint64_t *bl = (const uint64_t *)((const char *)bh + 16);
+  if (__builtin_expect(!al[3] || !bl[3], 0))
+    return false;
+  int as = (asv >> 1) < 0 ? -1 : 1;
+  int bs = (bsv >> 1) < 0 ? -1 : 1;
+  if (sub_b)
+    bs = -bs;
+  uint64_t *rl = (uint64_t *)((char *)(uintptr_t)old + 16);
+  int rs = 0;
+  size_t rw = 0;
+  if (as == bs) {
+    __uint128_t s0 = (__uint128_t)al[0] + bl[0];
+    __uint128_t s1 = (__uint128_t)al[1] + bl[1] + (uint64_t)(s0 >> 64);
+    __uint128_t s2 = (__uint128_t)al[2] + bl[2] + (uint64_t)(s1 >> 64);
+    __uint128_t s3 = (__uint128_t)al[3] + bl[3] + (uint64_t)(s2 >> 64);
+    uint64_t r0 = (uint64_t)s0, r1 = (uint64_t)s1, r2 = (uint64_t)s2;
+    uint64_t r3 = (uint64_t)s3, r4 = (uint64_t)(s3 >> 64);
+    size_t need = r4 ? 5u : 4u;
+    if (__builtin_expect(need > dst_words, 0))
+      return false;
+    rl[0] = r0;
+    rl[1] = r1;
+    rl[2] = r2;
+    rl[3] = r3;
+    if (r4) {
+      rl[4] = r4;
+      rw = 5;
+    } else {
+      rw = 4;
+    }
+    rs = as;
+  } else {
+    if (__builtin_expect(dst_words < 4u, 0))
+      return false;
+    int cmp = 0;
+    if (al[3] != bl[3])
+      cmp = al[3] > bl[3] ? 1 : -1;
+    else if (al[2] != bl[2])
+      cmp = al[2] > bl[2] ? 1 : -1;
+    else if (al[1] != bl[1])
+      cmp = al[1] > bl[1] ? 1 : -1;
+    else if (al[0] != bl[0])
+      cmp = al[0] > bl[0] ? 1 : -1;
+    if (cmp == 0) {
+      rs = 0;
+      rw = 0;
+    } else {
+      const uint64_t *hi = cmp > 0 ? al : bl;
+      const uint64_t *lo = cmp > 0 ? bl : al;
+      __uint128_t d0 = (__uint128_t)hi[0] - lo[0];
+      uint64_t b0 = (uint64_t)(d0 >> 64) ? 1u : 0u;
+      __uint128_t d1 = (__uint128_t)hi[1] - lo[1] - b0;
+      uint64_t b1 = (uint64_t)(d1 >> 64) ? 1u : 0u;
+      __uint128_t d2 = (__uint128_t)hi[2] - lo[2] - b1;
+      uint64_t b2 = (uint64_t)(d2 >> 64) ? 1u : 0u;
+      __uint128_t d3 = (__uint128_t)hi[3] - lo[3] - b2;
+      uint64_t r0 = (uint64_t)d0, r1 = (uint64_t)d1, r2 = (uint64_t)d2;
+      uint64_t r3 = (uint64_t)d3;
+      rl[0] = r0;
+      rl[1] = r1;
+      rl[2] = r2;
+      rl[3] = r3;
+      rw = 4u;
+      while (rw > 0 && rl[rw - 1] == 0)
+        rw--;
+      rs = rw ? (cmp > 0 ? as : bs) : 0;
+    }
+  }
+  *(int64_t *)(uintptr_t)old = rt_tag_v(rs);
+  *(int64_t *)(uintptr_t)(old + 8) = rt_tag_v((int64_t)rw);
+  *out = old;
+  return true;
+}
+
+static __attribute__((noinline)) int64_t
+_bi_addsub_into_slow(int64_t old, int64_t a, int64_t b, int sub_b,
+                     int loop, int64_t owned, int64_t init) {
+  if (old && old != a && old != b && (!is_int(a) || !is_int(b)) &&
+      (!loop || (owned && old != init))) {
+    size_t body = rt_temp_reuse_bytes_fast(old, TAG_BIGINT);
     int64_t fast = 0;
     if (body >= 16u &&
         _bi_try_add_heap_dst(a, b, sub_b, old, (body - 16u) / sizeof(uint64_t),
@@ -4097,8 +4235,18 @@ static int64_t _bi_addsub_into(int64_t old, int64_t a, int64_t b, int sub_b) {
       return fast;
   }
   int64_t r = sub_b ? rt_bigint_sub(a, b) : rt_bigint_add(a, b);
-  (void)rt_free_temp_guard3(old, r, a, b);
+  if (loop)
+    (void)rt_free_temp_loop(old, init, r, owned);
+  else
+    (void)rt_free_temp_guard3(old, r, a, b);
   return r;
+}
+
+static int64_t _bi_addsub_into(int64_t old, int64_t a, int64_t b, int sub_b) {
+  int64_t fast = 0;
+  if (_bi_addsub_into_fast(old, a, b, sub_b, &fast))
+    return fast;
+  return _bi_addsub_into_slow(old, a, b, sub_b, 0, 0, 0);
 }
 
 int64_t rt_bigint_add_into(int64_t old, int64_t a, int64_t b) {
@@ -4116,17 +4264,11 @@ int64_t rt_bigint_sub_into(int64_t old, int64_t a, int64_t b) {
  */
 static int64_t _bi_addsub_into_loop(int64_t old, int64_t owned, int64_t init,
                                     int64_t a, int64_t b, int sub_b) {
-  if (owned && old && old != init && (!is_int(a) || !is_int(b))) {
-    size_t body = rt_temp_reuse_bytes(old, TAG_BIGINT);
-    int64_t fast = 0;
-    if (body >= 16u &&
-        _bi_try_add_heap_dst(a, b, sub_b, old, (body - 16u) / sizeof(uint64_t),
-                             &fast))
-      return fast;
-  }
-  int64_t r = sub_b ? rt_bigint_sub(a, b) : rt_bigint_add(a, b);
-  (void)rt_free_temp_loop(old, init, r, owned);
-  return r;
+  int64_t fast = 0;
+  if (owned && old != init &&
+      _bi_addsub_into_fast(old, a, b, sub_b, &fast))
+    return fast;
+  return _bi_addsub_into_slow(old, a, b, sub_b, 1, owned, init);
 }
 
 int64_t rt_bigint_add_into_loop(int64_t old, int64_t owned, int64_t init,
@@ -4198,7 +4340,7 @@ int64_t rt_bigint_mul(int64_t a, int64_t b) {
 int64_t rt_bigint_mul_into(int64_t old, int64_t a, int64_t b) {
   size_t words = 0;
   if (old && old != a && old != b) {
-    size_t body = rt_temp_reuse_bytes(old, TAG_BIGINT);
+    size_t body = rt_temp_reuse_bytes_fast(old, TAG_BIGINT);
     if (body >= 16u)
       words = (body - 16u) / sizeof(uint64_t);
   }
@@ -4212,7 +4354,7 @@ int64_t rt_bigint_mul_into_loop(int64_t old, int64_t owned, int64_t init,
                                 int64_t a, int64_t b) {
   size_t words = 0;
   if (owned && old && old != init) {
-    size_t body = rt_temp_reuse_bytes(old, TAG_BIGINT);
+    size_t body = rt_temp_reuse_bytes_fast(old, TAG_BIGINT);
     if (body >= 16u)
       words = (body - 16u) / sizeof(uint64_t);
   }
@@ -4354,10 +4496,153 @@ static __attribute__((noinline)) int64_t _bi_div_large(const _bn_t *na,
 /*
  * Direct-to-heap Knuth division for short multi-limb operands (n <= 8,
  * an <= 16). Avoids the 3 KiB stack scratch and intermediate _bn_t copy.
+ *
+ * Core short division: 2 <= n <= 8, an <= 16, al >= bl, qd has room for
+ * an - n + 1 limbs. Writes the quotient magnitude into qd and returns its
+ * normalized limb count. The caller owns storage and sign handling.
+ *
+ * Specialized n == 4 short division: the common 256-bit divisor shape for
+ * BigInt Newton, mul-div and pow loops. Unrolls normalization and removes the
+ * per-limb dispatch overhead while keeping the same Knuth correction.
  */
-static int64_t _bi_div_short_heap(int as, const uint64_t *al, size_t an, int bs,
-                                  const uint64_t *bl, size_t n, int64_t dst,
-                                  size_t dst_words) {
+static size_t _bi_div_short_core4(const uint64_t *al, size_t an,
+                                  const uint64_t *bl, uint64_t *qd) {
+  size_t m = an - 4u;
+  uint64_t vn[4], un[17];
+  unsigned shift = (unsigned)__builtin_clzll(bl[3]);
+  if (shift == 0) {
+    vn[0] = bl[0];
+    vn[1] = bl[1];
+    vn[2] = bl[2];
+    vn[3] = bl[3];
+    size_t i = 0;
+    for (; i + 4u <= an; i += 4u) {
+      un[i] = al[i];
+      un[i + 1] = al[i + 1];
+      un[i + 2] = al[i + 2];
+      un[i + 3] = al[i + 3];
+    }
+    for (; i < an; ++i)
+      un[i] = al[i];
+    un[an] = 0;
+  } else {
+    uint64_t c;
+    uint64_t x;
+    x = bl[0];
+    vn[0] = x << shift;
+    c = x >> (64u - shift);
+    x = bl[1];
+    vn[1] = (x << shift) | c;
+    c = x >> (64u - shift);
+    x = bl[2];
+    vn[2] = (x << shift) | c;
+    c = x >> (64u - shift);
+    vn[3] = (bl[3] << shift) | c;
+    c = 0;
+    unsigned rshift = 64u - shift;
+    size_t i = 0;
+    for (; i + 4u <= an; i += 4u) {
+      x = al[i];
+      un[i] = (x << shift) | c;
+      c = x >> rshift;
+      x = al[i + 1];
+      un[i + 1] = (x << shift) | c;
+      c = x >> rshift;
+      x = al[i + 2];
+      un[i + 2] = (x << shift) | c;
+      c = x >> rshift;
+      x = al[i + 3];
+      un[i + 3] = (x << shift) | c;
+      c = x >> rshift;
+    }
+    for (; i < an; ++i) {
+      x = al[i];
+      un[i] = (x << shift) | c;
+      c = x >> rshift;
+    }
+    un[an] = c;
+  }
+  uint64_t divisor = vn[3];
+  bool use_preinv = m >= 1u;
+  uint64_t inverse = use_preinv ? _bi_reciprocal_cached(divisor) : 0;
+#if defined(__x86_64__) && !defined(_WIN32) &&                                 \
+    (defined(__GNUC__) || defined(__clang__))
+  bool use_adx = _bn_has_adx();
+#endif
+  for (size_t jj = m + 1; jj-- > 0;) {
+    size_t j = jj;
+    uint64_t qhat, rhat;
+    bool rhat_carried = false;
+    if (un[j + 4] == divisor) {
+      qhat = UINT64_MAX;
+      rhat = un[j + 3] + divisor;
+      rhat_carried = rhat < divisor;
+    } else if (use_preinv) {
+      qhat = rt_mg_div2by1(un[j + 4], un[j + 3], divisor, inverse, &rhat);
+    } else {
+      qhat = _bi_div_u128_u64(un[j + 4], un[j + 3], divisor, &rhat);
+    }
+    if (!rhat_carried) {
+      while ((__uint128_t)qhat * vn[2] >
+             ((__uint128_t)rhat << 64) + un[j + 2]) {
+        --qhat;
+        uint64_t old = rhat;
+        rhat += divisor;
+        if (rhat < old)
+          break;
+      }
+    }
+    if (qhat) {
+      uint64_t borrow = 0;
+#if defined(__x86_64__) && !defined(_WIN32) &&                                 \
+    (defined(__GNUC__) || defined(__clang__))
+      if (use_adx) {
+        borrow = _bn_submul_adx(un + j, vn, 4, qhat);
+      } else
+#endif
+      {
+        __uint128_t p0 = (__uint128_t)qhat * vn[0] + borrow;
+        uint64_t u0 = un[j];
+        un[j] = u0 - (uint64_t)p0;
+        __uint128_t p1 = (__uint128_t)qhat * vn[1] + (uint64_t)(p0 >> 64) +
+                         (u0 < (uint64_t)p0);
+        uint64_t u1 = un[j + 1];
+        un[j + 1] = u1 - (uint64_t)p1;
+        __uint128_t p2 = (__uint128_t)qhat * vn[2] + (uint64_t)(p1 >> 64) +
+                         (u1 < (uint64_t)p1);
+        uint64_t u2 = un[j + 2];
+        un[j + 2] = u2 - (uint64_t)p2;
+        __uint128_t p3 = (__uint128_t)qhat * vn[3] + (uint64_t)(p2 >> 64) +
+                         (u2 < (uint64_t)p2);
+        uint64_t u3 = un[j + 3];
+        un[j + 3] = u3 - (uint64_t)p3;
+        borrow = (uint64_t)(p3 >> 64) + (u3 < (uint64_t)p3);
+      }
+      bool neg = un[j + 4] < borrow;
+      un[j + 4] -= borrow;
+      if (neg) {
+        --qhat;
+        __uint128_t s0 = (__uint128_t)un[j] + vn[0];
+        un[j] = (uint64_t)s0;
+        __uint128_t s1 = (__uint128_t)un[j + 1] + vn[1] + (uint64_t)(s0 >> 64);
+        un[j + 1] = (uint64_t)s1;
+        __uint128_t s2 = (__uint128_t)un[j + 2] + vn[2] + (uint64_t)(s1 >> 64);
+        un[j + 2] = (uint64_t)s2;
+        __uint128_t s3 = (__uint128_t)un[j + 3] + vn[3] + (uint64_t)(s2 >> 64);
+        un[j + 3] = (uint64_t)s3;
+        un[j + 4] += (uint64_t)(s3 >> 64);
+      }
+    }
+    qd[j] = qhat;
+  }
+  return _bi_norm_words(qd, m + 1);
+}
+
+static size_t _bi_div_short_core(const uint64_t *al, size_t an,
+                                 const uint64_t *bl, size_t n,
+                                 uint64_t *qd) {
+  if (n == 4u)
+    return _bi_div_short_core4(al, an, bl, qd);
   size_t m = an - n;
   uint64_t vn[8], un[17];
   unsigned shift = (unsigned)__builtin_clzll(bl[n - 1]);
@@ -4379,22 +4664,6 @@ static int64_t _bi_div_short_heap(int as, const uint64_t *al, size_t an, int bs,
       carry = x >> (64u - shift);
     }
     un[an] = carry;
-  }
-
-  /*
-   * `dst`: a dead temporary (`div_into` / `div_into_loop`).
-   */
-  bool use_stack_q = dst && m + 1 > dst_words && m <= dst_words;
-  uint64_t qstack[17];
-  int64_t result = 0;
-  uint64_t *qd = NULL;
-  if (use_stack_q) {
-    qd = qstack;
-  } else {
-    result = dst && m + 1 <= dst_words ? dst : _bi_alloc(m + 1);
-    if (!result)
-      return 0;
-    qd = (uint64_t *)(uintptr_t)(result + 16);
   }
   uint64_t divisor = vn[n - 1];
   bool use_preinv = m >= 2u;
@@ -4463,7 +4732,34 @@ static int64_t _bi_div_short_heap(int as, const uint64_t *al, size_t an, int bs,
     }
     qd[j] = qhat;
   }
-  size_t words = _bi_norm_words(qd, m + 1);
+  return _bi_norm_words(qd, m + 1);
+}
+
+size_t rt_bi_div_short_core_limbs(const uint64_t *al, size_t an,
+                                  const uint64_t *bl, size_t n, uint64_t *qd) {
+  return _bi_div_short_core(al, an, bl, n, qd);
+}
+
+static int64_t _bi_div_short_heap(int as, const uint64_t *al, size_t an, int bs,
+                                  const uint64_t *bl, size_t n, int64_t dst,
+                                  size_t dst_words) {
+  size_t m = an - n;
+  /*
+   * `dst`: a dead temporary (`div_into` / `div_into_loop`).
+   */
+  bool use_stack_q = dst && m + 1 > dst_words && m <= dst_words;
+  uint64_t qstack[17];
+  int64_t result = 0;
+  uint64_t *qd = NULL;
+  if (use_stack_q) {
+    qd = qstack;
+  } else {
+    result = dst && m + 1 <= dst_words ? dst : _bi_alloc(m + 1);
+    if (!result)
+      return 0;
+    qd = (uint64_t *)(uintptr_t)(result + 16);
+  }
+  size_t words = _bi_div_short_core(al, an, bl, n, qd);
   if (use_stack_q) {
     result = _bi_alloc_dst(words, dst, dst_words);
     if (!result)
@@ -4585,6 +4881,25 @@ int64_t rt_bigint_mul_div(int64_t a, int64_t b, int64_t d) {
 }
 
 /*
+ * Non-loop fused multiply-divide into `old`, the dead previous accumulator.
+ * All inputs are read before `old` is written, so reuse is safe whenever `old`
+ * is distinct from every operand; otherwise the old temporary is recycled by
+ * the same guard contract as rt_bigint_div_into.
+ */
+int64_t rt_bigint_mul_div_into(int64_t old, int64_t a, int64_t b, int64_t d) {
+  size_t words = 0;
+  if (old && old != a && old != b && old != d) {
+    size_t body = rt_temp_reuse_bytes_fast(old, TAG_BIGINT);
+    if (body >= 16u)
+      words = (body - 16u) / sizeof(uint64_t);
+  }
+  int64_t r = _bi_mul_div_dst(a, b, d, words ? old : 0, words);
+  if (r != old && old && old != r && old != a && old != b && old != d)
+    (void)rt_free_temp(old);
+  return r;
+}
+
+/*
  * Loop-carried fused multiply-divide into `old`, the dead previous value of
  * the accumulator (same ownership and freeing contract as
  * rt_bigint_div_into_loop). Every input is read into stack limbs (product,
@@ -4596,7 +4911,7 @@ int64_t rt_bigint_mul_div_into_loop(int64_t old, int64_t owned, int64_t init,
                                     int64_t a, int64_t b, int64_t d) {
   size_t words = 0;
   if (owned && old && old != init) {
-    size_t body = rt_temp_reuse_bytes(old, TAG_BIGINT);
+    size_t body = rt_temp_reuse_bytes_fast(old, TAG_BIGINT);
     if (body >= 16u)
       words = (body - 16u) / sizeof(uint64_t);
   }
@@ -4604,6 +4919,146 @@ int64_t rt_bigint_mul_div_into_loop(int64_t old, int64_t owned, int64_t init,
   if (r != old)
     (void)rt_free_temp_loop(old, init, r, owned);
   return r;
+}
+
+/*
+ * Fused Newton step `old <- (r + temp / r) / 2` for a loop-carried BigInt
+ * accumulator. The quotient and intermediate sum stay in stack limbs, so an
+ * iteration only writes the result into `old` (or one fresh object if it does
+ * not fit) instead of allocating two temporary BigInts and freeing them.
+ * Anything outside the short positive-divisor-by-two fast path falls back to
+ * the generic divide/add/divide sequence with identical loop ownership.
+ */
+static inline __attribute__((always_inline)) int64_t
+_bi_newton_impl(int64_t old, int64_t owned, int64_t init, int64_t temp,
+                int64_t rv, int64_t dv, int fixed_two) {
+  int ts = 0, rs = 0, ds = 0;
+  size_t tw = 0, rw = 0, dw = 0;
+  uint64_t tsmall[1], rsmall[1], dsmall[1];
+  const uint64_t *tl = NULL, *rl = NULL, *dl = NULL;
+  bool decoded = _bi_read_heap_limbs(temp, &ts, &tl, &tw, tsmall) &&
+                 _bi_read_heap_limbs(rv, &rs, &rl, &rw, rsmall);
+  if (!fixed_two)
+    decoded = decoded &&
+              _bi_read_heap_limbs(dv, &ds, &dl, &dw, dsmall);
+  if (decoded && (fixed_two || (ds > 0 && dw == 1u && dl[0] == 2u)) &&
+      rw >= 2u && rw <= 8u && tw <= 16u) {
+    int64_t result = 0;
+    uint64_t outlimbs[18];
+    size_t outw = 0;
+    int out_sign = 0;
+    bool have_quot = false;
+    if (tw == 0u || rs == 0 || _bi_cmp_mag(tl, tw, rl, rw) < 0) {
+      /*
+       * temp / r == 0
+       */
+      have_quot = true;
+      outw = rw;
+      out_sign = rs;
+      memcpy(outlimbs, rl, rw * sizeof(uint64_t));
+    } else {
+      uint64_t qlimbs[17];
+      size_t qw = _bi_div_short_core(tl, tw, rl, rw, qlimbs);
+      int qs = qw ? (ts == rs ? 1 : -1) : 0;
+      if (rs == qs) {
+        size_t n = rw > qw ? rw : qw;
+        uint64_t carry = 0;
+        for (size_t i = 0; i < n; ++i) {
+          uint64_t a = i < rw ? rl[i] : 0;
+          uint64_t b = i < qw ? qlimbs[i] : 0;
+          __uint128_t sum = (__uint128_t)a + b + carry;
+          outlimbs[i] = (uint64_t)sum;
+          carry = (uint64_t)(sum >> 64);
+        }
+        outw = n;
+        if (carry)
+          outlimbs[outw++] = carry;
+        out_sign = rs;
+      } else {
+        int cmp = _bi_cmp_mag(rl, rw, qlimbs, qw);
+        if (cmp == 0) {
+          outw = 0;
+          out_sign = 0;
+        } else {
+          const uint64_t *hi = cmp > 0 ? rl : qlimbs;
+          const uint64_t *lo = cmp > 0 ? qlimbs : rl;
+          size_t hiw = cmp > 0 ? rw : qw;
+          size_t low = cmp > 0 ? qw : rw;
+          uint64_t borrow = 0;
+          for (size_t i = 0; i < hiw; ++i) {
+            uint64_t hv = hi[i];
+            uint64_t lv = i < low ? lo[i] : 0;
+            uint64_t sub = lv + borrow;
+            uint64_t next = (borrow && sub == 0) || hv < sub;
+            outlimbs[i] = hv - sub;
+            borrow = next;
+          }
+          outw = _bi_norm_words(outlimbs, hiw);
+          out_sign = outw ? (cmp > 0 ? rs : qs) : 0;
+        }
+      }
+      have_quot = true;
+    }
+    if (have_quot) {
+      /*
+       * Divide the signed sum by +2, truncating toward zero.
+       */
+      if (outw) {
+        unsigned carry = 0;
+        for (size_t i = outw; i-- > 0;) {
+          unsigned bit = (unsigned)(outlimbs[i] & 1u);
+          outlimbs[i] = (outlimbs[i] >> 1) | ((uint64_t)carry << 63);
+          carry = bit;
+        }
+        outw = _bi_norm_words(outlimbs, outw);
+        if (!outw)
+          out_sign = 0;
+      }
+      size_t dst_words = 0;
+      if (owned && old && old != init && old != temp && old != rv &&
+          old != dv) {
+        size_t body = rt_temp_reuse_bytes_fast(old, TAG_BIGINT);
+        if (body >= 16u)
+          dst_words = (body - 16u) / sizeof(uint64_t);
+      }
+      result = _bi_alloc_dst(outw, dst_words ? old : 0, dst_words);
+      if (!result)
+        return 0;
+      if (outw > 0)
+        memcpy((void *)(uintptr_t)(result + 16), outlimbs,
+               outw * sizeof(uint64_t));
+      *(int64_t *)(uintptr_t)result = rt_tag_v(out_sign);
+      if (result != old)
+        (void)rt_free_temp_loop(old, init, result, owned);
+      return result;
+    }
+  }
+
+  int64_t d_use = fixed_two ? rt_bigint_from_i64_raw(2) : dv;
+  int64_t q = rt_bigint_div(temp, rv);
+  if (!q)
+    return 0;
+  int64_t sum = rt_bigint_add(rv, q);
+  if (!sum)
+    return 0;
+  if (q != sum && q != rv && q != temp && q != d_use)
+    (void)rt_free_temp(q);
+  int64_t result = rt_bigint_div_into_loop(old, owned, init, sum, d_use);
+  if (sum != result && sum != old && sum != rv && sum != d_use)
+    (void)rt_free_temp(sum);
+  if (fixed_two && d_use && d_use != result && d_use != sum && d_use != q)
+    (void)rt_free_temp(d_use);
+  return result;
+}
+
+int64_t rt_bigint_newton_into_loop(int64_t old, int64_t owned, int64_t init,
+                                   int64_t temp, int64_t rv, int64_t dv) {
+  return _bi_newton_impl(old, owned, init, temp, rv, dv, 0);
+}
+
+int64_t rt_bigint_newton2_into_loop(int64_t old, int64_t owned, int64_t init,
+                                    int64_t temp, int64_t rv) {
+  return _bi_newton_impl(old, owned, init, temp, rv, 0, 1);
 }
 
 /*
@@ -4615,7 +5070,7 @@ int64_t rt_bigint_mul_div_into_loop(int64_t old, int64_t owned, int64_t init,
 int64_t rt_bigint_div_into(int64_t old, int64_t a, int64_t b) {
   size_t words = 0;
   if (old && old != a && old != b) {
-    size_t body = rt_temp_reuse_bytes(old, TAG_BIGINT);
+    size_t body = rt_temp_reuse_bytes_fast(old, TAG_BIGINT);
     if (body >= 16u)
       words = (body - 16u) / sizeof(uint64_t);
   }
@@ -4629,7 +5084,7 @@ int64_t rt_bigint_div_into_loop(int64_t old, int64_t owned, int64_t init,
                                 int64_t a, int64_t b) {
   size_t words = 0;
   if (owned && old && old != init) {
-    size_t body = rt_temp_reuse_bytes(old, TAG_BIGINT);
+    size_t body = rt_temp_reuse_bytes_fast(old, TAG_BIGINT);
     if (body >= 16u)
       words = (body - 16u) / sizeof(uint64_t);
   }
@@ -4759,19 +5214,91 @@ int64_t rt_bigint_cmp_raw(int64_t a, int64_t b) {
   return rt_untag_v(rt_bigint_cmp(a, b));
 }
 
+static char *_bi_u64_dec(char *p, uint64_t v) {
+  char tmp[20];
+  size_t n = 0;
+  do {
+    tmp[n++] = (char)('0' + (v % 10u));
+    v /= 10u;
+  } while (v);
+  while (n)
+    *p++ = tmp[--n];
+  return p;
+}
+
 int64_t rt_bigint_to_str(int64_t a) {
-  _bn_t na;
-  _bn_init(&na);
-  _bi_val_to_native(a, &na);
-  char *s = _bn_to_str(&na);
-  if (!s) {
-    _bn_clear(&na);
-    return 0;
+  char buf[96];
+  char *out = buf;
+  bool neg = false;
+  uint64_t mag[4];
+  size_t n = 0;
+  if (is_int(a)) {
+    int64_t v = rt_untag_v(a);
+    neg = v < 0;
+    uint64_t uv = neg ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
+    out = _bi_u64_dec(out, uv);
+  } else if (is_ptr(a) &&
+             *(int64_t *)(uintptr_t)((char *)a - 8) == TAG_BIGINT) {
+    int64_t sign = rt_untag_v(*(int64_t *)(uintptr_t)((char *)a + 0));
+    int64_t words = rt_untag_v(*(int64_t *)(uintptr_t)((char *)a + 8));
+    if (words <= 0) {
+      out = _bi_u64_dec(out, 0);
+    } else if (words <= 4) {
+      neg = sign < 0;
+      for (size_t i = 0; i < (size_t)words; ++i)
+        mag[i] = *(uint64_t *)(uintptr_t)((char *)a + 16 + i * 8);
+      n = (size_t)words;
+      while (n && mag[n - 1] == 0)
+        --n;
+      if (n == 0) {
+        out = _bi_u64_dec(out, 0);
+      } else {
+        uint32_t chunks[10];
+        size_t nc = 0;
+        while (n) {
+          uint64_t rem = 0;
+          for (size_t i = n; i-- > 0;)
+            mag[i] = _bi_div_u128_u64(rem, mag[i], 1000000000u, &rem);
+          chunks[nc++] = (uint32_t)rem;
+          while (n && mag[n - 1] == 0)
+            --n;
+        }
+        out = _bi_u64_dec(out, chunks[nc - 1]);
+        for (size_t i = nc - 1; i-- > 0;) {
+          uint32_t v = chunks[i];
+          char tmp[9];
+          for (unsigned d = 0; d < 9; ++d) {
+            tmp[8 - d] = (char)('0' + (v % 10u));
+            v /= 10u;
+          }
+          memcpy(out, tmp, 9);
+          out += 9;
+        }
+      }
+    } else {
+      _bn_t na;
+      _bn_init(&na);
+      _bi_val_to_native(a, &na);
+      char *s = _bn_to_str(&na);
+      if (!s) {
+        _bn_clear(&na);
+        return 0;
+      }
+      int64_t r = rt_alloc_string(s);
+      free(s);
+      _bn_clear(&na);
+      return r;
+    }
+  } else {
+    out = _bi_u64_dec(out, 0);
   }
-  int64_t r = rt_alloc_string(s);
-  free(s);
-  _bn_clear(&na);
-  return r;
+  if (neg) {
+    memmove(buf + 1, buf, (size_t)(out - buf));
+    buf[0] = '-';
+    ++out;
+  }
+  *out = '\0';
+  return rt_alloc_string(buf);
 }
 
 /*

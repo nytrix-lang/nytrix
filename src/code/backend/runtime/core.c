@@ -1799,11 +1799,16 @@ static void rt_container_oom(const char *message) {
   abort();
 }
 
+int64_t rt_set_key_from_any(int64_t key) {
+  return is_int(key) && !is_v_flt(key) ? rt_any_to_i64(key) : key;
+}
+
 static int64_t rt_set_add_in_place(int64_t set_value, int64_t key) {
   int64_t heap = rt_heap_object_ptr(set_value);
   int64_t tag = 0;
   if (!heap || !rt_try_read_i64((uintptr_t)heap - 8, &tag) || tag != TAG_SET)
     return 0;
+  set_value = heap;
   int64_t cap = *(int64_t *)((char *)(uintptr_t)set_value + 8);
   RT_UNTAG_INT(cap);
   if (cap <= 0 || (cap & (cap - 1)) != 0)
@@ -2023,6 +2028,9 @@ int64_t rt_any_add(int64_t left, int64_t right) {
         ny_small_int_fits_i64(sum))
       return rt_tag_v(sum);
   }
+  int64_t set = rt_heap_object_ptr(left);
+  if (set && rt_set_layout(set))
+    return rt_set_add_raw(set, rt_set_key_from_any(right));
   if (!is_int(left) && rt_value_tag(left) == TAG_FLOAT)
     return rt_flt_box_double(rt_any_to_f64(left) + rt_any_to_f64(right));
   if (!is_int(right) && rt_value_tag(right) == TAG_FLOAT)
@@ -7388,7 +7396,7 @@ int64_t rt_any_collection_remove_raw(int64_t value, int64_t key) {
   int64_t heap = rt_heap_object_ptr(value);
   int64_t container = heap ? heap : value;
   if (rt_set_layout(container))
-    return rt_set_remove_raw(container, key);
+    return rt_set_remove_raw(container, rt_set_key_from_any(key));
 
   uint8_t key_is_string = 0;
   key = ny_native_dict_bridge_key(container, key, NY_DICT_KEY_DYNAMIC_VALUE,
@@ -7659,6 +7667,26 @@ int64_t rt_contains_raw(int64_t container, int64_t item) {
     }
   }
   return NY_IMM_FALSE;
+}
+
+/*
+ * The source set-specific helper returns false for non-set receivers.
+ */
+int64_t rt_set_contains_raw(int64_t container, int64_t key) {
+  int64_t heap = rt_heap_object_ptr(container);
+  return heap && rt_set_layout(heap) ? rt_contains_raw(heap, key)
+                                    : NY_IMM_FALSE;
+}
+
+/*
+ * Only this entry accepts a tagged key. Other collection ABIs keep their
+ * existing behavior; native sets compare against raw integer keys.
+ */
+int64_t rt_contains_tagged_key(int64_t container, int64_t key) {
+  int64_t heap = rt_heap_object_ptr(container);
+  if (heap && rt_set_layout(heap))
+    return rt_contains_raw(heap, rt_set_key_from_any(key));
+  return rt_contains_raw(container, key);
 }
 
 int g_trace_requested = 0;

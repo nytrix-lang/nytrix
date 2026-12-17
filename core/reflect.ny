@@ -849,16 +849,9 @@ fn contains(any container, any item) bool {
       }
       return _dict_has_raw(container, item)
    }
-   if _is_set(container) {
-      def cap = __load64_idx(container, 8)
-      mut i = 0
-      while i < cap {
-         def off = 16 + i * 24
-         if __load64_idx(container, off + 16) == 1 { if eq(__load64_idx(container, off), item) { return true } }
-         i += 1
-      }
-      return false
-   }
+   ;; Set slots mix raw scalar metadata with tagged keys. Keep their layout
+   ;; and membership semantics in core.set for both typed and dynamic callers.
+   if _is_set(container) { return core_set._set_contains(container, item) }
    if _is_list(container) || _is_tuple(container) {
       mut i = 0
       def n = __list_len(container)
@@ -1512,17 +1505,7 @@ fn items(any x) list {
       return out
    }
    if _is_dict(x) { return _dict_items_raw(x) }
-   if _is_set(x) {
-      def cap = __load64_idx(x, 8)
-      mut out = list(cap)
-      mut i = 0
-      while i < cap {
-         def off = 16 + i * 24
-         if __load64_idx(x, off + 16) == 1 { out = out.append(__load64_idx(x, off)) }
-         i += 1
-      }
-      return out
-   }
+   if _is_set(x) { return core_set._set_values(x) }
    if _is_range(x) {
       def start = __load64_idx(x, 0)
       def stop = __load64_idx(x, 8)

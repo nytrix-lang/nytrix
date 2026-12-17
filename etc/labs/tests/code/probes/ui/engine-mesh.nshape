@@ -20,6 +20,9 @@ use core.math.parse.3d.gltf.vertices as vertices
 def src="etc/assets/models/test/Triangle.gltf"
 def dest="/tmp/ny-vertex-"+to_str(ticks())+".gltf"
 def data=ld.load_gltf_file(src)
+def test_scene={"gltf_data":{"gltf":{"nodes":[{"mesh":0},{"mesh":0},{"mesh":0,"skin":0}],"meshes":[{"name":"Sample"}],"scenes":[{"nodes":[0]},{"nodes":[1,2]}],"scene":0},"scene_index":1}}
+assert(tool.catalog(test_scene)["ids"]==[1],"only active rigid nodes in mesh selector")
+assert(tool.catalog({"gltf_data":data})["ids"]==[0],"single mesh selector")
 def mesh=vertices.open_mesh(data,0)
 assert(mesh.get("count",0)==3 && vertices.index_at(mesh,2)==2,"triangle and indices")
 assert(vertices.index_at(mesh,3)==-1 && vertices.original(mesh,-1).len==0,"bounds")

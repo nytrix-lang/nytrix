@@ -270,7 +270,17 @@ static const nyr_runtime_effect_entry_t nyr_runtime_effects[] = {
     {"rt_bigint_div_into_loop",
      NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
          NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},
+    {"rt_bigint_mul_div_into", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |
+                                 NYIR_EFFECT_WRITE_MEMORY |
+                                 NYIR_EFFECT_ALLOCATION |
+                                 NYIR_EFFECT_MAY_TRAP},
     {"rt_bigint_mul_div_into_loop",
+     NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
+         NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},
+    {"rt_bigint_newton_into_loop",
+     NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
+         NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},
+    {"rt_bigint_newton2_into_loop",
      NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
          NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},
     {"rt_bigfloat_add_into", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |

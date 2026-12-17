@@ -4,17 +4,21 @@ use core
 use core.math
 use core.str as str
 
-def list VIEWS = ["Lit", "Normals", "Roughness / metallic", "AO"]
+def list VIEWS = ["Lit", "Normals", "Roughness / metallic", "AO", "Indirect light"]
 def list TONES = ["PBR Neutral", "ACES", "AgX (fit)"]
-mut bool overcast = false
-mut bool reflections = false
-mut bool shadows = false
+
+;; Infer flag types so cross-module reads retain canonical booleans in native builds.
+mut overcast = false
+mut reflections = false
+mut shadows = false
+mut f64 indirect = 0.0
+mut f64 radius = 0.22
 mut f64 contact = 0.0
 mut f64 bloom = 0.0
 mut int display = 0
 mut int tone = 0
 mut f64 exposure = 0.0
-mut bool override_sun = false
+mut override_sun = false
 mut f64 azimuth = -38.66
 mut f64 elevation = 47.55
 mut f64 intensity = 2.25
@@ -26,6 +30,8 @@ fn studio(bool enabled) {
    "Enable the optional auxiliary passes. Preserve file lights and the active lens."
    reflections = enabled
    shadows = enabled
+   indirect = enabled ? 0.45 : 0.0
+   radius = 0.22
    contact = enabled ? 1.35 : 0.0
    bloom = enabled ? 0.38 : 0.0
    tone = enabled ? 2 : 0
@@ -37,13 +43,14 @@ fn set_view(str name) bool {
       "normals" -> { display = 1 }
       "roughness", "metallic", "mr" -> { display = 2 }
       "ao" -> { display = 3 }
+      "gi" -> { display = 4 }
       _ -> { return false }
    }
    true
 }
 
 fn active() bool {
-   overcast || reflections || shadows || contact > 0.0 || bloom > 0.0 || display != 0 || tone != 0 || exposure != 0.0 || override_sun
+   overcast || reflections || shadows || indirect > 0.0 || contact > 0.0 || bloom > 0.0 || display != 0 || tone != 0 || exposure != 0.0 || override_sun
 }
 
 fn set_surface(int mode, int mapper, f64 ev, bool cast, f64 ao, f64 glow) bool {
@@ -70,6 +77,16 @@ fn set_sun(bool enabled, f64 az, f64 el, f64 energy, f64 r, f64 g, f64 b) bool {
    red = clamp(r,0.0,1.0)
    green = clamp(g,0.0,1.0)
    blue = clamp(b,0.0,1.0)
+   true
+}
+
+fn set_indirect(f64 gain, f64 distance) bool {
+   "Adjust one-bounce screen lighting and the local horizon search radius."
+   def g = clamp(gain,0.0,2.0)
+   def r = clamp(distance,0.02,1.0)
+   if g==indirect && r==radius { return false }
+   indirect=g
+   radius=r
    true
 }
 

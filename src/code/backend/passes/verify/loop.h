@@ -89,6 +89,11 @@ typedef struct {
 } nyr_scev_info_t;
 
 bool nyr_scev_analyze(const nyr_func_t *f, nyr_scev_info_t *out);
+/* Optional borrowed full CFG, definition map and successful value analysis
+ * must describe f before any mutation. Ownership stays with the caller. */
+bool nyr_scev_analyze_with_cfg(const nyr_func_t *f, nyr_scev_info_t *out,
+                               const nyr_cfg_t *cfg, const int *defs,
+                               const nyr_value_fact_t *facts);
 void nyr_scev_free(nyr_scev_info_t *info);
 bool nyr_scev_affine_at(const nyr_func_t *f, const nyr_scev_info_t *info,
                         const int *defs, int value, size_t at,

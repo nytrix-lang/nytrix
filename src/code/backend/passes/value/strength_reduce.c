@@ -665,7 +665,7 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
   int *uses = calloc((size_t)f->next_value, sizeof(*uses));
   int result = 0;
   if (!defs || !uses || !nyr_cfg_build(f, &cfg) ||
-      !nyr_scev_analyze(f, &info)) {
+      !nyr_scev_analyze_with_cfg(f, &info, &cfg, defs, NULL)) {
     result = -1;
     goto done;
   }
@@ -1343,16 +1343,32 @@ static bool sr_share_dominated_remainders(nyr_func_t *f) {
   return true;
 }
 
+static bool sr_has_affine_remainder_candidate(const nyr_func_t *f) {
+  bool has_mod = false, has_phi = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    has_mod |= f->data[i].op == NYIR_MOD_I64;
+    has_phi |= f->data[i].op == NYIR_PHI;
+  }
+  return has_mod && has_phi && f->next_value <= INT_MAX - 8;
+}
+
 bool nyr_strength_reduce(nyr_func_t *f) {
   if (!f || f->next_value <= 0)
     return true;
   if (!sr_share_divrem(f) || !sr_share_dominated_remainders(f) ||
       !sr_project_low_bits(f))
     return false;
+  static _Atomic int no_affine_rem_skip = -1;
+  if (no_affine_rem_skip < 0) {
+    const char *env = getenv("NYTRIX_NO_SR_AFFINE_REMAINDER_GUARD");
+    no_affine_rem_skip = env && *env && strcmp(env, "0") != 0;
+  }
   /*
    * Rebuild SCEV after each insertion; cap the extra loop-carried state.
    */
   for (unsigned k = 0; k < 4; ++k) {
+    if (!no_affine_rem_skip && !sr_has_affine_remainder_candidate(f))
+      break;
     int changed = sr_affine_remainder_once(f);
     if (changed < 0)
       return false;

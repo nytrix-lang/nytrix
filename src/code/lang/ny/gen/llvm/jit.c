@@ -1154,6 +1154,10 @@ void ny_jit_add_runtime_symbols(void) {
   LLVMAddSymbol("rt_set_new", (void *)(uintptr_t)rt_set_new);
   LLVMAddSymbol("rt_set_from_sequence",
                 (void *)(uintptr_t)rt_set_from_sequence);
+  LLVMAddSymbol("rt_set_key_from_any", (void *)(uintptr_t)rt_set_key_from_any);
+  LLVMAddSymbol("rt_contains_tagged_key",
+                (void *)(uintptr_t)rt_contains_tagged_key);
+  LLVMAddSymbol("rt_set_contains_raw", (void *)(uintptr_t)rt_set_contains_raw);
   LLVMAddSymbol("rt_set_add_raw", (void *)(uintptr_t)rt_set_add_raw);
   LLVMAddSymbol("rt_set_remove", (void *)(uintptr_t)rt_set_remove);
   LLVMAddSymbol("rt_dict_get_raw", (void *)(uintptr_t)rt_dict_get_raw);
@@ -1810,6 +1814,12 @@ void ny_jit_define_runtime_trampolines(LLVMModuleRef mod) {
                                    (void *)(uintptr_t)rt_fmod_f64);
   ny_jit_define_runtime_trampoline(mod, "rt_contains_raw",
                                    (void *)(uintptr_t)rt_contains_raw);
+  ny_jit_define_runtime_trampoline(mod, "rt_contains_tagged_key",
+                                   (void *)(uintptr_t)rt_contains_tagged_key);
+  ny_jit_define_runtime_trampoline(mod, "rt_set_key_from_any",
+                                   (void *)(uintptr_t)rt_set_key_from_any);
+  ny_jit_define_runtime_trampoline(mod, "rt_set_contains_raw",
+                                   (void *)(uintptr_t)rt_set_contains_raw);
   ny_jit_define_runtime_trampoline(mod, "rt_thread_spawn_raw",
                                    (void *)(uintptr_t)rt_thread_spawn_raw);
   ny_jit_define_runtime_trampoline(mod, "rt_alloc_string",

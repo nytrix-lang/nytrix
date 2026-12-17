@@ -1,0 +1,283 @@
+;; Four routable inserts per strip. The six instruments feed two groups,
+;; a shared delay return and the master. All delay storage is preallocated.
+module core.os.sound.daw.rack(kinds,labels,routes,base,limit,slots,channels,sends,voices,valid,compile,run,first,stride)
+use core
+use core.os.sound.daw.equalizer as eq
+use core.os.sound.daw.monitor as monitor
+use core.os.sound.daw.dynamics as dynamics
+use core.tbuf (i64buf_load as gi,i64buf_store as si,f64buf_load as gf,f64buf_store as sf)
+
+def list kinds=["Gain","Stereo width","DC block","Saturate","Bitcrusher","Tremolo","Ring mod","Low pass","Ladder","Comb","Chorus","Flanger","Phaser","Gate","Compressor","Pan","Formant","FDN reverb","Transient shaper","Multiband compressor","True peak limiter","Frequency shifter","Eight-band EQ","Dynamic EQ"]
+def list labels=["Track","Group A","Group B","Delay return","Master","Per voice","Delay send"]
+def list routes=["Serial","Parallel","Mid","Side","Low band","Middle band","High band","Feedback"]
+def int slots=4
+
+;; Strip IDs 0–5 tracks, 6–9 buses, 10–15 sends, 16–39 voices.
+;; Each voice has its own delay history and modulation phase.
+def int sends=10
+def int voices=16
+def int channels=40
+def int base=1888
+def int filters=base+channels*24
+def int limit=filters+channels*slots*16
+def int first=50048
+def int stride=8352
+def f64 tau=6.283185307179586
+
+fn valid(any chain) bool {
+   if !is_list(chain) || chain.len>slots { return false }
+   for fx in chain {
+      if !is_dict(fx) || !is_bool(fx.get("bypass")) || !is_int(fx.get("kind")) || fx["kind"]<0 || fx["kind"]>=kinds.len { return false }
+      if fx.contains("bands") && !eq.valid(fx["bands"]) { return false }
+      def path=fx.get("route",0)
+      def key=fx.get("key",0)
+      if !is_int(path) || path<0 || path>=routes.len || (fx["kind"]==20 && path!=0) { return false }
+      if !is_int(key) || key<0 || key>6 { return false }
+      for field in ["amount","rate","mix"] {
+         def x=fx.get(field)
+         if !(is_float(x) || is_int(x)) || !(x>=0.0 && x<=1.0) { return false }
+      }
+   }
+   true
+}
+
+fn compile(ptr p,int strip,list chain) {
+   def start=base+24*strip
+   si(p,start,chain.len)
+   mut a=start+1
+   for fx in chain {
+      def code=int(fx["kind"])+1+int(fx.get("route",0))*256+int(fx.get("key",0))*4096
+      if int(fx["kind"])>=22 {
+         def int hz=gi(p,3)
+         eq.compile(p,filters+16*(strip*slots+((a-start-1)>>2)),fx,hz>0 ? hz : 48000)
+      }
+      si(p,a,code)
+      sf(p,a+1,float(fx["amount"]))
+      sf(p,a+2,float(fx["rate"]))
+      sf(p,a+3,fx["bypass"] ? 0.0 : float(fx["mix"]))
+      a+=4
+   }
+}
+
+fn _sat(f64 x) f64 { x/(1.0+(x<0.0 ? -x : x)) }
+
+fn _pole(ptr e,int off,f64 x,f64 c) f64 {
+   def z=gf(e,off)
+   def next=z+c*(x-z)
+   sf(e,off,next)
+   next
+}
+
+fn _formant(ptr e,int off,f64 x,f64 hz,f64 rate) f64 {
+   ;; Stable two-pole resonator. The radius controls the vowel bandwidth.
+   def r=1.0-330.0/rate
+   def y=(1.0-r)*x+2.0*r*__flt_sin(tau*(0.25+hz/rate))*gf(e,off)-r*r*gf(e,off+1)
+   sf(e,off+1,gf(e,off)) sf(e,off,y)
+   y
+}
+
+fn _process(ptr e,int z,int kind,f64 x,f64 a,f64 b,f64 lfo,f64 hz) f64 {
+   if kind==3 { return x-_pole(e,z,x,120.0/hz) }
+   if kind==4 { return _sat(x*(1.0+a*24.0)) }
+   if kind==5 {
+      def levels=float(1<<int(15.0-13.0*a))
+      return float(int(x*levels))/levels
+   }
+   if kind==6 { return x*(1.0-a*0.5*(1.0+lfo)) }
+   if kind==7 { return x*lfo*a }
+   if kind==8 {
+      ;; TPT state-variable low pass. tan(w/2) is the integrator gain.
+      def angle=0.001+1.25*a*a
+      def g=__flt_sin(angle)/__flt_sin(1.57079632679+angle)
+      def d=2.0-1.9*b
+      def v1=(gf(e,z)+g*(x-gf(e,z+1)))/(1.0+g*(g+d))
+      def v2=gf(e,z+1)+g*v1
+      sf(e,z,2.0*v1-gf(e,z)) sf(e,z+1,2.0*v2-gf(e,z+1))
+      return v2
+   }
+   if kind==9 {
+      mut v=_sat(x-3.4*b*gf(e,z+3))
+      mut i=0
+      while i<4 { v=_pole(e,z+i,v,0.005+0.58*a*a) i+=1 }
+      return v
+   }
+   if kind>=10 && kind<=12 {
+      def cursor=gi(e,z)
+      def seconds=kind==10 ? 0.0006+0.032*b : (kind==11 ? 0.018+0.006*lfo : 0.0025+0.002*lfo)
+      def distance=seconds*hz
+      def at=(cursor-int(distance))&4095
+      def lo=gf(e,z+16+at)
+      def tap=lo+(distance-float(int(distance)))*(gf(e,z+16+((at+4095)&4095))-lo)
+      sf(e,z+16+cursor,x+tap*(kind==11 ? 0.0 : a*0.88))
+      si(e,z,(cursor+1)&4095)
+      return (x+tap*a)*0.7
+   }
+   if kind==13 {
+      mut v=x
+      mut i=0
+      def c=0.47+lfo*0.46
+      while i<4 {
+         def next=gf(e,z+i)-c*v
+         sf(e,z+i,v+c*next)
+         v=next i+=1
+      }
+      return (x+v*a)*0.7
+   }
+   if kind==17 {
+      def low=_formant(e,z,x,280.0+560.0*a,hz)
+      def hi=_formant(e,z+2,x,900.0+1500.0*b,hz)
+      return low+hi
+   }
+   x
+}
+
+;; Four decorrelated delay lines. The normalized Hadamard matrix is
+;; orthogonal and the feedback gain stays below one even at full decay.
+fn _room(ptr e,int z,f64 l,f64 r,f64 decay,f64 damping,f64 hz) {
+   def cursor=gi(e,z+2)
+   def a=z+32
+   def b=a+2048
+   def c=b+2048
+   def d=c+2048
+   def k=1.0-0.965*damping
+   def u=_pole(e,z+4,gf(e,a+((cursor-(int(hz*0.0113)|1))&2047)),k)
+   def v=_pole(e,z+5,gf(e,b+((cursor-(int(hz*0.0137)|1))&2047)),k)
+   def w=_pole(e,z+6,gf(e,c+((cursor-(int(hz*0.0179)|1))&2047)),k)
+   def h=_pole(e,z+7,gf(e,d+((cursor-(int(hz*0.0211)|1))&2047)),k)
+   def f=0.1+0.388*decay
+   sf(e,a+cursor,l*0.5+f*(u+v+w+h))
+   sf(e,b+cursor,r*0.5+f*(u-v+w-h))
+   sf(e,c+cursor,-r*0.5+f*(u+v-w-h))
+   sf(e,d+cursor,l*0.5+f*(u-v-w+h))
+   si(e,z+2,(cursor+1)&2047)
+   sf(e,z+8,(u+w)*0.5)
+   sf(e,z+9,(v-h)*0.5)
+}
+
+fn run(ptr e,ptr p,int strip,f64 left,f64 right,f64 hz) {
+   "Place the processed stereo pair in scratch lanes 96–97."
+   mut l=left
+   mut r=right
+   def start=base+24*strip
+   def n=gi(p,start)
+   mut i=0
+   while i<n {
+      def a=start+1+4*i
+      def z=first+(strip*slots+i)*stride
+      def code=gi(p,a)
+      def kind=code&255
+      def path=(code>>8)&15
+      def key=code>>12
+      def extra=z+8288
+      def amount=gf(p,a+1)
+      def rate=gf(p,a+2)
+      if gi(e,z)!=code {
+         ;; Reset only this slot. A replaced comb never leaks old taps.
+         memset(ptr_add(e,z*8),0,stride*8)
+         si(e,z,code)
+         if kind==21 { sf(e,z+1,gf(p,a+3)) }
+      }
+      def mix=_pole(e,z+1,gf(p,a+3),0.018)
+      def dry_l=l
+      def dry_r=r
+      mut keep_l,keep_r=0.0,0.0
+      if path==1 {
+         ;; Parallel inserts tap the unprocessed input of this strip.
+         l=left r=right
+      } elif path==2 || path==3 {
+         def mid=0.5*(l+r)
+         def side=0.5*(l-r)
+         l=path==2 ? mid : side
+         r=l
+         keep_l=path==2 ? side : mid
+      } elif path>=4 && path<=6 {
+         def lo=565.4866776461628/hz
+         def hi=8796.45943005142/hz
+         def low=__flt_sin(lo)/__flt_sin(1.5707963267949+lo)
+         def high=__flt_sin(hi)/__flt_sin(1.5707963267949+hi)
+         dynamics.split(e,extra,l,low,high)
+         dynamics.split(e,extra+24,r,low,high)
+         l=gf(e,extra+14+path)
+         r=gf(e,extra+38+path)
+         keep_l=gf(e,extra+18)+gf(e,extra+19)+gf(e,extra+20)-l
+         keep_r=gf(e,extra+42)+gf(e,extra+43)+gf(e,extra+44)-r
+      } elif path==7 {
+         l+=gf(e,extra)*0.45
+         r+=gf(e,extra+1)*0.45
+      }
+      mut x,y=l,r
+      if kind==1 { x=l*amount*2.0 y=r*amount*2.0 }
+      elif kind==2 {
+         def mid=(l+r)*0.5
+         def side=(l-r)*amount
+         x=mid+side y=mid-side
+      } elif kind==16 {
+         x=l*(amount<0.5 ? 1.0 : 2.0-2.0*amount)
+         y=r*(amount>0.5 ? 1.0 : 2.0*amount)
+      } elif kind==18 {
+         _room(e,z,l,r,amount,rate,hz)
+         x=gf(e,z+8) y=gf(e,z+9)
+      } elif kind==23 || kind==24 {
+         eq.run(e,p,z,filters+16*(strip*slots+i),l,r,kind==24,amount,rate,hz)
+         x=gf(e,z+8) y=gf(e,z+9)
+      } elif kind==22 {
+         def phase=gf(e,z+3)
+         def sine=__flt_sin(tau*phase)
+         def cosine=__flt_sin(tau*(phase+0.25))
+         def next=phase+(amount-0.5)*2000.0/hz
+         sf(e,z+3,next>=1.0 ? next-1.0 : (next<0.0 ? next+1.0 : next))
+         x=monitor.shift(e,z+16,l,sine,cosine)
+         y=monitor.shift(e,z+48,r,sine,cosine)
+      } elif kind==20 {
+         dynamics.compress(e,z,l,r,amount,rate,hz)
+         x=gf(e,z+8) y=gf(e,z+9)
+      } elif kind==21 {
+         dynamics.limit(e,z,l,r,0.1+0.9*amount,rate,hz)
+         x=gf(e,z+8) y=gf(e,z+9)
+         ;; Keep the dry branch aligned while limiting.
+         if gf(p,a+3)>0.0 { l=gf(e,z+2) r=gf(e,z+3) }
+         sf(e,z+2,gf(e,z+10)) sf(e,z+3,gf(e,z+11))
+      } elif kind==19 {
+         ;; Linked envelopes preserve the stereo image on transients.
+         def peak=(l<0.0 ? -l : l)+(r<0.0 ? -r : r)
+         def fast=_pole(e,z+4,peak,1000.0/hz)
+         def slow=_pole(e,z+5,peak,(12.0+80.0*rate)/hz)
+         def gain=1.0+(amount*2.0-1.0)*(fast>slow ? (fast-slow)/(fast+0.0001) : 0.0)
+         x=l*gain y=r*gain
+      } elif kind==14 || kind==15 {
+         def al=l<0.0 ? -l : l
+         def ar=r<0.0 ? -r : r
+         ;; Read a complete previous frame so keying has no lane-order bias.
+         def peak=key==0 ? (al>ar ? al : ar) : gf(e,117+key)
+         def env=_pole(e,z+4,peak,peak>gf(e,z+4) ? 0.05 : 0.0003+0.006*rate)
+         def threshold=0.001+amount*amount
+         def gain=kind==14 ? (env<threshold ? 0.0 : 1.0) : (env>threshold ? 0.25+0.75*threshold/env : 1.0)
+         def g=_pole(e,z+5,gain,0.015)
+         x=l*g y=r*g
+      } else {
+         mut lfo=0.0
+         if kind==6 || kind==7 || (kind>=11 && kind<=13) {
+            def phase=gf(e,z+3)
+            lfo=__flt_sin(tau*phase)
+            def next=phase+(0.05+rate*rate*(kind==7 ? 2000.0 : 12.0))/hz
+            sf(e,z+3,next>=1.0 ? next-1.0 : next)
+         }
+         x=_process(e,z+16,kind,l,amount,rate,lfo,hz)
+         y=_process(e,z+4144,kind,r,amount,rate,-lfo,hz)
+      }
+      if path==1 || path==7 {
+         if path==7 { sf(e,extra,_sat(x)) sf(e,extra+1,_sat(y)) }
+         l=dry_l+(x-dry_l)*mix r=dry_r+(y-dry_r)*mix
+      } elif path==2 || path==3 {
+         def processed=l+((x+y)*0.5-l)*mix
+         l=keep_l+processed
+         r=path==2 ? processed-keep_l : keep_l-processed
+      } elif path>=4 && path<=6 && gf(p,a+3)==0.0 {
+         l=dry_l r=dry_r
+      } else {
+         l+=keep_l+(x-l)*mix r+=keep_r+(y-r)*mix
+      }
+      i+=1
+   }
+   sf(e,96,l) sf(e,97,r)
+}

@@ -1753,7 +1753,7 @@ static bool check_avr_copy_struct(void) {
   if (ok) {
     snprintf(command, sizeof(command),
              "timeout 2s qemu-system-avr -M uno -display none -monitor none "
-             "-serial stdio -bios %s 2>/dev/null",
+             "-serial stdio -bios %s </dev/null 2>/dev/null",
              exe_path);
     FILE *runtime = popen(command, "r");
     char output[64] = {0};

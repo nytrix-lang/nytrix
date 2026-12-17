@@ -24,6 +24,9 @@ The repository has focused programs under [`etc/labs/`](../../../etc/labs/):
     pane. Ctrl+N creates a folder and F2 starts a rename. On Linux, F7
     opens a terminal in the current folder. Right-click a folder to launch
     there instead. Set `TERMINAL` to an executable name or absolute path.
+  - **Drop files from another application** onto a file pane to copy them to
+    its current folder on Linux. Existing names use the usual conflict prompt.
+    Drop a file onto an open Quick Look viewer to switch previews without copying.
   - **Rename several items** with F2 on Linux x86-64 or AArch64. Review
     the current and proposed names before pressing Enter. Esc cancels.
     Pattern accepts `{name}`, `{ext}` (including the dot) and `{n}` through
@@ -352,7 +355,54 @@ protocol behavior but has no seat or input method by itself. Keep its runtime
 directory private, use a unique socket, and stop the compositor after the
 probe. Never capture or reuse the user's desktop session for these checks.
 
+## Native code editor
+
+Run `./make ny etc/labs/editor.ny -- core/alloc.ny` from the repository root.
+Right-click the code, a project entry, an outline symbol or a terminal to see
+commands for that area. **Shift+F10** and the **Menu** key open the code menu.
+
+Use **Up** and **Down** to move one command, **Page Up** and **Page Down** to
+move one visible page, or **Home** and **End** to jump to either end. **Enter**
+runs the highlighted command and **Esc** dismisses the menu. In a short window,
+the wheel scrolls the open menu while the code and terminal stay in place.
+
+For a rendering check, open a Nytrix file and a C file. Look for the two
+different file symbols, the underline on the active tab and the solid background
+behind menu commands. Set `NY_EDITOR_PERF_MONITOR=1` to see frame pacing and CPU
+timings, or `NY_EDITOR_PERF_LOG=1` for a summary on exit.
+
+## Audio workstation
+
+Open [DAW](../../labs/daw.ny) with the built-in two-bar song or pass a saved project. The render commands work without opening a window or an audio device.
+
+```sh
+build/release/ny-full --run=jit etc/labs/daw.ny
+build/release/ny-full --run=jit etc/labs/daw.ny -- Song.nydaw
+build/release/ny-full --run=jit etc/labs/daw.ny -- --render demo.wav
+build/release/ny-full --run=jit etc/labs/daw.ny -- --stems mix.flac Song.nydaw
+```
+
+**Space** starts or pauses playback. **Esc** stops and rewinds. Play the selected instrument with **A W S E D F T G Y H U J K** and change octaves with **Z** and **X**. Choose a bar, then click a step to set or clear its note. The piano roll edits the same cells. Bars can share patterns while keeping their own tempo and meter. The project holds six tracks, four patterns, up to eight bars and four simultaneous voices per track.
+
+Use **Ctrl+O** to browse projects and samples. **Ctrl+L** edits the path, **Ctrl+F** focuses the filter, and **Alt+Left** returns to the previous folder. Drop a sample on a track or use Load selected. The project references local sample files by absolute path. **Ctrl+S** saves, **Ctrl+Z** undoes and **Ctrl+Y** redoes. Save changes before switching songs. The default name is `Untitled.nydaw`. The app refuses to overwrite an unopened project.
+
+The instrument panel moves to **Sound** on narrow screens. Use **Routing** to choose a group, invert polarity or change the delay send to pre-fader. **Delay return** sets the shared ping-pong time from 1 to 1000 ms and feedback up to 96%. In **Insert rack**, choose a track, group, delay return or master. Add up to four serial processors, adjust the wet mix and use Earlier to change order. Try **FDN reverb** with a low wet mix, then raise damping to soften high frequencies in the tail. **Transient shaper** cuts attacks below 0.5 and boosts them above 0.5. **MIDI** scans available ports on request. Choose a parameter, enable Learn CC and move the controller. Clock follow uses 24 pulses per beat and leaves the saved tempo map intact.
+
+Use **Tracker** to set velocity, gate length or transposition on a step. In **Arrange**, name a bar with **Marker**, assign a pattern and set its tempo and meter. **Launch** queues a pattern change for one track at the next bar. Select **Song** to return that track to the arrangement. Arm a track before playback to capture notes from the keyboard or MIDI input.
+
+For sample instruments, assign up to five zones with distinct root notes. The closest root plays. **Stretch** ranges from 0.25× to 4×. Put related sounds such as open and closed hi-hats in the same **Choke group** to fade the previous voice over 3 ms.
+
+In the mixer, use **Sidechain** to choose a separate detector input for a compressor. At 48 kHz the master monitor shows momentary loudness over 400 ms. MIDI device discovery and operating-system dispatch run on the UI thread. Saved port names reconnect only when the match is unique.
+
+**Ctrl+E** renders using the Export settings. Choose 44.1, 48 or 96 kHz, a tail up to 10 seconds, optional peak normalization and TPDF dither. WAV uses the native writer. FLAC and Ogg Vorbis need libsndfile. Separate stems render each track in isolation through its own send and the shared mix processing. Nonlinear master effects and per-file normalization can change the sum of those stems.
+
 ## Museum and test models
+
+Drop a local GLB or glTF onto Studio to open it. Studio uses the first supported
+model in a selection. Drop a folder to browse it in Files. Ctrl+O opens the same
+panel. Use Alt+Left to return to the previous folder.
+
+**Alt+1** through **Alt+7** focus Scene, View, Render, Cam, Phys, Pose and Mesh in the Studio inspector. A narrow inspector shows a section picker in place of the tab row. Close any popup or the terminal before using these shortcuts.
 
 [`etc/assets/models/test/Museum.glb`](../../../etc/assets/models/test/Museum.glb) contains the sculpture park, material galleries, and Motion Lab in one file. Use scene 23 for the isolated Motion Lab with seven authored cameras. The camera, traversal, rig, and collision integration probes require this local park file. The smaller `.glb` files under [`etc/assets/models/test/`](../../../etc/assets/models/test/) are standalone test cases with their own cameras, and [`Triangle.gltf`](../../../etc/assets/models/test/Triangle.gltf) is the minimal engine replay fixture.
 
@@ -375,7 +425,11 @@ env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
   build/release/ny-full --run=jit --no-progress etc/labs/engine.ny -- -vk --museum --ms-profile --timeout 4
 ```
 
-Open the editor with **F1** and the performance HUD with **F3**. The Camera tab lists 71 views in the park. Choose **Museum / Campus** for a plan view, **Museum / From the lab** for the directory, or **Museum / Silhouette** for geometry resolution. Scene 23 isolates the Motion Lab. The white Motion mannequin with an orange visor is the only humanoid in the file.
+Open the editor with **F1** and the performance HUD with **F3**. Press **F10** to open the Studio menu bar. Left and Right switch headings, Up and Down select enabled commands, Enter accepts and Escape closes the current menu. The standalone text editor uses **Shift+F10** for the context menu. To edit an XYZ component, double-click or press Enter, type a number and press Enter again. Invalid and out-of-range values keep the previous transform and stay selected for correction.
+
+On Vulkan, use **Render → Ambient occlusion** or **Render → Indirect light** to inspect contact and diffuse bounce separately. The matching command line options are `--shading ao` and `--shading gi`. In **View → Lighting and shading**, adjust the sampling radius and bounce independently of reflections. These effects use the visible perspective depth buffer. Surfaces outside the viewport cannot contribute.
+
+The Camera tab lists 71 views in the park. Choose **Museum / Campus** for a plan view, **Museum / From the lab** for the directory, or **Museum / Silhouette** for geometry resolution. Scene 23 isolates the Motion Lab. The white Motion mannequin with an orange visor is the only humanoid in the file.
 
 | Saved camera | What to check |
 | --- | --- |

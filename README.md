@@ -7,7 +7,7 @@
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Platforms](https://img.shields.io/badge/Linux%20%7C%20macOS%20%7C%20Windows-x86__64%20%7C%20arm64-lightgrey)](#install)
 
-[Website](https://nytrix.x3ric.com/) · [Changelog](etc/docs/CHANGELOG.md)
+[Website](https://nytrix.org/) · [Changelog](etc/docs/CHANGELOG.md)
 
 </div>
 

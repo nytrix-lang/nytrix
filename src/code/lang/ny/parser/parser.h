@@ -21,6 +21,7 @@ typedef VEC(parser_ct_layout_meta) parser_ct_layout_meta_list;
 typedef struct parser_ct_module_meta {
   const char *name;
   VEC(const char *) exports;
+  VEC(uint64_t) export_hashes;
 } parser_ct_module_meta;
 typedef VEC(parser_ct_module_meta) parser_ct_module_meta_list;
 
@@ -96,8 +97,8 @@ typedef struct parser_t {
   int last_error_line;
   int last_error_col;
   int last_error_end_col;
-  char last_error_msg[256];
-  char last_error_hint[256];
+  const char *last_error_msg;
+  const char *last_error_hint;
   const char *error_ctx;
   int block_depth;
   int loop_depth;

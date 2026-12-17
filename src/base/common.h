@@ -583,7 +583,7 @@ typedef struct arena_region_t {
   struct arena_region_t *next;
   size_t cap;
   size_t off;
-  unsigned char data[];
+  unsigned char *data;
 } arena_region_t;
 
 typedef struct arena_t {
@@ -615,13 +615,22 @@ static inline uintptr_t arena_align_up_ptr(uintptr_t v, size_t align) {
 }
 
 static inline arena_region_t *arena_region_new(size_t payload_cap) {
+  size_t align = sizeof(max_align_t);
+  if (align < sizeof(void *) || (align & (align - 1)) != 0)
+    align = sizeof(void *);
   size_t total = 0;
-  if (!ny_size_add_ok(sizeof(arena_region_t), payload_cap, &total))
+  if (!ny_size_add_ok(sizeof(arena_region_t), payload_cap, &total) ||
+      !ny_size_add_ok(total, align, &total))
     return NULL;
-  arena_region_t *r = (arena_region_t *)calloc(1, total);
+  arena_region_t *r = (arena_region_t *)malloc(total);
   if (!r)
     return NULL;
+  uintptr_t base = (uintptr_t)(r + 1);
+  uintptr_t aligned = (base + (uintptr_t)(align - 1)) & ~(uintptr_t)(align - 1);
+  r->next = NULL;
   r->cap = payload_cap;
+  r->off = 0;
+  r->data = (unsigned char *)aligned;
   return r;
 }
 
@@ -636,8 +645,9 @@ static inline void arena_push_region(arena_t *a, arena_region_t *r) {
   a->current = r;
 }
 
-static inline bool ny_arena_alloc_aligned_try(arena_t *a, size_t size,
-                                              size_t align, void **out) {
+static inline bool ny_arena_alloc_aligned_impl_try(arena_t *a, size_t size,
+                                                   size_t align, void **out,
+                                                   bool zero) {
   if (!out)
     return false;
   *out = NULL;
@@ -647,13 +657,29 @@ static inline bool ny_arena_alloc_aligned_try(arena_t *a, size_t size,
     align = sizeof(void *);
   if ((align & (align - 1)) != 0)
     align = sizeof(max_align_t);
+  size_t default_align = sizeof(max_align_t);
+  if (default_align < sizeof(void *) || (default_align & (default_align - 1)) != 0)
+    default_align = sizeof(void *);
+  if (align <= default_align)
+    align = default_align;
 
   size_t rounded = arena_align_up_size(size, align);
   if (rounded == SIZE_MAX)
     return false;
   if (!a) {
-    *out = calloc(1, rounded);
+    *out = zero ? calloc(1, rounded) : malloc(rounded);
     return *out != NULL;
+  }
+
+  if (align == default_align) {
+    arena_region_t *r = a->current;
+    if (r && rounded <= r->cap - r->off) {
+      *out = r->data + r->off;
+      if (zero)
+        memset(*out, 0, rounded);
+      r->off += rounded;
+      return true;
+    }
   }
 
   size_t default_region = a->region_size ? a->region_size : NY_ARENA_BLOCK_SIZE;
@@ -665,6 +691,8 @@ static inline bool ny_arena_alloc_aligned_try(arena_t *a, size_t size,
     size_t aligned_off = (size_t)(aligned - (uintptr_t)r->data);
     if (aligned_off <= r->cap && rounded <= r->cap - aligned_off) {
       *out = r->data + aligned_off;
+      if (zero)
+        memset(*out, 0, rounded);
       r->off = aligned_off + rounded;
       a->current = r;
       return true;
@@ -693,8 +721,20 @@ static inline bool ny_arena_alloc_aligned_try(arena_t *a, size_t size,
   }
   arena_push_region(a, r);
   *out = r->data + aligned_off;
+  if (zero)
+    memset(*out, 0, rounded);
   r->off = aligned_off + rounded;
   return true;
+}
+
+static inline bool ny_arena_alloc_aligned_try(arena_t *a, size_t size,
+                                              size_t align, void **out) {
+  return ny_arena_alloc_aligned_impl_try(a, size, align, out, true);
+}
+
+static inline bool ny_arena_alloc_aligned_uninit_try(arena_t *a, size_t size,
+                                                     size_t align, void **out) {
+  return ny_arena_alloc_aligned_impl_try(a, size, align, out, false);
 }
 
 static inline void *arena_alloc_aligned(arena_t *a, size_t size, size_t align) {
@@ -706,8 +746,22 @@ static inline void *arena_alloc_aligned(arena_t *a, size_t size, size_t align) {
   return out;
 }
 
+static inline void *arena_alloc_aligned_uninit(arena_t *a, size_t size,
+                                               size_t align) {
+  void *out = NULL;
+  if (!ny_arena_alloc_aligned_uninit_try(a, size, align, &out)) {
+    fprintf(stderr, "oom\n");
+    exit(1);
+  }
+  return out;
+}
+
 static inline void *arena_alloc(arena_t *a, size_t size) {
   return arena_alloc_aligned(a, size, sizeof(max_align_t));
+}
+
+static inline void *arena_alloc_uninit(arena_t *a, size_t size) {
+  return arena_alloc_aligned_uninit(a, size, sizeof(max_align_t));
 }
 static inline bool ny_vec_reserve_arena_try(arena_t *arena, void **data,
                                             size_t len, size_t *cap,
@@ -743,7 +797,8 @@ static inline bool ny_arena_strndup_try(arena_t *a, const char *s, size_t n,
   if (!ny_size_add_ok(n, 1, &bytes))
     return false;
   char *mem = NULL;
-  if (!ny_arena_alloc_aligned_try(a, bytes, sizeof(max_align_t), (void **)&mem))
+  if (!ny_arena_alloc_aligned_uninit_try(a, bytes, sizeof(max_align_t),
+                                         (void **)&mem))
     return false;
   memcpy(mem, s, n);
   mem[n] = '\0';

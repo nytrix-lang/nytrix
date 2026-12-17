@@ -1189,7 +1189,7 @@ bool nyr_affine_nest(nyr_func_t *f) {
   nyr_cfg_t cfg = {0};
   int *defs = nyr_build_defs(f);
   nyr_scev_info_t address_info = {0};
-  if (!defs || !nyr_cfg_build(f, &cfg) || !nyr_scev_analyze(f, &address_info)) {
+  if (!defs || !nyr_cfg_build(f, &cfg) || !nyr_scev_analyze_with_cfg(f, &address_info, &cfg, defs, NULL)) {
     free(defs);
     nyr_cfg_free(&cfg);
     nyr_scev_free(&address_info);

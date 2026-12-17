@@ -784,7 +784,7 @@ static bool jt_hoist_branch_consts(nyr_func_t *f) {
  */
 static bool jt_step_decides_cmp(const nyr_func_t *f, const int *defs,
                                 const nyr_value_fact_t *facts,
-                                nir_range_query_cache_t *cache,
+                                const nyr_cfg_t *cfg,
                                 const nyr_inst_t *cmp, int phi_value,
                                 int incoming, size_t at, bool *taken) {
   int x = nyr_strip_copy_chain(f, defs, cmp->a, 32);
@@ -840,7 +840,7 @@ static bool jt_step_decides_cmp(const nyr_func_t *f, const int *defs,
    * Wrapping would flip the comparison; require headroom on the base.
    */
   nyr_range_t r = {0};
-  if (!nir_value_range_at_cached(f, facts, y, at, &r, cache) || !r.has_min ||
+  if (!nir_value_range_at_with_cfg(f, facts, cfg, defs, y, at, &r) || !r.has_min ||
       !r.has_max)
     return false;
   if (k > 0) {
@@ -884,7 +884,10 @@ static bool jt_thread_step_exits(nyr_func_t *f) {
   int *defs = nyr_build_defs(f);
   bool ok = facts && defs &&
             nyr_analyze_values(f, facts, (size_t)f->next_value, NULL, 0);
-  nir_range_query_cache_t cache = {0};
+  /*
+   * The CFG and definitions stay unchanged until we commit one edge and
+   * leave the search. Reuse them instead of rebuilding a range-query cache.
+   */
   bool changed = false;
   for (size_t h = 0; ok && !changed && h < cfg.block_count; ++h) {
     if (!cfg.reachable[h] || cfg.block_label[h] < 0)
@@ -976,7 +979,7 @@ static bool jt_thread_step_exits(nyr_func_t *f) {
       if (phi_value < 0 || incoming < 0)
         continue;
       bool taken = false;
-      if (!jt_step_decides_cmp(f, defs, facts, &cache, cond, phi_value,
+      if (!jt_step_decides_cmp(f, defs, facts, &cfg, cond, phi_value,
                                incoming, term - 1, &taken))
         continue;
       int64_t target = taken ? taken_label : other_label;
@@ -1022,7 +1025,6 @@ static bool jt_thread_step_exits(nyr_func_t *f) {
       changed = ok;
     }
   }
-  nir_range_query_cache_free(&cache);
   free(facts);
   free(defs);
   nyr_cfg_free(&cfg);
@@ -1054,6 +1056,7 @@ bool nyr_jump_thread(nyr_func_t *f) {
     return false;
   }
 
+  const bool debug_jt = getenv("NYC_DEBUG_JT") != NULL;
   for (;;) {
     nyr_cfg_t cfg = {0};
     if (!nyr_cfg_build(f, &cfg)) {
@@ -1070,7 +1073,7 @@ bool nyr_jump_thread(nyr_func_t *f) {
       if (!cfg.reachable[through] ||
           !jt_block_is_branch_or_cmp(f, &cfg, through, &term_i, &cmp_i,
                                      &pure_tree)) {
-        if (getenv("NYC_DEBUG_JT") && cfg.reachable[through]) {
+        if (debug_jt && cfg.reachable[through]) {
           size_t st = cfg.block_start[through];
           size_t en = nyr_block_last_non_nop(f, &cfg, through);
           bool has_phi = false;
@@ -1211,7 +1214,7 @@ bool nyr_jump_thread(nyr_func_t *f) {
               continue;
             size_t target =
                 jt_pick_target(f, &cfg, through, term_i, path_value);
-            if (getenv("NYC_DEBUG_JT"))
+            if (debug_jt)
               fprintf(stderr,
                       "jt: len=%zu try pred=%zu through=%zu target=%zd val=%lld\n",
                       f->len, pred, through, (ssize_t)target,

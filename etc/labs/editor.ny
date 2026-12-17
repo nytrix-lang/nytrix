@@ -47,6 +47,7 @@ use core.os.ui.render.viewer.widgets
 use core.os.ui.window
 use core.math.parse.img.svg as svg_img
 use core.math.parse.syntax
+use core.os.ui.theme as appearance
 
 fn _editor_color(str code, str text) str {
    if common.env_truthy("NO_COLOR") { return text }
@@ -200,6 +201,8 @@ mut dict _editor_values = borrow(editor_state.data)
 fn _editor_get(str name) any { borrow(_editor_values.get(name, nil)) }
 mut _render_mutex = 0
 mut _render_packet = []
+mut _retire_after_frame = []
+mut _retire_keep = []
 mut _render_packet_ready = false
 mut _render_busy = false
 mut _render_stopping = false
@@ -213,6 +216,13 @@ mut _tree_draw_key = ""
 mut _tree_draw_group = []
 mut _outline_draw_key = ""
 mut _outline_draw_group = []
+
+fn _retire_editor_fonts() {
+   if _retire_after_frame.len == 0 { return }
+   _ = ui_runtime.retire_fonts(_retire_after_frame, _retire_keep)
+   _retire_after_frame = []
+   _retire_keep = []
+}
 
 fn _editor_render_worker(any win) int {
    def started_ok = gfx.get_active_backend_name() != "opengl" || !!window.make_current(win)
@@ -230,6 +240,7 @@ fn _editor_render_worker(any win) int {
          mutex_unlock(_render_mutex)
          def result = ui_batch.draw_frame(packet)
          ui_batch.release_frame(packet)
+         _retire_editor_fonts()
          mutex_lock(_render_mutex)
          _render_last_result = result
          _render_busy = false
@@ -262,6 +273,7 @@ fn _editor_render_submit(any packet) int {
    if !_render_thread_handle {
       def result = ui_batch.draw_frame(packet)
       ui_batch.release_frame(packet)
+      _retire_editor_fonts()
       return result
    }
    def previous_result = _editor_render_wait()
@@ -269,11 +281,13 @@ fn _editor_render_submit(any packet) int {
       ui_batch.release_frame(packet)
       return previous_result
    }
+   def zoomed = _retire_after_frame.len > 0
    mutex_lock(_render_mutex)
    _render_packet = packet
    _render_packet_ready = true
    _render_busy = true
    mutex_unlock(_render_mutex)
+   if zoomed { return _editor_render_wait() }
    0
 }
 
@@ -356,19 +370,24 @@ def f64 PALETTE_DETAIL_H = 44.0
 def int PALETTE_MAX_ROWS = 12
 def f64 WHICH_KEY_ROW_H = 22.0
 def int WHICH_KEY_MAX_ROWS = 14
-def TOP_TAB_MIN_W = 144.0
-def TOP_TAB_MAX_W = 208.0
+def TOP_TAB_MIN_W = 128.0
+def TOP_TAB_MAX_W = 168.0
 def MOUSE_BACK = 3
 def MOUSE_FORWARD = 4
 def NAV_LIMIT = 96
 def EDITOR_CACHE_PATH = "build/cache/editor_state.cfg"
 def TERM_TAB_H = 23.0
 def TERM_TAB_MIN_W = 88.0
-def TERM_TAB_MAX_W = 118.0
+def TERM_TAB_MAX_W = 104.0
 def PANEL_SPLIT_HIT = 4.0
 def CARET_BLINK_SEC = 0.22
 def PROBE_TEXT = "abc\ndef\nghi\njkl\nmno\npqr\nstu\nvwx\nyz0\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve\nthirteen\nfourteen\nfifteen\nsixteen\nseventeen\neighteen\nnineteen\ntwenty\ntwenty-one\ntwenty-two\ntwenty-three\ntwenty-four\ntwenty-five\ntwenty-six\ntwenty-seven\ntwenty-eight\ntwenty-nine\nthirty\nthirty-one\nthirty-two\nthirty-three\nthirty-four\nthirty-five\nthirty-six\nthirty-seven\nthirty-eight\nthirty-nine\nforty"
-fn _light_canvas() bool { float(gui.theme_color("bg_canvas")[0])>0.6 }
+fn _light_canvas() bool { appearance.light_canvas(gui.theme_color("bg_canvas")) }
+
+def CODE_COLORS = appearance.syntax_palette(gui.theme_color("bg_canvas"))
+fn _code_color(str role) any {
+   gfx.color_alpha(CODE_COLORS.get(role, gui.theme_color("text")), 1.0)
+}
 
 def C_BG = gfx.color_alpha(gui.theme_color("bg_canvas"), 1.0)
 def EDITOR_ICON_GAIN = _light_canvas() ? 0.44 : 1.0
@@ -382,27 +401,27 @@ def C_LINE = gfx.color_alpha(gui.theme_color("surface_panel"), 1.0)
 def C_LINE_2 = gui.theme_color("surface_control")
 def C_ACCENT = gfx.color_alpha(gui.theme_color("accent"), 1.0)
 def C_ACCENT_2 = gfx.color_alpha(gui.theme_color("text_dim"), 1.0)
-def C_CYAN = gfx.color_hex(_light_canvas() ? "#0f4d73" : "#8ccfff")
+def C_CYAN = _code_color("cyan")
 def C_OK = gfx.color_alpha(gui.theme_color("ok"), 1.0)
 def C_CHIP = gfx.color_alpha(gui.theme_color("surface_panel"), 1.0)
-def C_KEYWORD = gfx.color_hex(_light_canvas() ? "#582b86" : "#c099ff")
-def C_TYPE = gfx.color_hex(_light_canvas() ? "#01574c" : "#8bd9cf")
-def C_STRING = gfx.color_hex(_light_canvas() ? "#325714" : "#c5dba3")
-def C_NUMBER = gfx.color_hex(_light_canvas() ? "#763d03" : "#f0b788")
+def C_KEYWORD = _code_color("keyword")
+def C_TYPE = _code_color("type")
+def C_STRING = _code_color("string")
+def C_NUMBER = _code_color("number")
 def C_COMMENT = gfx.color_alpha(gui.theme_color("text_muted"), 1.0)
-def C_FUNC = gfx.color_hex(_light_canvas() ? "#0e477e" : "#98caff")
-def C_OPERATOR = gfx.color_hex(_light_canvas() ? "#154c55" : "#97d3df")
+def C_FUNC = _code_color("func")
+def C_OPERATOR = _code_color("operator")
 def C_PUNCT = gfx.color_alpha(gui.theme_color("text_dim"), 1.0)
-def C_PREPROC = gfx.color_hex(_light_canvas() ? "#7a2a72" : "#fca7ea")
-def C_PROPERTY = gfx.color_hex(_light_canvas() ? "#6c4100" : "#ffc777")
-def C_PARAM = gfx.color_hex(_light_canvas() ? "#842c3d" : "#ff98a4")
+def C_PREPROC = _code_color("preproc")
+def C_PROPERTY = _code_color("property")
+def C_PARAM = _code_color("param")
 def C_VAR = gfx.color_alpha(gui.theme_color("text"), 1.0)
 def C_WARN = gfx.color_alpha(gui.theme_color("warn"), 1.0)
 ;; Resolve overlays once against the canvas. A selection over the current
 ;; line has the same contrast as the rest of the selected range.
 def C_SELECT = gfx.color_lerp(C_BG, C_ACCENT, _light_canvas() ? 0.10 : 0.22)
 def C_ACTIVE_LINE = _light_canvas() ? gfx.color_lerp(C_BG, gfx.WHITE, 0.31) : gfx.color_lerp(C_BG, C_ACCENT, 0.08)
-def C_MATCH = _light_canvas() ? gfx.color_lerp(C_BG, gfx.color_hex("#ffdc8a"), 0.50) : gfx.color_lerp(C_BG, C_WARN, 0.20)
+def C_MATCH = _light_canvas() ? gfx.color_lerp(C_BG, _code_color("match"), 0.50) : gfx.color_lerp(C_BG, C_WARN, 0.20)
 
 fn _flush_rects() int { ui_batch.flush() }
 
@@ -1117,10 +1136,9 @@ fn _draw_icon(str name, f64 x, f64 y, f64 size, any tint=C_TEXT) int {
    def f64 offset = (size - edge) * 0.5
    def bool ink = bool(sprite.get("tintable", false))
    def f64 gain = EDITOR_ICON_GAIN
-   def list rgb = is_list(tint) ? tint : [1.0, 1.0, 1.0]
    ui_batch.draw_tex_uv(_snap_px(x + offset), _snap_px(y + offset), edge, edge, tex,
       float(uv.get(0, 0.0)), float(uv.get(1, 0.0)), float(uv.get(2, 1.0)), float(uv.get(3, 1.0)),
-      ink ? float(rgb.get(0, 1.0)) : gain, ink ? float(rgb.get(1, 1.0)) : gain, ink ? float(rgb.get(2, 1.0)) : gain)
+      ink ? _color_at(tint, 0) : gain, ink ? _color_at(tint, 1) : gain, ink ? _color_at(tint, 2) : gain)
    0
 }
 
@@ -1341,7 +1359,16 @@ fn _invalidate_text_metrics() int {
 def int FONT_ZOOM_MIN = 8
 def int FONT_ZOOM_MAX = 42
 
+fn _editor_font_set() list {
+   [int(_editor_get("font_title")), int(_editor_get("font_body")), int(_editor_get("font_small")), int(_editor_get("font_modeline"))]
+}
+
 fn _apply_editor_fonts() int {
+   ;; Zoom can originate in a menu while the current frame still references
+   ;; the previous handles. Drain its predecessor and retire on presentation.
+   if _render_thread_handle { _editor_render_wait() }
+   _retire_after_frame = _retire_after_frame.extend(_editor_font_set())
+   _tree_draw_key, _outline_draw_key = "", ""
    _editor_values["font_title"] = _load_editor_font(TITLE_FONT_CANDIDATES, int(_editor_get("font_title_size")))
    _editor_values["font_body"] = _load_editor_font(UI_FONT_CANDIDATES, int(_editor_get("font_body_size")))
    _editor_values["font_small"] = _load_editor_font(CHROME_FONT_CANDIDATES, int(_editor_get("font_small_size")))
@@ -1354,6 +1381,7 @@ fn _apply_editor_fonts() int {
    _editor_values["FONT_MODELINE_ADV"] = modeline_advance >= 2.0 && modeline_advance <= float(int(_editor_get("font_modeline_size"))) * 2.0 ? modeline_advance : float(int(_editor_get("font_modeline_size"))) * 0.6
    _editor_values["FONT_MODELINE_CLIP_ADV"] = _clamp_f64(float(_editor_get("FONT_MODELINE_ADV")) * 1.06, 4.0, 10000.0)
    _editor_values["term_state"] = termpane.set_font(_editor_get("term_state"), int(_editor_get("font_body")))
+   _retire_keep = _editor_font_set()
    _invalidate_text_metrics()
    0
 }
@@ -1430,6 +1458,7 @@ fn _editor_context_entry() dict {
 fn _open_context(f64 x, f64 y, dict entry, str scope) int {
    mut e = is_dict(entry) ? clone(entry) : dict(8)
    e["scope"] = scope
+   gui.reset_window_scroll("ed_context")
    _editor_values["context_state"] = prompt.context_open(_editor_get("context_state"), x, y, e)
    _editor_values["palette_state"] = pal.dismiss(_editor_get("palette_state"))
    0
@@ -1654,7 +1683,7 @@ fn _draw_image_preview(dict lay, dict b) bool {
    def f64 draw_h = ih * scale
    def f64 ix = x + (w - draw_w) * 0.5
    def f64 iy = y + pad + (avail_h - draw_h) * 0.5
-   _fill_rect(x + pad, y + pad, w - pad * 2.0, h - pad * 2.0, gfx.color_hex("#010102"))
+   _fill_rect(x + pad, y + pad, w - pad * 2.0, h - pad * 2.0, C_PANE_2)
    _stroke_rect(x + pad, y + pad, w - pad * 2.0, h - pad * 2.0, C_LINE_2, 1.0)
    _draw_tex_rect(tex, ix, iy, draw_w, draw_h, gfx.WHITE)
    def name = to_str(b.get("name", ospath.basename(path)))
@@ -1667,7 +1696,7 @@ fn _draw_image_preview(dict lay, dict b) bool {
 fn _git_color(str code) any {
    if code == "??" { return C_CYAN }
    if str.str_contains(code, "D") { return C_WARN }
-   if str.str_contains(code, "A") { return gfx.color_hex("#8bdc9a") }
+   if str.str_contains(code, "A") { return C_OK }
    if str.str_contains(code, "R") { return C_ACCENT_2 }
    if str.str_contains(code, "M") { return C_WARN }
    C_DIM
@@ -4796,7 +4825,7 @@ fn _quick_file_refresh() int {
    def items = _editor_get("quick_file_index")
    mut rows = []
    for i in finder.ranked(items,pal.query(ps),160) {
-      def rel=to_str(items[i][2])
+      def rel = to_str(items.get(i, []).get(2, ""))
       rows=rows.append([rel,"file:"+to_str(i),"",rel,"file"])
    }
    _editor_values["palette_state"] = pal.replace_results(ps, rows)
@@ -5446,7 +5475,13 @@ fn _lsp_show_completion(dict e) int {
 }
 
 fn _lsp_popup_open(str kind, str title, str text, int line, int col, int hl_start=-1, int hl_end=-1) int {
-   _editor_values["lsp_popup"] = {"kind": kind, "title": title, "text": text, "line": line, "col": col, "path": _current_path(), "hl_start": hl_start, "hl_end": hl_end}
+   def popup = {"kind": kind, "title": title, "text": text}
+   popup["line"] = line
+   popup["col"] = col
+   popup["path"] = _current_path()
+   popup["hl_start"] = hl_start
+   popup["hl_end"] = hl_end
+   _editor_values["lsp_popup"] = popup
    _request_full_redraw(1)
    0
 }
@@ -5646,7 +5681,7 @@ fn _lsp_apply_workspace(dict by_path, str what) int {
 
 def C_DIAG_ERROR = gfx.color_alpha(gui.theme_color("danger"), 1.0)
 def C_DIAG_WARN = gfx.color_alpha(gui.theme_color("warn"), 1.0)
-def C_DIAG_INFO = gfx.color_hex(_light_canvas() ? "#124e7e" : "#6bb8ff")
+def C_DIAG_INFO = _code_color("diag_info")
 def C_DIAG_HINT = gfx.color_alpha(gui.theme_color("text_muted"), 1.0)
 
 fn _diag_color(int severity) any {
@@ -6293,7 +6328,7 @@ fn _find_buffers_column(str line, int byte_at) int {
    "Maps a UTF-8 byte offset from the literal search to the editor's codepoint column."
    mut int col = 0
    mut int i = 0
-   def end = min(max(byte_at, 0), line.len)
+   def int end = int(min(max(byte_at, 0), line.len))
    while i < end {
       def int b = load8(line, i) & 255
       if b < 128 || b >= 192 { col += 1 }
@@ -6323,9 +6358,9 @@ fn _find_buffers_refresh() int {
                while at >= 0 && rows.len < limit {
                   def end = at + q.len
                   def loc = to_str(li + 1) + ":" + to_str(_find_buffers_column(line, at) + 1)
-                  mut first = max(0, at - 12)
+                  mut int first = int(max(0, at - 12))
                   while first < at && (load8(line, first) & 192) == 128 { first += 1 }
-                  mut stop = min(line.len, first + 76)
+                  mut int stop = int(min(line.len, first + 76))
                   while stop < line.len && (load8(line, stop) & 192) == 128 { stop -= 1 }
                   def preview = str.strip(str.str_slice(line, _find_buffers_column(line, first), _find_buffers_column(line, stop))) + (stop < line.len ? "…" : "")
                   ;; Palette rows are heterogeneous `any` lists; box the numeric
@@ -7592,7 +7627,10 @@ fn _process_events(dict lay) int {
       def is_mouse_move = typ == window.EVENT_MOUSE_POS_CHANGED
       def is_scroll = typ == window.EVENT_MOUSE_SCROLL
       def is_drop = typ == window.EVENT_DATA_DROP
-      if is_mouse_press || is_mouse_release || is_mouse_move || is_scroll { _gui_feed_mouse(typ, data) }
+      if (is_mouse_move || is_mouse_press || is_scroll) && prompt.context_is_open(_editor_get("context_state")) {
+         _editor_get("context_state")["selection"] = -1
+      }
+      if is_mouse_press || is_mouse_release || is_mouse_move { _gui_feed_mouse(typ, data) }
       ;; Focus loss / mouse leave: drop any armed chord prefix and the quit
       ;; prompt so the user does not return to a half-armed editor that
       ;; silently runs C-x k on the next keystroke.
@@ -7612,11 +7650,25 @@ fn _process_events(dict lay) int {
                scroll_ev = {"dx": 0.0, "dy": float(data), "x": float(p.get(0, 0.0)), "y": float(p.get(1, 0.0))}
             }
          }
+         _gui_feed_mouse(typ, scroll_ev)
       }
       if typ == key.EVENT_KEY_PRESSED {
          if INPUT_TRACE { print("[editor:event] dispatch-key") }
          if is_dict(data) {
             if _handle_escape_key(data) {
+               e = ev_count < EVENT_FRAME_LIMIT ? _next_event() : nil
+               continue
+            }
+            def menu_state = _editor_get("context_state")
+            if prompt.context_is_open(menu_state) {
+               def action = prompt.context_key(menu_state, int(data.get("key", 0)))
+               if action.len > 0 { _context_action(action) }
+               e = ev_count < EVENT_FRAME_LIMIT ? _next_event() : nil
+               continue
+            }
+            if !_gui_overlay_open() && (window.event_key_is(data, window.KEY_MENU) || (_shift(data) && window.event_key_is(data, window.KEY_F10))) {
+               _open_context(_layout_sw(lay) * 0.42, _layout_sh(lay) * 0.3, _editor_context_entry(), "editor")
+               prompt.context_key(_editor_get("context_state"), window.KEY_HOME)
                e = ev_count < EVENT_FRAME_LIMIT ? _next_event() : nil
                continue
             }
@@ -7637,7 +7689,7 @@ fn _process_events(dict lay) int {
          e = ev_count < EVENT_FRAME_LIMIT ? _next_event() : nil
          continue
       }
-      if is_key_char && is_dict(data) && _consume_suppressed_char(data) {
+      if is_key_char && (prompt.context_is_open(_editor_get("context_state")) || (is_dict(data) && _consume_suppressed_char(data))) {
          e = ev_count < EVENT_FRAME_LIMIT ? _next_event() : nil
          continue
       }
@@ -7652,29 +7704,17 @@ fn _process_events(dict lay) int {
       }
       if is_scroll {
          scroll_count += 1
-         if is_dict(data) {
-            if pal.is_open(_editor_get("palette_state")) || _which_key_contains(_layout_sw(lay), _layout_sh(lay), float(data.get("x", -1.0)), float(data.get("y", -1.0))) {
-               if INPUT_TRACE { print("[editor:event] scroll-overlay") }
-               _handle_scroll(lay, data)
-            } elif termpane.point_contains(_editor_get("term_state"), float(data.get("x", -1.0)), float(data.get("y", -1.0))) {
-               if INPUT_TRACE { print("[editor:event] scroll-terminal") }
-               def tres = termpane.handle_event(_editor_get("term_state"), window.EVENT_MOUSE_SCROLL, data)
-               _editor_values["term_state"] = tres.get(0, _editor_get("term_state"))
-            } else {
-               if INPUT_TRACE { print("[editor:event] scroll-editor") }
-               _handle_scroll(lay, data)
-            }
-         } else {
-            if !is_dict(scroll_ev) { scroll_ev = {"dx": 0.0, "dy": 0.0, "x": 0.0, "y": 0.0} }
-            if pal.is_open(_editor_get("palette_state")) || _which_key_contains(_layout_sw(lay), _layout_sh(lay), float(scroll_ev.get("x", -1.0)), float(scroll_ev.get("y", -1.0))) {
-               if INPUT_TRACE { print("[editor:event] scroll-overlay") }
+         ;; The GUI has already received the wheel event. An open context
+         ;; menu owns it even where the terminal or project tree lies below.
+         if !prompt.context_is_open(_editor_get("context_state")) {
+            def sx = float(scroll_ev.get("x", -1.0))
+            def sy = float(scroll_ev.get("y", -1.0))
+            if pal.is_open(_editor_get("palette_state")) || _which_key_contains(_layout_sw(lay), _layout_sh(lay), sx, sy) {
                _handle_scroll(lay, scroll_ev)
-            } elif termpane.point_contains(_editor_get("term_state"), float(scroll_ev.get("x", -1.0)), float(scroll_ev.get("y", -1.0))) {
-               if INPUT_TRACE { print("[editor:event] scroll-terminal") }
+            } elif termpane.point_contains(_editor_get("term_state"), sx, sy) {
                def tres = termpane.handle_event(_editor_get("term_state"), window.EVENT_MOUSE_SCROLL, scroll_ev)
                _editor_values["term_state"] = tres.get(0, _editor_get("term_state"))
             } else {
-               if INPUT_TRACE { print("[editor:event] scroll-editor") }
                _handle_scroll(lay, scroll_ev)
             }
          }
@@ -8084,7 +8124,7 @@ fn _prefix_x(str line, int col) int {
    if col <= 0 { return 0 }
    ;; Count whole cells and snap once. Truncating a fractional advance
    ;; per character would pull the next syntax run into the previous one.
-   def advance = max(1.0, float(_editor_get("FONT_BODY_ADV")))
+   def f64 advance = float(max(1.0, float(_editor_get("FONT_BODY_ADV"))))
    mut int cells = 0
    mut int i = 0
    mut int cps = 0
@@ -8544,10 +8584,10 @@ fn _draw_inlay_tooltip(dict lay) int {
    def font = int(_editor_get("font_small"))
    def sw = _layout_sw(lay)
    def sh = _layout_sh(lay)
-   def width = min(max(_measure_ui(font, tip, 0.0) + 14.0, 72.0), max(72.0, sw - 16.0))
+   def f64 width = float(min(max(_measure_ui(font, tip, 0.0) + 14.0, 72.0), max(72.0, sw - 16.0)))
    def height = float(ed.LINE_H) + 8.0
-   def tx = min(max(float(p.get(0, 0.0)) + 14.0, 8.0), max(8.0, sw - width - 8.0))
-   def ty = min(max(float(p.get(1, 0.0)) + 18.0, 8.0), max(8.0, sh - height - 8.0))
+   def f64 tx = float(min(max(float(p.get(0, 0.0)) + 14.0, 8.0), max(8.0, sw - width - 8.0)))
+   def f64 ty = float(min(max(float(p.get(1, 0.0)) + 18.0, 8.0), max(8.0, sh - height - 8.0)))
    _fill_rect(tx, ty, width, height, C_RAIL)
    _stroke_rect(tx, ty, width, height, C_LINE_2, 1.0)
    _text(font, tip, tx + 7.0, ty + 5.0, C_TEXT)
@@ -8783,7 +8823,7 @@ fn _draw_perf_overlay(dict lay, f64 sw, f64 sh) int {
    ;; Bounded pacing strip (up to 70 recent frame intervals, 50ms ceiling).
    ;; Do not profile from within this draw routine: it would self-inflate.
    def history = _editor_get("perf_samples")
-   def n = min(70, history.len)
+   def int n = int(min(70, history.len))
    def f64 graph_x = x + 12.0
    def f64 graph_y = y + 147.0
    def f64 graph_h = 27.0
@@ -8793,7 +8833,7 @@ fn _draw_perf_overlay(dict lay, f64 sw, f64 sh) int {
    while i < n {
       def j = history.len >= PERF_HISTORY_LIMIT ? (slot + history.len - n + i) % history.len : history.len - n + i
       def ms = float(history.get(j, 0.0))
-      def bh = min(graph_h, max(1.0, graph_h * ms / 50.0))
+      def f64 bh = float(min(graph_h, max(1.0, graph_h * ms / 50.0)))
       _fill_rect(graph_x + float(i) * ((w - 24.0) / 70.0), graph_y + graph_h - bh, 2.4, bh, ms > 33.3 ? C_WARN : C_ACCENT_2)
       i += 1
    }
@@ -8906,7 +8946,7 @@ fn _draw_top(dict lay, f64 mx, f64 my) int {
       def hot = mx >= x && mx < right && my >= 0.0 && my < top_h
       if on || hot { _fill_rect(x, 0.0, right - x, top_h - 1.0, on ? C_LINE_2 : C_PANE_2) }
       if on { _fill_rect(x, top_h - 2.0, right - x, 2.0, C_ACCENT) }
-      _draw_icon(_editor_file_icon(b), x + 7.0, icon_y, 16.0)
+      _draw_icon(_editor_file_icon(b), x + 7.0, icon_y, 16.0, on ? C_ACCENT : C_MUTED)
       def close = (on || hot) && right - x >= 60.0
       def label = _modeline_text((b.get("dirty", false) ? "* " : "") + to_str(b.get("name", "buffer")))
       runs = _append_text_run(runs, _fit_file_tab(font, label, right - x - 52.0), x + 28.0, text_y, on || hot ? U_TEXT : U_MUTED)
@@ -9122,7 +9162,7 @@ fn _draw_project_tree_uncached(f64 x, f64 y, f64 w, f64 h) int {
    def dirty = int(counts.get("modified", 0)) + int(counts.get("added", 0)) + int(counts.get("deleted", 0)) + int(counts.get("untracked", 0))
    def branch = project.branch(_editor_get("project_state"))
    def right = (branch.len > 0 ? branch : "") + (dirty > 0 ? " +" + to_str(dirty) : "")
-   _draw_section_title("tree", "Project", x, y, w, right)
+   _draw_section_title("folder", "Project", x, y, w, right)
    def rows = project.tree(_editor_get("project_state"))
    def visible = project.visible_count(h)
    def scroll = project.clamp_scroll(int(_editor_get("st").get("tree_scroll", 0)), rows.len, visible)
@@ -9152,7 +9192,9 @@ fn _draw_project_tree_uncached(f64 x, f64 y, f64 w, f64 h) int {
       def text_x = file_x + 24.0
       def baseline_y = _row_baseline_y(int(_editor_get("font_small")), yy, row_h)
       def text_y = _row_text_y_from_baseline(int(_editor_get("font_small")), baseline_y, row_h)
-      _draw_icon(_editor_file_icon(e), file_x, _center_y(yy, row_h, 16.0), 16.0, active || selected ? C_ACCENT : C_MUTED)
+      def file_icon = _editor_file_icon(e)
+      def file_tint = file_icon == "nytrix" ? C_KEYWORD : (file_icon == "nyc" ? C_FUNC : C_MUTED)
+      _draw_icon(file_icon, file_x, _center_y(yy, row_h, 16.0), 16.0, active || selected ? C_ACCENT : file_tint)
       runs = _append_text_run(runs, _fit_chrome_text(int(_editor_get("font_small")), to_str(e.get("name", "")), x + w - text_x - 30.0), text_x, text_y, (active || selected) ? U_TEXT : U_MUTED)
       runs = _queue_git_badge(runs, to_str(e.get("git", "")), x + w - 8.0, yy)
       i += 1
@@ -9172,7 +9214,7 @@ fn _draw_project_tree_uncached(f64 x, f64 y, f64 w, f64 h) int {
 
 fn _draw_outline_uncached(f64 x, f64 y, f64 w, f64 h) int {
    def syms = _outline_symbols()
-   _draw_section_title("tree", "Outline", x, y, w, to_str(syms.len))
+   _draw_section_title("list", "Outline", x, y, w, to_str(syms.len))
    def visible = _outline_visible(h)
    def scroll = _outline_clamp(int(_editor_get("st").get("outline_scroll", 0)), syms.len, visible)
    _editor_get("st")["outline_scroll"] = scroll
@@ -9805,7 +9847,7 @@ fn _draw_terminal(dict lay, f64 mx, f64 my) int {
    mut runs = []
    def int n = int(termpane.tab_count(_editor_get("term_state")))
    def int active = int(termpane.active_tab(_editor_get("term_state")))
-   def width = max(0.0, w - 36.0)
+   def f64 width = float(max(0.0, w - 36.0))
    def visible = tab_geom.tab_capacity(width, n, TERM_TAB_MIN_W)
    def first = _tab_start(true, n, visible, active)
    def tw = tab_geom.tab_width(width, n, visible, TERM_TAB_MAX_W)
@@ -9833,7 +9875,7 @@ fn _draw_terminal(dict lay, f64 mx, f64 my) int {
    def int hint_font = int(_editor_get("font_small"))
    def f64 hint_width = _measure_ui(hint_font, "F6 shell  F7 repl", 0.0)
    if plus_x + 34.0 + hint_width <= x + w - 10.0 {
-      runs = _append_right_run(runs, hint_font, "F6 shell  F7 repl", x + w - 10.0, _row_text_y(hint_font, y + 3.0, TERM_TAB_H - 5.0), U_DIM)
+      runs = _append_right_run(runs, hint_font, "F6 shell  F7 repl", x + w - 10.0, _row_text_y(hint_font, y + 3.0, TERM_TAB_H - 5.0), U_MUTED)
    }
    _flush_rects()
    if runs.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_small")), runs) }
@@ -9843,7 +9885,15 @@ fn _draw_terminal(dict lay, f64 mx, f64 my) int {
 
 fn _command_icon(str tag, str id) str {
    if id == "save" || id == "save-all" { return "save" }
-   if id == "copy" || id == "copy-path" || id == "copy-relative-path" || id == "copy-line-info" || id == "duplicate-line" { return "copy" }
+   if id == "terminal-repl" { return "repl" }
+   if id == "terminal-next" { return "shot_next" }
+   if id == "terminal-prev" { return "shot_prev" }
+   if id == "pane-editor" { return "code_edit" }
+   if id == "open" && tag == "buffer" { return "callable" }
+   if id == "copy-path" { return "link" }
+   if id == "copy-relative-path" { return "route" }
+   if id == "copy-line-info" { return "text_file" }
+   if id == "copy" || id == "duplicate-line" { return "copy" }
    if id == "cut" || id == "kill-line" { return "cut" }
    if id == "paste" { return "paste" }
    if id == "delete-file" || id == "delete-line" { return "trash" }
@@ -9858,7 +9908,11 @@ fn _command_icon(str tag, str id) str {
    if id == "lsp-hover" { return "info" }
    if id == "lsp-complete" { return "list" }
    if id == "run" { return "play" }
-   if id == "check" || id == "lsp-diagnostics" { return "check" }
+   if id == "check" { return "check" }
+   if id == "lsp-diagnostics" { return "alert" }
+   if id == "fold-toggle" { return "chevron" }
+   if id == "fold-open-all" { return "collapse" }
+   if id == "git-blame" { return "history" }
    if id == "format" { return "format" }
    if id == "diff-clipboard" { return "git_branch" }
    if id == "palette" || tag == "search" { return "search" }
@@ -10147,19 +10201,35 @@ fn _draw_which_key(f64 sw, f64 sh) int {
    0
 }
 
+def CTX_POINTER = {"focused": false}
+def CTX_KEY = {"focused": true, "keyboard": true}
+def CTX_IDLE = {"focused": false, "keyboard": true}
+
 fn _draw_context_menu(f64 sw, f64 sh) int {
    if !prompt.context_is_open(_editor_get("context_state")) { return 0 }
    def rect = _context_rect(sw, sh)
    def actions = prompt.context_actions_for(_editor_get("context_state"))
    _gui_overlay_window("ed_context", float(rect.get(0, 8.0)), float(rect.get(1, 8.0)), float(rect.get(2, CONTEXT_W)), float(rect.get(3, 84.0)))
+   def state = _editor_get("context_state")
+   def selected = int(state.get("selection", -1))
+   def height = float(rect.get(3, 84.0))
+   if selected != int(state.get("revealed", -1)) || height != float(state.get("menu_height", 0.0)) {
+      gui.menu_reveal_row(selected, actions.len)
+      state["revealed"] = selected
+      state["menu_height"] = height
+      state["page"] = gui.menu_capacity(height)
+   }
    mut str chosen = ""
    mut i = 0
    while i < actions.len {
       def row = actions.get(i)
-      if gui.menu_item("ctx_" + to_str(i), to_str(row.get(0, "")), to_str(row.get(2, ""))) { chosen = to_str(row.get(1, "")) }
+      def focused = i == selected
+      def action = to_str(row.get(1, ""))
+      def icon = _editor_icon(_command_icon(to_str(row.get(3, "")), action), 16.0)
+      if gui.menu_item("ctx_" + to_str(i), to_str(row.get(0, "")), to_str(row.get(2, "")), false, true, selected < 0 ? CTX_POINTER : (focused ? CTX_KEY : CTX_IDLE), icon) { chosen = action }
       _probe_note_rect("ctx_" + to_str(i))
       def detail = to_str(row.get(4, ""))
-      if detail.len > 0 { gui.tooltip(detail) }
+      if selected < 0 && detail.len > 0 { gui.tooltip(detail) }
       i += 1
    }
    gui.end_window()
@@ -10171,13 +10241,12 @@ fn _context_rect(f64 sw, f64 sh) list {
    ;; One place for the menu's rectangle: drawing and click routing both use it.
    def f64 w = float(min(CONTEXT_W, max(1.0, sw - 16.0)))
    def actions = prompt.context_actions_for(_editor_get("context_state"))
-   def f64 h = float(min(float(actions.len) * CONTEXT_ROW_H + 14.0, max(1.0, sh - 16.0)))
-   _editor_values["context_state"] = prompt.context_clamp(_editor_get("context_state"), sw, sh, w, CONTEXT_ROW_H)
+   def f64 h = float(min(gui.menu_height(actions.len), max(1.0, sh - 16.0)))
    def fit = _fit_rect(prompt.context_x(_editor_get("context_state")), prompt.context_y(_editor_get("context_state")), w, h, sw, sh, 8.0)
    _editor_get("context_state")["x"] = float(fit.get(0, 8.0))
    _editor_get("context_state")["y"] = float(fit.get(1, 8.0))
    def slide = gui.overlay_offset("ed_context", true)
-   [float(fit.get(0, 8.0)), float(fit.get(1, 8.0)) + slide, w, float(max(84.0, h))]
+   [float(fit.get(0, 8.0)), float(fit.get(1, 8.0)) + slide, w, h]
 }
 
 fn _context_contains(dict lay, f64 mx, f64 my) bool {
@@ -11014,10 +11083,20 @@ if probe_flags.get("SYNTAX", false) {
    _editor_get("st")["buffers"] = [ed.buffer("semantic.ny", "/tmp/semantic.ny", "thing")]
    _editor_get("st")["active"] = 0
    _editor_get("lsp_state")["encoding"] = "utf-8"
-   _lsp_event({"kind": "semantic_tokens", "path": "/tmp/semantic.ny", "items": [{"line": 0, "col": 0, "length": 5, "type": "function"}]})
+   def semantic_tokens_item = {"line": 0, "col": 0, "length": 5}
+   semantic_tokens_item["type"] = "function"
+   def semantic_tokens_event = {"kind": "semantic_tokens", "path": "/tmp/semantic.ny"}
+   semantic_tokens_event["items"] = [semantic_tokens_item]
+   _lsp_event(semantic_tokens_event)
    def semantic_runs = _syntax_runs("semantic.ny", "thing", 0)
    assert(semantic_runs.len == 1 && int(semantic_runs.get(0).get(1)) == int(syntax.TOK_FUNCTION), "semantic response changes visible syntax run")
-   _lsp_event({"kind": "inlay_hints", "path": "/tmp/semantic.ny", "items": [{"line": 0, "col": 2, "label": ": int", "padding_left": true, "padding_right": true}]})
+   def inlay_hints_item = {"line": 0, "col": 2}
+   inlay_hints_item["label"] = ": int"
+   inlay_hints_item["padding_left"] = true
+   inlay_hints_item["padding_right"] = true
+   def inlay_hints_event = {"kind": "inlay_hints", "path": "/tmp/semantic.ny"}
+   inlay_hints_event["items"] = [inlay_hints_item]
+   _lsp_event(inlay_hints_event)
    def f64 before_hint = _measure_prefix("thing", 2)
    def f64 after_hint = _visual_prefix("thing", 0, 2)
    assert(after_hint > before_hint && _visual_col_at("thing", 0, (before_hint + after_hint) * 0.5) == 2, "inlay reserves space and maps pointer to source column")
@@ -11025,7 +11104,11 @@ if probe_flags.get("SYNTAX", false) {
    def virtual_runs = _append_highlight_runs([], "semantic.ny", "thing", 0, 0.0, 0.0)
    assert(virtual_runs.len >= 12 && to_str(virtual_runs.get(0)) == "th" && to_str(virtual_runs.get(4)) == " : int " && int(virtual_runs.get(7)) == 10006, "inlay renders between source characters")
    _editor_get("lsp_state")["encoding"] = "utf-16"
-   _editor_values["inlay_lines"] = {"0": [{"col": 3, "label": ": T"}, {"col": 4, "label": "!"}]}
+   def emoji_hint = {"col": 3}
+   emoji_hint["label"] = ": T"
+   def end_hint = {"col": 4}
+   end_hint["label"] = "!"
+   _editor_values["inlay_lines"] = {"0": [emoji_hint, end_hint]}
    def f64 unicode_before = _measure_prefix("a😀b", 2)
    def f64 unicode_after = _visual_prefix("a😀b", 0, 2)
    assert(unicode_after > unicode_before && _visual_col_at("a😀b", 0, (unicode_before + unicode_after) * 0.5) == 2, "UTF-16 hint position maps after emoji")
@@ -11035,7 +11118,15 @@ if probe_flags.get("SYNTAX", false) {
    assert(to_str(_editor_values.get("semantic_path", "")) == "", "editing clears stale semantic tokens")
    assert(_inlays_for_line(0).len == 0, "editing clears stale inlays")
    _editor_values["inlay_path"] = "/tmp/semantic.ny"
-   _editor_values["inlay_lines"] = {"0": [{"line": 0, "col": 2, "label": ": int", "padding_left": true, "padding_right": true, "parts": [{"value": ": ", "tooltip": "inferred type"}, {"value": "int"}], "text_edits": [{"line": 0, "col": 0, "end_line": 0, "end_col": 5, "text": "value"}]}]}
+   def edit = {"line": 0, "col": 0, "end_line": 0, "end_col": 5}
+   edit["text"] = "value"
+   def editable_hint = {"line": 0, "col": 2}
+   editable_hint["label"] = ": int"
+   editable_hint["padding_left"] = true
+   editable_hint["padding_right"] = true
+   editable_hint["parts"] = [{"value": ": ", "tooltip": "inferred type"}, {"value": "int"}]
+   editable_hint["text_edits"] = [edit]
+   _editor_values["inlay_lines"] = {"0": [editable_hint]}
    _editor_values["inlay_hit_rects"] = []
    _append_highlight_runs([], "semantic.ny", "thing", 0, 0.0, 0.0, false)
    def inlay_rects = _editor_get("inlay_hit_rects")
@@ -11104,7 +11195,7 @@ if gfx.get_active_backend_name() != "mock" {
       "file_3d","dict","str","image","sound","play","package","compiler","asset_material",
       "terminal","history","git_branch","info","callable","collections","mod","tag","atom",
       "add","search","network","code_edit","alert","lock","check","save","copy","cut","paste",
-      "trash","back","forward","refresh","list","format","script","debug","box","globe"],16)
+      "trash","back","forward","refresh","list","format","script","debug","box","globe","chevron","collapse","link","route","repl"],16)
    icons.warm_sprites(["image"],44)
    _render_mutex = mutex_new()
    if _render_mutex {
@@ -11208,14 +11299,14 @@ while !gfx.window_should_close(_editor_get("win")) {
          def minimum = terminal ? TERM_TAB_MIN_W : TOP_TAB_MIN_W
          def width = minimum * 3.0 + 48.0
          def next = _tab_row_hit(width - 12.0, width, 16, 0, terminal)
-         assert(next["action"] == "select" && int(next["idx"]) == 3, "overflow next")
+         assert(to_str(next.get("action", "")) == "select" && int(next["idx"]) == 3, "overflow next")
          def close = _tab_row_hit(width - 50.0, width, 16, 3, terminal)
-         assert(close["action"] == "close" && int(close["idx"]) == 3, "close the visible active tab")
+         assert(to_str(close.get("action", "")) == "close" && int(close["idx"]) == 3, "close the visible active tab")
          def prev = _tab_row_hit(width - 36.0, width, 16, 3, terminal)
-         assert(prev["action"] == "select" && int(prev["idx"]) == 0, "overflow previous")
+         assert(to_str(prev.get("action", "")) == "select" && int(prev["idx"]) == 0, "overflow previous")
          def last = _tab_row_hit(width - 12.0, width, 16, 15, terminal)
-         assert(last["action"] == "", "no next after final tab")
-         assert(_tab_row_hit(1.0, width, 16, 0, terminal)["action"] == "select", "first tab after reset")
+         assert(to_str(last.get("action", "")) == "", "no next after final tab")
+         assert(to_str(_tab_row_hit(1.0, width, 16, 0, terminal).get("action", "")) == "select", "first tab after reset")
       }
       def tab_w_probe = tab_geom.tab_width(sw - 12.0, 2, 2, TOP_TAB_MAX_W)
       window.push_event(_editor_get("win"), window.EVENT_MOUSE_BUTTON_PRESSED, {"button": 0, "x": 6.0 + tab_w_probe + 18.0, "y": 10.0})

@@ -1,11 +1,32 @@
 ;; A frozen list of file operations with one running worker and a conflict pause.
-module core.os.ui.render.viewer.files.transfers(batch, archive, can_replace, release_batch, advance, resolve_conflict, stop, shutdown, progress)
+module core.os.ui.render.viewer.files.transfers(incoming, batch, archive, can_replace, release_batch, advance, resolve_conflict, stop, shutdown, progress)
 use core
 use core.os.path as path
+use core.os.fs as fs
+use core.str as str
 use core.dict (dict_clear)
 use core.os.ui.render.viewer.files.ops as ops
 use core.os.ui.render.viewer.files.staging as stage
 use core.os.ui.render.viewer.files.changes as edits
+
+fn incoming(any paths) list {
+   "Validate the entire native selection before starting a transfer or preview."
+   if !is_list(paths) { return [] }
+   mut rows=[]
+   mut seen=dict(16)
+   for entry in paths {
+      if !is_str(entry) || !path.is_abs(entry) || str.str_contains(entry,"://") { return [] }
+      def p=path.normalize(entry)
+      if path.dirname(p)==p { return [] }
+      if seen.contains(p) { continue }
+      def folder=fs.is_dir(p)
+      if !folder && !fs.is_file(p) { return [] }
+      seen[p]=true
+      def name=path.basename(p)
+      rows=rows.append([name,p,str.lower(name),folder])
+   }
+   rows
+}
 
 fn batch(list rows, str folder, bool move, any slot=nil, bool link=false, str action="") dict {
    if move && link { return {} }
@@ -118,7 +139,7 @@ fn advance(dict q) str {
       }
       def dest = path.join(q.get("folder"), name)
       q["name"] = name
-      q["worker"] = ops.start(src, dest, q.get("move"), q.get("replace"), q.get("link"), action, q.get("paths"))
+      q["worker"] = ops.start(src, dest, q.get("move"), q.get("replace"), q.get("link"), action, q.get("paths"), edits.protect)
       if q.get("worker").len == 0 { q["state"] = "failed" q["error"] = -1 }
       return q.get("state")
    }
@@ -128,7 +149,11 @@ fn advance(dict q) str {
       def job = q.get("worker").get("job")
       def dest = job.get("dest")
       def id = edits.identity(dest)
-      if id == "" || job.get("replace") || job.get("crossed", false) { q["reversible"] = false }
+      if job.contains("backup") {
+         def old = job.get("backup").get("steps")[0]
+         q["steps"] = q.get("steps").append([old[0], old[1], old[2], "trash"])
+      }
+      if id == "" { q["reversible"] = false }
       else { q["steps"] = q.get("steps").append([job.get("src"), dest, id]) }
       _next(q, false)
    }

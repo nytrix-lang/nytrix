@@ -1,8 +1,8 @@
 ;; Explicit opt-in for static assets. Bake once on the update path. Every
 ;; pass, including depth and shadows, uses the same representation this frame.
-module core.os.ui.render.viewer.engine.editor.distance(request,apply,panel,select_mesh,release,changed)
+module core.os.ui.render.viewer.engine.editor.distance(request,apply,panel,select_mesh,release,changed,has_surfaces)
 use core
-use core.math (sqrt)
+use core.math (sqrt,max)
 use core.math.physics.bvh as tri
 use core.os.ui.render.framework.voxels as volume
 use core.os.ui.render.framework.geometry as geo
@@ -10,27 +10,36 @@ use core.os.ui.render.viewer.engine.editor.preview as preview
 use core.os.ui.render.viewer.gui as gui
 use core.os.ui.render as gfx
 
+mut list _detail_bounds=[]
+mut ptr _detail_box=0
 mut any cells=0
 mut any horizon=0
 mut int mode=0
+mut int _last_detail=0
 mut int resolution=32
 mut f64 far=24.0
 mut f64 very_far=80.0
 mut str status=""
 mut bool changed=false
 mut bool pending=false
-def list choices=["Original","Automatic","Voxels","Merged proxy"]
+def list choices=["Original","Automatic","Voxels","Merged horizon"]
 
 fn request(int kind) {
    if kind<0 || kind>=choices.len { return }
    changed=true
+   _last_detail=0
    mode=kind
    pending=mode>0 && !is_dict(cells)
 }
 
+fn has_surfaces() bool { mode>0 && is_dict(cells) && is_dict(horizon) }
+
 fn release() {
+   if _detail_box { free(_detail_box) _detail_box=0 }
+   _detail_bounds=[]
    if is_dict(cells) { _ = gfx.mesh_destroy(cells) }
    if is_dict(horizon) { _ = gfx.mesh_destroy(horizon) }
+   _last_detail=0
    cells=0 horizon=0 pending=false changed=false mode=0 status=""
 }
 
@@ -69,31 +78,37 @@ fn apply(any scene) {
    def source=preview.authored(scene)
    if !source { status="No triangles found." return }
    def grid=volume.bake(source,resolution)
-   def coarse=volume.bake(source,int(resolution/2))
+   if !grid { tri.destroy(source) status="Cannot fit the surface. Reduce the resolution." return }
+   def root=tri.BVH_ROOT
+   _detail_bounds=[[tri.read_f(source,root),tri.read_f(source,root+1),tri.read_f(source,root+2)],
+      [tri.read_f(source,root+3),tri.read_f(source,root+4),tri.read_f(source,root+5)]]
    tri.destroy(source)
-   if !grid { volume.release(coarse) status="Cannot fit the surface. Reduce the resolution." return }
+   _detail_box=malloc(48)
+   if !_detail_box { volume.release(grid) release() status="Cannot allocate distance bounds." return }
    cells=_upload(volume.surface(grid,false))
+   ;; Identical cells in both tiers preserve silhouettes, colors and depth.
+   if is_dict(cells) { horizon=_upload(volume.surface(grid,true)) }
    volume.release(grid)
-   ;; The second grid spans twice the distance per cell and joins faces.
-   if coarse { horizon=_upload(volume.surface(coarse,true)) volume.release(coarse) }
    if !is_dict(cells) || !is_dict(horizon) {
       release() status="Choose a lower resolution and try again." return
    }
    mode=selected
-   status=to_str(int(cells.get("count")/3))+" voxel triangles    "+to_str(int(horizon.get("count")/3))+" proxy triangles"
+   status=to_str(int(cells.get("count")/3))+" voxel triangles    "+to_str(int(horizon.get("count")/3))+" horizon triangles"
 }
 
-fn select_mesh(dict scene,f64 x,f64 y,f64 z) any {
-   if !mode || !is_dict(cells) { return 0 }
+fn select_mesh(list source_to_world,f64 x,f64 y,f64 z) any {
+   if !has_surfaces() { return 0 }
    if mode==2 { return cells }
    if mode==3 { return horizon }
-   def lo=scene.get("fit_world_min",scene.get("min"))
-   def hi=scene.get("fit_world_max",scene.get("max"))
-   if !is_list(lo) || !is_list(hi) { return 0 }
-   def dx=x-(float(lo[0])+float(hi[0]))*0.5-float(scene.get("edit_tx",0.0))
-   def dy=y-(float(lo[1])+float(hi[1]))*0.5-float(scene.get("edit_ty",0.0))
-   def dz=z-(float(lo[2])+float(hi[2]))*0.5-float(scene.get("edit_tz",0.0))
-   def level=geo.tier(sqrt(dx*dx+dy*dy+dz*dz),0.0,far,very_far)
+   ;; Measure distance to the transformed surface bounds. Fit, rotations
+   ;; and nonuniform editor scale must match the draw and shadow passes.
+   if !geo.world_box(_detail_bounds,source_to_world,_detail_box) { return 0 }
+   def ex=max(0.0,abs(x-tri.read_f(_detail_box,0))-tri.read_f(_detail_box,3))
+   def ey=max(0.0,abs(y-tri.read_f(_detail_box,1))-tri.read_f(_detail_box,4))
+   def ez=max(0.0,abs(z-tri.read_f(_detail_box,2))-tri.read_f(_detail_box,5))
+   def d=sqrt(ex*ex+ey*ey+ez*ez)
+   def level=geo.tier(d,0.0,_last_detail>=geo.Voxel ? far*0.94 : far,_last_detail==geo.Proxy ? very_far*0.94 : very_far)
+   _last_detail=level
    if level==geo.Voxel { return cells }
    level==geo.Proxy ? horizon : 0
 }
@@ -105,11 +120,11 @@ fn panel() {
    if next!=mode { request(next) }
    if mode==1 {
       def a=gui.drag_float("distance_far","Voxel distance",far,0.25,1.0,very_far-1.0,2)
-      def b=gui.drag_float("distance_horizon","Proxy distance",very_far,1.0,a+1.0,5000.0,2)
+      def b=gui.drag_float("distance_horizon","Horizon distance",very_far,1.0,a+1.0,5000.0,2)
       if a!=far || b!=very_far { far=a very_far=b changed=true }
    }
    resolution=gui.slider_int("distance_res","Cells along longest axis",resolution,8,96)
-   if gui.button("distance_bake","Rebuild surfaces",156.0) {
+   if gui.button("distance_bake","Rebuild surfaces",156.0*gui.scale()) {
       if !mode { mode=2 }
       pending=true changed=true
    }

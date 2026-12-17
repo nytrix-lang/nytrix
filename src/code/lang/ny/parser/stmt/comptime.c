@@ -138,7 +138,7 @@ static expr_t *make_comptime_return_expr(parser_t *p, token_t tok,
 
 static expr_t *make_platform_guard_comptime(parser_t *p, token_t tok) {
   expr_t *id = expr_new(p->arena, NY_E_IDENT, tok);
-  id->as.ident.name = parser_intern_hash(p, tok.lexeme, tok.len, tok.hash);
+  id->as.ident.name = parser_intern_tok(p, tok);
   id->as.ident.sym_id = tok.sym_id;
   id->as.ident.hash = tok.hash;
   return make_comptime_return_expr(p, tok, id);
@@ -701,7 +701,7 @@ static stmt_t *parse_comptime_diagnostic_rule_stmt(parser_t *p) {
     return stmt_new(p->arena, NY_S_BLOCK, tok);
   }
   ny_diag_rule_t rule = {
-      .name = parser_intern_hash(p, p->cur.lexeme, p->cur.len, p->cur.hash),
+      .name = parser_intern_tok(p, p->cur),
       .arg_index = -1};
   parser_advance(p);
   parser_expect(p, NY_T_LBRACE, "'{' after diagnostic rule name", NULL);
@@ -3455,8 +3455,7 @@ static stmt_t *parse_comptime_reflect_stmt(parser_t *p) {
     parser_error(p, p->cur, "expected comptime reflection binding name", NULL);
     return NULL;
   }
-  const char *var =
-      parser_intern_hash(p, p->cur.lexeme, p->cur.len, p->cur.hash);
+  const char *var = parser_intern_tok(p, p->cur);
   parser_advance(p);
   parser_expect(p, NY_T_LBRACE, "'{' after comptime reflection binding", NULL);
 
@@ -3656,9 +3655,7 @@ static stmt_t *parse_comptime_template_stmt(parser_t *p) {
                    "template parameters are untyped compile-time values");
       break;
     }
-    vec_push_arena(
-        p->arena, &tmpl.params,
-        parser_intern_hash(p, p->cur.lexeme, p->cur.len, p->cur.hash));
+    vec_push_arena(p->arena, &tmpl.params, parser_intern_tok(p, p->cur));
     parser_advance(p);
     const char *category = NULL;
     if (parser_match(p, NY_T_COLON)) {
@@ -4667,8 +4664,7 @@ static stmt_t *parse_comptime_family_for_stmt(parser_t *p, bool *handled) {
     *p = saved;
     return NULL;
   }
-  const char *loop_var =
-      parser_intern_hash(p, p->cur.lexeme, p->cur.len, p->cur.hash);
+  const char *loop_var = parser_intern_tok(p, p->cur);
   parser_advance(p);
   if (!parser_match(p, NY_T_IN)) {
     *p = saved;

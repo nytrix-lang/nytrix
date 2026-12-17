@@ -1721,7 +1721,7 @@ enum { VRP_MAX_CHANGES = 1024 };
 
 static void vrp_run_worklist(const nyr_func_t *f, const int *defs,
                              const nyr_cfg_t *cfg, const nyr_scev_info_t *scev,
-                             vrp_range_t *ranges, vrp_range_t *new_ranges,
+                             vrp_range_t *ranges,
                              vrp_affine_t *affines, const bool *scev_seeded,
                              const vrp_buf_info_t *buf_info, bool *in_worklist,
                              size_t *worklist, size_t *wl_head, size_t *wl_tail,
@@ -1731,7 +1731,9 @@ static void vrp_run_worklist(const nyr_func_t *f, const int *defs,
     const char *env = getenv("NYTRIX_NO_VRP_CHANGE_CAP");
     cap_off = env && *env && strcmp(env, "0") != 0;
   }
-  /* Without the counters (allocation failure) the analysis just runs uncapped. */
+  /*
+   * Without the counters (allocation failure) the analysis just runs uncapped.
+   */
   uint16_t *changes = cap_off ? NULL : calloc(num_values, sizeof(*changes));
   while (*wl_head < *wl_tail) {
     size_t block = worklist[(*wl_head)++ % cfg->block_count];
@@ -1739,14 +1741,14 @@ static void vrp_run_worklist(const nyr_func_t *f, const int *defs,
 
     size_t start = cfg->block_start[block];
     size_t end = cfg->block_end[block];
-    memcpy(new_ranges, ranges, num_values * sizeof(*ranges));
 
     for (size_t i = start; i < end; ++i) {
       const nyr_inst_t *in = &f->data[i];
       if (in->dst < 0 || (size_t)in->dst >= num_values)
         continue;
 
-      vrp_range_t *dr = &new_ranges[in->dst];
+      vrp_range_t next_range = ranges[in->dst];
+      vrp_range_t *dr = &next_range;
       vrp_eval_inst_range(f, defs, num_values, scev, ranges, affines,
                           scev_seeded, buf_info, in, dr);
       if (changes && changes[in->dst] >= VRP_MAX_CHANGES)
@@ -1777,7 +1779,7 @@ bool nyr_vrp(nyr_func_t *f) {
   int *defs = nyr_build_defs(f);
   nyr_cfg_t cfg = {0};
   nyr_scev_info_t scev = {0};
-  if (!defs || !nyr_cfg_build(f, &cfg) || !nyr_scev_analyze(f, &scev)) {
+  if (!defs || !nyr_cfg_build(f, &cfg) || !nyr_scev_analyze_with_cfg(f, &scev, &cfg, defs, NULL)) {
     free(defs);
     nyr_cfg_free(&cfg);
     nyr_scev_free(&scev);
@@ -1918,7 +1920,7 @@ bool nyr_vrp(nyr_func_t *f) {
    * time (in_worklist guards duplicates), so block_count slots always
    * suffice even though total pushes across refinements are unbounded.
    */
-  vrp_run_worklist(f, defs, &cfg, &scev, ranges, new_ranges, affines,
+  vrp_run_worklist(f, defs, &cfg, &scev, ranges, affines,
                    scev_seeded, NULL, in_worklist, worklist, &wl_head,
                    &wl_tail, num_values);
 
@@ -1947,7 +1949,7 @@ bool nyr_vrp(nyr_func_t *f) {
       }
       if (!re_queued && wl_head >= wl_tail)
         break;
-      vrp_run_worklist(f, defs, &cfg, &scev, ranges, new_ranges, affines,
+      vrp_run_worklist(f, defs, &cfg, &scev, ranges, affines,
                        scev_seeded, &buf_info, in_worklist, worklist, &wl_head,
                        &wl_tail, num_values);
     }

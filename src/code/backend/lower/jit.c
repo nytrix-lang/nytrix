@@ -3,6 +3,7 @@
  * writable-executable code pages, and provides a native call trampoline.
  */
 #include "base/debug.h"
+#include "base/env.h"
 #include "base/trace.h"
 #include "base/util.h"
 #include "code/backend/core/abi.h"
@@ -27,6 +28,11 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifndef MAP_ANONYMOUS
+#ifdef MAP_ANON
+#define MAP_ANONYMOUS MAP_ANON
+#endif
+#endif
 #endif
 
 #if defined(__APPLE__) && defined(__aarch64__)
@@ -55,6 +61,48 @@
 #define NYR_JIT_MISSING_FOREIGN_MAX 64
 static char nyr_jit_missing_foreign[NYR_JIT_MISSING_FOREIGN_MAX][64];
 static size_t nyr_jit_missing_foreign_count;
+
+/*
+ * Large JIT scratch pools (defs/relocs) are mostly sparse. Anonymous mmap
+ * gives lazily-zeroed pages without touching the whole reservation, unlike a
+ * heap calloc that may memset hundreds of megabytes from the main arena.
+ */
+static bool nyr_jit_pool_mmap_enabled(void) {
+  static _Atomic int disabled = -1;
+  return !ny_env_flag_cached(&disabled, "NYTRIX_NO_JIT_POOL_MMAP", false);
+}
+
+static void *nyr_jit_pool_alloc(size_t count, size_t size) {
+#if !defined(_WIN32) && defined(MAP_ANONYMOUS)
+  if (nyr_jit_pool_mmap_enabled()) {
+    if (size && count > (SIZE_MAX - 4096u) / size)
+      return NULL;
+    size_t bytes = count * size;
+    size_t total = bytes + 4096u;
+    void *base = mmap(NULL, total, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED)
+      return NULL;
+    *(size_t *)base = total;
+    return (char *)base + 4096u;
+  }
+#endif
+  return calloc(count, size);
+}
+
+static void nyr_jit_pool_free(void *ptr) {
+  if (!ptr)
+    return;
+#if !defined(_WIN32) && defined(MAP_ANONYMOUS)
+  if (nyr_jit_pool_mmap_enabled()) {
+    char *base = (char *)ptr - 4096u;
+    size_t total = *(size_t *)base;
+    munmap(base, total);
+    return;
+  }
+#endif
+  free(ptr);
+}
 
 #ifndef NYR_NO_EVAL
 typedef struct {
@@ -476,12 +524,14 @@ static bool nyr_native_jit_compile_aarch64_bundle(
     const nyr_runtime_services_t *services, nyr_jit_image_t *image, char *err,
     size_t err_len) {
   nyr_obj_buf_t code = {0};
-  nyr_x64_obj_symbol_def_t *defs = calloc(NY_NATIVE_MAX_DEFS, sizeof(*defs));
-  nyr_x64_obj_reloc_t *relocs = calloc(NY_X64_OBJ_MAX_RELOCS, sizeof(*relocs));
+  nyr_x64_obj_symbol_def_t *defs =
+      nyr_jit_pool_alloc(NY_NATIVE_MAX_DEFS, sizeof(*defs));
+  nyr_x64_obj_reloc_t *relocs =
+      nyr_jit_pool_alloc(NY_X64_OBJ_MAX_RELOCS, sizeof(*relocs));
   size_t def_count = 0, reloc_count = 0;
   if (!defs || !relocs) {
-    free(defs);
-    free(relocs);
+    nyr_jit_pool_free(defs);
+    nyr_jit_pool_free(relocs);
     defs = NULL;
     relocs = NULL;
     nyr_set_error(err, err_len,
@@ -492,8 +542,8 @@ static bool nyr_native_jit_compile_aarch64_bundle(
                                 "rt_main", false, &code, defs, &def_count,
                                 relocs, &reloc_count, err, err_len)) {
     nyr_obj_free(&code);
-    free(defs);
-    free(relocs);
+    nyr_jit_pool_free(defs);
+    nyr_jit_pool_free(relocs);
     return false;
   }
   const size_t stub_size = 16;
@@ -504,8 +554,8 @@ static bool nyr_native_jit_compile_aarch64_bundle(
         !nyr_jit_range(code.len, defs[i].off, defs[i].size)) {
       nyr_set_error(err, err_len, "native AArch64 JIT: invalid symbol range");
       nyr_obj_free(&code);
-      free(defs);
-      free(relocs);
+      nyr_jit_pool_free(defs);
+      nyr_jit_pool_free(relocs);
       return false;
     }
     if (!nyr_native_jit_def_is_data(defs[i].name))
@@ -524,8 +574,8 @@ static bool nyr_native_jit_compile_aarch64_bundle(
                            &layout)) {
     nyr_set_error(err, err_len, "native AArch64 JIT: image size overflow");
     nyr_obj_free(&code);
-    free(defs);
-    free(relocs);
+    nyr_jit_pool_free(defs);
+    nyr_jit_pool_free(relocs);
     return false;
   }
   for (size_t i = 0; i < reloc_count; ++i) {
@@ -537,8 +587,8 @@ static bool nyr_native_jit_compile_aarch64_bundle(
         (relocs[i].disp_off & 3)) {
       nyr_set_error(err, err_len, "native AArch64 JIT: invalid relocation");
       nyr_obj_free(&code);
-      free(defs);
-      free(relocs);
+      nyr_jit_pool_free(defs);
+      nyr_jit_pool_free(relocs);
       return false;
     }
   }
@@ -550,8 +600,8 @@ static bool nyr_native_jit_compile_aarch64_bundle(
     nyr_set_error(err, err_len,
                   "native AArch64 JIT: executable allocation failed");
     nyr_obj_free(&code);
-    free(defs);
-    free(relocs);
+    nyr_jit_pool_free(defs);
+    nyr_jit_pool_free(relocs);
     return false;
   }
   memset(memory, 0, alloc_size);
@@ -569,8 +619,8 @@ static bool nyr_native_jit_compile_aarch64_bundle(
       image->size = alloc_size;
       nyr_jit_image_free(image);
       *image = (nyr_jit_image_t){0};
-      free(defs);
-      free(relocs);
+      nyr_jit_pool_free(defs);
+      nyr_jit_pool_free(relocs);
       return false;
     }
     memset(data_memory, 0, data_len);
@@ -607,8 +657,8 @@ static bool nyr_native_jit_compile_aarch64_bundle(
       image->size = alloc_size;
       nyr_jit_image_free(image);
       *image = (nyr_jit_image_t){0};
-      free(defs);
-      free(relocs);
+      nyr_jit_pool_free(defs);
+      nyr_jit_pool_free(relocs);
       return false;
     }
     unsigned char *branch_target = (unsigned char *)resolved;
@@ -634,8 +684,8 @@ static bool nyr_native_jit_compile_aarch64_bundle(
           image->size = alloc_size;
           nyr_jit_image_free(image);
           *image = (nyr_jit_image_t){0};
-          free(defs);
-          free(relocs);
+          nyr_jit_pool_free(defs);
+          nyr_jit_pool_free(relocs);
           return false;
         }
         uint32_t page_imm = (uint32_t)pages & 0x1fffffu;
@@ -654,8 +704,8 @@ static bool nyr_native_jit_compile_aarch64_bundle(
         image->size = alloc_size;
         nyr_jit_image_free(image);
         *image = (nyr_jit_image_t){0};
-        free(defs);
-        free(relocs);
+        nyr_jit_pool_free(defs);
+        nyr_jit_pool_free(relocs);
         return false;
       }
       unsigned char *stub = memory + offset;
@@ -676,8 +726,8 @@ static bool nyr_native_jit_compile_aarch64_bundle(
       image->size = alloc_size;
       nyr_jit_image_free(image);
       *image = (nyr_jit_image_t){0};
-      free(defs);
-      free(relocs);
+      nyr_jit_pool_free(defs);
+      nyr_jit_pool_free(relocs);
       return false;
     }
     uint32_t insn = 0;
@@ -695,8 +745,8 @@ static bool nyr_native_jit_compile_aarch64_bundle(
     image->size = alloc_size;
     nyr_jit_image_free(image);
     *image = (nyr_jit_image_t){0};
-    free(defs);
-    free(relocs);
+    nyr_jit_pool_free(defs);
+    nyr_jit_pool_free(relocs);
     return false;
   }
   image->memory = memory;
@@ -704,8 +754,8 @@ static bool nyr_native_jit_compile_aarch64_bundle(
   image->entry = memory + defs[entry_index].off;
   nyr_native_jit_write_perf_map(defs, def_count, memory);
   nyr_native_jit_dump_code_image(defs, def_count, memory, alloc_size);
-  free(defs);
-  free(relocs);
+  nyr_jit_pool_free(defs);
+  nyr_jit_pool_free(relocs);
   return true;
 }
 #endif
@@ -1035,14 +1085,14 @@ static bool nyr_native_jit_materialize_x64(
   image->entry = memory + defs[entry_index].off;
   nyr_native_jit_write_perf_map(defs, def_count, memory);
   nyr_native_jit_dump_code_image(defs, def_count, memory, alloc_size);
-  free(defs);
-  free(relocs);
+  nyr_jit_pool_free(defs);
+  nyr_jit_pool_free(relocs);
   return true;
 
 fail_nir:
   nyr_obj_free(&code);
-  free(defs);
-  free(relocs);
+  nyr_jit_pool_free(defs);
+  nyr_jit_pool_free(relocs);
   *image = (nyr_jit_image_t){0};
   return false;
 }
@@ -1097,9 +1147,10 @@ bool nyr_jit_cache_load(const char *path, bool before_parse,
   size_t def_count = (size_t)header.def_count;
   size_t reloc_count = (size_t)header.reloc_count;
   size_t diag_len = (size_t)header.diag_len;
-  nyr_x64_obj_symbol_def_t *defs = calloc(def_count, sizeof(*defs));
+  nyr_x64_obj_symbol_def_t *defs =
+      nyr_jit_pool_alloc(def_count, sizeof(*defs));
   nyr_x64_obj_reloc_t *relocs =
-      calloc(reloc_count ? reloc_count : 1, sizeof(*relocs));
+      nyr_jit_pool_alloc(reloc_count ? reloc_count : 1, sizeof(*relocs));
   char *diag = diag_len ? malloc(diag_len + 1u) : NULL;
   valid = code.data && defs && relocs && (!diag_len || diag) &&
           fread(code.data, 1, code.len, f) == code.len &&
@@ -1123,8 +1174,8 @@ bool nyr_jit_cache_load(const char *path, bool before_parse,
         (relocs[i].type == NY_RELOC_PC32 || relocs[i].type == NY_RELOC_PLT32);
   if (!valid) {
     nyr_obj_free(&code);
-    free(defs);
-    free(relocs);
+    nyr_jit_pool_free(defs);
+    nyr_jit_pool_free(relocs);
     free(diag);
     return false;
   }
@@ -1338,12 +1389,12 @@ bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
     }
   }
   nyr_jit_phase_end(profile_phases, "machine-form-precheck", &phase);
-  defs = calloc(NY_NATIVE_MAX_DEFS, sizeof(*defs));
-  relocs = calloc(NY_X64_OBJ_MAX_RELOCS, sizeof(*relocs));
+  defs = nyr_jit_pool_alloc(NY_NATIVE_MAX_DEFS, sizeof(*defs));
+  relocs = nyr_jit_pool_alloc(NY_X64_OBJ_MAX_RELOCS, sizeof(*relocs));
   size_t def_count = 0, reloc_count = 0;
   if (!defs || !relocs) {
-    free(defs);
-    free(relocs);
+    nyr_jit_pool_free(defs);
+    nyr_jit_pool_free(relocs);
     nyr_set_error(err, err_len, "native JIT definition allocation failed");
     goto fail_nir;
   }
@@ -1356,8 +1407,8 @@ bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
             top, funcs, names, func_count, &target, module->runtime_services,
             image, err, err_len))
       goto fail_nir;
-    free(defs);
-    free(relocs);
+    nyr_jit_pool_free(defs);
+    nyr_jit_pool_free(relocs);
     return true;
   }
 
@@ -1456,8 +1507,8 @@ bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
   return materialized;
 
 fail_nir:
-  free(defs);
-  free(relocs);
+  nyr_jit_pool_free(defs);
+  nyr_jit_pool_free(relocs);
   return false;
 }
 #endif
@@ -1528,11 +1579,13 @@ bool nyr_jit_run(const nyr_func_t *func, int64_t *result, char *err,
 
   nyr_obj_buf_t code = {0};
   size_t def_count = 0, reloc_count = 0;
-  nyr_x64_obj_symbol_def_t *defs = calloc(NY_NATIVE_MAX_DEFS, sizeof(*defs));
-  nyr_x64_obj_reloc_t *relocs = calloc(NY_X64_OBJ_MAX_RELOCS, sizeof(*relocs));
+  nyr_x64_obj_symbol_def_t *defs =
+      nyr_jit_pool_alloc(NY_NATIVE_MAX_DEFS, sizeof(*defs));
+  nyr_x64_obj_reloc_t *relocs =
+      nyr_jit_pool_alloc(NY_X64_OBJ_MAX_RELOCS, sizeof(*relocs));
   if (!defs || !relocs) {
-    free(defs);
-    free(relocs);
+    nyr_jit_pool_free(defs);
+    nyr_jit_pool_free(relocs);
     nyr_func_destroy(&copy);
     nyr_set_error(err, err_len, "native JIT work allocation failed");
     return false;
@@ -1544,8 +1597,8 @@ bool nyr_jit_run(const nyr_func_t *func, int64_t *result, char *err,
   nyr_func_destroy(&copy);
   if (!built) {
     nyr_obj_free(&code);
-    free(defs);
-    free(relocs);
+    nyr_jit_pool_free(defs);
+    nyr_jit_pool_free(relocs);
     return false;
   }
   for (size_t i = 0; i < def_count; ++i)

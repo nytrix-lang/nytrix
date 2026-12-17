@@ -32,6 +32,8 @@ def doc = {"gltf": {"scene": 0, "scenes": [
    "cameras": [{"type": "perspective", "perspective": {"yfov": 0.7, "znear": 0.01, "zfar": 200.0}},
       {"type": "orthographic", "orthographic": {"xmag": 2.0, "ymag": 1.0, "znear": 0.1, "zfar": 10.0}}]}}
 def book = shots.catalog(doc)
+def labels=shots.catalog({},[{"name":"Cam_01_Detail_View"},{"name":"Cam_XY_Preserve"}])
+assert(labels["labels"]==["Detail View","Cam_XY_Preserve"] && shots.resolve(labels,0,"detail view")==0 && shots.resolve(labels,0,"Cam_01_Detail_View")==0,"display labels retain original camera names")
 assert(book.get("names").len == 2 && book.get("initial") == 1, "active scene filters out foreign cameras")
 assert(shots.resolve(book,1,"next") == 0 && shots.resolve(book,0,"prev") == 1, "wrap views")
 assert(shots.resolve(book,0,"2") == 1 && shots.resolve(book,1,"wiDE") == 0, "slot and name")

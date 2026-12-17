@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
   <title>Runtime</title>
   <desc>Program execution icon.</desc>
-  <path fill="#22d3ee" fill-rule="evenodd" d="M12 2.5A9.5 9.5 0 1 1 12 21.5A9.5 9.5 0 0 1 12 2.5ZM10 7.8Q10 7 10.8 7.5L16.4 11.2Q17.5 12 16.4 12.8L10.8 16.5Q10 17 10 16.2Z"/>
+  <path fill="currentColor" fill-rule="evenodd" d="M12 2.5A9.5 9.5 0 1 1 12 21.5A9.5 9.5 0 0 1 12 2.5ZM10 7.8Q10 7 10.8 7.5L16.4 11.2Q17.5 12 16.4 12.8L10.8 16.5Q10 17 10 16.2Z"/>
 </svg>

@@ -252,7 +252,9 @@ typedef struct {
    */
   int open_phi[3];
   int open_phis;
-  /* Ranges proven for earlier DIV/MOD results in this function. */
+  /*
+   * Ranges proven for earlier DIV/MOD results in this function.
+   */
   const bool *pknown;
   const int64_t *plo, *phi_hi;
 } oce_ivl_ctx_t;
@@ -269,7 +271,9 @@ static bool oce_dividend_nonneg_nest_disabled(void) {
   return off;
 }
 
-/* True when `v` (through copies) is assumed to be in the hypothesis range. */
+/*
+ * True when `v` (through copies) is assumed to be in the hypothesis range.
+ */
 static bool oce_ivl_strip(oce_ivl_ctx_t *c, int v) {
   for (int k = 0; k < 8 && v >= 0 && v < c->f->next_value && c->defs[v] >= 0;
        ++k) {
@@ -352,7 +356,9 @@ static bool oce_ivl(oce_ivl_ctx_t *c, int v, int depth, int64_t *lo,
     }
     goto from_facts;
   case NYIR_MOD_I64:
-    /* x % m with m > 0 and x >= 0 lies in [0, min(x_hi, m - 1)]. */
+    /*
+     * x % m with m > 0 and x >= 0 lies in [0, min(x_hi, m - 1)].
+     */
     if (get_const_value(c->f, c->defs, in->b, &k) && k > 0 &&
         oce_ivl(c, in->a, depth + 1, &alo, &ahi) && alo >= 0) {
       *lo = 0;
@@ -428,7 +434,6 @@ bool nyr_overflow_check_elim(nyr_func_t *f) {
 
   int *defs = nyr_build_defs(f);
   nyr_value_fact_t *facts = calloc((size_t)f->next_value, sizeof(*facts));
-  nyr_scev_info_t scev_info = {0};
   nyr_cfg_t cfg = {0};
 
   if (!defs || !facts || !nyr_cfg_build(f, &cfg) ||
@@ -438,13 +443,6 @@ bool nyr_overflow_check_elim(nyr_func_t *f) {
     nyr_cfg_free(&cfg);
     return false;
   }
-
-  /*
-   * SCEV loop-invariant bounds feed nyr_analyze_values' range facts
-   * indirectly; a direct in-loop query (the old calloc'd mask) is not
-   * needed by the current proof rules.
-   */
-  (void)nyr_scev_analyze(f, &scev_info);
 
   /*
    * Non-negative dividends of DIV/MOD by a positive constant (interval proof
@@ -645,7 +643,6 @@ bool nyr_overflow_check_elim(nyr_func_t *f) {
   free(defs);
   free(facts);
   nyr_cfg_free(&cfg);
-  nyr_scev_free(&scev_info);
   /*
    * Pass contract: the boolean result reports success, not "changed".
    * Proving nothing new is a normal outcome.

@@ -3,6 +3,7 @@
  * producer after replacing a value-preserving alias.
  */
 #include "opt.h"
+#include "code/backend/core/nyr.h"
 
 int main(void) {
   nyr_func_t f;
@@ -48,6 +49,18 @@ int main(void) {
     ok = call->op == NYIR_CALL && call->a == owned &&
          nyr_call_arg_ownership_get(call, 0) == NY_SEM_OWN_OWNED &&
          nyr_call_arg_contract_get(call, 0) == NYIR_ARG_CONTRACT_BORROWS;
+  }
+  /*
+   * Eliminate the alias instruction, leaving only ownership repair.
+   */
+  if (ok) {
+    nyr_call_arg_ownership_set(&f.data[call_at], 0, NY_SEM_OWN_BORROWED);
+    f.data[1].op = NYIR_NOP;
+    bool changed = false;
+    ok = nyr_copy_prop_with_changes(&f, &changed) && changed &&
+         nyr_call_arg_ownership_get(&f.data[call_at], 0) == NY_SEM_OWN_OWNED &&
+         nyr_call_arg_contract_get(&f.data[call_at], 0) == NYIR_ARG_CONTRACT_BORROWS &&
+         nyr_copy_prop_with_changes(&f, &changed) && !changed;
   }
   if (!ok)
     fprintf(stderr,
