@@ -9,7 +9,7 @@ shape wayland_custom_cursor {
   source ny <<'NY'
 use core
 use core.os (msleep)
-use core.os.ui.window as window
+use core.os.render.window as window
 
 if window.backend() != "wayland" {
    print("CUSTOM-CURSOR-OK skipped")

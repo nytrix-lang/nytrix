@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Keyboard</title>
+  <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="4" width="18" height="16" rx="1"/><path d="M9 4V20M15 4V20"/><path stroke-width="3.8" d="M9 5V12M15 5V12"/>
+  </g>
+</svg>

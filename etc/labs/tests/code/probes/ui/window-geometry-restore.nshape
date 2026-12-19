@@ -8,8 +8,8 @@ shape window-geometry-restore {
   expect_stdout "window-audit-ok"
   source ny <<'NY'
 use core
-use core.os.ui.render as render
-use core.os.ui.window as window
+use core.os.render as render
+use core.os.render.window as window
 def win = render.init_mock_surface(320, 240)
 window.move(win, 21, 32)
 def initial = window.get_win(win)

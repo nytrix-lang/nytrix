@@ -1,0 +1,169 @@
+shape studio_runtime_visibility {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "RUNTIME-VISIBILITY-OK"
+  timeout 180
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.runtime as runtime
+use core.os.render.viewer.engine.state
+use core.os.render.viewer.engine.workspace as workspace
+use core.os.render.viewer.engine.ui.hierarchy as hierarchy
+use core.os.render.viewer.engine.ui.inspector as inspector
+use core.os.render.viewer.engine.editor.inspect.visibility as vis
+use core.os.render.viewer.engine.editor.selection as select
+use core.os.render.viewer.engine.editor.preview as preview
+use core.os.render.viewer.engine.editor.inspect.distance as detail
+use core.os.render.viewer.engine.editor.voxel as voxel
+use core.os.render.viewer.scene.identity as scenes
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(640,600,"Runtime visibility"),"CPU mock")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(0.85)
+_win_w=640.0 _win_h=600.0
+_gui_show_editor=true _gui_visible=true
+_gui_show_inspector=true _gui_inspector_tab=0
+_viewport_helpers=true _viewport_bounds=true
+_gui_probe_mode=0
+show_scene=true
+assert(ensure_matrices(),"runtime matrices")
+M_SP=mat.mat4_identity()
+M_VP=mat.mat4_identity()
+runtime._setup_camera()
+def identity=mat.mat4_identity()
+def int stride=int(gfx.VERTEX_STRIDE)
+def ptr vp=zalloc(3*stride)
+for i in range(3) {
+   store32_f32(vp,float([-0.18,0.18,0.0][i]),i*stride)
+   store32_f32(vp,float([-0.18,-0.18,0.18][i]),i*stride+4)
+   store32_f32(vp,0.4,i*stride+8)
+   store32(vp,0xff0000ff,i*stride+20)
+}
+def mesh={"ptr":vp,"count":3}
+fn part(int node,f64 x) dict {
+   {"mesh":mesh,"node_idx":node,"mat_idx":0,"visible":true,
+    "vptr":vp,"vcnt":3,"unlit":true,"model":mat.mat4_translate(x,0.0,0.0),
+    "min":[x-0.18,-0.18,0.4],"max":[x+0.18,0.18,0.4],
+    "local_bounds":[[-0.18,-0.18,0.4],[0.18,0.18,0.4]],"bounds_world":true}
+}
+def source=[part(1,-0.5),part(2,0.5)]
+def doc={"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"Assembly","children":[1,2]},
+   {"name":"Left","mesh":0},{"name":"Right","mesh":0}],"meshes":[{"primitives":[{}]}]}
+def scene={"parts":source,"collision_parts":source,"gltf_data":{"gltf":doc,"scene_index":0},
+   "physics":{},"min":[-0.68,-0.18,0.4],"max":[0.68,0.18,0.4],"has_blend":false}
+scenes.bind(scene)
+_loaded_scene_name="Visibility fixture"
+_scene_selected=false
+assert(hierarchy.select_viewport_part(scene,0),"select real part")
+fn outliner_frame() {
+   gui.prepare_input(0,640.0,600.0)
+   gui.begin_frame(0,0,640.0,600.0)
+   assert(gui.begin_window("runtime_vis","Scene",0.0,0.0,350.0,580.0,{"titlebar":false,"pinned":true,"scrollable":false}),"visible outliner")
+   _=runtime._draw_hierarchy("visibility_runtime")
+   gui.end_window()
+   gui.end_frame()
+}
+fn widget(str full) any {
+   for window in gui.accessibility_tree().get("children",[]) {
+      for node in window.get("children",[]) {
+         if node.get("id","")==full { return node }
+      }
+   }
+   0
+}
+fn eye(int node) {
+   def id="runtime_vis::visibility_runtime_outliner_visibility_node_"+to_str(node)
+   assert(is_dict(widget(id)),"node visibility control "+id)
+   assert(gui.accessibility_action(id,"activate"),"activate actual eye")
+   outliner_frame()
+   outliner_frame()
+}
+
+@effects(all)
+fn raster(any stale_surface=0) list {
+   assert(gfx.begin_frame_clear([0.0,0.0,0.0,1.0]),"begin actual world draw")
+   gfx.set_ortho_2d(-1.0,1.0,-1.0,1.0)
+   M_VP=identity
+   runtime._draw_world_grid_and_scene(0.0,0.0,0.0,false,false,true,stale_surface)
+   def fb=gfx.read_framebuffer()
+   def ptr data=__ffi_untag_ptr(fb.get("data",0))
+   def left=int(load8(data,(300*640+160)*4))
+   def right=int(load8(data,(300*640+480)*4))
+   free(data)
+   assert(gfx.end_frame(),"end world draw")
+   [left,right]
+}
+outliner_frame()
+assert(workspace._scene_selection_bounds()[0]< -0.6,"root cache includes left part")
+assert(raster()==[255,255],"initial actual runtime draw")
+preview.set_live(true)
+detail.request(6)
+_static_world_color_reuse_frames=5
+_static_world_redraw_frames=0
+def before=runtime._ui_pass_revision
+eye(1)
+assert(vis.hidden_count(scene)==1 && runtime._visibility_locked(),"hierarchy eye reaches active scene")
+assert(hierarchy.selected_part()==0,"visibility retains exact selected identity")
+assert(!preview.is_live() && !preview.wants_update() && !detail.enabled() && !detail.has_surfaces() && !detail.uses_irradiance(),
+   "obsolete alternate resources released")
+assert(runtime._ui_pass_revision>before && _static_world_color_reuse_frames==0 && _static_world_redraw_frames>=3,"redraw and stale reuse invalidated")
+assert(!runtime._static_world_skip_draw_now(true) && !runtime._static_world_color_reuse_allowed(),"hidden scene cannot reuse stale color")
+assert(workspace._scene_selection_bounds()[0]>0.3,"root bounds cache updates")
+assert(select.pick(scene,identity,640.0,600.0,160.0,300.0)==-1 && !runtime._draw_selected_part_outline(),"hidden selection cannot pick or outline")
+assert(raster()==[0,255],"runtime raster removes hidden geometry")
+assert(raster(mesh)==[0,255],"runtime ignores stale replacement surface")
+def rev=vis.revision(scene)
+def pass_revision=runtime._ui_pass_revision
+assert(!runtime._observe_part_visibility() && runtime._ui_pass_revision==pass_revision,"revision observed once")
+for command in ["livegi on","bucket","mesh","physics play","spawn 1","voxel build 2 2 1","worldlight cards","anim play"] {
+   runtime.exec_cmd(command)
+   assert(vis.revision(scene)==rev,"incompatible command leaves visibility intact: "+command)
+   assert(!preview.is_live() && !preview.wants_update() && !detail.enabled() &&
+      !voxel.active() && !scene.get("physics",{}).get("world",0) && !_anim_enabled,"representation command rejected: "+command)
+}
+runtime.exec_cmd("properties 6")
+assert(!runtime._mesh_active(),"mesh tab cannot activate viewport tools while hidden")
+def st=runtime._inspector_state({},2,0)
+assert(st.get("visibility_locked",false),"actual inspector contract")
+gui.prepare_input(0,640.0,600.0)
+gui.begin_frame(0,0,640.0,600.0)
+assert(gui.begin_window("locked_inspector","Properties",0.0,0.0,350.0,580.0,{"titlebar":false,"pinned":true}),"inspector")
+st["compact_studio"]=false
+st["tab"]=6
+_=inspector.draw_body(st)
+gui.end_window()
+gui.end_frame()
+assert(!widget("locked_inspector::mesh_node"),"mesh controls cannot mutate hidden representation")
+
+;; Inspector visibility action shares the same revision invalidator, even
+;; when no outliner is open that frame.
+assert(vis.set_visible(scene,0,true),"restore from inspector action")
+_=runtime._apply_inspector_result({"visibility_changed":true,"tab":0})
+assert(!runtime._visibility_locked() && raster()==[255,255],"restore actual world")
+assert(workspace._scene_selection_bounds()[0]< -0.6,"restore root cache")
+runtime.exec_cmd("livegi on")
+assert(preview.is_live(),"live GI can be requested again after restore")
+preview.release()
+assert(vis.set_node_visible(scene,-1,false),"hide entire scene")
+assert(runtime._observe_part_visibility() && raster()==[0,0] && workspace._scene_selection_bounds().len==0,"all hidden has no stale geometry or bounds")
+assert(vis.show_all(scene) && runtime._observe_part_visibility(),"show all")
+assert(raster()==[255,255],"all visible again")
+def replacement={"parts":source,"gltf_data":{"gltf":doc}}
+scenes.bind(replacement)
+assert(!runtime._visibility_locked() && !runtime._observe_part_visibility(),"new scene does not inherit old revision")
+preview.release()
+detail.release()
+free(vp)
+gfx.close_window()
+print("RUNTIME-VISIBILITY-OK")
+NY
+}

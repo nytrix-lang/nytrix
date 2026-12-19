@@ -1,0 +1,603 @@
+shape studio_compact_menus {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "COMPACT-MENUS-OK"
+  timeout 120
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.editor.commands as commands
+use core.os.render.viewer.engine.editor.inspect.passes as passes
+use core.os.render.window.consts
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,800,"Compact Studio menus"),"CPU mock")
+gui.set_headless_input(true)
+gui.set_scale(0.85)
+gui.set_dense(true)
+mut list camera_names=["Camera A","Camera B"]
+mut int camera_index=1
+mut dict viewport={}
+mut bool toolbar_controls=false
+mut bool camera_selector=false
+mut bool pass_selector=false
+mut bool unified=false
+
+;; Match the editor's titleless, dense menu bar, with enough framebuffer
+;; room for the nested popup even when the owner is narrow.
+fn frame(int k=0,f64 width=640.0,f64 budget=-1.0,bool mesh=false,bool snap=false,bool loaded=true) str {
+   if k!=0 { assert(gui.feed_event(EVENT_KEY_PRESSED,{"key":k}),"menu key "+to_str(k)) }
+   gui.prepare_input(0,1000.0,800.0)
+   gui.begin_frame(0,0,1000.0,800.0)
+   gui.begin_window("compact","",0.0,0.0,width*gui.scale(),72.0,{"titlebar":false,"pinned":true,"movable":false,"resizable":false,"scrollable":false})
+   def state=loaded ? {"gltf_data":{},"undo":["previous"]} : {}
+   if unified { viewport["has_scene"]=loaded && !bool(viewport.get("asset_preview",false)) }
+   def action=commands.draw_compact_menu(state,camera_names,camera_index,budget>=0.0 ? budget : gui.remaining_w()/gui.scale(),mesh,snap,viewport,toolbar_controls,camera_selector,pass_selector,unified)
+   gui.end_window()
+   gui.end_frame()
+   unified && action=="" ? to_str(viewport.get("action","")) : action
+}
+
+fn widgets() list {
+   def tree=gui.accessibility_tree()
+   mut list nodes=[]
+   for window in tree.get("children",[]) {
+      for node in window.get("children",[]) { nodes=nodes.append(node) }
+   }
+   for node in tree.get("orphans",[]) { nodes=nodes.append(node) }
+   nodes
+}
+
+fn suffix(str id) dict {
+   for node in widgets() { if str.endswith(node.get("id",""),"::"+id) { return node } }
+   {}
+}
+
+fn command_item(str label) dict {
+   for node in widgets() {
+      if node.get("name","")==label && node.get("role","")=="menuitem" { return node }
+   }
+   {}
+}
+
+fn activate(dict item) {
+   assert(item.len>0,"visible menu control")
+   assert(gui.accessibility_action(item["id"],"activate"),"activate "+to_str(item["name"]))
+}
+
+fn open_menu(str id,f64 width=640.0,f64 budget=-1.0,bool mesh=false,bool snap=false,bool loaded=true) {
+   activate(suffix(id+"#menu"))
+   assert(frame(0,width,budget,mesh,snap,loaded)=="","opening menu emits no command")
+   assert(frame(0,width,budget,mesh,snap,loaded)=="","measured menu emits no command")
+   assert(gui.any_popup_open(),"popup open")
+   assert(suffix(id+"#menu").get("expanded",false),"menu is expanded: "+id)
+}
+
+fn choose(str label,str expected,f64 width=640.0,f64 budget=-1.0,bool mesh=false,bool snap=false,bool loaded=true) {
+   def item=command_item(label)
+   assert(item.len>0,"command visible: "+label)
+   def r=item["bounds"]
+   assert(float(r[0])>=0.0 && float(r[0])+float(r[2])<=1000.0+1.0 &&
+      float(r[1])>=0.0 && float(r[1])+float(r[3])<=800.0+1.0,"command inside framebuffer: "+label)
+   activate(item)
+   assert(frame(0,width,budget,mesh,snap,loaded)==expected,"dispatch "+expected)
+   assert(!gui.any_popup_open(),"command dismisses entire popup chain")
+}
+
+fn bar(f64 width,f64 budget=-1.0,bool narrow=false) {
+   assert(frame(0,width,budget)=="","idle bar")
+   def ids=narrow ? ["compact_all"] : ["compact_edit","compact_view","compact_engine"]
+   def labels=narrow ? ["Engine"] : ["Edit","View","Tools"]
+   mut f64 right=0.0
+   mut f64 y=-1.0
+   mut int count=0
+   for node in widgets() {
+      if node.get("parent")!="window:compact" { continue }
+      assert(count<ids.len && node.get("id")=="compact::"+ids[count]+"#menu" &&
+         node.get("name")==labels[count],"correct top-level menu order")
+      assert(node.get("has_popup",false) && !node.get("disabled",true),"accessible menu header")
+      def r=node["bounds"]
+      if y<0.0 { y=float(r[1]) }
+      assert(float(r[0])>=right && abs(float(r[1])-y)<=1.0,"single non-overlapping menu row")
+      right=float(r[0])+float(r[2])
+      assert(right<=width*0.85+1.0,"menu header within owner")
+      if budget>=0.0 { assert(right<=budget*0.85+5.0,"menu header respects logical width budget") }
+      count+=1
+   }
+   assert(count==ids.len,"complete menu bar")
+}
+
+;; The ordinary four-menu layout, including state-dependent labels and
+;; selected-camera and snapping checkmarks, calls the real compact entry.
+bar(640.0)
+_=frame(0,640.0,-1.0,true)
+open_menu("compact_view",640.0,-1.0,true)
+choose("Save mesh copy","save_mesh",640.0,-1.0,true)
+open_menu("compact_edit")
+open_menu("compact_sub_3")
+choose("Open asset browser","files")
+open_menu("compact_edit")
+assert(command_item("Undo transform").len>0 && !command_item("Undo transform").get("disabled",true),"available undo")
+assert(command_item("Redo transform").get("disabled",false),"unavailable redo")
+assert(!gui.accessibility_action(command_item("Redo transform")["id"],"activate"),"disabled command cannot dispatch")
+choose("Edit mesh","mesh")
+_=frame(0,640.0,-1.0,false,true)
+open_menu("compact_edit",640.0,-1.0,false,true)
+open_menu("compact_sub_3",640.0,-1.0,false,true)
+assert(command_item("Toggle snapping").get("checked",false),"snap state")
+choose("Move gizmo","gizmo move",640.0,-1.0,false,true)
+
+open_menu("compact_view")
+assert(command_item("Camera B").get("checked",false),"current saved camera")
+choose("Camera A","camera 1")
+open_menu("compact_view")
+choose("Hierarchy","outliner")
+def pages=["Scene","Viewport & lighting","Rendering","Saved cameras","Physics","Pose","Mesh","Global"]
+for i in range(pages.len) {
+   open_menu("compact_view")
+   open_menu("property_pages")
+   def item=command_item(pages[i])
+   assert(item.get("shortcut","")=="Alt+"+to_str(i+1),"property shortcut label")
+   choose(pages[i],"properties "+to_str(i))
+}
+
+open_menu("compact_engine")
+open_menu("compact_sub_2")
+choose("Wireframe","shading wireframe")
+open_menu("compact_engine")
+open_menu("compact_sub_5")
+assert(command_item("Voxel play").get("disabled",false),"inactive voxel command is disabled")
+choose("Voxelize static asset","voxel build")
+open_menu("compact_engine")
+open_menu("compact_sub_6")
+choose("Frame Profiler","stats")
+open_menu("compact_engine")
+choose("Command reference","help")
+
+;; Empty scenes still permit loading files, properties and global tools.
+_=frame(0,640.0,-1.0,false,false,false)
+open_menu("compact_view",640.0,-1.0,false,false,false)
+assert(command_item("Save camera copy").get("disabled",false),"no scene to save")
+_=frame(KEY_ESCAPE,640.0,-1.0,false,false,false)
+open_menu("compact_edit",640.0,-1.0,false,false,false)
+open_menu("compact_sub_3",640.0,-1.0,false,false,false)
+choose("Open asset browser","files",640.0,-1.0,false,false,false)
+open_menu("compact_view",640.0,-1.0,false,false,false)
+open_menu("property_pages",640.0,-1.0,false,false,false)
+choose("Scene","properties 0",640.0,-1.0,false,false,false)
+
+;; Real key events: F10, header wrap, row navigation, submenu opening,
+;; Escape one level at a time, and Enter dispatch from a nested menu.
+_=frame()
+assert(frame(KEY_F10)=="" && suffix("compact_edit#menu").get("expanded",false),"F10 opens Edit")
+_=frame(KEY_DOWN)
+assert(frame(KEY_ENTER)=="mesh" && !gui.any_popup_open(),"keyboard accepts Edit command")
+_=frame(KEY_F10)
+assert(frame(KEY_LEFT)=="" && suffix("compact_engine#menu").get("expanded",false),"Left wraps Edit to Tools")
+_=frame(KEY_DOWN)
+assert(str.endswith(gui.focused_id(),"::compact_sub_2#menu"),"keyboard focuses Render submenu")
+_=frame(KEY_RIGHT)
+assert(suffix("compact_sub_2#menu").get("expanded",false),"Right opens Render submenu")
+_=frame(KEY_ESCAPE)
+assert(gui.any_popup_open() && suffix("compact_engine#menu").get("expanded",false) &&
+   !suffix("compact_sub_2#menu").get("expanded",false),"Escape dismisses only child")
+_=frame(KEY_RIGHT)
+_=frame(KEY_DOWN)
+assert(frame(KEY_ENTER)=="focus" && !gui.any_popup_open(),"keyboard accepts nested Render command")
+_=frame(KEY_F10)
+_=frame(KEY_ESCAPE)
+assert(!gui.any_popup_open(),"Escape dismisses root")
+print("COMPACT-FOUR-MENUS-OK")
+
+;; Narrow owner falls back to one Engine header containing all four groups.
+;; The fallback uses the same actions, not a second catalog.
+bar(130.0,-1.0,true)
+open_menu("compact_all",130.0)
+for id in ["compact_edit","compact_view","compact_engine"] {
+   assert(suffix(id+"#menu").len>0,"fallback retains "+id)
+}
+open_menu("compact_view",130.0)
+open_menu("property_pages",130.0)
+choose("Mesh","properties 6",130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_engine",130.0)
+open_menu("compact_sub_6",130.0)
+choose("Output log","drawer console",130.0)
+_=frame(KEY_F10,130.0)
+_=frame(KEY_DOWN,130.0)
+assert(str.endswith(gui.focused_id(),"::compact_edit#menu"),"fallback keyboard first group")
+_=frame(KEY_RIGHT,130.0)
+assert(suffix("compact_edit#menu").get("expanded",false),"fallback opens Edit by keyboard")
+_=frame(KEY_DOWN,130.0)
+assert(frame(KEY_ENTER,130.0)=="mesh" && !gui.any_popup_open(),"fallback keyboard dispatch")
+_=frame(KEY_F10,130.0)
+_=frame(KEY_DOWN,130.0)
+_=frame(KEY_RIGHT,130.0)
+_=frame(KEY_ESCAPE,130.0)
+assert(gui.any_popup_open() && suffix("compact_all#menu").get("expanded",false),"fallback child Escape")
+_=frame(KEY_ESCAPE,130.0)
+assert(!gui.any_popup_open(),"fallback root Escape")
+print("COMPACT-PHYSICAL-FALLBACK-OK")
+;; A caller's explicit width budget can be smaller than its host window.
+;; This is the same logical-width contract as the original commands.draw.
+bar(640.0,130.0,true)
+open_menu("compact_all",640.0,130.0)
+open_menu("compact_edit",640.0,130.0)
+open_menu("compact_sub_3",640.0,130.0)
+choose("Open asset browser","files",640.0,130.0)
+bar(640.0)
+print("COMPACT-NARROW-MENUS-OK")
+
+;; Long camera catalogs do not crowd panel navigation or truncate cameras.
+;; Only the first nine entries advertise numeric shortcuts.
+camera_names=["A","B","C","D","E"]
+camera_index=4
+_=frame()
+open_menu("compact_view")
+assert(suffix("saved_cameras#menu").get("name","")=="Saved cameras (5)" && !command_item("E").len,"long cameras folded")
+assert(command_item("Next camera").len>0 && command_item("Previous camera").len>0 && command_item("Hierarchy").len>0,"camera navigation and panels remain direct")
+open_menu("saved_cameras")
+assert(command_item("E").get("checked",false) && command_item("E").get("shortcut","")=="5","camera check and shortcut")
+choose("E","camera 5")
+
+camera_names=[]
+for i in range(17) { camera_names=camera_names.append("Shot "+to_str(i+1)) }
+camera_index=16
+_=frame()
+open_menu("compact_view")
+open_menu("saved_cameras")
+assert(suffix("camera_range_0#menu").len>0 && suffix("camera_range_12#menu").len>0 && !command_item("Shot 17").len,"large catalog split into ranges")
+open_menu("camera_range_0")
+assert(command_item("Shot 9").get("shortcut","")=="9" && command_item("Shot 10").get("shortcut","")=="" ,"only available hotkeys advertised")
+choose("Shot 10","camera 10")
+open_menu("compact_view")
+open_menu("saved_cameras")
+;; A focused submenu can be entered and activated with actual key events.
+assert(gui.request_focus(suffix("camera_range_12#menu")["id"]),"focus camera range")
+assert(frame(KEY_RIGHT)=="" && suffix("camera_range_12#menu").get("expanded",false),"keyboard opens camera range")
+_=frame()
+assert(command_item("Shot 17").get("checked",false) && command_item("Shot 17").get("shortcut","")=="" ,"late selected camera visible")
+assert(gui.request_focus(command_item("Shot 17")["id"]),"focus saved camera")
+assert(frame(KEY_ENTER)=="camera 17" && !gui.any_popup_open(),"keyboard selects late camera")
+;; A scene may unload between an input event and its next frame. Even an
+;; already-open camera range must not dispatch its formerly enabled row.
+open_menu("compact_view")
+open_menu("saved_cameras")
+open_menu("camera_range_12")
+activate(command_item("Shot 17"))
+assert(frame(0,640.0,-1.0,false,false,false)=="","queued stale camera action ignored on unload")
+gui.close_all_popups()
+_=frame()
+assert(commands.hotkey(KEY_9,false,true,true,17)=="camera 9","numeric shortcuts unchanged")
+assert(commands.hotkey(KEY_M,false,true,true,17)=="map","map keyboard unchanged")
+
+;; New viewport capability reorganizes only compact menus. Render's
+;; duplicate focus/fit entries and duplicate property links move to View.
+camera_names=["Camera A","Camera B"]
+camera_index=1
+viewport={"helpers":true,"grid":true,"axes":false,"transform":true,"bounds":false,"orientation":true,"is_ortho":true,
+   "view_direction":"front","shading":"normals","pass":""}
+_=frame()
+open_menu("compact_view")
+open_menu("viewport_actions")
+assert(command_item("Orthographic").get("checked",false) && !command_item("Perspective").get("checked",false),"projection checkmarks")
+assert(command_item("Grid").get("checked",false) && !command_item("Axes").get("checked",false),"helper checkmarks")
+assert(command_item("Focus selection").get("shortcut","")=="F" && command_item("Viewport & lighting").get("shortcut","")=="Alt+2","existing shortcuts preserved")
+choose("Focus selection","focus")
+for pair in [["Fit scene","autofit"],["Orthographic","ortho on"],["Perspective","persp on"],["Viewport helpers","viewport helpers"],["Grid","viewport grid"],["Axes","viewport axes"],["Transform gizmo","viewport transform"],["Selection bounds","viewport bounds"],["Orientation widget","viewport orientation"],["Reset viewport helpers","viewport reset"],["Viewport & lighting","properties 1"],["Rendering","properties 2"]] {
+   open_menu("compact_view")
+   open_menu("viewport_actions")
+   choose(pair[0],pair[1])
+}
+open_menu("compact_view")
+open_menu("property_pages")
+assert(!command_item("Viewport & lighting").len && !command_item("Rendering").len,"viewport properties not duplicated")
+choose("Mesh","properties 6")
+open_menu("compact_engine")
+open_menu("compact_sub_2")
+assert(!command_item("Focus").len && !command_item("Fit scene").len,"viewport actions not duplicated in Render")
+assert(!command_item("Wireframe").len && !command_item("Lit").len,"shading actions moved to View")
+choose("Render view in tiles","bucket")
+open_menu("compact_view")
+open_menu("camera_direction")
+assert(command_item("Selected camera: Camera B").get("disabled",false),"selected camera status is read-only")
+assert(command_item("Front").get("checked",false) && !command_item("Back").get("checked",false),"known direction checkmark")
+for pair in [["Front","front"],["Back","back"],["Left","left"],["Right","right"],["Top","top"],["Bottom","bottom"]] {
+   choose(pair[0],"view "+pair[1])
+   open_menu("compact_view")
+   open_menu("camera_direction")
+}
+;; Use actual keyboard input to leave the submenu, re-enter and choose.
+assert(frame(KEY_ESCAPE)=="" && suffix("compact_view#menu").get("expanded",false) &&
+   !suffix("camera_direction#menu").get("expanded",false),"camera submenu Escape")
+assert(gui.request_focus(suffix("camera_direction#menu")["id"]),"focus direction submenu")
+assert(frame(KEY_RIGHT)=="" && suffix("camera_direction#menu").get("expanded",false),"keyboard opens directions")
+_=frame()
+assert(gui.request_focus(command_item("Top")["id"]),"focus Top")
+assert(frame(KEY_ENTER)=="view top" && !gui.any_popup_open(),"keyboard selects direction")
+
+camera_index=-1
+viewport["view_direction"]=""
+_=frame()
+open_menu("compact_view")
+open_menu("camera_direction")
+assert(command_item("Current view (no saved camera)").get("disabled",false),"free/current view is status, not invented action")
+for label in ["Front","Back","Left","Right","Top","Bottom"] {
+   assert(!command_item(label).get("checked",false),"unknown direction has no false checkmark")
+}
+choose("Bottom","view bottom")
+
+open_menu("compact_view")
+open_menu("viewport_shading")
+assert(command_item("Normals").get("checked",false) && !command_item("Lit").get("checked",false),"current shading checkmark")
+assert(command_item("Exit pass inspection").get("disabled",false),"normal output has no pass to exit")
+for pair in [["Lit","lit"],["Wireframe","wireframe"],["Normals","normals"],["Roughness / metallic","mr"],["Ambient occlusion","ao"],["Indirect light","gi"]] {
+   choose(pair[0],"shading "+pair[1])
+   open_menu("compact_view")
+   open_menu("viewport_shading")
+}
+gui.close_all_popups()
+viewport["pass"]="view_depth"
+_=frame()
+open_menu("compact_view")
+open_menu("viewport_shading")
+assert(!command_item("Normals").get("checked",false) && !command_item("Exit pass inspection").get("disabled",true),"pass inspection suppresses material checkmark")
+assert(gui.request_focus(command_item("Exit pass inspection")["id"]),"focus pass return")
+assert(frame(KEY_ENTER)=="pass normal" && !gui.any_popup_open(),"keyboard exits pass inspection")
+
+_=frame(0,640.0,-1.0,false,false,false)
+open_menu("compact_view",640.0,-1.0,false,false,false)
+assert(command_item("Camera A").get("disabled",false) && !gui.accessibility_action(command_item("Camera A")["id"],"activate"),"stale cameras cannot be selected without a scene")
+open_menu("camera_direction",640.0,-1.0,false,false,false)
+assert(command_item("Top").get("disabled",false) && !gui.accessibility_action(command_item("Top")["id"],"activate"),"direction unavailable without scene")
+_=frame(KEY_ESCAPE,640.0,-1.0,false,false,false)
+open_menu("viewport_actions",640.0,-1.0,false,false,false)
+assert(command_item("Focus selection").get("disabled",false) && command_item("Fit scene").get("disabled",false),"scene-dependent actions disabled without scene")
+choose("Grid","viewport grid",640.0,-1.0,false,false,false)
+_=frame(0,130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+open_menu("viewport_shading",130.0)
+choose("Exit pass inspection","pass normal",130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+open_menu("viewport_actions",130.0)
+choose("Reset viewport helpers","viewport reset",130.0)
+;; Older capability dictionaries have no shading/pass state. Commands
+;; still work without inventing a selected rendering mode.
+viewport={"helpers":true,"shading":"lit"}
+_=frame()
+open_menu("compact_view")
+open_menu("viewport_shading")
+assert(!command_item("Lit").get("checked",false),"missing pass state does not invent a checkmark")
+choose("Exit pass inspection","pass normal")
+;; A reachable top toolbar owns the overlapping actions. Keep the
+;; command reference, shading fallback, cameras and non-toolbar pages.
+toolbar_controls=true
+_=frame()
+open_menu("compact_edit")
+assert(!command_item("Undo transform").len && !command_item("Redo transform").len,"history moved to Transform")
+open_menu("compact_sub_3")
+assert(!command_item("Move gizmo").len && !command_item("Rotate gizmo").len && !command_item("Scale gizmo").len &&
+   !command_item("Toggle snapping").len && !command_item("Place on floor").len &&
+   !command_item("Select").len,"scene root controls moved to toolbar")
+choose("Generate voxel foliage","foliage 24681357")
+open_menu("compact_view")
+assert(!suffix("viewport_actions#menu").len && !suffix("camera_direction#menu").len,"projection and directions no longer duplicated")
+open_menu("property_pages")
+assert(!command_item("Scene").len && !command_item("Viewport & lighting").len && !command_item("Rendering").len,"inspect pages moved")
+choose("Mesh","properties 6")
+open_menu("compact_engine")
+open_menu("compact_sub_6")
+assert(!command_item("Frame Profiler").len,"statistics moved")
+choose("Output log","drawer console")
+_=frame(0,130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+open_menu("viewport_shading",130.0)
+choose("Wireframe","shading wireframe",130.0)
+;; The host may not have enough room for a toolbar. Its original menu
+;; actions remain reachable, including in the narrow fallback.
+toolbar_controls=false
+_=frame(0,130.0)
+viewport["fly"]=true
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+open_menu("viewport_actions",130.0)
+assert(command_item("Navigate / Fly mode").len==0,"no duplicate fly-mode menu")
+gui.close_all_popups()
+_=frame(0,130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_edit",130.0)
+open_menu("compact_sub_3",130.0)
+choose("Move gizmo","gizmo move",130.0)
+assert(commands.hotkey(KEY_W,false,true,true,2)=="gizmo move" && commands.hotkey(KEY_T,false,true,true,2)=="gizmo scale" &&
+   commands.hotkey(KEY_G,false,true,true,2)=="" && commands.hotkey(KEY_R,false,true,true,2)=="","direct transforms have no competing tool shortcuts")
+;; Selectors can disappear independently at small widths. Only remove the
+;; exact duplicates while their corresponding selector is reachable.
+toolbar_controls=true
+camera_selector=true
+pass_selector=true
+_=frame()
+open_menu("compact_view")
+assert(!command_item("Camera A").len && !command_item("Free view").len && !suffix("viewport_shading#menu").len,"camera/pass duplicates removed")
+assert(command_item("Next camera").len>0 && command_item("Previous camera").len>0 && command_item("Map and saved views").len>0,"camera navigation still available")
+choose("Next camera","camera next")
+open_menu("compact_engine")
+open_menu("compact_sub_2")
+choose("Render view in tiles","bucket")
+camera_selector=false
+_=frame()
+open_menu("compact_view")
+assert(command_item("Camera A").len>0 && command_item("Free view").len>0 && !suffix("viewport_shading#menu").len,"camera fallback independent of pass")
+choose("Free view","camera free")
+camera_selector=true
+pass_selector=false
+_=frame()
+open_menu("compact_view")
+assert(!command_item("Camera A").len && suffix("viewport_shading#menu").len>0,"pass fallback independent of camera")
+open_menu("viewport_shading")
+choose("Lit","shading lit")
+camera_selector=false
+pass_selector=false
+toolbar_controls=false
+_=frame()
+assert(commands.hotkey(KEY_2,false,true,true,2)=="camera 2","numeric shortcuts survive consolidation")
+;; Production path: one View menu owns projection, cameras and property
+;; links; tools and the real pass selector are independent cells.
+unified=true
+viewport={"ortho":false,"has_scene":true,"selected":true,"part_selected":false,"direct_transform":true,"shading":"lit","pass":"","mode":0,"undo":true}
+toolbar_controls=true
+pass_selector=true
+camera_names=["Camera A","Camera B"]
+camera_index=1
+_=frame()
+assert(suffix("compact_view#menu").get("name","")=="View: Perspective","sole View identifies live projection")
+assert(suffix("compact_engine#menu").get("name","")=="Tools","global tools heading retains stable ID")
+open_menu("compact_view")
+assert(!suffix("viewport_actions#menu").len && !suffix("camera_direction#menu").len && !suffix("viewport_shading#menu").len,"no duplicate viewport groups with cells")
+assert(!suffix("viewport_all#menu").len && !command_item("Camera A").len,"tools and camera slots consolidated")
+assert(suffix("saved_cameras#menu").get("name","")=="Cameras (2): Camera B","current camera is discoverable")
+open_menu("saved_cameras")
+assert(command_item("Camera B").get("checked",false) && !command_item("Free view").get("checked",false),"authored camera selection checked")
+choose("Free view","camera free")
+camera_index=-1
+_=frame()
+open_menu("compact_view")
+open_menu("saved_cameras")
+assert(command_item("Free view").get("checked",false),"free view checked")
+choose("Camera A","camera 1")
+open_menu("compact_view")
+open_menu("viewport_projection")
+choose("Orthographic","")
+_=frame()
+assert(viewport["ortho"] && suffix("compact_view#menu").get("name","")=="View: Orthographic","projection state applied by shared rows")
+open_menu("compact_view")
+choose("Hierarchy","outliner")
+open_menu("compact_view")
+open_menu("property_pages")
+assert(suffix("property_pages#menu").get("name","")=="Inspector","Inspector is the visible name")
+assert(command_item("Material").get("disabled",true)==false,"root material link retained")
+choose("Material","inspect_material")
+open_menu("compact_view")
+open_menu("property_pages")
+choose("Rendering","inspect_render")
+open_menu("compact_view")
+open_menu("property_pages")
+choose("Mesh","properties 6")
+;; Long camera menus remain complete in the unified path.
+camera_names=[]
+for i in range(17) { camera_names=camera_names.append("Shot "+to_str(i+1)) }
+camera_index=16
+_=frame()
+open_menu("compact_view")
+open_menu("saved_cameras")
+open_menu("camera_slots")
+open_menu("camera_range_12")
+assert(command_item("Shot 17").get("checked",false),"late camera remains reachable")
+choose("Shot 17","camera 17")
+;; At widths where toolbar cells cannot fit, the global fallback carries
+;; the actual controls, including current pass availability.
+toolbar_controls=false
+pass_selector=false
+_=frame(0,130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+open_menu("viewport_all",130.0)
+open_menu("viewport_transform_menu",130.0)
+choose("Rotate gizmo","transform_rotate",130.0)
+assert(viewport["mode"]==1,"narrow fallback edits the same mode state")
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+open_menu("viewport_all",130.0)
+open_menu("viewport_transform_menu",130.0)
+open_menu("viewport_direct_menu",130.0)
+assert(suffix("viewport_direct_move").get("shortcut","")=="G","global narrow fallback exposes immediate transform")
+choose("Grab scene root","transform grab",130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+open_menu("viewport_all",130.0)
+open_menu("viewport_snap_menu",130.0)
+choose("Snap","",130.0)
+assert(viewport["snap"],"narrow fallback retains snap state")
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+open_menu("viewport_shading",130.0)
+open_menu("pass_targets",130.0)
+assert(command_item("Scene color").get("disabled",false) && command_item("View depth / emission").get("disabled",false),"CPU mock targets truthfully unavailable")
+gui.close_all_popups()
+_=frame(0,130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+open_menu("viewport_shading",130.0)
+for row in passes.catalog_for({},false) {
+   if row.get("target",false) { continue }
+   def item=suffix("shading_"+to_str(row["id"]))
+   assert(item.len>0 && item.get("name","")==row["label"] && !item.get("disabled",true),"narrow shading uses actual selector catalog: "+to_str(row["id"]))
+}
+choose("Normals","shading normals",130.0)
+;; Dedicated tool cells disappear without reintroducing a second copy in
+;; Edit/Render/Debug. View remains the only persistent owner of those rows.
+open_menu("compact_all",130.0)
+open_menu("compact_edit",130.0)
+assert(!command_item("Undo transform").len && !command_item("Redo transform").len,"unified fallback still owns transform history")
+open_menu("compact_sub_3",130.0)
+assert(!command_item("Move gizmo").len && !command_item("Toggle snapping").len && !command_item("Place on floor").len &&
+   !suffix("scene_direct_menu#menu").len,"no duplicate scene tools")
+choose("Generate voxel foliage","foliage 24681357",130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_engine",130.0)
+open_menu("compact_sub_2",130.0)
+assert(!command_item("Focus").len && !command_item("Fit scene").len && !command_item("Lit").len,"no duplicate view actions under Tools > Render")
+choose("Render view in tiles","bucket",130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_engine",130.0)
+open_menu("compact_sub_6",130.0)
+assert(!command_item("Frame Profiler").len,"statistics stay in View when tools collapse")
+choose("Profiler details","stats details",130.0)
+
+;; The asset-preview center is independent of the loaded scene camera.
+;; Keep global navigation and property pages, but no scene-only View rows.
+viewport["asset_preview"]=true
+_=frame()
+assert(suffix("compact_view#menu").get("name","")=="View: Asset preview","view describes the active center")
+open_menu("compact_view")
+for id in ["viewport_projection","viewport_directions","viewport_framing","saved_cameras","camera_navigation","viewport_all","viewport_shading"] {
+   assert(!suffix(id+"#menu").len,"preview hides scene-only group "+id)
+}
+assert(command_item("Frame statistics").len>0 && command_item("Hierarchy").len>0 &&
+   command_item("Appearance").len>0 && command_item("Workspace layout").len>0,"preview retains global view navigation")
+choose("Appearance","appearance")
+open_menu("compact_view")
+open_menu("property_pages")
+assert(command_item("Material").get("disabled",false),"preview does not expose a scene selection")
+choose("Rendering","inspect_render")
+_=frame(0,130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+assert(!suffix("viewport_projection#menu").len && !suffix("viewport_all#menu").len && !suffix("viewport_shading#menu").len,"narrow preview also omits scene controls")
+choose("Hierarchy","outliner",130.0)
+viewport["asset_preview"]=false
+_=frame(0,130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+assert(suffix("viewport_projection#menu").len>0 && suffix("viewport_all#menu").len>0 &&
+   suffix("viewport_shading#menu").len>0,"return to scene restores normal menu ownership")
+open_menu("viewport_projection",130.0)
+assert(command_item("Orthographic").get("checked",false),"preview never mutates the scene projection")
+choose("Perspective","",130.0)
+assert(!viewport["ortho"],"restored scene controls execute")
+print("COMPACT-PREVIEW-OWNERSHIP-OK")
+print("COMPACT-UNIFIED-VIEW-OK")
+print("COMPACT-CAMERA-VIEWPORT-OK")
+gui.set_dense(false)
+gui.set_scale(1.0)
+gfx.shutdown()
+print("COMPACT-MENUS-OK")
+NY
+}

@@ -1,0 +1,175 @@
+shape files_effects_toolbar {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-backend=llvm --run=aot --parallel=off --threads=1 -O0; --native-backend=llvm --run=aot --parallel=off --threads=1 -O2"
+  timeout 90
+  expect compile_and_run
+  expect_message "FILES-EFFECTS-TOOLBAR-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,max,min)
+use core.os.render as gfx
+use core.os.render.window.consts as key
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.preview.effects as fx
+
+fn near(f64 a,f64 b) bool { abs(a-b)<0.001 }
+
+fn contained(list r,f64 w,f64 top,f64 bottom) bool {
+   r.len==4 && float(r[0])>=0.0 && float(r[1])>=top &&
+      float(r[2])>0.0 && float(r[3])>0.0 &&
+      float(r[0])+float(r[2])<=w+0.001 &&
+      float(r[1])+float(r[3])<=bottom+0.001
+}
+
+fn separate(list a,list b) bool {
+   float(a[0])+float(a[2])<=float(b[0])+0.001 ||
+      float(b[0])+float(b[2])<=float(a[0])+0.001 ||
+      float(a[1])+float(a[3])<=float(b[1])+0.001 ||
+      float(b[1])+float(b[3])<=float(a[1])+0.001
+}
+
+fn check_header(f64 w,f64 z,f64 pad,int modes,int extras) {
+   def dict header=fx.header_layout(w,43.2*z,z,pad,modes,extras)
+   def f64 top=float(header["top"])
+   def f64 bottom=float(header["bottom"])
+   def list extra=header["extras"]
+   assert(extra.len==extras,"preserve optional commands")
+   mut list all=[header["close"],header["effects"],header["fit"],header["out"],header["status"],header["in"],header["caption"]]
+   if modes>0 { all=all.append(header["format"]) }
+   for rect in extra { all=all.append(rect) }
+   for i in range(all.len) {
+      def list a=all[i]
+      assert(contained(a,w,top,bottom),"header clips at "+to_str([w,z,a,header]))
+      for j in range(i+1,all.len) {
+         assert(separate(a,all[j]),"header overlaps at "+to_str([w,z,a,all[j]]))
+      }
+   }
+   def list minus=header["out"]
+   def list status=header["status"]
+   def list plus=header["in"]
+   assert(near(float(minus[1]),float(status[1])) && near(float(status[1]),float(plus[1])),"stepper remains in one row")
+   assert(float(status[0])>float(minus[0]) && float(plus[0])>float(status[0]),"stepper reading order")
+}
+
+fn node(str id) dict {
+   for root in gui.accessibility_tree().get("children",[]) {
+      for raw in root.get("children",[]) {
+         def dict item=raw
+         if item.get("id","")==id { return item }
+      }
+   }
+   {}
+}
+
+fn draw(dict p,f64 w,f64 z) dict {
+   gui.set_scale(z)
+   gui.prepare_input(0,w,720.0*z)
+   gui.begin_frame(0,0,w,720.0*z)
+   def dict header=fx.header_layout(w,40.0*z,z,gui._pad(),3,2)
+   def opts={"pinned":true,"titlebar":false,"movable":false,"resizable":false,"scrollable":false,"closable":false}
+   gui.apply_window_rect("quick",[0.0,float(header["top"]),w,float(header["height"])])
+   assert(gui.begin_window("quick","",0.0,float(header["top"]),w,float(header["height"]),opts),"header window")
+   _=fx.header_button("dismiss","close","","x","Close preview",header["close"])
+   _=fx.header_button("effects","effect","","FX","Effects",header["effects"],true)
+   fx.zoom_toolbar(p,header)
+   gui.end_window()
+   fx.controls(p,float(header["bottom"]),w,720.0*z-float(header["bottom"]))
+   gui.end_frame()
+   for id in ["dismiss","effects","fit","smaller","larger"] {
+      def dict n=node("quick::"+to_str(id))
+      assert(n.len>0,"visible button "+to_str(id)+" at "+to_str([w,z]))
+      assert(contained(n["bounds"],w,float(header["top"]),float(header["bottom"])),"interactive bounds within header")
+   }
+   def list wanted=fx.view_geometry(p,w,720.0*z,float(header["bottom"])).get("panel",[])
+   def list actual=gui.window_rect("fx_panel")
+   if wanted.len==4 {
+      for i in range(4) { assert(near(float(actual[i]),float(wanted[i])),"panel and backdrop agree") }
+   }
+   header
+}
+
+fn activate(dict p,str id,f64 w,f64 z) {
+   assert(gui.accessibility_action("quick::"+id,"activate"),"accessible "+id)
+   _=draw(p,w,z)
+}
+
+fn click(dict p,str id,f64 w,f64 z) {
+   def list r=node("quick::"+id)["bounds"]
+   def f64 x=float(r[0])+float(r[2])*0.5
+   def f64 y=float(r[1])+float(r[3])*0.5
+   _=gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y})
+   _=gui.feed_event(key.EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":x,"y":y})
+   _=draw(p,w,z)
+   _=gui.feed_event(key.EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":x,"y":y})
+   _=draw(p,w,z)
+}
+
+fn test() {
+   assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,720,"Effects toolbar"),"mock host")
+   defer { gfx.shutdown() }
+   gui.reset_state()
+   gui.set_enabled(true)
+   gui.set_headless_input(true)
+   for scale in [1.0,1.5,2.0] {
+      def f64 z=float(scale)
+      for width in [1280.0,620.0,480.0,360.0,240.0,180.0] {
+         for dense in [5.0,8.0] {
+            check_header(float(width)*z,z,float(dense)*z,3,2)
+            check_header(float(width)*z,z,float(dense)*z,0,0)
+         }
+      }
+   }
+   fx.init_effects(false,true)
+   def dict p={"zoom":1.0,"result":{"width":1200,"height":600}}
+   for width in [1280.0,360.0,240.0,180.0] {
+      def f64 w=float(width)
+      def dict header=draw(p,w,1.0)
+      def dict geo=fx.view_geometry(p,w,720.0,float(header["bottom"]))
+      def list view=geo["viewport"]
+      def list panel=geo["panel"]
+      assert(near(float(view[1]),float(header["bottom"])),"backdrop starts exactly below header")
+      assert(float(panel[1])>=float(header["bottom"]),"effects panel begins below header")
+      if w>=620.0 { assert(near(float(panel[0]),float(view[2])),"right dock adjacent") }
+      else { assert(near(float(panel[1]),float(view[1])+float(view[3])),"bottom dock adjacent") }
+      assert(near(float(geo["fit"]),min(float(view[2])/1200.0,float(view[3])/600.0)),"actual fit calculation")
+      activate(p,"larger",w,1.0)
+      assert(fx.zoom_readout(p)=="133% of fit" && near(fx.zoom_factor(p),1.0/0.75),"zoom in changes fit-relative factor")
+      def dict magnified=fx.view_geometry(p,w,720.0,float(header["bottom"]))
+      assert(near(float(magnified["pixel_scale"]),float(geo["fit"])/0.75),"actual image scale changes")
+      activate(p,"smaller",w,1.0)
+      assert(near(fx.zoom_factor(p),1.0),"zoom out reverses")
+      activate(p,"smaller",w,1.0)
+      assert(fx.zoom_readout(p)=="75% of fit","readout labels relative scale")
+      activate(p,"fit",w,1.0)
+      assert(fx.zoom_readout(p)=="100% of fit","fit resets")
+   }
+   def dict high=draw(p,720.0,2.0)
+   assert(float(high["height"])>70.0,"scale-aware header")
+   click(p,"larger",720.0,2.0)
+   assert(fx.zoom_readout(p)=="133% of fit","pointer activates zoom in")
+   click(p,"fit",720.0,2.0)
+   assert(fx.zoom_readout(p)=="100% of fit","pointer activates fit")
+   p["zoom"]=4.0
+   _=draw(p,720.0,2.0)
+   assert(bool(node("quick::larger").get("disabled",false)),"limit disables zoom in")
+   p["zoom"]=0.125
+   _=draw(p,720.0,2.0)
+   assert(bool(node("quick::smaller").get("disabled",false)),"limit disables zoom out")
+   activate(p,"fit",720.0,2.0)
+   gui.set_scale(1.0)
+   fx.init_effects(true,true)
+   def dict demo={"demo":true,"zoom":1.0,"result":{"kind":"Image"}}
+   def dict a=fx.view_geometry(demo,360.0,720.0,140.0)
+   demo["zoom"]=2.0
+   def dict b=fx.view_geometry(demo,360.0,720.0,140.0)
+   assert(float(b["rect"][2])>=float(a["rect"][2])*1.99,"demo also zooms instead of ignoring controls")
+   fx.toggle_panel()
+   def dict full=fx.view_geometry(demo,360.0,720.0,140.0)
+   assert(full["panel"].len==0 && near(float(full["viewport"][3]),580.0),"FX hide releases image viewport")
+}
+test()
+print("FILES-EFFECTS-TOOLBAR-OK")
+NY
+}

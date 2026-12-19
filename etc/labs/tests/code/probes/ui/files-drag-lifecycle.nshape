@@ -1,0 +1,120 @@
+shape files_drag_lifecycle {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "FILES-DRAG-LIFECYCLE-OK"
+  source ny <<'NY'
+use core
+use core.os (file_write)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.subprocess (run_capture)
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.runtime as files
+use core.os.render.viewer.files.browser.panes as panes
+use core.os.render.viewer.files.browser.selection as sel
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.files.ops as ops
+use core.os.render.window.consts as key
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+
+fn draw(dict host,any win) {
+   gui.prepare_input(0,1000.0,700.0)
+   gui.begin_frame(0,0,1000.0,700.0)
+   files.sidebar_draw(host,win,[0.0,40.0,340.0,620.0],[341.0,40.0,659.0,620.0],0,0,1000.0,700.0)
+   gui.end_frame()
+}
+
+fn hit(dict s,str file) list {
+   for row in s.get("rowHits",[]) {
+      if row.get("path")==file && row.get("source")=="file" { return row.get("bounds") }
+   }
+   []
+}
+
+fn feed(dict host,any win,int typ,dict ev) {
+   _=files.event(host,win,typ,ev,1000.0,700.0)
+}
+
+fn payload(dict s) list {
+   mut paths=[]
+   for row in s.get("drag",{}).get("rows",[]) { paths=paths.append(row[1]) }
+   paths
+}
+
+fn exercise() {
+   if !ops.supported() { return }
+   def root=str.strip(run_capture("/usr/bin/mktemp",["-d"],nil,false).get("stdout",""))
+   assert(path.is_abs(root) && fs.is_dir(root),"isolated folder")
+   defer { _=run_capture("/usr/bin/rm",["-rf","--",root],nil,false) }
+   assert(setenv(cstr("XDG_DATA_HOME"),cstr(root+"/data"),1)==0,"isolated data")
+   assert(setenv(cstr("XDG_CONFIG_HOME"),cstr(root+"/config"),1)==0,"isolated config")
+   def folder=root+"/child",first=root+"/alpha.txt",second=root+"/beta.txt"
+   assert(is_ok(fs.make_dir(folder)) && is_ok(file_write(first,"alpha")) && is_ok(file_write(second,"beta")),"fixtures")
+   assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"mock renderer")
+   def win=gfx.init_window(1000,700,"Files drag lifecycle")
+   assert(win,"host window")
+   defer { gfx.close_window() }
+   gui.reset_state()
+   gui.set_enabled(true)
+   gui.set_headless_input(true)
+   gui.set_scale(1.0)
+   def host=files.create(files.request(["editor","--browse",root]),false)
+   defer { files.close(host) }
+   files.enable_sidebar(host)
+   def s=host.get("state")
+   files.sidebar_prepare(host,true)
+   draw(host,win)
+   def tab=panes.current(s,0)
+   for i in range(tab.get("filtered",[]).len) {
+      def row=tab.get("filtered")[i]
+      if row[1]==first || row[1]==second { sel.choose(tab,i,true) }
+   }
+   assert(sel.mark_count(tab)==2,"multi-selection")
+   def r=hit(s,first)
+   assert(r.len==4,"visible source")
+   def x=float(r[0])+20.0,y=float(r[1])+float(r[3])*0.5
+   feed(host,win,key.EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":x,"y":y})
+   assert(s.get("dragHeld",false),"primary press owns the native handoff")
+   draw(host,win)
+   feed(host,win,key.EVENT_MOUSE_POS_CHANGED,{"x":x+30.0,"y":y})
+   draw(host,win)
+   assert(gui.drag_active("manager-files") && payload(s)==[first,second],"frozen two-file payload at threshold")
+   for i in range(3) {
+      draw(host,win)
+      assert(gui.drag_active("manager-files") && payload(s)==[first,second],"payload survives independent frames")
+   }
+   assert(sel.mark_count(tab)==2,"dragging a marked row preserves the other mark")
+   ;; Emulate spring navigation retiring the source listing while held.
+   assert(finder.visit(tab,folder),"spring destination")
+   draw(host,win)
+   assert(payload(s)==[first,second],"payload is independent of the current listing")
+   _=files.event(host,win,key.EVENT_FOCUS_OUT,nil,1000.0,700.0)
+   assert(!s.get("dragHeld",true),"focus loss retires held gesture")
+   draw(host,win)
+   assert(!gui.drag_active() && payload(s).len==0 && !gui.mouse_down(),"focus loss cancels without a drop")
+   assert(finder.visit(tab,root),"return to source")
+   draw(host,win)
+   def next=hit(s,second)
+   assert(next.len==4,"new source after cancel")
+   def nx=float(next[0])+20.0,ny=float(next[1])+float(next[3])*0.5
+   feed(host,win,key.EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":nx,"y":ny})
+   draw(host,win)
+   feed(host,win,key.EVENT_MOUSE_POS_CHANGED,{"x":nx+30.0,"y":ny})
+   draw(host,win)
+   assert(gui.drag_active("manager-files") && payload(s)==[second],"new gesture does not reuse canceled selection")
+   feed(host,win,key.EVENT_KEY_PRESSED,{"key":key.KEY_ESCAPE,"mods":0})
+   assert(!gui.drag_active() && payload(s).len==0,"escape cancels the second gesture")
+   feed(host,win,key.EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":nx+30.0,"y":ny})
+   assert(!s.get("dragHeld",true),"primary release prevents a stale native handoff")
+}
+exercise()
+print("FILES-DRAG-LIFECYCLE-OK")
+NY
+}

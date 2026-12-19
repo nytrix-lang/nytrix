@@ -1,0 +1,125 @@
+shape daw_compact_shell {
+  ci windows-skip
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "DAW-COMPACT-SHELL-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.daw.ui as daw
+use core.os.render.viewer.daw.session as session
+use core.os.sound.daw.timeline as tl
+use core.os.sound.daw.monitor as monitor
+use core.os.render.window.consts as key
+use core.str as str
+
+fn node(str id) dict {
+   for panel in gui.accessibility_tree().get("children",[]) {
+      for child in panel.get("children",[]) {
+         if child.get("id","")==id { return child }
+      }
+   }
+   {}
+}
+fn frame(dict s,f64 w,f64 h,f64 scale=1.0) {
+   gui.set_scale(scale)
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   daw.draw(s,w,h)
+   gui.end_frame()
+}
+fn within(list rect,list box) bool {
+   rect.len==4 && box.len==4 && float(rect[2])>0.0 && float(rect[3])>0.0 &&
+      float(rect[0])>=float(box[0])-1.0 && float(rect[1])>=float(box[1])-1.0 &&
+      float(rect[0])+float(rect[2])<=float(box[0])+float(box[2])+1.0 &&
+      float(rect[1])+float(rect[3])<=float(box[1])+float(box[3])+1.0
+}
+fn toolbar(dict s,f64 w,f64 h,f64 scale) {
+   frame(s,w,h,scale)
+   def list bar=gui.window_rect("transport")
+   def list nav=gui.window_rect("studioNav")
+   def list body=gui.window_rect("sequencer")
+   def list status=gui.window_rect("studioStatus")
+   assert(bar.len==4 && nav.len==4 && body.len==4 && status.len==4,"shell allocated")
+   assert(float(bar[1])+float(bar[3])<=float(nav[1])+1.0,"transport does not cover navigation")
+   assert(float(nav[1])+float(nav[3])<=float(body[1])+1.0,"navigation does not cover workspace")
+   mut int tabs=0
+   for panel in gui.accessibility_tree().get("children",[]) {
+      for child in panel.get("children",[]) {
+         def str id=child.get("id","")
+         if str.startswith(id,"studioNav::studioView") {
+            assert(within(child.get("bounds",[]),nav),"navigation target fits: "+id)
+            tabs+=1
+         }
+      }
+   }
+   assert(tabs==6,"six fixed workspace tabs")
+   assert(float(body[1])+float(body[3])<=float(status[1])+1.0,"status does not cover workspace")
+   for id in ["projectMenu","restart","play","stop","tempo","swing","inspector"] {
+      def list bounds=node("transport::"+id).get("bounds",[])
+      assert(within(bounds,bar),"transport target fits: "+id+" "+to_str([w,h,scale,bounds,bar]))
+   }
+   assert(node("transport::tempo").get("name","")=="BPM","tempo labelled")
+   assert(node("transport::swing").get("name","")=="Swing %","swing labelled")
+   assert(node("transport::library").len==0 && node("transport::save").len==0 && node("transport::undo").len==0,"project commands are not duplicated on the toolbar")
+   if w/scale>=900.0 {
+      def list title=node("transport::projectMenu")["bounds"],play=node("transport::play")["bounds"]
+      assert(abs(float(title[1])-float(play[1]))<=1.0,"single-row desktop transport "+to_str([w,h,scale,bar,title,play]))
+   }
+   assert(node("sequencer::arrActions").len>0 && node("sequencer::arr_notes").len==0,"one visible arrangement command menu")
+   assert(!gui.window_visible("instrument"),"studio panel remains opt-in")
+}
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1280,960,"Compact shell"),"mock")
+gui.set_headless_input(true)
+def s=session.create("Untitled.nydaw",true)
+s["studio"]=true s["tab"]=4 s["last_workspace"]=4 s["note_workspace"]=1
+s["inspector_open"]=false
+mut int frames=0
+for dense in [true,false] {
+   gui.set_dense(dense)
+   for z in [0.85,1.0,1.5] {
+      for width in [280.0,375.0,600.0,900.0,1280.0] {
+         gui.reset_state()
+         toolbar(s,width*z,850.0*z,z)
+         frames+=1
+      }
+   }
+}
+gui.reset_state()
+gui.set_dense(true)
+frame(s,1280.0,960.0)
+assert(node("sequencer::arrBarProperties#header").len>0 && node("sequencer::marker_name").len==0,"advanced bar properties hidden by default")
+assert(gui.accessibility_action("sequencer::arrBarProperties#header","activate"),"open bar properties")
+frame(s,1280.0,960.0)
+frame(s,1280.0,960.0)
+assert(s["arr_properties_open"] && node("sequencer::marker_name").len>0 && node("sequencer::arrActions").len>0 && node("sequencer::duplicate_bar").len==0,"advanced controls accessible")
+assert(gui.accessibility_action("sequencer::arrBarProperties#header","activate"),"close properties")
+frame(s,1280.0,960.0)
+assert(!s["arr_properties_open"],"details can be collapsed again")
+;; A real monitor pointer is present, but no spectrum work is performed
+;; before the analysis page is explicitly requested.
+assert(!s.contains("analyzer"),"no eager analyzer")
+def ptr meter=monitor.create()
+assert(meter,"test monitor")
+s["driver"]={"meter":meter}
+s["tab"]=5
+frame(s,1280.0,960.0)
+assert(node("sequencer::mixPanel#tab1").len>0 && !s.contains("analyzer"),"mixer starts in channel view without FFT")
+assert(gui.accessibility_action("sequencer::mixPanel#tab1","activate"),"show analyzer")
+frame(s,1280.0,960.0)
+assert(s["mix_panel"]==1 && is_dict(s.get("analyzer")),"analysis is explicitly enabled")
+s["driver"]={}
+monitor.release(meter)
+assert(gui.accessibility_action("sequencer::mixPanel#tab0","activate"),"return to channel")
+frame(s,1280.0,960.0)
+assert(s["mix_panel"]==0 && node("sequencer::mixroute").len>0,"mix controls remain available")
+session.close(s)
+gfx.shutdown()
+print("DAW-COMPACT-SHELL-OK "+to_str(frames))
+NY
+}

@@ -11,8 +11,8 @@ use core
 use core.os (file_read, msleep, ticks)
 use core.checksum as crc
 use core.os.atomic as atom
-use core.os.ui.render.viewer.files.geometry as geo
-use core.os.ui.render.viewer.files.turntable as orbit
+use core.os.render.viewer.files.preview.geometry as geo
+use core.os.render.viewer.files.preview.turntable as orbit
 
 def quad = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n"
 assert(geo.decode(quad, "quad.obj").get("triangles") == 2, "fan")
@@ -27,7 +27,7 @@ store32_f32(buf, 1.0, 124)
 assert(geo.decode(init_str(buf, 134), "mesh.stl").get("triangles") == 1, "binary STL")
 def gltf = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"count\":3,\"componentType\":5126,\"type\":\"VEC3\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"nodes\":[{\"mesh\":0}]}"
 assert(geo.decode(gltf, "example.gltf").get("triangles") == 1, "embedded glTF")
-def cow = unwrap(file_read("etc/assets/models/test/Cow.glb"))
+def cow = unwrap(file_read("etc/assets/models/Cow.glb"))
 def model = geo.decode(cow, "Cow.glb")
 assert(model.get("triangles") == 5804, "indexed GLB")
 def points = model.get("points")

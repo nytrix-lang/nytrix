@@ -1,0 +1,108 @@
+shape daw_studio_fx {
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "STUDIO-FX-OK"
+  source ny <<'NY'
+use core
+use core.os.sound.daw.fx as fx
+use core.tbuf (f64buf_load as gf,f64buf_store as sf)
+
+fn mag(f64 x) f64 { x<0.0 ? -x : x }
+
+fn reset(ptr e,int z) {
+   memset(ptr_add(e,z*8),0,8288*8)
+   sf(e,z,123.0) sf(e,z+7,456.0) sf(e,z+8288,789.0)
+}
+
+fn check_bounds(ptr e,int z) {
+   if !(mag(gf(e,z+8))<12.0 && mag(gf(e,z+9))<12.0) { panic("finite output") }
+}
+
+fn check(ptr e,f64 hz) {
+   def int z=8
+   def int n=int(hz)
+   reset(e,z)
+   mut int i=0
+   mut f64 input=0.0, quiet=0.0, loud=0.0, noise=0.0, color=0.0
+   def int before=__runtime_alloc_count()
+   while i<n {
+      def f64 x=__flt_sin(6.28318530718*float(i)*1000.0/hz)
+      fx.run(e,z,27,x,-x,0.0,1.0,hz)
+      if gf(e,z+8)!=x || gf(e,z+9)!= -x { panic("vintage zero depth") }
+      i+=1
+   }
+   reset(e,z)
+   i=0
+   while i<n {
+      def f64 x=i<n/2 ? 0.0 : 0.65*__flt_sin(6.28318530718*float(i)*1000.0/hz)
+      fx.run(e,z,27,x,-x,1.0,0.9,hz)
+      check_bounds(e,z)
+      def f64 y=gf(e,z+8)
+      if i<n/2 { noise+=y*y }
+      else { color+=(y-x)*(y-x) }
+      i+=1
+   }
+   assert(noise>0.00001 && color>10.0,"vintage noise and color")
+   reset(e,z)
+   i=0
+   while i<2*n {
+      def f64 x=(i<n ? 0.012 : 0.9)*__flt_sin(6.28318530718*float(i)*1000.0/hz)
+      fx.run(e,z,28,x,-0.5*x,1.0,0.7,hz)
+      check_bounds(e,z)
+      def f64 y=gf(e,z+8)
+      if mag(gf(e,z+9)+0.5*y)>0.000001 { panic("linked gain") }
+      if i>n/2 && i<n { input+=x*x quiet+=y*y }
+      if i>n+n/2 { loud+=y*y }
+      i+=1
+   }
+   assert(quiet>input*2.0 && quiet<input*18.0,"upward compression")
+   assert(loud>10.0 && loud<float(n)*0.16,"downward compression")
+   reset(e,z)
+   mut f64 early=0.0, late=0.0, tail=0.0, stereo=0.0
+   i=0
+   while i<3*n {
+      def f64 x=i==0 ? 1.0 : 0.0
+      fx.run(e,z,29,x,0.0,0.95,0.3,hz)
+      check_bounds(e,z)
+      def f64 l=gf(e,z+8)
+      def f64 r=gf(e,z+9)
+      def f64 energy=l*l+r*r
+      if i<n/10 { early+=energy stereo+=(l-r)*(l-r) }
+      elif i<n { late+=energy }
+      elif i>2*n { tail+=energy }
+      i+=1
+   }
+   assert(early>0.001 && stereo>0.001 && late>0.00000001,"diffuse stereo tail")
+   assert(tail<early*0.001,"reverb decays")
+   reset(e,z)
+   i=0
+   mut int changes=0
+   mut f64 last=0.0
+   while i<n {
+      def f64 x=0.8*__flt_sin(6.28318530718*float(i)*79.0/hz)
+      fx.run(e,z,30,x,-x,1.0,1.0,hz)
+      def f64 y=gf(e,z+8)
+      if y!=last { changes+=1 }
+      if y*4.0!=float(int(y*4.0)) || gf(e,z+9)!= -y { panic("quantized stereo hold") }
+      last=y
+      i+=1
+   }
+   assert(changes>200 && changes<850,"rate-independent hold")
+   reset(e,z)
+   fx.run(e,z,30,0.123456,-0.123456,0.0,0.0,hz)
+   assert(gf(e,z+8)==0.123456 && gf(e,z+9)== -0.123456,"degrade zero controls")
+   assert(gf(e,z)==123.0 && gf(e,z+7)==456.0 && gf(e,z+8288)==789.0,"slot boundaries")
+   assert(__runtime_alloc_count()-before==0,"allocation-free effects")
+}
+def ptr e=zalloc(8352*8)
+check(e,44100.0)
+check(e,48000.0)
+check(e,96000.0)
+free(e)
+print("STUDIO-FX-OK")
+NY
+}

@@ -11,7 +11,7 @@ shape ui_mock_framebuffer_pixels {
 use core
 use core.math as math
 use core.os
-use core.os.ui.render as gfx
+use core.os.render as gfx
 def TEST_BG_COLOR = gfx.color_hex("#000000")
 
 assert(gfx._proj_fov == 120.0, "imported float initializer preserves its bits")

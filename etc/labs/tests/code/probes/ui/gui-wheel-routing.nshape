@@ -1,0 +1,137 @@
+shape gui_wheel_routing {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "GUI-WHEEL-ROUTING-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,max)
+use core.os.render as gfx
+use core.os.render.window as window
+use core.os.render.window.consts as key
+use core.os.render.viewer.toolkit.gui as gui
+
+def f64 W=700.0,H=500.0
+def dict fixed={"pinned":true,"titlebar":false,"movable":false,"resizable":false,"closable":false,"scrollable":true}
+def dict sidebar={"pinned":true,"titlebar":false,"movable":false,"resizable":false,"closable":false,"scrollable":false}
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"mock backend")
+def win=gfx.init_window(int(W),int(H),"Wheel routing")
+assert(win,"window")
+gui.reset_state() gui.set_enabled(true) gui.set_dense(true) gui.set_headless_input(true)
+def dict state={"child":0.0,"nav":0.0,"zoom":0.0,"canvas":[],"child_rect":[],"combo":0,"popup":false}
+
+fn frame(dict s,any native=0) {
+   gui.prepare_input(native,W,H)
+   assert(gfx.begin_frame_clear([0.0,0.0,0.0,1.0]),"begin frame")
+   gfx.set_ortho_2d(0.0,W,H,0.0)
+   gui.begin_frame(0,0,W,H)
+   if gui.begin_window("nav","",0.0,0.0,190.0,H,sidebar) {
+      gui.text("Catalog")
+      gui.set_scroll_area_content_hint("catalog",1800.0)
+      if gui.begin_scroll_area("catalog",0.0,400.0) {
+         s["nav"]=gui.scroll_area_scroll_y()
+         for i in range(90) { gui.text("item "+to_str(i)) }
+      }
+      gui.end_scroll_area()
+   }
+   gui.end_window()
+   if gui.begin_window("detail","",200.0,0.0,500.0,H,fixed) {
+      gui.text("Detail")
+      def list values=["one","two","three","four","five","six","seven","eight","nine","ten","eleven","twelve"]
+      s["combo"]=gui.combo_box("combo","Choose",values,int(s["combo"]))
+      gui.set_scroll_area_content_hint("child",1000.0)
+      if gui.begin_scroll_area("child",340.0,180.0) {
+         s["child"]=gui.scroll_area_scroll_y()
+         s["child_rect"]=gui._scroll_area_rect
+         for i in range(40) { gui.text("Child "+to_str(i)) }
+      }
+      gui.end_scroll_area()
+      def list rect=gui.grid_canvas("canvas","",300.0,130.0)
+      s["canvas"]=rect
+      _=gui.register_wheel_region(rect)
+      if gui.item_hovered() && !gui.any_popup_open() { s["zoom"]=float(s["zoom"])+float(gui.mouse_scroll_delta()[1]) }
+      for i in range(30) { gui.text("After "+to_str(i)) }
+   }
+   gui.end_window()
+   gui.end_frame()
+   assert(gfx.end_frame(),"present")
+}
+fn scroll(str id) f64 { float(gui._window_lookup(id).get("scroll_y",0.0)) }
+fn move(f64 x,f64 y) { _=gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y}) }
+fn wheel(f64 amount) { _=gui.feed_event(key.EVENT_MOUSE_SCROLL,{"dx":0.0,"dy":amount}) }
+
+;; Establish previous-frame layout without hovering the child. Deliver
+;; motion and wheel in one frame, as a native event batch can do.
+move(50.0,150.0) frame(state) frame(state)
+def list child=state["child_rect"]
+def f64 x=float(child[0])+20.0,y=float(child[1])+float(child[3])-6.0
+move(x,y) wheel(-1.0) frame(state)
+print("first child",state["child"],"parent",scroll("detail"),"xy",gui.mouse_xy())
+assert(float(state["child"])>1.0 && scroll("detail")==0.0,"first wheel must belong to child without an extra motion frame")
+for i in range(3) {
+   def f64 before=float(state["child"])
+   wheel(-1.0) frame(state)
+   assert(abs(float(state["child"])-before-gui._scroll_step())<0.000001 && scroll("detail")==0.0,"wheel-only child consumes exactly one delta")
+   frame(state)
+   assert(float(state["child"])>before,"idle frame never reverses wheel")
+}
+;; Wheel-only navigation must not rely on every frame re-feeding a motion.
+move(50.0,150.0) frame(state)
+for i in range(3) {
+   def f64 before=float(state["nav"])
+   wheel(-1.0) frame(state)
+   assert(float(state["nav"])>before,"stationary catalog wheel")
+   frame(state)
+}
+;; Registered zoom canvas consumes the wheel, never the outer window.
+def list canvas=state["canvas"]
+move(float(canvas[0])+50.0,float(canvas[1])+20.0)
+for i in range(2) {
+   def f64 before=float(state["zoom"])
+   wheel(-1.0) frame(state)
+   assert(float(state["zoom"])<before && scroll("detail")==0.0,"canvas wheel ownership survives stationary pointer")
+}
+;; Combo popup owns wheel input even where its hit rectangle overlaps the
+;; child. Neither the child nor parent may scroll behind it.
+assert(gui.accessibility_action("detail::combo","activate"),"open combo action")
+frame(state)
+assert(gui.any_popup_open() && gui._popup_hit_active,"combo popup established")
+move(float(gui._popup_hit_x)+15.0,float(gui._popup_hit_y)+float(gui._popup_hit_h)*0.75)
+def f64 before_popup_child=float(state["child"])
+wheel(-1.0) frame(state)
+assert(gui.any_popup_open() && float(state["child"])==before_popup_child && scroll("detail")==0.0,"popup owns wheel without background scroll")
+gui._close_open_combo()
+frame(state)
+;; A large wheel reaches the child limit and chains the unused remainder.
+move(x,y) frame(state)
+wheel(-100.0) frame(state)
+assert(float(state["child"])>before_popup_child && scroll("detail")>0.0,"child overflow chains to parent")
+gui.set_window_scroll("detail",0.0)
+frame(state)
+;; Outside the child and canvas the detail window scrolls. Its old clipped
+;; child geometry must not claim unrelated wheel events.
+move(650.0,25.0) frame(state)
+for i in range(3) {
+   def f64 before=scroll("detail")
+   wheel(-1.0) frame(state)
+   assert(scroll("detail")>before,"stationary detail parent wheel")
+}
+;; Feed a normalized wheel event while a native window exposes a cumulative
+;; counter in different units. Next idle prepare must not replay/undo it.
+gui.set_window_scroll("detail",0.0)
+frame(state)
+move(650.0,25.0) frame(state)
+_=gui.feed_event(key.EVENT_MOUSE_SCROLL,{"dx":0.0,"dy":-1.0,"x":650.0,"y":25.0})
+frame(state,win)
+def f64 once=scroll("detail")
+assert(once>0.0,"explicit wheel with native snapshot")
+frame(state,win)
+assert(abs(float(gui.mouse_scroll_delta()[1]))<0.000001 && scroll("detail")==once,"native scroll snapshot must not replay or reverse fed deltas")
+gfx.shutdown()
+print("GUI-WHEEL-ROUTING-OK")
+NY
+}

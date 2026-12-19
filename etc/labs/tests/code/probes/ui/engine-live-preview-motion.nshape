@@ -1,0 +1,98 @@
+shape engine-live-preview-motion {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "sys", "render"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect_stdout "ENGINE-LIVE-PREVIEW-MOTION-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.engine.editor.preview as preview
+use core.os.render.viewer.trace.buckets as bucket
+use core.os.render.viewer.geometry.matrix as mat
+use core.math.physics.bvh as tri
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"CPU-only backend")
+def ptr verts=zalloc(3*64)
+def xyz=[-1.0,-1.0,0.5,1.0,-1.0,0.5,0.0,1.0,0.5]
+for i in range(3) {
+   for a in range(3) { store32_f32(verts,float(xyz[i*3+a]),i*64+a*4) }
+}
+def part={"vptr":verts,"vcnt":3,"node_idx":0,"base_color_u32":0x3377ff,"visible":true}
+def sc={"parts":[part],"geometry_revision":1}
+def view=mat.mat4_identity()
+def moved=mat.mat4_identity()
+moved[14]=0.15
+def moved2=mat.mat4_identity()
+moved2[14]=0.25
+;; A wide aspect keeps this CPU-only regression inexpensive while using
+;; the production job setup, retarget, sampling and completion logic.
+def f64 aspect=16.0
+preview.set_live(true)
+assert(preview.is_live() && preview.wants_update(),"live mode requested")
+_=preview.advance(0,view,aspect)
+assert(preview.is_live() && !preview.wants_update() && !preview.snapshot_ready(),"unsupported scene keeps mode and stops retry loop")
+preview.invalidate_geometry()
+assert(preview.wants_update(),"a scene change can retry the failed trace")
+assert(preview.has_live_parts(sc),"CPU scene does not require authored glTF")
+_=preview.advance(sc,view,aspect)
+assert(preview.job && preview.tree && preview.width==160,"stationary live trace starts")
+def ptr original=preview.tree
+
+;; The first changed camera matrix takes the cheap motion path, and a
+;; continuing captured camera reuses its accumulator and triangle tree.
+_=preview.advance(sc,moved,aspect)
+assert(preview.tree==original && preview.width==96,"camera motion reuses snapshot and reduces trace work")
+assert(!preview.snapshot_ready(),"moving view cannot export stale stationary samples")
+def ptr motion_job=preview.job
+_=preview.advance(sc,moved2,aspect,false,true)
+assert(preview.tree==original && preview.job==motion_job && preview.width==96,"held movement retargets the existing motion accumulator")
+mut n=0
+while !bucket.finished(preview.job) && n<1000 {
+   _=preview.advance(sc,moved2,aspect,false,true)
+   n+=1
+}
+assert(bucket.finished(preview.job) && !preview.snapshot_ready(),"even completed moving view is not a stationary export")
+assert(!bucket.filter_ready(preview.job),"moving view avoids denoising work")
+
+_=preview.advance(sc,moved2,aspect,false,false)
+assert(preview.tree==original && preview.width==160,"settling resumes full accumulation without rebuilding geometry")
+assert(!preview.snapshot_ready(),"settled view needs fresh samples")
+n=0
+while !preview.snapshot_ready() && n<10000 {
+   _=preview.advance(sc,moved2,aspect)
+   n+=1
+}
+assert(preview.snapshot_ready(),"settled current view converges")
+assert(bucket.filter_ready(preview.job),"stationary filtering retained")
+def complete=preview.job
+_=preview.advance(sc,moved2,aspect)
+assert(preview.job==complete && preview.snapshot_ready(),"stable camera does not restart completed history")
+_=preview.advance(sc,[],aspect)
+assert(!preview.snapshot_ready() && !preview.draw_live(0.0,0.0,100.0,100.0),"invalid projection cannot expose old frame or export")
+_=preview.advance(sc,moved2,aspect)
+assert(preview.snapshot_ready() && preview.job==complete,"valid unchanged projection restores completed history")
+
+;; Explicit geometry edits immediately invalidate any visible/exportable
+;; history, then replace the borrowed triangle tree before releasing it.
+part["model"]=mat.mat4_identity()
+part["model"][14]=0.5
+sc["geometry_revision"]=2
+preview.invalidate_geometry()
+assert(!preview.snapshot_ready() && !preview.draw_live(0.0,0.0,100.0,100.0),"edited geometry rejects stale frame")
+_=preview.advance(sc,moved2,aspect)
+assert(preview.tree && preview.tree!=original && preview.pose_revision==2,"edited geometry publishes a new owned snapshot")
+assert(!preview.snapshot_ready(),"edited geometry begins fresh samples")
+def ptr edited=preview.tree
+_=preview.advance(sc,moved2,8.0)
+assert(preview.tree==edited && preview.height==20,"resize keeps triangle tree but replaces pixel extent")
+
+preview.set_live(false)
+assert(!preview.is_live() && !preview.job && !preview.tree && !preview.snapshot_ready(),"disable releases owned preview resources")
+free(verts)
+print("ENGINE-LIVE-PREVIEW-MOTION-OK")
+NY
+}

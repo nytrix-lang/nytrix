@@ -8,8 +8,8 @@ shape engine_voxels {
   expect_message "VOXELS-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.framework.voxels as volume
-use core.os.ui.render.framework.rays as rays
+use core.os.render.viewer.voxel.surface as volume
+use core.os.render.viewer.trace.rays as rays
 use core.math.physics.bvh as tri
 def source=tri.create(2)
 assert(tri.add(source,-2.0,-2.0,0.0,2.0,-2.0,0.0,2.0,2.0,0.0,651),"first triangle")

@@ -10,7 +10,7 @@ shape font_subset_lazy_glyph {
   expect_message "FONT-SUBSET-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render as gfx
+use core.os.render as gfx
 
 gfx.set_backend_type(gfx.BACKEND_MOCK)
 def font = gfx.font_load_first(["etc/assets/fonts/monocraft.ttf"], 20, gfx.FONT_FILTER_DEFAULT, "A")

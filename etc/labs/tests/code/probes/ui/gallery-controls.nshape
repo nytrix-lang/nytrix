@@ -1,0 +1,289 @@
+shape gallery_controls {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "GALLERY-CONTROLS-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.fs as fs
+use core.os.path as path
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.gallery.controls as demo
+use core.os.render.window.consts as key
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,1000,"Gallery controls"),"CPU mock")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_dense(true)
+gui.set_scale(1.0)
+gui.set_headless_input(true)
+mut dict st=demo.create()
+mut str page="actions"
+mut f64 width=760.0,height=960.0
+def options={"pinned":true,"movable":false,"resizable":false,"closable":false,"collapsible":false,"scrollable":true}
+
+fn frame() {
+   gui.prepare_input(0,1000.0,1000.0)
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"begin CPU frame")
+   gfx.set_ortho_2d(0.0,1000.0,1000.0,0.0)
+   gui.begin_frame(0,0,1000.0,1000.0)
+   if gui.begin_window("showcase","Examples",0.0,0.0,width,height,options) { demo.draw(st,page) }
+   gui.end_window()
+   demo.draw_dialogs(st)
+   gui.end_frame()
+   assert(gfx.end_frame(),"present CPU frame")
+}
+
+fn route(str next) {
+   page=next
+   gui.reset_window_scroll("showcase")
+   gui.clear_focus(true)
+   frame()
+   frame()
+}
+
+fn nodes() list {
+   def tree=gui.accessibility_tree()
+   mut list all=tree.get("orphans",[])
+   for root in tree.get("children",[]) {
+      for node in root.get("children",[]) { all=all.append(node) }
+   }
+   all
+}
+
+fn widget(str full) dict {
+   for item in nodes() { if item.get("id","")==full { return item } }
+   {}
+}
+
+fn local(str id) dict { widget("showcase::"+id) }
+
+fn suffix(str id) dict {
+   for item in nodes() {
+      if str.endswith(item.get("id",""),"::"+id) { return item }
+   }
+   {}
+}
+
+fn named(str parent,str name) dict {
+   for item in nodes() {
+      if item.get("parent","")==parent && item.get("name","")==name { return item }
+   }
+   {}
+}
+
+fn action(dict item,str act="activate",any value=nil) {
+   assert(item.len>0 && gui.accessibility_action(item["id"],act,value),"real widget action: "+to_str(item))
+   frame()
+}
+
+fn press(str id) { action(local(id)) }
+
+fn keypress(int k) { _=gui.feed_event(key.EVENT_KEY_PRESSED,{"key":k,"mod":0}) frame() }
+
+fn move(f64 x,f64 y) { _=gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y}) }
+
+fn button(bool down,int b,f64 x,f64 y) {
+   move(x,y)
+   _=gui.feed_event(down ? key.EVENT_MOUSE_BUTTON_PRESSED : key.EVENT_MOUSE_BUTTON_RELEASED,{"button":b,"x":x,"y":y})
+   frame()
+}
+
+fn point(dict item) list {
+   def r=item.get("bounds",[])
+   assert(r.len==4,"visible target")
+   [float(r[0])+float(r[2])*0.5,float(r[1])+float(r[3])*0.5]
+}
+
+fn click(f64 x,f64 y) { button(true,0,x,y) button(false,0,x,y) frame() }
+
+fn drag(str source,str target,str kind) {
+   def a=point(local(source)),b=point(local(target))
+   button(true,0,a[0],a[1])
+   move(float(a[0])+18.0,a[1])
+   frame()
+   assert(gui.drag_active("gallery_"+kind),"actual typed drag starts")
+   move(b[0],b[1])
+   frame()
+   button(false,0,b[0],b[1])
+   frame()
+   assert(!gui.drag_active(),"drag ended")
+}
+
+frame()
+frame()
+assert(st["all_rows"].len==0,"large dataset is lazy")
+assert(local("demo_button").get("role")=="button" && local("demo_icon_button").get("name")=="Reset counter","real named buttons")
+press("demo_button")
+assert(st["clicks"]==1,"counter increments")
+press("demo_icon_button")
+assert(st["clicks"]==0,"icon button resets")
+press("demo_labeled_icon")
+assert(st["preview"],"labeled icon button toggles")
+press("demo_checkbox")
+press("demo_toggle")
+press("demo_radio_2")
+assert(!st["grid"] && st["shadows"] && st["radio"]==2,"choice widgets update actual state")
+action(local("demo_choice"),"focus")
+keypress(key.KEY_END)
+assert(st["choice"]==2,"keyboard combo selection")
+assert(local("demo_button").get("bounds")[2]<200.0 && local("demo_toggle").get("bounds")[2]<200.0,"actions stay compact in a wide pane")
+route("inputs")
+action(local("demo_name"),"set_value","Bridge")
+assert(st["name"]=="Bridge","text editing")
+action(local("demo_slider"),"set_value",0.8)
+action(local("demo_slider_int"),"set_value",32)
+action(local("demo_drag_int"),"set_value",12)
+action(local("demo_knob"),"set_value",0.2)
+action(local("demo_fader"),"set_value",0.9)
+assert(abs(float(st["exposure"])-0.8)<0.001 && st["samples"]==32 && st["steps"]==12 &&
+   abs(float(st["knob"])-0.2)<0.001 && abs(float(st["fader"])-0.9)<0.001,"real numeric controls")
+gui.clear_focus(true)
+def gain_point=point(local("demo_drag"))
+click(gain_point[0],gain_point[1])
+keypress(key.KEY_ENTER)
+for c in [49,46,53] { _=gui.feed_event(key.EVENT_KEY_CHAR,{"char":c}) }
+frame()
+keypress(key.KEY_ENTER)
+assert(abs(float(st["gain"])-1.5)<0.001,"typed numeric entry")
+def knob=local("demo_knob").get("bounds"),fader=local("demo_fader").get("bounds")
+assert(abs(float(knob[0])-float(fader[0]))<200.0 && knob[3]==fader[3],"mixer controls aligned in a compact row")
+route("disabled")
+assert(local("demo_disabled_button").get("disabled") && local("demo_disabled_slider").get("disabled"),"disabled state exposed")
+assert(!gui.accessibility_action(local("demo_disabled_button")["id"],"activate"),"disabled action rejected")
+press("demo_lock")
+press("demo_disabled_button")
+assert(st["locked_count"]==1,"enabled group uses actual action")
+
+route("virtual")
+assert(st["rows"].len==10000,"actual ten thousand rows")
+mut int visible=0
+for item in nodes() {
+   if str.startswith(item.get("id",""),"showcase::demo_rows#row") { visible+=1 }
+}
+assert(visible>0 && visible<60,"virtualized list submits bounded visible rows")
+press("demo_last")
+assert(st["selected_id"]==9999 && local("demo_rows#row9999").get("selected"),"jump to virtual final row")
+action(local("demo_rows#row9999"),"focus")
+for i in range(20) { keypress(key.KEY_UP) }
+frame()
+assert(st["selected_id"]==9979 && local("demo_rows#row9979").get("selected"),"keyboard selection scrolls into view across the viewport boundary")
+action(local("demo_filter"),"set_value","Texture")
+assert(st["rows"].len==2500 && st["selected_id"]==-1,"case-insensitive filter, selection cleared if excluded")
+press("demo_first")
+assert(st["selected_id"]==2,"filtered row maps to stable data ID")
+action(local("demo_filter"),"set_value","Asset 3 ")
+assert(st["selected_id"]==2 && local("demo_rows#row0").get("selected"),"filtered selection identity retained")
+action(local("demo_filter"),"set_value","no matching demonstration asset")
+assert(st["rows"].len==0 && st["selected_id"]==-1 && local("demo_last").get("disabled"),"empty result controls disabled")
+action(local("demo_filter"),"set_value","")
+assert(st["rows"].len==10000 && st["all_rows"].len==10000,"clear filter")
+route("table")
+press("demo_table_row_0")
+assert(st["table_selected"]==0,"table selection uses stable data ID")
+def first=local("demo_table_row_0").get("bounds")
+def header_y=float(first[1])-gui._small_item_h()*0.5
+def header_x=float(first[0])+16.0
+click(header_x,header_y)
+assert(st["table_sort"]==0 && !st["table_desc"] && st["table_order"][0]==4 &&
+   st["table_selected"]==0,"actual header sorts name ascending and preserves selection")
+click(header_x,header_y)
+assert(st["table_desc"] && st["table_order"][0]==1,"second header click reverses sorting")
+def before=local("demo_table_row_0").get("bounds")
+def edge=float(before[0])+float(before[2])+6.0*gui.scale()
+button(true,0,edge,header_y)
+move(edge-40.0,header_y)
+frame()
+button(false,0,edge-40.0,header_y)
+frame()
+def after=local("demo_table_row_0").get("bounds")
+assert(float(after[2])<float(before[2])-20.0 && st["table_desc"],"dragging heading edge resizes without changing sort")
+route("drag")
+assert(local("demo_clear_slots").get("disabled"),"empty drop slots need no clearing")
+drag("demo_drag_source","demo_material_target","mesh")
+assert(st["mesh_slot"]=="" && st["material_slot"]=="" && st["drops"]==0,"wrong typed target refuses payload")
+drag("demo_drag_source","demo_drop_target","mesh")
+drag("demo_material_source","demo_material_target","material")
+assert(st["mesh_slot"]=="Lantern" && st["material_slot"]=="Stone" && st["drops"]==2,"both typed drops delivered")
+press("demo_clear_slots")
+assert(st["drops"]==0 && st["mesh_slot"]=="" && st["material_slot"]=="","clear actual slots")
+frame()
+assert(local("demo_clear_slots").get("disabled"),"clear becomes disabled again")
+
+route("menus")
+press("demo_popup")
+assert(gui.any_popup_open() && suffix("demo_popup_info").len>0,"actual popup")
+action(suffix("demo_nested#menu"))
+frame()
+action(suffix("demo_nested_quality#menu"))
+frame()
+action(suffix("demo_menu_quality_0"))
+assert(st["choice"]==0 && !gui.any_popup_open(),"nested popup action")
+def target=point(local("demo_context_target"))
+button(true,1,target[0],target[1])
+button(false,1,target[0],target[1])
+assert(gui.any_popup_open() && suffix("demo_context_reset").len>0,"real right-click context menu")
+action(suffix("demo_context_reset"))
+assert(st["status"]=="Context: Display options reset" && st["choice"]==1 && st["grid"],"context action restores the displayed choices")
+route("dialogs")
+press("demo_message")
+assert(gui.dialog_is_open("demo_msg"),"stock message dialog opens")
+action(named("window:stockdlg:demo_msg","Apply"))
+assert(st["message_choice"]==0 && st["dialog"]=="" && !gui.dialog_is_open("demo_msg"),"stock dialog result")
+frame()
+press("demo_text_dialog")
+assert(gui.dialog_is_open("demo_text"),"stock text dialog opens")
+action(widget("stockdlg:demo_text::stockdlg_field"),"set_value","Edited name")
+action(named("window:stockdlg:demo_text","Save"))
+assert(st["dialog_name"]=="Edited name" && st["dialog"]=="","stock dialog text committed")
+frame()
+press("demo_file_dialog")
+assert(gui.dialog_is_open("demo_file") && named("window:stockdlg:demo_file","..").len>0,"real local file browser")
+if fs.is_dir("etc/assets/images") {
+   action(named("window:stockdlg:demo_file","images/"))
+   action(named("window:stockdlg:demo_file","Open"))
+   frame()
+   def item=named("window:stockdlg:demo_file","DaySkyHDRI041B_4K_HDR.exr")
+   action(item)
+   action(named("window:stockdlg:demo_file","Open"))
+   assert(path.basename(st["file_path"])=="DaySkyHDRI041B_4K_HDR.exr" && fs.is_file(st["file_path"]),"actual returned path, no file mutation")
+} else {
+   action(named("window:stockdlg:demo_file","Cancel"))
+   assert(st["file_path"]=="","file dialog cancellation")
+}
+assert(st["dialog"]=="" && !gui.dialog_is_open("demo_file"),"stock file picker closes")
+route("feedback")
+press("demo_toast")
+assert(st["status"]=="Toast requested","toast action")
+assert(local("demo_copy").get("disabled") && local("demo_paste").get("disabled"),"mock reports native clipboard unavailable")
+press("demo_error_toast")
+assert(st["status"]=="Error toast requested","error notification updates the route result")
+
+;; The page remains a regular window body at narrow sizes and when its
+;; virtual list is scrolled completely out of view.
+page="lists"
+width=320.0 height=380.0
+gui.reset_window_scroll("showcase")
+frame()
+assert(local("demo_filter").len>0 && local("demo_first").len>0 && local("demo_last").len>0,"narrow list controls reachable")
+assert(!gui._scroll_area_active,"list restores scroll layout")
+frame()
+def top=point(local("demo_list_group#header"))
+move(top[0],top[1])
+_=gui.feed_event(key.EVENT_MOUSE_SCROLL,{"dx":0.0,"dy":-1000.0,"x":top[0],"y":top[1]})
+frame()
+frame()
+assert(local("demo_filter").len==0 && local("demo_clear_slots").len>0,"outer scroll reaches lower examples")
+assert(!gui._scroll_area_active,"fully clipped list leaves no active child scroll layout")
+def fresh=demo.create()
+assert(fresh["all_rows"].len==0 && fresh["clicks"]==0 && fresh["dialog_name"]=="Lantern" && fresh["file_path"]=="","fresh model state")
+gfx.shutdown()
+print("GALLERY-CONTROLS-OK")
+NY
+}

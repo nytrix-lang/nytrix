@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Adjustments</title>
+  <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 5H8M12 5H21M3 12H14M18 12H21M3 19H6M10 19H21"/><path stroke-width="2.8" d="M10 2.8V7.2M16 9.8V14.2M8 16.8V21.2"/>
+  </g>
+</svg>

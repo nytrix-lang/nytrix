@@ -16,6 +16,9 @@
 // transmission + volume (Beer-Lambert) + dispersion, diffuse transmission and
 // emissive strength. Image based lighting uses the box-filtered mip chain of
 // the lat-long environment; punctual lights follow KHR_lights_punctual.
+#ifdef NY_SMALL_RASTER_SHADE
+#include "rasterhead.glsl"
+#else
 layout(location=0) in vec4 vColor ;
 layout(location=1) in vec2 vUV ;
 layout(location=2) in vec3 vNormal ;
@@ -23,9 +26,30 @@ layout(location=3) flat in uint vTexIndex ;
 layout(location=4) in vec3 vWorldPos ;
 layout(location=5) in vec4 vTangent ;
 layout(location=6) in vec2 vUV2 ;
+layout(location=7) flat in int vPartIdx ;
+#endif
+#ifdef NY_SMALL_RASTER_SHADE
 layout(push_constant) uniform PC { mat4 vp ; mat4 model; int isMask; int isUnlit; uint baseColor; uint material; int viewportW; int viewportH; uint bsdf4Packed; uint bsdf5Packed; layout(offset=160) vec3 camPos; layout(offset=172) uint emissivePacked; layout(offset=176) uint emissiveTexIndex; layout(offset=180) uint baseTexIndex; layout(offset=184) uint alphaPacked; layout(offset=188) uint occlusionTexIndex; layout(offset=192) uint bsdf0Packed; layout(offset=196) uint bsdf1Packed; layout(offset=200) uint bsdf2Packed; layout(offset=204) uint bsdf3Packed; layout(offset=208) uint baseUvXf0; layout(offset=212) uint baseUvXf1; layout(offset=216) uint normalUvXf0; layout(offset=220) uint normalUvXf1; layout(offset=224) uint mrUvXf0; layout(offset=228) uint mrUvXf1; layout(offset=232) uint occlusionUvXf0; layout(offset=236) uint occlusionUvXf1; layout(offset=240) uint emissiveUvXf0; layout(offset=244) uint emissiveUvXf1; layout(offset=248) uint normalTexIndex; layout(offset=252) uint mrTexIndex; } pc;
+#define NY_CAM_POS pc.camPos
+#else
+// PCD packs camPos as three floats (not vec3) so the std430 push-constant
+// layout keeps every later word at its historical byte offset: the renderer
+// writes these words by offset, so 160/164/168/172... must not shift.
+struct PCD { mat4 vp ; mat4 model; int isMask; int isUnlit; uint baseColor; uint material; int viewportW; int viewportH; uint bsdf4Packed; uint bsdf5Packed; float camPosX; float camPosY; float camPosZ; uint emissivePacked; uint emissiveTexIndex; uint baseTexIndex; uint alphaPacked; uint occlusionTexIndex; uint bsdf0Packed; uint bsdf1Packed; uint bsdf2Packed; uint bsdf3Packed; uint baseUvXf0; uint baseUvXf1; uint normalUvXf0; uint normalUvXf1; uint mrUvXf0; uint mrUvXf1; uint occlusionUvXf0; uint occlusionUvXf1; uint emissiveUvXf0; uint emissiveUvXf1; uint normalTexIndex; uint mrTexIndex; } ;
+layout(push_constant, std430) uniform PCB { PCD pcg ; } ;
+// Writable copy: multi-draw-indirect draws overwrite the per-part words from
+// the part-data SSBO below; scalar draws use the pushed values verbatim.
+PCD pc ;
+// Per-part draw data for the multi-draw-indirect static path (lit.vert.glsl
+// documents the layout).
+struct PartData { mat4 model ; uint m[32] ; } ;
+layout(set = 1, binding = 1, std430) readonly buffer PartDataBuf { PartData parts[] ; } ;
+#define NY_CAM_POS vec3(pc.camPosX, pc.camPosY, pc.camPosZ)
+#endif
 layout(set=0, binding=0) uniform sampler2D texSamplers[1024] ;
+#ifndef NY_SMALL_RASTER_SHADE
 layout(location=0) out vec4 outColor ;
+#endif
 
 const float PI = 3.141592653589793 ;
 // Smallest GGX alpha. alpha = roughness^2, so this keeps D finite for
@@ -39,14 +63,47 @@ const vec3 DEFAULT_KEY_COLOR = vec3(1.0, 0.98, 0.95) ;
 
 // ---------------------------------------------------------------- encoding
 float bayer4x4(vec2 fragXY){
+#ifdef NY_VK_BRANCHLESS_OFF
   ivec2 p = ivec2(mod(floor(fragXY), 4.0)) ;
   const float table[16] = float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0) ;
   return (table[p.x + p.y * 4] + 0.5) / 16.0 ;
+#else
+  // Exact 4x4 Bayer rank, without a dynamically indexed local array.
+  uvec2 p = uvec2(ivec2(floor(fragXY))) & uvec2(3u);
+  uint xy = p.x ^ p.y;
+  uint rank = ((xy & 1u) << 3u) | ((p.y & 1u) << 2u) |
+              (xy & 2u) | (p.y >> 1u);
+  return (float(rank) + 0.5) / 16.0;
+#endif
+}
+// The GPU GIBS pass gathers indexed surfel outgoing radiance per 16x16
+// tile. Reject samples across geometry discontinuities before applying the
+// diffuse lobe. The second half of the atlas stores the receiver normal/depth.
+vec3 sampleGibsIrradiance(vec3 normal){
+  if(scene.shadowOptions.w<1.0) return vec3(0);
+  uint slot=uint(scene.shadowOptions.w)-1u;
+  ivec2 extent=textureSize(texSamplers[nonuniformEXT(slot)],0);
+  int tiles=extent.x/2;
+  ivec2 p=ivec2(gl_FragCoord.xy)/16;
+  if(!all(lessThan(p,ivec2(tiles,extent.y)))) return vec3(0);
+  vec4 bounce=texelFetch(texSamplers[nonuniformEXT(slot)],p,0);
+  if(bounce.a<0.5) return vec3(0);
+  vec4 receiver=texelFetch(texSamplers[nonuniformEXT(slot)],p+ivec2(tiles,0),0);
+  float z=gl_FragCoord.z;
+#ifdef NY_VK_REVERSE_Z
+  z=1.0-z;
+#endif
+  float normalWeight=smoothstep(0.7,0.95,dot(normal,receiver.xyz));
+  float depthWeight=1.0-smoothstep(0.0005,0.004,abs(z-receiver.w));
+  return bounce.rgb*normalWeight*depthWeight;
 }
 vec3 sampleVoxelIrradiance(vec3 world){
   if(scene.voxelAtlas.x < 1.0) return vec3(0.0);
   uint tex = uint(scene.voxelAtlas.x) - 1u;
-  int res = int(scene.voxelAtlas.y), tiles = int(scene.voxelAtlas.z);
+  int res = int(scene.voxelAtlas.y), tiles = abs(int(scene.voxelAtlas.z));
+  // res == 0 is an explicitly imported glTF UV2 atlas. Its texture format
+  // performs sRGB decoding when authored as sRGB; linear maps stay linear.
+  if(res==0) return texture(texSamplers[nonuniformEXT(tex)],clamp(vUV2,vec2(0),vec2(1))).rgb;
   vec3 p = (scene.worldToVoxel * vec4(world,1.0)).xyz;
   if(any(lessThan(p,vec3(-0.002))) || any(greaterThan(p,vec3(float(res)+0.002)))) return vec3(0.0);
   p = clamp(p-vec3(0.5),vec3(0.0),vec3(res-1));
@@ -69,19 +126,160 @@ vec3 sampleVoxelIrradiance(vec3 world){
   return energy/max(support,0.25);
 }
 
+// VRP1: one RGBA8 header texel, 256 palette texels, byte-indexed full
+// resolution volume, then 2x/4x/8x one-bit occupancy levels.
+int voxelPackedAlign(int n){return (n+3)&~3;}
+int voxelPackedMaskBytes(int res,int scale){
+  int dim=(res+scale-1)/scale;
+  return voxelPackedAlign((dim*dim*dim+7)/8);
+}
+uint voxelPackedByte(uint tex,int offset){
+  int t=offset/4;
+  vec4 v=texelFetch(texSamplers[nonuniformEXT(tex)],ivec2(t%256,t/256),0);
+  return uint(round(v[offset&3]*255.0));
+}
+bool voxelPackedFormat(uint tex,int res){
+  int bytes=1028+voxelPackedAlign(res*res*res)+voxelPackedMaskBytes(res,2)
+    +voxelPackedMaskBytes(res,4)+voxelPackedMaskBytes(res,8);
+  if(textureSize(texSamplers[nonuniformEXT(tex)],0)!=ivec2(256,(bytes+1023)/1024)) return false;
+  return all(equal(uvec4(round(texelFetch(texSamplers[nonuniformEXT(tex)],ivec2(0),0)*255.0)),uvec4(86,82,80,1)));
+}
+bool voxelPackedOccupied(uint tex,int res,int scale,ivec3 cell){
+  int base=1028+voxelPackedAlign(res*res*res);
+  if(scale>=4) base+=voxelPackedMaskBytes(res,2);
+  if(scale>=8) base+=voxelPackedMaskBytes(res,4);
+  int dim=(res+scale-1)/scale;
+  ivec3 q=cell/scale;
+  int index=q.x+dim*(q.y+dim*q.z);
+  return (voxelPackedByte(tex,base+index/8)&(1u<<uint(index&7)))!=0u;
+}
+vec4 tracePackedVoxel(uint tex,vec3 p,vec3 dir,int res,bool crossedEmpty){
+  ivec3 cell=ivec3(floor(p));
+  float time=0.0;
+  vec3 inv=1.0/mix(-max(abs(dir),vec3(1e-8)),max(abs(dir),vec3(1e-8)),greaterThanEqual(dir,vec3(0)));
+  for(int iteration=0;iteration<3*res+8;iteration++){
+    if(any(lessThan(cell,ivec3(0))) || any(greaterThanEqual(cell,ivec3(res)))) break;
+    int block=1;
+    if(!voxelPackedOccupied(tex,res,8,cell)) block=8;
+    else if(!voxelPackedOccupied(tex,res,4,cell)) block=4;
+    else if(!voxelPackedOccupied(tex,res,2,cell)) block=2;
+    if(block>1) crossedEmpty=true;
+    else {
+      uint index=voxelPackedByte(tex,1028+cell.x+res*(cell.y+res*cell.z));
+      if(index==0u) crossedEmpty=true;
+      else if(crossedEmpty){
+        int t=int(index)+1;
+        vec3 encoded=texelFetch(texSamplers[nonuniformEXT(tex)],ivec2(t%256,t/256),0).rgb;
+        return vec4(encoded*encoded,1.0);
+      }
+    }
+    ivec3 lower=(cell/block)*block;
+    vec3 boundary=vec3(lower)+mix(vec3(0),vec3(block),greaterThan(dir,vec3(0)));
+    vec3 next=(boundary-p)*inv;
+    next=mix(next,vec3(1e30),lessThan(abs(dir),vec3(1e-8)));
+    float t=min(next.x,min(next.y,next.z));
+    if(t<=time) t=time+1e-5;
+    vec3 at=p+dir*t;
+    ivec3 advanced=ivec3(floor(at));
+    // At exact block boundaries, choose the cell entered in each tied
+    // axis. Preserve untied coordinates; never jump over a thin cell.
+    bvec3 crossed=lessThanEqual(next,vec3(t+1e-6));
+    ivec3 entered=lower+mix(ivec3(-1),ivec3(block),greaterThan(dir,vec3(0)));
+    cell=mix(advanced,entered,crossed);
+    time=t;
+  }
+  return vec4(0.0);
+}
+
+// Captured world-space reflection pages: RGB is sqrt-encoded radiance,
+// alpha is ray-hit support. Interpolate in linear light and preserve misses.
+vec4 worldReflectionPage(uint tex,vec2 uv,ivec2 base,ivec2 dim,bool wrapX){
+  vec2 p=uv*vec2(dim)-0.5;
+  ivec2 at=ivec2(floor(p));
+  vec2 f=fract(p);
+  vec3 radiance=vec3(0.0);
+  float support=0.0;
+  for(int y=0;y<2;y++) for(int x=0;x<2;x++){
+    ivec2 q=at+ivec2(x,y);
+    q.x=wrapX ? (q.x+dim.x)%dim.x : clamp(q.x,0,dim.x-1);
+    q.y=clamp(q.y,0,dim.y-1);
+    vec4 c=texelFetch(texSamplers[nonuniformEXT(tex)],base+q,0);
+    float w=c.a*(x==0?1.0-f.x:f.x)*(y==0?1.0-f.y:f.y);
+    radiance+=w*c.rgb*c.rgb; support+=w;
+  }
+  return vec4(radiance/max(support,1e-6),support);
+}
+vec4 worldSpecularProbes(uint tex,vec3 p,vec3 dir,float res){
+  if(any(lessThan(p,vec3(0.0))) || any(greaterThan(p,vec3(res)))) return vec4(0.0);
+  vec2 uv=vec2(atan(dir.z,dir.x)/6.28318530718+0.5,acos(clamp(dir.y,-1.0,1.0))/3.14159265359);
+  vec3 f=clamp(p/res*2.0-0.5,0.0,1.0);
+  vec3 radiance=vec3(0.0);
+  float support=0.0;
+  for(int i=0;i<8;i++){
+    vec3 w=mix(1.0-f,f,vec3(i&1,(i>>1)&1,(i>>2)&1));
+    vec4 c=worldReflectionPage(tex,uv,ivec2((i%4)*32,1+(i/4)*16),ivec2(32,16),true);
+    float a=w.x*w.y*w.z*c.a;
+    radiance+=a*c.rgb; support+=a;
+  }
+  return vec4(radiance/max(support,1e-6),support);
+}
+vec4 worldPlanarReflection(uint tex,vec3 p,vec3 dir,vec3 n,float res){
+  uvec4 meta=uvec4(round(texelFetch(texSamplers[nonuniformEXT(tex)],ivec2(1,0),0)*255.0));
+  int axis=int(meta.x);
+  if(axis>2) return vec4(0.0);
+  float plane=float(meta.y+meta.z*256u)*res/65535.0;
+  float side=meta.w!=0u?1.0:-1.0;
+  if(abs(p[axis]-plane)>0.1 || abs(n[axis])<0.98 || dir[axis]*side<=0.0) return vec4(0.0);
+  vec2 uv=vec2(p[(axis+1)%3],p[(axis+2)%3])/res;
+  if(any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0)))) return vec4(0.0);
+  return worldReflectionPage(tex,uv,ivec2(0,1),ivec2(64,64),false);
+}
 vec4 traceVoxelReflection(vec3 world, vec3 ray, vec3 normal){
   if(scene.voxelAtlas.w < 1.0) return vec4(0.0);
   uint tex = uint(scene.voxelAtlas.w)-1u;
-  int res = int(scene.voxelAtlas.y), tiles = int(scene.voxelAtlas.z);
+  int res = int(scene.voxelAtlas.y), tiles = abs(int(scene.voxelAtlas.z));
   vec3 p = (scene.worldToVoxel*vec4(world,1.0)).xyz;
   mat3 basis = mat3(scene.worldToVoxel);
   vec3 dir = normalize(basis*ray);
+  ivec2 size=textureSize(texSamplers[nonuniformEXT(tex)],0);
+  if(size==ivec2(128,33) || size==ivec2(64,65)){
+    uvec4 tag=uvec4(round(texelFetch(texSamplers[nonuniformEXT(tex)],ivec2(0),0)*255.0));
+    if(size==ivec2(128,33) && tag==uvec4(87,83,80,1)) return worldSpecularProbes(tex,p,dir,float(res));
+    if(size==ivec2(64,65) && tag==uvec4(87,80,76,1))
+      return worldPlanarReflection(tex,p,dir,normalize(basis*normal),float(res));
+  }
   p += normalize(basis*normal)*0.25;
+  // Clip the ray to the volume before walking cells. A displaced or
+  // normal-mapped receiver may sit just outside the conservative bounds.
+  vec3 safeDir = mix(-max(abs(dir),vec3(1e-8)), max(abs(dir),vec3(1e-8)), greaterThanEqual(dir,vec3(0)));
+  vec3 a = -p/safeDir, b = (vec3(res)-p)/safeDir;
+  vec3 entry = min(a,b), exit = max(a,b);
+  float start = max(0.0,max(entry.x,max(entry.y,entry.z)));
+  if(start>=min(exit.x,min(exit.y,exit.z))) return vec4(0.0);
+  p += dir*(start+0.0001);
+  if(voxelPackedFormat(tex,res)) return tracePackedVoxel(tex,p,dir,res,start>0.01);
   ivec3 cell = ivec3(floor(p));
+  // The compute cache is exact when the candidate hit precedes any
+  // crossing on a different axis. Other rays use full voxel traversal.
+  ivec2 atlasSize = ivec2(tiles*res,((res+tiles-1)/tiles)*res);
+  if(start<0.01 && textureSize(texSamplers[nonuniformEXT(tex)],0)==atlasSize*3 &&
+     all(greaterThanEqual(cell,ivec3(0))) && all(lessThan(cell,ivec3(res)))){
+    vec3 speed = abs(dir);
+    int axis = speed.x>=speed.y && speed.x>=speed.z ? 0 : (speed.y>=speed.z ? 1 : 2);
+    int page = 1+axis*2+(dir[axis]<0.0 ? 1 : 0);
+    ivec2 uv = cell.xy+ivec2(cell.z%tiles,cell.z/tiles)*res+ivec2(page%3,page/3)*atlasSize;
+    vec4 cached = texelFetch(texSamplers[nonuniformEXT(tex)],uv,0);
+    float cells = round(cached.a*255.0);
+    vec3 remaining = mix(fract(p),1.0-fract(p),greaterThan(dir,vec3(0.0)));
+    float hitTime = (cells-1.0+remaining[axis])/speed[axis];
+    int across = (axis+1)%3, other = (axis+2)%3;
+    if(cells>=1.0 && hitTime*speed[across]<remaining[across]-1e-5 &&
+       hitTime*speed[other]<remaining[other]-1e-5) return vec4(cached.rgb*cached.rgb,1.0);
+  }
   ivec3 stepAxis = ivec3(sign(dir));
   vec3 stepTime = 1.0/max(abs(dir),vec3(1e-8));
   vec3 next = mix(fract(p),1.0-fract(p),greaterThan(dir,vec3(0.0)))*stepTime;
-  bool crossedEmpty = false;
+  bool crossedEmpty = start>0.01;
   for(int iteration=0;iteration<3*res;iteration++){
     if(any(lessThan(cell,ivec3(0))) || any(greaterThanEqual(cell,ivec3(res)))) break;
     ivec2 uv = cell.xy+ivec2(cell.z%tiles,cell.z/tiles)*res;
@@ -98,7 +296,24 @@ vec4 traceVoxelReflection(vec3 world, vec3 ray, vec3 normal){
   return vec4(0.0);
 }
 
-vec3 unpackEmissive(uint p){ float s = float((p >> 24u) & 255u) * (64.0 / 255.0) ; if(s <= 0.0) return vec3(0.0); return vec3(float(p & 255u), float((p >> 8u) & 255u), float((p >> 16u) & 255u)) * (s / 255.0); }
+vec3 projectedReflection(vec3 world,vec3 normal,vec3 fallback){
+  vec4 clip = pc.vp*vec4(world,1.0);
+  mat4 rows = transpose(pc.vp);
+  vec3 right = cross(rows[1].xyz,rows[3].xyz);
+  float det = dot(rows[0].xyz,right);
+  if(abs(det)<1e-9 || clip.w<=0.0) return fallback;
+  vec3 up = cross(rows[3].xyz,rows[0].xyz);
+  vec3 ray = (clip.x*right+clip.y*up+clip.w*cross(rows[0].xyz,rows[1].xyz))/det;
+  return reflect(normalize(ray),normal);
+}
+
+vec3 unpackEmissive(uint p){
+  float s = float((p >> 24u) & 255u) * (64.0 / 255.0);
+#ifdef NY_VK_BRANCHLESS_OFF
+  if(s <= 0.0) return vec3(0.0);
+#endif
+  return vec3(float(p & 255u), float((p >> 8u) & 255u), float((p >> 16u) & 255u)) * (s / 255.0);
+}
 vec4 unpackColor(uint p){ return vec4(float(p & 255u), float((p >> 8u) & 255u), float((p >> 16u) & 255u), float((p >> 24u) & 255u)) / 255.0 ; }
 vec3 unpackRgb8(uint p){ return vec3(float(p & 255u), float((p >> 8u) & 255u), float((p >> 16u) & 255u)) / 255.0 ; }
 float unpackByte(uint p, uint shift){ return float((p >> shift) & 255u) / 255.0 ; }
@@ -110,6 +325,7 @@ float decodeUvScale11(uint q){
 float decodeUvRot8(uint q){ return (float(q & 255u) / 255.0) * (2.0 * PI) - PI ; }
 float decodeAnisoRot7(uint q){ return (q == 64u) ? 0.0 : ((float(q & 127u) / 127.0) * (2.0 * PI) - PI) ; }
 vec2 applyUvXf(vec2 uv, uint xf0, uint xf1){
+  if((xf1 & 0x80000000u) != 0u){ return uv ; }
   if(xf0 == 0u && (xf1 & 0x3fffffffu) == 0u){ return uv ; }
   vec2 off = vec2(decodeUvOffset16(xf0 & 65535u), decodeUvOffset16((xf0 >> 16u) & 65535u)) ;
   vec2 scl = vec2(decodeUvScale11(xf1 & 2047u), decodeUvScale11((xf1 >> 11u) & 2047u)) ;
@@ -121,7 +337,12 @@ vec2 applyUvXf(vec2 uv, uint xf0, uint xf1){
   // KHR_texture_transform: scale, rotate (CW in UV), then offset.
   return vec2(cr * suv.x + sr * suv.y, -sr * suv.x + cr * suv.y) + off ;
 }
-vec2 baseUv(){ return applyUvXf(((pc.baseUvXf1 >> 30u) != 0u) ? vUV2 : vUV, pc.baseUvXf0, pc.baseUvXf1) ; }
+vec2 baseUv(){ return applyUvXf(((pc.baseUvXf1 & 0xc0000000u) == 0x40000000u) ? vUV2 : vUV, pc.baseUvXf0, pc.baseUvXf1) ; }
+vec2 baseAtlasUv(vec2 uv,vec4 rect,uint index){
+  // Clamp in the source tile's texel space, including linear edge samples.
+  return (rect.xy + clamp(uv*rect.zw,vec2(0.5),rect.zw-0.5)) /
+         vec2(textureSize(texSamplers[nonuniformEXT(index)],0));
+}
 vec2 mapUv(uint packedIndex, uint xf0, uint xf1){ return applyUvXf(((packedIndex & 0x10000u) != 0u) ? vUV2 : vUV, xf0, xf1) ; }
 
 // ---------------------------------------------------------------- geometry
@@ -163,6 +384,11 @@ vec3 applyNormalMap(vec3 N, bool backFace, uint packedIndex, uint xf0, uint xf1,
     if(dot(B, b) < 0.0){ B = -B ; }
   }
   vec3 mapN = texture(texSamplers[nonuniformEXT(normalIndex)], uv).xyz * 2.0 - 1.0 ;
+  if((packedIndex & 0x100000u) != 0u){
+    // BC5_UNORM stores XY only. Reconstruct the positive hemisphere before
+    // applying glTF normalScale (which intentionally changes the slope).
+    mapN.z = sqrt(max(0.0, 1.0 - dot(mapN.xy, mapN.xy))) ;
+  }
   mapN.xy *= normalScale ;
   vec3 n = normalize(mat3(T, B, N0) * mapN) ;
   return backFace ? -n : n ;
@@ -186,7 +412,13 @@ float V_Smith(float NoV, float NoL, float alpha){
   float gv = NoL * sqrt(NoV * NoV * (1.0 - a2) + a2) ;
   float gl = NoV * sqrt(NoL * NoL * (1.0 - a2) + a2) ;
   float s = gv + gl ;
+#ifdef NY_VK_BRANCHLESS_OFF
   return s > 0.0 ? 0.5 / s : 0.0 ;
+#else
+  // Select a nonzero denominator even in inactive lanes, then mask them.
+  bool valid = s > 0.0;
+  return mix(0.0, 0.5 / mix(1.0, s, valid), valid);
+#endif
 }
 float D_GGX_Aniso(float NoH, float ToH, float BoH, float at, float ab){
   float a2 = at * ab ;
@@ -278,12 +510,12 @@ int sceneColorTexIndex(){
   return word == 0u ? -1 : int(word - 1u) ;
 }
 int envDiffuseTexIndex(){
-  if(!hasSceneColorCapture()){ return pc.viewportW ; }
+  if(!hasSceneColorCapture()){ return int(uint(pc.viewportW) & 0x7ffu) ; }
   uint word = (uint(pc.viewportW) >> 11u) & 0x7ffu ;
   return word == 0u ? -1 : int(word - 1u) ;
 }
 int envSpecTexIndex(){
-  int idx = pc.viewportH ;
+  int idx = pc.viewportH < 0 ? -1 : int(uint(pc.viewportH) & 0x7ffu) ;
   return (idx >= 0 && idx < 1024) ? idx : envDiffuseTexIndex() ;
 }
 vec2 dirToLatLongUv(vec3 d){
@@ -291,8 +523,14 @@ vec2 dirToLatLongUv(vec3 d){
   float v = 0.5 - asin(clamp(d.y, -1.0, 1.0)) / PI ;
   return vec2(u, clamp(v, 1e-5, 0.99999)) ;
 }
-vec3 sampleLatLong(int texIndex, vec3 d, float lod){
-  return srgbToLinear(textureLod(texSamplers[nonuniformEXT(uint(texIndex))], dirToLatLongUv(normalize(d)), lod).rgb) ;
+bool envDiffuseLinear(){ return (uint(pc.viewportW) & 0x00400000u) != 0u ; }
+bool envSpecLinear(){
+  return pc.viewportH >= 0 && (uint(pc.viewportH) & 0x7ffu) < 1024u
+    ? (uint(pc.viewportH) & 0x00400000u) != 0u : envDiffuseLinear() ;
+}
+vec3 sampleLatLong(int texIndex, vec3 d, float lod, bool linearSample){
+  vec3 c = textureLod(texSamplers[nonuniformEXT(uint(texIndex))], dirToLatLongUv(normalize(d)), lod).rgb ;
+  return linearSample ? c : srgbToLinear(c) ;
 }
 // Procedural sky/ground used only when no environment texture is bound.
 vec3 fallbackEnv(vec3 d){
@@ -306,7 +544,7 @@ vec3 sampleEnvDiffuse(vec3 d){
   int envIndex = envDiffuseTexIndex() ;
   if(envIndex < 0 || envIndex >= 1024){ return fallbackEnv(d) ; }
   float levels = float(textureQueryLevels(texSamplers[nonuniformEXT(uint(envIndex))])) ;
-  return sampleLatLong(envIndex, d, max(levels - 5.0, 0.0)) ;
+  return sampleLatLong(envIndex, d, max(levels - 5.0, 0.0), envDiffuseLinear()) ;
 }
 // Box-filtered mips double the angular footprint per level while the GGX lobe
 // width scales with alpha, so the matching level is kmax + log2(alpha), with
@@ -318,7 +556,7 @@ vec3 sampleEnvSpec(vec3 d, float roughness){
   float levels = float(textureQueryLevels(texSamplers[nonuniformEXT(uint(envIndex))])) ;
   float kmax = max(levels - 5.0, 0.0) ;
   float lod = clamp(kmax + log2(max(roughness * roughness, 1e-4)), 0.0, kmax) ;
-  return sampleLatLong(envIndex, d, lod) ;
+  return sampleLatLong(envIndex, d, lod, envSpecLinear()) ;
 }
 
 #ifndef NY_LIT_FAST
@@ -430,6 +668,26 @@ vec3 dielectricFresnel(Surface s, float VoH){
 
 // Radiance reflected toward V by one punctual light of the given irradiance.
 vec3 evalPunctual(Surface s, vec3 L, vec3 irradiance){
+#if defined(NY_LIT_FAST) && !defined(NY_VK_BRANCHLESS_OFF)
+  // Core metallic/roughness variant: no divergent hemisphere branch.
+  // Material-extension branches remain in the full shader; do not perform
+  // unsupported texture reads or speculative extension calculations.
+  float NoL = dot(s.N, L);
+  bool front = NoL > 0.0;
+  float nL = max(NoL, 0.0);
+  vec3 h = L + s.V;
+  vec3 H = normalize(mix(vec3(0.0,0.0,1.0), h, bvec3(dot(h,h) > 0.0)));
+  float NoH = sat1(dot(s.N,H));
+  float VoH = sat1(dot(s.V,H));
+  vec3 F = surfaceFresnel(s,VoH);
+  float DV = D_GGX(NoH,s.alpha)*V_Smith(s.NoV,nL,s.alpha);
+  vec3 spec = F*DV*s.energyComp;
+  vec3 diffuse = s.diffuseColor/PI;
+  vec3 Fd = dielectricFresnel(s,VoH);
+  float opaque = 1.0-s.transmission;
+  vec3 color = ((vec3(1.0)-Fd*s.specularWeight)*diffuse*opaque*s.sheenScale+spec)*nL;
+  return mix(vec3(0.0),color,bvec3(front))*irradiance;
+#else
   vec3 N = s.N ;
   float NoL = dot(N, L) ;
   vec3 color = vec3(0.0) ;
@@ -484,6 +742,7 @@ vec3 evalPunctual(Surface s, vec3 L, vec3 irradiance){
   }
 #endif
   return color * irradiance ;
+#endif
 }
 
 // The packed depths travel through the same UNORM copy path as transmission.
@@ -503,10 +762,11 @@ const vec2 SUN_DISK[12] = vec2[12](
   vec2(0.508,0.264), vec2(-0.536,0.036), vec2(-0.567,-0.491), vec2(0.069,-0.809),
   vec2(0.184,0.709), vec2(-0.317,0.830), vec2(0.851,-0.144), vec2(0.702,0.661)
 ) ;
-float softSunVisibility(int id, vec3 q, vec2 center, ivec2 sz, vec2 slope, float angularDiameter){
+float softSunVisibility(int id, vec3 q, vec2 center, ivec2 sz, vec2 slope, float angularDiameter,
+                        float depthScale, float row0Length){
   // d(depth)/d(world) and d(U)/d(world) convert blocker separation into texels.
-  float invDepthScale = 1.0/max(length(transpose(mat3(scene.sunVP))[2]),1e-6) ;
-  float uvScale = 0.5*length(transpose(mat3(scene.sunVP))[0]) ;
+  float invDepthScale = 1.0/max(depthScale,1e-6) ;
+  float uvScale = 0.5*row0Length ;
   float spread = tan(radians(0.5*angularDiameter))*invDepthScale*uvScale*float(sz.x) ;
   float searchRadius = clamp(q.z*spread, 2.0, 16.0) ;
   float bias = 0.34/float(min(sz.x,sz.y)) ;
@@ -526,7 +786,106 @@ float softSunVisibility(int id, vec3 q, vec2 center, ivec2 sz, vec2 slope, float
   }
   return visibility/12.0 ;
 }
+// Cascades share one atlas: full, half and quarter resolution depth tiles
+// followed by matching second-moment tiles. No filter can cross tile edges.
+float atlasDepth(int id,ivec2 pixel,ivec2 extent,int row){
+  return texelFetch(texSamplers[nonuniformEXT(uint(id))],clamp(pixel,ivec2(0),extent-1)+ivec2(0,row),0).r;
+}
+vec2 atlasMoments(int id,vec2 center,ivec2 extent,int row,int planeHeight){
+  vec2 p=center-0.5; ivec2 a=ivec2(floor(p)); vec2 f=fract(p);
+  vec2 m=vec2(0);
+  for(int y=0;y<2;y++) for(int x=0;x<2;x++){
+    ivec2 q=a+ivec2(x,y);
+    float weight=(x==0?1.0-f.x:f.x)*(y==0?1.0-f.y:f.y);
+    m+=weight*vec2(atlasDepth(id,q,extent,row),atlasDepth(id,q,extent,row+planeHeight));
+  }
+  return m;
+}
+float cascadeVisibility(int cascade,vec3 world,vec3 geomNormal,vec3 L){
+  int id=int(scene.shadowAtlas.x)-1;
+  ivec2 full=ivec2(scene.shadowAtlas.yz);
+  int stepSize=1<<cascade;
+  ivec2 sz=(full+stepSize-1)/stepSize;
+  int row=cascade==0?0:cascade==1?full.y:full.y+(full.y+1)/2;
+  mat4 lightVP=cascade==0?scene.shadowNearVP:cascade==1?scene.shadowMidVP:scene.sunVP;
+  vec3 q=(lightVP*vec4(world,1)).xyz;
+  vec2 uv=q.xy*vec2(0.5,-0.5)+0.5;
+  if(any(lessThanEqual(uv,vec2(0)))||any(greaterThanEqual(uv,vec2(1)))||q.z<0.0||q.z>1.0) return -1.0;
+  vec2 center=uv*vec2(sz);
+  float bias=0.34/float(min(sz.x,sz.y));
+  if(abs(scene.shadowAtlas.w)>1.5){
+    int planeHeight=full.y+(full.y+1)/2+(full.y+3)/4;
+    vec2 moment=atlasMoments(id,center,sz,row,planeHeight);
+    float delta=q.z-bias-moment.x;
+    if(delta<=0.0) return 1.0;
+    float variance=max(moment.y-moment.x*moment.x,0.000002);
+    float bound=variance/(variance+delta*delta);
+    return clamp((bound-0.2)/0.8,0.0,1.0);
+  }
+  vec3 plane=cross(dFdx(world),dFdy(world));
+  plane=dot(plane,plane)>1e-14?normalize(plane):geomNormal;
+  if(dot(plane,L)<0.0) plane=-plane;
+  vec3 n=mat3(lightVP)*plane;
+  mat3 rows=transpose(mat3(lightVP));
+  float depthScale=length(rows[2]), row0Length=length(rows[0]);
+  vec2 slope=n.xy*vec2(1.0,-1.0)*(2.0*depthScale
+    /max(dot(plane,L),0.12))/pow(row0Length,2.0);
+  if(scene.shadowOptions.x>0.0){
+    float invDepthScale=1.0/max(depthScale,1e-6);
+    float uvScale=0.5*row0Length;
+    float spread=tan(radians(0.5*scene.shadowOptions.x))*invDepthScale*uvScale*float(sz.x);
+    float searchRadius=clamp(q.z*spread,2.0,16.0),gap=0.0,blockers=0.0;
+    for(int i=0;i<12;i++){
+      ivec2 px=clamp(ivec2(center+searchRadius*SUN_DISK[i]),ivec2(0),sz-1);
+      float receiver=q.z+dot(slope,(vec2(px)+0.5-center)/vec2(sz));
+      float sep=receiver-atlasDepth(id,px,sz,row)-bias;
+      if(sep>0.0){gap+=sep;blockers+=1.0;}
+    }
+    float radius=clamp(gap/max(blockers,1.0)*spread,1.0,24.0),vis=0.0;
+    for(int i=0;i<12;i++){
+      ivec2 px=clamp(ivec2(center+radius*SUN_DISK[i]),ivec2(0),sz-1);
+      float receiver=q.z+dot(slope,(vec2(px)+0.5-center)/vec2(sz));
+      vis+=step(receiver-bias,atlasDepth(id,px,sz,row));
+    }
+    return vis/12.0;
+  }
+  float visibility=0.0,sum=0.0;
+  for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){
+    ivec2 px=clamp(ivec2(center)+ivec2(x,y),ivec2(0),sz-1);
+    vec2 offset=vec2(px)+0.5-center;
+    vec2 tent=max(vec2(1.5)-abs(offset),vec2(0));
+    float receiver=q.z+dot(slope,offset/vec2(sz));
+    visibility+=tent.x*tent.y*step(receiver-bias,atlasDepth(id,px,sz,row));
+    sum+=tent.x*tent.y;
+  }
+  return visibility/max(sum,1e-6);
+}
+float cascadedSunVisibility(vec3 geomNormal,vec3 L){
+  vec4 cam=pc.vp*vec4(vWorldPos,1);
+  float depth=scene.shadowAtlas.w>0.0?cam.w:cam.z/max(cam.w,1e-8);
+  vec4 splits=scene.shadowSplits;
+  int cascade=depth<splits.x?0:depth<splits.y?1:2;
+  int neighbor=-1; float blend=0.0;
+  if(abs(depth-splits.x)<splits.z){cascade=0;neighbor=1;blend=smoothstep(splits.x-splits.z,splits.x+splits.z,depth);}
+  else if(abs(depth-splits.y)<splits.w){cascade=1;neighbor=2;blend=smoothstep(splits.y-splits.w,splits.y+splits.w,depth);}
+  float a=cascadeVisibility(cascade,vWorldPos,geomNormal,L);
+  if(neighbor>=0){
+    float b=cascadeVisibility(neighbor,vWorldPos,geomNormal,L);
+    if(a>=0.0&&b>=0.0) return mix(a,b,blend);
+    if(b>=0.0) return b;
+  }
+  if(a>=0.0) return a;
+  for(int c=cascade+1;c<3;c++){
+    a=cascadeVisibility(c,vWorldPos,geomNormal,L);
+    if(a>=0.0) return a;
+  }
+  return -1.0;
+}
 float sunVisibility(vec3 geomNormal, vec3 L){
+  if(scene.shadowAtlas.x>0.5 && scene.shadowAtlas.x<=1024.0 && abs(scene.shadowAtlas.w)>0.5){
+    float visibility=cascadedSunVisibility(geomNormal,L);
+    if(visibility>=0.0) return visibility;
+  }
   int id = int(scene.targets.x)-1 ;
   if(id < 0 || id >= 1024){ return 1.0 ; }
   vec3 q = (scene.sunVP * vec4(vWorldPos,1.0)).xyz ;
@@ -539,10 +898,12 @@ float sunVisibility(vec3 geomNormal, vec3 L){
   plane = dot(plane,plane)>1e-14 ? normalize(plane) : geomNormal ;
   if(dot(plane,L)<0.0){plane = -plane;}
   vec3 n = mat3(scene.sunVP)*plane ;
-  vec2 slope = n.xy*vec2(1.0,-1.0)*(2.0*length(transpose(mat3(scene.sunVP))[2])
-                / max(dot(plane,L),0.12)) / pow(length(transpose(mat3(scene.sunVP))[0]),2.0) ;
+  mat3 rows=transpose(mat3(scene.sunVP));
+  float depthScale=length(rows[2]), row0Length=length(rows[0]);
+  vec2 slope = n.xy*vec2(1.0,-1.0)*(2.0*depthScale
+                / max(dot(plane,L),0.12)) / pow(row0Length,2.0) ;
   vec2 center = uv*vec2(sz) ;
-  if(scene.shadowOptions.x>0.0){return softSunVisibility(id,q,center,sz,slope,scene.shadowOptions.x);}
+  if(scene.shadowOptions.x>0.0){return softSunVisibility(id,q,center,sz,slope,scene.shadowOptions.x,depthScale,row0Length);}
   float visibility = 0.0, sum = 0.0 ;
   for(int j=-1;j<=1;j++){
     for(int i=-1;i<=1;i++){
@@ -556,13 +917,16 @@ float sunVisibility(vec3 geomNormal, vec3 L){
   }
   return visibility / sum ;
 }
+float viewDepthEncoded(int id, ivec2 px, ivec2 sz){
+  vec2 rg = round(texelFetch(texSamplers[nonuniformEXT(uint(id))],clamp(px,ivec2(0),sz-1),0).rg*255.0);
+  return dot(rg,vec2(256.0,1.0))/65535.0;
+}
 float viewDistance(int id, vec2 uv, ivec2 sz){
   ivec2 px = clamp(ivec2(uv*vec2(sz)),ivec2(0),sz-1) ;
-  vec2 rg = texelFetch(texSamplers[nonuniformEXT(uint(id))],px,0).rg ;
-  float d = dot(rg,vec2(256.0,1.0)) * (255.0/65535.0) ;
+  float d = viewDepthEncoded(id,px,sz) ;
   return d / max(1.0-d,0.0000001) ;
 }
-vec3 reflectScene(vec3 ray, float roughness, vec3 fallback){
+vec3 reflectSceneLinear(vec3 ray, float roughness, vec3 fallback){
   int depth = int(scene.targets.y)-1 ;
   int color = int(scene.probes.x)-1 ;
   if(depth<0 || color<0 || depth>=1024 || color>=1024){return fallback;}
@@ -601,6 +965,113 @@ vec3 reflectScene(vec3 ray, float roughness, vec3 fallback){
     last = t ;
   }
   return fallback ;
+}
+
+// The compute pass stores the minimum encoded view depth of each
+// ceil-divided cell. Level zero is the original prepass; higher levels
+// occupy successive row bands in a single R32F image. Min reduction
+// permits skipping a whole cell only when the entire ray segment is
+// in front of its closest surface, so thin occluders cannot disappear.
+float screenMinDepth(int atlas, int source, ivec2 cell, int level, ivec2 extent){
+  if(level==0) return viewDepthEncoded(source,cell,extent);
+  int row=0;
+  for(int l=1;l<level;l++) {
+    int stepSize=1<<l;
+    row+=(extent.y+stepSize-1)/stepSize;
+  }
+  return texelFetch(texSamplers[nonuniformEXT(uint(atlas))],cell+ivec2(0,row),0).r;
+}
+float rayViewW(float s,float invStart,float invEnd){
+  return 1.0/max(mix(invStart,invEnd,s),1e-8);
+}
+bool traceScreenHiZ(vec3 ray,int depth,int atlas,ivec2 extent,out vec2 hitUv,out float hitTravel){
+  float scale=max(scene.params.x,0.0001);
+  vec4 origin=pc.vp*vec4(vWorldPos,1.0);
+  vec4 direction=pc.vp*vec4(ray*scale,0.0);
+  // Clip a camera-facing ray before it crosses the eye. A perspective
+  // ray has reciprocal clip-W linear in its screen-space parameter.
+  if(origin.w<=0.0 || length(transpose(pc.vp)[3].xyz)<1e-6) return false;
+  float startT=0.024, endT=6.72;
+  if(direction.w<0.0) endT=min(endT,(origin.w-max(0.001,origin.w*0.002))/-direction.w);
+  if(endT<=startT) return false;
+  vec4 a=origin+direction*startT, b=origin+direction*endT;
+  if(a.w<=0.0 || b.w<=0.0) return false;
+  vec2 p0=(a.xy/a.w*vec2(0.5,-0.5)+0.5)*vec2(extent);
+  vec2 p1=(b.xy/b.w*vec2(0.5,-0.5)+0.5)*vec2(extent);
+  vec2 dp=p1-p0;
+  float span=max(abs(dp.x),abs(dp.y));
+  if(span<1.5) return false;
+  float eps=0.002/span;
+  float s=1.25/span;
+  float invStart=1.0/a.w, invEnd=1.0/b.w;
+  int top=min(6,int(ceil(log2(float(max(extent.x,extent.y))))));
+  int level=top;
+  bool freeSpace=false;
+  for(int step=0;step<192 && s<1.0;step++) {
+    vec2 p=p0+dp*s;
+    if(any(lessThan(p,vec2(0)))||any(greaterThanEqual(p,vec2(extent)))) return false;
+    int cellSize=1<<level;
+    ivec2 cell=ivec2(floor(p/float(cellSize)));
+    vec2 lower=vec2(cell*cellSize), upper=min(lower+float(cellSize),vec2(extent));
+    vec2 boundary=mix(lower,upper,greaterThan(dp,vec2(0)));
+    float sx=abs(dp.x)>1e-6 ? (boundary.x-p0.x)/dp.x : 1e20;
+    float sy=abs(dp.y)>1e-6 ? (boundary.y-p0.y)/dp.y : 1e20;
+    float exitS=min(1.0,max(s+eps,min(sx,sy)));
+    float w0=rayViewW(s,invStart,invEnd), w1=rayViewW(exitS,invStart,invEnd);
+    float nearDepth=screenMinDepth(atlas,depth,cell,level,extent);
+    float farRay=max(w0,w1);
+    if(nearDepth>=1.0 || farRay/(1.0+farRay)<nearDepth-1.0/65535.0) {
+      freeSpace=true;
+      s=exitS+eps;
+      level=min(top,level+1);
+      continue;
+    }
+    if(level>0) { level--; continue; }
+    float surface=nearDepth/max(1.0-nearDepth,1e-7);
+    float g0=w0-surface, g1=w1-surface;
+    float depthError=1.5*(1.0+surface)*(1.0+surface)/65535.0;
+    if(g0<-max(0.01*scale,depthError)) freeSpace=true;
+    if(freeSpace && max(g0,g1)>=0.0) {
+      // Refine a crossing in the pixel with perspective-correct depth.
+      // A large depth discontinuity is an occluded ray, not a reflection.
+      float thickness=0.12*scale+depthError;
+      if(g0>thickness) return false;
+      float hitS=s;
+      if(g0<0.0 && g1>=0.0) {
+        float lo=s,hi=exitS;
+        for(int k=0;k<6;k++){
+          float mid=0.5*(lo+hi);
+          if(rayViewW(mid,invStart,invEnd)<surface) lo=mid;
+          else hi=mid;
+        }
+        hitS=hi;
+      }
+      hitUv=(p0+dp*hitS)/vec2(extent);
+      float worldFraction=hitS*a.w/mix(b.w,a.w,hitS);
+      hitTravel=mix(startT,endT,worldFraction);
+      return true;
+    }
+    if(g1<-max(0.01*scale,depthError)) freeSpace=true;
+    s=exitS+eps;
+    if(freeSpace) level=min(top,level+1);
+  }
+  return false;
+}
+vec3 reflectScene(vec3 ray,float roughness,vec3 fallback){
+  int depth=int(scene.targets.y)-1, color=int(scene.probes.x)-1;
+  int atlas=int(scene.shadowOptions.y)-1;
+  if(depth<0||color<0||depth>=1024||color>=1024) return fallback;
+  if(atlas<0||atlas>=1024) return reflectSceneLinear(ray,roughness,fallback);
+  ivec2 extent=textureSize(texSamplers[nonuniformEXT(uint(depth))],0);
+  vec2 uv; float travel;
+  if(!traceScreenHiZ(ray,depth,atlas,extent,uv,travel)) return fallback;
+  vec2 edge=min(uv,1.0-uv);
+  float margin=min(edge.x,edge.y);
+  vec4 clip=pc.vp*vec4(vWorldPos+ray*travel*max(scene.params.x,0.0001),1.0);
+  float lod=clamp(log2(max(1.0,float(extent.x)*roughness*roughness*travel*scene.params.x/max(clip.w,0.001))),0.0,7.0);
+  vec3 compressed=textureLod(texSamplers[nonuniformEXT(uint(color))],uv,lod).rgb;
+  float weight=smoothstep(0.0,0.04,margin)*(1.0-smoothstep(0.22,0.44,roughness));
+  return mix(fallback,compressed/max(1.0-compressed,vec3(0.01)),weight);
 }
 // Integral of sin(theta) * cos(theta - normalAngle) over one side
 // of a view-aligned slice. The horizon is measured from the view ray.
@@ -641,6 +1112,32 @@ vec4 screenLight(vec3 N, vec3 V, bool bounce) {
   float bias = max(0.007*radius,0.8*(1.0+depth)*(1.0+depth)/65535.0);
   float visibility = 0.0;
   float full = 0.0;
+  float horizonOcclusion = 0.0;
+  float horizonFull = 0.0;
+  int aoMethod=int(scene.shadowOptions.z);
+  float sampleOcclusion=0.0;
+  // SSAO samples a disk in the projected hemisphere and sums
+  // distance/cosine-weighted occluders independently of their order.
+  if(aoMethod==0 && scene.targets.z>0.0) {
+    for(int i=0;i<16;i++){
+      float radial=(float(i/4)+1.0)/4.0;
+      float phi=2.0*PI*float(i%4)/4.0+float(i/4)*0.63;
+      vec2 axis=vec2(cos(phi),sin(phi));
+      vec3 stepRay=dx*axis.x+dy*axis.y;
+      float span=clamp(radius/(depth*length(stepRay)),2.0,96.0);
+      vec2 delta=round(axis*(1.0+(span-1.0)*radial*radial));
+      vec2 uv=(gl_FragCoord.xy+delta)*invSize;
+      if(any(lessThan(uv,vec2(0)))||any(greaterThanEqual(uv,vec2(1)))) continue;
+      float z=viewDistance(id,uv,size);
+      if(z<=0.0||abs(z-depth)>radius) continue;
+      vec3 offset=(z-depth)*ray+z*(dx*delta.x+dy*delta.y);
+      float len=length(offset);
+      if(len<=bias||len>=radius) continue;
+      sampleOcclusion+=max(0.0,(dot(N,offset)-bias)/len)*(1.0-len/radius);
+    }
+    sampleOcclusion=clamp(sampleOcclusion/8.0,0.0,1.0);
+    if(!gather) return vec4(0,0,0,clamp(1.0-scene.targets.z*sampleOcclusion,0.0,1.0));
+  }
   vec3 incoming = vec3(0);
   const int slices = 3;
   for(int s=0; s<slices; ++s) {
@@ -681,10 +1178,17 @@ vec4 screenLight(vec3 N, vec3 V, bool bounce) {
         horizon = theta;
       }
       visibility += weight*sliceIntegral(horizon,angle);
+      // HBAO integrates the sine elevation between the tangent and
+      // highest occluder. GTAO uses the cosine-weighted slice integral.
+      float tangentH=PI*0.5+angle;
+      horizonOcclusion+=weight*max(0.0,cos(horizon)-cos(tangentH));
+      horizonFull+=weight*(1.0-cos(tangentH));
     }
   }
   float norm = 1.0/max(full,1e-4);
-  float ao = clamp(1.0-scene.targets.z*(1.0-visibility*norm),0.0,1.0);
+  float obscurance=aoMethod==0 ? sampleOcclusion :
+       (aoMethod==1 ? horizonOcclusion/max(horizonFull,1e-4) : 1.0-visibility*norm);
+  float ao = clamp(1.0-scene.targets.z*obscurance,0.0,1.0);
   return vec4(incoming*norm*scene.probes.y,ao);
 }
 vec3 glowRadiance(){
@@ -696,7 +1200,74 @@ vec3 glowRadiance(){
                + textureLod(texSamplers[nonuniformEXT(uint(id))],uv,5.0).b*0.20 ;
   return vec3(energy*scene.targets.w) ;
 }
+// Base-color virtual textures reuse the ordinary material's tail ID on the
+// CPU. Bit 23 selects the page-table descriptor instead. Row zero stores
+// atlas/tail IDs and geometry, so no additional material ABI is required.
+vec4 virtualBaseLevel(uint table, uint atlas, uint tail, int baseGrid, int tailMip, int side, vec2 uv, int level){
+  int grid = baseGrid, offset = 0;
+  for(int l=0; l<level && l<tailMip; ++l){ offset += grid*grid; grid >>= 1; }
+  for(int l=level; l<tailMip; ++l){
+    vec2 p = uv * float(grid*128);
+    ivec2 page = min(ivec2(floor(p/128.0)), ivec2(grid-1));
+    int id = offset + page.y*grid + page.x;
+    vec4 entry = texelFetch(texSamplers[nonuniformEXT(table)], ivec2(id%baseGrid, 1+id/baseGrid), 0);
+    if(entry.a > 0.5){
+      ivec2 slot = ivec2(round(entry.rg*255.0));
+      vec2 physical = (vec2(slot*130)+1.0+p-vec2(page*128))/float(side*130);
+      return textureLod(texSamplers[nonuniformEXT(atlas)], physical, 0.0);
+    }
+    offset += grid*grid; grid >>= 1;
+  }
+  return textureLod(texSamplers[nonuniformEXT(tail)], uv, float(max(0,level-tailMip)));
+}
+vec4 virtualBaseSample(uint table, vec2 uv){
+  uvec4 ids = uvec4(round(texelFetch(texSamplers[nonuniformEXT(table)], ivec2(0,0), 0)*255.0));
+  ivec3 cfg = ivec3(round(texelFetch(texSamplers[nonuniformEXT(table)], ivec2(1,0), 0).rgb*255.0));
+  uint atlas = ids.x | (ids.y<<8u), tail = ids.z | (ids.w<<8u);
+  vec2 texel = uv * float(cfg.x*128);
+  float footprint = max(length(dFdx(texel)),length(dFdy(texel)));
+  float lod = clamp(log2(max(footprint,1.0)),0.0,float(cfg.y+7));
+  int lower = int(floor(lod)), upper = min(lower+1,cfg.y+7);
+  uv = clamp(uv,vec2(0.0),vec2(1.0));
+  // Both hardware sRGB decode and the mip blend operate in linear light.
+  return mix(virtualBaseLevel(table,atlas,tail,cfg.x,cfg.y,cfg.z,uv,lower),
+             virtualBaseLevel(table,atlas,tail,cfg.x,cfg.y,cfg.z,uv,upper),fract(lod));
+}
 void main(){
+#ifndef NY_SMALL_RASTER_SHADE
+  pc = pcg ;
+  if((pc.isMask & 0x10000000) != 0){
+    // The model matrix is vertex-only. Read the actual material words from
+    // the SSBO instead of copying the complete per-part record.
+    pc.isMask = pcg.isMask & ~0x10000000 ;
+    pc.isUnlit = int(parts[vPartIdx].m[1]) ;
+    pc.baseColor = parts[vPartIdx].m[2] ;
+    pc.material = parts[vPartIdx].m[3] ;
+    pc.bsdf4Packed = parts[vPartIdx].m[6] ;
+    pc.bsdf5Packed = parts[vPartIdx].m[7] ;
+    pc.emissivePacked = parts[vPartIdx].m[11] ;
+    pc.emissiveTexIndex = parts[vPartIdx].m[12] ;
+    pc.baseTexIndex = parts[vPartIdx].m[13] ;
+    pc.alphaPacked = parts[vPartIdx].m[14] ;
+    pc.occlusionTexIndex = parts[vPartIdx].m[15] ;
+    pc.bsdf0Packed = parts[vPartIdx].m[16] ;
+    pc.bsdf1Packed = parts[vPartIdx].m[17] ;
+    pc.bsdf2Packed = parts[vPartIdx].m[18] ;
+    pc.bsdf3Packed = parts[vPartIdx].m[19] ;
+    pc.baseUvXf0 = parts[vPartIdx].m[20] ;
+    pc.baseUvXf1 = parts[vPartIdx].m[21] ;
+    pc.normalUvXf0 = parts[vPartIdx].m[22] ;
+    pc.normalUvXf1 = parts[vPartIdx].m[23] ;
+    pc.mrUvXf0 = parts[vPartIdx].m[24] ;
+    pc.mrUvXf1 = parts[vPartIdx].m[25] ;
+    pc.occlusionUvXf0 = parts[vPartIdx].m[26] ;
+    pc.occlusionUvXf1 = parts[vPartIdx].m[27] ;
+    pc.emissiveUvXf0 = parts[vPartIdx].m[28] ;
+    pc.emissiveUvXf1 = parts[vPartIdx].m[29] ;
+    pc.normalTexIndex = parts[vPartIdx].m[30] ;
+    pc.mrTexIndex = parts[vPartIdx].m[31] ;
+  }
+#endif
   bool vertexColorPrimary = (pc.baseTexIndex & 0x40000000u) != 0u ;
   bool vertexColorMultiply = (pc.baseTexIndex & 0x10000000u) != 0u ;
   bool specGlossWorkflow = (pc.baseTexIndex & 0x20000000u) != 0u ;
@@ -704,6 +1275,10 @@ void main(){
   bool vertexPackedMaterial = (pc.baseTexIndex & 0x08000000u) != 0u ;
   bool baseTextureLinear = (pc.baseTexIndex & 0x02000000u) != 0u ;
   vec4 baseTint = ((vertexColorPrimary || vertexColorMultiply) ? vColor : vec4(1.0)) * unpackColor(pc.baseColor) ;
+  if(vertexPackedMaterial){
+    uvec2 hi=uvec2(round(vColor.ba*255.0));
+    baseTint *= unpackColor((vTexIndex>>16u) | (hi.x<<16u) | (hi.y<<24u));
+  }
   uint baseIndex = pc.baseTexIndex ;
   if((baseIndex & 0x80000000u) != 0u){
     // UI/font batches carry atlas pages per vertex; glTF meshes with no
@@ -716,7 +1291,22 @@ void main(){
 
   vec4 tex = vec4(1.0) ;
   vec2 baseUV = baseUv() ;
-  if(!vertexColorPrimary && baseIndex < 1024u){ tex = texture(texSamplers[nonuniformEXT(baseIndex)], baseUV) ; }
+  bool atlasBase=(pc.baseUvXf1 & 0xc0000000u)==0xc0000000u;
+  bool constantBase=(pc.baseUvXf1 & 0xc0000000u)==0x80000000u;
+  if(!vertexColorPrimary && baseIndex < 1024u){
+    if(atlasBase){
+      vec4 rect=vec4(pc.baseUvXf0&65535u,pc.baseUvXf0>>16u,pc.baseUvXf1&16383u,(pc.baseUvXf1>>14u)&16383u);
+      baseUV=baseAtlasUv(baseUV,rect,baseIndex);
+    }else if(vertexPackedMaterial && vTangent.z>0.0){
+      baseUV=baseAtlasUv(baseUV,vTangent,baseIndex);
+    }
+    tex = (pc.baseTexIndex & 0x00800000u) != 0u ? virtualBaseSample(baseIndex,baseUV) :
+          texture(texSamplers[nonuniformEXT(baseIndex)], baseUV);
+  }
+  else if(!vertexColorPrimary && constantBase){
+    tex = unpackColor(pc.baseUvXf0);
+    tex.rgb = srgbToLinear(tex.rgb);
+  }
   if((pc.baseTexIndex & 0x01000000u) != 0u){
     if((vTexIndex & 0x60000000u) == 0u){
       outColor = vec4(baseTint.rgb, tex.a * baseTint.a) ;
@@ -742,7 +1332,7 @@ void main(){
   bool extSheenColorMap = (pc.alphaPacked & 0x40000000u) != 0u ;
   bool extDiffuseTransmissionColor = (pc.alphaPacked & 0x80000000u) != 0u ;
 
-  bool vertexCoverageMask = alphaMode == 2u && vertexColorMultiply && baseIndex < 1024u ;
+  bool vertexCoverageMask = alphaMode == 2u && vertexColorMultiply && (baseIndex < 1024u || constantBase) ;
   float rawAlpha = tex.a * baseTint.a ;
   float alphaCoverageRaw = unpackByte(pc.bsdf5Packed, 24u) ;
   float alphaCoverage = alphaCoverageRaw <= 0.0 ? 1.0 : alphaCoverageRaw ;
@@ -754,6 +1344,19 @@ void main(){
   float baseAlpha = alphaMode == 2u ? clamp(rawAlpha, 0.0, 1.0) : 1.0 ;
   if(alphaMode == 1u){
     if(rawAlpha < alphaCutoff){ discard ; }
+#ifdef NY_VK_STIPPLE
+    // Explicit opt-in bitwise screen door for MASK materials. Prefer the
+    // existing material alpha-coverage byte; when it is unset, reuse the
+    // authored alpha cutoff as a screen coverage target (no new packed bits).
+    // BLEND/optical materials keep their original ordering and outputs.
+    float stippleCoverage = alphaCoverageRaw>0.0 ? alphaCoverage : alphaCutoff;
+    if(stippleCoverage>0.001 && stippleCoverage<0.999){
+      uvec2 pixel=uvec2(gl_FragCoord.xy)&uvec2(3u);
+      uint rank=((pixel.x&1u)<<1u)|((pixel.x^pixel.y)&1u)|
+                ((pixel.x&2u)<<1u)|((pixel.y&2u)<<2u);
+      if(rawAlpha*stippleCoverage*16.0<=float(rank)){ discard; }
+    }
+#endif
     baseAlpha = 1.0 ;
   } else if(alphaMode == 2u){
     if(alphaCoverage < 0.999){ baseAlpha = 1.0 ; }
@@ -765,11 +1368,71 @@ void main(){
   bool backFace = mirroredFacing ? false : !gl_FrontFacing ;
   if(gltfCullMaterial && !doubleSidedMaterial && !gl_FrontFacing){ discard ; }
 
-  int geometryPass = (pc.isMask >> 8) & 3 ;
-  if(geometryPass==3 && (alphaMode==2u || unpackByte(pc.bsdf0Packed,16u)>0.0)){discard;}
+  int geometryPass = (pc.isMask >> 8) & 7 ;
+#ifdef NY_VK_DEPTH_PEEL
+  bool scenePeel=geometryPass==0 && (uint(pc.isMask)&0x20000000u)!=0u;
+  if(scenePeel){
+    // The prior layer's exact D32 value is copied into R32_SFLOAT. Strict
+    // comparison also rejects pixels where the previous layer had no hit
+    // (far clear), and works for perspective AND orthographic projections.
+    uint slot=(uint(pc.isMask)>>16u)&0x7ffu;
+    if(slot!=0u){
+      float previous=texelFetch(texSamplers[nonuniformEXT(slot-1u)],ivec2(gl_FragCoord.xy),0).r;
+#ifdef NY_VK_REVERSE_Z
+      if(gl_FragCoord.z>=previous){discard;}
+#else
+      if(gl_FragCoord.z<=previous){discard;}
+#endif
+    }
+  }
+  if(geometryPass==0 && (uint(pc.isMask)&0x40000000u)!=0u){
+    // The first pass captured nearest clip-W/(1+clip-W) in packed RG.
+    // After depth is cleared, reject that first layer and display the
+    // closest strictly deeper layer. No dependency on D32 reversal.
+    int frontDepth=int(-scene.targets.y)-1;
+    if(scene.targets.y < -0.5 && frontDepth>=0 && frontDepth<1024){
+      ivec2 extent=textureSize(texSamplers[nonuniformEXT(uint(frontDepth))],0);
+      ivec2 pixel=ivec2(gl_FragCoord.xy);
+      if(all(greaterThanEqual(pixel,ivec2(0))) && all(lessThan(pixel,extent))){
+        float nearest=viewDepthEncoded(frontDepth,pixel,extent);
+        float current=1.0/(1.0+gl_FragCoord.w);
+        if(nearest<0.99999 && current<=nearest+3.0/65535.0){ discard; }
+      }
+    }
+  }
+#endif
+  if(geometryPass==4){
+    if(alphaMode==2u || unpackByte(pc.bsdf0Packed,16u)>0.0){discard;}
+    uint owner=(uint(pc.isMask)>>16u)&255u;
+    if(owner==0u){discard;}
+    float z=gl_FragCoord.z;
+#ifdef NY_VK_REVERSE_Z
+    z=1.0-z;
+#endif
+    uint d=uint(clamp(z,0.0,1.0)*65535.0+0.5);
+    vec3 n=getNormal();
+    if(doubleSidedMaterial&&backFace){n=-n;}
+    n/=abs(n.x)+abs(n.y)+abs(n.z);
+    vec2 oct=n.xy;
+    if(n.z<0.0){oct=(1.0-abs(oct.yx))*mix(vec2(-1),vec2(1),greaterThanEqual(oct,vec2(0)));}
+    uvec2 q=uvec2(round(clamp(oct*0.5+0.5,0.0,1.0)*15.0));
+    outColor=vec4(d>>8u,d&255u,(q.x<<4u)|q.y,owner)/255.0;
+    return;
+  }
+  if((geometryPass==3 || geometryPass>=5) && (alphaMode==2u || unpackByte(pc.bsdf0Packed,16u)>0.0)){discard;}
+  if(geometryPass==6){
+    bool perspective=any(notEqual(vec3(pc.vp[0].w,pc.vp[1].w,pc.vp[2].w),vec3(0)));
+    outColor=lpPackWord(floatBitsToUint(perspective?gl_FragCoord.w:gl_FragCoord.z));
+    return;
+  }
   if(geometryPass==1 || geometryPass==2){
     if(alphaMode == 2u || unpackByte(pc.bsdf0Packed,16u)>0.0){discard;}
     float z = geometryPass==1 ? gl_FragCoord.z : 1.0/(1.0+gl_FragCoord.w) ;
+#ifdef NY_VK_REVERSE_Z
+    // Sun shadow geometry textures use the canonical near=0,far=1 packed
+    // encoding even while the hardware D32 attachment is reverse mapped.
+    if(geometryPass==1){z=1.0-z;}
+#endif
     float energy = max3(unpackEmissive(pc.emissivePacked)) ;
     // Shared draw pipelines may blend. Keep alpha opaque in both data passes.
     uint d = uint(clamp(z,0.0,1.0)*65535.0+0.5) ;
@@ -778,12 +1441,22 @@ void main(){
     return ;
   }
   if(pc.isUnlit != 0){
+    if(geometryPass==5){outColor=vec4(0.0);return;}
     vec3 unlitRgb = vertexCoverageMask ? baseTint.rgb : tex.rgb * baseTint.rgb ;
     if(geometryPass==3){outColor=vec4(unlitRgb/(1.0+unlitRgb),1.0);return;}
     vec3 baseRgb = (vertexColorPrimary || vertexCoverageMask || baseTextureLinear) ? unlitRgb : linearToSrgb(unlitRgb) ;
+    if((pc.baseTexIndex & 0x00400000u)!=0u && scene.targets.x>0.5){
+      // Preserve the baked diffuse bounce and attenuate the prelit color
+      // only where the current dynamic orthographic map detects occlusion.
+      float visibility=sunVisibility(getNormal(),normalize(scene.sun.xyz));
+      baseRgb*=mix(0.55,1.0,visibility);
+    }
     // UI draws (images, icons, glyphs) go through this path with alpha mode
     // 0 and rely on texture alpha for blending; opaque glTF unlit materials
     // use opaque pipelines, where the written alpha is not blended.
+    #ifdef NY_VK_DEPTH_PEEL
+    if(scenePeel){outColor=vec4(baseRgb,baseAlpha);return;}
+#endif
     outColor = vec4(baseRgb, alphaMode == 0u ? clamp(rawAlpha, 0.0, 1.0) : baseAlpha) ;
     return ;
   }
@@ -794,7 +1467,7 @@ void main(){
   vec3 N = getNormal() ;
   if(backFace){ N = -N ; }
   vec3 Ngeom = N ;
-  vec3 V = normalize(pc.camPos - vWorldPos) ;
+  vec3 V = normalize(NY_CAM_POS - vWorldPos) ;
   float normalScale = decodeNormalScale7(pc.normalTexIndex) ;
 #ifndef NY_LIT_FAST
   bool clearcoatOnlyNormal = (pc.normalTexIndex & 0x80000000u) != 0u ;
@@ -817,6 +1490,10 @@ void main(){
   vec3 specularColor = unpackRgb8(pc.bsdf1Packed) ;
   float ior = 1.0 + unpackByte(pc.bsdf1Packed, 24u) * 1.5 ;
   float specularFactor = unpackByte(pc.bsdf0Packed, 0u) ;
+  if(!vertexPackedMaterial && mrWord == 0u && (pc.mrUvXf1 & 0x80000000u) != 0u){
+    roughness *= unpackByte(pc.mrUvXf0,8u);
+    metallic *= unpackByte(pc.mrUvXf0,16u);
+  }
 #ifndef NY_LIT_FAST
   if(mrWord != 0u && (mrWord - 1u) < 1024u){
     vec2 mrUV = applyUvXf(((mrPacked & 0x8000u) != 0u) ? vUV2 : vUV, pc.mrUvXf0, pc.mrUvXf1) ;
@@ -872,6 +1549,9 @@ void main(){
   bool hasOccTexture = (pc.occlusionTexIndex & 0x80000000u) == 0u && occIndex < 1024u ;
   bool occSlotIsAo = !extSpecularMap && !extSheenColorMap && !extClearcoatMap && !extThicknessMap && !extIridescenceMap ;
   float ao = 1.0 ;
+  if(!hasOccTexture && occSlotIsAo && (pc.occlusionUvXf1 & 0x80000000u) != 0u){
+    ao = mix(1.0,unpackByte(pc.occlusionUvXf0,0u),occStrength);
+  }
 #ifndef NY_LIT_FAST
   // Extension textures that share the occlusion / emissive / ext2 slots.
   if(hasOccTexture){
@@ -1034,6 +1714,23 @@ void main(){
   }
 #endif
 
+  // The light prepass factors only the isotropic opaque BRDF. Its compact
+  // G-buffer deliberately rejects very smooth or poorly representable
+  // surfaces; all material extensions continue through full PBR.
+  bool lpEligible=alphaMode!=2u && s.transmission==0.0 && s.diffuseTransmission==0.0 &&
+      s.clearcoat==0.0 && s.iridescence==0.0 && s.anisotropy==0.0 &&
+      max3(s.sheenColor)==0.0 && effRoughness>=0.25;
+  uint lpWord=0u;
+  if(lpEligible && (geometryPass==5 || scene.lightPrepass.x!=0u)){
+    lpWord=lpSurfaceWord(s.N,effRoughness);
+    lpEligible=abs(lpRoughness(lpWord)-effRoughness)<0.00015 &&
+        dot(lpNormal(lpWord),s.N)>0.999999;
+  }
+  if(geometryPass==5){
+    outColor=lpEligible?lpPackWord(lpWord):vec4(0.0);
+    return;
+  }
+
   // ------------------------------------------------------------ punctual
   vec3 Lo = vec3(0.0) ;
   int debugView = geometryPass==0 ? int(scene.params.w) : 0 ;
@@ -1044,16 +1741,86 @@ void main(){
   if(debugView==4){outColor=vec4(linearToSrgb(screen.rgb/(1.0+screen.rgb)),1.0);return;}
   if(debugView==3){outColor=vec4(vec3(ao),1.0);return;}
   bool customSun = scene.sun.w >= 0.0 && dot(scene.sun.xyz,scene.sun.xyz)>0.5 ;
+  bool lpUsed=false;
+  if(geometryPass==0 && lpEligible && !customSun && scene.targets.x<=0.5 &&
+     scene.shadowAtlas.x<=0.5 && (scene.forwardInfo.w&2u)==0u &&
+     all(greaterThan(scene.lightPrepass.xyz,uvec3(0u))) &&
+     all(equal(NY_CAM_POS,scene.lightPrepassCamera.xyz)) && pc.vp==scene.lightPrepassVP){
+    uint normalSlot=scene.lightPrepass.y-1u, depthSlot=scene.lightPrepass.z-1u;
+    uint lightSlot=scene.lightPrepass.x-1u;
+    ivec2 pixel=ivec2(gl_FragCoord.xy);
+    ivec2 extent=textureSize(texSamplers[nonuniformEXT(normalSlot)],0);
+    bool perspective=any(notEqual(vec3(pc.vp[0].w,pc.vp[1].w,pc.vp[2].w),vec3(0)));
+    if(all(greaterThanEqual(pixel,ivec2(0))) && all(lessThan(pixel,extent)) &&
+       lpUnpackWord(texelFetch(texSamplers[nonuniformEXT(normalSlot)],pixel,0))==lpWord &&
+       lpUnpackWord(texelFetch(texSamplers[nonuniformEXT(depthSlot)],pixel,0))==
+          floatBitsToUint(perspective?gl_FragCoord.w:gl_FragCoord.z)){
+      vec4 a=texelFetch(texSamplers[nonuniformEXT(lightSlot)],pixel,0);
+      if(a.x>=0.0){
+        vec4 b=texelFetch(texSamplers[nonuniformEXT(lightSlot)],pixel+ivec2(0,extent.y),0);
+        vec4 c=texelFetch(texSamplers[nonuniformEXT(lightSlot)],pixel+ivec2(0,2*extent.y),0);
+        vec3 A=a.xyz,B=vec3(a.w,b.xy),C=vec3(b.zw,c.x),D=c.yzw;
+        Lo=(s.diffuseColor/PI)*((vec3(1.0)-s.dielectricF0*s.specularWeight)*A+
+            (1.0-s.dielectricF90*s.specularWeight)*B)+
+            s.energyComp*(s.F0*C+s.F90*D);
+        lpUsed=true;
+      }
+    }
+  }
+  if(geometryPass==0 && scene.lightPrepass.w!=0u){
+    outColor=lpUsed?vec4(0,1,0,1):vec4(1,0,1,1);
+    return;
+  }
+  if(!lpUsed){
   bool anyLight = customSun ;
   if(customSun){
     vec3 L = normalize(scene.sun.xyz) ;
     Lo += evalPunctual(s,L,scene.sunColor.rgb*scene.sun.w)*sunVisibility(Ngeom,L) ;
   }
 #ifndef NY_FAST_ENV_ONLY
-  for(int li = 0 ; li < 8 ; li++){
-    vec4 lPosType = scene.lightPosType[li] ;
-    vec4 lColRange = scene.lightColorRange[li] ;
-    vec4 lDirOuter = scene.lightDirOuter[li] ;
+  uint forwardMode = scene.forwardInfo.y ;
+  bool clustered = forwardMode == 1u ;
+  int lightCount = forwardMode == 0u ? 8 : int(scene.forwardInfo.x) ;
+  uvec4 lightMask = uvec4(0u) ;
+  int maskWord = 0 ;
+  if(clustered){
+    lightMask = scene.forwardGlobal ;
+    if((scene.forwardInfo.w & 1u) != 0u &&
+       all(greaterThanEqual(vWorldPos,scene.forwardMin.xyz)) &&
+       all(lessThanEqual(vWorldPos,scene.forwardMax.xyz))){
+      vec3 local = (vWorldPos-scene.forwardMin.xyz)/(scene.forwardMax.xyz-scene.forwardMin.xyz) ;
+      ivec3 cell = clamp(ivec3(local*8.0),ivec3(0),ivec3(7)) ;
+      lightMask |= scene.forwardCells[cell.x+8*(cell.y+8*cell.z)] ;
+    }
+    // A nonzero light elsewhere in the scene must still suppress the default key.
+    anyLight = anyLight || scene.forwardInfo.z != 0u ;
+  }
+  // Diagnostic reports actual GPU shader loop candidates, before attenuation.
+  if((scene.forwardInfo.w & 2u) != 0u && geometryPass == 0){
+    ivec4 counts = bitCount(lightMask) ;
+    int candidates = clustered ? counts.x+counts.y+counts.z+counts.w : lightCount ;
+    outColor = vec4(float(candidates)/128.0,0.0,1.0,1.0) ;
+    return ;
+  }
+  for(int iteration = 0 ; iteration < lightCount ; iteration++){
+    int li = iteration ;
+    if(clustered){
+      while(maskWord < 4 && lightMask[maskWord] == 0u){maskWord++;}
+      if(maskWord == 4){break;}
+      li = 32*maskWord + findLSB(lightMask[maskWord]) ;
+      lightMask[maskWord] &= lightMask[maskWord]-1u ;
+    }
+    vec4 lPosType, lColRange, lDirOuter ;
+    if(li < 8){
+      lPosType = scene.lightPosType[li] ;
+      lColRange = scene.lightColorRange[li] ;
+      lDirOuter = scene.lightDirOuter[li] ;
+    }else{
+      int extra = 3*(li-8) ;
+      lPosType = scene.forwardExtra[extra] ;
+      lColRange = scene.forwardExtra[extra+1] ;
+      lDirOuter = scene.forwardExtra[extra+2] ;
+    }
     if(dot(lColRange.rgb, lColRange.rgb) < 1e-8){ continue ; }
     anyLight = true ;
     float lType = lPosType.w ;
@@ -1087,6 +1854,7 @@ void main(){
   if(!anyLight){
     Lo += evalPunctual(s, normalize(DEFAULT_KEY_DIR), DEFAULT_KEY_COLOR) * sunVisibility(Ngeom,normalize(DEFAULT_KEY_DIR)) ;
   }
+  }
 
   // ------------------------------------------------------------ image based
   vec3 irradiance = sampleEnvDiffuse(N) ;
@@ -1104,17 +1872,23 @@ void main(){
   // scene radiance below is a direct view of the background.
   vec3 incoming = sampleEnvSpec(R,effRoughness) ;
   if(scene.sunColor.w>0.5){incoming *= 1.0 - 0.38*smoothstep(0.0,0.35,-R.y);}
-  if(geometryPass==0 && scene.probes.z>0.5 && max3(FssEss)>0.04 && effRoughness<0.44){
-    vec4 traced = traceVoxelReflection(vWorldPos,R,N);
+  if(geometryPass==0 && (scene.probes.z>0.5 || scene.voxelAtlas.w>0.5) && max3(FssEss)>0.04 && effRoughness<0.44){
+    vec3 voxelRay = scene.voxelAtlas.w>0.5 ? projectedReflection(vWorldPos,N,R) : R;
+    vec4 traced = traceVoxelReflection(vWorldPos,voxelRay,N);
     if(traced.a>0.0){
-      incoming = mix(incoming,traced.rgb,1.0-smoothstep(0.18,0.44,effRoughness));
-    }else{
+      incoming = mix(incoming,traced.rgb,traced.a*(1.0-smoothstep(0.18,0.44,effRoughness)));
+    }
+    // A selected static subset deliberately excludes animated, masked and
+    // optical geometry. Visible raster depth/color is authoritative in this
+    // mixed case; SSR blends over the captured static radiance where valid.
+    if(scene.probes.z>0.5 && (traced.a<=0.0 || scene.voxelAtlas.z<0.0)){
       incoming = reflectScene(R,effRoughness,incoming);
     }
   }
   vec3 specIbl = incoming * FssEss * s.energyComp * ao ;
   vec3 bakedIndirect = geometryPass==0 ? sampleVoxelIrradiance(vWorldPos) : vec3(0.0) ;
-  vec3 diffuseBrdf = (irradiance * ao + screen.rgb + bakedIndirect) * s.diffuseColor ;
+  vec3 surfelIndirect = geometryPass==0 ? sampleGibsIrradiance(Ngeom) : vec3(0.0);
+  vec3 diffuseBrdf = (irradiance * ao + screen.rgb + bakedIndirect + surfelIndirect) * s.diffuseColor ;
   vec3 base = diffuseBrdf ;
 #ifndef NY_LIT_FAST
   if(s.diffuseTransmission > 0.0){
@@ -1165,8 +1939,9 @@ void main(){
   // ------------------------------------------------------------ emissive
   vec3 emissive = unpackEmissive(pc.emissivePacked) ;
   bool emissiveSlotShared = extSpecularColorMap || extDiffuseTransmissionColor || extTransmissionMap || extDiffuseTransmissionMap ;
-  if(emissiveIndex < 1024u && !emissiveSlotShared){
-    vec3 eTex = texture(texSamplers[nonuniformEXT(emissiveIndex)], emissiveUV).rgb ;
+  bool constantEmission=(pc.emissiveUvXf1 & 0x80000000u) != 0u;
+  if((emissiveIndex < 1024u || constantEmission) && !emissiveSlotShared){
+    vec3 eTex = constantEmission ? srgbToLinear(unpackRgb8(pc.emissiveUvXf0)) : texture(texSamplers[nonuniformEXT(emissiveIndex)], emissiveUV).rgb ;
     // Kept from the original contract: a zero packed factor with a bound
     // emissive texture emits the texture as is.
     emissive = dot(emissive, emissive) <= 1e-12 ? eTex : eTex * emissive ;
@@ -1177,5 +1952,19 @@ void main(){
     outColor = vec4(color/(1.0+color),1.0) ;
     return ;
   }
-  outColor = vec4(linearToSrgb(displayTransform(color+glowRadiance())), baseAlpha) ;
+  vec3 radiance=color+glowRadiance();
+#ifdef NY_VK_FOG_FAR
+  // Finite fog far clamp: beyond the configured world distance the lit
+  // surface reaches the fog color exactly. Geometry depth, emissive capture,
+  // screen-space view-depth and UI/unlit paths keep their original encoding.
+  float viewDistance=length(vWorldPos-NY_CAM_POS);
+  float fogNear=NY_VK_FOG_FAR*NY_VK_FOG_NEAR_FRACTION;
+  float fogT=clamp((min(viewDistance,NY_VK_FOG_FAR)-fogNear)/
+      max(0.001,NY_VK_FOG_FAR-fogNear),0.0,1.0);
+  radiance=mix(radiance,NY_VK_FOG_COLOR,fogT);
+#endif
+  outColor = vec4(linearToSrgb(displayTransform(radiance)), baseAlpha) ;
 }
+#ifdef NY_SMALL_RASTER_SHADE
+#include "rastertail.glsl"
+#endif

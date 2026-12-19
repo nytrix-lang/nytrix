@@ -9,9 +9,9 @@ shape gui_button_style {
   expect_stdout "button styles passed"
   source ny <<'NY'
 use core
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
-use core.os.ui.window.consts
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.window.consts
 mut style = {"active": {"background": [1.0, 0.0, 0.0, 1.0]}, "hovered": {"background": [0.0, 1.0, 0.0, 1.0]}, "pressed": {"background": [0.0, 0.0, 1.0, 1.0]}, "disabled": {"background": [1.0, 1.0, 0.0, 1.0]}}
 fn style_for_state(any state) any { style.get(to_str(state), dict(0)) }
 mut rect = []

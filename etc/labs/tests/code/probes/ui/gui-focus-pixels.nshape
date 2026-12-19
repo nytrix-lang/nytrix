@@ -7,10 +7,10 @@ shape gui_focus_pixels {
   expect_message "FOCUS-PIXELS-OK"
   source ny <<'NY'
 use core
-use core.math (pow,min)
-use core.os.ui.theme as appearance
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
+use core.math (pow,min,max)
+use core.os.render.viewer.toolkit.theme as appearance
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
 
 fn linear(f64 c) f64 {
    c<=0.04045 ? c/12.92 : pow((c+0.055)/1.055,2.4)
@@ -38,7 +38,7 @@ fn contrast(f64 fg,f64 bg) f64 {
 }
 
 @effects(all)
-fn check(bool selected) f64 {
+fn check(bool selected,str control="row") f64 {
    gui.prepare_input(0,320.0,180.0)
    gfx.begin_frame_clear([0.0,0.0,0.0,1.0])
    gfx.set_ortho_2d(0.0,320.0,180.0,0.0)
@@ -46,33 +46,48 @@ fn check(bool selected) f64 {
    assert(gui.begin_window("w","Files",0.0,0.0,320.0,180.0,{"closable":false,"movable":false}),"visible window")
    _ = gui.selectable_file("above","",false,220.0,28.0)
    def above=gui.last_item_rect()
-   _ = gui.request_focus("w::row")
-   _ = gui.selectable_file("row","",selected,220.0,28.0)
+   _ = gui.request_focus("w::"+control)
+   if control=="button" { _ = gui.button("button","Action",220.0,28.0) }
+   elif control=="small" { _ = gui.small_button("small","Action",220.0,28.0) }
+   elif control=="icon" { _ = gui.icon_button("icon",-1,"Action",220.0,28.0,selected) }
+   elif control=="combo" { _ = gui.combo_box("combo","",["First","Second"],0,220.0) }
+   elif control=="text" { _ = gui.input_text("text","","", "",220.0) }
+   elif control=="number" { _ = gui.drag_float("number","",0.15,0.01,-1.0,1.0,2,220.0) }
+   else { _ = gui.selectable_file("row","",selected,220.0,28.0) }
    def r=gui.last_item_rect()
    gui.end_window()
    gui.end_frame()
    gfx.end_frame()
    def fb=gfx.read_framebuffer()
    def ptr pixels=__ffi_untag_ptr(fb.get("data",0))
-   def x=int(r[0])+120
+   def x=int(r[0])+180
    def y=int(r[1])
    def base=gui.theme_color("window")
    def inside=over(pixels,(320*(y+6)+x)*4,base)
    def adjacent=over(pixels,(320*(int(above[1])+6)+x)*4,base)
-   def border=over(pixels,(320*y+x)*4,inside)
+   mut f64 result=0.0
+   for row in range(3) {
+      def border=over(pixels,(320*(y+row)+x)*4,inside)
+      result=max(result,min(contrast(light(border),light(inside)),contrast(light(border),light(adjacent))))
+   }
    free(pixels)
-   min(contrast(light(border),light(inside)),contrast(light(border),light(adjacent)))
+   result
 }
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(320,180,"focus"),"framebuffer")
 gui.reset_state()
 gui.set_enabled(true)
 gui.set_headless_input(true)
-for name in appearance.names {
+for name in appearance.names() {
    assert(gui.set_theme(name),"switch")
    def normal,selected=check(false),check(true)
    print(name,normal,selected)
    assert(normal>=3.0 && selected>=3.0,"file focus contrast against row and neighbour")
+   for control in ["button","small","icon","combo","text","number"] {
+      def ratio=check(false,control)
+      assert(ratio>=3.0,name+" "+control+" focus contrast: "+to_str(ratio))
+   }
+   assert(check(true,"icon")>=3.0,name+" selected icon focus contrast")
 }
 assert(gui.reset_theme(),"reset")
 def surface=gui.theme_color("surface")

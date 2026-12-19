@@ -1,0 +1,76 @@
+shape engine_mis {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "MIS-OK"
+  source ny <<'NY'
+use core
+use core.math.physics.bvh as tri
+use core.os.render.viewer.lighting.sampling as lights
+use core.os.render.viewer.trace.buckets as bucket
+
+def pi=3.141592653589793
+def materials=[[2.0,3.0,4.0]]
+def id=lights.owner(0,0)
+def tree=tri.create(1)
+assert(tri.add(tree,-1.0,-1.0,1.0,1.0,-1.0,1.0,0.0,1.0,1.0,id),"emitter triangle")
+assert(tri.build(tree,false),"emitter BVH")
+def table=lights.create(tree,materials)
+assert(table && lights.emitter_count(table)==1,"one emissive triangle")
+def record=lights.find_face(table,tri.face(tree,0))
+assert(record>=2 && lights.emission(table,record,1)==3.0,"emission survives BVH reorder")
+assert(abs(lights.solid_pdf(table,record,1.0,1.0)-0.5)<1e-10,"area to solid angle PDF")
+assert(abs(lights.solid_pdf(table,record,4.0,0.5)-4.0)<1e-10,"distance squared and emitter cosine Jacobian")
+def out=zalloc(24)
+;; Barycentric (1/4,1/4,1/2) is the centre of the base projection.
+assert(lights.sample(table,tree,out,0.0,0.0,0.0,0.0,0.0,1.0,0.3,0.5625,2.0/3.0,false),"sample visible emitter")
+assert(abs(tri.read_f(out,0)-4.0/pi)<1e-8,"exact G factor divided by area PDF")
+assert(lights.sample(table,tree,out,0.0,0.0,0.0,0.0,0.0,1.0,0.3,0.5625,2.0/3.0,true),"MIS direct sample")
+assert(abs(tri.read_f(out,0)-2.0/(0.5*pi+1.0))<1e-8,"balance heuristic shares solid-angle measure")
+assert(!lights.sample(table,tree,out,0.0,0.0,0.0,0.0,0.0,-1.0,0.3,0.5625,2.0/3.0,true),"receiver backface rejects light")
+lights.release(table) tri.destroy(tree)
+
+def blocked=tri.create(2)
+assert(tri.add(blocked,-1.0,-1.0,1.0,1.0,-1.0,1.0,0.0,1.0,1.0,id),"emitter")
+assert(tri.add(blocked,-1.0,-1.0,0.5,1.0,-1.0,0.5,0.0,1.0,0.5,0xffffff),"blocker")
+assert(tri.build(blocked,false),"occluded scene")
+def hidden=lights.create(blocked,materials)
+assert(lights.emitter_count(hidden)==1 && !lights.sample(hidden,blocked,out,0.0,0.0,0.0,0.0,0.0,1.0,0.3,0.5625,2.0/3.0,true),"direct shadow ray rejects blocker")
+lights.release(hidden) tri.destroy(blocked) free(out)
+
+;; Render a genuinely emissive surface through the existing Bucket path.
+def surface=tri.create(1)
+assert(tri.add(surface,-2.0,-2.0,0.5,2.0,-2.0,0.5,0.0,2.0,0.5,id) && tri.build(surface,false),"camera-visible emission")
+def matrix=[4,4,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
+def job=bucket.create(surface,matrix,3,3,4,2,2,0,0,false,materials)
+assert(job,"progressive light job")
+while bucket.next(job) {}
+def rgb=bucket.linear(job)
+assert(abs(tri.read_f(rgb,16)-2.0)<1e-8 && abs(tri.read_f(rgb,17)-3.0)<1e-8 && abs(tri.read_f(rgb,18)-4.0)<1e-8,"camera emission is unweighted HDR")
+assert(bucket.retarget(job,surface,matrix,true,[[0.0,0.0,0.0]]),"material edit rebuilds sampling distribution")
+while bucket.next(job) {}
+assert(tri.read_f(rgb,16)==0.0 && tri.read_f(rgb,17)==0.0 && tri.read_f(rgb,18)==0.0,"old emission removed with invalidated history")
+bucket.release(job) tri.destroy(surface)
+
+;; Compare the two-technique estimate to light-only sampling at a diffuse
+;; receiver. The identical dark-emitter run cancels sky and sun terms.
+def pair=tri.create(3)
+assert(tri.add(pair,-4.0,-4.0,0.5,4.0,-4.0,0.5,0.0,4.0,0.5,0xffffff),"white receiver")
+assert(tri.add(pair,-1.0,-1.0,-0.5,1.0,-1.0,-0.5,1.0,1.0,-0.5,id),"first area light")
+assert(tri.add(pair,-1.0,-1.0,-0.5,1.0,1.0,-0.5,-1.0,1.0,-0.5,id),"second area light")
+assert(tri.build(pair,false),"two-technique scene")
+def direct=bucket.create(pair,matrix,1,1,4,2,4096,6,0,false,materials)
+def combined=bucket.create(pair,matrix,1,1,4,2,4096,0,1,false,materials)
+def dark=bucket.create(pair,matrix,1,1,4,2,4096,0,1,false,[[0.0,0.0,0.0]])
+while bucket.next(direct) {}
+while bucket.next(combined) {}
+while bucket.next(dark) {}
+def f64 reference=tri.read_f(bucket.linear(direct),0)
+def f64 estimate=tri.read_f(bucket.linear(combined),0)-tri.read_f(bucket.linear(dark),0)
+assert(reference>0.1 && abs(estimate-reference)<0.06*reference,"MIS converges to the light-only integral: "+to_str(reference)+" vs "+to_str(estimate))
+bucket.release(direct) bucket.release(combined) bucket.release(dark) tri.destroy(pair)
+print("MIS-OK")
+NY
+}

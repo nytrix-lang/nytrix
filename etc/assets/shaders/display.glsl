@@ -1,4 +1,8 @@
+#ifdef NY_LIGHT_PREPASS_COMPUTE
+layout(set=0, binding=3, std140) uniform SceneBlock {
+#else
 layout(set=1, binding=0, std140) uniform SceneBlock {
+#endif
   vec4 lightPosType[8] ;
   vec4 lightColorRange[8] ;
   vec4 lightDirOuter[8] ;
@@ -8,10 +12,49 @@ layout(set=1, binding=0, std140) uniform SceneBlock {
   vec4 sun ;             // direction toward source, intensity (-1 preserves file lights)
   vec4 sunColor ;        // RGB, overcast override
   vec4 probes ;          // opaque radiance index + 1, bounce gain, SSR enabled, view radius
-  vec4 shadowOptions ;   // directional light angular diameter in degrees
+  vec4 shadowOptions ;   // sun diameter, Hi-Z SSR atlas + 1, AO method, GIBS atlas + 1
   mat4 worldToVoxel ;
-  vec4 voxelAtlas ;       // irradiance texture + 1, resolution, tiles per row, outgoing radiance texture + 1
+  vec4 voxelAtlas ;       // irradiance texture + 1, resolution, signed tiles per row (negative = mixed SSR), outgoing radiance texture + 1
+  mat4 shadowNearVP ;
+  mat4 shadowMidVP ;
+  vec4 shadowSplits ;     // split depths, blend widths
+  vec4 shadowAtlas ;      // texture + 1, original width, original height, signed mode
+  uvec4 forwardInfo ;     // count, mode (0 legacy/1 clustered/2 full), active, flags (grid/debug)
+  vec4 forwardMin ;
+  vec4 forwardMax ;
+  uvec4 forwardGlobal ;
+  vec4 forwardExtra[360] ; // 120 additional lights: position/type, color/range, direction/outer
+  uvec4 forwardCells[512] ; // 8 x 8 x 8 world-space cluster light masks
+  uvec4 lightPrepass ; // lighting atlas, normal/roughness, depth (slots + 1), flags
+  vec4 lightPrepassCamera ;
+  mat4 lightPrepassVP ;
 } scene ;
+
+// Exact byte transport through the UNORM geometry captures. Octahedral
+// normals use signed 12-bit coordinates; zero roughness marks no eligible
+// surface. The depth capture retains all 32 IEEE bits (reciprocal clip W
+// for perspective, hardware Z for orthographic projection).
+vec4 lpPackWord(uint w){
+  return vec4(w&255u,(w>>8u)&255u,(w>>16u)&255u,w>>24u)/255.0;
+}
+uint lpUnpackWord(vec4 v){
+  uvec4 b=uvec4(round(v*255.0));
+  return b.x|(b.y<<8u)|(b.z<<16u)|(b.w<<24u);
+}
+uint lpSurfaceWord(vec3 n,float r){
+  n/=abs(n.x)+abs(n.y)+abs(n.z);
+  vec2 p=n.xy;
+  if(n.z<0.0){p=(1.0-abs(p.yx))*mix(vec2(-1),vec2(1),greaterThanEqual(p,vec2(0)));}
+  uvec2 q=uvec2(ivec2(round(clamp(p,-1.0,1.0)*2047.0))+2048);
+  return q.x|(q.y<<12u)|(uint(round(clamp(r,0.0,1.0)*255.0))<<24u);
+}
+vec3 lpNormal(uint w){
+  vec2 p=(vec2(w&4095u,(w>>12u)&4095u)-2048.0)/2047.0;
+  vec3 n=vec3(p,1.0-abs(p.x)-abs(p.y));
+  if(n.z<0.0){n.xy=(1.0-abs(n.yx))*mix(vec2(-1),vec2(1),greaterThanEqual(n.xy,vec2(0)));}
+  return normalize(n);
+}
+float lpRoughness(uint w){return float(w>>24u)/255.0;}
 
 const vec3 OVERCAST_RADIANCE = vec3(0.49,0.57,0.60) ;
 vec3 linearToSrgb(vec3 c){

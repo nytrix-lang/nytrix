@@ -1,6 +1,6 @@
 use core
 use core.math.parse.3d.gltf as gltf
-use core.os.ui.render.viewer.engine.museum as museum
+use core.os.render.viewer.engine.assets.museum as museum
 
 def path = museum.park
 mut data = gltf.load_gltf_file(path)

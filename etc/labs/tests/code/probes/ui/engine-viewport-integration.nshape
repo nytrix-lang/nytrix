@@ -1,0 +1,175 @@
+shape engine_viewport_integration {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "VIEWPORT-INTEGRATION-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.runtime as runtime
+use core.os.render.viewer.engine.state
+use core.os.render.viewer.engine.editor.viewport as tools
+use core.os.render.viewer.engine.editor.inspect.passes as passes
+use core.os.render.viewer.scene.identity as scenes
+use core.os.render.viewer.engine.shell as shell
+use core.os.render.viewer.geometry.matrix as mat
+
+runtime.exec_cmd("viewport reset")
+runtime.exec_cmd("viewport grid off")
+runtime.exec_cmd("viewport bounds off")
+assert(!_gizmo_ruler && !_viewport_bounds && _viewport_axes && _viewport_transform,"independent visibility")
+_scene_selected=true
+runtime.exec_cmd("viewport helpers off")
+assert(!_viewport_helpers && _scene_selected && _viewport_transform,"hide helpers without deselecting")
+runtime.exec_cmd("viewport helpers on")
+assert(_viewport_helpers && !_gizmo_ruler && !_viewport_bounds,"master preserves individual preferences")
+runtime.exec_cmd("viewport axes")
+assert(!_viewport_axes,"toggle axis")
+runtime.exec_cmd("viewport reset")
+assert(_viewport_helpers && _viewport_axes && _gizmo_ruler && _viewport_bounds && _viewport_transform && _viewport_orientation,"reset helper defaults")
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,700,"Viewport integration"),"mock")
+gui.set_headless_input(true)
+gui.set_dense(true)
+runtime.exec_cmd("pass scene_color")
+assert(passes.active() && passes.selected_id()=="scene_color","request render target")
+runtime.exec_cmd("pass unknown_target")
+assert(passes.selected_id()=="scene_color","reject unknown target")
+runtime.exec_cmd("pass normal")
+assert(!passes.active(),"restore normal shading")
+runtime.exec_cmd("pass view_depth")
+runtime.exec_cmd("shading lit")
+assert(!passes.active(),"shading clears inspection")
+;; The former corner toolbar is deliberately gone. Test the actual Studio
+;; bar with both direct and combined menu headers at three scales.
+scenes.bind({"gltf_data":{},"parts":[],"physics":{}})
+show_scene=true
+_gui_show_editor=true
+_gui_visible=true
+fn toolbar(f64 w,f64 z) list {
+   _win_w=w
+   _win_h=800.0
+   gui.set_scale(z)
+   gui.prepare_input(0,w,800.0)
+   gui.begin_frame(0,0,w,800.0)
+   runtime._studio_bar(runtime._studio_bar_height(z))
+   gui.end_frame()
+   for win in gui.accessibility_tree()["children"] {
+      if win.get("id","")=="window:studio_bar" { return win.get("children",[]) }
+   }
+   []
+}
+fn has(list nodes,str id) bool {
+   for node in nodes { if node.get("id","")=="studio_bar::"+id { return true } }
+   false
+}
+for z in [0.85,1.25,2.0] {
+   def wide=toolbar(1200.0*z,z)
+   for id in ["compact_view#menu","viewport_transform_menu#menu","viewport_gizmos#menu","viewport_snap_menu#menu","studio_shading"] {
+      assert(has(wide,id),"toolbar control "+id)
+   }
+   assert(!has(wide,"viewport_view#menu") && !has(wide,"viewport_inspect#menu") && !has(wide,"studio_lens"),"no duplicate View, Inspect or camera selector")
+   assert(!gui.window_visible("studio_viewport_tools"),"no floating toolbar")
+   mut top=-1.0
+   for node in wide {
+      def r=node.get("bounds",[])
+      if r.len==4 {
+         if top<0.0 { top=float(r[1]) }
+         assert(abs(float(r[1])-top)<=1.0 && float(r[1])+float(r[3])<=runtime._studio_bar_height(z)+1.0,"all toolbar controls share one row")
+      }
+   }
+   def narrow=toolbar(240.0*z,z)
+   assert(has(narrow,"compact_all#menu") && has(narrow,"studio_shading"),"narrow bar retains global fallback and real pass selector")
+   for node in narrow {
+      def r=node.get("bounds",[])
+      assert(r.len==4 && float(r[0])+float(r[2])<=240.0*z+1.0,"narrow toolbar fits")
+   }
+}
+;; Drive the actual runtime-owned View menu. A saved camera named "2"
+;; must not intercept slot 2 (the removed combo selected by exact index).
+def m1=[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,2.0,3.0,10.0,1.0]
+def m2=[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,-2.0,3.0,10.0,1.0]
+def lens={"type":"perspective","yfov":0.8,"znear":0.2,"zfar":80.0}
+def views=[{"node_idx":0,"camera_idx":0,"camera":lens,"name":"2","world_matrix":m1},
+   {"node_idx":1,"camera_idx":0,"camera":lens,"name":"Other","world_matrix":m2}]
+def scene={"gltf_data":{"gltf":{"nodes":[{"name":"2","camera":0},{"name":"Other","camera":0}],"cameras":[lens]}},
+   "parts":[],"fit_scale":1.0,"physics":{},"camera_instances":views}
+assert(ensure_matrices(),"initialize CPU matrices")
+runtime._setup_camera()
+scenes.bind(scene)
+runtime._init_scene_cameras(scene)
+fn node(str id) dict {
+   def tree=gui.accessibility_tree()
+   for win in tree.get("children",[]) {
+      for item in win.get("children",[]) {
+         if str.endswith(item.get("id",""),"::"+id) { return item }
+      }
+   }
+   for item in tree.get("orphans",[]) {
+      if str.endswith(item.get("id",""),"::"+id) { return item }
+   }
+   return dict(0)
+}
+fn activate(str id,f64 w=1000.0) {
+   def item=node(id)
+   assert(item.len>0 && gui.accessibility_action(item["id"],"activate"),"activate "+id)
+   _=toolbar(w,0.85)
+   _=toolbar(w,0.85)
+}
+_=toolbar(1000.0,0.85)
+activate("compact_view#menu")
+activate("saved_cameras#menu")
+activate("slot_1")
+assert(runtime._shot==1 && abs(float(runtime._camera_state_snapshot()[0])+2.0)<0.0001,"camera menu recalls exact slot despite numeric name")
+activate("compact_view#menu")
+activate("saved_cameras#menu")
+activate("camera_free")
+assert(runtime._shot==-1 && abs(float(runtime._camera_state_snapshot()[0])+2.0)<0.0001,"free view preserves recalled pose")
+activate("compact_view#menu")
+activate("viewport_projection#menu")
+activate("viewport_ortho")
+assert(is_ortho && node("compact_view#menu").get("name","")=="View: Orthographic","merged View applies projection to runtime")
+activate("compact_view#menu")
+activate("property_pages#menu")
+activate("viewport_inspect_render")
+assert(_gui_show_inspector && _gui_inspector_tab==2,"View opens actual rendering Inspector")
+;; Narrow enough that neither the real pass selector nor direct tool
+;; icons fit: the global menu must still perform their actions.
+def tiny=toolbar(110.0,0.85)
+assert(has(tiny,"compact_all#menu") && !has(tiny,"studio_shading") && !has(tiny,"viewport_transform_menu#menu"),"real fallback, not clipped cells")
+activate("compact_all#menu",110.0)
+activate("compact_view#menu",110.0)
+activate("viewport_all#menu",110.0)
+activate("viewport_snap_menu#menu",110.0)
+def was_snap=_gizmo_snap
+activate("viewport_snap",110.0)
+assert(_gizmo_snap!=was_snap,"fallback updates actual snap state")
+runtime.exec_cmd("pass view_depth")
+_=toolbar(110.0,0.85)
+activate("compact_all#menu",110.0)
+activate("compact_view#menu",110.0)
+activate("viewport_shading#menu",110.0)
+activate("pass_normal",110.0)
+assert(!passes.active(),"fallback exits actual pass inspection")
+;; Docked preview textures must undo the exact viewport mapping.
+for p in [mat.mat4_perspective(1.0,1.6,0.1,100.0),mat.mat4_ortho(-8.0,8.0,-5.0,5.0,0.1,100.0)] {
+   def dx=0.16,dy= -0.07,sx=0.58,sy=0.82
+   def dock=shell.dock_projection(clone(p),dx,dy,sy)
+   def local=shell.viewport_projection(dock,dx,dy,sx,sy)
+   for point in [[1.0,2.0,-6.0,1.0],[-1.0,0.2,-4.0,1.0]] {
+      def full=mat.mat4_mul_vec4(dock,point)
+      def view=mat.mat4_mul_vec4(local,point)
+      assert(abs(float(full[0])-(sx*float(view[0])+dx*float(view[3])))<0.0001,"preview x maps once")
+      assert(abs(float(full[1])-(sy*float(view[1])+dy*float(view[3])))<0.0001,"preview y maps once")
+      assert(abs(float(full[2])-float(view[2]))<0.0001 && abs(float(full[3])-float(view[3]))<0.0001,"preview preserves depth")
+   }
+}
+gfx.shutdown()
+print("VIEWPORT-INTEGRATION-OK")
+NY
+}

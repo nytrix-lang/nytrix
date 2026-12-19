@@ -1,0 +1,38 @@
+shape ui_pointer_motion_queue {
+  family "runtime/input"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "UI-POINTER-MOTION-QUEUE-OK"
+  source ny <<'NY'
+use core
+use core.os.render.window.event as event
+use core.os.render.window.platform as platform
+use core.os.render.window.platform.linux.x11 as x11
+use core.os.render.window.consts as keys
+
+;; All three queue boundaries must preserve incremental raw/relative motion,
+;; even if an absolute motion (for example a cursor warp) follows it.
+for boundary in range(3) {
+   mut q=[]
+   def samples=[{"x":10.0,"y":20.0},{"x":12.0,"y":22.0},
+      {"dx":3.0,"dy":4.0,"relative":true},
+      {"dx":5.0,"dy":6.0,"raw":true},
+      {"x":40.0,"y":50.0},{"x":41.0,"y":51.0}]
+   for d in samples {
+      def e=event.make_event(keys.EVENT_MOUSE_POS_CHANGED,31,31,d)
+      if boundary==1 { q=platform._native_queue_push(q,e) }
+      elif boundary==2 { q=x11._x11_append_event_coalesced(q,e) }
+      else { q=event.queue_push(q,e) }
+   }
+   assert(q.len==4,"only adjacent absolute motion coalesces")
+   assert(event.event_data(q[0])["x"]==12.0 && event.event_data(q[1])["dx"]==3.0 &&
+      event.event_data(q[2])["dx"]==5.0 && event.event_data(q[3])["x"]==41.0,
+      "absolute, relative and raw samples retain their order and deltas")
+}
+
+print("UI-POINTER-MOTION-QUEUE-OK")
+NY
+}

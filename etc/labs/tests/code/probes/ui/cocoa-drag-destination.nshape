@@ -9,8 +9,8 @@ shape cocoa-drag-destination {
   source ny <<'NY'
 use core
 use core.mem (cstr)
-use core.os.ui.window.platform.cocoa as cocoa
-use core.os.ui.window.consts as flags
+use core.os.render.window.platform.cocoa as cocoa
+use core.os.render.window.consts as flags
 
 if to_str(__env_get("NY_TEST_ELM_PLATFORM")) == "cocoa" {
    assert(cocoa.available(), "native Cocoa host required")

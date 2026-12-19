@@ -1,0 +1,181 @@
+shape files_manager_actions {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "FILES-MANAGER-ACTIONS-OK"
+  source ny <<'NYX'
+use core
+use core.str as str
+use core.os (ticks,file_write,file_read,file_remove)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.ui as files
+use core.os.render.viewer.files.ui.commands as commands
+use core.os.render.viewer.files.browser.clipboard as clip
+use core.os.render.viewer.files.browser.bookmarks as bookmarks
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.files.browser.panes as panes
+use core.os.render.viewer.files.browser.selection as sel
+use core.os.render.window.consts as key
+
+fn frame(dict mgr,any win) {
+   gui.prepare_input(0,1000.0,720.0)
+   gui.begin_frame(0,0,1000.0,720.0)
+   files.draw(mgr,win,1000.0,720.0,60,0,0)
+   gui.end_frame()
+}
+fn current_tab(dict mgr) dict { panes.current(mgr,0) }
+fn keypress(dict mgr,any win,int k,int mods=0) { assert(files.event(mgr,win,{"key":k,"mods":mods}),"consumed key "+to_str(k)) }
+fn select_path(dict mgr,str file) {
+   def tab=current_tab(mgr)
+   for i in range(tab.get("filtered",[]).len) { if tab.get("filtered")[i][1]==file { sel.choose(tab,i) return } }
+   assert(false,"select real path "+file)
+}
+fn popup(str suffix) dict {
+   for root in gui.accessibility_tree().get("children",[]) {
+      for node in root.get("children",[]) {
+         def id=to_str(node.get("id",""))
+         if str.startswith(id,"~") && str.endswith(id,"::"+suffix) { return node }
+      }
+   }
+   for node in gui.accessibility_tree().get("orphans",[]) {
+      def id=to_str(node.get("id",""))
+      if str.startswith(id,"~") && str.endswith(id,"::"+suffix) { return node }
+   }
+   return dict(0)
+}
+fn right_click(dict mgr,any win,str file) {
+   for hit in mgr.get("rowHits",[]) {
+      if hit.get("path")==file && hit.get("source")=="file" {
+         def r=hit.get("bounds")
+         def x=float(r[0])+4.0,y=float(r[1])+float(r[3])*0.5
+         gui.feed_event(key.EVENT_MOUSE_BUTTON_PRESSED,{"button":1,"x":x,"y":y})
+         gui.feed_event(key.EVENT_MOUSE_BUTTON_RELEASED,{"button":1,"x":x,"y":y})
+         frame(mgr,win)
+         frame(mgr,win)
+         return
+      }
+   }
+   assert(false,"real context row")
+}
+fn main() {
+   def root=path.temp_dir()+"/nytrix-compact-files-"+to_str(ticks())
+   assert(is_ok(fs.make_dir(root)),"temporary fixture")
+   def child=root+"/folder"
+   assert(is_ok(fs.make_dir(child)),"child fixture")
+   def specimen=root+"/note a.txt"
+   assert(is_ok(file_write(specimen,"original")),"sample text")
+   assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"mock backend")
+   def win=gfx.init_window(1000,720,"File actions")
+   assert(win,"window")
+   gui.set_enabled(true)
+   gui.set_dense(true)
+   gui.set_scale(1.0)
+   gui.set_headless_input(true)
+   def mgr=files.create(root,false)
+   assert(panes.current(mgr,0).get("dir")==root,"fixture initialized before creating manager")
+   frame(mgr,win)
+   frame(mgr,win)
+   assert(!gui.window_visible("navigation") && !gui.window_visible("documents"),"normal browsing has no extra horizontal toolbar")
+   select_path(mgr,child)
+   keypress(mgr,win,key.KEY_ENTER,key.MOD_CONTROL)
+   assert(current_tab(mgr).get("dir")==child && mgr.get("panes")[0].get("tabs").len==2,"open selected folder directly in new tab")
+   keypress(mgr,win,key.KEY_W,key.MOD_CONTROL)
+   assert(current_tab(mgr).get("dir")==root,"original folder retained")
+   keypress(mgr,win,key.KEY_T,key.MOD_CONTROL|key.MOD_SHIFT)
+   assert(current_tab(mgr).get("dir")==child,"reopen recently closed tab")
+   keypress(mgr,win,key.KEY_PAGE_UP,key.MOD_CONTROL)
+   assert(current_tab(mgr).get("dir")==root,"previous tab")
+   keypress(mgr,win,key.KEY_1,key.MOD_CONTROL)
+   assert(current_tab(mgr).get("view")==1,"icons view")
+   keypress(mgr,win,key.KEY_2,key.MOD_CONTROL)
+   assert(current_tab(mgr).get("view")==0,"details view")
+   keypress(mgr,win,key.KEY_3,key.MOD_ALT)
+   assert(current_tab(mgr).get("view")==2,"compact view with Alt+3")
+   keypress(mgr,win,key.KEY_1,key.MOD_ALT)
+   assert(current_tab(mgr).get("view")==1,"icons with Alt+1")
+   keypress(mgr,win,key.KEY_2,key.MOD_ALT)
+   assert(current_tab(mgr).get("view")==0,"details with Alt+2")
+   keypress(mgr,win,key.KEY_3,key.MOD_CONTROL)
+   current_tab(mgr)["iconZoom"]=4
+   keypress(mgr,win,key.KEY_T,key.MOD_CONTROL)
+   assert(current_tab(mgr).get("view")==2 && current_tab(mgr).get("iconZoom")==4,"new tabs inherit view and icon size")
+   files.run_command(mgr,win,"close-others")
+   assert(mgr.get("panes")[0].get("tabs").len==1,"close other tabs keeps active")
+   keypress(mgr,win,key.KEY_D,key.MOD_CONTROL)
+   assert(mgr.get("pins",[]).contains(root),"bookmark")
+   assert(bookmarks.load().contains(root),"bookmark persists in XDG config")
+   keypress(mgr,win,key.KEY_D,key.MOD_CONTROL)
+   assert(!mgr.get("pins",[]).contains(root) && !bookmarks.load().contains(root),"unbookmark persists")
+   keypress(mgr,win,key.KEY_R,key.MOD_CONTROL)
+   frame(mgr,win)
+   keypress(mgr,win,key.KEY_2,key.MOD_CONTROL)
+   frame(mgr,win)
+   right_click(mgr,win,child)
+   assert(popup("newtab").len>0,"right click folder shows open in new tab")
+   assert(popup("copyFiles").len>0 && popup("settings#menu").len>0,"contextual clipboard and settings")
+   assert(popup("operations#menu").len>0 && popup("more#menu").len>0 &&
+      popup("selectionTools#menu").len>0,"discoverable transfer, inspection and selection groups")
+   #linux {
+      def history=popup("operationHistory#menu")
+      assert(history.len>0 && gui.accessibility_action(history.get("id"),"activate"),"operation history dropdown")
+      frame(mgr,win)
+      assert(popup("undo").len>0 && popup("undo").get("disabled",false),"empty undo is disabled")
+      assert(popup("redo").len>0 && popup("redo").get("disabled",false),"empty redo is disabled")
+      gui.close_all_popups()
+      frame(mgr,win)
+      right_click(mgr,win,child)
+   } #endif
+   assert(gui.accessibility_action(popup("selectionTools#menu").get("id"),"activate"),"selection dropdown")
+   frame(mgr,win)
+   assert(popup("all").len>0 && gui.accessibility_action(popup("all").get("id"),"activate"),"select all from dropdown")
+   frame(mgr,win)
+   assert(sel.mark_count(current_tab(mgr))==2,"selection dropdown changes actual selected rows")
+   sel.clear_marks(current_tab(mgr))
+   right_click(mgr,win,child)
+   assert(gui.accessibility_action(popup("newtab").get("id"),"activate"),"activate context open tab")
+   frame(mgr,win)
+   assert(current_tab(mgr).get("dir")==child,"right click action opened actual directory")
+   keypress(mgr,win,key.KEY_W,key.MOD_CONTROL)
+   frame(mgr,win)
+   select_path(mgr,specimen)
+   def offer=clip.capture(sel.selected_rows(current_tab(mgr)),true)
+   assert(offer.get("cut") && offer.get("paths").len==1,"structured file cut offer")
+   assert(clip.resolve(offer,offer.get("text")).get("cut"),"same clipboard offer keeps cut semantics")
+   def external=clip.resolve(offer,"file://"+str.str_replace(specimen," ","%20"))
+   assert(external.get("rows",[]).len==1 && !external.get("cut",true),"external local URI only copies")
+   assert(clip.resolve(offer,"file://remote.invalid/path").len==0 && clip.resolve(offer,"not a path").len==0 && clip.resolve(offer,"file:///tmp/%QQ").len==0,"reject invalid clipboard")
+   keypress(mgr,win,key.KEY_C,key.MOD_CONTROL)
+   assert(current_tab(mgr).get("message","")=="Cannot set the system clipboard." && mgr.get("fileClipboard",{}).len==0,
+      "headless copy must not report a native offer that it cannot publish")
+   #linux {
+      keypress(mgr,win,key.KEY_X,key.MOD_CONTROL)
+      assert(current_tab(mgr).get("message","")=="Cannot set the system clipboard." && mgr.get("fileClipboard",{}).len==0,
+         "headless cut failure cannot create a stale local move offer")
+      assert(fs.is_file(specimen),"cut is non-destructive before paste")
+      files.run_command(mgr,win,"new-file")
+      assert(current_tab(mgr).get("editing")=="file","empty file uses existing name editor")
+      current_tab(mgr)["draft"]="note a.txt"
+      keypress(mgr,win,key.KEY_ENTER)
+      assert(current_tab(mgr).get("editing")=="file" && unwrap(file_read(specimen))=="original","exclusive create cannot overwrite")
+      current_tab(mgr)["draft"]="empty.txt"
+      keypress(mgr,win,key.KEY_ENTER)
+      assert(fs.is_file(root+"/empty.txt"),"new empty file")
+      _=file_remove(root+"/empty.txt")
+   } #endif
+   files.close(mgr)
+   gfx.shutdown()
+   _=file_remove(specimen)
+   _=fs.remove_dir(child)
+   _=fs.remove_dir(root)
+   print("FILES-MANAGER-ACTIONS-OK")
+}
+main()
+NYX
+}

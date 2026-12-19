@@ -1,0 +1,106 @@
+shape daw_soundfont_native {
+  family "sound"
+  generator "regression"
+  features [audio]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "DAW-SOUNDFONT-NATIVE-OK"
+  source ny <<'NY'
+use core
+use core.os (file_write,file_remove,ticks,getcwd)
+use core.os.sound.daw.soundfont as sf
+use core.math.float (is_nan,is_inf)
+
+def folder="etc/labs/tests/code/probes/sound/fixtures/"
+def sf2=folder+"nytrix-tone.sf2",sf3=folder+"nytrix-tone.sf3"
+def int frames=4800
+
+fn energy(ptr pcm,int n,int channel=0) f64 {
+   mut f64 sum=0.0
+   for i in range(n) {
+      def f64 v=load32_f32(pcm,i*8+channel*4)
+      assert(!is_nan(v) && !is_inf(v),"finite native sample")
+      sum+=abs(v)
+   }
+   sum
+}
+
+fn crossings(ptr pcm,int n) int {
+   mut int count=0
+   for i in range(n-1) {
+      if load32_f32(pcm,i*8)<=0.0 && load32_f32(pcm,(i+1)*8)>0.0 { count+=1 }
+   }
+   count
+}
+
+assert(!sf.open("",48000) && sf.presets("").len==0 && !sf.open(sf2,0),"invalid inputs fail closed")
+assert(!sf.open(sf2,48000,-1,0) && !sf.open(sf2,48000,0,128),"preset validation")
+assert(!sf.note_on(0,60,100) && !sf.render(0,0,64),"null handle rejected")
+sf.close(0)
+
+if sf.available() {
+   def expected=[[0,0,"Fixture Sine"],[3,7,"Fixture Left"],[128,0,"Fixture Drums"]]
+   def bad=getcwd()+"/invalid-sf-"+to_str(ticks())+".sf2"
+   assert(is_ok(file_write(bad,"not a soundfont")),"malformed fixture")
+   assert(sf.presets(bad).len==0 && !sf.open(bad,48000),"malformed file rejected")
+   _=file_remove(bad)
+   assert(!sf.open(sf2,48000,3,8),"missing preset must not silently substitute")
+   for file in [sf2,sf3] {
+      assert(sf.presets(file)==expected,"native enumeration of actual preset names and banks")
+      def ptr h=sf.open(file,48000,3,7)
+      assert(h,"preload exact nonzero bank/program")
+      def ptr block=zalloc(frames*8+32),pcm=ptr_add(block,16)
+      assert(block,"preallocated stereo output")
+      memset(block,165,16)
+      memset(ptr_add(pcm,frames*8),90,16)
+      assert(!sf.note_on(h,128,100) && !sf.note_on(h,60,100,sf.CHANNELS),"reject invalid MIDI data")
+      assert(!sf.pitch_bend(h,16384) && !sf.cc(h,128,0),"controller range")
+      def int before=__runtime_alloc_count()
+      def bool played=sf.note_on(h,60,100,63)
+      def bool rendered=sf.render(h,pcm,frames)
+      def int allocations=__runtime_alloc_count()-before
+      assert(played && rendered && allocations==0,"audio owner uses prebound native functions without Ny allocations")
+      def f64 left=energy(pcm,frames),right=energy(pcm,frames,1)
+      assert(left>10.0 && left>right*2.0,"actual preset's panning")
+      assert(crossings(pcm,frames)>=37 && crossings(pcm,frames)<=43,"48000 Hz sample rate")
+      for i in range(16) {
+         assert(load8(block,i)==165 && load8(ptr_add(pcm,frames*8),i)==90,"render respects caller buffer")
+      }
+      assert(sf.pitch_sensitivity(h,12,63) && sf.pitch_bend(h,16383,63),"per-channel pitch bend")
+      assert(sf.pressure(h,72,63) && sf.key_pressure(h,60,64,63) && sf.cc(h,74,96,63),"expression controls")
+      assert(sf.render(h,pcm,frames) && crossings(pcm,frames)>70,"pitch bend changes native audio pitch")
+      assert(sf.all_sounds_off(h,63) && sf.render(h,pcm,frames),"per-channel panic")
+      assert(sf.render(h,pcm,frames) && energy(pcm,frames)<0.001,"panic clears sounding note")
+      sf.close(h)
+
+      def ptr overlap=sf.open(file,44100,0,0)
+      assert(overlap,"independent synth at a second sample rate")
+      assert(sf.note_on(overlap,60,100,0) && sf.note_on(overlap,60,100,9),"same-pitch overlap on separate channels")
+      assert(sf.render(overlap,pcm,4410) && crossings(pcm,4410)>=37 && crossings(pcm,4410)<=43,"44100 Hz sample rate")
+      assert(sf.note_off(overlap,60,0) && sf.render(overlap,pcm,frames),"release one overlapping note")
+      assert(sf.render(overlap,pcm,frames) && energy(pcm,frames)>10.0,"channel 9 retains its selected melodic preset")
+      assert(sf.note_off(overlap,60,9) && sf.render(overlap,pcm,frames),"release remaining note")
+      assert(sf.render(overlap,pcm,frames) && energy(pcm,frames)<0.001,"independent release completes")
+      assert(sf.note_on(overlap,60,100,2) && sf.note_on(overlap,67,100,47),"two simultaneous voices")
+      assert(sf.render(overlap,pcm,frames) && energy(pcm,frames)>10.0,"polyphonic native output")
+      assert(sf.all_sounds_off(overlap) && sf.render(overlap,pcm,frames),"all-channel panic")
+      assert(sf.render(overlap,pcm,frames) && energy(pcm,frames)<0.001,"all channels silent")
+      sf.close(overlap)
+      free(block)
+   }
+   def ptr drums=sf.open(sf2,48000,128,0)
+   assert(drums,"actual percussion bank")
+   def ptr pcm=malloc(frames*8)
+   assert(sf.note_on(drums,60,100,31) && sf.render(drums,pcm,frames),"percussion preset on independent channel")
+   assert(energy(pcm,frames,1)>energy(pcm,frames)*2.0,"real percussion preset panning")
+   sf.close(drums)
+   free(pcm)
+} else {
+   assert(!sf.open(sf2,48000) && sf.presets(sf2).len==0,"optional native backend unavailable")
+   print("Native FluidSynth/libffi unavailable; synthesis checks skipped")
+}
+print("DAW-SOUNDFONT-NATIVE-OK")
+NY
+}

@@ -9,7 +9,7 @@ shape module_member_leaf_collision {
   expect_message "MODULE-MEMBER-LEAF-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.postfx as fx
+use core.os.render.viewer.effects.postfx as fx
 
 ;; `alias.name` must reach the module's own `name`, never another module's
 ;; function or a runtime intrinsic with the same leaf:

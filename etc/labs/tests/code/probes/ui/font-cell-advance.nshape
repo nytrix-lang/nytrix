@@ -9,7 +9,7 @@ shape font_cell_advance {
   expect_stdout "CELL-ADVANCE-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render as gfx
+use core.os.render as gfx
 
 ;; Monospace layout must use the pen advance the glyph atlas draws. Hinted
 ;; rasterizers snap it to whole pixels, so it can exceed the unhinted

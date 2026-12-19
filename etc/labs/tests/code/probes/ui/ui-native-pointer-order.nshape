@@ -1,0 +1,91 @@
+shape ui_native_pointer_order {
+  family "runtime/input"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "UI-NATIVE-POINTER-ORDER-OK"
+  source ny <<'NY'
+use core
+use core.os.render.window.platform.linux.wayland as wl
+use core.os.render.window.platform.linux.wayland (_windows)
+use core.os.render.window.platform.linux.x11 as x11
+use core.os.render.window.event as event
+use core.os.render.window.consts as keys
+
+;; Exercise the actual seat callbacks without opening a native window,
+;; needing a compositor, or creating a GPU device.
+def surface=0x123456789
+def seat=zalloc(1024)
+def owner={"handle":surface,"mouse_x":5.0,"mouse_y":6.0}
+_windows=dict_set(_windows,surface,owner)
+store64_h(seat,surface,192)
+assert(wl._pointer_active_surface(seat)==surface,"fake seat surface")
+assert(dict_get(wl._windows,surface,0)==owner,"fake window registry")
+wl._pointer_handle_motion(seat,0,0,40*256,30*256)
+wl._pointer_handle_button(seat,0,1,0,0x111,1)
+wl._pointer_handle_motion(seat,0,0,70*256,60*256)
+wl._pointer_handle_button(seat,0,2,0,0x111,0)
+wl._pointer_handle_motion(seat,0,0,90*256,80*256)
+wl._pointer_handle_frame(seat,0)
+def evs=wl.poll_window_events(owner).get(1,[])
+def types=[keys.EVENT_MOUSE_POS_CHANGED,keys.EVENT_MOUSE_BUTTON_PRESSED,keys.EVENT_MOUSE_POS_CHANGED,keys.EVENT_MOUSE_BUTTON_RELEASED,keys.EVENT_MOUSE_POS_CHANGED]
+def xs=[40.0,40.0,70.0,70.0,90.0]
+def ys=[30.0,30.0,60.0,60.0,80.0]
+assert(evs.len==types.len,"single Wayland frame preserves all pointer transitions: "+to_str(evs))
+for i in range(types.len) {
+   def e=evs[i]
+   def d=event.event_data(e)
+   assert(event.event_type(e)==types[i] && float(d.get("x"))==xs[i] && float(d.get("y"))==ys[i],
+      "pointer ordering and original button coordinates "+to_str(i)+": "+to_str(d))
+}
+assert(event.event_data(evs[1]).get("button")==1 && event.event_data(evs[3]).get("button")==1,"secondary button identity")
+;; Held-button queries are used after event dispatch to reconcile camera
+;; captures. The press must store a real boxed 1 in the backend registry,
+;; not just emit a correctly typed event while its held state reads false.
+for button in range(3) {
+   wl._pointer_handle_button(seat,0,3,0,0x110+button,1)
+   wl._pointer_handle_frame(seat,0)
+   def pressed=wl.poll_window_events(owner)
+   assert(pressed[1].len==1 && event.event_type(pressed[1][0])==keys.EVENT_MOUSE_BUTTON_PRESSED &&
+      int(event.event_data(pressed[1][0]).get("button",-1))==button,"native press event button identity")
+   assert(wl.get_mouse_button_state(pressed[0],button)==1,"native button poll observes held press: "+to_str(button))
+   wl._pointer_handle_button(seat,0,4,0,0x110+button,0)
+   wl._pointer_handle_frame(seat,0)
+   def released=wl.poll_window_events(owner)
+   assert(released[1].len==1 && event.event_type(released[1][0])==keys.EVENT_MOUSE_BUTTON_RELEASED &&
+      int(event.event_data(released[1][0]).get("button",-1))==button,"native release event button identity")
+   assert(wl.get_mouse_button_state(released[0],button)==0,"native button poll observes release: "+to_str(button))
+}
+free(seat)
+
+;; XCrossingEvent.mode lives after the local and root coordinates. Grab
+;; notifications must not look like physical leave/enter to camera capture.
+fn crossing(int typ,int mode) list {
+   def p=zalloc(192)
+   store32(p,15,64)
+   store32(p,18,68)
+   store32(p,mode,80)
+   def win={"handle":31,"mouse_x":5,"mouse_y":6,"mouse_buttons":{1:1}}
+   def result=x11._translate_event_input_dispatch(win,p,[],typ,0,31,0,{},win["mouse_buttons"],0,{},0,
+      false,x11.CURSOR_MODE_DISABLED,false,false,false,0,0,100,100,5,6)
+   free(p)
+   result
+}
+for mode in [x11.NotifyGrab,x11.NotifyUngrab] {
+   for typ in [x11.EnterNotify,x11.LeaveNotify] {
+      def out=crossing(typ,mode)
+      assert(out[0] && out[2].len==0 && out[1].get("mouse_buttons").get(1)==1,
+         "synthetic grab crossing leaves the held button intact")
+   }
+}
+def left=crossing(x11.LeaveNotify,0)
+assert(left[2].len==1 && event.event_type(left[2][0])==keys.EVENT_MOUSE_LEAVE && left[1].get("mouse_buttons").len==0,
+   "a real leave still releases the pointer")
+def entered=crossing(x11.EnterNotify,0)
+assert(entered[2].len==2 && event.event_type(entered[2][0])==keys.EVENT_MOUSE_ENTER &&
+   event.event_type(entered[2][1])==keys.EVENT_MOUSE_POS_CHANGED,"real enter still updates cursor")
+print("UI-NATIVE-POINTER-ORDER-OK")
+NY
+}

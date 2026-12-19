@@ -1,0 +1,46 @@
+shape bcn_encoder_contract {
+  family "runtime/ui"
+  generator "embedded"
+  features [ny ui render texture bcn]
+  template ny-test-case
+  expect compile_and_run
+  expect_message "BCN-ENCODER-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.texture.bcn as bc
+use core.os.render.viewer.texture as tex
+
+def ptr p = zalloc(7 * 5 * 4)
+for i in range(35) { store32(p, 0xff0000ff, i * 4) }
+assert(bc.select_format(p, 7, 5, "base_color", 43) == 132, "opaque albedo uses BC1 sRGB")
+assert(bc.select_format(p, 7, 5, "metallic_roughness", 37) == 131, "packed material data is linear")
+assert(bc.select_format(p, 7, 5, "occlusion", 37) == 139, "red channel mask uses BC4")
+assert(bc.select_format(p, 7, 5, "specular", 37) != 139, "alpha mask must retain alpha")
+assert(bc.select_format(p, 7, 5, "hero", 43) == 146, "hero uses BC7")
+assert(bc.select_format(p, 7, 5, "normal", 37) == 0, "invalid normal does not lose Z")
+def bytes c = bc.encode_rgba(p, 7, 5, 132, true)
+def bytes same = bc.encode_rgba(p, 7, 5, 132, true)
+assert(c.len == 48 && same.len == c.len && memcmp(c, same, c.len) == 0, "exact reproducible mip chain")
+assert(load16(c, 0) > load16(c, 2) && load16(c, 2) == 0xf800, "four-color BC1 red endpoint")
+assert(load32(c, 4) == 0x55555555, "indices select exact flat red endpoint")
+assert(load32(c, 44) == 0x55555555, "odd image tail retains edge color")
+
+store8(p, 91, 3)
+assert(bc.select_format(p, 7, 5, "base_color", 43) == 138, "nonopaque albedo uses BC3")
+def bytes a = bc.encode_rgba(p, 7, 5, 138)
+assert(a.len == 64 && load8(a, 0) == 255 && load8(a, 1) == 91 && (load8(a, 2) & 7) == 1, "BC3 alpha endpoints and indices")
+for i in range(35) { store32(p, 0xffee80bf, i * 4) }
+assert(bc.normal_compatible(p, 7, 5), "positive unit normals eligible")
+assert(bc.select_format(p, 7, 5, "normal", 37) == 141, "linear BC5 normal")
+def bytes n = bc.encode_rgba(p, 7, 5, 141, true)
+assert(n.len == 96 && load8(n, 0) == 191 && load8(n, 8) == 128, "BC5 XY endpoints")
+store8(p, 17, 2)
+assert(!bc.normal_compatible(p, 7, 5), "negative Z retained as RGB")
+
+for i in range(35) { store32(p, 0xff808080, i * 4) }
+def bytes b7 = bc.encode_rgba(p, 7, 5, 146, true)
+assert(b7.len == 96 && (load8(b7, 0) & 127) == 64 && (load8(b7, 80) & 127) == 64, "BC7 mode 6 block and tail")
+free(p)
+print("BCN-ENCODER-OK")
+NY
+}

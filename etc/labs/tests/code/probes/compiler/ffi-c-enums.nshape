@@ -1,0 +1,39 @@
+shape ffi_c_enums {
+  family "compiler/ffi"
+  generator "regression"
+  features ["ffi", "extern", "enum", "include"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 90
+  expect compile_and_run
+  expect_message "FFI-C-ENUMS-OK"
+  source ny generate python <<'PY'
+from pathlib import Path
+import json
+import os
+root = Path(os.environ.get("NYTRIX_ROOT", "."))
+header = (root / "etc/labs/tests/code/probes/compiler/fixtures/ffi-enums.h").resolve(strict=True)
+print("#include " + json.dumps(str(header)) + ' as "ffi"')
+print(r"""
+#include <nyr/nyr.h>
+use core
+extern fn enum_abs(i32 value) i32 as "abs"
+
+assert(enum_abs(FFI_ENUM_NEG) == 7, "signed enum argument")
+assert(enum_abs(FFI_ENUM_NEG_NEXT) == 6, "implicit signed successor")
+assert(enum_abs(ffi.FFI_ENUM_NEG_ALIAS) == 7, "qualified signed alias")
+assert(enum_abs(ffi.FFI_ENUM_ZERO) == 0, "successor of minus one")
+assert(enum_abs(ffi.FFI_ENUM_ALIAS) == 18, "qualified enum alias")
+assert(enum_abs(FFI_ENUM_MASK) == 32, "enum constant expression")
+assert(enum_abs(FFI_ENUM_AFTER_INLINE) == 41, "import after inline body")
+
+fn imported_opcode() int { NYIR_ADD_I64 }
+assert(enum_abs(imported_opcode()) == 4, "imported opcode through function")
+assert(enum_abs(NYIR_SCALAR_I64_RAW) == 1, "transitive public enum")
+assert(enum_abs(NYIR_SCALAR_POINTER) == 8, "late transitive enum")
+assert(enum_abs(NYIR_CMP_GE) == 5, "comparison enum")
+assert(enum_abs(NYR_OPT_O2) == 2, "public API enum")
+print("FFI-C-ENUMS-OK")
+""")
+PY
+}

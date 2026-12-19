@@ -1,0 +1,205 @@
+shape daw_studio_menus {
+  ci windows-skip
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "DAW-STUDIO-MENUS-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.window.consts as key
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.daw.ui as daw
+use core.os.render.viewer.daw.session as session
+use core.os.sound.daw.timeline as tl
+
+mut f64 w=1280.0,h=960.0
+def dict s=session.create("Menu fixture.nydaw",true)
+s["studio"]=true s["tab"]=4 s["last_workspace"]=4 s["note_workspace"]=1
+s["inspector_open"]=false
+
+fn node(str id) dict {
+   for panel in gui.accessibility_tree().get("children",[]) {
+      for item in panel.get("children",[]) {
+         if item.get("id","")==id { return item }
+      }
+   }
+   {}
+}
+fn frame() {
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   daw.draw(s,w,h)
+   gui.end_frame()
+}
+fn activate(str id) {
+   print("MENU-ACTIVATE "+id)
+   if node(id).len==0 { print("MENU-MISSING "+to_str([w,h,s.get("tab"),s.get("studio"),gui.window_rect("transport"),gui.accessibility_tree()])) }
+   assert(node(id).len>0,"visible "+id)
+   assert(gui.accessibility_action(id,"activate"),"activate "+id)
+   frame()
+}
+fn click_at(f64 x,f64 y) {
+   gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y})
+   frame()
+   gui.feed_event(key.EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":x,"y":y})
+   frame()
+   gui.feed_event(key.EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":x,"y":y})
+   frame()
+}
+fn click(str id) {
+   print("MENU-CLICK "+id)
+   def list r=node(id).get("bounds",[])
+   assert(r.len==4,"click target "+id)
+   click_at(float(r[0])+float(r[2])*0.5,float(r[1])+float(r[3])*0.5)
+}
+fn open(str trigger,str popup) {
+   activate(trigger)
+   frame()
+   assert(gui.any_popup_open(),"open "+popup)
+   def list r=gui.window_rect(popup)
+   assert(r.len==4 && float(r[2])>0.0 && float(r[3])>0.0 && float(r[0])>=0.0 && float(r[1])>=0.0 && float(r[0])+float(r[2])<=w+1.0 && float(r[1])+float(r[3])<=h+1.0,"popup on screen "+popup+" "+to_str(r))
+}
+fn choose(str trigger,str popup,str item) {
+   open(trigger,popup)
+   activate(popup+"::"+item)
+   frame()
+   assert(!gui.any_popup_open(),"command closes menu "+item)
+}
+fn project(str item) { choose("transport::projectMenu","~transport~projectCommands",item) }
+fn arrangement(str item) { choose("sequencer::arrActions","~sequencer~arrCommands",item) }
+fn clip(str item) { choose("sequencer::clipMenu","~sequencer~clipCommands",item) }
+fn mixer(str item) { choose("sequencer::mixActions","~sequencer~mixCommands",item) }
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1280,960,"Studio menus"),"mock")
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(1.0)
+gui.reset_state()
+frame() frame()
+def str initial=tl.encode(s["doc"])
+def int count=s["doc"]["bars"].len
+def str project_id="~transport~projectCommands"
+open("transport::projectMenu",project_id)
+assert(node(project_id+"::undo").get("disabled",false) && node(project_id+"::redo").get("disabled",false),"empty history disabled")
+for item in ["library","save","saveAs","export","exportSettings","settings","midi","guide"] {
+   assert(node(project_id+"::"+item).len>0,"reachable project command "+item)
+}
+assert(!daw.event(s,key.EVENT_KEY_PRESSED,{"key":key.KEY_ESCAPE,"mods":0}),"popup owns Escape")
+gui.feed_event(key.EVENT_KEY_PRESSED,{"key":key.KEY_ESCAPE,"mods":0})
+frame()
+assert(!gui.any_popup_open(),"Escape dismisses project menu")
+click("transport::projectMenu") frame()
+assert(gui.any_popup_open(),"mouse opens project menu")
+click("transport::projectMenu")
+assert(!gui.any_popup_open(),"mouse re-click dismisses project menu")
+open("transport::projectMenu",project_id)
+click_at(w-2.0,h-2.0)
+assert(!gui.any_popup_open(),"outside press dismisses project menu")
+
+;; Commands act on the real arrangement and serialize through its history.
+assert(node("sequencer::timeline_edit").len>0 && node("sequencer::arr_notes").len==0,"direct note action, no duplicate toolbar")
+activate("sequencer::clip2.1")
+def int bar=int(s["bar"]),lane=int(s["track"])
+def int bank=session.active_clip(s)
+open("sequencer::arrActions","~sequencer~arrCommands")
+assert(node("~sequencer~arrCommands::paste").get("disabled",false),"empty clipboard disabled")
+activate("~sequencer~arrCommands::copy")
+frame()
+assert(s["clip_board"].len==3 && s["bar"]==bar && s["track"]==lane && s["clip"]== -1,"copy keeps arrangement selection")
+arrangement("duplicate_bar")
+assert(s["doc"]["bars"].len==count+1 && s["bar"]==bar+1 && s["doc"]["bars"][bar+1]==s["doc"]["bars"][bar],"duplicate real linked bar")
+def str duplicate=tl.encode(s["doc"])
+project("undo")
+assert(tl.encode(s["doc"])==initial,"menu Undo restores document")
+project("redo")
+assert(tl.encode(s["doc"])==duplicate,"menu Redo restores edit")
+arrangement("remove")
+assert(s["doc"]["bars"].len==count,"remove actual bar")
+arrangement("notes")
+assert(s["tab"]==1 && s["track"]==lane && session.active_clip(s)==bank,"notes retain arrangement context")
+activate("studioNav::studioView#tab0")
+arrangement("instrument")
+assert(s["tab"]==7 && s["track"]==lane,"instrument retains track")
+activate("studioNav::studioView#tab0")
+arrangement("generate")
+assert(s["tab"]==8 && s["track"]==lane && s["last_workspace"]==4,"generator returns to arrangement")
+activate("sequencer::generateBack")
+
+;; All three project pages use the same inspector and retain the workspace.
+project("saveAs")
+assert(s["tab"]==4 && s["inspector_open"] && s["project_page"]==0 && node("instrument::audio_save_path").len>0 && s["save_path"]==s["file"],"Save As opens File page")
+project("exportSettings")
+assert(s["project_page"]==1 && node("instrument::format").len>0,"export settings opens Export page")
+project("midi")
+assert(s["project_page"]==2 && node("instrument::scan").len>0,"MIDI menu opens MIDI page")
+activate("instrument::projectView#tab0")
+assert(s["project_page"]==0,"tabs remain interactive")
+activate("transport::inspector")
+open("transport::projectMenu",project_id)
+activate(project_id+"::guide")
+frame()
+assert(node("~transport~studioGuide::guideDone").len>0,"guide opens from project menu")
+activate("~transport~studioGuide::guideDone")
+frame()
+assert(!gui.any_popup_open(),"guide closes")
+
+;; The Session menu copies the whole bank including polyphonic events.
+activate("studioNav::studioView#tab1")
+activate("sequencer::launch2.2")
+assert(node("sequencer::clip_edit").len>0 && node("sequencer::clip_copy").len==0,"one Session command menu")
+assert(tl.set_notes(s["doc"]["tracks"][2],1,[[0,60,8,90],[0,64,5,50]]),"polyphonic source")
+session.edit(s) frame()
+def list source=tl.clip_block(s["doc"]["tracks"][2],1)
+clip("clip_copy")
+activate("sequencer::launch4.3")
+clip("clip_paste")
+assert(to_str(tl.clip_block(s["doc"]["tracks"][4],2))==to_str(source) && s["track"]==4 && session.active_clip(s)==2,"paste complete clip into selected bank")
+clip("clip_cut")
+assert(s["clip_board"].len==3 && s["doc"]["tracks"][4]["patterns"][2][0]==0 && tl.clip_block(s["doc"]["tracks"][4],2)[2].len==0,"cut clears actual notes")
+clip("clip_paste")
+clip("clip_clear")
+assert(tl.clip_block(s["doc"]["tracks"][4],2)[2].len==0,"clear removes polyphonic events")
+assert(node("sequencer::scene1").len>0 && node("sequencer::session_launch4.3").len>0,"scene and launch controls retained")
+clip("clip_instrument")
+assert(s["tab"]==7 && s["track"]==4 && session.active_clip(s)==2,"clip instrument keeps selection")
+activate("studioNav::studioView#tab1")
+clip("clip_generate")
+assert(s["tab"]==8 && s["last_workspace"]==3 && s["track"]==4,"clip generator context")
+activate("sequencer::generateBack")
+
+activate("studioNav::studioView#tab4")
+assert(node("sequencer::mixroute").len>0 && node("sequencer::mixInstrument").len==0,"mixer keeps output but consolidates commands")
+mixer("mixRouting")
+assert(s["mix_routing_open"],"routing expanded")
+mixer("mixRouting")
+assert(!s["mix_routing_open"],"routing collapsed")
+mixer("mixRack")
+assert(s["inspector_open"] && s["inspector_page"]==1 && s["track"]==4,"effects rack retains channel")
+activate("transport::inspector")
+mixer("mixNotes")
+assert(s["tab"]==1 && s["track"]==4,"mixer notes retains channel")
+
+;; The same project menu opens a full panel when docking is impossible.
+w=390.0 h=720.0
+gui.reset_state() frame() frame()
+project("exportSettings")
+assert(s["tab"]==6 && s["project_page"]==1 && node("sequencer::format").len>0,"compact Export page")
+project("midi")
+assert(s["tab"]==6 && s["project_page"]==2 && node("sequencer::scan").len>0,"compact MIDI page")
+project("saveAs")
+assert(s["project_page"]==0 && node("sequencer::audio_save_path").len>0,"compact File page")
+activate("sequencer::panelBack")
+assert(s["tab"]==1 && s["track"]==4 && !s["playing"] && tl.valid(s["doc"]),"menu workflows preserve project and stop state")
+project("library")
+assert(s["browse"] && node("library::back").len>0,"project menu opens actual browser")
+activate("library::back")
+assert(!s["browse"],"browser returns to workspace")
+session.close(s)
+gfx.shutdown()
+print("DAW-STUDIO-MENUS-OK")
+NY
+}

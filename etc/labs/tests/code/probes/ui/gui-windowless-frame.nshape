@@ -8,8 +8,8 @@ shape gui_windowless_frame {
   expect_message "GUI-WINDOWLESS-FRAME-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
 ;; No gfx.init_window: the toolkit lays a frame out without a surface. The
 ;; LLVM JIT routes used to crash here in the first font-atlas allocation.
 gui.set_enabled(true)

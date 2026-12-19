@@ -8,8 +8,8 @@ shape vk_ui_material_state {
   expect_message "VK-UI-MATERIAL-STATE-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.vk.state as st
-use core.os.ui.render.vk.renderer as r
+use core.os.render.backend.vk.state as st
+use core.os.render.backend.vk.renderer as r
 ;; No device is needed: this checks the renderer's material words. The text
 ;; batch asks for alpha mode 2 (coverage blend) and vertex-colour mode 12.
 ;; The GL state module owns globals with the same names, and the Vulkan

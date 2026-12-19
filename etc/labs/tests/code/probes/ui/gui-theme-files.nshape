@@ -3,7 +3,7 @@ shape gui_theme_files {
   generator "regression"
   features [ny ui gui theme json hot-reload]
   template ny-test-case
-  flags_matrix "--native-only -O0"
+  flags_matrix "--native-only -O0; --native-only -O2"
   expect compile_and_run
   expect_stdout "GUI-THEME-FILES-OK"
   source ny <<'NY'
@@ -11,9 +11,10 @@ use core
 use core.os (ticks, file_write, file_read, file_remove)
 use core.os.path as ospath
 use core.math.parse.data.json as json
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
-use core.os.ui.theme as appearance
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.toolkit.theme as appearance
+use core.os.render.viewer.toolkit.widgets as widgets
 
 def dark = appearance.syntax_palette(appearance.palette("Midnight Violet").get("bg_canvas"))
 def light = appearance.syntax_palette(appearance.palette("Daylight Studio").get("bg_canvas"))
@@ -55,6 +56,7 @@ doc["states"] = {"button": {
    "active": {"background": [0.15, 0.10, 0.20, 1.0], "text": [1.0, 1.0, 1.0, 1.0]},
    "pressed": {"background": [0.05, 0.02, 0.08, 1.0]}
 }}
+doc["syntax"]={"keyword":[0.31,0.42,0.53,1.0],"diag_info":[0.19,0.28,0.37,1.0]}
 file_write(path, json.json_encode(doc))
 def reset_dark = gui.set_theme("dark")
 def loaded_file = gui.load_theme_file(path)
@@ -62,16 +64,34 @@ assert(reset_dark && loaded_file && gui.theme() == "plum-workbench", "load and a
 def loaded_accent = gui.theme_color("accent")
 def loaded_press = gui.theme_color("press")
 assert(float(loaded_accent.get(0)) == 0.70 && float(loaded_accent.get(2)) == 0.80 && float(loaded_press.get(2)) == 0.40, "theme parts include semantic and pressed colors")
+assert(widgets.C_ACCENT==loaded_accent,"import synchronizes standalone controls immediately")
+assert(gui.theme_color("keyword")==doc["syntax"]["keyword"] && gui.theme_syntax().get("diag_info")==doc["syntax"]["diag_info"],"custom syntax and diagnostic colors")
+;; Export is independent of the live theme, including nested state colors.
+def copy=gui.export_theme()
+copy["parts"]["accent"][0]=0.0
+copy["states"]["button"]["active"]["background"][0]=1.0
+copy["syntax"]["keyword"][0]=1.0
+assert(gui.theme_color("accent")[0]==0.70 && gui.theme_color("keyword")[0]==0.31 && gui.export_theme()["states"]["button"]["active"]["background"][0]==0.15,"export does not share mutable live palette storage")
 assert(gui.save_theme_file(saved_path), "save the active named theme")
 def saved = json.json_try_decode(unwrap(file_read(saved_path)))
 def dict saved_value = saved.get("value", dict(0))
 def saved_name = to_str(saved_value.get("name", ""))
 assert(saved.get("ok", false) && saved_name == "plum-workbench", "saved theme contains the active name")
 def stable_before = gui.theme_color("accent")
+def stable_doc=gui.export_theme()
+def revision=gui.theme_revision()
 file_write(path, "not-json")
 assert(!gui.poll_theme_file(), "invalid hot-reload edit is rejected")
 def after_invalid = gui.theme_color("accent")
 assert(float(after_invalid.get(0)) == float(stable_before.get(0)) && gui.theme() == "plum-workbench", "invalid edits leave the current theme intact")
+def invalid=gui.export_theme()
+invalid["states"]["button"]["active"]["background"]=[1.0,-0.1,0.0,1.0]
+file_write(path,json.json_encode(invalid))
+assert(!gui.poll_theme_file() && gui.export_theme()==stable_doc && gui.theme_revision()==revision,"invalid button state rejected atomically")
+invalid["states"]=stable_doc["states"]
+invalid["syntax"]["keyword"]=[0.0,1.0]
+file_write(path,json.json_encode(invalid))
+assert(!gui.poll_theme_file() && gui.export_theme()==stable_doc && gui.theme_revision()==revision,"invalid syntax rejected atomically")
 parts["accent"] = [0.15, 0.65, 0.30, 1.0]
 doc["parts"] = parts
 file_write(path, json.json_encode(doc))
@@ -88,8 +108,11 @@ def exported_states = all_states.get("button", dict(0))
 def active_button = exported_states.get("active", dict(0))
 def active_background = active_button.get("background", [])
 assert(float(active_background.get(0, -1.0)) == 0.15, "button state parts survive theme export")
+assert(gui.set_theme_color("diag_info",[0.4,0.5,0.6,1.0]) && gui.save_theme_file(path),"edited syntax can be saved to watched path")
+def saved_revision=gui.theme_revision()
+assert(!gui.poll_theme_file() && gui.theme_revision()==saved_revision,"saving the watched file does not reload its own edit")
 gui.unwatch_theme_file()
-assert(gui.load_theme_file("etc/assets/themes/dark.json") && gui.theme() == "dark", "checked-in dark theme file uses the public schema")
+assert(gui.load_theme_file("etc/assets/themes/dark.json") && gui.theme() == appearance.document("dark").get("name"), "checked-in dark theme file uses the public schema")
 gui.unwatch_theme_file()
 gui.set_enabled(true)
 def before_editor = json.json_encode(gui.export_theme())
@@ -101,6 +124,15 @@ assert(json.json_encode(gui.export_theme()) == before_editor, "opening the theme
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(240, 160, "theme reload"), "offscreen framebuffer")
 gui.reset_state()
 gui.set_headless_input(true)
+assert(gui.set_theme("Dark+"),"legacy asset alias selects a real named theme")
+def named=gui.export_theme()
+def named_pixel=button_pixel()
+def named_background=named["states"]["button"]["active"]["background"]
+assert(abs(int(named_pixel[0])-int(float(named_background[0])*255.0))<=1 && abs(int(named_pixel[1])-int(float(named_background[1])*255.0))<=1,"named theme applies actual button state colors")
+assert(gui.load_theme_file("etc/assets/themes/dark-plus.json") && gui.export_theme()==named && button_pixel()==named_pixel,"named selection and file import apply identical parts, syntax and pixels")
+assert(gui.set_theme("modus-vivendi-deuteranopia"),"variant alias selects resolved parent variant")
+def variant=gui.export_theme()
+assert(gui.save_theme_file(saved_path) && gui.set_theme("dark") && gui.load_theme_file(saved_path) && gui.export_theme()==variant,"variant export is self-contained and round trips")
 doc["states"] = {"button": {"active": {"background": [1.0, 0.0, 0.0, 1.0]}}}
 file_write(path, json.json_encode(doc))
 assert(gui.watch_theme_file(path), "watch initial red theme")
@@ -116,6 +148,9 @@ while reload_frame < 29 {
 }
 def green = button_pixel()
 assert(int(green.get(0)) < 10 && int(green.get(1)) > 240, "frame polling reloads the external edit and draws a green button")
+assert(gui.set_theme("dark"),"select named palette while watching custom file")
+file_write(path,json.json_encode(doc))
+assert(!gui.poll_theme_file() && gui.theme()==appearance.document("dark").get("name"),"named selection cancels obsolete watch")
 gui.unwatch_theme_file()
 gfx.close_window()
 print("GUI-THEME-FILES-OK")

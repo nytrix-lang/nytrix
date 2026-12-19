@@ -1,0 +1,48 @@
+shape editor_native_preview {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "EDITOR-NATIVE-PREVIEW-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render.viewer.gpu.shader as shader
+use core.os.render.viewer.host.batch as batch
+use core.os.render.viewer.editor.buffer.session as session
+use core.os.render.viewer.files.preview.audio as audio
+use core.os.render.viewer.files.preview as preview
+
+for stage in ["vert","frag","geom","comp","tesc","tese","mesh","task","rgen"] {
+   def name="test."+stage+".glsl"
+   assert(shader.stage_for_path(name)==stage,"compound shader "+name)
+   assert(session.file_kind("test."+stage)=="shader","stage file type")
+}
+assert(shader.stage_for_path("A.COMP.GLSL")=="comp" && shader.stage_for_path("lit.spv")=="","shader suffixes")
+def code="void mainImage(out vec4 c, in vec2 f){c=vec4(f/iResolution.xy,iControls.x,1.);}"
+assert(str.str_contains(shader.preview_fragment(code),"#line 1"),"diagnostics refer to the buffer")
+def full="#version 450\nvoid main(){}"
+assert(shader.preview_fragment(full)==full,"standalone program preserved")
+for ext in [".mp3",".opus",".aiff",".glb",".stl",".ttf",".png"] {
+   def file="asset"+ext
+   assert(session.file_kind(file)==str.lower(preview.classify(file,"sample").get("kind","")),"shared asset type "+ext)
+}
+def item={"kind":"Audio","channels":2,"frames":3,"pcm":"123456789012"}
+assert(audio.play(item,2,2).len==0 && audio.play(item,-1,2).len==0,"reject empty and invalid intervals")
+assert(audio.play(item,0,3,1.5).len==0,"reject excess gain")
+def file="etc/labs/editor.ny"
+def buffers=session.seed_buffers(["editor",file,getcwd()+"/"+file,"./"+file])
+assert(buffers.len==1 && session.buffer_index_for_path({"buffers":buffers},"./"+file)==0,"file aliases")
+
+batch.set_packet_recording(true)
+for i in range(50) { _=batch.queue_rect_tex(1,float(i),0.0,1.0,1.0) }
+_=batch.queue_rect(0.0,0.0,4.0,4.0,1234)
+def packet=batch.take_frame()
+assert(packet.len==2 && int(packet[0][1][3])==50 && int(packet[1][1][1])==1,"one texture run before the solid")
+batch.release_frame(packet)
+batch.shutdown()
+print("EDITOR-NATIVE-PREVIEW-OK")
+NY
+}

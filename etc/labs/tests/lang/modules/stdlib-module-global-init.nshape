@@ -7,7 +7,7 @@ shape stdlib_module_global_init {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.window as window
+use core.os.render.window as window
 use core.math.parse.data.lz4 as lz4
 
 ;; Stdlib module bodies do not run as program code, so their `mut` globals

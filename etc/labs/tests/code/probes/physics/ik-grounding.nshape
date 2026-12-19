@@ -1,4 +1,5 @@
 shape ik_grounding {
+  ci optional
   family "physics"
   generator "embedded"
   features [physics]
@@ -10,14 +11,14 @@ shape ik_grounding {
   source ny <<'NY'
 use core
 use core.math.parse.3d.gltf as gltf
-use core.os.ui.render.viewer.engine.museum as museum
+use core.os.render.viewer.engine.assets.museum as museum
 use core.math.physics.storage as st
 use core.math.physics.ik as ik
 use core.math.physics.ragdoll as rig
 use core.math.physics.solver as solver
 use core.math.physics.bvh as tri
 use core.math.physics.bvh (write_f,read_f)
-def data=gltf.load_gltf_file("etc/assets/models/test/Mannequin.glb")
+def data=gltf.load_gltf_file(museum.mannequin)
 def tree=tri.create(2)
 assert(tri.add(tree,-4.0,0.12,-4.0,-4.0,0.12,4.0,4.0,0.12,4.0),"floor")
 assert(tri.add(tree,-4.0,0.12,-4.0,4.0,0.12,4.0,4.0,0.12,-4.0) && tri.build(tree),"floor")

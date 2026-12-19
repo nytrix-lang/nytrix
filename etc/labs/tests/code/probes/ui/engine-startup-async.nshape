@@ -1,0 +1,138 @@
+shape engine_startup_async {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  timeout 180
+  expect compile_and_run
+  expect_message "ENGINE-STARTUP-ASYNC-OK"
+  source ny <<'NY'
+use core
+use core.os (file_write,file_remove,msleep)
+use core.os.path as path
+use core.os.render as gfx
+use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.runtime as runtime
+use core.os.render.viewer.engine.editor.preview as preview
+use core.os.render.viewer.engine.state
+use core.os.render.viewer.scene.identity (active_scene)
+
+;; Exercise the actual startup dispatch and worker publication on the
+;; software backend, without starting a GPU or the interactive frame loop.
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"CPU mock backend")
+_app_win=gfx.init_window(640,360,"Startup integration")
+assert(_app_win,"CPU mock window")
+gui.set_headless_input(true)
+assert(ensure_matrices(),"engine matrices")
+runtime._setup_camera()
+_win_w=640.0
+_win_h=360.0
+
+def asset=path.resolve_repo_asset("etc/labs/tests/code/probes/ui/fixtures/light-prepass.gltf")
+assert(asset.len>0,"test scene resolves")
+def malformed=path.temp_dir()+"/nytrix-startup-invalid-"+to_str(ticks())+".glb"
+file_write(malformed,"not a GLB")
+defer { file_remove(malformed) }
+profile.set_str("NY_UI_CMD","load "+asset)
+profile.set_str("NY_UI_POST_LOAD_CMD","wireframe")
+profile.set_bools(["NYTRIX_UI_REPLAY","NY_UI_HEADLESS","NYTRIX_VK_ALLOW_HEADLESS","NY_UI_BENCH","NY_UI_PROOF_DUMP","NY_UI_PROOF_SKYBOX","NYTRIX_AUTO_DUMP","NY_UI_FRAME_HASH_LOCK","NY_UI_GUI_PROBE","NY_GUI_PROBE","NY_UI_GUI_DUMP_PROBE"],false)
+profile.set_str("NY_UI_BACKEND","mock")
+profile.set_str("NY_UI_GUI_AUTO_DUMP","")
+profile.set_bool("NY_UI_LIVE_GI",true)
+APP_WIRE=false
+runtime._startup_exec_commands_and_scene()
+assert(runtime._scene_load_async_active() && _startup_post_load_pending,"ordinary startup enters async preparation")
+assert(!is_dict(active_scene) && !APP_WIRE,"post-load commands wait for actual scene")
+assert(runtime._scene_loading_input_guard_active(),"empty startup guards scene input")
+
+fn await_worker() list {
+   def deadline=ticks()+10000000000
+   mut state=runtime._scene_load_async_status()
+   while !bool(state[0]) && ticks()<deadline {
+      msleep(5)
+      state=runtime._scene_load_async_status()
+   }
+   assert(bool(state[0]),"worker publishes terminal state")
+   state
+}
+assert(bool(await_worker()[1]),"valid scene preparation succeeds")
+;; Real successful-frame hook performs finalization only after the normal
+;; frame closes. The extra upload-status frame must also be balanced.
+_render_phase=0.1
+assert(runtime.render_thread_obj(),"first preparation frame submits")
+runtime._main_loop_after_render_success(false,"")
+assert(is_dict(active_scene) && show_scene,"actual scene published")
+assert(APP_WIRE,"startup post command runs after publication")
+assert(preview.is_live() && preview.wants_update(),"initial live preview request survives async scene publication")
+assert(!_startup_post_load_pending && !runtime._scene_load_async_active() && !runtime._scene_loading_input_guard_active(),"startup flags and input guard released")
+assert(!runtime._poll_scene_load_async() && APP_WIRE,"polling again cannot repeat post command")
+assert(runtime.render_thread_obj(),"next scene frame submits after finalization")
+
+;; Replacement preparation keeps the old visible scene interactive. A
+;; malformed replacement must never discard that scene or rerun startup.
+def retained=active_scene
+_=runtime._load_scene_runtime_async(malformed,false)
+assert(runtime._scene_load_async_active() && show_scene && active_scene==retained,"replacement retains scene during preparation")
+assert(!runtime._scene_loading_input_guard_active(),"replacement preparation permits existing scene input")
+assert(!bool(await_worker()[1]),"malformed replacement fails in worker")
+assert(!runtime._poll_scene_load_async() && active_scene==retained && show_scene,"failed replacement retains old scene")
+assert(APP_WIRE && !runtime._scene_loading_input_guard_active(),"failed replacement leaves startup commands and input intact")
+runtime._gui_unload_scene()
+profile.set_bool("NY_UI_LIVE_GI",false)
+
+;; Deterministic capture startup must load synchronously so its first
+;; captured frame cannot accidentally contain only the loading card.
+fn sync_startup(str reason) {
+   APP_WIRE=false
+   runtime._startup_exec_commands_and_scene()
+   assert(is_dict(active_scene) && show_scene && APP_WIRE,reason+" startup loads scene and executes commands synchronously")
+   assert(!runtime._scene_load_async_active() && !_startup_post_load_pending,reason+" has no pending worker")
+   runtime._gui_unload_scene()
+}
+profile.set_bool("NYTRIX_UI_REPLAY",true)
+sync_startup("Replay")
+profile.set_bool("NYTRIX_UI_REPLAY",false)
+profile.set_bool("NY_UI_HEADLESS",true)
+sync_startup("Headless")
+profile.set_bool("NY_UI_HEADLESS",false)
+_timeout_ns=1000000000
+sync_startup("Timed")
+_timeout_ns=0
+profile.set_str("NY_UI_GUI_AUTO_DUMP","unused-test-output.png")
+sync_startup("GUI capture")
+profile.set_str("NY_UI_GUI_AUTO_DUMP","")
+profile.set_bool("NY_UI_FRAME_HASH_LOCK",true)
+sync_startup("Frame hash")
+profile.set_bool("NY_UI_FRAME_HASH_LOCK",false)
+profile.set_str("NY_UI_POST_LOAD_CMD","wireframe; TIMEOUT 1")
+sync_startup("Post-load timeout")
+assert(_timeout_ns==1000000000,"post-load timeout applied")
+_timeout_ns=0
+profile.set_str("NY_UI_POST_LOAD_CMD","wireframe")
+
+;; Malformed files must report failure from preparation itself, rather
+;; than reparse the broken file on the UI thread in the upload stage.
+profile.set_str("NY_UI_CMD","load "+malformed)
+APP_WIRE=false
+runtime._startup_exec_commands_and_scene()
+assert(runtime._scene_load_async_active() && _startup_post_load_pending,"invalid file still resolves and enters worker")
+assert(!bool(await_worker()[1]),"malformed file fails in worker")
+assert(!runtime._poll_scene_load_async(),"failed preparation never publishes a scene")
+assert(!APP_WIRE && !is_dict(active_scene) && !_startup_post_load_pending && !runtime._scene_load_async_active(),"failure clears pending commands and worker state")
+assert(!runtime._scene_loading_input_guard_active(),"failure releases scene input")
+assert(runtime._scene_load_status=="error" && runtime._scene_load_status_name==malformed && runtime._scene_load_async_t0==0,"failure exposes status and clears timing")
+
+;; Closing during CPU preparation must drain the worker before renderer
+;; teardown and discard deferred commands rather than finalizing a scene.
+profile.set_str("NY_UI_CMD","load "+asset)
+runtime._startup_exec_commands_and_scene()
+assert(runtime._scene_load_async_active() && _startup_post_load_pending,"shutdown test starts a new worker")
+runtime._release_engine_render_resources()
+assert(!runtime._scene_load_async_active() && _scene_load_async_thread==0 && !_startup_post_load_pending,"shutdown drains startup worker")
+assert(!APP_WIRE && !is_dict(active_scene),"shutdown never executes pending post-load commands")
+gfx.shutdown()
+print("ENGINE-STARTUP-ASYNC-OK")
+NY
+}

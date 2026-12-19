@@ -10,7 +10,7 @@ shape daw_render {
   source ny <<'NY'
 use core
 use core.os.sound.daw.engine as engine
-use core.os.sound.daw.keyboard_synth as synth
+use core.os.sound.daw.keyboard as synth
 use core.os.sound.daw.plugin.notes as capture
 use core.os.sound.source as source
 use core.os.sound.daw.timeline as tl
@@ -57,14 +57,14 @@ def next=slot.acquire(q)
 assert(next==1 && slot.publish(q,next) && slot.acquire(q)<0 && !slot.publish(q,next),"cannot overwrite published or in-flight plans")
 assert(slot.consume(q)==1 && slot.acquire(q)==0 && slot.abandon(q,0),"retire at block boundary")
 slot.release(q)
-def doc=tl.project()
+def doc=tl.project(true)
 assert(tl.valid(tl.decode(tl.encode(doc))) && tl.decode("{}").len==0 && tl.decode("oops").len==0,"project roundtrip")
 doc["bars"]=[[0,120,4,4],[1,60,3,8]]
 doc["swing"]=0.25
 def n=12000
 def a=malloc(n*4)
 def b=malloc(n*4)
-def external=tl.project()
+def external=tl.project(true)
 external["tracks"][1]["solo"]=true
 external["tracks"][1]["commands"][0]=tl.command(1,50)
 def stream=engine.create()
@@ -121,7 +121,7 @@ for patch in [0,1,2,3,4,5,6,7,8,9,10,12] {
    assert(ok && count==0 && engine.peak(e)>0,"non-silent preset without heap work "+to_str(patch))
    engine.release(e)
 }
-def modded=tl.project()
+def modded=tl.project(true)
 def voice=modded["tracks"][1]
 voice["solo"]=true
 def plain=engine.create()
@@ -145,11 +145,11 @@ def played_mod=engine.process(mod_a,b,4096)
 def int mod_cost=__runtime_alloc_count()-before_mod
 assert(played_mod && mod_cost==0 && engine.peak(mod_a)>0 && memcmp(a,b,16384)!=0,"audible modulation without allocations")
 assert(device.render(mod_b,a,4096,127) && memcmp(a,b,16384)==0,"modulation is independent of buffer size")
-reloaded["tracks"][1]["routes"][0]["source"]=15
+reloaded["tracks"][1]["routes"][0]["source"]=21
 assert(!tl.valid(reloaded),"invalid route rejected")
 engine.release(mod_a) engine.release(mod_b)
 def mpe=engine.create()
-assert(engine.submit(mpe,tl.project())>0,"MPE project")
+assert(engine.submit(mpe,tl.project(true))>0,"MPE project")
 assert(engine.mpe_expression(mpe,1,0,10240) && engine.mpe_note(mpe,1,1,60,100) && engine.mpe_note(mpe,1,2,60,100),"two same-pitch members")
 assert(engine.mpe_expression(mpe,2,1,100) && engine.mpe_expression(mpe,1,2,127),"per-member pressure and slide")
 def int before_mpe=__runtime_alloc_count()

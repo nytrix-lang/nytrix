@@ -1,0 +1,136 @@
+shape midi_alsa_clock {
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "MIDI-ALSA-CLOCK-OK"
+  source ny <<'NY'
+use core
+use core.os (ticks, msleep, env)
+use core.os.sound.backend.midi.alsa as seq
+use core.os.sound.midi as midi
+use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.daw.performance as performance
+
+if !seq.available() {
+  assert(to_str(env("NYTRIX_REQUIRE_ALSA_MIDI"))!="1","required ALSA backend unavailable")
+  print("ALSA clock fixture skipped: backend unavailable")
+  print("MIDI-ALSA-CLOCK-OK")
+  exit(0)
+}
+def peer=seq.open_client("Nytrix Clock Peer")
+def vout=midi.open_virtual_output("Nytrix Clock Out")
+def vin=midi.open_virtual_input("Nytrix Clock In")
+if !is_dict(peer) || !is_dict(vout) || !is_dict(vin) {
+  if is_dict(vout) { _=midi.close_stream(vout) }
+  if is_dict(vin) { _=midi.close_stream(vin) }
+  if is_dict(peer) { _=seq.close_client(peer) }
+  assert(to_str(env("NYTRIX_REQUIRE_ALSA_MIDI"))!="1","required ALSA virtual ports unavailable")
+  print("ALSA clock fixture skipped: virtual ports unavailable")
+  print("MIDI-ALSA-CLOCK-OK")
+  exit(0)
+}
+def listed=seq.devices(peer)
+mut int out_client=-1
+mut int out_port=-1
+mut int in_client=-1
+mut int in_port=-1
+for d in listed {
+  if to_str(d.get("client_name",""))=="Nytrix" {
+    if to_str(d.get("name",""))=="Nytrix Clock Out" { out_client=int(d.get("client",-1)) out_port=int(d.get("port",-1)) }
+    if to_str(d.get("name",""))=="Nytrix Clock In" { in_client=int(d.get("client",-1)) in_port=int(d.get("port",-1)) }
+  }
+}
+assert(out_client>=0 && out_port>=0 && in_client>=0 && in_port>=0,"Nytrix virtual ports enumerated")
+def peer_in=seq.create_port(peer,"sink",seq.PORT_INPUT)
+def peer_out=seq.create_port(peer,"source",seq.PORT_OUTPUT)
+assert(peer_in>=0 && peer_out>=0,"peer ports")
+assert(seq.connect_input(peer,peer_in,out_client,out_port),"connect Nytrix output to peer")
+assert(seq.connect_output(peer,peer_out,in_client,in_port),"connect peer source to Nytrix input")
+
+mut int start=ticks()
+mut int first=0
+mut int last=0
+mut int clocks=0
+mut int i=0
+while i<25 {
+  def int target=start+i*1000000000/48
+  def int rest=target-ticks()
+  if rest>1000000 { msleep(rest/1000000) }
+  while ticks()<target {}
+  assert(midi.write_message(vout,{"type":"clock"}),"send virtual output clock")
+  def got=seq.receive(peer,200)
+  for ev in got {
+    if to_str(ev.get("type",""))=="clock" {
+      assert(to_str(ev.get("time_source",""))=="alsa-queue","kernel arrival timestamp required")
+      if clocks==0 { first=int(ev.get("time_ns",0)) }
+      last=int(ev.get("time_ns",0))
+      clocks+=1
+    }
+  }
+  i+=1
+}
+assert(clocks==25,"peer receives every clock: "+to_str(clocks))
+def f64 span_ms=float(last-first)/1000000.0
+assert(abs(span_ms-500.0)<5.0,"output clock span drift bounded: "+to_str(span_ms)+" ms")
+assert(midi.write_message(vout,midi.note_on(3,60,100)) && midi.write_message(vout,midi.control_change(3,74,99)),"virtual output channel messages")
+mut bool saw_note=false
+mut bool saw_cc=false
+mut int tries=0
+while (!saw_note || !saw_cc) && tries<10 {
+  def got=seq.receive(peer,100)
+  for ev in got {
+    if to_str(ev.get("type",""))=="note_on" && int(ev.get("channel",-1))==3 && int(ev.get("note",0))==60 { saw_note=true }
+    if to_str(ev.get("type",""))=="control_change" && int(ev.get("controller",-1))==74 && int(ev.get("value",0))==99 { saw_cc=true }
+  }
+  tries+=1
+}
+assert(saw_note && saw_cc,"voiced messages reach peer client")
+
+def s=session.create("Untitled.nydaw",false)
+s["clock"]=true
+s["input"]=vin
+start=ticks()
+i=0
+while i<25 {
+  def int target=start+i*1000000000/48
+  def int rest=target-ticks()
+  if rest>1000000 { msleep(rest/1000000) }
+  while ticks()<target {}
+  assert(seq.send(peer,peer_out,{"type":"clock"}),"peer sends clock")
+  performance.poll(s)
+  i+=1
+}
+assert(s["clockBpm"]>=119 && s["clockBpm"]<=121,"virtual input clock tempo: "+to_str(s["clockBpm"]))
+;; A stalled UI must not compress clocks already waiting in the kernel into
+;; a single read-time burst. Reacquire tempo from a full queued beat.
+s["beatTime"]=0 s["pulses"]=0 s["clockBpm"]=0
+start=ticks()
+i=0
+while i<25 {
+  def int target=start+i*1000000000/48
+  def int rest=target-ticks()
+  if rest>1000000 { msleep(rest/1000000) }
+  while ticks()<target {}
+  assert(seq.send(peer,peer_out,{"type":"clock"}),"peer queues clock during stalled polling")
+  i+=1
+}
+msleep(100)
+performance.poll(s)
+assert(s["clockBpm"]>=119 && s["clockBpm"]<=121,"queued input clock tempo: "+to_str(s["clockBpm"]))
+assert(seq.send(peer,peer_out,midi.note_on(4,64,101)),"peer sends note")
+mut bool heard_note=false
+mut tries2=0
+while !heard_note && tries2<10 {
+  performance.poll(s)
+  for key in ["m4/64"] { if is_list(s["held"].get(key)) { heard_note=true } }
+  tries2+=1
+}
+assert(heard_note,"virtual input note reaches performance")
+session.close(s)
+assert(midi.close_stream(vout) && seq.close_client(peer),"cleanup ALSA streams")
+print("MIDI-ALSA-CLOCK-OK")
+NY
+}

@@ -11,7 +11,7 @@ shape flex-arena {
 ;; The typed fast path must produce exactly the dict solver's boxes and stay
 ;; faster on a tree large enough for the difference to matter.
 use core
-use core.os.ui.flex as flex
+use core.os.render.viewer.toolkit.flex as flex
 use core.os (ticks)
 
 fn dict_tree(int blocks) dict {

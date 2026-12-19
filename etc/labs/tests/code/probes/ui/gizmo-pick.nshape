@@ -9,8 +9,8 @@ shape gizmo-pick {
   source ny <<'NY'
 use core
 use core.math
-use core.os.ui.render.matrix as rmat
-use core.os.ui.render.viewer.gizmo as g
+use core.os.render.viewer.geometry.matrix as rmat
+use core.os.render.viewer.toolkit.gizmo as g
 
 fn row_len(list m, int r) f64 {
    def a = rmat.mat4_get(m, r, 0)

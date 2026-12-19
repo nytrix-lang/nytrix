@@ -9,8 +9,8 @@ shape ui-icon-cache {
   expect_stdout "UI-ICON-CACHE-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.icons as icons
-use core.os.ui.render as gfx
+use core.os.render.viewer.toolkit.icons as icons
+use core.os.render as gfx
 use core.math (abs)
 use core.math.parse.img.svg as svg
 assert(int(icons.icon_sprite("nytrix-regression-missing-sprite")) == -1, "cold missing sprite")

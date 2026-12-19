@@ -8,10 +8,10 @@ shape files_selection {
   expect_message "FILES-SELECTION-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.files.selection as sel
-use core.os.ui.render.viewer.files.tree as tree
-use core.os.ui.render.viewer.finder as finder
-use core.os.ui.window.consts as key
+use core.os.render.viewer.files.browser.selection as sel
+use core.os.render.viewer.files.browser.tree as tree
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.window.consts as key
 use core.os.path as path
 def tab = finder.create("etc/assets/images/icons")
 def rows = sel.visible(tab, "", false, false)
@@ -51,6 +51,17 @@ tree.toggle(t, child)
 assert(tree.rows(t, false).len == before, "collapse")
 tree.reset(t, child)
 assert(tree.rows(t, false)[0][0] == child, "rebase tree")
+tree.follow(t,root)
+assert(t.get("root")==root,"parent navigation rebases tree without toolbar")
+tree.follow(t,child)
+def visible=tree.rows(t,false)
+mut found=false
+for branch in visible { if branch[0]==child { found=true } }
+assert(found && t.get("root")==root,"child navigation reveals active folder while preserving root")
+tree.toggle(t,root)
+tree.follow(t,child)
+assert(!t.get("open").get(root),"same folder does not undo manual collapse")
+
 print("FILES-SELECTION-OK")
 NY
 }

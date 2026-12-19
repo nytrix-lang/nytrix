@@ -1,0 +1,262 @@
+shape studio_viewport_selection {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "VIEWPORT-SELECTION-OK"
+  timeout 120
+  source ny <<'NY'
+use core
+use core.math.parse.3d.gltf as gltf
+use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.toolkit.gizmo as gizmo
+use core.os.render.viewer.engine.editor.selection as select
+
+def data=gltf.load_gltf_file("etc/assets/models/tests/triangle.gltf")
+def group=gltf.gltf_to_mesh_group_indexed(data,0,0)
+def source=group.get("parts",[])[0]
+assert(source.get("vcnt",0)==3 && source.get("vptr",0) && source.get("iptr",0),"real indexed triangle")
+def identity=mat.mat4_identity()
+
+fn translated(dict p,f64 x,f64 y,f64 z) dict {
+   mut copy=dict_clone(p)
+   copy["model"]=mat.mat4_translate(x,y,z)
+   copy
+}
+
+fn hit(dict scene,list vp,f64 x,f64 y) dict {
+   select.pick_detail(scene,vp,400.0,400.0,x,y)
+}
+
+def front=translated(source,0.0,0.0,0.2)
+def back=translated(source,0.0,0.0,0.8)
+def scene={"parts":[back,front]}
+def h=hit(scene,identity,200.0,200.0)
+assert(h["part"]==1 && h["method"]=="triangle" && abs(float(h["depth"])-0.2)<1e-6,
+   "nearest actual triangle independent of part order: "+to_str(h))
+assert(select.pick(scene,identity,400.0,400.0,200.0,200.0)==1,"index API")
+assert(hit(scene,identity,280.0,120.0)["part"]==-1,"inside AABB but outside actual triangle")
+front["visible"]=false
+assert(hit(scene,identity,200.0,200.0)["part"]==0,"hidden foreground ignored")
+front["visible"]=true
+assert(hit({"parts":[translated(source,0.0,0.0,-0.1)]},identity,200.0,200.0)["part"]==-1,"before near plane")
+assert(hit({"parts":[translated(source,0.0,0.0,1.1)]},identity,200.0,200.0)["part"]==-1,"beyond far plane")
+assert(hit(scene,identity,-1.0,200.0)["part"]==-1,"outside framebuffer")
+assert(hit(scene,mat.mat4_scale(0.0,1.0,1.0),200.0,200.0)["part"]==-1,"singular projection rejected")
+
+;; Actual renderer perspective projection, object and scene transforms.
+def perspective=mat.mat4_perspective(1.0,1.0,0.1,100.0)
+def far=translated(source,0.0,0.0,-4.0)
+def near=translated(source,0.0,0.0,-2.0)
+assert(hit({"parts":[far,near]},perspective,200.0,200.0)["part"]==1,"perspective nearest")
+assert(hit({"parts":[translated(source,0.0,0.0,2.0)]},perspective,200.0,200.0)["part"]==-1,"behind camera")
+mut transformed=dict_clone(source)
+def rotate=[4,4,0.8,0.6,0.0,0.0,-0.6,0.8,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
+def model=mat.mat4_mul(mat.mat4_translate(0.35,-0.1,-3.0),
+   mat.mat4_mul(rotate,mat.mat4_scale(0.6,1.8,1.0)))
+transformed["model"]=model
+def scene_clip=mat.mat4_mul(perspective,mat.mat4_translate(0.25,0.15,0.0))
+def screen=gizmo.project_point(mat.mat4_mul(scene_clip,model),400.0,400.0,0.0,0.0,0.0)
+assert(hit({"parts":[transformed]},scene_clip,float(screen[0]),float(screen[1]))["method"]=="triangle",
+   "rotated nonuniform node and scene transform")
+
+;; Orthographic uses the same Vulkan near/far convention.
+def ortho=mat.mat4_ortho(-1.0,1.0,-1.0,1.0,0.1,10.0)
+assert(hit({"parts":[far,near]},ortho,200.0,200.0)["part"]==1,"orthographic nearest")
+
+;; Both packed 16-bit and 32-bit index streams, invalid indices never read
+;; outside the position buffer, and non-indexed triangle lists.
+def ptr wide=malloc(12)
+store32(wide,2,0) store32(wide,0,4) store32(wide,1,8)
+mut indexed=dict_clone(front)
+indexed["iptr"]=wide indexed["index_type_u32"]=true
+assert(hit({"parts":[indexed]},identity,200.0,200.0)["method"]=="triangle","u32 indices")
+store32(wide,3000000,0)
+assert(hit({"parts":[indexed]},identity,200.0,200.0)["part"]==-1,"invalid index is not a box hit")
+indexed["iptr"]=0
+assert(hit({"parts":[indexed]},identity,200.0,200.0)["method"]=="triangle","non-indexed")
+free(wide)
+
+;; Render-only proxies copy the source's already-world min/max and no
+;; raw pointer. Match actual CPU source geometry, never just the box.
+def proxy={"node_idx":source.get("node_idx"),"mat_idx":source.get("mat_idx"),"visible":true,
+   "min":source.get("min"),"max":source.get("max"),"model":mat.mat4_translate(0.0,0.0,0.4)}
+def gpu={"parts":[proxy],"collision_parts":[source]}
+assert(hit(gpu,identity,200.0,200.0)["method"]=="triangle","GPU proxy uses retained CPU source")
+assert(hit(gpu,identity,280.0,120.0)["part"]==-1,"proxy triangle miss does not become bounds hit")
+def box={"visible":true,"min":[-0.8,-0.8,0.1],"max":[0.8,0.8,0.3]}
+def approximate=hit({"parts":[box]},identity,200.0,200.0)
+assert(approximate["part"]==0 && approximate["method"]=="bounds","explicit bounds-only fallback")
+assert(hit({"parts":[box,front]},identity,200.0,200.0)["part"]==1,"exact surface wins over speculative box")
+
+;; Authored-world min/max must not receive the node transform twice.
+def shifted={"min":[0.4,-0.2,0.1],"max":[0.6,0.2,0.3],"model":mat.mat4_translate(0.5,0.0,0.0)}
+assert(hit({"parts":[shifted]},identity,300.0,200.0)["method"]=="bounds","authored world bounds")
+assert(hit({"parts":[shifted]},identity,390.0,200.0)["part"]==-1,"no double-transform of world bounds")
+def fitted={"parts":[shifted],"parts_model_baked":true,"fit_scale":0.5,"fit_tx":-0.25}
+assert(hit(fitted,identity,200.0,200.0)["method"]=="bounds","baked fit applied only to authored bounds")
+assert(hit(fitted,identity,300.0,200.0)["part"]==-1,"baked bounds shifted once")
+
+fn bounds_near(list actual,list expected) bool {
+   if actual.len!=6 { return false }
+   for i in range(6) { if abs(float(actual[i])-float(expected[i]))>1e-5 { return false } }
+   true
+}
+def selected=select.selected_bounds(scene,identity,1)
+assert(bounds_near(selected,[-0.5,-0.5,0.2,0.5,0.5,0.2]),"local bounds at selected display transform: "+to_str(selected)+" local "+to_str(front.get("local_bounds",[])))
+def proxy_bounds=select.selected_bounds(gpu,identity,0)
+assert(bounds_near(proxy_bounds,[-0.5,-0.5,0.4,0.5,0.5,0.4]),"proxy uses retained local bounds: "+to_str(proxy_bounds))
+assert(bounds_near(select.selected_bounds({"parts":[shifted]},identity,0),[0.4,-0.2,0.1,0.6,0.2,0.3]),"already transformed bounds")
+assert(bounds_near(select.selected_bounds(fitted,identity,0),[-0.05,-0.1,0.05,0.05,0.1,0.15]),"authored bounds fit once")
+def outer=mat.mat4_translate(1.0,2.0,3.0)
+def turned={"parts":[{"local_bounds":[[-1.0,-2.0,-0.5],[1.0,2.0,0.5]],
+   "model":[4,4,0.0,2.0,0.0,0.0,-0.5,0.0,0.0,0.0,0.0,0.0,3.0,0.0,4.0,5.0,6.0,1.0]}]}
+assert(bounds_near(select.selected_bounds(turned,outer,0),[4.0,5.0,7.5,6.0,9.0,10.5]),"rotated nonuniform box and scene transform")
+assert(select.selected_bounds(scene,identity,-1).len==0 && select.selected_bounds(scene,identity,2).len==0,"invalid part has no outline")
+front["visible"]=false
+assert(select.selected_bounds(scene,identity,1).len==0,"hidden part has no outline")
+front["visible"]=true
+
+;; Refits replace min/max with current LOCAL bounds and leave accessor
+;; bounds behind. An explicit coordinate flag must win in both picking and
+;; outlines, including when a display proxy borrows those CPU bounds.
+def refit={"bounds_world":false,"min":[-0.1,-0.1,0.2],"max":[0.1,0.1,0.4],
+   "local_bounds":[[-0.8,-0.8,0.0],[-0.6,-0.6,0.1]],"model":mat.mat4_translate(0.5,0.0,0.0)}
+assert(hit({"parts":[refit]},identity,300.0,200.0)["method"]=="bounds","refitted local bounds pick")
+assert(hit({"parts":[refit]},identity,200.0,200.0)["part"]==-1,"untransformed local box is not a hit")
+assert(bounds_near(select.selected_bounds({"parts":[refit]},identity,0),[0.4,-0.1,0.2,0.6,0.1,0.4]),"refit uses fresh local bounds")
+assert(bounds_near(select.scene_bounds({"parts":[refit]},identity),[0.4,-0.1,0.2,0.6,0.1,0.4]),"root uses same coordinate contract")
+def merged={"merged_parts":2,"bounds_world":true,"min":[0.4,-0.1,0.2],"max":[0.6,0.1,0.4],
+   "local_bounds":[[-0.8,-0.8,0.0],[-0.6,-0.6,0.1]],"model":mat.mat4_translate(0.5,0.0,0.0)}
+assert(hit({"parts":[merged]},identity,300.0,200.0)["method"]=="bounds","merged batch does not use first primitive bounds")
+assert(bounds_near(select.selected_bounds({"parts":[merged]},identity,0),[0.4,-0.1,0.2,0.6,0.1,0.4]),"merged outline uses batch bounds")
+
+;; Real instanced asset provides same vertex pointer with differing
+;; transforms and bounds; preserve display indices after reordering.
+def instances=gltf.load_gltf_file("etc/labs/tests/code/probes/ui/fixtures/standard-instancing.gltf")
+def inst_group=gltf.gltf_to_mesh_group_indexed(instances,0,0)
+def parts=inst_group.get("parts",[])
+assert(parts.len==4,"real instanced asset")
+mut proxies=[]
+for i in [3,0,2,1] {
+   def p=parts[i]
+   ;; GPU view model has the two-dimensional matrix header.
+   mut pm=[4,4]
+   for v in p["model"] { pm=pm.append(float(v)) }
+   pm[16]=float(pm[16])+0.5
+   proxies=proxies.append({"node_idx":p.get("node_idx"),"mat_idx":p.get("mat_idx"),"min":p["min"],"max":p["max"],"model":pm})
+}
+def inst_scene={"parts":proxies,"collision_parts":parts}
+def first=parts[3]
+def ptr vp=first["vptr"]
+def cx=(float(load32_f32(vp,0))+float(load32_f32(vp,64))+float(load32_f32(vp,128)))/3.0
+def cy=(float(load32_f32(vp,4))+float(load32_f32(vp,68))+float(load32_f32(vp,132)))/3.0
+def cz=(float(load32_f32(vp,8))+float(load32_f32(vp,72))+float(load32_f32(vp,136)))/3.0
+def pixel=gizmo.project_point(proxies[0]["model"],400.0,400.0,cx,cy,cz)
+def result=hit(inst_scene,identity,float(pixel[0]),float(pixel[1]))
+assert(result["part"]==0 && result["method"]=="triangle","reordered instance mapping: "+to_str(result))
+free(first["vptr"]) free(first["iptr"])
+_=gltf.gltf_free_data(instances)
+free(source["vptr"]) free(source["iptr"])
+_=gltf.gltf_free_data(data)
+
+;; The reported Hierarchy has a rotated and scaled parent. The packed glTF
+;; loader marks min/max as authored-world and retains accessor-local
+;; bounds. Compare fitted CPU, baked proxies and GPU-only records to
+;; the loader's independently computed authored bounds.
+def lamp_data=gltf.load_gltf_file("etc/labs/tests/code/probes/ui/fixtures/hierarchy-eight.gltf")
+def lamp_group=gltf.gltf_to_mesh_group_indexed(lamp_data,0,0)
+def lamp_parts=lamp_group.get("parts",[])
+assert(lamp_parts.len==8,"Hierarchy real eight draw parts")
+def lmin=lamp_group["min"],lmax=lamp_group["max"]
+def largest=max(float(lmax[0])-float(lmin[0]),max(float(lmax[1])-float(lmin[1]),float(lmax[2])-float(lmin[2])))
+def sc=72.0/largest
+def tx=-(float(lmin[0])+float(lmax[0]))*0.5*sc
+def ty=-float(lmin[1])*sc
+def tz=-(float(lmin[2])+float(lmax[2]))*0.5*sc
+def fit=mat.mat4_mul(mat.mat4_translate(tx,ty,tz),mat.mat4_scale(sc,sc,sc))
+assert(sc>40.0 && sc<60.0,"nontrivial real Hierarchy auto-fit")
+fn lamp_bounds_near(list a,list b) bool {
+   if a.len!=6 || b.len!=6 { return false }
+   for i in range(6) { if abs(float(a[i])-float(b[i]))>0.001 { return false } }
+   true
+}
+fn fitted_box(list lo,list hi,f64 s,f64 x,f64 y,f64 z) list {
+   [float(lo[0])*s+x,float(lo[1])*s+y,float(lo[2])*s+z,
+    float(hi[0])*s+x,float(hi[1])*s+y,float(hi[2])*s+z]
+}
+mut lamp_proxies=[]
+mut lamp_gpu=[]
+for p in lamp_parts {
+   assert(p.get("bounds_world",false) && is_list(p.get("local_bounds",0)),"Hierarchy authored/world bounds metadata")
+   mut raw_model=[4,4]
+   for v in p["model"] { raw_model=raw_model.append(float(v)) }
+   def baked=mat.mat4_mul(fit,raw_model)
+   def proxy={"node_idx":p.get("node_idx"),"mat_idx":p.get("mat_idx"),"min":p["min"],"max":p["max"],
+      "model":baked,"visible":true}
+   lamp_proxies=lamp_proxies.append(proxy)
+   mut rec=[]
+   for k in range(49) {
+      if k==10 { rec=rec.append(baked) }
+      elif k==11 { rec=rec.append(p.get("node_idx")) }
+      elif k==37 { rec=rec.append(1) }
+      elif k==38 { rec=rec.append(p["min"]) }
+      elif k==39 { rec=rec.append(p["max"]) }
+      elif k==47 { rec=rec.append(p.get("mat_idx")) }
+      else { rec=rec.append(0) }
+   }
+   lamp_gpu=lamp_gpu.append(rec)
+}
+def lamp_raw={"parts":lamp_parts}
+def lamp_baked={"parts":lamp_proxies,"collision_parts":lamp_parts,"parts_model_baked":true,
+   "fit_applied":true,"fit_scale":sc,"fit_tx":tx,"fit_ty":ty,"fit_tz":tz}
+def lamp_gpu_only={"parts":[],"collision_parts":lamp_parts,"gpu_parts":lamp_gpu,"gpu_model_baked":true,
+   "fit_applied":true,"fit_scale":sc,"fit_tx":tx,"fit_ty":ty,"fit_tz":tz}
+def expected=fitted_box(lmin,lmax,sc,tx,ty,tz)
+def raw_root=select.scene_bounds(lamp_raw,fit)
+def proxy_root=select.scene_bounds(lamp_baked,identity)
+assert(lamp_bounds_near(raw_root,expected),"Hierarchy fitted raw root: "+to_str(raw_root)+" expected "+to_str(expected))
+assert(lamp_bounds_near(proxy_root,expected),"Hierarchy baked proxy root: "+to_str(proxy_root))
+assert(lamp_bounds_near(select.scene_bounds(lamp_gpu_only,identity),expected),"Hierarchy GPU-only root")
+def lamp_unmatched=dict_clone(lamp_gpu_only)
+lamp_unmatched["collision_parts"]=[]
+assert(lamp_bounds_near(select.scene_bounds(lamp_unmatched,identity),expected),"Hierarchy GPU-only authored fallback fit once")
+assert(abs(float(proxy_root[1]))<0.001 && abs(float(proxy_root[4])-72.0)<0.001,"Hierarchy stands on floor and spans 72 units")
+for i in range(lamp_parts.len) {
+   def p=lamp_parts[i]
+   def want=fitted_box(p["min"],p["max"],sc,tx,ty,tz)
+   def got=select.selected_bounds(lamp_baked,identity,i)
+   assert(lamp_bounds_near(got,want),"Hierarchy selected proxy "+to_str(i)+" "+to_str(got)+" expected "+to_str(want))
+   assert(lamp_bounds_near(select.selected_bounds(lamp_raw,fit,i),want),"Hierarchy selected raw "+to_str(i))
+   ;; Check every packed vertex directly against its returned outline.
+   def m=lamp_proxies[i]["model"]
+   def ptr vp=p["vptr"]
+   for vi in range(int(p["vcnt"])) {
+      def off=vi*64
+      def pos=mat.mat4_mul_vec4(m,[float(load32_f32(vp,off)),float(load32_f32(vp,off+4)),float(load32_f32(vp,off+8)),1.0])
+      for axis in range(3) {
+         assert(float(pos[axis])>=float(got[axis])-0.001 && float(pos[axis])<=float(got[axis+3])+0.001,"Hierarchy outline contains actual vertex")
+      }
+   }
+}
+;; Simulate a root edit around its fitted center; apply the actual draw
+;; transform to both baked and raw part paths.
+def edit=mat.mat4_mul(mat.mat4_translate(8.0,36.0,3.0),
+   mat.mat4_mul(rotate,mat.mat4_translate(0.0,-36.0,0.0)))
+def edited_raw=select.scene_bounds(lamp_raw,mat.mat4_mul(edit,fit))
+def edited_baked=select.scene_bounds(lamp_baked,edit)
+assert(lamp_bounds_near(edited_raw,edited_baked),"Hierarchy root edit pivot and baked fit parity")
+def lamp_view=mat.mat4_look_at([0.0,36.0,160.0],[0.0,36.0,0.0],[0.0,1.0,0.0])
+def lamp_vp=mat.mat4_mul(mat.mat4_ortho(-50.0,50.0,-45.0,45.0,0.1,300.0),lamp_view)
+def raw_pick=hit(lamp_raw,mat.mat4_mul(lamp_vp,fit),200.0,220.0)
+def baked_pick=hit(lamp_baked,lamp_vp,200.0,220.0)
+assert(raw_pick["part"]>=0 && raw_pick["method"]=="triangle" && baked_pick["method"]=="triangle" &&
+   raw_pick["part"]==baked_pick["part"],"Hierarchy visible center mesh picks identically: "+to_str(raw_pick)+" "+to_str(baked_pick))
+assert(hit(lamp_baked,lamp_vp,10.0,10.0)["part"]==-1,"Hierarchy empty corner does not select")
+print("Hierarchy fit="+to_str(sc)+" root="+to_str(proxy_root)+" hit="+to_str(baked_pick))
+for p in lamp_parts { free(p["vptr"]) free(p["iptr"]) }
+_=gltf.gltf_free_data(lamp_data)
+print("VIEWPORT-SELECTION-OK")
+NY
+}

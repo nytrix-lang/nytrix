@@ -1,0 +1,93 @@
+shape editor-power-modeline {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 120
+  expect compile_and_run
+  expect_stdout "EDITOR-POWER-MODELINE-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.editor.ui.modeline as m
+use core.os.render.viewer.editor.input.commands as cmd
+use core.os.render.viewer.editor.ui.palette as pal
+use core.os.render.viewer.editor.buffer.ring as kills
+use core.os.render.viewer.editor.input.keychord as chord
+use core.os.render.window.consts as key
+def specs=[["document","project/src/a-long-document.ny","a-long-document.ny","file","text","left",0],["mode","Nytrix | edit","Nytrix","mode","accent","left",2],["selection","Mark 3L","Mark","region","accent","left",0],["git","main +19","main","git","muted","left",5],["message","A very long message that should fit or truncate safely","A message","message","accent","right",0],["performance","60 fps 16.7 ms","60 fps","performance","muted","right",4],["position","Ln 130:20 50%","130:20","position","text","right",0],["keys","C-SPC F1","F1","help","accent","right",0]]
+for width in [240.0,320.0,440.0,800.0,1220.0,1920.0] {
+   def rows=m.cells(width,6.0,7.0,specs)
+   mut found=false
+   for row in rows {
+      assert(float(row[1])>=0.0 && float(row[2])>0.0 && float(row[1])+float(row[2])<=width+0.01,"modeline bounds")
+      if row[0]=="position" { found=true assert(row[3]=="Ln 130:20 50%" || row[3]=="130:20","readable position") }
+      for other in rows {
+         if row[0]!=other[0] { assert(float(row[1])+float(row[2])<=float(other[1])+0.01 || float(other[1])+float(other[2])<=float(row[1])+0.01,"modeline segments never overlap") }
+      }
+   }
+   assert(found,"position always visible")
+}
+;; The normal tab strip no longer owns these three navigation actions.
+;; Reserve real icon hit targets before optional metrics, even at 240px.
+mut list with_navigation=clone(specs)
+for spec in m.navigation_specs() { with_navigation=with_navigation.append(spec) }
+for width in [240.0,320.0,440.0,800.0,1220.0,1920.0] {
+   def list rows=m.cells(width,6.0,7.0,with_navigation)
+   mut list controls=[]
+   mut bool document=false,position=false
+   for row in rows {
+      def str id=row[0]
+      if id=="document" { document=true }
+      if id=="position" { position=true }
+      if id=="keys" { assert(row[3]=="C-SPC F1" || row[3]=="F1","never show a partial shortcut") }
+      if to_str(row.get(6,""))!="" {
+         controls=controls.append(row)
+         assert(float(row[2])>=22.0 && float(row[2])<=28.0,"usable compact icon target")
+         assert(row[3]=="" && to_str(row[4])!="","icon-only cell has a tooltip")
+      }
+      assert(float(row[1])>=0.0 && float(row[1])+float(row[2])<=width,"navigation inside modeline")
+      for other in rows {
+         if id!=other[0] { assert(float(row[1])+float(row[2])<=float(other[1])+0.01 || float(other[1])+float(other[2])<=float(row[1])+0.01,"navigation never overlaps metadata") }
+      }
+   }
+   assert(document && position && controls.len==3,"document, cursor and all three controls")
+   assert(controls[0][0]=="sidebar" && controls[1][0]=="help" && controls[2][0]=="terminal","leading sidebar and stable right-hand group")
+   assert(float(controls[0][1])==6.0,"sidebar anchored to the far left")
+   assert(rows[0][0]=="sidebar" && rows[1][0]=="document","document follows sidebar")
+   assert(float(controls[1][1])+float(controls[1][2])==width-6.0,"right anchored icon group")
+   for i in [2] {
+      assert(float(controls[i][1])+float(controls[i][2])==float(controls[i-1][1]),"contiguous right icon targets")
+   }
+}
+assert(m.navigation_edge(84.0,3)==0.0 && m.sidebar_edge(84.0,3)==0.0,"extremely narrow fallback rather than tiny icons")
+assert(m.navigation_edge(110.0,3)==0.0 && m.sidebar_edge(110.0,3)==24.0,"sidebar survives before secondary controls")
+for width in [120.0,140.0,160.0] {
+   def rows=m.cells(width,6.0,7.0,with_navigation)
+   assert(rows[0][0]=="sidebar" && float(rows[0][1])==6.0,"narrow sidebar still at left edge")
+   mut int icons=0
+   for row in rows {
+      if to_str(row.get(6,""))!="" { icons+=1 }
+      for other in rows {
+         if row[0]!=other[0] { assert(float(row[1])+float(row[2])<=float(other[1])+0.01 || float(other[1])+float(other[2])<=float(row[1])+0.01,"narrow fallback has no overlap") }
+      }
+   }
+   assert(icons==(m.navigation_edge(width-12.0,3)>0.0 ? 3 : 1),"secondary controls appear only when room permits")
+}
+mut st=chord.empty_state()
+def a=chord.command_chord(st,{"key":key.KEY_SPACE,"mods":key.MOD_CONTROL})
+def b=chord.command_chord(a.get(0),{"key":key.KEY_F,"mods":0})
+def modifier=chord.command_chord(b.get(0),{"key":key.KEY_LEFT_SHIFT,"mods":key.MOD_SHIFT})
+assert(chord.describe(modifier.get(0))=="C-SPC f" && modifier.get(1)=="","native modifier press keeps leader pending")
+def c=chord.command_chord(modifier.get(0),{"key":key.KEY_S,"mods":key.MOD_SHIFT})
+assert(c.get(1)=="C-SPC f S" && cmd.id_for_chord(c.get(1))=="save-as","uppercase leader key")
+def help=cmd.help_rows()
+assert(help.len>100,"active binding aliases listed")
+def p=pal.open_items(pal.state(),help,"bindings")
+p["query"]="C-SPC f S"
+assert(pal.state_matches(p).len>0,"search binding aliases")
+def r=kills.remember(kills.remember([],"hello"),"world")
+assert(kills.entry(r,0)=="world" && kills.entry(r,1)=="hello","kill ring order")
+assert(kills.remember(r,"hello").len==2,"duplicate ring items collapse")
+print("EDITOR-POWER-MODELINE-OK")
+NY
+}

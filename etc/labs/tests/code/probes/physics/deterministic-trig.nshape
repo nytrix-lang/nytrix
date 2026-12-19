@@ -1,0 +1,81 @@
+shape deterministic_physics_trig {
+  family "physics"
+  generator "regression"
+  features ["physics", "determinism", "math"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "DETERMINISTIC-TRIG-OK"
+  source ny <<'NY'
+use core
+use core.math.physics.trig (angle_sin,angle_cos)
+use core.math.physics.bvh (write_f)
+
+;; Correctly rounded reference values from 100-digit evaluation of the
+;; exact binary64 inputs. Check at most one ULP, including near zero and
+;; quadrant boundaries (an absolute tolerance would hide reduction errors).
+fn one_ulp(ptr p,f64 actual,f64 expected) bool {
+   if actual==expected { return true }
+   write_f(p,0,actual) write_f(p,1,expected)
+   def int ah=load32(p,4), bh=load32(p,12)
+   def int al=load32(p,0), bl=load32(p,8)
+   if (ah&0x80000000)!=(bh&0x80000000) { return false }
+   def int a=((ah&0x7fffffff)<<32)|(al&0xffffffff)
+   def int b=((bh&0x7fffffff)<<32)|(bl&0xffffffff)
+   a==b || a==b+1 || b==a+1
+}
+fn check(ptr p,f64 x,f64 s,f64 c) {
+   assert(one_ulp(p,angle_sin(x),s),"sine within one ULP")
+   assert(one_ulp(p,angle_cos(x),c),"cosine within one ULP")
+}
+def p=malloc(16)
+check(p,-0.022302202236098294,-0.022300353473280795,0.9997513161956662)
+check(p,0.0,0.0,1.0)
+check(p,1e-300,1e-300,1.0)
+check(p,-1e-300,-1e-300,1.0)
+check(p,0.1,0.09983341664682815,0.9950041652780258)
+check(p,-0.7,-0.644217687237691,0.7648421872844885)
+check(p,0.7853981633974483,0.7071067811865475,0.7071067811865476)
+check(p,0.7853981633974484,0.7071067811865476,0.7071067811865475)
+check(p,1.5707963267948966,1.0,6.123233995736766e-17)
+check(p,1.5707963267948968,1.0,-1.6081226496766366e-16)
+check(p,3.141592653589793,1.2246467991473532e-16,-1.0)
+check(p,-3.141592653589793,-1.2246467991473532e-16,-1.0)
+check(p,6.283185307179586,-2.4492935982947064e-16,1.0)
+check(p,1.65,0.9968650284539189,-0.07912088880673386)
+check(p,-2.35,-0.7114733527908443,-0.702713076773554)
+check(p,2.45,0.6377647021345036,-0.7702312540473074)
+check(p,100.0,-0.5063656411097588,0.8623188722876839)
+check(p,1048576.0,0.3304931400217347,0.943808393901312)
+check(p,-1048576.0,-0.3304931400217347,0.943808393901312)
+check(p,-1030173.0131835938,-0.7171988609708457,0.6968685628022845)
+check(p,951078.6928710938,-0.7060405172216898,0.7081714397243994)
+check(p,1048575.6631739724,-7.260811972354711e-11,1.0)
+check(p,1048575.6631739725,4.3807202103387704e-11,1.0)
+write_f(p,0,angle_sin(-0.0))
+assert((load32(p,4)&0xffffffff)==0x80000000,"preserve negative zero")
+;; Fingerprint the actual result bits, rather than rounding them before
+;; comparison. Counters exclude setup and reporting.
+mut int h=2166136261
+mut int state=1234567
+def int before=__runtime_alloc_count()
+def int resized=__runtime_realloc_count()
+mut int i=0
+while i<4096 {
+   state=(1664525*state+1013904223)&0xffffffff
+   def f64 x=(float(state)-2147483648.0)/2048.0
+   write_f(p,0,angle_sin(x)) write_f(p,1,angle_cos(x))
+   mut int k=0
+   while k<16 { h=((h^load32(p,k))*16777619)&0xffffffff k+=4 }
+   i+=1
+}
+def int end=__runtime_alloc_count()
+def int end_r=__runtime_realloc_count()
+assert(end==before && end_r==resized,"angle fast path allocates nothing")
+assert(h==1822716812,"raw-bit angle fingerprint is stable across strict targets")
+free(p)
+print("TRIG-CHECKSUM",h)
+print("DETERMINISTIC-TRIG-OK")
+NY
+}

@@ -8,10 +8,10 @@ shape viewer-text-context {
   expect_stdout "VIEWER-TEXT-CONTEXT-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer as viewer
-use core.os.ui.render as render
-use core.os.ui.render.text as text
-use core.os.ui.render.mesh as mesh
+use core.os.render.viewer as viewer
+use core.os.render as render
+use core.os.render.viewer.text as text
+use core.os.render.viewer.geometry.mesh as mesh
 assert(text.FONT_FILTER_DEFAULT == render.FONT_FILTER_DEFAULT, "text API compatibility")
 def destroy_mesh = mesh.mesh_destroy
 assert(destroy_mesh != nil, "mesh API export")

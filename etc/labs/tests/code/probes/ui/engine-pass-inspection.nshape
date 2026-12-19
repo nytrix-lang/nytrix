@@ -1,0 +1,208 @@
+shape engine_pass_inspection {
+  family "runtime-ui"
+  generator "regression"
+  features [renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "PASS-INSPECTION-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.engine.editor.inspect.passes as passes
+use core.os.render.backend.vk.renderer as vk
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.window.consts
+
+fn row(list rows,str id) dict {
+   for r in rows { if r.get("id")==id { return r } }
+   return {}
+}
+
+;; No device or open frame: real resource access fails closed.
+assert(vk.inspection_targets().len==0 && !vk.inspection_scene_supported(),"no open Vulkan frame")
+def initial=passes.catalog()
+assert(initial.len==12,"six shading choices and six known image targets")
+assert(row(initial,"normals").get("action")=="shading normals","normal shading command")
+assert(row(initial,"mr").get("group")=="Shading views","shading separated from actual textures")
+assert(row(initial,"screen_hiz").get("group")=="Screen-space inputs","Hi-Z grouping")
+for r in initial {
+   if r.get("target") {
+      assert(!r.get("available") && !r.get("ready"),"unavailable outside a frame")
+      assert(r.get("texture")==-1,"no stale texture slot")
+      assert(!passes.select_target(r.get("id")),"invalid UI selection rejected")
+   }
+}
+assert(passes.current_label(false,0)=="Lit" && passes.current_label(true,4)=="Wireframe","shading state")
+assert(!passes.request_target("fabricated_aov"),"unknown request rejected")
+assert(passes.request_target("screen_hiz") && passes.active(),"known command requests an actual target")
+assert(passes.current_label(false,0)=="Screen Hi-Z","current requested target")
+assert(!passes.capture() && !passes.draw(0.0,0.0,320.0,180.0),"no capture or drawing outside a frame")
+passes.reset_frame()
+assert(passes.active() && !passes.draw(0.0,0.0,320.0,180.0),"reset expires frame borrow, not selected ID")
+assert(passes.return_to_lit()=="shading lit" && !passes.active(),"return to Lit clears target")
+assert(passes.filtered(initial,"NORMALS").len==1 && passes.filtered(initial,"shadow inputs").len==2,"case-insensitive label and group search")
+assert(passes.filtered(initial,"packed   DEPTH").len==2,"multi-word raw depth description search")
+assert(passes.filtered(initial," metal/rough ").len==1 && passes.filtered(initial,"  ").len==initial.len,"compact label and empty search")
+assert(passes.filtered(initial,"no such pass").len==0,"empty search result")
+
+;; Test the pure metadata boundary without creating or sampling GPU objects.
+def resources={
+   "screen_hiz":{"texture":12,"width":160,"height":181,"format":100},
+   "sun_depth":{"texture":-1,"width":320,"height":180,"format":37},
+   "view_depth":{"texture":13,"width":0,"height":180,"format":37},
+   "reflection_source":{"texture":14,"width":320,"height":180,"format":126},
+   "shadow_atlas":{"texture":1024,"width":320,"height":180,"format":100},
+   "unknown":{"texture":11,"width":10,"height":10,"format":37}
+}
+def rows=passes.catalog_for(resources,true)
+def hiz=row(rows,"screen_hiz")
+assert(hiz.get("ready") && hiz.get("available") && hiz.get("texture")==12 && hiz.get("format")=="R32F" &&
+   hiz.get("width")==160 && hiz.get("height")==181,"current sampleable target metadata")
+assert(hiz.get("detail")=="160 x 181 | R32F" && passes.filtered(rows,"hiz r32f").len==1,"actual dimensions and format are searchable")
+for id in ["sun_depth","view_depth","reflection_source","shadow_atlas"] {
+   assert(!row(rows,id).get("available"),"invalid texture metadata rejected "+id)
+   assert(row(rows,id).get("format")=="" && row(rows,id).get("width")==0 &&
+      row(rows,id).get("detail")=="Not produced this frame","no fake metadata "+id)
+}
+assert(row(rows,"unknown").len==0,"unsupported pass not invented")
+def scene=row(rows,"scene_color")
+assert(scene.get("available") && !scene.get("ready") && scene.get("texture")==-1,"on-demand capture not yet an image")
+assert(scene.get("detail")=="Capture on select" && scene.get("format")=="","capture request has no fabricated metadata")
+
+;; The selector is a compact toolbar button; its popup supports keyboard
+;; and accessibility interactions even on the CPU-only mock backend.
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(800,800,"Pass selector"),"CPU mock")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(1.0)
+mut f64 test_w=800.0,test_h=800.0
+fn frame(bool wire=false,int display=0,int key=0) str {
+   if key!=0 { assert(gui.feed_event(EVENT_KEY_PRESSED,{"key":key}),"key input") }
+   gui.prepare_input(0,test_w,test_h)
+   gui.begin_frame(0,0,test_w,test_h)
+   assert(gui.begin_window("passes","",0.0,0.0,min(400.0,test_w),70.0,{"titlebar":false,"pinned":true,"movable":false,"resizable":false,"scrollable":false}),"toolbar visible")
+   def action=passes.draw_selector(wire,display,112.0)
+   gui.end_window()
+   gui.end_frame()
+   action
+}
+fn widget(str id) dict {
+   def tree=gui.accessibility_tree()
+   for node in tree.get("orphans",[]) {
+      if node.get("id","")==id { return node }
+   }
+   for win in tree.get("children",[]) {
+      for node in win.get("children",[]) {
+         if node.get("id","")==id { return node }
+      }
+   }
+   return {}
+}
+def prefix="~passes~pass_popup::"
+fn click(str id,bool wire=false,int display=0) str {
+   def r=widget(id).get("bounds",[])
+   assert(r.len==4,"clickable bounds "+id)
+   def x=float(r[0])+float(r[2])*0.5,y=float(r[1])+float(r[3])*0.5
+   _=gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y})
+   assert(gui.feed_event(EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":x,"y":y}),"pointer press "+id)
+   assert(frame(wire,display)=="","press alone does not choose")
+   assert(gui.feed_event(EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":x,"y":y}),"pointer release "+id)
+   frame(wire,display)
+}
+fn type_chars(list chars) {
+   for c in chars { assert(gui.feed_event(EVENT_KEY_CHAR,{"char":c}),"search text input") }
+}
+fn inside(dict node) bool {
+   def r=node.get("bounds",[])
+   r.len==4 && float(r[0])>=0.0 && float(r[1])>=0.0 &&
+      float(r[0])+float(r[2])<=test_w+1.0 && float(r[1])+float(r[3])<=test_h+1.0
+}
+assert(frame()=="" && widget("passes::studio_shading").len>0 &&
+   !passes.selector_open() && widget("~passes~pass_popup::pass_search").len==0,"closed selector only draws toolbar control")
+assert(widget("passes::studio_shading").get("name")=="Lit" && widget("passes::studio_shading").get("bounds")[3]==24.0,"short toolbar label and compact height")
+assert(click("passes::studio_shading")=="","open selector by pointer")
+_=frame()
+assert(passes.selector_open(),"selector open")
+assert(widget(prefix+"pass_normals").len>0 && !widget(prefix+"pass_normals").get("disabled"),"available shading view")
+assert(widget(prefix+"pass_screen_hiz").get("disabled",false),"invalid real target disabled")
+assert(gui.focused_id()==prefix+"pass_search","search focused on open")
+type_chars([78,79,82,77,65,76,83])
+_=frame()
+assert(widget(prefix+"pass_normals").len>0 && widget(prefix+"pass_screen_hiz").len==0,"search filters rows")
+assert(frame(false,0,KEY_DOWN)=="" && gui.focused_id()==prefix+"pass_normals","keyboard moves from search to match")
+assert(frame(false,0,KEY_ENTER)=="shading normals" && !passes.selector_open(),"keyboard shading choice closes selector")
+_=frame(false,1)
+assert(gui.request_focus("passes::studio_shading"),"focus selector")
+assert(frame(false,1,KEY_ENTER)=="","open selector by keyboard")
+_=frame(false,1)
+assert(click(prefix+"pass_return_lit",false,1)=="shading lit" && !passes.active(),"fast pointer return")
+_=frame(false,2)
+assert(widget("passes::studio_shading").get("name")=="Metal/rough","long shading name compact on toolbar")
+assert(click("passes::studio_shading",false,2)=="","open search reset")
+_=frame(false,2)
+assert(gui.accessibility_action(prefix+"pass_search","set_value","no matching pass"),"empty result search")
+_=frame(false,2)
+_=frame(false,2)
+assert(widget(prefix+"pass_clear_search").len>0,"clear action on empty result")
+assert(click(prefix+"pass_clear_search",false,2)=="","clear search keeps selector open")
+_=frame(false,2)
+_=frame(false,2)
+assert(widget(prefix+"pass_normals").len>0 && widget(prefix+"pass_clear_search").len==0,"clear restores full catalog")
+assert(frame(false,2,KEY_ESCAPE)=="" && !passes.selector_open(),"escape dismisses selector")
+gfx.close_window()
+
+;; Short and narrow framebuffer uses a genuinely scrollable popup. Wheel
+;; movement must reach the bottom, reset on search and keep invalid targets
+;; disabled; arrow navigation reveals focused shading rows.
+test_w=220.0 test_h=220.0
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(int(test_w),int(test_h),"Compact passes"),"small CPU mock")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(1.0)
+_=frame()
+assert(click("passes::studio_shading")=="","open compact selector")
+_=frame()
+assert(inside(widget(prefix+"pass_search")) && inside(widget(prefix+"pass_lit")) &&
+   widget(prefix+"pass_screen_hiz").len==0,"compact search and first row visible, last row clipped")
+def first_row=widget(prefix+"pass_lit").get("bounds")
+def sx=float(first_row[0])+20.0,sy=float(first_row[1])+8.0
+assert(gui.feed_event(EVENT_MOUSE_SCROLL,{"dx":0.0,"dy":-100.0,"x":sx,"y":sy}),"compact popup scroll event")
+_=frame()
+_=frame()
+assert(inside(widget(prefix+"pass_screen_hiz")) && widget(prefix+"pass_screen_hiz").get("disabled"),"wheel reaches last disabled target")
+assert(click(prefix+"pass_screen_hiz") == "" && passes.selector_open() && !passes.active(),"disabled target cannot be clicked")
+assert(gui.accessibility_action(prefix+"pass_search","set_value","wireframe"),"search after scrolling")
+_=frame()
+_=frame()
+assert(inside(widget(prefix+"pass_wireframe")) && widget(prefix+"pass_screen_hiz").len==0,"search reveals result after scroll")
+assert(click(prefix+"pass_wireframe")=="shading wireframe","pointer chooses filtered shading")
+_=frame()
+assert(click("passes::studio_shading")=="","reopen compact selector")
+_=frame()
+assert(widget(prefix+"pass_lit").len>0,"reopening resets scroll and search")
+for i in range(6) { _=frame(false,0,KEY_DOWN) }
+_=frame()
+assert(gui.focused_id()==prefix+"pass_wireframe" && inside(widget(prefix+"pass_wireframe")),"arrow focus scrolls row into view")
+assert(frame(false,0,KEY_ENTER)=="shading wireframe","keyboard chooses revealed row")
+
+assert(passes.request_target("screen_hiz"),"request unavailable real target")
+_=frame()
+assert(widget("passes::studio_shading").get("name")=="Hi-Z","selected target has short toolbar label")
+assert(click("passes::studio_shading")=="","inspect unavailable target")
+_=frame()
+assert(inside(widget(prefix+"pass_return_lit")) && inside(widget(prefix+"pass_search")),"selected target header preserves fast return and search")
+assert(gui.accessibility_action(prefix+"pass_search","set_value","screen hiz"),"search selected target")
+_=frame()
+_=frame()
+assert(widget(prefix+"pass_screen_hiz").get("selected") && widget(prefix+"pass_screen_hiz").get("disabled"),"selected unavailable target remains visible and disabled")
+assert(click(prefix+"pass_return_lit")=="shading lit" && !passes.active(),"return clears unavailable target")
+gfx.close_window()
+print("PASS-INSPECTION-OK")
+NY
+}

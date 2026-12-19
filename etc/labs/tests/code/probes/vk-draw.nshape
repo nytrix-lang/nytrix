@@ -7,7 +7,7 @@ shape vk-draw {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.render.vk.draw as draw
+use core.os.render.backend.vk.draw as draw
 assert(draw.draw_rect_fast(0.0, 0.0, 10.0, 10.0, 0xffffffff) == 0, "draw rect no frame")
 assert(draw.draw_rect_outline_fast(0.0, 0.0, 10.0, 10.0, 0xffffffff) == 0, "draw outline no frame")
 assert(draw.draw_line_fast(0.0, 0.0, 10.0, 10.0, 1.0, 0xffffffff) == 0, "draw line no frame")

@@ -7,8 +7,8 @@ shape render_allocation_size_overflow {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.render.utils as render_utils
-use core.os.ui.render.shared as render_shared
+use core.os.render.viewer.shared.utils as render_utils
+use core.os.render.viewer.shared as render_shared
 
 def src = malloc(3 * render_shared.VERTEX_STRIDE)
 def idx = malloc(8)

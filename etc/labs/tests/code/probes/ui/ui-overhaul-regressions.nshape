@@ -8,8 +8,8 @@ shape ui_scancode_query_stable {
   expect_stdout "UI-SCANCODE-QUERY-OK"
   source ny <<'NY'
 use core
-use core.os.ui.window as window
-use core.os.ui.window.consts
+use core.os.render.window as window
+use core.os.render.window.consts
 ;; The scancode list for a logical key is built once and cached. It used to be
 ;; assembled through helper-returned [list, dict] pairs and read back from the
 ;; cache as an integer, so a later key_down died on `.get`.
@@ -40,7 +40,7 @@ shape ui_fps_sample_ints {
   expect_stdout "UI-FPS-SAMPLE-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.loop as ui_loop
+use core.os.render.viewer.host.loop as ui_loop
 ;; The sample result carries typed ints. Stored raw they read back as nil and
 ;; the window title showed "nil FPS".
 def early = ui_loop.sample_fps([], 42, 1000, 2000)
@@ -68,13 +68,13 @@ shape ui_engine_state_lists {
   expect_stdout "UI-ENGINE-STATE-LISTS-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.engine.state
+use core.os.render.viewer.engine.state
 ;; The engine's tab and preset lists are module-level literals that importers
 ;; saw as empty, which left the editor tab strip blank. ensure_matrices now
 ;; rebuilds them.
 assert(ensure_matrices(), "state initialises")
 assert(is_list(_gui_editor_tab_items) && _gui_editor_tab_items.len == 4, "editor tabs present")
-assert(to_str(_gui_editor_tab_items.get(0, "")) == "Catalog" && to_str(_gui_editor_tab_items.get(3, "")) == "Layout", "editor tab order")
+assert(to_str(_gui_editor_tab_items.get(0, "")) == "Assets" && to_str(_gui_editor_tab_items.get(1, "")) == "Scene" && to_str(_gui_editor_tab_items.get(2, "")) == "Appearance" && to_str(_gui_editor_tab_items.get(3, "")) == "Workspace", "editor tab order")
 assert(is_list(_gui_layout_preset_items) && _gui_layout_preset_items.len == 4, "layout presets present")
 assert(is_list(_gui_env_mode_items) && _gui_env_mode_items.len == 5, "environment modes present")
 assert(is_list(_gui_msaa_items) && _gui_msaa_items.len == 4, "msaa modes present")
@@ -96,7 +96,7 @@ shape ui_gui_tab_strip_labels {
   expect_stdout "UI-GUI-TAB-LABELS-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.gui as gui
+use core.os.render.viewer.toolkit.gui as gui
 ;; Tab slots partition the strip exactly, and an out-of-range selection is
 ;; returned unchanged when the strip cannot draw (no window is open here).
 def n = 3

@@ -1,0 +1,166 @@
+shape editor-responsive-chrome {
+  family "runtime/ui"
+  generator "regression"
+  features ["ny", "editor", "layout", "render"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "EDITOR-RESPONSIVE-CHROME-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,max)
+use core.os.render.viewer.editor.ui.chrome as chrome
+
+fn bounds(list r,f64 sw,f64 sh) bool {
+   float(r[0])>=0.0 && float(r[1])>=0.0 &&
+   float(r[2])>=0.0 && float(r[3])>=0.0 &&
+   float(r[0])+float(r[2])<=sw+0.001 && float(r[1])+float(r[3])<=sh+0.001
+}
+
+for sw in [0.0,1.0,36.0,96.0,240.0,320.0,440.0,800.0,1220.0,1920.0] {
+   for sh in [0.0,1.0,40.0,180.0,360.0,760.0,1080.0] {
+      for slide in [-12.0,0.0,12.0] {
+         assert(bounds(chrome.fit_rect(sw-4.0,sh-4.0,640.0,320.0,sw,sh,8.0,slide),sw,sh),"animated popup remains in framebuffer")
+         def palette=chrome.palette_rect(sw,sh,100,44.0,26.0,44.0,12,slide)
+         assert(bounds(palette,sw,sh),"palette bounds")
+         if int(palette[4])>0 { assert(float(palette[3])>=94.0+26.0*float(palette[4]),"palette rows fit") }
+         def key=chrome.which_key_rect(sw,sh,100,22.0,14,slide)
+         assert(bounds(key,sw,sh),"which-key bounds")
+         if int(key[5])>0 { assert(float(key[3])>=50.0+22.0*float(int((int(key[5])+int(key[4])-1)/int(key[4]))),"which-key rows fit") }
+         assert(bounds(chrome.find_layout(sw,sh,0.0,true,1.0,slide),sw,sh),"find bounds")
+      }
+      for hidden_i in range(2) {
+         def bool hidden=hidden_i==1
+         def lay=chrome.shell_layout(sw,sh,250.0,25.0,hidden ? 0.0 : 27.0)
+         def x=float(lay["edit_x"]),y=float(lay["edit_y"]),w=float(lay["edit_w"]),h=float(lay["edit_h"])
+         assert(bounds([x,y,w,h],sw,sh),"bounded editor")
+         assert(bounds([lay["rail_x"],lay["rail_y"],lay["rail_w"],lay["rail_h"]],sw,sh),"bounded rail")
+         assert(float(lay["status_y"])+float(lay["status_h"])==sh,"status anchored to bottom")
+         if hidden { assert(float(lay["status_h"])==0.0 && y+h==sh,"hidden status frees space") }
+         if sw>=240.0 { assert(w>=sw*0.60 || w>=320.0,"code remains readable on narrow windows") }
+         def dock=chrome.dock_layout(lay,true,600.0)
+         assert(bounds([dock["dock_x"],dock["dock_y"],dock["dock_w"],dock["dock_h"]],sw,sh),"dock inside viewport")
+         assert(float(dock["edit_y"])+float(dock["edit_h"])<=float(dock["dock_y"])+0.001,"no dock overlap")
+         assert(float(dock["dock_y"])+float(dock["dock_h"])==float(dock["status_y"]),"dock ends above status")
+         for mode in ["source","split","preview"] {
+            def pane=chrome.preview_panes(chrome.shell_layout(sw,sh,250.0,25.0,hidden ? 0.0 : 27.0),mode)
+            if mode=="source" || w<=0.0 || h<=0.0 { assert(!pane.contains("md_x"),"no preview in source or empty body") }
+            else {
+               assert(bounds([pane["md_x"],pane["md_y"],pane["md_w"],pane["md_h"]],sw,sh),"preview inside framebuffer")
+               assert(abs(float(pane["edit_w"])*float(pane["edit_h"])+float(pane["md_w"])*float(pane["md_h"])-w*h)<0.001,"preview partitions editor area")
+               assert(bool(pane["preview_only"])==(mode=="preview"),"full preview state matches mode")
+            }
+         }
+      }
+   }
+}
+
+for sw in [0.0,36.0,96.0,240.0,440.0,800.0,1920.0] {
+   def actions=["source","split","preview","sidebar","terminal","browse"]
+   def bar=chrome.view_toolbar(sw,actions)
+   def rows=bar["rows"]
+   assert(rows.len==actions.len,"toolbar retains all actions")
+   mut f64 last=float(bar["tab_w"])
+   for i in range(rows.len) {
+      def row=rows[i]
+      assert(row[0]==actions[i] && float(row[1])>=last-0.001 && float(row[2])>=float(row[1]) && float(row[2])<=sw+0.001,"toolbar does not overlap tabs or buttons")
+      last=float(row[2])
+   }
+   if sw>=440.0 { assert(float(rows[0][2])-float(rows[0][1])==32.0,"wide toolbar uses full-size controls") }
+}
+
+;; The rendered tab bounds and hit ranges are represented by the same rows,
+;; including rounded pixel edges, overflow navigation and the terminal add.
+for terminal_i in range(2) {
+   def bool terminal=terminal_i==1
+   for w in [0.0,12.0,35.0,36.0,72.0,84.0,128.0,213.0,619.0,1208.0,1908.0] {
+      for active in [0,1,16,31] {
+         def strip=chrome.tab_strip(w,32,active,9,terminal ? 88.0 : 128.0,terminal ? 104.0 : 168.0,terminal)
+         def tabs=strip["tabs"]
+         if w>=36.0 { assert(tabs.len>0 && int(strip["first"])<=active && active<int(strip["first"])+tabs.len,"active tab visible") }
+         mut f64 last=0.0
+         for tab in tabs {
+            def left=float(tab[1]),right=float(tab[2]),close=float(tab[3])
+            assert(left>=last && right<=w && right>left,"tab bounds and order")
+            def selected=chrome.tab_hit(strip,(left+close)*0.5)
+            assert(selected["action"]=="select" && int(selected["idx"])==int(tab[0]),"painted tab selects matching index")
+            if close<right { assert(chrome.tab_hit(strip,(close+right)*0.5)["action"]=="close","visible close area matches hit") }
+            last=right
+         }
+         if strip["overflow"] {
+            def ax=float(strip["arrow_x"])
+            assert(last<=ax,"tab cannot cover arrows")
+            def next=chrome.tab_hit(strip,ax+36.0)
+            assert(next["action"]==(int(strip["first"])+tabs.len<32 ? "select" : ""),"next arrow disabled at end")
+         }
+         def add=float(strip["add_x"])
+         assert(chrome.tab_hit(strip,add+12.0)["action"]==(terminal ? "new" : ""),"terminal add only where drawn")
+         assert(chrome.tab_hit(strip,add+24.0)["action"]=="","no phantom hit after add")
+      }
+   }
+}
+
+for scale in [0.85,1.25,2.0,3.0] {
+   def strip=chrome.tab_strip(650.0*scale,32,12,9,128.0*scale,168.0*scale,true,scale)
+   assert(strip["overflow"],"scaled overflow")
+   def ax=float(strip["arrow_x"])
+   assert(chrome.tab_hit(strip,ax+36.0*scale)["action"]=="select","scaled next arrow")
+   for tab in strip["tabs"] {
+      assert(chrome.tab_hit(strip,(float(tab[1])+float(tab[3]))*0.5)["idx"]==tab[0],"scaled tab pick")
+      assert(chrome.tab_hit(strip,(float(tab[2])+float(tab[3]))*0.5)["action"]=="close","scaled close pick")
+   }
+   def add=float(strip["add_x"])
+   assert(chrome.tab_hit(strip,add+12.0*scale)["action"]=="new","scaled add pick")
+   assert(chrome.tab_hit(strip,add+25.0*scale)["action"]=="","scaled add boundary")
+   def bar=chrome.view_toolbar(1000.0*scale,["source","scene"],180.0*scale,scale)
+   def list controls=bar["rows"]
+   def list source=controls[0],scene=controls[1]
+   assert(abs(float(source[2])-float(source[1])-32.0*scale)<0.001,"scaled toolbar control")
+   assert(abs(float(source[2])-float(scene[1]))<0.001 && abs(float(scene[2])-float(scene[1])-180.0*scale)<0.001,"scaled Scene label and hit area")
+}
+
+for w in [208.0,288.0,408.0,748.0,1200.0] {
+   for scale in [0.75,1.0,1.5,2.0] {
+      for replace_i in range(2) {
+         def bool replace=replace_i==1
+         def rows=chrome.find_rows(w,replace,scale)
+         mut list seen=[]
+         for row in rows {
+            mut f64 used=0.0
+            for item in row {
+               assert(!seen.contains(item[0]),"one instance per find action")
+               seen=seen.append(item[0])
+               used+=float(item[2])
+            }
+            assert(used+float(row.len-1)*6.0*scale<=w+0.001,"all controls fit their row")
+         }
+         for action in ["regex","case","word","replace","prev","next","close"] { assert(seen.contains(action),"all essential find actions present") }
+         assert(seen.contains("all")==replace,"replace-all only in replace mode")
+      }
+   }
+}
+assert(chrome.find_rows(408.0,true).len==2 && chrome.find_rows(748.0,true).len==1,"responsive wrapping stays compact")
+
+for y in [12.0,60.0,120.0,240.0,590.0,710.0] {
+   def r=chrome.completion_rect(800.0,760.0,760.0,y,22.0,30,27.0)
+   assert(bounds(r,800.0,733.0),"completion stays above status")
+   if int(r[4])>0 {
+      assert(float(r[3])==40.0+26.0*float(r[4]),"completion contains whole rows")
+      assert(float(r[1])+float(r[3])<=y || float(r[1])>=y+22.0,"completion never covers its caret")
+   }
+}
+def bottom=chrome.completion_rect(320.0,180.0,240.0,116.0,22.0,20,27.0)
+assert(int(bottom[4])>0 && float(bottom[1])+float(bottom[3])<116.0,"short view flips completion above caret")
+
+for sw in [240.0,320.0,440.0,800.0,1220.0,1920.0] {
+   def slots=chrome.modeline_layout(sw,6.0,320.0,400.0,116.0,140.0)
+   assert(float(slots["cursor_w"])==116.0,"cursor location prioritized")
+   def px=float(slots["perf_x"]),pw=float(slots["perf_w"])
+   def mx=float(slots["mid_x"]),mw=float(slots["mid_w"])
+   if mw>0.0 { assert(mx+mw<=float(slots["cursor_x"]) && (pw<=0.0 || mx+mw<=px),"modeline zones cannot overlap") }
+   if pw>0.0 { assert(px+pw<=float(slots["cursor_x"]),"performance does not cover cursor position") }
+   if sw<520.0 { assert(pw==0.0,"narrow modeline drops optional performance") }
+}
+print("EDITOR-RESPONSIVE-CHROME-OK")
+NY
+}

@@ -76,25 +76,26 @@ Keep reusable code in modules and application startup in one entry point. Use
 interfaces. `module name { export profile(...) }` can publish a named profile
 when the same module needs multiple public surfaces.
 
-Examples under [`etc/labs/`](../../../etc/labs/) are complete programs.
+Examples under [`etc/labs/demos/`](../../../etc/labs/demos/) are complete programs.
 
 ## Runnable projects
 
-The checkout keeps runnable examples under `etc/labs/` and focused runtime
-checks under `etc/labs/tests/`.
+The checkout keeps runnable demos under `etc/labs/demos/`, standalone application
+launchers under `etc/labs/`, and focused runtime checks under `etc/labs/tests/`.
 
 | Area | Projects |
 | --- | --- |
-| Terminal | [matrix.ny](../../../etc/labs/matrix.ny), [ant.ny](../../../etc/labs/ant.ny) |
-| OS | [args.ny](../../../etc/labs/args.ny), [server.ny](../../../etc/labs/server.ny), [ffi.ny](../../../etc/labs/ffi.ny), [sound.ny](../../../etc/labs/sound.ny) |
-| UI | [conway.ny](../../../etc/labs/conway.ny), [term.ny](../../../etc/labs/term.ny), [input.ny](../../../etc/labs/input.ny), [manager.ny](../../../etc/labs/manager.ny), [engine.ny](../../../etc/labs/engine.ny), [editor.ny](../../../etc/labs/editor.ny) |
+| Terminal demos | [110.ny](../../../etc/labs/demos/110.ny), [donut.ny](../../../etc/labs/demos/donut.ny) |
+| Compiler demo | [brainfuck.ny](../../../etc/labs/demos/brainfuck.ny) |
+| UI demos | [conway.ny](../../../etc/labs/demos/conway.ny), [pong.ny](../../../etc/labs/demos/pong.ny), [widgets.ny](../../../etc/labs/demos/widgets.ny), [voxel.ny](../../../etc/labs/demos/voxel.ny) |
+| Applications | [term.ny](../../../etc/labs/term.ny), [editor.ny](../../../etc/labs/editor.ny) (code, Files, input, sound player and scene tools), [daw.ny](../../../etc/labs/daw.ny) (standalone audio workstation) |
 
 Run a project directly, build it as a native executable, or build the browser
 demo runner:
 
 ```bash
-ny etc/labs/conway.ny
-ny --output=build/conway etc/labs/conway.ny
+ny etc/labs/demos/conway.ny
+ny --output=build/conway etc/labs/demos/conway.ny
 ./make web-demos
 ```
 

@@ -7,7 +7,7 @@ shape terminal_find {
   expect_message "SCROLLBACK-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.vterm as vt
+use core.os.render.viewer.term.vterm as vt
 mut t=vt.new(18,3,{"regular":0})
 assert(is_dict(t),"terminal")
 t=vt.put_text(t,"First A\r\nHello\r\nfirst B\r\nλ model\r\nFirst C")

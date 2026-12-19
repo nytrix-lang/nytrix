@@ -11,7 +11,7 @@ use core
 use core.error
 use core.os.path as ospath
 use core.os.ui.font.truetype as ttf
-use core.os.ui.render.atlas as atlas
+use core.os.render.viewer.texture.atlas as atlas
 ;; Keep the probe hermetic: CI images do not share a system font layout.
 def path = ospath.resolve_repo_asset("etc/assets/fonts/jetbrains.ttf")
 def info = ttf.load_path(path, 0)

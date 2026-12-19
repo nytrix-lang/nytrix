@@ -5,6 +5,7 @@
 ;; The scanner is core.os.memscan; this file is the UI.
 ;;
 ;;   ny etc/labs/smem.ny [pid]
+;;   ny etc/labs/smem.ny -- --launch /absolute/path/to/program [args...]
 ;;   ny etc/labs/smem.ny <command> ...   (headless, no window)
 ;;
 ;; Commands (candidate files hold one "0xADDR TYPE VALUE" line per result):
@@ -18,8 +19,10 @@
 ;;   shell [pid]   (or -i) interactive scanmem-style prompt; `help` lists its commands
 ;; T is a type name (Int32 by default for read/write/freeze, Auto for scan).
 ;;
-;; Attaching to another process needs ptrace access: run as root, or set
-;; kernel.yama.ptrace_scope=0, or start the target from smem's shell.
+;; Attachments use existing OS debugging permissions. Read-only attachments
+;; permit inspection but not edits or locks.
+;; --launch owns one noninteractive child for the lifetime of the debug session.
+;; It uses normal user permissions, not elevation. Detaching stops that child.
 ;;
 ;; Keys (letters only while no text field has focus):
 ;;   S toggle the scan bar          R toggle the region panel
@@ -44,13 +47,14 @@ use core.math (max, min, clamp, floor, ceil)
 use core.os (file_read, file_write, list_dir, ticks, msleep, cache_dir, path_join, is_dir, run_capture)
 use core.os.args as args
 use core.os.memscan as ms
+use core.os.memscanfork as session
 use core.os.sys as sys
-use core.os.ui.window as window
-use core.os.ui.window.consts as keyc
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
-use core.os.ui.render.viewer.icons as icons
-use core.os.ui.assets.viewer as assets
+use core.os.render.window as window
+use core.os.render.window.consts as keyc
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.toolkit.icons as icons
+use core.os.render.viewer.assets.viewer as assets
 
 def TYPES = ["Auto", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64",
    "Float32", "Float64", "Pointer", "Size", "Bool"]
@@ -71,6 +75,7 @@ mut str _pid_query = ""
 mut any _pid_items = []
 mut int _pid_selected = 0
 mut str _proc_name = ""
+mut bool _managed = false
 mut bool _show_scan = true
 mut bool _show_regions = true
 mut bool _only_writable = false
@@ -162,23 +167,41 @@ fn _parse_pid(str s) int {
 }
 
 fn do_attach(int p) bool {
+   if _managed {
+      _set_error("Managed session is bound to its launched target")
+      return false
+   }
    _set_error("")
+   _groups = []
+   _expanded = dict(64)
+   _selected_region = ""
+   _proc_name = ""
+   _focus_addr = -1
+   _focus_pending = 0
+   _status = "detached"
    if !ms.attach(p) {
       _set_error(ms.last_error())
       return false
    }
    _groups = ms.load_maps(p)
-   _expanded = dict(64)
-   _selected_region = ""
    _proc_name = _comm(p)
-   _status = "attached to " + to_str(p) + " " + _proc_name + ", " + to_str(_groups.len) + " mapping groups"
+   _status = (ms.can_write() ? "read/write: " : "read-only: ") + to_str(p) + " " + _proc_name + ", " + to_str(_groups.len) + " mapping groups"
    true
 }
 
 fn do_detach() any {
    ms.detach_process()
+   def bool stopped = !_managed || session.stop()
    _groups = []
+   _expanded = dict(64)
+   _selected_region = ""
+   _proc_name = ""
+   _focus_addr = -1
+   _focus_pending = 0
+   _set_error("")
    _status = "detached"
+   if !stopped { _set_error(session.last_error()) }
+   elif _managed { _status = "Managed session ended; relaunch to select another target" }
    0
 }
 
@@ -373,14 +396,14 @@ fn draw_topbar(f64 ww) f64 {
          gui.layout_row([who, ib, ib], gap)
       }
       gui.text_colored(" ", "ok")
-      gui.tooltip("Attached process: PID and name")
+      gui.tooltip((_managed ? "Managed target: " : "Attached process: ") + (ms.can_write() ? "read/write" : "read-only"))
       def list wr = gui.last_item_rect()
       ;; Centred on the 30 px icon row the label shares.
       gui.paint_rect(float(wr.get(0, 0.0)), float(wr.get(1, 0.0)) + px(11.0), px(8.0), px(8.0), [0.35, 0.85, 0.45, 1.0])
       gui.paint_text(float(wr.get(0, 0.0)) + px(14.0), float(wr.get(1, 0.0)) + px(6.0),
          str.str_slice(to_str(ms.pid()) + " " + _proc_name, 0, int((who - px(16.0)) / (9.4 * _ui))), [0.55, 0.92, 0.62, 1.0])
-      if ibtn("detach", "unlinked", "Detach (F1)") { do_detach() }
-      if ibtn("reload", "reload", "Reload the memory map") {
+      if ibtn("detach", "unlinked", _managed ? "Stop debug target (F1)" : "Detach (F1)") { do_detach() }
+      if ibtn("reload", "refresh", "Reload the memory map") {
          _groups = ms.load_maps(ms.pid())
          _status = to_str(_groups.len) + " mapping groups"
       }
@@ -389,6 +412,7 @@ fn draw_topbar(f64 ww) f64 {
          if ibtn("scan", "search", "Scan (F2): first scan, then narrow") { do_scan(to_str(ms.MODES.get(_mode_idx, "Exact"))) }
          if ibtn("prev", "history", "Previous scan (F3)") { do_previous() }
          if ibtn("reset", "clear", "Reset the scan (F4)") { do_reset() }
+         gui.begin_disabled(!ms.can_write())
          if ibtn("set", "edit", "Write the value to every result") { do_set() }
          mut str lock_icon = "unlock"
          mut str lock_tip = "Lock every result at the value (F7)"
@@ -397,17 +421,21 @@ fn draw_topbar(f64 ww) f64 {
             lock_tip = "Unlock (F7)"
          }
          if ibtn("lock", lock_icon, lock_tip, ms.lock_active()) { do_lock_toggle() }
-         if ibtn("zoom_out", "zoom_less", "Smaller cells (F11)") { _zoom = float(clamp(_zoom / 1.25, 0.5, 16.0)) }
+         gui.end_disabled()
+         if ibtn("zoom_out", "zoom_out", "Smaller cells (F11)") { _zoom = float(clamp(_zoom / 1.25, 0.5, 16.0)) }
          if gui.button("zoom_reset", "x" + str.to_fixed(_zoom, 1), 0.0, px(30.0)) { _zoom = 1.0 }
          gui.tooltip("Cell zoom; click resets to x1")
-         if ibtn("zoom_in", "zoom_more", "Larger cells (F12)") { _zoom = float(clamp(_zoom * 1.25, 0.5, 16.0)) }
+         if ibtn("zoom_in", "zoom_in", "Larger cells (F12)") { _zoom = float(clamp(_zoom * 1.25, 0.5, 16.0)) }
       }
+   } elif _managed {
+      gui.text_colored("Managed debugging session", "text_dim")
+      gui.tooltip("Relaunch SMem with --launch to choose another target")
    } else {
       gui.layout_row([max(px(160.0), ww * 0.22), ib, ib, max(px(220.0), ww * 0.30), ib], gap)
       _pid_query = gui.input_text("pid_query", "", _pid_query, "process name or PID", 0.0)
       gui.tooltip("Type a PID or part of a name, then press F1 or the link button")
       if ibtn("attach_q", "search", "Attach to the typed PID or name (F1)") { do_attach_query() }
-      if ibtn("refresh", "reload", "Refresh the process list") { refresh_pids() }
+      if ibtn("refresh", "refresh", "Refresh the process list") { refresh_pids() }
       mut labels = ["select a process"]
       mut int cur = 0
       def str q = str.lower(str.strip(_pid_query))
@@ -456,8 +484,9 @@ fn draw_status(f64 x, f64 y, f64 ww) any {
       ink = [1.0, 0.45, 0.42, 1.0]
       msg = _error
    }
+   if msg.len == 0 && !ms.attached() { msg = "F1 attach by name or PID" }
    if msg.len == 0 { msg = "F1 attach  F2 scan  F3 prev  F4 reset  F5 go to  F7 lock  F8-F10 quick  S/R panels  W/H filter  Ctrl+S save  Ctrl+/- size" }
-   def int room = int((ww - px(12.0) - x) / (7.8 * _ui))
+   def int room = int((ww - px(12.0) - x) / max(1.0,float(gfx.measure_text_fast(_font_small,"M").get(0,8.0))))
    if room < 8 { return 0 }
    if msg.len > room { msg = str.str_slice(msg, 0, room - 3) + "..." }
    gui.paint_text(x, y, msg, ink, true)
@@ -697,7 +726,7 @@ fn draw_maps(f64 x, f64 y, f64 w, f64 h) any {
    gui.set_window_pos("smem_maps", x, y)
    gui.set_window_size("smem_maps", w, h)
    if !ms.attached() {
-      gui.panel_state("empty", "Not attached", "Pick a process above, or press F1 to attach to the PID typed there")
+      gui.panel_state("empty", "Not attached", "Select a process above or enter a name or PID and press F1.")
       gui.end_window()
       return 0
    }
@@ -1417,7 +1446,18 @@ fn cli_main(list av) int {
 
 fn main() int {
    mut int start_pid = 0
+   mut int rc = 0
    def av = args.args()
+   def bool launch_mode = to_str(av.get(1, "")) == "--launch"
+   mut list launch_argv = []
+   if launch_mode {
+      mut int j = 2
+      while j < av.len {
+         launch_argv = launch_argv.append(to_str(av.get(j, "")))
+         j += 1
+      }
+      if launch_argv.len == 0 { print("Usage: smem --launch /absolute/path/to/program [args...]") return 2 }
+   }
    mut int i = av.len - 1
    while i >= 1 {
       def int p = _parse_pid(to_str(av.get(i, "")))
@@ -1427,12 +1467,12 @@ fn main() int {
       }
       i -= 1
    }
-   def int cli_rc = cli_main(av)
+   def int cli_rc = launch_mode ? -1 : cli_main(av)
    if cli_rc >= 0 { return cli_rc }
    if common.env_truthy("NY_UI_HEADLESS") { gfx.set_backend_type(gfx.BACKEND_MOCK) }
    else {
       gfx.apply_backend_env()
-      gfx.apply_backend_argv()
+      if !launch_mode { gfx.apply_backend_argv() }
    }
    _win = gfx.init_window(1180, 760, "smem", keyc.WINDOW_CENTER | keyc.WINDOW_FOCUS_ON_SHOW, false, true, 1)
    if !_win {
@@ -1444,9 +1484,22 @@ fn main() int {
    def str scale_env = common.env_trim("NY_UI_SCALE")
    if scale_env.len > 0 { _ui_user = float(clamp(float(str.atof(scale_env)), 0.75, 3.0)) }
    update_scale()
-   refresh_pids()
+   if !launch_mode { refresh_pids() }
    _expanded = dict(64)
-   if start_pid > 0 {
+   if launch_mode {
+      _managed = true
+      if !session.start(launch_argv) {
+         _set_error(session.last_error())
+         eprint("smem: " + session.last_error())
+         rc = 1
+      } else {
+         _groups = ms.load_maps(ms.pid())
+         _proc_name = _comm(ms.pid())
+         _pid_query = to_str(ms.pid())
+         _status = "Managed debug target: " + to_str(ms.pid())
+         print("smem: " + _status)
+      }
+   } elif start_pid > 0 {
       _pid_query = to_str(start_pid)
       do_attach(start_pid)
    }
@@ -1459,11 +1512,19 @@ fn main() int {
       if headless && frames >= 2 { break }
       pump_events()
       update_scale()
+      if _managed && session.active() && !session.poll() {
+         _groups = []
+         _expanded = dict(64)
+         _focus_pending = 0
+         _set_error(session.last_error())
+      }
+      def bool was_locked = ms.lock_active()
       ms.lock_tick()
+      if was_locked && !ms.lock_active() { _set_error(ms.last_error()) _status = "lock stopped" }
       def fb = gfx.framebuffer_size_f64(1180, 760)
       def f64 ww = max(480.0, float(fb.get(0, 1180)))
       def f64 wh = max(320.0, float(fb.get(1, 760)))
-      if !gfx.begin_frame_clear(gfx.color_hex("#060607")) { continue }
+      if !gfx.begin_frame_clear(gui.theme_color("bg_canvas")) { continue }
       gui.prepare_input(_win, ww, wh)
       gfx.set_ortho_2d(0.0, ww, wh, 0.0)
       gui.begin_frame(0, _font, ww, wh)
@@ -1481,8 +1542,9 @@ fn main() int {
       frames += 1
    }
    ms.detach_process()
+   if _managed && !session.stop() { eprint("smem: " + session.last_error()) rc = 1 }
    gfx.close_window()
-   0
+   rc
 }
 
 ;; The runtime calls main(); calling it here as well runs the app twice.

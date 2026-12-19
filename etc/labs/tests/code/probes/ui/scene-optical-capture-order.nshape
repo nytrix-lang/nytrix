@@ -8,7 +8,7 @@ shape scene_optical_capture_order {
   expect_stdout "SCENE-OPTICAL-ORDER-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render as gfx
+use core.os.render as gfx
 
 ;; Opaque parts authored after a transmissive part (ChronographWatch: glass
 ;; at 7, face and hands after it) must still be drawn before the scene-colour

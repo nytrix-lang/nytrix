@@ -1,0 +1,205 @@
+[
+  {
+    "file": "meshopt-ext.glb",
+    "expected": "Decode one upright triangle with a two-unit base. An importer without this required codec should report it.",
+    "extensions": [
+      "EXT_meshopt_compression"
+    ]
+  },
+  {
+    "file": "meshopt-khr.glb",
+    "expected": "Decode one upright triangle with a two-unit base. An importer without this required codec should report it.",
+    "extensions": [
+      "KHR_meshopt_compression"
+    ]
+  },
+  {
+    "file": "draco.glb",
+    "expected": "Decode the same triangle as the Meshopt probes.",
+    "extensions": [
+      "KHR_draco_mesh_compression"
+    ]
+  },
+  {
+    "file": "quantized-position.glb",
+    "expected": "Signed normalized SHORT positions should produce the same two-unit triangle.",
+    "extensions": [
+      "KHR_mesh_quantization"
+    ]
+  },
+  {
+    "file": "ktx2-required.glb",
+    "expected": "Checkerboard with decoder support. Report a missing required decoder if unsupported.",
+    "extensions": [
+      "KHR_texture_basisu"
+    ]
+  },
+  {
+    "file": "ktx2-optional.glb",
+    "expected": "Checkerboard with decoder support. Solid green is the authored fallback.",
+    "extensions": [
+      "KHR_texture_basisu"
+    ]
+  },
+  {
+    "file": "webp-required.glb",
+    "expected": "Checkerboard with decoder support. Report a missing required decoder if unsupported.",
+    "extensions": [
+      "EXT_texture_webp"
+    ]
+  },
+  {
+    "file": "webp-optional.glb",
+    "expected": "Checkerboard with decoder support. Solid green is the authored fallback.",
+    "extensions": [
+      "EXT_texture_webp"
+    ]
+  },
+  {
+    "file": "instances-4096.glb",
+    "expected": "A 64 by 64 field of 4,096 triangles. Compare frame time and draw calls with the repeated-node file at the same camera.",
+    "extensions": [
+      "EXT_mesh_gpu_instancing"
+    ]
+  },
+  {
+    "file": "nodes-4096.glb",
+    "expected": "The same 4,096 triangles, with one shared mesh and 4,096 ordinary nodes.",
+    "extensions": []
+  },
+  {
+    "file": "visibility-inheritance.glb",
+    "expected": "One triangle on the left. A second triangle on the right identifies a renderer ignoring inherited node visibility.",
+    "extensions": [
+      "KHR_node_visibility"
+    ]
+  },
+  {
+    "file": "legacy-specular-glossiness.glb",
+    "expected": "Green for the legacy specular-glossiness material. Red is its core metallic-roughness fallback.",
+    "extensions": [
+      "KHR_materials_pbrSpecularGlossiness"
+    ]
+  },
+  {
+    "file": "khr_xmp_json_ld.glb",
+    "expected": "The asset points to the metadata packet titled Prism test tile.",
+    "extensions": [
+      "KHR_xmp_json_ld"
+    ]
+  },
+  {
+    "file": "khr_xmp.glb",
+    "expected": "The asset points to the metadata packet titled Prism test tile.",
+    "extensions": [
+      "KHR_xmp"
+    ]
+  },
+  {
+    "file": "scene-environment.glb",
+    "expected": "The metallic tile reflects one of six colored cube faces. Rotate the model under the authored scene light.",
+    "extensions": [
+      "EXT_lights_image_based"
+    ]
+  },
+  {
+    "file": "scenes-and-cameras.glb",
+    "expected": "One triangle in the default perspective scene. Select scene two for two mirrored triangles through the orthographic camera.",
+    "extensions": []
+  },
+  {
+    "file": "relative-uri.gltf",
+    "expected": "Exactly one upright triangle. The external and data-URI encodings must agree.",
+    "extensions": []
+  },
+  {
+    "file": "data-uri.gltf",
+    "expected": "Exactly one upright triangle. The external and data-URI encodings must agree.",
+    "extensions": []
+  },
+  {
+    "file": "nested-skin-instances.glb",
+    "expected": "Two triangles keep their separation. Only the top vertex moves during the two-second joint animation.",
+    "extensions": []
+  },
+  {
+    "file": "morph-targets-12.glb",
+    "expected": "A different shape activates each second. Shapes 9 through 12 must still move vertices on implementations supporting all targets.",
+    "extensions": []
+  },
+  {
+    "file": "linear-filter-midpoint.glb",
+    "expected": "Left samples black and white halfway between texel centers. Right uses linear 0.5. The triangles must match under identical tone mapping.",
+    "extensions": [
+      "KHR_materials_unlit"
+    ]
+  },
+  {
+    "file": "gamma-ancillary.glb",
+    "expected": "Left samples black and white halfway between texel centers. Right uses linear 0.5. The triangles must match under identical tone mapping.",
+    "extensions": [
+      "KHR_materials_unlit"
+    ]
+  },
+  {
+    "file": "photometric-distance.glb",
+    "expected": "With auto lighting and auto exposure off, compare the center pixel. Scenes 1\u20133 give 16 lux at the origin. Scene 4 gives 4 lux. Scene 5 adds a visible spot cone. Scene 6 gives 16 lux directionally.",
+    "extensions": [
+      "KHR_lights_punctual"
+    ]
+  },
+  {
+    "file": "morph-multiple-primitives.glb",
+    "expected": "Both triangle tips rise together even though one mesh contains two primitives.",
+    "extensions": []
+  },
+  {
+    "file": "vertex-times-texture-npot.glb",
+    "expected": "Both colors match. The left multiplies a linear factor, normalized vertex color and a decoded 3 by 5 base-color texture.",
+    "extensions": [
+      "KHR_materials_unlit"
+    ]
+  },
+  {
+    "file": "pointer-color-and-visibility.glb",
+    "expected": "Scrub through seconds 0, 1, 2 and 3. The light turns off, the tile hides, then both return. Inspect the base-color change separately.",
+    "extensions": [
+      "KHR_animation_pointer",
+      "KHR_node_visibility",
+      "KHR_lights_punctual"
+    ]
+  },
+  {
+    "file": "\u0394-\u2764\u267b.glb",
+    "expected": "Preserve the UTF-8 filenames and node, material and mesh names. The geometry is one triangle.",
+    "extensions": []
+  },
+  {
+    "file": "material-variants.glb",
+    "expected": "Switch Copper and Cobalt. Color and reflectance change on the same triangle. Clearing the selection restores the default material.",
+    "extensions": [
+      "KHR_materials_variants"
+    ]
+  },
+  {
+    "file": "alpha-opaque.glb",
+    "expected": "All four triangles cover the background. Source alpha is 0, 127, 128 and 255 out of 255.",
+    "extensions": [
+      "KHR_materials_unlit"
+    ]
+  },
+  {
+    "file": "alpha-mask.glb",
+    "expected": "Only the two rightmost triangles are visible. Source alpha is 0, 127, 128 and 255 out of 255.",
+    "extensions": [
+      "KHR_materials_unlit"
+    ]
+  },
+  {
+    "file": "alpha-blend.glb",
+    "expected": "The first triangle is transparent, the middle two have about half coverage, and the last is solid. Source alpha is 0, 127, 128 and 255 out of 255.",
+    "extensions": [
+      "KHR_materials_unlit"
+    ]
+  }
+]

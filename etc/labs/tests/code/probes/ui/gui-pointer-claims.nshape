@@ -1,0 +1,102 @@
+shape gui_pointer_claims {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "GUI-POINTER-CLAIMS-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.window.consts
+
+mut selection=0
+mut open_plain=false
+fn frame() {
+   gui.prepare_input(0,600.0,360.0)
+   gui.begin_frame(0,0,600.0,360.0)
+   assert(gui.begin_window("panel","",0.0,0.0,200.0,320.0,{"titlebar":false,"pinned":true,"scrollable":false,"movable":false,"resizable":false}),"panel")
+   selection=gui.combo_box("choice","Mode",["First","Second","Third"],selection,150.0)
+   gui.button("target","Focus",120.0)
+   if open_plain { gui.open_popup("plain",220.0,30.0) open_plain=false }
+   if gui.begin_popup("plain",180.0) {
+      gui.button("close","Close")
+      gui.end_popup()
+   }
+   gui.end_window()
+   gui.end_frame()
+}
+fn move(f64 x,f64 y) bool { gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y}) }
+fn press(int b,f64 x,f64 y) bool { gui.feed_event(EVENT_MOUSE_BUTTON_PRESSED,{"button":b,"x":x,"y":y}) }
+fn release(int b,f64 x,f64 y) bool { gui.feed_event(EVENT_MOUSE_BUTTON_RELEASED,{"button":b,"x":x,"y":y}) }
+fn open_combo() {
+   assert(gui.accessibility_action("panel::choice","activate"),"activate combo")
+   frame()
+   assert(gui.any_popup_open(),"combo open")
+}
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(600,360,"Pointer claims"),"CPU mock")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.set_dense(true)
+_=move(50.0,50.0)
+frame() frame()
+assert(gui.wants_mouse(),"panel owns pointer")
+;; No new prepare/draw between the native motion and the next ownership
+;; query, like the event pump receiving the first viewport gesture.
+assert(!move(400.0,200.0) && !gui.wants_mouse(),"panel hover claim clears during event dispatch")
+assert(!press(1,400.0,200.0),"scene RMB is unclaimed")
+_=release(1,400.0,200.0)
+frame()
+def before=gui.mouse_xy()
+assert(!gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":50.0,"y":50.0,"dx":-350.0,"dy":-150.0,"relative":true,"raw":true}),"relative look is not GUI motion")
+assert(gui.mouse_xy()==before && !gui.wants_mouse(),"virtual motion cannot steal viewport ownership")
+
+assert(gui.request_focus("panel::target"),"focus panel")
+frame()
+assert(gui.wants_keyboard(),"panel owns keyboard")
+gui.clear_focus(true)
+assert(!gui.wants_keyboard() && gui.focused_id()=="","scene focus transfer clears window and widget claims")
+
+open_combo()
+assert(press(1,400.0,200.0),"open dropdown consumes outside secondary press")
+frame()
+assert(!gui.any_popup_open() && !gui.wants_mouse(),"outside RMB dismisses dropdown and releases viewport")
+_=release(1,400.0,200.0)
+frame()
+assert(!press(1,400.0,200.0),"next viewport RMB is unclaimed")
+_=release(1,400.0,200.0)
+frame()
+
+open_combo()
+def px=gui._popup_hit_x+gui._popup_hit_w*0.5
+def py=gui._popup_hit_y+gui._popup_hit_h*0.5
+assert(press(0,400.0,200.0),"dropdown owns outside primary press")
+_=move(px,py)
+frame()
+assert(selection==0 && !gui.any_popup_open(),"coalesced motion into dropdown cannot choose a row")
+_=release(0,400.0,200.0)
+frame()
+
+open_combo()
+gui.set_enabled(false)
+assert(!gui.any_popup_open() && !gui.wants_mouse() && !gui.wants_keyboard() &&
+   !gui.hit_test(50.0,50.0) && gui.focused_id()=="","hiding GUI clears popup and input ownership immediately")
+gui.set_enabled(true)
+frame()
+assert(!gui.any_popup_open(),"hidden combo is not resurrected")
+open_plain=true
+frame() frame()
+assert(gui.any_popup_open(),"ordinary popup open")
+gui.set_enabled(false)
+assert(!gui.any_popup_open() && !gui.wants_keyboard(),"hiding ordinary popup clears focus")
+gui.set_enabled(true)
+frame()
+assert(!gui.any_popup_open(),"hidden ordinary popup is not resurrected")
+gfx.shutdown()
+print("GUI-POINTER-CLAIMS-OK")
+NY
+}

@@ -1,0 +1,252 @@
+shape daw_editor_session_navigation {
+  ci windows-skip
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "DAW-EDITOR-SESSION-NAVIGATION-OK"
+  source ny <<'NY'
+use core
+use core.os (file_write,file_remove,ticks)
+use core.os.path as path
+use core.os.render as gfx
+use core.os.render.window.consts as key
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.daw.runtime as launcher
+use core.os.render.viewer.daw.ui as daw
+use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.daw.synth as synth
+use core.os.sound.daw.engine as engine
+use core.os.sound.daw.timeline as tl
+
+fn node(str id) dict {
+   for panel in gui.accessibility_tree().get("children",[]) {
+      for n in panel.get("children",[]) { if n["id"]==id { return n } }
+   }
+   {}
+}
+
+fn frame(dict s,f64 w=1280.0,f64 h=960.0) {
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   daw.draw(s,w,h)
+   gui.end_frame()
+}
+
+fn activate(dict s,str id,f64 w=1280.0,f64 h=960.0) {
+   assert(node(id).len>0,"visible "+id)
+   assert(gui.accessibility_action(id,"activate"),"activate "+id)
+   frame(s,w,h)
+}
+
+fn press(dict s,int k,int mods=0,f64 w=1280.0,f64 h=960.0) {
+   gui.clear_focus()
+   assert(daw.event(s,key.EVENT_KEY_PRESSED,{"key":k,"mods":mods}),"workspace shortcut "+to_str(k))
+   frame(s,w,h)
+}
+
+fn primary_tabs(bool compact=false) {
+   def list names=["Arrangement","Session","Notes","Instrument","Mixer","Generate"]
+   for i in range(names.len) {
+      mut str id="studioNav::studioView#tab"+to_str(i)
+      mut str label=names[i]
+      if compact {
+         id=i<3 ? "studioNav::studioViewTop#tab"+to_str(i) : "studioNav::studioViewBottom#tab"+to_str(i-3)
+         if i==0 { label="Arrange" }
+      }
+      assert(node(id).get("name","")==label,"primary tab "+label)
+   }
+   assert(node("sequencer::view#tab0").len==0 && node("sequencer::viewTop#tab0").len==0,"legacy workspace tabs absent")
+}
+
+fn choose_end(dict s,str id) {
+   assert(node(id).get("role","")=="combobox","track selector "+id)
+   assert(gui.accessibility_action(id,"focus"),"focus selector")
+   frame(s)
+   gui.feed_event(key.EVENT_KEY_PRESSED,{"key":key.KEY_END,"mods":0})
+   frame(s)
+   gui.clear_focus()
+}
+
+;; The ordinary standalone DAW opens Arrangement; an explicit synth
+;; request opens the shared instrument without changing the song clock.
+def blank=launcher.prepare(["daw"])
+assert(is_dict(blank) && blank["studio"] && !blank["session_mode"] && blank["tab"]==4,"ordinary DAW defaults to Arrangement")
+session.close(blank)
+def demo=launcher.prepare(["daw","--demo"])
+assert(is_dict(demo) && demo["studio"] && demo["tab"]==4 && !session.changed(demo),"demo starts clean in Arrangement")
+assert(tl.valid(demo["doc"]) && demo["doc"]["bars"].len>1,"demo is an editable example")
+session.close(demo)
+def explicit=launcher.prepare(["daw","--","-vv","--mock","--synth"])
+assert(is_dict(explicit) && explicit["studio"] && !explicit["session_mode"] && explicit["tab"]==7,"explicit synth opens Instrument")
+session.close(explicit)
+def legacy=launcher.prepare_editor(["editor","--daw"])
+assert(is_dict(legacy) && legacy["tab"]==4,"legacy preparation uses the same workspace")
+session.close(legacy)
+def insert=launcher.prepare(["daw","--instrument","3","fixture.clap","fixture.instrument"])
+assert(is_dict(insert) && insert["tab"]==7 && insert["track"]==2 && insert["insert_track"]==2,"instrument command selects its requested track")
+session.close(insert)
+
+;; Open an actual saved legacy song containing mixed meters, markers and
+;; tempo changes. Navigation and live editing must preserve its arrangement.
+def song=tl.project(true)
+song["bars"]=[[2,123,3,4],[1,91,5,8],[0,147,4,4]]
+song["markers"]=["Verse","Break","Finale"]
+assert(tl.set_notes(song["tracks"][2],1,[[0,60,8,90],[0,64,5,50]]),"add chord over legacy notes")
+assert(tl.set_notes(song["tracks"][5],3,[[0,48,16,96],[0,55,8,80],[16,52,16,110]]),"add event-only clip")
+mut int mixed_notes=2
+def list legacy_notes=song["tracks"][2]["patterns"][1]
+for pitch in legacy_notes { if int(pitch)>0 { mixed_notes+=1 } }
+assert(tl.valid(song),"valid legacy input")
+def file=path.temp_dir()+"/daw-session-nav-"+to_str(ticks())+".nydaw"
+assert(is_ok(file_write(file,tl.encode(song))),"write isolated input")
+def s=launcher.prepare(["daw","--",file])
+_=file_remove(file)
+assert(is_dict(s) && s["studio"] && !s["session_mode"] && s["tab"]==4,"loaded project uses Arrangement")
+def bars=to_str(s["doc"]["bars"])
+def markers=to_str(s["doc"]["markers"])
+def snapshot=tl.encode(s["doc"])
+assert(bars==to_str(song["bars"]) && markers==to_str(song["markers"]),"legacy arrangement loaded intact")
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1280,960,"DAW session navigation"),"mock host")
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.reset_state()
+frame(s)
+primary_tabs()
+assert(node("sequencer::timeline_edit").len>0 && node("sequencer::timeline_bar0").len>0,"Arrangement is a live workspace")
+assert(node("sequencer::arrActions").len>0 && node("sequencer::arr_notes").len==0,"arrangement has one contextual menu and one direct note action")
+activate(s,"sequencer::clip2.1")
+assert(int(s["track"])==2 && int(s["bar"])==1 && session.active_clip(s)==1,"arrangement cell selects real bar")
+activate(s,"sequencer::timeline_edit")
+assert(s["tab"]==1 && !s["session_mode"] && session.active_clip(s)==1,"note editor follows arrangement")
+frame(s)
+assert(node("sequencer::editorBar").len>0,"bar context visible")
+activate(s,"studioNav::studioView#tab5")
+assert(s["tab"]==8 && s["generate_state"]["events"].len>0 && tl.encode(s["doc"])==snapshot,"generator previews without project mutation")
+activate(s,"sequencer::generateBack")
+assert(s["tab"]==1,"generator returns to prior workspace")
+activate(s,"studioNav::studioView#tab1")
+assert(s["session_mode"] && s["tab"]==3,"Session accessible without changing document")
+frame(s)
+assert(node("sequencer::timeline_edit").len==0 && node("sequencer::clip_map").len==0,"no arrangement controls in live Session")
+assert(node("sequencer::scene1").len>0 && node("sequencer::launch0.0").len==0,"live session grid")
+assert(s["session_visible_tracks"]==tl.TRACKS,"desktop has every track")
+assert(node("sequencer::launch2.2").get("name","").contains(to_str(mixed_notes)+" notes"),"clip preview counts legacy and polyphonic events together")
+assert(node("sequencer::launch5.4").get("name","").contains("3 notes"),"event-only clip is not empty")
+
+;; Select a non-playing clip, open its notes and switch between modes.
+activate(s,"sequencer::launch2.2")
+assert(s["track"]==2 && session.active_clip(s)==1 && !s["playing"] && !s["engine"],"selecting a clip never launches audio")
+activate(s,"sequencer::clip_edit")
+assert(s["tab"]==1 && s["track"]==2 && session.active_clip(s)==1,"edit selected clip")
+frame(s)
+primary_tabs()
+assert(node("sequencer::editorBar").len==0 && node("sequencer::editorClip").get("value","")=="Clip B","Notes edits a bank, not a bar")
+assert(node("sequencer::noteMode#tab0").get("name","")=="Piano","piano mode visible")
+activate(s,"sequencer::noteMode#tab1")
+assert(s["tab"]==0 && session.active_clip(s)==1,"Steps mode edits same bank")
+activate(s,"sequencer::noteMode#tab2")
+assert(s["tab"]==2 && session.active_clip(s)==1,"Tracker edits same bank")
+activate(s,"studioNav::studioView#tab1")
+assert(s["tab"]==3,"Session primary tab")
+activate(s,"studioNav::studioView#tab2")
+assert(s["tab"]==2 && s["track"]==2 && session.active_clip(s)==1,"Notes returns to last mode: "+to_str([s["tab"],s["note_workspace"],s["track"],session.active_clip(s)]))
+activate(s,"studioNav::studioView#tab1")
+activate(s,"sequencer::clip_edit")
+assert(s["tab"]==1 && s["note_workspace"]==1 && s["last_workspace"]==1,"clip Edit opens Piano and remembers the workspace")
+frame(s)
+activate(s,"sequencer::noteMode#tab2")
+choose_end(s,"sequencer::editorTrack")
+assert(s["track"]==5 && session.active_clip(s)==0,"Notes changes track and restores its own bank")
+choose_end(s,"sequencer::editorClip")
+assert(session.active_clip(s)==3 && session.selected_clip(s,2)==1,"per-track bank choice")
+
+;; Primary shortcuts switch views and their actual transport clocks.
+press(s,key.KEY_F1)
+assert(s["tab"]==4 && !s["session_mode"],"F1 Arrangement")
+press(s,key.KEY_F2)
+assert(s["tab"]==3 && s["session_mode"] && session.active_clip(s)==3,"F2 restores Session selection")
+press(s,key.KEY_F3)
+assert(s["tab"]==2,"F3 remembers Notes mode")
+press(s,key.KEY_F4)
+assert(s["tab"]==7 && synth.workspace_lane(s)==5,"F4 Instrument uses selected track")
+press(s,key.KEY_F5)
+assert(s["tab"]==5,"F5 Mixer")
+press(s,key.KEY_F6)
+assert(s["tab"]==2,"F6 Tracker")
+press(s,key.KEY_F7)
+assert(s["tab"]==2 && s["inspector_open"] && node("instrument::inspectorPage#tab0").len>0,"F7 opens docked panel")
+press(s,key.KEY_F8)
+assert(s["tab"]==7,"F8 Instrument alias")
+primary_tabs()
+press(s,key.KEY_I,key.MOD_CONTROL)
+assert(!s["inspector_open"],"close desktop inspector")
+
+;; Instrument, Mixer and Session share the selected track. Arming a new
+;; track must also select it, and an armed track follows explicit selection.
+activate(s,"studioNav::studioView#tab1")
+activate(s,"sequencer::launch1.3")
+activate(s,"sequencer::launch2")
+assert(s["track"]==2,"arm another track without first selecting it")
+activate(s,"sequencer::session_arm1")
+assert(s["track"]==1 && s["arm"]==1 && session.active_clip(s)==2,"Session arm matches track")
+activate(s,"sequencer::session_instrument1")
+assert(s["tab"]==7 && s["last_workspace"]==7 && synth.workspace_lane(s)==1 && session.active_clip(s)==2,"column instrument keeps clip and arm")
+frame(s)
+assert(node("sequencer::synth/track").get("value","")==s["doc"]["tracks"][1]["name"],"instrument selector reflects track")
+choose_end(s,"sequencer::synth/track")
+assert(s["track"]==5 && s["arm"]==5 && synth.workspace_lane(s)==5 && session.active_clip(s)==3,"Instrument switches track, arm, and remembered clip")
+activate(s,"studioNav::studioView#tab4")
+assert(s["tab"]==5,"Mixer primary tab")
+activate(s,"sequencer::mix2")
+assert(s["track"]==2 && s["arm"]==2 && session.active_clip(s)==1,"Mixer restores track-local selection")
+activate(s,"sequencer::mix4arm")
+assert(s["track"]==4 && s["arm"]==4 && session.active_clip(s)==0,"Mixer arm selects same track")
+activate(s,"studioNav::studioView#tab1")
+assert(s["tab"]==3 && s["track"]==4 && session.active_clip(s)==0,"return to Session")
+activate(s,"sequencer::launch1")
+assert(s["track"]==1 && s["arm"]==1 && session.active_clip(s)==2,"Session remembers track-local bank")
+assert(!s["playing"] && !s["engine"],"navigation and arming never start audio")
+assert(tl.encode(s["doc"])==snapshot && !session.changed(s),"navigation leaves project unchanged")
+
+;; Session tempo is transient and must not overwrite the first saved bar.
+assert(gui.accessibility_action("transport::tempo","set_value",136),"edit session BPM")
+frame(s)
+assert(session.session_bpm(s)==136.0,"session tempo changed")
+assert(to_str(s["doc"]["bars"])==bars && to_str(s["doc"]["markers"])==markers,"legacy bars and markers unchanged")
+
+;; Compact layout keeps the main navigation accessible and pages tracks.
+gui.reset_state()
+frame(s,375.0,720.0)
+primary_tabs(true)
+assert(!s["can_dock"] && s["session_visible_tracks"]<tl.TRACKS,"compact Session paginates")
+assert(node("sequencer::session_next").len>0 && node("sequencer::scene1").len>0,"compact paging and global scenes")
+activate(s,"sequencer::session_next",375.0,720.0)
+def first=int(s["session_first_track"])
+assert(first>0 && s["track"]==1,"paging keeps selection")
+activate(s,"sequencer::launch"+to_str(first)+".4",375.0,720.0)
+assert(s["track"]==first && s["arm"]==first && session.active_clip(s)==3,"select compact track")
+press(s,key.KEY_F7,0,375.0,720.0)
+assert(s["tab"]==6 && node("sequencer::inspectorPage#tab0").len>0,"compact F7 opens panel")
+assert(node("sequencer::panelBack").len>0,"compact panel has return action")
+activate(s,"sequencer::panelBack",375.0,720.0)
+assert(s["tab"]==3,"compact panel returns to Session")
+press(s,key.KEY_F3,0,375.0,720.0)
+assert(s["tab"]==2 && session.active_clip(s)==3,"compact Notes follows selected clip")
+press(s,key.KEY_I,key.MOD_CONTROL,375.0,720.0)
+assert(s["tab"]==6,"compact Ctrl I opens panel")
+press(s,key.KEY_I,key.MOD_CONTROL,375.0,720.0)
+assert(s["tab"]==2,"compact Ctrl I returns to Notes")
+press(s,key.KEY_F4,0,375.0,720.0)
+assert(s["tab"]==7 && synth.workspace_lane(s)==first,"compact Instrument follows selected track")
+press(s,key.KEY_F5,0,375.0,720.0)
+assert(s["tab"]==5,"compact Mixer")
+assert(to_str(s["doc"]["bars"])==bars && to_str(s["doc"]["markers"])==markers && !s["playing"],"compact navigation preserves saved song")
+session.close(s)
+gfx.shutdown()
+print("DAW-EDITOR-SESSION-NAVIGATION-OK")
+NY
+}

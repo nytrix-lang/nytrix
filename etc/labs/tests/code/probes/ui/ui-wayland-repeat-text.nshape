@@ -9,9 +9,9 @@ shape ui_wayland_repeat_text {
   expect_message "UI-WAYLAND-REPEAT-TEXT-OK"
   source ny <<'NY'
 use core
-use core.os.ui.window.platform.linux.wayland as wl
-use core.os.ui.window.event as event
-use core.os.ui.window.consts as keys
+use core.os.render.window.platform.linux.wayland as wl
+use core.os.render.window.event as event
+use core.os.render.window.consts as keys
 
 ;; A held printable key must repeat its text, not only the key event: the
 ;; editor inserts from KEY_CHAR, so a repeat without it typed nothing.

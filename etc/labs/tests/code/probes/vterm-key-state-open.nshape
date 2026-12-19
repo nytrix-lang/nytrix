@@ -7,9 +7,9 @@ shape vterm-key-state-open {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.window.consts
-use core.os.ui.window.input as ui
-use core.os.ui.render.viewer.vterm as vterm
+use core.os.render.window.consts
+use core.os.render.window.input as ui
+use core.os.render.viewer.term.vterm as vterm
 mut vt = vterm.new(80, 24, {"regular": 0, "bold": 0, "italic": 0, "emoji": 0}, 0, 0)
 match vterm.open(vt, "/bin/sh", ["sh", "-c", "sleep 1"]){
    ok(next_vt) -> { vt = next_vt }

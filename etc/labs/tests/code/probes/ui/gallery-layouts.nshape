@@ -1,0 +1,226 @@
+shape gallery_layouts {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "GALLERY-LAYOUTS-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render.viewer.toolkit.flex as flex
+use core.os.render.viewer.host.elm as elm
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.gallery.layouts as demo
+use core.os.render.viewer.toolkit.icons as icons
+use core.os.render.window.consts as key
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,1000,"Gallery layouts"),"CPU mock")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_scale(1.0)
+gui.set_dense(true)
+gui.set_headless_input(true)
+mut dict st=demo.create()
+mut str page="layout"
+mut f64 width=760.0,height=960.0
+def options={"pinned":true,"movable":false,"resizable":false,"closable":false,"collapsible":false,"scrollable":true}
+
+fn frame() {
+   gui.prepare_input(0,1000.0,1000.0)
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"begin CPU frame")
+   gfx.set_ortho_2d(0.0,1000.0,1000.0,0.0)
+   gui.begin_frame(0,0,1000.0,1000.0)
+   if gui.begin_window("showcase","Examples",0.0,0.0,width,height,options) { demo.draw(st,page) }
+   gui.end_window()
+   gui.end_frame()
+   assert(gfx.end_frame(),"present CPU frame")
+}
+fn nodes() list {
+   def tree=gui.accessibility_tree()
+   mut all=tree.get("orphans",[])
+   for root in tree.get("children",[]) {
+      for node in root.get("children",[]) { all=all.append(node) }
+   }
+   all
+}
+fn item(str id) dict {
+   for node in nodes() {
+      if node.get("id","")=="showcase::gallery_layouts/"+id { return node }
+   }
+   {}
+}
+fn action(str id,str act="activate",any value=nil) {
+   def node=item(id)
+   assert(node.len>0,"visible widget "+id)
+   assert(gui.accessibility_action(node["id"],act,value),"real widget action: "+id)
+   frame()
+}
+fn select_last(str id) {
+   action(id,"focus")
+   _=gui.feed_event(key.EVENT_KEY_PRESSED,{"key":key.KEY_END,"mod":0})
+   frame()
+   gui.clear_focus(true)
+}
+fn switch(str next) {
+   page=next
+   gui.reset_window_scroll("showcase")
+   gui.clear_focus(true)
+   frame()
+   frame()
+}
+
+frame()
+frame()
+assert(item("layout_apply").get("role")=="button","XML button rendered")
+assert(item("layout_name").get("value")=="Draft","XML input bound to model")
+assert(float(item("layout_enabled").get("bounds")[2])>=float(item("layout_name").get("bounds")[2])-1.0,
+   "XML checkbox has the full card width for its caption")
+action("layout_name","set_value","Bridge")
+action("layout_enabled")
+action("layout_level","set_value",0.75)
+select_last("layout_mode")
+action("layout_apply")
+def values=st.get("layout_values")
+assert(values.get("layout_name")=="Bridge","XML input updates value: "+to_str(values))
+assert(!values.get("layout_enabled"),"XML checkbox updates value: "+to_str(values))
+assert(abs(float(values.get("layout_level"))-0.75)<0.001,"XML slider updates value: "+to_str(values))
+assert(values.get("layout_mode")==2,"XML combo updates value: "+to_str(values))
+assert(st.get("layout_clicks")==1 && st.get("layout_action")=="apply","XML button action dispatched")
+def row=flex.solve(demo.layout_tree(st),720.0,244.0)
+def row_a=flex.rect_of(row,"layout_form"),row_b=flex.rect_of(row,"layout_settings")
+assert(float(row_b[0])>float(row_a[0]) && row_a[1]==row_b[1],"row actually lays out side by side")
+select_last("layout_direction")
+action("layout_gap","set_value",16)
+action("layout_pad","set_value",12)
+assert(st.get("direction")==1 && st.get("gap")==16 && st.get("pad")==12,"layout controls edit actual values")
+def col=flex.solve(demo.layout_tree(st),720.0,430.0)
+def col_a=flex.rect_of(col,"layout_form"),col_b=flex.rect_of(col,"layout_settings")
+assert(col_a[0]==col_b[0] && abs(float(col_b[1])-float(col_a[1])-float(col_a[3])-16.0)<0.001,"column uses updated gap")
+assert(abs(float(col_a[0])-12.0)<0.001,"column uses updated padding")
+select_last("layout_justify")
+assert(st.get("justify")==5,"justify selection")
+def distributed=flex.solve(demo.layout_tree(st),720.0,430.0)
+assert(float(flex.rect_of(distributed,"layout_form")[1])>float(col_a[1]),"justify moves content")
+action("grid_min","set_value",200)
+assert(st.get("grid_min")==200,"responsive grid control")
+def wide=flex.solve(demo.grid_tree(st,720.0),720.0,150.0)
+def narrow=flex.solve(demo.grid_tree(st,180.0),180.0,360.0)
+def wide_a=flex.rect_of(wide,"grid_cell_0"),wide_b=flex.rect_of(wide,"grid_cell_1")
+def narrow_a=flex.rect_of(narrow,"grid_cell_0"),narrow_b=flex.rect_of(narrow,"grid_cell_1")
+assert(float(wide_a[2])>float(wide_b[2])*1.9 && wide_a[1]==wide_b[1],"wide grid spans first two tracks")
+assert(narrow_a[0]==narrow_b[0] && float(narrow_b[1])>float(narrow_a[1]),"narrow grid reflows")
+
+;; The requested row still stacks when its maximum padding and gap would
+;; leave too little room for both cards.
+width=375.0
+st["direction"]=0 st["pad"]=20 st["gap"]=24 st["justify"]=0
+switch("layout")
+def stacked_name=item("layout_name").get("bounds",[])
+def stacked_apply=item("layout_apply").get("bounds",[])
+assert(stacked_name.len>=4 && stacked_apply.len>=4 && stacked_name[0]==stacked_apply[0] &&
+   float(stacked_apply[1])>float(stacked_name[1])+float(stacked_name[3]),"high-spacing preview stacks both forms at medium width")
+assert(st.get("direction")==0,"responsive layout preserves requested direction")
+width=760.0
+
+switch("elm")
+def initial_view=flex.solve(demo.elm_view({"count":0,"step":1}),420.0,164.0)
+def counter_rect=flex.rect_of(initial_view,"elm_count")
+def minus_rect=flex.rect_of(initial_view,"elm_minus")
+assert(float(minus_rect[1])>=float(counter_rect[1])+float(counter_rect[3]),"counter title reserves its own row")
+action("elm_step","set_value",3)
+def app=st.get("elm")
+assert(elm.model(app).get("step")==3 && elm.model(app).get("count")==0 &&
+   app.get("last_message").get("action")=="step" && int(app.get("last_message").get("value"))==3 &&
+   st.get("elm_before").get("step")==1,"actual step message and previous model recorded")
+frame()
+assert(item("elm_plus").get("name")=="+ 3" && item("elm_minus").get("name")=="- 3" &&
+   int(item("elm_step").get("value"))==3,"View derives both labels and the spinbox value from Model")
+action("elm_plus")
+assert(st.get("elm_before").get("count")==0 && elm.model(app).get("count")==3 &&
+   app.get("last_message").get("action")=="add" && app.get("last_message").get("id")=="elm_plus",
+   "transition shows the actual dispatched message and previous model")
+action("elm_plus")
+action("elm_minus")
+assert(elm.model(app).get("count")==3 && elm.model(app).get("step")==3 && elm.revision(app)==4,"actual Elm messages update model and revision")
+assert(st.get("elm_before").get("count")==6 && app.get("last_message").get("action")=="subtract","last subtract transition")
+def snapshot=elm.snapshot(app,demo.elm_view)
+assert(snapshot.get("view").get("children")[0].get("text")=="Count: 3","view derives from model")
+action("elm_reset")
+assert(elm.model(app).get("count")==0 && elm.revision(app)==5,"reset dispatch")
+assert(st.get("elm_before").get("count")==3 && app.get("last_message").get("action")=="reset","last reset transition")
+width=320.0 height=380.0
+switch("elm")
+for id in ["elm_minus","elm_plus","elm_reset","elm_step"] {
+   def b=item(id).get("bounds",[])
+   assert(b.len==4 && float(b[0])>=0.0 && float(b[1])>=0.0 && float(b[0])+float(b[2])<=width &&
+      float(b[1])+float(b[3])<=height,"narrow Elm keeps the live View control reachable: "+id)
+}
+action("elm_plus")
+assert(elm.model(app).get("count")==3 && elm.revision(app)==6,"narrow View still dispatches to same model")
+width=760.0 height=960.0
+
+switch("style")
+def theme=gui.theme()
+def original=gui.export_theme()
+action("style_light")
+def colors=demo.palette(st)
+assert(float(colors.get("text")[0])==0.0,"light generated palette")
+def style=demo.scoped_style(colors)
+assert(style.get("hovered").get("background")==colors.get("surface_hover") && style.get("disabled").get("text")==colors.get("text_faint"),"state-specific styles")
+def styled_check=item("style_check").get("bounds")
+def styled_slider=item("style_slider").get("bounds")
+assert(abs(float(styled_check[2])-float(styled_slider[2]))<=1.0 &&
+   float(styled_slider[0])+float(styled_slider[2])<width-12.0,"both scoped controls stay inside the preview's right inset")
+action("style_button")
+action("style_check")
+action("style_slider","set_value",0.2)
+assert(st.get("style_clicks")==1 && !st.get("style_checked") && abs(float(st.get("style_value"))-0.2)<0.001,"styled widgets interactive")
+action("style_disabled")
+assert(item("style_button").get("disabled") && item("style_slider").get("disabled"),"disabled scope")
+assert(!gui.accessibility_action(item("style_button")["id"],"activate"),"disabled action rejected")
+assert(gui.theme()==theme && gui.export_theme()==original,"preview preserves global palette")
+
+switch("icons")
+def names=st.get("icon_names")
+assert(names.len>=214 && names.contains("save") && names.contains("tool_move"),"discover SVG library")
+assert(st.get("icon_warmed")>0 && st.get("icon_warmed")<=24,"only visible sprites warmed")
+def first=demo.icon_page(names,0,24)
+def last=demo.icon_page(names,(names.len-1)/24,24)
+assert(first.len==24 && last.len>0 && last.contains(names[names.len-1]),"all entries reachable through pagination")
+action("icons_next")
+assert(st.get("icon_page")==1 && st.get("icon_warmed")<=24,"page navigation warms bounded batch")
+def anchor=int(st.get("icon_page"))*int(st.get("icon_capacity"))
+width=350.0
+frame()
+frame()
+assert(demo.icon_page(names,int(st.get("icon_page")),int(st.get("icon_capacity"))).contains(names[anchor]),
+   "resizing the icon browser keeps the old first visible name on the page")
+width=760.0
+frame()
+frame()
+action("icons_prev")
+assert(st.get("icon_page")==0 && st.get("icon_warmed")==0,"return to cached page")
+frame()
+assert(item("icons_prev").get("disabled"),"previous disabled at first page")
+action("icons_query","set_value","SAVE")
+assert(st.get("icon_page")==0 && st.get("icon_matches").contains("save"),"case-insensitive icon search")
+action("icon_save")
+assert(st.get("icon_selected")=="save","actual icon selection")
+select_last("icons_size")
+assert(st.get("icon_size")==3,"raster size control")
+def spr=icons.icon_sprite("save",48)
+assert(is_dict(spr) && spr.get("px")==48 && spr.get("uv",[]).len==4 && spr.get("tex")==-1,"actual SVG raster packed in CPU atlas without GPU texture")
+assert(icons.warm_sprites(["save"],48)==0,"same raster reused")
+action("icons_query","set_value","nothing-matches-gallery")
+assert(st.get("icon_matches").len==0 && st.get("icon_page")==0,"empty filter")
+assert(item("icons_prev").get("disabled") && item("icons_next").get("disabled") && st.get("icon_selected")=="","empty filter disables navigation and clears selection")
+width=320.0 height=380.0
+switch("layout")
+assert(item("layout_direction").len>0,"narrow layout controls visible")
+gfx.shutdown()
+print("GALLERY-LAYOUTS-OK")
+NY
+}

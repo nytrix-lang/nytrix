@@ -1,0 +1,1313 @@
+shape engine_inspector_context {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "INSPECTOR-CONTEXT-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.ui.inspector as panel
+use core.os.render.viewer.engine.editor.inspect.visibility as visibility
+use core.os.render.viewer.lighting as lighting
+use core.os.render.viewer.geometry.pose as pose
+use core.math.parse.3d.gltf.load as ld
+use core.math.parse.3d.gltf.vertices as vertices
+use core.os.render.window.consts
+
+assert(panel.TAB_ITEMS==["Scene","View","Render","Cam","Phys","Pose","Mesh","Global"],"legacy tab indices")
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,800,"Inspector"),"CPU mock")
+gui.set_headless_input(true)
+
+fn state(int tab,bool loaded=true) dict {
+   def material={"name":"Glass","pbrMetallicRoughness":{"baseColorFactor":[0.2,0.3,0.4,1.0],"metallicFactor":0.2,"roughnessFactor":0.4},
+      "alphaMode":"BLEND","alphaCutoff":0.4,"doubleSided":true,"emissiveFactor":[0.1,0.2,0.3],
+      "extensions":{"KHR_materials_transmission":{"transmissionFactor":0.25},"KHR_materials_ior":{"ior":1.45},"KHR_materials_emissive_strength":{"emissiveStrength":2.5}},
+      "occlusionTexture":{"strength":0.7},"normalTexture":{"scale":1.2}}
+   def scene={"gltf_data":{"gltf":{"materials":[material,{"name":"Other"}],"nodes":[{"name":"Selected node"}]}},
+      "timeline":{"names":["Walk","Run"],"ids":[4,8]}}
+   {"tab":tab,"scene":loaded ? scene : {},"has_scene":loaded,"scene_name":loaded ? "Test scene" : "",
+      "selected_part":loaded ? 1 : -1,"selected_node":loaded ? 0 : -1,"selected_material":loaded ? 0 : -1,
+      "show_scene":loaded,"anim_count":loaded ? 2 : 0,"anim_idx":4,"anim_enabled":false,"anim_speed":1.0,
+      "anim_time":0.5,"anim_duration":2.0,"edit_tx":1.0,"edit_ty":2.0,"edit_tz":3.0,
+      "edit_rx":0.0,"edit_ry":0.0,"edit_rz":0.0,"edit_sx":1.0,"edit_sy":1.0,"edit_sz":1.0,
+      "gui_scale":1.0,"layout_gap":4.0,"workspace_grid":24.0,"workspace_major":4,
+      "env_mode":2,"env_items":["Auto","Studio","Neutral","Skybox","Off"],"skybox_tex":-1,"skybox_enabled":false,
+      "msaa":4,"msaa_items":["1x","2x","4x","8x"],"vsync":false,"filter_linear":true,
+      "speed":150.0,"sens":0.2,"rmb_sens":0.5,"drag":2.0,"damp":4.0,"fov":60.0,"backend":"mock"}
+}
+
+fn draw(dict st,str id="inspect",f64 width=430.0,f64 zoom=1.0,int key=0,f64 height=3000.0,bool scrollable=false) dict {
+   def w=width*zoom
+   def h=height*zoom
+   st["inspector_w"]=w
+   gui.set_scale(zoom)
+   if key!=0 { assert(gui.feed_event(EVENT_KEY_PRESSED,{"key":key}),"key input") }
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   gui.begin_window(id,"",0.0,0.0,w,h,{"titlebar":false,"pinned":true,"scrollable":scrollable,"movable":false,"resizable":false})
+   def out=panel.draw_body(st)
+   gui.end_window()
+   gui.end_frame()
+   out
+}
+
+fn nodes(str id="inspect") dict {
+   mut dict out={}
+   for win in gui.accessibility_tree().get("children",[]) {
+      for node in win.get("children",[]) {
+         def full=to_str(node.get("id",""))
+         if !str.startswith(full,id+"::") { continue }
+         assert(!out.contains(full),"duplicate control "+full)
+         out[full]=node
+      }
+   }
+   out
+}
+fn has(str id) bool { nodes().contains("inspect::"+id) }
+fn activate(str id) { assert(gui.accessibility_action("inspect::"+id,"activate"),"activate "+id) }
+fn value(str id,any v) { assert(gui.accessibility_action("inspect::"+id,"set_value",v),"set "+id) }
+fn focus(str id) { assert(gui.accessibility_action("inspect::"+id,"focus"),"focus "+id) }
+fn near(any a,any b) bool { abs(float(a)-float(b))<0.0001 }
+
+;; Popups are separate semantic windows.
+;; Find their advertised IDs rather than assuming they are inspector children.
+fn menu_nodes(str prefix) dict {
+   def tree=gui.accessibility_tree()
+   mut list all=tree.get("orphans",[])
+   for win in tree.get("children",[]) {
+      for node in win.get("children",[]) { all=all.append(node) }
+   }
+   mut dict out={}
+   for node in all {
+      def full=to_str(node.get("id",""))
+      if !str.startswith(full,prefix+"::") { continue }
+      assert(!out.contains(full),"duplicate popup control "+full)
+      out[full]=node
+   }
+   out
+}
+
+fn in_bounds(dict tree,f64 width,f64 height) {
+   for full in tree.keys() {
+      def node=tree.get(full)
+      def r=node.get("bounds",[])
+      assert(node.get("name","")!="","named control "+full)
+      assert(r.len==4 && float(r[0])>=-0.5 && float(r[1])>=-0.5 &&
+         float(r[2])>0.0 && float(r[3])>0.0 &&
+         float(r[0])+float(r[2])<=width+1.0 && float(r[1])+float(r[3])<=height+1.0,
+         "control within compact panel "+full+" "+to_str(r))
+   }
+}
+
+fn compact_state(int tab=0,bool loaded=true) dict {
+   def st=state(tab,loaded)
+   st["compact_studio"]=true
+   st["gui_scale"]=0.85
+   st["edit_tx"]=1.24
+   st["edit_ty"]=-2.26
+   st["edit_tz"]=3.12
+   st["edit_rx"]=0.20
+   st["edit_ry"]=-0.31
+   st["edit_rz"]=0.70
+   st["edit_sx"]=1.24
+   st["edit_sy"]=1.56
+   st["edit_sz"]=0.87
+   if loaded {
+      ;; The selected node has deliberately different local transforms.
+      ;; Inspector edits are requests for the scene root, never node-local.
+      def scene=st["scene"]
+      def doc=scene["gltf_data"]["gltf"]
+      def node=doc["nodes"][0]
+      node["translation"]=[11.0,12.0,13.0]
+      node["rotation"]=[0.0,0.0,0.0,1.0]
+      node["scale"]=[4.0,5.0,6.0]
+      node["mesh"]=0
+      doc["meshes"]=[{"name":"Shell","primitives":[{"material":1},{"material":0}]}]
+      scene["parts"]=[{"node_idx":0,"mat_idx":1,"vcnt":12},{"node_idx":0,"mat_idx":0,"vcnt":24}]
+   }
+   st
+}
+
+fn studio_draw(int tab=0,f64 width=310.0,bool loaded=true) dict {
+   draw(compact_state(tab,loaded),"studio",width,0.85)
+}
+
+fn studio_node(str id) dict {
+   def node=nodes("studio").get("studio::"+id,{})
+   assert(node.len>0,"visible studio control "+id)
+   node
+}
+
+fn studio_activate(str id) {
+   assert(gui.accessibility_action(studio_node(id).get("id"),"activate"),"activate studio "+id)
+}
+
+fn studio_click(dict node,int tab,f64 width) dict {
+   def r=node.get("bounds",[])
+   assert(r.len==4,"clickable semantic bounds")
+   def x=float(r[0])+float(r[2])*0.5
+   def y=float(r[1])+float(r[3])*0.5
+   _=gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y})
+   assert(gui.feed_event(EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":x,"y":y}),"compact pointer press claimed")
+   def pressed=studio_draw(tab,width)
+   assert(pressed.get("tab")==tab && pressed.get("action","")=="" &&
+      !pressed.get("transform_changed",false),"press alone does not select or edit")
+   assert(gui.feed_event(EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":x,"y":y}),"compact pointer release claimed")
+   studio_draw(tab,width)
+}
+
+fn root_values(dict st) {
+   def node=st["scene"]["gltf_data"]["gltf"]["nodes"][0]
+   assert(node["translation"]==[11.0,12.0,13.0] && node["rotation"]==[0.0,0.0,0.0,1.0] &&
+      node["scale"]==[4.0,5.0,6.0],"selected node local transform untouched")
+   assert(st.get("selected_part")==1 && st.get("selected_node")==0 && st.get("selected_material")==0 &&
+      !st.get("material_changed",false),"selection and material retained by scene transform")
+}
+
+def initial=draw(state(0))
+assert(!initial.get("transform_changed",false) && !initial.get("material_changed",false),"idle scene has no edit")
+assert(has("inspect_object_transform#header") && has("inspect_material_select") && has("clip_play") && has("inspect_view_anim_speed"),"contextual scene controls")
+assert(!has("inspect_anim_enabled") && !has("inspect_anim_speed"),"one animation transport")
+assert(!has("inspect_material_alpha_mode") && !has("inspect_material_emissive_strength") && !has("inspect_material_normal_scale"),"advanced material folded")
+assert(nodes().get("inspect::inspect_obj_t_x").get("name")=="Position X","qualified transform accessible name")
+value("inspect_obj_t_x",3.25)
+value("inspect_obj_r_y",90.0)
+value("inspect_obj_s_z",2.0)
+value("inspect_material_metallic",0.8)
+def edited=draw(state(0))
+assert(edited.get("transform_changed") && near(edited.get("edit_tx"),3.25) && near(edited.get("edit_ry"),1.57079632679) && near(edited.get("edit_sz"),2.0),"scene transform retains state and radian conversion")
+assert(near(edited.get("edit_ty"),2.0) && near(edited.get("edit_sx"),1.0),"unrelated axes retained")
+def tweak=edited.get("material_tweak",{})
+assert(edited.get("material_changed") && tweak.get("mat_idx")==0 && near(tweak.get("metallic"),0.8) && near(tweak.get("roughness"),0.4),"material update")
+assert(tweak.get("alpha_mode")=="BLEND" && tweak.get("double_sided") && near(tweak.get("emissive_strength"),2.5) &&
+   near(tweak.get("occlusion_strength"),0.7) && near(tweak.get("normal_scale"),1.2) && near(tweak.get("transmission_factor"),0.25),"folded material values preserved")
+
+activate("clip_play")
+value("inspect_view_anim_speed",2.25)
+def playing=draw(state(0))
+assert(playing.get("anim_enabled") && near(playing.get("anim_speed"),2.25),"single playback control")
+value("clip_time",1.25)
+assert(near(draw(state(0)).get("seek"),1.25),"seek action")
+activate("clip_next")
+assert(near(draw(state(0)).get("seek"),16.0/30.0),"frame-step action")
+focus("inspect_clip")
+_=draw(state(0))
+assert(draw(state(0),"inspect",430.0,1.0,KEY_DOWN).get("clip_request")==8,"source animation id")
+gui.clear_focus()
+
+for id in ["inspect_material_emission#header","inspect_material_optics#header","inspect_material_detail#header","inspect_material_textures#header"] { activate(id) }
+_=draw(state(0))
+for id in ["inspect_material_emissive_strength","inspect_material_alpha_mode","inspect_material_alpha_cutoff","inspect_material_double_sided","surface_transmission","surface_ior","inspect_material_occlusion_strength","inspect_material_normal_scale"] {
+   assert(has(id),"retained advanced control "+id)
+}
+value("inspect_material_emissive_strength",3.0)
+value("surface_ior",1.7)
+value("surface_transmission",0.5)
+value("inspect_material_normal_scale",1.5)
+activate("inspect_material_double_sided")
+def advanced=draw(state(0)).get("material_tweak",{})
+assert(near(advanced.get("emissive_strength"),3.0) && near(advanced.get("ior"),1.7) && near(advanced.get("transmission_factor"),0.5) &&
+   near(advanced.get("normal_scale"),1.5) && !advanced.get("double_sided"),"advanced material edit semantics")
+activate("inspect_obj_fit")
+assert(draw(state(0)).get("action")=="lookat","frame action")
+activate("inspect_obj_reset")
+assert(draw(state(0)).get("action")=="reset_transform","reset action")
+activate("inspect_ground")
+assert(draw(state(0)).get("action")=="ground","ground action")
+
+_=draw(state(0,false))
+assert(!has("inspect_obj_t_x") && !has("inspect_material_select") && !has("clip_play"),"empty context has no phantom edits")
+_=draw(state(1))
+assert(has("inspect_gizmo_move") && has("inspect_wire") && !has("inspect_obj_t_x") && !has("clip_play"),"view owns gizmo and viewport, scene owns editing")
+for id in ["inspect_env_mode#header","inspect_settings_ui#header","inspect_settings_renderer#header","inspect_camera_transform#header","inspect_camera_motion#header"] { activate(id) }
+_=draw(state(1))
+for id in ["inspect_env_mode_combo","inspect_skybox_draw","inspect_env_load","inspect_env_off","inspect_ui_scale","inspect_layout_gap","inspect_grid_cell","inspect_grid_major","inspect_settings_msaa","inspect_settings_vsync","inspect_settings_filter","inspect_cam_fov","inspect_projection_ortho"] {
+   assert(has(id),"retained view setting "+id)
+}
+for id in ["inspect_settings_ibl#header","inspect_settings_env_mode","inspect_settings_skybox","inspect_settings_env_load","inspect_settings_lighting_off","inspect_settings_ui_scale","inspect_settings_layout_gap","inspect_anim_enabled","inspect_anim_speed"] {
+   assert(!has(id),"duplicate removed "+id)
+}
+value("inspect_ui_scale",1.5)
+value("inspect_layout_gap",30)
+value("inspect_grid_cell",48.0)
+value("inspect_grid_major",6)
+value("inspect_cam_fov",75.0)
+activate("inspect_projection_ortho")
+activate("inspect_wire")
+activate("inspect_cursor_lock")
+activate("inspect_settings_vsync")
+activate("inspect_settings_filter")
+def settings=draw(state(1))
+assert(near(settings.get("gui_scale"),1.5) && near(settings.get("layout_gap"),30) && settings.get("scale_changed") && settings.get("layout_changed"),"single interface settings retain broad range and change flags")
+assert(near(gui.scale(),1.0),"scale is applied by runtime result handler")
+assert(near(settings.get("workspace_grid"),48.0) && int(settings.get("workspace_major"))==6,"grid preferences")
+assert(near(settings.get("fov"),75.0) && settings.get("camera_changed") && settings.get("projection_changed") && settings.get("is_ortho"),"camera settings")
+assert(settings.get("wire_changed") && settings.get("wire") && settings.get("cursor_changed") && settings.get("cursor_lock"),"viewport flags")
+assert(settings.get("vsync") && !settings.get("filter_linear"),"renderer startup toggles")
+focus("inspect_settings_msaa")
+_=draw(state(1))
+assert(draw(state(1),"inspect",430.0,1.0,KEY_DOWN).get("msaa")==8,"MSAA selection")
+gui.clear_focus()
+focus("inspect_env_mode_combo")
+_=draw(state(1))
+def env=draw(state(1),"inspect",430.0,1.0,KEY_DOWN)
+assert(env.get("env_mode")==3 && env.get("action")=="ensure_skybox","environment mode action")
+gui.clear_focus()
+activate("inspect_skybox_draw")
+def sky=draw(state(1))
+assert(sky.get("skybox_enabled") && sky.get("action")=="ensure_skybox","skybox action")
+activate("inspect_env_load")
+assert(draw(state(1)).get("action")=="load_skybox","environment load action")
+activate("inspect_env_off")
+def off=draw(state(1))
+assert(off.get("env_mode")==4 && off.get("action")=="lighting_off","lighting off action")
+
+def live=state(1)
+live["appearance_panel"]=true
+_=draw(live)
+assert(!has("inspect_ui_scale") && !has("inspect_layout_gap") && !has("inspect_clear_color"),"full editor owns appearance controls")
+assert(has("inspect_grid_cell") && has("inspect_grid_major"),"properties retain grid controls")
+_=draw(state(7),"inspect",430.0)
+assert(has("inspect_global_helpers") && has("inspect_global_grid") && has("inspect_global_axes") &&
+   has("inspect_global_view_preset") && has("inspect_global_hud_mode") &&
+   has("inspect_global_grid_cell") && has("inspect_global_grid_major") &&
+   has("inspect_lab_preset") && has("inspect_lab_command") && has("inspect_lab_exec"),"global developer lab controls")
+
+;; Actual semantic bounds, at narrow and wide inspector widths and multiple
+;; scales. No GPU or screenshot oracle is involved.
+for zoom in [0.75,1.0,1.5,2.0,3.0] {
+   for width in [182.0,310.0,430.0] {
+      for tab in [0,1] {
+         def id="geometry"+to_str(tab)
+         _=draw(state(tab),id,width,zoom)
+         def tree=nodes(id)
+         assert(tree.len>10,"visible contextual widgets")
+         if panel.compact_tabs(width*zoom-16.0*zoom,zoom,panel.TAB_ITEMS.len) {
+            assert(tree.get(id+"::inspector_section",{}).get("name","")=="Section","named narrow tab picker")
+         }
+         for full in tree.keys() {
+            def node=tree.get(full)
+            def r=node.get("bounds",[])
+            assert(node.get("name","")!="","named control "+full)
+            assert(r.len==4 && float(r[0])>=-0.5 && float(r[2])>0.0 && float(r[0])+float(r[2])<=width*zoom+1.0,"control within panel "+full)
+         }
+      }
+   }
+}
+
+;; Studio uses the folded component stack and dense widgets at its default
+;; scale. Keep the legacy coverage above and use a separate window ID so
+;; expanded state from that coverage cannot hide a compact regression.
+assert(gui.set_dense(true),"dense studio metrics")
+gui.close_all_popups()
+gui.clear_focus()
+
+;; The display model uses the same real metadata that feeds the read-only
+;; header and property rows. A material edit target is distinct from the
+;; material assigned to a part, and there is no invented local transform.
+def selected_identity=panel.scene_context(compact_state())
+assert(selected_identity.get("title")=="Selected node" &&
+   selected_identity.get("rows")==[["Scene","Test scene"],["Node index",0],["Mesh","Shell"],["Draw part",1],["Material","Glass"]],
+   "selected node, mesh and actual part identity")
+assert(selected_identity.get("geometry")==[["Mesh index",0],["Primitives",2],["Part vertices",24]] &&
+   selected_identity.get("authored")==[["Position","11.000, 12.000, 13.000"],["Quat XYZW","0.000, 0.000, 0.000, 1.000"],["Scale","4.000, 5.000, 6.000"]],
+   "actual geometry and authored local transform remain distinct from runtime scene root")
+def metadata_state=compact_state()
+def metadata_scene=metadata_state["scene"]
+def metadata_doc=metadata_scene["gltf_data"]["gltf"]
+metadata_scene["parts"][1]["icnt"]=36
+metadata_scene["parts"][1]["is_lines"]=false
+metadata_scene["parts"][1]["is_points"]=false
+metadata_scene["parts"][1]["local_bounds"]=[[-1.0,-2.0,-3.0],[1.0,2.0,3.0]]
+def geometry=panel.scene_context(metadata_state).get("geometry")
+assert(geometry==[["Mesh index",0],["Primitives",2],["Part vertices",24],["Part indices",36],["Topology","Triangles"],
+   ["Local min","-1.000, -2.000, -3.000"],["Local max","1.000, 2.000, 3.000"]],"draw part counts and actual bounds")
+metadata_doc["nodes"][0]["matrix"]=[1.0,0.0,0.0,0.0,0.25,1.0,0.0,0.0,0.0,0.0,1.0,0.0,7.0,8.0,9.0,1.0]
+assert(panel.scene_context(metadata_state).get("authored")==[["Basis X","1.000, 0.000, 0.000, 0.000"],
+   ["Basis Y","0.250, 1.000, 0.000, 0.000"],["Basis Z","0.000, 0.000, 1.000, 0.000"],["Origin","7.000, 8.000, 9.000, 1.000"]],
+   "authored matrix preserves column-major basis and shear")
+_=draw(metadata_state,"studio-metadata",182.0,0.85)
+assert(nodes("studio-metadata").contains("studio-metadata::inspect_selection_details#header") &&
+   !nodes("studio-metadata").contains("studio-metadata::inspect_authored_transform#header"),"detailed selection starts folded")
+assert(gui.accessibility_action("studio-metadata::inspect_selection_details#header","activate"),"expand node metadata")
+_=draw(metadata_state,"studio-metadata",182.0,0.85)
+assert(gui.accessibility_action("studio-metadata::inspect_authored_transform#header","activate"),"expand authored transform")
+def metadata_open=draw(metadata_state,"studio-metadata",182.0,0.85)
+in_bounds(nodes("studio-metadata"),182.0*0.85,3000.0*0.85)
+assert(!metadata_open.get("transform_changed",false) && near(metadata_open.get("edit_tx"),1.24),
+   "read-only authored transform never edits root")
+
+;; Source texture identities cannot be confused with GPU texture handles.
+;; Use references through textures/images, including extension and embedded
+;; sources, and keep the original material-edit controls behind disclosures.
+def tex_state=compact_state()
+def tex_scene=tex_state["scene"]
+def tex_doc=tex_scene["gltf_data"]["gltf"]
+tex_doc["images"]=[{"uri":"paint.png"},{"name":"Embedded normal","bufferView":0},
+   {"uri":"data:image/png;base64,abc"},{"name":"Compressed ORM"}]
+tex_doc["textures"]=[{"source":0},{"source":1},{"source":2},
+   {"extensions":{"KHR_texture_basisu":{"source":3}}}]
+def tex_material=tex_doc["materials"][0]
+tex_material["pbrMetallicRoughness"]["baseColorTexture"]={"index":0,"texCoord":1}
+tex_material["pbrMetallicRoughness"]["metallicRoughnessTexture"]={"index":3}
+tex_material["normalTexture"]["index"]=1
+tex_material["normalTexture"]["extensions"]={"KHR_texture_transform":{"texCoord":2}}
+tex_material["occlusionTexture"]["index"]=99
+tex_material["emissiveTexture"]={"index":2}
+tex_scene["mat_records"]=[{"base":12345},{}]
+def tex_context=panel.material_context(tex_scene,0)
+assert(tex_context.get("textures")==[["Base","paint.png · UV1"],["Metal/rough","Compressed ORM · UV0"],
+   ["Normal","Embedded normal · UV2"],["Occlusion","Texture 99 (missing)"],["Emissive","Embedded image 2 · UV0"]],
+   "source texture metadata uses actual image and UV references")
+assert(panel.material_context(tex_scene,99).len==0,"missing material has no invented metadata")
+_=draw(tex_state,"studio-textures",182.0,0.85)
+assert(!nodes("studio-textures").contains("studio-textures::inspect_material_select"),"material starts folded")
+assert(gui.accessibility_action("studio-textures::inspect_scene_material#header","activate"),"expand material")
+_=draw(tex_state,"studio-textures",182.0,0.85)
+def texture_initial=nodes("studio-textures")
+for id in ["inspect_material_finish#header","inspect_material_advanced#header","inspect_material_textures#header"] {
+   assert(texture_initial.contains("studio-textures::"+id) && !texture_initial.get("studio-textures::"+id).get("expanded",true),
+      "secondary material group folded "+id)
+}
+assert(!texture_initial.contains("studio-textures::inspect_surface_finish") && !texture_initial.contains("studio-textures::inspect_material_optics#header"),
+   "compact material avoids default preset and advanced clutter")
+for id in ["inspect_material_finish#header","inspect_material_advanced#header","inspect_material_textures#header"] {
+   assert(gui.accessibility_action("studio-textures::"+id,"activate"),"open material group "+id)
+}
+_=draw(tex_state,"studio-textures",182.0,0.85)
+for id in ["inspect_material_emission#header","inspect_material_optics#header","inspect_material_detail#header","inspect_material_renderer_slots#header"] {
+   assert(gui.accessibility_action("studio-textures::"+id,"activate"),"open advanced material group "+id)
+}
+_=draw(tex_state,"studio-textures",182.0,0.85)
+def texture_expanded=nodes("studio-textures")
+in_bounds(texture_expanded,182.0*0.85,3000.0*0.85)
+for id in ["inspect_surface_finish","inspect_material_emissive_strength","inspect_material_alpha_mode","inspect_material_double_sided",
+           "surface_transmission","surface_ior","inspect_material_normal_scale"] {
+   assert(texture_expanded.contains("studio-textures::"+id),"advanced compact material control retained "+id)
+}
+assert(gui.accessibility_action("studio-textures::inspect_material_normal_scale","set_value",1.5),"compact advanced normal scale")
+def tex_changed=draw(tex_state,"studio-textures",182.0,0.85)
+assert(tex_changed.get("material_changed") && near(tex_changed.get("material_tweak").get("normal_scale"),1.5) &&
+   near(tex_changed.get("material_tweak").get("transmission_factor"),0.25),"advanced material patch retains other factors")
+
+;; Camera nodes can share a lens but are distinct saved-view instances.
+;; The source fields are not the live projection, which can differ after
+;; fitting the asset or adjusting the viewport.
+def camera_meta=compact_state()
+def camera_scene=camera_meta["scene"]
+def camera_doc=camera_scene["gltf_data"]["gltf"]
+camera_doc["nodes"]=[{"name":"Front camera","camera":0,"translation":[0.0,0.0,5.0]},
+   {"name":"Side camera","camera":0},{"name":"Plan camera","camera":1},{"name":"Broken camera","camera":9}]
+camera_doc["cameras"]=[{"name":"Wide lens","type":"perspective","perspective":{"yfov":0.7853981633974483,"znear":0.1}},
+   {"name":"Plan lens","type":"orthographic","orthographic":{"xmag":4.0,"ymag":3.0,"znear":0.2,"zfar":90.0}}]
+camera_scene["parts"]=[]
+camera_meta["selected_part"]=-1
+camera_meta["selected_material"]=-1
+camera_meta["selected_node"]=1
+camera_meta["shots"]={"names":["Front","Side","Plan"],"labels":["Front","Side","Plan"],
+   "views":[{"node_idx":0,"camera_idx":0},{"node_idx":1,"camera_idx":0},{"node_idx":2,"camera_idx":1}]}
+def cam_identity=panel.scene_context(camera_meta)
+assert(cam_identity.get("title")=="Side camera" && cam_identity.get("icon")=="asset_camera" &&
+   cam_identity.get("camera_shot")==1 && cam_identity.get("camera").get("rows")==[["Camera","Wide lens"],["Projection","Perspective"],
+      ["Vertical FOV","45.00°"],["Aspect","Viewport"],["Near clip",0.1],["Far clip","Unbounded (source)"]],
+   "camera context resolves exact instance and perspective source lens")
+assert(panel.camera_context(camera_scene,2).get("rows")==[["Camera","Plan lens"],["Projection","Orthographic"],
+   ["Half width",4.0],["Half height",3.0],["Near clip",0.2],["Far clip",90.0]],"orthographic camera source lens")
+assert(panel.camera_context(camera_scene,3).len==0,"broken camera reference does not invent lens")
+_=draw(camera_meta,"studio-camera-node",182.0,0.85)
+in_bounds(nodes("studio-camera-node"),182.0*0.85,3000.0*0.85)
+assert(!nodes("studio-camera-node").contains("studio-camera-node::inspect_use_camera"),"selected camera starts folded")
+assert(nodes("studio-camera-node").contains("studio-camera-node::inspect_selected_camera#header") &&
+   !nodes("studio-camera-node").contains("studio-camera-node::inspect_camera#header"),
+   "authored camera belongs to the selected object, not the view camera")
+assert(gui.accessibility_action("studio-camera-node::inspect_selected_camera#header","activate"),"open source lens")
+_=draw(camera_meta,"studio-camera-node",182.0,0.85)
+assert(nodes("studio-camera-node").contains("studio-camera-node::inspect_use_camera"),"camera activation is reachable")
+assert(gui.accessibility_action("studio-camera-node::inspect_use_camera","activate"),"use selected camera instance")
+def camera_request=draw(camera_meta,"studio-camera-node",182.0,0.85)
+assert(camera_request.get("action")=="shot" && camera_request.get("shot")==1 &&
+   !camera_request.get("camera_changed",false) && !camera_request.get("transform_changed",false),
+   "camera request does not edit authored lens or scene transform")
+camera_meta["selected_node"]=2
+camera_meta["shots"]["views"]=[{"node_idx":0,"camera_idx":0},{"node_idx":1,"camera_idx":0}]
+_=draw(camera_meta,"studio-camera-node",182.0,0.85)
+assert(!nodes("studio-camera-node").contains("studio-camera-node::inspect_use_camera") &&
+   nodes("studio-camera-node").contains("studio-camera-node::inspect_selected_camera#header"),
+   "unavailable camera cannot activate an unrelated view")
+def alternate=compact_state()
+alternate["selected_material"]=1
+def alternate_identity=panel.scene_context(alternate)
+assert(alternate_identity.get("rows")==[["Scene","Test scene"],["Node index",0],["Mesh","Shell"],["Draw part",1],["Material","Glass"],["Editing","Other"]],
+   "material editing target is not the selected part's assignment")
+def unnamed=compact_state()
+def unnamed_doc=unnamed["scene"]["gltf_data"]["gltf"]
+unnamed_doc["nodes"][0]["name"]=""
+unnamed_doc["meshes"][0]["name"]=""
+unnamed_doc["materials"][0]["name"]=""
+def unnamed_identity=panel.scene_context(unnamed)
+assert(unnamed_identity.get("title")=="Node 0" &&
+   unnamed_identity.get("rows")==[["Scene","Test scene"],["Node index",0],["Mesh","Mesh 0"],["Draw part",1],["Material","Material 0"]],
+   "unnamed records use truthful source indices")
+def part_only=compact_state()
+part_only["selected_node"]=-1
+part_only["scene"]["parts"][1]["node_idx"]=-1
+def part_identity=panel.scene_context(part_only)
+assert(part_identity.get("title")=="Draw part 1" &&
+   part_identity.get("rows")==[["Scene","Test scene"],["Vertices",24],["Material","Glass"]],
+   "part without a source node gives known geometry without inventing a mesh")
+def stale=compact_state()
+stale["scene"]["parts"][1]["node_idx"]=99
+stale["selected_material"]=-1
+assert(panel.scene_context(stale).get("rows")==[["Scene","Test scene"],["Node index",0],["Mesh","Shell"]],
+   "stale part is not attributed to an unrelated node")
+def missing=compact_state()
+missing["scene"]={}
+assert(panel.scene_context(missing).get("title")=="Test scene" &&
+   panel.scene_context(missing).get("rows")==[],"missing source records omit identity rather than inventing it")
+def empty_identity=panel.scene_context(compact_state(0,false))
+assert(empty_identity.get("title")=="No scene loaded" && empty_identity.get("rows")==[],
+   "no identity metadata in the empty scene")
+
+def root=compact_state()
+root["selected_node"]=-1
+root["selected_part"]=-1
+root["selected_material"]=-1
+def root_identity=panel.scene_context(root)
+assert(root_identity.get("title")=="Test scene" &&
+   root_identity.get("rows")==[["Nodes",1],["Mesh","Shell"],["Draw parts",2],["Materials",2]],
+   "loaded scene inventory without invented selection")
+;; A sole material has a useful authored name even before the material
+;; disclosure has ever been opened (the default studio landing view).
+root["scene"]["gltf_data"]["gltf"]["materials"]=[{"name":"Glass"}]
+root["scene"]["parts"][0]["mat_idx"]=0
+def root_rows=panel.scene_context(root).get("rows")
+assert(root_rows==[["Nodes",1],["Mesh","Shell"],["Draw parts",2],["Material","Glass"]],"named single material at scene root")
+for width in [310.0,182.0] {
+   def out=draw(root,"studio-root",width,0.85)
+   def root_tree=nodes("studio-root")
+   in_bounds(root_tree,width*0.85,3000.0*0.85)
+   assert(root_tree.contains("studio-root::inspect_scene_material#header") &&
+      root_tree.contains("studio-root::inspect_material_select")== (width>=310.0) &&
+      int(out.get("selected_material",-1))==-1 && !out.get("transform_changed",false) &&
+      !out.get("material_changed",false),"responsive material preview has no phantom editing target")
+}
+assert(gui.accessibility_action("studio-root::inspect_scene_material#header","activate"),"open material from root")
+_=draw(root,"studio-root",182.0,0.85)
+assert(nodes("studio-root").contains("studio-root::inspect_material_select"),"material disclosure retains editable picker")
+for id in ["inspect_material_textures#header","inspect_scene_summary#header"] {
+   assert(gui.accessibility_action("studio-root::"+id,"activate"),"open compact details "+id)
+}
+_=draw(root,"studio-root",182.0,0.85)
+assert(gui.accessibility_action("studio-root::inspect_scene_fit#header","activate"),"open nested import fit details")
+_=draw(root,"studio-root",182.0,0.85)
+def expanded_root=nodes("studio-root")
+in_bounds(expanded_root,182.0*0.85,3000.0*0.85)
+assert(expanded_root.get("studio-root::inspect_material_textures#header").get("name")=="Textures" &&
+   expanded_root.get("studio-root::inspect_scene_fit#header").get("name")=="Asset fit details" &&
+   !expanded_root.contains("studio-root::inspect_autofit") && !expanded_root.contains("studio-root::inspect_unload"),
+   "actual asset fit metadata without duplicate toolbar commands")
+
+;; Short docks remain a lean category stack. Folded World and Render
+;; communicate their actual state, without spilling numeric fields into
+;; the tiny remaining space.
+for zoom in [0.85,1.0,1.25] {
+   for width in [182.0,220.0,310.0] {
+      def id="folded-"+to_str(width)+"-"+to_str(zoom)
+      def dense=draw(compact_state(),id,width,zoom,0,420.0)
+      def tree=nodes(id)
+      in_bounds(tree,width*zoom,420.0*zoom)
+      mut bottom=0.0
+      for full in tree.keys() {
+         def n=tree[full]
+         assert(n.get("disclosure",false) && n.get("expanded",false)==str.endswith(full,"::inspect_selection#header"),
+            "only selection category starts open "+full)
+         def r=n["bounds"]
+         bottom=max(bottom,float(r[1])+float(r[3]))
+      }
+      for name in ["inspect_selection","inspect_selection_details","inspect_object_transform","inspect_scene_material",
+          "inspect_scene_summary","inspect_world","inspect_rendering","inspect_global","inspect_editing_tools"] {
+         assert(tree.contains(id+"::"+name+"#header"),"reachable component "+name)
+      }
+      def selection=tree[id+"::inspect_selection#header"]
+      def details=tree[id+"::inspect_selection_details#header"]
+      def world=tree[id+"::inspect_world#header"]
+      def render=tree[id+"::inspect_rendering#header"]
+      def global_lab=tree[id+"::inspect_global#header"]
+      def tools=tree[id+"::inspect_editing_tools#header"]
+      assert(selection.get("name")=="Selection / Object" && world.get("name")=="World · Neutral" &&
+         render.get("name")=="Render · CPU mock" && global_lab.get("name")=="Engine & developer lab" && tools.get("name")=="Editing tools","distinct headings and folded overview")
+      assert(float(details["bounds"][0])>float(selection["bounds"][0]) &&
+         float(selection["bounds"][1])<float(details["bounds"][1]) && float(details["bounds"][1])<float(world["bounds"][1]) &&
+         float(world["bounds"][1])<float(render["bounds"][1]) && float(render["bounds"][1])<float(global_lab["bounds"][1]) &&
+         float(global_lab["bounds"][1])<float(tools["bounds"][1]),
+         "indented selection components and ordered category bands")
+      assert(tree.len==9 && bottom<=390.0*zoom,"compact default density "+to_str(bottom/zoom)+" logical px")
+      assert(dense.get("tab")==0 && !dense.get("transform_changed",false) && !dense.get("material_changed",false),"idle folded studio")
+      root_values(dense)
+   }
+}
+
+;; The saved 1280x800 Studio capture has an approximately 240x750 physical
+;; Inspector at 0.85 scale. Exercise those dimensions with the real mock
+;; layout, including the Vulkan settings branch (no GPU initialization).
+def landing=compact_state()
+landing["backend"]="vk"
+landing["appearance_panel"]=true
+def opened_landing=draw(landing,"studio-landing",280.0,0.85,0,880.0,true)
+def landing_tree=nodes("studio-landing")
+for id in ["inspect_obj_t_x","inspect_obj_r_y","inspect_obj_s_z","inspect_material_select",
+           "inspect_material_base#color","inspect_material_metallic","inspect_material_roughness",
+           "inspect_env_mode_combo","inspect_skybox_draw","inspect_rendering#header","studio_curve","studio_ev"] {
+   def item=landing_tree.get("studio-landing::"+id,{})
+   assert(item.len>0,"visible by default in screenshot-sized inspector "+id)
+   def r=item["bounds"]
+   assert(float(r[0])+float(r[2])<=280.0*0.85+1.0 && float(r[1])+float(r[3])<=880.0*0.85+1.0,
+      "primary setting entirely visible "+id+" "+to_str(r))
+}
+assert(!landing_tree.contains("studio-landing::inspect_material_normal_scale") &&
+   !landing_tree.contains("studio-landing::studio_ao") && !landing_tree.contains("studio-landing::studio_sun") &&
+   !landing_tree.contains("studio-landing::inspect_env_load") && !landing_tree.contains("studio-landing::inspect_settings_msaa") &&
+   !landing_tree.contains("studio-landing::vertex_0") && !landing_tree.contains("studio-landing::sim_run"),
+   "advanced tools and resource actions stay folded")
+assert(opened_landing.get("action","")=="" && !opened_landing.get("transform_changed",false) &&
+   !opened_landing.get("material_changed",false) && !opened_landing.get("lighting_changed",false),
+   "showing primary settings does not edit anything")
+root_values(opened_landing)
+def metallic_rect=landing_tree["studio-landing::inspect_material_metallic"]["bounds"]
+def rough_rect=landing_tree["studio-landing::inspect_material_roughness"]["bounds"]
+assert(near(metallic_rect[1],rough_rect[1]) && float(metallic_rect[0])+float(metallic_rect[2])<=float(rough_rect[0])+1.0,
+   "material factors share an aligned row")
+assert(gui.accessibility_action("studio-landing::inspect_obj_t_x","set_value",3.25),"default transform can edit")
+assert(gui.accessibility_action("studio-landing::inspect_material_metallic","set_value",0.6),"default material can edit")
+def landing_edit=draw(compact_state(),"studio-landing",280.0,0.85,0,880.0,true)
+assert(landing_edit.get("transform_changed") && near(landing_edit.get("edit_tx"),3.25) &&
+   landing_edit.get("material_changed") && near(landing_edit.get("material_tweak").get("metallic"),0.6),
+   "visible defaults dispatch the real root and material edits")
+_=draw(landing,"studio-landing",280.0,0.85,0,1500.0)
+for id in ["inspect_object_transform","inspect_scene_material","inspect_world","inspect_rendering","inspect_editing_tools"] {
+   assert(gui.accessibility_action("studio-landing::"+id+"#header","activate"),"explicitly fold "+id)
+}
+_=draw(landing,"studio-landing",280.0,0.85,0,1500.0)
+_=draw(landing,"studio-landing",182.0,0.85,0,420.0)
+_=draw(landing,"studio-landing",310.0,1.25,0,1500.0)
+def landing_folded=nodes("studio-landing")
+for id in ["inspect_object_transform","inspect_scene_material","inspect_world","inspect_rendering","inspect_editing_tools"] {
+   assert(!landing_folded.get("studio-landing::"+id+"#header",{}).get("expanded",true),"resize preserves user's fold "+id)
+}
+assert(!landing_folded.contains("studio-landing::inspect_obj_t_x") && !landing_folded.contains("studio-landing::inspect_material_select"),
+   "responsive defaults do not override explicit folds")
+
+;; An automatically opened environment must not repeatedly request a
+;; missing GPU resource just because the user is inspecting the scene.
+def sky_idle=compact_state()
+sky_idle["env_mode"]=3
+sky_idle["skybox_enabled"]=true
+sky_idle["skybox_tex"]=-1
+assert(draw(sky_idle,"studio-sky-idle",280.0,0.85,0,1500.0).get("action","")=="" &&
+   nodes("studio-sky-idle").contains("studio-sky-idle::inspect_skybox_draw"),"idle skybox settings don't issue load commands")
+assert(gui.accessibility_action("studio-sky-idle::inspect_skybox_draw","activate"),"turn skybox off")
+_=draw(sky_idle,"studio-sky-idle",280.0,0.85,0,1500.0)
+assert(gui.accessibility_action("studio-sky-idle::inspect_skybox_draw","activate"),"turn skybox on")
+assert(draw(sky_idle,"studio-sky-idle",280.0,0.85,0,1500.0).get("action")=="ensure_skybox","explicit skybox change retains ensure action")
+
+_=studio_draw(0,182.0)
+assert(studio_node("inspect_object_transform#header").get("name")=="Root transform","root transform named explicitly")
+def compact_tree=nodes("studio")
+for id in ["inspector_sections","inspector_section","inspector_tabs","inspector_back","inspect_transform_actions",
+          "inspect_obj_reset","inspect_obj_fit","inspect_gizmo_move","inspect_projection_ortho","inspect_cam_fov","inspect_stats"] {
+   assert(!compact_tree.contains("studio::"+id),"duplicate control absent "+id)
+}
+assert(!studio_node("inspect_object_transform#header").get("expanded"),"transform initially folded")
+def opened=studio_click(studio_node("inspect_object_transform#header"),0,182.0)
+assert(!opened.get("transform_changed",false) && nodes("studio").contains("studio::inspect_obj_t_x"),
+   "narrow physical disclosure hit reveals numeric transform")
+
+;; Dense transform labels remain semantic even when only the axis letter
+;; is drawn. Exercise inline, three-axis and stacked narrow layouts.
+for width in [310.0,220.0,182.0] {
+   _=studio_draw(0,width)
+   def tree=nodes("studio")
+   in_bounds(tree,width*0.85,3000.0*0.85)
+   for pair in [["t","Position"],["r","Rot (°)"],["s","Scale"]] {
+      mut previous=[]
+      for axis in ["X","Y","Z"] {
+         def field=studio_node("inspect_obj_"+pair[0]+"_"+str.lower(axis))
+         assert(field.get("name")==pair[1]+" "+axis &&
+            field.get("actions",[]).contains("set_value"),"qualified editable axis "+axis)
+         def r=field.get("bounds")
+         if previous.len==4 {
+            if width>=220.0 {
+               assert(near(r[1],previous[1]) && float(previous[0])+float(previous[2])<=float(r[0])+1.0,
+                  "dense axes share a nonoverlapping row")
+            } else {
+               assert(near(r[0],previous[0]) && float(previous[1])+float(previous[3])<=float(r[1])+1.0,
+                  "narrow dense axes stack without overlap")
+            }
+         }
+         previous=r
+      }
+   }
+}
+assert(gui.accessibility_action(studio_node("inspect_obj_t_x").get("id"),"set_value",3.25),"edit compact position")
+assert(gui.accessibility_action(studio_node("inspect_obj_r_y").get("id"),"set_value",90.0),"edit compact rotation")
+assert(gui.accessibility_action(studio_node("inspect_obj_s_z").get("id"),"set_value",2.0),"edit compact scale")
+def compact_edit=studio_draw(0,182.0)
+assert(compact_edit.get("transform_changed") && near(compact_edit.get("edit_tx"),3.25) &&
+   near(compact_edit.get("edit_ry"),1.57079632679) && near(compact_edit.get("edit_sz"),2.0) &&
+   near(compact_edit.get("edit_ty"),-2.26) && near(compact_edit.get("edit_sx"),1.24),"narrow scene root axes and radians")
+root_values(compact_edit)
+studio_activate("inspect_transform_utilities#header")
+_=studio_draw(0,182.0)
+for id in ["inspect_obj_snap","inspect_obj_straight","inspect_obj_unit"] {
+   studio_activate(id)
+   def out=studio_draw(0,182.0)
+   root_values(out)
+   if id=="inspect_obj_snap" {
+      assert(out.get("transform_changed") && out.get("action","")=="" &&
+         near(out.get("edit_tx"),1.2) && near(out.get("edit_ty"),-2.3) && near(out.get("edit_tz"),3.1) &&
+         near(out.get("edit_rx"),0.2617993878) && near(out.get("edit_ry"),-0.2617993878) &&
+         near(out.get("edit_rz"),0.7853981634) && near(out.get("edit_sx"),1.2) &&
+         near(out.get("edit_sy"),1.6) && near(out.get("edit_sz"),0.9),"round numeric scene root")
+   } elif id=="inspect_obj_straight" {
+      assert(out.get("transform_changed") && near(out.get("edit_rx"),0.0) && near(out.get("edit_ry"),0.0) &&
+         near(out.get("edit_rz"),0.0) && near(out.get("edit_tx"),1.24) && near(out.get("edit_sy"),1.56),"zero root rotation only")
+   } else {
+      assert(out.get("transform_changed") && near(out.get("edit_sx"),1.0) && near(out.get("edit_sy"),1.0) &&
+         near(out.get("edit_sz"),1.0) && near(out.get("edit_rx"),0.20) && near(out.get("edit_ty"),-2.26),"reset root scale only")
+   }
+}
+studio_activate("inspect_object_transform#header")
+_=studio_draw(0,182.0)
+assert(!nodes("studio").contains("studio::inspect_obj_t_x") && !nodes("studio").contains("studio::inspect_obj_snap"),"folding removes descendant controls")
+def empty_studio=studio_draw(0,182.0,false)
+assert(!empty_studio.get("transform_changed",false) && !nodes("studio").contains("studio::inspect_visibility#header") &&
+   !nodes("studio").contains("studio::inspect_scene_material#header") && nodes("studio").contains("studio::inspect_world#header") &&
+   nodes("studio").contains("studio::inspect_rendering#header") && !nodes("studio").contains("studio::inspect_editing_tools#header"),
+   "empty scene keeps global groups only")
+
+;; Visibility acts on a real independently addressable display part,
+;; never on the material, authored node transform or viewport helper state.
+def vis=compact_state()
+def vs=vis["scene"]
+vs["anim_count"]=0
+vs["parts"][0]["mesh"]={"id":1}
+vs["parts"][1]["mesh"]={"id":2}
+vis["selection_kind"]="part"
+_=draw(vis,"studio-vis",182.0,0.85)
+def part_eye="studio-vis::inspect_visibility_eye_part_1"
+def before_eye=nodes("studio-vis").get(part_eye,{})
+assert(before_eye.get("name")=="Hide draw part 1" && before_eye.get("value")=="visible" &&
+   before_eye.get("role")=="button" && before_eye.get("actions",[]).contains("activate"),"discoverable exact part eye")
+assert(float(before_eye["bounds"][1])<float(nodes("studio-vis")["studio-vis::inspect_selection_details#header"]["bounds"][1]) &&
+   float(before_eye["bounds"][2])<=24.0*0.85+1.0,"compact eye at identity header")
+assert(!nodes("studio-vis").contains("studio-vis::inspect_visibility#header"),"no duplicate folded visibility section")
+assert(gui.accessibility_action(part_eye,"activate"),"hide selected part")
+def hidden=draw(vis,"studio-vis",182.0,0.85)
+assert(hidden.get("visibility_changed") && !visibility.visible(vs,1) && visibility.visible(vs,0) &&
+   visibility.hidden_count(vs)==1 && hidden.get("visibility_locked") && hidden.get("show_scene"),"actual selected display visibility changed and other tools locked")
+root_values(hidden)
+_=draw(vis,"studio-vis",182.0,0.85)
+assert(nodes("studio-vis")[part_eye].get("name")=="Show draw part 1" &&
+   nodes("studio-vis")[part_eye].get("value")=="hidden" &&
+   !nodes("studio-vis").contains("studio-vis::inspect_show_all_parts"),"hidden part eye is the single restore action")
+assert(gui.accessibility_action(part_eye,"focus"),"focus selected visibility eye")
+_=draw(vis,"studio-vis",182.0,0.85)
+assert(gui.focused_id()==part_eye && !gui.editing_text(),"eye has keyboard focus")
+def restored=draw(vis,"studio-vis",182.0,0.85,KEY_SPACE)
+assert(visibility.visible(vs,1) && visibility.hidden_count(vs)==0 && !restored.get("visibility_locked"),"keyboard restores exact part and unlocks tools")
+_=visibility.set_visible(vs,1,false)
+;; A node selection may also carry a part index for material inspection.
+vis["selection_kind"]="node"
+_=draw(vis,"studio-vis",182.0,0.85)
+def node_eye="studio-vis::inspect_visibility_eye_node_0"
+assert(nodes("studio-vis")[node_eye].get("value")=="mixed" &&
+   str.startswith(nodes("studio-vis")[node_eye].get("name",""),"Show all mesh parts in ") &&
+   !nodes("studio-vis").contains(part_eye),"node selection uses descendant scope even with a material proxy part")
+assert(gui.accessibility_action(node_eye,"activate"),"restore node parts")
+_=draw(vis,"studio-vis",182.0,0.85)
+assert(visibility.node_state(vs,0)==1,"node visibility acts on actual descendants")
+_=draw(vis,"studio-vis",182.0,0.85)
+assert(gui.accessibility_action(node_eye,"activate"),"hide node parts")
+_=draw(vis,"studio-vis",182.0,0.85)
+assert(visibility.hidden_count(vs)==2 && visibility.node_state(vs,0)==0,"node eye hides every scoped part")
+vis["selection_kind"]="part"
+_=draw(vis,"studio-vis",182.0,0.85)
+assert(nodes("studio-vis").contains("studio-vis::inspect_show_all_parts"),"other hidden parts have a scene-wide restore action")
+assert(gui.accessibility_action("studio-vis::inspect_show_all_parts","activate"),"restore all hidden parts")
+_=draw(vis,"studio-vis",182.0,0.85)
+assert(visibility.hidden_count(vs)==0 && visibility.visible(vs,0) && visibility.visible(vs,1),"global restore restores every editable override")
+vis["selection_kind"]="scene"
+vis["selected_node"]=-1
+vis["selected_part"]=-1
+_=draw(vis,"studio-vis",182.0,0.85)
+def root_eye="studio-vis::inspect_visibility_eye_scene"
+assert(nodes("studio-vis")[root_eye].get("name")=="Hide all mesh parts","scene root uses actual mesh-part scope")
+assert(gui.accessibility_action(root_eye,"activate"),"hide scene mesh parts")
+_=draw(vis,"studio-vis",182.0,0.85)
+assert(visibility.hidden_count(vs)==2 && vis.get("show_scene"),"root eye edits actual parts without changing viewport flag")
+_=draw(vis,"studio-vis",182.0,0.85)
+assert(nodes("studio-vis")[root_eye].get("value")=="hidden" &&
+   !nodes("studio-vis").contains("studio-vis::inspect_show_all_parts"),"root eye is the only mesh restore action")
+assert(gui.accessibility_action(root_eye,"activate"),"restore scene mesh parts")
+_=draw(vis,"studio-vis",182.0,0.85)
+assert(visibility.hidden_count(vs)==0,"root restores all")
+vis["show_scene"]=false
+_=draw(vis,"studio-vis",182.0,0.85)
+assert(gui.accessibility_action("studio-vis::inspect_restore_scene","activate"),"global scene visibility has recovery")
+_=draw(vis,"studio-vis",182.0,0.85)
+assert(vis.get("show_scene"),"show scene restores actual viewport flag")
+vis["selection_kind"]="node"
+vis["selected_node"]=0
+vis["selected_part"]=1
+vs["anim_count"]=1
+_=draw(vis,"studio-vis",182.0,0.85)
+assert(!nodes("studio-vis").contains(node_eye) && !nodes("studio-vis").contains(part_eye),"unsupported animated visibility does not advertise an actionable eye")
+
+;; Legacy property commands reveal one requested component, even in a short
+;; scrollable panel where the requested section starts below the fold.
+def short=compact_state()
+_=draw(short,"studio-short",182.0,0.85,0,220.0,true)
+short["tab"]=2
+short["focus_property"]=true
+def jump_render=draw(short,"studio-short",182.0,0.85,0,220.0,true)
+_=draw(jump_render,"studio-short",182.0,0.85,0,220.0,true)
+def render_header=nodes("studio-short").get("studio-short::inspect_rendering#header")
+assert(render_header.get("expanded") && float(render_header["bounds"][1])>=0.0 &&
+   float(render_header["bounds"][1])<220.0*0.85 &&
+   jump_render.get("tab")==2 && !jump_render.get("focus_property"),"command reveals rendering in real viewport")
+assert(gui.focused_id()=="studio-short::inspect_rendering#header" && !gui.editing_text(),"property command requests keyboard-only focus")
+assert(gui.accessibility_action("studio-short::inspect_rendering#header","activate"),"collapse requested render section")
+_=draw(jump_render,"studio-short",182.0,0.85,0,220.0,true)
+assert(!nodes("studio-short").contains("studio-short::inspect_settings_renderer#header"),"unchanged tab does not reopen")
+jump_render["focus_property"]=true
+_=draw(jump_render,"studio-short",182.0,0.85,0,220.0,true)
+_=draw(jump_render,"studio-short",182.0,0.85,0,220.0,true)
+assert(nodes("studio-short").get("studio-short::inspect_rendering#header").get("expanded"),"repeated explicit command reopens group")
+gui.clear_focus()
+
+;; World routes reveal the nested target in a short panel, even if the
+;; user folded its category. Legacy indices are unchanged.
+def world_jump=compact_state()
+_=draw(world_jump,"studio-world-jump",182.0,0.85,0,220.0,true)
+world_jump["tab"]=1
+world_jump["focus_property"]=true
+_=draw(world_jump,"studio-world-jump",182.0,0.85,0,220.0,true)
+_=draw(world_jump,"studio-world-jump",182.0,0.85,0,220.0,true)
+def revealed_world=nodes("studio-world-jump").get("studio-world-jump::inspect_lighting#header",{})
+assert(revealed_world.get("expanded") && float(revealed_world["bounds"][1])>=0.0 &&
+   float(revealed_world["bounds"][1])<220.0*0.85 && gui.focused_id()=="studio-world-jump::inspect_lighting#header",
+   "legacy world route scrolls to the nested lighting header")
+gui.clear_focus()
+
+;; A stale/absent material edit target should resolve to the actual selected
+;; draw part, not the first or last item in the material list.
+for target in [-1,99] {
+   def target_state=compact_state()
+   target_state["selected_part"]=0
+   target_state["selected_material"]=target
+   target_state["focus_material"]=true
+   def chosen=draw(target_state,"studio-material",182.0,0.85)
+   assert(chosen.get("selected_material")==1 && !chosen.get("material_changed",false),
+      "fallback material is the selected part assignment")
+}
+def explicit_target=compact_state()
+explicit_target["selected_part"]=0
+explicit_target["focus_material"]=true
+assert(draw(explicit_target,"studio-material",182.0,0.85).get("selected_material")==0,"explicit valid material target retained")
+
+;; A material command opens even an explicitly closed
+;; disclosure when arriving from another page. It is consumed once and
+;; leaves the user's subsequent disclosure choices alone.
+def material_jump=compact_state()
+material_jump["selected_part"]=0
+material_jump["selected_material"]=-1
+_=draw(material_jump,"studio-material-jump",182.0,0.85)
+assert(!nodes("studio-material-jump").contains("studio-material-jump::inspect_material_select"),"material initially collapsed")
+material_jump["tab"]=1
+_=draw(material_jump,"studio-material-jump",182.0,0.85)
+assert(gui.accessibility_action("studio-material-jump::inspect_selection#header","activate"),"fold selection category")
+_=draw(material_jump,"studio-material-jump",182.0,0.85)
+assert(!nodes("studio-material-jump").contains("studio-material-jump::inspect_scene_material#header"),"category hides descendants")
+material_jump["focus_material"]=true
+def jumped=draw(material_jump,"studio-material-jump",182.0,0.85)
+assert(jumped.get("tab")==0 && !jumped.get("focus_material",true) && jumped.get("selected_material")==1 &&
+   !jumped.get("material_changed",false) &&
+   nodes("studio-material-jump").contains("studio-material-jump::inspect_material_select"),
+   "one-shot material jump opens correct assigned material")
+assert(gui.focused_id()=="studio-material-jump::inspect_material_select" && !gui.editing_text(),"material navigation focuses picker without capturing text")
+assert(gui.accessibility_action("studio-material-jump::inspect_scene_material#header","activate"),"close material after jump")
+_=draw(jumped,"studio-material-jump",182.0,0.85)
+assert(!nodes("studio-material-jump").contains("studio-material-jump::inspect_material_select"),"material jump is not repeated")
+gui.clear_focus()
+
+;; Camera properties retain unique pose, navigation and orthographic
+;; zoom. View and transform menus own projection/FOV, framing and gizmos.
+def view_state=compact_state()
+view_state["appearance_panel"]=true
+view_state["is_ortho"]=true
+_=draw(view_state,"studio-view",182.0,0.85)
+assert(gui.accessibility_action("studio-view::inspect_world#header","activate"),"open world category")
+_=draw(view_state,"studio-view",182.0,0.85)
+assert(gui.accessibility_action("studio-view::inspect_camera#header","activate"),"open camera")
+_=draw(view_state,"studio-view",182.0,0.85)
+for id in ["inspect_projection#header","inspect_camera_transform#header","inspect_camera_motion#header"] {
+   assert(gui.accessibility_action("studio-view::"+id,"activate"),"expand camera group "+id)
+}
+_=draw(view_state,"studio-view",182.0,0.85)
+def view_tree=nodes("studio-view")
+in_bounds(view_tree,182.0*0.85,3000.0*0.85)
+for id in ["inspect_projection_ortho","inspect_cam_fov","inspect_wire","inspector_back","inspect_gizmo_move",
+           "inspect_stats","inspect_cam_fit","inspect_scene_selected","inspect_selection_bounds","inspect_cursor_lock","blender_keys"] {
+   assert(!view_tree.contains("studio-view::"+id),"camera omits viewport duplicate "+id)
+}
+for id in ["inspect_cam_x","inspect_cam_speed","inspect_nav_reset","inspect_cam_stop",
+           "inspect_ortho_zoom"] {
+   assert(view_tree.contains("studio-view::"+id),"unique camera control "+id)
+}
+assert(gui.accessibility_action("studio-view::inspect_ortho_zoom","set_value",80.0),"orthographic zoom")
+assert(gui.accessibility_action("studio-view::inspect_cam_x","set_value",20.0),"camera pose")
+def advanced_view=draw(view_state,"studio-view",182.0,0.85)
+assert(advanced_view.get("camera_changed") && near(advanced_view.get("cam_x"),20.0) &&
+   near(advanced_view.get("ortho_zoom"),80.0) && advanced_view.get("is_ortho"),"camera pose and zoom retain result contract")
+
+;; World owns environment sources and sun. Render owns shading, exposure
+;; and light transport. Setters only change CPU-side lighting configuration;
+;; no renderer is created here.
+def light_state=compact_state()
+light_state["backend"]="vk"
+_=draw(light_state,"studio-lighting",182.0,0.85)
+assert(gui.accessibility_action("studio-lighting::inspect_world#header","activate"),"open world category")
+_=draw(light_state,"studio-lighting",182.0,0.85)
+assert(nodes("studio-lighting").get("studio-lighting::inspect_lighting#header").get("name")=="Lighting · Neutral" &&
+   !nodes("studio-lighting").contains("studio-lighting::inspect_env_mode#header"),"folded lighting shows current environment")
+assert(gui.accessibility_action("studio-lighting::inspect_lighting#header","activate"),"expand consolidated lighting")
+_=draw(light_state,"studio-lighting",182.0,0.85)
+assert(gui.accessibility_action("studio-lighting::inspect_env_mode#header","activate"),"open environment settings")
+_=draw(light_state,"studio-lighting",182.0,0.85)
+def source_initial=nodes("studio-lighting")
+assert(source_initial.contains("studio-lighting::inspect_studio_sun#header") &&
+   !source_initial.get("studio-lighting::inspect_studio_sun#header").get("expanded",true) &&
+   source_initial.contains("studio-lighting::studio_overcast") &&
+   !source_initial.contains("studio-lighting::inspect_studio#header"),
+   "world exposes environment source controls but not renderer shading")
+assert(gui.accessibility_action("studio-lighting::inspect_rendering#header","activate"),"open render settings")
+_=draw(light_state,"studio-lighting",182.0,0.85)
+assert(nodes("studio-lighting").contains("studio-lighting::inspect_studio#header") &&
+   !nodes("studio-lighting").get("studio-lighting::inspect_studio#header").get("expanded",true),
+   "shading is a folded render group")
+assert(gui.accessibility_action("studio-lighting::inspect_studio#header","activate"),"open shading settings")
+_=draw(light_state,"studio-lighting",182.0,0.85)
+def light_initial=nodes("studio-lighting")
+for id in ["inspect_env_mode_combo","inspect_skybox_draw","inspect_env_load","inspect_env_off","studio_curve","studio_ev"] {
+   assert(light_initial.contains("studio-lighting::"+id),"primary lighting control "+id)
+}
+assert(!light_initial.contains("studio-lighting::studio_ao") && !light_initial.contains("studio-lighting::studio_sun") &&
+   !light_initial.contains("studio-lighting::studio_view"),
+   "advanced transport and sun start folded")
+for id in ["inspect_studio_transport#header","inspect_studio_sun#header","inspect_env_policy#header"] {
+   assert(gui.accessibility_action("studio-lighting::"+id,"activate"),"open advanced lighting "+id)
+}
+_=draw(light_state,"studio-lighting",182.0,0.85)
+def light_expanded=nodes("studio-lighting")
+in_bounds(light_expanded,182.0*0.85,3000.0*0.85)
+for id in ["studio_overcast","studio_ssr","studio_shadows","studio_ao_method","studio_ao","studio_gi","studio_radius",
+           "studio_bloom","studio_sun","studio_azimuth","studio_elevation","studio_energy","studio_color#color"] {
+   assert(light_expanded.contains("studio-lighting::"+id),"advanced lighting retained "+id)
+}
+def world_bounds=light_expanded["studio-lighting::inspect_world#header"]["bounds"]
+def render_bounds=light_expanded["studio-lighting::inspect_rendering#header"]["bounds"]
+assert(float(light_expanded["studio-lighting::studio_sun"]["bounds"][1])>float(world_bounds[1]) &&
+   float(light_expanded["studio-lighting::studio_sun"]["bounds"][1])<float(render_bounds[1]) &&
+   float(light_expanded["studio-lighting::studio_ev"]["bounds"][1])>float(render_bounds[1]),
+   "world sun controls and render exposure occupy separate category sections")
+assert(!light_expanded.contains("studio-lighting::studio_color.r"),"sun color starts as a compact swatch")
+def old_red=lighting.red
+def new_red=old_red>0.5 ? 0.25 : 0.75
+assert(gui.accessibility_action("studio-lighting::studio_color#color","activate"),"open sun color")
+_=draw(light_state,"studio-lighting",182.0,0.85)
+_=draw(light_state,"studio-lighting",182.0,0.85)
+def color_popup="~studio-lighting~studio_color.color_popup::studio_color"
+assert(gui.accessibility_action(color_popup+".r","set_value",new_red),"edit sun color draft")
+_=draw(light_state,"studio-lighting",182.0,0.85)
+assert(near(lighting.red,old_red),"sun color staged")
+assert(gui.accessibility_action(color_popup+".apply","activate"),"apply sun color")
+def sun_changed=draw(light_state,"studio-lighting",182.0,0.85)
+assert(sun_changed.get("lighting_changed") && near(lighting.red,new_red) && !gui.any_popup_open(),"sun color commits to lighting")
+_=lighting.set_sun(lighting.override_sun,lighting.azimuth,lighting.elevation,lighting.intensity,old_red,lighting.green,lighting.blue)
+def old_ev=lighting.exposure
+def old_ao=lighting.contact
+assert(gui.accessibility_action("studio-lighting::studio_ev","set_value",1.25),"edit exposure")
+assert(gui.accessibility_action("studio-lighting::studio_ao","set_value",0.75),"edit transport")
+def light_changed=draw(light_state,"studio-lighting",182.0,0.85)
+assert(light_changed.get("lighting_changed") && near(lighting.exposure,1.25) && near(lighting.contact,0.75),
+   "lighting groups commit actual CPU settings")
+_=lighting.set_surface(lighting.display,lighting.tone,old_ev,lighting.shadows,old_ao,lighting.bloom)
+for pair in [["inspect_env_load","load_skybox"],["inspect_env_off","lighting_off"]] {
+   _=draw(light_state,"studio-lighting",182.0,0.85)
+   assert(gui.accessibility_action("studio-lighting::"+pair[0],"activate"),"environment command "+pair[0])
+   assert(draw(light_state,"studio-lighting",182.0,0.85).get("action")==pair[1],"environment dispatch "+pair[1])
+   light_state["env_mode"]=2
+}
+assert(gui.accessibility_action("studio-lighting::inspect_settings_ui#header","activate"),"open workspace display settings")
+_=draw(light_state,"studio-lighting",182.0,0.85)
+assert(gui.accessibility_action("studio-lighting::inspect_grid_cell","set_value",48.0),"workspace grid size remains editable")
+assert(gui.accessibility_action("studio-lighting::inspect_grid_major","set_value",6),"workspace major step remains editable")
+def workspace_changed=draw(light_state,"studio-lighting",182.0,0.85)
+assert(near(workspace_changed.get("workspace_grid"),48.0) && workspace_changed.get("workspace_major")==6,
+   "world workspace display retains unique settings")
+
+;; Rendering owns restart-only settings and detailed diagnostics; bucket
+;; rendering and distance tools keep their original headers and controls.
+def render_state=compact_state(2)
+_=draw(render_state,"studio-render",182.0,0.85)
+def render_tree=nodes("studio-render")
+in_bounds(render_tree,182.0*0.85,3000.0*0.85)
+for id in ["inspect_settings_renderer#header","inspect_render_tools#header","inspect_render_diagnostics#header"] {
+   def header=render_tree.get("studio-render::"+id,{})
+   assert(header.len>0 && !header.get("expanded",true),"render detail starts folded "+id)
+}
+assert(render_tree.contains("studio-render::inspect_antialiasing#header") &&
+   !render_tree.contains("studio-render::inspect_settings_ui#header"),
+   "render category contains renderer settings, workspace display is separate")
+for id in ["inspect_settings_msaa","inspect_diag_probe","inspect_diag_retile","bucket_tools#header","distance_tools#header","inspect_renderer_stats#header","inspect_renderer_timing#header","inspect_diag_runtime#header"] {
+   assert(!render_tree.contains("studio-render::"+id),"advanced render action initially folded "+id)
+}
+for id in ["inspect_settings_renderer#header","inspect_render_tools#header","inspect_render_diagnostics#header"] {
+   assert(gui.accessibility_action("studio-render::"+id,"activate"),"expand render details "+id)
+}
+_=draw(render_state,"studio-render",182.0,0.85)
+for id in ["bucket_tools#header","distance_tools#header","inspect_renderer_stats#header","inspect_renderer_timing#header","inspect_diag_runtime#header"] {
+   assert(nodes("studio-render").contains("studio-render::"+id),"retained nested render group "+id)
+}
+assert(!nodes("studio-render").get("studio-render::bucket_tools#header").get("expanded"),"bucket nested tools start folded")
+for id in ["inspect_renderer_stats#header","inspect_renderer_timing#header","inspect_diag_runtime#header","distance_tools#header","bucket_tools#header"] {
+   assert(gui.accessibility_action("studio-render::"+id,"activate"),"expand nested render group "+id)
+}
+_=draw(render_state,"studio-render",182.0,0.85)
+def render_details=nodes("studio-render")
+in_bounds(render_details,182.0*0.85,3000.0*0.85)
+for id in ["inspect_settings_msaa","inspect_settings_vsync","inspect_settings_filter","inspect_diag_probe","inspect_diag_retile"] {
+   assert(render_details.contains("studio-render::"+id),"advanced render action retained "+id)
+}
+for id in ["distance_mode","distance_bake","bucket_live","bucket_run"] {
+   assert(render_details.contains("studio-render::"+id),"delegated render tool remains available "+id)
+}
+assert(gui.accessibility_action("studio-render::inspect_settings_msaa","focus"),"focus relocated MSAA")
+_=draw(render_state,"studio-render",182.0,0.85)
+assert(draw(render_state,"studio-render",182.0,0.85,KEY_DOWN).get("msaa")==8,"restart MSAA choice preserved")
+gui.clear_focus()
+assert(gui.accessibility_action("studio-render::inspect_settings_vsync","activate"),"relocated vsync")
+assert(gui.accessibility_action("studio-render::inspect_settings_filter","activate"),"relocated filter")
+assert(!nodes("studio-render").contains("studio-render::inspect_stats"),"frame profiler has one toolbar home")
+def render_changed=draw(render_state,"studio-render",182.0,0.85)
+assert(render_changed.get("vsync") && !render_changed.get("filter_linear"),"render settings preserve result flags")
+for pair in [["inspect_diag_probe","probe"],["inspect_diag_retile","retile"]] {
+   _=draw(render_state,"studio-render",182.0,0.85)
+   assert(gui.accessibility_action("studio-render::"+pair[0],"activate"),"diagnostic action "+pair[0])
+   assert(draw(render_state,"studio-render",182.0,0.85).get("action")==pair[1],"diagnostic dispatch "+pair[1])
+}
+
+;; Saved camera navigation uses solved rows at narrow widths. A stale
+;; current index cannot recall an invalid saved view.
+def camera_state=compact_state(3)
+camera_state["shots"]={"names":["Front","Side","Rear"],"labels":["Front","Side","Rear"],"scenes":["Main","Other"],"scene":0}
+camera_state["shot"]=1
+for width in [310.0,182.0] {
+   _=draw(camera_state,"studio-camera",width,0.85)
+   def camera_tree=nodes("studio-camera")
+   in_bounds(camera_tree,width*0.85,3000.0*0.85)
+   def prev=camera_tree.get("studio-camera::shot_prev").get("bounds")
+   def next=camera_tree.get("studio-camera::shot_next").get("bounds")
+   def recall=camera_tree.get("studio-camera::shot_reset").get("bounds")
+   assert(near(prev[1],next[1]) && float(prev[0])+float(prev[2])<=float(next[0])+1.0,"camera navigation shares a row")
+   if width>=310.0 {
+      assert(near(next[1],recall[1]) && float(next[0])+float(next[2])<=float(recall[0])+1.0,"wide recall shares camera row")
+   } else { assert(float(next[1])+float(next[3])<=float(recall[1])+1.0,"narrow recall has its own row") }
+}
+for pair in [["shot_prev",0],["shot_next",2],["shot_reset",1]] {
+   _=draw(camera_state,"studio-camera",182.0,0.85)
+   assert(gui.accessibility_action("studio-camera::"+pair[0],"activate"),"camera command "+pair[0])
+   def chosen=draw(camera_state,"studio-camera",182.0,0.85)
+   assert(chosen.get("action")=="shot" && chosen.get("shot")==pair[1],"saved camera navigation dispatch")
+   camera_state["shot"]=1
+}
+assert(gui.accessibility_action("studio-camera::inspect_save_camera","activate"),"save camera copy")
+assert(draw(camera_state,"studio-camera",182.0,0.85).get("action")=="save_camera","save camera action retained")
+camera_state["shot"]=99
+_=draw(camera_state,"studio-camera",182.0,0.85)
+assert(!nodes("studio-camera").contains("studio-camera::shot_reset"),"invalid camera index cannot be recalled")
+assert(gui.accessibility_action("studio-camera::shot_next","activate"),"recover stale saved camera selection")
+def recovered=draw(camera_state,"studio-camera",182.0,0.85)
+assert(recovered.get("action")=="shot" && recovered.get("shot")==0,"stale camera selection recovers to first saved view")
+
+;; The full saved-view browser remains available but does not compete with
+;; the compact recall/navigation row on the landing view.
+camera_meta["tab"]=3
+camera_meta["shots"]["views"]=[{"node_idx":0,"camera_idx":0},{"node_idx":1,"camera_idx":0},{"node_idx":2,"camera_idx":1}]
+camera_meta["shot"]=1
+_=draw(camera_meta,"studio-saved-lens",182.0,0.85)
+def saved_initial=nodes("studio-saved-lens")
+assert(saved_initial.contains("studio-saved-lens::inspect_shot_lens#header") &&
+   !saved_initial.get("studio-saved-lens::inspect_shot_lens#header").get("expanded",true) &&
+   saved_initial.contains("studio-saved-lens::inspect_saved_views#header") &&
+   !saved_initial.contains("studio-saved-lens::view_search"),"saved lens and browser folded by default")
+for id in ["inspect_shot_lens#header","inspect_saved_views#header"] {
+   assert(gui.accessibility_action("studio-saved-lens::"+id,"activate"),"expand saved camera group "+id)
+}
+_=draw(camera_meta,"studio-saved-lens",182.0,0.85)
+assert(nodes("studio-saved-lens").contains("studio-saved-lens::view_search"),"saved camera search remains available")
+assert(gui.accessibility_action("studio-saved-lens::saved_view_2","activate"),"pick saved camera from browser")
+def saved_request=draw(camera_meta,"studio-saved-lens",182.0,0.85)
+assert(saved_request.get("action")=="shot" && saved_request.get("shot")==2,"saved browser dispatch retains exact camera index")
+
+;; The compact Physics page keeps simulation transport visible and groups
+;; the secondary workflows. These are inspector result requests only:
+;; the CPU mock never runs physics or creates a fictitious native world.
+def phys=compact_state(4)
+def phys_scene=phys["scene"]
+phys_scene["skin_count"]=1
+phys_scene["physics"]={"playing":true,"frame":24,"contacts":3,"recording":true,"tape":true,
+   "ragdoll":true,"has_torso":true,"drive":false,"react":false,"walk":false,"debug":0}
+phys_scene["node_drafts"]={0:{"mode":1,"mass":2.0,"shape":"auto"}}
+_=draw(phys,"studio-physics",182.0,0.85)
+def phys_initial=nodes("studio-physics")
+in_bounds(phys_initial,182.0*0.85,3000.0*0.85)
+assert(phys_initial.get("studio-physics::sim_run").get("name")=="Pause" &&
+   phys_initial.contains("studio-physics::sim_one") && phys_initial.contains("studio-physics::sim_clear"),
+   "simulation transport reflects running state")
+for id in ["inspect_physics_metrics","inspect_physics_recording","inspect_physics_rig","inspect_physics_display","inspect_physics_body"] {
+   assert(!phys_initial.get("studio-physics::"+id+"#header",{}).get("expanded",true),"physics secondary group folded "+id)
+}
+assert(phys_initial.get("studio-physics::inspect_physics_recording#header").get("name")=="Recording · active" &&
+   phys_initial.get("studio-physics::inspect_physics_rig#header").get("name")=="Ragdoll · active","folded groups convey current simulation state")
+for id in ["sim_record","sim_replay","sim_rig","sim_walk","sim_debug","body_mode"] {
+   assert(!phys_initial.contains("studio-physics::"+id),"secondary physics control initially hidden "+id)
+}
+for pair in [["sim_run","toggle"],["sim_one","step"],["sim_clear","reset"]] {
+   _=draw(phys,"studio-physics",182.0,0.85)
+   assert(gui.accessibility_action("studio-physics::"+pair[0],"activate"),"physics transport "+pair[0])
+   def out=draw(phys,"studio-physics",182.0,0.85)
+   assert(out.get("action")=="physics" && out.get("physics_cmd")==pair[1],"physics request "+pair[1])
+}
+for id in ["inspect_physics_metrics","inspect_physics_recording","inspect_physics_rig","inspect_physics_display","inspect_physics_body"] {
+   _=draw(phys,"studio-physics",182.0,0.85)
+   assert(gui.accessibility_action("studio-physics::"+id+"#header","activate"),"open physics group "+id)
+   _=draw(phys,"studio-physics",182.0,0.85)
+}
+def phys_open=nodes("studio-physics")
+in_bounds(phys_open,182.0*0.85,3000.0*0.85)
+for id in ["sim_record","sim_replay","sim_rig","sim_drive","sim_react","sim_nudge","sim_push","sim_impact","sim_drop",
+           "sim_walk","sim_debug","body_mode","node_apply","node_spawn","node_hide"] {
+   assert(phys_open.contains("studio-physics::"+id),"physics action retained "+id)
+}
+assert(!phys_open.contains("studio-physics::body_mass") && !phys_open.contains("studio-physics::node_x"),
+   "collider and node-offset detail are opt-in")
+for pair in [["sim_record","record"],["sim_replay","replay"],["sim_rig","ragdoll"],["sim_drive","drive"],
+             ["sim_react","react"],["sim_nudge","nudge"],["sim_push","push"],["sim_impact","impact"],["sim_drop","drop"],["sim_walk","walk"]] {
+   _=draw(phys,"studio-physics",182.0,0.85)
+   assert(gui.accessibility_action("studio-physics::"+pair[0],"activate"),"physics advanced action "+pair[0])
+   def out=draw(phys,"studio-physics",182.0,0.85)
+   assert(out.get("action")=="physics" && out.get("physics_cmd")==pair[1],"advanced physics request "+pair[1])
+}
+_=draw(phys,"studio-physics",182.0,0.85)
+assert(gui.accessibility_action("studio-physics::sim_debug","focus"),"focus collider display")
+_=draw(phys,"studio-physics",182.0,0.85)
+def debug=draw(phys,"studio-physics",182.0,0.85,KEY_DOWN)
+assert(debug.get("physics_cmd")=="colliders","physics display request")
+gui.clear_focus()
+_=draw(phys,"studio-physics",182.0,0.85)
+for id in ["inspect_body_collider","instance_transform"] {
+   assert(gui.accessibility_action("studio-physics::"+id+"#header","activate"),"open body settings "+id)
+}
+_=draw(phys,"studio-physics",182.0,0.85)
+in_bounds(nodes("studio-physics"),182.0*0.85,3000.0*0.85)
+for id in ["body_shape","body_mass","body_mu","body_e","body_sensor","node_space","node_x","node_scale","node_pitch"] {
+   assert(nodes("studio-physics").contains("studio-physics::"+id),"advanced body setting "+id)
+}
+assert(gui.accessibility_action("studio-physics::body_mass","set_value",3.0),"edit rigid mass")
+assert(gui.accessibility_action("studio-physics::node_x","set_value",1.5),"edit explicit node offset")
+assert(gui.accessibility_action("studio-physics::node_apply","activate"),"apply body draft")
+def body=draw(phys,"studio-physics",182.0,0.85)
+assert(body.get("action")=="body_edit" && body.get("node_action")=="apply" &&
+   body.get("edit_node")==0 && near(body.get("body_config").get("mass"),3.0) &&
+   near(body.get("body_config").get("x"),1.5),"body draft keeps real target and values")
+root_values(body)
+for pair in [["node_spawn","spawn"],["node_hide","hide"]] {
+   _=draw(phys,"studio-physics",182.0,0.85)
+   assert(gui.accessibility_action("studio-physics::"+pair[0],"activate"),"body command "+pair[0])
+   def out=draw(phys,"studio-physics",182.0,0.85)
+   assert(out.get("action")=="body_edit" && out.get("node_action")==pair[1],"body request "+pair[1])
+}
+
+;; A real pose layer from a minimal skinned glTF document. Primary local
+;; rotation and history remain visible; advanced rig settings and reset
+;; are deliberate disclosures, independent of the scene-root controls.
+def pose_state=compact_state(5)
+def pose_scene=pose_state["scene"]
+pose_scene["gltf_data"]={"gltf":{"nodes":[{"name":"Hip","children":[1]},{"name":"Arm"},{"skin":0},{"skin":1}],
+   "skins":[{"name":"Rig A","joints":[0,1]},{"name":"Rig B","joints":[1]}],"scenes":[{"nodes":[0,2,3]}]}}
+pose_scene["parts"]=[{"node_idx":2},{"node_idx":3}]
+def rig=pose.open_skin(pose_scene,0)
+assert(rig.get("skin")==0 && pose.select_joint(rig,1),"real pose layer")
+_=draw(pose_state,"studio-pose",182.0,0.85)
+def pose_initial=nodes("studio-pose")
+in_bounds(pose_initial,182.0*0.85,3000.0*0.85)
+assert(!pose_initial.contains("studio-pose::inspect_mesh_editor#header"),"skinned-only scene has no irrelevant rigid mesh editor")
+for id in ["pose_joint","pose_angles_x","pose_angles_y","pose_angles_z","pose_undo","pose_redo"] {
+   assert(pose_initial.contains("studio-pose::"+id),"primary pose control "+id)
+}
+for id in ["inspect_pose_options","inspect_pose_reset","inspect_view_playback"] {
+   assert(!pose_initial.get("studio-pose::"+id+"#header",{}).get("expanded",true),"pose detail folded "+id)
+}
+assert(pose_initial.get("studio-pose::pose_undo").get("disabled") &&
+   pose_initial.get("studio-pose::pose_redo").get("disabled"),"empty pose history visibly unavailable")
+assert(gui.accessibility_action("studio-pose::pose_angles_z","set_value",45.0),"edit local joint")
+def posed=draw(pose_state,"studio-pose",182.0,0.85)
+assert(posed.get("pose_changed") && near(pose.angles(rig)[2],45.0) &&
+   near(posed.get("edit_tx"),1.24),"pose edit retains root transform")
+assert(gui.accessibility_action("studio-pose::pose_undo","activate"),"undo pose")
+_=draw(pose_state,"studio-pose",182.0,0.85)
+assert(near(pose.angles(rig)[2],0.0),"pose undo restores local rotation")
+assert(gui.accessibility_action("studio-pose::pose_redo","activate"),"redo pose")
+_=draw(pose_state,"studio-pose",182.0,0.85)
+assert(near(pose.angles(rig)[2],45.0),"pose redo restores local rotation")
+for id in ["inspect_pose_options","inspect_pose_reset","inspect_view_playback"] {
+   assert(gui.accessibility_action("studio-pose::"+id+"#header","activate"),"open pose group "+id)
+}
+_=draw(pose_state,"studio-pose",182.0,0.85)
+def pose_open=nodes("studio-pose")
+in_bounds(pose_open,182.0*0.85,3000.0*0.85)
+for id in ["pose_skin","pose_draw","pose_x","pose_y","pose_z","pose_zero","pose_clear","clip_play","clip_time"] {
+   assert(pose_open.contains("studio-pose::"+id),"pose action retained "+id)
+}
+assert(gui.accessibility_action("studio-pose::pose_x","activate"),"pose axis")
+pose_state["gizmo_snap"]=true
+def snap_pose=draw(pose_state,"studio-pose",182.0,0.85)
+assert(snap_pose.get("gizmo_snap") && rig.get("axis")==0 &&
+   !nodes("studio-pose").contains("studio-pose::pose_snap"),"pose consumes toolbar snap without duplicate control")
+assert(gui.accessibility_action("studio-pose::pose_zero","activate"),"clear joint")
+_=draw(pose_state,"studio-pose",182.0,0.85)
+assert(near(pose.angles(rig)[2],0.0),"clear joint action")
+assert(gui.accessibility_action("studio-pose::pose_undo","activate"),"restore joint before clear pose")
+_=draw(pose_state,"studio-pose",182.0,0.85)
+assert(gui.accessibility_action("studio-pose::pose_clear","activate"),"clear all joints")
+_=draw(pose_state,"studio-pose",182.0,0.85)
+assert(rig.get("offsets").len==0,"clear pose action")
+
+;; Real triangle vertex session via the existing mesh tool, not a second
+;; inspector implementation. Collapse while editing in the viewport,
+;; reopen without losing history, and follow a new outliner target.
+def mesh_state=compact_state(6)
+mesh_state["scene"]={"gltf_data":ld.load_gltf_file("etc/assets/models/tests/triangle.gltf")}
+mesh_state["gizmo_snap"]=true
+mesh_state["gizmo_precise"]=true
+mesh_state["move_grid"]=2
+_=draw(mesh_state,"studio-mesh",182.0,0.85)
+def edit=mesh_state["scene"].get("vertex_edit",{})
+assert(edit.get("count",0)==3,"mesh page initializes real vertex editor")
+def mesh_initial=nodes("studio-mesh")
+in_bounds(mesh_initial,182.0*0.85,3000.0*0.85)
+for id in ["mesh_node","mesh_index","vertex_prev","vertex_next","vertex_reset","vertex_0","vertex_1","vertex_2",
+           "vertex_undo","vertex_redo","vertex_save"] {
+   assert(mesh_initial.contains("studio-mesh::"+id),"original mesh tool retained "+id)
+}
+for id in ["vertex_fine","vertex_snap","vertex_spacing","inspect_snap","inspect_precise"] {
+   assert(!mesh_initial.contains("studio-mesh::"+id),"shared viewport toolbar owns mesh "+id)
+}
+assert(gui.accessibility_action("studio-mesh::vertex_0","set_value",-0.97),"edit vertex local X")
+def snapped_mesh=draw(mesh_state,"studio-mesh",182.0,0.85)
+assert(near(vertices.position(edit,0)[0],-1.0) && edit.get("undo").len==1 &&
+   snapped_mesh.get("gizmo_snap") && snapped_mesh.get("gizmo_precise") && snapped_mesh.get("move_grid")==2,
+   "mesh edit consumes toolbar snap policy and uses real history")
+assert(gui.accessibility_action("studio-mesh::inspect_mesh_editor#header","activate"),"collapse mesh tools")
+_=draw(mesh_state,"studio-mesh",182.0,0.85)
+def mesh_folded=nodes("studio-mesh")
+assert(!mesh_folded.get("studio-mesh::inspect_mesh_editor#header").get("expanded",true) &&
+   !mesh_folded.contains("studio-mesh::vertex_0") && !mesh_folded.contains("studio-mesh::vertex_save") &&
+   near(vertices.position(edit,0)[0],-1.0) && edit.get("undo").len==1,"folded mesh retains live edit session")
+assert(gui.accessibility_action("studio-mesh::inspect_mesh_editor#header","activate"),"reopen mesh tools")
+_=draw(mesh_state,"studio-mesh",182.0,0.85)
+assert(gui.accessibility_action("studio-mesh::vertex_undo","activate"),"undo vertex")
+_=draw(mesh_state,"studio-mesh",182.0,0.85)
+assert(near(vertices.position(edit,0)[0],-0.5),"mesh history survives collapse")
+assert(gui.accessibility_action("studio-mesh::vertex_redo","activate"),"redo vertex")
+_=draw(mesh_state,"studio-mesh",182.0,0.85)
+assert(near(vertices.position(edit,0)[0],-1.0),"mesh redo retained")
+assert(gui.accessibility_action("studio-mesh::inspect_mesh_editor#header","activate"),"collapse again")
+_=draw(mesh_state,"studio-mesh",182.0,0.85)
+mesh_state["selected_node"]=-1
+_=draw(mesh_state,"studio-mesh",182.0,0.85)
+assert(!nodes("studio-mesh").contains("studio-mesh::vertex_0") && mesh_state["tab"]==0,
+   "outliner change does not reopen a folded editor")
+mesh_state["tab"]=6
+mesh_state["focus_property"]=true
+_=draw(mesh_state,"studio-mesh",182.0,0.85)
+assert(nodes("studio-mesh").contains("studio-mesh::vertex_0") &&
+   nodes("studio-mesh").get("studio-mesh::inspect_mesh_editor#header").get("expanded") &&
+   mesh_state["scene"].get("tree_last")==-1 && near(vertices.position(edit,0)[0],-1.0),
+   "explicit mesh command reopens and refreshes existing session")
+assert(gui.accessibility_action("studio-mesh::inspect_editing_tools#header","activate"),"fold editing category")
+_=draw(mesh_state,"studio-mesh",182.0,0.85)
+assert(mesh_state["tab"]==0 && !nodes("studio-mesh").contains("studio-mesh::vertex_0") &&
+   near(vertices.position(edit,0)[0],-1.0),"folding tools exits active viewport editor but retains mesh session")
+mesh_state["tab"]=6
+mesh_state["focus_property"]=true
+_=draw(mesh_state,"studio-mesh",182.0,0.85)
+assert(nodes("studio-mesh").contains("studio-mesh::vertex_0") && mesh_state["tab"]==6,
+   "legacy mesh route reopens folded tools category and mesh component")
+
+;; Real font metrics, rather than a fontless semantic layout alone, must
+;; leave room for every full-precision axis value and slider caption.
+;; Use the bundled font to keep the regression independent of host fonts.
+for zoom in [0.85,1.0] {
+   def body=gfx.font_load("etc/assets/fonts/maplemono.ttf",int(14.0*zoom+0.5),gfx.FONT_FILTER_LINEAR)
+   def number=gfx.font_load("etc/assets/fonts/maplemono.ttf",int(13.0*zoom+0.5),gfx.FONT_FILTER_LINEAR)
+   assert(body>0 && number>0,"real inspector font metrics")
+   gui.set_fonts(body,body,number,number)
+   for theme in ["dark","light"] {
+      assert(gui.load_theme_file("etc/assets/themes/"+theme+".json"),"load real inspector theme")
+      def palette=gui.export_theme()
+      for logical_w in [238.0/zoom,310.0] {
+         def id="themed-inspector-"+theme+"-"+to_str(zoom)+"-"+to_str(logical_w)
+         def st=compact_state()
+         st["appearance_panel"]=true
+         st["backend"]="vk"
+         _=draw(st,id,logical_w,zoom,0,748.0/zoom,true)
+         def tree=nodes(id)
+         for prefix in ["inspect_obj_t_","inspect_obj_r_","inspect_obj_s_"] {
+            def a=tree.get(id+"::"+prefix+"x",{})
+            def b=tree.get(id+"::"+prefix+"y",{})
+            assert(a.len>0 && b.len>0,"themed transform axes visible")
+            def packed=near(a["bounds"][1],b["bounds"][1])
+            for axis in ["x","y","z"] {
+               def field=tree.get(id+"::"+prefix+axis,{})
+               assert(field.len>0 && field.get("decimals")==3,"full precision retained")
+               def needed=gui._text_fit_width(number,gui._fmt_fixed(float(field.get("value")),3))
+               def available=float(field["bounds"][2])-(packed ? 14.0*zoom : 0.0)-2.0
+               assert(available+1.0>=needed,"full axis value fits actual font: "+prefix+axis)
+            }
+         }
+         for name in ["inspect_material_metallic","inspect_material_roughness"] {
+            def field=tree.get(id+"::"+name,{})
+            assert(field.len>0,"themed material factor visible "+name)
+            def value_w=gui._text_fit_width(number,gui._fmt_fixed(float(field.get("value")),3))
+            def label_w=gui._text_fit_width(number,to_str(field.get("name")))
+            assert(float(field["bounds"][2])+1.0>=label_w+value_w+12.0*zoom,
+               "material caption and value fit actual font "+name)
+         }
+         assert(gui.export_theme()==palette,"inspector leaves shared theme unchanged")
+      }
+   }
+}
+
+gui.close_all_popups()
+gui.set_dense(false)
+gfx.close_window()
+print("INSPECTOR-CONTEXT-OK")
+NY
+}

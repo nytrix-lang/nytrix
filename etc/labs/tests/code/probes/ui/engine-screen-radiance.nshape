@@ -1,0 +1,123 @@
+shape engine_screen_radiance {
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "SCREEN-RADIANCE-OK"
+  source ny <<'NY'
+use core
+use core.math.physics.bvh as tri
+use core.os.render.viewer.lighting.screen as cache
+use core.os.render.viewer.trace.denoise (guide_stride)
+use core.os.render.viewer.trace.buckets as bucket
+
+fn build(ptr p,ptr tree,ptr guide,int limit) {
+   mut steps=0
+   while cache.step(p,tree,0,guide,guide_stride) {
+      steps+=1
+      assert(steps<limit,"bounded progressive build")
+   }
+   assert(cache.ready(p) && cache.rays_cast(p)==cache.probes(p)*64,"one octahedral map per probe")
+}
+
+def w=48
+def h=16
+def guide=zalloc(w*h*guide_stride)
+def raw=zalloc(w*h*32)
+def out=zalloc(w*h*32)
+assert(guide && raw && out,"buffers")
+for y in range(h) {
+   for x in range(w) {
+      def i=y*w+x
+      def ptr g=guide+i*guide_stride
+      mut int material=0x808080
+      if x>=35 || (x>=24 && x<32 && y>=8) { material=0x404040 }
+      if x==47 && y==15 { material=0xff0000 }
+      if x==32 && y==0 { continue }
+      store32_f32(g,1.0,0)
+      store32_f32(g,x>=24 && x<32 && y<8 ? 1.0 : 0.0,8)
+      store32_f32(g,x>=24 && x<32 && y<8 ? 0.0 : -1.0,12)
+      store32(g,material,16)
+      tri.write_f(g,3,float(x)*0.01)
+      tri.write_f(g,4,x>=24 && x<32 && y<8 ? 0.0 : float(y)*0.01)
+      tri.write_f(g,5,x>=24 && x<32 && y<8 ? 0.5+float(y)*0.01 : (x>=16 && x<24 && y>=8 ? 0.52 : 0.5))
+      tri.write_f(raw,4*i,0.9)
+      tri.write_f(raw,4*i+1,0.8)
+      tri.write_f(raw,4*i+2,0.7)
+      tri.write_f(raw,4*i+3,4.0)
+   }
+}
+def tree=tri.create(2)
+assert(tri.add(tree,-10.0,-10.0,0.5,10.0,-10.0,0.5,10.0,10.0,0.5,0x808080),"floor first")
+assert(tri.add(tree,-10.0,-10.0,0.5,10.0,10.0,0.5,-10.0,10.0,0.5,0x808080),"floor second")
+assert(tri.build(tree,false),"tree")
+def p=cache.create(w,h)
+assert(p && !cache.ready(p),"allocate")
+build(p,tree,guide,512)
+assert(cache.leaf_size(p,0)==16 && cache.leaf_count(p,16)==1,"homogeneous coarse leaf")
+assert(cache.leaf_size(p,16)==8 && cache.leaf_size(p,24)==8 && cache.leaf_size(p,8*w+16)==8,"subdivide normal/tangent discontinuities")
+assert(cache.owner(p,16)!=cache.owner(p,24) && cache.owner(p,16)!=cache.owner(p,8*w+16),"no normal or plane leakage")
+assert(cache.leaf_count(p,4)>0 && cache.leaf_size(p,35)==4,"small leaf and fallback")
+assert(cache.filled(p)>0 && cache.owner(p,35)==cache.owner(p,36),"connected fallback shares compatible neighbor")
+assert(cache.owner(p,32)<0 && cache.owner(p,w*h-1)<0,"sky and isolated incompatible pixel stay unassigned")
+def ptr sample=zalloc(32)
+assert(cache.lookup(p,0,-0.75,0.75,0,sample),"directional radiance")
+def a=tri.read_f(sample,2)
+assert(cache.lookup(p,0,0.75,-0.75,0,sample),"opposite direction")
+def b=tri.read_f(sample,2)
+assert(abs(a-b)>0.01,"octahedral bins preserve sky direction")
+assert(cache.lookup_direction(p,0,0.0,0.75,-0.25,0,sample),"world direction uses stored normal/tangent frame")
+assert(abs(tri.read_f(sample,2)-b)<1e-8 || abs(tri.read_f(sample,2)-a)<1e-8,"world direction maps to same octahedral bin")
+assert(!cache.lookup_direction(p,0,0.0,0.0,1.0,0,sample),"back hemisphere rejected")
+assert(cache.lookup(p,0,0.0,0.0,3,sample),"weighted diffuse mip")
+def diffuse=tri.read_f(sample,2)
+assert(diffuse>=0.15 && diffuse<=0.47,"finite filtered irradiance")
+assert(cache.resolve(p,raw,guide,guide_stride,out,0,true),"cached indirect")
+assert(abs(tri.read_f(out,2)-diffuse*128.0/255.0)<1e-8 && tri.read_f(out,3)==4.0,"receiver albedo and original sample count")
+assert(!cache.resolve(p,raw,guide,guide_stride,out,w*h-1,false),"raw fallback")
+assert(tri.read_f(out,4*(w*h-1))==0.9 && tri.read_f(raw,0)==0.9,"raw unchanged")
+def blocked=tri.create(2)
+assert(tri.add(blocked,-100.0,-100.0,0.49,100.0,-100.0,0.49,100.0,100.0,0.49,0),"black blocker first")
+assert(tri.add(blocked,-100.0,-100.0,0.49,100.0,100.0,0.49,-100.0,100.0,0.49,0),"black blocker second")
+assert(tri.build(blocked,false),"blocker tree")
+cache.reset(p)
+assert(!cache.ready(p) && cache.probes(p)==0 && cache.owner(p,0)<0,"retarget invalidates old cache")
+build(p,blocked,guide,512)
+assert(cache.lookup(p,0,0.0,0.0,3,sample) && tri.read_f(sample,2)<diffuse*0.1,"actual scene rays change cached radiance")
+assert(!cache.create(8192,8192),"bounded allocation")
+free(sample) cache.release(p) tri.destroy(blocked) tri.destroy(tree) free(out) free(raw) free(guide)
+
+fn bucket_integration() {
+   def t=tri.create(2)
+   assert(tri.add(t,-1.0,-1.0,0.5,1.0,-1.0,0.5,1.0,1.0,0.5,0x808080),"primary triangle")
+   assert(tri.add(t,-1.0,-1.0,0.5,1.0,1.0,0.5,-1.0,1.0,0.5,0x808080) && tri.build(t,false),"primary plane")
+   defer { tri.destroy(t) }
+   def m=[4,4,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
+   def job=bucket.create(t,m,32,16,8,2,1,5,1,true,[],false,true)
+   assert(job,"actual renderer")
+   defer { bucket.release(job) }
+   mut steps=0
+   while bucket.next(job) { steps+=1 assert(steps<128,"bounded bucket work") }
+   assert(bucket.finished(job) && bucket.radiance_probes(job)==2 && bucket.radiance_rays(job)==128,"actual GI cache")
+   def result=bucket.output_linear(job)
+   def f=tri.read_f(result,2)
+   assert(f>=0.15 && f<=0.47 && result!=bucket.linear(job),"cached diffuse result")
+   for i in range(512) { assert(abs(tri.read_f(result,4*i+2)-f)<1e-8,"all compatible pixels share probes") }
+   assert(bucket.show_filtered(job,false) && bucket.output_linear(job)==bucket.linear(job),"ordinary independent samples selectable")
+   assert(bucket.show_filtered(job,true),"cached view")
+   def shifted=slice(m,0,m.len)
+   shifted[14]=2.0
+   assert(bucket.retarget(job,t,shifted) && bucket.radiance_probes(job)==0,"view invalidates cache")
+   while bucket.next(job) {}
+   assert(bucket.radiance_probes(job)==0 && bucket.finished(job),"offscreen view falls back to original estimate")
+   def multibounce=bucket.create(t,m,8,8,8,2,1,5,2,true,[],false,true)
+   assert(multibounce,"multi-bounce fallback")
+   defer { bucket.release(multibounce) }
+   while bucket.next(multibounce) {}
+   assert(bucket.radiance_probes(multibounce)==0 && bucket.finished(multibounce),"unsupported transport retains original renderer")
+}
+bucket_integration()
+print("SCREEN-RADIANCE-OK")
+NY
+}

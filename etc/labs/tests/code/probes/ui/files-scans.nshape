@@ -9,10 +9,10 @@ shape files_scans {
   source ny <<'NY'
 use core
 use core.os (ticks, msleep)
-use core.os.ui.render.viewer.finder as finder
-use core.os.ui.render.viewer.files.panes as panes
-use core.os.ui.render.viewer.files.scans as scans
-use core.os.ui.render.viewer.files.tree as tree
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.files.browser.panes as panes
+use core.os.render.viewer.files.browser.scans as scans
+use core.os.render.viewer.files.browser.tree as tree
 fn settle(dict s) {
    def deadline = ticks() + 20000000000
    scans.poll(s)

@@ -1,0 +1,153 @@
+shape voxel_lab_input {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "VOXEL-LAB-INPUT-OK"
+  source ny generate python <<'PY'
+from pathlib import Path
+import json
+import os
+root=Path(os.environ.get("NYTRIX_ROOT","."))
+launcher=(root/"etc/labs/demos/voxel.ny").resolve(strict=True)
+print("use "+json.dumps(Path(os.path.relpath(launcher,Path(__file__).resolve().parent)).as_posix())+" as voxel")
+print(r"""
+use core
+use core.math (abs)
+use core.math.physics.storage as st
+use core.math.physics.voxel as vox
+use core.math.physics.bvh (read_f)
+use core.os.render as gfx
+use core.os.render.window.consts as k
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.voxel.scene as scene
+
+def f64 W=960.0
+def f64 H=640.0
+
+fn send(dict s,dict input,int typ,dict data) bool {
+   def bool used=voxel.route_event(s,input,typ,data,W,H)
+   if !used { _=gui.feed_event(typ,data) }
+   used
+}
+fn press(dict s,dict input,int code) bool { send(s,input,k.EVENT_KEY_PRESSED,{"key":code,"action":1,"mod":0}) }
+fn draw(dict s,f64 w=W,f64 h=H) str {
+   gui.prepare_input(0,w,h)
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"mock UI frame")
+   def str action=voxel.controls(s,w,h,0)
+   assert(gfx.end_frame(),"submit controls")
+   action
+}
+fn node(str suffix) dict {
+   for root in gui.accessibility_tree().get("children",[]) {
+      for item in root.get("children",[]) {
+         if item.get("id","")=="river_controls::"+suffix { return item }
+      }
+   }
+   {}
+}
+fn activate(dict s,str id) {
+   def dict item=node(id)
+   assert(item.len>0 && !item.get("disabled",false),"enabled widget "+id)
+   assert(gui.accessibility_action(item["id"],"activate"),"activate "+id)
+   assert(draw(s)==id,"real control routes action "+id)
+   assert(voxel.command(s,id),"apply "+id)
+   _=draw(s)
+}
+fn cells(dict world) int {
+   def dict b=world["bridge"]
+   def ptr w=b["world"],p=b["scene"]
+   mut int n=0
+   for i in range(voxel.fragments(world)) { n+=vox.cell_count(w,scene.root(p,0,i)) }
+   n
+}
+fn test_grid() {
+   def ptr a=voxel.grid(voxel.SEED),b=voxel.grid(voxel.SEED),c=voxel.grid(voxel.SEED+1)
+   assert(a && b && c,"owned deterministic grids")
+   def ptr counts=zalloc(256*4)
+   mut bool distinct=false
+   for i in range(voxel.NX*voxel.NY*voxel.NZ) {
+      def int kind=int(load8(a,i))
+      assert(kind==int(load8(b,i)),"same seed identical cells")
+      if kind!=int(load8(c,i)) { distinct=true }
+      store32(counts,load32(counts,kind*4)+1,kind*4)
+   }
+   assert(distinct,"next seed changes actual geometry or materials")
+   for kind in [3,6,8,10,12,13,22] { assert(load32(counts,int(kind)*4)>0,"terrain, water, wood, foliage, cottage, roof and baked shadow") }
+   assert(!voxel.grid(-1) && !voxel.grid(4294967296),"invalid seeds rejected")
+   free(counts) free(a) free(b) free(c)
+}
+fn test() {
+   assert(voxel.run && !gfx.get_active_window(),"import does not open a window")
+   test_grid()
+   assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(int(W),int(H),"River controls"),"mock backend")
+   gui.reset_state() gui.set_enabled(true) gui.set_dense(false) gui.set_headless_input(true) gui.set_scale(1.0)
+   assert(gui.set_theme("dark"),"shared dark theme")
+   def dict s=voxel.create(voxel.SEED,false),input=voxel.input_state()
+   assert(s.len>0,"create one world")
+   def dict world=s["world"],land=world["land"],b=world["bridge"]
+   def dict mesh=land["mesh"]
+   def ptr w=b["world"],p=b["scene"]
+   assert(voxel.fragments(world)==1 && cells(world)==82,"real connected bridge")
+   assert(int(land["quads"])<int(land["faces"]),"greedy terrain surface")
+   def int n=voxel.prepare_world(world,false)
+   assert(n>0 && voxel.prepare_world(world,false)==n,"cached intact mesh")
+   _=draw(s) _=draw(s)
+   assert(node("bridge").len>0 && node("pause").get("disabled",false),"initial bridge control and disabled pause")
+   assert(!voxel.command(s,"pause"),"intact physics cannot be paused")
+   activate(s,"bridge")
+   assert(voxel.fragments(world)==2 && cells(world)==76,"six actual removed voxels and two compounds")
+   assert(!node("pause").get("disabled",true),"pause enabled after fracture")
+   activate(s,"pause")
+   def int root=scene.root(p,0,0)
+   def f64 y=read_f(w,st.resolve(w,root)+1)
+   assert(world["paused"] && voxel.step_world(world) && int(b["ticks"])==0,"paused simulation does not tick")
+   gui.clear_focus(true)
+   assert(press(s,input,k.KEY_PERIOD) && int(b["ticks"])==1,"one actual solver tick")
+   for i in range(60) { assert(voxel.step_world(world,true),"real solver") }
+   assert(float(abs(read_f(w,st.resolve(w,root)+1)-y))>0.1,"fragment really moves")
+   assert(voxel.prepare_world(world,false)>0,"fractured surface")
+   activate(s,"bridge")
+   assert(voxel.fragments(world)==1 && cells(world)==82 && !world["paused"],"restore bridge and playing state")
+   assert(world["land"]==land && land["mesh"]==mesh,"restore preserves terrain")
+   gui.clear_focus(true)
+   def dict cam=voxel.camera(s)
+   def f64 yaw=float(cam["yaw"]),pitch=float(cam["pitch"])
+   assert(send(s,input,k.EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":200.0,"y":150.0}),"scene owns left drag")
+   assert(send(s,input,k.EVENT_MOUSE_POS_CHANGED,{"x":250.0,"y":180.0}),"drag motion")
+   assert(float(cam["yaw"])!=yaw && float(cam["pitch"])!=pitch,"orbit updates camera")
+   assert(send(s,input,k.EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":480.0,"y":H-35.0}) && int(input["button"])==-1,"release over toolbar clears owner")
+   def f64 prior=float(cam["yaw"])
+   assert(!send(s,input,k.EVENT_MOUSE_BUTTON_PRESSED,{"button":1,"x":480.0,"y":H-35.0}),"toolbar owns pointer")
+   assert(!send(s,input,k.EVENT_MOUSE_POS_CHANGED,{"x":350.0,"y":150.0}) && float(cam["yaw"])==prior,"toolbar cannot orbit")
+   assert(send(s,input,k.EVENT_MOUSE_SCROLL,{"x":250.0,"y":150.0,"dy":1.0}),"scene wheel")
+   def f64 zoom=float(cam["zoom"])
+   assert(zoom<1.0 && !send(s,input,k.EVENT_MOUSE_SCROLL,{"x":480.0,"y":H-35.0,"dy":1.0}) && float(cam["zoom"])==zoom,"toolbar wheel does not zoom")
+   assert(send(s,input,k.EVENT_MOUSE_BUTTON_PRESSED,{"button":2,"x":200.0,"y":150.0}),"middle drag")
+   _=send(s,input,k.EVENT_FOCUS_OUT,{})
+   assert(int(input["button"])==-1,"focus loss cancels orbit")
+   assert(!voxel.command(s,"new",-1) && s["world"]==world,"invalid replacement is transactional")
+   activate(s,"new")
+   def dict next=s["world"]
+   assert(int(next["seed"])==voxel.SEED+1 && voxel.fragments(next)==1 && cells(next)==82,"new world with intact physics")
+   assert(float(voxel.camera(s)["yaw"])==prior && float(voxel.camera(s)["zoom"])==zoom,"regeneration preserves camera")
+   activate(s,"fit")
+   assert(float(voxel.camera(s)["yaw"])==yaw && float(voxel.camera(s)["zoom"])==1.0,"fit restores camera")
+   gui.clear_focus(true)
+   assert(press(s,input,k.KEY_O) && !voxel.camera(s)["ortho"],"perspective shortcut")
+   assert(voxel.camera_matrices(s,360.0,780.0).len==3,"compact camera")
+   _=draw(s,360.0,780.0) _=draw(s,360.0,780.0)
+   for id in ["bridge","pause","new","fit"] { assert(node(id).len>0,"compact control "+id) }
+   assert(node("cut").len==0 && node("terrain_greedy").len==0,"no obsolete modes or diagnostics")
+   gui.clear_focus(true)
+   assert(press(s,input,k.KEY_ESCAPE) && input["close"],"escape closes")
+   assert(voxel.release(s) && voxel.release(s),"idempotent release")
+   gfx.shutdown()
+   print("VOXEL-LAB-INPUT-OK")
+}
+test()
+""")
+PY
+}

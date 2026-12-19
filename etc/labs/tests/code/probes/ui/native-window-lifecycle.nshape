@@ -9,9 +9,9 @@ shape native-window-lifecycle {
   source ny <<'NY'
 use core
 use core.os (msleep)
-use core.os.ui.window as window
-use core.os.ui.window.consts as event_kind
-use core.os.ui.window.platform as platform
+use core.os.render.window as window
+use core.os.render.window.consts as event_kind
+use core.os.render.window.platform as platform
 
 def target = to_str(__env_get("NY_TEST_ELM_PLATFORM"))
 if target == "win32" || target == "cocoa" {

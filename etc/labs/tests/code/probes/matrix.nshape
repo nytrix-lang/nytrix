@@ -8,7 +8,7 @@ shape matrix {
 #!/bin/ny
 use core
 use core.math
-use core.os.ui.render.matrix
+use core.os.render.viewer.geometry.matrix
 fn dump_mat(name, m){
    print(name)
    mut r = 0

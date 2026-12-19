@@ -8,7 +8,7 @@ shape postfx-effects {
   timeout 420
   expect_stdout "POSTFX-OK"
   source ny <<'NY'
-;; core.os.ui.render.postfx: every effect is drawn alone over an opaque
+;; core.os.render.viewer.effects.postfx: every effect is drawn alone over an opaque
 ;; canvas of one known color and the framebuffer is read back. Tint, glow and
 ;; invert check the color-factor blends (multiply, screen, one minus
 ;; destination) that set_blend_factors adds; fade, scanlines, vignette,
@@ -18,9 +18,9 @@ use core
 use core.common as common
 use core.math (abs)
 use core.os (temp_dir)
-use core.os.ui.window.consts
-use core.os.ui.render as gfx
-use core.os.ui.render.postfx as fx
+use core.os.render.window.consts
+use core.os.render as gfx
+use core.os.render.viewer.effects.postfx as fx
 use core.math.parse.img as img
 
 def want_backend = common.env_trim("NY_POSTFX_BACKEND")

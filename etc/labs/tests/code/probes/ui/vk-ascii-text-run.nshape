@@ -9,8 +9,8 @@ shape vk_ascii_text_run {
   source ny <<'NY'
 use core
 use core.common as common
-use core.os.ui.render as gfx
-use core.os.ui.render.vk as vk
+use core.os.render as gfx
+use core.os.render.backend.vk as vk
 
 fn ink_columns(ptr pixels, int width, int height, int channel) list {
    mut columns = []

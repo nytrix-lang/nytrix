@@ -1,0 +1,180 @@
+shape gui_menu_header_icons {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "GUI-MENU-HEADER-ICONS-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.toolkit.icons as icons
+use core.os.render.window.consts
+
+def W=680.0
+def H=420.0
+def camera_name="Camera view: Perspective"
+def tools_name="Viewport transform tools"
+mut tip=""
+mut hits=0
+
+fn frame() {
+   gui.prepare_input(0,W,H)
+   gfx.begin_frame_clear([0.0,0.0,0.0,1.0])
+   gfx.set_ortho_2d(0.0,W,H,0.0)
+   gui.begin_frame(0,0,W,H)
+   assert(gui.begin_window("owner","",0.0,0.0,W,100.0,
+      {"titlebar":false,"pinned":true,"scrollable":false,"movable":false,"resizable":false}),"toolbar")
+   def left=gui.menu_label_width("File")
+   def right=gui.menu_label_width("View","asset_camera")+gui.menu_label_width("","tool_move")+
+      gui.menu_label_width("","nytrix-regression-missing-sprite")
+   gui.layout_row([left,right,0.0],4.0)
+   if gui.begin_menu_bar() {
+      if gui.begin_menu("file","File") {
+         if gui.menu_item("open","Open file") { hits+=1 }
+         gui.end_menu()
+      }
+      gui.end_menu_bar()
+   }
+   if gui.begin_menu_bar() {
+      if gui.begin_menu("view","View",true,nil,"asset_camera",camera_name) {
+         if gui.begin_menu("nested","Directions",true,nil,"axis_x","Camera directions") {
+            if gui.menu_item("front","Front") { hits+=10 }
+            gui.end_menu()
+         }
+         gui.end_menu()
+      }
+      if gui.begin_menu("tools","",true,nil,"tool_move",tools_name) {
+         if gui.menu_item("move","Move selection") { hits+=100 }
+         gui.end_menu()
+      }
+      if gui.begin_menu("disabled","",false,nil,"nytrix-regression-missing-sprite","Unavailable mode") {
+         assert(false,"disabled menu cannot open")
+         gui.end_menu()
+      }
+      gui.end_menu_bar()
+   }
+   gui.button("neighbor","Adjacent control")
+   tip=gui._tip_text
+   gui.end_window()
+   gui.end_frame()
+   gfx.end_frame()
+}
+
+fn node(str id) dict {
+   def tree=gui.accessibility_tree()
+   for window in tree.get("children",[]) {
+      for item in window.get("children",[]) {
+         if item.get("id","")==id { return item }
+      }
+   }
+   for item in tree.get("orphans",[]) {
+      if item.get("id","")==id { return item }
+   }
+   {}
+}
+fn at(str id) list {
+   def r=node(id).get("bounds",[])
+   assert(r.len==4,"bounds "+id)
+   [float(r[0])+float(r[2])*0.5,float(r[1])+float(r[3])*0.5]
+}
+fn motion(list p) {
+   _=gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":p[0],"y":p[1]})
+}
+fn hover(str id) {
+   motion(at(id))
+   frame()
+}
+fn click(str id) {
+   def p=at(id)
+   motion(p)
+   assert(gui.feed_event(EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":p[0],"y":p[1]}),"press owned")
+   frame()
+   _=gui.feed_event(EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":p[0],"y":p[1]})
+   frame()
+}
+fn key(int k) {
+   assert(gui.feed_event(EVENT_KEY_PRESSED,{"key":k}),"consume key "+to_str(k))
+   frame()
+}
+fn expanded(str id) bool { node(id).get("expanded",false) }
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(int(W),int(H),"Icon headers"),"CPU mock")
+assert(is_dict(icons.icon_sprite("asset_camera",18)) && is_dict(icons.icon_sprite("tool_move",18)),
+   "the two named icons are available to the mock renderer")
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_tooltip_delay(2)
+motion([0.0,300.0])
+for scale in [0.85,1.0,1.25] {
+   gui.set_scale(scale)
+   frame() frame()
+   def f=node("owner::file#menu")
+   def v=node("owner::view#menu")
+   def t=node("owner::tools#menu")
+   def d=node("owner::disabled#menu")
+   def n=node("owner::neighbor")
+   assert(f["name"]=="File" && v["name"]==camera_name && t["name"]==tools_name && d["name"]=="Unavailable mode",
+      "visible captions and full accessible names")
+   assert(d["disabled"] && v["has_popup"] && t["has_popup"],"standard menu semantics")
+   assert(f["bounds"][2]==gui.menu_label_width("File") &&
+      v["bounds"][2]==gui.menu_label_width("View","asset_camera") &&
+      t["bounds"][2]==gui.menu_label_width("","tool_move") &&
+      d["bounds"][2]==gui.menu_label_width("","nytrix-regression-missing-sprite"),"measured widths equal actual hit bounds")
+   mut right=0.0
+   def y=float(f["bounds"][1])
+   for item in [f,v,t,d,n] {
+      def r=item["bounds"]
+      assert(float(r[0])>=right-1.0 && float(r[0])+float(r[2])<=W+1.0 &&
+         float(r[1])==y,"separate menu bars share one nonoverlapping layout row")
+      right=float(r[0])+float(r[2])
+   }
+}
+hover("owner::view#menu")
+frame()
+assert(tip==camera_name,"header tooltip contains the full accessible name")
+hover("owner::tools#menu")
+frame()
+assert(tip==tools_name,"icon-only tooltip uses the full accessible name")
+click("owner::disabled#menu")
+assert(!gui.any_popup_open(),"disabled header is inert")
+
+click("owner::file#menu")
+assert(expanded("owner::file#menu") && gui.any_popup_open(),"legacy text header click")
+hover("owner::view#menu")
+frame()
+assert(expanded("owner::view#menu") && !expanded("owner::file#menu") &&
+   gui._popup_index("~owner~file#menu")<0,"hover switches between adjacent menu bars")
+hover("owner::tools#menu")
+frame()
+assert(expanded("owner::tools#menu"),"icon-only header has real pointer hit target")
+key(KEY_ESCAPE)
+assert(!gui.any_popup_open() && gui.focused_id()=="owner::tools#menu","Escape restores the icon-only header focus")
+motion([0.0,300.0])
+frame()
+key(KEY_F10)
+assert(expanded("owner::file#menu"),"F10 opens first menu bar")
+key(KEY_RIGHT)
+assert(expanded("owner::view#menu"),"Right switches to second menu bar")
+key(KEY_DOWN)
+key(KEY_RIGHT)
+frame()
+assert(expanded("~owner~view#menu::nested#menu"),"Right opens named submenu with icon")
+assert(node("~owner~view#menu::nested#menu")["name"]=="Camera directions","submenu accessible name")
+key(KEY_ESCAPE)
+assert(gui.focused_id()=="~owner~view#menu::nested#menu","nested Escape restores header")
+key(KEY_ESCAPE)
+assert(!gui.any_popup_open() && gui.focused_id()=="owner::view#menu","root Escape restores correct row-cell owner")
+assert(gui.accessibility_action("owner::tools#menu","activate"),"icon-only accessibility activation")
+frame() frame()
+assert(gui.accessibility_action("~owner~tools#menu::move","activate"),"activate icon-only popup action")
+frame()
+assert(hits==100 && !gui.any_popup_open(),"action dispatch once and close")
+frame()
+assert(hits==100,"no repeat activation")
+gfx.shutdown()
+print("GUI-MENU-HEADER-ICONS-OK")
+NY
+}

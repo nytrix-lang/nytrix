@@ -1,0 +1,136 @@
+shape daw_session_mode {
+  ci windows-skip
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "DAW-SESSION-MODE-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.daw.session as session
+use core.os.sound.daw.timeline as tl
+use core.os.sound.daw.engine as engine
+
+def s=session.create("Untitled.nydaw",true)
+def doc=s["doc"]
+doc["bars"]=[[3,111,3,8],[1,123,7,4]]
+doc["markers"]=["Keep intro","Keep outro"]
+def list tracks=doc["tracks"]
+tracks[1]["patterns"][2][0]=42
+tracks[1]["patterns"][2][31]=50
+tracks[1]["commands"][64]=tl.command(1,63)
+tracks[2]["patterns"][3][0]=72
+tracks[0]["patterns"][3][0]=38
+session.edit(s)
+session.flush(s)
+def initial=s["last"]
+assert(session.enable_session(s) && session.step_count(s)==32,"enable 32-step session")
+assert(session.session_bpm(s)==111.0 && session.set_session_bpm(s,240.0),"independent tempo")
+assert(!session.set_session_bpm(s,261.0),"tempo bounds")
+assert(session.select_clip(s,1,2) && session.select_clip(s,2,3) && session.select_track(s,1),"independent editor selection")
+assert(session.active_clip(s)==2 && session.selected_clip(s,2)==3 && session.selected_clip(s,0)==0,"each lane remembers bank")
+assert(s["last"]==initial && !s["dirty"],"view changes don't alter saved song")
+def ptr e=engine.create()
+def ptr ref=engine.create()
+def ptr a=malloc(8192*4)
+def ptr b=malloc(8192*4)
+s["engine"]=e
+assert(session.launch(s,1,2),"first single clip starts transport")
+assert(s["length"]==96000,"eight beats at 240 BPM")
+def int before=__runtime_alloc_count()
+def rendered=engine.process(e,a,512)
+def int delta=__runtime_alloc_count()-before
+assert(rendered && delta==0,"session command is allocation free on audio thread")
+assert(engine.peak(e)>0 && session.playing_clip(s,1)==2 && session.queued_clip(s,1)== -2,"single clip actually sounds")
+for lane in [0,2,3,4,5] {
+   assert(session.playing_clip(s,lane)== -1 && engine.track_peak(e,lane)==0,"no hidden arrangement notes")
+}
+def frozen=session.export_song(s)
+assert(tl.valid(frozen) && frozen["bars"].len==1 && frozen["bars"][0][2]==8 && float(frozen["bars"][0][1])==240.0,"one-loop export")
+assert(frozen["tracks"][1]["patterns"][0][31]==50 && frozen["tracks"][1]["commands"][0]==tl.command(1,63),"export preserves notes and commands")
+assert(frozen["tracks"][0]["patterns"][0][0]==0 && doc["tracks"][0]["patterns"][0][0]==36,"export silences inactive lane without mutation")
+assert(engine.submit(ref,frozen)==96000 && engine.command(ref,engine.PLAY),"offline reference")
+assert(engine.process(ref,b,512) && memcmp(a,b,2048)==0,"live PCM matches projected bounce")
+mut int at=512
+while at<96000 {
+   def int n=96000-at>8192 ? 8192 : 96000-at
+   assert(engine.process(e,a,n) && engine.process(ref,b,n) && memcmp(a,b,n*4)==0,"complete loop PCM parity")
+   at+=n
+}
+assert(engine.position(e)==0,"32-step clock loops")
+assert(engine.process(e,a,512) && session.playing_clip(s,1)==2,"clip repeats after loop boundary")
+assert(session.launch(s,2,3),"independent launch while playing")
+assert(engine.process(e,a,512) && session.playing_clip(s,1)==2 && session.playing_clip(s,2)== -1 && session.queued_clip(s,2)==3,"launch queues without affecting active track")
+def pending=session.export_song(s)
+assert(pending["tracks"][2]["patterns"][0][0]==0,"export excludes not-yet-audible pending clips")
+mut int remaining=96000-engine.position(e)
+while remaining>0 {
+   def int n=remaining>8192 ? 8192 : remaining
+   assert(engine.process(e,a,n),"render to next loop")
+   remaining-=n
+}
+assert(engine.process(e,a,512) && session.playing_clip(s,2)==3 && session.playing_clip(s,1)==2 && engine.track_peak(e,2)>0,"launch lands exactly at next loop")
+assert(session.select_clip(s,2,0),"editing another clip doesn't affect launch")
+s["arm"]=2
+assert(session.capture(s,0,74,90) && tl.note_events(tracks[2],3)==[[0,74,1,90]] && tracks[2]["patterns"][0][0]==69,"record active bank rather than selected editor bank")
+assert(session.select_track(s,1) && s["arm"]==1,"arm follows selected track")
+s["arm"]= -1
+session.flush(s)
+assert(engine.process(e,a,512),"consume edited plan")
+def int pos=engine.position(e)
+assert(session.playback(s,engine.PAUSE) && engine.process(e,a,512) && engine.position(e)==pos,"pause keeps clock")
+assert(session.playback(s,engine.PLAY) && engine.process(e,a,512) && engine.position(e)==pos+512,"resume phase")
+assert(session.playback(s,engine.STOP) && engine.process(e,a,512) && engine.position(e)==0 && engine.peak(e)==0,"stop resets clock and voices")
+assert(session.playing_clip(s,1)==2 && session.playing_clip(s,2)==3,"stop retains launch choices")
+assert(session.playback(s,engine.PLAY) && engine.process(e,a,512) && engine.track_peak(e,1)>0 && engine.track_peak(e,2)>0 && engine.track_peak(e,0)==0,"play resumes launched lanes")
+assert(session.playback(s,engine.RESTART) && engine.process(e,a,512) && engine.position(e)==512 && session.playing_clip(s,1)==2,"restart keeps choices")
+assert(session.scene(s,3) && engine.process(e,a,512) && session.queued_clip(s,1)==3 && session.playing_clip(s,1)==2,"scene queues atomically")
+remaining=96000-engine.position(e)
+while remaining>0 {
+   def int n=remaining>8192 ? 8192 : remaining
+   assert(engine.process(e,a,n),"scene boundary")
+   remaining-=n
+}
+assert(engine.process(e,a,512),"render scene")
+for lane in range(tl.TRACKS) { assert(session.playing_clip(s,lane)==3,"scene changes all lanes") }
+assert(session.launch(s,1,-1) && engine.process(e,a,512) && session.queued_clip(s,1)== -1,"queue one lane stop")
+remaining=96000-engine.position(e)
+while remaining>0 {
+   def int n=remaining>8192 ? 8192 : remaining
+   assert(engine.process(e,a,n),"stop boundary")
+   remaining-=n
+}
+assert(engine.process(e,a,512) && session.playing_clip(s,1)== -1 && session.playing_clip(s,2)==3,"one lane stops independently")
+assert(session.scene(s,-1) && engine.process(e,a,512),"queue stop-all")
+assert(session.playback(s,engine.RESTART) && engine.process(e,a,512),"restart applies retained choices")
+assert(engine.peak(e)==0 && session.playing_clip(s,0)== -1 && session.playing_clip(s,2)== -1,"all stop remains silent, no arrangement fallback")
+assert(doc["bars"].len==2 && doc["bars"][0][0]==3 && doc["bars"][0][1]==111 && doc["bars"][0][2]==3 && doc["markers"][1]=="Keep outro","saved arrangement unchanged")
+assert(session.active_clip(s)==2 && session.selected_clip(s,2)==0,"transport doesn't change editor selection")
+assert(!session.bar_action(s,0,"delete"),"session mode protects hidden arrangement")
+assert(session.set_step(s,0,0,31,43),"edit with transport running")
+session.flush(s)
+assert(session.playback(s,engine.STOP) && engine.process(e,a,512) && engine.position(e)==0,"stop does not wait for a pending plan")
+free(a) free(b)
+engine.release(e) engine.release(ref)
+s["engine"]=0
+session.close(s)
+
+def direct=session.create()
+direct["session_mode"]=true
+direct["doc"]["bars"][0]=[3,120,1,8]
+direct["doc"]["tracks"][3]["patterns"][2][0]=77
+assert(session.select_clip(direct,3,2) && session.step_count(direct)==32,"direct opt-in remains supported")
+def ptr second=engine.create()
+def ptr pcm=malloc(2048)
+direct["engine"]=second
+assert(session.playback(direct,engine.PLAY) && engine.process(second,pcm,512),"first Play starts selected clips")
+assert(session.playing_clip(direct,3)==2 && session.playing_clip(direct,0)==0 && engine.track_peak(second,3)>0 && direct["length"]==192000,"first Play uses selections and independent clock")
+engine.release(second)
+free(pcm)
+direct["engine"]=0
+session.close(direct)
+print("DAW-SESSION-MODE-OK")
+NY
+}

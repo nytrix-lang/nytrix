@@ -1,0 +1,250 @@
+shape studio_context_menus {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "STUDIO-CONTEXT-MENUS-OK"
+  timeout 120
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.editor.menus as ctx
+use core.os.render.window.consts
+
+mut dict st={"has_scene":true,"selected":true,"mode":1,"snap":true,"is_ortho":false,
+   "helpers":true,"grid":false,"undo":true,"redo":false,"pass":"view_depth","direct_transform":false}
+mut bool explicit_open=false
+mut bool keyboard_open=false
+mut f64 frame_h=720.0
+mut f64 mx=0.0, my=0.0
+mut str target="viewport"
+
+fn row(list rows,str id) dict {
+   for r in rows { if r.get("id","")==id { return r } }
+   return dict(0)
+}
+fn valid(list rows) {
+   mut list ids=[]
+   mut list actions=[]
+   for r in rows {
+      assert(r["id"]!="" && r["label"]!="" && r["action"]!="","complete row")
+      assert(!ids.contains(r["id"]) && !actions.contains(r["action"]),"no duplicate actions or IDs")
+      assert(!r["checked"] || r["enabled"],"disabled rows cannot be checked")
+      ids=ids.append(r["id"])
+      actions=actions.append(r["action"])
+   }
+}
+def viewport=ctx.viewport_rows(st)
+def hierarchy=ctx.hierarchy_rows(st)
+valid(viewport) valid(hierarchy)
+assert(row(viewport,"frame")["action"]=="focus" && row(viewport,"frame")["label"]=="Frame scene","actual scene scope")
+assert(row(viewport,"rotate")["checked"] && !row(viewport,"move")["checked"] && row(viewport,"snap")["checked"],"transform checkmarks")
+assert(row(viewport,"perspective")["checked"] && !row(viewport,"orthographic")["checked"],"projection state")
+assert(row(viewport,"pass_normal")["action"]=="pass normal","inspection escape")
+assert(row(viewport,"move")["label"]=="Move gizmo" && row(viewport,"move")["shortcut"]=="W","persistent mode")
+assert(!row(viewport,"direct_move")["enabled"] && row(viewport,"direct_move")["shortcut"]=="G","inspection blocks immediate transform")
+assert(row(viewport,"viewport_properties")["label"]=="Viewport inspector" &&
+   row(hierarchy,"scene_properties")["label"]=="Scene inspector" &&
+   row(hierarchy,"mesh_properties")["label"]=="Mesh inspector","Inspector labels retain command IDs")
+assert(!row(hierarchy,"select")["enabled"] && row(hierarchy,"deselect")["enabled"],"selection actions")
+assert(row(hierarchy,"undo")["enabled"] && !row(hierarchy,"redo")["enabled"],"history actions")
+def empty=ctx.viewport_rows({})
+assert(!row(empty,"frame")["enabled"] && !row(empty,"rotate")["enabled"],"scene unavailable")
+assert(!row(empty,"perspective")["checked"] && !row(empty,"orthographic")["checked"],"unknown state not fabricated")
+assert(row(empty,"pass_normal").len==0 && row(empty,"viewport_properties")["enabled"],"global context remains useful")
+assert(row(ctx.viewport_rows({"ortho":true}),"orthographic")["checked"],"context consumes canonical projection state")
+assert(ctx.viewport_rows({"asset_preview":true,"has_scene":true,"selected":true}).len==0,"asset preview has no scene context actions")
+assert(st["selected"] && st["mode"]==1 && st["pass"]=="view_depth","row construction does not mutate input")
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(800,720,"Context menus"),"CPU mock")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_dense(true)
+gui.set_headless_input(true)
+gui.set_scale(1.0)
+
+fn frame() str {
+   _=gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":mx,"y":my})
+   gui.prepare_input(0,800.0,frame_h)
+   gui.begin_frame(0,0,800.0,frame_h)
+   mut str action=""
+   if gui.begin_window("owner","",0.0,0.0,800.0,frame_h,{"titlebar":false,"pinned":true,"movable":false,"resizable":false,"scrollable":false}) {
+      gui.button("viewport","Viewport",160.0,40.0)
+      if target=="viewport" {
+         if explicit_open { _=ctx.open("view_ctx",mx,my) explicit_open=false }
+         action=ctx.draw_viewport("view_ctx",st,240.0,frame_h)
+      }
+      gui.button("hierarchy","Hierarchy",160.0,40.0)
+      if target=="hierarchy" { action=ctx.draw_item("node_ctx",ctx.hierarchy_rows(st),keyboard_open) keyboard_open=false }
+      elif target=="hierarchy_explicit" {
+         if explicit_open { _=ctx.open("node_explicit",mx,my) explicit_open=false }
+         action=ctx.draw_hierarchy("node_explicit",st)
+      }
+   }
+   gui.end_window()
+   gui.end_frame()
+   action
+}
+fn widget(str id) dict {
+   def tree=gui.accessibility_tree()
+   for win in tree.get("children",[]) {
+      for node in win.get("children",[]) {
+         if str.endswith(to_str(node.get("id","")),"::"+id) { return node }
+      }
+   }
+   for node in tree.get("orphans",[]) {
+      if str.endswith(to_str(node.get("id","")),"::"+id) { return node }
+   }
+   return dict(0)
+}
+fn at(str id) {
+   def node=widget(id)
+   assert(node.len>0,"visible item "+id)
+   def r=node["bounds"]
+   mx=float(r[0])+float(r[2])*0.5
+   my=float(r[1])+float(r[3])*0.5
+   assert(mx>=0.0 && mx<800.0 && my>=0.0 && my<frame_h,"item fits viewport")
+}
+fn pointer(int event,int button) str {
+   _=gui.feed_event(event,{"button":button,"x":mx,"y":my})
+   frame()
+}
+fn press_key(int k) str {
+   _=gui.feed_event(EVENT_KEY_PRESSED,{"key":k})
+   frame()
+}
+fn click(str id,str action) {
+   at(id)
+   def down=pointer(EVENT_MOUSE_BUTTON_PRESSED,0)
+   def up=pointer(EVENT_MOUSE_BUTTON_RELEASED,0)
+   assert((down==action && up=="") || (down=="" && up==action),"pointer emits exactly one action "+action)
+   assert(!gui.any_popup_open(),"command closes popup")
+}
+fn open_view() {
+   mx=760.0 my=frame_h-40.0
+   explicit_open=true
+   assert(frame()=="" && frame()=="" && gui.any_popup_open(),"explicit popup at viewport edge")
+}
+fn right_open() {
+   at("hierarchy")
+   assert(pointer(EVENT_MOUSE_BUTTON_PRESSED,1)=="" && pointer(EVENT_MOUSE_BUTTON_RELEASED,1)=="","right click only opens")
+   assert(frame()=="" && gui.any_popup_open(),"context visible")
+}
+
+_=frame()
+open_view()
+assert(widget("rotate").get("checked",false) && widget("helpers").get("checked",false),"live checks")
+assert(gui.wants_mouse(),"popup captures pointer")
+click("grid","viewport grid")
+st["view_direction"]="front"
+open_view()
+at("directions#menu")
+_=frame()
+_=frame()
+assert(widget("view_front").get("checked",false),"current direction in submenu")
+click("view_bottom","view bottom")
+open_view()
+assert(gui.request_focus(widget("pass_normal")["id"]),"focus inspection return")
+assert(press_key(KEY_ENTER)=="pass normal" && !gui.any_popup_open(),"keyboard dispatch")
+st["pass"]=""
+st["direct_transform"]=true
+open_view()
+at("direct_transform#menu")
+_=frame()
+_=frame()
+assert(widget("direct_move").get("shortcut","")=="G" && widget("direct_rotate").get("shortcut","")=="R" &&
+   widget("direct_scale").get("shortcut","")=="S","actual direct context choices")
+click("direct_move","transform grab")
+open_view()
+at("direct_transform#menu")
+_=frame()
+_=frame()
+assert(gui.request_focus(widget("direct_rotate")["id"]),"focus direct rotate")
+assert(press_key(KEY_ENTER)=="transform rotate" && !gui.any_popup_open(),"keyboard menu action starts direct transform")
+st["selected"]=false
+st["part_selected"]=true
+assert(row(ctx.viewport_rows(st),"direct_scale")["enabled"],"picked mesh part enables scene-root transform")
+st["selected"]=true
+st["part_selected"]=false
+open_view()
+at("direct_transform#menu")
+_=frame()
+_=frame()
+assert(gui.accessibility_action(widget("direct_scale")["id"],"activate"),"queue direct scale")
+st["direct_transform"]=false
+assert(frame()=="" && widget("direct_scale").get("disabled",false),"eligibility change rejects stale direct action")
+gui.close_all_popups()
+_=frame()
+st["direct_transform"]=true
+open_view()
+assert(press_key(KEY_ESCAPE)=="" && !gui.any_popup_open(),"Escape dismisses context")
+open_view()
+assert(gui.accessibility_action(widget("rotate")["id"],"activate"),"queue enabled transform")
+st["selected"]=false
+assert(frame()=="" && widget("rotate").get("disabled",false),"stale queued transform disabled")
+assert(!gui.accessibility_action(widget("rotate")["id"],"activate"),"disabled action rejected")
+assert(press_key(KEY_ESCAPE)=="" && !gui.any_popup_open(),"dismiss after selection change")
+st["selected"]=true
+open_view()
+assert(gui.accessibility_action(widget("rotate")["id"],"activate"),"queue transform before center changes")
+st["asset_preview"]=true
+assert(frame()=="" && !gui.any_popup_open(),"preview switch dismisses queued scene action")
+st["asset_preview"]=false
+open_view()
+mx=4.0 my=4.0
+assert(pointer(EVENT_MOUSE_BUTTON_PRESSED,0)=="" && pointer(EVENT_MOUSE_BUTTON_RELEASED,0)=="" && !gui.any_popup_open(),"outside click dismisses")
+
+target="hierarchy"
+_=frame()
+right_open()
+assert(widget("deselect").get("disabled",true)==false && widget("redo").get("disabled",false),"hierarchy live state")
+click("undo","undo")
+right_open()
+assert(gui.accessibility_action(widget("deselect")["id"],"activate"),"queue deselect")
+st["has_scene"]=false
+assert(frame()=="" && widget("deselect").get("disabled",false),"unload prevents stale action")
+_=press_key(KEY_ESCAPE)
+st["has_scene"]=true
+st["selected"]=false
+_=frame()
+assert(gui.request_focus(widget("hierarchy")["id"]),"focus hierarchy target")
+assert(press_key(KEY_MENU)=="" && frame()=="" && gui.any_popup_open(),"Menu key opens focused target")
+assert(press_key(KEY_DOWN)=="" && str.endswith(gui.focused_id(),"::frame"),"keyboard first enabled context row")
+assert(press_key(KEY_ENTER)=="focus" && !gui.any_popup_open(),"keyboard selects frame scene")
+target="hierarchy_explicit"
+_=frame()
+mx=210.0 my=140.0
+explicit_open=true
+assert(frame()=="" && frame()=="" && gui.any_popup_open(),"explicit hierarchy API")
+click("scene_properties","properties 0")
+
+;; The explicit viewport popup must scroll on short framebuffers. The
+;; ordinary camera submenu is flattened into the same bounded action list.
+target="viewport"
+frame_h=230.0
+_=frame()
+open_view()
+assert(!widget("directions#menu").len,"short popup flattens groups")
+at("frame")
+_=gui.feed_event(EVENT_MOUSE_SCROLL,{"dx":0.0,"dy":-100.0,"x":mx,"y":my})
+_=frame()
+click("viewport_properties","properties 1")
+open_view()
+;; Tab visits enabled commands and reveals them even beyond the initial
+;; clip. Generic explicit popups support Tab; item contexts support arrows.
+assert(press_key(KEY_TAB)=="" && str.endswith(gui.focused_id(),"::frame"),"first keyboard action")
+mut int steps=0
+while !str.endswith(gui.focused_id(),"::viewport_properties") && steps<ctx.viewport_rows(st).len {
+   assert(press_key(KEY_TAB)=="","Tab navigation does not dispatch")
+   steps+=1
+}
+assert(str.endswith(gui.focused_id(),"::viewport_properties") && widget("viewport_properties").len>0,"keyboard reveals last short menu item")
+assert(press_key(KEY_ENTER)=="properties 1" && !gui.any_popup_open(),"keyboard dispatch after reveal")
+gfx.shutdown()
+print("STUDIO-CONTEXT-MENUS-OK")
+NY
+}

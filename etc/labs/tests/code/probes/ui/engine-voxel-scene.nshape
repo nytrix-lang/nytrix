@@ -1,0 +1,87 @@
+shape engine_voxel_scene {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "VOXEL-SCENE-OK"
+  source ny <<'NY'
+use core
+use core.math.physics.storage as st
+use core.math.physics.voxel as vox
+use core.math.physics.solver as solver
+use core.math.physics.bvh (read_f,write_f)
+use core.os.render.viewer.voxel.scene as scene
+
+fn magnitude(f64 x) f64 { x<0.0 ? -x : x }
+def ptr w=st.create(17)
+write_f(w,8,0.0)
+def ptr p=scene.create(w,2,1,8,16)
+def ptr cells=malloc(16)
+memset(cells,1,16)
+assert(p && cells,"backing")
+assert(scene.register(p,cells,16,9,1,1,0.0,0.0,0.0,1.0,0xffffffff)==-1,"cell capacity")
+assert(scene.register(p,cells,5,5,1,1,-2.5,0.5,-0.5,1.0,0xff5569ee)==0,"red chunk")
+assert(scene.register(p,cells,5,5,1,1,9.5,0.5,-0.5,1.0,0xffe6aa48)==1,"blue chunk")
+free(cells)
+def int begin=__runtime_alloc_count()
+def count=scene.stream(p,0.0,1.0,0.0,20.0)
+def int end=__runtime_alloc_count()
+assert(count==1 && begin==end && scene.resident(p,0) && !scene.resident(p,1),"bounded nearest activation")
+def old=scene.root(p,0)
+assert(old && st.body_count(w)==6,"real colliders")
+def int start=__runtime_alloc_count()
+def n=scene.prepare(p,-4.0,0.0,-3.0,8,6,1.0,0xffffffff,true)
+def int finish=__runtime_alloc_count()
+assert(n==6*(22+48) && start==finish,"exposed faces without allocations")
+def bounce=scene.floor_bounce(p)
+assert(bounce>0.0,"dynamic indirect illumination")
+def ptr copy=malloc(n*64)
+memcpy(copy,scene.vertices(p),n*64)
+assert(scene.prepare(p,-4.0,0.0,-3.0,8,6,1.0,0xffffffff,false)==n,"direct-only geometry")
+assert(scene.floor_bounce(p)==0.0,"indirect disabled")
+assert(memcmp(copy,scene.vertices(p),n*64)!=0,"indirect changes submitted vertices")
+free(copy)
+
+def int cut_start=__runtime_alloc_count()
+def split=scene.cut(p,0,2,0,0)
+def int cut_end=__runtime_alloc_count()
+assert(split==2 && cut_start==cut_end,"allocation-free bridge split")
+def l=scene.root(p,0,0) def r=scene.root(p,0,1)
+assert(l && r && vox.cell_count(w,l)==2 && vox.cell_count(w,r)==2,"fragments")
+assert(solver.impulse(w,l,-4.0,0.0,0.0) && solver.impulse(w,r,4.0,0.0,0.0),"independent motion")
+for i in range(12) { assert(solver.step(w),"tick") }
+def la=st.resolve(w,l) def ra=st.resolve(w,r)
+def x=read_f(w,la) def y=read_f(w,ra)
+assert(magnitude(x-y)>3.5,"moving fragments")
+def vx=read_f(w,la+3) def vy=read_f(w,ra+3)
+assert(scene.prepare(p,-4.0,0.0,-3.0,8,6,1.0,0xffffffff,true)==6*(20+48),"regenerated fragment mesh")
+def moved_bounce=scene.floor_bounce(p)
+assert(moved_bounce>0.0 && magnitude(moved_bounce-bounce)>0.001,"movement changes bounce")
+
+def int stream_start=__runtime_alloc_count()
+def far=scene.stream(p,12.0,1.0,0.0,20.0)
+def int stream_end=__runtime_alloc_count()
+assert(far==1 && stream_start==stream_end,"allocation-free eviction and activation")
+assert(!st.resolve(w,old) && !st.resolve(w,l) && !st.resolve(w,r) && scene.resident(p,1),"evicted colliders invalidated")
+assert(st.body_count(w)==6 && scene.cut(p,0,2,0,0)==-1,"cold chunk cannot be edited")
+assert(scene.stream(p,0.0,1.0,0.0,20.0)==1,"restore")
+def u=scene.root(p,0,0) def v=scene.root(p,0,1)
+assert(u && v && !scene.root(p,0,2),"restored two owners")
+assert(vox.cell_count(w,u)+vox.cell_count(w,v)==4,"retained destruction")
+assert(!vox.cell_handle(w,u,2,0,0) && !vox.cell_handle(w,v,2,0,0),"missing bridge collider")
+def ua=st.resolve(w,u) def va=st.resolve(w,v)
+if magnitude(read_f(w,ua)-x)<1e-10 {
+   assert(magnitude(read_f(w,va)-y)<1e-10 && magnitude(read_f(w,ua+3)-vx)<1e-10 && magnitude(read_f(w,va+3)-vy)<1e-10,"restored pose and velocity")
+} else {
+   assert(magnitude(read_f(w,ua)-y)<1e-10 && magnitude(read_f(w,va)-x)<1e-10 && magnitude(read_f(w,ua+3)-vy)<1e-10 && magnitude(read_f(w,va+3)-vx)<1e-10,"restored pose and velocity")
+}
+assert(scene.prepare(p,-4.0,0.0,-3.0,8,6,1.0,0xffffffff,true)==6*(20+48),"restored surface")
+assert(magnitude(scene.floor_bounce(p)-moved_bounce)<1e-8,"restored bounce")
+assert(scene.stream(p,100.0,1.0,0.0,1.0)==0 && st.body_count(w)==0,"unload all")
+assert(scene.prepare(p,-4.0,0.0,-3.0,8,6,1.0,0xffffffff,true)==6*48 && scene.floor_bounce(p)==0.0,"no ghost lighting")
+scene.release(p) st.destroy(w)
+print("VOXEL-SCENE-OK")
+NY
+}

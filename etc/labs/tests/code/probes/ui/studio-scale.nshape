@@ -8,13 +8,29 @@ shape studio_scale {
   expect_stdout "STUDIO-SCALE-OK"
   source ny <<'NY'
 use core
-use core.os.ui.window.consts
-use core.os.ui.render.viewer.app as app
-use core.os.ui.render.viewer.runtime as runtime
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.engine.workspace as workspace
-use core.os.ui.render.viewer.engine.state
-use core.os.ui.render.viewer.gui as gui
+use core.os.render.window.consts
+use core.os.render.viewer.host.app as app
+use core.os.render.viewer.host.runtime as runtime
+use core.os.render as gfx
+use core.os.render.viewer.engine.workspace as workspace
+use core.os.render.viewer.engine.state
+use core.os.render.viewer.toolkit.gui as gui
+
+use core.mem (cstr)
+#if windows {
+   extern "" { fn _putenv(ptr s) i32 as "_putenv" }
+} #else {
+   extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+} #endif
+
+;; This fixture changes zoom only in its process, including when invoked
+;; directly rather than through the normal isolated test runner.
+#if windows {
+   assert(_putenv(cstr("NY_UI_SCALE=0.85"))==0,"isolated zoom override")
+} #else {
+   assert(setenv(cstr("NY_UI_SCALE"),cstr("0.85"),1)==0,"isolated zoom override")
+} #endif
+assert(app.app_preferred_zoom()==0.85,"shared logical default")
 
 assert(app.app_effective_scale(1.25,1.5)==1.875,"multiply before clamping")
 assert(app.app_effective_scale(1.0,0.5)==0.75,"minimum")
@@ -33,12 +49,12 @@ assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(800,600,"Retire
 workspace._gui_move_display(1.0)
 workspace._gui_set_zoom(2.0)
 workspace._gui_move_display(2.0)
-assert(_gui_scale==3.0,"high DPI clamps only the result")
+assert(_gui_scale==3.0 && app.app_preferred_zoom()==2.0,"high DPI clamps only the result")
 def saved=workspace._gui_capture_layout_state()
 workspace._gui_move_display(1.0)
 assert(_gui_scale==2.0,"zoom survives a round trip through the ceiling")
 workspace._gui_set_zoom(1.0)
-assert(workspace._gui_apply_layout_state(saved) && _gui_scale==2.0,"layout keeps monitor-independent zoom")
+assert(workspace._gui_apply_layout_state(saved) && _gui_scale==2.0 && app.app_preferred_zoom()==2.0,"explicit layout restore updates shared logical zoom")
 workspace._gui_set_zoom(0.625)
 workspace._gui_move_display(1.5)
 assert(_gui_scale==0.9375,"zoom survives minimum clamp")

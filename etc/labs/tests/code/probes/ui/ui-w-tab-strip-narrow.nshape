@@ -7,7 +7,7 @@ shape ui_w_tab_strip_narrow {
   expect_stdout "UI-W-TAB-STRIP-NARROW-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.gui as gui
+use core.os.render.viewer.toolkit.gui as gui
 
 def a = gui.tab_strip_slot(10.0, 100.0, 4, 0)
 def b = gui.tab_strip_slot(10.0, 100.0, 4, 1)

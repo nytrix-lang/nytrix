@@ -9,8 +9,8 @@ shape x11_client_close {
   expect_stdout "1\n15\ntrue\nX11-CLIENT-CLOSE-OK"
   source ny <<'NY'
 use core
-use core.os.ui.window.platform.linux.x11 as x11
-use core.os.ui.window.event as event
+use core.os.render.window.platform.linux.x11 as x11
+use core.os.render.window.event as event
 mut dict win = {"handle": 4194307, "wm_protocols": 231, "wm_delete": 233}
 def packet = zalloc(192)
 store32(packet, x11.ClientMessage, 0)

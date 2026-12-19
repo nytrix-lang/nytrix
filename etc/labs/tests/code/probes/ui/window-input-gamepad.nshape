@@ -7,8 +7,8 @@ shape window-input-gamepad {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.window.input.gamepad as gamepad
-use core.os.ui.window.platform.win32.joystick as winjoy
+use core.os.render.window.input.gamepad as gamepad
+use core.os.render.window.platform.win32.joystick as winjoy
 assert(gamepad.get_gamepad_axis_count(-1) == 0, "invalid joystick axis count")
 assert(gamepad.get_gamepad_button_count(-1) == 0, "invalid joystick button count")
 assert(!gamepad.get_gamepad_button(-1, "A"), "invalid joystick button is up")

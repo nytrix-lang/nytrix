@@ -1,0 +1,136 @@
+shape engine_irradiance_cache {
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "IRRADIANCE-CACHE-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.lighting.irradiance as cache
+
+def int res=8
+def int tiles=3
+def int width=24
+def int height=24
+def ptr source=zalloc(48+4*width*height)
+assert(source,"bounded owned synthetic voxel atlas")
+store32(source,width,0) store32(source,height,4)
+store32(source,res,8) store32(source,tiles,12)
+store64_f64(source,0.5,16)
+store64_f64(source,-2.0,24)
+store64_f64(source,1.0,32)
+store64_f64(source,3.0,40)
+for z in range(res) {
+   for y in range(res) {
+      for x in range(res) {
+         ;; A 3D gradient with a bounded bright feature triggers adaptive
+         ;; refinement and proves that all three axes contribute to gather.
+         def int r=20+x*27
+         def int g=20+y*27
+         def int b=20+z*27
+         def int col=0xff000000|r|(g<<8)|(b<<16)
+         store32(source+48,col,4*(x+(z%tiles)*res + width*(y+int(z/tiles)*res)))
+      }
+   }
+}
+assert(cache.lod_depth(8,8)==0 && cache.lod_depth(8,200)==3,
+       "per-object projected pixel coverage chooses depth")
+assert(cache.projected_pixels({"min":[0.0,0.0,0.0],"max":[2.0,2.0,2.0],
+   "fit_cam_z":10.0,"fit_cam_fov":60.0},720)>80,"screen footprint derives from bounds/camera")
+def shape={"fit_world_min":[-2.0,-2.0,-2.0],"fit_world_max":[2.0,2.0,2.0]}
+def near_pixels=cache.projected_pixels_live(shape,720,0.0,0.0,6.0,60.0)
+def far_pixels=cache.projected_pixels_live(shape,720,0.0,0.0,600.0,60.0)
+assert(near_pixels>far_pixels &&
+       cache.budget_for_pixels(near_pixels)>cache.budget_for_pixels(far_pixels),
+       "live camera motion changes a quantized root budget")
+assert(cache.projected_pixels_live(shape,1440,0.0,0.0,6.0,60.0)>near_pixels,
+       "actual viewport pixel extent triggers adaptive refresh")
+assert(cache.budget_for_pixels(0)==1 && cache.budget_for_pixels(10000)==257,
+       "screen-sized root budget never overflows its 257-node cap")
+assert(cache.build(source,0).len==0 && cache.build(source,514).len==0,"fixed budget limits")
+def flat=cache.build(source,1,16)
+assert(flat.get("committed_nodes",0)==1 && flat.get("root_grant",0)==1,"root-only fallback")
+def v=cache.gather(flat,0.05,0.05,0.05)
+def w=cache.gather(flat,0.95,0.95,0.95)
+assert(v==w && float(v.get(0,0.0))>0.0,"root ancestor is total-domain fallback")
+def released=cache.release(flat)
+def released_again=cache.release(flat)
+assert(released && !released_again,"idempotent owned compact node release")
+
+def low=cache.build(source,9,384)
+assert(low.get("metrics_nodes",0)==585 && low.get("root_grant",0)==9 &&
+   low.get("committed_nodes",0)==9,"pass 1 full potential, pass 2 root clamp, pass 3 exact activation")
+def left=cache.gather(low,0.15,0.15,0.15)
+def right=cache.gather(low,0.85,0.85,0.85)
+assert(float(right.get(0,0.0))>float(left.get(0,0.0)) &&
+       float(right.get(1,0.0))>float(left.get(1,0.0)) &&
+       float(right.get(2,0.0))>float(left.get(2,0.0)),"genuine XYZ gather, no flat bake")
+cache.release(low)
+
+def mixed=cache.build(source,17,384)
+assert(mixed.get("committed_nodes",0)==17,"one adaptively refined octant")
+def ptr compact=mixed.get("nodes",0)
+mut int refined=-1
+for oct in range(8) {
+   if load32(compact+(1+oct)*64,16)!=0xffffffff { refined=oct }
+}
+assert(refined>=0,"adaptive allocation expands at least one child")
+def int neighbor_x=(refined&1)==0 ? 2 : 1
+def int neighbor_y=(refined&2)==0 ? 0 : 2
+def int neighbor_z=(refined&4)==0 ? 0 : 2
+assert(cache.fallback_depth(mixed,2,neighbor_x,neighbor_y,neighbor_z)==1,
+       "unallocated adjacent octant resolves to a valid parent")
+def boundary=cache.gather(mixed,(refined&1)==0 ? 0.49 : 0.51,
+   (refined&2)==0 ? 0.25 : 0.75,(refined&4)==0 ? 0.25 : 0.75)
+assert(float(boundary.get(0,0.0))>=0.0 && float(boundary.get(0,0.0))<=1.0,
+       "trilinear gather stays bounded across a coarse/fine boundary")
+assert(cache.release(mixed),"mixed LOD cache releases independently")
+
+def deep=cache.build(source,257,384)
+assert(deep.get("depth",0)==3 && deep.get("metrics_nodes",0)==585 &&
+       deep.get("root_grant",0)==257 && deep.get("committed_nodes",0)==257,
+       "prefix budgets saturate exactly, no over-allocation")
+assert(float(deep.get("demand",0.0))>0.01,"bottom-up delta sum observes gradient")
+def repeat=cache.build(source,257,384)
+assert(repeat.get("committed_nodes",0)==deep.get("committed_nodes",-1),"deterministic plan")
+for xyz in [[0.08,0.12,0.34],[0.2,0.2,0.2],[0.43,0.62,0.45],[0.97,0.83,0.81]] {
+   def a=cache.gather(deep,float(xyz[0]),float(xyz[1]),float(xyz[2]))
+   def b=cache.gather(repeat,float(xyz[0]),float(xyz[1]),float(xyz[2]))
+   assert(a==b,"repeatable mixed-LOD gather with ancestor fallback")
+}
+def reconstructed=cache.atlas(deep)
+assert(reconstructed && load32(reconstructed,0)==width && load32(reconstructed,4)==height &&
+       load64_f64(reconstructed,16)==0.5,"existing Vulkan atlas ABI preserved")
+assert(load32(reconstructed+48,0)!=0 && (load32(reconstructed+48,0)&0xff000000)!=0,
+       "output material support mask and RGB data")
+def rec2=cache.reconstruct_atlas(source,257,384)
+assert(rec2 && memcmp(rec2,reconstructed,48+4*width*height)==0,"standalone build exactly matches convenience path")
+free(rec2) free(reconstructed)
+assert(cache.release(deep) && cache.release(repeat),"independent per-object ownership")
+free(source)
+
+;; Worst supported 64^3 atlas and five-deep planning tree: fixed 513-node
+;; compact bound, even though the potential planning tree contains 37,449.
+def ptr large=zalloc(48+512*512*4)
+assert(large,"bounded largest source")
+store32(large,512,0) store32(large,512,4)
+store32(large,64,8) store32(large,8,12)
+store64_f64(large,1.0,16)
+for z in range(64) {
+   for y in range(64) {
+      for x in range(64) {
+         if x>=24 && x<40 && y>=20 && y<44 && z>=20 && z<44 {
+            store32(large+48,0xff669933,4*(x+(z%8)*64 + 512*(y+int(z/8)*64)))
+         }
+      }
+   }
+}
+def bounded=cache.build(large,513,1024)
+assert(bounded.get("depth",-1)==5 && bounded.get("metrics_nodes",0)==37449 &&
+       bounded.get("committed_nodes",0)==513,"strict five-level transient and live limits")
+assert(cache.release(bounded),"largest cache released")
+free(large)
+print("IRRADIANCE-CACHE-OK")
+NY
+}

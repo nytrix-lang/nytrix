@@ -1,4 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-  <title>Export Wav</title>
-  <path d="M3 9v6m4-9v12m4-15v18m4-15v6m4-3v3m-3 6h6m-3-3v6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <title>Export audio</title>
+  <rect fill="currentColor" x="2.5" y="8.5" width="2.8" height="7" rx="0.8"/>
+  <rect fill="currentColor" x="7" y="3.5" width="2.8" height="17" rx="0.8"/>
+  <rect fill="currentColor" x="11.5" y="7.5" width="2.8" height="9" rx="0.8"/>
+  <path fill="currentColor" d="M16 10.4H18V7.2L22 12L18 16.8V13.6H16Z"/>
 </svg>

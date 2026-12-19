@@ -7,7 +7,7 @@ shape vk-draw {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.render.vk.draw as draw
+use core.os.render.backend.vk.draw as draw
 assert(draw.draw_rect_fast(0.0, 0.0, 10.0, 10.0, 0xffffffff) == 0, "draw rect no frame")
 assert(draw.draw_rect_outline_fast(0.0, 0.0, 10.0, 10.0, 0xffffffff) == 0, "draw outline no frame")
 assert(draw.draw_line_fast(0.0, 0.0, 10.0, 10.0, 1.0, 0xffffffff) == 0, "draw line no frame")
@@ -57,7 +57,7 @@ shape vk-mod {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.render.vk as vk
+use core.os.render.backend.vk as vk
 assert(is_str(vk.debug_stage()), "vk debug stage")
 assert(vk.create_texture(1, 1, 0) == -1, "vk create texture no device")
 assert(vk.create_texture_ex(1, 1, 0) == -1, "vk create texture ex no device")
@@ -129,7 +129,7 @@ shape vk-pipeline {
   template ny-test-case
   expect compile_and_run
   source ny <<'NY'
-use core.os.ui.render.vk.pipeline as pipe
+use core.os.render.backend.vk.pipeline as pipe
 assert(pipe.shader_pc_bytes() == 256, "push constant byte size")
 assert(pipe.bind_pipeline(0) == 0, "bind default outside frame")
 assert(pipe.push_constants(0, 4) == 0, "push constants outside frame")
@@ -182,7 +182,7 @@ shape vk-renderer {
   source ny <<'NY'
 use core
 use core.math.matrix
-use core.os.ui.render.vk.renderer as r
+use core.os.render.backend.vk.renderer as r
 r.renderer_config(false, 0, "", "", 1)
 assert(is_str(r.debug_stage()), "renderer debug stage")
 assert(is_list(r.get_swapchain_size()), "renderer swapchain size type")
@@ -244,7 +244,7 @@ shape vk-texture {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.render.vk.texture as tex
+use core.os.render.backend.vk.texture as tex
 def job = tex.tex_job_make(3, "textures/albedo.png", "image/png", {"filter": 1}, 7, "baseColorTexture")
 assert(job.get("index") == 3, "texture job index")
 assert(job.get("uri") == "textures/albedo.png", "texture job uri")
@@ -306,8 +306,8 @@ shape vk-utils-async {
   source ny <<'NY'
 use core
 use core.os.async as aio
-use core.os.ui.render.vk.state as st
-use core.os.ui.render.vk.utils as vu
+use core.os.render.backend.vk.state as st
+use core.os.render.backend.vk.utils as vu
 fn near(any a, any b) bool {
    def d = float(a) - float(b)
    (d < 0.0 ? -d : d) < 0.0001

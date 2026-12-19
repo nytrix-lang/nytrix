@@ -8,8 +8,8 @@ shape idle_motion {
   expect_stdout "IDLE-MOTION-OK"
   source ny <<'NY'
 use core
-use core.os.ui.anim as anim
-use core.os.ui.render.reuse as reuse
+use core.os.render.viewer.toolkit.anim as anim
+use core.os.render.viewer.host.reuse as reuse
 def a=anim.animator()
 def state=reuse.make()
 mut opts={"enabled":true,"warmup":1,"gui_frame":true,"win_w":640,"win_h":480,

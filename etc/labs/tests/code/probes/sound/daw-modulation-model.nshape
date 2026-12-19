@@ -1,0 +1,62 @@
+shape daw_modulation_model {
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "DAW-MODULATION-MODEL-OK"
+  source ny <<'NY'
+use core
+use core.os.sound.daw.timeline as tl
+use core.os.sound.daw.modulation as modulator
+use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.daw.presets as presets
+
+fn route(int source,int target,f64 depth=1.0,int polarity=0) dict {
+   {"source":source,"target":target,"depth":depth,"polarity":polarity,"math":0,"lane":1,"rate":1.0}
+}
+def list full=[route(15,0,0.4,1),route(16,1,0.2),route(17,2,0.2),route(18,6,0.8,1),
+   route(19,5,0.1),route(20,7,0.2),route(5,4,0.3),route(5,2,0.4)]
+def changed=tl.project()
+def dict c=changed["tracks"][1]
+c["routes"]=full
+def reopened=tl.decode(tl.encode(changed))
+assert(tl.valid(reopened) && reopened["tracks"][1]["routes"].len==8 &&
+   reopened["tracks"][1]["routes"][0]["polarity"]==1 &&
+   reopened["tracks"][1]["routes"][7]["target"]==2,"expanded routes persist")
+def list extra=slice(full,0,full.len)
+c["routes"]=extra.append(route(0,0))
+assert(!tl.valid(changed),"ninth route rejected")
+c["routes"]=[route(21,0)]
+assert(!tl.valid(changed),"invalid source rejected")
+c["routes"]=[route(0,8)]
+assert(!tl.valid(changed),"invalid target rejected")
+c["routes"]=[route(0,0,0.5,3)]
+assert(!tl.valid(changed),"invalid polarity rejected")
+c["routes"]=[{"source":14,"target":3,"depth":0.2,"math":0,"lane":1,"rate":1.0}]
+def legacy=tl.decode(tl.encode(changed))
+assert(tl.valid(legacy) && !legacy["tracks"][1]["routes"][0].contains("polarity"),"old route unchanged")
+
+def s=session.create()
+def dict track=s["doc"]["tracks"][1]
+session.update(s,track,"routes",full)
+session.flush(s)
+def captured=presets.capture(s,1)
+assert(presets.valid(captured) && captured["settings"]["routes"].len==8,"instrument snapshot preserves all routes")
+assert(session.history(s,false) && s["doc"]["tracks"][1]["routes"].len==0,"undo modulation")
+assert(session.history(s,true) && s["doc"]["tracks"][1]["routes"].len==8,"redo modulation")
+assert(presets.apply(s,4,captured) && s["doc"]["tracks"][4]["routes"].len==8 &&
+   s["doc"]["tracks"][4]["routes"][7]["lane"]==4,"recall eight routes and remap self follower")
+
+;; Time FX resources exist only on mixer strips, never on a voice.
+def slot={"kind":24,"bypass":false,"amount":0.5,"rate":0.5,"mix":1.0,"route":0,"key":0}
+def dict invalid=tl.project()
+invalid["tracks"][1]["voice_rack"]=[slot]
+assert(!tl.valid(invalid),"time FX voice rack rejected")
+captured["settings"]["voice_rack"]=[slot]
+assert(!presets.valid(captured),"invalid instrument voice rack rejected")
+session.close(s)
+print("DAW-MODULATION-MODEL-OK")
+NY
+}

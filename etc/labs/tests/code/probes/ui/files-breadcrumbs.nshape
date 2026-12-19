@@ -8,8 +8,8 @@ shape files_breadcrumbs {
   expect_message "FILES-PANES-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.files.panes as panes
-use core.os.ui.render.viewer.finder as finder
+use core.os.render.viewer.files.browser.panes as panes
+use core.os.render.viewer.files.browser.finder as finder
 use core.os.path as path
 def trail = panes.crumbs("/tmp//one/../two/three/")
 assert(trail.len == 4 && trail[0][1] == "/" && trail[2][0] == "two" && trail[3][1] == "/tmp/two/three", "normalized paths")

@@ -6,9 +6,9 @@ shape runtime-window-headless-init {
   expect compile_and_run
   source ny <<'NY'
 use core.common as common
-use core.os.ui.window as window
-use core.os.ui.window.native as native
-use core.os.ui.window.platform as platform
+use core.os.render.window as window
+use core.os.render.window.native as native
+use core.os.render.window.platform as platform
 
 #linux {
    if common.env_trim("DISPLAY").len == 0 &&
@@ -35,9 +35,9 @@ shape runtime_window_explicit_null_backend_init {
   template ny-test-case
   expect compile_and_run
   source ny <<'NY'
-use core.os.ui.window as window
-use core.os.ui.window.native as native
-use core.os.ui.window.platform as platform
+use core.os.render.window as window
+use core.os.render.window.native as native
+use core.os.render.window.platform as platform
 
 platform.init_hint(platform.PLATFORM, platform.PLATFORM_NULL)
 assert(window.available(), "explicit null backend is available")

@@ -7,7 +7,7 @@ shape terminal_viewer_composes_callback_effects {
   expect_message "declared @effects(io|alloc) but inferred effects=io|alloc|thread|read|write"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.term as viewer
+use core.os.render.viewer.term as viewer
 use core.os.thread as thread
 
 @effects(io, alloc)

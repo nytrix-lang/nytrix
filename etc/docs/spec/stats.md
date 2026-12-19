@@ -201,7 +201,7 @@ HEAD. `core/os/sound/wav.ny` used the 64-bit maximum as an `int` (ints hold 62 b
 HM inferred imported modules' `#main` blocks in module scope, so `core.counter`'s
 self-test `c` (a dict) typed an unrelated loop counter `c`
 (`lang/modules/main-block-locals-stay-local`). Fixing that exposed
-`core/os/ui/window/platform/win32/mod.ny` calling the nonexistent `common.max`.
+`core/os/render/window/platform/win32/mod.ny` calling the nonexistent `common.max`.
 
 ## Cold and warm compilation measurements
 
@@ -450,7 +450,7 @@ alias/wildcard/cycle/depth rules and allocation-failure fallbacks remain.
 
 An isolated control relinked only those two pre-change units against the
 candidate's remaining objects and dependencies; frozen executables prevented
-concurrent rebuilds. Both compiled `etc/labs/pong.ny` via native x86-64 at
+concurrent rebuilds. Both compiled `etc/labs/demos/pong.ny` via native x86-64 at
 `-O2 --threads=4 --run=none` with standard-source, automatic-bitcode, native,
 AOT, and JIT caches disabled and `CCACHE_DISABLE=1` (source-cache-disabled, not
 an OS-page-cache drop), three alternating runs per arm:
@@ -520,7 +520,7 @@ constraint-type strings on the disabled path, retaining the existing formatter
 and suppression rules when enabled; it reads a debug bitmask rather than parsing
 environment variables per constraint. After the change,
 `NYTRIX_TEST_EXEC_CACHE=0 build/release/ny-test --cold --pattern native` passed
-68/68, and `build/release/ny-full -vvvv --stop-after=hm etc/labs/pong.ny` exited
+68/68, and `build/release/ny-full -vvvv --stop-after=hm etc/labs/demos/pong.ny` exited
 0 emitting `HM_CONSTRAINT` and `HM_SUBST`. A cache-disabled four-thread Pong
 `--run=none` compile took 40.153 s with the same ELF hash as the 1280×720 AOT
 artifact; one timing is not a controlled speedup.
@@ -912,7 +912,7 @@ and `ld -r`.
 
 The native Vulkan Pong 60-frame run improved from 14.249 s to 7.745 s with
 exact-pointer SSO-probe caching and to 2.141 s after fixing `_next_font_id`
-to `mut int` in `core/os/ui/render/mod.ny`. Later frame intervals were 16–18 ms;
+to `mut int` in `core/os/render/mod.ny`. Later frame intervals were 16–18 ms;
 first shown frame stayed about 1.2 s. Five-frame `mincore` call counts fell
 837,099→389,911→77,524; traced timings are not performance evidence.
 The corrected `font-subset.nshape` passes AOT O2, native O0/O3 and MCJIT.
@@ -2507,7 +2507,7 @@ rematerialization is untested.
 
 ### Pong phase timing and spill-slot reuse
 
-With the AOT cache disabled, one native x86-64 `-O3 --stats` build of `etc/labs/pong.ny` completed in 13.790 s: 0.613 s parsing, 1.365 s codegen preparation,
+With the AOT cache disabled, one native x86-64 `-O3 --stats` build of `etc/labs/demos/pong.ny` completed in 13.790 s: 0.613 s parsing, 1.365 s codegen preparation,
 3.498 s type validation, 4.877 s codegen, and 7.721 s object emission. Some timers are nested, so these cannot be summed. This resolves the missing timing
 measurement; the cold compile still exceeds the 5 s target.
 
@@ -2708,7 +2708,7 @@ Cold compile time with `ny-full -O3 --native-backend x86_64 --stats`:
 
 | Target | Before | After (quiet / loaded) | Type validation | Emit obj |
 | --- | ---: | ---: | ---: | ---: |
-| `etc/labs/pong.ny` | 14.78 s | 8.50–9.20 s | 3.40 s → 1.05–1.10 s | 8.76 s → 5.18–5.41 s |
+| `etc/labs/demos/pong.ny` | 14.78 s | 8.50–9.20 s | 3.40 s → 1.05–1.10 s | 8.76 s → 5.18–5.41 s |
 | `etc/labs/editor.ny` | 33.92 s | 21.00–28.03 s | 6.67 s → 2.38–2.57 s | 23.58 s → 15.44–19.87 s |
 
 The compile-time changes: demand-driven standard-library HM scheme inference

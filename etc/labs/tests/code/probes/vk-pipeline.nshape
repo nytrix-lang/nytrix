@@ -6,7 +6,7 @@ shape vk-pipeline {
   template ny-test-case
   expect compile_and_run
   source ny <<'NY'
-use core.os.ui.render.vk.pipeline as pipe
+use core.os.render.backend.vk.pipeline as pipe
 assert(pipe.shader_pc_bytes() == 256, "push constant byte size")
 assert(pipe.bind_pipeline(0) == 0, "bind default outside frame")
 assert(pipe.push_constants(0, 4) == 0, "push constants outside frame")

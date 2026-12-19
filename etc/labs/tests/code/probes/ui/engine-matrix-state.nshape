@@ -8,8 +8,8 @@ shape engine-matrix-state {
   expect_stdout "ENGINE-MATRIX-STATE-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.camera as camera
-use core.os.ui.render.viewer.engine.state
+use core.os.render.viewer.scene.camera as camera
+use core.os.render.viewer.engine.state
 fn setup_camera() {
    camthreed = camera.init([22.0, 14.0, 26.0], -40.0, -16.0)
    camera.set_fov(camthreed, 120.0)

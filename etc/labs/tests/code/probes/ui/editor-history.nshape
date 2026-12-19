@@ -8,8 +8,8 @@ shape editor-history {
   expect_stdout "EDITOR-HISTORY-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.editor as ed
-use core.os.ui.render.viewer.editor.history as h
+use core.os.render.viewer.editor as ed
+use core.os.render.viewer.editor.buffer.history as h
 
 fn check(bool ok, str what) { assert(ok, what) }
 fn text(dict st) str { ed.join_lines(ed.current_lines(st)) }

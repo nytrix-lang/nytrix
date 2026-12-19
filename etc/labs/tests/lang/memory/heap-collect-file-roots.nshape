@@ -1,0 +1,66 @@
+shape heap_collect_sync_private_file_roots {
+  family "runtime/memory"
+  generator "embedded"
+  features ["ny", "runtime", "memory", "collector"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3"
+  expect compile_and_run
+  expect_message "HEAP-COLLECT-FILE-ROOT-OK"
+  source ny <<'NY'
+use core
+use core.mem (cstr)
+#linux {
+   extern "" {
+      fn setenv(ptr name, ptr value, i32 overwrite) i32
+      fn memfd_create(ptr name, u32 flags) i32
+      fn ftruncate(i32 fd, i64 length) i32
+      fn mmap(ptr addr, u64 length, i32 prot, i32 flags, i32 fd, i64 offset) ptr
+      fn munmap(ptr addr, u64 length) i32
+      fn close(i32 fd) i32
+   }
+}
+;; The private file-backed page is ordinary root memory even though the
+;; anonymous-only write tracker cannot register it. Store a fresh list there
+;; and churn through other allocations so the collector must scan that page.
+fn park(ptr slot, int round) bool {
+   def fresh = [round + 41, round + 42, round + 43]
+   __store64_idx(slot, 0, fresh)
+   true
+}
+fn churn(int round) int {
+   mut total = 0
+   mut i = 0
+   while i < 4000 {
+      def list r = [round + i, round + i + 1, round + i + 2]
+      def d = {"x": r, "s": "gc" + to_str(i)}
+      def any x = d["x"]
+      total += x[1]
+      i += 1
+   }
+   total
+}
+#linux {
+   assert(setenv(cstr("NYTRIX_HEAP_COLLECT_TRACK"), cstr("sync"), 1) == 0, "request sync tracker")
+   def fd = memfd_create(cstr("nytrix-gc-file-root"), 1)
+   assert(fd >= 0, "create file backing")
+   assert(ftruncate(fd, 4096) == 0, "size file backing")
+   def slot = mmap(0, 4096, 3, 2, fd, 0)
+   assert(int(slot) > 4096, "private file mapping")
+   assert(close(fd) == 0, "close backing descriptor")
+   __heap_collect(0)
+   mut round = 0
+   mut freed = 0
+   while round < 8 {
+      park(slot, round)
+      assert(churn(round) == 4000 * (round + 1) + 3999 * 2000, "churn result")
+      freed += __heap_collect(round % 4 == 3 ? 2 : 1)
+      def any back = __load64_tagged_idx(slot, 0)
+      assert(len(back) == 3 && back[1] == round + 42, "list rooted in private file-backed page")
+      round += 1
+   }
+   assert(freed > 0 && __heap_collect(10) == 8 && __heap_collect(11) >= 2, "minor and major collections freed garbage")
+   assert(munmap(slot, 4096) == 0, "release private mapping")
+}
+print("HEAP-COLLECT-FILE-ROOT-OK")
+NY
+}

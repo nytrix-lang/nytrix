@@ -7,7 +7,7 @@ shape typed_vertex_write {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.render.shared as render
+use core.os.render.viewer.shared as render
 
 def vertices = malloc(render.VERTEX_STRIDE * 2)
 assert(vertices != 0, "vertex allocation")

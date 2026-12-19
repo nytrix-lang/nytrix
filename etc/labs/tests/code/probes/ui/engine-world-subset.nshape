@@ -1,0 +1,66 @@
+shape engine_world_subset {
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "WORLD-SUBSET-OK"
+  source ny <<'NY'
+use core
+use core.os (exit)
+use core.os.render.viewer.world.scene as ws
+use core.math.physics.collider as collider
+use core.math.physics.bvh as tri
+
+def ptr v=zalloc(3*64)
+store32_f32(v,1.0,64)
+store32_f32(v,1.0,128+4)
+fn part(int node,int material,bool visible=true,int vertices=3) dict {
+   {"node_idx":node,"mat_idx":material,"visible":visible,
+    "vptr":v,"vcnt":vertices,"primitive_mode":4,"base_color_u32":0xffb0b0b0,
+    "model":[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]}
+}
+def list p=[part(0,0),part(2,0),part(3,1),part(4,0,false),part(5,0,true,900000),part(6,2)]
+def dict doc={"scene":0,"scenes":[{"nodes":[0,1,3,4,6]},{"nodes":[5]}],
+   "nodes":[{},{"children":[2]},{},{},{},{},{}],
+   "materials":[{},{"alphaMode":"MASK"},{}],
+   "animations":[{"channels":[{"target":{"node":1}},
+      {"target":{"extensions":{"KHR_animation_pointer":{"pointer":"/materials/2/pbrMetallicRoughness/baseColorFactor"}}}}]}]}
+p[2]["alpha_u32"]=1
+def dict scene={"gltf_data":{"gltf":doc,"scene_index":0},"parts":p}
+def classes=ws.classify(scene)
+def result=ws.select(scene,classes)
+assert(!result.contains("error"),"inactive 300k triangles do not count against the existing cap")
+assert(int(result.get("active_triangles",0))==5 && int(result.get("triangles",0))==1,
+   "only visible selected static opaque geometry")
+assert(int(result.get("dynamic_triangles",0))==2 && int(result.get("material_triangles",0))==1 &&
+   int(result.get("hidden_triangles",0))==1 && result.get("mixed",false),
+   "animated descendants, pointer material and mask are excluded")
+def tree=collider.from_parts(result.get("parts"),64,false,false,true)
+assert(tree && tri.face_count(tree)==1,"actual selected BVH")
+tri.destroy(tree)
+def signature=result.get("signature",[])
+p[1]["model"]=[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,9.0,0.0,0.0,1.0]
+assert(ws.select(scene,classes,false).get("signature","")==signature,
+   "moving excluded pose cannot invalidate static transport")
+p[1]["visible"]=false
+def hidden_pose=ws.select(scene,classes,false)
+assert(hidden_pose.get("mixed",false) && hidden_pose.get("signature",[])==signature,
+   "dynamic visibility preserves the mixed fallback and static cache")
+p[1]["visible"]=true
+p[3]["visible"]=true
+def revealed=ws.select(scene,classes)
+assert(int(revealed.get("triangles",0))==2 && revealed.get("signature","")!=signature,
+   "revealed static geometry invalidates")
+p[3]["visible"]=false
+p[0]["base_color_u32"]=0xff2080ff
+assert(ws.select(scene,classes,false).get("signature","")!=signature,
+   "material edit invalidates")
+p[0]["vcnt"]=300003
+assert(ws.select(scene,classes).contains("error"),"selected static geometry still obeys cap")
+free(v)
+print("WORLD-SUBSET-OK")
+exit(0)
+NY
+}

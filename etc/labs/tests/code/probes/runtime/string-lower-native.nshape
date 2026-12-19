@@ -1,0 +1,27 @@
+shape string-lower-native {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "string", "native"]
+  template ny-test-case
+  flags_matrix "--native-only -O0" "--native-only -O2"
+  expect compile_and_run
+  expect_stdout "STRING-LOWER-NATIVE-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.common as common
+
+fn fold(str s) str { str.lower(s) }
+assert(fold("gL") == "gl", "typed string result")
+assert(fold("1") == "1" && fold("") == "", "short environment values")
+assert(fold("AbC-123_Z") == "abc-123_z", "ASCII case folding")
+def ptr raw = malloc(5)
+init_str(raw,4)
+store8(raw,65,0) store8(raw,0,1) store8(raw,90,2) store8(raw,195,3) store8(raw,0,4)
+def str binary = init_str(raw,4)
+def str folded = fold(binary)
+assert(folded.len == 4 && load8(folded,0)==97 && load8(folded,1)==0 && load8(folded,2)==122 && load8(folded,3)==195, "preserve byte length, NUL and non-ASCII")
+assert(load8(binary,0)==65 && load8(binary,2)==90,"source unmodified")
+print("STRING-LOWER-NATIVE-OK")
+NY
+}

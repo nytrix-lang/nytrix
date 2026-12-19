@@ -8,8 +8,8 @@ shape ui_frame_history_append {
   expect_message "UI-FRAME-HISTORY-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.app as app
-use core.os.ui.render.viewer.loop as loop
+use core.os.render.viewer.host.app as app
+use core.os.render.viewer.host.loop as loop
 
 mut history = [1.0]
 history = app.app_push_hist_sample(history, 2.5)

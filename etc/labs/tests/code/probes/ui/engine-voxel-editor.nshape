@@ -1,0 +1,113 @@
+shape engine_voxel_editor {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "VOXEL-EDITOR-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.math.parse.3d.gltf as gltf
+use core.math.physics.storage as st
+use core.math.physics.voxel as vox
+use core.math.physics.bvh (read_f,write_f)
+use core.math.physics.bvh as tri
+use core.os.render.viewer.voxel.scene as chunks
+use core.os.render.viewer.engine.editor.voxel as editor
+
+fn near(f64 a,f64 b) bool { (a-b)*(a-b)<1e-14 }
+def data=gltf.load_gltf_file("etc/labs/tests/code/probes/ui/fixtures/voxel-bridge.gltf")
+assert(is_dict(data) && !data.contains("error"),"real authored glTF")
+def asset=own({"gltf_data":data})
+assert(!editor.active(),"ordinary asset untouched")
+def built=editor.command(asset,["voxel","build","8","4","1"])
+assert(editor.active() && str.startswith(built,"Voxel asset: 15 authored cells"),"build from Engine asset path")
+_=editor.command(asset,["voxel","focus","1","1","0","4"])
+def ptr p=editor.scene_handle()
+def ptr w=editor.world_handle()
+assert(chunks.resident(p,0) && !chunks.resident(p,1) && st.body_count(w)==10,"one resident red bridge")
+def old=chunks.root(p,0)
+assert(vox.cell_count(w,old)==8,"authored connected cells")
+def n=editor.prepare()
+assert(n==6*(34+144),"real asset exposed face mesh and floor")
+def bounce=chunks.floor_bounce(p)
+assert(bounce>0.0,"asset color bounce")
+def color=int(load32(chunks.vertices(p),20))
+assert((color&255)>((color>>16)&255),"red albedo sampled from glTF")
+def removed=editor.command(asset,["voxel","blast","2","1","0"])
+assert(str.startswith(removed,"Voxel cell removed; 2 fragments."),"same terminal command as Engine")
+_=editor.command(asset,["voxel","step","12"])
+def u=chunks.root(p,0,0)
+def v=chunks.root(p,0,1)
+assert(u && v && !chunks.root(p,0,2),"two independent fragments")
+def a,b=st.resolve(w,u),st.resolve(w,v)
+def x,y=read_f(w,a),read_f(w,b)
+def vx,vy=read_f(w,a+3),read_f(w,b+3)
+assert(vx*vy<0.0 && (x-y)*(x-y)>9.0,"actual opposite impulses and movement")
+assert(editor.prepare()==6*(32+144),"cut updates visual mesh")
+def lit=chunks.floor_bounce(p)
+assert(lit>0.0 && !near(lit,bounce),"cut and motion recompute GI")
+_=editor.command(asset,["voxel","gi","off"])
+assert(editor.prepare()==6*(32+144) && chunks.floor_bounce(p)==0.0,"direct-only geometry")
+_=editor.command(asset,["voxel","gi","on"])
+assert(editor.prepare()==6*(32+144) && near(chunks.floor_bounce(p),lit),"GI re-enabled")
+_=editor.command(asset,["voxel","focus","6","1","0","4"])
+assert(!chunks.resident(p,0) && chunks.resident(p,1) && !st.resolve(w,old) && st.body_count(w)==9,"cold red chunk removed")
+assert(editor.prepare()>0,"far asset mesh")
+def blue=int(load32(chunks.vertices(p),20))
+assert(((blue>>16)&255)>(blue&255),"blue material replaces red")
+_=editor.command(asset,["voxel","focus","1","1","0","4"])
+assert(chunks.resident(p,0) && !chunks.resident(p,1) && st.body_count(w)==10,"bounded restoration")
+def l=chunks.root(p,0,0)
+def r=chunks.root(p,0,1)
+def la,ra=st.resolve(w,l),st.resolve(w,r)
+assert(vox.cell_count(w,l)+vox.cell_count(w,r)==7 && !vox.cell_handle(w,l,2,1,0) && !vox.cell_handle(w,r,2,1,0),"destruction retained")
+if near(read_f(w,la),x) {
+   assert(near(read_f(w,ra),y) && near(read_f(w,la+3),vx) && near(read_f(w,ra+3),vy),"restored motion")
+} else {
+   assert(near(read_f(w,la),y) && near(read_f(w,ra),x) && near(read_f(w,la+3),vy) && near(read_f(w,ra+3),vx),"restored motion")
+}
+assert(editor.prepare()==6*(32+144) && near(chunks.floor_bounce(p),lit),"restored light and geometry")
+;; Fitted/rotated/scaled Engine coordinates must select the authored tile.
+;; model rotates about Y by +90 degrees, scales X/Y/Z by 2/3/4, translates.
+def list model=[4,4,0.0,0.0,-2.0,0.0,0.0,3.0,0.0,0.0,4.0,0.0,0.0,0.0,10.0,20.0,30.0,1.0]
+assert(!editor.camera_focus(model,12.0,24.5,17.0),"manual focus overrides camera")
+_=editor.command(asset,["voxel","follow","on","8"])
+assert(editor.camera_focus(model,12.0,24.5,17.0) && chunks.resident(p,1) && !chunks.resident(p,0),"camera activates far chunk through fitted transform")
+assert(!editor.camera_focus(model,12.0,24.5,17.0),"unchanged camera residency does not invalidate")
+assert(editor.camera_focus(model,12.0,24.5,27.0) && chunks.resident(p,0),"camera streams restored near chunk")
+assert(editor.prepare()==6*(32+144) && near(chunks.floor_bounce(p),lit),"camera restores destruction and GI")
+_=editor.command(asset,["voxel","reset"])
+assert(!editor.active() && !editor.world_handle(),"reset returns to ordinary asset")
+assert(data.get("gltf").get("meshes").len==1,"source glTF not destroyed")
+_=editor.command({"gltf_data":{"gltf":{"animations":[{}]}}},["voxel","build"])
+assert(!editor.active(),"unsupported animated source cannot activate replacement")
+
+;; An enclosed 4x4x4 cube has 56 sampled shell cells and eight interior cells.
+def ptr tree=tri.create(12)
+def pts=[[0.0,0.0,0.0],[4.0,0.0,0.0],[4.0,0.0,4.0],[0.0,0.0,4.0],
+   [0.0,4.0,0.0],[4.0,4.0,0.0],[4.0,4.0,4.0],[0.0,4.0,4.0]]
+for f in [[0,1,2],[0,2,3],[4,6,5],[4,7,6],[0,4,5],[0,5,1],
+   [1,5,6],[1,6,2],[2,6,7],[2,7,3],[3,7,4],[3,4,0]] {
+   def a,b,c=pts.get(f.get(0)),pts.get(f.get(1)),pts.get(f.get(2))
+   assert(tri.add(tree,a.get(0),a.get(1),a.get(2),b.get(0),b.get(1),b.get(2),c.get(0),c.get(1),c.get(2),0x2266ee),"closed triangle")
+}
+assert(tri.build(tree) && editor.build_tree(tree,4,4,1),"closed solid asset")
+assert(st.body_count(editor.world_handle())==66,"enclosed interior is solid")
+assert(editor.prepare()==6*(96+64),"interior faces not emitted")
+editor.release() tri.destroy(tree)
+;; A sparse source can use the entire 64-cell axis without allocating
+;; backing for the other 4080 empty positions of the 16^3 tile map.
+def ptr sparse=tri.create(2)
+assert(tri.add(sparse,0.0,0.0,0.0,64.0,0.0,0.0,64.0,0.1,0.0,0x4466ee) &&
+   tri.add(sparse,0.0,0.0,0.0,64.0,0.1,0.0,0.0,0.1,0.0,0x4466ee) && tri.build(sparse),"sparse source")
+assert(editor.build_tree(sparse,64,4,2),"sparse full-resolution grid")
+assert(str.startswith(editor.status(),"Voxel asset: 64 authored cells, 2/16 resident chunks"),"only occupied tiles consume backing")
+assert(st.body_count(editor.world_handle())==11,"bounded sparse resident rows")
+editor.release() tri.destroy(sparse)
+gltf.gltf_free_data(data)
+print("VOXEL-EDITOR-OK")
+NY
+}

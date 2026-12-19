@@ -8,7 +8,7 @@ shape context-menu {
   expect_stdout "CONTEXT-MENU-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.editor.prompt as prompt
+use core.os.render.viewer.editor.ui.prompt as prompt
 
 fn check(bool ok, str what) {
    assert(ok, what)

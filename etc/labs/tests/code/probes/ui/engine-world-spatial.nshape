@@ -1,0 +1,190 @@
+shape engine_world_spatial {
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "WORLD-SPATIAL-OK"
+  source ny <<'NY'
+use core
+use core.math.physics.bvh as tri
+use core.os.render.viewer.geometry.kdtree as kd
+use core.os.render.viewer.geometry.bsp as bsp
+use core.os.render.viewer.world.lighting as world
+
+;; Unsorted repeated points, negative coordinates, and payloads independent
+;; of storage order. Brute-force distance evaluation is the oracle.
+def int N=1024
+def ptr points=zalloc(N*32),out=zalloc((N+1)*8),counter=zalloc(8),copy=zalloc(N*32)
+for i in range(N) {
+   tri.write_f(points,4*i,float((i*37)%41)-20.0)
+   tri.write_f(points,4*i+1,float((i*53)%31)-15.0)
+   tri.write_f(points,4*i+2,float((i*97)%23)-11.0)
+   tri.write_f(points,4*i+3,float(10000+i))
+}
+for i in range(8) {
+   tri.write_f(points,4*i,0.0) tri.write_f(points,4*i+1,0.0) tri.write_f(points,4*i+2,0.0)
+}
+memcpy(copy,points,N*32)
+def ptr index=kd.create(points,N)
+assert(index && kd.point_count(index)==N && memcmp(copy,points,N*32)==0,"KD owns an unmodified copy")
+mut int total=0
+for q in range(160) {
+   def f64 x=q==0 ? 0.0 : float((q*17)%47)-23.0
+   def f64 y=q==0 ? 0.0 : float((q*11)%37)-18.0
+   def f64 z=q==0 ? 0.0 : float((q*7)%29)-14.0
+   def f64 r2=q==0 ? 0.0 : float(q%6)
+   def int n=kd.radius(index,out,N,x,y,z,r2,counter)
+   mut int brute=0
+   for i in range(N) {
+      def f64 dx=x-tri.read_f(points,4*i),dy=y-tri.read_f(points,4*i+1),dz=z-tri.read_f(points,4*i+2)
+      if dx*dx+dy*dy+dz*dz<=r2 {
+         brute+=1
+         mut int found=0
+         for j in range(n) {
+            if tri.read_f(out,j)==float(10000+i) { found+=1 }
+         }
+         assert(found==1,"KD exact boundary membership and unique payload")
+      }
+   }
+   assert(n==brute,"KD brute radius count")
+   total+=n
+}
+assert(total>8 && tri.read_f(counter,0)<float(160*N)/4.0,"KD actually prunes points")
+print("KD-CANDIDATES",int(tri.read_f(counter,0)),160*N,"hits",total)
+tri.write_f(out,2,1234567.0)
+assert(kd.radius(index,out,2,0.0,0.0,0.0,0.0)==8,"KD truncated count includes all ties")
+assert(tri.read_f(out,2)==1234567.0,"KD no output overflow")
+assert(kd.radius(index,0,0,0.0,0.0,0.0,0.0)==8,"KD count-only")
+assert(kd.radius(index,out,N,0.0,0.0,0.0,10000.0)==N,"KD full sphere")
+assert(kd.radius(index,out,N,0.0,0.0,0.0,-1.0)==0,"invalid radius")
+kd.release(index)
+def ptr empty=kd.create(0,0)
+assert(empty && kd.point_count(empty)==0 && kd.radius(empty,0,0,0.0,0.0,0.0,0.0)==0,"empty KD")
+kd.release(empty)
+free(points,out,counter,copy)
+
+;; Independent plane/Gram-matrix intersection oracle, not the production
+;; Moller-Trumbore implementation. The fixture's rays avoid ambiguous
+;; triangle edges except for the separately checked exact endpoint.
+fn brute_hit(ptr result,ptr source,f64 x,f64 y,f64 z,f64 dx,f64 dy,f64 dz,f64 limit) bool {
+   mut int winner=0
+   mut f64 best=limit
+   for i in range(tri.face_count(source)) {
+      def int a=tri.face(source,i)
+      def f64 ax=tri.read_f(source,a),ay=tri.read_f(source,a+1),az=tri.read_f(source,a+2)
+      def f64 nx=tri.read_f(source,a+9),ny=tri.read_f(source,a+10),nz=tri.read_f(source,a+11)
+      def f64 denom=dx*nx+dy*ny+dz*nz
+      if abs(denom)<1e-14 { continue }
+      def f64 t=((ax-x)*nx+(ay-y)*ny+(az-z)*nz)/denom
+      if t<=1e-7 || t>=best { continue }
+      def f64 ux=tri.read_f(source,a+3)-ax,uy=tri.read_f(source,a+4)-ay,uz=tri.read_f(source,a+5)-az
+      def f64 vx=tri.read_f(source,a+6)-ax,vy=tri.read_f(source,a+7)-ay,vz=tri.read_f(source,a+8)-az
+      def f64 wx=x+t*dx-ax,wy=y+t*dy-ay,wz=z+t*dz-az
+      def f64 uu=ux*ux+uy*uy+uz*uz,vv=vx*vx+vy*vy+vz*vz,uv=ux*vx+uy*vy+uz*vz
+      def f64 wu=wx*ux+wy*uy+wz*uz,wv=wx*vx+wy*vy+wz*vz
+      def f64 det=uu*vv-uv*uv
+      def f64 b=(wu*vv-wv*uv)/det,c=(wv*uu-wu*uv)/det
+      if b<0.0 || c<0.0 || b+c>1.0 { continue }
+      best=t winner=a
+   }
+   if !winner { return false }
+   def f64 nx=tri.read_f(source,winner+9),ny=tri.read_f(source,winner+10),nz=tri.read_f(source,winner+11)
+   def f64 sign=dx*nx+dy*ny+dz*nz>0.0 ? -1.0 : 1.0
+   tri.write_f(result,0,best)
+   tri.write_f(result,1,sign*nx) tri.write_f(result,2,sign*ny) tri.write_f(result,3,sign*nz)
+   tri.write_f(result,4,tri.read_f(source,winner+12))
+   tri.write_f(result,5,float(winner))
+   true
+}
+
+;; Oblique parallel plates along x+y, each extending across both x and y
+;; axis-aligned split candidates. Include a large straddler and duplicates.
+def ptr tree=tri.create(132)
+for i in range(64) {
+   def f64 c=float(i)*2.0
+   assert(tri.add(tree,c-5.0,c+5.0,-2.0,c+5.0,c-5.0,-2.0,c+5.0,c-5.0,2.0,i*2),"oblique plate A")
+   assert(tri.add(tree,c-5.0,c+5.0,-2.0,c+5.0,c-5.0,2.0,c-5.0,c+5.0,2.0,i*2+1),"oblique plate B")
+}
+assert(tri.add(tree,-2.0,-2.0,8.0,130.0,130.0,8.0,-5.0,5.0,8.0,500),"straddling triangle")
+assert(tri.add(tree,-5.0,5.0,-2.0,5.0,-5.0,-2.0,5.0,-5.0,2.0,501),"coplanar duplicate")
+assert(tri.build(tree,false),"source BVH finalized")
+def ptr bs=bsp.create(tree),work=zalloc(24),actual=zalloc(48),expected=zalloc(48)
+assert(bs && bsp.nodes(bs)>1 && bsp.oblique_nodes(bs)>0,"actual non-axis BSP split")
+mut int hits=0
+for i in range(256) {
+   def f64 c=float(i%64)*2.0
+   def f64 x=c-0.7,y=c-0.4,z=i%4==0 ? 4.0 : 0.25
+   def f64 dx=i%8==0 ? -0.8 : 0.8,dy=i%8==0 ? -0.7 : 0.7,dz=i%7==0 ? 0.1 : 0.0
+   def f64 limit=i%5==0 ? 0.3 : 3.0
+   def bool a=bsp.hit(actual,bs,tree,work,x,y,z,dx,dy,dz,limit,false,5)
+   def bool b=brute_hit(expected,tree,x,y,z,dx,dy,dz,limit)
+   assert(a==b,"BSP closest ray agrees with independent brute oracle")
+   if a {
+      hits+=1
+      for k in range(6) { assert(abs(tri.read_f(actual,k)-tri.read_f(expected,k))<1e-8,"BSP distance normal owner and face") }
+   }
+   assert(bsp.hit(0,bs,tree,work,x,y,z,dx,dy,dz,limit,true)==b,"BSP any-hit parity")
+}
+assert(hits>0 && hits<256,"ray fixture has hits and misses")
+assert(tri.read_f(work,2)<float(512*tri.face_count(tree))/3.0,"BSP actually prunes triangles")
+print("BSP-CANDIDATES",int(tri.read_f(work,2)),512*tri.face_count(tree),"nodes",bsp.nodes(bs),"oblique",bsp.oblique_nodes(bs),"hits",hits)
+;; Ray along the plane is not an intersection. Endpoint is strictly excluded.
+assert(!bsp.hit(actual,bs,tree,work,0.0,0.0,0.5,1.0,-1.0,0.0,5.0),"parallel/coplanar ray")
+assert(!bsp.hit(actual,bs,tree,work,-1.0,-1.0,0.5,1.0,1.0,0.0,1.0),"exclusive endpoint")
+assert(bsp.hit(actual,bs,tree,work,-1.0,-1.0,0.5,1.0,1.0,0.0,1.01),"endpoint just beyond")
+bsp.release(bs) tri.destroy(tree) free(work,actual,expected)
+
+;; Production world transport with tessellated floor and roof. The original
+;; dense photon kernel/BVH PRT paths must yield byte-identical coefficients,
+;; flux, and baked atlas, and stats must report real candidate work.
+def int R=16,T=4,W=R*T,H=R*T
+def ptr source=zalloc(48+4*W*H)
+store32(source,W,0) store32(source,H,4) store32(source,R,8) store32(source,T,12)
+store64_f64(source,1.0,16)
+for z in range(R) { for x in range(R) {
+   def int rgb=0xff000000|(40+10*x)|((30+9*z)<<8)|((80+5*x)<<16)
+   store32(source+48,rgb,4*(x+(z%T)*R+W*(4+int(z/T)*R)))
+} }
+def ptr room=tri.create(256)
+for y in [4.0,8.0] { for z in range(8) { for x in range(8) {
+   def f64 x0=float(x*2),z0=float(z*2),yy=float(y)
+   assert(tri.add(room,x0,yy,z0,x0+2.0,yy,z0,x0+2.0,yy,z0+2.0,0),"floor/roof a")
+   assert(tri.add(room,x0,yy,z0,x0+2.0,yy,z0+2.0,x0,yy,z0+2.0,0),"floor/roof b")
+} } }
+assert(tri.build(room,false),"world geometry")
+for mode in ["photons","prt"] {
+   def dict indexed=world.create(source,room,mode,true),linear=world.create(source,room,mode,false)
+   assert(indexed.get("data",0) && linear.get("data",0),"world indexed and original representations")
+   def int bytes=R*R*R*(mode=="photons" ? 16 : 36)
+   assert(memcmp(indexed.get("data",0),linear.get("data",0),bytes)==0,"raw transport parity")
+   for sun in [[0.35,0.85,0.4],[0.0,-1.0,0.0]] {
+      def ptr a=world.bake(indexed,400,sun),b=world.bake(linear,400,sun)
+      assert(a && b && memcmp(a,b,48+4*W*H)==0,"byte-exact production atlas parity")
+      free(a,b)
+   }
+   def dict s=world.stats(indexed),l=world.stats(linear)
+   if mode=="photons" {
+      def int n=int(s["photon_kd_points"]),q=int(s["photon_kd_queries"]),tests=int(s["photon_kd_tests"])
+      assert(n>0 && q==R*R && tests>0 && tests<n*q,"world KD point tests vs exhaustive")
+      assert(s["photon_hits"]==l["photon_hits"] && s["photon_second_hits"]==l["photon_second_hits"],"identical transport")
+      mut int dense=0
+      for z in range(R) { for x in range(R) {
+         for dz in range(-2,3) { for dy in range(-2,3) { for dx in range(-2,3) {
+            if dx*dx+dy*dy+dz*dz<=5 && x+dx>=0 && x+dx<R && z+dz>=0 && z+dz<R { dense+=1 }
+         } } }
+      } }
+      assert(dense==13148 && tests<dense,"KD visits fewer candidates than dense grid on this fixture")
+      print("WORLD-PHOTON-CANDIDATES",tests,n*q,"dense kernel",dense,"points",n,"queries",q)
+   } else {
+      def int rays=int(s["prt_visibility_rays"]),tests=int(s["prt_bsp_tests"])
+      assert(s["prt_occluded"]==l["prt_occluded"] && rays==int(l["prt_visibility_rays"]),"PRT visibility parity")
+      assert(int(s["prt_bsp_nodes"])>1 && tests>0 && tests<rays*tri.face_count(room),"world BSP candidate reduction")
+      print("WORLD-PRT-CANDIDATES",tests,rays*tri.face_count(room),"nodes",s["prt_bsp_nodes"],"rays",rays)
+   }
+   assert(world.release(indexed) && world.release(linear),"release both caches")
+}
+free(source) tri.destroy(room)
+print("WORLD-SPATIAL-OK")
+NY
+}

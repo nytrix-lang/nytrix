@@ -1,0 +1,98 @@
+shape icon_artwork_small {
+  family "ui"
+  generator "regression"
+  features [ui icons svg]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "ICON-ARTWORK-SMALL-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.img.svg as svg
+
+;; The actual toolbar masks use the exact physical display edge. These
+;; checks guard the small-size artwork, separately from atlas/cache tests.
+def names=[
+   "asset_animation","asset_camera","asset_fit","asset_grid","asset_light","asset_loaded",
+   "asset_material","asset_refresh","asset_texture","asset_unload","axis_x","axis_y","axis_z",
+   "code_edit","console","error","export_wav","file_code","folder_add","folder_up","indexed",
+   "new","pause","pin","play","remove","rename","rewind","shot_next","shot_prev","show_hidden",
+   "sim_reset","sim_step","stop","terminal","text_file","tool_move","tool_precise","tool_rotate",
+   "tool_ruler","tool_scale","tool_snap","tool_transform","view_files","view_monitor",
+   "view_pixels","view_system","view_windows","zoom_in","zoom_out"
+]
+
+fn pixels(str name,int size) str {
+   def icon=svg.load_path("etc/assets/images/icons/"+name+".svg",size,true)
+   assert(is_dict(icon),"decode "+name)
+   assert(int(icon.get("width"))==size && int(icon.get("height"))==size &&
+      int(icon.get("channels"))==4 && icon.get("tintable",false),"exact contextual mask "+name)
+   def data=icon.get("data","")
+   assert(data.len==size*size*4,"RGBA length "+name)
+   data
+}
+
+fn quality(str name,int size,str data) {
+   mut int strong=0
+   mut int transparent=0
+   for y in range(size) {
+      for x in range(size) {
+         def a=load8(data,(y*size+x)*4+3)&255
+         if a>=192 { strong+=1 }
+         if a==0 { transparent+=1 }
+         ;; A strong border pixel is evidence of clipped or crowded ink.
+         if x==0 || y==0 || x==size-1 || y==size-1 {
+            assert(a<128,name+" touches the raster border at "+to_str(size))
+         }
+      }
+   }
+   assert(strong>=6,name+" needs solid interior pixels at "+to_str(size))
+   assert(transparent>=size*size/10,name+" needs negative space at "+to_str(size))
+}
+
+fn distinct(str a,str b,int size,dict masks,f64 floor) {
+   def p=masks.get(a)
+   def q=masks.get(b)
+   mut int diff=0
+   mut int ink=0
+   for i in range(size*size) {
+      def u=load8(p,i*4+3)&255
+      def v=load8(q,i*4+3)&255
+      diff+=u>v ? u-v : v-u
+      ink+=u>v ? u : v
+   }
+   assert(ink>0 && float(diff)/float(ink)>=floor,
+      a+" / "+b+" have indistinguishable masks at "+to_str(size))
+}
+
+for size in [12,14,16,18,24] {
+   mut masks=dict(64)
+   for name in names {
+      def data=pixels(name,size)
+      quality(name,size,data)
+      masks[name]=data
+   }
+   for name in ["runtime","alert","asset_model","chevron","list"] { masks[name]=pixels(name,size) }
+   ;; These were visually confusable despite having different actions or
+   ;; identities. Use normalized alpha distance, not just file inequality.
+   distinct("play","runtime",size,masks,0.45)
+   distinct("play","pause",size,masks,0.40)
+   distinct("pause","stop",size,masks,0.25)
+   distinct("alert","error",size,masks,0.35)
+   distinct("asset_fit","view_pixels",size,masks,0.55)
+   distinct("asset_model","asset_loaded",size,masks,0.40)
+   distinct("sim_reset","tool_rotate",size,masks,0.30)
+   distinct("tool_move","tool_precise",size,masks,0.20)
+   distinct("tool_move","tool_transform",size,masks,0.40)
+   distinct("shot_next","chevron",size,masks,0.55)
+   distinct("shot_prev","shot_next",size,masks,0.60)
+   distinct("indexed","list",size,masks,0.50)
+   distinct("terminal","console",size,masks,0.50)
+   ;; Related variants deliberately share most of their silhouette.
+   distinct("zoom_in","zoom_out",size,masks,0.075)
+   distinct("file_code","text_file",size,masks,0.12)
+}
+print("ICON-ARTWORK-SMALL-OK")
+NY
+}

@@ -12,9 +12,9 @@ use core.os.subprocess (run_capture)
 use core.os (file_write, file_read, file_exists, file_remove, msleep, ticks)
 use core.os.fs as fs
 use core.str as str
-use core.os.ui.render.viewer.files.ops as ops
-use core.os.ui.render.viewer.files.transfers as jobs
-use core.os.ui.render.viewer.files.changes as edits
+use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.files.ops.transfers as jobs
+use core.os.render.viewer.files.ops.changes as edits
 extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 }
 fn settle(dict q, int limit=1000) str {
    def deadline = ticks() + 20000000000
@@ -33,18 +33,7 @@ fn exercise() {
    assert(setenv(cstr("XDG_DATA_HOME"),cstr(data),1)==0 && edits.trash_dir()==data+"/Trash/files","isolated Trash")
    def dest = base + "/target"
    assert(is_ok(fs.make_dir(dest)), "destination")
-   defer {
-      for sub in ["/Trash/files", "/Trash/info"] {
-         for name in fs.list_dir(data+sub) { _ = file_remove(data+sub+"/"+name) }
-         _ = fs.remove_dir(data+sub)
-      }
-      _ = fs.remove_dir(data+"/Trash")
-      _ = fs.remove_dir(data)
-      for name in fs.list_dir(dest) { _ = file_remove(dest + "/" + name) }
-      _ = fs.remove_dir(dest)
-      for name in fs.list_dir(base) { _ = file_remove(base + "/" + name) }
-      _ = fs.remove_dir(base)
-   }
+   defer { _ = run_capture("/usr/bin/rm", ["-rf", "--", base], nil, false) }
    mut rows = []
    mut i = 0
    while i < 100 {
@@ -95,7 +84,6 @@ fn exercise() {
    assert(!back.contains("error") && unwrap(file_read(dest+"/0.txt"))=="revised" && unwrap(file_read(rows[0][1]))=="moved","undo overwrite move")
    assert(!edits.run_batch(edits.inverse(back)).contains("error") && unwrap(file_read(dest+"/0.txt"))=="moved","redo overwrite move")
    assert(jobs.batch(rows, base, true).len == 0, "same folder refused")
-   assert(jobs.batch([["target", dest, "target", true, false]], base, false).len == 0, "no partial folder jobs")
    assert(fs.list_dir(dest).len == 103, "no unpublished siblings")
    def links = jobs.batch([rows[2]], dest, false, nil, true)
    assert(settle(links) == "conflict", "link collision")
@@ -106,6 +94,39 @@ fn exercise() {
    _ = file_write(rows[2][1], "after linking")
    assert(unwrap(file_read(dest + "/2 (1).txt")) == "after linking", "link follows source")
    assert(unwrap(file_read(dest + "/2.txt")) == "content 2.txt", "copy untouched")
+
+   def tree = base + "/tree"
+   def child = tree + "/child"
+   assert(is_ok(fs.make_dir(tree)) && is_ok(fs.make_dir(child)), "directory fixture")
+   assert(is_ok(file_write(child + "/note", "original tree")), "nested payload")
+   def folderRows = [["tree", tree, "tree", true, false]]
+   def copied = jobs.batch(folderRows, dest, false)
+   assert(settle(copied) == "done" && unwrap(file_read(dest + "/tree/child/note")) == "original tree", "complete directory copy")
+   assert(copied.get("reversible") && copied.get("steps").len == 1, "directory copy history")
+   def undoTree = edits.run_batch(edits.inverse({"action":"create","steps":copied.get("steps")}))
+   assert(!undoTree.contains("error") && !fs.is_dir(dest + "/tree") && fs.is_dir(tree), "undo copied directory only")
+   def redoTree = edits.run_batch(edits.inverse(undoTree))
+   assert(!redoTree.contains("error") && unwrap(file_read(dest + "/tree/child/note")) == "original tree", "redo copied directory")
+   assert(is_ok(file_write(dest + "/tree/marker", "existing data")), "occupied folder")
+   def conflict = jobs.batch(folderRows, dest, false)
+   assert(settle(conflict) == "conflict" && !jobs.can_replace(conflict), "directory copy cannot replace")
+   jobs.resolve_conflict(conflict, "replace")
+   assert(conflict.get("state") == "conflict", "replace refused")
+   jobs.resolve_conflict(conflict, "keep")
+   assert(settle(conflict) == "done" && unwrap(file_read(dest + "/tree/marker")) == "existing data", "keep preserves occupied directory")
+   assert(unwrap(file_read(dest + "/tree (1)/child/note")) == "original tree", "keep copies complete sibling")
+   def descendant = jobs.batch(folderRows, child, false)
+   assert(descendant.len == 0 || settle(descendant) == "failed", "copy into own descendant refused")
+   assert(!fs.is_dir(child + "/tree"), "no descendant published")
+   def alias = base + "/alias"
+   assert(run_capture("/usr/bin/ln", ["-s", child, alias], nil, false).get("code") == 0, "descendant alias")
+   def throughLink = jobs.batch(folderRows, alias, false)
+   assert(throughLink.len == 0 || settle(throughLink) == "failed", "physical descendant refused")
+   assert(fs.list_dir(child).len == 1 && unwrap(file_read(child + "/note")) == "original tree", "source untouched")
+   def undoAgain = edits.run_batch(edits.inverse(redoTree))
+   assert(!undoAgain.contains("error"), "undo directory before late destination")
+   assert(is_ok(fs.make_dir(dest + "/tree")) && is_ok(file_write(dest + "/tree/late", "late arrival")), "late destination")
+   assert(edits.run_batch(edits.inverse(undoAgain)).contains("error") && unwrap(file_read(dest + "/tree/late")) == "late arrival", "redo never overwrites new directory")
 }
 if ops.supported() { exercise() }
 print("FILES-TRANSFERS-OK")

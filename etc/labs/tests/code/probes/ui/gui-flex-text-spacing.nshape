@@ -9,9 +9,9 @@ shape gui_flex_text_spacing {
   source ny <<'NY'
 use core
 use core.os.path as ospath
-use core.os.ui.flex as flex
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
+use core.os.render.viewer.toolkit.flex as flex
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
 
 fn red_bounds(ptr pixels, int top, int bottom) list {
    mut left, right = 240, -1

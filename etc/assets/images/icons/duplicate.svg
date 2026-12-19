@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Duplicate</title>
+  <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M14 3H5Q3 3 3 5V14"/><rect x="7" y="7" width="14" height="14" rx="1.5"/><path d="M14 10V18M10 14H18"/>
+  </g>
+</svg>

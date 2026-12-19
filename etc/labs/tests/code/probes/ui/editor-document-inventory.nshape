@@ -1,0 +1,50 @@
+shape editor-document-inventory {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "EDITOR-DOCUMENT-INVENTORY-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.editor as ed
+use core.os.render.viewer.editor.buffer.documents as docs
+use core.os.render.viewer.files.ui.documents as bar
+use core.os.render.viewer.files.runtime as manager
+use core.os.render.viewer.files.ui.commands as center
+use core.os.render.viewer.toolkit.gui as gui
+
+def first=ed.buffer("one.md","README.md","unsaved")
+first["dirty"]=true
+def second=ed.buffer("two.ny","etc/labs/editor.ny","readonly")
+second["readonly"]=true
+def list buffers=[first,second]
+def dict state={"embedded":true,"editorBufferRequest":-1,"editorViewRequest":"","preview":{},"page":0}
+def dict host={"state":state}
+manager.set_editor_buffers(host,buffers,1,".")
+def list rows=bar.document_items(state)
+assert(rows.len==2,"two documents, not reflection pairs")
+def dict one=rows[0]
+def dict two=bar.active(state)
+assert(one.get("name")=="one.md" && bool(one.get("dirty")) && !one.contains("lines"),"dirty metadata only")
+assert(two.get("name")=="two.ny" && bool(two.get("readonly")),"active readonly buffer")
+def dict found=bar.lookup(state,"./README.md")
+assert(int(found.get("index",-1))==0 && bool(found.get("preview")),"normalized live-preview identity")
+assert(bar.lookup(state,"missing-buffer-unique.ny").len==0,"missing path cannot select first buffer")
+bar.request_buffer(state,9)
+assert(manager.take_editor_buffer(host)==-1,"invalid buffer rejected")
+bar.request_buffer(state,0,"preview")
+assert(manager.take_editor_buffer(host)==0 && manager.take_editor_view(host)=="preview","return to existing buffer")
+assert(manager.take_editor_buffer(host)==-1 && manager.take_editor_view(host)=="","requests consumed once")
+gui.set_scale(1.0)
+assert(bar.height(state,1280.0)>0.0 && bar.height(state,480.0)==0.0,"adaptive strip")
+def list choices=center.buffer_rows(state)
+assert(choices.len==2 && choices[0][1]=="buffer:0" && choices[1][1]=="buffer:1","same inventory in command center")
+state["editorActive"]=99
+assert(bar.active(state).len==0,"out-of-range active index")
+manager.set_editor_buffers(host,[],0,".")
+assert(bar.document_items(state).len==0 && bar.height(state,1280.0)==0.0,"empty inventory does not draw phantom strip")
+print("EDITOR-DOCUMENT-INVENTORY-OK")
+NY
+}

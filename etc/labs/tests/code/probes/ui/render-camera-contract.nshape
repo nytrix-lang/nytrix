@@ -8,9 +8,9 @@ shape render-camera-contract {
   expect_message "RENDER_CAMERA_CONTRACT_OK"
   source ny <<'NY'
 use core
-use core.os.ui.render as camera
-use core.os.ui.render.camera as fitcam
-use core.os.ui.render.matrix as matrix
+use core.os.render as camera
+use core.os.render.viewer.scene.camera as fitcam
+use core.os.render.viewer.geometry.matrix as matrix
 
 assert(camera._mat4_data_off([0.0] * 9) == -1, "short matrices are rejected")
 assert(camera._mat4_data_off(matrix.mat4_identity()) == 2, "4x4 matrix data offset")

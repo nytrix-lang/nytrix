@@ -1,0 +1,85 @@
+shape daw_note_blocks {
+  ci windows-skip
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "DAW-NOTE-BLOCKS-OK"
+  source ny <<'NY'
+use core
+use core.os.sound.daw.timeline as tl
+use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.daw.noteblocks as blocks
+use core.os.render.viewer.daw.tracker as tracker
+use core.os.render.window.consts as key
+
+fn has_note(dict track,int clip,int at,int pitch,int length,int vel) bool {
+   def list events=tl.note_events(track,clip)
+   for row in events {
+      if int(row[0])==at && int(row[1])==pitch && int(row[2])==length && int(row[3])==vel { return true }
+   }
+   false
+}
+
+fn same_ints(list got,list wanted) bool {
+   if got.len!=wanted.len { return false }
+   for i in range(wanted.len) {
+      if !is_int(got[i]) || int(got[i])!=int(wanted[i]) { return false }
+   }
+   true
+}
+
+def s=session.create()
+assert(session.enable_session(s) && session.select_clip(s,2,2),"session selection")
+def t=s["doc"]["tracks"][2]
+def int base=2*tl.STEPS
+assert(session.set_step(s,2,2,2,60),"legacy note")
+t["commands"][base+2]=tl.command(2,80)
+assert(session.set_notes(s,2,2,[[2,64,5,80],[2,67,3,95],[5,71,4,91],[20,75,4,100]]),"mixed clip")
+def list all=blocks.onsets(t,2)
+assert(same_ints(all[2],[60,64,67]) && same_ints(all[5],[71]) && same_ints(all[20],[75]),"shared onsets include both stores")
+assert(blocks.write(s,2,2,2,64,90) && tl.note_events(t,2).len==4,"entry does not duplicate existing pitch")
+assert(blocks.write(s,2,2,2,69,90) && has_note(t,2,2,69,1,90),"entry adds a voice")
+assert(blocks.toggle(s,2,2,2,69) && tl.note_events(t,2).len==4,"toggle removes only matching pitch")
+def list board=blocks.copy(t,2,2,4)
+assert(same_ints(board[0],[60,0,0,0]) && int(board[1][0])==tl.command(2,80),"copy retains legacy gate")
+def list copied=board[2]
+assert(copied.len==3 && same_ints(copied[0],[0,64,5,80]) && same_ints(copied[1],[0,67,3,95]) && same_ints(copied[2],[3,71,4,91]),"copy retains individual length and velocity")
+assert(blocks.paste(s,2,2,10,board),"paste mixed notes")
+assert(t["patterns"][2][10]==60 && t["commands"][base+10]==tl.command(2,80),"paste retains legacy gate")
+assert(has_note(t,2,10,64,5,80) && has_note(t,2,10,67,3,95) && has_note(t,2,13,71,4,91) && has_note(t,2,20,75,4,100),"paste preserves durations, velocities and outside notes")
+assert(blocks.velocity(s,2,2,10,110),"edit onset velocities")
+assert(has_note(t,2,10,64,5,110) && has_note(t,2,10,67,3,110) && t["commands"][base+10]==tl.command(2,80),"velocity preserves independent gate command")
+assert(blocks.transform(s,2,2,10,4,"transpose",2),"transpose selected onset range")
+assert(t["patterns"][2][10]==62 && has_note(t,2,10,66,5,110) && has_note(t,2,13,73,4,91),"transpose both stores")
+assert(blocks.transform(s,2,2,10,4,"reverse"),"reverse onsets")
+assert(t["patterns"][2][13]==62 && has_note(t,2,13,66,5,110) && has_note(t,2,10,73,4,91),"reverse preserves durations")
+assert(blocks.transform(s,2,2,10,4,"rotate",1),"rotate onsets")
+assert(t["patterns"][2][10]==62 && has_note(t,2,10,66,5,110) && has_note(t,2,11,73,4,91),"rotate preserves individual note data")
+session.flush(s)
+def before=tl.encode(s["doc"])
+assert(!blocks.paste(s,2,2,28,board) && tl.encode(s["doc"])==before,"reject pasted note crossing clip end atomically")
+assert(!blocks.paste(s,2,2,10,[[0],[0],[[0,60.5,1,80]]]) && tl.encode(s["doc"])==before,"reject fractional note values")
+assert(!blocks.write(s,-1,2,0,60) && !blocks.toggle(s,2,4,0,60) && !blocks.paste(s,6,0,0,board) && !blocks.velocity(s,2,-1,0,90) && !blocks.transform(s,2,4,0,1,"clear"),"invalid clip coordinates rejected")
+assert(!blocks.transform(s,2,2,10,4,"transpose",100) && tl.encode(s["doc"])==before,"reject out-of-range pitch atomically")
+assert(blocks.transform(s,2,2,10,4,"clear") && t["patterns"][2][10]==0 && t["commands"][base+10]==0,"clear both stores and command")
+assert(tl.note_events(t,2).len==4 && has_note(t,2,2,64,5,80) && has_note(t,2,20,75,4,100),"clear preserves outside notes")
+session.flush(s)
+assert(session.history(s,false) && s["last"]==before,"undo complete range operation")
+def restored=s["doc"]["tracks"][2]
+assert(restored["patterns"][2][10]==62 && restored["commands"][base+10]==tl.command(2,80) && tl.note_events(restored,2).len==7 && has_note(restored,2,10,66,5,110) && has_note(restored,2,11,73,4,91),"undo restores actual notes and commands")
+assert(session.history(s,true) && tl.note_events(s["doc"]["tracks"][2],2).len==4,"redo complete range operation")
+assert(session.select_clip(s,3,1) && session.set_notes(s,3,1,[[0,72,5,90],[0,76,3,81]]),"poly-only tracker cell")
+s["note"]=48
+assert(tracker.shortcut(s,key.KEY_HOME,false,false) && s["note"]==72,"selecting a poly-only tracker onset updates selected pitch")
+assert(tracker.shortcut(s,key.KEY_C,true,false) && tracker.shortcut(s,key.KEY_DOWN,false,false) && tracker.shortcut(s,key.KEY_V,true,false),"tracker keyboard uses shared clipboard")
+def a=s["doc"]["tracks"][3]
+assert(has_note(a,1,1,72,5,90) && has_note(a,1,1,76,3,81),"tracker paste retains chord properties")
+assert(tracker.shortcut(s,key.KEY_DELETE,false,false) && tl.note_events(a,1).len==2,"tracker clears only selected onset")
+assert(tl.valid(s["doc"]) && session.selected_clip(s,2)==2,"all shared edits remain valid and track-local")
+session.close(s)
+print("DAW-NOTE-BLOCKS-OK")
+NY
+}

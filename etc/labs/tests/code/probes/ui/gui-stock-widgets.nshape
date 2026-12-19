@@ -14,9 +14,9 @@ use core.str as str
 use core.os (temp_dir, file_write)
 use core.os.fs as fs
 use core.os.path as ospath
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
-use core.os.ui.window.consts
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.window.consts
 
 def W = 480.0
 def H = 360.0

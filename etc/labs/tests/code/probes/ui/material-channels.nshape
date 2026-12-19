@@ -1,0 +1,80 @@
+shape material_channels_contract {
+  family "runtime/ui"
+  generator "embedded"
+  features [ny ui render texture gltf]
+  template ny-test-case
+  expect compile_and_run
+  expect_message "MATERIAL-CHANNELS-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.texture.channels as mc
+
+fn im(int w,int h,list words) dict {
+   def data=bytes(w*h*4)
+   for i in range(w*h) { store32(data,int(words[i%words.len]),i*4) }
+   {"width":w,"height":h,"channels":4,"data":data}
+}
+
+def ao=im(2,2,[0xff1234ff,0x098765ff])
+assert(mc.uniform_word(ao,"occlusion")==0xff0000ff,"ignore unused AO channels")
+assert(mc.neutral_word(mc.uniform_word(ao,"occlusion"),"occlusion"),"white AO neutral")
+assert(mc.uniform_word(ao,"base_color")==-1,"base retains all RGBA channels")
+def mr=im(2,2,[0xff654321,0x00654376])
+assert(mc.uniform_word(mr,"metallic_roughness")==0xff654300,"MR ignores red and alpha")
+assert(!mc.neutral_word(mc.uniform_word(mr,"metallic_roughness"),"metallic_roughness"),"nonneutral factors must survive")
+;; The unrolled scan must inspect every tail pixel without reading past it.
+assert(mc.uniform_word(im(1,1,[0xff123456]),"base_color")==0xff123456,"single pixel")
+for n in range(2,18) {
+   def same=im(n,1,[0xff123456])
+   assert(mc.uniform_word(same,"base_color")==0xff123456,"uniform odd/tail size")
+   for i in range(n) {
+      def varied=im(n,1,[0xff123456])
+      store32(varied.get("data"),0xfe123456,i*4)
+      assert(mc.uniform_word(varied,"base_color")==-1,"alpha mismatch at each lane")
+      assert(mc.uniform_word(varied,"emissive")==0xff123456,"emissive ignores alpha")
+      store32(varied.get("data"),0xff123457,i*4)
+      assert(mc.uniform_word(varied,"occlusion")==-1,"AO mismatch at each lane")
+      assert(mc.uniform_word(varied,"metallic_roughness")==0xff123400,"MR ignores red")
+   }
+}
+def s=mc.swatch(mc.uniform_word(mr,"metallic_roughness"))
+assert(int(s.get("width"))==1 && int(s.get("height"))==1 && load32(s.get("data"),0)==0xff654300,"exact constant swatch")
+def xf=mc.constant_uv_words(mc.uniform_word(mr,"metallic_roughness"))
+assert(int(xf[0])==0xff654300 && int(xf[1])==0x80000000,"literal constant uses only reserved transform bit")
+assert(mc.neutral_word(mc.uniform_word(im(2,2,[0xff00ffff]),"metallic_roughness"),"metallic_roughness")==false,"blue metalness not white")
+assert(mc.neutral_word(mc.uniform_word(im(2,2,[0x00ffff00]),"metallic_roughness"),"metallic_roughness"),"neutral MR ignores unused alpha/red")
+
+def a=im(7,5,[0xff123442])
+def m=im(7,5,[0x00635599])
+def orm=mc.pack_orm(a,m)
+assert(mc.valid_rgba(orm) && load32(orm.get("data"),0)==0xff635542 && load32(orm.get("data"),136)==0xff635542,"exact odd-sized ORM channel layout")
+assert(mc.bc1_max_error(orm,true,255)<=8,"native BC1 error across odd mip tail")
+assert(!mc.pack_orm(a,im(3,5,[0xffffffff])),"incompatible dimensions not resampled")
+
+def u=im(4,4,[0xff000000,0xff0000ff])
+def v=im(4,4,[0xff000000,0xff000000,0xffffff00,0xffffff00])
+assert(mc.bc1_max_error(mc.pack_orm(u,v),true,255)>8,"independent axes exceed BC1 error budget")
+def spec={"occlusion_sampler":{"wrap_s":33071,"mag_nearest":true},"metallic_roughness_sampler":{"wrap_s":10497,"mag_nearest":true}}
+def aa=mc.sampler_signature(spec,"occlusion",false,true)
+def mm=mc.sampler_signature(spec,"metallic_roughness",false,true)
+assert(int(aa[0])==0 && int(mm[0])==0 && int(aa[1])!=int(mm[1]),"sampler compatibility includes wrap")
+def rect=mc.atlas_uv_words(4,76,64,32)
+assert(mc.atlas_rect(int(rect[0]),int(rect[1]))==[4,76,64,32],"atlas origin and size remain exact")
+assert(mc.atlas_rect(0xff654300,0x80000000).len==0,"uniform sample distinct from atlas")
+def ptr tile=mc.atlas_tile(im(4,4,[0xff123456,0xffabcdef]))
+assert(tile && load32(tile,0)==0xff123456 && load32(tile,(2*10+3)*4)==0xffabcdef,"aligned opaque padded tile")
+free(tile)
+assert(!mc.atlas_tile(im(4,4,[0x00123456])) && !mc.atlas_tile(im(3,4,[0xff123456])),"alpha and incomplete BC blocks stay separate")
+def verts=bytes(3*64), inds=bytes(6)
+store32_f32(verts,1.0,64) store32_f32(verts,1.0,128+4)
+store32_f32(verts,1.0,64+12) store32_f32(verts,1.0,128+16)
+store16(inds,0,0) store16(inds,1,2) store16(inds,2,4)
+def ds=mc.density_stats(__ffi_untag_ptr(verts),3,__ffi_untag_ptr(inds),3,false,64,64)
+assert(float(ds.get("min"))==64.0 && float(ds.get("max"))==64.0 && int(ds.get("triangles"))==1,"triangle density in texels/world unit")
+store32_f32(verts,2.0,64)
+store32_f32(verts,2.0,128+4)
+def scaled=mc.density_stats(__ffi_untag_ptr(verts),3,__ffi_untag_ptr(inds),3,false,64,64)
+assert(float(scaled.get("mean"))==32.0,"world scale changes density")
+print("MATERIAL-CHANNELS-OK")
+NY
+}

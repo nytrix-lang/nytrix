@@ -9,7 +9,7 @@ shape cocoa-window-geometry-macho {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.window.platform.cocoa as cocoa
+use core.os.render.window.platform.cocoa as cocoa
 
 def win = {"handle": 0, "x": 11, "y": 13, "w": 40, "h": 30}
 assert(cocoa.get_pos(win) == [11, 13], "Cocoa geometry cached-position fallback")

@@ -9,7 +9,7 @@ shape vk_glass_panel {
   source ny <<'NY'
 use core
 use core.common as common
-use core.os.ui.render as gfx
+use core.os.render as gfx
 
 def backend = common.env_trim("NY_UI_GLASS_PROBE_BACKEND")
 def want = backend == "" ? "mock" : backend

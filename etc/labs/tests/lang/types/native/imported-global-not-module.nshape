@@ -6,12 +6,12 @@ shape test_imported_global_not_module {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.engine.state
-use core.os.ui.render.framework.scenes (active_scene, bind, clear)
+use core.os.render.viewer.engine.state
+use core.os.render.viewer.scene.identity (active_scene, bind, clear)
 
 ;; An imported value must remain a value when it is followed by a dynamic
 ;; member call: its qualified export path is not a module path. The engine
-;; keeps the active scene in core.os.ui.render.framework.scenes (it used to
+;; keeps the active scene in core.os.render.viewer.scene.identity (it used to
 ;; live in the engine state module, which other modules import with `*`).
 fn read_scene_value() any {
    if is_dict(active_scene) { return active_scene.get("name", "") }

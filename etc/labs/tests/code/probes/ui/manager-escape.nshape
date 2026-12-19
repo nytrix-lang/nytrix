@@ -1,0 +1,30 @@
+shape manager_escape {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "MANAGER-ESCAPE-OK"
+  source ny <<'SRC'
+use core
+use core.os.render.viewer.files.ui.commands as commands
+use core.os.render.viewer.editor.ui.palette as pal
+use core.os.render.window.consts as key
+use core.os.render.viewer.toolkit.gui as gui
+
+def s={"page":0,"preview":{},"commandCenter":pal.state()}
+for mode in ["commands","leader","group:w","bindings"] {
+   commands.open(s,mode)
+   assert(commands.visible(s),"palette opens: "+mode)
+   assert(commands.event(s,key.EVENT_KEY_PRESSED,{"key":key.KEY_ESCAPE,"mods":key.MOD_SHIFT,"action":1}),"Escape consumed with held modifier")
+   assert(!commands.visible(s) && !pal.wants_choose(s.get("commandCenter")),"Escape dismisses without activation: "+mode)
+   assert(commands.take(s)=="","no deferred command")
+}
+commands.open(s,"commands")
+assert(commands.event(s,key.EVENT_KEY_CHAR,{"char":27,"mods":0}),"character Escape consumed")
+assert(!commands.visible(s) && !gui.window_visible("managerCommands"),"character Escape closes palette")
+assert(commands.take(s)=="","no command after character Escape")
+print("MANAGER-ESCAPE-OK")
+SRC
+}

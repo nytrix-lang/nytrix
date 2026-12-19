@@ -9,7 +9,7 @@ shape test_audio_init {
 ;; Keywords: browser web audio portability fixture
 ;; Exercises the standard audio facade through the browser target.
 use core.os.sound as sound
-use core.os.ui.render as gfx
+use core.os.render as gfx
 
 def backend = sound.init(false)
 
@@ -38,8 +38,8 @@ shape test_audio_decode {
 ;; still waits on the gesture-gated context. web_play runs at top level so the
 ;; decode is recorded even when the asyncify frame loop has not yet started.
 use core.os.sound as sound
-use core.os.ui.render as gfx
-use core.os.ui.window as window
+use core.os.render as gfx
+use core.os.render.window as window
 
 def backend = sound.init(false)
 

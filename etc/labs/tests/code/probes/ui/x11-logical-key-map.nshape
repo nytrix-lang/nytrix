@@ -6,9 +6,9 @@ shape x11_logical_key_map {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.window.platform.linux.x11 as x11
-use core.os.ui.window.consts as key
-use core.os.ui.window as window
+use core.os.render.window.platform.linux.x11 as x11
+use core.os.render.window.consts as key
+use core.os.render.window as window
 mut hints = dict(0)
 hints[139265] = 196609
 assert(hints.get(139265, -9) == 196609, "integer key method lookup")

@@ -9,9 +9,9 @@ shape gui-touch-pointer {
   expect_stdout "GUI-TOUCH-POINTER-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
-use core.os.ui.window.consts as ui_consts
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.window.consts as ui_consts
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(320, 240, "touch pointer"), "mock window")
 gui.reset_state()

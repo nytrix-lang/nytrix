@@ -118,16 +118,9 @@ making their results available at runtime.
 ### Native ABI
 
 ```ny
-use core
+#include <time.h> as "c"
 
-#include <math.h>
-
-@pack(4) struct Vec2 {
-    f32 x,
-    f32 y
-}
-
-assert(cos(0.0) == 1.0, "cos")
+assert(c.time(nil) > 0, "time")
 ```
 
 Structs support native memory layouts with explicit packing.

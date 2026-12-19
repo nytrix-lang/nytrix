@@ -12,9 +12,9 @@ use core.str as str
 use core.os (file_write, file_remove, ticks, msleep)
 use core.os.fs as fs
 use core.os.subprocess (run_capture)
-use core.os.ui.render.viewer.files.ops as ops
-use core.os.ui.render.viewer.files.properties as props
-use core.os.ui.render.viewer.files.preview as preview
+use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.files.ui.properties as props
+use core.os.render.viewer.files.preview as preview
 fn exercise() {
    def dir = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
    assert(dir.len > 1 && fs.is_dir(dir), "private folder")

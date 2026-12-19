@@ -13,10 +13,10 @@ shape gui-toolkit-widgets {
 ;; popup dismissal, keyboard navigation, tooltips, trees, numeric drag
 ;; fields, the disabled scope, tables, drag and drop, item status, themes.
 use core
-use core.os.ui.render as gfx
-use core.os.ui.theme as appearance
-use core.os.ui.render.viewer.gui as gui
-use core.os.ui.window.consts
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.theme as appearance
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.window.consts
 
 mut any R = dict(64)
 mut val = 1.0

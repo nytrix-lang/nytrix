@@ -8,8 +8,8 @@ shape ui_scene_visibility {
   expect_stdout "UI-SCENE-VISIBILITY-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.scene as scene
-use core.os.ui.render as gfx
+use core.os.render.viewer.scene as scene
+use core.os.render as gfx
 mut rec = [0] * 46
 def ptr slab = zalloc(256)
 rec[37] = 1

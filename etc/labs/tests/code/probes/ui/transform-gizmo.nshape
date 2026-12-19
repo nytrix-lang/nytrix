@@ -1,0 +1,89 @@
+shape transform-gizmo {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "sys", "render"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect_stdout "TRANSFORM-GIZMO-OK"
+  source ny <<'NY'
+use core
+use core.math (PI,abs,sqrt)
+use core.os.render.viewer.geometry.matrix as m
+use core.os.render.viewer.toolkit.gizmo as g
+
+fn near(f64 a,f64 b) bool { abs(a-b)<0.0001 }
+
+fn col_length(list a,int c) f64 {
+   def f64 x=m.mat4_get(a,0,c)
+   def f64 y=m.mat4_get(a,1,c)
+   def f64 z=m.mat4_get(a,2,c)
+   sqrt(x*x+y*y+z*z)
+}
+
+fn equal(list a,list b) bool {
+   if a.len!=b.len { return false }
+   for i in range(2,a.len) { if !near(float(a[i]),float(b[i])) { return false } }
+   true
+}
+
+def list model=[4,4,0.0,2.0,0.0,0.0,-3.0,0.0,0.0,0.0,0.0,0.0,4.0,0.0,1.0,2.0,3.0,1.0]
+def list world=g.transform_apply(model,0,"world",1,1.1,0.25)
+def list local_move=g.transform_apply(model,0,"local",1,1.1,0.25)
+assert(near(m.mat4_get(world,0,3),2.0) && near(m.mat4_get(world,1,3),2.0),"world translation")
+assert(near(m.mat4_get(local_move,0,3),1.0) && near(m.mat4_get(local_move,1,3),3.0),"rotated local translation")
+def list rotated=g.transform_apply(model,1,"world",3,88.0,15.0)
+assert(near(m.mat4_get(rotated,0,0),-2.0) && near(m.mat4_get(rotated,1,0),0.0),"right-hand world rotation")
+def list local_rot=g.transform_apply(model,1,"local",1,90.0)
+assert(near(m.mat4_get(local_rot,1,0),2.0) && near(m.mat4_get(local_rot,2,1),3.0),"local rotation around actual local X")
+for i in range(3) {
+   assert(near(col_length(rotated,int(i)),col_length(model,int(i))) && near(col_length(local_rot,int(i)),col_length(model,int(i))),"rotation preserves scale")
+   assert(near(m.mat4_get(rotated,int(i),3),m.mat4_get(model,int(i),3)),"rotation preserves pivot")
+}
+assert(g.transform_space(2,"world")=="local","scale explicitly local")
+def list scaled=g.transform_apply(model,2,"world",1,1.91,0.25)
+assert(near(col_length(scaled,0),4.0) && near(col_length(scaled,1),3.0),"local scale")
+assert(equal(g.transform_apply(model,2,"local",0,1.0,0.3),model),"snap neutral stays neutral")
+assert(col_length(g.transform_apply(model,2,"local",0,-10.0),0)>0.0,"scale cannot cross zero")
+assert(g.transform_apply(m.mat4_scale(0.0,1.0,1.0),0,"world",1,2.0).len==0,"singular TRS rejected")
+def list shear=m.mat4_identity()
+_=m.mat4_set(shear,0,1,0.5)
+assert(g.transform_axes(shear,0,"local").len==0,"sheared basis rejected")
+
+def list id=m.mat4_identity()
+def list rect=[100.0,50.0,640.0,480.0]
+def list vp=m.mat4_mul(m.mat4_ortho(-4.0,4.0,-3.0,3.0,0.1,100.0),m.mat4_look_at_xyz(0.0,0.0,5.0,0.0,0.0,0.0,0.0,1.0,0.0))
+def dict move_geo=g.transform_geometry(id,vp,rect,0,"world")
+assert(move_geo["paths"].len==2,"collapsed Z translation omitted")
+def list c=move_geo["center"]
+assert(int(g.transform_pick(move_geo,float(c[0]),float(c[1]))["axis"])==0,"center wins")
+def list points=move_geo["paths"][0]["points"]
+def list tip=points[1]
+def f64 x=float(tip[0])
+def f64 y=float(tip[1])
+def dict capture={}
+assert(g.transform_begin(capture,move_geo,x,y,0.25),"begin X")
+def dict moved=g.transform_update(capture,x+40.0,y)
+assert(bool(moved["changed"]) && near(m.mat4_get(moved["matrix"],0,3),0.5),"actual ray-constrained X move")
+assert(near(m.mat4_get(moved["matrix"],1,3),0.0),"no unwanted Y move")
+def dict back=g.transform_cancel(capture)
+assert(bool(back["changed"]) && equal(back["matrix"],id),"cancel restores baseline")
+assert(g.transform_begin(capture,move_geo,float(c[0]),float(c[1])))
+def dict free_move=g.transform_end(capture,float(c[0])+40.0,float(c[1])-20.0)
+assert(bool(free_move["changed"]) && near(m.mat4_get(free_move["matrix"],0,3),0.5) && near(m.mat4_get(free_move["matrix"],1,3),0.25),"screen plane translation")
+def dict scale_geo=g.transform_geometry(id,vp,rect,2,"world")
+assert(g.transform_begin(capture,scale_geo,x,y))
+def dict axis_scale=g.transform_end(capture,x+float(scale_geo["length"])*80.0,y)
+assert(near(col_length(axis_scale["matrix"],0),2.0) && near(col_length(axis_scale["matrix"],1),1.0),"actual axis scale drag")
+def dict rot_geo=g.transform_geometry(id,vp,rect,1,"world")
+def list ring=rot_geo["paths"][2]["points"]
+def list a=ring[6]
+def list b=ring[18]
+assert(int(g.transform_pick(rot_geo,float(a[0]),float(a[1]))["axis"])==3,"projected Z ring")
+assert(g.transform_begin(capture,rot_geo,float(a[0]),float(a[1]),15.0))
+def dict turn=g.transform_end(capture,float(b[0]),float(b[1]))
+assert(bool(turn["changed"]) && near(m.mat4_get(turn["matrix"],1,0),1.0) && near(m.mat4_get(turn["matrix"],0,0),0.0),"actual 90 degree rotation drag")
+assert(!g.transform_begin(capture,move_geo,0.0,0.0),"outside cannot capture")
+print("TRANSFORM-GIZMO-OK")
+NY
+}

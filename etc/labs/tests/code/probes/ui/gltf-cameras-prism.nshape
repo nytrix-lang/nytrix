@@ -1,0 +1,49 @@
+shape gltf_camera_bookmarks_prism {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf camera renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_message "PRISM-CAMERAS-OK"
+  source ny <<'NY'
+use core
+use core.math
+use core.os.render.viewer.scene.camera as camera
+use core.os.render.viewer.engine.shots as shots
+use core.os.render.viewer.engine.cli as cli
+use core.math.parse.3d.gltf as gltf
+use core.math.parse.3d.gltf.source as source
+use core.os.render.viewer.museum.session as native
+use core.os.render.viewer.engine.assets.museum as route
+def fit = {"fit_scale": 2.0,"fit_tx": 1.0,"fit_ty": -1.0,"fit_tz": 2.0}
+for spec in [route.mannequin,route.servo] {
+   def ready=native.prepare(spec)
+   assert(!ready.contains("error"),"generated rig source")
+   def str file=ready.get("path","")
+   def lab=gltf.load_gltf_file(file)
+   assert(!lab.contains("error"),"generated lab loaded")
+   def authored=shots.catalog(lab)
+   assert(authored.get("views").len==(spec==route.mannequin ? 5 : 7) && authored.get("initial")>=0,"native rig viewpoints")
+   assert(lab.get("gltf").get("skins")[0].get("joints").len==22,"complete mannequin skin")
+   def list views=authored.get("views",[])
+   for view in views {
+   def lens = view.get("camera")
+   def aspect = float(lens.get("aspect_ratio", 1.0))
+   mut pose = camera.gltf_pose(fit, view, aspect)
+   pose["aspect"] = aspect
+   def saved = camera.gltf_frame(fit, pose, view.get("name"))
+   assert(abs(saved.get("lens").get("perspective").get("yfov")-lens.get("yfov"))<1e-6, "preserve authored lens")
+   mut j = 0
+   while j < 16 {
+      assert(abs(saved.get("matrix")[j]-view.get("world_matrix")[j])<1e-5, "world transform round trip")
+      j += 1
+   }
+   }
+   gltf.gltf_free_data(lab)
+   _=source.forget_memory(file)
+}
+print("PRISM-CAMERAS-OK")
+NY
+}

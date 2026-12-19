@@ -9,7 +9,7 @@ shape env_image_generate {
   source ny <<'NY'
 use core
 use core.os (ticks)
-use core.os.ui.render.texture as tex
+use core.os.render.viewer.texture as tex
 ;; The four procedural environments are fixed images: a checksum per kind
 ;; pins the pixels, and the time bound keeps the pixel loop unboxed (it took
 ;; about 120 ms per 256x128 image when every step was a dynamic operation,

@@ -1,0 +1,120 @@
+shape engine_rigid_animation {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 300
+  expect compile_and_run
+  expect_message "RIGID-ANIM-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.parse.3d.gltf as gltf
+use core.os.render.viewer.scene as scene
+
+def data = gltf.parse_gltf_str("{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0,2]}],\"nodes\":[{\"children\":[1]},{\"translation\":[1,2,0]},{\"translation\":[7,0,0]}],\"materials\":[{\"pbrMetallicRoughness\":{}}],\"buffers\":[{\"byteLength\":32,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAgD8AAAAAAAAAAAAAAAAAAIBAAAAAAAAAAAA=\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":8},{\"buffer\":0,\"byteOffset\":8,\"byteLength\":24}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\",\"min\":[0],\"max\":[1]},{\"bufferView\":1,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}],\"animations\":[{\"samplers\":[{\"input\":0,\"output\":1}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}]}]}")
+assert(!data.contains("error"), "animation fixture parsed")
+def count = 928
+mut parts = []
+mut gpu_parts = []
+mut i = 0
+while i < count {
+   def node = i < 20 ? 1 : 2
+   parts = parts.append({"node_idx":node,"mat_idx":0,"tex_id":-1,"vcnt":i+1,"icnt":3,"visible":true})
+   i += 1
+}
+;; Different CPU and GPU order: association is by primitive identity.
+i = count - 1
+while i >= 0 {
+   def any part = parts.get(i)
+   mut rec = list(48)
+   __list_set_len(rec,48)
+   mut j = 0
+   while j < 48 { rec[j] = 0 j += 1 }
+   rec[0] = -1 rec[1] = 1.0 rec[6] = i+1 rec[7] = 3
+   rec[11] = part.get("node_idx") rec[12] = 0xffffffff rec[13] = 0x0000ff00
+   rec[37] = 1 rec[47] = 0
+   gpu_parts = gpu_parts.append(rec)
+   i -= 1
+}
+mut slab = zalloc(count*256)
+assert(slab, "synthetic packed allocation")
+mut test_scene = {"gltf_data":data,"parts":parts,"anim_raw_parts":parts,
+   "gpu_parts":gpu_parts,"gpu_parts_count":count,"gpu_parts_slab":slab,
+   "anim_count":1,"anim_duration":1.0,"rigid_resident":true,
+   "mat_records":[{"base_color_u32":0xffffffff,"material_u32":0x0000ff00}]}
+test_scene = scene.apply_gltf_animation(test_scene,-1,0.25)
+assert(test_scene.get("anim_gpu_rigid_ready"), "rigid GPU association")
+def any first_part = parts.get(0)
+def any first_model = first_part.get("model")
+assert(abs(float(first_model.get(12))-2.0)<0.00001,"animated parent moves child")
+assert(abs(load32_f32(slab+(count-1)*256,112)-2.0)<0.00001,"reverse GPU mapping")
+assert(abs(load32_f32(slab,112)-7.0)<0.00001,"static model preserved")
+def start = ticks()
+i = 0
+while i < 160 {
+   test_scene = scene.apply_gltf_animation(test_scene,-1,float(i+1)/200.0)
+   i += 1
+}
+def elapsed = ticks()-start
+assert(test_scene.get("anim_gpu_rigid_ready"), "resident pose still ready")
+assert(abs(load32_f32(slab+(count-1)*256,112)-4.2)<0.00001,"live frame advanced")
+assert(abs(load32_f32(slab,112)-7.0)<0.00001,"static part remains at authored pose")
+print("RIGID-ANIM-CPU ns/frame=",float(elapsed)/160.0)
+
+;; The scene must retain its CPU draw list even when the GPU path is active.
+assert(is_list(test_scene.get("parts")) && len(test_scene.get("parts")) == count,"draw parts retained")
+def any draw_state = test_scene.get("gpu_draw_state")
+test_scene = scene.apply_gltf_animation(test_scene,-1,0.81)
+assert(__ffi_untag_ptr(draw_state)==__ffi_untag_ptr(test_scene.get("gpu_draw_state")),"draw state reused")
+assert(abs(load32_f32(slab+(count-1)*256,112)-4.24)<0.00001,"another live pose")
+
+;; Material editing replaces the native slab. Its new material words and
+;; animated transforms must survive the next sync.
+test_scene = scene.scene_apply_material_tweak(test_scene,0,[0.25,0.5,0.75,1.0],0.2,0.6)
+slab = test_scene.get("gpu_parts_slab")
+def any mat_rec = test_scene.get("mat_records").get(0)
+def int material = int(mat_rec.get("material_u32"))
+test_scene = scene.apply_gltf_animation(test_scene,-1,0.84)
+assert(test_scene.get("anim_gpu_rigid_ready"),"material edit revalidates mapping")
+assert(load32(slab,140)==material,"material survives next pose")
+assert(abs(load32_f32(slab+(count-1)*256,112)-4.36)<0.00001,"material edit preserves live pose")
+
+;; An in-place structural edit bumps the geometry revision. Duplicate
+;; primitive identities must reject the resident route before any slab
+;; record is committed. Restore the unique identity and resume animation.
+def any changed = parts.get(22)
+changed["vcnt"] = 22
+test_scene["geometry_revision"] = int(test_scene.get("geometry_revision",0))+1
+test_scene = scene.apply_gltf_animation(test_scene,-1,0.85)
+assert(!test_scene.get("anim_gpu_rigid_ready"),"duplicate primitive rejected")
+assert(abs(load32_f32(slab+(count-1)*256,112)-4.36)<0.00001,"failed rematch leaves slab untouched")
+changed["vcnt"] = 23
+test_scene["geometry_revision"] = int(test_scene.get("geometry_revision",0))+1
+test_scene = scene.apply_gltf_animation(test_scene,-1,0.86)
+assert(test_scene.get("anim_gpu_rigid_ready"),"unique mapping recovers")
+assert(abs(load32_f32(slab+(count-1)*256,112)-4.44)<0.00001,"animation resumes")
+
+;; Edit a static node after the cache is warm: it must be refreshed even
+;; though the clip only animates node 0 and its child.
+def edits = dict(1)
+edits[2] = {"x":3.0}
+test_scene["physics_edits"] = edits
+test_scene = scene.apply_gltf_animation(test_scene,-1,0.87)
+assert(test_scene.get("anim_gpu_rigid_ready"),"edit keeps resident geometry")
+assert(abs(load32_f32(slab,112)-10.0)<0.00001,"static node edit reaches packed record")
+test_scene["physics_edits"] = {}
+test_scene = scene.apply_gltf_animation(test_scene,-1,0.88)
+assert(abs(load32_f32(slab,112)-7.0)<0.00001,"clearing edit restores rest pose")
+
+for part in parts {
+   def material_slab = part.get("material_slab",0)
+   if material_slab { free(material_slab) }
+}
+free(slab)
+gltf.gltf_free_data(data)
+print("RIGID-ANIM-OK")
+NY
+}

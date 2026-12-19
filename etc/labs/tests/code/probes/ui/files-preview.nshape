@@ -11,7 +11,7 @@ use core
 use core.str as str
 use core.os (msleep, ticks)
 use core.os.ui.font.freetype as ft
-use core.os.ui.render.viewer.files.preview as preview
+use core.os.render.viewer.files.preview as preview
 fn result(dict state) dict {
    def deadline = ticks() + 15000000000
    while ticks() < deadline {
@@ -56,7 +56,7 @@ def binary = result(state)
 assert(binary.get("kind") == "Hex" && binary.get("lines").len == 256 && binary.get("limited"), "bounded hex")
 preview.request(state, "etc/assets/images/prototype/prototype_grid_dark_large.png")
 preview.cancel(state)
-preview.request(state, "etc/labs/manager.ny")
+preview.request(state, "etc/labs/editor.ny")
 def source = result(state)
 assert(source.get("kind") == "Text" && source.get("lines")[0] == "#!/usr/bin/env ny", "latest request wins")
 assert(source.get("runs").len == source.get("lines").len, "highlight source")
@@ -73,6 +73,23 @@ for row in source.get("runs") {
    index += 1
 }
 assert(colored, "tokens use theme colors")
+preview.request(state, "etc/labs/tests/code/probes/ui/fixtures/preview-utf8.md")
+def unicode = result(state)
+def list unicode_lines = unicode.get("lines", [])
+def list unicode_runs = unicode.get("runs", [])
+assert(unicode.get("kind") == "Text" && unicode_lines.len == unicode_runs.len, "UTF-8 highlighted text")
+assert(unicode_lines[0] == "# Café 日本語", "UTF-8 source survives decoding")
+mut line_index = 0
+for row in unicode_runs {
+   mut fragments = []
+   for run in row {
+      def str fragment = run[0]
+      assert(fragment.len > 0 && str.utf8_valid(fragment), "individual render run is valid UTF-8")
+      fragments = fragments.append(fragment)
+   }
+   assert(str.join(fragments, "") == unicode_lines[line_index], "highlighting preserves every source byte")
+   line_index += 1
+}
 preview.request(state, "etc/labs/does-not-exist")
 assert(result(state).contains("error"), "unreadable file")
 preview.close(state)

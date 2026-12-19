@@ -1,0 +1,144 @@
+shape wayland_cursor_restore {
+  family "probe-suite"
+  generator "regression"
+  features [ny ui wayland cursor pointer lock confinement]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3"
+  expect compile_and_run
+  expect_stdout "WAYLAND-CURSOR-RESTORE-OK"
+  source ny <<'NY'
+use core
+use core.os (msleep,file_write)
+use core.common as common
+use core.os.render.window.platform.linux.wayland as wl
+use core.os.render.window.platform.api as api
+use core.os.render.window.consts as event
+use core.os.render.window.event as ui_event
+use core.os.subprocess (run_capture)
+#linux {
+   #link "libwayland-client.so"
+   extern "wayland-client" {
+      fn attach(ptr p,i32 op,ptr iface,u32 ver,u32 flags,ptr buffer,i32 x,i32 y) ptr as "wl_proxy_marshal_flags"
+      fn commit(ptr p,i32 op,ptr iface,u32 ver,u32 flags) ptr as "wl_proxy_marshal_flags"
+      fn damage(ptr p,i32 op,ptr iface,u32 ver,u32 flags,i32 x,i32 y,i32 w,i32 h) ptr as "wl_proxy_marshal_flags"
+   }
+}
+fn settle(any w,int steps,int expected=0) any {
+   def live_display=w.get("globals",0).get("handle",0)
+   def live_surface=w.get("handle",0)
+   assert(live_display && live_surface,"live display and surface")
+   mut saw=false
+   for i in range(steps) {
+      wl.roundtrip(live_display) wl.dispatch_pending(live_display)
+      def result=wl.poll_window_events(w)
+      w=result[0]
+      def list events=result[1]
+      for e in events { if ui_event.event_type(e)==expected { saw=true } }
+      wl.surface_buffer_ready(w,160,100)
+      commit(live_surface,6,0,wl.get_proxy_version(live_surface),0)
+      msleep(30)
+   }
+   assert(expected==0 || saw,"expected real pointer enter/leave event")
+   w
+}
+fn cmd(str c) {
+   def r=run_capture(["swaymsg",c],[],nil,false)
+   print("SWAY-COMMAND",c,r.get("stdout",""))
+   assert(int(r.get("code",1))==0,"sway command "+c+" "+to_str(r))
+}
+fn probe(str ack) {
+assert(wl.available(),"wayland available")
+def display=wl.connect_display()
+assert(display,"connect private display")
+def globals=wl.bootstrap_globals(display)
+assert(globals,"globals")
+wl.set_globals(globals)
+mut win=wl.create_basic_window(globals,"cursor-restore-probe",160,100)
+assert(win,"window")
+def p=zalloc(160*100*4)
+memset(p,255,160*100*4)
+def image=wl.create_cursor({"width":160,"height":100,"pixels_ptr":p},0,0)
+win=wl.set_cursor(win,image)
+assert(image.get("wl_buffer",0),"native SHM window buffer")
+win=wl.set_cursor(win,0)
+assert(wl.surface_buffer_ready(win,160,100),"ack configure")
+def surface=win.get("handle",0)
+attach(surface,1,0,wl.get_proxy_version(surface),0,image.get("wl_buffer"),0,0)
+damage(surface,2,0,wl.get_proxy_version(surface),0,0,0,160,100)
+commit(surface,6,0,wl.get_proxy_version(surface),0)
+wl.roundtrip(display)
+print("WINDOW-READY")
+cmd("[title=\"cursor-restore-probe\"] floating enable, resize set width 160 height 100, move position 100 100")
+win=settle(win,10)
+file_write(ack+"/ready","1")
+win=settle(win,30,event.EVENT_MOUSE_ENTER)
+print("STEP-HIDDEN")
+win=wl.set_input_mode(win,api.CURSOR,api.CURSOR_HIDDEN)
+win=settle(win,5)
+assert(wl.get_input_mode(win,api.CURSOR)==api.CURSOR_HIDDEN,"hidden state retained across polling")
+print("STEP-NORMAL")
+win=wl.set_input_mode(win,api.CURSOR,api.CURSOR_NORMAL)
+win=settle(win,5)
+assert(wl.get_input_mode(win,api.CURSOR)==api.CURSOR_NORMAL,"normal mode retained")
+print("STEP-DISABLED")
+win=wl.set_input_mode(win,api.CURSOR,api.CURSOR_DISABLED)
+win=settle(win,5)
+assert(wl.get_input_mode(win,api.CURSOR)==api.CURSOR_DISABLED,"disabled mode retained")
+print("STEP-CAPTURED")
+win=wl.set_input_mode(win,api.CURSOR,api.CURSOR_CAPTURED)
+win=settle(win,5)
+assert(wl.get_input_mode(win,api.CURSOR)==api.CURSOR_CAPTURED,"captured mode retained")
+print("STEP-NORMAL-2")
+win=wl.set_input_mode(win,api.CURSOR,api.CURSOR_NORMAL)
+win=settle(win,5)
+print("STEP-CUSTOM")
+def shape=wl.create_cursor({"width":2,"height":2,"pixels":[255,0,0,255,255,0,0,255,255,0,0,255,255,0,0,255]},1,1)
+win=wl.set_cursor(win,shape)
+win=settle(win,5)
+print("STEP-CLEAR")
+win=wl.set_cursor(win,0)
+win=settle(win,5)
+print("STEP-LEAVE")
+file_write(ack+"/leave","1")
+win=settle(win,20,event.EVENT_MOUSE_LEAVE)
+print("STEP-SHAPE-OFFSURFACE")
+win=wl.set_cursor(win,shape)
+win=settle(win,5)
+print("STEP-ENTER")
+file_write(ack+"/enter","1")
+win=settle(win,20,event.EVENT_MOUSE_ENTER)
+print("STEP-RESET")
+win=wl.set_cursor(win,0)
+win=settle(win,5)
+print("STEP-HIDDEN-2")
+win=wl.set_input_mode(win,api.CURSOR,api.CURSOR_HIDDEN)
+win=settle(win,5)
+print("STEP-SHAPE-HIDDEN")
+win=wl.set_cursor(win,shape)
+win=settle(win,5)
+print("STEP-NORMAL-3")
+win=wl.set_input_mode(win,api.CURSOR,api.CURSOR_NORMAL)
+win=settle(win,5)
+print("STEP-NORMAL-REPEAT")
+win=wl.set_input_mode(win,api.CURSOR,api.CURSOR_NORMAL)
+win=settle(win,5)
+print("STEP-FINAL-RESET")
+win=wl.set_cursor(win,0)
+win=settle(win,5)
+file_write(ack+"/done","1")
+wl.destroy_basic_window(win)
+wl.roundtrip(display)
+wl.destroy_cursor(shape)
+wl.destroy_cursor(image)
+free(p)
+wl.destroy_globals(globals)
+wl.disconnect_display(display)
+print("WAYLAND-CURSOR-RESTORE-OK")
+}
+
+def ack=common.env_trim("NY_CURSOR_ACK")
+if ack.len==0 || common.env_trim("NY_TEST_PRIVATE_SWAY_OUTPUTS")!="1" {
+   print("WAYLAND-CURSOR-RESTORE-OK skipped (requires isolated virtual seat)")
+} else { probe(ack) }
+NY
+}

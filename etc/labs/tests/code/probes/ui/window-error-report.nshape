@@ -8,7 +8,7 @@ shape window_error_report {
   expect_message "WINDOW-ERROR-REPORT-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render as gfx
+use core.os.render as gfx
 ;; window_error() is how a program learns that the window it asked for did
 ;; not appear. A surface that was requested and delivered leaves it empty.
 ;; The failing side needs a session without a display and is checked on the

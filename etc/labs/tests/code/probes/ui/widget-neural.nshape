@@ -1,0 +1,153 @@
+shape widget_neural {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "WIDGET-NEURAL-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.toolkit.neural as neural
+use core.os.render.window.consts as key
+
+fn near(f64 a,f64 b) bool { abs(a-b)<0.000001 }
+
+fn tensor(str id,list shape,list values) dict {
+   {"id":id,"dtype":"float32","shape":shape,"values":values}
+}
+
+fn node(str id,list ins,list outs) dict {
+   {"id":id,"op":"Test","inputs":ins,"outputs":outs}
+}
+
+fn sidecar(str header,list values) bytes {
+   def bytes b=bytes(header.len+values.len*4)
+   for i in range(header.len) { store8(b,load8(header,i),i) }
+   for i in range(values.len) { store32_f32(b,float(values[i]),header.len+i*4) }
+   b
+}
+
+assert(neural.shape_count([])==1 && neural.shape_count([2,3,4])==24,"scalar and multidimensional counts")
+assert(neural.shape_count([0])==0 && neural.shape_count([-1,8])==0 && neural.shape_count([8192,2])==0,"invalid and oversized dimensions")
+assert(neural.shape_count([1,1,1,1,1,1,1])==0 && neural.shape_count([1.5])==0,"rank and integral dimension validation")
+def d=neural.demo()
+assert(d.get("ok",false) && d["nodes"].len==4 && d["links"].len==3 && d["elements"]==70 && d["loaded"]==8,"real MLP graph")
+def list logits=d["tensors"][7]["values"]
+assert(near(float(logits[0]),0.822) && near(float(logits[1]),-0.4) && near(float(logits[2]),0.738),"independent expected MLP logits")
+def list hidden=d["tensors"][3]["values"]
+def list activated=d["tensors"][4]["values"]
+assert(float(hidden[1])<0.0 && float(activated[1])==0.0 && near(float(hidden[0]),float(activated[0])),"ReLU activation")
+def dict weights=d["tensors"][1]
+def dict hit=neural.tensor_cell(weights,0,2,2)
+assert(hit["coordinates"]==[2,2] && int(hit["index"])==10 && near(float(hit["value"]),0.9),"exact heatmap source cell")
+assert(neural.tensor_cell(weights,1,0,0).len==0 && neural.tensor_cell(weights,0,-1,0).len==0,"invalid cell rejected")
+def graph={"name":"Test","nodes":[node("tail",["a"],["b"]),node("head",[],["a"])],
+   "tensors":[tensor("a",[2,2,2],[0.0,1.0,2.0,3.0,4.0,5.0,6.0,7.0]),{"id":"b","dtype":"float64","shape":[2]}]}
+def prepared=neural.prepare(graph)
+assert(prepared["ok"] && prepared["loaded"]==1 && prepared["nodes"][0]["depth"]==1 && prepared["nodes"][1]["depth"]==0,"out-of-order graph with metadata")
+def h3=neural.tensor_cell(prepared["tensors"][0],1,1,0)
+assert(h3["coordinates"]==[1,1,0] && float(h3["value"])==6.0 && int(h3["index"])==6,"rank-three slice mapping")
+assert(neural.tensor_cell(prepared["tensors"][1],0,0,0).len==0,"no invented value for metadata-only tensor")
+graph["tensors"][0]["values"][6]=99.0
+assert(float(neural.tensor_cell(prepared["tensors"][0],1,1,0)["value"])==6.0,"snapshot is independent")
+assert(!neural.valid({"nodes":[node("bad",["missing"],["a"])],"tensors":[tensor("a",[1],[1.0])]}),"unknown tensor")
+assert(!neural.valid({"nodes":[node("bad",["a"],["b"]),node("cycle",["b"],["a"])],"tensors":[tensor("a",[1],[1.0]),tensor("b",[1],[1.0])]}),"cycles rejected")
+assert(!neural.valid({"nodes":[node("one",[],["a"]),node("two",[],["a"])],"tensors":[tensor("a",[1],[1.0])]}),"duplicate producer")
+assert(!neural.valid({"nodes":[node("bad",[],["a"])],"tensors":[tensor("a",[2],[1.0])]}),"shape and values mismatch")
+assert(!neural.valid({"nodes":[node("bad",[],["a"])],"tensors":[{"id":"a","dtype":"uint8","shape":[1],"values":[256]}]}),"integer dtype range")
+assert(!neural.valid({"nodes":[node("bad",[],["a"])],"tensors":[tensor("a",[1],["wrong"])]}),"nonnumeric tensor rejected")
+def raw=sidecar("4\n2,2\n",[1.25,-2.5,0.0,3.0])
+def decoded=neural.decode_weights("w",raw)
+assert(decoded["ok"] && decoded["shape"]==[2,2] && near(float(decoded["values"][1]),-2.5),"exact sidecar decoded")
+assert(!neural.decode_weights("w",sidecar("8\n2,2\n",[1.0,2.0,3.0,4.0]))["ok"],"unsupported byte width")
+assert(!neural.decode_weights("w",sidecar("4\n2,2\n",[1.0,2.0,3.0]))["ok"],"truncated sidecar")
+assert(!neural.decode_weights("w",sidecar("4\n2,2\n",[1.0,2.0,3.0,4.0,5.0]))["ok"],"trailing sidecar bytes")
+assert(!neural.decode_weights("w",sidecar("4\n8192,8192\n",[]))["ok"],"oversized sidecar shape")
+def source={"layers":[{"name":"in","type":"input","output_names":["x"],"input_tensor":"input.bin"},
+   {"name":"dense","type":"LinearFunction","source":"x","output_names":["y"],"kernel_weights_file":"weights.bin","output_tensor":"out.bin"},
+   {"name":"relu","type":"ReLU","source":"y","output_names":["z"],"output_tensor":"relu.bin"}]}
+def blobs={"input.bin":sidecar("4\n2\n",[1.0,2.0]),"weights.bin":raw,
+   "out.bin":sidecar("4\n2\n",[-3.75,6.0]),"relu.bin":sidecar("4\n2\n",[0.0,6.0])}
+def imported=neural.from_nnview(source,blobs)
+assert(imported["ok"] && imported["links"].len==2 && imported["loaded"]==4,"actual Chainer-TRT sidecar graph")
+def list imported_tensors=imported["tensors"]
+def dict imported_weight=imported_tensors[1]
+def list imported_values=imported_weight["values"]
+assert(near(float(imported_values[1]),-2.5),"import preserves weight data")
+assert(!neural.from_nnview(source,{})["ok"],"no implicit file reads")
+source["layers"][2]["type"]="Unsupported"
+assert(!neural.from_nnview(source,blobs)["ok"],"unsupported layer rejected")
+
+mut dict state={}
+mut dict more={}
+mut int page=0
+mut f64 width=880.0
+def options={"titlebar":false,"pinned":true,"movable":false,"resizable":false,"scrollable":false}
+fn frame() {
+   gui.prepare_input(0,900.0,780.0)
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"begin frame")
+   gfx.set_ortho_2d(0.0,900.0,780.0,0.0)
+   gui.begin_frame(0,0,900.0,780.0)
+   if gui.begin_window("inspect","",0.0,0.0,width,760.0,options) {
+      if page==0 { neural.draw_demo(state) }
+      else { _=neural.draw("more",more,prepared,420.0) }
+   }
+   gui.end_window() gui.end_frame()
+   assert(gfx.end_frame(),"present frame")
+}
+fn action(str id) {
+   assert(gui.accessibility_action("inspect::"+id,"activate"),"accessible "+id)
+   frame()
+}
+fn move(f64 x,f64 y) { _=gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y}) }
+fn press(f64 x,f64 y) { move(x,y) _=gui.feed_event(key.EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":x,"y":y}) frame() }
+fn release(f64 x,f64 y) { move(x,y) _=gui.feed_event(key.EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":x,"y":y}) frame() }
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(900,780,"Neural inspection"),"mock host")
+gui.reset_state() gui.set_enabled(true) gui.set_headless_input(true) gui.set_dense(true)
+frame() frame()
+assert(state["node"]==1 && state["tensor"]==1,"demo initially shows hidden weights")
+def list rect=state["heatRect"]
+move(float(rect[0])+float(rect[2])*0.625,float(rect[1])+float(rect[3])*2.5/6.0)
+frame()
+assert(state["hover"]["coordinates"]==[2,2] && near(float(state["hover"]["value"]),0.9),"hover actual tensor data")
+def f64 zoom=float(state["zoom"])
+def list initial=clone(state["pan"])
+action("neural/zoomIn")
+assert(float(state["zoom"])>zoom,"accessible zoom")
+action("neural/panLeft")
+def list shifted=clone(state["pan"])
+action("neural/fit")
+assert(near(float(state["zoom"]),zoom) && state["pan"]==initial && shifted!=initial,"accessible pan and fit")
+def list graph_rect=state["graphRect"]
+def f64 gx=float(graph_rect[0])+10.0,gy=float(graph_rect[1])+10.0
+press(gx,gy)
+move(gx+40.0,gy+20.0) frame()
+release(gx+40.0,gy+20.0)
+assert(state["pan"]!=initial,"empty canvas pointer pan")
+action("neural/fit")
+def list output_rect=state["nodeRects"][3]
+def f64 nx=float(output_rect[0])+float(output_rect[2])*0.5,ny=float(output_rect[1])+float(output_rect[3])*0.5
+press(nx,ny) release(nx,ny)
+assert(state["node"]==3 && state["tensor"]==7,"pointer selects actual node and output")
+action("neural/node/relu")
+assert(state["node"]==2 && state["tensor"]==4,"accessible node selection")
+width=390.0 frame()
+assert(float(state["graphRect"][2])<390.0,"compact fit")
+page=1 gui.clear_focus() frame() frame()
+assert(more["tensor"]==1 && more["heatRect"].len==0,"metadata-only UI")
+action("more/node/head")
+assert(more["tensor"]==0 && more["plane"]==0,"3-D tensor selected")
+action("more/sliceNext")
+assert(more["plane"]==1,"slice navigation")
+def list hr=more["heatRect"]
+move(float(hr[0])+float(hr[2])*0.25,float(hr[1])+float(hr[3])*0.75) frame()
+assert(more["hover"]["coordinates"]==[1,1,0] && near(float(more["hover"]["value"]),6.0),"slice hover actual value")
+gfx.shutdown()
+print("WIDGET-NEURAL-OK")
+NY
+}

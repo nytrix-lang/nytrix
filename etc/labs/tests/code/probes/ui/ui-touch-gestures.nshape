@@ -8,7 +8,7 @@ shape ui-touch-gestures {
   timeout 20
   expect_stdout "UI-TOUCH-GESTURES-OK"
   source ny <<'NY'
-use core.os.ui.window.input.gestures as gestures
+use core.os.render.window.input.gestures as gestures
 
 mut tracker = gestures.new_tracker(8.0)
 tracker = gestures.feed(tracker, "tap", "down", 20.0, 30.0).get(0)

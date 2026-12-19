@@ -8,11 +8,11 @@ shape module_mat4_mul_into_clone {
   expect_message "MODULE_MAT4_MUL_INTO_CLONE_OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.matrix
+use core.os.render.viewer.geometry.matrix
 module mm(
    build,
 ){
-   use core.os.ui.render.matrix
+   use core.os.render.viewer.geometry.matrix
    fn build() list {
       def a = mat4_translate(1.0, 2.0, 3.0)
       def b = mat4_scale(2.0, 2.0, 2.0)

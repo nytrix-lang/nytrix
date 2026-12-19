@@ -15,8 +15,8 @@ shape test_input_gamepad {
 ;; round-trip window-module host-returned values into a further host call, so the
 ;; report host owns the read-and-mapping step (same split the touch self-test
 ;; uses to expose observed state).
-use core.os.ui.render as gfx
-use core.os.ui.window as window
+use core.os.render as gfx
+use core.os.render.window as window
 
 def win = gfx.init_window(320, 180, "Nytrix browser gamepad", 0, true, false, 1)
 mut n = 0
@@ -42,10 +42,10 @@ shape test_input_pointer {
   source ny <<'NY'
 ;; Keywords: browser input mouse pointer portability fixture
 ;; Browser mouse position and button state must use the public input facade.
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
-use core.os.ui.window.input as input
-use core.os.ui.window as window
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.window.input as input
+use core.os.render.window as window
 
 def win = gfx.init_window(320, 180, "Nytrix browser input", 0, true, false, 1)
 def pos = input.mouse_pos()
@@ -71,9 +71,9 @@ shape test_input_touch {
 ;; self-test (loaded with #touch-selftest) synthesizes a TouchEvent sequence;
 ;; this fixture loops, reads touch state through the public facade, and echoes
 ;; it back via test_report_touch so the harness can confirm delivery.
-use core.os.ui.render as gfx
-use core.os.ui.window.input as input
-use core.os.ui.window as window
+use core.os.render as gfx
+use core.os.render.window.input as input
+use core.os.render.window as window
 
 def win = gfx.init_window(320, 180, "Nytrix browser touch", 0, true, false, 1)
 while !gfx.window_should_close() {

@@ -13,9 +13,9 @@ use core.os (file_read, file_write, file_remove, file_exists, ticks, msleep)
 use core.os.fs as fs
 use core.os.atomic as atom
 use core.os.subprocess (run_capture)
-use core.os.ui.render.viewer.files.changes as edits
-use core.os.ui.render.viewer.files.ops as ops
-use core.os.ui.render.viewer.files.desktop as desktop
+use core.os.render.viewer.files.ops.changes as edits
+use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.files.desktop as desktop
 assert(edits.compact_name("café-abcdef-001.txt", 11) == "café-…1.txt", "UTF-8 head and extension")
 assert(edits.compact_name("a😀é", 3) == "a😀é", "already fits")
 assert(edits.compact_name("αβγ", 1) == "…", "single column")
@@ -44,6 +44,11 @@ fn exercise() {
    def opts = {"mode":3,"replacement":"photo-\\1"}
    assert(edits.names(rows, "(", {}, opts).get("error") != "", "incomplete regex")
    assert(edits.names(rows, "^(ca)f", {}, opts).get("pairs")[0][1] == "photo-caé.txt", "regex capture")
+   assert(edits.names(rows,"{nn}{ext}",{},{"start":10,"step":5}).get("pairs")[1][1]=="15.txt","custom sequence")
+   assert(edits.names(rows,"fé",{},{"mode":4,"replacement":"FE"}).get("pairs")[0][1]=="caFE.txt","literal replace")
+   assert(edits.names(rows,"",{},{"mode":5,"offset":1,"removeCount":2}).get("pairs")[0][1]=="cé.txt","UTF-8 remove range")
+   assert(edits.names(rows,"md",{},{"mode":6}).get("pairs")[0][1]=="café.md","change extension")
+   assert(edits.pattern("{date}-{n}{ext}","a.txt",false,2,"2025-03-01")=="2025-03-01-2.txt","date token")
    def pairs = edits.names(rows, "Report-{nn}{ext}", {}).get("pairs")
    def a = dir + "/Report-01.txt"
    def b = dir + "/Report-02.txt"

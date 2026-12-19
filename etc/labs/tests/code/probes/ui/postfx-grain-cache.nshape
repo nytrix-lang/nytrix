@@ -1,0 +1,145 @@
+shape postfx_grain_cache {
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "POSTFX-GRAIN-CACHE-OK"
+  source ny <<'NY'
+use core
+use core.math (min, max, floor)
+use core.mem (memcmp)
+use core.os.render as gfx
+use core.os.render.viewer.effects.postfx as fx
+use core.os.render.viewer.shared as shared
+
+;; The original immediate-mode grain loop, independent of the cache.
+;; Initialize every vertex exactly as the old shared effect stream did.
+fn legacy_vertex(ptr buf, int i, f64 x, f64 y, int c) {
+   shared.store_vertex64_typed(buf,i,0.0,0.0,0.0,0.0,0.0,0,0)
+   def ptr at=buf+i*shared.VERTEX_STRIDE
+   store32_f32(at,x,shared.OFF_X)
+   store32_f32(at,y,shared.OFF_Y)
+   store32(at,c,shared.OFF_C)
+}
+
+fn legacy_grain(f64 w, f64 h, f64 t, f64 amount) int {
+   def f64 a=max(0.0,min(1.0,amount))
+   if a<=0.0 { return 0 }
+   gfx.set_blend_mode(0)
+   def f64 cell=3.0
+   def int cols=int(w/cell)+1
+   def int rows=int(h/cell)+1
+   def int n=min(cols*rows/6,24000)
+   if n<=0 { return 0 }
+   def ptr buf=malloc(n*6*shared.VERTEX_STRIDE)
+   assert(buf,"allocate reference")
+   defer { free(buf) }
+   mut int seed=(int(floor(t*24.0))*2654435761+12345)&0x7fffffff
+   def int light=gfx.color_pack(1.0,1.0,1.0,a)
+   def int dark=gfx.color_pack(0.0,0.0,0.0,a*1.4)
+   mut int i=0
+   while i<n {
+      seed=(seed*1103515245+12345)&0x7fffffff
+      def int cx=(seed>>4)%cols
+      seed=(seed*1103515245+12345)&0x7fffffff
+      def int cy=(seed>>4)%rows
+      def f64 x=float(cx)*cell
+      def f64 y=float(cy)*cell
+      def int c=(seed&1024)!=0 ? light : dark
+      legacy_vertex(buf,i*6,x,y,c)
+      legacy_vertex(buf,i*6+1,x+cell*0.67,y,c)
+      legacy_vertex(buf,i*6+2,x+cell*0.67,y+cell*0.67,c)
+      legacy_vertex(buf,i*6+3,x,y,c)
+      legacy_vertex(buf,i*6+4,x+cell*0.67,y+cell*0.67,c)
+      legacy_vertex(buf,i*6+5,x,y+cell*0.67,c)
+      i+=1
+   }
+   assert(gfx.draw_vertices(buf,n*6,-1),"reference draw")
+   1
+}
+
+def int W=180
+def int H=144
+gfx.set_backend_type(gfx.BACKEND_MOCK)
+assert(gfx.init_window(W,H,"grain cache parity",0,false,false,1),"mock window")
+assert(gfx.get_active_backend()==gfx.BACKEND_MOCK,"CPU mock only")
+
+fn frame(bool legacy, f64 w, f64 h, f64 t, f64 a, int mask, list bg) dict {
+   assert(gfx.begin_frame_clear(bg),"fresh frame")
+   gfx.set_ortho_2d(0.0,w,h,0.0)
+   fx.set_amount("grain",a)
+   mut int passes=0
+   if legacy {
+      fx.set_mask(mask&15)
+      passes+=fx.apply(w,h,t)
+      if (mask&16)!=0 { passes+=legacy_grain(w,h,t,a) }
+      fx.set_mask(mask&224)
+      passes+=fx.apply(w,h,t)
+   } else {
+      fx.set_mask(mask)
+      passes=fx.apply(w,h,t)
+      assert(passes==fx.last_passes(),"reported pass count")
+   }
+   assert(gfx.blend_mode()==0,"UI blend restored")
+   def fb=gfx.read_framebuffer()
+   assert(is_dict(fb) && int(fb.get("width",0))==W && int(fb.get("height",0))==H,"mock framebuffer")
+   assert(gfx.end_frame(),"finish fresh frame")
+   {"pixels":fb.get("data",0),"passes":passes}
+}
+
+@effects(all)
+fn check_frame(f64 w, f64 h, f64 t, f64 a, int mask, list bg) ptr {
+   def expected=frame(true,w,h,t,a,mask,bg)
+   def actual=frame(false,w,h,t,a,mask,bg)
+   def ptr ref=__ffi_untag_ptr(expected.get("pixels",0))
+   def ptr got=__ffi_untag_ptr(actual.get("pixels",0))
+   assert(ref && got,"owned pixels")
+   defer { free(ref) }
+   assert(int(expected.get("passes",-1))==int(actual.get("passes",-2)),"exact pass count")
+   assert(memcmp(ref,got,W*H*4)==0,"all RGBA pixels identical")
+   got
+}
+
+def bg=[0.2,0.5,0.8,1.0]
+def other=[0.8,0.3,0.1,1.0]
+def ptr first=check_frame(180.0,144.0,0.125,0.25,16,bg)
+def ptr same=check_frame(180.0,144.0,0.130,0.25,16,bg)
+assert(memcmp(first,same,W*H*4)==0,"same seed bucket")
+free(same)
+def ptr plain=check_frame(180.0,144.0,0.130,0.25,0,bg)
+assert(memcmp(first,plain,W*H*4)!=0,"grain has visible pixels")
+free(plain)
+def ptr fresh=check_frame(180.0,144.0,0.135,0.25,16,other)
+assert(memcmp(first,fresh,W*H*4)!=0,"same key draws over new background")
+free(fresh)
+def ptr changed=check_frame(180.0,144.0,0.170,0.25,16,bg)
+assert(memcmp(first,changed,W*H*4)!=0,"new seed changes grain")
+free(changed)
+free(first)
+;; Both extent words matter, even when the quad count is unchanged.
+free(check_frame(144.0,180.0,0.170,0.25,16,bg))
+free(check_frame(144.5,180.5,0.170,0.25,16,other))
+;; Changing amount invalidates packed color, including alpha saturation.
+free(check_frame(144.5,180.5,0.170,0.75,16,bg))
+free(check_frame(144.5,180.5,0.170,1.5,16,bg))
+free(check_frame(144.5,180.5,0.170,1.0,16,other))
+free(check_frame(144.5,180.5,0.170,0.0001,16,bg))
+free(check_frame(144.5,180.5,0.170,0.0,16,bg))
+free(check_frame(0.25,0.25,0.170,0.25,16,bg))
+;; Interleave the other seven effects. They use a separate vertex stream
+;; and cannot overwrite a cached grain field.
+fx.set_amount("invert",0.75)
+free(check_frame(180.0,144.0,-0.05,0.25,255,bg))
+free(check_frame(180.0,144.0,-0.05,0.25,255,other))
+free(check_frame(180.0,144.0,-0.05,0.25,16,bg))
+;; Grow then shrink the grid, revisit the original seed and colors.
+free(check_frame(270.0,215.0,1000.0,0.38,16,bg))
+free(check_frame(48.0,39.0,0.125,0.25,16,bg))
+free(check_frame(180.0,144.0,0.125,0.25,16,bg))
+fx.disable_all()
+gfx.close_window()
+print("POSTFX-GRAIN-CACHE-OK")
+NY
+}

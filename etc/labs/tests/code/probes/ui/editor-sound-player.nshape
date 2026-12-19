@@ -1,0 +1,111 @@
+shape editor_sound_player {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags "--native-only -O0"
+  expect compile_and_run
+  expect_message "EDITOR-SOUND-PLAYER-OK"
+  source ny <<'NY'
+use core
+use core.os (env,file_read,file_write,file_remove,ticks,msleep)
+use core.os.fs as fs
+use core.os.subprocess (run_capture)
+use core.os.sound.source as source
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.editor.player as player
+use core.str as str
+
+fn settle(dict s) {
+   def deadline=ticks()+20000000000
+   while player.busy(s) {
+      assert(ticks()<deadline,"player worker timeout")
+      player.prepare(s)
+      msleep(1)
+   }
+}
+
+fn frame(dict s,f64 w=1000.0,f64 h=660.0) {
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   player.draw(s,0.0,0.0,w,h)
+   gui.end_frame()
+}
+
+fn exercise() {
+   def dir=str.strip(run_capture("mktemp",["-d"],nil,false).get("stdout",""))
+   assert(dir.len>1 && fs.is_dir(dir),"private fixture folder")
+   def long=dir+"/long.WAV",short=dir+"/short.wav",other=dir+"/ignored.txt",sub=dir+"/folder"
+   assert(is_ok(fs.make_dir(sub)) && is_ok(file_write(other,"not audio")),"browser fixtures")
+   def frames=8000*16
+   def ptr pcm=malloc(frames*4)
+   assert(!!pcm,"PCM allocation")
+   memset(pcm,0,frames*4)
+   store16(pcm,32768,2)
+   store16(pcm,16384,119999*4)
+   assert(source.write_wav(source.make_memory_source(pcm,frames*4,2,8000,16),long),"long PCM file")
+   assert(source.write_wav(source.make_memory_source(pcm,800*4,2,8000,16),short),"short PCM file")
+   free(pcm)
+   def s=player.create(dir)
+   defer {
+      player.close(s)
+      _=file_remove(long) _=file_remove(short) _=file_remove(other)
+      _=fs.remove_dir(sub) _=fs.remove_dir(dir)
+   }
+   assert(player.open(s,short) && player.open(s,long),"replace pending selection")
+   assert(!player.open(s,other),"reject non-audio filename")
+   settle(s)
+   assert(s["rows"].len==3 && s["rows"][0][2],"folder and two audio assets")
+   assert(s["file"]==long && s["error"]=="","latest sound wins")
+   def item=s["item"]
+   assert(item["frames"]==frames && item["wave_frames"]==120000 && item["rate"]==8000 && item["channels"]==2,
+      "full duration distinct from bounded waveform")
+   def peaks=item["peaks"]
+   assert(peaks.len==240 && peaks[0]==1.0 && peaks[239]==0.5 && peaks[1]==0.0,"both channels and final waveform frame")
+   frame(s)
+   assert(gui.accessibility_action("editor_player_browser::filter","set_value","short"),"filter control")
+   frame(s)
+   assert(s["filtered"].len==1 && s["filtered"][0][1]==short,"filter matches basename")
+   assert(gui.accessibility_action("editor_player_detail::position","set_value",15.5),"seek control")
+   frame(s)
+   assert(s["cursor"]==124000 && s["cursor"]>item["wave_frames"],"seek beyond analyzed waveform")
+   if env("NY_EDITOR_PLAYER_NULL_TEST")=="1" {
+      ;; Opt-in only: normal regression runs must never touch a real device.
+      assert(env("NY_AUDIO_BACKEND")=="alsa" && env("NY_AUDIO_ALSA_DEVICE")=="null","force isolated ALSA")
+      def config=file_read(env("ALSA_CONFIG_PATH"))
+      assert(is_ok(config) && unwrap(config)=="pcm.!null { type null }\npcm.!default { type null }\n","null-only ALSA configuration")
+      assert(gui.accessibility_action("editor_player_detail::play","activate"),"play from beyond preview")
+      frame(s)
+      assert(player.busy(s),"actual output worker started")
+      settle(s)
+      assert(s["error"]=="" && s["cursor"]==frames,"null playback reaches actual end of track")
+      print("EDITOR-SOUND-PLAYER-NULL-OK")
+      frame(s)
+   }
+   assert(gui.accessibility_action("editor_player_detail::rewind","activate"),"rewind control")
+   frame(s)
+   assert(s["cursor"]==0,"rewind")
+   assert(gui.accessibility_action("editor_player_browser::folder","set_value",sub),"folder address")
+   frame(s)
+   assert(gui.accessibility_action("editor_player_browser::go","activate"),"navigate folder")
+   frame(s)
+   settle(s)
+   assert(s["folder"]==sub && s["rows"].len==0,"folder navigation")
+   frame(s,480.0,800.0)
+   assert(gui.accessibility_action("editor_player_browser::root","activate"),"root at narrow width")
+   frame(s,480.0,800.0)
+   settle(s)
+   assert(s["folder"]==dir && s["rows"].len==3,"root navigation")
+   assert(player.open(s,short),"start another selection")
+   player.close(s)
+   assert(!player.busy(s),"close joins active workers")
+}
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,800,"Sound player"),"mock renderer")
+gui.set_headless_input(true)
+exercise()
+gfx.close_window()
+print("EDITOR-SOUND-PLAYER-OK")
+NY
+}

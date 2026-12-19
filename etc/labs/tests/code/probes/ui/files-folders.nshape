@@ -13,10 +13,10 @@ use core.os (file_write, file_read, file_exists, file_remove, msleep, ticks, pid
 use core.os.fs as fs
 use core.os.proc as proc
 use core.str as str
-use core.os.ui.render.viewer.files.ops as ops
-use core.os.ui.render.viewer.files.changes as edits
-use core.os.ui.render.viewer.files.staging as stage
-use core.os.ui.render.viewer.files.transfers as jobs
+use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.files.ops.changes as edits
+use core.os.render.viewer.files.ops.staging as stage
+use core.os.render.viewer.files.ops.transfers as jobs
 extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 }
 fn settle(dict q) str {
    def deadline = ticks() + 20000000000
@@ -136,7 +136,7 @@ fn exercise() {
       if tmp.get("code") == 0 {
          def dir = str.strip(tmp.get("stdout"))
          def moved = dir + "/@notes.txt"
-         defer { _ = file_remove(moved) _ = fs.remove_dir(dir) }
+         defer { _ = run_capture("/usr/bin/rm", ["-rf", "--", dir], nil, false) }
          _ = run_capture("touch", ["-t", "200301010101", other], nil, false)
          _ = run_capture("chmod", ["751", other], nil, false)
          def attrs=run_capture("/usr/bin/setfattr",["-n","user.ny","-v","sample",other]).get("code")==0
@@ -152,10 +152,15 @@ fn exercise() {
          def undo=edits.run_batch(edits.inverse({"action":"move","steps":move.get("steps")}))
          assert(!undo.contains("error") && !file_exists(moved) && unwrap(file_read(other))=="two","undo file across devices")
          assert(!edits.run_batch(edits.inverse(undo)).contains("error") && file_exists(moved),"redo with new inode")
+         ;; Keep this fixture's Trash on the same filesystem as its source.
+         ;; The dedicated files-trash fixture tests local mounted Trash roots
+         ;; in a private mount namespace, never the real /dev/shm Trash.
+         def localData=dir+"/data"
+         assert(setenv(cstr("XDG_DATA_HOME"),cstr(localData),1)==0,"isolated data on second mount")
          def deleted=edits.run_batch(edits.plan("trash",[["@notes.txt",moved]]))
-         assert(!deleted.contains("error") && !file_exists(moved),"Trash across mounts")
+         assert(!deleted.contains("error") && !file_exists(moved),"Trash on second mount")
          def trashed=deleted["steps"][0][1]
-         def meta=data+"/Trash/info/@notes.txt.trashinfo"
+         def meta=localData+"/Trash/info/@notes.txt.trashinfo"
          assert(file_exists(meta) && unwrap(file_read(trashed))=="two","Trash metadata and payload")
          def restored=edits.run_batch(edits.plan("restore",[["@notes.txt",trashed]]))
          assert(!restored.contains("error") && !file_exists(meta) && unwrap(file_read(moved))=="two","restore using persisted metadata")
@@ -167,6 +172,7 @@ fn exercise() {
          assert(!trashedTree.contains("error") && !fs.is_dir(movedTree),"Trash folder across volumes")
          def restoredTree=edits.run_batch(edits.inverse(trashedTree))
          assert(!restoredTree.contains("error") && unwrap(file_read(movedTree+"/ref"))==payload,"restore folder including links")
+         assert(setenv(cstr("XDG_DATA_HOME"),cstr(data),1)==0,"restore test data root")
          def back=edits.run_batch({"action":"move","steps":[[movedTree,srcTree,edits.identity(movedTree)]]})
          assert(!back.contains("error") && !fs.is_dir(movedTree) && unwrap(file_read(srcTree+"/ref"))==payload,"undo nested move")
          assert(is_ok(file_write(movedTree,"occupied")),"collision fixture")

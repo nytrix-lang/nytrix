@@ -1,0 +1,216 @@
+shape daw_graph {
+  ci windows-skip
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "DAW-GRAPH-OK"
+  source ny <<'NY'
+use core
+use core.os as os
+use core.math (sin,cos)
+use core.os.render as gfx
+use core.os.render.viewer.host.batch as batch
+use core.os.render.viewer.daw.graph as graph
+use core.os.render.backend.vk.state as vk_state
+use core.math.parse.img as image
+
+def int W=640,H=360
+def int white=0xffffffff,red=0xff2020ff,green=0xff60dc20,blue=0xffff8844
+def any env_backend=os.env("NY_DAW_GRAPH_BACKEND")
+def int backend=env_backend=="vulkan" ? gfx.BACKEND_VK : (env_backend=="opengl" ? gfx.BACKEND_GL : gfx.BACKEND_MOCK)
+assert(gfx.set_backend_type(backend),"requested renderer")
+assert(gfx.init_window(W,H,"Graph primitive proof",0,false,false,1),"native graph window")
+assert(gfx.get_active_backend()==backend,"no renderer fallback")
+def dict caps=gfx.backend_capabilities()
+if backend==gfx.BACKEND_GL {
+   assert(caps.get("opengl",false) && !caps.get("software_upload",true),"actual OpenGL draw path")
+   assert(caps.get("gpu_buffers",false),"OpenGL buffer upload available")
+}
+print("GRAPH-BACKEND",caps)
+
+def list left=graph.snap_rect([4.3,5.7,12.4,8.1])
+def list right=graph.snap_rect([16.7,5.7,4.0,8.1])
+assert(left.len==4 && float(left[0])+float(left[2])==float(right[0]),"adjacent snapped edges")
+assert(graph.snap_rect([0.0,0.0,-2.0,1.0]).len==0,"negative rectangle rejected")
+def list straight=graph.curve_points(0.0,0.0,10.0,10.0,20.0,20.0,30.0,30.0)
+assert(straight.len==2,"straight curve needs no extra samples")
+def list curved=graph.curve_points(0.0,0.0,100.0,0.0,0.0,100.0,100.0,100.0)
+assert(curved.len>8 && curved.len<=513 && float(curved[0][0])==0.0 && float(curved[curved.len-1][1])==100.0,"adaptive curve endpoints and subdivisions")
+
+fn scene() {
+   assert(graph.panel([16.3,16.3,608.2,328.2],[0.06,0.08,0.12,1.0],10.0),"rounded panel")
+   graph.begin_clip([24.0,24.0,592.0,312.0])
+   assert(graph.grid([24.0,24.0,592.0,144.0],16,4,[0.13,0.16,0.21,1.0],4,[0.24,0.28,0.35,1.0]),"snapped musical grid")
+   assert(graph.curve(24.0,154.0,136.0,10.0,260.0,12.0,320.0,108.0,[0.85,0.62,0.25,1.0],3.0),"first envelope")
+   assert(graph.curve(320.0,108.0,430.0,270.0,530.0,70.0,616.0,42.0,[0.85,0.62,0.25,1.0],3.0),"second envelope")
+   assert(graph.handle(320.0,108.0,5.0,[0.85,0.62,0.25,1.0],white),"node handle")
+   assert(graph.handle(24.0,154.0,5.0,blue,white),"clipped edge handle")
+   assert(graph.stroke([[24.0,110.0],[112.0,76.0],[208.0,136.0],[320.0,58.0],[412.0,98.0],[520.0,44.0],[616.0,140.0]],[0.4,0.68,0.94,0.6],2.5),"translucent connected stroke")
+   ;; High density waveform: hundreds of physical pixel bars use the same
+   ;; rectangle batch, not a draw call per sample.
+   mut list bars=[]
+   for i in range(592) {
+      def f64 x=24.0+float(i),a=2.0+30.0*abs(sin(float(i)*0.041)*cos(float(i)*0.17))
+      bars=bars.append([x,250.0-a,x,250.0+a])
+   }
+   assert(graph.grid([24.0,184.0,592.0,132.0],16,4,[0.11,0.14,0.19,1.0],4,[0.20,0.24,0.31,1.0]),"waveform grid")
+   assert(graph.segments(bars,[0.26,0.66,0.60,1.0],1.0),"waveform bars")
+   mut list path=[]
+   for i in range(296) {
+      def f64 x=24.0+float(i)*2.0
+      path=path.append([x,250.0+18.0*sin(float(i)*0.1)])
+   }
+   assert(graph.stroke(path,[0.76,0.96,0.87,1.0],2.0),"dense connected path")
+   assert(graph.line(24.0,326.0,616.0,326.0,[0.5,0.55,0.62,1.0],1.0),"pixel baseline")
+   graph.end_clip()
+   ;; Nested clipping and painter order, deliberately outside the panel.
+   graph.begin_clip([2.0,2.0,10.0,10.0])
+   graph.begin_clip([5.0,5.0,10.0,10.0])
+   assert(graph.rounded([0.0,0.0,20.0,20.0],0.0,red),"nested clip fill")
+   graph.end_clip()
+   graph.end_clip()
+   assert(graph.rounded([628.0,348.0,6.0,6.0],0.0,green),"restored clip")
+}
+
+fn diagnostic() {
+   graph.begin_clip([12.0,12.0,120.0,120.0])
+   assert(graph.line(-15.0,52.0,180.0,52.0,red,5.0),"clipped thick stroke")
+   graph.begin_clip([35.0,65.0,60.0,45.0])
+   assert(graph.line(0.0,85.0,140.0,85.0,green,5.0),"nested line clip")
+   graph.end_clip()
+   assert(graph.handle(108.0,106.0,5.0,blue),"outer clip restored")
+   graph.end_clip()
+   assert(graph.rounded([150.0,12.0,20.0,20.0],0.0,green),"all clips restored")
+   assert(graph.line(160.25,50.25,280.75,121.25,white,3.5),"AA diagonal")
+   assert(graph.stroke([[330.0,110.0],[350.0,80.0],[370.0,110.0]],white,5.0),"connected joint")
+   assert(graph.rounded([415.0,34.0,40.0,40.0],20.0,white),"AA circle")
+   assert(graph.stroke([[480.0,30.0],[480.0,30.0]],white,3.0),"coincident point")
+   assert(graph.grid([500.0,20.0,8.0,12.0],32,48,blue,4,white),"subpixel grid dedup")
+   assert(!graph.stroke([[0.0,0.0],[1.0]],white,1.0),"invalid point rejected")
+   assert(!graph.stroke([[0.0,0.0],[1.0,1.0]],white,0.0),"invalid width rejected")
+}
+
+@effects(all)
+fn render(bool recorded,bool capture,bool demo) ptr {
+   if recorded {
+      batch.set_packet_recording(true)
+      assert(batch.queue_begin_frame([0.0,0.0,0.0,1.0]),"packet begin")
+      batch.queue_ortho(0.0,float(W),float(H),0.0)
+      if demo { scene() } else { diagnostic() }
+      if capture { batch.queue_frame_capture() }
+      batch.queue_end_frame()
+      def list packet=batch.take_frame()
+      batch.set_packet_recording(false)
+      def int submitted=batch.draw_frame(packet)
+      batch.release_frame(packet)
+      assert(submitted>=0,"packet playback")
+   } else {
+      assert(gfx.begin_frame_clear([0.0,0.0,0.0,1.0]),"immediate begin")
+      gfx.set_ortho_2d(0.0,float(W),float(H),0.0)
+      if demo { scene() } else { diagnostic() }
+      batch.flush()
+      if capture { assert(gfx.request_frame_capture(),"request pixels") }
+      assert(gfx.end_frame(),"immediate present")
+   }
+   pixels()
+}
+
+fn pixels() ptr {
+   if gfx.get_active_backend()==gfx.BACKEND_GL {
+      ;; The capture request caches the actual completed GL frame before
+      ;; swap. A subsequent EGL front-buffer read can return an old buffer.
+      def str path=os.temp_dir()+"/ny-daw-graph-"+to_str(os.pid())+".png"
+      assert(gfx.snapshot(path),"GL completed-frame capture")
+      def dict decoded=image.load(path)
+      _=os.file_remove(path)
+      assert(int(decoded.get("width",0))==W && int(decoded.get("height",0))==H,"GL capture dimensions")
+      def int ch=int(decoded.get("channels",4))
+      assert(ch==3 || ch==4,"GL capture color format")
+      def ptr src=decoded.get("data",0)
+      def ptr dst=malloc(W*H*4)
+      assert(src && dst,"GL capture pixels")
+      for i in range(W*H) {
+         for c in range(3) { store8(dst,load8(src,i*ch+c),i*4+c) }
+         store8(dst,255,i*4+3)
+      }
+      image.free(decoded)
+      return dst
+   }
+   def dict frame=gfx.read_framebuffer()
+   assert(int(frame.get("width",0))==W && int(frame.get("height",0))==H,"framebuffer dimensions")
+   def ptr p=gfx._snapshot_data_ptr(frame.get("data",0))
+   assert(p,"owned framebuffer")
+   p
+}
+fn channel(ptr p,int x,int y,int c) int { load8(p,(y*W+x)*4+c)&255 }
+fn black(ptr p,int x,int y) bool {
+   channel(p,x,y,0)<12 && channel(p,x,y,1)<12 && channel(p,x,y,2)<12
+}
+fn check_diagnostic(ptr p) {
+   assert(black(p,6,52) && channel(p,40,52,0)>180 && black(p,138,52),"line obeys outer clip")
+   assert(black(p,28,85) && channel(p,60,85,1)>160 && black(p,100,85),"nested line clip intersects parent")
+   assert(channel(p,108,106,2)>180 && channel(p,160,20,1)>160,"clip restoration")
+   assert(channel(p,350,80,0)>200,"connected stroke has no joint gap")
+   assert(channel(p,435,54,0)>200 && black(p,415,34),"rounded handle center and corner")
+   mut int fringe=0,solid=0
+   for y in range(46,125) {
+      for x in range(156,285) {
+         def int v=channel(p,x,y,0)
+         if v>5 && v<250 { fringe+=1 }
+         if v>=250 { solid+=1 }
+      }
+   }
+   assert(fringe>20 && solid>100,"AA edge coverage and opaque line core")
+   print("GRAPH-PIXELS",fringe,solid)
+}
+
+;; Immediate and retained packet paths must both produce actual pixels.
+def ptr p=render(false,true,false)
+check_diagnostic(p)
+free(p)
+def ptr q=render(true,true,false)
+check_diagnostic(q)
+free(q)
+def ptr f=render(true,true,true)
+assert(black(f,2,2) && channel(f,7,7,0)>180 && black(f,13,7),"nested rect clip")
+assert(channel(f,630,350,1)>160,"draw after clipped scene")
+def dict stats=gfx.renderer_frame_stats()
+print("GRAPH-RENDERER",stats)
+if backend!=gfx.BACKEND_MOCK {
+   assert(int(stats.get("draws",0))>0 && int(stats.get("draws",0))<50,"dense graph uses batched native submissions")
+   assert(int(stats.get("submitted_vertices",0))>1000,"native vertices submitted")
+}
+if backend==gfx.BACKEND_VK {
+   assert(vk_state._sdf_line_pipeline!=0 && int(stats.get("prim_line_quads",0))>=295,"actual Vulkan SDF capsule pipeline")
+   assert(vk_state._rounded_rect_pipeline!=0,"actual Vulkan rounded SDF pipeline")
+}
+def any capture=os.env("NY_DAW_GRAPH_CAPTURE")
+if is_str(capture) && capture!="" {
+   def data=bytes(W*H*4)
+   memcpy(__ffi_untag_ptr(data),f,W*H*4)
+   assert(is_ok(image.save({"width":W,"height":H,"channels":4,"data":data},capture)),"save real framebuffer")
+}
+free(f)
+;; Cross the initial rectangle capacity and retain the whole expanded
+;; buffer before playback. Single records are exercised by diagnostic().
+batch.set_packet_recording(true)
+assert(batch.queue_begin_frame([0.0,0.0,0.0,1.0]),"growth frame")
+batch.queue_ortho(0.0,float(W),float(H),0.0)
+for i in range(1500) {
+   assert(batch.queue_rect(float(i%500),float(i/500),1.0,1.0,green),"grow packed rectangle queue")
+}
+assert(batch.queued_count()==1500,"all expanded rectangle records retained")
+assert(batch.flush()==1500,"expanded segment sealed")
+batch.queue_end_frame()
+def list growth=batch.take_frame()
+batch.set_packet_recording(false)
+assert(batch.draw_frame(growth)==1500,"expanded rectangle playback")
+batch.release_frame(growth)
+batch.shutdown()
+gfx.shutdown()
+print("DAW-GRAPH-OK")
+NY
+}

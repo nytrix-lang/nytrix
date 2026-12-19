@@ -1,0 +1,252 @@
+shape gui_color_picker {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 300
+  expect compile_and_run
+  expect_message "GUI-COLOR-PICKER-OK"
+  source ny <<'NY'
+use core
+use core.math.float (nan_val, inf)
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.toolkit.colors as geom
+use core.os.render.viewer.editor.ui.colorpicker as colors
+use core.os.render.window.consts
+
+def original = [0.2, 0.4, 0.6, 0.8]
+mut any V = {"color": original, "other": [2.0, 0.5, 0.25, 1.0], "inline": [0.2, 0.4, 0.6, 1.0]}
+mut mx, my = 0.0, 0.0
+mut fh = 600.0
+mut show_inline = false
+mut neighbor = 0
+
+fn frame() {
+   gui.feed_event(EVENT_MOUSE_POS_CHANGED, {"x": mx, "y": my})
+   gui.prepare_input(0, 600.0, fh)
+   gfx.begin_frame_clear([0.0, 0.0, 0.0, 1.0])
+   gfx.set_ortho_2d(0.0, 600.0, fh, 0.0)
+   gui.begin_frame(0, 0, 600.0, fh)
+   assert(gui.begin_window("w", "", 0.0, 0.0, 280.0, fh, {"titlebar": false, "scrollable": false, "pinned": true, "movable": false, "resizable": false}), "window")
+   gui.layout_row([0.0, 0.0])
+   V["color"] = gui.color_edit4("color", "Color", V.get("color", original))
+   if gui.button("neighbor", "Next", gui.remaining_w()) { neighbor += 1 }
+   V["other"] = colors.edit4("other", "HDR", V.get("other"))
+   if show_inline { V["inline"] = colors.picker4("inline", "Inline", V.get("inline")) }
+   gui.end_window()
+   gui.end_frame()
+   gfx.end_frame()
+}
+
+fn node(str id) any {
+   for win in gui.accessibility_tree().get("children", []) {
+      for item in win.get("children", []) {
+         if item.get("id", "") == id { return item }
+      }
+   }
+   nil
+}
+
+fn popup_id(str key, str suffix) str { "~w~" + key + ".color_popup::" + key + suffix }
+fn activate(str id) {
+   assert(gui.accessibility_action(id, "activate"), "activate " + id)
+   frame()
+}
+fn set_value(str id, any value) {
+   assert(gui.accessibility_action(id, "set_value", value), "set " + id)
+   frame()
+}
+fn at(str id) {
+   def r = node(id).get("bounds", [])
+   assert(r.len == 4, "bounds " + id)
+   mx = float(r.get(0)) + float(r.get(2)) * 0.5
+   my = float(r.get(1)) + float(r.get(3)) * 0.5
+}
+fn down() { gui.feed_event(EVENT_MOUSE_BUTTON_PRESSED, {"button": 0, "x": mx, "y": my}) }
+fn up() { gui.feed_event(EVENT_MOUSE_BUTTON_RELEASED, {"button": 0, "x": mx, "y": my}) }
+fn click(str id) { at(id) frame() down() frame() up() frame() }
+fn open_color(str id) {
+   activate("w::" + id + "#color")
+   frame()
+   assert(gui.any_popup_open(), "picker opened")
+}
+fn near(f64 a, f64 b) bool { abs(a - b) < 0.001 }
+
+assert(colors.normalize("#aBcD") == "#aaBBccDD", "short hex alpha expansion")
+assert(colors.normalize("#11223344") == "#11223344", "long hex alpha preserved")
+assert(colors.scan_hex_literal("x #abc8", 5).get("hex") == "#aabbcc88", "scan short alpha")
+assert(colors.rgba_hex(colors.rgba("#abc8"), true) == "#aabbcc88", "hex alpha roundtrip")
+assert(colors.same_rgba(colors.rgba("#GG0011", original), original), "invalid hex leaves fallback intact")
+assert(colors.same_rgba(colors.rgba([nan_val(), inf(), -2.0, 2.0], original), [0.2, 0.4, 0.0, 1.0]), "nonfinite and negative channels sanitized")
+assert(colors.changed([2, 0, 0, 1], [3, 0, 0, 1]), "HDR comparison preserves intensity")
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(600, 600, "Color picker"), "CPU mock")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(1.0)
+mx = 580.0 my = 580.0
+frame() frame()
+def trigger = node("w::color#color")
+assert(trigger.get("role") == "button" && trigger.get("has_popup", false), "compact swatch button")
+assert(!node("w::color.r") && !node(popup_id("color", ".r")), "closed picker has no channel rows")
+def first_rect = trigger.get("bounds")
+def next_rect = node("w::neighbor").get("bounds")
+assert(float(first_rect[3]) < 45.0 && near(float(first_rect[1]), float(next_rect[1])), "compact row and adjacent button")
+assert(colors.same_rgba(V["color"], original) && near(float(V["other"][0]), 2.0), "idle color and HDR preserved")
+
+open_color("color")
+def popup_r = popup_id("color", ".r")
+def popup_a = popup_id("color", ".a")
+def popup_h = popup_id("color", ".h")
+def popup_hex = popup_id("color", ".hex")
+def popup_apply = popup_id("color", ".apply")
+def popup_cancel = popup_id("color", ".cancel")
+assert(node(popup_r) && node(popup_a) && node(popup_h) && node(popup_hex) && node(popup_apply), "popup exposes RGBA, HSV and hex")
+assert(near(float(node("w::neighbor").get("bounds")[1]), float(next_rect[1])), "popup does not consume parent row")
+set_value(popup_r, 0.75)
+set_value(popup_a, 0.35)
+assert(colors.same_rgba(V["color"], original), "edits staged until Apply")
+activate(popup_cancel)
+frame()
+assert(!gui.any_popup_open() && colors.same_rgba(V["color"], original), "Cancel discards draft")
+
+open_color("color")
+assert(near(float(node(popup_r).get("value")), 0.2), "reopen starts from committed value")
+set_value(popup_hex, "#00ff0080")
+assert(near(float(node(popup_a).get("value")), 0.8) || near(float(node(popup_a).get("value")), 128.0 / 255.0), "hex entry accepts alpha")
+frame()
+assert(near(float(node(popup_a).get("value")), 128.0 / 255.0), "hex alpha draft reflected in numeric field")
+set_value(popup_hex, "#xyz")
+frame()
+assert(node(popup_apply).get("disabled", false), "invalid hex disables Apply")
+set_value(popup_hex, "#00ff0080")
+frame()
+activate(popup_apply)
+frame()
+assert(!gui.any_popup_open() && colors.same_rgba(V["color"], "#00ff0080"), "hex commits including alpha")
+
+open_color("color")
+set_value(popup_h, 240.0)
+frame()
+assert(colors.same_rgba(V["color"], "#00ff0080"), "HSV change staged")
+gui.feed_event(EVENT_KEY_PRESSED, {"key": KEY_ESCAPE})
+frame()
+assert(!gui.any_popup_open() && colors.same_rgba(V["color"], "#00ff0080"), "Escape discards draft")
+
+;; Coalesced press/move belongs to the hue strip, never the SV plane under
+;; the last pointer coordinate.
+open_color("color")
+def hue_id = popup_id("color", "#picker.hue")
+def sv_id = popup_id("color", "#picker.sv")
+assert(node(popup_id("color",".mode#tab0")).get("selected"),"triangle is default")
+def wheel_rect=node(hue_id).get("bounds")
+def g=geom.wheel_layout(float(wheel_rect[0]),float(wheel_rect[1]),float(wheel_rect[2]),float(wheel_rect[3]),1.0)
+;; Inverse mapping is identical to the painted triangle, including HDR.
+for s in [0.0,0.2,0.6,1.0] {
+   for v in [0.1,0.5,1.0] {
+      def p=geom.point_at(g,s,v)
+      def sv=geom.sv_at(g,float(p[0]),float(p[1]))
+      assert(near(float(sv[0]),s) && near(float(sv[1]),v),"triangle inverse")
+   }
+}
+mx=float(g[0]) my=float(g[1])-(float(g[2])+float(g[3]))*0.5
+frame()
+down()
+at(sv_id)
+frame()
+assert(gui.active_id()==hue_id,"ring keeps coalesced drag across triangle")
+assert(near(float(node(popup_id("color",".s")).get("value")),100.0) &&
+   near(float(node(popup_id("color",".v")).get("value")),100.0),"ring only changes hue")
+up() frame()
+def point=geom.point_at(g,0.6,0.5)
+mx=float(point[0]) my=float(point[1])
+frame() down() frame()
+assert(gui.active_id()==sv_id,"triangle owns press")
+assert(near(float(node(popup_id("color",".s")).get("value")),60.0) &&
+   near(float(node(popup_id("color",".v")).get("value")),50.0),"triangle edits real SV")
+mx=float(g[0]) my=float(g[1])-float(g[2])
+frame()
+assert(gui.active_id()==sv_id,"triangle drag remains owned outside")
+up() frame()
+activate(popup_cancel)
+frame()
+assert(colors.same_rgba(V["color"],"#00ff0080"),"triangle transaction cancelled")
+
+open_color("color")
+activate(popup_id("color",".mode#tab1"))
+frame()
+assert(node(popup_id("color",".mode#tab1")).get("selected"),"square mode retained")
+at(hue_id)
+frame()
+down()
+at(sv_id)
+frame()
+assert(gui.active_id() == hue_id, "hue owns pointer after a coalesced press/move")
+assert(near(float(node(popup_id("color", ".s")).get("value")), 100.0) &&
+   near(float(node(popup_id("color", ".v")).get("value")), 100.0), "neighboring SV plane did not change")
+up() frame()
+activate(popup_cancel)
+frame()
+
+;; Hue and saturation are undefined in black RGB. Preserve the user's
+;; choices so lifting value produces the selected color rather than gray.
+open_color("color")
+set_value(popup_hex, "#00000080")
+set_value(popup_h, 120.0)
+set_value(popup_id("color", ".s"), 60.0)
+frame()
+assert(near(float(node(popup_h).get("value")), 120.0) &&
+   near(float(node(popup_id("color", ".s")).get("value")), 60.0), "black retains HSV editing state")
+set_value(popup_id("color", ".v"), 50.0)
+activate(popup_apply)
+frame()
+def hsv_color = [0.2, 0.5, 0.2, 128.0 / 255.0]
+assert(colors.same_rgba(V["color"], hsv_color), "raising value restores selected hue and saturation")
+
+open_color("other")
+set_value(popup_id("other", ".a"), 0.25)
+activate(popup_id("other", ".apply"))
+frame()
+assert(colors.same_rgba(V["other"], [2.0, 0.5, 0.25, 0.25]), "alpha edit does not clip HDR RGB")
+
+click("w::color#color")
+frame()
+assert(gui.any_popup_open(), "pointer opens popup")
+mx = 585.0 my = 585.0
+frame() down() frame() up() frame()
+assert(!gui.any_popup_open() && colors.same_rgba(V["color"], hsv_color), "outside press cancels")
+
+click("w::color#color")
+frame()
+assert(gui.any_popup_open(), "picker can reopen after outside press")
+click("w::color#color")
+frame()
+assert(!gui.any_popup_open(), "same swatch press closes without reopening on release")
+
+;; Force a short framebuffer: the popup remains within the screen and can
+;; scroll to its confirmation buttons using the scrollbar.
+fh = 250.0
+frame()
+open_color("color")
+def pr = gui.window_rect("~w~color.color_popup")
+assert(float(pr.get(0)) >= 0.0 && float(pr.get(1)) >= 0.0 &&
+   float(pr.get(0)) + float(pr.get(2)) <= 600.1 &&
+   float(pr.get(1)) + float(pr.get(3)) <= fh + 0.1, "popup fits viewport")
+gui.feed_event(EVENT_MOUSE_POS_CHANGED, {"x": float(pr.get(0)) + 30.0, "y": float(pr.get(1)) + 40.0})
+mx = float(pr.get(0)) + 30.0 my = float(pr.get(1)) + 40.0
+gui.feed_event(EVENT_MOUSE_SCROLL, {"dx": 0.0, "dy": -30.0, "x": mx, "y": my})
+frame() frame()
+assert(node(popup_apply), "short popup scrolls to Apply")
+activate(popup_cancel)
+fh = 600.0 show_inline = true
+frame() frame()
+assert(node("w::inline.r") && node("w::inline.h") && node("w::inline.hex"), "inline picker retained")
+set_value("w::inline.r", 0.7)
+assert(near(float(V["inline"][0]), 0.7), "legacy inline picker remains live")
+gfx.shutdown()
+print("GUI-COLOR-PICKER-OK")
+NY
+}

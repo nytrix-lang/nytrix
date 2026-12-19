@@ -1,0 +1,66 @@
+shape midi_tools_demo {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "MIDI-TOOLS-DEMO-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.toolkit.midi as tools
+use core.os.sound.midi as midi
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,1000,"Simulated MIDI tools"),"mock renderer only")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(1.0)
+mut dict state={}
+def opts={"pinned":true,"titlebar":false,"movable":false,"resizable":false,"scrollable":true}
+fn frame(f64 w=760.0,f64 h=960.0) {
+   gui.prepare_input(0,w,h)
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"mock frame")
+   gfx.set_ortho_2d(0.0,w,h,0.0)
+   gui.begin_frame(0,0,w,h)
+   gui.apply_window_rect("midi-demo",[0.0,0.0,w,h])
+   assert(gui.begin_window("midi-demo","",0.0,0.0,w,h,opts),"demo visible")
+   tools.draw_demo(state)
+   gui.end_window()
+   gui.end_frame()
+   assert(gfx.end_frame(),"present mock frame")
+}
+fn action(str local,str verb="activate",any value=nil) {
+   assert(gui.accessibility_action("midi-demo::midiTools/"+local,verb,value),"widget "+local)
+   frame()
+   frame()
+}
+frame() frame()
+def dict monitor=state["midi_tools"]
+assert(monitor["count"]==0 && monitor["received"]==0,"render does not synthesize events")
+action("noteOn")
+assert(tools.note_velocity(monitor,0,60)==100 && monitor["received"]==1,"actual simulated note button")
+assert(tools.rows(monitor)[0]["simulated"] && !tools.rows(monitor)[0].contains("time_ns"),"no invented timestamp")
+action("noteOff")
+assert(tools.note_velocity(monitor,0,60)==0 && monitor["received"]==2,"note off action")
+action("demoValue","set_value",127)
+action("sendCC")
+assert(tools.controller(monitor,0,1)==127 && monitor["received"]==3,"CC control")
+action("demoBend","set_value",-4096)
+action("sendBend")
+assert(tools.bend(monitor,0)== -4096 && monitor["received"]==4,"signed bend control")
+def dict packet=midi.osc_decode(tools.preview(monitor,tools.rows(monitor)[0]))
+assert(packet["ok"] && packet["event"]["value"]== -4096,"real OSC preview")
+action("noteOn")
+action("notesOff")
+assert(tools.note_velocity(monitor,0,60)==0 && monitor["received"]==6,"local simulated all notes off")
+frame(320.0,640.0)
+frame(390.0,720.0)
+assert(monitor["received"]==6,"narrow renders have no side effects")
+gfx.shutdown()
+print("MIDI-TOOLS-DEMO-OK")
+NY
+}

@@ -9,8 +9,8 @@ shape render-frame-handoff {
   expect_stdout "RENDER-FRAME-HANDOFF-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.batch as batch
+use core.os.render as gfx
+use core.os.render.viewer.host.batch as batch
 use core.os.thread (thread_spawn, thread_join)
 
 fn consume_frame(any packet) int {

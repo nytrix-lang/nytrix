@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Level meter</title>
+  <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke-width="3.1" d="M5 20V13M10 20V8M15 20V4M20 20V10"/>
+  </g>
+</svg>

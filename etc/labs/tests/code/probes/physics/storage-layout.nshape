@@ -10,6 +10,7 @@ shape storage_layout {
   source ny <<'NY'
 use core
 use core.math.physics.storage as st
+use core.math.physics.broadphase as db
 def w=st.create(32)
 def d=st.describe(w)
 ;; The audit reports the layout instead of assuming one: fixed-stride rows, one
@@ -24,8 +25,18 @@ assert(d["bodies"]==st.body_count(w),"body count")
 assert(d["contacts"]==st.contact_count(w),"contact count")
 assert(d["joints"]==st.joint_count(w),"joint count")
 assert(st.body(5)==72+5*48,"row address derives from the reported stride")
-assert(st.body(d["bodies"])<=8*int(read_f(w,19)),"body rows stay inside the arena")
-assert(d["arena_bytes"]>=8*72,"arena bytes covers the header")
+def int n=st.capacity(w)
+def int state_end=int(read_f(w,19))
+assert(st.contact(w,0)==st.body(n+1)+2*(n+1),"body and handle map boundaries")
+assert(st.joint(w,0)==st.contact(w,2*st.ROWS*n),"live and warm contact row boundaries")
+assert(st.event(w,0)==st.joint(w,2*n),"joint boundary")
+assert(state_end==st.event(w,(st.ROWS+2)*n),"event boundary")
+assert(d["state_bytes"]==8*state_end && st.scratch(w)==w+8*state_end,"snapshot and scratch boundary")
+assert(d["scratch_bytes"]==8*2048 && st.results(w)==st.scratch(w)+8*2048,"scratch and query boundary")
+assert(d["result_bytes"]==8*n && d["pose_bytes"]==8*3*(n+1),"query and pose extents")
+assert(d["arena_bytes"]==8*(state_end+2048+n+3*(n+1)),"complete arena bytes")
+assert(d["broadphase_bytes"]==8*db.offset((n+1)*2),"separate moving tree bytes")
+st.destroy(w)
 print("STORAGE-LAYOUT-OK")
 NY
 }

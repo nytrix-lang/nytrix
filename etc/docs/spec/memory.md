@@ -77,7 +77,7 @@ guarantee; ordinary values and buffers still follow their selected heap policy.
 
 Lists, dictionaries and strings have no owner in the language, so a program
 that builds them every frame would grow without bound. `__heap_collect(mode)`
-is the runtime's answer for programs with a frame loop; `core.os.ui.render`'s
+is the runtime's answer for programs with a frame loop; `core.os.render`'s
 `end_frame` calls it, so UI programs need no change.
 
 | `mode` | Effect |
@@ -132,6 +132,7 @@ The collector exists on Linux with glibc. Elsewhere `__heap_collect` returns
 | `NYTRIX_HEAP_COLLECT_BYTES=N` | Young bytes that trigger a collection (default 2 MiB). |
 | `NYTRIX_HEAP_COLLECT_MAJOR_BYTES=N` | Promoted bytes that trigger a full collection (default 48 MiB). |
 | `NYTRIX_HEAP_COLLECT_TRACK=soft-dirty` or `none` | Force the older page-tracking method, or none. |
+| `NYTRIX_HEAP_COLLECT_TRACK=sync` | Fall back to the full root walk (`none`). The experimental synchronous fault tracker cannot guarantee coverage of private file-backed roots or kernel writes into protected pages. |
 | `NYTRIX_HEAP_COLLECT_TRACE=1` or `2` | One line per collection on stderr; `2` adds where the scan time went. |
 
 

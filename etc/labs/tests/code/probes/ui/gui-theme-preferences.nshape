@@ -10,11 +10,11 @@ shape gui_theme_preferences {
   source ny <<'NY'
 use core
 use core.mem (cstr)
-use core.os (file_remove, file_write)
+use core.os (file_remove, file_write, file_read)
 use core.os.fs as fs
 use core.os.path as path
 use core.os.subprocess (run_capture)
-use core.os.ui.theme as theme
+use core.os.render.viewer.toolkit.theme as theme
 use core.str as str
 
 extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 }
@@ -38,16 +38,26 @@ fn exercise() {
       _ = fs.remove_dir(path.dirname(actual))
       _ = fs.remove_dir(root)
    }
-   assert(!fs.is_dir(actual) && theme.preferred() == "Midnight Violet", "first launch")
+   assert(!fs.is_dir(actual) && theme.preferred() == "dark", "first launch")
+   assert(theme.preferred("Engine Studio")=="engine-studio" && !fs.is_dir(actual),"legacy engine fallback without writing global preferences")
    assert(!theme.remember("unavailable") && !fs.is_dir(actual), "invalid choice makes no files")
-   for name in theme.names {
+   for name in theme.names() {
       assert(theme.remember(name) && theme.preferred() == name, "save and reload " + name)
    }
+   def saved=theme.preferred()
    assert(setenv(cstr("NY_UI_THEME"), cstr("Graphite Studio"), 1) == 0, "override")
-   assert(theme.preferred() == "Graphite Studio", "override wins")
+   assert(theme.preferred() == "graphite-studio", "legacy override wins")
    assert(setenv(cstr("NY_UI_THEME"), cstr(""), 1) == 0, "clear override")
-   assert(theme.preferred() == "Daylight Studio", "override leaves preference intact")
-   assert(theme.remember(theme.default_name()) && theme.preferred() == "Midnight Violet", "reset")
+   assert(theme.preferred() == saved, "override leaves preference intact")
+   def pref=path.join(actual, "nytrix/ui-theme.txt")
+   _=file_write(pref,"Midnight Violet")
+   assert(theme.preferred()=="midnight-violet","old saved display name resolves")
+   _=file_write(pref,"dark+")
+   assert(theme.preferred()=="dark-plus","old asset name resolves")
+   assert(theme.remember("Modus Vivendi Tinted") && theme.preferred()=="modus-vivendi-tinted","variant alias saves")
+   assert(unwrap(file_read(pref))=="modus-vivendi-tinted","preferences write canonical IDs")
+   assert(theme.remember(theme.default_name()) && theme.preferred() == "dark", "reset")
+   assert(theme.preferred("Engine Studio")=="dark","saved selection wins over engine fallback")
    _ = file_write(path.join(actual, "nytrix/ui-theme.txt"), "removed preset")
    assert(theme.preferred() == theme.default_name(), "unknown preference")
 }

@@ -9,23 +9,23 @@ shape engine_tools {
   expect_message "TOOLS-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.snapping as grid
-use core.os.ui.render.viewer.engine.editor.timeline as timeline
-use core.os.ui.render.scene as scene
-use core.os.ui.render.viewer.engine.performance as meter
-use core.os.ui.render.viewer.engine.editor.commands as commands
-use core.os.ui.render.vk.state as vk
-use core.os.ui.assets.viewer as assets
+use core.os.render.viewer.geometry.snapping as grid
+use core.os.render.viewer.engine.editor.timeline as timeline
+use core.os.render.viewer.scene as scene
+use core.os.render.viewer.engine.ui.performance as meter
+use core.os.render.viewer.engine.editor.commands as commands
+use core.os.render.backend.vk.state as vk
+use core.os.render.viewer.assets.viewer as assets
 use core.math.parse.img.svg as svg
-use core.os.ui.render.viewer.gui as ui
-use core.os.ui.render.viewer.engine.inspector as panel
+use core.os.render.viewer.toolkit.gui as ui
+use core.os.render.viewer.engine.ui.inspector as panel
 
 for scale in [1.0,1.25,1.5,2.0] {
-   for logical in [240.0,405.9,406.0,472.0,690.0] {
+   for logical in [240.0,405.9,406.0,463.9,464.0,472.0,690.0] {
       def width=logical*scale
       def count=panel.TAB_ITEMS.len
       def compact=panel.compact_tabs(width,scale,count)
-      assert(compact==(logical<406.0),"switch to the section picker before labels touch")
+      assert(compact==(logical<58.0*float(count)),"switch to the section picker before labels touch")
       if compact { continue }
       mut end_x=31.0
       mut n=0
@@ -39,7 +39,7 @@ for scale in [1.0,1.25,1.5,2.0] {
    }
 }
 
-assert(scene.scene_asset_name_from_gltf_path("etc/assets/models/test/Museum.glb")=="Museum","show file stem")
+assert(scene.scene_asset_name_from_gltf_path("etc/assets/models/Suzanne.glb")=="Suzanne","show file stem")
 assert(grid.quantize(-0.15,0.1)< -0.19 && grid.quantize(0.15,0.1)>0.19,"symmetric midpoint")
 assert(grid.increment(0,3)==0.25 && grid.increment(2,4)==0.5,"unit presets")
 assert(grid.component({"gizmo_snap":true},2,1.0,0.021)>=0.02,"scale stays invertible")
@@ -80,6 +80,10 @@ meter.presented(19000000)
 assert(meter.describe({},0,0.0,0.0,0.0).get(6)=="Last event to present  8.25 ms","oldest event and first present")
 meter.reset()
 assert(meter.describe({},0,0.0,0.0,0.0).len==6,"no stale event after reset")
+meter.presented(20000000)
+assert(meter.summary().get("n")==0,"first presented frame starts the cadence clock")
+meter.presented(36000000)
+assert(meter.summary().get("n")==1 && meter.summary().get("mean")==16.0,"one cadence sample per subsequent presentation")
 vk.reset_frame_draw_stats()
 vk.record_triangles(8)
 vk.record_triangles(7)

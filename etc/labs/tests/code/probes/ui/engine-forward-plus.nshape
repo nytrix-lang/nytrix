@@ -1,0 +1,58 @@
+shape engine_forward_plus {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_message "FORWARD-PLUS-BOUNDS-OK"
+  source ny <<'NY'
+use core
+use core.os.render.backend.vk.lighting.clusters as fp
+use core.os.render.backend.vk.state as vk
+assert(fp.ubo_size()==int(vk._SCENE_LIGHT_UBO_SIZE),"shared append-only UBO size")
+def ptr dst=zalloc(fp.ubo_size()+64)
+def ptr src=zalloc(56)
+assert(dst && src,"test storage")
+memset(dst+fp.ubo_size(),0xa5,64)
+for i in range(128) {
+   store32_f32(src,float(i%8)-3.5,0)
+   store32_f32(src,float(int(i/8)%8)-3.5,4)
+   store32_f32(src,float(int(i/64))*2.0,8)
+   store32_f32(src,1.0,12)
+   store32_f32(src,1.0,24)
+   store32_f32(src,i==127 ? 0.0 : 0.8,28)
+   store32(src,i==0 ? 0 : 1,32)
+   fp.pack(dst,src,i,1.0)
+}
+fp.build(dst,128,true)
+assert(load32(dst,784)==128 && load32(dst,788)==1 && load32(dst,796)==1,"full clustered capacity")
+assert((load32(dst,832)&1)!=0 && (load32(dst,844)&0x80000000)!=0,"global directional/unbounded masks")
+for i in range(64) { assert(load8(dst,fp.ubo_size()+i)==0xa5,"cluster storage canary") }
+def f64 lx=float(load32_f32(dst,800))
+def f64 ly=float(load32_f32(dst,804))
+def f64 lz=float(load32_f32(dst,808))
+def f64 hx=float(load32_f32(dst,816))
+def f64 hy=float(load32_f32(dst,820))
+def f64 hz=float(load32_f32(dst,824))
+mut int culled=0
+for cell in range(512) {
+   def f64 x=lx+(hx-lx)*(float(cell%8)+0.5)/8.0
+   def f64 y=ly+(hy-ly)*(float(int(cell/8)%8)+0.5)/8.0
+   def f64 z=lz+(hz-lz)*(float(int(cell/64))+0.5)/8.0
+   for i in range(128) {
+      def int off=int(i/32)*4
+      def bool selected=((load32(dst,6608+cell*16+off)|load32(dst,832+off))&(1<<(i%32)))!=0
+      def f64 dx=x-(float(i%8)-3.5),dy=y-(float(int(i/8)%8)-3.5),dz=z-float(int(i/64))*2.0
+      if i==0 || i==127 || dx*dx+dy*dy+dz*dz<0.8*0.8 {
+         assert(selected,"conservative masks include all contributing lights")
+      }
+      if !selected { culled+=1 }
+   }
+}
+assert(culled>32768,"cluster masks discard distant lights")
+free(src,dst)
+print("FORWARD-PLUS-BOUNDS-OK culled="+to_str(culled))
+NY
+}

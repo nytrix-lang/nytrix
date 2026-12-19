@@ -1,0 +1,157 @@
+shape files_shared_viewer {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "FILES-SHARED-VIEWER-OK"
+  source ny <<'NY'
+use core
+use core.encoding (hex_decode_text)
+use core.os (ticks,msleep,file_write)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.subprocess (run_capture)
+use core.str as str
+use core.os.render as gfx
+use core.os.render.window.consts as key
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.runtime as runtime
+use core.os.render.viewer.files.ui as files
+use core.os.render.viewer.files.browser.panes as panes
+use core.os.render.viewer.files.browser.selection as sel
+use core.os.render.viewer.files.preview.panel as panel
+use core.os.render.viewer.files.ui.commands as commands
+use core.os.render.viewer.files.preview.thumbnails as thumbnails
+
+fn widget(str full) dict {
+   def a=gui.accessibility_tree()
+   for root in a.get("children",[]) {
+      for node in root.get("children",[]) {
+         if node.get("id","")==full { return node }
+      }
+   }
+   for node in a.get("orphans",[]) {
+      if node.get("id","")==full { return node }
+   }
+   dict(0)
+}
+
+fn draw(dict host,any win,f64 rail=250.0) {
+   def s=host.get("state")
+   gui.prepare_input(0,1000.0,720.0)
+   gui.begin_frame(0,0,1000.0,720.0)
+   if s.get("sidebar",false) {
+      files.draw_sidebar(s,win,[0.0,40.0,rail,640.0],0,1000.0,720.0)
+      files.draw_sidebar_detail(s,win,[rail+1.0,40.0,999.0-rail,640.0],1000.0,720.0,0,0)
+   } else { files.draw(s,win,1000.0,720.0,60,0,0) }
+   gui.end_frame()
+}
+
+fn press(dict s,any win,int k,int mods=0) bool {
+   gui.clear_focus(true)
+   files.event(s,win,{"key":k,"mods":mods})
+}
+
+fn select_file(dict tab,str name) {
+   def list rows=tab.get("filtered",[])
+   for i in range(rows.len) {
+      if rows[i][0]==name { sel.choose(tab,i) return }
+   }
+   assert(false,"file is visible: "+name)
+}
+
+fn loaded(dict s,str file) {
+   def deadline=ticks()+10000000000
+   while s.get("preview").get("result",{}).len==0 && ticks()<deadline {
+      panel.prepare(s,false)
+      msleep(1)
+   }
+   def p=s.get("preview")
+   assert(p.get("file")==file && p.get("result",{}).get("kind")=="Image","loaded visual asset "+file)
+}
+
+fn test() {
+   def root=str.strip(run_capture("/usr/bin/mktemp",["-d"],nil,false).get("stdout",""))
+   assert(path.is_abs(root) && fs.is_dir(root),"isolated folder")
+   defer { _=run_capture("/usr/bin/rm",["-rf","--",root],nil,false) }
+   def gif=hex_decode_text("47494638396103000200810000000000ff000000ff000000ff21ff0b4e45545343415045322e30030102000021f90405050000002c00000000030002000002050cc3300c530021f9040d070000002c010000000200010000020204550021f90409090000002c00000100020001000002021c510021f904050b0000002c02000100010001000002025401003b")
+   def apng=hex_decode_text("89504e470d0a1a0a0000000d49484452000000030000000208060000009d74661a000000086163544c000000040000000292c307fc0000001a6663544c0000000000000003000000020000000000000000003203e8000061e4352e0000001149444154789c63f8cfc0f01f86199039009b7e0bf572b0b93c0000001a6663544c0000000100000002000000010000000100000000004603e80201b4e5fe00000000126664415400000002789c63600081ff0c0d0003860180d1ee688f0000001a6663544c0000000300000002000000010000000000000001005a03e80100c7b0e04b000000136664415400000004789c636060f8ff9f0108000afe01ff7d1c94e80000001a6663544c0000000500000001000000010000000200000001006e03e80001ebfdb2c8000000116664415400000006789c6360f8cff01f00040101ff7b4b66870000000049454e44ae426082")
+   def first=root+"/a.gif",second=root+"/c.apng"
+   assert(is_ok(file_write(first,gif)) && is_ok(file_write(second,apng)) && is_ok(file_write(root+"/b.txt","text between images")),"real files")
+   assert(thumbnails.eligible(second),"APNG eligible for thumbnail")
+   assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"mock renderer")
+   def win=gfx.init_window(1000,720,"Shared viewer test")
+   assert(win,"host")
+   defer { gfx.close_window() }
+   gui.reset_state()
+   gui.set_enabled(true)
+   gui.set_headless_input(true)
+   gui.set_scale(1.0)
+   def host=runtime.create({"root":root,"command":"files"},false)
+   defer { runtime.close(host) }
+   runtime.enable_sidebar(host)
+   def s=host.get("state")
+   def tab=panes.current(s,0)
+   for w in [142.0,200.0,250.0,340.0] {
+      draw(host,win,w)
+      assert(widget("pane0::folderMenu").len>0 && widget("pane0::searchFiles").len>0,"visible header at "+to_str(w))
+      assert(widget("pane0::folders#tab0").len==0 && widget("pane0::add").len==0,"no folder tabs in rail: "+to_str(widget("pane0::folders#tab0"))+" "+to_str(widget("pane0::add"))+" width="+to_str(w))
+      assert(widget("pane0::filter").len==0,"filter hidden by default")
+      def b=widget("pane0::folderMenu").get("bounds")
+      assert(float(b[0])+float(b[2])<=w+1.0,"actions fit rail")
+   }
+   assert(!press(s,win,key.KEY_T,key.MOD_CONTROL),"editor keeps C-t")
+   assert(!press(s,win,key.KEY_F3),"editor keeps F3")
+   assert(s.get("panes")[0].get("tabs").len==1 && !s.get("dual",true),"no hidden tabs or split")
+   assert(press(s,win,key.KEY_F,key.MOD_CONTROL),"open filter")
+   draw(host,win)
+   assert(widget("pane0::filter").len>0,"filter opens on demand")
+   assert(gui.accessibility_action("pane0::filter","set_value","apng"),"type filter")
+   draw(host,win)
+   assert(tab.get("query")=="apng" && tab.get("filtered",[]).len==1,"real filtering")
+   assert(press(s,win,key.KEY_ESCAPE),"close filter")
+   draw(host,win)
+   assert(tab.get("query")=="" && widget("pane0::filter").len==0 && tab.get("filtered",[]).len==3,"clear and hide filter")
+   select_file(tab,"a.gif")
+   assert(press(s,win,key.KEY_ENTER),"open visual asset")
+   assert(files.sidebar_detail(s) && runtime.take_open(host)=="","ordinary image opens shared viewer, not static editor tab")
+   loaded(s,first)
+   panel.prepare(s,true,1000000000)
+   draw(host,win)
+   def p=s.get("preview")
+   assert(!p.get("effectsMode",false) && widget("quick::assetNext").len>0,"shared normal viewer with navigation")
+   assert(!widget("quick::assetNext").get("disabled",true) && widget("quick::assetPrevious").get("disabled",false),"navigation at first image")
+   assert(press(s,win,key.KEY_SPACE) && !p.get("animationState",{}).get("playing",true),"Space pauses animation instead of dismissing")
+   assert(files.sidebar_detail(s),"paused preview still active")
+   assert(press(s,win,key.KEY_RIGHT,key.MOD_SHIFT),"step frame")
+   panel.prepare(s,true,1000000000)
+   assert(int(p.get("animationState",{}).get("shown",-1))==1,"step changes frame")
+   assert(press(s,win,key.KEY_RIGHT,key.MOD_ALT),"next asset")
+   loaded(s,second)
+   assert(tab.get("selected")==second,"navigation synchronizes folder selection")
+   assert(press(s,win,key.KEY_LEFT,key.MOD_ALT),"previous asset")
+   loaded(s,first)
+   assert(press(s,win,key.KEY_ESCAPE) && !files.sidebar_detail(s),"Escape closes shared viewer")
+   runtime.disable_sidebar(host)
+   draw(host,win)
+   assert(widget("pane0::folders#tab0").len>0,"standalone retains folder tabs")
+   select_file(tab,"a.gif")
+   assert(press(s,win,key.KEY_ENTER),"standalone visual open")
+   loaded(s,first)
+   panel.prepare(s,true,2000000000)
+   draw(host,win)
+   assert(widget("quick::assetNext").len>0 && widget("quick::effects").len>0,"standalone uses the same normal viewer with explicit effects")
+   assert(!s.get("preview").get("effectsMode",false),"ordinary viewer never enters effects automatically")
+   files.run_command(s,win,"effects")
+   assert(s.get("preview").get("effectsMode",false),"opt-in effects")
+   files.run_command(s,win,"effects")
+   assert(!s.get("preview").get("effectsMode",true),"return to normal viewer")
+   assert(press(s,win,key.KEY_ESCAPE),"close standalone viewer")
+}
+test()
+print("FILES-SHARED-VIEWER-OK")
+NY
+}

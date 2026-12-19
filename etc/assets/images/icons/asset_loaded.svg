@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-  <title>Asset loaded</title>
-  <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3 17V7L12 2L21 7V11 M3 7L12 12L21 7 M12 12V16 M3 17L9 20 M13 19L16 22L22 15"/>
+  <title>Loaded asset</title>
+  <path fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M3.5 7L11 3L18.5 7L11 11Z M3.5 7V15.5L8.5 18.5M11 11V14.5"/>
+  <path fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M12.5 17L15.5 20L21 12.5"/>
 </svg>

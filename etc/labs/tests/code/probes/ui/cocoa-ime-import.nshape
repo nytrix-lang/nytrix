@@ -9,7 +9,7 @@ shape cocoa-ime-import {
   expect_stdout "COCOA-IME-IMPORT-OK"
   source ny <<'NY'
 use core
-use core.os.ui.window.platform.cocoa as cocoa
+use core.os.render.window.platform.cocoa as cocoa
 
 assert(cocoa.get_backend_name() == "cocoa", "Cocoa backend module resolves")
 assert(!cocoa.start_file_drag(0, ""), "Cocoa file drag rejects an empty or unavailable source")

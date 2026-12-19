@@ -9,9 +9,9 @@ shape studio_lighting_state {
   expect_message "STUDIO-LIGHTING-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.lighting as light
-use core.os.ui.render.viewer.engine.cli as cli
-use core.os.ui.render.contract as contract
+use core.os.render.viewer.lighting as light
+use core.os.render.viewer.engine.cli as cli
+use core.os.render.viewer.shared.contract as contract
 def options=cli.parse_options(["engine","--studio","--overcast","--shading","normals","--museum"])
 assert(options.get("studio",false) && options.get("shading")=="normals","studio command line")
 def wire=cli.parse_options(["engine","--shading","wireframe"])

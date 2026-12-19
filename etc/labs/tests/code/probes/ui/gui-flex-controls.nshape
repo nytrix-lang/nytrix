@@ -8,10 +8,10 @@ shape gui_flex_controls {
   expect_stdout "GUI-FLEX-CONTROLS-OK"
   source ny <<'NY'
 use core
-use core.os.ui.flex as flex
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
-use core.os.ui.window.consts
+use core.os.render.viewer.toolkit.flex as flex
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.window.consts
 
 @effects(all)
 fn frame(list commands, dict values) list {
@@ -71,6 +71,7 @@ assert(frame(menu_commands, {}).len == 0, "the menu popup measures before drawin
 def menu_tree_nodes = gui.accessibility_tree()
 mut str menu_item_id = ""
 for node in menu_tree_nodes.get("orphans", []) { if node.get("role", "") == "menuitem" { menu_item_id = to_str(node.get("id", "")) } }
+for win in menu_tree_nodes.get("children", []) { for node in win.get("children", []) { if node.get("role", "") == "menuitem" { menu_item_id = to_str(node.get("id", "")) } } }
 assert(menu_item_id.len > 0 && gui.accessibility_action(menu_item_id, "activate"), "queue menu item activation from the advertised tree")
 def menu_chosen = frame(menu_commands, {})
 assert(menu_chosen.len == 1 && menu_chosen.get(0).get("action") == "do-opt" && menu_chosen.get(0).get("id") == "menu-opt", "declarative menu items dispatch their named actions")

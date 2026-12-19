@@ -315,7 +315,7 @@ const API_NAMESPACE_SUMMARIES = new Map(
       "HTTP clients, HTTP servers, sockets, TLS transport, tubes, transcripts, and remote process helpers.",
     "core.os.sound":
       "Audio devices, formats, playback helpers, and sound-facing native integration.",
-    "core.os.ui":
+    "core.os.render.viewer.ui":
       "Windows, input, rendering, terminal UI, scenes, and platform backends.",
     "core.math.parse":
       "Structured data, source syntax, images, fonts, compressed data, and 3D asset parsing.",

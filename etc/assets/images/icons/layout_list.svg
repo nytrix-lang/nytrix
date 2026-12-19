@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>List layout</title>
+  <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9 5H21M9 12H21M9 19H21"/><path stroke-width="3.3" d="M3.5 5H4.5M3.5 12H4.5M3.5 19H4.5"/>
+  </g>
+</svg>

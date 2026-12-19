@@ -9,8 +9,8 @@ shape gui_layout_route_parity {
   source ny <<'NY'
 use core
 use core.common as common
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
 if common.env_trim("NY_UI_RENDER_BACKEND").len > 0 {
    gfx.apply_backend_env()
 } else {

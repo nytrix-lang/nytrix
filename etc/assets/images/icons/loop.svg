@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Loop</title>
+  <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 10V8Q4 6 6 6H19M16 3L19 6L16 9M20 14V16Q20 18 18 18H5M8 15L5 18L8 21"/>
+  </g>
+</svg>

@@ -1,0 +1,117 @@
+shape midi_osc_toolkit {
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "MIDI-OSC-TOOLKIT-OK"
+  source ny <<'NY'
+use core
+use core.os.sound.midi as midi
+use core.os.render.viewer.toolkit.midi as tools
+
+fn bytes(str packet,list expected) bool {
+   if packet.len!=expected.len { return false }
+   for i in range(expected.len) {
+      if (load8(packet,i)&255)!=int(expected.get(i,-1)) { return false }
+   }
+   true
+}
+
+def event=midi.note_on(2,60,100)
+def str packet=midi.osc_encode_midi(event,"/notes",4)
+assert(bytes(packet,[47,110,111,116,101,115,0,0,44,109,0,0,4,146,60,100]),"standard OSC MIDI bytes")
+def dict decoded=midi.osc_decode(packet)
+assert(decoded["ok"] && decoded["address"]=="/notes" && decoded["tags"]==",m" &&
+   decoded["port"]==4 && decoded["event"]["channel"]==2 &&
+   decoded["event"]["note"]==60 && decoded["event"]["velocity"]==100,"decode MIDI event")
+assert(bytes(midi.osc_encode_midi(midi.note_on(15,0,0)),[47,110,111,116,101,115,0,0,44,109,0,0,0,143,0,0]),
+   "zero velocity note-on normalized without losing channel or note zero")
+assert(bytes(midi.osc_encode_midi(midi.program_change(0,0)),[47,110,111,116,101,115,0,0,44,109,0,0,0,192,0,0]),"program uses zero-filled unused data")
+assert(bytes(midi.osc_encode_midi(midi.pitch_bend(15,-8192)),[47,110,111,116,101,115,0,0,44,109,0,0,0,239,0,0]),"signed minimum bend")
+assert(midi.osc_decode(midi.osc_encode_midi(midi.pitch_bend(15,8191)))["event"]["value"]==8191,"signed maximum bend roundtrip")
+assert(midi.osc_decode(midi.osc_encode_midi({"type":"clock"}))["event"]["type"]=="clock","system event is not a channel message")
+assert(midi.osc_decode(midi.osc_encode_midi(midi.poly_pressure(7,70,0)))["event"]["pressure"]==0,"poly pressure")
+assert(midi.osc_decode(midi.osc_encode_midi(midi.channel_pressure(11,127)))["event"]["pressure"]==127,"channel pressure")
+assert(midi.osc_decode(midi.osc_encode_midi(midi.control_change(1,0,0)))["event"]["controller"]==0,"CC zero is a valid message")
+assert(bytes(midi.osc_encode_ints("/x",[-2147483648,2147483647,-1,0]),
+   [47,120,0,0,44,105,105,105,105,0,0,0,128,0,0,0,127,255,255,255,255,255,255,255,0,0,0,0]),
+   "OSC big-endian signed integers and padded type tags")
+def dict semantic=midi.osc_decode(midi.osc_encode_event(midi.pitch_bend(6,-1024)))
+assert(semantic["ok"] && semantic["address"]=="/midi/pitch_bend" && semantic["tags"]==",ii" &&
+   semantic["values"]==[6,-1024],"semantic signed pitch bend")
+assert(midi.osc_decode(midi.osc_encode_event({"type":"start"}))["values"].len==0,"no-argument system message")
+def dict mapped=midi.osc_map_event(midi.control_change(3,74,0),{"channel":3,"output_channel":9,"cc_from":74,"cc_to":1})
+assert(mapped["channel"]==9 && mapped["controller"]==1 && mapped["value"]==0,"filter and remap CC")
+assert(midi.osc_map_event(event,{"channel":3}).len==0 && midi.osc_map_event(event,{"cc_from":1}).len==0,
+   "unmatched or invalid mapping does not forward")
+assert(midi.osc_map_event({"type":"clock"},{"channel":0}).len==0,"channel filter does not relabel system clock")
+
+assert(midi.osc_encode_midi({"type":"note_on","channel":16,"note":60,"velocity":127})=="" &&
+   midi.osc_encode_midi({"type":"pitch_bend","channel":0,"value":8192})=="" &&
+   midi.osc_encode_midi({"type":"control_change","channel":0,"controller":1,"value":-1})=="" &&
+   midi.osc_encode_midi(midi.sysex([0x7d,0x01]))=="","invalid or unsupported native events rejected")
+assert(midi.osc_encode_midi(event,"/notes/*")=="" && midi.osc_encode_midi(event,"/")=="" &&
+   midi.osc_encode_ints("/a",[2147483648])=="","invalid OSC address and i32 overflow")
+assert(!midi.osc_decode(slice(packet,0,12)).get("ok",false) &&
+   !midi.osc_decode(packet+"abcd").get("ok",false) && !midi.osc_decode("#bundle ").get("ok",false),"reject truncation, trailing bytes and bundles")
+fn mutated(str packet,int at,int value) str {
+   def ptr p=bytes_new_raw(packet.len+1)
+   for i in range(packet.len) { store8(p,load8(packet,i),i) }
+   store8(p,value,at) store8(p,0,packet.len)
+   return init_str(p,packet.len)
+}
+assert(!midi.osc_decode(mutated(packet,7,1)).get("ok",false),"reject nonzero address padding")
+assert(!midi.osc_decode(mutated(packet,11,1)).get("ok",false),"reject nonzero tag padding")
+assert(!midi.osc_decode(mutated(packet,13,0xF0)).get("ok",false),"reject SysEx in short MIDI field")
+assert(!midi.osc_decode(mutated(packet,14,0x80)).get("ok",false),"reject MIDI data byte with status bit")
+assert(!midi.osc_decode(mutated(midi.osc_encode_midi(midi.program_change(0,0)),15,1)).get("ok",false),"reject nonzero unused data")
+assert(!midi.osc_decode(mutated(midi.osc_encode_ints("/x",[2]),5,102)).get("ok",false),"reject unsupported float tag")
+
+;; Output disabled by default; invalid explicit output also returns before
+;; the socket boundary. These tests never enable a valid destination.
+def dict disabled=midi.osc_send_udp(packet,"127.0.0.1",9000)
+assert(!disabled["ok"] && !disabled["attempted"],"disabled output has no socket attempt")
+assert(!midi.osc_send_udp(packet,"localhost",9000,true).get("attempted",true) &&
+   !midi.osc_send_udp(packet,"224.0.0.1",9000,true).get("attempted",true) &&
+   !midi.osc_send_udp(packet,"127.0.0.1",0,true).get("attempted",true) &&
+   !midi.osc_send_udp("bad","127.0.0.1",9000,true).get("attempted",true),"reject invalid output before socket")
+
+def dict monitor=tools.create(3)
+assert(tools.controller(monitor,0,1)==-1 && tools.bend(monitor,0)== -8193,"unknown is distinct from observed zero")
+def real=midi.note_on(0,0,110)
+real["time_ns"]=123456789 real["time_source"]="host-read" real["device"]="fixture:0"
+assert(tools.ingest(monitor,real) && tools.note_velocity(monitor,0,0)==110,"native event and note zero")
+real["velocity"]=1
+def list history=tools.rows(monitor)
+assert(history[0]["velocity"]==110 && history[0]["time_ns"]==123456789 &&
+   history[0]["time_source"]=="host-read" && history[0]["device"]=="fixture:0","copy input and retain supplied timestamp")
+history[0]["velocity"]=2
+assert(tools.rows(monitor)[0]["velocity"]==110,"history rows independent")
+assert(tools.ingest(monitor,midi.note_on(1,0,90),true) && tools.note_velocity(monitor,1,0)==90,"separate channel")
+def simulated=midi.pitch_bend(1,0)
+simulated["time_ns"]=999
+assert(tools.ingest(monitor,simulated,true) && tools.bend(monitor,1)==0 &&
+   !tools.rows(monitor)[0].contains("time_ns") && tools.rows(monitor)[0]["simulated"],"simulated event never fabricates timestamp")
+assert(tools.ingest(monitor,midi.note_on(0,0,0),true) && tools.note_velocity(monitor,0,0)==0 &&
+   tools.note_velocity(monitor,1,0)==90,"zero velocity releases only its channel")
+assert(monitor["count"]==3 && monitor["overwritten"]==1 && monitor["received"]==4 &&
+   tools.rows(monitor)[0]["sequence"]==4 && tools.rows(monitor)[2]["sequence"]==2,"bounded newest-first ring")
+assert(tools.rows(monitor,1,"note_on").len==1 && tools.rows(monitor,0,"note_on").len==0 &&
+   tools.note_velocity(monitor,1,0)==90,"display filter does not alter physical key state")
+assert(tools.ingest(monitor,midi.control_change(1,64,127),true) && tools.controller(monitor,1,64)==127,"observed sustain")
+assert(tools.ingest(monitor,midi.control_change(1,121,0),true) && tools.controller(monitor,1,64)==-1 &&
+   tools.note_velocity(monitor,1,0)==90 && tools.bend(monitor,1)== -8193,"reset controllers, not keys")
+assert(tools.ingest(monitor,midi.control_change(1,123,0),true) && tools.note_velocity(monitor,1,0)==0,"all notes off")
+assert(!tools.ingest(monitor,{"type":"midi2","words":[1]}) && monitor["rejected"]==1,"unsupported native events counted")
+monitor["filter_channel"]=1 monitor["output_channel"]=3 monitor["filter_kind"]="control_change"
+def dict preview=midi.osc_decode(tools.preview(monitor,midi.control_change(1,7,100)))
+assert(preview["ok"] && preview["event"]["channel"]==3 && preview["event"]["controller"]==7,"preview actual mapped event")
+assert(tools.preview(monitor,midi.note_on(1,60,100))=="","preview respects event filter")
+tools.clear(monitor)
+assert(monitor["count"]==0 && monitor["received"]==0 && monitor["rejected"]==0 &&
+   tools.controller(monitor,1,123)==-1 && tools.rows(monitor).len==0,"clear local only")
+print("MIDI-OSC-TOOLKIT-OK")
+NY
+}

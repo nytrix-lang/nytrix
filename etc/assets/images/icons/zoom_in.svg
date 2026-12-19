@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
   <title>Zoom in</title>
-  <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Z M15 15l6 6 M7 10h6 M10 7v6"/>
+  <circle fill="none" stroke="currentColor" stroke-width="2.4" cx="9.8" cy="9.8" r="7.3"/>
+  <path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M15.2 15.2L21 21M5.6 9.8H14M9.8 5.6V14"/>
 </svg>

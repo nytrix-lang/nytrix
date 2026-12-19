@@ -7,7 +7,7 @@ shape win32-ime-cursor {
   expect_stdout "WIN32-IME-CURSOR-OK"
   source ny <<'NY'
 use core
-use core.os.ui.window.platform.win32 as win32
+use core.os.render.window.platform.win32 as win32
 
 def wide = zalloc(10)
 assert(wide, "UTF-16 test buffer allocates")

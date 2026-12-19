@@ -1,0 +1,544 @@
+shape studio_viewport_tools {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "VIEWPORT-TOOLS-OK"
+  timeout 120
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.editor.viewport as tools
+use core.os.render.viewer.engine.editor.commands as commands
+use core.os.render.window.consts
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,800,"Viewport tools"),"CPU mock")
+gui.set_headless_input(true)
+gui.set_dense(true)
+mut dict st={"helpers":true,"grid":true,"axes":true,"bounds":true,"transform":true,
+   "orientation":true,"snap":false,"precise":false,"stats":false,
+   "mode":0,"axis":0,"move_grid":2,"angle_grid":2,"scale_grid":2,
+   "ortho":false,"fov":60.0,"has_scene":true,"selected":true,"direct_transform":true,"undo":true,"redo":false}
+mut f64 width=300.0
+mut f64 budget=300.0
+mut f64 measured_wide=0.0
+mut f64 measured_compact=0.0
+mut f64 measured_wide_body=0.0
+mut f64 measured_compact_body=0.0
+mut f64 cell_width=0.0
+mut f64 global_cell=0.0
+mut str global_action=""
+mut f64 fb_w=1000.0
+mut f64 fb_h=800.0
+
+fn frame(int key=0) str {
+   if key!=0 { assert(gui.feed_event(EVENT_KEY_PRESSED,{"key":key}),"menu key") }
+   ;; Match both the standalone measurement and the Studio row-cell host.
+   gui.prepare_input(0,fb_w,fb_h)
+   gui.begin_frame(0,0,fb_w,fb_h)
+   measured_wide=tools.preferred_width()/gui.scale()
+   measured_compact=tools.compact_width()/gui.scale()
+   measured_wide_body=tools.preferred_body_width()/gui.scale()
+   measured_compact_body=tools.compact_body_width()/gui.scale()
+   def w=width*gui.scale()
+   mut str view_action=""
+   global_action=""
+   st["action"]=""
+   def scene=st.get("has_scene",false) ? {"gltf_data":{}} : {}
+   if global_cell<=0.0 {
+      def z=gui.scale()
+      def gw=min(max(commands.compact_body_width()+10.0*z,fb_w-w-2.0*z),commands.preferred_body_width()+10.0*z)
+      gui.begin_window("global","",0.0,10.0,gw,64.0*z,
+         {"titlebar":false,"pinned":true,"scrollable":false,"movable":false,"resizable":false})
+      global_action=commands.draw_compact_menu(scene,["Camera A"],0,gui.remaining_w()/z,false,false,st,true,false,true,true)
+      view_action=to_str(st.get("action",""))
+      gui.end_window()
+   }
+   gui.begin_window("viewport","",fb_w-w,10.0,w,64.0*gui.scale(),
+      {"titlebar":false,"pinned":true,"scrollable":false,"movable":false,"resizable":false})
+   if cell_width>0.0 {
+      if global_cell>0.0 {
+         gui.layout_row([global_cell*gui.scale(),cell_width*gui.scale(),0.0],3.0*gui.scale())
+         global_action=commands.draw_compact_menu(scene,["Camera A"],0,global_cell,false,false,st,true,false,true,true)
+         view_action=to_str(st.get("action",""))
+      } else {
+         gui.layout_row([cell_width*gui.scale(),0.0],3.0*gui.scale())
+      }
+   }
+   st=tools.draw(st,budget)
+   if cell_width>0.0 { _=gui.button("neighbor","Camera",0.0,gui.text_line_height()) }
+   gui.end_window()
+   gui.end_frame()
+   view_action!="" ? view_action : (global_action!="" ? global_action : to_str(st.get("action","")))
+}
+
+fn widgets() list {
+   def tree=gui.accessibility_tree()
+   mut list nodes=[]
+   for window in tree.get("children",[]) {
+      for node in window.get("children",[]) { nodes=nodes.append(node) }
+   }
+   for node in tree.get("orphans",[]) { nodes=nodes.append(node) }
+   nodes
+}
+
+fn node(str id) dict {
+   for widget in widgets() {
+      if str.endswith(widget.get("id",""),"::"+id) { return widget }
+   }
+   return dict(0)
+}
+
+fn activate(str id) {
+   def item=node(id)
+   assert(item.len>0,"visible control: "+id)
+   assert(gui.accessibility_action(item["id"],"activate"),"activate "+id)
+}
+
+fn open(str id) {
+   if id=="compact_view" && !node("compact_view#menu").len {
+      activate("compact_all#menu")
+      assert(frame()=="" && frame()=="","open collapsed global menu")
+   }
+   activate(id+"#menu")
+   assert(frame()=="","opening menu emits no action")
+   assert(frame()=="","measuring menu emits no action")
+   assert(gui.any_popup_open() && node(id+"#menu").get("expanded",false),"menu opened: "+id)
+}
+
+fn choose(str id,str action="") {
+   def item=node(id)
+   assert(item.len>0 && item.get("role","")=="menuitem","menu row: "+id)
+   def r=item["bounds"]
+   assert(float(r[0])>=0.0 && float(r[0])+float(r[2])<=fb_w+1.0 &&
+      float(r[1])>=0.0 && float(r[1])+float(r[3])<=fb_h+1.0,"popup row inside framebuffer: "+id+" "+to_str(r))
+   activate(id)
+   assert(frame()==action,"dispatch "+id)
+   assert(!gui.any_popup_open(),"choice closes all menus")
+   assert(frame()=="","action consumed once")
+}
+
+fn verify_bar(int expected=0) {
+   assert(frame()=="","idle controls")
+   mut int count=0
+   mut f64 right=fb_w-width*gui.scale()
+   mut f64 y=-1.0
+   for item in widgets() {
+      if item.get("parent","")!="window:viewport" { continue }
+      if item.get("id","")=="viewport::neighbor" {
+         def r=item["bounds"]
+         assert(float(r[0])>=right && abs(float(r[1])-y)<=1.0,"adjacent toolbar cell stays on same row")
+         continue
+      }
+      assert(item.get("role","")=="button" && item.get("has_popup",false) &&
+         item.get("name","")!="","named dropdown")
+      def r=item["bounds"]
+      if y<0.0 { y=float(r[1]) }
+      assert(float(r[0])>=right-1.0 && abs(float(r[1])-y)<=1.0,"one non-overlapping row")
+      right=float(r[0])+float(r[2])
+      assert(right<=fb_w+1.0 && right<=fb_w-width*gui.scale()+budget*gui.scale()+8.0,
+         "dropdown respects available width")
+      count+=1
+   }
+   assert(count==1 || count==3,"one compact trigger or three direct menus")
+   if expected>0 { assert(count==expected,"expected responsive layout: width="+to_str(width)+" budget="+to_str(budget)+" scale="+to_str(gui.scale())+" expected="+to_str(expected)+" actual="+to_str(count)) }
+}
+
+gui.set_scale(0.85)
+_=frame()
+width=measured_wide
+budget=width
+print("viewport width measured at .85:",width*gui.scale(),"compact",measured_compact*gui.scale())
+verify_bar(3)
+assert(abs(float(node("viewport_transform_menu#menu")["bounds"][2])-gui.menu_label_width("","tool_move"))<=1.0 &&
+   abs(float(node("viewport_gizmos#menu")["bounds"][2])-gui.menu_label_width("","layers"))<=1.0 &&
+   abs(float(node("viewport_snap_menu#menu")["bounds"][2])-gui.menu_label_width("","tool_snap"))<=1.0,"actual icon heading widths")
+assert(node("viewport_transform_menu#menu")["name"]=="Scene root transform: Move" &&
+   node("viewport_gizmos#menu")["name"]=="Gizmos on" &&
+   node("viewport_snap_menu#menu")["name"]=="Snap off","icon headings retain descriptive accessible names")
+open("viewport_gizmos")
+assert(node("viewport_helpers").get("checked",false),"helpers initially checked")
+choose("viewport_helpers")
+assert(!st["helpers"] && st["grid"] && st["transform"],"master preserves individual preferences")
+assert(node("viewport_gizmos#menu")["name"]=="Gizmos off","explicit hidden helper status")
+for key in ["grid","axes","bounds","transform","orientation"] {
+   open("viewport_gizmos")
+   open("viewport_layers")
+   assert(node("viewport_"+key).get("checked",false),"checked preference "+key)
+   choose("viewport_"+key)
+   assert(!st[key] && !st["helpers"],"independent preference "+key)
+}
+open("viewport_gizmos")
+assert(!node("viewport_helpers").get("checked",true),"master unchecked")
+choose("viewport_helpers")
+assert(st["helpers"] && !st["grid"] && !st["orientation"],"restoring helpers preserves disabled layers")
+open("viewport_gizmos")
+choose("viewport_reset_helpers")
+for key in ["helpers","grid","axes","bounds","transform","orientation"] {
+   assert(st[key],"helper reset: "+key)
+}
+
+open("viewport_transform_menu")
+assert(node("viewport_mode_move").get("checked",false),"current mode")
+assert(node("viewport_mode_move").get("name","")=="Move gizmo" && node("viewport_mode_move").get("shortcut","")=="W","gizmo mode is explicitly persistent")
+assert(node("viewport_mode_rotate").get("shortcut","")=="E","existing rotate shortcut")
+choose("viewport_mode_rotate","transform_rotate")
+   assert(st["mode"]==1 && node("viewport_transform_menu#menu")["name"]=="Scene root transform: Rotate","rotation mode and live heading")
+for entry in [["move","G","grab"],["rotate","R","rotate"],["scale","S","scale"]] {
+   open("viewport_transform_menu")
+   open("viewport_direct_menu")
+   def item=node("viewport_direct_"+to_str(entry[0]))
+   assert(item.get("shortcut","")==entry[1] && !item.get("disabled",true) && !item.get("checked",true),"direct action distinct from persistent mode")
+   choose("viewport_direct_"+to_str(entry[0]),"transform "+to_str(entry[2]))
+   assert(st["mode"]==1,"one-shot request leaves persistent state to runtime")
+}
+open("viewport_transform_menu")
+open("viewport_direct_menu")
+activate("viewport_direct_move")
+st["direct_transform"]=false
+assert(frame()=="" && node("viewport_direct_move").get("disabled",false),"stale direct request rejected when runtime eligibility changes")
+gui.close_all_popups()
+_=frame()
+st["direct_transform"]=true
+open("viewport_transform_menu")
+open("viewport_axis")
+choose("choice_3")
+assert(st["axis"]==3,"Z constraint")
+for pair in [["select_root","select"],["deselect","deselect"],["ground","ground"],["reset_transform","reset"],["undo","undo"]] {
+   open("viewport_transform_menu")
+   open("viewport_root_actions")
+   assert(node("viewport_redo").get("disabled",false),"unavailable redo is disabled")
+   choose("viewport_"+pair[0],"transform_"+pair[1])
+}
+st["redo"]=true
+open("viewport_transform_menu")
+open("viewport_root_actions")
+choose("viewport_redo","transform_redo")
+st["selected"]=false
+open("viewport_transform_menu")
+assert(!node("viewport_mode_scale").get("disabled",true),"mode can select scene root")
+choose("viewport_mode_scale","transform_scale")
+assert(st["mode"]==2,"scale mode requested")
+st["selected"]=true
+
+open("viewport_snap_menu")
+assert(node("viewport_snap").get("shortcut","")=="Shift+Tab","real snap shortcut")
+choose("viewport_snap")
+assert(st["snap"],"snap enabled")
+assert(node("viewport_snap_menu#menu")["name"]=="Snap on","explicit snap status")
+open("viewport_snap_menu")
+assert(node("viewport_snap").get("checked",false),"snap is checked")
+choose("viewport_precise")
+assert(st["precise"],"precise enabled")
+for pair in [["move_grid",6],["angle_grid",4],["scale_grid",0]] {
+   open("viewport_snap_menu")
+   open("viewport_increments")
+   open("viewport_"+pair[0])
+   assert(node("choice_2").get("checked",false),"original increment")
+   choose("choice_"+to_str(pair[1]))
+   assert(st[pair[0]]==pair[1],"increment uses shared preset index")
+}
+
+open("compact_view")
+open("viewport_projection")
+assert(node("viewport_perspective").get("checked",false),"perspective initially checked")
+choose("viewport_ortho")
+assert(st["ortho"],"orthographic projection")
+assert(node("compact_view#menu")["name"]=="View: Orthographic","orthographic heading")
+open("compact_view")
+assert(node("viewport_projection#menu")["name"]=="Orthographic","projection submenu state")
+open("viewport_projection")
+assert(node("viewport_ortho").get("checked",false) && node("viewport_fov#menu").get("disabled",false),"orthographic disables perspective lens")
+choose("viewport_perspective")
+assert(node("compact_view#menu")["name"]=="View: Perspective","perspective heading")
+open("compact_view")
+open("viewport_projection")
+open("viewport_fov")
+assert(node("fov_60").get("checked",false),"current FOV")
+choose("fov_75")
+assert(st["fov"]==75.0,"new FOV")
+open("compact_view")
+choose("viewport_stats")
+assert(st["stats"],"statistics enabled")
+st["fly"]=true
+open("compact_view")
+assert(node("viewport_fly").len==0,"scene focus requires no fly-mode menu")
+gui.close_all_popups()
+_=frame()
+st["fly"]=false
+open("compact_view")
+open("viewport_framing")
+assert(node("viewport_frame_selection")["name"]=="Frame selection","selection framing label")
+choose("viewport_frame_selection","frame_selection")
+open("compact_view")
+open("viewport_framing")
+assert(node("viewport_frame_scene")["name"]=="Frame scene","root framing label")
+choose("viewport_frame_scene","frame_scene")
+open("compact_view")
+open("viewport_framing")
+choose("viewport_fit_scene","fit_scene")
+for direction in ["front","back","left","right","top","bottom"] {
+   open("compact_view")
+   open("viewport_directions")
+   choose("viewport_view_"+direction,"view_"+direction)
+}
+for page in ["scene","view","render","material"] {
+   open("compact_view")
+   open("property_pages")
+   choose("viewport_inspect_"+page,"inspect_"+page)
+}
+st["selected"]=false
+st["part_selected"]=true
+open("compact_view")
+   open("property_pages")
+choose("viewport_inspect_material","inspect_material")
+open("compact_view")
+open("viewport_framing")
+choose("viewport_frame_selection","frame_selection")
+st["part_selected"]=false
+
+;; No selection means no material/selection action. With no scene the
+;; framing controls are disabled but the global inspector remains available.
+st["selected"]=false
+st["has_scene"]=false
+open("viewport_transform_menu")
+assert(node("viewport_mode_move").get("disabled",false),"no scene root mode action")
+open("viewport_root_actions")
+assert(node("viewport_select_root").get("disabled",false) && node("viewport_reset_transform").get("disabled",false) &&
+   node("viewport_undo").get("disabled",false),"no stale root action")
+gui.close_all_popups()
+_=frame()
+open("compact_view")
+assert(node("viewport_directions#menu").get("disabled",false),"no empty-scene direction")
+assert(node("viewport_fly").len==0,"no obsolete navigation action")
+open("viewport_framing")
+assert(node("viewport_frame_selection").get("disabled",false) &&
+   node("viewport_frame_scene").get("disabled",false),"no empty-scene framing")
+assert(!gui.accessibility_action(node("viewport_frame_selection")["id"],"activate"),"disabled action rejected")
+_=frame(KEY_ESCAPE)
+open("property_pages")
+assert(node("viewport_inspect_material").get("disabled",false),"material requires selection")
+choose("viewport_inspect_scene","inspect_scene")
+
+;; Real pointer input at measured bounds exercises both menu header and
+;; checked item. Pressing and releasing the item changes state exactly once.
+fn pointer(str id,int event) {
+   def r=node(id)["bounds"]
+   def x=float(r[0])+float(r[2])*0.5
+   def y=float(r[1])+float(r[3])*0.5
+   _=gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y})
+   _=gui.feed_event(event,{"button":0,"x":x,"y":y})
+   _=frame()
+}
+
+fn hover_menu(str id) {
+   def item=node(id+"#menu")
+   assert(item.len>0,"visible submenu: "+id)
+   def r=item["bounds"]
+   _=gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":float(r[0])+float(r[2])*0.5,
+      "y":float(r[1])+float(r[3])*0.5})
+   _=frame()
+   _=frame()
+   assert(node(id+"#menu").get("expanded",false),"pointer opens submenu: "+id)
+}
+pointer("viewport_gizmos#menu",EVENT_MOUSE_BUTTON_PRESSED)
+pointer("viewport_gizmos#menu",EVENT_MOUSE_BUTTON_RELEASED)
+assert(gui.any_popup_open(),"pointer opens viewport menu")
+pointer("viewport_helpers",EVENT_MOUSE_BUTTON_PRESSED)
+pointer("viewport_helpers",EVENT_MOUSE_BUTTON_RELEASED)
+assert(!st["helpers"] && !gui.any_popup_open(),"pointer toggles master")
+_=gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":0.0,"y":700.0})
+_=frame()
+
+;; A narrow toolbar keeps all three tool groups reachable, including nested
+;; choices. Exercise the real key navigation and dismiss one level at a time.
+width=measured_compact
+budget=width
+verify_bar(1)
+assert(node("viewport_all#menu")["name"]=="Viewport tools (helpers off)","compact master status")
+assert(abs(float(node("viewport_all#menu")["bounds"][2])-gui.menu_label_width("Gizmos"))<=1.0,
+   "compact scene-tool heading has its measured width and distinct global Tools label")
+st["has_scene"]=true
+st["selected"]=true
+open("viewport_all")
+open("viewport_transform_menu")
+choose("viewport_mode_move","transform_move")
+open("viewport_all")
+open("viewport_transform_menu")
+open("viewport_direct_menu")
+choose("viewport_direct_move","transform grab")
+open("viewport_all")
+open("viewport_snap_menu")
+open("viewport_increments")
+open("viewport_move_grid")
+assert(node("choice_6").get("checked",false),"compact preset preserved")
+choose("choice_3")
+assert(st["move_grid"]==3,"compact preset activates")
+open("viewport_all")
+open("viewport_gizmos")
+choose("viewport_helpers")
+assert(st["helpers"],"compact helpers activate")
+open("compact_view")
+choose("viewport_stats")
+assert(!st["stats"],"compact view activates")
+open("compact_view")
+open("property_pages")
+assert(node("property_pages#menu").get("name","")=="Inspector","actual Inspector name retains menu ID")
+choose("viewport_inspect_render","inspect_render")
+assert(gui.request_focus(node("viewport_all#menu")["id"]),"focus tools menu")
+_=frame(KEY_ENTER)
+assert(node("viewport_all#menu").get("expanded",false),"Enter opens compact tools menu")
+_=frame(KEY_DOWN)
+_=frame(KEY_RIGHT)
+assert(node("viewport_transform_menu#menu").get("expanded",false),"keyboard opens Transform")
+_=frame(KEY_ESCAPE)
+assert(gui.any_popup_open() && !node("viewport_transform_menu#menu").get("expanded",false),"Escape closes nested menu")
+_=frame(KEY_ESCAPE)
+assert(!gui.any_popup_open(),"Escape closes viewport dropdown")
+
+;; The menu groups must also fit when the entire framebuffer, not just
+;; the owner toolbar, is tiny. Use actual pointer hits for a deep submenu.
+fb_w=320.0
+fb_h=240.0
+st["selected"]=true
+st["has_scene"]=true
+verify_bar(1)
+open("viewport_all")
+open("viewport_transform_menu")
+open("viewport_direct_menu")
+choose("viewport_direct_scale","transform scale")
+for direction in ["front","back","left","right","top","bottom"] {
+   open("compact_view")
+   open("viewport_directions")
+   choose("viewport_view_"+direction,"view_"+direction)
+}
+open("compact_view")
+open("viewport_projection")
+open("viewport_fov")
+choose("fov_120")
+assert(st["fov"]==120.0,"last FOV choice fits tiny framebuffer")
+open("viewport_all")
+open("viewport_gizmos")
+open("viewport_layers")
+choose("viewport_orientation")
+assert(!st["orientation"],"orientation toggle fits")
+open("viewport_all")
+open("viewport_gizmos")
+choose("viewport_reset_helpers")
+assert(st["orientation"],"reset orientation")
+open("viewport_all")
+open("viewport_snap_menu")
+open("viewport_increments")
+open("viewport_move_grid")
+choose("choice_6")
+assert(st["move_grid"]==6,"last snap increment fits")
+open("compact_view")
+open("property_pages")
+choose("viewport_inspect_material","inspect_material")
+if node("compact_view#menu").len==0 {
+   pointer("compact_all#menu",EVENT_MOUSE_BUTTON_PRESSED)
+   pointer("compact_all#menu",EVENT_MOUSE_BUTTON_RELEASED)
+   hover_menu("compact_view")
+} else {
+   pointer("compact_view#menu",EVENT_MOUSE_BUTTON_PRESSED)
+   pointer("compact_view#menu",EVENT_MOUSE_BUTTON_RELEASED)
+}
+assert(gui.any_popup_open(),"tiny View opens by pointer")
+hover_menu("viewport_directions")
+pointer("viewport_view_bottom",EVENT_MOUSE_BUTTON_PRESSED)
+def r=node("viewport_view_bottom")["bounds"]
+_=gui.feed_event(EVENT_MOUSE_BUTTON_RELEASED,{"button":0,
+   "x":float(r[0])+float(r[2])*0.5,"y":float(r[1])+float(r[3])*0.5})
+assert(frame()=="view_bottom" && !gui.any_popup_open(),"tiny nested camera direction pointer activation")
+assert(frame()=="","pointer action consumed once")
+_=gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":0.0,"y":230.0})
+_=frame()
+fb_w=1000.0
+fb_h=800.0
+
+;; Width and scale are both part of the layout contract. The caller can
+;; also impose a smaller width budget than its host window.
+for zoom in [0.75,0.85,1.0,1.25,1.5,2.0,3.0] {
+   gui.set_scale(zoom)
+   _=frame()
+   width=measured_compact
+   budget=width
+   verify_bar(1)
+   if (measured_wide*zoom+commands.preferred_body_width()+12.0*zoom)<=1000.0 {
+      width=measured_wide
+      budget=width
+      verify_bar(3)
+      budget=measured_compact
+      verify_bar(1)
+   }
+}
+;; A fixed-width cell in a wider Studio host must use its own actual width.
+;; Even an oversized logical argument cannot draw over the camera selector.
+gui.set_scale(1.0)
+_=frame()
+width=640.0
+budget=width
+cell_width=measured_wide_body
+verify_bar(3)
+cell_width=measured_compact_body
+verify_bar(1)
+open("viewport_all")
+open("viewport_transform_menu")
+choose("viewport_mode_rotate","transform_rotate")
+assert(st["mode"]==1,"row-cell compact mode dispatch")
+;; Real single-row Studio composition: global menu cell, icon menu cell,
+;; neighboring selector. The common menu targets support cross-cell keys.
+cell_width=measured_wide_body
+global_cell=commands.preferred_body_width()/gui.scale()
+width=900.0
+budget=cell_width
+_=frame()
+def global_bounds=node("compact_engine#menu")["bounds"]
+def view_bounds=node("viewport_transform_menu#menu")["bounds"]
+def inspect_bounds=node("viewport_snap_menu#menu")["bounds"]
+def neighbor_bounds=node("neighbor")["bounds"]
+assert(float(global_bounds[0])+float(global_bounds[2])<=float(view_bounds[0]) &&
+   float(inspect_bounds[0])+float(inspect_bounds[2])<=float(neighbor_bounds[0]) &&
+   abs(float(global_bounds[1])-float(view_bounds[1]))<=1.0 &&
+   abs(float(view_bounds[1])-float(neighbor_bounds[1]))<=1.0,"merged row cells have no overlap")
+open("compact_engine")
+assert(frame(KEY_RIGHT)=="" && node("viewport_transform_menu#menu").get("expanded",false),"keyboard crosses global-to-tools menu cells")
+_=frame(KEY_ESCAPE)
+assert(!gui.any_popup_open(),"merged row dismisses")
+pointer("viewport_transform_menu#menu",EVENT_MOUSE_BUTTON_PRESSED)
+pointer("viewport_transform_menu#menu",EVENT_MOUSE_BUTTON_RELEASED)
+assert(node("viewport_transform_menu#menu").get("expanded",false),"icon header pointer opens popup")
+choose("viewport_mode_move","transform_move")
+global_cell=commands.compact_body_width()/gui.scale()
+cell_width=measured_compact_body
+budget=cell_width
+_=frame()
+assert(node("compact_all#menu").len>0 && node("viewport_all#menu").len>0,"both narrow triggers reachable")
+assert(!node("viewport_view#menu").len && !node("viewport_inspect#menu").len,"no duplicate projection or Inspector headers")
+open("viewport_all")
+open("viewport_transform_menu")
+choose("viewport_mode_scale","transform_scale")
+;; A caller with a previously allocated tool cell must not show controls
+;; for the hidden scene when the center switches to an asset preview.
+st["asset_preview"]=true
+st["has_scene"]=false
+_=frame()
+assert(!node("viewport_all#menu").len && !node("viewport_transform_menu#menu").len &&
+   !node("viewport_gizmos#menu").len && !node("viewport_snap_menu#menu").len,"preview has no direct scene-tool headings")
+assert(node("neighbor").len>0,"preview consumes the allocated cell without shifting its neighbor")
+st["asset_preview"]=false
+st["has_scene"]=true
+_=frame()
+assert(node("viewport_all#menu").len>0,"scene tools return after preview")
+global_cell=0.0
+cell_width=0.0
+gui.set_dense(false)
+gui.set_scale(1.0)
+gfx.shutdown()
+print("VIEWPORT-TOOLS-OK")
+NY
+}

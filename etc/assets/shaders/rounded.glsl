@@ -28,6 +28,11 @@ void main() {
   bool glass = (vTexIndex & 0x40000000u) != 0u;
   bool shadow = !glass && (vTexIndex & 1u) != 0u;
   bool outline = !glass && (vTexIndex & 2u) != 0u;
+  if (radius <= 0.0 && !glass && !shadow && !outline) {
+    if (vColor.a <= 0.0) discard;
+    outColor = vColor;
+    return;
+  }
   vec2 local = shadow ? vUV : (vUV * size);
   if (!glass && vClip.z > 0.0 && (local.x < vClip.x || local.x > vClip.x + vClip.z ||
                                   local.y < vClip.y || local.y > vClip.y + vClip.w)) discard;

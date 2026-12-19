@@ -9,8 +9,8 @@ shape editor_pane_bounds_selection {
   expect_message "EDITOR-PANE-BOUNDS-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.editor.window as panes
-use core.os.ui.render.viewer.editor.geom as geom
+use core.os.render.viewer.editor.window as panes
+use core.os.render.viewer.editor.ui.geom as geom
 
 ;; File and terminal rows share their overflow calculations.
 for minimum in [128.0, 88.0] {

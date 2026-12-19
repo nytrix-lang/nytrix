@@ -10,14 +10,14 @@ shape engine_mesh {
   source ny <<'NY'
 use core
 use core.os (file_remove)
-use core.os.ui.render.viewer.engine.editor.mesh as tool
-use core.os.ui.render.matrix as mat
-use core.os.ui.window.consts
-use core.os.ui.render.viewer.engine.editor.navigation as nav
+use core.os.render.viewer.engine.editor.inspect.mesh as tool
+use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.window.consts
+use core.os.render.viewer.engine.editor.navigation as nav
 use core.math.parse.3d.gltf.load as ld
 use core.math.parse.3d.gltf.vertices as vertices
 
-def src="etc/assets/models/test/Triangle.gltf"
+def src="etc/assets/models/tests/triangle.gltf"
 def dest="/tmp/ny-vertex-"+to_str(ticks())+".gltf"
 def data=ld.load_gltf_file(src)
 def test_scene={"gltf_data":{"gltf":{"nodes":[{"mesh":0},{"mesh":0},{"mesh":0,"skin":0}],"meshes":[{"name":"Sample"}],"scenes":[{"nodes":[0]},{"nodes":[1,2]}],"scene":0},"scene_index":1}}
@@ -67,7 +67,7 @@ assert(abs(vertices.position(draft,2)[0]-0.16416)<0.0001 && vertices.position(dr
 def orbit=nav.begin([0.0,0.0,4.0,0.0,0.0,0.0,0.0,0.0],0.0,0.0,4.0,false)
 assert(nav.update(orbit,10.0,0.0,400.0,60.0,0.5,1.0)[3]==5.0,"custom orbit gain")
 def removed=file_remove(dest)
-def glb="etc/assets/models/test/Suzanne.glb"
+def glb="etc/assets/models/Suzanne.glb"
 def out="/tmp/ny-vertex-"+to_str(ticks())+".glb"
 def binary=ld.load_gltf_file(glb)
 def head=vertices.open_mesh(binary,0)

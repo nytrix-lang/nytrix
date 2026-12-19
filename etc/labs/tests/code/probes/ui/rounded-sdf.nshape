@@ -8,7 +8,7 @@ shape rounded_sdf {
   expect_stdout "ROUNDED-SDF-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render as gfx
+use core.os.render as gfx
 
 ;; Rounded SDF fills, outlines, and shadows on the software backend: one
 ;; program checks every case so the UI stack is compiled once per route.

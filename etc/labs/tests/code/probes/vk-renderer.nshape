@@ -9,7 +9,7 @@ shape vk-renderer {
   source ny <<'NY'
 use core
 use core.math.matrix
-use core.os.ui.render.vk.renderer as r
+use core.os.render.backend.vk.renderer as r
 r.renderer_config(false, 0, "", "", 1)
 assert(is_str(r.debug_stage()), "renderer debug stage")
 assert(is_list(r.get_swapchain_size()), "renderer swapchain size type")

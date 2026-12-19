@@ -8,9 +8,9 @@ shape engine_buckets {
   expect_message "BUCKETS-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.framework.buckets as bucket
-use core.os.ui.render.framework.denoise as filter
-use core.os.ui.render.framework.output as output
+use core.os.render.viewer.trace.buckets as bucket
+use core.os.render.viewer.trace.denoise as filter
+use core.os.render.viewer.trace.output as output
 use core.math.parse.img.exr as exr
 use core.math.parse.img.png as png
 use core.math.physics.bvh as tri
@@ -57,22 +57,35 @@ while pass_id<8 {
    pass_id+=1
 }
 def raw=zalloc(160)
-def guide=zalloc(100)
+def guide=zalloc(5*filter.guide_stride)
 def result=zalloc(160)
 for i in range(5) {
    def int idx=i*4
-   def int guard=i*20
+   def int guard=i*filter.guide_stride
    for c in range(3) { tri.write_f(raw,idx+c,i<3 ? (i==1 ? 0.3 : 0.1) : 1.0) }
    tri.write_f(raw,idx+3,4.0)
    store32_f32(guide,1.0,guard)
    store32_f32(guide,1.0,guard+8)
    store32(guide,i<3 ? 17 : 18,guard+16)
+   tri.write_f(guide+guard,3,float(i)*0.01)
 }
 filter.pixel(raw,guide,result,5,1,1)
 filter.pixel(raw,guide,result,5,1,3)
 assert(tri.read_f(result,4)<0.3 && tri.read_f(result,4)>0.1,"neighbor noise blends")
 assert(tri.read_f(result,12)==1.0,"material edges are preserved")
 assert(tri.read_f(raw,4)==0.3 && tri.read_f(result,7)==4.0,"raw data and sample count are retained")
+;; Adjacent surfaces share material and normal and differ by only 2% of
+;; camera depth. A depth-only filter leaks the bright layer into the dark.
+for i in range(3,5) {
+   def int guard=i*filter.guide_stride
+   store32(guide,17,guard+16)
+   store32_f32(guide,1.02,guard)
+   tri.write_f(guide+guard,4,0.02)
+}
+filter.pixel(raw,guide,result,5,1,3)
+filter.pixel(raw,guide,result,5,1,2)
+assert(tri.read_f(result,12)==1.0,"parallel bright layer stays isolated")
+assert(tri.read_f(result,8)<0.3,"parallel dark layer rejects bright neighbors")
 free(raw) free(guide) free(result)
 def noisy=bucket.create(tree,m,17,11,8,2,2,0,2,true)
 assert(noisy && !bucket.filter_ready(noisy),"filter is a bounded second phase")

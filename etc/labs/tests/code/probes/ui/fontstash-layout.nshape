@@ -13,8 +13,8 @@ shape fontstash-layout {
 use core
 use core.str as str
 use core.os.path as ospath
-use core.os.ui.render as gfx
-use core.os.ui.render.fontstash as fs
+use core.os.render as gfx
+use core.os.render.viewer.text.fontstash as fs
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK), "mock renderer")
 assert(gfx.init_window(320, 200, "fontstash"), "open surface")

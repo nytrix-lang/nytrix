@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Synthesizer</title>
+  <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M6 10C8 10 8 6.5 10 6.5S12 13 14 13S16 10 18 10M6 16H10M14 16H18"/>
+  </g>
+</svg>

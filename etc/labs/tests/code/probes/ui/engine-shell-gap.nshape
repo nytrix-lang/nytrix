@@ -10,17 +10,20 @@ shape engine_shell_gap {
   source ny <<'NY'
 use core
 use core.math (abs)
-use core.os.ui.render.matrix as mat
-use core.os.ui.render.viewer.engine.shell as shell
+use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.engine.shell as shell
 
 assert(shell.compact_studio(640.0,480.0,1.0),"compact by width")
 assert(shell.compact_studio(1024.0,640.0,1.25),"fractional scale")
 assert(shell.compact_studio(1920.0,1080.0,2.0),"compact by height")
 assert(!shell.compact_studio(1050.0,700.0,1.25),"standard at the boundary")
 assert(shell.dock_class(640.0,480.0,1.0)==0,"compact dock")
-assert(shell.dock_class(1280.0,800.0,1.0)==1,"one standard dock")
-assert(shell.dock_class(1700.0,1000.0,1.25)==1,"shared through 1360 dp")
-assert(shell.dock_class(1701.0,1000.0,1.25)==2,"dual over 1360 dp")
+assert(shell.dock_class(1024.0,720.0,1.0)==1,"shared dock when space is limited")
+assert(shell.dock_class(1119.0,800.0,1.0)==1,"shared below 1120 dp")
+assert(shell.dock_class(1120.0,640.0,1.0)==2,"three-column boundary")
+assert(shell.dock_class(1280.0,800.0,1.0)==2,"independent outliner, assets and properties")
+assert(shell.dock_class(1400.0,799.0,1.25)==1,"height budget at fractional DPI")
+assert(shell.dock_class(1400.0,800.0,1.25)==2,"fractional three-column boundary")
 assert(shell.dock_class(1920.0,1080.0,2.0)==0,"high DPI compact")
 for matrix in [mat.mat4_perspective(1.0,1.6,0.1,100.0),mat.mat4_ortho(-1.6,1.6,-1.0,1.0,0.1,100.0)] {
    def original=mat.mat4_mul_vec4(matrix,[0.0,0.0,-2.0,1.0])

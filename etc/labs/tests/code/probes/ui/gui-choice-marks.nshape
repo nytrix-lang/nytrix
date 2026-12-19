@@ -1,0 +1,214 @@
+shape gui_choice_marks {
+  family "ui/widgets"
+  generator "embedded"
+  features ["ny", "ui", "gui"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 300
+  expect compile_and_run
+  expect_stdout "choice marks passed"
+  source ny <<'NY'
+use core
+use core.math (abs,max,min,clamp)
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.toolkit.marks as marks
+
+fn snap(f64 v) int { int(v+0.5) }
+;; Independent, unoptimized 4x4 reference. Check every pixel, including
+;; uncovered pixels, rather than only testing the returned nonempty spans.
+fn segment_distance(f64 x,f64 y,f64 ax,f64 ay,f64 bx,f64 by) f64 {
+   def dx=bx-ax,dy=by-ay
+   def t=clamp(((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy),0.0,1.0)
+   def rx=x-(ax+dx*t),ry=y-(ay+dy*t)
+   rx*rx+ry*ry
+}
+fn reference_pixel(int n,bool menu,int x,int y) int {
+   def u=float(n)
+   def ax=u*(menu ? 0.19 : 0.25),ay=u*0.49
+   def bx=u*(menu ? 0.40 : 0.44),by=u*(menu ? 0.70 : 0.68)
+   def cx=u*(menu ? 0.81 : 0.76),cy=u*(menu ? 0.27 : 0.32)
+   def radius=max(0.55,u*(menu ? 0.066 : 0.064))
+   def r2=radius*radius
+   mut int hits=0
+   mut int sy=0
+   while sy<4 {
+      mut int sx=0
+      while sx<4 {
+         def px=float(x)+(float(sx)+0.5)*0.25
+         def py=float(y)+(float(sy)+0.5)*0.25
+         if segment_distance(px,py,ax,ay,bx,by)<=r2 || segment_distance(px,py,bx,by,cx,cy)<=r2 { hits+=1 }
+         sx+=1
+      }
+      sy+=1
+   }
+   int((hits*255+8)/16)
+}
+
+fn expand_mask(list s,int n) ptr {
+   assert(s.len>0 && s.len%4==0,"valid coverage runs")
+   def ptr raster=malloc(n*n)
+   assert(raster,"coverage raster")
+   memset(raster,0,n*n)
+   mut int i=0
+   mut int prev_end=0
+   while i<s.len {
+      def int x=int(s[i]),y=int(s[i+1]),w=int(s[i+2]),a=int(s[i+3])
+      assert(x>=0 && y>=0 && x+w<=n && y<n && w>0,"mark within physical bounds")
+      assert(a>0 && a<=255,"valid alpha")
+      assert(y*n+x>=prev_end,"coverage never double-blends a pixel")
+      prev_end=y*n+x+w
+      mut int dx=0
+      while dx<w { store8(raster,a,y*n+x+dx) dx+=1 }
+      i+=4
+   }
+   raster
+}
+
+fn mask_test(int n,bool menu) {
+   def list s=marks.check_spans(n,menu)
+   def ptr raster=expand_mask(s,n)
+   mut int partial=0
+   mut int core=0
+   mut int area=0
+   mut int y=0
+   while y<n {
+      mut int x=0
+      while x<n {
+         def int a=load8(raster,y*n+x)
+         def int expected=reference_pixel(n,menu,x,y)
+         assert(a==expected,"exact union coverage size="+to_str(n)+" menu="+to_str(menu)+" x="+to_str(x)+" y="+to_str(y))
+         if a>0 && a<255 { partial+=1 }
+         if a>=192 { core+=1 }
+         area+=a
+         if a>0 && n>=8 && !menu { assert(x>0 && x<n-1 && y>0 && y<n-1,"checkbox border inset") }
+         x+=1
+      }
+      y+=1
+   }
+   free(raster)
+   if n>=7 {
+      assert(partial>0 && core>0,"visible core and antialiased edge")
+      def density=float(area)/float(n*n*255)
+      assert(density>0.065 && density<0.19,"compact stroke weight")
+   }
+   assert(marks.check_spans(n,menu)==s,"stable cached coverage")
+}
+;; Preserve the original failing insertion sequence before filling the rest
+;; of the cache. In particular 14/16/24px menu entries used to return nil.
+for n in [7,8,11,12,14,16,21,24,32,42,48] {
+   mask_test(n,false)
+   mask_test(n,true)
+}
+mut int size=1
+while size<=48 {
+   mask_test(size,false)
+   mask_test(size,true)
+   size+=1
+}
+;; Revisit every cache slot in the reverse order, after dictionary growth.
+size=48
+while size>=1 {
+   mask_test(size,true)
+   mask_test(size,false)
+   size-=1
+}
+assert(marks.check_spans(-5,false)==marks.check_spans(1,false),"small size clamped")
+assert(marks.check_spans(100,true)==marks.check_spans(48,true),"large size clamped")
+
+def int W=960
+def int H=480
+def colors={"background":[0.0,0.0,0.0,1.0],"border":[0.0,0.0,0.0,1.0],"text":[1.0,1.0,1.0,1.0]}
+def style={"active":colors,"hovered":colors,"pressed":colors,"disabled":colors}
+mut list box=[]
+mut list menu=[]
+mut list disabled_menu=[]
+fn frame(f64 scale,bool checked=true) {
+   gui.set_scale(scale)
+   gui.prepare_input(0,float(W),float(H))
+   assert(gfx.begin_frame_clear([0.0,0.0,0.0,1.0]),"begin frame")
+   gfx.set_ortho_2d(0.0,float(W),float(H),0.0)
+   gui.begin_frame(0,0,float(W),float(H))
+   if gui.begin_window("marks","Marks",8.0,8.0,270.0,440.0,{"closable":false,"movable":false,"resizable":false}) {
+      _=gui.checkbox("check","Checked",checked,style)
+      box=gui.last_item_rect()
+      _=gui.radio_button("radio","Selected",true,style)
+      _=gui.toggle("switch","Enabled",true,style)
+      gui.open_popup("marks_popup",500.0,60.0)
+      if gui.begin_popup("marks_popup",130.0*scale) {
+         _=gui.menu_item("checked","Checked","",checked,true,style)
+         menu=gui.last_item_rect()
+         _=gui.menu_item("disabled","Disabled","",checked,false,style)
+         disabled_menu=gui.last_item_rect()
+         gui.end_popup()
+      }
+   }
+   gui.end_window()
+   gui.end_frame()
+   assert(gfx.end_frame(),"submit frame")
+}
+
+@effects(all)
+fn compare(ptr p,ptr baseline,list r,f64 scale,bool is_menu,int ink) {
+   def int n=snap(scale*(is_menu ? 14.0 : 16.0))
+   def int x=snap(float(r[0])+scale*(is_menu ? 4.0 : 2.0))
+   ;; Checkbox snaps its top before painting; menus snap at paint time.
+   def int y=snap(float(r[1])+(float(r[3])-scale*(is_menu ? 14.0 : 16.0))*0.5)
+   def list s=marks.check_spans(n,is_menu)
+   def ptr raster=expand_mask(s,n)
+   assert(x>=0 && y>=0 && x+n<=W && y+n<=H,"readback bounds")
+   mut int strong=0
+   mut int fringe=0
+   mut int sy=0
+   while sy<n {
+      mut int sx=0
+      while sx<n {
+         def int a=load8(raster,sy*n+sx)
+         def int off=((y+sy)*W+x+sx)*4
+         if a==0 {
+            assert(load32(p,off)==load32(baseline,off),"uncovered pixel stays unchanged")
+         } else {
+            ;; BACKEND_MOCK's rectangle fill stores raw straight-alpha
+            ;; RGBA. PNG snapshot flattens it later; read_framebuffer does
+            ;; not. Assert every channel, including the actual edge alpha.
+            assert((load32(p,off)&0xffffff)==(ink&0xffffff),"actual packed tint")
+            def int expected=int((((ink>>24)&255)*a+127)/255)
+            assert(int(load8(p,off+3))==expected,"actual packed coverage scale="+to_str(scale)+" menu="+to_str(is_menu)+" x="+to_str(sx)+" y="+to_str(sy))
+         }
+         if a>=192 { strong+=1 }
+         elif a>=32 && a<192 { fringe+=1 }
+         sx+=1
+      }
+      sy+=1
+   }
+   free(raster)
+   assert(strong>0 && fringe>0,"real framebuffer core and fringe")
+}
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(W,H,"Choice marks"),"mock renderer")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.set_dense(true)
+for scale in [0.5,0.75,0.85,1.0,1.5,2.0,3.0] {
+   gui.close_all_popups()
+   frame(scale,false)
+   frame(scale,false)
+   def old=gfx.read_framebuffer()
+   def ptr baseline=__ffi_untag_ptr(old.get("data",0))
+   assert(baseline && old.get("width")==W && old.get("height")==H,"unchecked baseline")
+   frame(scale)
+   frame(scale)
+   def fb=gfx.read_framebuffer()
+   def ptr p=__ffi_untag_ptr(fb.get("data",0))
+   assert(p && box.len==4 && menu.len==4 && disabled_menu.len==4,"actual control and popup frame")
+   compare(p,baseline,box,scale,false,0xffffffff)
+   compare(p,baseline,menu,scale,true,gui.theme_color_u32("accent"))
+   compare(p,baseline,disabled_menu,scale,true,gui.theme_color_u32("text_faint"))
+   free(p)
+   free(baseline)
+}
+gfx.shutdown()
+print("choice marks passed")
+NY
+}

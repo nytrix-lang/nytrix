@@ -9,14 +9,18 @@ shape engine_commands {
   expect_message "EDITOR-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.engine.editor.commands as commands
-use core.os.ui.render.viewer.engine.hierarchy as tree
-use core.os.ui.render.viewer.engine.editor.wayfinding as guide
-use core.os.ui.render.viewer.engine.cli as cli
-use core.os.ui.window.input as key
+use core.os.render.viewer.engine.editor.commands as commands
+use core.os.render.viewer.engine.ui.hierarchy as tree
+use core.os.render.viewer.engine.editor.wayfinding as guide
+use core.os.render.viewer.engine.cli as cli
+use core.os.render.window.input as key
 use core.math.physics.instances as instances
 assert(commands.hotkey(key.KEY_W,false,true,false,7)=="","fly movement preserved")
 assert(commands.hotkey(key.KEY_W,false,true,true,7)=="gizmo move","move")
+assert(commands.hotkey(key.KEY_E,false,true,true,7)=="gizmo rotate" && commands.hotkey(key.KEY_T,false,true,true,7)=="gizmo scale","persistent gizmo keys")
+for code in [key.KEY_G,key.KEY_R,key.KEY_S] {
+   assert(commands.hotkey(code,false,true,true,7)=="","direct modal keys are not dispatched as ordinary commands")
+}
 assert(commands.hotkey(key.KEY_S,true,true,true,7)=="camera save","save shortcut")
 assert(commands.hotkey(key.KEY_7,false,false,false,7)=="camera 7","authored shot")
 assert(commands.hotkey(key.KEY_8,false,true,true,7)=="" && commands.hotkey(key.KEY_9,false,true,true,9)=="camera 9","bound and unbound camera slots")
@@ -61,16 +65,24 @@ assert(options.get("post_load_cmds").get(1)=="physics step 60","ordered CLI")
 mut actions=[]
 for row in commands.rows { actions=actions.append(row.get(2)) }
 assert(actions.contains("physics react") && actions.contains("physics nudge"),"reactive commands")
-for opt in ["--museum","--museum-park"] {
-   assert(cli.startup_plan(["engine",opt]).get("direct_scene")=="etc/assets/models/test/Museum.glb","full museum")
+;; Stable legacy row numbers are accessibility IDs. Shared metadata must
+;; not renumber the existing shortcut or shading entries.
+for entry in [[5,"undo"],[6,"redo"],[7,"focus"],[8,"autofit"],[10,"shading lit"],[11,"shading wireframe"],
+   [12,"shading normals"],[13,"shading mr"],[14,"shading ao"],[15,"shading gi"],
+   [16,"snap"],[18,"select"],[19,"gizmo move"],[20,"gizmo rotate"],[21,"gizmo scale"],[45,"stats"]] {
+   assert(commands.rows[entry[0]][2]==entry[1],"stable action ID "+to_str(entry[0]))
 }
-def path="etc/assets/models/test/Museum.glb"
-def index=23
+for opt in ["--museum","--museum-park"] {
+   assert(cli.startup_plan(["engine",opt]).get("direct_scene")=="museum:park","native museum")
+}
+def path="museum:motion"
+def index=0
 assert(cli.startup_plan(["engine","--museum-motion"]).get("direct_scene")==path,"motion lab shortcut")
 assert(cli.parse_options(["engine","--museum-motion"]).get("scene_index")==index,"embedded lab")
 assert(cli.parse_options(["engine","--museum-motion","--scene-index","24"]).get("scene_index")==24,"override")
+assert(cli.startup_plan(["engine","--museum-servo"]).get("direct_scene")=="museum:servo","native servo")
 def pose_opts=cli.parse_options(["engine","--pose","--blender","--museum-motion"])
-assert(pose_opts.get("pose_editor") && pose_opts.get("blender_keys") && pose_opts.get("scene_index")==index,"pose startup")
+assert(pose_opts.get("pose_editor") && !pose_opts.contains("blender_keys") && pose_opts.get("scene_index")==index,"pose startup; obsolete switch is ignored")
 print("EDITOR-OK")
 NY
 }

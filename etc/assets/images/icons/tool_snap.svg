@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-  <title>Tool snap</title>
-  <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 4V13C4 24 20 24 20 13V4H15V13C15 17 9 17 9 13V4Z M4 9H9 M15 9H20"/>
+  <title>Snap</title>
+  <path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M4 4V12A8 8 0 0 0 20 12V4M9 4V12A3 3 0 0 0 15 12V4"/>
+  <path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M4 4H9M15 4H20M4 8H9M15 8H20"/>
 </svg>

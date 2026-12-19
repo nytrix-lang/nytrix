@@ -1,0 +1,285 @@
+shape gallery_texture {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "GALLERY-TEXTURE-OK"
+  source ny <<'NY'
+use core
+use core.common as common
+use core.math (abs,max,min)
+use core.math.parse.img as image
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.toolkit.texture as texture
+use core.os.render.viewer.gallery as gallery
+use core.os.render.viewer.gallery.shell as shell
+use core.os.render.window.consts
+
+fn near(f64 a,f64 b) bool { abs(a-b)<0.001 }
+
+fn demo(dict st) dict {
+   def dict showcase=st["showcase"]
+   def dict examples=showcase["examples"]
+   examples["texture"]
+}
+
+fn detail() dict { gui._window_lookup("showcase_detail") }
+
+@effects(all)
+fn frame(dict st,any win,f64 w=1120.0,f64 h=720.0,bool prep=true,str capture="",bool request=false) {
+   ;; Same phase order as etc/labs/demos/widgets.ny. The very first frame
+   ;; has no previously submitted example to prepare.
+   if prep { gallery.frame(st,0.02) }
+   def int body=gallery.configure_fonts(st,1.0)
+   gui.prepare_input(0,w,h)
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"begin gallery frame")
+   gfx.set_ortho_2d(0.0,w,h,0.0)
+   gui.begin_frame(0,body,w,h)
+   gallery.draw(st,win,w,h)
+   gui.end_frame()
+   if capture!="" || request { _=gfx.request_frame_capture() }
+   assert(gfx.end_frame(),"present gallery frame")
+   if capture!="" { assert(gfx.snapshot(capture),"capture gallery frame") }
+}
+
+fn deliver(dict st,int typ,dict data) {
+   if !gallery.route_event(st,typ,data) {
+      _=gui.feed_event(typ,data)
+      gallery.event(st,typ,data)
+   }
+}
+
+fn mouse(dict st,f64 x,f64 y) {
+   deliver(st,EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y})
+}
+
+fn wheel(dict st,f64 x,f64 y,f64 dy) {
+   mouse(st,x,y)
+   deliver(st,EVENT_MOUSE_SCROLL,{"dx":0.0,"dy":dy,"x":x,"y":y})
+}
+
+fn node(str suffix) dict {
+   def dict tree=gui.accessibility_tree()
+   for root in tree.get("children",[]) {
+      for raw in root.get("children",[]) {
+         def str id=to_str(raw.get("id",""))
+         if id==suffix || str.endswith(id,"/"+suffix) { return raw }
+      }
+   }
+   for raw in tree.get("orphans",[]) {
+      def str id=to_str(raw.get("id",""))
+      if id==suffix || str.endswith(id,"/"+suffix) { return raw }
+   }
+   {}
+}
+
+fn activate(str suffix) {
+   def dict n=node(suffix)
+   assert(n.len>0,"visible control "+suffix)
+   assert(gui.accessibility_action(to_str(n["id"]),"activate"),"activate "+suffix)
+}
+
+@effects(all)
+fn check_pixel(f64 x,f64 y,list rgba,str output) {
+   def dict fb=gfx.read_framebuffer()
+   def ptr p=gfx._snapshot_data_ptr(fb.get("data",0))
+   def int stride=int(fb["width"])
+   assert(p && rgba.len==4,"framebuffer and actual source sample")
+   def int rgb=int(rgba[0])|(int(rgba[1])<<8)|(int(rgba[2])<<16)
+   def int observed=load32(p,(int(y)*stride+int(x))*4)&0xffffff
+   assert(observed==rgb,"gallery displayed selected source RGB")
+   if output!="" {
+      def int h=int(fb["height"])
+      def any data=bytes(stride*h*4)
+      memcpy(__ffi_untag_ptr(data),p,stride*h*4)
+      assert(is_ok(image.save({"width":stride,"height":h,"channels":4,"data":data},output)),"save exact checked frame")
+   }
+   free(p)
+}
+
+@effects(all)
+fn run(any win,bool native,str proof) {
+   def dict st=gallery.create(false,0,"","browse","triangle","showcase","texture")
+   frame(st,win,1120.0,720.0,false)
+   def dict first=demo(st)
+   def dict initial=first["demo_source"]
+   assert(!bool(first.get("demo_upload_attempted",false)) && int(initial["tex"])<0 &&
+      !bool(first["texture_drawn"]) && int(first["sample_step"])==1,"first frame draws real CPU source without upload")
+   frame(st,win)
+   frame(st,win)
+   def int tex=int(initial["tex"])
+   assert(bool(first["demo_upload_attempted"]),"pre-frame preparation ran")
+   assert(native ? tex>0 && bool(first["texture_drawn"]) : tex<0 && int(first["sample_step"])==1,"backend-specific draw route")
+   def dict geo=first["geometry"]
+   def list rect=geo["rect"]
+   def f64 z=float(geo["scale"])
+   def f64 x=float(rect[0])+10.5*z,y=float(rect[1])+7.5*z
+   mouse(st,x,y) frame(st,win)
+   deliver(st,EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":x,"y":y})
+   frame(st,win)
+   deliver(st,EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":x,"y":y})
+   frame(st,win,1120.0,720.0,true,"",native)
+   def list rgba=first["selected_rgba"]
+   assert(first["selected"]==[10,7] && rgba==texture.sample(initial,10,7),"actual integrated hover and selection")
+   check_pixel(x,y,rgba,proof=="" ? "" : proof+"/gallery-texture.png")
+   ;; Reset through the real toolbar after changing visible controls.
+   activate("channel#tab5") frame(st,win)
+   assert(int(first["channel"])==5,"alpha tab")
+   activate("showcase_detail::reset_example")
+   frame(st,win)
+   def dict next=demo(st)
+   def dict next_source=next["demo_source"]
+   assert(next["fit"] && int(next.get("channel",0))==0 && next["selected"].len==0,"reset restores view and channel")
+   assert(int(next_source["tex"])<0 && !bool(next["demo_upload_attempted"]),"reset frame does not upload")
+   assert(int(initial["tex"])==tex && first.contains("demo_source"),"retired source lives through current submission")
+   frame(st,win)
+   assert(!first.contains("demo_source") && int(initial["tex"])<0,"next prepare cleans retired resource")
+   assert(native ? int(next_source["tex"])>0 && bool(next["texture_drawn"]) : int(next["sample_step"])==1,"new source prepared once")
+   def int newtex=int(next_source["tex"])
+   frame(st,win)
+   assert(int(next_source["tex"])==newtex,"no per-frame texture creation")
+   ;; In a short detail pane content overflows. Outside-canvas wheel must
+   ;; scroll the parent; canvas wheel must zoom without moving the parent.
+   def f64 w=350.0,h=420.0
+   frame(st,win,w,h) frame(st,win,w,h)
+   assert(gui.window_visible("showcase_detail") && !gui.window_visible("showcase_nav"),"compact demo page")
+   def dict d=detail()
+   assert(float(d["content_h"])>float(d["body_h"]),"short pane has real scrollable content")
+   def list v=next["viewport"]
+   assert(float(v[3])>=100.0,"short pane retains usable canvas")
+   def list body=gui.window_rect("showcase_detail")
+   def f64 body_top=float(body[1]),body_bottom=body_top+float(body[3])
+   ;; If canvas is below the fold, move the page using the outside title.
+   mut int i=0
+   while float(v[1])+12.0>=body_bottom && i<12 {
+      wheel(st,float(body[0])+14.0,body_top+8.0,-2.0)
+      frame(st,win,w,h)
+      v=next["viewport"]
+      i+=1
+   }
+   def f64 cx=float(v[0])+float(v[2])*0.5
+   def f64 cy=(max(float(v[1]),body_top)+min(float(v[1])+float(v[3]),body_bottom))*0.5
+   assert(cy>body_top && cy<body_bottom && cy>=float(v[1]) && cy<float(v[1])+float(v[3]),"canvas has visible clipped region")
+   mouse(st,cx,cy) frame(st,win,w,h)
+   def f64 before=float(detail().get("scroll_y",0.0))
+   def f64 scale=float(next["geometry"]["scale"])
+   wheel(st,cx,cy,-1.0)
+   frame(st,win,w,h)
+   def f64 after=float(detail().get("scroll_y",0.0))
+   assert(near(before,after),"wheel over canvas does not scroll parent")
+   assert(float(next["geometry"]["scale"])<scale,"wheel over canvas zooms")
+   ;; The detail's top padding is outside the clipped canvas.
+   wheel(st,float(body[0])+14.0,body_top+3.0,-3.0)
+   frame(st,win,w,h)
+   def f64 outside=float(detail().get("scroll_y",0.0))
+   assert(outside>after || near(after,float(detail()["content_h"])-float(detail()["body_h"])),"wheel outside canvas scrolls parent unless already at end")
+   ;; The narrow channel picker should remain accessible, not six
+   ;; unreadable tabs. Scroll to the top and use a narrower width.
+   _=gui.reset_window_scroll("showcase_detail")
+   frame(st,win,220.0,520.0) frame(st,win,220.0,520.0)
+   assert(node("channel_compact").len>0,"narrow channel selector")
+   assert(float(next["viewport"][3])>=100.0,"narrow canvas remains available")
+   ;; Switching to nav-only must expire the canvas wheel region.
+   activate("showcase_pages::pages#tab0")
+   frame(st,win,220.0,520.0)
+   def f64 saved=float(next["scale"])
+   wheel(st,100.0,300.0,-2.0)
+   frame(st,win,220.0,520.0)
+   assert(!gui.window_visible("showcase_detail") && shell.visible_example(st["showcase"])=="" && near(float(next["scale"]),saved),"hidden demo does not receive wheel")
+   activate("showcase_pages::pages#tab1")
+   frame(st,win,350.0,420.0)
+   frame(st,win,350.0,420.0)
+   _=gallery.release_fonts(st)
+   assert(!next.contains("demo_source") && int(next_source["tex"])<0,"gallery release cleans owned texture")
+   _=gallery.release_fonts(st)
+}
+
+@effects(all)
+fn compact_native(any win,f64 w,f64 h,str proof) {
+   ;; Use an actual compact framebuffer here. A compact projection on a
+   ;; desktop-sized render target does not produce a valid visual capture.
+   def list fb=gfx.framebuffer_size_f64(w,h)
+   assert(near(float(fb[0]),w) && near(float(fb[1]),h),"native compact framebuffer size")
+   def dict st=gallery.create(false,0,"","browse","triangle","showcase","texture")
+   frame(st,win,w,h,false)
+   frame(st,win,w,h)
+   frame(st,win,w,h)
+   def dict model=demo(st)
+   def list pane=gui.window_rect("showcase_detail")
+   def f64 top=float(pane[1]),bottom=top+float(pane[3])
+   def dict source=model["demo_source"]
+   assert(int(source["tex"])>0,"compact texture prepared before drawing")
+   if w<260.0 {
+      assert(node("channel_compact").len>0,"compact dropdown is visible")
+   }
+   mut int attempt=0
+   mut dict geo=model["geometry"]
+   mut list r=geo["rect"]
+   mut f64 z=float(geo["scale"])
+   mut f64 x=float(r[0])+10.5*z,y=float(r[1])+7.5*z
+   while y>=bottom-8.0 && attempt<12 {
+      wheel(st,float(pane[0])+14.0,top+3.0,-2.0)
+      frame(st,win,w,h)
+      geo=model["geometry"] r=geo["rect"]
+      z=float(geo["scale"])
+      x=float(r[0])+10.5*z y=float(r[1])+7.5*z
+      attempt+=1
+   }
+   assert(y>top && y<bottom && bool(model["texture_drawn"]),"actual compact image visible")
+   mouse(st,x,y) frame(st,win,w,h)
+   def f64 scroll=float(detail().get("scroll_y",0.0))
+   wheel(st,x,y,1.0)
+   frame(st,win,w,h)
+   def dict zoomed=model["geometry"]
+   assert(float(zoomed["scale"])>z && near(float(detail().get("scroll_y",0.0)),scroll),"compact Vulkan wheel zoom without parent scroll")
+   ;; Fit again for pixel proof. At this zoom, the center of the selected
+   ;; opaque source texel avoids grid strokes.
+   texture.fit(model)
+   frame(st,win,w,h)
+   geo=model["geometry"] r=geo["rect"] z=float(geo["scale"])
+   x=float(r[0])+10.5*z y=float(r[1])+7.5*z
+   mouse(st,x,y) frame(st,win,w,h)
+   deliver(st,EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":x,"y":y})
+   frame(st,win,w,h)
+   deliver(st,EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":x,"y":y})
+   frame(st,win,w,h,true,"",true)
+   def list rgba=model["selected_rgba"]
+   assert(model["selected"]==[10,7] && rgba==texture.sample(source,10,7),"actual compact texel selection")
+   check_pixel(x,y,rgba,proof=="" ? "" : proof+"/gallery-texture-compact-"+to_str(int(w))+".png")
+   ;; Reach the selected sample status and Usage disclosure through the
+   ;; parent's real scroll path even at the smallest supported view.
+   if proof!="" {
+      wheel(st,float(pane[0])+14.0,top+3.0,-20.0)
+      frame(st,win,w,h,true,proof+"/gallery-texture-compact-"+to_str(int(w))+"-status.png")
+      assert(model["selected"]==[10,7],"parent scrolling preserves selected texel")
+   }
+   _=gallery.release_fonts(st)
+   assert(int(source["tex"])<0,"compact release")
+}
+
+;; Native capture is opt-in. The ordinary regression uses mock pixels
+;; with exactly the same gallery and toolkit paths.
+def bool native=common.env_trim("NY_TEXTURE_GALLERY_NATIVE")=="1"
+def str proof=common.env_trim("NY_TEXTURE_GALLERY_PROOF")
+def int cw=native ? common.env_int_clamped("NY_TEXTURE_GALLERY_COMPACT",0,0,350) : 0
+def int width=cw>0 ? cw : 1120
+def int height=cw>0 ? (cw<260 ? 540 : 420) : 720
+assert(gfx.set_backend_type(native ? gfx.BACKEND_VK : gfx.BACKEND_MOCK),"renderer")
+def win=gfx.init_window(width,height,"Integrated texture gallery",0,false,false,1)
+assert(win && gfx.get_active_backend()==(native ? gfx.BACKEND_VK : gfx.BACKEND_MOCK),"requested backend")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_dense(true)
+gui.set_headless_input(true)
+assert(gui.set_theme("dark"),"gallery palette")
+if cw>0 { compact_native(win,float(width),float(height),proof) }
+else { run(win,native,proof) }
+gfx.shutdown()
+print("GALLERY-TEXTURE-OK")
+NY
+}

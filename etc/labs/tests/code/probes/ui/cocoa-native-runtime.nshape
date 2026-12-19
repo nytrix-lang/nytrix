@@ -8,9 +8,9 @@ shape cocoa-native-runtime {
   expect_stdout "COCOA-NATIVE-RUNTIME-OK"
   source ny <<'NY'
 use core
-use core.os.ui.window.consts as window_consts
-use core.os.ui.window.platform.api as platform_api
-use core.os.ui.window.platform.cocoa as cocoa
+use core.os.render.window.consts as window_consts
+use core.os.render.window.platform.api as platform_api
+use core.os.render.window.platform.cocoa as cocoa
 use core.str as string
 
 if cocoa.available() {

@@ -1,0 +1,111 @@
+shape daw_session_edit {
+  ci windows-skip
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "DAW-SESSION-EDIT-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.daw.waveforms as waveforms
+use core.os.sound.daw.timeline as tl
+use core.os.sound.daw.engine as engine
+use core.os (file_write,file_remove,ticks,getcwd)
+
+def s=session.create()
+def doc=s["doc"]
+def tracks=doc["tracks"]
+def initial=s["last"]
+assert(session.step_count(s)==16 && session.active_clip(s)==0,"follow bar")
+assert(session.select_clip(s,2,3) && session.active_clip(s)==3 && session.step_count(s)==32,"edit an unlaunched bank")
+assert(!session.select_clip(s,-1,0) && !session.select_clip(s,1,4) && s["track"]==2,"reject invalid selection")
+assert(!session.changed(s),"selection alone is clean")
+assert(!session.set_step(s,2,3,32,1) && !session.set_step(s,2,3,31,128),"note bounds")
+assert(session.cell(s,2,31,127) && tracks[2]["patterns"][3][31]==127 && tracks[2]["patterns"][0][31]==0,"edit selected bank")
+tracks[2]["commands"][127]=tl.command(2,175)
+session.flush(s)
+def source=s["last"]
+assert(session.clip_action(s,2,3,"copy") && s["last"]==source && !s["dirty"],"copy is clean")
+assert(session.set_step(s,2,3,31,1),"change source after copy")
+session.flush(s)
+assert(session.clip_action(s,4,1,"paste"),"paste into another bank")
+assert(tracks[4]["patterns"][1][31]==127 && tracks[4]["commands"][63]==tl.command(2,175),"clipboard retains notes and commands")
+assert(tracks[2]["patterns"][3][31]==1 && tracks[2]["commands"][127]==tl.command(2,175),"original remains independent")
+session.flush(s)
+def pasted=s["last"]
+assert(session.clip_action(s,4,1,"paste") && !s["dirty"],"identical paste has no undo entry")
+assert(session.clip_action(s,4,1,"cut") && tracks[4]["patterns"][1][31]==0 && tracks[4]["commands"][63]==0,"cut clears both lanes")
+assert(session.history(s,false) && s["last"]==pasted && session.active_clip(s)==1,"undo keeps selected bank")
+assert(session.history(s,true) && s["doc"]["tracks"][4]["commands"][63]==0,"redo clears commands")
+assert(session.clip_action(s,3,2,"paste") && s["doc"]["tracks"][3]["patterns"][2][31]==127,"cut clipboard survives undo")
+assert(session.clip_action(s,0,2,"duplicate",2,3) && s["doc"]["tracks"][0]["patterns"][2][31]==1,"duplicate into explicit destination")
+assert(s["doc"]["tracks"][0]["commands"][95]==tl.command(2,175),"duplicate carries command")
+assert(!session.clip_action(s,0,2,"duplicate",0,2) && !session.clip_action(s,6,2,"clear"),"invalid operation is rejected")
+session.flush(s)
+assert(tl.valid(s["doc"]),"clip editing preserves project validity")
+def empty=session.create()
+assert(!session.clip_action(empty,0,0,"paste") && !session.changed(empty),"empty clipboard does not edit")
+assert(!session.bar_action(empty,0,"delete") && !session.changed(empty),"cannot remove last bar")
+assert(session.clip_action(empty,0,0,"clear") && !session.changed(empty),"already empty bank stays clean")
+assert(empty["last"]==initial,"no project mutations from no-ops")
+
+def a=session.create("Untitled.nydaw",true)
+def arrangement=a["doc"]
+arrangement["markers"][0]="Intro"
+arrangement["bars"][0]=[0,90,7,8]
+arrangement["midi"]["input"]="alsa/Keys"
+arrangement["plugin_rack"]=[{"file":"/fixture/Gain.clap","id":"fixture.gain","state":"/fixture/Gain.clapstate"}]
+session.edit(a)
+session.flush(a)
+assert(session.bar_action(a,0,"duplicate") && a["bar"]==1,"duplicate after selected bar")
+assert(arrangement["markers"][1]=="Intro" && arrangement["bars"][1][1]==90 && arrangement["bars"][1][2]==7 && arrangement["bars"][1][3]==8,"marker, tempo and meter copied")
+arrangement["bars"][1][1]=100
+assert(arrangement["bars"][0][1]==90,"bar metadata independent")
+assert(session.bar_action(a,1,"variation") && session.active_clip(a)==2,"independent bar uses free bank")
+assert(arrangement["tracks"][0]["patterns"][2][0]==36,"independent bank copies notes")
+assert(session.set_step(a,0,2,0,40) && arrangement["tracks"][0]["patterns"][0][0]==36,"independent bank does not change original")
+arrangement["tracks"][1]["commands"][96]=tl.command(1,63)
+assert(!session.bar_action(a,0,"variation"),"protect unused bank with commands")
+assert(session.bar_action(a,1,"append") && a["bar"]==3 && arrangement["markers"][3]=="","append linked bar with fresh marker")
+session.select_bar(a,2)
+assert(session.timeline_view(a)[1]==4 && session.timeline_zoom(a,1),"zoom in")
+def view=session.timeline_view(a)
+assert(view[1]==2 && view[0]<=2 && view[0]+view[1]>2,"selection remains visible")
+assert(session.timeline_scroll(a,-100) && session.timeline_view(a)[0]==0,"scroll to first bar")
+session.select_bar(a,3)
+assert(session.timeline_view(a)[0]==2,"select reveals hidden bar")
+assert(session.timeline_zoom(a,-1) && session.timeline_view(a)[1]==4,"zoom out")
+assert(session.bar_action(a,1,"delete") && arrangement["bars"].len==3 && arrangement["markers"][1]=="","delete corresponding marker")
+for i in range(5) { assert(session.bar_action(a,0,"append"),"append within limit") }
+assert(!session.bar_action(a,0,"append") && !session.bar_action(a,0,"duplicate"),"reject overflow")
+session.flush(a)
+def restored=tl.decode(a["last"])
+assert(restored["bars"].len==tl.BARS && restored["midi"]["input"]=="alsa/Keys" && restored["plugin_rack"][0]["state"]=="/fixture/Gain.clapstate","format and device/plugin state preserved")
+
+def offline=session.create()
+def ptr e=engine.create()
+offline["engine"]=e
+assert(session.set_step(offline,0,0,0,36),"edit offline")
+session.flush(offline)
+assert(offline["engine"]==e && offline["length"]>0,"flush retains embedded engine")
+assert(!session.launch(offline,6,0) && !session.scene(offline,4) && !session.playback(offline,99),"transport rejects invalid targets")
+offline["engine"]=0
+engine.release(e)
+def replace=session.create()
+def project=getcwd()+"/session-edit-"+to_str(ticks())+".nydaw"
+assert(is_ok(file_write(project,tl.encode(tl.project(true)))),"write replacement project")
+replace["waveform_cache"]=[{"file":"old.wav","result":{"failed":true}}]
+_=waveforms.request(replace,project+".missing.wav")
+assert(session.load(replace,project),"load replacement")
+assert(replace["waveform_cache"].len==0 && !replace["waveform_thread"] && replace["waveform_job"].len==0,"replacement joins analysis and clears cache")
+_=file_remove(project)
+replace["waveform_cache"]=[{"file":"new.wav","result":{"failed":true}}]
+session.close(replace)
+session.close(replace)
+assert(replace["waveform_cache"].len==0 && !replace["waveform_thread"],"close is idempotent")
+print("DAW-SESSION-EDIT-OK")
+NY
+}

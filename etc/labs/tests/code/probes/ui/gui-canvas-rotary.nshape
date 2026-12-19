@@ -1,0 +1,108 @@
+shape gui_canvas_rotary {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "CANVAS-ROTARY-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,max,min)
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+
+def W=640
+def H=420
+def options={"pinned":true,"titlebar":false,"movable":false,"resizable":false,"closable":false,"collapsible":false}
+mut list grid=[]
+mut list dial=[]
+mut f64 value=0.65
+
+fn frame(bool disabled=false) {
+   gui.prepare_input(0,float(W),float(H))
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"begin frame")
+   gfx.set_ortho_2d(0.0,float(W),float(H),0.0)
+   gui.begin_frame(0,0,float(W),float(H))
+   if gui.begin_window("w","Rotary and grid",0.0,0.0,float(W),float(H),options) {
+      grid=gui.grid_canvas("grid","",0.0,140.0,24.0,4)
+      if disabled { gui.begin_disabled() }
+      value=gui.knob("knob","Mix",value,0.0,1.0,0.12)
+      dial=gui.last_item_rect()
+      if disabled { gui.end_disabled() }
+   }
+   gui.end_window()
+   gui.end_frame()
+   assert(gfx.end_frame(),"present frame")
+}
+
+fn pixel(ptr p,f64 x,f64 y) int {
+   load32(p,(int(y+0.5)*W+int(x+0.5))*4)&0xffffffff
+}
+
+fn difference(int a,int b) int {
+   max(abs((a&255)-(b&255)),max(abs(((a>>8)&255)-((b>>8)&255)),abs(((a>>16)&255)-((b>>16)&255))))
+}
+
+@effects(all)
+fn inspect(str name,f64 z,bool disabled=false) {
+   def fb=gfx.read_framebuffer()
+   def ptr p=__ffi_untag_ptr(fb.get("data",0))
+   assert(p,"framebuffer data")
+   def gx=float(grid[0]),gy=float(grid[1])
+   def base=pixel(p,gx+12.0,gy+12.0)
+   def minor=pixel(p,gx+24.0,gy+12.0)
+   def major=pixel(p,gx+96.0,gy+12.0)
+   def mi=difference(base,minor),ma=difference(base,major)
+   assert(mi>0 && mi<=18 && ma>mi && ma<=40,name+" restrained grid contrast")
+   for i in range(1,13) {
+      assert(pixel(p,gx+24.0*float(i),gy+12.0)==((i==4 || i==8 || i==12) ? major : minor),"every fourth grid line is major")
+   }
+   assert(((major>>24)&255)==255 && ((minor>>24)&255)==255,"grid composited once, opaque")
+   def cx=float(dial[0])+float(dial[2])*0.5
+   def cy=float(dial[1])+gui._label_h()+31.0*z
+   def r=20.0*z
+   def center=pixel(p,cx,cy)
+   def outside=pixel(p,cx-r-12.0*z,cy)
+   ;; Sample the lower arc gap, avoiding the antialiased ring itself.
+   def corner=pixel(p,cx-r*0.68,cy+r*0.94)
+   assert(difference(center,outside)>0,"visible knob face")
+   ;; A square dense-mode field covers this corner; a circular face does not.
+   assert(difference(corner,outside)<=2,name+" true round knob in dense mode")
+   def accent=gui.theme_color_u32("accent")&0xffffff
+   def mod_ink=gui.theme_color_u32("ok")&0xffffff
+   mut int active=0,modulated=0
+   def span=int(32.0*z+0.5)
+   for yy in range(-span,span+1) {
+      for xx in range(-span,span+1) {
+         def ink=pixel(p,cx+float(xx),cy+float(yy))&0xffffff
+         if ink==accent { active+=1 }
+         if ink==mod_ink { modulated+=1 }
+      }
+   }
+   if !disabled {
+      assert(active>=8 && modulated>=3,name+" visible value and modulation arcs")
+   } else { assert(modulated==0,"disabled knob no active modulation highlight") }
+   free(p)
+}
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(W,H,"Canvas rotary test"),"mock backend")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_dense(true)
+gui.set_headless_input(true)
+for name in ["dark","light","Engine Studio"] {
+   assert(gui.set_theme(name),"select palette")
+   for z in [0.85,1.0,1.5] {
+      gui.set_scale(z)
+      frame()
+      frame()
+      inspect(name,z)
+      frame(true)
+      inspect(name,z,true)
+   }
+}
+gfx.shutdown()
+print("CANVAS-ROTARY-OK")
+NY
+}

@@ -8,7 +8,7 @@ shape platform-ui-open-probe {
   expect compile_and_run
 source ny <<'NY'
 use core
-use core.os.ui.window as window
+use core.os.render.window as window
 def w = window.open_window("probe", 0, 0, 1280, 720, window.WINDOW_FOCUS_ON_SHOW)
 if is_dict(w) {
    assert(window.id(w) > 0, "open window handle")

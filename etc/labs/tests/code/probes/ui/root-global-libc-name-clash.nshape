@@ -8,7 +8,7 @@ shape root_global_libc_name_clash {
   expect_message "ROOT-GLOBAL-LIBC-NAME-CLASH-OK"
   source ny <<'NY'
 use core
-use core.os.ui.window as w
+use core.os.render.window as w
 
 ;; The window stack declares libc externs (read, write, dup, pipe). On the
 ;; LLVM route a root global with one of those names was looked up by its

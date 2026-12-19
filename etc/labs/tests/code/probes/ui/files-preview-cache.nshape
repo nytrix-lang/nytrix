@@ -1,0 +1,178 @@
+shape files_preview_cache {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-PREVIEW-CACHE-OK"
+  source ny <<'NY'
+use core
+use core.mem (memcmp)
+use core.os (file_read, file_write, file_remove, file_rename, uid, msleep, ticks)
+use core.os.fs as fs
+use core.os.subprocess (run_capture)
+use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.files.preview as preview
+use core.str as str
+
+fn ready(dict state, str file, bool raw=false, int offset=0) dict {
+   preview.request(state, file, raw, offset)
+   def deadline = ticks() + 20000000000
+   while ticks() < deadline {
+      def item = preview.poll(state)
+      if item.len > 0 { return item }
+      msleep(2)
+   }
+   panic("persistent preview timed out")
+}
+
+fn fresh(str root, str file, bool hit, bool raw=false, int offset=0) dict {
+   def state = preview.create(root)
+   defer { preview.close(state) }
+   def item = ready(state, file, raw, offset)
+   assert(item.contains("kind"), "preview: " + file + " " + to_str(item))
+   assert(state.get("hit") == hit && state.get("disk_hit") == hit,
+      "cold disk hit expected " + to_str(hit) + " for " + file)
+   item
+}
+
+fn _slots(str dir) list {
+   mut names = []
+   for name in fs.list_dir(dir) {
+      if str.startswith(name, "slot-") && name.len == 6 { names = names.append(name) }
+   }
+   names
+}
+
+fn _cleanup(str root, str cache) {
+   for name in fs.list_dir(cache) { _ = file_remove(cache + "/" + name) }
+   _ = fs.remove_dir(cache)
+   for size in ["normal", "large"] {
+      def folder = root + "/thumbnails/" + size
+      for name in fs.list_dir(folder) { _ = file_remove(folder + "/" + name) }
+      _ = fs.remove_dir(folder)
+   }
+   _ = fs.remove_dir(root + "/thumbnails")
+   for name in fs.list_dir(root) { _ = file_remove(root + "/" + name) }
+   _ = fs.remove_dir(root)
+}
+
+fn exercise() {
+   def root = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
+   assert(root.len > 1 && fs.is_dir(root), "private fixture directory")
+   def cache = root + "/ny-preview-v1-" + to_str(uid())
+   defer { _cleanup(root, cache) }
+   def file = root + "/sample.ny"
+   assert(is_ok(file_write(file, "def value = 42\n")), "initial text")
+   def state = preview.create(root)
+   def first = ready(state, file)
+   assert(first.get("kind") == "Text" && !state.get("hit"), "first decode")
+   first["mode"] = 2
+   def memory = ready(state, file)
+   assert(state.get("hit") && !state.get("disk_hit") && memory.get("mode", 0) == 0, "memory hit without UI state")
+   preview.close(state)
+   def saved = fresh(root, file, true)
+   assert(saved.get("lines")[0] == "def value = 42" && saved.get("runs").len == 2 &&
+      saved.get("mode", 0) == 0, "persistent text and syntax runs")
+   def names = _slots(cache)
+   assert(names.len == 1, "one published record")
+   def record_path = cache + "/" + names[0]
+   def record = unwrap(file_read(record_path))
+   store8(record, load8(record, record.len - 1) ^ 1, record.len - 1)
+   assert(is_ok(file_write(record_path, record)), "damage payload without changing key")
+   assert(fresh(root, file, false).get("lines")[0] == "def value = 42", "corrupt record decoded again")
+   _ = fresh(root, file, true)
+   assert(run_capture("truncate", ["-s", "8388609", record_path], nil, false).get("ok"), "oversized corrupt record")
+   _ = fresh(root, file, false)
+   _ = fresh(root, file, true)
+
+   ;; Rewrite within the same length; restore the original mtime as well.
+   def reference = root + "/time-reference"
+   assert(is_ok(file_write(reference, "x")), "time reference")
+   assert(run_capture("touch", ["-r", file, reference], nil, false).get("ok"), "save mtime")
+   assert(is_ok(file_write(file, "def value = 43\n")), "same-length source rewrite")
+   assert(run_capture("touch", ["-r", reference, file], nil, false).get("ok"), "restore mtime")
+   assert(fresh(root, file, false).get("lines")[0] == "def value = 43", "source content invalidates record")
+   _ = fresh(root, file, true)
+   def replacement = root + "/replacement"
+   assert(is_ok(file_write(replacement, "def value = 43\n")), "new inode")
+   assert(is_ok(file_rename(replacement, file)), "replace source")
+   _ = fresh(root, file, false)
+   _ = fresh(root, file, true)
+
+   ;; Identical bytes at distinct raw offsets still have different row labels.
+   def raw_file = root + "/pages.txt"
+   assert(is_ok(file_write(raw_file, str.repeat("a", 8192))), "two pages")
+   assert(fresh(root, raw_file, false, true, 0).get("offset") == 0, "raw page one")
+   assert(fresh(root, raw_file, true, true, 0).get("bytes").len == 4096, "raw page one persisted")
+   assert(fresh(root, raw_file, false, true, 4096).get("offset") == 4096, "raw page two")
+   def second = fresh(root, raw_file, true, true, 4096)
+   assert(str.startswith(second.get("lines")[0], "00001000  ") && !second.get("limited"), "raw offset retained")
+   assert(fresh(root, raw_file, false).get("kind") == "Text", "raw and normal are separate")
+
+   def jpg = "etc/assets/images/tests/ui-baseline.jpg"
+   def original = fresh(root, jpg, false)
+   def restored = fresh(root, jpg, true)
+   def pixels = original.get("image").get("data")
+   assert(restored.get("width") == 17 && restored.get("height") == 11 &&
+      pixels.len == restored.get("image").get("data").len &&
+      memcmp(pixels, restored.get("image").get("data"), pixels.len) == 0, "binary RGBA round trip")
+
+   ;; OBJ positions and default orbit pixels are both persisted.
+   def mesh = root + "/triangle.obj"
+   assert(is_ok(file_write(mesh, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")), "mesh fixture")
+   def model = fresh(root, mesh, false)
+   def model_saved = fresh(root, mesh, true)
+   assert(model_saved.get("triangles") == 1 && model_saved.get("points").len == 36 &&
+      memcmp(model.get("points"), model_saved.get("points"), 36) == 0, "model geometry persisted")
+
+   ;; A glTF can change without rewriting its descriptor. Cache identity
+   ;; covers the precise sibling bytes consumed by the geometry decoder.
+   def gltf = root + "/triangle.gltf"
+   def sibling = root + "/vertices.bin"
+   def document = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":36,\"uri\":\"vertices.bin\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"count\":3,\"componentType\":5126,\"type\":\"VEC3\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"nodes\":[{\"mesh\":0}]}"
+   def vertices = bytes_new_raw(37)
+   memset(vertices, 0, 37)
+   store32_f32(vertices, 1.0, 12)
+   store32_f32(vertices, 1.0, 28)
+   assert(is_ok(file_write(gltf, document)) && is_ok(file_write(sibling, init_str(vertices, 36))), "external model fixture")
+   def external = fresh(root, gltf, false)
+   assert(external.get("triangles") == 1, "external model geometry")
+   def gltf_state = preview.create(root)
+   def external_saved = ready(gltf_state, gltf)
+   assert(gltf_state.get("disk_hit") && memcmp(external.get("points"), external_saved.get("points"), 36) == 0,
+      "external model disk hit")
+   store32_f32(vertices, 2.0, 28)
+   assert(is_ok(file_write(sibling, init_str(vertices, 36))), "rewrite sibling only")
+   def changed = ready(gltf_state, gltf)
+   assert(changed.get("triangles") == 1 && !gltf_state.get("hit") &&
+      memcmp(external.get("points"), changed.get("points"), 36) != 0, "sibling invalidates both layers")
+   preview.close(gltf_state)
+   assert(memcmp(fresh(root, gltf, true).get("points"), changed.get("points"), 36) == 0, "new sibling identity persisted")
+   def glb = "etc/assets/models/Cow.glb"
+   assert(fresh(root, glb, false).get("triangles") == 5804, "GLB first decode")
+   assert(fresh(root, glb, true).get("triangles") == 5804, "GLB disk hit")
+
+   ;; Enough distinct keys to force collisions. No directory scan/eviction
+   ;; race can exceed the sixteen fixed records or leave scratch files.
+   def many = preview.create(root)
+   for i in range(40) {
+      def name = root + "/entry-" + to_str(i) + ".txt"
+      assert(is_ok(file_write(name, "entry " + to_str(i))), "bounded fixture")
+      assert(ready(many, name).get("lines")[0] == "entry " + to_str(i), "collision never returns another entry")
+      assert(!many.get("hit") && many.get("cache").len <= 4, "bounded memory cache")
+      _ = fresh(root, name, true)
+   }
+   preview.close(many)
+   assert(_slots(cache).len <= 16 && _slots(cache).len > 1, "bounded persistent slots")
+   for name in fs.list_dir(cache) {
+      assert(str.startswith(name, "slot-") && (name.len == 6 || (name.len == 11 && str.endswith(name, ".lock"))),
+         "no leftover scratch record")
+   }
+}
+
+if ops.supported() { exercise() }
+print("FILES-PREVIEW-CACHE-OK")
+NY
+}

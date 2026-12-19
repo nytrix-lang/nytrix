@@ -1,0 +1,60 @@
+shape runtime_virtual_texture {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "RUNTIME-VIRTUAL-TEXTURE-OK"
+  source ny <<'NY'
+use core
+use core.os (file_write,file_remove,temp_dir,pid,ticks)
+use core.os.render.viewer.texture.virtual as vt
+use core.os.render.viewer.texture.virtual.runtime as rvt
+
+fn exercise() {
+   def file = temp_dir()+"/ny-rvt-"+to_str(pid())+"-"+to_str(ticks())
+   defer { _ = file_remove(file) }
+   assert(is_ok(file_write(file,"{\"version\":1,\"size\":2048,\"base\":[0,0,0,64],\"layer\":[255,255,255,192],\"opacity\":128,\"cells\":2048,\"pattern\":\"stripes_x\"}")),"runtime recipe")
+   def s = vt.open_runtime(file,2)
+   assert(s.len>0 && vt.stats(s).get("runtime") && int(vt.stats(s).get("baked"))==0,"open recipe without base bake")
+   defer { _ = vt.close(s) }
+   _ = file_remove(file)
+   assert(vt.request(s,0,1,1) && vt.stream(s,1)==1,"bake tile without backing file")
+   def ptr tile = s.get("tile")
+   assert(load8(tile,0)==0 && load8(tile,4)==188 && load8(tile,7)==128 &&
+      load8(tile,8)==0 && load8(tile,11)==64,"gutter, blend and alpha")
+   assert(vt.request(s,1,0,0) && vt.stream(s,1)==1,"bake filtered parent")
+   assert(load8(tile,0)==137 && load8(tile,3)==96 && load8(tile,4)==137,"analytic linear-light mip average")
+   assert(vt.stats(s).get("baked")==2 && vt.stats(s).get("read_errors")==0,"only requested pages generated")
+   vt.begin_requests(s)
+   assert(vt.demand_region(s,0.0,0.0,1.0,1.0,16.0,16384.0)==0 && vt.commit_demands(s)==0,"distant footprint uses tail")
+   vt.begin_requests(s)
+   assert(vt.demand_region(s,0.0,0.0,1.0,1.0,1.0,65536.0)==4,"over-budget region coarsens instead of top-left truncation")
+   assert(vt.commit_demands(s)==4 && vt.stream(s,1)==1 && vt.stream(s,3)==3,"bounded ranked updates")
+   for y in range(2) { for x in range(2) { assert(vt.resident_slot(s,3,x,y)>=0,"whole region has coarse coverage") } }
+   vt.begin_requests(s)
+   assert(vt.demand_region(s,0.0,0.0,0.0625,0.0625,1.0,1.0)==2,"tiny first triangle")
+   assert(vt.demand_region(s,0.75,0.75,0.875,0.875,1.0,16384.0)==5,"large later triangle")
+   assert(vt.commit_demands(s)==4 && vt.stream(s,1)==1 && vt.resident_slot(s,1,6,6)>=0,"screen demand beats traversal order, parent first")
+   assert(vt.stream(s,3)==3 && vt.resident_slot(s,0,0,0)<0,"no low priority offscreen detail")
+   def slot = vt.resident_slot(s,1,6,6)
+   def evictions = vt.stats(s).get("evictions")
+   vt.begin_requests(s)
+   _ = vt.demand_region(s,0.75,0.75,0.875,0.875,1.0,16384.0)
+   assert(vt.commit_demands(s)==0 && vt.resident_slot(s,1,6,6)==slot && vt.stats(s).get("evictions")==evictions,
+      "resident demand does not churn at equal priority")
+   vt.begin_requests(s)
+   _ = vt.demand_region(s,0.75,0.75,0.8125,0.8125,1.0,4096.0)
+   _ = vt.demand_region(s,0.25,0.25,0.3125,0.3125,1.0,4096.0)
+   assert(vt.commit_demands(s)<=3 && vt.stream(s,4)<=3 && vt.resident_slot(s,1,6,6)==slot,"pin selected parent through pan")
+   assert(vt.stats(s).get("resident")==4,"fixed resident budget")
+   assert(is_ok(file_write(file,"{\"version\":1,\"size\":999999}")) && vt.open_runtime(file,2).len==0,"invalid recipe")
+   assert(rvt.recipe({"version":1,"size":2048,"base":[0,0,0,255],"layer":[255,255,255,255],"opacity":256,"cells":16,"pattern":"checker"}).len==0,"reject invalid blend")
+}
+#linux {
+   #if x86_64 || aarch64 { exercise() } #endif
+} #endif
+print("RUNTIME-VIRTUAL-TEXTURE-OK")
+NY
+}

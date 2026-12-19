@@ -1,0 +1,94 @@
+shape engine_surfel_depth {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "SURFEL-DEPTH-OK"
+  source ny <<'NY'
+use core
+use core.math.physics.bvh as tri
+use core.os.render.viewer.trace.denoise as filter
+use core.os.render.viewer.lighting.surfels as radial
+use core.os.render.viewer.trace.buckets as bucket
+
+def tree=tri.create(2)
+assert(tri.add(tree,0.0,-2.0,-4.0,0.0,4.0,-4.0,0.0,4.0,4.0,0xffffff),"wall a")
+assert(tri.add(tree,0.0,-2.0,-4.0,0.0,4.0,4.0,0.0,-2.0,4.0,0xffffff),"wall b")
+assert(tri.build(tree,false),"wall BVH")
+def clear=tri.create(1)
+assert(tri.add(clear,20.0,20.0,20.0,21.0,20.0,20.0,20.0,21.0,20.0,0xffffff),"distant triangle")
+assert(tri.build(clear,false),"clear BVH")
+def guide=zalloc(8*filter.guide_stride)
+def raw=zalloc(8*32)
+def out=zalloc(8*32)
+for i in range(8) {
+   def ptr g=guide+i*filter.guide_stride
+   store32_f32(g,10.0,0)
+   store32_f32(g,1.0,8)
+   store32(g,0x3377ff,16)
+   tri.write_f(g,3,i<4 ? -0.12+float(i)*0.02 : 0.75+float(i-4)*0.02)
+   for c in range(3) { tri.write_f(raw,4*i+c,i<4 ? 1.0 : 3.0) }
+   tri.write_f(raw,4*i+3,8.0)
+}
+def map=radial.create(8,1)
+assert(map && radial.cell_count(map)==2,"partial screen cells")
+for k in range(2) { assert(radial.build_cell(map,tree,guide,filter.guide_stride,k),"build wall moments") }
+assert(radial.probes(map)==128,"16 bins x four rays per surfel")
+def f64 hidden=radial.probability(map,guide,filter.guide_stride,1,5)
+assert(hidden<0.5 && !radial.visible(map,tree,guide,filter.guide_stride,1,5),"wall blocks coplanar sharing")
+assert(radial.visible(map,tree,guide,filter.guide_stride,1,2),"same-side sharing retained")
+filter.pixel(raw,guide,out,8,1,3,1)
+assert(tri.read_f(out,12)>1.0,"plain filter leaks across hidden wall")
+filter.pixel(raw,guide,out,8,1,3,1,map,tree)
+assert(abs(tri.read_f(out,12)-1.0)<1e-10,"radial moments and exact confirmation reject bleed")
+;; Moment map is deliberately stale here: confirmation must not falsely
+;; reject a now-unoccluded pair. Real jobs reset on geometry changes.
+assert(radial.visible(map,clear,guide,filter.guide_stride,1,5),"exact fallback avoids false rejection")
+radial.reset(map)
+assert(radial.probes(map)==0 && radial.probability(map,guide,filter.guide_stride,1,5)==1.0,"reset fails open")
+for k in range(2) { assert(radial.build_cell(map,clear,guide,filter.guide_stride,k),"build clear moments") }
+assert(radial.probability(map,guide,filter.guide_stride,1,5)==1.0,"unoccluded moment query")
+print("SURFEL-DEPTH-PROBABILITY",hidden,radial.probability(map,guide,filter.guide_stride,1,5))
+;; A single screen cell straddles the wall. Its visible subset must not
+;; average bright pixels on the other side, even with compatible guides.
+for i in range(4) {
+   def ptr g=guide+i*filter.guide_stride
+   tri.write_f(g,3,i<2 ? -0.12+float(i)*0.02 : 0.1+float(i-2)*0.02)
+   for c in range(3) { tri.write_f(raw,4*i+c,i<2 ? 1.0 : 3.0) }
+}
+radial.reset(map)
+for k in range(2) { assert(radial.build_cell(map,tree,guide,filter.guide_stride,k),"mixed cell wall moments") }
+def ptr blocked_cell=radial.shared(map,tree,raw,guide,filter.guide_stride,1)
+assert(blocked_cell && tri.read_f(blocked_cell,0)==1.0,"shared estimate excludes hidden members")
+assert(radial.shared(map,tree,raw,guide,filter.guide_stride,0)==blocked_cell,"same cell shares cached estimate")
+assert(!radial.shared(map,tree,raw,guide,filter.guide_stride,2),"hidden member keeps own estimate")
+radial.reset(map)
+for k in range(2) { assert(radial.build_cell(map,clear,guide,filter.guide_stride,k),"mixed cell clear moments") }
+def ptr clear_cell=radial.shared(map,clear,raw,guide,filter.guide_stride,1)
+assert(clear_cell && tri.read_f(clear_cell,0)==2.0,"visible members share radiance")
+assert(radial.shared(map,clear,raw,guide,filter.guide_stride,2)==clear_cell,"clear member uses shared estimate")
+radial.release(map) free(guide) free(raw) free(out)
+tri.destroy(tree) tri.destroy(clear)
+
+;; Actual adaptive Bucket job owns the map, time-slices its construction
+;; and discards it on a retarget, while keeping the independent ray budget.
+def plane=tri.create(2)
+assert(tri.add(plane,-2.0,-2.0,0.5,2.0,-2.0,0.5,2.0,2.0,0.5,0xffffff),"plane a")
+assert(tri.add(plane,-2.0,-2.0,0.5,2.0,2.0,0.5,-2.0,2.0,0.5,0xffffff),"plane b")
+assert(tri.build(plane,false),"plane BVH")
+def m=[4,4,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
+def job=bucket.create(plane,m,9,7,4,2,8,0,1,true,[],true)
+assert(job,"live job")
+while bucket.next(job) {}
+assert(bucket.finished(job) && bucket.filtered(job) && bucket.depth_probes(job)==384,"all six surfels prepared")
+mut int total=0
+for i in range(63) { total+=int(tri.read_f(bucket.linear(job),4*i+3)) }
+assert(total==4*63,"separate depth probes do not alter adaptive sample allocation")
+assert(bucket.retarget(job,plane,m,true) && bucket.depth_probes(job)==0,"geometry retarget resets radial history")
+while bucket.next(job) {}
+assert(bucket.depth_probes(job)==384 && bucket.finished(job),"rebuild after retarget")
+bucket.release(job) tri.destroy(plane)
+print("SURFEL-DEPTH-OK")
+NY
+}

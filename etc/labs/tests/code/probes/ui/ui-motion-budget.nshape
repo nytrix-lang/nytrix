@@ -9,8 +9,8 @@ shape ui_motion_budget {
   expect_stdout "UI-MOTION-BUDGET-OK"
   source ny <<'NY'
 use core
-use core.os.ui.anim as anim
-use core.os.ui.render.reuse as reuse
+use core.os.render.viewer.toolkit.anim as anim
+use core.os.render.viewer.host.reuse as reuse
 
 fn check_idle(dict state, dict opts) {
    mut int redraws = 0

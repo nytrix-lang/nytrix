@@ -1,0 +1,94 @@
+shape museum-import-probes {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "gltf", "procedural"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect_message "MUSEUM-IMPORT-PROBES-OK"
+  source ny <<'NY'
+use core
+use core.os as os
+use core.os.fs as fs
+use core.os.path as path
+use core.math.parse.data.json as json
+use core.math.encoding.base as base
+use core.os.render.viewer.museum.probes as probes
+
+fn read_document(str file) dict {
+   def str raw=unwrap(os.file_read(file))
+   if path.extname(file)==".gltf" { return json.json_decode(raw) }
+   assert(raw.len>=28 && load32(raw,0)==0x46546c67 && load32(raw,4)==2 &&
+      load32(raw,8)==raw.len,"GLB header")
+   def int n=load32(raw,12)
+   assert(n%4==0 && load32(raw,16)==0x4e4f534a && n+28<=raw.len,"JSON chunk")
+   ;; GLB offsets are bytes, not UTF-8 code points.
+   def ptr json_bytes=bytes_new_raw(n+1)
+   memcpy(json_bytes,ptr_add(raw,20),n)
+   store8(json_bytes,0,n)
+   def dict doc=json.json_decode(init_str(json_bytes,n))
+   assert(is_dict(doc),"JSON document")
+   assert(load32(raw,20+n)%4==0 && load32(raw,24+n)==0x004e4942,"BIN chunk")
+   assert(load32(raw,20+n)+28+n==raw.len,"BIN chunk length")
+   doc
+}
+
+def str root=path.join(path.temp_dir(),"ny-import-probes-"+to_str(os.pid())+"-"+to_str(os.ticks()))
+def list cases=probes.manifest()
+def list files=probes.names()
+assert(files.len==31 && cases.len==31,"31 independent diagnostic models")
+assert(probes.build(root),"generate fresh catalog")
+def str tile=path.join(root,"tile Δ.bin")
+def str manifest_file=path.join(root,"cases.json")
+defer {
+   for name in files { _=os.file_remove(path.join(root,name)) }
+   _=os.file_remove(tile)
+   _=os.file_remove(manifest_file)
+   _=fs.remove_dir(root)
+}
+assert(fs.list_dir(root).len==33,"31 models, external buffer and manifest")
+def list manifest=json.json_decode(unwrap(os.file_read(manifest_file)))
+assert(manifest.len==31,"on-disk case catalog")
+mut int glb_count=0
+for c in cases {
+   def str name=c["file"]
+   def dict d=read_document(path.join(root,name))
+   assert(d["asset"]["version"]=="2.0","asset version "+name)
+   assert(d.get("extensionsUsed",[]).len==c["extensions"].len,"extension count "+name)
+   for ext in c["extensions"] { assert(d["extensionsUsed"].contains(ext),"extension "+name) }
+   if path.extname(name)==".glb" {
+      glb_count+=1
+      assert(d["asset"]["extras"]["expected"]==c["expected"],"expected description "+name)
+      assert(d["scenes"][0]["name"]==path.splitext(name)[0],"scene name "+name)
+   }
+}
+assert(glb_count==29,"29 GLBs and two glTF documents")
+def dict instances=read_document(path.join(root,"instances-4096.glb"))
+def int translation=instances["nodes"][0]["extensions"]["EXT_mesh_gpu_instancing"]["attributes"]["TRANSLATION"]
+assert(instances["accessors"][translation]["count"]==4096,"4096 GPU instances")
+assert(read_document(path.join(root,"nodes-4096.glb"))["nodes"].len==4096,"4096 ordinary nodes")
+assert(read_document(path.join(root,"morph-targets-12.glb"))["meshes"][0]["primitives"][0]["targets"].len==12,"12 morph targets")
+def dict relative=read_document(path.join(root,"relative-uri.gltf"))
+def dict embedded=read_document(path.join(root,"data-uri.gltf"))
+assert(relative["buffers"][0]["uri"]=="tile%20%CE%94.bin","relative URI uses lowercase tile")
+def str raw_tile=unwrap(os.file_read(tile))
+assert(raw_tile.len==36 && load32(raw_tile,0)==0xbf800000,"external triangle binary")
+assert(embedded["buffers"][0]["uri"]=="data:application/octet-stream;base64,"+base.encode64(raw_tile),"same embedded and external geometry")
+
+;; Fill a missing last probe and a missing external dependency without
+;; replacing user edits in another case or an edited manifest.
+def str edited=path.join(root,"alpha-opaque.glb")
+def str last=path.join(root,"alpha-blend.glb")
+unwrap(os.file_write(edited,"user edited model"))
+unwrap(os.file_write(manifest_file,"user edited manifest"))
+unwrap(os.file_remove(last))
+unwrap(os.file_remove(tile))
+assert(probes.ensure(root),"repair missing model and dependency")
+assert(read_document(last)["materials"][0]["alphaMode"]=="BLEND","recreated last model")
+assert(unwrap(os.file_read(tile))==raw_tile,"recreated external buffer")
+assert(unwrap(os.file_read(edited))=="user edited model","preserve edited model")
+assert(unwrap(os.file_read(manifest_file))=="user edited manifest","preserve edited manifest")
+assert(probes.ensure(root),"idempotent ensure")
+print("MUSEUM-IMPORT-PROBES-OK")
+NY
+}

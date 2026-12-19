@@ -8,9 +8,9 @@ shape win32-native-runtime {
   expect_stdout "WIN32-NATIVE-RUNTIME-OK"
   source ny <<'NY'
 use core
-use core.os.ui.window.consts as window_consts
-use core.os.ui.window.platform.api as platform_api
-use core.os.ui.window.platform.win32 as win32
+use core.os.render.window.consts as window_consts
+use core.os.render.window.platform.api as platform_api
+use core.os.render.window.platform.win32 as win32
 
 if win32.available() {
    def hidden = win32.create_basic_window("Win32 native UI probe", 32, 24,

@@ -8,17 +8,18 @@ shape files_tools {
   expect_message "FILES-TOOLS-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.files.system as tasks
-use core.os.ui.render.viewer.files.effects as effects
-use core.os.ui.render.postfx as fx
-use core.os.ui.window.consts as key
+use core.os.render.viewer.files.system as tasks
+use core.os.render.viewer.files.preview.effects as effects
+use core.os.render.viewer.effects.postfx as fx
+use core.os.render.window.consts as key
 
 #linux {
-   def keys = [key.KEY_F1, key.KEY_F2, key.KEY_F3, key.KEY_F4, key.KEY_F6, key.KEY_F7, key.KEY_F9, key.KEY_F10, key.KEY_F11]
+   def keys = [key.KEY_F1,key.KEY_F2,key.KEY_F4,key.KEY_F6,key.KEY_F7,key.KEY_F10,key.KEY_F11]
+   def pages=[0,1,2,1,1,1,1]
    mut i = 0
    while i < keys.len {
       tasks.system_input(key.EVENT_KEY_PRESSED, {"key":keys[i]})
-      assert(tasks.system_page() == i, "System shortcut " + to_str(i))
+      assert(tasks.system_page() == pages[i], "System shortcut " + to_str(i))
       i += 1
    }
    tasks.system_suspend()

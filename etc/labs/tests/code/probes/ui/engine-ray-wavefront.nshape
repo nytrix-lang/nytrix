@@ -1,0 +1,61 @@
+shape engine_ray_wavefront {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "RAY-WAVEFRONT-OK"
+  source ny <<'NY'
+use core
+use core.math.physics.bvh as tri
+use core.os.render.viewer.trace.queue as queue
+use core.os.render.viewer.trace.buckets as bucket
+use core.os.render.viewer.lighting.sampling as lights
+
+def tree=tri.create(5)
+assert(tri.add(tree,-4.0,-4.0,0.5,4.0,-4.0,0.5,4.0,4.0,0.5,0xc0e0ff),"receiver a")
+assert(tri.add(tree,-4.0,-4.0,0.5,4.0,4.0,0.5,-4.0,4.0,0.5,0xc0e0ff),"receiver b")
+def int id=lights.owner(0xffffff,0)
+assert(tri.add(tree,-1.0,-1.0,-0.5,1.0,-1.0,-0.5,1.0,1.0,-0.5,id),"emitter a")
+assert(tri.add(tree,-1.0,-1.0,-0.5,1.0,1.0,-0.5,-1.0,1.0,-0.5,id),"emitter b")
+assert(tri.add(tree,1.5,-2.0,-2.0,1.5,2.0,0.5,1.5,-2.0,0.5,0x33aaff),"side wall")
+assert(tri.build(tree,false),"BVH")
+
+;; A shuffled spatial/directional queue with repeated keys must be stable.
+def q=queue.create(5)
+assert(q,"queue")
+for i in range(5) {
+   def ptr p=queue.push(q,i,123+i,0.0,0.0)
+   tri.write_f(p,5,i%2==0 ? 3.0 : -3.0)
+   tri.write_f(p,6,0.0) tri.write_f(p,7,0.0)
+   tri.write_f(p,8,i==1 ? -1.0 : 1.0)
+}
+assert(!queue.push(q,9,0,0.0,0.0),"capacity bounded")
+queue.sort(q,tree)
+assert(int(tri.read_f(queue.path_at(q,0),0))==3 && int(tri.read_f(queue.path_at(q,1),0))==1,"spatial then direction")
+assert(int(tri.read_f(queue.path_at(q,2),0))==0 && int(tri.read_f(queue.path_at(q,3),0))==2 && int(tri.read_f(queue.path_at(q,4),0))==4,"stable equal keys")
+queue.begin_wave(q) queue.keep(q,1) queue.keep(q,4) queue.end_wave(q)
+assert(queue.active_count(q)==2 && int(tri.read_f(queue.path_at(q,0),0))==1 && int(tri.read_f(queue.path_at(q,1),0))==4,"compact live paths")
+queue.reset(q) assert(queue.active_count(q)==0 && queue.sorted_rays(q)==0,"reset")
+queue.release(q)
+
+def m=[4,4,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
+def emitters=[[4.0,2.0,1.0]]
+def plain=bucket.create(tree,m,17,13,8,2,16,0,3,true,emitters,true,false,false)
+def sorted=bucket.create(tree,m,17,13,8,2,16,0,3,true,emitters,true,false,true)
+assert(plain && sorted,"jobs")
+while bucket.next(plain) {}
+while bucket.next(sorted) {}
+assert(bucket.finished(plain) && bucket.finished(sorted),"both finished")
+assert(bucket.sorted_rays(plain)==0 && bucket.sorted_rays(sorted)>17*13*16 && bucket.ray_waves(sorted)>bucket.work(sorted),"actual secondary bounce waves")
+assert(bucket.guided_cells(plain)==bucket.guided_cells(sorted) && bucket.guided_cells(sorted)>0,"same pilot-trained maps")
+for i in range(17*13*4) {
+   assert(tri.read_f(bucket.linear(plain),i)==tri.read_f(bucket.linear(sorted),i),"bit-identical raw radiance/counts")
+   assert(tri.read_f(bucket.output_linear(plain),i)==tri.read_f(bucket.output_linear(sorted),i),"bit-identical filtered output")
+}
+print("RAY-WAVEFRONT-COUNTS",bucket.sorted_rays(sorted),bucket.ray_waves(sorted),bucket.guided_cells(sorted))
+assert(bucket.retarget(sorted,tree,m,true,emitters) && bucket.sorted_rays(sorted)==0 && bucket.ray_waves(sorted)==0,"reset after geometry edit")
+bucket.release(plain) bucket.release(sorted) tri.destroy(tree)
+print("RAY-WAVEFRONT-OK")
+NY
+}

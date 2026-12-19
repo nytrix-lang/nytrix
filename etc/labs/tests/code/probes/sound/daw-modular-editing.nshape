@@ -1,0 +1,182 @@
+shape daw_modular_editing {
+  ci windows-skip
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "DAW-MODULAR-EDITING-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.daw.modular as graph
+use core.os.render.viewer.daw.session as session
+use core.os.sound.daw.timeline as tl
+use core.os.sound.daw.modulation as dsp
+use core.os.render.viewer.daw.modulation as preview
+use core.os.render.window.consts as key
+
+fn frame(dict s,f64 w=920.0,f64 h=640.0,int lane=2) {
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   gui.apply_window_rect("mod",[0.0,0.0,w,h])
+   if gui.begin_window("mod","",0.0,0.0,w,h,{"pinned":true,"titlebar":false,"movable":false,"resizable":false}) {
+      gui.push_id("synth")
+      graph.draw(s,lane)
+      gui.pop_id()
+   }
+   gui.end_window()
+   gui.end_frame()
+}
+
+fn item(str id) dict {
+   for panel in gui.accessibility_tree().get("children",[]) {
+      for n in panel.get("children",[]) { if n["id"]=="mod::synth/"+id { return n } }
+   }
+   {}
+}
+
+fn activate(dict s,str id,f64 w=920.0,f64 h=640.0,int lane=2) {
+   assert(item(id).len>0,"visible "+id)
+   assert(gui.accessibility_action("mod::synth/"+id,"activate"),"activate "+id)
+   frame(s,w,h,lane)
+   frame(s,w,h,lane)
+}
+
+def s=session.create()
+def t=s["doc"]["tracks"][2]
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(920,640,"Modular editing"),"mock")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.set_dense(true)
+assert(gui.set_theme("Engine Studio"),"theme")
+
+def before=tl.encode(s["doc"])
+frame(s)
+activate(s,"node_cutoff")
+assert(s["synth_node"]=="cutoff" && item("tone").len>0,"direct contextual cutoff editor")
+assert(tl.encode(s["doc"])==before,"selection is not a document edit")
+activate(s,"routes")
+assert(s["synth_graph"]==1 && t["routes"].len==1 && t["routes"][0]["target"]==0 &&
+   t["routes"][0]["depth"]==0.0,"create the intended modulation without audible change")
+assert(gui.accessibility_action("mod::synth/route0/depth","set_value",0.4),"edit the selected route")
+frame(s)
+assert(abs(float(t["routes"][0]["depth"])-0.4)<0.001,"route level applied")
+
+assert(graph.set_send(s,2,3,0.4),"real auxiliary send")
+activate(s,"graphMode#tab2")
+activate(s,"node_aux3dst")
+assert(s["synth_node"]=="aux3" && item("send3").len>0 && item("removeSend").len>0,"edit the destination's send")
+activate(s,"removeSend")
+assert(t["sends"][3]==0.0,"remove only selected send")
+
+assert(graph.add_slot(s,2,0,3),"real track insert")
+activate(s,"graphMode#tab3")
+activate(s,"node_slot0")
+activate(s,"slot0/duplicate")
+assert(t["rack"].len==2 && t["rack"][1]["kind"]==3 && s["synth_node"]=="slot1","duplicate actual insert")
+assert(gui.accessibility_action("mod::synth/slot1/mix","set_value",0.25),"edit duplicate independently")
+frame(s)
+assert(t["rack"][0]["mix"]==1.0 && abs(float(t["rack"][1]["mix"])-0.25)<0.001,"independent slot values")
+assert(tl.valid(s["doc"]),"all graph edits validate")
+
+;; The narrow layout keeps a real graph, with a tap opening its dedicated
+;; parameter pane instead of burying the editor after a long scroll.
+gui.reset_state()
+s["synth_graph"]=0
+s["synth_node"]=""
+s["synth_edit"]=false
+frame(s,390.0,560.0)
+activate(s,"node_cutoff",390.0,560.0)
+assert(s["synth_edit"] && s["synth_node"]=="cutoff" && item("tone").len>0,"compact tap opens contextual editor")
+activate(s,"graphPane#tab0",390.0,560.0)
+assert(!s["synth_edit"] && item("node_cutoff").len>0,"compact return to flow")
+frame(s,390.0,560.0,3)
+assert(s["synth_node"]=="osc" && !s["synth_edit"],"new track clears stale selection")
+assert(tl.valid(s["doc"]),"navigation leaves song valid")
+
+;; The Session workspace can have a closed inspector even at desktop
+;; widths. All graph shortcuts must use docking capability, not visibility.
+assert(session.enable_session(s),"Session mode")
+assert(graph.select_patch(s,2,8),"granular source with import action")
+s["tab"]=7 s["last_workspace"]=3
+s["inspector_open"]=false s["can_dock"]=true s["narrow"]=true
+s["synth_graph"]=0
+frame(s)
+activate(s,"node_osc")
+activate(s,"sampleEdit")
+assert(s["tab"]==7 && s["inspector_open"] && s["inspector_page"]==0 &&
+   s["last_workspace"]==7 && s["track"]==2,"closed desktop dock opens for the graph track")
+
+;; An EQ processor opens its actual rack and slot, in a narrow context.
+assert(graph.add_slot(s,3,5,22),"voice EQ")
+s["tab"]=7 s["can_dock"]=false s["narrow"]=true
+s["inspector_open"]=false s["last_workspace"]=3
+s["synth_graph"]=3 s["synth_strip"]=5
+frame(s,390.0,560.0,3)
+activate(s,"node_slot0",390.0,560.0,3)
+activate(s,"slot0/eq",390.0,560.0,3)
+assert(s["tab"]==6 && s["last_workspace"]==7 && s["inspector_open"] &&
+   s["inspector_page"]==1 && s["track"]==3 && s["strip"]==5 &&
+   s["rack_slot"]==0,"compact inspector opens matching EQ context")
+
+;; Track 3 has no modulation routes; neither pane may retain the prior
+;; track's selected route when the new graph is empty.
+s["tab"]=7 s["synth_graph"]=1 s["synth_node"]="mod0" s["synth_edit"]=true
+frame(s,390.0,560.0,3)
+assert(s["synth_node"]=="","empty edit pane clears stale node")
+s["synth_node"]="mod0" s["synth_edit"]=false
+frame(s,390.0,560.0,3)
+assert(s["synth_node"]=="","empty graph clears stale node")
+assert(tl.valid(s["doc"]),"inspector navigation leaves song valid")
+session.close(s)
+
+;; A fresh graph can patch an appended source/target without inserting any
+;; phantom cables on idle frames. Existing pairs are selected, not duplicated.
+def dict patch=session.create()
+def dict track=patch["doc"]["tracks"][2]
+patch["synth_graph"]=1 patch["synth_patch_source"]=15
+gui.reset_state()
+frame(patch,920.0,720.0)
+frame(patch,920.0,720.0)
+assert(track["routes"].len==0,"idle patch bay is read-only")
+activate(patch,"patchTarget5",920.0,720.0)
+assert(track["routes"].len==1 && track["routes"][0]["source"]==15 && track["routes"][0]["target"]==5,"click patch creates correct cable")
+activate(patch,"patchTarget5",920.0,720.0)
+assert(track["routes"].len==1,"click existing pair selects without duplication")
+;; Real drag from selected source jack to another actual target.
+def list jack=item("patchJack")["bounds"],dst=item("patchTarget4")["bounds"]
+def f64 jx=float(jack[0])+float(jack[2])*0.5,jy=float(jack[1])+float(jack[3])*0.5
+def f64 dx=float(dst[0])+float(dst[2])*0.5,dy=float(dst[1])+float(dst[3])*0.5
+gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":jx,"y":jy})
+frame(patch,920.0,720.0)
+gui.feed_event(key.EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":jx,"y":jy})
+frame(patch,920.0,720.0)
+gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":jx+12.0,"y":jy})
+frame(patch,920.0,720.0)
+gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":dx,"y":dy})
+frame(patch,920.0,720.0)
+assert(track["routes"].len==1,"drag held has no model change")
+gui.feed_event(key.EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":dx,"y":dy})
+frame(patch,920.0,720.0)
+assert(track["routes"].len==2 && track["routes"][1]["source"]==15 && track["routes"][1]["target"]==4,"drop connects actual source and target")
+def dict r=clone(track["routes"][0])
+r["polarity"]=1 r["depth"]=1.0 r["rate"]=1.0
+assert(graph.set_route(patch,2,0,r),"route polarity accepted")
+assert(track["routes"][0]["polarity"]==1,"polarity edit is persisted")
+def list trace=preview.preview_values(patch["doc"],track,r)
+assert(trace.len==193 && abs(float(trace[0]))<0.00001 && abs(float(trace[96])-0.5)<0.00001,"unipolar saw preview uses rate and depth")
+for i in range(2,dsp.limit) { assert(graph.connect_route(patch,2,0,i)>=0,"expanded route capacity") }
+assert(track["routes"].len==dsp.limit && graph.connect_route(patch,2,1,1)==-1,"bounded patch matrix")
+assert(graph.remove_route(patch,2,1) && track["routes"].len==dsp.limit-1,"remove selected real route")
+assert(graph.add_slot(patch,2,0,24) && !graph.add_slot(patch,2,5,24),"tempo processor restricted to serial mixer")
+assert(track["voice_rack"].len==0 && track["rack"].len==1,"rejected insertion leaves the source rack untouched")
+assert(tl.valid(patch["doc"]),"new route and effect edits remain valid")
+session.close(patch)
+gfx.shutdown()
+print("DAW-MODULAR-EDITING-OK")
+NY
+}

@@ -8,8 +8,8 @@ shape vk-utils-async {
   source ny <<'NY'
 use core
 use core.os.async as aio
-use core.os.ui.render.vk.state as st
-use core.os.ui.render.vk.utils as vu
+use core.os.render.backend.vk.state as st
+use core.os.render.backend.vk.utils as vu
 fn near(any a, any b) bool {
    def d = float(a) - float(b)
    (d < 0.0 ? -d : d) < 0.0001

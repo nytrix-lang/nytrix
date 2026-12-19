@@ -7,8 +7,8 @@ shape window-joystick-backends {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.window.platform.cocoa.joystick as cocoajoy
-use core.os.ui.window.platform.linux.joystick as linuxjoy
+use core.os.render.window.platform.cocoa.joystick as cocoajoy
+use core.os.render.window.platform.linux.joystick as linuxjoy
 def linux_mapping = "00112233445566778899aabbccddeeff,Linux Probe Pad,a:b0,b:b1,x:b2,y:b3,leftx:a0,lefty:a1,platform:Linux,"
 def macos_mapping = "ffeeddccbbaa99887766554433221100,Mac Probe Pad,a:b0,b:b1,x:b2,y:b3,leftx:a0,lefty:a1,platform:Mac OS X,"
 assert(linuxjoy.update_gamepad_mappings(linux_mapping) == 1, "linux mapping parser delegates")

@@ -11,9 +11,9 @@ shape editor-flow {
 use core
 use core.os (ticks, pid, file_remove)
 use core.os.path as path
-use core.os.ui.render.viewer.editor as ed
-use core.os.ui.render.viewer.editor.session as session
-use core.os.ui.render.viewer.editor.history as history
+use core.os.render.viewer.editor as ed
+use core.os.render.viewer.editor.buffer.session as session
+use core.os.render.viewer.editor.buffer.history as history
 
 fn open_fresh(str file) dict {
    session.open_file(ed.state([ed.buffer("scratch", "", "keep me")]), file)

@@ -1,0 +1,247 @@
+shape daw_modular_workspace {
+  ci windows-skip
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "DAW-MODULAR-WORKSPACE-OK"
+  source ny <<'NY'
+use core
+use core.os.sound.daw.engine as engine
+use core.os.sound.daw.timeline as tl
+use core.os.sound.daw.rack as rack
+use core.os.sound.daw.keyboard as legacy
+use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.daw.modular as graph
+use core.os.render.viewer.daw.synth as synth
+use core.os.render.viewer.daw.runtime as launcher
+use core.os.render.viewer.daw.ui as daw
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render as gfx
+use core.os.render.window.consts as key
+use core.str as str
+
+fn node(dict g,str id) dict {
+   for n in g["nodes"] { if n["id"]==id { return n } }
+   {}
+}
+
+fn edge(dict g,str source,str target,str kind="audio") bool {
+   for e in g["edges"] {
+      if e["from"]==source && e["to"]==target && e["kind"]==kind { return true }
+   }
+   false
+}
+
+fn verify_graph(dict g) {
+   for e in g["edges"] {
+      assert(node(g,e["from"]).len>0 && node(g,e["to"]).len>0,"edge endpoints exist")
+   }
+   for n in g["nodes"] {
+      assert(n["row"]>=0 && n["row"]<g["rows"] && n["col"]>=0 && n["col"]<g["columns"],"graph positions inside bounds")
+   }
+}
+
+fn frame(dict s,f64 width,f64 height) {
+   gui.prepare_input(0,width,height)
+   gui.begin_frame(0,0,width,height)
+   daw.draw(s,width,height)
+   gui.end_frame()
+}
+
+fn visible(str id) bool {
+   for panel in gui.accessibility_tree().get("children",[]) {
+      for n in panel.get("children",[]) { if n["id"]==id { return true } }
+   }
+   false
+}
+
+fn activate(dict s,str id,f64 w=1280.0,f64 h=960.0) {
+   assert(gui.accessibility_action(id,"activate"),"activate "+id)
+   frame(s,w,h)
+}
+
+def s=session.create()
+s["track"]=2
+def t=s["doc"]["tracks"][2]
+assert(graph.select_patch(s,2,3) && t["patch"]==3 && t["unison"]==5,"real Supersaw patch")
+assert(!graph.select_patch(s,2,11) && t["patch"]==3,"sampler needs a sample")
+def voice=graph.graph(s,2)
+verify_graph(voice)
+assert(node(voice,"osc")["detail"]=="Supersaw · 5 unison","voice graph names the actual instrument")
+assert(edge(voice,"notes","osc","control") && edge(voice,"osc","env") && edge(voice,"env","cutoff") &&
+   edge(voice,"cutoff","drive") && edge(voice,"drive","voiceRack") &&
+   edge(voice,"voiceRack","sum") && edge(voice,"sum","trackRack") && edge(voice,"trackRack","fader"),"actual voice processing order")
+assert(graph.set_route(s,2,0,{"source":4,"target":2,"math":0,"lane":0,"rate":2.0,"depth":0.5}),"add envelope modulation")
+assert(t["envelope"].len==3,"valid authored envelope")
+assert(graph.set_route(s,2,1,{"source":7,"target":1,"math":3,"lane":0,"rate":2.0,"depth":0.0}),"macro to drive")
+def mod=graph.graph(s,2,1)
+verify_graph(mod)
+assert(node(mod,"mod0src")["label"]=="Envelope" && node(mod,"mod0dst")["label"]=="Amplitude","real route labels")
+assert(edge(mod,"mod0src","mod0dst","modulation") && edge(mod,"mod1src","mod1dst","inactive"),"enabled and zero-depth modulation")
+assert(!graph.set_route(s,2,2,{"source":99,"target":0,"math":0,"lane":0,"rate":2.0,"depth":0.5}),"invalid route rejected")
+assert(graph.remove_route(s,2,1) && t["routes"].len==1,"remove real route")
+assert(graph.add_slot(s,2,5,8) && graph.add_slot(s,2,5,3),"per voice rack")
+assert(graph.add_slot(s,2,0,0) && graph.add_slot(s,2,6,9) && graph.add_slot(s,2,4,20),"track/send/master racks")
+assert(graph.move_slot(s,2,5,1,-1) && t["voice_rack"][0]["kind"]==3,"real slot reorder")
+assert(graph.remove_slot(s,2,5,1) && t["voice_rack"].len==1,"real slot removal")
+def rack_graph=graph.graph(s,2,3,5,2)
+verify_graph(rack_graph)
+assert(node(rack_graph,"slot0")["label"]==rack.kinds[3] &&
+   edge(rack_graph,"rackIn","slot0") && edge(rack_graph,"slot0","rackOut"),"ordered rack edges")
+assert(!graph.set_chain(s,2,5,[{"kind":99}]),"invalid rack rejected")
+session.update(s,t,"group",1)
+assert(graph.set_send(s,2,3,0.35) && !graph.set_send(s,3,2,0.2),"cycle rejected")
+assert(s["doc"]["tracks"][3]["sends"][2]==0.0,"rejected send not applied")
+def routing=graph.graph(s,2,2,0,3)
+verify_graph(routing)
+assert(node(routing,"group")["label"]=="Group A" && node(routing,"aux3dst")["label"]==s["doc"]["tracks"][3]["name"],"actual destinations")
+assert(edge(routing,"direct","group") && edge(routing,"delayTap","delaySendFX") &&
+   edge(routing,"delaySendFX","delay") && edge(routing,"delay","delayReturn"),"actual direct and delay paths")
+assert(tl.valid(s["doc"]),"all modular edits validate")
+session.flush(s)
+assert(session.changed(s),"edits use project history")
+assert(session.history(s,false) && !session.changed(s),"undo graph changes")
+assert(session.history(s,true) && tl.valid(s["doc"]),"redo graph changes")
+def t2=s["doc"]["tracks"][2]
+assert(t2["patch"]==3 && t2["routes"].len==1 && t2["voice_rack"].len==1,"persist real parameters")
+assert(tl.decode(tl.encode(s["doc"]))["tracks"][2]["group"]==1,"project round trip")
+s["insert_rack"]=[{"file":"/fixture/Native.clap","id":"fixture.instrument","track":2}]
+def native=graph.graph(s,2)
+assert(node(native,"nativeVoice").len>0 && node(native,"osc").len==0 && node(native,"nativeMaster").len>0,"configured native instrument path")
+assert(edge(graph.graph(s,2,1),"mod0src","mod0dst","inactive"),"native instrument bypasses built-in modulation")
+s["insert_rack"]=[]
+;; Existing standalone preset workflow remains independent; invalid argv is
+;; rejected before any window or audio device initialization.
+assert(legacy.valid_patch(legacy.patch("wide")),"legacy preset compatibility")
+assert(launcher.run(["test","--","--legacy-synth","--preset","/this-does-not-exist.nysynth"])==2,"legacy argv preset through DAW")
+;; The real UI exposes Synth in the original sequencer window and keeps
+;; compact tabs, tracker and Sound inspector reachable.
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1280,960,"Modular workspace"),"mock window")
+gui.set_headless_input(true)
+gui.set_dense(true)
+assert(gui.set_theme("Engine Studio"),"neutral DAW theme")
+gui.reset_state()
+assert(daw.event(s,key.EVENT_KEY_PRESSED,{"key":key.KEY_F8}) && s["tab"]==7,"Synth shortcut")
+def untouched_voice=clone(t2)
+frame(s,1280.0,960.0)
+assert(s["tab"]==7 && visible("sequencer::view#tab6"),"wide synth tab")
+if s.get("synth_front",false) { activate(s,"sequencer::synth/graph") }
+assert(visible("sequencer::synth/graphMode#tab0"),"graph in sequencer frame")
+assert(visible("sequencer::synth/node_osc"),"actual oscillator node widget")
+activate(s,"sequencer::synth/node_osc")
+assert(s["synth_node"]=="osc","click real oscillator node")
+assert(t2==untouched_voice,"opening oscillator does not materialize optional defaults")
+assert(visible("sequencer::synth/osc_wave") && visible("sequencer::synth/sub") &&
+   visible("sequencer::synth/phase_spread") && !visible("sequencer::synth/pulse_width"),"pitched oscillator controls with conditional pulse width")
+assert(gui.accessibility_action("sequencer::synth/osc_wave","focus"),"focus waveform")
+frame(s,1280.0,960.0)
+gui.feed_event(key.EVENT_KEY_PRESSED,{"key":key.KEY_END,"mods":0})
+frame(s,1280.0,960.0)
+gui.clear_focus()
+assert(t2.get("osc_wave",0)==4 && visible("sequencer::synth/pulse_width"),"pulse override exposes real width")
+for spec in [["pulse_width",0.31],["sub",0.26],["phase_spread",0.62]] {
+   assert(gui.accessibility_action("sequencer::synth/"+spec[0],"set_value",spec[1]),"edit "+spec[0])
+   frame(s,1280.0,960.0)
+   assert(abs(float(t2[spec[0]])-float(spec[1]))<0.001,"actual project field "+spec[0])
+}
+assert(str.str_contains(node(graph.graph(s,2),"osc")["detail"],"Pulse"),"graph names waveform override")
+activate(s,"sequencer::synth/node_cutoff")
+assert(gui.accessibility_action("sequencer::synth/tone","set_value",0.37),"editable cutoff")
+frame(s,1280.0,960.0)
+assert(abs(float(t2["tone"])-0.37)<0.001 && tl.valid(s["doc"]),"node slider changes real cutoff")
+assert(gui.accessibility_action("sequencer::synth/filter_resonance","set_value",0.4),"editable resonance")
+frame(s,1280.0,960.0)
+assert(abs(float(t2["filter_resonance"])-0.4)<0.001 &&
+   str.str_contains(node(graph.graph(s,2),"cutoff")["detail"],"40% res"),"graph reflects actual resonance")
+activate(s,"sequencer::synth/graphMode#tab1")
+assert(s["synth_graph"]==1 && visible("sequencer::synth/node_mod0src"),"modulation graph tab")
+assert(gui.accessibility_action("sequencer::synth/route0/depth","set_value",0.75),"editable route depth")
+frame(s,1280.0,960.0)
+assert(abs(float(t2["routes"][0]["depth"])-0.75)<0.001 && tl.valid(s["doc"]),"route slider edits published modulation")
+activate(s,"sequencer::synth/graphMode#tab3")
+assert(s["synth_graph"]==3 && visible("sequencer::synth/node_slot0"),"rack graph tab")
+activate(s,"sequencer::synth/node_slot0")
+assert(gui.accessibility_action("sequencer::synth/slot0/mix","set_value",0.7),"editable rack mix")
+frame(s,1280.0,960.0)
+assert(abs(float(t2["rack"][0]["mix"])-0.7)<0.001 && tl.valid(s["doc"]),"rack slider changes real insert")
+;; Inspector pages expose actual rack and native slot controls without
+;; changing the selected workspace or editing the song on navigation.
+def snapshot=tl.encode(s["doc"])
+activate(s,"instrument::inspectorPage#tab1")
+assert(s["inspector_page"]==1 && visible("instrument::rackSlot0") && s["tab"]==7,"direct rack panel")
+assert(tl.encode(s["doc"])==snapshot,"navigation does not edit project")
+assert(gui.accessibility_action("instrument::strip0slot0mix","set_value",0.58),"rack inspector mix")
+frame(s,1280.0,960.0)
+assert(abs(float(t2["rack"][0]["mix"])-0.58)<0.001,"rack inspector shares graph data")
+s["insert_rack"]=[{"file":"/fixture/Gain.clap","id":"fixture.gain","effect_track":2,"wet":0.65}]
+activate(s,"instrument::inspectorPage#tab2")
+assert(s["inspector_page"]==2 && visible("instrument::insert_bus") && visible("instrument::insert_parameters") &&
+   visible("instrument::insert_param_apply"),"native configuration controls reachable")
+s["insert_rack"]=[]
+activate(s,"instrument::inspectorPage#tab0")
+assert(visible("instrument::patch"),"Sound inspector still reachable")
+gui.reset_state()
+frame(s,390.0,720.0)
+assert(s["tab"]==7 && visible("sequencer::viewBottom#tab3"),"compact Synth reachable")
+assert(visible("sequencer::synth/track") && visible("sequencer::synth/sourceType") &&
+   visible("sequencer::synth/keyboard") && visible("sequencer::synth/octave") &&
+   visible("sequencer::synth/release") && s.get("synth_piano_visible",false),"compact instrument retains audition controls")
+def compact_doc=tl.encode(s["doc"])
+activate(s,"sequencer::synth/keyboard",390.0,720.0)
+assert(!s["synth_keys"] && !s["synth_piano_visible"] && visible("sequencer::synth/octave"),"hide piano, not live keyboard controls")
+activate(s,"sequencer::synth/keyboard",390.0,720.0)
+assert(s["synth_keys"] && s["synth_piano_visible"] && tl.encode(s["doc"])==compact_doc,"restore compact piano without editing the project")
+assert(daw.event(s,key.EVENT_KEY_PRESSED,{"key":key.KEY_F7}) && s["tab"]==6,"compact Sound still reachable")
+frame(s,390.0,720.0)
+assert(visible("sequencer::inspectorPage#tab2"),"compact plug-in page")
+activate(s,"sequencer::inspectorPage#tab1",390.0,720.0)
+assert(s["inspector_page"]==1 && visible("sequencer::rackSlot0"),"compact rack controls")
+assert(daw.event(s,key.EVENT_KEY_PRESSED,{"key":key.KEY_F3}) && s["tab"]==2,"tracker unchanged")
+assert(daw.event(s,key.EVENT_KEY_PRESSED,{"key":key.KEY_F8}) && s["tab"]==7,"return to synth")
+;; Feed the same offline engine used for ordinary project playback. The
+;; embedded keyboard must not create another device or duplicate note state.
+def ptr audio=engine.create()
+assert(audio!=0)
+def ptr pcm=malloc(2048*4)
+assert(pcm!=0)
+s["engine"]=audio
+s["track"]=2
+s["arm"]=-1
+assert(engine.submit(audio,s["doc"])>0,"publish edited project")
+assert(synth.pointer_note(s,0) && s["held"]["synth:pointer"][0]==2,"pointer audition uses project track")
+assert(engine.process(audio,pcm,2048) && engine.track_peak(audio,2)>0,"embedded note produces actual PCM")
+assert(synth.pointer_note(s,4) && s["held"]["synth:pointer"][1]==64,"pointer glissando replaces note")
+s["track"]=3
+assert(daw.event(s,key.EVENT_KEY_PRESSED,{"key":key.KEY_F3}) &&
+   !is_list(s["held"].get("synth:pointer")),"view change releases original lane")
+assert(daw.event(s,key.EVENT_KEY_PRESSED,{"key":key.KEY_F8}),"return to synth")
+s["arm"]=4
+assert(synth.workspace_lane(s)==4 && synth.pointer_note(s,2) && s["held"]["synth:pointer"][0]==4,"armed track is actual audition destination")
+assert(daw.event(s,key.EVENT_KEY_PRESSED,{"key":key.KEY_A}) && s["held"]["0"][0]==4,"same keyboard note queue")
+_=daw.event(s,key.EVENT_FOCUS_OUT,{})
+assert(!is_list(s["held"].get("0")) && !is_list(s["held"].get("synth:pointer")),"focus loss releases notes")
+assert(engine.process(audio,pcm,2048),"consume releases")
+free(pcm)
+engine.release(audio)
+s["engine"]=0
+;; Optional controls are dormant outside pitched sources, even when their
+;; values remain stored on the track for a later patch change.
+s["arm"]=-1 s["track"]=2 s["synth_front"]=false s["synth_presets"]=false
+assert(graph.select_patch(s,2,8),"Granular source")
+s["synth_graph"]=0 s["synth_node"]="osc" s["synth_edit"]=true
+gui.reset_state()
+frame(s,1280.0,960.0)
+assert(visible("sequencer::synth/sampleEdit") && !visible("sequencer::synth/osc_wave") &&
+   !visible("sequencer::synth/pulse_width") && !visible("sequencer::synth/sub") &&
+   !visible("sequencer::synth/phase_spread"),"sample source does not expose dormant oscillator overrides")
+activate(s,"sequencer::synth/node_cutoff")
+assert(visible("sequencer::synth/tone") && !visible("sequencer::synth/filter_resonance"),"non-pitched filter keeps original controls")
+assert(t2.get("osc_wave",0)==4 && tl.valid(s["doc"]),"dormant settings remain stored")
+session.close(s)
+gfx.shutdown()
+print("DAW-MODULAR-WORKSPACE-OK")
+NY
+}

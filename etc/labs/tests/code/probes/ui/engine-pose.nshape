@@ -11,10 +11,10 @@ shape engine_pose {
   source ny <<'NY'
 use core
 use core.math (abs)
-use core.os.ui.render.viewer.engine.editor.navigation as nav
-use core.os.ui.render.viewer.engine.editor.bones as bones
-use core.os.ui.window.consts
-use core.os.ui.render.pose as pose
+use core.os.render.viewer.engine.editor.navigation as nav
+use core.os.render.viewer.engine.editor.inspect.bones as bones
+use core.os.render.window.consts
+use core.os.render.viewer.geometry.pose as pose
 use core.math.parse.3d.gltf as gltf
 def nodes = [{"name":"Hip","children":[1]}, {"name":"Arm","children":[2],"translation":[0.0,1.0,0.0]},
    {"name":"Hand","translation":[1.0,0.0,0.0]}, {"skin":1}]
@@ -38,8 +38,8 @@ def orbit = nav.update(nav.begin(cam,0.0,0.0,5.0,false),375.0,0.0,600.0,90.0)
 assert(abs(float(orbit.get(0))+5.0)<0.0001 && abs(float(orbit.get(2)))<0.0001,"orbit radius")
 def pan = nav.update(nav.begin(cam,0.0,0.0,5.0,true),60.0,30.0,600.0,90.0)
 assert(abs(float(pan.get(0))+1.0)<0.0001 && abs(float(pan.get(1))-0.5)<0.0001 && float(pan.get(2))==5.0,"pan")
-assert(nav.shortcut(KEY_G,0,false,true)=="move" && nav.shortcut(KEY_S,0,false,true)=="scale","grab and scale")
-assert(nav.shortcut(KEY_R,0,true,false)=="joint" && nav.shortcut(KEY_R,MOD_ALT,true,true)=="clear","rotate and reset")
+assert(nav.shortcut(KEY_G,0,false)=="move" && nav.shortcut(KEY_R,0,false)=="rotate" && nav.shortcut(KEY_S,0,false)=="scale","unified grab, rotate and scale")
+assert(nav.shortcut(KEY_R,0,true)=="joint" && nav.shortcut(KEY_R,MOD_ALT,true)=="clear","rotate and reset")
 p["points"]={1:[100.0,100.0],2:[135.0,120.0]}
 assert(bones.hit(p,133.0,121.0)==2 && bones.hit(p,130.0,88.0)== -1,"bone hit radius")
 p["drag"]={"px":100.0,"py":100.0,"sx":140.0,"sy":100.0,"start":[0.0,0.0,0.0]}

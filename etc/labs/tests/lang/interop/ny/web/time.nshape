@@ -9,8 +9,8 @@ shape test_time_now {
 ;; Keywords: browser time clock portability fixture
 ;; Browser time imports must return live wall-clock and monotonic values.
 use core.os.time as time
-use core.os.ui.render as gfx
-use core.os.ui.window as window
+use core.os.render as gfx
+use core.os.render.window as window
 
 def wall = time.now_ms()
 def mono = time.monotonic_ns()
@@ -33,7 +33,7 @@ shape test_time_sleep {
 ;; Keywords: browser time asyncify fixture
 ;; Verify that browser msleep suspends and resumes the same Wasm stack.
 use core.os.time as time
-use core.os.ui.window as window
+use core.os.render.window as window
 
 def before = time.now_ms()
 time.msleep(50)

@@ -7,7 +7,7 @@ shape vk-texture {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.render.vk.texture as tex
+use core.os.render.backend.vk.texture as tex
 def job = tex.tex_job_make(3, "textures/albedo.png", "image/png", {"filter": 1}, 7, "baseColorTexture")
 assert(job.get("index") == 3, "texture job index")
 assert(job.get("uri") == "textures/albedo.png", "texture job uri")

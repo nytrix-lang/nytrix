@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Plug-in</title>
+  <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M8 3V8M16 3V8M5 8H19M7 8V12A5 5 0 0 0 17 12V8M12 17V21"/>
+  </g>
+</svg>

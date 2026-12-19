@@ -1,4 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-  <title>Tool precise</title>
-  <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M2 12H8 M16 12H22 M12 2V8 M12 16V22 M12 4C23 4 23 20 12 20C1 20 1 4 12 4Z M12 12V12.5"/>
+  <title>Fine positioning</title>
+  <circle fill="none" stroke="currentColor" stroke-width="2.4" cx="12" cy="12" r="6.6"/>
+  <path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M12 2.5V5.4M12 18.6V21.5M2.5 12H5.4M18.6 12H21.5"/>
+  <circle fill="currentColor" cx="12" cy="12" r="1.8"/>
 </svg>

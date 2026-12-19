@@ -10,7 +10,7 @@ shape render_camera_native_compare {
   expect_stdout "RENDER-CAMERA-NATIVE-COMPARE-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.camera as camera
+use core.os.render.viewer.scene.camera as camera
 
 def pose = camera.fit_camera_space_pose_margin(
    1.0, 2.0, 3.0, 2.0, 4.0, 6.0, 60.0, 16.0 / 9.0, 0.0, 0.0)

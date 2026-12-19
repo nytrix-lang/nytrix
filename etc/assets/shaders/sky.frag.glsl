@@ -30,13 +30,14 @@ vec3 sampleLatLongSeamLod(uint skyIndex, vec3 d, float lod){
    return c ;
 }
 void main(){
-   uint skyIndex = vTexIndex ;
+   uint skyIndex = vTexIndex & 0xffffu ;
    if(skyIndex >= 1024u){
       outColor = vec4(0.05, 0.05, 0.08, 1.0) ;
       return ;
    }
+   vec3 sampled = sampleLatLongSeamLod(skyIndex, vDir, 0.0) ;
    vec3 radiance = scene.sunColor.w>0.5 ? OVERCAST_RADIANCE
-                  : srgbToLinear(sampleLatLongSeamLod(skyIndex, vDir, 0.0)) ;
+                  : ((vTexIndex & 0x10000u) != 0u ? sampled : srgbToLinear(sampled)) ;
    vec3 sky = displayTransform(radiance) ;
    outColor = vec4(linearToSrgb(sky), 1.0) ;
 }

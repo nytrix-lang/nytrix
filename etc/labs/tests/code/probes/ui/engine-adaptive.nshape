@@ -1,0 +1,92 @@
+shape engine_adaptive {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "ADAPTIVE-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.trace.adaptive as budget
+use core.os.render.viewer.trace.buckets as bucket
+use core.os.render.viewer.lighting.sampling as lights
+use core.os.render.viewer.trace.output as output
+use core.math.physics.bvh as tri
+use core.math.hash as digest
+
+;; Known variance: one stable pixel, one fluctuating pixel. The allocation
+;; must spend exactly the specified budget without starving either one.
+def p=budget.create(2,2)
+def schedule=zalloc(16)
+tri.write_f(schedule,0,0.0) tri.write_f(schedule,1,1.0)
+mut f64 mean=0.0
+for i in range(4) {
+   def sample=i%2==0 ? 0.0 : 4.0
+   budget.observe(p,0,2.0,2.0,i+1)
+   budget.observe(p,1,mean,sample,i+1)
+   mean+=(sample-mean)/float(i+1)
+}
+assert(budget.allocate(p,schedule,2,1,1,2,4,12),"variance allocation")
+def a=budget.target(p,0) def b=budget.target(p,1)
+assert(a>=6 && b>a && a+b==24,"more samples for noisy pixel, exact budget")
+assert(budget.steps(p)==24,"all tile work is scheduled")
+assert(budget.tile_index(p,a-1)==0 && budget.tile_index(p,a)==1 && budget.pass_index(p,1,a)==0,"prefix search crosses tile boundary")
+budget.reset(p)
+assert(budget.steps(p)==0 && budget.target(p,1)==0,"history reset")
+budget.release(p) free(schedule)
+
+;; A bright triangle creates genuine subpixel silhouette variance. The same
+;; fixed seed sequence and independent pilot produce equal results regardless
+;; of Spiral/Hilbert/Scanline scheduling, including partial edge tiles.
+def tree=tri.create(1)
+assert(tri.add(tree,-0.83,-0.77,0.5,0.72,-0.68,0.5,0.13,0.79,0.5,lights.owner(0,0)),"emitter")
+assert(tri.build(tree,false),"BVH")
+def m=[4,4,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
+mut int reference=0
+for order in range(3) {
+   def job=bucket.create(tree,m,33,17,8,order,16,0,0,false,[[8.0,4.0,2.0]],true)
+   assert(job,"adaptive job")
+   mut int n=0
+   while bucket.next(job) { n+=1 assert(n<1000,"finite work") }
+   assert(bucket.finished(job) && bucket.completed(job)==bucket.work(job),"all scheduled work finished")
+   def raw=bucket.linear(job)
+   mut int total=0 mut int least=1000 mut int most=0
+   for i in range(33*17) {
+      def count=int(tri.read_f(raw,i*4+3))
+      total+=count
+      if count<least { least=count }
+      if count>most { most=count }
+   }
+   assert(total==33*17*12 && least>=6 && most>least,"independent final samples, noisy silhouette gets larger budget")
+   def crc=digest.xxh32(output.encode_exr(job))
+   if order==0 { reference=crc } else { assert(crc==reference,"tile order independence") }
+   assert(bucket.retarget(job,tree,m,true,[[8.0,4.0,2.0]]),"retarget")
+   assert(bucket.completed(job)==0 && tri.read_f(raw,3)==0.0,"retarget discards old pilot and final samples")
+   while bucket.next(job) {}
+   assert(digest.xxh32(output.encode_exr(job))==reference,"reset reproduces same adaptive result")
+   bucket.release(job)
+}
+;; Compare equal tracing work against a dense reference on the same scene.
+;; The adaptive path includes the four discarded pilot rays in its budget.
+def reference_job=bucket.create(tree,m,33,17,8,2,1024,0,0,false,[[8.0,4.0,2.0]])
+def uniform_job=bucket.create(tree,m,33,17,8,2,16,0,0,false,[[8.0,4.0,2.0]])
+def adaptive_job=bucket.create(tree,m,33,17,8,2,16,0,0,false,[[8.0,4.0,2.0]],true)
+while bucket.next(reference_job) {}
+while bucket.next(uniform_job) {}
+while bucket.next(adaptive_job) {}
+mut f64 uniform_error=0.0
+mut f64 adaptive_error=0.0
+for i in range(33*17) {
+   def truth=tri.read_f(bucket.linear(reference_job),i*4)
+   def u=tri.read_f(bucket.linear(uniform_job),i*4)-truth
+   def a=tri.read_f(bucket.linear(adaptive_job),i*4)-truth
+   uniform_error+=u*u
+   adaptive_error+=a*a
+}
+print("ADAPTIVE-MSE",uniform_error/float(33*17),adaptive_error/float(33*17))
+assert(adaptive_error<uniform_error,"adaptive budget reduces sparse edge error at equal tracing work")
+bucket.release(reference_job) bucket.release(uniform_job) bucket.release(adaptive_job)
+tri.destroy(tree)
+print("ADAPTIVE-OK")
+NY
+}

@@ -16,11 +16,11 @@ shape editor-palette-picker {
 ;; popup could not be opened a second time, and Enter in the picker ran the
 ;; first command instead of the chosen row.
 use core
-use core.os.ui.window
-use core.os.ui.window.consts as key
-use core.os.ui.render.viewer.editor.find as find
-use core.os.ui.render.viewer.editor.colorpicker as colorpicker
-use core.os.ui.render.viewer.editor.palette as pal
+use core.os.render.window
+use core.os.render.window.consts as key
+use core.os.render.viewer.editor.tools.find as find
+use core.os.render.viewer.editor.ui.colorpicker as colorpicker
+use core.os.render.viewer.editor.ui.palette as pal
 
 mut any V = dict(8)
 fn get(str k) any { borrow(V.get(k, nil)) }

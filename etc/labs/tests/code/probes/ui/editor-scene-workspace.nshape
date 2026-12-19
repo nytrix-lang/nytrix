@@ -1,0 +1,81 @@
+shape editor_scene_workspace {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "EDITOR-SCENE-WORKSPACE-OK"
+  source ny <<'NY'
+use core
+use core.os (file_write,file_remove,ticks)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.render as gfx
+use core.os.render.window.consts as key
+use core.os.render.viewer.editor.launch as launch
+use core.os.render.viewer.editor.input.commands as commands
+use core.os.render.viewer.editor.ui.chrome as chrome
+use core.os.render.viewer.editor.buffer.session as session
+use core.os.render.viewer.engine.editor.files as assets
+use core.os.render.viewer.files.runtime as files
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.files.browser.panes as panes
+use core.os.render.viewer.files.browser.selection as sel
+
+fn exercise() {
+   def root=path.join(path.temp_dir(),"ny-scene-"+to_str(ticks()))
+   def folder=path.join(root,"models")
+   def model=path.join(folder,"Two Words.GLB")
+   def code=path.join(root,"script.ny")
+   assert(is_ok(fs.make_dir(root)) && is_ok(fs.make_dir(folder)),"project")
+   defer {
+      _=file_remove(model)
+      _=file_remove(code)
+      _=fs.remove_dir(folder)
+      _=fs.remove_dir(root)
+   }
+   assert(is_ok(file_write(model,"glTF")) && is_ok(file_write(code,"use core")),"fixtures")
+   def request=launch.scene_request(["editor","--","--engine","--studio","-gl",code,"load",model])
+   assert(request["file"]==model && request["documents"].len==3,"launch model independent of active document")
+   def buffers=session.seed_buffers(request["documents"])
+   assert(buffers.len==2 && buffers[0]["path"]==code && buffers[1]["readonly"],"source and safe model tab")
+   assert(launch.scene_request(["editor","--engine","--gltf",model])["file"]==model,"explicit glTF option")
+   assert(launch.scene_request(["editor","--engine"])["file"]=="","empty scene")
+   for tail in [["--help"],["--studio","--museum"],["load","Avocado"],[model,"--dump"],[model,"--camera","1"],[model,model],["--headless"]] {
+      assert(launch.scene_request(["editor","--engine"].extend(tail)).len==0,"preserve scripted launch")
+   }
+   assert(commands.id_for_chord("C-Shift-g")=="workspace-scene","scene binding")
+   for width in [240.0,480.0,1220.0] {
+      def bar=chrome.view_toolbar(width,["source","split","preview","scene"],180.0)
+      def rows=bar["rows"]
+      assert(float(rows[0][1])>=float(bar["tab_w"]) && rows[2][2]==rows[3][1] && rows[3][2]==width,"shared paint and hit bounds")
+      assert(width-float(rows[3][1])==(width>=600.0 ? 180.0 : 32.0),"compact scene control")
+   }
+   assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"mock backend")
+   def win=gfx.init_window(840,640,"Scene handoff")
+   defer { gfx.close_window() }
+   assets.open_project(root,model)
+   assert(assets.selected_file()==model,"scene browser reveals model")
+   assets.open_project(root)
+   assert(assets.selected_file()==model,"resume retains selection")
+   def host=files.create(files.request(["editor","--files",folder]),false)
+   defer { files.close(host) }
+   def tab=panes.current(host["state"],0)
+   def rows=finder.visible(tab,"",false,false,false)
+   assert(rows.len==1 && rows[0][1]==model,"single model")
+   sel.choose(tab,0)
+   def shortcut={"key":key.KEY_G,"mods":key.MOD_CONTROL|key.MOD_SHIFT,"action":1}
+   _=files.event(host,win,key.EVENT_KEY_PRESSED,shortcut,840.0,640.0)
+   assert(files.take_open(host)==model && files.take_editor_view(host)=="scene","Files opens selected model")
+   files.enable_sidebar(host)
+   files.set_editor_buffers(host,buffers,0,root)
+   files.preview(host,model)
+   _=files.event(host,win,key.EVENT_KEY_PRESSED,shortcut,840.0,640.0)
+   assert(files.take_editor_buffer(host)==1 && files.take_editor_view(host)=="scene" && files.take_open(host)=="","Quick Look reuses model tab")
+}
+exercise()
+print("EDITOR-SCENE-WORKSPACE-OK")
+NY
+}

@@ -12,7 +12,7 @@ use core.os.subprocess (run_capture)
 use core.os (file_write, file_read, file_exists, file_remove, msleep, ticks)
 use core.os.fs as fs
 use core.str as str
-use core.os.ui.render.viewer.files.ops as ops
+use core.os.render.viewer.files.ops as ops
 fn wait_job(dict task) int {
    def deadline = ticks() + 5000000000
    while ops.poll(task) == 1 && ticks() < deadline { msleep(4) }

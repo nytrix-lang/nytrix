@@ -1,0 +1,164 @@
+shape engine_file_preview_routing {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "ENGINE-FILE-PREVIEW-ROUTING-OK"
+  timeout 180
+  source ny <<'NY'
+use core
+use core.os (temp_dir,file_write,file_remove)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.browser.picker as picker
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.engine.editor.files as file_panel
+use core.os.render.window.consts
+use core.os.render.window.platform.api (MOUSE_BUTTON_4,MOUSE_BUTTON_5)
+use core.str as str
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(800,600,"Asset browser"),"mock")
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(1.0)
+def root=path.join(temp_dir(),"ny-engine-preview-"+to_str(ticks()))
+def child=path.join(root,"child")
+def model_file=path.join(root,"mesh.GLB")
+def text_file=path.join(root,"readme.txt")
+assert(is_ok(fs.make_dir(root)) && is_ok(fs.make_dir(child)),"fixture folders")
+assert(is_ok(file_write(model_file,"glTF fixture")) && is_ok(file_write(text_file,"preview text")),"fixture files")
+
+fn frame(dict model) list {
+   gui.prepare_input(0,800.0,600.0)
+   gui.begin_frame(0,0,800.0,600.0)
+   gui.begin_window("files","",0.0,0.0,360.0,340.0,{"pinned":true,"titlebar":false,"movable":false,"resizable":false,"scrollable":false})
+   model["result"]=picker.draw(model,0)
+   gui.end_window()
+   gui.end_frame()
+   mut nodes=[]
+   for window in gui.accessibility_tree().get("children",[]) {
+      for node in window.get("children",[]) { nodes=nodes.append(node) }
+   }
+   nodes
+}
+
+fn node_named(list nodes,str name) dict {
+   for node in nodes { if node.get("name","")==name { return node } }
+   {}
+}
+
+fn mouse(dict model,dict node,int button,bool down) list {
+   assert(node.len>0,"visible row")
+   def r=node["bounds"]
+   def x=float(r[0])+float(r[2])*0.5
+   def y=float(r[1])+float(r[3])*0.5
+   _=gui.feed_event(down ? EVENT_MOUSE_BUTTON_PRESSED : EVENT_MOUSE_BUTTON_RELEASED,{"button":button,"x":x,"y":y})
+   frame(model)
+}
+
+fn query(dict model,str name) {
+   model["query"]=name
+   model["dirty"]=true
+   model["focus"]=true
+   _=frame(model)
+   gui.request_focus("files::file_filter")
+}
+
+def restricted=picker.create_project(root,"files",root)
+query(restricted,"readme.txt")
+assert(restricted["filtered"].len==1,"restricted picker still browses nonmodels")
+assert(picker.shortcut(restricted,KEY_ENTER,false,false),"restricted first Enter")
+_=frame(restricted)
+assert(picker.shortcut(restricted,KEY_ENTER,false,false),"restricted selected Enter")
+_=frame(restricted)
+assert(restricted["result"]=="" && picker.take_preview(restricted)=="","restricted dialog cannot load or preview a nonmodel")
+
+def assets=picker.create_project(root,"files",root,[],true)
+query(assets,"readme.txt")
+assert(picker.shortcut(assets,KEY_ENTER,false,false),"unique text Enter")
+_=frame(assets)
+assert(assets["result"]=="" && picker.take_preview(assets)==text_file,"text Enter previews without a scene load")
+assert(picker.take_preview(assets)=="","preview is consumed once")
+query(assets,"mesh.GLB")
+assert(picker.shortcut(assets,KEY_ENTER,false,false),"unique model Enter")
+_=frame(assets)
+assert(assets["result"]==model_file && picker.take_preview(assets)=="","model Enter loads its exact case-sensitive path")
+
+query(assets,"")
+mut nodes=frame(assets)
+def text_row=node_named(nodes,"readme.txt")
+nodes=mouse(assets,text_row,0,true)
+nodes=mouse(assets,text_row,0,false)
+assert(assets["result"]=="" && picker.take_preview(assets)=="","single click only selects")
+nodes=mouse(assets,text_row,0,true)
+nodes=mouse(assets,text_row,0,false)
+assert(assets["result"]=="" && picker.take_preview(assets)==text_file,"nonmodel double click previews")
+
+;; Right-clicking a model offers an independent Preview action; a text
+;; file never advertises Open model, even though its default action opens it.
+nodes=frame(assets)
+def mesh_row=node_named(nodes,"mesh.GLB")
+nodes=mouse(assets,mesh_row,1,true)
+nodes=mouse(assets,mesh_row,1,false)
+assert(node_named(nodes,"Open model").len>0,"model context has Open model")
+def preview=node_named(nodes,"Preview")
+assert(preview.len>0 && gui.accessibility_action(preview["id"],"activate"),"model context Preview")
+_=frame(assets)
+assert(assets["result"]=="" && picker.take_preview(assets)==model_file,"model preview does not load scene")
+nodes=frame(assets)
+nodes=mouse(assets,node_named(nodes,"readme.txt"),1,true)
+nodes=mouse(assets,node_named(nodes,"readme.txt"),1,false)
+assert(node_named(nodes,"Open model").len==0 && node_named(nodes,"Preview").len>0,"nonmodel context only previews")
+gui.close_all_popups()
+
+assert(finder.visit(assets,child) && picker.travel_history(assets,-1) && assets["dir"]==root,"Back reuses finder history")
+assert(picker.travel_history(assets,1) && assets["dir"]==child,"Forward reuses finder history")
+
+fn engine_frame(bool overlap=false) list {
+   gui.prepare_input(0,800.0,600.0)
+   gui.begin_frame(0,0,800.0,600.0)
+   gui.begin_window("asset_browser","",0.0,0.0,360.0,340.0,{"pinned":true,"titlebar":false,"movable":false,"resizable":false,"scrollable":false})
+   def file=file_panel.draw(0,"asset_browser")
+   gui.end_window()
+   if overlap {
+      gui.show_window("cover",true)
+      assert(gui.begin_window("cover","",0.0,0.0,300.0,300.0,{"pinned":true,"titlebar":false,"movable":false,"resizable":false}),"cover visible")
+      gui.text("Cover")
+      gui.end_window()
+      gui.focus_window("cover")
+   } else { gui.show_window("cover",false) }
+   gui.end_frame()
+   [file,file_panel.take_preview()]
+}
+gui.show_window("files",false)
+assert(file_panel.take_preview()=="","empty preview polling must not initialize the browser")
+file_panel.open(root,"asset_browser")
+assert(file_panel.visit_folder(child),"engine enters folder")
+_=engine_frame()
+assert(!file_panel.pointer_nav(MOUSE_BUTTON_4,700.0,500.0),"viewport pointer is not a browser action")
+assert(file_panel.pointer_nav(MOUSE_BUTTON_4,150.0,100.0),"Back side button in browser")
+file_panel.set_filter("readme.txt")
+file_panel.focus_filter()
+_=engine_frame()
+gui.request_focus("asset_browser::file_filter")
+assert(file_panel.shortcut(KEY_ENTER,false,false),"engine text activation")
+def routed=engine_frame()
+assert(routed[0]=="" && routed[1]==text_file,"actual engine wrapper routes preview separately")
+assert(file_panel.pointer_nav(MOUSE_BUTTON_5,150.0,100.0),"Forward side button in browser")
+_=engine_frame(true)
+assert(!file_panel.pointer_nav(MOUSE_BUTTON_4,150.0,100.0),"occluded browser cannot consume side button")
+file_panel.close()
+assert(!file_panel.pointer_nav(MOUSE_BUTTON_4,150.0,100.0),"closed browser cannot consume side button")
+
+_=file_remove(model_file)
+_=file_remove(text_file)
+_=fs.remove_dir(child)
+_=fs.remove_dir(root)
+gfx.close_window()
+print("ENGINE-FILE-PREVIEW-ROUTING-OK")
+NY
+}

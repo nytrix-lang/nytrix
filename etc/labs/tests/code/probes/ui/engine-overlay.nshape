@@ -1,0 +1,268 @@
+shape engine-overlay {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "sys", "render"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect_stdout "ENGINE-OVERLAY-OK"
+  source ny <<'NY'
+use core
+use core.math
+use core.os.render as gfx
+use core.os.render.viewer.geometry.matrix as rmat
+use core.os.render.viewer.scene.identity as scenes
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.state
+use core.os.render.viewer.engine.ui.overlay as overlay
+use core.os.render.viewer.engine.ui.gizmo as engine_gizmo
+use core.os.render.viewer.toolkit.gizmo as world_gizmo
+
+fn close(f64 a,f64 b) bool { abs(a-b)<0.001 }
+
+def viewport = [240.0,56.0,560.0,420.0]
+def face = rmat.mat4_look_at_xyz(0.0,0.0,5.0,0.0,0.0,0.0,0.0,1.0,0.0)
+def front = overlay.orientation_axes(face,viewport)
+assert(front.len==3,"three axes")
+assert(close(front[0][1],280.0) && close(front[0][2],436.0),"lower left inside docked viewport")
+assert(front[0][3]>front[0][1] && close(front[0][4],front[0][2]),"front view X points right")
+assert(front[1][4]<front[1][2] && close(front[1][3],front[1][1]),"front view Y points up")
+assert(close(front[2][3],front[2][1]) && close(front[2][4],front[2][2]) && front[2][5]>0.0,"camera-facing Z is foreshortened")
+
+def rear = rmat.mat4_look_at_xyz(0.0,0.0,-5.0,0.0,0.0,0.0,0.0,1.0,0.0)
+def back = overlay.orientation_axes(rear,viewport)
+assert(back[0][3]<back[0][1] && back[2][5]<0.0,"orbit reverses X and Z depth")
+def translated = rmat.mat4_look_at_xyz(8.0,4.0,10.0,8.0,4.0,0.0,0.0,1.0,0.0)
+def moved = overlay.orientation_axes(translated,viewport)
+for i in range(3) {
+   for j in range(1,8) { assert(close(front[i][j],moved[i][j]),"orientation ignores camera translation and distance") }
+}
+def diagonal = rmat.mat4_look_at_xyz(5.0,0.0,-5.0,0.0,0.0,0.0,0.0,1.0,0.0)
+def axes = overlay.orientation_axes(diagonal,viewport,1.5)
+assert(close(axes[0][3],axes[2][3]),"diagonal X and Z overlap in projection")
+def dx = float(axes[0][6])-float(axes[2][6])
+def dy = float(axes[0][7])-float(axes[2][7])
+assert(dx*dx+dy*dy>100.0,"overlapping projected axes retain distinct labels")
+for a in axes {
+   for p in [[a[3],a[4]],[a[6],a[7]]] {
+      assert(p[0]>viewport[0] && p[0]<viewport[0]+viewport[2] && p[1]>viewport[1] && p[1]<viewport[1]+viewport[3],"scaled endpoints and labels remain within viewport")
+   }
+}
+assert(overlay.orientation_axes(face,[0.0,0.0,40.0,400.0]).len==0,"small viewport has no marker")
+assert(overlay.orientation_axes([],viewport).len==0 && overlay.orientation_axes(face,viewport,0.0).len==0,"invalid geometry returns no marker")
+
+;; Every direction is reachable, including the opposite of the current
+;; axial camera view, where its natural projection is behind the near one.
+fn target(list targets,str name) list {
+   for a in targets { if a[0]==name { return a } }
+   []
+}
+mut list views=[face,rear,diagonal,
+   rmat.mat4_look_at_xyz(5.0,0.0,0.0,0.0,0.0,0.0,0.0,1.0,0.0),
+   rmat.mat4_look_at_xyz(-5.0,0.0,0.0,0.0,0.0,0.0,0.0,1.0,0.0),
+   rmat.mat4_look_at_xyz(0.0,5.0,0.0,0.0,0.0,0.0,0.0,1.0,0.0),
+   rmat.mat4_look_at_xyz(0.0,-5.0,0.0,0.0,0.0,0.0,0.0,1.0,0.0)]
+;; Exercise off-axis and rolled views too: collision handling must work
+;; even when the camera rolls an axis pair over the usual diagonal gap.
+for roll in [0.19,0.59,0.96,1.37] {
+   views=views.append(rmat.mat4_look_at_xyz(0.0,0.0,5.0,0.0,0.0,0.0,sin(float(roll)),cos(float(roll)),0.0))
+   views=views.append(rmat.mat4_look_at_xyz(4.0,2.0,5.0,0.0,0.0,0.0,sin(float(roll)),cos(float(roll)),0.0))
+}
+def directions=["front","back","left","right","top","bottom"]
+for v in views {
+   for scale in [0.75,1.0,1.5] {
+      def targets=overlay.orientation_targets(v,viewport,float(scale))
+      assert(targets.len==6,"six targets")
+      for name in directions {
+         def a=target(targets,to_str(name))
+         assert(a.len==9,"direction exists")
+         def x=float(a[5]),y=float(a[6]),r=float(a[8])
+         assert(close(float(a[3]),viewport[0]+viewport[2]-45.0*float(scale)) && close(float(a[4]),viewport[1]+45.0*float(scale)),"marker is inset from the top right")
+         assert(overlay.orientation_pick(v,viewport,float(scale),x,y)==name,"every endpoint center can be picked: "+to_str(name))
+         assert(x-r>viewport[0] && x+r<viewport[0]+viewport[2] && y-r>viewport[1] && y+r<viewport[1]+viewport[3],"entire target fits the viewport")
+         for b in targets {
+            if a[0]!=b[0] {
+               def ox=x-float(b[5]),oy=y-float(b[6])
+               def diameter=r+float(b[8])
+               assert(ox*ox+oy*oy>=diameter*diameter,"signed buttons remain visibly separate")
+            }
+         }
+         assert(overlay.orientation_pick(v,viewport,float(scale),x+r*0.8,y,true,true)==name,"axis button wins over orbit region")
+      }
+      for i in range(1,6) { assert(float(targets[i-1][7])<=float(targets[i][7]),"paint order is farthest first") }
+   }
+}
+def face_targets=overlay.orientation_targets(face,viewport)
+def face_near=target(face_targets,"front")
+assert(close(face_near[5],face_near[3]) && close(face_near[6],face_near[4]),"front retains true center")
+assert(overlay.orientation_pick(face,viewport,1.0,face_near[3],face_near[4])=="front","near target wins cardinal overlap")
+def rear_near=target(overlay.orientation_targets(rear,viewport),"back")
+assert(overlay.orientation_pick(rear,viewport,1.0,rear_near[3],rear_near[4])=="back","reverse view changes center target")
+def right=target(face_targets,"right")
+def left=target(face_targets,"left")
+def up=target(face_targets,"top")
+def down=target(face_targets,"bottom")
+assert(right[5]>right[3] && left[5]<left[3] && up[6]<up[4] && down[6]>down[4],"axis names map to world directions")
+def translated_targets=overlay.orientation_targets(translated,viewport)
+for i in range(6) {
+   assert(face_targets[i][0]==translated_targets[i][0],"translated order unchanged")
+   assert(int(face_targets[i][1])==int(translated_targets[i][1]),"translated axis unchanged")
+   for j in range(2,9) { assert(close(float(face_targets[i][j]),float(translated_targets[i][j])),"translated navigation geometry unchanged") }
+}
+assert(overlay.orientation_pick(face,viewport,1.0,500.0,100.0)=="","miss is empty")
+assert(overlay.orientation_targets(face,[0.0,0.0,40.0,400.0]).len==0,"tiny navigation widget hidden")
+assert(overlay.orientation_pick(face,[0.0,0.0,40.0,400.0],1.0,20.0,380.0)=="","tiny widget has no targets")
+def cx=float(face_near[3]),cy=float(face_near[4])
+assert(overlay.orientation_pick(face,viewport,1.0,cx,cy+53.0)=="","projection is not clickable by default")
+assert(overlay.orientation_pick(face,viewport,1.0,cx,cy+53.0,true)=="projection","projection chip center is clickable when enabled")
+assert(overlay.orientation_pick(face,viewport,1.0,cx+28.0,cy+45.0,true)=="","rounded chip corner is outside the visible button")
+assert(overlay.orientation_pick(face,viewport,1.0,cx-40.0,cy)=="","orbit is not clickable by default")
+assert(overlay.orientation_pick(face,viewport,1.0,cx-41.0,cy,false,true)=="orbit","free space inside backing circle orbits")
+assert(overlay.orientation_pick(face,viewport,1.0,cx-44.0,cy,true,true)=="","space outside the circle stays available for viewport selection")
+def compact=[100.0,20.0,100.0,100.0]
+assert(overlay.orientation_targets(face,compact).len==6,"six targets still fit a short viewport")
+assert(overlay.orientation_pick(face,compact,1.0,155.0,118.0,true,true)=="","short viewport suppresses projection chip")
+assert(overlay.orientation_targets(face,[100.0,20.0,89.0,160.0]).len==0,"undersized viewport suppresses marker")
+
+;; Visibility controls must match world picking without disabling drag math.
+scenes.bind({"min":[-1.0,-1.0,-1.0],"max":[1.0,1.0,1.0]})
+show_scene=true
+_gui_visible=true
+_gui_show_editor=true
+_gui_probe_mode=0
+_scene_selected=true
+_scene_selection_rect=false
+_viewport_helpers=true
+_viewport_transform=true
+_viewport_bounds=false
+_win_w=1280.0
+_win_h=720.0
+_cam_px=4.0
+_cam_py=3.0
+_cam_pz=5.0
+_gizmo_mode=0
+M_VP=rmat.mat4_mul(rmat.mat4_perspective(1.0,1280.0/720.0,0.1,100.0),rmat.mat4_look_at_xyz(4.0,3.0,5.0,0.0,0.0,0.0,0.0,1.0,0.0))
+def bounds=[-1.0,-1.0,-1.0,1.0,1.0,1.0]
+def metrics=world_gizmo.metrics_screen(bounds,0,M_VP,_win_w,_win_h)
+def axis_len=float(metrics.get(4))
+def pt=world_gizmo.project_point(M_VP,_win_w,_win_h,axis_len*0.9,0.0,0.0)
+def hit=engine_gizmo._scene_world_gizmo_pick(pt[0],pt[1])
+assert(hit.get("hit",false) && hit.get("axis",0)==1,"hiding selection bounds leaves X handle pickable")
+def before=engine_gizmo._scene_world_gizmo_axis_drag_coord(1,pt[0],pt[1],bounds)
+assert(before.get("ok",false),"ray coordinate available")
+_viewport_transform=false
+assert(!engine_gizmo._scene_world_gizmo_pick(pt[0],pt[1]).get("hit",true),"hidden transform cannot be picked")
+_viewport_transform=true
+_viewport_helpers=false
+assert(!engine_gizmo._scene_world_gizmo_pick(pt[0],pt[1]).get("hit",true),"master visibility also disables handle picking")
+def after=engine_gizmo._scene_world_gizmo_axis_drag_coord(1,pt[0],pt[1],bounds)
+assert(after.get("ok",false) && close(before.get("coord"),after.get("coord")),"keyboard and captured drag coordinates survive visibility changes")
+_selection_overlay_dump_mode=1
+assert(!engine_gizmo._scene_world_gizmo_pick(pt[0],pt[1]).get("hit",true),"legacy dump retains legacy selection rect gate")
+_scene_selection_rect=true
+assert(engine_gizmo._scene_world_gizmo_pick(pt[0],pt[1]).get("hit",false),"legacy dump keeps transform pick parity")
+_selection_overlay_dump_mode=0
+_gui_show_editor=false
+_scene_selection_rect=false
+assert(!engine_gizmo._scene_world_gizmo_pick(pt[0],pt[1]).get("hit",true),"non-editor keeps legacy selection gate")
+_scene_selection_rect=true
+assert(engine_gizmo._scene_world_gizmo_pick(pt[0],pt[1]).get("hit",false),"non-editor pick remains unchanged")
+
+;; Exercise the actual CPU framebuffer, including every colored target,
+;; depth styling, the projection chip and hover response.
+def list render_rect=[100.0,20.0,200.0,140.0]
+fn axis_pixels(ptr pixels,list a) int {
+   def x=int(a[5]),y=int(a[6]),axis=int(a[1])
+   mut int count=0
+   for row in range(y-6,y+7) {
+      for col in range(x-6,x+7) {
+         def i=(320*row+col)*4
+         def r=load8(pixels,i),g=load8(pixels,i+1),b=load8(pixels,i+2)
+         if (axis==0 && r>g+25 && r>b+25) || (axis==1 && g>r+25 && g>b+25) || (axis==2 && b>r+25 && b>g+25) { count+=1 }
+      }
+   }
+   count
+}
+
+@effects(all)
+fn render_pixels(list view,int font,str hover,str projection,bool orbit) ptr {
+   gui.prepare_input(0,320.0,180.0)
+   assert(gfx.begin_frame_clear([0.0,0.0,0.0,1.0]),"begin orientation frame")
+   overlay.prepare_pass(320.0,180.0,rmat.mat4_identity())
+   gui.begin_frame(0,font,320.0,180.0)
+   assert(overlay.draw_orientation(view,render_rect,font,1.0,hover,projection,orbit),"draw orientation")
+   gui.end_frame()
+   assert(gfx.end_frame(),"present orientation frame")
+   assert(!gui.hit_test(255.0,65.0),"orientation leaves pointer ownership to runtime")
+   def fb=gfx.read_framebuffer()
+   def ptr pixels=__ffi_untag_ptr(fb.get("data",0))
+   assert(pixels!=0,"read actual mock framebuffer")
+   pixels
+}
+
+fn changed_pixels(ptr first,ptr next,int x0,int y0,int x1,int y1) int {
+   mut int count=0
+   for y in range(y0,y1) {
+      for x in range(x0,x1) {
+         def off=(320*y+x)*4
+         if load32(first,off)!=load32(next,off) { count+=1 }
+      }
+   }
+   count
+}
+
+fn dark_pixels(ptr pixels,int x0,int y0,int x1,int y1) int {
+   mut int count=0
+   for y in range(y0,y1) {
+      for x in range(x0,x1) {
+         def off=(320*y+x)*4
+         if load8(pixels,off)<80 && load8(pixels,off+1)<80 && load8(pixels,off+2)<80 { count+=1 }
+      }
+   }
+   count
+}
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(320,180,"Orientation"),"mock framebuffer")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+assert(gui.set_theme("Graphite Studio"),"deterministic dark palette")
+def font=gfx.font_at_size(0,12)
+assert(font>0,"orientation font")
+def oblique=rmat.mat4_look_at_xyz(5.0,3.0,4.0,0.0,0.0,0.0,0.0,1.0,0.0)
+def render_targets=overlay.orientation_targets(oblique,render_rect)
+def ptr pixels=render_pixels(oblique,font,"","",false)
+for a in render_targets {
+   def count=axis_pixels(pixels,a)
+   assert(count>8,"axis-colored pixels at "+to_str(a[0])+": "+to_str(count))
+}
+def near=target(render_targets,"right"),far=target(render_targets,"left")
+assert(axis_pixels(pixels,near)>axis_pixels(pixels,far)+20,"front fill has more colored area than the hollow back")
+def hx=int(near[5]),hy=int(near[6])
+assert(dark_pixels(pixels,hx-5,hy-5,hx+6,hy+6)>5,"filled target has a contrasting dark signed label")
+mut int outside=0
+for y in range(180) {
+   for x in range(320) {
+      if x<210 || x>=300 || y<20 || y>=110 {
+         def i=(320*y+x)*4
+         if load8(pixels,i)+load8(pixels,i+1)+load8(pixels,i+2)>0 { outside+=1 }
+      }
+   }
+}
+assert(outside==0,"gizmo occupies only the top-right footprint")
+def ptr hovered=render_pixels(oblique,font,"right","",false)
+assert(changed_pixels(pixels,hovered,hx-10,hy-10,hx+11,hy+11)>12,"hover changes actual target pixels")
+free(hovered)
+def ptr projected=render_pixels(oblique,font,"projection","perspective",true)
+assert(changed_pixels(pixels,projected,227,110,284,128)>100,"enabled projection chip paints its hit rectangle")
+assert(dark_pixels(projected,234,114,276,123)>100,"hovered projection chip keeps dark background behind its bright label")
+def ptr ortho=render_pixels(oblique,font,"projection","orthographic",true)
+assert(changed_pixels(projected,ortho,227,110,284,128)>12,"projection mode changes the chip label")
+assert(changed_pixels(pixels,projected,210,20,300,110)>12,"enabling orbit paints a visible boundary")
+free(ortho)
+free(projected)
+free(pixels)
+gfx.shutdown()
+print("ENGINE-OVERLAY-OK")
+NY
+}

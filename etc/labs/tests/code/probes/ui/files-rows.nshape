@@ -8,7 +8,7 @@ shape files_rows {
   expect_message "FILES-ROWS-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.files.panes as panes
+use core.os.render.viewer.files.browser.panes as panes
 mut items = []
 while items.len < 10003 { items = items.append(items.len) }
 for columns in [1, 3, 5] {

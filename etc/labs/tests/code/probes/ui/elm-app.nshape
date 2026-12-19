@@ -8,9 +8,9 @@ shape elm_app {
   expect_stdout "ELM-APP-OK"
   source ny <<'SOURCE'
 use core
-use core.os.ui.elm as elm
-use core.os.ui.window.event as ev
-use core.os.ui.window.consts as win
+use core.os.render.viewer.host.elm as elm
+use core.os.render.window.event as ev
+use core.os.render.window.consts as win
 
 fn _secondary_resize(any event) any {
    if event.get("window_id") != 2 || event.get("kind") != win.EVENT_WINDOW_RESIZED { return nil }

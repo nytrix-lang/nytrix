@@ -13,9 +13,9 @@ shape gui-toolkit-docking {
 ;; floating window into a drop zone, pulling a tab back out, hit-test order
 ;; between floating and docked windows, and layout save / load.
 use core
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
-use core.os.ui.window.consts
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.window.consts
 
 def W = 800.0
 def H = 600.0

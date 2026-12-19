@@ -11,10 +11,10 @@ use core.os (file_exists, file_read, file_remove, pid, temp_dir)
 use core.os.subprocess (run_capture)
 use core.str as str
 
-def compiler = env("NYTRIX_NY_FULL_BIN")
-def cmake = env("NYTRIX_CMAKE_COMMAND")
-def root = env("NYTRIX_ROOT")
-def project = root + "/etc/labs/brainfuck.ny"
+def str compiler = to_str(env("NYTRIX_NY_FULL_BIN"))
+def str cmake = to_str(env("NYTRIX_CMAKE_COMMAND"))
+def str root = to_str(env("NYTRIX_ROOT"))
+def project = root + "/etc/labs/demos/brainfuck.ny"
 def working_dir = temp_dir() + "/ny-brainfuck-cli-" + to_str(pid())
 def setup = run_capture([cmake, "-E", "make_directory", working_dir],
                         [], nil, false)
@@ -69,6 +69,18 @@ def bad_program = run_capture(
     [], nil, false)
 assert(int(bad_program.get("code", 127)) == 2,
        "unmatched closing bracket is a concise usage error")
+
+def nested = run_capture(
+    [compiler, project, "-c", "++[>++++[>++++++++<-]<-]>>+."], [], nil, false)
+assert(int(nested.get("code", 127)) == 0 && str(nested.get("stdout", "")) == "A",
+       "nested loops use a stack of native branch labels")
+def input_eof = run_capture([compiler, project, "-c", ",.,."], [], "A", false)
+assert(int(input_eof.get("code", 127)) == 0 && str(input_eof.get("stdout", "")) == "AA",
+       "EOF leaves the current eight-bit cell unchanged")
+def bounds = run_capture([compiler, project, "-c", "<"], [], nil, false)
+assert(int(bounds.get("code", 127)) == 1 &&
+       str(bounds.get("stdout", "")).contains("Brainfuck runtime error"),
+       "generated tape bounds check reports a runtime failure")
 
 def assembly_path =
     temp_dir() + "/ny-brainfuck-" + to_str(pid()) + ".s"

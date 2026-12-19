@@ -11,7 +11,7 @@ shape font_native_shaping {
 use core
 use core.os (file_exists)
 use core.os.ui.font.shape as shaper
-use core.os.ui.render as gfx
+use core.os.render as gfx
 use core.os.ui.font.truetype as ttf
 
 assert(shaper.available(), "native shaper is always available")

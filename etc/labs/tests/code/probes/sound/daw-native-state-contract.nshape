@@ -1,0 +1,49 @@
+shape daw_native_state_contract {
+  family "sound"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "DAW-NATIVE-STATE-CONTRACT-OK"
+  source ny <<'SRC'
+use core
+use core.os.sound.daw.plugin.insert as insert
+use core.os.sound.daw.plugin.chain as chain
+use core.os.sound.daw.plugin.config as config
+use core.os.sound.daw.device as device
+use core.os.sound.daw.timeline as tl
+
+;; No driver or plug-in is opened by this contract. Every missing-slot API
+;; must be inert, including platforms with a different tagged pointer ABI.
+def dict missing={}
+assert(!insert.parameter(missing,91,0.5),"no parameter on absent insert")
+assert(!insert.parameter_pending(missing),"no pending parameter on absent insert")
+assert(!insert.save_state(missing,"unused.nyvst3state"),"no state on absent insert")
+assert(insert.parameters(missing).len==0 && insert.event(missing).len==0,"no metadata on absent insert")
+assert(!insert.prepare_parameter(missing,0,91,0.5),"no automation on absent insert")
+assert(!insert.send_ump(missing,[0x20903c7f]),"no UMP on absent insert")
+insert.reset_ump(missing)
+insert.service(missing)
+insert.close(missing)
+assert(chain.slot(missing,0).len==0 && chain.slot({"handles":[]},-1).len==0 &&
+   chain.slot({"handles":[]},3).len==0 && chain.status(missing)==0,"missing rack slots")
+assert(!device.healthy(missing) && device.insert_status(missing)==0 &&
+   device.insert_latency(missing)==0,"missing device status")
+assert(device.insert_instance(missing,0)==0 && device.insert_parameters(missing,0).len==0 &&
+   device.insert_event(missing).len==0,"missing device metadata")
+assert(!device.save_insert(missing,"unused.nyvst3state") && !device.parameter(missing,91,0.5),"missing device state and edit")
+assert(!device.send_ump(missing,[0x20903c7f]),"missing MIDI route")
+device.reset_ump(missing)
+device.service(missing)
+device.close(missing)
+def dict settings={"file":"Fixture.vst3","id":"2A112233445566778899AABBCCDDEEFF","state":"Fixture.nyvst3state","track":-1}
+assert(config.valid([settings]),"stateful VST3 rack")
+def doc=tl.project(false)
+doc["master_insert"]=settings
+def str encoded=tl.encode(doc)
+assert(encoded.len>0 && tl.decode(encoded).get("master_insert",{}).get("state","")=="Fixture.nyvst3state","stateful VST3 project")
+settings["track"]=1
+assert(!config.valid([settings]) && tl.encode(doc)=="","VST3 instrument remains unsupported")
+print("DAW-NATIVE-STATE-CONTRACT-OK")
+SRC
+}

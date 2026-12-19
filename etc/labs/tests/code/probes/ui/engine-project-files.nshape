@@ -1,0 +1,429 @@
+shape engine_project_files {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "ENGINE-PROJECT-FILES-OK"
+  timeout 180
+  source ny <<'NY'
+use core
+use core.os (temp_dir,file_write,file_remove)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.browser.picker as picker
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.window.consts
+use core.str as str
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1200,1200,"Project browser"),"mock")
+gui.set_headless_input(true)
+gui.set_dense(true)
+;; Place the browser at the bottom of a larger canvas like the editor dock.
+fn frame(dict model,f64 width,f64 zoom,f64 height=290.0) list {
+   def w=width*zoom
+   def h=height*zoom
+   def top=120.0*zoom
+   def screen_w=w+240.0*zoom
+   def screen_h=h+top
+   gui.set_scale(zoom)
+   gui.prepare_input(0,screen_w,screen_h)
+   gui.begin_frame(0,0,screen_w,screen_h)
+   gui.begin_window("files","",0.0,top,w,h,{"pinned":true,"titlebar":false,"movable":false,"resizable":false,"scrollable":false})
+   def chosen=picker.draw(model,0)
+   model["testChosen"]=chosen
+   gui.end_window()
+   gui.end_frame()
+   def semantic=gui.accessibility_tree()
+   mut list nodes=[]
+   for window in semantic.get("children",[]) {
+      for item in window.get("children",[]) { nodes=nodes.append(item) }
+   }
+   for item in semantic.get("orphans",[]) { nodes=nodes.append(item) }
+   nodes
+}
+fn node(list nodes,str id) dict {
+   for item in nodes { if item.get("id","")==id { return item } }
+   {}
+}
+fn first(list nodes,str prefix) dict {
+   for item in nodes { if str.startswith(item.get("id",""),prefix) { return item } }
+   {}
+}
+fn suffix(list nodes,str id) dict {
+   for item in nodes { if str.endswith(item.get("id",""),"::"+id) { return item } }
+   {}
+}
+fn activate(list nodes,str id) {
+   def item=suffix(nodes,id)
+   assert(item.len>0,"visible action "+id)
+   assert(gui.accessibility_action(item.get("id"),"activate"),"activate "+id)
+}
+fn pointer(dict model,dict widget,bool down,f64 width=280.0,f64 zoom=0.85) {
+   assert(widget.len>0,"visible pointer target")
+   def r=widget["bounds"]
+   def f64 x=float(r[0])+float(r[2])*0.5
+   def f64 y=float(r[1])+float(r[3])*0.5
+   _=gui.feed_event(down ? EVENT_MOUSE_BUTTON_PRESSED : EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":x,"y":y})
+   _=frame(model,width,zoom,240.0)
+}
+fn click(dict model,dict widget) {
+   pointer(model,widget,true)
+   pointer(model,widget,false)
+}
+fn menu(dict model,f64 width=280.0,f64 height=240.0) list {
+   ;; Accessibility tests move the physical pointer outside the menus so
+   ;; hover-open submenus cannot compete with semantic activation.
+   _=gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":width+200.0,"y":30.0})
+   def nodes=frame(model,width,1.0,height)
+   activate(nodes,"file_menu")
+   _=frame(model,width,1.0,height)
+   frame(model,width,1.0,height)
+}
+fn submenu(dict model,str id,f64 width=280.0,f64 height=240.0) list {
+   def nodes=menu(model,width,height)
+   activate(nodes,id+"#menu")
+   _=frame(model,width,1.0,height)
+   frame(model,width,1.0,height)
+}
+fn bounded(dict item,f64 w,f64 h,f64 z) {
+   assert(item.len>0,"control visible")
+   def r=item["bounds"]
+   assert(float(r[0])>=0.0 && float(r[0])+float(r[2])<=w*z+1.0,"horizontal control bounds "+item.get("id"))
+   assert(float(r[1])>=120.0*z-1.0 && float(r[1])+float(r[3])<=(120.0+h)*z+1.0,"vertical control bounds "+item.get("id"))
+}
+;; A private directory tree gives stable navigation and scrolling coverage
+;; independent of which public models are currently bundled.
+def nav_root=path.join(temp_dir(),"ny-project-navigation-"+to_str(ticks()))
+def nav_models=path.join(nav_root,"models")
+def nav_tests=path.join(nav_models,"test")
+def nav_images=path.join(nav_root,"images")
+assert(is_ok(fs.make_dir(nav_root)) && is_ok(fs.make_dir(nav_models)) &&
+   is_ok(fs.make_dir(nav_tests)) && is_ok(fs.make_dir(nav_images)),"navigation fixture folders")
+mut list nav_files=[path.join(nav_tests,"Avocado.glb")]
+for i in range(16) { nav_files=nav_files.append(path.join(nav_tests,"Fixture_"+to_str(i)+".glb")) }
+for file in nav_files { assert(is_ok(file_write(file,"fixture")),"navigation fixture file") }
+def model=picker.create_project(nav_tests,"files",nav_root,[nav_models,"etc/labs"])
+def root=model.get("projectRoot")
+assert(model.get("places").len==2,"nested roots deduplicated; external root retained")
+for zoom in [0.75,0.85,1.0,1.5,2.0] {
+   for dims in [[260.0,240.0],[280.0,290.0],[320.0,350.0],[360.0,500.0]] {
+      def w=float(dims[0])
+      def h=float(dims[1])
+      def nodes=frame(model,w,zoom,h)
+      def branch=first(nodes,"files::file_branch_")
+      def entry=first(nodes,"files::file_row_")
+      assert(branch.len>0 && entry.len>0,"both panes visible")
+      def a=branch["bounds"]
+      def b=entry["bounds"]
+      assert(float(a[0])+float(a[2])<=float(b[0])+1.0,"non-overlapping panes")
+      def back=node(nodes,"files::file_back")
+      def toolbar_y=float(back["bounds"][1])
+      for id in ["file_back","file_forward","file_up","file_reload","file_menu"] {
+         def control=node(nodes,"files::"+id)
+         bounded(control,w,h,zoom)
+         assert(abs(float(control["bounds"][1])-toolbar_y)<=1.0,"single toolbar row")
+         assert(float(control["bounds"][2])<=21.0*zoom+1.0 && float(control["bounds"][3])<=21.0*zoom+1.0,"compact icon toolbar")
+      }
+      def more=node(nodes,"files::file_menu")
+      assert(float(more["bounds"][0])+float(more["bounds"][2])>=w*zoom-9.0*zoom-1.0,"More at the right edge")
+      def address=node(nodes,"files::file_address")
+      def crumb=node(nodes,"files::file_crumb_0")
+      def search=node(nodes,"files::file_filter")
+      def heading=node(nodes,"files::file_name_header")
+      bounded(address,w,h,zoom)
+      bounded(crumb,w,h,zoom)
+      assert(crumb.get("name")==model.get("dir"),"current directory crumb remains visible")
+      bounded(search,w,h,zoom)
+      bounded(heading,w,h,zoom)
+      assert(abs(float(heading["bounds"][1])-float(search["bounds"][1]))<=1.0,"search and Name on one header row")
+      assert(float(search["bounds"][0])+float(search["bounds"][2])<=float(heading["bounds"][0])+1.0,"separate header columns")
+      assert(float(search["bounds"][2])<w*zoom*0.5,"search occupies only tree column")
+      assert(float(search["bounds"][1])<toolbar_y+64.0*zoom,"three compact control rows")
+      assert(float(b[3])<=19.0*zoom+1.0 && float(a[3])<=19.0*zoom+1.0,"dense file and tree rows")
+      assert(int(model.get("pageRows",0))>=7,"more visible rows in compact dock")
+      assert(float(b[2])>=float(a[2])+15.0*zoom,"file name column gets more space")
+      assert(model["filtered"].len>10,"installed models")
+      assert(node(nodes,"files::file_open").len==0 && node(nodes,"files::file_project").len==0,"secondary actions only in menu")
+      print("DOCK",w,h,zoom,"rows",model.get("pageRows"))
+   }
+}
+;; Narrower than the split threshold: list and folder tree are alternate
+;; views, never two vertically stacked tiny scroll areas.
+def narrow=frame(model,200.0,1.0,240.0)
+assert(first(narrow,"files::file_row_").len>0 && first(narrow,"files::file_branch_").len==0,"narrow list view")
+activate(submenu(model,"file_view",200.0),"file_tree")
+_=frame(model,200.0,1.0,240.0)
+def tree_only=frame(model,200.0,1.0,240.0)
+assert(model.get("treeOnly") && first(tree_only,"files::file_branch_").len>0 && first(tree_only,"files::file_row_").len==0,"narrow folder view")
+activate(tree_only,"file_branch_"+path.join(root,"models"))
+_=frame(model,200.0,1.0,240.0)
+assert(!model.get("treeOnly") && model["dir"]==path.join(root,"models"),"folder selection returns to list")
+assert(finder.visit(model,path.join(root,"models/test")),"return to models")
+activate(menu(model),"file_project")
+_=frame(model,280.0,1.0,240.0)
+assert(model["dir"]==root,"project root visited through menu")
+assert(model["filtered"].len>1,"all asset folders")
+assert(picker.shortcut(model,KEY_LEFT,false,true),"back")
+assert(path.basename(model["dir"])=="test","navigation retains history")
+_=frame(model,280.0,1.0,240.0)
+assert(picker.shortcut(model,KEY_RIGHT,false,true) && model["dir"]==root,"forward")
+assert(finder.visit(model,path.join(root,"models/test")),"return to test assets")
+_=frame(model,280.0,1.0,240.0)
+assert(picker.shortcut(model,KEY_L,true,false),"address shortcut")
+_=frame(model,280.0,1.0,240.0)
+assert(model.get("addressEdit") && gui.focused_id()=="files::file_address","address focus")
+assert(gui.accessibility_action("files::file_cancel_address","activate"),"cancel location")
+_=frame(model,280.0,1.0,240.0)
+assert(!model.get("addressEdit"),"address closed")
+assert(picker.shortcut(model,KEY_L,true,false),"address open again")
+_=frame(model,280.0,1.0,240.0)
+assert(picker.shortcut(model,KEY_ESCAPE,false,false) && !model.get("addressEdit"),"Escape closes location")
+_=frame(model,280.0,1.0,240.0)
+assert(picker.shortcut(model,KEY_L,true,false),"address navigation")
+_=frame(model,280.0,1.0,240.0)
+assert(gui.accessibility_action("files::file_address","set_value",model["places"][1]),"enter external address")
+_=frame(model,280.0,1.0,240.0)
+assert(gui.accessibility_action("files::file_go","activate"),"go to typed address")
+_=frame(model,280.0,1.0,240.0)
+assert(!model.get("addressEdit") && model["dir"]==model["places"][1],"typed address visits external root")
+assert(gui.accessibility_action("files::file_back","activate"),"toolbar back")
+_=frame(model,280.0,1.0,240.0)
+assert(model["dir"]==path.join(root,"models/test"),"toolbar history")
+assert(gui.accessibility_action("files::file_forward","activate"),"toolbar forward")
+_=frame(model,280.0,1.0,240.0)
+assert(model["dir"]==model["places"][1],"toolbar forward visits root")
+assert(gui.accessibility_action("files::file_back","activate"),"toolbar back to models")
+_=frame(model,280.0,1.0,240.0)
+assert(gui.accessibility_action("files::file_up","activate"),"toolbar parent")
+_=frame(model,280.0,1.0,240.0)
+assert(model["dir"]==path.join(root,"models"),"toolbar parent visits folder")
+assert(finder.visit(model,path.join(root,"models/test")),"return to test assets")
+_=frame(model,280.0,1.0,240.0)
+def history_len=model["history"].len
+assert(gui.accessibility_action("files::file_reload","activate"),"toolbar refresh")
+_=frame(model,280.0,1.0,240.0)
+assert(model["history"].len==history_len && model["filtered"].len>10,"refresh without new history")
+assert(gui.accessibility_action("files::file_filter","set_value","Avocado"),"search accessibility edit")
+_=frame(model,280.0,1.0,240.0)
+assert(model["filtered"].len>0 && model["query"]=="Avocado","filter")
+gui.request_focus("files::file_filter")
+assert(picker.shortcut(model,KEY_ENTER,false,false),"open matching model")
+_=frame(model,280.0,1.0,240.0)
+assert(model.get("testChosen").len>0 && path.extname(model.get("testChosen"))==".glb","exact file selected")
+model["query"]=""
+model["dirty"]=true
+_=frame(model,280.0,1.0,240.0)
+def models_dir=path.join(root,"models")
+assert(gui.accessibility_action("files::file_branch_"+models_dir,"activate"),"folder tree row")
+_=frame(model,280.0,1.0,240.0)
+assert(model["dir"]==models_dir,"tree navigation updates the same file model")
+assert(finder.visit(model,path.join(models_dir,"test")),"revisit")
+_=frame(model,280.0,1.0,240.0)
+assert(gui.accessibility_action("files::file_crumb_1","activate"),"parent breadcrumb")
+_=frame(model,280.0,1.0,240.0)
+assert(model["dir"]==models_dir,"breadcrumb navigation")
+assert(finder.visit(model,path.join(models_dir,"test")),"return for sorting")
+_=frame(model,280.0,1.0,240.0)
+def old_first=model["filtered"][0][1]
+activate(submenu(model,"file_view"),"file_sort")
+_=frame(model,280.0,1.0,240.0)
+assert(model["descending"] && model["filtered"][0][1]!=old_first,"real descending order")
+assert(gui.accessibility_action("files::file_name_header","activate"),"Name header sorts")
+_=frame(model,280.0,1.0,240.0)
+assert(!model["descending"] && model["filtered"][0][1]==old_first,"header restores ascending order")
+activate(submenu(model,"file_roots"),"file_root_1")
+_=frame(model,280.0,1.0,240.0)
+assert(model.get("tree").get("root")==model["places"][1] && model["dir"]==model["places"][1],"configured roots remain navigable via menu")
+activate(submenu(model,"file_view"),"file_tree")
+_=frame(model,280.0,1.0,240.0)
+assert(!model.get("showTree") && first(frame(model,280.0,1.0,240.0),"files::file_branch_").len==0,"tree hidden through menu")
+activate(submenu(model,"file_view"),"file_tree")
+_=frame(model,280.0,1.0,240.0)
+assert(model.get("showTree"),"tree restored")
+;; Real rename/create/open against a temporary private tree; no repo assets
+;; are modified by this test.
+def sandbox=path.join(temp_dir(),"ny-project-picker-"+to_str(ticks()))
+assert(is_ok(fs.make_dir(sandbox)),"temporary fixture")
+def child=path.join(sandbox,"made")
+def original=path.join(sandbox,"original.glb")
+def renamed=path.join(sandbox,"renamed.glb")
+def note=path.join(sandbox,"readme.txt")
+def dot=path.join(sandbox,".hidden.txt")
+assert(is_ok(file_write(original,"fixture")) && is_ok(file_write(note,"note")) && is_ok(file_write(dot,"hidden")),"fixture files")
+def local=picker.create_project(sandbox,"files",sandbox)
+activate(menu(local),"file_mkdir")
+def edit=frame(local,260.0,1.0,240.0)
+assert(local.get("editing")=="folder" && gui.focused_id()=="files::file_name","new folder edit focus")
+for id in ["file_name","file_apply","file_cancel"] { bounded(node(edit,"files::"+id),260.0,240.0,1.0) }
+assert(gui.accessibility_action("files::file_name","set_value","made"),"new folder name")
+_=frame(local,260.0,1.0,240.0)
+assert(gui.accessibility_action("files::file_apply","activate"),"create folder")
+_=frame(local,260.0,1.0,240.0)
+assert(fs.is_dir(child) && local.get("editing")=="","real folder created")
+activate(submenu(local,"file_view"),"file_hidden")
+_=frame(local,280.0,1.0,240.0)
+assert(local.get("hidden") && local.get("filtered").len==4,"show hidden files")
+activate(submenu(local,"file_view"),"file_kind")
+_=frame(local,280.0,1.0,240.0)
+assert(local.get("models") && local.get("filtered").len==2,"models-only retains folders")
+assert(finder.select_row(local,1) && finder.selected(local)[1]==original,"select actual model")
+activate(menu(local),"file_rename")
+_=frame(local,260.0,1.0,240.0)
+assert(local.get("editing")=="rename" && local.get("name")=="original.glb","rename selected model")
+assert(gui.accessibility_action("files::file_name","set_value","renamed.glb"),"rename value")
+_=frame(local,260.0,1.0,240.0)
+assert(gui.accessibility_action("files::file_apply","activate"),"rename apply")
+_=frame(local,260.0,1.0,240.0)
+assert(fs.is_file(renamed) && !fs.is_file(original),"real rename")
+_=frame(local,260.0,1.0,240.0)
+assert(finder.select_row(local,1) && finder.selected(local)[1]==renamed,"select renamed model")
+activate(menu(local),"file_copy")
+_=frame(local,280.0,1.0,240.0)
+assert(local.get("message")=="Path copied","copy path dispatch")
+activate(menu(local),"file_open")
+_=frame(local,280.0,1.0,240.0)
+assert(local.get("testChosen")==renamed,"menu opens exact renamed model")
+;; A small deterministic directory exercises real pointer gestures and
+;; identity across filter/sort/refresh. Repeated accessibility activations
+;; are selections, never an implicit double click.
+def gestures=path.join(sandbox,"gestures")
+assert(is_ok(fs.make_dir(gestures)),"gesture fixture folder")
+def alpha=path.join(gestures,"Alpha_model_with_a_long_complete_filename.glb")
+def alpine=path.join(gestures,"Alpine.glb")
+def zeta=path.join(gestures,"Zeta.gltf")
+assert(is_ok(file_write(alpha,"mock")) && is_ok(file_write(alpine,"mock")) && is_ok(file_write(zeta,"mock")),"gesture fixtures")
+def qol=picker.create_project(gestures,"files",sandbox)
+gui.clear_focus()
+mut list items=frame(qol,280.0,0.85,240.0)
+assert(node(items,"files::file_row_0").get("name")==path.basename(alpha),"complete accessible long filename")
+for i in range(2) {
+   activate(items,"file_row_0")
+   items=frame(qol,280.0,0.85,240.0)
+   assert(finder.selected(qol)[1]==alpha && qol.get("testChosen")=="","repeated non-pointer activation only selects")
+}
+click(qol,node(items,"files::file_row_0"))
+assert(qol.get("testChosen")=="" && finder.selected(qol)[1]==alpha,"first real click after accessibility cannot open")
+items=frame(qol,280.0,0.85,240.0)
+click(qol,node(items,"files::file_row_0"))
+assert(qol.get("testChosen")==alpha,"two consecutive physical clicks open the exact file")
+items=frame(qol,280.0,0.85,240.0)
+click(qol,node(items,"files::file_row_0"))
+assert(qol.get("testChosen")=="","third click starts a new gesture")
+;; Escape cancels the gesture and selection. An ambiguous query selects
+;; first on Enter, while an explicit second Enter opens.
+assert(picker.shortcut(qol,KEY_ESCAPE,false,false),"Escape clears selection")
+items=frame(qol,280.0,0.85,240.0)
+assert(finder.selected(qol).len==0 && gui.focused_id()=="files::file_filter","selection cleared and search focused")
+assert(gui.accessibility_action("files::file_filter","set_value","Alp"),"broad query")
+items=frame(qol,280.0,0.85,240.0)
+assert(qol.get("filtered").len==2,"ambiguous search results")
+assert(!picker.shortcut(qol,KEY_HOME,false,false) && !picker.shortcut(qol,KEY_END,false,false),"Home and End remain search editing keys")
+assert(picker.shortcut(qol,KEY_ENTER,false,false),"ambiguous Enter selects")
+items=frame(qol,280.0,0.85,240.0)
+assert(qol.get("testChosen")=="" && finder.selected(qol)[1]==alpha && gui.focused_id()=="files::file_row_0","ambiguous search does not load")
+assert(picker.shortcut(qol,KEY_ENTER,false,false),"explicit selected Enter")
+_=frame(qol,280.0,0.85,240.0)
+assert(qol.get("testChosen")==alpha,"selected Enter loads exact path")
+assert(picker.shortcut(qol,KEY_F,true,false),"focus search")
+assert(picker.shortcut(qol,KEY_ESCAPE,false,false),"Escape clears query")
+items=frame(qol,280.0,0.85,240.0)
+assert(qol.get("query")=="" && qol.get("filtered").len==3 && finder.selected(qol)[1]==alpha,"clear query preserves matching selection")
+assert(picker.shortcut(qol,KEY_ESCAPE,false,false),"Escape deselects")
+items=frame(qol,280.0,0.85,240.0)
+assert(finder.selected(qol).len==0,"selection empty")
+assert(picker.shortcut(qol,KEY_ENTER,false,false),"empty search Enter")
+items=frame(qol,280.0,0.85,240.0)
+assert(qol.get("testChosen")=="" && finder.selected(qol)[1]==alpha,"empty search selects without opening")
+;; Sort and refresh keep the exact selection and focused identity, even
+;; if its numerical row index changes. Space never loads a scene.
+activate(items,"file_name_header")
+items=frame(qol,280.0,0.85,240.0)
+assert(qol.get("descending") && finder.selected(qol)[1]==alpha && gui.focused_id()=="files::file_row_2","descending remaps selected and focused file")
+assert(picker.shortcut(qol,KEY_SPACE,false,false),"Space selects focused row")
+_=frame(qol,280.0,0.85,240.0)
+assert(qol.get("testChosen")=="" && finder.selected(qol)[1]==alpha,"Space cannot open")
+def extra=path.join(gestures,"Aardvark.glb")
+assert(is_ok(file_write(extra,"mock")),"insert file before selected")
+def prior_history=qol.get("history").len
+assert(picker.shortcut(qol,KEY_F5,false,false),"F5 refresh")
+items=frame(qol,280.0,0.85,240.0)
+assert(qol.get("history").len==prior_history && qol.get("filtered").len==4 && finder.selected(qol)[1]==alpha,"refresh preserves path, history and new files")
+assert(gui.focused_id()=="files::file_row_2","focused identity survives refresh")
+;; Press a slot, change the ordering before release, and release over the
+;; old slot. The new occupant must not receive the old click.
+def pressed=node(items,"files::file_row_2")
+pointer(qol,pressed,true)
+assert(gui.accessibility_action("files::file_name_header","activate"),"sort while pointer held")
+items=frame(qol,280.0,0.85,240.0)
+pointer(qol,pressed,false)
+assert(qol.get("testChosen")=="" && finder.selected(qol)[1]==alpha,"stale pointer release cannot select or open a recycled slot")
+;; A filter that hides the selected file clears its selection rather than
+;; leaving a stale invisible target. Error recovery keeps the current dir.
+assert(picker.shortcut(qol,KEY_F,true,false),"search focus")
+_=frame(qol,280.0,0.85,240.0)
+assert(gui.accessibility_action("files::file_filter","set_value","Zeta"),"hide selected via filter")
+_=frame(qol,280.0,0.85,240.0)
+assert(finder.selected(qol).len==0 && qol.get("filtered").len==1,"hidden selection dropped")
+assert(picker.shortcut(qol,KEY_ENTER,false,false),"unique matching file")
+_=frame(qol,280.0,0.85,240.0)
+assert(qol.get("testChosen")==zeta,"unique filtered Enter still opens")
+assert(picker.shortcut(qol,KEY_L,true,false),"edit address")
+_=frame(qol,280.0,0.85,240.0)
+assert(gui.accessibility_action("files::file_address","set_value",""),"blank address")
+_=frame(qol,280.0,0.85,240.0)
+assert(gui.accessibility_action("files::file_go","activate"),"submit blank address")
+_=frame(qol,280.0,0.85,240.0)
+assert(qol.get("addressEdit") && qol.get("dir")==gestures && qol.get("message")=="Enter a folder path.","blank address retained with useful error")
+assert(picker.shortcut(qol,KEY_ESCAPE,false,false),"cancel address error")
+_=frame(qol,280.0,0.85,240.0)
+assert(!qol.get("addressEdit") && qol.get("message")=="" && qol.get("dir")==gestures,"cancel preserves directory")
+;; Narrow tree-only mode has no visible file target. Enter from search
+;; returns to the list without opening the hidden selection.
+activate(submenu(qol,"file_view",200.0),"file_tree")
+_=frame(qol,200.0,1.0,240.0)
+assert(qol.get("treeOnly"),"narrow tree mode")
+gui.request_focus("files::file_filter")
+assert(picker.shortcut(qol,KEY_ENTER,false,false),"search Enter returns to list")
+_=frame(qol,200.0,1.0,240.0)
+assert(!qol.get("treeOnly") && qol.get("testChosen")=="","no hidden file opened")
+activate(submenu(qol,"file_view",200.0),"file_tree")
+_=frame(qol,200.0,1.0,240.0)
+items=frame(qol,280.0,0.85,240.0)
+assert(!qol.get("treeOnly") && first(items,"files::file_branch_").len>0 && first(items,"files::file_row_").len>0,"wider rail restores both columns")
+items=frame(qol,200.0,1.0,240.0)
+assert(first(items,"files::file_row_").len>0 && first(items,"files::file_branch_").len==0,"narrow rail no longer stuck in hidden tree state")
+for file in [alpha,alpine,zeta,extra] { _=file_remove(file) }
+_=fs.remove_dir(gestures)
+print("PROJECT-PICKER-INTERACTIONS-OK")
+;; A configured root beyond the first visible menu rows remains reachable.
+mut list sources=[]
+for i in range(8) {
+   def folder=path.join(sandbox,"source_"+to_str(i))
+   assert(is_ok(fs.make_dir(folder)),"extra configured root")
+   sources=sources.append(folder)
+}
+def many=picker.create_project(child,"files",child,sources)
+assert(many.get("places").len==9,"all configured roots")
+def locations=submenu(many,"file_roots",260.0)
+def first_root=suffix(locations,"file_root_0")
+assert(first_root.len>0 && suffix(locations,"file_root_8").len==0,"locations are scrollable")
+def rr=first_root["bounds"]
+gui.feed_event(EVENT_MOUSE_SCROLL,{"dx":0.0,"dy":-1000.0,"x":float(rr[0])+4.0,"y":float(rr[1])+4.0})
+locations=frame(many,260.0,1.0,240.0)
+activate(locations,"file_root_8")
+_=frame(many,260.0,1.0,240.0)
+assert(many["dir"]==sources[7] && many.get("tree").get("root")==sources[7],"last configured root selected")
+for folder in sources { _=fs.remove_dir(folder) }
+_=file_remove(renamed) _=file_remove(note) _=file_remove(dot)
+_=fs.remove_dir(child) _=fs.remove_dir(sandbox)
+for file in nav_files { _=file_remove(file) }
+_=fs.remove_dir(nav_tests) _=fs.remove_dir(nav_models) _=fs.remove_dir(nav_images) _=fs.remove_dir(nav_root)
+gui.set_scale(1.0)
+gui.set_dense(false)
+gfx.close_window()
+print("ENGINE-PROJECT-FILES-OK")
+NY
+}

@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-  <title>Tool rotate</title>
-  <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 10C7 -2 23 2 21 14C19 23 7 24 4 15 M3 4V10H9 M12 11V13"/>
+  <title>Rotate</title>
+  <path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M20.5 11A8.6 8.6 0 1 1 14.5 3.8L18.6 6.5M18.6 2.8V6.8H14.6"/>
+  <circle fill="currentColor" cx="12" cy="12" r="2"/>
 </svg>

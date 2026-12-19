@@ -1,0 +1,76 @@
+shape gltf_image_cache_batch {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "GLTF-IMAGE-BATCH-OK"
+  source ny <<'NY'
+use core
+use core.mem (cstr)
+use core.os (file_exists,file_read,file_write,file_remove)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.subprocess (run_capture)
+use core.math.parse.3d.gltf.material as material
+use core.str as str
+
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+
+fn make_doc(str name,int n) dict {
+   mut images=[]
+   mut views=[]
+   mut textures=[]
+   mut mats=[]
+   mut str payload=""
+   for i in range(n) {
+      def str part=name+"-"+to_str(i)
+      views=views.append({"byteOffset":payload.len,"byteLength":part.len})
+      images=images.append({"bufferView":i,"mimeType":"image/png"})
+      textures=textures.append({"source":i})
+      mats=mats.append({"pbrMetallicRoughness":{"baseColorTexture":{"index":i}}})
+      payload+=part
+   }
+   {"source_path":name,"gltf":{"images":images,"bufferViews":views,"textures":textures,"materials":mats},"binary_data":payload}
+}
+
+fn exercise() {
+   def tmp=run_capture("mktemp",["-d",path.join(path.temp_dir(),"ny-image-batch-XXXXXX")],nil,false)
+   assert(tmp.get("ok",false),"private cache")
+   def str root=str.strip(tmp.get("stdout",""))
+   assert(root.len>0 && setenv(cstr("NYTRIX_CACHE_DIR"),cstr(root),1)==0 && path.cache_dir()==root,"isolated cache")
+   defer {
+      for name in fs.list_dir(root) { _=file_remove(path.join(root,name)) }
+      _=fs.remove_dir(root)
+   }
+   def old=make_doc("old-cache",140)
+   def old_mats=material.gltf_material_infos(old)
+   assert(old_mats.len==140 && len(old.get("_ny_image_files",{}))==140,"old working set")
+   def fresh=make_doc("new-cache",145)
+   def limited=material.gltf_material_infos_limited(fresh,17)
+   assert(limited.len==17 && len(fresh.get("_ny_image_files",{}))==17,"limited batch")
+   assert(fs.list_dir(root).len<=128,"limited cache bounds")
+   def mats=material.gltf_material_infos(fresh)
+   assert(mats.len==145 && len(fresh.get("_ny_image_files",{}))==145,"complete new working set")
+   for i in range(145) {
+      def str uri=to_str(mats.get(i,{}).get("base_color_uri",""))
+      assert(file_exists(uri),"current image pinned")
+      assert(unwrap(file_read(uri))=="new-cache-"+to_str(i),"exact payload")
+   }
+   assert(fs.list_dir(root).len<=145,"cache bound follows pinned working set")
+   def str victim=to_str(mats.get(3,{}).get("base_color_uri",""))
+   assert(is_ok(file_remove(victim)),"simulate eviction")
+   _=material.gltf_material_infos(fresh)
+   assert(unwrap(file_read(victim))=="new-cache-3","cached material restore")
+   assert(is_ok(file_write(victim,"bad-cache-3")),"same length corruption")
+   def reopened=make_doc("new-cache",145)
+   def repaired=material._gltf_extract_embedded_image(reopened,3)
+   assert(repaired==victim && unwrap(file_read(victim))=="new-cache-3","exact-byte corruption repair")
+   assert(!bool(fresh.get("_ny_image_batch",false)),"batch flag retired")
+}
+exercise()
+print("GLTF-IMAGE-BATCH-OK")
+NY
+}

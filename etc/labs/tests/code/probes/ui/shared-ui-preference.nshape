@@ -1,0 +1,224 @@
+shape shared_ui_preference {
+  ci windows-skip
+  family "probe-suite"
+  generator "regression"
+  features [ny ui preference dpi]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "SHARED-UI-PREFERENCE-OK"
+  source ny <<'NY'
+use core
+use core.os as os
+use core.os.fs as fs
+use core.os.path as path
+use core.os.process as process
+use core.os.subprocess (run_capture)
+use core.os.render.viewer.host.app as app
+use core.os.render.window.consts
+use core.str as str
+
+extern "" {
+   fn pref_setenv(ptr name,ptr value,i32 overwrite) i32 as "setenv"
+   fn pref_fork() i32 as "fork"
+   fn pref_kill(i32 pid,i32 signal) i32 as "kill"
+   fn pref_exit(i32 status) as "_exit"
+}
+
+fn setting(str name,str value) {
+   assert(pref_setenv(cstr(name),cstr(value),1)==0,"set "+name)
+}
+
+fn near(f64 actual,f64 expected) bool {
+   app.app_absf(actual-expected)<0.000001
+}
+
+fn isolated_config(str root,str name) str {
+   def str home=path.join(root,name+"/home")
+   def str xdg=path.join(root,name+"/config")
+   setting("HOME",home)
+   setting("XDG_CONFIG_HOME",xdg)
+   def str actual=path.config_dir()
+   ;; On macOS config_dir uses HOME rather than XDG_CONFIG_HOME.
+   ;; Refuse to call any preference API if either path escaped the fixture.
+   assert(path.home_dir()==home && str.startswith(actual,root+"/"+name+"/"),"private HOME and config")
+   actual
+}
+
+fn saved_zoom(str file,f64 expected) bool {
+   if !os.file_exists(file) { return false }
+   def result=os.file_read(file)
+   is_ok(result) && near(str.atof(str.strip(unwrap(result))),expected)
+}
+
+fn write_pref(str file,str content) {
+   assert(is_ok(os.file_write(file,content)),"external preference write")
+}
+
+fn poll_zoom(f64 expected) bool {
+   ;; A bounded wait rather than assuming exact scheduler timing around
+   ;; the host's 500ms polling interval.
+   mut int attempt=0
+   while attempt<120 {
+      if near(app.app_preferred_zoom(),expected) { return true }
+      os.msleep(25)
+      attempt+=1
+   }
+   false
+}
+
+@effects(all)
+fn fresh_reader(str ready,str file) {
+   ;; Forked before the parent first queries the preference. The child's
+   ;; host cache remains at its initial state; synchronize via the file,
+   ;; not via shared mutable process globals.
+   mut int attempt=0
+   while !os.file_exists(ready) && attempt<400 {
+      os.msleep(25)
+      attempt+=1
+   }
+   if !os.file_exists(ready) { pref_exit(2) return }
+   if !near(app.app_preferred_zoom(),1.25) { pref_exit(3) return }
+   if !app.app_set_ui_zoom(1.5) || !saved_zoom(file,1.5) {
+      pref_exit(4)
+      return
+   }
+   pref_exit(0)
+}
+
+fn shortcut_checks() {
+   for dpi in [1.0,1.25,1.5,1.75,2.0] {
+      def f64 plus=app.app_ui_zoom_key(KEY_EQUAL,1.0,dpi)
+      assert(near(plus,1.125),"logical plus independent of DPI")
+      assert(near(app.app_ui_zoom_key(KEY_MINUS,plus,dpi),1.0),"logical reverse")
+      assert(near(app.app_ui_zoom_key(KEY_KP_ADD,1.0,dpi),plus),"keypad plus")
+      assert(near(app.app_ui_zoom_key(43,1.0,dpi),plus),"plus character")
+      assert(near(app.app_ui_zoom_key(KEY_KP_SUBTRACT,plus,dpi),1.0),"keypad reverse")
+      assert(near(app.app_ui_zoom_key(KEY_0,plus,dpi),0.85),"reset logical default")
+      assert(near(app.app_ui_zoom_key(KEY_KP_0,plus,dpi),0.85),"keypad reset logical default")
+      assert(near(app.app_effective_scale(dpi,plus),dpi*plus),"apply DPI once")
+      assert(app.app_ui_zoom_key(KEY_A,plus,dpi)==0.0,"unrelated key")
+   }
+   assert(app.app_ui_zoom_key(KEY_EQUAL,1.0,0.0)==0.0,"invalid DPI")
+   assert(app.app_ui_zoom_key(KEY_EQUAL,3.125,1.0)==0.0,"invalid logical zoom")
+   assert(near(app.app_effective_scale(2.0,2.0),3.0),"effective ceiling")
+   assert(near(app.app_ui_zoom_key(KEY_EQUAL,2.0,2.0),2.0),"ceiling keeps logical value")
+   def f64 smaller=app.app_ui_zoom_key(KEY_MINUS,2.0,2.0)
+   assert(near(smaller,1.875) && near(app.app_effective_scale(2.0,smaller),3.0),"minus from ceiling uses logical zoom")
+   assert(near(app.app_effective_scale(1.0,smaller),1.875),"logical value survives monitor change")
+   assert(near(app.app_effective_scale(1.0,0.5),0.75),"effective floor")
+   assert(near(app.app_ui_zoom_key(KEY_MINUS,0.5,1.0),0.5),"floor keeps logical value")
+   def f64 larger=app.app_ui_zoom_key(KEY_EQUAL,0.5,1.0)
+   assert(near(larger,0.625) && near(app.app_effective_scale(1.0,larger),0.75),"plus from floor uses logical zoom")
+   assert(near(app.app_effective_scale(1.5,larger),0.9375),"logical value survives minimum clamp")
+   setting("NY_UI_SCALE","1.5")
+   assert(near(app.app_ui_zoom_key(KEY_0,1.125,2.0),1.5),"reset uses explicit session default, not effective DPI")
+   setting("NY_UI_SCALE","")
+}
+
+@effects(all)
+fn exercise() {
+   def tmp=run_capture(["mktemp","-d",path.join(path.temp_dir(),"ny-shared-ui-pref-XXXXXX")],[],nil,false)
+   assert(tmp.get("ok",false),"create temporary preference root")
+   def str root=str.strip(tmp.get("stdout",""))
+   assert(path.is_abs(root) && str.startswith(path.basename(root),"ny-shared-ui-pref-") && fs.is_dir(root),"private temporary directory")
+   mut int child=0
+   defer {
+      if child>0 {
+         _=pref_kill(child,15)
+         _=process.waitpid(child,0)
+      }
+      _=run_capture(["rm","-rf","--",root],[],nil,false)
+   }
+
+   def str config=isolated_config(root,"persisted")
+   def str file=path.join(config,"nytrix/ui-scale.txt")
+   def str ready=path.join(root,"reader-ready")
+   setting("NY_UI_SCALE","")
+   setting("CI","0")
+   ;; The test runner normally enables this flag. Turn it off only after
+   ;; verifying the private paths, so the real persistence branch is tested.
+   setting("NYTRIX_TEST_MODE","0")
+
+   child=pref_fork()
+   if child==0 {
+      try { fresh_reader(ready,file) } catch error { pref_exit(5) }
+      pref_exit(6)
+      return
+   }
+   assert(child>0,"spawn independent preference reader")
+
+   assert(near(app.app_default_zoom(),0.85) && near(app.app_preferred_zoom(),0.85),"default logical zoom")
+   assert(!fs.is_dir(config) && !os.file_exists(file),"reading default does not create config")
+   assert(!app.app_set_ui_zoom(0.49) && !app.app_set_ui_zoom(3.01),"reject invalid setter")
+   assert(near(app.app_preferred_zoom(),0.85) && !fs.is_dir(config),"invalid setter leaves default and disk alone")
+   assert(app.app_set_ui_zoom(1.25) && near(app.app_preferred_zoom(),1.25),"same-process update")
+   assert(saved_zoom(file,1.25),"saved logical value, including nested config creation")
+   assert(!os.file_exists(file+".tmp-"+to_str(os.pid())),"atomic save leaves no temporary file")
+
+   write_pref(ready,"go")
+   def int child_status=process.waitpid(child,0)
+   child=0
+   assert(child_status==0,"fresh process loads stored value and writes update: "+to_str(child_status))
+   assert(saved_zoom(file,1.5) && poll_zoom(1.5),"existing process polls independent process update")
+
+   ;; Edit the file without the host setter; verify the live reader observes
+   ;; valid changes, malformed/range-invalid values, and removal.
+   write_pref(file,"  0.625 \n")
+   assert(poll_zoom(0.625),"external valid file")
+   write_pref(file,"1.25junk\n")
+   assert(poll_zoom(0.85),"malformed file falls back")
+   write_pref(file,"3.0\n")
+   assert(poll_zoom(3.0),"upper boundary")
+   write_pref(file,"3.01\n")
+   assert(poll_zoom(0.85),"out-of-range file falls back")
+   write_pref(file,"0.5\n")
+   assert(poll_zoom(0.5),"lower boundary")
+   assert(is_ok(os.file_remove(file)) && poll_zoom(0.85),"external removal restores default without rewriting")
+   assert(!os.file_exists(file),"no implicit recreation")
+   assert(app.app_set_ui_zoom(1.375) && saved_zoom(file,1.375),"restore persisted value")
+
+   ;; Invalid overrides must not hide a valid saved preference or suppress
+   ;; a valid explicit save.
+   for invalid in ["bogus","1.25junk","1..2","1e0","-1","0.49","3.01","NaN","  "] {
+      setting("NY_UI_SCALE",invalid)
+      assert(near(app.app_default_zoom(),0.85) && near(app.app_preferred_zoom(),1.375),"invalid environment override: "+invalid)
+   }
+   setting("NY_UI_SCALE","1.25junk")
+   assert(app.app_set_ui_zoom(1.5) && saved_zoom(file,1.5),"invalid override does not prevent persistence")
+   setting("NY_UI_SCALE"," 1.75 ")
+   assert(near(app.app_default_zoom(),1.75) && near(app.app_preferred_zoom(),1.75),"valid environment override wins")
+   def str original=unwrap(os.file_read(file))
+   assert(app.app_set_ui_zoom(2.0) && near(app.app_preferred_zoom(),2.0),"override session can adjust")
+   assert(unwrap(os.file_read(file))==original,"override adjustment does not persist")
+   write_pref(file,"1.25\n")
+   os.msleep(600)
+   assert(near(app.app_preferred_zoom(),2.0),"external write does not override local session")
+   setting("NY_UI_SCALE","")
+   assert(near(app.app_preferred_zoom(),1.25) && near(app.app_default_zoom(),0.85),"clearing override restores saved value immediately")
+
+   ;; CI suppression with a pre-existing file, test-mode suppression with
+   ;; an absent config. Both still permit local same-process updates.
+   setting("CI","true")
+   def str before_ci=unwrap(os.file_read(file))
+   assert(app.app_set_ui_zoom(1.125) && near(app.app_preferred_zoom(),1.125),"CI local change")
+   os.msleep(600)
+   assert(near(app.app_preferred_zoom(),1.125) && unwrap(os.file_read(file))==before_ci,"CI leaves persisted file untouched")
+   setting("CI","0")
+   def str fresh=isolated_config(root,"test-mode")
+   def str fresh_file=path.join(fresh,"nytrix/ui-scale.txt")
+   assert(near(app.app_preferred_zoom(),0.85),"config change invalidates local cache")
+   setting("NYTRIX_TEST_MODE","1")
+   assert(app.app_set_ui_zoom(1.625) && near(app.app_preferred_zoom(),1.625),"test mode local change")
+   os.msleep(600)
+   assert(near(app.app_preferred_zoom(),1.625) && !fs.is_dir(fresh) && !os.file_exists(fresh_file),"test mode creates no config")
+   def str restored=isolated_config(root,"persisted")
+   assert(restored==config && near(app.app_preferred_zoom(),1.25),"return to original saved preference")
+   shortcut_checks()
+}
+
+exercise()
+print("SHARED-UI-PREFERENCE-OK")
+NY
+}

@@ -14,10 +14,10 @@ shape elm-native-windows {
 ;; hosts set NY_TEST_ELM_PLATFORM=win32 or cocoa to exercise those backends.
 use core
 use core.os (msleep)
-use core.os.ui.elm as elm
-use core.os.ui.window as window
-use core.os.ui.window.consts as event_kind
-use core.os.ui.window.platform as platform
+use core.os.render.viewer.host.elm as elm
+use core.os.render.window as window
+use core.os.render.window.consts as event_kind
+use core.os.render.window.platform as platform
 
 fn lifecycle_message(any event) any {
    def kind = int(event.get("kind"))

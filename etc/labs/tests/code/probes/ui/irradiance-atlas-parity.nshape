@@ -1,0 +1,49 @@
+shape irradiance_atlas_parity {
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "IRRADIANCE-ATLAS-PARITY-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.lighting.irradiance as cache
+@effects(all)
+fn fingerprint(ptr p,int n) int {
+   mut int h=2166136261
+   for i in range(n) { h=((h^load8(p,i))*16777619)&0xffffffff }
+   h
+}
+fn probe(int res,int tiles,int budget,int pixels,int expected) {
+   def int w=res*tiles,h=res*int((res+tiles-1)/tiles)
+   def int size=48+4*w*h
+   def ptr source=zalloc(size)
+   assert(source,"source")
+   store32(source,w,0) store32(source,h,4)
+   store32(source,res,8) store32(source,tiles,12)
+   store64_f64(source,0.5,16)
+   for z in range(res) {
+      for y in range(res) {
+         for x in range(res) {
+            if (x+y+z)%7!=0 {
+               def int col=0xff000000|((x*13+z*7)&255)|(((y*17+x*3)&255)<<8)|(((z*19+y*5)&255)<<16)
+               store32(source+48,col,4*(x+(z%tiles)*res+w*(y+int(z/tiles)*res)))
+            }
+         }
+      }
+   }
+   def tree=cache.build(source,budget,pixels)
+   assert(tree.get("nodes",0),"cache")
+   def ptr out=cache.atlas(tree)
+   assert(out,"atlas")
+   assert(fingerprint(out,size)==expected,"exact historical atlas fingerprint")
+   free(out)
+   cache.release(tree) free(source)
+}
+probe(8,3,1,16,892431407)
+probe(16,4,17,384,1924401603)
+probe(32,6,257,384,2629374981)
+probe(64,8,257,384,2513811143)
+print("IRRADIANCE-ATLAS-PARITY-OK")
+NY
+}

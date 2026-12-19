@@ -7,7 +7,7 @@ shape vterm-cell-output {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.vterm as vterm
+use core.os.render.viewer.term.vterm as vterm
 
 mut vt = vterm.new(4, 3, {"regular": 0, "bold": 0, "italic": 0, "emoji": 0}, 0, 0)
 assert(is_dict(vt), "vterm new returns terminal state")

@@ -9,7 +9,7 @@ shape gui-window-state {
   expect_stdout "GUI-WINDOW-STATE-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.gui as gui
+use core.os.render.viewer.toolkit.gui as gui
 gui.apply_window_rect("first", [20.0, 30.0, 320.0, 240.0])
 def first = gui.window_rect("first")
 assert(float(first.get(0)) == 20.0 && float(first.get(1)) == 30.0, "cold window state retains position")

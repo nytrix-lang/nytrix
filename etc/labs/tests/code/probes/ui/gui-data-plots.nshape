@@ -1,0 +1,136 @@
+shape gui_data_plots {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "GUI-DATA-PLOTS-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.toolkit.plot as plot
+use core.os.render.viewer.toolkit.plot3d as plot3d
+use core.os.render.window.consts as key
+
+fn close_to(f64 a,f64 b) bool { abs(a-b)<0.00001 }
+def list two=[{"name":"Line","points":[[1.0,2.0],[10.0,4.0],[100.0,8.0]]},
+   {"name":"Samples","kind":"scatter","points":[[1.0,3.0],[100.0,9.0]]},
+   {"name":"Bars","kind":"bar","width":0.4,"points":[[2.0,5.0]]},
+   {"name":"Heat","kind":"heatmap","rows":2,"cols":2,"bounds":[1.0,3.0,0.0,2.0],"values":[1.0,2.0,3.0,4.0]}]
+def list three=[{"name":"Surface","kind":"surface","rows":2,"cols":2,
+   "points":[[-1.0,-1.0,0.0],[1.0,-1.0,0.5],[-1.0,1.0,0.0],[1.0,1.0,0.5]]},
+   {"name":"Line","points":[[-1.0,0.0,0.0],[0.0,0.0,2.0],[1.0,0.0,0.0]]},
+   {"name":"Sample","kind":"scatter","points":[[0.0,0.0,1.0]]}]
+mut dict view2=dict(32)
+mut dict view3=dict(32)
+mut dict demo=dict(32)
+def list box=[20.0,30.0,320.0,200.0]
+def list bounds=[1.0,100.0,-2.0,8.0]
+def list px=plot.project(bounds,box,10.0,3.0,"log","linear")
+def list data=plot.unproject(bounds,box,float(px[0]),float(px[1]),"log","linear")
+assert(close_to(float(px[0]),180.0) && close_to(float(data[0]),10.0) && close_to(float(data[1]),3.0),"log projection and inverse")
+def list marks=plot.tick_values(1.0,1000.0,5,"log")
+assert(marks.len>=3 && close_to(float(marks[0]),1.0),"log major ticks")
+assert(plot.tick_values(-3.3,3.3,5).len>=3,"symmetric axis has useful ticks")
+assert(plot.format_tick(-0.19999999999999996,0.2)=="-0.2","tick labels round decimal noise")
+assert(plot.format_tick(100.125,0.125)=="100.125","zoomed ticks preserve distinctions")
+def list fitted=plot.fit(two)
+assert(float(fitted[0])<1.0 && float(fitted[1])>100.0 && float(fitted[2])<0.0 && float(fitted[3])>9.0,"actual series extent including bar baseline")
+def list zoomed=plot.zoom_bounds(bounds,0.5,0.5,0.5,"log","linear")
+def list center=plot.unproject(zoomed,box,180.0,130.0,"log","linear")
+assert(close_to(float(center[0]),10.0) && close_to(float(center[1]),3.0),"anchor stable under logarithmic zoom")
+def list b3=plot3d.fit(three)
+assert(float(b3[4])<0.0 && float(b3[5])>2.0,"surface and line bounds")
+assert(plot3d.depth_order([3.0,-2.0,1.0,1.0])==[1,2,3,0],"stable far-to-near primitive order")
+def list c3=plot3d.project([0.0,0.0,0.0],[-1.0,1.0,-1.0,1.0,-1.0,1.0],box,0.0,0.0)
+assert(close_to(float(c3[0]),180.0) && close_to(float(c3[1]),130.0),"origin projects to center")
+def list a3=plot3d.project([1.0,0.0,0.0],[-1.0,1.0,-1.0,1.0,-1.0,1.0],box,0.0,0.0)
+def list q3=plot3d.project([1.0,0.0,0.0],[-1.0,1.0,-1.0,1.0,-1.0,1.0],box,1.5707963267948966,0.0)
+assert(float(a3[0])>180.0 && close_to(float(q3[0]),180.0) && float(q3[2])>0.9,"orbit changes actual position and depth")
+
+mut int page=0
+mut f64 width=760.0
+def options={"titlebar":false,"pinned":true,"movable":false,"resizable":false,"scrollable":false}
+fn frame() {
+   gui.prepare_input(0,800.0,720.0)
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"begin frame")
+   gfx.set_ortho_2d(0.0,800.0,720.0,0.0)
+   gui.begin_frame(0,0,800.0,720.0)
+   if gui.begin_window("plots","",0.0,0.0,width,700.0,options) {
+      if page==0 { view2=plot.draw("two",view2,two,{"xscale":"log","revision":1},250.0) }
+      elif page==1 { view3=plot3d.draw("three",view3,three,{"revision":1},300.0) }
+      elif page==2 { plot.draw_demo(demo) }
+      elif page==3 { plot3d.draw_demo(demo) }
+   }
+   gui.end_window()
+   gui.end_frame()
+   assert(gfx.end_frame(),"present frame")
+}
+fn action(str id) {
+   assert(gui.accessibility_action("plots::"+id,"activate"),"accessible "+id)
+   frame()
+}
+fn move(f64 x,f64 y) { _=gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y}) }
+fn press(f64 x,f64 y) { move(x,y) _=gui.feed_event(key.EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":x,"y":y}) frame() }
+fn release(f64 x,f64 y) { move(x,y) _=gui.feed_event(key.EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":x,"y":y}) frame() }
+fn wheel(f64 x,f64 y) { move(x,y) _=gui.feed_event(key.EVENT_MOUSE_SCROLL,{"dx":0.0,"dy":1.0,"x":x,"y":y}) frame() }
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(800,720,"Data plots"),"mock")
+gui.reset_state() gui.set_enabled(true) gui.set_headless_input(true) gui.set_dense(true)
+frame() frame()
+def list initial=clone(view2["bounds"])
+def list r=view2["rect"]
+def list p=plot.project(initial,r,10.0,4.0,"log","linear")
+move(float(p[0]),float(p[1])) frame()
+assert(view2["nearest"].get("name","")=="Line" && close_to(float(view2["nearest"]["x"]),10.0),"actual nearest source sample")
+def list heat=plot.project(initial,r,1.5,0.5,"log","linear")
+move(float(heat[0]),float(heat[1])) frame()
+assert(view2["nearest"].get("name","")=="Heat" && close_to(float(view2["nearest"]["value"]),1.0),"actual heatmap cell value")
+assert(view2["geometry"].len==4 && view2["geometry"][3]["rects"].len==4,"cached series geometry")
+wheel(float(p[0]),float(p[1]))
+assert(float(view2["bounds"][1])<float(initial[1]),"wheel zooms plot")
+def list before=clone(view2["bounds"])
+press(float(p[0]),float(p[1]))
+move(float(p[0])+40.0,float(p[1])+20.0) frame()
+release(float(p[0])+40.0,float(p[1])+20.0)
+assert(float(view2["bounds"][0])<float(before[0]),"drag pans transformed bounds")
+action("two/reset")
+assert(view2["bounds"]==initial,"reset restores initial range")
+action("two/zoomIn")
+assert(float(view2["bounds"][1])<float(initial[1]),"accessible zoom")
+action("two/fit")
+assert(view2["bounds"]==initial,"accessible fit")
+assert(gui.accessibility_action("plots::two/canvas","focus"),"focus plot canvas")
+frame()
+_=gui.feed_event(key.EVENT_KEY_PRESSED,{"key":key.KEY_RIGHT,"mods":0})
+frame()
+assert(float(view2["bounds"][0])>float(initial[0]),"keyboard pan")
+page=1 gui.clear_focus() frame() frame()
+def list r3=view3["rect"]
+def f64 x=float(r3[0])+float(r3[2])*0.5,y=float(r3[1])+float(r3[3])*0.5
+def f64 az=float(view3["azimuth"])
+press(x,y) move(x+48.0,y+22.0) frame() release(x+48.0,y+22.0)
+assert(abs(float(view3["azimuth"])-az)>0.1,"drag orbits actual camera")
+wheel(x,y)
+assert(float(view3["zoom"])>1.0,"3d wheel zoom")
+action("three/panMode")
+assert(view3["panMode"],"accessible pan mode")
+press(x,y) move(x+40.0,y) frame() release(x+40.0,y)
+assert(float(view3["panx"])>0.01,"drag translates camera")
+action("three/reset")
+assert(close_to(float(view3["azimuth"]),0.65) && close_to(float(view3["zoom"]),1.0) && close_to(float(view3["panx"]),0.0),"reset camera and limits")
+assert(view3["geometry"]["faces"].len==5,"two triangles, two line segments, one marker")
+def list face=view3["geometry"]["faces"][0]
+assert(((int(face[4])>>24)&255)==255,"opaque packed surface vertex")
+page=2 gui.clear_focus() frame()
+assert(demo["plot_demo_data"].len==4,"2d computed demo data")
+page=3 gui.clear_focus() frame()
+assert(demo["plot3d_demo_data"][0]["points"].len==625,"3d computed demo data")
+width=360.0 gui.set_scale(1.25) frame()
+assert(float(demo["plot3d_demo_view"]["rect"][2])>0.0,"compact HiDPI")
+gfx.shutdown()
+print("GUI-DATA-PLOTS-OK")
+NY
+}

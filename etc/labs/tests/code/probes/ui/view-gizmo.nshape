@@ -1,0 +1,83 @@
+shape view-gizmo {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "sys", "render"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect_stdout "VIEW-GIZMO-OK"
+  source ny <<'NY'
+use core
+use core.math (PI,cos,sin,abs,sqrt)
+use core.os.render.viewer.toolkit.viewgizmo as vg
+
+fn near(f64 a,f64 b) bool { abs(a-b)<0.00001 }
+
+fn center(list pose,f64 r) list {
+   def f64 a=float(pose[3])*PI/180.0
+   def f64 b=float(pose[4])*PI/180.0
+   [float(pose[0])+r*sin(a)*cos(b),float(pose[1])+r*sin(b),float(pose[2])-r*cos(a)*cos(b)]
+}
+
+fn camera(list pose) list {
+   [float(pose[0]),float(pose[1]),float(pose[2]),0.0,0.0,0.0,float(pose[3]),float(pose[4])]
+}
+
+fn same_center(list p,list q) {
+   for i in range(3) { assert(near(float(p[i]),float(q[i])),"orbit pivot") }
+}
+
+def list initial=[1.0,2.0,7.0,0.0,0.0,0.0,0.0,0.0]
+def list pivot=[1.0,2.0,3.0]
+def list rect=[20.0,30.0,160.0,160.0]
+def dict oblique=vg.reset(initial,4.0)
+def list cam=camera(oblique["pose"])
+def dict geo=vg.geometry(cam,rect)
+assert(geo["tips"].len==6)
+mut f64 last= -2.0
+for raw in geo["tips"] {
+   def dict tip=raw
+   def int axis=int(tip["id"])
+   assert(float(tip["depth"])>=last,"back-to-front painter order")
+   last=float(tip["depth"])
+   def f64 x=float(tip["x"])
+   def f64 y=float(tip["y"])
+   assert(vg.pick(cam,rect,x,y)==axis,"pick each visible signed axis "+to_str(axis))
+   def dict capture={}
+   assert(vg.begin_drag(capture,cam,4.0,rect,x,y))
+   def dict snap=vg.end_drag(capture,x,y)
+   assert(bool(snap["changed"]) && int(snap["axis"])==axis,"axis click")
+   def list pose=snap["pose"]
+   same_center(center(pose,4.0),pivot)
+   def f64 dx=float(pose[0])-float(pivot[0])
+   def f64 dy=float(pose[1])-float(pivot[1])
+   def f64 dz=float(pose[2])-float(pivot[2])
+   assert(near(sqrt(dx*dx+dy*dy+dz*dz),4.0),"radius")
+   if axis==1 { assert(near(dx,4.0) && near(dy,0.0) && near(dz,0.0)) }
+   if axis==2 { assert(near(dx,-4.0)) }
+   if axis==3 { assert(near(dy,4.0)) }
+   if axis==4 { assert(near(dy,-4.0)) }
+   if axis==5 { assert(near(dz,4.0)) }
+   if axis==6 { assert(near(dz,-4.0)) }
+}
+assert(vg.pick(initial,rect,100.0,110.0)==5,"front occludes back")
+def dict capture={}
+assert(vg.begin_drag(capture,initial,4.0,rect,100.0,110.0))
+assert(int(vg.end_drag(capture,100.0,110.0)["axis"])==6,"aligned tip toggles opposite")
+assert(!vg.begin_drag(capture,initial,4.0,rect,0.0,0.0),"outside cannot capture")
+assert(vg.begin_drag(capture,initial,4.0,rect,100.0,110.0))
+assert(!bool(vg.update_drag(capture,101.0,111.0)["changed"]),"click slop")
+def dict drag=vg.update_drag(capture,150.0,500.0)
+assert(bool(drag["changed"]),"drag changes actual pose")
+same_center(center(drag["pose"],4.0),pivot)
+assert(near(float(drag["pose"][4]),89.5),"pole clamp")
+def dict reverse=vg.update_drag(capture,150.0,490.0)
+assert(float(reverse["pose"][4])<89.5,"pole reverse immediately")
+def dict restore=vg.cancel_drag(capture)
+assert(bool(restore["changed"]) && near(float(restore["pose"][3]),0.0) && near(float(restore["pose"][4]),0.0),"cancel restores")
+same_center(center(restore["pose"],4.0),pivot)
+assert(vg.geometry(initial,[0.0,0.0,8.0,8.0]).len==0,"tiny")
+assert(!bool(vg.snap_axis(initial,4.0,9)["changed"]),"invalid axis")
+print("VIEW-GIZMO-OK")
+NY
+}

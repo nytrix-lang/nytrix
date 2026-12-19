@@ -1,0 +1,119 @@
+shape files_manager_pointer {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "FILES-MANAGER-POINTER-OK"
+  source ny <<'NY'
+use core
+use core.os.path as path
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.ui as files
+use core.os.render.viewer.files.browser.panes as panes
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.window.consts as key
+use core.os.render.window.platform.api (MOUSE_BUTTON_MIDDLE,MOUSE_BUTTON_4,MOUSE_BUTTON_5)
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"CPU backend")
+def win=gfx.init_window(1120,720,"Manager mouse")
+assert(win,"mock window")
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(0.85)
+def root=path.normalize("etc/assets")
+def mgr=files.create(root,false)
+def first=panes.current(mgr,0)
+def home=first.get("dir")
+def child=path.join(home,"images")
+
+fn frame(dict s,bool cover=false) {
+   gui.prepare_input(0,1120.0,720.0)
+   gui.begin_frame(0,0,1120.0,720.0)
+   files.draw(s,win,1120.0,720.0,60,0,0)
+   if cover {
+      def r=s.get("paneHits")[0].get("bounds")
+      gui.show_window("cover",true)
+      if gui.begin_window("cover","Cover",r[0],r[1],r[2],r[3],{"pinned":true,"titlebar":false,"movable":false,"resizable":false}) {
+         gui.text("Owns pointer")
+         gui.end_window()
+      }
+      _=gui.focus_window("cover")
+   } else { gui.show_window("cover",false) }
+   gui.end_frame()
+}
+
+fn pane(dict s,int side) list {
+   for hit in s.get("paneHits",[]) { if hit.get("side")==side { return hit.get("bounds") } }
+   return list(0)
+}
+
+fn row(dict s,str folder) list {
+   for hit in s.get("rowHits",[]) {
+      if hit.get("source")=="file" && hit.get("path")==folder { return hit.get("bounds") }
+   }
+   return list(0)
+}
+
+fn press(dict s,int button,list r,int typ=key.EVENT_MOUSE_BUTTON_PRESSED) bool {
+   assert(r.len==4,"actual row/pane rect")
+   files.pointer_event(s,win,typ,{"button":button,"x":float(r[0])+float(r[2])*0.5,"y":float(r[1])+float(r[3])*0.5})
+}
+
+assert(finder.visit(first,child),"visit child")
+frame(mgr)
+assert(press(mgr,MOUSE_BUTTON_4,pane(mgr,0)) && first.get("dir")==home,"side back uses existing history")
+frame(mgr)
+assert(press(mgr,MOUSE_BUTTON_5,pane(mgr,0)) && first.get("dir")==child,"side forward restores folder")
+frame(mgr)
+assert(!press(mgr,MOUSE_BUTTON_4,pane(mgr,0),key.EVENT_MOUSE_BUTTON_RELEASED),"release never navigates")
+assert(first.get("dir")==child,"release did not change history")
+assert(finder.visit(first,home),"parent")
+for mode in [0,1,2] {
+   first["view"]=mode
+   first["query"]="images"
+   first["dirty"]=true
+   frame(mgr)
+   def target=row(mgr,child)
+   assert(press(mgr,MOUSE_BUTTON_MIDDLE,target),"middle directory opens new tab "+to_str(mode))
+   assert(mgr.get("panes")[0].get("tabs").len==2 && panes.current(mgr,0).get("dir")==child,"actual directory in separate tab")
+   assert(first.get("dir")==home,"original folder remains unchanged")
+   assert(!press(mgr,MOUSE_BUTTON_MIDDLE,target),"stale geometry cannot open another tab")
+   panes.close_tab(mgr,0)
+}
+;; Both Places and folder-tree rows now belong to the same lateral
+;; window. Middle-click opens a tab and still refuses stale rectangles.
+mgr["pins"]=[child]
+frame(mgr)
+mut list place=[]
+for hit in mgr.get("rowHits",[]) {
+   if hit.get("source")=="place" && hit.get("path")==child { place=hit.get("bounds") }
+}
+assert(place.len==4 && gui.top_window_at(float(place[0])+2.0,float(place[1])+2.0)=="lateral","pin shares unified sidebar owner")
+assert(press(mgr,MOUSE_BUTTON_MIDDLE,place),"middle-click pinned folder opens new tab")
+assert(mgr.get("panes")[0].get("tabs").len==2 && panes.current(mgr,0).get("dir")==child,"sidebar pin tab")
+panes.close_tab(mgr,0)
+frame(mgr)
+gui.open_popup("block",10.0,10.0)
+assert(!press(mgr,MOUSE_BUTTON_MIDDLE,row(mgr,child)),"popup owns mouse")
+gui.close_all_popups()
+frame(mgr,true)
+assert(!press(mgr,MOUSE_BUTTON_MIDDLE,row(mgr,child)),"topmost window prevents click-through")
+frame(mgr)
+panes.split_view(mgr)
+def right=panes.current(mgr,1)
+assert(finder.visit(right,child),"independent right history")
+frame(mgr)
+assert(press(mgr,MOUSE_BUTTON_4,pane(mgr,1)) && right.get("dir")==home && mgr.get("active")==1,"right pane back")
+assert(first.get("dir")==home,"left pane unchanged")
+frame(mgr)
+assert(press(mgr,MOUSE_BUTTON_5,pane(mgr,1)) && right.get("dir")==child,"right pane forward")
+files.close(mgr)
+gfx.close_window()
+print("FILES-MANAGER-POINTER-OK")
+NY
+}

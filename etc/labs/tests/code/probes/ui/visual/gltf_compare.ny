@@ -7,7 +7,7 @@ use core.os (file_read, file_write, getcwd)
 use core.os.fs as fs
 use core.os.path as path
 use core.os.args (args)
-use core.os.ui.render.dump as dump
+use core.os.render.viewer.diagnostics.dump as dump
 use core.os.subprocess (run_capture)
 
 fn image_reference(str dir) str {

@@ -7,8 +7,8 @@ shape x11-utf8 {
   source ny <<'NY'
 use core
 use core.str as str
-use core.os.ui.window.platform.linux.x11.common as xc
-use core.os.ui.window.platform.linux.x11.keymap as km
+use core.os.render.window.platform.linux.x11.common as xc
+use core.os.render.window.platform.linux.x11.keymap as km
 
 def euro = xc.encodeUTF8String(0x20ac)
 assert(euro.len == 3, "utf8 euro length")

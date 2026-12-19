@@ -1,0 +1,187 @@
+shape daw_live_session_ui {
+  ci windows-skip
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "DAW-LIVE-SESSION-UI-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.daw.clips as clips
+use core.os.render.viewer.daw.session as session
+use core.os.sound.daw.engine as engine
+use core.os.sound.daw.timeline as tl
+
+fn frame(dict s,f64 w=1280.0,f64 h=720.0) {
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   assert(gui.begin_window("clips","",0.0,0.0,w,h,{"titlebar":false,"pinned":true,"scrollable":false,"movable":false,"resizable":false}))
+   clips.session_view(s,gui.scale())
+   gui.end_window()
+   gui.end_frame()
+}
+
+fn node(str id) dict {
+   for panel in gui.accessibility_tree().get("children",[]) {
+      for n in panel.get("children",[]) {
+         if n["id"]=="clips::"+id { return n }
+      }
+   }
+   {}
+}
+
+fn activate(dict s,str id,f64 w=1280.0,f64 h=720.0) {
+   assert(node(id).len>0,"visible "+id)
+   assert(gui.accessibility_action("clips::"+id,"activate"),"activate "+id)
+   frame(s,w,h)
+}
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1280,720,"Live session"))
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.reset_state()
+def s=session.create("Untitled.nydaw",true)
+def encoded=tl.encode(s["doc"])
+frame(s)
+assert(s["session_mode"],"live session transport mode")
+assert(s["session_visible_tracks"]==tl.TRACKS,"desktop track columns")
+assert(s["lanes"].len==tl.TRACKS,"track drop regions")
+def a=node("launch0.1")["bounds"],b=node("launch0.2")["bounds"],c=node("launch1.1")["bounds"]
+assert(a[0]==b[0] && b[1]>a[1] && c[0]>a[0] && c[1]==a[1],"scene rows and track columns")
+for i in range(tl.PATTERNS) { assert(node("scene"+to_str(i+1)).len>0,"global scene launch") }
+assert(node("scene0").len==0 && node("launch0.0").len==0 && node("clip_map").len==0,"session has no arrangement controls")
+assert(node("session_launch1.2").get("name","").contains("Launch"),"separate launch action")
+def launch=node("session_launch1.2")["bounds"],tile=node("launch1.2")["bounds"]
+assert(launch[2]>=32.0 && launch[0]+launch[2]<=tile[0] && tile[2]>=96.0,"usable independent launch and clip targets")
+assert(node("clip_edit")["bounds"][3]>=30.0,"usable selected clip action")
+def header=node("launch1")["bounds"],mute=node("session_mute1")["bounds"],arm=node("session_arm1")["bounds"]
+assert(float(header[1])+float(header[3])<=float(mute[1]) && float(arm[1])+float(arm[3])<=float(a[1]),"track controls fit between title and clips")
+assert(node("session_mute1")["name"].contains("Mute") && node("session_arm1")["name"].contains("recording"),"compact M/S/R retains full accessible names")
+activate(s,"launch2.2")
+assert(s["track"]==2 && s["clip"]==1 && session.step_count(s)==tl.STEPS,"select independent clip")
+assert(!session.changed(s) && !s["playing"] && tl.encode(s["doc"])==encoded,"selection is nondestructive")
+frame(s)
+assert(node("launch2.2").get("selected",false) && node("launch2.2").get("name","").contains("selected"),"selected tile has accessibility state")
+activate(s,"launch1")
+assert(s["track"]==1 && s["clip"]==0,"track retains its own editing bank")
+activate(s,"launch2")
+assert(s["track"]==2 && s["clip"]==1,"return to remembered clip")
+activate(s,"clip_edit")
+assert(s["tab"]==1 && s["track"]==2 && s["clip"]==1,"note editor keeps selection")
+activate(s,"clip_instrument")
+assert(s["tab"]==7 && s["track"]==2,"instrument context keeps track")
+activate(s,"clip_copy")
+activate(s,"launch4.3")
+activate(s,"clip_paste")
+assert(s["doc"]["tracks"][4]["patterns"][2][0]==s["doc"]["tracks"][2]["patterns"][1][0],"paste actual notes")
+activate(s,"clip_clear")
+assert(s["doc"]["tracks"][4]["patterns"][2][0]==0,"clear actual notes")
+frame(s)
+assert(node("launch4.3")["name"].contains("0 notes") && node("launch4.3")["name"].contains("empty"),"cleared tile is immediately empty")
+activate(s,"session_mute3")
+activate(s,"session_solo4")
+activate(s,"session_arm5")
+assert(s["doc"]["tracks"][3]["mute"] && s["doc"]["tracks"][4]["solo"] && s["arm"]==5 && s["track"]==5,"real track controls")
+assert(gui.accessibility_action("clips::session_gain3","set_value",0.25),"gain control is editable")
+frame(s)
+assert(abs(float(s["doc"]["tracks"][3]["gain"])-0.25)<0.001,"real track gain")
+activate(s,"session_instrument1")
+assert(s["track"]==1 && s["tab"]==7,"open instrument from another column")
+assert(tl.valid(s["doc"]),"valid project after editing")
+session.flush(s)
+assert(session.changed(s),"mixer changes enter history")
+assert(session.history(s,false) && !session.changed(s),"undo track edits")
+
+;; Actual engine queues independently of the selected clip. No hardware
+;; device is needed for this offline native integration.
+def ptr e=engine.create()
+def ptr pcm=malloc(2048*4)
+s["engine"]=e
+frame(s)
+activate(s,"launch2.3")
+assert(!s["playing"],"selection does not launch")
+activate(s,"session_launch1.2")
+assert(s["track"]==2 && s["clip"]==2 && s["playing"],"launch keeps editing selection")
+assert(engine.process(e,pcm,512),"render real clip")
+assert(session.playing_clip(s,1)==1 && session.playing_clip(s,2)==-1 && engine.track_peak(e,1)>0,"only requested lane launched and produces audio")
+frame(s)
+assert(node("launch1.2").get("name","").contains("playing"),"active clip accessible")
+activate(s,"scene3")
+assert(engine.process(e,pcm,512),"queue a scene")
+frame(s)
+assert(node("launch1.3").get("name","").contains("queued"),"queued scene accessible")
+for i in range(120) { assert(engine.process(e,pcm,2048)) }
+frame(s)
+for lane in range(tl.TRACKS) { assert(session.playing_clip(s,lane)==2,"scene changes every track") }
+activate(s,"session_stop1")
+assert(engine.process(e,pcm,512) && session.queued_clip(s,1)==-1,"lane stop queued")
+frame(s)
+assert(node("session_stop1").get("name","").contains("queued"),"queued stop accessible")
+for i in range(120) { assert(engine.process(e,pcm,2048)) }
+assert(session.playing_clip(s,1)==-1 && session.playing_clip(s,2)==2,"stop only one lane")
+frame(s)
+activate(s,"scene_stop")
+assert(engine.process(e,pcm,512),"queue stop all")
+for i in range(120) { assert(engine.process(e,pcm,2048)) }
+for lane in range(tl.TRACKS) { assert(session.playing_clip(s,lane)==-1,"all clips stopped") }
+s["engine"]=0
+s["playing"]=false
+engine.release(e)
+free(pcm)
+
+_=session.select_clip(s,0,0)
+gui.reset_state()
+frame(s,720.0,600.0)
+assert(s["session_visible_tracks"]==4,"720px pages four readable columns")
+def compact_launch=node("session_launch0.1")["bounds"],compact_tile=node("launch0.1")["bounds"]
+assert(compact_launch[2]>=32.0 && compact_tile[2]>=96.0,"720px preserves usable targets")
+assert(node("session_gain0").len>0 && node("clip_edit").len>0 && node("clip_clear").len>0,"720px shows mixer and context actions")
+def clear_bounds=node("clip_clear")["bounds"]
+assert(clear_bounds[1]+clear_bounds[3]<=600.0,"720px selected clip actions fit in body")
+gui.reset_state()
+frame(s,390.0)
+def int count=int(s["session_visible_tracks"])
+assert(count>0 && count<tl.TRACKS,"compact horizontal pagination")
+assert(s["lanes"].len==count && s["session_first_track"]==0,"visible drop regions only")
+activate(s,"session_next",390.0)
+def int first=int(s["session_first_track"])
+assert(first>0 && int(s["track"])==0,"paging does not change selection")
+assert(node("launch0.1").len==0 && node("scene1").len>0,"off-page track hidden and scenes remain")
+for i in range(count) { assert(int(s["lanes"][i][4])==first+i,"drop maps visible column to actual lane") }
+activate(s,"launch"+to_str(first)+".4",390.0)
+assert(s["track"]==first && s["clip"]==3,"select paged track")
+_=session.select_clip(s,5,1)
+frame(s,390.0)
+assert(node("launch5.2").len>0,"external selection reveals its track")
+frame(s,390.0,480.0)
+assert(node("session_prev").len>0 && node("scene4").len>0 && node("session_stop5").len>0,"short compact Session keeps paging, scene and stop actions")
+def end=node("clip_clear")["bounds"]
+assert(node("session_gain5").len>0 && float(end[1])+float(end[3])<=480.0,"short compact Session includes gain and selected context")
+session.close(s)
+
+;; Actual event-only clips and complete clipboard replacement refresh the
+;; accessible card count even when the selected preview shares its summary.
+def blank=session.create()
+assert(tl.set_notes(blank["doc"]["tracks"][0],0,[[1,60,2,100],[21,64,3,80]]),"event-only bank")
+gui.reset_state()
+frame(blank)
+assert(node("launch0.1")["name"].contains("2 notes") && node("launch1.1")["name"].contains("empty"),"polyphonic event-only and empty cards")
+activate(blank,"launch0.1")
+activate(blank,"clip_copy")
+activate(blank,"launch1.1")
+activate(blank,"clip_paste")
+frame(blank)
+assert(node("launch1.1")["name"].contains("2 notes"),"pasted event preview refresh")
+assert(tl.note_events(blank["doc"]["tracks"][1],0)==tl.note_events(blank["doc"]["tracks"][0],0),"complete event clipboard")
+activate(blank,"clip_clear")
+frame(blank)
+assert(node("launch1.1")["name"].contains("empty") && node("launch0.1")["name"].contains("2 notes"),"clear does not alter source clip")
+session.close(blank)
+gfx.shutdown()
+print("DAW-LIVE-SESSION-UI-OK")
+NY
+}

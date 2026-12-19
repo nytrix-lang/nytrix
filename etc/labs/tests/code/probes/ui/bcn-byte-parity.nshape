@@ -1,0 +1,71 @@
+shape bcn_byte_parity {
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "BCN-BYTE-PARITY-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.texture.bcn as bc
+use core.os.render.viewer.texture as tx
+
+@effects(all)
+fn fingerprint(ptr p,int n) int {
+   mut int h=2166136261
+   for i in range(n) { h=((h^load8(p,i))*16777619)&0xffffffff }
+   h
+}
+@effects(all)
+fn encode_case(int w,int h,int format,bool mips,int pattern,int expected) {
+   def ptr p=malloc(w*h*4)
+   assert(p,"input allocation")
+   mut int seed=13579
+   for y in range(h) {
+      for x in range(w) {
+         seed=(seed*1664525+1013904223)&0xffffffff
+         def int r=(pattern==0 ? 127 : ((seed>>16)&255))
+         def int g=(pattern==0 ? 139 : ((x*5+y*19)&255))
+         def int b=(pattern==0 ? 255 : ((x*13+y*7)&255))
+         def int a=(pattern==2 ? seed&255 : 255)
+         store32(p,r|(g<<8)|(b<<16)|(a<<24),4*(x+y*w))
+      }
+   }
+   def int n=tx.bc_mip_bytes(w,h,format,mips ? tx.rgba_mip_level_count(w,h) : 1)
+   def ptr dst=malloc(n)
+   assert(dst,"output allocation")
+   assert(bc.encode_into(p,w,h,format,mips,dst,n),"encode")
+   assert(fingerprint(dst,n)==expected,"historical native encoded bytes")
+   free(p,dst)
+}
+encode_case(17,21,131,true,2,1768629614)
+encode_case(1,1,131,true,0,3764607382)
+encode_case(256,256,131,false,1,1024157498)
+encode_case(17,21,132,true,2,19093596)
+encode_case(1,1,132,true,0,3764607382)
+encode_case(256,256,132,false,1,1024157498)
+encode_case(17,21,137,true,2,4198158337)
+encode_case(1,1,137,true,0,2968728328)
+encode_case(256,256,137,false,1,1994612522)
+encode_case(17,21,138,true,2,810972063)
+encode_case(1,1,138,true,0,2968728328)
+encode_case(256,256,138,false,1,1994612522)
+encode_case(17,21,139,true,2,3825510432)
+encode_case(1,1,139,true,0,2869351051)
+encode_case(256,256,139,false,1,979184592)
+encode_case(17,21,141,true,2,2571830850)
+encode_case(1,1,141,true,0,2418576969)
+encode_case(256,256,141,false,1,47628264)
+encode_case(17,21,145,true,2,638211054)
+encode_case(1,1,145,true,0,4108939705)
+encode_case(256,256,145,false,1,2317281521)
+encode_case(17,21,146,true,2,931787521)
+encode_case(1,1,146,true,0,4108939705)
+encode_case(256,256,146,false,1,2317281521)
+encode_case(512,512,131,true,0,1964993862)
+encode_case(512,512,131,true,1,210404172)
+encode_case(512,512,141,true,1,68160794)
+encode_case(512,512,145,false,2,47298016)
+print("BCN-BYTE-PARITY-OK")
+NY
+}

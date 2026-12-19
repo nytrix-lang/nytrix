@@ -1,0 +1,92 @@
+shape museum_native_preview {
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf procedural geometry materials camera renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "MUSEUM-NATIVE-PREVIEW-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,max)
+use core.os (temp_dir,pid,ticks,file_remove,file_exists)
+use core.os.path as path
+use core.math.parse.3d.gltf as gltf
+use core.math.parse.3d.gltf.source as source
+use core.math.parse.3d.gltf.compose as compose
+use core.math.parse.3d.gltf.cameras as cameras
+use core.os.render.viewer.museum.author as author
+use core.os.render.viewer.museum.design as design
+use core.os.render.viewer.museum.session as session
+use core.os.render.viewer.engine.assets.museum as route
+use core.os.render.viewer.engine.cli as cli
+use core.os.render.viewer.engine.shots as shots
+
+assert(route.startup_scene("")==route.park,"first empty Engine defaults to Museum")
+assert(route.startup_scene("",false)=="","explicit blank viewport")
+assert(route.startup_scene("Duck")== "Duck","explicit model wins")
+assert(route.startup_scene(route.mannequin)==route.mannequin,"explicit rig wins")
+assert(cli.startup_plan(["engine","--museum"]).get("direct_scene")==route.park,"Museum CLI")
+assert(cli.startup_plan(["engine","--museum-motion"]).get("direct_scene")==route.mannequin,"Motion CLI")
+assert(cli.startup_plan(["engine","--museum-servo"]).get("direct_scene")==route.servo,"Servo CLI")
+assert(author.available(),"eight bundled model sources available")
+def dict ready=session.prepare(route.startup_scene(""))
+assert(!ready.contains("error"),"native scene generated")
+def str file=ready.get("path","")
+assert(source.is_memory(file) && !file_exists(file),"generated scene is not a disk asset")
+def data=gltf.load_gltf_file(file)
+assert(is_dict(data) && !data.contains("error"),"ordinary glTF loader accepts generated scene")
+def dict doc=data.get("gltf",{})
+def list roots=doc.get("scenes",[])[0].get("nodes",[])
+def list nodes=doc.get("nodes",[])
+def list meshes=doc.get("meshes",[])
+def list names=design.model_names()
+mut int exhibits=0
+mut int physical=0
+mut list used=[]
+for root in roots {
+   def int id=int(root)
+   def dict node=nodes[id]
+   if node.contains("mesh") { physical+=1 }
+   if node.contains("children") {
+      def str label=node.get("name","")
+      for name in names {
+         if label==to_str(name)+" / Exhibit" {
+            exhibits+=1
+            used=used.append(name)
+            def list scale=node.get("scale",[])
+            assert(scale.len==3 && float(scale[0])>0.0 && scale[0]==scale[1] && scale[1]==scale[2],"uniform exhibit fit")
+         }
+      }
+   }
+}
+assert(exhibits==8 && used.len==8,"eight exhibit roots only")
+for name in names { assert(used.contains(name),"allowlisted exhibit "+to_str(name)) }
+assert(physical==design.create().get("objects",[]).len,"all architecture instantiated")
+assert(meshes.len<physical,"primitive variants share meshes")
+def list views=gltf.gltf_camera_instances(data)
+assert(views.len==12,"twelve active native viewpoints")
+def book=shots.catalog(data,views)
+assert(book.get("initial",-1)>=0 && book.get("names",[])[book.get("initial") ]=="Museum Overlook","default overview camera")
+assert(gltf.gltf_scene_punctual_lights(data,0).len==2,"two active native lights")
+def str copy=path.join(temp_dir(),"ny-museum-camera-"+to_str(pid())+"-"+to_str(ticks())+".glb")
+assert(!file_exists(copy),"unique export path")
+defer { _=file_remove(copy) }
+assert(cameras.save_copy(file,copy,0,{"name":"Copy","type":"perspective","perspective":{"yfov":0.8,"znear":0.1}},[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,3.0,10.0,1.0]),"camera copy from transient source")
+def exported=gltf.load_gltf_file(copy)
+assert(!exported.contains("error") && gltf.gltf_camera_instances(exported).len==13,"export retains scene and added camera")
+gltf.gltf_free_data(exported)
+gltf.gltf_free_data(data)
+def dict second=session.prepare(route.mannequin)
+assert(!second.contains("error"),"pending replacement while first source is live")
+def str motion=second.get("path","")
+def rig=gltf.load_gltf_file(motion)
+assert(!rig.contains("error") && gltf.gltf_skin_count(rig)==1 && gltf.gltf_animation_count(rig)==2,"native motion is editable animated glTF")
+gltf.gltf_free_data(rig)
+assert(source.register_memory("overflow",unwrap(source.read(motion)))=="","memory sources bounded to active and pending")
+assert(source.forget_memory(file) && is_err(source.read(file)),"old source removed after switch")
+assert(is_ok(source.read(motion)),"replacement source retained")
+assert(source.forget_memory(motion) && is_err(source.read(motion)),"unload clears replacement")
+print("MUSEUM-NATIVE-PREVIEW-OK")
+NY
+}

@@ -377,7 +377,7 @@ See the [runtime measurements](spec/stats.md#native-and-c-runtime-comparison) an
   infrastructure.
 - Terminal rendering, Win32 windowing, networking and JACK audio support.
 - Platform APIs organized under `core.os`, with window backends in
-  `core.os.ui.window`.
+  `core.os.render.window`.
 - Default loop register allocation, expanded BigInt support and faster graphics
   workloads.
 

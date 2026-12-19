@@ -1,4 +1,4 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
   <title>Stop</title>
-  <path d="M6 6h12v12H6z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect fill="currentColor" x="4.5" y="4.5" width="15" height="15" rx="1.5"/>
 </svg>

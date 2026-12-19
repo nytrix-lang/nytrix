@@ -10,9 +10,9 @@ shape engine_material_edit {
   expect_message "EDIT-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.scene as scene
+use core.os.render.viewer.scene as scene
 use core.math.physics.instances as instances
-use core.os.ui.render.viewer.engine.editor.finishes as finishes
+use core.os.render.viewer.engine.editor.inspect.finishes as finishes
 
 def parent={"node_idx":0,"mat_idx":0,"mesh":{"mat_idx":0}}
 def parts=instances.expand([parent],{},[{"source":0,"id":1}],true)

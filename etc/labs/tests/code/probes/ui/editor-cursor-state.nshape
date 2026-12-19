@@ -8,7 +8,7 @@ shape editor-cursor-state {
   expect_stdout "editor-cursor-state-ok"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.editor as ed
+use core.os.render.viewer.editor as ed
 def st = ed.state([ed.buffer("probe.ny", "", "first\nsecond\nthird")])
 st["cursor_line"] = __box_i64(0)
 st["cursor_col"] = __box_i64(1)

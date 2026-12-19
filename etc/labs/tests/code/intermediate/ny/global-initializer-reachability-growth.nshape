@@ -1,0 +1,71 @@
+shape native_global_initializer_reachability_growth {
+  family "runtime-native"
+  generator "embedded"
+  features [native nyir reachability module-global initializer generated]
+  template ny-test-case
+  ci windows-skip
+  flags "--native-only"
+  timeout 120
+  expect compile_and_run
+  expect_message "GLOBAL-INITIALIZER-REACHABILITY-GROWTH-OK"
+  source ny <<'NY'
+use core
+use core.os (env, file_write, file_remove, pid, ticks, run_capture, temp_dir)
+use core.os.fs (make_dir, remove_dir)
+use core.str as str
+
+;; The native reachability collector once stopped following initializers
+;; after 2048 distinct expressions. Generate a small synthetic standard
+;; library so its private helpers are reachable only through late global
+;; reads (ordinary user functions can be rooted independently).
+def compiler = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(compiler) && compiler.len > 0, "test runner provides full compiler")
+def dir = temp_dir() + "/ny-global-initializers-" + to_str(pid()) + "-" + to_str(ticks())
+assert(is_ok(make_dir(dir)), "create generated fixture directory")
+def library = dir + "/core.ny"
+def entry = dir + "/main.ny"
+def exe = dir + "/probe"
+defer {
+   _ = file_remove(exe)
+   _ = file_remove(entry)
+   _ = file_remove(library)
+   _ = remove_dir(dir)
+}
+
+mut str std_source = "module core {\n"
+mut str main_source = "use core\nmut int sum = 0\n"
+mut int expected_sum = 0
+;; Cross both the old 2048 limit and the next 4096 growth boundary.
+for i in range(4200) {
+   def name = "v" + to_str(i)
+   def value = i % 97 + 1
+   expected_sum += value
+   std_source += "def " + name + " = " + to_str(value) + "\n"
+   ;; Use both member and bare identifier initializer discovery paths.
+   main_source += "sum += " + (i % 2 == 0 ? "core." : "") + name + "\n"
+}
+std_source += "fn _late_leaf(int x) int { x * 7 + 3 }\n" +
+   "fn _late_helper(int x) int { _late_leaf(x) + 1 }\n" +
+   "def late_value = _late_helper(9)\n" +
+   "fn _late_bare_helper(int x) list { [x, x * 11 + 2] }\n" +
+   "def late_bare = _late_bare_helper(13)\n}\n"
+main_source += "print(\"LATE-INITIALIZERS\", sum, core.late_value, late_bare)\n"
+assert(is_ok(file_write(library, std_source)), "write generated library")
+assert(is_ok(file_write(entry, main_source)), "write generated entry")
+def expected = "LATE-INITIALIZERS " + to_str(expected_sum) + " 67 [13, 145]"
+
+for opt in ["-O0", "-O2"] {
+   ;; The test runner may provide a prebuilt or bitcode standard library.
+   ;; Select our synthetic source explicitly for the child compiler.
+   def result = run_capture(["env", "-u", "NYTRIX_STD_BC_CACHE",
+      "NYTRIX_STD_PREBUILT=" + library, compiler,
+      "--std=full", "--core-path=" + library,
+      "--run=aot", opt, "-o", exe, entry], [], nil, false)
+   def output = to_str(result.get("stdout", ""))
+   assert(int(result.get("code", 127)) == 0 && str.strip(output).endswith(expected),
+      opt + " late initializer helpers link and execute: " + output)
+   print(opt + " " + expected)
+}
+print("GLOBAL-INITIALIZER-REACHABILITY-GROWTH-OK")
+NY
+}

@@ -1,0 +1,223 @@
+shape daw_soundfont_workspace {
+  ci windows-skip
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "DAW-SOUNDFONT-WORKSPACE-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os (file_write,file_remove)
+use core.os.subprocess (run_capture)
+use core.os.render as gfx
+use core.os.render.window.consts as key
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.daw.ui as daw
+use core.os.render.viewer.daw.synth as synth
+use core.os.render.viewer.daw.modular as graph
+use core.os.render.viewer.daw.session as session
+use core.os.sound.daw.timeline as tl
+use core.os.sound.daw.soundfont as sf
+use core.os.sound.daw.engine as engine
+
+;; Original generated fixture, not a downloaded bank. Two programs in bank 0,
+;; another melodic bank and a percussion bank exercise real catalog choices.
+fn zeroes(int n) str {
+   def ptr p=bytes_new_raw(n+1)
+   memset(p,0,n+1)
+   return init_str(p,n)
+}
+fn le16(int n) str {
+   def ptr p=bytes_new_raw(3)
+   store8(p,n&255,0) store8(p,(n>>8)&255,1) store8(p,0,2)
+   return init_str(p,2)
+}
+fn le32(int n) str { le16(n&65535)+le16((n>>16)&65535) }
+fn title(str name) str { name+zeroes(20-name.len) }
+fn chunk(str tag,str data) str {
+   tag+le32(data.len)+data+((data.len&1)==1 ? zeroes(1) : "")
+}
+fn phdr(str name,int bank,int program,int bag) str {
+   title(name)+le16(program)+le16(bank)+le16(bag)+zeroes(12)
+}
+fn gen(int op,int value) str { le16(op)+le16(value) }
+fn bank_file(str file) bool {
+   def int n=4800
+   def ptr pcm=bytes_new_raw(2*(n+46)+1)
+   memset(pcm,0,2*(n+46)+1)
+   for i in range(n) {
+      def int phase=i%120
+      def int sample=phase<60 ? phase*700-21000 : (120-phase)*700-21000
+      store16(pcm,sample,2*i)
+   }
+   def str smpl=init_str(pcm,2*(n+46))
+   def str info=chunk("ifil",le16(2)+le16(1))+chunk("isng","EMU8000"+zeroes(1))+chunk("INAM","Nytrix fixture"+zeroes(2))
+   def str headers=phdr("Fixture Sine",0,0,0)+phdr("Fixture Bright",0,12,1)+phdr("Fixture Left",3,7,2)+phdr("Fixture Drums",128,0,3)+phdr("EOP",0,0,4)
+   mut str pbag="",pgen="",inst="",ibag="",igen=""
+   for i in range(5) {
+      pbag+=le16(i)+le16(0)
+      ibag+=le16(i*4)+le16(0)
+      pgen+=i==4 ? gen(0,0) : gen(41,i)
+      inst+=title(["Center","Bright","Left","Drums","EOI"][i])+le16(i)
+      if i<4 { igen+=gen(17,[0,100,-450,450][i])+gen(38,-12000)+gen(54,1)+gen(53,0) }
+   }
+   igen+=gen(0,0)
+   def str shdr=title("Generated tone")+le32(0)+le32(n)+le32(120)+le32(n-120)+le32(48000)+le16(60)+le16(0)+le16(1)+
+      title("EOS")+le32(n)+le32(n)+le32(n)+le32(n)+le32(48000)+le16(0)+le16(0)+le16(1)
+   def str pdta=chunk("phdr",headers)+chunk("pbag",pbag)+chunk("pmod",zeroes(10))+chunk("pgen",pgen)+
+      chunk("inst",inst)+chunk("ibag",ibag)+chunk("imod",zeroes(10))+chunk("igen",igen)+chunk("shdr",shdr)
+   def str data=chunk("RIFF","sfbk"+chunk("LIST","INFO"+info)+chunk("LIST","sdta"+chunk("smpl",smpl))+chunk("LIST","pdta"+pdta))
+   return is_ok(file_write(file,data))
+}
+
+fn frame(dict s,f64 w=720.0,f64 h=800.0) {
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   daw.draw(s,w,h)
+   gui.end_frame()
+}
+
+fn item(str id) dict {
+   for panel in gui.accessibility_tree().get("children",[]) {
+      for n in panel.get("children",[]) { if n["id"]==id { return n } }
+   }
+   {}
+}
+
+fn activate(dict s,str id,f64 w=720.0,f64 h=800.0) {
+   assert(item(id).len>0,"visible "+id)
+   assert(gui.accessibility_action(id,"activate"),"activate "+id)
+   frame(s,w,h) frame(s,w,h)
+}
+
+fn choose(dict s,str id,int k) {
+   assert(item(id).get("role","")=="combobox","combo "+id)
+   assert(gui.accessibility_action(id,"focus"),"focus "+id)
+   frame(s)
+   gui.feed_event(key.EVENT_KEY_PRESSED,{"key":k,"mods":0})
+   frame(s) frame(s)
+   gui.clear_focus()
+}
+
+fn file_row(str name) str {
+   for panel in gui.accessibility_tree().get("children",[]) {
+      for n in panel.get("children",[]) {
+         if str.startswith(n["id"],"library::file_row_") && n.get("name","")==name { return n["id"] }
+      }
+   }
+   ""
+}
+
+fn load_file(dict s,str name) {
+   def id=file_row(name)
+   assert(id!="","SoundFont browser shows "+name)
+   activate(s,id)
+   activate(s,"library::file_open")
+}
+
+fn node(dict g,str id) dict {
+   for n in g["nodes"] { if n["id"]==id { return n } }
+   {}
+}
+
+fn edge(dict g,str source,str target,str kind="audio") bool {
+   for e in g["edges"] {
+      if e["from"]==source && e["to"]==target && e["kind"]==kind { return true }
+   }
+   false
+}
+
+def dir=str.strip(run_capture("mktemp",["-d"],nil,false).get("stdout",""))
+assert(dir!="","fixture directory")
+def file=dir+"/bank.sf2"
+def bad=dir+"/broken.sf3"
+assert(bank_file(file) && is_ok(file_write(bad,"not a bank")),"fixture files")
+assert(is_ok(file_write(dir+"/hidden.wav","not a sample")),"other file for filtering")
+def s=session.create(dir+"/project.nydaw")
+assert(session.enable_session(s) && session.select_track(s,2),"selected Session track")
+s["tab"]=7 s["inspector_open"]=false
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1280,800,"SoundFont workspace"),"mock")
+gui.reset_state() gui.set_enabled(true) gui.set_headless_input(true) gui.set_dense(true)
+assert(gui.set_theme("Engine Studio"),"theme")
+assert(graph.add_slot(s,2,5,3) && graph.add_slot(s,2,0,7),"existing track and voice inserts")
+assert(graph.set_route(s,2,0,{"source":0,"target":0,"math":0,"lane":0,"rate":2.0,"depth":0.5}),"stored voice modulation")
+session.flush(s)
+def baseline=tl.encode(s["doc"])
+frame(s)
+choose(s,"sequencer::synth/sourceType",key.KEY_END)
+assert(s["browse"] && s["browse_soundfont"] && s["browser"]["soundfonts"],"SoundFont source opens existing filtered browser")
+assert(tl.encode(s["doc"])==baseline,"missing source selection does not edit project")
+assert(file_row("hidden.wav")=="","sample filtered out of SoundFont browser")
+load_file(s,"broken.sf3")
+assert(s["browse"] && s["browser"]["message"]!="" && tl.encode(s["doc"])==baseline,"malformed SoundFont stays in browser without mutation")
+load_file(s,"bank.sf2")
+if sf.available() {
+   assert(!s["browse"] && s["synth_graph"]==0 && s["synth_node"]=="soundfont" && s["synth_edit"],"import returns to source parameters")
+   def dict t=s["doc"]["tracks"][2]
+   assert(t["patch"]==13 && t["soundfont"]==file,"actual linked instrument")
+   assert(item("sequencer::synth/soundfont/bank").get("value","")=="Bank 0","actual bank selector")
+   assert(item("sequencer::synth/soundfont/program").get("value","")=="0 · Fixture Sine","actual program selector")
+   assert(item("sequencer::synth/unison").len==0 && item("sequencer::synth/attack").len==0,"no fictitious voice controls")
+   def g=graph.graph(s,2)
+   assert(node(g,"soundfont")["detail"]=="B0/P0 · Fixture Sine" && edge(g,"notes","soundfont","control") && edge(g,"soundfont","trackRack") &&
+      edge(g,"trackRack","fader") && edge(g,"fader","routing"),"actual native SF to track chain")
+   for id in ["osc","env","cutoff","drive","voiceRack","sum"] { assert(node(g,id).len==0,"no built-in voice stage "+id) }
+   assert(edge(graph.graph(s,2,1),"mod0src","mod0dst","inactive"),"stored modulation marked inactive")
+   assert(edge(graph.graph(s,2,3,5),"rackIn","slot0","inactive"),"stored voice rack marked inactive")
+   choose(s,"sequencer::synth/soundfont/program",key.KEY_END)
+   assert(t["sf_bank"]==0 && t["sf_program"]==12 && item("sequencer::synth/soundfont/program").get("value","")=="12 · Fixture Bright","choose another program in same bank")
+   choose(s,"sequencer::synth/soundfont/bank",key.KEY_DOWN)
+   assert(t["sf_bank"]==3 && t["sf_program"]==7 && item("sequencer::synth/soundfont/program").get("value","")=="7 · Fixture Left","bank selection chooses a real program")
+   activate(s,"sequencer::synth/presets")
+   assert(s["synth_presets"] && item("sequencer::synth/soundfont/program").len>0 && item("sequencer::synth/soundfontPresetView#tab1").len>0,"program browser in existing preset workspace")
+   activate(s,"sequencer::synth/soundfontPresetView#tab1")
+   assert(item("sequencer::presetLibrary/factory").len>0,"instrument snapshots remain accessible")
+   activate(s,"sequencer::synth/soundfontPresetView#tab0")
+   activate(s,"sequencer::synth/graph")
+   activate(s,"sequencer::synth/graphMode#tab1")
+   activate(s,"sequencer::synth/graphPane#tab1")
+   assert(item("sequencer::synth/addRoute").len==0,"inactive route editor offers no fake controls")
+   activate(s,"sequencer::synth/sfPrograms")
+   assert(s["synth_node"]=="soundfont" && item("sequencer::synth/soundfont/program").len>0,"return to program controls")
+   ;; Same real session note queue as the on-screen piano. Observe rendered
+   ;; PCM through the existing track, not a separate synth or a preview file.
+   def ptr audio=engine.create()
+   def ptr pcm=malloc(4096*4)
+   assert(audio && pcm,"offline engine")
+   s["engine"]=audio s["sync"]=true
+   session.flush(s)
+   assert(synth.pointer_note(s,0) && engine.process(audio,pcm,4096) && engine.track_peak(audio,2)>0,"actual SoundFont audition")
+   synth.release_workspace(s)
+   assert(engine.process(audio,pcm,1024),"release audition")
+   s["engine"]=0 engine.release(audio) free(pcm)
+   assert(graph.select_patch(s,2,3) && t["patch"]==3 && t["unison"]==5,"leave SoundFont through existing source selector")
+   assert(graph.select_patch(s,2,13) && t["patch"]==13 && t["sf_bank"]==3 && t["sf_program"]==7,"return to linked SoundFont without losing preset")
+   ;; Missing program and missing linked file remain authored, no fallback
+   ;; selection during drawing; replacement is always reachable.
+   t["sf_program"]=127
+   session.edit(s) session.flush(s)
+   def missing=tl.encode(s["doc"])
+   frame(s)
+   assert(item("sequencer::synth/soundfont/program").get("value","")=="127 · Unavailable" && tl.encode(s["doc"])==missing,"missing preset visible, no automatic edit")
+   choose(s,"sequencer::synth/soundfont/program",key.KEY_HOME)
+   assert(t["sf_program"]==7,"repair missing preset")
+   _=file_remove(file)
+   def linked=tl.encode(s["doc"])
+   frame(s)
+   assert(node(graph.graph(s,2),"soundfont")["role"]=="inactive" && edge(graph.graph(s,2),"soundfont","trackRack","inactive"),"missing file has inactive source")
+   assert(item("sequencer::synth/soundfont/program").len==0 && item("sequencer::synth/soundfont/import").get("name","")=="Replace SoundFont" && tl.encode(s["doc"])==linked,"missing bank remains repairable")
+   activate(s,"sequencer::synth/soundfont/import")
+   assert(s["browse_soundfont"],"replace reuses filtered browser")
+} else {
+   assert(s["browse"] && s["browser"]["message"]!="" && tl.encode(s["doc"])==baseline,"optional dependency absence is non-destructive")
+   print("SOUNDFONT-BACKEND-UNAVAILABLE")
+}
+session.close(s) gfx.shutdown()
+_=file_remove(file) _=file_remove(bad) _=file_remove(dir+"/hidden.wav")
+_=run_capture("rmdir",[dir],nil,false)
+print("DAW-SOUNDFONT-WORKSPACE-OK")
+NY
+}

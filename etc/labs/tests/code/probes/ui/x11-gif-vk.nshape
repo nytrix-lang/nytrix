@@ -8,13 +8,13 @@ shape x11-gif-vk {
   source ny <<'NY'
 use core
 use core.str as str
-use core.os.ui.window.event as ev
-use core.os.ui.render.vk.buffers as bufs
-use core.os.ui.render.vk.compute as comp
-use core.os.ui.render.vk.state as st
-use core.os.ui.window.platform.api as api
-use core.os.ui.window.platform.linux.x11.common as xc
-use core.os.ui.window.platform.linux.x11.keymap as km
+use core.os.render.window.event as ev
+use core.os.render.backend.vk.buffers as bufs
+use core.os.render.backend.vk.compute as comp
+use core.os.render.backend.vk.state as st
+use core.os.render.window.platform.api as api
+use core.os.render.window.platform.linux.x11.common as xc
+use core.os.render.window.platform.linux.x11.keymap as km
 use core.math.parse.img.gif as gif
 fn byte_str(list bytes) any {
    def n = bytes.len

@@ -1,0 +1,30 @@
+shape visibility_slab_cache {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 120
+  expect compile_and_run
+  expect_message "VISIBILITY-SLAB-CACHE-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+
+gfx.set_win_size(800, 600)
+gfx.set_camera(gfx.camera_init([0.0, 0.0, 5.0], 0.0, 0.0, 1.333))
+gfx.set_model_matrix(gfx.mat4_translate(0.25, -0.5, 0.75))
+def ptr slab = zalloc(3 * 256)
+mut list rec = [0] * 38
+rec[37] = 1
+def gpu_parts = [rec, rec, rec]
+def int hits0 = gfx._vis_cache_hits
+assert(gfx._scene_update_gpu_visibility_slab(slab, 3, [], gpu_parts, false) == 3,
+       "first visibility pass marks three visible parts")
+assert(gfx._scene_update_gpu_visibility_slab(slab, 3, [], gpu_parts, false) == 3,
+       "identical visibility pass returns cached count")
+assert(gfx._vis_cache_hits == hits0 + 1,
+       "mvp and model caches stay independent across frames")
+print("VISIBILITY-SLAB-CACHE-OK")
+NY
+}

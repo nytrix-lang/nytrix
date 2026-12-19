@@ -1,0 +1,111 @@
+shape engine_voxel_persistence {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "VOXEL-PERSISTENCE-OK"
+  source ny <<'NY'
+use core
+use core.os (temp_dir,pid,file_remove,file_write)
+use core.math.physics.storage as st
+use core.math.physics.voxel as vox
+use core.math.physics.solver as solver
+use core.math.physics.bvh (read_f,write_f)
+use core.os.render.viewer.voxel.scene as scene
+
+fn near(f64 a,f64 b) bool { (a-b)*(a-b)<1e-14 }
+;; Full 512-cell live capacity across 64 out of 96 registered chunks.
+def ptr full=malloc(8)
+memset(full,1,8)
+def ptr large_world=st.create(1024)
+def ptr large=scene.create(large_world,96,64,8,8)
+assert(large,"expanded scene capacity")
+for i in range(96) {
+   assert(scene.register(large,full,8,2,2,2,float(i%12)*4.0,0.0,float(int(i/12))*4.0,1.0,0xff5588cc)==i,"registered chunk")
+}
+def int start=__runtime_alloc_count()
+def count=scene.stream(large,20.0,0.0,12.0,100.0)
+def int end=__runtime_alloc_count()
+assert(count==64 && start==end && st.body_count(large_world)==576,"512 live cells and allocation-free stream")
+def int mesh_start=__runtime_alloc_count()
+def vertices=scene.prepare(large,0.0,0.0,0.0,0,0,1.0,0xffffffff,false)
+def int mesh_end=__runtime_alloc_count()
+assert(vertices==64*24*6 && mesh_start==mesh_end,"hashed neighbor removal at full live capacity")
+def rev=scene.stream_revision(large)
+assert(scene.stream(large,20.0,0.0,12.0,100.0)==64 && scene.stream_revision(large)==rev,"steady streaming stable")
+assert(scene.stream(large,0.0,0.0,0.0,1.8)==1 && st.body_count(large_world)==9,"bounded eviction")
+scene.release(large) st.destroy(large_world)
+
+fn registered(ptr w,ptr full,int color=0xff0000ee) ptr {
+   def ptr p=scene.create(w,2,1,8,8)
+   assert(p,"small scene")
+   assert(scene.register(p,full,5,5,1,1,-2.5,0.5,-0.5,1.0,color)==0,"red bridge")
+   assert(scene.register(p,full,5,5,1,1,9.5,0.5,-0.5,1.0,0xffee0000)==1,"blue bridge")
+   p
+}
+def ptr w=st.create(16)
+def ptr p=registered(w,full)
+write_f(w,8,0.0)
+assert(scene.stream(p,0.0,0.0,0.0,5.0)==1,"near")
+assert(scene.cut(p,0,2,0,0)==2,"split near")
+def l=scene.root(p,0,0) def r=scene.root(p,0,1)
+assert(solver.impulse(w,l,-4.0,0.0,0.0) && solver.impulse(w,r,4.0,0.0,0.0),"fragment motion")
+for i in range(12) { assert(solver.step(w),"tick") }
+def a,b=st.resolve(w,l),st.resolve(w,r)
+def x,y=read_f(w,a),read_f(w,b)
+def vx,vy=read_f(w,a+3),read_f(w,b+3)
+assert(scene.prepare(p,0.0,0.0,0.0,0,0,1.0,0xffffffff,true)==20*6,"no generated floor")
+def ptr atlas=malloc(24*24*4)
+def ptr copy=malloc(24*24*4)
+def int atlas_start=__runtime_alloc_count()
+def ok=scene.receiver_atlas(p,atlas,8,3,-4.0,-2.0,-4.0,1.0)
+def int atlas_end=__runtime_alloc_count()
+assert(ok && atlas_start==atlas_end,"preallocated receiver volume")
+mut int red=0
+mut int blue=0
+for i in range(24*24) {
+   def color=int(load32(atlas,4*i))
+   red+=color&255 blue+=(color>>16)&255
+}
+assert(red>100 && blue==0,"live red emission")
+memcpy(copy,atlas,24*24*4)
+assert(scene.stream(p,12.0,0.0,0.0,5.0)==1 && scene.cut(p,1,2,0,0)==2,"cold near, split far")
+assert(scene.prepare(p,0.0,0.0,0.0,0,0,1.0,0xffffffff,true)==20*6,"far geometry")
+assert(scene.receiver_atlas(p,atlas,8,3,-4.0,-2.0,-4.0,1.0),"cold near atlas")
+red=0
+for i in range(24*24) { red+=int(load32(atlas,4*i))&255 }
+assert(red==0,"evicted red cannot illuminate ordinary receiver")
+def path=temp_dir()+"/ny-voxel-checkpoint-"+to_str(pid())+".nvx"
+def bad=path+".bad"
+defer { _=file_remove(path) _=file_remove(bad) }
+def far=scene.root(p,1,0)
+assert(scene.checkpoint(p,path) && st.resolve(w,far),"checkpoint does not evict live fragments")
+scene.release(p) st.destroy(w)
+def ptr new_world=st.create(16)
+def ptr restored=registered(new_world,full)
+assert(scene.restore(restored,path) && !scene.resident(restored,0) && scene.resident(restored,1),"restart restores live and cold chunks")
+assert(vox.cell_count(new_world,scene.root(restored,1,0))+vox.cell_count(new_world,scene.root(restored,1,1))==4,"resident cut persisted")
+assert(scene.stream(restored,0.0,0.0,0.0,5.0)==1,"cold restoration")
+def u=scene.root(restored,0,0) def v=scene.root(restored,0,1)
+def ua,va=st.resolve(new_world,u),st.resolve(new_world,v)
+assert(u && v && !vox.cell_handle(new_world,u,2,0,0) && !vox.cell_handle(new_world,v,2,0,0),"cold cut persisted")
+if near(read_f(new_world,ua),x) {
+   assert(near(read_f(new_world,va),y) && near(read_f(new_world,ua+3),vx) && near(read_f(new_world,va+3),vy),"cold motion persisted")
+} else {
+   assert(near(read_f(new_world,ua),y) && near(read_f(new_world,va),x) && near(read_f(new_world,ua+3),vy) && near(read_f(new_world,va+3),vx),"cold motion persisted")
+}
+assert(scene.prepare(restored,0.0,0.0,0.0,0,0,1.0,0xffffffff,true)==20*6 &&
+   scene.receiver_atlas(restored,atlas,8,3,-4.0,-2.0,-4.0,1.0) &&
+   memcmp(copy,atlas,24*24*4)==0,"restored receiver atlas pixel identity")
+assert(is_ok(file_write(bad,"truncated")) && !scene.restore(restored,bad) && st.resolve(new_world,u),"invalid checkpoint leaves live handles intact")
+scene.release(restored) st.destroy(new_world)
+def ptr mismatch_world=st.create(16)
+def ptr mismatch=registered(mismatch_world,full,0xff00ff00)
+assert(!scene.restore(mismatch,path) && st.body_count(mismatch_world)==0,"asset identity mismatch rejected")
+scene.release(mismatch) st.destroy(mismatch_world)
+free(full) free(atlas) free(copy)
+print("VOXEL-PERSISTENCE-OK")
+NY
+}

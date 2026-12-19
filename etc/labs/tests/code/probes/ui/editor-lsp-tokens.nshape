@@ -8,7 +8,7 @@ shape editor_lsp_tokens {
   expect_stdout "editor lsp tokens passed"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.editor.lsp as lsp
+use core.os.render.viewer.editor.tools.lsp as lsp
 use core.math.parse.syntax as syntax
 
 fn merged_kind(list runs, int col) int {

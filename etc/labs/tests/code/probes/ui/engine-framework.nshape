@@ -9,10 +9,10 @@ shape engine_framework {
   expect_message "FRAMEWORK-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.framework.layers as bus
-use core.os.ui.render.framework.pool as pool
-use core.os.ui.render.framework.geometry as geo
-use core.os.ui.render.framework.scenes as scenes
+use core.os.render.viewer.host.layers as bus
+use core.os.render.viewer.shared.pool as pool
+use core.os.render.viewer.geometry.clusters as geo
+use core.os.render.viewer.scene.identity as scenes
 mut int events=0
 fn mounted() bool { events=events*10+1 true }
 fn teardown() { events=events*10+4 }

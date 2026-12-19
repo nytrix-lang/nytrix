@@ -8,7 +8,7 @@ shape vg-composite {
   timeout 420
   expect_stdout "VG-COMPOSITE-OK"
   source ny <<'NY'
-;; Porter-Duff operators of core.os.ui.render.vg. Each operator gets a cell:
+;; Porter-Duff operators of core.os.render.viewer.geometry.vg. Each operator gets a cell:
 ;; an opaque red destination rectangle on an opaque grey canvas, then a blue
 ;; source rectangle with alpha 0.6 drawn with the operator, overlapping the
 ;; right half of it. The overlap (over red) and the source-only part (over
@@ -21,9 +21,9 @@ use core
 use core.common as common
 use core.math (abs)
 use core.os (temp_dir)
-use core.os.ui.window.consts
-use core.os.ui.render as gfx
-use core.os.ui.render.vg as vg
+use core.os.render.window.consts
+use core.os.render as gfx
+use core.os.render.viewer.geometry.vg as vg
 use core.math.parse.img as img
 
 def want_backend = common.env_trim("NY_VG_COMPOSITE_BACKEND")

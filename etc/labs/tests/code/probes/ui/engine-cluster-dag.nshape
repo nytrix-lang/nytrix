@@ -1,0 +1,221 @@
+shape engine_cluster_dag {
+  family "runtime-ui"
+  generator "regression"
+  features [renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "CLUSTER-DAG-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.3d.meshopt as dag
+
+def int w=17
+def int h=9
+def int vcnt=w*h
+def int icnt=768
+def ptr verts=zalloc(vcnt*12)
+def ptr source=zalloc(icnt*4)
+for y in range(h) {
+   for x in range(w) {
+      def int id=y*w+x
+      def f64 px=x<=8 ? -0.3+float(x)*0.025 : -0.1+float(x-8)*0.12
+      store32_f32(verts,px,id*12)
+      store32_f32(verts,-0.4+float(y)*0.1,id*12+4)
+      store32_f32(verts,0.5,id*12+8)
+   }
+}
+mut int at=0
+for side in range(2) {
+   for y in range(h-1) {
+      for x in range(8) {
+         def int k=y*w+x+side*8
+         store32(source,k,at*4) store32(source,k+1,at*4+4) store32(source,k+w,at*4+8)
+         store32(source,k+1,at*4+12) store32(source,k+w+1,at*4+16) store32(source,k+w,at*4+20)
+         at+=6
+      }
+   }
+}
+assert(at==icnt,"source fixture")
+def ptr graph=dag.build(verts,vcnt,12,source,icnt,true)
+assert(graph && dag.node_count(graph)==7 && dag.root_count(graph)==1,"three levels and explicit root")
+assert(dag.source_count(graph)==icnt && memcmp(source,dag.indices(graph),icnt*4)==0,"level zero lossless")
+def ptr arena=dag.indices(graph)
+
+fn edge_add(ptr counts,int a,int b) {
+   def int off=(a*vcnt+b)*4
+   store32(counts,int(load32(counts,off))+1,off)
+}
+
+fn record_edges(ptr counts,ptr ix,int first,int count) f64 {
+   mut int i=first
+   mut f64 area=0.0
+   while i<first+count {
+      def int a=load32(ix,i*4)
+      def int b=load32(ix,i*4+4)
+      def int c=load32(ix,i*4+8)
+      assert(a>=0 && a<vcnt && b>=0 && b<vcnt && c>=0 && c<vcnt,"global index bounds")
+      assert(a!=b && b!=c && a!=c,"nondegenerate topology")
+      edge_add(counts,a,b) edge_add(counts,b,c) edge_add(counts,c,a)
+      def f64 ax=load32_f32(verts,a*12)
+      def f64 ay=load32_f32(verts,a*12+4)
+      def f64 bx=load32_f32(verts,b*12)
+      def f64 by=load32_f32(verts,b*12+4)
+      def f64 cx=load32_f32(verts,c*12)
+      def f64 cy=load32_f32(verts,c*12+4)
+      def f64 cross=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax)
+      assert(cross>0.0,"consistent positive winding")
+      area+=cross
+      i+=3
+   }
+   area
+}
+
+fn compare_boundary(ptr a,ptr b) {
+   mut int i=0
+   while i<vcnt {
+      mut int j=i+1
+      while j<vcnt {
+         def int af=load32(a,(i*vcnt+j)*4)
+         def int ar=load32(a,(j*vcnt+i)*4)
+         def int bf=load32(b,(i*vcnt+j)*4)
+         def int br=load32(b,(j*vcnt+i)*4)
+         assert(af+ar<=2 && bf+br<=2 && af<=1 && ar<=1 && bf<=1 && br<=1,"oriented manifold edge incidence")
+         assert(af-ar==bf-br,"exact original oriented boundary edge set")
+         j+=1
+      }
+      i+=1
+   }
+}
+
+def ptr source_edges=zalloc(vcnt*vcnt*4)
+def ptr output_edges=zalloc(vcnt*vcnt*4)
+def list identity=[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
+def list perspective=[1.0,0.0,0.0,0.25,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
+def list near_crossing=[1.0,0.0,2.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
+
+;; Independently check vertex displacement in world and projected pixels.
+;; All source endpoints must have a representative endpoint within the
+;; cumulative bound. The builder's barycentric map then bounds interiors.
+fn check_error(int node) {
+   def int begin=dag.node_source_first(graph,node)
+   def int n=dag.node_source_count(graph,node)
+   def int first=dag.node_first(graph,node)
+   def int count=dag.node_indices(graph,node)
+   def f64 error=dag.node_error(graph,node)
+   def f64 projected=dag.projected_error(graph,node,perspective,identity,320.0,240.0)
+   assert(error>=0.0 && projected>=0.0 && projected<1e60,"finite conservative error")
+   mut int i=begin
+   while i<begin+n {
+      def int v=load32(source,i*4)
+      def f64 x=load32_f32(verts,v*12)
+      def f64 y=load32_f32(verts,v*12+4)
+      def f64 px=x*160.0/(1.0+0.25*x)
+      def f64 py=y*120.0/(1.0+0.25*x)
+      mut f64 nearest=1e60
+      mut f64 screen=1e60
+      mut int j=first
+      while j<first+count {
+         def int q=load32(arena,j*4)
+         def f64 u=load32_f32(verts,q*12)
+         def f64 v0=load32_f32(verts,q*12+4)
+         def f64 dx=x-u
+         def f64 dy=y-v0
+         nearest=min(nearest,dx*dx+dy*dy)
+         def f64 sx=px-u*160.0/(1.0+0.25*u)
+         def f64 sy=py-v0*120.0/(1.0+0.25*u)
+         screen=min(screen,sx*sx+sy*sy)
+         j+=1
+      }
+      assert(nearest<=error*error+0.00000001,"cumulative endpoint error encloses source")
+      assert(screen<=projected*projected+0.00000001,"perspective error encloses measured screen displacement")
+      i+=1
+   }
+}
+
+mut int cluster_cursor=0
+for node in range(dag.node_count(graph)) {
+   def int first=dag.node_source_first(graph,node)
+   def int count=dag.node_source_count(graph,node)
+   def int children=dag.node_child_count(graph,node)
+   def int cluster_n=dag.node_cluster_count(graph,node)
+   assert(dag.node_cluster_first(graph,node)==cluster_cursor && cluster_n>0,"disjoint global cluster IDs")
+   cluster_cursor+=cluster_n
+   mut int covered=0
+   for c in range(cluster_n) {
+      def int n=dag.cluster_indices(graph,node,c)
+      assert(dag.cluster_first(graph,node,c)==dag.node_first(graph,node)+covered && n>0 && n<=192 && n%3==0,"bounded cluster ranges, at most 192 unique vertex IDs")
+      covered+=n
+   }
+   assert(covered==dag.node_indices(graph,node),"all clusters belong to atomic replacement")
+   if children>0 {
+      mut int cursor=first
+      def int child_first=dag.node_child_first(graph,node)
+      for j in range(children) {
+         def int child=child_first+j
+         assert(child<node && dag.node_source_first(graph,child)==cursor,"acyclic child source partition")
+         cursor+=dag.node_source_count(graph,child)
+         assert(dag.node_error(graph,node)>=dag.node_error(graph,child),"monotonic error")
+      }
+      assert(cursor==first+count,"parent covers every child region")
+   }
+   memset(source_edges,0,vcnt*vcnt*4)
+   memset(output_edges,0,vcnt*vcnt*4)
+   def f64 a=record_edges(source_edges,source,first,count)
+   def f64 b=record_edges(output_edges,arena,dag.node_first(graph,node),dag.node_indices(graph,node))
+   compare_boundary(source_edges,output_edges)
+   assert(abs(a-b)<0.000001,"exact planar area for every replacement")
+   check_error(node)
+}
+assert(dag.node_cluster_count(graph,4)==2 && dag.node_child_count(graph,4)==2,"many-to-many cluster replacement, not one leaf per parent")
+
+def int mixed=dag.select_cut(graph,identity,identity,320.0,240.0,48.0)
+assert(mixed==3 && dag.cut_indices(graph)==672,"projected budget admits mixed level")
+assert(dag.cut_node(graph,0)==4 && dag.cut_node(graph,1)==2 && dag.cut_node(graph,2)==3,"adjacent region independently refined")
+memset(source_edges,0,vcnt*vcnt*4)
+memset(output_edges,0,vcnt*vcnt*4)
+def f64 source_area=record_edges(source_edges,source,0,icnt)
+mut f64 cut_area=0.0
+mut int cursor=0
+for j in range(mixed) {
+   def int node=dag.cut_node(graph,j)
+   assert(dag.node_source_first(graph,node)==cursor,"cut has no omitted or duplicated source region")
+   cursor+=dag.node_source_count(graph,node)
+   assert(dag.projected_error(graph,node,identity,identity,320.0,240.0)<=48.0,"every chosen group within budget")
+   cut_area+=record_edges(output_edges,arena,dag.node_first(graph,node),dag.node_indices(graph,node))
+}
+assert(cursor==icnt && abs(source_area-cut_area)<0.000001,"complete mixed cut coverage")
+compare_boundary(source_edges,output_edges)
+;; Shared vertical seam: every original edge still has exactly one face
+;; from each side even though their cluster levels differ.
+for y in range(h-1) {
+   def int a=y*w+8
+   def int b=a+w
+   assert(load32(output_edges,(a*vcnt+b)*4)==1 && load32(output_edges,(b*vcnt+a)*4)==1,"crack-free interior seam")
+}
+assert(dag.select_cut(graph,identity,identity,320.0,240.0,0.0)==4 && dag.cut_indices(graph)==icnt,"zero error selects leaves")
+assert(dag.select_cut(graph,identity,identity,320.0,240.0,1000.0)==1 && dag.cut_indices(graph)==432,"coarsest valid root")
+assert(dag.select_cut(graph,near_crossing,identity,320.0,240.0,1000.0)==4,"clip-plane crossing refines to leaves")
+def ptr raw=zalloc(64)
+for j in range(16) { store32_f32(raw,float(identity[j]),j*4) }
+def int before=__runtime_alloc_count()
+def int raw_cut=dag.select_cut_f32(graph,raw,raw,320.0,240.0,48.0)
+def int after=__runtime_alloc_count()
+assert(raw_cut==3 && before==after,"actual float32 matrix path selects same cut without allocation")
+assert(dag.select_cut(graph,identity,identity,0.0,240.0,48.0)==-1 && dag.cut_count(graph)==0,"invalid viewport fails open")
+store32(source,vcnt,0)
+assert(!dag.build(verts,vcnt,12,source,icnt,true),"out-of-range input rejected")
+store32(source,1,0)
+assert(!dag.build(verts,vcnt,12,source,icnt,true),"degenerate input rejected")
+store32(source,0,0)
+;; Append an already oriented triangle, adding a repeated directed edge.
+def ptr duplicate=zalloc((icnt+3)*4)
+memcpy(duplicate,source,icnt*4)
+memcpy(ptr_add(duplicate,icnt*4),source,12)
+assert(!dag.build(verts,vcnt,12,duplicate,icnt+3,true),"nonmanifold edge input fails open")
+free(duplicate)
+free(raw,source_edges,output_edges,source,verts)
+dag.release(graph)
+print("CLUSTER-DAG-OK")
+NY
+}

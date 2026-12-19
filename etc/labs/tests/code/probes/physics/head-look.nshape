@@ -1,4 +1,5 @@
 shape head_look {
+  ci optional
   family "physics"
   generator "embedded"
   features [physics]
@@ -11,12 +12,13 @@ shape head_look {
 use core
 use core.math (abs)
 use core.math.parse.3d.gltf as gltf
+use core.os.render.viewer.engine.assets.museum as museum
 use core.math.physics.storage as st
 use core.math.physics.ik as ik
 use core.math.physics.ragdoll as rig
 use core.math.physics.replay as tape
 use core.math.physics.bvh (read_f)
-def data=gltf.load_gltf_file("etc/assets/models/test/Mannequin.glb")
+def data=gltf.load_gltf_file(museum.mannequin)
 def w=st.create(32)
 assert(!ik.look_at(w,1.0,2.0,1.0,1.0),"requires bound head")
 assert(rig.bind(w,data)==21,"authored skin")

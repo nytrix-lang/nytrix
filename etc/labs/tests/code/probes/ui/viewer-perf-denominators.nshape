@@ -1,0 +1,86 @@
+shape viewer_perf_denominators {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "VIEWER-PERF-DENOMINATORS-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render.viewer.engine.runtime as engine
+
+fn fields(str line) dict {
+   mut dict out={}
+   for word in str.split_words(line) {
+      def parts=str.split(word,"=")
+      if parts.len==2 { out[parts[0]]=float(atof(parts[1])) }
+   }
+   out
+}
+
+engine._pt_reset()
+;; Seven updates reach the render path; the eighth exits before attempting
+;; a frame. Updates, submissions, actual draws and direct end calls differ.
+for i in range(8) { engine._pt_record(engine._PT_UPD,6000) }
+engine._pt_record(engine._PT_ANIM,2000)
+engine._pt_record(engine._PT_ANIM,6000)
+
+engine._pt_record_begin(1000,false)
+engine._pt_record_frame_result(false,false,false)
+;; Direct fresh frame; a real world draw and two overlay preparations.
+engine._pt_record_begin(3000,true)
+engine._pt_record(engine._PT_WORLD,12000)
+engine._pt_record(engine._PT_DRAW,20000)
+engine._pt_record(engine._PT_W_ENV,3000)
+engine._pt_record(engine._PT_PREP,2000)
+engine._pt_record(engine._PT_PREP,4000)
+engine._pt_record_end(6000,true)
+engine._pt_record_frame_result(true,false,false)
+;; Cached static world: successful begin/end but no world/draw timing.
+engine._pt_record_begin(5000,true)
+engine._pt_record_end(9000,true)
+engine._pt_record_frame_result(true,false,true)
+;; Idle present only: internal begin/end are opaque; wrapper has own sample.
+engine._pt_record_reuse(10000,true)
+engine._pt_record_frame_result(true,true,false)
+;; An unsuccessful idle attempt redraws, then direct fallback draws again.
+;; Both actual draw calls count even though the final submit fails.
+engine._pt_record(engine._PT_DRAW,40000)
+engine._pt_record(engine._PT_WORLD,24000)
+engine._pt_record_reuse(30000,false)
+engine._pt_record_begin(7000,true)
+engine._pt_record(engine._PT_DRAW,60000)
+engine._pt_record(engine._PT_WORLD,36000)
+engine._pt_record_end(12000,false)
+engine._pt_record_frame_result(false,false,false)
+;; Another cache-only submission, followed by a successful redraw through
+;; the idle wrapper (fresh outcome, no direct begin/end timing).
+engine._pt_record_reuse(20000,true)
+engine._pt_record_frame_result(true,true,false)
+engine._pt_record(engine._PT_DRAW,80000)
+engine._pt_record(engine._PT_WORLD,48000)
+engine._pt_record_reuse(40000,true)
+engine._pt_record_frame_result(true,false,false)
+
+def f=fields(engine._pt_summary_line(5))
+assert(f.get("frames")==5 && f.get("submitted")==5,"successful frames")
+assert(f.get("fresh")==2 && f.get("cached")==2 && f.get("world_cached")==1 && f.get("failed")==2,"distinct outcomes")
+assert(f.get("upd_calls")==8 && f.get("upd_us")==6,"all updates including no render")
+assert(f.get("anim_calls")==2 && f.get("anim_us")==4,"animation uses own sample count")
+assert(f.get("begin_calls")==4 && f.get("begin_failed")==1 && f.get("begin_us")==4,"begin attempts include failed acquire")
+assert(f.get("end_calls")==3 && f.get("end_failed")==1 && f.get("end_us")==9,"end attempts include failed submit")
+assert(f.get("world_calls")==4 && f.get("world_us")==30,"actual world draws, including failed submit")
+assert(f.get("draw_calls")==4 && f.get("draw_us")==50,"actual draws, not submissions or updates")
+assert(f.get("prep_calls")==2 && f.get("prep_us")==3,"independent overlay preparations")
+assert(f.get("w_env_calls")==1 && f.get("w_env_us")==3,"subphase absent on static path")
+assert(f.get("stats_calls")==0 && f.get("stats_us")==0,"unsampled stage reports zero")
+assert(f.get("reuse_calls")==4 && f.get("reuse_submitted")==3 && f.get("reuse_us")==25,"reuse wrapper independent")
+
+engine._pt_reset()
+def empty=fields(engine._pt_summary_line(0))
+assert(empty.get("upd_calls")==0 && empty.get("draw_us")==0 && empty.get("begin_failed")==0 && empty.get("submitted")==0,"reset clears samples")
+print("VIEWER-PERF-DENOMINATORS-OK")
+NY
+}

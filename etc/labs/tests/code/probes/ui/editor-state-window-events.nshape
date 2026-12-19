@@ -8,8 +8,8 @@ shape editor-state-window-events {
   expect_stdout "editor-window-state-ok"
   source ny <<'NY'
 use core
-use core.os.ui.render as render
-use core.os.ui.window as window
+use core.os.render as render
+use core.os.render.window as window
 struct EditorState { dict data }
 def EditorState editor_state = EditorState(borrow(dict(8)))
 mut dict values = borrow(editor_state.data)

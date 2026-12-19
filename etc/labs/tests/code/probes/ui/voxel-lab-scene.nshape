@@ -1,0 +1,191 @@
+shape voxel_lab_scene {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "VOXEL-LAB-SCENE-OK"
+  source ny generate python <<'PY'
+from pathlib import Path
+import json
+import os
+
+# ny-test emits the Ny source alongside this generator in its temporary
+# directory. Resolve the real launcher from the repository, without copying
+# the implementation into the fixture.
+root = Path(os.environ.get("NYTRIX_ROOT", "."))
+launcher = (root / "etc/labs/tests/code/probes/ui/fixtures/voxel-reference.ny").resolve(strict=True)
+path = Path(os.path.relpath(launcher, Path(__file__).resolve().parent)).as_posix()
+print("use " + json.dumps(path, ensure_ascii=False) + " as voxel")
+print(r"""
+use core
+use core.math (abs,PI)
+use core.math.physics.storage as st
+use core.math.physics.voxel as vox
+use core.math.physics.bvh (read_f)
+use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.voxel.scene as scene
+
+fn legacy_view(bool canopy,int chunk=0) list {
+   def center=12.0*float(chunk)
+   canopy ? mat.mat4_look_at_xyz(22.0,21.0,29.0,0.0,10.0,0.0,0.0,1.0,0.0) :
+      mat.mat4_look_at_xyz(center+5.0,5.4,8.4,center,1.4,0.0,0.0,1.0,0.0)
+}
+
+fn matrix_equal(list a,list b) bool {
+   if a.len!=18 || b.len!=18 { return false }
+   for i in range(18) {
+      if float(a[i])!=float(b[i]) { return false }
+   }
+   true
+}
+
+fn camera_equal(dict a,dict b) bool {
+   float(a["yaw"])==float(b["yaw"]) && float(a["pitch"])==float(b["pitch"]) &&
+      float(a["zoom"])==float(b["zoom"])
+}
+
+fn same_surface(ptr a,ptr b,int vertices) bool {
+   ;; Restored chunks can have a different body iteration order. Compare
+   ;; complete six-vertex faces (including shading) as a multiset.
+   def count=int(vertices/6)
+   def ptr matched=zalloc(count)
+   assert(matched,"surface comparison")
+   for i in range(count) {
+      mut found=false
+      for j in range(count) {
+         if load8(matched,j)==0 && memcmp(a+i*384,b+j*384,384)==0 {
+            store8(matched,1,j)
+            found=true
+            break
+         }
+      }
+      if !found { free(matched) return false }
+   }
+   free(matched)
+   true
+}
+
+fn check_default_camera(dict s,bool canopy,int chunk=0) {
+   def w,h=canopy ? 640.0 : 800.0,canopy ? 480.0 : 560.0
+   def matrices=voxel.camera_matrices(s,w,h)
+   def expected=legacy_view(canopy,chunk)
+   def projection=mat.mat4_perspective(canopy ? 0.85 : 0.80,w/h,0.1,canopy ? 120.0 : 100.0)
+   assert(matrix_equal(matrices[0],projection) && matrix_equal(matrices[1],expected) &&
+      matrix_equal(matrices[2],mat.mat4_mul(projection,expected)),"legacy capture matrices match exactly")
+}
+
+fn check_dock(dict s) {
+   def before=voxel.camera_matrices(s,800.0,560.0)
+   def list projection=clone(before[0])
+   def list vp=clone(before[2])
+   def after=voxel.camera_matrices(s,800.0,560.0,420.0)
+   assert(float(after[0][2])==float(projection[2])*0.75 &&
+      float(after[0][7])==float(projection[7])*0.75,"dock keeps square pixels")
+   def target=[0.0,1.4,0.0,1.0]
+   def q=mat.mat4_mul_vec4(vp,target)
+   def r=mat.mat4_mul_vec4(after[2],target)
+   ;; Renderer matrix multiplication uses single-precision lanes.
+   assert(abs(float(r[0])/float(r[3])-0.75*float(q[0])/float(q[3]))<1e-6 &&
+      abs(float(r[1])/float(r[3])-(0.75*float(q[1])/float(q[3])+0.25))<1e-6,
+      "dock moves the target into visible viewport")
+   assert(abs(float(r[2])/float(r[3])-float(q[2])/float(q[3]))<1e-6,"dock preserves depth")
+}
+
+def s=voxel.create()
+def bridge=s["bridge"]
+def ptr w=bridge["world"]
+def ptr p=bridge["scene"]
+assert(voxel.can_cut(s) && st.body_count(w)==15 && int(bridge["steps"])==0 && !bridge["paused"],"initial live bridge")
+assert(!voxel.command(s,"step"),"single step only while paused")
+check_default_camera(s,false)
+check_dock(s)
+assert(voxel.orbit(s,0.4,0.2) && voxel.zoom(s,0.8),"bridge camera changes")
+def saved_camera=clone(voxel.camera(s))
+def altered=voxel.camera_matrices(s,800.0,560.0)
+assert(!matrix_equal(altered[1],legacy_view(false)),"camera changes actual view matrix")
+
+assert(voxel.command(s,"pause") && voxel.command(s,"cut") && !voxel.can_cut(s),"cut resident bridge while paused")
+assert(!voxel.command(s,"cut"),"duplicate cut unavailable")
+def a=scene.root(p,0,0)
+def b=scene.root(p,0,1)
+assert(a && b && !scene.root(p,0,2),"two independent fragments")
+def start=read_f(w,st.resolve(w,a))
+for i in range(5) { assert(voxel.step(s),"paused frame") }
+assert(read_f(w,st.resolve(w,a))==start && int(bridge["steps"])==0,"paused frames leave real positions unchanged")
+assert(voxel.command(s,"step"),"single paused physics tick")
+def once=read_f(w,st.resolve(w,a))
+assert(abs(once-start)>0.001 && int(bridge["steps"])==1,"one tick moves real fragment")
+assert(voxel.step(s) && read_f(w,st.resolve(w,a))==once && int(bridge["steps"])==1,"next paused frame does not double-step")
+assert(voxel.command(s,"play") && voxel.step(s) && int(bridge["steps"])==2,"resume advances exactly one tick")
+for i in range(70) { assert(voxel.step(s),"advance real fragments") }
+assert(voxel.command(s,"toggle_pause") && bridge["paused"],"toggle pause")
+def n=voxel.prepare(s,false)
+assert(n==6*(80+44) && scene.floor_bounce(p)>0.0,"cut exposed faces and dynamic GI")
+def int prepared=int(bridge["prepare_count"])
+assert(voxel.prepare(s,false)==n && int(bridge["prepare_count"])==prepared,"unchanged paused scene reuses prepared surface")
+def bounce=scene.floor_bounce(p)
+def ptr copy=malloc(n*64)
+assert(copy,"copy prepared surface")
+memcpy(copy,scene.vertices(p),n*64)
+assert(voxel.command(s,"gi") && voxel.prepare(s,false)==n && scene.floor_bounce(p)==0.0,"real GI switch")
+assert(memcmp(copy,scene.vertices(p),n*64)!=0,"GI affects rendered vertices")
+assert(voxel.command(s,"gi") && voxel.command(s,"far") && voxel.can_cut(s),"far bridge has its own cut availability")
+assert(!scene.resident(p,0) && !st.resolve(w,a),"near bodies actually evicted")
+assert(camera_equal(voxel.camera(s),saved_camera),"stream retains camera orientation")
+assert(voxel.command(s,"cut") && !voxel.can_cut(s),"cut far bridge independently")
+assert(voxel.command(s,"near") && !voxel.can_cut(s),"near stays cut after restoration")
+assert(scene.resident(p,0) && st.body_count(w)==15,"bounded restored residency")
+assert(voxel.prepare(s,false)==n && same_surface(copy,scene.vertices(p),n) &&
+   abs(scene.floor_bounce(p)-bounce)<1e-8,"restored geometry and GI parity")
+free(copy)
+
+assert(voxel.command(s,"foliage") && !voxel.can_cut(s) && !voxel.command(s,"step"),"bridge hidden while foliage active")
+def tree=s["tree"]
+assert(int(tree["seed"])==voxel.INITIAL_SEED && int(tree["occupied"])==998 && int(tree["faces"])==2670,"legacy deterministic foliage")
+assert(voxel.prepare(s,false)==2670*6,"real foliage mesh")
+check_default_camera(s,true)
+assert(voxel.orbit(s,-0.6,0.1) && voxel.zoom(s,1.3),"independent foliage camera")
+def foliage_camera=clone(voxel.camera(s))
+def mesh=tree["mesh"]
+def count=int(mesh["count"])
+def ptr original=malloc(count*64)
+assert(original,"copy foliage vertices")
+memcpy(original,mesh["ptr"],count*64)
+assert(!voxel.command(s,"regenerate",-1) && !voxel.command(s,"regenerate",voxel.SEED_MAX+1) &&
+   !voxel.command(s,"regenerate",1.25) && !voxel.command(s,"regenerate","123"),"invalid seed rejected")
+assert(s["tree"]["mesh"]["ptr"]==mesh["ptr"] && int(s["seed"])==voxel.INITIAL_SEED,"invalid input keeps live foliage")
+assert(voxel.command(s,"regenerate",12345678) && int(s["seed"])==12345678 &&
+   int(s["tree"]["seed"])==12345678,"explicit seed regenerates actual geometry")
+def changed=s["tree"]["mesh"]
+assert(int(changed["count"])!=count || memcmp(original,changed["ptr"],count*64)!=0,"distinct seed changes geometry")
+assert(voxel.command(s,"regenerate",voxel.SEED_MAX) && int(s["seed"])==voxel.SEED_MAX,"maximum four-byte seed")
+assert(voxel.command(s,"regenerate") && int(s["seed"])==voxel.SEED_MIN,"next seed wraps")
+assert(voxel.command(s,"reset_seed") && int(s["seed"])==voxel.INITIAL_SEED,"reset seed")
+def reset_mesh=s["tree"]["mesh"]
+assert(int(reset_mesh["count"])==count && memcmp(original,reset_mesh["ptr"],count*64)==0,"seed reset reconstructs identical vertices")
+free(original)
+assert(camera_equal(voxel.camera(s),foliage_camera),"seed changes retain foliage camera")
+assert(voxel.step(s) && int(bridge["steps"])==72,"hidden bridge simulation does not advance")
+assert(voxel.command(s,"destruction") && camera_equal(voxel.camera(s),saved_camera),"bridge camera preserved across modes")
+assert(bridge["paused"] && !voxel.can_cut(s),"cut and pause preserved across modes")
+assert(voxel.command(s,"camera_reset"),"reset active camera")
+check_default_camera(s,false)
+assert(voxel.command(s,"far"),"select far chunk")
+check_default_camera(s,false,1)
+assert(voxel.command(s,"reset") && voxel.can_cut(s) && bool(s["bridge"]["paused"]) &&
+   int(s["bridge"]["steps"])==0 && bool(s["bridge"]["gi"]),"reset bridge restores occupancy without resuming paused simulation")
+assert(voxel.command(s,"far") && voxel.can_cut(s),"reset restores both chunks")
+assert(voxel.command(s,"foliage") && camera_equal(voxel.camera(s),foliage_camera),"other camera untouched by bridge reset")
+assert(voxel.zoom(s,100.0) && float(voxel.camera(s)["zoom"])==2.2 &&
+   voxel.zoom(s,0.0001) && float(voxel.camera(s)["zoom"])==0.45 && !voxel.zoom(s,0.0),"bounded camera zoom")
+assert(voxel.orbit(s,100.0,100.0) && abs(float(voxel.camera(s)["yaw"]))<=PI &&
+   voxel.orbit(s,0.0,-100.0),"bounded orbit")
+assert(voxel.command(s,"camera_reset"),"reset foliage camera")
+check_default_camera(s,true)
+assert(voxel.release(s) && voxel.release(s),"idempotent owned scene release")
+print("VOXEL-LAB-SCENE-OK")
+""")
+PY
+}

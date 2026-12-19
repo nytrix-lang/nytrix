@@ -9,8 +9,8 @@ shape ui_flex_layout {
   expect_stdout "layout tests passed"
   source ny <<'NY'
 use core
-use core.os.ui.flex as flex
-use core.os.ui.anim as anim
+use core.os.render.viewer.toolkit.flex as flex
+use core.os.render.viewer.toolkit.anim as anim
 use core.os as os
 use core.os.path as ospath
 fn _near(any a, f64 b) bool { def f64 d = float(a) - b d < 0.01 && d > -0.01 }

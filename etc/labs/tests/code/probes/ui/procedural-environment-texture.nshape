@@ -8,7 +8,7 @@ shape procedural-environment-texture {
   expect_message "ENV-TEXTURE-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.texture as texture
+use core.os.render.viewer.texture as texture
 
 ;; The first conversion must be correct too: generated skyboxes call this
 ;; path before any UI interaction has had a chance to warm the JIT helpers.

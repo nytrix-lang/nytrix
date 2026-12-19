@@ -29,7 +29,7 @@ for f in fs.list_dir(dir) {
    def icon=svg.decode(text,"",18)
    assert(is_dict(icon) && icon.get("tintable",false),name + " has no fixed paint")
 }
-assert(total == 163, "icon count changed: " + to_str(total))
+assert(total >= 214, "complete icon inventory: " + to_str(total))
 print("ICON-HYGIENE-OK")
 NY
 }

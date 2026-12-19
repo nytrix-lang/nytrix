@@ -9,7 +9,7 @@ shape ui_mock_indexed_mesh {
   expect_message "UI-MOCK-INDEXED-MESH-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render as gfx
+use core.os.render as gfx
 gfx.set_backend_type(gfx.BACKEND_MOCK)
 assert(gfx.init_window(16, 16, "indexed mesh", 0, false, false, 1), "mock window")
 def int stride = int(gfx.VERTEX_STRIDE)

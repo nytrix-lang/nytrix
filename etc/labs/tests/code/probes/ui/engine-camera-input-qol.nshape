@@ -1,0 +1,114 @@
+shape engine_camera_input_qol {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "CAMERA-INPUT-QOL-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sqrt)
+use core.math.float (is_nan,is_inf)
+use core.os.render as gfx
+use core.os.render.viewer.scene.camera as camera
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.runtime as runtime
+use core.os.render.viewer.engine.runtime (_shots,_shot,_shot_near,_view_direction,_orbit_radius,_rmb_context_origin,_rmb_hold_ns,_viewport_context_request,_scene_load_finalizing,_viewport_fly)
+use core.os.render.viewer.engine.state
+use core.os.render.viewer.engine.shots as shots
+use core.os.render.viewer.engine.editor.navigation as nav
+use core.os.render.viewer.engine.ui.hierarchy as hierarchy
+use core.os.render.viewer.scene.identity as scenes
+use core.os.render.window.consts
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,700,"Camera input"),"mock")
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(0.85)
+_win_w=1000.0
+_win_h=700.0
+_gui_show_editor=true
+_gui_visible=true
+_gui_show_inspector=true
+_gui_inspector_tab=0
+show_scene=true
+def m1=[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,2.0,3.0,10.0,1.0]
+def m2=[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,-2.0,3.0,10.0,1.0]
+def lens={"type":"perspective","yfov":0.8,"znear":0.2,"zfar":80.0}
+def views=[{"node_idx":0,"camera_idx":0,"camera":lens,"name":"Same","world_matrix":m1},
+   {"node_idx":1,"camera_idx":0,"camera":lens,"name":"Same","world_matrix":m2}]
+def doc={"gltf":{"nodes":[{"name":"Same","camera":0},{"name":"Same","camera":0}],"cameras":[lens]}}
+def scene={"gltf_data":doc,"parts":[],"fit_scale":1.0,"physics":{},"camera_instances":views}
+assert(ensure_matrices(),"engine matrix initialization")
+runtime._setup_camera()
+runtime._init_scene_cameras(scene)
+assert(shots.resolve_node(_shots,0)==0 && shots.resolve_node(_shots,1)==1 && shots.resolve_node(_shots,99)==-1,"node identity not duplicate names")
+def recalled=runtime._select_shot(1,false)
+print("camera recall",recalled,runtime._camera_state_snapshot(),_shot,camthreed.get(0),runtime._shots.get("views",[]).len)
+assert(recalled && abs(float(runtime._camera_state_snapshot().get(0))+2.0)<0.0001 && runtime._shot==1,"actual authored camera")
+print("stage free")
+assert(runtime._leave_saved_view() && _shot==-1 && abs(float(runtime._camera_state_snapshot().get(0))+2.0)<0.0001 && abs(_shot_near-0.2)<0.0001,"free view retains lens and pose")
+print("stage recall")
+assert(runtime._select_shot(1,false) && _shot==1,"recall same camera again")
+print("stage axis begin")
+def initial=nav.begin(camthreed,0.0,0.0,_orbit_radius,false).get("center")
+for dir in ["front","back","left","right","top","bottom"] {
+   print("stage axis",dir)
+   assert(runtime._set_view_direction(dir) && _view_direction==dir && _shot==-1,"axis action "+dir)
+   print("stage axis done",dir)
+   def now=nav.begin(camthreed,0.0,0.0,_orbit_radius,false).get("center")
+   for i in range(3) { assert(abs(float(now[i])-float(initial[i]))<0.0001,"axis pivot preserved") }
+   for v in M_V { assert(!is_nan(float(v)) && !is_inf(float(v)),"finite view matrix") }
+   def side=sqrt(float(M_V[2])*float(M_V[2])+float(M_V[6])*float(M_V[6])+float(M_V[10])*float(M_V[10]))
+   assert(side>0.9,"nondegenerate view at poles")
+}
+print("stage input")
+assert(!runtime._set_view_direction("invalid"),"reject unknown axis")
+assert(runtime._rmb_drag_delta([10.0,10.0],[11.0,11.0],1.0).len==0,"right-click slop")
+def d=runtime._rmb_drag_delta([10.0,10.0],[16.0,10.0],1.0)
+assert(d.len==2 && float(d[0])==6.0,"initial drag sample retained")
+print("stage right tap")
+_rmb_context_origin=[120.0,100.0]
+_rmb_hold_ns=ticks()
+runtime._app_handle_mouse_button_released({"button":1,"x":120.0,"y":100.0})
+assert(_viewport_context_request.len==2 && !_rmb_look_active,"right tap queues context menu without capture")
+runtime._app_handle_focus_out()
+assert(_viewport_context_request.len==0 && _rmb_context_origin.len==0,"focus loss clears queued menu")
+print("stage look")
+runtime._begin_rmb_look()
+def yaw=float(runtime._camera_state_snapshot().get(6))
+_mouse_dx_acc=18.0
+runtime._app_handle_mouse_button_released({"button":1})
+assert(!_rmb_look_active && abs(float(runtime._camera_state_snapshot().get(6))-yaw)>0.001 && _mouse_dx_acc==0.0,"same-frame motion/release retained")
+runtime._begin_rmb_look()
+_move_w=true
+runtime._app_handle_focus_out()
+assert(!_move_w && !_rmb_look_active,"focus loss clears movement")
+print("stage fly")
+runtime._app_handle_mouse_enter()
+assert(runtime._toggle_viewport_fly() && _viewport_fly && _rmb_look_active,"explicit compatibility fly command latches")
+assert(runtime._camera_keyboard_nav_allowed(true,true),"captured navigation overrides stale GUI keyboard focus")
+runtime._app_handle_mouse_button_released({"button":1})
+assert(_rmb_look_active && _viewport_fly,"latched fly ignores RMB release")
+assert(runtime._app_handle_escape_key(KEY_ESCAPE) && !_viewport_fly && !_rmb_look_active,"Escape exits latched fly")
+assert(runtime._toggle_viewport_fly(),"reenter fly")
+runtime._app_handle_focus_out()
+assert(!_viewport_fly && !_rmb_look_active,"focus out cancels fly")
+print("stage load")
+_scene_load_finalizing=false
+_startup_post_load_pending=false
+_scene_load_async_thread=1
+_scene_load_async_job={"done":false,"ok":false}
+assert(!runtime._scene_loading_input_guard_active(),"background prepare keeps old scene interactive")
+_scene_load_finalizing=true
+assert(runtime._scene_loading_input_guard_active(),"scene swap guards input")
+_scene_load_finalizing=false
+show_scene=false
+assert(runtime._scene_loading_input_guard_active(),"empty initial load guards world navigation")
+_scene_load_async_thread=0
+_scene_load_async_job=nil
+gfx.shutdown()
+print("CAMERA-INPUT-QOL-OK")
+NY
+}

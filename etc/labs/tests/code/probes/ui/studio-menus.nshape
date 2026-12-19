@@ -9,14 +9,14 @@ shape studio_menus {
   source ny <<'NY'
 use core
 use core.str as str
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
-use core.os.ui.render.viewer.engine.editor.commands as commands
-use core.os.ui.render.viewer.engine.inspector as inspector
-use core.os.ui.render.viewer.engine.panels as panels
-use core.os.ui.render.viewer.engine.editor.scope as scope
-use core.os.ui.render.viewer.editor.prompt as prompt
-use core.os.ui.window.consts
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.editor.commands as commands
+use core.os.render.viewer.engine.ui.inspector as inspector
+use core.os.render.viewer.engine.ui.panels as panels
+use core.os.render.viewer.engine.editor.scope as scope
+use core.os.render.viewer.editor.ui.prompt as prompt
+use core.os.render.window.consts
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,800,"Menu"),"offscreen")
 gui.set_headless_input(true)
 fn frame(int k=0,f64 width=920.0) str {
@@ -34,13 +34,12 @@ fn frame(int k=0,f64 width=920.0) str {
 frame()
 frame(KEY_F10)
 assert(gui.any_popup_open(),"open")
-frame(KEY_RIGHT)
 frame(KEY_DOWN)
 assert(frame(KEY_ENTER)=="mesh" && !gui.any_popup_open(),"accept Edit")
 frame(KEY_F10)
 frame(KEY_LEFT)
 frame(KEY_UP)
-assert(frame(KEY_ENTER)=="stats","wrap to Debug and last item")
+assert(frame(KEY_ENTER)=="stats details","wrap to Debug and last item")
 frame(KEY_F10)
 frame(KEY_ESCAPE)
 assert(!gui.any_popup_open(),"escape")

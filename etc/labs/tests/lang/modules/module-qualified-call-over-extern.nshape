@@ -8,7 +8,7 @@ shape module_qualified_call_over_extern {
   expect_message "MODULE-QUALIFIED-CALL-OVER-EXTERN-OK"
   source ny <<'NY'
 use core
-use core.os.ui.window
+use core.os.render.window
 module pal2(
    close,
    hide,

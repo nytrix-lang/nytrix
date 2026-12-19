@@ -9,9 +9,9 @@ shape editor_keymap_profiles {
   expect_message "commands ok"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.editor.commands (rebind, unbind, user_bindings, parse_bindings, load_bindings_file, commands, all_commands, enabled, with_tag, by_id, id_for_chord, which_key, has_id, config, set_enabled, is_enabled, toggle, toggles, row_id, row_key, row_tag, keymap, set_keymap, keymap_names, bindings_for, describe_chord)
-use core.os.ui.render.viewer.editor.keychord as chord
-use core.os.ui.window.consts as key
+use core.os.render.viewer.editor.input.commands (rebind, unbind, user_bindings, parse_bindings, load_bindings_file, commands, all_commands, enabled, with_tag, by_id, id_for_chord, which_key, has_id, config, set_enabled, is_enabled, toggle, toggles, row_id, row_key, row_tag, keymap, set_keymap, keymap_names, bindings_for, describe_chord)
+use core.os.render.viewer.editor.input.keychord as chord
+use core.os.render.window.consts as key
 use core.os (pid, file_write, file_remove)
 use core.os.path as path
 
@@ -95,16 +95,16 @@ assert(!chord.pending(overridden.get(0)) && id_for_chord(overridden.get(1), prev
    id_for_chord("C-c", {"scratch": true}) == "copy", "an exact conditional action overrides copy while and binds before or")
 
 ;; Buffer switcher: the palette over an item list (C-SPC x b).
-use core.os.ui.render.viewer.editor.palette as pal
+use core.os.render.viewer.editor.ui.palette as pal
 def buf_rows = [["README.md", "buffer:0", "current", "etc/docs/README.md", "buffer"],
-                ["engine.ny", "buffer:1", "", "etc/labs/engine.ny", "buffer"],
+                ["editor.ny", "buffer:1", "", "etc/labs/editor.ny", "buffer"],
                 ["* scratch", "buffer:2", "", "scratch", "buffer"]]
 mut ps = pal.open_items(pal.state(), buf_rows, "buffers")
 assert(pal.is_open(ps) && pal.items_mode(ps) == "buffers", "item palette opens in buffers mode")
 assert(pal.state_matches(ps).len == 3, "an empty query lists every buffer")
-ps["query"] = "eng"
-def eng_hit = pal.state_matches(ps)
-assert(eng_hit.len == 1 && to_str(eng_hit.get(0).get(1)) == "buffer:1", "the query filters buffers by name")
+ps["query"] = "edi"
+def editor_hit = pal.state_matches(ps)
+assert(editor_hit.len == 1 && to_str(editor_hit.get(0).get(1)) == "buffer:1", "the query filters buffers by name")
 ps["query"] = "scr"
 assert(pal.state_matches(ps).len == 1 && to_str(pal.state_matches(ps).get(0).get(1)) == "buffer:2", "dirty buffers match their name")
 ps = pal.open(ps)

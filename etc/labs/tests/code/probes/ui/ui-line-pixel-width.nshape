@@ -13,8 +13,8 @@ shape ui-line-pixel-width {
 ;; the framebuffer is measured: a line across the view, and a line receding
 ;; into depth whose near and far ends must be equally wide.
 use core
-use core.os.ui.render as gfx
-use core.os.ui.render.matrix as mx
+use core.os.render as gfx
+use core.os.render.viewer.geometry.matrix as mx
 
 ;; The expansion depends on a correct 4x4 inverse.
 def inv_t = mx.mat4_inverse(mx.mat4_translate(1.0, 2.0, 3.0))

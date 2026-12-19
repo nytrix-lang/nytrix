@@ -11,9 +11,9 @@ shape editor-keychord-prefix {
 ;; Prefix keys: the unified C-SPC leader waits for its suffix, expires after
 ;; PREFIX_TIMEOUT, is cancelled by C-M-g, and never leaks into the next chord.
 use core
-use core.os.ui.window.consts as key
-use core.os.ui.render.viewer.editor.commands as cmd
-use core.os.ui.render.viewer.editor.keychord as chord
+use core.os.render.window.consts as key
+use core.os.render.viewer.editor.input.commands as cmd
+use core.os.render.viewer.editor.input.keychord as chord
 
 fn press(any st, int k, int mods) list { chord.command_chord(st, {"key": k, "mods": mods}) }
 

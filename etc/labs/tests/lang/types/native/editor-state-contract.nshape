@@ -7,7 +7,7 @@ shape test_editor_state_contract {
   timeout 60
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.editor as editor
+use core.os.render.viewer.editor as editor
 
 def dict state = editor.state([editor.buffer("scratch", "", "one\ntwo")])
 assert(is_dict(editor.current_buffer(state)), "editor current buffer is a dict")

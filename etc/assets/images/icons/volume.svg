@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Volume</title>
+  <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 9H7L12 5V19L7 15H3ZM15.5 8.5Q20 12 15.5 15.5M18 4.5Q25 12 18 19.5"/>
+  </g>
+</svg>

@@ -9,7 +9,7 @@ shape cpu_nested_scissor {
   expect_message "CPU-SCISSOR-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render as gfx
+use core.os.render as gfx
 
 gfx.set_backend_type(gfx.BACKEND_MOCK)
 def win = gfx.init_window(16, 16, "scissor")

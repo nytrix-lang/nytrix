@@ -1,4 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
   <title>Framebuffer</title>
-  <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3 9V4a1 1 0 0 1 1-1h5 M15 3h5a1 1 0 0 1 1 1v5 M21 15v5a1 1 0 0 1-1 1h-5 M9 21H4a1 1 0 0 1-1-1v-5 M8 8h8v8H8Z M12 8v8 M8 12h8"/>
+  <rect fill="currentColor" x="3" y="3" width="8" height="8" rx="1"/>
+  <rect fill="currentColor" x="13" y="3" width="8" height="8" rx="1"/>
+  <rect fill="currentColor" x="3" y="13" width="8" height="8" rx="1"/>
+  <path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M14.2 14.2H19.8V19.8H14.2Z"/>
 </svg>

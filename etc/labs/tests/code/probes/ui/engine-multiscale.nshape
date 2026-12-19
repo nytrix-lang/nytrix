@@ -1,0 +1,76 @@
+shape engine_multiscale {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "MULTISCALE-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.trace.denoise as filter
+use core.math.physics.bvh as tri
+def int w=33
+def int h=25
+def int n=w*h
+def raw=zalloc(32*n)
+def guide=zalloc(filter.guide_stride*n)
+def fine=zalloc(32*n)
+def multi=zalloc(32*n)
+assert(raw && guide && fine && multi,"buffers")
+;; Two parallel layers deliberately share material, normal and nearly equal
+;; camera depth. Each has a distinct mean and block-correlated sample noise.
+for i in range(n) {
+   def int x=i%w
+   def int y=i/w
+   def bool right=x>=16
+   def f64 truth=right ? 3.0 : 1.0
+   def int phase=((x/3+y/3)%2)*2-1
+   def f64 value=truth+0.3*float(phase)
+   def int g=i*filter.guide_stride
+   store32_f32(guide,right ? 10.02 : 10.0,g)
+   store32_f32(guide,1.0,g+8)
+   store32(guide,0x3377ff,g+16)
+   tri.write_f(guide+g,3,float(x)*0.001)
+   tri.write_f(guide+g,4,right ? 0.02 : 0.0)
+   tri.write_f(guide+g,5,float(y)*0.001)
+   mut f64 mean=0.0
+   for k in range(8) {
+      def f64 sample=value+(k%2==0 ? 1.0 : -1.0)*0.6
+      filter.observe(guide,i,mean,sample,k+1)
+      mean+=(sample-mean)/float(k+1)
+   }
+   for c in range(3) { tri.write_f(raw,4*i+c,mean) }
+   tri.write_f(raw,4*i+3,8.0)
+   assert(abs(filter.variance(raw,guide,i)-0.36/7.0)<1e-10,"variance of sample mean")
+}
+mut f64 raw_error=0.0
+mut f64 fine_error=0.0
+mut f64 multi_error=0.0
+for i in range(n) {
+   filter.pixel(raw,guide,fine,w,h,i,1)
+   filter.pixel(raw,guide,multi,w,h,i,3)
+   def f64 truth=i%w>=16 ? 3.0 : 1.0
+   def f64 a=tri.read_f(raw,4*i)-truth
+   def f64 b=tri.read_f(fine,4*i)-truth
+   def f64 c=tri.read_f(multi,4*i)-truth
+   raw_error+=a*a fine_error+=b*b multi_error+=c*c
+   assert(abs(c)<=0.30000001,"no parallel-layer bleed")
+   assert(tri.read_f(multi,4*i+3)==8.0 && tri.read_f(raw,4*i+3)==8.0,"raw counts retained")
+}
+print("MULTISCALE-MSE",raw_error/float(n),fine_error/float(n),multi_error/float(n))
+assert(multi_error<fine_error && fine_error<raw_error,"wider consistent means reduce noise")
+;; A coarse estimate sees distant bright radiance outside the local
+;; neighborhood. Clamping must keep the stable fine neighborhood intact.
+for i in range(9) {
+   def ptr q=guide+i*filter.guide_stride
+   store32_f32(q,10.0,0)
+   tri.write_f(q,3,float(i)*0.001)
+   tri.write_f(q,6,800.0)
+   for k in range(3) { tri.write_f(raw,4*i+k,i<3 ? 1.0 : 3.0) }
+}
+filter.pixel(raw,guide,multi,9,1,0,3)
+assert(tri.read_f(multi,0)==1.0,"coarse bright radiance clamped to fine neighbors")
+free(raw) free(guide) free(fine) free(multi)
+print("MULTISCALE-OK")
+NY
+}

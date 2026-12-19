@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Perspective projection</title>
+  <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 8L16 3V21L3 16ZM16 3L21 8V16L16 21M3 8V16M7 6.5V17.5"/>
+  </g>
+</svg>

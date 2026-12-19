@@ -1,0 +1,58 @@
+shape memscan-session {
+  ci windows-skip
+  family "runtime-os"
+  generator "embedded"
+  features [os proc memory scanner]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3"
+  expect compile_and_run
+  expect_message "MEMSCAN-SESSION-OK"
+  source ny <<'NY'
+use core
+use core.os as os
+use core.os.proc as proc
+use core.os.sys as sys
+use core.os.memscan as ms
+use core.os.memscanfork as session
+
+fn main() int {
+   #linux {
+      if os.uid() == 0 {
+         assert(!session.start(["/bin/sleep", "10"]), "root launch refused")
+         print("MEMSCAN-SESSION-OK (root guard)")
+         return 0
+      }
+      def int self_fd = proc.pidfd_open(os.pid())
+      if self_fd < 0 {
+         assert(!session.start(["/bin/sleep", "10"]), "unsupported kernel refused")
+         print("MEMSCAN-SESSION-OK (pidfd guard)")
+         return 0
+      }
+      sys.sys_close_quiet(self_fd)
+      assert(!session.start([]), "empty target")
+      assert(!session.start(["sleep", "10"]), "explicit path required")
+      assert(!session.start(["/nonexistent/nytrix-debug-target"]), "missing target")
+      assert(session.start(["/bin/sleep", "30"], false), session.last_error())
+      def int child = session.target_pid()
+      assert(child > 0 && child != os.pid(), "distinct target")
+      assert(ms.attached() && ms.pid() == child && !ms.can_write(), "scoped read-only attachment")
+      def list row = proc.pid_stat(proc.read("/proc/" + to_str(child) + "/stat"))
+      assert(row.len == 10 && int(row.get(3, -1)) == os.pid(), "direct child")
+      def int born = int(row.get(7, -1))
+      assert(ms.load_maps(child).len > 0, "target maps available")
+      assert(session.poll(), "session remains active")
+      assert(session.stop() && !session.active() && !ms.attached(), "detach and stop")
+      assert(!proc.pid_stat_valid(child, born), "child reaped")
+      assert(session.stop(), "idempotent stop")
+      assert(session.start(["/bin/sleep", "0.5"]), session.last_error())
+      os.msleep(1000)
+      assert(!session.poll() && !session.active() && !ms.attached(), "natural exit")
+      print("MEMSCAN-SESSION-OK")
+      return 0
+   } #else {
+      print("MEMSCAN-SESSION-OK (Linux only)")
+      return 0
+   } #endif
+}
+NY
+}

@@ -1,0 +1,668 @@
+shape engine_preview_navigation {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "PREVIEW-NAVIGATION-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sqrt,exp)
+use core.os.render as gfx
+use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.window as window
+use core.os.render.window.consts
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.runtime as runtime
+use core.os.render.viewer.engine.runtime (_app_win,_orbit_radius,_lmb_look_origin,_look_button,_viewport_fly,_nav_drag,_middle_mouse_active,_middle_mouse_suppress_scroll_until_ns,_rmb_context_origin,_viewport_context_request,_scene_load_finalizing)
+use core.os.render.viewer.engine.state
+use core.os.render.viewer.engine.shell as shell
+use core.os.render.viewer.engine.editor.navigation as nav
+use core.os.render.viewer.engine.editor.preview as preview
+use core.os.render.viewer.engine.editor.inspect.passes as passes
+use core.os.render.viewer.engine.ui.hierarchy as hierarchy
+use core.os.render.viewer.toolkit.gizmo as world
+use core.os.render.viewer.scene.identity as scenes
+
+profile.set_bool("NY_UI_DOCK",true)
+profile.set_bool("NY_UI_ZOOM_EASE",false)
+profile.set_str("NY_UI_MOUSE_LOOK_SMOOTH_PCT","100")
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"CPU backend")
+_app_win=gfx.init_window(1200,800,"Preview navigation")
+assert(_app_win,"mock window")
+_win_w=1200.0 _win_h=800.0
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(0.85)
+_gui_scale=0.85
+_gui_show_editor=true _gui_visible=true
+_gui_show_inspector=true _gui_inspector_tab=0
+_gui_workspace_mode=1
+_gui_probe_mode=0
+_viewport_helpers=true _viewport_transform=true _viewport_orientation=false
+show_scene=true
+_startup_post_load_pending=false _scene_load_finalizing=false
+def ptr verts=zalloc(3*64)
+def xyz=[-2.0,-2.0,0.0,2.0,-2.0,0.0,0.0,2.0,0.0]
+for i in range(3) {
+   for a in range(3) { store32_f32(verts,float(xyz[i*3+a]),i*64+a*4) }
+}
+def part={"vptr":verts,"vcnt":3,"node_idx":0,"base_color_u32":0x3377ff,"visible":true,
+   "min":[-2.0,-2.0,0.0],"max":[2.0,2.0,0.0]}
+def scene={"min":part["min"],"max":part["max"],"physics":{},"parts":[part],"geometry_revision":1}
+scenes.bind(scene)
+assert(ensure_matrices(),"matrices")
+M_SP=mat.mat4_identity()
+M_PW=mat.mat4_identity()
+runtime._setup_camera()
+runtime._mount_layers()
+assert(gui.dock_layout_load("engine",shell.studio_dock_layout(_win_w,_gui_scale)),"in-memory studio dock")
+_gui_dock_ready=true
+
+;; The tests drive the production window event queue and dispatcher. No
+;; native window, GPU or wall-clock sleeps are necessary.
+mut bool fast=false
+mut int clicks=0
+fn queue(int typ,dict data) {
+   assert(window.push_event(_app_win,typ,data),"enqueue actual event")
+}
+fn down(int b,f64 x,f64 y,int mods=0) { queue(EVENT_MOUSE_BUTTON_PRESSED,{"button":b,"x":x,"y":y,"mod":mods,"mods":mods}) }
+fn up(int b,f64 x,f64 y,int mods=0) { queue(EVENT_MOUSE_BUTTON_RELEASED,{"button":b,"x":x,"y":y,"mod":mods,"mods":mods}) }
+fn motion(f64 x,f64 y) { queue(EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y,"relative":false,"raw":false}) }
+fn key(int k,bool pressed=true) { queue(pressed ? EVENT_KEY_PRESSED : EVENT_KEY_RELEASED,{"key":k,"action":pressed ? 1 : 0,"mod":0}) }
+fn pump() {
+   if fast {
+      ;; The fast path returns false when input must be handled by the
+      ;; normal update. In Studio that includes the GUI-aware event pump.
+      if !runtime._fast_view_pump_events() && _gui_show_editor { _=runtime._app_process_events() }
+   }
+   else { _=runtime._app_process_events() }
+}
+fn panel_frame(bool docked,bool text_field=false) {
+   gui.set_enabled(true)
+   gui.prepare_input(_app_win,_win_w,_win_h)
+   gui.begin_frame(0,0,_win_w,_win_h)
+   if docked {
+      def inset=runtime._studio_bar_height(gui.scale())
+      assert(gui.dockspace("engine",0.0,inset,_win_w,_win_h-inset),"dock frame")
+      def r=gui.window_rect("editor_main")
+      assert(gui.begin_window("editor_main","Scene",float(r[0]),float(r[1]),float(r[2]),float(r[3]),{"titlebar":false}),"editor panel")
+   } else {
+      assert(gui.begin_window("floating_controls","Scene",0.0,0.0,220.0,260.0,{"pinned":true,"titlebar":false,"movable":false,"resizable":false}),"floating panel")
+   }
+   if gui.button("action","Action",100.0) { clicks+=1 }
+   if text_field { _=gui.input_text("filter","Filter","","Search",120.0) }
+   gui.end_window()
+   gui.end_frame()
+}
+fn yaw() f64 { float(runtime._camera_state_snapshot()[6]) }
+fn pitch() f64 { float(runtime._camera_state_snapshot()[7]) }
+fn position() list {
+   def c=runtime._camera_state_snapshot()
+   [c[0],c[1],c[2]]
+}
+fn distance(list a,list b) f64 {
+   def dx=float(a[0])-float(b[0]),dy=float(a[1])-float(b[1]),dz=float(a[2])-float(b[2])
+   sqrt(dx*dx+dy*dy+dz*dz)
+}
+fn near(f64 a,f64 b) bool { abs(a-b)<0.001 }
+fn idle_owner(str msg) {
+   assert(!_rmb_look_active && !_viewport_fly && !_middle_mouse_active && !_scene_drag_active && _lmb_look_origin.len==0,msg)
+}
+fn focused_owner(str msg) {
+   assert(_rmb_look_active && _viewport_fly && !_middle_mouse_active && !_scene_drag_active && _lmb_look_origin.len==0,msg)
+}
+fn escape_focus() {
+   key(KEY_ESCAPE) pump()
+   idle_owner("Escape releases scene focus")
+   assert(runtime._desired_cursor_mode()==CURSOR_NORMAL,"Escape restores visible cursor")
+   key(KEY_ESCAPE,false) pump()
+}
+fn reset_camera() {
+   runtime._app_release_pointer_ownership("fixture reset")
+   runtime._commit_fit_camera_state(0.0,0.0,10.0,0.0,0.0,60.0)
+   _orbit_radius=10.0
+   _scene_selected=false _scene_selection_rect=false
+   _viewport_context_request=[]
+   is_ortho=false
+   _middle_mouse_suppress_scroll_until_ns=0
+   runtime._ui_update_projection_fast()
+}
+fn click_focus(f64 x,f64 y,bool gui_on) {
+   reset_camera()
+   down(0,x,y) up(0,x,y) pump()
+   if gui_on {
+      idle_owner("studio click selects without capture")
+      assert(runtime._desired_cursor_mode()==CURSOR_NORMAL,"studio selection retains cursor")
+      down(1,x,y) key(KEY_W) pump()
+      assert(_rmb_look_active && _look_button==1 && !_viewport_fly,"RMB + W captures scene")
+   } else { focused_owner("ordinary bare viewer click focuses scene") }
+   assert(runtime._desired_cursor_mode()==CURSOR_DISABLED,"focused navigation hides cursor")
+   def old=position()
+   key(KEY_W) pump()
+   runtime._app_update_simulation(0.05,false,gui_on,false,false,false)
+   assert(distance(old,position())>0.00001,"focused click accepts movement with no held mouse buttons")
+   escape_focus()
+   assert(!_move_w,"Escape clears held movement")
+   ;; W is still physically down in the mock window. The release must
+   ;; suppress live polling and pending movement, not just clear the event
+   ;; flag. Moving the restored pointer must not alter the camera either.
+   def stopped=position()
+   def stop_yaw=yaw()
+   def stop_pitch=pitch()
+   motion(x+50.0,y+20.0) pump()
+   for dt in [0.008,0.016,0.033,0.01,0.05] {
+      runtime._app_update_simulation(dt,false,gui_on,false,false,false)
+   }
+   assert(distance(stopped,position())<0.000001 && abs(yaw()-stop_yaw)<0.000001 &&
+      abs(pitch()-stop_pitch)<0.000001,"Escape produces no trailing movement or rotation")
+   key(KEY_W,false) pump()
+   if gui_on { up(1,x,y) pump() }
+}
+fn look_sample(f64 x,f64 y,bool gui_on) {
+   reset_camera()
+   def origin=position()
+   if gui_on {
+      down(0,x,y) motion(x+15.0,y+3.0) up(0,x+15.0,y+3.0) pump()
+      idle_owner("primary drag never captures studio camera")
+      assert(near(yaw(),0.0) && distance(origin,position())<0.001,"primary drag preserves camera")
+      down(1,x,y) motion(x+15.0,y+3.0) pump()
+      assert(_rmb_look_active && _look_button==1 && !_viewport_fly,"right drag enters temporary studio look")
+      runtime._app_update_simulation(0.02,false,gui_on,false,false,false)
+      def first=yaw()
+      assert(abs(first)>0.001,"first drag rotates view")
+      motion(x+35.0,y+7.0) pump()
+      runtime._app_update_simulation(0.02,false,gui_on,false,false,false)
+      assert(abs(yaw()-first)>0.001,"second absolute-only sample keeps rotating")
+      up(0,x+35.0,y+7.0) pump()
+      assert(_rmb_look_active,"wrong release preserves right capture")
+      up(1,x+35.0,y+7.0) pump()
+      idle_owner("right release restores cursor")
+      assert(runtime._desired_cursor_mode()==CURSOR_NORMAL && distance(origin,position())<0.001,"look in place")
+      return
+   }
+   down(0,x,y) pump()
+   assert(_lmb_look_origin.len==2 || (_rmb_look_active && _look_button==0),"plain primary starts navigation without F2")
+   motion(x+15.0,y+3.0) pump()
+   focused_owner("drag promotes primary to scene focus")
+   runtime._app_update_simulation(0.02,false,gui_on,false,false,false)
+   def first=yaw()
+   assert(abs(first)>0.001,"first drag rotates view")
+   ;; A backend may continue sending only absolute coordinates after the
+   ;; lock request, e.g. Wayland without relative-pointer support.
+   motion(x+35.0,y+7.0) pump()
+   runtime._app_update_simulation(0.02,false,gui_on,false,false,false)
+   assert(abs(yaw()-first)>0.001,"second absolute-only sample keeps rotating")
+   up(1,x+35.0,y+7.0) pump()
+   assert(_rmb_look_active,"wrong release preserves primary")
+   up(0,x+35.0,y+7.0) pump()
+   focused_owner("plain primary release retains scene focus")
+   def released=yaw()
+   queue(EVENT_MOUSE_POS_CHANGED,{"x":x+35.0,"y":y+7.0,"dx":10.0,"dy":0.0,"relative":true,"raw":true}) pump()
+   runtime._app_update_simulation(0.02,false,gui_on,false,false,false)
+   assert(abs(yaw()-released)>0.001,"focused scene looks with no held mouse buttons")
+   assert(distance(origin,position())<0.001,"plain drag looks in place, no translation")
+   escape_focus()
+}
+fn source_switch(f64 x,f64 y) {
+   reset_camera()
+   down(1,x,y) motion(x+14.0,y) up(1,x+14.0,y) pump()
+   runtime._app_update_simulation(0.02,false,true,false,false,false)
+   def first=yaw()
+   assert(abs(first)>0.001,"initial absolute drag retained")
+   idle_owner("first right gesture released")
+   reset_camera()
+   down(1,x,y) motion(x+14.0,y)
+   ;; Win32 WM_INPUT marks raw without an explicit relative field.
+   queue(EVENT_MOUSE_POS_CHANGED,{"x":x+22.0,"y":y,"dx":8.0,"dy":0.0,"raw":true})
+   ;; An accompanying warp/absolute event must not duplicate raw motion.
+   motion(x+100.0,y)
+   up(1,x+100.0,y) pump()
+   runtime._app_update_simulation(0.02,false,true,false,false,false)
+   assert(abs(yaw())>abs(first)+0.001,"absolute-to-raw switch retains first movement")
+   assert(abs(yaw())<abs(first)*2.5,"raw/absolute duplicate is ignored")
+   idle_owner("mixed motion release ends temporary capture")
+}
+fn orbit(f64 x,f64 y,int button=0) {
+   reset_camera()
+   def center=nav.begin(camthreed,0.0,0.0,_orbit_radius,false)["center"]
+   def before=position()
+   down(button,x,y,MOD_ALT) pump()
+   assert(_middle_mouse_active && _nav_drag.get("pan",true)==false && !_rmb_look_active,"Alt drag owns orbit")
+   up(button==0 ? 1 : 0,x,y) pump()
+   assert(_middle_mouse_active,"unrelated release preserves orbit")
+   motion(x+45.0,y+18.0) pump()
+   assert(abs(yaw())>0.001 && distance(before,position())>0.001,"orbit changes orientation and position")
+   def current=nav.begin(camthreed,0.0,0.0,_orbit_radius,false)["center"]
+   assert(distance(center,current)<0.001,"orbit preserves pivot")
+   def y0=yaw()
+   up(button,x+65.0,y+18.0,MOD_ALT) pump()
+   assert(abs(yaw()-y0)>0.001,"last release position is applied to orbit")
+   idle_owner("orbit released")
+}
+fn pan(f64 x,f64 y,int mods=0) {
+   reset_camera()
+   def before=position()
+   down(2,x,y,mods) motion(x+40.0,y+20.0) up(2,x+40.0,y+20.0,mods) pump()
+   idle_owner("same-batch pan released")
+   assert(distance(before,position())>0.001 && near(yaw(),0.0) && near(pitch(),0.0),"middle pan translates without rotating")
+   reset_camera()
+   def old=position()
+   down(2,x,y,mods) up(2,x+30.0,y+15.0,mods) pump()
+   assert(distance(old,position())>0.001 && near(yaw(),0.0),"release-only pan")
+}
+fn fly(f64 x,f64 y,bool gui_on) {
+   reset_camera()
+   down(1,x,y) motion(x+12.0,y) pump()
+   assert(_rmb_look_active && _look_button==1 && !_viewport_fly,"RMB drag begins fly without F2")
+   key(KEY_W) pump()
+   assert(_move_w && runtime._camera_keyboard_nav_allowed(gui_on,false),"held RMB accepts W")
+   def old=position()
+   runtime._app_update_simulation(0.05,false,gui_on,false,false,false)
+   assert(distance(old,position())>0.00001,"RMB/W actually flies")
+   queue(EVENT_MOUSE_POS_CHANGED,{"x":x+12.0,"y":y,"dx":18.0,"dy":0.0,"relative":true,"raw":true})
+   def y0=yaw()
+   up(0,x,y) pump()
+   assert(_rmb_look_active,"left release cannot end right look")
+   up(1,x,y) key(KEY_W,false) pump()
+   assert(abs(yaw()-y0)>0.001 && !_move_w,"RMB release flushes motion")
+   idle_owner("right released")
+}
+fn zoom(f64 x,f64 y) {
+   reset_camera()
+   def f=float(camthreed[16])
+   queue(EVENT_MOUSE_SCROLL,{"x":x,"y":y,"dx":0.0,"dy":1.0}) pump()
+   assert(float(camthreed[16])<f,"viewport scroll zooms with no fly latch")
+}
+
+fn speed() f64 { sqrt(_vx*_vx+_vy*_vy+_vz*_vz) }
+fn response(f64 x,f64 y,bool gui_on) {
+   reset_camera()
+   assert(runtime._camera_interactive_enabled(),"mock live viewport uses editor response")
+   def start=position()
+   down(1,x,y) key(KEY_W) pump()
+   assert(_rmb_look_active && _look_button==1,"right+W promotes immediately")
+   for dt in [0.007,0.021,0.003,0.035,0.034] {
+      runtime._app_update_simulation(dt,false,gui_on,false,false,false)
+   }
+   def top=_spd/_drag
+   def rate=3.0*_damp
+   def expected=top*(1.0-exp(-rate*0.1))
+   assert(near(speed(),expected),"event-to-sim 100ms speed: "+to_str([speed(),expected]))
+   assert(near(distance(start,position()),top*(0.1-(1.0-exp(-rate*0.1))/rate)),"event-to-sim displacement")
+   key(KEY_W,false) pump()
+   for dt in [0.007,0.021,0.003,0.035,0.034] {
+      runtime._app_update_simulation(dt,false,gui_on,false,false,false)
+   }
+   assert(near(speed(),expected*exp(-6.0*_drag*0.1)),"event-to-sim braking")
+   up(1,x,y) pump()
+   idle_owner("right release stops")
+   assert(speed()==0.0 && float(camthreed[5])==0.0,"release clears camera arrays")
+
+   ;; Feed a batch exceeding the old 1000-pixel per-frame limit through the
+   ;; real event queue, including a raw notification marked relative=false.
+   reset_camera()
+   down(1,x,y) key(KEY_W) key(KEY_W,false) pump()
+   def angle=yaw()
+   for i in range(12) {
+      queue(EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y,"dx":120.0,"dy":0.0,"relative":false,"raw":true})
+   }
+   motion(x+99.0,y)
+   pump()
+   runtime._app_update_simulation(0.016,false,gui_on,false,false,false)
+   def wanted=angle+1440.0*_sens*_rmb_look_sens_mul
+   assert(near(yaw(),wanted),"event-to-sim raw sum and duplicate filtering: "+to_str([yaw(),wanted]))
+   assert(near(float(camthreed[6]),yaw()),"frame synchronizes pose")
+   escape_focus()
+   def final=position()
+   def final_yaw=yaw()
+   motion(x+105.0,y) pump()
+   runtime._app_update_simulation(0.1,false,gui_on,false,false,false)
+   assert(position()==final && yaw()==final_yaw,"Escape no trailing movement")
+   up(1,x,y) pump()
+}
+
+fn fly_vertical(f64 x,f64 y) {
+   reset_camera()
+   def start=position()
+   down(1,x,y) key(KEY_Q) pump()
+   assert(_rmb_look_active,"RMB + Q enters fly")
+   runtime._app_update_simulation(0.1,false,true,false,false,false)
+   assert(float(position()[1])<float(start[1]),"Q descends")
+   key(KEY_Q,false) up(1,x,y) pump()
+   reset_camera()
+   def low=position()
+   down(1,x,y) key(KEY_E) pump()
+   runtime._app_update_simulation(0.1,false,true,false,false,false)
+   assert(float(position()[1])>float(low[1]),"E ascends")
+   key(KEY_E,false) up(1,x,y) pump()
+   idle_owner("vertical fly released")
+   key(KEY_ESCAPE) pump()
+   queue(EVENT_KEY_PRESSED,{"key":KEY_ESCAPE,"action":2,"mod":0}) pump()
+   assert(_gui_show_editor,"ordinary or repeated Escape does not close studio")
+   key(KEY_ESCAPE,false) pump()
+}
+
+fn dolly(f64 x,f64 y) {
+   profile.set_str("NY_UI_ZOOM_EASE","")
+   reset_camera()
+   def lens=float(camthreed[16])
+   queue(EVENT_MOUSE_SCROLL,{"x":x,"y":y,"dx":0.0,"dy":1.0}) pump()
+   assert(near(float(camthreed[16]),lens),"default wheel retains lens")
+   assert(near(_orbit_radius,10.0*exp(-0.12)) && near(float(position()[2]),_orbit_radius),"default wheel dollies toward focus")
+   queue(EVENT_MOUSE_SCROLL,{"x":x,"y":y,"dx":0.0,"dy":-1.0}) pump()
+   assert(near(float(position()[2]),10.0),"inverse wheel restores focus distance")
+   profile.set_bool("NY_UI_ZOOM_EASE",false)
+}
+
+fn root_edit(dict s,f64 x,f64 y) {
+   reset_camera()
+   gui.clear_focus(true)
+   runtime.exec_cmd("select")
+   assert(_scene_selected && hierarchy.selected_part()<0,"explicit scene root selected")
+   _scene_selection_rect=true
+   _gui_inspector_tab=0
+   _gizmo_snap=false
+   def camera_before=position()
+   def original=[s.get("edit_tx",0.0),s.get("edit_ty",0.0),s.get("edit_tz",0.0)]
+   def undo_before=s.get("undo",[])
+   def redo_before=s.get("redo",[])
+   motion(x,y)
+   pump()
+   ;; Use real keyboard focus on a button. request_focus also claims text
+   ;; ownership, which is intentionally protected from viewport shortcuts.
+   gui.focus_window("editor_main")
+   panel_frame(true)
+   key(KEY_TAB)
+   key(KEY_TAB,false)
+   pump()
+   assert(gui.focused_id()=="editor_main::action" && !gui.editing_text(),"non-text hierarchy focus")
+   key(KEY_G)
+   pump()
+   assert(_scene_drag_active && _scene_drag_state.get("modal") && _gizmo_mode==0,"G immediately grabs the selected root, without a mode switch")
+   assert(!_rmb_look_active && runtime._desired_cursor_mode()==CURSOR_NORMAL,"grab retains editor pointer")
+   key(KEY_G,false)
+   motion(x+45.0,y+12.0)
+   pump()
+   assert([s.get("edit_tx",0.0),s.get("edit_ty",0.0),s.get("edit_tz",0.0)]!=original,"real root translation")
+   key(KEY_X)
+   key(KEY_X,false)
+   pump()
+   assert(_scene_drag_active && _gizmo_axis==1,"axis lock rebases modal transform")
+   key(KEY_ESCAPE)
+   key(KEY_ESCAPE,false)
+   pump()
+   assert(!_scene_drag_active && _scene_selected &&
+      [s.get("edit_tx",0.0),s.get("edit_ty",0.0),s.get("edit_tz",0.0)]==original,"Escape restores transform and selection")
+   assert(s.get("undo",[])==undo_before && s.get("redo",[])==redo_before,"cancel does not change history")
+   motion(x,y)
+   pump()
+   key(KEY_R)
+   key(KEY_R,false)
+   pump()
+   assert(_scene_drag_active && _gizmo_mode==1,"R rotates; no scale shortcut conflict")
+   def old_rot=[s.get("edit_rx",0.0),s.get("edit_ry",0.0)]
+   motion(x+30.0,y+15.0)
+   pump()
+   key(KEY_ENTER)
+   key(KEY_ENTER,false)
+   pump()
+   assert(!_scene_drag_active && [s.get("edit_rx",0.0),s.get("edit_ry",0.0)]!=old_rot,"Enter commits rotation")
+   motion(x,y)
+   pump()
+   key(KEY_S)
+   key(KEY_S,false)
+   pump()
+   assert(_scene_drag_active && _gizmo_mode==2,"S scales")
+   def old_scale=s.get("edit_sx",1.0)
+   motion(x+30.0,y-15.0)
+   pump()
+   down(0,x+30.0,y-15.0)
+   up(0,x+30.0,y-15.0)
+   pump()
+   assert(!_scene_drag_active && s.get("edit_sx",1.0)!=old_scale,"primary confirms scaling")
+   assert(position()==camera_before && !_rmb_look_active,"editing never moves the camera")
+   key(KEY_W)
+   key(KEY_W,false)
+   pump()
+   assert(_gizmo_mode==0 && !_scene_drag_active,"W selects move gizmo")
+   key(KEY_E)
+   key(KEY_E,false)
+   pump()
+   assert(_gizmo_mode==1 && !_scene_drag_active,"E selects rotate gizmo")
+   key(KEY_T)
+   key(KEY_T,false)
+   pump()
+   assert(_gizmo_mode==2 && !_scene_drag_active,"T selects scale gizmo")
+   queue(EVENT_KEY_PRESSED,{"key":KEY_TAB,"action":1,"mod":MOD_SHIFT,"mods":MOD_SHIFT})
+   queue(EVENT_KEY_RELEASED,{"key":KEY_TAB,"action":0,"mod":MOD_SHIFT,"mods":MOD_SHIFT})
+   pump()
+   assert(_gizmo_snap,"Shift+Tab toggles snapping")
+   _gizmo_snap=false
+   key(KEY_G)
+   key(KEY_G,false)
+   pump()
+   assert(_scene_drag_active,"another modal grab")
+   queue(EVENT_FOCUS_OUT,{})
+   pump()
+   assert(!_scene_drag_active,"focus loss cancels modal editing")
+   queue(EVENT_FOCUS_IN,{})
+   pump()
+   reset_camera()
+}
+
+fn picked_edit(dict s) {
+   reset_camera()
+   hierarchy.selection_clear(s)
+   _gui_inspector_tab=0
+   _gizmo_snap=false
+   def p=world.project_point(M_VP,_win_w,_win_h,0.0,0.0,0.0)
+   assert(p.len>=2,"rendered triangle projects into viewport")
+   def x=float(p[0]),y=float(p[1])
+   assert(!gui.hit_test(x,y),"projected triangle is in the viewport")
+   motion(x,y) down(0,x,y) up(0,x,y) pump()
+   assert(hierarchy.selected_part()==0 && !_scene_selected && runtime._viewport_pick_method=="triangle","actual viewport triangle click selects the mesh, not the root")
+   idle_owner("mesh click does not capture camera")
+   def before=position()
+   def old=[s.get("edit_tx",0.0),s.get("edit_ty",0.0),s.get("edit_tz",0.0)]
+   def undo_before=s.get("undo",[]),redo_before=s.get("redo",[])
+
+   ;; A real text field retains focus even with the pointer over the mesh.
+   panel_frame(true,true)
+   assert(gui.request_focus("editor_main::filter") && gui.editing_text(),"text field owns keyboard")
+   key(KEY_G) key(KEY_G,false) pump()
+   assert(gui.editing_text() && gui.focused_id()=="editor_main::filter" && !_scene_drag_active &&
+      hierarchy.selected_part()==0 && !_scene_selected,"typing G cannot start a hidden transform")
+   gui.clear_focus(true)
+   panel_frame(true)
+   assert(passes.request_target("screen_hiz"),"inspection view requested")
+   key(KEY_G) key(KEY_G,false) pump()
+   assert(!_scene_drag_active && hierarchy.selected_part()==0 && !_scene_selected,"inspection pass cannot transform underlying scene")
+   passes.clear_target()
+
+   ;; A stale non-text panel focus must not require another viewport click.
+   gui.focus_window("editor_main")
+   panel_frame(true)
+   key(KEY_TAB) key(KEY_TAB,false) pump()
+   assert(gui.focused_id()=="editor_main::action" && !gui.editing_text(),"non-text panel focus")
+   key(KEY_G) pump()
+   assert(_scene_drag_active && _scene_drag_state.get("modal",false) && _gizmo_mode==0 && _gizmo_axis==0,
+      "first G after a real mesh pick starts a free move")
+   assert(_scene_selected && hierarchy.selected_part()<0,"imported mesh promotes to the editable scene root")
+   assert(runtime._desired_cursor_mode()==CURSOR_NORMAL && !_rmb_look_active,"modal move owns absolute pointer")
+   key(KEY_G,false)
+   motion(x+45.0,y+12.0)
+   key(KEY_W) key(KEY_S) key(KEY_D)
+   queue(EVENT_MOUSE_SCROLL,{"x":x+45.0,"y":y+12.0,"dx":0.0,"dy":1.0})
+   pump()
+   runtime._app_update_simulation(0.05,false,true,false,false,false)
+   assert(_scene_drag_active && _gizmo_mode==0 && !_move_w && !_move_s && !_move_d && position()==before &&
+      near(yaw(),0.0) && near(pitch(),0.0),"modal move suppresses camera keys, look and wheel")
+   assert([s.get("edit_tx",0.0),s.get("edit_ty",0.0),s.get("edit_tz",0.0)]!=old,"picked mesh really moves the editable root")
+   key(KEY_W,false) key(KEY_S,false) key(KEY_D,false)
+   key(KEY_X) key(KEY_X,false) pump()
+   assert(_scene_drag_active && _gizmo_axis==1 && !near(float(s.get("edit_tx",0.0)),float(old[0])) &&
+      near(float(s.get("edit_ty",0.0)),float(old[1])) && near(float(s.get("edit_tz",0.0)),float(old[2])),"X lock changes only X")
+   key(KEY_X) key(KEY_X,false) pump()
+   assert(_scene_drag_active && _gizmo_axis==0,"second X releases axis lock")
+   down(1,x+45.0,y+12.0) up(1,x+45.0,y+12.0) pump()
+   assert(!_scene_drag_active && _scene_selected &&
+      [s.get("edit_tx",0.0),s.get("edit_ty",0.0),s.get("edit_tz",0.0)]==old,"right click cancels and restores root transform")
+   assert(s.get("undo",[])==undo_before && s.get("redo",[])==redo_before,"canceled mesh promotion creates no history")
+
+   ;; Re-select the mesh through the viewport and confirm a fresh move.
+   reset_camera()
+   hierarchy.selection_clear(s)
+   motion(x,y) down(0,x,y) up(0,x,y) pump()
+   assert(hierarchy.selected_part()==0 && !_scene_selected,"real pick again")
+   key(KEY_G) key(KEY_G,false) pump()
+   assert(_scene_drag_active && _scene_drag_state.get("modal",false),"fresh G begins immediately")
+   motion(x+24.0,y) pump()
+   key(KEY_ENTER) key(KEY_ENTER,false) pump()
+   assert(!_scene_drag_active && _scene_selected && !near(float(s.get("edit_tx",0.0)),float(old[0])),"Enter commits picked mesh move")
+   assert(position()==before && near(yaw(),0.0) && near(pitch(),0.0) && !_rmb_look_active,"confirmation leaves camera unchanged")
+   runtime.exec_cmd("undo")
+   assert([s.get("edit_tx",0.0),s.get("edit_ty",0.0),s.get("edit_tz",0.0)]==old,"committed move is undoable")
+   reset_camera()
+}
+
+panel_frame(true)
+runtime._sync_dock_projection(true)
+runtime._ui_update_projection_fast()
+def area=gui.dock_spacer_rect("engine","@viewport")
+assert(area.len==4 && float(area[2])>200.0,"docked preview")
+def dx=float(area[0])+float(area[2])*0.5
+def dy=float(area[1])+float(area[3])*0.45
+assert(!gui.hit_test(dx,dy),"dock opening is not GUI")
+print("docked raster gestures")
+click_focus(dx,dy,true)
+look_sample(dx,dy,true)
+source_switch(dx,dy)
+orbit(dx,dy)
+pan(dx,dy)
+pan(dx,dy,MOD_SHIFT)
+orbit(dx,dy,2)
+fly(dx,dy,true)
+response(dx,dy,true)
+fly_vertical(dx,dy)
+dolly(dx,dy)
+zoom(dx,dy)
+for route in [false,true] {
+   fast=bool(route)
+   print("picked direct transform pump",fast)
+   picked_edit(scene)
+}
+fast=false
+root_edit(scene,dx,dy)
+
+print("live path-traced preview gestures")
+reset_camera()
+preview.set_live(true)
+assert(preview.is_live(),"live preview requested")
+def before=clone(runtime._preview_source_to_clip())
+_=preview.advance(scene,before,runtime._camera_view_aspect())
+assert(preview.tree && preview.job,"actual CPU live trace")
+def ptr original=preview.tree
+down(1,dx,dy) motion(dx+22.0,dy) up(1,dx+22.0,dy) pump()
+runtime._app_update_simulation(0.02,false,true,false,false,false)
+runtime._ui_update_projection_fast()
+def after=runtime._preview_source_to_clip()
+assert(after!=before,"actual live-preview projection follows right drag")
+_=preview.advance(scene,after,runtime._camera_view_aspect(),false,true)
+assert(preview.tree==original && preview.width==96 && !preview.snapshot_ready(),"live trace retargets moving view, reuses geometry")
+assert(gfx.begin_frame_clear([0.0,0.0,0.0,1.0]),"mock preview draw")
+runtime._draw_path_traced_view()
+gfx.end_frame()
+idle_owner("preview right drag released")
+orbit(dx,dy)
+pan(dx,dy)
+fly(dx,dy,true)
+zoom(dx,dy)
+preview.set_live(false)
+
+print("floating preview gestures")
+;; Leave the previously initialized dock tree in memory deliberately:
+;; disabling docking must ignore its stale viewport rectangle.
+profile.set_bool("NY_UI_DOCK",false)
+gui.show_window("editor_main",false)
+gui.show_window("inspector",false)
+panel_frame(false)
+runtime._sync_dock_projection(true)
+runtime._ui_update_projection_fast()
+assert(near(runtime._camera_view_aspect(),1200.0/800.0),"floating preview aspect ignores stale dock")
+assert(runtime._preview_view_projection()==M_VP,"floating preview uses full framebuffer projection")
+def fx=1050.0,fy=370.0
+assert(!gui.hit_test(fx,fy),"floating preview exposed world")
+assert(fx>float(area[0])+float(area[2]),"pointer lies outside stale dock")
+click_focus(fx,fy,true)
+look_sample(fx,fy,true)
+orbit(fx,fy)
+pan(fx,fy)
+fly(fx,fy,true)
+zoom(fx,fy)
+reset_camera()
+preview.set_live(true)
+def float_before=clone(runtime._preview_source_to_clip())
+look_sample(fx,fy,true)
+runtime._ui_update_projection_fast()
+assert(runtime._preview_source_to_clip()!=float_before,"floating live camera follows drag")
+preview.set_live(false)
+reset_camera()
+panel_frame(false)
+def control=gui.last_item_rect()
+def bx=float(control[0])+float(control[2])*0.5,by=float(control[1])+float(control[3])*0.5
+assert(gui.hit_test(bx,by),"floating control hit")
+def n=clicks
+down(0,bx,by) pump() panel_frame(false)
+up(0,bx,by) pump() panel_frame(false)
+assert(clicks==n+1 && near(yaw(),0.0),"floating control still clicks")
+idle_owner("GUI owns floating control")
+
+print("bare regular and fast viewer gestures")
+_gui_show_editor=false _gui_visible=false _gui_show_inspector=false
+_gui_show_gallery=false _gui_show_probe=false _gui_show_browser=false _gui_show_workspace=false _gui_show_graph=false
+gui.set_enabled(false)
+runtime._sync_dock_projection(false)
+runtime._ui_update_projection_fast()
+for route in [false,true] {
+   fast=bool(route)
+   click_focus(600.0,400.0,false)
+   look_sample(600.0,400.0,false)
+   orbit(600.0,400.0)
+   pan(600.0,400.0)
+   fly(600.0,400.0,false)
+   zoom(600.0,400.0)
+}
+
+;; F1 can open Studio while a bare-view fast pump already has a batch of
+;; input queued. Subsequent clicks and G must reach the full editor pump.
+reset_camera()
+hierarchy.selection_clear(scene)
+profile.set_bool("NY_UI_WARM_EDITOR_RESOURCES",false)
+def open_point=world.project_point(M_VP,_win_w,_win_h,0.0,0.0,0.0)
+def ox=float(open_point[0]),oy=float(open_point[1])
+key(KEY_F1) key(KEY_F1,false)
+motion(ox,oy) down(0,ox,oy) up(0,ox,oy)
+key(KEY_G) key(KEY_G,false)
+_=runtime._fast_view_pump_events()
+fast=false
+pump()
+assert(_gui_show_editor && _gui_visible && _scene_selected && _scene_drag_active &&
+   _scene_drag_state.get("modal",false) && _gizmo_mode==0,"F1 batch hands real selection and G to editor pump")
+key(KEY_ESCAPE) key(KEY_ESCAPE,false) pump()
+idle_owner("handoff modal cancels normally")
+
+;; Orthographic pan uses the actual projection height, even at axis poles.
+def top_cam=[0.0,10.0,0.0,0.0,0.0,0.0,0.0,-90.0]
+def top=nav.begin(top_cam,0.0,0.0,10.0,true)
+def p=nav.update(top,40.0,20.0,400.0,60.0,0.24,1.0,20.0)
+assert(near(float(p[0]),-2.0) && near(float(p[1]),10.0) && near(float(p[2]),-1.0),"orthographic pan follows pixel scale")
+assert(near(float(p[3]),0.0) && near(float(p[4]),-90.0),"pan retains exact top orientation")
+gfx.shutdown()
+free(verts)
+print("PREVIEW-NAVIGATION-OK")
+NY
+}

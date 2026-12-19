@@ -10,8 +10,8 @@ shape x11_custom_titlebar_move {
   source ny <<'NY'
 use core
 use core.common as common
-use core.os.ui.window as window
-use core.os.ui.window.platform.linux.x11 as x11
+use core.os.render.window as window
+use core.os.render.window.platform.linux.x11 as x11
 
 if common.env_trim("DISPLAY").len == 0 {
    print("skip: set DISPLAY under Xvfb")

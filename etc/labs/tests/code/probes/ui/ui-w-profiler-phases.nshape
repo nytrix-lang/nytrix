@@ -7,7 +7,7 @@ shape ui_w_profiler_phases {
   expect_stdout "UI-W-PROFILER-PHASES-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.engine.tools as tools
+use core.os.render.viewer.engine.tools as tools
 
 def p = tools.profiler_snapshot(60, 16.0, 2.0, 3.0, 4.0, 1.0,
    [60], [16.0], [4.0], [1.0], false, 0.5, 0.75, 1.25)

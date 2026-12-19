@@ -1,0 +1,106 @@
+shape studio_scene_reload {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "SCENE-RELOAD-OK"
+  timeout 180
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.scene as renderer
+use core.os.render.viewer.engine.editor.inspect.visibility as vis
+use core.os.render.viewer.engine.runtime as runtime
+use core.os.render.viewer.engine.state
+use core.os.render.viewer.scene.identity as scenes
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(320,240,"Scene reload"),"CPU renderer")
+assert(ensure_matrices(),"engine matrices")
+_win_w=320.0 _win_h=240.0
+runtime._setup_camera()
+def a_path="etc/labs/tests/code/probes/ui/fixtures/hierarchy-eight.gltf"
+def b_path="etc/assets/models/Duck.glb"
+
+fn raw_parts(dict group) list {
+   def parts=group.get("collision_parts",[])
+   assert(is_list(parts) && parts.len>0,"source geometry exists")
+   for p in parts {
+      assert(is_dict(p) && p.get("vptr",0) && p.get("iptr",0) &&
+         int(p.get("vcnt",0))>0 && int(p.get("icnt",0))>0,"valid live packed source")
+   }
+   parts
+}
+
+fn geometry_signature(list parts) list {
+   mut list sig=[]
+   for p in parts {
+      def ptr v=p["vptr"]
+      def ptr ix=p["iptr"]
+      def n=int(p["vcnt"]),m=int(p["icnt"])
+      def stride=p.get("index_type_u32",false) ? 4 : 2
+      mut int hash=2166136261
+      ;; Positions and index data are invariant across material rebinding.
+      for i in range(n) {
+         for j in range(3) { hash=((hash^load32(v,i*64+j*4))*16777619)&0xffffffff }
+      }
+      for i in range(m) {
+         def idx=stride==4 ? load32(ix,i*stride) : load16(ix,i*stride)
+         hash=((hash^idx)*16777619)&0xffffffff
+      }
+      sig=sig.append([n,m,hash])
+   }
+   sig
+}
+
+assert(runtime._load_scene_runtime_sync(a_path,false,false),"load actual Hierarchy")
+def dict a=scenes.active_scene
+def a_parts=raw_parts(a)
+assert(a_parts.len==8,"Hierarchy source has eight parts")
+def a_sig=geometry_signature(a_parts)
+def resolved_a=to_str(a.get("gltf_path",a_path))
+def dict cache=renderer._gltf_ogeom_cache
+def cache_entry=cache.get(resolved_a,{})
+assert(is_dict(cache_entry) && int(cache_entry.get("bytes",0))>0,"valid owned raw cache entry "+
+   to_str([resolved_a,cache.keys(),renderer._gltf_ogeom_cache_bytes,
+      a.get("gltf_data",{}).get("scene_index",-2),a.get("anim_count",0),a.get("skin_count",0),
+      a.get("morph_target_count",0),a.get("parts",[]).len,cache_entry.get("bytes",0)]))
+def cached_parts=cache_entry.get("mesh",{}).get("parts",[])
+assert(cached_parts.len==8 && geometry_signature(cached_parts)==a_sig,"cache snapshot contains valid raw geometry")
+for i in range(a_parts.len) {
+   assert(to_int(a_parts[i]["vptr"])!=to_int(cached_parts[i]["vptr"]) &&
+      to_int(a_parts[i]["iptr"])!=to_int(cached_parts[i]["iptr"]),"snapshot cannot borrow live allocations")
+}
+assert(runtime._load_scene_runtime_sync(b_path,false,false),"replace Hierarchy with real Duck")
+def dict b=scenes.active_scene
+assert(raw_parts(b).len==1 && a.get("parts",[]).len==0,"old draw group released")
+assert(geometry_signature(cached_parts)==a_sig,"unloading scene cannot invalidate cached buffers")
+
+assert(runtime._load_scene_runtime_sync(a_path,false,false),"reload Hierarchy")
+def dict restored=scenes.active_scene
+def restored_parts=raw_parts(restored)
+assert(restored.get("cached",false),"exercise cache hit rather than conversion fallback")
+assert(restored_parts.len==8 && geometry_signature(restored_parts)==a_sig,"cache-hit source geometry matches first load")
+assert(vis.hidden_count(restored)==0 && vis.revision(restored)==0 && b.get("parts",[]).len==0,"reload starts with clean editor visibility")
+for i in range(restored_parts.len) {
+   assert(to_int(restored_parts[i]["vptr"])!=to_int(cached_parts[i]["vptr"]),"cache hit owns independent live geometry")
+}
+;; Two simultaneous hits must not share native allocations either.
+def other=renderer.load_scene_path(resolved_a)
+assert(other.get("cached",false),"second hit")
+def other_parts=raw_parts(other)
+for i in range(other_parts.len) {
+   assert(to_int(other_parts[i]["vptr"])!=to_int(restored_parts[i]["vptr"]) &&
+      to_int(other_parts[i]["iptr"])!=to_int(restored_parts[i]["iptr"]),"independent live copies")
+}
+_=renderer.destroy_scene(other)
+assert(geometry_signature(restored_parts)==a_sig,"destroying one cache hit preserves the other")
+;; Repeat replacement with both assets now hot.
+assert(runtime._load_scene_runtime_sync(b_path,false,false) && scenes.active_scene.get("cached",false),"hot Duck")
+assert(runtime._load_scene_runtime_sync(a_path,false,false) && scenes.active_scene.get("cached",false),"hot Hierarchy again")
+assert(geometry_signature(raw_parts(scenes.active_scene))==a_sig,"repeated replacement retains source geometry")
+runtime._gui_unload_scene()
+gfx.shutdown()
+print("SCENE-RELOAD-OK")
+NY
+}

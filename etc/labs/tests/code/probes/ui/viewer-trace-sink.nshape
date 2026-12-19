@@ -5,7 +5,7 @@ shape viewer-trace-sink {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.trace as trace
+use core.os.render.viewer.host.trace as trace
 mut captured = dict(4)
 fn capture(any record) int {
    captured = record

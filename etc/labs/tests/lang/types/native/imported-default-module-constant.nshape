@@ -6,7 +6,7 @@ shape test_imported_default_module_constant {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.window.platform.contract as contract
+use core.os.render.window.platform.contract as contract
 
 ;; Defaults are evaluated in the defining module, even when the call is
 ;; lowered from an importing module.

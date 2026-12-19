@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Pan view</title>
+  <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M8 13V6A1.7 1.7 0 0 1 11.4 6V12V4.7A1.7 1.7 0 0 1 14.8 4.7V12V6.8A1.7 1.7 0 0 1 18.2 6.8V13H19A2 2 0 0 1 21 15V16C21 19.3 18.3 22 15 22H12C9.8 22 8.3 20.6 7 19L3.5 14.8A2 2 0 0 1 6.4 12.2L8 13Z"/>
+  </g>
+</svg>

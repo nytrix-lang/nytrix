@@ -3,16 +3,16 @@ shape files_picker {
   family "runtime-ui"
   generator "regression"
   template ny-test-case
-  flags_matrix "--native-only -O0"
+  flags_matrix "--native-only -O0; --native-only -O2"
   expect compile_and_run
   expect_message "FILES-PICKER-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
-use core.os.ui.render.viewer.files.picker as picker
-use core.os.ui.render.viewer.finder as finder
-use core.os.ui.window.consts
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.browser.picker as picker
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.window.consts
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1200,1600,"Picker"),"mock")
 gui.set_headless_input(true)
 fn frame(dict model,f64 zoom) list {
@@ -28,11 +28,11 @@ fn frame(dict model,f64 zoom) list {
    gui.accessibility_tree()["children"][0]["children"]
 }
 for zoom in [0.75,1.0,1.25,1.5,2.0,3.0] {
-   def m=picker.create("etc/assets/models/test","files")
+   def m=picker.create("etc/labs/tests/code/probes/ui/fixtures","files")
    m["focus"]=true
    def nodes=frame(m,zoom)
    def rows=m["filtered"]
-   assert(rows.len>10,"installed gallery")
+   assert(rows.len>10,"fixture list")
    assert(picker.shortcut(m,KEY_DOWN,false,false) && m["selected"]==rows[0][1],"first row")
    assert(picker.shortcut(m,KEY_PAGE_DOWN,false,false) && m["index"]==m["pageRows"],"page by visible rows")
    assert(picker.shortcut(m,KEY_END,false,false) && m["index"]==rows.len-1,"last row")
@@ -64,7 +64,7 @@ fn has_control(list nodes,str id) bool {
    for node in nodes { if node.get("id","")==id { return true } }
    false
 }
-def empty=picker.create("etc/assets/models/test","files",true)
+def empty=picker.create("etc/labs/tests/code/probes/ui/fixtures","files",true)
 empty["groups"]=[[],[]] empty["defaultRows"]=nil empty["dirty"]=true
 assert(!has_control(frame(empty,1.0),"files::file_all"),"empty folder is independent of the file-kind filter")
 empty["groups"]=[[],[[".clip.wav","/unused/.clip.wav",".clip.wav",false,false]]]

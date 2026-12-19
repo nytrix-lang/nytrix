@@ -1,0 +1,184 @@
+shape ui_theme_catalog {
+  family "runtime-ui"
+  generator "regression"
+  features [ny ui theme catalog]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "THEME-CATALOG-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read)
+use core.os.path as path
+use core.math.parse.data.json as json
+use core.os.render.viewer.toolkit.theme as theme
+
+fn source(str name) str {
+   def file=path.resolve_repo_asset("etc/assets/themes/"+name+".json")
+   def data=file_read(file)
+   assert(is_ok(data),"asset readable "+name)
+   unwrap(data)
+}
+
+fn packed(list color) int {
+   (int(float(color.get(0))*255.0+0.5)<<16) |
+      (int(float(color.get(1))*255.0+0.5)<<8) |
+      int(float(color.get(2))*255.0+0.5)
+}
+
+fn check_studio(str old,str id,list expected,bool light=false) {
+   def parts=theme.palette(old)
+   assert(theme.resolve(old)==id && theme.index(old)==theme.index(id),"legacy display alias "+old)
+   assert(parts.len==16 && parts==theme.palette(id),"alias resolves identical palette")
+   def roles=["bg_canvas","window","header","surface","popup","surface_hover","surface_active","press",
+      "text","text_dim","text_faint","accent","ok","warn","danger"]
+   for i in range(roles.len) {
+      def color=parts.get(roles.get(i),[])
+      assert(packed(color)==int(expected.get(i)) && float(color.get(3))==1.0,"exact migrated studio role "+old+" "+roles.get(i))
+   }
+   def border=parts.get("border",[])
+   assert(border==(light ? [0.0,0.0,0.0,0.09] : [1.0,1.0,1.0,0.08]),"exact studio border")
+}
+
+fn check_document(str id,dict doc) {
+   assert(doc.get("format")=="nytrix-ui-theme" && int(doc.get("version"))==1 && doc.get("name")==id,"versioned document "+id)
+   def parts=doc.get("parts",{})
+   def syntax=doc.get("syntax",{})
+   assert(parts.len==16 && syntax.len==12 && is_dict(doc.get("states")),"complete color roles "+id)
+   assert(theme.palette(id)==parts,"flat palette "+id)
+   assert(theme.syntax_palette(parts.get("bg_canvas"),id)==syntax,"resolved syntax "+id)
+}
+
+fn check_catalog() {
+   def names=theme.names()
+   assert(theme.default_name()=="dark" && names.get(0)=="dark","asset dark is default")
+   assert(names.len==31,"all legacy and asset choices available")
+   def parents=theme.catalog()
+   assert(parents.len==25,"variants nested rather than repeated parent rows")
+   mut count=0
+   mut seen=dict(32)
+   for parent in parents {
+      def id=to_str(parent.get("id",""))
+      assert(names.get(count)==id && theme.index(id)==count && !seen.contains(id),"deterministic parent index "+id)
+      seen[id]=true
+      count+=1
+      def doc=theme.document(id)
+      check_document(id,doc)
+      assert(doc==theme.decode(source(id)),"catalog document matches independent file decode "+id)
+      for alias in parent.get("aliases",[]) { assert(theme.resolve(to_str(alias))==id,"parent alias "+to_str(alias)) }
+      def raw=json.json_try_decode(source(id)).get("value",{})
+      def entries=raw.get("variants",{})
+      def children=parent.get("variants",[])
+      assert(children.len==entries.len,"nested variant metadata count")
+      for child in children {
+         def vid=to_str(child.get("id",""))
+         def kind=to_str(child.get("kind",""))
+         assert(names.get(count)==vid && theme.index(vid)==count && child.get("parent")==id &&
+            !seen.contains(vid),"nested selection order "+vid)
+         seen[vid]=true
+         count+=1
+         def chosen=theme.document(vid)
+         check_document(vid,chosen)
+         def stored=entries.get(kind,{})
+         assert(chosen.get("parts")==stored.get("parts") && chosen.get("states")==stored.get("states") &&
+            chosen.get("syntax")==stored.get("syntax"),"nested choice uses its stored real colors and states")
+         assert(chosen.get("parts")!=doc.get("parts"),"real variant differs from parent")
+         for alias in child.get("aliases",[]) { assert(theme.resolve(to_str(alias))==vid,"variant alias "+to_str(alias)) }
+      }
+   }
+   assert(count==names.len && seen.len==count,"unique flattened catalog")
+   names[0]="changed"
+   assert(theme.names().get(0)=="dark" && theme.index("dark")==0,"name list snapshot is independent")
+   assert(theme.resolve("dark+")=="dark-plus" && theme.resolve("MODUS VIVENDI TINTED")=="modus-vivendi-tinted","old asset aliases")
+   assert(theme.resolve("missing-theme")=="" && theme.index("missing-theme")==-1 &&
+      theme.palette("missing-theme").len==0 && theme.document("missing-theme").len==0,"unknown selection rejected")
+}
+
+fn check_dark() {
+   def d=theme.document("dark")
+   def parts=d.get("parts",{})
+   def expected={"text":[0.941,0.941,0.953,1.0],"text_dim":[0.643,0.643,0.682,1.0],
+      "text_faint":[0.435,0.435,0.478,1.0],"accent":[0.714,0.627,1.0,1.0],
+      "ok":[0.545,0.863,0.604,1.0],"warn":[0.949,0.784,0.475,1.0],
+      "danger":[1.0,0.478,0.42,1.0],"surface":[0.067,0.067,0.082,1.0],
+      "surface_hover":[0.102,0.102,0.125,1.0],"surface_active":[0.141,0.141,0.173,1.0],
+      "window":[0.031,0.031,0.039,0.98],"header":[0.055,0.055,0.067,1.0],
+      "popup":[0.047,0.047,0.059,1.0],"border":[0.149,0.149,0.18,1.0],
+      "press":[0.29,0.243,0.447,1.0],"bg_canvas":[0.031,0.031,0.039,0.98]}
+   assert(parts==expected,"default retains exact dark.json palette")
+   def states=d.get("states",{}).get("button",{})
+   for state in ["active","hovered","pressed","disabled"] {
+      def style=states.get(state,{})
+      def bg=state=="active" ? "surface_hover" : state=="hovered" ? "surface_active" : state=="pressed" ? "press" : "surface"
+      assert(style.get("background")==expected.get(bg),"dark asset original state "+state)
+      assert(style.get("text")==expected.get(state=="disabled" ? "text_faint" : "text"),"dark state ink")
+      assert(style.get("border")==expected.get(state=="pressed" || state=="hovered" ? "accent" : "border"),"dark state border")
+   }
+   def deuter=theme.palette("modus-vivendi-deuteranopia")
+   def tritan=theme.palette("modus-vivendi-tritanopia")
+   assert(deuter.get("accent")==[0.937,0.937,0.0,1.0] && deuter.get("ok")==[0.184,0.686,1.0,1.0],"real deuteranopia colors")
+   assert(tritan.get("accent")==[1.0,0.373,0.373,1.0] && tritan.get("ok")==[0.0,0.827,0.816,1.0],"real tritanopia colors")
+   def tint=theme.palette("modus-operandi-tinted")
+   assert(tint.get("window")==[0.984,0.969,0.941,1.0],"tinted palette retained")
+}
+
+fn check_isolation() {
+   def original=theme.document("dark")
+   def altered=theme.document("dark")
+   def parts=altered.get("parts")
+   def accent=parts.get("accent")
+   accent[0]=0.0
+   def buttons=altered.get("states").get("button")
+   def active=buttons.get("active")
+   def bg=active.get("background")
+   bg[0]=1.0
+   def syntax=altered.get("syntax")
+   def keyword=syntax.get("keyword")
+   keyword[0]=0.0
+   assert(altered!=original && theme.document("dark")==original,"returned nested color data is independent")
+   def catalog=theme.catalog()
+   def first=catalog.get(0,{})
+   first["label"]="corrupted label"
+   assert(theme.catalog().get(0,{}).get("label")=="Dark","metadata snapshots independent")
+}
+
+fn check_custom() {
+   def raw=theme.document("dark")
+   raw["name"]="My custom palette"
+   def parts=raw.get("parts")
+   _=parts.delete("bg_canvas")
+   _=raw.delete("syntax")
+   _=raw.delete("states")
+   def old=theme.decode(json.json_encode(raw))
+   assert(old.get("name")=="My custom palette" && old.get("parts").get("bg_canvas")==parts.get("window"),
+      "older version-1 custom file keeps name and canvas fallback")
+   assert(old.get("syntax",{}).len==0 && old.get("states",{}).len==0,"legacy optional states and syntax")
+   raw["states"]={"button":{"active":{"background":[0.1,0.2,0.3,1.0]}}}
+   raw["syntax"]={"keyword":[0.5,0.4,0.3,1.0]}
+   def custom=theme.decode(json.json_encode(raw))
+   assert(custom.get("syntax").get("keyword")==[0.5,0.4,0.3,1.0] &&
+      custom.get("states").get("button").get("active").get("background")==[0.1,0.2,0.3,1.0],"partial state and syntax contract")
+   raw["syntax"]={"keyword":[0.5,0.4]}
+   assert(theme.decode(json.json_encode(raw)).len==0,"bad syntax rejected")
+   raw["syntax"]={}
+   raw["states"]={"button":{"missing-state":{"text":[1.0,1.0,1.0,1.0]}}}
+   assert(theme.decode(json.json_encode(raw)).len==0,"bad state rejected")
+   raw["states"]={}
+   parts["accent"]=[-0.1,0.0,0.0,1.0]
+   assert(theme.decode(json.json_encode(raw)).len==0,"out-of-range color rejected")
+   assert(theme.decode("not json").len==0,"malformed JSON rejected")
+}
+
+check_catalog()
+check_dark()
+check_studio("Midnight Violet","midnight-violet",[0x110f17,0x191720,0x211e2a,0x2b2836,0x363243,0x393348,0x453b5a,0x493c64,0xeeeaf6,0xd6d3e6,0xb5aec7,0xb6a0ff,0x88daa6,0xf5c27c,0xff929f])
+check_studio("Obsidian Slate","obsidian-slate",[0x0e151b,0x151f26,0x1d2931,0x26343e,0x303f4a,0x30414d,0x364853,0x284944,0xe6eff0,0xbdcdd4,0xabbec8,0x77d4c7,0x81d8a1,0xf2ab6b,0xff918a])
+check_studio("Graphite Studio","graphite-studio",[0x141416,0x1e1e21,0x29292c,0x343438,0x3f3f44,0x414146,0x4b4846,0x534133,0xf0eee9,0xcfcac4,0xc2bdb8,0xeeb47b,0x8dd79e,0xf2cc72,0xff9595])
+check_studio("Nordic Frost","nordic-frost",[0x111722,0x192331,0x222e3f,0x2a394b,0x344458,0x33465a,0x3b4e65,0x2f4d66,0xeaf0f8,0xc6d7eb,0xb7c9df,0x94cfff,0x87dcc0,0xf6c783,0xff9fa9])
+check_studio("Daylight Studio","daylight-studio",[0xcad5de,0xd5dfe6,0xdfe7ed,0xecf1f5,0xf8fafb,0xdce9ee,0xc3dce4,0xbcd8dd,0x182631,0x354857,0x40515f,0x00616b,0x146139,0x824700,0x9e2938],true)
+check_studio("Engine Studio","engine-studio",[0x151515,0x202020,0x252525,0x2a2a2a,0x303030,0x363636,0x35485d,0x33465a,0xe8e8e8,0xc3c3c3,0xb8b8b8,0x83baff,0x83d8a0,0xf2cc72,0xff9999])
+check_isolation()
+check_custom()
+print("THEME-CATALOG-OK")
+NY
+}

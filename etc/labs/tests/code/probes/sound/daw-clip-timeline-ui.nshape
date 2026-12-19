@@ -1,0 +1,188 @@
+shape daw_clip_timeline_ui {
+  ci windows-skip
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "DAW-CLIP-TIMELINE-UI-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.daw.clips as clips
+use core.os.render.viewer.daw.session as session
+use core.os.sound.daw.engine as engine
+use core.os.sound.daw.timeline as tl
+use core.os.render.window.consts as key
+
+fn frame(dict s,bool arrange=false,f64 w=900.0,f64 h=720.0) {
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   assert(gui.begin_window("clips","",0.0,0.0,w,h,{"titlebar":false,"pinned":true,"scrollable":false,"movable":false,"resizable":false}))
+   if arrange { clips.arrangement(s,gui.scale()) }
+   else { clips.matrix(s,gui.scale()) }
+   gui.end_window()
+   gui.end_frame()
+}
+
+fn node(str id) dict {
+   for panel in gui.accessibility_tree().get("children",[]) {
+      for n in panel.get("children",[]) {
+         if n["id"]=="clips::"+id { return n }
+      }
+   }
+   {}
+}
+
+fn activate(dict s,str id,bool arrange=false,f64 w=900.0) {
+   assert(node(id).len>0,"visible "+id)
+   assert(gui.accessibility_action("clips::"+id,"activate"),"activate "+id)
+   frame(s,arrange,w)
+}
+
+fn context_action(dict s,int lane,int bar,str action) {
+   def str suffix=to_str(lane)+"."+to_str(bar)
+   assert(gui.request_focus("clips::clip"+suffix),"focus clip for context")
+   frame(s,true)
+   _=gui.feed_event(key.EVENT_KEY_PRESSED,{"key":key.KEY_MENU,"mods":0})
+   frame(s,true)
+   frame(s,true)
+   assert(gui.any_popup_open(),"clip keyboard context visible")
+   assert(gui.accessibility_action("~clips~arr_ctx"+suffix+"#ctx::"+action,"activate"),"context "+action)
+   frame(s,true)
+   frame(s,true)
+   assert(!gui.any_popup_open(),"context closes after action")
+}
+
+;; Time, meter and repeated pattern identities do not determine position by
+;; pattern number alone. Match the same rounded cumulative engine boundary.
+def bars=[[0,120,4,4],[0,120,3,8],[1,60,1,4]]
+assert(clips.timeline_position(bars,0)==[0,0.0],"song start")
+assert(clips.timeline_position(bars,96000)==[1,0.0],"repeated pattern in second bar")
+assert(clips.timeline_position(bars,114000)==[1,0.5],"meter-aware fraction")
+assert(clips.timeline_position(bars,132000)==[2,0.0],"tempo change")
+assert(clips.timeline_position(bars,180000)==[-1,0.0],"song end")
+assert(clips.timeline_position(bars,192000,48000,60)==[1,0.0],"live MIDI tempo")
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(900,720,"Clip timeline"))
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.reset_state()
+def s=session.create("Untitled.nydaw",true)
+def encoded=tl.encode(s["doc"])
+frame(s)
+assert(node("launch2.2").get("name","").len>0,"accessible clip name")
+assert(s["lanes"].len==tl.TRACKS,"track drop regions")
+activate(s,"launch2.2")
+assert(s["track"]==2 && s["clip"]==1 && session.step_count(s)==tl.STEPS,"select independent clip")
+assert(!session.changed(s) && tl.encode(s["doc"])==encoded,"selection is nondestructive")
+activate(s,"clip_copy")
+assert(s["clip_board"][0][0]==s["doc"]["tracks"][2]["patterns"][1][0],"copy actual bank")
+activate(s,"launch4.3")
+activate(s,"clip_paste")
+assert(s["doc"]["tracks"][4]["patterns"][2][0]==s["doc"]["tracks"][2]["patterns"][1][0],"paste actual notes")
+assert(tl.valid(s["doc"]),"valid clipboard edit")
+activate(s,"clip_map")
+assert(s["doc"]["bars"][0][0]==2,"explicit mapping to arrangement")
+session.flush(s)
+assert(session.changed(s),"clipboard and mapping enter history")
+assert(session.history(s,false),"undo edit")
+assert(!session.changed(s) && s["doc"]["bars"][0][0]==0 && s["doc"]["tracks"][4]["patterns"][2][0]==0,"undo restores original notes and bank")
+
+;; Launch selection and scene are independently actionable. Offline driver
+;; exercises the actual engine queue without opening the hardware device.
+def ptr e=engine.create()
+def ptr pcm=malloc(2048*4)
+s["engine"]=e
+assert(engine.submit(e,s["doc"])>0)
+frame(s)
+activate(s,"launch1.2")
+assert(!s["playing"],"selection does not launch")
+activate(s,"clip_launch")
+assert(s["playing"] && engine.process(e,pcm,512),"launch selected lane")
+assert((engine.clip_state(e,1)&255)==2 && (engine.clip_state(e,2)&255)==0,"only selected lane launched")
+frame(s)
+assert(node("launch1.2").get("name","").contains("playing"),"active clip accessible")
+activate(s,"scene0")
+assert(engine.process(e,pcm,512) && (engine.clip_state(e,1)>>8)==1,"queue return to song")
+frame(s)
+assert(node("launch1.0").get("name","").contains("queued"),"queued state accessible")
+s["engine"]=0
+s["playing"]=false
+engine.release(e)
+free(pcm)
+
+for i in range(6) { assert(session.bar_action(s,0,"append")) }
+session.select_bar(s,0)
+gui.reset_state()
+frame(s,true,390.0)
+def shown=session.timeline_view(s)
+assert(shown[1]<tl.BARS,"compact viewport")
+assert(node("timeline_bar0").len>0 && node("timeline_next").len>0,"navigation available")
+activate(s,"timeline_next",true,390.0)
+assert(session.timeline_view(s)[0]==1,"scroll across bars")
+activate(s,"clip3.1",true,390.0)
+assert(s["bar"]==1 && s["track"]==3 && s["clip"]==-1,"arrangement cell selects track and bar")
+activate(s,"timeline_in",true,390.0)
+assert(session.timeline_view(s)[1]<shown[1],"zoom")
+activate(s,"timeline_edit",true,390.0)
+assert(s["tab"]==1 && s["bar"]==1 && s["clip"]==-1,"edit arrangement notes")
+session.close(s)
+
+;; Studio ruler offers unused timeline space without changing the song.
+def blank=session.create()
+blank["studio"]=true
+blank["tab"]=4
+gui.reset_state()
+frame(blank,true)
+assert(blank["doc"]["bars"].len==1 && node("timeline_append").len>0,"empty ruler guide is not a song bar")
+activate(blank,"timeline_append",true)
+assert(blank["doc"]["bars"].len==2 && blank["bar"]==1,"append from ruler")
+activate(blank,"arr_mute2",true)
+assert(blank["doc"]["tracks"][2]["mute"],"arrangement mute")
+activate(blank,"arr_solo2",true)
+assert(blank["doc"]["tracks"][2]["solo"],"arrangement solo")
+activate(blank,"arr_arm3",true)
+assert(blank["track"]==3 && blank["arm"]==3,"arrangement record focus")
+
+;; Linked preview summaries must distinguish different bar meters, while
+;; reflecting actual clipboard edits and independence on the next frame.
+assert(session.bar_action(blank,0,"append"),"third linked bar")
+blank["doc"]["bars"][1][2]=8
+def t=blank["doc"]["tracks"][1]
+assert(tl.paste(t,0,0,[[48],[tl.command(1,80)]]),"legacy note and command")
+assert(tl.set_notes(t,0,[[0,60,2,100],[20,67,2,90]]),"polyphonic events in and beyond short bar")
+session.edit(blank)
+session.select_bar(blank,0)
+frame(blank,true)
+assert(node("clip1.0")["name"].contains("2 notes") && node("clip1.2")["name"].contains("2 notes"),"linked short bars share the same visible notes")
+assert(node("clip1.1")["name"].contains("3 notes"),"longer meter includes later event")
+assert(node("clip2.0")["name"].contains("empty"),"empty slot accessible")
+context_action(blank,1,0,"copy")
+context_action(blank,2,0,"paste")
+assert(blank["clip"]==-1 && blank["track"]==2,"paste preserves arrangement context")
+assert(node("clip2.0")["name"].contains("2 notes") && node("clip2.1")["name"].contains("3 notes") && node("clip2.2")["name"].contains("2 notes"),"all linked previews refresh after paste")
+context_action(blank,2,1,"variation")
+def int independent=int(blank["doc"]["bars"][1][0])
+assert(independent!=0 && blank["doc"]["bars"][0][0]==0 && blank["doc"]["bars"][2][0]==0,"independent bar separates only its bank")
+assert(tl.clip_block(blank["doc"]["tracks"][2],independent)==tl.clip_block(blank["doc"]["tracks"][2],0),"independence preserves complete clip")
+assert(session.clip_action(blank,2,0,"clear"),"clear original linked bank")
+frame(blank,true)
+assert(node("clip2.0")["name"].contains("empty") && node("clip2.2")["name"].contains("empty"),"linked preview clears")
+assert(node("clip2.1")["name"].contains("3 notes"),"independent preview survives")
+
+;; Compact, short studio body retains all six tracks when bar properties
+;; are collapsed. Control hit regions and the last lane fit the viewport.
+gui.reset_state()
+frame(blank,true,390.0,460.0)
+assert(blank["arr_visible_tracks"]==tl.TRACKS && blank["lanes"].len==tl.TRACKS,"collapsed properties make room for all six tracks")
+def title=node("arrTrack5")["bounds"],mute=node("arr_mute5")["bounds"],cell=node("clip5.0")["bounds"]
+assert(float(title[1])+float(title[3])<=float(mute[1]),"track name and mute hit regions do not overlap")
+assert(float(cell[1])+float(cell[3])<=460.0 && node("arr_arm5").len>0,"last lane remains reachable")
+session.close(blank)
+gfx.shutdown()
+print("DAW-CLIP-TIMELINE-UI-OK")
+NY
+}

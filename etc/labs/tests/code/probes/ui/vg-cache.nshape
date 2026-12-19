@@ -11,9 +11,9 @@ shape vg-cache {
 ;; Retained canvas blocks: the first frame builds and captures fill/stroke
 ;; vertex streams; later frames replay them until the revision changes.
 use core
-use core.os.ui.render as gfx
-use core.os.ui.render.vg as vg
-use core.os.ui.window.consts
+use core.os.render as gfx
+use core.os.render.viewer.geometry.vg as vg
+use core.os.render.window.consts
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(200, 100, "vg cache"), "offscreen surface")
 

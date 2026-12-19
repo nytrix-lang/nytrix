@@ -1,0 +1,224 @@
+shape daw_polyphony {
+  family "sound"
+  generator "regression"
+  features [audio]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "DAW-POLYPHONY-OK"
+  source ny <<'NY'
+use core
+use core.os.sound.daw.engine as engine
+use core.os.sound.daw.timeline as tl
+use core.os.sound.daw.plan as plan
+use core.os.sound.daw.voices as voice
+use core.os.sound.daw.plugin.notes as capture
+use core.os.sound.daw.device as device
+use core.os.render.viewer.daw.session as session
+use core.tbuf (i64buf_load,f64buf_load)
+
+fn score(list events,bool legacy=false) dict {
+   def doc=tl.project(false)
+   doc["bars"]=[[0,240,8,4]] doc["swing"]=0.25
+   def t=doc["tracks"][0]
+   t["patch"]=1 t["gain"]=0.2 t["pan"]=0.0 t["send"]=0.0
+   t["drive"]=0.0 t["unison"]=1 t["attack"]=0.0
+   t["decay"]=0.0 t["sustain"]=1.0 t["release"]=0.0
+   if legacy { t["patterns"][0][0]=48 }
+   assert(tl.set_notes(t,0,events),"valid piano roll notes")
+   doc
+}
+
+fn floating(dict doc,ptr pcm,int count,int block) {
+   def ptr e=engine.create()
+   assert(engine.submit(e,doc)==96000 && engine.command(e,engine.PLAY),"compile full loop")
+   mut int pos=0
+   while pos<count {
+      def int n=count-pos>block ? block : count-pos
+      def int before=__runtime_alloc_count()
+      def ok=engine.process(e,ptr_add(pcm,pos*8),n,true,true)
+      def int allocations=__runtime_alloc_count()-before
+      assert(ok && allocations==0,"allocation-free polyphonic audio")
+      pos+=n
+   }
+   engine.release(e)
+}
+
+;; The legacy note is additive to the roll. Compare actual PCM for an
+;; overlapping chord against the sum of its independently rendered parts.
+def both=score([[0,60,4,80],[1,67,1,100]],true)
+def int frames=16000
+def ptr mix=malloc(frames*8)
+def ptr first=malloc(frames*8)
+def ptr second=malloc(frames*8)
+floating(both,mix,frames,512)
+floating(score([[0,60,4,80]],true),first,frames,127)
+floating(score([[1,67,1,100]]),second,frames,8192)
+mut f64 short_energy=0.0
+mut f64 long_energy=0.0
+for i in range(frames*2) {
+   def f64 a=load32_f32(first,i*4),b=load32_f32(second,i*4)
+   def f64 actual=load32_f32(mix,i*4)
+   assert(abs(actual-a-b)<0.000002,"overlap sums independent voices")
+   if i/2>=3750 && i/2<6000 { short_energy+=abs(b) }
+   else { assert(b==0.0,"short gate respects swung step boundaries") }
+   if i/2>=6000 && i/2<12000 { long_energy+=abs(a) }
+   if i/2>=12000 { assert(a==0.0 && actual==0.0,"long gate ends at exact frame") }
+}
+assert(short_energy>1.0 && long_energy>1.0,"both overlapping pitches are audible")
+free(mix) free(first) free(second)
+
+;; Session launches use independent banks, and the nondestructive export
+;; projection must include every explicit note and produce identical PCM.
+def state=session.create("Untitled.nydaw",false)
+state["doc"]=tl.decode(tl.encode(both))
+def t=state["doc"]["tracks"][0]
+assert(tl.clip_paste(t,2,tl.clip_block(t,0)),"copy complete polyphonic bank")
+assert(tl.set_notes(state["doc"]["tracks"][1],0,[[0,80,32,127]]),"hidden lane")
+def saved=tl.encode(state["doc"])
+assert(session.enable_session(state) && session.set_session_bpm(state,240.0),"session clock")
+def ptr live=engine.create()
+state["engine"]=live
+assert(session.launch(state,0,2),"launch independent polyphonic bank")
+def ptr a=malloc(8192*4)
+def ptr b=malloc(8192*4)
+assert(engine.process(live,a,512),"render live roll")
+def frozen=session.export_song(state)
+assert(tl.note_events(frozen["tracks"][0],0).len==2 && tl.note_events(frozen["tracks"][1],0).len==0,"export sounding polyphonic bank only")
+def ptr bounce=engine.create()
+assert(engine.submit(bounce,frozen)==96000 && engine.command(bounce,engine.PLAY),"offline export plan")
+assert(engine.process(bounce,b,512) && memcmp(a,b,2048)==0,"export start matches live audio")
+mut int pos=512
+while pos<96000 {
+   def int n=96000-pos>8192 ? 8192 : 96000-pos
+   assert(engine.process(live,a,n) && engine.process(bounce,b,n) && memcmp(a,b,n*4)==0,"export loop PCM parity")
+   pos+=n
+}
+assert(tl.encode(state["doc"])==saved,"export leaves project untouched")
+engine.release(live) engine.release(bounce)
+state["engine"]=0
+session.close(state)
+
+;; A sixteen-note onset and a second onset occupy all 32 dedicated slots.
+;; Excess overlap deterministically steals the oldest held note, sending
+;; its external note-off before reusing its independent native note ID.
+mut list dense=[]
+for i in range(16) {
+   dense=dense.append([0,24+i,32,90])
+   dense=dense.append([1,48+i,31,90])
+}
+dense=dense.append([2,80,30,90])
+def poly=score(dense)
+assert(engine.POLY_VOICES==32 && voice.poly_slots==32,"published polyphonic capacity")
+def ptr synth=engine.create()
+assert(engine.submit(synth,poly)==96000 && engine.command(synth,engine.PLAY),"dense clip")
+assert(engine.process(synth,a,3751),"two overlapping chords")
+for slot in range(32) {
+   assert(i64buf_load(synth,voice.first(0,voice.slots+slot))>0,"all 32 polyphonic voices render")
+}
+assert(engine.process(synth,a,2250) && i64buf_load(synth,voice.first(0,voice.slots))==80,"oldest note is replaced at capacity")
+assert(engine.command(synth,engine.STOP) && engine.process(synth,a,512) && engine.peak(synth)==0,"stop clears voices")
+engine.release(synth)
+
+;; Live keyboard/MPE can borrow otherwise unused extra slots, preserving
+;; the original legacy four. Member-specific expression and release work
+;; beyond the fourth voice without affecting an overlapping same pitch.
+def ptr audition=engine.create()
+assert(engine.submit(audition,score([]))>0 && engine.LIVE_VOICES==36,"audition capacity")
+for key in [36,38,40,42] { assert(engine.note(audition,0,key,100),"legacy held keys") }
+assert(engine.mpe_expression(audition,1,0,12288,12) && engine.mpe_note(audition,0,1,60,100) &&
+   engine.mpe_note(audition,0,2,60,100),"extra independent MPE members")
+for key in range(70,100) { assert(engine.note(audition,0,key,80),"overflow audition key") }
+def int before_live=__runtime_alloc_count()
+def bool heard=engine.process(audition,a,512)
+def int live_allocations=__runtime_alloc_count()-before_live
+assert(heard && live_allocations==0 && engine.peak(audition)>0,"polyphonic audition without allocations")
+for slot in range(engine.LIVE_VOICES) { assert(i64buf_load(audition,voice.first(0,slot))>0,"all live slots active") }
+def int member1=voice.first(0,voice.slots)
+def int member2=voice.first(0,voice.slots+1)
+assert(f64buf_load(audition,member1+29)>0.414 && f64buf_load(audition,member1+29)<0.415 &&
+   f64buf_load(audition,member2+29)==0.0,"extra member pitch expression")
+assert(engine.mpe_note(audition,0,1,60,0) && engine.process(audition,a,1) &&
+   i64buf_load(audition,member1)==0 && i64buf_load(audition,member2)==60,"release only the matching member")
+assert(engine.command(audition,engine.STOP) && engine.process(audition,a,1) && engine.peak(audition)==0,"stop clears overflow keys")
+engine.release(audition)
+
+;; Same-pitch overlap uses distinct native note IDs; MIDI1 is a single
+;; key gate and sends a release only after the final overlapping note.
+def ptr external=engine.create()
+def ptr block=capture.create(0)
+def gates=score([[0,60,2,90],[0,64,1,75],[1,60,3,80]])
+assert(engine.submit(external,gates)>0 && engine.midi_output(external,true),"polyphonic instrument and MIDI output")
+assert(engine.process(external,a,1,true,false,block),"enable output before transport")
+assert(engine.session_transport(external,[0,-1,-1,-1,-1,-1],engine.PLAY),"start external clip")
+assert(engine.process(external,a,512,true,false,block),"native note start")
+assert(load32(block)==2,"first chord emits two native note-ons")
+def int id0=load32(capture.offset(block,0),4)
+def int id1=load32(capture.offset(block,1),4)
+assert(id0!=id1 && id0>8192 && id1>8192,"distinct sequencer IDs")
+assert(engine.midi_event(external)==60*128+90 && engine.midi_event(external)==64*128+75 && engine.midi_event(external)== -1,"MIDI chord note-ons")
+mut int now=512
+while now<3750 {
+   def int n=3750-now>512 ? 512 : 3750-now
+   assert(engine.process(external,a,n,true,false,block) && load32(block)==0,"no premature gate event")
+   now+=n
+}
+assert(engine.process(external,a,512,true,false,block),"swung note transition")
+assert(load32(block)==2,"one release and one new note")
+def ptr off=capture.offset(block,0)
+def ptr on=capture.offset(block,1)
+assert(load32(off)==0 && load16(off,8)==1 && load32(off,4)==id1,"first note length")
+def int id2=load32(on,4)
+assert(load32(on)==0 && load16(on,8)==0 && load16(on,12)==60 && id2!=id0,"overlapping same pitch independent ID")
+assert(engine.midi_event(external)==64*128 && engine.midi_event(external)== -1,"MIDI same-pitch overlap does not retrigger")
+now+=512
+while now<6000 {
+   def int n=6000-now>512 ? 512 : 6000-now
+   assert(engine.process(external,a,n,true,false,block) && load32(block)==0,"hold both note IDs")
+   now+=n
+}
+assert(engine.process(external,a,1,true,false,block),"first overlapping note release")
+assert(load32(block)==1 && load32(capture.offset(block,0),4)==id0 && load16(capture.offset(block,0),8)==1,"one native ID releases")
+assert(engine.midi_event(external)== -1,"MIDI key remains held")
+assert(engine.command(external,engine.STOP) && engine.process(external,a,1,true,false,block),"stop releases remaining note")
+assert(load32(block)>=2 && load32(capture.offset(block,0),4)==id2 && load16(capture.offset(block,0),8)==1,"remaining native ID released on stop")
+assert(engine.midi_event(external)==60*128 && engine.midi_event(external)== -1,"stop sends final key release")
+assert(engine.session_transport(external,[0,-1,-1,-1,-1,-1],engine.RESTART) && engine.process(external,a,1,true,false,block),"restart roll")
+assert(load32(block)>=2 && engine.midi_event(external)==60*128+90 && engine.midi_event(external)==64*128+75,"restart retriggers chord")
+assert(engine.session_transport(external,[-1,-1,-1,-1,-1,-1],engine.RESTART) && engine.process(external,a,1,true,false,block),"restart silent selection")
+assert(engine.midi_event(external)==60*128 && engine.midi_event(external)==64*128 && engine.midi_event(external)== -1,"restart releases old clip")
+engine.release(external)
+
+;; The full-length held chord releases exactly at the quantized launch
+;; boundary, before the next bank's native/MIDI note-on.
+def launch_doc=score([[0,60,32,90],[0,64,32,80]])
+assert(tl.set_notes(launch_doc["tracks"][0],1,[[0,72,1,100]]),"target bank")
+def ptr launch=engine.create()
+assert(engine.submit(launch,launch_doc)>0 && engine.midi_output(launch,true) &&
+   engine.process(launch,a,1,true,false,block),"enable launch output")
+assert(engine.session_transport(launch,[0,-1,-1,-1,-1,-1],engine.PLAY) &&
+   engine.process(launch,a,1,true,false,block) && load32(block)==2,"held launch chord")
+def int launch_id0=load32(capture.offset(block,0),4)
+def int launch_id1=load32(capture.offset(block,1),4)
+assert(engine.midi_event(launch)==60*128+90 && engine.midi_event(launch)==64*128+80,"held MIDI chord")
+assert(engine.launch(launch,0,1),"queue independent clip")
+now=1
+while now<96000 {
+   def int n=96000-now>512 ? 512 : 96000-now
+   assert(engine.process(launch,a,n,true,false,block) && load32(block)==0,"held to loop boundary")
+   now+=n
+}
+assert(engine.midi_event(launch)== -1 && engine.process(launch,a,1,true,false,block),"quantized boundary")
+assert(load32(block)==3 && load32(capture.offset(block,0),4)==launch_id0 &&
+   load32(capture.offset(block,1),4)==launch_id1 && load16(capture.offset(block,0),8)==1 &&
+   load16(capture.offset(block,1),8)==1 && load16(capture.offset(block,2),8)==0 &&
+   load16(capture.offset(block,2),12)==72,"both IDs release before launch")
+assert(engine.midi_event(launch)==60*128 && engine.midi_event(launch)==64*128 &&
+   engine.midi_event(launch)==72*128+100 && engine.midi_event(launch)== -1,"ordered MIDI transition")
+engine.release(launch)
+free(block)
+free(a) free(b)
+print("DAW-POLYPHONY-OK")
+NY
+}

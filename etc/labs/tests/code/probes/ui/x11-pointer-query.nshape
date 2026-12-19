@@ -9,7 +9,7 @@ shape x11-pointer-query {
   expect_stdout "X11-POINTER-QUERY-OK"
   source ny <<'NY'
 use core
-use core.os.ui.window.platform.linux.x11 as x11
+use core.os.render.window.platform.linux.x11 as x11
 use core.common as common
 
 if common.env_trim("DISPLAY").len == 0 {

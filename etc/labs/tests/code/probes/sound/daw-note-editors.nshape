@@ -1,0 +1,305 @@
+shape daw_note_editors {
+  ci windows-skip
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "DAW-NOTE-EDITORS-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.daw.piano as piano
+use core.os.render.viewer.daw.tracker as tracker
+use core.os.render.viewer.daw.session as session
+use core.os.render.window.consts as key
+use core.os.sound.daw.timeline as tl
+use core.os.sound.daw.engine as engine
+
+def fixed={"pinned":true,"titlebar":false,"movable":false,"resizable":false,"closable":false,"collapsible":false}
+fn frame(dict s,f64 w=900.0,f64 h=740.0) {
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   assert(gui.begin_window("notes","",0.0,0.0,w,h,fixed),"editor panel visible")
+   if s["tab"]==1 { piano.draw(s,gui.scale()) }
+   else { tracker.draw(s,gui.scale()) }
+   gui.end_window()
+   gui.end_frame()
+}
+
+fn point(dict s,int step,int pitch,int button=0) dict {
+   def r=s["piano_rect"]
+   def x=float(r[0])+(float(step-int(r[4]))+0.5)*float(r[5])
+   def y=float(r[1])+(float(int(r[6])-pitch)+0.5)*float(r[7])
+   def at=piano.hit(s,x,y)
+   assert(int(at[0])==step && int(at[1])==pitch,"grid hit round trip")
+   {"button":button,"x":x,"y":y}
+}
+
+fn click(dict s,int step,int pitch) {
+   def p=point(s,step,pitch)
+   assert(piano.event(s,key.EVENT_MOUSE_BUTTON_PRESSED,p),"grid press")
+   assert(piano.event(s,key.EVENT_MOUSE_BUTTON_RELEASED,p),"grid release")
+}
+
+fn drag(dict s,int from,int pitch,int to,int target) {
+   assert(piano.event(s,key.EVENT_MOUSE_BUTTON_PRESSED,point(s,from,pitch)),"drag start")
+   def p=point(s,to,target)
+   assert(piano.event(s,key.EVENT_MOUSE_POS_CHANGED,p),"drag update")
+   assert(piano.event(s,key.EVENT_MOUSE_BUTTON_RELEASED,p),"drag end")
+}
+
+fn press(dict s,int k,int mods=0) bool {
+   piano.event(s,key.EVENT_KEY_PRESSED,{"key":k,"mods":mods})
+}
+
+fn node(str id) dict {
+   for panel in gui.accessibility_tree().get("children",[]) {
+      for node in panel.get("children",[]) {
+         if node.get("id","")=="notes::"+id { return node }
+      }
+   }
+   {}
+}
+
+fn bounds(str id) list { node(id).get("bounds",[]) }
+
+fn mouse(int typ,f64 x,f64 y) {
+   gui.feed_event(typ,{"button":0,"x":x,"y":y})
+}
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(900,740,"Note editors"),"offscreen")
+gui.set_headless_input(true)
+def s=session.create()
+s["tab"]=1
+assert(session.select_clip(s,2,2) && session.step_count(s)==32,"explicit bank")
+frame(s)
+assert(!session.changed(s),"idle piano does not edit")
+def t=s["doc"]["tracks"][2]
+def notes=t["patterns"][2]
+def cmds=t["commands"]
+def base=2*tl.STEPS
+def r=s["piano_rect"]
+assert(r.len==8 && int(r[4])==0 && float(r[5])>0.0 && float(r[7])>0.0,"usable grid")
+assert(int(piano.hit(s,float(r[0])+float(r[2]),float(r[1]))[0])==-1,"exclude right edge")
+assert(int(piano.hit(s,float(r[0]),float(r[1])+float(r[3]))[0])==-1,"exclude bottom edge")
+click(s,1,60)
+assert(notes[1]==60 && s["cursor"]==2 && s["note"]==60,"place one note")
+assert(t["patterns"][0][1]==0 && s["doc"]["tracks"][0]["patterns"][2][1]==0,"other banks and tracks untouched")
+cmds[base+1]=tl.command(1,63)
+session.edit(s)
+drag(s,1,60,3,62)
+assert(notes[1]==0 && cmds[base+1]==0 && notes[3]==62 && cmds[base+3]==tl.command(1,63),"move carries note and command")
+click(s,4,64)
+drag(s,3,62,4,65)
+assert(notes[3]==62 && notes[4]==64 && cmds[base+3]==tl.command(1,63),"occupied destination protected")
+cmds[base+5]=tl.command(2,80)
+drag(s,3,62,5,65)
+assert(notes[3]==62 && notes[5]==0 && cmds[base+5]==tl.command(2,80),"command-only destination protected")
+click(s,4,63)
+assert(notes[4]==63,"repitch occupied step")
+frame(s)
+def vel=bounds("velocity4")
+assert(vel.len==4,"velocity step has a GUI hit target")
+def vx=float(vel[0])+float(vel[2])*0.5
+def vy=float(vel[1])+float(vel[3])*0.5
+mouse(key.EVENT_MOUSE_BUTTON_PRESSED,vx,vy)
+frame(s)
+mouse(key.EVENT_MOUSE_BUTTON_RELEASED,vx,vy)
+frame(s)
+assert(cmds[base+4]==tl.command(1,50),"velocity lane edits the actual step")
+;; A pointer drag originating elsewhere must not turn into a velocity edit.
+mouse(key.EVENT_MOUSE_BUTTON_PRESSED,4.0,4.0)
+frame(s)
+mouse(key.EVENT_MOUSE_POS_CHANGED,vx,vy-12.0)
+frame(s)
+mouse(key.EVENT_MOUSE_BUTTON_RELEASED,vx,vy-12.0)
+frame(s)
+assert(cmds[base+4]==tl.command(1,50),"unrelated drag cannot paint velocity")
+def before=tl.encode(s["doc"])
+assert(piano.event(s,key.EVENT_MOUSE_BUTTON_PRESSED,point(s,3,62)),"start outside-release test")
+assert(piano.event(s,key.EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":-1,"y":-1}),"cancel outside")
+assert(tl.encode(s["doc"])==before,"outside release changes nothing")
+assert(piano.event(s,key.EVENT_MOUSE_BUTTON_PRESSED,point(s,3,62)),"start bank-switch test")
+def stale=point(s,6,65)
+assert(session.select_clip(s,2,3),"switch bank")
+assert(piano.event(s,key.EVENT_MOUSE_BUTTON_RELEASED,stale),"consume stale drag")
+assert(t["patterns"][3][6]==0 && notes[3]==62,"bank switch cancels drag")
+assert(session.select_clip(s,2,2),"return to edited bank")
+frame(s)
+assert(piano.event(s,key.EVENT_MOUSE_BUTTON_PRESSED,point(s,3,62)),"start focus-loss test")
+_=piano.event(s,key.EVENT_FOCUS_OUT,{})
+assert(!piano.event(s,key.EVENT_MOUSE_BUTTON_RELEASED,stale) && notes[3]==62,"focus loss cancels drag")
+frame(s)
+assert(piano.event(s,key.EVENT_MOUSE_BUTTON_PRESSED,point(s,3,62,1)),"erase note")
+assert(notes[3]==0 && cmds[base+3]==0,"erase clears note and command")
+assert(press(s,key.KEY_RIGHT) && s["cursor"]==5 && s["note"]==63,"keyboard selects next note")
+assert(press(s,key.KEY_UP) && notes[4]==64,"transpose selected note")
+assert(press(s,key.KEY_RIGHT,key.MOD_ALT) && notes[4]==64,"keyboard move protects command")
+assert(press(s,key.KEY_LEFT,key.MOD_ALT) && notes[4]==0 && notes[3]==64,"keyboard move to empty step")
+assert(cmds[base+3]==tl.command(1,50) && cmds[base+4]==0,"keyboard move carries velocity too")
+assert(press(s,key.KEY_RIGHT) && press(s,key.KEY_ENTER) && notes[4]==64,"keyboard places selected pitch")
+assert(press(s,key.KEY_DELETE) && notes[4]==0,"keyboard erases")
+assert(press(s,key.KEY_HOME) && press(s,key.KEY_END) && s["cursor"]==32,"keyboard reaches end of bank")
+frame(s,390.0,680.0)
+def narrow=s["piano_rect"]
+assert(narrow.len==8 && float(narrow[0])+float(narrow[2])<=390.0 && float(narrow[1])+float(narrow[3])<=680.0,"narrow piano grid fits")
+assert(int(narrow[4])>0 && int(narrow[4])+int(float(narrow[2])/float(narrow[5])+0.5)==32,"cursor reveals final page")
+def prev=bounds("piano_prev")
+def next=bounds("piano_next")
+assert(prev.len==4 && next.len==4 && float(prev[1])==float(next[1]),"page buttons share a row")
+assert(press(s,key.KEY_ENTER) && notes[31]==64,"final step editable")
+session.flush(s)
+assert(!s["dirty"] && tl.valid(s["doc"]),"valid song with history")
+assert(session.history(s,false) && !session.changed(s),"undo grouped piano edits")
+assert(session.history(s,true) && session.changed(s),"redo piano edits")
+assert(session.select_clip(s,5,1),"tracker bank")
+s["tab"]=2
+s["cursor"]=1
+s["advance"]=2
+assert(tracker.enter(s,60) && s["cursor"]==3,"first step advances by requested amount")
+s["cursor"]=31
+s["advance"]=2
+assert(tracker.enter(s,77) && s["cursor"]==1,"step entry wraps")
+def tr=s["doc"]["tracks"][5]
+def rows=tr["patterns"][1]
+assert(rows[30]==77 && tr["patterns"][0][30]==0,"tracker targets selected bank")
+s["cursor"]=31
+assert(tracker.shortcut(s,key.KEY_EQUAL,false,true) && rows[30]==89,"octave transpose")
+assert(tracker.shortcut(s,key.KEY_C,true,false),"copy")
+assert(tracker.shortcut(s,key.KEY_END,false,false) && tracker.shortcut(s,key.KEY_V,true,false) && rows[31]==89,"paste at final step")
+assert(tracker.shortcut(s,key.KEY_DELETE,false,false) && rows[31]==0,"tracker clear")
+assert(tracker.shortcut(s,key.KEY_LEFT,false,false) && s["track"]==4,"keyboard track selection")
+assert(session.select_track(s,5),"show rightmost track")
+frame(s,390.0,680.0)
+def lanes=s["lanes"]
+assert(lanes.len>=1 && lanes.len<tl.TRACKS,"narrow tracker shows track page")
+mut selected=false
+for lane in lanes {
+   assert(float(lane[0])>=0.0 && float(lane[2])<=390.0 && float(lane[3])<=680.0,"tracker lane fits")
+   if int(lane[4])==5 { selected=true }
+}
+assert(selected,"selected track remains visible")
+def cell=bounds("track5.30")
+assert(cell.len==4 && gui.accessibility_action("notes::track5.30","activate"),"visible tracker cell is actionable")
+frame(s,390.0,680.0)
+assert(s["track"]==5 && s["cursor"]==31 && s["note"]==89,"tracker cell selects its note")
+session.flush(s)
+def snapshot=tl.encode(s["doc"])
+frame(s,900.0,740.0)
+assert(tl.encode(s["doc"])==snapshot && !s["dirty"],"idle tracker does not edit")
+s["tab"]=1
+s["note"]=60
+piano.cancel(s)
+frame(s)
+assert(s["note"]==89,"reopening piano reflects selected tracker note")
+def shown=s["piano_rect"]
+assert(int(shown[6])>=89 && int(shown[6])-int(float(shown[3])/float(shown[7]))<89,"selected pitch visible")
+assert(tl.encode(s["doc"])==snapshot && !s["dirty"],"view navigation does not edit")
+session.close(s)
+
+;; The session grid is fixed at 32 steps, and each track remembers a
+;; different editing bank. Saved meter and launch choices are independent.
+gui.reset_state()
+def m=session.create()
+def doc=m["doc"]
+doc["bars"]=[[3,111,3,8],[1,123,7,4]]
+doc["markers"]=["Keep intro","Keep outro"]
+assert(tracker.beat_steps(m)==2 && session.step_count(m)==6,"legacy meter unchanged")
+assert(tracker.play_step(m,1,3,96)==0,"legacy arrangement play cell")
+assert(session.enable_session(m) && tracker.beat_steps(m)==4 && session.step_count(m)==32,"fixed session grid ignores meter")
+def bass=doc["tracks"][1],keys=doc["tracks"][2]
+bass["patterns"][2][0]=42
+bass["commands"][2*tl.STEPS]=tl.command(1,63)
+keys["patterns"][3][0]=72
+keys["commands"][3*tl.STEPS]=tl.command(2,80)
+assert(session.select_clip(m,2,3) && session.select_clip(m,1,2),"independent editor banks")
+m["tab"]=2
+frame(m)
+assert(node("track1").get("name","").contains("C ·") && node("track2").get("name","").contains("D ·"),"track headers identify independent banks")
+assert(node("track1.0").get("name","")=="F#2  V63" && node("track2.0").get("name","")=="C5  G80","tracker renders each lane's bank")
+assert(gui.accessibility_action("notes::track2.0","activate"),"select other track's cell")
+frame(m)
+assert(m["track"]==2 && session.active_clip(m)==3 && m["note"]==72,"cell selection follows lane bank")
+assert(int(node("operation").get("selected_index",-1))==2,"command editor follows newly selected bank in same frame")
+assert(gui.accessibility_action("notes::argument","set_value",120),"edit gate in selected bank")
+frame(m)
+assert(keys["commands"][3*tl.STEPS]==tl.command(2,120) && keys["commands"][2*tl.STEPS]==0 && bass["commands"][2*tl.STEPS]==tl.command(1,63),"command edit isolated to focused bank")
+assert(tracker.enter(m,73),"tracker writes focused bank")
+def list written=tl.note_events(keys,3)
+assert(written.len==1 && int(written[0][0])==0 && int(written[0][1])==73 && int(written[0][2])==1 && int(written[0][3])==100,"tracker adds independent event")
+assert(keys["patterns"][3][0]==72 && keys["patterns"][2][0]==0,"tracker preserves legacy and other bank")
+m["tab"]=1
+frame(m)
+click(m,1,70)
+def list added=tl.note_events(keys,3)
+def list untouched=tl.note_events(keys,2)
+assert(added.len==2 && int(added[0][0])==0 && int(added[0][1])==73 && int(added[1][0])==1 && int(added[1][1])==70 && untouched.len==0,"piano writes focused bank")
+assert(piano.event(m,key.EVENT_MOUSE_BUTTON_PRESSED,point(m,1,70)),"session drag begins")
+m["bar"]=1
+assert(piano.event(m,key.EVENT_MOUSE_BUTTON_RELEASED,point(m,2,71)),"hidden bar change does not invalidate session drag")
+def list moved=tl.note_events(keys,3)
+assert(moved.len==2 && int(moved[0][0])==0 && int(moved[0][1])==73 && int(moved[1][0])==2 && int(moved[1][1])==71,"session drag remains in its bank")
+assert(tracker.shortcut(m,key.KEY_LEFT,false,false) && m["track"]==1 && session.active_clip(m)==2,"tracker keyboard recalls track bank")
+assert(tracker.shortcut(m,key.KEY_END,false,false) && m["cursor"]==32 && tracker.enter(m,55),"edit full session loop")
+def list tail_notes=tl.note_events(bass,2)
+def list other_tail=tl.note_events(bass,3)
+assert(tail_notes.len==1 && int(tail_notes[0][0])==31 && int(tail_notes[0][1])==55 && other_tail.len==0 && bass["patterns"][2][31]==0 && bass["patterns"][3][31]==0,"final step stays in selected bank")
+def ptr e=engine.create()
+def ptr pcm=malloc(2048)
+m["engine"]=e
+assert(session.launch(m,1,2) && engine.process(e,pcm,512),"launch one session clip")
+def int playing=engine.play_cell(e)
+assert(playing>=0 && tracker.play_step(m,1,2,playing)==(playing&31),"highlight actual sounding bank")
+assert(tracker.play_step(m,0,0,playing)== -1 && tracker.play_step(m,2,3,playing)== -1,"silent lanes do not highlight hidden arrangement")
+assert(session.launch(m,2,3) && engine.process(e,pcm,512) && session.queued_clip(m,2)==3,"queue second bank")
+assert(tracker.play_step(m,2,3,engine.play_cell(e))== -1,"queued bank does not highlight early")
+assert(session.select_clip(m,1,0) && tracker.play_step(m,1,0,playing)== -1 && tracker.play_step(m,1,2,playing)>=0,"editor bank cannot change sounding highlight")
+assert(session.playback(m,engine.STOP) && tracker.play_step(m,1,2,playing)== -1,"stopped transport has no playhead")
+assert(engine.process(e,pcm,512),"consume stop")
+assert(doc["bars"][0][3]==8 && doc["bars"][1][0]==1 && doc["markers"][1]=="Keep outro","session editing preserves legacy arrangement")
+free(pcm)
+engine.release(e)
+m["engine"]=0
+;; Actual tracker bank and chord controls select independent clip banks,
+;; preserve existing notes, and expose complete chord names.
+m["tab"]=2
+assert(session.select_clip(m,2,1),"empty Keys bank")
+frame(m,720.0,720.0)
+assert(gui.accessibility_action("notes::track2.bank0","activate"),"select bank from tracker header")
+frame(m,720.0,720.0)
+assert(m["track"]==2 && session.active_clip(m)==0 && session.selected_clip(m,1)==0,"bank action edits only selected lane")
+assert(gui.accessibility_action("notes::tracker_pitch","set_value",60),"choose chord root")
+frame(m,720.0,720.0)
+assert(gui.accessibility_action("notes::addMajor","activate"),"add major chord")
+frame(m,720.0,720.0)
+def list chord=tl.note_events(keys,0)
+assert(chord.len==3 && int(chord[0][1])==60 && int(chord[1][1])==64 && int(chord[2][1])==67,"major chord is real note data")
+frame(m,720.0,720.0)
+assert(node("track2.0").get("name","").contains("C4 E4 G4"),"complete chord accessible from cell")
+assert(gui.accessibility_action("notes::addMinor","activate"),"layer minor chord")
+frame(m,720.0,720.0)
+def list layered=tl.note_events(keys,0)
+assert(layered.len==4 && int(layered[3][1])==63,"chord action adds only missing pitches")
+assert(gui.accessibility_action("notes::track2.0","activate"),"select explicit chord cell")
+frame(m,720.0,720.0)
+assert(int(m["note"])==60 && int(m["cursor"])==1,"focus pitch remains correct for explicit-only chord")
+assert(gui.accessibility_action("notes::pitchUp","activate"),"visible transpose action")
+frame(m,720.0,720.0)
+def list transposed=tl.note_events(keys,0)
+assert(int(transposed[0][1])==61 && int(transposed[1][1])==65 && int(transposed[2][1])==68 && int(transposed[3][1])==64,"range transpose preserves chord voices")
+assert(gui.accessibility_action("notes::track2.bank3","activate"),"return to prior bank")
+frame(m,720.0,720.0)
+def list previous_bank=tl.note_events(keys,3)
+assert(session.active_clip(m)==3 && previous_bank.len==2,"bank switching preserves previous edits")
+frame(m,390.0,680.0)
+def list narrow_lanes=m["lanes"]
+assert(narrow_lanes.len>0 && narrow_lanes.len<tl.TRACKS,"narrow session tracker pages tracks")
+for lane in narrow_lanes { assert(float(lane[2])<=390.0 && float(lane[3])<=680.0,"narrow session tracker bounds") }
+session.close(m)
+gfx.shutdown()
+print("DAW-NOTE-EDITORS-OK")
+NY
+}

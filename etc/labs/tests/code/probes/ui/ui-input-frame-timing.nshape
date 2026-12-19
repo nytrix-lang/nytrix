@@ -1,0 +1,34 @@
+shape ui_input_frame_timing {
+  family "probe-suite"
+  generator "regression"
+  features [ny ui input]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "UI-INPUT-FRAME-TIMING-OK"
+  source ny <<'NY'
+use core
+use core.os.render.window as window
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+assert(setenv(cstr("NY_UI_FRAME_LOG_INPUT"),cstr("1"),1)==0,"enable input observation")
+mut dict a={"handle":0,"_mock":true,"events":[],"w":320,"h":240}
+mut dict b={"handle":0,"_mock":true,"events":[],"w":320,"h":240}
+assert(window.take_frame_input_ns(a)==0,"no input initially")
+assert(window.push_event(a,window.EVENT_WINDOW_RESIZED,{"w":300,"h":200}),"resize")
+assert(window.take_frame_input_ns(a)==0,"resize is not input")
+def int before=ticks()
+assert(window.push_event(a,window.EVENT_MOUSE_POS_CHANGED,{"x":12,"y":34}),"first input")
+def int after=ticks()
+assert(window.push_event(a,window.EVENT_MOUSE_POS_CHANGED,{"x":56,"y":78}),"coalesced input")
+assert(window.push_event(b,window.EVENT_MOUSE_POS_CHANGED,{"x":1,"y":2}),"other window input")
+def int first=window.take_frame_input_ns(a)
+assert(first>=before && first<=after,"first input timestamp retained")
+assert(window.take_frame_input_ns(a)==0,"only one sample per frame")
+assert(window.take_frame_input_ns(b)>=after,"window timestamps independent")
+def int next=ticks()
+assert(window.push_event(a,window.EVENT_MOUSE_POS_CHANGED,{"x":90,"y":100}),"next frame input")
+assert(window.take_frame_input_ns(a)>=next,"new sample after consume")
+print("UI-INPUT-FRAME-TIMING-OK")
+NY
+}

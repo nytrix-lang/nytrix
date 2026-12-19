@@ -8,7 +8,7 @@ shape vk-mod {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.render.vk as vk
+use core.os.render.backend.vk as vk
 assert(is_str(vk.debug_stage()), "vk debug stage")
 assert(vk.create_texture(1, 1, 0) == -1, "vk create texture no device")
 assert(vk.create_texture_ex(1, 1, 0) == -1, "vk create texture ex no device")

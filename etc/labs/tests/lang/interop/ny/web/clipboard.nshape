@@ -9,7 +9,7 @@ shape test_clipboard {
 ;; Keywords: browser clipboard asyncify permission fixture
 ;; Verify that the public core.os clipboard facade reaches the browser bridge.
 use core.os as os
-use core.os.ui.window as window
+use core.os.render.window as window
 
 def marker = "nytrix-clipboard-fixture"
 def wrote = os.set_clipboard_text(marker)

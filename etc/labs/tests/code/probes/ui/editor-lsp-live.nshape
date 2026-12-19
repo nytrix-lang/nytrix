@@ -10,7 +10,7 @@ shape editor_lsp_live {
   source ny <<'NY'
 use core
 use core.os as os
-use core.os.ui.render.viewer.editor.lsp as lsp
+use core.os.render.viewer.editor.tools.lsp as lsp
 def path = "/tmp/ny-editor-lsp-live.ny"
 mut st = lsp.new()
 st = lsp.start(st, path, "def answer = 42\nfn demo() { answer }\n", "/tmp")

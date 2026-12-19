@@ -1,4 +1,4 @@
-;; Analyze per-model Vulkan frame timings produced by engine.ny.
+;; Analyze per-model Vulkan frame timings produced by editor.ny --engine.
 ;; ny etc/labs/tests/code/probes/ui/visual/gltf_perf_report.ny [results.csv] [report.html]
 use core
 use core.str as str

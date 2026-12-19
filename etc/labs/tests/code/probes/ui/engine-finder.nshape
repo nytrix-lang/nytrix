@@ -13,7 +13,7 @@ use core.os.path as path
 use core.os.fs as fs
 use core.os (file_write,file_remove,file_read)
 use core.str as str
-use core.os.ui.render.viewer.finder as f
+use core.os.render.viewer.files.browser.finder as f
 def root=str.strip(run_capture("mktemp",["-d"],nil,false).get("stdout",""))
 assert(root.len>1 && fs.is_dir(root),"temporary folder")
 defer {

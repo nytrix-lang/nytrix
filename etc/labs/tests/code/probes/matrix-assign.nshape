@@ -7,7 +7,7 @@ shape matrix_assign {
   source ny <<'NY'
 use core
 use core.math
-use core.os.ui.render.matrix
+use core.os.render.viewer.geometry.matrix
 fn touch(m){
    m[1] = 99
    m

@@ -4,15 +4,25 @@ shape gui-theme-state {
   features ["ny", "render", "gui"]
   template ny-test-case
   expect compile_and_run
-  flags_matrix "--native-only -O0"
+  flags_matrix "--native-only -O0; --native-only -O2"
   expect_stdout "GUI-THEME-STATE-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.gui as gui
+use core.os.render.viewer.toolkit.gui as gui
 def initial = gui.accent()
 assert(is_list(initial) && initial.len == 4, "default palette exists")
-use core.os.ui.theme as appearance
-assert(gui.theme()==appearance.preferred(), "startup theme follows saved preference")
+use core.os.render.viewer.toolkit.theme as appearance
+def preferred=appearance.preferred()
+assert(gui.theme()==appearance.document(preferred).get("name"), "startup theme follows saved preference")
+;; Test each semantic role, including cold cache misses. The wrong native
+;; fallback used to map every unknown cache key to the integer zero.
+def catalog_parts=appearance.palette(preferred)
+for role in catalog_parts.keys() {
+   def list actual=gui.theme_color(to_str(role))
+   def list expected=catalog_parts.get(role,[])
+   assert(actual.len==4 && actual==expected,"cold semantic role "+to_str(role))
+   assert(gui.theme_color(to_str(role))==actual,"warm semantic role "+to_str(role))
+}
 def int initial_revision=gui.theme_revision()
 def int initial_packed=gui.theme_color_u32("accent",0.5)
 assert(((initial_packed>>24)&255)==127,"packed opacity override")
@@ -39,11 +49,16 @@ def warn = gui.theme_color("warn")
 assert(float(warn.get(2)) == 0.1 && float(warn.get(0)) == 0.9, "token override applies")
 assert(!gui.set_theme_color("no_such_token", [0.0, 0.0, 0.0, 1.0]), "unknown token is rejected")
 assert(!gui.set_theme_color("text", [1.0]), "short colour list is rejected")
+assert(!gui.set_theme_color("text", ["invalid", 0.0, 0.0, 1.0]), "nonnumeric colour is rejected")
 gui.set_accent([0.2, 0.4, 0.6, 0.8])
 def changed = gui.accent()
 assert(float(changed.get(0)) == 0.2 && float(changed.get(1)) == 0.4, "red and green")
 assert(float(changed.get(2)) == 0.6 && float(changed.get(3)) == 0.8, "blue and alpha")
 assert(float(gui.accent().get(0)) == 0.2, "initialization preserves chosen accent")
+def syntax_revision=gui.theme_revision()
+assert(gui.set_theme_color("keyword",[0.21,0.42,0.63,1.0]) && gui.theme_revision()>syntax_revision,"explicit syntax colour override refreshes dependent caches")
+def syntax=gui.theme_syntax()
+assert(syntax.get("keyword")==gui.theme_color("keyword"),"syntax accessor and semantic lookup agree")
 def dark = gui.generate_palette([0.02, 0.03, 0.04], [0.1, 0.1, 0.1], [0.4, 0.5, 1.2])
 assert(is_dict(dark) && gui.apply_palette(dark) && gui.theme() == "custom", "generated palette applies")
 assert(is_list(dark.get("surface_weak")) && is_list(dark.get("surface_strong")) && is_list(dark.get("accent_weak")) && is_list(dark.get("accent_strong")) && is_list(dark.get("accent_hover")) && is_list(dark.get("accent_pressed")), "generated palette includes role-specific weak, strong, hover and pressed shades")
@@ -61,7 +76,10 @@ assert(float(light_text.get(0)) == 0.0 && float(light_hover.get(0)) < 0.9, "ligh
 assert(!gui.apply_palette({"text": [1.0, 1.0, 1.0]}) && !gui.generate_palette([1.0], [1.0, 1.0, 1.0], [1.0, 1.0, 1.0]), "incomplete palette rejected")
 def unchanged = gui.theme_color("text")
 assert(float(unchanged.get(0)) == 0.0, "invalid palette leaves state unchanged")
-assert(gui.set_theme("dark") && gui.theme() == "dark", "built-in theme resets generated palette")
+assert(gui.set_theme("dark") && gui.theme() == appearance.document("dark").get("name"), "catalog theme resets generated palette")
+def selected_theme=gui.theme()
+gui.reset_state()
+assert(gui.theme()==selected_theme && appearance.preferred()==preferred,"transient GUI reset preserves selection and programmatic changes do not persist")
 print("GUI-THEME-STATE-OK")
 NY
 }

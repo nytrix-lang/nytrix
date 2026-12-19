@@ -9,8 +9,8 @@ shape x11-helpers {
 use core
 use core.common
 use core.mem
-use core.os.ui.window.consts as wc
-use core.os.ui.window.platform.linux.x11 as x11
+use core.os.render.window.consts as wc
+use core.os.render.window.platform.linux.x11 as x11
 def expected_available = common.env_trim("DISPLAY").len > 0
 assert(x11.available() == expected_available, "x11 availability follows DISPLAY")
 assert(x11.get_backend_name() == "x11", "x11 backend name")

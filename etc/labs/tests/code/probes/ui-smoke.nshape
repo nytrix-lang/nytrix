@@ -12,43 +12,15 @@ shape ui_native_animation {
   estimate_ms 103000
   timeout 180
   flags "--native-only --native-backend=x86_64 --native-tier=baseline -emit-only -o /tmp/nytrix-ui-animation.o --no-progress --color=never"
-  source ny file "etc/labs/animation.ny"
 }
 
 shape ui_native_editor {
   ci windows-skip
-  features [native ui editor x86_64]
+  features [native ui editor engine input x86_64]
   estimate_ms 112000
   timeout 300
   flags "--native-only --native-backend=x86_64 --native-tier=baseline -emit-only -o /tmp/nytrix-ui-editor.o --no-progress --color=never"
   source ny file "etc/labs/editor.ny"
-}
-
-shape ui_native_engine {
-  ci windows-skip
-  features [native ui engine x86_64]
-  estimate_ms 117000
-  timeout 300
-  flags "--native-only --native-backend=x86_64 --native-tier=baseline -emit-only -o /tmp/nytrix-ui-engine.o --no-progress --color=never"
-  source ny file "etc/labs/engine.ny"
-}
-
-shape ui_native_input {
-  ci windows-skip
-  features [native ui input x86_64]
-  estimate_ms 41000
-  timeout 180
-  flags "--native-only --native-backend=x86_64 --native-tier=baseline -emit-only -o /tmp/nytrix-ui-input.o --no-progress --color=never"
-  source ny file "etc/labs/input.ny"
-}
-
-shape ui_native_manager {
-  ci windows-skip
-  features [native ui manager x86_64]
-  estimate_ms 36000
-  timeout 180
-  flags "--native-only --native-backend=x86_64 --native-tier=baseline -emit-only -o /tmp/nytrix-ui-manager.o --no-progress --color=never"
-  source ny file "etc/labs/manager.ny"
 }
 
 shape ui_native_pong {
@@ -57,16 +29,15 @@ shape ui_native_pong {
   timeout 180
   estimate_ms 29000
   flags "--native-only --native-backend=x86_64 --native-tier=baseline -emit-only -o /tmp/nytrix-ui-pong.o --no-progress --color=never"
-  source ny file "etc/labs/pong.ny"
+  source ny file "etc/labs/demos/pong.ny"
 }
 
-shape ui_native_synth {
+shape ui_native_daw {
   ci windows-skip
-  features [native ui synth x86_64]
-  timeout 180
+  features [native ui daw synth x86_64]
+  timeout 300
   estimate_ms 47000
-  flags "--native-only --native-backend=x86_64 --native-tier=baseline -emit-only -o /tmp/nytrix-ui-synth.o --no-progress --color=never"
-  source ny file "etc/labs/synth.ny"
+  flags "--native-only --native-backend=x86_64 --native-tier=baseline -emit-only -o /tmp/nytrix-ui-daw.o --no-progress --color=never"
 }
 
 shape ui_native_term {

@@ -9,11 +9,12 @@ shape gui_studio_palettes {
   source ny <<'NY'
 use core
 use core.math (pow,abs)
-use core.os (ticks,file_remove)
+use core.os (ticks,file_remove,file_read)
 use core.os.path as path
-use core.os.ui.theme as appearance
-use core.os.ui.render.viewer.widgets as widgets
-use core.os.ui.render.viewer.gui as gui
+use core.str as str
+use core.os.render.viewer.toolkit.theme as appearance
+use core.os.render.viewer.toolkit.widgets as widgets
+use core.os.render.viewer.toolkit.gui as gui
 
 fn linear(f64 c) f64 {
    c<=0.04045 ? c/12.92 : pow((c+0.055)/1.055,2.4)
@@ -47,22 +48,41 @@ fn check_surfaces(str name) {
    }
 }
 
-assert(appearance.names.len==5 && appearance.names[0]=="Midnight Violet","default and legacy themes")
+assert(appearance.names().len>=20,"asset catalog includes themes and variants")
+def labels=gui._theme_picker_labels()
+def variant_index=appearance.index("modus-vivendi-deuteranopia")
+assert(labels.len==appearance.names().len && variant_index>=0 && str.str_contains(to_str(labels.get(variant_index,"")),"Modus Vivendi") && str.str_contains(str.lower(to_str(labels.get(variant_index,""))),"deuteranopia"),"picker preserves parent and variant identity")
 assert(gui.set_theme("Daylight Studio") && gui.reset_theme() && gui.theme()==appearance.default_name(),"reset")
-assert(abs(float(gui.accent()[0])-182.0/255.0)<1e-6,"lavender focus")
-for name in appearance.names {
+def asset=appearance.decode(to_str(unwrap(file_read("etc/assets/themes/dark.json"))))
+assert(gui.export_theme().get("parts")==asset.get("parts"),"default is the actual dark asset")
+for name in appearance.names() {
    assert(gui.set_theme(name) && gui.theme()==name,"switch in place")
+   def doc=appearance.document(name)
+   def exported=gui.export_theme()
+   assert(exported.get("parts")==doc.get("parts"),"catalog semantic roles applied: "+name)
+   def dict expected_states=doc.get("states",{}),actual_states=exported.get("states",{})
+   assert(actual_states.get("button")==expected_states.get("button",{}),"catalog button styles applied: "+name)
+   def dict syntax=doc.get("syntax",{})
+   for key in syntax.keys() {
+      assert(gui.theme_color(to_str(key))==syntax.get(key),"catalog syntax role applied: "+name+" / "+key)
+   }
    def ink=gui.theme_color("text")
    assert(abs(float(widgets.C_TEXT[0])-float(ink[0]))<1e-6,"viewer widgets follow live changes")
+   assert(light("surface_control")==light("surface") && light("text_primary")==light("text"),"component aliases")
+}
+;; These legacy studio palettes were designed for ordered elevations and
+;; contrast. Imported upstream palettes retain their authored colors instead
+;; of being silently rewritten to the studio-specific design constraints.
+for name in ["Midnight Violet","Obsidian Slate","Graphite Studio","Nordic Frost","Daylight Studio","Engine Studio"] {
+   assert(gui.set_theme(name),"legacy alias still resolves: "+name)
    check_surfaces(name)
    def divider=gui.theme_color("divider")
    assert(abs(float(divider[3])-(name=="Daylight Studio" ? 0.09 : 0.08))<1e-6,"divider opacity")
-   assert(light("surface_control")==light("surface") && light("text_primary")==light("text"),"component aliases")
 }
 ;; Use a distinct canvas so a fallback to the window color cannot pass.
 def fixture=path.temp_dir()+"/ny-studio-import-"+to_str(ticks())+".json"
 defer { file_remove(fixture) }
-assert(gui.reset_theme(),"start with violet")
+assert(gui.set_theme("Midnight Violet"),"start with violet")
 assert(gui.set_theme_color("bg_canvas",[0.035,0.025,0.060,1.0]),"custom canvas")
 assert(gui.save_theme_file(fixture),"export v1 palette")
 assert(gui.set_theme("Daylight Studio") && gui.load_theme_file(fixture),"load over light theme")

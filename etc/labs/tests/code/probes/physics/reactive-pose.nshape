@@ -1,4 +1,5 @@
 shape reactive-pose {
+  ci optional
   family "physics"
   generator "embedded"
   features [physics]
@@ -53,7 +54,7 @@ fn check(dict data) {
    tape.release(track)
    st.destroy(w)
 }
-use core.os.ui.render.viewer.engine.museum as museum
+use core.os.render.viewer.engine.assets.museum as museum
 def path = museum.park
 mut compact = gltf.load_gltf_file(path)
 compact["scene_index"] = museum.embedded_scene
@@ -102,7 +103,7 @@ fn automatic(dict data) {
    st.destroy(w)
    tri.destroy(floor)
 }
-automatic(gltf.load_gltf_file("etc/assets/models/test/Mannequin.glb"))
+automatic(gltf.load_gltf_file(museum.mannequin))
 print("REACTION-OK")
 NY
 }

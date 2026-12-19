@@ -1,0 +1,176 @@
+shape files_trash {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-TRASH-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os (env, uid, file_write, file_read, file_exists, file_remove)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.subprocess (run_capture)
+use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.files.ops.changes as edits
+extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 }
+
+fn setting(str key, str value) {
+   assert(setenv(cstr(key), cstr(value), 1) == 0, "test environment")
+}
+fn command(str program, list args) {
+   assert(run_capture(program, args, nil, false).get("code") == 0, program)
+}
+fn metadata(str file) str {
+   path.join(path.dirname(path.dirname(file)), "info/" + path.basename(file) + ".trashinfo")
+}
+fn row(str file) list { [[path.basename(file), file]] }
+fn trash(str file) dict {
+   def work = edits.run_batch(edits.plan("trash", row(file)))
+   assert(!work.contains("error"), to_str(work.get("error", "")))
+   assert(edits.identity(file) == "", "source retired")
+   work
+}
+fn entry(dict work) str { work.get("steps")[0][1] }
+fn restore(str file) {
+   def work = edits.run_batch(edits.plan("restore", row(file)))
+   assert(!work.contains("error"), to_str(work.get("error", "")))
+   assert(edits.identity(file) == "" && !file_exists(metadata(file)), "restore removed metadata and payload")
+}
+fn bad_path(str file, str value) {
+   assert(is_ok(file_write(metadata(file), "[Trash Info]\nPath=" + value + "\nDeletionDate=2025-01-01T10:11:12\n")), "malformed fixture")
+   assert(edits.plan("restore", row(file)).contains("error") && edits.identity(file) != "", "unsafe metadata refused")
+}
+
+fn home_cases(str base) {
+   setting("HOME", base)
+   setting("XDG_DATA_HOME", "relative/data")
+   assert(edits.trash_dir() == base + "/.local/share/Trash/files", "relative XDG ignored")
+   setting("XDG_DATA_HOME", "")
+   assert(edits.trash_dir() == base + "/.local/share/Trash/files", "empty XDG default")
+   setting("HOME", "relative")
+   assert(edits.trash_dir() == "" && !edits.ensure_trash(), "no working directory fallback")
+   setting("HOME", base)
+   def data = base + "/new/deep/data "
+   setting("XDG_DATA_HOME", data)
+   def files = data + "/Trash/files"
+   assert(edits.trash_dir() == files && !edits.in_trash(files), "absolute XDG retains whitespace")
+   assert(!edits.trash_folders().contains(files) && !fs.is_dir(data), "discovery creates nothing")
+   assert(edits.ensure_trash() && edits.in_trash(files) && edits.trash_folders().contains(files), "home Trash discovery")
+
+   def source = base + "/café %+.txt"
+   assert(is_ok(file_write(source, "original")), "payload")
+   def saved = trash(source)
+   def item = entry(saved)
+   def info = metadata(item)
+   def text = unwrap(file_read(info))
+   assert(path.dirname(item) == files && str.str_contains(text, "/caf%C3%A9%20%25%2B.txt\nDeletionDate="), "absolute percent-encoded metadata")
+   assert(is_ok(file_write(source, "new occupant")), "restore collision fixture")
+   assert(edits.run_batch(edits.inverse(saved)).contains("error"), "undo cannot overwrite")
+   assert(unwrap(file_read(source)) == "new occupant" && unwrap(file_read(item)) == "original", "both versions intact")
+   def second = trash(source)
+   assert(entry(second) != item && unwrap(file_read(item)) == "original", "second Trash never overwrites")
+   restore(item)
+   assert(unwrap(file_read(source)) == "original", "restore persisted metadata")
+   _ = file_remove(source)
+   restore(entry(second))
+   assert(unwrap(file_read(source)) == "new occupant", "collision suffix restores original name")
+
+   def later = trash(source)
+   def laterItem = entry(later)
+   def original = unwrap(file_read(metadata(laterItem)))
+   for value in ["../escape", "%2E%2E/escape", "%00", "%ZZ", "/", "a/../b"] { bad_path(laterItem, value) }
+   assert(is_ok(file_write(metadata(laterItem), original)), "reset metadata")
+   def reviewed = edits.plan("restore", row(laterItem))
+   bad_path(laterItem, "../redirect")
+   assert(edits.run_batch(reviewed).contains("error"), "revalidate reviewed restore")
+   _ = file_remove(metadata(laterItem))
+   def other = base + "/outside-info"
+   assert(is_ok(file_write(other, original)), "external info fixture")
+   command("/usr/bin/ln", ["-s", other, metadata(laterItem)])
+   assert(edits.plan("restore", row(laterItem)).contains("error"), "metadata symlink refused")
+   _ = file_remove(metadata(laterItem))
+   assert(is_ok(file_write(metadata(laterItem), original)), "replace with real metadata")
+   restore(laterItem)
+   assert(unwrap(file_read(other)) == original, "external info untouched")
+
+   def nested = data + "/relative-source"
+   assert(is_ok(file_write(nested, "relative home")), "relative home fixture")
+   def relative = entry(trash(nested))
+   assert(is_ok(file_write(metadata(relative), "[Trash Info]\nPath=relative-source\nDeletionDate=2025-01-01T10:11:12\n")), "external relative home metadata")
+   restore(relative)
+   assert(unwrap(file_read(nested)) == "relative home", "relative home metadata supported")
+}
+
+fn volume_cases(str base, str top) {
+   ;; Opt-in only. The runner mounts a fresh tmpfs at a unique temporary
+   ;; path inside an isolated mount namespace and provides this marker.
+   assert(path.is_abs(top) && str.startswith(path.basename(top), "ny-trash-volume-") &&
+      unwrap(file_read(top + "/.ny-isolated-fixture")) == "private fixture\n", "private mounted fixture required")
+   def shared = top + "/.Trash"
+   def user = to_str(uid())
+   def privateRoot = top + "/.Trash-" + user
+   def sharedRoot = shared + "/" + user
+   def folder = top + "/folder"
+   assert(is_ok(fs.make_dir(folder)), "volume folder")
+   def source = folder + "/a %é.txt"
+   assert(is_ok(file_write(source, "volume bytes")), "volume source")
+   assert(edits.plan("trash", row(top)).contains("error"), "mount point cannot be trashed")
+   assert(!edits.trash_folders().contains(privateRoot + "/files") && !fs.is_dir(privateRoot), "volume discovery read-only")
+   def first = trash(source)
+   def item = entry(first)
+   assert(path.dirname(item) == privateRoot + "/files", "per-user root created")
+   assert(str.str_contains(unwrap(file_read(metadata(item))), "\nPath=folder/a%20%25%C3%A9.txt\n"), "topdir relative metadata")
+   assert(edits.in_trash(privateRoot + "/files") && edits.trash_folders().contains(privateRoot + "/files"), "mounted root listed")
+   def undo = edits.run_batch(edits.inverse(first))
+   assert(!undo.contains("error") && unwrap(file_read(source)) == "volume bytes", "mounted undo")
+   def redo = edits.run_batch(edits.inverse(undo))
+   assert(!redo.contains("error") && entry(redo) == item, "mounted redo")
+   restore(item)
+
+   command("/usr/bin/mkdir", ["-m", "1777", shared])
+   def sharedBatch = trash(source)
+   def sharedItem = entry(sharedBatch)
+   assert(path.dirname(sharedItem) == sharedRoot + "/files", "sticky shared root preferred")
+   def roots = edits.trash_folders()
+   assert(roots.contains(privateRoot + "/files") && roots.contains(sharedRoot + "/files"), "both volume methods discovered")
+   def good = unwrap(file_read(metadata(sharedItem)))
+   bad_path(sharedItem, base + "/absolute-escape")
+   bad_path(sharedItem, "../escape")
+   def outside = base + "/safe-outside"
+   assert(is_ok(fs.make_dir(outside)), "outside fixture")
+   command("/usr/bin/ln", ["-s", outside, top + "/redirect"])
+   bad_path(sharedItem, "redirect/escaped")
+   assert(!file_exists(outside + "/escaped"), "volume restore cannot traverse symlink")
+   assert(is_ok(file_write(metadata(sharedItem), good)), "restore valid shared metadata")
+   restore(sharedItem)
+   command("/usr/bin/chmod", ["0777", shared])
+   assert(!edits.in_trash(sharedRoot + "/files"), "nonsticky shared root rejected")
+   def fallback = trash(source)
+   assert(path.dirname(entry(fallback)) == privateRoot + "/files", "bad shared root falls back to private")
+   restore(entry(fallback))
+   command("/usr/bin/rm", ["-rf", "--", shared, privateRoot])
+   command("/usr/bin/ln", ["-s", outside, shared])
+   command("/usr/bin/ln", ["-s", outside, privateRoot])
+   def home = trash(source)
+   assert(path.dirname(entry(home)) == edits.trash_dir(), "both unsafe roots fall back to home")
+   assert(fs.list_dir(outside).len == 0, "symlink Trash targets untouched")
+   restore(entry(home))
+   assert(unwrap(file_read(source)) == "volume bytes", "fallback restore across devices")
+   print("FILES-TRASH-MOUNT-OK")
+}
+
+fn exercise() {
+   def base = str.strip(run_capture("/usr/bin/mktemp", ["-d"], nil, false).get("stdout", ""))
+   assert(path.is_abs(base) && fs.is_dir(base), "private fixture")
+   defer { _ = run_capture("/usr/bin/rm", ["-rf", "--", base], nil, false) }
+   home_cases(base)
+   def top = env("NY_FILES_TRASH_VOLUME")
+   if is_str(top) && top != "" { volume_cases(base, top) }
+}
+if ops.supported() { exercise() }
+print("FILES-TRASH-OK")
+NY
+}

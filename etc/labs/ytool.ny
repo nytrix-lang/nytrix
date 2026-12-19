@@ -1380,8 +1380,12 @@ fn handle_event(int obj, int op, int off, int plen) {
          IM_PENDING = 0
          IM_PENDING_SET = true
       } elif op == 5 {
-         IM_SERIAL = load32(RX, off)
+         ;; zwp_input_method_v2.done has no arguments. The commit serial is
+         ;; the number of done events received by this input method, not a
+         ;; word in the next message (or stale bytes past this one).
+         IM_SERIAL = (IM_SERIAL + 1) & 0xffffffff
          if IM_PENDING_SET { IM_ACTIVE = IM_PENDING == 1 }
+         IM_PENDING_SET = false
       } elif op == 6 {
          die("input method unavailable (another one is bound)")
       }

@@ -1,0 +1,160 @@
+shape engine_spatial_acceleration {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "SPATIAL-ACCELERATION-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.geometry.kdtree as kd
+use core.os.render.viewer.geometry.bsp as bsp
+use core.os.render.viewer.world.lighting as world
+use core.math.physics.bvh as tri
+
+;; Radius oracle independently enumerates every point, including duplicate
+;; positions and exact radius boundaries. Insertion order is scrambled.
+def int n=1202
+def ptr points=zalloc(32*n)
+def ptr found=zalloc(8*n),marks=zalloc(n),tests=zalloc(8)
+for i in range(1200) {
+   def int j=(i*719)%1200
+   tri.write_f(points,4*i,float(j%20)-10.0)
+   tri.write_f(points,4*i+1,float(int(j/20)%20)-10.0)
+   tri.write_f(points,4*i+2,float(int(j/400))*4.0-4.0)
+   tri.write_f(points,4*i+3,float(i))
+}
+for i in range(1200,n) {
+   tri.write_f(points,4*i,0.0) tri.write_f(points,4*i+1,0.0)
+   tri.write_f(points,4*i+2,0.0) tri.write_f(points,4*i+3,float(i))
+}
+def ptr index=kd.create(points,n)
+assert(index && kd.point_count(index)==n,"balanced owned point index")
+for i in range(128) {
+   def f64 x=float((i*17)%25)-12.0,y=float((i*7)%25)-12.0,z=float(i%11)-5.0
+   def f64 r2=i%5==0 ? 0.0 : 5.0
+   def int count=kd.radius(index,found,n,x,y,z,r2,tests)
+   memset(marks,0,n)
+   for k in range(count) {
+      def int id=int(tri.read_f(found,k))
+      assert(id>=0 && id<n && load8(marks,id)==0,"unique payloads")
+      store8(marks,1,id)
+   }
+   mut int oracle=0
+   for k in range(n) {
+      def f64 dx=x-tri.read_f(points,4*k),dy=y-tri.read_f(points,4*k+1),dz=z-tri.read_f(points,4*k+2)
+      def bool inside=dx*dx+dy*dy+dz*dz<=r2
+      assert((load8(marks,k)==1)==inside,"KD exact radius membership")
+      if inside { oracle+=1 }
+   }
+   assert(count==oracle,"KD exact count")
+}
+assert(kd.radius(index,found,1,0.0,0.0,0.0,0.0)==3,"capacity truncates storage, not count")
+assert(kd.radius(index,0,0,0.0,0.0,0.0,0.0)==3,"count-only duplicate query")
+print("KD-CANDIDATES",int(tri.read_f(tests,0)),128*n)
+assert(tri.read_f(tests,0)<float(128*n)/4.0,"KD prunes more than 75 percent of point tests")
+kd.release(index) free(points) free(found) free(marks) free(tests)
+
+;; Independent brute-force Moller-Trumbore oracle. It does not inspect any
+;; BSP node, bounds, split plane, or BVH node. First face wins exact ties.
+fn brute(ptr q,ptr tree,f64 x,f64 y,f64 z,f64 dx,f64 dy,f64 dz,f64 limit) bool {
+   mut f64 best=limit
+   mut int hit=0
+   for i in range(tri.face_count(tree)) {
+      def int a=tri.face(tree,i)
+      def f64 ax=tri.read_f(tree,a),ay=tri.read_f(tree,a+1),az=tri.read_f(tree,a+2)
+      def f64 ux=tri.read_f(tree,a+3)-ax,uy=tri.read_f(tree,a+4)-ay,uz=tri.read_f(tree,a+5)-az
+      def f64 vx=tri.read_f(tree,a+6)-ax,vy=tri.read_f(tree,a+7)-ay,vz=tri.read_f(tree,a+8)-az
+      def f64 px=dy*vz-dz*vy,py=dz*vx-dx*vz,pz=dx*vy-dy*vx
+      def f64 det=ux*px+uy*py+uz*pz
+      if abs(det)<1e-14 { continue }
+      def f64 sx=x-ax,sy=y-ay,sz=z-az
+      def f64 u=(sx*px+sy*py+sz*pz)/det
+      if u<0.0 || u>1.0 { continue }
+      def f64 qx=sy*uz-sz*uy,qy=sz*ux-sx*uz,qz=sx*uy-sy*ux
+      def f64 v=(dx*qx+dy*qy+dz*qz)/det
+      if v<0.0 || u+v>1.0 { continue }
+      def f64 t=(vx*qx+vy*qy+vz*qz)/det
+      if t>1e-7 && t<best { best=t hit=a }
+   }
+   if !hit { return false }
+   tri.write_f(q,0,best)
+   def f64 nx=tri.read_f(tree,hit+9),ny=tri.read_f(tree,hit+10),nz=tri.read_f(tree,hit+11)
+   def f64 sign=dx*nx+dy*ny+dz*nz>0.0 ? -1.0 : 1.0
+   tri.write_f(q,1,nx*sign) tri.write_f(q,2,ny*sign) tri.write_f(q,3,nz*sign)
+   tri.write_f(q,4,tri.read_f(tree,hit+12)) tri.write_f(q,5,float(hit))
+   true
+}
+
+def ptr tree=tri.create(258)
+for i in range(256) {
+   def f64 c=float((i*113)%256)*1.5
+   assert(tri.add(tree,c-3.0,c+3.0,-0.5,c+3.0,c-3.0,-0.5,c,c,0.5,i+1),"oblique plane")
+}
+;; One exact duplicate exercises closest-hit tie ordering, one long
+;; triangle crosses the partition planes and must be retained at a node.
+assert(tri.add(tree,-3.0,3.0,-0.5,3.0,-3.0,-0.5,0.0,0.0,0.5,999),"duplicate face")
+assert(tri.add(tree,-1.0,-1.0,2.0,385.0,385.0,2.0,-1.0,385.0,2.0,1000),"straddling face")
+assert(tri.build(tree,false),"source finalized")
+def ptr planes=bsp.create(tree)
+assert(planes && bsp.nodes(planes)>8 && bsp.oblique_nodes(planes)>0,"non-axis-aligned BSP partitions")
+def ptr a=zalloc(48),b=zalloc(48),work=zalloc(24)
+for i in range(512) {
+   def f64 c=float((i*73)%256)*1.5
+   mut f64 x=c-0.2,y=c-0.2,z=0.0,dx=1.0,dy=1.0,dz=0.0,limit=0.4
+   if i%7==0 { z=3.0 }
+   elif i%7==1 { limit=0.1 }
+   elif i%7==2 { x=c+0.2 y=c+0.2 dx=-1.0 dy=-1.0 }
+   elif i%7==3 { x=c-0.2 y=c+0.2 dx=0.0 dy=0.0 dz=1.0 limit=3.0 }
+   elif i%7==4 { limit=30.0 }
+   def bool expected=brute(a,tree,x,y,z,dx,dy,dz,limit)
+   def bool actual=bsp.hit(b,planes,tree,work,x,y,z,dx,dy,dz,limit,false,5)
+   assert(expected==actual,"BSP closest existence")
+   if actual {
+      for k in range(6) { assert(tri.read_f(a,k)==tri.read_f(b,k),"exact closest distance/normal/owner/face") }
+   }
+   assert(bsp.hit(0,planes,tree,work,x,y,z,dx,dy,dz,limit,true)==expected,"BSP exact shadow visibility")
+}
+print("BSP-CANDIDATES",int(tri.read_f(work,2)),1024*258,"nodes",bsp.nodes(planes),"oblique",bsp.oblique_nodes(planes))
+assert(tri.read_f(work,2)<float(1024*258)/4.0,"BSP prunes more than 75 percent of triangle tests")
+free(a) free(b) free(work) bsp.release(planes) tri.destroy(tree)
+
+;; The actual production world-light consumers use these indices by default.
+;; Compare the final RGBA8 atlas to the previous exact grid and BVH paths.
+def int r=16,tiles=4,width=64,height=64
+def ptr source=zalloc(48+4*width*height)
+store32(source,width,0) store32(source,height,4)
+store32(source,r,8) store32(source,tiles,12)
+store64_f64(source,1.0,16)
+def ptr floor=tri.create(2*r*r)
+for z in range(r) { for x in range(r) {
+   def f64 xx=float(x),zz=float(z)
+   store32(source+48,0xff2070d0,4*(x+(z%tiles)*r+width*(7+int(z/tiles)*r)))
+   assert(tri.add(floor,xx,7.0,zz,xx+1.0,7.0,zz,xx+1.0,7.0,zz+1.0,1),"floor a")
+   assert(tri.add(floor,xx,7.0,zz,xx+1.0,7.0,zz+1.0,xx,7.0,zz+1.0,1),"floor b")
+} }
+assert(tri.build(floor,false),"lighting source")
+for name in ["photons","prt"] {
+   def fast=world.create(source,floor,name)
+   def reference=world.create(source,floor,name,false)
+   def ptr image=world.bake(fast)
+   def ptr oracle=world.bake(reference)
+   assert(image && oracle && memcmp(image,oracle,48+4*width*height)==0,"production lighting atlas exact")
+   def stats=world.stats(fast)
+   print("SPATIAL-CONSUMER",name,stats)
+   if name=="photons" {
+      def int points=int(stats.get("photon_kd_points",0)),queries=int(stats.get("photon_kd_queries",0))
+      assert(points>16 && queries==r*r && int(stats.get("photon_kd_tests",0))<points*queries,
+         "production photon radius traversal")
+   } else {
+      def int rays=int(stats.get("prt_visibility_rays",0))
+      assert(int(stats.get("prt_bsp_nodes",0))>1 && rays>0 &&
+         int(stats.get("prt_bsp_tests",0))<rays*tri.face_count(floor),
+         "production PRT BSP traversal")
+   }
+   free(image) free(oracle) world.release(fast) world.release(reference)
+}
+tri.destroy(floor) free(source)
+print("SPATIAL-ACCELERATION-OK")
+NY
+}

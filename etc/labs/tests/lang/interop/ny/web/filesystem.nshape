@@ -10,8 +10,8 @@ shape test_filesystem_asset_read {
 ;; Packaged browser assets are readable through core.os.file_read without
 ;; exposing a general host filesystem or write API.
 use core.os
-use core.os.ui.render as gfx
-use core.os.ui.window as window
+use core.os.render as gfx
+use core.os.render.window as window
 
 def win = gfx.init_window(320, 180, "Nytrix browser asset read", 0, true, false, 1)
 match file_read("beep.wav") {
@@ -38,8 +38,8 @@ shape test_filesystem_directories {
 ;; Verify that empty virtual directories can be created, listed, and removed.
 use core.os.fs as fs
 use core.os.time as time
-use core.os.ui.render as gfx
-use core.os.ui.window as window
+use core.os.render as gfx
+use core.os.render.window as window
 
 def name = "nytrix-web-dir-" + to_str(time.now_ms())
 def path = name
@@ -75,8 +75,8 @@ shape test_filesystem_persistence {
 ;; Browser file writes use the scoped virtual filesystem and survive a runner
 ;; reload through localStorage. The test removes its entry before finishing.
 use core.os as os
-use core.os.ui.render as gfx
-use core.os.ui.window as window
+use core.os.render as gfx
+use core.os.render.window as window
 
 def path = "nytrix-web-persistence.txt"
 mut written = 0

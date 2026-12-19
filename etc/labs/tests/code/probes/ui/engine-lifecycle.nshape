@@ -10,9 +10,9 @@ shape engine_lifecycle {
   source ny <<'NY'
 use core
 use core.tbuf
-use core.os.ui.render.framework.layers as layers
-use core.os.ui.render.framework.pool as pool
-use core.os.ui.render.framework.scenes as scenes
+use core.os.render.viewer.host.layers as layers
+use core.os.render.viewer.shared.pool as pool
+use core.os.render.viewer.scene.identity as scenes
 
 ;; Layers: attach order, top-first event consumption, update order, detach.
 mut log=[]

@@ -6,11 +6,11 @@ shape vterm-conformance {
   template ny-test-case
   expect compile_and_run
   source ny <<'NY'
-;; VT/xterm conformance checks for core.os.ui.render.viewer.vterm, fed
+;; VT/xterm conformance checks for core.os.render.viewer.term.vterm, fed
 ;; through the pty reader path (update) and put_text. Prints PASS/FAIL per case and a summary.
 ;; Expected results follow xterm (and vttest) behaviour.
 use core
-use core.os.ui.render.viewer.vterm as vterm
+use core.os.render.viewer.term.vterm as vterm
 
 def int CO = 10
 def int RO = 5

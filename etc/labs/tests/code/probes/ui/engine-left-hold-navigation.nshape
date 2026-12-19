@@ -1,0 +1,318 @@
+shape engine_left_hold_navigation {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "LEFT-HOLD-NAVIGATION-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,max)
+use core.os.render as gfx
+use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.window as window
+use core.os.render.window.consts
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.runtime as runtime
+use core.os.render.viewer.engine.runtime (_app_win,_lmb_look_origin,_rmb_hold_ns,_RMB_LOOK_HOLD_NS,_look_button,_viewport_fly,_rmb_context_origin,_viewport_context_request,_scene_load_finalizing)
+use core.os.render.viewer.engine.state
+use core.os.render.viewer.engine.shell as shell
+use core.os.render.viewer.engine.ui.hierarchy as hierarchy
+use core.os.render.viewer.engine.editor.inspect.passes as passes
+use core.os.render.viewer.engine.ui.gizmo as gizmo
+use core.os.render.viewer.toolkit.gizmo as world
+use core.os.render.viewer.scene.identity as scenes
+
+;; Feed real window events through the production event dispatcher, including
+;; GUI event claims, layer hotkeys and end-of-batch pointer reconciliation.
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"CPU renderer")
+_app_win=gfx.init_window(1200,800,"Studio viewport ownership")
+assert(_app_win,"mock window")
+_win_w=1200.0 _win_h=800.0
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(0.85)
+_gui_scale=0.85
+_gui_show_editor=true _gui_visible=true
+_gui_show_inspector=true _gui_inspector_tab=0
+_gui_workspace_mode=1
+_gui_probe_mode=0
+_viewport_helpers=true _viewport_transform=true _viewport_orientation=false
+show_scene=true
+_startup_post_load_pending=false _scene_load_finalizing=false
+def scene={"min":[-2.0,-0.5,-0.5],"max":[2.0,0.5,0.5],"physics":{},"gltf_data":{"gltf":{"nodes":[{"name":"Left"},{"name":"Right"}]}},
+   "parts":[{"visible":true,"node_idx":0,"min":[-2.0,-0.5,-0.5],"max":[-1.0,0.5,0.5]},
+      {"visible":true,"node_idx":1,"min":[1.0,-0.5,-0.5],"max":[2.0,0.5,0.5]}]}
+scenes.bind(scene)
+assert(ensure_matrices(),"engine matrix initialization")
+M_SP=mat.mat4_identity()
+runtime._setup_camera()
+runtime._mount_layers()
+runtime._commit_fit_camera_state(0.0,0.0,10.0,0.0,0.0,60.0)
+
+;; Load the normal dock tree in memory rather than touching a saved layout.
+assert(gui.dock_layout_load("engine",shell.studio_dock_layout(_win_w,_gui_scale)),"studio dock")
+_gui_dock_ready=true
+mut int clicks=0
+fn frame(bool open_popup=false) {
+   gui.prepare_input(_app_win,_win_w,_win_h)
+   gui.begin_frame(0,0,_win_w,_win_h)
+   def inset=runtime._studio_bar_height(gui.scale())
+   assert(gui.dockspace("engine",0.0,inset,_win_w,_win_h-inset),"dockspace")
+   def r=gui.window_rect("editor_main")
+   assert(gui.begin_window("editor_main","Scene",float(r[0]),float(r[1]),float(r[2]),float(r[3]),{"titlebar":false}),"visible editor panel")
+   _=gui.combo_box("choice","",["First","Second"],0,120.0)
+   if gui.button("action","Action",100.0) { clicks+=1 }
+   if open_popup { assert(gui.open_popup("ownership",float(r[0])+20.0,float(r[1])+100.0),"open ownership popup") }
+   if gui.begin_popup("ownership",160.0) {
+      _=gui.button("close","Close")
+      gui.end_popup()
+   }
+   gui.end_window()
+   gui.end_frame()
+}
+frame()
+runtime._sync_dock_projection(true)
+runtime._ui_update_projection_fast()
+def viewport=gui.dock_spacer_rect("engine","@viewport")
+assert(viewport.len==4 && float(viewport[2])>200.0,"usable viewport")
+def button=gui.last_item_rect()
+def bx=float(button[0])+float(button[2])*0.5
+def by=float(button[1])+float(button[3])*0.5
+assert(gui.hit_test(bx,by),"button is in GUI panel")
+def left=world.project_point(M_VP,_win_w,_win_h,-1.5,0.0,0.0)
+def right=world.project_point(M_VP,_win_w,_win_h,1.5,0.0,0.0)
+def lx=float(left[0]),ly=float(left[1])
+def rx=float(right[0]),ry=float(right[1])
+def empty_x=float(viewport[0])+float(viewport[2])*0.5
+def empty_y=float(viewport[1])+60.0
+assert(!gui.hit_test(lx,ly) && !gui.hit_test(rx,ry) && !gui.hit_test(empty_x,empty_y),"world pointer positions")
+
+fn queue(int typ,dict data) {
+   assert(window.push_event(_app_win,typ,data),"enqueue actual window event")
+}
+fn pump() { _=runtime._app_process_events() }
+fn down(int b,f64 x,f64 y) { queue(EVENT_MOUSE_BUTTON_PRESSED,{"button":b,"x":x,"y":y}) }
+fn up(int b,f64 x,f64 y) { queue(EVENT_MOUSE_BUTTON_RELEASED,{"button":b,"x":x,"y":y}) }
+fn motion(f64 x,f64 y) { queue(EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y,"relative":false}) }
+fn key(int k,bool pressed=true) {
+   queue(pressed ? EVENT_KEY_PRESSED : EVENT_KEY_RELEASED,{"key":k,"action":pressed ? 1 : 0,"mod":0})
+}
+fn idle_frames() { frame() frame() }
+fn idle_owner(str msg) {
+   assert(!_rmb_look_active && !_viewport_fly && _lmb_look_origin.len==0 && !_scene_drag_active,msg)
+}
+fn right_owner(str msg) {
+   assert(_rmb_look_active && !_viewport_fly && _look_button==1 && _lmb_look_origin.len==0 && !_scene_drag_active,msg)
+}
+fn escape_focus() {
+   key(KEY_ESCAPE) pump()
+   idle_owner("Escape releases navigation")
+   assert(_gui_show_editor,"Escape keeps editor open")
+   key(KEY_ESCAPE,false) pump()
+}
+fn yaw() f64 { float(runtime._camera_state_snapshot()[6]) }
+fn settle_camera() {
+   runtime._commit_fit_camera_state(0.0,0.0,10.0,0.0,0.0,60.0)
+   runtime._ui_update_projection_fast()
+   idle_frames()
+}
+fn pending_at(f64 x,f64 y) {
+   down(1,x,y) pump()
+   assert(_rmb_context_origin.len==2 && !_rmb_look_active && !_scene_drag_active,"right press queues a choice")
+}
+fn promote_hold() {
+   def t=_rmb_hold_ns
+   assert(t>0,"hold origin timestamp")
+   assert(!runtime._advance_right_look(true,t+_RMB_LOOK_HOLD_NS-1) && _rmb_context_origin.len==2,"pre-deadline still pending")
+   assert(runtime._advance_right_look(true,t+_RMB_LOOK_HOLD_NS),"deadline promotes capture")
+   right_owner("right hold enters temporary navigation")
+}
+
+print("primary selection, long hold and drag")
+hierarchy.selection_clear(scene)
+def yaw0=yaw()
+down(0,lx,ly) pump()
+assert(hierarchy.selected_part()==0 && !_scene_selected,"primary press selects actual left part")
+idle_owner("primary press never captures")
+assert(!runtime._advance_left_look(true,ticks()+1000000000),"primary hold never captures studio")
+motion(lx+0.5,ly+0.5) pump()
+motion(lx+25.0,ly+4.0) pump()
+up(1,lx,ly) pump()
+up(0,lx+25.0,ly+4.0) pump()
+idle_owner("primary release retains visible cursor")
+assert(hierarchy.selected_part()==0 && yaw()==yaw0 && runtime._desired_cursor_mode()==CURSOR_NORMAL,"selection preserves camera")
+idle_frames()
+
+print("right hold, wrong release, motion, keys")
+pending_at(rx,ry)
+promote_hold()
+assert(hierarchy.selected_part()==0,"right hold does not select other object")
+up(0,rx,ry) up(2,rx,ry) pump()
+right_owner("unrelated release preserves capture")
+key(KEY_W) pump()
+assert(_move_w && runtime._camera_keyboard_nav_allowed(true,true),"captured WASD overrides stale focus")
+def z0=float(runtime._camera_state_snapshot()[2])
+runtime._app_update_simulation(0.05,false,true,true,false,false)
+assert(abs(float(runtime._camera_state_snapshot()[2])-z0)>0.00001,"W actually moves camera")
+queue(EVENT_MOUSE_POS_CHANGED,{"x":rx,"y":ry,"dx":16.0,"dy":0.0,"relative":true,"raw":true})
+up(1,rx,ry) pump()
+idle_owner("right release ends capture")
+assert(abs(yaw()-yaw0)>0.001 && !_move_w,"release flushes motion, clears movement")
+assert(hierarchy.selected_part()==0,"navigation preserves part selection")
+key(KEY_W,false) pump()
+settle_camera()
+
+print("same-batch drag and fresh UI click")
+def before=yaw()
+down(1,rx,ry) motion(rx+24.0,ry+5.0) up(1,rx+24.0,ry+5.0) pump()
+idle_owner("same-batch right drag releases capture")
+assert(abs(yaw()-before)>0.001 && hierarchy.selected_part()==0,"same-batch motion reaches camera, not selection")
+def initial_clicks=clicks
+down(0,bx,by) pump() frame()
+up(0,bx,by) pump() frame() frame()
+assert(clicks==initial_clicks+1,"fresh UI click after right drag is not swallowed")
+idle_owner("UI button never owns camera")
+settle_camera()
+def queued_clicks=clicks
+down(1,rx,ry) motion(rx+22.0,ry) up(1,rx+22.0,ry)
+down(0,bx,by) up(0,bx,by)
+pump() idle_frames()
+assert(clicks==queued_clicks+1,"new GUI gesture after same-batch right release delivered")
+idle_owner("new GUI gesture leaves camera idle")
+settle_camera()
+def tap_clicks=clicks
+def tap_yaw=yaw()
+down(0,rx,ry) up(0,rx,ry)
+down(0,bx,by) up(0,bx,by)
+pump() idle_frames()
+assert(hierarchy.selected_part()==1 && yaw()==tap_yaw && clicks==tap_clicks+1,"same-pump selection and panel click both delivered")
+down(0,lx,ly) up(0,lx,ly) pump() idle_frames()
+assert(hierarchy.selected_part()==0,"restore first inspected part")
+def release_yaw=yaw()
+down(1,rx,ry) up(1,rx+20.0,ry) pump()
+assert(abs(yaw()-release_yaw)>0.001 && hierarchy.selected_part()==0,"release-only right motion is a drag")
+idle_owner("release-only right drag restores pointer")
+settle_camera()
+def crossing_clicks=clicks
+down(0,rx,ry) motion(bx,by) up(0,bx,by) pump() idle_frames()
+assert(clicks==crossing_clicks && hierarchy.selected_part()==1,"primary selection crossing panel cannot click it")
+idle_owner("primary crossing never captures")
+down(0,lx,ly) up(0,lx,ly) pump() idle_frames()
+
+print("pending and captured cancellation")
+pending_at(rx,ry)
+escape_focus()
+up(1,rx,ry) pump()
+assert(hierarchy.selected_part()==0,"late release after Escape does not select")
+idle_frames()
+pending_at(rx,ry) promote_hold()
+escape_focus()
+up(1,rx,ry) pump() idle_frames()
+pending_at(rx,ry)
+queue(EVENT_FOCUS_OUT,{}) pump()
+idle_owner("focus loss cancels pending right hold")
+assert(_rmb_context_origin.len==0,"pending cleared")
+up(1,rx,ry) queue(EVENT_FOCUS_IN,{}) pump() idle_frames()
+pending_at(rx,ry) promote_hold()
+key(KEY_W) pump()
+queue(EVENT_FOCUS_OUT,{}) pump()
+idle_owner("focus loss cancels capture")
+assert(!_move_w && _mouse_dx_acc==0.0,"focus loss clears motion")
+up(1,rx,ry) key(KEY_W,false) queue(EVENT_FOCUS_IN,{}) pump() idle_frames()
+pending_at(rx,ry)
+_gui_show_editor=false
+pump()
+assert(_rmb_context_origin.len==0,"hidden editor cancels pending hold")
+_gui_show_editor=true
+up(1,rx,ry) pump() idle_frames()
+pending_at(rx,ry)
+_rmb_hold_ns=ticks()-_RMB_LOOK_HOLD_NS
+pump()
+right_owner("normal frame reconciliation promotes aged held press")
+up(1,rx,ry) pump() idle_frames()
+idle_owner("reconciled hold releases")
+pending_at(rx,ry)
+key(KEY_W) pump()
+right_owner("movement key promotes pending right hold")
+assert(_move_w,"first key retained")
+up(1,rx,ry) key(KEY_W,false) pump() idle_frames()
+idle_owner("key-promoted hold releases")
+assert(hierarchy.selected_part()==0,"key-promoted hold preserves selection")
+pending_at(rx,ry)
+queue(EVENT_MOUSE_BUTTON_RELEASED,{"button":1,"x":rx,"y":ry,"touch_cancel":true}) pump()
+assert(_viewport_context_request.len==0 && _rmb_context_origin.len==0,"cancelled right release does not open menu")
+idle_owner("cancelled release")
+
+print("popup ownership")
+pending_at(rx,ry)
+frame(true)
+assert(gui.any_popup_open(),"popup open")
+pump()
+assert(_rmb_context_origin.len==0,"popup cancels pending right hold")
+up(1,rx,ry) pump()
+gui.close_all_popups()
+idle_frames()
+pending_at(rx,ry) promote_hold()
+frame(true)
+assert(gui.any_popup_open(),"popup appears during camera capture")
+pump()
+idle_owner("popup cancels captured camera")
+up(1,rx,ry) pump()
+gui.close_all_popups()
+idle_frames()
+frame(true)
+assert(gui.any_popup_open(),"popup owns new press")
+down(0,rx,ry) pump()
+idle_owner("popup dismissal press does not enter camera")
+up(0,rx,ry) pump()
+gui.close_all_popups()
+idle_frames()
+
+print("short right click, ordinary primary, F2")
+pending_at(empty_x,empty_y)
+up(1,empty_x,empty_y) pump()
+assert(_viewport_context_request.len==2 && !_rmb_look_active,"RMB tap queues context menu")
+key(KEY_ESCAPE) pump()
+assert(_viewport_context_request.len==0,"Escape cancels right context request")
+idle_frames()
+key(KEY_F2) pump()
+idle_owner("F2 no longer latches navigation")
+key(KEY_F2,false) pump()
+down(0,empty_x,empty_y) up(0,empty_x,empty_y) pump()
+idle_owner("ordinary viewport click never latches navigation")
+assert(runtime._desired_cursor_mode()==CURSOR_NORMAL,"primary retains cursor")
+settle_camera()
+
+print("root gizmo and pass ownership")
+hierarchy.selection_clear(scene)
+_scene_selected=true _scene_selection_rect=true
+_gizmo_mode=0 _gizmo_axis=0
+def geo=gizmo.root_gizmo_geometry(scene,0,M_VP,_win_w,_win_h)
+def tip=geo["paths"][0][2][1]
+def pixel=world.project_point(M_VP,_win_w,_win_h,tip[0],tip[1],tip[2])
+def gx=float(pixel[0]),gy=float(pixel[1])
+down(0,gx,gy) pump()
+assert(_scene_drag_active && _gizmo_axis==1 && _lmb_look_origin.len==0 && !_rmb_look_active,"root handle takes precedence over selection")
+def edit_before=float(scene.get("edit_tx",0.0))
+motion(gx+18.0,gy) pump()
+assert(_scene_drag_active && !_rmb_look_active && abs(float(scene.get("edit_tx",0.0))-edit_before)>0.00001,"motion edits root, not camera")
+up(1,gx+18.0,gy) pump()
+assert(_scene_drag_active,"wrong release leaves root drag owned")
+up(0,gx+18.0,gy) pump()
+idle_owner("root drag owner released")
+_scene_selected=false
+idle_frames()
+assert(passes.request_target("scene_color") && passes.active(),"pass inspection")
+pending_at(empty_x,empty_y)
+promote_hold()
+up(1,empty_x,empty_y) pump()
+idle_owner("pass navigation releases normally")
+assert(passes.active() && hierarchy.selected_part()==-1,"pass inspection preserved without selecting")
+_=passes.return_to_lit()
+gfx.shutdown()
+print("LEFT-HOLD-NAVIGATION-OK")
+NY
+}

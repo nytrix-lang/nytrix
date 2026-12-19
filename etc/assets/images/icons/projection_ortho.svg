@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Orthographic projection</title>
+  <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="5" width="13" height="13" rx="0.5"/><path d="M8 5V2.5H21V15.5H16M8 18V21.5H21V18"/>
+  </g>
+</svg>

@@ -1,0 +1,71 @@
+shape engine_light_tree {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "LIGHT-TREE-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.lighting.sampling as lights
+use core.math.physics.bvh as tri
+
+;; Non-power-of-two tree, deliberately interleaved insertion order. Every
+;; triangle has identical area and luminance; the close one dominates the
+;; actual irradiance, so spatial selection should dramatically reduce variance.
+def tree=tri.create(33)
+def owner=lights.owner(0,0)
+for i in range(32) {
+   def x=12.0+float((i*13)%32)*2.0
+   assert(tri.add(tree,x-0.1,-0.1,2.0,x+0.1,-0.1,2.0,x,0.1,2.0,owner),"far emitter")
+}
+assert(tri.add(tree,-0.1,-0.1,1.0,0.1,-0.1,1.0,0.0,0.1,1.0,owner),"near emitter")
+assert(tri.build(tree,false),"BVH")
+def table=lights.create(tree,[[1.0,1.0,1.0]])
+assert(table && lights.emitter_count(table)==33,"light tree")
+mut f64 sum=0.0
+mut int near=-1
+for i in range(33) {
+   def face=tri.face(tree,i)
+   def k=lights.find_face(table,face)
+   def p=lights.selection_probability(table,k,0.0,0.0,0.0)
+   assert(p>0.0 && p<=1.0,"every emitter reachable")
+   sum+=p
+   if tri.read_f(tree,face+2)==1.0 { near=k }
+}
+assert(near>=0 && abs(sum-1.0)<1e-10,"exact normalized branch probabilities")
+def near_prob=lights.selection_probability(table,near,0.0,0.0,0.0)
+assert(near_prob>0.5,"near emitter selected preferentially")
+mut int hits=0
+for i in range(4096) {
+   if lights.choose_at(table,(float(i)+0.5)/4096.0,0.0,0.0,0.0)==near { hits+=1 }
+}
+assert(abs(float(hits)/4096.0-near_prob)<0.001,"selection and queried PDF agree")
+assert(abs(lights.solid_pdf_at(table,near,0.0,0.0,0.0,1.0,1.0)-near_prob/0.02)<1e-8,"conditional area-to-solid-angle PDF")
+
+;; Actual shadow-ray estimator: compare the unbiased estimates at the same
+;; sample count, with deterministic stratified emitter-selection variates.
+def scratch=zalloc(24)
+mut f64 flat_sum=0.0 mut f64 flat_sq=0.0
+mut f64 spatial_sum=0.0 mut f64 spatial_sq=0.0
+def int samples=32768
+for i in range(samples) {
+   def choose=(float(i)+0.5)/float(samples)
+   def u=float((i*7919)%samples)/float(samples)
+   def v=float((i*12589+51)%samples)/float(samples)
+   mut f64 a=0.0 mut f64 b=0.0
+   if lights.sample(table,tree,scratch,0.0,0.0,0.0,0.0,0.0,1.0,choose,u,v,false,false) { a=tri.read_f(scratch,0) }
+   if lights.sample(table,tree,scratch,0.0,0.0,0.0,0.0,0.0,1.0,choose,u,v,false,true) { b=tri.read_f(scratch,0) }
+   flat_sum+=a flat_sq+=a*a
+   spatial_sum+=b spatial_sq+=b*b
+}
+def a=flat_sum/float(samples) def b=spatial_sum/float(samples)
+def flat_var=flat_sq/float(samples)-a*a
+def spatial_var=spatial_sq/float(samples)-b*b
+print("LIGHT-TREE-VARIANCE",a,b,flat_var,spatial_var,near_prob)
+assert(a>0.0 && abs(a-b)<0.02*a,"spatial and flat estimators agree")
+assert(spatial_var<0.2*flat_var,"hierarchical light selection reduces variance")
+free(scratch) lights.release(table) tri.destroy(tree)
+print("LIGHT-TREE-OK")
+NY
+}

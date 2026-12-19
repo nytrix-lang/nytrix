@@ -9,9 +9,9 @@ shape render_tty_backend {
   expect_message "RENDER-TTY-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render as gfx
-use core.os.ui.render.tty as tty
-use core.os.ui.window as uiw
+use core.os.render as gfx
+use core.os.render.backend.tty as tty
+use core.os.render.window as uiw
 
 ;; Terminal key decoding: arrows and Home/End from CSI, Enter, Tab, Backspace,
 ;; letters as window key codes, a lone Escape, and Ctrl+C as quit.

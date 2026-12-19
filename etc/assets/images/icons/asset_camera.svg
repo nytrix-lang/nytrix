@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-  <title>Asset camera</title>
-  <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3 6H15V18H3Z M15 10L21 6V18L15 14"/>
+  <title>Camera</title>
+  <rect fill="currentColor" x="2.5" y="5" width="13" height="14" rx="2"/>
+  <path fill="currentColor" d="M14 10L21.5 5.5V18.5L14 14Z"/>
 </svg>

@@ -1,0 +1,233 @@
+shape daw_arpeggiator {
+  ci windows-skip
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "DAW-ARPEGGIATOR-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read,file_remove)
+use core.os.fs as fs
+use core.os.subprocess (run_capture)
+use core.str as str
+use core.os.sound.daw.timeline as tl
+use core.os.sound.daw.engine as engine
+use core.os.sound.daw.device as device
+use core.os.sound.wav as wav
+use core.os.sound.source as source
+use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.daw.arpeggiator as arp
+use core.os.render.viewer.daw.generate as gen
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+
+fn same(any a,any b) bool { to_str(a)==to_str(b) }
+
+fn pitches(dict p) list {
+   mut list out=[]
+   def list rows=p["events"]
+   for n in rows { out=out.append(int(n[1])) }
+   out
+}
+
+fn contains(list rows,list target) bool {
+   for row in rows { if same(row,target) { return true } }
+   false
+}
+
+fn restore(dict s,str snapshot) bool {
+   s["last"]==snapshot && tl.encode(tl.decode(snapshot))==tl.encode(s["doc"])
+}
+
+fn model_and_undo() {
+   def dict s=session.create()
+   defer { session.close(s) }
+   def int lane=2,clip=0
+   assert(session.select_clip(s,lane,-1) && session.step_count(s)==16,"active arrangement span")
+   assert(session.set_step(s,lane,clip,0,48) && session.set_step(s,lane,clip,4,55) &&
+      session.set_step(s,lane,clip,31,82),"legacy source and later notes")
+   assert(session.set_notes(s,lane,clip,[[0,67,8,77],[0,64,8,88],[8,72,2,91],[14,60,1,80],[14,64,1,90],[24,70,3,95]]),"source chords and independent notes")
+   assert(session.set_step(s,lane,1,0,45) && session.set_step(s,1,clip,0,42),"other bank and track")
+   def dict t=s["doc"]["tracks"][lane]
+   t["commands"][0]=tl.command(3,12)
+   t["commands"][4]=tl.command(1,0)
+   t["commands"][7]=tl.command(2,175)
+   session.edit(s) session.flush(s)
+   def str before=tl.encode(s["doc"])
+   def int history=s["undo"].len
+   def list other_bank=tl.clip_block(t,1)
+   def list other_track=tl.clip_block(s["doc"]["tracks"][1],clip)
+   def dict up=arp.preview(t,clip,16)
+   assert(up["changed"] && up["source_count"]==6 && up["removed"]==3 && up["groups"]==1 && up["skipped"]==1,
+      "only the held chord is transformed; short chord preserved")
+   assert(same(pitches(up),[60,64,67,60,64,67,60,64]),"ascending audible source pitches")
+   assert(same(up["events"][0],[0,60,1,127]) && same(up["events"][1],[1,64,1,88]) &&
+      same(up["events"][2],[2,67,1,77]),"legacy transpose and original velocities")
+   assert(same(pitches(arp.preview(t,clip,16,0,1)),[67,64,60,67,64,60,67,64]),"descending")
+   assert(same(pitches(arp.preview(t,clip,16,0,2)),[60,64,67,64,60,64,67,64]),"bounce without duplicate endpoints")
+   assert(same(pitches(arp.preview(t,clip,16,0,3)),[60,67,64,60,67,64,60,67]),"stable as-played order")
+   def dict octave=arp.preview(t,clip,16,0,0,2,1,1,1,true)
+   assert(same(pitches(octave),[60,64,67,72,76,79,60,64]),"octave expansion")
+   assert(octave["events"][0][3]==127 && octave["events"][4][3]==100 && octave["events"][1][3]==88,"accent only selected pulses")
+   def dict gated=arp.preview(t,clip,16,0,0,1,2,2)
+   assert(same(gated["events"],[[0,60,2,127],[2,64,2,88],[4,67,2,77],[6,60,2,127]]),"eighth-note rate and two-step gates")
+   def dict slow=arp.preview(t,clip,16,0,0,1,4,4)
+   assert(!slow["changed"] && slow["skipped"]==2,"rate too slow leaves original chords intact")
+   def dict random=arp.preview(t,clip,16,0,4,1,1,1,123)
+   assert(same(random["events"],arp.preview(t,clip,16,0,4,1,1,1,123)["events"]),"seeded random repeatability")
+   assert(!same(random["events"],arp.preview(t,clip,16,0,4,1,1,1,124)["events"]),"different seed changes shuffle")
+   assert(arp.preview(t,clip,16,0,0,1,1,2).len==0 && arp.preview(t,clip,33).len==0 &&
+      arp.preview(t,4,16).len==0 && arp.preview(t,clip,16,0,0,1,3,1).len==0,"invalid grid settings fail closed")
+   assert(tl.encode(s["doc"])==before && s["undo"].len==history && !s["dirty"],"preview never edits project")
+   assert(!arp.apply(s,lane,clip,up) && tl.encode(s["doc"])==before,"explicit confirmation required")
+   ;; In-place tampering and stale previews must not replace a different clip.
+   def dict altered=arp.preview(t,clip,16)
+   altered["replacement"][2][0][1]=1
+   assert(!arp.apply(s,lane,clip,altered,true) && tl.encode(s["doc"])==before,"tampered preview rejected")
+   assert(session.set_step(s,lane,clip,30,61),"external edit")
+   session.flush(s)
+   def str newer=tl.encode(s["doc"])
+   assert(!arp.apply(s,lane,clip,up,true) && tl.encode(s["doc"])==newer,"stale source rejected")
+   assert(session.history(s,false) && restore(s,before),"return to original")
+   def int before_apply=s["undo"].len
+   assert(arp.apply(s,lane,clip,up,true) && !s["dirty"] && s["undo"].len==before_apply+1,"one explicit undo entry")
+   def list final=tl.clip_block(s["doc"]["tracks"][lane],clip)
+   assert(final[0][0]==0 && final[0][4]==55 && final[0][31]==82 && same(final[1],up["source"][1]),"muted legacy note and all commands remain")
+   assert(contains(final[2],[8,72,2,91]) && contains(final[2],[14,60,1,80]) &&
+      contains(final[2],[14,64,1,90]) && contains(final[2],[24,70,3,95]),"unrelated notes and later onsets stay")
+   assert(same(final,up["replacement"]) && tl.valid(s["doc"]),"committed clip exactly matches preview")
+   assert(same(tl.clip_block(s["doc"]["tracks"][lane],1),other_bank) &&
+      same(tl.clip_block(s["doc"]["tracks"][1],clip),other_track),"other targets untouched")
+   def str after=tl.encode(s["doc"])
+   assert(!arp.apply(s,lane,clip,up,true) && s["undo"].len==before_apply+1,"already consumed preview cannot reapply")
+   assert(session.history(s,false) && restore(s,before),"undo restores whole original clip")
+   assert(session.history(s,true) && restore(s,after),"redo restores arpeggio")
+   assert(!s["playing"] && !s["engine"],"apply never opens transport")
+}
+
+fn pool_boundaries() {
+   def dict doc=tl.project()
+   def dict t=doc["tracks"][2]
+   assert(!arp.preview(t,0,16)["changed"],"empty clip has no preview")
+   t["patterns"][0][2]=60 t["commands"][2]=tl.command(1,50)
+   t["patterns"][0][6]=115 t["commands"][6]=tl.command(3,12)
+   t["patterns"][0][9]=61 t["commands"][9]=tl.command(1,0)
+   assert(tl.set_notes(t,0,[[10,60,2,90],[24,80,2,95]]),"explicit velocity variant")
+   assert(!arp.preview(t,0,16)["changed"],"monophonic notes untouched in chord mode")
+   def dict pool=arp.preview(t,0,13,1,0,4,2,2)
+   assert(pool["changed"] && pool["source_count"]==3 && pool["removed"]==3,"legacy/explicit pitch pool")
+   def list events=pool["events"]
+   assert(same(events[0],[2,60,2,64]) && same(events[1],[4,60,2,90]),"legacy percentage rounded and repeated velocity variant kept")
+   assert(same(events[events.len-1],[12,84,1,90]),"final gate clips at visible range boundary")
+   for row in events {
+      assert(int(row[0])>=2 && int(row[0])+int(row[2])<=13 && int(row[1])<=127,"bounded pitch and timing")
+   }
+   assert(pool["replacement"][0][9]==61 && pool["replacement"][1][6]==tl.command(3,12) &&
+      contains(pool["replacement"][2],[24,80,2,95]),"silent source and later onsets preserved")
+   def dict high=tl.project()["tracks"][2]
+   high["patterns"][0][31]=127
+   def dict last=arp.preview(high,0,32,1,1,4,4,4)
+   assert(same(last["events"],[[31,127,1,127]]),"upper MIDI limit and last step")
+   ;; A previous onset may overlap the selected chord window. Its original
+   ;; long gate is preserved; only simultaneous chord onsets are replaced.
+   def dict overlap=tl.project()["tracks"][2]
+   assert(tl.set_notes(overlap,0,[[0,50,12,70],[2,60,12,80],[2,64,12,90],[8,72,1,100]]),"overlapping source")
+   def dict p=arp.preview(overlap,0,16)
+   assert(p["events"].len==6 && p["events"][0][0]==2 && p["events"][5][0]==7 &&
+      contains(p["replacement"][2],[0,50,12,70]) && contains(p["replacement"][2],[8,72,1,100]),"chord stops before next onset and retains unrelated hold")
+   def dict wide=tl.project()["tracks"][2]
+   assert(tl.set_notes(wide,0,[[0,48,3,80],[0,79,3,90],[0,83,3,100]]),"wide voicing")
+   def dict truncated=arp.preview(wide,0,16,0,0,2)
+   assert(!truncated["changed"] && truncated["skipped"]==1,"octave expansion cannot discard a chord tone")
+   def dict steady=tl.project()["tracks"][2]
+   assert(tl.set_notes(steady,0,[[0,60,1,80],[1,64,1,90],[2,60,1,80],[3,64,1,90],[24,80,2,95]]),"already arpeggiated pool")
+   assert(!arp.preview(steady,0,4,1)["changed"],"identical pool remains a no-op even with later notes")
+}
+
+fn audio_and_export() {
+   def dict s=session.create()
+   defer { session.close(s) }
+   def int lane=2,clip=2
+   assert(session.enable_session(s) && session.select_clip(s,lane,clip) && session.select_track(s,lane) &&
+      session.set_session_bpm(s,240.0),"session target")
+   assert(session.set_notes(s,lane,clip,[[0,60,8,90],[0,64,8,80],[0,67,8,100]]),"session chord")
+   session.flush(s)
+   def dict p=arp.preview(s["doc"]["tracks"][lane],clip,32,0,2,1,1,1)
+   assert(arp.apply(s,lane,clip,p,true),"apply selected Session clip")
+   def dict frozen=session.export_song(s)
+   assert(tl.valid(frozen) && same(tl.note_events(frozen["tracks"][lane],0),p["events"]),"session bounce contains exact transformed notes")
+   def ptr e=engine.create(48000)
+   def int n=engine.submit(e,frozen)
+   assert(n==96000 && engine.command(e,engine.PLAY),"compile offline session playback")
+   def ptr pcm=malloc(n*4)
+   assert(pcm && device.render(e,pcm,n),"native engine playback")
+   mut bool audible=false
+   for i in range(12000) {
+      if load16(pcm,i*2)!=0 { audible=true break }
+   }
+   assert(audible,"arpeggio produces audible PCM")
+   def str dir=str.strip(run_capture("mktemp",["-d"],nil,false).get("stdout",""))
+   assert(dir.len>1 && fs.is_dir(dir),"private export directory")
+   def str file=dir+"/arp.wav"
+   defer { _=file_remove(file) _=fs.remove_dir(dir) free(pcm) engine.release(e) }
+   assert(device.write_mix(frozen,file,48000,0),"actual WAV export")
+   def raw=file_read(file)
+   assert(is_ok(raw),"read bounce")
+   def decoded=wav.decode_bytes(unwrap(raw))
+   assert(is_list(decoded) && source.length(decoded)==n && source.source_rate(decoded)==48000 &&
+      source.source_channels(decoded)==2,"export duration and stereo format")
+   def ptr samples=decoded[1]["ptr"]
+   assert(samples && memcmp(samples,pcm,n*4)==0,"export PCM matches engine playback")
+   free(samples)
+}
+
+fn frame(dict s,f64 width) {
+   gui.prepare_input(0,width,900.0)
+   gui.begin_frame(0,0,width,900.0)
+   if gui.begin_window("arp_test","",0.0,0.0,width,900.0,{"pinned":true,"titlebar":false,"movable":false,"resizable":false}) {
+      gen.draw(s,1.0)
+      gui.end_window()
+   }
+   gui.end_frame()
+}
+
+fn ui_contract() {
+   assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(800,900,"Arpeggiator"),"mock renderer")
+   gui.set_headless_input(true)
+   def dict s=session.create()
+   defer { session.close(s) gfx.close_window() }
+   assert(session.select_track(s,2) && session.set_notes(s,2,0,[[0,60,8,80],[0,64,8,90],[0,67,8,100]]),"UI chord")
+   session.flush(s)
+   def str before=tl.encode(s["doc"])
+   frame(s,800.0)
+   assert(gui.accessibility_action("arp_test::generate/tool#tab1","activate"),"Generate/Arpeggiate selector")
+   frame(s,800.0)
+   def str prefix="arp_test::generate/arp/"
+   assert(s["generate_state"]["tool"]==1 && s["arp_state"]["preview"]["changed"],"actual selected clip preview")
+   assert(!gui.accessibility_action(prefix+"apply","activate") && tl.encode(s["doc"])==before,"Apply disabled until confirmed")
+   assert(gui.accessibility_action(prefix+"confirm","activate"),"confirmation control")
+   frame(s,800.0)
+   assert(s["arp_state"]["confirm"] && gui.accessibility_action(prefix+"apply","activate"),"explicit Apply enabled")
+   ;; Changing a setting invalidates even a previously queued Apply.
+   s["arp_state"]["order"]=1
+   frame(s,300.0)
+   assert(!s["arp_state"]["confirm"] && tl.encode(s["doc"])==before &&
+      !gui.accessibility_action(prefix+"apply","activate"),"new preview needs confirmation at narrow width")
+   assert(gui.accessibility_action(prefix+"confirm","activate"),"narrow confirmation")
+   frame(s,300.0)
+   assert(gui.accessibility_action(prefix+"apply","activate"),"narrow apply")
+   frame(s,300.0)
+   assert(same(tl.note_events(s["doc"]["tracks"][2],0),[[0,67,1,100],[1,64,1,90],[2,60,1,80],[3,67,1,100],
+      [4,64,1,90],[5,60,1,80],[6,67,1,100],[7,64,1,90]]) && !s["playing"],"visible tool commits exact descending preview")
+}
+
+model_and_undo()
+pool_boundaries()
+audio_and_export()
+ui_contract()
+print("DAW-ARPEGGIATOR-OK")
+NY
+}

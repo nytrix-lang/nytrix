@@ -1,0 +1,37 @@
+shape frame_wrapper_flags {
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FRAME-WRAPPER-FLAGS-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.diagnostics.dump as profile
+profile.set_bool("NY_UI_FRAME_LOG",false)
+profile.set_bool("NY_FRAME_INDEX_LOG",false)
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"mock backend")
+assert(gfx.init_window(8,8,"wrapper flags"),"mock window")
+assert(gfx.begin_frame_clear(gfx.BLACK),"first")
+gfx.scissor_push(1.0,1.0,2.0,2.0)
+gfx.draw_rect(0.0,0.0,8.0,8.0,gfx.WHITE)
+assert(gfx.end_frame(),"first submit")
+;; Change the profile generation between frames and intentionally leave a
+;; clip unbalanced. The next frame must not retain either cached state.
+profile.set_bool("NY_FRAME_INDEX_LOG",true)
+profile.set_bool("NY_UI_FRAME_LOG",true)
+assert(gfx.begin_frame_clear(gfx.BLACK),"second")
+gfx.draw_rect(0.0,0.0,8.0,8.0,gfx.WHITE)
+assert(gfx.end_frame(),"second submit")
+def f=gfx.read_framebuffer()
+def ptr pixels=__ffi_untag_ptr(f.get("data",0))
+assert(pixels && load32(pixels,0)==0xffffffff && load32(pixels,4*63)==0xffffffff,"new frame resets old clip")
+free(pixels)
+profile.set_bool("NY_FRAME_INDEX_LOG",false)
+profile.set_bool("NY_UI_FRAME_LOG",false)
+assert(gfx.begin_frame_clear(gfx.BLACK) && gfx.end_frame(),"third")
+gfx.close_window()
+print("FRAME-WRAPPER-FLAGS-OK")
+NY
+}

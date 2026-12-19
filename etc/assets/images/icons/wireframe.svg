@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Wireframe</title>
+  <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 2.8L21 8V16L12 21.2L3 16V8ZM3 8L21 16M21 8L3 16M12 2.8V21.2"/>
+  </g>
+</svg>

@@ -1,0 +1,94 @@
+shape vulkan_source_shader_cache {
+  ci windows-skip
+  requires_tools "glslc mktemp"
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 120
+  expect compile_and_run
+  expect_message "SOURCE-SHADER-CACHE-OK"
+  source ny <<'NY'
+use core
+use core.mem (cstr, memcpy, memcmp)
+use core.os (uid, file_read, file_write, file_remove)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.subprocess (run_capture)
+use core.str as str
+use core.math.hash as digest
+use core.os.render.backend.vk.pipeline (compile_glsl_to_spirv)
+
+extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 }
+
+fn reference(str root, str source) str {
+   def input=path.join(root,"reference.comp")
+   def output=path.join(root,"reference.spv")
+   assert(is_ok(file_write(input,source)),"write reference source")
+   assert(run_capture("glslc",["-fshader-stage=comp",input,"-o",output],nil,false).get("ok",false),"reference glslc")
+   unwrap(file_read(output))
+}
+
+fn equal_binary(any binary, str ref) bool {
+   is_str(binary) && binary.len==ref.len && memcmp(binary,ref,ref.len)==0
+}
+
+fn exercise() {
+   def root=str.strip(run_capture("mktemp",["-d"],nil,false).get("stdout",""))
+   assert(root.len>1 && fs.is_dir(root),"private fixture directory")
+   def cache=path.join(root,"ny-spirv-v1-"+to_str(uid()))
+   defer {
+      for name in fs.list_dir(cache) { _=file_remove(path.join(cache,name)) }
+      _=fs.remove_dir(cache)
+      for name in fs.list_dir(root) { _=file_remove(path.join(root,name)) }
+      _=fs.remove_dir(root)
+   }
+   assert(setenv(cstr("NYTRIX_CACHE_DIR"),cstr(root),1)==0 && path.cache_dir()==root,"isolated cache")
+   assert(setenv(cstr("NY_UI_SHADER_RECOMPILE"),cstr("0"),1)==0,"normal compile")
+   def source="#version 450\nlayout(local_size_x=1) in; void main() {}\n"
+   def ref=reference(root,source)
+   assert(ref.len>=20 && load32(ref,0)==0x07230203,"reference SPIR-V")
+   assert(equal_binary(compile_glsl_to_spirv(source,"comp"),ref),"cold parity")
+   assert(equal_binary(compile_glsl_to_spirv(source,"comp"),ref),"warm parity")
+   #linux {
+      #if x86_64 || aarch64 {
+         mut names=[]
+         for name in fs.list_dir(cache) {
+            if str.startswith(name,"slot-") && name.len==7 { names=names.append(name) }
+         }
+         assert(names.len==1,"one published cache slot")
+         def slot=path.join(cache,names[0])
+         def record=unwrap(file_read(slot))
+         assert(record.len==128+ref.len && memcmp(ptr_add(record,128),ref,ref.len)==0,"exact cached bytes")
+         def corrupt=unwrap(file_read(slot))
+         store8(corrupt,load8(corrupt,corrupt.len-1)^1,corrupt.len-1)
+         assert(is_ok(file_write(slot,corrupt)),"damage record")
+         assert(equal_binary(compile_glsl_to_spirv(source,"comp"),ref),"corruption repaired")
+         assert(equal_binary(unwrap(file_read(slot)),record),"record restored")
+
+         ;; A syntactically valid but unrelated binary with a valid digest
+         ;; would pass the integrity check. Force must bypass even such a hit.
+         def other=reference(root,"#version 450\nlayout(local_size_x=2) in; void main() {}\n")
+         assert(!equal_binary(other,ref),"distinct source reference")
+         def hash=digest.sha256_hex(other)
+         def forged=bytes_new_raw(128+other.len+1)
+         assert(forged && hash.len==64,"allocate alternate record")
+         memcpy(forged,record,64)
+         memcpy(ptr_add(forged,64),hash,64)
+         memcpy(ptr_add(forged,128),other,other.len)
+         store8(forged,0,128+other.len)
+         assert(is_ok(file_write(slot,init_str(forged,128+other.len))),"alternate valid record")
+         assert(setenv(cstr("NY_UI_SHADER_RECOMPILE"),cstr("1"),1)==0,"force compile")
+         assert(equal_binary(compile_glsl_to_spirv(source,"comp"),ref),"force bypasses valid record")
+         assert(equal_binary(unwrap(file_read(slot)),record),"forced publication restored reference")
+         assert(setenv(cstr("NY_UI_SHADER_RECOMPILE"),cstr("0"),1)==0,"normal compile restored")
+      } #endif
+   } #endif
+   assert(!compile_glsl_to_spirv(source,"invalid/stage"),"invalid stage")
+   assert(!compile_glsl_to_spirv("#version 450\ninvalid;","comp"),"invalid shader")
+}
+
+exercise()
+print("SOURCE-SHADER-CACHE-OK")
+NY
+}

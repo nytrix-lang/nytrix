@@ -1,0 +1,37 @@
+shape daw_trim {
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 60
+  expect compile_and_run
+  expect_message "DAW-TRIM-OK"
+  source ny <<'NY'
+use core
+use core.os.sound.daw.timeline as tl
+use core.math.parse.data.json (json_encode)
+
+def doc=tl.project()
+def track=doc["tracks"][0]
+track["sample"]="/fixture/trim.wav"
+track["patch"]=11
+for bounds in [[0.0,0.75],[0.0,0.94],[0.25,0.75],[0,0.94],[0.9,1],[0.0,1.0]] {
+   track["start"]=bounds[0]
+   track["end"]=bounds[1]
+   assert(tl.valid(doc),"valid fractional trim")
+   def encoded=tl.encode(doc)
+   assert(encoded!="","serialize valid trim")
+   def decoded=tl.decode(encoded)
+   assert(decoded.len>0,"decode valid trim")
+   def copy=decoded["tracks"][0]
+   assert(float(copy["start"])==float(bounds[0]) && float(copy["end"])==float(bounds[1]),"trim survives round trip")
+}
+for bounds in [[0.75,0.25],[0.94,0.94],[0.0,0.0],[-0.1,0.75],[0.2,1.1],[1.0,1.0]] {
+   track["start"]=bounds[0]
+   track["end"]=bounds[1]
+   assert(!tl.valid(doc) && tl.encode(doc)=="","reject invalid trim")
+   assert(tl.decode(json_encode(doc)).len==0,"reject invalid persisted trim")
+}
+print("DAW-TRIM-OK")
+NY
+}

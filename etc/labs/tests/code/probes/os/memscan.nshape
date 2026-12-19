@@ -36,7 +36,7 @@ assert(ms.parse_value("bool:true") && ms.parsed_type() == 12, "bool prefix")
 assert(!ms.parse_value("int8:300") && !ms.parse_value("nope:1") && !ms.parse_value("abc"), "bad values are rejected")
 
 assert(ms.attach(pid()), "attach to self: " + ms.last_error())
-assert(ms.attached() && ms.pid() == pid(), "attached state")
+assert(ms.attached() && ms.pid() == pid() && ms.can_write(), "attached state")
 def maps = ms.load_maps(pid())
 assert(maps.len > 0 && to_str(maps[0].get("name", "")) == "[Anonymous]", "maps grouped, anonymous first")
 
@@ -105,8 +105,18 @@ ms.lock_stop()
 assert(!ms.lock_active(), "lock stops")
 
 ms.detach_process()
-assert(!ms.attached() && ms.depth() == 0, "detach drops the scan")
+assert(!ms.attached() && !ms.can_write() && ms.depth() == 0, "detach drops the scan")
+;; Restrict the same isolated test buffer to a read-only attachment.
+assert(ms.attach(pid(), false) && ms.attached() && !ms.can_write(), "read-only attachment")
+assert(ms.read_value(base + 3000, 3) == "42", "read-only inspection")
+assert(ms.scan(regions, "42", "Exact", "Int64") && ms.count() > 0, "read-only scan")
+assert(!ms.write_value(base + 3000, "0", 3), "read-only direct write refused")
+assert(!ms.set_one(0, "0") && !ms.set_all("0"), "read-only result edits refused")
+assert(!ms.lock_start("0") && !ms.lock_active(), "read-only lock refused")
+assert(load64(buf, 3000) == 42, "read-only buffer unchanged")
 assert(!ms.attach(999999999), "a missing process does not attach")
+assert(!ms.attached() && !ms.can_write() && !ms.lock_active() && ms.depth() == 0, "failed attach clears old state")
+free(buf)
 print("MEMSCAN-OK")
 NY
 }

@@ -8,7 +8,7 @@ shape ui_anim_motion {
   expect_stdout "anim tests passed"
   source ny <<'NY'
 use core
-use core.os.ui.anim as anim
+use core.os.render.viewer.toolkit.anim as anim
 fn near(f64 a, f64 b, f64 eps=0.0001) bool { a - b < eps && b - a < eps }
 ;; Every curve starts at 0 and ends at 1.
 for c in ["linear", "in-quad", "quad", "in-out-quad", "in-cubic", "cubic", "in-out-cubic", "quint", "expo", "in-out-expo", "back", "elastic", "bounce"] {

@@ -7,7 +7,7 @@ shape win32-header-move-coff {
   timeout 30
   expect compile_and_run
   source ny <<'NY'
-use core.os.ui.window.platform.win32.window_move as move
+use core.os.render.window.platform.win32.move as move
 
 move.start_native_window_move(0)
 NY

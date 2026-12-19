@@ -26,22 +26,22 @@ fn runner_signature(str manifest, str ny_bin) str {
    def merge_sort = common.env_toggle("NY_UI_MERGE_SORT", true)
    def files = [
       ny_bin, path.join(ny_dir, "ny-full"), path.join(ny_dir, "nyc"),
-      "etc/labs/engine.ny", "etc/labs/tests/code/probes/ui/visual/gltf_perf_isolated.ny",
-      "core/os/ui/render/viewer/gui.ny", "core/os/ui/render/mod.ny",
-      "core/os/ui/render/dump.ny", "core/os/ui/render/viewer/runtime.ny",
-      "core/os/ui/render/viewer/app.ny", "core/os/ui/render/viewer/engine/cli.ny",
-      "core/os/ui/render/vk/mod.ny", "core/os/ui/render/vk/draw.ny",
-      "core/os/ui/render/vk/pipeline.ny", "core/os/ui/render/vk/renderer.ny",
-      "core/os/ui/render/scene.ny", "core/os/ui/render/camera.ny",
-      "core/os/ui/render/viewer/bootstrap.ny", "core/os/ui/render/viewer/engine/shell.ny",
-      "core/os/ui/window/mod.ny", "core/os/ui/window/platform/mod.ny",
+      "etc/labs/editor.ny", "etc/labs/tests/code/probes/ui/visual/gltf_perf_isolated.ny",
+      "core/os/render/viewer/toolkit/gui.ny", "core/os/render/mod.ny",
+      "core/os/render/viewer/diagnostics/dump.ny", "core/os/render/viewer/host/runtime.ny",
+      "core/os/render/viewer/host/app.ny", "core/os/render/viewer/engine/cli.ny",
+      "core/os/render/backend/vk/mod.ny", "core/os/render/backend/vk/draw.ny",
+      "core/os/render/backend/vk/pipeline/mod.ny", "core/os/render/backend/vk/renderer.ny",
+      "core/os/render/viewer/scene/mod.ny", "core/os/render/viewer/scene/camera.ny",
+      "core/os/render/viewer/host/bootstrap.ny", "core/os/render/viewer/engine/shell.ny",
+      "core/os/render/window/mod.ny", "core/os/render/window/platform/mod.ny",
       "core/math/parse/3d/gltf/shared.ny", "core/math/parse/3d/gltf/load.ny",
       "core/math/parse/3d/gltf/mesh.ny", "core/math/parse/3d/gltf/scene.ny",
       "core/math/parse/3d/gltf/animation.ny", "core/math/parse/3d/gltf/material.ny",
       "core/math/parse/img/webp.ny",
       "etc/assets/shaders/circle.frag.glsl", "etc/assets/shaders/line.frag.glsl",
-      "etc/assets/shaders/display.glsl", "core/os/ui/render/lighting.ny",
-      "core/os/ui/render/postfx.ny", "core/os/ui/render/viewer/engine/shots.ny",
+      "etc/assets/shaders/display.glsl", "core/os/render/viewer/lighting/mod.ny",
+      "core/os/render/viewer/effects/postfx.ny", "core/os/render/viewer/engine/shots.ny",
       "etc/assets/shaders/lit.frag.glsl", "etc/assets/shaders/lit.vert.glsl",
       "etc/assets/shaders/ring.frag.glsl",
       "etc/assets/shaders/rounded.glsl", "etc/assets/shaders/sdf.vert.glsl",
@@ -189,7 +189,7 @@ fn run(str manifest, str output, int first, int last) int {
             "NY_UI_GUI_SHOT=full_editor",
             "NY_UI_LAYOUT_FILE=" + path.join(output, "engine-layout.txt"),
             "NY_UI_FITCAM_TRACE=1",
-            ny_bin, "etc/labs/engine.ny", "-vk", "-v"
+            ny_bin, "etc/labs/editor.ny", "--engine", "-vk", "-v"
          ], [], nil, false)
       def child_text = to_str(child.get("stdout", "")) + "\n" + to_str(child.get("stderr", ""))
       def log_ok = is_ok(file_write(log_path, child_text))

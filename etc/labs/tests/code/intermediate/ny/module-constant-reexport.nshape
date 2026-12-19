@@ -6,8 +6,8 @@ shape module-constant-reexport {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.render.compute as base_compute
-use core.os.ui.render.vk.compute as comp
+use core.os.render.viewer.gpu.compute as base_compute
+use core.os.render.backend.vk.compute as comp
 
 assert(base_compute.COMPUTE_FEATURE_REFRACTION == 1, "direct module constant")
 assert(comp.COMPUTE_FEATURE_REFRACTION == 1, "re-exported module constant")

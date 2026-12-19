@@ -1027,13 +1027,13 @@
       ny.listSet(memoryRef, out, ny.tag(3), ny.fltFromNumber(memoryRef, v3));
       return BigInt(out);
     };
-    return {
-      "core.os.ui.render.init_window": () => ny.tag(1),
-      "core.os.ui.render.close_window": () => { asyncifyRef.closed = true; return NY_TRUE; },
-      "core.os.ui.window.set_window_fullscreen": (_win, enabled) => bool(requestFullscreen(ny.int(enabled) !== 0)),
-      "core.os.ui.window.is_window_fullscreen": () => bool(fullscreenActive()),
-      "core.os.ui.window.set_input_exclusive": (_win, enabled) => bool(requestPointerLock(ny.int(enabled) !== 0)),
-      "core.os.ui.render.font_load_first": (paths, size = 0n) => {
+    const imports = {
+      "core.os.render.init_window": () => ny.tag(1),
+      "core.os.render.close_window": () => { asyncifyRef.closed = true; return NY_TRUE; },
+      "core.os.render.window.set_window_fullscreen": (_win, enabled) => bool(requestFullscreen(ny.int(enabled) !== 0)),
+      "core.os.render.window.is_window_fullscreen": () => bool(fullscreenActive()),
+      "core.os.render.window.set_input_exclusive": (_win, enabled) => bool(requestPointerLock(ny.int(enabled) !== 0)),
+      "core.os.render.font_load_first": (paths, size = 0n) => {
         const count = ny.listLen(memoryRef, paths);
         for (let i = 0; i < count; i++) {
           const path = ny.text(memoryRef, ny.listGet(memoryRef, paths, ny.tag(i), 0n), 0);
@@ -1045,79 +1045,79 @@
         }
         return ny.tag(0);
       },
-      "core.os.ui.render.window_should_close": () => bool(asyncifyRef.closed),
-      "core.os.ui.window.set_should_close": () => { asyncifyRef.closed = true; return 0n; },
-      "core.os.ui.window.close": () => { asyncifyRef.closed = true; return NY_TRUE; },
-      "core.os.ui.window.input.key_down": (key) => bool(input.codes.has(ny.int(key))),
-      "core.os.ui.window.input.key_pressed": (key) => {
+      "core.os.render.window_should_close": () => bool(asyncifyRef.closed),
+      "core.os.render.window.set_should_close": () => { asyncifyRef.closed = true; return 0n; },
+      "core.os.render.window.close": () => { asyncifyRef.closed = true; return NY_TRUE; },
+      "core.os.render.window.input.key_down": (key) => bool(input.codes.has(ny.int(key))),
+      "core.os.render.window.input.key_pressed": (key) => {
         const code = ny.int(key);
         const pressed = input.pressed.has(code);
         if (pressed) input.pressed.delete(code);
         return bool(pressed);
       },
-      "core.os.ui.window.input.mouse_pos": () => list2f(input.mouse[0], input.mouse[1]),
-      "core.os.ui.window.input.mouse_button_down": (button = 0n) => bool(input.buttons.has(ny.int(button))),
-      "core.os.ui.window.input.mouse_button_pressed": (button = 0n) => {
+      "core.os.render.window.input.mouse_pos": () => list2f(input.mouse[0], input.mouse[1]),
+      "core.os.render.window.input.mouse_button_down": (button = 0n) => bool(input.buttons.has(ny.int(button))),
+      "core.os.render.window.input.mouse_button_pressed": (button = 0n) => {
         const code = ny.int(button);
         const pressed = input.pressedButtons.has(code);
         if (pressed) input.pressedButtons.delete(code);
         return bool(pressed);
       },
-      "core.os.ui.window.scroll_pos": () => list2f(input.scroll[0], input.scroll[1]),
-      "core.os.ui.window.input.touch_count": () => ny.tag(input.touches.size),
-      "core.os.ui.window.input.touch_pos": (index = 0n) => {
+      "core.os.render.window.scroll_pos": () => list2f(input.scroll[0], input.scroll[1]),
+      "core.os.render.window.input.touch_count": () => ny.tag(input.touches.size),
+      "core.os.render.window.input.touch_pos": (index = 0n) => {
         const i = ny.int(index);
         if (i < 0 || i >= input.touches.size) return list2f(0, 0);
         const pos = Array.from(input.touches.values())[i];
         return list2f(pos[0], pos[1]);
       },
-      "core.os.ui.window.input.touch_active": (index = 0n) => bool(ny.int(index) >= 0 && ny.int(index) < input.touches.size),
-      "core.os.ui.window.input.touch_id": (index = 0n) => {
+      "core.os.render.window.input.touch_active": (index = 0n) => bool(ny.int(index) >= 0 && ny.int(index) < input.touches.size),
+      "core.os.render.window.input.touch_id": (index = 0n) => {
         const i = ny.int(index);
         if (i < 0 || i >= input.touches.size) return ny.tag(-1);
         return ny.tag(Array.from(input.touches.keys())[i]);
       },
-      "core.os.ui.window.input.touch_cancelled": (id = 0n) => {
+      "core.os.render.window.input.touch_cancelled": (id = 0n) => {
         const key = ny.int(id);
         const cancelled = input.touchCancels.has(key);
         if (cancelled) input.touchCancels.delete(key);
         return bool(cancelled);
       },
-      "core.os.ui.window.gamepad_count": () => ny.tag(readGamepads().length),
-      "core.os.ui.window.gamepad_connected": (pad = 0n) => bool(ny.int(pad) >= 0 && ny.int(pad) < readGamepads().length),
-      "core.os.ui.window.gamepad_name": (pad = 0n) => {
+      "core.os.render.window.gamepad_count": () => ny.tag(readGamepads().length),
+      "core.os.render.window.gamepad_connected": (pad = 0n) => bool(ny.int(pad) >= 0 && ny.int(pad) < readGamepads().length),
+      "core.os.render.window.gamepad_name": (pad = 0n) => {
         const p = readGamepads()[ny.int(pad)];
         return p ? ny.string(memoryRef, String(p.id || "")) : ny.string(memoryRef, "");
       },
-      "core.os.ui.window.gamepad_guid": (pad = 0n) => {
+      "core.os.render.window.gamepad_guid": (pad = 0n) => {
         const p = readGamepads()[ny.int(pad)];
         return p ? ny.string(memoryRef, String(p.mapping || "standard")) : ny.string(memoryRef, "");
       },
-      "core.os.ui.window.gamepad_axis_count": (pad = 0n) => {
+      "core.os.render.window.gamepad_axis_count": (pad = 0n) => {
         const p = readGamepads()[ny.int(pad)];
         return p ? ny.tag((p.axes || []).length) : ny.tag(0);
       },
-      "core.os.ui.window.gamepad_button_count": (pad = 0n) => {
+      "core.os.render.window.gamepad_button_count": (pad = 0n) => {
         const p = readGamepads()[ny.int(pad)];
         return p ? ny.tag((p.buttons || []).length) : ny.tag(0);
       },
-      "core.os.ui.window.gamepad_axis": (pad, axis) => {
+      "core.os.render.window.gamepad_axis": (pad, axis) => {
         const p = readGamepads()[ny.int(pad)];
         const a = p ? (p.axes || [])[ny.int(axis)] : 0;
         return ny.fltFromNumber(memoryRef, Math.abs(a) < 1e-6 ? 0 : a);
       },
-      "core.os.ui.window.gamepad_button": (pad, button) => {
+      "core.os.render.window.gamepad_button": (pad, button) => {
         const p = readGamepads()[ny.int(pad)];
         const b = p ? (p.buttons || [])[ny.int(button)] : null;
         return bool(b && !!b.pressed);
       },
-      "core.os.ui.window.test_report_touch": (count, x, y) => {
+      "core.os.render.window.test_report_touch": (count, x, y) => {
         canvas.dataset.touchCount = String(Number(BigInt.asIntN(64, BigInt(count || 0))));
         canvas.dataset.touchX = String(ny.numeric(memoryRef, x));
         canvas.dataset.touchY = String(ny.numeric(memoryRef, y));
         return NY_TRUE;
       },
-      "core.os.ui.window.test_report_gamepad": (count, buttonA, leftX) => {
+      "core.os.render.window.test_report_gamepad": (count, buttonA, leftX) => {
         const pads = readGamepads();
         const padCount = pads.length;
         let mappedButtonA = 0;
@@ -1132,34 +1132,38 @@
         canvas.setAttribute("data-gamepad-leftX", String(mappedLeftX));
         return NY_TRUE;
       },
-      "core.os.ui.render.begin_frame_clear": (fill) => {
+      "core.os.render.begin_frame_clear": (fill) => {
         frameTouched = true;
         setStageSize();
         ctx.fillStyle = color(fill, "rgba(0,0,0,1)");
         ctx.fillRect(0, 0, stage.width, stage.height);
         return NY_TRUE;
       },
-      "core.os.ui.render.framebuffer_size_f64": () => list2f(stage.width, stage.height),
-      "core.os.ui.render.get_framebuffer_size": () => list2i(stage.width, stage.height),
-      "core.os.ui.render.get_frame_time": () => webFrameDt,
-      "core.os.ui.render.set_ortho_2d": () => 0n,
+      "core.os.render.framebuffer_size_f64": () => list2f(stage.width, stage.height),
+      "core.os.render.get_framebuffer_size": () => list2i(stage.width, stage.height),
+      "core.os.render.get_frame_time": () => webFrameDt,
+      "core.os.render.set_ortho_2d": () => 0n,
+      "core.os.render.viewer.geometry.matrix.mat4_identity": () => ny.tag(0),
+      "core.os.ui.render.core.geometry.matrix.mat4_identity": () => ny.tag(0),
+      "core.os.ui.render.geometry.matrix.mat4_identity": () => ny.tag(0),
+      // Compatibility with already-built WebAssembly modules.
       "core.os.ui.render.matrix.mat4_identity": () => ny.tag(0),
-      "core.os.ui.render.camera_init": (position) => {
+      "core.os.render.camera_init": (position) => {
         if (webgl3d && ny.listLen(memoryRef, position) >= 3) {
           webgl3d.cameraPosition = [0, 1, 2].map((i) => ny.numeric(memoryRef, ny.listGet(memoryRef, position, ny.tag(i), 0n)));
         }
         return ny.tag(1);
       },
-      "core.os.ui.render.begin_mode_3d": () => bool(beginWebgl3d()),
-      "core.os.ui.render.end_mode_3d": () => { if (webgl3d) webgl3d.active = false; return NY_TRUE; },
-      "core.os.ui.render.draw_cube": (position, size, fill) => bool(drawCube(memoryRef, position, size, fill)),
-      "core.os.ui.render.draw_rect": (x, y, w, h, fill) => {
+      "core.os.render.begin_mode_3d": () => bool(beginWebgl3d()),
+      "core.os.render.end_mode_3d": () => { if (webgl3d) webgl3d.active = false; return NY_TRUE; },
+      "core.os.render.draw_cube": (position, size, fill) => bool(drawCube(memoryRef, position, size, fill)),
+      "core.os.render.draw_rect": (x, y, w, h, fill) => {
         frameTouched = true;
         ctx.fillStyle = color(fill, "rgba(255,255,255,1)");
         ctx.fillRect(x, y, w, h);
         return 0n;
       },
-      "core.os.ui.render.draw_circle": (x, y, radius, fill) => {
+      "core.os.render.draw_circle": (x, y, radius, fill) => {
         frameTouched = true;
         ctx.fillStyle = color(fill, "rgba(255,255,255,1)");
         ctx.beginPath();
@@ -1167,7 +1171,7 @@
         ctx.fill();
         return 0n;
       },
-      "core.os.ui.render.draw_text": (fontId, text, x, y, fill) => {
+      "core.os.render.draw_text": (fontId, text, x, y, fill) => {
         frameTouched = true;
         ctx.fillStyle = color(fill, "rgba(255,255,255,1)");
         const font = assetFonts.get(ny.int(fontId));
@@ -1177,7 +1181,7 @@
         ctx.fillText(ny.text(memoryRef, text, 0), Math.round(x), Math.round(y));
         return 0n;
       },
-      "core.os.ui.render.measure_text": (fontId, text) => {
+      "core.os.render.measure_text": (fontId, text) => {
         const font = assetFonts.get(ny.int(fontId));
         const size = font ? Math.max(1, Math.round(font.size)) : 35;
         ctx.font = font ? `${size}px "${font.family}", monospace` : "35px 'Nytrix Monocraft', ui-monospace, monospace";
@@ -1186,7 +1190,7 @@
         const descent = Number(metrics.actualBoundingBoxDescent || size * 0.2);
         return list2f(Number(metrics.width), ascent + descent);
       },
-      "core.os.ui.render.draw_text_centered": (fontId, text, cx, cy, fill) => {
+      "core.os.render.draw_text_centered": (fontId, text, cx, cy, fill) => {
         frameTouched = true;
         ctx.fillStyle = color(fill, "rgba(255,255,255,1)");
         const font = assetFonts.get(ny.int(fontId));
@@ -1199,7 +1203,7 @@
         ctx.textBaseline = "top";
         return 0n;
       },
-      "core.os.ui.render.texture_create_rgba": (w, h, pixels, format, filter, wrap_s, wrap_t, use_mipmaps) => {
+      "core.os.render.texture_create_rgba": (w, h, pixels, format, filter, wrap_s, wrap_t, use_mipmaps) => {
         const width = ny.int(w);
         const height = ny.int(h);
         const total = width * height * 4;
@@ -1223,15 +1227,15 @@
         g2dTextures.set(id, { canvas: cvs, w: width, h: height, filter });
         return ny.tag(id);
       },
-      "core.os.ui.render.texture_size": (tex) => {
+      "core.os.render.texture_size": (tex) => {
         const t = g2dTextures.get(ny.int(tex));
         return list2i(t ? t.w : 0, t ? t.h : 0);
       },
-      "core.os.ui.render.texture_destroy": (tex) => {
+      "core.os.render.texture_destroy": (tex) => {
         g2dTextures.delete(ny.int(tex));
         return NY_TRUE;
       },
-      "core.os.ui.render.draw_texture": (texId, x, y, scale, fill) => {
+      "core.os.render.draw_texture": (texId, x, y, scale, fill) => {
         const t = g2dTextures.get(ny.int(texId));
         if (!t) return 0n;
         frameTouched = true;
@@ -1243,11 +1247,11 @@
           t.h * Math.max(0.001, scale));
         return 0n;
       },
-      "core.os.ui.render.get_pixel": (x, y) => {
+      "core.os.render.get_pixel": (x, y) => {
         const data = ctx.getImageData(Math.round(Number(x)), Math.round(Number(y)), 1, 1).data;
         return list4f(data[0] / 255, data[1] / 255, data[2] / 255, data[3] / 255);
       },
-      "core.os.ui.render.end_frame": () => {
+      "core.os.render.end_frame": () => {
         framePresented = true;
         present();
         if (asyncifyRef.controller) {
@@ -1257,6 +1261,16 @@
         return 0n;
       },
     };
+    // Keep host imports for previously compiled renderer and window modules.
+    for (const [name, handler] of Object.entries(imports)) {
+      if (name.startsWith("core.os.render.")) {
+        imports[name.replace("core.os.render.", "core.os.ui.render.")] = handler;
+      }
+      if (name.startsWith("core.os.render.window.")) {
+        imports[name.replace("core.os.render.window.", "core.os.ui.window.")] = handler;
+      }
+    }
+    return imports;
   }
 
   function makeAsyncify(instance, memoryRef, entry) {
@@ -2496,7 +2510,7 @@
    * with `#touch-selftest`, this routine dispatches a real TouchEvent
    * sequence on the canvas after the app starts; the fixture reads the touch
    * state through the public input facade and echoes it back via
-   * `core.os.ui.window.test_report_touch` into data-touch-* attributes, which
+   * `core.os.render.window.test_report_touch` into data-touch-* attributes, which
    * the harness greps out of --dump-dom.
    */
   function scheduleTouchSelftest(canvas) {

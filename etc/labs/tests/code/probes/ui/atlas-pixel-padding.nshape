@@ -8,7 +8,7 @@ shape atlas-pixel-padding {
   expect_stdout "ATLAS-PIXEL-PADDING-OK"
   source ny <<'SOURCE'
 use core
-use core.os.ui.render.atlas as atlas
+use core.os.render.viewer.texture.atlas as atlas
 def state = zalloc(32)
 store32(state, 2, 0)
 store32(state, 2, 4)

@@ -1,0 +1,171 @@
+shape hotbox_interactions {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "HOTBOX-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.toolkit.hotbox as hot
+use core.os.render.window.consts
+
+def h=hot.create()
+assert(hot.register_command(h,"a","Alpha","First operation"),"alpha")
+assert(hot.register_command(h,"b","Beta","Second operation"),"beta")
+assert(hot.register_command(h,"blocked","Blocked","Unavailable",false),"disabled")
+assert(hot.register_command(h,"branch","Shape","Choose shape",true,"shape"),"branch")
+assert(hot.register_command(h,"circle","Circle","Round object"),"circle")
+assert(hot.register_command(h,"cycle","Cycle","Back to root",true,"root"),"cycle")
+assert(hot.register_menu(h,"root",["a","b","branch","","blocked","","",""]),"root")
+assert(hot.register_menu(h,"shape",["circle","","cycle"]),"child")
+assert(hot.bind_context(h,"model","root"),"context")
+assert(!hot.register_menu(h,"bad",["missing"]),"unknown command rejected")
+assert(!hot.register_menu(h,"bad",["a","a","a","a","a","a","a","a","a"]),"bounded slots")
+assert(!hot.register_command(h,"","No ID"),"empty id rejected")
+assert(hot.register_command(h,"a","Alpha renamed","First operation"),"same stable id can update")
+assert(hot.command(h,"a")["label"]=="Alpha renamed","updated descriptor")
+assert(hot.search_results(h,"alpha")==["a"],"no duplicate after updating")
+
+def dirs=[[0.0,-60.0],[60.0,-60.0],[60.0,0.0],[60.0,60.0],[0.0,60.0],[-60.0,60.0],[-60.0,0.0],[-60.0,-60.0]]
+for i in range(8) { assert(hot.sector(float(dirs[i][0]),float(dirs[i][1]))==i,"clockwise sector "+to_str(i)) }
+assert(hot.sector(0.0,0.0)==-1 && hot.sector(12.0,0.0)==-1 && hot.sector(13.0,0.0)==2,"dead zone boundary")
+assert(!hot.open_context(h,"missing",100.0,100.0,true),"unknown context")
+assert(hot.open_context(h,"model",100.0,100.0,true),"marking start")
+assert(!h["visible"],"initial marking delay")
+assert(hot.pointer(h,"move",100.0,65.0,0.03)=="" && h["hover"]==0 && !h["visible"],"hover before reveal")
+assert(hot.pointer(h,"release",100.0,40.0,0.03)=="a" && !hot.is_open(h),"fast flick dispatches once")
+assert(hot.pointer(h,"release",100.0,40.0,0.01)=="" && hot.recent(h)==["a"],"release cannot repeat")
+
+assert(hot.open(h,"root",100.0,100.0,true),"tap start")
+assert(hot.pointer(h,"release",100.0,100.0,0.08)=="" && hot.is_open(h) && !h["down"] && h["visible"],"tap opens sticky pie")
+assert(hot.pointer(h,"press",140.0,60.0)=="" && hot.pointer(h,"release",140.0,60.0)=="b","click selects same slice")
+assert(hot.recent(h)==["b","a"],"recency order")
+assert(hot.open(h,"root",100.0,100.0,true),"retraction start")
+_=hot.pointer(h,"move",100.0,45.0,0.10)
+assert(hot.pointer(h,"release",100.0,100.0,0.02)=="" && !hot.is_open(h),"return to dead zone cancels")
+assert(hot.open(h,"root",100.0,100.0,true),"long stationary hold")
+_=hot.pointer(h,"move",100.0,100.0,0.25)
+assert(h["visible"] && hot.pointer(h,"release",100.0,100.0,0.02)=="" && !hot.is_open(h),"long hold dead-zone release cancels")
+
+assert(hot.open(h,"root",100.0,100.0),"disabled selection")
+assert(hot.keyboard(h,KEY_5)=="" && hot.is_open(h),"disabled keyboard choice cannot dispatch")
+_=hot.pointer(h,"press",100.0,150.0)
+assert(hot.pointer(h,"release",100.0,150.0)=="" && hot.is_open(h),"disabled click cannot dispatch")
+assert(hot.set_enabled(h,"blocked",true) && hot.keyboard(h,KEY_5)=="blocked","availability updates live")
+assert(hot.set_enabled(h,"blocked",false),"restore disabled")
+assert(hot.open(h,"root",100.0,100.0),"keyboard open")
+_=hot.pointer(h,"move",120.0,120.0)
+_=hot.keyboard(h,KEY_UP)
+_=hot.pointer(h,"move",120.0,120.0)
+assert(hot.keyboard(h,KEY_ENTER)=="a","stationary pointer preserves keyboard selection")
+
+assert(hot.open(h,"root",100.0,100.0,true),"nested turn")
+_=hot.pointer(h,"move",160.0,100.0,0.05)
+assert(hot.pointer(h,"move",160.0,60.0,0.03)=="" && h["menu"]=="shape" && h["hover"]==0,"turn into nested pie")
+assert(hot.pointer(h,"release",160.0,35.0,0.03)=="circle","nested release")
+assert(hot.open(h,"root",100.0,100.0,true),"nested dwell")
+_=hot.pointer(h,"move",160.0,100.0,0.10)
+_=hot.pointer(h,"move",160.0,100.0,0.30)
+assert(h["menu"]=="shape" && h["down"],"dwell enters submenu")
+assert(hot.pointer(h,"release",160.0,40.0,0.01)=="circle","dwell child release")
+assert(hot.open(h,"root",100.0,100.0),"nested keyboard")
+assert(hot.keyboard(h,KEY_3)=="" && h["menu"]=="shape","keyboard branches")
+assert(hot.keyboard(h,KEY_3)=="" && h["menu"]=="shape","cycle blocked")
+assert(hot.keyboard(h,KEY_ESCAPE)=="" && h["menu"]=="root" && hot.is_open(h),"Escape returns from submenu")
+assert(hot.keyboard(h,KEY_ESCAPE)=="" && !hot.is_open(h),"Escape closes root")
+
+assert(hot.open(h,"root",100.0,100.0),"search open")
+assert(hot.search(h,"ROUND") && hot.search_results(h,"ROUND")==["circle"],"case insensitive detail match")
+assert(hot.keyboard(h,KEY_ENTER)=="circle","search invocation")
+assert(hot.recent(h)[0]=="circle" && hot.recent(h).len==4,"history deduplicates")
+assert(hot.open(h,"root",100.0,100.0),"query entry")
+_=hot.keyboard(h,0,"be")
+assert(h["query"]=="be" && hot.search_results(h,"be")==["b"],"type to search")
+_=hot.keyboard(h,KEY_BACKSPACE)
+assert(h["query"]=="b","backspace")
+_=hot.keyboard(h,KEY_ESCAPE)
+assert(hot.is_open(h) && h["mode"]=="pie","search Escape restores pie")
+_=hot.keyboard(h,KEY_ESCAPE)
+assert(hot.open(h,"root",100.0,100.0),"search row open")
+assert(hot.search(h,"beta"),"filter beta")
+_=hot.pointer(h,"press",100.0,112.0)
+assert(hot.pointer(h,"release",100.0,112.0)=="b","search result click")
+assert(hot.open(h,"root",100.0,100.0),"empty search open")
+assert(hot.search(h,"zzzzzz") && hot.search_results(h,"zzzzzz").len==0,"no matching commands")
+assert(hot.keyboard(h,KEY_ENTER)=="" && hot.is_open(h),"empty search cannot dispatch")
+hot.cancel(h)
+
+def bounded=hot.create()
+for i in range(128) { assert(hot.register_command(bounded,"command"+to_str(i),"Command"),"registry capacity") }
+assert(!hot.register_command(bounded,"extra","Extra"),"command bound")
+assert(hot.register_command(bounded,"command0","Updated"),"can update full registry")
+for i in range(32) { assert(hot.register_menu(bounded,"menu"+to_str(i),["command0"]),"menu capacity") }
+assert(!hot.register_menu(bounded,"extra",["command0"]),"menu bound")
+
+;; Actual gallery widget input and ordered painting on a real CPU framebuffer.
+def W=720
+def H=550
+mut dict model=dict(24)
+def options={"pinned":true,"titlebar":false,"movable":false,"resizable":false,"closable":false,"scrollable":false}
+fn frame() {
+   gui.prepare_input(0,float(W),float(H))
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"begin frame")
+   gfx.set_ortho_2d(0.0,float(W),float(H),0.0)
+   gui.begin_frame(0,0,float(W),float(H))
+   assert(gui.begin_window("demo","",0.0,0.0,float(W),float(H),options),"demo window")
+   hot.draw_demo(model)
+   _=gui.input_text("unrelated","Unrelated text","","Type here")
+   gui.end_window()
+   gui.end_frame()
+   assert(gfx.end_frame(),"present frame")
+}
+fn event(int typ,dict data) bool {
+   if hot.demo_event(model,typ,data) { return true }
+   gui.feed_event(typ,data)
+}
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(W,H,"Hotbox test"),"mock framebuffer")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.set_scale(1.0)
+frame() frame()
+def r=model["hotbox_scope"]
+def cx=float(r[0])+float(r[2])*0.5,cy=float(r[1])+float(r[3])*0.5
+_=event(EVENT_MOUSE_POS_CHANGED,{"x":cx,"y":cy})
+frame()
+assert(event(EVENT_KEY_PRESSED,{"key":KEY_F8,"mod":0}) && hot.is_open(model["hotbox"]),"scoped F8 opens")
+frame()
+assert(event(EVENT_KEY_PRESSED,{"key":KEY_1,"mod":0}) && model["hotbox_last"]=="move" && model["hotbox_offset"]==20.0,"numeric key changes object")
+assert(event(EVENT_KEY_CHAR,{"char":49}),"numeric key character suppressed after dispatch")
+_=event(EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":cx,"y":cy})
+frame()
+assert(hot.is_open(model["hotbox"]),"press on preview opens marking")
+_=event(EVENT_MOUSE_POS_CHANGED,{"x":cx+70.0,"y":cy-70.0})
+frame()
+_=event(EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":cx+70.0,"y":cy-70.0})
+frame()
+assert(model["hotbox_last"]=="larger" && float(model["hotbox_size"])>1.0,"flick changes preview size")
+assert(event(EVENT_KEY_PRESSED,{"key":KEY_F8,"mod":0}),"reopen")
+assert(event(EVENT_KEY_CHAR,{"char":99}) && event(EVENT_KEY_CHAR,{"char":108}),"committed characters routed")
+assert(model["hotbox"]["query"]=="cl","search input")
+assert(event(EVENT_KEY_PRESSED,{"key":KEY_ENTER,"mod":0}) && model["hotbox_last"]=="clone" && int(model["hotbox_objects"])==2,"search changes object count")
+assert(gui.request_focus("demo::unrelated"),"unrelated field owns focus")
+assert(!hot.demo_event(model,EVENT_KEY_PRESSED,{"key":KEY_F8,"mod":0}) && !hot.is_open(model["hotbox"]),"no trigger with text focus")
+assert(!hot.demo_event(model,EVENT_KEY_CHAR,{"char":120}),"text input not swallowed")
+gui.clear_focus()
+assert(event(EVENT_KEY_PRESSED,{"key":KEY_F8,"mod":0}),"open after field")
+assert(!hot.demo_event(model,EVENT_FOCUS_OUT,{}) && !hot.is_open(model["hotbox"]),"focus out cancels and passes through")
+_=event(EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":cx,"y":cy})
+_=event(EVENT_MOUSE_POS_CHANGED,{"x":cx,"y":cy-200.0})
+_=event(EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":cx,"y":cy-200.0})
+frame() frame()
+assert(model["hotbox_last"]=="move" && !hot.is_open(model["hotbox"]),"coalesced flick uses the original preview press")
+gfx.shutdown()
+print("HOTBOX-OK")
+NY
+}

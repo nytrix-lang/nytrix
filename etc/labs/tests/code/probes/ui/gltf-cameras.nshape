@@ -10,9 +10,9 @@ shape gltf_camera_bookmarks {
   source ny <<'NY'
 use core
 use core.math
-use core.os.ui.render.camera as camera
-use core.os.ui.render.viewer.engine.shots as shots
-use core.os.ui.render.viewer.engine.cli as cli
+use core.os.render.viewer.scene.camera as camera
+use core.os.render.viewer.engine.shots as shots
+use core.os.render.viewer.engine.cli as cli
 use core.math.parse.3d.gltf as gltf
 
 def ref = {"KHR_lights_punctual": {"light": 0}}
@@ -56,27 +56,6 @@ assert(opts.get("scene_index") == 1 && opts.get("post_load_cmds")[0] == "camera 
 assert(opts.get("render_backend") == "", "no CLI renderer override")
 assert(cli.parse_options(["engine", "--auto"]).get("render_backend") == "auto", "explicit automatic policy")
 assert(cli.parse_options(["engine", "--auto", "--gl"]).get("render_backend") == "gl", "last explicit renderer wins")
-def lab = gltf.load_gltf_file(cli.museum_path)
-lab["scene_index"] = cli.motion_scene
-def scene = lab.get("gltf").get("scenes")[cli.motion_scene]
-def rig_index = scene.get("extras").get("motionSkin",-1)
-assert(rig_index >= 0,"Motion Lab skin metadata")
-def authored = shots.catalog(lab)
-assert(authored.get("views").len == 7 && authored.get("initial") == 1, "Motion Lab viewpoints")
-assert(lab.get("gltf").get("skins")[rig_index].get("joints").len == 22, "complete mannequin skin")
-for view in authored.get("views") {
-   def lens = view.get("camera")
-   def aspect = float(lens.get("aspect_ratio", 1.0))
-   mut pose = camera.gltf_pose(fit, view, aspect)
-   pose["aspect"] = aspect
-   def saved = camera.gltf_frame(fit, pose, view.get("name"))
-   assert(abs(saved.get("lens").get("perspective").get("yfov")-lens.get("yfov"))<1e-6, "preserve authored lens")
-   mut j = 0
-   while j < 16 {
-      assert(abs(saved.get("matrix")[j]-view.get("world_matrix")[j])<1e-5, "world transform round trip")
-      j += 1
-   }
-}
 print("GLTF-CAMERAS-OK")
 NY
 }

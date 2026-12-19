@@ -1,0 +1,48 @@
+shape sets-export {
+  family "runtime/ui"
+  generator "regression"
+  features ["ny", "render", "png"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "SETS-EXPORT-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.math.parse.img.png as png
+use core.os.render.viewer.sets.image as sets_export
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(64,48,"Sets export"),"CPU framebuffer")
+assert(gfx.begin_frame_clear([0.0,0.0,0.0,1.0]),"begin frame")
+gfx.set_ortho_2d(0.0,64.0,48.0,0.0)
+gfx.draw_rect_fast(0.0,0.0,40.0,24.0,gfx.color_pack(0.9,0.3,0.1))
+gfx.draw_rect_fast(0.0,24.0,40.0,24.0,gfx.color_pack(0.1,0.5,0.9))
+gfx.draw_rect_fast(40.0,0.0,24.0,48.0,gfx.color_pack(1.0,0.0,1.0))
+assert(gfx.end_frame(),"present CPU framebuffer")
+def fb=gfx.read_framebuffer()
+def ptr src=fb.get("data",0)
+assert(src!=0 && int(fb.get("width",0))==64 && int(fb.get("height",0))==48,"actual capture")
+assert(!sets_export.encode_png(src,64,48,65,48),"reject crop outside capture")
+assert(!sets_export.encode_png(src,64,48,0,48),"reject empty crop")
+def encoded=sets_export.encode_png(src,64,48,40,48)
+assert(is_str(encoded) && encoded.len>50,"crop encodes as PNG")
+def decoded=png.decode(encoded)
+assert(is_dict(decoded) && int(decoded.get("width",0))==40 && int(decoded.get("height",0))==48,"PNG contains only complex plane")
+def pixels=decoded.get("data")
+assert(pixels.len==40*48*4,"RGBA length")
+def ptr raw=__ffi_untag_ptr(src)
+for y in range(48) {
+   for x in range(40) {
+      for c in range(4) {
+         assert(load8(pixels,(y*40+x)*4+c)==load8(raw,(y*64+x)*4+c),"cropped pixel is byte-exact")
+      }
+   }
+}
+assert(load8(pixels,0)>200 && load8(pixels,2)<40,"upper viewport is red")
+def lower=40*30*4
+assert(load8(pixels,lower)<40 && load8(pixels,lower+2)>200,"lower viewport is blue")
+free(src)
+gfx.shutdown()
+print("SETS-EXPORT-OK")
+NY
+}

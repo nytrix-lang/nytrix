@@ -9,12 +9,12 @@ shape daw_session {
   expect_message "DAW-SESSION-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
-use core.os.ui.render.viewer.daw.ui as daw
-use core.os.ui.render.viewer.daw.session as session
-use core.os.ui.window.consts
-use core.os.ui.render.viewer.daw.performance as performance
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.daw.ui as daw
+use core.os.render.viewer.daw.session as session
+use core.os.render.window.consts
+use core.os.render.viewer.daw.performance as performance
 use core.os.sound.midi as midi
 use core.os.sound.daw.engine as engine
 use core.os.sound.daw.plan as plan
@@ -79,6 +79,7 @@ for track in blank["doc"]["tracks"] {
       for note in pattern { assert(note==0,"no preloaded notes in any bank") }
    }
 }
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1280,800,"DAW"),"offscreen")
 gui.prepare_input(0,390.0,720.0)
 gui.begin_frame(0,0,390.0,720.0)
 daw.draw(blank,390.0,720.0)
@@ -100,7 +101,6 @@ assert(visible_export && visible_sound,"compact transport and views remain avail
 assert(daw.event(blank,EVENT_KEY_PRESSED,{"key":KEY_F7}) && blank["tab"]==6,"compact inspector shortcut")
 session.close(blank)
 def state=session.create(project,true)
-assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1280,800,"DAW"),"offscreen")
 gui.set_headless_input(true)
 ;; Operate the real inspector through its accessibility actions. Opening a
 ;; section or changing point selection alone must not alter project history.
@@ -257,7 +257,7 @@ free(pcm)
 engine.release(audio)
 controls["engine"]=0
 session.close(controls)
-def bad=tl.project()
+def bad=tl.project(true)
 bad["tracks"][0]["mute"]="true"
 assert(!tl.valid(bad),"invalid flags")
 session.close(state)

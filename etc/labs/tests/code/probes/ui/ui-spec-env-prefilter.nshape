@@ -9,7 +9,7 @@ shape ui_spec_env_prefilter {
   expect_message "UI-SPEC-ENV-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.texture as tex
+use core.os.render.viewer.texture as tex
 
 ;; The GGX specular prefilter used to take about 3 minutes at the default
 ;; 256-wide environment (per-sample list and box allocation), and its texel

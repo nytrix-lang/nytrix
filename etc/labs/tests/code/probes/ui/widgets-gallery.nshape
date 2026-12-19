@@ -1,0 +1,401 @@
+shape widgets_gallery {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "WIDGETS-GALLERY-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.mem (cstr)
+use core.os (ticks,file_remove)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.gallery as gallery
+use core.os.render.window.consts as key
+use core.os.render.viewer.toolkit.theme as appearance
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+
+fn setting(str name,str value) { assert(setenv(cstr(name),cstr(value),1)==0,"set "+name) }
+def config=path.temp_dir()+"/nytrix-gallery-theme-"+to_str(ticks())
+assert(fs.make_dir(config),"isolated gallery preferences")
+setting("XDG_CONFIG_HOME",config)
+#macos { setting("HOME",config) } #endif
+setting("NY_WIDGETS_SCALE","")
+setting("NY_UI_SCALE","")
+assert(gallery.default_zoom()==0.85,"gallery-local density")
+setting("NY_UI_SCALE","1.15")
+assert(gallery.default_zoom()==1.15,"shared explicit zoom")
+setting("NY_WIDGETS_SCALE","1.25")
+assert(gallery.default_zoom()==1.25,"gallery-specific zoom wins")
+setting("NY_WIDGETS_SCALE","")
+setting("NY_UI_SCALE","")
+setting("NY_UI_THEME","Obsidian Slate")
+setting("NY_WIDGETS_THEME","Daylight Studio")
+assert(appearance.index(gallery.preferred_theme())==appearance.index("Daylight Studio"),"gallery-specific palette wins")
+setting("NY_WIDGETS_THEME","")
+assert(appearance.index(gallery.preferred_theme())==appearance.index("Obsidian Slate"),"shared explicit palette")
+setting("NY_UI_THEME","")
+assert(gallery.preferred_theme()==appearance.default_name() && !fs.is_file(path.config_dir()+"/nytrix/ui-theme.txt"),"gallery startup follows shared default without writing it")
+assert(appearance.remember("Obsidian Slate"),"isolated saved theme")
+assert(appearance.index(gallery.preferred_theme())==appearance.index("Obsidian Slate"),"gallery startup preserves saved preference")
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"CPU-only backend")
+def win=gfx.init_window(1120,720,"Gallery test")
+assert(win,"mock window")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_dense(true)
+gui.set_headless_input(true)
+assert(gui.set_theme(appearance.default_name()),"gallery palette")
+
+fn frame(dict st,f64 w=1120.0,f64 h=720.0,f64 z=0.85,int k=0) {
+   def body=gallery.configure_fonts(st,z)
+   if k!=0 { _=gui.feed_event(key.EVENT_KEY_PRESSED,{"key":k}) }
+   gui.prepare_input(0,w,h)
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"begin CPU frame")
+   gfx.set_ortho_2d(0.0,w,h,0.0)
+   gui.begin_frame(0,body,w,h)
+   gallery.draw(st,win,w,h)
+   gui.end_frame()
+   assert(gfx.end_frame(),"present CPU frame")
+}
+
+fn widget(str full) dict {
+   def tree=gui.accessibility_tree()
+   for root in tree.get("children",[]) {
+      for node in root.get("children",[]) {
+         if node.get("id","")==full { return node }
+      }
+   }
+   for node in tree.get("orphans",[]) {
+      if node.get("id","")==full { return node }
+   }
+   return dict(0)
+}
+
+fn suffix(str name) dict {
+   def tree=gui.accessibility_tree()
+   for root in tree.get("children",[]) {
+      for node in root.get("children",[]) {
+         if str.endswith(node.get("id",""),"::"+name) { return node }
+      }
+   }
+   for node in tree.get("orphans",[]) {
+      if str.endswith(node.get("id",""),"::"+name) { return node }
+   }
+   return dict(0)
+}
+
+fn click(str id) {
+   assert(widget(id).len>0 && gui.accessibility_action(id,"activate"),"activate "+id)
+}
+
+fn bound(str id,f64 w,f64 h) {
+   def node=widget(id)
+   assert(node.len>0 && node.get("name","").len>0,"visible named control "+id)
+   def b=node.get("bounds")
+   assert(float(b[0])>=0.0 && float(b[1])>=0.0 && float(b[2])>0.0 && float(b[3])>0.0 &&
+      float(b[0])+float(b[2])<=w+1.0 && float(b[1])+float(b[3])<=h+1.0,"control within window "+id+" "+to_str(b))
+}
+
+;; The old wide split demo remains an explicit layout preset.
+def st=gallery.create(false,0,"","split")
+frame(st)
+frame(st)
+assert(gui.dock_windows("main").len==3 && !gui.window_docked("notes"),"wide dock and actual floating note")
+assert(st.get("auto_layout"),"responsive preset remains managed")
+for id in ["gallery::file#menu","gallery::view#menu","gallery::theme#menu","gallery::help#menu",
+   "controls::tabs#tab0","controls::actions#header","controls::run","controls::stop","controls::more","controls::ca",
+   "controls::cb","controls::ta","controls::transform#header","controls::fields#header","controls::tabs#tab3",
+   "scene::root#tree","scene::cam#tree","scene::mesh#tree","scene::0/m#tree","scene::slots#header",
+   "assets::st0","assets::st1","assets::asset0","assets::0/open","notes::reset"] { bound(id,1120.0,720.0) }
+assert(widget("controls::ta").get("role")=="switch" && widget("controls::ta").get("name")=="Shadows","real toggle semantics")
+assert(widget("controls::r0").len==0 && widget("controls::name").len==0 && widget("scene::slot0/b").len==0,
+   "advanced groups start collapsed, not an all-widget dump")
+;; A family variant is selected from the actual application menu, with a
+;; canonical persisted ID. The normal F2 toggle remains local below.
+mut dict family={}
+for entry in appearance.catalog() {
+   if entry.get("variants",[]).len>1 { family=entry break }
+}
+assert(family.len>0,"shared theme catalog contains grouped variants")
+def variant=family["variants"][1]
+def variant_id=to_str(variant.get("id",variant["name"]))
+def variant_label=to_str(variant.get("label",variant["name"]))
+def group_id="palette_group."+to_str(family["id"])+"#menu"
+click("gallery::theme#menu")
+frame(st)
+frame(st)
+assert(suffix(group_id).len>0,"family menu is visible")
+click(suffix(group_id)["id"])
+frame(st)
+frame(st)
+def variant_row=suffix("palette."+variant_label)
+assert(variant_row.len>0 && variant_row.get("name","")==variant_label,"variant row has shared display name")
+click(variant_row["id"])
+frame(st)
+assert(appearance.index(gui.theme())==appearance.index(variant_id) &&
+   appearance.index(appearance.preferred())==appearance.index(variant_id),"explicit menu choice applies and persists variant")
+frame(st)
+click("gallery::theme#menu")
+frame(st)
+frame(st)
+click(suffix("reset_theme")["id"])
+frame(st)
+assert(gui.theme()==appearance.default_name() && appearance.preferred()==appearance.default_name(),"explicit gallery reset uses the shared default")
+assert(appearance.remember("Obsidian Slate"),"restore saved fixture for local-toggle checks")
+click("controls::run")
+frame(st)
+assert(st.get("clicks")==1 && st.get("log_line")=="button.run","real button command")
+click("controls::cb")
+frame(st)
+assert(st.get("check_b"),"checkbox action")
+click("controls::ta")
+frame(st)
+assert(!st.get("toggle_a"),"toggle action")
+click("controls::transform#header")
+frame(st)
+for id in ["controls::r0","controls::r1","controls::r2"] { bound(id,1120.0,720.0) }
+click("controls::r0")
+frame(st)
+assert(st.get("radio")==0,"radio action")
+click("controls::fields#header")
+frame(st)
+for id in ["controls::cmb","controls::name"] { bound(id,1120.0,720.0) }
+assert(gui.accessibility_action("controls::name","set_value","new.glb"),"editable asset")
+frame(st)
+assert(st.get("name")=="new.glb","text input")
+click("controls::more")
+frame(st)
+assert(gui.any_popup_open() && suffix("pg").get("role")=="slider","actual popup")
+assert(gui.accessibility_action(suffix("close").get("id"),"activate"),"close popup")
+frame(st)
+assert(!gui.any_popup_open(),"popup closes")
+click("controls::choices#header")
+frame(st)
+assert(widget("controls::ca").len==0 && widget("controls::transform#header").len==0 && widget("controls::r0").len==0 &&
+   !widget("controls::choices#header").get("expanded"),"parent fold hides nested children")
+click("controls::choices#header")
+frame(st)
+assert(widget("controls::ca").len>0 && widget("controls::r0").len>0,"unfold restores child disclosure state")
+click("controls::tabs#tab1")
+frame(st)
+assert(widget("controls::dg").len==0 && widget("controls::drags#header").len>0,"drag fields initially collapsed")
+click("controls::drags#header")
+frame(st)
+for id in ["controls::sl","controls::si","controls::dg","controls::dr","controls::pb","controls::col#color"] { bound(id,1120.0,720.0) }
+assert(widget("controls::sl").get("role")=="slider" && widget("controls::dg").get("role")=="spinbutton" &&
+   widget("controls::pb").get("role")=="progressbar","numeric widget roles")
+assert(gui.accessibility_action("controls::sl","set_value",0.7),"slider value")
+frame(st)
+assert(abs(float(st.get("slider"))-0.7)<0.001,"slider changes state")
+click("controls::tabs#tab2")
+frame(st)
+assert(widget("controls::dis_b").get("disabled") && widget("controls::dis_c").get("disabled") &&
+   widget("controls::dis_s").get("disabled") && !gui.accessibility_action("controls::dis_b","activate"),"disabled demos stay disabled")
+assert(widget("controls::bad").len==0 && widget("controls::validation#header").len>0,"validation disclosure")
+click("controls::validation#header")
+frame(st)
+assert(widget("controls::bad").len>0 && widget("controls::warned").len>0,"validation controls")
+click("scene::cam#tree")
+frame(st)
+assert(st.get("tree_sel")=="cam","tree leaf accessibility selects")
+click("scene::mesh#tree")
+frame(st)
+assert(widget("scene::0/m#tree").len==0,"tree branch collapses")
+click("scene::mesh#tree")
+frame(st)
+assert(widget("scene::0/m#tree").len>0,"tree branch opens")
+click("scene::slots#header")
+frame(st)
+bound("scene::slot0/b",1120.0,720.0)
+click("assets::asset3")
+frame(st)
+assert(st.get("selected_row")==3,"asset selection is real")
+click("assets::3/open")
+frame(st)
+assert(st.get("log_line")=="open.noise.png","asset action")
+click("assets::st1")
+frame(st)
+assert(st.get("panel_demo")=="empty" && widget("assets::asset0").len==0,"empty replaces catalog")
+click("assets::st2")
+frame(st)
+assert(st.get("panel_demo")=="loading","loading state")
+click("assets::st3")
+frame(st)
+assert(st.get("panel_demo")=="error","error state")
+click("assets::st0")
+frame(st)
+assert(st.get("panel_demo")=="" && widget("assets::asset0").len>0,"ready restores catalog")
+
+;; Wide -> medium -> narrow reflows only an unmodified preset. Hidden
+;; dock tabs can always be revealed from the persistent View menu.
+frame(st,700.0,540.0)
+frame(st,700.0,540.0)
+assert(st.get("band")==1 && gui.dock_windows("main").len==4 && gui.window_docked("notes"),"medium dock groups content")
+frame(st,350.0,520.0)
+frame(st,350.0,520.0)
+assert(st.get("band")==0 && gui.dock_windows("main").len==4,"narrow dock tab preset")
+assert(gui.focus_window("controls"),"reveal controls")
+frame(st,350.0,520.0)
+bound("controls::tabs#tab0",350.0,520.0)
+assert(gui.focus_window("scene"),"reveal scene")
+frame(st,350.0,520.0)
+bound("scene::root#tree",350.0,520.0)
+assert(gui.focus_window("assets"),"reveal assets")
+frame(st,350.0,520.0)
+bound("assets::asset0",350.0,520.0)
+assert(gui.focus_window("notes"),"reveal notes")
+frame(st,350.0,520.0)
+bound("notes::reset",350.0,520.0)
+;; A user-docked arrangement survives size changes and explicit layout
+;; reset restores the adaptive preset rather than reloading a saved one.
+assert(gui.undock_window("notes"),"float notes")
+frame(st,350.0,520.0)
+assert(!st.get("auto_layout"),"custom arrangement recognized")
+frame(st,1120.0,720.0)
+assert(!gui.window_docked("notes") && st.get("band")==0,"custom layout retained")
+st["reset_layout"]=true
+frame(st)
+assert(st.get("band")==2 && st.get("auto_layout"),"explicit reset")
+
+def old=st.get("fonts")
+def body=gallery.configure_fonts(st,1.25)
+assert(body>0 && body!=old[0] && st.get("font_scale")==1.25,"zoom loads new fonts")
+for id in old {
+   if !st.get("fonts").contains(id) { assert(!gfx._font_get(int(id)),"superseded font retired") }
+}
+assert(gallery.key_event(st,key.KEY_F2) && appearance.light_canvas(gui.theme_color("bg_canvas")),"light shortcut")
+assert(gallery.key_event(st,key.KEY_F2) && gui.theme()==appearance.default_name(),"local dark shortcut uses shared default")
+assert(appearance.index(appearance.preferred())==appearance.index("Obsidian Slate"),"local toggles do not overwrite saved preference")
+assert(gallery.key_event(st,key.KEY_F4) && abs(float(st.get("zoom"))-1.10)<0.001,"zoom shortcut")
+assert(gallery.key_event(st,key.KEY_F3) && abs(float(st.get("zoom"))-0.85)<0.001,"zoom reversal")
+assert(gallery.release_fonts(st)>0 && st.get("fonts").len==0,"font lifecycle closes")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_dense(true)
+gui.set_headless_input(true)
+def tile=gallery.create(true)
+frame(tile,350.0,300.0,1.5)
+frame(tile,350.0,300.0,1.5)
+bound("gallery::all#menu",350.0,300.0)
+bound("gallery::panels#tab0",350.0,300.0)
+assert(widget("controls::tabs#tab0").len>0 && widget("scene::root#tree").len==0,"short narrow tile has a real panel selector")
+click("gallery::panels#tab1")
+frame(tile,350.0,300.0,1.5)
+bound("scene::root#tree",350.0,300.0)
+click("gallery::panels#tab2")
+frame(tile,350.0,300.0,1.5)
+bound("assets::st0",350.0,300.0)
+click("gallery::all#menu")
+frame(tile,350.0,300.0,1.5)
+assert(gui.any_popup_open() && suffix("view#menu").len>0,"narrow gallery menu exposes real view actions")
+click(suffix("theme#menu")["id"])
+frame(tile,350.0,300.0,1.5)
+frame(tile,350.0,300.0,1.5)
+def catalog=appearance.catalog()
+def last=catalog.get(catalog.len-1,{})
+def last_label=to_str(last.get("label",""))
+mut int depth=0
+while !suffix("palette."+last_label).len && depth<6 {
+   mut dict next={}
+   for root in gui.accessibility_tree().get("children",[]) {
+      for node in root.get("children",[]) {
+         if str.find(to_str(node.get("id","")),"::palette_range.")>=0 &&
+            str.endswith(to_str(node.get("name",""))," ... "+last_label) && !node.get("expanded",false) {
+            next=node
+         }
+      }
+   }
+   assert(next.len>0,"short menu exposes the final catalog range")
+   bound(next["id"],350.0,300.0)
+   click(next["id"])
+   frame(tile,350.0,300.0,1.5)
+   frame(tile,350.0,300.0,1.5)
+   depth+=1
+}
+def final_palette=suffix("palette."+last_label)
+assert(final_palette.len>0 && depth>0,"last theme remains reachable in short menu")
+bound(final_palette["id"],350.0,300.0)
+click(final_palette["id"])
+frame(tile,350.0,300.0,1.5)
+assert(gui.theme()==last.get("id","") && appearance.preferred()==last.get("id",""),"narrow theme selection applies and persists")
+assert(gui.reset_theme(),"restore default for subsequent layout checks")
+gui.close_all_popups()
+frame(tile,700.0,540.0,0.85)
+assert(widget("controls::tabs#tab0").len>0 && widget("scene::root#tree").len>0 && widget("assets::st0").len>0,
+   "medium tiled layout restores all three panels")
+_=gallery.release_fonts(tile)
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_dense(true)
+gui.set_headless_input(true)
+def browse=gallery.create()
+frame(browse)
+frame(browse)
+assert(browse.get("layout_mode")=="browse" && gui.dock_windows("main").len==4 && gui.window_docked("notes"),
+   "browse defaults to two dock leaves with companion tabs")
+assert(widget("controls::tabs#tab0").len>0 && widget("assets::asset0").len>0 &&
+   widget("scene::root#tree").len==0 && widget("notes::reset").len==0,"only focused companion is drawn")
+assert(gui.focus_window("scene"),"browse reveals hierarchy")
+frame(browse)
+assert(widget("scene::root#tree").len>0 && widget("assets::asset0").len==0,"companion tabs show only selected examples")
+click("gallery::view#menu")
+frame(browse)
+def split_id=suffix("split_layout").get("id","")
+assert(split_id.len>0 && gui.accessibility_action(split_id,"activate"),"select split preset through View")
+frame(browse)
+frame(browse)
+assert(browse.get("layout_mode")=="split" && gui.dock_windows("main").len==3 && !gui.window_docked("notes"),"old split demo remains accessible")
+click("gallery::view#menu")
+frame(browse)
+def browse_id=suffix("browse_layout").get("id","")
+assert(browse_id.len>0 && gui.accessibility_action(browse_id,"activate"),"select browse preset through View")
+frame(browse)
+frame(browse)
+assert(browse.get("layout_mode")=="browse" && gui.window_docked("notes"),"return to focused layout")
+click("controls::tabs#tab3")
+frame(browse)
+bound("controls::picker_live#picker",1120.0,720.0)
+assert(widget("controls::picker_live#picker").get("picker",false) && widget("controls::sl").len==0,"color tab has a real inline picker, not hidden numeric controls")
+bound("controls::picker_live.mode#tab0",1120.0,720.0)
+bound("controls::picker_live.mode#tab1",1120.0,720.0)
+assert(widget("controls::picker_live.mode#tab0").get("selected") &&
+   widget("controls::picker_live#picker.hue").get("role")=="slider","triangle hue wheel is the real default")
+assert(gui.accessibility_action("controls::picker_live#picker.hue","set_value",120.0),"edit hue through the actual wheel")
+frame(browse)
+def green=clone(browse.get("picked"))
+assert(float(green[1])>float(green[0]) && float(green[1])>float(green[2]),"live picker updates shared color")
+click("controls::picker_live.mode#tab1")
+frame(browse)
+frame(browse)
+assert(widget("controls::picker_live.mode#tab1").get("selected") &&
+   widget("controls::picker_live#picker.hue").get("role")=="group","square mode draws the real legacy hue strip")
+for i in range(4) { assert(abs(float(green[i])-float(browse.get("picked")[i]))<0.0001,"mode switch preserves RGBA") }
+click("controls::color_swatch#header")
+frame(browse)
+bound("controls::col#color",1120.0,720.0)
+click("controls::tabs#tab1")
+frame(browse)
+bound("controls::col#color",1120.0,720.0)
+click("controls::tabs#tab3")
+frame(browse)
+assert(widget("controls::picker_live.mode#tab1").get("selected"),"picker mode persists across categories")
+click("controls::picker_live.mode#tab0")
+frame(browse)
+frame(browse)
+assert(widget("controls::picker_live.mode#tab0").get("selected"),"return to triangle")
+_=gallery.release_fonts(browse)
+gfx.close_window()
+_=file_remove(path.config_dir()+"/nytrix/ui-theme.txt")
+_=fs.remove_dir(path.config_dir()+"/nytrix")
+_=fs.remove_dir(config)
+print("WIDGETS-GALLERY-OK")
+NY
+}

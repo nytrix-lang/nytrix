@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Signal routing</title>
+  <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="9" width="5" height="6" rx=".8"/><rect x="16" y="3" width="5" height="6" rx=".8"/><rect x="16" y="15" width="5" height="6" rx=".8"/><path d="M8 12H12V6H16M12 12V18H16"/>
+  </g>
+</svg>

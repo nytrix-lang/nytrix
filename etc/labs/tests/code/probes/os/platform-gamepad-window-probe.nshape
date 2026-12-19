@@ -8,11 +8,11 @@ shape platform-gamepad-window-probe {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.window.consts
-use core.os.ui.window as window
-use core.os.ui.window.native as native
-use core.os.ui.window.input.gamepad as gamepad
-use core.os.ui.window.platform as platform
+use core.os.render.window.consts
+use core.os.render.window as window
+use core.os.render.window.native as native
+use core.os.render.window.input.gamepad as gamepad
+use core.os.render.window.platform as platform
 platform.init_hint(platform.PLATFORM, platform.PLATFORM_NULL)
 def win = window.open_window("gamepad-window-probe", 0, 0, 320, 240, WINDOW_HIDE)
 assert(win && window.id(win) > 0, "probe window opens")

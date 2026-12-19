@@ -1,0 +1,139 @@
+shape museum_native_rig {
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf animation skinning]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_message "MUSEUM-RIG-OK"
+  source ny <<'NY'
+use core
+use core.os (temp_dir,pid,file_exists,file_remove)
+use core.math.parse.3d.gltf as gltf
+use core.math.parse.3d.gltf.builder as builder
+use core.os.render.viewer.museum.rig as rig
+use core.os.render.viewer.museum.rig_geometry as geo
+use core.os.render.viewer.museum.rig_gait as gait
+
+fn offset(dict doc,int id) int {
+   def a=doc["accessors"][id]
+   int(doc["bufferViews"][a["bufferView"]].get("byteOffset",0))+int(a.get("byteOffset",0))
+}
+fn near(f64 a,f64 b,f64 tolerance=0.00001) bool { abs(a-b)<tolerance }
+
+fn check(str variant,int sections,int triangles,int material_count,int camera_count) int {
+   def ctx=rig.create(variant)
+   def doc=builder.json_doc(ctx)
+   def bytes bin=builder.binary(ctx)
+   def p=bin
+   def skin=doc["skins"][0]
+   assert(skin["joints"].len==22 && skin["skeleton"]==0,"one 22-joint skin")
+   assert(doc["accessors"][skin["inverseBindMatrices"]]["count"]==22,"one inverse bind per joint")
+   def mesh=doc["meshes"][0]
+   assert(mesh["extras"]["sections"].len==sections && mesh["primitives"].len==material_count,"all authored closed sections in material batches")
+   def list nodes=doc["nodes"]
+   def names=geo.joint_names()
+   for j in range(22) { assert(nodes[j]["name"]==names[j],"joint order and name") }
+   mut int tris=0
+   mut list covered=list(22)
+   for i in range(22) { covered=covered.append(false) }
+   for prim in mesh["primitives"] {
+      def attr=prim["attributes"]
+      def pos=doc["accessors"][attr["POSITION"]]
+      def int n=pos["count"]
+      def int po=offset(doc,attr["POSITION"])
+      def int no=offset(doc,attr["NORMAL"])
+      def int jo=offset(doc,attr["JOINTS_0"])
+      def int wo=offset(doc,attr["WEIGHTS_0"])
+      assert(doc["accessors"][attr["WEIGHTS_0"]]["normalized"],"normalized rigid skin weights")
+      for i in range(n) {
+         mut f64 nsq=0.0
+         for k in range(3) {
+            def f64 v=load32_f32(p,po+i*12+k*4)
+            assert(v>=float(pos["min"][k])-0.000001 && v<=float(pos["max"][k])+0.000001,"POSITION accessor bounds")
+            def f64 norm=load32_f32(p,no+i*12+k*4)
+            nsq+=norm*norm
+         }
+         assert(near(nsq,1.0),"unit shell normal")
+         def int joint=load8(p,jo+i*4)
+         assert(joint>0 && joint<22,"valid rigid joint")
+         covered[joint]=true
+         assert(load8(p,wo+i*4)==255 && load8(p,wo+i*4+1)==0 &&
+            load8(p,wo+i*4+2)==0 && load8(p,wo+i*4+3)==0,"unit normalized skin weight")
+      }
+      def int ix=offset(doc,prim["indices"])
+      def int indices=doc["accessors"][prim["indices"]]["count"]
+      for i in range(indices) { assert(load16(p,ix+i*2)<n,"indices reference this material batch") }
+      tris+=indices/3
+   }
+   assert(tris==triangles,"authored triangle count")
+   for j in range(1,22) { assert(covered[j],"every non-root joint has geometry") }
+   assert(doc["animations"].len==2 && doc["cameras"].len==camera_count,"authored clips and cameras")
+   for clip in doc["animations"] {
+      assert(clip["channels"].len==66,"translation/rotation/scale channels for all joints")
+      for channel in clip["channels"] {
+         def sampler=clip["samplers"][channel["sampler"]]
+         def input=doc["accessors"][sampler["input"]]
+         def output=doc["accessors"][sampler["output"]]
+         assert(input["count"]==output["count"] && sampler["interpolation"]=="LINEAR","aligned animation samples")
+         def int to=offset(doc,sampler["input"])
+         for i in range(1,int(input["count"])) {
+            assert(load32_f32(p,to+i*4)>load32_f32(p,to+(i-1)*4),"strictly increasing animation time")
+         }
+         if channel["target"]["path"]=="rotation" {
+            def int ro=offset(doc,sampler["output"])
+            for i in range(int(output["count"])) {
+               mut f64 qsq=0.0
+               for k in range(4) {
+                  def f64 q=load32_f32(p,ro+i*16+k*4)
+                  qsq+=q*q
+               }
+               assert(near(qsq,1.0),"packed rotation is normalized")
+            }
+         }
+      }
+   }
+   ;; Verify a measurable grounded gait at 120 Hz, independently from the
+   ;; generated JSON metadata. The lowest sole starts at 0.233 mm.
+   def parts=geo.parts(variant=="motion")
+   def soles=gait.sole_vertices(parts)
+   def piv=geo.joint_pivots()
+   def parents=geo.joint_parents()
+   def f64 rest=gait.ground_height(soles,piv,gait.world_pose(piv,parents,false,true,0.0))
+   assert(near(rest,0.0002326,0.000001),"authored tread rests above the floor")
+   def list step=doc["animations"][1]["channels"]
+   def int hip=step[3]["sampler"]
+   def samp=doc["animations"][1]["samplers"][hip]
+   def int ho=offset(doc,samp["output"])
+   assert(doc["accessors"][samp["output"]]["count"]==241,"120 Hz step support correction")
+   mut f64 minimum=1.0
+   for i in range(241) {
+      def f64 h=load32_f32(p,ho+i*12+4)
+      if h<minimum { minimum=h }
+      def world=gait.world_pose(piv,parents,true,true,float(i)/120.0,h-0.87)
+      assert(near(gait.ground_height(soles,piv,world),rest,0.000001),"packed hip track maintains foot contact")
+   }
+   assert(minimum<0.85 && minimum>0.83,"pelvis moves to maintain support")
+   ;; Exercise the production GLB writer and reader with no old model input.
+   def str path=temp_dir()+"/nytrix-museum-rig-"+to_str(pid())+"-"+variant+".glb"
+   assert(!file_exists(path),"isolated fixture path")
+   assert(builder.write_glb(ctx,path),"native GLB written")
+   def loaded=gltf.load_gltf_file(path)
+   assert(!loaded.contains("error"),"native GLB loaded")
+   assert(gltf.gltf_skin_count(loaded)==1 && gltf.gltf_animation_count(loaded)==2,"loader recognizes skin and animation")
+   assert(gltf.gltf_skin_info(loaded,0)["joints"].len==22 && gltf.gltf_camera_count(loaded)==camera_count,"loader recognizes all joints and cameras")
+   assert(near(float(gltf.gltf_animation_info(loaded,0)["duration"]),4.0) &&
+      near(float(gltf.gltf_animation_info(loaded,1)["duration"]),2.0),"loader recognizes authored durations")
+   def before=gltf.gltf_sample_animation(loaded,1,0.0)
+   def after=gltf.gltf_sample_animation(loaded,1,0.5)
+   assert(is_dict(before) && is_dict(after) && before!=after,"loader samples changing native animation")
+   gltf.gltf_free_data(loaded)
+   assert(is_ok(file_remove(path)),"remove generated scratch fixture")
+   tris
+}
+assert(check("motion",35,4532,3,5)==4532,"motion study")
+assert(check("servo",168,29312,6,7)==29312,"servo study")
+assert(rig.create("unknown").len==0,"reject unknown model")
+print("MUSEUM-RIG-OK")
+NY
+}

@@ -10,8 +10,8 @@ shape render_terminal_rgba {
   source ny <<'NY'
 use core
 use core.str as str
-use core.os.ui.render.terminal as terminal
-use core.os.ui.render as gfx
+use core.os.render.backend.tty.ansi as terminal
+use core.os.render as gfx
 
 def ptr pixels = malloc(8)
 store32(pixels, 0xff0000ff, 0)

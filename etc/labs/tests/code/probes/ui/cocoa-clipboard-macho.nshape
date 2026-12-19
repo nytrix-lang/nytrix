@@ -8,7 +8,7 @@ shape cocoa-clipboard-macho {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.ui.window.platform.cocoa as cocoa
+use core.os.render.window.platform.cocoa as cocoa
 
 cocoa.set_clipboard(0, "clipboard probe")
 cocoa.get_clipboard(0)

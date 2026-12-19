@@ -1,0 +1,98 @@
+shape engine_meshlets {
+  family "runtime-ui"
+  generator "regression"
+  features [renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "MESHLET-PACK-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.geometry.meshlets as mesh
+use core.os.render.viewer.geometry.clusters as geo
+
+fn reconstruct(ptr p,ptr idx,int n,bool wide) {
+   mut int emitted=0
+   for i in range(mesh.meshlet_count(p)) {
+      def ptr rec=ptr_add(mesh.records(p),i*48)
+      def int vo=load32(rec,0)
+      def int to=load32(rec,4)
+      def int vc=load32(rec,8)
+      def int tc=load32(rec,12)
+      assert(vc>0 && vc<=256 && tc>0 && tc<=128 && to*3==emitted,"bounded contiguous record")
+      for j in range(tc) {
+         def packed=load32(mesh.triangles(p),(to+j)*4)
+         for k in range(3) {
+            def local=(packed>>(k*8))&255
+            assert(local<vc,"valid local vertex")
+            def global_id=load32(mesh.vertices(p),(vo+local)*4)
+            assert(global_id==(wide ? load32(idx,emitted*4) : load16(idx,emitted*2)),"original vertex identity and winding")
+            emitted+=1
+         }
+      }
+   }
+   assert(emitted==n,"every source triangle emitted")
+}
+
+def ptr verts=zalloc(258*12)
+def ptr idx=zalloc(258*2)
+for i in range(258) { store16(idx,i,2*i) }
+def p=mesh.build(verts,258,12,idx,258)
+assert(p && mesh.meshlet_count(p)==2,"256 vertex budget splits disjoint triangles")
+assert(load32(mesh.records(p),8)==255,"first meshlet has 85 triangles")
+reconstruct(p,idx,258,false)
+mesh.release(p)
+free(idx)
+def ptr repeated=zalloc(129*6)
+for i in range(129) { store16(repeated,2,6*i) store16(repeated,1,6*i+2) }
+def q=mesh.build(verts,258,12,repeated,129*3)
+assert(q && mesh.meshlet_count(q)==2 && load32(mesh.records(q),12)==128,"triangle budget")
+reconstruct(q,repeated,129*3,false)
+mesh.release(q)
+free(repeated)
+free(verts)
+
+def ptr wideverts=zalloc(65537*12)
+def ptr wideidx=zalloc(12)
+store32(wideidx,65536,0) store32(wideidx,65535,4)
+def w=mesh.build(wideverts,65537,12,wideidx,3,true)
+assert(w && mesh.meshlet_count(w)==1,"32-bit index buffer")
+reconstruct(w,wideidx,3,true)
+mesh.release(w)
+store32(wideidx,65537,0)
+assert(!mesh.build(wideverts,65537,12,wideidx,3,true),"out-of-range index rejected")
+assert(!mesh.build(wideverts,65537,12,wideidx,2,true),"incomplete triangle rejected")
+free(wideidx) free(wideverts)
+
+def ptr positions=zalloc(15*12)
+def ptr indices=zalloc(15*2)
+;; Five triangles, the middle one outside the identity frustum. Two
+;; adjacent visible pairs should become only two indexed draw ranges.
+for i in range(15) {
+   store16(indices,i,2*i)
+   store32_f32(positions,(i>=6 && i<9) ? 5.0 : float(i%3)*0.25,12*i)
+   store32_f32(positions,float(i%2)*0.5,12*i+4)
+   store32_f32(positions,0.5,12*i+8)
+}
+def s=mesh.build(positions,15,12,indices,15,false,256,1)
+assert(s && mesh.meshlet_count(s)==5,"one record per triangle")
+def identity=[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
+def frustum=geo.create(1)
+assert(geo.frustum(frustum,identity),"identity frustum")
+assert(mesh.select_spans(s,frustum,identity)==2,"coalesce contiguous visible ranges")
+assert(mesh.span_first(s,0)==0 && mesh.span_count(s,0)==6 && mesh.span_first(s,1)==9 && mesh.span_count(s,1)==6,"preserved index offsets")
+def int before=__runtime_alloc_count()
+def int selected=mesh.select_spans(s,frustum,identity)
+def int after=__runtime_alloc_count()
+assert(selected==2 && before==after,"no allocation while selecting draw spans")
+;; Negative nonuniform scale and translation put just the middle
+;; triangle on screen. Exercise a render-layout 18-element matrix.
+def transformed=[4,4,-2.0,0.0,0.0,0.0,0.0,0.5,0.0,0.0,0.0,0.0,1.0,0.0,10.0,0.0,0.0,1.0]
+assert(mesh.select_spans(s,frustum,transformed)==1 && mesh.span_first(s,0)==6 && mesh.span_count(s,0)==3,"local plane transform")
+assert(mesh.select_spans(s,0,identity)==-1 && mesh.span_first(s,0)==-1,"invalid frustum fails open without stale ranges")
+mesh.release(s)
+geo.release(frustum)
+free(positions) free(indices)
+print("MESHLET-PACK-OK")
+NY
+}

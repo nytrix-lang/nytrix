@@ -1,0 +1,88 @@
+shape engine_directional_guiding {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "DIRECTIONAL-GUIDING-OK"
+  source ny <<'NY'
+use core
+use core.math (sqrt,cos,sin)
+use core.math.physics.bvh as tri
+use core.os.render.viewer.trace.denoise as filter
+use core.os.render.viewer.lighting.guiding as guiding
+use core.os.render.viewer.lighting.sampling as lights
+use core.os.render.viewer.trace.buckets as bucket
+
+def f64 pi=3.141592653589793
+fn random(int seed) f64 {
+   def x=(seed*1664525+1013904223)&0xffffffff
+   def y=((x^(x>>16))*2246822519)&0xffffffff
+   (float((y^(y>>13))&0xffffff)+0.5)/16777216.0
+}
+def map=guiding.create(4,4)
+def guide=zalloc(16*filter.guide_stride)
+def out=zalloc(24)
+for i in range(16) {
+   def ptr g=guide+i*filter.guide_stride
+   store32_f32(g,10.0,0) store32_f32(g,1.0,8) store32(g,0xffffff,16)
+   tri.write_f(g,3,float(i%4)*0.001) tri.write_f(g,5,float(int(i/4))*0.001)
+   for s in range(4) {
+      def int a=i*4+s
+      def int bin=a<36 ? a : 14
+      def f64 u=(float(int(bin/6))+0.5)/6.0
+      def f64 v=(float(bin%6)+0.5)/6.0
+      def f64 dx=sqrt(u)*sin(v*2.0*pi) def f64 dy=sqrt(1.0-u) def f64 dz=sqrt(u)*cos(v*2.0*pi)
+      assert(guiding.direction_bin(0.0,1.0,0.0,dx,dy,dz)==bin,"equal cosine measure bin")
+      guiding.observe(map,i,s+1,dx,dy,dz,bin==14 ? 20.0 : 1.0)
+   }
+}
+guiding.build(map,guide,filter.guide_stride)
+assert(guiding.trained(map)==1,"trained screen cell")
+def ptr c=guiding.cell_for(map,5,0.001,0.0,0.001,0.0,1.0,0.0,10.0,0xffffff)
+assert(c && !guiding.cell_for(map,5,0.001,0.05,0.001,0.0,1.0,0.0,10.0,0xffffff),"plane compatibility")
+mut f64 sum=0.0 mut f64 square=0.0 mut f64 plain=0.0 mut f64 plain_square=0.0
+def int n=32768
+for i in range(n) {
+   def f64 u=random(i*37+3) def f64 v=random(i*37+7)
+   def f64 p=guiding.sample(c,out,0.0,1.0,0.0,random(i*37+1),u,v)
+   def f64 dx=tri.read_f(out,0) def f64 dy=tri.read_f(out,1) def f64 dz=tri.read_f(out,2)
+   assert(p>0.0 && abs(p-guiding.pdf(c,0.0,1.0,0.0,dx,dy,dz))<1e-10,"sampling/PDF consistency")
+   def f64 value=(guiding.direction_bin(0.0,1.0,0.0,dx,dy,dz)==14 ? 20.0 : 1.0)*dy/(pi*p)
+   def f64 reference=int(u*6.0)*6+int(v*6.0)==14 ? 20.0 : 1.0
+   sum+=value square+=value*value plain+=reference plain_square+=reference*reference
+}
+def f64 mean=sum/float(n) def f64 base=plain/float(n)
+def f64 variance=square/float(n)-mean*mean def f64 base_variance=plain_square/float(n)-base*base
+print("GUIDING-MEAN-VARIANCE",mean,base,variance,base_variance)
+assert(abs(mean-55.0/36.0)<0.04 && abs(base-55.0/36.0)<0.06,"independent estimator unbiased within Monte Carlo tolerance")
+assert(variance<base_variance*0.8,"guided proposal reduces variance")
+;; Direct light MIS must use the identical mixture PDF, not the original
+;; cosine density, when it competes with the guided first-bounce ray.
+def light=tri.create(1)
+assert(tri.add(light,-1.0,1.0,-1.0,1.0,1.0,-1.0,0.0,1.0,1.0,lights.owner(0,0)) && tri.build(light,false),"light")
+def table=lights.create(light,[[2.0,3.0,4.0]])
+assert(lights.sample(table,light,out,0.0,0.0,0.0,0.0,1.0,0.0,0.3,0.5625,2.0/3.0,true,true,c),"guided direct MIS")
+def f64 expected=2.0/pi/(0.5+guiding.pdf(c,0.0,1.0,0.0,0.0,1.0,0.0))
+assert(abs(tri.read_f(out,0)-expected)<1e-8,"correct competing mixture density")
+lights.release(table) tri.destroy(light)
+guiding.reset(map)
+assert(guiding.trained(map)==0 && !guiding.cell_for(map,5,0.001,0.0,0.001,0.0,1.0,0.0,10.0,0xffffff),"reset clears trained distribution")
+guiding.release(map) free(guide) free(out)
+
+def plane=tri.create(2)
+assert(tri.add(plane,-2.0,-2.0,0.5,2.0,-2.0,0.5,2.0,2.0,0.5,0xffffff),"plane a")
+assert(tri.add(plane,-2.0,-2.0,0.5,2.0,2.0,0.5,-2.0,2.0,0.5,0xffffff) && tri.build(plane,false),"plane b")
+def m=[4,4,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
+def job=bucket.create(plane,m,9,7,4,2,8,0,1,true,[],true)
+assert(job,"actual adaptive job")
+while bucket.next(job) {}
+assert(bucket.guided_cells(job)==6 && bucket.finished(job),"pilot trains six actual screen surfels")
+mut int total=0
+for i in range(63) { total+=int(tri.read_f(bucket.linear(job),4*i+3)) }
+assert(total==4*63,"pilot discarded, production ray budget unchanged")
+assert(bucket.retarget(job,plane,m,true) && bucket.guided_cells(job)==0,"retarget invalidates guiding")
+bucket.release(job) tri.destroy(plane)
+print("DIRECTIONAL-GUIDING-OK")
+NY
+}

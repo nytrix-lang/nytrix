@@ -1,0 +1,95 @@
+shape gltf_native_composition {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf camera]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "GLTF-COMPOSE-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.3d.gltf.compose as compose
+use core.math.parse.3d.gltf.builder as builder
+
+def dest=compose.new_model("Probes")
+def variants=compose.open_model("etc/assets/models/tests/material-variants.glb")
+assert(variants.get("ok",false),"variants source")
+def first=compose.append_model(dest,variants,{"scene":0,"translation":[1.0,2.0,3.0]})
+def second=compose.append_model(dest,variants,{"scene":0,"translation":[-1.0,0.0,0.0]})
+assert(first.get("ok",false) && second.get("ok",false),"append variants twice")
+def d=dest.get("doc")
+assert(d.get("scenes").get(0).get("nodes")==[1,3],"exact roots")
+def prim=d.get("meshes").get(1).get("primitives").get(0)
+assert(prim.get("material")==3 && prim.get("attributes").get("POSITION")==1,"mesh and material refs")
+def mappings=prim.get("extensions").get("KHR_materials_variants").get("mappings")
+assert(mappings.get(0).get("material")==4 && mappings.get(0).get("variants")==[2],"variant refs")
+assert(d.get("accessors").get(1).get("bufferView")==1 && d.get("bufferViews").get(1).get("byteOffset")==36,"accessor and buffer refs")
+def fit=compose.bounds(dest,0)
+assert(fit.get("ok",false) && fit.get("min")==[-2.0,-1.0,0.0] && fit.get("max")==[2.0,3.0,3.0],"translated bounds")
+assert(compose.add_camera(dest,0,"Camera",[3.0,4.0,5.0],[0.0,0.0,0.0]),"camera")
+assert(dest.get("doc").get("scenes").get(0).get("nodes")==[1,3,4],"camera root")
+def ptr=compose.open_model("etc/assets/models/tests/pointer-color-and-visibility.glb")
+assert(ptr.get("ok",false),"pointer source")
+def ap=compose.append_model(dest,ptr,{"scene":0})
+assert(ap.get("ok",false),"append pointer "+to_str(ap.get("error","")))
+def ap2=compose.append_model(dest,ptr,{"scene":0})
+assert(ap2.get("ok",false),"append pointer again")
+def o=ap2.get("offsets")
+def pd=dest.get("doc")
+def int clip_id=int(o.get("animations"))
+def clip=pd.get("animations").get(clip_id)
+def ch=clip.get("channels")
+def string_pointer=ch.get(0).get("target").get("extensions").get("KHR_animation_pointer").get("pointer")
+assert(string_pointer=="/nodes/"+to_str(o.get("nodes"))+"/extensions/KHR_node_visibility/visible","node pointer")
+def material_pointer=ch.get(2).get("target").get("extensions").get("KHR_animation_pointer").get("pointer")
+assert(material_pointer=="/materials/"+to_str(o.get("materials"))+"/pbrMetallicRoughness/baseColorFactor","material pointer")
+def int light_node=int(o.get("nodes"))+1
+assert(pd.get("nodes").get(light_node).get("extensions").get("KHR_lights_punctual").get("light")==o.get("lights"),"light ref")
+def skin=compose.open_model("etc/assets/models/tests/nested-skin-instances.glb")
+assert(skin.get("ok",false),"skin source")
+def sk=compose.append_model(dest,skin,{"scene":0})
+assert(sk.get("ok",false),"skin append")
+def so=sk.get("offsets")
+def int skin_index=int(so.get("skins"))
+def int node_offset=int(so.get("nodes"))
+def sd=dest.get("doc").get("skins").get(skin_index)
+assert(sd.get("joints")==[node_offset+1,node_offset+2,node_offset+3],"joint refs")
+assert(sd.get("skeleton")==node_offset+1 && sd.get("inverseBindMatrices")==int(so.get("accessors"))+3,"skin refs")
+def cam=compose.open_model("etc/assets/models/tests/scenes-and-cameras.glb")
+assert(cam.get("ok",false),"camera source")
+def ca=compose.append_model(dest,cam)
+assert(ca.get("ok",false) && ca.get("scenes")==[1,2],"separate source scenes")
+assert(!compose.open_model("etc/assets/models/tests/draco.glb").get("ok",false),"reject unsupported compression")
+assert(!compose.open_model("etc/assets/models/tests/meshopt-ext.glb").get("ok",false),"reject compressed buffers")
+def sparse_ctx=builder.document()
+def sparse_doc=builder.json_doc(sparse_ctx)
+def int unused=builder.add_accessor(sparse_ctx,builder.pack_f32([99.0]),5126,"SCALAR",1)
+def int iv=builder.append_buffer(sparse_ctx,builder.pack_uint([0,1,2],1))
+def int vv=builder.append_buffer(sparse_ctx,builder.pack_f32([-1.0,-1.0,0.0,1.0,-1.0,0.0,0.0,1.0,0.0]))
+def int sparse_acc=builder.push(sparse_doc,"accessors",{"componentType":5126,"count":3,"type":"VEC3",
+   "min":[-1.0,-1.0,0.0],"max":[1.0,1.0,0.0],
+   "sparse":{"count":3,"indices":{"componentType":5121,"bufferView":iv},"values":{"bufferView":vv}}})
+def int sparse_mesh=builder.push(sparse_doc,"meshes",{"primitives":[{"attributes":{"POSITION":sparse_acc}}]})
+def int sparse_node=builder.push(sparse_doc,"nodes",{"mesh":sparse_mesh})
+_=dict_set(sparse_doc.get("scenes").get(0),"nodes",[sparse_node])
+def asp=compose.append_model(dest,builder.model(sparse_ctx),{"scene":0})
+assert(asp.get("ok",false),"append sparse")
+def spoff=asp.get("offsets")
+def int acc_index=int(spoff.get("accessors"))+sparse_acc
+def sp=dest.get("doc").get("accessors").get(acc_index).get("sparse")
+assert(sp.get("indices").get("bufferView")==int(spoff.get("bufferViews"))+iv && sp.get("values").get("bufferView")==int(spoff.get("bufferViews"))+vv,"sparse rebase")
+def int old_acc_count=dest.get("doc").get("accessors").len
+def int old_view_count=dest.get("doc").get("bufferViews").len
+assert(compose.frame_camera(dest,0,"Frame",[0.0,1.0,0.0]),"frame camera with vertical direction")
+assert(compose.compact_model(dest),"compact")
+assert(dest.get("doc").get("accessors").len==old_acc_count-1 && dest.get("doc").get("bufferViews").len==old_view_count-1,"discard unused accessor and view")
+def compact_sparse=dest.get("doc").get("accessors").get(old_acc_count-2).get("sparse")
+assert(compact_sparse.get("indices").get("bufferView")==old_view_count-3 && compact_sparse.get("values").get("bufferView")==old_view_count-2,"compact sparse refs")
+def roundtrip=compose.decode_model(compose.encode_model(dest))
+assert(roundtrip.get("ok",false),"round trip")
+assert(roundtrip.get("doc").get("scenes").len==3,"separate scenes preserved")
+print("GLTF-COMPOSE-OK")
+
+NY
+}

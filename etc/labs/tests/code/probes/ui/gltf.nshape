@@ -180,26 +180,22 @@ shape ui_gltf_catalog {
   source ny <<'NY'
 use core
 use core.os (file_exists)
-use core.os.ui.assets.catalog as catalog
-def rows = catalog.gltf_catalog_scan(["etc/assets/models/test"])
+use core.os.render.viewer.assets.catalog as catalog
+def rows = catalog.gltf_catalog_scan(["etc/assets/models"])
 def names = rows.get(0, [])
 def paths = rows.get(1, {})
-assert(!names.contains("Motion"),"no duplicate chamber in the asset catalog")
-assert(paths.get("Mannequin")=="etc/assets/models/test/Mannequin.glb","bundled rig")
-def stock = catalog.gltf_catalog_make(["etc/assets/models/test","tmp/reference/assets/models/gltf"])
-for exhibit in [
-   "Abalone", "Armadillo", "Avocado", "Bunny", "CarbonFibre",
-   "Chess", "Cow", "Dragon", "Duck", "Helmet", "Lamp", "Lantern",
-   "Museum", "Mannequin", "Chair", "Sofa", "Milky", "Suzanne", "Teapot", "Watch"
-] {
-   def path = "etc/assets/models/test/" + exhibit + ".glb"
-   if !file_exists(path) { continue }
+def stock = catalog.gltf_catalog_make(["etc/assets/models"])
+for exhibit in ["Avocado", "Bunny", "Cow", "Dragon", "Duck", "Milky", "Suzanne", "Teapot"] {
+   def path = "etc/assets/models/" + exhibit + ".glb"
+   assert(file_exists(path), "retained model " + exhibit)
    assert(paths.get(exhibit,"")==path, "missing exhibit " + exhibit)
    assert(catalog.gltf_catalog_resolve(stock,exhibit)==path, "wrong named asset " + exhibit)
 }
-assert(!names.contains("Prism-Humanoid") && !names.contains("Prism-Servo"), "archive rigs stay outside the engine catalog")
-assert(names.contains("Triangle"), "catalog discovers glTF fixture")
-assert(paths.get("Triangle", "") == "etc/assets/models/test/Triangle.gltf", "catalog retains model path")
+for exhibit in ["Abalone", "Armadillo", "Chess", "Helmet", "Mannequin", "SheenChair", "Sofa", "Spot", "Watch", "Chair", "CarbonFibre", "Museum", "Lantern", "Lamp", "Motion", "Prism-Humanoid", "Prism-Servo"] {
+   assert(!names.contains(exhibit), "retired or project-only model in bundled catalog: " + exhibit)
+}
+assert(names.contains("triangle"), "catalog discovers glTF fixture")
+assert(paths.get("triangle", "") == "etc/assets/models/tests/triangle.gltf", "catalog retains model path")
 print("UI-GLTF-CATALOG-OK")
 NY
 }

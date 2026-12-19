@@ -8,7 +8,7 @@ shape ui_imported_scalar_state {
   expect_message "UI-IMPORTED-STATE-OK"
   source ny <<'NY'
 use core
-use core.os.ui.window as window
+use core.os.render.window as window
 assert(window._replay_poll_frame == 1, "imported replay clock retains its nonzero initializer")
 assert(window._replay_events_applied_frame == 0, "zero initializer is preserved")
 print("UI-IMPORTED-STATE-OK")

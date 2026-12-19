@@ -1,0 +1,40 @@
+shape bvh_build_parity {
+  family "runtime-physics"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "BVH-BUILD-PARITY-OK"
+  source ny <<'NY'
+use core
+use core.math.physics.bvh as tri
+@effects(all)
+fn fingerprint(ptr p,int n) int {
+   mut int h=2166136261
+   for i in range(n) { h=((h^load8(p,i))*16777619)&0xffffffff }
+   h
+}
+fn probe(int n,bool edges,int want_nodes,int want_node_hash,int want_face_hash) {
+   def ptr tree=tri.create(n+3)
+   assert(tree,"tree")
+   assert(tri.add(tree,-0.0,0.0,0.0,0.0,1.0,0.0,1.0,0.0,0.0,42),"signed zero")
+   assert(tri.add(tree,0.0,0.0,0.0,1.0,0.0,0.0,0.0,-1.0,0.0,43),"opposite shared edge")
+   assert(!tri.add(tree,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,44),"collapsed")
+   for i in range(n) {
+      def f64 x=float((i*97)%941-470)/13.0,y=float((i*157)%1009-504)/17.0,z=float((i*211)%1013-506)/19.0
+      def f64 a=float(1+i%19)/32.0,b=float(1+i%23)/16.0,c=float(1+i%29)/64.0
+      assert(tri.add(tree,x,y,z,x+a,y+b,z,x,y+c,z+b,i&0xffffff),"mixed face")
+   }
+   assert(tri.build(tree,edges),"build")
+   assert(tri.nodes(tree)==want_nodes,"SAH node count")
+   assert(fingerprint(tree,8*(4+9*tri.nodes(tree)))==want_node_hash,"SAH topology and exact bounds")
+   assert(fingerprint(tree+8*tri.face(tree,0),112*tri.face_count(tree))==want_face_hash,"triangle ordering, normals, owners and active edges")
+   tri.destroy(tree)
+}
+probe(257,false,165,4258783013,2919927694)
+probe(257,true,165,4258783013,3847625542)
+probe(8192,false,5297,173007074,4035075170)
+probe(8192,true,5297,173007074,3250795866)
+print("BVH-BUILD-PARITY-OK")
+NY
+}

@@ -9,7 +9,7 @@ shape gl_text_runs {
   source ny <<'NY'
 use core
 use core.common as common
-use core.os.ui.render as gfx
+use core.os.render as gfx
 
 assert(gfx.apply_backend_name("gl"), "select OpenGL")
 def win = gfx.init_window(128, 80, "GL text runs", 0, false, false, 1)

@@ -23,11 +23,11 @@ use core.common as common
 use core.os (file_read, file_write, temp_dir, file_exists)
 use core.os.subprocess (run_capture)
 use core.os.time (now_ms)
-use core.os.ui.window as window
-use core.os.ui.window.consts as keyc
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
-use core.os.ui.assets.viewer as assets
+use core.os.render.window as window
+use core.os.render.window.consts as keyc
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.assets.viewer as assets
 
 mut any win = 0
 mut int clicks = 0
@@ -37,6 +37,26 @@ mut list field_rect = []
 mut bool saw_preedit = false
 mut bool saw_cancel = false
 mut str last_preedit = ""
+mut str ack_dir = ""
+mut dict acked = {}
+
+;; Synchronize input with actual application frames rather than assuming a
+;; frame fits a wall-clock sleep (especially on a busy GPU/CI runner).
+fn ack(str name) any {
+   if ack_dir.len > 0 && !acked.get(name, false) {
+      file_write(ack_dir + "/" + name, "1")
+      acked[name] = true
+   }
+}
+
+fn at_centre(list r) bool {
+   if r.len < 4 { return false }
+   def s = content_scale()
+   def p = gui.mouse_xy()
+   def x = float(r[0]) + float(r[2]) * 0.5
+   def y = float(r[1]) + float(r[3]) * 0.5
+   abs(float(p[0]) - x) <= s && abs(float(p[1]) - y) <= s
+}
 
 fn frame() any {
    mut any e = window.check_event(win)
@@ -65,6 +85,24 @@ fn frame() any {
       if pre == "ni" { saw_preedit = true }
       if last_preedit == "ab" && pre == "" && text.contains("ab") == false { saw_cancel = true }
       last_preedit = pre
+   }
+   if ack_dir.len > 0 {
+      if at_centre(btn_rect) {
+         ack("button-motion")
+         if gui.mouse_down() && gui.active_id() == "seat::press" { ack("button-down") }
+      }
+      if clicks == 1 { ack("button-clicked") }
+      if at_centre(field_rect) {
+         ack("field-motion")
+         if gui.mouse_down() && gui.focused_id() == "seat::field" { ack("field-down") }
+         if !gui.mouse_down() && gui.focused_id() == "seat::field" { ack("field-focused") }
+      }
+      if text == "Hi 7" { ack("typed") }
+      if pre == "ni" { ack("preedit-ni") }
+      if text == "Hi 7你好" && pre == "" { ack("committed") }
+      if pre == "ab" { ack("preedit-ab") }
+      if saw_cancel { ack("cancelled") }
+      if text == "Hi 7你" && saw_cancel { ack("deleted") }
    }
    0
 }
@@ -105,9 +143,12 @@ if usable {
    gfx.apply_backend_name(PROBE_BACKEND)
    win = gfx.init_window(640, 360, "compositor input", keyc.WINDOW_CENTER, false, true, 1)
    assert(!!win, "window opens")
-   if window.backend() != "wayland" || gfx.get_backend_type() == gfx.BACKEND_MOCK {
+   if window.backend() != "wayland" || gfx.get_active_backend() == gfx.BACKEND_MOCK {
       print("skip: not a Wayland GPU window (" + window.backend() + ")")
       usable = false
+   } else {
+      def expected = PROBE_BACKEND == "vk" ? gfx.BACKEND_VK : gfx.BACKEND_GL
+      assert(gfx.get_active_backend() == expected, "requested native renderer is active")
    }
 }
 if usable {
@@ -130,25 +171,26 @@ if usable {
    def str ready = dir + "/ready"
    def str script = dir + "/script"
    run_capture(["rm", "-f", ready, dir + "/driver.log"], [], nil, false)
+   ack_dir = dir + "/ack-" + to_str(__getpid())
+   run_capture(["mkdir", "-p", ack_dir], [], nil, false)
    file_write(script,
       "wait_file " + ready + "\n" +
-      "click " + to_str(bc[0]) + " " + to_str(bc[1]) + "\n" +
-      "sleep 0.3\n" +
-      "click " + to_str(fc[0]) + " " + to_str(fc[1]) + "\n" +
-      "sleep 0.3\n" +
-      "type Hi 7\n" +
-      "sleep 0.3\n" +
+      "move " + to_str(bc[0]) + " " + to_str(bc[1]) + "\n" +
+      "wait_file " + ack_dir + "/button-motion\n" +
+      "down\nwait_file " + ack_dir + "/button-down\n" +
+      "up\nwait_file " + ack_dir + "/button-clicked\n" +
+      "move " + to_str(fc[0]) + " " + to_str(fc[1]) + "\n" +
+      "wait_file " + ack_dir + "/field-motion\n" +
+      "down\nwait_file " + ack_dir + "/field-down\n" +
+      "up\nwait_file " + ack_dir + "/field-focused\n" +
+      "type Hi 7\nwait_file " + ack_dir + "/typed\n" +
       "wait_active\n" +
-      "preedit ni 2\n" +
-      "sleep 0.5\n" +
-      "commit 你好\n" +
-      "sleep 0.5\n" +
-      "preedit ab 1\n" +
-      "sleep 0.5\n" +
-      "cancel\n" +
-      "sleep 0.5\n" +
-      "delete 3 0\n" +
-      "sleep 0.5\n")
+      "preedit ni 2\nwait_file " + ack_dir + "/preedit-ni\n" +
+      "commit 你好\nwait_file " + ack_dir + "/committed\n" +
+      "preedit ab 1\nwait_file " + ack_dir + "/preedit-ab\n" +
+      "cancel\nwait_file " + ack_dir + "/cancelled\n" +
+      "delete 3 0\nwait_file " + ack_dir + "/deleted\n" +
+      "log DRIVER-INPUT-DONE\nwait_file " + ack_dir + "/clipboard-done\n")
    def str log = dir + "/driver.log"
    run_capture(["sh", "-c", "NY_DRIVER_OUTPUT_W=" + to_str(ws.get(0, 640)) + " NY_DRIVER_OUTPUT_H=" +
       to_str(ws.get(1, 360)) + " " + driver_cmd + " run " + script + " > " + log + " 2>&1 &"], [], nil, false)
@@ -206,6 +248,15 @@ if usable {
    def got = window.get_clipboard(win)
    print("get_clipboard: '" + got + "'")
    assert(got == "to-ny", "another client's selection reaches the app")
+   ack("clipboard-done")
+   def int finish_start = now_ms()
+   mut bool driver_done = false
+   while now_ms() - finish_start < 20000 && !driver_done {
+      frame()
+      def status = file_read(log)
+      driver_done = is_ok(status) && to_str(unwrap(status)).contains("DRIVER-DONE")
+   }
+   assert(driver_done, "virtual seat driver exits after clipboard checks")
    gfx.close_window()
 }
 print("COMPOSITOR-INPUT-OK")
@@ -238,11 +289,11 @@ use core.common as common
 use core.os (file_read, file_write, temp_dir, file_exists)
 use core.os.subprocess (run_capture)
 use core.os.time (now_ms)
-use core.os.ui.window as window
-use core.os.ui.window.consts as keyc
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
-use core.os.ui.assets.viewer as assets
+use core.os.render.window as window
+use core.os.render.window.consts as keyc
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.assets.viewer as assets
 
 mut any win = 0
 mut int clicks = 0
@@ -252,6 +303,26 @@ mut list field_rect = []
 mut bool saw_preedit = false
 mut bool saw_cancel = false
 mut str last_preedit = ""
+mut str ack_dir = ""
+mut dict acked = {}
+
+;; Synchronize input with actual application frames rather than assuming a
+;; frame fits a wall-clock sleep (especially on a busy GPU/CI runner).
+fn ack(str name) any {
+   if ack_dir.len > 0 && !acked.get(name, false) {
+      file_write(ack_dir + "/" + name, "1")
+      acked[name] = true
+   }
+}
+
+fn at_centre(list r) bool {
+   if r.len < 4 { return false }
+   def s = content_scale()
+   def p = gui.mouse_xy()
+   def x = float(r[0]) + float(r[2]) * 0.5
+   def y = float(r[1]) + float(r[3]) * 0.5
+   abs(float(p[0]) - x) <= s && abs(float(p[1]) - y) <= s
+}
 
 fn frame() any {
    mut any e = window.check_event(win)
@@ -280,6 +351,24 @@ fn frame() any {
       if pre == "ni" { saw_preedit = true }
       if last_preedit == "ab" && pre == "" && text.contains("ab") == false { saw_cancel = true }
       last_preedit = pre
+   }
+   if ack_dir.len > 0 {
+      if at_centre(btn_rect) {
+         ack("button-motion")
+         if gui.mouse_down() && gui.active_id() == "seat::press" { ack("button-down") }
+      }
+      if clicks == 1 { ack("button-clicked") }
+      if at_centre(field_rect) {
+         ack("field-motion")
+         if gui.mouse_down() && gui.focused_id() == "seat::field" { ack("field-down") }
+         if !gui.mouse_down() && gui.focused_id() == "seat::field" { ack("field-focused") }
+      }
+      if text == "Hi 7" { ack("typed") }
+      if pre == "ni" { ack("preedit-ni") }
+      if text == "Hi 7你好" && pre == "" { ack("committed") }
+      if pre == "ab" { ack("preedit-ab") }
+      if saw_cancel { ack("cancelled") }
+      if text == "Hi 7你" && saw_cancel { ack("deleted") }
    }
    0
 }
@@ -320,9 +409,12 @@ if usable {
    gfx.apply_backend_name(PROBE_BACKEND)
    win = gfx.init_window(640, 360, "compositor input", keyc.WINDOW_CENTER, false, true, 1)
    assert(!!win, "window opens")
-   if window.backend() != "wayland" || gfx.get_backend_type() == gfx.BACKEND_MOCK {
+   if window.backend() != "wayland" || gfx.get_active_backend() == gfx.BACKEND_MOCK {
       print("skip: not a Wayland GPU window (" + window.backend() + ")")
       usable = false
+   } else {
+      def expected = PROBE_BACKEND == "vk" ? gfx.BACKEND_VK : gfx.BACKEND_GL
+      assert(gfx.get_active_backend() == expected, "requested native renderer is active")
    }
 }
 if usable {
@@ -345,25 +437,26 @@ if usable {
    def str ready = dir + "/ready"
    def str script = dir + "/script"
    run_capture(["rm", "-f", ready, dir + "/driver.log"], [], nil, false)
+   ack_dir = dir + "/ack-" + to_str(__getpid())
+   run_capture(["mkdir", "-p", ack_dir], [], nil, false)
    file_write(script,
       "wait_file " + ready + "\n" +
-      "click " + to_str(bc[0]) + " " + to_str(bc[1]) + "\n" +
-      "sleep 0.3\n" +
-      "click " + to_str(fc[0]) + " " + to_str(fc[1]) + "\n" +
-      "sleep 0.3\n" +
-      "type Hi 7\n" +
-      "sleep 0.3\n" +
+      "move " + to_str(bc[0]) + " " + to_str(bc[1]) + "\n" +
+      "wait_file " + ack_dir + "/button-motion\n" +
+      "down\nwait_file " + ack_dir + "/button-down\n" +
+      "up\nwait_file " + ack_dir + "/button-clicked\n" +
+      "move " + to_str(fc[0]) + " " + to_str(fc[1]) + "\n" +
+      "wait_file " + ack_dir + "/field-motion\n" +
+      "down\nwait_file " + ack_dir + "/field-down\n" +
+      "up\nwait_file " + ack_dir + "/field-focused\n" +
+      "type Hi 7\nwait_file " + ack_dir + "/typed\n" +
       "wait_active\n" +
-      "preedit ni 2\n" +
-      "sleep 0.5\n" +
-      "commit 你好\n" +
-      "sleep 0.5\n" +
-      "preedit ab 1\n" +
-      "sleep 0.5\n" +
-      "cancel\n" +
-      "sleep 0.5\n" +
-      "delete 3 0\n" +
-      "sleep 0.5\n")
+      "preedit ni 2\nwait_file " + ack_dir + "/preedit-ni\n" +
+      "commit 你好\nwait_file " + ack_dir + "/committed\n" +
+      "preedit ab 1\nwait_file " + ack_dir + "/preedit-ab\n" +
+      "cancel\nwait_file " + ack_dir + "/cancelled\n" +
+      "delete 3 0\nwait_file " + ack_dir + "/deleted\n" +
+      "log DRIVER-INPUT-DONE\nwait_file " + ack_dir + "/clipboard-done\n")
    def str log = dir + "/driver.log"
    run_capture(["sh", "-c", "NY_DRIVER_OUTPUT_W=" + to_str(ws.get(0, 640)) + " NY_DRIVER_OUTPUT_H=" +
       to_str(ws.get(1, 360)) + " " + driver_cmd + " run " + script + " > " + log + " 2>&1 &"], [], nil, false)
@@ -421,6 +514,15 @@ if usable {
    def got = window.get_clipboard(win)
    print("get_clipboard: '" + got + "'")
    assert(got == "to-ny", "another client's selection reaches the app")
+   ack("clipboard-done")
+   def int finish_start = now_ms()
+   mut bool driver_done = false
+   while now_ms() - finish_start < 20000 && !driver_done {
+      frame()
+      def status = file_read(log)
+      driver_done = is_ok(status) && to_str(unwrap(status)).contains("DRIVER-DONE")
+   }
+   assert(driver_done, "virtual seat driver exits after clipboard checks")
    gfx.close_window()
 }
 print("COMPOSITOR-INPUT-OK")

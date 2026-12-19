@@ -7,7 +7,7 @@ shape ui_w_atlas_upload_failure {
   expect_stdout "UI-W-ATLAS-UPLOAD-FAILURE-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.atlas as atlas
+use core.os.render.viewer.texture.atlas as atlas
 
 atlas.atlas_set_backend("mock")
 def state = zalloc(32)

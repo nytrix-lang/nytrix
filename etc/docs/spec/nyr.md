@@ -77,27 +77,27 @@ compiler driver's application build or supply a target runtime automatically.
 
 ## Brainfuck frontend
 
-The complete frontend below is also maintained at `etc/labs/brainfuck.ny`.
+The complete frontend below is also maintained at `etc/labs/demos/brainfuck.ny`.
 It includes `<nyr/nyr.h>`, builds NYIR directly with Nyr's constructors,
-verifies and optimizes it, emits native assembly, then runs the function in
-Nyr's in-process native JIT. Assembly is emitted to standard output before
-execution, without creating an assembly file; Brainfuck output follows it. The
+verifies and optimizes it, then runs the function in Nyr's in-process native JIT.
+Assembly emission is optional: `-a` prints assembly to standard error and
+`--asm=PATH` writes it to a file. Standard output contains only Brainfuck output. The
 emitted function calls `calloc`, `getchar`, and `putchar` as external ABI
 symbols resolved by the JIT. Runtime failures produce a nonzero process
 status; the successful function return value is not presented as the program's
 output.
 
-Run the build and commands from the repository root, where the header search
-path and `build/release/libnytrixrt.so` link path used by the example resolve:
+Run the build and example commands from the repository root. The example's
+`build/release/libnytrixrt.so` dependency is resolved relative to its source file:
 
 ```sh
 cmake --build build/release --target nyr-backend-ir-acceptance-test nytrixrt ny
 printf '++++++++[>++++++++<-]>+.' > /tmp/hello.bf
-build/release/ny etc/labs/brainfuck.ny /tmp/hello.bf
-build/release/ny etc/labs/brainfuck.ny -c '++++++++[>++++++++<-]>+.'
+build/release/ny etc/labs/demos/brainfuck.ny /tmp/hello.bf
+build/release/ny etc/labs/demos/brainfuck.ny -c '++++++++[>++++++++<-]>+.'
 ```
 
-Both commands print the assembly listing first and then write `A`. `-c` takes
+Both commands write `A`. `-c` takes
 Brainfuck source directly; otherwise the first argument is read as a source-file
 path. No assembly file is created, and the function's status value is not
 printed. To give the Brainfuck program runtime input, pass the source file as
@@ -105,10 +105,10 @@ before and pipe input separately:
 
 ```sh
 printf ',.' > /tmp/echo.bf
-printf 'Z' | build/release/ny etc/labs/brainfuck.ny /tmp/echo.bf
+printf 'Z' | build/release/ny etc/labs/demos/brainfuck.ny /tmp/echo.bf
 ```
 
-<!-- ny-doc-include-code: ny etc/labs/brainfuck.ny -->
+<!-- ny-doc-include-code: ny etc/labs/demos/brainfuck.ny -->
 
 ## Ownership and errors
 

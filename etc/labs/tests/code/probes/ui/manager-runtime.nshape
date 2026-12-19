@@ -1,0 +1,312 @@
+shape manager_runtime {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  timeout 240
+  expect compile_and_run
+  expect_message "MANAGER-RUNTIME-OK"
+  source ny <<'NY'
+use core
+use core.common as common
+use core.str as str
+use core.mem (cstr)
+use core.os (file_write,file_remove,ticks)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.render.viewer.toolkit.theme as appearance
+use core.os.render as gfx
+use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.host.app as app
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.runtime as manager
+use core.os.render.viewer.files.routes as routes
+use core.os.render.viewer.files.system as tasks
+use core.os.render.viewer.files.ui.commands as commands
+use core.os.render.viewer.files.browser.panes as panes
+use core.os.render.viewer.files.browser.selection as sel
+use core.os.render.viewer.files.ops.actions as actions
+use core.os.render.window.consts as key
+
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+fn setting(str name,str value) {
+   assert(setenv(cstr(name),cstr(value),1)==0,"set "+name)
+}
+fn near(f64 a,f64 b) bool { abs(a-b)<0.00001 }
+
+fn dispatch(list argv) int { manager.dispatch_cli(manager.request(argv),argv) }
+assert(dispatch(["editor","--help"])==-1,"editor owns ordinary help")
+assert(dispatch(["editor","--files","--help"])==0,"files help")
+assert(dispatch(["editor","--","files","-h"])==0,"separator before command")
+assert(dispatch(["editor","view"])==2,"missing preview path")
+assert(dispatch(["editor","postfx"])==2,"effects require a real image")
+assert(dispatch(["editor","img","--help"])==0,"image help")
+assert(dispatch(["editor","img","--selftest"])==0,"image conversion self-test")
+assert(dispatch(["editor","hexdump","-h"])==0,"hex help")
+assert(dispatch(["editor","hexdump","-w","0"])==2,"invalid hex width")
+
+def root=path.temp_dir()+"/nytrix-manager-runtime-"+to_str(ticks())
+assert(fs.make_dir(root),"isolated manager root")
+def specimen=root+"/note.txt"
+def other=root+"/second.ny"
+def binary=root+"/binary.txt"
+assert(is_ok(file_write(specimen,"Manager fixture\n")) && is_ok(file_write(other,"print(1)")),"sample files")
+assert(is_ok(file_write(binary,"\x00\x01\x02")),"binary file")
+assert(dispatch(["editor","--","hexdump","-n","4",specimen])==0,"actual bounded hex CLI")
+for command in ["files","storage","system","gtop","postfx","effects","view","img","hexdump"] {
+   def req=manager.request(["editor",command,specimen])
+   assert(req.get("mode")=="files" && req.get("command")==command,"legacy alias "+command)
+}
+assert(manager.request(["editor",specimen]).get("mode")=="" && manager.request(["editor","folder/files"]).get("mode")=="","normal paths remain editor paths")
+assert(manager.request(["editor","--files",root]).get("root")==root,"explicit workspace directory")
+assert(manager.request(["editor","view",specimen]).get("file")==specimen,"preview operand")
+setting("NY_GTOP_FRAMES","12")
+setting("NY_GTOP_SNAPSHOT",root+"/legacy.png")
+assert(manager.request(["editor","gtop"]).get("frames")==12,"legacy environment frame budget")
+assert(manager.request(["editor","--files",root,"3"]).get("frames")==3,"explicit frame budget follows directory")
+assert(manager.request(["editor","view","25"]).get("frames")==12,"numeric filename is not a frame count")
+assert(manager.request(["editor","system"]).get("snapshot")==root+"/legacy.png","legacy snapshot passed to window owner")
+setting("NY_GTOP_FRAMES","0")
+setting("NY_GTOP_SNAPSHOT","")
+setting("XDG_CONFIG_HOME",root)
+#macos { setting("HOME",root) } #endif
+setting("NY_UI_THEME","")
+setting("NY_UI_SCALE","")
+assert(appearance.preferred()==appearance.default_name(),"first launch uses the shared default")
+assert(!appearance.light_canvas(appearance.palette(appearance.default_name()).get("bg_canvas",[])),"shared default is dark")
+assert(near(manager.default_zoom(),0.85),"manager density")
+assert(near(app.app_gui_scale_from_env(),1.0),"shared scale stays unchanged")
+assert(near(manager.zoom_key(key.KEY_EQUAL,0.85,2.0),0.975),"zoom in at 2x DPI")
+assert(near(manager.zoom_key(key.KEY_MINUS,0.975,2.0),0.85),"zoom out at 2x DPI")
+assert(near(manager.zoom_key(key.KEY_0,1.4,2.0),0.85),"row zero resets manager zoom")
+assert(near(manager.zoom_key(key.KEY_KP_0,1.4,2.0),0.85),"keypad zero resets manager zoom")
+assert(manager.zoom_key(key.KEY_A,0.85,1.0)==0.0,"other shortcuts untouched")
+assert(near(manager.zoom_key(key.KEY_EQUAL,1.8,2.0),1.8),"clamp does not destroy logical zoom")
+setting("NY_UI_SCALE","1.1")
+assert(near(manager.default_zoom(),1.1) && near(manager.zoom_key(key.KEY_0,1.4,2.0),1.1),"explicit scale wins startup and reset")
+
+;; One renderer/window belongs to the calling editor. The workspace never
+;; opens another, polls host events itself, or closes the supplied window.
+setting("NYTRIX_UI_REPLAY","0")
+profile.reset_env_cache()
+assert(gfx.apply_backend_argv(1,["editor","--files","--mock"]),"explicit argv backend")
+assert(gfx.get_backend_type()==gfx.BACKEND_MOCK,"synthetic argv selects software")
+setting("NY_UI_RENDER_BACKEND","mock")
+setting("NYTRIX_UI_REPLAY","1")
+setting("NY_MANAGER_ROOT",root)
+setting("NY_UI_DPI_SCALE","1.5")
+setting("NY_UI_SCALE","")
+setting("NY_GTOP_FRAMES","0")
+setting("NYTRIX_AUTO_DUMP","0")
+profile.reset_env_cache()
+def win=gfx.init_window(1000,640,"Editor host",0,false,false,1)
+assert(win && gfx.get_active_backend()==gfx.BACKEND_MOCK,"single caller-owned mock window")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+_=gui.set_theme(appearance.preferred())
+def host=manager.create(manager.request(["editor","--files",root]),false)
+assert(host.get("fonts").len==0 && !host.get("active"),"lazy workspace resources")
+def s=host.get("state")
+
+fn frame(dict h=host,f64 w=1000.0,f64 height=640.0) {
+   assert(manager.frame(h,win,w,height,60),"present on caller window")
+}
+fn widget(str full) dict {
+   def a=gui.accessibility_tree()
+   for top in a.get("children",[]) {
+      for n in top.get("children",[]) { if n.get("id","")==full { return n } }
+   }
+   for n in a.get("orphans",[]) { if n.get("id","")==full { return n } }
+   return dict(0)
+}
+fn activate(str id) {
+   assert(widget(id).len>0 && gui.accessibility_action(id,"activate"),"real visible control "+id)
+}
+fn choose(str suffix) {
+   def a=gui.accessibility_tree()
+   for top in a.get("children",[]) {
+      for node in top.get("children",[]) {
+         def id=to_str(node.get("id",""))
+         if str.startswith(id,"~") && str.endswith(id,"::"+suffix) {
+            assert(!node.get("disabled",false) && gui.accessibility_action(id,"activate"),"enabled menu action "+suffix)
+            return
+         }
+      }
+   }
+   for node in a.get("orphans",[]) {
+      def id=to_str(node.get("id",""))
+      if str.startswith(id,"~") && str.endswith(id,"::"+suffix) {
+         assert(!node.get("disabled",false) && gui.accessibility_action(id,"activate"),"enabled menu action "+suffix)
+         return
+      }
+   }
+   assert(false,"visible menu action "+suffix)
+}
+fn select_file(dict state,str file) {
+   def tab=panes.current(state,0)
+   mut i=0
+   def list rows=tab.get("filtered",[])
+   for row in rows {
+      if to_str(row[1])==file { sel.choose(tab,i) gui.clear_focus(true) return }
+      i+=1
+   }
+   assert(false,"fixture is in the displayed folder: "+file+" dir="+to_str(tab.get("dir"))+" rows="+to_str(rows))
+}
+
+frame()
+assert(gui.theme()==appearance.default_name(),"host uses shared palette")
+def theme_file=path.join(path.config_dir(),"nytrix/ui-theme.txt")
+assert(!fs.is_file(theme_file),"startup does not persist the default")
+assert(near(gui.scale(),1.275),"manager applies density times DPI")
+assert(host.get("fonts").len==2 && host.get("active"),"actual host font resources")
+def shot=root+"/files.png"
+assert(gfx.snapshot(shot) && fs.is_file(shot),"actual embedded framebuffer")
+def proof=common.env_trim("NY_MANAGER_TEST_CAPTURE_DIR")
+if proof!="" { assert(gfx.snapshot(proof+"/files.png"),"optional proof") }
+assert(widget("lateral::code").len>0 && widget("lateral::viewfiles").len>0,"visible editor and files navigation")
+
+;; Consume events only once, without the code editor seeing the same key.
+assert(manager.event(host,win,key.EVENT_KEY_PRESSED,{"key":key.KEY_EQUAL,"mods":key.MOD_CONTROL},1000.0,640.0),"workspace consumes zoom")
+frame()
+assert(near(float(host.get("zoom")),0.975),"logical zoom updates")
+_=manager.event(host,win,key.EVENT_KEY_PRESSED,{"key":key.KEY_0,"mods":key.MOD_CONTROL},1000.0,640.0)
+frame()
+assert(near(float(host.get("zoom")),0.85),"zoom reset")
+manager.set_editor_buffers(host,[{"name":"note.txt","dirty":true},{"name":"second.ny"}],0)
+frame()
+activate("lateral::editorBuffers")
+frame()
+choose("buffer1")
+frame()
+assert(manager.take_editor_buffer(host)==1 && manager.take_editor_buffer(host)==-1,"browser selects an existing editor buffer exactly once")
+select_file(s,specimen)
+assert(manager.event(host,win,key.EVENT_KEY_PRESSED,{"key":key.KEY_ENTER,"mods":0},1000.0,640.0),"plain Enter opens editable text")
+assert(manager.take_open(host)==specimen,"default open routes to editor")
+_=manager.event(host,win,key.EVENT_KEY_PRESSED,{"key":key.KEY_SPACE,"mods":0},1000.0,640.0)
+assert(s.get("preview").get("active",false) && manager.take_open(host)=="","Space remains Quick Look")
+assert(manager.suspend(host),"read-only preview cannot trap the user in Files")
+frame()
+select_file(s,specimen)
+assert(manager.event(host,win,key.EVENT_KEY_PRESSED,{"key":key.KEY_ENTER,"mods":key.MOD_CONTROL},1000.0,640.0),"open editor key")
+assert(manager.take_open(host)==specimen && manager.take_open(host)=="","selected source handed off exactly once")
+select_file(s,other)
+frame()
+activate("pane0::folderMenu")
+frame()
+choose("openEditor")
+frame()
+assert(manager.take_open(host)==other,"visible Open in editor action hands off actual file")
+select_file(s,binary)
+_=manager.event(host,win,key.EVENT_KEY_PRESSED,{"key":key.KEY_ENTER,"mods":key.MOD_CONTROL},1000.0,640.0)
+assert(manager.take_open(host)=="","binary masquerading as text does not enter editor")
+
+;; Persistent tabs/selection and a clean ownership handoff.
+def tab=panes.current(s,0)
+panes.open_tab(s,0,root)
+frame()
+activate("lateral::code")
+frame()
+assert(manager.take_editor(host) && !manager.take_editor(host),"real return button")
+assert(manager.suspend(host) && !host.get("active"),"suspend without closing window")
+assert(!gui.any_popup_open() && gui.focused_id()=="" && !gui.drag_active() && !gui.window_visible("navigation") && !gui.window_visible("lateral"),"clean input handoff")
+assert(!gfx.window_should_close(win),"caller still owns live window")
+gui.set_scale(1.0)
+gui.set_fonts(0,0,0)
+frame()
+assert(near(gui.scale(),1.275) && s.get("panes")[0].get("tabs").len==2,"resume rebinds resources and preserves tabs")
+
+;; Unfinished rename review and file transfers cannot be hidden behind code.
+def active=panes.current(s,0)
+active["editing"]="location"
+assert(!manager.suspend(host),"reject unfinished edit")
+active["editing"]=""
+s["queue"]={"state":"conflict"}
+assert(!manager.suspend(host),"reject unresolved transfer")
+s["queue"]={}
+panes.close_tab(s,0)
+frame()
+sel.all_rows(tab)
+actions.review(s,tab)
+assert(actions.reviewing(s),"actual batch review")
+frame()
+assert(widget("navigation::code").len>0 && widget("batchRename::cancel").len>0,"return remains visible during review")
+assert(!manager.suspend(host),"reject unfinished rename review")
+activate("batchRename::cancel")
+frame()
+assert(!actions.reviewing(s),"review can be canceled")
+frame()
+activate("lateral::code")
+frame()
+assert(manager.take_editor(host) && manager.suspend(host),"leave after cancel")
+
+;; A narrow viewport keeps both workspace and page navigation reachable.
+frame(host,360.0,520.0)
+def code=widget("lateral::code").get("bounds")
+def files_tab=widget("lateral::viewfiles").get("bounds")
+assert(code.len==4 && files_tab.len==4 &&
+   (float(code[0])+float(code[2])<=float(files_tab[0])+1.0 || float(code[1])+float(code[3])<=float(files_tab[1])+1.0),
+   "separate narrow hit targets")
+assert(float(files_tab[0])+float(files_tab[2])<=360.0,"files tab inside narrow viewport")
+activate("lateral::viewprocesses")
+frame(host,360.0,520.0)
+assert(s.get("page")==routes.SYSTEM && widget("lateral::code").len>0,"system in the same workspace")
+assert(widget("navigation::views#tab0").len==0 && widget("main::sections#tab0").len==0,"only the lateral navigation is visible")
+assert(manager.suspend(host),"system suspend")
+manager.close(host)
+manager.close(host)
+assert(host.get("closed") && host.get("fonts").len==0 && !gfx.window_should_close(win),"idempotent close releases owned state only")
+
+assert(appearance.remember("Obsidian Slate"),"isolated remembered theme")
+setting("NY_UI_SCALE","1.0")
+_=gui.set_theme(appearance.preferred())
+def second=manager.create(manager.request(["editor","files"]),false)
+frame(second)
+assert(second.get("state").get("page")==routes.FILES && near(gui.scale(),1.5),"monitor route with explicit zoom")
+assert(appearance.index(gui.theme())==appearance.index("Obsidian Slate"),"shared remembered theme honored")
+manager.close(second)
+assert(!gfx.window_should_close(win),"second workspace closes without closing host")
+setting("NY_UI_THEME","Daylight Studio")
+_=gui.set_theme(appearance.preferred())
+def third=manager.create(manager.request(["editor","files"]),false)
+frame(third)
+assert(third.get("state").get("page")==routes.FILES,"files route honors explicit theme")
+assert(appearance.index(gui.theme())==appearance.index("Daylight Studio"),"explicit host theme")
+manager.close(third)
+setting("NY_UI_THEME","")
+assert(appearance.index(appearance.preferred())==appearance.index("Obsidian Slate"),"workspace doesn't persist override")
+
+#linux {
+   setting("NY_GTOP_THEME","light")
+   def sys_host=manager.create(manager.request(["editor","gtop"]),false)
+   frame(sys_host)
+   assert(sys_host.get("state").get("page")==routes.SYSTEM && widget("lateral::code").len>0,"system uses same editor window")
+   assert(appearance.light_canvas(gui.theme_color("bg_canvas")),"explicit system light theme")
+   assert(widget("lateral::viewnetwork").len>0 && widget("main::sections#tab0").len==0,"three system sections in sidebar")
+   _=manager.event(sys_host,win,key.EVENT_KEY_PRESSED,{"key":key.KEY_F10,"mods":0},1000.0,640.0)
+   frame(sys_host)
+   assert(tasks.system_page()==routes.SECTION_PERFORMANCE && widget("main::host_info#header").len>0,"F10 reveals information inside Performance")
+   _=manager.event(sys_host,win,key.EVENT_KEY_PRESSED,{"key":key.KEY_F9,"mods":0},1000.0,640.0)
+   frame(sys_host)
+   assert(sys_host.get("state").get("page")==routes.FILES && sys_host.get("state").get("storage"),"disk shortcut routes to Files")
+   assert(widget("storageAnalysis::space_path").len>0,"file workspace scanner")
+   if proof!="" { assert(gfx.snapshot(proof+"/storage.png"),"storage proof") }
+   manager.close(sys_host)
+   setting("NY_GTOP_THEME","")
+   setting("NY_GTOP_SPACE_PROBE",root)
+   assert(dispatch(["editor","system"])==0,"system probe returns to caller")
+   setting("NY_GTOP_SPACE_PROBE","")
+} #endif
+
+gfx.close_window()
+file_remove(shot)
+file_remove(specimen)
+file_remove(other)
+file_remove(binary)
+file_remove(theme_file)
+fs.remove_dir(path.dirname(theme_file))
+fs.remove_dir(root)
+print("MANAGER-RUNTIME-OK")
+NY
+}

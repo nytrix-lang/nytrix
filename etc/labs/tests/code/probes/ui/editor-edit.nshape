@@ -8,7 +8,7 @@ shape editor-edit {
   expect_stdout "EDITOR-EDIT-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render.viewer.editor as ed
+use core.os.render.viewer.editor as ed
 
 fn check(bool ok, str what) { assert(ok, what) }
 fn text(dict st) str { ed.join_lines(ed.current_lines(st)) }

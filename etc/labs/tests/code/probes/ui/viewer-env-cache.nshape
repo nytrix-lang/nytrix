@@ -1,0 +1,121 @@
+shape viewer_env_cache {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "VIEWER-ENV-CACHE-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.diagnostics.dump as p
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+fn put(str name,str value) {
+   assert(setenv(cstr(name),cstr(value),1)==0,"set process environment")
+}
+
+put("NY_TRACE","0")
+put("NY_CACHE_PROBE_BOOL","  YES  ")
+put("NY_CACHE_PROBE_NUM","125.9")
+put("NY_CACHE_PROBE_EMPTY","")
+put("NY_CACHE_PROBE_INVALID","custom")
+p.reset_env_cache()
+assert(p.env_present_cached("NY_CACHE_PROBE_BOOL") && p.env_enabled_cached("NY_CACHE_PROBE_BOOL") &&
+   p.env_truthy_cached("NY_CACHE_PROBE_BOOL") && p.env_toggle_cached("NY_CACHE_PROBE_BOOL"),"truthy raw value")
+assert(p.env_trim_cached("NY_CACHE_PROBE_BOOL")=="YES" && p.env_lower_cached("NY_CACHE_PROBE_BOOL")=="yes","shared text value")
+assert(p.env_int_cached("NY_CACHE_PROBE_NUM",0,0,100)==100,"first clamp")
+assert(p.env_int_cached("NY_CACHE_PROBE_NUM",0,0,200)==125,"integer cache must retain unclamped parse")
+assert(p.env_int_cached("NY_CACHE_PROBE_NUM",0,130,200)==130,"different minimum")
+assert(!p.env_present_cached("NY_CACHE_PROBE_EMPTY") && !p.env_enabled_cached("NY_CACHE_PROBE_EMPTY") &&
+   !p.env_truthy_cached("NY_CACHE_PROBE_EMPTY") && p.env_trim_cached("NY_CACHE_PROBE_EMPTY")=="","cached absence")
+assert(p.env_int_cached("NY_CACHE_PROBE_EMPTY",7)==7 && p.env_int_cached("NY_CACHE_PROBE_EMPTY",9)==9,"caller default not cached")
+assert(!p.env_toggle_cached("NY_CACHE_PROBE_INVALID",false) && p.env_toggle_cached("NY_CACHE_PROBE_INVALID",true),"unrecognized toggle uses caller default")
+assert(p.env_enabled_cached("NY_CACHE_PROBE_INVALID") && !p.env_truthy_cached("NY_CACHE_PROBE_INVALID"),"enabled differs from truthy")
+put("NY_CACHE_PROBE_BOOL","0")
+put("NY_CACHE_PROBE_NUM","99")
+put("NY_CACHE_PROBE_EMPTY","true")
+assert(p.env_truthy_cached("NY_CACHE_PROBE_BOOL") && p.env_lower_cached("NY_CACHE_PROBE_BOOL")=="yes","process change waits for reset")
+assert(p.env_int_cached("NY_CACHE_PROBE_NUM")==125 && !p.env_present_cached("NY_CACHE_PROBE_EMPTY"),"numeric and absent snapshots")
+def int generation=p.env_generation()
+p.set_bool("NY_CACHE_PROBE_BOOL",false)
+assert(p.env_generation()>generation && p.env_present_cached("NY_CACHE_PROBE_BOOL"),"explicit false is present")
+assert(!p.env_truthy_cached("NY_CACHE_PROBE_BOOL") && !p.env_enabled_cached("NY_CACHE_PROBE_BOOL") &&
+   !p.env_toggle_cached("NY_CACHE_PROBE_BOOL",true) && p.env_trim_cached("NY_CACHE_PROBE_BOOL")=="0" &&
+   p.env_int_cached("NY_CACHE_PROBE_BOOL",9)==0,"false override across getters")
+p.set_str("NY_CACHE_PROBE_BOOL"," On ")
+assert(p.env_truthy_cached("NY_CACHE_PROBE_BOOL") && p.env_lower_cached("NY_CACHE_PROBE_BOOL")=="on","string supersedes bool")
+p.set_str("NY_CACHE_PROBE_NUM","42.8")
+assert(p.env_int_cached("NY_CACHE_PROBE_NUM",0,0,40)==40 && p.env_int_cached("NY_CACHE_PROBE_NUM")==42,"integer override")
+assert(p.env_toggle_cached("NY_CACHE_PROBE_BOOL") && !p.env_present_cached("NY_CACHE_PROBE_EMPTY"),"unrelated overrides preserve snapshot")
+p.set_str("NY_CACHE_PROBE_BOOL","  ")
+assert(!p.env_present_cached("NY_CACHE_PROBE_BOOL") && p.env_toggle_cached("NY_CACHE_PROBE_BOOL",true),"explicit blank override")
+p.reset_env_cache()
+assert(!p.env_truthy_cached("NY_CACHE_PROBE_BOOL") && p.env_trim_cached("NY_CACHE_PROBE_BOOL")=="0" &&
+   p.env_int_cached("NY_CACHE_PROBE_NUM")==99 && p.env_truthy_cached("NY_CACHE_PROBE_EMPTY"),"reset clears override and process snapshot")
+
+;; Trace-derived defaults, explicit source and override precedence.
+put("NY_UI_PROFILE_TRACE","")
+put("NY_VK_PROFILE_EVERY","")
+put("NY_VK_STAGE_TRACE","")
+put("NY_TRACE_DEEP","0")
+put("NY_TRACE_SPAM","0")
+put("NY_TRACE_PERF","0")
+p.reset_env_cache()
+assert(!p.env_present_cached("NY_UI_PROFILE_TRACE"),"trace off")
+p.set_str("NY_TRACE","deep")
+assert(p.env_truthy_cached("NY_TRACE") && p.env_truthy_cached("NY_UI_PROFILE_TRACE") &&
+   p.env_int_cached("NY_VK_PROFILE_EVERY")==120,"named trace mode refresh")
+p.set_bool("NY_UI_PROFILE_TRACE",false)
+assert(!p.env_truthy_cached("NY_UI_PROFILE_TRACE") && p.env_present_cached("NY_UI_PROFILE_TRACE"),"explicit override beats trace default")
+p.set_str("NY_TRACE","spam")
+assert(p.env_truthy_cached("NY_VK_STAGE_TRACE") && !p.env_truthy_cached("NY_UI_PROFILE_TRACE"),"trace changes keep other overrides")
+p.set_str("NY_TRACE","perf")
+assert(p.env_int_cached("NY_VK_PROFILE_EVERY")==1000000 && !p.env_truthy_cached("NY_VK_STAGE_TRACE"),"trace-derived int and flag refresh")
+p.set_bool("NY_TRACE",false)
+assert(!p.env_present_cached("NY_VK_PROFILE_EVERY") && !p.env_truthy_cached("NY_VK_STAGE_TRACE"),"disable trace invalidates derived defaults")
+p.reset_env_cache()
+assert(!p.env_present_cached("NY_UI_PROFILE_TRACE"),"reset clears trace overrides")
+put("NY_TRACE","deep")
+put("NY_UI_PROFILE_TRACE","0")
+put("NY_UI_PROFILE","")
+p.reset_env_cache()
+assert(p.env_truthy_cached("NY_TRACE") && p.env_truthy_cached("NY_UI_PROFILE") &&
+   !p.env_truthy_cached("NY_UI_PROFILE_TRACE"),"process trace mode and explicit process precedence")
+put("NY_TRACE","0")
+p.reset_env_cache()
+
+;; Local scalar policy caches and forced settings must follow generation.
+put("NY_UI_HEADLESS","0")
+put("NY_UI_HEADLESS_GUI","0")
+put("NY_UI_BACKEND","none")
+put("NY_UI_BENCH","1")
+put("NY_UI_HEADLESS_SIM","0")
+put("NY_UI_REAL_HEADLESS_SIM","0")
+put("NY_UI_FRAME_PRINT_EVERY","11")
+put("NY_UI_GUI_DUMP_SUITE_EXIT","0")
+put("NY_UI_WORLD_GRID","")
+put("NY_UI_PROFILE_DUMP","")
+put("NY_UI_BENCH_PROFILE","")
+p.reset_env_cache()
+assert(!p.headless_enabled() && !p.headless_gui_enabled() && p.frame_print_every()==11 && !p.suite_exit_enabled(),"initial scalar modes")
+assert(!p.world_grid_enabled(false,false,false) && p.world_grid_enabled(true,false,false),"grid default is live")
+assert(!p.profile_dump_enabled(false) && p.profile_dump_enabled(true),"profile caller default")
+assert(!p.bench_enabled(false) && p.bench_enabled(true),"benchmark caller default")
+p.force_headless(true,true,false)
+assert(p.headless_enabled() && p.nosurface_enabled(),"force headless updates cached mode")
+assert(!p.fast_nosurface_bench_enabled(0,0,false) && p.fast_nosurface_bench_enabled(10,0,false) &&
+   !p.fast_nosurface_bench_enabled(10,1,false) && !p.fast_nosurface_bench_enabled(10,0,true),"bench gate uses live caller state")
+p.force_frame_print_every(7)
+p.profile_dump_force(false)
+p.bench_force(false)
+p.set_bool("NY_UI_GUI_DUMP_SUITE_EXIT",true)
+p.set_bool("NY_UI_WORLD_GRID",false)
+assert(p.frame_print_every()==7 && !p.profile_dump_enabled(true) && !p.bench_enabled(true) &&
+   p.suite_exit_enabled() && !p.world_grid_enabled(true,true,true),"forced policies survive unrelated overrides")
+p.reset_env_cache()
+assert(!p.headless_enabled() && p.frame_print_every()==11 && !p.suite_exit_enabled() &&
+   p.world_grid_enabled(true,false,false) && p.profile_dump_enabled(true) && p.bench_enabled(true),"reset clears scalar overrides")
+print("VIEWER-ENV-CACHE-OK")
+NY
+}

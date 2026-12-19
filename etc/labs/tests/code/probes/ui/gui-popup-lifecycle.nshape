@@ -1,0 +1,204 @@
+shape gui_popup_lifecycle {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "GUI-POPUP-LIFECYCLE-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.window.consts
+
+def W=520.0
+def H=320.0
+mut mx,my=0.0,0.0
+mut show_context=true
+mut ctx_hits=0
+mut plain_hits=0
+mut about_hits=0
+
+fn frame() {
+   gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":mx,"y":my})
+   gui.prepare_input(0,W,H)
+   gfx.begin_frame_clear([0.0,0.0,0.0,1.0])
+   gfx.set_ortho_2d(0.0,W,H,0.0)
+   gui.begin_frame(0,0,W,H)
+   assert(gui.begin_window("owner","",280.0,0.0,240.0,H,{"titlebar":false,"pinned":true,"scrollable":false,"movable":false,"resizable":false}),"owner")
+   if gui.begin_menu_bar() {
+      if gui.begin_menu("file","File") {
+         if gui.begin_menu("sub","Submenu") {
+            gui.menu_item("child","Nested command")
+            gui.end_menu()
+         }
+         if gui.menu_item("about_action","About") { gui.open_popup("about",30.0,30.0) }
+         gui.end_menu()
+      }
+      if gui.begin_menu("edit","Edit") {
+         gui.menu_item("edit_action","Edit command")
+         gui.end_menu()
+      }
+      gui.end_menu_bar()
+   }
+   if gui.button("open","Open popup",gui.remaining_w()) { gui.open_popup("plain",20.0,40.0) }
+   if gui.begin_popup("plain",180.0) {
+      if gui.button("close","Close") { plain_hits+=1 gui.close_popup() }
+      gui.end_popup()
+   }
+   if gui.begin_popup("about",200.0) {
+      if gui.button("ok","OK") { about_hits+=1 gui.close_popup() }
+      gui.end_popup()
+   }
+   gui.spacer_px(158.0)
+   gui.button("target","Context target",gui.remaining_w())
+   if show_context && gui.begin_context_menu("ctx") {
+      if gui.menu_item("long","A deliberately long context command near the right edge") { ctx_hits+=1 }
+      gui.menu_item("two","Second")
+      gui.menu_item("three","Third")
+      gui.menu_item("four","Fourth")
+      gui.menu_item("five","Fifth")
+      gui.end_menu()
+   }
+   gui.end_window()
+   gui.end_frame()
+   gfx.end_frame()
+}
+
+fn node(str id) any {
+   def tree=gui.accessibility_tree()
+   for win in tree.get("children",[]) {
+      for item in win.get("children",[]) {
+         if item.get("id","")==id { return item }
+      }
+   }
+   for item in tree.get("orphans",[]) {
+      if item.get("id","")==id { return item }
+   }
+   nil
+}
+fn at(str id,f64 fx=0.5,f64 fy=0.5) {
+   def r=node(id).get("bounds",[])
+   assert(r.len==4,"bounds "+id)
+   mx=float(r[0])+float(r[2])*fx
+   my=float(r[1])+float(r[3])*fy
+}
+fn down(int b=0) { gui.feed_event(EVENT_MOUSE_BUTTON_PRESSED,{"button":b,"x":mx,"y":my}) }
+fn up(int b=0) { gui.feed_event(EVENT_MOUSE_BUTTON_RELEASED,{"button":b,"x":mx,"y":my}) }
+fn click(str id) { at(id) frame() down() frame() up() frame() }
+fn key(int k,int mods=0) { assert(gui.feed_event(EVENT_KEY_PRESSED,{"key":k,"mods":mods}),"consume key "+to_str(k)) frame() }
+fn activate(str id) { assert(gui.accessibility_action(id,"activate"),"activate "+id) frame() }
+fn bounds(str id) list {
+   def r=gui.window_rect(id)
+   assert(float(r[0])>=0.0 && float(r[1])>=0.0 && float(r[2])>0.0 && float(r[3])>0.0 &&
+      float(r[0])+float(r[2])<=W+0.5 && float(r[1])+float(r[3])<=H+0.5,"visible popup bounds "+id)
+   r
+}
+fn closed(str id) {
+   def r=gui.window_rect(id)
+   assert(float(r[2])==0.0 && float(r[3])==0.0,"closed popup clears hit bounds "+id)
+}
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(int(W),int(H),"Popup lifecycle"),"CPU mock")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(1.0)
+mx=10.0 my=300.0
+frame() frame()
+
+;; The original left press, not the last motion, selects a menu header.
+at("owner::file#menu") frame() down()
+at("owner::edit#menu") frame()
+assert(node("owner::file#menu").get("expanded",false) &&
+   !node("owner::edit#menu").get("expanded",false),"coalesced motion does not steal menu press")
+mx=10.0 my=300.0 up() frame()
+key(KEY_ESCAPE)
+assert(!gui.any_popup_open() && gui.focused_id()=="owner::file#menu","Escape restores header focus")
+closed("~owner~file#menu")
+
+;; A right-side submenu opens to its left if that is where the screen has
+;; room, and keyboard Left closes just that submenu.
+activate("owner::file#menu")
+frame()
+def parent=bounds("~owner~file#menu")
+activate("~owner~file#menu::sub#menu")
+frame()
+def child_id="~~owner~file#menu~sub#menu"
+def child=bounds(child_id)
+assert(float(child[0])+float(child[2])<=float(parent[0])+2.0,"submenu flips left beside parent")
+key(KEY_DOWN)
+key(KEY_LEFT)
+assert(gui.any_popup_open() && gui.focused_id()=="~owner~file#menu::sub#menu","Left restores parent submenu row")
+closed(child_id)
+activate("~owner~file#menu::about_action")
+frame()
+assert(gui.any_popup_open() && node("~owner~about::ok"),"menu action opens popup in surviving owner scope")
+closed("~owner~file#menu")
+activate("~owner~about::ok")
+assert(about_hits==1 && !gui.any_popup_open(),"replacement popup dispatches")
+closed("~owner~about")
+
+;; A generic left-click opener can toggle its existing popup closed even
+;; though the outside dismissal occurs on the press and button activation
+;; normally happens on release.
+click("owner::open") frame()
+def plain=bounds("~owner~plain")
+assert(gui.hit_test(float(plain[0])+5.0,float(plain[1])+5.0),"popup owns its screen rectangle")
+click("owner::open")
+assert(!gui.any_popup_open(),"same generic opener closes without reopening")
+closed("~owner~plain")
+assert(!gui.hit_test(float(plain[0])+5.0,float(plain[1])+5.0),"closed popup does not own screen rectangle")
+
+click("owner::open") frame()
+activate("~owner~plain::close")
+assert(plain_hits==1 && !gui.any_popup_open() && !node("~owner~plain::close"),"close inside popup clears semantic controls and focus")
+closed("~owner~plain")
+
+;; Secondary press followed by motion still opens from the original point.
+at("owner::target",0.9,0.8) frame()
+def press_x,press_y=mx,my
+down(1)
+mx=10.0 my=300.0
+frame() up(1) frame() frame()
+def ctx_id="~owner~ctx#ctx"
+def ctx=bounds(ctx_id)
+assert(gui.any_popup_open() && float(ctx[0])<press_x && float(ctx[1])<press_y,"context menu flips at lower right from original press")
+def command=ctx_id+"::long"
+assert(node(command),"context command visible")
+
+;; Press inside then move outside before the draw: the menu remains open
+;; and owns the press. Release outside does not choose the command.
+at(command) frame() down()
+mx=10.0 my=300.0 frame()
+assert(gui.any_popup_open() && gui.active_id()==command,"press inside keeps popup despite coalesced outside motion")
+up() frame()
+assert(gui.any_popup_open() && ctx_hits==0,"release outside cancels command")
+;; The inverse case must close even if a motion ends inside the menu.
+mx=10.0 my=300.0 frame() down()
+at(command) frame()
+assert(!gui.any_popup_open(),"outside press closes despite motion into popup")
+up() frame()
+closed(ctx_id)
+
+assert(gui.request_focus("owner::target"),"focus context target")
+frame()
+key(KEY_MENU)
+frame()
+assert(gui.any_popup_open() && node(command),"Menu key opens focused target context menu")
+key(KEY_ESCAPE)
+assert(!gui.any_popup_open() && gui.focused_id()=="owner::target","Escape restores context target")
+key(KEY_F10,MOD_SHIFT)
+frame()
+assert(gui.any_popup_open() && node(command),"Shift-F10 also opens context")
+show_context=false
+frame()
+assert(!gui.any_popup_open(),"unsubmitted context popup is dismissed")
+closed(ctx_id)
+
+gfx.shutdown()
+print("GUI-POPUP-LIFECYCLE-OK")
+NY
+}

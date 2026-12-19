@@ -8,7 +8,7 @@ shape win32-ole-uri {
   source ny <<'NY'
 use core
 use core.mem (memcmp, cstr)
-use core.os.ui.window.platform.win32.ole_file_drag as ole
+use core.os.render.window.platform.win32.drag as ole
 
 #windows {
    #link "shell32"
@@ -29,15 +29,20 @@ check("file:///C:/Program%20Files/a.txt", "C:\\Program Files\\a.txt")
 check("file://server/share/b.txt", "\\\\server\\share\\b.txt")
 check("FILE://LOCALHOST/C:/ok", "C:\\ok")
 check("C:/plain", "C:\\plain")
+check("C:/100% literal.txt", "C:\\100% literal.txt")
+check("file:///C:/100%25.txt", "C:\\100%.txt")
 check("file:///C:/%C3%A9.txt", "C:\\é.txt")
 assert(!ole.uri_path("https://example.com/file"), "reject non-file scheme")
 assert(!ole.uri_path("file:///C:/bad%2.txt"), "reject malformed percent escape")
 assert(!ole.uri_path("file:///C:/bad%00.txt"), "reject encoded NUL")
 assert(!ole.uri_path("file://server"), "reject server without path")
+assert(!ole.uri_path("relative.txt"), "reject relative path")
+assert(!ole.uri_path("file:///C:/file.txt#fragment"), "reject URI fragment")
+assert(!ole.uri_path("file://server/"), "reject UNC without share")
 #windows {
-   def input = cstr("#comment\r\nfile:///C:/Program%20Files/a.txt\r\nfile://server/share/b.txt\n")
-   def raw = zalloc(input.len)
-   __memcpy(raw, input, input.len)
+   def str input = "#comment\r\nfile:///C:/Program%20Files/a.txt\r\nfile://server/share/b.txt\n"
+   def raw = zalloc(input.len+1)
+   __memcpy(raw, cstr(input), input.len)
    def drop = ole.make_hdrop(raw)
    free(raw)
    assert(drop != 0, "create CF_HDROP")

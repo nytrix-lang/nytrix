@@ -9,9 +9,9 @@ shape ui_wayland_repeat_focus {
   expect_message "UI-WAYLAND-REPEAT-FOCUS-OK"
   source ny <<'NY'
 use core
-use core.os.ui.window.platform.linux.wayland as wl
-use core.os.ui.window.event as event
-use core.os.ui.window.consts as keys
+use core.os.render.window.platform.linux.wayland as wl
+use core.os.render.window.event as event
+use core.os.render.window.consts as keys
 
 ;; Large enough for the whole listener state (_WG_SIZE in the backend); the
 ;; repeat path also reads the held key's text at offset 560.

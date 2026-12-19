@@ -7,8 +7,8 @@ shape renderer_color_carriers {
   flags_matrix "--native --run; --native-only; --native-backend=llvm --jit --jit-engine=mcjit"
   source ny <<'NY'
 use core
-use core.os.ui.render as gfx
-use core.os.ui.render.shared as colors
+use core.os.render as gfx
+use core.os.render.viewer.shared as colors
 fn check(any color) bool {
    assert(colors.color_component(color, 0) == 0.2, "red carrier")
    assert(colors.color_component(color, 1) == 0.4, "green carrier")

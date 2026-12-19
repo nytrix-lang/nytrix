@@ -226,7 +226,7 @@ or behavior. `get` prints the best matching documented item. Run `ny doc
 | Strings, collections, assertions, and common values | `core` and its focused modules |
 | Files, processes, time, threads, and host services | `core.os` |
 | Numeric algorithms, parsers, data formats, and cryptography | `core.math` |
-| Windowing, input, and rendering | `core.os.ui` |
+| Windowing, input, and rendering | `core.os.render.viewer.ui` |
 | HTTP, sockets, and related transports | `core.os.net` |
 
 These are starting namespaces, not guarantees that every API works on every

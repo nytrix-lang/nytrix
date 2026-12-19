@@ -8,7 +8,7 @@ shape vg-golden {
   timeout 420
   expect_stdout "VG-GOLDEN-OK"
   source ny <<'NY'
-;; Golden image for core.os.ui.render.vg: a card of fills, holes, gradients,
+;; Golden image for core.os.render.viewer.geometry.vg: a card of fills, holes, gradients,
 ;; strokes with every join and cap, hairlines, beziers, transforms, scissor,
 ;; and arcs is rendered, snapshotted, reduced to a 16x12 grid of mean colors,
 ;; and compared with a stored reference.
@@ -16,9 +16,9 @@ use core
 use core.common as common
 use core.math (PI, sin, cos, abs)
 use core.os (temp_dir, ticks)
-use core.os.ui.window.consts
-use core.os.ui.render as gfx
-use core.os.ui.render.vg as vg
+use core.os.render.window.consts
+use core.os.render as gfx
+use core.os.render.viewer.geometry.vg as vg
 use core.math.parse.img as img
 
 ;; NY_VG_GOLDEN_BACKEND=vk|gl runs the same card on a real backend (needs a

@@ -14,8 +14,8 @@ use core.os.atomic as atom
 use core.os.sound.wav as wav
 use core.os.sound.source as source
 use core.os.subprocess (run_capture)
-use core.os.ui.render.viewer.files.audio as audio
-use core.os.ui.render.viewer.files.preview as preview
+use core.os.render.viewer.files.preview.audio as audio
+use core.os.render.viewer.files.preview as preview
 use core.str as str
 fn exercise() {
    def dir = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))

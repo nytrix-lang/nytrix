@@ -107,7 +107,7 @@ shape font-text-codepoints {
   expect_stdout "FONT-TEXT-CODEPOINTS-OK"
   source ny <<'SOURCE'
 use core
-use core.os.ui.render as gfx
+use core.os.render as gfx
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK), "mock renderer is available")
 def font = gfx.font_load("etc/assets/fonts/maplemono.ttf", 16)
 assert(font > 0, "bundled font loads")

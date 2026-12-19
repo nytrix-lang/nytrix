@@ -1,0 +1,153 @@
+shape daw_generate {
+  ci windows-skip
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "DAW-GENERATE-OK"
+  source ny <<'NY'
+use core
+use core.os.sound.daw.timeline as tl
+use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.daw.generate as gen
+use core.os.sound.daw.engine as engine
+
+fn restored(dict s,str snapshot) bool {
+   ;; Both documents are decoded from the same saved history format.
+   ;; Dictionary key order in the pre-decode string is not significant.
+   def dict expected=tl.decode(snapshot)
+   s["last"]==snapshot && expected.len>0 && tl.encode(expected)==tl.encode(s["doc"])
+}
+
+fn inside(list events,int steps) list {
+   mut list rows=[]
+   for row in events { if int(row[0])<steps { rows=rows.append(row) } }
+   rows
+}
+
+fn valid_phrase(list events,int root,int scale,int role,int steps) {
+   assert(events.len>0 && tl.valid_notes(events),"valid nonempty polyphonic phrase")
+   def list intervals=gen.scale_intervals(scale)
+   mut int previous=-1
+   for row in events {
+      def int at=int(row[0]),pitch=int(row[1]),length=int(row[2]),velocity=int(row[3])
+      assert(at>=previous && at+length<=steps && velocity>=1 && velocity<=127,"ordered, bounded notes")
+      previous=at
+      if role==0 { assert(pitch==36 || pitch==38 || pitch==42 || pitch==46,"kit notes") }
+      else {
+         def int semitone=((pitch-root)%12+12)%12
+         mut bool member=false
+         for offset in intervals { if int(offset)==semitone { member=true } }
+         assert(member,"pitch belongs to selected scale")
+      }
+   }
+}
+
+for root in [0,5,11] {
+   for scale in range(5) {
+      for style in range(4) {
+         for role in range(5) {
+            for steps in [1,12,16,32] {
+               def list rows=gen.notes(137,int(root),scale,style,role,3,int(steps))
+               valid_phrase(rows,int(root),scale,role,int(steps))
+            }
+         }
+      }
+   }
+}
+def list phrase=gen.notes(421,9,1,1,2,4,32)
+def list repeat=gen.notes(421,9,1,1,2,4,32)
+assert(to_str(phrase)==to_str(repeat),"repeatable seed")
+assert(to_str(phrase)!=to_str(gen.notes(422,9,1,1,2,4,32)),"different seed varies phrase")
+assert(phrase[0][0]==phrase[1][0] && phrase[0][1]!=phrase[1][1],"true polyphony")
+assert(gen.notes(421,9,1,1,3,4,32).len>gen.notes(421,9,1,1,3,1,32).len,"arpeggio density affects rhythm")
+assert(to_str(gen.notes(421,9,1,0,1,2,32))!=to_str(gen.notes(421,9,1,2,1,2,32)),"style affects rhythm")
+def int original=int(repeat[0][1])
+phrase[0][1]=1
+assert(int(repeat[0][1])==original && int(gen.notes(421,9,1,1,2,4,32)[0][1])==original,"independent generated data")
+assert(tl.valid_notes(gen.notes(-99999999,-20,99,99,99,99,99)),"bounded parameters")
+
+def dict s=session.create()
+def int lane=2,clip=0
+assert(session.select_clip(s,lane,-1) && session.step_count(s)==16,"arrangement follows bar length")
+assert(session.set_step(s,lane,clip,0,60) && session.set_step(s,lane,clip,31,72),"legacy notes before and after preview")
+assert(session.set_notes(s,lane,clip,[[2,64,3,90],[24,67,3,91]]),"existing explicit notes")
+def dict track=s["doc"]["tracks"][lane]
+track["commands"][0]=tl.command(3,2)
+session.edit(s)
+session.flush(s)
+def str before=tl.encode(s["doc"])
+def int undo_before=s["undo"].len
+def list old_bank=tl.clip_block(s["doc"]["tracks"][lane],1)
+def list old_other=tl.clip_block(s["doc"]["tracks"][0],clip)
+def list preview=gen.notes(11,0,0,0,2,2,16)
+assert(tl.encode(s["doc"])==before && s["undo"].len==undo_before && !s["dirty"],"preview does not edit")
+assert(!gen.apply(s,lane,clip,[[15,60,2,80]],16),"reject note beyond preview span")
+assert(tl.encode(s["doc"])==before && s["undo"].len==undo_before,"invalid apply is a no-op")
+assert(gen.apply(s,lane,clip,preview,16),"apply selected clip")
+def list block=tl.clip_block(s["doc"]["tracks"][lane],clip)
+assert(block[0][0]==0 && block[0][31]==72 && block[1][0]==tl.command(3,2),"legacy span and commands preserved")
+assert(to_str(inside(block[2],16))==to_str(preview) && to_str(block[2][block[2].len-1])==to_str([24,67,3,91]),"generated polyphony and later event retained")
+assert(to_str(tl.clip_block(s["doc"]["tracks"][lane],1))==to_str(old_bank) && to_str(tl.clip_block(s["doc"]["tracks"][0],clip))==to_str(old_other),"other targets untouched")
+assert(tl.valid(s["doc"]) && s["undo"].len==undo_before+1 && !s["dirty"],"one valid undo entry")
+def str after=tl.encode(s["doc"])
+assert(gen.apply(s,lane,clip,preview,16) && s["undo"].len==undo_before+1,"identical apply has no history entry")
+assert(session.history(s,false) && restored(s,before),"undo restores replaced clip")
+assert(session.history(s,true) && restored(s,after),"redo restores generated clip")
+
+;; Every lane has a later onset and command to protect while applying a scene.
+for i in range(tl.TRACKS) {
+   assert(session.set_step(s,i,1,0,60) && session.set_step(s,i,1,31,65),"scene legacy")
+   assert(session.set_notes(s,i,1,[[24,60+i,4,90]]),"scene later event")
+   def dict t=s["doc"]["tracks"][i]
+   t["commands"][tl.STEPS]=tl.command(1,81)
+}
+session.edit(s)
+session.flush(s)
+def str scene_before=tl.encode(s["doc"])
+def int scene_undo=s["undo"].len
+def list batches=gen.scene_notes(s["doc"],1234,9,1,1,3,16)
+assert(batches.len==tl.TRACKS && to_str(batches)==to_str(gen.scene_notes(s["doc"],1234,9,1,1,3,16)),"deterministic six-track preview")
+assert(tl.encode(s["doc"])==scene_before && s["undo"].len==scene_undo,"scene preview is a no-op")
+def list bad=slice(batches,0,batches.len)
+bad[5]=[[16,60,1,80]]
+assert(!gen.apply_scene(s,1,bad,16) && tl.encode(s["doc"])==scene_before && s["undo"].len==scene_undo,"invalid final lane cannot partially commit")
+assert(gen.apply_scene(s,1,batches,16),"atomic scene apply")
+for i in range(tl.TRACKS) {
+   def list b=tl.clip_block(s["doc"]["tracks"][i],1)
+   assert(b[0][0]==0 && b[0][31]==65 && b[1][0]==tl.command(1,81),"scene protects commands and later steps")
+   assert(to_str(inside(b[2],16))==to_str(batches[i]),"scene lane matches preview")
+   assert(to_str(b[2][b[2].len-1])==to_str([24,60+i,4,90]),"scene later event retained")
+}
+def str scene_after=tl.encode(s["doc"])
+assert(scene_after!="" && s["undo"].len==scene_undo+1,"all tracks are one undo entry")
+assert(session.history(s,false) && restored(s,scene_before),"one undo restores entire scene")
+assert(session.history(s,true) && restored(s,scene_after),"one redo restores entire scene")
+assert(gen.apply_scene(s,1,batches,16) && s["undo"].len==scene_undo+1,"identical scene apply stays clean")
+assert(!s["playing"] && !s.get("engine",0),"apply never starts transport")
+;; Render generated notes through the actual native audio engine, not a
+;; synthetic UI mock. Every original instrument receives its own events.
+def fresh=session.create()
+def list generated=gen.scene_notes(fresh["doc"],1234,9,1,1,3,16)
+assert(gen.apply_scene(fresh,0,generated,16),"generate song from blank project")
+def ptr e=engine.create()
+def ptr pcm=malloc(512*4)
+assert(e && pcm && engine.submit(e,fresh["doc"])>0 && engine.command(e,engine.PLAY),"compile generated scene")
+mut list peaks=[0,0,0,0,0,0]
+for frame in range(96) {
+   assert(engine.process(e,pcm,512),"render generated scene")
+   for lane in range(tl.TRACKS) {
+      def int peak=engine.track_peak(e,lane)
+      if peak>int(peaks[lane]) { peaks[lane]=peak }
+   }
+}
+for level in peaks { assert(int(level)>0,"each generated role sounds") }
+engine.release(e)
+free(pcm)
+session.close(fresh)
+session.close(s)
+print("DAW-GENERATE-OK")
+NY
+}

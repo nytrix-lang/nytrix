@@ -1,0 +1,217 @@
+shape engine-root-gizmo {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "sys", "render"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0"
+  expect_stdout "ROOT-GIZMO-OK"
+  source ny <<'NY'
+use core
+use core.math
+use core.os.render as gfx
+use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.scene as scene_engine
+use core.os.render.viewer.scene.identity as scenes
+use core.os.render.viewer.engine.state
+use core.os.render.viewer.engine.workspace as workspace
+use core.os.render.viewer.engine.ui.gizmo as gizmo
+use core.os.render.viewer.toolkit.gizmo as world
+
+fn near(f64 a,f64 b) bool { abs(a-b)<0.001 }
+fn expect_vec(list a,list b,str msg) {
+   assert(a.len==b.len,msg+" length")
+   for i in range(a.len) { assert(near(float(a[i]),float(b[i])),msg+" component "+to_str(i)) }
+}
+fn sub(list a,list b) list {
+   [float(a[0])-float(b[0]),float(a[1])-float(b[1]),float(a[2])-float(b[2])]
+}
+fn dot3(list a,list b) f64 {
+   float(a[0])*float(b[0])+float(a[1])*float(b[1])+float(a[2])*float(b[2])
+}
+fn cross3(list a,list b) list {
+   def ax=float(a[0]),ay=float(a[1]),az=float(a[2])
+   def bx=float(b[0]),by=float(b[1]),bz=float(b[2])
+   [ay*bz-az*by,az*bx-ax*bz,ax*by-ay*bx]
+}
+fn root_model(dict scene,list base) list {
+   scene_engine.scene_active_model_matrix_into(scene,base,mat.mat4_identity(),
+      mat.mat4_identity(),mat.mat4_identity(),mat.mat4_identity(),
+      mat.mat4_identity(),mat.mat4_identity(),mat.mat4_identity())
+}
+fn camera(list p,f64 distance=1.0) list {
+   def x=float(p[0]),y=float(p[1]),z=float(p[2])
+   mat.mat4_mul(mat.mat4_perspective(1.0,1280.0/720.0,0.1,1000.0),
+      mat.mat4_look_at_xyz(x+4.0*distance,y+3.0*distance,z+5.0*distance,x,y,z,0.0,1.0,0.0))
+}
+fn project(list vp,list p) list { world.project_point(vp,1280.0,720.0,p[0],p[1],p[2]) }
+
+;; The display part's authored min/max already include its node model.
+;; Fit and nonuniform edit are applied once, around an explicit root pivot.
+mut dict scene={
+   "min":[10.0,0.0,0.0],"max":[14.0,2.0,2.0],
+   "fit_applied":true,"fit_scale":2.0,"fit_tx":-20.0,"fit_ty":1.0,"fit_tz":-3.0,
+   "fit_world_min":[0.0,1.0,-3.0],"fit_world_max":[8.0,5.0,1.0],
+   "edit_pivot_x":1.0,"edit_pivot_y":2.0,"edit_pivot_z":-1.0,
+   "edit_tx":3.0,"edit_ty":-1.0,"edit_tz":2.0,"edit_rz":PI/2.0,
+   "edit_sx":1.5,"edit_sy":0.5,"edit_sz":2.0,
+   "parts":[{"visible":true,"min":[10.0,0.0,0.0],"max":[14.0,2.0,2.0],
+      "model":mat.mat4_translate(10.0,0.0,0.0)},
+      {"visible":false,"min":[-100.0,-100.0,-100.0],"max":[100.0,100.0,100.0]}]}
+def fit=mat.mat4_mul(mat.mat4_translate(-20.0,1.0,-3.0),mat.mat4_scale(2.0,2.0,2.0))
+M_SP=fit
+M_ID=mat.mat4_identity()
+scenes.bind(scene)
+workspace._scene_selection_bounds_cache_clear()
+def expected=[2.5,-0.5,-3.0,4.5,11.5,5.0]
+expect_vec(workspace._scene_selection_bounds(),expected,"actual unbaked root bounds")
+expect_vec(workspace._scene_selection_bounds(),expected,"cached root bounds")
+def pivot=gizmo.root_gizmo_pivot(scene)
+expect_vec(pivot,[4.0,1.0,1.0],"root pivot plus edit translation")
+def rendered=mat.mat4_mul_vec4(root_model(scene,fit),[10.5,0.5,1.0,1.0])
+expect_vec([rendered[0],rendered[1],rendered[2]],pivot,"rendered root pivot remains fixed under rotation/scale")
+expect_vec(gizmo._scene_world_gizmo_drag_bounds(),[4.0,1.0,1.0,4.0,1.0,1.0],"ray plane uses pivot, not AABB center")
+
+;; GPU baked fit stores a different model but produces identical world bounds.
+scene["parts_model_baked"]=true
+M_SP=mat.mat4_identity()
+workspace._scene_selection_bounds_cache_clear()
+expect_vec(workspace._scene_selection_bounds(),expected,"baked authored root bounds match unbaked")
+scene["parts_model_baked"]=false
+M_SP=fit
+workspace._scene_selection_bounds_cache_clear()
+def fitted_pivot=gizmo.root_gizmo_pivot({"fit_world_min":[0.0,1.0,-3.0],"fit_world_max":[8.0,5.0,1.0],"edit_tx":3.0})
+expect_vec(fitted_pivot,[7.0,3.0,-1.0],"default fitted-center pivot matches renderer")
+
+def vp=camera(pivot)
+def move=gizmo.root_gizmo_geometry(scene,0,vp,1280.0,720.0)
+def scale=gizmo.root_gizmo_geometry(scene,2,vp,1280.0,720.0)
+expect_vec(move["axes"][0],[1.0,0.0,0.0],"move is world X")
+expect_vec(scale["axes"][0],[0.0,1.0,0.0],"scale is rotated local X")
+expect_vec(scale["axes"][1],[-1.0,0.0,0.0],"scale is rotated local Y")
+assert(move["paths"].len==3 && scale["paths"].len==6,"actual move and scale handles")
+for mode in [0,2] {
+   def geo=gizmo.root_gizmo_geometry(scene,int(mode),vp,1280.0,720.0)
+   for path in geo["paths"] {
+      def p=project(vp,path[2][1])
+      def hit=gizmo.root_gizmo_pick(scene,int(mode),vp,1280.0,720.0,float(p[0]),float(p[1]))
+      assert(hit.get("hit",false) && int(hit["axis"])==int(path[0]),"each displayed endpoint picks its axis")
+   }
+}
+def center=project(vp,pivot)
+for mode in [0,1,2] {
+   def hit=gizmo.root_gizmo_pick(scene,int(mode),vp,1280.0,720.0,float(center[0]),float(center[1]))
+   assert(hit.get("hit",false) && int(hit["axis"])==0,"center free handle has priority")
+}
+assert(!gizmo.root_gizmo_pick(scene,0,vp,1280.0,720.0,4.0,4.0).get("hit",true),"far corner misses")
+def distant=gizmo.root_gizmo_geometry(scene,0,camera(pivot,2.0),1280.0,720.0)
+assert(near(float(distant["axis_length"])/float(move["axis_length"]),2.0),"handle length follows camera distance")
+def huge=gizmo.root_gizmo_geometry({"edit_pivot_x":4.0,"edit_pivot_y":1.0,"edit_pivot_z":1.0,
+   "min":[-1e6,-1e6,-1e6],"max":[1e6,1e6,1e6]},0,vp,1280.0,720.0)
+assert(near(float(huge["axis_length"]),float(move["axis_length"])),"screen length independent of scene span")
+
+;; Euler rotation rings lie perpendicular to the actual derivative axes
+;; of Rz*Ry*Rx, with positive tangents matching increasing edit angles.
+scene["edit_rx"]=0.3
+scene["edit_ry"]=0.4
+def rings=gizmo.root_gizmo_geometry(scene,1,vp,1280.0,720.0)
+def len=float(rings["axis_length"])
+def axes=rings["axes"]
+expect_vec(axes[2],[0.0,0.0,1.0],"Euler Z stays world Z")
+for path in rings["paths"] {
+   def axis=axes[int(path[0])-1]
+   def points=path[2]
+   def a=sub(points[0],pivot),b=sub(points[1],pivot)
+   assert(dot3(cross3(a,b),axis)>0.0,"positive ring winding matches Euler update")
+   for p in points {
+      def d=sub(p,pivot)
+      assert(abs(dot3(d,axis))<0.001 && near(sqrt(dot3(d,d)),len),"rotation circle has correct pivot, plane and radius")
+   }
+   mut bool ring_pickable=false
+   for i in range(1,points.len) {
+      def pa=project(vp,points[i-1]),pb=project(vp,points[i])
+      def dx=float(pb[0])-float(pa[0]),dy=float(pb[1])-float(pa[1])
+      def hit=gizmo.root_gizmo_pick(scene,1,vp,1280.0,720.0,
+         (float(pa[0])+float(pb[0]))*0.5,(float(pa[1])+float(pb[1]))*0.5)
+      if hit.get("hit",false) && int(hit["axis"])==int(path[0]) {
+         def direction=float(hit["screen_axis_x"])*dx+float(hit["screen_axis_y"])*dy
+         if direction>0.0 { ring_pickable=true break }
+      }
+   }
+   assert(ring_pickable,"each Euler ring has a pickable positive tangent")
+   ;; A small increase in the corresponding edit parameter must move a
+   ;; non-pivot point in the direction axis cross (point-pivot).
+   def key=["edit_rx","edit_ry","edit_rz"][int(path[0])-1]
+   def value=float(scene.get(key,0.0))
+   def sample=[12.0,1.0,1.5,1.0]
+   def q=mat.mat4_mul_vec4(root_model(scene,fit),sample)
+   scene[key]=value+0.0001
+   def q1=mat.mat4_mul_vec4(root_model(scene,fit),sample)
+   scene[key]=value
+   def radial=sub(q,pivot),tangent=cross3(axis,radial)
+   assert(dot3(sub(q1,q),tangent)>0.0,"renderer angle derivative has same sign")
+}
+
+;; Freeze pivot at mouse-down and translate along world X using ray-plane
+;; coordinates from the same world positions as the rendered handle.
+show_scene=true
+_gui_show_editor=true
+_gui_visible=true
+_gui_probe_mode=0
+_scene_selected=true
+_scene_selection_rect=true
+_viewport_helpers=true
+_viewport_transform=true
+_viewport_bounds=false
+_gizmo_mode=0
+_win_w=1280.0
+_win_h=720.0
+_cam_px=8.0
+_cam_py=4.0
+_cam_pz=6.0
+M_VP=vp
+def frozen=gizmo._scene_world_gizmo_drag_bounds()
+def tip=move["paths"][0][2][1]
+def start=project(vp,tip)
+def finish=project(vp,[float(tip[0])+0.25,tip[1],tip[2]])
+def ray0=gizmo._scene_world_gizmo_axis_drag_coord(1,start[0],start[1],frozen)
+def normal=[ray0.get("nx",0.0),ray0.get("ny",0.0),ray0.get("nz",0.0)]
+def ray1=gizmo._scene_world_gizmo_axis_drag_coord(1,finish[0],finish[1],frozen,normal)
+assert(ray0.get("ok",false) && ray1.get("ok",false),"root pivot rays valid")
+def delta=float(ray1["coord"])-float(ray0["coord"])
+assert(near(delta,0.25),"ray drag follows world X")
+mut drag=scene_engine.scene_drag_begin_state(scene,start[0],start[1],0,{"axis":1})
+drag["axis_world_delta_ok"]=true
+drag["ray_update_ok"]=true
+drag["axis_world_delta"]=delta
+drag=scene_engine.scene_drag_apply(scene,drag,finish[0],finish[1],0.0,expected)
+expect_vec(gizmo.root_gizmo_pivot(scene),[4.25,1.0,1.0],"renderer edit translation moves root handle")
+expect_vec(frozen,[4.0,1.0,1.0,4.0,1.0,1.0],"captured drag plane stays frozen")
+
+;; The CPU mock renderer must submit visible geometry for each mode.
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1280,720,"Root gizmo"),"mock framebuffer")
+for mode in [0,1,2] {
+   _gizmo_mode=int(mode)
+   assert(gfx.begin_frame_clear([0.0,0.0,0.0,1.0]),"begin mock frame")
+   assert(gfx.begin_mode_3d({"pos":[8.0,4.0,6.0],"target":pivot,"up":[0.0,1.0,0.0],"fovy":180.0/PI}),"mock 3D camera")
+   gfx.set_view_proj(vp,true)
+   assert(gizmo._draw_scene_world_gizmo(false),"draw actual root gizmo")
+   gfx.end_mode_3d()
+   gfx.end_frame()
+   def fb=gfx.read_framebuffer()
+   def ptr pixels=__ffi_untag_ptr(fb.get("data",0))
+   assert(pixels!=0,"read mock framebuffer")
+   mut int colored=0
+   for y in range(245,475) {
+      for x in range(525,755) {
+         def i=(1280*y+x)*4
+         if load8(pixels,i)+load8(pixels,i+1)+load8(pixels,i+2)>0 { colored+=1 }
+      }
+   }
+   free(pixels)
+   assert(colored>20,"visible root handle geometry for mode "+to_str(mode))
+}
+gfx.shutdown()
+print("ROOT-GIZMO-OK")
+NY
+}

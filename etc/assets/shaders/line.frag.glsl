@@ -9,9 +9,15 @@ void main(){
   float halfLen = max(vNormal.x, 0.0);
   float radius = max(vNormal.y, 0.5);
   vec2 nearest = vec2(clamp(vUV.x, -halfLen, halfLen), 0.0);
-  float d = length(vUV - nearest) - radius;
-  float fw = max(fwidth(d), 0.001);
-  float alpha = clamp(0.5 - d / fw, 0.0, 1.0);
+  vec2 delta = vUV - nearest;
+  float dist = length(delta);
+  // Analytic capsule normal in shape coordinates. The Euclidean screen
+  // footprint keeps diagonal strokes as sharp as horizontal ones; fwidth
+  // (the L1 sum of derivatives) otherwise widens diagonal AA by up to 41%.
+  vec2 normal = dist > 0.00001 ? delta / dist : vec2(0.0, 1.0);
+  vec2 grad = vec2(dot(normal, dFdx(vUV)), dot(normal, dFdy(vUV)));
+  float pixel = max(length(grad), 0.001);
+  float alpha = clamp(0.5 - (dist - radius) / pixel, 0.0, 1.0);
   if(alpha <= 0.0) discard;
   outColor = vec4(vColor.rgb, vColor.a * alpha);
 }

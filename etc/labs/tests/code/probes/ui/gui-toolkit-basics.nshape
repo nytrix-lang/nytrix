@@ -12,9 +12,9 @@ shape gui-toolkit-basics {
 ;; mock renderer: choices, sliders, combo box, text entry, tabs, headers,
 ;; selectable rows, scroll areas, keyboard focus order, and window chrome.
 use core
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
-use core.os.ui.window.consts
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.window.consts
 
 def W = 640.0
 def H = 760.0
@@ -34,6 +34,8 @@ mut area_scroll = 0.0
 mut second_clicks = 0
 mut second_focus, disclosure_focus = "", ""
 mut mx, my = 0.0, 0.0
+mut chain_test = false
+mut inner_scroll = 0.0
 
 fn note(str k) any { R[k] = gui.last_item_rect() }
 fn rect_of(str k) list { R.get(k, [0.0, 0.0, 0.0, 0.0]) }
@@ -88,6 +90,23 @@ fn ui() any {
       gui.color_edit4("sem_color", "Color", [0.2, 0.4, 0.6, 1.0])
    }
    gui.end_window()
+   if chain_test {
+      if gui.begin_window("w3", "Scroll", 430.0, 500.0, 200.0, 200.0, {"closable": false, "collapsible": false}) {
+         gui.text("scroll top")
+         R["w3_top"] = gui.last_item_rect()
+         gui.set_scroll_area_content_hint("inner", 400.0)
+         if gui.begin_scroll_area("inner", 170.0, 80.0) {
+            R["inner"] = gui.last_item_rect()
+            inner_scroll = gui.scroll_area_scroll_y()
+            mut j = 0
+            while j < 12 { gui.text("inner " + to_str(j)) j += 1 }
+         }
+         gui.end_scroll_area()
+         mut j = 0
+         while j < 18 { gui.text("after " + to_str(j)) j += 1 }
+      }
+      gui.end_window()
+   }
 }
 
 fn frame() any {
@@ -257,6 +276,22 @@ frame()
 gui.feed_touch("scroll-finger", "up", touch_start_x, my)
 frame()
 chk(area_scroll < area_before_touch - 1.0, "touch drag pans the scroll area: " + to_str(area_scroll))
+
+;; --- nested sub-div overscroll chains to the containing window
+chain_test = true
+frame() frame() frame()
+def inner_r = rect_of("inner")
+def w3_top_before = float(rect_of("w3_top").get(1, 0.0))
+mx = float(inner_r.get(0, 0.0)) + float(inner_r.get(2, 0.0)) * 0.5
+my = float(inner_r.get(1, 0.0)) + float(inner_r.get(3, 0.0)) * 0.5
+frame()
+gui.feed_event(EVENT_MOUSE_SCROLL, {"dx": 0.0, "dy": -100.0, "x": mx, "y": my})
+frame()
+chk(inner_scroll > 20.0, "sub-div scroll clamps at its lower bound: " + to_str(inner_scroll))
+frame()
+chk(float(rect_of("w3_top").get(1, 0.0)) < w3_top_before - 1.0, "remaining overscroll chains to the parent window")
+chain_test = false
+frame()
 
 ;; --- combo box
 at("cmb", 0.5, 0.75) click() frame()

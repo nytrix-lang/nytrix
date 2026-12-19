@@ -35,6 +35,14 @@ def textured = facade.gltf_to_mesh_group_indexed(model, 0, [7])
 def any tpart = textured.get("parts", []).get(0, 0)
 assert(int(tpart.get("tex_id", -1)) == 7, "material texture id survives the part build")
 assert(int(tpart.get("base_color_u32", 0)) == 0xffffffff, "opaque colour word survives the part build")
+;; A valid authored second UV set may alias the primary accessor. Both
+;; packed channels must still contain the authored coordinates.
+def attrs=model.get("gltf",{}).get("meshes",[]).get(0,{}).get("primitives",[]).get(0,{}).get("attributes",{})
+attrs["TEXCOORD_1"]=int(attrs.get("TEXCOORD_0",-1))
+def alias_group=facade.gltf_to_mesh_group_indexed(model,0,0)
+def ptr alias_v=alias_group.get("parts",[]).get(0,{}).get("vptr",0)
+assert(alias_v && load32_f32(alias_v,64+52)==1.0 && load32_f32(alias_v,128+56)==1.0,
+   "explicit TEXCOORD_1 alias populates both UV channels")
 print("GLTF-VERTEX-ATTRIBUTES-OK")
 NY
 }

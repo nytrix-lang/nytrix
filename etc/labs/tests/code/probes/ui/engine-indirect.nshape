@@ -8,8 +8,8 @@ shape engine_indirect {
   expect_stdout "INDIRECT-BOUNDS-OK"
   source ny <<'SRC'
 use core
-use core.os.ui.render.vk.indirect as stream
-use core.os.ui.render.vk as vk
+use core.os.render.backend.vk.geometry.indirect as stream
+use core.os.render.backend.vk as vk
 def p=malloc(24)
 store32(p,1234567,16)
 for pair in [[0,0],[1,1],[63,1],[64,1],[65,2],[4096,64]] {

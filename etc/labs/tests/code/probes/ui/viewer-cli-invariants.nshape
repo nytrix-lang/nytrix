@@ -1,0 +1,28 @@
+shape viewer_cli_invariants {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 120
+  expect compile_and_run
+  expect_message "VIEWER-CLI-INVARIANTS-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.engine.cli as cli
+use core.os.render.viewer.diagnostics.dump as dump
+
+assert(cli.option_takes_value("--sun-angle"), "sun-angle consumes a value")
+assert(float(cli.parse_options(["engine","--sun-angle","2.5"]).get("sun_diameter",0.0))==2.5,"sun angle value parsed")
+def plan=cli.startup_plan(["engine","--sun-angle","2.5"])
+assert(plan.get("actions",[]).len==0,"sun angle value is not a startup command")
+assert(dump._argv_verbose_level("-trace")==1 && dump._argv_verbose_level("-trace-ui")==1,"single-dash trace levels")
+assert(dump._argv_verbose_level("--not-a-verbose-flag")==0,"unknown flag level zero")
+;; Freeze a profile override; calling apply_verbose_argv without -v must not clear it.
+dump.set_bool("NY_UI_PROFILE",true)
+assert(dump.enabled(),"profile override enabled")
+dump.apply_verbose_argv()
+assert(dump.enabled(),"no-flag apply_verbose_argv preserves overrides")
+print("VIEWER-CLI-INVARIANTS-OK")
+NY
+}

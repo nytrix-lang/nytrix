@@ -15,7 +15,7 @@ use core.math.vector as vec
 use core.math.bin
 use core.math.nt
 use core.math.ring
-use core.os.ui.window.platform.contract as contract
+use core.os.render.window.platform.contract as contract
 use core.str
 use core.math.encoding.bytes
 use core.tbuf

@@ -1,0 +1,144 @@
+shape virtual_texture {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "VIRTUAL-TEXTURE-OK"
+  source ny <<'NY'
+use core
+use core.mem
+use core.os (file_remove, file_read, temp_dir, pid, ticks)
+use core.os.subprocess (run_capture)
+use core.os.render.viewer.texture as tex
+use core.os.render.viewer.texture.virtual as vt
+use core.os.render.viewer.texture.virtual.registry as registry
+
+fn material_identity() {
+   assert(registry.table_for(7) == -1 && registry.word_matches(7,7), "ordinary descriptor identity")
+   assert(!registry.register(0,8) && !registry.register(7,1024), "descriptor range")
+   assert(registry.register(7,8) && registry.table_for(7) == 8, "virtual tail maps to page table")
+   assert(registry.word_matches(7,0x00800008) && !registry.word_matches(7,7), "virtual material flag")
+   registry.unregister(7)
+   assert(registry.table_for(7) == -1 && !registry.word_matches(7,0x00800008), "retired material identity invalidated")
+   assert(registry.register(7,12) && registry.word_matches(7,0x0080000c) && !registry.word_matches(7,0x00800008), "recycled descriptor identity")
+   registry.unregister(7)
+}
+
+fn exercise() {
+   def size = 2048
+   def bytes = tex.rgba_mip_total_bytes(size, size)
+   def ptr source = zalloc(bytes)
+   assert(source, "source allocation")
+   defer { free(source) }
+   ;; Base texels differ across a logical tile boundary. Lower levels
+   ;; are tagged so the test can identify the exact requested page.
+   for y in range(size) {
+      for x in range(size) {
+         store32(source, 0xff000000 | (y / 128) << 8 | (x / 128), (y * size + x) * 4)
+      }
+   }
+   mut off = size * size * 4
+   mut dim = size / 2
+   while dim >= 1 {
+      for i in range(dim * dim) { store32(source, 0xff000080 | dim / 128, off + i * 4) }
+      off += dim * dim * 4
+      dim = dim >> 1
+   }
+   def name = temp_dir() + "/ny-vt-" + to_str(pid()) + "-" + to_str(ticks())
+   defer { _ = file_remove(name) }
+   assert(!vt.pack(name, size, 99, source, bytes), "reject unknown color space")
+   assert(vt.pack(name, size, 43, source, bytes), "pack authored mips")
+   assert(!vt.pack(name, size, 43, source, bytes), "do not replace source")
+   assert(vt.open(name, 0).len == 0 && vt.open(name, 9).len == 0, "bounded slots")
+   def s = vt.open(name, 2)
+   assert(s.len > 0 && s.get("format") == 43, "file-backed color source")
+   defer { _ = vt.close(s) }
+   def initial = vt.stats(s)
+   assert(initial.get("pages") == 340 && initial.get("slots") == 4 &&
+      initial.get("resident") == 0 && initial.get("cpu_bytes") < 100000 &&
+      initial.get("gpu_bytes") == 0 && initial.get("gpu_budget_bytes") < 400000, "small fixed cache vs 2K source")
+   assert(!vt.request(s, -1, 0, 0) && !vt.request(s, 0, 16, 0) && !vt.request(s, 4, 0, 0),
+      "reject invalid/tail pages")
+   assert(vt.request(s, 0, 1, 1) && vt.request(s, 0, 1, 1) &&
+      vt.stats(s).get("queued") == 1, "deduplicated")
+   assert(vt.stream(s, 0) == 0 && vt.stream(s, 1) == 1, "upload budget")
+   def ptr tile = s.get("tile")
+   assert(load8(tile, 0) == 0 && load8(tile, 1) == 0, "top-left gutter from adjacent page")
+   assert(load8(tile, (vt.tile_pitch + 1) * 4) == 1 &&
+      load8(tile, (vt.tile_pitch + 1) * 4 + 1) == 1, "128x128 interior")
+   assert(load8(tile, (vt.tile_pitch * vt.tile_pitch - 1) * 4) == 2 &&
+      load8(tile, (vt.tile_pitch * vt.tile_pitch - 1) * 4 + 1) == 2, "bottom-right gutter")
+   assert(vt.request(s, 0, 0, 0) && vt.request(s, 0, 2, 0) && vt.request(s, 0, 3, 0), "fill cache")
+   assert(vt.stream(s, 2) == 2 && vt.stats(s).get("queued") == 1, "two pages only")
+   assert(vt.stream(s, 2) == 1 && vt.stats(s).get("resident") == 4, "four resident pages")
+   def retained = vt.resident_slot(s, 0, 1, 1)
+   def evicted = vt.resident_slot(s, 0, 0, 0)
+   assert(vt.request(s, 0, 1, 1) && vt.request(s, 1, 0, 0) && vt.stream(s, 1) == 1, "LRU touch and replacement")
+   assert(vt.resident_slot(s, 0, 1, 1) == retained && vt.resident_slot(s, 0, 0, 0) == -1 &&
+      vt.resident_slot(s, 1, 0, 0) == evicted && vt.stats(s).get("evictions") == 1,
+      "eviction invalidates mapping before slot reuse")
+   assert(load8(tile, 0) == 136, "authored mip selected")
+   assert(vt.request_region(s, 0.0, 0.0, 0.5, 0.5, 32.0, 32.0) == 0,
+      "distant footprint uses resident mip tail")
+   assert(vt.request_region(s, 0.5, 0.5, 1.0, 1.0, 256.0, 256.0) > 0,
+      "projected UV requests finer mips")
+   assert(vt.stream(s, 1) == 1, "region streaming budget")
+   assert(vt.stats(s).get("resident") == 4 && vt.stats(s).get("cpu_bytes") == initial.get("cpu_bytes"),
+      "no growth")
+   vt.begin_requests(s)
+   assert(vt.stats(s).get("queued") == 0 && vt.stats(s).get("resident") == 4, "discard stale view requests")
+   mut accepted = 0
+   for mip in range(4) {
+      def grid = 16 >> mip
+      for y in range(grid) {
+         for x in range(grid) {
+            if vt.request(s, mip, x, y) { accepted += 1 }
+         }
+      }
+   }
+   assert(accepted == vt.queue_capacity + 4 && vt.stats(s).get("queued") == vt.queue_capacity, "fixed queue capacity")
+   assert(vt.stream(s, 1000) == 16 && vt.stats(s).get("queued") == vt.queue_capacity - 16, "hard streaming budget")
+   assert(run_capture("truncate", ["-s", "16", name], nil, false).get("ok"), "simulate backing read failure")
+   assert(vt.stream(s, 1) == 0 && vt.stats(s).get("read_errors") == 1 &&
+      vt.stats(s).get("resident") == 4, "failed read does not evict")
+   assert(vt.open(name, 2).len == 0, "reject truncated source")
+}
+
+fn bake_filter() {
+   def size = 256
+   def ptr source = malloc(size * size * 4)
+   assert(source, "baker input")
+   defer { free(source) }
+   for y in range(size) {
+      for x in range(size) {
+         def c = ((x + y) & 1) != 0 ? 255 : 0
+         store32(source, c | (c << 8) | (c << 16) | (c << 24), (y * size + x) * 4)
+      }
+   }
+   def prefix = temp_dir() + "/ny-vt-filter-" + to_str(pid()) + "-" + to_str(ticks())
+   for format in [37, 43] {
+      def file = prefix + "-" + to_str(format)
+      defer { _ = file_remove(file) }
+      assert(vt.bake(file, size, format, source, size * size * 4), "bake mip chain")
+      def s = vt.open(file, 1)
+      assert(s.len > 0, "open baked chain")
+      defer { _ = vt.close(s) }
+      def data = unwrap(file_read(file))
+      def expected = format == 43 ? 188 : 128
+      def start = int(s.get("tail_offset"))
+      ;; Every lower mip is spatially constant and remains so after
+      ;; in-place downsampling, including the final 1x1 texel.
+      for off in [start, start + 4096, data.len - 4] {
+         assert(load8(data, off) == expected && load8(data, off + 1) == expected &&
+            load8(data, off + 2) == expected && load8(data, off + 3) == 128, "linear-light RGB and linear alpha")
+      }
+   }
+}
+#linux {
+   #if x86_64 || aarch64 { exercise() bake_filter() material_identity() } #endif
+} #endif
+print("VIRTUAL-TEXTURE-OK")
+NY
+}

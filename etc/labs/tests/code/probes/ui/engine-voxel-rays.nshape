@@ -1,0 +1,214 @@
+shape engine_voxel_rays {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "VOXEL-RAYS-OK"
+  source ny <<'NY'
+use core
+use core.math (sqrt)
+use core.math.physics.storage as st
+use core.math.physics.convex as convex
+use core.math.physics.voxel as vox
+use core.math.physics.contacts as contacts
+use core.math.physics.bvh (read_f,write_f,low,high)
+use core.math.physics.bvh as tri
+use core.os.render.viewer.voxel.rays as ray
+use core.os.render.viewer.voxel.scene as scene
+use core.os.render.viewer.voxel.receiver as receiver
+
+fn near(f64 a,f64 b) bool { abs(a-b)<1e-8 }
+def p=ray.create(32,16)
+assert(p && ray.reset(p,0.0,0.0,0.0,1.0),"raw hierarchy")
+assert(ray.put_static(p,25,9,10,0xff0000ff) && ray.put_static(p,28,9,10,0xffff0000),"static palette")
+assert(ray.palette_count(p)==2 && ray.full_index(p,25,9,10)==1 && ray.full_index(p,28,9,10)==2,"one-byte indices")
+assert(!ray.coarse_occupied(p,8,7,9,10) && ray.coarse_occupied(p,8,24,9,10) &&
+   !ray.coarse_occupied(p,2,26,9,10) && ray.coarse_occupied(p,2,25,9,10),"conservative packed occupancy")
+def before=__runtime_alloc_count()
+def hit=ray.trace(p,-2.0,9.5,10.5,36.0,0.0,0.0)
+def after=__runtime_alloc_count()
+assert(before==after && hit==1 && ray.hit_color(p)==0xff0000ff && near(ray.hit_time(p),27.0/36.0),"clipped first hit")
+assert(ray.skipped(p)>=3 && ray.steps(p)<=2,"hierarchical empty space skip")
+def negative=ray.trace(p,34.0,9.5,10.5,-36.0,0.0,0.0)
+assert(negative==2 && near(ray.hit_time(p),5.0/36.0),"negative ray")
+assert(ray.trace(p,-2.0,8.5,10.5,36.0,0.0,0.0)==0,"neighbor miss")
+assert(ray.put_static(p,15,15,15,0xff000000),"black occupied cell")
+assert(ray.trace(p,-1.0,-1.0,-1.0,35.0,35.0,35.0)==3 && near(ray.hit_time(p),16.0/35.0),"corner ties, opaque black")
+
+;; The GPU byte layout shares the same index and coarse bit conventions.
+def res=32
+def tiles=6
+def width=192
+def src=zalloc(48+4*width*width)
+store32(src,width,0) store32(src,width,4)
+store32(src,res,8) store32(src,tiles,12)
+store32(src+48,0xff0000ff,4*(25+(10%tiles)*res+width*(9+int(10/tiles)*res)))
+store32(src+48,0xffff0000,4*(28+(10%tiles)*res+width*(9+int(10/tiles)*res)))
+def packed=ray.pack_atlas(src)
+assert(packed && load32(packed,0)==256 && load32(packed,4)<40 && load32(packed+48,0)==0x01505256,"compact shader atlas")
+def index=load8(packed+48,1028+25+32*(9+32*10))
+assert(index==1 && load32(packed+48,4+4*index)==0xff0000ff,"GPU palette entry")
+def coarse=12+16*(4+16*5)
+assert((load8(packed+48,1028+32*32*32+(coarse>>3))&(1<<(coarse&7)))!=0,"GPU coarse bit")
+free(src) free(packed)
+
+;; Brute force exact OBB reference: compare the hierarchy against every
+;; dynamic collider for rays entering outside, overlapping boxes, rotation,
+;; positive/negative directions, and endpoint exclusion.
+fn reference(ptr w,int row,ptr q,f64 x,f64 y,f64 z,f64 dx,f64 dy,f64 dz) f64 {
+   convex.rotate(w,row,q,0,x-read_f(w,row),y-read_f(w,row+1),z-read_f(w,row+2),true)
+   convex.rotate(w,row,q,3,dx,dy,dz,true)
+   mut lo,hi=0.00001,0.99999
+   mut k=0
+   while k<3 {
+      def o,d,h=read_f(q,k),read_f(q,k+3),read_f(w,row+7+k)
+      if abs(d)<1e-12 {
+         if o< -h || o>h { return -1.0 }
+      } else {
+         def a=(-h-o)/d
+         def b=(h-o)/d
+         lo=high(lo,low(a,b)) hi=low(hi,high(a,b))
+      }
+      if lo>=hi { return -1.0 }
+      k+=1
+   }
+   lo
+}
+def w=st.create(16)
+assert(ray.reset(p,-8.0,-8.0,-8.0,0.5),"dynamic rebuild clears static occupancy")
+assert(ray.palette_count(p)==0 && !ray.coarse_occupied(p,8,25,9,10),"no stale static bits")
+for i in range(12) {
+   def h=st.add_body(w,st.DYNAMIC,st.BOX,-5.0+float(i%4)*3.1,-3.0+float(int(i/4))*3.0,0.4*float(i%3),0.7,0.55,0.9)
+   def row=st.resolve(w,h)
+   def angle=0.04*float(i)
+   write_f(w,row+24,angle) write_f(w,row+26,sqrt(1.0-angle*angle))
+   assert(ray.put_dynamic(p,w,row,0xffaabb00+i),"rasterized dynamic bounds")
+}
+assert(ray.palette_count(p)==12 && ray.point(p,-5.0,-3.0,0.0)>0 && ray.point(p,7.0,7.0,7.0)==0,"exact guide")
+mut seed=1234567
+def q=st.scratch(w)
+mut tested=0
+mut hits=0
+for i in range(1600) {
+   seed=(seed*1664525+1013904223)&0xffffffff
+   def x=float(seed%24001)/1000.0-12.0
+   seed=(seed*1664525+1013904223)&0xffffffff
+   def y=float(seed%24001)/1000.0-12.0
+   seed=(seed*1664525+1013904223)&0xffffffff
+   def z=float(seed%24001)/1000.0-12.0
+   seed=(seed*1664525+1013904223)&0xffffffff
+   def dx=float(seed%24001)/1000.0-12.0-x
+   seed=(seed*1664525+1013904223)&0xffffffff
+   def dy=float(seed%24001)/1000.0-12.0-y
+   seed=(seed*1664525+1013904223)&0xffffffff
+   def dz=float(seed%24001)/1000.0-12.0-z
+   def ignore=st.body(1+i%12)
+   mut best=1.0
+   mut owner=0
+   for j in range(1,13) {
+      def row=st.body(j)
+      if row==ignore { continue }
+      def t=reference(w,row,q,x,y,z,dx,dy,dz)
+      if t>=0.0 && t<best { best=t owner=row }
+      tested+=1
+   }
+   def found=ray.trace(p,x,y,z,dx,dy,dz,ignore,0,0.00001,0.99999)
+   assert((found>0)==(owner>0),"hierarchy/reference visibility")
+   if found>0 {
+      assert(ray.hit_body(p)==owner && near(ray.hit_time(p),best),"exact first OBB hit")
+      hits+=1
+   }
+}
+assert(hits>40 && ray.box_tests(p)<tested/4 && ray.skipped(p)>1000,"candidate and empty-space savings")
+print("VOXEL-RAY-STATS hits="+to_str(hits)+" tests="+to_str(ray.box_tests(p))+"/"+to_str(tested)+" skips="+to_str(ray.skipped(p)))
+st.destroy(w) ray.release(p)
+
+;; Half-resolution Engine receiver history with actual live cell colors.
+def world=st.create(20)
+def field=scene.create(world,2,1,8,8)
+def ptr cells=malloc(8)
+memset(cells,1,8)
+assert(scene.register(field,cells,5,5,1,1,-2.5,0.5,-0.5,1.0,0xff0000ee)==0,"red bridge")
+assert(scene.register(field,cells,5,5,1,1,5.5,0.5,-0.5,1.0,0xffee0000)==1,"blue bridge")
+assert(scene.stream(field,0.0,0.0,0.0,5.0)==1 && scene.prepare(field,0.0,0.0,0.0,0,0,1.0,0xffffffff,true)>0,"live ray source")
+def cache=receiver.create(12)
+assert(cache && receiver.resolution(cache)==6 && receiver.width(cache)==18 && receiver.height(cache)==12,"half resolution each axis")
+def ptr pixels=malloc(18*12*4)
+def ptr first=malloc(18*12*4)
+def ptr settled=malloc(18*12*4)
+assert(receiver.reset(cache,-6.0,-3.0,-6.0,2.0),"history reset")
+def begin=__runtime_alloc_count()
+def ok=receiver.update(cache,field,pixels)
+def end=__runtime_alloc_count()
+assert(ok && begin==end && receiver.probe_samples(cache)<=216 && receiver.probe_samples(cache)>180,"allocation-free half-res trace")
+memcpy(first,pixels,18*12*4)
+for i in range(1,receiver.MAX_PASSES) { assert(receiver.update(cache,field,pixels),"temporal accumulation") }
+assert(receiver.passes(cache)==5 && receiver.probe_samples(cache)<=1080 && memcmp(first,pixels,18*12*4)!=0 &&
+   !receiver.update(cache,field,pixels),"bounded nontrivial temporal result")
+mut red=0
+mut blue=0
+for i in range(18*12) { red+=load8(pixels,4*i) blue+=load8(pixels,4*i+2) }
+assert(red>100 && blue==0,"red source received")
+memcpy(settled,pixels,18*12*4)
+assert(scene.stream(field,8.0,0.0,0.0,5.0)==1 && scene.prepare(field,0.0,0.0,0.0,0,0,1.0,0xffffffff,true)>0,"evict source")
+assert(receiver.reset(cache,-6.0,-3.0,-6.0,2.0) && receiver.update(cache,field,pixels),"new geometry starts new history")
+red=0
+for i in range(18*12) { red+=load8(pixels,4*i) }
+assert(red==0,"no red history from evicted chunk")
+assert(scene.stream(field,0.0,0.0,0.0,5.0)==1 && scene.prepare(field,0.0,0.0,0.0,0,0,1.0,0xffffffff,true)>0,"restored source")
+assert(receiver.reset(cache,-6.0,-3.0,-6.0,2.0),"restored history")
+for i in range(receiver.MAX_PASSES) { assert(receiver.update(cache,field,pixels),"same temporal sequence") }
+assert(memcmp(settled,pixels,18*12*4)==0,"deterministic restored receiver")
+receiver.release(cache) scene.release(field) st.destroy(world)
+free(cells) free(pixels) free(first) free(settled)
+
+;; The actual scene's borrowed authored geometry shares the dynamic ray
+;; lattice. A static wall occludes a moving voxel even after its residency
+;; changes, while an empty neighboring ray crosses the same plane.
+def wall=tri.create(2)
+assert(tri.add(wall,0.0,-2.0,-2.0,0.0,2.0,-2.0,0.0,2.0,2.0,0x33bb55) &&
+   tri.add(wall,0.0,-2.0,-2.0,0.0,2.0,2.0,0.0,-2.0,2.0,0x33bb55) && tri.build(wall),"authored wall")
+def mixed_world=st.create(8,wall)
+def mixed=scene.create(mixed_world,1,1,1,1)
+def cell=malloc(1)
+store8(cell,1)
+assert(mixed && scene.register(mixed,cell,1,1,1,1,2.0,-0.5,-0.5,1.0,0xff0000ee)==0,"dynamic beside static wall")
+assert(scene.stream(mixed,2.5,0.0,0.0,2.0)==1,"resident beside wall")
+def alloc=__runtime_alloc_count()
+assert(scene.prepare(mixed,0.0,0.0,0.0,0,0,1.0,0xffffffff,true,false)==36,"mixed scene prepare")
+assert(__runtime_alloc_count()==alloc,"static raster and dynamic preparation without allocations")
+def grid=scene.ray_grid(mixed)
+def static_cells=ray.static_count(grid)
+assert(ray.resolution(grid)==64 && static_cells>1000 && ray.dynamic_count(grid)==1,"shared static and moving lattice")
+assert(ray.trace(grid,-2.0,0.0,0.0,6.0,0.0,0.0)>0 && ray.hit_body(grid)==0 &&
+   ray.hit_color(grid)==0xff33bb55,"static first hit before moving cell")
+assert(ray.trace(grid,4.0,0.0,0.0,-6.0,0.0,0.0)>0 && ray.hit_body(grid)>0 &&
+   ray.hit_color(grid)==0xff0000ee,"moving cell first hit from other side")
+assert(ray.trace(grid,-2.0,2.5,0.0,6.0,0.0,0.0)==0,"finite authored surface bounds")
+assert(ray.trace(grid,-2.0,0.0,0.0,6.0,0.0,0.0)>0,"record static hit")
+def static_hit=ray.hit_time(grid)
+def handle=scene.root(mixed,0)
+def root_row=st.resolve(mixed_world,handle)
+def child_row=st.resolve(mixed_world,vox.cell_handle(mixed_world,handle,0,0,0))
+assert(root_row>0 && child_row>0,"live compound pose")
+def old_x=read_f(mixed_world,root_row)
+write_f(mixed_world,root_row,old_x+100.0)
+contacts.sync_compound(mixed_world,child_row,root_row,st.scratch(mixed_world))
+assert(scene.prepare(mixed,0.0,0.0,0.0,0,0,1.0,0xffffffff,true,false)==36 &&
+   ray.static_count(grid)<static_cells,"moving outside authored domain grows shared grid")
+write_f(mixed_world,root_row,old_x)
+contacts.sync_compound(mixed_world,child_row,root_row,st.scratch(mixed_world))
+assert(scene.prepare(mixed,0.0,0.0,0.0,0,0,1.0,0xffffffff,true,false)==36 &&
+   ray.static_count(grid)==static_cells,"return restores fine static lattice")
+assert(ray.trace(grid,-2.0,0.0,0.0,6.0,0.0,0.0)>0 && near(ray.hit_time(grid),static_hit),"restored static entry")
+assert(scene.stream(mixed,100.0,0.0,0.0,0.0)==0 && scene.prepare(mixed,0.0,0.0,0.0,0,0,1.0,0xffffffff,true,false)==0,"evict dynamic")
+assert(ray.static_count(grid)==static_cells && ray.dynamic_count(grid)==0 &&
+   ray.trace(grid,-2.0,0.0,0.0,6.0,0.0,0.0)>0 && ray.hit_color(grid)==0xff33bb55,"static wall survives dynamic eviction")
+assert(ray.trace(grid,4.0,0.0,0.0,-6.0,0.0,0.0)>0 && ray.hit_body(grid)==0,"no stale dynamic candidate")
+print("VOXEL-UNIFIED-STATIC cells="+to_str(static_cells))
+free(cell) scene.release(mixed) st.destroy(mixed_world) tri.destroy(wall)
+print("VOXEL-RAYS-OK")
+NY
+}

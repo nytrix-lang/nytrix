@@ -53,14 +53,7 @@
     "title": "Pong",
     "area": "UI",
     "mode": "webgl",
-    "source": "etc/labs/pong.ny",
+    "source": "etc/labs/demos/pong.ny",
     "asyncify": true
-  },
-  {
-    "id": "project-args",
-    "title": "Project Args",
-    "area": "PROJECT",
-    "mode": "os",
-    "source": "etc/labs/args.ny"
   }
 ]

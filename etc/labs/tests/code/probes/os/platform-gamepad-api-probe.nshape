@@ -8,8 +8,8 @@ shape platform-gamepad-api-probe {
   source ny <<'NY'
 use core
 use core.common as common
-use core.os.ui.window.native as native
-use core.os.ui.window.input.gamepad as gamepad
+use core.os.render.window.native as native
+use core.os.render.window.input.gamepad as gamepad
 print("native.init", native.init())
 print("gamepad.load_joysticks", gamepad.load_joysticks())
 def ids = gamepad.get_joysticks()

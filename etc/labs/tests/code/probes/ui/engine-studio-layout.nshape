@@ -1,0 +1,168 @@
+shape engine_studio_layout {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "ENGINE-STUDIO-LAYOUT-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.shell as shell
+use core.os.render.viewer.engine.ui.panels as panels
+use core.os.render.viewer.engine.workspace as workspace
+use core.os.render.viewer.engine.state
+use core.os.render.viewer.engine.runtime as runtime
+use core.common as common
+use core.os.render.window.consts
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,800,"Studio layout"),"mock")
+gui.set_headless_input(true)
+fn right(list r) f64 { float(r[0])+float(r[2]) }
+fn bottom(list r) f64 { float(r[1])+float(r[3]) }
+fn fits(list r,f64 w,f64 h,f64 inset) bool {
+   r.len==4 && float(r[0])>=-1.0 && float(r[1])>=inset-1.0 &&
+      float(r[2])>0.0 && float(r[3])>0.0 && right(r)<=w+1.0 && bottom(r)<=h+1.0
+}
+fn check_layout(f64 width,f64 height,f64 z,bool output) {
+   def w=width*z
+   def h=height*z
+   gui.set_scale(z)
+   def inset=runtime._studio_bar_height(z)
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   assert(gui.dock_layout_load("test",shell.studio_dock_layout(w,z)),"load studio tree")
+   gui.show_window("studio_drawer",output)
+   if output {
+      assert(gui.dock_window("test","studio_drawer","@viewport","bottom",0.80),"dock compact log")
+   }
+   assert(gui.dockspace("test",0.0,inset,w,h-inset),"layout")
+   def scene=gui.window_rect("editor_main")
+   def assets=gui.window_rect("asset_browser")
+   def view=gui.dock_spacer_rect("test","@viewport")
+   def props=gui.window_rect("inspector")
+   assert(scene.len==4 && assets.len==4 && view.len==4 && props.len==4,"all regions")
+   assert(fits(scene,w,h,inset) && fits(assets,w,h,inset) && fits(view,w,h,inset) &&
+      fits(props,w,h,inset),"all regions fit below actual studio bar")
+   assert(abs(float(view[1])-inset)<=1.0,"viewport starts below studio bar")
+   assert(abs(float(scene[0])-float(assets[0]))<1.0 && abs(float(scene[2])-float(assets[2]))<1.0,"aligned left rail")
+   assert(bottom(scene)<=float(assets[1]) && right(scene)<=float(view[0]),"left regions don't overlap viewport")
+   assert(right(view)<=float(props[0]) && right(props)<=w+1.0,"properties distinct")
+   assert(float(view[2])>=width*z*0.49 && float(scene[2])>=260.0*z,"usable viewport and sidebar")
+   assert(float(scene[3])>220.0*z && float(assets[3])>220.0*z,"usable stacked panels")
+   if output {
+      def log=gui.window_rect("studio_drawer")
+      assert(abs(float(view[0])-float(log[0]))<1.0 && bottom(view)<=float(log[1]),"log is below viewport only")
+      assert(fits(log,w,h,inset) && abs(right(log)-right(view))<1.0,"drawer fits viewport width")
+      assert(float(log[3])<0.30*(h-inset),"log doesn't swallow viewport")
+   } else {
+      assert(!gui.window_visible("studio_drawer") && !gui.window_docked("studio_drawer"),"closed drawer reserves no space")
+      assert(abs(bottom(view)-h)<=1.0,"closed drawer restores full viewport")
+   }
+   gui.end_frame()
+}
+;; Preserve the original regular-density matrix, add the editor's dense
+;; startup mode and its default 0.85 zoom (at 1x display density).
+for dense in [false,true] {
+   gui.set_dense(dense)
+   assert(gui.dense()==dense,"requested density")
+   for z in [0.75,0.85,1.0,1.25,2.0] {
+      for w in [1120.0,1280.0,1640.0] { check_layout(w,800.0,z,false) check_layout(w,800.0,z,true) }
+   }
+}
+
+;; Exercise the actual workspace's independent/shared/compact dock choice
+;; and drawer transitions, including the floating output on narrow windows.
+;; Force a fresh default tree: no reads or writes of the user's saved layout.
+assert(gui.dock_layout_load("test","dock1 -"),"release test dock")
+if !common.env_present("NY_UI_SCALE") {
+   assert(abs(workspace._gui_default_zoom()-0.85)<0.000001,"default editor zoom")
+}
+fn workspace_frame(f64 w,f64 h,f64 z,bool output,bool reset) list {
+   _win_w=w _win_h=h _gui_scale=z
+   _gui_show_editor=true _gui_show_inspector=true _gui_workspace_mode=1
+   _gui_show_browser=false _gui_show_workspace=false _gui_show_graph=false
+   _gui_show_probe=false _gui_show_gallery=false
+   gui.set_scale(z)
+   gui.set_dense(true)
+   def inset=runtime._studio_bar_height(z)
+   def overlay=w<1040.0*z || h<720.0*z
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   if reset { workspace._gui_request_dock_reset() }
+   assert(workspace._gui_dock_begin_frame(inset,output && !overlay),"actual workspace dock")
+   def view=gui.dock_spacer_rect("engine","@viewport")
+   assert(fits(view,w,h,inset) && abs(float(view[1])-inset)<=1.0,"workspace viewport below bar")
+   assert(gui.window_docked("editor_main") && gui.window_docked("inspector"),"editor and inspector docked")
+   if output && overlay {
+      runtime._draw_studio_drawer(true)
+      def log=gui.window_rect("studio_output_overlay")
+      assert(!gui.window_docked("studio_drawer") && fits(log,w,h,inset),"narrow output is floating and fits")
+      assert(abs(float(log[0]))<=1.0 && abs(right(log)-w)<=1.0 && abs(bottom(log)-h)<=1.0,
+         "overlay anchored across bottom edge")
+      assert(abs(float(log[3])-min(h*0.55,200.0*z))<=1.0,"overlay height budget")
+   } elif output {
+      def log=gui.window_rect("studio_drawer")
+      assert(gui.window_docked("studio_drawer") && fits(log,w,h,inset),"normal output is docked")
+      assert(bottom(view)<=float(log[1]) && abs(float(log[0])-float(view[0]))<=1.0 &&
+         abs(right(log)-right(view))<=1.0,"drawer occupies viewport column only")
+      assert(float(log[3])<=0.21*(h-inset),"compact drawer leaves most height to viewport")
+   } else {
+      assert(!gui.window_docked("studio_drawer") && abs(bottom(view)-h)<=1.0,"closed drawer restores workspace")
+   }
+   gui.end_frame()
+   view
+}
+for width in [1280.0,1080.0,1000.0,800.0] {
+   def z=0.85
+   def w=width*z
+   def h=(width==800.0 ? 520.0 : 800.0)*z
+   def kind=shell.dock_class(w,h,z)
+   def expected=width>=1120.0 ? 2 : (width>=840.0 ? 1 : 0)
+   assert(kind==expected,"normal/shared/compact at default zoom")
+   def closed=workspace_frame(w,h,z,false,true)
+   assert(workspace._gui_studio_split()==(kind==2) && gui.window_visible("asset_browser")== (kind==2),
+      "independent assets only in three-column mode")
+   def opened=workspace_frame(w,h,z,true,false)
+   if width<1040.0 { assert(abs(float(opened[3])-float(closed[3]))<=1.0,"overlay leaves viewport height intact") }
+   else { assert(float(opened[3])<float(closed[3]),"docked drawer reduces viewport height") }
+   def restored=workspace_frame(w,h,z,false,false)
+   assert(abs(float(restored[2])-float(closed[2]))<=1.0 && abs(float(restored[3])-float(closed[3]))<=1.0,
+      "opening and closing output restores viewport")
+}
+gui.show_window("studio_output_overlay",false)
+gui.set_dense(false)
+fn log_frame(int k=0) dict {
+   gui.set_scale(1.0)
+   if k!=0 { _=gui.feed_event(EVENT_KEY_PRESSED,{"key":k}) }
+   gui.prepare_input(0,600.0,220.0)
+   gui.begin_frame(0,0,600.0,220.0)
+   gui.begin_window("log","",0.0,0.0,600.0,220.0,{"pinned":true,"titlebar":false,"movable":false,"resizable":false,"scrollable":false})
+   def result=panels.console_body("  lookat  ",["Ready","Warning: missing sample","Error: test"],true)
+   gui.end_window()
+   gui.end_frame()
+   result
+}
+_=log_frame()
+def nodes=gui.accessibility_tree()["children"][0]["children"]
+mut seen=0
+for node in nodes {
+   def id=to_str(node["id"])
+   if id=="log::log_filter" || id=="log::log_severity" || id=="log::console_cmd" || id=="log::console_clear" || id=="log::drawer_close" {
+      def r=node["bounds"]
+      assert(right(r)<=600.0 && bottom(r)<=220.0,"log controls fit")
+      seen+=1
+   }
+   assert(id!="log::console_fit" && id!="log::console_lookat","no duplicated frame tools in output")
+}
+assert(seen==5,"output controls")
+gui.request_focus("log::console_cmd")
+def result=log_frame(KEY_ENTER)
+assert(result["action"]=="command" && result["command"]=="lookat","execute trimmed command")
+assert(gui.accessibility_action("log::drawer_close","activate"),"close action")
+assert(log_frame()["action"]=="close","actual close result")
+gfx.shutdown()
+print("ENGINE-STUDIO-LAYOUT-OK")
+NY
+}

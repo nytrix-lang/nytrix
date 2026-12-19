@@ -1,0 +1,57 @@
+shape gltf-builder {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "sys"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.parse.3d.gltf.builder as gb
+use core.math.parse.data.json as json
+
+fn decode_json_chunk(bytes blob) dict {
+   def int n=load32(blob,12)
+   def ptr raw=malloc(n+32)
+   def str text=init_str(raw,n)
+   for i in range(n) { store8(text,load8(blob,20+i),i) }
+   json.json_decode(text)
+}
+
+def dict ctx=gb.document()
+def dict doc=gb.json_doc(ctx)
+assert(gb.add_accessor(ctx,gb.pack_f32([-1.0,0.0,1.0,0.5,2.0,-0.5,0.0,1.0,0.0]),5126,"VEC3",3,{"min":[-1,0,-0.5],"max":[0.5,2,1]},{"target":34962})==0,"position accessor")
+assert(gb.add_accessor(ctx,gb.pack_uint([0,1,2],2),5123,"SCALAR",3,{},{"target":34963})==1,"indices accessor")
+assert(gb.append_buffer(ctx,gb.pack_uint([77],1))==2,"aligned buffer view")
+def bytes bin=gb.binary(ctx)
+assert(bin.len==45,"raw buffer length")
+assert(load32(bin,0)==0xbf800000 && load16(bin,38)==1 && load8(bin,44)==77,"packed bytes")
+assert(load8(bin,42)==0 && load8(bin,43)==0,"internal alignment")
+gb.push(doc,"materials",{"doubleSided":true,"extensions":{"KHR_materials_unlit":{}}})
+gb.push(doc,"meshes",{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":0}]})
+gb.push(doc,"nodes",{"mesh":0})
+def dict scene=doc["scenes"][0]
+scene["nodes"]=[0]
+gb.extension(doc,"KHR_materials_unlit")
+gb.extension(doc,"KHR_materials_unlit",true)
+assert(doc["extensionsUsed"].len==1 && doc["extensionsRequired"].len==1,"extension deduplication")
+def bytes blob=gb.encode(ctx)
+assert(blob.len>64 && load32(blob,0)==0x46546c67 && load32(blob,4)==2 && load32(blob,8)==blob.len,"GLB header")
+def int json_len=load32(blob,12)
+assert(json_len%4==0 && load32(blob,16)==0x4e4f534a,"JSON chunk header")
+def dict decoded=decode_json_chunk(blob)
+assert(decoded["buffers"][0]["byteLength"]==45,"unpadded buffer byteLength in JSON")
+assert(decoded["bufferViews"][2]["byteOffset"]==44,"aligned view byteOffset in JSON")
+assert(decoded["accessors"][1]["componentType"]==5123,"component metadata")
+def int bin_off=20+json_len
+assert(load32(blob,bin_off)==48 && load32(blob,bin_off+4)==0x004e4942,"BIN chunk header")
+assert(load8(blob,bin_off+8+44)==77 && load8(blob,bin_off+8+47)==0,"BIN data and final padding")
+def dict empty=gb.document()
+def bytes json_only=gb.encode(empty)
+def dict empty_doc=decode_json_chunk(json_only)
+assert(json_only.len==20+load32(json_only,12),"JSON-only GLB has no BIN chunk")
+assert(!empty_doc.contains("buffers") && !empty_doc.contains("accessors"),"empty binary tables omitted")
+assert(!empty_doc["scenes"][0].contains("nodes"),"empty scene roots omitted")
+assert(gb.json_doc(empty).contains("buffers"),"editable arrays remain available")
+print("gltf_builder_probe ok")
+NY
+}

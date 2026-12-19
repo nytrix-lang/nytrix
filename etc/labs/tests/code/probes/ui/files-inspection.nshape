@@ -11,9 +11,9 @@ use core
 use core.str as str
 use core.math.parse.img.jpeg as jpeg
 use core.os (file_read, msleep, ticks)
-use core.os.ui.render.viewer.files.preview as preview
-use core.os.ui.render.viewer.files.terminal_image as terminal
-use core.os.ui.render.viewer.files.hexview as hexview
+use core.os.render.viewer.files.preview as preview
+use core.os.render.viewer.files.preview.ascii as terminal
+use core.os.render.viewer.files.preview.hexview as hexview
 
 fn ready_item(dict p) dict {
    def deadline = ticks() + 20000000000
@@ -42,7 +42,7 @@ while i < 4096 {
    i += 1
 }
 assert(hexview.hex_row("A\nB", 0, 3, 4) == "00000000  41 0a  42     |A.B|", "padding and printable gutter")
-preview.request(p, "etc/labs/manager.ny", true)
+preview.request(p, "etc/labs/editor.ny", true)
 assert(ready_item(p).get("kind") == "Hex", "forced hex for text")
 def data = unwrap(file_read("etc/assets/images/tests/ui-baseline.jpg"))
 assert(!jpeg.decode_bounded(data, 186), "over budget")

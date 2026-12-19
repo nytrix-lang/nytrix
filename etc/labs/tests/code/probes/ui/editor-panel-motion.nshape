@@ -1,0 +1,69 @@
+shape editor_panel_motion {
+  family "runtime/ui"
+  generator "regression"
+  features [ny editor chrome layout animation timing]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "EDITOR-PANEL-MOTION-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.os.render.viewer.editor.ui.chrome as chrome
+
+fn near(f64 a,f64 b) bool { abs(a-b)<0.0001 }
+
+def rail={}
+assert(near(chrome.panel_motion(rail,1.0,0),1.0) && !chrome.panel_motion_busy(rail),"first layout is immediate")
+assert(near(chrome.panel_motion(rail,0.0,10000000000),1.0) && chrome.panel_motion_busy(rail),"close starts at last displayed value after idle")
+assert(near(chrome.panel_motion(rail,0.0,10100000000),0.5),"halfway at 100ms")
+assert(near(chrome.panel_motion(rail,0.0,10200000000),0.0) && !chrome.panel_motion_busy(rail),"finite endpoint and idle")
+assert(near(chrome.panel_motion(rail,1.0,12000000000),0.0),"open from hidden")
+def partial=chrome.panel_motion(rail,1.0,12060000000)
+assert(partial>0.0 && partial<0.5,"intermediate visible frame")
+assert(near(chrome.panel_motion(rail,0.0,12060000000),partial),"retarget from exact displayed position")
+def reversed=chrome.panel_motion(rail,0.0,12100000000)
+assert(reversed<partial && reversed>0.0,"reversal without overshoot")
+assert(near(chrome.panel_motion(rail,0.0,12260000000),0.0) && !chrome.panel_motion_busy(rail),"reversal settles promptly")
+_=chrome.panel_motion(rail,1.0,13000000000)
+_=chrome.panel_motion(rail,1.0,13050000000)
+assert(near(chrome.panel_motion(rail,1.0,13050000000,true),1.0) && !chrome.panel_motion_busy(rail),"direct drag or reduced motion snaps and clears schedule")
+;; A cold paint longer than the entire transition must still reveal
+;; intermediate frames rather than jump from hidden to fully open.
+def hitch=dict(8)
+_=chrome.panel_motion(hitch,0.0,0,false,50000000)
+_=chrome.panel_motion(hitch,1.0,1000000000,false,50000000)
+assert(near(chrome.panel_motion(hitch,1.0,3000000000,false,50000000),0.15625),"cold frame advances at most 50ms")
+assert(near(chrome.panel_motion(hitch,1.0,3050000000,false,50000000),0.5),"ordinary time resumes after hitch")
+_=chrome.panel_motion(hitch,1.0,3100000000,false,50000000)
+assert(near(chrome.panel_motion(hitch,1.0,3150000000,false,50000000),1.0) && !chrome.panel_motion_busy(hitch),"hitch recovery reaches finite endpoint")
+
+for sw in [72.0,240.0,800.0,1100.0] {
+   for sh in [48.0,160.0,750.0] {
+      def full=chrome.shell_layout(sw,sh,250.0,30.0,27.0)
+      mut f64 last=0.0
+      for fraction in [0.0,0.1,0.25,0.5,0.9,1.0] {
+         def lay=chrome.shell_layout(sw,sh,250.0,30.0,27.0,fraction)
+         def w=float(lay["rail_w"])
+         assert(w>=last && w<=float(full["rail_w"]),"rail monotonic bounds")
+         assert(near(float(lay["rail_full_w"]),float(full["rail_w"])),"rail content width stays fixed")
+         assert(near(float(lay["rail_draw_x"])+float(lay["rail_full_w"]),w),"painted right edge matches divider")
+         assert(near(float(lay["edit_x"]),w) && near(float(lay["edit_w"])+w,sw),"no sidebar gap or overlap")
+         last=w
+         def dock=chrome.dock_layout(lay,true,200.0,fraction)
+         def height=float(dock["dock_h"])
+         assert(height>=0.0 && height<=float(dock["dock_full_h"]),"bounded moving dock")
+         assert(near(float(dock["dock_y"])+height,float(dock["status_y"])),"dock clipped above status")
+         assert(near(float(dock["edit_y"])+float(dock["edit_h"]),float(dock["dock_y"])),"editor follows moving divider")
+         assert(bool(dock["dock_open"])==(height>0.0),"hidden dock reserves no area")
+      }
+   }
+}
+def rect=[542.0,40.0,550.0,650.0]
+assert(chrome.slide_right(rect,1100.0,0.0)[0]==1100.0,"closed inspector outside framebuffer")
+assert(chrome.slide_right(rect,1100.0,0.5)[0]==821.0,"inspector slides halfway")
+def final=chrome.slide_right(rect,1100.0,1.0)
+assert(near(float(final[0]),542.0) && near(float(final[2]),550.0),"final inspector bounds")
+print("EDITOR-PANEL-MOTION-OK")
+NY
+}

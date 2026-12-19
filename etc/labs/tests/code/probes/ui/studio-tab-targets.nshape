@@ -9,15 +9,16 @@ shape studio_tab_targets {
   source ny <<'NY'
 use core
 use core.str as str
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
-use core.os.ui.render.viewer.daw.ui as daw
-use core.os.ui.render.viewer.daw.session as session
-use core.os.ui.render.viewer.files.ui as files
-use core.os.ui.window.consts as key
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.daw.ui as daw
+use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.files.ui as files
+use core.os.render.window.consts as key
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK))
-assert(gfx.init_window(1000,800,"Targets"),"mock window")
+def win=gfx.init_window(1000,800,"Targets")
+assert(win,"mock window")
 gui.set_headless_input(true)
 
 fn frame(dict app,f64 scale,f64 logical,bool manager,int event=0) {
@@ -27,7 +28,7 @@ fn frame(dict app,f64 scale,f64 logical,bool manager,int event=0) {
    if event!=0 { _=gui.feed_event(key.EVENT_KEY_PRESSED,{"key":event}) }
    gui.prepare_input(0,w,h)
    gui.begin_frame(0,0,w,h)
-   if manager { files.draw_navigation(app,w) }
+   if manager { files.draw(app,win,w,h,60,0,0) }
    else { daw.draw(app,w,h) }
    gui.end_frame()
 }
@@ -92,18 +93,33 @@ for zoom in [0.75,1.0,1.25,1.5,2.0,2.5,3.0] {
       frame(song,zoom,logical,false)
       frame(song,zoom,logical,false)
       def int count=tabs("sequencer","sequencer::view",logical*zoom,zoom)
-      assert(count>=6 && count<=7,"DAW views reachable at "+to_str(zoom)+" x "+to_str(logical)+": "+to_str(count))
+      assert(count>=7 && count<=8,"DAW views reachable at "+to_str(zoom)+" x "+to_str(logical)+": "+to_str(count))
       session.close(song)
       gui.reset_state()
-      def dict mgr={"page":0,"frames":{},"preview":{}}
+      def dict mgr=files.create("etc/assets/images/icons",false)
       frame(mgr,zoom,logical,true)
-      assert(tabs("navigation","navigation::views#tab",logical*zoom,zoom)==5,"Manager navigation reachable")
-      assert(gui.request_focus("navigation::views#tab0"),"focus first Manager tab")
       frame(mgr,zoom,logical,true)
-      frame(mgr,zoom,logical,true,key.KEY_RIGHT)
-      assert(mgr["page"]==1 && gui.focused_id()=="navigation::views#tab1","Manager Right advances with focus")
-      frame(mgr,zoom,logical,true,key.KEY_RIGHT)
-      assert(mgr["page"]==2 && gui.focused_id()=="navigation::views#tab2","Manager keeps arrow navigation across views")
+      def list expected=["viewfiles","viewprocesses","viewperformance","viewnetwork","viewstorage"]
+      mut int seen=0
+      for root in gui.accessibility_tree().get("children",[]) {
+         if root.get("id","")!="window:lateral" { continue }
+         for node in root.get("children",[]) {
+            for id in expected {
+               if node.get("id","")=="lateral::"+id {
+                  def rect=node.get("bounds",[])
+                  assert(rect.len==4 && float(rect[2])>=20.0*zoom && float(rect[0])>=0.0 && float(rect[0])+float(rect[2])<=logical*zoom,"sidebar target geometry")
+                  assert(node.get("name","")!="","named sidebar destination")
+                  seen+=1
+               }
+            }
+         }
+      }
+      assert(seen==5,"all five Manager sidebar targets reachable")
+      assert(gui.request_focus("lateral::viewfiles"),"sidebar destination keyboard focus")
+      frame(mgr,zoom,logical,true)
+      frame(mgr,zoom,logical,true,key.KEY_ENTER)
+      assert(mgr["page"]==0,"keyboard activates Files without duplicate tab bar")
+      files.close(mgr)
    }
 }
 gfx.shutdown()

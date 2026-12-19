@@ -1,0 +1,163 @@
+shape engine_asset_preview_workspace {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "ENGINE-ASSET-PREVIEW-WORKSPACE-OK"
+  source ny <<'NY'
+use core
+use core.os (temp_dir,file_write,file_remove,msleep)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.render as gfx
+use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.runtime as runtime
+use core.os.render.viewer.engine.editor.preview.assets as asset_preview
+use core.os.render.viewer.engine.editor.files as file_panel
+use core.os.render.viewer.engine.state
+use core.os.render.viewer.scene.identity as scenes
+use core.os.render.viewer.host.layers as layer_bus
+use core.os.render.window.consts
+
+profile.set_bools(["NYTRIX_UI_REPLAY","NY_UI_HEADLESS","NYTRIX_VK_ALLOW_HEADLESS","NY_UI_BENCH",
+   "NY_UI_PROOF_DUMP","NY_UI_PROOF_SKYBOX","NYTRIX_AUTO_DUMP","NY_UI_FRAME_HASH_LOCK",
+   "NY_UI_GUI_PROBE","NY_GUI_PROBE","NY_UI_GUI_DUMP_PROBE","NY_UI_SAFE_EDITOR_OVERLAY"],false)
+profile.set_str("NY_UI_CMD","")
+profile.set_str("NY_UI_POST_LOAD_CMD","")
+profile.set_str("NY_UI_GUI_AUTO_DUMP","")
+profile.set_str("NY_UI_START_EDITOR","")
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"CPU backend")
+_app_win=gfx.init_window(1000,700,"Empty workspace")
+assert(_app_win,"mock window")
+_win_w=1000.0 _win_h=700.0
+gui.set_headless_input(true)
+gui.set_enabled(true)
+gui.set_dense(true)
+gui.set_scale(0.85)
+assert(ensure_matrices(),"matrices")
+runtime._setup_camera()
+_gui_show_editor=false _gui_visible=false
+show_scene=false
+_loaded_scene_name=""
+scenes.bind(nil)
+_gui_probe_mode=0
+_timeout_ns=0
+assert(runtime._startup_editor_default_enabled(),"ordinary scene-less startup opens studio")
+profile.set_bool("NY_UI_START_EDITOR",false)
+assert(!runtime._startup_editor_default_enabled(),"explicit opt-out")
+profile.set_str("NY_UI_START_EDITOR","")
+profile.set_bool("NY_UI_HEADLESS",true)
+assert(!runtime._startup_editor_default_enabled(),"headless unchanged")
+profile.set_bool("NY_UI_HEADLESS",false)
+profile.set_bool("NYTRIX_UI_REPLAY",true)
+assert(!runtime._startup_editor_default_enabled(),"replay unchanged")
+profile.set_bool("NYTRIX_UI_REPLAY",false)
+_timeout_ns=1000000000
+assert(!runtime._startup_editor_default_enabled(),"timed scripts unchanged")
+_timeout_ns=0
+profile.set_str("NY_UI_CMD","grid off")
+assert(!runtime._startup_editor_default_enabled(),"explicit startup commands unchanged")
+profile.set_str("NY_UI_CMD","")
+assert(runtime._startup_open_editor_default() && _gui_show_editor && _gui_visible,"real F1 workspace opens without a model")
+
+def folder=path.join(temp_dir(),"ny-studio-preview-"+to_str(ticks()))
+assert(is_ok(fs.make_dir(folder)),"fixture folder")
+def file=path.join(folder,"readme.txt")
+assert(is_ok(file_write(file,"Shared asset preview fixture\n")),"fixture text")
+def svg_file=path.join(folder,"swatch.svg")
+assert(is_ok(file_write(svg_file,"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 16\"><rect width=\"32\" height=\"16\" fill=\"#f04828\"/></svg>")),"fixture SVG")
+def model_file=path.join(folder,"model.glb")
+assert(is_ok(file_write(model_file,"glTF fixture")),"fixture model path")
+def scene={"parts":[],"geometry_revision":1}
+scenes.bind(scene)
+show_scene=true
+_loaded_scene_name="retained-scene"
+def before=runtime._gui_pending_model_load_name
+file_panel.open(folder,"asset_browser")
+assert(file_panel.visit_folder(folder),"fixture directory")
+file_panel.set_filter("readme.txt")
+file_panel.focus_filter()
+
+fn browser_frame() {
+   gui.prepare_input(0,1000.0,700.0)
+   gui.begin_frame(0,0,1000.0,700.0)
+   gui.show_window("asset_browser",true)
+   if gui.begin_window("asset_browser","Assets",0.0,0.0,350.0,600.0,
+      {"pinned":true,"titlebar":false,"movable":false,"resizable":false,"scrollable":false}) {
+      def load=file_panel.draw(_app_win,"asset_browser")
+      runtime._route_asset_browser_result(load)
+      gui.end_window()
+   }
+   _=asset_preview.draw(1000.0,700.0,[350.0,0.0,650.0,700.0],0,true)
+   gui.end_frame()
+}
+browser_frame()
+gui.request_focus("asset_browser::file_filter")
+assert(file_panel.shortcut(KEY_ENTER,false,false),"actual picker Enter")
+browser_frame()
+assert(asset_preview.active(),"non-model opens shared inspector")
+assert(show_scene && to_int(scenes.active_scene)==to_int(scene) && _loaded_scene_name=="retained-scene","scene stays bound")
+assert(runtime._gui_pending_model_load_name==before,"no scene-load request")
+def deadline=ticks()+10000000000
+while asset_preview.busy() && ticks()<deadline {
+   asset_preview.prepare(true)
+   msleep(5)
+}
+assert(!asset_preview.busy(),"preview preparation finishes")
+def dict text_item=asset_preview.result()
+assert(to_str(text_item.get("kind",""))=="Text","actual text decoder")
+browser_frame()
+assert(gui.window_visible(asset_preview.ID),"visible embedded asset view")
+assert(gui.window_rect(asset_preview.ID)==[350.0,0.0,650.0,700.0],"asset view occupies the viewport, not a floating inspector")
+assert(gui.top_window_at(700.0,300.0)==asset_preview.ID,"asset view owns the center pointer")
+assert(file_panel.select_file(svg_file),"select SVG in same browser")
+browser_frame()
+assert(asset_preview.current_file()==svg_file,"open preview follows selection")
+def svg_deadline=ticks()+10000000000
+while asset_preview.busy() && ticks()<svg_deadline {
+   asset_preview.prepare(true)
+   msleep(5)
+}
+assert(!asset_preview.busy(),"SVG decode completes")
+def dict item=asset_preview.result()
+assert(to_str(item.get("kind",""))=="Image" && int(item.get("width",0))>0 && int(item.get("height",0))>0,"actual SVG image decoder")
+assert(!runtime._camera_keyboard_nav_allowed(true,false) && !runtime._begin_rmb_look(),"preview cannot start hidden scene navigation")
+assert(!runtime._edit_modal_key(KEY_G,0),"preview cannot start hidden transform")
+assert(runtime._gui_pending_model_load_name==before && to_int(scenes.active_scene)==to_int(scene),"image selection retains scene")
+file_panel.set_filter("nothing-matches")
+browser_frame()
+assert(asset_preview.active() && asset_preview.current_file()=="","navigating away clears the image without closing asset mode")
+assert(file_panel.select_file(file),"select another asset")
+browser_frame()
+assert(asset_preview.current_file()==file,"asset view follows new selection")
+assert(gui.accessibility_action("studio_asset_preview::return_scene","activate"),"actual Back to scene action")
+browser_frame()
+assert(!asset_preview.active() && !gui.window_visible(asset_preview.ID),"return button closes preview surface")
+assert(runtime._editor_event(layer_bus.Input,EVENT_DATA_DROP,{"paths":[svg_file]}),"real SVG drop")
+browser_frame()
+assert(asset_preview.current_file()==svg_file && file_panel.selected_file()==svg_file,"drop selects same asset and opens preview")
+assert(runtime._gui_pending_model_load_name==before && show_scene && to_int(scenes.active_scene)==to_int(scene),"drop does not queue scene replacement")
+assert(runtime._app_handle_escape_key(KEY_ESCAPE) && !asset_preview.active(),"Escape closes preview, not scene")
+assert(show_scene && _gui_show_editor && to_int(scenes.active_scene)==to_int(scene),"preview close retains editor and scene")
+assert(asset_preview.request(file,_app_win),"reopen")
+assert(runtime._editor_event(layer_bus.Input,EVENT_DATA_DROP,{"paths":[model_file]}),"model drop")
+assert(!asset_preview.active() && runtime._gui_pending_model_load_name==model_file,"glTF load remains explicit scene route")
+assert(asset_preview.request(file,_app_win),"reopen for shell closure")
+asset_preview.prepare(false)
+assert(!asset_preview.active() && !gui.window_visible(asset_preview.ID),"closing shell cancels preview")
+asset_preview.close()
+file_panel.close()
+scenes.bind(nil)
+show_scene=false
+_=file_remove(file)
+_=file_remove(svg_file)
+_=file_remove(model_file)
+_=fs.remove_dir(folder)
+gfx.close_window()
+print("ENGINE-ASSET-PREVIEW-WORKSPACE-OK")
+NY
+}

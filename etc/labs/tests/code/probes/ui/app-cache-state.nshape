@@ -1,0 +1,50 @@
+shape app_cache_state {
+  family "probe-suite"
+  generator "regression"
+  features [ny ui idle input cache]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "APP-CACHE-STATE-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.host.reuse as reuse
+use core.os.render.viewer.host.cache as app_cache
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+assert(setenv(cstr("NY_UI_APP_FAST_DRAW"),cstr("1"),1)==0,"enable app cache")
+assert(setenv(cstr("NY_UI_GUI_IDLE_REUSE"),cstr("1"),1)==0,"enable idle reuse")
+assert(setenv(cstr("NY_UI_DISABLE_GUI_IDLE_REUSE"),cstr("0"),1)==0,"clear reuse override")
+assert(setenv(cstr("NYTRIX_UI_REPLAY"),cstr("0"),1)==0,"non-replay cache policy")
+assert(setenv(cstr("NY_UI_FRAME_LOG"),cstr("1"),1)==0,"diagnostic enabled")
+assert(setenv(cstr("NY_UI_FRAME_LOG_CAPTURE"),cstr("unused.png"),1)==0,"capture target")
+assert(setenv(cstr("NY_UI_FRAME_LOG_CAPTURE_FRAME"),cstr("2"),1)==0,"capture frame")
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"CPU-only fallback")
+def state=own(app_cache.create())
+def opts=state.get("opts")
+def controller=state.get("reuse")
+app_cache.prepare(state,640,480,["keyboard",1,0.5],false,false)
+def int rev=int(opts.get("revision",0))
+assert(rev==1 && reuse.candidate(controller,opts),"first stable revision")
+app_cache.prepare(state,640,480,["keyboard",1,0.5],false,false)
+assert(int(opts.get("revision",0))==rev,"unchanged signature")
+app_cache.prepare(state,640,480,["keyboard",2,0.5],true,false)
+assert(int(opts.get("revision",0))==rev+1 && !reuse.candidate(controller,opts),"input or animation invalidates")
+app_cache.prepare(state,640,480,["keyboard",2,0.5],false,true)
+assert(!reuse.candidate(controller,opts),"explicit capture invalidates")
+app_cache.prepare(state,640,480,["keyboard",2,0.5],false,false)
+assert(reuse.candidate(controller,opts),"stable after input and capture")
+assert(!app_cache.present(state,[0.0,0.0,0.0,1.0],fn(){ panic("mock must not invoke cached redraw") }),"mock must use normal draw")
+assert(app_cache.frames(state)==0,"failed reuse does not count")
+app_cache.drawn(state)
+assert(app_cache.frames(state)==1,"successful full draw counts")
+app_cache.prepare(state,640,480,["keyboard",2,0.5],false,false)
+assert(bool(opts.get("capture_active",false)) && !reuse.candidate(controller,opts),"exact diagnostic frame invalidates")
+app_cache.drawn(state)
+app_cache.prepare(state,800,600,["keyboard",2,0.5],false,false)
+assert(!bool(opts.get("capture_active",false)),"capture does not disable every frame")
+assert(!reuse.candidate(controller,opts),"changed extent invalidates")
+assert(reuse.candidate(controller,opts),"new extent settles")
+print("APP-CACHE-STATE-OK")
+NY
+}

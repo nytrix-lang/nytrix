@@ -1,0 +1,155 @@
+shape desktop_icon_theme {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  ci windows-skip
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "DESKTOP-ICON-THEME-OK"
+  source ny <<'NY'
+use core
+use core.os (ticks,file_write,file_remove)
+use core.mem (cstr)
+use core.os.path as path
+use core.os.fs as fs
+use core.os.render.viewer.toolkit.desktopicons as desktop
+use core.os.render.viewer.toolkit.icons as icons
+use core.os.render as gfx
+use core.math.parse.img.png as png
+use core.math.parse.img.ops as image_ops
+
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+fn setting(str name,str value) {
+   assert(setenv(cstr(name),cstr(value),1)==0,"set "+name)
+}
+
+fn mkdir(str dir) {
+   if fs.is_dir(dir) { return }
+   mkdir(path.dirname(dir))
+   assert(is_ok(fs.make_dir(dir)),"fixture directory "+dir)
+}
+
+fn write(str file,any content) {
+   mkdir(path.dirname(file))
+   assert(is_ok(file_write(file,content)),"fixture file "+file)
+}
+
+fn cleanup(str dir) {
+   for leaf in fs.list_dir(dir) {
+      def file=path.join(dir,leaf)
+      if fs.is_dir(file) { cleanup(file) }
+      else { _=file_remove(file) }
+   }
+   _=fs.remove_dir(dir)
+}
+
+fn exercise() {
+   def root=path.temp_dir()+"/nytrix-desktop-icons-"+to_str(ticks())
+   def user=root+"/user", system=root+"/system", home=root+"/home"
+   defer { cleanup(root) }
+   assert(desktop.data_roots(home,"relative","/first:relative:/second:/first")==[home+"/.local/share","/first","/second"],
+      "XDG ignores relative paths and deduplicates roots")
+   def data=desktop.data_roots(home,user,"relative:"+system+":"+user)
+   def roots=desktop.icon_roots(home,data)
+   assert(data==[user,system] && roots==[home+"/.icons",user+"/icons",system+"/icons"],"XDG search order")
+   write(user+"/mime/globs2","90:application/x-legacy:*.zzdemo\n50:text/x-literal:README.ZZ\n50:application/x-compound:*.tar.gz\n50:application/x-sensitive:*.UPPER:cs\n50:application/x-pattern:*.so.[0-9]*\n50:application/x-broken:*.zzbroken\n50:image/png:*.png\n0:application/x-removed:__NOGLOBS__\n")
+   write(system+"/mime/globs2","50:application/x-system:*.zzdemo\n50:application/x-short:*.gz\n50:application/x-removed:*.zzremoved\n50:application/x-inherited:*.zzinherit\n50:application/x-system:*.upper\n")
+   write(user+"/mime/aliases","application/x-legacy application/x-demo\n")
+   write(user+"/mime/icons","application/x-demo:registered\n")
+   write(system+"/mime/generic-icons","application/x-inherited:other-generic\n")
+   def parent=system+"/icons/Parent"
+   def child=system+"/icons/Child"
+   def override=user+"/icons/Child"
+   def hicolor=system+"/icons/hicolor"
+   def small="[16/mimetypes]\nSize=16\nType=Fixed\n"
+   def large="[32/mimetypes]\nSize=32\nType=Fixed\n"
+   def scaled="[16@2/mimetypes]\nSize=16\nScale=2\nType=Fixed\n"
+   def scalable="[scalable/mimetypes]\nSize=48\nMinSize=24\nMaxSize=128\nType=Scalable\n"
+   write(child+"/index.theme","[Icon Theme]\nDirectories=16/mimetypes,32/mimetypes,scalable/mimetypes,../outside\nScaledDirectories=16@2/mimetypes\nInherits=Parent\n"+small+large+scaled+scalable+"[../outside]\nSize=16\nType=Fixed\n")
+   write(parent+"/index.theme","[Icon Theme]\nDirectories=16/mimetypes,32/mimetypes\nInherits=Child\n"+small+large)
+   write(hicolor+"/index.theme","[Icon Theme]\nDirectories=16/mimetypes\n"+small)
+   def svg="<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><rect x=\"2\" y=\"2\" width=\"12\" height=\"12\" fill=\"#d04020\"/></svg>"
+   write(child+"/16/mimetypes/registered.svg",svg)
+   write(override+"/16/mimetypes/registered.svg",svg)
+   write(child+"/16@2/mimetypes/registered.svg",svg)
+   write(parent+"/32/mimetypes/registered.svg",svg)
+   write(parent+"/16/mimetypes/other-generic.svg",svg)
+   write(child+"/scalable/mimetypes/scalable.svg",svg)
+   write(hicolor+"/16/mimetypes/folder.svg",svg)
+   write(system+"/pixmaps/unthemed.svg",svg)
+   write(child+"/16/mimetypes/application-x-broken.svg","not an SVG")
+   write(child+"/16/mimetypes/application-x-empty.svg","<svg width=\"16\" height=\"16\"></svg>")
+   def rgba=image_ops.create(16,8,[200,30,70,255])
+   write(child+"/32/mimetypes/image-png.png",png.encode(rgba))
+   def ctx=desktop.make_context(data,roots,"Child")
+   assert(desktop.mime_type("/tmp/Test.ZZDEMO",false,ctx)=="application/x-demo","weighted user glob and alias")
+   assert(desktop.mime_type("README.zz",false,ctx)=="text/x-literal","case insensitive literal")
+   assert(desktop.mime_type("archive.TAR.GZ",false,ctx)=="application/x-compound","compound suffix")
+   assert(desktop.mime_type("foo.UPPER",false,ctx)=="application/x-sensitive","case sensitive wins tie")
+   assert(desktop.mime_type("foo.upper",false,ctx)=="application/x-system","case sensitive miss")
+   assert(desktop.mime_type("lib.so.42",false,ctx)=="application/x-pattern","bracket range wildcard")
+   assert(desktop.mime_type("file.zzremoved",false,ctx)=="" && desktop.mime_type("file.ny-unknown-regression",false,ctx)=="","removed and unknown globs")
+   assert(desktop.mime_type("file.zzdemo",true,ctx)=="inode/directory","directory overrides suffix")
+   assert(desktop.icon_names("application/x-demo",ctx)==["registered","application-x-demo","application-x-generic"],"registered icon precedence")
+   assert(desktop.lookup("registered",16,ctx)==override+"/16/mimetypes/registered.svg","user theme directory override")
+   assert(desktop.lookup("registered",32,ctx)==child+"/16@2/mimetypes/registered.svg","physical size and scale")
+   assert(desktop.lookup("registered",64,ctx)==child+"/16@2/mimetypes/registered.svg","child closest before inherited")
+   assert(desktop.lookup("other-generic",32,ctx)==parent+"/16/mimetypes/other-generic.svg","inheritance cycle bounded")
+   assert(desktop.lookup("scalable",100,ctx)==child+"/scalable/mimetypes/scalable.svg","scalable directory")
+   assert(desktop.lookup("folder",32,ctx)==hicolor+"/16/mimetypes/folder.svg","hicolor fallback")
+   assert(desktop.lookup("unthemed",32,ctx)==system+"/pixmaps/unthemed.svg","unthemed pixmap fallback")
+   assert(desktop.lookup("../registered",16,ctx)=="" && desktop.lookup("missing",16,ctx)=="","reject traversal and negative lookup")
+   def art=desktop.artwork("application/x-demo",23,ctx)
+   assert(is_dict(art) && int(art.get("width"))==23 && int(art.get("height"))==23 && int(art.get("channels"))==4,"SVG physical edge")
+   assert(to_str(art.get("path"))==override+"/16/mimetypes/registered.svg","closest themed SVG")
+   def inherited=desktop.artwork("application/x-inherited",16,ctx)
+   assert(is_dict(inherited) && to_str(inherited.get("path"))==parent+"/16/mimetypes/other-generic.svg","generic MIME icon")
+   def raster=desktop.artwork("image/png",23,ctx)
+   assert(is_dict(raster) && int(raster.get("width"))==23 && int(raster.get("height"))==12 && int(raster.get("channels"))==4,"PNG resized preserving aspect ratio")
+   def str bytes=raster["data"]
+   assert(load8(bytes,0)==200 && load8(bytes,1)==30 && load8(bytes,2)==70 && load8(bytes,3)==255,"PNG authored color")
+   assert(!is_dict(desktop.artwork("application/x-broken",16,ctx)) && !is_dict(desktop.artwork("application/x-empty",16,ctx)),"missing, corrupt and blank artwork request bundled fallback")
+   def disabled=desktop.make_context(data,roots,"off")
+   assert(!is_dict(desktop.artwork("inode/directory",16,disabled)),"explicit bundled theme mode")
+   #linux {
+      ;; Exercise the production lookup and actual atlas against this fixture,
+      ;; independent of the installed desktop themes or GPU.
+      setting("HOME",home)
+      setting("XDG_DATA_HOME",user)
+      setting("XDG_DATA_DIRS",system)
+      setting("XDG_CONFIG_HOME",root+"/config")
+      setting("XDG_CONFIG_DIRS",root+"/system-config")
+      setting("XDG_CURRENT_DESKTOP","GNOME")
+      setting("NY_UI_ICON_THEME","")
+      write(root+"/config/gtk-3.0/settings.ini","[Settings]\ngtk-icon-theme-name=Child\n")
+      assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(200,100,"desktop icon fixture"),"mock renderer")
+      icons.clear_cache()
+      def themed=icons.file_sprite("test.zzdemo",false,"file",16)
+      assert(is_dict(themed) && themed.get("desktop",false) && is_list(themed.get("uv")),"file sprite from XDG theme")
+      def resized=icons.icon_sprite(to_str(themed.get("name")),32)
+      assert(is_dict(resized) && resized.get("desktop",false) && int(resized.get("width"))==32 && int(resized.get("px"))==32 &&
+         is_list(resized.get("uv")),"sprite identity survives GUI physical resize")
+      def reused=icons.file_sprite("different.ZZDEMO",false,"file",16)
+      assert(reused.get("uv")==themed.get("uv") && reused.get("page")==themed.get("page"),"same MIME shares atlas slot")
+      def raster_sprite=icons.file_sprite("picture.png",false,"image",23)
+      assert(raster_sprite.get("desktop",false) && int(raster_sprite.get("width"))==23 && int(raster_sprite.get("height"))==12 &&
+         !raster_sprite.get("tintable",false) && is_list(raster_sprite.get("uv")),"PNG atlas sprite")
+      def bundle=icons.icon_sprite("file",16)
+      def unknown=icons.file_sprite("unknown.ny-unknown-regression",false,"file",16)
+      def broken=icons.file_sprite("broken.zzbroken",false,"file",16)
+      assert(!bundle.get("desktop",false) && unknown.get("uv")==bundle.get("uv") && broken.get("uv")==bundle.get("uv"),"unknown and broken theme art reuse bundled sprite")
+      assert(icons.file_sprite("folder",true,"folder",16).get("desktop",false) &&
+         !icons.icon_sprite("folder",16).get("desktop",false),"themed file directory only; controls retain bundled art")
+      setting("NY_UI_ICON_THEME","off")
+      icons.clear_cache()
+      assert(!icons.file_sprite("test.zzdemo",false,"file",16).get("desktop",false),"theme off resets to bundled sprite")
+      icons.clear_cache()
+      _=gfx.shutdown()
+   } #endif
+   0
+}
+exercise()
+print("DESKTOP-ICON-THEME-OK")
+NY
+}

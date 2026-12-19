@@ -9,8 +9,8 @@ shape gui_short_button_clip {
   expect_message "GUI-SHORT-BUTTON-CLIP-OK"
   source ny <<'NY'
 use core
-use core.os.ui.render as gfx
-use core.os.ui.render.viewer.gui as gui
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
 
 gfx.set_backend_type(gfx.BACKEND_MOCK)
 gui.set_enabled(true)

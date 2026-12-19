@@ -1,0 +1,157 @@
+shape gui_plot_gallery {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "GUI-PLOT-GALLERY-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.math (abs,max,min)
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.toolkit.plot as plot
+use core.os.render.viewer.gallery as gallery
+use core.os.render.window.consts as key
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"mock backend")
+def win=gfx.init_window(1120,720,"Integrated plot gallery")
+assert(win,"window")
+gui.reset_state() gui.set_enabled(true) gui.set_dense(true) gui.set_headless_input(true)
+mut dict model=gallery.create(false,0,"","browse","triangle","showcase","plot")
+mut f64 width=1120.0
+mut f64 height=720.0
+mut f64 scale=0.85
+fn frame() {
+   gallery.frame(model,0.02)
+   def int body=gallery.configure_fonts(model,scale)
+   gui.prepare_input(0,width,height)
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"begin frame")
+   gfx.set_ortho_2d(0.0,width,height,0.0)
+   gui.begin_frame(0,body,width,height)
+   gallery.draw(model,win,width,height)
+   gui.end_frame()
+   assert(gfx.end_frame(),"present frame")
+}
+fn item(str suffix) dict {
+   for root in gui.accessibility_tree().get("children",[]) {
+      for node in root.get("children",[]) {
+         def str id=to_str(node.get("id",""))
+         if str.endswith(id,"/"+suffix) || str.endswith(id,"::"+suffix) { return node }
+      }
+   }
+   {}
+}
+fn focus(str suffix) {
+   def dict node=item(suffix)
+   assert(node.len>0 && gui.accessibility_action(node["id"],"focus"),"focus "+suffix)
+   frame()
+}
+fn activate(str suffix) {
+   def dict node=item(suffix)
+   assert(node.len>0 && gui.accessibility_action(node["id"],"activate"),"activate "+suffix)
+   frame()
+}
+fn press_key(int k) {
+   _=gui.feed_event(key.EVENT_KEY_PRESSED,{"key":k})
+   frame()
+   _=gui.feed_event(key.EVENT_KEY_RELEASED,{"key":k})
+   frame()
+}
+fn move(f64 x,f64 y) { _=gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y}) }
+fn wheel(f64 x,f64 y,f64 dy) {
+   move(x,y)
+   _=gui.feed_event(key.EVENT_MOUSE_SCROLL,{"dx":0.0,"dy":dy,"x":x,"y":y})
+   frame()
+}
+fn route(str id) {
+   assert(gallery.select_capture_page(model,id),"select gallery page "+id)
+   frame() frame()
+   assert(model["showcase"]["visible_example"]==id,"actual submitted gallery page")
+}
+fn demo(str id) dict { model["showcase"]["examples"][id] }
+fn view2() dict {
+   def dict st=demo("plot")
+   st["plot_demo_view"][int(st["plot_demo_kind"])]
+}
+fn view3() dict { demo("plot3d")["plot3d_demo_view"] }
+fn choose(int i) {
+   focus("plotDemoKind")
+   press_key(key.KEY_HOME)
+   for j in range(i) { press_key(key.KEY_DOWN) }
+   assert(int(demo("plot")["plot_demo_kind"])==i,"actual mode selector "+to_str(i))
+}
+fn center(list r) list {
+   def list winr=gui.window_rect("showcase_detail")
+   def f64 x0=max(float(r[0]),float(winr[0])),x1=min(float(r[0])+float(r[2]),float(winr[0])+float(winr[2]))
+   def f64 y0=max(float(r[1]),float(winr[1])),y1=min(float(r[1])+float(r[3]),float(winr[1])+float(winr[3]))
+   assert(x1>x0 && y1>y0,"visible clipped plot region")
+   [(x0+x1)*0.5,(y0+y1)*0.5]
+}
+route("plot")
+assert(float(view2()["rect"][3])>250.0,"desktop plot uses vertical space")
+choose(1)
+assert(view2()["geometry"][0]["kind"]=="bar" && view2()["geometry"][0]["rects"].len==8,"real nonzero bar geometry")
+choose(2)
+assert(view2()["geometry"][0]["kind"]=="heatmap" && view2()["geometry"][0]["rects"].len==768,"real heatmap cells")
+def list cells=view2()["geometry"][0]["rects"]
+for row in range(24) {
+   for col in range(31) {
+      def list a=cells[row*32+col],b=cells[row*32+col+1]
+      assert(float(a[0])+float(a[2])==float(b[0]),"heatmap cells share pixel boundary")
+   }
+}
+def list p=center(view2()["rect"])
+move(float(p[0]),float(p[1])) frame()
+assert(view2()["nearest"].contains("value"),"heatmap cursor reports actual cell")
+choose(3)
+assert(view2()["xscale"]=="log" && float(view2()["bounds"][0])>0.0,"log frequency response")
+choose(0)
+activate("plotDemo/series1")
+assert(view2()["hidden"]["1"] && view2()["geometry"][1].len==0,"legend hides real series")
+activate("plotDemo/series1")
+assert(!view2()["hidden"]["1"] && view2()["geometry"][1]["lines"].len>0,"legend restores real series")
+
+;; The actual compact gallery has scrollable content beyond the viewport.
+;; Zoom must not change its scroll offset, and a wheel outside still scrolls.
+width=480.0 height=350.0
+route("plot")
+def list r=clone(view2()["rect"]),b=clone(view2()["bounds"]),m=center(r)
+def list anchor=plot.unproject(b,r,float(m[0]),float(m[1]))
+wheel(float(m[0]),float(m[1]),-1.0)
+assert(abs(float(view2()["rect"][1])-float(r[1]))<0.01,"wheel over 2D canvas does not scroll parent")
+assert(float(view2()["bounds"][1])>float(b[1]),"wheel over 2D zooms")
+def list after=plot.unproject(view2()["bounds"],r,float(m[0]),float(m[1]))
+assert(abs(float(after[0])-float(anchor[0]))<0.00001 && abs(float(after[1])-float(anchor[1]))<0.00001,"2D wheel anchor stable")
+def list detail=gui.window_rect("showcase_detail")
+wheel(float(detail[0])+12.0,float(detail[1])+8.0,-3.0)
+assert(float(view2()["rect"][1])<float(r[1])-1.0,"outside 2D canvas scrolls parent")
+
+route("plot3d")
+def list r3=clone(view3()["rect"]),p3=center(r3)
+def f64 z3=float(view3()["zoom"])
+wheel(float(p3[0]),float(p3[1]),-1.0)
+assert(abs(float(view3()["rect"][1])-float(r3[1]))<0.01 && float(view3()["zoom"])<z3,"3D canvas owns wheel")
+def list d3=gui.window_rect("showcase_detail")
+wheel(float(d3[0])+12.0,float(d3[1])+8.0,-3.0)
+assert(float(view3()["rect"][1])<float(r3[1])-1.0,"outside 3D canvas scrolls parent")
+width=1120.0 height=720.0
+route("plot3d")
+assert(float(view3()["rect"][3])>250.0,"desktop 3D plot uses vertical space")
+def list rr=view3()["rect"],mid=center(rr)
+def f64 az=float(view3()["azimuth"])
+move(float(mid[0]),float(mid[1]))
+_=gui.feed_event(key.EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":float(mid[0]),"y":float(mid[1])}) frame()
+move(float(mid[0])+40.0,float(mid[1])+20.0) frame()
+_=gui.feed_event(key.EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":float(mid[0])+40.0,"y":float(mid[1])+20.0}) frame()
+assert(abs(float(view3()["azimuth"])-az)>0.1,"integrated orbit gesture")
+activate("plot3dDemo/reset")
+assert(abs(float(view3()["azimuth"])-0.65)<0.00001,"integrated camera reset")
+_=gallery.release_fonts(model)
+gfx.shutdown()
+print("GUI-PLOT-GALLERY-OK")
+NY
+}

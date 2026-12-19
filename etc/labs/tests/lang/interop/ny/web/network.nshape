@@ -9,7 +9,7 @@ shape test_network_fetch {
 ;; Keywords: browser networking fetch asyncify fixture
 ;; Verify that browser fetch returns same-origin text after an async resume.
 use core.os as os
-use core.os.ui.window as window
+use core.os.render.window as window
 
 def body = os.fetch("index.html")
 def ok = is_str(body) && body.len > 100
@@ -30,7 +30,7 @@ shape test_websocket_echo {
 ;; Verify browser WebSocket open, send, receive, and close behavior.
 use core.os.websocket as websocket
 use core.os.time as time
-use core.os.ui.window as window
+use core.os.render.window as window
 
 def handle = websocket.open("ws://127.0.0.1:18790")
 time.msleep(1000)
@@ -56,7 +56,7 @@ shape test_websocket_lifecycle {
 ;; Keywords: browser networking websocket fixture
 ;; Verify that browser WebSocket handles expose an explicit lifecycle state.
 use core.os.websocket as websocket
-use core.os.ui.window as window
+use core.os.render.window as window
 
 def handle = websocket.open("ws://127.0.0.1:9")
 def current = handle > 0 ? websocket.state(handle) : 0
@@ -83,8 +83,8 @@ shape test_websocket_rejection {
 ;; Invalid WebSocket schemes must fail synchronously and never become handles.
 use core.os.websocket as websocket
 use core.os.time as time
-use core.os.ui.render as gfx
-use core.os.ui.window as window
+use core.os.render as gfx
+use core.os.render.window as window
 
 def wall = time.now_ms()
 def handle = websocket.open("http://127.0.0.1:9")

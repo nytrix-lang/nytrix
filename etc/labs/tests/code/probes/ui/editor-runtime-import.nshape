@@ -1,0 +1,30 @@
+shape editor-runtime-import {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "EDITOR-RUNTIME-IMPORT-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.editor.launch as launch
+use core.os.render.viewer.editor.runtime as editor
+
+;; Taking the exported entrypoint is not equivalent to executing it.
+def entry=editor.run
+assert(entry && !gfx.get_active_window(),"importing editor runtime does not open a window")
+def backend=gfx.get_backend_type()
+def cfg=launch.startup_config()
+assert(int(cfg.get("START_W",0))>=240 && int(cfg.get("START_H",0))>=180,"window configuration")
+assert(float(cfg.get("UI_DENSITY",0.0))>=0.54 && float(cfg.get("UI_DENSITY",0.0))<=1.25,"bounded density")
+assert(int(cfg.get("FONT_BODY_SIZE",0))>=8 && int(cfg.get("FONT_BODY_SIZE",0))<=96,"bounded font configuration")
+def mode=cfg.get("EDITOR_PRESENT_MODE","")
+assert(mode=="fifo" || mode=="immediate","presentation configuration")
+def probes=launch.probe_flags()
+assert(probes.len==34 && is_bool(probes.get("POPUPS")) && is_bool(probes.get("LSP")) && is_bool(probes.get("DAP")),"complete runtime probe configuration")
+assert(!gfx.get_active_window() && gfx.get_backend_type()==backend,"reading configuration has no renderer side effects")
+print("EDITOR-RUNTIME-IMPORT-OK")
+NY
+}

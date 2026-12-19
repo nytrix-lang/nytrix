@@ -16,7 +16,7 @@ use core.os.sound.daw.plan as plan
 use core.tbuf (f64buf_load)
 def a=malloc(65536)
 def b=malloc(65536)
-def doc=tl.project()
+def doc=tl.project(true)
 def track=doc["tracks"][1]
 track["solo"]=true
 track["patch"]=3
@@ -94,7 +94,7 @@ assert(memcmp(a,b,65536)!=0,"sidechain key follows the selected lane")
 track["rack"]=[]
 bounce(doc,b,257)
 def fx={"kind":0,"amount":0.74,"rate":0.36,"mix":0.85,"bypass":false}
-def compensation=tl.project()
+def compensation=tl.project(true)
 def lane=compensation["tracks"][1]
 lane["solo"]=true
 lane["patterns"][0][2]=40

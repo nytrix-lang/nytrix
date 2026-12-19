@@ -41,7 +41,7 @@ assert(curves.compile(p,0,markers,true),"warp")
 assert(curves.evaluate(p,0,0.125)==0.25 && curves.evaluate(p,0,0.625)==0.75,"piecewise mapping")
 assert(curves.preview(markers,true)[24]==0.0,"preview shares kernel")
 free(p)
-def doc=tl.project()
+def doc=tl.project(true)
 doc["bars"]=[[0,240,1,8]]
 doc["markers"]=[""]
 doc["tracks"][0]["solo"]=true
