@@ -7,7 +7,7 @@ use core.os.atomic as atom
 use core.os.sound.daw.plugin.insert as insert
 use core.os.sound.daw.plugin.block as audio
 use core.os.sound.daw.plugin.automation as automation
-use core.os.sound.daw.plugin.track_buffer as trackbuf
+use core.os.sound.daw.plugin.trackbuffer as trackbuf
 use core.os.sound.daw.plugin.notes as notes
 
 def int max_latency=262144
@@ -23,13 +23,19 @@ fn track_buffer(ptr raw) ptr { raw ? load64(raw,24) : 0 }
 
 fn _at(ptr chain,int i) ptr { ptr_add(chain,header+i*stride) }
 
-fn slot(dict chain,int index) dict { chain.get("handles",[]).get(index,{}) }
+fn slot(dict chain,int index) dict {
+   if chain.len==0 || index<0 { return {} }
+   def list handles=chain.get("handles",[])
+   if index>=handles.len { return {} }
+   handles[index]
+}
 
 fn total_slots(dict chain) int { chain.get("handles",[]).len }
 
 fn latency(dict chain) int { int(chain.get("latency",0)) }
 
 fn close(dict chain) {
+   if chain.len==0 { return }
    def ptr raw=chain.get("raw",0)
    if !raw { return }
    chain["raw"]=0
@@ -80,6 +86,7 @@ fn open(list settings,int rate) dict {
       def entry=settings[i]
       def int track=int(entry.get("track",-1))
       def dict handle=insert.open(entry["file"],entry["id"],rate,entry.get("state",""),track>=0)
+      if handle.len==0 { close(result) return {} }
       def ptr instance=handle.get("instance",0)
       if !instance { close(result) return {} }
       result["handles"]=result["handles"].append(handle)
@@ -182,6 +189,7 @@ fn _align_groups(ptr raw,ptr totals) bool {
 }
 
 fn status(dict chain,int index=0) int {
+   if chain.len==0 { return 0 }
    def ptr raw=chain.get("raw",0)
    if !raw || index<0 || index>=load32(raw,0) { return 0 }
    int(atom.atomic_load(_at(raw,index),40))

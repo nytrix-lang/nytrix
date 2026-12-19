@@ -338,7 +338,7 @@ def ACCEL_OBJECT = _normalize_accel_object(_env_str_or("NYTRIX_ACCEL_OBJECT", "a
 fn gpu_mode() str {
    "Returns the configured GPU mode: `off`, `auto`, or `opencl`.
    Configure via compiler CLI flag `--gpu`."
-   GPU_MODE
+   _normalize_gpu_mode(_env_str_or("NYTRIX_GPU_MODE", "auto"))
 }
 
 fn gpu_backend() str {
@@ -350,7 +350,7 @@ fn gpu_backend() str {
 fn gpu_offload() str {
    "Returns GPU offload policy: `off`, `auto`, `on`, or `force`.
    Configure via compiler CLI flag `--gpu-offload`."
-   GPU_OFFLOAD
+   _normalize_gpu_offload(_env_str_or("NYTRIX_GPU_OFFLOAD", "auto"))
 }
 
 fn gpu_min_work() int {
@@ -373,11 +373,12 @@ fn gpu_fast_math() bool {
 
 fn gpu_available() bool {
    "Returns true when the selected GPU backend appears available on this host."
-   GPU_AVAILABLE
+   _compute_gpu_available()
 }
 
 fn gpu_offload_status(int work_items=0) dict {
    "Returns an offload decision map for `work_items`."
+   def available=_compute_gpu_available()
    mut selected_backend = GPU_BACKEND
    if selected_backend == "auto" { selected_backend = _pick_auto_gpu_backend() }
    def min_work_eff = _effective_gpu_min_work()
@@ -385,7 +386,7 @@ fn gpu_offload_status(int work_items=0) dict {
    mut reason = "cpu_default"
    if GPU_MODE == "off" { reason = "gpu_mode_off" } elif GPU_BACKEND == "none" {
       reason = "gpu_backend_none"
-   } elif !GPU_AVAILABLE {
+   } elif !available {
       if GPU_OFFLOAD == "force" { reason = "forced_but_backend_unavailable" }
       else { reason = "gpu_backend_unavailable" }
    } elif GPU_OFFLOAD == "off" {
@@ -403,7 +404,7 @@ fn gpu_offload_status(int work_items=0) dict {
    mut active_reason = "runtime_backend_unimplemented"
    if !policy_selected { active_reason = "policy_not_selected" }
    {"mode": GPU_MODE, "backend": GPU_BACKEND, "selected_backend": selected_backend, "offload": GPU_OFFLOAD,
-      "available": GPU_AVAILABLE, "min_work": GPU_MIN_WORK, "effective_min_work": min_work_eff,
+      "available": available, "min_work": GPU_MIN_WORK, "effective_min_work": min_work_eff,
       "work_items": work_items, "async": GPU_ASYNC, "fast_math": GPU_FAST_MATH, "policy_selected": policy_selected,
       "active": active, "reason": reason, "active_reason": active_reason}
 }
@@ -442,7 +443,7 @@ fn accel_target_triple(any target="") str {
 
 fn accel_binary_kind(any target="") str {
    "Returns emitted device binary kind: `ptx|o|spv|hsaco|none`."
-   if ACCEL_OBJECT != "auto" { return ACCEL_OBJECT }
+   if ACCEL_OBJECT != "auto" { return _normalize_accel_object(ACCEL_OBJECT) }
    def t = _resolve_accel_target(target)
    if t == "nvptx" { return "ptx" }
    if t == "amdgpu" { return "o" }
@@ -493,7 +494,7 @@ fn accel_target_status(any target="") dict {
    {"configured_target": configured, "selected_target": selected, "triple": accel_target_triple(selected),
       "object_kind": accel_binary_kind(selected), "object_ext": accel_binary_ext(selected),
       "runtime_available": runtime_ok, "toolchain_available": toolchain_ok, "available": available,
-      "gpu_backend": GPU_BACKEND, "gpu_available": GPU_AVAILABLE, "reason": reason}
+      "gpu_backend": GPU_BACKEND, "gpu_available": _compute_gpu_available(), "reason": reason}
 }
 
 fn accel_compile_plan(str input_path, any output_path="", any target="") dict {

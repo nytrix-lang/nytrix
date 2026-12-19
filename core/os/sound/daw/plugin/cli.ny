@@ -1,4 +1,4 @@
-;; Shared entry point for the DAW and the standalone scanner.
+;; DAW command-line plug-in scanning and supervised offline rendering.
 module core.os.sound.daw.plugin.cli(run,render_mix,render_child)
 use core
 use core.os (pid,getcwd,file_exists,file_remove,file_read)
@@ -22,7 +22,7 @@ fn run(list argv,int base) int {
       return 0
    }
    if first=="--help" || first=="-h" {
-      print("daw-plugins [--retry] [--metadata] [CLAP file, VST3 bundle or directory ...]")
+      print("daw --scan-plugins [--retry] [--metadata] [CLAP file, VST3 bundle or directory ...]")
       return 0
    }
    mut bool retry=false, metadata=!os.IS_LINUX

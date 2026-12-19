@@ -15,8 +15,12 @@ use core.os.sound.backend.shared as shared
       fn AudioQueueStart(ptr queue,ptr time) i32
       fn AudioQueueDispose(ptr queue,u8 immediate) i32
    }
-   def int queue_buffers=3
-   fn _returned(ptr st,ptr queue,ptr buffer) {
+} #endif
+
+def int queue_buffers=3
+
+fn _returned(ptr st,ptr queue,ptr buffer) {
+   #macos {
       mut int i=0
       while i<queue_buffers {
          if load64(st,24+8*i)==buffer {
@@ -25,20 +29,38 @@ use core.os.sound.backend.shared as shared
          }
          i+=1
       }
-   }
-   fn _enqueue(ptr st,ptr src,int bytes,int slot) bool {
+   } #else {  } #endif
+}
+
+fn _enqueue(ptr st,ptr src,int bytes,int slot) bool {
+   #macos {
       def ptr buffer=load64(st,24+8*slot)
       def ptr data=load64(buffer,8)
       if !data || bytes>int(load32(buffer,0)) { return false }
       if src { memcpy(data,src,bytes) } else { memset(data,0,bytes) }
       store32(buffer,bytes,16)
       atom.atomic_store(st,0,48+8*slot)
-      AudioQueueEnqueueBuffer(load64(st),buffer,0,0)==0
-   }
-   fn is_available() bool { true }
-   fn init(dict ctx) any { shared.init_output_device(ctx,true,"Core Audio Default","coreaudio_default") }
-   @effects(all)
-   fn stream_open(dict stream) any {
+      if AudioQueueEnqueueBuffer(load64(st),buffer,0,0)==0 { return true }
+      atom.atomic_store(st,1,48+8*slot)
+      false
+   } #else { return false } #endif
+}
+
+fn is_available() bool {
+   #macos {
+      true
+   } #else { return false } #endif
+}
+
+fn init(dict ctx) any {
+   #macos {
+      shared.init_output_device(ctx,true,"Core Audio Default","coreaudio_default")
+   } #else { return 0 } #endif
+}
+
+@effects(all)
+fn stream_open(dict stream) any {
+   #macos {
       def int rate=int(stream.get("sample_rate",0))
       def int channels=int(stream.get("channels",0))
       def int format=int(stream.get("format",0))
@@ -63,28 +85,36 @@ use core.os.sound.backend.shared as shared
       store64(st,1024*stride,16)
       for i in range(queue_buffers) {
          if AudioQueueAllocateBuffer(load64(st),1024*stride,ptr_add(st,24+8*i))!=0 {
-            _=AudioQueueDispose(load64(st),1)
-            free(st)
+            if AudioQueueDispose(load64(st),1)==0 { free(st) }
             return false
          }
          atom.atomic_store(st,1,48+8*i)
       }
       stream["handle"]=st
       stream
-   }
-   fn stream_start(dict stream) bool {
+   } #else { return false } #endif
+}
+
+fn stream_start(dict stream) bool {
+   #macos {
       def ptr st=stream.get("handle",0)
       if !st { return false }
       if !_enqueue(st,0,512*int(load64(st,8)),0) { return false }
       AudioQueueStart(load64(st),0)==0
-   }
-   fn stream_stop(dict stream) {
+   } #else { return false } #endif
+}
+
+fn stream_stop(dict stream) {
+   #macos {
       def ptr st=stream.get("handle",0)
       if !st { return }
       stream["handle"]=0
       if AudioQueueDispose(load64(st),1)==0 { free(st) }
-   }
-   fn write(ptr st,ptr data,int bytes) bool {
+   } #else {  } #endif
+}
+
+fn write(ptr st,ptr data,int bytes) bool {
+   #macos {
       if !st || !data || bytes<0 || bytes%int(load64(st,8))!=0 { return false }
       mut int written=0
       while written<bytes {
@@ -105,14 +135,5 @@ use core.os.sound.backend.shared as shared
          written+=count
       }
       true
-   }
-} #else {
-   fn is_available() bool { false }
-   fn init(dict ctx) any { 0 }
-   fn stream_open(dict stream) any { false }
-   fn stream_start(dict stream) bool { false }
-   fn stream_stop(dict stream) {}
-   fn write(ptr st,ptr data,int bytes) bool { false }
+   } #else { return false } #endif
 }
-
-#endif

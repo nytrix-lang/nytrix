@@ -19,19 +19,37 @@ use core.os.sound.backend.shared as shared
       fn WaitForSingleObject(ptr handle,u32 timeout_ms) u32
       fn CloseHandle(ptr handle) i32
    }
-   fn _method(ptr object,int index) any {
+} #endif
+
+fn _method(ptr object,int index) any {
+   #windows {
       def ptr vtable=load64(object)
       def ptr address=load64(vtable,8*index)
+      if (int(address)&7)==6 { return ptr_add(0,int(address)*8+6) }
       __tag_native(address)
-   }
-   fn _ok(any status) bool { (int(status)&2147483648)==0 }
-   fn _release(ptr object) {
+   } #else { return 0 } #endif
+}
+
+fn _ok(any status) bool {
+   #windows {
+      (int(status)&2147483648)==0
+   } #else { return false } #endif
+}
+
+fn _release(ptr object) {
+   #windows {
       if object { _=ffi.any1(_method(object,2),object) }
-   }
-   fn _guid(ptr out,int a,int b,int c,int d) {
+   } #else {  } #endif
+}
+
+fn _guid(ptr out,int a,int b,int c,int d) {
+   #windows {
       store32(out,a,0) store32(out,b,4) store32(out,c,8) store32(out,d,12)
-   }
-   fn _init_endpoint(ptr st,ptr tmp,int rate,int channels,int stride,int format) bool {
+   } #else {  } #endif
+}
+
+fn _init_endpoint(ptr st,ptr tmp,int rate,int channels,int stride,int format) bool {
+   #windows {
       def ptr out=ptr_add(tmp,64)
       def ptr enum_id=tmp
       def ptr client_id=ptr_add(tmp,16)
@@ -75,8 +93,11 @@ use core.os.sound.backend.shared as shared
       if !event { return false }
       store64(st,event,16)
       _ok(ffi.any2(_method(client,13),client,event))
-   }
-   fn _destroy(ptr st) {
+   } #else { return false } #endif
+}
+
+fn _destroy(ptr st) {
+   #windows {
       def ptr client=load64(st,0)
       if client && load32(st,40)!=0 { _=ffi.any1(_method(client,11),client) }
       _release(load64(st,8))
@@ -85,10 +106,23 @@ use core.os.sound.backend.shared as shared
       if event { _=CloseHandle(event) }
       CoUninitialize()
       free(st)
-   }
-   fn is_available() bool { true }
-   fn init(dict ctx) any { shared.init_output_device(ctx,true,"WASAPI Default","wasapi_default") }
-   fn stream_open(dict stream) any {
+   } #else {  } #endif
+}
+
+fn is_available() bool {
+   #windows {
+      true
+   } #else { return false } #endif
+}
+
+fn init(dict ctx) any {
+   #windows {
+      shared.init_output_device(ctx,true,"WASAPI Default","wasapi_default")
+   } #else { return 0 } #endif
+}
+
+fn stream_open(dict stream) any {
+   #windows {
       def int rate=int(stream.get("sample_rate",0))
       def int channels=int(stream.get("channels",0))
       def int format=int(stream.get("format",0))
@@ -105,30 +139,42 @@ use core.os.sound.backend.shared as shared
       if !ok { _destroy(st) return false }
       stream["handle"]=st
       stream
-   }
-   fn _packet(ptr st,ptr source,int frames) bool {
+   } #else { return false } #endif
+}
+
+fn _packet(ptr st,ptr source,int frames) bool {
+   #windows {
       def ptr render=load64(st,8)
       def ptr out=ptr_add(st,32)
       if !_ok(ffi.any3(_method(render,3),render,frames,out)) { return false }
       def ptr data=load64(out)
       if source && data { memcpy(data,source,frames*int(load32(st,28))) }
       _ok(ffi.any3(_method(render,4),render,frames,source && data ? 0 : 2))
-   }
-   fn stream_start(dict stream) bool {
+   } #else { return false } #endif
+}
+
+fn stream_start(dict stream) bool {
+   #windows {
       def ptr st=stream.get("handle",0)
       if !st { return false }
       def ptr client=load64(st)
       if !_packet(st,0,load32(st,24)) || !_ok(ffi.any1(_method(client,10),client)) { return false }
       store32(st,1,40)
       true
-   }
-   fn stream_stop(dict stream) {
+   } #else { return false } #endif
+}
+
+fn stream_stop(dict stream) {
+   #windows {
       def ptr st=stream.get("handle",0)
       if !st { return }
       stream["handle"]=0
       _destroy(st)
-   }
-   fn write(ptr st,ptr data,int frames,int stride) bool {
+   } #else {  } #endif
+}
+
+fn write(ptr st,ptr data,int frames,int stride) bool {
+   #windows {
       if !st || !data || frames<0 || stride!=int(load32(st,28)) { return false }
       def ptr client=load64(st)
       def ptr scratch=ptr_add(st,44)
@@ -148,14 +194,5 @@ use core.os.sound.backend.shared as shared
          deadline=ticks()+500000000
       }
       true
-   }
-} #else {
-   fn is_available() bool { false }
-   fn init(dict ctx) any { 0 }
-   fn stream_open(dict stream) any { false }
-   fn stream_start(dict stream) bool { false }
-   fn stream_stop(dict stream) {}
-   fn write(ptr st,ptr data,int frames,int stride) bool { false }
+   } #else { return false } #endif
 }
-
-#endif

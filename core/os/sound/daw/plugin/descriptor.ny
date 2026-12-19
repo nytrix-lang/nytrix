@@ -1,22 +1,159 @@
 ;; Executed in the scanner subprocess. No shared libraries are loaded by
 ;; the catalog process. Offsets below describe the published 64-bit ABIs.
-module core.os.sound.daw.plugin.descriptor(binary,describe,native_method)
+module core.os.sound.daw.plugin.descriptor(binary,describe,native_method,supported,load_library,vst_enter,vst_leave,vst_uid)
 use core
 use core.os.fs as fs
 use core.os.ffi as ffi
 use core.os.path as path
 use core.os.prim as os
+use core.os (getcwd)
 use core.str as str
 
+fn supported() bool {
+   (os.IS_LINUX || os.IS_WINDOWS || os.IS_MACOS) && (os.IS_X86_64 || os.IS_AARCH64)
+}
+
+#windows {
+   #link "kernel32"
+   extern "" {
+      fn MultiByteToWideChar(u32 codepage,u32 flags,ptr input,i32 size,ptr output,i32 count) i32
+      fn LoadLibraryExW(ptr name,ptr file,u32 flags) ptr
+   }
+} #endif
+
+#macos {
+   #link "-framework CoreFoundation"
+   extern "" {
+      fn CFURLCreateFromFileSystemRepresentation(ptr allocator,ptr bytes,i64 length,u8 directory) ptr
+      fn CFBundleCreate(ptr allocator,ptr url) ptr
+      fn CFBundleCopyExecutableURL(ptr bundle) ptr
+      fn CFURLGetFileSystemRepresentation(ptr url,u8 resolve,ptr buffer,i64 capacity) u8
+      fn CFRelease(ptr object)
+   }
+} #endif
+
+fn _bundle(str file) ptr {
+   #macos {
+      def ptr url=CFURLCreateFromFileSystemRepresentation(0,cstr(file),file.len,1)
+      if !url { return 0 }
+      def ptr bundle=CFBundleCreate(0,url)
+      CFRelease(url)
+      return bundle
+   } #endif
+   0
+}
+
+fn _release_bundle(ptr bundle) {
+   #macos { if bundle { CFRelease(bundle) } } #endif
+}
+
+fn _bundle_executable(str file) str {
+   #macos {
+      def ptr bundle=_bundle(file)
+      if !bundle { return "" }
+      def ptr url=CFBundleCopyExecutableURL(bundle)
+      _release_bundle(bundle)
+      if !url { return "" }
+      def ptr buf=zalloc(32768)
+      if !buf { CFRelease(url) return "" }
+      def bool ok=CFURLGetFileSystemRepresentation(url,1,buf,32768)!=0
+      CFRelease(url)
+      mut str executable=""
+      if ok { executable=str.cstr_to_str(buf) }
+      free(buf)
+      return executable
+   } #endif
+   ""
+}
+
 fn binary(str file) str {
-   if str.endswith(file,".clap") && fs.is_file(file) { return file }
-   if str.endswith(file,".vst3") && fs.is_dir(file) {
+   if !supported() { return "" }
+   def str lower=str.lower(file)
+   def bool clap=str.endswith(lower,".clap")
+   def bool vst=str.endswith(lower,".vst3")
+   if !clap && !vst { return "" }
+   if fs.is_file(file) && (clap || os.IS_WINDOWS) { return file }
+   if fs.is_dir(file) && os.IS_MACOS { return _bundle_executable(file) }
+   if vst && fs.is_dir(file) {
       def name=path.basename(file)
-      def abi=os.IS_X86_64 ? "x86_64-linux" : "aarch64-linux"
-      def binary_file=path.join(path.join(path.join(file,"Contents"),abi),slice(name,0,name.len-5)+".so")
+      def abi=os.IS_WINDOWS ? (os.IS_X86_64 ? "x86_64-win" : "arm64-win") : (os.IS_X86_64 ? "x86_64-linux" : "aarch64-linux")
+      def filename=os.IS_WINDOWS ? name : slice(name,0,name.len-5)+".so"
+      def binary_file=path.join(path.join(path.join(file,"Contents"),abi),filename)
       if fs.is_file(binary_file) { return binary_file }
    }
    ""
+}
+
+fn load_library(str file) any {
+   if file=="" { return 0 }
+   #windows {
+      def str absolute=path.normalize(path.is_abs(file) ? file : path.join(getcwd(),file))
+      def int n=MultiByteToWideChar(65001,8,cstr(absolute),-1,0,0)
+      if n<=0 { return 0 }
+      def ptr wide=zalloc(n*2)
+      if !wide { return 0 }
+      if MultiByteToWideChar(65001,8,cstr(absolute),-1,wide,n)!=n { free(wide) return 0 }
+      ;; Search the selected plug-in's own directory and trusted default DLL
+      ;; directories; do not inject the current working directory.
+      def ptr lib=LoadLibraryExW(wide,0,0x1100)
+      free(wide)
+      return lib ? __tag_native(lib) : 0
+   } #endif
+   ffi.dlopen(file,ffi.RTLD_NOW())
+}
+
+;; VST3 module entry/exit differs on every desktop OS. Keep the CFBundle
+;; alive until bundleExit; release only after all interfaces are released.
+fn vst_enter(any lib,str file) dict {
+   if !lib { return {} }
+   #windows {
+      def start=ffi.dlsym(lib,"InitDll")
+      def stop=ffi.dlsym(lib,"ExitDll")
+      if (!!start)!=(!!stop) { return {} }
+      if start && (ffi.int32zero(start)&255)==0 { return {} }
+      return {"ready":true,"exit":stop,"bundle":0}
+   } #endif
+   #macos {
+      def start=ffi.dlsym(lib,"bundleEntry")
+      def stop=ffi.dlsym(lib,"bundleExit")
+      if !start || !stop { return {} }
+      def ptr bundle=_bundle(file)
+      if !bundle { return {} }
+      if (ffi.int64one(start,int(bundle))&255)==0 { _release_bundle(bundle) return {} }
+      return {"ready":true,"exit":stop,"bundle":bundle}
+   } #endif
+   def start=ffi.dlsym(lib,"ModuleEntry")
+   def stop=ffi.dlsym(lib,"ModuleExit")
+   if !start || !stop || (ffi.int64one(start,int(__ffi_untag_ptr(lib)))&255)==0 { return {} }
+   {"ready":true,"exit":stop,"bundle":0}
+}
+
+fn vst_leave(dict module_state) {
+   def stop=module_state.get("exit",0)
+   if stop { _=ffi.int32zero(stop) }
+   _release_bundle(module_state.get("bundle",0))
+}
+
+;; Steinberg's Windows COM-compatible FUID representation differs in the
+;; first three GUID fields. Public IDs stay in canonical hexadecimal order.
+fn _uid_index(int i) int {
+   if os.IS_WINDOWS {
+      if i<4 { return 3-i }
+      if i<6 { return 9-i }
+      if i<8 { return 13-i }
+   }
+   i
+}
+
+fn vst_uid(ptr dst,str id) bool {
+   if !dst || id.len!=32 { return false }
+   for i in range(16) {
+      def int hi=str.hex_digit(load8(id,2*i))
+      def int lo=str.hex_digit(load8(id,2*i+1))
+      if hi<0 || lo<0 { return false }
+      store8(dst,16*hi+lo,_uid_index(i))
+   }
+   true
 }
 
 fn _text(ptr p,int limit) str {
@@ -75,18 +212,18 @@ fn _class_id(ptr info) str {
    def str hex="0123456789ABCDEF"
    mut str id=""
    for i in range(16) {
-      def int b=load8(info,i)
+      def int b=load8(info,_uid_index(i))
       id+=slice(hex,b>>4,(b>>4)+1)+slice(hex,b&15,(b&15)+1)
    }
    id
 }
 
-fn _vst3(any lib) list {
-   def any start=ffi.dlsym(lib,"ModuleEntry")
-   def any stop=ffi.dlsym(lib,"ModuleExit")
+fn _vst3(any lib,str file) list {
    def any get_factory=ffi.dlsym(lib,"GetPluginFactory")
-   if !start || !stop || !get_factory || (ffi.int64one(start,int(__ffi_untag_ptr(lib)))&255)==0 { return [] }
-   defer { _=ffi.int32zero(stop) }
+   if !get_factory { return [] }
+   def state=vst_enter(lib,file)
+   if !state.get("ready",false) { return [] }
+   defer { vst_leave(state) }
    def ptr factory=__ffi_untag_ptr(ffi.pointer0(get_factory))
    if !factory { return [] }
    def ptr vtable=load64(factory)
@@ -114,12 +251,12 @@ fn _vst3(any lib) list {
 }
 
 fn describe(str file) list {
-   if !os.IS_LINUX || !(os.IS_X86_64 || os.IS_AARCH64) { return [] }
+   if !supported() { return [] }
    def bin=binary(file)
    if bin=="" { return [] }
-   def any lib=ffi.dlopen(bin,ffi.RTLD_NOW())
+   def any lib=load_library(bin)
    if !lib { return [] }
    defer { _=ffi.dlclose(lib) }
-   if str.endswith(file,".clap") { return _clap(lib,file) }
-   _vst3(lib)
+   if str.endswith(str.lower(file),".clap") { return _clap(lib,file) }
+   _vst3(lib,file)
 }

@@ -27,7 +27,7 @@ module core.os.memscan(
    TYPE_NAMES, MODES, MAX_RESULTS,
    type_index, type_name, type_size,
    parse_value, parsed_type, parsed_int, parsed_float,
-   attach, detach_process, attached, pid, last_error,
+   attach, detach_process, attached, pid, last_error, can_write,
    load_maps, read_bytes, write_bytes,
    scan, previous, reset, depth, count, truncated, is_snapshot,
    snapshot_bytes, addr_at, type_at, read_value_text, value_text, decode_text,
@@ -412,23 +412,28 @@ fn _mode_index(str mode) int {
 ;; ---- process access -------------------------------------------------------
 mut int _fd = -1
 mut int _pid = 0
+mut bool _write_allowed = false
 mut str _err = ""
 
 fn last_error() str { "Returns the last error message, or \"\"." _err }
 
 fn attached() bool { "True while a process is attached." _fd >= 0 }
 
+fn can_write() bool { "True when the current attachment has write access." _fd >= 0 && _write_allowed }
+
 fn pid() int { "Returns the attached process id, or 0." _pid }
 
-fn attach(int p) bool {
-   "Opens /proc/<p>/mem for reading and writing. Returns false and sets last_error when it cannot(permissions, no such process)."
+fn attach(int p, bool allow_write=true) bool {
+   "Attaches using existing OS permissions. If allow_write is false, opens only for reading."
    detach_process()
    _err = ""
    if p <= 0 { _err = "invalid pid" return false }
-   mut int fd = __open_raw("/proc/" + to_str(p) + "/mem", 2, 0)
+   mut int fd = -1
+   if allow_write { fd = __open_raw("/proc/" + to_str(p) + "/mem", 2, 0) }
+   _write_allowed = fd >= 0
    if fd < 0 { fd = __open_raw("/proc/" + to_str(p) + "/mem", 0, 0) }
    if fd < 0 {
-      _err = "cannot open /proc/" + to_str(p) + "/mem(needs ptrace access: run as root or set kernel.yama.ptrace_scope=0)"
+      _err = "Cannot attach to PID " + to_str(p) + ": process unavailable or access denied. Use a target that authorizes debugging."
       return false
    }
    _fd = fd
@@ -443,7 +448,14 @@ fn detach_process() any {
    if _fd >= 0 { __close(_fd) }
    _fd = -1
    _pid = 0
+   _write_allowed = false
    0
+}
+
+fn _require_write() bool {
+   if !attached() { _err = "not attached" return false }
+   if !can_write() { _err = "read-only attachment: write access unavailable" return false }
+   true
 }
 
 fn _sys_pread_nr() int {
@@ -496,7 +508,7 @@ fn _read_into(ptr buf, int addr, int len) int {
 
 fn write_bytes(int addr, ptr src, int len) bool {
    "Writes `len` bytes from `src` at `addr` in the attached process."
-   if _fd < 0 || len <= 0 { return false }
+   if !_require_write() || len <= 0 { return false }
    mut int off = 0
    while off < len {
       def int n = _pwrite(ptr_add(src, off), len - off, addr + off)
@@ -1023,6 +1035,8 @@ fn _next_scan(int m, list types) bool {
 ;; ---- writes and locks -----------------------------------------------------
 fn set_one(int i, str value) bool {
    "Writes `value` to result `i`, encoded in that result's type."
+   _err = ""
+   if !_require_write() { return false }
    if !parse_value(value) { _err = "cannot parse value '" + value + "'" return false }
    def int t = type_at(i)
    def int bits = _encode(t)
@@ -1033,7 +1047,7 @@ fn set_one(int i, str value) bool {
 fn write_value(int addr, str value, int t) bool {
    "Writes `value` encoded as type index `t` at `addr`. Returns false and sets last_error when it does not parse, does not fit, or the write fails."
    _err = ""
-   if _fd < 0 { _err = "not attached" return false }
+   if !_require_write() { return false }
    if t < 0 || t >= TYPE_NAMES.len { _err = "unknown type" return false }
    if !parse_value(value) { _err = "cannot parse value '" + value + "'" return false }
    def int bits = _encode(t)
@@ -1061,6 +1075,7 @@ fn region_shared(any r) bool {
 fn set_all(str value) bool {
    "Writes `value` to every result of the current level, each encoded in its own type. Returns false and sets last_error on the first failure."
    _err = ""
+   if !_require_write() { return false }
    if !parse_value(value) { _err = "cannot parse value '" + value + "'" return false }
    def int n = _count()
    if n == 0 { _err = "no results" return false }
@@ -1083,12 +1098,14 @@ mut int _lock_last = 0
 
 fn lock_start(str value) bool {
    "Keeps writing `value` to the current results about every 100 ms(call lock_tick from the frame loop). Returns false when the value does not parse or there are no results."
+   if !_require_write() { return false }
    if !parse_value(value) { _err = "cannot parse value '" + value + "'" return false }
    if _count() == 0 { _err = "no results to lock" return false }
    _lock_value = value
-   _lock_on = 1
    _lock_last = 0
-   set_all(value)
+   if !set_all(value) { lock_stop() return false }
+   _lock_on = 1
+   true
 }
 
 fn lock_stop() any { "Stops the value lock." _lock_on = 0 }
@@ -1101,5 +1118,6 @@ fn lock_tick() bool {
    def int now = ticks()
    if _lock_last != 0 && now - _lock_last < 100000000 { return false }
    _lock_last = now
-   set_all(_lock_value)
+   if !set_all(_lock_value) { lock_stop() return false }
+   true
 }

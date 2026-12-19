@@ -1,9 +1,8 @@
 ;; CLAP control-thread lifecycle and raw audio-thread block processor.
 ;; CLAP's 64-bit C ABI uses planar channels and a sample clock in frames.
-module core.os.sound.daw.plugin.clap(render,open,close,start,stop,process,service,parameter,prepare_parameter,automatic,save_state,event,parameters,send_ump,reset_ump)
+module core.os.sound.daw.plugin.clap(render,open,close,start,stop,process,service,parameter,parameter_pending,prepare_parameter,automatic,save_state,event,parameters,send_ump,reset_ump,capture,choose,create_output,push_output,read_output,input_limit)
 use core
-use core.os (file_read,file_write,file_exists,file_remove)
-use core.os.subprocess (run_capture)
+use core.os (file_exists)
 use core.os.atomic as atom
 use core.math.float (is_nan,is_inf)
 use core.os.ffi as ffi
@@ -13,10 +12,207 @@ use core.os.sound.source as source
 use core.os.sound.daw.engine as engine
 use core.os.sound.daw.plugin.block as audio
 use core.os.sound.daw.plugin.notes as notes
-use core.os.sound.daw.plugin.clap_events as events
-use core.os.sound.daw.plugin.ump_queue as ump
+use core.os.sound.ump as packet
+use core.os.sound.daw.plugin.umpqueue as ump
 use core.os.sound.daw.plugin.descriptor as descriptor
+use core.os.sound.daw.plugin.stateio as state_io
 
+;; Note encoding and bounded audio-to-control CLAP core events.
+def int input_limit=notes.limit+16
+def int capacity=64
+def int sysex_limit=1024
+def int output_stride=56+sysex_limit
+
+fn choose(ptr plugin,ptr ports) int {
+   def count=descriptor.native_method(ports,0)
+   def get=descriptor.native_method(ports,8)
+   if !count || !get || int(ffi.any2(count,plugin,1))<1 { return 0 }
+   def ptr info=zalloc(272)
+   if !info { return 0 }
+   defer { free(info) }
+   if (ffi.pointer4uint32uint64pointerint32(get,plugin,0,1,info)&255)==0 { return 0 }
+   def int accepted=load32(info,4)
+   def int hint=load32(info,8)
+   mut int chosen=0
+   if (accepted&1)!=0 { chosen=1 }
+   elif (hint==2 || hint==4 || hint==8) && (accepted&hint)!=0 { chosen=hint }
+   elif (accepted&8)!=0 { chosen=8 }
+   elif (accepted&4)!=0 { chosen=4 }
+   else { chosen=accepted&2 }
+   chosen==0 ? 0 : (chosen|((accepted&8)<<4))
+}
+
+fn _midi(ptr dst,int dialect,int frame,int status,int data1,int data2) {
+   memset(dst,0,40)
+   store32(dst,24,0) store32(dst,frame,4)
+   if dialect==8 {
+      store32(dst,36,0) store16(dst,12,10)
+      ;; MIDI 2.0 Channel Voice for note on/off, MIDI 1.0 UMP for control
+      ;; messages whose source representation is already seven-bit MIDI.
+      if (status&224)==128 {
+         store32(dst,0x40000000|(status<<16)|(data1<<8),20)
+         def int velocity=int((data2*65535+63)/127)
+         store32(dst,velocity<<16,24)
+      } else {
+         store32(dst,0x20000000|(status<<16)|(data1<<8)|data2,20)
+      }
+   } else {
+      store16(dst,10,10)
+      store8(dst,status,18) store8(dst,data1,19) store8(dst,data2,20)
+   }
+}
+
+fn _expression(ptr dst,ptr src,int dialect) {
+   def int frame=load32(src,0)
+   def int id=load8(src,9)
+   def int raw=load16(src,14)
+   def int channel=load16(src,10)&15
+   if dialect!=1 {
+      if id==2 { _midi(dst,dialect,frame,224+channel,raw&127,(raw>>7)&127) }
+      elif id==6 { _midi(dst,dialect,frame,208+channel,raw,0) }
+      else { _midi(dst,dialect,frame,176+channel,74,raw) }
+      return
+   }
+   memset(dst,0,40)
+   store32(dst,40,0) store32(dst,frame,4) store16(dst,4,10)
+   store32(dst,id,16) store32(dst,load32(src,4),20)
+   store16(dst,channel,26) store16(dst,load16(src,12),28)
+   store64(dst,load64(src,16),32)
+}
+
+fn _native(ptr dst,ptr src,bool panic) {
+   memset(dst,0,40)
+   store32(dst,40,0)
+   if panic {
+      store16(dst,2,10) store32(dst,-1,16) store16(dst,-1,22) store16(dst,-1,24)
+      return
+   }
+   store32(dst,load32(src,0),4)
+   store16(dst,load16(src,8),10)
+   store32(dst,load32(src,4),16)
+   store16(dst,load16(src,10),22)
+   store16(dst,load16(src,12),24)
+   store64(dst,load64(src,16),32)
+}
+
+fn _all_off(ptr target,int dialect,int frame) {
+   mut int channel=0
+   while channel<16 {
+      _midi(ptr_add(target,channel*40),dialect,frame,176+channel,120,0)
+      channel+=1
+   }
+}
+
+fn capture(ptr target,ptr source,int dialect) int {
+   def bool panic=load32(source,8)!=0
+   def int count=panic ? 1 : load32(source,0)
+   mut int n=0
+   mut int i=0
+   while i<count {
+      def ptr dst=ptr_add(target,n*40)
+      def ptr src=notes.offset(source,i)
+      if !panic && load8(src,8)==4 {
+         if dialect!=2 {
+            if n>=input_limit { _all_off(target,dialect,0) return 16 }
+            _expression(dst,src,dialect)
+            n+=1
+         }
+      } elif dialect==1 {
+         _native(dst,src,panic)
+         n+=1
+      } else {
+         def int frame=panic ? 0 : load32(src,0)
+         if panic || load16(src,8)==2 {
+            if n>input_limit-16 { _all_off(target,dialect,0) return 16 }
+            _all_off(dst,dialect,frame)
+            n+=16
+         } else {
+            if n>=input_limit { _all_off(target,dialect,0) return 16 }
+            def int channel=load16(src,10)&15
+            def int velocity=int(load64_f64(src,16)*127.0+0.5)
+            def bool on=load16(src,8)==0
+            _midi(dst,dialect,frame,(on ? 144 : 128)+channel,load16(src,12),on ? max(1,velocity) : velocity)
+            n+=1
+         }
+      }
+      i+=1
+   }
+   n
+}
+
+fn create_output() ptr {
+   def ptr ring=zalloc(32+capacity*output_stride)
+   if ring { atom.atomic_store(ring,0,0) atom.atomic_store(ring,0,8) }
+   ring
+}
+
+fn push_output(ptr ring,ptr event) u8 {
+   if !event || load16(event,8)!=0 { return 0 }
+   def int kind=load16(event,10)
+   mut int expected=0
+   if kind==0 || kind==1 || kind==3 || kind==4 || kind==11 { expected=40 }
+   elif kind==5 || kind==6 { expected=56 }
+   elif kind==7 || kind==8 { expected=20 }
+   elif kind==10 { expected=24 }
+   elif kind==12 { expected=36 }
+   if expected==0 || load32(event,0)!=expected { return 0 }
+   def int time=load32(event,4)
+   if time>=load32(ring,20) { return 0 }
+   def int write=int(atom.atomic_load(ring,0))
+   if write-int(atom.atomic_load(ring,8))>=capacity { return 0 }
+   def ptr dst=ptr_add(ring,32+(write&(capacity-1))*output_stride)
+   if kind==11 {
+      def ptr payload=load64(event,24)
+      def int size=load32(event,32)
+      if size<1 || size>sysex_limit || !payload { return 0 }
+      memcpy(ptr_add(dst,56),payload,size)
+   }
+   memcpy(dst,event,expected)
+   store32(dst,time+load32(ring,16),4)
+   atom.atomic_store(ring,write+1,0)
+   1
+}
+
+fn _decode(ptr row) dict {
+   def int kind=load16(row,10)
+   def int sample=load32(row,4)
+   if kind==0 || kind==1 || kind==3 {
+      return {"type":kind==3 ? "note_end" : "note","on":kind==0,"port":load16(row,20),
+         "channel":load16(row,22),"key":load16(row,24),"note":load32(row,16),"velocity":load64_f64(row,32),"sample":sample}
+   }
+   if kind==4 {
+      return {"type":"expression","expression":load32(row,16),"note":load32(row,20),"port":load16(row,24),
+         "channel":load16(row,26),"key":load16(row,28),"value":load64_f64(row,32),"sample":sample}
+   }
+   if kind==5 || kind==6 {
+      return {"type":kind==5 ? "param" : "param_mod","id":load32(row,16),"value":load64_f64(row,48),"sample":sample}
+   }
+   if kind==7 || kind==8 { return {"type":kind==7 ? "param_begin" : "param_end","id":load32(row,16),"sample":sample} }
+   if kind==10 {
+      return {"type":"midi","port":load16(row,16),"status":load8(row,18),"a":load8(row,19),"b":load8(row,20),"sample":sample}
+   }
+   if kind==11 {
+      mut list payload=[]
+      for i in range(load32(row,32)) { payload=payload.append(load8(row,56+i)) }
+      return {"type":"sysex","port":load16(row,16),"data":payload,"sample":sample}
+   }
+   if kind==12 {
+      mut list words=[]
+      for i in range(packet.word_count(load32(row,20))) { words=words.append(load32(row,20+i*4)) }
+      return {"type":"midi2","port":load16(row,16),"words":words,"sample":sample}
+   }
+   {}
+}
+
+fn read_output(ptr ring) dict {
+   def int read=int(atom.atomic_load(ring,8))
+   if read==int(atom.atomic_load(ring,0)) { return {} }
+   def dict result=_decode(ptr_add(ring,32+(read&(capacity-1))*output_stride))
+   atom.atomic_store(ring,read+1,8)
+   result
+}
+
+;; Plugin lifecycle and block processing.
 def int block=audio.frames
 def int max_state=16777216
 
@@ -36,7 +232,12 @@ fn _request_callback(ptr host) { atom.atomic_store(load64(host,16),1,8) }
 fn _activate(ptr plugin,int rate) bool {
    ;; CLAP activate mixes double and integer arguments. Resolve libffi only
    ;; when a plug-in is activated, keeping it an optional dependency.
-   def any abi=ffi.dlopen("libffi.so.8",ffi.RTLD_NOW())
+   def list libraries=os.IS_WINDOWS ? ["libffi-8.dll","libffi-7.dll","libffi.dll"] : (os.IS_MACOS ? ["/usr/lib/libffi.dylib","libffi.dylib"] : ["libffi.so.8"])
+   mut any abi=0
+   for library in libraries {
+      abi=ffi.dlopen(library,ffi.RTLD_NOW())
+      if abi { break }
+   }
    if !abi { return false }
    defer { _=ffi.dlclose(abi) }
    def prep=ffi.dlsym(abi,"ffi_prep_cif")
@@ -52,7 +253,8 @@ fn _activate(ptr plugin,int rate) bool {
    def ptr types=ptr_add(mem,64)
    def ptr args=ptr_add(mem,96)
    store64(types,p,0) store64(types,d,8) store64(types,u,16) store64(types,u,24)
-   if ffi.any5(prep,mem,os.IS_X86_64 ? 2 : 1,4,b,types)!=0 { return false }
+   def int convention=os.IS_WINDOWS ? 1 : (os.IS_X86_64 ? 2 : 1)
+   if ffi.any5(prep,mem,convention,4,b,types)!=0 { return false }
    store64(mem,plugin,128)
    store64_f64(mem,float(rate),136)
    store32(mem,1,144) store32(mem,block,148)
@@ -95,17 +297,15 @@ fn _read_state(ptr stream,ptr target,i64 count) i64 {
 fn _restore(ptr plugin,ptr state,str filename) bool {
    def load=_method(state,8)
    if !load { return false }
-   def size=run_capture("stat",["-Lc","%s","--",filename],nil,false)
-   if !size.get("ok",false) || str.atoi(str.strip(size.get("stdout","")))>max_state { return false }
-   def file=file_read(filename)
-   if !is_ok(file) { return false }
-   def data=unwrap(file)
-   def int n=data.len
-   if n>max_state { return false }
+   def ptr data=malloc(max_state+1)
+   if !data { return false }
+   defer { free(data) }
+   def int n=state_io.read(filename,data,max_state+1)
+   if n<0 || n>max_state { return false }
    def ptr mem=zalloc(40)
    if !mem { return false }
    defer { free(mem) }
-   store64(mem,ptr_add(data,0),0) store64(mem,n,8)
+   store64(mem,data,0) store64(mem,n,8)
    store64(mem,mem,24) store64(mem,_read_state,32)
    (int(ffi.any2(load,plugin,ptr_add(mem,24)))&255)!=0
 }
@@ -123,11 +323,11 @@ fn _event_get(ptr list_ref,u32 index) ptr {
    ptr_add(instance,368+(int(index)-parameter_count)*40)
 }
 
-fn _event_output(ptr list_ref,ptr event) u8 { events.push_output(load64(list_ref),event) }
+fn _event_output(ptr list_ref,ptr event) u8 { push_output(load64(list_ref),event) }
 
 fn event(ptr instance) dict {
    "Read a copied CLAP output event on the control thread."
-   events.read_output(load64(instance,184))
+   read_output(load64(instance,184))
 }
 
 fn _parameter_event(ptr plugin,ptr params,ptr ev,int id,f64 value) bool {
@@ -182,29 +382,31 @@ fn service(ptr instance) {
 }
 
 fn start(ptr instance) bool {
+   if int(instance)<=1 { return false }
    def ptr plugin=load64(instance,272)
    (ffi.int64one(_method(plugin,48),int(plugin))&255)!=0
 }
 
 fn stop(ptr instance) {
+   if int(instance)<=1 { return }
    def ptr plugin=load64(instance,272)
    ffi.void1(_method(plugin,56),plugin)
 }
 
 fn process(ptr instance,ptr pcm,int count,ptr captured=0,int block_offset=0) bool {
    "Process in place. A failed block leaves the caller's dry samples intact."
-   if count<1 || count>block || !pcm { return false }
+   if int(instance)<=1 || count<1 || count>block || !pcm { return false }
    def ptr host=load64(instance,288)
    if int(atom.atomic_load(load64(host,16),0))!=0 { return false }
-   if load32(instance,200)==0 && int(atom.atomic_load(instance,296))==1 {
+   def bool manual=load32(instance,200)==0 && int(atom.atomic_load(instance,296))==1
+   if manual {
       memcpy(ptr_add(instance,208),ptr_add(instance,304),56)
       store32(instance,1,200)
-      atom.atomic_store(instance,0,296)
    }
    def int raw_count=ump.capture(load64(instance,264),ptr_add(instance,368))
    mut int note_count=0
    if captured {
-      note_count=events.capture(ptr_add(instance,368+40*raw_count),captured,load32(instance,364))
+      note_count=capture(ptr_add(instance,368+40*raw_count),captured,load32(instance,364))
    }
    store32(instance,note_count+raw_count,360)
    def ptr ring=load64(instance,184)
@@ -215,6 +417,9 @@ fn process(ptr instance,ptr pcm,int count,ptr captured=0,int block_offset=0) boo
    store32(instance,count,8)
    def ptr plugin=load64(instance,272)
    def int code=int(ffi.any2(_method(plugin,72),plugin,instance))&4294967295
+   ;; A state snapshot must not see the parameter acknowledged until the
+   ;; plug-in has consumed it in process(), not merely copied it to the input list.
+   if manual { atom.atomic_store(instance,0,296) }
    store32(instance,0,200) store32(instance,0,360)
    if code<1 || code>4 { return false }
    store64(instance,load64(instance)+count,0)
@@ -235,17 +440,21 @@ fn parameters(ptr instance) list {
    def ptr params=__ffi_untag_ptr(ffi.pointer2(_method(plugin,80),plugin,cstr("clap.params")))
    def count=_method(params,0)
    def info_at=_method(params,8)
+   def get_value=_method(params,16)
    if !count || !info_at { return [] }
    def int n=int(ffi.int64one(count,int(plugin)))&4294967295
    if n<1 || n>65536 { return [] }
-   def ptr info=zalloc(1320)
+   def ptr info=zalloc(1328)
    if !info { return [] }
    defer { free(info) }
    mut rows=[]
    for i in range(min(n,256)) {
       if (ffi.pointer3uint64pointerint32(info_at,plugin,i,info)&255)==0 || (load32(info,4)&8)!=0 { continue }
       store8(info,0,271)
-      rows=rows.append({"id":load32(info,0),"name":str.cstr_to_str(info,16),"default":load64_f64(info,1312),
+      def int id=load32(info,0)
+      def f64 initial=load64_f64(info,1312)
+      def f64 current=get_value && (ffi.pointer3uint64pointerint32(get_value,plugin,id,info+1320)&255)!=0 ? load64_f64(info,1320) : initial
+      rows=rows.append({"id":id,"name":str.cstr_to_str(info,16),"default":initial,"value":current,
             "min":load64_f64(info,1296),"max":load64_f64(info,1304)})
    }
    rows
@@ -269,6 +478,8 @@ fn parameter(ptr instance,int id,f64 value) bool {
    atom.atomic_store(instance,1,296)
    true
 }
+
+fn parameter_pending(ptr instance) bool { instance && int(atom.atomic_load(instance,296))!=0 }
 
 fn _write_state(ptr stream,ptr input,i64 count) i64 {
    def ptr state=load64(stream)
@@ -301,18 +512,12 @@ fn save_state(ptr instance,str file) bool {
    store64(stream,stream,24) store64(stream,_write_state,32)
    if (int(ffi.any2(save,plugin,ptr_add(stream,24)))&255)==0 || load64(stream,16)!=0 { return false }
    def int n=load64(stream,8)
-   def data=bytes(n)
-   if n>0 { memcpy(data,payload,n) }
-   def result=run_capture("mktemp",["--",file+".XXXXXX"],nil,false)
-   if !result.get("ok",false) { return false }
-   def str temporary=str.strip(result.get("stdout",""))
-   if temporary=="" { return false }
-   defer { _=file_remove(temporary) }
-   is_ok(file_write(temporary,data)) && run_capture("ln",["-T","--",temporary,file],nil,false).get("ok",false)
+   state_io.save(file,payload,n)
 }
 
 fn close(dict handle) {
    "Release only after the audio worker stops."
+   if handle.len==0 { return }
    def ptr instance=handle.get("instance",0)
    if !instance { return }
    handle["instance"]=0
@@ -330,9 +535,10 @@ fn close(dict handle) {
 
 fn open(str file,str id,int rate,str state_file="",int param_id=-1,f64 value=0.0,bool instrument=false) dict {
    mut bool ready=false
-   if !os.IS_LINUX || !(os.IS_X86_64 || os.IS_AARCH64) ||
-   !str.endswith(file,".clap") || descriptor.binary(file)=="" { return {} }
-   def any lib=ffi.dlopen(file,ffi.RTLD_NOW())
+   if !descriptor.supported() || !str.endswith(str.lower(file),".clap") { return {} }
+   def str bin=descriptor.binary(file)
+   if bin=="" { return {} }
+   def any lib=descriptor.load_library(bin)
    if !lib { return {} }
    defer { if !ready { _=ffi.dlclose(lib) } }
    def ptr entry=__ffi_untag_ptr(ffi.dlsym(lib,"clap_entry"))
@@ -378,7 +584,7 @@ fn open(str file,str id,int rate,str state_file="",int param_id=-1,f64 value=0.0
    mut int dialect=0
    if instrument {
       def ptr note_ports=__ffi_untag_ptr(ffi.pointer2(extend,plugin,cstr("clap.note-ports")))
-      dialect=events.choose(plugin,note_ports)
+      dialect=choose(plugin,note_ports)
    }
    if output<=0 || (!instrument && input<=0) || (instrument && (input!=0 || dialect==0)) {
       eprint(instrument ? "Select a CLAP instrument with a CLAP note input and one mono or stereo output." :
@@ -386,14 +592,14 @@ fn open(str file,str id,int rate,str state_file="",int param_id=-1,f64 value=0.0
       return {}
    }
    def bool accepts_ump=(dialect&128)!=0
-   def int size=368+(instrument ? 40*events.input_limit : 0)+(accepts_ump ? 40*ump.event_capacity : 0)
+   def int size=368+(instrument ? 40*input_limit : 0)+(accepts_ump ? 40*ump.event_capacity : 0)
    def ptr instance=zalloc(size)
    if !instance { return {} }
    defer { if !ready { free(instance) } }
    def ptr planes=audio.create()
    if !planes { return {} }
    defer { if !ready { free(planes) } }
-   def ptr ring=events.create_output()
+   def ptr ring=create_output()
    if !ring { return {} }
    defer { if !ready { free(ring) } }
    _buffers(instance,planes,input,output)
@@ -414,7 +620,7 @@ fn open(str file,str id,int rate,str state_file="",int param_id=-1,f64 value=0.0
       }
       store32(instance,1,200)
    }
-   if !_activate(plugin,rate) { eprint("CLAP activation failed (requires libffi.so.8).") return {} }
+   if !_activate(plugin,rate) { eprint("CLAP activation failed (requires compatible native libffi).") return {} }
    store64(instance,plugin,272)
    store64(instance,planes,280)
    store64(instance,host,288)
@@ -429,6 +635,7 @@ fn open(str file,str id,int rate,str state_file="",int param_id=-1,f64 value=0.0
 fn render(str file,str id,dict song,str out,str state_file="",int param_id=-1,f64 value=0.0) bool {
    def int rate=48000
    def handle=open(file,id,rate,state_file,param_id,value)
+   if handle.len==0 { return false }
    def ptr instance=handle.get("instance",0)
    if !instance { return false }
    defer { close(handle) }

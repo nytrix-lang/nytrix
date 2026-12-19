@@ -59,7 +59,9 @@ module core.os.sound.midi(
    note_on, note_off, control_change, program_change, pitch_bend, channel_pressure, poly_pressure, sysex,
    encode, parser, parse, parse_bytes, message_type_name,
    backend_name, list_devices, find_device, open_input, open_output, open_virtual_input, open_virtual_output,
-   read_messages, write_message, close_stream, raw_devices, raw_open, raw_close, raw_send, raw_receive
+   read_messages, write_message, close_stream, raw_devices, raw_open, raw_close, raw_send, raw_receive,
+   osc_valid_event, osc_normalize, osc_map_event, osc_valid_address, osc_encode_midi,
+   osc_encode_ints, osc_encode_event, osc_decode, osc_send_udp
 )
 
 use core
@@ -68,6 +70,7 @@ use core.os.sound.backend.midi.alsa as seq
 use core.os.sound.ump as ump
 use core.os.sound.backend.midi.winmm as mm_winmm
 use core.os.sound.backend.midi.coremidi as mm_coremidi
+use core.os.net.socket as sock
 
 ;; ---------------------------------------------------------------------------
 ;; Message constructors
@@ -451,7 +454,7 @@ fn open_input(any dev) any {
       return is_dict(h) ? _stream(b, "in", d, h) : 0
    }
    if b=="alsa-ump" {
-      def h=seq.raw_open(d.get("path",""),seq.PORT_INPUT)
+      def h=seq.ump_open(d.get("path",""),seq.PORT_INPUT)
       return is_dict(h) ? _stream(b,"in",d,h) : 0
    }
    if b != "alsa" { return 0 }
@@ -479,7 +482,7 @@ fn open_output(any dev) any {
       return is_dict(h) ? _stream(b, "out", d, h) : 0
    }
    if b=="alsa-ump" {
-      def h=seq.raw_open(d.get("path",""),seq.PORT_OUTPUT)
+      def h=seq.ump_open(d.get("path",""),seq.PORT_OUTPUT)
       return is_dict(h) ? _stream(b,"out",d,h) : 0
    }
    if b != "alsa" { return 0 }
@@ -555,8 +558,17 @@ fn read_messages(any stream, int timeout_ms=0, any filter=0) list {
       return _stamp(out, dev)
    }
    if b=="alsa-ump" {
-      if _filtered(filter,"midi2") { _=seq.ump_receive(stream["handle"],timeout_ms) return [] }
-      return _stamp(seq.ump_receive(stream["handle"],timeout_ms),dev)
+      def incoming=seq.ump_receive(stream["handle"],timeout_ms)
+      if _filtered(filter,"midi2") { return [] }
+      mut out=[]
+      for msg in incoming {
+         mut bool drop=false
+         for decoded in ump.decode(msg.get("words",[])) {
+            if _filtered(filter,to_str(decoded.get("type",""))) { drop=true }
+         }
+         if !drop { out=out.append(msg) }
+      }
+      return _stamp(out,dev)
    }
    if b != "alsa" { return [] }
    ;; The shared client's fd carries every port: sort events into per-port
@@ -564,7 +576,9 @@ fn read_messages(any stream, int timeout_ms=0, any filter=0) list {
    def port = int(stream.get("handle", {}).get("port", -1))
    def key = to_str(port)
    if _alsa_pending.get(key, []).len == 0 {
-      def got = seq.receive(_alsa_client(), timeout_ms, filter)
+      ;; The fd is shared by all input ports. Decode before applying any
+      ;; stream-local filter so another stream's events are never discarded.
+      def got = seq.receive(_alsa_client(), timeout_ms)
       mut i = 0
       while i < got.len {
          def any ev = got.get(i, 0)
@@ -577,7 +591,11 @@ fn read_messages(any stream, int timeout_ms=0, any filter=0) list {
    }
    def mine = _alsa_pending.get(key, [])
    _alsa_pending = _alsa_pending.delete(key)
-   _stamp(mine, dev)
+   mut out = []
+   for ev in mine {
+      if is_dict(ev) && !_filtered(filter, to_str(ev.get("type", ""))) { out = out.append(ev) }
+   }
+   _stamp(out, dev)
 }
 
 fn write_message(any stream, dict msg) bool {
@@ -666,4 +684,260 @@ fn raw_receive(any handle, int timeout_ms=0) list {
       i += 1
    }
    _stamp(out, to_str(handle.get("path", "")))
+}
+
+;; ---------------------------------------------------------------------------
+;; OSC 1.0 single-message subset for native MIDI1 short events.
+;; Inspiration: https://github.com/mmalex/midi2osc (the /notes ,m wire
+;; convention). This implementation uses Nytrix's own MIDI and UDP APIs.
+;; Encoding, decoding and mapping never open a socket or MIDI device.
+
+fn _osc_between(any value,int lo,int hi) bool {
+   is_int(value) && int(value)>=lo && int(value)<=hi
+}
+
+fn _osc_seven(dict event,str field) bool { _osc_between(event.get(field),0,127) }
+
+fn _osc_channel_kind(str kind) bool {
+   kind=="note_on" || kind=="note_off" || kind=="poly_pressure" ||
+   kind=="control_change" || kind=="program_change" ||
+   kind=="channel_pressure" || kind=="pitch_bend"
+}
+
+fn osc_valid_event(any event) bool {
+   "Strict native MIDI1 short-message validation; never silently clamp bad input."
+   if !is_dict(event) || !is_str(event.get("type")) { return false }
+   def str kind=event.get("type","")
+   if _osc_channel_kind(kind) && !_osc_between(event.get("channel"),0,15) { return false }
+   if kind=="note_on" || kind=="note_off" { return _osc_seven(event,"note") && _osc_seven(event,"velocity") }
+   if kind=="poly_pressure" { return _osc_seven(event,"note") && _osc_seven(event,"pressure") }
+   if kind=="control_change" { return _osc_seven(event,"controller") && _osc_seven(event,"value") }
+   if kind=="program_change" { return _osc_seven(event,"program") }
+   if kind=="channel_pressure" { return _osc_seven(event,"pressure") }
+   if kind=="pitch_bend" { return _osc_between(event.get("value"),-8192,8191) }
+   if kind=="song_position" { return _osc_between(event.get("value"),0,16383) }
+   if kind=="song_select" || kind=="mtc_quarter" { return _osc_seven(event,"value") }
+   return kind=="tune_request" || kind=="clock" || kind=="start" ||
+      kind=="continue" || kind=="stop" || kind=="active_sensing" || kind=="reset"
+}
+
+fn osc_normalize(any event) any {
+   "Independent canonical MIDI dictionary; zero-velocity note-on is note-off."
+   if !osc_valid_event(event) { return {} }
+   def str kind=event.get("type","")
+   def int ch=int(event.get("channel",0))
+   if kind=="note_on" {
+      def int note=int(event["note"]),velocity=int(event["velocity"])
+      if velocity==0 { return note_off(ch,note,0) }
+      return note_on(ch,note,velocity)
+   }
+   if kind=="note_off" { return note_off(ch,int(event["note"]),int(event["velocity"])) }
+   if kind=="poly_pressure" { return poly_pressure(ch,int(event["note"]),int(event["pressure"])) }
+   if kind=="control_change" { return control_change(ch,int(event["controller"]),int(event["value"])) }
+   if kind=="program_change" { return program_change(ch,int(event["program"])) }
+   if kind=="channel_pressure" { return channel_pressure(ch,int(event["pressure"])) }
+   if kind=="pitch_bend" { return pitch_bend(ch,int(event["value"])) }
+   if kind=="song_position" || kind=="song_select" || kind=="mtc_quarter" {
+      return {"type":kind,"value":int(event["value"])}
+   }
+   return {"type":kind}
+}
+
+fn osc_map_event(any event,dict config={}) any {
+   "Pure filter/remap. channel=-1 means all; output_channel=-1 preserves channel.
+   cc_from and cc_to must both be -1 (off), or both valid CC numbers.
+   Empty kind means all. No event is forwarded automatically."
+   def input=config.get("channel",-1)
+   def output=config.get("output_channel",-1)
+   def from=config.get("cc_from",-1)
+   def to=config.get("cc_to",-1)
+   def kind=config.get("kind","")
+   if !_osc_between(input,-1,15) || !_osc_between(output,-1,15) ||
+      !_osc_between(from,-1,127) || !_osc_between(to,-1,127) ||
+      ((from==-1)!=(to==-1)) || !is_str(kind) { return {} }
+   def dict out=osc_normalize(event)
+   if out.len==0 || (kind!="" && out.get("type")!=kind) { return {} }
+   if input>=0 && (!out.contains("channel") || int(out.get("channel",-1))!=int(input)) { return {} }
+   if output>=0 && out.contains("channel") { out["channel"]=int(output) }
+   if from>=0 && out.get("type")=="control_change" && int(out["controller"])==int(from) {
+      out["controller"]=int(to)
+   }
+   return out
+}
+
+fn osc_valid_address(str address) bool {
+   ;; Exact, bounded ASCII paths. No wildcard patterns, control characters,
+   ;; embedded NUL or empty segments. Not a general OSC pattern matcher.
+   if address.len<2 || address.len>128 || load8(address,0)!=47 { return false }
+   mut int previous=47
+   for i in range(1,address.len) {
+      def int c=load8(address,i)
+      if c==47 {
+         if previous==47 { return false }
+      } elif !((c>=48 && c<=57) || (c>=65 && c<=90) ||
+         (c>=97 && c<=122) || c==45 || c==46 || c==95) { return false }
+      previous=c
+   }
+   previous!=47
+}
+
+@inline
+fn _osc_padded(int n) int { (n+4)&~3 }
+
+fn _osc_copy(ptr p,int off,str text) {
+   for i in range(text.len) { store8(p,load8(text,i),off+i) }
+}
+
+fn _osc_put_i32(ptr p,int off,int value) {
+   for i in range(4) { store8(p,(value>>(24-i*8))&255,off+i) }
+}
+
+fn _osc_get_i32(str data,int off) int {
+   mut int value=0
+   for i in range(4) { value=(value<<8)|(load8(data,off+i)&255) }
+   value>=2147483648 ? value-4294967296 : value
+}
+
+fn osc_encode_midi(any event,str address="/notes",int port=0) str {
+   "OSC ,m: port ID followed by MIDI status and two data bytes."
+   if !osc_valid_address(address) || port<0 || port>255 { return "" }
+   def dict message=osc_normalize(event)
+   if message.len==0 { return "" }
+   def list raw=encode(message)
+   if raw.len<1 || raw.len>3 { return "" }
+   def int a=_osc_padded(address.len),n=a+8
+   def ptr p=bytes_new_raw(n+1)
+   if !p { return "" }
+   memset(p,0,n+1)
+   _osc_copy(p,0,address)
+   store8(p,44,a) store8(p,109,a+1)
+   store8(p,port,a+4)
+   for i in range(raw.len) { store8(p,int(raw.get(i,0)),a+5+i) }
+   return init_str(p,n)
+}
+
+fn osc_encode_ints(str address,list values) str {
+   "OSC signed big-endian int32 arguments, at most eight."
+   if !osc_valid_address(address) || values.len>8 { return "" }
+   for value in values { if !_osc_between(value,-2147483648,2147483647) { return "" } }
+   def int a=_osc_padded(address.len),tags=_osc_padded(values.len+1),n=a+tags+values.len*4
+   def ptr p=bytes_new_raw(n+1)
+   if !p { return "" }
+   memset(p,0,n+1)
+   _osc_copy(p,0,address)
+   store8(p,44,a)
+   for i in range(values.len) {
+      store8(p,105,a+1+i)
+      _osc_put_i32(p,a+tags+4*i,int(values.get(i,0)))
+   }
+   return init_str(p,n)
+}
+
+fn osc_encode_event(any event,str prefix="/midi") str {
+   "Semantic OSC paths: /midi/<native type>, zero-based channel first,
+   then note/controller and value; pitch bend is signed, not unsigned."
+   if !osc_valid_address(prefix) { return "" }
+   def dict ev=osc_normalize(event)
+   if ev.len==0 { return "" }
+   def str kind=ev["type"]
+   def int ch=int(ev.get("channel",0))
+   def str address=prefix+"/"+kind
+   if kind=="note_on" || kind=="note_off" { return osc_encode_ints(address,[ch,int(ev["note"]),int(ev["velocity"])]) }
+   if kind=="poly_pressure" { return osc_encode_ints(address,[ch,int(ev["note"]),int(ev["pressure"])]) }
+   if kind=="control_change" { return osc_encode_ints(address,[ch,int(ev["controller"]),int(ev["value"])]) }
+   if kind=="program_change" { return osc_encode_ints(address,[ch,int(ev["program"])]) }
+   if kind=="channel_pressure" { return osc_encode_ints(address,[ch,int(ev["pressure"])]) }
+   if kind=="pitch_bend" { return osc_encode_ints(address,[ch,int(ev["value"])]) }
+   if ev.contains("value") { return osc_encode_ints(address,[int(ev["value"])]) }
+   return osc_encode_ints(address,[])
+}
+
+fn _osc_error(str message) any { {"ok":false,"error":message} }
+
+fn _osc_string_end(str data,int start,int maximum) int {
+   mut int i=start
+   while i<data.len && i-start<=maximum {
+      if load8(data,i)==0 { return i }
+      i+=1
+   }
+   -1
+}
+
+fn _osc_zero_padding(str data,int end,int next) bool {
+   if next>data.len { return false }
+   for i in range(end,next) { if load8(data,i)!=0 { return false } }
+   true
+}
+
+fn _osc_short_length(int status) int {
+   if status>=128 && status<=239 {
+      def int hi=status&240
+      return hi==192 || hi==208 ? 2 : 3
+   }
+   if status==241 || status==243 { return 2 }
+   if status==242 { return 3 }
+   if status==246 || status==248 || status==250 || status==251 ||
+      status==252 || status==254 || status==255 { return 1 }
+   0
+}
+
+fn osc_decode(str data) any {
+   "Decode one exact OSC message: ,m or zero to eight i arguments.
+   No bundles, mixed tags, SysEx or MIDI2. Reject trailing bytes and bad padding."
+   if data.len<8 || data.len>256 || (data.len&3)!=0 { return _osc_error("Invalid OSC packet length") }
+   def int end=_osc_string_end(data,0,128)
+   if end<0 { return _osc_error("Invalid OSC address") }
+   def str address=slice(data,0,end)
+   def int a=_osc_padded(end)
+   if !osc_valid_address(address) || !_osc_zero_padding(data,end,a) || a>=data.len { return _osc_error("Invalid OSC address or padding") }
+   def int t=_osc_string_end(data,a,9)
+   if t<=a || load8(data,a)!=44 { return _osc_error("Invalid OSC type tag") }
+   def int b=a+_osc_padded(t-a)
+   if !_osc_zero_padding(data,t,b) { return _osc_error("Invalid OSC tag padding") }
+   def str tags=slice(data,a,t)
+   if tags==",m" {
+      if data.len!=b+4 { return _osc_error("Invalid OSC MIDI payload length") }
+      def int port=load8(data,b),status=load8(data,b+1),d1=load8(data,b+2),d2=load8(data,b+3)
+      def int n=_osc_short_length(status)
+      if n==0 || d1>127 || d2>127 || (n<3 && d2!=0) || (n<2 && d1!=0) {
+         return _osc_error("Invalid MIDI short message")
+      }
+      mut list raw=[status]
+      if n>=2 { raw=raw.append(d1) }
+      if n>=3 { raw=raw.append(d2) }
+      def list messages=parse_bytes(raw)
+      if messages.len!=1 { return _osc_error("Invalid MIDI message") }
+      def dict ev=osc_normalize(messages.get(0,{}))
+      if ev.len==0 { return _osc_error("Unsupported MIDI message") }
+      return {"ok":true,"address":address,"tags":tags,"port":port,"event":ev,"values":[port,status,d1,d2]}
+   }
+   def int count=t-a-1
+   if count>8 || data.len!=b+count*4 { return _osc_error("Invalid OSC argument length") }
+   mut list values=[]
+   for i in range(count) {
+      if load8(data,a+1+i)!=105 { return _osc_error("Unsupported OSC type tag") }
+      values=values.append(_osc_get_i32(data,b+i*4))
+   }
+   return {"ok":true,"address":address,"tags":tags,"values":values}
+}
+
+fn osc_send_udp(str packet,str ip,int port,bool enabled=false) any {
+   "Explicit one-shot output. Disabled by default; no DNS or device scan.
+   Only literal unicast IPv4 destinations, validated OSC packets. No socket
+   survives the call, and a successful send means queued locally, not delivered."
+   if !enabled { return {"ok":false,"attempted":false,"error":"OSC output disabled"} }
+   if ip.len<7 || ip.len>15 || port<1 || port>65535 { return {"ok":false,"attempted":false,"error":"Invalid IPv4 destination"} }
+   def int parsed=sock.ipv4_parse(ip)
+   if parsed==0 || sock.ipv4_format(parsed)!=ip || (parsed&255)==0 || (parsed&255)>=224 {
+      return {"ok":false,"attempted":false,"error":"Use a literal unicast IPv4 address"}
+   }
+   def dict checked=osc_decode(packet)
+   if !checked.get("ok",false) { return {"ok":false,"attempted":false,"error":"Invalid OSC packet"} }
+   def int fd=sock.udp_socket()
+   if fd<0 { return {"ok":false,"attempted":true,"error":"Could not open UDP socket"} }
+   mut int sent= -1
+   if sock.socket_set_nonblocking(fd,true)>=0 { sent=sock.udp_sendto(fd,ip,port,packet) }
+   _=sock.close_socket(fd)
+   if sent!=packet.len { return {"ok":false,"attempted":true,"error":"UDP send failed"} }
+   return {"ok":true,"attempted":true,"bytes":sent}
 }

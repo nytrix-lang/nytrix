@@ -46,7 +46,7 @@ fn valid(any settings) bool {
       !is_int(lane) || lane< -1 || lane>=6 || (lane>=0 && track>=0) ||
       !is_int(group) || group<0 || group>limit || (group>0 && track>=0) ||
       !(is_int(wet) || is_float(wet)) || !(float(wet)>=0.0 && float(wet)<=1.0) { return false }
-      if !endswith(file,".clap") && !(endswith(file,".vst3") && id.len==32 && state=="" && track== -1 && lane== -1) { return false }
+      if !endswith(file,".clap") && !(endswith(file,".vst3") && id.len==32 && track== -1 && lane== -1) { return false }
       def automation=entry.get("automation",{})
       if !_automation(automation) || (track>=0 && automation.len>0) { return false }
       if group>0 && group==prior && lane!=destination { return false }

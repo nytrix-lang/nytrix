@@ -2012,11 +2012,11 @@ fn _str_items_depth(any its, bool pairs, int depth, str open="{", str close="}")
 }
 
 fn _to_str_depth(any v, int depth) str {
+   if _is_str(v) { return v }
    if v == true { return "true" }
    if v == false { return "false" }
    if __is_int(v) { return __to_str(v) }
    if !v { return "nil" }
-   if _is_str(v) { return v }
    ;; Native lists/tuples are valid Nytrix objects but are represented by the
    ;; tbuf ABI rather than the legacy heap-object header.  Dispatch structural
    ;; sequences before the generic object fallback so REPL/JIT code cannot

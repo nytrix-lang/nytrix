@@ -1,7 +1,8 @@
 ;; Compile arrangement bars into absolute sample positions. Rounding happens
 ;; once per boundary so odd sample rates never accumulate step-length drift.
-module core.os.sound.daw.timeline(PPQ,STEPS,BARS,PATTERNS,TRACKS,patches,block,paste,command,order,project,valid,compile_map,decode,encode,step_tick)
+module core.os.sound.daw.timeline(PPQ,STEPS,BARS,PATTERNS,TRACKS,patches,block,paste,command,order,project,valid,compile_map,decode,encode,step_tick,note_events,valid_notes,set_notes,clip_block,clip_paste)
 use core
+use core.str as str
 use core.os.sound.daw.plugin.config as plugins
 use core.os.sound.daw.modulation as modulator
 use core.os.sound.daw.curves as curves
@@ -14,7 +15,7 @@ def int STEPS=32
 def int BARS=8
 def int PATTERNS=4
 def int TRACKS=6
-def list patches=["Kit","Sub","Reese","Supersaw","Acid","Pad","FM pluck","Bell","Granular","Noise","String","Sample","Wavetable"]
+def list patches=["Kit","Sub","Reese","Supersaw","Acid","Pad","FM pluck","Bell","Granular","Noise","String","Sample","Wavetable","SoundFont"]
 
 fn step_tick(int i,f64 swing) int {
    i*240+((i&1)==1 ? int(swing*240.0+0.5) : 0)
@@ -42,6 +43,61 @@ fn _valid_command(any x) bool {
    code==0 || (code>=256 && code<=356) || (code>=513 && code<=712) || (code>=768 && code<=864)
 }
 
+;; Optional four-bank note lists are additive to the legacy grid. Each row
+;; is [start step, MIDI pitch, length in steps, MIDI velocity]. Commands still
+;; act exclusively on the legacy grid. An onset budget includes its note.
+fn note_events(dict track,int clip) list {
+   if clip<0 || clip>=PATTERNS { return [] }
+   def banks=track.get("notes",[])
+   if !is_list(banks) || banks.len!=PATTERNS { return [] }
+   def rows=banks.get(clip,[])
+   if !is_list(rows) { return [] }
+   return rows
+}
+
+fn valid_notes(any events,any legacy=[]) bool {
+   if !is_list(events) || events.len>512 || !is_list(legacy) ||
+      (legacy.len!=0 && legacy.len!=STEPS) { return false }
+   mut list counts=[]
+   for i in range(STEPS) {
+      def note=legacy.get(i,0)
+      if !is_int(note) || note<0 || note>127 { return false }
+      counts=counts.append(note>0 ? 1 : 0)
+   }
+   for row in events {
+      if !is_list(row) || row.len!=4 { return false }
+      for value in row { if !is_int(value) { return false } }
+      def int at=int(row.get(0,-1)),pitch=int(row.get(1,0)),length=int(row.get(2,0)),velocity=int(row.get(3,0))
+      if at<0 || at>=STEPS || pitch<1 || pitch>127 || length<1 || length>STEPS-at ||
+         velocity<1 || velocity>127 { return false }
+      def int count=int(counts.get(at,0))+1
+      if count>16 { return false }
+      counts[at]=count
+   }
+   true
+}
+
+fn _copy_notes(list events) list {
+   mut list copy=[]
+   for row in events { copy=copy.append([int(row[0]),int(row[1]),int(row[2]),int(row[3])]) }
+   copy
+}
+
+fn _assign_notes(dict track,int clip,list events) {
+   if !track.contains("notes") && events.len==0 { return }
+   mut list banks=[]
+   for i in range(PATTERNS) { banks=banks.append(i==clip ? _copy_notes(events) : note_events(track,i)) }
+   track["notes"]=banks
+}
+
+fn set_notes(dict track,int clip,list events) bool {
+   if clip<0 || clip>=PATTERNS { return false }
+   def banks=track.get("patterns",[])
+   if !is_list(banks) || banks.len!=PATTERNS || !valid_notes(events,banks.get(clip,[])) { return false }
+   _assign_notes(track,clip,events)
+   true
+}
+
 fn block(dict track,int clip,int first,int count) list {
    if clip<0 || clip>=PATTERNS || first<0 || first>=STEPS || count<1 || count>STEPS-first { return [] }
    def notes=track["patterns"][clip]
@@ -49,18 +105,49 @@ fn block(dict track,int clip,int first,int count) list {
    [slice(notes,first,first+count),slice(track["commands"],base,base+count)]
 }
 
-fn paste(dict track,int clip,int first,list data) bool {
+fn _valid_block(int clip,int first,list data) bool {
    if clip<0 || clip>=PATTERNS || first<0 || first>=STEPS || data.len!=2 || !is_list(data[0]) || !is_list(data[1]) { return false }
    def count=data[0].len
    if count==0 || count>STEPS-first || data[1].len!=count { return false }
    for n in data[0] { if !is_int(n) || n<0 || n>127 { return false } }
    for cmd in data[1] { if !_valid_command(cmd) { return false } }
+   true
+}
+
+fn _write_block(dict track,int clip,int first,list data) {
+   def int count=data[0].len
    def notes=track["patterns"][clip]
    def commands=track["commands"]
    for i in range(count) {
       notes[first+i]=data[0][i]
       commands[clip*STEPS+first+i]=data[1][i]
    }
+}
+
+fn paste(dict track,int clip,int first,list data) bool {
+   "Legacy grid/command block only. Explicit notes remain at their original positions."
+   if !_valid_block(clip,first,data) { return false }
+   def list notes=slice(track["patterns"][clip],0,STEPS)
+   for i in range(data[0].len) { notes[first+i]=data[0][i] }
+   if !valid_notes(note_events(track,clip),notes) { return false }
+   _write_block(track,clip,first,data)
+   true
+}
+
+fn clip_block(dict track,int clip) list {
+   "An independent complete clip, including explicit polyphonic notes."
+   def list data=block(track,clip,0,STEPS)
+   if data.len!=2 { return [] }
+   [data[0],data[1],_copy_notes(note_events(track,clip))]
+}
+
+fn clip_paste(dict track,int clip,list data) bool {
+   "Replace the complete clip after validating its combined onset budget."
+   if data.len!=3 || !is_list(data[0]) || data[0].len!=STEPS || !is_list(data[2]) { return false }
+   def list legacy=[data[0],data[1]]
+   if !_valid_block(clip,0,legacy) || !valid_notes(data[2],data[0]) { return false }
+   _write_block(track,clip,0,legacy)
+   _assign_notes(track,clip,data[2])
    true
 }
 
@@ -81,10 +168,10 @@ fn _track(str name,int patch,f64 gain,f64 pan,list notes) dict {
       "routes":[],"envelope":[],"mod_steps":modulator.default_steps(),"name":name,"patch":patch,"gain":gain,"pan":pan,"pan_depth":0.0,"pan_hz":0.35,"mute":false,"solo":false,
       "tone":0.65,"send":0.1,"drive":0.1,"width":0.65,"unison":patch==3 ? 5 : (patch==2 ? 2 : 1),
       "detune":0.012,"attack":patch==5 ? 0.1 : 0.002,"decay":0.11,"sustain":patch==5 ? 0.72 : 0.32,
-      "release":0.12,"gain_curve":[],"warp_markers":[],"sample":"","zones":[],"root":60,"one_shot":false,"stretch":1.0,"choke":0,"sends":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"reverse":false,"start":0.0,"end":1.0,"patterns":patterns,"commands":_commands()}
+      "release":0.12,"gain_curve":[],"warp_markers":[],"sample":"","zones":[],"root":60,"one_shot":false,"stretch":1.0,"choke":0,"sends":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"reverse":false,"start":0.0,"end":1.0,"patterns":patterns,"commands":_commands(),"soundfont":"","sf_bank":0,"sf_program":0}
 }
 
-fn project(bool demo=true) dict {
+fn project(bool demo=false) dict {
    def tracks=[
       _track("Drums",0,0.68,0.0,demo ? [36,0,42,0,38,0,42,36,36,0,42,0,38,42,42,0] : []),
       _track("Bass",1,0.6,0.0,demo ? [33,0,0,33,0,40,0,0,36,0,0,33,0,0,40,0] : []),
@@ -97,6 +184,12 @@ fn project(bool demo=true) dict {
 
 fn _between(any x,f64 lo,f64 hi) bool {
    (is_float(x) || is_int(x)) && float(x)>=lo && float(x)<=hi
+}
+
+fn _optional_synth_range(dict t,str field,f64 lo,f64 hi) bool {
+   if !t.contains(field) { return true }
+   def value=t.get(field,nil)
+   !is_nil(value) && !is_bool(value) && _between(value,lo,hi)
 }
 
 ;; Sends 0..5 feed a track before its inserts, 6..7 feed group buses.
@@ -133,7 +226,37 @@ fn _valid_insert(any effect) bool {
    file.len==0 || file.len>4096 || id.len==0 || id.len>512 || state.len>4096 ||
    !is_int(track) || track< -1 || track>=TRACKS { return false }
    if endswith(file,".clap") { return true }
-   endswith(file,".vst3") && id.len==32 && state=="" && track== -1
+   endswith(file,".vst3") && id.len==32 && track== -1
+}
+
+fn _valid_session(any state) bool {
+   if !is_dict(state) || !_between(state.get("bpm"),40.0,260.0) ||
+      !is_bool(state.get("started")) { return false }
+   def selected=state.get("selected")
+   def clips=state.get("clips")
+   if !is_list(selected) || selected.len!=TRACKS || !is_list(clips) || clips.len!=TRACKS { return false }
+   for i in range(TRACKS) {
+      def a=selected.get(i),b=clips.get(i)
+      if !is_int(a) || a<0 || a>=PATTERNS || !is_int(b) || b< -1 || b>=PATTERNS { return false }
+   }
+   true
+}
+
+fn _valid_soundfont(dict t) bool {
+   ;; Missing assets remain representable on disk so a song can be opened
+   ;; and repaired on a host without the bank or optional native library.
+   def file=t.get("soundfont","")
+   def bank=t.get("sf_bank",0)
+   def program=t.get("sf_program",0)
+   if !is_str(file) || file.len>4096 || !is_int(bank) || bank<0 || bank>16383 ||
+      !is_int(program) || program<0 || program>127 { return false }
+   for i in range(file.len) { if load8(file,i)==0 { return false } }
+   if file!="" {
+      def str lower=str.lower(file)
+      if !endswith(lower,".sf2") && !endswith(lower,".sf3") { return false }
+   }
+   if t.get("patch",0)==13 && file=="" { return false }
+   true
 }
 
 fn valid(any doc) bool {
@@ -142,6 +265,7 @@ fn valid(any doc) bool {
    !_between(doc.get("swing"),0.0,0.48) { return false }
    if doc.contains("master_insert") && !_valid_insert(doc.get("master_insert")) { return false }
    if doc.contains("plugin_rack") && !plugins.valid(doc.get("plugin_rack")) { return false }
+   if doc.contains("session") && !_valid_session(doc.get("session")) { return false }
    def bars=doc.get("bars")
    def tracks=doc.get("tracks")
    if !is_list(bars) || bars.len<1 || bars.len>BARS || !is_list(tracks) || tracks.len!=TRACKS { return false }
@@ -174,7 +298,19 @@ fn valid(any doc) bool {
       !is_bool(t.get("mute")) || !is_bool(t.get("solo")) || !is_bool(t.get("reverse")) ||
       t["patch"]<0 || t["patch"]>=patches.len || !is_int(t.get("unison")) || t["unison"]<1 || t["unison"]>8 ||
       !_between(t.get("pan"),-1.0,1.0) || !_between(t.get("detune"),0.0,0.05) { return false }
-      if !rack.valid(t.get("voice_rack")) || !rack.valid(t.get("send_rack")) || !rack.valid(t.get("rack")) || !is_bool(t.get("phase")) || !is_bool(t.get("pre")) ||
+      ;; These optional controls are dormant on non-oscillator patches.
+      ;; Absence is the legacy sound; explicit values must still validate
+      ;; so changing a patch cannot activate malformed saved settings.
+      if t.contains("osc_wave") {
+         def wave=t.get("osc_wave",nil)
+         if is_nil(wave) || is_bool(wave) || !is_int(wave) || wave<0 || wave>4 { return false }
+      }
+      if !_optional_synth_range(t,"pulse_width",0.05,0.95) { return false }
+      for field in ["sub","phase_spread","filter_resonance"] {
+         if !_optional_synth_range(t,field,0.0,1.0) { return false }
+      }
+      if !_valid_soundfont(t) { return false }
+      if !rack.valid(t.get("voice_rack"),true) || !rack.valid(t.get("send_rack")) || !rack.valid(t.get("rack")) || !is_bool(t.get("phase")) || !is_bool(t.get("pre")) ||
       !is_int(t.get("group")) || !_between(t["group"],0.0,2.0) ||
       !is_int(t.get("modulation")) || !_between(t["modulation"],0.0,4.0) || !_between(t.get("ratio"),0.25,8.0) { return false }
       for key in ["warp","depth","gain","drive","tone","width","send","attack","decay","sustain","release","start","end"] {
@@ -193,12 +329,19 @@ fn valid(any doc) bool {
          !_between(z["root"],1.0,127.0) || keys.contains(int(z["root"])) { return false }
          keys=keys.append(int(z["root"]))
       }
-      if t["start"]>=t["end"] || !is_list(t.get("patterns")) || t["patterns"].len!=PATTERNS { return false }
+      if float(t["start"])>=float(t["end"]) || !is_list(t.get("patterns")) || t["patterns"].len!=PATTERNS { return false }
       if !is_list(t.get("commands")) || t["commands"].len!=PATTERNS*STEPS { return false }
       for cmd in t["commands"] { if !_valid_command(cmd) { return false } }
       for cells in t["patterns"] {
          if !is_list(cells) || cells.len!=STEPS { return false }
          for note in cells { if !is_int(note) || note<0 || note>127 { return false } }
+      }
+      if t.contains("notes") {
+         def banks=t.get("notes")
+         if !is_list(banks) || banks.len!=PATTERNS { return false }
+         for clip in range(PATTERNS) {
+            if !valid_notes(banks.get(clip),t["patterns"][clip]) { return false }
+         }
       }
    }
    order(tracks).len==TRACKS
@@ -229,7 +372,37 @@ fn compile_map(ptr out,int rate,list bars,f64 swing) int {
    n
 }
 
-fn encode(dict doc) str { valid(doc) ? json_encode(doc) : "" }
+fn _default_synth_field(dict t,str field,any value) bool {
+   t.contains(field) && float(t.get(field))==float(value)
+}
+
+fn encode(dict doc) str {
+   if !valid(doc) { return "" }
+   ;; Keep the old nydaw-1 representation byte-compatible when all new
+   ;; controls are at their defaults. Explicit non-default settings remain
+   ;; optional track fields; decoding never inserts defaults into old songs.
+   ;; Canonicalize a copy, never mutate the editing model while saving.
+   def list fields=["osc_wave","pulse_width","sub","phase_spread","filter_resonance"]
+   def list defaults=[0,0.5,0.0,0.0,0.0]
+   mut bool sparse=false
+   for t in doc["tracks"] {
+      for i in range(fields.len) {
+         if _default_synth_field(t,fields[i],defaults[i]) { sparse=true }
+      }
+   }
+   if !sparse { return json_encode(doc) }
+   mut list tracks=[]
+   for t in doc["tracks"] {
+      def copy=dict_clone(t)
+      for i in range(fields.len) {
+         if _default_synth_field(t,fields[i],defaults[i]) { _=copy.delete(fields[i]) }
+      }
+      tracks=tracks.append(copy)
+   }
+   def out=dict_clone(doc)
+   out["tracks"]=tracks
+   json_encode(out)
+}
 
 fn decode(str text) dict {
    if text.len>1048576 { return {} }
@@ -237,7 +410,13 @@ fn decode(str text) dict {
    def doc=r.get("value",nil)
    if !r.get("ok",false) || !is_dict(doc) { return {} }
    if !doc.contains("macros") { doc["macros"]=modulator.default_macros() }
-   if !doc.contains("midi") { doc["midi"]={"input":"","output":""} }
+   if !doc.contains("midi") { doc["midi"]={"input":"","output":"","mpe_zone":0,"mpe_members":15,"mpe_range":48} }
+   elif is_dict(doc["midi"]) {
+      def midi=doc["midi"]
+      if !midi.contains("mpe_zone") { midi["mpe_zone"]=0 }
+      if !midi.contains("mpe_members") { midi["mpe_members"]=15 }
+      if !midi.contains("mpe_range") { midi["mpe_range"]=48 }
+   }
    if !doc.contains("markers") && is_list(doc.get("bars")) {
       mut labels=[]
       for bar in doc["bars"] { labels=labels.append("") }
@@ -272,6 +451,9 @@ fn decode(str text) dict {
          if !t.contains("stretch") { t["stretch"]=1.0 }
          if !t.contains("voice_rack") { t["voice_rack"]=[] }
          if !t.contains("send_rack") { t["send_rack"]=[] }
+         if !t.contains("soundfont") { t["soundfont"]="" }
+         if !t.contains("sf_bank") { t["sf_bank"]=0 }
+         if !t.contains("sf_program") { t["sf_program"]=0 }
       }
    }
    valid(doc) ? doc : {}

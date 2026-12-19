@@ -2,6 +2,7 @@
 ;; SPSC ring in whole frames. Only the producer sleeps when the ring is full.
 module core.os.sound.backend.pipewire(is_available,init,stream_open,stream_start,stream_stop,write)
 use core
+use core.common as common
 use core.os.time (msleep)
 use core.os.prim (arch)
 use core.os.atomic as atom
@@ -111,14 +112,17 @@ use core.os.sound.backend.shared as shared
       ;; pw_stream_events v0 lives as long as the stream.
       def ptr events=ptr_add(st,64)
       store64(events,_process,64)
-      ;; spa_dict with three pairs, laid out on the control thread.
-      def ptr props_mem=zalloc(64)
+      ;; spa_dict, laid out on the control thread. A node name lets clients
+      ;; select a real alternate sink without changing the desktop default.
+      def str target=common.env_trim("NY_AUDIO_PIPEWIRE_TARGET")
+      def ptr props_mem=zalloc(80)
       if !props_mem { _destroy(st,false) return false }
-      store32(props_mem,3,4)
+      store32(props_mem,target=="" ? 3 : 4,4)
       store64(props_mem,ptr_add(props_mem,16),8)
       store64(props_mem,cstr("media.type"),16) store64(props_mem,cstr("Audio"),24)
       store64(props_mem,cstr("media.category"),32) store64(props_mem,cstr("Playback"),40)
       store64(props_mem,cstr("media.role"),48) store64(props_mem,cstr("Music"),56)
+      if target!="" { store64(props_mem,cstr("target.object"),64) store64(props_mem,cstr(target),72) }
       def ptr props=pw_properties_new_dict(props_mem)
       free(props_mem)
       if !props { _destroy(st,false) return false }

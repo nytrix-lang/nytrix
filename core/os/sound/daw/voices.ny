@@ -1,19 +1,26 @@
-;; Four overlapping notes per track. Each slot contains eight oscillator
+;; Four legacy/live voices and 32 polyphonic sequencer voices per track.
+;; Each slot contains eight oscillator
 ;; phases and a fixed delay line for the plucked string. All time is in frames.
-module core.os.sound.daw.voices(start,render,first,slots,end_offset)
+module core.os.sound.daw.voices(start,start_poly,render,first,slots,poly_slots,total_slots,end_offset)
 use core
 use core.os.sound.daw.modulation as modulator
 use core.os.sound.daw.curves as curves
 use core.os.sound.source.synth as oscillator
 use core.os.sound.daw.plan as plan
+use core.os.sound.daw.rack as rack
 use core.tbuf (f32buf_load,i64buf_load as get_i,i64buf_store as put_i,f64buf_load as get_f,f64buf_store as put_f)
 
-def int slots=4
-def int end_offset=50048
+def int slots=rack.legacy_voices
+def int poly_slots=rack.poly_voices
+def int total_slots=slots+poly_slots
+def int end_offset=rack.first
 def f64 tau=6.283185307179586
+;; v+2080..2083 are modulation followers, v+2084..2087 the stereo SVF.
+;; The remaining eight words are independent half-frequency phases.
+def int sub_phase=2088
 
 @inline
-fn first(int track,int voice) int { 128+(track*slots+voice)*2080 }
+fn first(int track,int voice) int { rack.voice_base+rack.voice_index(track,voice)*rack.voice_words }
 
 fn _noise(ptr s,int v) f64 {
    def bits=(get_i(s,v+6)*1664525+1013904223)&2147483647
@@ -24,6 +31,14 @@ fn _noise(ptr s,int v) f64 {
 fn start(ptr s,ptr p,int track,int note,int gate,f64 velocity) {
    def int slot=get_i(s,16+track)
    put_i(s,16+track,(slot+1)&3)
+   _start_slot(s,p,track,slot,note,gate,velocity,false)
+}
+
+fn start_poly(ptr s,ptr p,int track,int slot,int note,int gate,f64 velocity,bool finite=true) {
+   _start_slot(s,p,track,slots+slot,note,gate,velocity,finite)
+}
+
+fn _start_slot(ptr s,ptr p,int track,int slot,int note,int gate,f64 velocity,bool finite) {
    def int v=first(track,slot)
    def int a=plan.track(track)
    def int patch=get_i(p,a)
@@ -35,7 +50,7 @@ fn start(ptr s,ptr p,int track,int note,int gate,f64 velocity) {
       while lane<6 {
          if get_i(p,plan.track(lane)+26)==group {
             mut j=0
-            while j<slots {
+            while j<total_slots {
                def int other=first(lane,j)
                if get_i(s,other)>0 && get_i(s,other+23)==0 { put_i(s,other+23,1) }
                j+=1
@@ -45,6 +60,10 @@ fn start(ptr s,ptr p,int track,int note,int gate,f64 velocity) {
       }
    }
    memset(ptr_add(s,v*8),0,256)
+   ;; Extra modulation state is beyond the fixed 2048-frame string delay.
+   ;; Clear it independently so a recycled slot never inherits a follower
+   ;; or resonant filter from the previous note.
+   memset(ptr_add(s,(v+2080)*8),0,(rack.voice_words-2080)*8)
    put_i(s,v,note)
    put_i(s,v+2,gate)
    put_i(s,v+6,731+note*13+slot)
@@ -56,7 +75,8 @@ fn start(ptr s,ptr p,int track,int note,int gate,f64 velocity) {
       def int zone=get_i(p,get_i(p,a+24)+note)
       def f64 speed=get_f(p,zone+2)*dt/get_f(p,1760+get_i(p,zone+3))
       def f64 frames=float(get_i(p,zone+1))*get_f(p,a+25)/speed
-      put_i(s,v+2,frames>=2147483646.0 ? 2147483646 : int(frames)+1)
+      def int sample_gate=frames>=2147483646.0 ? 2147483646 : int(frames)+1
+      put_i(s,v+2,finite && gate<sample_gate ? gate : sample_gate)
    }
    if patch==10 {
       def length=int(1.0/dt)
@@ -154,6 +174,25 @@ fn _osc(ptr s,ptr p,int a,int v,int patch,f64 phase,f64 dt,int age) f64 {
    _sample(s,p,a,v,patch,phase,dt,age)
 }
 
+@inline
+fn _signed_range(f64 x) f64 { x>1.0 ? 1.0 : (x< -1.0 ? -1.0 : x) }
+
+@inline
+fn _bounded_state(f64 x) f64 { x>4.0 ? 4.0 : (x< -4.0 ? -4.0 : x) }
+
+@inline
+fn _resonant(ptr s,int state,f64 input,f64 g,f64 coefficient) f64 {
+   ;; Topology-preserving state-variable low-pass. A bounded damping term
+   ;; and integrator state keep fast modulation stable. The old one-pole
+   ;; remains untouched whenever no resonance route is assigned.
+   def f64 i1=get_f(s,state),i2=get_f(s,state+1)
+   def f64 v1=coefficient*(i1+g*(input-i2))
+   def f64 v2=i2+g*v1
+   put_f(s,state,_bounded_state(2.0*v1-i1))
+   put_f(s,state+1,_bounded_state(2.0*v2-i2))
+   return v2
+}
+
 fn render(ptr s,ptr p,int a,int v,int modulation_offset) {
    def int note=get_i(s,v)
    def int age=get_i(s,v+1)
@@ -185,16 +224,22 @@ fn render(ptr s,ptr p,int a,int v,int modulation_offset) {
    put_f(s,v+4,env)
    put_i(s,v+1,age+1)
    def int voices=patch==0 || patch==9 || patch==10 ? 1 : get_i(p,a+12)
-   def f64 pitch=get_f(p,1760+note)*(1.0+get_f(s,v+29))
+   mut f64 pitch=get_f(p,1760+note)*(1.0+get_f(s,v+29))
    def int modulation=get_i(p,a+13)
    def amount=get_f(p,a+14)
    def warp=get_f(p,a+16)
    mut wave=0.0
-   if modulation>0 { wave=__flt_sin(tau*float(age)*pitch*get_f(p,a+15)) }
    mut f64 cutoff=modulator.unit_range(get_f(p,a+3)+0.35*get_f(s,v+31))
    mut f64 drive=get_f(p,a+5)
    mut f64 amplitude=1.0+0.5*get_f(s,v+30)
    mut f64 width=get_f(p,a+6)
+   def int extra=plan.synth_at(a)
+   def int wave_kind=get_i(p,extra)
+   def f64 duty=wave_kind==5 ? get_f(p,extra+1) : 0.5
+   def f64 sub=get_f(p,extra+2)
+   def f64 spread=get_f(p,extra+3)
+   mut f64 pan=0.0,pitch_mod=0.0,resonance=get_f(p,extra+4),detune=get_f(p,a+7)
+   mut bool resonance_route=resonance>0.0
    def int routes=get_i(p,modulation_offset)
    mut route=0
    while route<routes {
@@ -203,7 +248,11 @@ fn render(ptr s,ptr p,int a,int v,int modulation_offset) {
       if target==0 { cutoff+=delta }
       elif target==1 { drive+=delta }
       elif target==2 { amplitude+=delta }
-      else { width+=delta }
+      elif target==3 { width+=delta }
+      elif target==4 { pan+=delta }
+      elif target==5 { pitch_mod+=delta }
+      elif target==6 { resonance+=delta resonance_route=true }
+      elif target==7 { detune+=0.05*delta }
       route+=1
    }
    if routes>0 {
@@ -212,22 +261,48 @@ fn render(ptr s,ptr p,int a,int v,int modulation_offset) {
       amplitude=modulator.unit_range(amplitude*0.5)*2.0
       width=modulator.unit_range(width)
    }
+   ;; Pitch routes alter oscillator phase increment (one octave at depth
+   ;; one). Kit/noise/string and sample/grain playback use other clocks;
+   ;; their pitch is not remapped by this oscillator destination.
+   if pitch_mod!=0.0 && ((patch>=1 && patch<=7) || patch==12) {
+      pitch*=__flt_pow(2.0,_signed_range(pitch_mod))
+   }
+   if modulation>0 { wave=__flt_sin(tau*float(age)*pitch*get_f(p,a+15)) }
+   if detune<0.0 { detune=0.0 }
+   elif detune>0.05 { detune=0.05 }
    mut left,right=0.0,0.0
    mut i=0
    while i<voices {
       def f64 bias=voices==1 ? 0.0 : 2.0*float(i)/float(voices-1)-1.0
-      mut f64 dt=pitch*(1.0+bias*get_f(p,a+7))
+      mut f64 dt=pitch*(1.0+bias*detune)
       if modulation==1 { dt*=1.0+wave*amount }
       if dt>0.49 { dt=0.49 }
       def phase=get_f(s,v+8+i)
       mut f64 position=phase
-      if warp>0.0 { position+=warp*0.15*__flt_sin(tau*phase) }
+      ;; Deterministic phase offsets across unison, up to a quarter cycle
+      ;; to avoid completely cancelling two equally pitched mono voices.
+      ;; No offset for a single oscillator or when spread is zero.
+      ;; The sub follows the same time offset at half frequency.
+      def f64 offset=spread>0.0 && voices>1 ? spread*0.125*(bias+1.0) : 0.0
+      if offset>0.0 {
+         position+=offset
+         if position>=1.0 { position-=1.0 }
+      }
+      if warp>0.0 { position+=warp*0.15*__flt_sin(tau*position) }
       if modulation==2 {
          position+=amount*wave
          if position<0.0 { position+=1.0 }
          elif position>=1.0 { position-=1.0 }
       }
-      mut sample=_osc(s,p,a,v,patch,position,dt,age)
+      mut sample=wave_kind==0 ? _osc(s,p,a,v,patch,position,dt,age) :
+         oscillator.wave_sample(wave_kind,position*tau,duty,dt*tau)
+      if sub>0.0 {
+         def f64 phase_sub=get_f(s,v+sub_phase+i)
+         def f64 mix=sub*0.5
+         sample=sample*(1.0-mix)+mix*__flt_sin(tau*(phase_sub+0.5*offset))
+         def f64 next_sub=phase_sub+dt*0.5
+         put_f(s,v+sub_phase+i,next_sub>=1.0 ? next_sub-1.0 : next_sub)
+      }
       if modulation==3 { sample*=1.0-amount+amount*wave }
       elif modulation==4 { sample*=1.0-amount*0.5*(1.0-wave) }
       def next=phase+dt
@@ -244,12 +319,24 @@ fn render(ptr s,ptr p,int a,int v,int modulation_offset) {
    def f64 alpha=0.012+0.97*cutoff*cutoff*shape
    def l=get_f(s,v+5)
    def r=get_f(s,v+18)
-   def lo=l+(left*gain-l)*alpha
-   def ro=r+(right*gain-r)*alpha
+   mut f64 lo=l+(left*gain-l)*alpha
+   mut f64 ro=r+(right*gain-r)*alpha
    put_f(s,v+5,lo) put_f(s,v+18,ro)
+   if resonance_route {
+      def f64 res=modulator.unit_range(resonance)
+      def f64 g=alpha/(2.0-alpha)
+      def f64 coefficient=1.0/(1.0+g*(g+1.414213562373095-1.1*res))
+      def f64 rl=_resonant(s,v+2084,left*gain,g,coefficient)
+      def f64 rr=_resonant(s,v+2086,right*gain,g,coefficient)
+      lo+=(rl-lo)*res
+      ro+=(rr-ro)*res
+   }
    drive*=4.0
    def f64 abs_l=lo<0.0 ? -lo : lo
    def f64 abs_r=ro<0.0 ? -ro : ro
-   put_f(s,v+16,lo*(1.0+drive)/(1.0+drive*abs_l))
-   put_f(s,v+17,ro*(1.0+drive)/(1.0+drive*abs_r))
+   def f64 balance=_signed_range(pan)
+   def f64 out_l=lo*(1.0+drive)/(1.0+drive*abs_l)
+   def f64 out_r=ro*(1.0+drive)/(1.0+drive*abs_r)
+   put_f(s,v+16,balance>0.0 ? out_l*(1.0-balance) : out_l)
+   put_f(s,v+17,balance<0.0 ? out_r*(1.0+balance) : out_r)
 }

@@ -1,4 +1,5 @@
-;; Operate on a bounded slice of one pattern. Notes and commands always travel together.
+;; Legacy step transforms operate on the bounded grid and commands together.
+;; Complete clip variation also carries explicit polyphonic notes.
 module core.os.sound.daw.patterns(transform,variation)
 use core
 use core.os.sound.daw.timeline as tl
@@ -34,6 +35,7 @@ fn variation(dict song,int bar) int {
       for b in bars { if b[0]==dest { free_bank=false break } }
       if !free_bank { continue }
       for t in song["tracks"] {
+         if tl.note_events(t,dest).len>0 { free_bank=false break }
          for i in range(tl.STEPS) {
             if t["patterns"][dest][i]!=0 || t["commands"][dest*tl.STEPS+i]!=0 { free_bank=false break }
          }
@@ -41,7 +43,7 @@ fn variation(dict song,int bar) int {
       }
       if !free_bank { continue }
       for t in song["tracks"] {
-         _=tl.paste(t,dest,0,tl.block(t,source,0,tl.STEPS))
+         if !tl.clip_paste(t,dest,tl.clip_block(t,source)) { return -1 }
       }
       bars[bar][0]=dest
       return dest

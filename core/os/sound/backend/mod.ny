@@ -22,6 +22,8 @@ use core.os.sound.backend.alsa as alsa
 use core.os.sound.backend.jack as jack
 use core.os.sound.backend.pulse as pulse
 use core.os.sound.backend.winmm as winmm
+use core.os.sound.backend.coreaudio as coreaudio
+use core.os.sound.backend.wasapi as wasapi
 use core.os.sound.mixer as mixer
 
 mut any _ctx = 0
@@ -144,6 +146,10 @@ fn _prime_stream() any {
 
 fn _start_mixer_thread() bool {
    if _thread { return true }
+   ;; WASAPI is opened on this control thread. Its COM interfaces and
+   ;; CoUninitialize must remain on the owning apartment. The DAW has a
+   ;; separate device worker which opens and closes its own WASAPI stream.
+   if _active_backend_name=="wasapi" { return false }
    def period_frames = _get_period_frames()
    def mix_buf = malloc(period_frames * _frame_bytes())
    if !mix_buf { return false }
@@ -198,6 +204,7 @@ fn _backend_try_order() list {
 fn _backend_try_order_for_os(bool full) list {
    def name = to_str(os())
    if eq(name, "windows") { return ["winmm"] }
+   if eq(name,"macos") { return ["coreaudio"] }
    if eq(name, "linux") {
       if full || common.env_truthy("NY_AUDIO_ALLOW_JACK") { return ["pulse", "alsa", "jack"] }
       return ["pulse", "alsa"]
@@ -493,6 +500,8 @@ fn available_backends() list {
    if alsa.is_available() { out = out.append("alsa") }
    if jack.is_available() { out = out.append("jack") }
    if winmm.is_available() { out = out.append("winmm") }
+   if coreaudio.is_available() { out=out.append("coreaudio") }
+   if wasapi.is_available() { out=out.append("wasapi") }
    out
 }
 

@@ -2,11 +2,16 @@
 module core.os.sound.daw.plugin.block(create,prepare,commit,mix,pcm16,frames,input_left,input_right,output_left,output_right)
 use core
 
-def int frames=512
-def int input_left=0
-def int input_right=4*frames
-def int output_left=8*frames
-def int output_right=12*frames
+;; Emit independent constant initializers from one block capacity, avoiding
+;; module-global lookups in the bundled standard library's initializers.
+comptime template _block_layout(capacity) {
+   def int frames=${capacity}
+   def int input_left=0
+   def int input_right=4*${capacity}
+   def int output_left=8*${capacity}
+   def int output_right=12*${capacity}
+}
+comptime emit _block_layout(512)
 
 fn create() ptr { zalloc(16*frames) }
 

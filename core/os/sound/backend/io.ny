@@ -134,8 +134,14 @@ fn connect(any ctx) any {
       return 0
    }
    def name = os()
-   if eq(name, "linux") { return _connect_linux_desktop(ctx) } elif eq(name, "windows") { return _connect_backend(ctx, "winmm") }
-   ctx
+   if eq(name, "linux") { return _connect_linux_desktop(ctx) }
+   elif eq(name,"windows") {
+      def native=_connect_backend(ctx,"wasapi")
+      if native { return native }
+      return _connect_backend(ctx,"winmm")
+   }
+   elif eq(name,"macos") { return _connect_backend(ctx,"coreaudio") }
+   0
 }
 
 fn disconnect(any ctx) any {

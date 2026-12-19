@@ -9,6 +9,7 @@ use core.dict
 use core.os
 use core.os.time
 use core.os.sound.backend.shared as backend_shared
+use core.common as common
 
 #windows {
    #link "winmm"
@@ -22,34 +23,9 @@ use core.os.sound.backend.shared as backend_shared
       fn waveOutWrite(ptr _hwo, ptr _pwh, u32 _cbwh) u32
       fn waveOutReset(ptr _hwo) u32
    }
-} #else {
-   "Runs the waveOutReset operation."
-   fn waveOutOpen(any _phwo, any _uDeviceID, any _pwfx, any _dwCallback, any _dwInstance, any _fdwOpen) int {
-      "Stubbed non-Windows implementation of `waveOutOpen`."
-      0
-   }
-   fn waveOutClose(any _hwo) int {
-      "Stubbed non-Windows implementation of `waveOutClose`."
-      0
-   }
-   fn waveOutPrepareHeader(any _hwo, any _pwh, any _cbwh) int {
-      "Stubbed non-Windows implementation of `waveOutPrepareHeader`."
-      0
-   }
-   fn waveOutUnprepareHeader(any _hwo, any _pwh, any _cbwh) int {
-      "Stubbed non-Windows implementation of `waveOutUnprepareHeader`."
-      0
-   }
-   fn waveOutWrite(any _hwo, any _pwh, any _cbwh) int {
-      "Stubbed non-Windows implementation of `waveOutWrite`."
-      0
-   }
-   fn waveOutReset(any _hwo) int {
-      "Stubbed non-Windows implementation of `waveOutReset`."
-      0
-   }
 } #endif
 def WAVE_FORMAT_PCM = 1
+def WAVE_FORMAT_IEEE_FLOAT = 3
 def MMSYSERR_NOERROR = 0
 def CALLBACK_NULL = 0
 
@@ -70,75 +46,92 @@ fn init(any ctx) any {
 fn shutdown(any ctx) any { "Shuts down WinMM backend state stored in `ctx`." }
 
 fn stream_open(any stream) any {
-   "Opens a WinMM playback stream for the provided stream dictionary."
-   def hWaveOut = malloc(8)
-   if !hWaveOut { return false }
-   def wfx = malloc(18)
-   if !wfx {
+   #windows {
+      "Opens a WinMM playback stream for the provided stream dictionary."
+      if !is_available() { return false }
+      def int format = int(stream.get("format",0))
+      def int sample_rate = int(stream.get("sample_rate",0))
+      def int channels = int(stream.get("channels",0))
+      if (format!=1 && format!=2) || sample_rate<8000 || sample_rate>192000 || channels<1 || channels>2 { return false }
+      def ptr hWaveOut = zalloc(8)
+      if !hWaveOut { return false }
+      def ptr wfx = zalloc(18)
+      if !wfx {
+         free(hWaveOut)
+         return false
+      }
+      def int bits_per_sample = (format == 2) ? 32 : 16
+      store16(wfx, format==2 ? WAVE_FORMAT_IEEE_FLOAT : WAVE_FORMAT_PCM, 0)
+      store16(wfx, channels, 2)
+      store32(wfx, sample_rate, 4)
+      store32(wfx, sample_rate * channels * (bits_per_sample / 8), 8)
+      store16(wfx, channels * (bits_per_sample / 8), 12)
+      store16(wfx, bits_per_sample, 14)
+      store16(wfx, 0, 16)
+      if common.env_enabled("NY_AUDIO_DEBUG") { print("WinMM format",load16(wfx,0),load16(wfx,2),load32(wfx,4),load32(wfx,8),load16(wfx,12),load16(wfx,14)) }
+      def u32 res = waveOutOpen(hWaveOut, 0xffffffff, wfx, 0, 0, CALLBACK_NULL)
+      free(wfx)
+      if res != MMSYSERR_NOERROR || !load64(hWaveOut,0) {
+         if common.env_enabled("NY_AUDIO_DEBUG") { print("WinMM waveOutOpen failed",res,load64(hWaveOut,0)) }
+         free(hWaveOut)
+         return false
+      }
+      def ptr handle = load64(hWaveOut, 0)
       free(hWaveOut)
-      return false
-   }
-   def format = stream.get("format")
-   def sample_rate = stream.get("sample_rate")
-   def channels = stream.get("channels")
-   def bits_per_sample = (format == 2) ? 32 : 16
-   store16(wfx, WAVE_FORMAT_PCM, 0)
-   store16(wfx, channels, 2)
-   store32(wfx, sample_rate, 4)
-   store32(wfx, sample_rate * channels * (bits_per_sample / 8), 8)
-   store16(wfx, channels * (bits_per_sample / 8), 12)
-   store16(wfx, bits_per_sample, 14)
-   store16(wfx, 0, 16)
-   def res = waveOutOpen(hWaveOut, -1, wfx, 0, 0, CALLBACK_NULL)
-   free(wfx)
-   if res != MMSYSERR_NOERROR {
-      free(hWaveOut)
-      return false
-   }
-   def handle = load64(hWaveOut, 0)
-   free(hWaveOut)
-   stream = stream.set("handle", handle)
-   stream = stream.set("bits_per_sample", bits_per_sample)
-   stream
+      stream = stream.set("handle", handle)
+      stream = stream.set("bits_per_sample", bits_per_sample)
+      stream
+   } #else { return false } #endif
 }
 
 fn stream_start(any stream) bool {
    "WinMM streams begin playback immediately after the first write."
-   true
+   is_available() && bool(stream.get("handle",0))
 }
 
 fn stream_stop(any stream) bool {
-   "Stops and closes a WinMM playback stream."
-   def handle = stream.get("handle")
-   if handle {
-      waveOutReset(handle)
-      waveOutClose(handle)
-   }
-   stream = stream.set("handle", 0)
-   true
+   #windows {
+      "Stops and closes a WinMM playback stream."
+      def ptr handle = stream.get("handle",0)
+      if handle {
+         if waveOutReset(handle)!=MMSYSERR_NOERROR { return false }
+         if waveOutClose(handle)!=MMSYSERR_NOERROR { return false }
+      }
+      stream = stream.set("handle", 0)
+      true
+   } #else { return false } #endif
 }
 
-fn write(any h, any buf, int bytes) bool {
-   "Writes `bytes` of PCM data to a WinMM output stream."
-   if !h { return false }
-   if bytes <= 0 { return true }
-   def hdr_size = 32
-   def hdr = malloc(hdr_size)
-   if !hdr { return false }
-   memset(hdr, 0, hdr_size)
-   store64(hdr, buf, 0)
-   store32(hdr, bytes, 8)
-   if waveOutPrepareHeader(h, hdr, hdr_size) != MMSYSERR_NOERROR {
+fn write(ptr h, ptr buf, int bytes) bool {
+   #windows {
+      "Writes `bytes` of PCM data to a WinMM output stream."
+      if !is_available() || !h || bytes<0 || (bytes>0 && !buf) || bytes>16777216 { return false }
+      if bytes == 0 { return true }
+      ;; WAVEHDR has two pointer-sized reserved fields after dwLoops on Win64.
+      ;; Own a private copy until the driver returns/unprepares the header.
+      def hdr_size = 48
+      def ptr hdr = malloc(hdr_size+bytes)
+      if !hdr { return false }
+      memset(hdr, 0, hdr_size)
+      def ptr owned=ptr_add(hdr,hdr_size)
+      memcpy(owned,buf,bytes)
+      store64(hdr, owned, 0)
+      store32(hdr, bytes, 8)
+      if waveOutPrepareHeader(h, hdr, hdr_size) != MMSYSERR_NOERROR {
+         free(hdr)
+         return false
+      }
+      if waveOutWrite(h, hdr, hdr_size) != MMSYSERR_NOERROR {
+         if waveOutUnprepareHeader(h, hdr, hdr_size)==MMSYSERR_NOERROR { free(hdr) }
+         return false
+      }
+      ;; Bound an unresponsive device. Never free driver-owned memory on error.
+      def int deadline=ticks()+2000000000
+      while (load32(hdr, 24) & 1) == 0 && ticks()<deadline { msleep(1) }
+      def bool done=(load32(hdr,24)&1)!=0
+      if !done { _=waveOutReset(h) }
+      if waveOutUnprepareHeader(h,hdr,hdr_size)!=MMSYSERR_NOERROR { return false }
       free(hdr)
-      return false
-   }
-   if waveOutWrite(h, hdr, hdr_size) != MMSYSERR_NOERROR {
-      waveOutUnprepareHeader(h, hdr, hdr_size)
-      free(hdr)
-      return false
-   }
-   while (load32(hdr, 24) & 1) == 0 { msleep(1) }
-   waveOutUnprepareHeader(h, hdr, hdr_size)
-   free(hdr)
-   true
+      done
+   } #else { return false } #endif
 }

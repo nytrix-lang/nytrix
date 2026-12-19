@@ -11,7 +11,7 @@ module core.os.sound.backend.midi.alsa(
    available, open_client, close_client, client_id, create_port, delete_port, devices,
    connect_input, connect_output, disconnect_input, disconnect_output, send, receive,
    raw_devices, raw_open, raw_close, raw_write_bytes, raw_read_bytes,
-   ump_devices, ump_receive, ump_write,
+   ump_devices, ump_open, ump_receive, ump_write,
    PORT_INPUT, PORT_OUTPUT, PORT_DUPLEX
 )
 
@@ -32,12 +32,19 @@ def _IOCTL_CLIENT_ID = 0x80045301
 def _IOCTL_SET_CLIENT_INFO = 0x40bc5311
 def _IOCTL_CREATE_PORT = 0xc0a85320
 def _IOCTL_DELETE_PORT = 0x40a85321
+def _IOCTL_GET_PORT_INFO = 0xc0a85322
+def _IOCTL_SET_PORT_INFO = 0x40a85323
 def _IOCTL_SUBSCRIBE_PORT = 0x40505330
 def _IOCTL_UNSUBSCRIBE_PORT = 0x40505331
+def _IOCTL_CREATE_QUEUE = 0xc08c5332
+def _IOCTL_DELETE_QUEUE = 0x408c5333
+def _IOCTL_GET_QUEUE_STATUS = 0xc05c5340
 def _IOCTL_QUERY_NEXT_CLIENT = 0xc0bc5351
 def _IOCTL_QUERY_NEXT_PORT = 0xc0a85352
 def _CLIENT_INFO_SIZE = 188
 def _PORT_INFO_SIZE = 168
+def _QUEUE_INFO_SIZE = 140
+def _QUEUE_STATUS_SIZE = 92
 def _SUBSCRIBE_SIZE = 80
 def _EVENT_SIZE = 28
 def _CAP_READ = 1
@@ -50,6 +57,9 @@ def _TYPE_APPLICATION = 0x100000
 def _ADDRESS_SUBSCRIBERS = 254
 def _ADDRESS_UNKNOWN = 253
 def _QUEUE_DIRECT = 253
+def _PORT_FLAG_TIMESTAMP = 2
+def _PORT_FLAG_TIME_REAL = 4
+def _TIME_STAMP_REAL = 1
 def _FLAG_VARIABLE = 4
 def _EXT_LEN_MASK = 0x3fffffff
 def _O_RDWR = 2
@@ -58,7 +68,9 @@ def _O_RDONLY = 0
 def _O_NONBLOCK = 0x800
 def _O_CLOEXEC = 0x80000
 def _POLLIN = 1
-def _READ_BUF = 8192
+;; ALSA returns variable-length SysEx alongside fixed-size events. A small
+;; read buffer can leave a large event queued indefinitely (EAGAIN).
+def _READ_BUF = 65536
 
 ;; Sequencer event type numbers.
 def _EV_NOTEON = 6
@@ -142,6 +154,95 @@ fn _read_name(any p, int off, int cap) str {
    str.cstr_to_str(p, off)
 }
 
+fn _delete_time_queue(any client,int queue) {
+   if queue<0 { return }
+   def info=zalloc_or_panic(_QUEUE_INFO_SIZE,"alsa queue release")
+   store32(info,queue,0)
+   _=_ioctl(int(client.get("fd",-1)),_IOCTL_DELETE_QUEUE,info)
+   free(info)
+}
+
+fn _timestamp_queue(any client,int source_port) int {
+   "Start one free-running ALSA queue per client to timestamp incoming events."
+   def existing=int(client.get("timestamp_queue",-1))
+   if existing>=0 { return existing }
+   if client.get("timestamp_unavailable",false) { return -1 }
+   def int fd=int(client.get("fd",-1))
+   def info=zalloc_or_panic(_QUEUE_INFO_SIZE,"alsa timestamp queue")
+   store32(info,client_id(client),4)
+   store32(info,1,8) ;; only the owner may change this free-running clock
+   _store_name(info,12,"Nytrix MIDI input clock",64)
+   def created=_ioctl(fd,_IOCTL_CREATE_QUEUE,info)
+   def queue=created<0 ? -1 : load32(info,0)
+   free(info)
+   if queue<0 || queue>=_QUEUE_DIRECT {
+      client["timestamp_unavailable"]=true
+      return -1
+   }
+   ;; Queue-control events are addressed to the system timer (client 0,
+   ;; port 0); the queue to start is in data.queue.queue at byte 16.
+   def ev=zalloc_or_panic(_EVENT_SIZE,"alsa queue start")
+   store8(ev,_EV_START,0)
+   store8(ev,_QUEUE_DIRECT,3)
+   store8(ev,client_id(client),12)
+   store8(ev,source_port,13)
+   store8(ev,queue,16)
+   def started=__write_fd_raw(fd,ev,_EVENT_SIZE)==_EVENT_SIZE
+   free(ev)
+   mut valid=false
+   mut int origin=0
+   if started {
+      def status=zalloc_or_panic(_QUEUE_STATUS_SIZE,"alsa queue status")
+      store32(status,queue,0)
+      def int before=__monotonic_ns_raw()
+      def rc=_ioctl(fd,_IOCTL_GET_QUEUE_STATUS,status)
+      def int after=__monotonic_ns_raw()
+      if rc>=0 && load32(status,20)!=0 {
+         def int elapsed=load32(status,12)*1000000000+load32(status,16)
+         origin=(before+after)/2-elapsed
+         valid=true
+      }
+      free(status)
+   }
+   if !valid {
+      _delete_time_queue(client,queue)
+      client["timestamp_unavailable"]=true
+      return -1
+   }
+   client["timestamp_queue"]=queue
+   client["timestamp_origin_ns"]=origin
+   queue
+}
+
+fn _enable_port_timestamp(any client,int port) {
+   def queue=_timestamp_queue(client,port)
+   if queue<0 { return }
+   def fd=int(client.get("fd",-1))
+   def info=zalloc_or_panic(_PORT_INFO_SIZE,"alsa timestamp port")
+   store8(info,client_id(client),0)
+   store8(info,port,1)
+   if _ioctl(fd,_IOCTL_GET_PORT_INFO,info)>=0 {
+      store32(info,load32(info,104)|_PORT_FLAG_TIMESTAMP|_PORT_FLAG_TIME_REAL,104)
+      store8(info,queue,108)
+      _=_ioctl(fd,_IOCTL_SET_PORT_INFO,info)
+   }
+   free(info)
+}
+
+fn _event_time(any client,any buffer,int off) list {
+   "Convert a kernel arrival timestamp into the monotonic-ns domain."
+   def queue=int(client.get("timestamp_queue",-1))
+   if queue>=0 && load8(buffer,off+3)==queue &&
+      (load8(buffer,off+1)&_TIME_STAMP_REAL)!=0 {
+      def int seconds=load32(buffer,off+4)
+      def int nanos=load32(buffer,off+8)
+      if nanos<1000000000 {
+         return [int(client.get("timestamp_origin_ns",0))+seconds*1000000000+nanos,"alsa-queue"]
+      }
+   }
+   [__monotonic_ns_raw(),"host-read"]
+}
+
 fn open_client(str name="nytrix") any {
    "Opens an ALSA sequencer client. Returns a client dict, or 0 when the
    sequencer is unavailable(check `client['error']` on the dict path)."
@@ -171,6 +272,7 @@ fn client_id(any client) int {
 fn close_client(any client) bool {
    "Closes a client and releases its ports and buffers."
    if !is_dict(client) || !bool(client.get("open", false)) { return false }
+   _delete_time_queue(client,int(client.get("timestamp_queue",-1)))
    os_sys.sys_close_quiet(int(client.get("fd", -1)))
    def buf = client.get("buf", 0)
    if buf { free(buf) }
@@ -195,6 +297,7 @@ fn create_port(any client, str name, int direction=PORT_DUPLEX) int {
    def rc = _ioctl(int(client.get("fd", -1)), _IOCTL_CREATE_PORT, info)
    def port = rc < 0 ? -1 : load8(info, 1)
    free(info)
+   if port>=0 && (direction&PORT_INPUT)!=0 { _enable_port_timestamp(client,port) }
    port
 }
 
@@ -392,7 +495,19 @@ fn _wait_readable(int fd, int timeout_ms) bool {
    def pfd = zalloc_or_panic(8, "alsa poll descriptor")
    store32(pfd, fd, 0)
    store16(pfd, _POLLIN, 4)
-   def rc = os_sys.syscall(7, pfd, 1, timeout_ms)
+   mut rc = -1
+   #x86_64 { rc = os_sys.syscall(7, pfd, 1, timeout_ms) } #endif
+   #aarch64 {
+      def ts = zalloc_or_panic(16, "alsa ppoll timeout")
+      if timeout_ms < 0 {
+         rc = os_sys.syscall(73, pfd, 1, 0, 0, 8)
+      } else {
+         store64(ts, timeout_ms / 1000, 0)
+         store64(ts, (timeout_ms % 1000) * 1000000, 8)
+         rc = os_sys.syscall(73, pfd, 1, ts, 0, 8)
+      }
+      free(ts)
+   } #endif
    def rev = load16(pfd, 6)
    free(pfd)
    rc > 0 && (rev & _POLLIN) != 0
@@ -420,21 +535,23 @@ fn receive(any client, int timeout_ms=0, any filter=0) list {
    while true {
       def n = __read_fd_raw(fd, buf, _READ_BUF)
       if n <= 0 { break }
-      def now = __monotonic_ns_raw()
       mut off = 0
       while off + _EVENT_SIZE <= n {
          def t = load8(buf, off)
          def flags = load8(buf, off + 1)
          def src = [load8(buf, off + 12), load8(buf, off + 13)]
          def dst_port = load8(buf, off + 15)
+         def stamp=_event_time(client,buf,off)
          mut step = _EVENT_SIZE
          if (flags & 12) == _FLAG_VARIABLE {
             def len = load32(buf, off + 16) & _EXT_LEN_MASK
-            step = _EVENT_SIZE + len
+            ;; snd_seq_read expands variable payloads in event-sized cells.
+            ;; Advance over padding before the next snd_seq_event header.
+            step = _EVENT_SIZE + ((len + _EVENT_SIZE - 1) / _EVENT_SIZE) * _EVENT_SIZE
             if t == _EV_SYSEX {
                ;; The kernel may split long sysex into several events;
                ;; stitch them per source until the F7 terminator arrives.
-               def key = to_str(src.get(0, 0)) + ":" + to_str(src.get(1, 0))
+               def key = to_str(src.get(0, 0)) + ":" + to_str(src.get(1, 0)) + ":" + to_str(dst_port)
                mut acc = pending.get(key, [])
                mut last = -1
                mut i = 0
@@ -446,7 +563,7 @@ fn receive(any client, int timeout_ms=0, any filter=0) list {
                if last == 0xF7 {
                   pending = pending.delete(key)
                   if !_filtered(filter, "sysex") {
-                     out = out.append({"type": "sysex", "data": acc, "time_ns": now, "source": src, "port": dst_port})
+                     out = out.append({"type": "sysex", "data": acc, "time_ns": stamp[0], "time_source": stamp[1], "source": src, "port": dst_port})
                   }
                } else {
                   pending[key] = acc
@@ -456,7 +573,8 @@ fn receive(any client, int timeout_ms=0, any filter=0) list {
             def msg = _decode_event(buf, off)
             def kind = to_str(msg.get("type", ""))
             if kind != "seq_event" && !_filtered(filter, kind) {
-               msg["time_ns"] = now
+               msg["time_ns"] = stamp[0]
+               msg["time_source"] = stamp[1]
                msg["source"] = src
                msg["port"] = dst_port
                out = out.append(msg)
@@ -559,10 +677,20 @@ fn ump_devices() list {
    devices
 }
 
+fn ump_open(str path,int direction=PORT_DUPLEX) any {
+   "Opens a UMP endpoint and requests kernel arrival timestamps for input."
+   def handle=raw_open(path,direction)
+   if is_dict(handle) && (direction&PORT_INPUT)!=0 {
+      handle["ump_framed"]=packet.configure_alsa_framing(int(handle.get("fd",-1)))
+   }
+   handle
+}
+
 fn ump_receive(dict handle,int timeout_ms=0) list {
    if !handle.get("open",false) { return [] }
    def int fd=int(handle["fd"])
    if timeout_ms!=0 && !_wait_readable(fd,timeout_ms) { return [] }
+   if bool(handle.get("ump_framed",false)) { return packet.receive_alsa_framed(handle) }
    def ptr buffer=handle["buf"]
    def int pending=int(handle.get("ump_pending",0))
    def int got=__read_fd_raw(fd,ptr_add(buffer,pending),1024-pending)
@@ -576,7 +704,7 @@ fn ump_receive(dict handle,int timeout_ms=0) list {
       if off+4*count>bytes { break }
       mut list words=[]
       for i in range(count) { words=words.append(load32(first,4*i)) }
-      output=output.append({"type":"midi2","words":words})
+      output=output.append({"type":"midi2","words":words,"time_ns":__monotonic_ns_raw(),"time_source":"host-read"})
       off+=4*count
    }
    def int remain=bytes-off

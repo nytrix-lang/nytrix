@@ -502,21 +502,23 @@ fn upper(any s) any {
 }
 
 @returns_owned
-fn lower(any s) any {
+fn lower(any s) str {
    "Converts string `s` to lowercase."
-   mut int n = s.len
-   mut out_buf = Builder(n)
-   if !out_buf { return "" }
-   mut i = 0
+   if !is_str(s) { return "" }
+   def int n = __str_len(s)
+   def int bytes = _str_len_add(n,1)
+   if n == 0 || bytes < 0 { return "" }
+   def ptr out = malloc(bytes)
+   if !out { return "" }
+   init_str(out,n)
+   mut int i = 0
    while i < n {
-      mut c = load8(s, i)
-      if c >= 65 && c <= 90 { c = c + 32 }
-      out_buf = builder_append_byte(out_buf, c)
+      def int c = load8(s, i)
+      store8(out,c >= 65 && c <= 90 ? c + 32 : c,i)
       i += 1
    }
-   def result = builder_to_str(out_buf)
-   builder_free(out_buf)
-   result
+   store8(out,0,n)
+   init_str(out,n)
 }
 
 fn endswith(any s, any suffix) bool {

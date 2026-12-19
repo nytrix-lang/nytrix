@@ -165,7 +165,7 @@ fn _user_dir(str win_env, str win_suffix, str mac_suffix, str xdg_env, str unix_
       return _non_empty_or(_home_join(mac_suffix), temp_dir())
    } #else {
       def xdg_path = _env_path(xdg_env)
-      if xdg_path.len > 0 { return xdg_path }
+      if xdg_path.len > 0 && is_abs(xdg_path) { return xdg_path }
       return _non_empty_or(_home_join(unix_suffix), temp_dir())
    } #endif
 }

@@ -1,30 +1,54 @@
 ;; Four routable inserts per strip. The six instruments feed two groups,
 ;; a shared delay return and the master. All delay storage is preallocated.
-module core.os.sound.daw.rack(kinds,labels,routes,base,limit,slots,channels,sends,voices,valid,compile,run,first,stride)
+module core.os.sound.daw.rack(kinds,labels,routes,base,limit,slots,channels,sends,voices,valid,compile,run,first,stride,voice_strip,voice_index,voice_base,voice_words,legacy_voices,poly_voices,legacy_channels,legacy_voice_end,time_kind,time_resource,has_time,release_time,adopt,reset_time,history_frames,reset_strip_time)
 use core
 use core.os.sound.daw.equalizer as eq
 use core.os.sound.daw.monitor as monitor
 use core.os.sound.daw.dynamics as dynamics
+use core.os.sound.daw.fx as processors
 use core.tbuf (i64buf_load as gi,i64buf_store as si,f64buf_load as gf,f64buf_store as sf)
 
-def list kinds=["Gain","Stereo width","DC block","Saturate","Bitcrusher","Tremolo","Ring mod","Low pass","Ladder","Comb","Chorus","Flanger","Phaser","Gate","Compressor","Pan","Formant","FDN reverb","Transient shaper","Multiband compressor","True peak limiter","Frequency shifter","Eight-band EQ","Dynamic EQ"]
+def list kinds=["Gain","Stereo width","DC block","Saturate","Bitcrusher","Tremolo","Ring mod","Low pass","Ladder","Comb","Chorus","Flanger","Phaser","Gate","Compressor","Pan","Formant","FDN reverb","Transient shaper","Multiband compressor","True peak limiter","Frequency shifter","Eight-band EQ","Dynamic EQ","Half-time","Beat repeat","Vintage color","Multiband lift","Diffuse reverb","Digital degrade","Rhythmic gate"]
 def list labels=["Track","Group A","Group B","Delay return","Master","Per voice","Delay send"]
 def list routes=["Serial","Parallel","Mid","Side","Low band","Middle band","High band","Feedback"]
 def int slots=4
 
-;; Strip IDs 0–5 tracks, 6–9 buses, 10–15 sends, 16–39 voices.
+;; Strip IDs 0–5 tracks, 6–9 buses, 10–15 sends, 16–39 legacy voices.
+;; Additional sequencer voices follow those fixed IDs.
 ;; Each voice has its own delay history and modulation phase.
 def int sends=10
 def int voices=16
-def int channels=40
+def int legacy_voices=4
+def int poly_voices=32
+def int legacy_channels=voices+6*legacy_voices
+def int channels=legacy_channels+6*poly_voices
 def int base=1888
 def int filters=base+channels*24
-def int limit=filters+channels*slots*16
-def int first=50048
+;; Append a pointer per mixer slot, not per voice. Legacy strip/filter
+;; offsets and the four-slot stride remain identical.
+def int time_base=filters+channels*slots*16
+def int time_flag=time_base+voices*slots
+def int limit=time_flag+1
+def int voice_base=128
+;; Reserve the tail beyond the plucked-string delay for the expanded
+;; modulation followers and per-channel filter resonance state.
+def int voice_words=2096
+def int legacy_voice_end=voice_base+6*legacy_voices*voice_words
+def int first=legacy_voice_end+6*poly_voices*voice_words
 def int stride=8352
 def f64 tau=6.283185307179586
 
-fn valid(any chain) bool {
+@inline
+fn voice_index(int lane,int slot) int {
+   slot<legacy_voices ? lane*legacy_voices+slot : 6*legacy_voices+lane*poly_voices+slot-legacy_voices
+}
+
+@inline
+fn voice_strip(int lane,int slot) int { voices+voice_index(lane,slot) }
+
+fn time_kind(int kind) bool { processors.timed(kind) }
+
+fn valid(any chain,bool per_voice=false) bool {
    if !is_list(chain) || chain.len>slots { return false }
    for fx in chain {
       if !is_dict(fx) || !is_bool(fx.get("bypass")) || !is_int(fx.get("kind")) || fx["kind"]<0 || fx["kind"]>=kinds.len { return false }
@@ -32,6 +56,7 @@ fn valid(any chain) bool {
       def path=fx.get("route",0)
       def key=fx.get("key",0)
       if !is_int(path) || path<0 || path>=routes.len || (fx["kind"]==20 && path!=0) { return false }
+      if processors.timed(int(fx["kind"])) && (per_voice || path!=0) { return false }
       if !is_int(key) || key<0 || key>6 { return false }
       for field in ["amount","rate","mix"] {
          def x=fx.get(field)
@@ -41,21 +66,102 @@ fn valid(any chain) bool {
    true
 }
 
-fn compile(ptr p,int strip,list chain) {
+fn time_resource(ptr p,int strip,int slot) ptr {
+   p && strip>=0 && strip<voices && slot>=0 && slot<slots ?
+      load64(p,8*(time_base+strip*slots+slot)) : 0
+}
+
+fn history_frames(ptr e,int strip,int slot) int {
+   if !e || strip<0 || strip>=voices || slot<0 || slot>=slots { return 0 }
+   def int z=first+(strip*slots+slot)*stride
+   (gi(e,z)&255)==25 ? gi(e,z+17) : 0
+}
+
+fn has_time(ptr p) bool { p && gi(p,time_flag)>0 }
+
+fn release_time(ptr p) {
+   if !p { return }
+   mut int i=0
+   while i<voices*slots {
+      processors.release(load64(p,8*(time_base+i)))
+      store64(p,0,8*(time_base+i))
+      i+=1
+   }
+   si(p,time_flag,0)
+}
+
+fn compile(ptr p,int strip,list chain,ptr previous=0,bool preserve=true) bool {
+   if !p || strip<0 || strip>=channels || !valid(chain,strip>=voices) { return false }
    def start=base+24*strip
    si(p,start,chain.len)
    mut a=start+1
    for fx in chain {
-      def code=int(fx["kind"])+1+int(fx.get("route",0))*256+int(fx.get("key",0))*4096
-      if int(fx["kind"])>=22 {
+      def int kind=int(fx["kind"])
+      def int slot=(a-start-1)>>2
+      def code=kind+1+int(fx.get("route",0))*256+int(fx.get("key",0))*4096
+      if kind==22 || kind==23 {
          def int hz=gi(p,3)
-         eq.compile(p,filters+16*(strip*slots+((a-start-1)>>2)),fx,hz>0 ? hz : 48000)
+         eq.compile(p,filters+16*(strip*slots+slot),fx,hz>0 ? hz : 48000)
+      }
+      if processors.timed(kind) {
+         si(p,time_flag,1)
+         if processors.buffered(kind) {
+            mut ptr h=0
+            if preserve && previous && gi(previous,3)==gi(p,3) && gi(previous,start)>slot && gi(previous,a)==code {
+               h=processors.retain(time_resource(previous,strip,slot))
+            }
+            if !h { h=processors.create(kind,gi(p,3)) }
+            if !h { return false }
+            store64(p,h,8*(time_base+strip*slots+slot))
+         }
       }
       si(p,a,code)
       sf(p,a+1,float(fx["amount"]))
       sf(p,a+2,float(fx["rate"]))
       sf(p,a+3,fx["bypass"] ? 0.0 : float(fx["mix"]))
       a+=4
+   }
+   true
+}
+
+fn adopt(ptr e,ptr p) {
+   ;; A removed slot may no longer be called by the mixer. Mark its old
+   ;; state invalid now, so removing/re-adding a processor never revives
+   ;; its former delay history. No old plan pointer is needed here.
+   mut int strip=0
+   while strip<voices {
+      def int start=base+strip*24
+      def int count=gi(p,start)
+      mut int i=0
+      while i<slots {
+         def int z=first+(strip*slots+i)*stride
+         if i>=count { si(e,z,0) }
+         i+=1
+      }
+      strip+=1
+   }
+}
+
+fn reset_strip_time(ptr e,ptr p,int strip) {
+   if strip<0 || strip>=voices { return }
+   def int start=base+strip*24
+   mut int i=0
+   while i<gi(p,start) {
+      if processors.timed((gi(p,start+1+i*4)&255)-1) {
+         def int z=first+(strip*slots+i)*stride
+         si(e,z+16,0) si(e,z+17,0) si(e,z+18,0) si(e,z+19,0)
+         si(e,z+21,0) si(e,z+22,0) si(e,z+23,0)
+      }
+      i+=1
+   }
+}
+
+fn reset_time(ptr e,ptr p) {
+   ;; Seeking invalidates capture history, not the large sample ring.
+   mut int strip=0
+   while strip<voices {
+      reset_strip_time(e,p,strip)
+      strip+=1
    }
 }
 
@@ -154,7 +260,7 @@ fn _room(ptr e,int z,f64 l,f64 r,f64 decay,f64 damping,f64 hz) {
    sf(e,z+9,(v-h)*0.5)
 }
 
-fn run(ptr e,ptr p,int strip,f64 left,f64 right,f64 hz) {
+fn run(ptr e,ptr p,int strip,f64 left,f64 right,f64 hz,int beat_frames=0,f64 beat=0.0) {
    "Place the processed stereo pair in scratch lanes 96–97."
    mut l=left
    mut r=right
@@ -171,11 +277,13 @@ fn run(ptr e,ptr p,int strip,f64 left,f64 right,f64 hz) {
       def extra=z+8288
       def amount=gf(p,a+1)
       def rate=gf(p,a+2)
-      if gi(e,z)!=code {
+      def ptr history=processors.buffered(kind-1) ? time_resource(p,strip,i) : 0
+      if gi(e,z)!=code || (history && load64(e,8*(z+24))!=history) {
          ;; Reset only this slot. A replaced comb never leaks old taps.
          memset(ptr_add(e,z*8),0,stride*8)
          si(e,z,code)
          if kind==21 { sf(e,z+1,gf(p,a+3)) }
+         if history { store64(e,history,8*(z+24)) }
       }
       def mix=_pole(e,z+1,gf(p,a+3),0.018)
       def dry_l=l
@@ -219,6 +327,12 @@ fn run(ptr e,ptr p,int strip,f64 left,f64 right,f64 hz) {
          x=gf(e,z+8) y=gf(e,z+9)
       } elif kind==23 || kind==24 {
          eq.run(e,p,z,filters+16*(strip*slots+i),l,r,kind==24,amount,rate,hz)
+         x=gf(e,z+8) y=gf(e,z+9)
+      } elif kind==25 || kind==26 || kind==31 {
+         processors.run_timed(e,z,kind-1,history,l,r,amount,rate,hz,beat_frames,beat)
+         x=gf(e,z+8) y=gf(e,z+9)
+      } elif kind>=27 && kind<=30 {
+         processors.run(e,z,kind,l,r,amount,rate,hz)
          x=gf(e,z+8) y=gf(e,z+9)
       } elif kind==22 {
          def phase=gf(e,z+3)

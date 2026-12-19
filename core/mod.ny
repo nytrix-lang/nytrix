@@ -1038,60 +1038,62 @@ fn _core_has_tag(any x, any tag) bool {
 }
 
 @jit
-
+@inline
 ;; Returns whether `x` is a list.
 fn is_list(any x) bool {
    return _core_has_tag(x, runtime_tag_raw("list"))
 }
 
 @jit
-
+@inline
 ;; Returns whether `x` is a dictionary.
 fn is_dict(any x) bool {
    return _core_has_tag(x, runtime_tag_raw("dict"))
 }
 
 @jit
-
+@inline
 ;; Returns whether `x` is a set.
 fn is_set(any x) bool {
    return _core_has_tag(x, runtime_tag_raw("set"))
 }
 
 @jit
-
+@inline
 ;; Returns whether `x` is a tuple.
 fn is_tuple(any x) bool {
    return _core_has_tag(x, runtime_tag_raw("tuple"))
 }
 
 @jit
-
+@inline
 ;; Returns whether `x` is a range.
 fn is_range(any x) bool {
    return _core_has_tag(x, runtime_tag_raw("range"))
 }
 
 @jit
-
+@inline
 ;; Returns whether `x` is a byte string.
 fn is_bytes(any x) bool {
    return _core_has_tag(x, runtime_tag_raw("bytes"))
 }
 
 @jit
+@inline
 fn is_str(any x) bool {
    "Returns **true** if `x` is a string."
    ;; A language string may use the ordinary heap tag or the adjacent
    ;; constant-string tag. Preserve both runtime tags across the generic `any`
    ;; call boundary before consulting the compatibility predicate.
-   def tag = __tagof(x)
-   def str_tag = __runtime_tag("str")
+   def int tag = int(__tagof(x))
+   def int str_tag = runtime_tag_raw("str")
    if tag == str_tag || tag == str_tag + 1 { return true }
    return __is_str_obj(x)
 }
 
 @jit
+@inline
 fn is_float(any x) bool {
    "Returns **true** if `x` is a float object."
    return __is_float_obj(x)
@@ -1165,6 +1167,27 @@ fn _fmt_spec_fixed(f64 a, int prec, str group) str {
 fn format_spec(any v, str spec) str {
    "Formats `v` with a Python-style format spec(`[[fill]align][sign][0][width][,|_][.prec][type]`, types d f F % e x X o b s). F-strings lower `{x:spec}` to this."
    def n = spec.len
+   ;; Common fixed-point specs (".3f", ".1f", ...) skip parsing and padding.
+   if n >= 3 && n <= 8 && load8(spec, 0) == 46 && load8(spec, n - 1) == 102 &&
+      (is_float(v) || is_int(v)) {
+      mut prec = 0
+      mut ok = true
+      mut pi = 1
+      while pi < n - 1 {
+         def c = load8(spec, pi)
+         if c < 48 || c > 57 { ok = false break }
+         prec = prec * 10 + (c - 48)
+         pi += 1
+      }
+      if ok {
+         def fv = float(v)
+         if !__flt_is_nan(fv) && !__flt_is_inf(fv) {
+            def neg = fv < 0.0
+            def body = _fmt_spec_fixed(neg ? 0.0 - fv : fv, prec, "")
+            return neg ? "-" + body : body
+         }
+      }
+   }
    mut i = 0
    mut fill = " "
    mut align = ""

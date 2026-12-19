@@ -87,7 +87,7 @@ def SCHEDULER_POLICY = _normalize_scheduler_policy(to_str(env("NYTRIX_THREAD_SCH
 fn parallel_mode() str {
    "Returns the configured parallel mode: `off`, `auto`, or `threads`.
    Configure via compiler CLI flag `--parallel`."
-   PARALLEL_MODE
+   _normalize_parallel_mode(PARALLEL_MODE)
 }
 
 fn parallel_threads() int {
