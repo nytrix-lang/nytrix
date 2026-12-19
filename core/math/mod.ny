@@ -64,7 +64,7 @@ fn abs(any x) any {
 ;; min/max/clamp/mod/pow return their operands' kind (int stays int), like
 ;; abs above. A `number` return type made native lowering treat them as f64,
 ;; which broke integer callers once selective imports took precedence over
-;; the core prelude (`use core.math (max, min)` in core.os.ui.flex).
+;; the core prelude (`use core.math (max, min)` in core.os.render.viewer.toolkit.flex).
 fn min(any a, any b) any {
    "Minimum of two values."
    if a < b { return a }

@@ -3,7 +3,8 @@
 ;; snapshots and replays. The candidate pose lives after the query buffer.
 module core.math.physics.ik(centre_of_mass,balance,spine,bind,body,target,enable,solve,ground,stiffness,labels,look_at,update_look,look_axis)
 use core
-use core.math (sqrt,cos,sin)
+use core.math (sqrt)
+use core.math.physics.trig (angle_sin,angle_cos)
 use core.math.physics.storage as st
 use core.math.physics.trace as cast
 use core.math.physics.broadphase as db
@@ -187,7 +188,7 @@ fn _effector(ptr w,ptr pose,int slot,f64 floor_y) {
    if !a { return }
    def idx=30+4*slot
    def weight=read_f(w,idx+3)
-   def base=int((a-st.HEAD)/st.BODY)*3
+   def int base=st.dense_body_index(a)*3
    mut axis=0
    while axis<3 {
       def old=read_f(pose,base+axis)
@@ -200,12 +201,14 @@ fn _effector(ptr w,ptr pose,int slot,f64 floor_y) {
 
 fn _link(ptr w,ptr pose,int j,bool inward,bool motor) {
    if read_f(w,j+21)==0.0 { return }
-   def a=st.resolve(w,int(read_f(w,j)))
-   def b=st.resolve(w,int(read_f(w,j+1)))
+   def int a=st.resolve(w,int(read_f(w,j)))
+   def int b=st.resolve(w,int(read_f(w,j+1)))
    if !a || !b { return }
-   def ia=int((a-st.HEAD)/st.BODY)*3
-   def ib=int((b-st.HEAD)/st.BODY)*3
-   def x,y,z=read_f(pose,ib)-read_f(pose,ia),read_f(pose,ib+1)-read_f(pose,ia+1),read_f(pose,ib+2)-read_f(pose,ia+2)
+   def int ia=st.dense_body_index(a)*3
+   def int ib=st.dense_body_index(b)*3
+   def f64 x=read_f(pose,ib)-read_f(pose,ia)
+   def f64 y=read_f(pose,ib+1)-read_f(pose,ia+1)
+   def f64 z=read_f(pose,ib+2)-read_f(pose,ia+2)
    def d=sqrt(x*x+y*y+z*z)
    def rest=read_f(w,j+4)
    if d<1e-10 || rest<1e-10 { return }
@@ -225,14 +228,16 @@ fn _link(ptr w,ptr pose,int j,bool inward,bool motor) {
       ;; Imported humanoid hinges use the local X axis.
       def theta=constraints._hinge_angle(ry*dz-rz*dy,ry*dy+rz*dz)
       def angle=low(read_f(w,j+12),high(read_f(w,j+11),theta))
-      dx=rx dy=ry*cos(angle)-rz*sin(angle) dz=ry*sin(angle)+rz*cos(angle)
+      def s,c=angle_sin(angle),angle_cos(angle)
+      dx=rx dy=ry*c-rz*s dz=ry*s+rz*c
    } else {
       def dot=(dx*rx+dy*ry+dz*rz)/(rest*rest)
       def limit=read_f(w,j+12)
-      if dot<cos(limit) {
+      def c=angle_cos(limit)
+      if dot<c {
          def tx,ty,tz=dx-rx*dot,dy-ry*dot,dz-rz*dot
-         def s=rest*sin(limit)/high(1e-10,sqrt(tx*tx+ty*ty+tz*tz))
-         dx=rx*cos(limit)+tx*s dy=ry*cos(limit)+ty*s dz=rz*cos(limit)+tz*s
+         def s=rest*angle_sin(limit)/high(1e-10,sqrt(tx*tx+ty*ty+tz*tz))
+         dx=rx*c+tx*s dy=ry*c+ty*s dz=rz*c+tz*s
       }
    }
    def scale=rest/high(1e-10,sqrt(dx*dx+dy*dy+dz*dz))

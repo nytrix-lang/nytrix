@@ -24,26 +24,17 @@ use core.math.parse.3d.gltf.load as ld
 ;; may evict these files, so rehydrate missing paths on a material cache hit.
 mut dict _gltf_image_recent = dict(128)
 
-fn _gltf_cache_image(dict document, int index, str bytes, str mime) str {
-   if bytes.len <= 0 || bytes.len > 32 * 1024 * 1024 { return "" }
-   def root = ospath.cache_dir()
-   def digest = lib_hash.sha256_hex(bytes)
-   def name = "ny_gltf_v2_" + digest + shr._gltf_image_ext_from_mime(mime)
-   def path = ospath.join(root, name)
-   mut pins = document.get("_ny_image_files", 0)
-   if !is_dict(pins) { pins = dict(32) }
-   pins[name] = index
-   document["_ny_image_files"] = pins
-   def existing = file_read(path)
-   if !is_ok(existing) || lib_hash.sha256_hex(unwrap(existing)) != digest {
-      def temp = subprocess.run_capture("mktemp", ["-d", ospath.join(root, ".ny-gltf-XXXXXX")], nil, false)
-      if !temp.get("ok", false) { return "" }
-      def dir = str.strip(to_str(temp.get("stdout", "")))
-      def tmp = ospath.join(dir, "image")
-      defer { _ = file_remove(tmp)  _ = osfs.remove_dir(dir) }
-      if !is_ok(file_write(tmp, bytes)) || !is_ok(file_rename(tmp, path)) { return "" }
-   }
-   _gltf_image_recent[name] = ticks()
+fn _gltf_cache_bytes_equal(any result,str bytes) bool {
+   ;; The filename already uses the source SHA-256. Comparing the complete
+   ;; disk payload to that source is stronger than hashing the disk twice.
+   if !is_ok(result) { return false }
+   def str existing=unwrap(result)
+   def int n=bytes.len
+   existing.len==n && memcmp(__ffi_untag_ptr(existing),__ffi_untag_ptr(bytes),n)==0
+}
+
+fn _gltf_prune_images(str root,any pins) {
+   if !is_dict(pins) || pins.len==0 { return }
    mut list entries = []
    for item in osfs.list_dir(root) {
       if str.find(item, "ny_gltf_v2_") == 0 { entries = entries.append(item) }
@@ -63,6 +54,46 @@ fn _gltf_cache_image(dict document, int index, str bytes, str mime) str {
       for item in entries { if item != victim { kept = kept.append(item) } }
       entries = kept
    }
+}
+
+fn _gltf_image_batch_begin(any document) bool {
+   if !is_dict(document) || bool(document.get("_ny_image_batch",false)) { return false }
+   document["_ny_image_batch"]=true
+   document["_ny_image_batch_dirty"]=false
+   true
+}
+
+fn _gltf_image_batch_end(any document,bool owner) {
+   if !owner { return }
+   def bool dirty=bool(document.get("_ny_image_batch_dirty",false))
+   document["_ny_image_batch"]=false
+   document["_ny_image_batch_dirty"]=false
+   if dirty { _gltf_prune_images(ospath.cache_dir(),document.get("_ny_image_files",0)) }
+}
+
+fn _gltf_cache_image(dict document, int index, str bytes, str mime) str {
+   if bytes.len <= 0 || bytes.len > 32 * 1024 * 1024 { return "" }
+   def root = ospath.cache_dir()
+   def digest = lib_hash.sha256_hex(bytes)
+   def name = "ny_gltf_v2_" + digest + shr._gltf_image_ext_from_mime(mime)
+   def path = ospath.join(root, name)
+   mut pins = document.get("_ny_image_files", 0)
+   if !is_dict(pins) { pins = dict(32) }
+   pins[name] = index
+   document["_ny_image_files"] = pins
+   def existing = file_read(path)
+   if !_gltf_cache_bytes_equal(existing,bytes) {
+      def temp = subprocess.run_capture("mktemp", ["-d", ospath.join(root, ".ny-gltf-XXXXXX")], nil, false)
+      if !temp.get("ok", false) { return "" }
+      def dir = str.strip(to_str(temp.get("stdout", "")))
+      def tmp = ospath.join(dir, "image")
+      defer { _ = file_remove(tmp)  _ = osfs.remove_dir(dir) }
+      if !is_ok(file_write(tmp, bytes)) || !is_ok(file_rename(tmp, path)) { return "" }
+   }
+   _gltf_image_recent[name] = ticks()
+   if bool(document.get("_ny_image_batch",false)) {
+      document["_ny_image_batch_dirty"]=true
+   } else { _gltf_prune_images(root,pins) }
    if _gltf_image_recent.len > 256 { _gltf_image_recent = dict(128) }
    path
 }
@@ -96,7 +127,12 @@ fn _gltf_extract_embedded_image(any gltf_data, int img_idx) str {
    mut uri = to_str(img.get("uri", ""))
    if uri.len > 0 {
       if str.find(uri, "data:") == 0 {
-         def decoded = ld._gltf_data_uri_decode(uri)
+         def blob = ld._gltf_data_uri_decode(uri)
+         ;; The buffer loader stages data URIs into owned native blobs.
+         ;; Image caching needs a Ny string, so copy the bytes before
+         ;; releasing the temporary native payload.
+         def decoded = is_dict(blob) ? shr._gltf_copy_blob_bytes(blob, 0, int(blob.get("len", 0))) : blob
+         if is_dict(blob) && blob.get("ptr", 0) { free(blob.get("ptr", 0)) }
          if !is_str(decoded) || decoded.len <= 0 { return "" }
          mut mime = to_str(img.get("mimeType", ""))
          if mime.len == 0 {
@@ -783,6 +819,8 @@ fn _gltf_pack_emissive_word(any info) int {
 fn _gltf_restore_images(dict document) {
    def files = document.get("_ny_image_files", 0)
    if !is_dict(files) || files.len == 0 { return }
+   def bool owner=_gltf_image_batch_begin(document)
+   defer { _gltf_image_batch_end(document,owner) }
    def root = ospath.cache_dir()
    for name in files.keys() {
       if !file_exists(ospath.join(root, name)) {
@@ -804,6 +842,8 @@ fn gltf_material_infos(any gltf_data) list {
       _gltf_restore_images(gltf_data)
       return _gltf_material_infos_cache.get(cache_key, [])
    }
+   def bool owner=_gltf_image_batch_begin(gltf_data)
+   defer { _gltf_image_batch_end(gltf_data,owner) }
    mut out = list(materials_n)
    mut i = 0
    while i < materials_n {
@@ -834,6 +874,8 @@ fn gltf_material_infos_limited(any gltf_data, int limit=0) list {
       _gltf_restore_images(gltf_data)
       return _gltf_material_infos_cache.get(cache_key, [])
    }
+   def bool owner=_gltf_image_batch_begin(gltf_data)
+   defer { _gltf_image_batch_end(gltf_data,owner) }
    mut out = list(lim)
    mut i = 0
    while i < lim {

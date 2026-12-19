@@ -2,7 +2,8 @@
 ;; direction and length are measured once from the bind pose.
 module core.math.physics.joints *
 use core
-use core.math (sqrt,cos,sin)
+use core.math (sqrt)
+use core.math.physics.trig (angle_sin,angle_cos)
 use core.math.physics.storage as arena
 use core.math.physics.bvh (read_f,write_f,low,high)
 
@@ -169,18 +170,19 @@ fn _solve(ptr w,int j,f64 h,bool project) {
             def f64 angle=_hinge_angle(x*cross_x+y*cross_y+z*cross_z,x*rx+y*ry+z*rz)
             def value=low(hi,high(lo,angle))
             def theta=value+drive*(target-value)
-            def s,c=sin(theta),cos(theta)
+            def s,c=angle_sin(theta),angle_cos(theta)
             def parallel=(rx*ax+ry*ay+rz*az)*(1.0-c)
             gx=rx*c+cross_x*s+ax*parallel
             gy=ry*c+cross_y*s+ay*parallel
             gz=rz*c+cross_z*s+az*parallel
          } elif kind==SWING_TWIST && rest>1e-8 {
             def dot=(nx*rx+ny*ry+nz*rz)/rest
-            if dot<cos(hi) {
-               def m=sin(hi)/sqrt(high(1e-12,1.0-dot*dot))
-               gx=rx*cos(hi)+(nx*rest-rx*dot)*m
-               gy=ry*cos(hi)+(ny*rest-ry*dot)*m
-               gz=rz*cos(hi)+(nz*rest-rz*dot)*m
+            def c=angle_cos(hi)
+            if dot<c {
+               def m=angle_sin(hi)/sqrt(high(1e-12,1.0-dot*dot))
+               gx=rx*c+(nx*rest-rx*dot)*m
+               gy=ry*c+(ny*rest-ry*dot)*m
+               gz=rz*c+(nz*rest-rz*dot)*m
             }
          }
          if read_f(w,j+22)>0.0 {

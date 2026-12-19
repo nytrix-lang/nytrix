@@ -3,6 +3,8 @@
 module core.math.physics.collider(from_parts, convex, classify, centered)
 use core
 use core.math (sqrt)
+use core.os (ticks)
+use core.common as common
 use core.math.physics.storage (BOX,SPHERE,CAPSULE,HULL,FIELD)
 use core.math.physics.bvh (read_f,write_f,low,high)
 use core.math.physics.bvh as tri
@@ -12,16 +14,16 @@ fn _size(dict part) int {
    part.get("iptr",0) ? int(part.get("icnt",0)) : int(part.get("vcnt",0))
 }
 
-fn _append(ptr tree,dict part,int stride,int n,bool local) {
+fn _append(ptr tree,dict part,int stride,int n,bool local,bool material) {
    def ptr vp=part.get("vptr")
    def ip=part.get("iptr",0)
    def wide=bool(part.get("index_type_u32",false))
    def vc=int(part.get("vcnt",0))
-   def id=int(part.get("node_idx",-1))
+   def id=material ? int(part.get("base_color_u32",0xffffff))&0xffffff : int(part.get("node_idx",-1))
    if vc<=0 || vc>50000000 { return }
    def mat=part.get("model",0)
    def m=is_list(mat) && mat.len>=16 && !local ? mat : [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]
-   def k=m.len==18 && is_str(m.get(0)) ? 2 : 0
+   def k=m.len==18 && !is_str(m.get(16)) ? 2 : 0
    def a,bx,c,d=float(m[k]),float(m[k+4]),float(m[k+8]),float(m[k+12])
    def e,f,g,h=float(m[k+1]),float(m[k+5]),float(m[k+9]),float(m[k+13])
    def j,l,o,r=float(m[k+2]),float(m[k+6]),float(m[k+10]),float(m[k+14])
@@ -50,9 +52,11 @@ fn _append(ptr tree,dict part,int stride,int n,bool local) {
    free(tmp)
 }
 
-fn from_parts(list parts,int stride=64,bool local=false,bool edges=true) ptr {
+fn from_parts(list parts,int stride=64,bool local=false,bool edges=true,bool material=false) ptr {
    "Build in authored world space, or in local space for a moving mesh."
    if stride<12 { return 0 }
+   def bool timing=common.env_truthy("NY_UI_BAKE_PROFILE")
+   def int started=timing ? ticks() : 0
    mut total=0
    for part in parts { if is_dict(part) { total+=int(_size(part)/3) } }
    def tree=tri.create(total)
@@ -60,9 +64,11 @@ fn from_parts(list parts,int stride=64,bool local=false,bool edges=true) ptr {
    for part in parts {
       if !is_dict(part) { continue }
       def n=_size(part)
-      if n>=3 { _append(tree,part,stride,n,local) }
+      if n>=3 { _append(tree,part,stride,n,local,material) }
    }
+   def int appended=timing ? ticks() : 0
    if !tri.build(tree,edges) { tri.destroy(tree) return 0 }
+   if timing { print("[bake:collider] append",float(appended-started)/1e6,"build",float(ticks()-appended)/1e6) }
    tree
 }
 

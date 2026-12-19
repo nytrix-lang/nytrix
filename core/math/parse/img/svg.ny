@@ -1530,13 +1530,16 @@ fn _viewport(any root) list {
    [0.0, 0.0, width, height, width, height]
 }
 
-fn _decode_root(any root, int raster_size=0, ptr stop=0) any {
+fn _decode_root(any root, int raster_size=0, ptr stop=0, bool exact_size=false) any {
    if !is_dict(root) || str(str.lower(to_str(root.get("name", "")))) != "svg" {
       _svg_set_error("missing <svg> root")
       return 0
    }
    def vp = _viewport(root)
-   def int min_raster = raster_size > 0 ? int(max(16, min(1024, raster_size))) : _svg_min_raster()
+   ;; Images retain the historical minimum raster size. Toolbar sprites opt
+   ;; into exact physical pixels to avoid filtering a 16px mask down to
+   ;; 11/12/14px at compact DPI scales.
+   def int min_raster = raster_size > 0 ? int(max(exact_size ? 1 : 16, min(1024, raster_size))) : _svg_min_raster()
    def src_w = float(vp[4])
    def src_h = float(vp[5])
    def scale = float(min_raster) / max(src_w, src_h)
@@ -1578,7 +1581,7 @@ fn _decode_root(any root, int raster_size=0, ptr stop=0) any {
    {"data": rgba, "width": out_w, "height": out_h, "channels": 4, "tintable": !defs.contains("__fixed_paint")}
 }
 
-fn decode(any data, any _source_path="", int raster_size=0, ptr stop=0) any {
+fn decode(any data, any _source_path="", int raster_size=0, ptr stop=0, bool exact_size=false) any {
    "Decodes SVG bytes through the native Ny rasterizer."
    if !_looks_like_svg(data) {
       _svg_set_error("input does not look like SVG")
@@ -1589,10 +1592,10 @@ fn decode(any data, any _source_path="", int raster_size=0, ptr stop=0) any {
       _svg_set_error("SVG XML parse failed")
       return 0
    }
-   _decode_root(root, raster_size, stop)
+   _decode_root(root, raster_size, stop, exact_size)
 }
 
-fn load_path(any path, int raster_size=0) any {
+fn load_path(any path, int raster_size=0, bool exact_size=false) any {
    "Loads and decodes an SVG file through the native Ny rasterizer."
    if !is_str(path) || path.len == 0 || !os.file_exists(path) {
       _svg_set_error("SVG path not found: " + to_str(path))
@@ -1603,5 +1606,5 @@ fn load_path(any path, int raster_size=0) any {
       _svg_set_error("failed to read SVG path: " + to_str(path))
       return 0
    }
-   decode(unwrap(r), path, raster_size)
+   decode(unwrap(r), path, raster_size, 0, exact_size)
 }

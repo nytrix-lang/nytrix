@@ -109,6 +109,7 @@ fn mat4_apply_dir(any m, any x, any y, any z) list {
    ]
 }
 
+@jit
 fn mat4_from_trs(any t, any r, any s) list {
    "Builds a tagged column-major mat4 from translation, rotation(quat xyzw) and scale lists."
    def f64 tx = float(t.get(0, 0.0))

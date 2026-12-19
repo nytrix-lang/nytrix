@@ -1,11 +1,12 @@
 ;; Keywords: image exr openexr hdr parse
 ;; Native OpenEXR v2 single-part scanline reader. No external image codec is used.
-module core.math.parse.img.exr(decode, decode_bytes, load_path, available, last_error, backend_name)
+module core.math.parse.img.exr(decode, decode_bytes, load_path, decode_hdr, load_hdr_path, available, last_error, backend_name)
 use core
 use core.math
 use core.os
 use core.math.parse.data.zlib as zlib
 use core.math.parse.data.piz as piz
+use core.math.parse.img.hdr as hdr
 
 mut _exr_last_error = ""
 mut _half_u8_lut = 0
@@ -369,8 +370,64 @@ fn _paint_half_rgb(str bytes, int start, int rows, int scan_y, int y_min,
    true
 }
 
-fn decode_bytes(any data, any ext="") any {
-   "Decodes a single-part scanline OpenEXR byte stream into packed RGBA8."
+fn _paint_hdr_chunk(str bytes, int start, int rows, int scan_y, int y_min,
+   int width, int row_bytes, list channels, list component_map, ptr rgba) bool {
+   mut int row = 0
+   while row < rows {
+      mut int src = start + row * row_bytes
+      def int dst = (scan_y - y_min + row) * width * 8
+      mut int ci = 0
+      while ci < channels.len {
+         def int c = int(component_map[ci])
+         def int typ = int(channels[ci][1])
+         def int size = int(channels[ci][2])
+         if c >= 0 {
+            mut int x = 0
+            while x < width {
+               def int o = src + x * size
+               mut int h = 0
+               if typ == 1 { h = hdr.clean_half(load16(bytes, o) & 65535) }
+               elif typ == 2 { h = hdr.float_bits_half(_u32(bytes, o)) }
+               else { h = hdr.radiance_half(float(_u32(bytes, o))) }
+               if c == 4 {
+                  store16(rgba, h, dst + x * 8)
+                  store16(rgba, h, dst + x * 8 + 2)
+                  store16(rgba, h, dst + x * 8 + 4)
+               } else { store16(rgba, c == 3 ? min(0x3c00, h) : h, dst + x * 8 + c * 2) }
+               x += 1
+            }
+         }
+         src += width * size
+         ci += 1
+      }
+      row += 1
+   }
+   true
+}
+
+fn _paint_half_hdr(str bytes, int start, int rows, int scan_y, int y_min,
+   int width, int row_bytes, int r_off, int g_off, int b_off, int a_off, ptr rgba) bool {
+   mut int row = 0
+   while row < rows {
+      def int src = start + row * row_bytes
+      def int dst = (scan_y - y_min + row) * width * 8
+      mut int x = 0
+      while x < width {
+         def int p = src + x * 2
+         def int off = dst + x * 8
+         store16(rgba, hdr.clean_half(load16(bytes, p + r_off) & 65535), off)
+         store16(rgba, hdr.clean_half(load16(bytes, p + g_off) & 65535), off + 2)
+         store16(rgba, hdr.clean_half(load16(bytes, p + b_off) & 65535), off + 4)
+         store16(rgba, a_off >= 0 ? min(0x3c00, hdr.clean_half(load16(bytes, p + a_off) & 65535)) : 0x3c00, off + 6)
+         x += 1
+      }
+      row += 1
+   }
+   true
+}
+
+fn decode_bytes(any data, any ext="", bool linear_hdr=false) any {
+   "Decodes scanline OpenEXR as display RGBA8, or linear nonnegative RGBA16F radiance."
    _exr_last_error = ""
    if !is_str(data) || data.len < 12 { return _set_error("truncated EXR header") }
    if _u32(data, 0) != 0x01312f76 { return _set_error("not an OpenEXR stream") }
@@ -504,24 +561,26 @@ fn decode_bytes(any data, any ext="") any {
    if chunk_count > (data.len - pos) / 8 { return _set_error("truncated EXR chunk offset table") }
    def offset_table = pos
    def chunks_start = pos + chunk_count * 8
-   if !_ensure_half_luts() { return _set_error("out of memory building EXR conversion LUTs") }
+   if !linear_hdr && !_ensure_half_luts() { return _set_error("out of memory building EXR conversion LUTs") }
    def pixels_n = width * height
-   def rgba_ptr = malloc(pixels_n * 4 + 32)
-   if !rgba_ptr { return _set_error("out of memory allocating EXR RGBA8 pixels") }
+   def int pixel_bytes = linear_hdr ? 8 : 4
+   def rgba_ptr = malloc(pixels_n * pixel_bytes + 32)
+   if !rgba_ptr { return _set_error("out of memory allocating EXR pixels") }
    mut rgba_owned = rgba_ptr
    defer { if rgba_owned { free(rgba_owned) } }
    ;; Give the pixel buffer a managed Ny string header before writing it.
-   def rgba = init_str(rgba_ptr, pixels_n * 4)
-   if !rgba { return _set_error("failed initializing EXR RGBA8 pixels") }
+   def rgba = init_str(rgba_ptr, pixels_n * pixel_bytes)
+   if !rgba { return _set_error("failed initializing EXR pixels") }
    rgba_owned = rgba
-   memset(rgba, 0, pixels_n * 4)
+   memset(rgba, 0, pixels_n * pixel_bytes)
    ;; A present alpha channel will overwrite every destination alpha byte.
    ;; The all-HALF fast path also writes 255 explicitly when A is absent.
    ;; Avoid an 8-million-iteration prefill for the common 4K HDR RGBA sky.
    if fast_a < 0 && !fast_half {
       mut int p = 0
       while p < pixels_n {
-         store8(rgba, 255, p*4 + 3)
+         if linear_hdr { store16(rgba, 0x3c00, p * 8 + 6) }
+         else { store8(rgba, 255, p*4 + 3) }
          p += 1
       }
    }
@@ -581,9 +640,13 @@ fn decode_bytes(any data, any ext="") any {
       } elif packed_size != expected {
          return _set_error("invalid EXR chunk uncompressed length")
       }
-      def painted = fast_half ?
-      _paint_half_rgb(src, src_off, rows, y, ymin, width, row_bytes, fast_r, fast_g, fast_b, fast_a, rgba) :
-      _paint_chunk(src, src_off, rows, y, ymin, width, row_bytes, channels, map, rgba)
+      mut bool painted = false
+      if linear_hdr {
+         def ptr target = __ffi_untag_ptr(rgba)
+         painted = fast_half ? _paint_half_hdr(src, src_off, rows, y, ymin, width, row_bytes, fast_r, fast_g, fast_b, fast_a, target) : _paint_hdr_chunk(src, src_off, rows, y, ymin, width, row_bytes, channels, map, target)
+      } else {
+         painted = fast_half ? _paint_half_rgb(src, src_off, rows, y, ymin, width, row_bytes, fast_r, fast_g, fast_b, fast_a, rgba) : _paint_chunk(src, src_off, rows, y, ymin, width, row_bytes, channels, map, rgba)
+      }
       if !painted {
          if decoded_owned { free(decoded) }
          return _set_error("failed converting EXR pixels")
@@ -600,17 +663,22 @@ fn decode_bytes(any data, any ext="") any {
    out["height"] = height
    out["channels"] = 4
    out["source_format"] = "exr"
+   if linear_hdr { out["linear_hdr"] = true out["format"] = 97 out["bytes_per_pixel"] = 8 }
    out
 }
 
 fn decode(any data, any ext="") any { decode_bytes(data, ext) }
 
-fn load_path(any path) any {
+fn decode_hdr(any data) any { decode_bytes(data, "", true) }
+
+fn load_path(any path, bool linear_hdr=false) any {
    "Reads an EXR file once, then decodes it entirely in Ny memory."
    _exr_last_error = ""
    if !is_str(path) || path.len == 0 { return _set_error("empty EXR path") }
    def result = file_read(path)
    if !is_ok(result) { return _set_error("failed to read EXR file: " + to_str(path)) }
    def str contents = unwrap(result)
-   decode_bytes(contents)
+   decode_bytes(contents, "", linear_hdr)
 }
+
+fn load_hdr_path(any path) any { load_path(path, true) }

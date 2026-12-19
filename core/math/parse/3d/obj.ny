@@ -1,5 +1,5 @@
 ;; Keywords: 3d obj wavefront parse gltf
-;; Wavefront OBJ mesh loading for core.os.ui.render workflows.
+;; Wavefront OBJ mesh loading for core.os.render workflows.
 ;; Reference:
 ;; - https://en.wikipedia.org/wiki/Wavefront_.obj_file
 ;; - https://github.com/syoyo/tinyobjloader-c

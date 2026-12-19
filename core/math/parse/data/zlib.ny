@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.math.parse.data
 ;; - core.math.parse
-module core.math.parse.data.zlib(decompress_zlib, compress_zlib, error, last_out_len, decompress_zlib_limit, decompress_zlib_exact)
+module core.math.parse.data.zlib(decompress_zlib, compress_zlib, error, last_out_len, decompress_zlib_limit, decompress_zlib_exact, decompress_zlib_exact_silent)
 use core
 use core.checksum as csum
 use core.math.parse.data.huffman as huffman
@@ -28,15 +28,21 @@ fn _set_error(str msg) str {
    ""
 }
 
-fn _result(ptr p, int n) str {
+fn _err_result(str msg, bool silent=false) str {
+   silent ? "" : _set_error(msg)
+}
+
+fn _result(ptr p, int n, bool silent=false) str {
    def out = init_str(p, n)
    if !out {
       free(p)
-      return _set_error("output string initialization failed")
+      return _err_result("output string initialization failed", silent)
    }
    store8(out, 0, n)
-   _error = ""
-   _last_out_len = n
+   if !silent {
+      _error = ""
+      _last_out_len = n
+   }
    out
 }
 
@@ -336,13 +342,13 @@ fn _inflate(any s, ptr ob, bool exact=false) int {
    size
 }
 
-fn _decompress(any s, int cap, bool grow, bool exact=false) str {
+fn _decompress(any s, int cap, bool grow, bool exact=false, bool silent=false) str {
    def ob = zalloc(24)
-   if !ob { return _set_error("output alloc failed") }
+   if !ob { return _err_result("output alloc failed", silent) }
    def raw0 = malloc(cap + 32)
    if !raw0 {
       free(ob)
-      return _set_error("output alloc failed")
+      return _err_result("output alloc failed", silent)
    }
    store64(ob, raw0, 0)
    store64(ob, cap, 8)
@@ -352,11 +358,11 @@ fn _decompress(any s, int cap, bool grow, bool exact=false) str {
    free(ob)
    if size < 0 {
       free(raw)
-      if size == -2 { return _set_error(grow ? "output allocation failed" : "output buffer too small") }
-      if size == -3 { return _set_error("inflate allocation failed") }
-      return _set_error("invalid zlib stream")
+      if size == -2 { return _err_result(grow ? "output allocation failed" : "output buffer too small", silent) }
+      if size == -3 { return _err_result("inflate allocation failed", silent) }
+      return _err_result("invalid zlib stream", silent)
    }
-   _result(raw, size)
+   _result(raw, size, silent)
 }
 
 fn decompress_zlib_limit(any s, int out_cap) str {
@@ -370,7 +376,14 @@ fn decompress_zlib_exact(any s, int out_cap) str {
    "Inflates one zlib stream into a bounded buffer and rejects trailing input bytes."
    if out_cap < 256 { out_cap = 256 }
    if out_cap > 9223372036854775807 - 32 { return _set_error("output size overflow") }
-   _decompress(s, out_cap, false, true)
+   _decompress(s, out_cap, false, true, false)
+}
+
+fn decompress_zlib_exact_silent(any s, int out_cap) str {
+   "Inflates one bounded zlib stream without touching shared error/size globals; safe for parallel PNG decode."
+   if out_cap < 256 { out_cap = 256 }
+   if out_cap > 9223372036854775807 - 32 { return "" }
+   _decompress(s, out_cap, false, true, true)
 }
 
 fn decompress_zlib(any s, int out_cap=0) str {

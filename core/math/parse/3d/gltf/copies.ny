@@ -7,10 +7,13 @@ use core.math.parse.3d.gltf.shared as shared
 use core.os (file_read, file_write, file_exists, file_remove)
 use core.os.path as path
 use core.str as str
+use core.math.parse.3d.gltf.source as model_source
+use core.math.parse.3d.gltf.source_paths as source_paths
 
 fn read_source(str source, str dest) dict {
    if source.len == 0 || file_exists(dest) { return {} }
-   def input = file_read(source)
+   source=source_paths.logical_path(source)
+   def input = model_source.read(source)
    if is_err(input) { return {} }
    def str raw = unwrap(input)
    def binary = raw.len >= 20 && u32le(raw,0) == 0x46546C67

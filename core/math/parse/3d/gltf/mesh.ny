@@ -484,6 +484,10 @@ fn _gltf_pack_unique_vertices(dict g, any data, dict meta, int packed_color, int
    def uv1_idx = meta.get("uv1_acc_idx", -1)
    def uv0_res = ld._gltf_resolve_accessor_data(g, uv0_idx, data)
    def uv1_res = (uv1_idx >= 0 && uv1_idx != uv0_idx) ? ld._gltf_resolve_accessor_data(g, uv1_idx, data) : 0
+   ;; An explicit TEXCOORD_1 may reference the same accessor as TEXCOORD_0.
+   ;; Borrow its already resolved view while keeping accessor ownership
+   ;; unique (in particular for sparse temporary storage).
+   def uv1_view = uv1_idx >= 0 && uv1_idx == uv0_idx ? uv0_res : uv1_res
    def c_res = ld._gltf_resolve_accessor_data(g, meta.get("c_acc_idx", -1), data)
    def n_res = ld._gltf_resolve_accessor_data(g, meta.get("n_acc_idx", -1), data)
    def t_res = ld._gltf_resolve_accessor_data(g, meta.get("t_acc_idx", -1), data)
@@ -518,10 +522,10 @@ fn _gltf_pack_unique_vertices(dict g, any data, dict meta, int packed_color, int
       uv0_stride = uv0_res.get("stride", 0)
    }
    mut uv1_ptr, uv1_cnt, uv1_comp, uv1_norm, uv1_stride = 0, 0, shr.GLTF_COMP_FLOAT, false, 0
-   if is_dict(uv1_res) {
-      uv1_ptr, uv1_cnt = uv1_res.get("ptr", 0), uv1_res.get("count", 0)
-      uv1_comp, uv1_norm = uv1_res.get("comp", shr.GLTF_COMP_FLOAT), uv1_res.get("normalized", false)
-      uv1_stride = uv1_res.get("stride", 0)
+   if is_dict(uv1_view) {
+      uv1_ptr, uv1_cnt = uv1_view.get("ptr", 0), uv1_view.get("count", 0)
+      uv1_comp, uv1_norm = uv1_view.get("comp", shr.GLTF_COMP_FLOAT), uv1_view.get("normalized", false)
+      uv1_stride = uv1_view.get("stride", 0)
    }
    def uv1_cs = shr._gltf_comp_size(uv1_comp)
    mut n_ptr, n_cnt, n_comp, n_norm, n_stride = 0, 0, 0, false, 0
@@ -542,7 +546,7 @@ fn _gltf_pack_unique_vertices(dict g, any data, dict meta, int packed_color, int
       _gltf_release_vertex_pack_accessors(pos_res, uv0_res, uv1_res, c_res, n_res, t_res)
       return 0
    }
-   def pk_on = common.env_truthy("NY_UI_PERF_TEST")
+   def pk_on = anim._anim_perf_on()
    def pk_c0 = pk_on ? ticks() : 0
    def morph_targets = anim._gltf_collect_morph_targets(g, data, meta.get("targets", 0), meta.get("morph_weights", 0))
    if pk_c0 { _mr_coll_ns += ticks() - pk_c0 }
@@ -561,7 +565,7 @@ fn _gltf_pack_unique_vertices(dict g, any data, dict meta, int packed_color, int
    def n_cs = shr._gltf_comp_size(n_comp)
    def t_cs = shr._gltf_comp_size(t_comp)
    def uv0_valid = is_dict(uv0_res) && uv0_cnt > 0 && uv0_stride > 0 && uv0_cs > 0
-   def uv1_valid = is_dict(uv1_res) && uv1_cnt > 0 && uv1_stride > 0 && uv1_cs > 0
+   def uv1_valid = is_dict(uv1_view) && uv1_cnt > 0 && uv1_stride > 0 && uv1_cs > 0
    def n_valid = is_dict(n_res) && n_cnt > 0 && n_stride > 0 && n_cs > 0
    def t_valid = is_dict(t_res) && t_cnt > 0 && t_stride > 0 && t_cs > 0
    mut c_ptr, c_cnt, c_comp, c_stride, c_type_count, c_norm = 0, 0, 0, 0, 4, false
@@ -1068,7 +1072,7 @@ fn _gltf_pack_primitive_buffers(any g, any data, any meta, int packed_color, int
       def vk = _gltf_pack_vertex_cache_key(meta, packed_color, tex_id, uv_set, uv_xform)
       verts = vcache.get(vk, 0)
       if !is_dict(verts) {
-         def vp0 = common.env_truthy("NY_UI_PERF_TEST") ? ticks() : 0
+         def vp0 = anim._anim_perf_on() ? ticks() : 0
          verts = _gltf_pack_unique_vertices(g, data, meta, packed_color, tex_id, uv_set, uv_xform)
          if vp0 { _mr_vpack_ns += ticks() - vp0 }
          if is_dict(verts) { vcache[vk] = verts }
@@ -1076,16 +1080,16 @@ fn _gltf_pack_primitive_buffers(any g, any data, any meta, int packed_color, int
       def ik = _gltf_pack_index_cache_key(meta)
       inds = icache.get(ik, 0)
       if !is_dict(inds) {
-         def ip0 = common.env_truthy("NY_UI_PERF_TEST") ? ticks() : 0
+         def ip0 = anim._anim_perf_on() ? ticks() : 0
          inds = _gltf_pack_indices(g, data, meta)
          if ip0 { _mr_ipack_ns += ticks() - ip0 }
          if is_dict(inds) { icache[ik] = inds }
       }
    } else {
-      def vp0 = common.env_truthy("NY_UI_PERF_TEST") ? ticks() : 0
+      def vp0 = anim._anim_perf_on() ? ticks() : 0
       verts = _gltf_pack_unique_vertices(g, data, meta, packed_color, tex_id, uv_set, uv_xform)
       if vp0 { _mr_vpack_ns += ticks() - vp0 }
-      def ip0 = common.env_truthy("NY_UI_PERF_TEST") ? ticks() : 0
+      def ip0 = anim._anim_perf_on() ? ticks() : 0
       inds = _gltf_pack_indices(g, data, meta)
       if ip0 { _mr_ipack_ns += ticks() - ip0 }
    }
@@ -1129,7 +1133,7 @@ fn _gltf_indexed_append_instance_parts(
          if flip_winding { part_opts["flip_winding"] = true }
          def world_bounds = mat._gltf_part_world_bounds(lbs, model)
          if part_visible { scene_bounds = mat._gltf_scene_bounds_accum_part(scene_bounds, world_bounds) }
-         def ap_on = common.env_truthy("NY_UI_PERF_TEST")
+         def ap_on = anim._anim_perf_on()
          def ap_sk0 = ap_on ? ticks() : 0
          def skin_state = scn._gltf_resolve_part_skin(gltf_data, g, data, nodes, part_node_idx, meta, vptr, vcnt)
          if ap_sk0 { _mr_skin_ns += ticks() - ap_sk0 }
@@ -1228,7 +1232,7 @@ fn _gltf_indexed_emit_primitive(
    }
    def mesh_opts = mat._gltf_indexed_mesh_opts(material_state, idx_u32, meta_inst, prim_mode, use_static)
    def part_lbs = (has_morph_targets && is_list(verts.get("local_bounds", 0))) ? verts.get("local_bounds", lbs) : lbs
-   def ap0 = common.env_truthy("NY_UI_PERF_TEST") ? ticks() : 0
+   def ap0 = anim._anim_perf_on() ? ticks() : 0
    def emitted = _gltf_indexed_append_instance_parts(parts, bounds, gltf_data, g, data, nodes, emit_instances,
       node_vis_map, meta_inst, vptr, vcnt, iptr, icnt, mesh_opts, material_state,
       uv_set, packed_color, prim_mode, part_lbs)
@@ -1367,8 +1371,13 @@ fn _gltf_morph_repack_fast(any gltf_data, list fast, dict g, list plan) any {
       def int vcount = int(c.get("vcount", 0))
       def int base_bytes = int(c.get("base_bytes", 0))
       def base_ptr = c.get("base_ptr", 0)
-      def buf = malloc(base_bytes)
-      if !buf { return 0 }
+      mut buf = c.get("work_ptr", 0)
+      if !buf || int(c.get("work_bytes", 0)) != base_bytes {
+         buf = malloc(base_bytes)
+         if !buf { return 0 }
+         c["work_ptr"] = buf
+         c["work_bytes"] = base_bytes
+      }
       memcpy(buf, base_ptr, base_bytes)
       def list p_ptrs = c.get("p_ptrs", [])
       def list p_strides = c.get("p_strides", [])
@@ -1446,7 +1455,7 @@ fn gltf_morph_repack(any gltf_data) any {
       if is_dict(fast_result) { return fast_result }
    }
    mut use_static = gltf_data.get("storage", "static")
-   def mr_on = common.env_truthy("NY_UI_PERF_TEST")
+   def mr_on = anim._anim_perf_on()
    ;; The cached static bounds are only read; accumulation writes in place.
    mut bounds = mat._gltf_scene_bounds_accum_part(mat._gltf_scene_bounds_new(), plan.get(1, mat._gltf_scene_bounds_new()))
    mut list out = []
@@ -1516,6 +1525,14 @@ fn gltf_to_mesh_group_indexed(any gltf_data, any color=0, any material_tex_ids=0
    def node_world_mats = _gltf_indexed_scene_world_mats(g, gltf_data, mesh_limit, nodes_n)
    def mesh_instance_map = scn._gltf_compute_mesh_instance_mats_fast(g, node_world_mats, mesh_limit)
    def scene_scoped_instances = is_dict(node_world_mats) && node_world_mats.len > 0
+   ;; A complete mesh rebuild may follow document editing or a scene change.
+   ;; Rest visibility caches are immutable only between full rebuilds.
+   if !bool(gltf_data.get("__morph_rebuild", false)) {
+      _=dict_remove(gltf_data,"__has_node_visibility_static")
+      _=dict_remove(gltf_data,"__static_visibility")
+      _=dict_remove(gltf_data,"__vis_map_reuse")
+      _=dict_remove(gltf_data,"__vis_dynamic_order")
+   }
    def node_vis_map = scn.gltf_resolve_node_visibility(gltf_data, 0)
    def pack_cache_enabled = !common.env_truthy("NY_GLTF_PACK_CACHE_OFF")
    ;; A morph-weight rebuild repacks only primitives with morph targets; its

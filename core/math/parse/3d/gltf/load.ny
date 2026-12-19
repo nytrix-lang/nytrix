@@ -19,6 +19,8 @@ use core.common as common
 use core.cache as cache
 use core.math.parse.3d.gltf.math as gltf_math
 use core.math.parse.3d.gltf.shared as shr
+use core.math.parse.3d.gltf.source as model_source
+use core.math.parse.3d.gltf.source_paths as source_paths
 
 fn _gltf_stage_binary_blob(any raw) any {
    if !raw { return 0 }
@@ -61,7 +63,7 @@ fn _gltf_load_buffer_uri(any uri, str base_path="") any {
 }
 
 fn _gltf_parse_glb(any data, str base_path="") dict {
-   if !is_str(data) || data.len < 20 { return {"error": "Invalid GLB payload"} }
+   if (!is_str(data) && !is_bytes(data)) || data.len < 20 { return {"error": "Invalid GLB payload"} }
    if u32le(data, 0) != _GLB_MAGIC { return {"error": "Invalid GLB magic"} }
    mut off = 12
    mut json_chunk = 0
@@ -323,8 +325,9 @@ fn parse_gltf_str(any json_str, str base_path="", any binary_override=0) dict {
 
 fn load_gltf_file(str path) any {
    "Loads load gltf file."
+   path=source_paths.logical_path(path)
    def dir = shr._gltf_path_dirname(path)
-   def res = file_read(path)
+   def res = model_source.read(path)
    if is_err(res) { return {"error": "Failed to read glTF file: " + path} }
    def str raw = unwrap(res)
    if is_str(raw) && raw.len >= 4 && u32le(raw, 0) == _GLB_MAGIC {

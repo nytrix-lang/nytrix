@@ -1,6 +1,6 @@
 ;; Persistent contact rows. A normal points from B toward A. The cached
 ;; separation is relative to the frame-start centres, updated per substep.
-module core.math.physics.contacts(generate, record)
+module core.math.physics.contacts(generate, record, sync_compound)
 use core
 use core.math (sqrt)
 use core.math.physics.bvh (read_f,write_f,low,high)
@@ -10,9 +10,10 @@ use core.math.physics.broadphase as db
 use core.math.physics.sdf as sdf
 use core.math.physics.convex as gjk
 use core.math.physics.manifold as patch
+use core.math.physics.voxel as voxel_patch
 use core.math.physics.bvh as tri
 
-fn record(ptr w,int ca,int cb,f64 x,f64 y,f64 z,f64 gap,int key) {
+fn record(ptr w,int ca,int cb,f64 x,f64 y,f64 z,f64 gap,int key,int samples=0,f64 ox=0.0,f64 oy=0.0,f64 oz=0.0) {
    def a,b=arena.owner_row(w,ca),arena.owner_row(w,cb)
    if a==b || !a || !b { return }
    def feature=key+int(read_f(w,ca+30))*65536+int(read_f(w,cb+30))*4294967296
@@ -32,6 +33,8 @@ fn record(ptr w,int ca,int cb,f64 x,f64 y,f64 z,f64 gap,int key) {
    write_f(w,j+15,0.0)
    if key>=5 && key<=7 && cb!=arena.body(0) && read_f(w,ca+10)==2.0 && read_f(w,cb+10)==2.0 {
       patch.box_patch(w,j,ca,cb,key-5)
+   } elif samples>0 {
+      patch.reduce_patch(w,j,arena.scratch(w),samples,ox,oy,oz)
    }
    def trigger=read_f(w,ca+31)>0.0 || read_f(w,cb+31)>0.0
    write_f(w,j+13,trigger ? 1.0 : 0.0)
@@ -94,12 +97,44 @@ fn _field(ptr w,int a,int b) {
          px=read_f(q,16) py=read_f(q,17) pz=read_f(q,18)
       }
       def d=sdf.sample(grid,px,py,pz)-r
+      if kind==arena.BOX {
+         def k=600+4*i
+         write_f(q,k,px) write_f(q,k+1,py) write_f(q,k+2,pz) write_f(q,k+3,d)
+      }
       if d<depth { depth=d write_f(q,8,px) write_f(q,9,py) write_f(q,10,pz) }
       i+=1
    }
    if sdf.gradient(grid,q,read_f(q,8),read_f(q,9),read_f(q,10)) {
+      def u,v,t=read_f(q,0),read_f(q,1),read_f(q,2)
       gjk.rotate(w,b,q,16,read_f(q,0),read_f(q,1),read_f(q,2))
-      record(w,a,b,read_f(q,16),read_f(q,17),read_f(q,18),depth,4)
+      def nx,ny,nz=read_f(q,16),read_f(q,17),read_f(q,18)
+      if kind==arena.BOX && depth<=0.004 {
+         ;; A field corner may belong to a different face than the deepest
+         ;; sample. Keep only near-coplanar contacts with a matching normal.
+         gjk.rotate(w,b,q,40,read_f(q,8),read_f(q,9),read_f(q,10))
+         def ox,oy,oz=read_f(w,b)+read_f(q,40),read_f(w,b+1)+read_f(q,41),read_f(w,b+2)+read_f(q,42)
+         patch.contact_basis(q,nx,ny,nz)
+         mut n=0
+         i=0
+         while i<8 {
+            def k=600+4*i
+            def px,py,pz=read_f(q,k),read_f(q,k+1),read_f(q,k+2)
+            if read_f(q,k+3)<=depth+0.004 && sdf.gradient(grid,q,px,py,pz) &&
+            u*read_f(q,0)+v*read_f(q,1)+t*read_f(q,2)>0.98 {
+               gjk.rotate(w,b,q,40,px,py,pz)
+               def dx,dy,dz=read_f(w,b)+read_f(q,40)-ox,read_f(w,b+1)+read_f(q,41)-oy,read_f(w,b+2)+read_f(q,42)-oz
+               if high(dx*nx+dy*ny+dz*nz,-dx*nx-dy*ny-dz*nz)<=0.004 {
+                  write_f(q,64+2*n,dx*read_f(q,32)+dy*read_f(q,33)+dz*read_f(q,34))
+                  write_f(q,65+2*n,dx*read_f(q,35)+dy*read_f(q,36)+dz*read_f(q,37))
+                  n+=1
+               }
+            }
+            i+=1
+         }
+         record(w,a,b,nx,ny,nz,depth,4,n,ox,oy,oz)
+      } else {
+         record(w,a,b,nx,ny,nz,depth,4)
+      }
    }
 }
 
@@ -127,6 +162,36 @@ fn _pair(ptr w,int a,int b) {
             }
          }
          if f>0.0 { record(w,a,b,x,y,z,high(0.0,approach)*dt*f,9) return }
+      }
+   }
+   if voxel_patch.applies(w,a,b) {
+      def q=arena.scratch(w)
+      def gap=voxel_patch.sat(w,a,b,q)
+      def x,y,z=read_f(q,0),read_f(q,1),read_f(q,2)
+      def key=100+int(read_f(q,3))
+      if voxel_patch.witness(w,a,b,q) {
+         def px,py,pz=read_f(q,40),read_f(q,41),read_f(q,42)
+         patch.contact_basis(q,x,y,z)
+         write_f(q,64,0.0) write_f(q,65,0.0)
+         record(w,a,b,x,y,z,gap,key,1,px,py,pz)
+      } else { record(w,a,b,x,y,z,gap,key) }
+      return
+   }
+   if ta==arena.BOX && tb==arena.BOX {
+      def q=arena.scratch(w)
+      def gap=voxel_patch.diagonal_gap(w,a,b,q)
+      if gap>0.0 {
+         def x,y,z=read_f(q,0),read_f(q,1),read_f(q,2)
+         def px,py,pz=read_f(q,40),read_f(q,41),read_f(q,42)
+         def key=120+int(read_f(q,3))
+         patch.contact_basis(q,x,y,z)
+         def u,v,t=read_f(q,43),read_f(q,44),read_f(q,45)
+         def s=u*read_f(q,32)+v*read_f(q,33)+t*read_f(q,34)
+         def r=u*read_f(q,35)+v*read_f(q,36)+t*read_f(q,37)
+         write_f(q,64,-s) write_f(q,65,-r)
+         write_f(q,66,s) write_f(q,67,r)
+         record(w,a,b,x,y,z,gap,key,s*s+r*r>1e-12 ? 2 : 1,px,py,pz)
+         return
       }
    }
    if ta==arena.HULL || tb==arena.HULL || ta==arena.CAPSULE || tb==arena.CAPSULE || read_f(w,a+26)<0.9999999 || read_f(w,b+26)<0.9999999 {
@@ -259,6 +324,8 @@ fn _static(ptr w,int a,f64 dt) {
    }
 }
 
+fn sync_compound(ptr w,int a,int parent,ptr q) { gjk.sync_compound(w,a,parent,q) }
+
 fn generate(ptr w) {
    "One broadphase and manifold update per outer step. Preserve warm rows per body."
    def dt=read_f(w,4)
@@ -271,19 +338,11 @@ fn generate(ptr w) {
       def a=arena.body(i)
       if read_f(w,a+36)>0.0 {
          def parent=arena.owner_row(w,a)
-         gjk.rotate(w,parent,q,0,read_f(w,a+42),read_f(w,a+43),read_f(w,a+44))
-         mut axis=0
-         while axis<3 {
-            write_f(w,a+axis,read_f(w,parent+axis)+read_f(q,axis))
-            axis+=1
-         }
-         memcpy(w+8*(a+3),w+8*(parent+3),24)
-         memcpy(w+8*(a+23),w+8*(parent+23),32)
-         write_f(w,a+14,read_f(w,parent+14))
+         sync_compound(w,a,parent,q)
       }
       write_f(w,a+16,float(a)) write_f(w,a+39,0.0)
       memcpy(w+(a+17)*8,w+a*8,24)
-      if read_f(w,a+14)==0.0 {
+      if read_f(w,a+14)==0.0 && int(read_f(w,a+10))!=arena.COMPOUND {
          def spin=gjk.angular_speed(w,a)
          write_f(w,a+47,spin)
          def bound=spin>0.0 || read_f(w,a+26)<0.9999999 ? gjk.sweep_radius(w,a) : 0.0
@@ -308,8 +367,9 @@ fn generate(ptr w) {
    while i<=count {
       def a=arena.body(i)
       def mode=int(read_f(w,a+11))
-      if mode!=arena.STATIC && read_f(w,a+14)==0.0 {
-         if read_f(w,arena.owner_row(w,a)+6)>0.0 { _static(w,a,dt) }
+      if mode!=arena.STATIC && read_f(w,a+14)==0.0 && int(read_f(w,a+10))!=arena.COMPOUND {
+         def owner=arena.owner_row(w,a)
+         if read_f(w,owner+6)>0.0 { _static(w,a,dt) }
          def bound=read_f(w,a+47)>0.0 || read_f(w,a+26)<0.9999999 ? gjk.sweep_radius(w,a) : 0.0
          def pairs=db.sweep(tree,q,out,count,read_f(w,a),read_f(w,a+1),read_f(w,a+2),
             read_f(w,a+3)*dt,read_f(w,a+4)*dt,read_f(w,a+5)*dt,
@@ -318,8 +378,10 @@ fn generate(ptr w) {
          while j<pairs {
             def index=int(read_f(out,j))
             def b=arena.body(index)
-            if index!=i && (index>i || read_f(w,b+11)==0.0 || read_f(w,b+14)>0.0) &&
-            (read_f(w,arena.owner_row(w,a)+6)>0.0 || read_f(w,arena.owner_row(w,b)+6)>0.0) &&
+            def other=arena.owner_row(w,b)
+            if index!=i && owner!=other &&
+            (index>i || read_f(w,b+11)==0.0 || read_f(w,b+14)>0.0) &&
+            (read_f(w,owner+6)>0.0 || read_f(w,other+6)>0.0) &&
             (int(read_f(w,a+34)) & int(read_f(w,b+35)))!=0 &&
             (int(read_f(w,b+34)) & int(read_f(w,a+35)))!=0 { _pair(w,a,b) }
             j+=1

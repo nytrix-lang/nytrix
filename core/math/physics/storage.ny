@@ -13,6 +13,9 @@ def int BOX=2
 def int CAPSULE=3
 def int FIELD=4
 def int HULL=5
+;; A compound root carries mass and pose. Its attached shapes own collision.
+;; Voxel children reserve negative node ids below -1 for packed cell keys.
+def int COMPOUND=6
 def int BODY=48
 def int CONTACT=46
 def int JOINT=32
@@ -26,6 +29,9 @@ def int HEAD=72
 ;; inverse inertia, handle slot, sensor, field, hull, group, mask, next shape.
 @inline
 fn body(int dense) int { HEAD+dense*BODY }
+
+@inline
+fn dense_body_index(int offset) int { int((offset-body(0))/(body(1)-body(0))) }
 
 fn capacity(ptr w) int { int(read_f(w,0)) }
 
@@ -59,6 +65,10 @@ fn mesh(ptr w,int a) ptr { load64(w,8*(a+33)) }
 
 fn _map(ptr w,int slot) int { body(capacity(w)+1)+2*slot }
 
+;; State (including the warm-contact copy), then scratch, query results and
+;; three pose coordinates per possible body, including slot zero.
+fn _arena_slots(int state_end,int n) int { state_end+2048+n+3*(n+1) }
+
 fn create(int n,ptr tree=0,int steps=4,f64 hz=55.0,f64 damping=1.0) ptr {
    "One world per simulation. The world borrows static trees and cached distance fields."
    if n<1 || n>65534 || steps<1 || steps>64 { return 0 }
@@ -66,7 +76,7 @@ fn create(int n,ptr tree=0,int steps=4,f64 hz=55.0,f64 damping=1.0) ptr {
    def joints=contacts+2*CONTACT*ROWS*n
    def events=joints+JOINT*n*2
    def tmp=events+3*(ROWS+2)*n
-   def bytes=8*(tmp+2048+n+3*(n+1))
+   def bytes=8*_arena_slots(tmp,n)
    def w=malloc(bytes)
    if !w { return 0 }
    def broad=db.create(n+1)
@@ -124,7 +134,7 @@ fn resolve(ptr w,int handle) int {
 fn add_body(ptr w,int mode,int kind,f64 x,f64 y,f64 z,f64 ex,f64 ey,f64 ez,
    f64 mass=1.0,f64 friction=0.65,f64 bounce=0.0,ptr field=0,ptr hull=0) int {
    "Return a generation handle, or zero on invalid shape or capacity exhaustion."
-   if body_count(w)>=capacity(w) || mode<0 || mode>2 || kind<1 || kind>5 ||
+   if body_count(w)>=capacity(w) || mode<0 || mode>2 || kind<1 || kind>COMPOUND ||
    ex<=0.0 || ey<=0.0 || ez<=0.0 || (mode==DYNAMIC && mass<=1e-12) ||
    (kind==FIELD && !field) || (kind==HULL && !hull) { return 0 }
    def slot=int(read_f(w,20))
@@ -251,18 +261,22 @@ fn owner_row(ptr w,int row) int {
 
 fn describe(ptr w) dict {
    "Reports the row layout this arena actually uses, so an audit can diff it against the docs."
+   def int n=capacity(w)
+   def int state_end=int(read_f(w,19))
    { "body_stride":BODY,"contact_stride":CONTACT,"joint_stride":JOINT,"event_stride":3,
-      "head":HEAD,"rows":ROWS,"capacity":capacity(w),
+      "head":HEAD,"rows":ROWS,"capacity":n,
       "bodies":body_count(w),"contacts":contact_count(w),
       "joints":joint_count(w),"events":event_count(w),
-      "arena_bytes":8*int(read_f(w,19)) }
+      "state_bytes":8*state_end,"scratch_bytes":8*2048,"result_bytes":8*n,
+      "pose_bytes":8*3*(n+1),"arena_bytes":8*_arena_slots(state_end,n),
+      "broadphase_bytes":8*db.offset((n+1)*2) }
 }
 
 fn add_shape(ptr w,int parent,int kind,f64 x,f64 y,f64 z,f64 ex,f64 ey,f64 ez,
    bool sensor=false,ptr field=0,ptr hull=0) int {
    "Attach a translated collider in body space. Only the owner integrates momentum."
    def a=resolve(w,parent)
-   if !a || read_f(w,a+36)!=0.0 { return 0 }
+   if !a || read_f(w,a+36)!=0.0 || kind==COMPOUND { return 0 }
    def h=add_body(w,KINEMATIC,kind,read_f(w,a)+x,read_f(w,a+1)+y,read_f(w,a+2)+z,
       ex,ey,ez,1.0,read_f(w,a+12),read_f(w,a+13),field,hull)
    if !h { return 0 }

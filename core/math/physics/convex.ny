@@ -1,9 +1,10 @@
 ;; Convex support and signed distance. Scratch layout in f64 slots:
 ;; query 0..31, support points 32..175, oriented faces 192..863,
 ;; horizon pairs 864..1439. Cap iterations and keep the last valid plane.
-module core.math.physics.convex(distance,rotate,support,linear_cast,sweep_radius,angular_speed)
+module core.math.physics.convex(distance,rotate,support,linear_cast,sweep_radius,angular_speed,sync_compound)
 use core
-use core.math (sqrt,sin,cos)
+use core.math (sqrt)
+use core.math.physics.trig (angle_sin,angle_cos)
 use core.math.physics.storage as arena
 use core.math.physics.bvh (read_f,write_f,low,high,face,face_count,triangle)
 use core.math.physics.narrowphase (closest)
@@ -15,6 +16,24 @@ fn rotate(ptr w,int a,ptr q,int j,f64 u,f64 v,f64 t,bool inverse=false) {
    write_f(q,j,u+s*i+y*l-z*k)
    write_f(q,j+1,v+s*k+z*i-x*l)
    write_f(q,j+2,t+s*l+x*k-y*i)
+}
+
+;; Synchronize a compound child using the parent transform and rigid motion.
+fn sync_compound(ptr w,int a,int parent,ptr q) {
+   rotate(w,parent,q,0,read_f(w,a+42),read_f(w,a+43),read_f(w,a+44))
+   def x,y,z=read_f(q,0),read_f(q,1),read_f(q,2)
+   write_f(w,a,read_f(w,parent)+x)
+   write_f(w,a+1,read_f(w,parent+1)+y)
+   write_f(w,a+2,read_f(w,parent+2)+z)
+   memcpy(w+8*(a+23),w+8*(parent+23),32)
+   write_f(w,a+14,read_f(w,parent+14))
+   if int(read_f(w,parent+10))==arena.COMPOUND {
+      def u,v,t=read_f(w,parent+20),read_f(w,parent+21),read_f(w,parent+22)
+      write_f(w,a+3,read_f(w,parent+3)+v*z-t*y)
+      write_f(w,a+4,read_f(w,parent+4)+t*x-u*z)
+      write_f(w,a+5,read_f(w,parent+5)+u*y-v*x)
+      memcpy(w+8*(a+20),w+8*(parent+20),24)
+   } else { memcpy(w+8*(a+3),w+8*(parent+3),24) }
 }
 
 fn support(ptr w,int a,ptr q,int j,f64 dx,f64 dy,f64 dz) {
@@ -208,9 +227,9 @@ fn _advance(ptr w,int a,ptr q,int j,f64 t) {
    mut i=0
    while i<3 { write_f(w,a+i,read_f(q,j+i)+t*read_f(w,a+3+i)) i+=1 }
    def angle=angular_speed(w,a)*t*0.5
-   def scale=angle<1e-10 ? 0.5*t : 0.5*t*sin(angle)/angle
+   def scale=angle<1e-10 ? 0.5*t : 0.5*t*angle_sin(angle)/angle
    def x,y,z=read_f(w,a+20)*scale,read_f(w,a+21)*scale,read_f(w,a+22)*scale
-   def c=cos(angle)
+   def c=angle_cos(angle)
    def u,v,r,s=read_f(q,j+3),read_f(q,j+4),read_f(q,j+5),read_f(q,j+6)
    write_f(w,a+23,c*u+x*s+y*r-z*v)
    write_f(w,a+24,c*v+y*s+z*u-x*r)

@@ -47,10 +47,10 @@ fn add(ptr p, f64 ax,f64 ay,f64 az, f64 bx,f64 by,f64 bz, f64 cx,f64 cy,f64 cz, 
    "Copy the three corners, unit face normal and source index. Ignore collapsed faces."
    def n = face_count(p)
    if n >= int(read_f(p,1)) { return false }
-   def ux,uy,uz = bx-ax,by-ay,bz-az
-   def vx,vy,vz = cx-ax,cy-ay,cz-az
-   def nx,ny,nz = uy*vz-uz*vy,uz*vx-ux*vz,ux*vy-uy*vx
-   def d = sqrt(nx*nx+ny*ny+nz*nz)
+   def f64 ux,uy,uz = bx-ax,by-ay,bz-az
+   def f64 vx,vy,vz = cx-ax,cy-ay,cz-az
+   def f64 nx,ny,nz = uy*vz-uz*vy,uz*vx-ux*vz,ux*vy-uy*vx
+   def f64 d = sqrt(nx*nx+ny*ny+nz*nz)
    if !(d>1e-14) { return false }
    def i = face(p,n)
    write_f(p,i,ax) write_f(p,i+1,ay) write_f(p,i+2,az)
@@ -84,7 +84,7 @@ fn include_box(ptr p,int i,ptr src,int k) {
 }
 
 fn area(ptr p,int i) f64 {
-   def x,y,z = read_f(p,i+3)-read_f(p,i),read_f(p,i+4)-read_f(p,i+1),read_f(p,i+5)-read_f(p,i+2)
+   def f64 x,y,z = read_f(p,i+3)-read_f(p,i),read_f(p,i+4)-read_f(p,i+1),read_f(p,i+5)-read_f(p,i+2)
    x*y+y*z+z*x
 }
 
@@ -99,50 +99,95 @@ fn _center(ptr p,int k,int a) f64 {
    (read_f(p,k+a)+read_f(p,k+a+3)+read_f(p,k+a+6))/3.0
 }
 
-fn _extend(ptr b,int j,ptr p,int k) {
-   mut a = 0
-   while a<3 {
-      grow(b,j,a,read_f(p,k+a))
-      grow(b,j,a,read_f(p,k+3+a))
-      grow(b,j,a,read_f(p,k+6+a))
-      a+=1
+;; Keep the first corner on equal comparisons (including signed zero).
+@inline
+fn _min3(f64 x,f64 y,f64 z) f64 {
+   mut f64 v=1e30
+   if x<v { v=x }
+   if y<v { v=y }
+   if z<v { v=z }
+   v
+}
+
+@inline
+fn _max3(f64 x,f64 y,f64 z) f64 {
+   mut f64 v=-1e30
+   if x>v { v=x }
+   if y>v { v=y }
+   if z>v { v=z }
+   v
+}
+
+@inline
+fn _bin_add(ptr b,int j,f64 lx,f64 ly,f64 lz,f64 hx,f64 hy,f64 hz) {
+   if lx<read_f(b,j) { write_f(b,j,lx) }
+   if ly<read_f(b,j+1) { write_f(b,j+1,ly) }
+   if lz<read_f(b,j+2) { write_f(b,j+2,lz) }
+   if hx>read_f(b,j+3) { write_f(b,j+3,hx) }
+   if hy>read_f(b,j+4) { write_f(b,j+4,hy) }
+   if hz>read_f(b,j+5) { write_f(b,j+5,hz) }
+   write_f(b,j+6,read_f(b,j+6)+1.0)
+}
+
+;; Scan corners once instead of reloading them for each SAH axis.
+;; All three sets of bins retain the original triangle iteration order.
+fn _bins(ptr p,int node,int first,int end,ptr b) {
+   def f64 ox=read_f(p,node),oy=read_f(p,node+1),oz=read_f(p,node+2)
+   def f64 sx=read_f(p,node+3)-ox,sy=read_f(p,node+4)-oy,sz=read_f(p,node+5)-oz
+   def bool bx=sx>1e-10,by=sy>1e-10,bz=sz>1e-10
+   mut int j=0
+   while j<192 { reset_box(b,j) write_f(b,j+6,0.0) j+=8 }
+   mut int k=face(p,first)
+   def int stop=face(p,end)
+   while k<stop {
+      def f64 ax=read_f(p,k),ay=read_f(p,k+1),az=read_f(p,k+2)
+      def f64 cx=read_f(p,k+3),cy=read_f(p,k+4),cz=read_f(p,k+5)
+      def f64 ex=read_f(p,k+6),ey=read_f(p,k+7),ez=read_f(p,k+8)
+      def f64 lx=_min3(ax,cx,ex),ly=_min3(ay,cy,ey),lz=_min3(az,cz,ez)
+      def f64 hx=_max3(ax,cx,ex),hy=_max3(ay,cy,ey),hz=_max3(az,cz,ez)
+      if bx {
+         j=int(low(7.0,high(0.0,((ax+cx+ex)/3.0-ox)*8.0/sx)))*8
+         _bin_add(b,j,lx,ly,lz,hx,hy,hz)
+      }
+      if by {
+         j=64+int(low(7.0,high(0.0,((ay+cy+ey)/3.0-oy)*8.0/sy)))*8
+         _bin_add(b,j,lx,ly,lz,hx,hy,hz)
+      }
+      if bz {
+         j=128+int(low(7.0,high(0.0,((az+cz+ez)/3.0-oz)*8.0/sz)))*8
+         _bin_add(b,j,lx,ly,lz,hx,hy,hz)
+      }
+      k+=triangle
    }
 }
 
-;; Eight bins, prefix costs and two scratch bounds shared by all recursion.
+;; Eight bins per axis and two scratch bounds shared by all recursion.
 fn _split(ptr p,int node,int first,int end,ptr b) int {
-   mut best = area(p,node)*float(end-first)
-   mut axis = -1
-   mut plane = 0.0
-   mut a = 0
+   mut f64 best = area(p,node)*float(end-first)
+   mut int axis = -1
+   mut f64 plane = 0.0
+   _bins(p,node,first,end,b)
+   mut int a = 0
    while a<3 {
-      def origin = read_f(p,node+a)
-      def span = read_f(p,node+a+3)-origin
+      def f64 origin = read_f(p,node+a)
+      def f64 span = read_f(p,node+a+3)-origin
       if span>1e-10 {
-         mut j=0
-         while j<64 { reset_box(b,j) write_f(b,j+6,0.0) j+=8 }
-         mut k=face(p,first)
-         def stop=face(p,end)
-         while k<stop {
-            j=int(low(7.0,high(0.0,(_center(p,k,a)-origin)*8.0/span)))*8
-            _extend(b,j,p,k)
-            write_f(b,j+6,read_f(b,j+6)+1.0)
-            k+=triangle
-         }
-         reset_box(b,64) reset_box(b,70)
-         mut n=0.0
+         def int base=a*64
+         mut int j=0
+         reset_box(b,192) reset_box(b,198)
+         mut f64 n=0.0
          j=0
          while j<56 {
-            include_box(b,64,b,j)
-            n+=read_f(b,j+6)
-            write_f(b,j+7,n>0.0 ? n*area(b,64) : 0.0)
+            include_box(b,192,b,base+j)
+            n+=read_f(b,base+j+6)
+            write_f(b,base+j+7,n>0.0 ? n*area(b,192) : 0.0)
             j+=8
          }
          n=0.0
          while j>0 {
-            include_box(b,70,b,j)
-            n+=read_f(b,j+6)
-            def cost=read_f(b,j-1)+n*area(b,70)
+            include_box(b,198,b,base+j)
+            n+=read_f(b,base+j+6)
+            def f64 cost=read_f(b,base+j-1)+n*area(b,198)
             if n>0.0 && n<float(end-first) && cost<best {
                best=cost
                axis=a
@@ -154,14 +199,15 @@ fn _split(ptr p,int node,int first,int end,ptr b) int {
       a+=1
    }
    if axis<0 { return first }
-   mut l=first
-   mut r=end
+   def int base=face(p,0)
+   mut int l=first
+   mut int r=end
    while l<r {
-      def i=face(p,l)
+      def int i=base+triangle*l
       if _center(p,i,axis)<plane { l+=1 }
       else {
          r-=1
-         def j=face(p,r)
+         def int j=base+triangle*r
          if i!=j {
             memcpy(b,p+i*8,112)
             memcpy(p+i*8,p+j*8,112)
@@ -172,14 +218,34 @@ fn _split(ptr p,int node,int first,int end,ptr b) int {
    l
 }
 
+;; Node bounds accumulate in scalar registers and are written once.
+fn _node_bounds(ptr p,int node,int first,int end) {
+   mut f64 lx=1e30,ly=1e30,lz=1e30,hx=-1e30,hy=-1e30,hz=-1e30
+   mut int k=face(p,first)
+   def int stop=face(p,end)
+   while k<stop {
+      mut int i=0
+      while i<9 {
+         def f64 x=read_f(p,k+i),y=read_f(p,k+i+1),z=read_f(p,k+i+2)
+         if x<lx { lx=x }
+         if y<ly { ly=y }
+         if z<lz { lz=z }
+         if x>hx { hx=x }
+         if y>hy { hy=y }
+         if z>hz { hz=z }
+         i+=3
+      }
+      k+=triangle
+   }
+   write_f(p,node,lx) write_f(p,node+1,ly) write_f(p,node+2,lz)
+   write_f(p,node+3,hx) write_f(p,node+4,hy) write_f(p,node+5,hz)
+}
+
 fn _build(ptr p,int first,int end,int level,ptr b) {
-   def node=BVH_ROOT+nodes(p)*stride
+   def int node=BVH_ROOT+nodes(p)*stride
    write_f(p,2,read_f(p,2)+1.0)
-   reset_box(p,node)
-   mut k=face(p,first)
-   def stop=face(p,end)
-   while k<stop { _extend(p,node,p,k) k+=triangle }
-   def mid=end-first>4 && level<48 ? _split(p,node,first,end,b) : first
+   _node_bounds(p,node,first,end)
+   def int mid=end-first>4 && level<48 ? _split(p,node,first,end,b) : first
    write_f(p,node+6,float(first))
    if mid>first && mid<end {
       write_f(p,node+7,0.0)
@@ -192,7 +258,7 @@ fn _build(ptr p,int first,int end,int level,ptr b) {
 fn build(ptr p,bool mark_edges=true) bool {
    "Finalize before querying. Each leaf holds a contiguous range of triangles."
    if !p || face_count(p)==0 { return false }
-   def b=malloc(8*76)
+   def ptr b=malloc(8*204)
    if !b { return false }
    write_f(p,2,0.0)
    _build(p,0,face_count(p),0,b)

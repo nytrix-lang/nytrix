@@ -1,7 +1,8 @@
 ;; Bind authored joint pivots in topological order, independent of node ids.
 module core.math.physics.ragdoll(preferred_skin,bind,drive,max_error,pose)
 use core
-use core.math (sqrt,sin,cos)
+use core.math (sqrt)
+use core.math.physics.trig (angle_sin,angle_cos)
 use core.math.physics.storage as arena
 use core.math.physics.ik as ik
 use core.math.physics.bvh (read_f,write_f,low,high)
@@ -162,7 +163,7 @@ fn pose(ptr w,dict mats) {
    def basis=mats.get(int(read_f(w,head+41)),0)
    if !is_list(basis) || basis.len<16 { return }
    def yaw,pitch=ik.look_axis(w,4),ik.look_axis(w,5)
-   def cy,sy,cp,sp=cos(yaw),sin(yaw),cos(pitch),sin(pitch)
+   def cy,sy,cp,sp=angle_cos(yaw),angle_sin(yaw),angle_cos(pitch),angle_sin(pitch)
    mut col=0
    while col<12 {
       def u,v,t=float(basis[col]),float(basis[col+1]),float(basis[col+2])

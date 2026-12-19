@@ -216,7 +216,8 @@ fn step(ptr w,f64 dt=0.016666666666666666,int iterations=8) bool {
       while it<iterations { constraints.solve(w,h,false) _rows(w,h,false,false) it+=1 }
       a=arena.body(1)
       while a<end {
-         if read_f(w,a+11)>0.0 && read_f(w,a+14)==0.0 {
+         if read_f(w,a+11)>0.0 && read_f(w,a+14)==0.0 &&
+         (read_f(w,a+36)==0.0 || int(read_f(w,arena.owner_row(w,a)+10))!=arena.COMPOUND) {
             write_f(w,a,read_f(w,a)+h*read_f(w,a+3))
             write_f(w,a+1,read_f(w,a+1)+h*read_f(w,a+4))
             write_f(w,a+2,read_f(w,a+2)+h*read_f(w,a+5))
@@ -253,6 +254,16 @@ fn step(ptr w,f64 dt=0.016666666666666666,int iterations=8) bool {
    }
    if read_f(w,67)>0.0 { ik.update_look(w) }
    _sleep(w,dt)
+   ;; A voxel cell is a collider, not an independently integrated body.
+   ;; Expose its final rigid pose to queries and rendering after every tick.
+   mut a=arena.body(1)
+   while a<end {
+      if read_f(w,a+36)>0.0 {
+         def root=arena.owner_row(w,a)
+         if int(read_f(w,root+10))==arena.COMPOUND { contacts.sync_compound(w,a,root,arena.scratch(w)) }
+      }
+      a+=arena.BODY
+   }
    write_f(w,3,read_f(w,3)+1.0)
    read_f(w,15)==0.0
 }

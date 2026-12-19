@@ -7,10 +7,11 @@
 ;;
 ;; libwebp is never required. NYTRIX_C_LIB=libwebp (or `all`) decodes through
 ;; the system libwebpdemux instead, for byte-for-byte A/B comparisons.
-module core.math.parse.img.webp(decode, decode_frames, encode, encode_lossy)
+module core.math.parse.img.webp(decode, decode_frames, decode_first, is_animation, encode, encode_lossy)
 use core
 use core.str as str
 use core.os.ffi as ffi
+use core.os.atomic as atom
 use core.math.parse.data.vp8 as vp8
 
 fn encode(any img) any {
@@ -226,7 +227,9 @@ fn _is_animation(str data) bool {
    _u32le(data,16) == 10 && (load8(data,20) & 2) != 0
 }
 
-fn _decode_animation(str data, bool first_only) any {
+fn is_animation(str data) bool { _is_animation(data) }
+
+fn _decode_animation(str data, bool first_only, int max_bytes=536870912, int max_frames=4096, ptr stop=0, bool early_first=false) any {
    if !_valid_container(data) || !_is_animation(data) { return 0 }
    def end = 8 + _u32le(data,4)
    if end < 30 { return 0 }
@@ -236,6 +239,7 @@ fn _decode_animation(str data, bool first_only) any {
    def h = 1 + _u24le(data,27)
    if w > 16384 || h > 16384 || w*h > 16777216 { return 0 }
    def n = w*h*4
+   if n > max_bytes || max_frames < 1 { return 0 }
    def raw = zalloc(n+32)
    if !raw { return 0 }
    def str canvas = init_str(raw,n)
@@ -260,6 +264,7 @@ fn _decode_animation(str data, bool first_only) any {
    mut frame_count = 0
    mut timestamp = 0
    while offset + 8 <= end {
+      if stop && atom.atomic_load(stop) != 0 { return 0 }
       def size = _u32le(data,offset+4)
       def payload = offset+8
       if size < 0 || size+(size&1) > end-payload { return 0 }
@@ -278,12 +283,16 @@ fn _decode_animation(str data, bool first_only) any {
          def ff = load8(data,payload+15)
          if (ff & 0xfc) || x+fw > w || y+fh > h { return 0 }
          ;; Avoid retaining more than 512 MiB of composed pixel buffers.
-         if !first_only && (frame_count+1)*n > 536870912 { return 0 }
+         if frame_count >= max_frames || (!first_only && frame_count >= max_bytes/n) { return 0 }
          def any img = _frame_image(data,payload+16,payload+size,fw,fh)
          if !img { return 0 }
          def str pixels = img["data"]
          mut yy = 0
          while yy < fh {
+            if stop && atom.atomic_load(stop) != 0 {
+               free(pixels)
+               return 0
+            }
             mut xx = 0
             while xx < fw {
                _blend_pixel(canvas,((y+yy)*w+x+xx)*4,pixels,(yy*fw+xx)*4,(ff&2)!=0)
@@ -303,6 +312,12 @@ fn _decode_animation(str data, bool first_only) any {
                   "x":x,"y":y,"w":fw,"h":fh,"blend":(ff&2)==0,"dispose":(ff&1)!=0})
          }
          frame_count += 1
+         if early_first {
+            free(canvas)
+            keep_frames = true
+            return {"frames":frames,"width":w,"height":h,"channels":4,"loop_count":loop_count,
+               "background":background,"frame_count":frame_count,"duration":timestamp}
+         }
          ;; Reference animation decoders clear to transparent black; ANIM's
          ;; background is a presentation hint, returned separately.
          if ff & 1 {
@@ -329,11 +344,12 @@ fn _decode_animation(str data, bool first_only) any {
       "background":background,"frame_count":frame_count,"duration":timestamp}
 }
 
-fn decode_frames(any data) any {
+fn decode_frames(any data, int max_bytes=536870912, int max_frames=4096, ptr stop=0) any {
    "Returns composed RGBA frames with duration and cumulative timestamp in milliseconds, and animation loop count(0 means infinite)."
    if !is_str(data) { return 0 }
    def str input = data
-   if _is_animation(input) { return _decode_animation(input,false) }
+   if stop && atom.atomic_load(stop) != 0 { return 0 }
+   if _is_animation(input) { return _decode_animation(input,false,max_bytes,max_frames,stop) }
    def any img = _decode_still(input)
    if !img { return 0 }
    def int w = img["width"]
@@ -341,6 +357,14 @@ fn decode_frames(any data) any {
    def str pixels = img["data"]
    {"frames":[{"data":pixels,"delay":0,"duration":0,"timestamp":0,"x":0,"y":0,"w":w,"h":h,"blend":false,"dispose":false}],
       "width":w,"height":h,"channels":4,"frame_count":1,"loop_count":1,"background":[0,0,0,0],"duration":0}
+}
+
+fn decode_first(str data, ptr stop=0) any {
+   "Decodes only the first frame for bounded preview fallback. Does not validate subsequent animation payloads."
+   if !_is_animation(data) { return decode(data) }
+   def anim = _decode_animation(data,true,67108864,1,stop,true)
+   if !anim { return 0 }
+   {"data":anim["frames"][0]["data"],"width":anim["width"],"height":anim["height"],"channels":4}
 }
 
 mut _c_lib_handle = 0

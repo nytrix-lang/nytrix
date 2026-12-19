@@ -2,7 +2,7 @@
 ;; reuse the source primitive buffers, retaining stable indices on removal.
 module core.math.physics.instances(expand,matrices,visible,base_mode)
 use core
-use core.math (sin,cos)
+use core.math.physics.trig (angle_sin,angle_cos)
 use core.math.parse.3d.gltf.math as affine
 
 fn base_mode(dict node) int {
@@ -21,9 +21,9 @@ fn _transform(list m,dict config) list {
    def pitch=float(config.get("pitch",0.0))*rad
    def yaw=float(config.get("yaw",0.0))*rad
    def roll=float(config.get("roll",0.0))*rad
-   def sx,cx=sin(pitch),cos(pitch)
-   def sy,cy=sin(yaw),cos(yaw)
-   def sz,cz=sin(roll),cos(roll)
+   def sx,cx=angle_sin(pitch),angle_cos(pitch)
+   def sy,cy=angle_sin(yaw),angle_cos(yaw)
+   def sz,cz=angle_sin(roll),angle_cos(roll)
    def scale=float(config.get("scale",1.0))
    def x,y,z=float(config.get("x",0.0)),float(config.get("y",0.0)),float(config.get("z",0.0))
    ;; Y-X-Z Euler rotation around the selected node's origin. In local

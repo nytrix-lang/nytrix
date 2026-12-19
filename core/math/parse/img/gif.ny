@@ -5,12 +5,13 @@
 ;; References:
 ;; - core.math.parse.img
 ;; - core.math.parse
-module core.math.parse.img.gif(decode, decode_frames, encode)
+module core.math.parse.img.gif(decode, decode_frames, is_animation, encode)
 use core
 use core.dict
 use core.math.bin as pbin
+use core.os.atomic as atom
 
-fn _g_sb(any data, int p) dict {
+fn _g_sb(any data, int p, ptr stop=0) dict {
    def n = data.len
    if p < 0 || p >= n {
       return nil
@@ -19,6 +20,7 @@ fn _g_sb(any data, int p) dict {
    mut total = 0
    mut terminated = false
    while q < n {
+      if stop && atom.atomic_load(stop) != 0 { return nil }
       def sz = load8(data, q)
       q += 1
       if sz == 0 {
@@ -57,7 +59,49 @@ fn _g_sb(any data, int p) dict {
    return res
 }
 
-fn _g_lzw_dec(any comp, int mcs, int olen) any {
+fn _g_skip_blocks(str data,int p,ptr stop) int {
+   mut int pos=p
+   while pos<data.len {
+      if stop && atom.atomic_load(stop)!=0 { return -1 }
+      def n=load8(data,pos)
+      pos+=1
+      if n==0 { return pos }
+      if n>data.len-pos { return -1 }
+      pos+=n
+   }
+   -1
+}
+
+fn is_animation(str data,ptr stop=0) bool {
+   "Check for more than one GIF image block without decoding pixels."
+   if data.len<13 || (memcmp(data,"GIF87a",6)!=0 && memcmp(data,"GIF89a",6)!=0) { return false }
+   def flags=load8(data,10)
+   mut int pos=13
+   if flags&128 { pos+=3*(1<<((flags&7)+1)) }
+   mut int frames=0
+   while pos<data.len {
+      if stop && atom.atomic_load(stop)!=0 { return false }
+      def tag=load8(data,pos)
+      pos+=1
+      if tag==0x21 {
+         if pos>=data.len { return false }
+         pos=_g_skip_blocks(data,pos+1,stop)
+      } elif tag==0x2c {
+         if pos+9>data.len { return false }
+         def local=load8(data,pos+8)
+         pos+=9
+         if local&128 { pos+=3*(1<<((local&7)+1)) }
+         if pos>=data.len { return false }
+         frames+=1
+         if frames>1 { return true }
+         pos=_g_skip_blocks(data,pos+1,stop)
+      } else { return false }
+      if pos<0 { return false }
+   }
+   false
+}
+
+fn _g_lzw_dec(any comp, int mcs, int olen, ptr stop=0) any {
    if !is_str(comp) || olen <= 0 || mcs < 2 || mcs > 8 {
       return 0
    }
@@ -82,6 +126,10 @@ fn _g_lzw_dec(any comp, int mcs, int olen) any {
    memset(out, 0, olen)
    while !saw_eoi {
       guard += 1
+      if (guard & 1023) == 0 && stop && atom.atomic_load(stop) != 0 {
+         free(out_raw)
+         return 0
+      }
       if guard > guard_limit {
          break
       }
@@ -169,7 +217,7 @@ fn _g_lzw_dec(any comp, int mcs, int olen) any {
    return out
 }
 
-fn _g_di(any src, int w, int h) any {
+fn _g_di(any src, int w, int h, ptr stop=0) any {
    if !is_str(src) || w <= 0 || h <= 0 || w > 65535 || h > 65535 || w * h > 16777216 || src.len < w * h { return 0 }
    def out_raw = malloc(w * h + 1)
    if !out_raw { return 0 }
@@ -182,6 +230,10 @@ fn _g_di(any src, int w, int h) any {
       mut y = sta.get(passcount)
       def st = ste.get(passcount)
       while y < h {
+         if stop && atom.atomic_load(stop) != 0 {
+            free(out_raw)
+            return 0
+         }
          mut x = 0
          while x < w {
             if p < src.len {
@@ -213,14 +265,14 @@ fn _g_copy_canvas(any canv, int bytes) str {
    out
 }
 
-fn _g_clear_rect(any canv, int w, int h, int fx, int fy, int fw, int fh) any {
+fn _g_clear_rect(any canv, int w, int h, int fx, int fy, int fw, int fh, int color=0) any {
    mut y = 0
    while y < fh {
       mut x = 0
       while x < fw {
          if (fy + y) >= 0 && (fy + y) < h && (fx + x) >= 0 && (fx + x) < w {
             def off_pix = ((fy + y) * w + (fx + x)) * 4
-            store32(canv, 0, off_pix)
+            store32(canv, color, off_pix)
          }
          x += 1
       }
@@ -229,19 +281,25 @@ fn _g_clear_rect(any canv, int w, int h, int fx, int fy, int fw, int fh) any {
    canv
 }
 
-fn _g_draw_indexed_frame(any data, any canv, int w, int h, int fx, int fy, int fw, int fh, int cp_addr, int trans_idx, any idx_data) bool {
+fn _g_draw_indexed_frame(any data, any canv, int w, int h, int fx, int fy, int fw, int fh, int cp_addr, int trans_idx, any idx_data, ptr stop=0) bool {
    mut y_loop = 0
    while y_loop < fh {
+      if stop && atom.atomic_load(stop) != 0 { return false }
       mut x_loop = 0
       while x_loop < fw {
          if (fy + y_loop) < h && (fx + x_loop) < w {
             def pi = load8(idx_data, (y_loop * fw + x_loop))
             if cp_addr != -1 {
                def off_pix = ((fy + y_loop) * w + (fx + x_loop)) * 4
-               store8(canv, load8(data, cp_addr + pi * 3), off_pix)
-               store8(canv, load8(data, cp_addr + pi * 3 + 1), off_pix + 1)
-               store8(canv, load8(data, cp_addr + pi * 3 + 2), off_pix + 2)
-               store8(canv, pi == trans_idx ? 0 : 255, off_pix + 3)
+               ;; Transparent indices do not replace previously drawn pixels.
+               ;; Keep the first frame's palette RGB in transparent pixels
+               ;; for compatibility with still-image inspection.
+               if pi != trans_idx || load8(canv, off_pix + 3) == 0 {
+                  store8(canv, load8(data, cp_addr + pi * 3), off_pix)
+                  store8(canv, load8(data, cp_addr + pi * 3 + 1), off_pix + 1)
+                  store8(canv, load8(data, cp_addr + pi * 3 + 2), off_pix + 2)
+                  store8(canv, pi == trans_idx ? 0 : 255, off_pix + 3)
+               }
             }
          }
          x_loop += 1
@@ -251,8 +309,8 @@ fn _g_draw_indexed_frame(any data, any canv, int w, int h, int fx, int fy, int f
    true
 }
 
-fn decode_frames(any data) any {
-   "Decodes a GIF into composed RGBA frames. Returns a dict with `frames`, `width`, `height`, and `channels`."
+fn decode_frames(any data, int max_bytes=536870912, int max_frames=4096, ptr stop=0) any {
+   "Decodes composed RGBA frames with centisecond delays. Loop count is total plays (0 means infinite)."
    if !is_str(data) { return 0 }
    def data_n = data.len
    if data_n < 13 { return 0 }
@@ -270,15 +328,32 @@ fn decode_frames(any data) any {
       p += gcount * 3
    }
    def canvas_bytes = w * h * 4
+   if canvas_bytes > max_bytes || max_frames < 1 { return 0 }
    mut canv = _g_new_canvas(canvas_bytes)
    if canv.len < canvas_bytes { return 0 }
    mut frames = []
+   mut success = false
+   defer {
+      free(canv)
+      if !success {
+         for frame in frames { free(frame.get("data")) }
+      }
+   }
+   def bg_idx = load8(data, 11)
+   mut int background = 0
+   if gaddr >= 0 && bg_idx < gcount {
+      def bg = gaddr + bg_idx * 3
+      background = load8(data,bg) | (load8(data,bg+1) << 8) | (load8(data,bg+2) << 16) | 0xff000000
+   }
+   mut loop_count = 1
+   mut bool transparent_screen = false
    mut trans_idx = -1
    mut disposal = 0
    mut delay_cs = 0
    mut guard = 0
    mut saw_trailer = false
    while p < data_n {
+      if stop && atom.atomic_load(stop) != 0 { return 0 }
       guard += 1
       if guard > data_n * 4 { break }
       def bt = load8(data, p)
@@ -307,6 +382,13 @@ fn decode_frames(any data) any {
             if p >= data_n { return 0 }
             continue
          }
+         if ext_type == 0xff && p + 16 <= data_n && load8(data, p) == 11 &&
+            (memcmp(ptr_add(data, p + 1), "NETSCAPE2.0", 11) == 0 ||
+             memcmp(ptr_add(data, p + 1), "ANIMEXTS1.0", 11) == 0) &&
+            load8(data, p + 12) == 3 && load8(data, p + 13) == 1 {
+            def repeats = pbin.u16le(data, p + 14)
+            loop_count = repeats == 0 ? 0 : repeats + 1
+         }
          while p < data_n {
             def sz_ext = load8(data, p)
             p += 1
@@ -317,6 +399,7 @@ fn decode_frames(any data) any {
          continue
       }
       if bt != 0x2C { continue }
+      if frames.len >= max_frames || frames.len >= max_bytes / canvas_bytes { return 0 }
       if p + 9 > data_n { return 0 }
       def fx, fy = pbin.u16le(data, p), pbin.u16le(data, p + 2)
       def fw, fh = pbin.u16le(data, p + 4), pbin.u16le(data, p + 6)
@@ -336,39 +419,63 @@ fn decode_frames(any data) any {
       def mcs = load8(data, p)
       if mcs < 2 || mcs > 8 { return 0 }
       p += 1
-      def blocks_res = _g_sb(data, p)
+      def blocks_res = _g_sb(data, p, stop)
       if !blocks_res { return 0 }
       p = blocks_res.get("next")
-      mut idx_data = _g_lzw_dec(blocks_res.get("blob"), mcs, (fw * fh))
+      mut idx_data = _g_lzw_dec(blocks_res.get("blob"), mcs, (fw * fh), stop)
+      free(blocks_res.get("blob"))
       if !is_str(idx_data) || idx_data.len != fw * fh { return 0 }
       if ffl & 64 {
-         idx_data = _g_di(idx_data, fw, fh)
+         def deinterlaced = _g_di(idx_data, fw, fh, stop)
+         free(idx_data)
+         idx_data = deinterlaced
          if !is_str(idx_data) || idx_data.len != fw * fh { return 0 }
       }
-      if cp_addr < 0 || active_count < 2 || active_count > 256 || cp_addr + active_count * 3 > data_n { return 0 }
-      if trans_idx >= active_count { return 0 }
+      if cp_addr < 0 || active_count < 2 || active_count > 256 || cp_addr + active_count * 3 > data_n || trans_idx >= active_count {
+         free(idx_data)
+         return 0
+      }
       mut pi_check = 0
       while pi_check < idx_data.len {
-         if load8(idx_data, pi_check) >= active_count { return 0 }
+         if load8(idx_data, pi_check) >= active_count {
+            free(idx_data)
+            return 0
+         }
          pi_check += 1
       }
+      if frames.len == 0 {
+         transparent_screen=trans_idx>=0
+         if !transparent_screen && background != 0 {
+            _g_clear_rect(canv, w, h, 0, 0, w, h, background)
+         }
+      }
       def restore_prev = disposal == 3 ? _g_copy_canvas(canv, canvas_bytes) : 0
-      if disposal == 3 && restore_prev.len < canvas_bytes { return 0 }
-      _g_draw_indexed_frame(data, canv, w, h, fx, fy, fw, fh, cp_addr, trans_idx, idx_data)
+      if disposal == 3 && restore_prev.len < canvas_bytes { free(idx_data) return 0 }
+      def drawn = _g_draw_indexed_frame(data, canv, w, h, fx, fy, fw, fh, cp_addr, trans_idx, idx_data, stop)
+      free(idx_data)
+      if !drawn {
+         if restore_prev { free(restore_prev) }
+         return 0
+      }
       def frame_data = _g_copy_canvas(canv, canvas_bytes)
-      if frame_data.len < canvas_bytes { return 0 }
+      if frame_data.len < canvas_bytes {
+         if restore_prev { free(restore_prev) }
+         return 0
+      }
       frames = frames.append({"data": frame_data, "delay": delay_cs, "x": fx, "y": fy, "w": fw, "h": fh})
       if disposal == 2 {
-         _g_clear_rect(canv, w, h, fx, fy, fw, fh)
+         _g_clear_rect(canv, w, h, fx, fy, fw, fh, transparent_screen || trans_idx >= 0 ? 0 : background)
       } elif disposal == 3 && restore_prev {
-         canv = restore_prev
+         memcpy(canv, restore_prev, canvas_bytes)
+         free(restore_prev)
       }
       trans_idx = -1
       disposal = 0
       delay_cs = 0
    }
    if !saw_trailer || frames.len == 0 { return 0 }
-   {"frames": frames, "width": w, "height": h, "channels": 4}
+   success = true
+   {"frames": frames, "width": w, "height": h, "channels": 4, "loop_count":loop_count, "frame_count":frames.len}
 }
 
 fn decode(any data) any {

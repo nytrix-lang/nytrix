@@ -1,7 +1,7 @@
 ;; A contact patch stores up to four world-space support points in a row.
 ;; The solver shares the normal and friction budget across the patch.
 ;; Clip convex support faces in tangent coordinates before computing torque.
-module core.math.physics.manifold(prepare_patch,box_patch,contact_point,point_count)
+module core.math.physics.manifold(prepare_patch,box_patch,contact_point,point_count,contact_basis,reduce_patch)
 use core
 use core.math (sqrt)
 use core.math.physics.convex as gjk
@@ -65,6 +65,80 @@ fn _dot_plane(ptr q,int j,f64 x,f64 y,f64 z) f64 {
    x*read_f(q,j)+y*read_f(q,j+1)+z*read_f(q,j+2)
 }
 
+fn contact_basis(ptr q,f64 x,f64 y,f64 z) {
+   def tx,ty,tz=x*x<0.5 ? 0.0 : -y,x*x<0.5 ? z : x,x*x<0.5 ? -y : 0.0
+   def inv=1.0/sqrt(tx*tx+ty*ty+tz*tz)
+   write_f(q,32,tx*inv) write_f(q,33,ty*inv) write_f(q,34,tz*inv)
+   write_f(q,35,(y*tz-z*ty)*inv) write_f(q,36,(z*tx-x*tz)*inv) write_f(q,37,(x*ty-y*tx)*inv)
+}
+
+fn _cross(ptr q,int a,int b,int c) f64 {
+   (read_f(q,b)-read_f(q,a))*(read_f(q,c+1)-read_f(q,a+1))-
+   (read_f(q,b+1)-read_f(q,a+1))*(read_f(q,c)-read_f(q,a))
+}
+
+fn _write_point(ptr w,int j,int count,ptr q,int k,f64 ox,f64 oy,f64 oz) {
+   def u,v=read_f(q,k),read_f(q,k+1)
+   def slot=j+20+count*3
+   write_f(w,slot,ox+u*read_f(q,32)+v*read_f(q,35))
+   write_f(w,slot+1,oy+u*read_f(q,33)+v*read_f(q,36))
+   write_f(w,slot+2,oz+u*read_f(q,34)+v*read_f(q,37))
+}
+
+fn reduce_patch(ptr w,int j,ptr q,int n,f64 ox,f64 oy,f64 oz) {
+   ;; Tangent-plane candidates occupy slots 64..319. First find a long
+   ;; chord, then maximize triangle area and the fourth point's added
+   ;; hull area. Duplicates and collinear interiors cannot consume slots.
+   write_f(w,j+15,0.0)
+   if n<1 { return }
+   def end=64+2*n
+   mut a=64
+   mut i=66
+   while i<end {
+      if read_f(q,i)<read_f(q,a) || (read_f(q,i)==read_f(q,a) && read_f(q,i+1)<read_f(q,a+1)) { a=i }
+      i+=2
+   }
+   _write_point(w,j,0,q,a,ox,oy,oz)
+   write_f(w,j+15,1.0)
+   mut b=a
+   mut best=1e-12
+   i=64
+   while i<end {
+      def u,v=read_f(q,i)-read_f(q,a),read_f(q,i+1)-read_f(q,a+1)
+      def d=u*u+v*v
+      if d>best { best=d b=i }
+      i+=2
+   }
+   if b==a { return }
+   _write_point(w,j,1,q,b,ox,oy,oz)
+   write_f(w,j+15,2.0)
+   def eps=1e-6*sqrt(best)
+   mut c=a
+   best=eps
+   i=64
+   while i<end {
+      def cross=_cross(q,a,b,i)
+      def area=high(cross,-cross)
+      if area>best { best=area c=i }
+      i+=2
+   }
+   if c==a { return }
+   _write_point(w,j,2,q,c,ox,oy,oz)
+   write_f(w,j+15,3.0)
+   def sign=_cross(q,a,b,c)>0.0 ? 1.0 : -1.0
+   mut d=a
+   best=eps
+   i=64
+   while i<end {
+      def gain=high(0.0,-sign*_cross(q,a,b,i))+high(0.0,-sign*_cross(q,b,c,i))+high(0.0,-sign*_cross(q,c,a,i))
+      if gain>best { best=gain d=i }
+      i+=2
+   }
+   if d==a { return }
+   _write_point(w,j,3,q,d,ox,oy,oz)
+   write_f(w,j+15,4.0)
+}
+
 fn _clip_shape(ptr w,int a,ptr q,int count,f64 x,f64 y,f64 z) int {
    ;; Use the local supporting plane for each shape. The two planes differ
    ;; by the signed separation, but have common tangent coordinates.
@@ -112,40 +186,14 @@ fn _polytope(ptr w,int j,int a,int b,ptr q) {
    gjk.support(w,a,q,8,-x,-y,-z)
    def d=_dot_plane(q,8,x,y,z)
    def ox,oy,oz=read_f(w,a)+x*d,read_f(w,a+1)+y*d,read_f(w,a+2)+z*d
-   def tx,ty,tz=x*x<0.5 ? 0.0 : -y,x*x<0.5 ? z : x,x*x<0.5 ? -y : 0.0
-   def inv=1.0/sqrt(tx*tx+ty*ty+tz*tz)
-   write_f(q,32,tx*inv) write_f(q,33,ty*inv) write_f(q,34,tz*inv)
-   write_f(q,35,(y*tz-z*ty)*inv) write_f(q,36,(z*tx-x*tz)*inv) write_f(q,37,(x*ty-y*tx)*inv)
+   contact_basis(q,x,y,z)
    write_f(q,64,-r) write_f(q,65,-r) write_f(q,66,r) write_f(q,67,-r)
    write_f(q,68,r) write_f(q,69,r) write_f(q,70,-r) write_f(q,71,r)
    mut n=_clip_shape(w,a,q,4,ox,oy,oz)
    gjk.support(w,b,q,8,x,y,z)
    def gap=(ox-read_f(w,b))*x+(oy-read_f(w,b+1))*y+(oz-read_f(w,b+2))*z-_dot_plane(q,8,x,y,z)
    n=_clip_shape(w,b,q,n,ox-gap*x,oy-gap*y,oz-gap*z)
-   mut count=0
-   mut i=0
-   while i<n && count<4 {
-      def k=64+2*i
-      def u,v=read_f(q,k),read_f(q,k+1)
-      def px=ox+u*read_f(q,32)+v*read_f(q,35)
-      def py=oy+u*read_f(q,33)+v*read_f(q,36)
-      def pz=oz+u*read_f(q,34)+v*read_f(q,37)
-      mut distinct=true
-      mut s=0
-      while s<count {
-         def dx,dy,dz=px-contact_point(w,j,s,0),py-contact_point(w,j,s,1),pz-contact_point(w,j,s,2)
-         if dx*dx+dy*dy+dz*dz<1e-12 { distinct=false }
-         s+=1
-      }
-      if distinct {
-         def slot=j+20+count*3
-         write_f(w,slot,px) write_f(w,slot+1,py) write_f(w,slot+2,pz)
-         count+=1
-      }
-      if n>4 { i=int(n*count/4) if !distinct { break } }
-      else { i+=1 }
-   }
-   write_f(w,j+15,float(count))
+   reduce_patch(w,j,q,n,ox,oy,oz)
 }
 
 fn _lever(ptr w,int a,int j,int dst,f64 x,f64 y,f64 z) f64 {
@@ -169,7 +217,7 @@ fn _balanced(ptr w,int top,int j,f64 x,f64 z) bool {
    if u*u+v*v<1e-14 { return true }
    mut k=arena.contact(w,0)
    while k<j {
-      if point_count(w,k)==4 && read_f(w,k+13)==0.0 && read_f(w,k+3)*read_f(w,k+3)>0.99999 &&
+      if point_count(w,k)==4 && (int(read_f(w,k+12)) & 65535)==6 && read_f(w,k+13)==0.0 && read_f(w,k+3)*read_f(w,k+3)>0.99999 &&
       int(read_f(w,k+(read_f(w,k+3)>0.0 ? 0 : 1)))==top {
          def a=low(contact_point(w,k,2,0),high(contact_point(w,k,0,0),x))-x
          def b=low(contact_point(w,k,2,2),high(contact_point(w,k,0,2),z))-z
@@ -190,14 +238,15 @@ fn prepare_patch(ptr w,int j,int ca,int cb) {
    write_f(w,j+44,0.0) write_f(w,j+45,0.0)
    if cb==arena.body(0) { return }
    def ta,tb=int(read_f(w,ca+10)),int(read_f(w,cb+10))
-   if ta==arena.FIELD || tb==arena.FIELD { return }
+   if (ta==arena.FIELD || tb==arena.FIELD) && point_count(w,j)==0 { return }
    def a,b=int(read_f(w,j)),int(read_f(w,j+1))
    if ta==arena.SPHERE && tb==arena.SPHERE && a==ca && b==cb { return }
    ;; A resting face supports a distributed load. Using a single centroid
    ;; would turn a tiny tangential drift into a torque on the whole stack.
    ;; Permit the resultant to move under the load while its projection
    ;; stays inside the actual clipped support rectangle.
-   if point_count(w,j)==4 && a==ca && b==cb && read_f(w,j+3)*read_f(w,j+3)>0.99999 &&
+   if point_count(w,j)==4 && ta==arena.BOX && tb==arena.BOX && (int(read_f(w,j+12)) & 65535)==6 &&
+   a==ca && b==cb && read_f(w,j+3)*read_f(w,j+3)>0.99999 &&
    read_f(w,a+47)==0.0 && read_f(w,b+47)==0.0 {
       def top=read_f(w,j+3)>0.0 ? a : b
       def x,z=read_f(w,top),read_f(w,top+2)

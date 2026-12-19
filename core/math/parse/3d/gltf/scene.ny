@@ -151,6 +151,177 @@ fn gltf_scene_punctual_lights(any gltf_data, any overrides=0, any posed_mats=0, 
    out
 }
 
+fn gltf_scene_punctual_lights_update(any gltf_data, any overrides, any posed_mats, any posed_vis, any pool, any out, int max_lights=64) int {
+   "Updates cached world-space punctual light records and the active list in place.
+   Returns the active light count written to `out`. Records are kept in `pool`."
+   if !is_list(out) || !is_list(pool) { return 0 }
+   def g = gltf_data.get("gltf", 0)
+   if !is_dict(g) {
+      if out.len != 0 { __list_set_len(out, 0) }
+      return 0
+   }
+   def exts = g.get("extensions", 0)
+   def khr_lights = is_dict(exts) ? exts.get("KHR_lights_punctual", 0) : 0
+   def lights = is_dict(khr_lights) ? khr_lights.get("lights", 0) : 0
+   def nodes = g.get("nodes", 0)
+   if !is_list(lights) || lights.len == 0 || !is_list(nodes) {
+      if out.len != 0 { __list_set_len(out, 0) }
+      return 0
+   }
+   def nodes_n = nodes.len
+   def lights_n = lights.len
+   mut light_nodes = gltf_data.get("__light_nodes", 0)
+   if !is_list(light_nodes) {
+      mut collected = []
+      mut ci = 0
+      while ci < nodes_n {
+         def cnode = nodes[ci]
+         def cext = is_dict(cnode) ? cnode.get("extensions", 0) : 0
+         def clref = is_dict(cext) ? cext.get("KHR_lights_punctual", 0) : 0
+         def lidx = is_dict(clref) ? int(clref.get("light", -1)) : -1
+         if lidx >= 0 && lidx < lights_n {
+            collected = collected.append([ci, lidx])
+         }
+         ci += 1
+      }
+      light_nodes = collected
+      gltf_data["__light_nodes"] = light_nodes
+   }
+   def ln = light_nodes.len
+   if ln == 0 {
+      if out.len != 0 { __list_set_len(out, 0) }
+      return 0
+   }
+   if pool.len < ln {
+      __list_set_len(pool, ln)
+      mut pi = 0
+      while pi < ln { pool[pi] = 0 pi += 1 }
+   }
+   mut ptr raw_world = 0
+   if is_dict(posed_mats) {
+      def ptr raw_ctx = __ffi_untag_ptr(posed_mats.get("__raw_anim", 0))
+      if raw_ctx { raw_world = load64(raw_ctx, 64) }
+   }
+   ;; Raw matrices contain identity for nodes outside the active scene.
+   ;; The cached rest-world list retains that scene's actual reachability.
+   def raw_rest = raw_world ? gltf_data.get("__anim_static_world", 0) : 0
+   def has_vis = is_dict(posed_vis) || gltf_has_node_visibility(gltf_data, overrides)
+   def vis_map = is_dict(posed_vis) ? posed_vis : (has_vis ? gltf_resolve_node_visibility(gltf_data, overrides) : 0)
+   def scenes = g.get("scenes")
+   def scene_idx = shr._gltf_active_scene_idx(g, gltf_data)
+   mut node_world_mats = 0
+   if is_dict(posed_mats) && is_dict(overrides) {
+      node_world_mats = posed_mats
+   } else {
+      node_world_mats = dict(max(16, nodes_n * 2))
+      if is_list(scenes) && scene_idx >= 0 && scene_idx < scenes.len {
+         def scene = scenes.get(scene_idx)
+         def roots = scene.get("nodes")
+         if is_list(roots) {
+            def roots_n = roots.len
+            def id = gltf_math.mat4_identity()
+            if is_dict(overrides) {
+               node_world_mats = anim.gltf_rebuild_animated_mats(gltf_data, overrides)
+            } else {
+               mut ri = 0
+               while ri < roots_n {
+                  node_world_mats = _gltf_build_node_world_mats(g, int(roots[ri]), id, node_world_mats)
+                  ri += 1
+               }
+            }
+         }
+      }
+   }
+   mut oi = 0
+   mut li = 0
+   while li < ln {
+      def pair = light_nodes[li]
+      def int ni = int(pair[0])
+      def int light_idx = int(pair[1])
+      if is_dict(vis_map) && !vis_map.get(ni, true) { li += 1 continue }
+      if light_idx < 0 || light_idx >= lights_n { li += 1 continue }
+      def wm = is_dict(node_world_mats) ? node_world_mats.get(ni, 0) : 0
+      mut ptr wm_raw = 0
+      if raw_world && ni >= 0 && ni < nodes_n {
+         if is_list(scenes) && scenes.len > 0 && (!is_list(raw_rest) || !is_list(raw_rest.get(ni, 0))) { li += 1 continue }
+         wm_raw = raw_world + ni * 128
+      }
+      if !wm_raw && !is_list(wm) && is_list(scenes) && scenes.len > 0 { li += 1 continue }
+      ;; The pool is a boxed, heterogeneous list. Keep the dictionary boxed
+      ;; when reading it back on later updates.
+      mut any rec = pool.get(li, 0)
+      if !is_dict(rec) {
+         rec = {"type": "point", "position": [0.0, 0.0, 0.0], "direction": [0.0, 0.0, -1.0],
+            "color": [1.0, 1.0, 1.0], "intensity": 1.0, "range": 0.0,
+            "outer_cone_cos": 0.0, "node_idx": ni}
+         pool[li] = rec
+      }
+      def light = lights.get(light_idx, 0)
+      if !is_dict(light) { li += 1 continue }
+      def pos = rec.get("position", 0)
+      def dir = rec.get("direction", 0)
+      def col = rec.get("color", 0)
+      if !is_list(pos) { pos = [0.0, 0.0, 0.0] rec["position"] = pos }
+      if !is_list(dir) { dir = [0.0, 0.0, -1.0] rec["direction"] = dir }
+      if !is_list(col) { col = [1.0, 1.0, 1.0] rec["color"] = col }
+      if wm_raw {
+         pos[0] = load64_f64(wm_raw, 96)
+         pos[1] = load64_f64(wm_raw, 104)
+         pos[2] = load64_f64(wm_raw, 112)
+         mut dx = -load64_f64(wm_raw, 64)
+         mut dy = -load64_f64(wm_raw, 72)
+         mut dz = -load64_f64(wm_raw, 80)
+         def len2 = dx * dx + dy * dy + dz * dz
+         if len2 > 0.000001 {
+            def inv = 1.0 / sqrt(len2)
+            dx = dx * inv dy = dy * inv dz = dz * inv
+         }
+         dir[0] = dx dir[1] = dy dir[2] = dz
+      } elif is_list(wm) {
+         pos[0] = float(wm.get(12, 0.0))
+         pos[1] = float(wm.get(13, 0.0))
+         pos[2] = float(wm.get(14, 0.0))
+         mut dx = -float(wm.get(8, 0.0))
+         mut dy = -float(wm.get(9, 0.0))
+         mut dz = -float(wm.get(10, 1.0))
+         def len2 = dx * dx + dy * dy + dz * dz
+         if len2 > 0.000001 {
+            def inv = 1.0 / sqrt(len2)
+            dx = dx * inv dy = dy * inv dz = dz * inv
+         }
+         dir[0] = dx dir[1] = dy dir[2] = dz
+      } else {
+         pos[0] = 0.0 pos[1] = 0.0 pos[2] = 0.0
+         dir[0] = 0.0 dir[1] = 0.0 dir[2] = -1.0
+      }
+      def raw_col = light.get("color", 0)
+      if is_list(raw_col) {
+         col[0] = float(raw_col.get(0, 1.0))
+         col[1] = float(raw_col.get(1, 1.0))
+         col[2] = float(raw_col.get(2, 1.0))
+      } else {
+         col[0] = 1.0 col[1] = 1.0 col[2] = 1.0
+      }
+      def raw_type = light.get("type", "point")
+      def ltype = is_str(raw_type) ? raw_type : to_str(raw_type)
+      rec["type"] = ltype
+      rec["intensity"] = float(light.get("intensity", 1.0))
+      rec["range"] = float(light.get("range", 0.0))
+      def spot = light.get("spot", 0)
+      def outer_angle = is_dict(spot) ? float(spot.get("outerConeAngle", 0.785398)) : 0.785398
+      rec["outer_cone_cos"] = cos(outer_angle)
+      rec["node_idx"] = ni
+      if oi < max_lights {
+         if out.len <= oi { __list_set_len(out, oi + 1) }
+         out[oi] = rec
+         oi += 1
+      }
+      li += 1
+   }
+   if out.len != oi { __list_set_len(out, oi) }
+   oi
+}
+
 fn _gltf_compute_mesh_instance_mats_fast(any g, any node_world_mats, int mesh_limit=0) dict {
    def nodes = g.get("nodes")
    if !is_list(nodes) { return dict(0) }
@@ -247,52 +418,46 @@ fn _gltf_build_node_visibility_map(any g, int node_idx, bool parent_visible, dic
    vis_map
 }
 
-fn gltf_has_node_visibility(any gltf_data, any overrides=0) bool {
-   "Returns true when visibility defaults or animation overrides can affect nodes."
-   shr._gltf_ensure_caches()
-   if is_dict(overrides) {
-      def ov_nodes = overrides.get("__nodes", 0)
-      if is_list(ov_nodes) {
-         mut oi = 0
-         def ov_n = ov_nodes.len
-         while oi < ov_n {
-            def rec = ov_nodes[oi]
-            if is_dict(rec) && rec.contains("VIS") { return true }
-            oi += 1
-         }
-      }
-   }
+fn gltf_has_node_visibility_static(any gltf_data) bool {
+   "Static KHR_node_visibility extension presence, cached on the document."
+   if !is_dict(gltf_data) { return false }
+   if gltf_data.contains("__has_node_visibility_static") { return bool(gltf_data.get("__has_node_visibility_static", false)) }
    def g = gltf_data.get("gltf", 0)
    if !is_dict(g) { return false }
    def nodes = g.get("nodes", 0)
    def nodes_n = is_list(nodes) ? nodes.len : 0
-   def use_cache = nodes_n >= 64
-   def key = use_cache ? (shr._gltf_cache_key_from_data(gltf_data) + ":visibility") : ""
-   if use_cache && _gltf_visibility_flag_cache.contains(key) { return _gltf_visibility_flag_cache.get(key, false) ? true : false }
+   mut found = false
    mut ni = 0
    while ni < nodes_n {
       def node = nodes[ni]
       def exts = is_dict(node) ? node.get("extensions", 0) : 0
-      if is_dict(exts) && is_dict(exts.get("KHR_node_visibility", 0)) {
-         if use_cache {
-            _gltf_visibility_flag_cache = cache.cache_put_reset(shr._gltf_visibility_flag_cache,
-               key,
-               true,
-               shr._GLTF_CACHE_LIMIT_MED,
-               64)
-         }
-         return true
-      }
+      if is_dict(exts) && is_dict(exts.get("KHR_node_visibility", 0)) { found = true break }
       ni += 1
    }
-   if use_cache {
-      _gltf_visibility_flag_cache = cache.cache_put_reset(shr._gltf_visibility_flag_cache,
-         key,
-         false,
-         shr._GLTF_CACHE_LIMIT_MED,
-         64)
+   gltf_data["__has_node_visibility_static"] = found
+   found
+}
+
+fn gltf_has_node_visibility(any gltf_data, any overrides=0) bool {
+   "Returns true when visibility defaults or animation overrides can affect nodes."
+   shr._gltf_ensure_caches()
+   if is_dict(overrides) {
+      if overrides.contains("__has_vis") {
+         if bool(overrides.get("__has_vis", false)) { return true }
+      } else {
+         def ov_nodes = overrides.get("__nodes", 0)
+         if is_list(ov_nodes) {
+            mut oi = 0
+            def ov_n = ov_nodes.len
+            while oi < ov_n {
+               def rec = ov_nodes[oi]
+               if is_dict(rec) && rec.contains("VIS") { return true }
+               oi += 1
+            }
+         }
+      }
    }
-   false
+   gltf_has_node_visibility_static(gltf_data)
 }
 
 fn _gltf_static_node_visibility(dict gltf_data, dict g, list nodes, list roots) dict {
@@ -322,6 +487,9 @@ fn gltf_resolve_node_visibility(any gltf_data, any overrides=0) dict {
       ;; Start from the cached rest visibility and redo only the subtrees under
       ;; nodes whose visibility is overridden.
       def base = _gltf_static_node_visibility(gltf_data, g, nodes, active_roots)
+      if is_dict(overrides) && overrides.contains("__has_vis") && !bool(overrides.get("__has_vis", false)) {
+         return base
+      }
       mut list sig = []
       if is_list(ov_nodes) {
          for rec in ov_nodes {

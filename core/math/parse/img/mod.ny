@@ -2,7 +2,7 @@
 ;; Image codec facade for PNG, JPEG, BMP, GIF, TGA, WebP, SVG, EXR, and image metadata.
 ;; References:
 ;; - core.math.parse
-module core.math.parse.img(decode, get_info, load, save, encode, free, create, crop, resize, dither, canvas, flip, rotate90, channel, invert, checked, grayscale, tint, brightness, contrast, replace_color, alpha_premultiply, alpha_mask, alpha_crop, alpha_clear, alpha_bounds, pixel, rgba_colors, palette, draw_pixel, draw_rect, draw_line, draw_circle, draw_rect_outline, draw_circle_outline, draw_triangle, draw_triangle_outline, draw_triangle_gradient, draw_rect_gradient, draw_circle_gradient, draw_image, draw_image_scaled, draw_image_ex, draw_text, gradient_linear, gradient_radial, gradient_square, rotate, convolve, blur, white_noise, perlin_noise, cellular, convert_channels, to_pot, mipmaps, pack16, unpack16)
+module core.math.parse.img(decode, get_info, load, load_parallel, save, encode, free, create, crop, resize, dither, canvas, flip, rotate90, channel, invert, checked, grayscale, tint, brightness, contrast, replace_color, alpha_premultiply, alpha_mask, alpha_crop, alpha_clear, alpha_bounds, pixel, rgba_colors, palette, draw_pixel, draw_rect, draw_line, draw_circle, draw_rect_outline, draw_circle_outline, draw_triangle, draw_triangle_outline, draw_triangle_gradient, draw_rect_gradient, draw_circle_gradient, draw_image, draw_image_scaled, draw_image_ex, draw_text, gradient_linear, gradient_radial, gradient_square, rotate, convolve, blur, white_noise, perlin_noise, cellular, convert_channels, to_pot, mipmaps, pack16, unpack16)
 use core
 use core.dict
 use core.os
@@ -231,6 +231,62 @@ fn load(str path, int _req_comp=0) any {
       return 0
    }
    0
+}
+
+fn _image_parallel_decode_safe(any data, str path) bool {
+   if !is_str(data) || data.len < 4 { return false }
+   def b0, b1, b2, b3 = load8(data, 0), load8(data, 1), load8(data, 2), load8(data, 3)
+   if b0 == 137 && b1 == 80 && b2 == 78 && b3 == 71 { return true }
+   if b0 == 66 && b1 == 77 { return true }
+   if b0 == 71 && b1 == 73 && b2 == 70 && b3 == 56 { return true }
+   if str.endswith(str.lower(path), ".tga") { return true }
+   false
+}
+
+fn load_parallel(str path) any {
+   "Loads an image; allows lock-free PNG/BMP/GIF/TGA decode while keeping stateful codecs serialized."
+   def lpath = str.lower(path)
+   if str.endswith(lpath, ".exr") {
+      if _image_lock_native_decode() {
+         def mu0 = _image_decode_mutex()
+         if mu0 { mutex_lock(mu0) }
+         def exr_img0 = exr.load_path(path)
+         if mu0 { mutex_unlock(mu0) }
+         if exr_img0 { return exr_img0 }
+      } else {
+         def exr_img1 = exr.load_path(path)
+         if exr_img1 { return exr_img1 }
+      }
+      return 0
+   }
+   if str.endswith(lpath, ".svg") {
+      if _image_lock_native_decode() {
+         def mu1 = _image_decode_mutex()
+         if mu1 { mutex_lock(mu1) }
+         def svg_img0 = svg.load_path(path)
+         if mu1 { mutex_unlock(mu1) }
+         if svg_img0 { return svg_img0 }
+      } else {
+         def svg_img1 = svg.load_path(path)
+         if svg_img1 { return svg_img1 }
+      }
+      return 0
+   }
+   if _image_native_disabled() { return 0 }
+   def res = file_read(path)
+   if !is_ok(res) { return 0 }
+   def str bytes = unwrap(res)
+   if _image_parallel_decode_safe(bytes, path) {
+      return _image_decode_dispatch(bytes, path)
+   }
+   if _image_lock_native_decode() {
+      def mu = _image_decode_mutex()
+      if mu { mutex_lock(mu) }
+      def native = _image_decode_dispatch(bytes, path)
+      if mu { mutex_unlock(mu) }
+      return native
+   }
+   _image_decode_dispatch(bytes, path)
 }
 
 fn encode(any img, str format="bmp") any {

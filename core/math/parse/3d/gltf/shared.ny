@@ -242,7 +242,7 @@ def _GLTF_INV_65535 = 0.000015259021896696422
 def _GLTF_INV_32767 = 0.00003051850947599719
 
 fn _gltf_copy_bytes(any data, int start, int count) str {
-   if !is_str(data) || count <= 0 { return "" }
+   if (!is_str(data) && !is_bytes(data)) || count <= 0 { return "" }
    mut n = count
    if start < 0 { start = 0 }
    def total = data.len

@@ -794,10 +794,10 @@ fn _png_copy_raw(any raw_src, int raw_len) any {
 }
 
 fn _png_decode_raw_payload(any idat, int expect_raw, any palette=0, any palette_alpha=0) any {
-   def raw_src = zlib.decompress_zlib_exact(idat, expect_raw)
+   def raw_src = zlib.decompress_zlib_exact_silent(idat, expect_raw)
    if !raw_src { return _png_decode_fail("zlib decompress failed/empty", raw_src, idat, palette, palette_alpha) }
    def raw_len = raw_src.len
-   if raw_len == 0 || len(zlib.error()) > 0 { return _png_decode_fail("zlib decompress failed/empty", raw_src, idat, palette, palette_alpha) }
+   if raw_len == 0 { return _png_decode_fail("zlib decompress failed/empty", raw_src, idat, palette, palette_alpha) }
    if raw_len != expect_raw { return _png_decode_fail("zlib output size mismatch", raw_src, idat, palette, palette_alpha) }
    ;; zlib already returns an owned, NUL-terminated output buffer. Re-copying
    ;; every inflated byte doubled peak raw-image memory and added a full pass.
@@ -1065,9 +1065,8 @@ fn _png_metadata_inflate(any payload,int offset,bool profile) bool {
    if !compressed { return false }
    defer { free(compressed) }
    ;; Bound ancillary decompression separately from pixel storage.
-   def raw = zlib.decompress_zlib_exact(compressed,_PNG_MAX_METADATA_BYTES)
-   if zlib.error().len != 0 { return false }
-   if !is_str(raw) { return false }
+   def raw = zlib.decompress_zlib_exact_silent(compressed,_PNG_MAX_METADATA_BYTES)
+   if !is_str(raw) || raw.len == 0 { return false }
    defer { free(raw) }
    if !profile { return true }
    if raw.len<132 || _u32be(raw,0)!=raw.len { return false }
