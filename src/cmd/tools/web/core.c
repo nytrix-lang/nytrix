@@ -1974,8 +1974,9 @@ static int read_published_file(const char *root, const char *rel, char **out,
                                size_t *out_n);
 
 static void append_project_examples_json(sb_t *json, const char *root) {
+  const char *examples_dir = "etc/labs/demos";
   char dir_path[PATH_MAX];
-  if (!join_path(dir_path, sizeof(dir_path), root, "etc/labs/os")) {
+  if (!join_path(dir_path, sizeof(dir_path), root, examples_dir)) {
     sb_add(json, "[]");
     return;
   }
@@ -2021,7 +2022,7 @@ static void append_project_examples_json(sb_t *json, const char *root) {
     sb_add_json_str(json, names[i]);
     sb_add(json, ",\"path\":");
     char rel[PATH_MAX];
-    snprintf(rel, sizeof(rel), "etc/labs/%s", names[i]);
+    snprintf(rel, sizeof(rel), "%s/%s", examples_dir, names[i]);
     sb_add_json_str(json, rel);
     sb_add(json, ",\"source\":");
     sb_add_json_strn(json, source, source_n);
@@ -2037,7 +2038,7 @@ static void append_hero_data_json(sb_t *json, const char *root) {
   char path[PATH_MAX], *source = NULL;
   size_t source_n = 0;
   sb_add(json, ",\"hero_source\":");
-  if (join_path(path, sizeof(path), root, "etc/labs/herodoc.ny") &&
+  if (join_path(path, sizeof(path), root, "etc/assets/website/herodoc.ny") &&
       read_file_bytes(path, &source, &source_n)) {
     sb_add_json_strn(json, source, source_n);
     free(source);
@@ -6961,9 +6962,9 @@ static int web_build_asset_paths(const char *root, const char *out_dir,
          join_path(paths->display_font_path, sizeof(paths->display_font_path),
                    root, "etc/assets/fonts/quantico.ttf") &&
          join_path(paths->logo_path, sizeof(paths->logo_path),
-                   paths->website_assets_dir, "logo.svg") &&
+                   root, "etc/assets/images/logo.svg") &&
          join_path(paths->logo_png_path, sizeof(paths->logo_png_path),
-                   paths->website_assets_dir, "logo.png") &&
+                   root, "etc/assets/images/logo.png") &&
          join_path(paths->out_favicon_path, sizeof(paths->out_favicon_path),
                    out_dir, "favicon.svg") &&
          join_path(paths->out_logo_path, sizeof(paths->out_logo_path), out_dir,
@@ -7121,11 +7122,30 @@ static int web_copy_output_assets(const web_paths_t *paths) {
             paths->out_website_assets_dir);
     return 0;
   }
-  if (!ny_path_readable(paths->logo_png_path)) {
-    char stale_png[PATH_MAX];
-    if (join_path(stale_png, sizeof(stale_png), paths->out_website_assets_dir,
-                  "logo.png"))
-      unlink(stale_png);
+  /* Keep the established generated website URLs, but source both logo
+     formats from the same artwork used by the native boot screen. */
+  const char *logos[] = {paths->logo_path, paths->logo_png_path};
+  const char *names[] = {"logo.svg", "logo.png"};
+  for (size_t i = 0; i < sizeof(logos) / sizeof(logos[0]); ++i) {
+    char target[PATH_MAX];
+    if (!join_path(target, sizeof(target), paths->out_website_assets_dir,
+                   names[i]))
+      return 0;
+    if (ny_path_readable(logos[i])) {
+      if (!copy_file_bytes(logos[i], target)) {
+        nyt_err("ny-doc", "failed writing %s", target);
+        return 0;
+      }
+    } else {
+      unlink(target);
+    }
+  }
+  const char *retired[] = {"boot-logo.png", "generate-boot-logo.py"};
+  for (size_t i = 0; i < sizeof(retired) / sizeof(retired[0]); ++i) {
+    char stale[PATH_MAX];
+    if (join_path(stale, sizeof(stale), paths->out_website_assets_dir,
+                  retired[i]))
+      unlink(stale);
   }
   return 1;
 }

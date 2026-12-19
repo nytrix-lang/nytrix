@@ -513,8 +513,9 @@ int64_t rt_cstr_eq(int64_t a_ptr, int64_t b_ptr) {
    * C-string literals and declared C `char *` values need no address-based
    * global classifier.
    */
-  bool a_tagged = is_v_str(a_ptr);
-  bool b_tagged = is_v_str(b_ptr);
+  size_t a_tagged_len = 0, b_tagged_len = 0;
+  bool a_tagged = rt_str_info(a_ptr, &a_tagged_len);
+  bool b_tagged = rt_str_info(b_ptr, &b_tagged_len);
   const char *a = (const char *)(uintptr_t)a_ptr;
   const char *b = (const char *)(uintptr_t)b_ptr;
   /*
@@ -526,8 +527,8 @@ int64_t rt_cstr_eq(int64_t a_ptr, int64_t b_ptr) {
       (!b_tagged && !rt_addr_readable_safe((uintptr_t)b_ptr, 1)))
     return 0;
   if (a_tagged || b_tagged) {
-    size_t a_len = a_tagged ? rt_tagged_str_len(a_ptr) : strlen(a);
-    size_t b_len = b_tagged ? rt_tagged_str_len(b_ptr) : strlen(b);
+    size_t a_len = a_tagged ? a_tagged_len : strlen(a);
+    size_t b_len = b_tagged ? b_tagged_len : strlen(b);
     return a_len == b_len && memcmp(a, b, a_len) == 0;
   }
   return strcmp(a, b) == 0;

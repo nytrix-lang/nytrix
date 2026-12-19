@@ -12,6 +12,10 @@
 #define NY_C_MAX_PARAMS 64
 #define NY_C_MAX_TYPEDEFS 1024
 #define NY_C_MAX_DEFINES 256
+/* Numeric macros and enumerators share the integer constant table. Public
+ * API headers (including Nyr itself) contain hundreds of enum members. Keep
+ * this capacity independent of the smaller string-macro table. */
+#define NY_C_MAX_INT_CONSTANTS 4096
 #define NY_C_MAX_FUNC_MACROS 128
 #define NY_C_MAX_MACRO_PARAMS 16
 #define NY_C_MAX_MACRO_BODY 1024
@@ -185,8 +189,8 @@ typedef struct {
   ny_ctok_t typedef_names[NY_C_MAX_TYPEDEFS];
   ny_ctype_t typedef_types[NY_C_MAX_TYPEDEFS];
   unsigned define_count;
-  ny_ctok_t define_names[NY_C_MAX_DEFINES];
-  int64_t define_values[NY_C_MAX_DEFINES];
+  ny_ctok_t define_names[NY_C_MAX_INT_CONSTANTS];
+  int64_t define_values[NY_C_MAX_INT_CONSTANTS];
   unsigned str_define_count;
   ny_ctok_t str_define_names[NY_C_MAX_DEFINES];
   char str_define_values[NY_C_MAX_DEFINES][64];
@@ -271,6 +275,8 @@ int ny_ctok_is_ident(ny_ctok_t tok, const char *lit);
 void ny_parse_init(ny_parser_t *p, const char *src, size_t len);
 void ny_parse_init_abi(ny_parser_t *p, const char *src, size_t len,
                        const char *abi);
+/* On success, params and param_names are initialized through param_count;
+ * their unused capacity is unspecified. */
 int ny_parse_decl(ny_parser_t *p, ny_cdecl_t *out);
 int ny_parse_header_summary(const char *src, size_t len,
                             ny_c_header_summary_t *summary, char *err,

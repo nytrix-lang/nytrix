@@ -6337,62 +6337,191 @@ static void ny_options_emit_family(ny_options *opt, char **expanded, size_t capa
   ny_options_push_owned_arg(opt, expanded, capacity, count, option);
 }
 
+static bool ny_options_global_short_flag(char c) {
+  return c == 'v' || c == 'q' || c == 's' || c == 'g' || c == 'h' || c == 'i' || c == 'n';
+}
+
+static bool ny_options_global_short_value(char c) {
+  return c == 'o' || c == 'j' || c == 't' || c == 'c' || c == 'e' || c == 'L' || c == 'l';
+}
+
+static bool ny_options_global_short_cluster(const char *body) {
+  if (!body || !*body)
+    return false;
+  bool any = false;
+  for (const char *p = body; *p; ++p) {
+    if (ny_options_global_short_flag(*p)) {
+      any = true;
+      continue;
+    }
+    if (ny_options_global_short_value(*p)) {
+      any = true;
+      break;
+    }
+    return false;
+  }
+  return any;
+}
+
+static void ny_options_emit_global_short(ny_options *opt, char **expanded, size_t capacity,
+                                         size_t *count, char c, const char *attached, char **argv,
+                                         int argc, int *arg_index, bool *want_help,
+                                         const char *arg) {
+  if (c == 'h') {
+    *want_help = true;
+    return;
+  }
+  if (c == 'v') {
+    ny_options_push_owned_arg(opt, expanded, capacity, count, "--verbose");
+    return;
+  }
+  if (c == 'q') {
+    ny_options_push_owned_arg(opt, expanded, capacity, count, "--no-progress");
+    return;
+  }
+  if (c == 's') {
+    ny_options_push_owned_arg(opt, expanded, capacity, count, "--strip");
+    return;
+  }
+  if (c == 'g') {
+    ny_options_push_owned_arg(opt, expanded, capacity, count, "-g");
+    return;
+  }
+  if (c == 'i') {
+    ny_options_push_owned_arg(opt, expanded, capacity, count, "-i");
+    return;
+  }
+  if (c == 'n') {
+    ny_options_push_owned_arg(opt, expanded, capacity, count, "--print-flags");
+    return;
+  }
+  if (c == 'o' || c == 'j' || c == 't') {
+    const char *value = attached && *attached ? attached : NULL;
+    if (!value) {
+      if (*arg_index + 1 >= argc) {
+        fprintf(stderr, "ny: missing value for -%c\n", c);
+        exit(2);
+      }
+      const char *next = argv[*arg_index + 1];
+      if (next[0] == '-' && next[1] != '\0') {
+        fprintf(stderr, "ny: missing value for -%c\n", c);
+        exit(2);
+      }
+      value = next;
+      ++(*arg_index);
+    }
+    char option[8192];
+    const char *prefix = c == 'o' ? "--output=" : c == 'j' ? "--threads=" : "--target=";
+    int n = snprintf(option, sizeof(option), "%s%s", prefix, value);
+    if (n < 0 || (size_t)n >= sizeof(option)) {
+      fprintf(stderr, "ny: value for -%c is too long\n", c);
+      exit(2);
+    }
+    ny_options_push_owned_arg(opt, expanded, capacity, count, option);
+    return;
+  }
+  if (c == 'c' || c == 'e') {
+    const char *value = attached && *attached ? attached : NULL;
+    if (!value && *arg_index + 1 < argc)
+      value = argv[++(*arg_index)];
+    ny_options_push_owned_arg(opt, expanded, capacity, count, c == 'c' ? "-c" : "-e");
+    if (value)
+      ny_options_push_owned_arg(opt, expanded, capacity, count, value);
+    return;
+  }
+  if (c == 'L' || c == 'l') {
+    const char *value = attached && *attached ? attached : NULL;
+    if (!value) {
+      if (*arg_index + 1 >= argc) {
+        fprintf(stderr, "ny: missing value for -%c\n", c);
+        exit(2);
+      }
+      value = argv[++(*arg_index)];
+    }
+    char option[8192];
+    int n = snprintf(option, sizeof(option), "-%c%s", c, value);
+    if (n < 0 || (size_t)n >= sizeof(option)) {
+      fprintf(stderr, "ny: value for -%c is too long\n", c);
+      exit(2);
+    }
+    ny_options_push_owned_arg(opt, expanded, capacity, count, option);
+    return;
+  }
+  fprintf(stderr, "ny: invalid global short option '%c' in '%s'\n", c, arg);
+  exit(2);
+}
+
 static bool ny_options_expand_short_cluster(ny_options *opt, char **expanded, size_t capacity,
-                                            size_t *count, const char *arg) {
+                                            size_t *count, const char *arg, char **argv,
+                                            int argc, int *arg_index) {
   if (!arg || arg[0] != '-' || arg[1] == '-' || !arg[1])
     return false;
   const char *family_at = arg + 1;
   while (*family_at && !isupper((unsigned char)*family_at))
     ++family_at;
-  if (!*family_at || !ny_options_known_short_family(*family_at))
+  bool has_family = *family_at && ny_options_known_short_family(*family_at);
+  if (!has_family && !ny_options_global_short_cluster(arg + 1))
     return false;
-  for (const char *global = arg + 1; global < family_at; ++global) {
-    const char *mapped = NULL;
-    char option[32];
-    switch (*global) {
-    case 'v':
-      mapped = "--verbose";
+  bool want_help = false;
+  bool skip_family = false;
+  const char *global = arg + 1;
+  const char *global_end = has_family ? family_at : arg + 1 + strlen(arg + 1);
+  while (global < global_end) {
+    char c = *global;
+    if (ny_options_global_short_value(c)) {
+      ny_options_emit_global_short(opt, expanded, capacity, count, c, global + 1, argv, argc,
+                                   arg_index, &want_help, arg);
+      skip_family = true;
       break;
-    case 'q':
-      mapped = "--no-progress";
-      break;
-    case 's':
-      mapped = "--strip";
-      break;
-    case 'g':
-      mapped = "-g";
-      break;
-    case 'h':
-      mapped = "--help";
-      break;
-    case 'i':
-      mapped = "-i";
-      break;
-    default:
-      fprintf(stderr, "ny: invalid global short option '%c' in '%s'\n", *global, arg);
+    }
+    if (!ny_options_global_short_flag(c)) {
+      fprintf(stderr, "ny: invalid global short option '%c' in '%s'\n", c, arg);
       exit(2);
     }
-    (void)option;
-    ny_options_push_owned_arg(opt, expanded, capacity, count, mapped);
+    ny_options_emit_global_short(opt, expanded, capacity, count, c, NULL, argv, argc, arg_index,
+                                 &want_help, arg);
+    ++global;
   }
-  char family = *family_at++;
-  const char *items = family_at;
-  const char *equal = strchr(items, '=');
-  size_t item_count = equal ? (size_t)(equal - items) : strlen(items);
-  const char *path = equal ? equal + 1 : NULL;
-  if (!item_count) {
-    fprintf(stderr, "ny: short option family '-%c' requires an item\n", family);
-    exit(2);
+  if (has_family && !skip_family) {
+    char family = *family_at++;
+    const char *items = family_at;
+    const char *equal = strchr(items, '=');
+    size_t item_count = equal ? (size_t)(equal - items) : strlen(items);
+    const char *path = equal ? equal + 1 : NULL;
+    if (path && family != 'E') {
+      fprintf(stderr, "ny: only the -E family accepts an output path\n");
+      exit(2);
+    }
+    if (path && !*path) {
+      fprintf(stderr, "ny: short option output path is empty\n");
+      exit(2);
+    }
+    if (family == 'O' && item_count > 0 &&
+        (items[0] == '0' || items[0] == '1' || items[0] == '2' || items[0] == '3' ||
+         items[0] == 's' || items[0] == 'z')) {
+      char level = items[0];
+      if (level == 's' || level == 'z') {
+        char text[4] = {'-', 'O', level, '\0'};
+        ny_options_push_owned_arg(opt, expanded, capacity, count, text);
+      } else {
+        char text[32];
+        snprintf(text, sizeof(text), "--opt-level=%c", level);
+        ny_options_push_owned_arg(opt, expanded, capacity, count, text);
+      }
+      items += 1;
+      item_count -= 1;
+      if (item_count > 0)
+        ny_options_emit_family(opt, expanded, capacity, count, family, items, item_count, path);
+    } else {
+      if (!item_count) {
+        fprintf(stderr, "ny: short option family '-%c' requires an item\n", family);
+        exit(2);
+      }
+      ny_options_emit_family(opt, expanded, capacity, count, family, items, item_count, path);
+    }
   }
-  if (path && family != 'E') {
-    fprintf(stderr, "ny: only the -E family accepts an output path\n");
-    exit(2);
-  }
-  if (path && !*path) {
-    fprintf(stderr, "ny: short option output path is empty\n");
-    exit(2);
-  }
-  ny_options_emit_family(opt, expanded, capacity, count, family, items, item_count, path);
+  if (want_help)
+    ny_options_push_owned_arg(opt, expanded, capacity, count, "--help");
   return true;
 }
 
@@ -7340,7 +7469,8 @@ static char **ny_options_expand_short_args(ny_options *opt, int argc, char **arg
     const char *equals = strchr(arg, '=');
     size_t option_length = equals ? (size_t)(equals - arg) : strlen(arg);
     const ny_option_registry_entry_t *entry = ny_registry_find_spelling(arg, option_length);
-    if (!entry && ny_options_expand_short_cluster(opt, expanded, capacity, &count, arg))
+    if (!entry &&
+        ny_options_expand_short_cluster(opt, expanded, capacity, &count, arg, argv, argc, &i))
       continue;
     expanded[count++] = argv[i];
     if (entry && entry->takes_value && !equals && i + 1 < argc) {
@@ -7403,6 +7533,8 @@ static bool ny_options_needs_short_expansion(int argc, char **argv) {
          (arg[2] == '0' || arg[2] == '1' || arg[2] == '2' || arg[2] == '3' || arg[2] == 's' ||
           arg[2] == 'z')) ||
         (arg[1] == 'c' && arg[2]) || (arg[1] == 'e' && arg[2]))
+      return true;
+    if (ny_options_global_short_cluster(arg + 1))
       return true;
     for (const char *letter = arg + 1; *letter; ++letter)
       if (ny_options_known_short_family(*letter))

@@ -1205,6 +1205,30 @@ bool nyr_jit_cache_load(const char *path, bool before_parse,
 #endif
 }
 
+bool nyr_jit_cache_object_is_preparse(const char *path) {
+#if !defined(_WIN32) && defined(__x86_64__)
+  if (!path || !*path)
+    return false;
+  char object_path[4096];
+  int n = snprintf(object_path, sizeof(object_path), "%s.obj", path);
+  if (n <= 0 || (size_t)n >= sizeof(object_path))
+    return false;
+  FILE *f = fopen(object_path, "rb");
+  if (!f)
+    return false;
+  nyr_jit_cache_header_t header;
+  bool ok = fread(&header, sizeof(header), 1, f) == 1 &&
+            header.magic == NYR_JIT_CACHE_MAGIC &&
+            (header.flags & ~NYR_JIT_CACHE_BEFORE_PARSE) == 0 &&
+            (header.flags & NYR_JIT_CACHE_BEFORE_PARSE) != 0;
+  fclose(f);
+  return ok;
+#else
+  (void)path;
+  return false;
+#endif
+}
+
 static nyr_abi_t nyr_native_jit_abi(nyr_abi_t abi, const char *triple) {
   /*
    * A live JIT without a target override calls the host C runtime.

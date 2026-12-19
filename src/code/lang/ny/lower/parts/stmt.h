@@ -10455,6 +10455,20 @@ static char *nyr_read_c_include(const char *path, bool is_std, void *userdata) {
   char *src = path ? ny_read_file(path) : NULL;
   if (src || !is_std || !path)
     return src;
+  /* Match the public header layout used by the LLVM FFI importer, even
+   * when the compiler is invoked from another working directory. Apply the
+   * same search to transitive angle-bracket includes. */
+  char fullpath[4096];
+  const char *root = ny_src_root();
+  if (root && *root) {
+    int n = snprintf(fullpath, sizeof(fullpath), "%s/src/include/%s", root,
+                     path);
+    if (n > 0 && (size_t)n < sizeof(fullpath)) {
+      src = ny_read_file(fullpath);
+      if (src)
+        return src;
+    }
+  }
   static const char *const roots[] = {"/usr/local/include", "/usr/include",
 #if defined(__x86_64__)
                                       "/usr/include/x86_64-linux-gnu",
@@ -10464,7 +10478,6 @@ static char *nyr_read_c_include(const char *path, bool is_std, void *userdata) {
                                       "/usr/include/i386-linux-gnu",
 #endif
                                       NULL};
-  char fullpath[4096];
   for (size_t i = 0; roots[i]; ++i) {
     int n = snprintf(fullpath, sizeof(fullpath), "%s/%s", roots[i], path);
     if (n > 0 && (size_t)n < sizeof(fullpath)) {
@@ -10527,25 +10540,9 @@ static bool nyr_collect_extern(const stmt_t *s, ny_extern_table_t *t,
   }
   if (s->kind == NY_S_INCLUDE) {
     const char *prefix = s->as.inc.prefix;
-    char *src = ny_read_file(s->as.inc.path);
-    if (!src && s->as.inc.path) {
-      static const char *const roots[] = {"/usr/local/include", "/usr/include",
-#if defined(__x86_64__)
-                                          "/usr/include/x86_64-linux-gnu",
-#elif defined(__aarch64__)
-                                          "/usr/include/aarch64-linux-gnu",
-#elif defined(__i386__)
-                                          "/usr/include/i386-linux-gnu",
-#endif
-                                          NULL};
-      char fullpath[4096];
-      for (size_t r = 0; !src && roots[r]; ++r) {
-        int n = snprintf(fullpath, sizeof(fullpath), "%s/%s", roots[r],
-                         s->as.inc.path);
-        if (n > 0 && (size_t)n < sizeof(fullpath))
-          src = ny_read_file(fullpath);
-      }
-    }
+    /* Top-level imports historically search system roots even for quoted
+     * paths. Retain that fallback while sharing the transitive resolver. */
+    char *src = nyr_read_c_include(s->as.inc.path, true, NULL);
     if (!src)
       return true;
     size_t srclen = strlen(src);
@@ -11467,8 +11464,9 @@ typedef struct {
    * additional function references. Track
    * those initializers to bound the
    * recursive dependency walk. */
-  const expr_t *scanned_global_initializers[2048];
+  const expr_t **scanned_global_initializers;
   size_t scanned_global_initializer_count;
+  size_t scanned_global_initializer_capacity;
   bool scanning_global_initializer;
   ny_dynlist_global_init_entry_t *dynlist_global_inits;
   size_t dynlist_global_inits_cap;
@@ -11580,9 +11578,44 @@ static void ny_native_neg_put(ny_native_fn_collector_t *col, const char *mod,
   col->neg_name_len++;
 }
 
+/* Large native applications can reference more than 2048 initializers.
+ * Never silently discard a dependency because the visited set is full. */
+static bool ny_native_mark_global_initializer(ny_native_fn_collector_t *col,
+                                               const expr_t *init) {
+  if (!init || col->overflow)
+    return false;
+  for (size_t i = 0; i < col->scanned_global_initializer_count; ++i)
+    if (col->scanned_global_initializers[i] == init)
+      return false;
+  if (col->scanned_global_initializer_count ==
+      col->scanned_global_initializer_capacity) {
+    size_t old = col->scanned_global_initializer_capacity;
+    if (old > SIZE_MAX / 2 / sizeof(*col->scanned_global_initializers)) {
+      col->overflow = true;
+      return false;
+    }
+    size_t cap = old ? old * 2 : 256;
+    const expr_t **next = realloc(col->scanned_global_initializers,
+                                 cap * sizeof(*next));
+    if (!next) {
+      col->overflow = true;
+      return false;
+    }
+    col->scanned_global_initializers = next;
+    col->scanned_global_initializer_capacity = cap;
+  }
+  col->scanned_global_initializers[col->scanned_global_initializer_count++] =
+      init;
+  return true;
+}
+
 static void ny_native_collector_free_extras(ny_native_fn_collector_t *col) {
   if (!col)
     return;
+  free(col->scanned_global_initializers);
+  col->scanned_global_initializers = NULL;
+  col->scanned_global_initializer_count = 0;
+  col->scanned_global_initializer_capacity = 0;
   free(col->scope_local_names);
   free(col->scope_local_inits);
   col->scope_local_names = NULL;
@@ -13153,17 +13186,8 @@ static void ny_native_scan_member_global_initializer(const expr_t *e,
     return;
   const expr_t *initializer =
       nyr_find_module_member_in(&probe, mod, e->as.member.name, 0);
-  if (!initializer || initializer == e)
+  if (initializer == e || !ny_native_mark_global_initializer(col, initializer))
     return;
-  for (size_t i = 0; i < col->scanned_global_initializer_count; ++i)
-    if (col->scanned_global_initializers[i] == initializer)
-      return;
-  if (col->scanned_global_initializer_count >=
-      sizeof(col->scanned_global_initializers) /
-          sizeof(col->scanned_global_initializers[0]))
-    return;
-  col->scanned_global_initializers[col->scanned_global_initializer_count++] =
-      initializer;
   bool was_scanning_initializer = col->scanning_global_initializer;
   col->scanning_global_initializer = true;
   ny_native_scan_expr_for_calls(initializer, col);
@@ -13528,23 +13552,11 @@ static void ny_native_scan_expr_for_calls(const expr_t *e,
         }
         if (!initializer)
           initializer = nyr_find_imported_value(&probe, e->as.ident.name);
-        bool scanned = false;
-        if (initializer && initializer != e) {
-          for (size_t i = 0; i < col->scanned_global_initializer_count; ++i)
-            if (col->scanned_global_initializers[i] == initializer) {
-              scanned = true;
-              break;
-            }
-          if (!scanned && col->scanned_global_initializer_count <
-                              sizeof(col->scanned_global_initializers) /
-                                  sizeof(col->scanned_global_initializers[0])) {
-            col->scanned_global_initializers
-                [col->scanned_global_initializer_count++] = initializer;
-            bool was_scanning_initializer = col->scanning_global_initializer;
-            col->scanning_global_initializer = true;
-            ny_native_scan_expr_for_calls(initializer, col);
-            col->scanning_global_initializer = was_scanning_initializer;
-          }
+        if (initializer != e && ny_native_mark_global_initializer(col, initializer)) {
+          bool was_scanning_initializer = col->scanning_global_initializer;
+          col->scanning_global_initializer = true;
+          ny_native_scan_expr_for_calls(initializer, col);
+          col->scanning_global_initializer = was_scanning_initializer;
         }
       }
     }
@@ -13559,21 +13571,8 @@ static void ny_native_scan_expr_for_calls(const expr_t *e,
                             : NULL;
       if (!initializer)
         initializer = nyr_find_imported_value(&probe, e->as.ident.name);
-      bool scanned = false;
-      if (initializer && initializer != e) {
-        for (size_t i = 0; i < col->scanned_global_initializer_count; ++i)
-          if (col->scanned_global_initializers[i] == initializer) {
-            scanned = true;
-            break;
-          }
-        if (!scanned && col->scanned_global_initializer_count <
-                            sizeof(col->scanned_global_initializers) /
-                                sizeof(col->scanned_global_initializers[0])) {
-          col->scanned_global_initializers
-              [col->scanned_global_initializer_count++] = initializer;
-          ny_native_scan_expr_for_calls(initializer, col);
-        }
-      }
+      if (initializer != e && ny_native_mark_global_initializer(col, initializer))
+        ny_native_scan_expr_for_calls(initializer, col);
     }
     break;
   case NY_E_CALL: {
@@ -14182,7 +14181,7 @@ static void ny_native_scan_expr_for_calls(const expr_t *e,
  * list-typed parameter of every lowered
  * function: O(functions x params x program)
  * node visits. Real modules
- * (core.os.ui.render alone is ~3k lines with
+ * (core.os.render alone is ~3k lines with
  * hundreds of functions) turned that into
  * minutes of pure scanning.
  *
@@ -14744,6 +14743,8 @@ ny_native_collect_reachable_fns(const program_t *prog, const ny_options *opt,
   NY_NATIVE_REACH_TIMED("transitive-worklist");
 
   size_t reachable_count = col.count;
+  if (ny_trace_enabled("NY_TRACE_NATIVE_REACHABLE"))
+    fprintf(stderr, "native global initializers: %zu\n", col.scanned_global_initializer_count);
   ny_native_collector_free_extras(&col);
   free(col.seen_fn_slots);
   free(col.seen_name_slots);
@@ -17318,6 +17319,7 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
       ny_native_scan_stmt_for_calls(stmt, &warm);
     }
     free(warm.dynlist_global_inits);
+    ny_native_collector_free_extras(&warm);
     NY_NATIVE_STAGE_TIMED("dynamic-list-prewarm");
     if (ny_trace_enabled("NY_TRACE_NATIVE_REACHABLE")) {
       if (ny_dbg_json_enabled() || ny_dbg_is_enabled(NY_DBG_HEURISTIC))

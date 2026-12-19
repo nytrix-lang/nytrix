@@ -7925,7 +7925,7 @@ static void audit_add_constant_findings(const char *path, const char *txt,
   if (!nyt_ends_with(path, ".ny"))
     return;
   if (strstr(path, "/window/platform/") ||
-      strstr(path, "core/os/ui/window/platform/"))
+      strstr(path, "core/os/render/window/platform/"))
     return;
   if (!(audit_wants(mode, "constants") || audit_wants(mode, "trim") ||
         audit_wants(mode, "dead") || audit_wants(mode, "meta")))
@@ -7999,8 +7999,8 @@ static void audit_add_constant_findings(const char *path, const char *txt,
 static int audit_backend_path(const char *path) {
   return path &&
          (strstr(path, "/window/platform/") ||
-          strstr(path, "core/os/ui/window/platform/") ||
-          strstr(path, "/render/vk/mod.ny") || strstr(path, "/render/term.ny"));
+          strstr(path, "core/os/render/window/platform/") ||
+          strstr(path, "/render/backend/vk/mod.ny") || strstr(path, "/render/backend/tty/mod.ny"));
 }
 
 static int audit_backend_contract_fn(const char *name) {
@@ -8384,7 +8384,7 @@ static void audit_add_contract_findings(const char *path, StrVec *lines,
            sample);
   issue_push(issues, path, first, 1, "NYAUD6101",
              hits >= 8 ? "warning" : "note", msg,
-             "use core.os.ui.window.platform.contract masks so shared "
+             "use core.os.render.window.platform.contract masks so shared "
              "event/state code "
              "owns the contract and backend files keep native calls/tables");
   stats->findings++;

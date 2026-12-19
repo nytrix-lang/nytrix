@@ -687,6 +687,7 @@ static int64_t rt_flt_intern(int64_t bits) {
     memcpy(slot + 8, &bits, 8);
     uintptr_t out = (uintptr_t)(slot + 8);
     atomic_store_explicit(&g_flt_intern_box[i], out, memory_order_release);
+    rt_float_cache_store(out);
     return (int64_t)out;
   }
   return 0;
@@ -707,10 +708,42 @@ void rt_flt_free(int64_t v) {
   g_flt_cache = slot;
 }
 
+#define RT_FLT_BOX_CACHE_BITS 12u
+#define RT_FLT_BOX_CACHE_SIZE (1u << RT_FLT_BOX_CACHE_BITS)
+#define RT_FLT_BOX_CACHE_MASK (RT_FLT_BOX_CACHE_SIZE - 1u)
+typedef struct {
+  int64_t bits;
+  uintptr_t box;
+  uint8_t interned;
+} rt_flt_box_cache_entry_t;
+static _Thread_local rt_flt_box_cache_entry_t
+    rt_flt_box_cache[RT_FLT_BOX_CACHE_SIZE];
+
 int64_t rt_flt_box_val(int64_t bits) {
+  uint64_t x = (uint64_t)bits;
+  x ^= x >> 31;
+  x *= UINT64_C(0x9E3779B97F4A7C15);
+  size_t slot_idx = (size_t)((x >> (64u - RT_FLT_BOX_CACHE_BITS)) &
+                             RT_FLT_BOX_CACHE_MASK);
+  rt_flt_box_cache_entry_t *cache = &rt_flt_box_cache[slot_idx];
+  if (cache->box && cache->bits == bits) {
+    if (cache->interned)
+      return (int64_t)cache->box;
+    int64_t have = 0;
+    memcpy(&have, (const void *)(cache->box - 8), 8);
+    if (have == TAG_FLOAT) {
+      memcpy(&have, (const void *)cache->box, 8);
+      if (have == bits)
+        return (int64_t)cache->box;
+    }
+  }
   int64_t interned = rt_flt_intern(bits);
-  if (interned)
+  if (interned) {
+    cache->bits = bits;
+    cache->box = (uintptr_t)interned;
+    cache->interned = 1;
     return interned;
+  }
   void *slot = rt_flt_alloc_slot();
   if (!slot)
     return 0;
@@ -718,6 +751,9 @@ int64_t rt_flt_box_val(int64_t bits) {
   memcpy((char *)slot + 8, &bits, 8);
   int64_t out = (int64_t)(uintptr_t)((char *)slot + 8);
   rt_float_cache_store((uintptr_t)out);
+  cache->bits = bits;
+  cache->box = (uintptr_t)out;
+  cache->interned = 0;
   return out;
 }
 

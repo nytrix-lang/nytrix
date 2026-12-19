@@ -601,6 +601,16 @@ static void ny_ffi_append_default_clang_args(char ***args, size_t *len,
   for (int i = 0; base_args[i]; i++)
     ny_push_unique_owned_arg(args, len, cap, base_args[i]);
 
+  /* The public C API lives under src/include. Match native header lookup,
+   * including when Ny is launched outside the source tree. */
+  const char *root = ny_src_root();
+  if (root && *root) {
+    char inc[4096];
+    int n = snprintf(inc, sizeof(inc), "-I%s/src/include", root);
+    if (n > 0 && (size_t)n < sizeof(inc))
+      ny_push_unique_owned_arg(args, len, cap, inc);
+  }
+
 #ifdef __APPLE__
   const char *sdk = getenv("SDKROOT");
   if (!ny_path_readable(sdk))

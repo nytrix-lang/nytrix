@@ -209,10 +209,15 @@ bool ny_pipeline_load_jit_links(const program_t *program,
   ny_pipeline_visit_program_links_for_options(program, options,
                                               ny_pipeline_load_link,
                                               &needs_links);
+  (void)needs_links;
   if (options->link_libs.len)
     return true;
-  if (!ny_env_enabled("NYTRIX_NO_NATIVE_ONLY_UNUSED"))
-    return needs_links;
+  /*
+   * Bundled stdlib #link directives are optional dependencies that are
+   * visited (and loaded) above, but they must not disqualify a verified
+   * preparse cache hit. Only user/local-module link directives require
+   * source parsing before execution.
+   */
   for (size_t i = 0; program && i < program->body.len; ++i)
     if (ny_pipeline_has_user_links(program->body.data[i], options))
       return true;

@@ -305,7 +305,18 @@ int ny_cache_clean(void) {
 }
 
 bool ny_jit_cache_enabled(void) {
-  return ny_env_enabled_default_on("NYTRIX_JIT_CACHE");
+  if (!ny_env_enabled_default_on("NYTRIX_JIT_CACHE"))
+    return false;
+  /*
+   * NYTRIX_TEST_CACHE=0 asks for a cold compile, and the explicit
+   * NYTRIX_TEST_NO_NATIVE_CACHE=1 switch disables native-image reuse even
+   * when the runner did not translate it into NYTRIX_JIT_CACHE=0 first.
+   */
+  if (!ny_env_enabled_default_on("NYTRIX_TEST_CACHE"))
+    return false;
+  if (ny_env_enabled("NYTRIX_TEST_NO_NATIVE_CACHE"))
+    return false;
+  return true;
 }
 
 /*
@@ -841,6 +852,7 @@ bool ny_jit_native_cache_load(const char *so_path, void **out_handle,
       fprintf(stderr, "[cache] native load failed: %s\n", dlerror());
     return false;
   }
+  { extern void rt_literal_cache_note_loaded(void); rt_literal_cache_note_loaded(); }
   void (*entry)(void) = __extension__ (void (*)(void))dlsym(h, "_ny_top_entry");
   if (!entry) {
     dlclose(h);
@@ -1378,7 +1390,7 @@ char *ny_jit_stencil_cache_path(const char *source, int opt_level,
   if (!source || !*source)
     return NULL;
   uint64_t key = ny_hash64(source, strlen(source));
-  key = ny_fnv1a64_cstr("ny-stencil-cache-v5", key);
+  key = ny_fnv1a64_cstr("ny-stencil-cache-v6", key);
   key = ny_hash64_u64(key, (uint64_t)(unsigned)opt_level);
   key = ny_fnv1a64_cstr(backend && *backend ? backend : "unknown", key);
   key = ny_fnv1a64_cstr(tier && *tier ? tier : "auto", key);
@@ -1482,6 +1494,7 @@ bool ny_jit_stencil_cache_load(const char *so_path, void **out_handle,
   void *h = dlopen(so_path, RTLD_LAZY | RTLD_GLOBAL);
   if (!h)
     return false;
+  { extern void rt_literal_cache_note_loaded(void); rt_literal_cache_note_loaded(); }
   void (*entry)(void) = __extension__ (void (*)(void))dlsym(h, "_ny_top_entry");
   if (!entry)
     entry = __extension__ (void (*)(void))dlsym(h, "rt_main");

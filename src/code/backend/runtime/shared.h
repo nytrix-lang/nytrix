@@ -12,6 +12,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__GNUC__) || defined(__clang__)
+#define RT_ALWAYS_INLINE static inline __attribute__((always_inline))
+#else
+#define RT_ALWAYS_INLINE static inline
+#endif
+#if defined(_MSC_VER)
+#define RT_TLS __declspec(thread)
+#else
+#define RT_TLS _Thread_local
+#endif
+
 /* Native sequence payloads follow magic, count, element size, capacity. */
 enum { RT_NATIVE_TBUF_HEADER = 32 };
 #define NY_SSO_STRING_MAGIC UINT64_C(0x4e5953534f535452)
@@ -418,78 +429,40 @@ static inline int rt_oracle_extra_contains(uintptr_t p, uintptr_t e,
 
 /* 1 = mapped+readable (authoritative), -1 = not mapped (authoritative),
  * 0 = unknown, caller must verify with a real probe. */
-static inline int rt_map_oracle_check(uintptr_t p, size_t n) {
+extern RT_TLS uint32_t g_rt_oracle_recent_range[4];
+int rt_map_oracle_check_slow(uintptr_t p, size_t n);
+
+RT_ALWAYS_INLINE int rt_map_oracle_check(uintptr_t p, size_t n) {
   if (p < 0x1000 || n == 0)
     return 0;
   if (p > UINTPTR_MAX - n)
     return 0;
   uintptr_t e = p + n - 1;
-  if (!atomic_load_explicit(&g_rt_oracle_ready, memory_order_acquire)) {
-    /* Registered runtime allocations are authoritative without a snapshot. */
-    uint32_t pre_n =
-        atomic_load_explicit(&g_rt_oracle_extra_count, memory_order_acquire);
-    if (rt_oracle_extra_contains(p, e, pre_n))
-      return 1;
-    if (atomic_fetch_add_explicit(&g_rt_oracle_pending, 1,
-                                  memory_order_relaxed) <
-        RT_ORACLE_LAZY_THRESHOLD)
-      return 0; /* unknown: caller verifies with a real probe */
-    rt_map_oracle_init();
-  }
-  uint32_t cnt = g_rt_oracle_snapshot_count;
-  uintptr_t gap = g_rt_oracle_gap;
-  uintptr_t lo = atomic_load_explicit(&g_rt_oracle_lo, memory_order_acquire);
-  uintptr_t hi = atomic_load_explicit(&g_rt_oracle_hi, memory_order_acquire);
-  if (cnt && e < lo && lo - e > gap)
-    return -1;
-  if (cnt && p > hi && p - hi > gap)
-    return -1;
-  uint32_t extra_n =
-      atomic_load_explicit(&g_rt_oracle_extra_count, memory_order_acquire);
-  if (rt_oracle_extra_contains(p, e, extra_n))
-    return 1;
-  if (cnt == 0)
-    return 0;
-  /* Probes cluster on a few mappings (the program image, the JIT's data,
-   * the first heap); remember the last two snapshot ranges that answered
-   * before paying for the binary search. The snapshot never changes. */
-  static __thread uint32_t recent_range[2] = {0, 0};
-  for (uint32_t k = 0; k < 2u; ++k) {
-    uint32_t idx = recent_range[k];
-    if (idx < cnt && p >= g_rt_oracle_snapshot[idx].start &&
-        e < g_rt_oracle_snapshot[idx].end &&
-        (g_rt_oracle_snapshot_stable[idx] || (p >> 12) == (e >> 12)))
-      return 1;
-  }
-  uint32_t lo2 = 0, hi2 = cnt;
-  while (lo2 < hi2) {
-    uint32_t mid = lo2 + (hi2 - lo2) / 2;
-    if (g_rt_oracle_snapshot[mid].start <= p)
-      lo2 = mid + 1;
-    else
-      hi2 = mid;
-  }
-  if (lo2 > 0) {
-    const rt_oracle_range_t *r = &g_rt_oracle_snapshot[lo2 - 1];
-    if (e < r->end) {
-      /* Anonymous memory may have been unmapped since; a span reaching
-       * into another page of it is probed (see rt_addr_readable). */
-      if (!g_rt_oracle_snapshot_stable[lo2 - 1] && (p >> 12) != (e >> 12))
-        return 0;
-      recent_range[1] = recent_range[0];
-      recent_range[0] = lo2 - 1;
-      return 1;
+  if (__builtin_expect(
+          atomic_load_explicit(&g_rt_oracle_ready, memory_order_acquire), 1)) {
+    uint32_t cnt = g_rt_oracle_snapshot_count;
+    if (cnt) {
+      for (uint32_t k = 0; k < 4u; ++k) {
+        uint32_t idx = g_rt_oracle_recent_range[k];
+        if (idx < cnt && p >= g_rt_oracle_snapshot[idx].start &&
+            e < g_rt_oracle_snapshot[idx].end &&
+            (g_rt_oracle_snapshot_stable[idx] || (p >> 12) == (e >> 12)))
+          return 1;
+      }
+      if (rt_oracle_pages_contain(p, e))
+        return 1;
+      uintptr_t gap = g_rt_oracle_gap;
+      uintptr_t lo =
+          atomic_load_explicit(&g_rt_oracle_lo, memory_order_acquire);
+      uintptr_t hi =
+          atomic_load_explicit(&g_rt_oracle_hi, memory_order_acquire);
+      if (e < lo && lo - e > gap)
+        return -1;
+      if (p > hi && p - hi > gap)
+        return -1;
     }
-    if (lo2 >= cnt || p <= r->end || e >= g_rt_oracle_snapshot[lo2].start)
-      return 0;
-    /*
-     * Glibc brk/mmap growth and unregistered C allocations can land inside
-     * an interior gap between snapshot ranges even before g_rt_oracle_full is
-     * set. Leave interior gaps unknown so the caller verifies with a real probe.
-     */
-    return 0;
   }
-  return 0;
+  return rt_map_oracle_check_slow(p, n);
 }
 
 static inline int rt_addr_probe_os(uintptr_t p, size_t n);
@@ -626,7 +599,25 @@ extern _Atomic(uintptr_t) g_rt_chunk0_start;
 extern _Atomic(uintptr_t) g_rt_chunk0_end;
 extern _Atomic(uintptr_t) g_rt_chunk0_live;
 
-static inline bool rt_heap_ptr_registry_has_fast(uintptr_t value) {
+#define RT_MANAGED_PTR_CACHE_BITS 11u
+#define RT_MANAGED_PTR_CACHE_SIZE (1u << RT_MANAGED_PTR_CACHE_BITS)
+typedef struct rt_managed_ptr_cache_entry {
+  uintptr_t value;
+  uint32_t gen;
+  uint32_t has;
+} rt_managed_ptr_cache_entry_t;
+extern _Thread_local rt_managed_ptr_cache_entry_t
+    rt_managed_ptr_cache[RT_MANAGED_PTR_CACHE_SIZE];
+extern _Atomic(uint32_t) rt_managed_ptr_cache_gen[RT_MANAGED_PTR_CACHE_SIZE];
+extern _Atomic(uintptr_t) rt_managed_ptr_lo;
+extern _Atomic(uintptr_t) rt_managed_ptr_hi;
+
+static inline size_t rt_managed_ptr_cache_slot(uintptr_t value) {
+  return (size_t)(((uint64_t)value * UINT64_C(0x9E3779B97F4A7C15)) >>
+                  (64u - RT_MANAGED_PTR_CACHE_BITS));
+}
+
+RT_ALWAYS_INLINE bool rt_heap_ptr_registry_has_fast(uintptr_t value) {
   if (!value || value == UINTPTR_MAX)
     return false;
   uintptr_t c_end = atomic_load_explicit(&g_rt_chunk0_end, memory_order_acquire);
@@ -642,6 +633,15 @@ static inline bool rt_heap_ptr_registry_has_fast(uintptr_t value) {
                                   memory_order_acquire) != 0;
     }
   }
+  if (value < atomic_load_explicit(&rt_managed_ptr_lo, memory_order_acquire) ||
+      value > atomic_load_explicit(&rt_managed_ptr_hi, memory_order_acquire))
+    return false;
+  size_t slot = rt_managed_ptr_cache_slot(value);
+  uint32_t gen =
+      atomic_load_explicit(&rt_managed_ptr_cache_gen[slot], memory_order_acquire);
+  rt_managed_ptr_cache_entry_t *cached = &rt_managed_ptr_cache[slot];
+  if (cached->value == value && cached->gen == gen)
+    return cached->has != 0;
   return rt_heap_ptr_registry_has(value);
 }
 
@@ -914,7 +914,7 @@ static inline int rt_header_readable_cached(uintptr_t p, size_t n) {
   return rt_addr_readable_safe(p, n);
 }
 
-static inline bool is_valid_heap_ptr(int64_t v) {
+RT_ALWAYS_INLINE bool is_valid_heap_ptr(int64_t v) {
   if (!(v > 0x1000 && (v & 15) == 0))
     return false;
   uintptr_t p = (uintptr_t)v;
@@ -1054,7 +1054,7 @@ static inline int64_t rt_runtime_tag_raw_name(const char *s, size_t n) {
   return 0;
 }
 
-static inline int64_t rt_heap_object_ptr(int64_t v) {
+RT_ALWAYS_INLINE int64_t rt_heap_object_ptr(int64_t v) {
   if (v == 0 || NY_NATIVE_IS(v))
     return 0;
   if (is_ptr(v) && (((uint64_t)v) & NY_VALUE_PTR_TAG_MASK) == 0)
@@ -1076,7 +1076,7 @@ static inline bool ny_small_int_fits_i64(int64_t raw) {
   return raw >= NY_SMALL_INT_MIN && raw <= NY_SMALL_INT_MAX;
 }
 
-static inline int is_v_flt(int64_t v) {
+RT_ALWAYS_INLINE int is_v_flt(int64_t v) {
   if (!is_ptr(v) || (v & 15) != 8)
     return 0;
   uintptr_t p = (uintptr_t)v;
@@ -1105,7 +1105,7 @@ static inline int is_v_flt(int64_t v) {
   return ok;
 }
 
-static inline int is_v_flt_mapped(int64_t v) { return is_v_flt(v); }
+RT_ALWAYS_INLINE int is_v_flt_mapped(int64_t v) { return is_v_flt(v); }
 
 static inline int is_ny_obj(int64_t v) {
   int64_t heap_v = rt_heap_object_ptr(v);
@@ -1141,44 +1141,44 @@ static inline int is_ny_obj(int64_t v) {
  * runtime implementation caches exact-pointer answers and invalidates them
  * whenever any thread allocates or releases an SSO slot.
  */
-#define RT_SSO_PROBE_CACHE_BITS 8
+#define RT_SSO_PROBE_CACHE_BITS 9
 #define RT_SSO_PROBE_CACHE_SIZE (1u << RT_SSO_PROBE_CACHE_BITS)
 #define RT_SSO_PROBE_CACHE_MASK (RT_SSO_PROBE_CACHE_SIZE - 1u)
 
 typedef struct {
   uintptr_t pointer;
   uint64_t generation;
+  uint32_t slot_gen;
   int result;
 } rt_sso_probe_cache_entry_t;
 
-#if defined(_MSC_VER)
-#define RT_TLS __declspec(thread)
-#else
-#define RT_TLS _Thread_local
-#endif
 extern _Atomic uint64_t g_rt_sso_generation;
+extern _Atomic(uint32_t) g_rt_sso_slot_gen[RT_SSO_PROBE_CACHE_SIZE];
 extern RT_TLS rt_sso_probe_cache_entry_t
     g_rt_sso_probe_cache[RT_SSO_PROBE_CACHE_SIZE];
 
-static inline int rt_is_sso_string(int64_t v) {
+RT_ALWAYS_INLINE int rt_is_sso_string(int64_t v) {
   if (!is_ptr(v) || (v & 7) != 0)
     return 0;
   uintptr_t p = (uintptr_t)v;
   if (p < 32)
     return 0;
+  size_t slot = (p >> 3) & RT_SSO_PROBE_CACHE_MASK;
   uint64_t generation =
       atomic_load_explicit(&g_rt_sso_generation, memory_order_acquire);
-  rt_sso_probe_cache_entry_t *entry =
-      &g_rt_sso_probe_cache[(p >> 3) & RT_SSO_PROBE_CACHE_MASK];
-  if (entry->pointer == p && entry->generation == generation)
+  uint32_t slot_gen =
+      atomic_load_explicit(&g_rt_sso_slot_gen[slot], memory_order_acquire);
+  rt_sso_probe_cache_entry_t *entry = &g_rt_sso_probe_cache[slot];
+  if (entry->pointer == p && entry->generation == generation &&
+      entry->slot_gen == slot_gen)
     return entry->result;
 
   int result = 0;
   /*
    * Both words belong to the same SSO slot. Validate the whole header span
    * once; the cache prevents repeated mapping syscalls for unchanged
-   * candidates. SSO allocation/free advances the generation globally, so
-   * reused slots and slots created on other threads cannot reuse stale answers.
+   * candidates. Reuse of one slot advances that slot's generation, while
+   * arena teardown advances the global generation.
    */
   {
     uint64_t magic = 0;
@@ -1190,12 +1190,13 @@ static inline int rt_is_sso_string(int64_t v) {
   entry->pointer = p;
   entry->result = result;
   entry->generation = generation;
+  entry->slot_gen = slot_gen;
   return result;
 }
 
 /* is_v_str for a value whose managed object is `heap_v` (from
  * rt_heap_object_ptr, nonzero). */
-static inline int is_v_str_managed(int64_t heap_v) {
+RT_ALWAYS_INLINE int is_v_str_managed(int64_t heap_v) {
   uintptr_t p = (uintptr_t)heap_v;
   int64_t tag = 0;
   /* Allocator/GC provenance already guarantees the live object header.
@@ -1215,21 +1216,26 @@ static inline int is_v_str_managed(int64_t heap_v) {
 
 /* is_v_str for a value rt_heap_object_ptr does not know: small strings and
  * strings outside the managed heap (constants). */
-static inline int is_v_str_unmanaged(int64_t v);
+RT_ALWAYS_INLINE int is_v_str_unmanaged(int64_t v);
 
 /* Whether `v` is a Ny string. Callers that already asked rt_heap_object_ptr
  * use the two halves above instead of asking the registry again. */
-static inline int is_v_str(int64_t v) {
+RT_ALWAYS_INLINE int is_v_str(int64_t v) {
+  if (!is_int(v) && is_ptr(v) && (((uintptr_t)v & 7u) == 0) &&
+      rt_const_str_cache_hit((uintptr_t)v))
+    return 1;
   int64_t heap_v = rt_heap_object_ptr(v);
   if (heap_v)
     return is_v_str_managed(heap_v);
   return is_v_str_unmanaged(v);
 }
 
-static inline int is_v_str_unmanaged(int64_t v) {
+RT_ALWAYS_INLINE int is_v_str_unmanaged(int64_t v) {
   if (!is_ptr(v) || ((v) & 7) != 0)
     return 0;
   uintptr_t p = (uintptr_t)v;
+  if (rt_const_str_cache_hit(p))
+    return 1;
   /*
    * Small-string payloads live outside the managed heap. Their slot can be
    * encountered by generic pointer probes before the string predicate, so
@@ -1237,8 +1243,6 @@ static inline int is_v_str_unmanaged(int64_t v) {
    * classification caches.
    */
   if (rt_is_sso_string(v))
-    return 1;
-  if (rt_const_str_cache_hit(p))
     return 1;
   if (rt_non_str_cache_hit(p))
     return 0;
@@ -1270,18 +1274,66 @@ static inline int64_t rt_tagged_str_len_known(int64_t v, int64_t heap_v) {
   return tagged_len >> 1;
 }
 
-static inline size_t rt_tagged_str_len(int64_t v) {
+RT_ALWAYS_INLINE int rt_str_info(int64_t v, size_t *out_len) {
+  *out_len = 0;
+  if (is_ptr(v) && (((uintptr_t)v & 7u) == 0) &&
+      rt_const_str_cache_hit((uintptr_t)v)) {
+    uintptr_t p = (uintptr_t)v;
+    int64_t tagged_len = 0;
+    if ((p & 4095u) < 16u) {
+      if (!rt_try_read_i64(p - 16, &tagged_len))
+        return 1;
+    } else {
+      memcpy(&tagged_len, (const void *)(p - 16), sizeof(tagged_len));
+    }
+    if (is_int(tagged_len))
+      *out_len = (size_t)(tagged_len >> 1);
+    return 1;
+  }
   int64_t heap_v = rt_heap_object_ptr(v);
-  if (!(heap_v ? is_v_str_managed(heap_v) : is_v_str_unmanaged(v)))
+  if (heap_v) {
+    if (!is_v_str_managed(heap_v))
+      return 0;
+    int64_t tagged_len = 0;
+    memcpy(&tagged_len, (const void *)((uintptr_t)heap_v - 16),
+           sizeof(tagged_len));
+    if (is_int(tagged_len))
+      *out_len = (size_t)(tagged_len >> 1);
+    return 1;
+  }
+  if (!is_ptr(v) || ((uintptr_t)v & 7u) != 0)
     return 0;
-  uintptr_t lp = (uintptr_t)(heap_v ? heap_v : v) - 16;
-  if (!heap_v && !rt_addr_readable(lp, sizeof(int64_t)))
-    return 0;
+  uintptr_t p = (uintptr_t)v;
+  if (!rt_is_sso_string(v)) {
+    if (rt_non_str_cache_hit(p))
+      return 0;
+    int64_t tag = 0;
+    if (!rt_try_read_i64(p - 8, &tag))
+      return 0;
+    if (tag != TAG_STR && tag != TAG_STR_CONST) {
+      rt_non_str_cache_store(p);
+      return 0;
+    }
+    if (tag == TAG_STR_CONST)
+      rt_const_str_cache_store(p);
+  }
   int64_t tagged_len = 0;
-  memcpy(&tagged_len, (const void *)lp, sizeof(tagged_len));
-  if (!is_int(tagged_len))
+  if ((p & 4095u) < 16u) {
+    if (!rt_try_read_i64(p - 16, &tagged_len))
+      return 1;
+  } else {
+    memcpy(&tagged_len, (const void *)(p - 16), sizeof(tagged_len));
+  }
+  if (is_int(tagged_len))
+    *out_len = (size_t)(tagged_len >> 1);
+  return 1;
+}
+
+RT_ALWAYS_INLINE size_t rt_tagged_str_len(int64_t v) {
+  size_t len = 0;
+  if (!rt_str_info(v, &len))
     return 0;
-  return (size_t)(tagged_len >> 1);
+  return len;
 }
 
 static inline int is_v_ok(int64_t v) {
@@ -1647,6 +1699,10 @@ int64_t rt_monotonic_ns_raw(void);
 int64_t rt_is_str(int64_t value);
 int64_t rt_is_bool_obj(int64_t value);
 int64_t rt_async_is_handle(int64_t value);
+extern int g_rt_async_active;
+RT_ALWAYS_INLINE int rt_async_is_handle_fast(int64_t value) {
+  return g_rt_async_active ? rt_async_is_handle(value) : 0;
+}
 int64_t rt_close_raw(int64_t fd);
 int64_t rt_open_raw(int64_t path, int64_t flags, int64_t mode);
 int64_t rt_read_fd_raw(int64_t fd, int64_t buf, int64_t len);

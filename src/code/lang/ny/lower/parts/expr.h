@@ -763,7 +763,7 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
       if (!global && (!b->module_name || !b->module_name[0]))
         global = nyr_find_imported_value(b, e->as.ident.name);
       /* Module-lowered code also reads imported defs by bare leaf name
-       * (core.os.ui.render.gl.state reading gl.constants._OFF_U2 through its
+       * (core.os.render.backend.gl.state reading gl.constants._OFF_U2 through its
        * use chain).  The resolver is memoized and owner-module-scoped, so
        * consulting it here is cheap and cannot shadow the local/owner
        * lookups above. */
@@ -5964,6 +5964,21 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
     }
     if (resolved_member && resolved_member != e)
       return nyr_lower_expr(b, resolved_member);
+    /* Header imports register both bare constants and their C namespace
+     * spelling. Resolve the exact qualified name before the unrelated
+     * stdlib leaf-name fallback, but do not capture a lexical receiver. */
+    if (b->externs && e->as.member.target->kind == NY_E_IDENT &&
+        e->as.member.target->as.ident.name &&
+        !nyr_find_local(b, e->as.member.target->as.ident.name)) {
+      char qualified_constant[512];
+      int64_t value = 0;
+      if (nyr_qualified_expr(e, qualified_constant,
+                             sizeof(qualified_constant)) &&
+          ny_native_c_define_lookup(&b->externs->defines, qualified_constant,
+                                    &value) &&
+          !nyr_find_top_level_value(b, e->as.member.target->as.ident.name))
+        return nyr_emit_raw_const_value(b, value);
+    }
     /* Complete stdlib collection can omit the facade module from the direct
      * module table while retaining its root `use` declaration.  Resolve the
      * exported leaf through the import graph before falling back to the

@@ -2921,7 +2921,7 @@ void report_undef_symbol(codegen_t *cg, const char *name, token_t tok) {
       {"printf", "Nytrix uses 'print' or core.str Builder helpers"},
       {"malloc", "try 'alloc' or 'core.mem.alloc'"},
       {"free", "try 'core.mem.free'"},
-      {"VkInstance", "try 'use core.os.ui.render.vk.vulkan'"},
+      {"VkInstance", "try 'use core.os.render.backend.vk.vulkan'"},
       {"image_load", "try 'use core.parse.img'"},
       {"SoundSource", "try 'use core.os.sound'"},
       {"split", "try 'use core.str' and use '.split()' on a string"},

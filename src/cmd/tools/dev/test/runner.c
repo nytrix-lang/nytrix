@@ -3994,9 +3994,9 @@ static int test_is_ownership_error_path(const char *path) {
 }
 
 static int test_is_optional_system_stdlib(const char *path) {
-  return path && (strncmp(path, "core/os/ui/", 11) == 0 ||
+  return path && (strncmp(path, "core/os/render/", 15) == 0 ||
                   strncmp(path, "core/os/sound/", 14) == 0 ||
-                  strcmp(path, "core/os/ui/mod.ny") == 0 ||
+                  strcmp(path, "core/os/render/viewer/ui.ny") == 0 ||
                   strcmp(path, "core/os/sound/mod.ny") == 0 ||
                   strcmp(path, "core/os/clipboard.ny") == 0);
 }
@@ -6361,7 +6361,7 @@ static int test_requires_host_exclusive(const char *p) {
    * Compositor probes drive the shared seat and input method of the session
    * they run in; two at once steal each other's pointer and IME.
    */
-  return strstr(p, "core/os/ui/") != NULL ||
+  return strstr(p, "core/os/render/") != NULL ||
          strstr(p, "core/os/sound/") != NULL ||
          strstr(p, "probes/ui/wayland-") != NULL;
 }
@@ -8635,7 +8635,7 @@ static int bench_capture_matrix_main(int argc, char **argv) {
       }
       snprintf(cmd, sizeof(cmd),
                "xvfb-run -a %s --run=jit --warn=none --no-progress "
-               "etc/labs/engine.ny -- -vk --headless --studio --museum-motion "
+               "etc/labs/editor.ny -- --engine -vk --headless --studio --museum-motion "
                "--camera 2 --gui-shot full_editor --dump-path %s/%s-%dx%d-%sx.png "
                "--dump-png-level 2 --dump-settle-frames %s",
                ny_bin, out, slug, sizes[s].w, sizes[s].h, sizes[s].scale, settle);

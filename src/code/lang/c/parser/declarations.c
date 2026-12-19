@@ -899,18 +899,8 @@ static void skip_stmt(ny_parser_t *p) {
   }
   if (parse_kw(p, "for")) {
     parse_advance(p);
-    if (parse_is(p, "(")) {
-      parse_advance(p);
-      while (p->tok.kind != NY_CTOK_EOF && !parse_is(p, ")")) {
-        if (parse_is(p, ";")) {
-          parse_advance(p);
-        } else {
-          skip_expr(p);
-          parse_accept(p, ";");
-        }
-      }
-      parse_accept(p, ")");
-    }
+    if (parse_is(p, "("))
+      skip_balanced(p, "(", ")");
     skip_stmt(p);
     return;
   }
@@ -923,15 +913,12 @@ static void skip_stmt(ny_parser_t *p) {
   }
   if (parse_kw(p, "case")) {
     parse_advance(p);
-    while (p->tok.kind != NY_CTOK_EOF && !parse_is(p, ":")) {
-      if (parse_is(p, "...")) {
-        parse_advance(p);
-        skip_expr(p);
-      } else {
-        skip_expr(p);
-      }
-      parse_accept(p, ":");
-    }
+    /* A case label ends at its colon, not at the following case. The old
+     * loop consumed ':' and then tried to parse the entire case body as
+     * an expression, getting stuck on its closing brace. */
+    skip_expr(p);
+    if (parse_accept(p, "..."))
+      skip_expr(p);
     parse_accept(p, ":");
     skip_stmt(p);
     return;
@@ -1116,10 +1103,11 @@ static void parser_note_define(ny_parser_t *p, const char *name,
       return;
     }
   }
-  if (p->define_count >= NY_C_MAX_DEFINES) {
+  if (p->define_count >= NY_C_MAX_INT_CONSTANTS) {
     if (!p->fatal_error) {
-      snprintf(p->error, sizeof(p->error), "define limit exceeded (%u max)",
-               NY_C_MAX_DEFINES);
+      snprintf(p->error, sizeof(p->error),
+               "integer constant limit exceeded (%u max)",
+               NY_C_MAX_INT_CONSTANTS);
       p->fatal_error = 1;
     }
     return;
@@ -2863,7 +2851,9 @@ static int parse_enum_body(ny_parser_t *p, ny_ctype_t *ty) {
     if (value > max_value)
       max_value = value;
     parser_note_define(p, name.start, name.len, value);
-    next_value = value < ((size_t)-1) ? value + 1u : value;
+    /* A negative enumerator is represented by its integer bit pattern in
+     * the extent evaluator. In particular, -1 must be followed by 0. */
+    next_value = value + 1u;
     if (!parse_accept(p, ","))
       break;
   }
@@ -3499,11 +3489,10 @@ static int parse_array_extent_primary(ny_parser_t *p, size_t *out) {
     int64_t def_value = 0;
     if (parser_lookup_define(p, p->tok, &def_value)) {
       /*
-       * Preserve a known negative enumerator as a parsed, out-of-range
-       * extent. parse_array_suffix then marks it invalid instead of treating
-       * it as an unsized/flexible array.
+       * Keep the exact integer bit pattern for enum aliases. Negative
+       * extents remain out of range and are rejected by parse_array_suffix.
        */
-      *out = def_value < 0 ? (size_t)-1 : (size_t)def_value;
+      *out = (size_t)def_value;
       parse_advance(p);
       return 1;
     }
@@ -4130,9 +4119,14 @@ int ny_parse_decl(ny_parser_t *p, ny_cdecl_t *out) {
   parser_record_lex_error(p);
   if (p->fatal_error)
     return -1;
-  memset(out, 0, sizeof(*out));
+  /* The parameter array contains full aggregate type records for the
+   * maximum C arity. Only parse_params writes/reads its live prefix; do not
+   * clear hundreds of KiB of unused parameters for every declaration. */
   out->kind = NY_CDECL_VAR;
+  out->flags = 0;
   out->name = cempty_tok();
+  out->param_count = 0;
+  out->is_variadic = 0;
   type_init(&out->type);
   skip_preproc(p);
   if (p->fatal_error)

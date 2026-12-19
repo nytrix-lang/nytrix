@@ -317,7 +317,7 @@ NY_BUILTIN_EFFECT("core.os.net.server.serve_cli", NY_FX_IO | NY_FX_READ_MEMORY |
  * Terminal viewer input processing mutates the editor/history state, logs
  * the submitted line, and invokes the supplied application callback.
  */
-NY_BUILTIN_EFFECT("core.os.ui.render.viewer.term.exec",
+NY_BUILTIN_EFFECT("core.os.render.viewer.term.exec",
                   NY_FX_IO | NY_FX_READ_MEMORY | NY_FX_WRITE_MEMORY |
                       NY_FX_ALLOC)
 

@@ -8718,7 +8718,7 @@ static bool lib_smoke_hot_path(const char *path) {
 static bool lib_smoke_platform_path(const char *path) {
   if (!path)
     return false;
-  return strstr(path, "/os/ui/") || strstr(path, "/os/ui.ny") ||
+  return strstr(path, "/os/render/") ||
          strstr(path, "/os/sound/") || strstr(path, "/os/sound.ny") ||
          strstr(path, "/os/gpu.ny") || strstr(path, "/os/clipboard.ny") ||
          strstr(path, "/os/interact.ny");

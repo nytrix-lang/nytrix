@@ -1241,12 +1241,19 @@ typedef struct {
 } ny_std_path_slot;
 
 static char **ny_std_norm_paths = NULL;
-static char **ny_std_canon_paths = NULL;
 static size_t ny_std_path_cache_count = 0;
 static ny_std_path_slot *ny_std_norm_ht = NULL;
 static size_t ny_std_norm_ht_cap = 0;
-static ny_std_path_slot *ny_std_canon_ht = NULL;
-static size_t ny_std_canon_ht_cap = 0;
+
+typedef struct {
+  uint64_t dev;
+  uint64_t ino;
+  ny_module_id_t id;
+} ny_std_inode_slot;
+
+static ny_std_inode_slot *ny_std_inode_ht = NULL;
+static size_t ny_std_inode_ht_cap = 0;
+static bool ny_std_inode_ht_built = false;
 
 static void ny_std_path_cache_free(void) {
   if (ny_std_norm_paths) {
@@ -1255,18 +1262,13 @@ static void ny_std_path_cache_free(void) {
     free(ny_std_norm_paths);
     ny_std_norm_paths = NULL;
   }
-  if (ny_std_canon_paths) {
-    for (size_t i = 0; i < ny_std_path_cache_count; ++i)
-      free(ny_std_canon_paths[i]);
-    free(ny_std_canon_paths);
-    ny_std_canon_paths = NULL;
-  }
   free(ny_std_norm_ht);
   ny_std_norm_ht = NULL;
   ny_std_norm_ht_cap = 0;
-  free(ny_std_canon_ht);
-  ny_std_canon_ht = NULL;
-  ny_std_canon_ht_cap = 0;
+  free(ny_std_inode_ht);
+  ny_std_inode_ht = NULL;
+  ny_std_inode_ht_cap = 0;
+  ny_std_inode_ht_built = false;
   ny_std_path_cache_count = 0;
 }
 
@@ -1313,21 +1315,62 @@ static void ny_std_norm_paths_build(void) {
   ny_std_path_ht_build(&ny_std_norm_ht, &ny_std_norm_ht_cap, paths);
 }
 
-static void ny_std_canon_paths_build(void) {
-  if (ny_std_canon_paths || ny_std_mods_len == 0)
+static uint64_t ny_std_inode_hash(uint64_t dev, uint64_t ino) {
+  return ny_hash64_u64(ny_hash64_u64(1469598103934665603ULL, dev), ino);
+}
+
+static void ny_std_inode_paths_build(void) {
+  if (ny_std_inode_ht_built)
     return;
-  char **paths = calloc(ny_std_mods_len, sizeof(*paths));
-  if (!paths)
+  ny_std_inode_ht_built = true;
+  size_t cap = ny_next_pow2(ny_std_mods_len * 2u + 16u);
+  if (!cap)
     return;
+  ny_std_inode_slot *ht = calloc(cap, sizeof(*ht));
+  if (!ht)
+    return;
+  size_t mask = cap - 1u;
   for (size_t i = 0; i < ny_std_mods_len; ++i) {
-    char canon[4096];
-    if (ny_loader_canonical_path(canon, sizeof(canon), ny_std_mods[i].path))
-      paths[i] = ny_loader_xstrdup(canon);
+    struct stat st;
+    if (!ny_std_mods[i].path || stat(ny_std_mods[i].path, &st) != 0)
+      continue;
+    uint64_t dev = (uint64_t)st.st_dev;
+    uint64_t ino = (uint64_t)st.st_ino;
+    size_t pos = (size_t)(ny_std_inode_hash(dev, ino) & mask);
+    while (ht[pos].ino || ht[pos].dev) {
+      if (ht[pos].dev == dev && ht[pos].ino == ino)
+        goto next_inode;
+      pos = (pos + 1u) & mask;
+    }
+    ht[pos].dev = dev;
+    ht[pos].ino = ino;
+    ht[pos].id = ny_std_mods[i].id;
+  next_inode:;
   }
-  ny_std_canon_paths = paths;
-  if (ny_std_path_cache_count != ny_std_mods_len)
-    ny_std_path_cache_count = ny_std_mods_len;
-  ny_std_path_ht_build(&ny_std_canon_ht, &ny_std_canon_ht_cap, paths);
+  ny_std_inode_ht = ht;
+  ny_std_inode_ht_cap = cap;
+}
+
+static ny_module_id_t ny_std_find_module_id_by_inode(const char *path) {
+  struct stat st;
+  if (!path || stat(path, &st) != 0)
+    return NY_MODULE_ID_UNKNOWN;
+  ny_std_inode_paths_build();
+  if (!ny_std_inode_ht || !ny_std_inode_ht_cap)
+    return NY_MODULE_ID_UNKNOWN;
+  uint64_t dev = (uint64_t)st.st_dev;
+  uint64_t ino = (uint64_t)st.st_ino;
+  size_t mask = ny_std_inode_ht_cap - 1u;
+  size_t pos = (size_t)(ny_std_inode_hash(dev, ino) & mask);
+  for (size_t probe = 0; probe < ny_std_inode_ht_cap; ++probe) {
+    ny_std_inode_slot *slot = &ny_std_inode_ht[pos];
+    if (!slot->ino && !slot->dev)
+      return NY_MODULE_ID_UNKNOWN;
+    if (slot->dev == dev && slot->ino == ino)
+      return slot->id;
+    pos = (pos + 1u) & mask;
+  }
+  return NY_MODULE_ID_UNKNOWN;
 }
 
 static ny_module_id_t ny_std_path_ht_lookup(ny_std_path_slot *ht, size_t cap,
@@ -1427,30 +1470,59 @@ static ny_module_id_t ny_std_find_module_id_by_path_uncached(const char *path) {
                                rooted);
   if (!have_canonical && !have_rooted_canonical)
     return NY_MODULE_ID_UNKNOWN;
-  ny_std_canon_paths_build();
-  if (ny_std_canon_ht) {
+  /*
+   * Registered stdlib paths come from the canonical source root, so an alias
+   * that resolves to a registered module normally matches the normalized
+   * path table directly. Only fall back to file identity when a symlinked
+   * source root means the canonical spelling itself differs.
+   */
+  ny_std_norm_paths_build();
+  if (ny_std_norm_ht) {
     if (have_canonical) {
       ny_module_id_t id =
-          ny_std_path_ht_lookup(ny_std_canon_ht, ny_std_canon_ht_cap, canonical);
+          ny_std_path_ht_lookup(ny_std_norm_ht, ny_std_norm_ht_cap, canonical);
       if (id != NY_MODULE_ID_UNKNOWN)
         return id;
     }
-    if (have_rooted_canonical)
-      return ny_std_path_ht_lookup(ny_std_canon_ht, ny_std_canon_ht_cap,
-                                   rooted_canonical);
-    return NY_MODULE_ID_UNKNOWN;
+    if (have_rooted_canonical) {
+      ny_module_id_t id = ny_std_path_ht_lookup(ny_std_norm_ht,
+                                               ny_std_norm_ht_cap,
+                                               rooted_canonical);
+      if (id != NY_MODULE_ID_UNKNOWN)
+        return id;
+    }
   }
-  for (size_t i = 0; i < count; ++i) {
-    const char *registered =
-        (ny_std_canon_paths && i < ny_std_path_cache_count)
-            ? ny_std_canon_paths[i]
-            : NULL;
-    if (!registered)
+  /*
+   * A canonical path of a registered file shares its basename with the
+   * registered spelling even when reached through a symlink. Use that cheap
+   * filter to avoid stat()ing every registered module for ordinary user
+   * paths (the common case for entry-source std-entry checks).
+   */
+  const char *qcanon = have_canonical ? canonical : rooted_canonical;
+  const char *qbase = strrchr(qcanon, '/');
+  qbase = qbase ? qbase + 1 : qcanon;
+  bool basename_matches = false;
+  for (size_t i = 0; ny_std_norm_paths && i < ny_std_path_cache_count;
+       ++i) {
+    const char *rp = ny_std_norm_paths[i];
+    if (!rp)
       continue;
-    if ((have_canonical && ny_loader_path_equal(registered, canonical)) ||
-        (have_rooted_canonical &&
-         ny_loader_path_equal(registered, rooted_canonical)))
-      return ny_std_mods[i].id;
+    const char *rb = strrchr(rp, '/');
+    rb = rb ? rb + 1 : rp;
+    if (strcmp(rb, qbase) == 0) {
+      basename_matches = true;
+      break;
+    }
+  }
+  if (!basename_matches)
+    return NY_MODULE_ID_UNKNOWN;
+  ny_module_id_t id = ny_std_find_module_id_by_inode(qcanon);
+  if (id != NY_MODULE_ID_UNKNOWN)
+    return id;
+  if (have_canonical && have_rooted_canonical && have_canonical != have_rooted_canonical) {
+    id = ny_std_find_module_id_by_inode(rooted_canonical);
+    if (id != NY_MODULE_ID_UNKNOWN)
+      return id;
   }
   return NY_MODULE_ID_UNKNOWN;
 }

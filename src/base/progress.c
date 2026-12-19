@@ -31,6 +31,7 @@
 #define NY_PROGRESS_DRAW_INTERVAL_MS 80
 #define NY_PROGRESS_INITIAL_DELAY_MS 120
 #define NY_PROGRESS_SHORT_RUN_MS 250
+#define NY_PROGRESS_BAR_MAX_WIDTH 16
 
 typedef enum {
   NY_PSTATE_ACTIVE = 0,
@@ -251,11 +252,17 @@ static void ny_progress_trim_visible(char *line, size_t line_capacity,
       clen = 3;
     else if ((c & 0xf8) == 0xf0)
       clen = 4;
-    size_t avail = 0;
-    for (size_t i = 0; i < clen && s[i]; ++i)
+    /* A byte-limited name or prefix may end in a partial UTF-8 glyph.
+     * Never copy that fragment (or consume a following escape as part of it). */
+    size_t avail = 1;
+    while (avail < clen && (s[avail] & 0xc0) == 0x80)
       avail++;
-    if (avail < clen)
-      clen = avail ? avail : 1;
+    if (avail != clen || (clen == 1 && c >= 0x80) ||
+        (clen > 1 && (c < 0xc2 || c > 0xf4))) {
+      truncated = true;
+      capacity_limited = true;
+      break;
+    }
 
     int char_cells = 1;
     if (visible + char_cells > max_visible) {
@@ -487,20 +494,26 @@ static void ny_progress_render_node(ny_progress_render_t *r,
 
     char bar[96] = "";
     if (node->has_total && node->total > 0) {
-      int barw = r->width < 80 ? 10 : 16;
+      int barw = r->width < 80 ? 10 : NY_PROGRESS_BAR_MAX_WIDTH;
       size_t done = node->completed > node->total ? node->total : node->completed;
       int filled = (int)((done * (size_t)barw) / node->total);
       if (filled > barw)
         filled = barw;
-      char bf[48] = {0}, be[48] = {0};
-      int p = 0, q = 0;
+      /* Every Unicode bar cell is three bytes; reserve a separate NUL
+       * even when all cells are filled or all cells are empty. */
+      char bf[NY_PROGRESS_BAR_MAX_WIDTH * (sizeof("━") - 1) + 1] = {0};
+      char be[sizeof(bf)] = {0};
+      size_t p = 0, q = 0;
       for (int i = 0; i < barw; ++i) {
         const char *ch = i < filled ? (r->ascii ? "#" : "━")
                                     : (r->ascii ? "." : "─");
+        size_t len = strlen(ch);
         if (i < filled) {
-          while (*ch && p < (int)sizeof(bf) - 1) bf[p++] = *ch++;
+          memcpy(bf + p, ch, len);
+          p += len;
         } else {
-          while (*ch && q < (int)sizeof(be) - 1) be[q++] = *ch++;
+          memcpy(be + q, ch, len);
+          q += len;
         }
       }
       bf[p] = '\0'; be[q] = '\0';

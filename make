@@ -3555,8 +3555,9 @@ WEB_DEMO_STATIC_ASSETS = (
     "wasm.js",
 )
 WEB_DEMO_SHARED_ASSETS = (
-    "logo.svg",
-    "favicon.svg",
+    (ROOT / "etc" / "assets" / "images" / "logo.svg", "logo.svg"),
+    (ROOT / "etc" / "assets" / "images" / "logo.png", "logo.png"),
+    (WEB_DEMO_ASSET_DIR.parent / "favicon.svg", "favicon.svg"),
 )
 WEB_DEMO_FONT_ASSETS = (
     (ROOT / "etc" / "assets" / "fonts" / "monocraft.ttf", Path("assets") / "monocraft.ttf"),
@@ -3951,7 +3952,7 @@ WASM_DEFAULT_EXPORTS = (
 )
 
 WASM_ASYNCIFY_IMPORTS = (
-    "env.core.os.ui.render.end_frame,"
+    "env.core.os.render.end_frame,"
     "env.core.os.time.msleep,env.rt_msleep_ms"
 )
 
@@ -4103,8 +4104,7 @@ def run_web_demos(build_root: Path, kind: str, args: list[str]) -> int:
         if not src.exists():
             raise SystemExit(f"web-demos: missing {src.relative_to(ROOT)}")
         shutil.copy2(src, out_dir / name)
-    for name in WEB_DEMO_SHARED_ASSETS:
-        src = WEB_DEMO_ASSET_DIR.parent / name
+    for src, name in WEB_DEMO_SHARED_ASSETS:
         if not src.exists():
             raise SystemExit(f"web-demos: missing {src.relative_to(ROOT)}")
         shutil.copy2(src, out_dir / name)
@@ -4376,7 +4376,7 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
     else:
         raise SystemExit("web-test: native process fixture unexpectedly passed browser portability analysis")
     app_dir = build_root / "web" / "app"
-    if run_web(build_root, kind, ["etc/labs/pong.ny", "--out", str(app_dir),
+    if run_web(build_root, kind, ["etc/labs/demos/pong.ny", "--out", str(app_dir),
                                   "--assets", "etc/assets/fonts", "--preload-all"]) != 0:
         return 1
     try:
@@ -4974,9 +4974,9 @@ def _ny_wasm_info(
 def _web_import_category(name: str) -> str:
     if name.startswith("core.os.process."):
         return "native process"
-    if name.startswith("core.os.ui.window."):
+    if name.startswith("core.os.render.window."):
         return "native window"
-    if name.startswith("core.os.ui.render.viewer.") or name.startswith("core.os.ui.render.dump."):
+    if name.startswith("core.os.render.viewer."):
         return "native renderer tooling"
     return "browser host gap"
 
@@ -5197,8 +5197,7 @@ def _copy_web_runner_assets(out_dir: Path) -> None:
         if not src.exists():
             raise SystemExit(f"web: missing {src.relative_to(ROOT)}")
         shutil.copy2(src, out_dir / name)
-    for name in WEB_DEMO_SHARED_ASSETS:
-        src = WEB_DEMO_ASSET_DIR.parent / name
+    for src, name in WEB_DEMO_SHARED_ASSETS:
         if not src.exists():
             raise SystemExit(f"web: missing {src.relative_to(ROOT)}")
         shutil.copy2(src, out_dir / name)
@@ -5434,7 +5433,7 @@ def run_tool(build_root: Path, kind: str, name: str, args: list[str], timeout: f
                 env.setdefault("NYTRIX_CORE_PATH", std_path)
                 env.setdefault("NYTRIX_BUILD_STD_PATH", std_path)
                 env.setdefault("NYTRIX_STD_PREBUILT", std_path)
-        if args and Path(args[0]).name == "engine.ny":
+        if args and Path(args[0]).name == "editor.ny" and "--engine" in args[1:]:
             env.setdefault("NYTRIX_JIT_CACHE", "0")
         env.setdefault("NYTRIX_STD_CACHE", "1")
         env.setdefault("NYTRIX_STD_BC_CACHE_AUTO", "1")
@@ -9844,9 +9843,10 @@ def main() -> int:
                 errors="replace",
             )
             log("SERVE", f"docs server on http://127.0.0.1:{port}/ (Ctrl+C to stop)")
-            # Watch etc/docs/, etc/assets/website/, src/cmd/tools/web/ for changes
+            # Watch documentation, demo sources, and website assets/tooling for changes.
             watch_dirs = [
                 ROOT / "etc" / "docs",
+                ROOT / "etc" / "labs" / "demos",
                 ROOT / "core",
                 ROOT / "etc" / "assets" / "website",
                 ROOT / "etc" / "assets" / "images" / "icons",

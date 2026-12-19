@@ -3250,7 +3250,7 @@ static const char *ny_native_runtime_symbol_for_expr(const char *name,
     /*
      * The leaf alone names an intrinsic only for the root stdlib files (or
      * an unqualified declaration). A nested stdlib module's function that
-     * shares a leaf with one (`core.os.ui.render.postfx.color` and the
+     * shares a leaf with one (`core.os.render.viewer.effects.postfx.color` and the
      * terminal `color`) is its own function; intrinsic wrappers in nested
      * modules have qualified entries in the table.
      */
@@ -5768,7 +5768,7 @@ static bool nyr_user_defined_fn(nyr_builder_impl_t *b, const char *name);
  * Global top-level value index: name -> defining expressions in program
  * pre-order, built once per program.  find_top_level_value's fallback and
  * the constant folder otherwise pay a full subtree walk per (root, name)
- * pair — thousands of full walks per compile on the core.os.ui fixtures.
+ * pair — thousands of full walks per compile on the core.os.render.viewer.ui fixtures.
  */
 bool nyr_target_eval_bool(const ny_options *opt, const expr_t *e, bool *out);
 static void ny_tlv_collect_stmt(nyr_builder_impl_t *owner, const stmt_t *s,

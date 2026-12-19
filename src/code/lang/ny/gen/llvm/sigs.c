@@ -87,6 +87,17 @@ void collect_sigs(codegen_t *cg, stmt_t *s) {
   if (!cg || !s)
     return;
   if (s->kind == NY_S_FUNC) {
+    const char *final_name =
+        codegen_qname(cg, s->as.fn.name, cg->current_module_name);
+    /*
+     * Deduplicate signature collection: if a function with this qualified
+     * name has already been registered (e.g. the same stdlib declaration
+     * appearing in multiple imported modules), skip re-registration before
+     * resolving ABI types to avoid redundant type resolution, arena work,
+     * LLVM API calls, string duplication, and fun_sigs growth.
+     */
+    if (lookup_fun_exact(cg, final_name))
+      return;
     sema_func_t *sema_func = arena_alloc(cg->arena, sizeof(sema_func_t));
     bool use_native_abi = ny_fn_uses_native_abi(cg, s);
     sema_func->resolved_return_type = ny_fn_resolve_user_abi_type(
@@ -97,16 +108,6 @@ void collect_sigs(codegen_t *cg, stmt_t *s) {
           ny_fn_resolve_user_abi_type(cg, s, use_native_abi, ptype, s->tok);
       vec_push_arena(cg->arena, &sema_func->resolved_param_types, param_ty);
     }
-    const char *final_name =
-        codegen_qname(cg, s->as.fn.name, cg->current_module_name);
-    /*
-     * Deduplicate signature collection: if a function with this qualified
-     * name has already been registered (e.g. the same stdlib declaration
-     * appearing in multiple imported modules), skip re-registration to avoid
-     * redundant LLVM API calls, string duplication, and fun_sigs growth.
-     */
-    if (lookup_fun_exact(cg, final_name))
-      return;
     s->sema = (void *)sema_func;
     s->sema_kind = NY_STMT_SEMA_FUNC;
     ny_resolve_fn_attrs(cg, s);

@@ -708,7 +708,7 @@ static char **ny_current_envp(char **fallback_envp) {
 #endif
 }
 
-static bool ny_input_file_looks_like_engine(const char *path) {
+static bool ny_input_file_is_editor(const char *path) {
   if (!path || !*path)
     return false;
   const char *base = path;
@@ -716,7 +716,7 @@ static bool ny_input_file_looks_like_engine(const char *path) {
     if (*p == '/' || *p == '\\')
       base = p + 1;
   }
-  return strcmp(base, "engine.ny") == 0;
+  return strcmp(base, "editor.ny") == 0;
 }
 
 static char *ny_join_path_file(const char *dir, const char *file) {
@@ -1250,7 +1250,17 @@ static void ny_ui_bridge_apply_env(ny_ui_bridge_state_t *st) {
 static int ny_bridge_ui_script_args_to_env(const ny_options *opt, int argc,
                                            char **argv) {
   if (!opt || !opt->input_file ||
-      !ny_input_file_looks_like_engine(opt->input_file))
+      !ny_input_file_is_editor(opt->input_file))
+    return 0;
+
+  bool scene = false;
+  for (int i = opt->file_arg_idx + 1; i < argc; ++i) {
+    if (argv[i] && strcmp(argv[i], "--engine") == 0) {
+      scene = true;
+      break;
+    }
+  }
+  if (!scene)
     return 0;
 
   ny_ui_bridge_state_t st = {0};

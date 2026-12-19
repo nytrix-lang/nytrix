@@ -564,6 +564,8 @@ static int ny_spawn_aot_program(const ny_options *opt, const char *path,
   return result;
 }
 
+static void ny_preparse_promote_if_ready(void);
+
 static int ny_run_native_only(const program_t *prog, const ny_options *opt,
                               const char *output_path, bool execute,
                               bool remove_output) {
@@ -683,6 +685,9 @@ static int ny_run_native_only(const program_t *prog, const ny_options *opt,
             : ny_native_jit_safe_child(&call);
     if (opt->do_timing)
       maybe_log_phase_time(true, "JIT Run:", t_jit_run);
+#ifndef _WIN32
+    ny_preparse_promote_if_ready();
+#endif
     nyr_jit_image_free(&image);
     return rc;
   }
@@ -766,24 +771,35 @@ static void ny_log_saved_native_artifact(const char *path);
  * Diagnostic and proof requests must execute their requested compiler stages.
  * Ordinary warm execution can reuse a compiler/configuration-keyed image.
  */
+static bool ny_pipeline_native_cache_allowed(const ny_options *opt) {
+#ifndef _WIN32
+  return opt && ny_should_use_jit_cache(opt) &&
+         ny_env_enabled_default_on("NYTRIX_STENCIL_CACHE") && !opt->emit_only &&
+         !opt->output_file && !opt->strict_types && !opt->ownership_strict &&
+         !opt->use_artifact_path && !opt->verify_artifact_path &&
+         !opt->use_refinement_interface_path &&
+         !opt->use_effect_interface_path && !opt->trace_exec &&
+         !opt->dump_tokens && !opt->dump_ast && !opt->expand &&
+         !opt->dump_llvm && !opt->dump_funcs && !opt->nyr_dump_stats &&
+         !opt->emit_ir_path && !opt->emit_bc_path && !opt->emit_asm_path &&
+         !opt->native_dump_ir && !opt->callgraph && !opt->native_tier_report &&
+         !opt->native_result_oracle && !opt->native_oracle_per_pass &&
+         !opt->native_tv_seed_trials && !opt->nyr_run &&
+         !opt->nyr_metadata_report && !opt->nyr_pass_stats &&
+         !opt->nyr_ir_verify && !opt->nyr_bisect && !opt->nyr_fingerprint &&
+         !opt->nyr_flaky_check && !opt->nyr_disable_pass &&
+         !opt->nyr_stop_after && !opt->nyr_global_inst_cap &&
+         !opt->nyr_pass_growth_factor && !opt->native_profile_use_path &&
+         !opt->emit_report_path && opt->verbosity < 2;
+#else
+  (void)opt;
+  return false;
+#endif
+}
+
 char *ny_pipeline_native_cache_path(const char *source, const ny_options *opt) {
 #ifndef _WIN32
-  if (!opt || !ny_should_use_jit_cache(opt) ||
-      !ny_env_enabled_default_on("NYTRIX_STENCIL_CACHE") || opt->emit_only ||
-      opt->output_file || opt->strict_types || opt->ownership_strict ||
-      opt->use_artifact_path || opt->verify_artifact_path ||
-      opt->use_refinement_interface_path || opt->use_effect_interface_path ||
-      opt->trace_exec || opt->dump_tokens || opt->dump_ast || opt->expand ||
-      opt->dump_llvm || opt->dump_funcs || opt->nyr_dump_stats ||
-      opt->emit_ir_path || opt->emit_bc_path || opt->emit_asm_path ||
-      opt->native_dump_ir || opt->callgraph || opt->native_tier_report ||
-      opt->native_result_oracle || opt->native_oracle_per_pass ||
-      opt->native_tv_seed_trials || opt->nyr_run || opt->nyr_metadata_report ||
-      opt->nyr_pass_stats || opt->nyr_ir_verify || opt->nyr_bisect ||
-      opt->nyr_fingerprint || opt->nyr_flaky_check || opt->nyr_disable_pass ||
-      opt->nyr_stop_after || opt->nyr_global_inst_cap ||
-      opt->nyr_pass_growth_factor || opt->native_profile_use_path ||
-      opt->emit_report_path || opt->verbosity >= 2)
+  if (!source || !ny_pipeline_native_cache_allowed(opt))
     return NULL;
   char *path = ny_jit_stencil_cache_path(
       source, opt->opt_level, opt->native_backend_raw, opt->native_tier_raw,
@@ -844,6 +860,564 @@ static bool ny_pipeline_run_cached_native(const char *path,
   nyr_jit_image_free(&image);
   return true;
 }
+
+#ifndef _WIN32
+typedef struct {
+  bool active;
+  bool std_ready;
+  bool promoted;
+  char *cache_path;
+  const char *user_src;
+  size_t user_len;
+  const char *parse_name;
+  const char *source;
+  const char *std_src;
+  const char *prebuilt_path;
+  char **uses;
+  size_t use_count;
+  const ny_options *opt;
+  uint64_t key_hash;
+} ny_preparse_ctx_t;
+static ny_preparse_ctx_t g_preparse_ctx;
+
+static void ny_preparse_ctx_reset(void) {
+  free(g_preparse_ctx.cache_path);
+  memset(&g_preparse_ctx, 0, sizeof(g_preparse_ctx));
+}
+
+static uint64_t ny_preparse_hash_str(const char *s) {
+  return s ? ny_hash64_fast(s, strlen(s)) : 0;
+}
+
+static uint64_t ny_preparse_env_hash(const char *name) {
+  const char *v = getenv(name);
+  return v ? ny_hash64_fast(v, strlen(v)) : 0;
+}
+
+static char *ny_preparse_cache_path(const char *user_src,
+                                    const char *parse_name, char **uses,
+                                    size_t use_count, const ny_options *opt,
+                                    uint64_t *out_key_hash) {
+  if (!user_src || !opt || !ny_pipeline_native_cache_allowed(opt))
+    return NULL;
+  size_t ulen = strlen(user_src);
+  uint64_t uh = ny_hash64_fast(user_src, ulen);
+  uint64_t uses_h = UINT64_C(1469598103934665603);
+  for (size_t i = 0; i < use_count; ++i) {
+    uint64_t h = uses && uses[i] ? ny_hash64_fast(uses[i], strlen(uses[i])) : 0;
+    uses_h = ny_hash64_u64(ny_hash64_u64(uses_h, h), (uint64_t)i);
+  }
+  uint64_t sem = ny_stage_semantic_config_fingerprint(opt);
+  char key[2048];
+  int n = snprintf(
+      key, sizeof(key),
+      "nytrix-preparse-cache-v1|uh=%016llx|ul=%zu|name=%016llx|input=%016llx|"
+      "uses=%zu:%016llx|stdmode=%d|nostd=%d|stdpath=%016llx|stdbc=%016llx|"
+      "opt=%d|dce=%d|int=%d|dbg=%d|strict=%d|safe=%d|own=%d|ownstr=%d|"
+      "borrow=%d|backend=%s|tier=%s|abi=%d|host=%016llx|size=%d|prof=%016llx|"
+      "pipe=%016llx|cfmem=%d|solver=%016llx|proof=%016llx|front=%016llx|"
+      "warn=%d|sem=%016llx|pass=%016llx|stop=%016llx|runjit=%d|runaot=%d|"
+      "emitonly=%d|env_ov=%016llx|env_pre=%016llx|env_bsp=%016llx|"
+      "env_pref=%016llx|env_bc=%016llx|env_mode=%016llx",
+      (unsigned long long)uh, ulen,
+      (unsigned long long)ny_preparse_hash_str(parse_name),
+      (unsigned long long)ny_preparse_hash_str(opt->input_file), use_count,
+      (unsigned long long)uses_h, (int)opt->std_mode, opt->no_std ? 1 : 0,
+      (unsigned long long)ny_preparse_hash_str(opt->std_path),
+      (unsigned long long)ny_preparse_hash_str(opt->std_bc_path),
+      opt->opt_level, opt->opt_dce, opt->opt_internalize,
+      opt->debug_symbols ? 1 : 0, opt->strict_types ? 1 : 0,
+      opt->safe_mode ? 1 : 0, opt->ownership ? 1 : 0,
+      opt->ownership_strict ? 1 : 0, opt->borrow_check ? 1 : 0,
+      opt->native_backend_raw ? opt->native_backend_raw : "",
+      opt->native_tier_raw ? opt->native_tier_raw : "", (int)opt->native_abi,
+      (unsigned long long)ny_preparse_hash_str(opt->host_triple),
+      opt->opt_size ? 1 : 0,
+      (unsigned long long)ny_preparse_hash_str(opt->opt_profile),
+      (unsigned long long)ny_preparse_hash_str(opt->opt_pipeline),
+      opt->native_enable_cf_mem2reg ? 1 : 0,
+      (unsigned long long)ny_preparse_hash_str(opt->type_solver_raw),
+      (unsigned long long)ny_preparse_hash_str(opt->proof_solver_raw),
+      (unsigned long long)ny_preparse_hash_str(opt->c_frontend_raw),
+      (int)opt->warn_level, (unsigned long long)sem,
+      (unsigned long long)ny_preparse_hash_str(opt->nyr_disable_pass),
+      (unsigned long long)ny_preparse_hash_str(opt->nyr_stop_after),
+      opt->run_jit ? 1 : 0, opt->run_aot ? 1 : 0, opt->emit_only ? 1 : 0,
+      (unsigned long long)ny_preparse_env_hash("NYTRIX_STD_OVERLAY"),
+      (unsigned long long)ny_preparse_env_hash("NYTRIX_STD_PREBUILT"),
+      (unsigned long long)ny_preparse_env_hash("NYTRIX_BUILD_STD_PATH"),
+      (unsigned long long)ny_preparse_env_hash("NYTRIX_STD_PREFER_PREBUILT"),
+      (unsigned long long)ny_preparse_env_hash("NYTRIX_STD_BC_CACHE"),
+      (unsigned long long)ny_preparse_env_hash("NYTRIX_STD_MODE"));
+  if (n <= 0 || (size_t)n >= sizeof(key))
+    return NULL;
+  uint64_t kh = ny_hash64_fast(key, (size_t)n);
+  char *path = ny_jit_stencil_cache_path(
+      key, opt->opt_level, opt->native_backend_raw, opt->native_tier_raw,
+      ny_hash64_u64(sem, (uint64_t)opt->warn_level));
+  if (!path)
+    return NULL;
+  if (out_key_hash)
+    *out_key_hash = kh;
+  return path;
+}
+
+typedef struct {
+  char *data;
+  size_t len;
+  size_t cap;
+} ny_preparse_buf_t;
+
+static bool ny_preparse_buf_addf(ny_preparse_buf_t *b, const char *fmt, ...) {
+  va_list ap, ap2;
+  va_start(ap, fmt);
+  va_copy(ap2, ap);
+  int need = vsnprintf(NULL, 0, fmt, ap);
+  va_end(ap);
+  if (need < 0) {
+    va_end(ap2);
+    return false;
+  }
+  size_t add = (size_t)need;
+  if (b->len + add + 1 > b->cap) {
+    size_t nc = b->cap ? b->cap : 4096;
+    while (nc < b->len + add + 1)
+      nc *= 2;
+    char *nd = realloc(b->data, nc);
+    if (!nd) {
+      va_end(ap2);
+      return false;
+    }
+    b->data = nd;
+    b->cap = nc;
+  }
+  vsnprintf(b->data + b->len, b->cap - b->len, fmt, ap2);
+  va_end(ap2);
+  b->len += add;
+  return true;
+}
+
+typedef struct {
+  char **items;
+  size_t len;
+  size_t cap;
+} ny_preparse_strset_t;
+
+static bool ny_preparse_strset_add(ny_preparse_strset_t *set, const char *s) {
+  if (!s || !*s)
+    return true;
+  for (size_t i = 0; i < set->len; ++i)
+    if (strcmp(set->items[i], s) == 0)
+      return true;
+  if (set->len == set->cap) {
+    size_t nc = set->cap ? set->cap * 2 : 32;
+    char **ni = realloc(set->items, nc * sizeof(*ni));
+    if (!ni)
+      return false;
+    set->items = ni;
+    set->cap = nc;
+  }
+  char *d = strdup(s);
+  if (!d)
+    return false;
+  set->items[set->len++] = d;
+  return true;
+}
+
+static void ny_preparse_strset_free(ny_preparse_strset_t *set) {
+  for (size_t i = 0; i < set->len; ++i)
+    free(set->items[i]);
+  free(set->items);
+  memset(set, 0, sizeof(*set));
+}
+
+static bool ny_preparse_path_safe(const char *path) {
+  if (!path || !*path || strlen(path) > 3900 || strchr(path, '\n'))
+    return false;
+  return true;
+}
+
+static bool ny_preparse_add_dirname(ny_preparse_strset_t *set,
+                                    const char *path) {
+  if (!path || !*path)
+    return true;
+  size_t len = strlen(path);
+  if (len > 3900)
+    return false;
+  char *d = malloc(len + 1);
+  if (!d)
+    return false;
+  memcpy(d, path, len + 1);
+  while (len > 1 && d[len - 1] == '/')
+    d[--len] = '\0';
+  char *slash = strrchr(d, '/');
+  if (!slash) {
+    free(d);
+    return ny_preparse_strset_add(set, ".");
+  }
+  if (slash == d)
+    d[1] = '\0';
+  else
+    *slash = '\0';
+  bool ok = ny_preparse_strset_add(set, d);
+  free(d);
+  return ok;
+}
+
+static bool ny_preparse_stat_line(ny_preparse_buf_t *b, bool optional,
+                                  const char *path) {
+  if (!ny_preparse_path_safe(path))
+    return false;
+  struct stat st;
+  if (stat(path, &st) != 0) {
+    if (!optional)
+      return false;
+    return ny_preparse_buf_addf(b, "A %s\n", path);
+  }
+  char kind = S_ISDIR(st.st_mode) ? 'D' : 'F';
+  uint64_t mtsec = (uint64_t)st.st_mtim.tv_sec;
+  uint64_t mtns = (uint64_t)st.st_mtim.tv_nsec;
+  uint64_t ctsec = (uint64_t)st.st_ctim.tv_sec;
+  uint64_t ctns = (uint64_t)st.st_ctim.tv_nsec;
+  return ny_preparse_buf_addf(
+      b, "%c %llu %llu %llu %llu %llu %llu %llu %llu %s\n", kind,
+      (unsigned long long)(uint64_t)st.st_dev,
+      (unsigned long long)(uint64_t)st.st_ino,
+      (unsigned long long)(uint64_t)(st.st_size < 0 ? 0 : st.st_size),
+      (unsigned long long)mtsec, (unsigned long long)mtns,
+      (unsigned long long)ctsec, (unsigned long long)ctns,
+      (unsigned long long)(uint64_t)st.st_mode, path);
+}
+
+static bool ny_preparse_atomic_write(const char *path, const char *data,
+                                     size_t len) {
+  if (!ny_preparse_path_safe(path))
+    return false;
+  char tmp[4096];
+  int n = snprintf(tmp, sizeof(tmp), "%s.tmp.XXXXXX", path);
+  if (n <= 0 || (size_t)n >= sizeof(tmp))
+    return false;
+  int fd = mkstemp(tmp);
+  if (fd < 0)
+    return false;
+  FILE *f = fdopen(fd, "wb");
+  bool ok = f != NULL;
+  if (ok)
+    ok = fwrite(data, 1, len, f) == len && fflush(f) == 0;
+  if (f) {
+    if (fclose(f) != 0)
+      ok = false;
+  } else {
+    close(fd);
+  }
+  if (!ok || !ny_cache_publish_file(tmp, path)) {
+    unlink(tmp);
+    return false;
+  }
+  return true;
+}
+
+static bool ny_preparse_copy_file(const char *src, const char *dst) {
+  size_t len = 0;
+  char *data = ny_read_file_raw(src, &len);
+  if (!data || len == 0) {
+    free(data);
+    return false;
+  }
+  bool ok = ny_preparse_atomic_write(dst, data, len);
+  free(data);
+  return ok;
+}
+
+static bool ny_preparse_write_manifest(const ny_preparse_ctx_t *ctx,
+                                       const char *manifest_path) {
+  if (!ctx || !ctx->key_hash)
+    return false;
+  ny_preparse_buf_t b = {0};
+  ny_preparse_strset_t files = {0}, dirs = {0}, opts = {0};
+  bool ok = ny_preparse_buf_addf(&b, "NYTPRE1 %016llx\n",
+                                 (unsigned long long)ctx->key_hash);
+  if (ok && ctx->std_src) {
+    const char *p = ctx->std_src;
+    while (ok && (p = strstr(p, "#line 1 \"")) != NULL) {
+      if (p == ctx->std_src || p[-1] == '\n') {
+        const char *q = p + 9;
+        const char *e = strchr(q, '"');
+        if (!e) {
+          ok = false;
+          break;
+        }
+        size_t l = (size_t)(e - q);
+        if (l > 0 && l < 4000 && !memchr(q, '\n', l)) {
+          char tmp[4000];
+          memcpy(tmp, q, l);
+          tmp[l] = '\0';
+          ok = ny_preparse_strset_add(&files, tmp);
+        }
+      }
+      p += 9;
+    }
+  }
+  if (ok && ctx->prebuilt_path && *ctx->prebuilt_path)
+    ok = ny_preparse_strset_add(&files, ctx->prebuilt_path);
+  if (ok) {
+    size_t nmod = ny_std_module_count();
+    for (size_t i = 0; ok && i < nmod; ++i) {
+      const char *mp = ny_std_module_path(i);
+      if (mp && *mp)
+        ok = ny_preparse_add_dirname(&dirs, mp);
+    }
+  }
+  if (ok) {
+    const char *overlay = getenv("NYTRIX_STD_OVERLAY");
+    if (overlay && *overlay) {
+      const char *p = overlay;
+      while (ok && *p) {
+        while (*p == ':' || *p == ';')
+          p++;
+        const char *start = p;
+        while (*p && *p != ':' && *p != ';')
+          p++;
+        if (p > start && (size_t)(p - start) < 4000) {
+          char root[4000];
+          memcpy(root, start, (size_t)(p - start));
+          root[p - start] = '\0';
+          ok = ny_preparse_strset_add(&opts, root);
+        }
+      }
+    }
+    const char *pre = getenv("NYTRIX_STD_PREBUILT");
+    if (ok && pre && *pre)
+      ok = ny_preparse_strset_add(&opts, pre);
+    const char *bsp = getenv("NYTRIX_BUILD_STD_PATH");
+    if (ok && bsp && *bsp)
+      ok = ny_preparse_strset_add(&opts, bsp);
+    static const char *const project_roots[] = {
+        ".nytrix/std", ".nytrix/lib", "std_overrides", "lib_overrides"};
+    for (size_t i = 0; ok && i < 4; ++i)
+      ok = ny_preparse_strset_add(&opts, project_roots[i]);
+    const char *root = ny_src_root();
+    char cand[4096];
+    const char *pairs[] = {"%s/src/std", "%s/std", "src/std", "std",
+                           "%s/src/core", "%s/core", "src/core", "core"};
+    for (size_t i = 0; ok && i < 8; ++i) {
+      if (strstr(pairs[i], "%s"))
+        snprintf(cand, sizeof(cand), pairs[i], root);
+      else
+        snprintf(cand, sizeof(cand), "%s", pairs[i]);
+      ok = ny_preparse_strset_add(&opts, cand);
+    }
+    const char *cands[] = {"build/release/core.ny", "build/debug/core.ny",
+                           "build/core.ny", "/usr/share/nytrix/core.ny",
+                           "/usr/local/share/nytrix/core.ny"};
+    for (size_t i = 0; ok && i < 5; ++i)
+      ok = ny_preparse_strset_add(&opts, cands[i]);
+    if (ok && root && *root) {
+      snprintf(cand, sizeof(cand), "%s/build/core.ny", root);
+      ok = ny_preparse_strset_add(&opts, cand);
+      snprintf(cand, sizeof(cand), "%s/core.ny", root);
+      ok = ny_preparse_strset_add(&opts, cand);
+    }
+  }
+  for (size_t i = 0; ok && i < files.len; ++i)
+    ok = ny_preparse_stat_line(&b, false, files.items[i]);
+  for (size_t i = 0; ok && i < dirs.len; ++i)
+    ok = ny_preparse_stat_line(&b, true, dirs.items[i]);
+  for (size_t i = 0; ok && i < opts.len; ++i)
+    ok = ny_preparse_stat_line(&b, true, opts.items[i]);
+  if (ok)
+    ok = ny_preparse_atomic_write(manifest_path, b.data, b.len);
+  free(b.data);
+  ny_preparse_strset_free(&files);
+  ny_preparse_strset_free(&dirs);
+  ny_preparse_strset_free(&opts);
+  return ok;
+}
+
+static bool ny_preparse_manifest_valid(const char *cache_path,
+                                       uint64_t key_hash) {
+  if (!cache_path || !key_hash)
+    return false;
+  char obj[4096], man[4096];
+  int n = snprintf(obj, sizeof(obj), "%s.obj", cache_path);
+  if (n <= 0 || (size_t)n >= sizeof(obj) || ny_access(obj, R_OK) != 0)
+    return false;
+  n = snprintf(man, sizeof(man), "%s.manifest", cache_path);
+  if (n <= 0 || (size_t)n >= sizeof(man))
+    return false;
+  FILE *f = fopen(man, "rb");
+  if (!f)
+    return false;
+  char line[8192];
+  bool ok = true;
+  bool first = true;
+  size_t lines = 0;
+  while (ok && fgets(line, sizeof(line), f)) {
+    lines++;
+    size_t l = strlen(line);
+    if (l == 0 || l >= sizeof(line) - 1 || line[l - 1] != '\n') {
+      ok = false;
+      break;
+    }
+    line[--l] = '\0';
+    if (first) {
+      unsigned long long h = 0;
+      int pos = 0;
+      if (sscanf(line, "NYTPRE1 %llx%n", &h, &pos) != 1 ||
+          (size_t)pos != l || h != key_hash) {
+        ok = false;
+        break;
+      }
+      first = false;
+      continue;
+    }
+    if (lines > 100000) {
+      ok = false;
+      break;
+    }
+    char kind = line[0];
+    if (line[1] != ' ' || !line[2]) {
+      ok = false;
+      break;
+    }
+    if (kind == 'A') {
+      struct stat st;
+      if (stat(line + 2, &st) == 0) {
+        ok = false;
+        break;
+      }
+      if (errno != ENOENT && errno != ENOTDIR) {
+        ok = false;
+        break;
+      }
+      continue;
+    }
+    if (kind != 'F' && kind != 'D') {
+      ok = false;
+      break;
+    }
+    char *q = line + 2;
+    unsigned long long vals[8];
+    bool fields_ok = true;
+    for (int i = 0; i < 8; ++i) {
+      char *end = NULL;
+      errno = 0;
+      unsigned long long v = strtoull(q, &end, 10);
+      if (errno || end == q || *end != ' ') {
+        fields_ok = false;
+        break;
+      }
+      vals[i] = v;
+      q = end + 1;
+    }
+    if (!fields_ok || !*q) {
+      ok = false;
+      break;
+    }
+    struct stat st;
+    if (stat(q, &st) != 0) {
+      ok = false;
+      break;
+    }
+    unsigned long long cur[8] = {
+        (unsigned long long)(uint64_t)st.st_dev,
+        (unsigned long long)(uint64_t)st.st_ino,
+        (unsigned long long)(uint64_t)(st.st_size < 0 ? 0 : st.st_size),
+        (unsigned long long)(uint64_t)st.st_mtim.tv_sec,
+        (unsigned long long)(uint64_t)st.st_mtim.tv_nsec,
+        (unsigned long long)(uint64_t)st.st_ctim.tv_sec,
+        (unsigned long long)(uint64_t)st.st_ctim.tv_nsec,
+        (unsigned long long)(uint64_t)st.st_mode};
+    for (int i = 0; i < 8; ++i) {
+      if (cur[i] != vals[i]) {
+        ok = false;
+        break;
+      }
+    }
+  }
+  fclose(f);
+  return ok && !first && lines > 0;
+}
+
+static bool ny_preparse_try_before_stdlib(
+    const char *user_src, const char *parse_name, char **uses,
+    size_t use_count, const ny_options *opt, bool show_progress,
+    int *exit_code_out) {
+  ny_preparse_ctx_reset();
+  if (!opt || !opt->native_only || !ny_pipeline_exit_after_run ||
+      ny_cross_runner(opt) || opt->link_libs.len != 0 ||
+      !ny_pipeline_native_cache_allowed(opt))
+    return false;
+  uint64_t key_hash = 0;
+  char *path = ny_preparse_cache_path(user_src, parse_name, uses, use_count,
+                                      opt, &key_hash);
+  if (!path)
+    return false;
+  if (ny_preparse_manifest_valid(path, key_hash) &&
+      ny_pipeline_run_cached_native(path, opt, parse_name, show_progress, true,
+                                    exit_code_out)) {
+    free(path);
+    return true;
+  }
+  g_preparse_ctx.active = true;
+  g_preparse_ctx.cache_path = path;
+  g_preparse_ctx.user_src = user_src;
+  g_preparse_ctx.user_len = strlen(user_src);
+  g_preparse_ctx.parse_name = parse_name;
+  g_preparse_ctx.uses = uses;
+  g_preparse_ctx.use_count = use_count;
+  g_preparse_ctx.opt = opt;
+  g_preparse_ctx.key_hash = key_hash;
+  return false;
+}
+
+static void ny_preparse_promote_if_ready(void) {
+  ny_preparse_ctx_t *ctx = &g_preparse_ctx;
+  if (!ctx->active || ctx->promoted || !ctx->std_ready || !ctx->source ||
+      !ctx->cache_path || !ctx->opt)
+    return;
+  char *full = ny_pipeline_native_cache_path(ctx->source, ctx->opt);
+  if (!full)
+    return;
+  char fullobj[4096], prepobj[4096], man[4096];
+  int n1 = snprintf(fullobj, sizeof(fullobj), "%s.obj", full);
+  int n2 = snprintf(prepobj, sizeof(prepobj), "%s.obj", ctx->cache_path);
+  int n3 = snprintf(man, sizeof(man), "%s.manifest", ctx->cache_path);
+  bool ok = n1 > 0 && (size_t)n1 < sizeof(fullobj) && n2 > 0 &&
+            (size_t)n2 < sizeof(prepobj) && n3 > 0 &&
+            (size_t)n3 < sizeof(man) &&
+            nyr_jit_cache_object_is_preparse(full);
+  if (ok && strcmp(fullobj, prepobj) != 0)
+    ok = ny_preparse_copy_file(fullobj, prepobj);
+  else if (ok)
+    ok = false;
+  if (ok)
+    ok = ny_preparse_write_manifest(ctx, man);
+  if (ok) {
+    ctx->promoted = true;
+    if (ny_env_enabled("NYTRIX_TRACE_CACHE"))
+      fprintf(stderr, "preparse native cache promoted: %s\n",
+              ctx->cache_path);
+  }
+  free(full);
+}
+#else
+static void ny_preparse_ctx_reset(void) {}
+static bool ny_preparse_try_before_stdlib(
+    const char *user_src, const char *parse_name, char **uses,
+    size_t use_count, const ny_options *opt, bool show_progress,
+    int *exit_code_out) {
+  (void)user_src;
+  (void)parse_name;
+  (void)uses;
+  (void)use_count;
+  (void)opt;
+  (void)show_progress;
+  (void)exit_code_out;
+  return false;
+}
+static void ny_preparse_promote_if_ready(void) {}
+#endif
 
 static void ny_pipeline_promote_jit_cache(const ny_options *opt,
                                           const char *path, codegen_t *cg) {
@@ -2570,6 +3144,7 @@ static bool ny_native_cache_targets_host(const ny_options *opt) {
 }
 
 int ny_pipeline_run(ny_options *opt) {
+  ny_preparse_ctx_reset();
   int exit_code = 0;
   bool debug_bundle_written = false;
   ny_tick_t pipeline_prof_t0 = ny_ticks_now();
@@ -2749,6 +3324,11 @@ int ny_pipeline_run(ny_options *opt) {
   bool auto_std_bc_cache_saved = false;
   bool reuse_semantic_artifact = false;
   bool write_compile_caches = ny_should_write_compile_caches(opt);
+#ifndef _WIN32
+  if (ny_preparse_try_before_stdlib(user_src, parse_name, uses, use_count,
+                                    opt, show_progress, &exit_code))
+    goto exit_success;
+#endif
   progress_node = ny_progress_task_begin("load stdlib", 1);
   if (!ny_pipeline_load_stdlib(opt, uses, use_count, std_cache_path,
                                sizeof(std_cache_path), &std_load)) {
@@ -2765,6 +3345,12 @@ int ny_pipeline_run(ny_options *opt) {
   use_std_bc_cache = std_load.use_bc_cache;
   auto_std_bc_cache_needs_links = std_load.auto_bc_cache_needs_links;
   has_local = std_load.has_local;
+#ifndef _WIN32
+  if (g_preparse_ctx.active) {
+    g_preparse_ctx.std_src = std_src;
+    g_preparse_ctx.prebuilt_path = prebuilt_path;
+  }
+#endif
   maybe_log_phase_time(opt->do_timing, "Core load:", t_std);
   size_t ulen = 0;
   size_t split_pos = 0;
@@ -2774,6 +3360,13 @@ int ny_pipeline_run(ny_options *opt) {
     exit_code = 1;
     goto exit_success;
   }
+#ifndef _WIN32
+  if (g_preparse_ctx.active) {
+    g_preparse_ctx.source = source;
+    g_preparse_ctx.std_ready = true;
+    ny_preparse_promote_if_ready();
+  }
+#endif
   /*
    * `--native-only` promises the Nytrix-owned NYIR/object execution path.
    * LLVM is a selectable backend for ordinary JIT/AOT compilation, but it
@@ -4957,6 +5550,7 @@ skip_compilation:
     }
   }
 exit_success:
+  ny_preparse_ctx_reset();
   if (exit_code != 0 && opt && opt->dump_on_error && !debug_bundle_written)
     dump_debug_bundle(opt, user_src, cg.module, "pipeline",
                       "compilation or execution returned a failure status");

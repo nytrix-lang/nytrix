@@ -63,6 +63,7 @@ bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
                      size_t err_len);
 void nyr_jit_image_free(nyr_jit_image_t *image);
 /* Load an unrelocated native image, resolving symbols in this process. */
+bool nyr_jit_cache_object_is_preparse(const char *path);
 bool nyr_jit_cache_load(const char *path, bool before_parse,
                         const nyr_runtime_services_t *runtime_services,
                         uint64_t expected_diag_meta_hash, char **out_diag,

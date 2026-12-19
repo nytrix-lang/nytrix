@@ -3334,6 +3334,7 @@ typedef struct rt_async_task {
 static rt_async_task *g_async_ready_head = NULL;
 static rt_async_task *g_async_ready_tail = NULL;
 static rt_async_task *g_async_all = NULL;
+int g_rt_async_active = 0;
 static rt_async_task **g_async_task_index = NULL;
 static size_t g_async_task_index_cap = 0;
 static size_t g_async_task_index_len = 0;
@@ -3394,6 +3395,7 @@ static void rt_async_all_add(rt_async_task *t) {
     return;
   t->all_next = g_async_all;
   g_async_all = t;
+  g_rt_async_active = 1;
   if (!g_async_task_index_complete ||
       g_async_task_index_len + 1 >= g_async_task_index_cap / 2) {
     size_t cap = g_async_task_index_cap ? g_async_task_index_cap : 64;
@@ -3490,6 +3492,7 @@ static void rt_async_task_free(rt_async_task *t) {
 void rt_async_cleanup(void) {
   rt_async_task *tasks = g_async_all;
   g_async_all = NULL;
+  g_rt_async_active = 0;
   g_async_ready_head = NULL;
   g_async_ready_tail = NULL;
   free(g_async_task_index);

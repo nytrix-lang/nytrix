@@ -87,7 +87,11 @@ bool nyr_call_args(const nyr_inst_t *in, int value_count, int *args,
  */
 typedef struct {
   unsigned char dst, a, b, c, stored;
+  /* Make the immutable opcode record a single zero-testable word. */
+  unsigned char reserved[3];
 } nyr_type_facts_t;
+_Static_assert(sizeof(nyr_type_facts_t) == sizeof(uint64_t),
+               "opcode facts must fit one word");
 #define TYPE_RESULT(op, t) [op] = {.dst = (t)}
 #define TYPE_BINARY(op, t) [op] = {.dst = (t), .a = (t), .b = (t)}
 #define TYPE_TERNARY(op, t) [op] = {.dst = (t), .a = (t), .b = (t), .c = (t)}
@@ -187,9 +191,16 @@ static bool nyr_type_has_typed_values(const nyr_func_t *nyir,
         nyir->param_types[i] == NYIR_PARAM_F32)
       return true;
   for (size_t i = 0; i < nyir->len; ++i) {
-    nyr_type_facts_t facts = nyr_type_facts(&nyir->data[i]);
-    if (facts.dst | facts.a | facts.b | facts.c | facts.stored)
+    const nyr_inst_t *in = &nyir->data[i];
+    if (nyr_scalar_type_bits(in->scalar_class) ||
+        (in->op == NYIR_CAPTURE_RET && in->imm >= 10 && in->imm <= 13))
       return true;
+    if ((unsigned)in->op < NYIR_OP_COUNT) {
+      uint64_t bits;
+      memcpy(&bits, &nyr_type_op_facts[in->op], sizeof(bits));
+      if (bits)
+        return true;
+    }
   }
   return false;
 }

@@ -261,22 +261,10 @@ static _Atomic(uintptr_t) rt_managed_ptr_table[RT_MANAGED_PTR_TABLE_SIZE];
  * in the 32 MiB table. (The previous 8-entry cache held only hits and was
  * cleared on every free.)
  */
-#define RT_MANAGED_PTR_CACHE_BITS 11u
-#define RT_MANAGED_PTR_CACHE_SIZE (1u << RT_MANAGED_PTR_CACHE_BITS)
-typedef struct rt_managed_ptr_cache_entry {
-  uintptr_t value;
-  uint32_t gen;
-  uint32_t has;
-} rt_managed_ptr_cache_entry_t;
-static _Thread_local rt_managed_ptr_cache_entry_t
+_Thread_local rt_managed_ptr_cache_entry_t
     rt_managed_ptr_cache[RT_MANAGED_PTR_CACHE_SIZE];
-static _Atomic(uint32_t) rt_managed_ptr_cache_gen[RT_MANAGED_PTR_CACHE_SIZE];
+_Atomic(uint32_t) rt_managed_ptr_cache_gen[RT_MANAGED_PTR_CACHE_SIZE];
 static _Atomic int g_rt_managed_ptr_cache_used = 0;
-
-static inline size_t rt_managed_ptr_cache_slot(uintptr_t value) {
-  return (size_t)(((uint64_t)value * UINT64_C(0x9E3779B97F4A7C15)) >>
-                  (64u - RT_MANAGED_PTR_CACHE_BITS));
-}
 
 /*
  * Registry table writers hold rt_managed_ptr_lock, but chunk allocations,
@@ -348,8 +336,8 @@ static inline void rt_managed_ptr_writer_unlock(void) {
  * are answered here instead of by a miss in the 32 MiB table, which is a
  * cache miss each time.
  */
-static _Atomic(uintptr_t) rt_managed_ptr_lo = UINTPTR_MAX;
-static _Atomic(uintptr_t) rt_managed_ptr_hi = 0;
+_Atomic(uintptr_t) rt_managed_ptr_lo = UINTPTR_MAX;
+_Atomic(uintptr_t) rt_managed_ptr_hi = 0;
 static void rt_managed_ptr_register(uintptr_t value) {
   if (!value || value == RT_MANAGED_PTR_TOMBSTONE)
     return;
@@ -4116,9 +4104,13 @@ __thread int g_rt_fc_tracking = 0;
 #include <sched.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <dirent.h>
 #include <sys/ioctl.h>
 #include <time.h>
 #include <ucontext.h>
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+#endif
 
 typedef struct fc_obj {
   uintptr_t ptr;
@@ -4162,6 +4154,8 @@ enum {
   FC_BUF_WRITTEN,     /* pages written since the collector started */
   FC_BUF_WRITTEN_NEW, /* pages the current pass found written */
   FC_BUF_WRITTEN_TMP, /* merge scratch */
+  FC_BUF_SYNC_PAGES,  /* synchronous fault tracker dirty pages */
+  FC_BUF_SYNC_SORT,   /* synchronous fault tracker sort scratch */
   FC_BUF_COUNT
 };
 
@@ -4481,18 +4475,33 @@ static void fc_start_world(void) {
 /*
  * LSD radix sort by start address into `scratch` and back: four 11-bit
  * digits cover the 44 significant bits of a 16-byte-aligned user address.
- * No allocation and no recursion while the world is stopped.
+ * Allocations from the same pool are often ordered or occupy a few digits;
+ * an invariant digit cannot change the stable order. No allocation and no
+ * recursion while the world is stopped.
  */
 static void fc_sort_ranges(fc_range_t *v, fc_range_t *scratch, size_t n) {
   if (n < 2)
     return;
+  uintptr_t first = v[0].start, previous = first;
+  uint64_t varying = 0;
+  bool ordered = true;
+  for (size_t i = 1; i < n; ++i) {
+    uintptr_t start = v[i].start;
+    varying |= (uint64_t)(start ^ first);
+    ordered &= previous <= start;
+    previous = start;
+  }
+  if (ordered)
+    return;
   fc_range_t *src = v, *dst = scratch;
   for (unsigned pass = 0; pass < 4; ++pass) {
     unsigned shift = 4u + pass * 11u;
+    if (((varying >> shift) & 2047u) == 0)
+      continue;
     size_t count[2048];
     memset(count, 0, sizeof(count));
     for (size_t i = 0; i < n; ++i)
-      ++count[(src[i].start >> shift) & 2047u];
+      ++count[((uint64_t)src[i].start >> shift) & 2047u];
     size_t sum = 0;
     for (size_t d = 0; d < 2048; ++d) {
       size_t next = sum + count[d];
@@ -4500,24 +4509,26 @@ static void fc_sort_ranges(fc_range_t *v, fc_range_t *scratch, size_t n) {
       sum = next;
     }
     for (size_t i = 0; i < n; ++i)
-      dst[count[(src[i].start >> shift) & 2047u]++] = src[i];
+      dst[count[((uint64_t)src[i].start >> shift) & 2047u]++] = src[i];
     fc_range_t *t = src;
     src = dst;
     dst = t;
   }
   /*
-   * Four passes: the result is back in `v`. Finish the bits a digit sort
-   * does not see (the low four, and anything above bit 47).
+   * Finish the bits a digit sort does not see (the low four, and anything
+   * above bit 47). The result may be in scratch after an odd number of passes.
    */
   for (size_t i = 1; i < n; ++i) {
-    fc_range_t key = v[i];
+    fc_range_t key = src[i];
     size_t j = i;
-    while (j > 0 && v[j - 1].start > key.start) {
-      v[j] = v[j - 1];
+    while (j > 0 && src[j - 1].start > key.start) {
+      src[j] = src[j - 1];
       --j;
     }
-    v[j] = key;
+    src[j] = key;
   }
+  if (src != v)
+    memcpy(v, src, n * sizeof(*v));
 }
 
 typedef struct fc_ctx {
@@ -4636,7 +4647,8 @@ static inline void fc_scan_word(fc_ctx_t *c, uintptr_t w) {
  * take are tested without branching and only a word that lands in a
  * candidate span leaves the loop body.
  */
-static void fc_scan_words(fc_ctx_t *c, const uintptr_t *words, size_t n) {
+static void fc_scan_words_scalar(fc_ctx_t *c, const uintptr_t *words,
+                                 size_t n) {
   const uintptr_t lo_a = c->lo_a, span_a = c->span_a;
   const uintptr_t lo_b = c->lo_b, span_b = c->span_b;
   for (size_t i = 0; i < n; ++i) {
@@ -4652,6 +4664,122 @@ static void fc_scan_words(fc_ctx_t *c, const uintptr_t *words, size_t n) {
     if (__builtin_expect(hit, 0))
       fc_scan_word(c, w);
   }
+}
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+/*
+ * Apply the scalar span test to four words at once. XOR the sign bit before
+ * the signed comparison to implement an unsigned subtraction/range test.
+ * The vector filter admits exactly the same possible references as the
+ * scalar filter; only fc_scan_word decides which encoding actually applies.
+ */
+static __attribute__((target("avx2"))) inline __m256i
+fc_scan_span4(__m256i w, __m256i tagged, __m256i native, __m256i lo,
+              __m256i limit, __m256i bias) {
+  __m256i raw_hit = _mm256_cmpgt_epi64(
+      limit, _mm256_xor_si256(_mm256_sub_epi64(w, lo), bias));
+  __m256i tagged_hit = _mm256_cmpgt_epi64(
+      limit, _mm256_xor_si256(_mm256_sub_epi64(tagged, lo), bias));
+  __m256i native_hit = _mm256_cmpgt_epi64(
+      limit, _mm256_xor_si256(_mm256_sub_epi64(native, lo), bias));
+  return _mm256_or_si256(raw_hit, _mm256_or_si256(tagged_hit, native_hit));
+}
+
+static __attribute__((target("avx2"))) void
+fc_scan_words_avx2(fc_ctx_t *c, const uintptr_t *words, size_t n) {
+  const __m256i bias = _mm256_set1_epi64x(INT64_MIN);
+  const __m256i lo_a = _mm256_set1_epi64x((int64_t)c->lo_a);
+  const __m256i lo_b = _mm256_set1_epi64x((int64_t)c->lo_b);
+  const __m256i limit_a = _mm256_xor_si256(
+      _mm256_set1_epi64x((int64_t)c->span_a), bias);
+  const __m256i limit_b = _mm256_xor_si256(
+      _mm256_set1_epi64x((int64_t)c->span_b), bias);
+  /*
+   * Root memory can disappear while a foreign thread unmaps it. Align the
+   * loads so no vector crosses a page boundary: a fault must not discard
+   * live words on the preceding page when the fault guard resumes scanning.
+   */
+  while (n && ((uintptr_t)words & 31u)) {
+    fc_scan_word(c, *words++);
+    --n;
+  }
+  while (n >= 8) {
+    __m256i w0 = _mm256_load_si256((const __m256i *)words);
+    __m256i w1 = _mm256_load_si256((const __m256i *)(words + 4));
+    __m256i t0 = _mm256_srli_epi64(w0, 1);
+    __m256i t1 = _mm256_srli_epi64(w1, 1);
+    __m256i d0 = _mm256_srli_epi64(w0, NY_NATIVE_SHIFT);
+    __m256i d1 = _mm256_srli_epi64(w1, NY_NATIVE_SHIFT);
+    __m256i h0 = fc_scan_span4(w0, t0, d0, lo_a, limit_a, bias);
+    __m256i h1 = fc_scan_span4(w1, t1, d1, lo_a, limit_a, bias);
+    if (c->span_b) {
+      h0 = _mm256_or_si256(
+          h0, fc_scan_span4(w0, t0, d0, lo_b, limit_b, bias));
+      h1 = _mm256_or_si256(
+          h1, fc_scan_span4(w1, t1, d1, lo_b, limit_b, bias));
+    }
+    unsigned m0 = (unsigned)_mm256_movemask_pd(_mm256_castsi256_pd(h0));
+    unsigned m1 = (unsigned)_mm256_movemask_pd(_mm256_castsi256_pd(h1));
+    if (__builtin_expect((m0 | m1) != 0, 0)) {
+      if (m0) {
+        uintptr_t lanes[4];
+        _mm256_storeu_si256((__m256i *)lanes, w0);
+        do {
+          fc_scan_word(c, lanes[__builtin_ctz(m0)]);
+          m0 &= m0 - 1u;
+        } while (m0);
+      }
+      if (m1) {
+        uintptr_t lanes[4];
+        _mm256_storeu_si256((__m256i *)lanes, w1);
+        do {
+          fc_scan_word(c, lanes[__builtin_ctz(m1)]);
+          m1 &= m1 - 1u;
+        } while (m1);
+      }
+    }
+    words += 8;
+    n -= 8;
+  }
+  while (n >= 4) {
+    __m256i w = _mm256_load_si256((const __m256i *)words);
+    __m256i tagged = _mm256_srli_epi64(w, 1);
+    __m256i native = _mm256_srli_epi64(w, NY_NATIVE_SHIFT);
+    __m256i hits = fc_scan_span4(w, tagged, native, lo_a, limit_a, bias);
+    if (c->span_b)
+      hits = _mm256_or_si256(
+          hits, fc_scan_span4(w, tagged, native, lo_b, limit_b, bias));
+    unsigned mask = (unsigned)_mm256_movemask_pd(_mm256_castsi256_pd(hits));
+    if (__builtin_expect(mask != 0, 0)) {
+      uintptr_t lanes[4];
+      _mm256_storeu_si256((__m256i *)lanes, w);
+      do {
+        fc_scan_word(c, lanes[__builtin_ctz(mask)]);
+        mask &= mask - 1u;
+      } while (mask);
+    }
+    words += 4;
+    n -= 4;
+  }
+  while (n) {
+    fc_scan_word(c, *words++);
+    --n;
+  }
+}
+#endif
+
+static void fc_scan_words(fc_ctx_t *c, const uintptr_t *words, size_t n) {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+  if (n >= 16
+#if !defined(__AVX2__)
+      && __builtin_cpu_supports("avx2")
+#endif
+  ) {
+    fc_scan_words_avx2(c, words, n);
+    return;
+  }
+#endif
+  fc_scan_words_scalar(c, words, n);
 }
 
 /*
@@ -4772,25 +4900,58 @@ static __attribute__((noinline)) void fc_scan_root_run(fc_ctx_t *c, uintptr_t s,
     uintptr_t piece_end = (cur & ~(uintptr_t)4095u) + 16u * 4096u;
     if (piece_end > e)
       piece_end = e;
-    /*
-     * Drop the parts that are runtime tables or collector storage.
-     */
-    bool skip = false;
-    for (size_t i = 0; i < fc_exclude_n; ++i) {
-      if (fc_excludes[i][0] <= cur && cur < fc_excludes[i][1]) {
-        cursor = fc_excludes[i][1];
-        skip = true;
-        break;
-      }
-      if (fc_excludes[i][0] > cur && fc_excludes[i][0] < piece_end)
-        piece_end = fc_excludes[i][0];
-    }
-    if (skip)
-      continue;
+    /* fc_scan_root_span has already split the run at every exclusion. */
     fc_scan_root_piece(c, cur, (const unsigned char *)cur, cur, piece_end);
     cursor = piece_end;
   }
   fc_fault_jmp = NULL;
+}
+
+/*
+ * First exclusion whose end is above `addr`. The table is sorted and merged
+ * once per collection, so spans walk only the exclusions they overlap
+ * instead of testing every runtime table for every span.
+ */
+static size_t fc_exclude_lower(uintptr_t addr) {
+  size_t lo = 0, hi = fc_exclude_n;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (fc_excludes[mid][1] <= addr)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  return lo;
+}
+
+static void fc_excludes_sort(void) {
+  for (size_t i = 1; i < fc_exclude_n; ++i) {
+    uintptr_t s = fc_excludes[i][0], e = fc_excludes[i][1];
+    size_t j = i;
+    while (j > 0 && (fc_excludes[j - 1][0] > s ||
+                     (fc_excludes[j - 1][0] == s &&
+                      fc_excludes[j - 1][1] > e))) {
+      fc_excludes[j][0] = fc_excludes[j - 1][0];
+      fc_excludes[j][1] = fc_excludes[j - 1][1];
+      --j;
+    }
+    fc_excludes[j][0] = s;
+    fc_excludes[j][1] = e;
+  }
+  size_t w = 0;
+  for (size_t i = 0; i < fc_exclude_n; ++i) {
+    if (w > 0 && fc_excludes[i][0] <= fc_excludes[w - 1][1]) {
+      if (fc_excludes[i][1] > fc_excludes[w - 1][1])
+        fc_excludes[w - 1][1] = fc_excludes[i][1];
+      continue;
+    }
+    if (w != i) {
+      fc_excludes[w][0] = fc_excludes[i][0];
+      fc_excludes[w][1] = fc_excludes[i][1];
+    }
+    ++w;
+  }
+  fc_exclude_n = w;
 }
 
 /*
@@ -4800,22 +4961,20 @@ static __attribute__((noinline)) void fc_scan_root_run(fc_ctx_t *c, uintptr_t s,
  */
 static void fc_scan_root_span(fc_ctx_t *c, uintptr_t rs, uintptr_t re) {
   fc_trace_pages += (re - rs) >> 12;
+  size_t x = fc_exclude_lower(rs);
   while (rs < re) {
-    uintptr_t next_excl = re;
-    bool inside = false;
-    for (size_t x = 0; x < fc_exclude_n; ++x) {
-      if (fc_excludes[x][0] <= rs && rs < fc_excludes[x][1]) {
+    if (x < fc_exclude_n && fc_excludes[x][0] <= rs) {
+      if (rs < fc_excludes[x][1])
         rs = fc_excludes[x][1];
-        inside = true;
-        break;
-      }
-      if (fc_excludes[x][0] > rs && fc_excludes[x][0] < next_excl)
-        next_excl = fc_excludes[x][0];
-    }
-    if (inside)
+      ++x;
       continue;
-    fc_scan_root_run(c, rs, next_excl);
-    rs = next_excl;
+    }
+    uintptr_t stop = re;
+    if (x < fc_exclude_n && fc_excludes[x][0] < stop)
+      stop = fc_excludes[x][0];
+    if (stop > rs)
+      fc_scan_root_run(c, rs, stop);
+    rs = stop;
   }
 }
 
@@ -5126,7 +5285,907 @@ static long fc_tracked_pass(fc_ctx_t *c, bool scan) {
       PAGE_IS_PRESENT | PAGE_IS_SWAPPED, PAGE_IS_FILE, scan, true);
 }
 
+
+/*
+ * Synchronous write-protect fault tracker.
+ *
+ * The asynchronous PAGEMAP_SCAN interface above finds dirty pages by walking
+ * the whole page-table range of the process on every minor collection.  In a
+ * large process (compiler, assets, GPU buffers) that kernel walk is the
+ * collection pause.  Here every registered page starts write-protected; a
+ * write takes a userfaultfd WP fault, the handler thread records the page in
+ * a lock-free ring and unprotects just that page.  A minor collection reads
+ * and re-protects only the pages recorded since the previous collection: no
+ * process-wide page-table walk and no separate clear pass.
+ *
+ * The handler thread shares no lock with the collector: the only memory it
+ * touches is its own stack/TLS (excluded from protection) and the ring, which
+ * is never registered.  That keeps a fault while the collector runs from
+ * deadlocking on a mutex held by the faulting thread.
+ *
+ * Thread TLS/TCB blocks are never write-protected: the kernel writes rseq in
+ * TLS while returning from a page fault, and a write-protected TLS page would
+ * abort that thread instead of waking the userfault handler.  A thread's TLS
+ * block occupies the top of its stack mapping (or, for the main thread, a
+ * pair of adjacent mappings reached by the negative rseq offset from TP).
+ * Those ranges are small and are scanned on every collection instead.
+ */
+#define FC_SYNC_RING_PAGES (1u << 18) /* 262144 dirty pages per cycle */
+#define FC_SYNC_RING_MASK (FC_SYNC_RING_PAGES - 1u)
+#define FC_SYNC_MAX_RANGES 4096u
+
+extern const ptrdiff_t __rseq_offset;
+
+typedef struct fc_sync_shared {
+  _Atomic size_t tail;
+  _Atomic size_t head;
+  _Atomic int bad;
+  _Atomic int ready;
+  int fd;
+  uintptr_t skip[8];
+  size_t skip_n;
+  uintptr_t pages[FC_SYNC_RING_PAGES];
+} fc_sync_shared_t;
+
+static bool fc_sync_mode;
+static fc_sync_shared_t *fc_sync_ring;
+static size_t fc_sync_ring_bytes;
+static uintptr_t fc_sync_reg[FC_SYNC_MAX_RANGES][2];
+static size_t fc_sync_reg_n;
+static uintptr_t fc_sync_next[FC_SYNC_MAX_RANGES][2];
+static uintptr_t fc_sync_gaps[FC_SYNC_MAX_RANGES][2];
+static uintptr_t fc_sync_segments[FC_SYNC_MAX_RANGES][2];
+static size_t fc_sync_segments_n;
+static uintptr_t fc_sync_always[FC_SYNC_MAX_RANGES][2];
+static size_t fc_sync_always_n;
+static uintptr_t fc_sync_excl[FC_SYNC_MAX_RANGES][2];
+static size_t fc_sync_excl_n;
+static uintptr_t fc_sync_raw[FC_SYNC_MAX_RANGES][2];
+static size_t fc_sync_raw_n;
+static uintptr_t fc_sync_raw_prev[FC_SYNC_MAX_RANGES][2];
+static size_t fc_sync_raw_prev_n;
+static bool fc_sync_raw_valid;
+static unsigned char fc_sync_raw_stack[FC_SYNC_MAX_RANGES];
+static uintptr_t fc_sync_stack_lo, fc_sync_stack_hi;
+static uintptr_t fc_sync_tcb_main;
+static size_t fc_sync_tls_span;
+static uint64_t fc_sync_task_hash_prev;
+static bool fc_sync_task_valid;
+static uintptr_t fc_sync_stack_maps[1024][2];
+static size_t fc_sync_stack_maps_n;
+
+static bool fc_sync_is_collector_buf(uintptr_t s, uintptr_t e) {
+  for (int i = 0; i < FC_BUF_COUNT; ++i) {
+    uintptr_t b = (uintptr_t)fc_bufs[i].data;
+    if (b && s < b + fc_bufs[i].bytes && e > b)
+      return true;
+  }
+  if (fc_sync_ring) {
+    uintptr_t b = (uintptr_t)fc_sync_ring;
+    if (s < b + fc_sync_ring_bytes && e > b)
+      return true;
+  }
+  return false;
+}
+
+static bool fc_sync_range_skipped(uintptr_t s, uintptr_t e) {
+  if (fc_sync_is_collector_buf(s, e))
+    return true;
+  if (fc_sync_ring) {
+    for (size_t i = 0; i < fc_sync_ring->skip_n; ++i)
+      if (s <= fc_sync_ring->skip[i] && fc_sync_ring->skip[i] < e)
+        return true;
+  }
+  return false;
+}
+
+static void *fc_sync_handler_thread(void *arg) {
+  fc_sync_shared_t *sh = (fc_sync_shared_t *)arg;
+  uintptr_t skip[8];
+  size_t nskip = 0;
+  volatile char anchor = 0;
+  skip[nskip++] = (uintptr_t)&anchor;
+  skip[nskip++] = (uintptr_t)__errno_location();
+  skip[nskip++] = (uintptr_t)pthread_self();
+  pthread_attr_t attr;
+  if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+    void *sa = NULL;
+    size_t ss = 0;
+    if (pthread_attr_getstack(&attr, &sa, &ss) == 0 && ss > 0) {
+      skip[nskip++] = (uintptr_t)sa;
+      skip[nskip++] = (uintptr_t)sa + ss - 1u;
+    }
+    pthread_attr_destroy(&attr);
+  }
+  for (size_t i = 0; i < nskip; ++i)
+    sh->skip[i] = skip[i];
+  sh->skip_n = nskip;
+  atomic_store_explicit(&sh->ready, 1, memory_order_release);
+  struct uffd_msg msg;
+  for (;;) {
+    ssize_t n = read(sh->fd, &msg, sizeof(msg));
+    if (n != (ssize_t)sizeof(msg)) {
+      if (n < 0)
+        continue;
+      continue;
+    }
+    if (msg.event != UFFD_EVENT_PAGEFAULT ||
+        !(msg.arg.pagefault.flags & UFFD_PAGEFAULT_FLAG_WP))
+      continue;
+    uintptr_t page = msg.arg.pagefault.address & ~(uintptr_t)4095u;
+    size_t t = atomic_load_explicit(&sh->tail, memory_order_relaxed);
+    size_t h = atomic_load_explicit(&sh->head, memory_order_acquire);
+    if (t - h < FC_SYNC_RING_PAGES) {
+      sh->pages[t & FC_SYNC_RING_MASK] = page;
+      atomic_store_explicit(&sh->tail, t + 1, memory_order_release);
+    } else {
+      atomic_store_explicit(&sh->bad, 1, memory_order_release);
+    }
+    struct uffdio_writeprotect wp;
+    memset(&wp, 0, sizeof(wp));
+    wp.range.start = page;
+    wp.range.len = 4096u;
+    wp.mode = 0;
+    (void)ioctl(sh->fd, UFFDIO_WRITEPROTECT, &wp);
+  }
+  return NULL;
+}
+
+static void fc_sync_protect_range(uintptr_t s, uintptr_t e) {
+  struct uffdio_writeprotect wp;
+  memset(&wp, 0, sizeof(wp));
+  wp.range.start = s;
+  wp.range.len = e - s;
+  wp.mode = UFFDIO_WRITEPROTECT_MODE_WP;
+  (void)ioctl(fc_uffd, UFFDIO_WRITEPROTECT, &wp);
+}
+
+static void fc_sync_unprotect_range(uintptr_t s, uintptr_t e) {
+  struct uffdio_writeprotect wp;
+  memset(&wp, 0, sizeof(wp));
+  wp.range.start = s;
+  wp.range.len = e - s;
+  wp.mode = 0;
+  (void)ioctl(fc_uffd, UFFDIO_WRITEPROTECT, &wp);
+}
+
+/* Scans the present pages of a range discovered after tracking started. */
+static void fc_sync_scan_present(fc_ctx_t *c, uintptr_t s, uintptr_t e) {
+  if (!c)
+    return;
+  int pm = fc_pagemap_fd;
+  if (pm < 0) {
+    fc_scan_root_span(c, s, e);
+    return;
+  }
+  uint64_t buf[512];
+  for (uintptr_t at = s; at < e;) {
+    size_t pages = (e - at) >> 12;
+    if (pages > sizeof(buf) / sizeof(buf[0]))
+      pages = sizeof(buf) / sizeof(buf[0]);
+    ssize_t got = pread(pm, buf, pages * sizeof(uint64_t),
+                        (off_t)((at >> 12) * sizeof(uint64_t)));
+    if (got <= 0)
+      break;
+    size_t have = (size_t)got / sizeof(uint64_t);
+    size_t i = 0;
+    while (i < have) {
+      if (!(buf[i] & (FC_PM_PRESENT | FC_PM_SWAPPED))) {
+        ++i;
+        continue;
+      }
+      size_t j = i + 1;
+      while (j < have && (buf[j] & (FC_PM_PRESENT | FC_PM_SWAPPED)))
+        ++j;
+      fc_scan_root_span(c, at + ((uintptr_t)i << 12),
+                        at + ((uintptr_t)j << 12));
+      i = j;
+    }
+    at += (uintptr_t)have << 12;
+  }
+}
+
+static void fc_sync_written_add(uintptr_t s, uintptr_t e) {
+  if (!fc_written_ok || e <= s)
+    return;
+  fc_written_new_n = 0;
+  fc_written_note(s, e);
+  fc_written_merge();
+}
+
+static void fc_sync_sort_uptr(uintptr_t *v, uintptr_t *scratch, size_t n) {
+  if (n < 2)
+    return;
+  uintptr_t *src = v, *dst = scratch;
+  for (unsigned pass = 0; pass < 4; ++pass) {
+    unsigned shift = 12u + pass * 11u;
+    size_t count[2048];
+    memset(count, 0, sizeof(count));
+    for (size_t i = 0; i < n; ++i)
+      ++count[(src[i] >> shift) & 2047u];
+    size_t sum = 0;
+    for (size_t d = 0; d < 2048; ++d) {
+      size_t next = sum + count[d];
+      count[d] = sum;
+      sum = next;
+    }
+    for (size_t i = 0; i < n; ++i)
+      dst[count[(src[i] >> shift) & 2047u]++] = src[i];
+    uintptr_t *t = src;
+    src = dst;
+    dst = t;
+  }
+  for (size_t i = 1; i < n; ++i) {
+    uintptr_t key = v[i];
+    size_t j = i;
+    while (j > 0 && v[j - 1] > key) {
+      v[j] = v[j - 1];
+      --j;
+    }
+    v[j] = key;
+  }
+}
+
+static void fc_sync_interval_add(uintptr_t (*arr)[2], size_t *n, uintptr_t s,
+                                 uintptr_t e) {
+  if (e <= s || *n >= FC_SYNC_MAX_RANGES)
+    return;
+  arr[*n][0] = s;
+  arr[*n][1] = e;
+  ++*n;
+}
+
+static void fc_sync_interval_merge(uintptr_t (*arr)[2], size_t *n) {
+  for (size_t i = 1; i < *n; ++i) {
+    uintptr_t s = arr[i][0], e = arr[i][1];
+    size_t j = i;
+    while (j > 0 && arr[j - 1][0] > s) {
+      arr[j][0] = arr[j - 1][0];
+      arr[j][1] = arr[j - 1][1];
+      --j;
+    }
+    arr[j][0] = s;
+    arr[j][1] = e;
+  }
+  size_t w = 0;
+  for (size_t i = 0; i < *n; ++i) {
+    if (w > 0 && arr[i][0] <= arr[w - 1][1]) {
+      if (arr[i][1] > arr[w - 1][1])
+        arr[w - 1][1] = arr[i][1];
+    } else {
+      arr[w][0] = arr[i][0];
+      arr[w][1] = arr[i][1];
+      ++w;
+    }
+  }
+  *n = w;
+}
+
+static uintptr_t fc_sync_map_end(uintptr_t addr) {
+  for (size_t i = 0; i < fc_sync_raw_n; ++i)
+    if (fc_sync_raw[i][0] <= addr && addr < fc_sync_raw[i][1])
+      return fc_sync_raw[i][1];
+  return 0;
+}
+
+static uint64_t fc_sync_task_hash(void) {
+  DIR *d = opendir("/proc/self/task");
+  if (!d)
+    return 0;
+  uint64_t h = 1469598103934665603ull;
+  size_t n = 0;
+  struct dirent *de;
+  while ((de = readdir(d)) != NULL) {
+    if (de->d_name[0] < '0' || de->d_name[0] > '9')
+      continue;
+    uint64_t tid = strtoull(de->d_name, NULL, 10);
+    h ^= tid;
+    h *= 1099511628211ull;
+    ++n;
+  }
+  closedir(d);
+  h ^= (uint64_t)n * 11400714819323198485ull;
+  return h ? h : 1;
+}
+
+static size_t fc_sync_task_sps(uintptr_t *out, size_t cap) {
+  DIR *d = opendir("/proc/self/task");
+  if (!d)
+    return 0;
+  size_t n = 0;
+  struct dirent *de;
+  while (n < cap && (de = readdir(d)) != NULL) {
+    if (de->d_name[0] < '0' || de->d_name[0] > '9')
+      continue;
+    char path[80];
+    /* The kernel's start_stack field is available even while a thread is
+     * running, unlike the syscall file, which only reports a user SP when
+     * the task is blocked in a system call. */
+    snprintf(path, sizeof(path), "/proc/self/task/%s/stat", de->d_name);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+      char buf[1024];
+      ssize_t got = read(fd, buf, sizeof(buf) - 1);
+      close(fd);
+      if (got > 0) {
+        buf[got] = 0;
+        char *rp = strrchr(buf, ')');
+        if (rp) {
+          char *q = rp + 1;
+          int field = 2; /* buf starts before field 1 (pid) */
+          while (*q) {
+            while (*q == ' ' || *q == '\n' || *q == '\t')
+              ++q;
+            if (!*q)
+              break;
+            ++field;
+            char *tok = q;
+            while (*q && *q != ' ' && *q != '\n' && *q != '\t')
+              ++q;
+            if (*q)
+              *q++ = 0;
+            if (field == 28) {
+              uintptr_t v = (uintptr_t)strtoull(tok, NULL, 10);
+              if (v)
+                out[n++] = v;
+              break;
+            }
+          }
+        }
+      }
+    }
+    snprintf(path, sizeof(path), "/proc/self/task/%s/syscall", de->d_name);
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+      char buf[256];
+      ssize_t got = read(fd, buf, sizeof(buf) - 1);
+      close(fd);
+      if (got > 0) {
+        buf[got] = 0;
+        char *toks[12];
+        int nt = 0;
+        char *q = buf;
+        while (*q && nt < 12) {
+          while (*q == ' ' || *q == '\n' || *q == '\t')
+            ++q;
+          if (!*q)
+            break;
+          toks[nt++] = q;
+          while (*q && *q != ' ' && *q != '\n' && *q != '\t')
+            ++q;
+          if (*q)
+            *q++ = 0;
+        }
+        if (nt >= 2) {
+          char *sp = toks[nt - 2];
+          if (sp[0] == '0' && (sp[1] == 'x' || sp[1] == 'X')) {
+            uintptr_t v = (uintptr_t)strtoull(sp + 2, NULL, 16);
+            if (v && n < cap)
+              out[n++] = v;
+          }
+        }
+      }
+    }
+  }
+  closedir(d);
+  return n;
+}
+
+static void fc_sync_add_excl_aligned(uintptr_t s, uintptr_t e) {
+  if (e <= s || (s & 4095u) || (e & 4095u))
+    return;
+  fc_sync_interval_add(fc_sync_excl, &fc_sync_excl_n, s, e);
+}
+
+static void fc_sync_add_tls(uintptr_t tcb) {
+  if (!tcb)
+    return;
+  uintptr_t rseq = (uintptr_t)((char *)(uintptr_t)tcb + __rseq_offset);
+  uintptr_t lo = rseq & ~(uintptr_t)4095u;
+  uintptr_t hi = fc_sync_map_end(tcb);
+  if (hi <= lo)
+    return;
+  size_t span = (size_t)(hi - lo);
+  if (span > fc_sync_tls_span)
+    fc_sync_tls_span = span;
+  fc_sync_interval_add(fc_sync_excl, &fc_sync_excl_n, lo, hi);
+  fc_sync_interval_add(fc_sync_always, &fc_sync_always_n, lo, hi);
+}
+
+
+/* Registers and protects mappings created since the last call.  Returns the
+ * number of newly discovered ranges; when `c` is non-NULL their present pages
+ * are scanned now, because their writes happened before they were tracked. */
+static size_t fc_sync_refresh(fc_ctx_t *c, bool dirty_only) {
+  size_t len = fc_read_maps();
+  if (!len)
+    return 0;
+  fc_sync_raw_n = 0;
+  fc_sync_stack_lo = fc_sync_stack_hi = 0;
+  const char *maps = (const char *)fc_bufs[FC_BUF_MAPS].data;
+  const char *p = maps;
+  while (*p && fc_sync_raw_n < FC_SYNC_MAX_RANGES) {
+    const char *eol = strchr(p, '\n');
+    if (!eol)
+      eol = maps + len;
+    uintptr_t start = fc_parse_hex(&p);
+    if (*p != '-') {
+      p = *eol ? eol + 1 : eol;
+      continue;
+    }
+    ++p;
+    uintptr_t end = fc_parse_hex(&p);
+    const char *perms = *p == ' ' ? p + 1 : p;
+    bool anon = false;
+    bool main_stack = false;
+    if (perms[0] == 'r' && perms[1] == 'w' && perms[3] == 'p' && end > start) {
+      const char *q = perms + 4;
+      for (int field = 0; field < 3 && q < eol; ++field) {
+        while (q < eol && *q == ' ')
+          ++q;
+        while (q < eol && *q != ' ')
+          ++q;
+      }
+      while (q < eol && *q == ' ')
+        ++q;
+      anon = (q == eol || *q == '[');
+      main_stack = (eol - q >= 7 && memcmp(q, "[stack]", 7) == 0);
+      if (main_stack) {
+        fc_sync_stack_lo = start;
+        fc_sync_stack_hi = end;
+      }
+    }
+    p = *eol ? eol + 1 : eol;
+    if (!anon || start >= end)
+      continue;
+    if (fc_sync_range_skipped(start, end))
+      continue;
+    size_t idx = fc_sync_raw_n++;
+    fc_sync_raw[idx][0] = start;
+    fc_sync_raw[idx][1] = end;
+    fc_sync_raw_stack[idx] = main_stack ? 1 : 0;
+  }
+  if (fc_sync_raw_n == 0)
+    return 0;
+  if (fc_sync_raw_valid && fc_sync_raw_prev_n == fc_sync_raw_n &&
+      memcmp(fc_sync_raw, fc_sync_raw_prev,
+             fc_sync_raw_n * sizeof(fc_sync_raw[0])) == 0) {
+    return 0;
+  }
+  memcpy(fc_sync_raw_prev, fc_sync_raw,
+         fc_sync_raw_n * sizeof(fc_sync_raw[0]));
+  fc_sync_raw_prev_n = fc_sync_raw_n;
+  fc_sync_raw_valid = true;
+  fc_sync_always_n = 0;
+  fc_sync_excl_n = 0;
+  fc_sync_segments_n = 0;
+  uint64_t task_hash = fc_sync_task_hash();
+  bool rescan_threads = !fc_sync_task_valid || task_hash != fc_sync_task_hash_prev;
+  uintptr_t sps[512];
+  size_t sp_n = 0;
+  if (rescan_threads) {
+    sp_n = fc_sync_task_sps(sps, 512);
+    fc_sync_stack_maps_n = 0;
+    fc_sync_task_hash_prev = task_hash;
+    fc_sync_task_valid = true;
+  }
+  for (size_t i = 0; i < fc_sync_raw_n; ++i) {
+    uintptr_t s = fc_sync_raw[i][0], e = fc_sync_raw[i][1];
+    if (fc_sync_raw_stack[i]) { /* main [stack] has no TLS block inside it */
+      fc_sync_raw_stack[i] = 1;
+      continue;
+    }
+    bool is_stack = false;
+    size_t sz = (size_t)(e - s);
+    if (rescan_threads) {
+      for (size_t k = 0; k < sp_n && !is_stack; ++k)
+        if (s <= sps[k] && sps[k] < e)
+          is_stack = true;
+    } else {
+      for (size_t k = 0; k < fc_sync_stack_maps_n && !is_stack; ++k)
+        if (s <= fc_sync_stack_maps[k][0] &&
+            fc_sync_stack_maps[k][1] <= e)
+          is_stack = true;
+    }
+    if (!is_stack) {
+      for (size_t k = 0; k < fc_thread_n; ++k) {
+        uintptr_t tcb = (uintptr_t)fc_threads[k];
+        if (s <= tcb && tcb < e && sz > ((size_t)1 << 20)) {
+          is_stack = true;
+          break;
+        }
+      }
+    }
+    fc_sync_raw_stack[i] = is_stack ? 2 : 0;
+    if (is_stack && rescan_threads && fc_sync_stack_maps_n < 1024) {
+      fc_sync_stack_maps[fc_sync_stack_maps_n][0] = s;
+      fc_sync_stack_maps[fc_sync_stack_maps_n][1] = e;
+      ++fc_sync_stack_maps_n;
+    }
+  }
+  fc_sync_tls_span = 0;
+  fc_sync_add_tls(fc_sync_tcb_main);
+  for (size_t k = 0; k < fc_thread_n; ++k)
+    fc_sync_add_tls((uintptr_t)fc_threads[k]);
+  if (fc_sync_tls_span < 65536u)
+    fc_sync_tls_span = 65536u;
+  if (__rseq_offset < 0) {
+    size_t need = (size_t)(-__rseq_offset) + 131072u;
+    if (need > fc_sync_tls_span)
+      fc_sync_tls_span = need;
+  }
+  fc_sync_tls_span = (fc_sync_tls_span + 4095u) & ~(size_t)4095u;
+  stack_t sigst;
+  if (sigaltstack(NULL, &sigst) == 0 && !(sigst.ss_flags & SS_DISABLE) &&
+      sigst.ss_sp && sigst.ss_size) {
+    uintptr_t as = (uintptr_t)sigst.ss_sp;
+    uintptr_t ae = as + sigst.ss_size;
+    as &= ~(uintptr_t)4095u;
+    ae = (ae + 4095u) & ~(uintptr_t)4095u;
+    fc_sync_interval_add(fc_sync_excl, &fc_sync_excl_n, as, ae);
+    fc_sync_interval_add(fc_sync_always, &fc_sync_always_n, as, ae);
+  }
+  /* Runtime tables excluded from root scanning never hold references, so
+   * writes to them do not need to fault or be scanned.  Only page-aligned
+   * tables are excluded: a shared page can still hold unrelated roots. */
+#define FC_SYNC_EXCL_ARRAY(a)                                                  \
+  fc_sync_add_excl_aligned((uintptr_t)(a), (uintptr_t)(a) + sizeof(a))
+  FC_SYNC_EXCL_ARRAY(rt_managed_ptr_table);
+  FC_SYNC_EXCL_ARRAY(rt_managed_ptr_cache);
+  FC_SYNC_EXCL_ARRAY(g_rt_block_chunks);
+  fc_sync_add_excl_aligned((uintptr_t)&g_rt_main_alloc_tls,
+                           (uintptr_t)&g_rt_main_alloc_tls +
+                               sizeof(g_rt_main_alloc_tls));
+  {
+    uintptr_t cs = 0, ce = 0;
+    rt_fc_intern_table(&cs, &ce);
+    fc_sync_add_excl_aligned(cs, ce);
+    rt_fc_str_hash_cache(&cs, &ce);
+    fc_sync_add_excl_aligned(cs, ce);
+    rt_fc_int_str_cache(&cs, &ce);
+    fc_sync_add_excl_aligned(cs, ce);
+  }
+  if (fc_sync_excl_n < FC_SYNC_MAX_RANGES) {
+    size_t core_n = rt_fc_core_excludes(
+        &fc_sync_excl[fc_sync_excl_n],
+        FC_SYNC_MAX_RANGES - fc_sync_excl_n);
+    for (size_t i = 0; i < core_n; ++i) {
+      uintptr_t cs = fc_sync_excl[fc_sync_excl_n + i][0];
+      uintptr_t ce = fc_sync_excl[fc_sync_excl_n + i][1];
+      if (ce > cs && !(cs & 4095u) && !(ce & 4095u))
+        fc_sync_excl_n++;
+    }
+  }
+#undef FC_SYNC_EXCL_ARRAY
+  for (size_t i = 0; i < fc_sync_raw_n; ++i) {
+    if (fc_sync_raw_stack[i] != 2)
+      continue;
+    uintptr_t s = fc_sync_raw[i][0], e = fc_sync_raw[i][1];
+    uintptr_t top = e - s > fc_sync_tls_span ? e - fc_sync_tls_span : s;
+    fc_sync_interval_add(fc_sync_excl, &fc_sync_excl_n, top, e);
+  }
+  fc_sync_interval_merge(fc_sync_excl, &fc_sync_excl_n);
+  fc_sync_interval_merge(fc_sync_always, &fc_sync_always_n);
+  for (size_t i = 0; i < fc_sync_raw_n; ++i) {
+    uintptr_t ms = fc_sync_raw[i][0], me = fc_sync_raw[i][1];
+    uintptr_t cur = ms;
+    for (size_t k = 0; k < fc_sync_excl_n && cur < me; ++k) {
+      uintptr_t es = fc_sync_excl[k][0], ee = fc_sync_excl[k][1];
+      if (ee <= cur)
+        continue;
+      if (es >= me)
+        break;
+      if (es > cur) {
+        uintptr_t gap_end = es < me ? es : me;
+        if (gap_end > cur &&
+            fc_sync_segments_n < FC_SYNC_MAX_RANGES) {
+          fc_sync_segments[fc_sync_segments_n][0] = cur;
+          fc_sync_segments[fc_sync_segments_n][1] = gap_end;
+          ++fc_sync_segments_n;
+        }
+      }
+      if (ee > cur)
+        cur = ee;
+    }
+    if (cur < me && fc_sync_segments_n < FC_SYNC_MAX_RANGES) {
+      fc_sync_segments[fc_sync_segments_n][0] = cur;
+      fc_sync_segments[fc_sync_segments_n][1] = me;
+      ++fc_sync_segments_n;
+    }
+  }
+  for (size_t i = 1; i < fc_sync_reg_n; ++i) {
+    uintptr_t s = fc_sync_reg[i][0], e = fc_sync_reg[i][1];
+    size_t j = i;
+    while (j > 0 && fc_sync_reg[j - 1][0] > s) {
+      fc_sync_reg[j][0] = fc_sync_reg[j - 1][0];
+      fc_sync_reg[j][1] = fc_sync_reg[j - 1][1];
+      --j;
+    }
+    fc_sync_reg[j][0] = s;
+    fc_sync_reg[j][1] = e;
+  }
+  uintptr_t (*next)[2] = fc_sync_next;
+  size_t next_n = 0;
+  uintptr_t (*gaps)[2] = fc_sync_gaps;
+  size_t gap_n = 0;
+  for (size_t mi = 0; mi < fc_sync_segments_n; ++mi) {
+    uintptr_t start = fc_sync_segments[mi][0];
+    uintptr_t end = fc_sync_segments[mi][1];
+    if (end <= start)
+      continue;
+    uintptr_t cursor = start;
+    for (size_t i = 0; i < fc_sync_reg_n; ++i) {
+      uintptr_t os = fc_sync_reg[i][0], oe = fc_sync_reg[i][1];
+      if (oe <= start)
+        continue;
+      if (os >= end)
+        break;
+      if (os < start)
+        os = start;
+      if (oe > end)
+        oe = end;
+      if (oe <= os)
+        continue;
+      if (os > cursor && gap_n < FC_SYNC_MAX_RANGES) {
+        gaps[gap_n][0] = cursor;
+        gaps[gap_n][1] = os;
+        ++gap_n;
+      }
+      if (next_n < FC_SYNC_MAX_RANGES) {
+        if (next_n > 0 && next[next_n - 1][1] >= os)
+          next[next_n - 1][1] = oe;
+        else {
+          next[next_n][0] = os;
+          next[next_n][1] = oe;
+          ++next_n;
+        }
+      }
+      if (oe > cursor)
+        cursor = oe;
+    }
+    if (cursor < end && gap_n < FC_SYNC_MAX_RANGES) {
+      gaps[gap_n][0] = cursor;
+      gaps[gap_n][1] = end;
+      ++gap_n;
+    }
+  }
+  size_t new_n = 0;
+  for (size_t i = 0; i < gap_n; ++i) {
+    uintptr_t s = gaps[i][0] & ~(uintptr_t)4095u;
+    uintptr_t e = (gaps[i][1] + 4095u) & ~(uintptr_t)4095u;
+    if (e <= s)
+      continue;
+    struct uffdio_register reg;
+    memset(&reg, 0, sizeof(reg));
+    reg.range.start = s;
+    reg.range.len = e - s;
+    reg.mode = UFFDIO_REGISTER_MODE_WP;
+    if (ioctl(fc_uffd, UFFDIO_REGISTER, &reg) != 0) {
+      /* Special VMAs that cannot be write-protected are scanned in full
+       * on every collection instead. */
+      if (fc_sync_always_n < FC_SYNC_MAX_RANGES) {
+        fc_sync_always[fc_sync_always_n][0] = s;
+        fc_sync_always[fc_sync_always_n][1] = e;
+        ++fc_sync_always_n;
+      } else {
+        atomic_store_explicit(&fc_sync_ring->bad, 1, memory_order_release);
+      }
+      continue;
+    }
+    if (next_n < FC_SYNC_MAX_RANGES) {
+      if (next_n > 0 && next[next_n - 1][1] >= s)
+        next[next_n - 1][1] = e;
+      else {
+        next[next_n][0] = s;
+        next[next_n][1] = e;
+        ++next_n;
+      }
+    }
+    fc_sync_protect_range(s, e);
+    if (c) {
+      if (dirty_only)
+        fc_sync_scan_present(c, s, e);
+      fc_sync_written_add(s, e);
+    }
+    ++new_n;
+  }
+  /* Unprotect ranges that are no longer tracked (for example a mapping that
+   * was discovered before it was identified as a thread stack). */
+  size_t ni = 0;
+  for (size_t oi = 0; oi < fc_sync_reg_n; ++oi) {
+    uintptr_t os = fc_sync_reg[oi][0], oe = fc_sync_reg[oi][1];
+    while (ni < next_n && next[ni][1] <= os)
+      ++ni;
+    uintptr_t cur = os;
+    size_t nj = ni;
+    while (nj < next_n && next[nj][0] < oe && cur < oe) {
+      uintptr_t ns = next[nj][0], ne = next[nj][1];
+      if (ns > cur) {
+        uintptr_t stop = ns < oe ? ns : oe;
+        if (stop > cur)
+          fc_sync_unprotect_range(cur, stop);
+      }
+      if (ne > cur)
+        cur = ne;
+      if (cur >= oe)
+        break;
+      ++nj;
+    }
+    if (cur < oe)
+      fc_sync_unprotect_range(cur, oe);
+  }
+  memcpy(fc_sync_reg, next, next_n * sizeof(next[0]));
+  fc_sync_reg_n = next_n;
+  return new_n;
+}
+
+static size_t fc_sync_take_pages(void) {
+  fc_sync_shared_t *sh = fc_sync_ring;
+  if (!sh)
+    return 0;
+  size_t h = atomic_load_explicit(&sh->head, memory_order_relaxed);
+  size_t t = atomic_load_explicit(&sh->tail, memory_order_acquire);
+  size_t total = t - h;
+  if (total == 0)
+    return 0;
+  if (!fc_buf_reserve(FC_BUF_SYNC_PAGES, total * sizeof(uintptr_t)) ||
+      !fc_buf_reserve(FC_BUF_SYNC_SORT, total * sizeof(uintptr_t))) {
+    atomic_store_explicit(&sh->bad, 1, memory_order_release);
+    return 0;
+  }
+  uintptr_t *out = (uintptr_t *)fc_bufs[FC_BUF_SYNC_PAGES].data;
+  for (size_t i = 0; i < total; ++i)
+    out[i] = sh->pages[(h + i) & FC_SYNC_RING_MASK];
+  atomic_store_explicit(&sh->head, t, memory_order_release);
+  return total;
+}
+
+static void fc_sync_reprotect_pages(const uintptr_t *pages, size_t n) {
+  size_t i = 0;
+  while (i < n) {
+    uintptr_t start = pages[i], end = start + 4096u;
+    ++i;
+    while (i < n && pages[i] == end) {
+      end += 4096u;
+      ++i;
+    }
+    fc_sync_protect_range(start, end);
+  }
+}
+
+static bool fc_scan_roots_sync(fc_ctx_t *c, bool dirty_only) {
+  uint64_t t_a = fc_now_ns();
+  size_t new_n = fc_sync_refresh(c, dirty_only);
+  uint64_t t_b = fc_now_ns();
+  size_t n = fc_sync_take_pages();
+  if (atomic_load_explicit(&fc_sync_ring->bad, memory_order_acquire)) {
+    fc_uffd = -1;
+    return false;
+  }
+  uintptr_t *pages = (uintptr_t *)fc_bufs[FC_BUF_SYNC_PAGES].data;
+  uintptr_t *scratch = (uintptr_t *)fc_bufs[FC_BUF_SYNC_SORT].data;
+  size_t uniq = 0;
+  if (n > 0) {
+    fc_sync_sort_uptr(pages, scratch, n);
+    for (size_t i = 0; i < n; ++i)
+      if (uniq == 0 || pages[uniq - 1] != pages[i])
+        pages[uniq++] = pages[i];
+    size_t i = 0;
+    while (i < uniq) {
+      uintptr_t s = pages[i], e = s + 4096u;
+      ++i;
+      while (i < uniq && pages[i] == e) {
+        e += 4096u;
+        ++i;
+      }
+      fc_written_note(s, e);
+    }
+    fc_written_merge();
+  }
+  if (dirty_only) {
+    size_t i = 0;
+    while (i < uniq) {
+      uintptr_t s = pages[i], e = s + 4096u;
+      ++i;
+      while (i < uniq && pages[i] == e) {
+        e += 4096u;
+        ++i;
+      }
+      fc_scan_root_span(c, s, e);
+    }
+  } else {
+    const uintptr_t *w = (const uintptr_t *)fc_bufs[FC_BUF_WRITTEN].data;
+    for (size_t i = 0; i < fc_written_n; ++i) {
+      uintptr_t s = w[2 * i], e = w[2 * i + 1];
+      (void)fc_pagemap_pass_range(c, s, e, 0, 0,
+                                  PAGE_IS_PRESENT | PAGE_IS_SWAPPED, 0, true,
+                                  false);
+    }
+  }
+  /* TLS/TCB blocks and stack tops are never write-protected. */
+  for (size_t i = 0; i < fc_sync_always_n; ++i)
+    fc_sync_scan_present(c, fc_sync_always[i][0], fc_sync_always[i][1]);
+  uint64_t t_c = fc_now_ns();
+  if (uniq > 0)
+    fc_sync_reprotect_pages(pages, uniq);
+  if (fc_trace_level > 1)
+    fprintf(stderr,
+            "[heap-collect]   sync pass %.2f ms, pages %zu + new %zu, scan "
+            "%.2f ms, protect %.2f ms\n",
+            (double)(t_b - t_a) / 1e6, uniq, new_n,
+            (double)(t_c - t_b) / 1e6,
+            (double)(fc_now_ns() - t_c) / 1e6);
+  return true;
+}
+
+/*
+ * Experimental synchronous tracker. Kept for development, but not selected
+ * by fc_start until unregistered mappings and kernel-originated writes can
+ * both be covered safely (UFFD_USER_MODE_ONLY faults on the latter).
+ */
+static __attribute__((unused)) bool fc_sync_start(void) {
+  int fd = (int)syscall(SYS_userfaultfd, O_CLOEXEC | UFFD_USER_MODE_ONLY);
+  if (fd < 0)
+    return false;
+  struct uffdio_api api;
+  memset(&api, 0, sizeof(api));
+  api.api = UFFD_API;
+  api.features = UFFD_FEATURE_PAGEFAULT_FLAG_WP | UFFD_FEATURE_WP_UNPOPULATED;
+  int pm = -1;
+  const uint64_t need =
+      UFFD_FEATURE_PAGEFAULT_FLAG_WP | UFFD_FEATURE_WP_UNPOPULATED;
+  if (ioctl(fd, UFFDIO_API, &api) != 0 || (api.features & need) != need ||
+      (pm = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC)) < 0) {
+    if (pm >= 0)
+      close(pm);
+    close(fd);
+    return false;
+  }
+  if (!fc_buf_reserve(FC_BUF_MAPS, (size_t)8 << 20) ||
+      !fc_buf_reserve(FC_BUF_PAGEMAP, (size_t)1 << 16) ||
+      !fc_buf_reserve(FC_BUF_SYNC_PAGES, (size_t)1 << 16) ||
+      !fc_buf_reserve(FC_BUF_SYNC_SORT, (size_t)1 << 16)) {
+    close(pm);
+    close(fd);
+    return false;
+  }
+  fc_sync_ring_bytes = sizeof(fc_sync_shared_t);
+  void *ring = mmap(NULL, fc_sync_ring_bytes, PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (ring == MAP_FAILED) {
+    close(pm);
+    close(fd);
+    return false;
+  }
+  fc_sync_ring = (fc_sync_shared_t *)ring;
+  fc_sync_ring->fd = fd;
+  fc_uffd = fd;
+  fc_pagemap_fd = pm;
+  fc_sync_mode = true;
+  pthread_t th;
+  if (pthread_create(&th, NULL, fc_sync_handler_thread, fc_sync_ring) != 0) {
+    munmap(ring, fc_sync_ring_bytes);
+    fc_sync_ring = NULL;
+    fc_sync_ring_bytes = 0;
+    fc_uffd = fc_pagemap_fd = -1;
+    fc_sync_mode = false;
+    close(pm);
+    close(fd);
+    return false;
+  }
+  pthread_detach(th);
+  while (!atomic_load_explicit(&fc_sync_ring->ready, memory_order_acquire))
+    sched_yield();
+  fc_written_ok = fc_buf_reserve(FC_BUF_WRITTEN_NEW, (size_t)1 << 16);
+  fc_written_n = fc_written_new_n = 0;
+  fc_sync_tcb_main = (uintptr_t)pthread_self();
+  fc_sync_refresh(NULL, true);
+  return true;
+}
+
 static bool fc_scan_roots_uffd(fc_ctx_t *c, bool dirty_only) {
+  if (fc_sync_mode)
+    return fc_scan_roots_sync(c, dirty_only);
   if (fc_register_due)
     fc_uffd_register_all();
   /*
@@ -5135,11 +6194,14 @@ static bool fc_scan_roots_uffd(fc_ctx_t *c, bool dirty_only) {
    * renewed so the next one starts from now.
    */
   uint64_t t_a = fc_now_ns();
+  uint64_t kernel_start = fc_kernel_ns;
   long written = fc_tracked_pass(c, dirty_only);
   fc_written_merge();
   if (written < 0)
     return false;
   uint64_t t_b = fc_now_ns();
+  uint64_t kernel_tracked = fc_kernel_ns - kernel_start;
+  uint64_t kernel_since = 0;
   long other;
   if (!dirty_only && fc_written_ok) {
     /*
@@ -5156,6 +6218,7 @@ static bool fc_scan_roots_uffd(fc_ctx_t *c, bool dirty_only) {
     }
     if (since < 0)
       return false;
+    kernel_since = fc_kernel_ns - kernel_start - kernel_tracked;
     other = fc_pagemap_pass(c, 0, PAGE_IS_WPALLOWED | PAGE_IS_FILE,
                             PAGE_IS_PRESENT | PAGE_IS_SWAPPED,
                             PAGE_IS_WPALLOWED | PAGE_IS_FILE, true);
@@ -5188,10 +6251,14 @@ static bool fc_scan_roots_uffd(fc_ctx_t *c, bool dirty_only) {
   if (fc_trace_level > 1)
     fprintf(stderr,
             "[heap-collect]   tracked pass %.2f ms (%ld pages), other pass "
-            "%.2f ms (%ld pages), in the kernel %.2f ms\n",
+            "%.2f ms (%ld pages), in the kernel %.2f ms "
+            "(tracked %.2f, history %.2f, other %.2f ms)\n",
             (double)(t_b - t_a) / 1e6, written,
             (double)(fc_now_ns() - t_b) / 1e6, other,
-            (double)fc_kernel_ns / 1e6);
+            (double)(fc_kernel_ns - kernel_start) / 1e6,
+            (double)kernel_tracked / 1e6, (double)kernel_since / 1e6,
+            (double)(fc_kernel_ns - kernel_start - kernel_tracked -
+                     kernel_since) / 1e6);
   return other >= 0;
 }
 
@@ -5210,7 +6277,12 @@ static bool fc_scan_roots_uffd(fc_ctx_t *c, bool dirty_only) {
  * written since the soft-dirty bits were last cleared.
  */
 static bool fc_scan_roots_legacy(fc_ctx_t *c, bool dirty_only) {
+  const bool trace = fc_trace_level > 1;
+  uint64_t t_maps = trace ? fc_now_ns() : 0;
   size_t len = fc_read_maps();
+  uint64_t maps_ns = trace ? fc_now_ns() - t_maps : 0;
+  uint64_t pagemap_ns = 0;
+  size_t pagemap_calls = 0, pagemap_entries = 0;
   if (!len)
     return false;
   char *maps = (char *)fc_bufs[FC_BUF_MAPS].data;
@@ -5255,13 +6327,20 @@ static bool fc_scan_roots_legacy(fc_ctx_t *c, bool dirty_only) {
       size_t pages = (end - at) >> 12;
       if (pages > pm_cap)
         pages = pm_cap;
+      uint64_t t_io = trace ? fc_now_ns() : 0;
       ssize_t got = pread(pm_fd, pm, pages * sizeof(uint64_t),
                           (off_t)((at >> 12) * sizeof(uint64_t)));
+      if (trace) {
+        pagemap_ns += fc_now_ns() - t_io;
+        ++pagemap_calls;
+      }
       if (got <= 0) {
         ok = false;
         break;
       }
       size_t have = (size_t)got / sizeof(uint64_t);
+      if (trace)
+        pagemap_entries += have;
       size_t i = 0;
       while (i < have) {
         uint64_t need = dirty_only ? FC_PM_SOFT_DIRTY : 0;
@@ -5288,6 +6367,12 @@ static bool fc_scan_roots_legacy(fc_ctx_t *c, bool dirty_only) {
               fc_trace_words - words_before, (int)(eol - line), line);
   }
   close(pm_fd);
+  if (trace)
+    fprintf(stderr,
+            "[heap-collect]   legacy %s: maps %.2f ms, pagemap %.2f ms "
+            "(%zu calls, %zu entries)\n",
+            dirty_only ? "dirty" : "full", (double)maps_ns / 1e6,
+            (double)pagemap_ns / 1e6, pagemap_calls, pagemap_entries);
   return ok;
 }
 
@@ -5617,6 +6702,7 @@ static __attribute__((noinline)) int64_t fc_collect(bool major,
 #undef FC_EXCLUDE_ARRAY
     fc_exclude_n += rt_fc_core_excludes(&fc_excludes[fc_exclude_n],
                                         FC_MAX_EXCLUDES - fc_exclude_n);
+    fc_excludes_sort();
     bool dirty_only = !major && (fc_uffd >= 0 || fc_soft_dirty > 0);
     fc_fault_guard_install();
     scanned = fc_scan_roots(&c, dirty_only);
@@ -5799,10 +6885,24 @@ static bool fc_start(void) {
   mallopt(M_TRIM_THRESHOLD, 1 << 30);
   mallopt(M_MMAP_THRESHOLD, 32 << 20);
   const char *track = getenv("NYTRIX_HEAP_COLLECT_TRACK");
-  if (!(track && strcmp(track, "soft-dirty") == 0) &&
-      !(track && strcmp(track, "none") == 0))
+  /*
+   * Synchronous userfaultfd tracking cannot prove root coverage: file-backed
+   * private mappings, protection failures and replaced VMAs can escape its
+   * ring, and kernel writes to protected memory can fail in user-mode-only
+   * fault handling (including futex/TLS operations). Do not arm protection
+   * in this mode. Keep collecting with the complete legacy root walk,
+   * including mappings not tracked by any dirty-page mechanism.
+   */
+  bool sync_requested = track && strcmp(track, "sync") == 0;
+  bool full_scan = sync_requested || (track && strcmp(track, "none") == 0);
+  if (sync_requested && fc_trace_level > 0)
+    fprintf(stderr,
+            "[heap-collect] sync tracking unavailable safely; using full "
+            "root scans (no write protection)\n");
+  if (!full_scan && !(track && strcmp(track, "soft-dirty") == 0)) {
     (void)fc_uffd_start();
-  if (fc_uffd < 0 && !(track && strcmp(track, "none") == 0))
+  }
+  if (fc_uffd < 0 && !full_scan)
     fc_soft_dirty = fc_probe_soft_dirty() ? 1 : -1;
   else if (fc_uffd < 0)
     fc_soft_dirty = -1;

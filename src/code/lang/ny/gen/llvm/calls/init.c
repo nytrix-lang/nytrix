@@ -277,16 +277,16 @@ static bool check_call_arity_diag(codegen_t *cg, token_t tok,
         sig_found->stmt_t->kind == NY_S_FUNC &&
         ny_is_stdlib_tok(sig_found->stmt_t->tok) &&
         ny_codegen_module_matches_std(cg, sig_found->module_name,
-                                      "core.os.ui.render")) {
-      if (strcmp(sig_found->name, "core.os.ui.render.draw_text") == 0 ||
+                                      "core.os.render")) {
+      if (strcmp(sig_found->name, "core.os.render.draw_text") == 0 ||
           strcmp(sig_found->name, "draw_text") == 0) {
         ny_diag_hint("signature is: (font, text, x, y, [color])");
-      } else if (strcmp(sig_found->name, "core.os.ui.render.draw_line") == 0 ||
+      } else if (strcmp(sig_found->name, "core.os.render.draw_line") == 0 ||
                  strcmp(sig_found->name, "draw_line") == 0) {
         ny_diag_hint("signature is: (start_v2, end_v2, color, [thickness])");
         ny_diag_hint(
             "use 'draw_line_2d' for (x1, y1, x2, y2, color, [thickness])");
-      } else if (strcmp(sig_found->name, "core.os.ui.render.font_load") == 0 ||
+      } else if (strcmp(sig_found->name, "core.os.render.font_load") == 0 ||
                  strcmp(sig_found->name, "font_load") == 0) {
         ny_diag_hint("signature is: (path, size)");
       }
