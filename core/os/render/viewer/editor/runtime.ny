@@ -1214,6 +1214,7 @@ fn _perf_add_pacing_sample(f64 ms) int {
    _editor_values["perf_sample_count"] = int(_editor_get("perf_sample_count")) + 1
    if int(_editor_get("perf_sample_count")) % 16 == 0 || samples.len <= 2 { _perf_analyze_pacing() }
    0
+   _editor_values["perf_p99_ms"] = float(ranked.get(int(max(0, ceil(float(history.len) * 0.99) - 1)), 0.0))
 }
 
 fn _perf_reset() int {
@@ -1240,6 +1241,11 @@ fn _inspector_close() int {
 }
 
 fn _inspector_open(int tab) int {
+   _editor_values["perf_p99_ms"] = 0.0
+   _editor_values["perf_gc_collections"] = __heap_collect(10)
+   _editor_values["perf_gc_hitch_frames"] = 0
+   _editor_values["perf_gc_hitch_matches"] = 0
+   _editor_values["perf_gc_pending_collections"] = 0
    if !bool(_editor_get("perf_visible")) { _perf_reset() }
    _editor_values["perf_visible"] = true
    _editor_values["inspector_tab"] = tab
@@ -1273,7 +1279,29 @@ fn _perf_record(int t_start, int t_update, int t_events, int t_begin, int t_top,
    int t_editor, int t_terminal, int t_status, int t_draw, int t_flush, int t_end) int {
    if t_start <= 0 { return 0 }
    def last = int(_editor_get("perf_last_start_ns"))
-   if last > 0 && t_start > last { _perf_add_pacing_sample(float(t_start - last) / 1000000.0) }
+   def interval_ms = last > 0 && t_start > last ? float(t_start - last) / 1000000.0 : 0.0
+   def gc_collections = __heap_collect(10)
+   def gc_previous = int(_editor_get("perf_gc_collections"))
+   def gc_delta = max(0, gc_collections - gc_previous)
+   if interval_ms > 0.0 {
+      _perf_add_pacing_sample(interval_ms)
+      def gc_pending = int(_editor_get("perf_gc_pending_collections"))
+      def gc_overlap = interval_ms > 33.3 && (gc_delta > 0 || gc_pending > 0)
+      if gc_overlap {
+         _editor_values["perf_gc_hitch_frames"] = int(_editor_get("perf_gc_hitch_frames")) + 1
+         _editor_values["perf_gc_hitch_matches"] = int(_editor_get("perf_gc_hitch_matches")) + 1
+      }
+      if PERF_LOG && (gc_delta > 0 || interval_ms > 33.3) {
+         print("[editor:gc-sample] interval_ms=" + _perf_ms_label(interval_ms) +
+            " collections=" + to_str(gc_delta) + " pending=" + to_str(gc_pending) +
+            " last_us=" + to_str(__heap_collect(14)))
+      }
+      _editor_values["perf_gc_pending_collections"] = gc_delta
+   }
+   _editor_values["perf_gc_collections"] = gc_collections
+   _editor_values["perf_gc_freed_bytes"] = __heap_collect(13)
+   _editor_values["perf_gc_last_pause_us"] = __heap_collect(14)
+   _editor_values["perf_gc_longest_pause_us"] = __heap_collect(16)
    _editor_values["perf_last_start_ns"] = t_start
    ;; Stage values are exponentially smoothed to avoid a flickering UI. The
    ;; submission stage includes render-thread waiting, not necessarily GPU time.
@@ -1296,8 +1324,15 @@ fn _perf_log_summary() int {
       " fps=" + to_str(int(_editor_get("perf_pacing_fps"))) +
       " avg=" + _perf_ms_label(float(_editor_get("perf_avg_ms"))) + "ms" +
       " p95=" + _perf_ms_label(float(_editor_get("perf_p95_ms"))) + "ms" +
+      " p99=" + _perf_ms_label(float(_editor_get("perf_p99_ms"))) + "ms" +
       " max=" + _perf_ms_label(float(_editor_get("perf_worst_ms"))) + "ms" +
       " hitches_gt33ms=" + to_str(int(_editor_get("perf_hitches"))) +
+      " gc_collections=" + to_str(int(_editor_get("perf_gc_collections"))) +
+      " gc_freed_bytes=" + to_str(int(_editor_get("perf_gc_freed_bytes"))) +
+      " gc_last_us=" + to_str(int(_editor_get("perf_gc_last_pause_us"))) +
+      " gc_longest_us=" + to_str(int(_editor_get("perf_gc_longest_pause_us"))) +
+      " gc_hitch_frames=" + to_str(int(_editor_get("perf_gc_hitch_frames"))) +
+      " gc_hitch_matches=" + to_str(int(_editor_get("perf_gc_hitch_matches"))) +
       " cpu=" + _perf_ms_label(float(_editor_get("perf_total_ms"))) + "ms" +
       " draw=" + _perf_ms_label(float(_editor_get("perf_draw_ms"))) + "ms" +
       " submit_wait=" + _perf_ms_label(float(_editor_get("perf_submit_ms"))) + "ms" +
@@ -9600,6 +9635,12 @@ fn _draw_find_visible(list lines, list view, int start, int rows, f64 text_x, f6
 }
 
 fn _draw_inspector_performance() {
+   gui.property_row("p99","P99 interval",_perf_ms_label(float(_editor_get("perf_p99_ms")))+" ms")
+   gui.separator()
+   gui.text_colored("HEAP COLLECTOR", "accent")
+   gui.property_row("gc_collections","Collections / freed bytes",to_str(int(_editor_get("perf_gc_collections")))+" / "+to_str(int(_editor_get("perf_gc_freed_bytes"))))
+   gui.property_row("gc_pause","Last / longest pause",to_str(int(_editor_get("perf_gc_last_pause_us")))+" / "+to_str(int(_editor_get("perf_gc_longest_pause_us")))+" µs")
+   gui.property_row("gc_hitches","Hitch intervals matched to GC",to_str(int(_editor_get("perf_gc_hitch_matches"))))
    def z=gui.scale()
    gui.text_colored("FRAME PACING", "accent")
    gui.layout_row([0.0,0.0],6.0*z)
@@ -13267,6 +13308,14 @@ fn _initialize_state() {
    _editor_get("inspector_display")["defer_controls"]=true
    _editor_values["quit_approved"]=false
    _editor_values["quit_choice"]=0
+   _editor_values["perf_p99_ms"] = 0.0
+   _editor_values["perf_gc_collections"] = __heap_collect(10)
+   _editor_values["perf_gc_freed_bytes"] = __heap_collect(13)
+   _editor_values["perf_gc_last_pause_us"] = __heap_collect(14)
+   _editor_values["perf_gc_longest_pause_us"] = __heap_collect(16)
+   _editor_values["perf_gc_hitch_frames"] = 0
+   _editor_values["perf_gc_hitch_matches"] = 0
+   _editor_values["perf_gc_pending_collections"] = 0
    _editor_values["quit_pressed"]=-1
    _editor_values["quit_notice"]=""
    _editor_values["escape_held"]=false
