@@ -1672,10 +1672,13 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
     NY_NATIVE_ENTRY("rt_free_temp_loop",
                     NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
                     NY_NATIVE_VM_CALL_NONE),
-    NY_NATIVE_ENTRY("rt_gc_stat_raw", NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
+    NY_NATIVE_ENTRY("rt_gc_stat_raw",
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
                     NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_gc_tag_bytes_raw",
-                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
                     NY_NATIVE_VM_CALL_NONE),
     {"rt_globals_get", 0, NY_NATIVE_VM_CALL_NONE, {0}},
     {"rt_globals_set", 0, NY_NATIVE_VM_CALL_NONE, {0}},
@@ -1903,10 +1906,12 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
                     NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
                     NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_runtime_alloc_count_raw",
-                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
                     NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_runtime_realloc_count_raw",
-                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
                     NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_runtime_tag_raw_value",
                     NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
