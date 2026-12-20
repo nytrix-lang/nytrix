@@ -49,6 +49,15 @@ typedef enum {
 
 #define C_AGG_MAX_ARRAY_RANK 32
 
+/*
+ * C_FUNCTION_ARITY_* encoding of a function-pointer prototype: 0 when the
+ * parameter list is unknown or unprototyped; otherwise the KNOWN bit, the
+ * VARIADIC bit for a trailing `...`, and the named parameter count.
+ */
+#define C_FUNCTION_ARITY_KNOWN UINT32_C(0x80000000)
+#define C_FUNCTION_ARITY_VARIADIC UINT32_C(0x40000000)
+#define C_FUNCTION_ARITY_COUNT_MASK UINT32_C(0x0000ffff)
+
 typedef struct {
   ny_ctok_t name;
   c_agg_field_kind_t kind;
@@ -79,6 +88,7 @@ typedef struct {
   bool has_function_signature;
   /* Bit i set: parameter i of this function pointer is a _Bool. */
   uint64_t function_bool_params;
+  uint32_t function_arity; /* C_FUNCTION_ARITY_* encoding */
   bool is_volatile;
   bool is_signed_byte;
   bool is_bool;

@@ -8,6 +8,15 @@ Performance figures are recorded release measurements, not fresh benchmarks.
 
 ## [0.11.0] - 2026-12-13
 
+- **NYC** carries callback argument counts through array indexing and direct
+  calls returning callbacks. The x86-64 encoder checks spill layout and call
+  frames and validates physical call placement and return captures. Default
+  x86-64 object emission uses the machine encoder for packed aggregate calls
+  and returns, and sends units requiring text emission to GNU `as`. The atomic
+  fuzzer covers both return conventions for bitwise operations. Calls with
+  multiple by-value stack aggregates now copy each argument to its own
+  outgoing slot.
+
 - **Compiler:** faster native compilation and execution, with broader AVX2
   vectorization, improved loop optimization and more efficient x86-64 code generation.
 - **Language and verification:** typed `f32` pointer access, pure-Nytrix
@@ -22,6 +31,9 @@ Performance figures are recorded release measurements, not fresh benchmarks.
   The animated museum scene increased from about 0.25 to 20 fps in headless Vulkan.
 - **Tooling:** lossless source formatting, native fuzzing and actual machine-code
   bytes and disassembly in `--emit asm`.
+- **NYC:** indirect calls through prototyped function pointers now diagnose
+  argument-count mismatches, fused indexed stores keep their base pointer, and
+  the pristine Linux 7.3 gate builds and boots with no objtool warnings.
 
 <details>
 <summary>Technical details</summary>
@@ -71,6 +83,23 @@ Performance figures are recorded release measurements, not fresh benchmarks.
   shifts above 32 bits.
 - **Dependence analysis:** corrected overlap tests, span-calculation overflow and
   access-width comparisons used to decide whether loops can vectorize.
+- **NYC function-pointer arity:** indirect calls through prototyped function
+  pointers (locals, parameters, typedefs, struct fields and file-scope pointers,
+  including `(void)` and variadic prototypes) now reject argument counts that
+  differ from the prototype, matching GCC and Clang instead of compiling.
+  Unprototyped `()` stays unchecked. The registered `callbacks` conformance case
+  exercises both accepted and rejected forms across `-O0`/`-O2` and the object,
+  direct and assembly routes.
+- **NYC stack homes and Linux boot:** exact-occupancy stack-home coloring now
+  accounts for every value the emitter reads through an address, mask-test,
+  delayed-compare or sign-extension fusion at its consumer, not only the
+  instruction's explicit operands. A fused indexed store previously could
+  reuse the base pointer's home for the stored value; in the pristine Linux 7.3
+  build `net_assign_generic` wrote through `data` instead of `old_ng`, causing a
+  boot panic in `netlink_tap_init_net`. With the fix, the pristine v7.3 gate
+  builds 3002 units through NYC with no objtool or modpost warnings and boots
+  both initramfs variants under QEMU TCG and KVM with one and four CPUs.
+  See the [NYC verification evidence](spec/nyc.md#verification-evidence).
 
 ### Language, runtime and networking
 

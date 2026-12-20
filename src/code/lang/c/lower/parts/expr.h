@@ -109,10 +109,12 @@ static bool lower_member_rvalue(c_parser_t *p, c_value_t base, c_value_t *out) {
       p->last_type_function_void_params = false;
       p->last_type_function_type = true;
       p->indirect_bool_params = 0; /* set below only for sources that know it */
+      p->indirect_arity = 0;
       p->indirect_result_type = (c_type_t)field->function_result_type;
       p->indirect_result_agg = (c_agg_type_t *)field->function_result_agg;
       p->has_indirect_result_signature = true;
       p->indirect_bool_params = field->function_bool_params;
+      p->indirect_arity = field->function_arity;
     }
     int address = value.value;
     if (field->offset)
@@ -542,10 +544,12 @@ static bool lower_member_rvalue(c_parser_t *p, c_value_t base, c_value_t *out) {
                                   : (field->elem_unsigned ? C_U64 : C_I64);
         if (field->has_function_signature) {
           p->indirect_bool_params = 0; /* set below only for sources that know it */
+          p->indirect_arity = 0;
           p->indirect_result_type = (c_type_t)field->function_result_type;
           p->indirect_result_agg = field->function_result_agg;
           p->has_indirect_result_signature = true;
           p->indirect_bool_params = field->function_bool_params;
+          p->indirect_arity = field->function_arity;
         }
         if (c_type_is_integer(element_type))
           element = normalize_integer(p, element_type, element);
@@ -584,10 +588,12 @@ static bool lower_member_rvalue(c_parser_t *p, c_value_t base, c_value_t *out) {
       p->lvalues[p->lvalue_count - 1].agg = field->agg;
       if (field->has_function_signature) {
         p->indirect_bool_params = 0; /* set below only for sources that know it */
+        p->indirect_arity = 0;
         p->indirect_result_type = (c_type_t)field->function_result_type;
         p->indirect_result_agg = field->function_result_agg;
         p->has_indirect_result_signature = true;
         p->indirect_bool_params = field->function_bool_params;
+        p->indirect_arity = field->function_arity;
       }
       value = (c_value_t){loaded, pointer_type, field->agg};
       continue;
@@ -2604,10 +2610,12 @@ static c_value_t parse_call(c_parser_t *p, ny_ctok_t name) {
   if (callee && callee->type == C_FUNC_PTR) {
     int target = lower_local_load(p, callee);
     p->indirect_bool_params = 0; /* set below only for sources that know it */
+    p->indirect_arity = 0;
     p->indirect_result_type = callee->function_result_type;
     p->indirect_result_agg = callee->agg;
     p->has_indirect_result_signature = true;
     p->indirect_bool_params = callee->function_bool_params;
+    p->indirect_arity = callee->function_arity;
     return parse_indirect_call(p, (c_value_t){target, C_FUNC_PTR, NULL});
   }
   c_global_t *global_callee = find_global(p, name);
@@ -2643,10 +2651,12 @@ static c_value_t parse_call(c_parser_t *p, ny_ctok_t name) {
                                          .scalar_class = NYIR_SCALAR_I64_RAW})
             : -1;
     p->indirect_bool_params = 0; /* set below only for sources that know it */
+    p->indirect_arity = 0;
     p->indirect_result_type = global_callee->function_result_type;
     p->indirect_result_agg = global_callee->agg;
     p->has_indirect_result_signature = true;
     p->indirect_bool_params = global_callee->function_bool_params;
+    p->indirect_arity = global_callee->function_arity;
     return parse_indirect_call(p, (c_value_t){target, C_FUNC_PTR, NULL});
   }
   c_function_t *fn = find_function(p, name);
@@ -3117,6 +3127,13 @@ static c_value_t parse_call(c_parser_t *p, ny_ctok_t name) {
     return (c_value_t){result_id, C_AGG, fn->result_agg};
   if (empty_agg_result)
     return (c_value_t){result_id, C_AGG, fn->result_agg};
+  if (fn->result == C_FUNC_PTR) {
+    p->indirect_result_type = fn->callback_result;
+    p->indirect_result_agg = NULL;
+    p->indirect_arity = fn->callback_arity;
+    p->indirect_bool_params = fn->callback_bool_params;
+    p->has_indirect_result_signature = fn->callback_result != C_BAD || fn->callback_arity;
+  }
   return (c_value_t){result_id, fn->result,
                      fn->result == C_AGG_PTR || fn->result == C_AGG_PTR_PTR
                          ? fn->result_agg
@@ -3139,6 +3156,8 @@ static c_value_t parse_indirect_call(c_parser_t *p, c_value_t target) {
   p->indirect_result_agg = NULL;
   uint64_t bool_params = has_result_signature ? p->indirect_bool_params : 0;
   p->indirect_bool_params = 0;
+  uint32_t arity = has_result_signature ? p->indirect_arity : 0;
+  p->indirect_arity = 0;
   size_t first_param_arg = 0;
   if (target.value < 0 || !c_type_is_pointer(target.type)) {
     fail(p, "indirect C call requires a function pointer");
@@ -3207,6 +3226,20 @@ static c_value_t parse_indirect_call(c_parser_t *p, c_value_t target) {
         break;
       if (!expect(p, ","))
         return (c_value_t){-1, C_BAD, NULL};
+    }
+  }
+  if (arity & C_FUNCTION_ARITY_KNOWN) {
+    size_t expected = arity & C_FUNCTION_ARITY_COUNT_MASK;
+    size_t supplied = argc - first_param_arg;
+    bool variadic = (arity & C_FUNCTION_ARITY_VARIADIC) != 0;
+    if (variadic ? supplied < expected : supplied != expected) {
+      char message[160];
+      snprintf(message, sizeof(message),
+               "indirect call argument count does not match its prototype "
+               "(expected %s%zu, have %zu)",
+               variadic ? "at least " : "", expected, supplied);
+      fail(p, message);
+      return (c_value_t){-1, C_BAD, NULL};
     }
   }
   nyr_inst_t call = {
@@ -3808,9 +3841,11 @@ static c_value_t lower_array_shape_index(c_parser_t *p, c_value_t value) {
 static bool add_local(c_parser_t *p, ny_ctok_t name, c_type_t type, int value,
                       bool is_const, bool is_volatile);
 
-static int lower_local_function_pointer_array(c_parser_t *p) {
+static int lower_local_function_pointer_array(c_parser_t *p, c_type_t result_type,
+                                              c_agg_type_t *result_agg) {
   c_parser_t probe = *p;
-  if (!tok_is(&probe, probe.pos, "(") || !tok_is(&probe, probe.pos + 1, "*") ||
+  if (probe.pos + 3 >= probe.token_count ||
+      !tok_is(&probe, probe.pos, "(") || !tok_is(&probe, probe.pos + 1, "*") ||
       !tok_ident(probe.tokens[probe.pos + 2]) ||
       !tok_is(&probe, probe.pos + 3, "["))
     return 0;
@@ -3828,6 +3863,7 @@ static int lower_local_function_pointer_array(c_parser_t *p) {
     return -1;
   }
   --p->pos;
+  size_t params_start = p->pos + 1;
   size_t params_after = skip_balanced(p, p->pos, "(", ")");
   if (params_after >= p->token_count) {
     fail(p, "unterminated local function-pointer array type");
@@ -3854,7 +3890,10 @@ static int lower_local_function_pointer_array(c_parser_t *p) {
   local->array_rank = 1;
   local->array_count = (size_t)extent;
   local->array_extent[0] = (size_t)extent;
-  local->function_result_type = C_BAD;
+  local->function_result_type = result_type;
+  local->agg = result_agg;
+  local->function_arity = function_pointer_arity(p, params_start, params_after - 1);
+  local->function_bool_params = function_pointer_bool_mask(p, params_start, params_after - 1);
   local->address_taken = true;
 
   size_t index = 0;
@@ -4406,6 +4445,7 @@ static c_value_t parse_generic_selection(c_parser_t *p) {
     p->last_type_function_void_params =
         selected_function->param_count == 0 && !selected_function->variadic;
     p->indirect_bool_params = 0; /* set below only for sources that know it */
+    p->indirect_arity = 0;
     p->indirect_result_type = selected_function->result;
     p->indirect_result_agg = selected_function->result_agg;
     p->has_indirect_result_signature = true;
@@ -4415,6 +4455,7 @@ static c_value_t parse_generic_selection(c_parser_t *p) {
     p->last_type_function_result_agg = selected_function_result_agg;
     p->last_type_function_void_params = selected_function_void_params;
     p->indirect_bool_params = 0; /* set below only for sources that know it */
+    p->indirect_arity = 0;
     p->indirect_result_type = selected_function_result_type;
     p->indirect_result_agg = selected_function_result_agg;
     p->has_indirect_result_signature = true;
@@ -5096,6 +5137,7 @@ static c_value_t parse_primary(c_parser_t *p) {
       if ((cast_type == C_FUNC_PTR || cast_type == C_FUNC_PTR_PTR) &&
           function_pointer_result_type != C_BAD) {
         p->indirect_bool_params = 0; /* set below only for sources that know it */
+        p->indirect_arity = 0;
         p->indirect_result_type = function_pointer_result_type;
         p->indirect_result_agg =
             function_pointer_result_type == C_AGG_PTR
@@ -5200,6 +5242,7 @@ static c_value_t parse_primary(c_parser_t *p) {
       if (c_type_is_pointer(cast_type) && c_type_is_pointer(operand.type)) {
         if (cast_type == C_FUNC_PTR && function_pointer_result_type != C_BAD) {
           p->indirect_bool_params = 0; /* set below only for sources that know it */
+          p->indirect_arity = 0;
           p->indirect_result_type = function_pointer_result_type;
           p->indirect_result_agg =
               function_pointer_result_type == C_AGG_PTR ? cast_agg : NULL;
@@ -5591,10 +5634,12 @@ static c_value_t parse_primary(c_parser_t *p) {
       ++p->pos;
       int target = lower_local_load(p, callee);
       p->indirect_bool_params = 0; /* set below only for sources that know it */
+      p->indirect_arity = 0;
       p->indirect_result_type = callee->function_result_type;
       p->indirect_result_agg = callee->agg;
       p->has_indirect_result_signature = true;
       p->indirect_bool_params = callee->function_bool_params;
+      p->indirect_arity = callee->function_arity;
       return parse_indirect_call(p, (c_value_t){target, C_FUNC_PTR, NULL});
     }
     if (tok_same(tok, (ny_ctok_t){.start = "NULL", .len = 4}) && !callee &&
@@ -6114,6 +6159,13 @@ static c_value_t parse_primary(c_parser_t *p) {
               return (c_value_t){-1, C_BAD, NULL};
             if (global->type == C_AGG_PTR)
               p->lvalues[p->lvalue_count - 1].agg = global->agg;
+            if (element_type == C_FUNC_PTR) {
+              p->indirect_result_type = global->function_result_type;
+              p->indirect_result_agg = NULL;
+              p->indirect_bool_params = global->function_bool_params;
+              p->indirect_arity = global->function_arity;
+              p->has_indirect_result_signature = global->function_result_type != C_BAD || global->function_arity;
+            }
             return (c_value_t){element, element_type,
                                global->type == C_AGG_PTR ? global->agg : NULL};
           }
@@ -6519,10 +6571,12 @@ static c_value_t parse_primary(c_parser_t *p) {
        */
       if (local->type == C_FUNC_PTR) {
         p->indirect_bool_params = 0; /* set below only for sources that know it */
+        p->indirect_arity = 0;
         p->indirect_result_type = local->function_result_type;
         p->indirect_result_agg = local->agg;
-        p->has_indirect_result_signature = local->function_result_type != C_BAD;
+        p->has_indirect_result_signature = local->function_result_type != C_BAD || local->function_arity;
         p->indirect_bool_params = local->function_bool_params;
+        p->indirect_arity = local->function_arity;
         p->last_type_function_result_type = local->function_result_type;
         p->last_type_function_result_agg = local->agg;
         p->last_type_function_type = true;
@@ -6950,10 +7004,12 @@ static c_value_t parse_primary(c_parser_t *p) {
     }
     if (local->type == C_FUNC_PTR) {
       p->indirect_bool_params = 0; /* set below only for sources that know it */
+      p->indirect_arity = 0;
       p->indirect_result_type = local->function_result_type;
       p->indirect_result_agg = local->agg;
       p->has_indirect_result_signature = local->function_result_type != C_BAD;
       p->indirect_bool_params = local->function_bool_params;
+      p->indirect_arity = local->function_arity;
       p->last_type_function_result_type = local->function_result_type;
       p->last_type_function_result_agg = local->agg;
       p->last_type_function_type = true;
@@ -7774,6 +7830,7 @@ static c_value_t parse_unary(c_parser_t *p) {
         return (c_value_t){-1, C_BAD, NULL};
       ++p->pos;
       p->indirect_bool_params = 0; /* set below only for sources that know it */
+      p->indirect_arity = 0;
       p->indirect_result_type = signature->result;
       p->indirect_result_agg = signature->result_agg;
       p->has_indirect_result_signature = true;

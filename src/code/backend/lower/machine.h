@@ -165,6 +165,9 @@ typedef struct {
   bool call_is_extern;
   bool call_has_sret;
   bool call_is_variadic;
+  /* x86-64 saves captured return registers before allocator reloads. */
+  uint8_t x64_capture_mask;
+  uint32_t x64_capture_base;
   /* Resolved once during NYIR legalization; machine encoders must not
    * rediscover runtime operations from symbol names. */
   ny_native_runtime_op_t runtime_operation;

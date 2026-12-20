@@ -3004,30 +3004,7 @@ static bool nyr_x64_c_bundle_pad_code_start(nyr_obj_buf_t *code,
   return false;
 }
 
-/*
- * Constructs only the direct NYIR encoder implements: SysV by-value aggregate
- * parameters and returns, and inline asm with operands or a result, which
- * machine lowering would silently drop.
- */
-static bool nyr_x64_c_func_needs_direct_encoder(const nyr_func_t *f) {
-  /*
-   * SysV MEMORY-class aggregate returns (> 16 bytes) are lowered by the C
-   * frontend into an explicit sret pointer parameter, a COPY_STRUCT, and a
-   * scalar pointer return, so the machine encoder handles them directly.
-   * Register-packed aggregate returns (<= 16 bytes, INTEGER/SSE classes)
-   * still use the direct NYIR encoder.
-   */
-  if (f->return_aggregate_size &&
-      f->return_aggregate_size <= 16 &&
-      f->return_aggregate_classes[0] != NYIR_ARG_CLASS_MEMORY &&
-      f->return_aggregate_classes[0] != NYIR_ARG_CLASS_NONE)
-    return true;
-  for (size_t i = 0; f->param_types && i < (size_t)f->param_count; ++i)
-    if (f->param_types[i] == NYIR_PARAM_AGGREGATE)
-      return true;
-  for (size_t i = 0; i < f->len; ++i)
-    if (f->data[i].op == NYIR_CALL && f->data[i].ret_aggregate_size)
-      return true;
+static bool nyr_x64_c_asm_needs_text(const nyr_func_t *f) {
   for (size_t i = 0; i < f->len; ++i) {
     const nyr_inst_t *in = &f->data[i];
     if (in->op != NYIR_INLINE_ASM)
@@ -3039,6 +3016,75 @@ static bool nyr_x64_c_func_needs_direct_encoder(const nyr_func_t *f) {
       return true;
   }
   return false;
+}
+
+/*
+ * Turn captures into ordinary frame loads. Save the selected registers at
+ * the call itself, before any allocator reload can overwrite them.
+ */
+static bool nyr_x64_snapshot_call_results(const nyr_func_t *nir,
+                                          nyr_mach_func_t *mach, char *err,
+                                          size_t err_len) {
+  uint32_t base = 0;
+  bool have_slots = false;
+  nyr_mach_inst_t *call = NULL;
+  for (size_t i = 0; i < mach->inst_len; ++i) {
+    nyr_mach_inst_t *in = &mach->insts[i];
+    if (in->opcode == NYR_MACH_CALL) {
+      call = in;
+      continue;
+    }
+    if (in->opcode != NYR_MACH_INTRINSIC ||
+        in->src0.kind != NYR_MACH_OPERAND_IMM) {
+      call = NULL;
+      continue;
+    }
+    int64_t selector = in->src0.as.imm;
+    if (!call || selector < 0 || selector > 3) {
+      nyr_set_error(err, err_len, "invalid x86-64 return capture");
+      return false;
+    }
+    const nyr_inst_t *origin = call->source_pc < nir->len
+                                   ? &nir->data[call->source_pc] : NULL;
+    unsigned allowed = 0;
+    if (origin && origin->op == NYIR_CALL && origin->ret_aggregate_size &&
+        origin->ret_aggregate_size <= 16) {
+      unsigned lo = origin->ret_aggregate_classes[0];
+      unsigned hi = origin->ret_aggregate_classes[1];
+      if (lo == NYIR_ARG_CLASS_INTEGER)
+        allowed = 1u << 1; /* RAX */
+      if (lo == NYIR_ARG_CLASS_SSE)
+        allowed = 1u << 2; /* XMM0 */
+      if (hi == NYIR_ARG_CLASS_INTEGER)
+        allowed |= 1u << (lo == NYIR_ARG_CLASS_INTEGER ? 0 : 1);
+      if (hi == NYIR_ARG_CLASS_SSE)
+        allowed |= 1u << (lo == NYIR_ARG_CLASS_SSE ? 3 : 2);
+    }
+    if (!(allowed & (1u << selector))) {
+      nyr_set_error(err, err_len, "x86-64 return capture disagrees with ABI class");
+      return false;
+    }
+    if (!have_slots) {
+      for (uint32_t j = 0; j < 4; ++j) {
+        uint32_t slot;
+        if (!nyr_mach_alloc_typed_frame_slot(mach, 8, 8, NYR_MACH_TYPE_I64,
+                                             true, &slot)) {
+          nyr_set_error(err, err_len, "cannot allocate return capture slots");
+          return false;
+        }
+        if (!j)
+          base = slot;
+      }
+      have_slots = true;
+    }
+    call->x64_capture_base = base;
+    call->x64_capture_mask |= (uint8_t)(1u << selector);
+    in->opcode = NYR_MACH_LOAD;
+    in->effects = NYR_MACH_EFFECT_READ_MEMORY;
+    in->src0 = (nyr_mach_operand_t){.kind = NYR_MACH_OPERAND_FRAME,
+                                    .as.frame_index = base + (uint32_t)selector};
+  }
+  return true;
 }
 
 /*
@@ -3132,6 +3178,8 @@ static bool nyr_x64_obj_build_c_bundle(
   *reloc_count = 0;
   const char *function_section_names[NY_C_DATA_MAX_NAMED_SECTIONS];
   size_t function_section_count = 0;
+  const char *strict = getenv("NYC_REQUIRE_MACH_OBJECT");
+  bool require_machine = strict && strict[0] == '1';
   const char *off = getenv("NYC_NO_MACH_OBJECT");
   bool use_machine = !off || !off[0] || off[0] == '0';
   for (size_t i = 0; i < func_count; ++i) {
@@ -3178,29 +3226,16 @@ static bool nyr_x64_obj_build_c_bundle(
       }
       size_t function_def = *def_count;
       char function_err[256] = {0};
-      /*
-       * The register-allocating machine encoder is the same one the language
-       * uses. Functions that cannot lower to machine form use the direct NYIR
-       * encoder; explicit frame-pointer omission is carried into the machine
-       * function so its frame homes are rebased to RSP.
-       *
-       * The machine encoder is the default. It used to be opt-in because
-       * stencil-shaped C IR read a store address from a canonical home that was
-       * never written: the element index was a dedicated loop GPR, and the
-       * loop-GPR exemption skipped the home write even though the SIB
-       * rematerializer and the base-only fallback load every non-resident
-       * address operand from that home (susan wrote every interior pixel as 0).
-       * object64.c's address-operand classification now covers those
-       * non-adjacent uses (mach_vreg_feeds_block_address), so both paths always
-       * find a current home. NYC_NO_MACH_OBJECT=1 selects the direct encoder.
-       */
+      /* The direct encoder is only used when requested as a reference. */
       bool machine = false;
-      if (use_machine &&
-          !nyr_x64_c_func_needs_direct_encoder(&funcs[i])) {
+      char reason[256] = {0};
+      if (use_machine && nyr_x64_c_asm_needs_text(&funcs[i]))
+        snprintf(reason, sizeof(reason), "inline asm requires assembly emission");
+      if (use_machine && !reason[0]) {
         nyr_mach_func_t mach = {0};
-        char reason[256] = {0};
         if (nyr_mach_lower_nir(&funcs[i], &mach, target->caps, reason,
-                               sizeof(reason))) {
+                               sizeof(reason)) &&
+            nyr_x64_snapshot_call_results(&funcs[i], &mach, reason, sizeof(reason))) {
           mach.c_abi = true;
           mach.omit_frame_pointer = omit_frame_pointer;
           mach.x64_endbr = cf_protection_branch;
@@ -3240,10 +3275,24 @@ static bool nyr_x64_obj_build_c_bundle(
                      "machine lowering rejected function");
         }
         nyr_mach_func_free(&mach);
-        if (!machine && getenv("NYC_TRACE_MACHINE_FALLBACK"))
-          fprintf(stderr, "NYC object fallback: %s: %s\n", name, reason);
       }
       if (!machine) {
+        const char *why = !use_machine ? "machine encoder disabled"
+                          : reason[0] ? reason : "requires direct encoder";
+        if (strstr(reason, "x64 machine verify:")) {
+          nyr_set_error(err, err_len, "%s: %s", name, reason);
+          return false;
+        }
+        if (require_machine) {
+          nyr_set_error(err, err_len, "machine object required for %s: %s", name, why);
+          return false;
+        }
+        if (use_machine) {
+          if (getenv("NYC_TRACE_MACHINE_FALLBACK"))
+            fprintf(stderr, "NYC object fallback: %s: %s\n", name, why);
+          nyr_set_error(err, err_len, "machine object needs assembly for %s: %s", name, why);
+          return false;
+        }
         nyr_phi_elim((nyr_func_t *)&funcs[i]);
         /*
          * The x86-64 assembly emitter resolves __nyc_local_label_N against

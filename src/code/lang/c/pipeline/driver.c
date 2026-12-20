@@ -4140,7 +4140,8 @@ static int compile_source(int argc, char **argv, int source_arg,
             data, data_count, &target_info, output_path, err, sizeof(err));
       bool asm_form =
           err[0] &&
-          (strstr(err, "unsupported inline asm") != NULL ||
+          (strstr(err, "machine object needs assembly for ") != NULL ||
+           strstr(err, "unsupported inline asm") != NULL ||
            strstr(err, "inline.asm") != NULL ||
            strstr(err, "segment-relative load requires assembly output") !=
                NULL ||
@@ -4152,8 +4153,13 @@ static int compile_source(int argc, char **argv, int source_arg,
        * completes it, keeping the metadata, with the per-unit note below, as
        * for kernel builds; it is never dropped silently.
        */
-      if (raw_file_asm ||
-          (!ok && asm_form)) {
+      const char *strict = getenv("NYC_REQUIRE_MACH_OBJECT");
+      if (strict && strict[0] == '1') {
+        if (raw_file_asm) {
+          ok = false;
+          snprintf(err, sizeof(err), "machine object required but unit needs GNU as");
+        }
+      } else if (raw_file_asm || (!ok && asm_form)) {
         /*
          * The object writer encodes a fixed set of inline-asm forms. Kernel
          * asm macros (alternatives, bug tables, atomics) are open-ended, so

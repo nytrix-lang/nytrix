@@ -47,27 +47,42 @@ foreach(case IN ITEMS imagick dgemm)
   endif()
 
   foreach(level IN ITEMS O2 O3)
-    set(object "${BINARY_DIR}/${case}-${level}.o")
-    set(program "${BINARY_DIR}/${case}-${level}")
-    file(REMOVE "${object}" "${program}")
-    execute_process(COMMAND "${NYC}" "-${level}" -c "${source}" -o "${object}"
-      RESULT_VARIABLE status ERROR_VARIABLE stderr TIMEOUT 30)
-    if(NOT "${status}" STREQUAL "0")
-      message(FATAL_ERROR "${case} NYC ${level}: ${status} ${stderr}")
-    endif()
-    execute_process(COMMAND "${CC}" "${object}" -o "${program}"
-      RESULT_VARIABLE status ERROR_VARIABLE stderr TIMEOUT 30)
-    if(NOT "${status}" STREQUAL "0")
-      message(FATAL_ERROR "${case} NYC ${level} link: ${status} ${stderr}")
-    endif()
-    execute_process(COMMAND "${program}" RESULT_VARIABLE status
-      OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 15)
-    if(NOT "${status}" STREQUAL "0" OR
-       NOT stdout MATCHES "(^|\n)checksum=${expected}(\n|$)")
-      message(FATAL_ERROR
-        "${case} NYC ${level} checksum mismatch (expected ${expected}): "
-        "${status} ${stdout}${stderr}")
-    endif()
-    message(STATUS "${case} NYC ${level} checksum=${expected} (host match)")
+    foreach(route IN ITEMS assembly direct machine)
+      set(compiler "${NYC}")
+      set(mode -c)
+      set(flags)
+      set(artifact "${BINARY_DIR}/${case}-${level}-${route}.o")
+      if(route STREQUAL "assembly")
+        set(mode -S)
+        set(artifact "${BINARY_DIR}/${case}-${level}-${route}.s")
+      elseif(route STREQUAL "direct")
+        set(compiler "${CMAKE_COMMAND}" -E env NYC_NO_MACH_OBJECT=1 "${NYC}")
+      else()
+        set(compiler "${CMAKE_COMMAND}" -E env NYC_REQUIRE_MACH_OBJECT=1
+          NYC_NO_MACH_OBJECT=0 "${NYC}")
+        set(flags -fomit-frame-pointer)
+      endif()
+      set(program "${BINARY_DIR}/${case}-${level}-${route}")
+      file(REMOVE "${artifact}" "${program}")
+      execute_process(COMMAND ${compiler} "-${level}" ${flags} ${mode}
+        "${source}" -o "${artifact}"
+        RESULT_VARIABLE status ERROR_VARIABLE stderr TIMEOUT 30)
+      if(NOT "${status}" STREQUAL "0")
+        message(FATAL_ERROR "${case} NYC ${level} ${route} compile: ${status} ${stderr}")
+      endif()
+      execute_process(COMMAND "${CC}" "${artifact}" -o "${program}"
+        RESULT_VARIABLE status ERROR_VARIABLE stderr TIMEOUT 30)
+      if(NOT "${status}" STREQUAL "0")
+        message(FATAL_ERROR "${case} NYC ${level} ${route} link: ${status} ${stderr}")
+      endif()
+      execute_process(COMMAND "${program}" RESULT_VARIABLE status
+        OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 15)
+      if(NOT "${status}" STREQUAL "0" OR
+         NOT stdout MATCHES "(^|\n)checksum=${expected}(\n|$)")
+        message(FATAL_ERROR "${case} NYC ${level} ${route} checksum mismatch (expected ${expected}): "
+          "${status} ${stdout}${stderr}")
+      endif()
+      message(STATUS "${case} NYC ${level} ${route} checksum=${expected} (host match)")
+    endforeach()
   endforeach()
 endforeach()

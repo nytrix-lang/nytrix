@@ -230,8 +230,12 @@ function(nyc_check_x64_parity name expected)
     elseif(route STREQUAL "direct")
       set(compiler "${CMAKE_COMMAND}" -E env NYC_NO_MACH_OBJECT=1 "${NYC}")
     else()
-      set(compiler "${CMAKE_COMMAND}" -E env NYC_NO_MACH_OBJECT=0
-        NYC_TRACE_MACHINE_FALLBACK=1 "${NYC}" --mixed-disasm=main)
+      set(machine_env NYC_NO_MACH_OBJECT=0 NYC_TRACE_MACHINE_FALLBACK=1)
+      if(ARGN)
+        list(APPEND machine_env NYC_REQUIRE_MACH_OBJECT=1)
+      endif()
+      set(compiler "${CMAKE_COMMAND}" -E env ${machine_env}
+        "${NYC}" --mixed-disasm=main)
     endif()
     nyc_execute_output("${name} ${route} compilation failed" "${artifact}"
       COMMAND ${compiler} -O2 ${mode} "${source}" -o "${artifact}" TIMEOUT 15)
@@ -962,6 +966,15 @@ int bool_local(unsigned flags, double from_float) {
   _Bool converted = from_float;
   return pool * 1000 + assigned * 100 + selected * 10 + converted;
 }
+struct stack_arg { unsigned long a, b, c; };
+__attribute__((noinline))
+unsigned long stack_args(unsigned long a, unsigned long b, unsigned long c,
+                         unsigned long d, unsigned long e, unsigned long f,
+                         struct stack_arg x, unsigned long middle,
+                         struct stack_arg y) {
+  return a + b + c + d + e + f + middle + x.a + 3*x.b + 5*x.c +
+         7*y.a + 11*y.b + 13*y.c;
+}
 int main(void) {
   unsigned a = 0xffffffffu, q, r;
   unsigned short s = 65535; short ss = -32768; unsigned char uc = 250;
@@ -978,11 +991,13 @@ int main(void) {
   printf("%d %d\n", unsigned_before(0x80000000u, 1),
          unsigned_before(1, 0xffffffffu));
   printf("%d %d\n", bool_local(272u, 0.25), bool_local(0u, -0.0));
+  struct stack_arg x = {11, 12, 13}, y = {21, 22, 23};
+  printf("%lu\n", stack_args(1, 2, 3, 4, 5, 6, x, 101, y));
   return 0;
 }
 ]=])
-set(width_expected "1431655765 0 1 -32768 0 250\n1844674407370955161 5 9362 65533 1\n5 4 -4096\n0 1\n0 1\n9111 7010\n")
-nyc_check_x64_parity(width-parity "${width_expected}")
+set(width_expected "1431655765 0 1 -32768 0 250\n1844674407370955161 5 9362 65533 1\n5 4 -4096\n0 1\n0 1\n9111 7010\n922\n")
+nyc_check_x64_parity(width-parity "${width_expected}" STRICT_MACHINE)
 file(READ "${BINARY_DIR}/width-parity-assembly.s" width_asm)
 string(FIND "${width_asm}" ".section \"mydata\"" width_asm_data)
 string(FIND "${width_asm}" ".section \".mytext\"" width_asm_text)
@@ -1341,6 +1356,10 @@ struct MI f_mi(struct MI v) { v.i += 1; v.d *= 2; return v; }
 struct IM f_im(struct IM v) { v.d *= 2; v.i -= 1; return v; }
 struct MM f_mm(struct MM v) { v.a += v.b; v.b -= 1; return v; }
 struct BIG f_big(struct BIG v) { v.a += 1; v.d += 2; return v; }
+double f_split(long a, long b, long c, long d, long e, long f, long g,
+               struct MM v, long h) {
+  return a + b + c + d + e + f + g + h + 2*v.a + 3*v.b;
+}
 ]=])
 file(WRITE "${BINARY_DIR}/abi-cross-main.c" [=[
 #include <stdio.h>
@@ -1354,6 +1373,7 @@ struct MI f_mi(struct MI v);
 struct IM f_im(struct IM v);
 struct MM f_mm(struct MM v);
 struct BIG f_big(struct BIG v);
+double f_split(long, long, long, long, long, long, long, struct MM, long);
 int main(void) {
   struct II z = f_ii((struct II){"abc", 257});
   struct MI a = f_mi((struct MI){3, 1.5});
@@ -1362,13 +1382,15 @@ int main(void) {
   struct BIG c = f_big((struct BIG){1, 2, 3, 4.5});
   printf("%s %lu | %ld %g | %g %ld | %g %g | %ld %ld %ld %g\n",
          z.p, z.n, a.i, a.d, m.d, m.i, b.a, b.b, c.a, c.b, c.c, c.d);
+  printf("%g\n", f_split(1, 2, 3, 4, 5, 6, 7, (struct MM){2.5, 4.0}, 8));
   return 0;
 }
 ]=])
-set(abi_cross_expected "bc 771 | 4 3 | 4.5 8 | 6.5 3 | 2 2 3 6.5\n")
+set(abi_cross_expected "bc 771 | 4 3 | 4.5 8 | 6.5 3 | 2 2 3 6.5\n53\n")
 nyc_execute_ok(
   [=[cross ABI: NYC callees compilation failed\n${stdout}${stderr}]=]
-  COMMAND "${NYC}" -O2 -c "${BINARY_DIR}/abi-cross-defs.c"
+  COMMAND "${CMAKE_COMMAND}" -E env NYC_REQUIRE_MACH_OBJECT=1 "${NYC}"
+          -O2 -fomit-frame-pointer -c "${BINARY_DIR}/abi-cross-defs.c"
           -o "${BINARY_DIR}/abi-cross-defs-nyc.o"
 )
 nyc_execute_ok(
@@ -1398,7 +1420,8 @@ nyc_execute_ok(
 )
 nyc_execute_ok(
   [=[cross ABI: NYC caller compilation failed\n${stdout}${stderr}]=]
-  COMMAND "${NYC}" -O2 -c "${BINARY_DIR}/abi-cross-main.c"
+  COMMAND "${CMAKE_COMMAND}" -E env NYC_REQUIRE_MACH_OBJECT=1 "${NYC}"
+          -O2 -fomit-frame-pointer -c "${BINARY_DIR}/abi-cross-main.c"
           -o "${BINARY_DIR}/abi-cross-main-nyc.o"
 )
 nyc_execute_ok(
@@ -2159,8 +2182,8 @@ foreach(thunk IN ITEMS extern inline)
   nyc_execute_output("machine retpoline compilation failed (${thunk})"
     "${BINARY_DIR}/retpoline-machine-${thunk}.o"
     COMMAND "${CMAKE_COMMAND}" -E env NYC_NO_MACH_OBJECT=0
-            NYC_TRACE_MACHINE_FALLBACK=1 "${NYC}"
-            --mixed-disasm=retpoline_variadic_call -O2 -c
+            NYC_REQUIRE_MACH_OBJECT=1 "${NYC}"
+            --mixed-disasm=retpoline_variadic_call -O2 -c -fomit-frame-pointer
             "-mindirect-branch=thunk-${thunk}" "${retpoline_source}"
             -o "${BINARY_DIR}/retpoline-machine-${thunk}.o"
   )
@@ -4805,6 +4828,111 @@ foreach(level IN ITEMS -O0 -O2)
   nyc_execute_ok(
     [=[int128-address-truth returned an incorrect result at ${level}\n${stdout}${stderr}]=]
     COMMAND "${BINARY_DIR}/int128-address-truth")
+endforeach()
+# A fused indexed store must address through its base pointer, not through
+# the value being stored: exact-occupancy stack-home coloring used to reuse
+# the base home for the store value between the address add and the store
+# (kernel net_assign_generic). The inline asm selects the NYIR text emitter
+# just as the kernel's BUG_ON table does.
+file(WRITE "${BINARY_DIR}/indexed-store-home.c" [=[
+typedef unsigned int u32;
+struct rcu_head { struct rcu_head *next; void (*func)(struct rcu_head *); };
+struct net_generic {
+  union {
+    struct { u32 len; struct rcu_head rcu; } s;
+    struct { struct {} __empty; void *ptr[]; };
+  };
+};
+struct net { char pad[64]; struct net_generic *gen; };
+#define GENERIC_BYTES (24 + 16 * sizeof(void *))
+static union { struct net_generic ng; unsigned char raw[GENERIC_BYTES]; }
+    generic_store;
+static union { struct net_generic ng; unsigned char raw[GENERIC_BYTES]; }
+    old_store;
+static int rcu_calls;
+static struct net_generic *last_rcu;
+static struct net_generic *alloc_generic(void) {
+  for (unsigned i = 0; i < GENERIC_BYTES; ++i)
+    generic_store.raw[i] = 0;
+  generic_store.ng.s.len = 13;
+  return &generic_store.ng;
+}
+static void kfree_rcu_stub(struct net_generic *ng, struct rcu_head *rcu) {
+  (void)rcu;
+  last_rcu = ng;
+  rcu_calls++;
+}
+static __attribute__((noinline)) int
+net_assign_generic(struct net *net, u32 id, void *data) {
+  struct net_generic *ng, *old_ng;
+  if (__builtin_expect(!!(id < 3), 0))
+    do {
+      __asm__ volatile("925: nop\n\t"
+                       ".pushsection .discard.annotate_insn, \"M\", @progbits, "
+                       "8; .long 925b - ., 3; .popsection" ::: "memory");
+      __builtin_unreachable();
+    } while (0);
+  old_ng = net->gen;
+  if (old_ng->s.len > id) {
+    old_ng->ptr[id] = data;
+    return 0;
+  }
+  ng = alloc_generic();
+  if (!ng)
+    return -12;
+  for (unsigned i = 3; i < old_ng->s.len; ++i)
+    ng->ptr[i] = old_ng->ptr[i];
+  ng->ptr[id] = data;
+  net->gen = ng;
+  kfree_rcu_stub(old_ng, &old_ng->s.rcu);
+  return 0;
+}
+int main(void) {
+  struct net net;
+  void *p = (void *)0x1234, *q = (void *)0x5678;
+  for (unsigned i = 0; i < sizeof net; ++i)
+    ((unsigned char *)&net)[i] = 0;
+  for (unsigned i = 0; i < sizeof old_store; ++i)
+    old_store.raw[i] = 0;
+  old_store.ng.s.len = 13;
+  net.gen = &old_store.ng;
+  int fast = net_assign_generic(&net, 5, p);
+  if (fast != 0 || old_store.ng.ptr[5] != p || net.gen != &old_store.ng)
+    return 1;
+  old_store.ng.s.len = 4;
+  int slow = net_assign_generic(&net, 6, q);
+  if (slow != 0 || net.gen != &generic_store.ng ||
+      generic_store.ng.s.len != 13 || generic_store.ng.ptr[6] != q ||
+      rcu_calls != 1 || last_rcu != &old_store.ng)
+    return 2;
+  return 0;
+}
+]=])
+foreach(indexed_home_opt IN ITEMS -O0 -O2)
+  nyc_execute_ok(
+    [=[indexed-store-home assembly compilation failed\n${stdout}${stderr}]=]
+    COMMAND "${NYC}" ${indexed_home_opt} -S
+            "${BINARY_DIR}/indexed-store-home.c"
+            -o "${BINARY_DIR}/indexed-store-home-${indexed_home_opt}.s")
+  nyc_execute_ok(
+    [=[indexed-store-home assembly link failed\n${stdout}${stderr}]=]
+    COMMAND "${CC}" "${BINARY_DIR}/indexed-store-home-${indexed_home_opt}.s"
+            -o "${BINARY_DIR}/indexed-store-home-asm-${indexed_home_opt}")
+  nyc_execute_ok(
+    [=[indexed-store-home assembly returned ${indexed_home_opt} failure\n${stdout}${stderr}]=]
+    COMMAND "${BINARY_DIR}/indexed-store-home-asm-${indexed_home_opt}")
+  nyc_execute_ok(
+    [=[indexed-store-home object compilation failed\n${stdout}${stderr}]=]
+    COMMAND "${NYC}" ${indexed_home_opt} -c
+            "${BINARY_DIR}/indexed-store-home.c"
+            -o "${BINARY_DIR}/indexed-store-home-${indexed_home_opt}.o")
+  nyc_execute_ok(
+    [=[indexed-store-home object link failed\n${stdout}${stderr}]=]
+    COMMAND "${CC}" "${BINARY_DIR}/indexed-store-home-${indexed_home_opt}.o"
+            -o "${BINARY_DIR}/indexed-store-home-obj-${indexed_home_opt}")
+  nyc_execute_ok(
+    [=[indexed-store-home object returned ${indexed_home_opt} failure\n${stdout}${stderr}]=]
+    COMMAND "${BINARY_DIR}/indexed-store-home-obj-${indexed_home_opt}")
 endforeach()
 file(WRITE "${BINARY_DIR}/asm-unsupported-dropped.c" [=[
 unsigned long g(unsigned long r, unsigned long y) {

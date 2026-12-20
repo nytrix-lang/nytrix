@@ -54,6 +54,7 @@ typedef struct {
   bool is_bool;
   bool pointee_bool;
   uint64_t function_bool_params;
+  uint32_t function_arity; /* C_FUNCTION_ARITY_* encoding */
   bool pointee_const;
   bool is_volatile;
   bool pointee_volatile;
@@ -68,6 +69,9 @@ typedef struct {
   c_type_t result;
   c_agg_type_t *result_agg;
   bool result_is_bool;
+  c_type_t callback_result;
+  uint32_t callback_arity;
+  uint64_t callback_bool_params;
   c_param_t *params;
   size_t param_count;
   bool variadic;
@@ -108,6 +112,7 @@ typedef struct {
   bool is_bool;
   bool pointee_bool;
   uint64_t function_bool_params;
+  uint32_t function_arity; /* C_FUNCTION_ARITY_* encoding */
   bool has_integer_constant;
   int64_t integer_constant;
   bool pointee_const;
@@ -143,6 +148,7 @@ typedef struct {
   bool function_type;
   size_t function_signature_start;
   uint64_t function_bool_params;
+  uint32_t function_arity; /* C_FUNCTION_ARITY_* encoding */
   bool function_void_params;
   bool is_const;
   bool is_bool;
@@ -229,6 +235,7 @@ typedef struct {
    * Function-pointer object: bit i set when parameter i is a _Bool.
    */
   uint64_t function_bool_params;
+  uint32_t function_arity; /* C_FUNCTION_ARITY_* encoding */
   /*
    * C_SEG_* qualifier on the object a global pointer addresses.
    */
@@ -428,7 +435,9 @@ typedef struct {
    * Parameters of the called function pointer that are _Bool (bit per index).
    */
   uint64_t indirect_bool_params;
+  uint32_t indirect_arity;
   uint64_t last_function_pointer_bool_params;
+  uint32_t last_function_pointer_arity;
   /*
    * Aggregate type referenced by the most recent parse_type result.
    */
@@ -2692,6 +2701,7 @@ static bool parse_field_declarator(c_parser_t *p, c_type_t type,
     field->kind = C_AGG_FIELD_PTR;
     field->agg = NULL;
     field->function_bool_params = p->last_function_pointer_bool_params;
+    field->function_arity = p->last_function_pointer_arity;
     field->is_function_pointer = true;
     field->function_result_type =
         c_add_pointer_levels(type, inherited_pointers);
@@ -2806,6 +2816,7 @@ static bool parse_field_declarator(c_parser_t *p, c_type_t type,
     field->has_function_signature = true;
     field->size = pointer_size;
     field->function_bool_params = p->last_function_pointer_bool_params;
+    field->function_arity = p->last_function_pointer_arity;
     field->align = pointer_size;
     return true;
   }
@@ -2847,6 +2858,7 @@ static bool parse_field_declarator(c_parser_t *p, c_type_t type,
       field->has_function_signature =
           p->last_type_function_result_type != C_BAD;
       field->function_bool_params = p->last_function_pointer_bool_params;
+      field->function_arity = p->last_function_pointer_arity;
     }
     field->elem_char_pointer = type == C_CHAR_PTR_PTR;
     field->elem_size = field->elem_pointer                      ? pointer_size
@@ -4042,6 +4054,7 @@ static bool static_typeof_expr_type_impl(c_parser_t *p, c_type_t *type,
         p->last_type_function_type =
             alias->function_type || alias->type == C_FUNC_PTR;
         p->last_function_pointer_bool_params = alias->function_bool_params;
+        p->last_function_pointer_arity = alias->function_arity;
         p->last_type_is_function_type_alias = alias->function_type;
         p->last_type_function_void_params = alias->function_void_params;
         p->last_type_array_size = alias->array_size;
@@ -4736,6 +4749,7 @@ static bool parse_type(c_parser_t *p, c_type_t *type, bool allow_void) {
    * declarator sets it below.
    */
   p->last_function_pointer_bool_params = 0;
+  p->last_function_pointer_arity = 0;
   bool typeof_resolved = false;
   p->last_type_const = false;
   p->last_type_const_pointer = false;
@@ -5038,6 +5052,7 @@ static bool parse_type(c_parser_t *p, c_type_t *type, bool allow_void) {
       p->last_type_function_type =
           alias->function_type || alias->type == C_FUNC_PTR;
       p->last_function_pointer_bool_params = alias->function_bool_params;
+      p->last_function_pointer_arity = alias->function_arity;
       p->last_type_is_function_type_alias = alias->function_type;
       p->last_type_function_void_params = alias->function_void_params;
       ++p->pos;
@@ -5496,6 +5511,43 @@ static uint64_t function_pointer_bool_mask(c_parser_t *p, size_t start,
   return mask;
 }
 
+/*
+ * Prototype arity of the parameter list in tokens [start, end), where `end`
+ * is the closing parenthesis, in the C_FUNCTION_ARITY_* encoding. An empty
+ * list is an unprototyped declaration and
+ * stays unknown; `(void)`, or a lone typedef of void, has no parameters.
+ */
+static uint32_t function_pointer_arity(c_parser_t *p, size_t start,
+                                       size_t end) {
+  if (start >= end || end > p->token_count)
+    return 0;
+  if (end == start + 1 && tok_is(p, start, "void"))
+    return C_FUNCTION_ARITY_KNOWN;
+  if (end == start + 1 && tok_ident(p->tokens[start])) {
+    const c_typedef_t *alias = find_typedef(p, p->tokens[start]);
+    if (alias && alias->is_void && !alias->is_array)
+      return C_FUNCTION_ARITY_KNOWN;
+  }
+  uint32_t count = 1;
+  uint32_t flags = C_FUNCTION_ARITY_KNOWN;
+  size_t depth = 0;
+  for (size_t at = start; at < end; ++at) {
+    if (tok_is(p, at, "(") || tok_is(p, at, "[") || tok_is(p, at, "{"))
+      ++depth;
+    else if (tok_is(p, at, ")") || tok_is(p, at, "]") || tok_is(p, at, "}"))
+      depth = depth ? depth - 1 : 0;
+    else if (depth == 0 && tok_is(p, at, ","))
+      ++count;
+    else if (depth == 0 && tok_is(p, at, "...")) {
+      flags |= C_FUNCTION_ARITY_VARIADIC;
+      --count; /* the ellipsis is not a parameter */
+    }
+  }
+  if (count > C_FUNCTION_ARITY_COUNT_MASK)
+    return 0;
+  return flags | count;
+}
+
 static bool parse_function_pointer_declarator(c_parser_t *p, ny_ctok_t *name) {
   if (!tok_is(p, p->pos, "("))
     return false;
@@ -5555,6 +5607,8 @@ static bool parse_function_pointer_declarator(c_parser_t *p, ny_ctok_t *name) {
   }
   p->last_function_pointer_bool_params =
       function_pointer_bool_mask(p, params_start, p->pos - 1);
+  p->last_function_pointer_arity =
+      function_pointer_arity(p, params_start, p->pos - 1);
   return true;
 }
 
@@ -11969,6 +12023,9 @@ static bool try_collect_external_function_pointer_array(c_parser_t *p,
         (c_global_t){.name = name,
                      .len = (size_t)extent * pointer_size,
                      .type = C_FUNC_PTR,
+                     .function_arity = probe.last_function_pointer_arity,
+                     .function_bool_params = probe.last_function_pointer_bool_params,
+                     .function_result_type = probe.last_type_function_result_type,
                      .is_array = true,
                      .array_incomplete = incomplete,
                      .array_rank = 1,
@@ -12069,6 +12126,9 @@ static bool try_collect_function_pointer_array(c_parser_t *p, bool *matched) {
     alias_probe.pos = alias_initializer_pos + 2;
     c_global_t global = {.name = name,
                          .type = alias_element_type,
+                         .function_result_type = alias_probe.last_type_function_result_type,
+                         .function_bool_params = alias_probe.last_function_pointer_bool_params,
+                         .function_arity = alias_probe.last_function_pointer_arity,
                          .agg = alias_probe.last_type_agg,
                          .is_array = true,
                          .is_pointer_array = true,
@@ -12195,6 +12255,9 @@ static bool try_collect_function_pointer_array(c_parser_t *p, bool *matched) {
       existing->array_incomplete = false;
       existing->is_tentative = false;
       existing->is_function_pointer_array = global.is_function_pointer_array;
+      existing->function_result_type = global.function_result_type;
+      existing->function_bool_params = global.function_bool_params;
+      existing->function_arity = global.function_arity;
     } else {
       if (p->global_count >= p->global_capacity) {
         free(global.bytes);
@@ -12231,6 +12294,9 @@ static bool try_collect_function_pointer_array(c_parser_t *p, bool *matched) {
       c_type_t parsed_type;
       if (!parse_type(p, &parsed_type, true) || !c_type_is_pointer(parsed_type))
         return false;
+      c_type_t callback_type = p->last_type_function_result_type;
+      uint32_t callback_count = p->last_function_pointer_arity;
+      uint64_t callback_mask = p->last_function_pointer_bool_params;
       bool pointer_const = p->last_type_const_pointer;
       c_agg_type_t *pointer_agg = p->last_type_agg;
       c_array_declarator_t declarator = {0};
@@ -12242,6 +12308,9 @@ static bool try_collect_function_pointer_array(c_parser_t *p, bool *matched) {
         return false;
       c_global_t global = {.name = declarator.name,
                            .type = parsed_type,
+                           .function_result_type = callback_type,
+                           .function_arity = callback_count,
+                           .function_bool_params = callback_mask,
                            .agg = pointer_agg,
                            .is_array = true,
                            .is_pointer_array = true,
@@ -12368,6 +12437,9 @@ static bool try_collect_function_pointer_array(c_parser_t *p, bool *matched) {
         free(existing->bytes);
         free(existing->relocs);
         free(existing->section);
+        existing->function_result_type = global.function_result_type;
+        existing->function_arity = global.function_arity;
+        existing->function_bool_params = global.function_bool_params;
         existing->bytes = global.bytes;
         existing->len = global.len;
         existing->relocs = global.relocs;
@@ -12399,6 +12471,9 @@ static bool try_collect_function_pointer_array(c_parser_t *p, bool *matched) {
       c_type_t parsed_type;
       if (!parse_type(p, &parsed_type, true) || !c_type_is_pointer(parsed_type))
         return false;
+      c_type_t callback_type = p->last_type_function_result_type;
+      uint32_t callback_count = p->last_function_pointer_arity;
+      uint64_t callback_mask = p->last_function_pointer_bool_params;
       bool pointer_const = p->last_type_const_pointer;
       c_agg_type_t *pointer_agg = p->last_type_agg;
       c_array_declarator_t declarator = {0};
@@ -12426,6 +12501,9 @@ static bool try_collect_function_pointer_array(c_parser_t *p, bool *matched) {
           .bytes = bytes,
           .len = len,
           .type = parsed_type,
+          .function_result_type = callback_type,
+          .function_arity = callback_count,
+          .function_bool_params = callback_mask,
           .agg = pointer_agg,
           .is_array = true,
           .array_rank = 1,
@@ -12561,6 +12639,9 @@ static bool try_collect_function_pointer_array(c_parser_t *p, bool *matched) {
                        .is_array = true,
                        .is_pointer_array = true,
                        .is_function_pointer_array = true,
+                       .function_result_type = result_type,
+                       .function_arity = function_pointer_arity(p, array_close + 3, params_end - 1),
+                       .function_bool_params = function_pointer_bool_mask(p, array_close + 3, params_end - 1),
                        .is_local = is_static,
                        .is_const = is_const};
   size_t count = 0;
@@ -12667,7 +12748,11 @@ static bool try_collect_function_pointer_array(c_parser_t *p, bool *matched) {
   }
   if (existing) {
     global.is_const = existing->is_const;
-    global.function_result_type = existing->function_result_type;
+    if (!global.function_arity && existing->function_arity) {
+      global.function_result_type = existing->function_result_type;
+      global.function_arity = existing->function_arity;
+      global.function_bool_params = existing->function_bool_params;
+    }
     if (!global.section)
       global.section = existing->section;
     else
@@ -15090,6 +15175,7 @@ static bool try_collect_function_pointer_global(c_parser_t *p, bool *matched) {
       c_agg_type_t *result_agg = p->last_type_function_result_agg;
       section = p->last_type_section;
       uint64_t result_bool_params = p->last_function_pointer_bool_params;
+      uint32_t result_arity = p->last_function_pointer_arity;
       if (!parse_name(p, &name))
         return false;
       ny_ctok_t declarator_section = {0};
@@ -15199,6 +15285,7 @@ static bool try_collect_function_pointer_global(c_parser_t *p, bool *matched) {
                            .type = C_FUNC_PTR,
                            .function_result_type = result_type,
                            .function_bool_params = result_bool_params,
+                           .function_arity = result_arity,
                            .agg = result_agg,
                            .is_const = is_const,
                            .is_external = is_external,
@@ -15282,11 +15369,14 @@ static bool try_collect_function_pointer_global(c_parser_t *p, bool *matched) {
     fail(p, "malformed file-scope function-pointer declarator");
     return false;
   }
+  size_t params_start = p->pos;
   size_t close = skip_balanced(p, p->pos - 1, "(", ")");
   if (close >= p->token_count) {
     fail(p, "unterminated file-scope function-pointer parameters");
     return false;
   }
+  uint32_t declarator_arity =
+      function_pointer_arity(p, params_start, close - 1);
   p->pos = close;
   ny_ctok_t trailing_section = {0};
   if (!parse_trailing_file_scope_attributes(p, &trailing_section))
@@ -15323,6 +15413,8 @@ static bool try_collect_function_pointer_global(c_parser_t *p, bool *matched) {
         .is_const = is_const,
         .is_external = is_external,
         .is_tentative = !is_external,
+        .function_arity = declarator_arity,
+        .function_bool_params = function_pointer_bool_mask(p, params_start, close - 1),
         .function_result_type = result_type};
     return true;
   }
@@ -15404,6 +15496,7 @@ static bool try_collect_function_pointer_global(c_parser_t *p, bool *matched) {
                       .reloc_capacity = reloc_count,
                       .type = C_FUNC_PTR,
                       .function_result_type = result_type,
+                      .function_arity = declarator_arity,
                       .is_const = is_const,
                       .is_external = is_external,
                       .is_tentative = !is_external && !has_initializer,
@@ -16477,6 +16570,9 @@ static bool parse_signature(c_parser_t *p, c_function_t *fn) {
           ? p->last_type_agg
           : NULL;
   ny_ctok_t name;
+  c_type_t callback_result = result == C_FUNC_PTR ? p->last_type_function_result_type : result;
+  uint32_t callback_arity = result == C_FUNC_PTR ? p->last_function_pointer_arity : 0;
+  uint64_t callback_bool_params = result == C_FUNC_PTR ? p->last_function_pointer_bool_params : 0;
   bool returns_function_pointer =
       p->pos + 3 < p->token_count && tok_is(p, p->pos, "(") &&
       tok_is(p, p->pos + 1, "*") && tok_ident(p->tokens[p->pos + 2]) &&
@@ -16555,6 +16651,11 @@ static bool parse_signature(c_parser_t *p, c_function_t *fn) {
     fn->result = result;
     fn->result_agg = result_agg;
     fn->result_is_bool = result_is_bool;
+    if (source && result == C_FUNC_PTR) {
+      fn->callback_result = source->callback_result;
+      fn->callback_arity = source->callback_arity;
+      fn->callback_bool_params = source->callback_bool_params;
+    }
     fn->params = params;
     fn->param_count = count;
     fn->variadic = variadic;
@@ -16578,10 +16679,13 @@ static bool parse_signature(c_parser_t *p, c_function_t *fn) {
         }
         c_type_t type;
         uint64_t param_function_bool_params = 0;
+        uint32_t param_function_arity = 0;
         if (!parse_type(p, &type, true))
           goto error;
-        if (type == C_FUNC_PTR)
+        if (type == C_FUNC_PTR) {
           param_function_bool_params = p->last_function_pointer_bool_params;
+          param_function_arity = p->last_function_pointer_arity;
+        }
         bool is_bool_param = p->last_type_bool;
         c_type_t pointer_base_type = p->last_type_base_type;
         unsigned pointer_depth = p->last_type_pointer_count;
@@ -16636,6 +16740,7 @@ static bool parse_signature(c_parser_t *p, c_function_t *fn) {
         } else if (parse_function_pointer_declarator(p, &param_name)) {
           type = C_FUNC_PTR;
           param_function_bool_params = p->last_function_pointer_bool_params;
+          param_function_arity = p->last_function_pointer_arity;
         } else {
           unsigned decl_ptr_depth = 0;
           if (parse_parenthesized_pointer_array_declarator(p, &param_name,
@@ -16797,6 +16902,7 @@ static bool parse_signature(c_parser_t *p, c_function_t *fn) {
             .is_bool = is_bool_param && !c_type_is_pointer(type),
             .pointee_bool = is_bool_param && type == C_CHAR_PTR,
             .function_bool_params = param_function_bool_params,
+            .function_arity = param_function_arity,
             .pointee_const = c_type_is_pointer(type) && p->last_type_const,
             .is_volatile = is_volatile,
             .pointee_volatile = pointee_volatile,
@@ -16815,6 +16921,7 @@ static bool parse_signature(c_parser_t *p, c_function_t *fn) {
       fail(p, "malformed function-pointer return declarator");
       goto error;
     }
+    size_t params_start = p->pos;
     size_t depth = 1;
     while (p->pos < p->token_count && depth) {
       if (accept(p, "("))
@@ -16828,12 +16935,19 @@ static bool parse_signature(c_parser_t *p, c_function_t *fn) {
       fail(p, "unterminated function-pointer return type");
       goto error;
     }
+    callback_arity = function_pointer_arity(p, params_start, p->pos - 1);
+    callback_bool_params = function_pointer_bool_mask(p, params_start, p->pos - 1);
   }
   if (fn) {
     fn->name = name;
     fn->result = result;
     fn->result_agg = result_agg;
     fn->result_is_bool = result_is_bool;
+    if (result == C_FUNC_PTR) {
+      fn->callback_result = callback_result;
+      fn->callback_arity = callback_arity;
+      fn->callback_bool_params = callback_bool_params;
+    }
     fn->params = params;
     fn->param_count = count;
     fn->variadic = variadic;
@@ -17349,6 +17463,10 @@ static bool collect_functions(c_parser_t *p) {
           .function_bool_params =
               function_pointer
                   ? function_pointer_probe.last_function_pointer_bool_params
+                  : 0,
+          .function_arity =
+              function_pointer
+                  ? function_pointer_probe.last_function_pointer_arity
                   : 0,
           .function_void_params = function_void_params,
           .is_const = is_const,

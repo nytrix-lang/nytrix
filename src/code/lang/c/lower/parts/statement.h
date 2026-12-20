@@ -2134,6 +2134,7 @@ static bool lower_statement_range(c_parser_t *p, size_t start, size_t end,
       bool decl_is_bool = p->last_type_bool;
       c_type_t decl_function_result_type = p->last_type_function_result_type;
       uint64_t decl_function_bool_params = p->last_function_pointer_bool_params;
+      uint32_t decl_function_arity = p->last_function_pointer_arity;
       c_agg_type_t *decl_function_result_agg = p->last_type_function_result_agg;
       /*
        * Array brackets on a function-pointer typedef can clear the result
@@ -2145,6 +2146,8 @@ static bool lower_statement_range(c_parser_t *p, size_t start, size_t end,
         if (base_alias && base_alias->function_result_type != C_BAD) {
           decl_function_result_type = base_alias->function_result_type;
           decl_function_result_agg = base_alias->function_result_agg;
+          decl_function_bool_params = base_alias->function_bool_params;
+          decl_function_arity = base_alias->function_arity;
         }
       }
       bool is_const = c_type_is_pointer(type) ? p->last_type_const_pointer
@@ -2178,6 +2181,8 @@ static bool lower_statement_range(c_parser_t *p, size_t start, size_t end,
             fail(p, "unterminated static local function-pointer array type");
             break;
           }
+          decl_function_arity = function_pointer_arity(p, p->pos, parameters_after - 1);
+          decl_function_bool_params = function_pointer_bool_mask(p, p->pos, parameters_after - 1);
         } else if (decl_function_result_type == C_BAD) {
           fail(p,
                "static local function-pointer array requires a function type");
@@ -2189,18 +2194,19 @@ static bool lower_statement_range(c_parser_t *p, size_t start, size_t end,
                 NULL, (ny_ctok_t){0})) {
           break;
         }
+        p->locals[p->local_count - 1].function_arity = decl_function_arity;
+        p->locals[p->local_count - 1].function_bool_params = decl_function_bool_params;
         p->locals[p->local_count - 1].function_result_type =
             decl_function_result_type != C_BAD ? decl_function_result_type
                                                : type;
         continue;
       }
-      if (type == C_BAD) {
-        int function_pointer_array = lower_local_function_pointer_array(p);
-        if (function_pointer_array < 0)
-          break;
-        if (function_pointer_array > 0)
-          continue;
-      }
+      int function_pointer_array =
+          lower_local_function_pointer_array(p, type, decl_agg);
+      if (function_pointer_array < 0)
+        break;
+      if (function_pointer_array > 0)
+        continue;
       ny_ctok_t function_pointer_name = {0};
       if (type == C_BAD &&
           parse_function_pointer_returning_function_pointer_declarator(
@@ -2225,6 +2231,7 @@ static bool lower_statement_range(c_parser_t *p, size_t start, size_t end,
         function_pointer->function_result_type = type;
         function_pointer->function_bool_params =
             p->last_function_pointer_bool_params;
+        function_pointer->function_arity = p->last_function_pointer_arity;
         if (accept(p, "=")) {
           c_value_t value = parse_expr(p, 1);
           bool compatible = value.type == C_FUNC_PTR ||
@@ -2767,6 +2774,7 @@ static bool lower_statement_range(c_parser_t *p, size_t start, size_t end,
           local->pointee_seg = pointee_seg;
           local->function_result_type = decl_function_result_type;
           local->function_bool_params = decl_function_bool_params;
+          local->function_arity = decl_function_arity;
           if (decl_function_result_agg)
             local->agg = decl_function_result_agg;
           local->address_taken = true;
@@ -3024,6 +3032,7 @@ static bool lower_statement_range(c_parser_t *p, size_t start, size_t end,
             local->agg = decl_agg;
           local->function_result_type = decl_function_result_type;
           local->function_bool_params = decl_function_bool_params;
+          local->function_arity = decl_function_arity;
           local->is_bool = decl_is_bool && !c_type_is_pointer(type);
           local->pointee_bool = decl_is_bool && type == C_CHAR_PTR;
           if (decl_function_result_agg)
@@ -3185,6 +3194,7 @@ static bool lower_statement_range(c_parser_t *p, size_t start, size_t end,
             local->agg = decl_agg;
           local->function_result_type = decl_function_result_type;
           local->function_bool_params = decl_function_bool_params;
+          local->function_arity = decl_function_arity;
           local->is_bool = decl_is_bool && !c_type_is_pointer(type);
           local->pointee_bool = decl_is_bool && type == C_CHAR_PTR;
           if (decl_function_result_agg)

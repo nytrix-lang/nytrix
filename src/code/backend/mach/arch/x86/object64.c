@@ -4828,6 +4828,9 @@ static bool mach_load_call_arg_rax(nyr_x64_mach_enc_t *e,
   return mach_load_op_rax(e, arg);
 }
 
+static const int mach_abi_gp_sysv[] = {7, 6, 2, 1, 8, 9};
+static const int mach_abi_gp_win[] = {1, 2, 8, 9};
+
 /*
  * Map the integer arguments of a normal ABI call to their destination
  * registers. Aggregates are reported rather than modeled because the caller
@@ -4844,10 +4847,8 @@ static void mach_call_gp_arg_dests(const nyr_x64_mach_enc_t *e,
   if (!e || !in || !in->args)
     return;
 
-  static const int gp_sysv[] = {7, 6, 2, 1, 8, 9};
-  static const int gp_win[] = {1, 2, 8, 9};
   bool is_win = e->target && e->target->abi == NY_NATIVE_ABI_WIN64;
-  const int *gp = is_win ? gp_win : gp_sysv;
+  const int *gp = is_win ? mach_abi_gp_win : mach_abi_gp_sysv;
   size_t max_gp = is_win ? 4 : 6;
   size_t gp_n = 0, ordinal_n = 0;
   size_t n =
@@ -15147,6 +15148,20 @@ static bool mach_seed_float_preg(nyr_x64_mach_enc_t *e, uint32_t vreg) {
   return true;
 }
 
+static bool mach_load_sse_return(nyr_x64_mach_enc_t *e,
+                                 const nyr_mach_operand_t *src, unsigned dst) {
+  if (!mach_is_float(e->mach, src))
+    return mach_load_call_arg_preg(e, src, 0, -1) && mach_mov_rax_xmm(e, dst);
+  bool f32 = mach_is_f32(e->mach, src);
+  int preg = src->kind == NYR_MACH_OPERAND_VREG
+                 ? mach_vreg_fpreg(e, src->as.reg) : -1;
+  if (e->fp_fast_path && preg >= 0)
+    return mach_seed_float_preg(e, src->as.reg) &&
+           ((unsigned)preg == dst || mach_sse_mov_reg(e, dst, (unsigned)preg, f32));
+  return mach_load_xmm(e, mach_slot_off(e, src), f32, dst);
+}
+
+
 static bool mach_load_float_operand(nyr_x64_mach_enc_t *e,
                                     const nyr_mach_operand_t *op, bool f32,
                                     unsigned scratch, unsigned *out_reg) {
@@ -15982,21 +15997,19 @@ static bool mach_prepare_direct_params(nyr_x64_mach_enc_t *e) {
     direct_sources[slot] = -1;
   }
 
-  static const int gp_sysv[] = {7, 6, 2, 1, 8, 9};
-  static const int gp_win[] = {1, 2, 8, 9};
   bool is_win = e->target && e->target->abi == NY_NATIVE_ABI_WIN64;
-  const int *gp_regs = is_win ? gp_win : gp_sysv;
+  const int *gp_regs = is_win ? mach_abi_gp_win : mach_abi_gp_sysv;
   size_t gp_arg = 0;
   for (size_t slot = 0; slot < mach->param_count; ++slot) {
     nyr_mach_type_t type = mach->frame_slots[slot].type;
     bool is_fp = type == NYR_MACH_TYPE_F32 || type == NYR_MACH_TYPE_F64;
     if (is_win) {
       if (!is_fp && e->target && slot < e->target->gp_arg_reg_count &&
-          slot < sizeof(gp_win) / sizeof(gp_win[0]))
+          slot < sizeof(mach_abi_gp_win) / sizeof(mach_abi_gp_win[0]))
         source_regs[slot] = gp_regs[slot];
     } else {
       if (!is_fp && e->target && gp_arg < e->target->gp_arg_reg_count &&
-          gp_arg < sizeof(gp_sysv) / sizeof(gp_sysv[0]))
+          gp_arg < sizeof(mach_abi_gp_sysv) / sizeof(mach_abi_gp_sysv[0]))
         source_regs[slot] = gp_regs[gp_arg];
       if (!is_fp)
         ++gp_arg;
@@ -16605,7 +16618,6 @@ static bool mach_emit_early_exit(nyr_x64_mach_enc_t *e, const char *name,
         (m->param_types && m->param_types[p] == NYIR_PARAM_AGGREGATE))
       return true;
   }
-  static const int gp_sysv[] = {7, 6, 2, 1, 8, 9};
   int *param_reg = malloc(m->vreg_len * sizeof(*param_reg));
   bool *param_is32 = calloc(m->vreg_len, sizeof(*param_is32));
   int *shl32_reg = malloc(m->vreg_len * sizeof(*shl32_reg));
@@ -16646,7 +16658,7 @@ static bool mach_emit_early_exit(nyr_x64_mach_enc_t *e, const char *name,
           in->src0.as.frame_index < m->param_count &&
           in->dst.kind == NYR_MACH_OPERAND_VREG &&
           in->dst.as.reg < m->vreg_len && !cmp) {
-        param_reg[in->dst.as.reg] = gp_sysv[in->src0.as.frame_index];
+        param_reg[in->dst.as.reg] = mach_abi_gp_sysv[in->src0.as.frame_index];
         param_is32[in->dst.as.reg] = false;
       } else if (in->opcode == NYR_MACH_COPY && !cmp &&
                  in->src0.kind == NYR_MACH_OPERAND_IMM &&
@@ -16978,10 +16990,8 @@ static bool mach_spill_params(nyr_x64_mach_enc_t *e) {
           in->args[ai].as.frame_index < mach->frame_slot_len)
         param_used[in->args[ai].as.frame_index] = true;
   }
-  static const int gp_sysv[] = {7, 6, 2, 1, 8, 9};
-  static const int gp_win[] = {1, 2, 8, 9};
   bool is_win = e->target && e->target->abi == NY_NATIVE_ABI_WIN64;
-  const int *gp_regs = is_win ? gp_win : gp_sysv;
+  const int *gp_regs = is_win ? mach_abi_gp_win : mach_abi_gp_sysv;
   size_t gp_arg = 0, fp_arg = 0, ordinal = 0, stack_arg = 0;
   for (size_t slot = 0; slot < mach->frame_slot_len; ++slot) {
     if (!params[slot])
@@ -17090,10 +17100,12 @@ static bool mach_spill_params(nyr_x64_mach_enc_t *e) {
     }
     if (is_win)
       ++ordinal;
-    else if (is_fp)
-      ++fp_arg;
-    else
-      ++gp_arg;
+    else if (!from_stack) {
+      if (is_fp)
+        ++fp_arg;
+      else
+        ++gp_arg;
+    }
   }
   free(param_used);
   free(params);
@@ -18558,6 +18570,31 @@ static bool mach_build_block_entry_tables(nyr_x64_mach_enc_t *e) {
   return true;
 }
 
+static bool mach_verify_physical_abi(nyr_x64_mach_enc_t *e) {
+  const ny_native_target_info_t *target = e->target;
+  if (!target || !e->mach->c_abi)
+    return true;
+  static const char *const gpr[] = {
+      "%rax", "%rcx", "%rdx", "%rbx", "%rsp", "%rbp", "%rsi", "%rdi",
+      "%r8", "%r9", "%r10", "%r11", "%r12", "%r13", "%r14", "%r15"};
+  static const char *const xmm[] = {"%xmm0", "%xmm1", "%xmm2", "%xmm3",
+                                   "%xmm4", "%xmm5", "%xmm6", "%xmm7"};
+  bool windows = target->abi == NY_NATIVE_ABI_WIN64;
+  size_t gp_count = windows ? 4 : 6;
+  size_t fp_count = windows ? 4 : 8;
+  const int *gp = windows ? mach_abi_gp_win : mach_abi_gp_sysv;
+  if (target->gp_arg_reg_count != gp_count || target->fp_arg_reg_count != fp_count ||
+      target->stack_align != 16 || target->shadow_space_bytes != (windows ? 32u : 0u))
+    return mach_err(e, "x64 machine verify: target ABI register counts or stack contract");
+  for (size_t i = 0; i < gp_count; ++i)
+    if (!target->gp_arg_regs[i] || strcmp(target->gp_arg_regs[i], gpr[gp[i]]) != 0)
+      return mach_err(e, "x64 machine verify: target ABI integer register order");
+  for (size_t i = 0; i < fp_count; ++i)
+    if (!target->fp_arg_regs[i] || strcmp(target->fp_arg_regs[i], xmm[i]) != 0)
+      return mach_err(e, "x64 machine verify: target ABI SSE register order");
+  return true;
+}
+
 static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                                  bool tag_return) {
   (void)tag_return;
@@ -18567,7 +18604,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
   e->rbp_ref_seen = false;
   e->had_frame_or_rbp = false;
   const nyr_mach_func_t *mach = e->mach;
-  if (!mach_validate_target_features(e))
+  if (!mach_validate_target_features(e) || !mach_verify_physical_abi(e))
     return false;
   if (mach->x64_endbr &&
       !mach_bytes(e, (const unsigned char[]){0xf3, 0x0f, 0x1e, 0xfa}, 4))
@@ -22486,6 +22523,11 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                 } else if (rhs_in_rax) {
                   if (!mach_alu_preg_preg(e, in->opcode, dp, 0))
                     return false;
+                  if (in->opcode == NYR_MACH_ADD ||
+                      in->opcode == NYR_MACH_SUB ||
+                      in->opcode == NYR_MACH_AND || in->opcode == NYR_MACH_OR ||
+                      in->opcode == NYR_MACH_XOR)
+                    e->flags_sz_vreg = (int)in->dst.as.reg;
                 } else if (mach_vreg_assigned_preg(e, in->src1.as.reg) >= 0) {
                   /*
                    * The source owns a register assignment, but seeding did
@@ -22497,6 +22539,12 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                       e, "resident ALU source has no usable physical register");
                 } else if (!mach_alu_preg_home(e, in->opcode, dp, rhs_home)) {
                   return false;
+                } else if (in->opcode == NYR_MACH_ADD ||
+                           in->opcode == NYR_MACH_SUB ||
+                           in->opcode == NYR_MACH_AND ||
+                           in->opcode == NYR_MACH_OR ||
+                           in->opcode == NYR_MACH_XOR) {
+                  e->flags_sz_vreg = (int)in->dst.as.reg;
                 }
                 emitted = true;
               }
@@ -22586,6 +22634,12 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                   return false;
                 emitted2 = mach_alu_preg_preg(e, in->opcode, dp, 0);
               }
+              if (emitted2 && (in->opcode == NYR_MACH_ADD ||
+                               in->opcode == NYR_MACH_SUB ||
+                               in->opcode == NYR_MACH_AND ||
+                               in->opcode == NYR_MACH_OR ||
+                               in->opcode == NYR_MACH_XOR))
+                e->flags_sz_vreg = (int)in->dst.as.reg;
               if (emitted2 && !e->home_store_counts)
                 e->alu_commute_ops++;
             } else if (and_mask32 && ap >= 0) {
@@ -22668,8 +22722,16 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                   (fold == 0xff || fold == 0xffff))
                 emitted2 =
                     mach_movzx_preg_preg(e, dp, dp, fold == 0xff ? 8 : 16);
-              else
+              else {
                 emitted2 = mach_alu_preg_imm(e, in->opcode, dp, fold);
+                if (emitted2 && (((in->opcode == NYR_MACH_ADD ||
+                                   in->opcode == NYR_MACH_SUB ||
+                                   in->opcode == NYR_MACH_OR ||
+                                   in->opcode == NYR_MACH_XOR) &&
+                                  fold != 0) ||
+                                 (in->opcode == NYR_MACH_AND && fold != -1)))
+                  e->flags_sz_vreg = (int)in->dst.as.reg;
+              }
             } else if (in->src1.kind == NYR_MACH_OPERAND_VREG) {
               if (!mach_seed_colored_preg(e, in->src1.as.reg))
                 return false;
@@ -22700,6 +22762,12 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                              mach_alu_preg_preg(e, in->opcode, dp, 0);
                 }
               }
+              if (emitted2 && (in->opcode == NYR_MACH_ADD ||
+                               in->opcode == NYR_MACH_SUB ||
+                               in->opcode == NYR_MACH_AND ||
+                               in->opcode == NYR_MACH_OR ||
+                               in->opcode == NYR_MACH_XOR))
+                e->flags_sz_vreg = (int)in->dst.as.reg;
               /*
                * bp == dp (shared color across a def) is rare; leave it to
                * the generic path rather than reasoning about clobber order.
@@ -25454,10 +25522,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
          * class.
          */
         bool is_win = e->target && e->target->abi == NY_NATIVE_ABI_WIN64;
-        static const int gp_sysv[] = {7, 6, 2,
-                                      1, 8, 9}; /* rdi rsi rdx rcx r8 r9 */
-        static const int gp_win[] = {1, 2, 8, 9};
-        const int *gp = is_win ? gp_win : gp_sysv;
+        const int *gp = is_win ? mach_abi_gp_win : mach_abi_gp_sysv;
         size_t max_gp = is_win ? 4 : 6;
         size_t max_fp = is_win ? 4 : 8;
         size_t gp_n = 0, fp_n = 0, ordinal_n = 0, stack_n = 0;
@@ -25467,40 +25532,23 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
         bool agg_reg[NYIR_CALL_MAX_ARGS] = {0};
         bool agg_mem[NYIR_CALL_MAX_ARGS] = {0}; /* by-value on stack */
         uint32_t agg_size[NYIR_CALL_MAX_ARGS] = {0};
+        size_t agg_stack_slot[NYIR_CALL_MAX_ARGS] = {0};
         if (in->args_len > NYIR_CALL_MAX_ARGS)
           return mach_err(e, "x64 machine form encode: too many call args");
         for (size_t ai = 0; ai < in->args_len; ++ai) {
           if (in->arg_sizes && in->arg_sizes[ai] > 0) {
-            uint32_t size = NYIR_ARG_AGG_SIZE(in->arg_sizes[ai]);
-            unsigned c0 = NYIR_ARG_AGG_CLASS(in->arg_sizes[ai], 0);
-            unsigned c1 = NYIR_ARG_AGG_CLASS(in->arg_sizes[ai], 1);
-            unsigned gpn = 0, fpn = 0;
-            bool ok = size > 0 && size <= 16;
-            if (c0 == NYIR_ARG_CLASS_INTEGER)
-              gpn++;
-            else if (c0 == NYIR_ARG_CLASS_SSE)
-              fpn++;
-            else if (c0 != NYIR_ARG_CLASS_NONE)
-              ok = false;
-            if (size > 8) {
-              if (c1 == NYIR_ARG_CLASS_INTEGER)
-                gpn++;
-              else if (c1 == NYIR_ARG_CLASS_SSE)
-                fpn++;
-              else if (c1 != NYIR_ARG_CLASS_NONE)
-                ok = false;
-            }
-            agg_size[ai] = size;
-            if (ok && !is_win && gp_n + gpn <= max_gp && fp_n + fpn <= max_fp) {
+            nyr_mach_sysv_aggregate_t aggregate;
+            if (is_win || !nyr_mach_sysv_aggregate_parameter(
+                              in->arg_sizes[ai], max_gp, max_fp,
+                              &gp_n, &fp_n, &aggregate))
+              return mach_err(e, "x64 machine verify: invalid aggregate argument class");
+            agg_size[ai] = aggregate.size;
+            if (aggregate.in_registers) {
               agg_reg[ai] = true;
-              gp_n += gpn;
-              fp_n += fpn;
             } else {
-              /*
-               * MEMORY class / oversized: copy aggregate onto the stack.
-               */
               agg_mem[ai] = true;
-              stack_n += (size + 7) / 8;
+              agg_stack_slot[ai] = stack_n;
+              stack_n += aggregate.chunks;
             }
             continue;
           }
@@ -25604,10 +25652,15 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           if (gp_arg[ai] && !gp_direct[ai])
             gp_spill_index[ai] = (int)gp_spill_n++;
         size_t shadow = is_win && e->target ? e->target->shadow_space_bytes : 0;
+        if (e->rsp_adjust != 0 || (is_win && shadow < 32))
+          return mach_err(e, "x64 machine verify: invalid call stack or shadow space");
         size_t outgoing_bytes = stack_n * 8 + shadow;
         size_t staging_bytes = gp_spill_n * 8;
         size_t stack_bytes =
             ((outgoing_bytes + staging_bytes) + 15) & ~(size_t)15;
+        if (stack_bytes < outgoing_bytes || stack_bytes - outgoing_bytes < staging_bytes ||
+            stack_bytes > INT_MAX || (stack_bytes & 15))
+          return mach_err(e, "x64 machine verify: invalid outgoing call frame");
         if (stack_bytes) {
           if (!mach_call_stack_adjust(e, stack_bytes, false))
             return false;
@@ -25640,6 +25693,8 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           if (call_arg_move_dst[k] == 0)
             mach_rax_invalidate(e);
         }
+        size_t expected_gp = gp_n, expected_fp = fp_n;
+        size_t expected_ordinal = ordinal_n;
         gp_n = fp_n = ordinal_n = 0;
         size_t stack_i = 0;
         /*
@@ -25657,7 +25712,8 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
               !mach_rex(e, true, false, false, false) || !mach_u8(e, 0x8d) ||
               !mach_rsp_disp(
                   e, 7,
-                  (int32_t)(shadow + stack_i * 8)) || /* lea disp(%rsp),%rdi */
+                  (int32_t)(shadow + agg_stack_slot[ai] * 8)) ||
+              /* lea disp(%rsp),%rdi */
               !mach_rex(e, true, false, false, false) ||
               !mach_u8(e, 0xc7) || !mach_u8(e, 0xc1) ||
               !mach_i32(e, (int32_t)size) || /* mov $size,%rcx */
@@ -25671,10 +25727,9 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
              * already copied above; still advance stack slot order
              */
             size_t size8 = (agg_size[ai] + 7) / 8;
-            bool is_win_arg = is_win;
-            (void)is_win_arg;
-            if (stack_i + size8 <= stack_n)
-              stack_i += size8;
+            if (stack_i != agg_stack_slot[ai] || size8 > stack_n - stack_i)
+              return mach_err(e, "x64 machine verify: misplaced stack aggregate");
+            stack_i += size8;
             continue;
           }
           if (in->arg_sizes && in->arg_sizes[ai] > 0) {
@@ -25689,6 +25744,8 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                 if (classes[ch] == NYIR_ARG_CLASS_NONE)
                   continue;
                 if (classes[ch] == NYIR_ARG_CLASS_INTEGER) {
+                  if (gp_n >= max_gp)
+                    return mach_err(e, "x64 machine verify: aggregate exceeds integer argument registers");
                   int reg = gp[gp_n++];
                   unsigned char modrm =
                       (unsigned char)(0x40 | ((reg & 7) << 3));
@@ -25697,6 +25754,8 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                       !mach_u8(e, (unsigned)(ch * 8)))
                     return false;
                 } else if (classes[ch] == NYIR_ARG_CLASS_SSE) {
+                  if (fp_n >= max_fp)
+                    return mach_err(e, "x64 machine verify: aggregate exceeds SSE argument registers");
                   unsigned xn = (unsigned)fp_n++;
                   unsigned char modrm = (unsigned char)(0x40 | ((xn & 7) << 3));
                   if (e->vex) {
@@ -25710,27 +25769,6 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                   }
                 }
               }
-            } else if (agg_mem[ai]) {
-              /*
-               * MEMORY by-value: memcpy aggregate onto stack arg area.
-               */
-              uint32_t size = agg_size[ai];
-              size_t slots = (size + 7) / 8;
-              if (!mach_load_op_rax(e, &in->args[ai]) ||
-                  !mach_rex(e, true, false, false, false) ||
-                  !mach_u8(e, 0x89) || !mach_u8(e, 0xc6) || /* mov %rax,%rsi */
-                  !mach_rex(e, true, false, false, false) ||
-                  !mach_u8(e, 0x8d) || !mach_u8(e, 0xbc) || !mach_u8(e, 0x24) ||
-                  !mach_i32(e,
-                            (int32_t)(shadow +
-                                      stack_i * 8)) || /* lea disp(%rsp),%rdi */
-                  !mach_rex(e, true, false, false, false) ||
-                  !mach_u8(e, 0xc7) || !mach_u8(e, 0xc1) ||
-                  !mach_i32(e, (int32_t)size) || /* mov $size,%rcx */
-                  !mach_u8(e, 0xf3) || !mach_u8(e, 0xa4))
-                return false;
-              stack_i += slots;
-              mach_rax_invalidate(e);
             }
             continue;
           }
@@ -25830,6 +25868,9 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           if (is_win)
             ++ordinal_n;
         }
+        if (stack_i != stack_n || gp_n != expected_gp ||
+            fp_n != expected_fp || ordinal_n != expected_ordinal)
+          return mach_err(e, "x64 machine verify: emitted call arguments disagree with ABI classification");
         /*
          * Runtime entry points have fixed signatures, so %al is meaningless
          * for them; it was 8% of all emitted instructions.
@@ -25910,6 +25951,17 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
             return false;
           e->rsp_adjust -= (int64_t)stack_bytes;
         }
+        for (unsigned sel = 0; sel < 4; ++sel) {
+          if (!(in->x64_capture_mask & (1u << sel)))
+            continue;
+          size_t slot = (size_t)in->x64_capture_base + sel;
+          if (slot >= mach->frame_slot_len)
+            return mach_err(e, "x64 machine verify: invalid return capture slot");
+          int off = e->frame_slot_offsets[slot];
+          if (sel < 2 ? !mach_store_gpr(e, off, sel == 0 ? 2 : 0)
+                      : !mach_store_xmm(e, off, false, sel - 2))
+            return false;
+        }
         /*
          * Argument placement can re-seed a caller-saved color after the
          * pre-call flush. Invalidate those colors, then restore dedicated
@@ -25960,11 +26012,41 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
          */
         break;
       }
-      case NYR_MACH_RET:
+      case NYR_MACH_RET: {
         if (e->uses_ymm && (e->ymm_dirty || e->ymm_strict_cleanup) &&
             !mach_is_v128(mach, &in->src0) && !mach_vzeroupper(e))
           return false;
-        if (in->src0.kind != NYR_MACH_OPERAND_NONE) {
+        unsigned lo = mach->return_aggregate_classes[0];
+        unsigned hi = mach->return_aggregate_classes[1];
+        bool packed = mach->return_aggregate_size && mach->return_aggregate_size <= 16 &&
+                      (lo == NYIR_ARG_CLASS_INTEGER || lo == NYIR_ARG_CLASS_SSE);
+        if (packed) {
+          if (in->src0.kind == NYR_MACH_OPERAND_NONE ||
+              (hi != NYIR_ARG_CLASS_NONE && in->src1.kind == NYR_MACH_OPERAND_NONE))
+            return mach_err(e, "x64 machine verify: incomplete aggregate return");
+          if (hi == NYIR_ARG_CLASS_SSE &&
+              !mach_load_sse_return(e, &in->src1, 15))
+            return false;
+          if (lo == NYIR_ARG_CLASS_SSE) {
+            if (!mach_load_sse_return(e, &in->src0, 14) ||
+                !mach_sse_mov_reg(e, 0, 14, false))
+              return false;
+            if (hi == NYIR_ARG_CLASS_INTEGER &&
+                !mach_load_call_arg_preg(e, &in->src1, 0, -1))
+              return false;
+          } else {
+            if (hi == NYIR_ARG_CLASS_INTEGER &&
+                !mach_load_call_arg_preg(e, &in->src1, 10, -1))
+              return false;
+            if (!mach_load_call_arg_preg(e, &in->src0, 0, -1))
+              return false;
+            if (hi == NYIR_ARG_CLASS_INTEGER && !mach_mov_preg_preg(e, 2, 10))
+              return false;
+          }
+          if (hi == NYIR_ARG_CLASS_SSE &&
+              !mach_sse_mov_reg(e, lo == NYIR_ARG_CLASS_SSE ? 1 : 0, 15, false))
+            return false;
+        } else if (in->src0.kind != NYR_MACH_OPERAND_NONE) {
           if (mach_is_float(mach, &in->src0)) {
             bool f32 = mach_is_f32(mach, &in->src0);
             int preg = in->src0.kind == NYR_MACH_OPERAND_VREG
@@ -26005,6 +26087,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
         if ((has_rbp && !mach_u8(e, 0x5d)) || !mach_emit_return(e))
           return false;
         break;
+      }
       case NYR_MACH_NOP:
         break;
       case NYR_MACH_TRAP:
@@ -26042,6 +26125,11 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                 return false;
             }
             if (!mach_commit_vreg(e, &in->dst, dst))
+              return false;
+          } else if (in->dst.kind == NYR_MACH_OPERAND_VREG &&
+                     strcmp(t, "nyr.read.rsp") == 0) {
+            mach_rax_invalidate(e);
+            if (!mach_mov_preg_preg(e, 0, 4) || !mach_commit_vreg(e, &in->dst, dst))
               return false;
           } else if (strncmp(t, "db", 2) == 0 && t[2] >= '0' && t[2] <= '7' &&
                      t[3] == '\0') {

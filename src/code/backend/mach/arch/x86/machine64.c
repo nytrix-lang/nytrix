@@ -221,6 +221,82 @@ static void ny_x64_nir_root_sift(size_t *order, size_t start, size_t count,
 }
 
 /*
+ * Values that the emitter reads at instruction `idx` in addition to the
+ * instruction's explicit operands. Fusion rewrites an address chain, a mask
+ * test, a delayed compare or a sign-extension pair so the source value is
+ * loaded at the consumer instead of its own IR definition; home coloring must
+ * keep that source live until the consumer or it can reuse the source's
+ * stack home for a value defined in between (a fused store, for example, can
+ * otherwise clobber the base pointer it is about to index).
+ */
+static size_t ny_x64_nir_fused_uses(const ny_x64_nir_ctx_t *c,
+                                    const nyr_inst_t *in, size_t idx,
+                                    int *out, size_t cap) {
+  size_t n = 0;
+  if (in->a >= 0 && in->a < NY_X64_NIR_MAX_SLOTS &&
+      c->indexed_base[in->a] >= 0 && c->indexed_index[in->a] >= 0) {
+    if (n < cap)
+      out[n++] = c->indexed_base[in->a];
+    if (n < cap)
+      out[n++] = c->indexed_index[in->a];
+  }
+  int mask_source = -1;
+  if (in->op == NYIR_CMP_I64 && in->dst >= 0 &&
+      in->dst < NY_X64_NIR_MAX_SLOTS)
+    mask_source = c->fused_mask_test_src[in->dst];
+  else if ((in->op == NYIR_SELECT_I64 || in->op == NYIR_BR_IF) &&
+           in->a >= 0 && in->a < NY_X64_NIR_MAX_SLOTS)
+    mask_source = c->fused_mask_test_src[in->a];
+  if (mask_source >= 0 && n < cap)
+    out[n++] = mask_source;
+  bool delayed_cmp = false;
+  if (in->op == NYIR_SELECT_I64 && in->a >= 0 &&
+      in->a < NY_X64_NIR_MAX_SLOTS && c->fused_select_cmp[in->a])
+    delayed_cmp = true;
+  else if (in->op == NYIR_BR_IF && in->a >= 0 &&
+           in->a < NY_X64_NIR_MAX_SLOTS && c->fused_cmp[in->a])
+    delayed_cmp = true;
+  if (delayed_cmp && mask_source < 0) {
+    int di = c->def_index[in->a];
+    if (di >= 0 && (size_t)di < c->nyir->len) {
+      const nyr_inst_t *cmp = &c->nyir->data[di];
+      if (cmp->op == NYIR_CMP_I64 && cmp->dst == in->a) {
+        if (cmp->a >= 0 && n < cap)
+          out[n++] = cmp->a;
+        if (cmp->b >= 0 && n < cap)
+          out[n++] = cmp->b;
+      }
+    }
+  }
+  if (in->op == NYIR_AND_I64 && in->dst >= 0 &&
+      in->dst < NY_X64_NIR_MAX_SLOTS && c->fused_sign_bias[in->dst]) {
+    const int operands[] = {in->a, in->b};
+    for (size_t k = 0; k < sizeof(operands) / sizeof(operands[0]); ++k) {
+      int candidate = operands[k];
+      int di = candidate >= 0 && candidate < NY_X64_NIR_MAX_SLOTS
+                   ? c->def_index[candidate]
+                   : -1;
+      if (di < 0 || (size_t)di >= c->nyir->len)
+        continue;
+      const nyr_inst_t *shift = &c->nyir->data[di];
+      if (shift->op != NYIR_SAR_I64 || shift->dst != candidate)
+        continue;
+      if (shift->a >= 0 && n < cap)
+        out[n++] = shift->a;
+      break;
+    }
+  }
+  if (in->op == NYIR_SAR_I64 && idx && in->a >= 0 &&
+      in->a < NY_X64_NIR_MAX_SLOTS && c->elided_sign_shift[in->a]) {
+    const nyr_inst_t *shl = &c->nyir->data[idx - 1];
+    if (shl->op == NYIR_SHL_I64 && shl->dst == in->a && shl->a >= 0 &&
+        n < cap)
+      out[n++] = shl->a;
+  }
+  return n;
+}
+
+/*
  * Exact per-instruction occupancy of value homes. A value occupies position i
  * when it is read at i, defined at i, or live after i. Backward dataflow over
  * the basic blocks gives live-out sets; stack homes are then shared between
@@ -229,9 +305,10 @@ static void ny_x64_nir_root_sift(size_t *order, size_t start, size_t count,
  * charge) for PHI input, address-taken labels, or very large functions.
  * `bits` receives tracked*words words.
  */
-static bool ny_x64_nir_value_occupancy(const nyr_func_t *f, int tracked,
+static bool ny_x64_nir_value_occupancy(const ny_x64_nir_ctx_t *c, int tracked,
                                        const size_t *hull_last, uint64_t **bits,
                                        size_t *words_out) {
+  const nyr_func_t *f = c->nyir;
   size_t len = f->len;
   if (!len || tracked <= 0)
     return false;
@@ -309,6 +386,13 @@ static bool ny_x64_nir_value_occupancy(const nyr_func_t *f, int tracked,
           if (a >= 0 && a < tracked && !NY_BIT(def, b, vwords, (size_t)a))
             NY_SET(use, b, vwords, (size_t)a);
         }
+        int fused[8];
+        size_t fused_count = ny_x64_nir_fused_uses(c, in, i, fused, 8);
+        for (size_t k = 0; k < fused_count; ++k) {
+          int a = fused[k];
+          if (a >= 0 && a < tracked && !NY_BIT(def, b, vwords, (size_t)a))
+            NY_SET(use, b, vwords, (size_t)a);
+        }
         if (in->dst >= 0 && in->dst < tracked)
           NY_SET(def, b, vwords, (size_t)in->dst);
       }
@@ -383,6 +467,16 @@ static bool ny_x64_nir_value_occupancy(const nyr_func_t *f, int tracked,
         }
         for (size_t k = 0; k < in->extra_args_len; ++k) {
           int a = in->extra_args[k];
+          if (a >= 0 && a < tracked) {
+            size_t v = (size_t)a;
+            out_bits[v * words + i / 64] |= (uint64_t)1 << (i % 64);
+            cur[v / 64] |= (uint64_t)1 << (v % 64);
+          }
+        }
+        int fused[8];
+        size_t fused_count = ny_x64_nir_fused_uses(c, in, i, fused, 8);
+        for (size_t k = 0; k < fused_count; ++k) {
+          int a = fused[k];
           if (a >= 0 && a < tracked) {
             size_t v = (size_t)a;
             out_bits[v * words + i / 64] |= (uint64_t)1 << (i % 64);
@@ -1003,81 +1097,26 @@ static void ny_x64_nir_compute_frame(ny_x64_nir_ctx_t *c) {
         }
       }
       /*
-       * Indexed memory fusion removes the materialized address's add/shift
-       * chain from emission and reloads its base and index at the access.
-       * Keep those source values live through the access as well; otherwise
-       * stack-home coloring can reuse a source home for the store value
-       * between address construction and the fused store.
+       * Indexed memory, mask-test, delayed-compare and sign-extension fusion
+       * reload a source at the consumer instruction. Keep every such source
+       * live through that actual use, not just through the IR operand that
+       * originally produced it.
        */
-      if (in->a >= 0 && in->a < NY_X64_NIR_MAX_SLOTS &&
-          c->indexed_base[in->a] >= 0 && c->indexed_index[in->a] >= 0) {
-        const int indexed_args[] = {c->indexed_base[in->a],
-                                    c->indexed_index[in->a]};
-        for (size_t a = 0; a < sizeof(indexed_args) / sizeof(indexed_args[0]);
-             ++a) {
-          int value = indexed_args[a];
-          if (value < 0 || value >= tracked_val_count)
-            continue;
-          size_t v = (size_t)value;
-          if (i > home_last_use[v])
-            home_last_use[v] = i;
-          if (home_block[v] == SIZE_MAX)
-            home_block[v] = current_block;
-          else if (home_block[v] != current_block)
-            home_block[v] = SIZE_MAX - 1;
-        }
-      }
-      /*
-       * Mask-test fusion reloads the AND input at the comparison or select.
-       * Keep it live through that actual use, not just through the AND.
-       */
-      int mask_cond = -1;
-      if (in->op == NYIR_SELECT_I64 && in->a >= 0 &&
-          in->a < NY_X64_NIR_MAX_SLOTS &&
-          (c->elided_mask_test[in->a] || c->fused_select_cmp[in->a]))
-        mask_cond = in->a;
-      else if (in->op == NYIR_CMP_I64 && in->dst >= 0 &&
-               in->dst < NY_X64_NIR_MAX_SLOTS && !c->fused_select_cmp[in->dst])
-        mask_cond = in->dst;
-      if (mask_cond >= 0 && mask_cond < NY_X64_NIR_MAX_SLOTS) {
-        int value = c->fused_mask_test_src[mask_cond];
-        if (value >= 0 && value < tracked_val_count) {
-          size_t v = (size_t)value;
-          if (i > home_last_use[v])
-            home_last_use[v] = i;
-          if (home_block[v] == SIZE_MAX)
-            home_block[v] = current_block;
-          else if (home_block[v] != current_block)
-            home_block[v] = SIZE_MAX - 1;
-        }
-      }
-      /*
-       * Compare fusion moves a CMP immediately before its consumer. The
-       * comparison operands are then consumed there, even though
-       * their ordinary IR use sites are on the preceding CMP. Keep both
-       * operands live until the delayed comparison is emitted.
-       */
-      if (in->a >= 0 && in->a < NY_X64_NIR_MAX_SLOTS &&
-          ((in->op == NYIR_SELECT_I64 && c->fused_select_cmp[in->a]) ||
-           (in->op == NYIR_BR_IF && c->fused_cmp[in->a]))) {
-        int di = c->def_index[in->a];
-        if (di >= 0 && (size_t)di < c->nyir->len) {
-          const nyr_inst_t *cmp = &c->nyir->data[di];
-          const int compare_args[] = {cmp->a, cmp->b};
-          for (size_t a = 0; a < sizeof(compare_args) / sizeof(compare_args[0]);
-               ++a) {
-            int value = compare_args[a];
-            if (value < 0 || value >= tracked_val_count)
-              continue;
-            size_t v = (size_t)value;
-            if (i > home_last_use[v])
-              home_last_use[v] = i;
-            if (home_block[v] == SIZE_MAX)
-              home_block[v] = current_block;
-            else if (home_block[v] != current_block)
-              home_block[v] = SIZE_MAX - 1;
-          }
-        }
+      int fused[8];
+      size_t fused_count = ny_x64_nir_fused_uses(c, in, i, fused, 8);
+      for (size_t a = 0; a < fused_count; ++a) {
+        int value = fused[a];
+        if (value < 0 || value >= tracked_val_count)
+          continue;
+        size_t v = (size_t)value;
+        if (i < home_first_use[v])
+          home_first_use[v] = i;
+        if (i > home_last_use[v])
+          home_last_use[v] = i;
+        if (home_block[v] == SIZE_MAX)
+          home_block[v] = current_block;
+        else if (home_block[v] != current_block)
+          home_block[v] = SIZE_MAX - 1;
       }
       for (size_t a = 0; a < in->extra_args_len; ++a) {
         int arg = in->extra_args[a];
@@ -1257,7 +1296,7 @@ static void ny_x64_nir_compute_frame(ny_x64_nir_ctx_t *c) {
     uint64_t *color_bits = NULL;
     size_t occ_words = 0;
     if (!getenv("NYC_NO_EXACT_HOMES") &&
-        ny_x64_nir_value_occupancy(c->nyir, tracked_val_count, home_last_use,
+        ny_x64_nir_value_occupancy(c, tracked_val_count, home_last_use,
                                    &occupancy, &occ_words)) {
       for (int v = 0; v < tracked_val_count; ++v) {
         int root = c->value_home_root[v];
@@ -1377,7 +1416,7 @@ static void ny_x64_nir_compute_frame(ny_x64_nir_ctx_t *c) {
   for (size_t i = 0; i < c->nyir->len; ++i) {
     nyr_op_t op = c->nyir->data[i].op;
     if (op == NYIR_CALL || op == NYIR_INLINE_ASM || op == NYIR_ALLOCA ||
-        op == NYIR_VA_SAVE || op == NYIR_STACK_GUARD_LOAD ||
+        op == NYIR_VA_SAVE || op == NYIR_READ_X86_RSP || op == NYIR_STACK_GUARD_LOAD ||
         op == NYIR_STACK_GUARD_STORE) {
       c->is_leaf = false;
       break;
@@ -11142,10 +11181,12 @@ static bool nyr_x86_64_emit_mach_scalar_impl(
         }
         if (target->abi == NY_NATIVE_ABI_WIN64)
           ++ordinal;
-        else if (is_f32 || is_f64)
-          ++fp_arg;
-        else
-          ++arg;
+        else if (!from_stack) {
+          if (is_f32 || is_f64)
+            ++fp_arg;
+          else
+            ++arg;
+        }
       }
     free(params);
   }

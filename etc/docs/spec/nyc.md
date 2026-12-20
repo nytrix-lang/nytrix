@@ -362,127 +362,68 @@ performance result. See [Performance](../learn/performance.md) for measurement r
 ## Linux kernel status
 
 The unmodified upstream `v7.3` tag builds entirely with NYC (3002 C units, no
-`CC` step without NYC, zero build errors) and its `bzImage` boots both inits
-to `/init` under QEMU TCG (`qemu64`) and under KVM (`-cpu host`), with one and
-with four CPUs (`nyc-kernel-boot-latest`, about 17 minutes at 48 jobs). GNU
-`as` assembles the kernel's assembly. The one gate left is the IBT objtool
-report described under [remaining acceptance](#remaining-acceptance). See the
+`CC` step without NYC, zero build errors, zero objtool or modpost diagnostics)
+and its `bzImage` boots both inits to `/init` under QEMU TCG (`qemu64`) and
+under KVM (`-cpu host`), with one and with four CPUs. The pristine gate passed
+in full on 2026-12-19 (481.9 s at 48 jobs), including the IBT objtool
+configuration. GNU `as` assembles the kernel's assembly. See the
 [verification evidence](#verification-evidence) for the history and the
 [changelog](../CHANGELOG.md) for user-visible changes.
 
-## Remaining acceptance
-
-NYC is accepted for the kernel only when every gate below passes. Until
-then, the [verification evidence](#verification-evidence) records partial
-results; it does not replace these gates. For each fix, record the defect,
-change, regression, and evidence in this specification and summarize
-user-visible changes in the [changelog](../CHANGELOG.md).
-
-### Required acceptance
-
-- **Kernel acceptance gate — pending full revalidation.** `nyc-kernel-boot-latest` clones
-  the newest release tag (`v7.3`, no source patches), builds all 3003 C units
-  with NYC (no `CC` step without NYC, zero build errors) and boots its
-  `bzImage` to `/init`, both inits, under QEMU TCG (`qemu64`) and under KVM
-  with the host CPU, one CPU: met; four-CPU boots also reach `/init` under
-  both TCG and KVM. One thing remains. The pristine tag
-  identifies NYC as GCC 12, so Kbuild enables `X86_KERNEL_IBT`; its objtool
-  pass reports one "unreachable instruction" (`___bpf_prog_run+0x1146d`, the
-  `endbr64` of a computed-goto label; the host GCC reports none). NYC now
-  emits a real indirect `jmp` for x86-64 computed gotos without scoped
-  cleanup, retains IBT landing pads, and passes dedicated `-O0`/`-O3`
-  assembly and object execution checks under `NYC_VERIFY=1`. The pristine
-  kernel objtool/boot gate must be rerun before this item is closed.
-- **Native emission parity — incomplete.** Establish assembly/direct-object/physical-machine parity over the native
-  benchmark set, including unsigned and 16/32-bit forms. Support PIC,
-  retpolines, named sections, stack guards, and frame-pointer omission without
-  the stack encoder, then remove the obsolete fallback. The machine emitter
-  now handles PIC GOT relocations, named sections and FS/GS/global stack
-  guards with focused execution checks. Frame-pointer omission and complete
-  retpoline/unsigned/narrow-width parity remain to be verified; retain the
-  fallback until they pass.
-
-### Correctness verification programme
-
-- **P2 — Automated bug discovery (expanded; partial).** `ny-fuzz` covers
-  integer conversions, aggregates, bit-fields, variadics, aliasing/punning,
-  loops, SSA/CFG, scalar and loop optimization, register allocation and
-  linking. A strict `atomic-supported` profile now differentially exercises
-  supported atomic exchange/fetch-add/fetch-sub and legacy sync forms,
-  acquire/consume/seq-cst loads, release/seq-cst stores and restricted
-  register-operand assembly. The strict 40-seed differential run passes
-  240 NYC compilations across object, direct, and assembly routes; invalid
-  memory-order and unsupported-operand probes reject bad forms.
-  Compare-exchange and bitwise atomic RMW variants remain
-  outside this validated subset. `__builtin_popcount{,l,ll}` lowers to a
-  64-bit SWAR sequence (`builtin-popcount` matches GCC).
-- **P3 — Compiler invariants (expanded; incomplete).** `NYC_VERIFY=1` verifies the
-  NYIR after every pass (SSA dominance, PHI edges, optimizer rewrites) and the
-  whole frontend suite and the fuzzer pass under it. The machine allocator
-  already invokes tied-operand-aware allocation checks; cumulative frame
-  extent overflow detection has positive and negative regression tests.
-  Post-emission ELF64 section, symbol and relocation integrity checks now
-  execute under `NYC_VERIFY=1`, with ten malformed-object regression cases,
-  including relocation fields that overrun their target section.
-  The frontend, conformance and ELF verifier CTests all pass with verification
-  enabled. Complete spill overlap and physical ABI checks remain outstanding.
-- **P4 — Conformance (validated supported subset).** Positive execution and
-  negative diagnostic pairs for Linux-style `container_of`/volatile access,
-  SQLite VFS callback tables and system ABI alignment (including 16/32-byte
-  stack aggregates) are registered in `nyr-c-conformance`; the complete suite
-  passes. Indirect function-pointer prototype arity diagnostics remain a known
-  language-support gap; untested features do not count as covered.
-
-### Working state (2026-11-25)
-
-State as the kernel session left it; nothing below is in progress.
-
-- **Next step for the kernel gate.** `___bpf_prog_run` uses computed goto
-  (`goto *jumptable[insn->code]`). NYIR has no indirect branch or jump-table
-  operation, so NYC lowers it to a compare chain over every label; objtool
-  then sees the `endbr64` of a label reached only through that chain as
-  unreachable. The fix is a real indirect-branch operation in the shared
-  NYIR (`br.indirect` over a known label set), its verifier and CFG edges,
-  and the x86 emitters (`jmp *reg`, labels kept as IBT targets). No commit
-  touches this yet.
-- **Gate recipe.** `cmake -DNYC_KERNEL_CLONE=ON` and the
-  `nyc-kernel-boot-latest` test (`src/code/test/lang/kernel.cmake`, helper
-  scripts embedded) clone the newest non-rc tag. The experimental Linux 7.3
-  checkout carried four `CONFIG_CC_IS_NYC` patches. A pristine tag identifies
-  NYC as GCC 12, which
-  turns on `X86_KERNEL_IBT`, `USE_X86_SEG_SUPPORT` and CET; the patched tree
-  hides defects that only those paths show.
-- **Bisecting a kernel miscompile.** A compiler wrapper sends selected path
-  prefixes to NYC and the rest to GCC. Use it to narrow a failure to a
-  directory, then to a file with `NYC_ONLY=<file>`. Resolve paths with
-  `readlink -f` before matching prefixes. To find the compiler commit, bisect
-  in a separate worktree using the same wrapper and
-  `-Wno-error=unused-function`.
-- **Boot marker.** With `-smp 4` the console interleaves CPUs, and
-  `NYC_KERNEL_INIT_REACHED` can arrive split in two; a gate that greps for
-  the whole string can report a false failure on SMP runs.
-- **Bugs found by the pristine KVM and SMP boots** (all fixed with execution
-  fixtures): an `rdmsr` inline asm silently dropped (`6d88e5ae`; unlowerable
-  asm now fails the compile), an 8-byte slot for an address-taken
-  `__int128` and its truth test reading the pointer (`f07f1163`), and an
-  in-place compound literal that zeroed whole words over a 4-byte spinlock
-  (`f03b5772`). A program-defined `memcpy` keeps its side effects
-  (`f07f1163`).
-- **Open items unchanged:** native/direct-object parity and frame-pointer
-  omission; P2 atomics and register-operand inline asm; P3 machine-level
-  verification; P4 conformance pairs.
-- **Failing ctests outside NYC** (Ny language, not diagnosed):
-  `ny-stdlib-debug-path` (stdlib functions carry no `!dbg`; an older
-  `build/release/ny-full` behaves the same), `ny-doc-search-ny-discovery`
-  (result order for `CHANGELOG.md#Added`), `nyr-ny-full-win64-aggregate`
-  (undefined reference linking the Win64 aggregate host). `nyr-c-frontend`
-  passes alone in about 70 s but can exceed its 120 s limit in a 24-way full
-  run.
-- **Process notes.** Never use `pkill -f`/`pgrep -f` with a pattern that also
-  appears in the calling command line (it matches itself). Concurrent
-  sessions share one checkout; stage only your own files.
-
 ## Verification evidence
+
+### Completed acceptance and verification work
+
+The frontend shards, callback conformance, atomic differential run, ELF
+invariants, and native benchmark parity all passed with `NYC_VERIFY=1`.
+The kernel result below records the earlier pristine gate.
+
+- **Pristine Linux kernel gate.** `nyc-kernel-boot` passed on 2026-12-19.
+  The pristine tag enables IBT. NYC's indirect computed-goto jumps preserve
+  IBT landing pads, and the `indexed-store-home` regression covers the
+  fused-store miscompile exposed during the first boot. The build and all
+  eight boots are recorded under Linux kernel status and in the detailed
+  kernel continuation record below.
+- **Atomic differential coverage.** With `NYC_VERIFY=1`, the strict
+  `ny-fuzz-atomic-supported` run passed 40 seeds across the object, direct
+  object, and assembly routes. It covers register operand assembly, atomic
+  loads and stores, exchange, add/subtract, compare-exchange with expected
+  value writeback, and both return conventions for AND, OR, XOR, and NAND
+  across 8-, 16-, 32-, and 64-bit values.
+- **Compiler invariants.** `NYC_VERIFY=1` checks NYIR dominance, PHI edges,
+  and optimizer rewrites after each pass. The allocator checks ties and
+  live ranges. The x86-64 encoder checks spill offsets and live interval
+  overlap, including exclusive ownership of aliased parameter homes, and
+  validates outgoing call space and stack balance at call setup. The ELF64
+  verifier checks section, symbol, and relocation bounds, including
+  relocation fields that overrun sections.
+- **Callback conformance.** The reference compiler and NYC reject incorrect
+  argument counts for direct and typedef declarations of callback arrays and
+  callback return values. Valid cases execute in all three NYC output routes
+  at `-O0` and `-O2`. The expanded callback fixture passes 72 NYC diagnostic
+  probes.
+- **Machine object emission.** x86-64 ELF compilation uses the machine
+  encoder. GNU `as` handles units requiring text emission, including
+  constrained inline assembly and computed gotos. The stack encoder is
+  reachable through the explicit `NYC_NO_MACH_OBJECT=1` comparison route.
+  Set `NYC_REQUIRE_MACH_OBJECT=1` to require machine object emission.
+- **Physical ABI.** The machine encoder checks target register order,
+  stack alignment, outgoing argument placement, and aggregate return capture
+  classes. Host-linked probes verify both call directions with stack arguments,
+  packed INTEGER/SSE combinations, and memory returns. They also cover an
+  SSE aggregate after integer arguments spill to the stack. The strict object
+  probes use frame-pointer omission.
+- **Native parity.** The Imagick and DGEMM benchmarks match host C at `-O2`
+  and `-O3` through assembly, direct object, and strict machine object
+  emission with frame-pointer omission. Frontend execution checks cover
+  unsigned operations, 16-bit and 32-bit operands, PIC GOT relocations, named
+  sections, FS/GS/global stack guards, and external and inline retpolines.
+  The strict machine retpoline probes also use frame-pointer omission.
+- **Stack aggregate calls.** The machine emitter used the first outgoing
+  slot for every by-value aggregate copy. It now records each aggregate's
+  slot during argument classification and checks that placement agrees
+  with that layout. The strict width parity probe passes two aggregates
+  separated by a scalar after all six integer argument registers are used.
 
 <details>
 <summary>Build, boot, ABI, diagnostic, and code-generation investigations</summary>
@@ -3290,4 +3231,61 @@ run directory under `/tmp`.
   words, so a 4-byte spinlock initialiser clobbered its neighbour
   (`ss_rstat_init`). Both are fixed with execution fixtures. A 128-bit value
   used as a condition now tests both words instead of the area pointer.
+- Indirect function-pointer prototype arity (2026-12-19). DEFECT. Indirect
+  calls through prototyped function pointers compiled with any argument count:
+  only direct calls were diagnosed, so `int (*p)(int, int); p(1)` produced an
+  object while GCC and Clang reject it. FIX. The parser records a
+  `C_FUNCTION_ARITY_*` encoding (known bit, variadic bit, named parameter
+  count) beside `function_bool_params` on function-pointer declarators,
+  typedefs, struct fields, globals, parameters and locals, and
+  `parse_indirect_call` rejects a count that differs from the prototype (fewer
+  than the named parameters for a variadic prototype). Empty `()` stays
+  unprototyped, `(void)` and a typedef of void mean zero parameters, and casts
+  clear the recorded arity. REGRESSION. `nyr-c-conformance` gained the
+  `callbacks` case (`src/code/test/lang/c/conformance/callbacks.c`): 6 NYC
+  executions across `-O0`/`-O2` and object/direct/asm plus 36 diagnostic probes
+  (six mismatched calls: local, struct field, typedef, `(void)`, variadic and
+  file-scope pointer), each also rejected by the reference compiler with
+  `indirect call argument count does not match its prototype`. The pre-change
+  `build/release/nyc` (2026-12-19 17:10) fails the case on `NEGATIVE_LOCAL` and
+  accepts the invalid object. EVIDENCE.
+  `NYC_VERIFY=1 ctest -R "nyr-c-|ny-fuzz|elf-verif" -j 12` in `build/arity`
+  passed 17/17 (124.8 s), with `nyr-c-conformance` reporting
+  `callbacks: reference + 6 NYC executions and 36 diagnostic probes passed`.
+  A mixed-signature probe (`/tmp/arity-probe/edge.c`: `void` alias, variadic,
+  unprototyped `()`, `_Bool`, struct return, function-pointer array, returned
+  pointer, cast) compiles and runs identically to Clang; arrays of function
+  pointers and returned function pointers are accepted without arity checking.
+- Kernel gate rerun and fused-indexed-store home reuse (2026-12-19). DEFECT.
+  The first pristine `v7.3` gate rerun after the arity change built all 3002
+  units with no objtool/modpost warnings but panicked at boot in
+  `netlink_tap_init_net` (NULL dereference, `net_generic` returned NULL).
+  `net_assign_generic`'s fast path `old_ng->ptr[id] = data` was miscompiled:
+  the store addressed through `data` instead of `old_ng`. The NYIR text
+  emitter fuses `base + (index << 3)` into a scaled-index store and reloads
+  the base and index at the access, but exact-occupancy stack-home coloring
+  (used when the function has no PHI or address-taken labels) marked only the
+  explicit IR operands. The load defining the store value sat between the
+  address add and the store, so it could share the base's home; `old_ng` had
+  later uses in the slow path, so the occupancy "hull" extension did not
+  fill the store position. The same gap existed for mask-test,
+  delayed-compare and sign-extension fusion uses in the occupancy path (the
+  interval fallback already extended them). FIX. `ny_x64_nir_fused_uses` in
+  `src/code/backend/mach/arch/x86/machine64.c` enumerates every value the
+  emitter reads at a consumer beyond the instruction's operands; both the
+  interval and the exact-occupancy home-coloring paths now mark those as
+  uses at that instruction (and first-use/block data for the interval path).
+  REGRESSION. `indexed-store-home` in `src/code/test/lang/run.cmake`
+  reproduces the kernel function shape with the inline-asm that forces the
+  NYIR text route and runs `-O0`/`-O2` through both `-S` and `-c`; the
+  pre-fix compiler segfaults at `-O2` on both routes, the fixed compiler
+  exits 0. EVIDENCE. `NYC_VERIFY=1 ctest -R "nyr-c-|ny-fuzz|elf-verif" -j 12`
+  in `build/arity` passed 17/17 (138.6 s) after the fix. The pristine-kernel gate
+  (`nyc-kernel-boot` with `NYC_LINUX_SRC` at the v7.3 tree) then passed in
+  481.9 s at 48 jobs: `units compiled by NYC: 3002  CC steps: 3002  without
+  NYC: 0`, no `objtool`/`modpost` warnings, and all eight serial logs
+  (`tcg`/`kvm` x 1/4 CPUs x both initramfs) contain `NYC_KERNEL_INIT_REACHED`.
+  Provenance: NYC SHA-256
+  `78eeb7e98dea89d64ec2304705d8334a1bd123d8ce5cedc882cea2e429790f72`,
+  config SHA-256 `a8fdb42250378b63c86ebbc496c73c82133547aecdbe45def5d9d92181a4a692`.
 </details>

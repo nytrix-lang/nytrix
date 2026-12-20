@@ -754,6 +754,13 @@ static void gen_atomic_supported(uint64_t seed, sb_t *out) {
     sb_addf(out, "  mix(__atomic_nand_fetch(&a%d, y | 1, 3));\n", i);
     sb_addf(out, "  mix(__sync_fetch_and_or(&a%d, x | 1));\n", i);
     sb_addf(out, "  mix(__sync_nand_and_fetch(&a%d, y | 3));\n", i);
+    sb_addf(out, "  mix(__atomic_and_fetch(&a%d, k | 7, 2));\n", i);
+    sb_addf(out, "  mix(__atomic_xor_fetch(&a%d, y, 4));\n", i);
+    sb_addf(out, "  mix(__sync_fetch_and_and(&a%d, x));\n", i);
+    sb_addf(out, "  mix(__sync_fetch_and_nand(&a%d, y));\n", i);
+    sb_addf(out, "  mix(__sync_or_and_fetch(&a%d, k));\n", i);
+    sb_addf(out, "  mix(__sync_xor_and_fetch(&a%d, x));\n", i);
+    sb_addf(out, "  mix(__atomic_load_n(&a%d, 0));\n", i);
   }
   sb_addf(out, "  __sync_synchronize();\n}\nint main(void) {\n");
   for (unsigned i = 0; i < 5; ++i)

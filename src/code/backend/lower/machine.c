@@ -5961,8 +5961,6 @@ bool nyr_mach_opcode_supported(nyr_op_t op) {
    */
   case NYIR_BR_INDIRECT:
     return false;
-  case NYIR_READ_X86_RSP:
-    return false;
   case NYIR_SFENCE:
     /*
      * Preserve the fence for the direct target emitter.
@@ -6027,6 +6025,7 @@ bool nyr_mach_opcode_supported(nyr_op_t op) {
   case NYIR_ADDR_SYMBOL:
   case NYIR_ALLOCA:
   case NYIR_COPY_STRUCT:
+  case NYIR_READ_X86_RSP:
   case NYIR_CAPTURE_RET:
   case NYIR_VEC4_LOAD_F64:
   case NYIR_VEC4_STORE_F64:
@@ -7293,6 +7292,16 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
       inst.src0 = mach_vreg(&lowered, values[in->a]);
       inst.immediate = in->imm;
       inst.effects = NYR_MACH_EFFECT_READ_MEMORY | NYR_MACH_EFFECT_WRITE_MEMORY;
+    } else if (in->op == NYIR_READ_X86_RSP) {
+      if (!(caps & NY_NATIVE_CAP_MACH_SCALED_LEA)) {
+        nyr_err(err, err_len, "machine lower: x86-64 stack pointer unavailable");
+        goto done;
+      }
+      inst.opcode = NYR_MACH_INLINE_ASM;
+      inst.dst = mach_vreg(&lowered, values[in->dst]);
+      inst.src0 = (nyr_mach_operand_t){.kind = NYR_MACH_OPERAND_SYMBOL,
+                                      .as.symbol = "nyr.read.rsp"};
+      inst.effects = NYR_MACH_EFFECT_CALL;
     } else if (in->op == NYIR_CAPTURE_RET) {
       /*
        * Secondary ABI return register capture after CALL (SysV selectors).

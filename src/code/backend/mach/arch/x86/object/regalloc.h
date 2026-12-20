@@ -765,6 +765,64 @@ static void mach_alias_param_homes(nyr_x64_mach_enc_t *e, int *offs) {
   }
 }
 
+/* Check the final byte layout after hot-home reordering. Intervals arrive
+ * in start order, so only the last owner of each word can still be live.
+ * Values outside the coloring pass require exclusive storage. */
+static bool mach_verify_home_layout(const nyr_x64_mach_enc_t *e,
+                                    size_t slots, size_t used, const int *offs,
+                                    const mach_home_interval_t *ranges, size_t n) {
+  size_t base = (size_t)e->cs_slots * 8 + slots;
+  size_t words = used / 8;
+  size_t *owner = calloc(words, sizeof(*owner));
+  bool *seen = calloc(e->mach->vreg_len, sizeof(*seen));
+  size_t params = e->mach->param_count;
+  bool *aliased = params ? calloc(params, sizeof(*aliased)) : NULL;
+  bool ok = (!words || owner) && seen && (!params || aliased) && !(used % 8);
+  for (size_t i = 0; ok && i < n + e->mach->vreg_len; ++i) {
+    size_t v = i < n ? ranges[i].vreg : i - n;
+    if (v >= e->mach->vreg_len || (i < n && seen[v])) {
+      ok = false;
+      break;
+    }
+    if (seen[v])
+      continue;
+    seen[v] = true;
+    size_t width = mach_vreg_home_size(e->mach, v);
+    size_t end = (size_t)(-(int64_t)offs[v]);
+    if (end <= base) {
+      size_t slot = 0;
+      while (slot < params && slot < e->mach->frame_slot_len &&
+             offs[v] != e->frame_slot_offsets[slot])
+        ++slot;
+      if (width != 8 || slot == params || slot == e->mach->frame_slot_len ||
+          e->mach->frame_slots[slot].size > 8 || aliased[slot])
+        ok = false;
+      else
+        aliased[slot] = true;
+      continue;
+    }
+    if (end - base < width || end - base > used || (end - base) % 8) {
+      ok = false;
+      break;
+    }
+    for (size_t w = (end - base - width) / 8; w < (end - base) / 8; ++w) {
+      if (owner[w]) {
+        size_t prev = owner[w] - 1;
+        if (i >= n || ranges[prev].pool != ranges[i].pool ||
+            ranges[prev].end >= ranges[i].start) {
+          ok = false;
+          break;
+        }
+      }
+      owner[w] = i + 1;
+    }
+  }
+  free(aliased);
+  free(owner);
+  free(seen);
+  return ok;
+}
+
 static bool mach_build_vreg_homes(nyr_x64_mach_enc_t *e,
                                   size_t frame_slots_bytes) {
   if (!e || !e->mach)
@@ -916,7 +974,13 @@ static bool mach_build_vreg_homes(nyr_x64_mach_enc_t *e,
   if (!mach_order_frame_slots_by_access(e, offs, mach->vreg_len)) {
     /* fall through: hot-home ordering is a separate optimization */
   }
-  if (!mach_order_hot_homes(e, offs, mach->vreg_len)) {
+  const char *verify = getenv("NYC_VERIFY");
+  bool ordered = mach_order_hot_homes(e, offs, mach->vreg_len);
+  if (ordered)
+    mach_alias_param_homes(e, offs);
+  if (!ordered || (verify && verify[0] == '1' &&
+                   !mach_verify_home_layout(e, frame_slots_bytes, used, offs,
+                                            intervals, interval_len))) {
     free(offs);
     free(intervals);
     free(block_has_call);
@@ -924,7 +988,8 @@ static bool mach_build_vreg_homes(nyr_x64_mach_enc_t *e,
     free(home_offs);
     free(active_homes);
     free(free_homes);
-    return mach_err(e, "x64 machine form encode: vreg home ordering");
+    return mach_err(e, ordered ? "x64 machine verify: invalid or overlapping spill homes"
+                               : "x64 machine form encode: vreg home ordering");
   }
   ny_dbg_heuristic_event(
       "regalloc",
@@ -938,7 +1003,6 @@ static bool mach_build_vreg_homes(nyr_x64_mach_enc_t *e,
   free(home_offs);
   free(active_homes);
   free(free_homes);
-  mach_alias_param_homes(e, offs);
   e->vreg_home_offs = offs;
   free(e->vreg_home_shared);
   e->vreg_home_shared = NULL;
