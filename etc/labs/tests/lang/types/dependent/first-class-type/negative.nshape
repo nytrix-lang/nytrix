@@ -1,0 +1,51 @@
+shape first_class_type_arity_negative {
+  family "typing/dependent"
+  generator "error"
+  features ["error", "typing", "dependent", "negative", "type-level"]
+  template ny-compile-fail
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_fail
+  expect_message "wrong arity"
+  source ny <<'NY'
+use core
+type Wrap<T> = list<T>
+def Wrap<int, str> value = [1]
+print(value)
+NY
+}
+
+shape first_class_type_recursive_negative {
+  family "typing/dependent"
+  generator "error"
+  features ["error", "typing", "dependent", "negative", "type-level"]
+  template ny-compile-fail
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_fail
+  expect_message "recursive and does not terminate"
+  source ny <<'NY'
+use core
+;; A self-referential type-level definition must be rejected, not normalized
+;; until the compiler exhausts memory.
+type Bad<T> = Bad<T>
+def Bad<int> value = 1
+print(value)
+NY
+}
+
+shape first_class_type_mismatch_negative {
+  family "typing/dependent"
+  generator "error"
+  features ["error", "typing", "dependent", "negative", "type-level"]
+  template ny-compile-fail
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_fail
+  expect_message "does not match this type"
+  source ny <<'NY'
+use core
+;; The parameter pattern requires a list argument; applying the definition to
+;; an integer cannot bind T and must be rejected.
+type Elem(list<T>) = T
+def Elem<int> value = 1
+print(value)
+NY
+}

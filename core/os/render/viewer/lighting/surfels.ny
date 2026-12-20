@@ -15,7 +15,9 @@ def int _step=4
 def f64 _pi=3.141592653589793
 
 fn cell_count(ptr p) int { p ? int(read_f(p,2)*read_f(p,3)) : 0 }
+
 fn probes(ptr p) int { p ? int(read_f(p,5)) : 0 }
+
 fn _cell(ptr p,int k) ptr { p+8*(_header+_record*k) }
 
 fn create(int w,int h) ptr {
@@ -31,6 +33,7 @@ fn create(int w,int h) ptr {
 }
 
 fn release(ptr p) { if p { free(p) } }
+
 fn reset(ptr p) {
    if p { memset(p+40,0,8*(_header-5+_record*cell_count(p))) }
 }

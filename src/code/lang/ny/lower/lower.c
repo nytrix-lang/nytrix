@@ -36,6 +36,10 @@
 #include <limits.h>
 #include <setjmp.h>
 #include <stdarg.h>
+#include <stdatomic.h>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -386,6 +390,7 @@ const nyr_runtime_alias_t nyr_runtime_aliases[] = {
     {"__bigint_to_int", "rt_bigint_to_i64_raw"},
     {"__bigint_to_str", "rt_bigint_to_str"},
     {"__bigint_xor", "rt_bigint_xor"},
+    {"__bounds_strided3_f32", "rt_bounds_strided3_f32_raw"},
     {"__bytes_new", "rt_bytes_new"},
     {"__bytes_set_raw", "rt_bytes_set_raw"},
     {"__calloc_raw", "rt_calloc_raw_i64"},
@@ -547,6 +552,7 @@ const nyr_runtime_alias_t nyr_runtime_aliases[] = {
     {"bytes_get", "rt_bytes_get_raw"},
     {"bytes_new_raw", "rt_bytes_new"},
     {"bytes_set", "rt_bytes_set_raw"},
+    {"calloc_raw", "rt_calloc_raw_i64"},
     {"canvas", "rt_canvas"},
     {"canvas_clear", "rt_canvas_clear"},
     {"canvas_free", "rt_canvas_free"},
@@ -556,6 +562,7 @@ const nyr_runtime_alias_t nyr_runtime_aliases[] = {
     {"color", "rt_color_raw"},
     {"contains", "rt_contains_raw"},
     {"core.__axpy_strided3_f32", "rt_axpy_strided3_f32_raw"},
+    {"core.__bounds_strided3_f32", "rt_bounds_strided3_f32_raw"},
     {"core.__copy_strided32", "rt_copy_strided32_raw"},
     {"core.__copy_uint_strided", "rt_copy_uint_strided_raw"},
     {"core.__fill_strided32", "rt_fill_strided32_raw"},
@@ -568,9 +575,9 @@ const nyr_runtime_alias_t nyr_runtime_aliases[] = {
     {"core.bytes.long", "rt_long"},
     {"core.bytes_get", "rt_bytes_get_raw"},
     {"core.bytes_set", "rt_bytes_set_raw"},
-    {"core.compiler.syntax.type.is_bool", "rt_is_bool_obj"},
-    {"core.compiler.syntax.type.is_float", "rt_is_float_obj"},
-    {"core.compiler.syntax.type.is_str", "rt_is_str_obj"},
+    {"core.comp.syntax.type.is_bool", "rt_is_bool_obj"},
+    {"core.comp.syntax.type.is_float", "rt_is_float_obj"},
+    {"core.comp.syntax.type.is_str", "rt_is_str_obj"},
     {"core.contains", "rt_contains_raw"},
     {"core.dict.dict_len", "rt_dict_len_raw"},
     {"core.dict.list", "rt_list_new_raw"},
@@ -664,6 +671,7 @@ const nyr_runtime_alias_t nyr_runtime_aliases[] = {
     {"list", "rt_list_new_raw"},
     {"long", "rt_long"},
     {"malloc", "rt_malloc"},
+    {"malloc_raw", "rt_malloc_raw_i64"},
     {"memcmp", "rt_memcmp_raw"},
     {"memcpy", "rt_memcpy_raw"},
     {"memset", "rt_memset_raw"},
@@ -1142,6 +1150,11 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
     NY_NATIVE_ENTRY("rt_bool_to_cstr",
                     NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
                         NY_NATIVE_RUNTIME_ABI_RESULT_CSTR,
+                    NY_NATIVE_VM_CALL_NONE),
+    NY_NATIVE_ENTRY("rt_bounds_strided3_f32_raw",
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_WORD |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
                     NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_box_i64",
                     NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
@@ -3429,6 +3442,10 @@ typedef struct {
   ny_native_lambda_entry_t *entries;
   size_t count;
   size_t cap;
+  size_t *expr_slots;
+  size_t expr_cap;
+  size_t *name_slots;
+  size_t name_cap;
 } ny_native_lambda_cache_t;
 static bool ny_native_type_name_is_f64(const char *name);
 static bool ny_native_type_name_is_f32(const char *name);
@@ -3442,10 +3459,119 @@ static bool ny_native_type_name_is_str(const char *name);
 static bool ny_native_type_name_is_any(const char *name);
 static bool ny_native_type_name_is_ptr(const char *name);
 
+static size_t ny_lambda_expr_slot(const expr_t *expr, size_t mask) {
+  uint64_t h = (uint64_t)(uintptr_t)expr * UINT64_C(0x9E3779B97F4A7C15);
+  return (size_t)((h >> 32) & mask);
+}
+
+static uint32_t ny_lambda_name_hash(const char *name) {
+  uint32_t h = 2166136261u;
+  for (const unsigned char *p = (const unsigned char *)name; p && *p; ++p)
+    h = (h ^ *p) * 16777619u;
+  return h;
+}
+
+static bool ny_native_lambda_expr_hash_rebuild(ny_native_lambda_cache_t *cache,
+                                               size_t cap) {
+  if (!cache || cap < 64 || (cap & (cap - 1)) != 0)
+    return false;
+  size_t *slots = calloc(cap, sizeof(*slots));
+  if (!slots)
+    return false;
+  for (size_t i = 0; i < cache->count; ++i) {
+    size_t at = ny_lambda_expr_slot(cache->entries[i].expr, cap - 1);
+    while (slots[at])
+      at = (at + 1) & (cap - 1);
+    slots[at] = i + 1;
+  }
+  free(cache->expr_slots);
+  cache->expr_slots = slots;
+  cache->expr_cap = cap;
+  return true;
+}
+
+static bool ny_native_lambda_name_hash_rebuild(ny_native_lambda_cache_t *cache,
+                                               size_t cap) {
+  if (!cache || cap < 64 || (cap & (cap - 1)) != 0)
+    return false;
+  size_t *slots = calloc(cap, sizeof(*slots));
+  if (!slots)
+    return false;
+  for (size_t i = 0; i < cache->count; ++i) {
+    const char *name = cache->entries[i].name;
+    if (!name)
+      continue;
+    size_t at = ny_lambda_name_hash(name) & (cap - 1);
+    while (slots[at])
+      at = (at + 1) & (cap - 1);
+    slots[at] = i + 1;
+  }
+  free(cache->name_slots);
+  cache->name_slots = slots;
+  cache->name_cap = cap;
+  return true;
+}
+
+static void ny_native_lambda_hash_record(ny_native_lambda_cache_t *cache,
+                                         size_t index) {
+  if (!cache || index >= cache->count)
+    return;
+  bool rehashed_expr = false;
+  if (!cache->expr_slots || cache->expr_cap == 0 ||
+      cache->count * 4u >= cache->expr_cap * 3u) {
+    size_t cap = cache->expr_cap ? cache->expr_cap * 2u : 64u;
+    if (!ny_native_lambda_expr_hash_rebuild(cache, cap)) {
+      free(cache->expr_slots);
+      cache->expr_slots = NULL;
+      cache->expr_cap = 0;
+    }
+    rehashed_expr = true;
+  }
+  if (!rehashed_expr && cache->expr_slots) {
+    size_t mask = cache->expr_cap - 1u;
+    size_t at = ny_lambda_expr_slot(cache->entries[index].expr, mask);
+    while (cache->expr_slots[at])
+      at = (at + 1u) & mask;
+    cache->expr_slots[at] = index + 1u;
+  }
+  bool rehashed_name = false;
+  if (!cache->name_slots || cache->name_cap == 0 ||
+      cache->count * 4u >= cache->name_cap * 3u) {
+    size_t cap = cache->name_cap ? cache->name_cap * 2u : 64u;
+    if (!ny_native_lambda_name_hash_rebuild(cache, cap)) {
+      free(cache->name_slots);
+      cache->name_slots = NULL;
+      cache->name_cap = 0;
+    }
+    rehashed_name = true;
+  }
+  if (!rehashed_name && cache->name_slots && cache->entries[index].name) {
+    size_t mask = cache->name_cap - 1u;
+    size_t at = ny_lambda_name_hash(cache->entries[index].name) & mask;
+    while (cache->name_slots[at])
+      at = (at + 1u) & mask;
+    cache->name_slots[at] = index + 1u;
+  }
+}
+
 static ny_native_lambda_entry_t *
 ny_native_lambda_find(ny_native_lambda_cache_t *cache, const expr_t *expr) {
   if (!cache)
     return NULL;
+  if (cache->expr_slots && cache->expr_cap) {
+    size_t mask = cache->expr_cap - 1u;
+    size_t at = ny_lambda_expr_slot(expr, mask);
+    for (size_t n = 0; n < cache->expr_cap; ++n) {
+      size_t slot = cache->expr_slots[at];
+      if (!slot)
+        return NULL;
+      size_t index = slot - 1u;
+      if (index < cache->count && cache->entries[index].expr == expr)
+        return &cache->entries[index];
+      at = (at + 1u) & mask;
+    }
+    return NULL;
+  }
   for (size_t i = 0; i < cache->count; ++i)
     if (cache->entries[i].expr == expr)
       return &cache->entries[i];
@@ -3467,6 +3593,21 @@ static ny_native_lambda_entry_t *
 ny_native_lambda_find_name(ny_native_lambda_cache_t *cache, const char *name) {
   if (!cache || !name)
     return NULL;
+  if (cache->name_slots && cache->name_cap) {
+    size_t mask = cache->name_cap - 1u;
+    size_t at = ny_lambda_name_hash(name) & mask;
+    for (size_t n = 0; n < cache->name_cap; ++n) {
+      size_t slot = cache->name_slots[at];
+      if (!slot)
+        return NULL;
+      size_t index = slot - 1u;
+      if (index < cache->count && cache->entries[index].name &&
+          strcmp(cache->entries[index].name, name) == 0)
+        return &cache->entries[index];
+      at = (at + 1u) & mask;
+    }
+    return NULL;
+  }
   for (size_t i = 0; i < cache->count; ++i)
     if (cache->entries[i].name && strcmp(cache->entries[i].name, name) == 0)
       return &cache->entries[i];
@@ -3558,8 +3699,10 @@ static stmt_t *ny_native_lambda_create(ny_native_lambda_cache_t *cache,
   }
   fn->as.fn.body = e->as.lambda.body;
   fn->as.fn.params = e->as.lambda.params;
-  cache->entries[cache->count++] = (ny_native_lambda_entry_t){
+  size_t new_index = cache->count++;
+  cache->entries[new_index] = (ny_native_lambda_entry_t){
       .expr = e, .fn = fn, .name = (char *)fn->as.fn.name};
+  ny_native_lambda_hash_record(cache, new_index);
   return fn;
 }
 
@@ -3601,6 +3744,8 @@ static void ny_native_lambda_cache_free(ny_native_lambda_cache_t *cache) {
       free((void *)cache->entries[i].expr);
   }
   free(cache->entries);
+  free(cache->expr_slots);
+  free(cache->name_slots);
   free(cache);
 }
 
@@ -4336,6 +4481,7 @@ typedef struct {
   bool is_mut;
   bool main_body; /* declared inside a `#main { ... }` self-test body */
   int32_t next;
+  int32_t val_next;
 } ny_tlv_ent_t;
 
 #define NY_PROG_QUERY_CACHE_SIZE 32768
@@ -4357,6 +4503,14 @@ typedef struct {
   const expr_t *result;
   bool resolved;
 } ny_imported_val_cache_entry_t;
+
+#define NY_TOP_IMPORTED_VAL_CACHE_SIZE 8192
+typedef struct {
+  const program_t *prog;
+  char name[128];
+  const expr_t *result;
+  bool resolved;
+} ny_top_imported_val_cache_entry_t;
 
 #define NY_LAYOUT_CACHE_SIZE 16384
 typedef struct {
@@ -4483,6 +4637,10 @@ typedef struct {
 
 struct nyr_builder_impl_t {
   nyr_func_t nyir;
+  uint64_t type_inc_epoch;
+  int32_t *val_def_inst;
+  size_t val_def_cap;
+  size_t val_def_synced_len;
   /*
    * Value ids produced by an explicit int(...) conversion: proven raw
    * integers whatever class a later local copy carries.
@@ -4694,6 +4852,9 @@ struct nyr_builder_impl_t {
   size_t resolve_alias_name_len;
   bool resolve_alias_name_index_ready;
   bool resolve_alias_name_index_valid;
+  const stmt_t **top_use_stmts;
+  size_t top_use_stmts_len;
+  size_t top_use_stmts_cap;
   ny_native_fn_resolve_cache_entry_t *fn_resolve_cache;
   size_t fn_resolve_cache_cap;
   ny_top_stmt_cache_entry_t *top_stmt_cache;
@@ -4709,6 +4870,9 @@ struct nyr_builder_impl_t {
   ny_imported_val_cache_entry_t *imported_val_cache;
   size_t imported_val_cache_cap;
   size_t imported_val_cache_len;
+  ny_top_imported_val_cache_entry_t *top_imported_val_cache;
+  size_t top_imported_val_cache_cap;
+  size_t top_imported_val_cache_len;
   ny_layout_cache_entry_t *layout_cache;
   size_t layout_cache_cap;
   ny_refine_cache_entry_t *refine_cache;
@@ -4729,6 +4893,7 @@ struct nyr_builder_impl_t {
   size_t tlv_cap;
   int32_t *tlv_head;
   int32_t *tlv_tail;
+  int32_t *tlv_val_head;
   const program_t *tlv_prog;
   bool tlv_complete;
   /*
@@ -5340,6 +5505,10 @@ static void nyr_builder_dispose(nyr_builder_impl_t *b) {
   free(b->int_conv_values);
   b->int_conv_values = NULL;
   b->int_conv_len = b->int_conv_cap = 0;
+  free(b->val_def_inst);
+  b->val_def_inst = NULL;
+  b->val_def_cap = 0;
+  b->val_def_synced_len = 0;
   free(b->locals);
   free(b->loop_frames);
   free(b->labels);
@@ -5357,10 +5526,12 @@ static void nyr_builder_dispose(nyr_builder_impl_t *b) {
   free(b->try_dynamic_cache);
   free(b->resolve_alias_cache);
   free(b->resolve_alias_name_slots);
+  free(b->top_use_stmts);
   free(b->fn_resolve_cache);
   free(b->top_stmt_cache);
   free(b->prog_query_cache);
   free(b->imported_val_cache);
+  free(b->top_imported_val_cache);
   free(b->layout_cache);
   free(b->layout_name_index);
   free(b->top_var_index);
@@ -5377,6 +5548,7 @@ static void nyr_builder_dispose(nyr_builder_impl_t *b) {
   free(b->tlv_ents);
   free(b->tlv_head);
   free(b->tlv_tail);
+  free(b->tlv_val_head);
   free(b->import_value_names);
   free(b->attached_cache);
   free(b->operator_cache);
@@ -5408,6 +5580,9 @@ static void nyr_builder_dispose(nyr_builder_impl_t *b) {
   b->resolve_alias_cache_len = 0;
   b->resolve_alias_name_slots = NULL;
   b->resolve_alias_name_cap = 0;
+  b->top_use_stmts = NULL;
+  b->top_use_stmts_len = 0;
+  b->top_use_stmts_cap = 0;
   b->fn_resolve_cache = NULL;
   b->fn_resolve_cache_cap = 0;
   b->top_stmt_cache = NULL;
@@ -5417,6 +5592,9 @@ static void nyr_builder_dispose(nyr_builder_impl_t *b) {
   b->imported_val_cache = NULL;
   b->imported_val_cache_cap = 0;
   b->imported_val_cache_len = 0;
+  b->top_imported_val_cache = NULL;
+  b->top_imported_val_cache_cap = 0;
+  b->top_imported_val_cache_len = 0;
   b->layout_cache = NULL;
   b->layout_cache_cap = 0;
   b->refine_cache = NULL;
@@ -5438,6 +5616,7 @@ static void nyr_builder_dispose(nyr_builder_impl_t *b) {
   b->tlv_cap = 0;
   b->tlv_head = NULL;
   b->tlv_tail = NULL;
+  b->tlv_val_head = NULL;
   b->tlv_prog = NULL;
   b->import_value_names = NULL;
   b->import_value_names_prog = NULL;
@@ -5813,6 +5992,13 @@ static void ny_tlv_add(nyr_builder_impl_t *owner, const char *name,
   ent->qualified = qualified;
   ent->is_mut = is_mut;
   ent->next = -1;
+  ent->val_next = owner->tlv_val_head
+                      ? owner->tlv_val_head[((uintptr_t)val >> 4) &
+                                            (NY_TLV_BUCKETS - 1)]
+                      : -1;
+  if (owner->tlv_val_head)
+    owner->tlv_val_head[((uintptr_t)val >> 4) & (NY_TLV_BUCKETS - 1)] =
+        (int32_t)owner->tlv_len;
   /*
    * Chain in insertion order: head stays at the FIRST entry, new entries
    * append at the tail so pre-order preference is preserved.
@@ -5913,20 +6099,26 @@ static void ny_native_tlv_ensure_build(const nyr_builder_impl_t *b,
   free(owner->tlv_ents);
   free(owner->tlv_head);
   free(owner->tlv_tail);
+  free(owner->tlv_val_head);
   owner->tlv_ents = NULL;
   owner->tlv_len = owner->tlv_cap = 0;
   owner->tlv_tail = NULL;
+  owner->tlv_val_head = NULL;
   owner->tlv_head = malloc(NY_TLV_BUCKETS * sizeof(*owner->tlv_head));
   owner->tlv_tail = malloc(NY_TLV_BUCKETS * sizeof(*owner->tlv_tail));
-  if (!owner->tlv_head || !owner->tlv_tail) {
+  owner->tlv_val_head = malloc(NY_TLV_BUCKETS * sizeof(*owner->tlv_val_head));
+  if (!owner->tlv_head || !owner->tlv_tail || !owner->tlv_val_head) {
     free(owner->tlv_head);
     free(owner->tlv_tail);
-    owner->tlv_head = owner->tlv_tail = NULL;
+    free(owner->tlv_val_head);
+    owner->tlv_head = owner->tlv_tail = owner->tlv_val_head = NULL;
     owner->tlv_prog = NULL;
     return;
   }
   memset(owner->tlv_head, 0xFF, NY_TLV_BUCKETS * sizeof(*owner->tlv_head));
   memset(owner->tlv_tail, 0xFF, NY_TLV_BUCKETS * sizeof(*owner->tlv_tail));
+  memset(owner->tlv_val_head, 0xFF,
+         NY_TLV_BUCKETS * sizeof(*owner->tlv_val_head));
   owner->tlv_prog = prog;
   owner->tlv_complete = true;
   for (size_t i = 0; i < prog->body.len; ++i)
@@ -6055,7 +6247,7 @@ static bool ny_native_type_name_is_dyn_list(const char *name) {
  * native reachability collector never builds a core.* body whose leaf is an
  * intrinsic, so a call that resolves to that stdlib body must also lower to
  * the intrinsic. Otherwise a call made inside the defining module (for
- * example core.compiler.syntax.type._is_leaf_type -> is_bool) emitted a
+ * example core.comp.syntax.type._is_leaf_type -> is_bool) emitted a
  * reference to a body that was never compiled and AOT linking failed.
  * A user-defined function with the same name is still called normally.
  */
@@ -7413,6 +7605,23 @@ static bool ny_native_type_name_is_ptr(const char *name) {
   return ny_type_name_is_ptr(name);
 }
 
+static _Thread_local uint64_t g_nyr_next_builder_epoch = 1;
+
+static inline uint64_t nyr_next_builder_epoch(void) {
+  uint64_t e = g_nyr_next_builder_epoch++;
+  if (!e)
+    e = g_nyr_next_builder_epoch++;
+  return e;
+}
+
+static inline void nyr_type_inc_touch(nyr_builder_impl_t *b, size_t inst_idx) {
+  if (!b)
+    return;
+  size_t stable = b->nyir.len > 16 ? b->nyir.len - 16 : 0;
+  if (inst_idx < stable)
+    b->type_inc_epoch = nyr_next_builder_epoch();
+}
+
 #include "parts/abi.h"
 
 static int64_t ny_native_f64_bits(double v) { return nyr_f64_to_bits(v); }
@@ -7568,18 +7777,16 @@ static inline int nyr_emit_cmp_i64(nyr_builder_impl_t *b, nyr_cmp_t cmp, int a,
   return v;
 }
 
+static inline const nyr_inst_t *nyr_val_def_lookup(const nyr_builder_impl_t *cb,
+                                                   int value);
+
 static int nyr_box_bool(nyr_builder_impl_t *b, int reg) {
   if (!b || reg < 0)
     return -1;
-  for (size_t i = b->nyir.len; i > 0; --i) {
-    const nyr_inst_t *in = &b->nyir.data[i - 1];
-    if (in->dst == reg) {
-      if (in->op == NYIR_CONST_I64) {
-        bool truthy = in->imm != 0 && in->imm != NY_IMM_FALSE;
-        return nyr_emit_const(b, truthy ? NY_IMM_TRUE : NY_IMM_FALSE);
-      }
-      break;
-    }
+  const nyr_inst_t *rin = nyr_val_def_lookup(b, reg);
+  if (rin && rin->op == NYIR_CONST_I64) {
+    bool truthy = rin->imm != 0 && rin->imm != NY_IMM_FALSE;
+    return nyr_emit_const(b, truthy ? NY_IMM_TRUE : NY_IMM_FALSE);
   }
   int zero = nyr_emit_const(b, 0);
   int false_imm = nyr_emit_const(b, NY_IMM_FALSE);
@@ -7593,10 +7800,57 @@ static int nyr_box_bool(nyr_builder_impl_t *b, int reg) {
   return nyr_emit_binop(b, NYIR_ADD_I64, mul, false_imm);
 }
 
+static inline const nyr_inst_t *nyr_val_def_lookup(const nyr_builder_impl_t *cb,
+                                                   int value) {
+  if (!cb || value < 0 || !cb->nyir.len)
+    return NULL;
+  nyr_builder_impl_t *b = (nyr_builder_impl_t *)cb;
+  if (b->nyir.len < b->val_def_synced_len) {
+    if (b->val_def_inst && b->val_def_cap)
+      memset(b->val_def_inst, 0xff, b->val_def_cap * sizeof(*b->val_def_inst));
+    b->val_def_synced_len = 0;
+  }
+  if (b->val_def_synced_len < b->nyir.len) {
+    int nv = b->nyir.next_value;
+    if (nv > 0 && (size_t)nv > b->val_def_cap) {
+      size_t ncap = b->val_def_cap ? b->val_def_cap : 64;
+      while (ncap < (size_t)nv)
+        ncap *= 2;
+      int32_t *grown = realloc(b->val_def_inst, ncap * sizeof(*grown));
+      if (!grown)
+        return NULL;
+      memset(grown + b->val_def_cap, 0xff,
+             (ncap - b->val_def_cap) * sizeof(*grown));
+      b->val_def_inst = grown;
+      b->val_def_cap = ncap;
+    }
+    if (b->val_def_inst) {
+      for (size_t i = b->val_def_synced_len; i < b->nyir.len; ++i) {
+        int d = b->nyir.data[i].dst;
+        if (d >= 0 && (size_t)d < b->val_def_cap)
+          b->val_def_inst[d] = (int32_t)i;
+      }
+      b->val_def_synced_len = b->nyir.len;
+    }
+  }
+  if (b->val_def_inst && (size_t)value < b->val_def_cap) {
+    int32_t idx = b->val_def_inst[value];
+    if (idx >= 0 && (size_t)idx < b->nyir.len &&
+        b->nyir.data[idx].dst == value)
+      return &b->nyir.data[idx];
+  }
+  return NULL;
+}
+
 static bool nyr_def_of(const nyr_builder_impl_t *b, int value,
                        const nyr_inst_t **out) {
   if (!b || value < 0)
     return false;
+  const nyr_inst_t *fast = nyr_val_def_lookup(b, value);
+  if (fast) {
+    *out = fast;
+    return true;
+  }
   for (size_t i = b->nyir.len; i > 0; --i) {
     if (b->nyir.data[i - 1].dst == value) {
       *out = &b->nyir.data[i - 1];
@@ -7615,15 +7869,24 @@ static void nyr_stamp_local_load_class(nyr_builder_impl_t *b, int value,
                                        nyr_scalar_class_t scalar_class) {
   if (!b || value < 0 || scalar_class == NYIR_SCALAR_UNKNOWN)
     return;
-  for (size_t i = b->nyir.len; i > 0; --i) {
-    nyr_inst_t *in = &b->nyir.data[i - 1];
-    if (in->dst != value)
-      continue;
-    if (in->op == NYIR_LOAD_LOCAL)
-      in->scalar_class = scalar_class;
-    else if (in->op == NYIR_COPY)
-      nyr_stamp_local_load_class(b, in->a, scalar_class);
+  nyr_inst_t *in = (nyr_inst_t *)nyr_val_def_lookup(b, value);
+  if (!in) {
+    for (size_t i = b->nyir.len; i > 0; --i) {
+      if (b->nyir.data[i - 1].dst == value) {
+        in = &b->nyir.data[i - 1];
+        break;
+      }
+    }
+  }
+  if (!in)
     return;
+  if (in->op == NYIR_LOAD_LOCAL) {
+    if (in->scalar_class != scalar_class) {
+      in->scalar_class = scalar_class;
+      nyr_type_inc_touch(b, (size_t)(in - b->nyir.data));
+    }
+  } else if (in->op == NYIR_COPY) {
+    nyr_stamp_local_load_class(b, in->a, scalar_class);
   }
 }
 
@@ -10504,21 +10767,43 @@ static bool nyr_expr_is_bigfloat(nyr_builder_impl_t *b, const expr_t *e) {
 }
 
 static bool nyr_same_source_file(const char *a, const char *b);
+static const ny_stmt_list *
+nyr_module_use_declarations(const nyr_builder_impl_t *b, const stmt_t *mod,
+                            const ny_stmt_list *body);
+static bool ny_native_alias_name_maybe(nyr_builder_impl_t *owner,
+                                       const char *name);
 /*
  * True when `val` is a top-level value declared inside a `#main` body.
  */
 static bool nyr_tlv_value_is_main_body(const nyr_builder_impl_t *b,
                                        const expr_t *val) {
   const nyr_builder_impl_t *owner = b->cache_owner ? b->cache_owner : b;
-  for (size_t i = 0; i < owner->tlv_len; ++i)
-    if (owner->tlv_ents[i].val == val)
-      return owner->tlv_ents[i].main_body;
+  if (!owner->tlv_val_head || owner->tlv_len == 0)
+    return false;
+  uint32_t h = (uint32_t)(((uintptr_t)val >> 4) & (NY_TLV_BUCKETS - 1));
+  for (int32_t it = owner->tlv_val_head[h]; it >= 0;
+       it = owner->tlv_ents[it].val_next)
+    if (owner->tlv_ents[it].val == val)
+      return owner->tlv_ents[it].main_body;
   return false;
 }
 
 static bool nyr_expr_is_cstr_impl(nyr_builder_impl_t *b, const expr_t *e) {
   if (!e)
     return false;
+  switch (e->kind) {
+  case NY_E_LITERAL:
+    return e->as.literal.kind == NY_LIT_STR;
+  case NY_E_LIST:
+  case NY_E_DICT:
+  case NY_E_TUPLE:
+  case NY_E_SET:
+  case NY_E_LAMBDA:
+  case NY_E_FN:
+    return false;
+  default:
+    break;
+  }
   if (nyr_expr_is_bytes((const nyr_builder_impl_t *)b, e))
     return false;
   /*
@@ -10702,14 +10987,31 @@ static bool nyr_expr_is_cstr_impl(nyr_builder_impl_t *b, const expr_t *e) {
    * semantic fallback so a local initialized from `"x".upper()` is printed
    * through the string path instead of as an integer address.
    */
+  /*
+   * A sequence `get(index, "default")` yields the raw C string; the attached
+   * `any.get` declaration below returns `any` and must not hide that.
+   */
+  if (e->kind == NY_E_MEMCALL && e->as.memcall.name &&
+      strcmp(e->as.memcall.name, "get") == 0 && e->as.memcall.args.len == 2 &&
+      e->as.memcall.args.data[1].val &&
+      (nyr_expr_is_list(b, e->as.memcall.target) ||
+       nyr_expr_is_cstr(b, e->as.memcall.target)) &&
+      !nyr_expr_is_dict(b, e->as.memcall.target) &&
+      !nyr_expr_is_any(b, e->as.memcall.target) &&
+      nyr_expr_is_cstr(b, e->as.memcall.args.data[1].val))
+    return true;
   if (e->kind == NY_E_MEMCALL && e->as.memcall.name) {
-    const stmt_t *fn =
-        nyr_find_attached_method(b, e->as.memcall.target, e->as.memcall.name);
+    const stmt_t *fn = e->semantic.canonical_callee_stmt;
+    if (!fn)
+      fn = nyr_find_attached_method(b, e->as.memcall.target,
+                                    e->as.memcall.name);
+    if (!fn)
+      fn = nyr_find_attached_owner(b, "any", e->as.memcall.name);
+    const char *module = NULL;
     if (!fn && e->as.memcall.target &&
         e->as.memcall.target->kind == NY_E_IDENT &&
         e->as.memcall.target->as.ident.name) {
-      const char *module =
-          nyr_resolve_use_alias(b, e->as.memcall.target->as.ident.name);
+      module = nyr_resolve_use_alias(b, e->as.memcall.target->as.ident.name);
       if (module) {
         /*
          * Resolution caches may retain the lookup spelling beyond this
@@ -10717,13 +11019,23 @@ static bool nyr_expr_is_cstr_impl(nyr_builder_impl_t *b, const expr_t *e) {
          */
         const char *qualified =
             nyr_builder_own_qualified(b, module, e->as.memcall.name);
-        if (qualified)
+        if (qualified) {
           fn = nyr_find_user_function(b, qualified);
+          if (!fn)
+            fn = nyr_find_imported_function(b, qualified);
+        }
       }
     }
-    if (fn && fn->as.fn.return_type &&
-        strcmp(fn->as.fn.return_type, "str") == 0)
-      return true;
+    if (fn && fn->kind == NY_S_FUNC && fn->as.fn.return_type)
+      return strcmp(fn->as.fn.return_type, "str") == 0 ||
+             strcmp(fn->as.fn.return_type, "string") == 0;
+    /*
+     * A module-qualified call that did not resolve to a declaration must not
+     * fall through to a same-named function from another module: common helper
+     * names such as `_pad` exist with both string and numeric returns.
+     */
+    if (module)
+      return false;
   }
   /*
    * Property syntax lowers through the same attached-method ABI as a
@@ -10960,11 +11272,34 @@ static bool nyr_expr_is_cstr_impl(nyr_builder_impl_t *b, const expr_t *e) {
            strcmp(fn->as.fn.return_type, "str") == 0;
   }
   case NY_E_MEMCALL: {
-    const stmt_t *fn = e->as.memcall.name
-                           ? nyr_find_user_function(b, e->as.memcall.name)
-                           : NULL;
+    if (!e->as.memcall.name)
+      return false;
+    const stmt_t *fn = nyr_find_attached_method(
+        b, e->as.memcall.target, e->as.memcall.name);
+    if (!fn)
+      fn = nyr_find_attached_owner(b, "any", e->as.memcall.name);
+    if (!fn && e->as.memcall.target &&
+        e->as.memcall.target->kind == NY_E_IDENT &&
+        e->as.memcall.target->as.ident.name) {
+      const char *module =
+          nyr_resolve_use_alias(b, e->as.memcall.target->as.ident.name);
+      if (module) {
+        const char *qualified =
+            nyr_builder_own_qualified(b, module, e->as.memcall.name);
+        if (qualified) {
+          fn = nyr_find_user_function(b, qualified);
+          if (!fn)
+            fn = nyr_find_imported_function(b, qualified);
+        }
+        if (!fn)
+          return false;
+      }
+    }
+    if (!fn)
+      fn = nyr_find_user_function(b, e->as.memcall.name);
     return fn && fn->as.fn.return_type &&
-           strcmp(fn->as.fn.return_type, "str") == 0;
+           (strcmp(fn->as.fn.return_type, "str") == 0 ||
+            strcmp(fn->as.fn.return_type, "string") == 0);
   }
   default:
     return false;
@@ -12720,6 +13055,7 @@ static const char *nyr_dict_set_symbol(nyr_builder_impl_t *b,
 
 static const stmt_t *nyr_find_user_function_in_stmt(const stmt_t *s,
                                                     const char *name,
+                                                    const ny_options *opt,
                                                     unsigned depth);
 static const stmt_t *
 nyr_find_user_function_in_stmt_cached(const nyr_builder_impl_t *b,
@@ -12745,6 +13081,11 @@ static const char *nyr_module_name_for_use(const stmt_t *s,
                                            const char *basename,
                                            const char *rel, unsigned depth);
 static bool nyr_same_source_file(const char *a, const char *b);
+static const ny_stmt_list *
+nyr_module_use_declarations(const nyr_builder_impl_t *b, const stmt_t *mod,
+                            const ny_stmt_list *body);
+static bool ny_native_alias_name_maybe(nyr_builder_impl_t *owner,
+                                       const char *name);
 
 static const char *nyr_platform_string(const ny_options *opt,
                                        const char *name) {
@@ -12824,7 +13165,7 @@ static bool ny_native_name_matches(const char *fn_name, const char *lookup) {
 #define NY_MODULE_MEMBER_CACHE_WAYS 4u
 #define NY_MODULE_MEMBER_CACHE_SETS                                            \
   (NY_MODULE_MEMBER_CACHE_SIZE / NY_MODULE_MEMBER_CACHE_WAYS)
-#define NY_TREEFALL_CACHE_SIZE 16384
+#define NY_TREEFALL_CACHE_SIZE 65536
 
 static uint32_t ny_fn_name_hash(const char *name);
 
@@ -12878,7 +13219,7 @@ typedef struct {
   bool resolved;
 } ny_native_module_enum_type_entry_t;
 
-#define NY_SOURCE_VALUE_CACHE_SIZE 4096
+#define NY_SOURCE_VALUE_CACHE_SIZE 16384
 typedef struct {
   ny_sym_id name;
   ny_sym_id source;
@@ -12963,6 +13304,11 @@ typedef struct {
 } ny_native_imported_member_entry_t;
 
 typedef struct {
+  const stmt_t *fn;
+  const char *module;
+} ny_fn_mod_slot_t;
+
+typedef struct {
   const program_t *prog;
   const stmt_t **funcs;
   const char **modules;
@@ -12970,6 +13316,9 @@ typedef struct {
   size_t cap;
   size_t *module_slots;
   size_t module_slots_cap;
+  ny_fn_mod_slot_t *extra_mod_slots;
+  size_t extra_mod_cap;
+  size_t extra_mod_len;
 } ny_native_fn_cache_t;
 
 typedef struct {
@@ -13138,6 +13487,26 @@ typedef struct {
 
 enum { NY_MODULE_USES_CACHE_SIZE = 2048 };
 
+typedef struct {
+  const char *name;
+  const char *source_file;
+  int32_t next;
+} ny_mut_top_var_entry_t;
+
+typedef struct {
+  const char *owner;
+  const char *method;
+  const stmt_t *fn;
+  int32_t next;
+} ny_attached_idx_entry_t;
+
+typedef struct {
+  const char *mod_name;
+  const char *leaf;
+  const stmt_t *fn;
+  int32_t next;
+} ny_pkg_surface_fn_entry_t;
+
 struct ny_native_fn_index_t {
   ny_native_treefall_entry_t *treefall;
   /*
@@ -13148,6 +13517,7 @@ struct ny_native_fn_index_t {
    */
   const char **any_fn_names;
   int32_t *any_fn_next;
+  uint32_t *any_fn_top_idx;
   size_t any_fn_count, any_fn_cap;
   int32_t *any_fn_heads;
   const program_t *any_fn_prog;
@@ -13207,6 +13577,23 @@ struct ny_native_fn_index_t {
   size_t package_surface_module_count;
   size_t package_surface_module_cap;
   const program_t *package_surface_prog;
+  ny_pkg_surface_fn_entry_t *pkg_surface_fns;
+  size_t pkg_surface_fn_count;
+  size_t pkg_surface_fn_cap;
+  int32_t *pkg_surface_fn_heads;
+  size_t pkg_surface_fn_mask;
+  ny_mut_top_var_entry_t *mut_top_vars;
+  size_t mut_top_var_count;
+  size_t mut_top_var_cap;
+  int32_t *mut_top_var_heads;
+  size_t mut_top_var_mask;
+  const program_t *mut_top_var_prog;
+  ny_attached_idx_entry_t *attached_idx_entries;
+  size_t attached_idx_count;
+  size_t attached_idx_cap;
+  int32_t *attached_idx_heads;
+  size_t attached_idx_mask;
+  const program_t *attached_idx_prog;
   uint32_t module_member_generation;
   int32_t fn_exact_user_buckets[NY_FN_BUCKET_SIZE];
   int32_t fn_exact_user_tails[NY_FN_BUCKET_SIZE];
@@ -13257,6 +13644,7 @@ static void ny_native_fn_index_free(ny_native_fn_index_t *index) {
   free(index->functions.funcs);
   free(index->functions.modules);
   free(index->functions.module_slots);
+  free(index->functions.extra_mod_slots);
   free(index->modules.modules);
   free(index->modules.source_keys);
   free(index->module_members);
@@ -13267,6 +13655,12 @@ static void ny_native_fn_index_free(ny_native_fn_index_t *index) {
     free(index->module_uses);
   }
   free(index->package_surface_modules);
+  free(index->pkg_surface_fns);
+  free(index->pkg_surface_fn_heads);
+  free(index->mut_top_vars);
+  free(index->mut_top_var_heads);
+  free(index->attached_idx_entries);
+  free(index->attached_idx_heads);
   free(index->fn_exact_next);
   free(index->fn_leaf_next);
   free(index->module_exact_next);
@@ -13275,6 +13669,7 @@ static void ny_native_fn_index_free(ny_native_fn_index_t *index) {
   free(index->treefall);
   free(index->any_fn_names);
   free(index->any_fn_next);
+  free(index->any_fn_top_idx);
   free(index->any_fn_heads);
   free(index->exact_fns);
   free(index->target_fns);
@@ -13340,16 +13735,20 @@ ny_native_fn_cache_lookup_exact_in_index(ny_native_fn_index_t *index,
   for (int32_t i = index->fn_exact_user_buckets[slot]; i >= 0;
        i = index->fn_exact_next[i]) {
     const stmt_t *fn = index->functions.funcs[i];
-    if (fn && fn->as.fn.name && strcmp(fn->as.fn.name, name) == 0)
+    if (fn && fn->as.fn.name &&
+        (fn->as.fn.name == name ||
+         (fn->as.fn.name[0] == name[0] && strcmp(fn->as.fn.name, name) == 0)))
       return fn;
   }
   for (int32_t i = index->fn_exact_stdlib_buckets[slot]; i >= 0;
        i = index->fn_exact_next[i]) {
     const stmt_t *fn = index->functions.funcs[i];
-    if (fn && fn->as.fn.name && strcmp(fn->as.fn.name, name) == 0)
+    if (fn && fn->as.fn.name &&
+        (fn->as.fn.name == name ||
+         (fn->as.fn.name[0] == name[0] && strcmp(fn->as.fn.name, name) == 0)))
       return fn;
   }
-  if (strncmp(name, "core.", sizeof("core.") - 1) == 0) {
+  if (name[0] == 'c' && strncmp(name, "core.", sizeof("core.") - 1) == 0) {
     const char *short_name = name + sizeof("core.") - 1;
     int core_index = ny_std_find_module_by_name("core");
     ny_module_id_t core_id = core_index >= 0
@@ -13378,17 +13777,19 @@ ny_native_fn_cache_lookup_exact_with_builder(const nyr_builder_impl_t *builder,
 
 static void ny_native_fn_cache_scan_exact_bucket(ny_native_fn_index_t *index,
                                                  const int32_t *heads,
+                                                 uint32_t slot,
                                                  const char *name,
                                                  const stmt_t **unique,
                                                  bool *ambiguous) {
   if (!index || !heads || !name || !index->fn_exact_next || !unique ||
       !ambiguous || *ambiguous)
     return;
-  uint32_t slot = ny_fn_name_hash(name) & (NY_FN_BUCKET_SIZE - 1);
   for (int32_t i = heads[slot]; i >= 0; i = index->fn_exact_next[i]) {
     const stmt_t *candidate = index->functions.funcs[i];
     if (!candidate || !candidate->as.fn.name ||
-        strcmp(candidate->as.fn.name, name) != 0)
+        (candidate->as.fn.name != name &&
+         (candidate->as.fn.name[0] != name[0] ||
+          strcmp(candidate->as.fn.name, name) != 0)))
       continue;
     if (*unique && *unique != candidate) {
       *ambiguous = true;
@@ -13428,6 +13829,24 @@ static void ny_native_fn_cache_scan_std_core_exact(ny_native_fn_index_t *index,
   }
 }
 
+static bool ny_native_fn_index_might_have_name(const ny_native_fn_index_t *index,
+                                               const char *name) {
+  if (!index || !name || !*name || !index->fn_leaf_next)
+    return true;
+  uint32_t exact_slot = ny_fn_name_hash(name) & (NY_FN_BUCKET_SIZE - 1);
+  if (index->fn_exact_user_buckets[exact_slot] >= 0 ||
+      index->fn_exact_stdlib_buckets[exact_slot] >= 0)
+    return true;
+  const char *leaf = ny_name_leaf(name);
+  if (!leaf)
+    leaf = name;
+  uint32_t leaf_slot = ny_fn_name_hash(leaf) & (NY_FN_BUCKET_SIZE - 1);
+  if (index->fn_leaf_user_buckets[leaf_slot] >= 0 ||
+      index->fn_leaf_stdlib_buckets[leaf_slot] >= 0)
+    return true;
+  return false;
+}
+
 static const stmt_t *
 ny_native_fn_cache_find_unique_exact(ny_native_fn_index_t *index,
                                      const char *name, bool *ambiguous) {
@@ -13437,11 +13856,12 @@ ny_native_fn_cache_find_unique_exact(ny_native_fn_index_t *index,
     return NULL;
   const stmt_t *unique = NULL;
   bool multiple = false;
+  uint32_t slot = ny_fn_name_hash(name) & (NY_FN_BUCKET_SIZE - 1);
   ny_native_fn_cache_scan_exact_bucket(index, index->fn_exact_user_buckets,
-                                       name, &unique, &multiple);
+                                       slot, name, &unique, &multiple);
   ny_native_fn_cache_scan_exact_bucket(index, index->fn_exact_stdlib_buckets,
-                                       name, &unique, &multiple);
-  if (strncmp(name, "core.", sizeof("core.") - 1) == 0) {
+                                       slot, name, &unique, &multiple);
+  if (name[0] == 'c' && strncmp(name, "core.", sizeof("core.") - 1) == 0) {
     ny_native_fn_cache_scan_std_core_exact(index, name + sizeof("core.") - 1,
                                            &unique, &multiple);
   }
@@ -13680,9 +14100,95 @@ static void ny_native_module_cache_add(ny_native_fn_index_t *index,
   }
 }
 
+static size_t ny_native_fn_pointer_hash(const stmt_t *fn);
+
+static void ny_native_fn_extra_mod_put(ny_native_fn_index_t *index,
+                                       const stmt_t *fn, const char *module) {
+  if (!index || !fn)
+    return;
+  if (!module)
+    module = (const char *)(uintptr_t)1;
+  if ((index->functions.extra_mod_len + 1u) * 10u >=
+      index->functions.extra_mod_cap * 7u) {
+    size_t ncap = index->functions.extra_mod_cap
+                      ? index->functions.extra_mod_cap * 2u
+                      : 256u;
+    ny_fn_mod_slot_t *t = calloc(ncap, sizeof(*t));
+    if (!t)
+      return;
+    size_t nmask = ncap - 1u;
+    for (size_t i = 0; i < index->functions.extra_mod_cap; ++i) {
+      if (!index->functions.extra_mod_slots[i].fn)
+        continue;
+      size_t pos =
+          ny_native_fn_pointer_hash(index->functions.extra_mod_slots[i].fn) &
+          nmask;
+      while (t[pos].fn)
+        pos = (pos + 1u) & nmask;
+      t[pos] = index->functions.extra_mod_slots[i];
+    }
+    free(index->functions.extra_mod_slots);
+    index->functions.extra_mod_slots = t;
+    index->functions.extra_mod_cap = ncap;
+  }
+  size_t mask = index->functions.extra_mod_cap - 1u;
+  size_t pos = ny_native_fn_pointer_hash(fn) & mask;
+  while (index->functions.extra_mod_slots[pos].fn) {
+    if (index->functions.extra_mod_slots[pos].fn == fn)
+      return;
+    pos = (pos + 1u) & mask;
+  }
+  index->functions.extra_mod_slots[pos].fn = fn;
+  index->functions.extra_mod_slots[pos].module = module;
+  index->functions.extra_mod_len++;
+}
+
+static void ny_native_fn_cache_collect_attached(ny_native_fn_index_t *index,
+                                                const stmt_t *s,
+                                                unsigned depth,
+                                                const char *module) {
+  if (!s || depth > 64)
+    return;
+  if (s->kind == NY_S_FUNC) {
+    ny_native_fn_extra_mod_put(index, s, module);
+    return;
+  }
+  if (s->kind == NY_S_MODULE) {
+    for (size_t i = 0; i < s->as.module.body.len; ++i)
+      ny_native_fn_cache_collect_attached(index, s->as.module.body.data[i],
+                                          depth + 1, s->as.module.name);
+    return;
+  }
+  if (s->kind == NY_S_BLOCK) {
+    for (size_t i = 0; i < s->as.block.body.len; ++i)
+      ny_native_fn_cache_collect_attached(index, s->as.block.body.data[i],
+                                          depth + 1, module);
+    return;
+  }
+  if (s->kind == NY_S_IMPL) {
+    for (size_t i = 0; i < s->as.impl.methods.len; ++i)
+      ny_native_fn_cache_collect_attached(index, s->as.impl.methods.data[i],
+                                          depth + 1, module);
+    return;
+  }
+  if (s->kind == NY_S_STRUCT) {
+    for (size_t i = 0; i < s->as.struc.methods.len; ++i)
+      ny_native_fn_cache_collect_attached(index, s->as.struc.methods.data[i],
+                                          depth + 1, module);
+    return;
+  }
+  if (s->kind == NY_S_LAYOUT) {
+    for (size_t i = 0; i < s->as.layout.methods.len; ++i)
+      ny_native_fn_cache_collect_attached(index, s->as.layout.methods.data[i],
+                                          depth + 1, module);
+    return;
+  }
+}
+
 static void ny_native_fn_cache_collect(ny_native_fn_index_t *index,
                                        const stmt_t *s, unsigned depth,
-                                       const char *module) {
+                                       const char *module,
+                                       const ny_options *opt) {
   if (!s || depth > 64 || index->build_failed)
     return;
   if (s->kind == NY_S_FUNC) {
@@ -13695,26 +14201,38 @@ static void ny_native_fn_cache_collect(ny_native_fn_index_t *index,
     if (ny_native_fn_seen_add(index, s) <= 0)
       return;
     ny_native_fn_cache_add(index, s, module);
-    ny_native_fn_cache_collect(index, s->as.fn.body, depth + 1, module);
+    ny_native_fn_cache_collect(index, s->as.fn.body, depth + 1, module, opt);
     return;
   }
   if (s->kind == NY_S_MODULE) {
     ny_native_module_cache_add(index, s);
     for (size_t i = 0; i < s->as.module.body.len; ++i)
       ny_native_fn_cache_collect(index, s->as.module.body.data[i], depth + 1,
-                                 s->as.module.name);
+                                 s->as.module.name, opt);
     return;
   }
   if (s->kind == NY_S_IMPL) {
     for (size_t i = 0; i < s->as.impl.methods.len; ++i)
       ny_native_fn_cache_collect(index, s->as.impl.methods.data[i], depth + 1,
-                                 module);
+                                 module, opt);
+    return;
+  }
+  if (s->kind == NY_S_STRUCT) {
+    for (size_t i = 0; i < s->as.struc.methods.len; ++i)
+      ny_native_fn_cache_collect_attached(index, s->as.struc.methods.data[i],
+                                          depth + 1, module);
+    return;
+  }
+  if (s->kind == NY_S_LAYOUT) {
+    for (size_t i = 0; i < s->as.layout.methods.len; ++i)
+      ny_native_fn_cache_collect_attached(index, s->as.layout.methods.data[i],
+                                          depth + 1, module);
     return;
   }
   if (s->kind == NY_S_BLOCK) {
     for (size_t i = 0; i < s->as.block.body.len; ++i)
       ny_native_fn_cache_collect(index, s->as.block.body.data[i], depth + 1,
-                                 module);
+                                 module, opt);
     return;
   }
   if (s->kind == NY_S_IF) {
@@ -13723,43 +14241,47 @@ static void ny_native_fn_cache_collect(ny_native_fn_index_t *index,
      * branch for this compilation.  Collecting both branches put same-named
      * functions from each target into the resolution buckets, and the first
      * entry won: core.os.net.socket resolved _make_sockaddr to its macOS
-     * variant on Linux (bind EAFNOSUPPORT).
+     * variant on Linux (bind EAFNOSUPPORT).  Evaluate against the actual
+     * compilation target, not the host, so cross-target compilations such as
+     * wasm select the same branch the lowerer will emit.
      */
     bool guard_selected = false;
     if (s->as.iff.test &&
-        nyr_target_eval_bool(NULL, s->as.iff.test, &guard_selected)) {
+        nyr_target_eval_bool(opt, s->as.iff.test, &guard_selected)) {
       ny_native_fn_cache_collect(
           index, guard_selected ? s->as.iff.conseq : s->as.iff.alt, depth + 1,
-          module);
+          module, opt);
       return;
     }
-    ny_native_fn_cache_collect(index, s->as.iff.conseq, depth + 1, module);
-    ny_native_fn_cache_collect(index, s->as.iff.alt, depth + 1, module);
+    ny_native_fn_cache_collect(index, s->as.iff.conseq, depth + 1, module,
+                               opt);
+    ny_native_fn_cache_collect(index, s->as.iff.alt, depth + 1, module, opt);
     return;
   }
   if (s->kind == NY_S_WHILE) {
-    ny_native_fn_cache_collect(index, s->as.whl.body, depth + 1, module);
+    ny_native_fn_cache_collect(index, s->as.whl.body, depth + 1, module, opt);
     return;
   }
   if (s->kind == NY_S_FOR) {
-    ny_native_fn_cache_collect(index, s->as.fr.body, depth + 1, module);
+    ny_native_fn_cache_collect(index, s->as.fr.body, depth + 1, module, opt);
     return;
   }
   if (s->kind == NY_S_MATCH) {
     for (size_t i = 0; i < s->as.match.arms.len; ++i)
       ny_native_fn_cache_collect(index, s->as.match.arms.data[i].conseq,
-                                 depth + 1, module);
+                                 depth + 1, module, opt);
     ny_native_fn_cache_collect(index, s->as.match.default_conseq, depth + 1,
-                               module);
+                               module, opt);
     return;
   }
   if (s->kind == NY_S_TRY) {
-    ny_native_fn_cache_collect(index, s->as.tr.body, depth + 1, module);
-    ny_native_fn_cache_collect(index, s->as.tr.handler, depth + 1, module);
+    ny_native_fn_cache_collect(index, s->as.tr.body, depth + 1, module, opt);
+    ny_native_fn_cache_collect(index, s->as.tr.handler, depth + 1, module,
+                               opt);
     return;
   }
   if (s->kind == NY_S_DEFER)
-    ny_native_fn_cache_collect(index, s->as.de.body, depth + 1, module);
+    ny_native_fn_cache_collect(index, s->as.de.body, depth + 1, module, opt);
 }
 static bool nyr_stmt_has_defer(const stmt_t *s, unsigned depth) {
   if (!s || depth > 64)
@@ -13809,7 +14331,8 @@ static uint32_t ny_alias_cache_hash(const char *source_file,
 }
 
 static void ny_native_fn_cache_build(ny_native_fn_index_t *index,
-                                     const program_t *prog) {
+                                     const program_t *prog,
+                                     const ny_options *opt) {
   /*
    * This is called at the start of each whole-program lowering operation.
    * Do not use the program address as a cache lifetime token: incremental
@@ -13926,6 +14449,10 @@ static void ny_native_fn_cache_build(ny_native_fn_index_t *index,
   free(index->functions.module_slots);
   index->functions.module_slots = NULL;
   index->functions.module_slots_cap = 0;
+  free(index->functions.extra_mod_slots);
+  index->functions.extra_mod_slots = NULL;
+  index->functions.extra_mod_cap = 0;
+  index->functions.extra_mod_len = 0;
   index->modules.prog = prog;
   index->modules.count = 0;
   index->package_surface_prog = NULL;
@@ -13937,7 +14464,7 @@ static void ny_native_fn_cache_build(ny_native_fn_index_t *index,
   if (!prog)
     return;
   for (size_t i = 0; i < prog->body.len; ++i)
-    ny_native_fn_cache_collect(index, prog->body.data[i], 0, NULL);
+    ny_native_fn_cache_collect(index, prog->body.data[i], 0, NULL, opt);
   free(index->seen_functions);
   index->seen_functions = NULL;
   index->seen_function_count = 0;
@@ -13986,7 +14513,7 @@ static bool ny_native_fn_cache_module(ny_native_fn_index_t *index,
   for (size_t probe = 0; probe < index->functions.module_slots_cap; ++probe) {
     size_t stored = index->functions.module_slots[slot];
     if (!stored)
-      return false;
+      break;
     size_t i = stored - 1;
     if (index->functions.funcs[i] == fn) {
       if (module_out)
@@ -13994,6 +14521,18 @@ static bool ny_native_fn_cache_module(ny_native_fn_index_t *index,
       return true;
     }
     slot = (slot + 1) & mask;
+  }
+  if (index->functions.extra_mod_slots && index->functions.extra_mod_cap) {
+    size_t emask = index->functions.extra_mod_cap - 1;
+    size_t eslot = ny_native_fn_pointer_hash(fn) & emask;
+    for (; index->functions.extra_mod_slots[eslot].fn;
+         eslot = (eslot + 1) & emask) {
+      if (index->functions.extra_mod_slots[eslot].fn == fn) {
+        if (module_out)
+          *module_out = index->functions.extra_mod_slots[eslot].module;
+        return true;
+      }
+    }
   }
   return false;
 }
@@ -14052,6 +14591,18 @@ static const stmt_t *nyr_find_module_in_source(ny_native_fn_index_t *index,
                                                const char *source_file) {
   if (!prog || !name || !source_file || !index || index->modules.prog != prog)
     return NULL;
+  if (index->module_exact_next) {
+    uint32_t slot = ny_fn_name_hash(name) & (NY_MODULE_BUCKET_SIZE - 1);
+    for (int32_t i = index->module_exact_buckets[slot]; i >= 0;
+         i = index->module_exact_next[i]) {
+      const stmt_t *module = index->modules.modules[i];
+      if (module && module->as.module.name &&
+          strcmp(module->as.module.name, name) == 0 &&
+          nyr_same_source_file(module->tok.filename, source_file))
+        return module;
+    }
+    return NULL;
+  }
   for (size_t i = 0; i < index->modules.count; ++i) {
     const stmt_t *module = index->modules.modules[i];
     if (module && module->as.module.name &&
@@ -14111,6 +14662,28 @@ static const stmt_t *nyr_find_nested_module_in_prog(ny_native_fn_index_t *index,
  * reference `implicitpkg.child_value`).  Collect the unique function with the
  * requested leaf from modules whose declared names nest under `prefix.`.
  */
+static inline bool nyr_module_has_prefix(const char *mname, const char *prefix,
+                                         size_t prefix_len) {
+  if (!mname || !*mname)
+    return false;
+  if (prefix_len == 0)
+    return mname[0] == '.';
+  if (mname[0] != prefix[0])
+    return false;
+  for (size_t i = 1; i < prefix_len; ++i) {
+    if (mname[i] != prefix[i] || mname[i] == '\0')
+      return false;
+  }
+  return mname[prefix_len] == '.';
+}
+
+/*
+ * A package module's exports can surface its child modules' public functions
+ * one level up without a call-site spelling change (`module implicitpkg`
+ * exporting `child` exposes `implicitpkg.child.child_value` as the valid
+ * reference `implicitpkg.child_value`).  Collect the unique function with the
+ * requested leaf from modules whose declared names nest under `prefix.`.
+ */
 static void nyr_find_package_surface_fn(const nyr_builder_impl_t *b,
                                         const stmt_t *s, const char *prefix,
                                         size_t prefix_len, const char *leaf,
@@ -14119,9 +14692,7 @@ static void nyr_find_package_surface_fn(const nyr_builder_impl_t *b,
   if (!s || depth > 64 || *ambiguous)
     return;
   if (s->kind == NY_S_MODULE) {
-    if (s->as.module.name && *s->as.module.name &&
-        strncmp(s->as.module.name, prefix, prefix_len) == 0 &&
-        s->as.module.name[prefix_len] == '.') {
+    if (nyr_module_has_prefix(s->as.module.name, prefix, prefix_len)) {
       const stmt_t *found = nyr_find_user_function_in_stmt_cached(b, s, leaf);
       if (found) {
         if (*unique && *unique != found) {
@@ -14131,28 +14702,104 @@ static void nyr_find_package_surface_fn(const nyr_builder_impl_t *b,
         *unique = found;
       }
     }
-    for (size_t i = 0; i < s->as.module.body.len; ++i) {
-      nyr_find_package_surface_fn(b, s->as.module.body.data[i], prefix,
-                                  prefix_len, leaf, unique, ambiguous,
-                                  depth + 1);
-      if (*ambiguous)
-        return;
+    if (depth < 64) {
+      for (size_t i = 0; i < s->as.module.body.len; ++i) {
+        const stmt_t *child = s->as.module.body.data[i];
+        if (!child || (child->kind != NY_S_MODULE && child->kind != NY_S_BLOCK))
+          continue;
+        nyr_find_package_surface_fn(b, child, prefix, prefix_len, leaf, unique,
+                                    ambiguous, depth + 1);
+        if (*ambiguous)
+          return;
+      }
     }
     return;
   }
-  if (s->kind == NY_S_BLOCK) {
+  if (s->kind == NY_S_BLOCK && depth < 64) {
     for (size_t i = 0; i < s->as.block.body.len; ++i) {
-      nyr_find_package_surface_fn(b, s->as.block.body.data[i], prefix,
-                                  prefix_len, leaf, unique, ambiguous,
-                                  depth + 1);
+      const stmt_t *child = s->as.block.body.data[i];
+      if (!child || (child->kind != NY_S_MODULE && child->kind != NY_S_BLOCK))
+        continue;
+      nyr_find_package_surface_fn(b, child, prefix, prefix_len, leaf, unique,
+                                  ambiguous, depth + 1);
       if (*ambiguous)
         return;
     }
   }
 }
 
+static bool nyr_pkg_surface_fn_add(ny_native_fn_index_t *index,
+                                   const char *mod_name, const char *leaf,
+                                   const stmt_t *fn) {
+  if (!mod_name || !leaf || !*leaf || !fn)
+    return true;
+  if (index->pkg_surface_fn_count == index->pkg_surface_fn_cap) {
+    size_t next = index->pkg_surface_fn_cap ? index->pkg_surface_fn_cap * 2
+                                            : 2048;
+    if (next > INT32_MAX || next > SIZE_MAX / sizeof(*index->pkg_surface_fns))
+      return false;
+    ny_pkg_surface_fn_entry_t *grown =
+        realloc(index->pkg_surface_fns, next * sizeof(*grown));
+    if (!grown)
+      return false;
+    index->pkg_surface_fns = grown;
+    index->pkg_surface_fn_cap = next;
+  }
+  index->pkg_surface_fns[index->pkg_surface_fn_count++] =
+      (ny_pkg_surface_fn_entry_t){
+          .mod_name = mod_name, .leaf = leaf, .fn = fn, .next = -1};
+  return true;
+}
+
+static bool nyr_pkg_surface_collect_module_fns(ny_native_fn_index_t *index,
+                                               const char *mod_name,
+                                               const stmt_t *s,
+                                               const ny_options *opt,
+                                               unsigned depth) {
+  if (!s || depth > 64)
+    return true;
+  if (s->kind == NY_S_FUNC && s->as.fn.name) {
+    const char *leaf = ny_name_leaf(s->as.fn.name);
+    return nyr_pkg_surface_fn_add(index, mod_name, leaf, s);
+  }
+  if (s->kind == NY_S_MODULE) {
+    for (size_t i = 0; i < s->as.module.body.len; ++i)
+      if (!nyr_pkg_surface_collect_module_fns(index, mod_name,
+                                              s->as.module.body.data[i],
+                                              opt, depth + 1))
+        return false;
+  } else if (s->kind == NY_S_IMPL) {
+    for (size_t i = 0; i < s->as.impl.methods.len; ++i)
+      if (!nyr_pkg_surface_collect_module_fns(index, mod_name,
+                                              s->as.impl.methods.data[i],
+                                              opt, depth + 1))
+        return false;
+  } else if (s->kind == NY_S_BLOCK) {
+    for (size_t i = 0; i < s->as.block.body.len; ++i)
+      if (!nyr_pkg_surface_collect_module_fns(index, mod_name,
+                                              s->as.block.body.data[i],
+                                              opt, depth + 1))
+        return false;
+  } else if (s->kind == NY_S_IF) {
+    /* Only the branch selected for this target exports its functions. */
+    bool selected = false;
+    if (s->as.iff.test && nyr_target_eval_bool(opt, s->as.iff.test, &selected))
+      return nyr_pkg_surface_collect_module_fns(
+          index, mod_name, selected ? s->as.iff.conseq : s->as.iff.alt, opt,
+          depth + 1);
+    if (!nyr_pkg_surface_collect_module_fns(index, mod_name, s->as.iff.conseq,
+                                            opt, depth + 1))
+      return false;
+    if (!nyr_pkg_surface_collect_module_fns(index, mod_name, s->as.iff.alt,
+                                            opt, depth + 1))
+      return false;
+  }
+  return true;
+}
+
 static bool nyr_package_surface_modules_collect(ny_native_fn_index_t *index,
                                                 const stmt_t *s,
+                                                const ny_options *opt,
                                                 unsigned depth) {
   if (!s || depth > 64)
     return true;
@@ -14174,16 +14821,50 @@ static bool nyr_package_surface_modules_collect(ny_native_fn_index_t *index,
       index->package_surface_module_cap = next;
     }
     index->package_surface_modules[index->package_surface_module_count++] = s;
+    if (s->as.module.name &&
+        !nyr_pkg_surface_collect_module_fns(index, s->as.module.name, s, opt, 0))
+      return false;
     for (size_t i = 0; i < s->as.module.body.len; ++i)
       if (!nyr_package_surface_modules_collect(index, s->as.module.body.data[i],
-                                               depth + 1))
+                                               opt, depth + 1))
         return false;
   } else if (s->kind == NY_S_BLOCK) {
     for (size_t i = 0; i < s->as.block.body.len; ++i)
       if (!nyr_package_surface_modules_collect(index, s->as.block.body.data[i],
-                                               depth + 1))
+                                               opt, depth + 1))
         return false;
   }
+  return true;
+}
+
+static bool nyr_package_surface_build_index(ny_native_fn_index_t *index,
+                                            const program_t *prog,
+                                            const ny_options *opt) {
+  index->package_surface_module_count = 0;
+  index->pkg_surface_fn_count = 0;
+  bool complete = true;
+  for (size_t i = 0; i < prog->body.len && complete; ++i)
+    complete = nyr_package_surface_modules_collect(index, prog->body.data[i], opt, 0);
+  if (!complete)
+    return false;
+  size_t buckets = 1024;
+  while (buckets < index->pkg_surface_fn_count * 2u)
+    buckets <<= 1u;
+  int32_t *heads = malloc(buckets * sizeof(*heads));
+  if (!heads)
+    return false;
+  for (size_t i = 0; i < buckets; ++i)
+    heads[i] = -1;
+  size_t mask = buckets - 1u;
+  for (size_t i = index->pkg_surface_fn_count; i-- > 0;) {
+    size_t slot = ny_fn_name_hash(index->pkg_surface_fns[i].leaf) & mask;
+    index->pkg_surface_fns[i].next = heads[slot];
+    heads[slot] = (int32_t)i;
+  }
+  free(index->pkg_surface_fn_heads);
+  index->pkg_surface_fn_heads = heads;
+  index->pkg_surface_fn_mask = mask;
+  index->package_surface_prog = prog;
   return true;
 }
 
@@ -14192,38 +14873,32 @@ nyr_find_package_surface(const nyr_builder_impl_t *b, const char *prefix,
                          size_t prefix_len, const char *leaf, bool *ambiguous) {
   if (ambiguous)
     *ambiguous = false;
-  if (!b || !b->prog || !prefix || !leaf || !*leaf)
+  if (!b || !b->prog || !prefix || !leaf || !*leaf ||
+      (prefix_len > 0 && !*prefix))
     return NULL;
 
   const stmt_t *unique = NULL;
   bool is_ambiguous = false;
   ny_native_fn_index_t *index = ny_native_fn_index_for(b);
   if (index && index->modules.prog == b->prog) {
-    if (index->package_surface_prog != b->prog) {
-      index->package_surface_module_count = 0;
-      bool complete = true;
-      for (size_t i = 0; i < b->prog->body.len && complete; ++i)
-        complete = nyr_package_surface_modules_collect(
-            index, b->prog->body.data[i], 0);
-      if (complete)
-        index->package_surface_prog = b->prog;
-    }
-    if (index->package_surface_prog == b->prog) {
-      for (size_t i = 0;
-           i < index->package_surface_module_count && !is_ambiguous; ++i) {
-        const stmt_t *module = index->package_surface_modules[i];
-        if (!module->as.module.name || !*module->as.module.name ||
-            strncmp(module->as.module.name, prefix, prefix_len) != 0 ||
-            module->as.module.name[prefix_len] != '.')
+    if (index->package_surface_prog != b->prog)
+      (void)nyr_package_surface_build_index(index, b->prog, b->options);
+    if (index->package_surface_prog == b->prog && index->pkg_surface_fn_heads) {
+      size_t slot = ny_fn_name_hash(leaf) & index->pkg_surface_fn_mask;
+      char leaf0 = leaf[0];
+      for (int32_t i = index->pkg_surface_fn_heads[slot]; i >= 0;
+           i = index->pkg_surface_fns[i].next) {
+        const ny_pkg_surface_fn_entry_t *e = &index->pkg_surface_fns[i];
+        if (e->leaf != leaf &&
+            (e->leaf[0] != leaf0 || strcmp(e->leaf + 1, leaf + 1) != 0))
           continue;
-        const stmt_t *found =
-            nyr_find_user_function_in_stmt_cached(b, module, leaf);
-        if (found) {
-          if (unique && unique != found)
-            is_ambiguous = true;
-          else
-            unique = found;
+        if (!nyr_module_has_prefix(e->mod_name, prefix, prefix_len))
+          continue;
+        if (unique && unique != e->fn) {
+          is_ambiguous = true;
+          break;
         }
+        unique = e->fn;
       }
     } else {
       for (size_t i = 0; i < b->prog->body.len && !is_ambiguous; ++i)
@@ -14242,7 +14917,11 @@ nyr_find_package_surface(const nyr_builder_impl_t *b, const char *prefix,
 }
 
 static void ny_native_any_fn_add(ny_native_fn_index_t *index,
-                                 const char *name) {
+                                 const char *name, size_t top_idx) {
+  if (top_idx > UINT32_MAX) {
+    index->any_fn_failed = true;
+    return;
+  }
   if (index->any_fn_count == index->any_fn_cap) {
     size_t next = index->any_fn_cap ? index->any_fn_cap * 2 : 1024;
     const char **names =
@@ -14261,11 +14940,19 @@ static void ny_native_any_fn_add(ny_native_fn_index_t *index,
       return;
     }
     index->any_fn_next = chain;
+    uint32_t *tops =
+        realloc(index->any_fn_top_idx, next * sizeof(*index->any_fn_top_idx));
+    if (!tops) {
+      index->any_fn_failed = true;
+      return;
+    }
+    index->any_fn_top_idx = tops;
     index->any_fn_cap = next;
   }
   size_t idx = index->any_fn_count++;
   uint32_t slot = ny_fn_name_hash(ny_name_leaf(name)) & (NY_FN_BUCKET_SIZE - 1);
   index->any_fn_names[idx] = name;
+  index->any_fn_top_idx[idx] = (uint32_t)top_idx;
   index->any_fn_next[idx] = index->any_fn_heads[slot];
   index->any_fn_heads[slot] = (int32_t)idx;
 }
@@ -14274,41 +14961,46 @@ static void ny_native_any_fn_add(ny_native_fn_index_t *index,
  * A superset of what the three whole-tree walks visit (no guard selection).
  */
 static void ny_native_any_fn_collect(ny_native_fn_index_t *index,
-                                     const stmt_t *s, unsigned depth) {
+                                     const stmt_t *s, size_t top_idx,
+                                     unsigned depth) {
   if (!s || depth > 64 || index->any_fn_failed)
     return;
   switch (s->kind) {
   case NY_S_FUNC:
     if (s->as.fn.name)
-      ny_native_any_fn_add(index, s->as.fn.name);
+      ny_native_any_fn_add(index, s->as.fn.name, top_idx);
     return;
   case NY_S_MODULE:
     for (size_t i = 0; i < s->as.module.body.len; ++i)
-      ny_native_any_fn_collect(index, s->as.module.body.data[i], depth + 1);
+      ny_native_any_fn_collect(index, s->as.module.body.data[i], top_idx,
+                               depth + 1);
     return;
   case NY_S_IMPL:
     for (size_t i = 0; i < s->as.impl.methods.len; ++i)
-      ny_native_any_fn_collect(index, s->as.impl.methods.data[i], depth + 1);
+      ny_native_any_fn_collect(index, s->as.impl.methods.data[i], top_idx,
+                               depth + 1);
     return;
   case NY_S_BLOCK:
     for (size_t i = 0; i < s->as.block.body.len; ++i)
-      ny_native_any_fn_collect(index, s->as.block.body.data[i], depth + 1);
+      ny_native_any_fn_collect(index, s->as.block.body.data[i], top_idx,
+                               depth + 1);
     return;
   case NY_S_IF:
-    ny_native_any_fn_collect(index, s->as.iff.conseq, depth + 1);
-    ny_native_any_fn_collect(index, s->as.iff.alt, depth + 1);
+    ny_native_any_fn_collect(index, s->as.iff.conseq, top_idx, depth + 1);
+    ny_native_any_fn_collect(index, s->as.iff.alt, top_idx, depth + 1);
     return;
   case NY_S_WHILE:
-    ny_native_any_fn_collect(index, s->as.whl.body, depth + 1);
+    ny_native_any_fn_collect(index, s->as.whl.body, top_idx, depth + 1);
     return;
   case NY_S_FOR:
-    ny_native_any_fn_collect(index, s->as.fr.body, depth + 1);
+    ny_native_any_fn_collect(index, s->as.fr.body, top_idx, depth + 1);
     return;
   case NY_S_MATCH:
     for (size_t i = 0; i < s->as.match.arms.len; ++i)
-      ny_native_any_fn_collect(index, s->as.match.arms.data[i].conseq,
+      ny_native_any_fn_collect(index, s->as.match.arms.data[i].conseq, top_idx,
                                depth + 1);
-    ny_native_any_fn_collect(index, s->as.match.default_conseq, depth + 1);
+    ny_native_any_fn_collect(index, s->as.match.default_conseq, top_idx,
+                             depth + 1);
     return;
   default:
     return;
@@ -14316,34 +15008,63 @@ static void ny_native_any_fn_collect(ny_native_fn_index_t *index,
 }
 
 /*
- * False only when no function anywhere in the program could satisfy
- * ny_native_name_matches for `lookup` (every match shares its leaf).
+ * Populate sorted unique top-level body indices that could match `lookup`.
+ * Returns false when the caller must fall back to scanning all of prog->body.
  */
-static bool ny_native_any_fn_may_match(ny_native_fn_index_t *index,
-                                       const program_t *prog,
-                                       const char *lookup) {
+static bool ny_native_any_fn_match_top_indices(ny_native_fn_index_t *index,
+                                               const program_t *prog,
+                                               const char *lookup,
+                                               uint32_t *out, size_t out_cap,
+                                               size_t *out_len) {
+  *out_len = 0;
   if (!index || !prog || !lookup)
-    return true;
+    return false;
   if (index->any_fn_prog != prog) {
     index->any_fn_count = 0;
     index->any_fn_failed = false;
     if (!index->any_fn_heads)
       index->any_fn_heads = malloc(NY_FN_BUCKET_SIZE * sizeof(int32_t));
     if (!index->any_fn_heads)
-      return true;
+      return false;
     memset(index->any_fn_heads, 0xff, NY_FN_BUCKET_SIZE * sizeof(int32_t));
     for (size_t i = 0; i < prog->body.len && !index->any_fn_failed; ++i)
-      ny_native_any_fn_collect(index, prog->body.data[i], 0);
+      ny_native_any_fn_collect(index, prog->body.data[i], i, 0);
     index->any_fn_prog = prog;
   }
-  if (index->any_fn_failed)
-    return true;
+  if (index->any_fn_failed || !index->any_fn_top_idx)
+    return false;
   uint32_t slot =
       ny_fn_name_hash(ny_name_leaf(lookup)) & (NY_FN_BUCKET_SIZE - 1);
-  for (int32_t i = index->any_fn_heads[slot]; i >= 0; i = index->any_fn_next[i])
-    if (ny_native_name_matches(index->any_fn_names[i], lookup))
-      return true;
-  return false;
+  size_t len = 0;
+  for (int32_t i = index->any_fn_heads[slot]; i >= 0; i = index->any_fn_next[i]) {
+    if (!ny_native_name_matches(index->any_fn_names[i], lookup))
+      continue;
+    uint32_t top = index->any_fn_top_idx[i];
+    bool dup = false;
+    for (size_t k = 0; k < len; ++k) {
+      if (out[k] == top) {
+        dup = true;
+        break;
+      }
+    }
+    if (dup)
+      continue;
+    if (len >= out_cap)
+      return false;
+    out[len++] = top;
+  }
+  /* Insertion sort ascending so first-match order equals 0..prog->body.len. */
+  for (size_t a = 1; a < len; ++a) {
+    uint32_t key = out[a];
+    size_t b = a;
+    while (b > 0 && out[b - 1] > key) {
+      out[b] = out[b - 1];
+      --b;
+    }
+    out[b] = key;
+  }
+  *out_len = len;
+  return true;
 }
 
 static const char *ny_native_fn_module(ny_native_fn_index_t *index,
@@ -14353,7 +15074,7 @@ static const stmt_t *nyr_find_user_function(const nyr_builder_impl_t *b,
                                             const char *name) {
   if (!name)
     return NULL;
-  if (strncmp(name, "__ny_lambda_", 12) == 0) {
+  if (name[0] == '_' && strncmp(name, "__ny_lambda_", 12) == 0) {
     ny_native_lambda_entry_t *lambda =
         ny_native_lambda_find_name(ny_native_lambda_cache_for(b), name);
     if (lambda)
@@ -14364,112 +15085,111 @@ static const stmt_t *nyr_find_user_function(const nyr_builder_impl_t *b,
   if (b->externs && ny_extern_table_lookup(b->externs, name))
     return NULL;
   ny_native_fn_index_t *resolve_index = ny_native_fn_index_for(b);
-  if (resolve_index && resolve_index->functions.prog == b->prog) {
+  bool has_index = resolve_index && resolve_index->functions.prog == b->prog;
+  if (has_index) {
     bool known = false;
     const stmt_t *cached =
         ny_native_fn_resolve_cache_get(b, name, b->source_file, &known);
     if (known)
       return cached;
   }
+  const char *dot = strchr(name, '.');
+  const char *last = dot ? strrchr(dot, '.') : NULL;
+
   /*
    * A source module may deliberately reuse a registered module spelling.
    * Resolve its own qualified declarations before the shared-name cache.
+   * For non-dotted names, also track the unique global leaf in the same
+   * bucket walk so later leaf/exact fallbacks do not re-hash or re-walk.
    */
-  if ((b->source_file || b->module_name) && resolve_index &&
-      resolve_index->functions.prog == b->prog) {
+  const stmt_t *global_leaf = NULL;
+  bool ambiguous_global_leaf = false;
+  bool have_global_leaf = false;
+  if ((b->source_file || b->module_name) && has_index) {
     ny_native_fn_index_t *index = resolve_index;
-    const char *last = strrchr(name, '.');
     size_t prefix_len = last ? (size_t)(last - name) : 0;
     const stmt_t *source_leaf = NULL;
     bool ambiguous_source_leaf = false;
     const char *leaf = last ? last + 1 : name;
     uint32_t slot = ny_fn_name_hash(leaf) & (NY_FN_BUCKET_SIZE - 1);
-    /*
-     * Only user declarations sharing the leaf can belong to this source.
-     * Bucket chains preserve declaration order and all ambiguity checks.
-     */
     const int32_t *heads[] = {index->fn_leaf_user_buckets,
                               index->fn_leaf_stdlib_buckets};
     for (size_t h = 0; h < sizeof(heads) / sizeof(heads[0]); ++h) {
       for (int32_t i = heads[h][slot]; i >= 0; i = index->fn_leaf_next[i]) {
         const stmt_t *fn = index->functions.funcs[i];
-        if (!fn)
+        if (!fn || !fn->as.fn.name ||
+            !ny_native_name_matches(fn->as.fn.name, leaf))
           continue;
-        const char *module = ny_native_fn_module(index, b->prog, fn);
-        bool same_module =
-            b->module_name && module && strcmp(module, b->module_name) == 0;
-        bool same_source =
-            b->source_file &&
-            nyr_same_source_file(fn->tok.filename, b->source_file);
-        if (!same_module && !same_source)
-          continue;
-        if (!last && ny_native_name_matches(fn->as.fn.name, name)) {
-          if (source_leaf && source_leaf != fn)
-            ambiguous_source_leaf = true;
-          source_leaf = fn;
+        if (!last) {
+          if (global_leaf && global_leaf != fn)
+            ambiguous_global_leaf = true;
+          else
+            global_leaf = fn;
         }
-        if (last && module && strlen(module) == prefix_len &&
-            strncmp(module, name, prefix_len) == 0 &&
-            ny_native_name_matches(fn->as.fn.name, last + 1)) {
+        const char *module = ny_native_fn_module(index, b->prog, fn);
+        if (last) {
+          if (!module || strncmp(module, name, prefix_len) != 0 ||
+              module[prefix_len] != '\0')
+            continue;
+          bool same_module =
+              b->module_name &&
+              (module == b->module_name || strcmp(module, b->module_name) == 0);
+          if (!same_module &&
+              !(b->source_file &&
+                (fn->tok.filename == b->source_file ||
+                 nyr_same_source_file(fn->tok.filename, b->source_file))))
+            continue;
           ny_native_fn_resolve_cache_put(b, name, b->source_file, fn);
           return fn;
         }
+        bool same_module =
+            b->module_name && module &&
+            (module == b->module_name || strcmp(module, b->module_name) == 0);
+        if (!same_module &&
+            !(b->source_file &&
+              (fn->tok.filename == b->source_file ||
+               nyr_same_source_file(fn->tok.filename, b->source_file))))
+          continue;
+        if (source_leaf && source_leaf != fn)
+          ambiguous_source_leaf = true;
+        source_leaf = fn;
       }
     }
+    have_global_leaf = !last;
     if (source_leaf && !ambiguous_source_leaf) {
       ny_native_fn_resolve_cache_put(b, name, b->source_file, source_leaf);
       return source_leaf;
     }
   }
-  /*
-   * Resolve a local declaration before cached import bindings. A module may
-   * define a helper whose leaf collides with an imported backend function;
-   * the local declaration shadows that import in ordinary lexical lookup.
-   *
-   * A module's explicit imports shadow same-leaf declarations elsewhere in
-   * the expanded program. Resolve that lexical binding before consulting the
-   * shared leaf cache, which can otherwise select an unrelated public helper
-   * with the same name. The imported-function cache keeps this lookup cheap.
-   */
-  if (!strchr(name, '.')) {
+  if (!dot) {
     const stmt_t *imported = nyr_find_imported_function(b, name);
     if (imported) {
       ny_native_fn_resolve_cache_put(b, name, b->source_file, imported);
       return imported;
     }
   }
-  /*
-   * Reachability discovery asks the same resolver about a name from many
-   * expressions.  Consult both positive and negative results before any AST
-   * walk; the expanded standard library is large enough that otherwise this
-   * becomes quadratic.
-   *
-   * The function index is built once per expanded program.  Use it before
-   * any recursive AST walk; reachable-call scanning asks this question for
-   * the same names repeatedly.
-   */
-  if (resolve_index && resolve_index->functions.prog == b->prog &&
-      !strchr(name, '.')) {
-    const stmt_t *indexed =
-        ny_native_fn_cache_lookup_exact_with_builder(b, name);
-    if (indexed && indexed->as.fn.name &&
-        (!ny_is_stdlib_tok(indexed->tok) || !nyr_runtime_symbol(name) ||
-         ny_native_runtime_stub_yields_to_source(nyr_runtime_symbol(name)))) {
-      ny_native_fn_resolve_cache_put(b, name, b->source_file, indexed);
-      return indexed;
+  bool exact_checked = false;
+  const stmt_t *exact_indexed = NULL;
+  if (has_index && !dot) {
+    exact_checked = true;
+    if (!have_global_leaf || global_leaf) {
+      exact_indexed =
+          ny_native_fn_cache_lookup_exact_in_index(resolve_index, name);
+      if (exact_indexed && exact_indexed->as.fn.name) {
+        const char *rt_sym =
+            ny_is_stdlib_tok(exact_indexed->tok) ? nyr_runtime_symbol(name)
+                                                 : NULL;
+        if (!rt_sym || ny_native_runtime_stub_yields_to_source(rt_sym)) {
+          ny_native_fn_resolve_cache_put(b, name, b->source_file,
+                                         exact_indexed);
+          return exact_indexed;
+        }
+      }
     }
   }
-  /*
-   * The extern table is the authoritative fast path for imported C names.
-   * Do not rescan the entire expanded stdlib AST for every identifier during
-   * reachable-function discovery: large modules make this quadratic and can
-   * effectively hang native compilation.  Exact function lookup below cannot
-   * return an NY_S_EXTERN node, so the scan added no correctness guarantee.
-   */
   char canonical[512];
   const char *lookup_name = name;
-  if ((!resolve_index || resolve_index->functions.prog != b->prog) &&
-      !strchr(name, '.')) {
+  if (!has_index && !dot) {
     for (size_t i = 0; i < b->prog->body.len; ++i) {
       const stmt_t *found = nyr_find_user_function_exact(
           b->prog->body.data[i], name, b->options, resolve_index, 0);
@@ -14482,7 +15202,6 @@ static const stmt_t *nyr_find_user_function(const nyr_builder_impl_t *b,
   const char *imported_name = nyr_resolve_use_alias(b, name);
   if (imported_name && strchr(imported_name, '.'))
     lookup_name = imported_name;
-  const char *dot = strchr(name, '.');
   if (dot && dot != name) {
     size_t alias_len = (size_t)(dot - name);
     if (alias_len < 256) {
@@ -14497,74 +15216,68 @@ static const stmt_t *nyr_find_user_function(const nyr_builder_impl_t *b,
       }
     }
   }
-  /*
-   * A unique exact indexed name is target-independent.  This handles the
-   * compiler-generated __result_* helpers without recursively scanning every
-   * expanded module.  Ambiguous names still go through target-aware lookup.
-   */
-  if (resolve_index && resolve_index->functions.prog == b->prog) {
-    bool ambiguous = false;
-    const stmt_t *unique = ny_native_fn_cache_find_unique_exact(
-        resolve_index, lookup_name, &ambiguous);
-    if (unique && !ambiguous) {
-      return ny_native_fn_resolve_cache_put_both(b, name, lookup_name, unique);
+  bool lookup_same_as_name = (lookup_name == name);
+  bool exact_ambiguous = false;
+  bool exact_lookup_done = false;
+  if (has_index) {
+    exact_lookup_done = true;
+    if (!(lookup_same_as_name && exact_checked && !exact_indexed)) {
+      const stmt_t *unique = ny_native_fn_cache_find_unique_exact(
+          resolve_index, lookup_name, &exact_ambiguous);
+      if (unique && !exact_ambiguous) {
+        return ny_native_fn_resolve_cache_put_both(b, name, lookup_name,
+                                                   unique);
+      }
     }
   }
-  if (!strchr(name, '.')) {
-    const stmt_t *imported_fn = nyr_find_imported_function(b, name);
-    if (imported_fn) {
-      return ny_native_fn_resolve_cache_put_both(
-          b, name, imported_fn->as.fn.name, imported_fn);
-    }
-  }
-  /*
-   * If the expanded function index has no exact/leaf match, this is a local
-   * or data identifier rather than a function.  Avoid the expensive fallback
-   * AST walk; qualified/ambiguous names continue through target resolution.
-   */
-  if (!strchr(name, '.') && resolve_index &&
-      resolve_index->functions.prog == b->prog) {
+  if (!dot && has_index) {
     bool ambiguous = false;
-    const stmt_t *unique =
-        ny_native_fn_cache_find_unique_leaf(resolve_index, name, &ambiguous);
+    const stmt_t *unique = NULL;
+    if (have_global_leaf) {
+      ambiguous = ambiguous_global_leaf;
+      unique = ambiguous ? NULL : global_leaf;
+    } else {
+      unique = ny_native_fn_cache_find_unique_leaf(resolve_index, name,
+                                                   &ambiguous);
+    }
     if (!ambiguous) {
       return ny_native_fn_resolve_cache_put_both(b, name, lookup_name, unique);
     }
   }
-  bool resolve_cache_known = false;
-  const stmt_t *cached_resolved = ny_native_fn_resolve_cache_get(
-      b, lookup_name, b->source_file, &resolve_cache_known);
-  if (resolve_cache_known)
-    return cached_resolved;
-  if (!resolve_cache_known && name && strcmp(name, lookup_name) != 0) {
-    cached_resolved = ny_native_fn_resolve_cache_get(b, name, b->source_file,
-                                                     &resolve_cache_known);
+  if (!has_index || !lookup_same_as_name) {
+    bool resolve_cache_known = false;
+    const stmt_t *cached_resolved = ny_native_fn_resolve_cache_get(
+        b, lookup_name, b->source_file, &resolve_cache_known);
     if (resolve_cache_known)
       return cached_resolved;
+    if (!has_index && name && strcmp(name, lookup_name) != 0) {
+      cached_resolved = ny_native_fn_resolve_cache_get(b, name, b->source_file,
+                                                       &resolve_cache_known);
+      if (resolve_cache_known)
+        return cached_resolved;
+    }
   }
-  if (resolve_index && resolve_index->functions.prog == b->prog) {
-    const stmt_t *found = ny_native_fn_cache_lookup(resolve_index, lookup_name);
+  if (has_index) {
+    const stmt_t *found = NULL;
+    if (!exact_lookup_done || exact_ambiguous)
+      found = ny_native_fn_cache_lookup_exact_in_index(resolve_index,
+                                                       lookup_name);
+    if (!found && (dot || !lookup_same_as_name)) {
+      bool ambiguous = false;
+      const stmt_t *leaf_fn = ny_native_fn_cache_find_unique_leaf(
+          resolve_index, lookup_name, &ambiguous);
+      if (!ambiguous)
+        found = leaf_fn;
+    }
     if (found) {
       return ny_native_fn_resolve_cache_put_both(b, name, lookup_name, found);
     }
   }
-  /*
-   * A dotted name resolves authoritatively inside the module its prefix
-   * names (index-backed, one module body searched instead of the whole
-   * flattened program).  This runs before the full-tree walks: every unique
-   * qualified std.* callee otherwise paid three whole-program walks, which
-   * dominated cold compiles of import-heavy probes.  If the prefix module
-   * does not define the member, the walks below still run unchanged.
-   */
-  if (strchr(lookup_name, '.')) {
-    const char *leaf = strrchr(lookup_name, '.') + 1;
-    const char *last = strrchr(lookup_name, '.');
-    size_t module_len = (size_t)(last - lookup_name);
-    /*
-     * Copy the module prefix into a dedicated buffer.  `lookup_name` can
-     * alias the canonical buffer, so truncating it here would silently
-     * strip the member suffix from every later dot-based fallback.
-     */
+  const char *lookup_last =
+      lookup_same_as_name ? last : strrchr(lookup_name, '.');
+  if (lookup_last) {
+    const char *leaf = lookup_last + 1;
+    size_t module_len = (size_t)(lookup_last - lookup_name);
     char module_prefix[256];
     if (module_len > 0 && module_len < sizeof(module_prefix)) {
       memcpy(module_prefix, lookup_name, module_len);
@@ -14584,6 +15297,8 @@ static const stmt_t *nyr_find_user_function(const nyr_builder_impl_t *b,
     }
   }
   /*
+   * ... existing treefall block (lines 14803+) unchanged ...
+   *
    * The whole-tree fallback walks are module-agnostic: their answer depends
    * only on (program, name), never on the querying file.  The per-name
    * resolve cache above is keyed with source_file, so the same absent or
@@ -14630,27 +15345,38 @@ static const stmt_t *nyr_find_user_function(const nyr_builder_impl_t *b,
      * inactive extern declaration first.
      */
     const stmt_t *treefall_found = NULL;
-    /*
-     * Most names reaching this point are members of locals (`s.len`,
-     * `win.get`): no function can match them, and each one used to cost
-     * three whole-program walks (6 s of a 60 s editor compile).
-     */
-    bool any_candidate =
-        ny_native_any_fn_may_match(treefall_index, b->prog, lookup_name);
-    for (size_t i = 0;
-         any_candidate && i < b->prog->body.len && !treefall_found; ++i) {
-      treefall_found = nyr_find_user_function_exact(
-          b->prog->body.data[i], lookup_name, b->options, resolve_index, 0);
-    }
-    for (size_t i = 0;
-         any_candidate && i < b->prog->body.len && !treefall_found; ++i) {
-      treefall_found = nyr_find_user_function_target(
-          resolve_index, b->prog->body.data[i], lookup_name, b->options, 0);
-    }
-    for (size_t i = 0;
-         any_candidate && i < b->prog->body.len && !treefall_found; ++i) {
-      treefall_found = nyr_find_user_function_in_stmt_cached(
-          b, b->prog->body.data[i], lookup_name);
+    uint32_t cand_idx[128];
+    size_t cand_len = 0;
+    bool have_cands = ny_native_any_fn_match_top_indices(
+        treefall_index, b->prog, lookup_name, cand_idx, 128, &cand_len);
+    if (have_cands) {
+      for (size_t ci = 0; ci < cand_len && !treefall_found; ++ci) {
+        treefall_found = nyr_find_user_function_exact(
+            b->prog->body.data[cand_idx[ci]], lookup_name, b->options,
+            resolve_index, 0);
+      }
+      for (size_t ci = 0; ci < cand_len && !treefall_found; ++ci) {
+        treefall_found = nyr_find_user_function_target(
+            resolve_index, b->prog->body.data[cand_idx[ci]], lookup_name,
+            b->options, 0);
+      }
+      for (size_t ci = 0; ci < cand_len && !treefall_found; ++ci) {
+        treefall_found = nyr_find_user_function_in_stmt_cached(
+            b, b->prog->body.data[cand_idx[ci]], lookup_name);
+      }
+    } else {
+      for (size_t i = 0; i < b->prog->body.len && !treefall_found; ++i) {
+        treefall_found = nyr_find_user_function_exact(
+            b->prog->body.data[i], lookup_name, b->options, resolve_index, 0);
+      }
+      for (size_t i = 0; i < b->prog->body.len && !treefall_found; ++i) {
+        treefall_found = nyr_find_user_function_target(
+            resolve_index, b->prog->body.data[i], lookup_name, b->options, 0);
+      }
+      for (size_t i = 0; i < b->prog->body.len && !treefall_found; ++i) {
+        treefall_found = nyr_find_user_function_in_stmt_cached(
+            b, b->prog->body.data[i], lookup_name);
+      }
     }
     size_t slot = treefall_insert;
     /*
@@ -14670,8 +15396,8 @@ static const stmt_t *nyr_find_user_function(const nyr_builder_impl_t *b,
   }
   if (strchr(lookup_name, '.')) {
     const char *leaf = strrchr(lookup_name, '.') + 1;
-    const char *last = strrchr(lookup_name, '.');
-    size_t module_len = (size_t)(last - lookup_name);
+    const char *last_dot = strrchr(lookup_name, '.');
+    size_t module_len = (size_t)(last_dot - lookup_name);
     /*
      * The prefix module did not define the member directly.  A local package
      * module (`module implicitpkg`) may still surface it through an exported
@@ -14696,7 +15422,7 @@ static const stmt_t *nyr_find_user_function(const nyr_builder_impl_t *b,
     const stmt_t *unique =
         ny_native_fn_cache_find_unique_exact(resolve_index, leaf, &ambiguous);
     if (ambiguous)
-      return NULL;
+      return ny_native_fn_resolve_cache_put_both(b, name, lookup_name, NULL);
     if (unique) {
       return ny_native_fn_resolve_cache_put_both(b, name, lookup_name, unique);
     }
@@ -14798,43 +15524,74 @@ nyr_find_user_function_for_arity(const nyr_builder_impl_t *b, const char *name,
   const char *leaf = last ? last + 1 : name;
   size_t name_module_len = last ? (size_t)(last - name) : 0;
   const char *wanted_module = NULL;
-  char module_buf[512];
+  size_t wanted_module_len = 0;
   if (last) {
-    if (name_module_len < sizeof(module_buf)) {
-      memcpy(module_buf, name, name_module_len);
-      module_buf[name_module_len] = '\0';
-      wanted_module = module_buf;
+    if (name_module_len < 512) {
+      wanted_module = name;
+      wanted_module_len = name_module_len;
     }
   } else if (b->module_name && *b->module_name) {
     wanted_module = b->module_name;
+    wanted_module_len = strlen(b->module_name);
   }
-  uint32_t slot = ny_fn_name_hash(leaf) & (NY_FN_BUCKET_SIZE - 1);
-  const int32_t *heads[] = {index->fn_leaf_user_buckets,
-                            index->fn_leaf_stdlib_buckets};
-  for (size_t h = 0; h < sizeof(heads) / sizeof(heads[0]); ++h) {
-    for (int32_t i = heads[h][slot]; i >= 0; i = index->fn_leaf_next[i]) {
-      const stmt_t *fn = index->functions.funcs[i];
-      if (!fn || !fn->as.fn.name ||
-          !nyr_native_user_fn_accepts_arity(fn, argc) ||
-          !ny_native_name_matches(fn->as.fn.name, name))
-        continue;
-      /*
-       * Prefer the lexical module over the source filename. Bundled stdlib
-       * input is flattened into one generated source file, so unrelated
-       * modules all appear to be in the same file. A file-only match there
-       * can bind a call to a same-named declaration from an earlier module
-       * (for example Wayland's one-argument `pipe` to core.query.pipe).
-       */
-      const char *module = ny_native_fn_module(index, b->prog, fn);
-      if (wanted_module && module && strcmp(module, wanted_module) == 0)
-        return fn;
-      /*
-       * For ordinary source files without a module context, a declaration in
-       * the source being lowered is still the lexical binding.
-       */
-      if (b->source_file && !wanted_module &&
-          nyr_same_source_file(fn->tok.filename, b->source_file))
-        return fn;
+  if ((wanted_module || b->source_file) && index->fn_leaf_next) {
+    uint32_t slot = ny_fn_name_hash(leaf) & (NY_FN_BUCKET_SIZE - 1);
+    const int32_t heads[] = {index->fn_leaf_user_buckets[slot],
+                             index->fn_leaf_stdlib_buckets[slot]};
+    if (heads[0] >= 0 || heads[1] >= 0) {
+      const char *source_file = b->source_file;
+      for (size_t h = 0; h < sizeof(heads) / sizeof(heads[0]); ++h) {
+        for (int32_t i = heads[h]; i >= 0; i = index->fn_leaf_next[i]) {
+          const stmt_t *fn = index->functions.funcs[i];
+          if (!fn || !fn->as.fn.name ||
+              !nyr_native_user_fn_accepts_arity(fn, argc))
+            continue;
+          if (wanted_module) {
+            /*
+             * Prefer the lexical module over the source filename. Bundled
+             * stdlib input is flattened into one generated source file, so
+             * unrelated modules all appear to be in the same file. A file-only
+             * match there can bind a call to a same-named declaration from an
+             * earlier module (for example Wayland's one-argument `pipe` to
+             * core.query.pipe).
+             */
+            const char *indexed_mod =
+                index->functions.modules ? index->functions.modules[i] : NULL;
+            if (indexed_mod) {
+              if ((last || indexed_mod != wanted_module) &&
+                  ((wanted_module_len > 0 &&
+                    indexed_mod[0] != wanted_module[0]) ||
+                   strncmp(indexed_mod, wanted_module, wanted_module_len) !=
+                       0 ||
+                   indexed_mod[wanted_module_len] != '\0'))
+                continue;
+              if (ny_native_name_matches(fn->as.fn.name, name))
+                return fn;
+              continue;
+            }
+            if (!ny_native_name_matches(fn->as.fn.name, name))
+              continue;
+            const char *module = ny_native_fn_module(index, b->prog, fn);
+            if (module &&
+                ((!last && module == wanted_module) ||
+                 ((wanted_module_len == 0 || module[0] == wanted_module[0]) &&
+                  strncmp(module, wanted_module, wanted_module_len) == 0 &&
+                  module[wanted_module_len] == '\0')))
+              return fn;
+          } else {
+            /*
+             * For ordinary source files without a module context, a declaration
+             * in the source being lowered is still the lexical binding.
+             */
+            if (!ny_native_name_matches(fn->as.fn.name, name))
+              continue;
+            if (fn->tok.filename &&
+                (fn->tok.filename == source_file ||
+                 nyr_same_source_file(fn->tok.filename, source_file)))
+              return fn;
+          }
+        }
+      }
     }
   }
   /*
@@ -14859,6 +15616,7 @@ nyr_find_user_function_for_arity(const nyr_builder_impl_t *b, const char *name,
  */
 static const stmt_t *nyr_find_user_function_in_stmt(const stmt_t *s,
                                                     const char *name,
+                                                    const ny_options *opt,
                                                     unsigned depth) {
   if (!s || !name || depth > 64)
     return NULL;
@@ -14868,7 +15626,7 @@ static const stmt_t *nyr_find_user_function_in_stmt(const stmt_t *s,
   if (s->kind == NY_S_MODULE) {
     for (size_t i = 0; i < s->as.module.body.len; ++i) {
       const stmt_t *found = nyr_find_user_function_in_stmt(
-          s->as.module.body.data[i], name, depth + 1);
+          s->as.module.body.data[i], name, opt, depth + 1);
       if (found)
         return found;
     }
@@ -14877,7 +15635,7 @@ static const stmt_t *nyr_find_user_function_in_stmt(const stmt_t *s,
   if (s->kind == NY_S_IMPL) {
     for (size_t i = 0; i < s->as.impl.methods.len; ++i) {
       const stmt_t *found = nyr_find_user_function_in_stmt(
-          s->as.impl.methods.data[i], name, depth + 1);
+          s->as.impl.methods.data[i], name, opt, depth + 1);
       if (found)
         return found;
     }
@@ -14886,41 +15644,49 @@ static const stmt_t *nyr_find_user_function_in_stmt(const stmt_t *s,
   if (s->kind == NY_S_BLOCK) {
     for (size_t i = 0; i < s->as.block.body.len; ++i) {
       const stmt_t *found = nyr_find_user_function_in_stmt(
-          s->as.block.body.data[i], name, depth + 1);
+          s->as.block.body.data[i], name, opt, depth + 1);
       if (found)
         return found;
     }
     return NULL;
   }
   if (s->kind == NY_S_IF) {
+    /* Platform guards select one branch for this target; an inactive
+     * `#else` stub must never be found as the callee of the active extern. */
+    bool selected = false;
+    if (s->as.iff.test && opt &&
+        nyr_target_eval_bool(opt, s->as.iff.test, &selected)) {
+      const stmt_t *pick = selected ? s->as.iff.conseq : s->as.iff.alt;
+      return pick ? nyr_find_user_function_in_stmt(pick, name, opt, depth + 1)
+                  : NULL;
+    }
     if (s->as.iff.conseq) {
       const stmt_t *found =
-          nyr_find_user_function_in_stmt(s->as.iff.conseq, name, depth + 1);
+          nyr_find_user_function_in_stmt(s->as.iff.conseq, name, opt, depth + 1);
       if (found)
         return found;
     }
     if (s->as.iff.alt) {
       const stmt_t *found =
-          nyr_find_user_function_in_stmt(s->as.iff.alt, name, depth + 1);
+          nyr_find_user_function_in_stmt(s->as.iff.alt, name, opt, depth + 1);
       if (found)
         return found;
     }
     return NULL;
   }
   if (s->kind == NY_S_WHILE && s->as.whl.body)
-    return nyr_find_user_function_in_stmt(s->as.whl.body, name, depth + 1);
+    return nyr_find_user_function_in_stmt(s->as.whl.body, name, opt, depth + 1);
   if (s->kind == NY_S_FOR && s->as.fr.body)
-    return nyr_find_user_function_in_stmt(s->as.fr.body, name, depth + 1);
+    return nyr_find_user_function_in_stmt(s->as.fr.body, name, opt, depth + 1);
   if (s->kind == NY_S_MATCH) {
     for (size_t i = 0; i < s->as.match.arms.len; ++i) {
       const stmt_t *found = nyr_find_user_function_in_stmt(
-          s->as.match.arms.data[i].conseq, name, depth + 1);
+          s->as.match.arms.data[i].conseq, name, opt, depth + 1);
       if (found)
         return found;
     }
     if (s->as.match.default_conseq)
-      return nyr_find_user_function_in_stmt(s->as.match.default_conseq, name,
-                                            depth + 1);
+      return nyr_find_user_function_in_stmt(s->as.match.default_conseq, name, opt, depth + 1);
     return NULL;
   }
   return NULL;
@@ -14933,7 +15699,7 @@ nyr_find_user_function_in_stmt_cached(const nyr_builder_impl_t *b,
     return NULL;
   ny_native_fn_index_t *index = ny_native_fn_index_for(b);
   if (!index)
-    return nyr_find_user_function_in_stmt(scope_ref, name, 0);
+    return nyr_find_user_function_in_stmt(scope_ref, name, b->options, 0);
   if (!index->trace_lookup_stats_initialized) {
     index->trace_lookup_stats = getenv("NYTRIX_TRACE_LOOKUPS") != NULL;
     index->trace_lookup_stats_initialized = true;
@@ -14948,7 +15714,7 @@ nyr_find_user_function_in_stmt_cached(const nyr_builder_impl_t *b,
   if (index->user_fn_scope_cache_disabled) {
     if (index->trace_lookup_stats)
       index->user_fn_scope_scans++;
-    return nyr_find_user_function_in_stmt(scope_ref, name, 0);
+    return nyr_find_user_function_in_stmt(scope_ref, name, b->options, 0);
   }
   /*
    * Module-scoped imports are the common hot path here. The scope walk below
@@ -14965,21 +15731,33 @@ nyr_find_user_function_in_stmt_cached(const nyr_builder_impl_t *b,
     const char *leaf = ny_name_leaf(name);
     uint32_t slot =
         ny_fn_name_hash(leaf ? leaf : name) & (NY_FN_BUCKET_SIZE - 1);
-    const size_t scope_len = strlen(scope_ref->as.module.name);
-    const int32_t *heads[] = {index->fn_leaf_user_buckets,
-                              index->fn_leaf_stdlib_buckets};
+    const int32_t heads[] = {index->fn_leaf_user_buckets[slot],
+                             index->fn_leaf_stdlib_buckets[slot]};
+    if (heads[0] < 0 && heads[1] < 0) {
+      if (index->trace_lookup_stats)
+        index->user_fn_scope_hits++;
+      return NULL;
+    }
+    const char *scope_name = scope_ref->as.module.name;
+    const char *scope_file = scope_ref->tok.filename;
+    const size_t scope_len = strlen(scope_name);
+    const char scope0 = scope_name[0];
     for (size_t h = 0; h < sizeof(heads) / sizeof(heads[0]); ++h) {
-      for (int32_t i = heads[h][slot]; i >= 0; i = index->fn_leaf_next[i]) {
+      for (int32_t i = heads[h]; i >= 0; i = index->fn_leaf_next[i]) {
+        const char *module = index->functions.modules[i];
+        if (!module ||
+            (module != scope_name &&
+             ((scope_len > 0 && module[0] != scope0) ||
+              strncmp(module, scope_name, scope_len) != 0 ||
+              (module[scope_len] != '\0' && module[scope_len] != '.'))))
+          continue;
         const stmt_t *fn = index->functions.funcs[i];
         if (!fn || !fn->as.fn.name ||
             !ny_native_name_matches(fn->as.fn.name, name))
           continue;
-        const char *module = index->functions.modules[i];
-        if (!module || strncmp(module, scope_ref->as.module.name, scope_len) != 0 ||
-            (module[scope_len] != '\0' && module[scope_len] != '.'))
-          continue;
         if (!fn->tok.filename ||
-            !nyr_same_source_file(scope_ref->tok.filename, fn->tok.filename))
+            (fn->tok.filename != scope_file &&
+             !nyr_same_source_file(scope_file, fn->tok.filename)))
           continue;
         if (index->trace_lookup_stats)
           index->user_fn_scope_hits++;
@@ -15003,7 +15781,7 @@ nyr_find_user_function_in_stmt_cached(const nyr_builder_impl_t *b,
   if (name_len >= sizeof(((ny_native_user_fn_scope_entry_t *)0)->name)) {
     if (index->trace_lookup_stats)
       index->user_fn_scope_scans++;
-    return nyr_find_user_function_in_stmt(scope_ref, name, 0);
+    return nyr_find_user_function_in_stmt(scope_ref, name, b->options, 0);
   }
   uint32_t name_hash = ny_fn_name_hash(name);
   ny_native_user_fn_scope_entry_t *entry = NULL;
@@ -15015,7 +15793,8 @@ nyr_find_user_function_in_stmt_cached(const nyr_builder_impl_t *b,
         (name_hash ^ (uint32_t)scope_hash) & (NY_USER_FN_SCOPE_CACHE_SIZE - 1u);
     entry = &index->user_fn_scopes[slot];
     if (entry->resolved && entry->scope == scope_ref &&
-        entry->name_hash == name_hash && strcmp(entry->name, name) == 0) {
+        entry->name_hash == name_hash && entry->name[0] == name[0] &&
+        memcmp(entry->name, name, name_len + 1) == 0) {
       if (index->trace_lookup_stats)
         index->user_fn_scope_hits++;
       return entry->fn;
@@ -15023,7 +15802,7 @@ nyr_find_user_function_in_stmt_cached(const nyr_builder_impl_t *b,
   }
   if (index->trace_lookup_stats)
     index->user_fn_scope_scans++;
-  const stmt_t *fn = nyr_find_user_function_in_stmt(scope_ref, name, 0);
+  const stmt_t *fn = nyr_find_user_function_in_stmt(scope_ref, name, b->options, 0);
   if (entry) {
     entry->scope = scope_ref;
     entry->name_hash = name_hash;
@@ -15243,25 +16022,33 @@ nyr_find_user_function_target_impl(ny_native_fn_index_t *index, const stmt_t *s,
     bool ambiguous = false;
     const stmt_t *unique =
         ny_native_fn_cache_find_unique_exact(index, name, &ambiguous);
+    if (!unique && !ambiguous && index->fn_leaf_next &&
+        !ny_native_fn_index_might_have_name(index, name))
+      return NULL;
     if (unique && !ambiguous) {
       /*
        * A module-scoped lookup must not accept a globally unique same-leaf
        * function from another source module. Such a result bypasses the
        * module's explicit imports and can silently bind the wrong ABI.
        */
-      if (s->kind != NY_S_MODULE ||
-          (s->as.module.name &&
-           nyr_same_source_file(s->tok.filename, unique->tok.filename) &&
-           ny_native_fn_module(index, index->functions.prog, unique) &&
-           strcmp(ny_native_fn_module(index, index->functions.prog, unique),
-                  s->as.module.name) == 0))
+      if (s->kind != NY_S_MODULE)
         return unique;
+      if (s->as.module.name &&
+          nyr_same_source_file(s->tok.filename, unique->tok.filename)) {
+        const char *unique_mod =
+            ny_native_fn_module(index, index->functions.prog, unique);
+        if (unique_mod && strcmp(unique_mod, s->as.module.name) == 0)
+          return unique;
+      }
     }
   }
-  if (s->kind == NY_S_FUNC && s->as.fn.name &&
-      ny_native_name_matches(s->as.fn.name, name))
-    return s;
-  if (s->kind == NY_S_IF) {
+  const ny_stmt_list *body = NULL;
+  switch (s->kind) {
+  case NY_S_FUNC:
+    return (s->as.fn.name && ny_native_name_matches(s->as.fn.name, name))
+               ? s
+               : NULL;
+  case NY_S_IF: {
     bool selected = false;
     if (s->as.iff.test && s->as.iff.test->kind == NY_E_COMPTIME &&
         nyr_target_eval_bool(opt, s->as.iff.test, &selected))
@@ -15274,27 +16061,44 @@ nyr_find_user_function_target_impl(ny_native_fn_index_t *index, const stmt_t *s,
                  : nyr_find_user_function_target_impl(index, s->as.iff.alt,
                                                       name, opt, depth + 1);
   }
-  const ny_stmt_list *body = NULL;
-  if (s->kind == NY_S_MODULE)
+  case NY_S_MODULE:
     body = &s->as.module.body;
-  else if (s->kind == NY_S_BLOCK)
+    break;
+  case NY_S_BLOCK:
     body = &s->as.block.body;
-  else if (s->kind == NY_S_IMPL)
+    break;
+  case NY_S_IMPL:
     body = &s->as.impl.methods;
-  if (body) {
-    for (size_t i = 0; i < body->len; ++i) {
-      const stmt_t *found = nyr_find_user_function_target_impl(
-          index, body->data[i], name, opt, depth + 1);
-      if (found)
-        return found;
-    }
-  }
-  if (s->kind == NY_S_WHILE)
+    break;
+  case NY_S_WHILE:
     return nyr_find_user_function_target_impl(index, s->as.whl.body, name, opt,
                                               depth + 1);
-  if (s->kind == NY_S_FOR)
+  case NY_S_FOR:
     return nyr_find_user_function_target_impl(index, s->as.fr.body, name, opt,
                                               depth + 1);
+  default:
+    return NULL;
+  }
+  if (depth == 64)
+    return NULL;
+  for (size_t i = 0; i < body->len; ++i) {
+    const stmt_t *child = body->data[i];
+    if (!child)
+      continue;
+    if (child->kind == NY_S_FUNC) {
+      if (child->as.fn.name && ny_native_name_matches(child->as.fn.name, name))
+        return child;
+      continue;
+    }
+    if (child->kind != NY_S_IF && child->kind != NY_S_MODULE &&
+        child->kind != NY_S_BLOCK && child->kind != NY_S_IMPL &&
+        child->kind != NY_S_WHILE && child->kind != NY_S_FOR)
+      continue;
+    const stmt_t *found =
+        nyr_find_user_function_target_impl(index, child, name, opt, depth + 1);
+    if (found)
+      return found;
+  }
   return NULL;
 }
 
@@ -15383,22 +16187,32 @@ nyr_find_imported_function_uncached(const nyr_builder_impl_t *b,
   if (!b || !b->prog || !name || strchr(name, '.'))
     return NULL;
   const stmt_t *glob_fallback = NULL;
+  ny_native_fn_index_t *fn_idx = ny_native_fn_index_for(b);
+  const bool name_possible_glob =
+      !fn_idx || !fn_idx->fn_leaf_next ||
+      ny_native_fn_index_might_have_name(fn_idx, name);
   const stmt_t *owner = NULL;
   if (b->module_name && *b->module_name) {
-    owner = nyr_find_module_in_source(ny_native_fn_index_for(b), b->prog,
-                                      b->module_name, b->source_file);
+    owner = nyr_find_module_in_source(fn_idx, b->prog, b->module_name,
+                                      b->source_file);
     if (!owner)
-      owner = nyr_find_module_in_prog(ny_native_fn_index_for(b), b->prog,
-                                      b->module_name);
+      owner = nyr_find_module_in_prog(fn_idx, b->prog, b->module_name);
   }
   if (owner && owner->kind == NY_S_MODULE) {
-    const stmt_t *local = nyr_find_user_function_in_stmt_cached(b, owner, name);
+    const stmt_t *local =
+        name_possible_glob
+            ? nyr_find_user_function_in_stmt_cached(b, owner, name)
+            : NULL;
     if (local) {
       return local;
     }
-    for (size_t i = 0; i < owner->as.module.body.len; ++i) {
-      const stmt_t *use = owner->as.module.body.data[i];
+    const ny_stmt_list *mod_uses =
+        nyr_module_use_declarations(b, owner, &owner->as.module.body);
+    for (size_t i = 0; i < mod_uses->len; ++i) {
+      const stmt_t *use = mod_uses->data[i];
       if (!use || use->kind != NY_S_USE || !use->as.use.module)
+        continue;
+      if (use->as.use.imports.len == 0 && !name_possible_glob)
         continue;
       if (b->source_file && use->tok.filename &&
           !nyr_same_source_file(use->tok.filename, b->source_file))
@@ -15474,9 +16288,24 @@ nyr_find_imported_function_uncached(const nyr_builder_impl_t *b,
    * source-filtered top-level imports below instead of treating the module
    * body as a complete lexical scope.
    */
-  for (size_t i = 0; i < b->prog->body.len; ++i) {
-    const stmt_t *use = b->prog->body.data[i];
+  nyr_builder_impl_t *use_owner =
+      b->cache_owner ? b->cache_owner : (nyr_builder_t *)b;
+  if (use_owner && use_owner->prog == b->prog &&
+      !use_owner->resolve_alias_name_index_ready)
+    (void)ny_native_alias_name_maybe(use_owner, "");
+  const bool top_compact =
+      use_owner && use_owner->prog == b->prog &&
+      use_owner->resolve_alias_name_index_valid;
+  const stmt_t *const *top_data =
+      top_compact ? use_owner->top_use_stmts
+                  : (const stmt_t *const *)b->prog->body.data;
+  size_t top_len =
+      top_compact ? use_owner->top_use_stmts_len : b->prog->body.len;
+  for (size_t i = 0; i < top_len; ++i) {
+    const stmt_t *use = top_data[i];
     if (!use || use->kind != NY_S_USE || !use->as.use.module)
+      continue;
+    if (use->as.use.imports.len == 0 && !name_possible_glob)
       continue;
     if (use->as.use.alias)
       continue;
@@ -15900,6 +16729,24 @@ nyr_find_top_level_value_in_source(const nyr_builder_impl_t *b,
                                    const char *name, const char *source_file) {
   if (!b || !b->prog || !name || !source_file)
     return NULL;
+  const nyr_builder_impl_t *owner = b->cache_owner ? b->cache_owner : b;
+  if (owner->tlv_head && owner->tlv_complete && owner->tlv_prog == b->prog) {
+    uint32_t slot = 2166136261u;
+    slot = ny_fnv1a32_str(slot, name);
+    slot %= NY_TLV_BUCKETS;
+    const stmt_t *skipped_root = NULL;
+    for (int32_t i = owner->tlv_head[slot]; i >= 0;
+         i = owner->tlv_ents[i].next) {
+      const ny_tlv_ent_t *entry = &owner->tlv_ents[i];
+      if (entry->qualified || entry->depth > 64 ||
+          entry->root == skipped_root || strcmp(entry->name, name) != 0)
+        continue;
+      if (entry->file && strcmp(entry->file, source_file) == 0)
+        return entry->val;
+      skipped_root = entry->root;
+    }
+    return NULL;
+  }
   ny_native_fn_index_t *index = ny_native_fn_index_for(b);
   if (!index || index->functions.prog != b->prog)
     return nyr_find_top_level_value_in_source_uncached(b, name, source_file);
@@ -16445,35 +17292,87 @@ nyr_find_top_level_var_in_source_stmt(const stmt_t *s, const char *name,
  * A flattened program can contain same-named globals from several modules.
  * The first declaration is not enough to prove that a list is immutable.
  */
+static inline bool nyr_stmt_is_mutable_top_var(const stmt_t *s,
+                                               const char *name, char name0,
+                                               const char *source_file) {
+  if (!s->as.var.is_mut)
+    return false;
+  for (size_t i = 0; i < s->as.var.names.len; ++i) {
+    const char *vname = s->as.var.names.data[i];
+    if (vname &&
+        (vname == name ||
+         (vname[0] == name0 &&
+          (name0 == '\0' || strcmp(vname + 1, name + 1) == 0))))
+      return !source_file || nyr_same_source_file(source_file, s->tok.filename);
+  }
+  return false;
+}
+
+static bool nyr_has_mutable_top_var_rec(const stmt_t *s, const char *name,
+                                        char name0, const char *source_file,
+                                        unsigned depth) {
+  switch (s->kind) {
+  case NY_S_VAR:
+    return nyr_stmt_is_mutable_top_var(s, name, name0, source_file);
+  case NY_S_MODULE:
+    if (depth >= 64)
+      return false;
+    for (size_t i = 0; i < s->as.module.body.len; ++i) {
+      const stmt_t *child = s->as.module.body.data[i];
+      if (!child)
+        continue;
+      if (child->kind == NY_S_VAR) {
+        if (nyr_stmt_is_mutable_top_var(child, name, name0, source_file))
+          return true;
+      } else if (child->kind == NY_S_MODULE || child->kind == NY_S_BLOCK ||
+                 child->kind == NY_S_IF) {
+        if (nyr_has_mutable_top_var_rec(child, name, name0, source_file,
+                                        depth + 1))
+          return true;
+      }
+    }
+    return false;
+  case NY_S_BLOCK:
+    if (depth >= 64)
+      return false;
+    for (size_t i = 0; i < s->as.block.body.len; ++i) {
+      const stmt_t *child = s->as.block.body.data[i];
+      if (!child)
+        continue;
+      if (child->kind == NY_S_VAR) {
+        if (nyr_stmt_is_mutable_top_var(child, name, name0, source_file))
+          return true;
+      } else if (child->kind == NY_S_MODULE || child->kind == NY_S_BLOCK ||
+                 child->kind == NY_S_IF) {
+        if (nyr_has_mutable_top_var_rec(child, name, name0, source_file,
+                                        depth + 1))
+          return true;
+      }
+    }
+    return false;
+  case NY_S_IF:
+    if (depth >= 64)
+      return false;
+    return (s->as.iff.conseq &&
+            nyr_has_mutable_top_var_rec(s->as.iff.conseq, name, name0,
+                                        source_file, depth + 1)) ||
+           (s->as.iff.alt &&
+            nyr_has_mutable_top_var_rec(s->as.iff.alt, name, name0,
+                                        source_file, depth + 1));
+  default:
+    return false;
+  }
+}
+
+/*
+ * A flattened program can contain same-named globals from several modules.
+ * The first declaration is not enough to prove that a list is immutable.
+ */
 static bool nyr_has_mutable_top_var(const stmt_t *s, const char *name,
                                     const char *source_file, unsigned depth) {
   if (!s || !name || depth > 64)
     return false;
-  if (s->kind == NY_S_VAR) {
-    if (!s->as.var.is_mut ||
-        (source_file && !nyr_same_source_file(source_file, s->tok.filename)))
-      return false;
-    for (size_t i = 0; i < s->as.var.names.len; ++i)
-      if (s->as.var.names.data[i] && strcmp(s->as.var.names.data[i], name) == 0)
-        return true;
-    return false;
-  }
-  if (s->kind == NY_S_MODULE) {
-    for (size_t i = 0; i < s->as.module.body.len; ++i)
-      if (nyr_has_mutable_top_var(s->as.module.body.data[i], name, source_file,
-                                 depth + 1))
-        return true;
-  } else if (s->kind == NY_S_BLOCK) {
-    for (size_t i = 0; i < s->as.block.body.len; ++i)
-      if (nyr_has_mutable_top_var(s->as.block.body.data[i], name, source_file,
-                                 depth + 1))
-        return true;
-  } else if (s->kind == NY_S_IF) {
-    return nyr_has_mutable_top_var(s->as.iff.conseq, name, source_file,
-                                   depth + 1) ||
-           nyr_has_mutable_top_var(s->as.iff.alt, name, source_file, depth + 1);
-  }
-  return false;
+  return nyr_has_mutable_top_var_rec(s, name, name[0], source_file, depth);
 }
 
 static bool nyr_has_mutable_top_var_in_source(const nyr_builder_impl_t *b,
@@ -16493,16 +17392,25 @@ static bool nyr_has_mutable_top_var_in_prog(const nyr_builder_impl_t *b,
  * when no use statement declares the alias.
  */
 static bool nyr_same_source_file(const char *a, const char *b) {
-  if (!a || !b)
+  if (!a || !b || a == b)
     return true;
-  if (strcmp(a, b) == 0)
-    return true;
+  if (!*a || !*b)
+    return *a == *b;
+  size_t alen = strlen(a);
+  size_t blen = strlen(b);
+  if (alen == blen)
+    return a[0] == b[0] && strcmp(a, b) == 0;
   /*
    * Relative and absolute spellings of the same source are common after
    * module expansion.  Compare complete path suffixes so sibling files with
    * generic names such as mod.ny do not become the same source.
    */
-  return nyr_path_ends_with(a, b) || nyr_path_ends_with(b, a);
+  if (alen > blen) {
+    const char *tail = a + (alen - blen);
+    return tail[-1] == '/' && tail[0] == b[0] && strcmp(tail, b) == 0;
+  }
+  const char *tail = b + (blen - alen);
+  return tail[-1] == '/' && tail[0] == a[0] && strcmp(tail, a) == 0;
 }
 
 /*
@@ -16512,14 +17420,16 @@ static bool nyr_same_source_file(const char *a, const char *b) {
 static bool nyr_path_ends_with(const char *filename, const char *want) {
   if (!filename || !*filename || !want || !*want)
     return false;
+  if (filename == want)
+    return true;
   size_t flen = strlen(filename);
   size_t wlen = strlen(want);
   if (flen < wlen)
     return false;
   if (flen == wlen)
-    return strcmp(filename, want) == 0;
-  const char *tail = filename + flen - wlen;
-  return strcmp(tail, want) == 0 && tail[-1] == '/';
+    return filename[0] == want[0] && strcmp(filename, want) == 0;
+  const char *tail = filename + (flen - wlen);
+  return tail[-1] == '/' && tail[0] == want[0] && strcmp(tail, want) == 0;
 }
 
 /*
@@ -16700,41 +17610,54 @@ static const char *nyr_use_alias_in_stmt(const nyr_builder_impl_t *b,
                                          const char *source_file) {
   if (!s || !alias || depth > 64)
     return NULL;
-  if (s->kind == NY_S_USE && source_file && s->tok.filename &&
-      !nyr_same_source_file(source_file, s->tok.filename))
-    return NULL;
   if (s->kind == NY_S_USE) {
-    if (s->as.use.alias && strcmp(s->as.use.alias, alias) == 0)
+    const char alias0 = alias[0];
+    if (s->as.use.alias && s->as.use.alias[0] == alias0 &&
+        strcmp(s->as.use.alias, alias) == 0) {
+      if (source_file && s->tok.filename &&
+          !nyr_same_source_file(source_file, s->tok.filename))
+        return NULL;
       return s->as.use.module;
+    }
     if (!s->as.use.alias && s->as.use.imports.len == 0 && s->as.use.module) {
       const char *dot = strrchr(s->as.use.module, '.');
-      if (dot && strcmp(dot + 1, alias) == 0)
+      if (dot && dot[1] == alias0 && strcmp(dot + 1, alias) == 0) {
+        if (source_file && s->tok.filename &&
+            !nyr_same_source_file(source_file, s->tok.filename))
+          return NULL;
         return s->as.use.module;
+      }
     }
-    for (size_t i = 0; i < s->as.use.imports.len; ++i) {
-      const use_item_t *item = &s->as.use.imports.data[i];
-      if (!item->alias || strcmp(item->alias, alias) != 0 ||
-          !s->as.use.module || !item->name)
-        continue;
-      return nyr_builder_own_qualified(b, s->as.use.module, item->name);
+    if (s->as.use.module) {
+      for (size_t i = 0; i < s->as.use.imports.len; ++i) {
+        const use_item_t *item = &s->as.use.imports.data[i];
+        if (!item->alias || !item->name || item->alias[0] != alias0 ||
+            strcmp(item->alias, alias) != 0)
+          continue;
+        if (source_file && s->tok.filename &&
+            !nyr_same_source_file(source_file, s->tok.filename))
+          return NULL;
+        return nyr_builder_own_qualified(b, s->as.use.module, item->name);
+      }
     }
     return NULL;
   }
-  if (s->kind == NY_S_MODULE) {
-    for (size_t i = 0; i < s->as.module.body.len; ++i) {
-      const char *found = nyr_use_alias_in_stmt(b, s->as.module.body.data[i],
-                                                alias, depth + 1, source_file);
-      if (found)
-        return found;
-    }
-  }
-  if (s->kind == NY_S_BLOCK) {
-    for (size_t i = 0; i < s->as.block.body.len; ++i) {
-      const char *found = nyr_use_alias_in_stmt(b, s->as.block.body.data[i],
-                                                alias, depth + 1, source_file);
-      if (found)
-        return found;
-    }
+  const ny_stmt_list *body = NULL;
+  if (s->kind == NY_S_MODULE)
+    body = &s->as.module.body;
+  else if (s->kind == NY_S_BLOCK)
+    body = &s->as.block.body;
+  if (!body || depth == 64)
+    return NULL;
+  for (size_t i = 0; i < body->len; ++i) {
+    const stmt_t *child = body->data[i];
+    if (!child || (child->kind != NY_S_USE && child->kind != NY_S_MODULE &&
+                   child->kind != NY_S_BLOCK))
+      continue;
+    const char *found =
+        nyr_use_alias_in_stmt(b, child, alias, depth + 1, source_file);
+    if (found)
+      return found;
   }
   return NULL;
 }
@@ -16748,8 +17671,10 @@ static const char *nyr_resolve_use_alias_uncached(const nyr_builder_impl_t *b,
     const stmt_t *owner = nyr_find_module_in_prog(ny_native_fn_index_for(b),
                                                   b->prog, b->module_name);
     if (owner && owner->kind == NY_S_MODULE) {
-      for (size_t i = 0; i < owner->as.module.body.len; ++i) {
-        const stmt_t *use = owner->as.module.body.data[i];
+      const ny_stmt_list *mod_uses =
+          nyr_module_use_declarations(b, owner, &owner->as.module.body);
+      for (size_t i = 0; i < mod_uses->len; ++i) {
+        const stmt_t *use = mod_uses->data[i];
         if (!use || use->kind != NY_S_USE ||
             (!use->as.use.alias && use->as.use.imports.len == 0))
           continue;
@@ -16766,8 +17691,8 @@ static const char *nyr_resolve_use_alias_uncached(const nyr_builder_impl_t *b,
           return canonical;
         }
       }
-      for (size_t i = 0; i < owner->as.module.body.len; ++i) {
-        const stmt_t *use = owner->as.module.body.data[i];
+      for (size_t i = 0; i < mod_uses->len; ++i) {
+        const stmt_t *use = mod_uses->data[i];
         if (!use || use->kind != NY_S_USE || use->as.use.alias ||
             use->as.use.imports.len != 0)
           continue;
@@ -16790,8 +17715,8 @@ static const char *nyr_resolve_use_alias_uncached(const nyr_builder_impl_t *b,
        * short name like `error` can bind to core.error ahead of a later
        * `use core.math.error`.
        */
-      for (size_t i = 0; i < owner->as.module.body.len; ++i) {
-        const stmt_t *use = owner->as.module.body.data[i];
+      for (size_t i = 0; i < mod_uses->len; ++i) {
+        const stmt_t *use = mod_uses->data[i];
         if (!use || use->kind != NY_S_USE || use->as.use.alias ||
             use->as.use.imports.len != 0 || !use->as.use.module)
           continue;
@@ -16806,8 +17731,16 @@ static const char *nyr_resolve_use_alias_uncached(const nyr_builder_impl_t *b,
       }
     }
   }
-  for (size_t i = 0; i < b->prog->body.len; ++i) {
-    const stmt_t *stmt = b->prog->body.data[i];
+  nyr_builder_impl_t *alias_owner =
+      b->cache_owner ? b->cache_owner : (nyr_builder_t *)b;
+  const bool use_compact = alias_owner && alias_owner->resolve_alias_name_index_valid;
+  const stmt_t *const *scan_data =
+      use_compact ? alias_owner->top_use_stmts
+                  : (const stmt_t *const *)b->prog->body.data;
+  size_t scan_len =
+      use_compact ? alias_owner->top_use_stmts_len : b->prog->body.len;
+  for (size_t i = 0; i < scan_len; ++i) {
+    const stmt_t *stmt = scan_data[i];
     if (!stmt || stmt->kind != NY_S_USE)
       continue;
     const char *found = nyr_use_alias_in_stmt(b, stmt, alias, 0, source_file);
@@ -16823,9 +17756,9 @@ static const char *nyr_resolve_use_alias_uncached(const nyr_builder_impl_t *b,
       return canonical;
     }
   }
-  for (size_t i = 0; i < b->prog->body.len; ++i) {
+  for (size_t i = 0; i < scan_len; ++i) {
     const char *found =
-        nyr_use_alias_in_stmt(b, b->prog->body.data[i], alias, 0, source_file);
+        nyr_use_alias_in_stmt(b, scan_data[i], alias, 0, source_file);
     if (found) {
       const char *canonical = nyr_use_module_canonical(b, found);
       size_t alias_len = strlen(alias);
@@ -16835,8 +17768,8 @@ static const char *nyr_resolve_use_alias_uncached(const nyr_builder_impl_t *b,
       return canonical;
     }
   }
-  for (size_t i = 0; i < b->prog->body.len; ++i) {
-    const stmt_t *stmt = b->prog->body.data[i];
+  for (size_t i = 0; i < scan_len; ++i) {
+    const stmt_t *stmt = scan_data[i];
     if (!stmt || stmt->kind != NY_S_USE || !stmt->as.use.module)
       continue;
     if (stmt->as.use.alias || stmt->as.use.imports.len != 0)
@@ -16949,7 +17882,8 @@ static bool ny_native_alias_name_add(nyr_builder_impl_t *owner,
 }
 
 static bool ny_native_alias_name_collect(nyr_builder_impl_t *owner,
-                                         const stmt_t *stmt, unsigned depth) {
+                                         const stmt_t *stmt, unsigned depth,
+                                         bool *saw_use) {
   if (!stmt || depth > 64)
     return true;
   if (stmt->kind == NY_S_MODULE) {
@@ -16961,14 +17895,16 @@ static bool ny_native_alias_name_collect(nyr_builder_impl_t *owner,
     }
     for (size_t i = 0; i < stmt->as.module.body.len; ++i)
       if (!ny_native_alias_name_collect(owner, stmt->as.module.body.data[i],
-                                        depth + 1))
+                                        depth + 1, saw_use))
         return false;
   } else if (stmt->kind == NY_S_BLOCK) {
     for (size_t i = 0; i < stmt->as.block.body.len; ++i)
       if (!ny_native_alias_name_collect(owner, stmt->as.block.body.data[i],
-                                        depth + 1))
+                                        depth + 1, saw_use))
         return false;
   } else if (stmt->kind == NY_S_USE) {
+    if (saw_use)
+      *saw_use = true;
     if (!ny_native_alias_name_add(owner, stmt->as.use.alias))
       return false;
     if (!stmt->as.use.alias && stmt->as.use.imports.len == 0 &&
@@ -16989,8 +17925,27 @@ static bool ny_native_alias_name_maybe(nyr_builder_impl_t *owner,
                                        const char *name) {
   if (!owner->resolve_alias_name_index_ready) {
     bool valid = owner->prog != NULL;
-    for (size_t i = 0; valid && i < owner->prog->body.len; ++i)
-      valid = ny_native_alias_name_collect(owner, owner->prog->body.data[i], 0);
+    for (size_t i = 0; valid && i < owner->prog->body.len; ++i) {
+      bool saw_use = false;
+      const stmt_t *s = owner->prog->body.data[i];
+      valid = ny_native_alias_name_collect(owner, s, 0, &saw_use);
+      if (valid && saw_use) {
+        if (owner->top_use_stmts_len >= owner->top_use_stmts_cap) {
+          size_t new_cap =
+              owner->top_use_stmts_cap ? owner->top_use_stmts_cap * 2 : 64;
+          const stmt_t **grown =
+              realloc((void *)owner->top_use_stmts, new_cap * sizeof(*grown));
+          if (!grown) {
+            valid = false;
+          } else {
+            owner->top_use_stmts = grown;
+            owner->top_use_stmts_cap = new_cap;
+          }
+        }
+        if (valid)
+          owner->top_use_stmts[owner->top_use_stmts_len++] = s;
+      }
+    }
     owner->resolve_alias_name_index_ready = true;
     owner->resolve_alias_name_index_valid = valid;
     if (!valid) {
@@ -16998,6 +17953,10 @@ static bool ny_native_alias_name_maybe(nyr_builder_impl_t *owner,
       owner->resolve_alias_name_slots = NULL;
       owner->resolve_alias_name_cap = 0;
       owner->resolve_alias_name_len = 0;
+      free((void *)owner->top_use_stmts);
+      owner->top_use_stmts = NULL;
+      owner->top_use_stmts_len = 0;
+      owner->top_use_stmts_cap = 0;
     }
   }
   if (!owner->resolve_alias_name_index_valid || !owner->resolve_alias_name_cap)
@@ -17548,6 +18507,13 @@ nyr_find_imported_module_member_rec(const nyr_builder_impl_t *b,
                                     size_t *visited_len, size_t visited_cap) {
   if (!b || !b->prog || !mod || !member || depth > 64)
     return NULL;
+  const ny_stmt_list *body = NULL;
+  if (mod->kind == NY_S_MODULE)
+    body = &mod->as.module.body;
+  else if (mod->kind == NY_S_BLOCK)
+    body = &mod->as.block.body;
+  if (!body || body->len == 0)
+    return NULL;
   for (size_t v = 0; v < *visited_len; ++v)
     if (visited[v] == mod)
       return NULL;
@@ -17555,14 +18521,18 @@ nyr_find_imported_module_member_rec(const nyr_builder_impl_t *b,
     visited[(*visited_len)++] = mod;
   else
     return NULL; /* Explicit bound: refuse to search past the visited cap. */
-  const ny_stmt_list *body = NULL;
-  if (mod->kind == NY_S_MODULE)
-    body = &mod->as.module.body;
-  else if (mod->kind == NY_S_BLOCK)
-    body = &mod->as.block.body;
-  if (!body)
-    return NULL;
   body = nyr_module_use_declarations(b, mod, body);
+  if (!body || body->len == 0)
+    return NULL;
+  const char member0 = member[0];
+  const size_t member_len = strlen(member);
+  ny_native_fn_index_t *index = ny_native_fn_index_for(b);
+  bool index_loaded = true;
+  bool use_mod_index = index && index->modules.prog == b->prog;
+  const char *last_imported_name = NULL;
+  const stmt_t *last_imported_mod = NULL;
+  const stmt_t *last_imported = NULL;
+  bool has_last_imported = false;
   for (size_t i = 0; i < body->len; ++i) {
     const stmt_t *use = body->data[i];
     if (!use || use->kind != NY_S_USE || !use->as.use.module)
@@ -17573,7 +18543,7 @@ nyr_find_imported_module_member_rec(const nyr_builder_impl_t *b,
     for (size_t n = 0; n < use->as.use.imports.len; ++n) {
       const use_item_t *item = &use->as.use.imports.data[n];
       const char *visible = item->alias ? item->alias : item->name;
-      if (visible && strcmp(visible, member) == 0) {
+      if (visible && visible[0] == member0 && strcmp(visible, member) == 0) {
         imports_member = true;
         if (item->name)
           target_member = item->name;
@@ -17583,21 +18553,39 @@ nyr_find_imported_module_member_rec(const nyr_builder_impl_t *b,
     if (!imports_member)
       continue;
     const char *imported_name = use->as.use.module;
+    bool same_imported =
+        last_imported_name && (last_imported_name == imported_name ||
+                               strcmp(last_imported_name, imported_name) == 0);
     /*
      * Direct: the imported module defines the member itself. Module-local
      * names are stored relative to that module, so inspect its body before
      * trying the flattened qualified lookup.
      */
     const stmt_t *imported_mod =
-        nyr_find_module_walk_in_prog(b, b->prog, imported_name);
-    const expr_t *direct =
-        nyr_find_module_member_in(b, imported_mod, target_member, 0);
-    if (direct)
-      return direct;
+        same_imported ? last_imported_mod
+        : use_mod_index ? nyr_find_module_in_prog(index, b->prog, imported_name)
+                        : nyr_find_module_walk_in_prog(b, b->prog, imported_name);
+    if (!same_imported) {
+      last_imported_name = imported_name;
+      last_imported_mod = imported_mod;
+      last_imported = use_mod_index ? imported_mod : NULL;
+      has_last_imported = use_mod_index;
+    }
+    if (imported_mod) {
+      const expr_t *direct =
+          nyr_find_module_member_in(b, imported_mod, target_member, 0);
+      if (direct)
+        return direct;
+    }
     char qualified[1024];
-    int qn = snprintf(qualified, sizeof(qualified), "%s.%s", imported_name,
-                      target_member);
-    if (qn > 0 && (size_t)qn < sizeof(qualified)) {
+    size_t mod_len = strlen(imported_name);
+    size_t target_len =
+        (target_member == member) ? member_len : strlen(target_member);
+    if (mod_len < sizeof(qualified) - 1 &&
+        target_len < sizeof(qualified) - 1 - mod_len) {
+      memcpy(qualified, imported_name, mod_len);
+      qualified[mod_len] = '.';
+      memcpy(qualified + mod_len + 1, target_member, target_len + 1);
       const expr_t *v = nyr_find_qualified_value_direct(b, qualified);
       if (v)
         return v;
@@ -17605,14 +18593,26 @@ nyr_find_imported_module_member_rec(const nyr_builder_impl_t *b,
     /*
      * Transitive: the imported module itself re-exports the constant.
      */
-    const stmt_t *imported = nyr_find_module_in_prog(ny_native_fn_index_for(b),
-                                                     b->prog, imported_name);
-    if (imported && imported != mod) {
-      const expr_t *value = nyr_find_imported_module_member_rec(
-          b, imported, target_member, depth + 1, visited, visited_len,
-          visited_cap);
-      if (value)
-        return value;
+    if (depth < 64 && *visited_len < visited_cap) {
+      const stmt_t *imported = NULL;
+      if (has_last_imported) {
+        imported = last_imported;
+      } else {
+        if (!index_loaded) {
+          index = ny_native_fn_index_for(b);
+          index_loaded = true;
+        }
+        imported = nyr_find_module_in_prog(index, b->prog, imported_name);
+        last_imported = imported;
+        has_last_imported = true;
+      }
+      if (imported && imported != mod) {
+        const expr_t *value = nyr_find_imported_module_member_rec(
+            b, imported, target_member, depth + 1, visited, visited_len,
+            visited_cap);
+        if (value)
+          return value;
+      }
     }
   }
   return NULL;
@@ -17975,8 +18975,10 @@ nyr_find_imported_value_uncached(const nyr_builder_impl_t *b,
     mod = nyr_find_module_in_prog(ny_native_fn_index_for(b), b->prog,
                                   b->module_name);
     if (mod && mod->kind == NY_S_MODULE) {
-      for (size_t i = 0; i < mod->as.module.body.len; ++i) {
-        const stmt_t *use = mod->as.module.body.data[i];
+      const ny_stmt_list *mod_uses =
+          nyr_module_use_declarations(b, mod, &mod->as.module.body);
+      for (size_t i = 0; i < mod_uses->len; ++i) {
+        const stmt_t *use = mod_uses->data[i];
         if (!use || use->kind != NY_S_USE || !use->as.use.module)
           continue;
         const char *mod_name = nyr_use_module_canonical(b, use->as.use.module);
@@ -18014,45 +19016,146 @@ nyr_find_imported_value_uncached(const nyr_builder_impl_t *b,
    * program body (rather than inside a module block).  Resolve imported
    * constants from those declarations as well as module-local uses.
    */
-  for (size_t i = 0; i < b->prog->body.len; ++i) {
-    const stmt_t *use = b->prog->body.data[i];
-    if (!use || use->kind != NY_S_USE || !use->as.use.module)
-      continue;
-    const char *mod_name = nyr_use_module_canonical(b, use->as.use.module);
-    const stmt_t *target_mod = NULL;
-    target_mod =
-        nyr_find_module_in_prog(ny_native_fn_index_for(b), b->prog, mod_name);
-    if (!target_mod)
-      continue;
-    if (use->as.use.imports.len == 0 && !use->as.use.alias &&
-        !use->as.use.import_all) {
-      const expr_t *val = nyr_find_module_member_in(b, target_mod, name, 0);
-      if (val)
-        return val;
-    }
-    for (size_t j = 0; j < use->as.use.imports.len; ++j) {
-      const use_item_t *item = &use->as.use.imports.data[j];
-      const char *visible = item->alias ? item->alias : item->name;
-      if (visible && item->name && strcmp(visible, name) == 0) {
-        const expr_t *val =
-            nyr_find_module_member_in(b, target_mod, item->name, 0);
-        if (!val)
-          val = nyr_find_imported_module_member(b, target_mod, item->name, 0);
-        if (val)
-          return val;
+  nyr_builder_impl_t *val_owner =
+      b->cache_owner ? b->cache_owner : (nyr_builder_t *)b;
+  if (val_owner && val_owner->prog == b->prog &&
+      !val_owner->resolve_alias_name_index_ready)
+    (void)ny_native_alias_name_maybe(val_owner, "");
+  const bool val_top_compact =
+      val_owner && val_owner->prog == b->prog &&
+      val_owner->resolve_alias_name_index_valid;
+  const stmt_t *const *val_top_data =
+      val_top_compact ? val_owner->top_use_stmts
+                      : (const stmt_t *const *)b->prog->body.data;
+  size_t val_top_len =
+      val_top_compact ? val_owner->top_use_stmts_len : b->prog->body.len;
+  {
+    bool top_cache_hit = false;
+    const expr_t *top_val = NULL;
+    size_t top_slot = 0;
+    size_t name_len = strlen(name);
+    bool top_cache_usable =
+        val_owner &&
+        name_len < sizeof(((ny_top_imported_val_cache_entry_t *)0)->name);
+    if (top_cache_usable && !val_owner->top_imported_val_cache) {
+      val_owner->top_imported_val_cache =
+          calloc(NY_TOP_IMPORTED_VAL_CACHE_SIZE,
+                 sizeof(*val_owner->top_imported_val_cache));
+      if (val_owner->top_imported_val_cache) {
+        val_owner->top_imported_val_cache_cap = NY_TOP_IMPORTED_VAL_CACHE_SIZE;
+        val_owner->top_imported_val_cache_len = 0;
       }
     }
-    if (use->as.use.import_all) {
-      const expr_t *val = nyr_find_module_member_in(b, target_mod, name, 0);
-      if (!val)
-        val = nyr_find_imported_module_member(b, target_mod, name, 0);
-      if (val)
-        return val;
+    if (top_cache_usable && val_owner->top_imported_val_cache) {
+      if ((val_owner->top_imported_val_cache_len + 1) * 10 >=
+          val_owner->top_imported_val_cache_cap * 7) {
+        size_t new_cap = val_owner->top_imported_val_cache_cap * 2;
+        ny_top_imported_val_cache_entry_t *grown =
+            calloc(new_cap, sizeof(*grown));
+        if (grown) {
+          size_t nmask = new_cap - 1u;
+          for (size_t i = 0; i < val_owner->top_imported_val_cache_cap; ++i) {
+            ny_top_imported_val_cache_entry_t *old =
+                &val_owner->top_imported_val_cache[i];
+            if (!old->resolved)
+              continue;
+            size_t ns = ny_fnv1a32_str(2166136261u, old->name) & nmask;
+            while (grown[ns].resolved)
+              ns = (ns + 1u) & nmask;
+            grown[ns] = *old;
+          }
+          free(val_owner->top_imported_val_cache);
+          val_owner->top_imported_val_cache = grown;
+          val_owner->top_imported_val_cache_cap = new_cap;
+        }
+      }
+      if (val_owner->top_imported_val_cache_len <
+          val_owner->top_imported_val_cache_cap) {
+        size_t mask = val_owner->top_imported_val_cache_cap - 1u;
+        top_slot = ny_fnv1a32_str(2166136261u, name) & mask;
+        while (val_owner->top_imported_val_cache[top_slot].resolved) {
+          ny_top_imported_val_cache_entry_t *hit =
+              &val_owner->top_imported_val_cache[top_slot];
+          if (hit->prog == b->prog && strcmp(hit->name, name) == 0) {
+            top_val = hit->result;
+            top_cache_hit = true;
+            break;
+          }
+          top_slot = (top_slot + 1u) & mask;
+        }
+      } else {
+        top_cache_usable = false;
+      }
+    } else {
+      top_cache_usable = false;
+    }
+    if (top_cache_hit) {
+      if (top_val)
+        return top_val;
+    } else {
+      bool seen_relative_use = false;
+      for (size_t i = 0; i < val_top_len; ++i) {
+        const stmt_t *use = val_top_data[i];
+        if (!use || use->kind != NY_S_USE || !use->as.use.module)
+          continue;
+        if (use->as.use.module[0] == '.')
+          seen_relative_use = true;
+        const char *mod_name = nyr_use_module_canonical(b, use->as.use.module);
+        const stmt_t *target_mod = nyr_find_module_in_prog(
+            ny_native_fn_index_for(b), b->prog, mod_name);
+        if (!target_mod)
+          continue;
+        if (use->as.use.imports.len == 0 && !use->as.use.alias &&
+            !use->as.use.import_all) {
+          const expr_t *val = nyr_find_module_member_in(b, target_mod, name, 0);
+          if (val) {
+            top_val = val;
+            break;
+          }
+        }
+        for (size_t j = 0; j < use->as.use.imports.len; ++j) {
+          const use_item_t *item = &use->as.use.imports.data[j];
+          const char *visible = item->alias ? item->alias : item->name;
+          if (visible && item->name && strcmp(visible, name) == 0) {
+            const expr_t *val =
+                nyr_find_module_member_in(b, target_mod, item->name, 0);
+            if (!val)
+              val =
+                  nyr_find_imported_module_member(b, target_mod, item->name, 0);
+            if (val) {
+              top_val = val;
+              break;
+            }
+          }
+        }
+        if (top_val)
+          break;
+        if (use->as.use.import_all) {
+          const expr_t *val = nyr_find_module_member_in(b, target_mod, name, 0);
+          if (!val)
+            val = nyr_find_imported_module_member(b, target_mod, name, 0);
+          if (val) {
+            top_val = val;
+            break;
+          }
+        }
+      }
+      if (top_cache_usable && !seen_relative_use) {
+        ny_top_imported_val_cache_entry_t *entry =
+            &val_owner->top_imported_val_cache[top_slot];
+        entry->prog = b->prog;
+        memcpy(entry->name, name, name_len + 1u);
+        entry->result = top_val;
+        entry->resolved = true;
+        val_owner->top_imported_val_cache_len++;
+      }
+      if (top_val)
+        return top_val;
     }
   }
 
-  for (size_t i = 0; i < b->prog->body.len; ++i) {
-    const stmt_t *s = b->prog->body.data[i];
+  for (size_t i = 0; i < val_top_len; ++i) {
+    const stmt_t *s = val_top_data[i];
     if (!s)
       continue;
     if (s->kind == NY_S_BLOCK) {
@@ -18556,6 +19659,20 @@ static bool nyr_expr_is_list(const nyr_builder_impl_t *b, const expr_t *e) {
 static bool nyr_expr_is_bytes(const nyr_builder_impl_t *b, const expr_t *e) {
   if (!b || !e)
     return false;
+  switch (e->kind) {
+  case NY_E_LITERAL:
+  case NY_E_LIST:
+  case NY_E_DICT:
+  case NY_E_TUPLE:
+  case NY_E_SET:
+  case NY_E_LAMBDA:
+  case NY_E_FN:
+  case NY_E_BINARY:
+  case NY_E_UNARY:
+    return false;
+  default:
+    break;
+  }
   if (e->kind == NY_E_CALL) {
     const char *leaf = ny_native_call_leaf(e);
     if (leaf &&
@@ -19352,31 +20469,30 @@ static const char *nyr_module_for_initializer_expr_stmt(const stmt_t *s,
                                                         unsigned depth) {
   if (!s || !e || depth > 64)
     return NULL;
-  if (s->kind == NY_S_MODULE) {
-    const char *owner = s->as.module.name ? s->as.module.name : module_name;
+  const ny_stmt_list *body = NULL;
+  const char *child_module = module_name;
+  switch (s->kind) {
+  case NY_S_MODULE:
+    child_module = s->as.module.name ? s->as.module.name : module_name;
     if (s->as.module.name && s->tok.filename && e->tok.filename &&
-        strcmp(s->tok.filename, e->tok.filename) == 0)
+        (s->tok.filename == e->tok.filename ||
+         strcmp(s->tok.filename, e->tok.filename) == 0))
       return s->as.module.name;
-    for (size_t i = 0; i < s->as.module.body.len; ++i) {
-      const char *found = nyr_module_for_initializer_expr_stmt(
-          s->as.module.body.data[i], e, owner, depth + 1);
-      if (found)
-        return found;
-    }
-    return NULL;
-  }
-  if (s->kind == NY_S_VAR) {
+    body = &s->as.module.body;
+    break;
+  case NY_S_VAR:
+    if (!module_name)
+      return NULL;
     for (size_t i = 0; i < s->as.var.exprs.len; ++i)
       if (s->as.var.exprs.data[i] == e)
         return module_name;
-  } else if (s->kind == NY_S_BLOCK) {
-    for (size_t i = 0; i < s->as.block.body.len; ++i) {
-      const char *found = nyr_module_for_initializer_expr_stmt(
-          s->as.block.body.data[i], e, module_name, depth + 1);
-      if (found)
-        return found;
-    }
-  } else if (s->kind == NY_S_IF) {
+    return NULL;
+  case NY_S_BLOCK:
+    body = &s->as.block.body;
+    break;
+  case NY_S_IF: {
+    if (depth == 64)
+      return NULL;
     const char *found = nyr_module_for_initializer_expr_stmt(
         s->as.iff.conseq, e, module_name, depth + 1);
     if (found)
@@ -19384,9 +20500,33 @@ static const char *nyr_module_for_initializer_expr_stmt(const stmt_t *s,
     return nyr_module_for_initializer_expr_stmt(s->as.iff.alt, e, module_name,
                                                 depth + 1);
   }
+  default:
+    return NULL;
+  }
+  if (depth == 64)
+    return NULL;
+  for (size_t i = 0; i < body->len; ++i) {
+    const stmt_t *child = body->data[i];
+    if (!child)
+      continue;
+    if (child->kind == NY_S_VAR) {
+      if (child_module) {
+        for (size_t j = 0; j < child->as.var.exprs.len; ++j)
+          if (child->as.var.exprs.data[j] == e)
+            return child_module;
+      }
+      continue;
+    }
+    if (child->kind != NY_S_MODULE && child->kind != NY_S_BLOCK &&
+        child->kind != NY_S_IF)
+      continue;
+    const char *found =
+        nyr_module_for_initializer_expr_stmt(child, e, child_module, depth + 1);
+    if (found)
+      return found;
+  }
   return NULL;
 }
-
 static const char *nyr_module_for_initializer_expr(const program_t *prog,
                                                    const expr_t *e) {
   if (!prog || !e)
@@ -22329,6 +23469,90 @@ static const stmt_t *nyr_find_extern_decl_in_prog(const nyr_builder_impl_t *b,
   return res;
 }
 
+static bool nyr_mut_top_var_collect(ny_native_fn_index_t *index,
+                                    const stmt_t *s, unsigned depth) {
+  if (!s || depth > 64)
+    return true;
+  switch (s->kind) {
+  case NY_S_VAR:
+    if (!s->as.var.is_mut)
+      return true;
+    for (size_t i = 0; i < s->as.var.names.len; ++i) {
+      const char *vname = s->as.var.names.data[i];
+      if (!vname)
+        continue;
+      if (index->mut_top_var_count == index->mut_top_var_cap) {
+        size_t next =
+            index->mut_top_var_cap ? index->mut_top_var_cap * 2u : 1024u;
+        if (next > INT32_MAX || next > SIZE_MAX / sizeof(*index->mut_top_vars))
+          return false;
+        ny_mut_top_var_entry_t *grown =
+            realloc(index->mut_top_vars, next * sizeof(*grown));
+        if (!grown)
+          return false;
+        index->mut_top_vars = grown;
+        index->mut_top_var_cap = next;
+      }
+      index->mut_top_vars[index->mut_top_var_count++] =
+          (ny_mut_top_var_entry_t){
+              .name = vname, .source_file = s->tok.filename, .next = -1};
+    }
+    return true;
+  case NY_S_MODULE:
+    if (depth >= 64)
+      return true;
+    for (size_t i = 0; i < s->as.module.body.len; ++i)
+      if (!nyr_mut_top_var_collect(index, s->as.module.body.data[i], depth + 1))
+        return false;
+    return true;
+  case NY_S_BLOCK:
+    if (depth >= 64)
+      return true;
+    for (size_t i = 0; i < s->as.block.body.len; ++i)
+      if (!nyr_mut_top_var_collect(index, s->as.block.body.data[i], depth + 1))
+        return false;
+    return true;
+  case NY_S_IF:
+    if (depth >= 64)
+      return true;
+    return nyr_mut_top_var_collect(index, s->as.iff.conseq, depth + 1) &&
+           nyr_mut_top_var_collect(index, s->as.iff.alt, depth + 1);
+  default:
+    return true;
+  }
+}
+
+static bool nyr_mut_top_var_ensure(ny_native_fn_index_t *index,
+                                   const program_t *prog) {
+  if (!index || !prog)
+    return false;
+  if (index->mut_top_var_prog == prog && index->mut_top_var_heads)
+    return true;
+  index->mut_top_var_count = 0;
+  for (size_t i = 0; i < prog->body.len; ++i)
+    if (!nyr_mut_top_var_collect(index, prog->body.data[i], 0))
+      return false;
+  size_t buckets = 1024;
+  while (buckets < index->mut_top_var_count * 2u)
+    buckets <<= 1u;
+  int32_t *heads = malloc(buckets * sizeof(*heads));
+  if (!heads)
+    return false;
+  for (size_t i = 0; i < buckets; ++i)
+    heads[i] = -1;
+  size_t mask = buckets - 1u;
+  for (size_t i = index->mut_top_var_count; i-- > 0;) {
+    size_t slot = ny_fn_name_hash(index->mut_top_vars[i].name) & mask;
+    index->mut_top_vars[i].next = heads[slot];
+    heads[slot] = (int32_t)i;
+  }
+  free(index->mut_top_var_heads);
+  index->mut_top_var_heads = heads;
+  index->mut_top_var_mask = mask;
+  index->mut_top_var_prog = prog;
+  return true;
+}
+
 static bool nyr_has_mutable_top_var_in_source(const nyr_builder_impl_t *b,
                                             const program_t *prog,
                                             const char *name,
@@ -22339,9 +23563,27 @@ static bool nyr_has_mutable_top_var_in_source(const nyr_builder_impl_t *b,
     return hit->result != NULL;
   const stmt_t *res = NULL;
   if (prog && name) {
-    for (size_t i = 0; i < prog->body.len && !res; ++i)
-      if (nyr_has_mutable_top_var(prog->body.data[i], name, source_file, 0))
-        res = prog->body.data[i];
+    ny_native_fn_index_t *index = ny_native_fn_index_for(b);
+    if (index && nyr_mut_top_var_ensure(index, prog)) {
+      size_t slot = ny_fn_name_hash(name) & index->mut_top_var_mask;
+      char name0 = name[0];
+      for (int32_t i = index->mut_top_var_heads[slot]; i >= 0;
+           i = index->mut_top_vars[i].next) {
+        const ny_mut_top_var_entry_t *e = &index->mut_top_vars[i];
+        if (e->name != name &&
+            (e->name[0] != name0 ||
+             (name0 != '\0' && strcmp(e->name + 1, name + 1) != 0)))
+          continue;
+        if (!source_file || nyr_same_source_file(source_file, e->source_file)) {
+          res = prog->body.data[0];
+          break;
+        }
+      }
+    } else {
+      for (size_t i = 0; i < prog->body.len && !res; ++i)
+        if (nyr_has_mutable_top_var(prog->body.data[i], name, source_file, 0))
+          res = prog->body.data[i];
+    }
   }
   ny_native_prog_query_store(b, prog, name, 5, source_file, res);
   return res != NULL;
@@ -23230,41 +24472,67 @@ static size_t ny_type_context_hash_slot(const expr_t *expr,
   return (size_t)(((e ^ (e >> 29) ^ s ^ (s >> 31)) >> 32) & mask);
 }
 
-static const char *ny_type_context_cache_get(const nyr_builder_impl_t *owner,
-                                             const expr_t *expr,
-                                             const nyr_builder_impl_t *scope_ref) {
-  if (!owner || !owner->type_query_context_hash_cap)
-    return NULL;
+static bool ny_type_context_cache_lookup(const nyr_builder_impl_t *owner,
+                                         const expr_t *expr,
+                                         const nyr_builder_impl_t *scope_ref,
+                                         const char **out_type) {
+  if (!owner || !owner->type_query_context_hash_cap ||
+      owner->type_query_context_count == 0)
+    return false;
   size_t mask = owner->type_query_context_hash_cap - 1;
   size_t slot = ny_type_context_hash_slot(expr, scope_ref, mask);
   for (;;) {
     size_t entry_index = owner->type_query_context_hash[slot];
     if (!entry_index)
-      return NULL;
+      return false;
     const ny_native_type_context_entry_t *entry =
         &owner->type_query_context_cache[entry_index - 1];
     if (entry->generation != owner->type_query_context_generation)
-      return NULL;
-    if (entry->expr == expr && entry->scope == scope_ref)
-      return entry->type_name;
+      return false;
+    if (entry->expr == expr && entry->scope == scope_ref) {
+      if (out_type)
+        *out_type = entry->type_name;
+      return true;
+    }
     slot = (slot + 1) & mask;
   }
+}
+
+static const char *ny_type_context_cache_get(const nyr_builder_impl_t *owner,
+                                             const expr_t *expr,
+                                             const nyr_builder_impl_t *scope_ref) {
+  const char *type_name = NULL;
+  return ny_type_context_cache_lookup(owner, expr, scope_ref, &type_name)
+             ? type_name
+             : NULL;
 }
 
 static void ny_type_context_cache_reset(nyr_builder_impl_t *owner) {
   if (!owner)
     return;
-  owner->type_query_context_count = 0;
-  /*
-   * Hash buckets contain indices into the per-generation entry array.  Clear
-   * them along with the count so a new generation starts with genuinely empty
-   * probe chains; otherwise stale occupied buckets accumulate across queries
-   * and either hide current entries or make lookup scan the entire table.
-   */
-  if (owner->type_query_context_hash)
-    memset(owner->type_query_context_hash, 0,
-           owner->type_query_context_hash_cap *
-               sizeof(*owner->type_query_context_hash));
+  size_t count = owner->type_query_context_count;
+  if (count > 0) {
+    owner->type_query_context_count = 0;
+    if (owner->type_query_context_hash) {
+      size_t cap = owner->type_query_context_hash_cap;
+      if (count * 8 < cap) {
+        size_t mask = cap - 1;
+        for (size_t i = 0; i < count; ++i) {
+          const ny_native_type_context_entry_t *entry =
+              &owner->type_query_context_cache[i];
+          size_t slot =
+              ny_type_context_hash_slot(entry->expr, entry->scope, mask);
+          while (owner->type_query_context_hash[slot]) {
+            owner->type_query_context_hash[slot] = 0;
+            slot = (slot + 1) & mask;
+          }
+        }
+      } else {
+        memset(owner->type_query_context_hash, 0,
+               cap * sizeof(*owner->type_query_context_hash));
+      }
+    }
+  }
   if (owner->type_query_context_generation == UINT64_MAX) {
     owner->type_query_context_generation = 1;
   } else {
@@ -23301,8 +24569,23 @@ static void ny_type_context_cache_put(nyr_builder_impl_t *owner,
                                       const expr_t *expr,
                                       const nyr_builder_impl_t *scope_ref,
                                       const char *type_name) {
-  if (!owner || !expr || !scope_ref || !type_name)
+  if (!owner || !expr || !scope_ref)
     return;
+  if (owner->type_query_context_hash_cap) {
+    size_t mask = owner->type_query_context_hash_cap - 1;
+    size_t slot = ny_type_context_hash_slot(expr, scope_ref, mask);
+    while (owner->type_query_context_hash[slot]) {
+      ny_native_type_context_entry_t *existing =
+          &owner->type_query_context_cache
+               [owner->type_query_context_hash[slot] - 1];
+      if (existing->generation == owner->type_query_context_generation &&
+          existing->expr == expr && existing->scope == scope_ref) {
+        existing->type_name = type_name;
+        return;
+      }
+      slot = (slot + 1) & mask;
+    }
+  }
   size_t next_count = owner->type_query_context_count + 1;
   if (next_count > SIZE_MAX / 4)
     return;
@@ -23335,17 +24618,12 @@ static void ny_type_context_cache_put(nyr_builder_impl_t *owner,
       .scope = scope_ref,
       .type_name = type_name,
       .generation = owner->type_query_context_generation};
+  owner->type_query_context_count = next_count;
   size_t mask = owner->type_query_context_hash_cap - 1;
   size_t slot = ny_type_context_hash_slot(expr, scope_ref, mask);
-  while (owner->type_query_context_hash[slot]) {
-    size_t old_index = owner->type_query_context_hash[slot] - 1;
-    if (owner->type_query_context_cache[old_index].generation !=
-        owner->type_query_context_generation)
-      break;
+  while (owner->type_query_context_hash[slot])
     slot = (slot + 1) & mask;
-  }
-  owner->type_query_context_hash[slot] = index + 1;
-  owner->type_query_context_count++;
+  owner->type_query_context_hash[slot] = next_count;
 }
 
 static const char *nyr_ident_type_in_builder(const nyr_builder_impl_t *b,
@@ -23355,6 +24633,41 @@ static const char *nyr_expr_type_name(const nyr_builder_impl_t *b,
                                       const expr_t *e) {
   if (!b || !e)
     return NULL;
+  if (e->kind == NY_E_LITERAL) {
+    if (e->tok.kind == NY_T_NIL)
+      return "nil";
+    switch (e->as.literal.kind) {
+    case NY_LIT_INT:
+      return "int";
+    case NY_LIT_FLOAT:
+      return "f64";
+    case NY_LIT_STR:
+      return "str";
+    case NY_LIT_BOOL:
+      return "bool";
+    }
+  }
+  if (e->kind == NY_E_BINARY && e->semantic.resolved &&
+      e->tok.kind != NY_T_NIL) {
+    switch (e->semantic.rep) {
+    case NY_SEM_REP_RAW_INT:
+      return "int";
+    case NY_SEM_REP_F32:
+      return "f32";
+    case NY_SEM_REP_F64:
+      return "f64";
+    case NY_SEM_REP_TAGGED_DYNAMIC:
+      return "any";
+    case NY_SEM_REP_STRING:
+      return "str";
+    case NY_SEM_REP_TYPED_BUFFER:
+      return "list";
+    case NY_SEM_REP_POINTER:
+      return "ptr";
+    default:
+      break;
+    }
+  }
   /*
    * Share the compilation's type-query memo across transient probes so each
    * probe does not calloc its own stack/cache (std.bc retention path).
@@ -23381,6 +24694,8 @@ static const char *nyr_expr_type_name(const nyr_builder_impl_t *b,
         return ident_type;
       }
     }
+    if (b->local_count == 0 && owner->transient_query_depth == 0)
+      return nyr_expr_type_name(owner, e);
     if (owner->transient_query_depth == 0)
       ny_type_context_cache_reset(owner);
     if (owner->transient_query_depth <
@@ -23402,9 +24717,9 @@ static const char *nyr_expr_type_name(const nyr_builder_impl_t *b,
           ? mutable_b->delegate_sources[mutable_b->transient_query_depth - 1]
           : NULL;
   if (contextual_query) {
-    const char *cached = ny_type_context_cache_get(mutable_b, e, context_scope);
-    if (cached)
-      return cached;
+    const char *cached_type = NULL;
+    if (ny_type_context_cache_lookup(mutable_b, e, context_scope, &cached_type))
+      return cached_type;
   }
   /*
    * Resolved type names are pure functions of the immutable expression
@@ -23529,10 +24844,6 @@ static const char *nyr_ident_type_in_builder(const nyr_builder_impl_t *b,
      * broad carrier type; otherwise an indexed scalar is lowered as a
      * dynamic value in the unified LLVM path.
      */
-    bool broad_list =
-        local->type_name && ny_native_type_name_is_dyn_list(local->type_name);
-    if (local->type_name && !broad_list)
-      return local->type_name;
     if (local->type_name)
       return local->type_name;
     if (local->is_list)
@@ -23555,10 +24866,10 @@ static const char *nyr_ident_type_in_builder(const nyr_builder_impl_t *b,
    * selection; otherwise a handle-valued binding is mistaken for an
    * untyped scalar and an overloaded conversion can shift the pointer.
    */
-  const expr_t *global =
-      e->tok.filename ? nyr_find_top_level_value_in_source(b, e->as.ident.name,
-                                                           e->tok.filename)
-                      : nyr_find_top_level_value(b, e->as.ident.name);
+  const expr_t *global = NULL;
+  if (e->tok.filename)
+    global = nyr_find_top_level_value_in_source(b, e->as.ident.name,
+                                                e->tok.filename);
   if (!global)
     global = nyr_find_top_level_value(b, e->as.ident.name);
   if (global && global != e && global->kind != NY_E_IDENT)
@@ -24133,12 +25444,28 @@ static bool ny_native_operator_pair_has_overload(nyr_builder_impl_t *cache,
       return true;
     }
   }
+  for (size_t i = 0; i < cache->operator_pair_cache_count; ++i) {
+    const ny_operator_pair_cache_entry_t *entry =
+        &cache->operator_pair_cache[i];
+    if (entry->prog == prog && entry->owner && entry->op &&
+        strcmp(entry->owner, owner) == 0 && strcmp(entry->op, op) == 0) {
+      *has_overload = entry->has_overload;
+      return true;
+    }
+  }
 
   ny_native_operator_walk_t walk = {0};
   bool found = false;
-  for (size_t i = 0; i < prog->body.len && !found; ++i)
-    found = ny_native_impl_has_operator_in_stmt(prog->body.data[i], owner, op,
-                                                &walk);
+  ny_native_fn_index_t *fn_index = ny_native_fn_index_for(cache);
+  if (fn_index && ny_native_impl_index_ensure(fn_index, prog)) {
+    for (size_t i = 0; i < fn_index->impl_stmt_count && !found; ++i)
+      found = ny_native_impl_has_operator_in_stmt(fn_index->impl_stmts[i],
+                                                  owner, op, &walk);
+  } else {
+    for (size_t i = 0; i < prog->body.len && !found; ++i)
+      found = ny_native_impl_has_operator_in_stmt(prog->body.data[i], owner, op,
+                                                  &walk);
+  }
   free(walk.modules);
   if (walk.allocation_failed)
     return false;
@@ -24296,40 +25623,93 @@ static const stmt_t *nyr_find_operator(const nyr_builder_impl_t *b,
   return found;
 }
 
+static inline const stmt_t *
+ny_native_find_attached_method_in_impl(const stmt_t *s, const char *owner,
+                                       char owner0, const char *method,
+                                       char method0) {
+  const char *tname = s->as.impl.type_name;
+  if (!tname ||
+      (tname != owner &&
+       (tname[0] != owner0 ||
+        (owner0 != '\0' && strcmp(tname + 1, owner + 1) != 0))))
+    return NULL;
+  for (size_t i = 0; i < s->as.impl.methods.len; ++i) {
+    const stmt_t *m = s->as.impl.methods.data[i];
+    if (!m || m->kind != NY_S_FUNC)
+      continue;
+    const char *fname = m->as.fn.name;
+    if (!fname)
+      continue;
+    if (fname == method ||
+        (fname[0] == method0 &&
+         (method0 == '\0' || strcmp(fname + 1, method + 1) == 0)))
+      return m;
+    const char *mleaf = ny_name_leaf(fname);
+    if (mleaf && mleaf != fname &&
+        (mleaf == method ||
+         (mleaf[0] == method0 &&
+          (method0 == '\0' || strcmp(mleaf + 1, method + 1) == 0))))
+      return m;
+  }
+  return NULL;
+}
+
+static const stmt_t *
+ny_native_find_attached_method_in_stmt_rec(const stmt_t *s, const char *owner,
+                                           char owner0, const char *method,
+                                           char method0) {
+  switch (s->kind) {
+  case NY_S_IMPL:
+    return ny_native_find_attached_method_in_impl(s, owner, owner0, method,
+                                                  method0);
+  case NY_S_MODULE:
+    for (size_t i = 0; i < s->as.module.body.len; ++i) {
+      const stmt_t *child = s->as.module.body.data[i];
+      if (!child)
+        continue;
+      if (child->kind == NY_S_IMPL) {
+        const stmt_t *found = ny_native_find_attached_method_in_impl(
+            child, owner, owner0, method, method0);
+        if (found)
+          return found;
+      } else if (child->kind == NY_S_MODULE || child->kind == NY_S_BLOCK) {
+        const stmt_t *found = ny_native_find_attached_method_in_stmt_rec(
+            child, owner, owner0, method, method0);
+        if (found)
+          return found;
+      }
+    }
+    return NULL;
+  case NY_S_BLOCK:
+    for (size_t i = 0; i < s->as.block.body.len; ++i) {
+      const stmt_t *child = s->as.block.body.data[i];
+      if (!child)
+        continue;
+      if (child->kind == NY_S_IMPL) {
+        const stmt_t *found = ny_native_find_attached_method_in_impl(
+            child, owner, owner0, method, method0);
+        if (found)
+          return found;
+      } else if (child->kind == NY_S_MODULE || child->kind == NY_S_BLOCK) {
+        const stmt_t *found = ny_native_find_attached_method_in_stmt_rec(
+            child, owner, owner0, method, method0);
+        if (found)
+          return found;
+      }
+    }
+    return NULL;
+  default:
+    return NULL;
+  }
+}
+
 static const stmt_t *
 ny_native_find_attached_method_in_stmt(const stmt_t *s, const char *owner,
                                        const char *method) {
   if (!s || !owner || !method)
     return NULL;
-  if (s->kind == NY_S_IMPL && s->as.impl.type_name &&
-      strcmp(s->as.impl.type_name, owner) == 0) {
-    for (size_t i = 0; i < s->as.impl.methods.len; ++i) {
-      const stmt_t *m = s->as.impl.methods.data[i];
-      const char *mleaf =
-          m && m->as.fn.name ? ny_name_leaf(m->as.fn.name) : NULL;
-      if (m && m->kind == NY_S_FUNC && m->as.fn.name &&
-          (strcmp(m->as.fn.name, method) == 0 ||
-           (mleaf && strcmp(mleaf, method) == 0)))
-        return m;
-    }
-  }
-  if (s->kind == NY_S_MODULE) {
-    for (size_t i = 0; i < s->as.module.body.len; ++i) {
-      const stmt_t *found = ny_native_find_attached_method_in_stmt(
-          s->as.module.body.data[i], owner, method);
-      if (found)
-        return found;
-    }
-  }
-  if (s->kind == NY_S_BLOCK) {
-    for (size_t i = 0; i < s->as.block.body.len; ++i) {
-      const stmt_t *found = ny_native_find_attached_method_in_stmt(
-          s->as.block.body.data[i], owner, method);
-      if (found)
-        return found;
-    }
-  }
-  return NULL;
+  return ny_native_find_attached_method_in_stmt_rec(s, owner, owner[0], method,
+                                                    method[0]);
 }
 
 static const stmt_t *nyr_find_attached_owner_impl(const nyr_builder_impl_t *b,
@@ -24339,29 +25719,38 @@ static const stmt_t *nyr_find_attached_owner_impl(const nyr_builder_impl_t *b,
 static const stmt_t *nyr_find_attached_owner(const nyr_builder_impl_t *b,
                                              const char *owner,
                                              const char *method) {
+  if (!owner || !method)
+    return nyr_find_attached_owner_impl(b, owner, method);
   ny_native_fn_index_t *index = ny_native_fn_index_for(b);
   if (!index || index->functions.prog != b->prog)
     return nyr_find_attached_owner_impl(b, owner, method);
-  if (!index->attached_owners)
-    index->attached_owners =
-        calloc(NY_ATTACHED_OWNER_CACHE_SIZE, sizeof(*index->attached_owners));
+  ny_native_attached_owner_entry_t *cache = index->attached_owners;
+  if (!cache) {
+    cache = calloc(NY_ATTACHED_OWNER_CACHE_SIZE, sizeof(*cache));
+    index->attached_owners = cache;
+    if (!cache)
+      return nyr_find_attached_owner_impl(b, owner, method);
+  }
   ny_sym_id owner_id = ny_intern_cstr(owner);
   ny_sym_id method_id = ny_intern_cstr(method);
-  uint32_t hash = ny_resolve_hash(owner, method_id);
-  size_t empty = NY_ATTACHED_OWNER_CACHE_SIZE;
-  for (size_t probe = 0; index->attached_owners && probe < 8; ++probe) {
-    size_t slot = (hash + probe) & (NY_ATTACHED_OWNER_CACHE_SIZE - 1);
-    ny_native_attached_owner_entry_t *entry = &index->attached_owners[slot];
+  uint32_t hash = ((uint32_t)owner_id * 2654435761u) ^
+                  ((uint32_t)method_id * 2246822519u);
+  hash ^= hash >> 16;
+  const size_t mask = NY_ATTACHED_OWNER_CACHE_SIZE - 1;
+  size_t insert_slot = (hash + 7) & mask;
+  for (size_t probe = 0; probe < 8; ++probe) {
+    size_t slot = (hash + probe) & mask;
+    ny_native_attached_owner_entry_t *entry = &cache[slot];
     if (!entry->resolved) {
-      empty = slot;
+      insert_slot = slot;
       break;
     }
     if (entry->owner == owner_id && entry->method == method_id)
       return entry->fn;
   }
   const stmt_t *fn = nyr_find_attached_owner_impl(b, owner, method);
-  if (empty < NY_ATTACHED_OWNER_CACHE_SIZE)
-    index->attached_owners[empty] = (ny_native_attached_owner_entry_t){
+  if (index->attached_owners)
+    index->attached_owners[insert_slot] = (ny_native_attached_owner_entry_t){
         .owner = owner_id, .method = method_id, .fn = fn, .resolved = true};
   return fn;
 }
@@ -24376,12 +25765,10 @@ static uint64_t ny_native_attached_cache_hash(const program_t *prog,
                                               const char *receiver_type,
                                               const char *method) {
   uint64_t h = UINT64_C(1469598103934665603);
-  uintptr_t p = (uintptr_t)prog;
-  uintptr_t r = (uintptr_t)receiver;
-  for (size_t i = 0; i < sizeof(p); ++i) {
-    h = (h ^ (uint8_t)(p >> (i * 8))) * UINT64_C(1099511628211);
-    h = (h ^ (uint8_t)(r >> (i * 8))) * UINT64_C(1099511628211);
-  }
+  h ^= (uint64_t)(uintptr_t)prog * UINT64_C(0x9E3779B97F4A7C15);
+  h ^= h >> 33;
+  h ^= (uint64_t)(uintptr_t)receiver * UINT64_C(0xBF58476D1CE4E5B9);
+  h = (h ^ (h >> 27)) * UINT64_C(0x94D049BB133111EB);
   for (const unsigned char *s = (const unsigned char *)receiver_type; s && *s;
        ++s)
     h = (h ^ *s) * UINT64_C(1099511628211);
@@ -24414,6 +25801,37 @@ static bool ny_native_attached_cache_grow(nyr_builder_impl_t *owner,
   return true;
 }
 
+static bool ny_is_builtin_attached_owner(const char *t) {
+  if (!t || !*t)
+    return false;
+  switch (t[0]) {
+  case 'a':
+    return strcmp(t, "any") == 0;
+  case 'b':
+    return strcmp(t, "bool") == 0 || strcmp(t, "bytes") == 0;
+  case 'd':
+    return strcmp(t, "dict") == 0;
+  case 'f':
+    return strcmp(t, "f64") == 0 || strcmp(t, "f32") == 0 ||
+           strcmp(t, "float") == 0;
+  case 'i':
+    return strcmp(t, "int") == 0 || strcmp(t, "i64") == 0 ||
+           strcmp(t, "i32") == 0;
+  case 'l':
+    return strcmp(t, "list") == 0;
+  case 'p':
+    return strcmp(t, "ptr") == 0;
+  case 's':
+    return strcmp(t, "str") == 0 || strcmp(t, "set") == 0;
+  case 't':
+    return strcmp(t, "tuple") == 0;
+  case 'u':
+    return strcmp(t, "u64") == 0 || strcmp(t, "u32") == 0;
+  default:
+    return false;
+  }
+}
+
 static const stmt_t *nyr_find_attached_method(const nyr_builder_impl_t *b,
                                               const expr_t *receiver,
                                               const char *method) {
@@ -24423,8 +25841,25 @@ static const stmt_t *nyr_find_attached_method(const nyr_builder_impl_t *b,
       b->cache_owner ? b->cache_owner : (nyr_builder_t *)b;
   owner->cache_owner = owner;
   const char *receiver_type = nyr_expr_type_name(b, receiver);
-  if (receiver_type)
+  if (receiver_type) {
+    const char *base = receiver_type;
+    while (*base == '*')
+      ++base;
+    char base_buf[64];
+    const char *generic = strchr(base, '<');
+    if (generic && generic > base && (size_t)(generic - base) < sizeof(base_buf)) {
+      size_t n = (size_t)(generic - base);
+      memcpy(base_buf, base, n);
+      base_buf[n] = '\0';
+      base = base_buf;
+    }
+    if (ny_is_builtin_attached_owner(base) &&
+        !(receiver->kind == NY_E_CALL && base[0] == 'a' &&
+          strcmp(base, "any") == 0)) {
+      return nyr_find_attached_owner(b, base, method);
+    }
     receiver_type = nyr_builder_own_string(owner, receiver_type);
+  }
   uint64_t hash =
       ny_native_attached_cache_hash(b->prog, receiver, receiver_type, method);
   if (!owner->attached_cache_cap)
@@ -24449,10 +25884,12 @@ static const stmt_t *nyr_find_attached_method(const nyr_builder_impl_t *b,
       nyr_find_attached_method_impl(b, receiver, method, receiver_type);
   /*
    * Receiver type inference is contextual and may be incomplete on an
-   * earlier query of the same AST node.  Cache found declarations, but let
-   * unresolved lookups retry after the receiver's concrete type appears.
+   * earlier query of the same AST node.  Cache found declarations, and also
+   * cache negative results once the receiver has a concrete non-any type so
+   * repeated reachability probes do not rescan impl tables on every miss.
    */
-  if (!res)
+  if (!res && (!receiver_type || !*receiver_type ||
+               strcmp(receiver_type, "any") == 0))
     return NULL;
   if (owner->attached_cache_cap &&
       owner->attached_cache_count >= owner->attached_cache_cap / 2 &&
@@ -24618,6 +26055,125 @@ static const stmt_t *nyr_find_attached_method_impl(const nyr_builder_impl_t *b,
   return nyr_find_attached_owner(b, owner, method);
 }
 
+static uint32_t ny_attached_idx_hash(const char *owner, const char *method) {
+  uint32_t h = ny_fn_name_hash(owner);
+  h = (h ^ 0xffu) * 16777619u;
+  return h ^ (ny_fn_name_hash(method) * 2246822519u);
+}
+
+static bool nyr_attached_idx_add(ny_native_fn_index_t *index, const char *owner,
+                                 const char *method, const stmt_t *fn) {
+  if (!owner || !method || !fn)
+    return true;
+  if (index->attached_idx_count == index->attached_idx_cap) {
+    size_t next =
+        index->attached_idx_cap ? index->attached_idx_cap * 2u : 1024u;
+    if (next > INT32_MAX ||
+        next > SIZE_MAX / sizeof(*index->attached_idx_entries))
+      return false;
+    ny_attached_idx_entry_t *grown =
+        realloc(index->attached_idx_entries, next * sizeof(*grown));
+    if (!grown)
+      return false;
+    index->attached_idx_entries = grown;
+    index->attached_idx_cap = next;
+  }
+  index->attached_idx_entries[index->attached_idx_count++] =
+      (ny_attached_idx_entry_t){
+          .owner = owner, .method = method, .fn = fn, .next = -1};
+  return true;
+}
+
+static bool nyr_attached_idx_collect(ny_native_fn_index_t *index,
+                                     const stmt_t *s) {
+  if (!s)
+    return true;
+  switch (s->kind) {
+  case NY_S_IMPL:
+    if (!s->as.impl.type_name)
+      return true;
+    for (size_t i = 0; i < s->as.impl.methods.len; ++i) {
+      const stmt_t *m = s->as.impl.methods.data[i];
+      if (!m || m->kind != NY_S_FUNC || !m->as.fn.name)
+        continue;
+      const char *fname = m->as.fn.name;
+      if (!nyr_attached_idx_add(index, s->as.impl.type_name, fname, m))
+        return false;
+      const char *mleaf = ny_name_leaf(fname);
+      if (mleaf && mleaf != fname &&
+          !nyr_attached_idx_add(index, s->as.impl.type_name, mleaf, m))
+        return false;
+    }
+    return true;
+  case NY_S_MODULE:
+    for (size_t i = 0; i < s->as.module.body.len; ++i)
+      if (!nyr_attached_idx_collect(index, s->as.module.body.data[i]))
+        return false;
+    return true;
+  case NY_S_BLOCK:
+    for (size_t i = 0; i < s->as.block.body.len; ++i)
+      if (!nyr_attached_idx_collect(index, s->as.block.body.data[i]))
+        return false;
+    return true;
+  default:
+    return true;
+  }
+}
+
+static bool nyr_attached_idx_ensure(ny_native_fn_index_t *index,
+                                    const program_t *prog) {
+  if (!index || !prog)
+    return false;
+  if (index->attached_idx_prog == prog && index->attached_idx_heads)
+    return true;
+  index->attached_idx_count = 0;
+  for (size_t i = 0; i < prog->body.len; ++i)
+    if (!nyr_attached_idx_collect(index, prog->body.data[i]))
+      return false;
+  size_t buckets = 1024;
+  while (buckets < index->attached_idx_count * 2u)
+    buckets <<= 1u;
+  int32_t *heads = malloc(buckets * sizeof(*heads));
+  if (!heads)
+    return false;
+  for (size_t i = 0; i < buckets; ++i)
+    heads[i] = -1;
+  size_t mask = buckets - 1u;
+  for (size_t i = index->attached_idx_count; i-- > 0;) {
+    size_t slot = ny_attached_idx_hash(index->attached_idx_entries[i].owner,
+                                       index->attached_idx_entries[i].method) &
+                  mask;
+    index->attached_idx_entries[i].next = heads[slot];
+    heads[slot] = (int32_t)i;
+  }
+  free(index->attached_idx_heads);
+  index->attached_idx_heads = heads;
+  index->attached_idx_mask = mask;
+  index->attached_idx_prog = prog;
+  return true;
+}
+
+static const stmt_t *nyr_attached_idx_find(ny_native_fn_index_t *index,
+                                           const char *owner,
+                                           const char *method) {
+  if (!index || !index->attached_idx_heads || !owner || !method)
+    return NULL;
+  size_t slot = ny_attached_idx_hash(owner, method) & index->attached_idx_mask;
+  char o0 = owner[0], m0 = method[0];
+  for (int32_t i = index->attached_idx_heads[slot]; i >= 0;
+       i = index->attached_idx_entries[i].next) {
+    const ny_attached_idx_entry_t *e = &index->attached_idx_entries[i];
+    if ((e->owner == owner ||
+         (e->owner[0] == o0 &&
+          (o0 == '\0' || strcmp(e->owner + 1, owner + 1) == 0))) &&
+        (e->method == method ||
+         (e->method[0] == m0 &&
+          (m0 == '\0' || strcmp(e->method + 1, method + 1) == 0))))
+      return e->fn;
+  }
+  return NULL;
+}
+
 static const stmt_t *nyr_find_attached_owner_impl(const nyr_builder_impl_t *b,
                                                   const char *owner,
                                                   const char *method) {
@@ -24627,24 +26183,38 @@ static const stmt_t *nyr_find_attached_owner_impl(const nyr_builder_impl_t *b,
    * the current module before searching the program-wide declarations, so a
    * same-named method on an unrelated type cannot capture the property.
    */
+  ny_native_fn_index_t *att_index = ny_native_fn_index_for(b);
+  bool have_att_idx = att_index && nyr_attached_idx_ensure(att_index, b->prog);
   if (owner && !strchr(owner, '.') && b->module_name && *b->module_name) {
     char qualified[512];
     int n =
         snprintf(qualified, sizeof(qualified), "%s.%s", b->module_name, owner);
     if (n > 0 && (size_t)n < sizeof(qualified)) {
-      for (size_t i = 0; i < b->prog->body.len; ++i) {
-        const stmt_t *found = ny_native_find_attached_method_in_stmt(
-            b->prog->body.data[i], qualified, method);
+      if (have_att_idx) {
+        const stmt_t *found = nyr_attached_idx_find(att_index, qualified, method);
         if (found)
           return found;
+      } else {
+        for (size_t i = 0; i < b->prog->body.len; ++i) {
+          const stmt_t *found = ny_native_find_attached_method_in_stmt(
+              b->prog->body.data[i], qualified, method);
+          if (found)
+            return found;
+        }
       }
     }
   }
-  for (size_t i = 0; i < b->prog->body.len; ++i) {
-    const stmt_t *found = ny_native_find_attached_method_in_stmt(
-        b->prog->body.data[i], owner, method);
+  if (have_att_idx) {
+    const stmt_t *found = nyr_attached_idx_find(att_index, owner, method);
     if (found)
       return found;
+  } else {
+    for (size_t i = 0; i < b->prog->body.len; ++i) {
+      const stmt_t *found = ny_native_find_attached_method_in_stmt(
+          b->prog->body.data[i], owner, method);
+      if (found)
+        return found;
+    }
   }
   /*
    * Impl declarations can be lowered from a merged/imported function cache
@@ -24707,13 +26277,7 @@ static const stmt_t *nyr_find_attached_owner_impl(const nyr_builder_impl_t *b,
 
 static __attribute__((unused)) bool
 nyr_find_impl_type(const nyr_builder_impl_t *b, const char *type_name) {
-  if (!b || !b->prog || !type_name)
-    return false;
-  for (size_t i = 0; i < b->prog->body.len; ++i) {
-    if (ny_native_find_impl_in_stmt(b->prog->body.data[i], type_name))
-      return true;
-  }
-  return false;
+  return ny_native_prog_has_impl(b, type_name);
 }
 
 /*
@@ -24938,11 +26502,13 @@ nyr_value_scalar_class_impl(const nyr_builder_impl_t *b,
   if (!b || value < 0 || depth > 32)
     return NYIR_SCALAR_UNKNOWN;
 
-  const nyr_inst_t *def = NULL;
-  for (size_t i = b->nyir.len; i > 0; --i) {
-    if (b->nyir.data[i - 1].dst == value) {
-      def = &b->nyir.data[i - 1];
-      break;
+  const nyr_inst_t *def = nyr_val_def_lookup(b, value);
+  if (!def) {
+    for (size_t i = b->nyir.len; i > 0; --i) {
+      if (b->nyir.data[i - 1].dst == value) {
+        def = &b->nyir.data[i - 1];
+        break;
+      }
     }
   }
   if (!def)
@@ -24954,9 +26520,7 @@ nyr_value_scalar_class_impl(const nyr_builder_impl_t *b,
    * branches and calls may change the reaching value or expose the slot.
    */
   if (def->op == NYIR_LOAD_LOCAL) {
-    size_t def_at = 0;
-    for (; def_at < b->nyir.len && &b->nyir.data[def_at] != def; ++def_at) {
-    }
+    size_t def_at = (size_t)(def - b->nyir.data);
     for (size_t i = def_at; i > 0; --i) {
       const nyr_inst_t *prev = &b->nyir.data[i - 1];
       if (prev->op == NYIR_STORE_LOCAL && prev->imm == def->imm) {
@@ -25068,9 +26632,18 @@ static nyr_scalar_class_t nyr_value_scalar_class(const nyr_builder_impl_t *b,
    * Below about 4k instructions a full rebuild is cheaper than validating
    * the incremental state; rt_main and other huge bodies gain (3.4 -> 1.6 s).
    */
-  if (b->nyir.len >= 4096 && !getenv("NYTRIX_NO_TYPE_INC")) {
+  static _Atomic int no_type_inc_cached = -1;
+  int no_type_inc =
+      atomic_load_explicit(&no_type_inc_cached, memory_order_relaxed);
+  if (no_type_inc < 0) {
+    no_type_inc = getenv("NYTRIX_NO_TYPE_INC") != NULL ? 1 : 0;
+    atomic_store_explicit(&no_type_inc_cached, no_type_inc,
+                          memory_order_relaxed);
+  }
+  if (b->nyir.len >= 32 && !no_type_inc) {
     nyr_type_roots_t incremental = {.value_count = (size_t)b->nyir.next_value,
-                                    .incremental = &b->nyir};
+                                    .incremental = &b->nyir,
+                                    .builder_epoch = b->type_inc_epoch};
     return nyr_value_scalar_class_impl(b, &incremental, value, 0);
   }
   nyr_type_roots_t types = {0};

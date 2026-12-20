@@ -7,7 +7,7 @@ shape codegen_match {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.codegen (match_gen)
+use core.comp.codegen (match_gen)
 
 enum Signal {
    Ready,

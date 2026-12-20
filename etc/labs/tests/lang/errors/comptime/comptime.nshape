@@ -1,0 +1,997 @@
+shape comptime_code_category_mismatch {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "code", "category", "negative", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "comptime template code category mismatch"
+  source ny <<'NY'
+comptime template wants_expression(value: code<expr>) {
+   fn generated_category_mismatch() int { return ${value} }
+}
+comptime emit wants_expression(quote{ fn not_an_expression() int { return 1 } })
+NY
+}
+
+shape comptime_generated_requires_rejects_bad_call {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "contracts", "proof", "negative"]
+  template ny-compile-fail
+  flags_matrix "--native --run; --native-only; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc"
+  expect compile_fail
+  expect_message "precondition"
+  source ny <<'NY'
+comptime template bounded(name, lower) {
+   fn ${name}(int n) int requires n > ${lower} { return n }
+}
+comptime emit bounded(ident("above_one"), 1)
+above_one(1)
+NY
+}
+
+shape comptime_generated_total_rejects_zero_descent {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "contracts", "total", "negative"]
+  template ny-compile-fail
+  flags_matrix "--native --run; --native-only; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc"
+  expect compile_fail
+  expect_message "@total claim refused"
+  source ny <<'NY'
+comptime template countdown(name, step, offset) {
+   @total
+   fn ${name}(int n) int requires n >= 0 && n <= 100 decreases n + ${offset} {
+      if n <= 0 { return 0 }
+      return ${name}(n - ${step})
+   }
+}
+comptime emit countdown(ident("no_descent"), 0, 1)
+no_descent(5)
+NY
+}
+
+shape comptime_effect_scan_bound_fails_closed {
+  family "runtime/errors"
+  generator "regression"
+  features ["ny" "test" "comptime" "effects" "call-graph-bound"]
+  template ny-test-case
+  flags_matrix "--no-effect-require-known --native --run; --no-effect-require-known --native-backend=llvm --jit --jit-engine=mcjit; --no-effect-require-known --native-backend=llvm --jit --jit-engine=orc; --no-effect-require-known --native-only"
+  expect compile_fail
+  expect_message "comptime effect analysis is incomplete; cannot verify that the expression is IO-free"
+  source ny <<'NY'
+fn scan_0(fnptr cb) int {
+  cb()
+  return scan_1(cb)
+}
+fn scan_1(fnptr cb) int {
+  cb()
+  return scan_2(cb)
+}
+fn scan_2(fnptr cb) int {
+  cb()
+  return scan_3(cb)
+}
+fn scan_3(fnptr cb) int {
+  cb()
+  return scan_4(cb)
+}
+fn scan_4(fnptr cb) int {
+  cb()
+  return scan_5(cb)
+}
+fn scan_5(fnptr cb) int {
+  cb()
+  return scan_6(cb)
+}
+fn scan_6(fnptr cb) int {
+  cb()
+  return scan_7(cb)
+}
+fn scan_7(fnptr cb) int {
+  cb()
+  return scan_8(cb)
+}
+fn scan_8(fnptr cb) int {
+  cb()
+  return scan_9(cb)
+}
+fn scan_9(fnptr cb) int {
+  cb()
+  return scan_10(cb)
+}
+fn scan_10(fnptr cb) int {
+  cb()
+  return scan_11(cb)
+}
+fn scan_11(fnptr cb) int {
+  cb()
+  return scan_12(cb)
+}
+fn scan_12(fnptr cb) int {
+  cb()
+  return scan_13(cb)
+}
+fn scan_13(fnptr cb) int {
+  cb()
+  return scan_14(cb)
+}
+fn scan_14(fnptr cb) int {
+  cb()
+  return scan_15(cb)
+}
+fn scan_15(fnptr cb) int {
+  cb()
+  return scan_16(cb)
+}
+fn scan_16(fnptr cb) int {
+  cb()
+  return scan_17(cb)
+}
+fn scan_17(fnptr cb) int {
+  cb()
+  return scan_18(cb)
+}
+fn scan_18(fnptr cb) int {
+  cb()
+  return scan_19(cb)
+}
+fn scan_19(fnptr cb) int {
+  cb()
+  return scan_20(cb)
+}
+fn scan_20(fnptr cb) int {
+  cb()
+  return scan_21(cb)
+}
+fn scan_21(fnptr cb) int {
+  cb()
+  return scan_22(cb)
+}
+fn scan_22(fnptr cb) int {
+  cb()
+  return scan_23(cb)
+}
+fn scan_23(fnptr cb) int {
+  cb()
+  return scan_24(cb)
+}
+fn scan_24(fnptr cb) int {
+  cb()
+  return scan_25(cb)
+}
+fn scan_25(fnptr cb) int {
+  cb()
+  return scan_26(cb)
+}
+fn scan_26(fnptr cb) int {
+  cb()
+  return scan_27(cb)
+}
+fn scan_27(fnptr cb) int {
+  cb()
+  return scan_28(cb)
+}
+fn scan_28(fnptr cb) int {
+  cb()
+  return scan_29(cb)
+}
+fn scan_29(fnptr cb) int {
+  cb()
+  return scan_30(cb)
+}
+fn scan_30(fnptr cb) int {
+  cb()
+  return scan_31(cb)
+}
+fn scan_31(fnptr cb) int {
+  cb()
+  return scan_32(cb)
+}
+fn scan_32(fnptr cb) int {
+  cb()
+  return scan_33(cb)
+}
+fn scan_33(fnptr cb) int {
+  cb()
+  return scan_34(cb)
+}
+fn scan_34(fnptr cb) int {
+  cb()
+  return scan_35(cb)
+}
+fn scan_35(fnptr cb) int {
+  cb()
+  return scan_36(cb)
+}
+fn scan_36(fnptr cb) int {
+  cb()
+  return scan_37(cb)
+}
+fn scan_37(fnptr cb) int {
+  cb()
+  return scan_38(cb)
+}
+fn scan_38(fnptr cb) int {
+  cb()
+  return scan_39(cb)
+}
+fn scan_39(fnptr cb) int {
+  cb()
+  return scan_40(cb)
+}
+fn scan_40(fnptr cb) int {
+  cb()
+  return scan_41(cb)
+}
+fn scan_41(fnptr cb) int {
+  cb()
+  return scan_42(cb)
+}
+fn scan_42(fnptr cb) int {
+  cb()
+  return scan_43(cb)
+}
+fn scan_43(fnptr cb) int {
+  cb()
+  return scan_44(cb)
+}
+fn scan_44(fnptr cb) int {
+  cb()
+  return scan_45(cb)
+}
+fn scan_45(fnptr cb) int {
+  cb()
+  return scan_46(cb)
+}
+fn scan_46(fnptr cb) int {
+  cb()
+  return scan_47(cb)
+}
+fn scan_47(fnptr cb) int {
+  cb()
+  return scan_48(cb)
+}
+fn scan_48(fnptr cb) int {
+  cb()
+  return scan_49(cb)
+}
+fn scan_49(fnptr cb) int {
+  cb()
+  return scan_50(cb)
+}
+fn scan_50(fnptr cb) int {
+  cb()
+  return scan_51(cb)
+}
+fn scan_51(fnptr cb) int {
+  cb()
+  return scan_52(cb)
+}
+fn scan_52(fnptr cb) int {
+  cb()
+  return scan_53(cb)
+}
+fn scan_53(fnptr cb) int {
+  cb()
+  return scan_54(cb)
+}
+fn scan_54(fnptr cb) int {
+  cb()
+  return scan_55(cb)
+}
+fn scan_55(fnptr cb) int {
+  cb()
+  return scan_56(cb)
+}
+fn scan_56(fnptr cb) int {
+  cb()
+  return scan_57(cb)
+}
+fn scan_57(fnptr cb) int {
+  cb()
+  return scan_58(cb)
+}
+fn scan_58(fnptr cb) int {
+  cb()
+  return scan_59(cb)
+}
+fn scan_59(fnptr cb) int {
+  cb()
+  return scan_60(cb)
+}
+fn scan_60(fnptr cb) int {
+  cb()
+  return scan_61(cb)
+}
+fn scan_61(fnptr cb) int {
+  cb()
+  return scan_62(cb)
+}
+fn scan_62(fnptr cb) int {
+  cb()
+  return scan_63(cb)
+}
+fn scan_63(fnptr cb) int {
+  cb()
+  return scan_64(cb)
+}
+fn scan_64(fnptr cb) int {
+  cb()
+  return scan_65(cb)
+}
+fn scan_65(fnptr cb) int {
+  cb()
+  return scan_66(cb)
+}
+fn scan_66(fnptr cb) int {
+  cb()
+  return scan_67(cb)
+}
+fn scan_67(fnptr cb) int {
+  cb()
+  return scan_68(cb)
+}
+fn scan_68(fnptr cb) int {
+  cb()
+  return scan_69(cb)
+}
+fn scan_69(fnptr cb) int {
+  cb()
+  return scan_70(cb)
+}
+fn scan_70(fnptr cb) int {
+  cb()
+  return scan_71(cb)
+}
+fn scan_71(fnptr cb) int {
+  cb()
+  return scan_72(cb)
+}
+fn scan_72(fnptr cb) int {
+  cb()
+  return scan_73(cb)
+}
+fn scan_73(fnptr cb) int {
+  cb()
+  return scan_74(cb)
+}
+fn scan_74(fnptr cb) int {
+  cb()
+  return scan_75(cb)
+}
+fn scan_75(fnptr cb) int {
+  cb()
+  return scan_76(cb)
+}
+fn scan_76(fnptr cb) int {
+  cb()
+  return scan_77(cb)
+}
+fn scan_77(fnptr cb) int {
+  cb()
+  return scan_78(cb)
+}
+fn scan_78(fnptr cb) int {
+  cb()
+  return scan_79(cb)
+}
+fn scan_79(fnptr cb) int {
+  cb()
+  return scan_80(cb)
+}
+fn scan_80(fnptr cb) int {
+  cb()
+  return scan_81(cb)
+}
+fn scan_81(fnptr cb) int {
+  cb()
+  return scan_82(cb)
+}
+fn scan_82(fnptr cb) int {
+  cb()
+  return scan_83(cb)
+}
+fn scan_83(fnptr cb) int {
+  cb()
+  return scan_84(cb)
+}
+fn scan_84(fnptr cb) int {
+  cb()
+  return scan_85(cb)
+}
+fn scan_85(fnptr cb) int {
+  cb()
+  return scan_86(cb)
+}
+fn scan_86(fnptr cb) int {
+  cb()
+  return scan_87(cb)
+}
+fn scan_87(fnptr cb) int {
+  cb()
+  return scan_88(cb)
+}
+fn scan_88(fnptr cb) int {
+  cb()
+  return scan_89(cb)
+}
+fn scan_89(fnptr cb) int {
+  cb()
+  return scan_90(cb)
+}
+fn scan_90(fnptr cb) int {
+  cb()
+  return scan_91(cb)
+}
+fn scan_91(fnptr cb) int {
+  cb()
+  return scan_92(cb)
+}
+fn scan_92(fnptr cb) int {
+  cb()
+  return scan_93(cb)
+}
+fn scan_93(fnptr cb) int {
+  cb()
+  return scan_94(cb)
+}
+fn scan_94(fnptr cb) int {
+  cb()
+  return scan_95(cb)
+}
+fn scan_95(fnptr cb) int {
+  cb()
+  return scan_96(cb)
+}
+fn scan_96(fnptr cb) int {
+  cb()
+  return scan_97(cb)
+}
+fn scan_97(fnptr cb) int {
+  cb()
+  return scan_98(cb)
+}
+fn scan_98(fnptr cb) int {
+  cb()
+  return scan_99(cb)
+}
+fn scan_99(fnptr cb) int {
+  cb()
+  return scan_100(cb)
+}
+fn scan_100(fnptr cb) int {
+  cb()
+  return scan_101(cb)
+}
+fn scan_101(fnptr cb) int {
+  cb()
+  return scan_102(cb)
+}
+fn scan_102(fnptr cb) int {
+  cb()
+  return scan_103(cb)
+}
+fn scan_103(fnptr cb) int {
+  cb()
+  return scan_104(cb)
+}
+fn scan_104(fnptr cb) int {
+  cb()
+  return scan_105(cb)
+}
+fn scan_105(fnptr cb) int {
+  cb()
+  return scan_106(cb)
+}
+fn scan_106(fnptr cb) int {
+  cb()
+  return scan_107(cb)
+}
+fn scan_107(fnptr cb) int {
+  cb()
+  return scan_108(cb)
+}
+fn scan_108(fnptr cb) int {
+  cb()
+  return scan_109(cb)
+}
+fn scan_109(fnptr cb) int {
+  cb()
+  return scan_110(cb)
+}
+fn scan_110(fnptr cb) int {
+  cb()
+  return scan_111(cb)
+}
+fn scan_111(fnptr cb) int {
+  cb()
+  return scan_112(cb)
+}
+fn scan_112(fnptr cb) int {
+  cb()
+  return scan_113(cb)
+}
+fn scan_113(fnptr cb) int {
+  cb()
+  return scan_114(cb)
+}
+fn scan_114(fnptr cb) int {
+  cb()
+  return scan_115(cb)
+}
+fn scan_115(fnptr cb) int {
+  cb()
+  return scan_116(cb)
+}
+fn scan_116(fnptr cb) int {
+  cb()
+  return scan_117(cb)
+}
+fn scan_117(fnptr cb) int {
+  cb()
+  return scan_118(cb)
+}
+fn scan_118(fnptr cb) int {
+  cb()
+  return scan_119(cb)
+}
+fn scan_119(fnptr cb) int {
+  cb()
+  return scan_120(cb)
+}
+fn scan_120(fnptr cb) int {
+  cb()
+  return scan_121(cb)
+}
+fn scan_121(fnptr cb) int {
+  cb()
+  return scan_122(cb)
+}
+fn scan_122(fnptr cb) int {
+  cb()
+  return scan_123(cb)
+}
+fn scan_123(fnptr cb) int {
+  cb()
+  return scan_124(cb)
+}
+fn scan_124(fnptr cb) int {
+  cb()
+  return scan_125(cb)
+}
+fn scan_125(fnptr cb) int {
+  cb()
+  return scan_126(cb)
+}
+fn scan_126(fnptr cb) int {
+  cb()
+  return scan_127(cb)
+}
+fn scan_127(fnptr cb) int {
+  cb()
+  return scan_128(cb)
+}
+fn scan_128(fnptr cb) int {
+  cb()
+  return scan_129(cb)
+}
+fn scan_129(fnptr cb) int {
+  cb()
+  print("deep helper IO")
+  return 1
+}
+fn safe_callback() int { return 0 }
+def value = comptime { return scan_0(safe_callback) }
+print(value)
+NY
+}
+
+shape comptime_empty_identifier_code_category_mismatch {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "code", "category", "identifier", "empty", "negative", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "comptime template code category mismatch"
+  source ny <<'NY'
+comptime template wants_identifier(value: code<ident>) {
+   fn generated_identifier_category_mismatch() int { return ${value} }
+}
+comptime emit wants_identifier([])
+NY
+}
+
+shape comptime-fuel-exhaustion {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "fuel", "negative", "diagnostic"]
+  template ny-compile-fail
+  flags "--comptime-limit=32"
+  expect compile_fail
+  expect_message "comptime fuel exhausted"
+
+  source ny <<'NY'
+use core
+
+def exhausted = #run {
+  mut i = 0
+  while true {
+    i += 1
+  }
+}
+NY
+}
+
+shape comptime-fuel-within-budget {
+  family "runtime/compiler"
+  generator "embedded"
+  features ["ny", "test", "comptime", "fuel"]
+  template ny-test-case
+  flags "--comptime-limit=64"
+  expect compile_and_run
+
+  source ny <<'NY'
+use core
+
+def total = #run {
+  mut i = 0
+  mut sum = 0
+  while i < 2 {
+    sum += i
+    i += 1
+  }
+  return sum
+}
+assert(total == 1, "comptime finite loop stays within fuel budget")
+NY
+}
+
+shape comptime-fuel-shared-across-run-expressions {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "fuel", "negative", "diagnostic"]
+  template ny-compile-fail
+  flags "--comptime-limit=32"
+  expect compile_fail
+  expect_message "comptime fuel exhausted"
+
+  source ny <<'NY'
+use core
+
+def first = #run {
+  mut i = 0
+  mut sum = 0
+  while i < 2 {
+    sum += i
+    i += 1
+  }
+  return sum
+}
+
+def second = #run {
+  mut i = 0
+  mut sum = 0
+  while i < 2 {
+    sum += i
+    i += 1
+  }
+  return sum
+}
+NY
+}
+
+shape comptime_generated_cache_attribute_conflict {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "attributes", "generated-code", "negative", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "attribute '@cache' is not supported with '@thread'"
+  source ny <<'NY'
+comptime template cached_thread(name) {
+   @cache @thread fn ${name}() int { return 1 }
+}
+
+comptime emit cached_thread(ident("generated_cached_thread"))
+NY
+}
+
+shape comptime_identifier_rejects_nul {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "ident", "nul", "negative"]
+  template ny-compile-fail
+  flags_matrix "--native --run; --native-only; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc"
+  expect compile_fail
+  expect_message "identifier fragment contains a NUL byte"
+  source ny <<'NY'
+comptime template named(name) {
+   fn ${name}() int { return 1 }
+}
+comptime emit named(ident("safe\0captured"))
+NY
+}
+
+shape comptime_identifier_code_category_mismatch {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "code", "category", "identifier", "negative", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "comptime template code category mismatch"
+  source ny <<'NY'
+comptime template wants_identifier(value: code<ident>) {
+   fn generated_identifier_category_mismatch() int { return ${value} }
+}
+comptime emit wants_identifier(quote{ 42 })
+NY
+}
+
+shape comptime_io_does_not_fall_back_to_runtime {
+  family "runtime/errors"
+  generator "regression"
+  features ["ny" "test" "comptime" "io"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_fail
+  expect_message "comptime expression cannot perform IO"
+  source ny <<'NY'
+def escaped_io = comptime {
+  print("COMPTIME_IO_MUST_NOT_ESCAPE")
+  return 1
+}
+print(escaped_io)
+NY
+}
+
+shape inferred_io_helper_cannot_escape_comptime {
+  family "runtime/errors"
+  generator "regression"
+  features ["ny" "test" "comptime" "io" "effects"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_fail
+  expect_message "comptime expression cannot perform IO"
+  source ny <<'NY'
+fn noisy() int {
+  print("INFERRED_HELPER_COMPTIME_IO_MUST_NOT_ESCAPE")
+  return 5
+}
+fn forward() int { return noisy() }
+def escaped_io = comptime { return forward() }
+print(escaped_io)
+NY
+}
+
+shape nested_run_io_does_not_fall_back_to_runtime {
+  family "runtime/errors"
+  generator "regression"
+  features ["ny" "test" "comptime" "io"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_fail
+  expect_message "comptime expression cannot perform IO"
+  source ny <<'NY'
+def escaped_io = comptime {
+  return #run {
+    print("NESTED_COMPTIME_IO_MUST_NOT_ESCAPE")
+    return 2
+  }
+}
+print(escaped_io)
+NY
+}
+
+shape unknown_callback_does_not_hide_comptime_io {
+  family "runtime/errors"
+  generator "regression"
+  features ["ny" "test" "comptime" "io" "callback"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_fail
+  expect_message "comptime expression cannot perform IO"
+  source ny <<'NY'
+fn invoke(fnptr callback) int {
+  return comptime {
+    callback()
+    print("COMPTIME_IO_MUST_NOT_BE_HIDDEN")
+    return 3
+  }
+}
+fn answer() int { return 42 }
+print(invoke(answer))
+NY
+}
+
+shape declared_io_helper_cannot_escape_comptime {
+  family "runtime/errors"
+  generator "regression"
+  features ["ny" "test" "comptime" "io" "effects"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_fail
+  expect_message "comptime expression cannot perform IO"
+  source ny <<'NY'
+@effects(io)
+fn noisy() int {
+  print("HELPER_COMPTIME_IO_MUST_NOT_ESCAPE")
+  return 4
+}
+def escaped_io = comptime { return noisy() }
+print(escaped_io)
+NY
+}
+
+shape unresolved_callback_effects_cannot_escape_comptime {
+  family "runtime/errors"
+  generator "regression"
+  features ["ny" "test" "comptime" "effects" "callback"]
+  template ny-test-case
+  flags_matrix "--no-effect-require-known --native --run; --no-effect-require-known --native-backend=llvm --jit --jit-engine=mcjit; --no-effect-require-known --native-backend=llvm --jit --jit-engine=orc; --no-effect-require-known --native-only"
+  expect compile_fail
+  expect_message "comptime effect analysis is incomplete; cannot verify that the expression is IO-free"
+  source ny <<'NY'
+fn invoke(fnptr callback) int {
+  return comptime {
+    callback()
+    return 7
+  }
+}
+fn noisy() int {
+  print("UNKNOWN_CALLBACK_IO_MUST_NOT_ESCAPE")
+  return 1
+}
+print(invoke(noisy))
+NY
+}
+
+shape comptime_generated_lemma_rejects_false_claim {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "lemma", "proof", "negative"]
+  template ny-compile-fail
+  flags_matrix "--native --run; --native-only; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc"
+  expect compile_fail
+  expect_message "not universally provable"
+  source ny <<'NY'
+use core
+comptime template claim(name, number) {
+   fn lemma ${name}(int x) { x == ${number} }
+}
+comptime emit claim(ident("generated_claim"), 3)
+def proof p = prove(generated_claim(4))
+NY
+}
+
+shape comptime_splice_too_few_call_arguments {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "code", "splice", "arity", "negative", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "expected int, got fn(int)->int"
+  source ny <<'NY'
+fn splice_pair(int left, int right) int { left + right }
+comptime template call_pair(args: code<expr>) {
+   fn generated_too_few_arguments() int { return splice_pair(${args}) }
+}
+comptime emit call_pair([quote{1}])
+NY
+}
+
+shape comptime_splice_too_many_call_arguments {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "code", "splice", "arity", "negative", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "function call"
+  source ny <<'NY'
+fn splice_single(int value) int { value }
+comptime template call_single(args: code<expr>) {
+   fn generated_too_many_arguments() int { return splice_single(${args}) }
+}
+comptime emit call_single([quote{1}, quote{2}])
+NY
+}
+
+shape comptime_syntax_helper_depth_limit {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "code", "helper", "depth", "negative", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "compile-time code helper recursion limit exceeded"
+  source ny <<'NY'
+fn recursive_syntax_helper(any syntax) any {
+   return recursive_syntax_helper(syntax)
+}
+
+comptime template wants_expression(value: code<expr>) {
+   fn generated_from_recursive_helper() int { return ${value} }
+}
+comptime emit wants_expression(recursive_syntax_helper(quote{42}))
+NY
+}
+
+shape comptime_generated_refinement_rejects_false_obligation {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "refinement", "negative"]
+  template ny-compile-fail
+  flags_matrix "--native --run; --native-only; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc"
+  expect compile_fail
+  expect_message "refinement obligation failed"
+  source ny <<'NY'
+use core
+comptime template bounded(name, lower) {
+   refine ${name} = int where(value) { value > ${lower} }
+}
+comptime emit bounded(ident("AboveThree"), 3)
+def AboveThree valid = 2
+assert(valid == 4, "generated refinement")
+NY
+}
+
+shape comptime_generated_law_rejects_false_obligation {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "law", "negative"]
+  template ny-compile-fail
+  flags_matrix "--native --run; --native-only; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc"
+  expect compile_fail
+  expect_message "law verification failed"
+  source ny <<'NY'
+use core
+comptime template show_trait() {
+   trait Show { fn show(any value) str }
+}
+comptime emit show_trait()
+struct Point { int x }
+comptime template point_impl(cert) {
+   impl Show for Point {
+      fn show(any value) str { return "point" }
+      law { ${cert} == 1 }
+   }
+}
+comptime emit point_impl(0)
+def Point p = Point(5)
+assert(show(p) == "point", "generated trait and law")
+NY
+}
+
+shape comptime_generated_existential_rejects_false_obligation {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "refinement", "exists", "negative"]
+  template ny-compile-fail
+  flags_matrix "--native --run; --native-only; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc"
+  expect compile_fail
+  expect_message "refinement obligation failed"
+  source ny <<'NY'
+comptime template multiple(name, factor) {
+   refine ${name} = int where(value) { exists(k) { value == ${factor} * k } }
+}
+comptime emit multiple(ident("MultipleThree"), 3)
+def MultipleThree invalid = 5
+NY
+}
+
+shape comptime_typed_code_constructor_category_mismatch {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "code", "typed-constructor", "category", "negative", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "comptime template code category mismatch"
+  source ny <<'NY'
+comptime template wants_statement(value: code<stmt>) {
+   fn generated_wrong_code_constructor() int {
+      ${value}
+      return 0
+   }
+}
+comptime emit wants_statement(code_expr(quote{ 42 }))
+NY
+}

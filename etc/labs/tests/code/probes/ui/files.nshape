@@ -1,0 +1,3849 @@
+shape files_animation {
+  family "runtime-ui"
+  generator "regression"
+  features [ui files preview gif webp apng animation compositing timing]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "FILES-ANIMATION-OK"
+  source ny <<'NY'
+use core
+use core.encoding (hex_decode_text)
+use core.os (ticks,msleep,file_read,file_write,file_remove,temp_dir,pid)
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.window.consts
+use core.os.render.viewer.files.preview.animation as anim
+use core.os.render.viewer.files.preview.panel as panel
+use core.math.parse.img.gif as gif
+use core.math.parse.img.webp as webp
+use core.math.parse.img.apng as apng
+use core.os.atomic as atom
+use core.math (abs)
+
+;; Authored minimal valid GIF with transparent subrectangles, disposal to
+;; previous/background, 50/70/90/110 ms delays, and two repeat iterations.
+def g=hex_decode_text("47494638396103000200810000000000ff000000ff000000ff21ff0b4e45545343415045322e30030102000021f90405050000002c00000000030002000002050cc3300c530021f9040d070000002c010000000200010000020204550021f90409090000002c00000100020001000002021c510021f904050b0000002c02000100010001000002025401003b")
+;; Same frame geometry in APNG, with source/over blend and previous/
+;; background disposal. CRCs and zlib payloads generated independently.
+def a=hex_decode_text("89504e470d0a1a0a0000000d49484452000000030000000208060000009d74661a000000086163544c000000040000000292c307fc0000001a6663544c0000000000000003000000020000000000000000003203e8000061e4352e0000001149444154789c63f8cfc0f01f86199039009b7e0bf572b0b93c0000001a6663544c0000000100000002000000010000000100000000004603e80201b4e5fe00000000126664415400000002789c63600081ff0c0d0003860180d1ee688f0000001a6663544c0000000300000002000000010000000000000001005a03e80100c7b0e04b000000136664415400000004789c636060f8ff9f0108000afe01ff7d1c94e80000001a6663544c0000000500000001000000010000000200000001006e03e80001ebfdb2c8000000116664415400000006789c6360f8cff01f00040101ff7b4b66870000000049454e44ae426082")
+def ad=hex_decode_text("89504e470d0a1a0a0000000d49484452000000030000000208060000009d74661a000000086163544c000000040000000292c307fc0000000e49444154789c63f88f041890390036f117e92017c5c20000001a6663544c0000000000000003000000020000000000000000003203e8000061e4352e000000156664415400000001789c63f8cfc0f01f86199039009b7e0bf575ecf5f00000001a6663544c0000000200000002000000010000000100000000004603e80201c200c73d000000126664415400000003789c63600081ff0c0d00038601806815b3670000001a6663544c0000000400000002000000010000000000000001005a03e80100b10978e5000000136664415400000005789c636060f8ff9f0108000afe01ffd37405790000001a6663544c0000000600000001000000010000000200000001006e03e800019d188bf5000000116664415400000007789c6360f8cff01f00040101ffe64487f10000000049454e44ae426082")
+
+fn expect_rgba(dict animation,int index,str hex) {
+   def expected=hex_decode_text(hex)
+   def actual=animation["frames"][index]["data"]
+   assert(actual.len==expected.len && memcmp(actual,expected,expected.len)==0,"composed frame "+to_str(index))
+}
+
+def gd=anim.decode(".gif",g)
+assert(gd.get("frame_count")==4 && gd.get("loop_count")==3,"GIF loop count and frames")
+assert(gd["ends"][0]==50000000 && gd["ends"][1]==120000000 && gd["ends"][2]==210000000 && gd["ends"][3]==320000000,"GIF timing")
+expect_rgba(gd,0,"ff0000ffff0000ffff0000ffff0000ffff0000ffff0000ff")
+expect_rgba(gd,1,"ff0000ffff0000ff00ff00ffff0000ffff0000ffff0000ff")
+expect_rgba(gd,2,"ff0000ffff0000ffff0000ff0000ffffff0000ffff0000ff")
+expect_rgba(gd,3,"ff0000ffff0000ffff0000ff000000000000000000ff00ff")
+assert(!gif.decode_frames(g,72,256),"GIF composed byte cap")
+assert(!gif.decode_frames(g,67108864,3),"GIF frame count cap")
+
+for bytes in [a,ad] {
+   def decoded=anim.decode(".png",bytes)
+   assert(decoded.get("frame_count")==4 && decoded.get("loop_count")==2,"APNG animation with/without default still")
+   for i in range(4) { assert(decoded["ends"][i]==gd["ends"][i],"APNG timing") }
+   expect_rgba(decoded,0,"ff0000ffff0000ffff0000ffff0000ffff0000ffff0000ff")
+   ;; Source-over 50% green on opaque red remains opaque.
+   expect_rgba(decoded,1,"ff0000ffff0000ff7f8000ffff0000ffff0000ffff0000ff")
+   expect_rgba(decoded,2,"ff0000ffff0000ffff0000ff0000ffff00000000ff0000ff")
+   expect_rgba(decoded,3,"ff0000ffff0000ffff0000ff000000000000000000ff00ff")
+}
+assert(!apng.decode_frames(a,72,256),"APNG byte cap before allocation")
+assert(!apng.decode_frames(a,67108864,3),"APNG frame count cap")
+
+def w=unwrap(file_read("etc/assets/images/tests/ui-libwebp-anim-mixed-37x29.webp"))
+def wd=anim.decode(".webp",w)
+assert(wd.get("frame_count",0)>1 && wd.get("width")==37 && wd.get("height")==29,"real WebP animation")
+def first=wd["frames"][0]["data"],second=wd["frames"][1]["data"]
+def reference=unwrap(file_read("etc/assets/images/tests/ui-libwebp-anim-mixed-37x29.rgba"))
+assert(memcmp(first,reference,reference.len)==0 && memcmp(first,second,first.len)!=0,"WebP first and next frames")
+assert(!webp.decode_frames(w,37*29*4,256),"WebP byte cap")
+;; Independent lossless WebP animation fixture with 12/34/56/0 ms frames.
+def quick=hex_decode_text("52494646e800000057454250565038580a00000012000000070000050000414e494d0600000037424dc80300414e4d462a0000000000000000000300000300000c0000025650384c110000002f03c0001007509e9295a2b48188e87f0000414e4d462a000000010000010000030000030000220000015650384c110000002f03c000100750852257b0648188e87f0000414e4d462a000000020000000000030000010000380000005650384c110000002f034000100750ee2a54a1788188e87f0000414e4d4626000000000000000000010000010000000000025650384c0d0000002f01400010071011118888fe0700")
+def q=anim.decode(".webp",quick)
+assert(q["ends"][0]==12000000 && q["ends"][1]==46000000 && q["ends"][2]==102000000 && q["ends"][3]==202000000,
+   "short valid WebP delays preserved and zero duration given safe default")
+def stop=atom.atomic_i64()
+atom.atomic_store(stop,1)
+assert(anim.decode(".gif",g,stop).len==0 && anim.decode(".png",a,stop).len==0 && anim.decode(".webp",w,stop).len==0,"cancellation")
+atom.atomic_free(stop)
+
+;; A deterministic monotonic clock verifies exact frame boundaries,
+;; pausing, visibility suspension, resuming, seek and finite looping.
+def state=anim.create(gd)
+assert(anim.advance(gd,state,0)==0 && anim.delay_ns(gd,state,0)==50000000,"first hold")
+assert(anim.advance(gd,state,49000000)==0,"hold until elapsed")
+assert(anim.advance(gd,state,50000000)==1,"advance at boundary")
+anim.toggle(gd,state)
+assert(anim.advance(gd,state,999000000)==1 && anim.delay_ns(gd,state,999000000)==-1,"paused")
+anim.toggle(gd,state)
+assert(anim.advance(gd,state,1000000000)==1,"resume keeps frame")
+assert(anim.advance(gd,state,1070000000)==2,"resume delay")
+assert(anim.advance(gd,state,2000000000,false)==2,"hidden freeze")
+assert(anim.advance(gd,state,3000000000)==2,"hidden time excluded")
+assert(anim.advance(gd,state,3090000000)==3,"visible delay")
+assert(anim.advance(gd,state,3200000000)==0,"loop restart")
+assert(anim.advance(gd,state,3840000000)==3 && state["finished"] && !state["playing"],"finite count stops at final frame")
+anim.toggle(gd,state)
+assert(anim.advance(gd,state,4000000000)==0,"replay after completion")
+anim.seek(gd,state,2)
+assert(anim.advance(gd,state,5000000000)==2 && !state["playing"],"seek pauses")
+anim.loop_toggle(state)
+anim.toggle(gd,state)
+_=anim.advance(gd,state,6000000000)
+_=anim.advance(gd,state,99999999999)
+assert(state["playing"] && !state["finished"],"infinite loop skips missed cycles")
+
+;; Exercise the actual asynchronous file preview and render-owner prepare.
+;; Mock upload failure must preserve visible animation and stop retrying.
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(420,360,"Animated preview test"),"mock renderer")
+def host=panel.create()
+def name=temp_dir()+"/ny-preview-animation-"+to_str(pid())+".data"
+defer { panel.close(host) _=file_remove(name) gfx.shutdown() }
+assert(is_ok(file_write(name,g)),"write real GIF")
+panel.request(host,name)
+def deadline=ticks()+10000000000
+while host["preview"]["result"].len==0 && ticks()<deadline {
+   panel.prepare(host,false,0)
+   msleep(2)
+}
+def p=host["preview"],item=p["result"]
+assert(item.get("kind")=="Image" && item.get("animation",{}).get("frame_count")==4,"worker supplies composed animation")
+panel.prepare(host,true,1000000000)
+assert(panel.animation_active(host) && panel.animation_delay(host,1000000000)==50000000,"scheduler wakeup")
+panel.prepare(host,true,1050000000)
+assert(int(p["animationState"]["shown"])==1,"prepare selects next frame")
+assert(memcmp(item["image"]["data"],gd["frames"][1]["data"],24)==0,"render-owner pixels changed")
+assert(panel.animation_toggle(host),"pause API")
+panel.prepare(host,true,1060000000)
+assert(!panel.animation_active(host),"paused no scheduled redraw")
+assert(panel.animation_step(host,1) && panel.animation_delay(host,1060000000)==0,"step schedules upload")
+panel.prepare(host,true,1060000000)
+assert(int(p["animationState"]["shown"])==2 && !panel.animation_active(host),"step renders, then idles")
+assert(panel.picture(item),"CPU fallback stays available")
+
+fn draw_host(dict host) {
+   gui.prepare_input(0,420.0,360.0)
+   gfx.begin_frame_clear([0.0,0.0,0.0,1.0])
+   gfx.set_ortho_2d(0.0,420.0,360.0,0.0)
+   gui.begin_frame(0,0,420.0,360.0)
+   assert(gui.begin_window("animation_test","",0.0,0.0,420.0,360.0,
+      {"titlebar":false,"pinned":true,"movable":false,"resizable":false,"scrollable":false}),"animation window")
+   panel.draw_content(host,host["preview"]["result"],"content",0)
+   gui.end_window()
+   gui.end_frame()
+   gfx.end_frame()
+}
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_dense(false)
+gui.set_headless_input(true)
+gui.set_scale(1.0)
+draw_host(host)
+draw_host(host)
+assert(gui.accessibility_action("animation_test::animation_prev","activate"),"visible previous frame control")
+draw_host(host)
+panel.prepare(host,true,1060000000)
+assert(int(p["animationState"]["shown"])==1,"previous frame button updates render-owner frame")
+assert(gui.accessibility_action("animation_test::animation_frame","set_value",4.0),"seek slider accessible")
+draw_host(host)
+panel.prepare(host,true,1060000000)
+assert(int(p["animationState"]["shown"])==3,"seek slider updates current frame")
+assert(gui.accessibility_action("animation_test::animation_play","activate"),"play button accessible")
+draw_host(host)
+assert(p["animationState"]["playing"],"play button resumes")
+assert(gui.accessibility_action("animation_test::animation_loop","activate"),"loop button accessible")
+draw_host(host)
+assert(p["animationState"]["repeat"],"loop toggle")
+assert(gui.accessibility_action("animation_test::animation_play","activate"),"pause button accessible")
+draw_host(host)
+assert(!p["animationState"]["playing"],"pause button")
+def vr=p["pictureView"]["viewport"]
+def old_scale=float(p["pictureView"]["slots"]["scale"])
+def mx=float(vr[0])+float(vr[2])*0.5,my=float(vr[1])+float(vr[3])*0.5
+gui.feed_event(EVENT_MOUSE_SCROLL,{"dx":0.0,"dy":1.0,"x":mx,"y":my})
+draw_host(host)
+assert(float(p["pictureView"]["slots"]["scale"])>old_scale,"wheel zoom through actual preview viewport")
+panel.cancel(host)
+panel.prepare(host,false,1070000000)
+assert(!panel.animation_active(host) && p["result"].len==0 && p["animationState"].len==0,"cancel releases state")
+
+;; Pointer anchoring when both image axes are larger than the viewport.
+def view=panel.picture_state(),viewport=[0.0,0.0,100.0,100.0]
+panel.picture_zoom(view,400.0,400.0,viewport,"actual")
+def before=panel.picture_layout(view,400.0,400.0,viewport)
+panel.picture_zoom_at(view,400.0,400.0,viewport,1.0,25.0,75.0)
+def after=panel.picture_layout(view,400.0,400.0,viewport)
+assert(abs((25.0-float(before["rect"][0]))/float(before["scale"])-(25.0-float(after["rect"][0]))/float(after["scale"]))<0.001,"anchored wheel X")
+assert(abs((75.0-float(before["rect"][1]))/float(before["scale"])-(75.0-float(after["rect"][1]))/float(after["scale"]))<0.001,"anchored wheel Y")
+print("FILES-ANIMATION-OK")
+NY
+}
+
+shape files_asset_preview {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-ASSET-PREVIEW-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read, file_write, file_remove, uid, msleep, ticks)
+use core.os.fs as fs
+use core.os.subprocess (run_capture)
+use core.os.render.viewer.files.preview as preview
+use core.os.render.viewer.files.preview.panel as panel
+use core.os.render.viewer.files.preview.turntable as orbit
+use core.os.render.viewer.files.ops as ops
+use core.str as str
+
+fn write(str file, str data) { assert(is_ok(file_write(file, data)), "write fixture " + file) }
+
+fn settled(dict host) dict {
+   def deadline = ticks() + 30000000000
+   while ticks() < deadline {
+      ;; Poll on the render thread without opening a renderer or audio device.
+      panel.prepare(host, false)
+      if !panel.busy(host) { return host.get("preview").get("result") }
+      msleep(2)
+   }
+   panic("preview worker did not settle")
+}
+
+fn load(dict host, str file, bool raw=false, int offset=0) dict {
+   panel.request(host, file, raw, offset)
+   settled(host)
+}
+
+fn cleanup(str root) {
+   def cache = root + "/ny-preview-v1-" + to_str(uid())
+   for name in fs.list_dir(cache) { _ = file_remove(cache + "/" + to_str(name)) }
+   _ = fs.remove_dir(cache)
+   for name in fs.list_dir(root) { _ = file_remove(root + "/" + to_str(name)) }
+   _ = fs.remove_dir(root)
+}
+
+fn waveform(str file) {
+   ;; Real 8 kHz, mono, signed PCM WAVE, with a nonzero waveform.
+   def frames = 800
+   def ptr b = bytes_new_raw(44 + frames * 2 + 1)
+   memset(b, 0, 44 + frames * 2 + 1)
+   memcpy(b, "RIFF", 4)
+   store32(b, 36 + frames * 2, 4)
+   memcpy(ptr_add(b, 8), "WAVEfmt ", 8)
+   store32(b, 16, 16)
+   store16(b, 1, 20)
+   store16(b, 1, 22)
+   store32(b, 8000, 24)
+   store32(b, 16000, 28)
+   store16(b, 2, 32)
+   store16(b, 16, 34)
+   memcpy(ptr_add(b, 36), "data", 4)
+   store32(b, frames * 2, 40)
+   for i in range(frames) { store16(b, i % 2 == 0 ? 8192 : 57344, 44 + i * 2) }
+   write(file, init_str(b, 44 + frames * 2))
+}
+
+fn exercise() {
+   def root = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
+   assert(root.len > 1 && fs.is_dir(root), "private fixture directory")
+   defer { cleanup(root) }
+   def a = panel.create(root)
+   def b = panel.create(root)
+   defer { panel.close(a) panel.close(b) }
+   assert(a.get("preview").get("textureKey") != b.get("preview").get("textureKey"), "per-panel texture ownership")
+   def txt = root + "/unknown.dat"
+   write(txt, "hello preview\n")
+   def text = load(a, txt)
+   assert(text.get("kind") == "Text" && text.get("format") == "UTF-8 text" && text.get("size") == 14, "content-based UTF-8")
+   assert(text.get("lines")[0] == "hello preview", "actual sampled content")
+   text["mode"] = 1
+   def cached = load(a, txt)
+   assert(a.get("preview").get("hit") && cached.get("mode", 0) == 0, "UI state not cached")
+   def cold = load(b, txt)
+   assert(b.get("preview").get("disk_hit") && cold.get("format") == "UTF-8 text" && cold.get("size") == 14, "persistent classification metadata")
+   def png = root + "/renamed.txt"
+   write(png, unwrap(file_read("etc/assets/images/tests/ui-rgba.png")))
+   def image = load(a, png)
+   assert(image.get("kind") == "Image" && image.get("format") == "PNG image" && image.get("width", 0) > 0, "PNG magic beats suffix")
+   assert(image.get("image").get("data").len == int(image.get("width")) * int(image.get("height")) * 4, "decoded pixels")
+   def jpg = root + "/picture.unknown"
+   write(jpg, unwrap(file_read("etc/assets/images/tests/ui-baseline.jpg")))
+   assert(load(a, jpg).get("width") == 17, "JPEG magic without suffix")
+   def gif = root + "/first-frame.data"
+   write(gif, unwrap(file_read("etc/assets/images/tests/ui-gif-palette.gif")))
+   def frame = load(a, gif)
+   assert(frame.get("kind") == "Image" && frame.get("format") == "GIF image" &&
+      frame.get("reason") == "Showing the first image frame.", "bounded GIF first frame")
+   def webp = root + "/animation.data"
+   write(webp, unwrap(file_read("etc/assets/images/tests/ui-libwebp-anim-mixed-37x29.webp")))
+   def animated = load(a, webp)
+   assert(animated.get("kind") == "Image" && animated.get("width") == 37 &&
+      animated.get("height") == 29 && animated.get("animation",{}).get("frame_count",0)>1, "bounded WebP animation")
+   assert(preview.classify("plain.unknown", "sample").get("kind") == "Text" &&
+      preview.classify("plain.unknown", "\x00").get("kind") == "Hex", "standalone sample classification")
+   def malformed = root + "/broken.png"
+   write(malformed, "This is not a PNG")
+   def failed = load(a, malformed)
+   assert(failed.get("kind") == "Hex" && failed.get("reason", "").len > 0 && failed.get("size") == 17, "malformed image shows bounded bytes")
+   assert(!a.get("preview").get("hit"), "transient decoder fallback not cached")
+   def pdf = root + "/document.txt"
+   write(pdf, "%PDF-1.7\ntrailer")
+   def unsupported = load(a, pdf)
+   assert(unsupported.get("kind") == "Hex" && unsupported.get("format") == "PDF document" && unsupported.get("reason", "").len > 0, "unsupported signature has honest metadata")
+   def pdf_saved = load(b, pdf)
+   assert(b.get("preview").get("disk_hit") && pdf_saved.get("reason") == unsupported.get("reason"), "fallback metadata survives disk cache")
+   def bin = root + "/data.unknown"
+   write(bin, "\x00" + str.repeat("a", 8192))
+   def hex = load(a, bin)
+   assert(hex.get("kind") == "Hex" && hex.get("bytes").len == 4096 && hex.get("limited") && hex.get("size") == 8193, "bounded binary sample")
+   def page = load(a, bin, true, 8192)
+   assert(page.get("offset") == 8192 && page.get("bytes").len == 1 && !page.get("limited"), "last raw page")
+   def past = load(a, bin, true, 12288)
+   assert(past.get("kind") == "Hex" && past.get("bytes").len == 0 && !past.get("limited"), "past EOF remains navigable")
+   def utf = root + "/boundary"
+   write(utf, str.repeat("a", 16383) + "é\n")
+   def bounded = load(a, utf)
+   assert(bounded.get("kind") == "Text" && bounded.get("limited") && bounded.get("lines")[0].len == 16383, "UTF-8 sample does not split a code point")
+   def empty = root + "/empty"
+   write(empty, "")
+   assert(load(a, empty).get("size") == 0, "empty file metadata")
+   def huge = root + "/large.png"
+   assert(run_capture("truncate", ["-s", "8388609", huge], nil, false).get("ok"), "large sparse fixture")
+   def over = load(a, huge)
+   assert(over.get("kind") == "Hex" && over.get("size") == 8388609 && over.get("limited") && str.find(over.get("reason"), "8 MiB") >= 0, "bounded large image fallback")
+   def fifo = root + "/pipe"
+   assert(run_capture("mkfifo", [fifo], nil, false).get("ok"), "FIFO fixture")
+   def special = load(a, fifo)
+   assert(special.get("kind") == "Properties" && !special.get("regular"), "FIFO inspected without blocking read")
+   def symlink = root + "/link"
+   assert(run_capture("ln", ["-s", txt, symlink], nil, false).get("ok"), "symlink fixture")
+   assert(load(a, symlink).get("type") == "Symbolic link", "symlink not followed")
+   def model = root + "/mesh.obj"
+   write(model, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+   def mesh = load(a, model)
+   assert(mesh.get("kind") == "Model" && mesh.get("triangles") == 1 && mesh.get("image").get("width") == orbit.edge, "model geometry and turntable pixels")
+   assert(orbit.launch(a.get("orbit"), mesh.get("points")), "turntable worker")
+   panel.request(a, huge)
+   panel.request(a, txt)
+   def latest = settled(a)
+   assert(latest.get("kind") == "Text" && a.get("preview").get("file") == txt && !a.get("orbit").get("rotation", 0), "rapid selection supersedes decode and orbit")
+   assert(b.get("preview").get("file") == pdf, "independent panels")
+   def wav = root + "/audio.unknown"
+   waveform(wav)
+   def sound = load(a, wav)
+   ;; libsndfile is an optional runtime dependency. Its absence must be a
+   ;; truthful fallback, not a fabricated waveform or a playback attempt.
+   assert(sound.get("format") == "WAVE audio", "audio signature")
+   if sound.get("kind") == "Audio" {
+      assert(sound.get("frames") == 800 && sound.get("rate") == 8000 && sound.get("peaks").len == 360, "decoded waveform")
+      assert(float(sound.get("peaks")[0]) == 0.25, "waveform amplitude")
+      print("FILES-ASSET-PREVIEW-AUDIO-OK")
+   } else { assert(sound.get("kind") == "Hex" && sound.get("reason", "").len > 0, "unavailable audio backend fallback") }
+   assert(a.get("playing").len == 0, "selection never starts playback")
+   def dense = root + "/overdraw.obj"
+   write(dense, "v 0 0 0\nv 1 0 0\nv 0 1 0\n" + str.repeat("f 1 2 3\n", 300))
+   def partial = load(a, dense)
+   assert(partial.get("kind") == "Model" && partial.get("triangles") == 300 &&
+      partial.get("renderLimited", false), "overlapping triangles have a bounded raster budget")
+   assert(load(b, dense).get("renderLimited", false) && b.get("preview").get("disk_hit"), "raster budget metadata persists")
+   panel.request(a, huge)
+   panel.cancel(a)
+   assert(settled(a).len == 0 && !a.get("preview").get("active"), "cancel discards worker output")
+   panel.request(a, huge)
+   panel.cancel(a)
+   def state = a.get("preview")
+   state["active"] = true
+   state["result"] = {"kind":"Image"}
+   state["demo"] = true
+   assert(settled(a).get("kind") == "Image", "canceled worker cannot replace synthetic demo")
+   panel.request(a, huge)
+   panel.close(a)
+   assert(!panel.busy(a) && !a.get("preview").get("active") &&
+      !a.get("orbit").get("orbitPixels", 0) && !a.get("orbit").get("orbitDepth", 0), "close joins jobs and frees scratch buffers")
+   panel.close(a)
+   assert(!panel.busy(a), "close is idempotent")
+}
+
+if ops.supported() { exercise() }
+print("FILES-ASSET-PREVIEW-OK")
+NY
+}
+
+shape files_audio {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-AUDIO-OK"
+  source ny <<'NY'
+use core
+use core.os (file_write, file_remove, msleep, ticks)
+use core.os.fs as fs
+use core.os.atomic as atom
+use core.os.sound.wav as wav
+use core.os.sound.source as source
+use core.os.subprocess (run_capture)
+use core.os.render.viewer.files.preview.audio as audio
+use core.os.render.viewer.files.preview as preview
+use core.str as str
+fn exercise() {
+   def dir = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
+   assert(dir.len > 1 && fs.is_dir(dir), "private folder")
+   def path = dir + "/sample.wav"
+   def count = 8000 * 16
+   def ptr data = malloc(count * 4)
+   def state = preview.create()
+   defer {
+      preview.close(state)
+      free(data)
+      _ = file_remove(path)
+      _ = fs.remove_dir(dir)
+   }
+   memset(data, 0, count * 4)
+   store16(data, 32768, 2)
+   store16(data, 16384, 119999 * 4)
+   def src = source.make_memory_source(data, count * 4, 2, 8000, 16)
+   assert(is_ok(file_write(path, wav.encode_bytes(src))), "create PCM file")
+   def stop = atom.atomic_i64()
+   atom.atomic_store(stop, 1)
+   assert(audio.decode(path, stop).len == 0, "cancellation")
+   atom.atomic_free(stop)
+   preview.request(state, path)
+   def deadline = ticks() + 10000000000
+   mut item = {}
+   while ticks() < deadline {
+      item = preview.poll(state)
+      if item.len > 0 { break }
+      msleep(2)
+   }
+   assert(item.get("bytes").len == 4096, "raw header remains available")
+   if item.get("kind") == "Hex" { print("optional libsndfile unavailable") return }
+   assert(item.get("kind") == "Audio" && item.get("frames") == 120000 && item.get("limited"), "bounded playback")
+   def peaks = item.get("peaks")
+   assert(peaks.len == 360 && peaks[0] == 1.0 && peaks[359] == 0.5 && peaks[1] == 0.0, "both channels, final frame, silence")
+   assert(item.get("pcm").len == 480000, "interleaved PCM")
+}
+exercise()
+print("FILES-AUDIO-OK")
+NY
+}
+
+shape files_breadcrumbs {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-PANES-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.files.browser.panes as panes
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.path as path
+def trail = panes.crumbs("/tmp//one/../two/three/")
+assert(trail.len == 4 && trail[0][1] == "/" && trail[2][0] == "two" && trail[3][1] == "/tmp/two/three", "normalized paths")
+def state = panes.create("etc")
+def left = panes.current(state, 0)
+assert(panes.complete(left, "lab") == path.join(left.get("dir"), "labs") + "/", "complete folder")
+panes.open_tab(state, 0)
+assert(finder.visit(panes.current(state, 0), "labs"), "independent new tab")
+panes.split_view(state)
+def right = panes.current(state, 1)
+panes.close_tab(state, 0)
+assert(left.get("dir") != right.get("dir") && panes.current(state, 0).get("dir") == left.get("dir"), "independent histories")
+state["active"] = 1
+panes.split_view(state)
+assert(state.get("active") == 0 && !state.get("dual"), "fold second pane")
+print("FILES-PANES-OK")
+NY
+}
+
+shape files_changes {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect compile_and_run
+  expect_message "FILES-CHANGES-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os (file_read, file_write, file_remove, file_exists, ticks, msleep)
+use core.os.fs as fs
+use core.os.atomic as atom
+use core.os.subprocess (run_capture)
+use core.os.render.viewer.files.ops.changes as edits
+use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.files.desktop as desktop
+assert(edits.compact_name("café-abcdef-001.txt", 11) == "café-…1.txt", "UTF-8 head and extension")
+assert(edits.compact_name("a😀é", 3) == "a😀é", "already fits")
+assert(edits.compact_name("αβγ", 1) == "…", "single column")
+fn exercise() {
+   def dir = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
+   assert(dir.len > 1 && fs.is_dir(dir), "private folder")
+   defer {
+      for name in fs.list_dir(dir) { _ = file_remove(dir + "/" + name) }
+      _ = fs.remove_dir(dir)
+   }
+   assert(!desktop.launch("relative"), "never launch in an ambiguous folder")
+   def first = dir + "/café.txt"
+   def second = dir + "/b.txt"
+   def rows = [["café.txt", first, "", false], ["b.txt", second, "", false]]
+   assert(is_ok(file_write(first, "one")) && is_ok(file_write(second, "two")), "fixture")
+   assert(edits.pattern("{name}-{n}{ext}", ".hidden", false, 120) == ".hidden-120", "dot file")
+   assert(edits.pattern("{name}-{nn}{ext}", "{n}.v1", true, 2) == "{n}.v1-02", "literal folder")
+   assert(edits.names(rows, "../{n}", {}).get("error") != "", "no traversal")
+   def repeated = edits.names(rows, "x", {})
+   assert(repeated.get("error") != "" && repeated.get("count") == 0, "no duplicates")
+   for pair in repeated.get("pairs") { assert(pair[2] == "Duplicate name", "mark every collision") }
+   assert(edits.names(rows, "{other}", {}).get("error") != "", "no unknown placeholders")
+   assert(edits.names(rows, "{n}", {"1":true}).get("error") != "", "visible conflict")
+   assert(edits.names(rows, "-", {}, {"mode":1,"offset":4}).get("pairs")[0][1] == "café-.txt", "UTF-8 insert")
+   assert(edits.names(rows, "", {}, {"mode":2,"upper":true}).get("pairs")[0][1] == "CAFé.txt", "case preserves extension")
+   def opts = {"mode":3,"replacement":"photo-\\1"}
+   assert(edits.names(rows, "(", {}, opts).get("error") != "", "incomplete regex")
+   assert(edits.names(rows, "^(ca)f", {}, opts).get("pairs")[0][1] == "photo-caé.txt", "regex capture")
+   assert(edits.names(rows,"{nn}{ext}",{},{"start":10,"step":5}).get("pairs")[1][1]=="15.txt","custom sequence")
+   assert(edits.names(rows,"fé",{},{"mode":4,"replacement":"FE"}).get("pairs")[0][1]=="caFE.txt","literal replace")
+   assert(edits.names(rows,"",{},{"mode":5,"offset":1,"removeCount":2}).get("pairs")[0][1]=="cé.txt","UTF-8 remove range")
+   assert(edits.names(rows,"md",{},{"mode":6}).get("pairs")[0][1]=="café.md","change extension")
+   assert(edits.pattern("{date}-{n}{ext}","a.txt",false,2,"2025-03-01")=="2025-03-01-2.txt","date token")
+   def pairs = edits.names(rows, "Report-{nn}{ext}", {}).get("pairs")
+   def a = dir + "/Report-01.txt"
+   def b = dir + "/Report-02.txt"
+   def plan = edits.plan("rename", rows, pairs)
+   def stop = atom.atomic_i64()
+   atom.atomic_store(stop, 1)
+   assert(edits.run_batch(plan, stop).contains("error") && file_exists(first), "interrupt")
+   atom.atomic_free(stop)
+   _ = file_write(b, "late arrival")
+   assert(edits.run_batch(plan).contains("error") && !file_exists(a), "rollback on late collision")
+   assert(unwrap(file_read(first)) == "one" && unwrap(file_read(b)) == "late arrival", "preserve both")
+   _ = file_remove(b)
+   def job = edits.launch("rename", rows, pairs)
+   def deadline = ticks() + 12000000000
+   mut result = {}
+   while ticks() < deadline {
+      result = edits.poll(job)
+      if result.len > 0 { break }
+      msleep(1)
+   }
+   assert(result.contains("steps") && unwrap(file_read(a)) == "one", "publish")
+   def state = dict(8)
+   edits.remember(state, result)
+   def undo = edits.run_batch(edits.recall(state, "undo"))
+   assert(undo.contains("steps") && unwrap(file_read(second)) == "two", "undo")
+   edits.remember(state, undo, "undo")
+   assert(edits.recall(state, "undo").len == 0, "undo consumed")
+   def redo = edits.run_batch(edits.recall(state, "redo"))
+   assert(redo.contains("steps") && unwrap(file_read(b)) == "two", "redo")
+   edits.remember(state, redo, "redo")
+   assert(ops.rename_new(a, dir + "/old") == 0 && is_ok(file_write(a, "external")), "replacement")
+   assert(edits.run_batch(edits.recall(state, "undo")).contains("error"), "identity mismatch")
+   assert(unwrap(file_read(a)) == "external" && unwrap(file_read(b)) == "two", "preserve replacement")
+}
+if ops.supported() { exercise() }
+print("FILES-CHANGES-OK")
+NY
+}
+
+shape files_drag_lifecycle {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "FILES-DRAG-LIFECYCLE-OK"
+  source ny <<'NY'
+use core
+use core.os (file_write)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.subprocess (run_capture)
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.runtime as files
+use core.os.render.viewer.files.browser.panes as panes
+use core.os.render.viewer.files.browser.selection as sel
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.files.ops as ops
+use core.os.render.window.consts as key
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+
+fn draw(dict host,any win) {
+   gui.prepare_input(0,1000.0,700.0)
+   gui.begin_frame(0,0,1000.0,700.0)
+   files.sidebar_draw(host,win,[0.0,40.0,340.0,620.0],[341.0,40.0,659.0,620.0],0,0,1000.0,700.0)
+   gui.end_frame()
+}
+
+fn hit(dict s,str file) list {
+   for row in s.get("rowHits",[]) {
+      if row.get("path")==file && row.get("source")=="file" { return row.get("bounds") }
+   }
+   []
+}
+
+fn feed(dict host,any win,int typ,dict ev) {
+   _=files.event(host,win,typ,ev,1000.0,700.0)
+}
+
+fn payload(dict s) list {
+   mut paths=[]
+   for row in s.get("drag",{}).get("rows",[]) { paths=paths.append(row[1]) }
+   paths
+}
+
+fn exercise() {
+   if !ops.supported() { return }
+   def root=str.strip(run_capture("/usr/bin/mktemp",["-d"],nil,false).get("stdout",""))
+   assert(path.is_abs(root) && fs.is_dir(root),"isolated folder")
+   defer { _=run_capture("/usr/bin/rm",["-rf","--",root],nil,false) }
+   assert(setenv(cstr("XDG_DATA_HOME"),cstr(root+"/data"),1)==0,"isolated data")
+   assert(setenv(cstr("XDG_CONFIG_HOME"),cstr(root+"/config"),1)==0,"isolated config")
+   def folder=root+"/child",first=root+"/alpha.txt",second=root+"/beta.txt"
+   assert(is_ok(fs.make_dir(folder)) && is_ok(file_write(first,"alpha")) && is_ok(file_write(second,"beta")),"fixtures")
+   assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"mock renderer")
+   def win=gfx.init_window(1000,700,"Files drag lifecycle")
+   assert(win,"host window")
+   defer { gfx.close_window() }
+   gui.reset_state()
+   gui.set_enabled(true)
+   gui.set_headless_input(true)
+   gui.set_scale(1.0)
+   def host=files.create(files.request(["editor","--browse",root]),false)
+   defer { files.close(host) }
+   files.enable_sidebar(host)
+   def s=host.get("state")
+   files.sidebar_prepare(host,true)
+   draw(host,win)
+   def tab=panes.current(s,0)
+   for i in range(tab.get("filtered",[]).len) {
+      def row=tab.get("filtered")[i]
+      if row[1]==first || row[1]==second { sel.choose(tab,i,true) }
+   }
+   assert(sel.mark_count(tab)==2,"multi-selection")
+   def r=hit(s,first)
+   assert(r.len==4,"visible source")
+   def x=float(r[0])+20.0,y=float(r[1])+float(r[3])*0.5
+   feed(host,win,key.EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":x,"y":y})
+   assert(s.get("dragHeld",false),"primary press owns the native handoff")
+   draw(host,win)
+   feed(host,win,key.EVENT_MOUSE_POS_CHANGED,{"x":x+30.0,"y":y})
+   draw(host,win)
+   assert(gui.drag_active("manager-files") && payload(s)==[first,second],"frozen two-file payload at threshold")
+   for i in range(3) {
+      draw(host,win)
+      assert(gui.drag_active("manager-files") && payload(s)==[first,second],"payload survives independent frames")
+   }
+   assert(sel.mark_count(tab)==2,"dragging a marked row preserves the other mark")
+   ;; Emulate spring navigation retiring the source listing while held.
+   assert(finder.visit(tab,folder),"spring destination")
+   draw(host,win)
+   assert(payload(s)==[first,second],"payload is independent of the current listing")
+   _=files.event(host,win,key.EVENT_FOCUS_OUT,nil,1000.0,700.0)
+   assert(!s.get("dragHeld",true),"focus loss retires held gesture")
+   draw(host,win)
+   assert(!gui.drag_active() && payload(s).len==0 && !gui.mouse_down(),"focus loss cancels without a drop")
+   assert(finder.visit(tab,root),"return to source")
+   draw(host,win)
+   def next=hit(s,second)
+   assert(next.len==4,"new source after cancel")
+   def nx=float(next[0])+20.0,ny=float(next[1])+float(next[3])*0.5
+   feed(host,win,key.EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":nx,"y":ny})
+   draw(host,win)
+   feed(host,win,key.EVENT_MOUSE_POS_CHANGED,{"x":nx+30.0,"y":ny})
+   draw(host,win)
+   assert(gui.drag_active("manager-files") && payload(s)==[second],"new gesture does not reuse canceled selection")
+   feed(host,win,key.EVENT_KEY_PRESSED,{"key":key.KEY_ESCAPE,"mods":0})
+   assert(!gui.drag_active() && payload(s).len==0,"escape cancels the second gesture")
+   feed(host,win,key.EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":nx+30.0,"y":ny})
+   assert(!s.get("dragHeld",true),"primary release prevents a stale native handoff")
+}
+exercise()
+print("FILES-DRAG-LIFECYCLE-OK")
+NY
+}
+
+shape files_effects_toolbar {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-backend=llvm --run=aot --parallel=off --threads=1 -O0; --native-backend=llvm --run=aot --parallel=off --threads=1 -O2"
+  timeout 90
+  expect compile_and_run
+  expect_message "FILES-EFFECTS-TOOLBAR-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,max,min)
+use core.os.render as gfx
+use core.os.render.window.consts as key
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.preview.effects as fx
+
+fn near(f64 a,f64 b) bool { abs(a-b)<0.001 }
+
+fn contained(list r,f64 w,f64 top,f64 bottom) bool {
+   r.len==4 && float(r[0])>=0.0 && float(r[1])>=top &&
+      float(r[2])>0.0 && float(r[3])>0.0 &&
+      float(r[0])+float(r[2])<=w+0.001 &&
+      float(r[1])+float(r[3])<=bottom+0.001
+}
+
+fn separate(list a,list b) bool {
+   float(a[0])+float(a[2])<=float(b[0])+0.001 ||
+      float(b[0])+float(b[2])<=float(a[0])+0.001 ||
+      float(a[1])+float(a[3])<=float(b[1])+0.001 ||
+      float(b[1])+float(b[3])<=float(a[1])+0.001
+}
+
+fn check_header(f64 w,f64 z,f64 pad,int modes,int extras) {
+   def dict header=fx.header_layout(w,43.2*z,z,pad,modes,extras)
+   def f64 top=float(header["top"])
+   def f64 bottom=float(header["bottom"])
+   def list extra=header["extras"]
+   assert(extra.len==extras,"preserve optional commands")
+   mut list all=[header["close"],header["effects"],header["fit"],header["out"],header["status"],header["in"],header["caption"]]
+   if modes>0 { all=all.append(header["format"]) }
+   for rect in extra { all=all.append(rect) }
+   for i in range(all.len) {
+      def list a=all[i]
+      assert(contained(a,w,top,bottom),"header clips at "+to_str([w,z,a,header]))
+      for j in range(i+1,all.len) {
+         assert(separate(a,all[j]),"header overlaps at "+to_str([w,z,a,all[j]]))
+      }
+   }
+   def list minus=header["out"]
+   def list status=header["status"]
+   def list plus=header["in"]
+   assert(near(float(minus[1]),float(status[1])) && near(float(status[1]),float(plus[1])),"stepper remains in one row")
+   assert(float(status[0])>float(minus[0]) && float(plus[0])>float(status[0]),"stepper reading order")
+}
+
+fn node(str id) dict {
+   for root in gui.accessibility_tree().get("children",[]) {
+      for raw in root.get("children",[]) {
+         def dict item=raw
+         if item.get("id","")==id { return item }
+      }
+   }
+   {}
+}
+
+fn draw(dict p,f64 w,f64 z) dict {
+   gui.set_scale(z)
+   gui.prepare_input(0,w,720.0*z)
+   gui.begin_frame(0,0,w,720.0*z)
+   def dict header=fx.header_layout(w,40.0*z,z,gui._pad(),3,2)
+   def opts={"pinned":true,"titlebar":false,"movable":false,"resizable":false,"scrollable":false,"closable":false}
+   gui.apply_window_rect("quick",[0.0,float(header["top"]),w,float(header["height"])])
+   assert(gui.begin_window("quick","",0.0,float(header["top"]),w,float(header["height"]),opts),"header window")
+   _=fx.header_button("dismiss","close","","x","Close preview",header["close"])
+   _=fx.header_button("effects","effect","","FX","Effects",header["effects"],true)
+   fx.zoom_toolbar(p,header)
+   gui.end_window()
+   fx.controls(p,float(header["bottom"]),w,720.0*z-float(header["bottom"]))
+   gui.end_frame()
+   for id in ["dismiss","effects","fit","smaller","larger"] {
+      def dict n=node("quick::"+to_str(id))
+      assert(n.len>0,"visible button "+to_str(id)+" at "+to_str([w,z]))
+      assert(contained(n["bounds"],w,float(header["top"]),float(header["bottom"])),"interactive bounds within header")
+   }
+   def list wanted=fx.view_geometry(p,w,720.0*z,float(header["bottom"])).get("panel",[])
+   def list actual=gui.window_rect("fx_panel")
+   if wanted.len==4 {
+      for i in range(4) { assert(near(float(actual[i]),float(wanted[i])),"panel and backdrop agree") }
+   }
+   header
+}
+
+fn activate(dict p,str id,f64 w,f64 z) {
+   assert(gui.accessibility_action("quick::"+id,"activate"),"accessible "+id)
+   _=draw(p,w,z)
+}
+
+fn click(dict p,str id,f64 w,f64 z) {
+   def list r=node("quick::"+id)["bounds"]
+   def f64 x=float(r[0])+float(r[2])*0.5
+   def f64 y=float(r[1])+float(r[3])*0.5
+   _=gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y})
+   _=gui.feed_event(key.EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":x,"y":y})
+   _=draw(p,w,z)
+   _=gui.feed_event(key.EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":x,"y":y})
+   _=draw(p,w,z)
+}
+
+fn test() {
+   assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,720,"Effects toolbar"),"mock host")
+   defer { gfx.shutdown() }
+   gui.reset_state()
+   gui.set_enabled(true)
+   gui.set_headless_input(true)
+   for scale in [1.0,1.5,2.0] {
+      def f64 z=float(scale)
+      for width in [1280.0,620.0,480.0,360.0,240.0,180.0] {
+         for dense in [5.0,8.0] {
+            check_header(float(width)*z,z,float(dense)*z,3,2)
+            check_header(float(width)*z,z,float(dense)*z,0,0)
+         }
+      }
+   }
+   fx.init_effects(false,true)
+   def dict p={"zoom":1.0,"result":{"width":1200,"height":600}}
+   for width in [1280.0,360.0,240.0,180.0] {
+      def f64 w=float(width)
+      def dict header=draw(p,w,1.0)
+      def dict geo=fx.view_geometry(p,w,720.0,float(header["bottom"]))
+      def list view=geo["viewport"]
+      def list panel=geo["panel"]
+      assert(near(float(view[1]),float(header["bottom"])),"backdrop starts exactly below header")
+      assert(float(panel[1])>=float(header["bottom"]),"effects panel begins below header")
+      if w>=620.0 { assert(near(float(panel[0]),float(view[2])),"right dock adjacent") }
+      else { assert(near(float(panel[1]),float(view[1])+float(view[3])),"bottom dock adjacent") }
+      assert(near(float(geo["fit"]),min(float(view[2])/1200.0,float(view[3])/600.0)),"actual fit calculation")
+      activate(p,"larger",w,1.0)
+      assert(fx.zoom_readout(p)=="133% of fit" && near(fx.zoom_factor(p),1.0/0.75),"zoom in changes fit-relative factor")
+      def dict magnified=fx.view_geometry(p,w,720.0,float(header["bottom"]))
+      assert(near(float(magnified["pixel_scale"]),float(geo["fit"])/0.75),"actual image scale changes")
+      activate(p,"smaller",w,1.0)
+      assert(near(fx.zoom_factor(p),1.0),"zoom out reverses")
+      activate(p,"smaller",w,1.0)
+      assert(fx.zoom_readout(p)=="75% of fit","readout labels relative scale")
+      activate(p,"fit",w,1.0)
+      assert(fx.zoom_readout(p)=="100% of fit","fit resets")
+   }
+   def dict high=draw(p,720.0,2.0)
+   assert(float(high["height"])>70.0,"scale-aware header")
+   click(p,"larger",720.0,2.0)
+   assert(fx.zoom_readout(p)=="133% of fit","pointer activates zoom in")
+   click(p,"fit",720.0,2.0)
+   assert(fx.zoom_readout(p)=="100% of fit","pointer activates fit")
+   p["zoom"]=4.0
+   _=draw(p,720.0,2.0)
+   assert(bool(node("quick::larger").get("disabled",false)),"limit disables zoom in")
+   p["zoom"]=0.125
+   _=draw(p,720.0,2.0)
+   assert(bool(node("quick::smaller").get("disabled",false)),"limit disables zoom out")
+   activate(p,"fit",720.0,2.0)
+   gui.set_scale(1.0)
+   fx.init_effects(true,true)
+   def dict demo={"demo":true,"zoom":1.0,"result":{"kind":"Image"}}
+   def dict a=fx.view_geometry(demo,360.0,720.0,140.0)
+   demo["zoom"]=2.0
+   def dict b=fx.view_geometry(demo,360.0,720.0,140.0)
+   assert(float(b["rect"][2])>=float(a["rect"][2])*1.99,"demo also zooms instead of ignoring controls")
+   fx.toggle_panel()
+   def dict full=fx.view_geometry(demo,360.0,720.0,140.0)
+   assert(full["panel"].len==0 && near(float(full["viewport"][3]),580.0),"FX hide releases image viewport")
+}
+test()
+print("FILES-EFFECTS-TOOLBAR-OK")
+NY
+}
+
+shape files_folders {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-FOLDERS-OK"
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+use core.os (file_write, file_read, file_exists, file_remove, msleep, ticks, pid)
+use core.os.fs as fs
+use core.os.proc as proc
+use core.str as str
+use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.files.ops.changes as edits
+use core.os.render.viewer.files.ops.staging as stage
+use core.os.render.viewer.files.ops.transfers as jobs
+extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 }
+fn settle(dict q) str {
+   def deadline = ticks() + 20000000000
+   while ticks() < deadline {
+      def state = jobs.advance(q)
+      if state != "running" { return state }
+      msleep(2)
+   }
+   jobs.shutdown(q)
+   panic("batch timed out")
+}
+fn exercise() {
+   def base = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
+   assert(str.startswith(base, "/") && base.len > 8 && fs.is_dir(base), "private folder")
+   def data=base+"/isolated"
+   assert(setenv(cstr("XDG_DATA_HOME"),cstr(data),1)==0 && edits.trash_dir()==data+"/Trash/files","isolated Trash")
+   def src = base + "/Notes v1"
+   def dest = base + "/target"
+   def tree = src + "/documents"
+   def first = tree + "/café.txt"
+   def other = base + "/@notes.txt"
+   def payload = "alpha β"
+   assert(is_ok(fs.make_dir(src)) && is_ok(fs.make_dir(tree)) && is_ok(fs.make_dir(dest)), "fixture folders")
+   defer {
+      _ = run_capture("/usr/bin/rm", ["-rf", "--", base], nil, false)
+   }
+   assert(is_ok(file_write(first, payload)) && is_ok(file_write(other, "two")), "contents")
+   ;; A terminated helper leaves a private directory. Recovery renames the
+   ;; container as a unit, never opens its contents or overwrites a sibling.
+   def abandoned=run_capture("/bin/sh",["-c","umask 077; cd \"$1\" || exit 1; mkdir .ny-stage-$$-123 && echo $$ && kill -9 $$","sh",base],nil,false)
+   def dead=str.strip(abandoned.get("stdout",""))
+   def suffix=dead+"-123"
+   def name=".ny-stage-"+suffix
+   def stale=base+"/"+name
+   def safe="Recovered transfer "+suffix
+   assert(dead!="" && fs.is_dir(stale) && is_ok(file_write(stale+"/Notes","partial")),"interrupted helper")
+   def owned=".ny-stage-"+to_str(pid())+"-456"
+   assert(is_ok(fs.make_dir(base+"/"+owned)),"active stage")
+   _=run_capture("chmod",["700",base+"/"+owned])
+   assert(edits.interrupted(base,[[owned]]).len==0,"live owner")
+   def candidate=edits.interrupted(base,[[name]])
+   assert(candidate.len==2 && is_ok(file_write(base+"/"+safe,"occupied")),"offer recovery")
+   assert(edits.recover(base,candidate)=="" && unwrap(file_read(base+"/"+safe))=="occupied","no clobber")
+   _=file_remove(base+"/"+safe)
+   assert(edits.recover(base,candidate)==safe && unwrap(file_read(base+"/"+safe+"/Notes"))=="partial","recover partial in separate folder")
+   _=run_capture("ln",["-s",base+"/"+safe,stale])
+   assert(edits.interrupted(base,[[name]]).len==0 && edits.recover(base,candidate)=="","reject links and stale actions")
+   _=file_remove(stale)
+   _=fs.remove_dir(base+"/"+owned)
+   _ = run_capture("ln", ["-s", "documents/café.txt", src + "/ref"], nil, false)
+   if fs.is_file("/usr/bin/getfacl") && fs.is_file("/usr/bin/setfacl") {
+      def restricted=base+"/restricted"
+      assert(is_ok(fs.make_dir(restricted)),"private output")
+      _=run_capture("chmod",["700",restricted])
+      if run_capture("/usr/bin/setfacl",["-m","d:u:65534:r",restricted]).get("code")==0 {
+         for source in [first,"/usr/bin/true"] {
+            if !fs.is_file(source) { continue }
+            def name=source==first ? "café.txt" : "true"
+            def batch=jobs.batch([[name,source,"",false,false]],restricted,false)
+            assert(settle(batch)=="done","copy into a folder with a default ACL")
+            def before=run_capture("/usr/bin/getfacl",["-cpn",source]).get("stdout")
+            def after=run_capture("/usr/bin/getfacl",["-cpn",restricted+"/"+name]).get("stdout")
+            assert(after==before && before!="","no extra grants from inherited access list")
+         }
+      }
+   }
+   def rows = [["Notes v1", src, "", true, false]]
+   def q = jobs.batch(rows, dest, false)
+   assert(settle(q) == "done", "copy tree")
+   assert(unwrap(file_read(dest + "/Notes v1/documents/café.txt")) == payload, "folder content")
+   assert(proc.readlink(dest + "/Notes v1/ref") == "documents/café.txt", "copy link without dereferencing")
+   def again = jobs.batch(rows, dest, false)
+   assert(settle(again) == "conflict" && !jobs.can_replace(again), "never replace a folder")
+   jobs.resolve_conflict(again, "keep")
+   assert(settle(again) == "done" && fs.is_dir(dest + "/Notes v1 (1)"), "keep both")
+   def nested = jobs.batch(rows, tree, false)
+   assert(settle(nested) == "failed" && !fs.is_dir(tree + "/Notes v1"), "nested copy refused")
+   def alias = base + "/alias"
+   _ = run_capture("ln", ["-s", tree, alias], nil, false)
+   assert(settle(jobs.batch(rows, alias, false)) == "failed", "nested via symlink refused")
+   if stage.archive_tool() {
+      ;; Use real compression so cancellation runs while the helper is writing.
+      if proc.kv_int(proc.read("/proc/self/io", 512), "wchar", -1) >= 0 {
+         def large = base + "/large"
+         def fixture = run_capture("/usr/bin/dd", ["if=/dev/urandom", "of=" + large, "bs=1M", "count=16"], nil, false)
+         assert(fixture.get("code") == 0, "archive cancellation fixture")
+         def pending = jobs.archive([["large", large, "", false, false]], false)
+         def until = ticks() + 20000000000
+         mut written = 0
+         while ticks() < until && jobs.advance(pending) == "running" {
+            written = int(pending.get("worker").get("done", 0))
+            if written > 0 { break }
+            msleep(2)
+         }
+         jobs.stop(pending)
+         assert(settle(pending) == "canceled" && written > 0, "cancel after helper progress")
+         assert(file_exists(large) && !file_exists(large + ".zip"), "keep source and discard partial output")
+      }
+      def zip = jobs.archive([rows[0], ["@notes.txt", other, "", false, false]], false)
+      assert(settle(zip) == "done", "create ZIP")
+      def bundle = [["Archive.zip", base + "/Archive.zip", "", false, false]]
+      def extract = jobs.archive(bundle, true)
+      assert(settle(extract) == "done", "extract ZIP")
+      def out = base + "/Archive (extracted)"
+      assert(unwrap(file_read(out + "/Notes v1/documents/café.txt")) == payload, "nested round trip")
+      assert(unwrap(file_read(out + "/@notes.txt")) == "two", "literal member names")
+      assert(settle(jobs.archive(bundle, true)) == "conflict", "preserve extracted folder")
+      def bad = jobs.archive([["@notes.txt", other, "", false, false]], true)
+      assert(settle(bad) == "failed" && !file_exists(base + "/@notes (extracted)"), "failed extraction unpublished")
+   }
+   def to = base + "/other"
+   _ = fs.make_dir(to)
+   assert(settle(jobs.batch(rows, to, true)) == "done" && !fs.is_dir(src), "move folder")
+   assert(unwrap(file_read(to + "/Notes v1/documents/café.txt")) == payload, "move content")
+   if fs.is_dir("/dev/shm") {
+      def tmp = run_capture("mktemp", ["-d", "/dev/shm/ny-files-XXXXXX"], nil, false)
+      if tmp.get("code") == 0 {
+         def dir = str.strip(tmp.get("stdout"))
+         def moved = dir + "/@notes.txt"
+         defer { _ = run_capture("/usr/bin/rm", ["-rf", "--", dir], nil, false) }
+         _ = run_capture("touch", ["-t", "200301010101", other], nil, false)
+         _ = run_capture("chmod", ["751", other], nil, false)
+         def attrs=run_capture("/usr/bin/setfattr",["-n","user.ny","-v","sample",other]).get("code")==0
+         def acl=run_capture("/usr/bin/setfacl",["-m","u:65534:r",other]).get("code")==0
+         def permissions=run_capture("/usr/bin/getfacl",["-cn",other]).get("stdout")
+         def before = run_capture("stat", ["-c", "%Y %a %u %g", other]).get("stdout")
+         def move = jobs.batch([["@notes.txt",other,"",false,false]], dir, true)
+         assert(settle(move) == "done" && !file_exists(other) && unwrap(file_read(moved)) == "two", "cross-device move")
+         assert(run_capture("stat", ["-c", "%Y %a %u %g", moved]).get("stdout") == before, "mtime and mode")
+         if attrs { assert(run_capture("/usr/bin/getfattr",["--absolute-names","--only-values","-n","user.ny",moved]).get("stdout")=="sample","extended attributes") }
+         if acl { assert(run_capture("/usr/bin/getfacl",["-cn",moved]).get("stdout")==permissions,"access control list") }
+         assert(move.get("reversible") && move.get("steps").len==1,"history for cross-device move")
+         def undo=edits.run_batch(edits.inverse({"action":"move","steps":move.get("steps")}))
+         assert(!undo.contains("error") && !file_exists(moved) && unwrap(file_read(other))=="two","undo file across devices")
+         assert(!edits.run_batch(edits.inverse(undo)).contains("error") && file_exists(moved),"redo with new inode")
+         ;; Keep this fixture's Trash on the same filesystem as its source.
+         ;; The dedicated files-trash fixture tests local mounted Trash roots
+         ;; in a private mount namespace, never the real /dev/shm Trash.
+         def localData=dir+"/data"
+         assert(setenv(cstr("XDG_DATA_HOME"),cstr(localData),1)==0,"isolated data on second mount")
+         def deleted=edits.run_batch(edits.plan("trash",[["@notes.txt",moved]]))
+         assert(!deleted.contains("error") && !file_exists(moved),"Trash on second mount")
+         def trashed=deleted["steps"][0][1]
+         def meta=localData+"/Trash/info/@notes.txt.trashinfo"
+         assert(file_exists(meta) && unwrap(file_read(trashed))=="two","Trash metadata and payload")
+         def restored=edits.run_batch(edits.plan("restore",[["@notes.txt",trashed]]))
+         assert(!restored.contains("error") && !file_exists(meta) && unwrap(file_read(moved))=="two","restore using persisted metadata")
+         def srcTree=to+"/Notes v1"
+         def movedTree=dir+"/Notes v1"
+         def folders=jobs.batch([["Notes v1",srcTree,"",true,false]],dir,true)
+         assert(settle(folders)=="done" && !fs.is_dir(srcTree) && unwrap(file_read(movedTree+"/ref"))==payload,"move nested tree across devices")
+         def trashedTree=edits.run_batch(edits.plan("trash",[["Notes v1",movedTree]]))
+         assert(!trashedTree.contains("error") && !fs.is_dir(movedTree),"Trash folder across volumes")
+         def restoredTree=edits.run_batch(edits.inverse(trashedTree))
+         assert(!restoredTree.contains("error") && unwrap(file_read(movedTree+"/ref"))==payload,"restore folder including links")
+         assert(setenv(cstr("XDG_DATA_HOME"),cstr(data),1)==0,"restore test data root")
+         def back=edits.run_batch({"action":"move","steps":[[movedTree,srcTree,edits.identity(movedTree)]]})
+         assert(!back.contains("error") && !fs.is_dir(movedTree) && unwrap(file_read(srcTree+"/ref"))==payload,"undo nested move")
+         assert(is_ok(file_write(movedTree,"occupied")),"collision fixture")
+         assert(edits.run_batch(edits.inverse(back)).contains("error") && unwrap(file_read(movedTree))=="occupied","redo never overwrites a new entry")
+         _ = file_remove(movedTree)
+      }
+   }
+   for dir in [base, dest, tree, to] {
+      for name in fs.list_dir(dir) { assert(!str.startswith(name, ".ny-stage-"), "no leftover staging folders") }
+   }
+}
+if ops.supported() { exercise() }
+print("FILES-FOLDERS-OK")
+NY
+}
+
+shape files_freedesktop_thumbnail {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  ci windows-skip
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "FILES-FREEDESKTOP-THUMBNAIL-OK"
+  source ny <<'NY'
+use core
+use core.mem (cstr, memcmp)
+use core.os (file_read, file_write, file_remove, file_rename, msleep, ticks)
+use core.os.fs as fs
+use core.os.atomic as atom
+use core.os.sys as sys
+use core.os.subprocess (run_capture)
+use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.files.ops.staging as stage
+use core.os.render.viewer.files.preview as preview
+use core.os.render.viewer.files.preview.cache as disk
+use core.os.render.viewer.files.preview.thumbnail as thumb
+use core.math.parse.img.png as png
+use core.math.parse.img.ops as image_ops
+use core.str as str
+
+extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 }
+
+fn ready(dict state, str file) dict {
+   preview.request(state, file)
+   def deadline = ticks() + 20000000000
+   while ticks() < deadline {
+      def item = preview.poll(state)
+      if item.len > 0 { return item }
+      msleep(2)
+   }
+   panic("thumbnail preview timed out")
+}
+
+fn replace_png(str file, int w, int h, list metadata) {
+   def im = image_ops.create(w, h, [11, 22, 33, 255])
+   im["metadata"] = metadata
+   def encoded = png.encode(im)
+   assert(is_str(encoded) && encoded.len > 45, "real PNG fixture")
+   assert(is_ok(file_write(file, encoded)), "write thumbnail fixture")
+}
+
+fn metadata(str uri, dict source) list {
+   [["tEXt", "Thumb::URI\x00" + uri],
+    ["tEXt", "Thumb::MTime\x00" + to_str(source.get("mtime"))],
+    ["tEXt", "Thumb::Size\x00" + to_str(source.get("size"))]]
+}
+
+fn mode(str file) str {
+   str.strip(run_capture("stat", ["-c", "%a", "--", file], nil, false).get("stdout", ""))
+}
+
+fn exercise() {
+   def root = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
+   assert(root.len > 1 && fs.is_dir(root), "private fixture directory")
+   defer { _ = run_capture("rm", ["-rf", "--", root], nil, false) }
+   def cache = root + "/xdg"
+   assert(is_ok(fs.make_dir(cache)), "isolated XDG root")
+   assert(setenv(cstr("XDG_CACHE_HOME"), cstr(cache), 1) == 0 &&
+      setenv(cstr("NYTRIX_CACHE_DIR"), cstr(cache), 1) == 0, "isolate cache environment")
+   def source_file = root + "/a b#%?;\\é+.png"
+   def image = image_ops.create(320, 160, [150, 60, 30, 128])
+   image["metadata"] = [["tEXt", "Comment\x00private original metadata"]]
+   def encoded = png.encode(image)
+   assert(is_str(encoded) && is_ok(file_write(source_file, encoded)), "source PNG fixture")
+   def fd = __open_raw(source_file, stage.read_flags(), 0)
+   assert(fd >= 0, "pinned source")
+   defer { sys.sys_close_quiet(fd) }
+   def source = disk.source_info(fd)
+   def uri = thumb.file_uri(fd)
+   assert(uri == "file://" + root + "/a%20b%23%25%3F%3B%5C%C3%A9+.png", "canonical byte-escaped URI: " + uri)
+   assert(thumb.filename("file:///home/jens/photos/me.png") == "c6ee772d9e49320e97ec29a7eb5b1697.png", "freedesktop MD5 example")
+   def name = thumb.filename(uri)
+   assert(name.len == 36 && name == str.lower(name), "lowercase hash basename")
+   def normal = cache + "/thumbnails/normal/" + name
+   def large = cache + "/thumbnails/large/" + name
+   def stop = atom.atomic_i64()
+   defer { atom.atomic_free(stop) }
+   assert(thumb.lookup("", fd, source, 128, stop).len == 0, "cold lookup")
+   def full = preview.create()
+   defer { preview.close(full) }
+   def decoded = ready(full, source_file)
+   assert(decoded.get("kind") == "Image" && decoded.get("width") == 320 && decoded.get("height") == 160, "full preview pixels")
+   assert(mode(cache + "/thumbnails") == "700" && mode(cache + "/thumbnails/normal") == "700" &&
+      mode(cache + "/thumbnails/large") == "700" && mode(normal) == "600" && mode(large) == "600", "private standard repository")
+   def normal_bytes = unwrap(file_read(normal))
+   def normal_png = png.decode(normal_bytes)
+   assert(is_dict(normal_png) && normal_png.get("width") == 128 && normal_png.get("height") == 64, "published actual normal PNG")
+   assert(normal_png.get("metadata") == metadata(uri, source), "only required identity metadata written")
+   def hit = thumb.lookup("", fd, source, 256, stop)
+   assert(hit.get("width") == 256 && hit.get("height") == 128 && !hit.contains("metadata"), "large cached pixels")
+
+   ;; A thumbnail supplied by another application need not contain source
+   ;; image metadata or exact source pixels. Row jobs consume it; Quick Look
+   ;; retains full-size image data and the model geometry contract.
+   replace_png(normal, 128, 64, metadata(uri, source))
+   def rows = preview.create("", true)
+   defer { preview.close(rows) }
+   def row = ready(rows, source_file)
+   assert(rows.get("thumbnail_hit") && row.get("width") == 128 &&
+      load8(row.get("image").get("data"), 0) == 11, "external standard thumbnail consumed by row worker")
+   def full_again = ready(full, source_file)
+   assert(!full.get("thumbnail_hit") && full_again.get("width") == 320 &&
+      load8(full_again.get("image").get("data"), 0) == 150, "Quick Look never substitutes thumbnail pixels")
+
+   replace_png(normal, 128, 64, [["tEXt", "Thumb::URI\x00file:///wrong"],
+      ["tEXt", "Thumb::MTime\x00" + to_str(source.get("mtime"))]])
+   assert(thumb.lookup("", fd, source, 128, stop).len == 0, "wrong URI rejected")
+   replace_png(normal, 128, 64, [["tEXt", "Thumb::URI\x00" + uri]])
+   assert(thumb.lookup("", fd, source, 128, stop).len == 0, "missing mtime rejected")
+   replace_png(normal, 128, 64, [["tEXt", "Thumb::URI\x00" + uri],
+      ["tEXt", "Thumb::MTime\x00" + to_str(int(source.get("mtime")) - 1)]])
+   assert(thumb.lookup("", fd, source, 128, stop).len == 0, "stale mtime rejected")
+   replace_png(normal, 128, 64, [["tEXt", "Thumb::URI\x00" + uri],
+      ["tEXt", "Thumb::MTime\x00" + to_str(source.get("mtime"))],
+      ["tEXt", "Thumb::Size\x00" + to_str(int(source.get("size")) + 1)]])
+   assert(thumb.lookup("", fd, source, 128, stop).len == 0, "wrong optional size rejected")
+   replace_png(normal, 128, 64, metadata(uri, source).append(["tEXt", "Thumb::MTime\x00" + to_str(source.get("mtime"))]))
+   assert(thumb.lookup("", fd, source, 128, stop).len == 0, "duplicate mtime rejected")
+   replace_png(normal, 129, 64, metadata(uri, source))
+   assert(thumb.lookup("", fd, source, 128, stop).len == 0, "oversized dimensions rejected")
+   replace_png(normal, 128, 64, metadata(uri, source))
+   def broken = unwrap(file_read(normal))
+   store8(broken, load8(broken, broken.len - 1) ^ 1, broken.len - 1)
+   assert(is_ok(file_write(normal, broken)) && thumb.lookup("", fd, source, 128, stop).len == 0, "invalid CRC rejected")
+   assert(run_capture("truncate", ["-s", "1048577", normal], nil, false).get("ok"), "oversized cache fixture")
+   assert(thumb.lookup("", fd, source, 128, stop).len == 0, "oversized encoded file rejected")
+
+   ;; The writer must not follow symlinks or modify their target.
+   def sentinel = root + "/sentinel"
+   assert(is_ok(file_write(sentinel, "unrelated")) && is_ok(file_remove(normal)), "symlink fixture")
+   assert(run_capture("ln", ["-s", "--", sentinel, normal], nil, false).get("ok"), "cache symlink")
+   assert(thumb.lookup("", fd, source, 128, stop).len == 0, "cache symlink rejected")
+   thumb.publish("", fd, source, decoded, stop)
+   assert(unwrap(file_read(sentinel)) == "unrelated" && mode(normal) == "600" &&
+      thumb.lookup("", fd, source, 128, stop).get("width") == 128, "atomic replacement does not touch symlink target")
+   assert(is_ok(file_remove(normal)) && run_capture("ln", ["--", sentinel, normal], nil, false).get("ok"), "cache hardlink")
+   assert(thumb.lookup("", fd, source, 128, stop).len == 0, "cache hardlink rejected")
+   thumb.publish("", fd, source, decoded, stop)
+   assert(unwrap(file_read(sentinel)) == "unrelated" && mode(normal) == "600", "atomic replacement leaves hardlink source intact")
+   assert(is_ok(file_remove(normal)) && run_capture("mkfifo", ["--", normal], nil, false).get("ok"), "cache FIFO")
+   assert(thumb.lookup("", fd, source, 128, stop).len == 0, "cache FIFO rejected without blocking")
+   thumb.publish("", fd, source, decoded, stop)
+   assert(thumb.lookup("", fd, source, 128, stop).get("width") == 128, "FIFO replaced by complete PNG")
+   def normal_dir = cache + "/thumbnails/normal"
+   assert(run_capture("chmod", ["755", "--", normal_dir], nil, false).get("ok"), "unsafe cache directory fixture")
+   assert(thumb.lookup("", fd, source, 128, stop).len == 0, "nonprivate repository rejected")
+   thumb.publish("", fd, source, decoded, stop)
+   assert(mode(normal_dir) == "755", "unsafe existing directory left untouched")
+   assert(run_capture("chmod", ["700", "--", normal_dir], nil, false).get("ok"), "restore private directory")
+   atom.atomic_store(stop, 1)
+   assert(thumb.lookup("", fd, source, 128, stop).len == 0, "canceled lookup")
+   assert(is_ok(file_remove(normal)), "remove thumbnail before canceled publication")
+   thumb.publish("", fd, source, decoded, stop)
+   assert(!fs.is_file(normal), "canceled publication writes nothing")
+   atom.atomic_store(stop, 0)
+   thumb.publish("", fd, source, decoded, stop)
+   assert(thumb.lookup("", fd, source, 128, stop).get("width") == 128, "uncanceled publication")
+   assert(run_capture("touch", ["-m", "-d", "@1000000000", "--", source_file], nil, false).get("ok"), "change source mtime")
+   assert(thumb.lookup("", fd, source, 128, stop).len == 0 &&
+      thumb.lookup("", fd, disk.source_info(fd), 128, stop).len == 0, "old and refreshed source identities reject stale file")
+   thumb.publish("", fd, disk.source_info(fd), decoded, stop)
+   assert(thumb.lookup("", fd, disk.source_info(fd), 128, stop).get("width") == 128, "regenerated thumbnail valid")
+
+   ;; No recursive thumbnails and no invisible RGB channels copied from a
+   ;; transparent source image.
+   def cache_fd = __open_raw(normal, stage.read_flags(), 0)
+   assert(cache_fd >= 0, "cache PNG as source")
+   def nested_name = thumb.filename(thumb.file_uri(cache_fd))
+   thumb.publish("", cache_fd, disk.source_info(cache_fd), decoded, stop)
+   sys.sys_close_quiet(cache_fd)
+   assert(!fs.is_file(normal_dir + "/" + nested_name), "never thumbnail the thumbnail repository")
+   def tiny_file = root + "/transparent.png"
+   def tiny = image_ops.create(2, 1, [99, 88, 77, 0])
+   assert(is_ok(file_write(tiny_file, png.encode(tiny))), "transparent source fixture")
+   def tiny_full = ready(full, tiny_file)
+   def tiny_fd = __open_raw(tiny_file, stage.read_flags(), 0)
+   assert(tiny_fd >= 0, "transparent source descriptor")
+   def tiny_cached = thumb.lookup("", tiny_fd, disk.source_info(tiny_fd), 128, stop)
+   sys.sys_close_quiet(tiny_fd)
+   assert(load8(tiny_full.get("image").get("data"), 0) == 99 &&
+      load32(tiny_cached.get("data"), 0) == 0 && tiny_cached.get("width") == 2, "hidden source RGB excluded without mutating preview")
+
+   ;; Model thumbnails contain only a bounded PNG, not raw vertices.
+   def model_file = root + "/triangle.obj"
+   assert(is_ok(file_write(model_file, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")), "model fixture")
+   def model = ready(full, model_file)
+   assert(model.get("kind") == "Model" && model.get("points", "").len == 36, "full model geometry retained")
+   def model_row = ready(rows, model_file)
+   assert(rows.get("thumbnail_hit") && model_row.get("width") == 128 && !model_row.contains("points"), "model row consumes PNG only")
+}
+
+if ops.supported() { exercise() }
+print("FILES-FREEDESKTOP-THUMBNAIL-OK")
+NY
+}
+
+shape files_inspection {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-INSPECTION-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.math.parse.img.jpeg as jpeg
+use core.os (file_read, msleep, ticks)
+use core.os.render.viewer.files.preview as preview
+use core.os.render.viewer.files.preview.ascii as terminal
+use core.os.render.viewer.files.preview.hexview as hexview
+
+fn ready_item(dict p) dict {
+   def deadline = ticks() + 20000000000
+   while ticks() < deadline {
+      def item = preview.poll(p)
+      if item.len > 0 { return item }
+      msleep(3)
+   }
+   panic("inspection timed out")
+}
+
+def p = preview.create()
+def font = "etc/assets/fonts/jetbrains.ttf"
+def bytes = unwrap(file_read(font))
+preview.request(p, font, true)
+def first = ready_item(p)
+assert(first.get("kind") == "Hex" && first.get("bytes").len == 4096, "first raw page")
+preview.request(p, font, true, 4096)
+def second = ready_item(p)
+assert(second.get("kind") == "Hex" && second.get("bytes").len == 4096, "second raw page")
+assert(str.startswith(second.get("lines")[0], "00001000  "), "offset")
+mut i = 0
+while i < 4096 {
+   assert(load8(bytes, i) == load8(first.get("bytes"), i), "first page mismatch")
+   assert(load8(bytes, 4096 + i) == load8(second.get("bytes"), i), "second page mismatch")
+   i += 1
+}
+assert(hexview.hex_row("A\nB", 0, 3, 4) == "00000000  41 0a  42     |A.B|", "padding and printable gutter")
+preview.request(p, "etc/labs/editor.ny", true)
+assert(ready_item(p).get("kind") == "Hex", "forced hex for text")
+def data = unwrap(file_read("etc/assets/images/tests/ui-baseline.jpg"))
+assert(!jpeg.decode_bounded(data, 186), "over budget")
+assert(is_dict(jpeg.decode_bounded(data, 187)), "exact budget")
+preview.request(p, "etc/assets/images/tests/ui-baseline.jpg")
+def img = ready_item(p)
+assert(img.get("kind") == "Image" && img.get("width") == 17, "JPEG preview")
+def lines = terminal.ascii_preview(img.get("image"), 16, 8)
+assert(lines.len == 5 && lines[0].len == 16, "ASCII image shape")
+preview.close(p)
+assert(terminal.run_image(["img", "--selftest"]) == 0, "terminal modes")
+assert(hexview.run_hex(["hexdump", "-s", "4096", "-n", "5", "-w", "4", font]) == 0, "bounded dump")
+assert(hexview.run_hex(["hexdump", "-w", "0", font]) == 2, "invalid width rejected")
+print("FILES-INSPECTION-OK")
+NY
+}
+
+shape files_manager_actions {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "FILES-MANAGER-ACTIONS-OK"
+  source ny <<'NYX'
+use core
+use core.str as str
+use core.os (ticks,file_write,file_read,file_remove)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.ui as files
+use core.os.render.viewer.files.ui.commands as commands
+use core.os.render.viewer.files.browser.clipboard as clip
+use core.os.render.viewer.files.browser.bookmarks as bookmarks
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.files.browser.panes as panes
+use core.os.render.viewer.files.browser.selection as sel
+use core.os.render.window.consts as key
+
+fn frame(dict mgr,any win) {
+   gui.prepare_input(0,1000.0,720.0)
+   gui.begin_frame(0,0,1000.0,720.0)
+   files.draw(mgr,win,1000.0,720.0,60,0,0)
+   gui.end_frame()
+}
+fn current_tab(dict mgr) dict { panes.current(mgr,0) }
+fn keypress(dict mgr,any win,int k,int mods=0) { assert(files.event(mgr,win,{"key":k,"mods":mods}),"consumed key "+to_str(k)) }
+fn select_path(dict mgr,str file) {
+   def tab=current_tab(mgr)
+   for i in range(tab.get("filtered",[]).len) { if tab.get("filtered")[i][1]==file { sel.choose(tab,i) return } }
+   assert(false,"select real path "+file)
+}
+fn popup(str suffix) dict {
+   for root in gui.accessibility_tree().get("children",[]) {
+      for node in root.get("children",[]) {
+         def id=to_str(node.get("id",""))
+         if str.startswith(id,"~") && str.endswith(id,"::"+suffix) { return node }
+      }
+   }
+   for node in gui.accessibility_tree().get("orphans",[]) {
+      def id=to_str(node.get("id",""))
+      if str.startswith(id,"~") && str.endswith(id,"::"+suffix) { return node }
+   }
+   return dict(0)
+}
+fn right_click(dict mgr,any win,str file) {
+   for hit in mgr.get("rowHits",[]) {
+      if hit.get("path")==file && hit.get("source")=="file" {
+         def r=hit.get("bounds")
+         def x=float(r[0])+4.0,y=float(r[1])+float(r[3])*0.5
+         gui.feed_event(key.EVENT_MOUSE_BUTTON_PRESSED,{"button":1,"x":x,"y":y})
+         gui.feed_event(key.EVENT_MOUSE_BUTTON_RELEASED,{"button":1,"x":x,"y":y})
+         frame(mgr,win)
+         frame(mgr,win)
+         return
+      }
+   }
+   assert(false,"real context row")
+}
+fn main() {
+   def root=path.temp_dir()+"/nytrix-compact-files-"+to_str(ticks())
+   assert(is_ok(fs.make_dir(root)),"temporary fixture")
+   def child=root+"/folder"
+   assert(is_ok(fs.make_dir(child)),"child fixture")
+   def specimen=root+"/note a.txt"
+   assert(is_ok(file_write(specimen,"original")),"sample text")
+   assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"mock backend")
+   def win=gfx.init_window(1000,720,"File actions")
+   assert(win,"window")
+   gui.set_enabled(true)
+   gui.set_dense(true)
+   gui.set_scale(1.0)
+   gui.set_headless_input(true)
+   def mgr=files.create(root,false)
+   assert(panes.current(mgr,0).get("dir")==root,"fixture initialized before creating manager")
+   frame(mgr,win)
+   frame(mgr,win)
+   assert(!gui.window_visible("navigation") && !gui.window_visible("documents"),"normal browsing has no extra horizontal toolbar")
+   select_path(mgr,child)
+   keypress(mgr,win,key.KEY_ENTER,key.MOD_CONTROL)
+   assert(current_tab(mgr).get("dir")==child && mgr.get("panes")[0].get("tabs").len==2,"open selected folder directly in new tab")
+   keypress(mgr,win,key.KEY_W,key.MOD_CONTROL)
+   assert(current_tab(mgr).get("dir")==root,"original folder retained")
+   keypress(mgr,win,key.KEY_T,key.MOD_CONTROL|key.MOD_SHIFT)
+   assert(current_tab(mgr).get("dir")==child,"reopen recently closed tab")
+   keypress(mgr,win,key.KEY_PAGE_UP,key.MOD_CONTROL)
+   assert(current_tab(mgr).get("dir")==root,"previous tab")
+   keypress(mgr,win,key.KEY_1,key.MOD_CONTROL)
+   assert(current_tab(mgr).get("view")==1,"icons view")
+   keypress(mgr,win,key.KEY_2,key.MOD_CONTROL)
+   assert(current_tab(mgr).get("view")==0,"details view")
+   keypress(mgr,win,key.KEY_3,key.MOD_ALT)
+   assert(current_tab(mgr).get("view")==2,"compact view with Alt+3")
+   keypress(mgr,win,key.KEY_1,key.MOD_ALT)
+   assert(current_tab(mgr).get("view")==1,"icons with Alt+1")
+   keypress(mgr,win,key.KEY_2,key.MOD_ALT)
+   assert(current_tab(mgr).get("view")==0,"details with Alt+2")
+   keypress(mgr,win,key.KEY_3,key.MOD_CONTROL)
+   current_tab(mgr)["iconZoom"]=4
+   keypress(mgr,win,key.KEY_T,key.MOD_CONTROL)
+   assert(current_tab(mgr).get("view")==2 && current_tab(mgr).get("iconZoom")==4,"new tabs inherit view and icon size")
+   files.run_command(mgr,win,"close-others")
+   assert(mgr.get("panes")[0].get("tabs").len==1,"close other tabs keeps active")
+   keypress(mgr,win,key.KEY_D,key.MOD_CONTROL)
+   assert(mgr.get("pins",[]).contains(root),"bookmark")
+   assert(bookmarks.load().contains(root),"bookmark persists in XDG config")
+   keypress(mgr,win,key.KEY_D,key.MOD_CONTROL)
+   assert(!mgr.get("pins",[]).contains(root) && !bookmarks.load().contains(root),"unbookmark persists")
+   keypress(mgr,win,key.KEY_R,key.MOD_CONTROL)
+   frame(mgr,win)
+   keypress(mgr,win,key.KEY_2,key.MOD_CONTROL)
+   frame(mgr,win)
+   right_click(mgr,win,child)
+   assert(popup("newtab").len>0,"right click folder shows open in new tab")
+   assert(popup("copyFiles").len>0 && popup("settings#menu").len>0,"contextual clipboard and settings")
+   assert(popup("operations#menu").len>0 && popup("more#menu").len>0 &&
+      popup("selectionTools#menu").len>0,"discoverable transfer, inspection and selection groups")
+   #linux {
+      def history=popup("operationHistory#menu")
+      assert(history.len>0 && gui.accessibility_action(history.get("id"),"activate"),"operation history dropdown")
+      frame(mgr,win)
+      assert(popup("undo").len>0 && popup("undo").get("disabled",false),"empty undo is disabled")
+      assert(popup("redo").len>0 && popup("redo").get("disabled",false),"empty redo is disabled")
+      gui.close_all_popups()
+      frame(mgr,win)
+      right_click(mgr,win,child)
+   } #endif
+   assert(gui.accessibility_action(popup("selectionTools#menu").get("id"),"activate"),"selection dropdown")
+   frame(mgr,win)
+   assert(popup("all").len>0 && gui.accessibility_action(popup("all").get("id"),"activate"),"select all from dropdown")
+   frame(mgr,win)
+   assert(sel.mark_count(current_tab(mgr))==2,"selection dropdown changes actual selected rows")
+   sel.clear_marks(current_tab(mgr))
+   right_click(mgr,win,child)
+   assert(gui.accessibility_action(popup("newtab").get("id"),"activate"),"activate context open tab")
+   frame(mgr,win)
+   assert(current_tab(mgr).get("dir")==child,"right click action opened actual directory")
+   keypress(mgr,win,key.KEY_W,key.MOD_CONTROL)
+   frame(mgr,win)
+   select_path(mgr,specimen)
+   def offer=clip.capture(sel.selected_rows(current_tab(mgr)),true)
+   assert(offer.get("cut") && offer.get("paths").len==1,"structured file cut offer")
+   assert(clip.resolve(offer,offer.get("text")).get("cut"),"same clipboard offer keeps cut semantics")
+   def external=clip.resolve(offer,"file://"+str.str_replace(specimen," ","%20"))
+   assert(external.get("rows",[]).len==1 && !external.get("cut",true),"external local URI only copies")
+   assert(clip.resolve(offer,"file://remote.invalid/path").len==0 && clip.resolve(offer,"not a path").len==0 && clip.resolve(offer,"file:///tmp/%QQ").len==0,"reject invalid clipboard")
+   keypress(mgr,win,key.KEY_C,key.MOD_CONTROL)
+   assert(current_tab(mgr).get("message","")=="Cannot set the system clipboard." && mgr.get("fileClipboard",{}).len==0,
+      "headless copy must not report a native offer that it cannot publish")
+   #linux {
+      keypress(mgr,win,key.KEY_X,key.MOD_CONTROL)
+      assert(current_tab(mgr).get("message","")=="Cannot set the system clipboard." && mgr.get("fileClipboard",{}).len==0,
+         "headless cut failure cannot create a stale local move offer")
+      assert(fs.is_file(specimen),"cut is non-destructive before paste")
+      files.run_command(mgr,win,"new-file")
+      assert(current_tab(mgr).get("editing")=="file","empty file uses existing name editor")
+      current_tab(mgr)["draft"]="note a.txt"
+      keypress(mgr,win,key.KEY_ENTER)
+      assert(current_tab(mgr).get("editing")=="file" && unwrap(file_read(specimen))=="original","exclusive create cannot overwrite")
+      current_tab(mgr)["draft"]="empty.txt"
+      keypress(mgr,win,key.KEY_ENTER)
+      assert(fs.is_file(root+"/empty.txt"),"new empty file")
+      _=file_remove(root+"/empty.txt")
+   } #endif
+   files.close(mgr)
+   gfx.shutdown()
+   _=file_remove(specimen)
+   _=fs.remove_dir(child)
+   _=fs.remove_dir(root)
+   print("FILES-MANAGER-ACTIONS-OK")
+}
+main()
+NYX
+}
+
+shape files_manager_chrome {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "FILES-MANAGER-CHROME-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.path as path
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.ui as files
+use core.os.render.viewer.files.routes as routes
+use core.os.render.viewer.files.system as tasks
+use core.os.render.viewer.files.browser.panes as panes
+use core.os.render.viewer.files.browser.selection as sel
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.window.consts as key
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"CPU-only backend")
+def win=gfx.init_window(1000,800,"Manager chrome")
+assert(win,"mock window")
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.set_dense(true)
+def root=path.join(path.normalize("."),"etc/assets/images/icons")
+def mgr=files.create(root,false)
+
+fn frame(dict state,f64 logical=340.0,f64 zoom=0.85,int event=0,bool navigation_only=false) {
+   def w=logical*zoom,h=560.0*zoom
+   gui.set_scale(zoom)
+   if event!=0 { _=gui.feed_event(key.EVENT_KEY_PRESSED,{"key":event}) }
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   if navigation_only { files.draw_navigation(state,w) }
+   else { files.draw(state,win,w,h,60,0,0) }
+   gui.end_frame()
+}
+
+fn widget(str full) dict {
+   def a=gui.accessibility_tree()
+   for root in a.get("children",[]) {
+      for node in root.get("children",[]) {
+         if node.get("id","")==full { return node }
+      }
+   }
+   for node in a.get("orphans",[]) {
+      if node.get("id","")==full { return node }
+   }
+   return dict(0)
+}
+
+fn popup(str suffix) dict {
+   def a=gui.accessibility_tree()
+   for root in a.get("children",[]) {
+      for node in root.get("children",[]) {
+         def id=node.get("id","")
+         if str.startswith(id,"~") && str.endswith(id,"::"+suffix) { return node }
+      }
+   }
+   for node in a.get("orphans",[]) {
+      def id=node.get("id","")
+      if str.startswith(id,"~") && str.endswith(id,"::"+suffix) { return node }
+   }
+   return dict(0)
+}
+
+fn activate(str id) {
+   def item=widget(id)
+   assert(item.len>0,"visible control "+id)
+   assert(gui.accessibility_action(id,"activate"),"activate "+id+" "+to_str(item))
+}
+
+fn choose(str suffix) {
+   def item=popup(suffix)
+   assert(item.len>0 && !item.get("disabled",false),"enabled popup action "+suffix)
+   assert(gui.accessibility_action(item.get("id"),"activate"),"activate menu "+suffix)
+}
+
+fn bounds(str id) list {
+   def n=widget(id)
+   assert(n.len>0 && n.get("name","").len>0,"named visible control "+id)
+   n.get("bounds")
+}
+
+fn within(str id,f64 w,f64 h) {
+   def b=bounds(id)
+   assert(float(b[0])>=0.0 && float(b[1])>=0.0 && float(b[2])>0.0 && float(b[3])>0.0 &&
+      float(b[0])+float(b[2])<=w+1.0 && float(b[1])+float(b[3])<=h+1.0,"control within viewport "+id+" "+to_str(b))
+}
+
+for zoom in [0.85,1.0,1.25] {
+   for width in [300.0,340.0,540.0,620.0,930.0,1120.0] {
+      frame(mgr,width,zoom)
+      frame(mgr,width,zoom)
+      def w=width*zoom,h=560.0*zoom
+      for id in ["lateral::viewfiles","lateral::viewprocesses","lateral::viewperformance","lateral::viewnetwork","lateral::viewstorage","lateral::managerMenu",
+         "pane0::folders#tab0","pane0::add","pane0::back","pane0::parentFolder","pane0::edit","pane0::folderMenu",
+         "pane0::filter","pane0::viewOptions","pane0::row0"] {
+         within(id,w,h)
+      }
+      def geometry=panes.manager_layout(w,zoom,false,false)
+      def rail=gui.window_rect("lateral")
+      assert(rail.len==4 && float(rail[0])==0.0 && float(mgr.get("paneLeft"))==float(geometry.get("sidebar")),"one sidebar owns actual pane geometry")
+      assert(!gui.window_visible("places") && !gui.window_visible("folders"),"no separate sidebar windows")
+      if geometry.get("expanded",false) {
+         within("lateral::places#header",w,h)
+         within("lateral::folderTree#header",w,h)
+         assert(widget("lateral::here").len==0 && widget("lateral::parent").len==0,"no redundant tree toolbar")
+         within("lateral::home",w,h)
+         def f=bounds("lateral::viewfiles"),p=bounds("lateral::places#header"),t=bounds("lateral::folderTree#header"),n=bounds("lateral::viewprocesses")
+         assert(float(f[1])<float(p[1]) && float(p[1])<float(t[1]) && float(t[1])<float(n[1]),"file locations and tree above System links")
+      } else { assert(widget("lateral::home").len==0,"compact rail keeps content space") }
+      def address=bounds("pane0::back")
+      def menu=bounds("pane0::folderMenu")
+      def edit=bounds("pane0::edit")
+      assert(abs(float(address[1])-float(menu[1]))<=1.0 && abs(float(edit[1])-float(menu[1]))<=1.0,
+         "narrow address controls remain on one row")
+      assert(float(edit[0])+float(edit[2])<=float(menu[0])+1.0,"nonoverlapping address buttons")
+      def filter=bounds("pane0::filter")
+      def view=bounds("pane0::viewOptions")
+      assert(abs(float(filter[1])-float(view[1]))<=1.0 && float(filter[0])+float(filter[2])<=float(view[0])+1.0,
+         "search and compact view menu share a row")
+      assert(float(mgr.get("paneTop"))<=4.0*zoom+1.0 && !gui.window_visible("navigation") && !gui.window_visible("documents"),"no separate Manager chrome or document strip")
+      assert(abs(float(bounds("pane0::row0")[3])-24.0*zoom)<=1.0,"dense file row")
+      assert(float(bounds("pane0::folders#tab0")[2])<=132.0*zoom+1.0,"single folder tab stays compact")
+      def pane_hits=mgr.get("paneHits",[])
+      assert(pane_hits.len==1 && pane_hits[0].get("side")==0 &&
+         float(pane_hits[0].get("bounds")[2])>0.0,"actual single pane hit geometry")
+   }
+}
+
+frame(mgr)
+def tab=panes.current(mgr,0)
+assert(tab.get("filtered",[]).len>20,"initial real tab snapshot "+to_str(tab.get("filtered",[]).len)+" "+to_str(panes.current(mgr,0).get("filtered",[]).len))
+assert(gui.accessibility_action("pane0::filter","set_value","folder"),"search actual files")
+frame(mgr)
+assert(tab.get("query")=="folder" && tab.get("filtered",[]).len>0 && tab.get("filtered",[]).len<tab.get("groups")[1].len,
+   "filter is usable on a narrow pane: query="+to_str(tab.get("query"))+" filtered="+to_str(tab.get("filtered",[]).len)+" files="+to_str(tab.get("groups")[1].len)+" widget="+to_str(widget("pane0::filter").get("value"))+" current="+to_str(panes.current(mgr,0).get("query"))+"/"+to_str(panes.current(mgr,0).get("filtered",[]).len)+" same="+to_str(to_int(tab)==to_int(panes.current(mgr,0))))
+activate("pane0::row0")
+frame(mgr)
+assert(sel.mark_count(tab)==1,"actual selected row")
+activate("pane0::viewOptions")
+frame(mgr)
+choose("mode1")
+frame(mgr)
+assert(tab.get("view")==1 && tab.get("columns")>=1,"grid view through menu")
+activate("pane0::viewOptions")
+frame(mgr)
+choose("mode2")
+frame(mgr)
+assert(tab.get("view")==2 && abs(float(bounds("pane0::row0")[3])-20.0*0.85)<=1.0,"compact view through menu")
+activate("pane0::viewOptions")
+frame(mgr)
+choose("descending")
+frame(mgr)
+assert(tab.get("descending") && sel.mark_count(tab)==0,"sort uses selection-safe filtered ordering")
+activate("pane0::viewOptions")
+frame(mgr)
+choose("show_hidden")
+frame(mgr)
+assert(tab.get("hidden"),"hidden file preference reachable in narrow view")
+activate("pane0::edit")
+frame(mgr)
+frame(mgr)
+assert(tab.get("editing")=="location" && widget("pane0::draft").len>0,"edit location remains discoverable")
+activate("pane0::cancel")
+frame(mgr)
+assert(tab.get("editing")=="","cancel location edit")
+frame(mgr)
+activate("pane0::folderMenu")
+frame(mgr)
+assert(popup("locations#menu").len>0 && popup("reload").len>0 && popup("folder").len>0,"location and folder actions reachable")
+choose("folder")
+frame(mgr)
+frame(mgr)
+assert(tab.get("editing")=="folder" && widget("pane0::draft").len>0,"new folder enters existing editing workflow")
+activate("pane0::cancel")
+frame(mgr)
+frame(mgr)
+activate("pane0::folderMenu")
+frame(mgr)
+choose("locations#menu")
+frame(mgr)
+choose("workspace")
+frame(mgr)
+assert(tab.get("dir")==mgr.get("cwd"),"locations menu uses actual workspace directory")
+_=finder.visit(tab,root)
+frame(mgr)
+
+;; Each mode publishes real clipped directory hit rectangles for the
+;; pointer router. The path is never inferred from a tile index alone.
+def icons_dir=tab.get("dir")
+_=finder.visit(tab,path.dirname(icons_dir))
+tab["query"]="icons"
+tab["dirty"]=true
+for mode in [0,1,2] {
+   tab["view"]=mode
+   frame(mgr)
+   mut found=false
+   for hit in mgr.get("rowHits",[]) {
+      if hit.get("source")!="file" || hit.get("path")!=icons_dir { continue }
+      def b=hit.get("bounds",[])
+      assert(hit.get("directory") && hit.get("side")==0 && int(hit.get("serial",-1))==int(tab.get("serial",0)) &&
+         b.len==4 && float(b[2])>0.0 && float(b[3])>0.0 && float(b[1])>=float(mgr.get("paneTop")) &&
+         float(b[1])+float(b[3])<=float(mgr.get("paneBottom"))+1.0,"physical directory hit in view "+to_str(mode))
+      found=true
+   }
+   assert(found,"directory hit published in view "+to_str(mode))
+}
+_=finder.visit(tab,icons_dir)
+frame(mgr)
+
+activate("pane0::add")
+frame(mgr)
+assert(mgr.get("panes")[0].get("tabs").len==2,"new tab")
+frame(mgr)
+activate("pane0::close")
+frame(mgr)
+assert(mgr.get("panes")[0].get("tabs").len==1,"close tab")
+for i in range(6) { panes.open_tab(mgr,0) }
+frame(mgr)
+activate("pane0::allTabs")
+frame(mgr)
+choose("tab0")
+frame(mgr)
+assert(mgr.get("panes")[0].get("index")==0,"overflow selects an actual off-strip tab")
+
+activate("lateral::managerMenu")
+frame(mgr)
+choose("split")
+frame(mgr)
+assert(mgr.get("dual") && float(mgr.get("paneSplit"))==0.0 && widget("pane0::filter").len>0,
+   "narrow split keeps two folders but displays the active pane")
+frame(mgr)
+activate("lateral::managerMenu")
+frame(mgr)
+choose("otherPane")
+frame(mgr)
+assert(mgr.get("active")==1 && widget("pane1::filter").len>0 && widget("pane0::filter").len==0,
+   "narrow pane switch remains discoverable")
+assert(mgr.get("paneHits",[]).len==1 && mgr.get("paneHits")[0].get("side")==1,"narrow hit geometry follows actual active pane")
+frame(mgr,930.0)
+assert(float(mgr.get("paneSplit"))>0.0 && widget("pane0::filter").len>0 && widget("pane1::filter").len>0,
+   "widening restores actual side-by-side panes")
+assert(mgr.get("paneHits",[]).len==2 && mgr.get("paneHits")[0].get("side")==0 && mgr.get("paneHits")[1].get("side")==1,
+   "dual hit metadata records both actual panes")
+def right=panes.current(mgr,1)
+_=finder.visit(right,mgr.get("cwd"))
+frame(mgr,930.0)
+assert(panes.current(mgr,0).get("dir")!=right.get("dir"),"split histories stay independent")
+activate("lateral::managerMenu")
+frame(mgr,930.0)
+assert(popup("copy").len>0 && popup("move").len>0,"transfer commands retained in compact menu")
+gui.close_all_popups()
+frame(mgr,930.0)
+activate("lateral::managerMenu")
+frame(mgr,930.0)
+choose("split")
+frame(mgr,930.0)
+assert(!mgr.get("dual") && mgr.get("active")==0,"return to a single pane")
+
+;; The explicit viewport geometry is shared by the browser and its drop
+;; targets; preferences survive a narrow layout without negative extents.
+for zoom in [0.75,0.85,1.25,2.0] {
+   for logical in [240.0,340.0,619.0,620.0,919.0,920.0,1120.0] {
+      for pair in [[false,false],[true,false],[false,true]] {
+         def w=logical*zoom
+         def pos=panes.manager_layout(w,zoom,pair[0],pair[1])
+         assert(float(pos.get("pane_w"))>0.0 && float(pos.get("sidebar"))>=0.0,"positive actual pane extents")
+         if pair[0] { assert(pos.get("dual")== (logical>=620.0) && !pos.get("peek"),"split responsive threshold") }
+         if pair[1] { assert(pos.get("peek")== (logical>=620.0) && !pos.get("dual"),"preview responsive threshold") }
+         if pos.get("dual") { assert(float(pos.get("second_x"))<w,"second pane within viewport") }
+      }
+   }
+}
+
+;; One primary navigation strip, with storage owned by Files.
+frame(mgr,930.0)
+assert(widget("navigation::views#tab0").len==0,"no horizontal workspace tabs")
+activate("lateral::managerMenu")
+frame(mgr,930.0)
+assert(popup("postfx").len==0,"image effects are not a global menu")
+gui.close_all_popups()
+frame(mgr,930.0)
+#linux {
+   def folder=panes.current(mgr,0).get("dir")
+   activate("lateral::viewstorage")
+   frame(mgr,930.0)
+   assert(mgr.get("page")==0 && files.storage_visible(mgr),"storage stays inside Files")
+   assert(widget("storageAnalysis::space_path").len>0,"folder scanner is visible")
+   assert(widget("pane0::filter").len==0,"storage owns file-area input")
+   activate("lateral::viewfiles")
+   frame(mgr,930.0)
+   assert(!files.storage_visible(mgr) && panes.current(mgr,0).get("dir")==folder,"return preserves browser folder")
+} #endif
+#linux {
+   def before=panes.current(mgr,0).get("dir")
+   for item in [["viewprocesses",0],["viewperformance",1],["viewnetwork",2]] {
+      activate("lateral::"+item[0])
+      frame(mgr,930.0)
+      frame(mgr,930.0)
+      assert(mgr.get("page")==routes.SYSTEM && tasks.system_page()==item[1],"System section routes directly from sidebar")
+      assert(widget("main::sections#tab0").len==0,"no duplicate section tabs")
+      assert(widget("lateral::home").len>0 && widget("lateral::folderTree#header").len>0,"file navigation remains available")
+      assert(float(gui.window_rect("main")[0])>=float(gui.window_rect("lateral")[2]),"System does not overlap sidebar")
+   }
+   assert(panes.current(mgr,0).get("dir")==before,"system navigation preserves folder")
+   activate("lateral::home")
+   frame(mgr,930.0)
+   assert(mgr.get("page")==routes.FILES && panes.current(mgr,0).get("dir")==mgr.get("home"),"place from Network returns directly to Files")
+} #endif
+files.close(mgr)
+gfx.shutdown()
+print("FILES-MANAGER-CHROME-OK")
+NY
+}
+
+shape files_manager_locations {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "FILES-MANAGER-LOCATIONS-OK"
+  source ny <<'NY'
+use core
+use core.os (ticks,file_write,file_read,file_remove,msleep)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.render.viewer.files.browser.locations as loc
+use core.os.render.window.fileuri as uri
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.files.browser.clipboard as clip
+use core.os.render.viewer.files.ops.transfers as transfers
+use core.os.render.viewer.files.ops as ops
+
+fn main() {
+   def root=path.temp_dir()+"/nytrix-location-"+to_str(ticks())
+   assert(is_ok(fs.make_dir(root)),"fixture")
+   def child=root+"/a b+#%"
+   assert(is_ok(fs.make_dir(child)),"folder")
+   def address=loc.file_uri(child)
+   assert(loc.parse(address).get("value")==child,"canonical local URI round-trip")
+   assert(loc.parse("file://localhost"+slice(address,7,address.len)).get("value")==child,"localhost file URI")
+   assert(loc.parse("file://server/tmp").len==0,"reject nonlocal file authority")
+   assert(uri.parse_list(address+"\r\n# comment\r\n").len==1,"native URI list")
+   assert(uri.parse_list(address+"\nfile://remote.invalid/path").len==0,"whole invalid list rejected")
+   assert(uri.decode("FILE:///tmp/a%0Ab")=="/tmp/a\nb","escaped newline preserved")
+   assert(uri.decode("file:///tmp/%00")=="" && uri.decode("file:///tmp/%x0")=="","reject invalid native URI")
+   assert(loc.parse("file:///tmp/%00").len==0 && loc.parse("file:///tmp/%XY").len==0,"reject malformed URI")
+   assert(loc.parse("smb://server/share").get("kind")=="remote","SMB address")
+   assert(loc.parse("sftp://server/home").get("kind")=="remote","SFTP address")
+   assert(loc.parse("smb://user:pass@server/share").len==0,"reject credentials")
+   assert(loc.parse("https://server/file").len==0,"no implicit web navigation")
+   def tab=finder.create(root,false)
+   assert(finder.visit(tab,address) && tab.get("dir")==child,"file URI visits real folder")
+   def file=child+"/test.txt"
+   assert(is_ok(file_write(file,"same bytes")),"sample")
+   def cutOffer={"mime":"x-special/gnome-copied-files","owned":false,"text":"cut\n"+uri.encode(file)}
+   assert(clip.native_cut(cutOffer) && clip.native_entries(dict(0),cutOffer).len==1,"native cut offer")
+   assert(!clip.native_cut({"text":"cut\n"+file}),"plain text cannot request a move")
+   assert(clip.native_entries(dict(0),{"mime":"text/uri-list","text":uri.encode(file)+"\nfile://remote.invalid/file"}).len==0,"reject mixed remote offer")
+   if ops.supported() {
+      def rows=transfers.incoming([file])
+      assert(transfers.batch(rows,child,true).len==0,"no move into same folder")
+      def q=transfers.batch(rows,child,false)
+      assert(q.len>0,"same folder duplicate")
+      def deadline=ticks()+10000000000
+      while ticks()<deadline && q.get("state")=="running" {
+         _=transfers.advance(q)
+         msleep(1)
+      }
+      assert(q.get("state")=="done" && unwrap(file_read(child+"/test (1).txt"))=="same bytes","safe same-folder duplicate")
+      assert(unwrap(file_read(file))=="same bytes","source retained")
+      transfers.release_batch(q)
+      _=file_remove(child+"/test (1).txt")
+   }
+   _=file_remove(file)
+   _=fs.remove_dir(child)
+   _=fs.remove_dir(root)
+}
+main()
+print("FILES-MANAGER-LOCATIONS-OK")
+NY
+}
+
+shape files_manager_pointer {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "FILES-MANAGER-POINTER-OK"
+  source ny <<'NY'
+use core
+use core.os.path as path
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.ui as files
+use core.os.render.viewer.files.browser.panes as panes
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.window.consts as key
+use core.os.render.window.platform.api (MOUSE_BUTTON_MIDDLE,MOUSE_BUTTON_4,MOUSE_BUTTON_5)
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"CPU backend")
+def win=gfx.init_window(1120,720,"Manager mouse")
+assert(win,"mock window")
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(0.85)
+def root=path.normalize("etc/assets")
+def mgr=files.create(root,false)
+def first=panes.current(mgr,0)
+def home=first.get("dir")
+def child=path.join(home,"images")
+
+fn frame(dict s,bool cover=false) {
+   gui.prepare_input(0,1120.0,720.0)
+   gui.begin_frame(0,0,1120.0,720.0)
+   files.draw(s,win,1120.0,720.0,60,0,0)
+   if cover {
+      def r=s.get("paneHits")[0].get("bounds")
+      gui.show_window("cover",true)
+      if gui.begin_window("cover","Cover",r[0],r[1],r[2],r[3],{"pinned":true,"titlebar":false,"movable":false,"resizable":false}) {
+         gui.text("Owns pointer")
+         gui.end_window()
+      }
+      _=gui.focus_window("cover")
+   } else { gui.show_window("cover",false) }
+   gui.end_frame()
+}
+
+fn pane(dict s,int side) list {
+   for hit in s.get("paneHits",[]) { if hit.get("side")==side { return hit.get("bounds") } }
+   return list(0)
+}
+
+fn row(dict s,str folder) list {
+   for hit in s.get("rowHits",[]) {
+      if hit.get("source")=="file" && hit.get("path")==folder { return hit.get("bounds") }
+   }
+   return list(0)
+}
+
+fn press(dict s,int button,list r,int typ=key.EVENT_MOUSE_BUTTON_PRESSED) bool {
+   assert(r.len==4,"actual row/pane rect")
+   files.pointer_event(s,win,typ,{"button":button,"x":float(r[0])+float(r[2])*0.5,"y":float(r[1])+float(r[3])*0.5})
+}
+
+assert(finder.visit(first,child),"visit child")
+frame(mgr)
+assert(press(mgr,MOUSE_BUTTON_4,pane(mgr,0)) && first.get("dir")==home,"side back uses existing history")
+frame(mgr)
+assert(press(mgr,MOUSE_BUTTON_5,pane(mgr,0)) && first.get("dir")==child,"side forward restores folder")
+frame(mgr)
+assert(!press(mgr,MOUSE_BUTTON_4,pane(mgr,0),key.EVENT_MOUSE_BUTTON_RELEASED),"release never navigates")
+assert(first.get("dir")==child,"release did not change history")
+assert(finder.visit(first,home),"parent")
+for mode in [0,1,2] {
+   first["view"]=mode
+   first["query"]="images"
+   first["dirty"]=true
+   frame(mgr)
+   def target=row(mgr,child)
+   assert(press(mgr,MOUSE_BUTTON_MIDDLE,target),"middle directory opens new tab "+to_str(mode))
+   assert(mgr.get("panes")[0].get("tabs").len==2 && panes.current(mgr,0).get("dir")==child,"actual directory in separate tab")
+   assert(first.get("dir")==home,"original folder remains unchanged")
+   assert(!press(mgr,MOUSE_BUTTON_MIDDLE,target),"stale geometry cannot open another tab")
+   panes.close_tab(mgr,0)
+}
+;; Both Places and folder-tree rows now belong to the same lateral
+;; window. Middle-click opens a tab and still refuses stale rectangles.
+mgr["pins"]=[child]
+frame(mgr)
+mut list place=[]
+for hit in mgr.get("rowHits",[]) {
+   if hit.get("source")=="place" && hit.get("path")==child { place=hit.get("bounds") }
+}
+assert(place.len==4 && gui.top_window_at(float(place[0])+2.0,float(place[1])+2.0)=="lateral","pin shares unified sidebar owner")
+assert(press(mgr,MOUSE_BUTTON_MIDDLE,place),"middle-click pinned folder opens new tab")
+assert(mgr.get("panes")[0].get("tabs").len==2 && panes.current(mgr,0).get("dir")==child,"sidebar pin tab")
+panes.close_tab(mgr,0)
+frame(mgr)
+gui.open_popup("block",10.0,10.0)
+assert(!press(mgr,MOUSE_BUTTON_MIDDLE,row(mgr,child)),"popup owns mouse")
+gui.close_all_popups()
+frame(mgr,true)
+assert(!press(mgr,MOUSE_BUTTON_MIDDLE,row(mgr,child)),"topmost window prevents click-through")
+frame(mgr)
+panes.split_view(mgr)
+def right=panes.current(mgr,1)
+assert(finder.visit(right,child),"independent right history")
+frame(mgr)
+assert(press(mgr,MOUSE_BUTTON_4,pane(mgr,1)) && right.get("dir")==home && mgr.get("active")==1,"right pane back")
+assert(first.get("dir")==home,"left pane unchanged")
+frame(mgr)
+assert(press(mgr,MOUSE_BUTTON_5,pane(mgr,1)) && right.get("dir")==child,"right pane forward")
+files.close(mgr)
+gfx.close_window()
+print("FILES-MANAGER-POINTER-OK")
+NY
+}
+
+shape files_model {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-MODEL-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read, msleep, ticks)
+use core.checksum as crc
+use core.os.atomic as atom
+use core.os.render.viewer.files.preview.geometry as geo
+use core.os.render.viewer.files.preview.turntable as orbit
+
+def quad = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n"
+assert(geo.decode(quad, "quad.obj").get("triangles") == 2, "fan")
+assert(geo.decode(quad + "f 2 3 9\n", "broken.obj").len == 0, "indices")
+def stl = "solid s\nfacet normal 0 0 1\nouter loop\n vertex 0 0 0\n vertex 1 0 0\n vertex 0 1 0\nendloop\nendfacet\nendsolid\n"
+assert(geo.decode(stl, "sample.stl").get("triangles") == 1, "ASCII STL")
+def buf = bytes_new_raw(135)
+memset(buf, 0, 135)
+store32(buf, 1, 80)
+store32_f32(buf, 1.0, 108)
+store32_f32(buf, 1.0, 124)
+assert(geo.decode(init_str(buf, 134), "mesh.stl").get("triangles") == 1, "binary STL")
+def gltf = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"count\":3,\"componentType\":5126,\"type\":\"VEC3\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"nodes\":[{\"mesh\":0}]}"
+assert(geo.decode(gltf, "example.gltf").get("triangles") == 1, "embedded glTF")
+def cow = unwrap(file_read("etc/assets/models/Cow.glb"))
+def model = geo.decode(cow, "Cow.glb")
+assert(model.get("triangles") == 5804, "indexed GLB")
+def points = model.get("points")
+def a = orbit.render(points, 0.55, 0.22, 1.0)
+def b = orbit.render(points, 1.60, 0.78, 1.0)
+assert(crc.crc32(a.get("data")) != crc.crc32(b.get("data")), "orbit changes pixels")
+for img in [a, b] {
+   def pixels = img.get("data")
+   mut count = 0
+   mut i = 3
+   while i < pixels.len {
+      if load8(pixels, i) > 0 {
+         def x = int(i / 4) % orbit.edge
+         def y = int(i / (orbit.edge * 4))
+         assert(x > 4 && y > 4 && x < orbit.edge - 4 && y < orbit.edge - 4, "fitted model remains in bounds")
+         count += 1
+      }
+      i += 4
+   }
+   assert(count > 12000, "solid model")
+}
+def stop = atom.atomic_i64()
+atom.atomic_store(stop, 1)
+assert(orbit.render(points, 0.0, 0.0, 1.0, stop).len == 0, "cancel")
+atom.atomic_free(stop)
+def state = dict(24)
+state["yaw"] = 0.8
+state["tilt"] = 0.2
+state["magnify"] = 1.0
+assert(orbit.launch(state, points), "rotate worker")
+def deadline = ticks() + 10000000000
+while state.get("rotation") && ticks() < deadline {
+   assert(!orbit.poll(state, true), "discard previous selection")
+   msleep(1)
+}
+assert(!state.get("rotation"), "joined")
+orbit.close(state)
+print("FILES-MODEL-OK")
+NY
+}
+
+shape files_ops {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-OPS-OK"
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+use core.os (file_write, file_read, file_exists, file_remove, msleep, ticks)
+use core.os.fs as fs
+use core.str as str
+use core.os.render.viewer.files.ops as ops
+fn wait_job(dict task) int {
+   def deadline = ticks() + 5000000000
+   while ops.poll(task) == 1 && ticks() < deadline { msleep(4) }
+   if ops.poll(task) == 1 { ops.close(task) panic("transfer timed out") }
+   ops.poll(task)
+}
+fn exercise() {
+   def dir = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
+   assert(dir.len > 1 && fs.is_dir(dir), "private directory")
+   defer {
+      for name in fs.list_dir(dir) { _ = file_remove(dir + "/" + name) }
+      _ = fs.remove_dir(dir)
+   }
+   def src = dir + "/original.bin"
+   def dest = dir + "/copied.bin"
+   def moved = dir + "/moved.bin"
+   def binary = unwrap(file_read("etc/assets/fonts/jetbrains.ttf"))
+   assert(!is_err(file_write(src, binary)), "binary fixture")
+   def copy = ops.start(src, dest, false)
+   assert(wait_job(copy) == 0 && copy.get("done") == binary.len && copy.get("total") == binary.len, "bytes transferred")
+   assert(unwrap(file_read(dest)) == binary, "binary contents")
+   assert(!is_err(file_write(src, "different")), "source updated")
+   assert(wait_job(ops.start(src, dest, false)) == -17 && unwrap(file_read(dest)) == binary, "copy never replaces")
+   assert(wait_job(ops.start(src, dest, true)) == -17 && file_exists(src), "move never replaces")
+   assert(wait_job(ops.start(src, moved, true)) == 0 && !file_exists(src) && unwrap(file_read(moved)) == "different", "move")
+   assert(wait_job(ops.start(src, dir + "/absent", false)) < 0 && !file_exists(dir + "/absent"), "failed copy leaves no file")
+   def cancel = ops.start(dest, src, false)
+   ops.cancel(cancel)
+   def result = wait_job(cancel)
+   assert((result == -125 && !file_exists(src)) || (result == 0 && unwrap(file_read(src)) == binary), "cancel publishes no partial file")
+}
+if ops.supported() { exercise() }
+print("FILES-OPS-OK")
+NY
+}
+
+shape files_picker {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-PICKER-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.browser.picker as picker
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.window.consts
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1200,1600,"Picker"),"mock")
+gui.set_headless_input(true)
+fn frame(dict model,f64 zoom) list {
+   def w=288.0*zoom
+   def h=510.0*zoom
+   gui.set_scale(zoom)
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   gui.begin_window("files","",0.0,0.0,w,h,{"pinned":true,"titlebar":false,"movable":false,"resizable":false})
+   _=picker.draw(model,0)
+   gui.end_window()
+   gui.end_frame()
+   gui.accessibility_tree()["children"][0]["children"]
+}
+for zoom in [0.75,1.0,1.25,1.5,2.0,3.0] {
+   def m=picker.create("etc/labs/tests/code/probes/ui/fixtures","files")
+   m["focus"]=true
+   def nodes=frame(m,zoom)
+   def rows=m["filtered"]
+   assert(rows.len>10,"fixture list")
+   assert(picker.shortcut(m,KEY_DOWN,false,false) && m["selected"]==rows[0][1],"first row")
+   assert(picker.shortcut(m,KEY_PAGE_DOWN,false,false) && m["index"]==m["pageRows"],"page by visible rows")
+   assert(picker.shortcut(m,KEY_END,false,false) && m["index"]==rows.len-1,"last row")
+   _=frame(m,zoom)
+   assert(picker.shortcut(m,KEY_PAGE_UP,false,false) && m["index"]==rows.len-1-m["pageRows"],"page up")
+   gui.request_focus("files::file_row_2")
+   assert(picker.shortcut(m,KEY_F2,false,false) && m["name"]==rows[2][0] && m["editing"]=="rename","rename focused row")
+   assert(picker.shortcut(m,KEY_ESCAPE,false,false) && m["editing"]=="","cancel without a filesystem change")
+   _=finder.select_row(m,5)
+   gui.request_focus("files::file_row_2")
+   assert(picker.shortcut(m,KEY_ENTER,false,false) && m.get("chosen")==rows[2][1],"tab focus beats stale selection")
+   assert(picker.shortcut(m,KEY_F,false,true)==false,"unrelated shortcut")
+   mut count=0
+   for node in nodes {
+      if node["role"]=="button" {
+         def rect=node["bounds"]
+         assert(node["name"]!="" && float(rect[2])>=zoom*26.0-1.0,"accessible button at physical size")
+         count+=1
+      }
+   }
+   assert(count>=8,"picker toolbar")
+   m["query"]="no-result-xyzt"
+   m["dirty"]=true
+   _=frame(m,zoom)
+   assert(m["filtered"].len==0 && !finder.selected(m).len,"empty filter clears selection")
+   assert(!finder.visit(m,"__missing_directory_123456") && m["message"]!="" && m["history"].len==1,"failed navigation does not replace history")
+}
+fn has_control(list nodes,str id) bool {
+   for node in nodes { if node.get("id","")==id { return true } }
+   false
+}
+def empty=picker.create("etc/labs/tests/code/probes/ui/fixtures","files",true)
+empty["groups"]=[[],[]] empty["defaultRows"]=nil empty["dirty"]=true
+assert(!has_control(frame(empty,1.0),"files::file_all"),"empty folder is independent of the file-kind filter")
+empty["groups"]=[[],[[".clip.wav","/unused/.clip.wav",".clip.wav",false,false]]]
+empty["defaultRows"]=nil empty["dirty"]=true
+assert(has_control(frame(empty,1.0),"files::file_reveal_hidden"),"hidden-only folder can be revealed")
+assert(gui.accessibility_action("files::file_reveal_hidden","activate"),"reveal via keyboard accessibility")
+_=frame(empty,1.0)
+_=frame(empty,1.0)
+assert(empty["hidden"] && empty["filtered"].len==1,"reveals one valid audio sample")
+empty["groups"]=[] empty["dirty"]=true empty["query"]="test"
+assert(has_control(frame(empty,1.0),"files::file_retry"),"folder error takes precedence over search")
+gui.set_scale(1.0)
+gfx.close_window()
+print("FILES-PICKER-OK")
+NY
+}
+
+shape files_picture_panel {
+  family "runtime-ui"
+  generator "regression"
+  features [ui files preview picture zoom pan alpha mock]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "FILES-PICTURE-PANEL-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,min,max)
+use core.os (ticks,msleep)
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.preview.panel as panel
+use core.os.render.window.consts
+
+fn near(f64 a,f64 b) bool { abs(a-b)<0.001 }
+
+assert(panel.preview_modes("Model")[0]=="Model","model mode label")
+assert(panel.preview_modes("Audio")[0]=="Audio","audio mode label")
+assert(panel.preview_modes("Font")[0]=="Specimen","font mode label")
+assert(panel.preview_modes("Archive")[0]=="Contents","archive mode label")
+assert(panel.preview_modes("Text")[0]=="Text","text mode label")
+assert(panel.preview_modes("Image")[1]=="ASCII" && panel.preview_modes("Image")[2]=="Hex","image mode labels")
+
+;; One geometry controls both the cropped texture and the real-pixel fallback.
+def state=panel.picture_state()
+def viewport=[10.0,20.0,200.0,120.0]
+def fit=panel.picture_layout(state,400.0,200.0,viewport)
+assert(near(float(fit["scale"]),0.5) && near(float(fit["rect"][1]),30.0),"landscape aspect fit")
+def portrait=panel.picture_layout(state,200.0,400.0,viewport)
+assert(near(float(portrait["scale"]),0.3) && near(float(portrait["rect"][0]),80.0),"portrait centered")
+panel.picture_zoom(state,400.0,200.0,viewport,"actual")
+def actual=panel.picture_layout(state,400.0,200.0,viewport)
+assert(near(float(actual["scale"]),1.0) && near(float(actual["uv"][0]),0.25),"actual pixel size and crop")
+def odd=panel.picture_layout(state,64.0,64.0,[0.0,0.0,201.0,121.0])
+assert(near(float(odd["rect"][0]),float(int(odd["rect"][0]))) && near(float(odd["rect"][1]),float(int(odd["rect"][1]))),"1:1 origin aligned even in odd-sized viewport")
+panel.picture_pan(state,400.0,200.0,viewport,999.0,-999.0)
+def panned=panel.picture_layout(state,400.0,200.0,viewport)
+assert(near(float(panned["panX"]),100.0) && near(float(panned["panY"]),-40.0),"pan constrained to image")
+assert(near(float(panned["uv"][0]),0.0) && near(float(panned["uv"][3]),1.0),"pan reaches image edges")
+panel.picture_zoom(state,400.0,200.0,viewport,"in")
+def zoomed=panel.picture_layout(state,400.0,200.0,viewport)
+assert(near(float(zoomed["scale"]),1.25),"zoom changes scale")
+panel.picture_zoom(state,400.0,200.0,viewport,"fit")
+assert(near(float(state["panX"]),0.0) && near(float(state["panY"]),0.0),"fit resets pan")
+assert(near(float(panel.picture_layout(state,400.0,200.0,[0.0,0.0,100.0,100.0])["scale"]),0.25),"fit follows resize")
+assert(float(panel.picture_layout(state,400.0,200.0,[0.0,0.0,0.0,0.0])["visible"][2])==0.0,"empty viewport")
+
+;; The mock renderer cannot upload GPU textures. Feed the exact Image
+;; contract from the decoder and verify the fallback is actual RGBA pixels.
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(420,360,"Picture preview"),"mock renderer")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_dense(false)
+gui.set_headless_input(true)
+gui.set_scale(1.0)
+
+mut any host=borrow(panel.create())
+mut any p=borrow(host["preview"])
+def ptr raw=bytes_new_raw(64*64*4+1)
+for y in range(64) {
+   for x in range(64) {
+      def c=y<32 ? (x<32 ? 0xff0000ff : 0x00ff0000) : (x<32 ? 0x8000ff00 : 0xffff0000)
+      store32(raw,c,(y*64+x)*4)
+   }
+}
+def pixels=init_str(raw,64*64*4)
+mut any item=borrow({"kind":"Image","width":64,"height":64,"format":"PNG image","size":1234,"bytes":"sample",
+   "image":{"width":64,"height":64,"channels":4,"data":pixels}})
+p["result"]=item
+p["active"]=true
+p["file"]="test.png"
+p["zoom"]=2.0
+panel.prepare(host,true)
+assert(item.contains("renderError") && int(p["texture"])<=0,"texture failure is explicit")
+assert(!panel.picture(item) && !panel.busy(host),"Manager can fall back instead of spinning upload")
+assert(panel.picture({"kind":"Image"}),"Manager synthetic effects scene contract retained")
+
+mut f64 width=420.0
+mut f64 mx=410.0,my=350.0
+mut bool use_draw=false
+fn frame() {
+   panel.prepare(host,true)
+   gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":mx,"y":my})
+   gui.prepare_input(0,420.0,360.0)
+   gfx.begin_frame_clear([0.0,0.0,0.0,1.0])
+   gfx.set_ortho_2d(0.0,420.0,360.0,0.0)
+   gui.begin_frame(0,0,420.0,360.0)
+   assert(gui.begin_window("picture","",0.0,0.0,width,360.0,{"titlebar":false,"pinned":true,"movable":false,"resizable":false,"scrollable":false}),"preview window")
+   if use_draw { panel.draw(host,"asset") }
+   else { panel.draw_content(host,item,"content",int(item.get("mode",0))) }
+   gui.end_window()
+   gui.end_frame()
+   gfx.end_frame()
+}
+
+fn control(str id) dict {
+   for w in gui.accessibility_tree().get("children",[]) {
+      for node in w.get("children",[]) {
+         if node.get("id","")==id { return node }
+      }
+   }
+   dict(0)
+}
+
+fn activate(str id) {
+   assert(gui.accessibility_action("picture::picture_"+id,"activate"),"activate "+id)
+   frame()
+   frame()
+}
+
+fn check_toolbar(f64 limit) {
+   def list nodes=[]
+   for id in ["fit","actual","out","zoom","in","alpha"] {
+      def dict n=control("picture::picture_"+id)
+      def list b=n.get("bounds",[])
+      assert(b.len==4 && float(b[2])>0.0 && float(b[3])>0.0 && float(b[0])+float(b[2])<=limit+0.001 && float(b[1])+float(b[3])<=360.0,"visible toolbar cell "+id)
+      _=nodes.append(n)
+   }
+   def list minus=control("picture::picture_out")["bounds"]
+   def dict status=control("picture::picture_zoom")
+   def list readout=status["bounds"]
+   def list plus=control("picture::picture_in")["bounds"]
+   assert(near(float(minus[1]),float(readout[1])) && near(float(readout[1]),float(plus[1])),"zoom group remains one row")
+   assert(float(minus[0])+float(minus[2])<=float(readout[0]) && float(readout[0])+float(readout[2])<=float(plus[0]),"zoom controls do not overlap")
+   assert(status.get("role")=="status" && status.get("name")=="Image zoom" && status.get("actions",[]).len==0,"readout is semantic and noninteractive")
+   assert(status.get("value")==p["pictureView"]["zoom_readout"],"readout matches actual zoom state")
+}
+
+@effects(all)
+fn sample(f64 u,f64 v) int {
+   def r=p["pictureView"]["slots"]["visible"]
+   def x=int(float(r[0])+float(r[2])*u),y=int(float(r[1])+float(r[3])*v)
+   def fb=gfx.read_framebuffer()
+   assert(is_dict(fb),"read pixels")
+   def ptr data=__ffi_untag_ptr(fb.get("data"))
+   def color=int(load32(data,(y*420+x)*4))
+   free(data)
+   color
+}
+
+frame()
+frame()
+def view=p["pictureView"]
+check_toolbar(width)
+assert(view["slots"]["visible"][2]>0.0,"picture canvas visible after upload failure")
+assert((sample(0.25,0.25)&0xffffff)==0x0000ff,"opaque red source pixels")
+def checker=sample(0.75,0.25)&0xffffff
+assert(checker==0x575757 || checker==0x383838,"transparent source reveals checker")
+def semi=sample(0.25,0.75)&0xffffff
+assert((semi & 255)>=27 && (semi & 255)<=44 && ((semi>>8)&255)>=155 && ((semi>>8)&255)<=172,"half-alpha green blends over checker")
+assert((sample(0.75,0.75)&0xffffff)==0xff0000,"opaque blue source pixels")
+activate("alpha")
+assert(view["alpha"] && (sample(0.25,0.25)&0xffffff)==0xffffff &&
+   (sample(0.75,0.25)&0xffffff)==0 && (sample(0.25,0.75)&0xffffff)==0x808080,"alpha view displays source channel")
+activate("alpha")
+activate("actual")
+assert(near(float(view["slots"]["scale"]),1.0) && near(float(view["slots"]["rect"][2]),64.0),"actual-size action")
+assert(view["zoom_readout"]=="100%" && control("picture::picture_actual").get("selected",false),"actual-size mode and readout")
+activate("in")
+assert(view["zoom_readout"]=="125%","zoom readout reflects increment immediately")
+activate("out")
+assert(view["zoom_readout"]=="100%","zoom out restores actual pixels")
+activate("fit")
+def fitted=float(view["slots"]["scale"])
+activate("in")
+assert(float(view["slots"]["scale"])>fitted,"zoom-in action")
+def r=view["viewport"]
+mx=float(r[0])+float(r[2])*0.5
+my=float(r[1])+float(r[3])*0.5
+frame()
+gui.feed_event(EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":mx,"y":my})
+frame()
+assert(view["hold"],"canvas captures drag")
+my+=20.0
+frame()
+assert(float(view["panY"])>0.0,"drag pans zoomed image")
+gui.feed_event(EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":mx,"y":my})
+frame()
+assert(!view["hold"],"release ends drag")
+activate("fit")
+assert(near(float(view["panY"]),0.0) && near(float(p["zoom"]),2.0),"shared panel never changes Manager effects zoom")
+
+width=178.0
+frame()
+frame()
+check_toolbar(width)
+for id in ["out","fit","actual","in","alpha"] {
+   def node=control("picture::picture_"+id)
+   def b=node.get("bounds",[])
+   assert(b.len==4 && float(b[0])+float(b[2])<=178.0 && float(b[1])+float(b[3])<=360.0,"narrow action reachable "+id)
+}
+assert(float(view["viewport"][2])<=178.0 && float(view["viewport"][3])>0.0,"narrow canvas fits")
+use_draw=true
+frame()
+frame()
+assert(float(view["viewport"][3])>0.0,"Engine/inline draw path displays picture")
+item["mode"]=1
+frame()
+assert(item.contains("ascii"),"ASCII still available after GPU fallback")
+item["mode"]=2
+frame()
+assert(item.contains("hexRows"),"Hex still available after GPU fallback")
+assert(item["image"]["data"]==pixels,"inspection retains decoder-owned bytes")
+;; A real decoder result follows exactly the same host contract and starts
+;; with fresh fit/channel state, not the previous image's transform.
+panel.request(host,"etc/assets/images/tests/ui-rgba.png")
+def deadline=ticks()+10000000000
+while panel.busy(host) && ticks()<deadline {
+   panel.prepare(host,true)
+   msleep(2)
+}
+assert(!panel.busy(host),"real PNG preview settled")
+item=borrow(p.get("result",{}))
+assert(item.get("kind")=="Image" && item.get("width",0)>0 && item.contains("renderError"),"real PNG retained for CPU fallback")
+frame()
+frame()
+def next_view=p["pictureView"]
+assert(next_view.get("fit") && !next_view.get("alpha") && float(next_view["viewport"][3])>0.0,"new file resets picture state and draws")
+panel.close(host)
+assert(!panel.busy(host),"close releases preview state")
+gfx.close_window()
+print("FILES-PICTURE-PANEL-OK")
+NY
+}
+
+shape files_preview_cache {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-PREVIEW-CACHE-OK"
+  source ny <<'NY'
+use core
+use core.mem (memcmp)
+use core.os (file_read, file_write, file_remove, file_rename, uid, msleep, ticks)
+use core.os.fs as fs
+use core.os.subprocess (run_capture)
+use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.files.preview as preview
+use core.str as str
+
+fn ready(dict state, str file, bool raw=false, int offset=0) dict {
+   preview.request(state, file, raw, offset)
+   def deadline = ticks() + 20000000000
+   while ticks() < deadline {
+      def item = preview.poll(state)
+      if item.len > 0 { return item }
+      msleep(2)
+   }
+   panic("persistent preview timed out")
+}
+
+fn fresh(str root, str file, bool hit, bool raw=false, int offset=0) dict {
+   def state = preview.create(root)
+   defer { preview.close(state) }
+   def item = ready(state, file, raw, offset)
+   assert(item.contains("kind"), "preview: " + file + " " + to_str(item))
+   assert(state.get("hit") == hit && state.get("disk_hit") == hit,
+      "cold disk hit expected " + to_str(hit) + " for " + file)
+   item
+}
+
+fn _slots(str dir) list {
+   mut names = []
+   for name in fs.list_dir(dir) {
+      if str.startswith(name, "slot-") && name.len == 6 { names = names.append(name) }
+   }
+   names
+}
+
+fn _cleanup(str root, str cache) {
+   for name in fs.list_dir(cache) { _ = file_remove(cache + "/" + name) }
+   _ = fs.remove_dir(cache)
+   for size in ["normal", "large"] {
+      def folder = root + "/thumbnails/" + size
+      for name in fs.list_dir(folder) { _ = file_remove(folder + "/" + name) }
+      _ = fs.remove_dir(folder)
+   }
+   _ = fs.remove_dir(root + "/thumbnails")
+   for name in fs.list_dir(root) { _ = file_remove(root + "/" + name) }
+   _ = fs.remove_dir(root)
+}
+
+fn exercise() {
+   def root = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
+   assert(root.len > 1 && fs.is_dir(root), "private fixture directory")
+   def cache = root + "/ny-preview-v1-" + to_str(uid())
+   defer { _cleanup(root, cache) }
+   def file = root + "/sample.ny"
+   assert(is_ok(file_write(file, "def value = 42\n")), "initial text")
+   def state = preview.create(root)
+   def first = ready(state, file)
+   assert(first.get("kind") == "Text" && !state.get("hit"), "first decode")
+   first["mode"] = 2
+   def memory = ready(state, file)
+   assert(state.get("hit") && !state.get("disk_hit") && memory.get("mode", 0) == 0, "memory hit without UI state")
+   preview.close(state)
+   def saved = fresh(root, file, true)
+   assert(saved.get("lines")[0] == "def value = 42" && saved.get("runs").len == 2 &&
+      saved.get("mode", 0) == 0, "persistent text and syntax runs")
+   def names = _slots(cache)
+   assert(names.len == 1, "one published record")
+   def record_path = cache + "/" + names[0]
+   def record = unwrap(file_read(record_path))
+   store8(record, load8(record, record.len - 1) ^ 1, record.len - 1)
+   assert(is_ok(file_write(record_path, record)), "damage payload without changing key")
+   assert(fresh(root, file, false).get("lines")[0] == "def value = 42", "corrupt record decoded again")
+   _ = fresh(root, file, true)
+   assert(run_capture("truncate", ["-s", "8388609", record_path], nil, false).get("ok"), "oversized corrupt record")
+   _ = fresh(root, file, false)
+   _ = fresh(root, file, true)
+
+   ;; Rewrite within the same length; restore the original mtime as well.
+   def reference = root + "/time-reference"
+   assert(is_ok(file_write(reference, "x")), "time reference")
+   assert(run_capture("touch", ["-r", file, reference], nil, false).get("ok"), "save mtime")
+   assert(is_ok(file_write(file, "def value = 43\n")), "same-length source rewrite")
+   assert(run_capture("touch", ["-r", reference, file], nil, false).get("ok"), "restore mtime")
+   assert(fresh(root, file, false).get("lines")[0] == "def value = 43", "source content invalidates record")
+   _ = fresh(root, file, true)
+   def replacement = root + "/replacement"
+   assert(is_ok(file_write(replacement, "def value = 43\n")), "new inode")
+   assert(is_ok(file_rename(replacement, file)), "replace source")
+   _ = fresh(root, file, false)
+   _ = fresh(root, file, true)
+
+   ;; Identical bytes at distinct raw offsets still have different row labels.
+   def raw_file = root + "/pages.txt"
+   assert(is_ok(file_write(raw_file, str.repeat("a", 8192))), "two pages")
+   assert(fresh(root, raw_file, false, true, 0).get("offset") == 0, "raw page one")
+   assert(fresh(root, raw_file, true, true, 0).get("bytes").len == 4096, "raw page one persisted")
+   assert(fresh(root, raw_file, false, true, 4096).get("offset") == 4096, "raw page two")
+   def second = fresh(root, raw_file, true, true, 4096)
+   assert(str.startswith(second.get("lines")[0], "00001000  ") && !second.get("limited"), "raw offset retained")
+   assert(fresh(root, raw_file, false).get("kind") == "Text", "raw and normal are separate")
+
+   def jpg = "etc/assets/images/tests/ui-baseline.jpg"
+   def original = fresh(root, jpg, false)
+   def restored = fresh(root, jpg, true)
+   def pixels = original.get("image").get("data")
+   assert(restored.get("width") == 17 && restored.get("height") == 11 &&
+      pixels.len == restored.get("image").get("data").len &&
+      memcmp(pixels, restored.get("image").get("data"), pixels.len) == 0, "binary RGBA round trip")
+
+   ;; OBJ positions and default orbit pixels are both persisted.
+   def mesh = root + "/triangle.obj"
+   assert(is_ok(file_write(mesh, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")), "mesh fixture")
+   def model = fresh(root, mesh, false)
+   def model_saved = fresh(root, mesh, true)
+   assert(model_saved.get("triangles") == 1 && model_saved.get("points").len == 36 &&
+      memcmp(model.get("points"), model_saved.get("points"), 36) == 0, "model geometry persisted")
+
+   ;; A glTF can change without rewriting its descriptor. Cache identity
+   ;; covers the precise sibling bytes consumed by the geometry decoder.
+   def gltf = root + "/triangle.gltf"
+   def sibling = root + "/vertices.bin"
+   def document = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":36,\"uri\":\"vertices.bin\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"count\":3,\"componentType\":5126,\"type\":\"VEC3\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"nodes\":[{\"mesh\":0}]}"
+   def vertices = bytes_new_raw(37)
+   memset(vertices, 0, 37)
+   store32_f32(vertices, 1.0, 12)
+   store32_f32(vertices, 1.0, 28)
+   assert(is_ok(file_write(gltf, document)) && is_ok(file_write(sibling, init_str(vertices, 36))), "external model fixture")
+   def external = fresh(root, gltf, false)
+   assert(external.get("triangles") == 1, "external model geometry")
+   def gltf_state = preview.create(root)
+   def external_saved = ready(gltf_state, gltf)
+   assert(gltf_state.get("disk_hit") && memcmp(external.get("points"), external_saved.get("points"), 36) == 0,
+      "external model disk hit")
+   store32_f32(vertices, 2.0, 28)
+   assert(is_ok(file_write(sibling, init_str(vertices, 36))), "rewrite sibling only")
+   def changed = ready(gltf_state, gltf)
+   assert(changed.get("triangles") == 1 && !gltf_state.get("hit") &&
+      memcmp(external.get("points"), changed.get("points"), 36) != 0, "sibling invalidates both layers")
+   preview.close(gltf_state)
+   assert(memcmp(fresh(root, gltf, true).get("points"), changed.get("points"), 36) == 0, "new sibling identity persisted")
+   def glb = "etc/assets/models/Cow.glb"
+   assert(fresh(root, glb, false).get("triangles") == 5804, "GLB first decode")
+   assert(fresh(root, glb, true).get("triangles") == 5804, "GLB disk hit")
+
+   ;; Enough distinct keys to force collisions. No directory scan/eviction
+   ;; race can exceed the sixteen fixed records or leave scratch files.
+   def many = preview.create(root)
+   for i in range(40) {
+      def name = root + "/entry-" + to_str(i) + ".txt"
+      assert(is_ok(file_write(name, "entry " + to_str(i))), "bounded fixture")
+      assert(ready(many, name).get("lines")[0] == "entry " + to_str(i), "collision never returns another entry")
+      assert(!many.get("hit") && many.get("cache").len <= 4, "bounded memory cache")
+      _ = fresh(root, name, true)
+   }
+   preview.close(many)
+   assert(_slots(cache).len <= 16 && _slots(cache).len > 1, "bounded persistent slots")
+   for name in fs.list_dir(cache) {
+      assert(str.startswith(name, "slot-") && (name.len == 6 || (name.len == 11 && str.endswith(name, ".lock"))),
+         "no leftover scratch record")
+   }
+}
+
+if ops.supported() { exercise() }
+print("FILES-PREVIEW-CACHE-OK")
+NY
+}
+
+shape files_preview {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-PREVIEW-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os (msleep, ticks)
+use core.os.ui.font.freetype as ft
+use core.os.render.viewer.files.preview as preview
+fn result(dict state) dict {
+   def deadline = ticks() + 15000000000
+   while ticks() < deadline {
+      def item = preview.poll(state)
+      if item.len > 0 { return item }
+      msleep(4)
+   }
+   panic("preview timed out")
+}
+def state = preview.create()
+preview.request(state, "etc/assets/images/prototype/prototype_grid_dark_large.png")
+def png = result(state)
+assert(png.get("kind") == "Image" && png.get("width") > 0, "PNG decode")
+preview.request(state, "etc/assets/images/icons/folder.svg")
+def icon = result(state)
+assert(icon.get("kind") == "Image" && icon.get("width") == 1024, "high-resolution SVG decode")
+icon["mode"] = 2
+preview.request(state, "etc/assets/images/icons/folder.svg")
+def cached = result(state)
+assert(state.get("hit") && cached.get("mode", 0) == 0 && cached.get("width") == 1024, "cache excludes UI state")
+if ft.available() {
+   preview.request(state, "etc/assets/fonts/jetbrains.ttf")
+   def face = result(state)
+   assert(face.get("kind") == "Font" && face.get("glyphs") > 100, "scalable font")
+   def pixels = face.get("image").get("data")
+   mut count = 0
+   mut top = 0
+   mut bottom = 0
+   mut off = 3
+   while off < pixels.len {
+      if load8(pixels, off) > 0 {
+         count += 1
+         if off < 1200000 { top += 1 }
+         if off > 3000000 { bottom += 1 }
+      }
+      off += 64
+   }
+   assert(top > 200 && bottom > 200 && count < 50000, "visible specimen")
+}
+preview.request(state, "etc/assets/fonts/jetbrains.ttf", true)
+def binary = result(state)
+assert(binary.get("kind") == "Hex" && binary.get("lines").len == 256 && binary.get("limited"), "bounded hex")
+preview.request(state, "etc/assets/images/prototype/prototype_grid_dark_large.png")
+preview.cancel(state)
+preview.request(state, "etc/labs/editor.ny")
+def source = result(state)
+assert(source.get("kind") == "Text" && source.get("lines")[0] == "#!/usr/bin/env ny", "latest request wins")
+assert(source.get("runs").len == source.get("lines").len, "highlight source")
+mut colored = false
+mut index = 0
+for row in source.get("runs") {
+   mut parts = []
+   for run in row {
+      parts = parts.append(run[0])
+      if run[1] == "accent" { colored = true }
+   }
+   def str original = source.get("lines")[index]
+   assert(str.join(parts, "") == original, "preserve all source bytes")
+   index += 1
+}
+assert(colored, "tokens use theme colors")
+preview.request(state, "etc/labs/tests/code/probes/ui/fixtures/preview-utf8.md")
+def unicode = result(state)
+def list unicode_lines = unicode.get("lines", [])
+def list unicode_runs = unicode.get("runs", [])
+assert(unicode.get("kind") == "Text" && unicode_lines.len == unicode_runs.len, "UTF-8 highlighted text")
+assert(unicode_lines[0] == "# Café 日本語", "UTF-8 source survives decoding")
+mut line_index = 0
+for row in unicode_runs {
+   mut fragments = []
+   for run in row {
+      def str fragment = run[0]
+      assert(fragment.len > 0 && str.utf8_valid(fragment), "individual render run is valid UTF-8")
+      fragments = fragments.append(fragment)
+   }
+   assert(str.join(fragments, "") == unicode_lines[line_index], "highlighting preserves every source byte")
+   line_index += 1
+}
+preview.request(state, "etc/labs/does-not-exist")
+assert(result(state).contains("error"), "unreadable file")
+preview.close(state)
+assert(preview.poll(state).len == 0, "release")
+print("FILES-PREVIEW-OK")
+NY
+}
+
+shape files_properties {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect compile_and_run
+  expect_message "FILES-PROPERTIES-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os (file_write, file_remove, ticks, msleep)
+use core.os.fs as fs
+use core.os.subprocess (run_capture)
+use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.files.ui.properties as props
+use core.os.render.viewer.files.preview as preview
+fn exercise() {
+   def dir = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
+   assert(dir.len > 1 && fs.is_dir(dir), "private folder")
+   def file = dir + "/sample.bin"
+   def link = dir + "/alias"
+   def s = preview.create()
+   defer {
+      preview.close(s)
+      _ = file_remove(link)
+      _ = file_remove(file)
+      _ = fs.remove_dir(dir)
+   }
+   assert(props.inspect(dir, true).get("type") == "Folder", "folder")
+   assert(props.inspect(file).contains("error"), "missing")
+   ;; Independent reference vectors for padding boundaries and 256 KiB reads.
+   def vectors = [
+   [0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+   [1, "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"],
+   [55, "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"],
+   [56, "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"],
+   [63, "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34"],
+   [64, "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"],
+   [65, "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0"],
+   [262143, "0379854ae435b4c82999632f674694ce1f98103f645f44ba68c901a83a2b00fd"],
+   [262144, "dd3dde87623d9a6b354c68c943d189c89c63652d945e7bbdf0986cae91a49521"],
+   [262145, "c592f4a6b099700b5050ce8bc67367f0c8f44810203124e86405c3e7b6f1a2ba"],
+   [524344, "5df87133af5e04a90e3585dbcd7ad33e57f40786e652a34f6d8b355b4bb400fd"]
+   ]
+   for pair in vectors {
+      assert(is_ok(file_write(file, str.repeat("a", pair[0]))), "fixture")
+      def item = props.inspect(file, true)
+      assert(item.get("size") == pair[0] && item.get("regular"), "size")
+      assert(item.get("digest") == pair[1], "SHA-256 " + to_str(pair[0]) + " got " + to_str(item.get("digest")))
+   }
+   _ = run_capture("ln", ["-s", file, link], nil, false)
+   def alias = props.inspect(link, true)
+   assert(alias.get("type") == "Symbolic link" && !alias.contains("digest"), "do not follow links")
+   for content in ["abcd", "abcd", "abce"] {
+      assert(is_ok(file_write(file, content)), "rewrite binary")
+      def hit = s.get("cache", []).len > 0 && content == "abcd"
+      preview.request(s, file)
+      def limit = ticks() + 10000000000
+      while s.get("thread") && ticks() < limit {
+         _ = preview.poll(s)
+         msleep(1)
+      }
+      assert(s.get("hit") == hit && s.get("result").get("bytes") == content, "cache checks current bytes")
+   }
+   preview.request(s, file, false, 0, true, true)
+   preview.request(s, dir, false, 0, true)
+   def deadline = ticks() + 10000000000
+   while s.get("thread") && ticks() < deadline {
+      _ = preview.poll(s)
+      msleep(1)
+   }
+   assert(s.get("result").get("type") == "Folder", "superseded checksum")
+}
+if ops.supported() { exercise() }
+print("FILES-PROPERTIES-OK")
+NY
+}
+
+shape files_raster {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-RASTER-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read)
+use core.os.atomic as atom
+use core.math.parse.img.svg as svg
+use core.math.parse.img.png as png
+use core.math.parse.img.jpeg as jpeg
+use core.checksum as checksum
+def icons = "etc/assets/images/icons/"
+for pair in [["alert",3957085823],["search",2539831763],["folder",2766873823],["refresh",3883567816]] {
+   def img = svg.load_path(icons + pair[0] + ".svg", 32)
+   assert(checksum.crc32(img.get("data")) == pair[1], "small icon coverage " + pair[0])
+}
+def circle = "<svg viewBox='0 0 24 24'><circle cx='12' cy='12' r='11' fill='#ffffff'/></svg>"
+def large = svg.decode(circle, "", 512)
+assert(large.get("width") == 512, "physical resolution")
+def pixels = large.get("data")
+mut area = 0
+mut i = 3
+while i < pixels.len {
+   area += load8(pixels, i) & 255
+   i += 4
+}
+def ratio = float(area) / (255.0 * 512.0 * 512.0)
+assert(ratio > 0.659 && ratio < 0.661, "large circle coverage")
+def stop = atom.atomic_i64(1)
+assert(!svg.decode(circle, "", 512, stop), "cancel SVG")
+assert(!jpeg.decode_bounded(unwrap(file_read("etc/assets/images/tests/ui-baseline.jpg")), 16777216, stop), "cancel JPEG")
+assert(!png.decode(unwrap(file_read("etc/assets/images/prototype/prototype_grid_dark_large.png")), stop), "cancel PNG")
+atom.atomic_free(stop)
+print("FILES-RASTER-OK")
+NY
+}
+
+shape files_rows {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-ROWS-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.files.browser.panes as panes
+mut items = []
+while items.len < 10003 { items = items.append(items.len) }
+for columns in [1, 3, 5] {
+   for offset in [0, 1, 23, 24, 24000, 48000, 240060, 300000] {
+      def span = panes.visible_range(items.len, columns, 24.0, float(offset), 480.0)
+      mut i = span[0]
+      while i < span[1] {
+         assert(items[i] == i && (i / columns) * 24 < offset + 480 && (i / columns + 1) * 24 > offset, "visible only")
+         i += 1
+      }
+      def int drawn = int(i) - int(span[0])
+      def int budget = 21 * int(columns)
+      assert(drawn <= budget, "one partial row at most")
+      if offset == 24000 { assert(span[0] == 1000 * columns && i == 1020 * columns, "middle") }
+      if offset == 48000 && columns == 5 { assert(i == 10003, "last partial row") }
+   }
+}
+assert(panes.visible_range(0, 1, 24.0, 0.0, 480.0)[1] == 0, "empty")
+print("FILES-ROWS-OK")
+NY
+}
+
+shape files_scans {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-SCANS-OK"
+  source ny <<'NY'
+use core
+use core.os (ticks, msleep)
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.files.browser.panes as panes
+use core.os.render.viewer.files.browser.scans as scans
+use core.os.render.viewer.files.browser.tree as tree
+fn settle(dict s) {
+   def deadline = ticks() + 20000000000
+   scans.poll(s)
+   while s.get("scanThread", 0) {
+      assert(ticks() < deadline, "scan timeout")
+      msleep(1)
+      scans.poll(s)
+   }
+}
+def state = panes.create("etc", true)
+def tab = panes.current(state, 0)
+def root = tab.get("dir")
+def t = tree.create(root, true)
+state["tree"] = t
+assert(tab.get("groups").len == 0 && tree.rows(t, false).len == 1, "creation does not enumerate")
+panes.split_view(state)
+def other = panes.current(state, 1)
+scans.poll(state)
+assert(state.get("scanThread", 0) && tab.get("cursor") == -1, "no early publication")
+assert(finder.visit(tab, "labs"), "supersede in flight")
+settle(state)
+assert(tab.get("dir") == root + "/labs" && tab.get("history").len == 1, "latest request wins")
+assert(other.get("dir") == root && other.get("groups").len == 2, "independent pane")
+assert(tree.rows(t, false).len > 1, "tree shares initial scan")
+tree.toggle(t, root + "/labs")
+_ = tree.rows(t, false)
+scans.poll(state)
+tree.reset(t, root + "/assets")
+settle(state)
+assert(t.get("children").len == 0, "rebased tree drops stale results")
+assert(finder.visit(tab, ".."), "visit parent")
+settle(state)
+assert(finder.travel(tab, -1) && tab.get("cursor") == 1, "defer history")
+settle(state)
+assert(tab.get("cursor") == 0 && finder.travel(tab, 1), "forward")
+settle(state)
+assert(finder.visit(tab, "no-such-directory-xyz"), "queue invalid path")
+settle(state)
+assert(tab.get("message") != "" && tab.get("dir") == root && tab.get("cursor") == 1, "failed visit preserves history")
+tab["editing"] = "location"
+tab["draft"] = panes.complete(tab, "lab")
+settle(state)
+assert(tab.get("draft") == root + "/labs/", "async completion")
+tab["draft"] = panes.complete(tab, "ass")
+scans.poll(state)
+tab["draft"] = "assets/changed"
+settle(state)
+assert(tab.get("draft") == "assets/changed", "keep newer input")
+panes.open_tab(state, 0)
+scans.poll(state)
+panes.close_tab(state, 0)
+panes.refresh_folder(state, root)
+settle(state)
+assert(tab.get("history").len == 2 && tab.get("message") == "", "refresh after close")
+_ = finder.refresh(tab)
+scans.poll(state)
+scans.close(state)
+assert(!state.get("scanThread"), "joined on shutdown")
+print("FILES-SCANS-OK")
+NY
+}
+
+shape files_selection {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-SELECTION-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.files.browser.selection as sel
+use core.os.render.viewer.files.browser.tree as tree
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.window.consts as key
+use core.os.path as path
+def tab = finder.create("etc/assets/images/icons")
+def rows = sel.visible(tab, "", false, false)
+assert(rows.len > 20, "real icon fixture")
+sel.choose(tab, 1)
+sel.choose(tab, 4, true)
+sel.choose(tab, 2, true)
+assert(sel.mark_count(tab) == 3 && sel.selected_rows(tab)[1][1] == rows[2][1], "toggle and ordered snapshot")
+sel.choose(tab, 2, true)
+assert(sel.mark_count(tab) == 2 && finder.selected(tab).len > 0, "remove lead")
+sel.choose(tab, 7)
+sel.choose(tab, 4, false, true)
+assert(sel.mark_count(tab) == 4 && sel.selected_rows(tab)[0][0] == rows[4][0], "backward range")
+tab["columns"] = 5
+tab["pageRows"] = 3
+assert(sel.navigate(tab, key.KEY_DOWN, true) && tab.get("index") == 9 && sel.mark_count(tab) == 3, "vertical grid range")
+assert(sel.navigate(tab, key.KEY_LEFT, false) && tab.get("index") == 8 && sel.mark_count(tab) == 1, "left")
+assert(sel.navigate(tab, key.KEY_PAGE_DOWN, false) && tab.get("index") == 23, "page")
+assert(sel.navigate(tab, key.KEY_END, false) && tab.get("index") == rows.len - 1, "end")
+sel.rectangle(tab, 5, 100.0, 80.0, 95.0, 74.0, 211.0, 170.0, 104.0, 85.0)
+assert(sel.mark_count(tab) == 4 && sel.selected_rows(tab)[3][1] == rows[12][1], "reverse marquee")
+sel.rectangle(tab, 5, 100.0, 80.0, 95.0, 74.0, 96.0, 0.0, 99.0, 10.0)
+assert(sel.mark_count(tab) == 0, "gap excludes both tiles")
+sel.clear_marks(tab)
+assert(tab.get("filtered").len == rows.len && tab.get("dir").len > 0, "escape leaves tab intact")
+sel.all_rows(tab)
+assert(sel.mark_count(tab) == rows.len, "select all")
+_ = sel.visible(tab, "folder", false, false)
+assert(sel.mark_count(tab) == 0 && finder.selected(tab).len == 0, "filter drops stale marks")
+def root = finder.create("etc").get("dir")
+def t = tree.create(root)
+def before = tree.rows(t, false).len
+def child = path.join(root, "assets")
+tree.toggle(t, child)
+assert(tree.rows(t, false).len > before && t.get("root") == root, "expand without navigation")
+tree.toggle(t, child)
+assert(tree.rows(t, false).len == before, "collapse")
+tree.reset(t, child)
+assert(tree.rows(t, false)[0][0] == child, "rebase tree")
+tree.follow(t,root)
+assert(t.get("root")==root,"parent navigation rebases tree without toolbar")
+tree.follow(t,child)
+def visible=tree.rows(t,false)
+mut found=false
+for branch in visible { if branch[0]==child { found=true } }
+assert(found && t.get("root")==root,"child navigation reveals active folder while preserving root")
+tree.toggle(t,root)
+tree.follow(t,child)
+assert(!t.get("open").get(root),"same folder does not undo manual collapse")
+
+print("FILES-SELECTION-OK")
+NY
+}
+
+shape files_shared_viewer {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "FILES-SHARED-VIEWER-OK"
+  source ny <<'NY'
+use core
+use core.encoding (hex_decode_text)
+use core.os (ticks,msleep,file_write)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.subprocess (run_capture)
+use core.str as str
+use core.os.render as gfx
+use core.os.render.window.consts as key
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.runtime as runtime
+use core.os.render.viewer.files.ui as files
+use core.os.render.viewer.files.browser.panes as panes
+use core.os.render.viewer.files.browser.selection as sel
+use core.os.render.viewer.files.preview.panel as panel
+use core.os.render.viewer.files.ui.commands as commands
+use core.os.render.viewer.files.preview.thumbnails as thumbnails
+
+fn widget(str full) dict {
+   def a=gui.accessibility_tree()
+   for root in a.get("children",[]) {
+      for node in root.get("children",[]) {
+         if node.get("id","")==full { return node }
+      }
+   }
+   for node in a.get("orphans",[]) {
+      if node.get("id","")==full { return node }
+   }
+   dict(0)
+}
+
+fn draw(dict host,any win,f64 rail=250.0) {
+   def s=host.get("state")
+   gui.prepare_input(0,1000.0,720.0)
+   gui.begin_frame(0,0,1000.0,720.0)
+   if s.get("sidebar",false) {
+      files.draw_sidebar(s,win,[0.0,40.0,rail,640.0],0,1000.0,720.0)
+      files.draw_sidebar_detail(s,win,[rail+1.0,40.0,999.0-rail,640.0],1000.0,720.0,0,0)
+   } else { files.draw(s,win,1000.0,720.0,60,0,0) }
+   gui.end_frame()
+}
+
+fn press(dict s,any win,int k,int mods=0) bool {
+   gui.clear_focus(true)
+   files.event(s,win,{"key":k,"mods":mods})
+}
+
+fn select_file(dict tab,str name) {
+   def list rows=tab.get("filtered",[])
+   for i in range(rows.len) {
+      if rows[i][0]==name { sel.choose(tab,i) return }
+   }
+   assert(false,"file is visible: "+name)
+}
+
+fn loaded(dict s,str file) {
+   def deadline=ticks()+10000000000
+   while s.get("preview").get("result",{}).len==0 && ticks()<deadline {
+      panel.prepare(s,false)
+      msleep(1)
+   }
+   def p=s.get("preview")
+   assert(p.get("file")==file && p.get("result",{}).get("kind")=="Image","loaded visual asset "+file)
+}
+
+fn test() {
+   def root=str.strip(run_capture("/usr/bin/mktemp",["-d"],nil,false).get("stdout",""))
+   assert(path.is_abs(root) && fs.is_dir(root),"isolated folder")
+   defer { _=run_capture("/usr/bin/rm",["-rf","--",root],nil,false) }
+   def gif=hex_decode_text("47494638396103000200810000000000ff000000ff000000ff21ff0b4e45545343415045322e30030102000021f90405050000002c00000000030002000002050cc3300c530021f9040d070000002c010000000200010000020204550021f90409090000002c00000100020001000002021c510021f904050b0000002c02000100010001000002025401003b")
+   def apng=hex_decode_text("89504e470d0a1a0a0000000d49484452000000030000000208060000009d74661a000000086163544c000000040000000292c307fc0000001a6663544c0000000000000003000000020000000000000000003203e8000061e4352e0000001149444154789c63f8cfc0f01f86199039009b7e0bf572b0b93c0000001a6663544c0000000100000002000000010000000100000000004603e80201b4e5fe00000000126664415400000002789c63600081ff0c0d0003860180d1ee688f0000001a6663544c0000000300000002000000010000000000000001005a03e80100c7b0e04b000000136664415400000004789c636060f8ff9f0108000afe01ff7d1c94e80000001a6663544c0000000500000001000000010000000200000001006e03e80001ebfdb2c8000000116664415400000006789c6360f8cff01f00040101ff7b4b66870000000049454e44ae426082")
+   def first=root+"/a.gif",second=root+"/c.apng"
+   assert(is_ok(file_write(first,gif)) && is_ok(file_write(second,apng)) && is_ok(file_write(root+"/b.txt","text between images")),"real files")
+   assert(thumbnails.eligible(second),"APNG eligible for thumbnail")
+   assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"mock renderer")
+   def win=gfx.init_window(1000,720,"Shared viewer test")
+   assert(win,"host")
+   defer { gfx.close_window() }
+   gui.reset_state()
+   gui.set_enabled(true)
+   gui.set_headless_input(true)
+   gui.set_scale(1.0)
+   def host=runtime.create({"root":root,"command":"files"},false)
+   defer { runtime.close(host) }
+   runtime.enable_sidebar(host)
+   def s=host.get("state")
+   def tab=panes.current(s,0)
+   for w in [142.0,200.0,250.0,340.0] {
+      draw(host,win,w)
+      assert(widget("pane0::folderMenu").len>0 && widget("pane0::searchFiles").len>0,"visible header at "+to_str(w))
+      assert(widget("pane0::folders#tab0").len==0 && widget("pane0::add").len==0,"no folder tabs in rail: "+to_str(widget("pane0::folders#tab0"))+" "+to_str(widget("pane0::add"))+" width="+to_str(w))
+      assert(widget("pane0::filter").len==0,"filter hidden by default")
+      def b=widget("pane0::folderMenu").get("bounds")
+      assert(float(b[0])+float(b[2])<=w+1.0,"actions fit rail")
+   }
+   assert(!press(s,win,key.KEY_T,key.MOD_CONTROL),"editor keeps C-t")
+   assert(!press(s,win,key.KEY_F3),"editor keeps F3")
+   assert(s.get("panes")[0].get("tabs").len==1 && !s.get("dual",true),"no hidden tabs or split")
+   assert(press(s,win,key.KEY_F,key.MOD_CONTROL),"open filter")
+   draw(host,win)
+   assert(widget("pane0::filter").len>0,"filter opens on demand")
+   assert(gui.accessibility_action("pane0::filter","set_value","apng"),"type filter")
+   draw(host,win)
+   assert(tab.get("query")=="apng" && tab.get("filtered",[]).len==1,"real filtering")
+   assert(press(s,win,key.KEY_ESCAPE),"close filter")
+   draw(host,win)
+   assert(tab.get("query")=="" && widget("pane0::filter").len==0 && tab.get("filtered",[]).len==3,"clear and hide filter")
+   select_file(tab,"a.gif")
+   assert(press(s,win,key.KEY_ENTER),"open visual asset")
+   assert(files.sidebar_detail(s) && runtime.take_open(host)=="","ordinary image opens shared viewer, not static editor tab")
+   loaded(s,first)
+   panel.prepare(s,true,1000000000)
+   draw(host,win)
+   def p=s.get("preview")
+   assert(!p.get("effectsMode",false) && widget("quick::assetNext").len>0,"shared normal viewer with navigation")
+   assert(!widget("quick::assetNext").get("disabled",true) && widget("quick::assetPrevious").get("disabled",false),"navigation at first image")
+   assert(press(s,win,key.KEY_SPACE) && !p.get("animationState",{}).get("playing",true),"Space pauses animation instead of dismissing")
+   assert(files.sidebar_detail(s),"paused preview still active")
+   assert(press(s,win,key.KEY_RIGHT,key.MOD_SHIFT),"step frame")
+   panel.prepare(s,true,1000000000)
+   assert(int(p.get("animationState",{}).get("shown",-1))==1,"step changes frame")
+   assert(press(s,win,key.KEY_RIGHT,key.MOD_ALT),"next asset")
+   loaded(s,second)
+   assert(tab.get("selected")==second,"navigation synchronizes folder selection")
+   assert(press(s,win,key.KEY_LEFT,key.MOD_ALT),"previous asset")
+   loaded(s,first)
+   assert(press(s,win,key.KEY_ESCAPE) && !files.sidebar_detail(s),"Escape closes shared viewer")
+   runtime.disable_sidebar(host)
+   draw(host,win)
+   assert(widget("pane0::folders#tab0").len>0,"standalone retains folder tabs")
+   select_file(tab,"a.gif")
+   assert(press(s,win,key.KEY_ENTER),"standalone visual open")
+   loaded(s,first)
+   panel.prepare(s,true,2000000000)
+   draw(host,win)
+   assert(widget("quick::assetNext").len>0 && widget("quick::effects").len>0,"standalone uses the same normal viewer with explicit effects")
+   assert(!s.get("preview").get("effectsMode",false),"ordinary viewer never enters effects automatically")
+   files.run_command(s,win,"effects")
+   assert(s.get("preview").get("effectsMode",false),"opt-in effects")
+   files.run_command(s,win,"effects")
+   assert(!s.get("preview").get("effectsMode",true),"return to normal viewer")
+   assert(press(s,win,key.KEY_ESCAPE),"close standalone viewer")
+}
+test()
+print("FILES-SHARED-VIEWER-OK")
+NY
+}
+
+shape files_sidebar_drops {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "FILES-SIDEBAR-DROPS-OK"
+  source ny <<'NY'
+use core
+use core.os (ticks,msleep,file_write,file_read,file_remove)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.ui as files
+use core.os.render.viewer.files.runtime as host_runtime
+use core.os.render.viewer.files.browser.panes as panes
+use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.editor as editor
+use core.os.render.viewer.editor.buffer.session as session
+use core.os.render.viewer.editor.project.files as disk
+use core.os.subprocess (run_capture)
+use core.str as str
+
+fn frame(dict s,any win,list rect) {
+   gui.prepare_input(0,1000.0,720.0)
+   gui.begin_frame(0,0,1000.0,720.0)
+   files.draw_sidebar(s,win,rect,0,1000.0,720.0)
+   gui.end_frame()
+}
+
+fn run() {
+   if !ops.supported() { return }
+   def root=str.strip(run_capture("/usr/bin/mktemp",["-d"],nil,false).get("stdout",""))
+   assert(path.is_abs(root) && fs.is_dir(root),"isolated folder")
+   defer { _=run_capture("/usr/bin/rm",["-rf","--",root],nil,false) }
+   def here=root+"/here",child=here+"/child",source=root+"/drop.txt"
+   assert(is_ok(fs.make_dir(here)) && is_ok(fs.make_dir(child)) && is_ok(file_write(source,"drop fixture")),"fixtures")
+   assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"headless layout")
+   def win=gfx.init_window(1000,720,"Sidebar drop test")
+   assert(win,"host")
+   defer { gfx.close_window() }
+   gui.reset_state()
+   gui.set_enabled(true)
+   gui.set_headless_input(true)
+   gui.set_scale(1.0)
+   def host=host_runtime.create({"root":here,"command":"files"},false)
+   defer { host_runtime.close(host) }
+   host_runtime.enable_sidebar(host)
+   def s=host.get("state")
+   def rect=[0.0,40.0,250.0,640.0]
+   frame(s,win,rect)
+   def hits=s.get("rowHits",[])
+   mut bounds=[]
+   for hit in hits { if hit.get("path")==child && hit.get("directory",false) { bounds=hit.get("bounds",[]) } }
+   assert(bounds.len==4,"visible folder row")
+   def x=float(bounds[0])+4.0,y=float(bounds[1])+float(bounds[3])*0.5
+   assert(files.external_drop(s,{"paths":[source],"x":x,"y":y}),"native file drop targets displayed folder row")
+   def deadline=ticks()+10000000000
+   while files.sidebar_busy(s) && ticks()<deadline { frame(s,win,rect) msleep(1) }
+   assert(!files.sidebar_busy(s) && fs.is_file(child+"/drop.txt") && !fs.is_file(here+"/drop.txt"),"drop copies into child, not parent")
+   assert(unwrap(file_read(child+"/drop.txt"))=="drop fixture" && fs.is_file(source),"exact copy preserves source")
+   files.sidebar_hide(s)
+   assert(!files.external_drop(s,{"paths":[source],"x":x,"y":y}),"hidden pane rejects stale geometry")
+   def saved=here+"/external.txt"
+   assert(is_ok(file_write(saved,"old disk")),"old document")
+   mut st=editor.state([session.read_buffer(saved)])
+   st=editor.set_lines(st,["unsaved text"])
+   host_runtime.sidebar_set_editor_state(host,st,here)
+   _=file_remove(saved)
+   assert(!fs.is_file(saved) && is_ok(file_write(saved,"external saved")),"new direct-save publication")
+   files.open_preview(s,source)
+   assert(files.external_drop(s,{"paths":[saved],"direct_saved":true}),"published XDS result handled even while preview visible")
+   def change=host_runtime.sidebar_take_changes(host)
+   assert(change.contains("before"),"external file event has reconciliation snapshot")
+   def result=disk.reconcile(st,change.get("before"))
+   st=result.get("st")
+   assert(result.get("conflicts")==1 && editor.join_lines(editor.current_lines(st))=="unsaved text","external creation cannot bless dirty buffer")
+   assert(disk.save_guard(editor.current_buffer(st))!="" && unwrap(file_read(saved))=="external saved","guard preserves new file")
+   assert(!files.sidebar_busy(s),"direct-save event does not enqueue a second copy")
+}
+run()
+print("FILES-SIDEBAR-DROPS-OK")
+NY
+}
+
+shape files_texture_preview {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "FILES-TEXTURE-PREVIEW-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read,file_write,file_remove,uid,msleep,ticks)
+use core.os.fs as fs
+use core.os.subprocess (run_capture)
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.preview as preview
+use core.os.render.viewer.files.preview.panel as panel
+use core.os.render.viewer.files.preview.texture as texture_preview
+use core.os.render.viewer.files.ops as ops
+use core.str as str
+
+fn write(str file,str data) { assert(is_ok(file_write(file,data)),"write fixture "+file) }
+
+fn load(dict host,str file,bool visible=false,bool raw=false) dict {
+   panel.request(host,file,raw)
+   def deadline=ticks()+60000000000
+   while ticks()<deadline {
+      panel.prepare(host,visible)
+      if !panel.busy(host) { return host.get("preview").get("result") }
+      msleep(2)
+   }
+   panic("texture preview did not settle: "+file)
+}
+
+fn cleanup(str root) {
+   def cache=root+"/ny-preview-v1-"+to_str(uid())
+   for name in fs.list_dir(cache) { _=file_remove(cache+"/"+to_str(name)) }
+   _=fs.remove_dir(cache)
+   for name in fs.list_dir(root) { _=file_remove(root+"/"+to_str(name)) }
+   _=fs.remove_dir(root)
+}
+
+fn check_pixels(dict item,str expected) {
+   def im=item.get("image",{})
+   def w=int(item.get("width",0))
+   def h=int(item.get("height",0))
+   def str actual=im.get("data","")
+   assert(item.get("kind")=="Image" && item.get("format")=="OpenEXR image" &&
+      w>0 && h>0 && int(im.get("channels",0))==4 && actual.len==w*h*4,"actual bounded EXR image")
+   assert(actual.len==expected.len && memcmp(actual,expected,expected.len)==0,"display RGBA8 matches reference")
+}
+
+fn check_hdr_pixel(dict item,int x,int y,list expected) {
+   def im=item.get("image",{})
+   def w=int(item.get("width",0))
+   def h=int(item.get("height",0))
+   def str actual=im.get("data","")
+   assert(item.get("kind")=="Image" && item.get("format")=="Radiance HDR image" &&
+      int(im.get("channels",0))==4 && actual.len==w*h*4 && x>=0 && y>=0 && x<w && y<h,
+      "bounded RGBE display image")
+   def at=(y*w+x)*4
+   for c in range(4) { assert(load8(actual,at+c)==int(expected[c]),"RGBE tone-mapped source pixel") }
+}
+
+fn attr_offset(str data,str attr) int {
+   mut p=8
+   while p<data.len && load8(data,p)!=0 {
+      def name=p
+      while p<data.len && load8(data,p)!=0 { p+=1 }
+      def n=p-name
+      p+=1
+      while p<data.len && load8(data,p)!=0 { p+=1 }
+      p+=1
+      if n==attr.len && memcmp(ptr_add(data,name),attr,n)==0 { return p+4 }
+      p+=4+load32(data,p)
+   }
+   -1
+}
+
+fn copy_bytes(str source,int n) str {
+   def ptr p=bytes_new_raw(n+1)
+   assert(p,"copy fixture")
+   memcpy(p,source,n)
+   init_str(p,n)
+}
+
+fn exercise() {
+   def root=str.strip(run_capture("mktemp",["-d"],nil,false).get("stdout",""))
+   assert(root.len>1 && fs.is_dir(root),"private fixture directory")
+   defer { cleanup(root) }
+   def host=panel.create(root)
+   def cold=panel.create(root)
+   defer { panel.close(host) panel.close(cold) }
+   def fixtures="etc/assets/images/tests/"
+   def renamed=root+"/renamed.txt"
+   def str exr=unwrap(file_read(fixtures+"ui-exr-none-half-rgb.exr"))
+   def str expected=unwrap(file_read(fixtures+"ui-exr-none-half-rgb.rgba"))
+   write(renamed,exr)
+   assert(preview.classify(renamed,exr).get("ext")==".exr" && texture_preview.exr_bounded(exr),"magic wins and preflight accepts reference")
+   def first=load(host,renamed)
+   check_pixels(first,expected)
+   assert(first.get("reason")=="HDR radiance tone-mapped to display RGBA8.","honest display conversion")
+   assert(int(host.get("preview").get("texture",-1))<=0,"decode-only preview never uploads textures")
+   check_pixels(load(cold,renamed,false),expected)
+   assert(cold.get("preview").get("disk_hit"),"display pixels and classification survive disk cache")
+   def raw=load(host,renamed,false,true)
+   assert(raw.get("kind")=="Hex" && raw.get("format")=="Raw bytes","raw override")
+   ;; Exercise the remaining native scanline compression/channel fixtures.
+   for stem in ["ui-exr-rle-half-rgba","ui-exr-zips-float-rgb","ui-exr-zip-float-rgba",
+      "ui-exr-zip-half-rgb","ui-exr-rle-float-rgb","ui-exr-zips-half-rgba",
+      "ui-exr-none-uint-rgba","ui-exr-decreasing-zip-7x65"] {
+      def str pixels=unwrap(file_read(fixtures+stem+".rgba"))
+      check_pixels(load(host,fixtures+stem+".exr",false),pixels)
+   }
+   ;; The bundled sky exceeds the old universal 8 MiB read cap; its
+   ;; PIZ payload and 4K display pixels still fit the explicit EXR budgets.
+   def sky=load(host,"etc/assets/images/DaySkyHDRI041B_4K_HDR.exr",false)
+   assert(sky.get("kind")=="Image" && sky.get("size",0)>8388608 &&
+      sky.get("width")==4096 && sky.get("height")==2048,"actual large HDR sky decodes")
+   def str sky_pixels=sky.get("image").get("data")
+   def at=(50*4096+1500)*4
+   assert(sky_pixels.len==4096*2048*4 && load8(sky_pixels,at)==110 &&
+      load8(sky_pixels,at+1)==122 && load8(sky_pixels,at+2)==131 && load8(sky_pixels,at+3)==255,
+      "large sky pixel reference")
+   def bad=root+"/malformed.exr"
+   def window=attr_offset(exr,"dataWindow")
+   assert(window>=8,"dataWindow fixture offset")
+   def big=copy_bytes(exr,exr.len)
+   store32(big,8191,window+8)
+   store32(big,8191,window+12)
+   assert(!texture_preview.exr_bounded(big),"64m pixel allocation rejected before codec")
+   def str float_rgba=unwrap(file_read(fixtures+"ui-exr-zip-float-rgba.exr"))
+   def channel_window=attr_offset(float_rgba,"dataWindow")
+   assert(channel_window>=8,"float RGBA dataWindow fixture offset")
+   def channel_heavy=copy_bytes(float_rgba,float_rgba.len)
+   store32(channel_heavy,4095,channel_window)
+   store32(channel_heavy,4095,channel_window+4)
+   store32(channel_heavy,8190,channel_window+8)
+   store32(channel_heavy,8190,channel_window+12)
+   assert(!texture_preview.exr_bounded(channel_heavy),"16m pixels with 256 MiB channel payload exceed decompression work cap")
+   write(bad,big)
+   def rejected=load(host,bad,false)
+   assert(rejected.get("kind")=="Hex" && rejected.get("format")=="OpenEXR image" && !host.get("preview").get("hit"),"oversized EXR falls back without caching")
+   write(bad,copy_bytes(exr,exr.len-1))
+   assert(load(host,bad,false).get("kind")=="Hex","truncated EXR rejected by real decoder")
+   def huge=root+"/large.exr"
+   assert(run_capture("truncate",["-s","16777217",huge],nil,false).get("ok"),"sparse EXR over cap")
+   def over=load(host,huge,false)
+   assert(over.get("kind")=="Hex" && over.get("size")==16777217 && str.find(over.get("reason",""),"16 MiB")>=0,"EXR input bound")
+   def huge_hdr=root+"/large.hdr"
+   assert(run_capture("truncate",["-s","16777217",huge_hdr],nil,false).get("ok"),"sparse HDR over cap")
+   def hdr_over=load(host,huge_hdr,false)
+   assert(hdr_over.get("kind")=="Hex" && str.find(hdr_over.get("reason",""),"16 MiB")>=0,"RGBE input bound")
+   ;; RGBE modern channel RLE: mixed literal and repeat packets. Exponent
+   ;; 129 stores components 128, 64, 32 as linear 1, 0.5, 0.25.
+   def hdr=root+"/radiance.dat"
+   def header="#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 8\n"
+   def rle="\x02\x02\x00\x08\x08\x80\x40\x20\x00\x80\x40\x20\x00\x88\x40\x88\x20\x88\x81"
+   write(hdr,header+rle)
+   def radiance=load(host,hdr)
+   check_hdr_pixel(radiance,0,0,[186,155,123,255])
+   check_hdr_pixel(radiance,3,0,[0,155,123,255])
+   assert(radiance.get("reason")=="HDR radiance tone-mapped to display RGBA8.","RGBE display metadata")
+   ;; Legacy raw RGBE uses the same component conversion and honors flipped
+   ;; X/Y storage. CRLF and tab-separated resolution are accepted.
+   def legacy="#?RGBE\r\nFORMAT=32-bit_rle_rgbe\r\n\r\n+Y\t2 -X 2\r\n"+
+      "\x80\x00\x00\x81\x00\x80\x00\x81\x00\x00\x80\x81\x80\x80\x80\x81"
+   write(hdr,legacy)
+   def flipped=load(host,hdr)
+   check_hdr_pixel(flipped,1,1,[186,0,0,255])
+   check_hdr_pixel(flipped,0,1,[0,186,0,255])
+   check_hdr_pixel(flipped,1,0,[0,0,186,255])
+   check_hdr_pixel(flipped,0,0,[186,186,186,255])
+   def old_header="#?RGBE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 3\n"
+   write(hdr,old_header+"\x80\x40\x20\x81\x01\x01\x01\x02")
+   check_hdr_pixel(load(host,hdr),2,0,[186,155,123,255])
+   for malformed in [header+"\x02\x02\x00\x08\x89\x80",header+"\x02\x02\x00\x08\x00",
+      header+copy_bytes(rle,rle.len-1),old_header+"\x01\x01\x01\x03",
+      old_header+"\x80\x40\x20\x81\x01\x01\x01\x03",
+      "#?RADIANCE\nFORMAT=32-bit_rle_xyze\n\n-Y 1 +X 1\n\x80\x40\x20\x81",
+      "#?RGBE\nFORMAT=32-bit_rle_rgbe\n\n-Y 32768 +X 32768\n\x80\x40\x20\x81",
+      "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n"] {
+      write(hdr,to_str(malformed))
+      def item=load(host,hdr)
+      assert(item.get("kind")=="Hex" && item.get("format")=="Radiance HDR image" &&
+         !host.get("preview").get("hit"),"malformed or unsupported RGBE falls back")
+   }
+   ;; Known but unsupported compressed texture containers use Hex.
+   for pair in [["DDS ","DDS texture"],
+      ["\xabKTX 11\xbb\r\n\x1a\n","KTX texture"],["\xabKTX 20\xbb\r\n\x1a\n","KTX2 texture"]] {
+      def file=root+"/texture.dat"
+      write(file,to_str(pair[0]))
+      def item=load(host,file)
+      assert(item.get("kind")=="Hex" && item.get("format")==pair[1] &&
+         str.find(item.get("reason",""),"No bounded CPU image decoder")>=0 && int(host.get("preview").get("texture",-1))<0,
+         "unsupported texture is not a fabricated picture")
+   }
+   assert(preview.classify("broken.DDS","sample").get("kind")=="Hex","suffix fallback")
+   assert(preview.classify("plain.txt","<svgish>text</svgish>").get("kind")=="Text","unrelated XML is not SVG")
+   assert(preview.classify("plain.txt","<?xml version=\"1.0\"?><doc><svg/></doc>").get("kind")=="Text","nested SVG fragment is not a document image")
+   def svg=root+"/vector.dat"
+   write(svg,"\xef\xbb\xbf<?xml version=\"1.0\"?><!-- vector --><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"10\"><rect width=\"20\" height=\"10\" fill=\"#ff0000\"/></svg>")
+   def vector=load(host,svg)
+   assert(vector.get("kind")=="Image" && vector.get("format")=="SVG image" &&
+      vector.get("width")==1024 && vector.get("height")==512,"SVG prolog/comment/BOM classification and raster")
+   def str svg_pixels=vector.get("image").get("data")
+   def center=(256*1024+512)*4
+   assert(load8(svg_pixels,center)==255 && load8(svg_pixels,center+1)==0 && load8(svg_pixels,center+2)==0 &&
+      load8(svg_pixels,center+3)==255,"SVG contains actual authored paint")
+}
+
+if ops.supported() {
+   assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(480,320,"Texture preview"),"CPU mock")
+   gui.reset_state()
+   gui.set_enabled(true)
+   gui.set_headless_input(true)
+   exercise()
+   gfx.shutdown()
+}
+print("FILES-TEXTURE-PREVIEW-OK")
+NY
+}
+
+shape files_tools {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-TOOLS-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.files.system as tasks
+use core.os.render.viewer.files.preview.effects as effects
+use core.os.render.viewer.effects.postfx as fx
+use core.os.render.window.consts as key
+
+#linux {
+   def keys = [key.KEY_F1,key.KEY_F2,key.KEY_F4,key.KEY_F6,key.KEY_F7,key.KEY_F10,key.KEY_F11]
+   def pages=[0,1,2,1,1,1,1]
+   mut i = 0
+   while i < keys.len {
+      tasks.system_input(key.EVENT_KEY_PRESSED, {"key":keys[i]})
+      assert(tasks.system_page() == pages[i], "System shortcut " + to_str(i))
+      i += 1
+   }
+   tasks.system_suspend()
+   tasks.system_close()
+} #endif
+effects.init_effects()
+effects.effect_key(key.KEY_0)
+assert(fx.enabled_mask() == 0, "clear all")
+for k in [key.KEY_1, key.KEY_2, key.KEY_3, key.KEY_4, key.KEY_5, key.KEY_6, key.KEY_7, key.KEY_8] {
+   effects.effect_key(k)
+}
+assert(fx.enabled_mask() == 255, "all effects")
+effects.effect_key(key.KEY_TAB)
+assert(!effects.panel_visible(), "hide panel")
+effects.toggle_panel()
+assert(effects.panel_visible(), "show panel")
+effects.effect_key(key.KEY_0)
+assert(fx.enabled_mask() == 0, "disable all")
+print("FILES-TOOLS-OK")
+NY
+}
+
+shape files_transfers {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-TRANSFERS-OK"
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+use core.os (file_write, file_read, file_exists, file_remove, msleep, ticks)
+use core.os.fs as fs
+use core.str as str
+use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.files.ops.transfers as jobs
+use core.os.render.viewer.files.ops.changes as edits
+extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 }
+fn settle(dict q, int limit=1000) str {
+   def deadline = ticks() + 20000000000
+   while q.get("index") < limit && ticks() < deadline {
+      def state = jobs.advance(q)
+      if state != "running" { return state }
+      msleep(2)
+   }
+   assert(q.get("index") == limit, "batch timed out")
+   q.get("state")
+}
+fn exercise() {
+   def base = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
+   assert(base.len > 1 && fs.is_dir(base), "private folder")
+   def data = base + "/data"
+   assert(setenv(cstr("XDG_DATA_HOME"),cstr(data),1)==0 && edits.trash_dir()==data+"/Trash/files","isolated Trash")
+   def dest = base + "/target"
+   assert(is_ok(fs.make_dir(dest)), "destination")
+   defer { _ = run_capture("/usr/bin/rm", ["-rf", "--", base], nil, false) }
+   mut rows = []
+   mut i = 0
+   while i < 100 {
+      def name = to_str(i) + ".txt"
+      def src = base + "/" + name
+      assert(is_ok(file_write(src, "content " + name)), "fixture file")
+      rows = rows.append([name, src, name, false, false])
+      i += 1
+   }
+   def slot = dict(32)
+   def partial = jobs.batch(rows, dest, false, slot)
+   jobs.release_batch(slot)
+   assert(slot.get("state") == "running", "running queue must survive a release request")
+   assert(settle(partial, 50) == "running" && jobs.progress(partial) == 0.5, "halfway")
+   jobs.stop(partial)
+   assert(jobs.advance(partial) == "canceled" && fs.list_dir(dest).len == 50, "cancel stops scheduling")
+   jobs.release_batch(partial)
+   assert(slot.len == 0, "queue slot should be reusable after cancel")
+   def skip = jobs.batch(rows, dest, false, slot)
+   assert(settle(skip) == "conflict", "pause on conflict")
+   jobs.resolve_conflict(skip, "skip", true)
+   assert(settle(skip) == "done" && skip.get("skipped") == 50 && skip.get("completed") == 50, "skip remaining")
+   for row in rows { assert(unwrap(file_read(dest + "/" + row[0])) == "content " + row[0], "byte check") }
+   def two = [rows[0], rows[1]]
+   _ = file_write(dest + "/0 (1).txt", "reserved")
+   def keep = jobs.batch(two, dest, false)
+   assert(settle(keep) == "conflict", "second conflict")
+   jobs.resolve_conflict(keep, "keep", true)
+   assert(settle(keep) == "done" && file_exists(dest + "/1 (1).txt") && file_exists(dest + "/0 (2).txt"), "unique suffix")
+   assert(unwrap(file_read(dest + "/0 (1).txt")) == "reserved", "existing suffix untouched")
+   _ = file_write(rows[0][1], "revised")
+   def replace = jobs.batch(two, dest, false)
+   assert(settle(replace) == "conflict", "replace is opt in")
+   jobs.resolve_conflict(replace, "replace")
+   assert(settle(replace) == "conflict" && unwrap(file_read(dest + "/0.txt")) == "revised", "replace one only")
+   jobs.stop(replace)
+   assert(jobs.advance(replace) == "canceled", "cancel while paused")
+   assert(replace.get("reversible") && replace.get("steps").len==2,"recoverable replacement")
+   def undo = edits.run_batch(edits.inverse({"action":"create","steps":replace.get("steps")}))
+   assert(!undo.contains("error") && unwrap(file_read(dest+"/0.txt"))=="content 0.txt","recover old bytes")
+   assert(!edits.run_batch(edits.inverse(undo)).contains("error") && unwrap(file_read(dest+"/0.txt"))=="revised","redo replacement")
+   _ = file_write(rows[0][1], "moved")
+   def move = jobs.batch(two, dest, true)
+   assert(settle(move) == "conflict", "move asks")
+   jobs.resolve_conflict(move, "replace", true)
+   assert(settle(move) == "done" && !file_exists(rows[1][1]) && !file_exists(rows[0][1]), "replace move")
+   def back = edits.run_batch(edits.inverse({"action":"move","steps":move.get("steps")}))
+   assert(!back.contains("error") && unwrap(file_read(dest+"/0.txt"))=="revised" && unwrap(file_read(rows[0][1]))=="moved","undo overwrite move")
+   assert(!edits.run_batch(edits.inverse(back)).contains("error") && unwrap(file_read(dest+"/0.txt"))=="moved","redo overwrite move")
+   assert(jobs.batch(rows, base, true).len == 0, "same folder refused")
+   assert(fs.list_dir(dest).len == 103, "no unpublished siblings")
+   def links = jobs.batch([rows[2]], dest, false, nil, true)
+   assert(settle(links) == "conflict", "link collision")
+   jobs.resolve_conflict(links, "replace")
+   assert(links.get("state") == "conflict", "links cannot replace files")
+   jobs.resolve_conflict(links, "keep")
+   assert(settle(links) == "done", "link with suffix")
+   _ = file_write(rows[2][1], "after linking")
+   assert(unwrap(file_read(dest + "/2 (1).txt")) == "after linking", "link follows source")
+   assert(unwrap(file_read(dest + "/2.txt")) == "content 2.txt", "copy untouched")
+
+   def tree = base + "/tree"
+   def child = tree + "/child"
+   assert(is_ok(fs.make_dir(tree)) && is_ok(fs.make_dir(child)), "directory fixture")
+   assert(is_ok(file_write(child + "/note", "original tree")), "nested payload")
+   def folderRows = [["tree", tree, "tree", true, false]]
+   def copied = jobs.batch(folderRows, dest, false)
+   assert(settle(copied) == "done" && unwrap(file_read(dest + "/tree/child/note")) == "original tree", "complete directory copy")
+   assert(copied.get("reversible") && copied.get("steps").len == 1, "directory copy history")
+   def undoTree = edits.run_batch(edits.inverse({"action":"create","steps":copied.get("steps")}))
+   assert(!undoTree.contains("error") && !fs.is_dir(dest + "/tree") && fs.is_dir(tree), "undo copied directory only")
+   def redoTree = edits.run_batch(edits.inverse(undoTree))
+   assert(!redoTree.contains("error") && unwrap(file_read(dest + "/tree/child/note")) == "original tree", "redo copied directory")
+   assert(is_ok(file_write(dest + "/tree/marker", "existing data")), "occupied folder")
+   def conflict = jobs.batch(folderRows, dest, false)
+   assert(settle(conflict) == "conflict" && !jobs.can_replace(conflict), "directory copy cannot replace")
+   jobs.resolve_conflict(conflict, "replace")
+   assert(conflict.get("state") == "conflict", "replace refused")
+   jobs.resolve_conflict(conflict, "keep")
+   assert(settle(conflict) == "done" && unwrap(file_read(dest + "/tree/marker")) == "existing data", "keep preserves occupied directory")
+   assert(unwrap(file_read(dest + "/tree (1)/child/note")) == "original tree", "keep copies complete sibling")
+   def descendant = jobs.batch(folderRows, child, false)
+   assert(descendant.len == 0 || settle(descendant) == "failed", "copy into own descendant refused")
+   assert(!fs.is_dir(child + "/tree"), "no descendant published")
+   def alias = base + "/alias"
+   assert(run_capture("/usr/bin/ln", ["-s", child, alias], nil, false).get("code") == 0, "descendant alias")
+   def throughLink = jobs.batch(folderRows, alias, false)
+   assert(throughLink.len == 0 || settle(throughLink) == "failed", "physical descendant refused")
+   assert(fs.list_dir(child).len == 1 && unwrap(file_read(child + "/note")) == "original tree", "source untouched")
+   def undoAgain = edits.run_batch(edits.inverse(redoTree))
+   assert(!undoAgain.contains("error"), "undo directory before late destination")
+   assert(is_ok(fs.make_dir(dest + "/tree")) && is_ok(file_write(dest + "/tree/late", "late arrival")), "late destination")
+   assert(edits.run_batch(edits.inverse(undoAgain)).contains("error") && unwrap(file_read(dest + "/tree/late")) == "late arrival", "redo never overwrites new directory")
+}
+if ops.supported() { exercise() }
+print("FILES-TRANSFERS-OK")
+NY
+}
+
+shape files_trash {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FILES-TRASH-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os (env, uid, file_write, file_read, file_exists, file_remove)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.subprocess (run_capture)
+use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.files.ops.changes as edits
+extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 }
+
+fn setting(str key, str value) {
+   assert(setenv(cstr(key), cstr(value), 1) == 0, "test environment")
+}
+fn command(str program, list args) {
+   assert(run_capture(program, args, nil, false).get("code") == 0, program)
+}
+fn metadata(str file) str {
+   path.join(path.dirname(path.dirname(file)), "info/" + path.basename(file) + ".trashinfo")
+}
+fn row(str file) list { [[path.basename(file), file]] }
+fn trash(str file) dict {
+   def work = edits.run_batch(edits.plan("trash", row(file)))
+   assert(!work.contains("error"), to_str(work.get("error", "")))
+   assert(edits.identity(file) == "", "source retired")
+   work
+}
+fn entry(dict work) str { work.get("steps")[0][1] }
+fn restore(str file) {
+   def work = edits.run_batch(edits.plan("restore", row(file)))
+   assert(!work.contains("error"), to_str(work.get("error", "")))
+   assert(edits.identity(file) == "" && !file_exists(metadata(file)), "restore removed metadata and payload")
+}
+fn bad_path(str file, str value) {
+   assert(is_ok(file_write(metadata(file), "[Trash Info]\nPath=" + value + "\nDeletionDate=2025-01-01T10:11:12\n")), "malformed fixture")
+   assert(edits.plan("restore", row(file)).contains("error") && edits.identity(file) != "", "unsafe metadata refused")
+}
+
+fn home_cases(str base) {
+   setting("HOME", base)
+   setting("XDG_DATA_HOME", "relative/data")
+   assert(edits.trash_dir() == base + "/.local/share/Trash/files", "relative XDG ignored")
+   setting("XDG_DATA_HOME", "")
+   assert(edits.trash_dir() == base + "/.local/share/Trash/files", "empty XDG default")
+   setting("HOME", "relative")
+   assert(edits.trash_dir() == "" && !edits.ensure_trash(), "no working directory fallback")
+   setting("HOME", base)
+   def data = base + "/new/deep/data "
+   setting("XDG_DATA_HOME", data)
+   def files = data + "/Trash/files"
+   assert(edits.trash_dir() == files && !edits.in_trash(files), "absolute XDG retains whitespace")
+   assert(!edits.trash_folders().contains(files) && !fs.is_dir(data), "discovery creates nothing")
+   assert(edits.ensure_trash() && edits.in_trash(files) && edits.trash_folders().contains(files), "home Trash discovery")
+
+   def source = base + "/café %+.txt"
+   assert(is_ok(file_write(source, "original")), "payload")
+   def saved = trash(source)
+   def item = entry(saved)
+   def info = metadata(item)
+   def text = unwrap(file_read(info))
+   assert(path.dirname(item) == files && str.str_contains(text, "/caf%C3%A9%20%25%2B.txt\nDeletionDate="), "absolute percent-encoded metadata")
+   assert(is_ok(file_write(source, "new occupant")), "restore collision fixture")
+   assert(edits.run_batch(edits.inverse(saved)).contains("error"), "undo cannot overwrite")
+   assert(unwrap(file_read(source)) == "new occupant" && unwrap(file_read(item)) == "original", "both versions intact")
+   def second = trash(source)
+   assert(entry(second) != item && unwrap(file_read(item)) == "original", "second Trash never overwrites")
+   restore(item)
+   assert(unwrap(file_read(source)) == "original", "restore persisted metadata")
+   _ = file_remove(source)
+   restore(entry(second))
+   assert(unwrap(file_read(source)) == "new occupant", "collision suffix restores original name")
+
+   def later = trash(source)
+   def laterItem = entry(later)
+   def original = unwrap(file_read(metadata(laterItem)))
+   for value in ["../escape", "%2E%2E/escape", "%00", "%ZZ", "/", "a/../b"] { bad_path(laterItem, value) }
+   assert(is_ok(file_write(metadata(laterItem), original)), "reset metadata")
+   def reviewed = edits.plan("restore", row(laterItem))
+   bad_path(laterItem, "../redirect")
+   assert(edits.run_batch(reviewed).contains("error"), "revalidate reviewed restore")
+   _ = file_remove(metadata(laterItem))
+   def other = base + "/outside-info"
+   assert(is_ok(file_write(other, original)), "external info fixture")
+   command("/usr/bin/ln", ["-s", other, metadata(laterItem)])
+   assert(edits.plan("restore", row(laterItem)).contains("error"), "metadata symlink refused")
+   _ = file_remove(metadata(laterItem))
+   assert(is_ok(file_write(metadata(laterItem), original)), "replace with real metadata")
+   restore(laterItem)
+   assert(unwrap(file_read(other)) == original, "external info untouched")
+
+   def nested = data + "/relative-source"
+   assert(is_ok(file_write(nested, "relative home")), "relative home fixture")
+   def relative = entry(trash(nested))
+   assert(is_ok(file_write(metadata(relative), "[Trash Info]\nPath=relative-source\nDeletionDate=2025-01-01T10:11:12\n")), "external relative home metadata")
+   restore(relative)
+   assert(unwrap(file_read(nested)) == "relative home", "relative home metadata supported")
+}
+
+fn volume_cases(str base, str top) {
+   ;; Opt-in only. The runner mounts a fresh tmpfs at a unique temporary
+   ;; path inside an isolated mount namespace and provides this marker.
+   assert(path.is_abs(top) && str.startswith(path.basename(top), "ny-trash-volume-") &&
+      unwrap(file_read(top + "/.ny-isolated-fixture")) == "private fixture\n", "private mounted fixture required")
+   def shared = top + "/.Trash"
+   def user = to_str(uid())
+   def privateRoot = top + "/.Trash-" + user
+   def sharedRoot = shared + "/" + user
+   def folder = top + "/folder"
+   assert(is_ok(fs.make_dir(folder)), "volume folder")
+   def source = folder + "/a %é.txt"
+   assert(is_ok(file_write(source, "volume bytes")), "volume source")
+   assert(edits.plan("trash", row(top)).contains("error"), "mount point cannot be trashed")
+   assert(!edits.trash_folders().contains(privateRoot + "/files") && !fs.is_dir(privateRoot), "volume discovery read-only")
+   def first = trash(source)
+   def item = entry(first)
+   assert(path.dirname(item) == privateRoot + "/files", "per-user root created")
+   assert(str.str_contains(unwrap(file_read(metadata(item))), "\nPath=folder/a%20%25%C3%A9.txt\n"), "topdir relative metadata")
+   assert(edits.in_trash(privateRoot + "/files") && edits.trash_folders().contains(privateRoot + "/files"), "mounted root listed")
+   def undo = edits.run_batch(edits.inverse(first))
+   assert(!undo.contains("error") && unwrap(file_read(source)) == "volume bytes", "mounted undo")
+   def redo = edits.run_batch(edits.inverse(undo))
+   assert(!redo.contains("error") && entry(redo) == item, "mounted redo")
+   restore(item)
+
+   command("/usr/bin/mkdir", ["-m", "1777", shared])
+   def sharedBatch = trash(source)
+   def sharedItem = entry(sharedBatch)
+   assert(path.dirname(sharedItem) == sharedRoot + "/files", "sticky shared root preferred")
+   def roots = edits.trash_folders()
+   assert(roots.contains(privateRoot + "/files") && roots.contains(sharedRoot + "/files"), "both volume methods discovered")
+   def good = unwrap(file_read(metadata(sharedItem)))
+   bad_path(sharedItem, base + "/absolute-escape")
+   bad_path(sharedItem, "../escape")
+   def outside = base + "/safe-outside"
+   assert(is_ok(fs.make_dir(outside)), "outside fixture")
+   command("/usr/bin/ln", ["-s", outside, top + "/redirect"])
+   bad_path(sharedItem, "redirect/escaped")
+   assert(!file_exists(outside + "/escaped"), "volume restore cannot traverse symlink")
+   assert(is_ok(file_write(metadata(sharedItem), good)), "restore valid shared metadata")
+   restore(sharedItem)
+   command("/usr/bin/chmod", ["0777", shared])
+   assert(!edits.in_trash(sharedRoot + "/files"), "nonsticky shared root rejected")
+   def fallback = trash(source)
+   assert(path.dirname(entry(fallback)) == privateRoot + "/files", "bad shared root falls back to private")
+   restore(entry(fallback))
+   command("/usr/bin/rm", ["-rf", "--", shared, privateRoot])
+   command("/usr/bin/ln", ["-s", outside, shared])
+   command("/usr/bin/ln", ["-s", outside, privateRoot])
+   def home = trash(source)
+   assert(path.dirname(entry(home)) == edits.trash_dir(), "both unsafe roots fall back to home")
+   assert(fs.list_dir(outside).len == 0, "symlink Trash targets untouched")
+   restore(entry(home))
+   assert(unwrap(file_read(source)) == "volume bytes", "fallback restore across devices")
+   print("FILES-TRASH-MOUNT-OK")
+}
+
+fn exercise() {
+   def base = str.strip(run_capture("/usr/bin/mktemp", ["-d"], nil, false).get("stdout", ""))
+   assert(path.is_abs(base) && fs.is_dir(base), "private fixture")
+   defer { _ = run_capture("/usr/bin/rm", ["-rf", "--", base], nil, false) }
+   home_cases(base)
+   def top = env("NY_FILES_TRASH_VOLUME")
+   if is_str(top) && top != "" { volume_cases(base, top) }
+}
+if ops.supported() { exercise() }
+print("FILES-TRASH-OK")
+NY
+}

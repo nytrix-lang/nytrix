@@ -1,0 +1,1210 @@
+shape widgets_capture_routes {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "WIDGETS-CAPTURE-ROUTES-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.gallery as gallery
+use core.os.render.viewer.gallery.registry as registry
+use core.os.render.viewer.gallery.shell as shell
+use core.os.render.viewer.toolkit.theme as appearance
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"CPU-only backend")
+def win=gfx.init_window(1120,720,"Capture routing test")
+assert(win,"mock window")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_dense(true)
+gui.set_headless_input(true)
+assert(gui.set_theme(appearance.default_name()),"gallery palette")
+
+fn frame(dict st) bool {
+   gallery.frame(st,0.02)
+   def body=gallery.configure_fonts(st,0.85)
+   gui.prepare_input(0,1120.0,720.0)
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"begin CPU frame")
+   gfx.set_ortho_2d(0.0,1120.0,720.0,0.0)
+   gui.begin_frame(0,body,1120.0,720.0)
+   gallery.draw(st,win,1120.0,720.0)
+   gui.end_frame()
+   def ready=gallery.capture_ready(st)
+   assert(gfx.end_frame(),"present CPU frame")
+   ready
+}
+
+fn widget(str suffix) dict {
+   def tree=gui.accessibility_tree()
+   for root in tree.get("children",[]) {
+      for node in root.get("children",[]) {
+         def id=to_str(node.get("id",""))
+         if id==suffix || str.endswith(id,"::"+suffix) || str.endswith(id,"/"+suffix) { return node }
+      }
+   }
+   for node in tree.get("orphans",[]) {
+      def id=to_str(node.get("id",""))
+      if id==suffix || str.endswith(id,"::"+suffix) || str.endswith(id,"/"+suffix) { return node }
+   }
+   dict(0)
+}
+
+fn expect_visible(str id) { assert(widget(id).len>0,"visible "+id) }
+fn expect_expanded(str id) { assert(widget(id).get("expanded",false),"expanded "+id) }
+fn expect_selected(str id) { assert(widget(id).get("selected",false),"selected "+id) }
+
+fn route(dict st,str id) {
+   assert(gallery.select_capture_page(st,id),"known capture "+id)
+   mut bool ready=false
+   for i in range(20) {
+      ready=frame(st)
+      if ready && i>=2 { break }
+   }
+   assert(ready,"settled route "+id)
+   print("CAPTURE-ROUTE "+id)
+}
+
+def pages=gallery.capture_pages()
+def baseline=registry.entries()
+assert(baseline.len==34,"33 demos and one unified overview")
+assert(pages.len==79,"38 public baseline pages plus 3 internal tools and 38 variants")
+assert(gallery.capture_pages(false).len==38,"expanded baseline inventory")
+assert(!gallery.capture_pages(false).contains("midi") && !gallery.capture_pages(false).contains("input") && !gallery.capture_pages(false).contains("metrics"),"baseline excludes tools")
+mut seen=[]
+for id in pages {
+   assert(!seen.contains(id),"unique capture ID "+to_str(id))
+   seen=seen.append(id)
+}
+for i in range(baseline.len) { assert(pages[i]==baseline[i]["id"],"stable baseline order") }
+assert(pages[baseline.len]=="classic-basics" && pages[baseline.len+3]=="classic-color","stable classic IDs")
+def st=gallery.create()
+assert(!gallery.select_capture_page(st,"unknown-capture"),"unknown route rejected")
+
+;; The selector must work in the actual launcher order and when requested in
+;; isolation. Check semantic results, not just the presence of a route name.
+for raw in pages {
+   def id=to_str(raw)
+   route(st,id)
+   if id=="classic-basics" { expect_visible("controls::run") assert(!widget("controls::fields#header").get("expanded",false),"baseline disclosures restored") }
+   elif id=="classic-numbers" { expect_visible("controls::sl") }
+   elif id=="classic-state" { assert(widget("controls::dis_b").get("disabled",false),"baseline disabled state") }
+   elif id=="classic-color" { expect_selected("controls::picker_live.mode#tab0") }
+   elif id=="classic-basics-expanded" { expect_expanded("controls::transform#header") expect_visible("controls::r0") expect_visible("controls::name") }
+   elif id=="classic-numbers-expanded" { expect_visible("controls::dg") expect_visible("controls::dr") }
+   elif id=="classic-state-expanded" { expect_visible("controls::bad") expect_expanded("controls::messages#header") }
+   elif id=="classic-color-square" { expect_selected("controls::picker_live.mode#tab1") expect_expanded("controls::color_swatch#header") }
+   elif id=="classic-scene" { expect_visible("scene::sun#tree") expect_expanded("scene::slots#header") expect_visible("scene::slot0/b") }
+   elif id=="classic-assets" { expect_expanded("assets::session#header") expect_visible("assets::asset0") }
+   elif id=="classic-assets-empty" || id=="classic-assets-loading" || id=="classic-assets-error" {
+      def mode=id=="classic-assets-empty" ? 1 : id=="classic-assets-loading" ? 2 : 3
+      expect_selected("assets::st"+to_str(mode))
+      assert(widget("assets::asset0").len==0,"panel state replaces asset table")
+   } elif id=="classic-notes" { expect_visible("notes::reset") }
+   elif id=="classic-split" { expect_visible("scene::cam#tree") expect_visible("assets::asset0") expect_visible("notes::reset") }
+   elif id=="classic-more" { assert(gui.any_popup_open(),"classic More popup") expect_visible("pg") }
+   elif id=="classic-swatch-popup" { assert(gui.any_popup_open(),"classic swatch editor popup") expect_visible("col.apply") }
+   elif id=="colors-square" { expect_selected("picker_live.mode#tab1") }
+   elif id=="input-accessibility" { expect_selected("diag_tabs#tab1") expect_visible("diag_filter") }
+   elif id=="input-events" {
+      expect_selected("diag_tabs#tab2")
+      assert(st["showcase"]["examples"]["input"]["events"].len>0,"actual demo activation recorded in event log")
+   } elif id=="overlays-actions" { assert(gui.any_popup_open(),"actions menu") expect_visible("demo_popup_info") }
+   elif id=="overlays-nested" { assert(gui.any_popup_open(),"nested actions menu") expect_visible("demo_menu_quality_2") }
+   elif id=="overlays-context" { assert(gui.any_popup_open(),"keyboard-opened context menu") expect_visible("demo_context_reset") }
+   elif id=="dialogs-message" { assert(gui.dialog_is_open("demo_msg"),"stock message dialog") }
+   elif id=="dialogs-text" { assert(gui.dialog_is_open("demo_text"),"stock text dialog") }
+   elif id=="dialogs-file" { assert(gui.dialog_is_open("demo_file"),"stock file dialog") }
+   elif id=="elm-add" {
+      def app=st["showcase"]["examples"]["elm"]["elm"]
+      assert(app["revision"]==2 && app["model"]["count"]==3 && app["last_message"]["action"]=="add","real Elm capture messages")
+   } elif id=="style-light" { assert(float(st["showcase"]["examples"]["style"]["surface"][0])>0.8,"local light palette") }
+   elif id=="style-disabled" { assert(widget("style_button").get("disabled",false),"disabled styled preview") }
+   elif id=="lists-empty" { assert(st["showcase"]["examples"]["lists"]["rows"].len==0,"empty filtered list") }
+   elif id=="icons-empty" { assert(st["showcase"]["examples"]["icons"]["icon_matches"].len==0,"empty filtered icon browser") }
+   elif id=="drawing-unclipped" { assert(!st["showcase"]["examples"]["drawing"]["clip"],"clipping disabled") }
+   elif id=="hotbox-pie" || id=="hotbox-search" {
+      def dict box=st["showcase"]["examples"]["hotbox"]["hotbox"]
+      assert(box["open"] && box["mode"]==(id=="hotbox-search" ? "search" : "pie"),"real radial command menu")
+   } elif id=="calendar-popup" {
+      assert(gui.any_popup_open(),"calendar popup")
+      expect_visible("day1")
+   } elif id=="plot-bars" || id=="plot-heatmap" || id=="plot-log" {
+      def int mode=id=="plot-bars" ? 1 : (id=="plot-heatmap" ? 2 : 3)
+      assert(int(st["showcase"]["examples"]["plot"]["plot_demo_kind"])==mode,"real plot mode")
+   } elif id=="gizmo-rotate" { expect_selected("transform_mode#tab1") }
+   elif id=="gizmo-scale" { expect_selected("transform_mode#tab2") }
+   elif id=="texture-pixels" {
+      def dict image=st["showcase"]["examples"]["texture"]
+      assert(!image["fit"] && abs(float(image["scale"])-1.0)<0.001,"actual one-to-one pixels")
+   } elif id=="midi-note" {
+      assert(int(st["showcase"]["examples"]["midi"]["midi_tools"]["received"])==1,"actual simulated MIDI event")
+   }
+   else {
+      assert(st["mode"]=="showcase" && shell.visible_example(st["showcase"])==id,"real baseline example "+id)
+   }
+}
+;; Reset after stateful capture variants and reject invalid IDs without
+;; altering the currently selected route.
+route(st,"input")
+expect_selected("diag_tabs#tab0")
+route(st,"colors")
+expect_selected("picker_live.mode#tab0")
+route(st,"classic-color")
+expect_selected("controls::picker_live.mode#tab0")
+route(st,"classic-basics")
+assert(!gui.any_popup_open() && !gui.dialog_is_open("demo_file"),"baseline clears overlays")
+assert(!widget("controls::transform#header").get("expanded",false),"classic disclosure reset")
+assert(!gallery.select_capture_page(st,"invalid") && st["capture_id"]=="classic-basics","invalid route is nonmutating")
+_=gallery.release_fonts(st)
+gfx.close_window()
+print("WIDGETS-CAPTURE-ROUTES-OK")
+NY
+}
+
+shape widgets_gallery {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "WIDGETS-GALLERY-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.mem (cstr)
+use core.os (ticks,file_remove)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.gallery as gallery
+use core.os.render.window.consts as key
+use core.os.render.viewer.toolkit.theme as appearance
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+
+fn setting(str name,str value) { assert(setenv(cstr(name),cstr(value),1)==0,"set "+name) }
+def config=path.temp_dir()+"/nytrix-gallery-theme-"+to_str(ticks())
+assert(fs.make_dir(config),"isolated gallery preferences")
+setting("XDG_CONFIG_HOME",config)
+#macos { setting("HOME",config) } #endif
+setting("NY_WIDGETS_SCALE","")
+setting("NY_UI_SCALE","")
+assert(gallery.default_zoom()==0.85,"gallery-local density")
+setting("NY_UI_SCALE","1.15")
+assert(gallery.default_zoom()==1.15,"shared explicit zoom")
+setting("NY_WIDGETS_SCALE","1.25")
+assert(gallery.default_zoom()==1.25,"gallery-specific zoom wins")
+setting("NY_WIDGETS_SCALE","")
+setting("NY_UI_SCALE","")
+setting("NY_UI_THEME","Obsidian Slate")
+setting("NY_WIDGETS_THEME","Daylight Studio")
+assert(appearance.index(gallery.preferred_theme())==appearance.index("Daylight Studio"),"gallery-specific palette wins")
+setting("NY_WIDGETS_THEME","")
+assert(appearance.index(gallery.preferred_theme())==appearance.index("Obsidian Slate"),"shared explicit palette")
+setting("NY_UI_THEME","")
+assert(gallery.preferred_theme()==appearance.default_name() && !fs.is_file(path.config_dir()+"/nytrix/ui-theme.txt"),"gallery startup follows shared default without writing it")
+assert(appearance.remember("Obsidian Slate"),"isolated saved theme")
+assert(appearance.index(gallery.preferred_theme())==appearance.index("Obsidian Slate"),"gallery startup preserves saved preference")
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"CPU-only backend")
+def win=gfx.init_window(1120,720,"Gallery test")
+assert(win,"mock window")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_dense(true)
+gui.set_headless_input(true)
+assert(gui.set_theme(appearance.default_name()),"gallery palette")
+
+fn frame(dict st,f64 w=1120.0,f64 h=720.0,f64 z=0.85,int k=0) {
+   def body=gallery.configure_fonts(st,z)
+   if k!=0 { _=gui.feed_event(key.EVENT_KEY_PRESSED,{"key":k}) }
+   gui.prepare_input(0,w,h)
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"begin CPU frame")
+   gfx.set_ortho_2d(0.0,w,h,0.0)
+   gui.begin_frame(0,body,w,h)
+   gallery.draw(st,win,w,h)
+   gui.end_frame()
+   assert(gfx.end_frame(),"present CPU frame")
+}
+
+fn widget(str full) dict {
+   def tree=gui.accessibility_tree()
+   for root in tree.get("children",[]) {
+      for node in root.get("children",[]) {
+         if node.get("id","")==full { return node }
+      }
+   }
+   for node in tree.get("orphans",[]) {
+      if node.get("id","")==full { return node }
+   }
+   return dict(0)
+}
+
+fn suffix(str name) dict {
+   def tree=gui.accessibility_tree()
+   for root in tree.get("children",[]) {
+      for node in root.get("children",[]) {
+         if str.endswith(node.get("id",""),"::"+name) { return node }
+      }
+   }
+   for node in tree.get("orphans",[]) {
+      if str.endswith(node.get("id",""),"::"+name) { return node }
+   }
+   return dict(0)
+}
+
+fn click(str id) {
+   assert(widget(id).len>0 && gui.accessibility_action(id,"activate"),"activate "+id)
+}
+
+fn bound(str id,f64 w,f64 h) {
+   def node=widget(id)
+   assert(node.len>0 && node.get("name","").len>0,"visible named control "+id)
+   def b=node.get("bounds")
+   assert(float(b[0])>=0.0 && float(b[1])>=0.0 && float(b[2])>0.0 && float(b[3])>0.0 &&
+      float(b[0])+float(b[2])<=w+1.0 && float(b[1])+float(b[3])<=h+1.0,"control within window "+id+" "+to_str(b))
+}
+
+;; The old wide split demo remains an explicit layout preset.
+def st=gallery.create(false,0,"","split")
+frame(st)
+frame(st)
+assert(gui.dock_windows("main").len==3 && !gui.window_docked("notes"),"wide dock and actual floating note")
+assert(st.get("auto_layout"),"responsive preset remains managed")
+for id in ["gallery::file#menu","gallery::view#menu","gallery::theme#menu","gallery::help#menu",
+   "controls::tabs#tab0","controls::actions#header","controls::run","controls::stop","controls::more","controls::ca",
+   "controls::cb","controls::ta","controls::transform#header","controls::fields#header","controls::tabs#tab3",
+   "scene::root#tree","scene::cam#tree","scene::mesh#tree","scene::0/m#tree","scene::slots#header",
+   "assets::st0","assets::st1","assets::asset0","assets::0/open","notes::reset"] { bound(id,1120.0,720.0) }
+assert(widget("controls::ta").get("role")=="switch" && widget("controls::ta").get("name")=="Shadows","real toggle semantics")
+assert(widget("controls::r0").len==0 && widget("controls::name").len==0 && widget("scene::slot0/b").len==0,
+   "advanced groups start collapsed, not an all-widget dump")
+;; A family variant is selected from the actual application menu, with a
+;; canonical persisted ID. The normal F2 toggle remains local below.
+mut dict family={}
+for entry in appearance.catalog() {
+   if entry.get("variants",[]).len>1 { family=entry break }
+}
+assert(family.len>0,"shared theme catalog contains grouped variants")
+def variant=family["variants"][1]
+def variant_id=to_str(variant.get("id",variant["name"]))
+def variant_label=to_str(variant.get("label",variant["name"]))
+def group_id="palette_group."+to_str(family["id"])+"#menu"
+click("gallery::theme#menu")
+frame(st)
+frame(st)
+assert(suffix(group_id).len>0,"family menu is visible")
+click(suffix(group_id)["id"])
+frame(st)
+frame(st)
+def variant_row=suffix("palette."+variant_label)
+assert(variant_row.len>0 && variant_row.get("name","")==variant_label,"variant row has shared display name")
+click(variant_row["id"])
+frame(st)
+assert(appearance.index(gui.theme())==appearance.index(variant_id) &&
+   appearance.index(appearance.preferred())==appearance.index(variant_id),"explicit menu choice applies and persists variant")
+frame(st)
+click("gallery::theme#menu")
+frame(st)
+frame(st)
+click(suffix("reset_theme")["id"])
+frame(st)
+assert(gui.theme()==appearance.default_name() && appearance.preferred()==appearance.default_name(),"explicit gallery reset uses the shared default")
+assert(appearance.remember("Obsidian Slate"),"restore saved fixture for local-toggle checks")
+click("controls::run")
+frame(st)
+assert(st.get("clicks")==1 && st.get("log_line")=="button.run","real button command")
+click("controls::cb")
+frame(st)
+assert(st.get("check_b"),"checkbox action")
+click("controls::ta")
+frame(st)
+assert(!st.get("toggle_a"),"toggle action")
+click("controls::transform#header")
+frame(st)
+for id in ["controls::r0","controls::r1","controls::r2"] { bound(id,1120.0,720.0) }
+click("controls::r0")
+frame(st)
+assert(st.get("radio")==0,"radio action")
+click("controls::fields#header")
+frame(st)
+for id in ["controls::cmb","controls::name"] { bound(id,1120.0,720.0) }
+assert(gui.accessibility_action("controls::name","set_value","new.glb"),"editable asset")
+frame(st)
+assert(st.get("name")=="new.glb","text input")
+click("controls::more")
+frame(st)
+assert(gui.any_popup_open() && suffix("pg").get("role")=="slider","actual popup")
+assert(gui.accessibility_action(suffix("close").get("id"),"activate"),"close popup")
+frame(st)
+assert(!gui.any_popup_open(),"popup closes")
+click("controls::choices#header")
+frame(st)
+assert(widget("controls::ca").len==0 && widget("controls::transform#header").len==0 && widget("controls::r0").len==0 &&
+   !widget("controls::choices#header").get("expanded"),"parent fold hides nested children")
+click("controls::choices#header")
+frame(st)
+assert(widget("controls::ca").len>0 && widget("controls::r0").len>0,"unfold restores child disclosure state")
+click("controls::tabs#tab1")
+frame(st)
+assert(widget("controls::dg").len==0 && widget("controls::drags#header").len>0,"drag fields initially collapsed")
+click("controls::drags#header")
+frame(st)
+for id in ["controls::sl","controls::si","controls::dg","controls::dr","controls::pb","controls::col#color"] { bound(id,1120.0,720.0) }
+assert(widget("controls::sl").get("role")=="slider" && widget("controls::dg").get("role")=="spinbutton" &&
+   widget("controls::pb").get("role")=="progressbar","numeric widget roles")
+assert(gui.accessibility_action("controls::sl","set_value",0.7),"slider value")
+frame(st)
+assert(abs(float(st.get("slider"))-0.7)<0.001,"slider changes state")
+click("controls::tabs#tab2")
+frame(st)
+assert(widget("controls::dis_b").get("disabled") && widget("controls::dis_c").get("disabled") &&
+   widget("controls::dis_s").get("disabled") && !gui.accessibility_action("controls::dis_b","activate"),"disabled demos stay disabled")
+assert(widget("controls::bad").len==0 && widget("controls::validation#header").len>0,"validation disclosure")
+click("controls::validation#header")
+frame(st)
+assert(widget("controls::bad").len>0 && widget("controls::warned").len>0,"validation controls")
+click("scene::cam#tree")
+frame(st)
+assert(st.get("tree_sel")=="cam","tree leaf accessibility selects")
+click("scene::mesh#tree")
+frame(st)
+assert(widget("scene::0/m#tree").len==0,"tree branch collapses")
+click("scene::mesh#tree")
+frame(st)
+assert(widget("scene::0/m#tree").len>0,"tree branch opens")
+click("scene::slots#header")
+frame(st)
+bound("scene::slot0/b",1120.0,720.0)
+click("assets::asset3")
+frame(st)
+assert(st.get("selected_row")==3,"asset selection is real")
+click("assets::3/open")
+frame(st)
+assert(st.get("log_line")=="open.noise.png","asset action")
+click("assets::st1")
+frame(st)
+assert(st.get("panel_demo")=="empty" && widget("assets::asset0").len==0,"empty replaces catalog")
+click("assets::st2")
+frame(st)
+assert(st.get("panel_demo")=="loading","loading state")
+click("assets::st3")
+frame(st)
+assert(st.get("panel_demo")=="error","error state")
+click("assets::st0")
+frame(st)
+assert(st.get("panel_demo")=="" && widget("assets::asset0").len>0,"ready restores catalog")
+
+;; Wide -> medium -> narrow reflows only an unmodified preset. Hidden
+;; dock tabs can always be revealed from the persistent View menu.
+frame(st,700.0,540.0)
+frame(st,700.0,540.0)
+assert(st.get("band")==1 && gui.dock_windows("main").len==4 && gui.window_docked("notes"),"medium dock groups content")
+frame(st,350.0,520.0)
+frame(st,350.0,520.0)
+assert(st.get("band")==0 && gui.dock_windows("main").len==4,"narrow dock tab preset")
+assert(gui.focus_window("controls"),"reveal controls")
+frame(st,350.0,520.0)
+bound("controls::tabs#tab0",350.0,520.0)
+assert(gui.focus_window("scene"),"reveal scene")
+frame(st,350.0,520.0)
+bound("scene::root#tree",350.0,520.0)
+assert(gui.focus_window("assets"),"reveal assets")
+frame(st,350.0,520.0)
+bound("assets::asset0",350.0,520.0)
+assert(gui.focus_window("notes"),"reveal notes")
+frame(st,350.0,520.0)
+bound("notes::reset",350.0,520.0)
+;; A user-docked arrangement survives size changes and explicit layout
+;; reset restores the adaptive preset rather than reloading a saved one.
+assert(gui.undock_window("notes"),"float notes")
+frame(st,350.0,520.0)
+assert(!st.get("auto_layout"),"custom arrangement recognized")
+frame(st,1120.0,720.0)
+assert(!gui.window_docked("notes") && st.get("band")==0,"custom layout retained")
+st["reset_layout"]=true
+frame(st)
+assert(st.get("band")==2 && st.get("auto_layout"),"explicit reset")
+
+def old=st.get("fonts")
+def body=gallery.configure_fonts(st,1.25)
+assert(body>0 && body!=old[0] && st.get("font_scale")==1.25,"zoom loads new fonts")
+for id in old {
+   if !st.get("fonts").contains(id) { assert(!gfx._font_get(int(id)),"superseded font retired") }
+}
+assert(gallery.key_event(st,key.KEY_F2) && appearance.light_canvas(gui.theme_color("bg_canvas")),"light shortcut")
+assert(gallery.key_event(st,key.KEY_F2) && gui.theme()==appearance.default_name(),"local dark shortcut uses shared default")
+assert(appearance.index(appearance.preferred())==appearance.index("Obsidian Slate"),"local toggles do not overwrite saved preference")
+assert(gallery.key_event(st,key.KEY_F4) && abs(float(st.get("zoom"))-1.10)<0.001,"zoom shortcut")
+assert(gallery.key_event(st,key.KEY_F3) && abs(float(st.get("zoom"))-0.85)<0.001,"zoom reversal")
+assert(gallery.release_fonts(st)>0 && st.get("fonts").len==0,"font lifecycle closes")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_dense(true)
+gui.set_headless_input(true)
+def tile=gallery.create(true)
+frame(tile,350.0,300.0,1.5)
+frame(tile,350.0,300.0,1.5)
+bound("gallery::all#menu",350.0,300.0)
+bound("gallery::panels#tab0",350.0,300.0)
+assert(widget("controls::tabs#tab0").len>0 && widget("scene::root#tree").len==0,"short narrow tile has a real panel selector")
+click("gallery::panels#tab1")
+frame(tile,350.0,300.0,1.5)
+bound("scene::root#tree",350.0,300.0)
+click("gallery::panels#tab2")
+frame(tile,350.0,300.0,1.5)
+bound("assets::st0",350.0,300.0)
+click("gallery::all#menu")
+frame(tile,350.0,300.0,1.5)
+assert(gui.any_popup_open() && suffix("view#menu").len>0,"narrow gallery menu exposes real view actions")
+click(suffix("theme#menu")["id"])
+frame(tile,350.0,300.0,1.5)
+frame(tile,350.0,300.0,1.5)
+def catalog=appearance.catalog()
+def last=catalog.get(catalog.len-1,{})
+def last_label=to_str(last.get("label",""))
+mut int depth=0
+while !suffix("palette."+last_label).len && depth<6 {
+   mut dict next={}
+   for root in gui.accessibility_tree().get("children",[]) {
+      for node in root.get("children",[]) {
+         if str.find(to_str(node.get("id","")),"::palette_range.")>=0 &&
+            str.endswith(to_str(node.get("name",""))," ... "+last_label) && !node.get("expanded",false) {
+            next=node
+         }
+      }
+   }
+   assert(next.len>0,"short menu exposes the final catalog range")
+   bound(next["id"],350.0,300.0)
+   click(next["id"])
+   frame(tile,350.0,300.0,1.5)
+   frame(tile,350.0,300.0,1.5)
+   depth+=1
+}
+def final_palette=suffix("palette."+last_label)
+assert(final_palette.len>0 && depth>0,"last theme remains reachable in short menu")
+bound(final_palette["id"],350.0,300.0)
+click(final_palette["id"])
+frame(tile,350.0,300.0,1.5)
+assert(gui.theme()==last.get("id","") && appearance.preferred()==last.get("id",""),"narrow theme selection applies and persists")
+assert(gui.reset_theme(),"restore default for subsequent layout checks")
+gui.close_all_popups()
+frame(tile,700.0,540.0,0.85)
+assert(widget("controls::tabs#tab0").len>0 && widget("scene::root#tree").len>0 && widget("assets::st0").len>0,
+   "medium tiled layout restores all three panels")
+_=gallery.release_fonts(tile)
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_dense(true)
+gui.set_headless_input(true)
+def browse=gallery.create()
+frame(browse)
+frame(browse)
+assert(browse.get("layout_mode")=="browse" && gui.dock_windows("main").len==4 && gui.window_docked("notes"),
+   "browse defaults to two dock leaves with companion tabs")
+assert(widget("controls::tabs#tab0").len>0 && widget("assets::asset0").len>0 &&
+   widget("scene::root#tree").len==0 && widget("notes::reset").len==0,"only focused companion is drawn")
+assert(gui.focus_window("scene"),"browse reveals hierarchy")
+frame(browse)
+assert(widget("scene::root#tree").len>0 && widget("assets::asset0").len==0,"companion tabs show only selected examples")
+click("gallery::view#menu")
+frame(browse)
+def split_id=suffix("split_layout").get("id","")
+assert(split_id.len>0 && gui.accessibility_action(split_id,"activate"),"select split preset through View")
+frame(browse)
+frame(browse)
+assert(browse.get("layout_mode")=="split" && gui.dock_windows("main").len==3 && !gui.window_docked("notes"),"old split demo remains accessible")
+click("gallery::view#menu")
+frame(browse)
+def browse_id=suffix("browse_layout").get("id","")
+assert(browse_id.len>0 && gui.accessibility_action(browse_id,"activate"),"select browse preset through View")
+frame(browse)
+frame(browse)
+assert(browse.get("layout_mode")=="browse" && gui.window_docked("notes"),"return to focused layout")
+click("controls::tabs#tab3")
+frame(browse)
+bound("controls::picker_live#picker",1120.0,720.0)
+assert(widget("controls::picker_live#picker").get("picker",false) && widget("controls::sl").len==0,"color tab has a real inline picker, not hidden numeric controls")
+bound("controls::picker_live.mode#tab0",1120.0,720.0)
+bound("controls::picker_live.mode#tab1",1120.0,720.0)
+assert(widget("controls::picker_live.mode#tab0").get("selected") &&
+   widget("controls::picker_live#picker.hue").get("role")=="slider","triangle hue wheel is the real default")
+assert(gui.accessibility_action("controls::picker_live#picker.hue","set_value",120.0),"edit hue through the actual wheel")
+frame(browse)
+def green=clone(browse.get("picked"))
+assert(float(green[1])>float(green[0]) && float(green[1])>float(green[2]),"live picker updates shared color")
+click("controls::picker_live.mode#tab1")
+frame(browse)
+frame(browse)
+assert(widget("controls::picker_live.mode#tab1").get("selected") &&
+   widget("controls::picker_live#picker.hue").get("role")=="group","square mode draws the real legacy hue strip")
+for i in range(4) { assert(abs(float(green[i])-float(browse.get("picked")[i]))<0.0001,"mode switch preserves RGBA") }
+click("controls::color_swatch#header")
+frame(browse)
+bound("controls::col#color",1120.0,720.0)
+click("controls::tabs#tab1")
+frame(browse)
+bound("controls::col#color",1120.0,720.0)
+click("controls::tabs#tab3")
+frame(browse)
+assert(widget("controls::picker_live.mode#tab1").get("selected"),"picker mode persists across categories")
+click("controls::picker_live.mode#tab0")
+frame(browse)
+frame(browse)
+assert(widget("controls::picker_live.mode#tab0").get("selected"),"return to triangle")
+_=gallery.release_fonts(browse)
+gfx.close_window()
+_=file_remove(path.config_dir()+"/nytrix/ui-theme.txt")
+_=fs.remove_dir(path.config_dir()+"/nytrix")
+_=fs.remove_dir(config)
+print("WIDGETS-GALLERY-OK")
+NY
+}
+
+shape widgets_showcase {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "WIDGETS-SHOWCASE-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.gallery as gallery
+use core.os.render.viewer.gallery.shell as shell
+use core.os.render.viewer.gallery.registry as registry
+use core.os.render.window.consts as key
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"CPU-only renderer")
+def win=gfx.init_window(1120,720,"Showcase test")
+assert(win,"mock window")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_dense(true)
+gui.set_headless_input(true)
+assert(gui.set_theme("dark"),"gallery palette")
+
+fn frame(dict st,f64 w=1120.0,f64 h=720.0,f64 z=0.85) {
+   gallery.frame(st,0.02)
+   def body=gallery.configure_fonts(st,z)
+   gui.prepare_input(0,w,h)
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"begin frame")
+   gfx.set_ortho_2d(0.0,w,h,0.0)
+   gui.begin_frame(0,body,w,h)
+   gallery.draw(st,win,w,h)
+   gui.end_frame()
+   assert(gfx.end_frame(),"present frame")
+}
+
+fn deliver(dict st,int typ,dict data) {
+   _=gui.feed_event(typ,data)
+   gallery.event(st,typ,data)
+}
+
+fn widget(str full) dict {
+   def tree=gui.accessibility_tree()
+   for root in tree.get("children",[]) {
+      for node in root.get("children",[]) {
+         if node.get("id","")==full { return node }
+      }
+   }
+   for node in tree.get("orphans",[]) {
+      if node.get("id","")==full { return node }
+   }
+   return dict(0)
+}
+
+fn suffix(str name) dict {
+   def tree=gui.accessibility_tree()
+   for root in tree.get("children",[]) {
+      for node in root.get("children",[]) {
+         if str.endswith(node.get("id",""),"::"+name) || str.endswith(node.get("id",""),"/"+name) { return node }
+      }
+   }
+   for node in tree.get("orphans",[]) {
+      if str.endswith(node.get("id",""),"::"+name) || str.endswith(node.get("id",""),"/"+name) { return node }
+   }
+   return dict(0)
+}
+
+fn click(str id) {
+   assert(widget(id).len>0 && gui.accessibility_action(id,"activate"),"activate "+id)
+}
+
+fn bound(str id,f64 w,f64 h) {
+   def node=widget(id)
+   assert(node.len>0 && node.get("name","").len>0,"visible named control "+id)
+   def b=node.get("bounds")
+   assert(float(b[0])>=0.0 && float(b[1])>=0.0 && float(b[2])>0.0 && float(b[3])>0.0 &&
+      float(b[0])+float(b[2])<=w+1.0 && float(b[1])+float(b[3])<=h+1.0,"within viewport "+id+" "+to_str(b))
+}
+
+def entries=registry.entries()
+assert(entries.len>=20,"registered real examples")
+assert(shell.filtered(entries,"waveform").len==1,"filter by example")
+assert(shell.filtered(entries,"COLOR_PICKER4").len==1,"case-insensitive API search")
+assert(shell.filtered(entries,"  not a widget  ").len==0,"no results")
+assert(shell.filtered(entries,"renderer_frame_stats").len==0 && shell.filtered(entries,"midi2osc").len==0,"internal tooling is excluded from widget search")
+assert(shell.filtered(registry.tools(),"renderer_frame_stats").get(0,{}).get("id")=="metrics","metrics tooling search")
+assert(shell.filtered(registry.tools(),"accessibility_tree").get(0,{}).get("id")=="input","input tooling search")
+
+;; One unified expanded tree with a single live overview. The old advanced
+;; launch ID remains an alias, but cannot create a duplicate catalog row.
+def landing=gallery.create(false,0,"","browse","triangle","showcase","")
+frame(landing)
+frame(landing)
+def dict home=landing["showcase"]
+assert(home["selected"]=="everything" && home["nav_rows_cache"].len==34,"unified default overview and complete catalog")
+assert(widget("showcase_nav::catalog_filter#tab0").len==0 && widget("showcase_nav::example.advanced").len==0,"no split filter or duplicate overview")
+assert(widget("showcase_nav::category.Controls#header").get("expanded",false),"controls expanded by default")
+for id in ["everything","dropdowns","controls","inputs","disabled","colors","hotbox","spinner","calendar"] {
+   bound("showcase_nav::example."+id,1120.0,720.0)
+}
+assert(shell.create(entries,"advanced")["selected"]=="everything","legacy launch alias")
+click("showcase_nav::example.hotbox")
+frame(landing)
+frame(landing)
+assert(home["selected"]=="hotbox" && shell.visible_example(home)=="hotbox","row opens actual live widget")
+assert(suffix("hotbox.open").len>0,"marking menu reachable from unified catalog")
+assert(gui.accessibility_action("showcase_nav::search","set_value","nnview"),"search upstream keyword")
+frame(landing)
+assert(home["nav_rows_cache"].len==1 && home["nav_rows_cache"][0]["id"]=="neural","search across unified catalog")
+click("showcase_nav::example.neural")
+frame(landing)
+frame(landing)
+assert(home["selected"]=="neural" && shell.visible_example(home)=="neural","search opens neural graph")
+assert(gui.accessibility_action("showcase_nav::search","set_value","midi2osc"),"search internal keyword in widgets")
+frame(landing)
+assert(home["nav_rows_cache"].len==0,"public catalog contains no MIDI tool")
+click("gallery::view#menu")
+frame(landing)
+click(suffix("internal_tools").get("id",""))
+frame(landing)
+frame(landing)
+assert(landing["collection"]=="tools" && home["nav_rows_cache"].len==3 && home["selected"]=="midi","separate internal tool collection")
+assert(widget("showcase_nav::example.spinner").len==0 && suffix("noteOn").len>0,"MIDI tool is live but widgets are absent")
+click(suffix("noteOn").get("id",""))
+frame(landing)
+assert(int(home["examples"]["midi"]["midi_tools"]["received"])==1,"actual simulated internal MIDI note")
+click("gallery::view#menu")
+frame(landing)
+click(suffix("showcase").get("id",""))
+frame(landing)
+frame(landing)
+assert(landing["collection"]=="widgets" && home["selected"]=="neural" && home["nav_rows_cache"].len==34,"return restores public selection")
+assert(widget("showcase_nav::example.midi").len==0,"MIDI tool absent from restored widgets")
+_=gallery.release_fonts(landing)
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+
+def st=gallery.create(false,0,"","browse","triangle","showcase","controls")
+frame(st)
+frame(st)
+def model=st["showcase"]
+assert(model.get("selected")=="controls" && gui.window_visible("showcase_nav") && gui.window_visible("showcase_detail"),"wide showcase panes")
+assert(!gui.window_visible("controls") && !gui.window_visible("assets"),"classic hidden")
+for id in ["showcase_nav::search","showcase_nav::category.Controls#header",
+   "showcase_nav::example.controls","showcase_nav::example.inputs","showcase_nav::example.colors",
+   "showcase_detail::copy_usage","showcase_detail::reset_example"] { bound(id,1120.0,720.0) }
+assert(suffix("demo_name").len==0,"navigation submits only the selected live body")
+click("showcase_nav::category.Controls#header")
+frame(st)
+assert(widget("showcase_nav::example.colors").len==0,"category can be collapsed")
+click("showcase_nav::category.Controls#header")
+frame(st)
+assert(widget("showcase_nav::example.colors").len>0,"category expands again")
+def button=suffix("demo_button").get("id","")
+assert(button.len>0 && gui.accessibility_action(button,"activate"),"real button")
+frame(st)
+assert(model["examples"]["controls"].get("clicks")==1,"live example data")
+click("showcase_detail::copy_usage")
+frame(st)
+mut dict controls_entry={}
+for entry in entries { if entry.get("id")=="controls" { controls_entry=entry } }
+assert(model.get("copied_snippet")==controls_entry.get("snippet"),"raw usage text, not wrapped display")
+
+assert(gui.accessibility_action("showcase_nav::search","set_value","COLOR_PICKER4"),"search")
+frame(st)
+assert(model.get("query")=="COLOR_PICKER4" && widget("showcase_nav::example.controls").len==0,"filter narrows navigation")
+assert(model.get("selected")=="controls","search leaves selected example intact")
+click("showcase_nav::example.colors")
+frame(st)
+assert(model.get("selected")=="colors" && model["examples"]["colors"].get("picked").len==4,"real picker")
+assert(suffix("picker_live.mode#tab0").len>0 && suffix("picker_live.mode#tab1").len>0,"both picker modes")
+click(suffix("picker_live.mode#tab1").get("id"))
+frame(st)
+click("showcase_nav::clear_search")
+frame(st)
+click("showcase_nav::example.controls")
+frame(st)
+assert(model["examples"]["controls"].get("clicks")==1,"selection retains values")
+click("showcase_detail::reset_example")
+frame(st)
+assert(model["examples"]["controls"].get("clicks")==0 && model["revisions"].get("controls")==1,"reset only selected example")
+assert(suffix("demo_button").get("id","")!=button && model["examples"].contains("colors"),"fresh widget identity and other example retained")
+
+;; On a narrow viewport the navigator is a separate page, never a cramped
+;; simultaneous pair of columns. Selection returns to the live example.
+frame(st,350.0,520.0,1.0)
+frame(st,350.0,520.0,1.0)
+assert(!gui.window_visible("showcase_nav") && gui.window_visible("showcase_detail"),"narrow demo page")
+bound("showcase_pages::pages#tab0",350.0,520.0)
+click("showcase_pages::pages#tab0")
+frame(st,350.0,520.0,1.0)
+assert(gui.window_visible("showcase_nav") && !gui.window_visible("showcase_detail"),"narrow navigation page")
+bound("showcase_nav::example.colors",350.0,520.0)
+click("showcase_nav::example.colors")
+frame(st,350.0,520.0,1.0)
+frame(st,350.0,520.0,1.0)
+assert(model.get("selected")=="colors" && !gui.window_visible("showcase_nav") && gui.window_visible("showcase_detail"),"narrow selection returns to demo")
+
+;; The View menu remains an actual reachable Classic workspace switch.
+frame(st)
+frame(st)
+click("gallery::view#menu")
+frame(st)
+click(suffix("classic").get("id",""))
+frame(st)
+frame(st)
+assert(st.get("mode")=="classic" && gui.window_visible("controls") && !gui.window_visible("showcase_nav"),"classic via View")
+click("controls::run")
+frame(st)
+assert(st.get("clicks")==1,"classic action identity unchanged")
+def dock=gallery.layout_snapshot(st)
+assert(dock.len>0,"classic dock layout")
+click("gallery::view#menu")
+frame(st)
+click(suffix("showcase").get("id",""))
+frame(st)
+frame(st)
+assert(st.get("mode")=="showcase" && model.get("selected")=="colors" && gallery.layout_snapshot(st)==dock,"showcase preserves classic layout and own selection")
+click("gallery::view#menu")
+frame(st)
+click(suffix("classic").get("id",""))
+frame(st)
+frame(st)
+assert(st.get("clicks")==1 && gallery.layout_snapshot(st)==dock,"classic state and docking retained")
+
+_=gallery.release_fonts(st)
+
+;; Exercise the same public frame and event hooks as the real launcher.
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+def diagnostics=gallery.create(false,0,"","browse","triangle","showcase","input")
+frame(diagnostics)
+frame(diagnostics)
+def sh=diagnostics["showcase"]
+def input=sh["examples"]["input"]
+assert(shell.visible_example(sh)=="input" && sh["selected"]=="input" && diagnostics["collection"]=="tools","direct launch opens internal input tool")
+def target=suffix("diag_target_button").get("id","")
+assert(target=="showcase_detail::demo.input.0/diag_target_button","scoped live target")
+mut bool found=false
+for node in input["nodes"] { if node.get("id","")==target { found=node.get("role")=="button" } }
+assert(input["snapshot"] && found && input["history"].get(0)==20.0,"pre-frame hook captures actual previous tree and delta")
+assert(gui.accessibility_action(target,"focus"),"focus demo target")
+frame(diagnostics)
+deliver(diagnostics,key.EVENT_KEY_PRESSED,{"key":key.KEY_ENTER,"mod":0})
+frame(diagnostics)
+assert(input["clicks"]==1 && input["counts"].get("Key pressed",0)==1,"event hook observes without intercepting actual activation")
+
+click(suffix("diag_tabs#tab1").get("id",""))
+frame(diagnostics)
+def filter=suffix("diag_filter").get("id","")
+assert(gui.accessibility_action(filter,"set_value","diag_target_button"),"inspector filter")
+frame(diagnostics)
+click(suffix("diag_nodes#row0").get("id",""))
+frame(diagnostics)
+assert(input["selected"]==target,"inspector retains exact shell-scoped ID")
+click(suffix("diag_action_activate").get("id",""))
+frame(diagnostics)
+frame(diagnostics)
+assert(input["clicks"]==2,"inspector dispatches to actual shell-scoped target")
+
+assert(gui.accessibility_action("showcase_nav::search","set_value","renderer_frame_stats"),"search metrics")
+frame(diagnostics)
+click("showcase_nav::example.metrics")
+frame(diagnostics)
+frame(diagnostics)
+def metrics=sh["examples"]["metrics"]
+assert(shell.visible_example(sh)=="metrics" && metrics["snapshot"],"metrics route receives frame hook")
+assert(metrics["caps"].get("software") && metrics["stats"].get("backend")==gfx.get_active_backend_name(),"real mock backend capabilities")
+assert(metrics["history"].get(0)==20.0 && metrics["nodes"].len>0,"metrics history and actual accessibility tree")
+assert(input["clicks"]==2 && !metrics["targets"].len,"independent models and read-only metrics")
+
+frame(diagnostics,350.0,520.0,1.0)
+click("showcase_pages::pages#tab0")
+frame(diagnostics,350.0,520.0,1.0)
+assert(shell.visible_example(sh)=="","narrow navigation hides diagnostics body")
+def samples=metrics["history"].len
+def event_count=metrics["event_seq"]
+deliver(diagnostics,key.EVENT_KEY_PRESSED,{"key":key.KEY_TAB,"mod":0})
+frame(diagnostics,350.0,520.0,1.0)
+assert(metrics["history"].len==samples && metrics["event_seq"]==event_count,"hidden diagnostics receives neither frame nor event hooks")
+click("showcase_pages::pages#tab1")
+frame(diagnostics,350.0,520.0,1.0)
+frame(diagnostics,350.0,520.0,1.0)
+assert(shell.visible_example(sh)=="metrics" && metrics["history"].len>samples,"return resumes live frame sampling")
+_=gallery.release_fonts(diagnostics)
+gfx.close_window()
+print("WIDGETS-SHOWCASE-OK")
+NY
+}
+
+shape widgets_tour {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "WIDGETS-TOUR-OK"
+  source ny <<'NY'
+;; The compact live Overview is one outer scroll surface. Each preview owns
+;; real local state, but complex wheel-owning examples have dedicated routes.
+use core
+use core.common as common
+use core.math (abs,max,min)
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.gallery as gallery
+use core.os.render.viewer.gallery.shell as shell
+use core.os.render.viewer.gallery.registry as registry
+use core.os.render.window.consts as key
+
+def bool native=common.env_trim("NY_WIDGETS_TOUR_NATIVE")=="1"
+def str proof=common.env_trim("NY_WIDGETS_TOUR_PROOF")
+def int width=common.env_int_clamped("NY_WIDGETS_TOUR_WIDTH",1120,350,1920)
+def int height=common.env_int_clamped("NY_WIDGETS_TOUR_HEIGHT",720,350,1080)
+assert(gfx.set_backend_type(native ? gfx.BACKEND_GL : gfx.BACKEND_MOCK),"requested renderer")
+def win=gfx.init_window(width,height,"Overview regression")
+assert(win && gfx.get_active_backend()==(native ? gfx.BACKEND_GL : gfx.BACKEND_MOCK),"requested backend active")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_dense(true)
+gui.set_headless_input(true)
+assert(gui.set_theme("dark"),"gallery palette")
+
+def list expected=["dropdowns","controls","inputs","disabled","colors","hotbox","textselect","dials","spinner","vector","calendar","table","drag","overlays","dialogs","feedback","plots","nodes","drawing","motion","curve","sequencer","viewgizmo","gizmo","layout","elm","style","icons"]
+def list excluded=["lists","plot","plot3d","texture","neural"]
+fn detail() dict { gui._window_lookup("showcase_detail") }
+fn model(dict st) dict { st["showcase"]["examples"]["everything"] }
+fn offset() f64 { float(detail().get("scroll_y",0.0)) }
+fn catalog_offset() f64 { gui._state_get_num("showcase_nav::catalog_scroll","scroll_y",0.0) }
+fn owners(list regions) int {
+   mut int n=0
+   for region in regions { if region[0]=="showcase_detail" { n+=1 } }
+   n
+}
+fn no_detail_owners() {
+   assert(owners(gui._scroll_regions_prev)==0 && owners(gui._scroll_regions_next)==0,"Overview has no nested detail scroll regions")
+   assert(owners(gui._wheel_regions_prev)==0 && owners(gui._wheel_regions_next)==0,"Overview has no wheel-owning detail canvases")
+   assert(!gui._scroll_area_active,"scroll areas balanced")
+}
+
+@effects(all)
+fn frame(dict st,f64 w=float(width),f64 h=float(height),f64 z=0.85,str capture="") {
+   gallery.frame(st,0.02)
+   def int body=gallery.configure_fonts(st,z)
+   gui.prepare_input(0,w,h)
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"begin frame")
+   gfx.set_ortho_2d(0.0,w,h,0.0)
+   gui.begin_frame(0,body,w,h)
+   gallery.draw(st,win,w,h)
+   gui.end_frame()
+   if shell.visible_example(st["showcase"])=="everything" { no_detail_owners() }
+   if capture!="" { _=gfx.request_frame_capture() }
+   assert(gfx.end_frame(),"present frame")
+   if capture!="" { assert(gfx.snapshot(capture),"capture "+capture) }
+}
+
+fn node(str suffix) dict {
+   def tree=gui.accessibility_tree()
+   for root in tree.get("children",[]) {
+      for raw in root.get("children",[]) {
+         def dict item=raw
+         def str id=to_str(item.get("id",""))
+         if id==suffix || str.endswith(id,"/"+suffix) || str.endswith(id,"::"+suffix) { return item }
+      }
+   }
+   for raw in tree.get("orphans",[]) {
+      def dict item=raw
+      def str id=to_str(item.get("id",""))
+      if id==suffix || str.endswith(id,"/"+suffix) || str.endswith(id,"::"+suffix) { return item }
+   }
+   dict(0)
+}
+
+fn scoped(str child) dict {
+   def str scope="/tour."+child+"/"
+   def dict tree=gui.accessibility_tree()
+   for root in tree.get("children",[]) {
+      if root.get("id","")!="window:showcase_detail" { continue }
+      for raw in root.get("children",[]) {
+         def dict item=raw
+         if str.str_contains(to_str(item.get("id","")),scope) { return item }
+      }
+   }
+   dict(0)
+}
+
+fn action(str suffix,str verb="activate",any value=nil) {
+   def dict target=node(suffix)
+   def str full=to_str(target.get("id",""))
+   assert(full!="","visible control "+suffix)
+   assert(gui.accessibility_action(full,verb,value),verb+" "+suffix+" id="+full+" disabled="+to_str(target.get("disabled",false)))
+}
+
+fn deliver(dict st,int typ,dict data) {
+   if !gallery.route_event(st,typ,data) {
+      _=gui.feed_event(typ,data)
+      gallery.event(st,typ,data)
+   }
+}
+fn press(dict st,int code) {
+   deliver(st,key.EVENT_KEY_PRESSED,{"key":code,"mod":0})
+   frame(st)
+   deliver(st,key.EVENT_KEY_RELEASED,{"key":code,"mod":0})
+   frame(st)
+}
+fn top(dict st) {
+   assert(gui.set_window_scroll("showcase_detail",0.0),"scroll to top")
+   frame(st)
+}
+
+@effects(all)
+fn visit(dict st,str id,f64 w=float(width),f64 h=float(height),f64 z=0.85) {
+   def dict m=model(st)
+   ;; Measured body heights may replace estimates near the destination.
+   ;; Scroll via the actual window API; never mutate the preview's model.
+   for i in range(4) {
+      assert(m["positions"].contains(id),"position for "+id)
+      def f64 y=float(m["positions"][id])
+      assert(gui.set_window_scroll("showcase_detail",y),"scroll to "+id)
+      frame(st,w,h,z)
+   }
+   assert(m["submitted"].contains(id),"submitted "+id)
+   assert(float(m["heights"].get(id,0.0))>0.0,"measured preview "+id)
+   if id=="nodes" {
+      ;; node_canvas uses scoped capture ids but does not publish an
+      ;; accessibility node for its graph. Check its actual model and id.
+      def dict n=m["parts"]["nodes"]
+      def str prefix="showcase_detail::"+to_str(st["showcase"]["detail_scope"])+"/tour.nodes/"
+      assert(n["nodes"].len==2 && float(n["node_width"])>0.0 && gui._scoped_wid_maps.get(prefix,{}).get("graph","")==prefix+"graph","live scoped node graph")
+   } else { assert(scoped(id).len>0,"actual scoped widget "+id) }
+   assert(node("tour."+id+"#header").len==0,"no per-preview disclosure "+id)
+}
+
+fn center(dict target) list {
+   def list b=target.get("bounds",[]),r=gui.window_rect("showcase_detail")
+   assert(b.len==4 && r.len==4,"real widget and detail bounds")
+   def f64 x0=max(float(b[0]),float(r[0])),x1=min(float(b[0])+float(b[2]),float(r[0])+float(r[2]))
+   def f64 y0=max(float(b[1]),float(r[1])),y1=min(float(b[1])+float(b[3]),float(r[1])+float(r[3]))
+   assert(x1>x0 && y1>y0,"visible clipped target "+to_str(target.get("id","")))
+   [(x0+x1)*0.5,(y0+y1)*0.5]
+}
+
+@effects(all)
+fn stationary(dict st,str id,str suffix="") {
+   visit(st,id)
+   def dict target=suffix=="" ? scoped(id) : node(suffix)
+   assert(target.len>0 && str.str_contains(to_str(target["id"]),"/tour."+id+"/"),"wheel begins over real preview "+id)
+   def list p=center(target)
+   def f64 x=float(p[0]),y=float(p[1]),nav=catalog_offset()
+   gui.clear_focus()
+   deliver(st,key.EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y})
+   frame(st)
+   def f64 initial=offset(),step=gui._scroll_step()
+   def f64 limit=max(0.0,float(detail().get("content_h",0.0))-float(detail().get("body_h",0.0)))
+   ;; Near the end of the page, test upward scrolling rather than expecting
+   ;; the parent to move beyond its legitimate lower bound.
+   def f64 direction=limit-initial>=step*3.0 ? -1.0 : 1.0
+   assert(direction<0.0 || initial>=step*3.0,"space for three wheel events "+id)
+   for i in range(3) {
+      def f64 before=offset()
+      ;; Deliberately no synthetic motion between wheel events. Native
+      ;; wheels have coordinates, but wheel-only feeds need not supply them.
+      if i==0 { deliver(st,key.EVENT_MOUSE_SCROLL,{"x":x,"y":y,"dx":0.0,"dy":direction}) }
+      else { deliver(st,key.EVENT_MOUSE_SCROLL,{"dx":0.0,"dy":direction}) }
+      frame(st)
+      assert(abs(float(gui.mouse_xy()[0])-x)<0.001 && abs(float(gui.mouse_xy()[1])-y)<0.001,"stationary pointer "+id)
+      assert(abs(offset()-before+direction*step)<0.001,"one wheel scrolls only detail "+id+" delta="+to_str(offset()-before)+" limit="+to_str(limit))
+      assert(abs(catalog_offset()-nav)<0.001,"catalog does not scroll behind detail")
+      def f64 after=offset()
+      frame(st)
+      assert(abs(offset()-after)<0.001 && abs(float(gui.mouse_scroll_delta()[1]))<0.001,"idle does not undo or replay wheel "+id)
+   }
+   print("OVERVIEW-WHEEL "+id+" widget="+to_str(target["id"])+" xy="+to_str(p)+" "+to_str(initial)+" -> "+to_str(offset()))
+}
+
+@effects(all)
+fn route(dict st,str id) {
+   ;; Real dedicated routes remain in the catalog. Switching retains existing
+   ;; Overview models; selecting a capture page would instead reset them.
+   assert(shell.select(st["showcase"],registry.entries(),id),"select route "+id)
+   frame(st) frame(st)
+   assert(shell.visible_example(st["showcase"])==id,"actual dedicated route "+id)
+   assert(st["showcase"]["examples"][id].len>0,"dedicated model initialized "+id)
+}
+
+def dict st=gallery.create(false,0,"","browse","triangle","showcase","everything")
+frame(st) frame(st)
+def dict m=model(st),parts=m["parts"]
+def list rows=m["rows"]
+assert(shell.visible_example(st["showcase"])=="everything" && rows.len==expected.len,"28 live previews on Overview")
+mut dict ids={}
+mut f64 last=-1.0
+for row in rows {
+   def str id=row["id"]
+   assert(expected.contains(id) && !ids.contains(id),"unique eligible preview "+id)
+   ids[id]=true
+   def f64 y=float(m["positions"].get(id,-1.0))
+   assert(y>last,"ordered measured/spacer positions "+id)
+   last=y
+}
+for id in expected { assert(ids.contains(id),"preview present "+id) }
+for id in excluded { assert(!ids.contains(id) && !parts.contains(id),"dedicated only "+id) }
+for id in ["midi","input","metrics"] { assert(!ids.contains(id),"internal tools excluded "+id) }
+assert(parts.len>0 && parts.len<expected.len && m["submitted"].len<expected.len,"lazy first viewport")
+assert(node("showcase_detail::reset_example").len>0,"Overview retains Reset")
+for row in registry.entries() {
+   if row["id"]=="everything" { assert(row["title"]=="Overview","legacy route displays Overview") }
+}
+assert(node("showcase_detail::copy_usage").len==0,"Overview has no generic Copy usage")
+for id in ["tour_jump","tour_go","tour_expand","tour_collapse","usage.everything#header"] {
+   assert(node(id).len==0 && node("showcase_detail::"+id).len==0,"obsolete tour control absent "+id)
+}
+print("OVERVIEW-INITIAL parts="+to_str(parts.len)+" submitted="+to_str(m["submitted"]))
+if proof!="" { frame(st,float(width),float(height),0.85,proof+"/top.png") }
+
+;; The real outer window retains ordinary keyboard scroll ownership.
+gui.clear_focus()
+assert(gui.focus_window("showcase_detail"),"focus Overview")
+press(st,key.KEY_PAGE_DOWN)
+assert(offset()>100.0,"unowned PageDown scrolls")
+press(st,key.KEY_END)
+assert(offset()>1000.0,"unowned End scrolls to bottom")
+press(st,key.KEY_HOME)
+assert(abs(offset())<1.0,"unowned Home returns to top")
+
+;; Traverse the real scoped widgets and prove bounded lazy submission.
+mut int peak=0
+for row in rows {
+   def str id=row["id"]
+   visit(st,id)
+   peak=max(peak,int(m["submitted"].len))
+   print("OVERVIEW-VISIT "+id+" parts="+to_str(parts.len)+" submitted="+to_str(m["submitted"].len))
+   if proof!="" { frame(st,float(width),float(height),0.85,proof+"/"+id+".png") }
+}
+assert(parts.len==expected.len && peak<expected.len,"all previews initialized, only nearby bodies submitted")
+for id in expected { assert(parts.contains(id) && m["heights"].contains(id),"retained measured preview "+id) }
+for id in excluded { assert(!parts.contains(id),"excluded model never allocated by Overview "+id) }
+;; Even a non-overflowing child scroll area would create this toolkit state.
+for raw in gui._widget_state.keys() {
+   def str id=to_str(raw)
+   if str.startswith(id,"showcase_detail::") && str.str_contains(id,"/tour.") {
+      assert(!gui._widget_state[id].contains("content_h"),"no nested child scroll state "+id)
+   }
+}
+
+;; Exercise stationary wheel input across actual controls and graph/motion
+;; previews, not a header or blank strip of the detail window.
+stationary(st,"controls","demo_button")
+stationary(st,"inputs","demo_name")
+stationary(st,"spinner","motion")
+stationary(st,"plots","amplitude")
+stationary(st,"drawing","clip")
+stationary(st,"curve","edit_curve")
+stationary(st,"sequencer","edit_timeline")
+stationary(st,"viewgizmo","orientation")
+stationary(st,"gizmo","transform")
+stationary(st,"layout","reflow")
+
+;; Change live preview values, scroll away and verify independent retention.
+visit(st,"controls")
+def int clicks=int(parts["controls"].get("clicks",0))
+def bool grid=bool(parts["controls"]["grid"])
+action("tour.controls/demo_button") frame(st)
+action("tour.controls/demo_checkbox") frame(st)
+assert(int(parts["controls"]["clicks"])==clicks+1 && bool(parts["controls"]["grid"])!=grid,"live control state changes")
+visit(st,"inputs")
+action("tour.inputs/demo_name","set_value","Overview retained name") frame(st)
+action("tour.inputs/demo_slider","set_value",0.78) frame(st)
+assert(parts["inputs"]["name"]=="Overview retained name" && abs(float(parts["inputs"]["exposure"])-0.78)<0.001,"live input values change")
+visit(st,"plots")
+action("tour.plots/amplitude","set_value",0.31) frame(st)
+assert(abs(float(parts["plots"]["sample_amp"])-0.31)<0.001 && parts["plots"]["samples"].len==64,"live waveform responds to amplitude")
+visit(st,"dialogs")
+action("tour.dialogs/demo_message") frame(st) frame(st)
+assert(gui.dialog_is_open("overview_msg"),"Overview dialog opens real stock modal")
+gui.dialog_close("overview_msg") frame(st)
+visit(st,"hotbox")
+action("tour.hotbox/hotbox.open") frame(st)
+assert(bool(parts["hotbox"]["hotbox"]["open"]),"embedded hotbox opens")
+visit(st,"icons")
+assert(!bool(parts["hotbox"]["hotbox"]["open"]),"offscreen hotbox cancelled")
+visit(st,"controls")
+assert(int(parts["controls"]["clicks"])==clicks+1 && bool(parts["controls"]["grid"])!=grid,"control values survive scrolling")
+assert(parts["inputs"]["name"]=="Overview retained name" && abs(float(parts["inputs"]["exposure"])-0.78)<0.001,"independent input values survive scrolling")
+assert(abs(float(parts["plots"]["sample_amp"])-0.31)<0.001,"waveform value survives scrolling")
+
+;; Width and font-scale changes invalidate measured layout, not live state.
+if !native {
+   def int old_width=int(m["layout_width"])
+   frame(st,640.0,600.0,1.0)
+   visit(st,"controls",640.0,600.0,1.0)
+   assert(int(m["layout_width"])!=old_width && float(m["layout_scale"])==1.0,"resized measured Overview layout")
+   assert(int(parts["controls"]["clicks"])==clicks+1 && parts["inputs"]["name"]=="Overview retained name","resize retains preview models")
+   frame(st,float(width),float(height),0.85)
+}
+
+;; Complex excluded examples are still real dedicated pages with their
+;; original data and ownership (the Overview must not disable them globally).
+route(st,"lists")
+assert(node("demo_rows#row0").len>0 && owners(gui._scroll_regions_next)>0,"dedicated list keeps nested scrolling")
+route(st,"plot")
+assert(node("plotDemoKind").len>0 && owners(gui._wheel_regions_next)>0,"dedicated plot keeps wheel canvas")
+route(st,"plot3d")
+assert(node("plot3dDemo/canvas").len>0 && owners(gui._wheel_regions_next)>0,"dedicated 3D plot keeps wheel canvas")
+route(st,"texture")
+def dict tex=st["showcase"]["examples"]["texture"],source=tex["demo_source"]
+def int handle=int(source["tex"])
+assert(bool(tex["demo_upload_attempted"]) && (native ? handle>0 : handle<0) && owners(gui._wheel_regions_next)>0,"dedicated texture keeps prepared source and wheel canvas")
+route(st,"neural")
+assert(bool(st["showcase"]["examples"]["neural"].get("demoInitialized",false)) && node("neural/tensor").len>0,"dedicated neural keeps real model and controls")
+route(st,"everything")
+visit(st,"controls")
+assert(int(parts["controls"]["clicks"])==clicks+1 && parts["inputs"]["name"]=="Overview retained name","dedicated route switching preserves Overview")
+
+;; Reset is the only Overview-wide control and creates a fresh generation.
+top(st)
+def int rev=int(st["showcase"]["revisions"].get("everything",0))
+action("showcase_detail::reset_example") frame(st) frame(st)
+assert(int(st["showcase"]["revisions"].get("everything",0))==rev+1,"Reset advances Overview scope generation")
+assert(model(st)["parts"].len<expected.len && abs(offset())<1.0,"Reset restores lazy Overview at top")
+visit(st,"controls")
+assert(int(model(st)["parts"]["controls"].get("clicks",0))==0,"Reset restores default control state")
+visit(st,"inputs")
+assert(model(st)["parts"]["inputs"]["name"]!="Overview retained name","Reset restores default input state")
+assert(int(source["tex"])==handle,"Overview Reset leaves dedicated texture ownership intact")
+_=gallery.release_fonts(st)
+gfx.shutdown()
+print("WIDGETS-TOUR-OK previews="+to_str(expected.len)+" peak_bodies="+to_str(peak))
+NY
+}

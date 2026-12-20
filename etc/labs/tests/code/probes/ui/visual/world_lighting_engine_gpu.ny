@@ -80,7 +80,6 @@ def int uv_changed=changed(lightmap,flipped_on)
 assert(uv_changed>200,"only changing authored UV2 changes PBR lightmap pixels")
 print("ENGINE-WORLD-UV2-PIXELS",uv_changed)
 free(unlit,lightmap,flipped_off,flipped_on)
-
 activate(flipped,"probes")
 _=detail.refresh_irradiance(flipped,-2.0,3.0,2.0,25.0,H,ident)
 def ptr probe_a=frame(flipped)
@@ -96,7 +95,6 @@ def int scroll_restore=changed(probe_a,probe_return)
 print("ENGINE-WORLD-CLIPMAP-PIXELS",scroll_changed,"restored mismatch",scroll_restore)
 assert(scroll_changed>0 && scroll_restore==0,"camera scroll changes and restores exact pixels")
 free(probe_a,probe_b,probe_return)
-
 activate(flipped,"off")
 _=detail.refresh_irradiance(flipped,-5.0,5.0,6.0,55.0,H,ident)
 def ptr base=frame(flipped)
@@ -119,6 +117,7 @@ def int specular_changed=changed(base,probes)
 assert(specular_changed>100 && changed(planar,probes)>100,"captured specular probe radiance reaches PBR pixels")
 print("ENGINE-WORLD-SPECULAR-PIXELS",specular_changed)
 free(base,planar,planar_moved,planar_restored,probes)
+
 ;; A material edit must disable the old static cache before the next draw,
 ;; then rebuild from the currently published material record.
 def edited=scene.scene_apply_material_tweak(flipped,0,[0.3,0.2,0.8,1.0],0.93,0.13)

@@ -182,7 +182,7 @@ bool ny_lazy_emit_stdlib_var_needed(codegen_t *cg, stmt_t *s,
       ny_codegen_stmt_is_source_file(cg, s) ||
       ny_codegen_module_is_source_file(cg, cur_mod))
     return true;
-  if (ny_codegen_module_matches_std(cg, cur_mod, "core.compiler.syntax.type"))
+  if (ny_codegen_module_matches_std(cg, cur_mod, "core.comp.syntax.type"))
     return true;
   for (size_t i = 0; i < s->as.var.names.len; ++i) {
     const char *name = s->as.var.names.data[i];

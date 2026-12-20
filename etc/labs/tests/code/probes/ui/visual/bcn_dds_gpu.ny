@@ -67,7 +67,6 @@ fn dds(int dxgi, int format, int levels=1, int w=8, int h=8) bytes {
 def root = temp_dir() + "/ny-bcn-gpu-" + to_str(pid())
 assert(gfx.set_backend_type(backend) && gfx.init_window(256, 96, "BCn DDS probe", 0, false, false, 1), "native render initialization")
 assert(gfx.get_active_backend() == int(backend), "requested native backend")
-
 def entries = [[71, 131, 3], [77, 137, 1], [80, 139, 1], [83, 141, 1], [95, 143, 1], [98, 145, 1], [99, 146, 1]]
 mut ids = []
 mut paths = []
@@ -88,6 +87,7 @@ for entry in entries {
    ids = ids.append(id)
    paths = paths.append(p)
 }
+
 free(rgba)
 
 ;; A shared authored source must not alias a color and a linear map in cache.
@@ -100,6 +100,7 @@ def color = gfx.texture_load_gltf(gray_path, "", "base_color", 0)
 def data = gfx.texture_load_gltf(gray_path, "", "metallic_roughness", 0)
 assert(color > 0 && data > 0 && color != data && actual_format(color) == 132 && actual_format(data) == 131, "material color/data views are distinct")
 def normal = gfx.texture_load_gltf(to_str(paths[3]), "", "normal", 0)
+
 if use_gl { assert(normal < 0, "fixed-function GL cannot reconstruct BC5 normal Z") }
 else { assert(normal > 0 && actual_format(normal) == 141, "Vulkan material accepts BC5 XY normals") }
 assert(gfx.texture_load_ex(path, 137, true, false, 0) < 0, "mismatched DDS format cannot reuse a live slot")
@@ -107,13 +108,13 @@ def malformed = root + "-bad.dds"
 def short = bytes(128)
 assert(is_ok(file_write(malformed, short)), "write malformed DDS")
 assert(gfx.texture_load_ex(malformed, 131, true, false, 0) < 0, "malformed DDS rejected")
-
 assert(gfx.begin_frame_clear(gfx.color_hex("#404040")), "begin native frame")
 gfx.set_ortho_2d(0.0, 256.0, 0.0, 96.0)
 gfx.set_unlit(true)
 for i in range(7) {
    assert(gfx.draw_rect_tex(4.0 + float(i % 5) * 44.0, i < 5 ? 4.0 : 48.0, 32.0, 32.0, int(ids[i]), 1.0, 1.0, 1.0, 1.0), "draw compressed texture")
 }
+
 assert(gfx.draw_rect_tex_uv(92.0, 48.0, 32.0, 32.0, int(ids[0]), 0.0, 0.0, 16.0, 16.0, 1.0, 1.0, 1.0, 1.0), "draw minified compressed mip chain")
 assert(gfx.draw_rect_tex(136.0, 48.0, 32.0, 32.0, color, 1.0, 1.0, 1.0, 1.0), "draw sRGB material view")
 assert(gfx.draw_rect_tex(180.0, 48.0, 32.0, 32.0, data, 1.0, 1.0, 1.0, 1.0), "draw linear material view")
@@ -127,6 +128,7 @@ def int w = int(fb.get("width", 0))
 def int h = int(fb.get("height", 0))
 assert(w > 0 && h > 0, "capture extent")
 print(["framebuffer", w, h])
+
 ;; Read solid interior pixels, allowing either framebuffer Y convention.
 def int rx = int(20.0 * float(w) / 256.0)
 def int ry = int(20.0 * float(h) / 96.0)
@@ -143,9 +145,12 @@ for i in range(10) {
    print(["sample", i, r, g, b])
    assert(int(abs(r - int(e[0]))) <= 5 && int(abs(g - int(e[1]))) <= 5 && int(abs(b - int(e[2]))) <= 5, "correct native BC sample and mip/color-space behavior")
 }
+
 free(px)
+
 if !use_gl { vk.wait_idle() }
 for id in ids { gfx.texture_destroy(int(id)) }
+
 if normal > 0 && normal != int(ids[3]) { gfx.texture_destroy(normal) }
 gfx.texture_destroy(color)
 gfx.texture_destroy(data)

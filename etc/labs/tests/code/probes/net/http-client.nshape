@@ -118,8 +118,9 @@ fn serve(any arg) int {
 def fd = sock.socket_bind("127.0.0.1", 0)
 assert(fd >= 0, "bind test server")
 def port = sock.socket_bound_port(fd)
-;; utf8 1, chunks 1, cross-origin 2, same-origin 2, loop 3, keep-alive 1, hang 1
-def worker = thread.thread_spawn(serve, [fd, 11, port])
+;; utf8 1, chunks 1, cross-origin 2 + option credentials 2, same-origin 2,
+;; loop 3, keep-alive 1, hang 1
+def worker = thread.thread_spawn(serve, [fd, 13, port])
 def base = "http://127.0.0.1:" + to_str(port)
 
 ;; Bodies are byte-exact: str slicing counts code points, framing counts bytes.
@@ -133,6 +134,10 @@ def secrets = {"Authorization": "Bearer t0k3n", "Cookie": "sid=1"}
 def xo = net_http_request("GET", base + "/xo", 0, secrets, 5)
 assert(xo.get("ok", false) && int(xo.get("redirects", 0)) == 1, "cross-origin redirect followed")
 assert(xo.get("body", "") == "auth=no cookie=no method=GET", "cross-origin hop strips Authorization and Cookie")
+def xo_options = net_http_request("GET", base + "/xo", 0, 0, 5, "nytrix/1.0",
+   {"userpwd": "user:secret", "cookie": "sid=option"})
+assert(xo_options.get("ok", false) && xo_options.get("body", "") == "auth=no cookie=no method=GET",
+   "cross-origin redirect strips option-derived Authorization and Cookie")
 def so = net_http_request("POST", base + "/so", "payload", secrets, 5)
 assert(so.get("body", "") == "auth=yes cookie=yes method=POST", "307 same-origin keeps method and credentials")
 

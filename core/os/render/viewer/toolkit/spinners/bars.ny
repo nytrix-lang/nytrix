@@ -9,11 +9,17 @@ use core.math (PI,sin,cos,abs,min,max,clamp)
 use core.os.render.viewer.toolkit.spinners.paint as sp
 
 fn _r(dict c) f64 { max(0.001,float(c["radius"])) }
+
 fn _th(dict o) f64 { max(0.001,sp.num(o,"thickness",2.0)) }
+
 fn _phase(dict c,dict o,f64 fallback=1.0) f64 { float(c["time"])*sp.num(o,"speed",fallback) }
+
 fn _mode(dict o) int { int(sp.num(o,"mode",0.0)) }
+
 fn _n(f64 r) int { int(clamp(float(sp.segments(r)),4.0,128.0)) }
+
 fn _alpha(int col) f64 { float((col>>24)&255)/255.0 }
+
 fn _hue(list hsv,f64 d) int { sp.hsv(sp.fract(float(hsv[0])+d),float(hsv[1]),float(hsv[2])) }
 
 ;; The following helpers preserve the upstream keyframe interpolation and

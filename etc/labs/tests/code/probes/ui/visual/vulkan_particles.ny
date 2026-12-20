@@ -3,6 +3,7 @@ use core.os.render as gfx
 use core.os.render.backend.vk as vk
 use core.os.render.backend.vk.compute.particles as particles
 use core.os.render.backend.vk.compute.queues as async_queue
+
 assert(gfx.set_backend_type(gfx.BACKEND_VK) && gfx.init_window(256,256,"GPU particles",0,false,false,1),"Vulkan init")
 assert(gfx.get_active_backend()==int(gfx.BACKEND_VK),"real Vulkan")
 def int n=257
@@ -50,6 +51,7 @@ for i in range(9) {
    print("GPU-PARTICLES",i,"state bytes",n*16,"lit pixels",lit)
    free(pixels)
 }
+
 def int submitted=async_queue.submissions()-prior_submissions
 def int consumed=async_queue.graphics_dependencies()-prior_dependencies
 assert(submitted==(particles.asynchronous(ctx) ? 9 : 0) && consumed==submitted,"graphics waited on every async submission")

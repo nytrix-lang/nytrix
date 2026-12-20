@@ -221,12 +221,12 @@ fn _session_actions(dict s,int first,int width,int count,f64 scale) {
          def int k=start+i
          def list data=s.get("poly_step_board",[])
          def bool disabled=(k==5 && (data.len!=3 || data[0].len>count-first)) ||
-            (k==6 && first+width*2>count) || ((k==8 || k==9 || k==10) && width<2)
+         (k==6 && first+width*2>count) || ((k==8 || k==9 || k==10) && width<2)
          gui.begin_disabled(disabled)
          ;; Major/minor must retain their text distinction. Other commands
          ;; can use the existing vector artwork when the toolbar is compact.
          def bool pressed=k==1 || k==2 ? gui.button(ids[k],labels[k],bw,h) :
-            (bw>=104.0*scale ? actions.button(ids[k],icons[k],labels[k],hints[k],bw,h) : actions.icon(ids[k],icons[k],labels[k],hints[k],bw,h))
+         (bw>=104.0*scale ? actions.button(ids[k],icons[k],labels[k],hints[k],bw,h) : actions.icon(ids[k],icons[k],labels[k],hints[k],bw,h))
          if pressed {
             if k<3 { _add_chord(s,k) }
             else { _action(s,ops[k],k==9 || k==11 ? -1 : (k==10 || k==12 ? 1 : 0)) }
@@ -556,7 +556,7 @@ fn velocity(dict s,dict track,int clip,int first,int number,f64 gutter,f64 unit,
    ;; A note, slider, or header drag must not paint velocity when it crosses
    ;; this lane. Only a press that began in this velocity lane owns painting.
    def painting=gui.mouse_down() && float(origin[0])>=x+gutter &&
-      float(origin[0])<x+gutter+unit*float(number) && float(origin[1])>=y && float(origin[1])<y+height
+   float(origin[0])<x+gutter+unit*float(number) && float(origin[1])>=y && float(origin[1])<y+height
    def color=design.track_color(int(s["track"]))
    def int beat=beat_steps(s)
    def list surface=gui.theme_color("surface"),border=gui.theme_color("border")

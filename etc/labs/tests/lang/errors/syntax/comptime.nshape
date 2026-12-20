@@ -1,0 +1,109 @@
+shape comptime_code_splice_category {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "quote", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+
+  expect_message "expression sequence splice requires expression code"
+  source ny <<'NY'
+comptime template invalid_code_sequence(values) {
+  fn invalid_code_sequence_result() list {
+    return [${values}]
+  }
+}
+
+comptime emit invalid_code_sequence([
+  quote{ fn not_an_expression() int { return 1 } }
+])
+NY
+}
+
+shape comptime-fields-unknown-property {
+  family "compiler-errors/syntax"
+  generator "error"
+  features ["error", "comptime", "reflection", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+
+  expect_message "unknown comptime field reflection property"
+  source ny <<'NY'
+use core
+
+@repr(c) struct Header {
+   u32 tag
+}
+
+comptime fields(Header) as field {
+   emit print(field.compiler_pointer)
+}
+NY
+}
+
+shape comptime_ident_invalid_fragment {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "template", "hygiene"]
+  template ny-compile-fail
+  expect compile_fail
+
+  expect_message "ident(...) requires a nonempty identifier fragment"
+  source ny <<'NY'
+comptime template make_named(name) {
+  fn generated_${name}() int { return 42 }
+}
+
+comptime emit make_named(ident("bad-name"))
+NY
+}
+
+shape comptime_ident_invalid_name {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "template", "hygiene"]
+  template ny-compile-fail
+  expect compile_fail
+
+  expect_message "identifier splice does not form a valid identifier"
+  source ny <<'NY'
+comptime template make_named(name) {
+  fn ${name}() int { return 42 }
+}
+
+comptime emit make_named(ident(7))
+NY
+}
+
+shape comptime_ident_scalar_type {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "template", "hygiene"]
+  template ny-compile-fail
+  expect compile_fail
+
+  expect_message "non-identifier template values cannot be used as type or symbol names"
+  source ny <<'NY'
+comptime template make_typed(T) {
+  fn generated() T { return 0 }
+}
+
+comptime emit make_typed(7)
+NY
+}
+
+shape comptime_string_ident_capture {
+  family "compiler-errors/comptime"
+  generator "error"
+  features ["error", "comptime", "template", "hygiene"]
+  template ny-compile-fail
+  expect compile_fail
+
+  expect_message "interpolation into an identifier requires ident"
+  source ny <<'NY'
+comptime template make_named(name) {
+  fn generated_${name}() int { return 42 }
+}
+
+comptime emit make_named("captured")
+NY
+}

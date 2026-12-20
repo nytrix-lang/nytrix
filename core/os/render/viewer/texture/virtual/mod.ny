@@ -35,7 +35,7 @@ fn _supported() bool {
 
 fn _valid(int size, int format) bool {
    size >= 256 && size <= 16384 && (size & (size - 1)) == 0 &&
-      (format == 37 || format == 43)
+   (format == 37 || format == 43)
 }
 
 fn _page_count(int grid) int {
@@ -83,7 +83,7 @@ fn _file_size(int fd) int {
    if !info { return -1 }
    defer { free(info) }
    if sys.syscall(number, fd, "", 4096, 513, info) != 0 ||
-      (load32(info, 0) & 513) != 513 || (load16(info, 28) & 61440) != 32768 { return -1 }
+   (load32(info, 0) & 513) != 513 || (load16(info, 28) & 61440) != 32768 { return -1 }
    load64_i(info, 40)
 }
 
@@ -586,8 +586,8 @@ fn attach(dict s, bool virtual=true, bool material=false) bool {
    if !_load_tail(s,tail) { return false }
    def format = int(s.get("format"))
    def tail_id = backend == gfx.BACKEND_VK ?
-      vk.create_texture_ex(tile_edge, tile_edge, tail, format, 1, 33071, 33071, true, tail_bytes) :
-      gfx.texture_create_rgba(tile_edge, tile_edge, tail, format, 1, 33071, 33071, true)
+   vk.create_texture_ex(tile_edge, tile_edge, tail, format, 1, 33071, 33071, true, tail_bytes) :
+   gfx.texture_create_rgba(tile_edge, tile_edge, tail, format, 1, 33071, 33071, true)
    if tail_id <= 0 { return false }
    s["attached"] = true
    s["backend"] = backend
@@ -647,7 +647,7 @@ fn stats(dict s) dict {
    def edge = int(s.get("side")) * tile_pitch
    def table_bytes = int(s.get("table_bytes"))
    def gpu_bytes = (int(s.get("atlas")) > 0 ? edge * edge * 4 : 0) +
-      (int(s.get("indirection")) > 0 ? table_bytes : 0) + (int(s.get("tail")) > 0 ? tail_bytes : 0)
+   (int(s.get("indirection")) > 0 ? table_bytes : 0) + (int(s.get("tail")) > 0 ? tail_bytes : 0)
    {"pages":s.get("pages"), "slots":s.get("slots"), "resident":s.get("resident"),
       "queued":s.get("queued"), "uploads":s.get("uploads"), "evictions":s.get("evictions"),
       "runtime":is_dict(s.get("recipe",0)),"baked":s.get("baked"),"selected":s.get("selected"),

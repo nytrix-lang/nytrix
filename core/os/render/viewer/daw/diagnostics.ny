@@ -37,9 +37,9 @@ fn run(list args) int {
    print("format=PCM S16LE rate=48000Hz channels=1 duration=1.2s peak<=0.04FS")
    def render_backend=common.env_lower("NY_UI_RENDER_BACKEND")
    if !play || common.env_truthy("NYTRIX_UI_REPLAY") || common.env_truthy("NY_UI_HEADLESS") ||
-      common.env_truthy("NY_UI_HEADLESS_GUI") || common.env_truthy("NY_UI_HEADLESS_SIM") ||
-      common.env_truthy("NY_UI_REAL_HEADLESS_SIM") || common.env_truthy("NY_UI_OFFLINE") ||
-      render_backend=="mock" || render_backend=="software" || render_backend=="cpu" {
+   common.env_truthy("NY_UI_HEADLESS_GUI") || common.env_truthy("NY_UI_HEADLESS_SIM") ||
+   common.env_truthy("NY_UI_REAL_HEADLESS_SIM") || common.env_truthy("NY_UI_OFFLINE") ||
+   render_backend=="mock" || render_backend=="software" || render_backend=="cpu" {
       print("playback skipped (offline)")
       return 0
    }

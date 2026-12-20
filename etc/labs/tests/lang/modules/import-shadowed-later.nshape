@@ -41,12 +41,12 @@ shape comptime_helper_import_shadowed_later {
   expect_message "COMPTIME-IMPORT-SHADOWED-LATER-OK"
   source ny <<'NY'
 use core
-use core.compiler.ast (code_expr)
+use core.comp.ast (code_expr)
 
 ;; Helpers used only by `comptime emit` still reach the program. One that
 ;; calls the imported code_expr/unwrap above local declarations of the same
 ;; names must have the imported bodies collected (lang/comptime/comptime
-;; failed to link with undefined ny_fn_core.compiler.ast.code_expr).
+;; failed to link with undefined ny_fn_core.comp.ast.code_expr).
 fn typed_value() Code<CodeExpr> {
    return unwrap(code_expr(quote{ 40 + 2 }))
 }

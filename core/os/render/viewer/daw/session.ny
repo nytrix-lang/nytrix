@@ -185,7 +185,7 @@ fn select_track(dict s,int lane) bool {
       if int(s.get("arm",-1))>=0 { s["arm"]=lane }
       s["page"]=0 s["cursor"]=1 s["width"]=1
    } elif lane!=int(s["track"]) && int(s.get("arm",-1))<0 &&
-      int(s["doc"]["tracks"][int(s["track"])].get("patch",0))==13 {
+   int(s["doc"]["tracks"][int(s["track"])].get("patch",0))==13 {
       release_keys(s,int(s["track"]))
    }
    s["track"]=lane
@@ -406,7 +406,7 @@ fn validate_soundfont(dict s,str file,int bank,int program) bool {
 fn _set_soundfont(dict s,int lane,str file,int bank,int program) bool {
    def dict t=s["doc"]["tracks"][lane]
    if int(t.get("patch",0))!=13 || t.get("soundfont","")!=file ||
-      int(t.get("sf_bank",0))!=bank || int(t.get("sf_program",0))!=program {
+   int(t.get("sf_bank",0))!=bank || int(t.get("sf_program",0))!=program {
       def dict probe=dict_clone(s["doc"])
       def list tracks=slice(probe["tracks"],0,tl.TRACKS)
       def dict proposed=dict_clone(t)
@@ -491,7 +491,7 @@ fn _sf_same_source(list a,list b) bool {
    def str file=a.get(0,"")
    def str other=b.get(0,"")
    file==other && int(a.get(1,-1))==int(b.get(1,-1)) &&
-      int(a.get(2,-1))==int(b.get(2,-1))
+   int(a.get(2,-1))==int(b.get(2,-1))
 }
 
 fn _sf_mark_plan(dict s) {
@@ -578,7 +578,7 @@ fn soundfont_midi(dict s,int lane,int member,str kind,int index,int value) bool 
    if code>0 && pending.len>0 {
       def list prior=pending.get(pending.len-1,[])
       if int(prior[0])==lane && int(prior[1])==member && int(prior[2])==code &&
-         int(prior[3])==index && _sf_same_source(prior.get(5,[]),source) {
+      int(prior[3])==index && _sf_same_source(prior.get(5,[]),source) {
          pending[pending.len-1]=row
          s["sf_midi_pending"]=pending
          _=_sf_drain(s,lane)
@@ -984,7 +984,7 @@ fn flush(dict s,bool dragging=false) {
       }
    }
    if s.get("engine") && !dragging && (s.get("sync") ||
-   (s.get("session_mode",false) && s.get("session_plan",0)!=s.get("engine"))) {
+      (s.get("session_mode",false) && s.get("session_plan",0)!=s.get("engine"))) {
       def n=_submit_live_song(s)
       if n==0 { _=_sf_drain(s) return }
       s["compile_failed"]=n<0
@@ -1093,7 +1093,7 @@ fn export_mix(dict s) bool {
    if file_exists(file) || (split && file_exists(stem+"-1"+suffix)) { file=stem+"-"+to_str(ticks())+suffix }
    def song=export_song(s)
    def ok=song.len>0 && (split ? device.write_stems(song,file,rate,s["tail"],s["normalize"],s["dither"]) :
-   device.write_mix(song,file,rate,s["tail"],s["normalize"],s["dither"]))
+      device.write_mix(song,file,rate,s["tail"],s["normalize"],s["dither"]))
    s["message"]=ok ? (split ? "Exported six stems for "+stem : "Exported "+file) : _audio_error(s,"Export failed. Check output files and codecs.",true)
    ok
 }
@@ -1568,7 +1568,7 @@ fn _finish_recording(dict s,list item) {
    if index<0 || index>=rows.len { return }
    def list row=rows.get(index,[])
    if row.len!=4 || int(row[0])!=step || int(row[1])!=int(item[1]) || int(row[2])!=1 ||
-      int(row[3])!=int(record[3]) { return }
+   int(row[3])!=int(record[3]) { return }
    def int at=engine.play_cell(s["engine"])
    if at<0 { return }
    def int end=at&31

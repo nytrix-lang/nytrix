@@ -29,6 +29,7 @@ fn panel(bool left,int color,bool unlit) dict {
    assert(is_dict(m),"panel geometry")
    m
 }
+
 def receiver=panel(true,0xff999999,false)
 def red=panel(false,0xff0000ff,true)
 def blue=panel(false,0xffff0000,true)
@@ -74,6 +75,7 @@ fn frame(dict emitter,bool use_gibs) dict {
    free(data)
    {"hash":hash,"r":r,"g":g,"b":b}
 }
+
 def base=frame(red,false)
 def a=frame(red,true)
 def stats=gibs.snapshot(true)
@@ -86,6 +88,7 @@ for slot in stats["indexed"] {
    assert(!seen.contains(slot),"index slot unique")
    seen=seen.append(slot)
 }
+
 assert(seen.len==int(stats["active"]),"index covers active pool")
 def b=frame(blue,true)
 def blue_stats=gibs.snapshot()

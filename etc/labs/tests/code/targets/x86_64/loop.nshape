@@ -1,0 +1,393 @@
+shape oracle_loop_block_phi_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop phi edge-copy block-layout regression]
+  template ny-test-case
+  flags_matrix "-O2 --nyr-verify --native-result-oracle=55; -O3 --nyr-verify --native-result-oracle=55"
+  expect compile_and_run
+  source ny <<'NY'
+fn main() int {
+  mut a = 0
+  mut b = 1
+  mut i = 0
+  while i < 10 {
+    mut t = a + b
+    a = b
+    b = t
+    i = i + 1
+  }
+  a
+}
+NY
+}
+
+shape oracle_loop_layout_fallthrough_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop layout fallthrough block-order f64-buffer]
+  template ny-test-case
+  flags_matrix "-O2 --native-result-oracle=2800; -O3 --native-result-oracle=2800"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.tbuf
+
+;; A counted loop whose exit path needs well over eight instructions: the block
+;; layout pass must sink that exit past the latch so the body becomes the
+;; header's fallthrough and the latch backedge is the loop's only taken branch.
+;; The daxpy-shaped f64 vector load/store lanes must stay exact either way.
+fn daxpy(i64 n) f64 {
+  def a = f64buf_new(512)
+  def p = f64buf_new(64)
+  mut i = 0
+  while i < 64 {
+    f64buf_store(p, i, 1.0)
+    i += 1
+  }
+  mut row = 0
+  while row < n {
+    def m = 0.5
+    mut c = 1
+    while c < n {
+      f64buf_store(a, row * 64 + c, f64buf_load(a, row * 64 + c) - m * f64buf_load(p, c))
+      c += 1
+    }
+    row += 1
+  }
+  mut total = 0.0
+  mut k = 0
+  while k < 512 {
+    total += f64buf_load(a, k)
+    k += 1
+  }
+  total
+}
+
+;; 8 rows x 7 columns x 0.5 subtracted from a zeroed buffer.
+int(0.0 - daxpy(8) * 100.0)
+NY
+}
+
+shape oracle_loop_optimizer_levels_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop optimizer regression]
+  template ny-test-case
+  flags_matrix "-O2 --native-result-oracle; -O3 --native-result-oracle"
+  expect compile_and_run
+  source ny <<'NY'
+mut i = 0
+mut sum = 0
+while(i < 10){
+  sum = sum + i
+  i = i + 1
+}
+sum
+NY
+}
+
+shape oracle_loop_vec8_array_sum_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop vec8 i64 vectorizer regression]
+  template ny-test-case
+  flags_matrix "-O2 --native-result-oracle; -O3 --native-result-oracle"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn vec8_loop() i64 {
+  mut i = 0
+  mut sum = 0
+  while i < 8 {
+    sum = sum + i
+    i = i + 1
+  }
+  sum
+}
+
+vec8_loop()
+NY
+}
+
+shape oracle_loop_vector_heap_x86_64 {
+  ci windows-skip
+ family "runtime-native"
+ generator "native"
+ features [native x86_64 oracle loop vector heap provenance regression]
+ template ny-test-case
+ flags_matrix "-O2 --native-result-oracle; -O3 --native-result-oracle"
+ expect compile_and_run
+ source ny <<'NY'
+use core
+
+fn heap_loop() i64 {
+  def src = malloc(64)
+  def dst = malloc(64)
+  store64_i(src, 10, 0)
+  store64_i(src, 11, 8)
+  store64_i(src, 12, 16)
+  store64_i(src, 13, 24)
+  store64_i(src, 14, 32)
+  store64_i(src, 15, 40)
+  store64_i(src, 16, 48)
+  store64_i(src, 17, 56)
+  mut i = 0
+  while i < 8 {
+    def v = load64_i(src, i * 8)
+    store64_i(dst, v, i * 8)
+    i = i + 1
+  }
+  def out = load64_i(dst, 24)
+  free(src)
+  free(dst)
+  out
+}
+
+heap_loop()
+NY
+}
+
+shape oracle_loop_vector_reduction_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop vector reduction phi regression]
+  template ny-test-case
+  flags_matrix "-O2 --native-result-oracle; -O3 --native-result-oracle"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.tbuf
+
+fn sum_heap() i64 {
+  def src = malloc(64)
+  store64_i(src, 1, 0)
+  store64_i(src, 2, 8)
+  store64_i(src, 3, 16)
+  store64_i(src, 4, 24)
+  store64_i(src, 5, 32)
+  store64_i(src, 6, 40)
+  store64_i(src, 7, 48)
+  store64_i(src, 8, 56)
+  mut i = 0
+  mut sum = 0
+  while i < 8 {
+    def v = load64_i(src, i * 8)
+    sum = sum + v
+    i = i + 1
+  }
+  free(src)
+  sum
+}
+
+fn sum_f64() int {
+  def src = f64buf_new(16)
+  mut i = 0
+  while i < 16 {
+    f64buf_store(src, i, 1.0)
+    i = i + 1
+  }
+  i = 0
+  mut sum = 0.0
+  while i < 16 {
+    sum = sum + f64buf_load(src, i) * float(i) * 0.25
+    i = i + 1
+  }
+  int(sum * 100.0)
+}
+
+fn sum_f64_wide() int {
+  mut i = 0
+  mut sum = 0.0
+  while i < 16 {
+    sum = sum + float(2147483648 + i) * 0.000000001
+    i = i + 1
+  }
+  int(sum * 100.0)
+}
+
+sum_heap() + sum_f64() + sum_f64_wide()
+NY
+}
+
+shape oracle_loop_vector_remainder_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop vector remainder epilogue verifier]
+  template ny-test-case
+  flags_matrix "-O2 --native-result-oracle; -O3 --native-result-oracle"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn remainder_loop() i64 {
+  def src = malloc(72)
+  def dst = malloc(72)
+  store64_i(src, 1, 0)
+  store64_i(src, 2, 8)
+  store64_i(src, 3, 16)
+  store64_i(src, 4, 24)
+  store64_i(src, 5, 32)
+  store64_i(src, 6, 40)
+  store64_i(src, 7, 48)
+  store64_i(src, 8, 56)
+  store64_i(src, 9, 64)
+  mut i = 0
+  while i < 9 {
+    def value = load64_i(src, i * 8)
+    store64_i(dst, value, i * 8)
+    i = i + 1
+  }
+  def out = load64_i(dst, 64)
+  free(src)
+  free(dst)
+  out
+}
+
+remainder_loop()
+NY
+}
+
+shape oracle_loop_vector_runtime_guard_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop vector runtime remainder heap guard]
+  template ny-test-case
+  flags_matrix "-O2 --native-result-oracle; -O3 --native-result-oracle"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.tbuf
+
+fn fill_runtime(i64 n) f64 {
+  def b = f64buf_new(8)
+  mut i = 0
+  while i < n {
+    f64buf_store(b, i, float(i + 1))
+    i += 1
+  }
+  f64buf_load(b, n - 1)
+}
+
+fill_runtime(3) == 3.0
+NY
+}
+
+shape oracle_loop_vector_tbuf_affine_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop vector tbuf affine matrix scalar regression]
+  template ny-test-case
+  flags_matrix "-O2 --native-result-oracle; -O3 --native-result-oracle"
+  expect compile_and_run
+  source ny <<'NY'
+use core.tbuf
+
+def src = i64buf_new(512)
+def dst = i64buf_new(512)
+def noncanonical = i64buf_new(64)
+mut i = 0
+while i < 512 {
+  i64buf_store(src, i, i)
+  i += 1
+}
+
+;; The inner byte offset is ((row * 64) + column) * 8.  Its row term is
+;; invariant for this loop but remains dynamic across the enclosing loop.
+mut row = 0
+while row < 8 {
+  mut column = 0
+  while column < 64 {
+    def value = i64buf_load(src, row * 64 + column)
+    i64buf_store(dst, row * 64 + column, value)
+    column += 1
+  }
+  row += 1
+}
+
+;; This stream deliberately has no affine induction offset and must stay scalar.
+mut j = 0
+while j < 64 {
+  def index = (j * j) % 64
+  def value = i64buf_load(noncanonical, index)
+  i64buf_store(noncanonical, index, value + 1)
+  j += 1
+}
+
+i64buf_load(dst, 127) + i64buf_load(noncanonical, 0)
+NY
+}
+
+shape oracle_loop_vectorizer_adversarial_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop-vectorizer entry-global-tbuf overflow effects exits]
+  template ny-test-case
+  flags_matrix "-O0 --native-result-oracle=0; -O1 --native-result-oracle=0; -O2 --native-result-oracle=0; -O3 --native-oracle-per-pass --nyr-verify --native-result-oracle=0"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.tbuf
+
+mut calls = 0
+mut grid = f64buf_new(8)
+mut fill_i = 0
+while fill_i < 8 {
+  f64buf_store(grid, fill_i, float(fill_i + 1))
+  fill_i += 1
+}
+
+fn wrap(i64 start) i64 {
+  mut value = start
+  mut i = 0
+  while i < 5 {
+    value += 1
+    i += 1
+  }
+  value
+}
+
+fn visit(i64 i) i64 {
+  calls += 1
+  i
+}
+
+fn effectful_loop() i64 {
+  mut total = 0
+  mut i = 0
+  while i < 8 {
+    total += visit(i)
+    i += 1
+  }
+  total + calls * 100
+}
+
+fn early_exit() i64 {
+  mut total = 0
+  mut i = 0
+  while i < 8 {
+    if i == 3 { break }
+    total += i
+    i += 1
+  }
+  total
+}
+
+def wrapped = wrap(int(9223372036854775805))
+if wrapped == -9223372036854775806 && effectful_loop() == 828 &&
+   early_exit() == 3 && int(f64buf_load(grid, 7)) == 8 {
+  0
+} else {
+  1
+}
+NY
+}

@@ -10,9 +10,11 @@ use core.os as os
 use core.os.path as path
 use core.os.time as ostime
 use core.os.disasm as dasm
+use core.os.dis.decomp.a64 as a64
+use core.os.dis.decomp.rv64 as rv64
 use core.os.dis.strings as rev_strings
 use core.os.dis.decomp.tools (tool_status, demangle)
-use core.os.dis.decomp.elf_types (machine, file_type, symbol_bind, symbol_type, segment_perms)
+use core.os.dis.decomp.elfdefs (machine, file_type, symbol_bind, symbol_type, segment_perms)
 use core.os.dis.decomp.bytes (_u16, _u32, _u64, _slice, _slice_list, _cstring)
 use core.os.dis.decomp.source (_read, _source_data, _looks_path)
 use core.os.dis.decomp.collections (_list_has, _append_unique, _append_all_unique, _symbols_intersect)
@@ -441,7 +443,7 @@ fn functions(any source) list {
       def s = sy[i]
       if str(s.get("type", "")) == "function" &&
       int(s.get("value", 0)) > 0 {
-         out = out.append(s)
+         out = out.append(dict_clone(s))
       }
       i += 1
    }
@@ -876,7 +878,11 @@ fn _recover_functions_report(any source, int scan_bytes=65536) dict {
          while j < pros.len {
             def addr = int(pros[j])
             def key = to_str(addr)
-            if _candidate_index(bin, addr) && !seen.contains(key) && !_inside_sized_function(out, addr) {
+            ;; `endbr64; push rbp` is one function: the second candidate belongs to the first
+            def poff = _vaddr_to_offset(bin, addr - 4)
+            def after_endbr = seen.contains(to_str(addr - 4)) && poff >= 0 && poff + 4 <= data.len &&
+               load8(data, poff) == 0xf3 && load8(data, poff + 1) == 0x0f && load8(data, poff + 2) == 0x1e && load8(data, poff + 3) == 0xfa
+            if _candidate_index(bin, addr) && !seen.contains(key) && !after_endbr && !_inside_sized_function(out, addr) {
                def sec = _section_for_addr(bin, addr)
                seen = seen.set(key, true)
                out = out.append({"name": "sub_" + str.to_hex(addr, 0), "value": addr, "size": 0,
@@ -1534,8 +1540,11 @@ fn disassemble(any source, any target=".text", int max_bytes=512) list {
 @returns_owned
 fn _decode_target_bytes(dict tb) list {
    if !tb.get("ok", false) { return [] }
-   def a = arch(tb.get("analysis", dict()))
+   def an = tb.get("analysis", dict())
+   def a = str(an.get("header", dict()).get("machine", "x86_64"))
    def bytes = tb.get("byte_list", [])
+   if a == "aarch64" { return a64.rows(tb.get("bytes", ""), int(tb.get("addr", 0))) }
+   if a == "riscv" && int(an.get("header", dict()).get("bits", 64)) == 64 { return rv64.rows(tb.get("bytes", ""), int(tb.get("addr", 0))) }
    mut rows = dasm.disasm_lines(bytes, a, int(tb.get("addr", 0)))
    if a == "x86_64" && rows.len == 1 && rows[0][1] == "streq" && bytes.len > 8 {
       rows = dasm.disasm_lines(bytes, a, int(tb.get("addr", 0)))

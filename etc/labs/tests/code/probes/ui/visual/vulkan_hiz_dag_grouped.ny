@@ -26,6 +26,7 @@ for p in parts {
    m["mesh_dag_pixels"]=1000.0
    if int(p.get("node_idx",-1))==1 { foreground=p } else { background=p }
 }
+
 assert(foreground.len>0 && background.len>0 && gfx.hiz_group_signature(sc,vp).len>0,"group certificate")
 
 @effects(all)
@@ -55,7 +56,6 @@ def ptr culled=__ffi_untag_ptr(capture(sc,true,true,2))
 assert(memcmp(indexed,culled,320*240*4)==0,"occluded loaded textured DAG exact parity")
 assert(int(depth.task_counts()[1])>0,"selected DAG meshlets actually rejected by current HZB")
 free(indexed,culled)
-
 foreground["visible"]=false
 def ptr leaf_ref=__ffi_untag_ptr(capture(sc,false,false,0))
 def ptr root=__ffi_untag_ptr(capture(sc,true,true,1))

@@ -1,0 +1,255 @@
+shape zlib_large_output {
+  family "runtime/compression"
+  generator "regression"
+  features [ny zlib inflate growth lz77 overlap bounded]
+  template ny-test-case
+  timeout 240
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "ZLIB-LARGE-OUTPUT-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.data.zlib as zlib
+
+;; decompress_zlib() without a limit re-inflated from byte zero on every
+;; doubling (O(n^2) on high-ratio streams) and gave up past 128 MiB with
+;; "output buffer too small". It now grows in place and keeps the prefix.
+
+;; Bit writer for a hand-built fixed-Huffman DEFLATE stream.
+mut _bw = 0
+mut _bwpos = 0
+fn _bit(int b) {
+   if b != 0 { store8(_bw, load8(_bw, _bwpos >> 3) | (1 << (_bwpos & 7)), _bwpos >> 3) }
+   _bwpos += 1
+}
+fn _bits_lsb(int v, int n) {
+   mut i = 0
+   while i < n {
+      _bit((v >> i) & 1)
+      i += 1
+   }
+}
+fn _code(int c, int n) {
+   mut i = n - 1
+   while i >= 0 {
+      _bit((c >> i) & 1)
+      i -= 1
+   }
+}
+
+;; zlib stream of `total` zero bytes: one literal 0, then length-258
+;; distance-1 matches, then literal zeros for the remainder.
+fn zeros_stream(int total) str {
+   def matches = (total - 1) / 258
+   def rest = total - 1 - matches * 258
+   def bits = 3 + 8 + matches * 13 + rest * 8 + 7
+   def nbytes = 2 + (bits + 7) / 8 + 4
+   ;; malloc, not zalloc: init_str only gives a length header to heap blocks.
+   _bw = malloc(nbytes + 8)
+   assert(_bw, "stream buffer")
+   __memset(_bw, 0, nbytes + 8)
+   store8(_bw, 0x78, 0)
+   store8(_bw, 0x01, 1)
+   _bwpos = 16
+   _bits_lsb(1, 1)
+   _bits_lsb(1, 2)
+   _code(0x30, 8)
+   mut m = 0
+   while m < matches {
+      _code(0xC5, 8)
+      _code(0, 5)
+      m += 1
+   }
+   mut k = 0
+   while k < rest {
+      _code(0x30, 8)
+      k += 1
+   }
+   _code(0, 7)
+   def end = (_bwpos + 7) >> 3
+   def adler = ((total % 65521) << 16) | 1
+   store8(_bw, (adler >> 24) & 255, end)
+   store8(_bw, (adler >> 16) & 255, end + 1)
+   store8(_bw, (adler >> 8) & 255, end + 2)
+   store8(_bw, adler & 255, end + 3)
+   def s = init_str(_bw, end + 4)
+   assert(s, "stream string")
+   s
+}
+
+def total = 300 * 1024 * 1024
+def stream = zeros_stream(total)
+assert(stream.len < 3 * 1024 * 1024, "high-ratio stream is small")
+def t0 = ticks()
+def out = zlib.decompress_zlib(stream)
+def ms = (ticks() - t0) / 1000000
+assert_eq(zlib.error(), "", "no error for the unbounded API")
+assert_eq(out.len, total, "full 300 MiB output")
+assert_eq(load8(out, 0), 0, "first byte")
+assert_eq(load8(out, total - 1), 0, "last byte")
+assert_eq(load8(out, total / 2 + 7), 0, "middle byte")
+print("inflate 300 MiB:", ms, "ms")
+
+;; The bounded API keeps its limit semantics.
+def small = zeros_stream(100000)
+assert_eq(zlib.decompress_zlib_limit(small, 4096).len, 0, "limit rejects larger output")
+assert_eq(zlib.error(), "output buffer too small", "limit error")
+assert_eq(zlib.decompress_zlib_limit(small, 100000).len, 100000, "exact limit fits")
+assert_eq(zlib.decompress_zlib(small, 100000).len, 100000, "explicit capacity fits")
+
+;; Malformed: corrupt the checksum and truncate the stream.
+mut bad = small.clone()
+store8(bad, load8(bad, bad.len - 1) ^ 1, bad.len - 1)
+assert_eq(zlib.decompress_zlib(bad).len, 0, "bad Adler-32 rejected")
+assert_eq(zlib.error(), "invalid zlib stream", "checksum error")
+def cut = str_slice(small, 0, small.len / 2)
+assert_eq(zlib.decompress_zlib(cut).len, 0, "truncated stream rejected")
+
+;; Overlapping and non-overlapping matches round-trip exactly.
+mut plain = ""
+mut i = 0
+while i < 4000 {
+   plain = plain + chr(97 + (i % 3)) + (i % 17 == 0 ? "xyzzy-xyzzy" : "")
+   i += 1
+}
+def packed = zlib.compress_zlib(plain)
+assert(packed.len < plain.len, "periodic text compresses")
+assert_eq(zlib.decompress_zlib(packed), plain, "match copies reproduce the input")
+print("ZLIB-LARGE-OUTPUT-OK")
+NY
+}
+
+shape zlib_native {
+  family "runtime/compression"
+  generator "regression"
+  features [ny compression zlib deflate]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native-only -O3; --native --run -O0; --native-backend=llvm --jit --jit-engine=mcjit -O0; --native-backend=llvm --jit --jit-engine=orc -O0; --nyr-run --nyr-run-max-steps=50000000"
+  expect compile_and_run
+  expect_message "ZLIB-NATIVE-OK"
+  source ny <<'NY'
+use core
+use core.math.bin as bin
+use core.math.parse.data.zlib as zlib
+
+fn reference_bytes(str hex) str {
+   def vals = bin.hex_to_bytes(hex)
+   def raw = malloc(vals.len + 32)
+   assert(raw != 0, "test bytes allocation")
+   def out = init_str(raw, vals.len)
+   mut i = 0
+   while i < vals.len {
+      store8(out, int(vals.get(i)), i)
+      i += 1
+   }
+   store8(out, 0, vals.len)
+   out
+}
+
+fn expect_pattern(any packed, str pattern, int n) any {
+   def plain = zlib.decompress_zlib(packed)
+   assert(zlib.error() == "" && zlib.last_out_len() == n && plain.len == n, "reference stream length")
+   mut i = 0
+   while i < n {
+      assert(load8(plain, i) == load8(pattern, i % pattern.len), "reference stream byte")
+      i += 1
+   }
+}
+
+;; Reference streams generated by zlib, not by the encoder under test.
+def empty = reference_bytes("789c030000000001")
+expect_pattern(empty, "", 0)
+def stored = reference_bytes("7801010300fcff616263024d0127")
+expect_pattern(stored, "abc", 3)
+def stored_exact = zlib.decompress_zlib_exact(stored, 3)
+assert(stored_exact.len == 3 && memcmp(stored_exact, "abc", 3) == 0 && zlib.error() == "", "strict exact zlib stream")
+def stored_trailing = reference_bytes("7801010300fcff616263024d012700")
+def permissive_trailing = zlib.decompress_zlib_limit(stored_trailing, 3)
+assert(permissive_trailing.len == 3 && memcmp(permissive_trailing, "abc", 3) == 0 && zlib.error() == "", "legacy bounded zlib remains permissive")
+assert(zlib.decompress_zlib_exact(stored_trailing, 3) == "" && zlib.error() != "", "strict zlib rejects trailing bytes")
+def fixed = reference_bytes("789c4b4c4a4e1c4543190100c755ac45")
+expect_pattern(fixed, "abc", 450)
+def dynamic = reference_bytes("789cedc4390100000804a0ace7d3bf8229dc6020d5b391244992244992f4d901c67a8e02")
+expect_pattern(dynamic, "abcde", 5000)
+
+;; Malformed checksum, truncated payload, invalid block type and output limit.
+assert(zlib.decompress_zlib(reference_bytes("789c4b4c4a4e1c4543190100c755ac44")) == "" && zlib.error() != "", "bad Adler32")
+assert(zlib.last_out_len() == 0, "failed output length")
+assert(zlib.decompress_zlib(reference_bytes("789c4b4c4a")) == "" && zlib.error() != "", "truncated stream")
+assert(zlib.decompress_zlib(reference_bytes("789c0700000001")) == "" && zlib.error() != "", "reserved block type")
+assert(zlib.decompress_zlib_limit(dynamic, 1024) == "" && zlib.error() != "", "output capacity")
+expect_pattern(dynamic, "abcde", 5000)
+
+;; Binary input, overlapping LZ77 matches, and multiple stored blocks.
+def n = 70000
+def raw = malloc(n + 32)
+def input = init_str(raw, n)
+mut i = 0
+while i < n {
+   store8(input, i & 255, i)
+   i += 1
+}
+store8(input, 0, n)
+def compressed = zlib.compress_zlib(input, 6)
+assert(zlib.error() == "" && compressed.len < n / 4, "LZ77 compresses repeated data")
+assert(zlib.last_out_len() == compressed.len, "compressed length")
+def decoded = zlib.decompress_zlib(compressed)
+assert(decoded.len == n && memcmp(decoded, input, n) == 0, "fixed round trip")
+def raw_blocks = zlib.compress_zlib(input, 0)
+assert(raw_blocks.len == n + 16, "multiple stored blocks")
+def decoded_blocks = zlib.decompress_zlib(raw_blocks)
+assert(decoded_blocks.len == n && memcmp(decoded_blocks, input, n) == 0, "stored round trip")
+def empty_packed = zlib.compress_zlib("")
+assert(empty_packed.len >= 8 && zlib.decompress_zlib(empty_packed) == "" && zlib.error() == "", "empty round trip")
+print("ZLIB-NATIVE-OK")
+NY
+}
+
+shape zlib_roundtrip {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "image"]
+  template ny-test-case
+  expect compile_and_run
+  ci optional
+  source ny <<'NY'
+use core
+use core.math.parse.data.zlib as zlib
+fn make_bytes(n){
+   def p = malloc(n + 17)
+   def s = init_str(p, n)
+   mut i = 0
+   while(i < n){
+      store8(s, ((i * 37 + (i >> 1)) % 251) + 1, i)
+      i += 1
+   }
+   store8(s, 0, n)
+   s
+}
+fn main(){
+   def src = make_bytes(4096)
+   def comp = zlib.compress_zlib(src, 6)
+   print("src_len=" + to_str(len(src)))
+   print("comp_len=" + to_str(len(comp)))
+   def dec = zlib.decompress_zlib(comp, len(src) * 2)
+   print("dec_len=" + to_str(len(dec)))
+   if(len(dec) != len(src)){
+      print("zerr=" + zlib.error())
+      print("len_mismatch")
+      return 1
+   }
+   mut i = 0
+   while(i < len(src)){
+      if(load8(src, i) != load8(dec, i)){
+         print("byte_mismatch@" + to_str(i) + " src=" + to_str(load8(src, i)) + " dec=" + to_str(load8(dec, i)))
+         return 2
+      }
+      i += 1
+   }
+   print("zlib_roundtrip_ok")
+   0
+}
+main()
+NY
+}

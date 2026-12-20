@@ -24,17 +24,16 @@ use core.os.render.viewer.diagnostics.dump (auto_dump_delay_frames, auto_dump_en
 use core.os.render.window
 use core.os.render.window.consts as key
 
-
 fn _first(list args) int { to_str(args.get(1,""))=="--" ? 2 : 1 }
 
 fn startup_sound_enabled(any win, bool silent=false) bool {
    if silent || win.get("_mock",false) || !common.env_toggle("NY_DAW_STARTUP_SOUND",true) { return false }
    if common.env_truthy("NYTRIX_UI_REPLAY") || common.env_truthy("NY_UI_HEADLESS") ||
-      common.env_truthy("NY_UI_HEADLESS_GUI") || common.env_truthy("NY_UI_HEADLESS_SIM") ||
-      common.env_truthy("NY_UI_REAL_HEADLESS_SIM") || common.env_truthy("NY_UI_OFFLINE") ||
-      auto_dump_enabled() || common.env_present("NY_UI_GUI_AUTO_DUMP") { return false }
+   common.env_truthy("NY_UI_HEADLESS_GUI") || common.env_truthy("NY_UI_HEADLESS_SIM") ||
+   common.env_truthy("NY_UI_REAL_HEADLESS_SIM") || common.env_truthy("NY_UI_OFFLINE") ||
+   auto_dump_enabled() || common.env_present("NY_UI_GUI_AUTO_DUMP") { return false }
    if common.env_present("NYTRIX_FIXTURE_FRAMES") || common.env_present("NYTRIX_FIXTURE_TIMEOUT_MS") ||
-      common.env_present("NYTRIX_FIXTURE_KEYS") || common.env_present("NYTRIX_FIXTURE_EVENTS") { return false }
+   common.env_present("NYTRIX_FIXTURE_KEYS") || common.env_present("NYTRIX_FIXTURE_EVENTS") { return false }
    true
 }
 
@@ -71,6 +70,10 @@ fn _initial_workspace(dict s) {
    elif view=="mixer" { s["tab"]=5 }
    elif view=="sound" || view=="panel" { s["tab"]=6 }
    elif view=="synth" || view=="instrument" { s["tab"]=7 }
+   elif view=="fx" || view=="motion" || view=="envelope" {
+      s["tab"]=7 s["synth_front"]=true
+      s["synth_front_page"]=view=="fx" ? 3 : (view=="motion" ? 2 : 1)
+   }
    if common.env_present("NY_DAW_TRACK") {
       _=session.select_track(s,common.env_int_clamped("NY_DAW_TRACK",1,1,6)-1)
    }
@@ -91,34 +94,34 @@ fn _initial_workspace(dict s) {
 }
 
 fn _configure_insert(dict state,list options,int first,int plugin_arg,str file,bool live_instrument) bool {
-      def str plugin=to_str(options.get(plugin_arg,""))
-      def str plugin_id=to_str(options.get(plugin_arg+1,""))
-      if plugin_id=="" || !(str.endswith(plugin,".clap") || str.endswith(plugin,".vst3")) {
-         eprint("Select a CLAP or VST3 effect and its ID from --scan-plugins.")
+   def str plugin=to_str(options.get(plugin_arg,""))
+   def str plugin_id=to_str(options.get(plugin_arg+1,""))
+   if plugin_id=="" || !(str.endswith(plugin,".clap") || str.endswith(plugin,".vst3")) {
+      eprint("Select a CLAP or VST3 effect and its ID from --scan-plugins.")
+      return false
+   }
+   if live_instrument {
+      def str track=to_str(options.get(first+1,""))
+      def int lane=str.atoi(track)-1
+      if track.len!=1 || lane<0 || lane>=6 || !str.endswith(plugin,".clap") {
+         eprint("Select a CLAP instrument and track 1 to 6.")
          return false
       }
-      if live_instrument {
-         def str track=to_str(options.get(first+1,""))
-         def int lane=str.atoi(track)-1
-         if track.len!=1 || lane<0 || lane>=6 || !str.endswith(plugin,".clap") {
-            eprint("Select a CLAP instrument and track 1 to 6.")
-            return false
-         }
-         state["insert_track"]=lane
+      state["insert_track"]=lane
+   }
+   state["insert_file"]=path.normalize(path.is_abs(plugin) ? plugin : path.join(getcwd(),plugin))
+   state["insert_id"]=plugin_id
+   def int cursor=plugin_arg+(file=="" ? 2 : 3)
+   if options.len>cursor {
+      if to_str(options.get(cursor,""))!="--state" || options.len!=cursor+2 {
+         eprint("Use --state FILE after the optional project with a CLAP or VST3 plug-in.")
+         return false
       }
-      state["insert_file"]=path.normalize(path.is_abs(plugin) ? plugin : path.join(getcwd(),plugin))
-      state["insert_id"]=plugin_id
-      def int cursor=plugin_arg+(file=="" ? 2 : 3)
-      if options.len>cursor {
-         if to_str(options.get(cursor,""))!="--state" || options.len!=cursor+2 {
-            eprint("Use --state FILE after the optional project with a CLAP or VST3 plug-in.")
-            return false
-         }
-         def str saved=to_str(options.get(cursor+1,""))
-         if saved=="" || !file_exists(saved) { eprint("Cannot open plug-in state "+saved) return false }
-         state["insert_state"]=path.normalize(path.is_abs(saved) ? saved : path.join(getcwd(),saved))
-      }
-      state["message"]=(live_instrument ? "Track instrument  " : "Master insert  ")+path.basename(plugin)
+      def str saved=to_str(options.get(cursor+1,""))
+      if saved=="" || !file_exists(saved) { eprint("Cannot open plug-in state "+saved) return false }
+      state["insert_state"]=path.normalize(path.is_abs(saved) ? saved : path.join(getcwd(),saved))
+   }
+   state["message"]=(live_instrument ? "Track instrument  " : "Master insert  ")+path.basename(plugin)
    true
 }
 
@@ -237,7 +240,7 @@ fn run(list args) int {
       print("daw --no-startup-sound    Start silently (also NY_DAW_STARTUP_SOUND=0).")
       print("  --gl / --vk / --mock select the renderer; -v / -vv enable diagnostics.")
       print("  Ctrl +/- and Ctrl 0 change or reset the shared Studio UI zoom (NY_UI_SCALE).")
-      print("NY_DAW_VIEW=arrange|session|notes|steps|tracker|instrument|mixer|generate|panel; NY_DAW_TRACK=1..6")
+      print("NY_DAW_VIEW=arrange|session|notes|steps|tracker|instrument|envelope|motion|fx|mixer|generate|panel; NY_DAW_TRACK=1..6")
       print("NY_DAW_PANEL=sound|rack|plugins|project; NY_DAW_GRAPH=signal|modulation|routing|rack")
       print("NY_DAW_NODE and NY_DAW_STRIP select the initial graph node and insert strip.")
       print("daw --scan-plugins [--retry] [--metadata] [CLAP files, VST3 bundles or directories]")

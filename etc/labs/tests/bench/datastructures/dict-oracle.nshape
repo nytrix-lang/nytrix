@@ -4,6 +4,7 @@ shape bench_dict_oracle {
   generator "native"
   features ["native", "oracle", "dict", "checksum"]
   template ny-test-case
+  max_ny_peak_compiler_rss_kb 786432
   flags "--native-backend x86_64 --native-result-oracle"
   expect compile_and_run
   source ny <<'NY'

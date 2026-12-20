@@ -1,0 +1,138 @@
+shape list_capacity_is_not_length {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native nyir x86_64 lists capacity]
+  template ny-test-case
+  flags "--native-only --native-backend=x86_64 -O3 --nyr-verify --native-result-oracle=0 --no-progress --color=never"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+def reserved = list(4)
+if reserved.len == 0 { 0 } else { 1 }
+NY
+}
+
+shape native_list_dynamic_integer_boundary {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features ["native", "nyir", "x86_64", "list", "append", "integer", "boundary"]
+  template ny-test-case
+  flags "--native-only --native-backend=x86_64 -O3 --nyr-verify --native-result-oracle=0 --no-progress --color=never"
+  expect compile_and_run
+  source ny <<'NY'
+fn sum(list xs) int {
+  mut total = 0
+  mut i = 0
+  while i < xs.len {
+    total += xs[i]
+    i += 1
+  }
+  total
+}
+
+mut xs = []
+mut i = 0
+while i < 65 {
+  xs = xs.append(i * 1000)
+  i += 1
+}
+sum(xs) - 2080000
+NY
+}
+
+shape list_get_supports_fallback {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native nyir x86_64 lists get fallback]
+  template ny-test-case
+flags "--native-only --native-backend=x86_64 -O3 --nyr-verify --native-result-oracle=0 --no-progress --color=never"
+  expect compile_and_run
+  source ny <<'NY'
+def values = [4, 8]
+(values.get(7, 12) == 12) ? 0 : 1
+NY
+}
+
+shape list_mutation_returns_reallocated_value {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native nyir x86_64 lists mutation]
+  template ny-test-case
+  flags "--native-only --native-backend=x86_64 -O3 --nyr-verify --native-result-oracle=0 --no-progress --color=never"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+mut receiver = [1]
+receiver = receiver.append(2)
+mut free_form = [1]
+free_form = add(free_form, 2)
+if receiver.len == 2 && free_form.len == 2 { 0 } else { 1 }
+NY
+}
+
+shape native_list_pointer_length_abi {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features ["native", "nyir", "x86_64", "list", "abi", "length", "index", "bounds", "locals"]
+  template ny-test-case
+  flags "--native-only --native-backend=x86_64 -O3 --nyr-verify --native-result-oracle=0 --no-progress --color=never"
+  expect compile_and_run
+  source ny <<'NY'
+fn inspect(list paths) int {
+  def copy = paths
+  copy.len * 100 + copy[1]
+}
+
+fn typed_sum(list<int> values) int {
+  values[0] + values[1] + values[2]
+}
+
+mut paths = [10, 20, 30]
+paths = [7, 8]
+inspect(paths) + typed_sum([1, 2, 3]) - 214
+NY
+}
+
+shape list_set_native {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native nyir x86_64 lists mutation]
+  template ny-test-case
+  flags "--native-only --native-backend=x86_64 -O3 --nyr-verify --native-result-oracle=0 --no-progress --color=never"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+mut values = [1, 2, 3]
+values.set(1, 9)
+if values.get(1, 0) == 9 { 0 } else { 1 }
+NY
+}
+
+shape native_list_string_any_boundary {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features ["native", "nyir", "x86_64", "list", "string", "any", "tag", "length", "index"]
+  template ny-test-case
+  flags "--native-only --native-backend=x86_64 -O3 --nyr-verify --native-result-oracle=0 --no-progress --color=never"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn inspect(list paths) int {
+  def raw = paths[1]
+  if !is_str(raw) { return 90 }
+  raw.len - 5
+}
+
+inspect(["a", "hello", "xyz"])
+NY
+}

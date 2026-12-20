@@ -1,5 +1,5 @@
 ;; Authored viewpoints in the active glTF scene, independent of the UI backend.
-module core.os.render.viewer.engine.shots(catalog, resolve, resolve_node, hotkey, save)
+module core.os.render.viewer.engine.shots(catalog, resolve, for_clip, resolve_node, hotkey, save)
 use core
 use core.str as str
 use core.math
@@ -48,6 +48,20 @@ fn catalog(any data, any cached=0) dict {
       i += 1
    }
    {"views": views, "names": names, "labels": labels, "initial": initial, "scenes": scene_names, "scene": idx}
+}
+
+fn for_clip(dict book,any data,int index) int {
+   "Find an exact authored camera name. Ignore missing hints and navigation commands."
+   if index<0 || !is_dict(data) { return -1 }
+   def clip=data.get("gltf",{}).get("animations",[]).get(index,0)
+   if !is_dict(clip) || !is_dict(clip.get("extras",0)) { return -1 }
+   def hint=clip["extras"].get("camera",0)
+   if !is_str(hint) || hint=="" { return -1 }
+   def names=book.get("names",[])
+   for i in range(names.len) {
+      if names[i]==hint { return i }
+   }
+   -1
 }
 
 fn resolve(dict book, int current, str query) int {

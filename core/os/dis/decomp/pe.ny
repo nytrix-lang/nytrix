@@ -299,7 +299,16 @@ fn _imports_from_directories(str b, dict h, list ss) list {
 
 fn symbols(any source) list {
    "Return PE symbol records(COFF symbols plus import thunks)."
-   if is_dict(source) && source.contains("symbols") { return source.get("symbols", []) }
+   if is_dict(source) && source.contains("symbols") {
+      mut copied = []
+      def existing = source.get("symbols", [])
+      mut index = 0
+      while index < existing.len {
+         copied = copied.append(dict_clone(existing[index]))
+         index += 1
+      }
+      return copied
+   }
    def b = _source_data(source)
    def h = pe_header(b)
    def ss = _pe_section_table(b, h)
@@ -307,7 +316,7 @@ fn symbols(any source) list {
    def imports = _imports_from_directories(b, h, ss)
    mut out = []
    mut i = 0
-   while i < coff.len { out = out.append(coff[i]) i += 1 }
+   while i < coff.len { out = out.append(dict_clone(coff[i])) i += 1 }
    i = 0
    while i < imports.len {
       def im = imports[i]
@@ -321,14 +330,23 @@ fn symbols(any source) list {
 
 fn functions(any source) list {
    "Return recovered functions for loaded binaries, or function symbols for raw sources."
-   if is_dict(source) && source.contains("functions") { return source.get("functions", []) }
+   if is_dict(source) && source.contains("functions") {
+      mut copied = []
+      def existing = source.get("functions", [])
+      mut index = 0
+      while index < existing.len {
+         copied = copied.append(dict_clone(existing[index]))
+         index += 1
+      }
+      return copied
+   }
    mut out = []
    def sy = is_dict(source) && source.contains("symbols") ? source.get("symbols", []) : symbols(source)
    mut i = 0
    while i < sy.len {
       def s = sy[i]
       if s.get("type", "") == "function" && int(s.get("value", 0)) > 0 {
-         out = out.append(s)
+         out = out.append(dict_clone(s))
       }
       i += 1
    }

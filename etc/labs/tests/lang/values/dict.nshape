@@ -1,0 +1,198 @@
+shape test_dynamic_dict_index_abi {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+def literal_dict = {"a": 1}
+assert(literal_dict["a"] == 1,
+   "typed dictionary index compares tagged values with raw integers")
+assert(literal_dict["missing"] == 0,
+   "typed dictionary index retains its zero fallback")
+
+mut runtime_dict = dict(4)
+runtime_dict["handle"] = 1
+assert(runtime_dict.contains("handle"),
+   "dictionary contains reports true through the native bool ABI")
+assert(!runtime_dict.contains("missing"),
+   "dictionary contains reports false through the native bool ABI")
+fn has_key(dict value, str key) bool { value.contains(key) }
+assert(has_key(runtime_dict, "handle") && !has_key(runtime_dict, "missing"),
+   "dictionary contains remains a boolean across function calls")
+fn any_has_key(any value, str key) bool { value.contains(key) }
+assert(any_has_key(runtime_dict, "handle") && !any_has_key(runtime_dict, "missing"),
+   "generic any dictionary contains returns boxed booleans")
+
+;; Integer keys (glyph caches use code points) read back through every
+;; accessor spelling.
+mut dict int_keys = dict(8)
+int_keys[65] = 4
+assert(int_keys.contains(65), "integer key exists")
+assert(int(int_keys.get(65, -1)) == 4, "typed dictionary get reads an integer key")
+assert(int(dict_get(int_keys, 65, -2)) == 4, "dict_get reads an integer key")
+def any any_keys = int_keys
+assert(int(any_keys.get(65, -3)) == 4, "dynamic dictionary get reads an integer key")
+NY
+}
+
+shape test_dict_native_len {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core (dict_get, dict_set)
+use core.dict (dict_len)
+
+fn typed_len(dict d) int { d.len }
+
+fn dynamic_len(any d) int { d.len }
+def d = dict_set(dict(4), "a", 1)
+assert(d.len == 1, "native dictionary property length")
+assert(to_str(dict_get(d, "a", 0)) == "1",
+   "dictionary bridge reads a string key")
+assert(typed_len(d) == 1, "typed native dictionary property length")
+assert(dynamic_len(d) == 1, "dynamic native dictionary property length")
+assert(dict_len(d) == 1, "dictionary helper length")
+assert(dict(4).len == 0, "empty native dictionary property length")
+def xs = [7, 8, 9]
+def int direct_list_length = to_int(__list_len(xs))
+assert(direct_list_length == 3 && xs.len == 3,
+   "tagged list length agrees across direct and property access")
+NY
+}
+
+shape test_dict_nir_managed_key {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+def d = dict_set(dict(4), 7, 42)
+assert(dict_len(d) == 1, "managed dictionary insert count")
+assert(dict_exists(d, 7), "managed dictionary finds tagged integer key")
+assert(to_str(dict_get(d, 7, 0)) == "42",
+   "managed dictionary returns a dynamic integer value")
+assert(to_str(dict_values(d)[0]) == "42",
+   "dictionary value projection preserves tagged integer values")
+assert(to_str(dict_keys(d)[0]) == "7",
+   "dictionary key projection decodes tagged integer keys")
+assert(to_str(dict_items(d)[0][0]) == "7",
+   "dictionary item projection decodes tagged integer keys")
+assert(to_str(dict_items(d)[0][1]) == "42",
+   "dictionary item projection preserves tagged integer values")
+def with_zero = dict_set(d, 0, 0)
+assert(dict_len(with_zero) == 2, "zero is distinct from a missing key")
+assert(dict_len(d) == 2 && to_str(dict_get(d, 0, -1)) == "0",
+   "dictionary setter result aliases and mutates the receiver")
+assert(to_str(dict_get(with_zero, 0, -1)) == "0",
+   "managed dictionary preserves integer zero as a key and value")
+def string_dict = dict(2)
+def with_string = __dict_set_str_raw(string_dict, "alias", 9)
+assert(to_str(dict_get(string_dict, "alias", -1)) == "9" &&
+       to_str(dict_get(with_string, "alias", -1)) == "9",
+   "string-key setter result aliases and mutates the receiver")
+def copied = dict_clone(d)
+assert(to_str(dict_get(copied, 7, 0)) == "42",
+   "managed dictionary clone preserves key and value representations")
+def merged = dict_merge(dict(4), d)
+assert(to_str(dict_get(merged, 7, 0)) == "42",
+   "managed dictionary merge preserves key and value representations")
+def removed = dict_remove(dict_clone(d), 7)
+assert(dict_len(removed) == 1, "managed dictionary removes tagged integer keys")
+assert(to_str(dict_pop(dict_clone(d), 7, 0)) == "42",
+   "managed dictionary pop returns the tagged value")
+def popped = dict_clone(d)
+assert(to_str(dict_pop(popped, 7, -9)) == "42",
+   "dictionary pop preserves a value with a nonzero default")
+assert(!dict_exists(popped, 7), "dictionary pop deletes its key")
+assert(to_str(dict_pop(popped, 7, -9)) == "-9",
+   "dictionary pop preserves the dynamic missing-key default")
+assert(to_str(dict_pop(popped, 0, -9)) == "0",
+   "dictionary pop preserves zero keys and values")
+NY
+}
+
+shape test_dict_portable_fingerprint_collision {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test"]
+  template ny-test-case
+  flags_matrix "--native-only; --native-backend=llvm --run=aot"
+  expect compile_and_run
+  expect_stdout "DICT-FINGERPRINT-COLLISION-OK"
+  source ny <<'NY'
+use core
+
+;; DJB2 hashes 0x6b545b21 and 0x6b545b61 have the same H2 byte and
+;; initial slot in a 64-slot table but differ in their full hash.
+;; A rejected H2 candidate must advance the portable probe on ARM64.
+def d = dict(64)
+def first = "collision-12"
+def second = "collision-30"
+_ = __dict_set_str_raw(d, first, 11)
+assert(!dict_exists(d, second), "reject colliding fingerprint and finish missing lookup")
+assert(dict_get(d, second, -1) == -1, "colliding missing key preserves fallback")
+_ = __dict_set_str_raw(d, second, 22)
+assert(dict_len(d) == 2, "distinct full hashes insert distinct keys")
+assert(dict_get(d, first, -1) == 11 && dict_get(d, second, -1) == 22,
+   "probe advances to the second candidate")
+_ = dict_remove(d, first)
+assert(!dict_exists(d, first) && dict_get(d, second, -1) == 22,
+   "probe traverses a tombstone without losing the next candidate")
+print("DICT-FINGERPRINT-COLLISION-OK")
+NY
+}
+
+shape dict_store_concat_string {
+  family "runtime/compiler"
+  generator "embedded"
+  features ["ny", "codegen"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "DICT-STORE-CONCAT-STRING-OK"
+  source ny <<'NY'
+use core
+fn a(any id, any title) str { to_str(id) + to_str(title) }
+fn b(any id, f64 x) str { to_str(id) + to_str(x) }
+fn c(dict st, any id) any {
+   st["seen"] = to_str(id) + to_str(id)
+   st.get("seen", "")
+}
+fn d(dict st, any id, f64 x) any {
+   st["seen"] = to_str(id) + to_str(x)
+   st.get("seen", "")
+}
+assert(a("w", "T") == "wT" && b("w", 3.0) == "w3" && c({}, "w") == "ww" && d({}, "w", 3.0) == "w3", "concatenated strings stored in a dict stay strings")
+print("DICT-STORE-CONCAT-STRING-OK")
+NY
+}
+
+shape test_dict_typed_string_formal {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core.reflect as reflect
+
+fn make_string_dict(str value) dict { {"value":value} }
+def payload = to_str(hash("typed-string-dict-value"))
+def values = make_string_dict(payload)
+assert(is_str(values.get("value")), "typed string local becomes managed")
+assert(reflect.eq(values.get("value"), payload),
+   "dictionary literal preserves the typed string contents")
+NY
+}

@@ -313,4 +313,5 @@ fn run() {
    assert(valid,"glyph, overlay, packet and motion framebuffer checks")
    print("SPINNER-VULKAN-PROOF-OK "+to_str(w)+"x"+to_str(h))
 }
+
 run()

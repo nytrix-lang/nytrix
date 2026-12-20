@@ -329,7 +329,16 @@ fn _macho_undefined_imports(list sy) list {
 
 fn symbols(any source) list {
    "Return Mach-O symbol records(nlist entries)."
-   if is_dict(source) && source.contains("symbols") { return source.get("symbols", []) }
+   if is_dict(source) && source.contains("symbols") {
+      mut copied = []
+      def existing = source.get("symbols", [])
+      mut index = 0
+      while index < existing.len {
+         copied = copied.append(dict_clone(existing[index]))
+         index += 1
+      }
+      return copied
+   }
    def b = _macho_thin_data(_source_data(source))
    def h = macho_header(b)
    def cmds = _macho_load_commands(b, h)
@@ -339,14 +348,23 @@ fn symbols(any source) list {
 
 fn functions(any source) list {
    "Return recovered functions for loaded binaries, or function symbols for raw sources."
-   if is_dict(source) && source.contains("functions") { return source.get("functions", []) }
+   if is_dict(source) && source.contains("functions") {
+      mut copied = []
+      def existing = source.get("functions", [])
+      mut index = 0
+      while index < existing.len {
+         copied = copied.append(dict_clone(existing[index]))
+         index += 1
+      }
+      return copied
+   }
    mut out = []
    def sy = is_dict(source) && source.contains("symbols") ? source.get("symbols", []) : symbols(source)
    mut i = 0
    while i < sy.len {
       def s = sy[i]
       if s.get("type", "") == "function" && int(s.get("value", 0)) > 0 {
-         out = out.append(s)
+         out = out.append(dict_clone(s))
       }
       i += 1
    }
@@ -435,7 +453,7 @@ fn relocations(any source) list {
    while i < ss.len {
       def part = _section_relocations(b, h, ss[i])
       mut j = 0
-      while j < part.len { out = out.append(part[j]) j += 1 }
+      while j < part.len { out = out.append(dict_clone(part[j])) j += 1 }
       i += 1
    }
    _resolve_reloc_symbols(out, sy)

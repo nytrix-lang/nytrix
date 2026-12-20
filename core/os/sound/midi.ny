@@ -691,7 +691,6 @@ fn raw_receive(any handle, int timeout_ms=0) list {
 ;; Inspiration: https://github.com/mmalex/midi2osc (the /notes ,m wire
 ;; convention). This implementation uses Nytrix's own MIDI and UDP APIs.
 ;; Encoding, decoding and mapping never open a socket or MIDI device.
-
 fn _osc_between(any value,int lo,int hi) bool {
    is_int(value) && int(value)>=lo && int(value)<=hi
 }
@@ -718,7 +717,7 @@ fn osc_valid_event(any event) bool {
    if kind=="song_position" { return _osc_between(event.get("value"),0,16383) }
    if kind=="song_select" || kind=="mtc_quarter" { return _osc_seven(event,"value") }
    return kind=="tune_request" || kind=="clock" || kind=="start" ||
-      kind=="continue" || kind=="stop" || kind=="active_sensing" || kind=="reset"
+   kind=="continue" || kind=="stop" || kind=="active_sensing" || kind=="reset"
 }
 
 fn osc_normalize(any event) any {
@@ -745,7 +744,7 @@ fn osc_normalize(any event) any {
 
 fn osc_map_event(any event,dict config={}) any {
    "Pure filter/remap. channel=-1 means all; output_channel=-1 preserves channel.
-   cc_from and cc_to must both be -1 (off), or both valid CC numbers.
+   cc_from and cc_to must both be -1(off), or both valid CC numbers.
    Empty kind means all. No event is forwarded automatically."
    def input=config.get("channel",-1)
    def output=config.get("output_channel",-1)
@@ -753,8 +752,8 @@ fn osc_map_event(any event,dict config={}) any {
    def to=config.get("cc_to",-1)
    def kind=config.get("kind","")
    if !_osc_between(input,-1,15) || !_osc_between(output,-1,15) ||
-      !_osc_between(from,-1,127) || !_osc_between(to,-1,127) ||
-      ((from==-1)!=(to==-1)) || !is_str(kind) { return {} }
+   !_osc_between(from,-1,127) || !_osc_between(to,-1,127) ||
+   ((from==-1)!=(to==-1)) || !is_str(kind) { return {} }
    def dict out=osc_normalize(event)
    if out.len==0 || (kind!="" && out.get("type")!=kind) { return {} }
    if input>=0 && (!out.contains("channel") || int(out.get("channel",-1))!=int(input)) { return {} }
@@ -835,7 +834,7 @@ fn osc_encode_ints(str address,list values) str {
 
 fn osc_encode_event(any event,str prefix="/midi") str {
    "Semantic OSC paths: /midi/<native type>, zero-based channel first,
-   then note/controller and value; pitch bend is signed, not unsigned."
+   then note/controller and value ; pitch bend is signed, not unsigned."
    if !osc_valid_address(prefix) { return "" }
    def dict ev=osc_normalize(event)
    if ev.len==0 { return "" }
@@ -877,7 +876,7 @@ fn _osc_short_length(int status) int {
    if status==241 || status==243 { return 2 }
    if status==242 { return 3 }
    if status==246 || status==248 || status==250 || status==251 ||
-      status==252 || status==254 || status==255 { return 1 }
+   status==252 || status==254 || status==255 { return 1 }
    0
 }
 

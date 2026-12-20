@@ -12,8 +12,8 @@ use core.os (temp_dir,pid,file_exists,file_remove)
 use core.math.parse.3d.gltf as gltf
 use core.math.parse.3d.gltf.builder as builder
 use core.os.render.viewer.museum.rig as rig
-use core.os.render.viewer.museum.rig_geometry as geo
-use core.os.render.viewer.museum.rig_gait as gait
+use core.os.render.viewer.museum.riggeometry as geo
+use core.os.render.viewer.museum.riggait as gait
 
 fn offset(dict doc,int id) int {
    def a=doc["accessors"][id]

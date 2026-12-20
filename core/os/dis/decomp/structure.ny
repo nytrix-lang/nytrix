@@ -5,7 +5,7 @@
 module core.os.dis.decomp.structure *
 use core
 use core.str as str
-use core.os.dis.decomp.render_text (_clean_noncode_end)
+use core.os.dis.decomp.render (_clean_noncode_end)
 
 fn _clean_next_nonblank_index(list lines, int start) int {
    mut i = start

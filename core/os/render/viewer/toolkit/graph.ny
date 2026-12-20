@@ -19,7 +19,7 @@ fn _valid(f64 x) bool {
    x>= -10000000.0 && x<=10000000.0
 }
 
-fn _color(any color) int {
+fn _packed_graph_ink(any color) int {
    if is_int(color) { return int(color) }
    gfx.color_pack(color_component(color,0),color_component(color,1),color_component(color,2),color_component(color,3))
 }
@@ -179,10 +179,10 @@ fn rounded(list rect,f64 radius,any color) bool {
    def f64 w=float(r[2]),h=float(r[3])
    if w<=0.0 || h<=0.0 { return true }
    def f64 rad=min(radius,min(w,h)*0.5)
-   def int ink=_color(color)
    if rad<0.5 || gfx.get_active_backend()==gfx.BACKEND_VK {
-      return gui.paint_rounded_rect(float(r[0]),float(r[1]),w,h,rad<0.5 ? 0.0 : rad,ink)
+      return gui.paint_rounded_rect(float(r[0]),float(r[1]),w,h,rad<0.5 ? 0.0 : rad,color)
    }
+   def int ink=_packed_graph_ink(color)
    _rounded_mesh(r,rad,ink)
 }
 
@@ -207,7 +207,7 @@ fn grid(list rect,int columns,int rows,any color,int major_every=4,any major_col
    if r.len!=4 || columns<0 || rows<0 || columns>16384 || rows>16384 { return false }
    def f64 x=float(r[0]),y=float(r[1]),w=float(r[2]),h=float(r[3])
    if w<1.0 || h<1.0 { return true }
-   def int minor=_color(color),major=is_nil(major_color) ? minor : _color(major_color)
+   def int minor=_packed_graph_ink(color),major=is_nil(major_color) ? minor : _packed_graph_ink(major_color)
    def int every=major_every>0 ? major_every : 1
    ;; Multiple logical divisions may round onto the same physical pixel.
    ;; Resolve duplicate coordinates before submitting, preferring major ink.
@@ -296,7 +296,7 @@ fn stroke(list points,any color,f64 width=2.0) bool {
    if points.len==0 { return true }
    def list clean=_clean(points)
    if clean.len==0 { return false }
-   _stroke_clean(clean,_color(color),max(1.0,width))
+   _stroke_clean(clean,_packed_graph_ink(color),max(1.0,width))
 }
 
 fn line(f64 x1,f64 y1,f64 x2,f64 y2,any color,f64 width=1.5) bool {
@@ -310,7 +310,7 @@ fn segments(list lines,any color,f64 width=1.0) bool {
       if !is_list(row) || row.len!=4 { return false }
       for j in range(4) { if !_valid(float(row[j])) { return false } }
    }
-   def int ink=_color(color)
+   def int ink=_packed_graph_ink(color)
    def f64 thick=max(1.0,width)
    for row in lines {
       def list a=[float(row[0]),float(row[1])],b=[float(row[2]),float(row[3])]

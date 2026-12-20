@@ -135,11 +135,6 @@ static bool cfg_add_successor(size_t *successors, size_t *counts, size_t stride,
   return true;
 }
 
-static void cfg_bit_set(uint64_t *bits, size_t words, size_t row,
-                        size_t column) {
-  bits[row * words + column / 64] |= UINT64_C(1) << (column % 64);
-}
-
 static bool cfg_slab_add(size_t *total, size_t count, size_t elem_size) {
   size_t bytes = 0;
   if (!ny_size_mul_ok(count, elem_size, &bytes) || bytes > SIZE_MAX - *total)
@@ -336,13 +331,16 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
     return false;
   nyr_cfg_free(cfg);
   size_t n = f->len;
-  bool boundary_s[2049];
-  bool boundary_heap = n > sizeof(boundary_s) / sizeof(*boundary_s);
-  bool *boundary =
-      boundary_heap ? ny_malloc_array(n, sizeof(*boundary)) : boundary_s;
-  if (!boundary)
-    return false;
+  if (n == 0)
+    return true;
+  size_t bs_s[257];
+  int64_t bl_s[256];
+  size_t *bs = bs_s;
+  int64_t *bl = bl_s;
+  size_t blk_cap = 256;
+  bool blk_heap = false;
   size_t blocks = 0;
+  size_t label_count = 0;
   /*
    * A computed goto has one edge to every address-taken label. Keep ordinary
    * CFGs in their two-edge representation, and expand only when needed.
@@ -353,26 +351,65 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
   for (size_t i = 0; i < n; ++i) {
     const nyr_inst_t *inst = &f->data[i];
     bool label = inst->op == NYIR_LABEL;
-    boundary[i] = starts_block || label;
-    blocks += boundary[i];
+    if (starts_block || label) {
+      if (blocks == blk_cap) {
+        size_t new_cap = 0;
+        if (!ny_size_mul_ok(blk_cap, 2u, &new_cap) || new_cap > SIZE_MAX - 1u) {
+          if (blk_heap) {
+            free(bs);
+            free(bl);
+          }
+          return false;
+        }
+        size_t *new_bs = ny_malloc_array(new_cap + 1u, sizeof(*new_bs));
+        int64_t *new_bl = ny_malloc_array(new_cap, sizeof(*new_bl));
+        if (!new_bs || !new_bl) {
+          free(new_bs);
+          free(new_bl);
+          if (blk_heap) {
+            free(bs);
+            free(bl);
+          }
+          return false;
+        }
+        memcpy(new_bs, bs, blocks * sizeof(*new_bs));
+        memcpy(new_bl, bl, blocks * sizeof(*new_bl));
+        if (blk_heap) {
+          free(bs);
+          free(bl);
+        }
+        bs = new_bs;
+        bl = new_bl;
+        blk_cap = new_cap;
+        blk_heap = true;
+      }
+      bs[blocks] = i;
+      bl[blocks] = label ? inst->imm : -1;
+      ++blocks;
+    }
     starts_block =
         inst->op == NYIR_BR || inst->op == NYIR_BR_IF ||
         inst->op == NYIR_BR_INDIRECT || inst->op == NYIR_RET ||
         (inst->op == NYIR_INLINE_ASM &&
          (inst->imm == -14 || inst->imm == -82 || inst->imm == -83));
-    has_indirect_branch |= inst->op == NYIR_BR_INDIRECT;
-    if (label && (inst->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN))
-      ++indirect_targets;
+    if (inst->op == NYIR_BR_INDIRECT)
+      has_indirect_branch = true;
+    if (label) {
+      ++label_count;
+      if (inst->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN)
+        ++indirect_targets;
+    }
   }
   if (blocks == 0) {
-    if (boundary_heap)
-      free(boundary);
+    if (blk_heap) {
+      free(bs);
+      free(bl);
+    }
     return true;
   }
+  bs[blocks] = n;
   if (blocks == 1 && !has_indirect_branch) {
-    if (boundary_heap)
-      free(boundary);
-    int64_t lbl = f->data[0].op == NYIR_LABEL ? f->data[0].imm : -1;
+    int64_t lbl = bl[0];
     size_t end = cfg_last_non_nop(f, 0, n);
     const nyr_inst_t *term = end > 0 ? &f->data[end - 1] : NULL;
     size_t edge_count = 0;
@@ -411,67 +448,32 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
   if (blocks > SIZE_MAX - 63 ||
       successor_stride < indirect_targets ||
       blocks > SIZE_MAX / successor_stride) {
-    if (boundary_heap)
-      free(boundary);
-    return false;
-  }
-  size_t bs_s[256], be_s[256], so_s[257], po_s[257];
-  int64_t bl_s[256];
-  bool blk_heap = blocks > 256;
-  size_t *bs = blk_heap ? ny_malloc_array(blocks, sizeof(*bs)) : bs_s;
-  size_t *be = blk_heap ? ny_malloc_array(blocks, sizeof(*be)) : be_s;
-  int64_t *bl = blk_heap ? ny_malloc_array(blocks, sizeof(*bl)) : bl_s;
-  size_t *so = blk_heap ? ny_calloc_array(blocks + 1u, sizeof(*so)) : so_s;
-  size_t *po = blk_heap ? ny_calloc_array(blocks + 1u, sizeof(*po)) : po_s;
-  if (!blk_heap) {
-    memset(so_s, 0, (blocks + 1u) * sizeof(*so_s));
-    memset(po_s, 0, (blocks + 1u) * sizeof(*po_s));
-  }
-  if (!bs || !be || !bl || !so || !po) {
-    if (boundary_heap)
-      free(boundary);
     if (blk_heap) {
       free(bs);
-      free(be);
       free(bl);
-      free(so);
-      free(po);
     }
     return false;
   }
-  size_t b = 0;
-  for (size_t i = 0; i < n; ++i)
-    if (boundary[i])
-      bs[b++] = i;
-  for (b = 0; b < blocks; ++b) {
-    be[b] = b + 1 < blocks ? bs[b + 1] : n;
-    bl[b] = f->data[bs[b]].op == NYIR_LABEL ? f->data[bs[b]].imm : -1;
-  }
-  if (boundary_heap)
-    free(boundary);
   nyr_label_map_t labels = {0};
   if (!cfg_label_map_init(&labels, bl, blocks)) {
     if (blk_heap) {
       free(bs);
-      free(be);
       free(bl);
-      free(so);
-      free(po);
     }
     return false;
   }
-  for (b = 0; b < blocks; ++b) {
-    if (f->data[bs[b]].op == NYIR_LABEL &&
-        !cfg_label_map_insert(&labels, bl[b], b)) {
-      cfg_label_map_free(&labels);
-      if (blk_heap) {
-        free(bs);
-        free(be);
-        free(bl);
-        free(so);
-        free(po);
+  size_t b = 0;
+  if (label_count > 0) {
+    for (b = 0; b < blocks; ++b) {
+      if (f->data[bs[b]].op == NYIR_LABEL &&
+          !cfg_label_map_insert(&labels, bl[b], b)) {
+        cfg_label_map_free(&labels);
+        if (blk_heap) {
+          free(bs);
+          free(bl);
+        }
+        return false;
       }
-      return false;
     }
   }
   size_t successor_cap = 0;
@@ -479,10 +481,7 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
     cfg_label_map_free(&labels);
     if (blk_heap) {
       free(bs);
-      free(be);
       free(bl);
-      free(so);
-      free(po);
     }
     return false;
   }
@@ -504,40 +503,83 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
     }
     if (blk_heap) {
       free(bs);
-      free(be);
       free(bl);
-      free(so);
-      free(po);
     }
     cfg_label_map_free(&labels);
     return false;
   }
+  size_t indirect_targets_s[64];
+  size_t *indirect_target_blocks = NULL;
+  bool indirect_heap = false;
+  size_t indirect_target_len = 0;
+  bool indirect_target_missing = false;
+  if (has_indirect_branch && indirect_targets > 0) {
+    indirect_heap = indirect_targets > 64;
+    indirect_target_blocks =
+        indirect_heap
+            ? ny_malloc_array(indirect_targets, sizeof(*indirect_target_blocks))
+            : indirect_targets_s;
+    if (!indirect_target_blocks) {
+      if (succ_heap) {
+        free(successors);
+        free(successor_counts);
+      }
+      if (blk_heap) {
+        free(bs);
+        free(bl);
+      }
+      cfg_label_map_free(&labels);
+      return false;
+    }
+    for (size_t target = 0; target < blocks; ++target) {
+      const nyr_inst_t *label = &f->data[bs[target]];
+      if (label->op != NYIR_LABEL ||
+          !(label->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN))
+        continue;
+      int to = cfg_label_map_find(&labels, label->imm);
+      if (to < 0) {
+        indirect_target_missing = true;
+        break;
+      }
+      indirect_target_blocks[indirect_target_len++] = (size_t)to;
+    }
+  }
+  size_t edge_count = 0;
+  const nyr_inst_t *prev_term = NULL;
   for (b = 0; b < blocks; ++b) {
-    size_t end = cfg_last_non_nop(f, bs[b], be[b]);
+    size_t end = cfg_last_non_nop(f, bs[b], bs[b + 1]);
     const nyr_inst_t *term = end > bs[b] ? &f->data[end - 1] : NULL;
     if (term && term->op == NYIR_BR_INDIRECT) {
       /*
        * Successors are the label addresses that this function can produce.
        * A C computed goto to an address from another function is undefined.
        */
-      for (size_t target = 0; target < blocks; ++target) {
-        const nyr_inst_t *label = &f->data[bs[target]];
-        if (label->op != NYIR_LABEL ||
-            !(label->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN))
-          continue;
-        int to = cfg_label_map_find(&labels, label->imm);
-        if (to < 0 || !cfg_add_successor(successors, successor_counts,
-                                         successor_stride, b, (size_t)to)) {
+      if (indirect_target_missing) {
+        if (indirect_heap)
+          free(indirect_target_blocks);
+        if (succ_heap) {
+          free(successors);
+          free(successor_counts);
+        }
+        if (blk_heap) {
+          free(bs);
+          free(bl);
+        }
+        cfg_label_map_free(&labels);
+        return false;
+      }
+      for (size_t t = 0; t < indirect_target_len; ++t) {
+        if (!cfg_add_successor(successors, successor_counts, successor_stride,
+                               b, indirect_target_blocks[t])) {
+          if (indirect_heap)
+            free(indirect_target_blocks);
           if (succ_heap) {
             free(successors);
             free(successor_counts);
           }
           if (blk_heap) {
             free(bs);
-            free(be);
             free(bl);
-            free(so);
-            free(po);
           }
           cfg_label_map_free(&labels);
           return false;
@@ -553,16 +595,15 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
       if (to >= 0 &&
           !cfg_add_successor(successors, successor_counts,
                              successor_stride, b, (size_t)to)) {
+        if (indirect_heap)
+          free(indirect_target_blocks);
         if (succ_heap) {
           free(successors);
           free(successor_counts);
         }
         if (blk_heap) {
           free(bs);
-          free(be);
           free(bl);
-          free(so);
-          free(po);
         }
         cfg_label_map_free(&labels);
         return false;
@@ -576,15 +617,13 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
      */
     bool dead_nop_island = false;
     if (!term && b > 0 && bl[b] < 0) {
-      size_t prev_end = cfg_last_non_nop(f, bs[b - 1], be[b - 1]);
-      const nyr_inst_t *prev =
-          prev_end > bs[b - 1] ? &f->data[prev_end - 1] : NULL;
       dead_nop_island =
-          prev && (prev->op == NYIR_BR || prev->op == NYIR_BR_INDIRECT ||
-                   prev->op == NYIR_RET ||
-                   (prev->op == NYIR_INLINE_ASM &&
-                    (prev->imm == -14 || prev->imm == -82 ||
-                     prev->imm == -83)));
+          prev_term &&
+          (prev_term->op == NYIR_BR || prev_term->op == NYIR_BR_INDIRECT ||
+           prev_term->op == NYIR_RET ||
+           (prev_term->op == NYIR_INLINE_ASM &&
+            (prev_term->imm == -14 || prev_term->imm == -82 ||
+             prev_term->imm == -83)));
     }
     if (!dead_nop_island &&
         (!term || (term->op != NYIR_BR && term->op != NYIR_BR_INDIRECT &&
@@ -592,32 +631,25 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
       if (b + 1 < blocks &&
           !cfg_add_successor(successors, successor_counts,
                              successor_stride, b, b + 1)) {
+        if (indirect_heap)
+          free(indirect_target_blocks);
         if (succ_heap) {
           free(successors);
           free(successor_counts);
         }
         if (blk_heap) {
           free(bs);
-          free(be);
           free(bl);
-          free(so);
-          free(po);
         }
         cfg_label_map_free(&labels);
         return false;
       }
     }
+    edge_count += successor_counts[b];
+    prev_term = term;
   }
-  for (size_t from = 0; from < blocks; ++from) {
-    so[from + 1] = successor_counts[from];
-    for (size_t i = 0; i < successor_counts[from]; ++i)
-      ++po[successors[from * successor_stride + i] + 1];
-  }
-  for (size_t block = 0; block < blocks; ++block) {
-    so[block + 1] += so[block];
-    po[block + 1] += po[block];
-  }
-  size_t edge_count = so[blocks];
+  if (indirect_heap)
+    free(indirect_target_blocks);
   /*
    * Small CFGs are cheaper to search linearly. Larger ones retain the
    * already-built hash index, without another allocation or rehash.
@@ -632,80 +664,94 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
     }
     if (blk_heap) {
       free(bs);
-      free(be);
       free(bl);
-      free(so);
-      free(po);
     }
     return false;
   }
   cfg->block_count = blocks;
   memcpy(cfg->block_start, bs, blocks * sizeof(*bs));
-  memcpy(cfg->block_end, be, blocks * sizeof(*be));
+  memcpy(cfg->block_end, bs + 1, blocks * sizeof(*bs));
   memcpy(cfg->block_label, bl, blocks * sizeof(*bl));
   if (label_capacity)
     memcpy(cfg->label_slots, labels.slots,
            label_capacity * sizeof(*labels.slots));
   cfg_label_map_free(&labels);
-  memcpy(cfg->succ_offsets, so, (blocks + 1u) * sizeof(*so));
-  memcpy(cfg->pred_offsets, po, (blocks + 1u) * sizeof(*po));
   if (blk_heap) {
     free(bs);
-    free(be);
     free(bl);
-    free(so);
-    free(po);
   }
+  size_t *inst_block = cfg->inst_block;
+  const size_t *block_start = cfg->block_start;
+  const size_t *block_end = cfg->block_end;
   for (b = 0; b < blocks; ++b) {
-    for (size_t i = cfg->block_start[b]; i < cfg->block_end[b]; ++i)
-      cfg->inst_block[i] = b;
+    size_t start = block_start[b];
+    size_t end = block_end[b];
+    for (size_t i = start; i < end; ++i)
+      inst_block[i] = b;
   }
-  size_t pred_next_s[256];
-  size_t *pred_next =
-      succ_heap ? ny_malloc_array(blocks, sizeof(*pred_next)) : pred_next_s;
-  if (!pred_next) {
-    if (succ_heap) {
-      free(successors);
-      free(successor_counts);
+  size_t *succ_offsets = cfg->succ_offsets;
+  size_t *pred_offsets = cfg->pred_offsets;
+  size_t *succ_blocks = cfg->succ_blocks;
+  size_t *pred_blocks = cfg->pred_blocks;
+  memset(pred_offsets, 0, (blocks + 1u) * sizeof(*pred_offsets));
+  size_t running_succ = 0;
+  succ_offsets[0] = 0;
+  for (size_t from = 0; from < blocks; ++from) {
+    size_t cnt = successor_counts[from];
+    const size_t *row = &successors[from * successor_stride];
+    for (size_t i = 0; i < cnt; ++i) {
+      size_t to = row[i];
+      succ_blocks[running_succ + i] = to;
+      ++pred_offsets[to + 1];
     }
-    nyr_cfg_free(cfg);
-    return false;
+    running_succ += cnt;
+    succ_offsets[from + 1] = running_succ;
   }
-  memcpy(pred_next, cfg->pred_offsets, blocks * sizeof(*pred_next));
-  for (size_t from = 0; from < blocks; ++from)
-    for (size_t i = 0; i < successor_counts[from]; ++i) {
-      size_t to = successors[from * successor_stride + i];
-      cfg->succ_blocks[cfg->succ_offsets[from] + i] = to;
-      cfg->pred_blocks[pred_next[to]++] = from;
-    }
   if (succ_heap) {
     free(successors);
     free(successor_counts);
-    free(pred_next);
   }
+  for (size_t block = 0; block < blocks; ++block)
+    pred_offsets[block + 1] += pred_offsets[block];
+  size_t pred_next_s[256];
+  size_t *pred_next =
+      blk_heap ? ny_malloc_array(blocks, sizeof(*pred_next)) : pred_next_s;
+  if (!pred_next) {
+    nyr_cfg_free(cfg);
+    return false;
+  }
+  memcpy(pred_next, pred_offsets, blocks * sizeof(*pred_next));
+  for (size_t from = 0; from < blocks; ++from) {
+    size_t edge_end = succ_offsets[from + 1];
+    for (size_t edge = succ_offsets[from]; edge < edge_end; ++edge)
+      pred_blocks[pred_next[succ_blocks[edge]]++] = from;
+  }
+  if (blk_heap)
+    free(pred_next);
   if (!need_dominance) {
     size_t reach_work_s[256];
     size_t *reach_work =
-        succ_heap ? ny_malloc_array(blocks, sizeof(*reach_work)) : reach_work_s;
+        blk_heap ? ny_malloc_array(blocks, sizeof(*reach_work)) : reach_work_s;
     if (!reach_work) {
       nyr_cfg_free(cfg);
       return false;
     }
+    bool *reachable = cfg->reachable;
     size_t reach_len = 0;
-    cfg->reachable[0] = true;
+    reachable[0] = true;
     reach_work[reach_len++] = 0;
     for (size_t i = 0; i < reach_len; ++i) {
       size_t from = reach_work[i];
-      for (size_t edge = cfg->succ_offsets[from];
-           edge < cfg->succ_offsets[from + 1]; ++edge) {
-        size_t to = cfg->succ_blocks[edge];
-        if (!cfg->reachable[to]) {
-          cfg->reachable[to] = true;
+      size_t edge_end = succ_offsets[from + 1];
+      for (size_t edge = succ_offsets[from]; edge < edge_end; ++edge) {
+        size_t to = succ_blocks[edge];
+        if (!reachable[to]) {
+          reachable[to] = true;
           reach_work[reach_len++] = to;
         }
       }
     }
-    if (succ_heap)
+    if (blk_heap)
       free(reach_work);
     return true;
   }
@@ -717,98 +763,129 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
    * lazily only when mem2reg actually inserts PHIs.
    */
   size_t rpo_blocks_s[256], rpo_position_s[256];
-  size_t *rpo_blocks =
-      succ_heap ? ny_malloc_array(blocks, sizeof(*rpo_blocks)) : rpo_blocks_s;
-  size_t *rpo_position = succ_heap
-                             ? ny_malloc_array(blocks, sizeof(*rpo_position))
-                             : rpo_position_s;
-  size_t rpo_len = 0;
-  if (!rpo_blocks || !rpo_position ||
-      !nyr_cfg_reverse_postorder_into(cfg, rpo_blocks, &rpo_len, cfg->reachable)) {
-    if (succ_heap) {
-      free(rpo_position);
-      free(rpo_blocks);
+  size_t *rpo_scratch = NULL;
+  size_t *rpo_blocks = rpo_blocks_s;
+  size_t *rpo_position = rpo_position_s;
+  if (blk_heap) {
+    size_t rpo_scratch_len = 0;
+    if (!ny_size_mul_ok(blocks, 2u, &rpo_scratch_len)) {
+      nyr_cfg_free(cfg);
+      return false;
     }
+    rpo_scratch = ny_malloc_array(rpo_scratch_len, sizeof(*rpo_scratch));
+    if (!rpo_scratch) {
+      nyr_cfg_free(cfg);
+      return false;
+    }
+    rpo_blocks = rpo_scratch;
+    rpo_position = rpo_scratch + blocks;
+  }
+  size_t rpo_len = 0;
+  if (!nyr_cfg_reverse_postorder_into(cfg, rpo_blocks, &rpo_len,
+                                      cfg->reachable)) {
+    if (blk_heap)
+      free(rpo_scratch);
     nyr_cfg_free(cfg);
     return false;
   }
+  int *idom = cfg->idom;
+  const bool *reachable = cfg->reachable;
   for (b = 0; b < blocks; ++b)
-    cfg->idom[b] = -1;
+    idom[b] = -1;
   /*
    * The RPO walk also populated reachable.
    */
   for (size_t order = 0; order < rpo_len; ++order)
     rpo_position[rpo_blocks[order]] = order;
-  cfg->idom[0] = 0;
+  idom[0] = 0;
+  bool first_pass = true;
   bool changed;
   do {
     changed = false;
+    bool saw_unprocessed_reachable_pred = false;
     for (size_t order = 1; order < rpo_len; ++order) {
       b = rpo_blocks[order];
       int dominator = -1;
-      for (size_t edge = cfg->pred_offsets[b]; edge < cfg->pred_offsets[b + 1];
-           ++edge) {
-        size_t p = cfg->pred_blocks[edge];
-        if (cfg->idom[p] < 0)
+      size_t edge_end = pred_offsets[b + 1];
+      for (size_t edge = pred_offsets[b]; edge < edge_end; ++edge) {
+        size_t p = pred_blocks[edge];
+        if (idom[p] < 0) {
+          if (first_pass && reachable[p])
+            saw_unprocessed_reachable_pred = true;
           continue;
+        }
         if (dominator < 0) {
           dominator = (int)p;
         } else {
           size_t left = (size_t)dominator, right = p;
-          while (left != right) {
-            while (rpo_position[left] > rpo_position[right])
-              left = (size_t)cfg->idom[left];
-            while (rpo_position[right] > rpo_position[left])
-              right = (size_t)cfg->idom[right];
+          size_t left_pos = rpo_position[left];
+          size_t right_pos = rpo_position[right];
+          while (left_pos != right_pos) {
+            while (left_pos > right_pos) {
+              left = (size_t)idom[left];
+              left_pos = rpo_position[left];
+            }
+            while (right_pos > left_pos) {
+              right = (size_t)idom[right];
+              right_pos = rpo_position[right];
+            }
           }
           dominator = (int)left;
         }
+        if (dominator == 0 && !first_pass)
+          break;
       }
-      if (cfg->idom[b] != dominator) {
-        cfg->idom[b] = dominator;
+      if (idom[b] != dominator) {
+        idom[b] = dominator;
         changed = true;
       }
     }
+    if (first_pass) {
+      first_pass = false;
+      if (!saw_unprocessed_reachable_pred)
+        break;
+    }
   } while (changed);
-  if (succ_heap) {
-    free(rpo_position);
-    free(rpo_blocks);
-  }
-  cfg->idom[0] = -1;
+  if (blk_heap)
+    free(rpo_scratch);
+  idom[0] = -1;
 
   int first_child_s[256], next_sib_s[256], stk_node_s[256], stk_child_s[256];
-  int *first_child =
-      succ_heap ? ny_malloc_array(blocks, sizeof(*first_child)) : first_child_s;
-  int *next_sib =
-      succ_heap ? ny_malloc_array(blocks, sizeof(*next_sib)) : next_sib_s;
-  int *stk_node =
-      succ_heap ? ny_malloc_array(blocks, sizeof(*stk_node)) : stk_node_s;
-  int *stk_child =
-      succ_heap ? ny_malloc_array(blocks, sizeof(*stk_child)) : stk_child_s;
-  if (!first_child || !next_sib || !stk_node || !stk_child) {
-    if (succ_heap) {
-      free(first_child);
-      free(next_sib);
-      free(stk_node);
-      free(stk_child);
+  int *dom_scratch = NULL;
+  int *first_child = first_child_s;
+  int *next_sib = next_sib_s;
+  int *stk_node = stk_node_s;
+  int *stk_child = stk_child_s;
+  if (blk_heap) {
+    size_t dom_scratch_len = 0;
+    if (!ny_size_mul_ok(blocks, 4u, &dom_scratch_len)) {
+      nyr_cfg_free(cfg);
+      return false;
     }
-    nyr_cfg_free(cfg);
-    return false;
+    dom_scratch = ny_malloc_array(dom_scratch_len, sizeof(*dom_scratch));
+    if (!dom_scratch) {
+      nyr_cfg_free(cfg);
+      return false;
+    }
+    first_child = dom_scratch;
+    next_sib = dom_scratch + blocks;
+    stk_node = dom_scratch + blocks * 2u;
+    stk_child = dom_scratch + blocks * 3u;
   }
-  for (b = 0; b < blocks; ++b) {
+  for (b = 0; b < blocks; ++b)
     first_child[b] = -1;
-    next_sib[b] = -1;
-  }
   for (b = 1; b < blocks; ++b) {
-    int p = cfg->idom[b];
-    if (cfg->reachable[b] && p >= 0 && (size_t)p < blocks) {
+    int p = idom[b];
+    if (reachable[b] && p >= 0 && (size_t)p < blocks) {
       next_sib[b] = first_child[p];
       first_child[p] = (int)b;
     }
   }
+  uint32_t *dom_tin = cfg->dom_tin;
+  uint32_t *dom_tout = cfg->dom_tout;
   uint32_t timer = 0;
   size_t sp = 0;
-  cfg->dom_tin[0] = ++timer;
+  dom_tin[0] = ++timer;
   stk_node[sp] = 0;
   stk_child[sp] = first_child[0];
   ++sp;
@@ -816,61 +893,26 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
     int c = stk_child[sp - 1];
     if (c >= 0) {
       stk_child[sp - 1] = next_sib[c];
-      cfg->dom_tin[c] = ++timer;
+      dom_tin[c] = ++timer;
       stk_node[sp] = c;
       stk_child[sp] = first_child[c];
       ++sp;
     } else {
-      cfg->dom_tout[stk_node[sp - 1]] = timer;
+      dom_tout[stk_node[sp - 1]] = timer;
       --sp;
     }
   }
-  if (succ_heap) {
-    free(first_child);
-    free(next_sib);
-    free(stk_node);
-    free(stk_child);
-  }
+  if (blk_heap)
+    free(dom_scratch);
 
-  for (size_t pred = 0; pred < blocks; ++pred)
-    for (size_t edge = cfg->succ_offsets[pred];
-         edge < cfg->succ_offsets[pred + 1]; ++edge) {
-      size_t succ = cfg->succ_blocks[edge];
-      cfg->backedge_edges[edge] = nyr_cfg_dominates(cfg, succ, pred);
-    }
-  return true;
-}
-
-static bool nyr_cfg_build_frontiers(nyr_cfg_t *cfg) {
-  if (!cfg || cfg->block_count == 0)
-    return true;
-  if (cfg->frontiers)
-    return true;
-  size_t blocks = cfg->block_count;
-  cfg->frontier_words = (blocks + 63) / 64;
-  if (cfg->frontier_words > SIZE_MAX / blocks)
-    return false;
-  cfg->frontiers =
-      ny_calloc_array(blocks * cfg->frontier_words, sizeof(*cfg->frontiers));
-  if (!cfg->frontiers)
-    return false;
-  for (size_t b = 0; b < blocks; ++b) {
-    size_t pred_count = cfg->pred_offsets[b + 1] - cfg->pred_offsets[b];
-    if (pred_count < 2)
-      continue;
-    for (size_t edge = cfg->pred_offsets[b]; edge < cfg->pred_offsets[b + 1];
-         ++edge) {
-      size_t p = cfg->pred_blocks[edge];
-      int runner = (int)p;
-      while (runner >= 0 && runner != cfg->idom[b]) {
-        cfg_bit_set(cfg->frontiers, cfg->frontier_words, (size_t)runner, b);
-        runner = cfg->idom[runner];
-      }
-    }
+  bool *backedge_edges = cfg->backedge_edges;
+  for (size_t pred = 0; pred < blocks; ++pred) {
+    size_t edge_end = succ_offsets[pred + 1];
+    for (size_t edge = succ_offsets[pred]; edge < edge_end; ++edge)
+      backedge_edges[edge] = nyr_cfg_dominates(cfg, succ_blocks[edge], pred);
   }
   return true;
 }
-
 /*
  * Optimizer-scoped, thread-local cache. The IR still permits direct writes,
  * so a generation alone cannot establish validity. Compare the exact fields
@@ -1216,16 +1258,6 @@ static int entry_zero_value(const nyr_func_t *f, nyr_op_t op) {
   return -1;
 }
 
-static int phi_at(const nyr_func_t *f, const nyr_cfg_t *cfg, size_t b,
-                  int local) {
-  size_t i = cfg->block_start[b];
-  if (i < cfg->block_end[b] && f->data[i].op == NYIR_LABEL)
-    ++i;
-  for (; i < cfg->block_end[b] && f->data[i].op == NYIR_PHI; ++i)
-    if ((f->data[i].flags & NYIR_INST_F_MEM2REG_PHI) && f->data[i].imm == local)
-      return (int)i;
-  return -1;
-}
 static int zero_for_local(const nyr_type_map_t *types, size_t local, int zero_v,
                           int zero_f64_v, int zero_f32_v) {
   if (types && types->local_f64 && types->local_f64[local])
@@ -1362,29 +1394,33 @@ static bool rename_ssa(nyr_func_t *f, const nyr_cfg_t *cfg, bool *promote,
       break;
 
     /*
-     * Fill PHI operands on successors.
+     * Fill PHI operands on successors by scanning only actual PHIs at block head.
      */
     for (size_t edge = cfg->succ_offsets[b];
          edge < cfg->succ_offsets[b + 1] && ok; ++edge) {
       size_t s = cfg->succ_blocks[edge];
-      for (size_t l = 0; l < locals; ++l) {
-        if (!promote[l])
+      size_t pi = cfg->block_start[s];
+      if (pi < cfg->block_end[s] && f->data[pi].op == NYIR_LABEL)
+        ++pi;
+      for (; pi < cfg->block_end[s] && f->data[pi].op == NYIR_PHI; ++pi) {
+        nyr_inst_t *phi = &f->data[pi];
+        if (!(phi->flags & NYIR_INST_F_MEM2REG_PHI))
           continue;
-        int pi = phi_at(f, cfg, s, (int)l);
-        if (pi < 0)
+        if (phi->imm < 0 || (size_t)phi->imm >= locals || !promote[phi->imm])
           continue;
+        size_t l = (size_t)phi->imm;
         int zero_for_l =
             zero_for_local(types, l, zero_v, zero_f64_v, zero_f32_v);
         int val =
             stacks[l].len ? stacks[l].data[stacks[l].len - 1] : zero_for_l;
-        if (!phi_set_incoming(&f->data[pi], cfg->block_label[b], val)) {
+        if (!phi_set_incoming(phi, cfg->block_label[b], val)) {
           if (ny_dbg_is_enabled(NY_DBG_HEURISTIC))
             ny_dbg_heuristic_event(
                 "MEM2REG_PHI",
                 "rename failed: local=%zu pred_block=%zu pred_label=%lld "
-                "successor_block=%zu phi_inst=%d incoming=%zu",
+                "successor_block=%zu phi_inst=%zu incoming=%zu",
                 l, b, (long long)cfg->block_label[b], s, pi,
-                f->data[pi].phi_incoming_len);
+                phi->phi_incoming_len);
           ok = false;
           break;
         }
@@ -1426,13 +1462,6 @@ static bool rename_ssa(nyr_func_t *f, const nyr_cfg_t *cfg, bool *promote,
   return ok;
 }
 
-static bool nyr_mem2reg_rollback(nyr_func_t *f, nyr_func_t *backup) {
-  nyr_ir_func_free(f);
-  *f = *backup;
-  memset(backup, 0, sizeof(*backup));
-  return false;
-}
-
 static _Thread_local bool nyr_mem2reg_phi_enabled = true;
 
 void nyr_set_mem2reg_phi_enabled(bool enable) {
@@ -1454,97 +1483,247 @@ typedef struct {
   size_t next;
 } mem2reg_pending_phi_t;
 
-static bool mem2reg_place_phis(nyr_func_t *f, const nyr_cfg_t *cfg,
+static int mem2reg_cmp_block_desc(const void *a, const void *b) {
+  size_t x = *(const size_t *)a;
+  size_t y = *(const size_t *)b;
+  return (x < y) - (x > y);
+}
+
+static bool mem2reg_build_df_csr(const nyr_cfg_t *cfg, size_t **offsets_out,
+                                 size_t **blocks_out) {
+  const size_t n = cfg->block_count;
+  *offsets_out = NULL;
+  *blocks_out = NULL;
+  if (!n)
+    return true;
+  size_t *counts = ny_calloc_array(n, sizeof(*counts));
+  size_t *offsets = ny_calloc_array(n + 1u, sizeof(*offsets));
+  uint32_t *mark = ny_calloc_array(n, sizeof(*mark));
+  size_t *blocks = NULL;
+  if (!counts || !offsets || !mark) {
+    free(counts);
+    free(offsets);
+    free(mark);
+    return false;
+  }
+  for (size_t b = 0; b < n; ++b) {
+    size_t pred_count = cfg->pred_offsets[b + 1] - cfg->pred_offsets[b];
+    if (pred_count < 2)
+      continue;
+    uint32_t stamp = (uint32_t)(b + 1u);
+    for (size_t edge = cfg->pred_offsets[b]; edge < cfg->pred_offsets[b + 1];
+         ++edge) {
+      int runner = (int)cfg->pred_blocks[edge];
+      while (runner >= 0 && runner != cfg->idom[b]) {
+        size_t r = (size_t)runner;
+        if (mark[r] != stamp) {
+          mark[r] = stamp;
+          ++counts[r];
+        }
+        runner = cfg->idom[runner];
+      }
+    }
+  }
+  size_t total = 0;
+  for (size_t i = 0; i < n; ++i) {
+    offsets[i] = total;
+    if (counts[i] > SIZE_MAX - total) {
+      free(counts);
+      free(offsets);
+      free(mark);
+      return false;
+    }
+    total += counts[i];
+  }
+  offsets[n] = total;
+  if (total) {
+    blocks = ny_malloc_array(total, sizeof(*blocks));
+    if (!blocks) {
+      free(counts);
+      free(offsets);
+      free(mark);
+      return false;
+    }
+    memcpy(counts, offsets, n * sizeof(*counts));
+    memset(mark, 0, n * sizeof(*mark));
+    for (size_t b = 0; b < n; ++b) {
+      size_t pred_count = cfg->pred_offsets[b + 1] - cfg->pred_offsets[b];
+      if (pred_count < 2)
+        continue;
+      uint32_t stamp = (uint32_t)(b + 1u);
+      for (size_t edge = cfg->pred_offsets[b]; edge < cfg->pred_offsets[b + 1];
+           ++edge) {
+        int runner = (int)cfg->pred_blocks[edge];
+        while (runner >= 0 && runner != cfg->idom[b]) {
+          size_t r = (size_t)runner;
+          if (mark[r] != stamp) {
+            mark[r] = stamp;
+            blocks[counts[r]++] = b;
+          }
+          runner = cfg->idom[runner];
+        }
+      }
+    }
+  }
+  free(counts);
+  free(mark);
+  *offsets_out = offsets;
+  *blocks_out = blocks;
+  return true;
+}
+
+static bool mem2reg_place_phis(nyr_func_t *f, nyr_cfg_t *cfg,
                                bool *promote, size_t locals,
                                const nyr_type_map_t *types,
-                               size_t *requested_promotions) {
-  enum { DEF = 1, USE = 2, LIVE = 4, PLACED = 8 };
+                               size_t *requested_promotions,
+                               size_t *placed_count_out,
+                               bool *any_multiblock_out) {
   const size_t n = cfg->block_count;
+  if (placed_count_out)
+    *placed_count_out = 0;
+  if (any_multiblock_out)
+    *any_multiblock_out = false;
   if (!n || !*requested_promotions)
     return true;
   size_t *heads = ny_calloc_array(locals, sizeof(*heads));
   size_t *phi_heads = ny_calloc_array(n, sizeof(*phi_heads));
   mem2reg_access_t *access = ny_calloc_array(f->len, sizeof(*access));
-  unsigned char *state = ny_calloc_array(n, sizeof(*state));
-  size_t *queue = ny_calloc_array(n, sizeof(*queue));
+  uint32_t *gen_slab = NULL;
+  if (n <= SIZE_MAX / 4u)
+    gen_slab = ny_calloc_array(n * 4u, sizeof(*gen_slab));
+  size_t *queue = ny_malloc_array(n, sizeof(*queue));
+  size_t *def_blocks = ny_malloc_array(n, sizeof(*def_blocks));
+  size_t *use_blocks = ny_malloc_array(n, sizeof(*use_blocks));
+  size_t *placed_blocks = ny_malloc_array(n, sizeof(*placed_blocks));
+  size_t *df_offsets = NULL;
+  size_t *df_blocks = NULL;
   mem2reg_pending_phi_t *pending = NULL;
   size_t count = 0, cap = 0;
+  bool df_ready = false;
+  uint32_t gen = 0;
   bool ok = false;
-  if (!heads || !phi_heads || !access || !state || !queue)
+  if (!heads || !phi_heads || !access || !gen_slab || !queue || !def_blocks ||
+      !use_blocks || !placed_blocks)
     goto done;
+  uint32_t *def_gen = gen_slab;
+  uint32_t *use_gen = gen_slab + n;
+  uint32_t *live_gen = gen_slab + n * 2u;
+  uint32_t *placed_gen = gen_slab + n * 3u;
   /*
    * One-based list indices; zero is the empty-list sentinel. Reverse
-   * construction preserves program order for upward-exposed uses.
+   * construction preserves program order for upward-exposed uses and avoids
+   * relying on cfg->inst_block after earlier in-place label splices.
    */
-  for (size_t i = f->len; i-- > 0;) {
-    const nyr_inst_t *in = &f->data[i];
-    if ((in->op != NYIR_LOAD_LOCAL && in->op != NYIR_STORE_LOCAL) ||
-        in->imm < 0 || (size_t)in->imm >= locals || !promote[in->imm])
-      continue;
-    access[i] = (mem2reg_access_t){heads[in->imm], cfg->inst_block[i],
-                                 in->op == NYIR_STORE_LOCAL};
-    heads[in->imm] = i + 1;
+  for (size_t b = n; b-- > 0;) {
+    size_t bstart = cfg->block_start[b];
+    for (size_t i = cfg->block_end[b]; i-- > bstart;) {
+      const nyr_inst_t *in = &f->data[i];
+      if ((in->op != NYIR_LOAD_LOCAL && in->op != NYIR_STORE_LOCAL) ||
+          in->imm < 0 || (size_t)in->imm >= locals || !promote[in->imm])
+        continue;
+      access[i] = (mem2reg_access_t){heads[in->imm], b,
+                                     in->op == NYIR_STORE_LOCAL};
+      heads[in->imm] = i + 1;
+    }
   }
   for (size_t l = 0; l < locals; ++l) {
     if (!promote[l])
       continue;
-    memset(state, 0, n * sizeof(*state));
-    for (size_t at = heads[l]; at; at = access[at - 1].next) {
+    size_t first_at = heads[l];
+    if (!first_at)
+      continue;
+    if (gen == UINT32_MAX) {
+      memset(gen_slab, 0, n * 4u * sizeof(*gen_slab));
+      gen = 0;
+    }
+    ++gen;
+    size_t first_block = access[first_at - 1].block;
+    bool multi_block = false;
+    size_t def_len = 0, use_len = 0;
+    for (size_t at = first_at; at; at = access[at - 1].next) {
       const mem2reg_access_t *a = &access[at - 1];
-      if (a->store)
-        state[a->block] |= DEF;
-      else if (!(state[a->block] & DEF))
-        state[a->block] |= USE;
+      size_t blk = a->block;
+      if (blk != first_block)
+        multi_block = true;
+      if (a->store) {
+        if (def_gen[blk] != gen) {
+          def_gen[blk] = gen;
+          def_blocks[def_len++] = blk;
+        }
+      } else if (def_gen[blk] != gen && use_gen[blk] != gen) {
+        use_gen[blk] = gen;
+        use_blocks[use_len++] = blk;
+      }
+    }
+    if (!def_len || !use_len || !multi_block)
+      continue;
+    if (any_multiblock_out)
+      *any_multiblock_out = true;
+    if (!df_ready) {
+      if (!mem2reg_build_df_csr(cfg, &df_offsets, &df_blocks))
+        goto done;
+      df_ready = true;
     }
     /*
      * Backward worklist for the least liveness solution. Each block enters
      * at most once; a local definition kills predecessor propagation.
      */
     size_t tail = 0;
-    for (size_t b = 0; b < n; ++b)
-      if (state[b] & USE) {
-        state[b] |= LIVE;
-        queue[tail++] = b;
-      }
+    for (size_t ui = 0; ui < use_len; ++ui) {
+      size_t b = use_blocks[ui];
+      live_gen[b] = gen;
+      queue[tail++] = b;
+    }
     for (size_t q = 0; q < tail; ++q) {
       size_t b = queue[q];
       for (size_t e = cfg->pred_offsets[b]; e < cfg->pred_offsets[b + 1]; ++e) {
         size_t pred = cfg->pred_blocks[e];
-        if (!(state[pred] & (DEF | LIVE))) {
-          state[pred] |= LIVE;
+        if (def_gen[pred] != gen && live_gen[pred] != gen) {
+          live_gen[pred] = gen;
           queue[tail++] = pred;
         }
       }
     }
     /*
-     * Iterated dominance frontier, pruned by the computed live-in set.
+     * Iterated dominance frontier over compact CSR adjacency, pruned by live-in.
      */
     tail = 0;
-    for (size_t b = 0; b < n; ++b)
-      if (state[b] & DEF)
-        queue[tail++] = b;
+    for (size_t di = 0; di < def_len; ++di)
+      queue[tail++] = def_blocks[di];
+    size_t placed_len = 0;
     for (size_t q = 0; q < tail; ++q) {
       size_t x = queue[q];
-      const uint64_t *row = cfg->frontiers + x * cfg->frontier_words;
-      for (size_t wi = 0; wi < cfg->frontier_words; ++wi) {
-        uint64_t bits = row[wi];
-        while (bits) {
-          size_t y = wi * 64 + (size_t)__builtin_ctzll(bits);
-          bits &= bits - 1;
-          if (y >= n || !(state[y] & LIVE) || (state[y] & PLACED))
-            continue;
-          state[y] |= PLACED;
-          if (!(state[y] & DEF))
-            queue[tail++] = y;
-        }
+      for (size_t fi = df_offsets[x]; fi < df_offsets[x + 1]; ++fi) {
+        size_t y = df_blocks[fi];
+        if (live_gen[y] != gen || placed_gen[y] == gen)
+          continue;
+        placed_gen[y] = gen;
+        placed_blocks[placed_len++] = y;
+        if (def_gen[y] != gen)
+          queue[tail++] = y;
       }
     }
+    if (!placed_len)
+      continue;
     /*
      * Match the previous deterministic value allocation and PHI order.
      */
-    for (size_t b = n; b-- > 0;) {
-      if (!(state[b] & PLACED))
-        continue;
+    if (placed_len <= 32) {
+      for (size_t i = 1; i < placed_len; ++i) {
+        size_t key = placed_blocks[i];
+        size_t j = i;
+        while (j > 0 && placed_blocks[j - 1] < key) {
+          placed_blocks[j] = placed_blocks[j - 1];
+          --j;
+        }
+        placed_blocks[j] = key;
+      }
+    } else {
+      qsort(placed_blocks, placed_len, sizeof(*placed_blocks),
+            mem2reg_cmp_block_desc);
+    }
+    for (size_t pi = 0; pi < placed_len; ++pi) {
+      size_t b = placed_blocks[pi];
       size_t preds = cfg->pred_offsets[b + 1] - cfg->pred_offsets[b];
       if (!preds)
         continue;
@@ -1600,6 +1779,7 @@ static bool mem2reg_place_phis(nyr_func_t *f, const nyr_cfg_t *cfg,
       goto done;
     size_t out = 0;
     for (size_t b = 0; b < n; ++b) {
+      size_t new_start = out;
       size_t at = cfg->block_start[b];
       if (at < cfg->block_end[b] && f->data[at].op == NYIR_LABEL)
         data[out++] = f->data[at++];
@@ -1608,6 +1788,8 @@ static bool mem2reg_place_phis(nyr_func_t *f, const nyr_cfg_t *cfg,
       size_t len = cfg->block_end[b] - at;
       memcpy(data + out, f->data + at, len * sizeof(*data));
       out += len;
+      cfg->block_start[b] = new_start;
+      cfg->block_end[b] = out;
     }
     if (out != new_len) {
       free(data);
@@ -1617,18 +1799,36 @@ static bool mem2reg_place_phis(nyr_func_t *f, const nyr_cfg_t *cfg,
     f->data = data;
     f->len = f->cap = new_len;
   }
+  if (placed_count_out)
+    *placed_count_out = count;
   ok = true;
 done:
   if (!ok)
     for (size_t i = 0; i < count; ++i)
       free(pending[i].inst.phi_incoming);
   free(pending);
+  free(df_blocks);
+  free(df_offsets);
+  free(placed_blocks);
+  free(use_blocks);
+  free(def_blocks);
   free(queue);
-  free(state);
+  free(gen_slab);
   free(access);
   free(phi_heads);
   free(heads);
   return ok;
+}
+
+static bool nyr_mem2reg_verify_enabled(void) {
+  static _Atomic int force_verify = -1;
+  int cached = force_verify;
+  if (cached < 0) {
+    const char *v = getenv("NYTRIX_VERIFY_MEM2REG");
+    cached = (v && v[0] && v[0] != '0') ? 1 : 0;
+    force_verify = cached;
+  }
+  return cached != 0;
 }
 
 bool nyr_mem2reg(nyr_func_t *f) {
@@ -1667,12 +1867,160 @@ bool nyr_mem2reg(nyr_func_t *f) {
     if (!(flags & 1u) && !read_only_parameter && (flags & 6u))
       has_candidate = true;
   }
-  free(local_flags);
-  if (!has_candidate)
+  if (!has_candidate) {
+    free(local_flags);
     return true;
+  }
+  bool do_verify = nyr_mem2reg_verify_enabled();
+  bool backup_valid = false;
+  bool need_verify = do_verify;
   nyr_func_t backup = {0};
-  if (!nyr_ir_func_clone(f, &backup))
-    return false;
+  size_t locals = local_count;
+  nyr_type_map_t types = {0};
+  nyr_cfg_t cfg = {0};
+  bool *promote = NULL;
+  nyr_inst_t *entry_inserts = NULL;
+  size_t entry_insert_len = 0;
+  size_t entry_insert_cap = 0;
+  bool *param_seed_seen = NULL;
+  nyr_inst_t *param_seeds = NULL;
+  if (!nyr_type_map_init(&types, f, locals))
+    goto oom;
+  promote = ny_calloc_array(locals, sizeof(*promote));
+  if (locals && !promote)
+    goto oom;
+  bool has_f64_promote = false;
+  bool has_f32_promote = false;
+  size_t requested_promotions = 0;
+  /*
+   * Every non-address-taken local belongs in SSA.  Loads without a prior
+   * definition use the language's typed zero/parameter seed, and stores with
+   * no reads disappear as dead definitions. Cytron PHI placement handles
+   * joins and loop backedges without imposing a reducible-CFG restriction.
+   *
+   * A slot named by a DWARF variable keeps its memory form: promoting it to
+   * SSA deletes the store the debugger reads, erasing the variable from the
+   * object while its DIE still claims a location. Only --debug-locals opts
+   * into this cost, and only for slots the frontend actually described.
+   */
+  for (size_t l = 0; l < locals; ++l) {
+    unsigned char flags = local_flags[l];
+    bool addr_taken = (flags & 1u) != 0;
+    bool has_load = (flags & 2u) != 0;
+    bool has_store = (flags & 4u) != 0;
+    bool read_only_parameter = l < f->param_count && has_load && !has_store;
+    if (!addr_taken && !read_only_parameter && (has_load || has_store) &&
+        !nyr_ir_func_debug_slot(f, (int)l)) {
+      promote[l] = true;
+      requested_promotions++;
+      if (types.local_f64 && types.local_f64[l])
+        has_f64_promote = true;
+      if (types.local_f32 && types.local_f32[l])
+        has_f32_promote = true;
+    }
+  }
+  if (has_f64_promote || has_f32_promote) {
+    int nv = f->next_value > 0 ? f->next_value : 0;
+    int *load_local_of = nv ? malloc((size_t)nv * sizeof(*load_local_of)) : NULL;
+    if (nv && !load_local_of)
+      goto oom;
+    for (int v = 0; v < nv; ++v)
+      load_local_of[v] = -1;
+    for (size_t i = 0; i < f->len; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      if (in->op == NYIR_LOAD_LOCAL && in->imm >= 0 &&
+          (size_t)in->imm < locals && promote[in->imm] &&
+          ((types.local_f64 && types.local_f64[in->imm]) ||
+           (types.local_f32 && types.local_f32[in->imm])) &&
+          in->dst >= 0 && in->dst < nv) {
+        load_local_of[in->dst] = (int)in->imm;
+      } else if (in->op == NYIR_STORE_LOCAL && in->imm >= 0 &&
+                 (size_t)in->imm < locals && promote[in->imm] &&
+                 ((types.local_f64 && types.local_f64[in->imm]) ||
+                  (types.local_f32 && types.local_f32[in->imm])) &&
+                 in->scalar_class != NYIR_SCALAR_F64 &&
+                 in->scalar_class != NYIR_SCALAR_F32) {
+        promote[in->imm] = false;
+      }
+    }
+    bool prop_changed = true;
+    for (int iter = 0; prop_changed && iter < 8; ++iter) {
+      prop_changed = false;
+      for (size_t i = 0; i < f->len; ++i) {
+        const nyr_inst_t *in = &f->data[i];
+        if (in->dst < 0 || in->dst >= nv || load_local_of[in->dst] >= 0)
+          continue;
+        int src_local = -1;
+        if (in->op == NYIR_COPY && in->a >= 0 && in->a < nv) {
+          src_local = load_local_of[in->a];
+        } else if (in->op == NYIR_SELECT_I64) {
+          if (in->b >= 0 && in->b < nv && load_local_of[in->b] >= 0)
+            src_local = load_local_of[in->b];
+          else if (in->c >= 0 && in->c < nv && load_local_of[in->c] >= 0)
+            src_local = load_local_of[in->c];
+        } else if (in->op == NYIR_PHI && in->phi_incoming) {
+          for (size_t k = 0; k < in->phi_incoming_len; ++k) {
+            int pv = in->phi_incoming[k].value;
+            if (pv >= 0 && pv < nv && load_local_of[pv] >= 0) {
+              src_local = load_local_of[pv];
+              break;
+            }
+          }
+        }
+        if (src_local >= 0) {
+          load_local_of[in->dst] = src_local;
+          prop_changed = true;
+        }
+      }
+    }
+    for (size_t i = 0; i < f->len; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      if (in->op == NYIR_STORE_I64 && in->c >= 0 && in->c < nv &&
+          load_local_of[in->c] >= 0 &&
+          in->scalar_class != NYIR_SCALAR_F64 &&
+          in->scalar_class != NYIR_SCALAR_F32) {
+        promote[load_local_of[in->c]] = false;
+      } else if (in->op == NYIR_STORE_LOCAL && in->a >= 0 && in->a < nv &&
+                 load_local_of[in->a] >= 0 && in->imm >= 0 &&
+                 (size_t)in->imm < locals &&
+                 !(types.local_f64 && types.local_f64[in->imm]) &&
+                 !(types.local_f32 && types.local_f32[in->imm])) {
+        promote[load_local_of[in->a]] = false;
+      } else if (in->op == NYIR_CALL) {
+        int args[NYIR_CALL_MAX_ARGS];
+        int argc = 0;
+        if (nyr_call_args(in, nv, args, NYIR_CALL_MAX_ARGS, &argc, NULL, 0)) {
+          for (int ai = 0; ai < argc; ++ai) {
+            int v = args[ai];
+            if (v < 0 || v >= nv || load_local_of[v] < 0)
+              continue;
+            nyr_scalar_class_t formal = nyr_call_arg_class_get(in, (size_t)ai);
+            if (formal != NYIR_SCALAR_F64 && formal != NYIR_SCALAR_F32)
+              promote[load_local_of[v]] = false;
+          }
+        }
+      }
+    }
+    free(load_local_of);
+    has_f64_promote = false;
+    has_f32_promote = false;
+    requested_promotions = 0;
+    for (size_t l = 0; l < locals; ++l) {
+      if (!promote[l])
+        continue;
+      requested_promotions++;
+      if (types.local_f64 && types.local_f64[l])
+        has_f64_promote = true;
+      if (types.local_f32 && types.local_f32[l])
+        has_f32_promote = true;
+    }
+  }
+  need_verify = do_verify;
+  if (need_verify) {
+    if (!nyr_ir_func_clone(f, &backup))
+      goto oom;
+    backup_valid = true;
+  }
   /*
    * Give entry a concrete predecessor label for phi metadata.
    */
@@ -1680,7 +2028,7 @@ bool nyr_mem2reg(nyr_func_t *f) {
     nyr_inst_t label = {
         .op = NYIR_LABEL, .dst = -1, .a = -1, .b = -1, .imm = next_label(f)};
     if (!insert_inst(f, 0, label))
-      return nyr_mem2reg_rollback(f, &backup);
+      goto oom;
   }
   /*
    * An entry label may also be a loop header in local-memory IR. Parameter
@@ -1697,195 +2045,172 @@ bool nyr_mem2reg(nyr_func_t *f) {
         break;
       }
     if (backedge) {
+      int64_t pre_lbl = next_label(f);
       nyr_inst_t label = {
-          .op = NYIR_LABEL, .dst = -1, .a = -1, .b = -1, .imm = next_label(f)};
+          .op = NYIR_LABEL, .dst = -1, .a = -1, .b = -1, .imm = pre_lbl};
       nyr_inst_t branch = {
           .op = NYIR_BR, .dst = -1, .a = -1, .b = -1, .imm = entry_label};
-      if (!insert_inst(f, 0, label) || !insert_inst(f, 1, branch)) {
-        return nyr_mem2reg_rollback(f, &backup);
-      }
+      if (!insert_inst(f, 0, label) || !insert_inst(f, 1, branch))
+        goto oom;
     }
   }
   /*
-   * The undefined-local fallback is an IR zero, and every PHI predecessor
-   * must be dominated by its definition. A function-wide first-zero search
-   * is invalid when that constant lives in a later branch or loop body. Keep
-   * a dedicated canonical zero in the entry block.
+   * Collect all entry-block constant/parameter seeds before building the CFG
+   * once. This avoids repeated O(N) entry shifts and extra CFG rebuilds.
    */
+  entry_insert_cap = (size_t)3 + f->param_count;
+  entry_inserts = ny_malloc_array(entry_insert_cap, sizeof(*entry_inserts));
+  if (!entry_inserts)
+    goto oom;
   int zero_v = entry_zero_value(f, NYIR_CONST_I64);
   if (zero_v < 0) {
     zero_v = f->next_value++;
-    nyr_inst_t zero_inst = {
+    entry_inserts[entry_insert_len++] = (nyr_inst_t){
         .op = NYIR_CONST_I64, .dst = zero_v, .a = -1, .b = -1, .imm = 0};
-    size_t entry_at = (f->len && f->data[0].op == NYIR_LABEL) ? 1 : 0;
-    if (!insert_inst(f, entry_at, zero_inst))
-      return nyr_mem2reg_rollback(f, &backup);
   }
   int zero_f64_v = -1;
-  int zero_f32_v = -1;
-  /*
-   * A parameter is defined on entry even if its first source load is at a
-   * join. Seed its incoming value before renaming so an untouched predecessor
-   * cannot acquire the undefined-local zero fallback. Preserve the original
-   * load's representation rather than guessing it from the source type.
-   */
-  for (size_t local = 0; local < f->param_count; ++local) {
-    bool addressed = false, loaded = false, stored = false;
-    nyr_inst_t seed = {0};
-    for (size_t i = 0; i < f->len; ++i) {
-      const nyr_inst_t *in = &f->data[i];
-      if (in->imm != (int64_t)local)
-        continue;
-      if (in->op == NYIR_ADDR_LOCAL)
-        addressed = true;
-      else if (in->op == NYIR_LOAD_LOCAL && !loaded) {
-        seed = *in;
-        loaded = true;
-      } else if (in->op == NYIR_STORE_LOCAL)
-        stored = true;
-    }
-    if (addressed || !loaded || !stored)
-      continue;
-    seed.dst = f->next_value++;
-    size_t at = (f->len && f->data[0].op == NYIR_LABEL) ? 1 : 0;
-    if (!insert_inst(f, at, seed))
-      return nyr_mem2reg_rollback(f, &backup);
-  }
-  nyr_cfg_t cfg = {0};
-  if (!nyr_cfg_build(f, &cfg)) {
-    nyr_cfg_free(&cfg);
-    return nyr_mem2reg_rollback(f, &backup);
-  }
-  /*
-   * Every block that can feed a PHI needs a stable label.  Loop bodies and
-   * other fall-through regions may be CFG blocks without a LABEL in the
-   * instruction stream; assign fresh labels before PHI placement.
-   */
-  for (size_t b = cfg.block_count; b-- > 0;) {
-    if (cfg.block_label[b] >= 0)
-      continue;
-    nyr_inst_t label = {
-        .op = NYIR_LABEL, .dst = -1, .a = -1, .b = -1, .imm = next_label(f)};
-    if (!insert_inst(f, cfg.block_start[b], label)) {
-      nyr_cfg_free(&cfg);
-      return nyr_mem2reg_rollback(f, &backup);
-    }
-  }
-  if (cfg.block_count > 0) {
-    nyr_cfg_free(&cfg);
-    if (!nyr_cfg_build(f, &cfg))
-      return nyr_mem2reg_rollback(f, &backup);
-  }
-  size_t locals = 0;
-  for (size_t i = 0; i < f->len; ++i)
-    if ((f->data[i].op == NYIR_LOAD_LOCAL ||
-         f->data[i].op == NYIR_STORE_LOCAL ||
-         f->data[i].op == NYIR_ADDR_LOCAL) &&
-        f->data[i].imm >= 0 && (size_t)f->data[i].imm + 1 > locals)
-      locals = (size_t)f->data[i].imm + 1;
-  nyr_type_map_t types = {0};
-  bool *promote = NULL, *addr = NULL, *has_load = NULL, *has_store = NULL;
-  if (!nyr_type_map_init(&types, f, locals))
-    goto oom;
-  promote = ny_calloc_array(locals, sizeof(*promote));
-  addr = ny_calloc_array(locals, sizeof(*addr));
-  has_load = ny_calloc_array(locals, sizeof(*has_load));
-  has_store = ny_calloc_array(locals, sizeof(*has_store));
-  if ((locals && (!promote || !addr || !has_load || !has_store)))
-    goto oom;
-  for (size_t i = 0; i < f->len; ++i) {
-    nyr_inst_t *in = &f->data[i];
-    if (in->imm < 0 || (size_t)in->imm >= locals)
-      continue;
-    if (in->op == NYIR_ADDR_LOCAL)
-      addr[in->imm] = true;
-    else if (in->op == NYIR_LOAD_LOCAL)
-      has_load[in->imm] = true;
-    else if (in->op == NYIR_STORE_LOCAL)
-      has_store[in->imm] = true;
-  }
-  /*
-   * Every non-address-taken local belongs in SSA.  Loads without a prior
-   * definition use the language's typed zero/parameter seed, and stores with
-   * no reads disappear as dead definitions. Cytron PHI placement handles
-   * joins and loop backedges without imposing a reducible-CFG restriction.
-   */
-  bool has_f64_promote = false;
-  bool has_f32_promote = false;
-  size_t requested_promotions = 0;
-  /*
-   * A slot named by a DWARF variable keeps its memory form: promoting it to
-   * SSA deletes the store the debugger reads, erasing the variable from the
-   * object while its DIE still claims a location. Only --debug-locals opts
-   * into this cost, and only for slots the frontend actually described.
-   */
-  for (size_t l = 0; l < locals; ++l) {
-    bool read_only_parameter =
-        l < f->param_count && has_load[l] && !has_store[l];
-    if (!addr[l] && !read_only_parameter &&
-        (has_load[l] || has_store[l]) &&
-        !nyr_ir_func_debug_slot(f, (int)l)) {
-      promote[l] = true;
-      requested_promotions++;
-      if (types.local_f64 && types.local_f64[l])
-        has_f64_promote = true;
-      if (types.local_f32 && types.local_f32[l])
-        has_f32_promote = true;
-    }
-  }
   if (has_f64_promote) {
     zero_f64_v = entry_zero_value(f, NYIR_CONST_F64);
     if (zero_f64_v < 0) {
       zero_f64_v = f->next_value++;
-      nyr_inst_t zero_f64_inst = {
+      entry_inserts[entry_insert_len++] = (nyr_inst_t){
           .op = NYIR_CONST_F64, .dst = zero_f64_v, .a = -1, .b = -1, .imm = 0};
-      size_t at = (f->len && f->data[0].op == NYIR_LABEL) ? 1 : 0;
-      if (!insert_inst(f, at, zero_f64_inst)) {
-        free(promote);
-        free(addr);
-        free(has_load);
-        free(has_store);
-        nyr_type_map_free(&types);
-        nyr_cfg_free(&cfg);
-        return nyr_mem2reg_rollback(f, &backup);
-      }
     }
   }
+  int zero_f32_v = -1;
   if (has_f32_promote) {
     zero_f32_v = entry_zero_value(f, NYIR_CONST_F32);
     if (zero_f32_v < 0) {
       zero_f32_v = f->next_value++;
-      nyr_inst_t zero_f32_inst = {
+      entry_inserts[entry_insert_len++] = (nyr_inst_t){
           .op = NYIR_CONST_F32, .dst = zero_f32_v, .a = -1, .b = -1, .imm = 0};
-      size_t at = (f->len && f->data[0].op == NYIR_LABEL) ? 1 : 0;
-      if (!insert_inst(f, at, zero_f32_inst)) {
-        free(promote);
-        free(addr);
-        free(has_load);
-        free(has_store);
-        nyr_type_map_free(&types);
-        nyr_cfg_free(&cfg);
-        return nyr_mem2reg_rollback(f, &backup);
-      }
     }
   }
-  /*
-   * The typed zero constants above were inserted into the entry block after
-   * the CFG was built, shifting every later instruction. Rebuild it so PHI
-   * placement for the first promoted local sees the real block ranges.
-   */
-  if (has_f64_promote || has_f32_promote) {
-    nyr_cfg_free(&cfg);
-    if (!nyr_cfg_build(f, &cfg))
+  size_t seed_param_count =
+      f->param_count < locals ? f->param_count : locals;
+  if (seed_param_count) {
+    param_seed_seen = ny_calloc_array(seed_param_count, sizeof(*param_seed_seen));
+    param_seeds = ny_calloc_array(seed_param_count, sizeof(*param_seeds));
+    if (!param_seed_seen || !param_seeds)
       goto oom;
+    size_t remaining = 0;
+    for (size_t local = 0; local < seed_param_count; ++local) {
+      unsigned char flags = local_flags[local];
+      if (!(flags & 1u) && (flags & 2u) && (flags & 4u))
+        ++remaining;
+    }
+    for (size_t i = 0; remaining && i < f->len; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      if (in->op != NYIR_LOAD_LOCAL || in->imm < 0 ||
+          (size_t)in->imm >= seed_param_count)
+        continue;
+      size_t local = (size_t)in->imm;
+      unsigned char flags = local_flags[local];
+      if (param_seed_seen[local] || (flags & 1u) || !(flags & 2u) ||
+          !(flags & 4u))
+        continue;
+      param_seed_seen[local] = true;
+      param_seeds[local] = *in;
+      --remaining;
+    }
+    /*
+     * Insert in reverse order to match sequential prepend at entry_at.
+     */
+    for (size_t local = seed_param_count; local-- > 0;) {
+      if (!param_seed_seen[local])
+        continue;
+      nyr_inst_t seed = param_seeds[local];
+      seed.dst = f->next_value++;
+      entry_inserts[entry_insert_len++] = seed;
+    }
+    free(param_seed_seen);
+    free(param_seeds);
+    param_seed_seen = NULL;
+    param_seeds = NULL;
   }
-  if (!nyr_cfg_build_frontiers(&cfg))
-    goto oom;
-  if (!mem2reg_place_phis(f, &cfg, promote, locals, &types,
-                          &requested_promotions))
-    goto oom;
-  nyr_cfg_free(&cfg);
+  free(local_flags);
+  local_flags = NULL;
+  if (entry_insert_len) {
+    if (entry_insert_len > SIZE_MAX - f->len)
+      goto oom;
+    size_t entry_at = (f->len && f->data[0].op == NYIR_LABEL) ? 1 : 0;
+    size_t new_len = f->len + entry_insert_len;
+    if (new_len > f->cap) {
+      size_t cap = f->cap ? f->cap : 32;
+      while (cap < new_len) {
+        if (cap > SIZE_MAX / 2u) {
+          cap = new_len;
+          break;
+        }
+        cap *= 2u;
+      }
+      nyr_inst_t *grown = ny_realloc_array(f->data, cap, sizeof(*grown));
+      if (!grown)
+        goto oom;
+      f->data = grown;
+      f->cap = cap;
+    }
+    memmove(&f->data[entry_at + entry_insert_len], &f->data[entry_at],
+            (f->len - entry_at) * sizeof(*f->data));
+    memcpy(&f->data[entry_at], entry_inserts,
+           entry_insert_len * sizeof(*f->data));
+    f->len = new_len;
+  }
+  free(entry_inserts);
+  entry_inserts = NULL;
   if (!nyr_cfg_build(f, &cfg))
+    goto oom;
+  /*
+   * Every block that can feed a PHI needs a stable label.  Loop bodies and
+   * other fall-through regions may be CFG blocks without a LABEL in the
+   * instruction stream; assign fresh labels in one pass before PHI placement.
+   */
+  size_t missing_labels = 0;
+  for (size_t b = 0; b < cfg.block_count; ++b)
+    if (cfg.block_label[b] < 0)
+      ++missing_labels;
+  if (missing_labels) {
+    if (missing_labels > SIZE_MAX - f->len)
+      goto oom;
+    int64_t fresh_label = next_label(f);
+    size_t new_len = f->len + missing_labels;
+    nyr_inst_t *data = ny_calloc_array(new_len, sizeof(*data));
+    if (!data)
+      goto oom;
+    size_t out = 0;
+    for (size_t b = 0; b < cfg.block_count; ++b) {
+      size_t new_start = out;
+      if (cfg.block_label[b] < 0) {
+        int64_t lbl = fresh_label++;
+        data[out++] = (nyr_inst_t){.op = NYIR_LABEL,
+                                   .dst = -1,
+                                   .a = -1,
+                                   .b = -1,
+                                   .imm = lbl};
+        cfg.block_label[b] = lbl;
+      }
+      size_t start = cfg.block_start[b];
+      size_t len = cfg.block_end[b] - start;
+      if (len) {
+        memcpy(data + out, f->data + start, len * sizeof(*data));
+        out += len;
+      }
+      cfg.block_start[b] = new_start;
+      cfg.block_end[b] = out;
+    }
+    if (out != new_len) {
+      free(data);
+      goto oom;
+    }
+    free(f->data);
+    f->data = data;
+    f->len = f->cap = new_len;
+    cfg.label_capacity = 0;
+  }
+  size_t placed_phis = 0;
+  bool any_multiblock = false;
+  if (!mem2reg_place_phis(f, &cfg, promote, locals, &types,
+                          &requested_promotions, &placed_phis, &any_multiblock))
     goto oom;
   bool ok = rename_ssa(f, &cfg, promote, locals, zero_v, &types, zero_f64_v,
                        zero_f32_v);
@@ -1896,19 +2221,20 @@ bool nyr_mem2reg(nyr_func_t *f) {
    * dead stores. This guarantees promoted slots do not survive in dead tails.
    */
   if (ok)
-    for (size_t i = 0; i < f->len; ++i) {
-      nyr_inst_t *in = &f->data[i];
-      size_t block = cfg.inst_block ? cfg.inst_block[i] : SIZE_MAX;
-      if (block < cfg.block_count && cfg.reachable[block])
+    for (size_t b = 0; b < cfg.block_count; ++b) {
+      if (cfg.reachable[b])
         continue;
-      if (in->imm < 0 || (size_t)in->imm >= locals || !promote[in->imm])
-        continue;
-      if (in->op == NYIR_LOAD_LOCAL) {
-        int zero = zero_for_local(&types, (size_t)in->imm, zero_v, zero_f64_v,
-                                  zero_f32_v);
-        nir_make_copy(in, zero);
-      } else if (in->op == NYIR_STORE_LOCAL) {
-        nyr_inst_discard(in);
+      for (size_t i = cfg.block_start[b]; i < cfg.block_end[b]; ++i) {
+        nyr_inst_t *in = &f->data[i];
+        if (in->imm < 0 || (size_t)in->imm >= locals || !promote[in->imm])
+          continue;
+        if (in->op == NYIR_LOAD_LOCAL) {
+          int zero = zero_for_local(&types, (size_t)in->imm, zero_v, zero_f64_v,
+                                    zero_f32_v);
+          nir_make_copy(in, zero);
+        } else if (in->op == NYIR_STORE_LOCAL) {
+          nyr_inst_discard(in);
+        }
       }
     }
   if (ok)
@@ -1919,19 +2245,24 @@ bool nyr_mem2reg(nyr_func_t *f) {
                            "attempt locals=%zu promoted=%zu rename=%s", locals,
                            requested_promotions, ok ? "ok" : "failed");
   free(promote);
-  free(addr);
-  free(has_load);
-  free(has_store);
   nyr_type_map_free(&types);
   nyr_cfg_free(&cfg);
   if (ok) {
     nyr_refresh_metadata(f);
+    if (!need_verify)
+      return true;
+    if (placed_phis == 0 && !any_multiblock) {
+      if (backup_valid)
+        nyr_ir_func_free(&backup);
+      return true;
+    }
     char verify_err[256] = {0};
     if (nyr_ir_verify(f, verify_err, sizeof(verify_err))) {
       if (ny_dbg_is_enabled(NY_DBG_HEURISTIC) && requested_promotions)
         ny_dbg_heuristic_event("MEM2REG", "committed promoted=%zu",
                                requested_promotions);
-      nyr_ir_func_free(&backup);
+      if (backup_valid)
+        nyr_ir_func_free(&backup);
       return true;
     }
     if (ny_dbg_is_enabled(NY_DBG_HEURISTIC))
@@ -1942,22 +2273,29 @@ bool nyr_mem2reg(nyr_func_t *f) {
      * Unsupported CFG shapes must retain local memory form. Returning false
      * means allocation failure to the pass runner, not "no transformation".
      */
-    nyr_ir_func_free(f);
-    *f = backup;
+    if (backup_valid) {
+      nyr_ir_func_free(f);
+      *f = backup;
+    }
     return true;
   }
-  nyr_ir_func_free(f);
-  *f = backup;
+  if (backup_valid) {
+    nyr_ir_func_free(f);
+    *f = backup;
+  }
   return true;
 oom:
+  free(local_flags);
+  free(param_seed_seen);
+  free(param_seeds);
+  free(entry_inserts);
   free(promote);
-  free(addr);
-  free(has_load);
-  free(has_store);
   nyr_type_map_free(&types);
   nyr_cfg_free(&cfg);
-  nyr_ir_func_free(f);
-  *f = backup;
+  if (backup_valid) {
+    nyr_ir_func_free(f);
+    *f = backup;
+  }
   return false;
 }
 

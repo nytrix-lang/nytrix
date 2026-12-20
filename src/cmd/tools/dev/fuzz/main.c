@@ -1521,6 +1521,7 @@ static void usage(void) {
       "  --opts LIST    NYC optimization levels (default -O0,-O2)\n"
       "  --jobs N       parallel workers (default: half the CPUs, at most 4)\n"
       "  --timeout S    per-command timeout in seconds (default 30)\n"
+      "  --memory-mib N inherited per-process address-space limit in MiB\n"
       "  --profile P    builtin program shape: all (default), int, struct, bits, va, atomic, alias, gnu, atomic-supported\n"
       "  --routes LIST  NYC code routes: object (default), direct, asm\n"
       "  --ref2 CC      second reference compiler; disagreements are oracle disputes\n"
@@ -1562,6 +1563,49 @@ static void parse_opts(config_t *cfg, const char *list) {
   free(copy);
 }
 
+/*
+ * Set an address-space ceiling before spawning workers. All compiler,
+ * linker, oracle and test processes inherit it, including grandchildren.
+ */
+static bool limit_address_space(const char *arg) {
+#ifdef RLIMIT_AS
+  char *end;
+  errno = 0;
+  unsigned long long mib = strtoull(arg, &end, 10);
+  const unsigned long long unit = 1024ull * 1024ull;
+  if (arg[0] < '0' || arg[0] > '9' || *end || errno || !mib ||
+      mib > ULLONG_MAX / unit) {
+    fprintf(stderr, "ny-fuzz: invalid --memory-mib value '%s'\n", arg);
+    return false;
+  }
+  unsigned long long bytes = mib * unit;
+  rlim_t limit = (rlim_t)bytes;
+  struct rlimit limits;
+  if ((unsigned long long)limit != bytes || limit == RLIM_INFINITY) {
+    fprintf(stderr, "ny-fuzz: --memory-mib value is out of range\n");
+    return false;
+  }
+  if (getrlimit(RLIMIT_AS, &limits) != 0) {
+    perror("ny-fuzz: getrlimit(RLIMIT_AS)");
+    return false;
+  }
+  if (limits.rlim_max != RLIM_INFINITY && limits.rlim_max <= limit)
+    return true;
+  limits.rlim_max = limit;
+  if (limits.rlim_cur == RLIM_INFINITY || limits.rlim_cur > limit)
+    limits.rlim_cur = limit;
+  if (setrlimit(RLIMIT_AS, &limits) != 0) {
+    perror("ny-fuzz: setrlimit(RLIMIT_AS)");
+    return false;
+  }
+  return true;
+#else
+  (void)arg;
+  fputs("ny-fuzz: --memory-mib is unavailable on this host\n", stderr);
+  return false;
+#endif
+}
+
 int main(int argc, char **argv) {
   if (argc < 2) {
     usage();
@@ -1584,6 +1628,7 @@ int main(int argc, char **argv) {
   const char *reduce_opt = "-O0";
   const char *reduce_reject = NULL;
   long gen_seed = 0;
+  const char *memory_mib = NULL;
   for (int i = 2; i < argc; ++i) {
     const char *a = argv[i];
     const char *v = i + 1 < argc ? argv[i + 1] : NULL;
@@ -1634,6 +1679,8 @@ int main(int argc, char **argv) {
       cfg.jobs = atoi(argv[++i]);
     else if (!strcmp(a, "--timeout") && v)
       cfg.timeout_s = atoi(argv[++i]);
+    else if (!strcmp(a, "--memory-mib") && v)
+      memory_mib = argv[++i];
     else if (!strcmp(a, "--seed") && v)
       gen_seed = atol(argv[++i]);
     else if (!strcmp(a, "--seeds") && v) {
@@ -1658,6 +1705,8 @@ int main(int argc, char **argv) {
       return 2;
     }
   }
+  if (memory_mib && !limit_address_space(memory_mib))
+    return 2;
   if (!strcmp(command, "run"))
     return command_run(&cfg);
   if (!strcmp(command, "gen")) {

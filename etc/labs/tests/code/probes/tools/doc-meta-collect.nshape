@@ -8,7 +8,7 @@ shape doc_meta_collect {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.tools.doc.meta as doc_meta
+use core.comp.tools.doc.meta as doc_meta
 use core.os (file_write, file_remove, temp_dir, pid, ticks)
 use core.os.fs as fs
 use core.os.path as path

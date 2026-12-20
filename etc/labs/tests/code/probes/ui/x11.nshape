@@ -1,0 +1,872 @@
+shape x11_client_close {
+  family "runtime/input"
+  generator "embedded"
+  features ["ny", "window", "x11", "native-events"]
+  ci windows-skip
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0"
+  expect_stdout "1\n15\ntrue\nX11-CLIENT-CLOSE-OK"
+  source ny <<'NY'
+use core
+use core.os.render.window.platform.linux.x11 as x11
+use core.os.render.window.event as event
+mut dict win = {"handle": 4194307, "wm_protocols": 231, "wm_delete": 233}
+def packet = zalloc(192)
+store32(packet, x11.ClientMessage, 0)
+store64_h(packet, 4194307, 32)
+store64_h(packet, 231, 40)
+store32(packet, 32, 48)
+store64_h(packet, 233, 56)
+def translated = x11.translate_event(win, packet)
+free(packet)
+def events = translated.get(1, [])
+print(events.len)
+print(event.event_type(events.get(0)))
+print(bool(translated.get(0).get("should_close", false)))
+def queued = x11._x11_extend_events_coalesced([], events)
+assert(queued.len == 1 && event.event_type(queued.get(0)) == 15, "close survives event collection")
+print("X11-CLIENT-CLOSE-OK")
+NY
+}
+
+shape x11_custom_titlebar_move {
+  family "runtime-ui"
+  generator "embedded"
+  features [ui x11 window-manager client-decoration move]
+  template ny-test-case
+  flags "--native-only -O2 --no-progress"
+  timeout 60
+  expect compile_and_run
+  expect_stdout "X11-CUSTOM-MOVE-OK"
+  source ny <<'NY'
+use core
+use core.common as common
+use core.os.render.window as window
+use core.os.render.window.platform.linux.x11 as x11
+
+if common.env_trim("DISPLAY").len == 0 {
+   print("skip: set DISPLAY under Xvfb")
+   print("X11-CUSTOM-MOVE-OK")
+   exit(0)
+}
+;; In isolated Xvfb, own the root redirect mask as a tiny test WM so the test
+;; can inspect the exact EWMH message the native hook sends.
+def observer = x11.open_display()
+assert(observer, "open observer X11 connection")
+def win = window.open_window("custom titlebar move", 50, 50, 200, 100)
+assert(win && window.backend() == "x11", "X11 window opens")
+def root = x11.root_window(observer, x11.default_screen(observer))
+assert(x11.select_input(observer, root, x11.SubstructureRedirectMask) != 0, "select root window-manager events")
+x11.sync(observer, true)
+assert(window.start_window_move(win), "window manager accepts custom titlebar move request")
+x11.sync(observer)
+def ev = malloc(96)
+assert(ev, "allocate X11 event storage")
+def moveresize = x11.intern_atom(observer, "_NET_WM_MOVERESIZE")
+def expected_window = window.get_x11_window(win)
+mut received = false
+while x11.pending(observer) > 0 {
+   x11.next_event(observer, ev)
+   if load32(ev, 0) == x11.ClientMessage && load64_h(ev, 32) == expected_window &&
+      load64_h(ev, 40) == moveresize && load32(ev, 48) == 32 &&
+      load32(ev, 64) == 8 && load32(ev, 72) == 1 && load32(ev, 80) == 1 {
+      received = true
+   }
+}
+free(ev)
+assert(received, "window manager receives a correctly formed EWMH move request")
+window.close(win)
+x11.close_display(observer)
+print("X11-CUSTOM-MOVE-OK")
+NY
+}
+
+shape x11_direct_save {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  ci windows-skip
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 60
+  expect compile_and_run
+  expect_stdout "X11-DIRECT-SAVE-OK"
+  source ny <<'NY'
+use core
+use core.os
+use core.os.fs as fs
+use core.os.render.window.platform.linux.x11 as x11
+use core.os.render.window.fileuri as uri
+use core.os.render.window.event as event
+use core.os.render.window.consts as c
+use core.common as common
+
+extern "X11" {
+   fn XCreateSimpleWindow(ptr d,u64 parent,i32 x,i32 y,u32 w,u32 h,u32 border,u64 border_color,u64 background) u64
+   fn XSetSelectionOwner(ptr d,u64 selection,u64 owner,u64 time) i32
+   fn XChangeProperty(ptr d,u64 window,u64 property,u64 typ,i32 format,i32 mode,ptr data,i32 count) i32
+   fn XSendEvent(ptr d,u64 window,i32 propagate,i64 mask,ptr ev) i32
+   fn XFree(ptr data) i32
+}
+
+fn send(any d,any win,str atom,list words) {
+   def ev=zalloc(192)
+   defer { free(ev) }
+   store32(ev,x11.ClientMessage,0)
+   store64_h(ev,win,32)
+   store64_h(ev,x11.intern_atom(d,atom),40)
+   store32(ev,32,48)
+   for i in range(words.len) { store64_h(ev,words[i],56+8*i) }
+   _=XSendEvent(d,win,0,0,ev)
+   x11.flush(d)
+}
+
+@effects(all)
+fn source_property(any d,any source,any direct) str {
+   def p=x11.get_window_property(d,source,direct,0)
+   assert(is_dict(p),"source property")
+   def buf=p.get("data",0)
+   if !buf { return "" }
+   defer { _=XFree(__ffi_untag_ptr(buf)) }
+   def count=int(p.get("count",0))
+   if count==0 { return "" }
+   def copy=malloc(count+1)
+   assert(copy,"copy source property")
+   for i in range(count) { store8(copy,load8(__ffi_untag_ptr(buf),i),i) }
+   store8(copy,0,count)
+   init_str(copy,count)
+}
+
+fn reply(any d,ptr request,str status,int typ=31,bool terminator=false) {
+   def win=load64_h(request,40)
+   def selection=load64_h(request,48)
+   def target=load64_h(request,56)
+   def property=load64_h(request,64)
+   _=XChangeProperty(d,win,property,typ,8,0,cstr(status),status.len+(terminator ? 1 : 0))
+   def ev=zalloc(192)
+   defer { free(ev) }
+   store32(ev,x11.SelectionNotify,0)
+   store64_h(ev,win,32)
+   store64_h(ev,selection,40)
+   store64_h(ev,target,48)
+   store64_h(ev,property,56)
+   store64_h(ev,load64_h(request,72),64)
+   _=XSendEvent(d,win,0,0,ev)
+   x11.flush(d)
+}
+
+@effects(all)
+fn drag(dict target,any d,any source,str name,str folder,int x,int y,str mode,str wire_name="",str wire_type="text/plain") {
+   def direct=x11.intern_atom(d,"XdndDirectSave0")
+   def action=x11.intern_atom(d,"XdndActionDirectSave")
+   def selection=x11.intern_atom(d,"XdndSelection")
+   def finished=x11.intern_atom(d,"XdndFinished")
+   def status=x11.intern_atom(d,"XdndStatus")
+   def plain=x11.intern_atom(d,wire_type)
+   def handle=target["handle"]
+   def offered=wire_name=="" ? name : wire_name
+   _=XChangeProperty(d,source,direct,plain,8,0,cstr(offered),offered.len)
+   _=XSetSelectionOwner(d,selection,source,0)
+   x11.sync(d)
+   def p=x11.get_pos(target)
+   def packed=bor(bshl(p[0]+x,16),band(p[1]+y,65535))
+   if mode=="gtk" {
+      ;; A typical toolkit advertises multiple formats in XdndTypeList.
+      def types=zalloc(32)
+      store64_h(types,x11.intern_atom(d,"text/uri-list"),0)
+      store64_h(types,x11.intern_atom(d,"text/plain"),8)
+      store64_h(types,x11.intern_atom(d,"application/octet-stream"),16)
+      store64_h(types,direct,24)
+      _=XChangeProperty(d,source,x11.intern_atom(d,"XdndTypeList"),x11.XA_ATOM,32,0,types,4)
+      free(types)
+      send(d,handle,"XdndEnter",[source,bor(bshl(5,24),1),0,0,0])
+   } else { send(d,handle,"XdndEnter",[source,bshl(5,24),direct,0,0]) }
+   send(d,handle,"XdndPosition",[source,0,packed,0,action])
+   def ev=zalloc(192)
+   defer { free(ev) }
+   mut accepted=false
+   mut saw_status=false
+   mut deadline=now_ms()+3000
+   while !saw_status && now_ms()<deadline {
+      def out=x11.poll_window_events(target)
+      target=out[0]
+      while x11.pending(d)>0 {
+         x11.next_event(d,ev)
+         if load32(ev,0)==x11.ClientMessage && load64_h(ev,40)==status {
+            saw_status=true
+            accepted=band(load64_h(ev,64),1)!=0
+            if accepted { assert(load64_h(ev,88)==action,"direct save status action") }
+         }
+      }
+      if !saw_status { msleep(5) }
+   }
+   assert(saw_status && accepted==(mode!="outside"),"pointer hit controls acceptance: "+mode)
+   send(d,handle,"XdndDrop",[source,0,0,0,0])
+   mut done=false
+   mut success=false
+   mut requested=false
+   mut drops=0
+   mut saved=""
+   deadline=now_ms()+5000
+   while !done && now_ms()<deadline {
+      def out=x11.poll_window_events(target)
+      target=out[0]
+      def list events=out[1]
+      for e in events {
+         if event.event_type(e)==c.EVENT_DATA_DROP {
+            def data=event.event_data(e)
+            assert(data.get("direct_saved",false) && data.get("x",-1)==x && data.get("y",-1)==y,"native direct-save payload and position")
+            saved=data["paths"][0]
+            drops+=1
+         }
+      }
+      while x11.pending(d)>0 {
+         x11.next_event(d,ev)
+         if load32(ev,0)==x11.SelectionRequest && load64_h(ev,56)==direct {
+            assert(!requested,"one direct save conversion")
+            requested=true
+            def dest=uri.decode(source_property(d,source,direct))
+            assert(dest!="" && dest!=folder+"/"+name && !file_exists(dest),"private staging URI")
+            if mode=="race" { assert(is_ok(file_write(folder+"/"+name,"competing")),"create competing file") }
+            if mode!="missing" { assert(is_ok(file_write(dest,"saved bytes")),"source writes file") }
+            if mode=="lost" {
+               _=XSetSelectionOwner(d,selection,0,0)
+               x11.sync(d)
+            } else {
+               reply(d,ev,mode=="failure" ? "F" : mode=="error" ? "E" : "S",mode=="gtk" ? int(direct) : 31)
+            }
+         } elif load32(ev,0)==x11.ClientMessage && load64_h(ev,40)==finished {
+            done=true
+            success=band(load64_h(ev,64),1)!=0
+         }
+      }
+      if mode=="lost" && requested && !target.get("xdnd_drop_pending",false) { done=true }
+      if !done { msleep(5) }
+   }
+   assert(done,"source receives XdndFinished: "+mode)
+   def expected=mode=="success" || mode=="gtk"
+   assert(success==expected && drops==(expected ? 1 : 0),"only successful publication emits drop: "+mode)
+   assert(requested==(mode!="outside" && mode!="exists" && mode!="traversal"),"reject invalid name/destination before conversion: "+mode)
+   if expected {
+      assert(saved==folder+"/"+name && unwrap(file_read(saved))=="saved bytes","final content and path")
+      assert(uri.decode(source_property(d,source,direct))==saved,"source remembers final path, not staging path")
+      _=file_remove(saved)
+   } elif mode!="lost" { assert(source_property(d,source,direct)=="","failed source URI cleared") }
+   if mode=="race" { assert(unwrap(file_read(folder+"/"+name))=="competing","atomic collision preserves new file") _=file_remove(folder+"/"+name) }
+   if mode=="exists" { assert(unwrap(file_read(folder+"/"+name))=="existing","existing file preserved") }
+}
+
+@effects(all)
+fn uri_drag(dict target,any d,any source,str file,bool trailing_nul,bool malformed=false) {
+   def mime=x11.intern_atom(d,"text/uri-list")
+   def action=x11.intern_atom(d,"XdndActionCopy")
+   def selection=x11.intern_atom(d,"XdndSelection")
+   def finished=x11.intern_atom(d,"XdndFinished")
+   def status=x11.intern_atom(d,"XdndStatus")
+   def handle=target["handle"]
+   _=XSetSelectionOwner(d,selection,source,0)
+   x11.sync(d)
+   def pos=x11.get_pos(target)
+   ;; Use an ordinary drop over the same XDS-enabled target to ensure
+   ;; registering writable destinations does not intercept URI drags.
+   def packed=bor(bshl(pos[0]+30,16),band(pos[1]+25,65535))
+   send(d,handle,"XdndEnter",[source,bshl(5,24),mime,0,0])
+   send(d,handle,"XdndPosition",[source,0,packed,0,action])
+   def ev=zalloc(192)
+   defer { free(ev) }
+   mut saw_status=false
+   mut deadline=now_ms()+3000
+   while !saw_status && now_ms()<deadline {
+      def out=x11.poll_window_events(target)
+      target=out[0]
+      while x11.pending(d)>0 {
+         x11.next_event(d,ev)
+         if load32(ev,0)==x11.ClientMessage && load64_h(ev,40)==status {
+            assert(band(load64_h(ev,64),1)!=0 && load64_h(ev,88)==action,"ordinary URI copy status")
+            saw_status=true
+         }
+      }
+      if !saw_status { msleep(5) }
+   }
+   assert(saw_status,"URI source receives status")
+   send(d,handle,"XdndDrop",[source,0,0,0,0])
+   mut bool done=false
+   mut int requests=0,drops=0
+   deadline=now_ms()+5000
+   while !done && now_ms()<deadline {
+      def out=x11.poll_window_events(target)
+      target=out[0]
+      def list events=out[1]
+      for e in events {
+         if event.event_type(e)==c.EVENT_DATA_DROP {
+            def data=event.event_data(e)
+            assert(!data.get("direct_saved",false) && data.get("paths",[])==[file] &&
+               data.get("x",-1)==30 && data.get("y",-1)==25,"URI event preserves real local path and position")
+            assert(unwrap(file_read(file))=="URI fixture bytes","URI drop references actual fixture")
+            drops+=1
+         }
+      }
+      while x11.pending(d)>0 {
+         x11.next_event(d,ev)
+         if load32(ev,0)==x11.SelectionRequest {
+            assert(load64_h(ev,56)==mime,"URI selection conversion target")
+            requests+=1
+            def payload=uri.encode(file)+"\r\n"+(malformed ? "file://remote.invalid/path\r\n" : "")
+            reply(d,ev,payload,int(mime),trailing_nul)
+         } elif load32(ev,0)==x11.ClientMessage && load64_h(ev,40)==finished {
+            assert((band(load64_h(ev,64),1)!=0)==!malformed,"URI source completion status")
+            done=true
+         }
+      }
+      if !done { msleep(5) }
+   }
+   assert(done && requests==1 && drops==(malformed ? 0 : 1),"ordinary URI drop finished exactly once")
+}
+
+@effects(all)
+fn exercise() {
+   if common.env_trim("DISPLAY")=="" { print("skip: no DISPLAY") return }
+   def base=temp_dir()+"/ny-xds-"+to_str(pid())+"-"+to_str(ticks())
+   assert(is_ok(fs.make_dir(base)),"private test folder")
+   defer { _=fs.remove_dir(base) }
+   def folder=base+"/folder"
+   assert(is_ok(fs.make_dir(folder)),"folder hit region")
+   defer { _=fs.remove_dir(folder) }
+   def target=x11.create_basic_window("XDS target",240,180,120,100)
+   assert(target.get("handle",0),"native X11 target")
+   defer { _=x11.destroy_basic_window(target) }
+   assert(x11.set_direct_save_targets(target,[{"bounds":[10,10,80,40],"folder":folder},{"bounds":[0,0,200,150],"folder":base}]),"register folder and pane")
+   def d=x11.open_display()
+   assert(d,"native X11 source display")
+   defer { _=x11.close_display(d) }
+   def source=XCreateSimpleWindow(d,x11.root_window(d,x11.default_screen(d)),0,0,1,1,0,0,0)
+   assert(source,"native source window")
+   defer { _=x11.destroy_window_raw(d,source) }
+   drag(target,d,source,"my file #.txt",folder,20,20,"success")
+   drag(target,d,source,"pane.txt",base,100,100,"success")
+   drag(target,d,source,"utf8-é.txt",folder,20,20,"gtk","utf8-é.txt","text/plain;charset=utf-8")
+   def latin=malloc(6)
+   store8(latin,233,0)
+   store8(latin,46,1)
+   store8(latin,116,2)
+   store8(latin,120,3)
+   store8(latin,116,4)
+   store8(latin,0,5)
+   drag(target,d,source,"é.txt",folder,20,20,"success",init_str(latin,5))
+   drag(target,d,source,"failure.txt",folder,20,20,"failure")
+   drag(target,d,source,"error.txt",folder,20,20,"error")
+   drag(target,d,source,"missing.txt",folder,20,20,"missing")
+   drag(target,d,source,"race.txt",folder,20,20,"race")
+   assert(is_ok(file_write(folder+"/existing.txt","existing")),"fixture collision")
+   drag(target,d,source,"existing.txt",folder,20,20,"exists")
+   _=file_remove(folder+"/existing.txt")
+   drag(target,d,source,"../escaped.txt",folder,20,20,"traversal")
+   drag(target,d,source,"outside.txt",base,220,170,"outside")
+   drag(target,d,source,"lost.txt",folder,20,20,"lost")
+   def file=base+"/existing # URI file.txt"
+   assert(is_ok(file_write(file,"URI fixture bytes")),"create URI fixture")
+   uri_drag(target,d,source,file,false)
+   uri_drag(target,d,source,file,true)
+   uri_drag(target,d,source,file,false,true)
+   _=file_remove(file)
+   assert(fs.list_dir(folder).len==0 && fs.list_dir(base)==["folder"],"no stray staging or traversal files")
+   print("native XDS cases exercised")
+   0
+}
+exercise()
+print("X11-DIRECT-SAVE-OK")
+NY
+}
+
+shape x11-file-drag-source {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "x11", "xdnd", "drag"]
+  template ny-test-case
+  flags "--native-only -O2 --no-progress"
+  timeout 25
+  expect compile_and_run
+  expect_stdout "X11-FILE-DRAG-SOURCE-OK"
+  source ny <<'NY'
+use core
+use core.common as common
+use core.os (msleep, now_ms)
+use core.os.render.window.consts as ui_consts
+use core.os.render.window.event as ui_event
+use core.os.render.window.platform.linux.x11 as x11
+
+if common.env_trim("DISPLAY").len == 0 {
+  print("X11-FILE-DRAG-SOURCE-OK")
+  exit(0)
+}
+def probe_display = x11.open_display()
+if !probe_display {
+  print("X11-FILE-DRAG-SOURCE-OK")
+  exit(0)
+}
+x11.close_display(probe_display)
+
+mut source = x11.create_basic_window("Xdnd source", 100, 80, 10, 10)
+assert(source.get("handle", 0), "X11 source window opens")
+defer { x11.destroy_basic_window(source) }
+mut target = x11.create_basic_window("Xdnd target", 180, 120, 140, 80)
+assert(target.get("handle", 0), "X11 target window opens")
+defer { x11.destroy_basic_window(target) }
+x11.set_cursor_pos(target, 30, 25)
+assert(x11.xdnd_begin_drag(source, "file:///tmp/ny-xdnd-source.txt"), "X11 drag source starts")
+assert(source.get("xdnd_last_aware_target", 0) == target.get("handle", 0),
+  "X11 pointer discovery identifies the topmost XdndAware window")
+assert(source.get("xdnd_last_deepest",0),
+  "Pointer discovery retains the deepest hit after a zero-child query")
+mut target_result = x11.poll_window_events(target)
+target = target_result.get(0, target)
+mut saw_position = false
+for event in target_result.get(1, []) {
+  if ui_event.event_type(event) == ui_consts.EVENT_DATA_DRAG {
+    def position = ui_event.event_data(event)
+    saw_position = position.get("x", -1) == 30 && position.get("y", -1) == 25
+  }
+}
+assert(saw_position, "XdndPosition transmits the coordinates in the protocol's third word")
+mut source_result = x11.poll_window_events(source)
+source = source_result.get(0, source)
+assert(source.get("xdnd_drag_accepted", false), "XdndStatus accepts the offered URI list")
+def release = zalloc(96)
+assert(release, "button release event storage")
+store32(release, x11.ButtonRelease, 0)
+store32(release, source.get("handle", 0), 32)
+store32(release, x11.Button1, 84)
+def released = x11.translate_event(source, release)
+source = released.get(0, source)
+free(release)
+mut paths = []
+def end = now_ms() + 5000
+while paths.len == 0 && now_ms() < end {
+  target_result = x11.poll_window_events(target)
+  target = target_result.get(0, target)
+  def events = target_result.get(1, [])
+  mut i = 0
+  while i < events.len {
+    def event = events.get(i)
+    if ui_event.event_type(event) == ui_consts.EVENT_DATA_DROP {
+      paths = ui_event.event_data(event).get("paths", [])
+    }
+    i += 1
+  }
+  source_result = x11.poll_window_events(source)
+  source = source_result.get(0, source)
+  if paths.len == 0 { msleep(5) }
+}
+assert(paths == ["/tmp/ny-xdnd-source.txt"],
+  "X11 native source transfers URI-list selection into the target drop event")
+print("X11-FILE-DRAG-SOURCE-OK")
+NY
+}
+
+shape x11-gif-vk {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "sys"]
+  ci skip
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render.window.event as ev
+use core.os.render.backend.vk.buffers as bufs
+use core.os.render.backend.vk.compute as comp
+use core.os.render.backend.vk.state as st
+use core.os.render.window.platform.api as api
+use core.os.render.window.platform.linux.x11.common as xc
+use core.os.render.window.platform.linux.x11.keymap as km
+use core.math.parse.img.gif as gif
+fn byte_str(list bytes) any {
+   def n = bytes.len
+   def out = malloc(n + 1)
+   assert(out != 0, "byte string allocation")
+   init_str(out, n)
+   mut i = 0
+   while i < n {
+      store8(out, bytes.get(i), i)
+      i += 1
+   }
+   store8(out, 0, n)
+   out
+}
+def e = ev.make_event(7, "window", 42, {"x": 3})
+assert(ev.is_event(e), "event shape")
+assert(ev.event_type(e) == 7, "event type")
+assert(ev.event_window(e) == "window", "event window")
+assert(ev.event_window_id(e) == 42, "event window id")
+assert(ev.event_data(e).get("x", 0) == 3, "event data")
+def q = ev.queue_push([], e)
+assert(ev.queue_len(q) == 1, "event queue len")
+assert(ev.queue_pop(q) == e, "event queue pop")
+assert(ev.queue_len(q) == 0, "event queue pop shrinks")
+assert(ev.queue_len(0) == 0, "event queue non-list len")
+def euro = xc.encodeUTF8String(0x20ac)
+assert(euro.len == 3 && load8(euro, 0) == 0xe2 && load8(euro, 1) == 0x82 && load8(euro, 2) == 0xac, "x11 encode utf8 bytes")
+assert(euro == str.chr(0x20ac), "x11 encode utf8")
+def decoded = xc.decodeUTF8(euro, 0)
+assert(decoded.get(0) == 0x20ac, "x11 decode utf8 codepoint")
+assert(decoded.get(1) == euro.len, "x11 decode utf8 index")
+assert(xc.convertLatin1toUTF8(byte_str([65, 233])) == ("A" + str.chr(233)), "x11 latin1")
+def uris = xc.parseUriList("file:///tmp/a%20b\r\n#skip\nfile://host/opt/x")
+assert(uris.len == 2, "x11 uri count")
+assert(uris.get(0) == "/tmp/a b", "x11 uri first")
+assert(uris.get(1) == "/opt/x", "x11 uri host path")
+assert(xc.dup_string("copy") == "copy", "x11 dup string")
+assert(km.translate_keysym(0xff1b) == api.KEY_ESCAPE, "x11 keysym escape")
+assert(km.translate_keysym(0x61) == api.KEY_A, "x11 keysym alpha")
+assert(km.translate_scancode(38) == api.KEY_A, "x11 scancode alpha")
+assert(km.keysym_from_key(api.KEY_ESCAPE) == 0xff1b, "x11 key to keysym")
+assert(km.keysym_to_unicode(0x010020ac) == 0x20ac, "x11 direct unicode keysym")
+assert(km.keysym_to_unicode(0) == km.INVALID_CODEPOINT, "x11 invalid keysym")
+def caps = comp.compute_caps()
+assert(caps.get("refraction_resolve", false), "compute caps refraction")
+assert(comp.compute_workgroups(129, 64) == 3, "compute workgroups ceil")
+assert(comp.COMPUTE_FEATURE_REFRACTION == 1, "compute refraction flag export")
+assert(comp.COMPUTE_FEATURE_TRANSMISSION == 2, "compute transmission flag export")
+def mask = comp.compute_feature_mask({
+      "refraction_factor": 1.0,
+      "transmission_factor": 0.25,
+      "thickness_factor": 0.0,
+      "diffuse_transmission_factor": 0.5
+})
+assert(mask == 11, "compute feature mask value")
+assert((mask & comp.COMPUTE_FEATURE_REFRACTION) != 0, "compute mask refraction")
+assert((mask & comp.COMPUTE_FEATURE_TRANSMISSION) != 0, "compute mask transmission")
+assert((mask & comp.COMPUTE_FEATURE_VOLUME) == 0, "compute mask volume off")
+assert((mask & comp.COMPUTE_FEATURE_DIFFUSE_TRANSMISSION) != 0, "compute mask diffuse transmission")
+def pass_desc = comp.compute_pass_desc("material", comp.gltf_material_compute_shader(), 16, 4, 1)
+assert(pass_desc.get("name") == "material", "compute pass name")
+assert(pass_desc.get("stage") == "comp", "compute pass stage")
+assert(pass_desc.get("shader").contains("#version 450"), "compute shader body")
+assert(comp.refraction_resolve_shader().contains("imageStore"), "compute refraction shader")
+assert(st._set_vertex_offset(4) == 0, "vk state set vertex offset")
+assert(st._advance_vertex_offset(6) == 0, "vk state advance vertex offset")
+assert(st._vertex_offset == 10, "vk state vertex offset value")
+assert(bufs.static_buffer_address({"address": 123}) == 123, "vk cached buffer address")
+assert(bufs.static_buffer_address({"handle": 0, "offset": 8}) == 0, "vk missing buffer address")
+assert(bufs.buffer_device_address(0) == 0, "vk null buffer address")
+def rgba = byte_str([255, 0, 0, 255])
+def encoded = gif.encode({"width": 1, "height": 1, "channels": 4, "data": rgba})
+assert(is_str(encoded), "gif encoded string")
+assert(load8(encoded, 0) == 71 && load8(encoded, 1) == 73 && load8(encoded, 2) == 70, "gif magic")
+def decoded_gif = gif.decode(encoded)
+assert(is_dict(decoded_gif), "gif decoded dict")
+assert(decoded_gif.get("width") == 1, "gif width")
+assert(decoded_gif.get("height") == 1, "gif height")
+assert(decoded_gif.get("channels") == 4, "gif channels")
+assert(load8(decoded_gif.get("data"), 0) == 255, "gif red channel")
+assert(load8(decoded_gif.get("data"), 3) == 255, "gif alpha channel")
+print("ui_x11_gif_vk_probe ok")
+NY
+}
+
+shape x11-helpers {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "sys"]
+  ci skip
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.common
+use core.mem
+use core.os.render.window.consts as wc
+use core.os.render.window.platform.linux.x11 as x11
+def expected_available = common.env_trim("DISPLAY").len > 0
+assert(x11.available() == expected_available, "x11 availability follows DISPLAY")
+assert(x11.get_backend_name() == "x11", "x11 backend name")
+def scaled = {"scale_x": 1.25, "scale_y": 1.5}
+assert(x11.get_window_content_scale(scaled) == [1.25, 1.5], "content scale reads cached values")
+assert(x11.get_window_content_scale(0) == [1.0, 1.0], "content scale fallback")
+def key_states = dict(4).set(65, true)
+def mouse_buttons = dict(4).set(0, true).set(1, false)
+def scancodes = dict(4).set(65, 38)
+def win = {
+   "key_states": key_states,
+   "mouse_buttons": mouse_buttons,
+   "x11_scancodes": scancodes,
+   "raw_mouse_motion": true,
+   "cursor_mode": x11.CURSOR_MODE_DISABLED,
+   "sticky_keys": true,
+   "sticky_mouse_buttons": false,
+   "lock_key_mods": true,
+   "virtual_cursor_x": 12,
+   "virtual_cursor_y": 34,
+}
+fn translated_type(list events, int i) int {
+   def e = events.get(i)
+   int(e.get(1, 0))
+}
+fn translated_data(list events, int i) any {
+   def e = events.get(i)
+   e.get(4, 0)
+}
+assert(x11.get_key_state(win, 65) == 1, "cached key state true")
+assert(x11.get_key_state(win, 66) == 0, "cached key state false")
+assert(x11.get_mouse_button_state(win, 0) == 1, "cached mouse button true")
+assert(x11.get_mouse_button_state(win, 1) == 0, "cached mouse button false")
+assert(x11.get_key_scancode(win, 65) == 38, "cached key scancode")
+assert(x11.get_key_scancode(win, 66) == -1, "missing key scancode")
+assert(x11.get_cursor_pos(win) == [12.0, 34.0], "disabled cursor cached position")
+assert(x11.get_input_mode(win, x11.INPUT_MODE_RAW_MOUSE) == 1, "raw mouse input mode")
+assert(x11.get_input_mode(win, x11.INPUT_MODE_CURSOR) == x11.CURSOR_MODE_DISABLED, "cursor input mode")
+assert(x11.get_input_mode(win, x11.INPUT_MODE_STICKY_KEYS) == 1, "sticky key mode")
+assert(x11.get_input_mode(win, x11.INPUT_MODE_STICKY_MOUSE_BUTTONS) == 0, "sticky mouse mode")
+assert(x11.get_input_mode(win, x11.INPUT_MODE_LOCK_KEY_MODS) == 1, "lock key mods mode")
+assert(!x11.show_window(dict(2)), "show fallback without handle")
+assert(!x11.hide_window(dict(2)), "hide fallback without handle")
+assert(!x11.iconify_window(dict(2)), "iconify fallback without handle")
+assert(!x11.maximize_window(dict(2)), "maximize fallback without handle")
+assert(!x11.restore_window(dict(2)), "restore fallback without handle")
+assert(!x11.focus_window(dict(2)), "focus fallback without handle")
+assert(!x11.set_window_resizable(dict(2), true), "resizable fallback without handle")
+assert(!x11.set_window_decorated(dict(2), true), "decorated fallback without handle")
+assert(!x11.set_window_floating(dict(2), true), "floating fallback without handle")
+assert(!x11.set_window_mouse_passthrough(dict(2), true), "passthrough fallback without handle")
+assert(!x11.set_window_size_limits(dict(2), 1, 1, 10, 10), "size limits fallback without handle")
+assert(!x11.set_window_aspect_ratio(dict(2), 16, 9), "aspect fallback without handle")
+assert(!x11.set_window_opacity(dict(2), 0.5), "opacity setter fallback without handle")
+assert(x11.get_window_opacity(dict(2)) == 1.0, "opacity getter fallback")
+def event_buf = zalloc(192)
+assert(event_buf, "event buffer allocates")
+mut event_win = {
+   "handle": 101,
+   "root": 1,
+   "w": 640,
+   "h": 480,
+   "x": 0,
+   "y": 0,
+   "mouse_x": 3,
+   "mouse_y": 4,
+   "cursor_mode": x11.CURSOR_MODE_NORMAL,
+}
+store32(event_buf, x11.Expose, 0)
+store32(event_buf, 101, 32)
+mut translated = x11.translate_event(event_win, event_buf)
+event_win = translated.get(0, event_win)
+mut events = translated.get(1, [])
+assert(events.len == 1, "Expose emits one event")
+assert(translated_type(events, 0) == wc.EVENT_WINDOW_REFRESH, "Expose translates to refresh")
+assert(event_win.get("mapped", false), "Expose marks window mapped")
+store32(event_buf, x11.EnterNotify, 0)
+store32(event_buf, 101, 32)
+store32(event_buf, 22, 64)
+store32(event_buf, 33, 68)
+translated = x11.translate_event(event_win, event_buf)
+event_win = translated.get(0, event_win)
+events = translated.get(1, [])
+assert(events.len == 2, "EnterNotify emits enter and position")
+assert(translated_type(events, 0) == wc.EVENT_MOUSE_ENTER, "EnterNotify emits enter")
+assert(translated_type(events, 1) == wc.EVENT_MOUSE_POS_CHANGED, "EnterNotify emits position")
+assert(translated_data(events, 1).get("x", 0) == 22, "EnterNotify carries x")
+assert(translated_data(events, 1).get("y", 0) == 33, "EnterNotify carries y")
+store32(event_buf, x11.MotionNotify, 0)
+store32(event_buf, 101, 32)
+store32(event_buf, 28, 64)
+store32(event_buf, 31, 68)
+translated = x11.translate_event(event_win, event_buf)
+event_win = translated.get(0, event_win)
+events = translated.get(1, [])
+assert(events.len == 1, "MotionNotify emits position")
+assert(translated_type(events, 0) == wc.EVENT_MOUSE_POS_CHANGED, "MotionNotify translates to position")
+assert(translated_data(events, 0).get("dx", 0) == 6.0, "MotionNotify carries dx")
+assert(translated_data(events, 0).get("dy", 0) == -2.0, "MotionNotify carries dy")
+store32(event_buf, x11.ConfigureNotify, 0)
+store32(event_buf, 101, 32)
+store32(event_buf, 5, 48)
+store32(event_buf, 7, 52)
+store32(event_buf, 800, 56)
+store32(event_buf, 600, 60)
+translated = x11.translate_event(event_win, event_buf)
+event_win = translated.get(0, event_win)
+events = translated.get(1, [])
+assert(events.len == 2, "ConfigureNotify emits resize and move")
+assert(translated_type(events, 0) == wc.EVENT_WINDOW_RESIZED, "ConfigureNotify emits resize")
+assert(translated_type(events, 1) == wc.EVENT_WINDOW_MOVED, "ConfigureNotify emits move")
+assert(event_win.get("w", 0) == 800 && event_win.get("h", 0) == 600, "ConfigureNotify updates size")
+assert(event_win.get("x", 0) == 5 && event_win.get("y", 0) == 7, "ConfigureNotify updates position")
+store32(event_buf, x11.DestroyNotify, 0)
+store32(event_buf, 101, 32)
+translated = x11.translate_event(event_win, event_buf)
+event_win = translated.get(0, event_win)
+events = translated.get(1, [])
+assert(events.len == 1, "DestroyNotify emits quit")
+assert(translated_type(events, 0) == wc.EVENT_QUIT, "DestroyNotify translates to quit")
+assert(event_win.get("should_close", false), "DestroyNotify marks close")
+free(event_buf)
+NY
+}
+
+shape x11_logical_key_map {
+  family "runtime/input"
+  generator "embedded"
+  features ["ny", "sys", "window", "x11"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.render.window.platform.linux.x11 as x11
+use core.os.render.window.consts as key
+use core.os.render.window as window
+mut hints = dict(0)
+hints[139265] = 196609
+assert(hints.get(139265, -9) == 196609, "integer key method lookup")
+assert(get(hints, 139265, -10) == 196609, "generic integer key lookup")
+def win = {"x11_scancodes": {87: 25, 83: 39, 80: 33, 265: 111, 264: 116}}
+assert(x11.get_key_scancode(win, key.KEY_W) == 25, "W retains its physical scancode")
+assert(x11.get_key_scancode(win, key.KEY_S) == 39, "S retains its physical scancode")
+assert(x11.get_key_scancode(win, key.KEY_P) == 33, "P retains its physical scancode")
+assert(x11.get_key_scancode(win, key.KEY_UP) == 111, "up arrow mapping")
+assert(x11.get_key_scancode(win, key.KEY_DOWN) == 116, "down arrow mapping")
+assert(x11.get_key_scancode(win, key.KEY_R) == -1, "missing key uses fallback")
+assert(!window.key_down(0, key.KEY_W), "missing window cannot hold a key")
+NY
+}
+
+shape x11-pointer-query {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "x11"]
+  template ny-test-case
+  flags "--native-only -O2 --no-progress"
+  timeout 30
+  expect compile_and_run
+  expect_stdout "X11-POINTER-QUERY-OK"
+  source ny <<'NY'
+use core
+use core.os.render.window.platform.linux.x11 as x11
+use core.common as common
+
+if common.env_trim("DISPLAY").len == 0 {
+  print("X11-POINTER-QUERY-OK")
+  exit(0)
+}
+def probe_display = x11.open_display()
+if !probe_display {
+  print("X11-POINTER-QUERY-OK")
+  exit(0)
+}
+x11.close_display(probe_display)
+
+mut win = x11.create_basic_window("X11 pointer query", 140, 90, 30, 30)
+assert(win.get("handle", 0), "X11 window opens under DISPLAY")
+defer { x11.destroy_basic_window(win) }
+x11.set_cursor_pos(win, 37, 29)
+def pos = x11.get_cursor_pos(win)
+assert(pos == [37.0, 29.0], "XQueryPointer returns local coordinates: " + to_str(pos))
+print("X11-POINTER-QUERY-OK")
+NY
+}
+
+shape x11-randr-scale {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "x11", "dpi"]
+  template ny-test-case
+  flags "--native-only -O2 --no-progress"
+  timeout 30
+  expect compile_and_run
+  expect_stdout "X11-RANDR-SCALE-OK"
+  source ny <<'NY'
+use core
+use core.common as common
+use core.os.time (msleep, now_ms)
+use core.os.render.window.consts
+use core.os.render.window.platform.linux.x11 as x11
+use core.os.subprocess (run_capture)
+
+;; This changes the server's reported physical dimensions. Only run it
+;; on an explicitly isolated Xvfb server, never the active desktop.
+if !common.env_truthy("NY_TEST_PRIVATE_XVFB_OUTPUTS") {
+  print("skip: requires isolated Xvfb; X11-RANDR-SCALE-OK")
+  exit(0)
+}
+assert(common.env_trim("DISPLAY").len > 0, "private X11 display")
+def probe_display = x11.open_display()
+assert(probe_display, "private X11 server opens")
+x11.close_display(probe_display)
+
+mut win = x11.create_basic_window("X11 RandR scale", 640, 480, 0, 0)
+assert(win.get("handle", 0), "X11 window opens under DISPLAY")
+defer { x11.destroy_window_raw(win.get("display", 0), win.get("handle", 0)) }
+assert(win.get("randr_available", false), "RandR extension queried")
+assert(int(win.get("randr_event_base", -1)) >= 0, "RandR event base recorded")
+assert(win.get("randr_outputs", dict(4)).len >= 1, "connected output recorded")
+def list monitors=x11.get_monitors(win.get("display",0),win.get("root",0))
+assert(monitors.len==1,"exactly one private Xvfb output")
+def int pxw=int(monitors[0].get("width",0)), pxh=int(monitors[0].get("height",0))
+assert(pxw>0 && pxh>0,"valid output mode")
+def f64 expected_x=float(pxw)*25.4/(300.0*96.0)
+def f64 expected_y=float(pxh)*25.4/(200.0*96.0)
+def f64 expected_x2=float(pxw)*25.4/(240.0*96.0)
+def f64 expected_y2=float(pxh)*25.4/(180.0*96.0)
+
+def res = run_capture("xrandr", ["--fbmm", "300x200"], nil, false)
+assert(int(res.get("code", 1)) == 0, "xrandr --fbmm succeeds")
+mut found = false
+def deadline = now_ms() + 2000
+while !found && now_ms() < deadline {
+  def polled = x11.poll_window_events(win, 64)
+  win = polled.get(0, win)
+  for ev in polled.get(1, []) {
+    if int(ev.get(1, 0)) == EVENT_SCALE_UPDATED { found = true }
+  }
+  if !found { msleep(10) }
+}
+assert(found, "RandR screen change emits EVENT_SCALE_UPDATED")
+def sx = float(win.get("scale_x", 0.0))
+def sy = float(win.get("scale_y", 0.0))
+assert(abs(sx-expected_x)<0.01 && abs(sy-expected_y)<0.01,"screen physical size updates scale: "+to_str([sx,sy]))
+print("X11-RANDR-SCALE-FIRST",pxw,pxh,sx,sy)
+
+def res2 = run_capture("xrandr", ["--fbmm", "240x180"], nil, false)
+assert(int(res2.get("code", 1)) == 0, "second xrandr --fbmm succeeds")
+mut changed = false
+def deadline2 = now_ms() + 2000
+while now_ms() < deadline2 {
+  def polled = x11.poll_window_events(win, 64)
+  win = polled.get(0, win)
+  for ev in polled.get(1, []) {
+    if int(ev.get(1, 0)) == EVENT_SCALE_UPDATED &&
+       abs(float(win.get("scale_x", 0.0))-expected_x2)<0.01 &&
+       abs(float(win.get("scale_y",0.0))-expected_y2)<0.01 { changed = true }
+  }
+  if changed { break }
+  msleep(10)
+}
+assert(changed, "later RandR density change updates scale: " + to_str(win.get("scale_x", 0.0)))
+print("X11-RANDR-SCALE-SECOND",win.get("scale_x"),win.get("scale_y"))
+print("X11-RANDR-SCALE-OK")
+NY
+}
+
+shape x11-utf8 {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "sys"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render.window.platform.linux.x11.common as xc
+use core.os.render.window.platform.linux.x11.keymap as km
+
+def euro = xc.encodeUTF8String(0x20ac)
+assert(euro.len == 3, "utf8 euro length")
+assert(load8(euro, 0) == 0xe2, "utf8 euro byte 0")
+assert(load8(euro, 1) == 0x82, "utf8 euro byte 1")
+assert(load8(euro, 2) == 0xac, "utf8 euro byte 2")
+assert(euro == str.chr(0x20ac), "utf8 euro equality")
+def decoded = xc.decodeUTF8(euro, 0)
+assert(decoded.get(0) == 0x20ac && decoded.get(1) == 3, "utf8 euro decode")
+assert(km.keysym_to_unicode(0x010020ac) == 0x20ac, "direct unicode keysym")
+print("x11 utf8 probe ok")
+NY
+}

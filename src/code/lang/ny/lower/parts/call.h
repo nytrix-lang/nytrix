@@ -911,7 +911,8 @@ static int nyr_emit_dynamic_i64_append_fast(nyr_builder_t *b, int list,
  * runtime accessor's count test.
  */
 static int nyr_emit_proven_elem8_read(nyr_builder_t *b, int base, int idx,
-                                      bool canonical_payload) {
+                                      bool canonical_payload,
+                                      int fixed_len) {
   if (!b || base < 0 || idx < 0)
     return -1;
   int neg24 = nyr_emit_const(b, -24);
@@ -927,13 +928,28 @@ static int nyr_emit_proven_elem8_read(nyr_builder_t *b, int base, int idx,
                    ? base
                    : nyr_emit_runtime_call(b, "rt_tbuf_direct_elem8_ptr_raw",
                                            base, -1, -1, 1, 0);
-  int nonnull =
-      direct < 0 ? -1 : nyr_emit_cmp_i64(b, NYIR_CMP_NE, direct, zero);
-  if (nonnull < 0 || !nyr_emit_br_if(b, nonnull, check_label) ||
-      !nyr_emit_br(b, slow_label) || !nyr_emit_label(b, check_label))
+  /*
+   * With a proven fixed literal length (a typed top-level list nothing else
+   * can resize) the descriptor is live by construction: compare against the
+   * constant and skip the null test and per-read count load.
+   */
+  const bool fixed = canonical_payload && fixed_len > 0;
+  if (!fixed) {
+    int nonnull =
+        direct < 0 ? -1 : nyr_emit_cmp_i64(b, NYIR_CMP_NE, direct, zero);
+    if (nonnull < 0 || !nyr_emit_br_if(b, nonnull, check_label) ||
+        !nyr_emit_br(b, slow_label) || !nyr_emit_label(b, check_label))
+      return -1;
+  } else if (direct < 0) {
     return -1;
-  int count_addr = nyr_emit_add_i64(b, direct, neg24);
-  int count = count_addr < 0 ? -1 : nyr_emit_load_i64(b, count_addr);
+  }
+  int count;
+  if (fixed) {
+    count = nyr_emit_const(b, (int64_t)fixed_len);
+  } else {
+    int count_addr = nyr_emit_add_i64(b, direct, neg24);
+    count = count_addr < 0 ? -1 : nyr_emit_load_i64(b, count_addr);
+  }
   if (count < 0)
     return -1;
   int nonnegative = nyr_emit_cmp_i64(b, NYIR_CMP_GE, idx, zero);
@@ -3912,7 +3928,7 @@ ordinary_call:
          * rt_tag(0) re-encodes it as tagged integer zero, so a missed
          * lookup returned an int instead of the caller's nil
          * (dict_get(TYPE_GROUPS, name, nil) -> 0 broke every group
-         * check in core.compiler.syntax.type). */
+         * check in core.comp.syntax.type). */
         !ny_expr_is_nil_literal(e->as.call.args.data[2].val)) {
       fallback = nyr_emit_runtime_call(b, "rt_tag", fallback, -1, -1, 1, 0);
       if (fallback < 0)
@@ -12232,14 +12248,20 @@ ordinary_call:
         source_class = ny_native_scalar_class_from_sem_rep(source_rep);
       }
       if (source_class != NYIR_SCALAR_UNKNOWN) {
-        for (size_t d = b->nyir.len; d > 0; --d) {
-          nyr_inst_t *producer = &b->nyir.data[d - 1];
-          if (producer->dst != arg)
-            continue;
-          if (producer->op == NYIR_LOAD_LOCAL &&
-              producer->imm == arg_local->slot)
-            producer->scalar_class = source_class;
-          break;
+        nyr_inst_t *producer = (nyr_inst_t *)nyr_val_def_lookup(b, arg);
+        if (!producer) {
+          for (size_t d = b->nyir.len; d > 0; --d) {
+            if (b->nyir.data[d - 1].dst == arg) {
+              producer = &b->nyir.data[d - 1];
+              break;
+            }
+          }
+        }
+        if (producer && producer->op == NYIR_LOAD_LOCAL &&
+            producer->imm == arg_local->slot &&
+            producer->scalar_class != source_class) {
+          producer->scalar_class = source_class;
+          nyr_type_inc_touch(b, (size_t)(producer - b->nyir.data));
         }
       }
     }
@@ -15353,11 +15375,10 @@ ordinary_call:
     /* The narrowed word keeps the call's machine class (raw integer). */
     if (v != call_value) {
       nyr_scalar_class_t call_class = nyr_value_scalar_class(b, call_value);
-      for (size_t i = b->nyir.len; i > 0; --i) {
-        if (b->nyir.data[i - 1].dst == v) {
-          b->nyir.data[i - 1].scalar_class = call_class;
-          break;
-        }
+      nyr_inst_t *vi = (nyr_inst_t *)nyr_val_def_lookup(b, v);
+      if (vi && vi->scalar_class != call_class) {
+        vi->scalar_class = call_class;
+        nyr_type_inc_touch(b, (size_t)(vi - b->nyir.data));
       }
     }
   }

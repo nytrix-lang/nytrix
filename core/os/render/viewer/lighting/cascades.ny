@@ -28,7 +28,7 @@ fn _slice(list sun,list inv,f64 t0,f64 t1,int width,int height) list {
          for t in [t0,t1] {
             def f64 k=float(t)
             def q=matrices.mat4_mul_vec4(sun,[float(a[0])+(float(b[0])-float(a[0]))*k,
-               float(a[1])+(float(b[1])-float(a[1]))*k,float(a[2])+(float(b[2])-float(a[2]))*k,1.0])
+                  float(a[1])+(float(b[1])-float(a[1]))*k,float(a[2])+(float(b[2])-float(a[2]))*k,1.0])
             lx=float(min(lx,float(q[0]))) ly=float(min(ly,float(q[1])))
             hx=float(max(hx,float(q[0]))) hy=float(max(hy,float(q[1])))
          }

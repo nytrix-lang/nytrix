@@ -44,7 +44,7 @@ interactive execution, and [Browser](browser.md) for browser capabilities.
 
 | Area | Current boundary | Reference |
 | --- | --- | --- |
-| Memory safety checks | `--heap=safe` traps use-after-free, out-of-bounds, and double free on the program's own `malloc`/`zalloc`/raw-heap blocks (guard pages, quarantine) and reports leaks. There is no static use-after-free analysis and no user-program ASan/UBSan/MSan/TSan lane yet; ownership analysis stays opt-in and local. | [Safety](safety.md), [Ownership](ownership.md) |
+| Memory safety checks | `--heap=safe` checks Nytrix-managed raw allocations. LLVM routes also support emitted-code ASan, UBSan, MSan, and TSan lanes. Static ownership checking remains opt-in and covers documented local shapes; these checks do not prove safety of every FFI buffer, alias graph, or control-flow path. | [Safety](safety.md), [Ownership](ownership.md) |
 | Types, traits, and overloads | Shared semantic checks precede backend selection; lowering still has target- and shape-specific limits. | [Types](../spec/types.md), [Traits](../spec/traits.md) |
 | Refinements and proofs | A bounded calculus; false and unknown proof obligations are not evidence. | [Types](../spec/types.md#proof-and-refinement-types), [Proofs](proofs.md) |
 | Dependent types and indexed data | Value-indexed `Fin`, dependent parameters and returns with call-site substitution, Sigma pairs, GADT evidence, first-class `Type` values, type-level functions, and runtime-index checks are implemented within the spec's boundaries. | [Dependent types](../spec/dependent.md), [Types](../spec/types.md#proof-and-refinement-types) |
@@ -95,7 +95,7 @@ slots, panic unwinding, null callbacks, and registration-time snapshots across
 native JIT, native-only, LLVM MCJIT/ORC, and the diagnostic VM.
 
 These are historical observations, not current route limitations. See the
-[changelog](../CHANGELOG.md#compiler-and-backends) for the
+[changelog](../CHANGELOG.md#compiler-backends-and-analysis) for the
 defer fix and its focused test command.
 
 Next:

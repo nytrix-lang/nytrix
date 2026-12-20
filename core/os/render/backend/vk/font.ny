@@ -4,7 +4,7 @@
 ;; - core.os.render.backend.vk
 ;; - core.os.render
 ;; - core.os.render.viewer.geometry.matrix
-module core.os.render.backend.vk.font(draw_text_batch, draw_text_runs, draw_text_runs_ptr, draw_text_runs_flat_ptr, draw_text_runs_flat_color_ptr, draw_text_runs_flat_color_ptr_into, draw_terminal_line_ptr, __vkr_draw_text, __vkr_draw_text_glyph, _vkr_glyph_get_off, _vkr_glyph_present)
+module core.os.render.backend.vk.font(draw_text_batch, draw_text_runs, draw_text_runs_ptr, draw_text_runs_flat_ptr, draw_text_runs_flat_color_ptr, draw_text_runs_flat_color_ptr_into, draw_terminal_line_ptr, __vkr_draw_text, __vkr_draw_text_glyph, _vkr_glyph_get_off, _vkr_glyph_present, invalidate_text_run_cache)
 use core
 use core.mem
 use core.math.float as fmath
@@ -19,6 +19,129 @@ use core.os.render.viewer.diagnostics.dump as ui_profile
 
 def _TEXT_METRIC_LIMIT = 8192.0
 def _TEXT_COORD_LIMIT = 1048576.0
+def _TEXT_STAGE_QUADS = 256
+mut ptr _text_stage_buf = 0
+mut ptr _text_stage_tpl_src = 0
+
+fn _ensure_text_stage_buf(ptr tpl) ptr {
+   if !tpl { return 0 }
+   def quad_bytes = _VKR_VERT_STRIDE * 6
+   def bytes = _TEXT_STAGE_QUADS * quad_bytes
+   if !_text_stage_buf {
+      _text_stage_buf = malloc(bytes)
+      _text_stage_tpl_src = 0
+      if !_text_stage_buf { return 0 }
+   }
+   if _text_stage_tpl_src != tpl {
+      mut int k = 0
+      mut ptr p = _text_stage_buf
+      while k < _TEXT_STAGE_QUADS {
+         __copy_mem_raw(p, tpl, quad_bytes)
+         p += quad_bytes
+         k += 1
+      }
+      _text_stage_tpl_src = tpl
+   }
+   _text_stage_buf
+}
+
+@inline
+@jit
+fn _store_text_glyph_rect_staged(ptr p, int tex_id, f64 x, f64 y, f64 w, f64 h, f64 u1, f64 v1, f64 u2, f64 v2, int c) any {
+   def f64 x2 = x + w
+   def f64 y2 = y + h
+   mut ptr bv = p
+   store32_f32(bv, x, _VKR_OFF_X)
+   store32_f32(bv, y, _VKR_OFF_Y)
+   store32_f32(bv, u1, _VKR_OFF_U)
+   store32_f32(bv, v1, _VKR_OFF_V)
+   store32(bv, c, _VKR_OFF_C)
+   store32(bv, tex_id, _VKR_OFF_TEX)
+   bv += _VKR_VERT_STRIDE
+   store32_f32(bv, x, _VKR_OFF_X)
+   store32_f32(bv, y2, _VKR_OFF_Y)
+   store32_f32(bv, u1, _VKR_OFF_U)
+   store32_f32(bv, v2, _VKR_OFF_V)
+   store32(bv, c, _VKR_OFF_C)
+   store32(bv, tex_id, _VKR_OFF_TEX)
+   bv += _VKR_VERT_STRIDE
+   store32_f32(bv, x2, _VKR_OFF_X)
+   store32_f32(bv, y2, _VKR_OFF_Y)
+   store32_f32(bv, u2, _VKR_OFF_U)
+   store32_f32(bv, v2, _VKR_OFF_V)
+   store32(bv, c, _VKR_OFF_C)
+   store32(bv, tex_id, _VKR_OFF_TEX)
+   bv += _VKR_VERT_STRIDE
+   store32_f32(bv, x2, _VKR_OFF_X)
+   store32_f32(bv, y2, _VKR_OFF_Y)
+   store32_f32(bv, u2, _VKR_OFF_U)
+   store32_f32(bv, v2, _VKR_OFF_V)
+   store32(bv, c, _VKR_OFF_C)
+   store32(bv, tex_id, _VKR_OFF_TEX)
+   bv += _VKR_VERT_STRIDE
+   store32_f32(bv, x2, _VKR_OFF_X)
+   store32_f32(bv, y, _VKR_OFF_Y)
+   store32_f32(bv, u2, _VKR_OFF_U)
+   store32_f32(bv, v1, _VKR_OFF_V)
+   store32(bv, c, _VKR_OFF_C)
+   store32(bv, tex_id, _VKR_OFF_TEX)
+   bv += _VKR_VERT_STRIDE
+   store32_f32(bv, x, _VKR_OFF_X)
+   store32_f32(bv, y, _VKR_OFF_Y)
+   store32_f32(bv, u1, _VKR_OFF_U)
+   store32_f32(bv, v1, _VKR_OFF_V)
+   store32(bv, c, _VKR_OFF_C)
+   store32(bv, tex_id, _VKR_OFF_TEX)
+}
+
+@inline
+@jit
+fn _store_text_glyph_rect_staged_raw_uv(ptr p, int tex_id, f64 x, f64 y, f64 w, f64 h, int u1_u32, int v1_u32, int u2_u32, int v2_u32, int c) any {
+   def f64 x2 = x + w
+   def f64 y2 = y + h
+   mut ptr bv = p
+   store32_f32(bv, x, _VKR_OFF_X)
+   store32_f32(bv, y, _VKR_OFF_Y)
+   store32(bv, u1_u32, _VKR_OFF_U)
+   store32(bv, v1_u32, _VKR_OFF_V)
+   store32(bv, c, _VKR_OFF_C)
+   store32(bv, tex_id, _VKR_OFF_TEX)
+   bv += _VKR_VERT_STRIDE
+   store32_f32(bv, x, _VKR_OFF_X)
+   store32_f32(bv, y2, _VKR_OFF_Y)
+   store32(bv, u1_u32, _VKR_OFF_U)
+   store32(bv, v2_u32, _VKR_OFF_V)
+   store32(bv, c, _VKR_OFF_C)
+   store32(bv, tex_id, _VKR_OFF_TEX)
+   bv += _VKR_VERT_STRIDE
+   store32_f32(bv, x2, _VKR_OFF_X)
+   store32_f32(bv, y2, _VKR_OFF_Y)
+   store32(bv, u2_u32, _VKR_OFF_U)
+   store32(bv, v2_u32, _VKR_OFF_V)
+   store32(bv, c, _VKR_OFF_C)
+   store32(bv, tex_id, _VKR_OFF_TEX)
+   bv += _VKR_VERT_STRIDE
+   store32_f32(bv, x2, _VKR_OFF_X)
+   store32_f32(bv, y2, _VKR_OFF_Y)
+   store32(bv, u2_u32, _VKR_OFF_U)
+   store32(bv, v2_u32, _VKR_OFF_V)
+   store32(bv, c, _VKR_OFF_C)
+   store32(bv, tex_id, _VKR_OFF_TEX)
+   bv += _VKR_VERT_STRIDE
+   store32_f32(bv, x2, _VKR_OFF_X)
+   store32_f32(bv, y, _VKR_OFF_Y)
+   store32(bv, u2_u32, _VKR_OFF_U)
+   store32(bv, v1_u32, _VKR_OFF_V)
+   store32(bv, c, _VKR_OFF_C)
+   store32(bv, tex_id, _VKR_OFF_TEX)
+   bv += _VKR_VERT_STRIDE
+   store32_f32(bv, x, _VKR_OFF_X)
+   store32_f32(bv, y, _VKR_OFF_Y)
+   store32(bv, u1_u32, _VKR_OFF_U)
+   store32(bv, v1_u32, _VKR_OFF_V)
+   store32(bv, c, _VKR_OFF_C)
+   store32(bv, tex_id, _VKR_OFF_TEX)
+}
 
 @inline
 @jit
@@ -140,6 +263,39 @@ fn _set_text_page(int tex_id) any {
 
 mut _glyph_page_frame = -1
 mut _glyph_page_tex = -999999
+
+;; Per-font cache of finished ASCII glyph vertex blocks keyed by text, then by
+;; run geometry/color. Static UI labels reuse the exact bytes each frame instead
+;; of re-walking glyph tables and rewriting vertices. Any glyph geometry change
+;; or font unload bumps the revision and frees cached storage.
+mut _vkr_run_cache = dict(32)
+mut int _vkr_run_cache_rev = 0
+mut int _vkr_run_cache_entries = 0
+
+fn invalidate_text_run_cache() any {
+   if is_dict(_vkr_run_cache) {
+      for fk in _vkr_run_cache.keys() {
+         def any fc = _vkr_run_cache.get(fk, 0)
+         if is_dict(fc) {
+            for tk in fc.keys() {
+               def any ents = fc.get(tk, 0)
+               if is_list(ents) {
+                  mut oi = 0
+                  while oi < ents.len {
+                     def any oe = ents[oi]
+                     if is_list(oe) && oe.len >= 4 && oe[3] { free(oe[3]) }
+                     oi += 1
+                  }
+               }
+            }
+         }
+      }
+   }
+   _vkr_run_cache = dict(32)
+   _vkr_run_cache_rev += 1
+   _vkr_run_cache_entries = 0
+   0
+}
 
 @jit
 fn _ensure_glyph_text_page(int tex_id) any {
@@ -422,12 +578,14 @@ fn _vkr_ascii_run_tid(str text, int n, ptr page0) int {
 
 @jit
 fn _vkr_draw_text_ascii_run(str text, int n, f64 pen_x, f64 pen_y, int color_u32, ptr page0, int tex_id) int {
-   if tex_id < 0 || !_check_flush(n * (_VKR_VERT_STRIDE * 6)) { return -1 }
-   if _current_tex_index != tex_id { _ensure_glyph_text_page(tex_id) }
    def quad_bytes = _VKR_VERT_STRIDE * 6
+   if tex_id < 0 || !_check_flush(n * quad_bytes) { return -1 }
+   if _current_tex_index != tex_id { _ensure_glyph_text_page(tex_id) }
    def ptr tpl = _quad_template
+   def ptr stage = _ensure_text_stage_buf(tpl)
    def tid = _current_tex_index
-   mut ptr p = _local_vertex_map + _vertex_offset
+   mut ptr p = stage ? stage : (_local_vertex_map + _vertex_offset)
+   mut chunk = 0
    mut glyph_count = 0
    mut i = 0
    while i < n {
@@ -435,6 +593,14 @@ fn _vkr_draw_text_ascii_run(str text, int n, f64 pen_x, f64 pen_y, int color_u32
       def ptr g_off = page0 + cp * 48
       def f64 bw = load32_f32(g_off, 12)
       if bw > 0.0 {
+         if stage && chunk >= _TEXT_STAGE_QUADS {
+            def cbytes = chunk * quad_bytes
+            __copy_mem_raw(_local_vertex_map + _vertex_offset, stage, cbytes)
+            _vertex_offset += cbytes
+            _prim_rect_quads += chunk
+            p = stage
+            chunk = 0
+         }
          def f64 gx = float(__flt_floor(pen_x + load32_f32(g_off, 4) + 0.5))
          def f64 bh = load32_f32(g_off, 16)
          def f64 gy = float(__flt_floor(pen_y - load32_f32(g_off, 8) + 0.5))
@@ -443,16 +609,71 @@ fn _vkr_draw_text_ascii_run(str text, int n, f64 pen_x, f64 pen_y, int color_u32
          def f64 v1 = load32_f32(g_off, 24)
          def f64 u2 = load32_f32(g_off, 28)
          def f64 v2 = load32_f32(g_off, 32)
-         _store_text_glyph_rect(p, tpl, tid, gx, gy, bw, bh, u1, v1, u2, v2, c)
+         if stage {
+            _store_text_glyph_rect_staged(p, tid, gx, gy, bw, bh, u1, v1, u2, v2, c)
+         } else {
+            _store_text_glyph_rect(p, tpl, tid, gx, gy, bw, bh, u1, v1, u2, v2, c)
+         }
          p += quad_bytes
+         chunk += 1
          glyph_count += 1
       }
       pen_x += load32_f32(g_off, 0)
       i += 1
    }
-   _vertex_offset += glyph_count * quad_bytes
-   _prim_rect_quads += glyph_count
+   if stage {
+      if chunk > 0 {
+         def cbytes = chunk * quad_bytes
+         __copy_mem_raw(_local_vertex_map + _vertex_offset, stage, cbytes)
+         _vertex_offset += cbytes
+         _prim_rect_quads += chunk
+      }
+   } else {
+      _vertex_offset += glyph_count * quad_bytes
+      _prim_rect_quads += glyph_count
+   }
    glyph_count
+}
+
+fn _vkr_run_cache_probe(int font_id, str text, f64 pen_x, f64 pen_y, int color_u32) list {
+   def any fc = _vkr_run_cache.get(font_id, 0)
+   if !is_dict(fc) { return [] }
+   def any ents = fc.get(text, 0)
+   if !is_list(ents) { return [] }
+   mut ei = 0
+   while ei < ents.len {
+      def any raw_e = ents[ei]
+      if is_list(raw_e) && raw_e.len >= 7 &&
+      float(raw_e[0]) == pen_x && float(raw_e[1]) == pen_y && int(raw_e[2]) == color_u32 {
+         return [raw_e[3], int(raw_e[4]), int(raw_e[5]), int(raw_e[6])]
+      }
+      ei += 1
+   }
+   []
+}
+
+fn _vkr_run_cache_store(int font_id, str text, f64 pen_x, f64 pen_y, int color_u32, ptr buf, int bytes, int tid, int gcount) any {
+   if _vkr_run_cache_entries >= 1024 { invalidate_text_run_cache() }
+   def any fc_raw = _vkr_run_cache.get(font_id, 0)
+   mut dict fc = is_dict(fc_raw) ? fc_raw : dict(32)
+   if !is_dict(fc_raw) { _vkr_run_cache[font_id] = fc }
+   def any ents_raw = fc.get(text, 0)
+   mut list ents = is_list(ents_raw) ? ents_raw : []
+   if ents.len >= 4 {
+      mut oi = 0
+      while oi < ents.len {
+         def any oe = ents[oi]
+         if is_list(oe) && oe.len >= 4 && oe[3] { free(oe[3]) }
+         oi += 1
+      }
+      _vkr_run_cache_entries -= ents.len
+      ents = []
+   }
+   ents = ents.append([pen_x, pen_y, color_u32, buf, bytes, tid, gcount])
+   _vkr_run_cache_entries += 1
+   fc[text] = ents
+   _vkr_run_cache[font_id] = fc
+   0
 }
 
 @jit
@@ -461,7 +682,8 @@ fn _vkr_draw_text_ascii_fused(str text, int n, f64 pen_x, f64 pen_y, int color_u
    def quad_bytes = _VKR_VERT_STRIDE * 6
    if !_check_flush(n * quad_bytes) { return -1 }
    def ptr tpl = _quad_template
-   mut ptr p = _local_vertex_map + _vertex_offset
+   def ptr stage = _ensure_text_stage_buf(tpl)
+   mut ptr p = stage ? stage : (_local_vertex_map + _vertex_offset)
    def f64 pen_y_half = pen_y + 0.5
    mut glyph_count = 0
    mut int emitted = 0
@@ -485,7 +707,7 @@ fn _vkr_draw_text_ascii_fused(str text, int n, f64 pen_x, f64 pen_y, int color_u
             tid = gt
             if _current_tex_index != tid {
                _ensure_glyph_text_page(tid)
-               p = _local_vertex_map + _vertex_offset
+               if !stage { p = _local_vertex_map + _vertex_offset }
             }
          } elif tid != gt {
             if !validated {
@@ -499,22 +721,46 @@ fn _vkr_draw_text_ascii_fused(str text, int n, f64 pen_x, f64 pen_y, int color_u
                validated = true
             }
             if glyph_count > 0 {
-               _vertex_offset += glyph_count * quad_bytes
+               def cbytes = glyph_count * quad_bytes
+               if stage { __copy_mem_raw(_local_vertex_map + _vertex_offset, stage, cbytes) }
+               _vertex_offset += cbytes
                _prim_rect_quads += glyph_count
                emitted += glyph_count
                glyph_count = 0
+               if stage { p = stage }
             }
             tid = gt
             if _current_tex_index != tid {
                _ensure_glyph_text_page(tid)
-               p = _local_vertex_map + _vertex_offset
+               if !stage { p = _local_vertex_map + _vertex_offset }
             }
+         } elif stage && glyph_count >= _TEXT_STAGE_QUADS {
+            if !validated {
+               mut scan = i + 1
+               while scan < n {
+                  def scp = load8(text, scan) & 255
+                  if scp < 32 || scp >= 128 { return -1 }
+                  if load32(page0 + scp * 48, 40) == 0 { return -1 }
+                  scan += 1
+               }
+               validated = true
+            }
+            def cbytes = glyph_count * quad_bytes
+            __copy_mem_raw(_local_vertex_map + _vertex_offset, stage, cbytes)
+            _vertex_offset += cbytes
+            _prim_rect_quads += glyph_count
+            emitted += glyph_count
+            glyph_count = 0
+            p = stage
          }
          def f64 gx = float(__flt_floor(pen_x + load32_f32(g_off, 4) + 0.5))
          def f64 bh = load32_f32(g_off, 16)
          def f64 gy = float(__flt_floor(pen_y_half - load32_f32(g_off, 8)))
          def c = (load32(g_off, 44) & 1) != 0 ? 0xFFFFFFFF : color_u32
-         if tpl {
+         if stage {
+            _store_text_glyph_rect_staged_raw_uv(p, tid, gx, gy, bw, bh,
+               load32(g_off, 20), load32(g_off, 24), load32(g_off, 28), load32(g_off, 32), c)
+         } elif tpl {
             _store_text_glyph_rect_tpl_raw_uv(p, tpl, tid, gx, gy, bw, bh,
                load32(g_off, 20), load32(g_off, 24), load32(g_off, 28), load32(g_off, 32), c)
          } else {
@@ -528,17 +774,19 @@ fn _vkr_draw_text_ascii_fused(str text, int n, f64 pen_x, f64 pen_y, int color_u
       i += 1
    }
    if glyph_count > 0 {
-      _vertex_offset += glyph_count * quad_bytes
+      def cbytes = glyph_count * quad_bytes
+      if stage { __copy_mem_raw(_local_vertex_map + _vertex_offset, stage, cbytes) }
+      _vertex_offset += cbytes
       _prim_rect_quads += glyph_count
       emitted += glyph_count
    }
    emitted
 }
+
 @jit
-fn _vkr_draw_text_runs_flat_inner(list runs, int color_u32, ptr glyphs_ptr, any ascent, any line_h, int stride=3, int color_slot=-1) any {
+fn _vkr_draw_text_runs_flat_inner(list runs, int color_u32, ptr glyphs_ptr, any ascent, any line_h, int stride=3, int color_slot=-1, int font_id=0) any {
    def n = runs.len
    if n < stride || !glyphs_ptr { return 0 }
-   def prof_on = ui_profile.enabled()
    def asc_base = _text_safe_metric(ascent, 0.0) + 0.5
    def line_h_f = float(line_h)
    def ptr page0 = load64(glyphs_ptr, 0)
@@ -558,25 +806,76 @@ fn _vkr_draw_text_runs_flat_inner(list runs, int color_u32, ptr glyphs_ptr, any 
          def run_color = (color_slot >= 0) ? int(runs[ri + color_slot]) : int(color_u32)
          def run_x = float(runs[ri + 1])
          def run_y = float(__flt_floor(_text_safe_coord(runs[ri + 2], 0.0) + asc_base))
-         mut tr = prof_on ? ui_profile.now() : 0
+         def quad_bytes = _VKR_VERT_STRIDE * 6
+         if font_id > 0 {
+            def list hit = _vkr_run_cache_probe(font_id, text, run_x, run_y, run_color)
+            if hit.len >= 4 {
+               def ptr hit_buf = hit[0]
+               def int hit_bytes = int(hit[1])
+               def int hit_tid = int(hit[2])
+               def int hit_gcount = int(hit[3])
+               if hit_buf && hit_bytes > 0 {
+                  if !_check_flush(hit_bytes) { return 0 }
+                  if _current_tex_index != hit_tid { _ensure_glyph_text_page(hit_tid) }
+                  __copy_mem_raw(_local_vertex_map + _vertex_offset, hit_buf, hit_bytes)
+                  _vertex_offset += hit_bytes
+                  _prim_rect_quads += hit_gcount
+                  _prim_text_calls += 1
+                  page_tid_cur = _current_tex_index
+                  glyph_total += hit_gcount
+                  ri += stride
+                  continue
+               }
+            }
+         }
+         def bool ascii_flushed = _check_flush(tn * quad_bytes)
+         def int ascii_start = _vertex_offset
          def added = _vkr_draw_text_ascii_fused(text, tn, run_x, run_y, run_color, page0)
-         if tr > 0 { ui_profile.mark("ft.run", tr, " n=" + to_str(tn)) }
          if added >= 0 {
             _prim_text_calls += 1
             page_tid_cur = _current_tex_index
             glyph_total += added
+            if font_id > 0 && added > 0 && ascii_flushed && _vertex_offset == ascii_start + added * quad_bytes {
+               mut int single_tid = -1
+               mut bool single_ok = true
+               mut si = 0
+               while si < tn {
+                  def scp = load8(text, si) & 255
+                  if scp < 32 || scp >= 128 { single_ok = false break }
+                  def ptr sg = page0 + scp * 48
+                  if load32(sg, 40) == 0 { single_ok = false break }
+                  if load32_f32(sg, 12) > 0.0 {
+                     def sgt = load32(sg, 36)
+                     if sgt >= 0 {
+                        if single_tid < 0 { single_tid = sgt }
+                        elif sgt != single_tid { single_ok = false break }
+                     }
+                  }
+                  si += 1
+               }
+               if single_ok && single_tid >= 0 {
+                  def int bytes = added * quad_bytes
+                  def ptr buf = malloc(bytes)
+                  if buf {
+                     __copy_mem_raw(buf, _local_vertex_map + ascii_start, bytes)
+                     _vkr_run_cache_store(font_id, text, run_x, run_y, run_color, buf, bytes, single_tid, added)
+                  }
+               }
+            }
             ri += stride
             continue
          }
          _prim_text_calls += 1
-         if !_check_flush(tn * (_VKR_VERT_STRIDE * 6)) { return 0 }
+         if !_check_flush(tn * quad_bytes) { return 0 }
+         def int fb_start = _vertex_offset
          def pen_x0 = run_x
          mut pen_x, pen_y = pen_x0, run_y
          mut v_off = _vertex_offset
-         def quad_bytes = _VKR_VERT_STRIDE * 6
          def ptr tpl = _quad_template
          mut ptr p = _local_vertex_map + v_off
          mut fallback_glyphs = 0
+         mut int fb_tid = -1
+         mut bool fb_multi = false
          mut j = 0
          while j < tn {
             def b0 = load8(text, j) & 255
@@ -621,6 +920,8 @@ fn _vkr_draw_text_runs_flat_inner(list runs, int color_u32, ptr glyphs_ptr, any 
                p = _local_vertex_map + v_off
                page_tid_cur = tid
             }
+            if fb_tid < 0 { fb_tid = tid }
+            elif tid != fb_tid { fb_multi = true }
             def gx = float(__flt_floor(pen_x + load32_f32(g_off, 4) + 0.5))
             def bh = load32_f32(g_off, 16)
             def gy = float(__flt_floor(pen_y - load32_f32(g_off, 8) + 0.5))
@@ -640,6 +941,15 @@ fn _vkr_draw_text_runs_flat_inner(list runs, int color_u32, ptr glyphs_ptr, any 
          }
          _vertex_offset = v_off
          _prim_rect_quads += fallback_glyphs
+         if font_id > 0 && fallback_glyphs > 0 && !fb_multi && fb_tid >= 0 &&
+         v_off == fb_start + fallback_glyphs * quad_bytes {
+            def int fb_bytes = fallback_glyphs * quad_bytes
+            def ptr fbuf = malloc(fb_bytes)
+            if fbuf {
+               __copy_mem_raw(fbuf, _local_vertex_map + fb_start, fb_bytes)
+               _vkr_run_cache_store(font_id, text, run_x, run_y, run_color, fbuf, fb_bytes, fb_tid, fallback_glyphs)
+            }
+         }
       }
       ri += stride
    }
@@ -724,7 +1034,7 @@ fn draw_text_runs_flat_ptr(int font_id, list runs, int color_u32, ptr glyphs_ptr
    def n = runs.len
    if n < 3 { return 0 }
    _begin_text_batch()
-   _vkr_draw_text_runs_flat_inner(runs, color_u32, glyphs_ptr, ascent, line_h)
+   _vkr_draw_text_runs_flat_inner(runs, color_u32, glyphs_ptr, ascent, line_h, 3, -1, font_id)
    0
 }
 
@@ -734,9 +1044,7 @@ fn draw_text_runs_flat_color_ptr_into(int font_id, list runs, ptr glyphs_ptr, an
    if !frame_open() || !is_list(runs) || !glyphs_ptr { return 0 }
    def n = runs.len
    if n < 4 { return 0 }
-   mut pt = ui_profile.enabled() ? ui_profile.now() : 0
-   _vkr_draw_text_runs_flat_inner(runs, 0xffffffff, glyphs_ptr, ascent, line_h, 4, 3)
-   if pt > 0 { ui_profile.mark("ft.inner", pt) }
+   _vkr_draw_text_runs_flat_inner(runs, 0xffffffff, glyphs_ptr, ascent, line_h, 4, 3, font_id)
    0
 }
 

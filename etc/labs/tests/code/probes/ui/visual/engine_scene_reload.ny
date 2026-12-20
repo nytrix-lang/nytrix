@@ -54,12 +54,10 @@ def initial=capture(a,"Hierarchy first")
 assert(int(initial[0])>1000,"Hierarchy visibly drawn")
 assert(vis.set_node_visible(a,-1,false),"hide all actual Hierarchy draw records")
 assert(vis.hidden_count(a)==8 && capture(a,"Hierarchy hidden")[0]==0,"hidden geometry is absent")
-
 def b=renderer.load_scene_path(b_path)
 assert(is_dict(b) && renderer.destroy_scene(a),"load Duck and release outgoing Hierarchy")
 def duck=capture(b,"Duck")
 assert(int(duck[0])>1000 && duck!=initial,"different asset visibly drawn")
-
 def restored=renderer.load_scene_path(a_path)
 assert(is_dict(restored) && renderer.destroy_scene(b),"reload Hierarchy and release Duck")
 assert(restored.get("cached",false) && int(restored.get("gpu_parts_count",0))==8,"hot reload has valid GPU draws")

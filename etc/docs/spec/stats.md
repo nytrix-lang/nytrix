@@ -921,6 +921,8 @@ A later 25 MB object profile found register-segment lookup dominant. The
 single-segment fast path preserves inclusive bounds; its self share fell
 22.35%→19.43%, with byte-identical output. This is a local lookup improvement.
 
+#### Validated editor compile
+
 The 2026-10-22 editor A/B froze compiler objects and 524 source files.
 Both processes used native x86-64 ELF `-O3` with standard-library and automatic
 bitcode caches disabled. The candidate changed range-query/peephole helpers.

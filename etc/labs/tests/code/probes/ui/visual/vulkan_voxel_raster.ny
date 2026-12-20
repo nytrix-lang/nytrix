@@ -25,6 +25,7 @@ assert(ray.reset(cpu,-8.5,-8.5,-8.5,1.0) && ray.reset(gpu,-8.5,-8.5,-8.5,1.0),"s
 for i in range(17) {
    assert(ray.put_static(cpu,i,2,9,0xffbb33aa) && ray.put_static(gpu,i,2,9,0xffbb33aa),"static stripe")
 }
+
 ray.seal_static(cpu) ray.seal_static(gpu)
 for i in range(37) {
    def h=st.add_body(world,st.DYNAMIC,st.BOX,-5.0+2.4*float(i%5),-4.0+2.5*float(int(i/5)%4),
@@ -34,6 +35,7 @@ for i in range(37) {
    write_f(world,row+24,angle) write_f(world,row+26,sqrt(1.0-angle*angle))
    assert(ray.put_dynamic(cpu,world,row,0xff223300+i) && ray.put_dynamic(gpu,world,row,0xff223300+i,false),"rotated overlapping boxes")
 }
+
 def ctx=raster.create(gpu)
 assert(ctx && raster.run(ctx,gpu) && ray.raster_gpu(gpu),"two actual Vulkan compute dispatches")
 for z in range(17) {
@@ -47,6 +49,7 @@ for z in range(17) {
       }
    }
 }
+
 mut seed=1234567
 mut hits=0
 mut seeded_hits=0
@@ -75,12 +78,12 @@ for i in range(1600) {
       if ray.hit_start(gpu)>0.1 { seeded_hits+=1 }
    }
 }
+
 assert(hits>100 && seeded_hits>100 && ray.box_tests(cpu)==ray.box_tests(gpu) && ray.skipped(cpu)==ray.skipped(gpu) &&
    ray.raster_starts(cpu)==ray.raster_starts(gpu),"matching per-ray starts and traversal work")
 print("VOXEL-RASTER-GPU cells="+to_str(17*17*17)+" masks="+to_str(3*17*17*17)+" rays=1600 hits="+to_str(hits)+
    " seeded hits="+to_str(seeded_hits)+" tests="+to_str(ray.box_tests(gpu))+" starts="+to_str(ray.raster_starts(gpu)))
 raster.release(ctx) ray.release(cpu) ray.release(gpu) st.destroy(world)
-
 def data=gltf.load_gltf_file("etc/labs/tests/code/probes/ui/fixtures/voxel-receiver.gltf")
 def asset=own({"gltf_data":data})
 assert(str.startswith(editor.command(asset,["voxel","attach","etc/labs/tests/code/probes/ui/fixtures/voxel-bridge.gltf","8","4","1"]),"Voxel asset:"),"actual editor attach")
@@ -108,9 +111,11 @@ mut lit=0
 for i in range(18*12) {
    if load8(pixels_gpu,4*i)+load8(pixels_gpu,4*i+1)+load8(pixels_gpu,4*i+2)>0 { lit+=1 }
 }
+
 assert(lit>0,"nonempty voxel bounce")
 print("VOXEL-UNIFIED-GPU static="+to_str(static_cells)+" dynamic="+to_str(ray.dynamic_count(grid))+
    " vertices="+to_str(count)+" lit probes="+to_str(lit)+" exact temporal bytes="+to_str(18*12*4))
+
 ;; Reuse both warmed paths on the same live scene. Include submission and
 ;; coherent readback, not just device dispatch time.
 mut cpu_ns=0
@@ -133,6 +138,7 @@ while iteration<12 {
    assert(ok_gpu==count && ray.raster_gpu(grid),"warmed GPU prepare")
    iteration+=1
 }
+
 print("VOXEL-PREPARE-WARM iterations=12 CPU us="+to_str(cpu_ns/12000)+" GPU us="+to_str(gpu_ns/12000)+
    " CPU allocs="+to_str(cpu_allocs)+" GPU allocs="+to_str(gpu_allocs))
 free(vertices) free(pixels_gpu) free(pixels_cpu)

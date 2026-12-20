@@ -1,0 +1,66 @@
+shape rev-decompiler-open-any {
+  suite "native"
+  family "reverse-engineering"
+  generator "deterministic"
+  features [decompilation containers unpacking raw-blob profiles]
+  ci windows-skip
+  timeout 300
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os as os
+use core.os.subprocess as sub
+use core.os.disasm as a
+use core.os.dis.decomp as decomp
+
+def dir = os.temp_dir() + "/ny-open-any-" + to_str(os.pid())
+assert(int(sub.run_capture(["cmake", "-E", "make_directory", dir], [], nil, false).get("code", 127)) == 0, "create work dir")
+def csrc = dir + "/p.c"
+assert(is_ok(os.file_write(csrc, "#include <stdio.h>\nint main(void) { puts(\"Access denied\"); return 1; }\n")), "write source")
+def exe = dir + "/p"
+assert(int(sub.run_capture(["cc", "-O1", "-fno-pie", "-no-pie", csrc, "-o", exe], [], nil, false).get("code", 127)) == 0, "build")
+
+;; plain image, then the same image inside wrappers: every one opens to the same function set
+def base = decomp.survey(exe, {})
+assert(base.get("ok", false), "survey a plain ELF")
+assert(base.get("chain", []).len == 0, "no layers on a plain ELF")
+assert(str.find(base.get("entry_text", ""), "__libc_start_main(main") >= 0, "callback address named: " + base.get("entry_text", ""))
+def want = base.get("functions", 0)
+assert(want > 3, "functions found")
+mut shapes = [["gzip", ["gzip", "-kf", exe]], ["tar", ["tar", "-C", dir, "-cf", exe + ".tar", "p"]], ["zip", ["zip", "-jq", exe + ".zip", exe]]]
+mut si = 0
+while si < shapes.len {
+   def kind = str(shapes[si][0])
+   def made = sub.run_capture(shapes[si][1], [], nil, false)
+   if int(made.get("code", 127)) == 0 {
+      def suffix = kind == "gzip" ? ".gz" : kind == "tar" ? ".tar" : ".zip"
+      def sv = decomp.survey(exe + suffix, {"decompile": false})
+      assert(sv.get("ok", false), kind + " opens")
+      assert(sv.get("chain", []).len == 1 && str(sv.get("chain", [])[0]) == kind, kind + " layer removed")
+      assert(sv.get("functions", 0) == want, kind + " keeps the function set")
+   }
+   si += 1
+}
+
+;; declarative custom packer: magic + skip + xor, no code changes
+def raw = os.file_read(exe)
+def packed = dir + "/p.mypk"
+mut body = "MYPK"
+def rd = is_ok(raw) ? unwrap(raw) : ""
+mut bi = 0
+mut hex = ""
+while bi < rd.len { hex = hex + str.to_hex(load8(rd, bi) ^ 90, 2) bi += 1 }
+assert(is_ok(os.file_write(packed, a.unhex("4d59504b" + hex))), "write packed")
+def pk = decomp.survey(packed, {"decompile": false, "profile": {"unpackers": [{"name": "mypk", "magic": "4d59504b", "skip": 4, "xor": 90, "codec": "none"}]}})
+assert(pk.get("ok", false) && pk.get("functions", 0) == want, "custom xor packer opened")
+
+;; a headerless blob: architecture guessed, function recovered
+def blob = dir + "/blob.bin"
+assert(is_ok(os.file_write(blob, a.unhex("554889e5b82a0000005dc3"))), "write blob")
+def bs = decomp.survey(blob, {})
+assert(bs.get("ok", false) && bs.get("bin", dict()).get("raw", false), "blob accepted")
+assert(str.find(bs.get("entry_text", ""), "return 0x2a") >= 0, "blob decompiled: " + bs.get("entry_text", ""))
+print("✓ any-format open, unwrap, declarative packers and raw blobs passed")
+NY
+}

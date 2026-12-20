@@ -19,6 +19,7 @@ def edge=96
 def capacity=96
 def check_ns=2000000000
 def retry_ns=10000000000
+mut dict _eligible_cache = dict(64)
 
 fn create(str cache_root="") dict {
    {"decoder":preview.create(cache_root,true),"entries":dict(128),"next":"","file":"",
@@ -26,8 +27,12 @@ fn create(str cache_root="") dict {
 }
 
 fn eligible(str file) bool {
-   [".png",".apng",".jpg",".jpeg",".svg",".webp",".gif",".bmp",".tga",".hdr",".exr",
+   def hit=_eligible_cache.get(file,nil)
+   if hit!=nil { return bool(hit) }
+   def ok=[".png",".apng",".jpg",".jpeg",".svg",".webp",".gif",".bmp",".tga",".hdr",".exr",
       ".glb",".gltf",".obj",".stl",".ttf",".otf"].contains(str.lower(path.extname(file)))
+   if _eligible_cache.len < 4096 { _eligible_cache[file]=ok }
+   ok
 }
 
 fn raster(dict item) dict {
@@ -37,7 +42,7 @@ fn raster(dict item) dict {
    def w=int(im.get("width",0)),h=int(im.get("height",0))
    def pixels=im.get("data","")
    if w<=0 || h<=0 || w>32768 || h>32768 || w>16777216/h ||
-      int(im.get("channels",0))!=4 || !is_str(pixels) || pixels.len!=w*h*4 { return dict(0) }
+   int(im.get("channels",0))!=4 || !is_str(pixels) || pixels.len!=w*h*4 { return dict(0) }
    if w<=edge && h<=edge { return {"width":w,"height":h,"channels":4,"data":pixels} }
    def nw=w>=h ? edge : (w*edge+h/2)/h
    def nh=h>=w ? edge : (h*edge+w/2)/w
@@ -166,7 +171,7 @@ fn sprite(dict s,str file) any {
          ;; A changed source can invalidate a standards cache entry within
          ;; the same second. Never return the old row once we detect it.
          if int(entry.get("epoch",-1))!=int(s.get("epoch",0)) ||
-            int(entry.get("backend",-1))!=gfx.get_active_backend() {
+         int(entry.get("backend",-1))!=gfx.get_active_backend() {
             entry["stale"]=true
          } elif now>=int(entry.get("check",0)) {
             def stamp=_stamp(file)
@@ -186,7 +191,7 @@ fn sprite(dict s,str file) any {
             ;; glTF may reference sibling buffers that do not alter its
             ;; own mtime. Periodically re-run the dependency-aware decoder.
             if now>=int(entry.get("retry",0)) &&
-               (int(entry.get("tex",-1))<=0 || (_model_siblings(file) && !entry.get("shared",false))) {
+            (int(entry.get("tex",-1))<=0 || (_model_siblings(file) && !entry.get("shared",false))) {
                entry["stale"]=true
             } else { return entry.get("sprite",-1) }
          }

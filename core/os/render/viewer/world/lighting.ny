@@ -28,48 +28,50 @@ def int PROBE_COARSE=4
 def int PROBE_FINE=8
 def int PHOTONS=768
 def int PRT_DIRS=24
+
 ;; Integer grid points within squared radius five: 1+6+12+8+6+24.
 def int PHOTON_NEIGHBORS=57
+
 ;; Offline deterministic toroidal dart-ranking of Gaussian-penalized closest
 ;; pairs (sigma^2=2.6, seed 3471). Unlike ordered Bayer thresholds, all
 ;; low-rank prefixes disperse without regular checkerboard/horizontal bands.
 def list BLUE_NOISE=[60,3,54,11,20,1,27,44,
-      23,48,31,46,62,36,55,8,
-      34,17,9,25,6,40,14,50,
-      63,41,56,37,52,19,29,4,
-      13,21,0,28,10,47,58,39,
-      49,30,45,61,22,35,2,24,
-      7,57,15,5,51,16,42,53,
-      18,38,26,43,33,59,12,32]
+   23,48,31,46,62,36,55,8,
+   34,17,9,25,6,40,14,50,
+   63,41,56,37,52,19,29,4,
+   13,21,0,28,10,47,58,39,
+   49,30,45,61,22,35,2,24,
+   7,57,15,5,51,16,42,53,
+   18,38,26,43,33,59,12,32]
 
 fn mode_valid(str name) bool {
    name=="cards" || name=="probes" || name=="lightmap" ||
-      name=="photons" || name=="prt" || name=="planar" || name=="specular" || name=="off"
+   name=="photons" || name=="prt" || name=="planar" || name=="specular" || name=="off"
 }
 
 fn stats(dict cache) dict {
    if !is_dict(cache) { return {} }
    {"mode":cache.get("mode",""),"texels":cache.get("texels",0),
-    "surface_cards":cache.get("surface_cards",0),
-    "lightmap_texels":cache.get("lightmap_texels",0),
-    "sh_coefficients":cache.get("sh_coefficients",0),
-    "probe_count":cache.get("probe_count",0),
-    "probe_updates":cache.get("probe_updates",0),
-    "probe_reused":cache.get("probe_reused",0),
-    "probe_scrolls":cache.get("probe_scrolls",0),
-    "probe_coarse_origin":cache.get("probe_coarse_origin",[]),
-    "probe_fine_origin":cache.get("probe_fine_origin",[]),
-    "photon_paths":cache.get("photon_paths",0),
-    "photon_hits":cache.get("photon_hits",0),
-    "photon_second_hits":cache.get("photon_second_hits",0),
-    "photon_kd_points":cache.get("photon_kd_points",0),
-    "photon_kd_queries":cache.get("photon_kd_queries",0),
-    "photon_kd_tests":cache.get("photon_kd_tests",0),
-    "prt_visibility_rays":cache.get("prt_visibility_rays",0),
-    "prt_occluded":cache.get("prt_occluded",0),
-    "prt_bsp_nodes":cache.get("prt_bsp_nodes",0),
-    "prt_bsp_oblique_nodes":cache.get("prt_bsp_oblique_nodes",0),
-    "prt_bsp_tests":cache.get("prt_bsp_tests",0)}
+      "surface_cards":cache.get("surface_cards",0),
+      "lightmap_texels":cache.get("lightmap_texels",0),
+      "sh_coefficients":cache.get("sh_coefficients",0),
+      "probe_count":cache.get("probe_count",0),
+      "probe_updates":cache.get("probe_updates",0),
+      "probe_reused":cache.get("probe_reused",0),
+      "probe_scrolls":cache.get("probe_scrolls",0),
+      "probe_coarse_origin":cache.get("probe_coarse_origin",[]),
+      "probe_fine_origin":cache.get("probe_fine_origin",[]),
+      "photon_paths":cache.get("photon_paths",0),
+      "photon_hits":cache.get("photon_hits",0),
+      "photon_second_hits":cache.get("photon_second_hits",0),
+      "photon_kd_points":cache.get("photon_kd_points",0),
+      "photon_kd_queries":cache.get("photon_kd_queries",0),
+      "photon_kd_tests":cache.get("photon_kd_tests",0),
+      "prt_visibility_rays":cache.get("prt_visibility_rays",0),
+      "prt_occluded":cache.get("prt_occluded",0),
+      "prt_bsp_nodes":cache.get("prt_bsp_nodes",0),
+      "prt_bsp_oblique_nodes":cache.get("prt_bsp_oblique_nodes",0),
+      "prt_bsp_tests":cache.get("prt_bsp_tests",0)}
 }
 
 fn _valid(ptr source) bool {
@@ -81,18 +83,22 @@ fn _valid(ptr source) bool {
 }
 
 fn _idx(int r,int x,int y,int z) int { x+r*(y+r*z) }
+
 fn _src_off(ptr source,int x,int y,int z) int {
    def int r=int(load32(source,8)), t=int(load32(source,12))
    4*(x+(z%t)*r+int(load32(source,0))*(y+int(z/t)*r))
 }
+
 fn _packed(ptr source,int x,int y,int z) int {
    def int r=int(load32(source,8))
    if x<0 || y<0 || z<0 || x>=r || y>=r || z>=r { return 0 }
    int(load32(source+48,_src_off(source,x,y,z)))
 }
+
 fn _occupied(ptr source,int x,int y,int z) bool {
    (_packed(source,x,y,z)&0xff000000)!=0
 }
+
 fn _color(ptr source,int x,int y,int z) list {
    def int rgb=_packed(source,x,y,z)
    if (rgb&0xff000000)==0 { return [0.0,0.0,0.0] }
@@ -101,46 +107,55 @@ fn _color(ptr source,int x,int y,int z) list {
    def f64 b=float((rgb>>16)&255)/255.0
    [r*r,g*g,b*b]
 }
+
 fn _basis(f64 x,f64 y,f64 z) list {
    [0.282095,0.488603*y,0.488603*z,0.488603*x,
-    1.092548*x*y,1.092548*y*z,0.315392*(3.0*z*z-1.0),
-    1.092548*x*z,0.546274*(x*x-y*y)]
+      1.092548*x*y,1.092548*y*z,0.315392*(3.0*z*z-1.0),
+      1.092548*x*z,0.546274*(x*x-y*y)]
 }
+
 fn _norm(f64 x,f64 y,f64 z) list {
    def f64 inv=1.0/max(1.0e-12,sqrt(x*x+y*y+z*z))
    [x*inv,y*inv,z*inv]
 }
+
 fn _normal(ptr source,int x,int y,int z) list {
    def f64 nx=float(int(_occupied(source,x-1,y,z))-int(_occupied(source,x+1,y,z)))
    def f64 ny=float(int(_occupied(source,x,y-1,z))-int(_occupied(source,x,y+1,z)))
    def f64 nz=float(int(_occupied(source,x,y,z-1))-int(_occupied(source,x,y,z+1)))
    nx==0.0 && ny==0.0 && nz==0.0 ? [0.0,1.0,0.0] : _norm(nx,ny,nz)
 }
+
 fn _channel(int face,int x,int y,int z,int r) int {
    def int axis=int(face/2)
    def int a=axis==0 ? y : x
    def int b=axis==2 ? y : z
    face*r*r+a+r*b
 }
+
 fn _chart_push(ptr chart,int index,list rgb) {
    def ptr p=chart+index*CARD_STRIDE
    for c in range(3) { store32_f32(p,float(load32_f32(p,4*c))+float(rgb.get(c,0.0)),4*c) }
    store32_f32(p,float(load32_f32(p,12))+1.0,12)
 }
+
 fn _chart_color(ptr chart,int index) list {
    def ptr p=chart+index*CARD_STRIDE
    def f64 count=float(load32_f32(p,12))
    if count<=0.0 { return [0.0,0.0,0.0] }
    [float(load32_f32(p,0))/count,float(load32_f32(p,4))/count,
-    float(load32_f32(p,8))/count]
+      float(load32_f32(p,8))/count]
 }
+
 fn _blue(int x,int y,int z) f64 {
    ;; 8x8 best-candidate blue-noise rank tile, with depthwise permutation.
    ;; No temporal random noise, repeated camera evaluations remain identical.
    def int xx=(x+17*z)&7,yy=(y+11*z)&7
    float((int(BLUE_NOISE[xx+8*yy])+z*17)&63)/64.0
 }
+
 fn blue_noise(int x,int y,int z) f64 { _blue(x,y,z) }
+
 fn clipmap_level(int pixels) f64 {
    ;; 32px near the coarse-to-fine transition are spatially dithered."
    clamp((float(pixels)-128.0)/192.0,0.0,1.0)
@@ -154,29 +169,29 @@ fn _charts(dict cache,bool directional) {
    if !charts { return }
    mut int faces=0
    for z in range(r) { for y in range(r) { for x in range(r) {
-      if !_occupied(source,x,y,z) { continue }
-      def rgb=_color(source,x,y,z)
-      if directional {
-         for face in range(6) {
-            def int axis=int(face/2),side=face&1
-            def int dx=axis==0 ? (side==0 ? -1 : 1) : 0
-            def int dy=axis==1 ? (side==0 ? -1 : 1) : 0
-            def int dz=axis==2 ? (side==0 ? -1 : 1) : 0
-            if !_occupied(source,x+dx,y+dy,z+dz) {
-               _chart_push(charts,_channel(face,x,y,z,r),rgb)
-               faces+=1
+            if !_occupied(source,x,y,z) { continue }
+            def rgb=_color(source,x,y,z)
+            if directional {
+               for face in range(6) {
+                  def int axis=int(face/2),side=face&1
+                  def int dx=axis==0 ? (side==0 ? -1 : 1) : 0
+                  def int dy=axis==1 ? (side==0 ? -1 : 1) : 0
+                  def int dz=axis==2 ? (side==0 ? -1 : 1) : 0
+                  if !_occupied(source,x+dx,y+dy,z+dz) {
+                     _chart_push(charts,_channel(face,x,y,z,r),rgb)
+                     faces+=1
+                  }
+               }
+            } else {
+               ;; Tri-planar object-space lightmap UV charts, not six face cards.
+               ;; Per-texel irradiance is averaged across all projected surfaces.
+               for axis in range(3) {
+                  def int u=axis==0 ? y : x
+                  def int v=axis==2 ? y : z
+                  _chart_push(charts,axis*r*r+u+r*v,rgb)
+               }
             }
-         }
-      } else {
-         ;; Tri-planar object-space lightmap UV charts, not six face cards.
-         ;; Per-texel irradiance is averaged across all projected surfaces.
-         for axis in range(3) {
-            def int u=axis==0 ? y : x
-            def int v=axis==2 ? y : z
-            _chart_push(charts,axis*r*r+u+r*v,rgb)
-         }
-      }
-   } } }
+         } } }
    cache["data"]=charts
    cache["texels"]=count*r*r
    if directional { cache["surface_cards"]=faces }
@@ -189,27 +204,27 @@ fn _nearest_color(ptr source,int x,int y,int z,int radius) list {
    if _occupied(source,x,y,z) { return _color(source,x,y,z) }
    for dist in range(1,radius+1) {
       for axis in range(3) { for side in range(2) {
-         def int step=side==0 ? -dist : dist
-         def int xx=x+(axis==0 ? step : 0)
-         def int yy=y+(axis==1 ? step : 0)
-         def int zz=z+(axis==2 ? step : 0)
-         if _occupied(source,xx,yy,zz) { return _color(source,xx,yy,zz) }
-      } }
+            def int step=side==0 ? -dist : dist
+            def int xx=x+(axis==0 ? step : 0)
+            def int yy=y+(axis==1 ? step : 0)
+            def int zz=z+(axis==2 ? step : 0)
+            if _occupied(source,xx,yy,zz) { return _color(source,xx,yy,zz) }
+         } }
    }
    [0.0,0.0,0.0]
 }
 
 fn _probe_coeff(ptr source,ptr probe,int x,int y,int z,f64 step) {
-      ;; Probe identity is its absolute lattice coordinate. Scrolling merely
-      ;; changes which slots are resident; all overlapping coefficients stay
-      ;; byte-for-byte identical. The origin of the lattice is the source
-      ;; atlas origin, not the current camera or camera-local indices.
-      def int cx=floor((float(x)+0.5)*step)
-      def int cy=floor((float(y)+0.5)*step)
-      def int cz=floor((float(z)+0.5)*step)
-      def int radius=max(1,int(step))
-      memset(probe,0,SH_STRIDE)
-      for axis in range(3) { for side in range(2) {
+   ;; Probe identity is its absolute lattice coordinate. Scrolling merely
+   ;; changes which slots are resident; all overlapping coefficients stay
+   ;; byte-for-byte identical. The origin of the lattice is the source
+   ;; atlas origin, not the current camera or camera-local indices.
+   def int cx=floor((float(x)+0.5)*step)
+   def int cy=floor((float(y)+0.5)*step)
+   def int cz=floor((float(z)+0.5)*step)
+   def int radius=max(1,int(step))
+   memset(probe,0,SH_STRIDE)
+   for axis in range(3) { for side in range(2) {
          def f64 sign=side==0 ? -1.0 : 1.0
          def f64 dx=axis==0 ? sign : 0.0
          def f64 dy=axis==1 ? sign : 0.0
@@ -218,11 +233,11 @@ fn _probe_coeff(ptr source,ptr probe,int x,int y,int z,f64 step) {
          def rgb=_nearest_color(source,xx,yy,zz,radius*2)
          def basis=_basis(dx,dy,dz)
          for k in range(9) { for c in range(3) {
-            def int off=12*k+4*c
-            def f64 value=float(load32_f32(probe,off))+
+               def int off=12*k+4*c
+               def f64 value=float(load32_f32(probe,off))+
                float(rgb.get(c,0.0))*float(basis[k])*(2.0*PI/3.0)
-            store32_f32(probe,value,off)
-         } }
+               store32_f32(probe,value,off)
+            } }
       } }
 }
 
@@ -241,10 +256,10 @@ fn _scroll_level(dict cache,ptr probes,int dim,f64 step,str key,list origin) int
    def ptr source=cache.get("source",0)
    mut int updated=0
    for z in range(oz,oz+dim) { for y in range(oy,oy+dim) { for x in range(ox,ox+dim) {
-      if resident && x>=ax && x<ax+dim && y>=ay && y<ay+dim && z>=az && z<az+dim { continue }
-      _probe_coeff(source,_probe_slot(probes,dim,x,y,z),x,y,z,step)
-      updated+=1
-   } } }
+            if resident && x>=ax && x<ax+dim && y>=ay && y<ay+dim && z>=az && z<az+dim { continue }
+            _probe_coeff(source,_probe_slot(probes,dim,x,y,z),x,y,z,step)
+            updated+=1
+         } } }
    cache[key]=origin
    updated
 }
@@ -264,7 +279,7 @@ fn scroll(dict cache,f64 eye_x,f64 eye_y,f64 eye_z) bool {
    def list coarse=[floor(x/cs)-int(PROBE_COARSE/2),floor(y/cs)-int(PROBE_COARSE/2),floor(z/cs)-int(PROBE_COARSE/2)]
    def list fine=[floor(x/fs)-int(PROBE_FINE/2),floor(y/fs)-int(PROBE_FINE/2),floor(z/fs)-int(PROBE_FINE/2)]
    def int updated=_scroll_level(cache,cache.get("data",0),PROBE_COARSE,cs,"probe_coarse_origin",coarse)+
-      _scroll_level(cache,cache.get("data2",0),PROBE_FINE,fs,"probe_fine_origin",fine)
+   _scroll_level(cache,cache.get("data2",0),PROBE_FINE,fs,"probe_fine_origin",fine)
    if updated==0 { return false }
    cache["probe_updates"]=updated
    cache["probe_reused"]=int(cache.get("probe_count",0))-updated
@@ -282,7 +297,7 @@ fn _probes(dict cache) {
    }
    cache["data"]=coarse cache["data2"]=fine
    cache["probe_count"]=PROBE_COARSE*PROBE_COARSE*PROBE_COARSE+
-      PROBE_FINE*PROBE_FINE*PROBE_FINE
+   PROBE_FINE*PROBE_FINE*PROBE_FINE
    cache["sh_coefficients"]=9
    cache["texels"]=int(cache.get("probe_count",0))
    def ptr source=cache.get("source",0)
@@ -296,7 +311,9 @@ fn _hash(int i) int {
    x=(x^(x>>13))*3266489917
    (x^(x>>16))&0x7fffffff
 }
+
 fn _rand(int key) f64 { float(_hash(key)&0xffff)/65535.0 }
+
 fn _deposit(ptr flux,int r,int x,int y,int z,list color,f64 weight) {
    if x<0 || y<0 || z<0 || x>=r || y>=r || z>=r { return }
    def ptr p=flux+16*_idx(r,x,y,z)
@@ -417,36 +434,36 @@ fn _prt(dict cache,bool spatial) {
    def f64 ox=load64_f64(source,24),oy=load64_f64(source,32),oz=load64_f64(source,40)
    mut int count=0,blocked=0
    for z in range(r) { for y in range(r) { for x in range(r) {
-      if !_occupied(source,x,y,z) { continue }
-      def normal=_normal(source,x,y,z)
-      def f64 nx=float(normal[0]),ny=float(normal[1]),nz=float(normal[2])
-      def f64 px=ox+(float(x)+0.5)*h+0.06*h*nx
-      def f64 py=oy+(float(y)+0.5)*h+0.06*h*ny
-      def f64 pz=oz+(float(z)+0.5)*h+0.06*h*nz
-      for s in range(PRT_DIRS) {
-         ;; Golden-angle stratification, full sphere, cosine-weighted by
-         ;; the surface normal. Transfer is geometry-only and may be relit.
-         def f64 zz=1.0-2.0*(float(s)+0.5)/float(PRT_DIRS)
-         def f64 angle=2.399963229728653*float(s)
-         def f64 rr=sqrt(max(0.0,1.0-zz*zz))
-         def f64 dx=rr*cos(angle),dy=rr*sin(angle),dz=zz
-         def f64 cosine=max(0.0,nx*dx+ny*dy+nz*dz)
-         if cosine<=0.0 { continue }
-         count+=1
-         def bool occluded=index ? bsp.hit(0,index,tree,work,px,py,pz,dx,dy,dz,h*float(r)*4.0,true) :
-            ray.hit(0,tree,px,py,pz,dx,dy,dz,h*float(r)*4.0,true)
-         if occluded {
-            blocked+=1
-            continue
-         }
-         def basis=_basis(dx,dy,dz)
-         for k in range(9) {
-            def int off=4*(9*_idx(r,x,y,z)+k)
-            store32_f32(coeff,float(load32_f32(coeff,off))+
-               cosine*float(basis[k])*(4.0*PI/float(PRT_DIRS)),off)
-         }
-      }
-   } } }
+            if !_occupied(source,x,y,z) { continue }
+            def normal=_normal(source,x,y,z)
+            def f64 nx=float(normal[0]),ny=float(normal[1]),nz=float(normal[2])
+            def f64 px=ox+(float(x)+0.5)*h+0.06*h*nx
+            def f64 py=oy+(float(y)+0.5)*h+0.06*h*ny
+            def f64 pz=oz+(float(z)+0.5)*h+0.06*h*nz
+            for s in range(PRT_DIRS) {
+               ;; Golden-angle stratification, full sphere, cosine-weighted by
+               ;; the surface normal. Transfer is geometry-only and may be relit.
+               def f64 zz=1.0-2.0*(float(s)+0.5)/float(PRT_DIRS)
+               def f64 angle=2.399963229728653*float(s)
+               def f64 rr=sqrt(max(0.0,1.0-zz*zz))
+               def f64 dx=rr*cos(angle),dy=rr*sin(angle),dz=zz
+               def f64 cosine=max(0.0,nx*dx+ny*dy+nz*dz)
+               if cosine<=0.0 { continue }
+               count+=1
+               def bool occluded=index ? bsp.hit(0,index,tree,work,px,py,pz,dx,dy,dz,h*float(r)*4.0,true) :
+               ray.hit(0,tree,px,py,pz,dx,dy,dz,h*float(r)*4.0,true)
+               if occluded {
+                  blocked+=1
+                  continue
+               }
+               def basis=_basis(dx,dy,dz)
+               for k in range(9) {
+                  def int off=4*(9*_idx(r,x,y,z)+k)
+                  store32_f32(coeff,float(load32_f32(coeff,off))+
+                     cosine*float(basis[k])*(4.0*PI/float(PRT_DIRS)),off)
+               }
+            }
+         } } }
    cache["data"]=coeff cache["sh_coefficients"]=9
    cache["prt_visibility_rays"]=count cache["prt_occluded"]=blocked
    cache["texels"]=r*r*r
@@ -500,12 +517,12 @@ fn _lightmap_sample(dict cache,int x,int y,int z) list {
    ;; Nine-tap 2D bilinear lightmap filter. The UV chart samples remain
    ;; bounded to their own 2D projection; no crossing material/space axes.
    for dv in range(-1,2) { for du in range(-1,2) {
-      def int u=axis==0 ? clamp(y+du,0,r-1) : clamp(x+du,0,r-1)
-      def int v=axis==2 ? clamp(y+dv,0,r-1) : clamp(z+dv,0,r-1)
-      def col=_chart_color(chart,axis*r*r+u+r*v)
-      def f64 w=du==0 && dv==0 ? 4.0 : du==0 || dv==0 ? 2.0 : 1.0
-      rr+=float(col[0])*w gg+=float(col[1])*w bb+=float(col[2])*w weight+=w
-   } }
+         def int u=axis==0 ? clamp(y+du,0,r-1) : clamp(x+du,0,r-1)
+         def int v=axis==2 ? clamp(y+dv,0,r-1) : clamp(z+dv,0,r-1)
+         def col=_chart_color(chart,axis*r*r+u+r*v)
+         def f64 w=du==0 && dv==0 ? 4.0 : du==0 || dv==0 ? 2.0 : 1.0
+         rr+=float(col[0])*w gg+=float(col[1])*w bb+=float(col[2])*w weight+=w
+      } }
    [rr/max(weight,1.0),gg/max(weight,1.0),bb/max(weight,1.0)]
 }
 
@@ -598,15 +615,15 @@ fn _photon_sample(dict cache,int x,int y,int z,ptr work) list {
          bb+=w*float(load32_f32(p,8))
       }
    } else { for dz in range(-2,3) { for dy in range(-2,3) { for dx in range(-2,3) {
-      def int xx=x+dx,yy=y+dy,zz=z+dz
-      if xx<0 || yy<0 || zz<0 || xx>=r || yy>=r || zz>=r { continue }
-      def f64 d2=float(dx*dx+dy*dy+dz*dz)
-      if d2>5.0 { continue }
-      def ptr p=photons+16*_idx(r,xx,yy,zz)
-      def f64 w=1.0/(1.0+d2)
-      rr+=w*float(load32_f32(p,0)) gg+=w*float(load32_f32(p,4))
-      bb+=w*float(load32_f32(p,8))
-   } } } }
+               def int xx=x+dx,yy=y+dy,zz=z+dz
+               if xx<0 || yy<0 || zz<0 || xx>=r || yy>=r || zz>=r { continue }
+               def f64 d2=float(dx*dx+dy*dy+dz*dz)
+               if d2>5.0 { continue }
+               def ptr p=photons+16*_idx(r,xx,yy,zz)
+               def f64 w=1.0/(1.0+d2)
+               rr+=w*float(load32_f32(p,0)) gg+=w*float(load32_f32(p,4))
+               bb+=w*float(load32_f32(p,8))
+            } } } }
    ;; Photon *density*, not the mean of hit colors: each emitted photon owns
    ;; 128/PHOTONS normalized units of source power, accumulated with a compact
    ;; 2-cell spatial kernel and divided by its disk footprint. An occluder
@@ -631,7 +648,7 @@ fn _prt_sample(dict cache,int x,int y,int z,list sun) list {
 
 fn bake(dict cache,int pixels=384,list sun=[0.35,0.85,0.4]) ptr {
    "Returns a NEW owned shader-compatible 3D irradiance atlas. Source
-   is borrowed; caller owns this output and may rebake probe transitions or
+   is borrowed ; caller owns this output and may rebake probe transitions or
    PRT sky direction with no source transport recalc / no ray re-tracing."
    if !is_dict(cache) || !cache.get("data",0) { return 0 }
    def ptr src=cache.get("source",0)
@@ -645,19 +662,19 @@ fn bake(dict cache,int pixels=384,list sun=[0.35,0.85,0.4]) ptr {
    def ptr work=mode=="photons" && cache.get("data2",0) ? zalloc(8*(PHOTON_NEIGHBORS+1)) : 0
    mut int queries=0
    for z in range(r) { for y in range(r) { for x in range(r) {
-      def int color=_packed(src,x,y,z)
-      if (color&0xff000000)==0 { continue }
-      mut list rgb=[0.0,0.0,0.0]
-      if mode=="cards" { rgb=_card_sample(cache,x,y,z) }
-      elif mode=="lightmap" { rgb=_lightmap_sample(cache,x,y,z) }
-      elif mode=="probes" { rgb=_probe_sample(cache,x,y,z,pixels) }
-      elif mode=="photons" { rgb=_photon_sample(cache,x,y,z,work) if work { queries+=1 } }
-      elif mode=="prt" { rgb=_prt_sample(cache,x,y,z,sun) }
-      def int red=int(255.0*sqrt(clamp(float(rgb.get(0,0.0)),0.0,1.0))+0.5)
-      def int green=int(255.0*sqrt(clamp(float(rgb.get(1,0.0)),0.0,1.0))+0.5)
-      def int blue=int(255.0*sqrt(clamp(float(rgb.get(2,0.0)),0.0,1.0))+0.5)
-      store32(out+48,(color&0xff000000)|red|(green<<8)|(blue<<16),_src_off(src,x,y,z))
-   } } }
+            def int color=_packed(src,x,y,z)
+            if (color&0xff000000)==0 { continue }
+            mut list rgb=[0.0,0.0,0.0]
+            if mode=="cards" { rgb=_card_sample(cache,x,y,z) }
+            elif mode=="lightmap" { rgb=_lightmap_sample(cache,x,y,z) }
+            elif mode=="probes" { rgb=_probe_sample(cache,x,y,z,pixels) }
+            elif mode=="photons" { rgb=_photon_sample(cache,x,y,z,work) if work { queries+=1 } }
+            elif mode=="prt" { rgb=_prt_sample(cache,x,y,z,sun) }
+            def int red=int(255.0*sqrt(clamp(float(rgb.get(0,0.0)),0.0,1.0))+0.5)
+            def int green=int(255.0*sqrt(clamp(float(rgb.get(1,0.0)),0.0,1.0))+0.5)
+            def int blue=int(255.0*sqrt(clamp(float(rgb.get(2,0.0)),0.0,1.0))+0.5)
+            store32(out+48,(color&0xff000000)|red|(green<<8)|(blue<<16),_src_off(src,x,y,z))
+         } } }
    if work {
       cache["photon_kd_queries"]=queries
       cache["photon_kd_tests"]=int(tri.read_f(work,PHOTON_NEIGHBORS))

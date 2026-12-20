@@ -20,6 +20,7 @@ def records=group.get("gpu_parts",[])
 for i in range(1,4) {
    assert(int(records[i][2])==int(records[0][2]) && int(records[i][4])==int(records[0][4]),"one resident vertex and index allocation shared across instances")
 }
+
 def ident=mat.mat4_identity()
 
 @effects(all)
@@ -55,8 +56,10 @@ for i in range(W*H) {
    hash=((hash^g)*16777619)&0xffffffff
    hash=((hash^bl)*16777619)&0xffffffff
 }
+
 assert(colored>2000,"all instances show colored pixels")
 free(a) free(b)
+
 ;; Changed visibility must fail open to exact per-part submission.
 def ptr slab=gfx._snapshot_data_ptr(group.get("gpu_parts_slab",0))
 store32(slab,0,228+256)

@@ -8,7 +8,7 @@ shape semantic_malformed_envelopes {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.reflect.semantic (semantic_get, semantic_items, semantic_functions, semantic_snapshot)
+use core.comp.reflect.semantic (semantic_get, semantic_items, semantic_functions, semantic_snapshot)
 use core.tuple (tuple)
 
 fn frozen(list values) tuple { tuple(values) }

@@ -289,7 +289,7 @@ fn _shader_ui_source_text(str name) str {
                         defs+="\n#define NY_VK_FOG_FAR float("+to_str(far)+")"
                         defs+="\n#define NY_VK_FOG_NEAR_FRACTION (float("+to_str(near)+")/100.0)"
                         defs+="\n#define NY_VK_FOG_COLOR vec3(float("+to_str(r)+")/255.0,float("+
-                           to_str(g)+")/255.0,float("+to_str(b)+")/255.0)"
+                        to_str(g)+")/255.0,float("+to_str(b)+")/255.0)"
                      }
                      if defs.len>0 { return replace(expanded,"#version 450","#version 450"+defs) }
                   }

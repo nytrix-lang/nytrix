@@ -42,7 +42,7 @@ fn projected_pixels(dict scene,int viewport_height) int {
    def hi=scene.get("fit_world_max",scene.get("max",[1.0,1.0,1.0]))
    def f64 extent=max(abs(float(hi.get(0,1.0))-float(lo.get(0,0.0))),
       max(abs(float(hi.get(1,1.0))-float(lo.get(1,0.0))),
-          abs(float(hi.get(2,1.0))-float(lo.get(2,0.0)))))
+         abs(float(hi.get(2,1.0))-float(lo.get(2,0.0)))))
    def f64 dx=float(scene.get("fit_cam_x",0.0))-float(scene.get("fit_target_x",0.0))
    def f64 dy=float(scene.get("fit_cam_y",0.0))-float(scene.get("fit_target_y",0.0))
    def f64 dz=float(scene.get("fit_cam_z",0.0))-float(scene.get("fit_target_z",0.0))
@@ -52,7 +52,7 @@ fn projected_pixels(dict scene,int viewport_height) int {
 }
 
 fn projected_pixels_live(dict scene,int viewport_height,
-      f64 eye_x,f64 eye_y,f64 eye_z,f64 camera_fov) int {
+   f64 eye_x,f64 eye_y,f64 eye_z,f64 camera_fov) int {
    "A per-frame projected diameter in actual view coordinates, not the static fit camera.
    The same object bounds can rebudget when either the camera or viewport changes."
    if viewport_height<1 { return 16 }
@@ -61,7 +61,7 @@ fn projected_pixels_live(dict scene,int viewport_height,
    if !is_list(lo) || !is_list(hi) || lo.len<3 || hi.len<3 { return 16 }
    def f64 extent=max(abs(float(hi.get(0,1.0))-float(lo.get(0,0.0))),
       max(abs(float(hi.get(1,1.0))-float(lo.get(1,0.0))),
-          abs(float(hi.get(2,1.0))-float(lo.get(2,0.0)))))
+         abs(float(hi.get(2,1.0))-float(lo.get(2,0.0)))))
    def f64 mid_x=(float(hi.get(0,1.0))+float(lo.get(0,0.0)))*0.5
    def f64 mid_y=(float(hi.get(1,1.0))+float(lo.get(1,0.0)))*0.5
    def f64 mid_z=(float(hi.get(2,1.0))+float(lo.get(2,0.0)))*0.5
@@ -84,12 +84,14 @@ fn _source_ok(ptr src) bool {
    def int w=int(load32(src,0)), h=int(load32(src,4))
    def int r=int(load32(src,8)), t=int(load32(src,12))
    r>=2 && r<=64 && t>=1 && t<=8 && t*t>=r &&
-      w==r*t && h==r*int((r+t-1)/t) && w<=512 && h<=512 &&
-      load64_f64(src,16)>0.0
+   w==r*t && h==r*int((r+t-1)/t) && w<=512 && h<=512 &&
+   load64_f64(src,16)>0.0
 }
 
 fn _pot(ptr p,int node) ptr { ptr_add(p,node*POT_STRIDE) }
+
 fn _live(ptr p,int node) ptr { ptr_add(p,node*LIVE_STRIDE) }
+
 fn _child(int node,int octant) int { node*8+1+octant }
 
 fn _cell_count(int res,int scale,int ix,int iy,int iz) int {

@@ -7,7 +7,7 @@ shape codegen_soa {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.codegen (soa_for)
+use core.comp.codegen (soa_for)
 
 @repr(c) struct SoaRecord {
    i32 id

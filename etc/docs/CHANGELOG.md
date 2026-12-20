@@ -6,6 +6,62 @@ Expanded release notes cover the underlying engineering and correctness work.
 Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Performance figures are recorded release measurements, not fresh benchmarks.
 
+## [0.12.0] - 2026-12-20
+
+- **Decompiler:** one IR for every architecture. `core/os/dis/decomp/ir.ny` is
+  the single middle-end; x86-64, AArch64 (`a64.ny`) and RISC-V RV64GC
+  (`rv64.ny`, compressed forms included) are front-ends that lower into it, so
+  flag recovery, slot promotion, structuring and Ny emission are written once.
+  Container unpacking (`container.ny`), `survey`/`open` front doors, symbolic
+  exploration (`symex.ny`) and one-word module names (`elfdefs`, `proofs`,
+  `render`, `sets`, `types`) landed in the same pass.
+  AArch64 decoding was checked against objdump on 87k instructions. Decompiled
+  output of the C corpus matches native results at O0-O3 for 46 functions per
+  architecture, except NEON bodies and switch jump tables the checker cannot
+  evaluate (RISC-V and AArch64 jump tables still decompile as indirect calls).
+  Callee arity now comes from a forward dataflow, unsigned 64-bit compares
+  print as `ult(a, b)`, 32-bit wraps around left shifts keep `i32()`, and
+  entry-block copy propagation no longer leaks into the block-entry parallel
+  copy.
+- **Compiler sources:** the Ny-side compiler modules move from `core/compiler`
+  to `core/comp`; lowering (`lower.c`, `stmt.h`), SSA, strength reduction, the
+  x86 object writer, JIT and the runtime core carry large reworks.
+- **Stdlib:** new network `fetch`/`sign` modules, GL `inspect`/`shadow`
+  modules, and a split museum and gallery viewer; crypto, GLTF, image and
+  archive parsers received fixes.
+- **Tests:** fixture layout under `etc/labs/tests` is reorganised (many
+  `.nshape` files consolidated), with new decompiler open/symex shapes.
+- **Version:** bumped to 0.12.0 across `CMakeLists.txt`, `src/base/version.c`,
+  `src/base/common.h` and the README badge.
+
+<details>
+<summary>Details</summary>
+
+This section was cut from a working tree that held roughly 1,850 uncommitted
+paths from several sessions; the bullets above describe the parts that were
+inspected. Figures from `changelog_audit.py --from HEAD --worktree`: 1660 files
+changed, +33228 / -93378 lines, 1055 test fixture paths removed (reorganised),
+28 stdlib modules removed from their old paths (moved), largest areas: tests,
+stdlib os, frontend lowering, backend optimizer passes, math/crypto/parsers.
+Several items listed here were not individually verified by a full test run;
+the commit body records the gate state.
+
+### Added
+
+- **Decompiler front-ends:** AArch64 (`a64.ny`, integer, FP and AdvSIMD
+  decoding verified against objdump on 87k instructions) and RISC-V RV64GC
+  (`rv64.ny`, compressed forms included) lower into the same IR as x86-64, so
+  structuring, flag recovery and Ny emission are shared. Decompiled output of
+  the C corpus matches native results on 46 functions at O0-O3 for each
+  architecture (the remaining mismatches are NEON bodies and jump tables the
+  checker cannot evaluate). Callee arity now comes from a small forward
+  dataflow instead of a linear scan; unsigned 64-bit compares print as
+  `ult(a, b)`; 32-bit wraps around left shifts keep `i32()` so right shifts
+  stay exact; entry-block copy propagation no longer leaks into the
+  parallel copy at block entry.
+
+</details>
+
 ## [0.11.0] - 2026-12-13
 
 - **Loop optimization:** pointer induction preserves the original byte offset
@@ -13,6 +69,165 @@ Performance figures are recorded release measurements, not fresh benchmarks.
 
 - **Ed25519:** typed limb indexing preserves RFC 8032 signing results in both
   default and LLVM standalone builds.
+
+- **Decompiler (IR engine):** new `core/os/dis/decomp/ir.ny` lifts x86-64 into
+  block-local symbolic statements with stack-slot promotion, lazy flags, DCE,
+  copy-propagation, dominator-based loop/if structuring, tail duplication,
+  switch/jump-table recovery and tail calls, and prints clean Ny (`if`/`while`,
+  named args, signed/unsigned compares). `decompile()` defaults to
+  `engine: "auto"` (IR first, legacy fallback; `"legacy"`/`"ir"` force one).
+  A differential oracle (decompiled text interpreted vs native on input grids)
+  matches 31/31 (-O0), 31/31 (-O1), 27/27 (-O2), 26/26 (-O3) corpus functions;
+  45/45 decompile at -O0..-O2, -O3 SSE-vectorised ones fall back to legacy.
+  The 9 decompiler shapes pass (three legacy-text shapes now pin
+  `engine: "legacy"`). Removed 71 stray `DBG` prints from `core.ny`.
+- **Symbolic execution:** new `core/os/dis/decomp/symex.ny` runs over the IR CFG
+  with forking, SMT path constraints, loop bounds, memory/ELF image reads and
+  libc models; `decomp.explore(path, fn, {args, find, avoid})` solves a 4-byte
+  crackme at -O0 and -O2 (find a block address, call name, stdout text, or
+  `["retval", n]`). `symbolic.ny` `project()` now loads ELF segments.
+- **Source extraction:** `decomp.extract(path)` decompiles every `ny_fn_*`
+  function of a Nytrix-built executable into one `.ny` file, folding runtime
+  helpers (`rt_any_add`, `rt_box_i64`, `rt_print_*`) back to operators and
+  `print(...)` (`core/os/dis/decomp/nytrix.ny`).
+- **Decompiler coverage:** on `libz.so` (stripped-style optimised code) the IR
+  engine now lifts 71 of 82 decodable functions (was 42): one-operand
+  `mul`/`imul`, `bt`, carry after `add`, 128-bit `movdqu`/`movaps`/`pxor`
+  moves and GOT tail calls (`jmp [rip+got]`). A second entry into a small loop
+  repeats the loop instead of emitting `goto` (-O2 corpus gotos 7 -> 3, oracle
+  29/29), and stack-protector traffic and dead callee-saved spills are hidden.
+  Remaining failures are decoder gaps (`test al, imm8`, 0x66/0xf3 SIMD forms)
+  in `src/code/backend/runtime/disasm.c`.
+- **Nytrix executables:** `decomp.extract` knows the Nytrix calling convention
+  (arg0 `rdi`, arg1 `rcx`, further args at `[entry_rsp+8+24*(k-2)]`), folds
+  tagged booleans (`true` is 8), `rt_tbuf_get_any`/`rt_tbuf_len_raw` to `xs[i]`
+  and `.len`, `rt_cstr_concat` to `+`, string literals from the image, and
+  inlines single-use temps; new shape `rev-decompiler-ir-symex-extract`.
+- **Decompiler readability:** compiler division idioms are recovered
+  (`x * 0x55555556 >> 32 - (x >> 31)` prints `x / 3`, `x - x / 3 * 3` prints
+  `x % 3`, the odd-constant multiply-and-compare divisibility test prints
+  `x % 3 == 0`), spilled branch conditions are named `c0`, `c1`, and
+  constant-stepped variables become `i`, `j`, `k`, `m`. Oracle unchanged at
+  31/31, 31/31, 29/29, 26/26 for -O0..-O3.
+- **Native SMT in the decompiler:** `symex.prove_branches` evaluates every
+  conditional branch, samples it on concrete inputs first (settles almost all
+  branches with no solver call), and only for branches that never went both
+  ways asks the native QF_BV solver whether the other side is UNSAT; proven
+  opaque predicates are folded before structuring (`decompile(..., {"prove":
+  false})` turns it off). Masks and zero-extends are pushed down to their real
+  width before bit-blasting, and conditions with wide variable multiply/divide
+  are never sent: a 64-bit `x*(x+1)` query had used 6.9 GB and OOM-killed a
+  run. Warm decompile of a small function: 0.1 s, 59 MB; 200 repeated
+  decompiles 288 MB. Solver state is released after each function.
+  Under the JIT route the runtime retains about 0.9 MB per decompile; module
+  globals are reset per call, so it is runtime heap retention, not a lingering
+  reference in the decompiler.
+- **Decoder (C):** `test al/eax, imm`, the 66-prefixed packed-integer family
+  (`punpck*`, `pcmpeq*`, `padd*`, ...) and `movq xmm` forms in
+  `src/code/backend/runtime/disasm.c`; the IR lifter handles `adc`/`sbb` and
+  `movq`. libz.so lifts 78 of 82 functions with the rebuilt decoder.
+- **Symbolic execution (angr-style):** `explore` takes `"stdin": N` (N symbolic
+  printable bytes) with models for `read`, `fgets`, `gets`, `getchar`, `scanf`
+  (`%s`/`%Ns`/`%d`), `strcpy` and `strcspn`; an `fgets`+`strcmp` password
+  binary is solved (`s3cr3t`) in the new shape. Division/modulo by a constant
+  uses `x = q*d + r, r < d` instead of a divider circuit, long chains are
+  named (`t = expr`) so the solver does not walk an exponential tree, and
+  every query is priced before it is sent: ones that would exceed about 1 GB
+  come back `unknown` (the path is kept and the solution is flagged
+  `unsolved`) instead of exhausting RAM (one run reached 50 GB before this).
+- **Open anything:** `decomp.open(path_or_bytes)` and `decomp.survey(...)` accept ELF, PE,
+  Mach-O (fat too), gzip/zlib/lz4/zip/tar/ar wrapped images (peeled recursively), and
+  headerless blobs (architecture guessed by decoder agreement, function recovered). Survey
+  reports layers removed, entropy and format-independent packing evidence (high entropy,
+  writable+executable sections, almost no imports). New module `decomp.container`; the zlib
+  codec gained `decompress_deflate` for bare deflate streams.
+- **Bigger real binaries:** `survey` follows `__libc_start_main(main, ...)` and decompiles the program's
+  `main` (gzip, xz, tar and sqlite3 all produce output in about 6-9 s, 1.9 GB peak dominated by compiling the decompiler).
+  Instructions with no model (`lgdt`, odd SSE) become opaque `asm_<mnemonic>` operations instead of failing the function.
+  `endbr64; push rbp` is no longer split into two functions. The C runtime start stub is cleaned.
+- **Moddable without code:** JSON profiles in `~/.config/nytrix/decomp/*.json`, `./.decomp/*.json`
+  or `opts.profile` add unpackers (`magic`/`skip`/`xor`/`codec`), call arities and renames.
+  Function addresses passed as arguments are named (`__libc_start_main(main, ...)`).
+- **Readable output:** C strings become literals (`puts("Access denied")`), imported data
+  becomes its symbol (`stdin`), address-taken stack buffers become `buf` with `buf[5]`
+  element accesses, the stack-protector canary traffic is removed wherever it appears, and
+  `v0 = 1; return v0` folds to `return 1`. Auto mode keeps the legacy renderer for bodies the
+  IR engine proves empty (pure vector shuffles).
+- **Decoder/lift coverage:** x86-64 `pshuflw/pshufhw`, `adc/sbb r,imm`, packed shifts by
+  immediate, `prefetch*`, `movlps/movhps/movlpd/movhpd`, short `xchg`, `cmp*sd/ss/ps/pd`,
+  `pinsrw/pextrw` decode; the IR lifts `movd`, `bswap`, `bsr/bsf/tzcnt/lzcnt/popcnt`,
+  `bts/btr/btc`, `cpuid`, `rep stos/movs`, `lock` forms, `mul`'s overflow flag, float
+  compare/convert, generic packed ops, indirect `jmp` as a tail call, and libc call arities
+  (so `free(arg0)` keeps its argument). Bulk lift of libz/liblzma/libzstd/libsqlite3 now
+  has zero failures (82/114/483/305 functions); self-assignments are dropped from output.
+- **Native SAT fix:** learned-clause reduction renumbered clauses through
+  `sat__sat_cdcl_compact`, which rebuilt the watch lists from the first two
+  literals instead of the current watch positions. Later propagation then
+  reported "conflicts" on satisfied clauses and the solver gave up with
+  `conflict_analysis_failed` on any query that survived the first restart
+  (multiplier chains, hashes). Reduction now only marks clauses deleted
+  (propagate drops them lazily), so a 6-byte djb2 + `% 7` password check is
+  solved by `explore` in 4 s / 1 GB and the answer opens the binary.
+  `sat__sat_grow_watchers` appends in place (building 6000 variables went
+  from 4.2 GB to 0.1 GB).
+- **Decompiler/symex stack slots:** a byte slot above an address-taken stack
+  slot is no longer promoted to a variable (a `char buf[]` filled by `fgets`
+  was read back as an unrelated local).
+- **Native SMT:** `sat__sat_bool_fresh` no longer clones the whole solver
+  per variable (CNF encode of a 32-bit variable multiply 293 ms -> 104 ms).
+  Encoding memory still grows about quadratically with gate count
+  (~0.5 GB for a 32-bit multiply); that remains open in `core/math/smt.ny`.
+- **Renames:** `cfg_sets`, `elf_types`, `render_text`, `smt_proofs`,
+  `type_library` in `core/os/dis/decomp/` are now `sets`, `elfdefs`, `render`,
+  `proofs`, `types`.
+- **Runtime fixes:** `set.len` returned 0 for sets with an odd element count,
+  because the managed-length fast path untagged the raw set count (1 became 0).
+  `rt_tbuf_index_any` rejected every non-tbuf receiver before reaching its
+  string, bytes, list and range cases, so `xs[i]` on a `seq`-typed string
+  panicked with `index_read out of range` (`it.map("ab", ...)`).
+  `lang/values` is back to 142/142 and `abi` to 146/146.
+- **Tests:** restored `no-stdlib-provider.nshape`, which the fixture merge had
+  folded into `no-use.nshape`; the no-std qualified-call fixtures import it by
+  file name, so they failed with `undefined symbol 'provider.add'`.
+- **Optimizer:** the x64 vector register allocator now ties an FMA result to a
+  dying addend, so `acc = a*b + acc` chains use `vfmadd231pd` in place. The
+  `dgemm` inner loop lost all 8 staging `vmovdqa` copies (hot-loop instructions
+  about -9%, 711k to 645k user instructions). Wall time is unchanged. Disable
+  with `NYTRIX_NO_FMA_ADDEND_TIE=1`.
+- **Optimizer:** new NYIR pass `static_array_fold` constant-folds loads from a
+  literal list that is never written and never escapes (`xs[i & 3]` after the
+  periodic unroll), so the arithmetic folds and the loop collapses. `intops`
+  NYR dropped from about 630 us to about 47 us with an unchanged checksum.
+  `--nyr-disable-pass=static_array_fold` or `NYTRIX_NO_STATIC_ARRAY_FOLD=1`
+  turns it off.
+- **Lowering:** a typed top-level `def list<int> tab = [literal]` that no
+  function references and nothing rebinds now reads with its literal length as
+  a constant: the per-iteration null test, header count load and slow-path
+  branch are gone (`fasta` loop 15 to 7 instructions, 4.02M to 2.23M user
+  instructions, checksum unchanged, NYR/LLVM 1.43x to 1.04x).
+- **Name resolution:** an explicit `use some.module` now beats a same-named
+  symbol that only arrived through the implicit bare-core surface, so
+  `use core` plus `use core.math.schedule` binds `lower(S, "gemm")` to the
+  schedule function instead of `core.str.lower` (`simd_fuzz` schedule tiles).
+  Only symbols the used module defines itself take priority; re-exports keep the
+  first-wins rule.
+- **Lowering:** enum payload bindings declared `str` (`Code.CodeValue(json, _)`)
+  carry the string scalar class, so the native verifier no longer rejects them
+  once `mem2reg` forwards the stored value (`comptime` 81/81).
+- **Lowering:** `list.get(i, "default")` is classified as a C string again.
+  The attached `any.get` declaration used to hide that, so `to_int(parts.get(1,
+  ""))` returned a pointer instead of parsing (`compiler-handoff-consumers`).
+- **Tests and tools:** `core.os.net.curl` is now `core.os.net.fetch`
+  (`fetch_request`, `fetch_get`, `fetch_body`), since it is the native HTTP
+  client and never loaded libcurl. The Museum probe runner and visual capture
+  checker are one native Nytrix program, `etc/labs/tests/bench/graphics/museum.ny`;
+  the Python scripts and their caches are gone. The Museum guide now lives in
+  the UI learn page. The Wayland file-clipboard driver and the SoundFont
+  generator are native Nytrix as well, so the test tree has no Python left.
+  About 880 single-shape `.nshape` files were folded into per-family
+  multi-shape files (for example `lang/values/list.nshape`); every shape name
+  is preserved. The single-file `lang/parity` and `lang/patterns` directories
+  joined `lang/language` and `lang/control-flow`.
 
 - **NYC** carries callback argument counts through array indexing and direct
   calls returning callbacks. The x86-64 encoder checks spill layout and call

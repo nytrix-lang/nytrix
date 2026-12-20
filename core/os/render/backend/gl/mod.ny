@@ -115,7 +115,7 @@ fn set_ui_material(int base_tex_id=-1, int alpha_u32=0, int vc_mode=12) any { s.
 
 fn create_texture(int width, int height, any pixels) int { t.create_texture(width, height, pixels) }
 
-fn create_texture_ex(int width, int height, any pixels, int format=37, int filter=1, int wrap_s=GL_REPEAT, int wrap_t=GL_REPEAT, bool use_mipmaps=false, int _upload_prebaked_bytes=0) int { t.create_texture_ex(width, height, pixels, format, filter, wrap_s, wrap_t, use_mipmaps, _upload_prebaked_bytes) }
+fn create_texture_ex(int width, int height, any pixels, int format=37, int filter=1, int wrap_s=GL_REPEAT, int wrap_t=GL_REPEAT, bool use_mipmaps=false, int _upload_prebaked_bytes=0, str usage="") int { t.create_texture_ex(width, height, pixels, format, filter, wrap_s, wrap_t, use_mipmaps, _upload_prebaked_bytes, usage) }
 
 fn create_cubemap(int face_size, list face_pixels_list) int { t.create_cubemap(face_size, face_pixels_list) }
 

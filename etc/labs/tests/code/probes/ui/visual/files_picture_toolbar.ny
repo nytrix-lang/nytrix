@@ -38,6 +38,7 @@ while panel.busy(host) && ticks()<deadline {
    panel.prepare(host,false)
    msleep(2)
 }
+
 assert(!panel.busy(host) && p["result"].get("kind")=="Image","real image decode")
 
 @effects(all)

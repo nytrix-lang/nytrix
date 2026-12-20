@@ -1,0 +1,96 @@
+shape raw_builtin_result_local {
+  family "runtime/compiler"
+  generator "regression"
+  features ["ny", "abi", "builtins", "raw"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=orc"
+  expect compile_and_run
+  expect_message "RAW-BUILTIN-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read, temp_dir)
+;; `__open_raw` returns a raw word. An inferred local holding it was passed
+;; to `__write_off` (a tagged-argument builtin) unboxed, so an odd fd such
+;; as 5 was decoded as 2 and the bytes went to stderr; a Wayland app wrote
+;; them into its compositor socket. Odd and even fds must both work.
+fn probe(str path) int {
+   def fd = __open_raw(path, 577, 420)
+   if fd < 0 { return -1 }
+   def written = __write_off(fd, "ok", 2, 0)
+   __close(fd)
+   fd
+}
+def str dir = temp_dir()
+mut list held = []
+mut int i = 0
+while i < 4 {
+   def str p = dir + "/ny-raw-builtin-" + to_str(i)
+   def int fd = probe(p)
+   assert(fd >= 0, "file opens")
+   def got = file_read(p)
+   assert(is_ok(got) && to_str(unwrap(got)) == "ok", "the write reached file descriptor " + to_str(fd))
+   ;; Keep a descriptor open so the next probe gets the other parity.
+   held = held.append(__open_raw(p, 0, 0))
+   i += 1
+}
+print("RAW-BUILTIN-OK")
+NY
+}
+
+shape test_raw_operands_dynamic_arith {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math (max)
+
+;; Raw integers must be boxed at the dynamic arithmetic boundary: `x / number`
+;; used to evaluate to nil when x was a raw product.
+mut sum = 12
+assert(sum * 100 / max(1, 4) == 300, "raw product over number")
+assert(sum / max(1, 4) == 3, "raw value over number")
+
+;; Same integer key, whether it arrives raw or dynamic.
+mut d = dict(8)
+mut k = 0x24001
+mut any dyn = k
+d[dyn] = 5
+assert(d[k] == 5, "raw lookup of a dynamic-stored key")
+assert(d[dyn] == 5, "dynamic lookup")
+mut any text = "name"
+d[text] = 7
+assert(d["name"] == 7, "dynamic string key")
+
+;; Absent environment values are nil, never integer zero.
+assert(__env_get("NYTRIX_DEFINITELY_UNSET_VARIABLE") == nil, "absent env is nil")
+print("ok")
+NY
+}
+
+shape raw_pointer_requires_an_explicit_string_type {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test", "runtime", "ffi", "provenance"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+fn any_id(any value) any { value }
+
+def raw = malloc_raw(8)
+assert(raw != nil, "raw allocation for C-string-shaped bytes")
+store8(raw, 88, 0)
+store8(raw, 0, 1)
+assert(!is_str(any_id(raw)),
+       "readable raw memory needs an explicit string type")
+assert(to_str(any_id(raw)) != "X",
+       "formatting does not infer a C string from raw allocation contents")
+free_raw(raw)
+0
+NY
+}

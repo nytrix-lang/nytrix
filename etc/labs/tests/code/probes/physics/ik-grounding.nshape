@@ -12,13 +12,14 @@ shape ik_grounding {
 use core
 use core.math.parse.3d.gltf as gltf
 use core.os.render.viewer.engine.assets.museum as museum
+use core.os.render.viewer.museum.session as session
 use core.math.physics.storage as st
 use core.math.physics.ik as ik
 use core.math.physics.ragdoll as rig
 use core.math.physics.solver as solver
 use core.math.physics.bvh as tri
 use core.math.physics.bvh (write_f,read_f)
-def data=gltf.load_gltf_file(museum.mannequin)
+def data=session.load(museum.mannequin)
 def tree=tri.create(2)
 assert(tri.add(tree,-4.0,0.12,-4.0,-4.0,0.12,4.0,4.0,0.12,4.0),"floor")
 assert(tri.add(tree,-4.0,0.12,-4.0,4.0,0.12,4.0,4.0,0.12,-4.0) && tri.build(tree),"floor")
@@ -44,7 +45,7 @@ st.destroy(w)
 tri.destroy(tree)
 use core.math.physics.collider as c
 fn stairs(dict skin) {
-   def data=gltf.load_gltf_file(museum.park)
+   def data=session.load(museum.chamber)
    data["scene_index"]=museum.embedded_scene
    def group=gltf.gltf_to_mesh_group_indexed(data,0,0)
    def tree=c.from_parts(group.get("parts",[]))

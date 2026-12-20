@@ -41,8 +41,11 @@ fn release(ptr proxy) {
 }
 
 fn tested(ptr proxy) int { proxy ? load64(proxy,16) : 0 }
+
 fn rejected(ptr proxy) int { proxy ? load64(proxy,24) : 0 }
+
 fn steps(ptr proxy) int { proxy ? load64(proxy,48) : 0 }
+
 fn marched(ptr proxy) int { proxy ? load64(proxy,56) : 0 }
 
 fn _row(ptr grid,int k,f64 t) f64 {

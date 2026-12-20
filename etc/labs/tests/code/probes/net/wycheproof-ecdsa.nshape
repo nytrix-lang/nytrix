@@ -1,0 +1,61 @@
+shape wycheproof_ecdsa_p256_p384_full_vectors {
+  suite "native"
+  family "net"
+  generator "deterministic"
+  features [crypto ecdsa-p256 ecdsa-p384 wycheproof]
+  timeout 240
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.parse.data.json (json_decode)
+use core.math.hash (sha256_bytes, sha384_bytes)
+use core.math.public_key.ecc.ecdsa (ecdsa_verify_sec1)
+
+fn check_ecdsa_suite(str path,str curve,int want_valid,int want_invalid) int {
+   def parsed=json_decode(unwrap(file_read(path)))
+   assert(parsed.get("algorithm","")=="ECDSA","load pinned Wycheproof ECDSA vectors")
+   def groups=parsed.get("testGroups",[])
+   mut valid_count=0
+   mut invalid_count=0
+   mut failures=[]
+   mut group_index=0
+   while group_index<groups.len {
+      def group=groups.get(group_index,{})
+      def public_key=to_str(group.get("publicKey",{}).get("uncompressed","")).unhex()
+      def tests=group.get("tests",[])
+      mut test_index=0
+      while test_index<tests.len {
+         def test=tests.get(test_index,{})
+         def msg=to_str(test.get("msg","")).unhex()
+         def signature=to_str(test.get("sig","")).unhex()
+         def result=to_str(test.get("result",""))
+         def digest=curve=="p256"?sha256_bytes(msg):sha384_bytes(msg)
+         def accepted=ecdsa_verify_sec1(digest,signature,public_key,curve)
+         if result=="valid" {
+            valid_count+=1
+            if !accepted { failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" valid signature rejected") }
+         } elif result=="invalid" {
+            invalid_count+=1
+            if accepted { failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" invalid signature accepted") }
+         } else {
+            failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" unknown result")
+         }
+         test_index+=1
+      }
+      group_index+=1
+   }
+   if failures.len>0 {
+      mut i=0
+      while i<failures.len { print("Wycheproof ECDSA "+curve+" failure: "+to_str(failures.get(i,""))) i+=1 }
+   }
+   assert(valid_count==want_valid && invalid_count==want_invalid,"execute all "+curve+" vectors")
+   assert(failures.len==0,"ECDSA "+curve+" Wycheproof valid and invalid vectors pass")
+   valid_count+invalid_count
+}
+
+def p256_count=check_ecdsa_suite("etc/assets/dict/crypto/wycheproof/ecdsa_secp256r1_sha256_test.json","p256",174,310)
+def p384_count=check_ecdsa_suite("etc/assets/dict/crypto/wycheproof/ecdsa_secp384r1_sha384_test.json","p384",194,310)
+print("Wycheproof ECDSA passed "+to_str(p256_count+p384_count)+" vectors")
+NY
+}

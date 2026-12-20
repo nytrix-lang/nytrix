@@ -1,0 +1,2793 @@
+shape studio_compact_menus {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "COMPACT-MENUS-OK"
+  timeout 120
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.editor.commands as commands
+use core.os.render.viewer.engine.editor.inspect.passes as passes
+use core.os.render.window.consts
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,800,"Compact Studio menus"),"CPU mock")
+gui.set_headless_input(true)
+gui.set_scale(0.85)
+gui.set_dense(true)
+mut list camera_names=["Camera A","Camera B"]
+mut int camera_index=1
+mut dict viewport={}
+mut bool toolbar_controls=false
+mut bool camera_selector=false
+mut bool pass_selector=false
+mut bool unified=false
+
+;; Match the editor's titleless, dense menu bar, with enough framebuffer
+;; room for the nested popup even when the owner is narrow.
+fn frame(int k=0,f64 width=640.0,f64 budget=-1.0,bool mesh=false,bool snap=false,bool loaded=true) str {
+   if k!=0 { assert(gui.feed_event(EVENT_KEY_PRESSED,{"key":k}),"menu key "+to_str(k)) }
+   gui.prepare_input(0,1000.0,800.0)
+   gui.begin_frame(0,0,1000.0,800.0)
+   gui.begin_window("compact","",0.0,0.0,width*gui.scale(),72.0,{"titlebar":false,"pinned":true,"movable":false,"resizable":false,"scrollable":false})
+   def state=loaded ? {"gltf_data":{},"undo":["previous"]} : {}
+   if unified { viewport["has_scene"]=loaded && !bool(viewport.get("asset_preview",false)) }
+   def action=commands.draw_compact_menu(state,camera_names,camera_index,budget>=0.0 ? budget : gui.remaining_w()/gui.scale(),mesh,snap,viewport,toolbar_controls,camera_selector,pass_selector,unified)
+   gui.end_window()
+   gui.end_frame()
+   unified && action=="" ? to_str(viewport.get("action","")) : action
+}
+
+fn widgets() list {
+   def tree=gui.accessibility_tree()
+   mut list nodes=[]
+   for window in tree.get("children",[]) {
+      for node in window.get("children",[]) { nodes=nodes.append(node) }
+   }
+   for node in tree.get("orphans",[]) { nodes=nodes.append(node) }
+   nodes
+}
+
+fn suffix(str id) dict {
+   for node in widgets() { if str.endswith(node.get("id",""),"::"+id) { return node } }
+   {}
+}
+
+fn command_item(str label) dict {
+   for node in widgets() {
+      if node.get("name","")==label && node.get("role","")=="menuitem" { return node }
+   }
+   {}
+}
+
+fn activate(dict item) {
+   assert(item.len>0,"visible menu control")
+   assert(gui.accessibility_action(item["id"],"activate"),"activate "+to_str(item["name"]))
+}
+
+fn open_menu(str id,f64 width=640.0,f64 budget=-1.0,bool mesh=false,bool snap=false,bool loaded=true) {
+   activate(suffix(id+"#menu"))
+   assert(frame(0,width,budget,mesh,snap,loaded)=="","opening menu emits no command")
+   assert(frame(0,width,budget,mesh,snap,loaded)=="","measured menu emits no command")
+   assert(gui.any_popup_open(),"popup open")
+   assert(suffix(id+"#menu").get("expanded",false),"menu is expanded: "+id)
+}
+
+fn choose(str label,str expected,f64 width=640.0,f64 budget=-1.0,bool mesh=false,bool snap=false,bool loaded=true) {
+   def item=command_item(label)
+   assert(item.len>0,"command visible: "+label)
+   def r=item["bounds"]
+   assert(float(r[0])>=0.0 && float(r[0])+float(r[2])<=1000.0+1.0 &&
+      float(r[1])>=0.0 && float(r[1])+float(r[3])<=800.0+1.0,"command inside framebuffer: "+label)
+   activate(item)
+   assert(frame(0,width,budget,mesh,snap,loaded)==expected,"dispatch "+expected)
+   assert(!gui.any_popup_open(),"command dismisses entire popup chain")
+}
+
+fn bar(f64 width,f64 budget=-1.0,bool narrow=false) {
+   assert(frame(0,width,budget)=="","idle bar")
+   def ids=narrow ? ["compact_all"] : ["compact_edit","compact_view","compact_engine"]
+   def labels=narrow ? ["Engine"] : ["Edit","View","Tools"]
+   mut f64 right=0.0
+   mut f64 y=-1.0
+   mut int count=0
+   for node in widgets() {
+      if node.get("parent")!="window:compact" { continue }
+      assert(count<ids.len && node.get("id")=="compact::"+ids[count]+"#menu" &&
+         node.get("name")==labels[count],"correct top-level menu order")
+      assert(node.get("has_popup",false) && !node.get("disabled",true),"accessible menu header")
+      def r=node["bounds"]
+      if y<0.0 { y=float(r[1]) }
+      assert(float(r[0])>=right && abs(float(r[1])-y)<=1.0,"single non-overlapping menu row")
+      right=float(r[0])+float(r[2])
+      assert(right<=width*0.85+1.0,"menu header within owner")
+      if budget>=0.0 { assert(right<=budget*0.85+5.0,"menu header respects logical width budget") }
+      count+=1
+   }
+   assert(count==ids.len,"complete menu bar")
+}
+
+;; The ordinary four-menu layout, including state-dependent labels and
+;; selected-camera and snapping checkmarks, calls the real compact entry.
+bar(640.0)
+_=frame(0,640.0,-1.0,true)
+open_menu("compact_view",640.0,-1.0,true)
+choose("Save mesh copy","save_mesh",640.0,-1.0,true)
+open_menu("compact_edit")
+open_menu("compact_sub_3")
+choose("Open asset browser","files")
+open_menu("compact_edit")
+assert(command_item("Undo transform").len>0 && !command_item("Undo transform").get("disabled",true),"available undo")
+assert(command_item("Redo transform").get("disabled",false),"unavailable redo")
+assert(!gui.accessibility_action(command_item("Redo transform")["id"],"activate"),"disabled command cannot dispatch")
+choose("Edit mesh","mesh")
+_=frame(0,640.0,-1.0,false,true)
+open_menu("compact_edit",640.0,-1.0,false,true)
+open_menu("compact_sub_3",640.0,-1.0,false,true)
+assert(command_item("Toggle snapping").get("checked",false),"snap state")
+choose("Move gizmo","gizmo move",640.0,-1.0,false,true)
+
+open_menu("compact_view")
+assert(command_item("Camera B").get("checked",false),"current saved camera")
+choose("Camera A","camera 1")
+open_menu("compact_view")
+choose("Hierarchy","outliner")
+def pages=["Scene","Viewport & lighting","Rendering","Saved cameras","Physics","Pose","Mesh","Global"]
+for i in range(pages.len) {
+   open_menu("compact_view")
+   open_menu("property_pages")
+   def item=command_item(pages[i])
+   assert(item.get("shortcut","")=="Alt+"+to_str(i+1),"property shortcut label")
+   choose(pages[i],"properties "+to_str(i))
+}
+
+open_menu("compact_engine")
+open_menu("compact_sub_2")
+choose("Wireframe","shading wireframe")
+open_menu("compact_engine")
+open_menu("compact_sub_5")
+assert(command_item("Voxel play").get("disabled",false),"inactive voxel command is disabled")
+choose("Voxelize static asset","voxel build")
+open_menu("compact_engine")
+open_menu("compact_sub_6")
+choose("Frame Profiler","stats")
+open_menu("compact_engine")
+choose("Command reference","help")
+
+;; Empty scenes still permit loading files, properties and global tools.
+_=frame(0,640.0,-1.0,false,false,false)
+open_menu("compact_view",640.0,-1.0,false,false,false)
+assert(command_item("Save camera copy").get("disabled",false),"no scene to save")
+_=frame(KEY_ESCAPE,640.0,-1.0,false,false,false)
+open_menu("compact_edit",640.0,-1.0,false,false,false)
+open_menu("compact_sub_3",640.0,-1.0,false,false,false)
+choose("Open asset browser","files",640.0,-1.0,false,false,false)
+open_menu("compact_view",640.0,-1.0,false,false,false)
+open_menu("property_pages",640.0,-1.0,false,false,false)
+choose("Scene","properties 0",640.0,-1.0,false,false,false)
+
+;; Real key events: F10, header wrap, row navigation, submenu opening,
+;; Escape one level at a time, and Enter dispatch from a nested menu.
+_=frame()
+assert(frame(KEY_F10)=="" && suffix("compact_edit#menu").get("expanded",false),"F10 opens Edit")
+_=frame(KEY_DOWN)
+assert(frame(KEY_ENTER)=="mesh" && !gui.any_popup_open(),"keyboard accepts Edit command")
+_=frame(KEY_F10)
+assert(frame(KEY_LEFT)=="" && suffix("compact_engine#menu").get("expanded",false),"Left wraps Edit to Tools")
+_=frame(KEY_DOWN)
+assert(str.endswith(gui.focused_id(),"::compact_sub_2#menu"),"keyboard focuses Render submenu")
+_=frame(KEY_RIGHT)
+assert(suffix("compact_sub_2#menu").get("expanded",false),"Right opens Render submenu")
+_=frame(KEY_ESCAPE)
+assert(gui.any_popup_open() && suffix("compact_engine#menu").get("expanded",false) &&
+   !suffix("compact_sub_2#menu").get("expanded",false),"Escape dismisses only child")
+_=frame(KEY_RIGHT)
+_=frame(KEY_DOWN)
+assert(frame(KEY_ENTER)=="focus" && !gui.any_popup_open(),"keyboard accepts nested Render command")
+_=frame(KEY_F10)
+_=frame(KEY_ESCAPE)
+assert(!gui.any_popup_open(),"Escape dismisses root")
+print("COMPACT-FOUR-MENUS-OK")
+
+;; Narrow owner falls back to one Engine header containing all four groups.
+;; The fallback uses the same actions, not a second catalog.
+bar(130.0,-1.0,true)
+open_menu("compact_all",130.0)
+for id in ["compact_edit","compact_view","compact_engine"] {
+   assert(suffix(id+"#menu").len>0,"fallback retains "+id)
+}
+open_menu("compact_view",130.0)
+open_menu("property_pages",130.0)
+choose("Mesh","properties 6",130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_engine",130.0)
+open_menu("compact_sub_6",130.0)
+choose("Output log","drawer console",130.0)
+_=frame(KEY_F10,130.0)
+_=frame(KEY_DOWN,130.0)
+assert(str.endswith(gui.focused_id(),"::compact_edit#menu"),"fallback keyboard first group")
+_=frame(KEY_RIGHT,130.0)
+assert(suffix("compact_edit#menu").get("expanded",false),"fallback opens Edit by keyboard")
+_=frame(KEY_DOWN,130.0)
+assert(frame(KEY_ENTER,130.0)=="mesh" && !gui.any_popup_open(),"fallback keyboard dispatch")
+_=frame(KEY_F10,130.0)
+_=frame(KEY_DOWN,130.0)
+_=frame(KEY_RIGHT,130.0)
+_=frame(KEY_ESCAPE,130.0)
+assert(gui.any_popup_open() && suffix("compact_all#menu").get("expanded",false),"fallback child Escape")
+_=frame(KEY_ESCAPE,130.0)
+assert(!gui.any_popup_open(),"fallback root Escape")
+print("COMPACT-PHYSICAL-FALLBACK-OK")
+;; A caller's explicit width budget can be smaller than its host window.
+;; This is the same logical-width contract as the original commands.draw.
+bar(640.0,130.0,true)
+open_menu("compact_all",640.0,130.0)
+open_menu("compact_edit",640.0,130.0)
+open_menu("compact_sub_3",640.0,130.0)
+choose("Open asset browser","files",640.0,130.0)
+bar(640.0)
+print("COMPACT-NARROW-MENUS-OK")
+
+;; Long camera catalogs do not crowd panel navigation or truncate cameras.
+;; Only the first nine entries advertise numeric shortcuts.
+camera_names=["A","B","C","D","E"]
+camera_index=4
+_=frame()
+open_menu("compact_view")
+assert(suffix("saved_cameras#menu").get("name","")=="Saved cameras (5)" && !command_item("E").len,"long cameras folded")
+assert(command_item("Next camera").len>0 && command_item("Previous camera").len>0 && command_item("Hierarchy").len>0,"camera navigation and panels remain direct")
+open_menu("saved_cameras")
+assert(command_item("E").get("checked",false) && command_item("E").get("shortcut","")=="5","camera check and shortcut")
+choose("E","camera 5")
+
+camera_names=[]
+for i in range(17) { camera_names=camera_names.append("Shot "+to_str(i+1)) }
+camera_index=16
+_=frame()
+open_menu("compact_view")
+open_menu("saved_cameras")
+assert(suffix("camera_range_0#menu").len>0 && suffix("camera_range_12#menu").len>0 && !command_item("Shot 17").len,"large catalog split into ranges")
+open_menu("camera_range_0")
+assert(command_item("Shot 9").get("shortcut","")=="9" && command_item("Shot 10").get("shortcut","")=="" ,"only available hotkeys advertised")
+choose("Shot 10","camera 10")
+open_menu("compact_view")
+open_menu("saved_cameras")
+;; A focused submenu can be entered and activated with actual key events.
+assert(gui.request_focus(suffix("camera_range_12#menu")["id"]),"focus camera range")
+assert(frame(KEY_RIGHT)=="" && suffix("camera_range_12#menu").get("expanded",false),"keyboard opens camera range")
+_=frame()
+assert(command_item("Shot 17").get("checked",false) && command_item("Shot 17").get("shortcut","")=="" ,"late selected camera visible")
+assert(gui.request_focus(command_item("Shot 17")["id"]),"focus saved camera")
+assert(frame(KEY_ENTER)=="camera 17" && !gui.any_popup_open(),"keyboard selects late camera")
+;; A scene may unload between an input event and its next frame. Even an
+;; already-open camera range must not dispatch its formerly enabled row.
+open_menu("compact_view")
+open_menu("saved_cameras")
+open_menu("camera_range_12")
+activate(command_item("Shot 17"))
+assert(frame(0,640.0,-1.0,false,false,false)=="","queued stale camera action ignored on unload")
+gui.close_all_popups()
+_=frame()
+assert(commands.hotkey(KEY_9,false,true,true,17)=="camera 9","numeric shortcuts unchanged")
+assert(commands.hotkey(KEY_M,false,true,true,17)=="map","map keyboard unchanged")
+
+;; New viewport capability reorganizes only compact menus. Render's
+;; duplicate focus/fit entries and duplicate property links move to View.
+camera_names=["Camera A","Camera B"]
+camera_index=1
+viewport={"helpers":true,"grid":true,"axes":false,"transform":true,"bounds":false,"orientation":true,"is_ortho":true,
+   "view_direction":"front","shading":"normals","pass":""}
+_=frame()
+open_menu("compact_view")
+open_menu("viewport_actions")
+assert(command_item("Orthographic").get("checked",false) && !command_item("Perspective").get("checked",false),"projection checkmarks")
+assert(command_item("Grid").get("checked",false) && !command_item("Axes").get("checked",false),"helper checkmarks")
+assert(command_item("Focus selection").get("shortcut","")=="F" && command_item("Viewport & lighting").get("shortcut","")=="Alt+2","existing shortcuts preserved")
+choose("Focus selection","focus")
+for pair in [["Fit scene","autofit"],["Orthographic","ortho on"],["Perspective","persp on"],["Viewport helpers","viewport helpers"],["Grid","viewport grid"],["Axes","viewport axes"],["Transform gizmo","viewport transform"],["Selection bounds","viewport bounds"],["Orientation widget","viewport orientation"],["Reset viewport helpers","viewport reset"],["Viewport & lighting","properties 1"],["Rendering","properties 2"]] {
+   open_menu("compact_view")
+   open_menu("viewport_actions")
+   choose(pair[0],pair[1])
+}
+open_menu("compact_view")
+open_menu("property_pages")
+assert(!command_item("Viewport & lighting").len && !command_item("Rendering").len,"viewport properties not duplicated")
+choose("Mesh","properties 6")
+open_menu("compact_engine")
+open_menu("compact_sub_2")
+assert(!command_item("Focus").len && !command_item("Fit scene").len,"viewport actions not duplicated in Render")
+assert(!command_item("Wireframe").len && !command_item("Lit").len,"shading actions moved to View")
+choose("Render view in tiles","bucket")
+open_menu("compact_view")
+open_menu("camera_direction")
+assert(command_item("Selected camera: Camera B").get("disabled",false),"selected camera status is read-only")
+assert(command_item("Front").get("checked",false) && !command_item("Back").get("checked",false),"known direction checkmark")
+for pair in [["Front","front"],["Back","back"],["Left","left"],["Right","right"],["Top","top"],["Bottom","bottom"]] {
+   choose(pair[0],"view "+pair[1])
+   open_menu("compact_view")
+   open_menu("camera_direction")
+}
+;; Use actual keyboard input to leave the submenu, re-enter and choose.
+assert(frame(KEY_ESCAPE)=="" && suffix("compact_view#menu").get("expanded",false) &&
+   !suffix("camera_direction#menu").get("expanded",false),"camera submenu Escape")
+assert(gui.request_focus(suffix("camera_direction#menu")["id"]),"focus direction submenu")
+assert(frame(KEY_RIGHT)=="" && suffix("camera_direction#menu").get("expanded",false),"keyboard opens directions")
+_=frame()
+assert(gui.request_focus(command_item("Top")["id"]),"focus Top")
+assert(frame(KEY_ENTER)=="view top" && !gui.any_popup_open(),"keyboard selects direction")
+
+camera_index=-1
+viewport["view_direction"]=""
+_=frame()
+open_menu("compact_view")
+open_menu("camera_direction")
+assert(command_item("Current view (no saved camera)").get("disabled",false),"free/current view is status, not invented action")
+for label in ["Front","Back","Left","Right","Top","Bottom"] {
+   assert(!command_item(label).get("checked",false),"unknown direction has no false checkmark")
+}
+choose("Bottom","view bottom")
+
+open_menu("compact_view")
+open_menu("viewport_shading")
+assert(command_item("Normals").get("checked",false) && !command_item("Lit").get("checked",false),"current shading checkmark")
+assert(command_item("Exit pass inspection").get("disabled",false),"normal output has no pass to exit")
+for pair in [["Lit","lit"],["Wireframe","wireframe"],["Normals","normals"],["Roughness / metallic","mr"],["Ambient occlusion","ao"],["Indirect light","gi"]] {
+   choose(pair[0],"shading "+pair[1])
+   open_menu("compact_view")
+   open_menu("viewport_shading")
+}
+gui.close_all_popups()
+viewport["pass"]="view_depth"
+_=frame()
+open_menu("compact_view")
+open_menu("viewport_shading")
+assert(!command_item("Normals").get("checked",false) && !command_item("Exit pass inspection").get("disabled",true),"pass inspection suppresses material checkmark")
+assert(gui.request_focus(command_item("Exit pass inspection")["id"]),"focus pass return")
+assert(frame(KEY_ENTER)=="pass normal" && !gui.any_popup_open(),"keyboard exits pass inspection")
+
+_=frame(0,640.0,-1.0,false,false,false)
+open_menu("compact_view",640.0,-1.0,false,false,false)
+assert(command_item("Camera A").get("disabled",false) && !gui.accessibility_action(command_item("Camera A")["id"],"activate"),"stale cameras cannot be selected without a scene")
+open_menu("camera_direction",640.0,-1.0,false,false,false)
+assert(command_item("Top").get("disabled",false) && !gui.accessibility_action(command_item("Top")["id"],"activate"),"direction unavailable without scene")
+_=frame(KEY_ESCAPE,640.0,-1.0,false,false,false)
+open_menu("viewport_actions",640.0,-1.0,false,false,false)
+assert(command_item("Focus selection").get("disabled",false) && command_item("Fit scene").get("disabled",false),"scene-dependent actions disabled without scene")
+choose("Grid","viewport grid",640.0,-1.0,false,false,false)
+_=frame(0,130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+open_menu("viewport_shading",130.0)
+choose("Exit pass inspection","pass normal",130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+open_menu("viewport_actions",130.0)
+choose("Reset viewport helpers","viewport reset",130.0)
+;; Older capability dictionaries have no shading/pass state. Commands
+;; still work without inventing a selected rendering mode.
+viewport={"helpers":true,"shading":"lit"}
+_=frame()
+open_menu("compact_view")
+open_menu("viewport_shading")
+assert(!command_item("Lit").get("checked",false),"missing pass state does not invent a checkmark")
+choose("Exit pass inspection","pass normal")
+;; A reachable top toolbar owns the overlapping actions. Keep the
+;; command reference, shading fallback, cameras and non-toolbar pages.
+toolbar_controls=true
+_=frame()
+open_menu("compact_edit")
+assert(!command_item("Undo transform").len && !command_item("Redo transform").len,"history moved to Transform")
+open_menu("compact_sub_3")
+assert(!command_item("Move gizmo").len && !command_item("Rotate gizmo").len && !command_item("Scale gizmo").len &&
+   !command_item("Toggle snapping").len && !command_item("Place on floor").len &&
+   !command_item("Select").len,"scene root controls moved to toolbar")
+choose("Generate voxel foliage","foliage 24681357")
+open_menu("compact_view")
+assert(!suffix("viewport_actions#menu").len && !suffix("camera_direction#menu").len,"projection and directions no longer duplicated")
+open_menu("property_pages")
+assert(!command_item("Scene").len && !command_item("Viewport & lighting").len && !command_item("Rendering").len,"inspect pages moved")
+choose("Mesh","properties 6")
+open_menu("compact_engine")
+open_menu("compact_sub_6")
+assert(!command_item("Frame Profiler").len,"statistics moved")
+choose("Output log","drawer console")
+_=frame(0,130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+open_menu("viewport_shading",130.0)
+choose("Wireframe","shading wireframe",130.0)
+;; The host may not have enough room for a toolbar. Its original menu
+;; actions remain reachable, including in the narrow fallback.
+toolbar_controls=false
+_=frame(0,130.0)
+viewport["fly"]=true
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+open_menu("viewport_actions",130.0)
+assert(command_item("Navigate / Fly mode").len==0,"no duplicate fly-mode menu")
+gui.close_all_popups()
+_=frame(0,130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_edit",130.0)
+open_menu("compact_sub_3",130.0)
+choose("Move gizmo","gizmo move",130.0)
+assert(commands.hotkey(KEY_W,false,true,true,2)=="gizmo move" && commands.hotkey(KEY_T,false,true,true,2)=="gizmo scale" &&
+   commands.hotkey(KEY_G,false,true,true,2)=="" && commands.hotkey(KEY_R,false,true,true,2)=="","direct transforms have no competing tool shortcuts")
+;; Selectors can disappear independently at small widths. Only remove the
+;; exact duplicates while their corresponding selector is reachable.
+toolbar_controls=true
+camera_selector=true
+pass_selector=true
+_=frame()
+open_menu("compact_view")
+assert(!command_item("Camera A").len && !command_item("Free view").len && !suffix("viewport_shading#menu").len,"camera/pass duplicates removed")
+assert(command_item("Next camera").len>0 && command_item("Previous camera").len>0 && command_item("Map and saved views").len>0,"camera navigation still available")
+choose("Next camera","camera next")
+open_menu("compact_engine")
+open_menu("compact_sub_2")
+choose("Render view in tiles","bucket")
+camera_selector=false
+_=frame()
+open_menu("compact_view")
+assert(command_item("Camera A").len>0 && command_item("Free view").len>0 && !suffix("viewport_shading#menu").len,"camera fallback independent of pass")
+choose("Free view","camera free")
+camera_selector=true
+pass_selector=false
+_=frame()
+open_menu("compact_view")
+assert(!command_item("Camera A").len && suffix("viewport_shading#menu").len>0,"pass fallback independent of camera")
+open_menu("viewport_shading")
+choose("Lit","shading lit")
+camera_selector=false
+pass_selector=false
+toolbar_controls=false
+_=frame()
+assert(commands.hotkey(KEY_2,false,true,true,2)=="camera 2","numeric shortcuts survive consolidation")
+;; Production path: one View menu owns projection, cameras and property
+;; links; tools and the real pass selector are independent cells.
+unified=true
+viewport={"ortho":false,"has_scene":true,"selected":true,"part_selected":false,"direct_transform":true,"shading":"lit","pass":"","mode":0,"undo":true}
+toolbar_controls=true
+pass_selector=true
+camera_names=["Camera A","Camera B"]
+camera_index=1
+_=frame()
+assert(suffix("compact_view#menu").get("name","")=="View: Perspective","sole View identifies live projection")
+assert(suffix("compact_engine#menu").get("name","")=="Tools","global tools heading retains stable ID")
+open_menu("compact_view")
+assert(!suffix("viewport_actions#menu").len && !suffix("camera_direction#menu").len && !suffix("viewport_shading#menu").len,"no duplicate viewport groups with cells")
+assert(!suffix("viewport_all#menu").len && !command_item("Camera A").len,"tools and camera slots consolidated")
+assert(suffix("saved_cameras#menu").get("name","")=="Cameras (2): Camera B","current camera is discoverable")
+open_menu("saved_cameras")
+assert(command_item("Camera B").get("checked",false) && !command_item("Free view").get("checked",false),"authored camera selection checked")
+choose("Free view","camera free")
+camera_index=-1
+_=frame()
+open_menu("compact_view")
+open_menu("saved_cameras")
+assert(command_item("Free view").get("checked",false),"free view checked")
+choose("Camera A","camera 1")
+open_menu("compact_view")
+open_menu("viewport_projection")
+choose("Orthographic","")
+_=frame()
+assert(viewport["ortho"] && suffix("compact_view#menu").get("name","")=="View: Orthographic","projection state applied by shared rows")
+open_menu("compact_view")
+choose("Hierarchy","outliner")
+open_menu("compact_view")
+open_menu("property_pages")
+assert(suffix("property_pages#menu").get("name","")=="Inspector","Inspector is the visible name")
+assert(command_item("Material").get("disabled",true)==false,"root material link retained")
+choose("Material","inspect_material")
+open_menu("compact_view")
+open_menu("property_pages")
+choose("Rendering","inspect_render")
+open_menu("compact_view")
+open_menu("property_pages")
+choose("Mesh","properties 6")
+;; Long camera menus remain complete in the unified path.
+camera_names=[]
+for i in range(17) { camera_names=camera_names.append("Shot "+to_str(i+1)) }
+camera_index=16
+_=frame()
+open_menu("compact_view")
+open_menu("saved_cameras")
+open_menu("camera_slots")
+open_menu("camera_range_12")
+assert(command_item("Shot 17").get("checked",false),"late camera remains reachable")
+choose("Shot 17","camera 17")
+;; At widths where toolbar cells cannot fit, the global fallback carries
+;; the actual controls, including current pass availability.
+toolbar_controls=false
+pass_selector=false
+_=frame(0,130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+open_menu("viewport_all",130.0)
+open_menu("viewport_transform_menu",130.0)
+choose("Rotate gizmo","transform_rotate",130.0)
+assert(viewport["mode"]==1,"narrow fallback edits the same mode state")
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+open_menu("viewport_all",130.0)
+open_menu("viewport_transform_menu",130.0)
+open_menu("viewport_direct_menu",130.0)
+assert(suffix("viewport_direct_move").get("shortcut","")=="G","global narrow fallback exposes immediate transform")
+choose("Grab scene root","transform grab",130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+open_menu("viewport_all",130.0)
+open_menu("viewport_snap_menu",130.0)
+choose("Snap","",130.0)
+assert(viewport["snap"],"narrow fallback retains snap state")
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+open_menu("viewport_shading",130.0)
+open_menu("pass_targets",130.0)
+assert(command_item("Scene color").get("disabled",false) && command_item("View depth / emission").get("disabled",false),"CPU mock targets truthfully unavailable")
+gui.close_all_popups()
+_=frame(0,130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+open_menu("viewport_shading",130.0)
+for row in passes.catalog_for({},false) {
+   if row.get("target",false) { continue }
+   def item=suffix("shading_"+to_str(row["id"]))
+   assert(item.len>0 && item.get("name","")==row["label"] && !item.get("disabled",true),"narrow shading uses actual selector catalog: "+to_str(row["id"]))
+}
+choose("Normals","shading normals",130.0)
+;; Dedicated tool cells disappear without reintroducing a second copy in
+;; Edit/Render/Debug. View remains the only persistent owner of those rows.
+open_menu("compact_all",130.0)
+open_menu("compact_edit",130.0)
+assert(!command_item("Undo transform").len && !command_item("Redo transform").len,"unified fallback still owns transform history")
+open_menu("compact_sub_3",130.0)
+assert(!command_item("Move gizmo").len && !command_item("Toggle snapping").len && !command_item("Place on floor").len &&
+   !suffix("scene_direct_menu#menu").len,"no duplicate scene tools")
+choose("Generate voxel foliage","foliage 24681357",130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_engine",130.0)
+open_menu("compact_sub_2",130.0)
+assert(!command_item("Focus").len && !command_item("Fit scene").len && !command_item("Lit").len,"no duplicate view actions under Tools > Render")
+choose("Render view in tiles","bucket",130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_engine",130.0)
+open_menu("compact_sub_6",130.0)
+assert(!command_item("Frame Profiler").len,"statistics stay in View when tools collapse")
+choose("Profiler details","stats details",130.0)
+
+;; The asset-preview center is independent of the loaded scene camera.
+;; Keep global navigation and property pages, but no scene-only View rows.
+viewport["asset_preview"]=true
+_=frame()
+assert(suffix("compact_view#menu").get("name","")=="View: Asset preview","view describes the active center")
+open_menu("compact_view")
+for id in ["viewport_projection","viewport_directions","viewport_framing","saved_cameras","camera_navigation","viewport_all","viewport_shading"] {
+   assert(!suffix(id+"#menu").len,"preview hides scene-only group "+id)
+}
+assert(command_item("Frame statistics").len>0 && command_item("Hierarchy").len>0 &&
+   command_item("Appearance").len>0 && command_item("Workspace layout").len>0,"preview retains global view navigation")
+choose("Appearance","appearance")
+open_menu("compact_view")
+open_menu("property_pages")
+assert(command_item("Material").get("disabled",false),"preview does not expose a scene selection")
+choose("Rendering","inspect_render")
+_=frame(0,130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+assert(!suffix("viewport_projection#menu").len && !suffix("viewport_all#menu").len && !suffix("viewport_shading#menu").len,"narrow preview also omits scene controls")
+choose("Hierarchy","outliner",130.0)
+viewport["asset_preview"]=false
+_=frame(0,130.0)
+open_menu("compact_all",130.0)
+open_menu("compact_view",130.0)
+assert(suffix("viewport_projection#menu").len>0 && suffix("viewport_all#menu").len>0 &&
+   suffix("viewport_shading#menu").len>0,"return to scene restores normal menu ownership")
+open_menu("viewport_projection",130.0)
+assert(command_item("Orthographic").get("checked",false),"preview never mutates the scene projection")
+choose("Perspective","",130.0)
+assert(!viewport["ortho"],"restored scene controls execute")
+print("COMPACT-PREVIEW-OWNERSHIP-OK")
+print("COMPACT-UNIFIED-VIEW-OK")
+print("COMPACT-CAMERA-VIEWPORT-OK")
+gui.set_dense(false)
+gui.set_scale(1.0)
+gfx.shutdown()
+print("COMPACT-MENUS-OK")
+NY
+}
+
+shape studio_context_menus {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "STUDIO-CONTEXT-MENUS-OK"
+  timeout 120
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.editor.menus as ctx
+use core.os.render.window.consts
+
+mut dict st={"has_scene":true,"selected":true,"mode":1,"snap":true,"is_ortho":false,
+   "helpers":true,"grid":false,"undo":true,"redo":false,"pass":"view_depth","direct_transform":false}
+mut bool explicit_open=false
+mut bool keyboard_open=false
+mut f64 frame_h=720.0
+mut f64 mx=0.0, my=0.0
+mut str target="viewport"
+
+fn row(list rows,str id) dict {
+   for r in rows { if r.get("id","")==id { return r } }
+   return dict(0)
+}
+fn valid(list rows) {
+   mut list ids=[]
+   mut list actions=[]
+   for r in rows {
+      assert(r["id"]!="" && r["label"]!="" && r["action"]!="","complete row")
+      assert(!ids.contains(r["id"]) && !actions.contains(r["action"]),"no duplicate actions or IDs")
+      assert(!r["checked"] || r["enabled"],"disabled rows cannot be checked")
+      ids=ids.append(r["id"])
+      actions=actions.append(r["action"])
+   }
+}
+def viewport=ctx.viewport_rows(st)
+def hierarchy=ctx.hierarchy_rows(st)
+valid(viewport) valid(hierarchy)
+assert(row(viewport,"frame")["action"]=="focus" && row(viewport,"frame")["label"]=="Frame scene","actual scene scope")
+assert(row(viewport,"rotate")["checked"] && !row(viewport,"move")["checked"] && row(viewport,"snap")["checked"],"transform checkmarks")
+assert(row(viewport,"perspective")["checked"] && !row(viewport,"orthographic")["checked"],"projection state")
+assert(row(viewport,"pass_normal")["action"]=="pass normal","inspection escape")
+assert(row(viewport,"move")["label"]=="Move gizmo" && row(viewport,"move")["shortcut"]=="W","persistent mode")
+assert(!row(viewport,"direct_move")["enabled"] && row(viewport,"direct_move")["shortcut"]=="G","inspection blocks immediate transform")
+assert(row(viewport,"viewport_properties")["label"]=="Viewport inspector" &&
+   row(hierarchy,"scene_properties")["label"]=="Scene inspector" &&
+   row(hierarchy,"mesh_properties")["label"]=="Mesh inspector","Inspector labels retain command IDs")
+assert(!row(hierarchy,"select")["enabled"] && row(hierarchy,"deselect")["enabled"],"selection actions")
+assert(row(hierarchy,"undo")["enabled"] && !row(hierarchy,"redo")["enabled"],"history actions")
+def empty=ctx.viewport_rows({})
+assert(!row(empty,"frame")["enabled"] && !row(empty,"rotate")["enabled"],"scene unavailable")
+assert(!row(empty,"perspective")["checked"] && !row(empty,"orthographic")["checked"],"unknown state not fabricated")
+assert(row(empty,"pass_normal").len==0 && row(empty,"viewport_properties")["enabled"],"global context remains useful")
+assert(row(ctx.viewport_rows({"ortho":true}),"orthographic")["checked"],"context consumes canonical projection state")
+assert(ctx.viewport_rows({"asset_preview":true,"has_scene":true,"selected":true}).len==0,"asset preview has no scene context actions")
+assert(st["selected"] && st["mode"]==1 && st["pass"]=="view_depth","row construction does not mutate input")
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(800,720,"Context menus"),"CPU mock")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_dense(true)
+gui.set_headless_input(true)
+gui.set_scale(1.0)
+
+fn frame() str {
+   _=gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":mx,"y":my})
+   gui.prepare_input(0,800.0,frame_h)
+   gui.begin_frame(0,0,800.0,frame_h)
+   mut str action=""
+   if gui.begin_window("owner","",0.0,0.0,800.0,frame_h,{"titlebar":false,"pinned":true,"movable":false,"resizable":false,"scrollable":false}) {
+      gui.button("viewport","Viewport",160.0,40.0)
+      if target=="viewport" {
+         if explicit_open { _=ctx.open("view_ctx",mx,my) explicit_open=false }
+         action=ctx.draw_viewport("view_ctx",st,240.0,frame_h)
+      }
+      gui.button("hierarchy","Hierarchy",160.0,40.0)
+      if target=="hierarchy" { action=ctx.draw_item("node_ctx",ctx.hierarchy_rows(st),keyboard_open) keyboard_open=false }
+      elif target=="hierarchy_explicit" {
+         if explicit_open { _=ctx.open("node_explicit",mx,my) explicit_open=false }
+         action=ctx.draw_hierarchy("node_explicit",st)
+      }
+   }
+   gui.end_window()
+   gui.end_frame()
+   action
+}
+fn widget(str id) dict {
+   def tree=gui.accessibility_tree()
+   for win in tree.get("children",[]) {
+      for node in win.get("children",[]) {
+         if str.endswith(to_str(node.get("id","")),"::"+id) { return node }
+      }
+   }
+   for node in tree.get("orphans",[]) {
+      if str.endswith(to_str(node.get("id","")),"::"+id) { return node }
+   }
+   return dict(0)
+}
+fn at(str id) {
+   def node=widget(id)
+   assert(node.len>0,"visible item "+id)
+   def r=node["bounds"]
+   mx=float(r[0])+float(r[2])*0.5
+   my=float(r[1])+float(r[3])*0.5
+   assert(mx>=0.0 && mx<800.0 && my>=0.0 && my<frame_h,"item fits viewport")
+}
+fn pointer(int event,int button) str {
+   _=gui.feed_event(event,{"button":button,"x":mx,"y":my})
+   frame()
+}
+fn press_key(int k) str {
+   _=gui.feed_event(EVENT_KEY_PRESSED,{"key":k})
+   frame()
+}
+fn click(str id,str action) {
+   at(id)
+   def down=pointer(EVENT_MOUSE_BUTTON_PRESSED,0)
+   def up=pointer(EVENT_MOUSE_BUTTON_RELEASED,0)
+   assert((down==action && up=="") || (down=="" && up==action),"pointer emits exactly one action "+action)
+   assert(!gui.any_popup_open(),"command closes popup")
+}
+fn open_view() {
+   mx=760.0 my=frame_h-40.0
+   explicit_open=true
+   assert(frame()=="" && frame()=="" && gui.any_popup_open(),"explicit popup at viewport edge")
+}
+fn right_open() {
+   at("hierarchy")
+   assert(pointer(EVENT_MOUSE_BUTTON_PRESSED,1)=="" && pointer(EVENT_MOUSE_BUTTON_RELEASED,1)=="","right click only opens")
+   assert(frame()=="" && gui.any_popup_open(),"context visible")
+}
+
+_=frame()
+open_view()
+assert(widget("rotate").get("checked",false) && widget("helpers").get("checked",false),"live checks")
+assert(gui.wants_mouse(),"popup captures pointer")
+click("grid","viewport grid")
+st["view_direction"]="front"
+open_view()
+at("directions#menu")
+_=frame()
+_=frame()
+assert(widget("view_front").get("checked",false),"current direction in submenu")
+click("view_bottom","view bottom")
+open_view()
+assert(gui.request_focus(widget("pass_normal")["id"]),"focus inspection return")
+assert(press_key(KEY_ENTER)=="pass normal" && !gui.any_popup_open(),"keyboard dispatch")
+st["pass"]=""
+st["direct_transform"]=true
+open_view()
+at("direct_transform#menu")
+_=frame()
+_=frame()
+assert(widget("direct_move").get("shortcut","")=="G" && widget("direct_rotate").get("shortcut","")=="R" &&
+   widget("direct_scale").get("shortcut","")=="S","actual direct context choices")
+click("direct_move","transform grab")
+open_view()
+at("direct_transform#menu")
+_=frame()
+_=frame()
+assert(gui.request_focus(widget("direct_rotate")["id"]),"focus direct rotate")
+assert(press_key(KEY_ENTER)=="transform rotate" && !gui.any_popup_open(),"keyboard menu action starts direct transform")
+st["selected"]=false
+st["part_selected"]=true
+assert(row(ctx.viewport_rows(st),"direct_scale")["enabled"],"picked mesh part enables scene-root transform")
+st["selected"]=true
+st["part_selected"]=false
+open_view()
+at("direct_transform#menu")
+_=frame()
+_=frame()
+assert(gui.accessibility_action(widget("direct_scale")["id"],"activate"),"queue direct scale")
+st["direct_transform"]=false
+assert(frame()=="" && widget("direct_scale").get("disabled",false),"eligibility change rejects stale direct action")
+gui.close_all_popups()
+_=frame()
+st["direct_transform"]=true
+open_view()
+assert(press_key(KEY_ESCAPE)=="" && !gui.any_popup_open(),"Escape dismisses context")
+open_view()
+assert(gui.accessibility_action(widget("rotate")["id"],"activate"),"queue enabled transform")
+st["selected"]=false
+assert(frame()=="" && widget("rotate").get("disabled",false),"stale queued transform disabled")
+assert(!gui.accessibility_action(widget("rotate")["id"],"activate"),"disabled action rejected")
+assert(press_key(KEY_ESCAPE)=="" && !gui.any_popup_open(),"dismiss after selection change")
+st["selected"]=true
+open_view()
+assert(gui.accessibility_action(widget("rotate")["id"],"activate"),"queue transform before center changes")
+st["asset_preview"]=true
+assert(frame()=="" && !gui.any_popup_open(),"preview switch dismisses queued scene action")
+st["asset_preview"]=false
+open_view()
+mx=4.0 my=4.0
+assert(pointer(EVENT_MOUSE_BUTTON_PRESSED,0)=="" && pointer(EVENT_MOUSE_BUTTON_RELEASED,0)=="" && !gui.any_popup_open(),"outside click dismisses")
+
+target="hierarchy"
+_=frame()
+right_open()
+assert(widget("deselect").get("disabled",true)==false && widget("redo").get("disabled",false),"hierarchy live state")
+click("undo","undo")
+right_open()
+assert(gui.accessibility_action(widget("deselect")["id"],"activate"),"queue deselect")
+st["has_scene"]=false
+assert(frame()=="" && widget("deselect").get("disabled",false),"unload prevents stale action")
+_=press_key(KEY_ESCAPE)
+st["has_scene"]=true
+st["selected"]=false
+_=frame()
+assert(gui.request_focus(widget("hierarchy")["id"]),"focus hierarchy target")
+assert(press_key(KEY_MENU)=="" && frame()=="" && gui.any_popup_open(),"Menu key opens focused target")
+assert(press_key(KEY_DOWN)=="" && str.endswith(gui.focused_id(),"::frame"),"keyboard first enabled context row")
+assert(press_key(KEY_ENTER)=="focus" && !gui.any_popup_open(),"keyboard selects frame scene")
+target="hierarchy_explicit"
+_=frame()
+mx=210.0 my=140.0
+explicit_open=true
+assert(frame()=="" && frame()=="" && gui.any_popup_open(),"explicit hierarchy API")
+click("scene_properties","properties 0")
+
+;; The explicit viewport popup must scroll on short framebuffers. The
+;; ordinary camera submenu is flattened into the same bounded action list.
+target="viewport"
+frame_h=230.0
+_=frame()
+open_view()
+assert(!widget("directions#menu").len,"short popup flattens groups")
+at("frame")
+_=gui.feed_event(EVENT_MOUSE_SCROLL,{"dx":0.0,"dy":-100.0,"x":mx,"y":my})
+_=frame()
+click("viewport_properties","properties 1")
+open_view()
+;; Tab visits enabled commands and reveals them even beyond the initial
+;; clip. Generic explicit popups support Tab; item contexts support arrows.
+assert(press_key(KEY_TAB)=="" && str.endswith(gui.focused_id(),"::frame"),"first keyboard action")
+mut int steps=0
+while !str.endswith(gui.focused_id(),"::viewport_properties") && steps<ctx.viewport_rows(st).len {
+   assert(press_key(KEY_TAB)=="","Tab navigation does not dispatch")
+   steps+=1
+}
+assert(str.endswith(gui.focused_id(),"::viewport_properties") && widget("viewport_properties").len>0,"keyboard reveals last short menu item")
+assert(press_key(KEY_ENTER)=="properties 1" && !gui.any_popup_open(),"keyboard dispatch after reveal")
+gfx.shutdown()
+print("STUDIO-CONTEXT-MENUS-OK")
+NY
+}
+
+shape studio_menus {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_message "MENUS-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.editor.commands as commands
+use core.os.render.viewer.engine.ui.inspector as inspector
+use core.os.render.viewer.engine.ui.panels as panels
+use core.os.render.viewer.engine.editor.scope as scope
+use core.os.render.viewer.editor.ui.prompt as prompt
+use core.os.render.window.consts
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,800,"Menu"),"offscreen")
+gui.set_headless_input(true)
+fn frame(int k=0,f64 width=920.0) str {
+   if k!=0 { assert(gui.feed_event(EVENT_KEY_PRESSED,{"key":k}),"menu key "+to_str(k)) }
+   gui.prepare_input(0,1000.0,800.0)
+   gui.begin_frame(0,0,1000.0,800.0)
+   gui.begin_window("Studio","",0.0,0.0,width,150.0,{"titlebar":false,"pinned":true})
+   def action=commands.draw({"gltf_data":{}},["A","B"],0,width-24.0)
+   _=gui.button_at("target","Test",[214.0,94.0,55.0,23.0])
+   assert(gui.last_item_rect()[0]==214.0 && gui.last_item_rect()[2]==55.0,"tooltip belongs to positioned button")
+   gui.end_window()
+   gui.end_frame()
+   action
+}
+frame()
+frame(KEY_F10)
+assert(gui.any_popup_open(),"open")
+frame(KEY_DOWN)
+assert(frame(KEY_ENTER)=="mesh" && !gui.any_popup_open(),"accept Edit")
+frame(KEY_F10)
+frame(KEY_LEFT)
+frame(KEY_UP)
+assert(frame(KEY_ENTER)=="stats details","wrap to Debug and last item")
+frame(KEY_F10)
+frame(KEY_ESCAPE)
+assert(!gui.any_popup_open(),"escape")
+def state=prompt.context_state()
+prompt.context_open(state,0.0,0.0,{"scope":"editor"})
+def actions=prompt.context_actions_for(state)
+prompt.context_key(state,KEY_UP)
+assert(prompt.context_key(state,KEY_ENTER)==actions[actions.len-1][1],"context wrap")
+prompt.context_key(state,KEY_DOWN)
+assert(prompt.context_key(state,KEY_ENTER)==actions[0][1],"first command")
+state["page"]=gui.menu_capacity(148.0)
+prompt.context_key(state,KEY_PAGE_DOWN)
+assert(state["selection"]==state["page"],"page follows measured menu height")
+prompt.context_key(state,KEY_PAGE_UP)
+assert(state["selection"]==0,"page up clamps at first command")
+prompt.context_key(state,KEY_ESCAPE)
+assert(!prompt.context_is_open(state),"dismiss")
+;; A short, titleless menu must still show its final command on End.
+;; Retain that scroll position across frames, then wrap back to Home.
+fn menu_frame(int row, int target) {
+   gui.prepare_input(0,1000.0,800.0)
+   gui.begin_frame(0,0,1000.0,800.0)
+   gui.begin_window("short","",20.0,20.0,320.0,148.0,{"titlebar":false,"movable":false,"resizable":false,"pinned":true})
+   assert(gui.menu_height(18)>148.0,"short menu needs a scrollbar")
+   if row>=0 { gui.menu_reveal_row(row,18) }
+   mut i=0
+   while i<18 {
+      gui.menu_item(to_str(i),"Command")
+      if i==target {
+         def r=gui.last_item_rect()
+         assert(float(r[1])>=20.0 && float(r[1])+float(r[3])<=168.0,"focused command visible")
+      }
+      i+=1
+   }
+   gui.end_window()
+   gui.end_frame()
+}
+menu_frame(17,17)
+menu_frame(-1,17)
+menu_frame(0,0)
+fn tabs(int k,int current) int {
+   if k!=0 { assert(gui.feed_event(EVENT_KEY_PRESSED,{"key":k}),"tab key") }
+   gui.prepare_input(0,1000.0,800.0)
+   gui.begin_frame(0,0,1000.0,800.0)
+   gui.begin_window("view","",0.0,0.0,415.0,190.0,{"titlebar":false,"pinned":true})
+   def page=gui.tab_strip("page",["File","Tree","Style"],current,313.0,30.0)
+   assert(gui.tab_strip("other",["One","Two"],0,313.0,30.0)==0,"other strip unchanged")
+   gui.end_window()
+   gui.end_frame()
+   page
+}
+tabs(0,0)
+gui.request_focus("view::page#tab0")
+tabs(0,0)
+assert(tabs(KEY_LEFT,0)==2 && gui.focused_id()=="view::page#tab2","wrap left and move focus")
+assert(tabs(KEY_RIGHT,2)==0 && gui.focused_id()=="view::page#tab0","wrap right once")
+assert(tabs(KEY_END,0)==2 && tabs(KEY_HOME,2)==0,"first and last")
+assert(tabs(KEY_RIGHT,0)==1 && tabs(KEY_ENTER,1)==1,"one key advances one slot")
+;; Test the submitted bounds, including the actual gaps and font advances.
+fn toolbar(f64 zoom,f64 width) {
+   gui.set_scale(zoom)
+   def w=float(int(width*zoom+0.5))
+   gui.prepare_input(0,w,600.0)
+   gui.begin_frame(0,0,w,600.0)
+   gui.begin_window("bar","",0.0,0.0,w,260.0,{"titlebar":false,"pinned":true,"scrollable":false,"movable":false,"resizable":false})
+   _=commands.draw({"gltf_data":{}},["A","B"],0,gui.remaining_w()/zoom)
+   gui.end_window()
+   gui.end_frame()
+   def nodes=gui.accessibility_tree()["children"][0]["children"]
+   mut menu_y=-1.0
+   mut tools_y=-1.0
+   mut right=0.0
+   mut tools=0
+   for node in nodes {
+      def r=node["bounds"]
+      def y=float(r[1])
+      if menu_y<0.0 { menu_y=y }
+      if y!=menu_y {
+         if tools_y<0.0 { tools_y=y right=0.0 }
+         assert(y==tools_y,"toolbar never wraps under viewport")
+         assert(float(r[2])>=zoom*28.0-0.5 && node["name"]!="","named, usable control")
+         tools+=1
+      }
+      assert(float(r[0])>=right,"no overlapping hits")
+      right=float(r[0])+float(r[2])
+      assert(right<=w,"right edge stays on screen")
+   }
+   assert(tools>=4,"transport available at narrow widths")
+   if width>=420.0 && width<1320.0 { assert(tools==10,"camera and transform groups") }
+}
+for zoom in [0.75,1.0,1.25,1.5,2.0,3.0] {
+   for width in [224.0,315.0,331.0,390.0,420.0,600.0,820.0,1320.0] { toolbar(zoom,width) }
+}
+fn gizmo_panel(f64 zoom,f64 width) {
+   gui.set_scale(zoom)
+   def f64 w=width*zoom
+   def f64 h=1250.0*zoom
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   gui.begin_window("inspect","",0.0,0.0,w,h,{"titlebar":false,"pinned":true,"scrollable":false,"movable":false,"resizable":false})
+   _=inspector.draw_body({"tab":1,"has_scene":true,"inspector_w":w})
+   gui.end_window()
+   gui.end_frame()
+   mut int count=0
+   for node in gui.accessibility_tree()["children"][0]["children"] {
+      def id=to_str(node["id"])
+      if str.str_contains(id,"inspect_gizmo_") || str.str_contains(id,"inspect_axis_") {
+         def r=node["bounds"]
+         assert(node["name"]!="" && float(r[2])>=28.0*zoom-1.0,"named, usable gizmo")
+         assert(float(r[0])+float(r[2])<=w+0.5,"gizmo row stays within inspector")
+         count+=1
+      }
+   }
+   assert(count==7,"all transform and axis controls present")
+}
+for zoom in [0.75,1.0,2.0,3.0] { gizmo_panel(zoom,182.0) gizmo_panel(zoom,310.0) }
+for i in range(248) { scope.sample(float(i+1),float(i)*0.5,2.0,-1.0) }
+assert(scope.size==240 && scope.read(0,0)==248.0 && scope.read(1,239)==4.0 &&
+   scope.read(3,0)==0.0,"scope samples keep aligned lanes through wrap")
+for zoom in [0.75,1.0,2.0,3.0] {
+   gui.set_scale(zoom)
+   def f64 width=180.0*zoom
+   def f64 height=250.0*zoom
+   gui.prepare_input(0,width,height)
+   gui.begin_frame(0,0,width,height)
+   gui.begin_window("scope","",0.0,0.0,width,height,{"titlebar":false,"pinned":true,"scrollable":false,"movable":false,"resizable":false})
+   scope.draw()
+   gui.end_window()
+   gui.end_frame()
+   mut int count=0
+   for node in gui.accessibility_tree()["children"][0]["children"] {
+      if !str.str_contains(to_str(node["id"]),"scope_") { continue }
+      def r=node["bounds"]
+      assert(float(r[0])+float(r[2])<=width+0.5,"scope controls fit the narrow drawer")
+      count+=1
+   }
+   assert(count==3,"pause, clear and range control")
+}
+scope.release()
+fn stock_dialog(int key,f64 zoom,bool open) dict {
+   gui.set_scale(zoom)
+   if key!=0 { _=gui.feed_event(EVENT_KEY_PRESSED,{"key":key}) }
+   gui.prepare_input(0,250.0,480.0)
+   gui.begin_frame(0,0,250.0,480.0)
+   gui.begin_window("owner","",0.0,0.0,250.0,160.0,{"titlebar":false,"pinned":true})
+   _=gui.button("source","Open")
+   gui.end_window()
+   if open {
+      _=gui.request_focus("owner::source")
+      _=gui.dialog_open("stock")
+   }
+   def result=gui.text_input_dialog("stock","Name","Name","Draft",["Save","Cancel"])
+   gui.end_frame()
+   result
+}
+def first_dialog=stock_dialog(0,1.0,true)
+assert(!first_dialog["done"] && gui.focused_id()=="stockdlg:stock::stockdlg_field","dialog focuses its input")
+def cancelled=stock_dialog(KEY_ESCAPE,1.0,false)
+assert(cancelled["done"] && !cancelled["ok"] && !gui.dialog_is_open("stock") &&
+   gui.focused_id()=="owner::source","escape restores original keyboard focus")
+fn popup_frame(int stage,int key=0) {
+   if key!=0 { assert(gui.feed_event(EVENT_KEY_PRESSED,{"key":key}),"popup consumes keyboard event") }
+   gui.prepare_input(0,1000.0,800.0)
+   gui.begin_frame(0,0,1000.0,800.0)
+   gui.begin_window("popup_owner","",0.0,0.0,350.0,160.0,{"titlebar":false,"pinned":true})
+   if stage==1 { _=gui.request_focus("popup_owner::search") }
+   _=gui.input_text("search","Search","filter")
+   if stage==1 { _=gui.open_popup("parent",80.0,70.0) }
+   if gui.begin_popup("parent",210.0) {
+      def parent_field="~popup_owner~parent::nested"
+      if stage==2 { _=gui.request_focus(parent_field) }
+      _=gui.input_text("nested","Name","draft")
+      if stage==2 { _=gui.open_popup("child",155.0,120.0) }
+      if gui.begin_popup("child",180.0) {
+         if stage==2 { _=gui.request_focus("~~popup_owner~parent~child::value") }
+         _=gui.input_text("value","Value","draft")
+         gui.end_popup()
+      }
+      gui.end_popup()
+   }
+   gui.end_window()
+   gui.end_frame()
+}
+popup_frame(1)
+popup_frame(2)
+assert(gui.editing_text() && gui.focused_id()=="~~popup_owner~parent~child::value","nested popup owns text focus")
+popup_frame(0,KEY_ESCAPE)
+assert(gui.any_popup_open() && gui.focused_id()=="~popup_owner~parent::nested" && gui.editing_text(),"escape restores parent field")
+popup_frame(0,KEY_ESCAPE)
+assert(!gui.any_popup_open() && gui.focused_id()=="popup_owner::search" && gui.editing_text(),"escape restores root field")
+gui.prepare_input(0,1000.0,800.0)
+gui.begin_frame(0,0,1000.0,800.0)
+gui.begin_window("popup_owner","",0.0,0.0,350.0,160.0,{"titlebar":false,"pinned":true})
+gui.begin_disabled(true)
+_=gui.input_text("search","Search","filter")
+gui.end_disabled()
+assert(gui.focused_id()=="" && !gui.editing_text(),"disabling a field releases text and keyboard focus")
+assert(gui.slider_int("negative","Negative",-4,-8,8)==-4,"negative slider values survive a frame")
+gui.end_window()
+gui.end_frame()
+_=stock_dialog(0,1.0,true)
+def accepted=stock_dialog(KEY_ENTER,1.0,false)
+assert(accepted["done"] && accepted["ok"] && accepted["text"]=="Draft","enter accepts field")
+_=stock_dialog(0,2.0,true)
+mut int dialog_actions=0
+for node in gui.accessibility_tree()["children"] {
+   if node["id"]!="window:stockdlg:stock" { continue }
+   def bounds=node["bounds"]
+   assert(float(bounds[0])+float(bounds[2])<=250.0,"dialog fits viewport")
+   for widget in node["children"] {
+      if widget["role"]!="button" { continue }
+      def r=widget["bounds"]
+      assert(float(r[0])+float(r[2])<=250.0,"dialog actions fit viewport at 2x")
+      dialog_actions+=1
+   }
+}
+assert(dialog_actions==2,"dialog actions visible and accessible")
+gui.dialog_close("stock")
+fn console_frame(int key) dict {
+   gui.set_scale(1.5)
+   if key!=0 { _=gui.feed_event(EVENT_KEY_PRESSED,{"key":key}) }
+   gui.prepare_input(0,230.0,480.0)
+   gui.begin_frame(0,0,230.0,480.0)
+   gui.begin_window("compact_console","",0.0,0.0,230.0,410.0,{"titlebar":false,"pinned":true,"movable":false,"resizable":false})
+   def result=panels.console_body("  lookat  ",["Ready"])
+   gui.end_window()
+   gui.end_frame()
+   result
+}
+_=console_frame(0)
+mut int console_actions=0
+for widget in gui.accessibility_tree()["children"][0]["children"] {
+   if widget["role"]!="button" { continue }
+   def r=widget["bounds"]
+   assert(float(r[0])+float(r[2])<=230.0,"console actions wrap without clipping")
+   console_actions+=1
+}
+assert(console_actions==5,"all console controls present")
+_=gui.request_focus("compact_console::console_cmd")
+def command=console_frame(KEY_ENTER)
+assert(command["action"]=="command" && command["command"]=="lookat","enter runs trimmed console command")
+gfx.shutdown()
+print("MENUS-OK")
+NY
+}
+
+shape studio_mesh_tools {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "MESH-TOOLS-OK"
+  timeout 120
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.editor.inspect.mesh as tool
+use core.os.render.viewer.toolkit.gizmo as gizmo
+use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.window.consts
+use core.math.parse.3d.gltf.load as ld
+use core.math.parse.3d.gltf.vertices as vertices
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,800,"Mesh tools"),"CPU mock")
+gui.set_headless_input(true)
+gui.set_dense(true)
+def data=ld.load_gltf_file("etc/assets/models/tests/triangle.gltf")
+def scene={"gltf_data":data}
+mut dict st={"scene":scene,"selected_node":0,"gizmo_precise":false,"gizmo_snap":false,"move_grid":2}
+mut f64 width=182.0
+mut f64 zoom=0.85
+
+fn frame() {
+   gui.set_scale(zoom)
+   def w=width*zoom
+   gui.prepare_input(0,1000.0,1600.0)
+   gui.begin_frame(0,0,1000.0,1600.0)
+   gui.begin_window("mesh","",0.0,0.0,w,1580.0,{"titlebar":false,"pinned":true,"movable":false,"resizable":false,"scrollable":false})
+   st=tool.panel(st)
+   gui.end_window()
+   gui.end_frame()
+}
+
+fn node(str id) dict {
+   for window in gui.accessibility_tree().get("children",[]) {
+      for item in window.get("children",[]) {
+         if item.get("id","")=="mesh::"+id { return item }
+      }
+   }
+   {}
+}
+
+fn activate(str id) {
+   assert(gui.accessibility_action(node(id)["id"],"activate"),"activate "+id)
+   frame()
+   frame()
+}
+
+fn set_value(str id,any v) {
+   assert(gui.accessibility_action(node(id)["id"],"set_value",v),"set "+id)
+   frame()
+   frame()
+}
+
+fn near(f64 a,f64 b) bool { abs(a-b)<0.00001 }
+
+fn verify_bounds() {
+   frame()
+   for id in ["mesh_node","mesh_index","vertex_prev","vertex_next","vertex_reset",
+      "vertex_0","vertex_1","vertex_2","vertex_snap","vertex_fine","vertex_undo","vertex_redo","vertex_save"] {
+      def item=node(id)
+      assert(item.len>0,"visible "+id)
+      def r=item["bounds"]
+      assert(float(r[0])>=0.0 && float(r[0])+float(r[2])<=width*zoom+1.0,
+         "horizontal bounds "+id+" "+to_str(r)+" width="+to_str(width)+" zoom="+to_str(zoom))
+   }
+   def rx=node("vertex_0")["bounds"]
+   def ry=node("vertex_1")["bounds"]
+   if width<240.0 { assert(float(ry[1])>float(rx[1]) && float(rx[2])>width*zoom*0.8,"stack narrow numeric fields") }
+}
+
+frame()
+def edit=tool.session(scene)
+assert(edit.get("count",0)==3,"real triangle mesh")
+assert(node("vertex_undo").get("disabled",false) && node("vertex_redo").get("disabled",false) &&
+   node("vertex_reset").get("disabled",false),"empty history and unchanged reset disabled")
+assert(!gui.accessibility_action(node("vertex_undo")["id"],"activate"),"disabled history cannot dispatch")
+verify_bounds()
+activate("vertex_prev")
+assert(edit.get("selected")==2,"previous wraps")
+activate("vertex_next")
+assert(edit.get("selected")==0,"next wraps")
+activate("vertex_snap")
+assert(st["gizmo_snap"] && node("vertex_spacing").len>0,"snap increments visible")
+set_value("vertex_0",-0.83)
+assert(near(vertices.position(edit,0)[0],-0.8) && near(vertices.position(edit,0)[1],-0.5),"numeric edit snaps only changed axis")
+assert(edit.get("undo").len==1 && !node("vertex_reset").get("disabled",true),"reset enabled after edit")
+activate("vertex_undo")
+assert(near(vertices.position(edit,0)[0],-0.5),"undo restores original")
+activate("vertex_redo")
+assert(near(vertices.position(edit,0)[0],-0.8),"redo restores snapped edit")
+activate("vertex_reset")
+assert(near(vertices.position(edit,0)[0],-0.5) && edit.get("undo").len==2,"reset is undoable")
+activate("vertex_undo")
+assert(near(vertices.position(edit,0)[0],-0.8),"undo reset")
+activate("vertex_snap")
+activate("vertex_fine")
+assert(st["gizmo_precise"] && !st["gizmo_snap"],"precision remains independent")
+
+for z in [0.75,0.85,1.25,2.0] {
+   zoom=float(z)
+   for w in [150.0,182.0,300.0] {
+      width=float(w)
+      verify_bounds()
+   }
+}
+zoom=0.85
+width=182.0
+frame()
+
+;; The rendered mesh handle geometry is also the hit geometry. No GPU or
+;; fake selection data: overlay reads the same glTF edit session as the panel.
+fn overlay(dict e,list vp,bool show=true) {
+   gfx.begin_frame_clear([0.0,0.0,0.0,1.0])
+   gfx.set_ortho_2d(0.0,400.0,400.0,0.0)
+   tool.overlay(e,vp,400.0,400.0,show)
+   gfx.end_frame()
+}
+
+fn handle(dict e,int axis) list {
+   for row in e.get("handles",[]) { if int(row[0])==axis { return row } }
+   []
+}
+
+def draft=vertices.open_mesh(data,0)
+draft["model"]=mat.mat4_identity()
+overlay(draft,mat.mat4_identity())
+def hx=handle(draft,0)
+def hy=handle(draft,1)
+assert(hx.len>0 && hy.len>0 && handle(draft,2).len==0,"edge-on Z not presented as a false axis")
+assert(!tool.begin_handle(draft,hx[1],hx[2]),"vertex center stays selectable")
+assert(tool.begin_handle(draft,hx[3],hx[4]) && tool.handle_dragging(draft),"rendered X handle starts move")
+assert(!tool.pick(draft,300.0,300.0),"active transaction protects selected vertex")
+assert(tool.motion(draft,float(hx[3])+40.0,float(hx[4])+31.0,false,true,2),"axis motion")
+assert(near(draft["preview"][0],-0.3) && near(draft["preview"][1],-0.5),"X drag projects cursor and snaps only X")
+assert(near(vertices.position(draft,0)[0],-0.5) && draft["undo"].len==0,"preview has no committed edit")
+assert(tool.finish(draft,false) && !tool.handle_dragging(draft) && draft["undo"].len==1,"one transaction on release")
+assert(near(vertices.position(draft,0)[0],-0.3),"commit")
+assert(vertices.history(draft,false) && near(vertices.position(draft,0)[0],-0.5),"undo move")
+overlay(draft,mat.mat4_identity())
+def y=handle(draft,1)
+assert(tool.begin_handle(draft,y[3],y[4]),"Y handle")
+assert(tool.motion(draft,float(y[3])+100.0,float(y[4])-40.0,true,false,2),"precision handle")
+assert(near(draft["preview"][1],-0.48) && near(draft["preview"][0],-0.5),"fine Y motion "+to_str(draft["preview"])+" handle "+to_str(draft["handle_drag"]))
+assert(tool.key(draft,KEY_ESCAPE,0,0.0,0.0) && draft["undo"].len==0 &&
+   near(vertices.position(draft,0)[1],-0.5),"cancel preserves geometry and history")
+overlay(draft,mat.mat4_identity(),false)
+assert(draft["handles"].len==0 && !tool.begin_handle(draft,hx[3],hx[4]),"hidden handles cannot capture pointer")
+assert(tool.key(draft,KEY_G,0,100.0,300.0) && !tool.handle_dragging(draft),"keyboard free move remains available")
+assert(tool.finish(draft,true),"cancel keyboard move")
+
+;; A rotated/nonuniform local transform moves the actual local coordinate
+;; along its displayed screen tangent, not the global screen X direction.
+draft["selected"]=2
+mut model=mat.mat4_identity()
+model[2]=0.0 model[3]=2.0 model[6]=-1.0 model[7]=0.0
+draft["model"]=model
+overlay(draft,mat.mat4_identity())
+def rotated=handle(draft,0)
+assert(rotated.len>0 && abs(float(rotated[5]))<0.00001 && float(rotated[6])<0.0,"local X projects upward")
+assert(tool.begin_handle(draft,rotated[3],rotated[4]),"rotated X handle")
+assert(tool.motion(draft,float(rotated[3])+40.0,float(rotated[4])-30.0,false,false,2),"rotated motion")
+assert(near(draft["preview"][0],0.075) && near(draft["preview"][1],0.5),"rotation and scale respected")
+assert(tool.finish(draft,true),"cancel rotated drag")
+
+;; Perspective movement along local Z changes clip W. The projected motion
+;; must invert that divide, so the preview reaches the target screen point.
+draft["selected"]=0
+draft["model"]=mat.mat4_identity()
+def vp=[4,4,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,-1.0,-0.25,0.0,0.0,0.0,1.0]
+overlay(draft,vp)
+def hz=handle(draft,2)
+assert(hz.len>0,"perspective Z handle")
+def target=gizmo.project_point(vp,400.0,400.0,-0.5,-0.5,0.5)
+assert(tool.begin_handle(draft,hz[3],hz[4]),"begin perspective handle")
+assert(tool.motion(draft,float(hz[3])+float(target[0])-float(hz[1]),float(hz[4])+float(target[1])-float(hz[2]),false,false,2),"perspective motion")
+assert(near(draft["preview"][2],0.5) && near(draft["preview"][0],-0.5),"exact perspective axis unprojection")
+assert(tool.finish(draft,true),"cancel perspective drag")
+
+;; Panel selection, history, and export controls cannot change an active
+;; modal transaction through accessibility activation.
+overlay(edit,mat.mat4_identity())
+assert(tool.key(edit,KEY_G,0,100.0,300.0),"panel live edit")
+frame()
+for id in ["mesh_node","mesh_index","vertex_prev","vertex_next","vertex_reset","vertex_0","vertex_undo","vertex_redo","vertex_save"] {
+   assert(node(id).get("disabled",false),"disabled while moving: "+id)
+}
+assert(!gui.accessibility_action(node("vertex_next")["id"],"activate"),"disabled next rejects activation")
+assert(tool.finish(edit,true),"cancel live edit")
+gui.set_dense(false)
+gfx.shutdown()
+print("MESH-TOOLS-OK")
+NY
+}
+
+shape studio_part_visibility {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "PART-VISIBILITY-OK"
+  timeout 180
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.scene as renderer
+use core.os.render.viewer.engine.editor.inspect.visibility as vis
+use core.os.render.viewer.engine.editor.selection as select
+use core.os.render.viewer.world.scene as spatial
+use core.math.parse.3d.gltf as gltf
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(100,100,"Visibility mock"),"CPU framebuffer")
+def identity=mat.mat4_identity()
+def ptr vp=zalloc(3*gfx.VERTEX_STRIDE)
+def int stride=int(gfx.VERTEX_STRIDE)
+for i in range(3) {
+   def x=[-0.18,0.18,0.0][i],y=[-0.18,-0.18,0.18][i]
+   store32_f32(vp,float(x),i*stride)
+   store32_f32(vp,float(y),i*stride+4)
+   store32_f32(vp,0.4,i*stride+8)
+   store32(vp,0xff0000ff,i*stride+20)
+}
+def mesh={"ptr":vp,"count":3}
+fn part(int node,f64 x,bool visible=true) dict {
+   {"mesh":mesh,"node_idx":node,"mat_idx":0,"visible":visible,
+    "vptr":vp,"vcnt":3,"unlit":true,"model":mat.mat4_translate(x,0.0,0.0),
+    "min":[x-0.18,-0.18,0.4],"max":[x+0.18,0.18,0.4],
+    "bounds_world":true,"local_bounds":[[-0.18,-0.18,0.4],[0.18,0.18,0.4]]}
+}
+def left=part(1,-0.5)
+def right=part(2,0.5)
+def authored_hidden=part(3,0.0,false)
+def source=[left,right,authored_hidden]
+def root={"nodes":[{"children":[1,2]}, {}, {}, {}]}
+def scene={"parts":source,"collision_parts":source,"gltf_data":{"gltf":root},"has_blend":false}
+@effects(all)
+fn visibility_pixels(dict s) list {
+   assert(gfx.begin_frame_clear([0.0,0.0,0.0,1.0]),"begin frame")
+   gfx.set_ortho_2d(-1.0,1.0,-1.0,1.0)
+   gfx.set_model_matrix(identity)
+   assert(gfx.draw_mesh_group(s),"draw actual group")
+   def fb=gfx.read_framebuffer()
+   def ptr data=__ffi_untag_ptr(fb.get("data",0))
+   def a=int(load8(data,(50*100+25)*4))
+   def b=int(load8(data,(50*100+75)*4))
+   def c=int(load8(data,(50*100+50)*4))
+   free(data)
+   assert(gfx.end_frame(),"end frame")
+   [a,b,c]
+}
+assert(vis.node_state(scene,0)==1 && vis.node_state(scene,-1)==1 &&
+   vis.node_state(scene,3)==-1 && vis.hidden_count(scene)==0 && vis.revision(scene)==0,"initial state")
+assert(visibility_pixels(scene)==[255,255,0],"two real visible triangles")
+assert(select.pick(scene,identity,100.0,100.0,25.0,50.0)==0,"initial left pick")
+assert(vis.set_visible(scene,0,false),"hide one")
+assert(!vis.visible(scene,0) && vis.visible(scene,1) && vis.node_state(scene,0)==2 &&
+   vis.hidden_count(scene)==1 && vis.revision(scene)==1,"one hidden")
+assert(left["visible"] && scene["collision_parts"][0]["visible"],"source records unchanged")
+assert(visibility_pixels(scene)==[0,255,0],"hidden part absent from actual renderer")
+assert(select.pick(scene,identity,100.0,100.0,25.0,50.0)==-1 &&
+   select.selected_bounds(scene,identity,0).len==0,"hidden part unpickable and no outline")
+assert(select.scene_bounds(scene,identity)[0]>0.3,"root bounds exclude hidden part")
+assert(spatial.select(scene,{}).contains("error"),"whole scene spatial field rejected while hidden")
+assert(!vis.set_visible(scene,0,false) && vis.revision(scene)==1,"idempotent hide")
+assert(vis.set_node_visible(scene,0,false) && vis.node_state(scene,0)==0 &&
+   vis.hidden_count(scene)==2 && vis.revision(scene)==2,"descendant hide")
+assert(visibility_pixels(scene)==[0,0,0] && select.scene_bounds(scene,identity).len==0,"hide all actual draw")
+assert(vis.isolate_part(scene,1) && visibility_pixels(scene)==[0,255,0] && vis.hidden_count(scene)==1,"isolate actual part")
+assert(vis.isolate_node(scene,0) && visibility_pixels(scene)==[255,255,0],"isolate parent descendants")
+assert(!vis.visible(scene,2) && !vis.can_toggle(scene,2),"authored invisible preserved")
+assert(vis.set_visible(scene,1,false) && vis.show_all(scene) && visibility_pixels(scene)==[255,255,0],"show all restores editor hides")
+assert(!vis.show_all(scene) && vis.hidden_count(scene)==0,"no-op show all")
+assert(!vis.set_visible(scene,2,true),"do not alter authored invisible")
+def another={"parts":source}
+assert(vis.visible(another,0) && vis.hidden_count(another)==0 && vis.revision(another)==0,"scene instance isolation")
+
+;; The display list is independently sorted from the packed draws. Shared
+;; mesh pointer + model + node identifies the specific instance.
+fn rec(dict p) list {
+   mut r=[]
+   for k in range(49) {
+      if k==10 { r=r.append(p["model"]) }
+      elif k==11 { r=r.append(p["node_idx"]) }
+      elif k==37 { r=r.append(p["visible"] ? 1 : 0) }
+      elif k==38 { r=r.append(p["min"]) }
+      elif k==39 { r=r.append(p["max"]) }
+      elif k==40 { r=r.append(mesh) }
+      elif k==47 { r=r.append(0) }
+      else { r=r.append(0) }
+   }
+   r
+}
+def ptr slab=zalloc(3*256)
+store32(slab,1,228) store32(slab+256,1,228)
+def records=[rec(right),rec(left),rec(authored_hidden)]
+def packed={"parts":[left,right,authored_hidden],"gpu_parts":records,
+   "gpu_parts_slab":slab,"gpu_parts_count":3,"gpu_draw_state":[slab,3,3,3,0,1,0,0,0],
+   "gltf_data":{"gltf":root}}
+assert(vis.can_toggle(packed,0) && vis.can_toggle(packed,1),"packed match by identity")
+assert(vis.set_visible(packed,0,false),"hide reordered GPU slot")
+assert(load32(slab,228)==1 && load32(slab+256,228)==0 &&
+   int(records[0][37])==1 && int(records[1][37])==0,"actual packed record and native visibility word")
+assert(!renderer.scene_fast_color_reuse_ready(packed),"no stale fast reuse")
+assert(select.pick(packed,identity,100.0,100.0,25.0,50.0)==-1,"packed hidden pick")
+assert(vis.show_all(packed) && load32(slab+256,228)==1 && int(records[1][37])==1 &&
+   load32(slab+512,228)==0,"restore slot, preserve authored hidden")
+;; A duplicate match without a loader slot certificate is ambiguous.
+def ambiguous={"parts":[left],"gpu_parts":[rec(left),rec(left)],"gpu_parts_slab":slab,"gpu_parts_count":2}
+assert(!vis.can_toggle(ambiguous,0) && !vis.set_visible(ambiguous,0,false),"fail closed on ambiguous batch")
+def certified=dict_clone(left)
+certified["editor_gpu_index"]=1
+ambiguous["parts"]=[certified]
+assert(vis.can_toggle(ambiguous,0) && vis.set_visible(ambiguous,0,false),"exact loader slot certificate")
+assert(load32(slab+256,228)==0 && load32(slab,228)==1,"certificate selects only one duplicate instance")
+assert(vis.show_all(ambiguous),"restore duplicate instance")
+free(slab)
+assert(!vis.can_toggle({"parts":[left],"anim_count":1},0),"animated draw list unsupported")
+assert(!vis.can_toggle({"parts":[left],"vertex_material_batch":true},0),"merged master unsupported")
+assert(!vis.can_toggle({"parts":[left],"procedural_kind":"terrain"},0),"terrain LOD unsupported")
+
+;; Real Hierarchy parts: independent hierarchy children, actual packed CPU
+;; geometry, renderer visibility metadata and descendant scope.
+def lamp_data=gltf.load_gltf_file("etc/labs/tests/code/probes/ui/fixtures/hierarchy-eight.gltf")
+def lamp=gltf.gltf_to_mesh_group_indexed(lamp_data,0,0)
+def originals=lamp["parts"]
+mut display=[]
+for p in originals {
+   def d=dict_clone(p)
+   d["mesh"]={"ptr":p["vptr"],"count":p["vcnt"],"idx_ptr":p["iptr"],"index_count":p["icnt"],
+      "index_type_u32":p.get("index_type_u32",false)}
+   display=display.append(d)
+}
+def lamp_scene={"parts":display,"collision_parts":originals,"gltf_data":lamp_data}
+assert(display.len==8 && vis.node_state(lamp_scene,8)==1,"Hierarchy parent contains eight visible children")
+assert(vis.set_node_visible(lamp_scene,8,false) && vis.hidden_count(lamp_scene)==8 &&
+   select.scene_bounds(lamp_scene,identity).len==0,"Hierarchy parent hide excludes all renderer bounds")
+assert(vis.isolate_node(lamp_scene,1) && vis.hidden_count(lamp_scene)==7 &&
+   vis.node_state(lamp_scene,8)==2 && vis.node_state(lamp_scene,1)==1,"Hierarchy isolate base")
+assert(vis.show_all(lamp_scene) && vis.hidden_count(lamp_scene)==0 && vis.node_state(lamp_scene,8)==1,"Hierarchy restore")
+for p in originals {
+   assert(p.get("visible",true),"Hierarchy authored source unaffected")
+   free(p["vptr"]) free(p["iptr"])
+}
+_=gltf.gltf_free_data(lamp_data)
+free(vp)
+gfx.close_window()
+print("PART-VISIBILITY-OK")
+NY
+}
+
+shape studio_runtime_visibility {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "RUNTIME-VISIBILITY-OK"
+  timeout 180
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.runtime as runtime
+use core.os.render.viewer.engine.state
+use core.os.render.viewer.engine.workspace as workspace
+use core.os.render.viewer.engine.ui.hierarchy as hierarchy
+use core.os.render.viewer.engine.ui.inspector as inspector
+use core.os.render.viewer.engine.editor.inspect.visibility as vis
+use core.os.render.viewer.engine.editor.selection as select
+use core.os.render.viewer.engine.editor.preview as preview
+use core.os.render.viewer.engine.editor.inspect.distance as detail
+use core.os.render.viewer.engine.editor.voxel as voxel
+use core.os.render.viewer.scene.identity as scenes
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(640,600,"Runtime visibility"),"CPU mock")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(0.85)
+_win_w=640.0 _win_h=600.0
+_gui_show_editor=true _gui_visible=true
+_gui_show_inspector=true _gui_inspector_tab=0
+_viewport_helpers=true _viewport_bounds=true
+_gui_probe_mode=0
+show_scene=true
+assert(ensure_matrices(),"runtime matrices")
+M_SP=mat.mat4_identity()
+M_VP=mat.mat4_identity()
+runtime._setup_camera()
+def identity=mat.mat4_identity()
+def int stride=int(gfx.VERTEX_STRIDE)
+def ptr vp=zalloc(3*stride)
+for i in range(3) {
+   store32_f32(vp,float([-0.18,0.18,0.0][i]),i*stride)
+   store32_f32(vp,float([-0.18,-0.18,0.18][i]),i*stride+4)
+   store32_f32(vp,0.4,i*stride+8)
+   store32(vp,0xff0000ff,i*stride+20)
+}
+def mesh={"ptr":vp,"count":3}
+fn part(int node,f64 x) dict {
+   {"mesh":mesh,"node_idx":node,"mat_idx":0,"visible":true,
+    "vptr":vp,"vcnt":3,"unlit":true,"model":mat.mat4_translate(x,0.0,0.0),
+    "min":[x-0.18,-0.18,0.4],"max":[x+0.18,0.18,0.4],
+    "local_bounds":[[-0.18,-0.18,0.4],[0.18,0.18,0.4]],"bounds_world":true}
+}
+def source=[part(1,-0.5),part(2,0.5)]
+def doc={"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"Assembly","children":[1,2]},
+   {"name":"Left","mesh":0},{"name":"Right","mesh":0}],"meshes":[{"primitives":[{}]}]}
+def scene={"parts":source,"collision_parts":source,"gltf_data":{"gltf":doc,"scene_index":0},
+   "physics":{},"min":[-0.68,-0.18,0.4],"max":[0.68,0.18,0.4],"has_blend":false}
+scenes.bind(scene)
+_loaded_scene_name="Visibility fixture"
+_scene_selected=false
+assert(hierarchy.select_viewport_part(scene,0),"select real part")
+fn outliner_frame() {
+   gui.prepare_input(0,640.0,600.0)
+   gui.begin_frame(0,0,640.0,600.0)
+   assert(gui.begin_window("runtime_vis","Scene",0.0,0.0,350.0,580.0,{"titlebar":false,"pinned":true,"scrollable":false}),"visible outliner")
+   _=runtime._draw_hierarchy("visibility_runtime")
+   gui.end_window()
+   gui.end_frame()
+}
+fn widget(str full) any {
+   for window in gui.accessibility_tree().get("children",[]) {
+      for node in window.get("children",[]) {
+         if node.get("id","")==full { return node }
+      }
+   }
+   0
+}
+fn eye(int node) {
+   def id="runtime_vis::visibility_runtime_outliner_visibility_node_"+to_str(node)
+   assert(is_dict(widget(id)),"node visibility control "+id)
+   assert(gui.accessibility_action(id,"activate"),"activate actual eye")
+   outliner_frame()
+   outliner_frame()
+}
+
+@effects(all)
+fn raster(any stale_surface=0) list {
+   assert(gfx.begin_frame_clear([0.0,0.0,0.0,1.0]),"begin actual world draw")
+   gfx.set_ortho_2d(-1.0,1.0,-1.0,1.0)
+   M_VP=identity
+   runtime._draw_world_grid_and_scene(0.0,0.0,0.0,false,false,true,stale_surface)
+   def fb=gfx.read_framebuffer()
+   def ptr data=__ffi_untag_ptr(fb.get("data",0))
+   def left=int(load8(data,(300*640+160)*4))
+   def right=int(load8(data,(300*640+480)*4))
+   free(data)
+   assert(gfx.end_frame(),"end world draw")
+   [left,right]
+}
+outliner_frame()
+assert(workspace._scene_selection_bounds()[0]< -0.6,"root cache includes left part")
+assert(raster()==[255,255],"initial actual runtime draw")
+preview.set_live(true)
+detail.request(6)
+_static_world_color_reuse_frames=5
+_static_world_redraw_frames=0
+def before=runtime._ui_pass_revision
+eye(1)
+assert(vis.hidden_count(scene)==1 && runtime._visibility_locked(),"hierarchy eye reaches active scene")
+assert(hierarchy.selected_part()==0,"visibility retains exact selected identity")
+assert(!preview.is_live() && !preview.wants_update() && !detail.enabled() && !detail.has_surfaces() && !detail.uses_irradiance(),
+   "obsolete alternate resources released")
+assert(runtime._ui_pass_revision>before && _static_world_color_reuse_frames==0 && _static_world_redraw_frames>=3,"redraw and stale reuse invalidated")
+assert(!runtime._static_world_skip_draw_now(true) && !runtime._static_world_color_reuse_allowed(),"hidden scene cannot reuse stale color")
+assert(workspace._scene_selection_bounds()[0]>0.3,"root bounds cache updates")
+assert(select.pick(scene,identity,640.0,600.0,160.0,300.0)==-1 && !runtime._draw_selected_part_outline(),"hidden selection cannot pick or outline")
+assert(raster()==[0,255],"runtime raster removes hidden geometry")
+assert(raster(mesh)==[0,255],"runtime ignores stale replacement surface")
+def rev=vis.revision(scene)
+def pass_revision=runtime._ui_pass_revision
+assert(!runtime._observe_part_visibility() && runtime._ui_pass_revision==pass_revision,"revision observed once")
+for command in ["livegi on","bucket","mesh","physics play","spawn 1","voxel build 2 2 1","worldlight cards","anim play"] {
+   runtime.exec_cmd(command)
+   assert(vis.revision(scene)==rev,"incompatible command leaves visibility intact: "+command)
+   assert(!preview.is_live() && !preview.wants_update() && !detail.enabled() &&
+      !voxel.active() && !scene.get("physics",{}).get("world",0) && !_anim_enabled,"representation command rejected: "+command)
+}
+runtime.exec_cmd("properties 6")
+assert(!runtime._mesh_active(),"mesh tab cannot activate viewport tools while hidden")
+def st=runtime._inspector_state({},2,0)
+assert(st.get("visibility_locked",false),"actual inspector contract")
+gui.prepare_input(0,640.0,600.0)
+gui.begin_frame(0,0,640.0,600.0)
+assert(gui.begin_window("locked_inspector","Properties",0.0,0.0,350.0,580.0,{"titlebar":false,"pinned":true}),"inspector")
+st["compact_studio"]=false
+st["tab"]=6
+_=inspector.draw_body(st)
+gui.end_window()
+gui.end_frame()
+assert(!widget("locked_inspector::mesh_node"),"mesh controls cannot mutate hidden representation")
+
+;; Inspector visibility action shares the same revision invalidator, even
+;; when no outliner is open that frame.
+assert(vis.set_visible(scene,0,true),"restore from inspector action")
+_=runtime._apply_inspector_result({"visibility_changed":true,"tab":0})
+assert(!runtime._visibility_locked() && raster()==[255,255],"restore actual world")
+assert(workspace._scene_selection_bounds()[0]< -0.6,"restore root cache")
+runtime.exec_cmd("livegi on")
+assert(preview.is_live(),"live GI can be requested again after restore")
+preview.release()
+assert(vis.set_node_visible(scene,-1,false),"hide entire scene")
+assert(runtime._observe_part_visibility() && raster()==[0,0] && workspace._scene_selection_bounds().len==0,"all hidden has no stale geometry or bounds")
+assert(vis.show_all(scene) && runtime._observe_part_visibility(),"show all")
+assert(raster()==[255,255],"all visible again")
+def replacement={"parts":source,"gltf_data":{"gltf":doc}}
+scenes.bind(replacement)
+assert(!runtime._visibility_locked() && !runtime._observe_part_visibility(),"new scene does not inherit old revision")
+preview.release()
+detail.release()
+free(vp)
+gfx.close_window()
+print("RUNTIME-VISIBILITY-OK")
+NY
+}
+
+shape studio_scale {
+  family "probe-suite"
+  generator "regression"
+  features [ny ui editor dpi]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "STUDIO-SCALE-OK"
+  source ny <<'NY'
+use core
+use core.os.render.window.consts
+use core.os.render.viewer.host.app as app
+use core.os.render.viewer.host.runtime as runtime
+use core.os.render as gfx
+use core.os.render.viewer.engine.workspace as workspace
+use core.os.render.viewer.engine.state
+use core.os.render.viewer.toolkit.gui as gui
+
+use core.mem (cstr)
+#if windows {
+   extern "" { fn _putenv(ptr s) i32 as "_putenv" }
+} #else {
+   extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+} #endif
+
+;; This fixture changes zoom only in its process, including when invoked
+;; directly rather than through the normal isolated test runner.
+#if windows {
+   assert(_putenv(cstr("NY_UI_SCALE=0.85"))==0,"isolated zoom override")
+} #else {
+   assert(setenv(cstr("NY_UI_SCALE"),cstr("0.85"),1)==0,"isolated zoom override")
+} #endif
+assert(app.app_preferred_zoom()==0.85,"shared logical default")
+
+assert(app.app_effective_scale(1.25,1.5)==1.875,"multiply before clamping")
+assert(app.app_effective_scale(1.0,0.5)==0.75,"minimum")
+assert(app.app_effective_scale(2.0,2.0)==3.0,"maximum")
+for dpi in [1.0,1.25,1.5,1.75,2.0] {
+   def plus=app.app_zoom_key(KEY_EQUAL,dpi,dpi)
+   assert(plus>dpi,"increase")
+   assert(app.app_zoom_key(KEY_MINUS,plus,dpi)==dpi,"reverse zoom")
+   assert(app.app_zoom_key(KEY_KP_0,plus,dpi)==dpi,"reset to monitor density")
+   assert(app.app_zoom_key(KEY_0,plus,dpi)==dpi,"row zero")
+   assert(app.app_zoom_key(KEY_KP_ADD,dpi,dpi)==plus,"keypad")
+   assert(app.app_zoom_key(KEY_KP_SUBTRACT,plus,dpi)==dpi,"keypad reverse")
+   assert(app.app_zoom_key(KEY_A,dpi,dpi)==0.0,"leave unrelated shortcuts untouched")
+}
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(800,600,"Retirement"),"mock")
+workspace._gui_move_display(1.0)
+workspace._gui_set_zoom(2.0)
+workspace._gui_move_display(2.0)
+assert(_gui_scale==3.0 && app.app_preferred_zoom()==2.0,"high DPI clamps only the result")
+def saved=workspace._gui_capture_layout_state()
+workspace._gui_move_display(1.0)
+assert(_gui_scale==2.0,"zoom survives a round trip through the ceiling")
+workspace._gui_set_zoom(1.0)
+assert(workspace._gui_apply_layout_state(saved) && _gui_scale==2.0 && app.app_preferred_zoom()==2.0,"explicit layout restore updates shared logical zoom")
+workspace._gui_set_zoom(0.625)
+workspace._gui_move_display(1.5)
+assert(_gui_scale==0.9375,"zoom survives minimum clamp")
+gui.set_headless_input(true)
+gui.request_focus("panel::search")
+assert(!gui.feed_event(EVENT_KEY_PRESSED,{"key":KEY_EQUAL,"mods":MOD_CONTROL}) && gui.editing_text(),"text fields pass zoom through")
+assert(gui.feed_event(EVENT_KEY_PRESSED,{"key":KEY_A,"mods":MOD_CONTROL}),"select all stays local")
+def fonts=["etc/assets/fonts/jetbrains.ttf","etc/assets/fonts/maplemono.ttf"]
+def pair=runtime.studio_fonts(fonts,1.0)
+assert(pair.len==2 && pair[0]!=pair[1],"body and small")
+def next=runtime.studio_fonts(fonts,1.08)
+assert(next[1]==pair[0],"roles can share a face after a scale step")
+assert(runtime.retire_fonts([pair[0],pair[1],pair[0],pair[1],0],next)==1,"one stale handle, shared handles survive")
+def reset=runtime.studio_fonts(fonts,1.0)
+assert(reset[0]==pair[0] && reset[1]!=pair[1],"reload retired size, reuse shared body")
+assert(runtime.retire_fonts(next,reset)==1 && runtime.retire_fonts(reset,[])==2,"reset and close")
+gfx.close_window()
+print("STUDIO-SCALE-OK")
+NY
+}
+
+shape studio_scene_reload {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "SCENE-RELOAD-OK"
+  timeout 180
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.scene as renderer
+use core.os.render.viewer.engine.editor.inspect.visibility as vis
+use core.os.render.viewer.engine.runtime as runtime
+use core.os.render.viewer.engine.state
+use core.os.render.viewer.scene.identity as scenes
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(320,240,"Scene reload"),"CPU renderer")
+assert(ensure_matrices(),"engine matrices")
+_win_w=320.0 _win_h=240.0
+runtime._setup_camera()
+def a_path="etc/labs/tests/code/probes/ui/fixtures/hierarchy-eight.gltf"
+def b_path="etc/assets/models/Duck.glb"
+
+fn raw_parts(dict group) list {
+   def parts=group.get("collision_parts",[])
+   assert(is_list(parts) && parts.len>0,"source geometry exists")
+   for p in parts {
+      assert(is_dict(p) && p.get("vptr",0) && p.get("iptr",0) &&
+         int(p.get("vcnt",0))>0 && int(p.get("icnt",0))>0,"valid live packed source")
+   }
+   parts
+}
+
+fn geometry_signature(list parts) list {
+   mut list sig=[]
+   for p in parts {
+      def ptr v=p["vptr"]
+      def ptr ix=p["iptr"]
+      def n=int(p["vcnt"]),m=int(p["icnt"])
+      def stride=p.get("index_type_u32",false) ? 4 : 2
+      mut int hash=2166136261
+      ;; Positions and index data are invariant across material rebinding.
+      for i in range(n) {
+         for j in range(3) { hash=((hash^load32(v,i*64+j*4))*16777619)&0xffffffff }
+      }
+      for i in range(m) {
+         def idx=stride==4 ? load32(ix,i*stride) : load16(ix,i*stride)
+         hash=((hash^idx)*16777619)&0xffffffff
+      }
+      sig=sig.append([n,m,hash])
+   }
+   sig
+}
+
+assert(runtime._load_scene_runtime_sync(a_path,false,false),"load actual Hierarchy")
+def dict a=scenes.active_scene
+def a_parts=raw_parts(a)
+assert(a_parts.len==8,"Hierarchy source has eight parts")
+def a_sig=geometry_signature(a_parts)
+def resolved_a=to_str(a.get("gltf_path",a_path))
+def dict cache=renderer._gltf_ogeom_cache
+def cache_entry=cache.get(resolved_a,{})
+assert(is_dict(cache_entry) && int(cache_entry.get("bytes",0))>0,"valid owned raw cache entry "+
+   to_str([resolved_a,cache.keys(),renderer._gltf_ogeom_cache_bytes,
+      a.get("gltf_data",{}).get("scene_index",-2),a.get("anim_count",0),a.get("skin_count",0),
+      a.get("morph_target_count",0),a.get("parts",[]).len,cache_entry.get("bytes",0)]))
+def cached_parts=cache_entry.get("mesh",{}).get("parts",[])
+assert(cached_parts.len==8 && geometry_signature(cached_parts)==a_sig,"cache snapshot contains valid raw geometry")
+for i in range(a_parts.len) {
+   assert(to_int(a_parts[i]["vptr"])!=to_int(cached_parts[i]["vptr"]) &&
+      to_int(a_parts[i]["iptr"])!=to_int(cached_parts[i]["iptr"]),"snapshot cannot borrow live allocations")
+}
+assert(runtime._load_scene_runtime_sync(b_path,false,false),"replace Hierarchy with real Duck")
+def dict b=scenes.active_scene
+assert(raw_parts(b).len==1 && a.get("parts",[]).len==0,"old draw group released")
+assert(geometry_signature(cached_parts)==a_sig,"unloading scene cannot invalidate cached buffers")
+
+assert(runtime._load_scene_runtime_sync(a_path,false,false),"reload Hierarchy")
+def dict restored=scenes.active_scene
+def restored_parts=raw_parts(restored)
+assert(restored.get("cached",false),"exercise cache hit rather than conversion fallback")
+assert(restored_parts.len==8 && geometry_signature(restored_parts)==a_sig,"cache-hit source geometry matches first load")
+assert(vis.hidden_count(restored)==0 && vis.revision(restored)==0 && b.get("parts",[]).len==0,"reload starts with clean editor visibility")
+for i in range(restored_parts.len) {
+   assert(to_int(restored_parts[i]["vptr"])!=to_int(cached_parts[i]["vptr"]),"cache hit owns independent live geometry")
+}
+;; Two simultaneous hits must not share native allocations either.
+def other=renderer.load_scene_path(resolved_a)
+assert(other.get("cached",false),"second hit")
+def other_parts=raw_parts(other)
+for i in range(other_parts.len) {
+   assert(to_int(other_parts[i]["vptr"])!=to_int(restored_parts[i]["vptr"]) &&
+      to_int(other_parts[i]["iptr"])!=to_int(restored_parts[i]["iptr"]),"independent live copies")
+}
+_=renderer.destroy_scene(other)
+assert(geometry_signature(restored_parts)==a_sig,"destroying one cache hit preserves the other")
+;; Repeat replacement with both assets now hot.
+assert(runtime._load_scene_runtime_sync(b_path,false,false) && scenes.active_scene.get("cached",false),"hot Duck")
+assert(runtime._load_scene_runtime_sync(a_path,false,false) && scenes.active_scene.get("cached",false),"hot Hierarchy again")
+assert(geometry_signature(raw_parts(scenes.active_scene))==a_sig,"repeated replacement retains source geometry")
+runtime._gui_unload_scene()
+gfx.shutdown()
+print("SCENE-RELOAD-OK")
+NY
+}
+
+shape studio_tab_targets {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "render", "gui"]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_stdout "STUDIO-TAB-TARGETS-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.daw.ui as daw
+use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.files.ui as files
+use core.os.render.window.consts as key
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK))
+def win=gfx.init_window(1000,800,"Targets")
+assert(win,"mock window")
+gui.set_headless_input(true)
+
+fn frame(dict app,f64 scale,f64 logical,bool manager,int event=0) {
+   def f64 w=logical*scale
+   def f64 h=660.0*scale
+   gui.set_scale(scale)
+   if event!=0 { _=gui.feed_event(key.EVENT_KEY_PRESSED,{"key":event}) }
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   if manager { files.draw(app,win,w,h,60,0,0) }
+   else { daw.draw(app,w,h) }
+   gui.end_frame()
+}
+
+fn tabs(str window,str prefix,f64 width,f64 scale) int {
+   def dict tree=gui.accessibility_tree()
+   mut int count=0
+   mut f64 previous_x=0.0
+   mut f64 previous_y= -1.0
+   for root in tree.get("children",[]) {
+      if root.get("id","")!="window:"+window { continue }
+      for node in root.get("children",[]) {
+         def str id=node["id"]
+         if !str.startswith(id,prefix) { continue }
+         def list rect=node["bounds"]
+         def f64 left=float(rect[0])
+         def f64 y=float(rect[1])
+         def f64 span=float(rect[2])
+         assert(span>=26.0*scale && left>=0.0 && left+span<=width+0.001,"tab target inside viewport")
+         assert(left==float(int(left)) && span==float(int(span)),"physical tab boundaries")
+         if previous_y==y { assert(previous_x==left,"adjacent tab targets share a boundary") }
+         previous_x=left+span previous_y=y
+         assert(node["name"]!="","tab has an accessible name")
+         count+=1
+      }
+   }
+   count
+}
+
+@effects(all)
+fn hairline(f64 scale) {
+   gui.set_scale(scale)
+   gui.prepare_input(0,1000.0,800.0)
+   assert(gfx.begin_frame_clear([0.0,0.0,0.0,1.0]))
+   gfx.set_ortho_2d(0.0,1000.0,800.0,0.0)
+   gui.begin_frame(0,0,1000.0,800.0)
+   gui.begin_window("hairline","",20.0,20.0,400.0,140.0,{"titlebar":false,"pinned":true})
+   _=gui.tab_strip("seam",["One","Two","Three"],0,360.0,30.0*scale)
+   def list bar=gui.last_item_rect()
+   gui.end_window()
+   gui.end_frame()
+   gfx.end_frame()
+   def int baseline=int(float(bar[1])+float(bar[3])+0.5)
+   def int center=int(float(bar[0])+float(bar[2])*0.5)
+   def int stride=1000*4
+   def dict frame=gfx.read_framebuffer()
+   def ptr pixels=__ffi_untag_ptr(frame.get("data",0))
+   def int offset=stride*(baseline-1)+center*4
+   def int color=gui.theme_color_u32("border")
+   def int border=load32(pixels,offset)
+   def int above=load32(pixels,offset-stride)
+   def int below=load32(pixels,offset+stride)
+   free(pixels)
+   assert(border==color && above!=color && below!=color,"single physical separator at "+to_str(scale))
+}
+
+for zoom in [0.75,1.0,1.25,1.5,2.0,2.5,3.0] {
+   hairline(zoom)
+   for logical in [340.0,435.0,890.0,1024.0] {
+      gui.reset_state()
+      def dict song=session.create()
+      frame(song,zoom,logical,false)
+      frame(song,zoom,logical,false)
+      def int count=tabs("sequencer","sequencer::view",logical*zoom,zoom)
+      assert(count>=7 && count<=8,"DAW views reachable at "+to_str(zoom)+" x "+to_str(logical)+": "+to_str(count))
+      session.close(song)
+      gui.reset_state()
+      def dict mgr=files.create("etc/assets/images/icons",false)
+      frame(mgr,zoom,logical,true)
+      frame(mgr,zoom,logical,true)
+      def list expected=["viewfiles","viewprocesses","viewperformance","viewnetwork","viewstorage"]
+      mut int seen=0
+      for root in gui.accessibility_tree().get("children",[]) {
+         if root.get("id","")!="window:lateral" { continue }
+         for node in root.get("children",[]) {
+            for id in expected {
+               if node.get("id","")=="lateral::"+id {
+                  def rect=node.get("bounds",[])
+                  assert(rect.len==4 && float(rect[2])>=20.0*zoom && float(rect[0])>=0.0 && float(rect[0])+float(rect[2])<=logical*zoom,"sidebar target geometry")
+                  assert(node.get("name","")!="","named sidebar destination")
+                  seen+=1
+               }
+            }
+         }
+      }
+      assert(seen==5,"all five Manager sidebar targets reachable")
+      assert(gui.request_focus("lateral::viewfiles"),"sidebar destination keyboard focus")
+      frame(mgr,zoom,logical,true)
+      frame(mgr,zoom,logical,true,key.KEY_ENTER)
+      assert(mgr["page"]==0,"keyboard activates Files without duplicate tab bar")
+      files.close(mgr)
+   }
+}
+gfx.shutdown()
+print("STUDIO-TAB-TARGETS-OK")
+NY
+}
+
+shape studio_viewport_selection {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "VIEWPORT-SELECTION-OK"
+  timeout 120
+  source ny <<'NY'
+use core
+use core.math.parse.3d.gltf as gltf
+use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.toolkit.gizmo as gizmo
+use core.os.render.viewer.engine.editor.selection as select
+
+def data=gltf.load_gltf_file("etc/assets/models/tests/triangle.gltf")
+def group=gltf.gltf_to_mesh_group_indexed(data,0,0)
+def source=group.get("parts",[])[0]
+assert(source.get("vcnt",0)==3 && source.get("vptr",0) && source.get("iptr",0),"real indexed triangle")
+def identity=mat.mat4_identity()
+
+fn translated(dict p,f64 x,f64 y,f64 z) dict {
+   mut copy=dict_clone(p)
+   copy["model"]=mat.mat4_translate(x,y,z)
+   copy
+}
+
+fn hit(dict scene,list vp,f64 x,f64 y) dict {
+   select.pick_detail(scene,vp,400.0,400.0,x,y)
+}
+
+def front=translated(source,0.0,0.0,0.2)
+def back=translated(source,0.0,0.0,0.8)
+def scene={"parts":[back,front]}
+def h=hit(scene,identity,200.0,200.0)
+assert(h["part"]==1 && h["method"]=="triangle" && abs(float(h["depth"])-0.2)<1e-6,
+   "nearest actual triangle independent of part order: "+to_str(h))
+assert(select.pick(scene,identity,400.0,400.0,200.0,200.0)==1,"index API")
+assert(hit(scene,identity,280.0,120.0)["part"]==-1,"inside AABB but outside actual triangle")
+front["visible"]=false
+assert(hit(scene,identity,200.0,200.0)["part"]==0,"hidden foreground ignored")
+front["visible"]=true
+assert(hit({"parts":[translated(source,0.0,0.0,-0.1)]},identity,200.0,200.0)["part"]==-1,"before near plane")
+assert(hit({"parts":[translated(source,0.0,0.0,1.1)]},identity,200.0,200.0)["part"]==-1,"beyond far plane")
+assert(hit(scene,identity,-1.0,200.0)["part"]==-1,"outside framebuffer")
+assert(hit(scene,mat.mat4_scale(0.0,1.0,1.0),200.0,200.0)["part"]==-1,"singular projection rejected")
+
+;; Actual renderer perspective projection, object and scene transforms.
+def perspective=mat.mat4_perspective(1.0,1.0,0.1,100.0)
+def far=translated(source,0.0,0.0,-4.0)
+def near=translated(source,0.0,0.0,-2.0)
+assert(hit({"parts":[far,near]},perspective,200.0,200.0)["part"]==1,"perspective nearest")
+assert(hit({"parts":[translated(source,0.0,0.0,2.0)]},perspective,200.0,200.0)["part"]==-1,"behind camera")
+mut transformed=dict_clone(source)
+def rotate=[4,4,0.8,0.6,0.0,0.0,-0.6,0.8,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
+def model=mat.mat4_mul(mat.mat4_translate(0.35,-0.1,-3.0),
+   mat.mat4_mul(rotate,mat.mat4_scale(0.6,1.8,1.0)))
+transformed["model"]=model
+def scene_clip=mat.mat4_mul(perspective,mat.mat4_translate(0.25,0.15,0.0))
+def screen=gizmo.project_point(mat.mat4_mul(scene_clip,model),400.0,400.0,0.0,0.0,0.0)
+assert(hit({"parts":[transformed]},scene_clip,float(screen[0]),float(screen[1]))["method"]=="triangle",
+   "rotated nonuniform node and scene transform")
+
+;; Orthographic uses the same Vulkan near/far convention.
+def ortho=mat.mat4_ortho(-1.0,1.0,-1.0,1.0,0.1,10.0)
+assert(hit({"parts":[far,near]},ortho,200.0,200.0)["part"]==1,"orthographic nearest")
+
+;; Both packed 16-bit and 32-bit index streams, invalid indices never read
+;; outside the position buffer, and non-indexed triangle lists.
+def ptr wide=malloc(12)
+store32(wide,2,0) store32(wide,0,4) store32(wide,1,8)
+mut indexed=dict_clone(front)
+indexed["iptr"]=wide indexed["index_type_u32"]=true
+assert(hit({"parts":[indexed]},identity,200.0,200.0)["method"]=="triangle","u32 indices")
+store32(wide,3000000,0)
+assert(hit({"parts":[indexed]},identity,200.0,200.0)["part"]==-1,"invalid index is not a box hit")
+indexed["iptr"]=0
+assert(hit({"parts":[indexed]},identity,200.0,200.0)["method"]=="triangle","non-indexed")
+free(wide)
+
+;; Render-only proxies copy the source's already-world min/max and no
+;; raw pointer. Match actual CPU source geometry, never just the box.
+def proxy={"node_idx":source.get("node_idx"),"mat_idx":source.get("mat_idx"),"visible":true,
+   "min":source.get("min"),"max":source.get("max"),"model":mat.mat4_translate(0.0,0.0,0.4)}
+def gpu={"parts":[proxy],"collision_parts":[source]}
+assert(hit(gpu,identity,200.0,200.0)["method"]=="triangle","GPU proxy uses retained CPU source")
+assert(hit(gpu,identity,280.0,120.0)["part"]==-1,"proxy triangle miss does not become bounds hit")
+def box={"visible":true,"min":[-0.8,-0.8,0.1],"max":[0.8,0.8,0.3]}
+def approximate=hit({"parts":[box]},identity,200.0,200.0)
+assert(approximate["part"]==0 && approximate["method"]=="bounds","explicit bounds-only fallback")
+assert(hit({"parts":[box,front]},identity,200.0,200.0)["part"]==1,"exact surface wins over speculative box")
+
+;; Authored-world min/max must not receive the node transform twice.
+def shifted={"min":[0.4,-0.2,0.1],"max":[0.6,0.2,0.3],"model":mat.mat4_translate(0.5,0.0,0.0)}
+assert(hit({"parts":[shifted]},identity,300.0,200.0)["method"]=="bounds","authored world bounds")
+assert(hit({"parts":[shifted]},identity,390.0,200.0)["part"]==-1,"no double-transform of world bounds")
+def fitted={"parts":[shifted],"parts_model_baked":true,"fit_scale":0.5,"fit_tx":-0.25}
+assert(hit(fitted,identity,200.0,200.0)["method"]=="bounds","baked fit applied only to authored bounds")
+assert(hit(fitted,identity,300.0,200.0)["part"]==-1,"baked bounds shifted once")
+
+fn bounds_near(list actual,list expected) bool {
+   if actual.len!=6 { return false }
+   for i in range(6) { if abs(float(actual[i])-float(expected[i]))>1e-5 { return false } }
+   true
+}
+def selected=select.selected_bounds(scene,identity,1)
+assert(bounds_near(selected,[-0.5,-0.5,0.2,0.5,0.5,0.2]),"local bounds at selected display transform: "+to_str(selected)+" local "+to_str(front.get("local_bounds",[])))
+def proxy_bounds=select.selected_bounds(gpu,identity,0)
+assert(bounds_near(proxy_bounds,[-0.5,-0.5,0.4,0.5,0.5,0.4]),"proxy uses retained local bounds: "+to_str(proxy_bounds))
+assert(bounds_near(select.selected_bounds({"parts":[shifted]},identity,0),[0.4,-0.2,0.1,0.6,0.2,0.3]),"already transformed bounds")
+assert(bounds_near(select.selected_bounds(fitted,identity,0),[-0.05,-0.1,0.05,0.05,0.1,0.15]),"authored bounds fit once")
+def outer=mat.mat4_translate(1.0,2.0,3.0)
+def turned={"parts":[{"local_bounds":[[-1.0,-2.0,-0.5],[1.0,2.0,0.5]],
+   "model":[4,4,0.0,2.0,0.0,0.0,-0.5,0.0,0.0,0.0,0.0,0.0,3.0,0.0,4.0,5.0,6.0,1.0]}]}
+assert(bounds_near(select.selected_bounds(turned,outer,0),[4.0,5.0,7.5,6.0,9.0,10.5]),"rotated nonuniform box and scene transform")
+assert(select.selected_bounds(scene,identity,-1).len==0 && select.selected_bounds(scene,identity,2).len==0,"invalid part has no outline")
+front["visible"]=false
+assert(select.selected_bounds(scene,identity,1).len==0,"hidden part has no outline")
+front["visible"]=true
+
+;; Refits replace min/max with current LOCAL bounds and leave accessor
+;; bounds behind. An explicit coordinate flag must win in both picking and
+;; outlines, including when a display proxy borrows those CPU bounds.
+def refit={"bounds_world":false,"min":[-0.1,-0.1,0.2],"max":[0.1,0.1,0.4],
+   "local_bounds":[[-0.8,-0.8,0.0],[-0.6,-0.6,0.1]],"model":mat.mat4_translate(0.5,0.0,0.0)}
+assert(hit({"parts":[refit]},identity,300.0,200.0)["method"]=="bounds","refitted local bounds pick")
+assert(hit({"parts":[refit]},identity,200.0,200.0)["part"]==-1,"untransformed local box is not a hit")
+assert(bounds_near(select.selected_bounds({"parts":[refit]},identity,0),[0.4,-0.1,0.2,0.6,0.1,0.4]),"refit uses fresh local bounds")
+assert(bounds_near(select.scene_bounds({"parts":[refit]},identity),[0.4,-0.1,0.2,0.6,0.1,0.4]),"root uses same coordinate contract")
+def merged={"merged_parts":2,"bounds_world":true,"min":[0.4,-0.1,0.2],"max":[0.6,0.1,0.4],
+   "local_bounds":[[-0.8,-0.8,0.0],[-0.6,-0.6,0.1]],"model":mat.mat4_translate(0.5,0.0,0.0)}
+assert(hit({"parts":[merged]},identity,300.0,200.0)["method"]=="bounds","merged batch does not use first primitive bounds")
+assert(bounds_near(select.selected_bounds({"parts":[merged]},identity,0),[0.4,-0.1,0.2,0.6,0.1,0.4]),"merged outline uses batch bounds")
+
+;; Real instanced asset provides same vertex pointer with differing
+;; transforms and bounds; preserve display indices after reordering.
+def instances=gltf.load_gltf_file("etc/labs/tests/code/probes/ui/fixtures/standard-instancing.gltf")
+def inst_group=gltf.gltf_to_mesh_group_indexed(instances,0,0)
+def parts=inst_group.get("parts",[])
+assert(parts.len==4,"real instanced asset")
+mut proxies=[]
+for i in [3,0,2,1] {
+   def p=parts[i]
+   ;; GPU view model has the two-dimensional matrix header.
+   mut pm=[4,4]
+   for v in p["model"] { pm=pm.append(float(v)) }
+   pm[16]=float(pm[16])+0.5
+   proxies=proxies.append({"node_idx":p.get("node_idx"),"mat_idx":p.get("mat_idx"),"min":p["min"],"max":p["max"],"model":pm})
+}
+def inst_scene={"parts":proxies,"collision_parts":parts}
+def first=parts[3]
+def ptr vp=first["vptr"]
+def cx=(float(load32_f32(vp,0))+float(load32_f32(vp,64))+float(load32_f32(vp,128)))/3.0
+def cy=(float(load32_f32(vp,4))+float(load32_f32(vp,68))+float(load32_f32(vp,132)))/3.0
+def cz=(float(load32_f32(vp,8))+float(load32_f32(vp,72))+float(load32_f32(vp,136)))/3.0
+def pixel=gizmo.project_point(proxies[0]["model"],400.0,400.0,cx,cy,cz)
+def result=hit(inst_scene,identity,float(pixel[0]),float(pixel[1]))
+assert(result["part"]==0 && result["method"]=="triangle","reordered instance mapping: "+to_str(result))
+free(first["vptr"]) free(first["iptr"])
+_=gltf.gltf_free_data(instances)
+free(source["vptr"]) free(source["iptr"])
+_=gltf.gltf_free_data(data)
+
+;; The reported Hierarchy has a rotated and scaled parent. The packed glTF
+;; loader marks min/max as authored-world and retains accessor-local
+;; bounds. Compare fitted CPU, baked proxies and GPU-only records to
+;; the loader's independently computed authored bounds.
+def lamp_data=gltf.load_gltf_file("etc/labs/tests/code/probes/ui/fixtures/hierarchy-eight.gltf")
+def lamp_group=gltf.gltf_to_mesh_group_indexed(lamp_data,0,0)
+def lamp_parts=lamp_group.get("parts",[])
+assert(lamp_parts.len==8,"Hierarchy real eight draw parts")
+def lmin=lamp_group["min"],lmax=lamp_group["max"]
+def largest=max(float(lmax[0])-float(lmin[0]),max(float(lmax[1])-float(lmin[1]),float(lmax[2])-float(lmin[2])))
+def sc=72.0/largest
+def tx=-(float(lmin[0])+float(lmax[0]))*0.5*sc
+def ty=-float(lmin[1])*sc
+def tz=-(float(lmin[2])+float(lmax[2]))*0.5*sc
+def fit=mat.mat4_mul(mat.mat4_translate(tx,ty,tz),mat.mat4_scale(sc,sc,sc))
+assert(sc>40.0 && sc<60.0,"nontrivial real Hierarchy auto-fit")
+fn lamp_bounds_near(list a,list b) bool {
+   if a.len!=6 || b.len!=6 { return false }
+   for i in range(6) { if abs(float(a[i])-float(b[i]))>0.001 { return false } }
+   true
+}
+fn fitted_box(list lo,list hi,f64 s,f64 x,f64 y,f64 z) list {
+   [float(lo[0])*s+x,float(lo[1])*s+y,float(lo[2])*s+z,
+    float(hi[0])*s+x,float(hi[1])*s+y,float(hi[2])*s+z]
+}
+mut lamp_proxies=[]
+mut lamp_gpu=[]
+for p in lamp_parts {
+   assert(p.get("bounds_world",false) && is_list(p.get("local_bounds",0)),"Hierarchy authored/world bounds metadata")
+   mut raw_model=[4,4]
+   for v in p["model"] { raw_model=raw_model.append(float(v)) }
+   def baked=mat.mat4_mul(fit,raw_model)
+   def proxy={"node_idx":p.get("node_idx"),"mat_idx":p.get("mat_idx"),"min":p["min"],"max":p["max"],
+      "model":baked,"visible":true}
+   lamp_proxies=lamp_proxies.append(proxy)
+   mut rec=[]
+   for k in range(49) {
+      if k==10 { rec=rec.append(baked) }
+      elif k==11 { rec=rec.append(p.get("node_idx")) }
+      elif k==37 { rec=rec.append(1) }
+      elif k==38 { rec=rec.append(p["min"]) }
+      elif k==39 { rec=rec.append(p["max"]) }
+      elif k==47 { rec=rec.append(p.get("mat_idx")) }
+      else { rec=rec.append(0) }
+   }
+   lamp_gpu=lamp_gpu.append(rec)
+}
+def lamp_raw={"parts":lamp_parts}
+def lamp_baked={"parts":lamp_proxies,"collision_parts":lamp_parts,"parts_model_baked":true,
+   "fit_applied":true,"fit_scale":sc,"fit_tx":tx,"fit_ty":ty,"fit_tz":tz}
+def lamp_gpu_only={"parts":[],"collision_parts":lamp_parts,"gpu_parts":lamp_gpu,"gpu_model_baked":true,
+   "fit_applied":true,"fit_scale":sc,"fit_tx":tx,"fit_ty":ty,"fit_tz":tz}
+def expected=fitted_box(lmin,lmax,sc,tx,ty,tz)
+def raw_root=select.scene_bounds(lamp_raw,fit)
+def proxy_root=select.scene_bounds(lamp_baked,identity)
+assert(lamp_bounds_near(raw_root,expected),"Hierarchy fitted raw root: "+to_str(raw_root)+" expected "+to_str(expected))
+assert(lamp_bounds_near(proxy_root,expected),"Hierarchy baked proxy root: "+to_str(proxy_root))
+assert(lamp_bounds_near(select.scene_bounds(lamp_gpu_only,identity),expected),"Hierarchy GPU-only root")
+def lamp_unmatched=dict_clone(lamp_gpu_only)
+lamp_unmatched["collision_parts"]=[]
+assert(lamp_bounds_near(select.scene_bounds(lamp_unmatched,identity),expected),"Hierarchy GPU-only authored fallback fit once")
+assert(abs(float(proxy_root[1]))<0.001 && abs(float(proxy_root[4])-72.0)<0.001,"Hierarchy stands on floor and spans 72 units")
+for i in range(lamp_parts.len) {
+   def p=lamp_parts[i]
+   def want=fitted_box(p["min"],p["max"],sc,tx,ty,tz)
+   def got=select.selected_bounds(lamp_baked,identity,i)
+   assert(lamp_bounds_near(got,want),"Hierarchy selected proxy "+to_str(i)+" "+to_str(got)+" expected "+to_str(want))
+   assert(lamp_bounds_near(select.selected_bounds(lamp_raw,fit,i),want),"Hierarchy selected raw "+to_str(i))
+   ;; Check every packed vertex directly against its returned outline.
+   def m=lamp_proxies[i]["model"]
+   def ptr vp=p["vptr"]
+   for vi in range(int(p["vcnt"])) {
+      def off=vi*64
+      def pos=mat.mat4_mul_vec4(m,[float(load32_f32(vp,off)),float(load32_f32(vp,off+4)),float(load32_f32(vp,off+8)),1.0])
+      for axis in range(3) {
+         assert(float(pos[axis])>=float(got[axis])-0.001 && float(pos[axis])<=float(got[axis+3])+0.001,"Hierarchy outline contains actual vertex")
+      }
+   }
+}
+;; Simulate a root edit around its fitted center; apply the actual draw
+;; transform to both baked and raw part paths.
+def edit=mat.mat4_mul(mat.mat4_translate(8.0,36.0,3.0),
+   mat.mat4_mul(rotate,mat.mat4_translate(0.0,-36.0,0.0)))
+def edited_raw=select.scene_bounds(lamp_raw,mat.mat4_mul(edit,fit))
+def edited_baked=select.scene_bounds(lamp_baked,edit)
+assert(lamp_bounds_near(edited_raw,edited_baked),"Hierarchy root edit pivot and baked fit parity")
+def lamp_view=mat.mat4_look_at([0.0,36.0,160.0],[0.0,36.0,0.0],[0.0,1.0,0.0])
+def lamp_vp=mat.mat4_mul(mat.mat4_ortho(-50.0,50.0,-45.0,45.0,0.1,300.0),lamp_view)
+def raw_pick=hit(lamp_raw,mat.mat4_mul(lamp_vp,fit),200.0,220.0)
+def baked_pick=hit(lamp_baked,lamp_vp,200.0,220.0)
+assert(raw_pick["part"]>=0 && raw_pick["method"]=="triangle" && baked_pick["method"]=="triangle" &&
+   raw_pick["part"]==baked_pick["part"],"Hierarchy visible center mesh picks identically: "+to_str(raw_pick)+" "+to_str(baked_pick))
+assert(hit(lamp_baked,lamp_vp,10.0,10.0)["part"]==-1,"Hierarchy empty corner does not select")
+print("Hierarchy fit="+to_str(sc)+" root="+to_str(proxy_root)+" hit="+to_str(baked_pick))
+for p in lamp_parts { free(p["vptr"]) free(p["iptr"]) }
+_=gltf.gltf_free_data(lamp_data)
+print("VIEWPORT-SELECTION-OK")
+NY
+}
+
+shape studio_viewport_tools {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "VIEWPORT-TOOLS-OK"
+  timeout 120
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.engine.editor.viewport as tools
+use core.os.render.viewer.engine.editor.commands as commands
+use core.os.render.window.consts
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,800,"Viewport tools"),"CPU mock")
+gui.set_headless_input(true)
+gui.set_dense(true)
+mut dict st={"helpers":true,"grid":true,"axes":true,"bounds":true,"transform":true,
+   "orientation":true,"snap":false,"precise":false,"stats":false,
+   "mode":0,"axis":0,"move_grid":2,"angle_grid":2,"scale_grid":2,
+   "ortho":false,"fov":60.0,"has_scene":true,"selected":true,"direct_transform":true,"undo":true,"redo":false}
+mut f64 width=300.0
+mut f64 budget=300.0
+mut f64 measured_wide=0.0
+mut f64 measured_compact=0.0
+mut f64 measured_wide_body=0.0
+mut f64 measured_compact_body=0.0
+mut f64 cell_width=0.0
+mut f64 global_cell=0.0
+mut str global_action=""
+mut f64 fb_w=1000.0
+mut f64 fb_h=800.0
+
+fn frame(int key=0) str {
+   if key!=0 { assert(gui.feed_event(EVENT_KEY_PRESSED,{"key":key}),"menu key") }
+   ;; Match both the standalone measurement and the Studio row-cell host.
+   gui.prepare_input(0,fb_w,fb_h)
+   gui.begin_frame(0,0,fb_w,fb_h)
+   measured_wide=tools.preferred_width()/gui.scale()
+   measured_compact=tools.compact_width()/gui.scale()
+   measured_wide_body=tools.preferred_body_width()/gui.scale()
+   measured_compact_body=tools.compact_body_width()/gui.scale()
+   def w=width*gui.scale()
+   mut str view_action=""
+   global_action=""
+   st["action"]=""
+   def scene=st.get("has_scene",false) ? {"gltf_data":{}} : {}
+   if global_cell<=0.0 {
+      def z=gui.scale()
+      def gw=min(max(commands.compact_body_width()+10.0*z,fb_w-w-2.0*z),commands.preferred_body_width()+10.0*z)
+      gui.begin_window("global","",0.0,10.0,gw,64.0*z,
+         {"titlebar":false,"pinned":true,"scrollable":false,"movable":false,"resizable":false})
+      global_action=commands.draw_compact_menu(scene,["Camera A"],0,gui.remaining_w()/z,false,false,st,true,false,true,true)
+      view_action=to_str(st.get("action",""))
+      gui.end_window()
+   }
+   gui.begin_window("viewport","",fb_w-w,10.0,w,64.0*gui.scale(),
+      {"titlebar":false,"pinned":true,"scrollable":false,"movable":false,"resizable":false})
+   if cell_width>0.0 {
+      if global_cell>0.0 {
+         gui.layout_row([global_cell*gui.scale(),cell_width*gui.scale(),0.0],3.0*gui.scale())
+         global_action=commands.draw_compact_menu(scene,["Camera A"],0,global_cell,false,false,st,true,false,true,true)
+         view_action=to_str(st.get("action",""))
+      } else {
+         gui.layout_row([cell_width*gui.scale(),0.0],3.0*gui.scale())
+      }
+   }
+   st=tools.draw(st,budget)
+   if cell_width>0.0 { _=gui.button("neighbor","Camera",0.0,gui.text_line_height()) }
+   gui.end_window()
+   gui.end_frame()
+   view_action!="" ? view_action : (global_action!="" ? global_action : to_str(st.get("action","")))
+}
+
+fn widgets() list {
+   def tree=gui.accessibility_tree()
+   mut list nodes=[]
+   for window in tree.get("children",[]) {
+      for node in window.get("children",[]) { nodes=nodes.append(node) }
+   }
+   for node in tree.get("orphans",[]) { nodes=nodes.append(node) }
+   nodes
+}
+
+fn node(str id) dict {
+   for widget in widgets() {
+      if str.endswith(widget.get("id",""),"::"+id) { return widget }
+   }
+   return dict(0)
+}
+
+fn activate(str id) {
+   def item=node(id)
+   assert(item.len>0,"visible control: "+id)
+   assert(gui.accessibility_action(item["id"],"activate"),"activate "+id)
+}
+
+fn open(str id) {
+   if id=="compact_view" && !node("compact_view#menu").len {
+      activate("compact_all#menu")
+      assert(frame()=="" && frame()=="","open collapsed global menu")
+   }
+   activate(id+"#menu")
+   assert(frame()=="","opening menu emits no action")
+   assert(frame()=="","measuring menu emits no action")
+   assert(gui.any_popup_open() && node(id+"#menu").get("expanded",false),"menu opened: "+id)
+}
+
+fn choose(str id,str action="") {
+   def item=node(id)
+   assert(item.len>0 && item.get("role","")=="menuitem","menu row: "+id)
+   def r=item["bounds"]
+   assert(float(r[0])>=0.0 && float(r[0])+float(r[2])<=fb_w+1.0 &&
+      float(r[1])>=0.0 && float(r[1])+float(r[3])<=fb_h+1.0,"popup row inside framebuffer: "+id+" "+to_str(r))
+   activate(id)
+   assert(frame()==action,"dispatch "+id)
+   assert(!gui.any_popup_open(),"choice closes all menus")
+   assert(frame()=="","action consumed once")
+}
+
+fn verify_bar(int expected=0) {
+   assert(frame()=="","idle controls")
+   mut int count=0
+   mut f64 right=fb_w-width*gui.scale()
+   mut f64 y=-1.0
+   for item in widgets() {
+      if item.get("parent","")!="window:viewport" { continue }
+      if item.get("id","")=="viewport::neighbor" {
+         def r=item["bounds"]
+         assert(float(r[0])>=right && abs(float(r[1])-y)<=1.0,"adjacent toolbar cell stays on same row")
+         continue
+      }
+      assert(item.get("role","")=="button" && item.get("has_popup",false) &&
+         item.get("name","")!="","named dropdown")
+      def r=item["bounds"]
+      if y<0.0 { y=float(r[1]) }
+      assert(float(r[0])>=right-1.0 && abs(float(r[1])-y)<=1.0,"one non-overlapping row")
+      right=float(r[0])+float(r[2])
+      assert(right<=fb_w+1.0 && right<=fb_w-width*gui.scale()+budget*gui.scale()+8.0,
+         "dropdown respects available width")
+      count+=1
+   }
+   assert(count==1 || count==3,"one compact trigger or three direct menus")
+   if expected>0 { assert(count==expected,"expected responsive layout: width="+to_str(width)+" budget="+to_str(budget)+" scale="+to_str(gui.scale())+" expected="+to_str(expected)+" actual="+to_str(count)) }
+}
+
+gui.set_scale(0.85)
+_=frame()
+width=measured_wide
+budget=width
+print("viewport width measured at .85:",width*gui.scale(),"compact",measured_compact*gui.scale())
+verify_bar(3)
+assert(abs(float(node("viewport_transform_menu#menu")["bounds"][2])-gui.menu_label_width("","tool_move"))<=1.0 &&
+   abs(float(node("viewport_gizmos#menu")["bounds"][2])-gui.menu_label_width("","layers"))<=1.0 &&
+   abs(float(node("viewport_snap_menu#menu")["bounds"][2])-gui.menu_label_width("","tool_snap"))<=1.0,"actual icon heading widths")
+assert(node("viewport_transform_menu#menu")["name"]=="Scene root transform: Move" &&
+   node("viewport_gizmos#menu")["name"]=="Gizmos on" &&
+   node("viewport_snap_menu#menu")["name"]=="Snap off","icon headings retain descriptive accessible names")
+open("viewport_gizmos")
+assert(node("viewport_helpers").get("checked",false),"helpers initially checked")
+choose("viewport_helpers")
+assert(!st["helpers"] && st["grid"] && st["transform"],"master preserves individual preferences")
+assert(node("viewport_gizmos#menu")["name"]=="Gizmos off","explicit hidden helper status")
+for key in ["grid","axes","bounds","transform","orientation"] {
+   open("viewport_gizmos")
+   open("viewport_layers")
+   assert(node("viewport_"+key).get("checked",false),"checked preference "+key)
+   choose("viewport_"+key)
+   assert(!st[key] && !st["helpers"],"independent preference "+key)
+}
+open("viewport_gizmos")
+assert(!node("viewport_helpers").get("checked",true),"master unchecked")
+choose("viewport_helpers")
+assert(st["helpers"] && !st["grid"] && !st["orientation"],"restoring helpers preserves disabled layers")
+open("viewport_gizmos")
+choose("viewport_reset_helpers")
+for key in ["helpers","grid","axes","bounds","transform","orientation"] {
+   assert(st[key],"helper reset: "+key)
+}
+
+open("viewport_transform_menu")
+assert(node("viewport_mode_move").get("checked",false),"current mode")
+assert(node("viewport_mode_move").get("name","")=="Move gizmo" && node("viewport_mode_move").get("shortcut","")=="W","gizmo mode is explicitly persistent")
+assert(node("viewport_mode_rotate").get("shortcut","")=="E","existing rotate shortcut")
+choose("viewport_mode_rotate","transform_rotate")
+   assert(st["mode"]==1 && node("viewport_transform_menu#menu")["name"]=="Scene root transform: Rotate","rotation mode and live heading")
+for entry in [["move","G","grab"],["rotate","R","rotate"],["scale","S","scale"]] {
+   open("viewport_transform_menu")
+   open("viewport_direct_menu")
+   def item=node("viewport_direct_"+to_str(entry[0]))
+   assert(item.get("shortcut","")==entry[1] && !item.get("disabled",true) && !item.get("checked",true),"direct action distinct from persistent mode")
+   choose("viewport_direct_"+to_str(entry[0]),"transform "+to_str(entry[2]))
+   assert(st["mode"]==1,"one-shot request leaves persistent state to runtime")
+}
+open("viewport_transform_menu")
+open("viewport_direct_menu")
+activate("viewport_direct_move")
+st["direct_transform"]=false
+assert(frame()=="" && node("viewport_direct_move").get("disabled",false),"stale direct request rejected when runtime eligibility changes")
+gui.close_all_popups()
+_=frame()
+st["direct_transform"]=true
+open("viewport_transform_menu")
+open("viewport_axis")
+choose("choice_3")
+assert(st["axis"]==3,"Z constraint")
+for pair in [["select_root","select"],["deselect","deselect"],["ground","ground"],["reset_transform","reset"],["undo","undo"]] {
+   open("viewport_transform_menu")
+   open("viewport_root_actions")
+   assert(node("viewport_redo").get("disabled",false),"unavailable redo is disabled")
+   choose("viewport_"+pair[0],"transform_"+pair[1])
+}
+st["redo"]=true
+open("viewport_transform_menu")
+open("viewport_root_actions")
+choose("viewport_redo","transform_redo")
+st["selected"]=false
+open("viewport_transform_menu")
+assert(!node("viewport_mode_scale").get("disabled",true),"mode can select scene root")
+choose("viewport_mode_scale","transform_scale")
+assert(st["mode"]==2,"scale mode requested")
+st["selected"]=true
+
+open("viewport_snap_menu")
+assert(node("viewport_snap").get("shortcut","")=="Shift+Tab","real snap shortcut")
+choose("viewport_snap")
+assert(st["snap"],"snap enabled")
+assert(node("viewport_snap_menu#menu")["name"]=="Snap on","explicit snap status")
+open("viewport_snap_menu")
+assert(node("viewport_snap").get("checked",false),"snap is checked")
+choose("viewport_precise")
+assert(st["precise"],"precise enabled")
+for pair in [["move_grid",6],["angle_grid",4],["scale_grid",0]] {
+   open("viewport_snap_menu")
+   open("viewport_increments")
+   open("viewport_"+pair[0])
+   assert(node("choice_2").get("checked",false),"original increment")
+   choose("choice_"+to_str(pair[1]))
+   assert(st[pair[0]]==pair[1],"increment uses shared preset index")
+}
+
+open("compact_view")
+open("viewport_projection")
+assert(node("viewport_perspective").get("checked",false),"perspective initially checked")
+choose("viewport_ortho")
+assert(st["ortho"],"orthographic projection")
+assert(node("compact_view#menu")["name"]=="View: Orthographic","orthographic heading")
+open("compact_view")
+assert(node("viewport_projection#menu")["name"]=="Orthographic","projection submenu state")
+open("viewport_projection")
+assert(node("viewport_ortho").get("checked",false) && node("viewport_fov#menu").get("disabled",false),"orthographic disables perspective lens")
+choose("viewport_perspective")
+assert(node("compact_view#menu")["name"]=="View: Perspective","perspective heading")
+open("compact_view")
+open("viewport_projection")
+open("viewport_fov")
+assert(node("fov_60").get("checked",false),"current FOV")
+choose("fov_75")
+assert(st["fov"]==75.0,"new FOV")
+open("compact_view")
+choose("viewport_stats")
+assert(st["stats"],"statistics enabled")
+st["fly"]=true
+open("compact_view")
+assert(node("viewport_fly").len==0,"scene focus requires no fly-mode menu")
+gui.close_all_popups()
+_=frame()
+st["fly"]=false
+open("compact_view")
+open("viewport_framing")
+assert(node("viewport_frame_selection")["name"]=="Frame selection","selection framing label")
+choose("viewport_frame_selection","frame_selection")
+open("compact_view")
+open("viewport_framing")
+assert(node("viewport_frame_scene")["name"]=="Frame scene","root framing label")
+choose("viewport_frame_scene","frame_scene")
+open("compact_view")
+open("viewport_framing")
+choose("viewport_fit_scene","fit_scene")
+for direction in ["front","back","left","right","top","bottom"] {
+   open("compact_view")
+   open("viewport_directions")
+   choose("viewport_view_"+direction,"view_"+direction)
+}
+for page in ["scene","view","render","material"] {
+   open("compact_view")
+   open("property_pages")
+   choose("viewport_inspect_"+page,"inspect_"+page)
+}
+st["selected"]=false
+st["part_selected"]=true
+open("compact_view")
+   open("property_pages")
+choose("viewport_inspect_material","inspect_material")
+open("compact_view")
+open("viewport_framing")
+choose("viewport_frame_selection","frame_selection")
+st["part_selected"]=false
+
+;; No selection means no material/selection action. With no scene the
+;; framing controls are disabled but the global inspector remains available.
+st["selected"]=false
+st["has_scene"]=false
+open("viewport_transform_menu")
+assert(node("viewport_mode_move").get("disabled",false),"no scene root mode action")
+open("viewport_root_actions")
+assert(node("viewport_select_root").get("disabled",false) && node("viewport_reset_transform").get("disabled",false) &&
+   node("viewport_undo").get("disabled",false),"no stale root action")
+gui.close_all_popups()
+_=frame()
+open("compact_view")
+assert(node("viewport_directions#menu").get("disabled",false),"no empty-scene direction")
+assert(node("viewport_fly").len==0,"no obsolete navigation action")
+open("viewport_framing")
+assert(node("viewport_frame_selection").get("disabled",false) &&
+   node("viewport_frame_scene").get("disabled",false),"no empty-scene framing")
+assert(!gui.accessibility_action(node("viewport_frame_selection")["id"],"activate"),"disabled action rejected")
+_=frame(KEY_ESCAPE)
+open("property_pages")
+assert(node("viewport_inspect_material").get("disabled",false),"material requires selection")
+choose("viewport_inspect_scene","inspect_scene")
+
+;; Real pointer input at measured bounds exercises both menu header and
+;; checked item. Pressing and releasing the item changes state exactly once.
+fn pointer(str id,int event) {
+   def r=node(id)["bounds"]
+   def x=float(r[0])+float(r[2])*0.5
+   def y=float(r[1])+float(r[3])*0.5
+   _=gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y})
+   _=gui.feed_event(event,{"button":0,"x":x,"y":y})
+   _=frame()
+}
+
+fn hover_menu(str id) {
+   def item=node(id+"#menu")
+   assert(item.len>0,"visible submenu: "+id)
+   def r=item["bounds"]
+   _=gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":float(r[0])+float(r[2])*0.5,
+      "y":float(r[1])+float(r[3])*0.5})
+   _=frame()
+   _=frame()
+   assert(node(id+"#menu").get("expanded",false),"pointer opens submenu: "+id)
+}
+pointer("viewport_gizmos#menu",EVENT_MOUSE_BUTTON_PRESSED)
+pointer("viewport_gizmos#menu",EVENT_MOUSE_BUTTON_RELEASED)
+assert(gui.any_popup_open(),"pointer opens viewport menu")
+pointer("viewport_helpers",EVENT_MOUSE_BUTTON_PRESSED)
+pointer("viewport_helpers",EVENT_MOUSE_BUTTON_RELEASED)
+assert(!st["helpers"] && !gui.any_popup_open(),"pointer toggles master")
+_=gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":0.0,"y":700.0})
+_=frame()
+
+;; A narrow toolbar keeps all three tool groups reachable, including nested
+;; choices. Exercise the real key navigation and dismiss one level at a time.
+width=measured_compact
+budget=width
+verify_bar(1)
+assert(node("viewport_all#menu")["name"]=="Viewport tools (helpers off)","compact master status")
+assert(abs(float(node("viewport_all#menu")["bounds"][2])-gui.menu_label_width("Gizmos"))<=1.0,
+   "compact scene-tool heading has its measured width and distinct global Tools label")
+st["has_scene"]=true
+st["selected"]=true
+open("viewport_all")
+open("viewport_transform_menu")
+choose("viewport_mode_move","transform_move")
+open("viewport_all")
+open("viewport_transform_menu")
+open("viewport_direct_menu")
+choose("viewport_direct_move","transform grab")
+open("viewport_all")
+open("viewport_snap_menu")
+open("viewport_increments")
+open("viewport_move_grid")
+assert(node("choice_6").get("checked",false),"compact preset preserved")
+choose("choice_3")
+assert(st["move_grid"]==3,"compact preset activates")
+open("viewport_all")
+open("viewport_gizmos")
+choose("viewport_helpers")
+assert(st["helpers"],"compact helpers activate")
+open("compact_view")
+choose("viewport_stats")
+assert(!st["stats"],"compact view activates")
+open("compact_view")
+open("property_pages")
+assert(node("property_pages#menu").get("name","")=="Inspector","actual Inspector name retains menu ID")
+choose("viewport_inspect_render","inspect_render")
+assert(gui.request_focus(node("viewport_all#menu")["id"]),"focus tools menu")
+_=frame(KEY_ENTER)
+assert(node("viewport_all#menu").get("expanded",false),"Enter opens compact tools menu")
+_=frame(KEY_DOWN)
+_=frame(KEY_RIGHT)
+assert(node("viewport_transform_menu#menu").get("expanded",false),"keyboard opens Transform")
+_=frame(KEY_ESCAPE)
+assert(gui.any_popup_open() && !node("viewport_transform_menu#menu").get("expanded",false),"Escape closes nested menu")
+_=frame(KEY_ESCAPE)
+assert(!gui.any_popup_open(),"Escape closes viewport dropdown")
+
+;; The menu groups must also fit when the entire framebuffer, not just
+;; the owner toolbar, is tiny. Use actual pointer hits for a deep submenu.
+fb_w=320.0
+fb_h=240.0
+st["selected"]=true
+st["has_scene"]=true
+verify_bar(1)
+open("viewport_all")
+open("viewport_transform_menu")
+open("viewport_direct_menu")
+choose("viewport_direct_scale","transform scale")
+for direction in ["front","back","left","right","top","bottom"] {
+   open("compact_view")
+   open("viewport_directions")
+   choose("viewport_view_"+direction,"view_"+direction)
+}
+open("compact_view")
+open("viewport_projection")
+open("viewport_fov")
+choose("fov_120")
+assert(st["fov"]==120.0,"last FOV choice fits tiny framebuffer")
+open("viewport_all")
+open("viewport_gizmos")
+open("viewport_layers")
+choose("viewport_orientation")
+assert(!st["orientation"],"orientation toggle fits")
+open("viewport_all")
+open("viewport_gizmos")
+choose("viewport_reset_helpers")
+assert(st["orientation"],"reset orientation")
+open("viewport_all")
+open("viewport_snap_menu")
+open("viewport_increments")
+open("viewport_move_grid")
+choose("choice_6")
+assert(st["move_grid"]==6,"last snap increment fits")
+open("compact_view")
+open("property_pages")
+choose("viewport_inspect_material","inspect_material")
+if node("compact_view#menu").len==0 {
+   pointer("compact_all#menu",EVENT_MOUSE_BUTTON_PRESSED)
+   pointer("compact_all#menu",EVENT_MOUSE_BUTTON_RELEASED)
+   hover_menu("compact_view")
+} else {
+   pointer("compact_view#menu",EVENT_MOUSE_BUTTON_PRESSED)
+   pointer("compact_view#menu",EVENT_MOUSE_BUTTON_RELEASED)
+}
+assert(gui.any_popup_open(),"tiny View opens by pointer")
+hover_menu("viewport_directions")
+pointer("viewport_view_bottom",EVENT_MOUSE_BUTTON_PRESSED)
+def r=node("viewport_view_bottom")["bounds"]
+_=gui.feed_event(EVENT_MOUSE_BUTTON_RELEASED,{"button":0,
+   "x":float(r[0])+float(r[2])*0.5,"y":float(r[1])+float(r[3])*0.5})
+assert(frame()=="view_bottom" && !gui.any_popup_open(),"tiny nested camera direction pointer activation")
+assert(frame()=="","pointer action consumed once")
+_=gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":0.0,"y":230.0})
+_=frame()
+fb_w=1000.0
+fb_h=800.0
+
+;; Width and scale are both part of the layout contract. The caller can
+;; also impose a smaller width budget than its host window.
+for zoom in [0.75,0.85,1.0,1.25,1.5,2.0,3.0] {
+   gui.set_scale(zoom)
+   _=frame()
+   width=measured_compact
+   budget=width
+   verify_bar(1)
+   if (measured_wide*zoom+commands.preferred_body_width()+12.0*zoom)<=1000.0 {
+      width=measured_wide
+      budget=width
+      verify_bar(3)
+      budget=measured_compact
+      verify_bar(1)
+   }
+}
+;; A fixed-width cell in a wider Studio host must use its own actual width.
+;; Even an oversized logical argument cannot draw over the camera selector.
+gui.set_scale(1.0)
+_=frame()
+width=640.0
+budget=width
+cell_width=measured_wide_body
+verify_bar(3)
+cell_width=measured_compact_body
+verify_bar(1)
+open("viewport_all")
+open("viewport_transform_menu")
+choose("viewport_mode_rotate","transform_rotate")
+assert(st["mode"]==1,"row-cell compact mode dispatch")
+;; Real single-row Studio composition: global menu cell, icon menu cell,
+;; neighboring selector. The common menu targets support cross-cell keys.
+cell_width=measured_wide_body
+global_cell=commands.preferred_body_width()/gui.scale()
+width=900.0
+budget=cell_width
+_=frame()
+def global_bounds=node("compact_engine#menu")["bounds"]
+def view_bounds=node("viewport_transform_menu#menu")["bounds"]
+def inspect_bounds=node("viewport_snap_menu#menu")["bounds"]
+def neighbor_bounds=node("neighbor")["bounds"]
+assert(float(global_bounds[0])+float(global_bounds[2])<=float(view_bounds[0]) &&
+   float(inspect_bounds[0])+float(inspect_bounds[2])<=float(neighbor_bounds[0]) &&
+   abs(float(global_bounds[1])-float(view_bounds[1]))<=1.0 &&
+   abs(float(view_bounds[1])-float(neighbor_bounds[1]))<=1.0,"merged row cells have no overlap")
+open("compact_engine")
+assert(frame(KEY_RIGHT)=="" && node("viewport_transform_menu#menu").get("expanded",false),"keyboard crosses global-to-tools menu cells")
+_=frame(KEY_ESCAPE)
+assert(!gui.any_popup_open(),"merged row dismisses")
+pointer("viewport_transform_menu#menu",EVENT_MOUSE_BUTTON_PRESSED)
+pointer("viewport_transform_menu#menu",EVENT_MOUSE_BUTTON_RELEASED)
+assert(node("viewport_transform_menu#menu").get("expanded",false),"icon header pointer opens popup")
+choose("viewport_mode_move","transform_move")
+global_cell=commands.compact_body_width()/gui.scale()
+cell_width=measured_compact_body
+budget=cell_width
+_=frame()
+assert(node("compact_all#menu").len>0 && node("viewport_all#menu").len>0,"both narrow triggers reachable")
+assert(!node("viewport_view#menu").len && !node("viewport_inspect#menu").len,"no duplicate projection or Inspector headers")
+open("viewport_all")
+open("viewport_transform_menu")
+choose("viewport_mode_scale","transform_scale")
+;; A caller with a previously allocated tool cell must not show controls
+;; for the hidden scene when the center switches to an asset preview.
+st["asset_preview"]=true
+st["has_scene"]=false
+_=frame()
+assert(!node("viewport_all#menu").len && !node("viewport_transform_menu#menu").len &&
+   !node("viewport_gizmos#menu").len && !node("viewport_snap_menu#menu").len,"preview has no direct scene-tool headings")
+assert(node("neighbor").len>0,"preview consumes the allocated cell without shifting its neighbor")
+st["asset_preview"]=false
+st["has_scene"]=true
+_=frame()
+assert(node("viewport_all#menu").len>0,"scene tools return after preview")
+global_cell=0.0
+cell_width=0.0
+gui.set_dense(false)
+gui.set_scale(1.0)
+gfx.shutdown()
+print("VIEWPORT-TOOLS-OK")
+NY
+}

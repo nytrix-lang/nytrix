@@ -55,6 +55,7 @@ fn _compute_available() bool {
 ;; vertex buffer, memory and descriptor set. Graphics fence retires a slot
 ;; before the next update. State never crosses queue families in async mode.
 fn _slot(ptr ctx,int slot) ptr { ctx+128+24*slot }
+
 fn asynchronous(ptr ctx) bool { ctx && load32(ctx,72)!=0 }
 
 fn release(ptr ctx) {
@@ -202,7 +203,7 @@ fn step(ptr ctx,int steps=1) bool {
       ;; begin_frame retired the graphics fence for this slot. A shared async
       ;; command slot is single-use per frame, even across particle contexts.
       if !_frame_open || _current_frame<0 || _current_frame>=int(load32(ctx,36)) ||
-         int(load32(ctx,76))==_total_frames { return false }
+      int(load32(ctx,76))==_total_frames { return false }
       def int slot=_current_frame
       def cb=async_queue.begin(slot)
       if !cb { return false }

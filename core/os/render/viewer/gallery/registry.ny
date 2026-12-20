@@ -9,9 +9,9 @@ use core.os.render.viewer.gallery.diagnostics as diagnostics
 use core.os.render.viewer.gallery.advanced as advanced
 use core.os.render.viewer.toolkit.gui as gui
 use core.os.render.viewer.gallery.tour as tour
-use core.os.render.viewer.gallery.overview_controls as preview_controls
-use core.os.render.viewer.gallery.overview_graphics as preview_graphics
-use core.os.render.viewer.gallery.overview_app as preview_app
+use core.os.render.viewer.gallery.overviewcontrols as preview_controls
+use core.os.render.viewer.gallery.overviewgraphics as preview_graphics
+use core.os.render.viewer.gallery.overviewapp as preview_app
 
 fn _entry(str id,str category,str section,str title,str description,str snippet,str icon,str keywords="") dict {
    {"id":id,"category":category,"section":section,"title":title,"description":description,

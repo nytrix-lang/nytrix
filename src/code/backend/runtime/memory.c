@@ -440,7 +440,7 @@ static void rt_managed_ptr_unregister(uintptr_t value) {
 }
 
 bool rt_heap_ptr_registry_has(uintptr_t value) {
-  if (!value || value == RT_MANAGED_PTR_TOMBSTONE)
+  if (__builtin_expect(!value || value == RT_MANAGED_PTR_TOMBSTONE, 0))
     return false;
   if (value < atomic_load_explicit(&rt_managed_ptr_lo, memory_order_acquire) ||
       value > atomic_load_explicit(&rt_managed_ptr_hi, memory_order_acquire))
@@ -448,12 +448,17 @@ bool rt_heap_ptr_registry_has(uintptr_t value) {
   size_t cn = atomic_load_explicit(&g_rt_block_chunk_n, memory_order_acquire);
   if (__builtin_expect(cn > 0, 1)) {
     const rt_block_chunk_t *c = &g_rt_block_chunks[cn - 1];
-    if (value >= c->start && value < c->end)
+    if (value - c->start < c->end - c->start)
       return ((value & 15u) == 0) && rt_block_chunk_live_get(c, value);
     if (cn > 1) {
       c = &g_rt_block_chunks[0];
-      if (value >= c->start && value < c->end)
+      if (value - c->start < c->end - c->start)
         return ((value & 15u) == 0) && rt_block_chunk_live_get(c, value);
+      if (cn > 2) {
+        c = &g_rt_block_chunks[cn - 2];
+        if (value - c->start < c->end - c->start)
+          return ((value & 15u) == 0) && rt_block_chunk_live_get(c, value);
+      }
     }
   }
   if (__builtin_expect(
@@ -466,24 +471,24 @@ bool rt_heap_ptr_registry_has(uintptr_t value) {
   uint32_t gen = atomic_load_explicit(&rt_managed_ptr_cache_gen[cache_slot],
                                       memory_order_acquire);
   rt_managed_ptr_cache_entry_t *cached = &rt_managed_ptr_cache[cache_slot];
-  if (cached->value == value && cached->gen == gen)
+  if (__builtin_expect(cached->value == value && cached->gen == gen, 1))
     return cached->has != 0;
   bool has = false;
   const rt_block_chunk_t *chunk = rt_block_chunk_find(value);
   if (chunk) {
     has = ((value & 15u) == 0) && rt_block_chunk_live_get(chunk, value);
   } else {
-    size_t start = rt_managed_ptr_slot(value);
+    size_t idx = rt_managed_ptr_slot(value);
     for (size_t probe = 0; probe < RT_MANAGED_PTR_TABLE_SIZE; ++probe) {
-      uintptr_t seen = atomic_load_explicit(
-          &rt_managed_ptr_table[(start + probe) & RT_MANAGED_PTR_TABLE_MASK],
-          memory_order_acquire);
+      uintptr_t seen = atomic_load_explicit(&rt_managed_ptr_table[idx],
+                                            memory_order_acquire);
       if (seen == value) {
         has = true;
         break;
       }
       if (!seen)
         break;
+      idx = (idx + 1u) & RT_MANAGED_PTR_TABLE_MASK;
     }
   }
   /*
@@ -2572,6 +2577,23 @@ int rt_addr_probe_copy(uintptr_t p) {
   errno = saved_errno;
   return ok;
 }
+
+_Atomic pid_t g_rt_cached_pid = 0;
+
+static void rt_reset_cached_pid(void) {
+  atomic_store_explicit(&g_rt_cached_pid, 0, memory_order_relaxed);
+}
+
+pid_t rt_cached_pid_slow(void) {
+  static _Atomic int atfork_registered = 0;
+  if (atomic_exchange_explicit(&atfork_registered, 1, memory_order_relaxed) ==
+      0) {
+    (void)pthread_atfork(NULL, NULL, rt_reset_cached_pid);
+  }
+  pid_t p = getpid();
+  atomic_store_explicit(&g_rt_cached_pid, p, memory_order_relaxed);
+  return p;
+}
 #endif
 
 /*
@@ -3352,6 +3374,24 @@ int64_t rt_normalize_strided3_f32_raw(int64_t dst, int64_t dst_stride,
     return 1;
   if (!rt_strided_span_ok(dst, dst_stride, count, 12u))
     return 0;
+  if (dst_stride == 12) {
+    unsigned char *d = (unsigned char *)(uintptr_t)dst;
+    for (int64_t i = 0; i < count; ++i, d += 12) {
+      float v[3];
+      memcpy(v, d, 12);
+      float x = v[0], y = v[1], z = v[2];
+      float sum = (x * x + y * y) + z * z;
+      double len = sqrt((double)sum);
+      if (len > 0.00001) {
+        double inv = 1.0 / len;
+        v[0] = (float)((double)x * inv);
+        v[1] = (float)((double)y * inv);
+        v[2] = (float)((double)z * inv);
+        memcpy(d, v, 12);
+      }
+    }
+    return 1;
+  }
   unsigned char *d = (unsigned char *)(uintptr_t)dst;
   for (int64_t i = 0; i < count; ++i, d += dst_stride) {
     float v[3];
@@ -3363,12 +3403,51 @@ int64_t rt_normalize_strided3_f32_raw(int64_t dst, int64_t dst_stride,
     sum = sum + zz;
     double len = sqrt((double)sum);
     if (len > 0.00001) {
-      v[0] = (float)((double)v[0] / len);
-      v[1] = (float)((double)v[1] / len);
-      v[2] = (float)((double)v[2] / len);
+      double inv = 1.0 / len;
+      v[0] = (float)((double)v[0] * inv);
+      v[1] = (float)((double)v[1] * inv);
+      v[2] = (float)((double)v[2] * inv);
       memcpy(d, v, sizeof(v));
     }
   }
+  return 1;
+}
+
+/*
+ * Computes axis-aligned bounds of `count` xyz f32 triples spaced `src_stride`
+ * bytes apart and writes six f64 values (min_x, min_y, min_z, max_x, max_y,
+ * max_z) into `out_f64_ptr`. Matches glTF's initial 1e9/-1e9 sentinel range.
+ */
+int64_t rt_bounds_strided3_f32_raw(int64_t src, int64_t src_stride,
+                                   int64_t count, int64_t out_f64_ptr) {
+  if (count <= 0 || !out_f64_ptr)
+    return 0;
+  if (!rt_strided_span_ok(src, src_stride, count, 12u))
+    return 0;
+  const unsigned char *s = (const unsigned char *)(uintptr_t)src;
+  double min_x = 1e9, min_y = 1e9, min_z = 1e9;
+  double max_x = -1e9, max_y = -1e9, max_z = -1e9;
+  for (int64_t i = 0; i < count; ++i, s += src_stride) {
+    float v[3];
+    memcpy(v, s, sizeof(v));
+    double x = (double)v[0];
+    double y = (double)v[1];
+    double z = (double)v[2];
+    if (x < min_x)
+      min_x = x;
+    if (y < min_y)
+      min_y = y;
+    if (z < min_z)
+      min_z = z;
+    if (x > max_x)
+      max_x = x;
+    if (y > max_y)
+      max_y = y;
+    if (z > max_z)
+      max_z = z;
+  }
+  double out[6] = {min_x, min_y, min_z, max_x, max_y, max_z};
+  memcpy((void *)(uintptr_t)out_f64_ptr, out, sizeof(out));
   return 1;
 }
 
@@ -3389,6 +3468,33 @@ int64_t rt_axpy_strided3_f32_raw(int64_t dst, int64_t dst_stride, int64_t src,
   float wf;
   memcpy(&wf, &wb, sizeof(wf));
   double w = (double)wf;
+  if (dst_stride == 12 && src_stride == 12) {
+    unsigned char *d = (unsigned char *)(uintptr_t)dst;
+    const unsigned char *s = (const unsigned char *)(uintptr_t)src;
+    int64_t i = 0;
+    for (; i + 1 < count; i += 2, d += 24, s += 24) {
+      float a[6], b[6];
+      memcpy(a, d, 24);
+      memcpy(b, s, 24);
+      a[0] = (float)((double)a[0] + (double)b[0] * w);
+      a[1] = (float)((double)a[1] + (double)b[1] * w);
+      a[2] = (float)((double)a[2] + (double)b[2] * w);
+      a[3] = (float)((double)a[3] + (double)b[3] * w);
+      a[4] = (float)((double)a[4] + (double)b[4] * w);
+      a[5] = (float)((double)a[5] + (double)b[5] * w);
+      memcpy(d, a, 24);
+    }
+    if (i < count) {
+      float a[3], b[3];
+      memcpy(a, d, 12);
+      memcpy(b, s, 12);
+      a[0] = (float)((double)a[0] + (double)b[0] * w);
+      a[1] = (float)((double)a[1] + (double)b[1] * w);
+      a[2] = (float)((double)a[2] + (double)b[2] * w);
+      memcpy(d, a, 12);
+    }
+    return 1;
+  }
   unsigned char *d = (unsigned char *)(uintptr_t)dst;
   const unsigned char *s = (const unsigned char *)(uintptr_t)src;
   for (int64_t i = 0; i < count; ++i, d += dst_stride, s += src_stride) {
@@ -3493,6 +3599,14 @@ int64_t rt_normalize_strided3_f32(int64_t dst, int64_t dst_stride,
   RT_UNTAG_INT(dst_stride);
   RT_UNTAG_INT(count);
   return rt_tag_v(rt_normalize_strided3_f32_raw(dst, dst_stride, count));
+}
+
+int64_t rt_bounds_strided3_f32(int64_t src, int64_t src_stride, int64_t count,
+                               int64_t out_f64_ptr) {
+  RT_UNTAG_INT(src_stride);
+  RT_UNTAG_INT(count);
+  return rt_tag_v(rt_bounds_strided3_f32_raw(src, src_stride, count,
+                                             out_f64_ptr));
 }
 
 int64_t rt_memcmp_raw(int64_t a, int64_t b, int64_t n) {
@@ -4228,9 +4342,12 @@ static bool fc_buf_reserve(int which, size_t bytes) {
  * Only the recording thread allocates; any thread may free.
  */
 #define FC_CHUNK_BYTES ((size_t)4 << 20)
+#define FC_INITIAL_SLAB_BYTES ((size_t)64 << 10)
 #define FC_POOL_MAX ((size_t)64 << 10)
 #define FC_POOL_CLASSES 112u
 #define FC_MAX_CHUNKS 1024u
+_Alignas(4096) static unsigned char fc_initial_slab[FC_INITIAL_SLAB_BYTES];
+static _Atomic bool fc_initial_slab_used;
 static uintptr_t fc_chunks[FC_MAX_CHUNKS];
 static _Atomic size_t fc_chunk_n;
 static uintptr_t fc_chunk_lo = UINTPTR_MAX, fc_chunk_hi;
@@ -4260,6 +4377,9 @@ static inline unsigned fc_pool_class(size_t bytes, size_t *rounded) {
 }
 
 static inline bool fc_pool_owns(uintptr_t p) {
+  if (atomic_load_explicit(&fc_initial_slab_used, memory_order_acquire) &&
+      p - (uintptr_t)fc_initial_slab < FC_INITIAL_SLAB_BYTES)
+    return true;
   if (p < fc_chunk_lo || p >= fc_chunk_hi)
     return false;
   size_t n = atomic_load_explicit(&fc_chunk_n, memory_order_acquire);
@@ -4293,39 +4413,52 @@ void *rt_fc_block_alloc(size_t bytes) {
   if (cls >= FC_POOL_CLASSES)
     return NULL;
   uintptr_t block = fc_pool_free[cls];
-  if (!block && atomic_load_explicit(&fc_foreign_free, memory_order_relaxed)) {
-    fc_pool_drain_foreign();
-    block = fc_pool_free[cls];
-  }
   if (block) {
     uintptr_t *words = (uintptr_t *)block;
     fc_pool_free[cls] = ~words[0];
     words[0] = 0;
     return (void *)block;
   }
+  if (atomic_load_explicit(&fc_foreign_free, memory_order_relaxed)) {
+    fc_pool_drain_foreign();
+    block = fc_pool_free[cls];
+    if (block) {
+      uintptr_t *words = (uintptr_t *)block;
+      fc_pool_free[cls] = ~words[0];
+      words[0] = 0;
+      return (void *)block;
+    }
+  }
   if (fc_bump_end - fc_bump < rounded) {
-    size_t n = atomic_load_explicit(&fc_chunk_n, memory_order_relaxed);
-    if (n >= FC_MAX_CHUNKS)
-      return NULL;
-    void *chunk = mmap(NULL, FC_CHUNK_BYTES, PROT_READ | PROT_WRITE,
-                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (chunk == MAP_FAILED)
-      return NULL;
-    rt_map_oracle_add((uintptr_t)chunk, FC_CHUNK_BYTES);
-    fc_chunks[n] = (uintptr_t)chunk;
-    if ((uintptr_t)chunk < fc_chunk_lo)
-      fc_chunk_lo = (uintptr_t)chunk;
-    if ((uintptr_t)chunk + FC_CHUNK_BYTES > fc_chunk_hi)
-      fc_chunk_hi = (uintptr_t)chunk + FC_CHUNK_BYTES;
-    atomic_store_explicit(&fc_chunk_n, n + 1, memory_order_release);
-    fc_bump = (uintptr_t)chunk;
-    fc_bump_end = fc_bump + FC_CHUNK_BYTES;
+    if (fc_bump == 0 && rounded <= FC_INITIAL_SLAB_BYTES &&
+        !atomic_load_explicit(&fc_initial_slab_used, memory_order_relaxed)) {
+      rt_map_oracle_add((uintptr_t)fc_initial_slab, FC_INITIAL_SLAB_BYTES);
+      atomic_store_explicit(&fc_initial_slab_used, true, memory_order_release);
+      fc_bump = (uintptr_t)fc_initial_slab;
+      fc_bump_end = fc_bump + FC_INITIAL_SLAB_BYTES;
+    } else {
+      size_t n = atomic_load_explicit(&fc_chunk_n, memory_order_relaxed);
+      if (n >= FC_MAX_CHUNKS)
+        return NULL;
+      void *chunk = mmap(NULL, FC_CHUNK_BYTES, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (chunk == MAP_FAILED)
+        return NULL;
+      rt_map_oracle_add((uintptr_t)chunk, FC_CHUNK_BYTES);
+      fc_chunks[n] = (uintptr_t)chunk;
+      if ((uintptr_t)chunk < fc_chunk_lo)
+        fc_chunk_lo = (uintptr_t)chunk;
+      if ((uintptr_t)chunk + FC_CHUNK_BYTES > fc_chunk_hi)
+        fc_chunk_hi = (uintptr_t)chunk + FC_CHUNK_BYTES;
+      atomic_store_explicit(&fc_chunk_n, n + 1, memory_order_release);
+      fc_bump = (uintptr_t)chunk;
+      fc_bump_end = fc_bump + FC_CHUNK_BYTES;
+    }
   }
   block = fc_bump;
   fc_bump += rounded;
   return (void *)block;
 }
-
 void rt_fc_block_free(void *ptr, size_t bytes) {
   if (!ptr)
     return;
@@ -4900,7 +5033,9 @@ static __attribute__((noinline)) void fc_scan_root_run(fc_ctx_t *c, uintptr_t s,
     uintptr_t piece_end = (cur & ~(uintptr_t)4095u) + 16u * 4096u;
     if (piece_end > e)
       piece_end = e;
-    /* fc_scan_root_span has already split the run at every exclusion. */
+    /*
+     * fc_scan_root_span has already split the run at every exclusion.
+     */
     fc_scan_root_piece(c, cur, (const unsigned char *)cur, cur, piece_end);
     cursor = piece_end;
   }
@@ -5285,7 +5420,6 @@ static long fc_tracked_pass(fc_ctx_t *c, bool scan) {
       PAGE_IS_PRESENT | PAGE_IS_SWAPPED, PAGE_IS_FILE, scan, true);
 }
 
-
 /*
  * Synchronous write-protect fault tracker.
  *
@@ -5449,7 +5583,9 @@ static void fc_sync_unprotect_range(uintptr_t s, uintptr_t e) {
   (void)ioctl(fc_uffd, UFFDIO_WRITEPROTECT, &wp);
 }
 
-/* Scans the present pages of a range discovered after tracking started. */
+/*
+ * Scans the present pages of a range discovered after tracking started.
+ */
 static void fc_sync_scan_present(fc_ctx_t *c, uintptr_t s, uintptr_t e) {
   if (!c)
     return;
@@ -5598,9 +5734,11 @@ static size_t fc_sync_task_sps(uintptr_t *out, size_t cap) {
     if (de->d_name[0] < '0' || de->d_name[0] > '9')
       continue;
     char path[80];
-    /* The kernel's start_stack field is available even while a thread is
+    /*
+     * The kernel's start_stack field is available even while a thread is
      * running, unlike the syscall file, which only reports a user SP when
-     * the task is blocked in a system call. */
+     * the task is blocked in a system call.
+     */
     snprintf(path, sizeof(path), "/proc/self/task/%s/stat", de->d_name);
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd >= 0) {
@@ -5692,10 +5830,11 @@ static void fc_sync_add_tls(uintptr_t tcb) {
   fc_sync_interval_add(fc_sync_always, &fc_sync_always_n, lo, hi);
 }
 
-
-/* Registers and protects mappings created since the last call.  Returns the
+/*
+ * Registers and protects mappings created since the last call.  Returns the
  * number of newly discovered ranges; when `c` is non-NULL their present pages
- * are scanned now, because their writes happened before they were tracked. */
+ * are scanned now, because their writes happened before they were tracked.
+ */
 static size_t fc_sync_refresh(fc_ctx_t *c, bool dirty_only) {
   size_t len = fc_read_maps();
   if (!len)
@@ -5825,9 +5964,11 @@ static size_t fc_sync_refresh(fc_ctx_t *c, bool dirty_only) {
     fc_sync_interval_add(fc_sync_excl, &fc_sync_excl_n, as, ae);
     fc_sync_interval_add(fc_sync_always, &fc_sync_always_n, as, ae);
   }
-  /* Runtime tables excluded from root scanning never hold references, so
+  /*
+   * Runtime tables excluded from root scanning never hold references, so
    * writes to them do not need to fault or be scanned.  Only page-aligned
-   * tables are excluded: a shared page can still hold unrelated roots. */
+   * tables are excluded: a shared page can still hold unrelated roots.
+   */
 #define FC_SYNC_EXCL_ARRAY(a)                                                  \
   fc_sync_add_excl_aligned((uintptr_t)(a), (uintptr_t)(a) + sizeof(a))
   FC_SYNC_EXCL_ARRAY(rt_managed_ptr_table);
@@ -5961,8 +6102,10 @@ static size_t fc_sync_refresh(fc_ctx_t *c, bool dirty_only) {
     reg.range.len = e - s;
     reg.mode = UFFDIO_REGISTER_MODE_WP;
     if (ioctl(fc_uffd, UFFDIO_REGISTER, &reg) != 0) {
-      /* Special VMAs that cannot be write-protected are scanned in full
-       * on every collection instead. */
+      /*
+       * Special VMAs that cannot be write-protected are scanned in full
+       * on every collection instead.
+       */
       if (fc_sync_always_n < FC_SYNC_MAX_RANGES) {
         fc_sync_always[fc_sync_always_n][0] = s;
         fc_sync_always[fc_sync_always_n][1] = e;
@@ -5989,8 +6132,10 @@ static size_t fc_sync_refresh(fc_ctx_t *c, bool dirty_only) {
     }
     ++new_n;
   }
-  /* Unprotect ranges that are no longer tracked (for example a mapping that
-   * was discovered before it was identified as a thread stack). */
+  /*
+   * Unprotect ranges that are no longer tracked (for example a mapping that
+   * was discovered before it was identified as a thread stack).
+   */
   size_t ni = 0;
   for (size_t oi = 0; oi < fc_sync_reg_n; ++oi) {
     uintptr_t os = fc_sync_reg[oi][0], oe = fc_sync_reg[oi][1];
@@ -6102,7 +6247,9 @@ static bool fc_scan_roots_sync(fc_ctx_t *c, bool dirty_only) {
                                   false);
     }
   }
-  /* TLS/TCB blocks and stack tops are never write-protected. */
+  /*
+   * TLS/TCB blocks and stack tops are never write-protected.
+   */
   for (size_t i = 0; i < fc_sync_always_n; ++i)
     fc_sync_scan_present(c, fc_sync_always[i][0], fc_sync_always[i][1]);
   uint64_t t_c = fc_now_ns();

@@ -9,9 +9,9 @@ use core.os.render.viewer.daw.session as session
 use core.os.render.viewer.toolkit.gui as gui
 
 def list categories=["All processors","Time / rhythm","Dynamics","Space","Color","Filter / EQ","Modulation","Utility"]
-def list groups=[7,7,7,4,4,6,6,5,5,3,6,6,6,2,2,7,5,3,2,2,2,6,5,5,1,1,4,2,3,4,1]
-def list amounts=["Gain","Width","", "Drive","Bit reduction","Depth","Depth","Cutoff","Cutoff","Feedback","Depth","Feedback","Depth","Threshold","Threshold","Pan","Vowel low","Decay","Transient shape","Threshold","Ceiling","Shift","", "Threshold","Crossfade shape","Slice cycles","Color depth","Dynamics depth","Decay","Bit reduction","Gate depth"]
-def list rates=["","","","","","Speed","Frequency","Resonance","Resonance","Delay time","Speed","Speed","Speed","Recovery","Recovery","","Vowel high","Damping","Response","Recovery speed","Recovery speed","","","Recovery speed","Grain length","Slice length","Age","Response speed","Damping","Sample hold","Slice length"]
+def list groups=[7,7,7,4,4,6,6,5,5,3,6,6,6,2,2,7,5,3,2,2,2,6,5,5,1,1,4,2,3,4,1,5,5,5,4,5,6,4,5]
+def list amounts=["Gain","Width","", "Drive","Bit reduction","Depth","Depth","Cutoff","Cutoff","Feedback","Depth","Feedback","Depth","Threshold","Threshold","Pan","Vowel low","Decay","Transient shape","Threshold","Ceiling","Shift","", "Threshold","Crossfade shape","Slice cycles","Color depth","Dynamics depth","Decay","Bit reduction","Gate depth","Cutoff","Center","Center","Folds","Sensitivity","Angle","Level","Tilt"]
+def list rates=["","","","","","Speed","Frequency","Resonance","Resonance","Delay time","Speed","Speed","Speed","Recovery","Recovery","","Vowel high","Damping","Response","Recovery speed","Recovery speed","","","Recovery speed","Grain length","Slice length","Age","Response speed","Damping","Sample hold","Slice length","Resonance","Resonance","Q","Brightness","Resonance","Speed","Brightness","Pivot"]
 def list details=[
    "Adjust the signal level before the next stage.",
    "Mid/side stereo balance; center is the original width.",
@@ -43,13 +43,25 @@ def list details=[
    "Stereo-linked three-band upward and downward dynamics.",
    "Stereo diffusion and damped feedback ambience.",
    "Sample hold and quantization for digital degradation.",
-   "Tempo-synced amplitude chopping. Serial mixer only."
+   "Tempo-synced amplitude chopping. Serial mixer only.",
+   "Resonant high pass for removing low frequencies.",
+   "Focus the signal around a resonant band.",
+   "Reject a narrow band around the selected frequency.",
+   "Fold peaks into new harmonics and smooth the result.",
+   "An envelope follower sweeps a resonant band with the input level.",
+   "Rotate the stereo image with a sinusoidal oscillator.",
+   "Full-wave rectifier with DC removal for octave harmonics.",
+   "Balance bass against treble around a movable pivot."
 ]
 
 fn category(int k) int { k>=0 && k<groups.len ? int(groups[k]) : 0 }
+
 fn allowed(int k,bool voice=false) bool { k>=0 && k<rack.kinds.len && !(voice && rack.time_kind(k)) }
+
 fn amount_label(int k) str { k>=0 && k<amounts.len ? amounts[k] : "Amount" }
+
 fn rate_label(int k) str { k>=0 && k<rates.len ? rates[k] : "Rate" }
+
 fn description(int k) str { k>=0 && k<details.len ? details[k] : "" }
 
 fn create(int k) dict {
@@ -62,6 +74,10 @@ fn create(int k) dict {
    elif k==29 { a=0.3 b=0.25 m=0.65 }
    elif k==30 { a=0.6 b=0.5 }
    elif k==17 { m=0.3 }
+   elif k==31 { a=0.12 }
+   elif k==34 || k==37 { a=0.28 m=0.35 }
+   elif k==35 || k==36 { m=0.65 }
+   elif k==38 { a=0.65 }
    {"kind":k,"bypass":false,"amount":a,"rate":b,"mix":m,"route":0,"key":0}
 }
 

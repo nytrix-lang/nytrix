@@ -59,6 +59,14 @@ fn imap_connect(str host, int port=143, int timeout_ms=10000) dict {
 
 fn imap_command(dict session, str command, int max_lines=4096) dict {
    if command.len==0 || net_has_ctl(command) || int(session.get("fd",-1))<0 || session.get("closed",false) { return {"ok":false,"error":NET_EINVAL,"session":session} }
+   def upper_command=upper(command)
+   mut verb=upper_command
+   def verb_end=find(upper_command," ")
+   if verb_end>=0 { verb=slice(upper_command,0,verb_end) }
+   if !session.get("secure",false) && !session.get("allow_plaintext",false) &&
+      verb!="STARTTLS" && verb!="CAPABILITY" && verb!="LOGOUT" {
+      return {"ok":false,"error":NET_EPROTO,"session":session}
+   }
    def n=int(session.get("tag",0))+1
    def tag=_imap_tag(n)
    def sent=netline_write(session,tag+" "+command)

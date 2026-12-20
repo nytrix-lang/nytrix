@@ -398,7 +398,7 @@ fn _camera_index_for_node(dict st,int node,int camera) int {
    mut i=0
    for view in views {
       if is_dict(view) && int(view.get("node_idx",-1))==node &&
-         int(view.get("camera_idx",-1))==camera { return i }
+      int(view.get("camera_idx",-1))==camera { return i }
       i+=1
    }
    -1
@@ -740,7 +740,7 @@ fn _texture_reference(any doc,any info) str {
       ;; Do not render huge embedded data URIs or infer a filename from
       ;; an unrelated texture. The referenced source is authoritative.
       def fallback=str.startswith(uri,"data:") || image.contains("bufferView") ? "Embedded image "+to_str(source) :
-         uri.len>0 ? uri : "Image "+to_str(source)
+      uri.len>0 ? uri : "Image "+to_str(source)
       name=_context_name(image,fallback)
    }
    if name.len==0 { name="Texture "+to_str(idx) }
@@ -966,7 +966,7 @@ fn _visibility_scope(dict st) dict {
       def label=shown ? "Visible" : "Hidden"
       if !editable {
          def reason=!shown && !part.get("editor_hidden",false) ? "Authored-hidden visibility is preserved." :
-            "This draw part cannot be hidden independently in the current scene."
+         "This draw part cannot be hidden independently in the current scene."
          return {"caption":caption+" · "+label+" (read-only)","detail":reason}
       }
       return {"kind":"part","index":part_idx,"state":state,"id":"inspect_visibility_eye_part_"+to_str(part_idx),
@@ -1004,7 +1004,7 @@ fn _visibility_apply(dict st,dict scope) bool {
    def idx=int(scope.get("index",-1))
    def show=scope.get("state","")!="visible"
    def changed=scope.get("kind")=="part" ? visibility.set_visible(scene,idx,show) :
-      visibility.set_node_visible(scene,idx,show)
+   visibility.set_node_visible(scene,idx,show)
    if changed { st["visibility_changed"]=true }
    changed
 }
@@ -1020,10 +1020,10 @@ fn _visibility_recovery(dict st,dict scope) {
    ;; The root eye already restores all hidden parts. An exact hidden
    ;; part also needs no second restore control when it is the only one.
    def duplicates=scope.get("kind","")=="scene" ||
-      (scope.get("kind","")=="part" && scope.get("state","")=="hidden" && count==1)
+   (scope.get("kind","")=="part" && scope.get("state","")=="hidden" && count==1)
    if count>0 && !duplicates {
       if gui.button("inspect_show_all_parts","Show all ("+to_str(count)+" hidden)",gui.remaining_w(),22.0*gui.scale()) &&
-         visibility.show_all(scene) { st["visibility_changed"]=true }
+      visibility.show_all(scene) { st["visibility_changed"]=true }
       gui.tooltip("Restore all mesh parts hidden in this scene. Authored-hidden parts stay hidden.")
    }
    st["visibility_locked"]=visibility.hidden_count(scene)>0
@@ -1077,7 +1077,7 @@ fn _scene_tab(any state,any context=nil,bool focus_material=false) dict {
       if !compact { _scene_prop(compact,"Visible",_bool_text(visible),visible ? "text" : "text_dim") }
       _scene_prop(compact,"Cameras",st.get("shots",{}).get("names",[]).len)
       if !compact || int(st.get("selected_node",-1))>=0 || int(st.get("selected_part",-1))>=0 ||
-         !is_list(scene.get("parts",0)) { _scene_prop(compact,"Draw parts",int(st.get("part_count",0))) }
+      !is_list(scene.get("parts",0)) { _scene_prop(compact,"Draw parts",int(st.get("part_count",0))) }
       if compact {
          def data=scene.get("gltf_data",{})
          def doc=_scene_gltf_root(scene)
@@ -1551,9 +1551,17 @@ fn _viewport_tab(any state) dict {
    st
 }
 
+fn _studio_gl(dict st) bool {
+   #linux {
+      def backend=str.lower(to_str(st.get("backend","")))
+      return backend=="gl" || backend=="opengl"
+   }
+   false
+}
+
 fn _studio_lighting_supported(dict st) bool {
    def backend=str.lower(to_str(st.get("backend","")))
-   backend=="vk" || backend=="vulkan"
+   backend=="vk" || backend=="vulkan" || _studio_gl(st)
 }
 
 fn _env_tab(any state) dict {
@@ -1565,12 +1573,12 @@ fn _env_tab(any state) dict {
       if items.len>0 { st["env_mode"] = gui.combo_box("inspect_env_mode_combo", "Mode", items, env0, 0.0, 5) }
       if int(st.get("env_mode", env0)) == 3 && (env0 != 3 || (!compact && int(st.get("skybox_tex", -1)) < 0)) { st["action"] = "ensure_skybox" }
       def sky0 = bool(st.get("skybox_enabled", false))
-      def compact_pair=compact && _studio_lighting_supported(st) && gui.remaining_w()>=196.0*gui.scale()
+      def compact_pair=compact && !_studio_gl(st) && _studio_lighting_supported(st) && gui.remaining_w()>=196.0*gui.scale()
       if compact_pair { gui.layout_row([0.0,0.0],4.0*gui.scale()) }
       st["skybox_enabled"] = gui.checkbox("inspect_skybox_draw", compact_pair ? "Skybox" : "Skybox background", sky0)
       if compact_pair { gui.tooltip("Draw the skybox as the viewport background.") }
       if bool(st.get("skybox_enabled", sky0)) && (!sky0 || (!compact && int(st.get("skybox_tex", -1)) < 0)) { st["action"] = "ensure_skybox" }
-      if compact && _studio_lighting_supported(st) {
+      if compact && !_studio_gl(st) && _studio_lighting_supported(st) {
          def overcast=gui.checkbox("studio_overcast",compact_pair ? "Overcast" : "Overcast environment",lighting.overcast)
          if compact_pair { gui.tooltip("Use constant irradiance for the environment probes.") }
          if lighting.set_overcast(overcast) { st["lighting_changed"]=true }
@@ -1621,32 +1629,39 @@ fn _studio_controls(dict st) {
    if _group_header("inspect_studio",compact ? "Shading & exposure" : "Lighting and shading",false,compact) {
       def view = compact ? lighting.display : gui.combo_box("studio_view", "Shading", lighting.VIEWS, lighting.display, 0.0, 5)
       if compact && gui.remaining_w()>=224.0*gui.scale() { gui.layout_row([0.0,0.0],4.0*gui.scale()) }
+      if _studio_gl(st) {
+         def ev=gui.slider_float("studio_ev","Exposure EV",lighting.exposure,-8.0,8.0)
+         def cast=gui.checkbox("studio_shadows","Directional shadows",lighting.shadows)
+         if lighting.set_surface(view,lighting.tone,ev,cast,lighting.contact,lighting.bloom) { st["lighting_changed"]=true }
+         if !compact { _studio_sun_controls(st) }
+         return
+      }
       def curve = gui.combo_box("studio_curve", "Tone map", lighting.TONES, lighting.tone, 0.0, 3)
       def ev = gui.slider_float("studio_ev", "Exposure EV", lighting.exposure, -8.0, 8.0)
       mut shadow=lighting.shadows
       mut ao=lighting.contact
       mut glow=lighting.bloom
       if !compact || _group_header("inspect_studio_transport","Light transport",false,true) {
-      if !compact {
-         def sky = gui.checkbox("studio_overcast", "Overcast environment", lighting.overcast)
-         if lighting.set_overcast(sky) { st["lighting_changed"] = true }
-      }
-      def reflect = gui.checkbox("studio_ssr", "Hi-Z screen-space reflections", lighting.reflections)
-      if lighting.set_reflections(reflect) { st["lighting_changed"] = true }
-      shadow = gui.checkbox("studio_shadows", "Directional shadows", lighting.shadows)
-      if shadow {
-         def sm=gui.combo_box("studio_shadow_method","Shadow method",lighting.SHADOW_METHODS,lighting.shadow_mode,0.0,3)
-         if lighting.set_shadow_mode(sm) { st["lighting_changed"]=true }
-         def diameter=gui.slider_float("studio_sun_diameter","Sun diameter (°)",lighting.sun_diameter,0.0,12.0)
-         if lighting.set_sun_diameter(diameter) { st["lighting_changed"]=true }
-      }
-      def ao_method=gui.combo_box("studio_ao_method","Ambient occlusion",lighting.AO_METHODS,lighting.ao_mode,0.0,3)
-      if lighting.set_ao_mode(ao_method) { st["lighting_changed"]=true }
-      ao = gui.slider_float("studio_ao", "AO strength", lighting.contact, 0.0, 3.0)
-      def bounce = gui.slider_float("studio_gi", "Indirect light", lighting.indirect, 0.0, 2.0)
-      def radius = gui.slider_float("studio_radius", "Screen light radius", lighting.radius, 0.02, 1.0)
-      if lighting.set_indirect(bounce,radius) { st["lighting_changed"] = true }
-      glow = gui.slider_float("studio_bloom", "Emissive bloom", lighting.bloom, 0.0, 2.0)
+         if !compact {
+            def sky = gui.checkbox("studio_overcast", "Overcast environment", lighting.overcast)
+            if lighting.set_overcast(sky) { st["lighting_changed"] = true }
+         }
+         def reflect = gui.checkbox("studio_ssr", "Hi-Z screen-space reflections", lighting.reflections)
+         if lighting.set_reflections(reflect) { st["lighting_changed"] = true }
+         shadow = gui.checkbox("studio_shadows", "Directional shadows", lighting.shadows)
+         if shadow {
+            def sm=gui.combo_box("studio_shadow_method","Shadow method",lighting.SHADOW_METHODS,lighting.shadow_mode,0.0,3)
+            if lighting.set_shadow_mode(sm) { st["lighting_changed"]=true }
+            def diameter=gui.slider_float("studio_sun_diameter","Sun diameter (°)",lighting.sun_diameter,0.0,12.0)
+            if lighting.set_sun_diameter(diameter) { st["lighting_changed"]=true }
+         }
+         def ao_method=gui.combo_box("studio_ao_method","Ambient occlusion",lighting.AO_METHODS,lighting.ao_mode,0.0,3)
+         if lighting.set_ao_mode(ao_method) { st["lighting_changed"]=true }
+         ao = gui.slider_float("studio_ao", "AO strength", lighting.contact, 0.0, 3.0)
+         def bounce = gui.slider_float("studio_gi", "Indirect light", lighting.indirect, 0.0, 2.0)
+         def radius = gui.slider_float("studio_radius", "Screen light radius", lighting.radius, 0.02, 1.0)
+         if lighting.set_indirect(bounce,radius) { st["lighting_changed"] = true }
+         glow = gui.slider_float("studio_bloom", "Emissive bloom", lighting.bloom, 0.0, 2.0)
       }
       if lighting.set_surface(view,curve,ev,shadow,ao,glow) { st["lighting_changed"]=true }
       if !compact { _studio_sun_controls(st) }
@@ -2114,27 +2129,27 @@ fn _physics_tab(dict st) dict {
    }
    if int(scene.get("skin_count", 0)) > 0 {
       if !compact || _group_header("inspect_physics_rig",sim.get("ragdoll",false) ? "Ragdoll · active" : "Ragdoll",false,true) {
-      if gui.button("sim_rig","Drop rig",compact ? gui.remaining_w() : 110.0) { cmd = "ragdoll" }
-      if sim.get("ragdoll", false) {
-         if !compact { gui.same_line() }
-         def on = bool(sim.get("drive", false))
-         if gui.checkbox("sim_drive", "Pose drive", on) != on { cmd = "drive" }
-         if sim.get("has_torso", false) {
-            def active = bool(sim.get("react", false))
-            if gui.checkbox("sim_react", "Reactive pose", active) != active { cmd = "react" }
-            if compact { gui.layout_row([0.0,0.0],4.0*gui.scale()) }
-            else { gui.same_line() }
-            if gui.button("sim_nudge","Nudge",compact ? 0.0 : 72.0) { cmd = "nudge" }
-            if gui.button("sim_push","Push",compact ? 0.0 : 64.0) { cmd="push" }
-            if compact { gui.layout_row([0.0,0.0],4.0*gui.scale()) }
-            else { gui.same_line() }
-            if gui.button("sim_impact","Impact",compact ? 0.0 : 72.0) { cmd="impact" }
+         if gui.button("sim_rig","Drop rig",compact ? gui.remaining_w() : 110.0) { cmd = "ragdoll" }
+         if sim.get("ragdoll", false) {
             if !compact { gui.same_line() }
-            if gui.button("sim_drop","Drop",compact ? 0.0 : 64.0) { cmd="drop" }
-            _motor_panel(scene,sim,compact)
-            if active { _prop("Brace", f"{float(sim.get('brace', 0.0)) * 100.0:.0f}%") }
+            def on = bool(sim.get("drive", false))
+            if gui.checkbox("sim_drive", "Pose drive", on) != on { cmd = "drive" }
+            if sim.get("has_torso", false) {
+               def active = bool(sim.get("react", false))
+               if gui.checkbox("sim_react", "Reactive pose", active) != active { cmd = "react" }
+               if compact { gui.layout_row([0.0,0.0],4.0*gui.scale()) }
+               else { gui.same_line() }
+               if gui.button("sim_nudge","Nudge",compact ? 0.0 : 72.0) { cmd = "nudge" }
+               if gui.button("sim_push","Push",compact ? 0.0 : 64.0) { cmd="push" }
+               if compact { gui.layout_row([0.0,0.0],4.0*gui.scale()) }
+               else { gui.same_line() }
+               if gui.button("sim_impact","Impact",compact ? 0.0 : 72.0) { cmd="impact" }
+               if !compact { gui.same_line() }
+               if gui.button("sim_drop","Drop",compact ? 0.0 : 64.0) { cmd="drop" }
+               _motor_panel(scene,sim,compact)
+               if active { _prop("Brace", f"{float(sim.get('brace', 0.0)) * 100.0:.0f}%") }
+            }
          }
-      }
       }
    }
    def walk = bool(sim.get("walk", false))
@@ -2188,7 +2203,7 @@ fn _shots_tab(any state) dict {
          if is_dict(view) {
             def authored=camera_context(st.get("scene",{}),int(view.get("node_idx",-1)))
             if authored.len>0 && int(authored.get("index",-1))==int(view.get("camera_idx",-1)) &&
-               _group_header("inspect_shot_lens","Authored lens",false,true) {
+            _group_header("inspect_shot_lens","Authored lens",false,true) {
                for row in authored.get("rows",[]) { _context_row(row[0],row[1]) }
             }
          }
@@ -2265,7 +2280,7 @@ fn _studio_identity(dict st,dict context) {
    if bool(st.get("has_scene",false)) {
       def caption=context.get("camera",{}).len>0 ? "Authored scene camera" : to_str(scope.get("caption","Visibility unavailable"))
       def short_caption=gui._text_fit_width(gui._font_body(),caption)>gui.remaining_w() ?
-         str.str_replace(caption," (read-only)"," · Locked") : caption
+      str.str_replace(caption," (read-only)"," · Locked") : caption
       gui.text(short_caption)
       gui.tooltip(caption+" — "+to_str(scope.get("detail","Visibility is not editable.")))
       _visibility_recovery(st,scope)
@@ -2336,7 +2351,7 @@ fn _studio_stack(dict st,bool focus_material) dict {
    def jump=bool(st.get("focus_property",false)) || current!=previous
    st["focus_property"]=false
    _reveal_group=focus_material ? "inspect_scene_material" : jump ?
-      ["","inspect_lighting","inspect_rendering","inspect_camera","inspect_physics","inspect_pose","inspect_mesh_editor","inspect_global"].get(current,"") : ""
+   ["","inspect_lighting","inspect_rendering","inspect_camera","inspect_physics","inspect_pose","inspect_mesh_editor","inspect_global"].get(current,"") : ""
    _reveal_y=-1.0
    if jump || focus_material {
       gui.close_all_popups()

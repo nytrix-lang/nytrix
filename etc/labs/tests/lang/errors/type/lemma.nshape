@@ -1,0 +1,57 @@
+shape type_lemma_composition_negative {
+  family "compiler-errors/type"
+  generator "error"
+  features ["error", "type", "proof", "lemma", "composition", "negative"]
+  template ny-compile-fail
+  expect compile_fail
+  source ny <<'NY'
+use core
+
+fn lemma positive_sum(int x, int y) {
+  x > 0 && y > 0 → x + y > 0
+}
+
+fn lemma inherited_positive(int x, int y) {
+  positive_sum(x, y)
+}
+
+fn read_value() int { 3 }
+prove(inherited_positive(read_value(), 4))
+NY
+}
+
+shape type_lemma_definition_negative {
+  family "compiler-errors/type"
+  generator "error"
+  features ["error", "type", "proof", "lemma", "definition", "negative"]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "not universally provable"
+  source ny <<'NY'
+use core
+
+fn lemma invalid(int x) {
+  x > 0
+}
+
+prove(invalid(1))
+NY
+}
+
+shape type_lemma_negative {
+  family "compiler-errors/type"
+  generator "error"
+  features ["error", "type", "proof", "lemma", "negative"]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "not universally provable"
+  source ny <<'NY'
+use core
+
+fn lemma invalid_sum(int x, int y) {
+  x > 0 && y > 0 → x + y < 0
+}
+
+prove(invalid_sum(3, 4))
+NY
+}

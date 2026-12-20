@@ -340,6 +340,9 @@ The equality lemmas are the kernel rules (`eq_sym`, `eq_trans`, `eq_cong`,
 `transport`); dependent pairs are `exists(T n) U`; decidable propositions are
 decided by `core.prover.decide`.
 
+The indexed-library fixtures exercise imported indexed types on native and
+Wasm. Both routes reject `vhead` applied to the empty vector.
+
 Limits, each a reported failure rather than a wrong answer:
 
 - The checker decides bounded integer obligations; an induction step over an
@@ -349,9 +352,6 @@ Limits, each a reported failure rather than a wrong answer:
   through the module boundary.
 - A module's enum constructors are not reachable as `mod.Enum.Ctor` from
   outside the module; libraries export constructor functions instead.
-- The Wasm route does not yet check module-defined indexed types
-  (`core.indexed`); user-defined families run there (the dependent fixtures
-  include `--wasm`).
 
 The libraries still use some workarounds from before these were fixed (binding
 the result of `d.set(k, v)` before returning it, appending `h + 0` for an int

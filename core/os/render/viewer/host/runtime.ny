@@ -171,11 +171,18 @@ fn fps_begin() dict {
    {"start": now, "last": now, "frames": 0, "total": 0, "fps": 0, "min_fps": 0, "max_fps": 0}
 }
 
+mut int _fps_replay_cache = -1
+
+fn _fps_replay_mode() bool {
+   if _fps_replay_cache < 0 { _fps_replay_cache = common.env_truthy("NYTRIX_UI_REPLAY") ? 1 : 0 }
+   _fps_replay_cache != 0
+}
+
 fn fps_tick(dict state, f64 dt=0.0) dict {
    "Advances an FPS counter and returns the same state object."
    def frames = int(state.get("frames", 0)) + 1
    def total = int(state.get("total", 0)) + 1
-   if common.env_truthy("NYTRIX_UI_REPLAY") {
+   if _fps_replay_mode() {
       state["frames"] = frames
       state["total"] = total
       state["fps"] = dt > 0.00001 ? int(1.0 / dt) : 0

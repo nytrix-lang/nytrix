@@ -42,7 +42,8 @@ static unsigned char *
 mach_home_dse_analyze(const nyr_mach_func_t *mach,
                       const ny_native_target_info_t *target, const char *symbol,
                       bool tag_return, bool bare_syscalls, size_t *limit_out,
-                      nyr_x64_mach_enc_t *reuse, bool *reused) {
+                      nyr_x64_mach_enc_t *reuse, bool *reused,
+                      mach_regalloc_snap_t *snap_out) {
   static atomic_int enabled = ATOMIC_VAR_INIT(-1);
   int enabled_value = atomic_load_explicit(&enabled, memory_order_acquire);
   if (enabled_value < 0) {
@@ -56,12 +57,6 @@ mach_home_dse_analyze(const nyr_mach_func_t *mach,
   }
   if (!enabled_value || !mach->vreg_len)
     return NULL;
-  const size_t cap = (size_t)1 << 20;
-  size_t limit = cap;
-  if (mach->vreg_len <= cap / 40 &&
-      mach->frame_slot_len <= cap / 40 - mach->vreg_len &&
-      mach->vreg_len + mach->frame_slot_len <= cap / 40 - 64)
-    limit = (mach->vreg_len + mach->frame_slot_len + 64) * 40;
   bool has_scalar_home = false;
   for (size_t i = 0; i < mach->vreg_len; ++i) {
     if (mach_vreg_home_size(mach, i) == 8) {
@@ -69,6 +64,29 @@ mach_home_dse_analyze(const nyr_mach_func_t *mach,
       break;
     }
   }
+  if (!has_scalar_home)
+    return NULL;
+  const size_t cap = (size_t)1 << 20;
+  size_t limit = cap;
+  if (mach->vreg_len <= cap / 16 &&
+      mach->frame_slot_len <= cap / 16 - mach->vreg_len &&
+      mach->vreg_len + mach->frame_slot_len <= cap / 16 - 64)
+    limit = (mach->vreg_len + mach->frame_slot_len + 64) * 16;
+  static _Thread_local uint32_t *tls_store_counts = NULL;
+  static _Thread_local uint32_t *tls_refs = NULL;
+  static _Thread_local size_t tls_cap = 0;
+  if (limit > tls_cap) {
+    uint32_t *new_counts = realloc(tls_store_counts, limit * sizeof(uint32_t));
+    uint32_t *new_refs = realloc(tls_refs, limit * sizeof(uint32_t));
+    if (new_counts)
+      tls_store_counts = new_counts;
+    if (new_refs)
+      tls_refs = new_refs;
+    if (!new_counts || !new_refs)
+      return NULL;
+    tls_cap = limit;
+  }
+  memset(tls_store_counts, 0, limit * sizeof(uint32_t));
   char err[32];
   nyr_x64_mach_enc_t probe = {0};
   probe.mach = mach;
@@ -79,22 +97,21 @@ mach_home_dse_analyze(const nyr_mach_func_t *mach,
   probe.err = err;
   probe.err_len = sizeof(err);
   probe.home_limit = limit;
-  probe.home_store_counts = calloc(limit, sizeof(uint32_t));
-  uint32_t *refs = NULL;
+  probe.home_store_counts = tls_store_counts;
+  probe.save_regalloc_snap = snap_out;
   unsigned char *dead = NULL;
   bool any = false;
   bool probe_ok = false;
-  if (probe.home_store_counts &&
-      mach_encode_function(&probe, symbol, tag_return) &&
+  if (mach_encode_function(&probe, symbol, tag_return) &&
       probe.home_offs_snapshot) {
     probe_ok = true;
-    if (has_scalar_home && probe.home_store_seen) {
-      refs = calloc(limit, sizeof(uint32_t));
+    if (probe.home_store_seen) {
+      memset(tls_refs, 0, limit * sizeof(uint32_t));
       dead = calloc(limit, 1);
-      if (!refs || !dead) {
+      if (!dead) {
         probe_ok = false;
       } else {
-        mach_home_count_refs(probe.code.data, probe.code.len, refs, limit);
+        mach_home_count_refs(probe.code.data, probe.code.len, tls_refs, limit);
         for (size_t i = 0; i < mach->vreg_len; ++i) {
           if (mach_vreg_home_size(mach, i) != 8)
             continue;
@@ -102,8 +119,9 @@ mach_home_dse_analyze(const nyr_mach_func_t *mach,
           if (off >= 0 || (size_t)(-(int64_t)off) >= limit)
             continue;
           size_t index = (size_t)(-(int64_t)off);
-          if (probe.home_store_counts[index] > 0 && refs[index] != UINT32_MAX &&
-              probe.home_store_counts[index] == refs[index]) {
+          if (probe.home_store_counts[index] > 0 &&
+              tls_refs[index] != UINT32_MAX &&
+              probe.home_store_counts[index] == tls_refs[index]) {
             dead[index] = 1;
             any = true;
           }
@@ -111,11 +129,9 @@ mach_home_dse_analyze(const nyr_mach_func_t *mach,
       }
     }
   }
-  free(probe.home_store_counts);
   free(probe.home_offs_snapshot);
   probe.home_store_counts = NULL;
   probe.home_offs_snapshot = NULL;
-  free(refs);
   /*
    * With no dead home the real encoding would reproduce this one exactly.
    */

@@ -19,6 +19,7 @@ fn add(list a,list b) list {
 }
 
 fn _neg(list a) list { [-float(a[0]),-float(a[1])] }
+
 fn sub(list a,list b) list { add(a,_neg(b)) }
 
 fn _product(f64 a,f64 b) list {
@@ -38,13 +39,16 @@ fn mul(list a,list b) list {
 }
 
 fn scale(list a,f64 b) list { mul(a,[b,0.0]) }
+
 fn _abs(list a) list {
    def f64 hi=float(a[0]),lo=float(a[1])
    hi<0.0 || (hi==0.0 && lo<0.0) ? _neg(a) : a
 }
+
 fn _equal(list a,list b) bool {
    float(a[0])==float(b[0]) && float(a[1])==float(b[1])
 }
+
 fn _le(list a,f64 b) bool {
    def f64 hi=float(a[0])
    hi<b || (hi==b && float(a[1])<=0.0)
@@ -57,8 +61,11 @@ fn view(list v) list {
    def list y=_sum(float(v[1]),float(v.get(4,0.0)))
    [float(x[0]),float(y[0]),float(v[2]),float(x[1]),float(y[1])]
 }
+
 fn _x(list v) list { [float(v[0]),float(v.get(3,0.0))] }
+
 fn _y(list v) list { [float(v[1]),float(v.get(4,0.0))] }
+
 fn _with(list x,list y,f64 span) list { [float(x[0]),float(y[0]),span,float(x[1]),float(y[1])] }
 
 fn point(list v,f64 w,f64 h,f64 x,f64 y) list {
@@ -68,9 +75,11 @@ fn point(list v,f64 w,f64 h,f64 x,f64 y) list {
    def list py=add(_y(v),scale(unit,y-h*0.5))
    [float(px[0]),float(py[0]),float(px[1]),float(py[1])]
 }
+
 fn shift(list v,f64 dx,f64 dy) list {
    _with(add(_x(v),[dx,0.0]),add(_y(v),[dy,0.0]),float(v[2]))
 }
+
 fn pan(list v,f64 h,f64 dx,f64 dy) list {
    def list unit=scale([float(v[2]),0.0],1.0/max(1.0,h))
    _with(add(_x(v),scale(unit,-dx)),add(_y(v),scale(unit,-dy)),float(v[2]))

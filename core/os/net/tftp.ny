@@ -18,7 +18,12 @@ def TFTP_FILE_MAX = 16777216
 
 fn tftp_parse_packet(str packet) dict {
    "Decode a TFTP DATA, ACK, ERROR, or OACK datagram without reading past its bounds."
-   if packet.len < 2 { return {"ok": false, "error": NET_EPROTO, "opcode": 0} }
+   ;; A UDP datagram cannot carry more than 65,507 payload bytes over IPv4.
+   ;; Enforce the transport bound here too, since callers may invoke this
+   ;; public parser directly with data that did not come from udp_recvfrom.
+   if packet.len < 2 || packet.len > 65507 {
+      return {"ok": false, "error": packet.len > 65507 ? NET_EOVERFLOW : NET_EPROTO, "opcode": 0}
+   }
    def op = net_str_be16(packet, 0)
    if op == 3 {
       if packet.len < 4 || packet.len > 516 { return {"ok": false, "error": NET_EPROTO, "opcode": op} }

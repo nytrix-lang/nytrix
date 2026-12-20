@@ -10,7 +10,7 @@ shape http_fallback {
   source ny <<'NY'
 use core
 use core.mem (cstr)
-use core.os.net.curl as curl
+use core.os.net.fetch as fetch
 use core.os.net.socket as sock
 use core.os.thread as thread
 
@@ -110,7 +110,7 @@ fn serve(any arg) int {
    0
 }
 
-assert(curl.curl_available(), "native client is always available")
+assert(fetch.fetch_available(), "native client is always available")
 ;; The old libcurl toggle is still accepted and changes nothing.
 assert(force_env("NY_CURL_DISABLE_LIBCURL", "1"), "set legacy toggle")
 def fd = sock.socket_bind("127.0.0.1", 0)
@@ -121,24 +121,24 @@ def accepts = 5
 def worker = thread.thread_spawn(serve, [fd, accepts])
 def base = "http://127.0.0.1:" + to_str(port)
 
-def chunked = curl.curl_request("GET", base + "/chunk", 0, 0, 5)
+def chunked = fetch.fetch_request("GET", base + "/chunk", 0, 0, 5)
 assert(chunked.get("ok", false) && chunked.get("transport") == "http1", "chunked transport")
 assert(chunked.get("body") == "hello", "chunked body")
 
-def posted = curl.curl_request("POST", base + "/echo", "ping", 0, 5)
+def posted = fetch.fetch_request("POST", base + "/echo", "ping", 0, 5)
 assert(posted.get("ok", false) && posted.get("body") == "ping", "post body")
 assert(int(posted.get("redirects", -1)) == 0, "post redirects")
 
-def followed = curl.curl_request("GET", base + "/go", 0, 0, 5)
+def followed = fetch.fetch_request("GET", base + "/go", 0, 0, 5)
 assert(followed.get("ok", false) && followed.get("body") == "hello-land", "redirect body")
 assert(int(followed.get("redirects", -1)) == 1, "redirect count")
 
-def stopped = curl.curl_request("GET", base + "/go", 0, 0, 5, "nytrix/1.0", {"follow": false})
+def stopped = fetch.fetch_request("GET", base + "/go", 0, 0, 5, "nytrix/1.0", {"follow": false})
 assert(int(stopped.get("status", 0)) == 302, "follow off keeps 302")
 assert(int(stopped.get("redirects", -1)) == 0, "follow off does not count a hop")
 
 ;; HTTPS is native now: a closed port fails at connect, not for lack of libcurl.
-def tls = curl.curl_request("GET", "https://127.0.0.1:1/nope", 0, 0, 2)
+def tls = fetch.fetch_request("GET", "https://127.0.0.1:1/nope", 0, 0, 2)
 assert(!tls.get("ok", true) && tls.get("tls", false), "https to a closed port is not ok")
 assert(tls.get("stage", "") == "connect" && find(to_str(tls.get("error", "")), "libcurl") < 0,
    "the failure names the connect stage")

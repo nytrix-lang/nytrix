@@ -48,6 +48,11 @@ options your program will use. `ny` on the default route does not prove
 `./make web-test`; C frontend and target-link checks have their own registered
 tests.
 
+For a bounded C differential fuzz run, use `ny-fuzz run --gen builtin
+--jobs 1 --memory-mib 1024 --strict`. The address-space cap is inherited by
+the compiler, reference programs, and their children. It applies per process,
+so keep the job count low when memory is shared with another build.
+
 ## The check gate
 
 `./make check` is the full fail-closed gate: hygiene, format, parse and audit

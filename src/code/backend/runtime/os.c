@@ -139,6 +139,113 @@ static char **ny_process_argv_view(int64_t value, bool *needs_free) {
   return argv;
 }
 
+#ifndef _WIN32
+/*
+ * Optional subprocess elevation.  The compiler sets NYTRIX_ELEVATE from the
+ * `--elevate` flag (auto|sudo|pkexec|none).  Wrap only user-program spawns;
+ * compiler toolchain processes stay unelevated.  With the process-level
+ * --elevate re-exec, user code runs privileged (geteuid()==0) and this
+ * wrapping is skipped, so it now mostly serves unelevated runs where the
+ * program itself asks for privileged children.
+ */
+static bool rt_elevate_path_has(const char *helper) {
+  if (!helper || !*helper)
+    return false;
+  const char *path = getenv("PATH");
+  if (!path || !*path)
+    path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+  const char *p = path;
+  size_t helper_len = strlen(helper);
+  for (;;) {
+    const char *end = strchr(p, ':');
+    size_t dir_len = end ? (size_t)(end - p) : strlen(p);
+    size_t need = (dir_len ? dir_len + 1 : 0) + helper_len + 1;
+    char *candidate = (char *)malloc(need);
+    if (!candidate)
+      return false;
+    if (dir_len) {
+      memcpy(candidate, p, dir_len);
+      candidate[dir_len] = '/';
+      memcpy(candidate + dir_len + 1, helper, helper_len + 1);
+    } else {
+      memcpy(candidate, helper, helper_len + 1);
+    }
+    bool executable = access(candidate, X_OK) == 0;
+    if (executable) {
+      struct stat st;
+      if (stat(candidate, &st) != 0 || S_ISDIR(st.st_mode))
+        executable = false;
+    }
+    free(candidate);
+    if (executable)
+      return true;
+    if (!end)
+      break;
+    p = end + 1;
+  }
+  return false;
+}
+
+static const char *rt_elevate_select_helper(const char *target) {
+  if (geteuid() == 0)
+    return NULL;
+  const char *mode = getenv("NYTRIX_ELEVATE");
+  if (!mode || !*mode)
+    return NULL;
+  if (strcmp(mode, "none") == 0 || strcmp(mode, "off") == 0 ||
+      strcmp(mode, "false") == 0 || strcmp(mode, "0") == 0)
+    return NULL;
+  const char *base = target ? strrchr(target, '/') : NULL;
+  base = base ? base + 1 : target;
+  if (base && (strcmp(base, "sudo") == 0 || strcmp(base, "pkexec") == 0 ||
+               strcmp(base, "doas") == 0 || strcmp(base, "su") == 0))
+    return NULL;
+  if (strcmp(mode, "sudo") == 0)
+    return "sudo";
+  if (strcmp(mode, "pkexec") == 0)
+    return "pkexec";
+  if (strcmp(mode, "auto") == 0 || strcmp(mode, "on") == 0 ||
+      strcmp(mode, "true") == 0 || strcmp(mode, "1") == 0) {
+    if (rt_elevate_path_has("pkexec"))
+      return "pkexec";
+    if (rt_elevate_path_has("sudo"))
+      return "sudo";
+  }
+  return NULL;
+}
+
+static char **rt_elevate_wrap_argv(char **av, const char *command, const char *helper,
+                                bool *wrapped) {
+  if (wrapped)
+    *wrapped = false;
+  if (!av || !av[0] || !helper || !*helper)
+    return av;
+  const char *cmd = command && *command ? command : av[0];
+  size_t argc = 0;
+  while (av[argc])
+    argc++;
+  bool sudo = strcmp(helper, "sudo") == 0;
+  size_t extra = sudo ? 2 : 1;
+  char **out = (char **)calloc(argc + extra + 1, sizeof(char *));
+  if (!out)
+    return NULL;
+  size_t w = 0;
+  out[w++] = (char *)helper;
+  if (sudo)
+    out[w++] = (char *)"--";
+  out[w++] = (char *)cmd;
+  /*
+   * av[0] is only the child's argv[0]; the resolved command replaces it.
+   */
+  for (size_t i = 1; i < argc; i++)
+    out[w++] = av[i];
+  out[w] = NULL;
+  if (wrapped)
+    *wrapped = true;
+  return out;
+}
+#endif
+
 /*
  * platform syscall boundary
  */
@@ -829,6 +936,13 @@ int64_t rt_msleep_ms(int64_t ms) {
 
 int64_t rt_web_fetch(int64_t url) {
   (void)url;
+  return rt_tag_v(0);
+}
+
+int64_t rt_web_present_rgba(int64_t pixels, int64_t width, int64_t height) {
+  (void)pixels;
+  (void)width;
+  (void)height;
   return rt_tag_v(0);
 }
 
@@ -2707,9 +2821,22 @@ int64_t rt_spawn_wait(int64_t path, int64_t argv) {
   char **av = ny_process_argv_view(argv, &av_free);
   if (!av)
     return (int64_t)-1;
+  const char *spawn_path = (const char *)rpath;
+  const char *elevate = rt_elevate_select_helper(spawn_path);
+  bool wrapped_free = false;
+  char **spawn_av = rt_elevate_wrap_argv(av, spawn_path, elevate, &wrapped_free);
+  if (!spawn_av) {
+    if (av_free)
+      free(av);
+    return (int64_t)-1;
+  }
+  if (wrapped_free)
+    spawn_path = elevate;
   pid_t pid = 0;
-  int r = posix_spawnp(&pid, (const char *)rpath, NULL, NULL, (char *const *)av,
+  int r = posix_spawnp(&pid, spawn_path, NULL, NULL, (char *const *)spawn_av,
                        environ);
+  if (wrapped_free)
+    free(spawn_av);
   if (av_free)
     free(av);
   if (r != 0)
@@ -2731,22 +2858,39 @@ int64_t rt_spawn_wait(int64_t path, int64_t argv) {
   char **av = ny_process_argv_view(argv, &av_free);
   if (!av)
     return (int64_t)-1;
+  const char *spawn_path = (const char *)rpath;
+  const char *elevate = rt_elevate_select_helper(spawn_path);
+  bool wrapped_free = false;
+  char **spawn_av = rt_elevate_wrap_argv(av, spawn_path, elevate, &wrapped_free);
+  if (!spawn_av) {
+    if (av_free)
+      free(av);
+    return (int64_t)-1;
+  }
+  if (wrapped_free)
+    spawn_path = elevate;
   pid_t pid = fork();
   if (pid == 0) {
-    execvp((const char *)rpath, (char *const *)av);
+    execvp(spawn_path, (char *const *)spawn_av);
     _exit(127);
   }
   if (pid < 0) {
+    if (wrapped_free)
+      free(spawn_av);
     if (av_free)
       free(av);
     return (int64_t)-1;
   }
   int status = 0;
   if (waitpid(pid, &status, 0) < 0) {
+    if (wrapped_free)
+      free(spawn_av);
     if (av_free)
       free(av);
     return (int64_t)-1;
   }
+  if (wrapped_free)
+    free(spawn_av);
   if (av_free)
     free(av);
   if (WIFEXITED(status)) {
@@ -2888,9 +3032,22 @@ int64_t rt_spawn_pipe(int64_t path, int64_t argv, int64_t fds_ptr) {
   char **av = ny_process_argv_view(argv, &av_free);
   if (!av)
     return 0;
+  const char *spawn_path = (const char *)rpath;
+  const char *elevate = rt_elevate_select_helper(spawn_path);
+  bool wrapped_free = false;
+  char **spawn_av = rt_elevate_wrap_argv(av, spawn_path, elevate, &wrapped_free);
+  if (!spawn_av) {
+    if (av_free)
+      free(av);
+    return 0;
+  }
+  if (wrapped_free)
+    spawn_path = elevate;
   int in_fds[2];
   int out_fds[2];
   if (rt_pipe_cloexec(in_fds) != 0) {
+    if (wrapped_free)
+      free(spawn_av);
     if (av_free)
       free(av);
     return 0;
@@ -2898,6 +3055,8 @@ int64_t rt_spawn_pipe(int64_t path, int64_t argv, int64_t fds_ptr) {
   if (rt_pipe_cloexec(out_fds) != 0) {
     close(in_fds[0]);
     close(in_fds[1]);
+    if (wrapped_free)
+      free(spawn_av);
     if (av_free)
       free(av);
     return 0;
@@ -2925,10 +3084,12 @@ int64_t rt_spawn_pipe(int64_t path, int64_t argv, int64_t fds_ptr) {
   }
   pid_t pid = 0;
   if (spawn_error == 0)
-    spawn_error = posix_spawnp(&pid, (const char *)rpath, &actions, NULL,
-                               (char *const *)av, environ);
+    spawn_error = posix_spawnp(&pid, spawn_path, &actions, NULL,
+                               (char *const *)spawn_av, environ);
   if (actions_ready)
     posix_spawn_file_actions_destroy(&actions);
+  if (wrapped_free)
+    free(spawn_av);
   if (av_free)
     free(av);
   if (spawn_error != 0) {

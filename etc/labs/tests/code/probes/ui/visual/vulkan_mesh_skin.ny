@@ -9,12 +9,14 @@ use core.os.render.backend.vk.geometry.tasks as tasks
 use core.os.render.viewer.geometry.skin as skin
 
 def str probe=common.env_trim("NY_UI_SKIN_ATTRIBUTE_SPV")
+
 if probe.len>0 { gfx.renderer_config(false,true,"",probe,1) }
 assert(gfx.set_backend_type(gfx.BACKEND_VK) && gfx.init_window(320,240,"Mesh skin",0,false,false,1),"Vulkan window")
 assert(gfx.get_active_backend()==int(gfx.BACKEND_VK) && tasks.available(),"real task/mesh device")
 def list vp=[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
 def int icnt=768
 def ptr palette=zalloc(2*64)
+
 fn matrices(f64 shift) {
    memset(palette,0,128)
    ;; Rotate both bones 90 degrees about Z; bone 1 translates the
@@ -126,6 +128,7 @@ fn exercise(bool wide) {
    assert(gfx.mesh_destroy(gpu) && !gpu.get("mesh_skin_data",0) && !gpu.get("mesh_skin_task_data",0),"release all skin resources")
    assert(gfx.mesh_destroy(cpu),"release CPU skin")
 }
+
 exercise(false)
 exercise(true)
 free(palette)

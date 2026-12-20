@@ -75,6 +75,7 @@ for y in range(20,108) {
       }
    }
 }
+
 assert(covered>1000 && full_max>0 && cluster_max<full_max &&
    cluster_min<cluster_max,"GPU fragment loop visits fewer spatially varying candidates")
 def int min_candidates=int(float(cluster_min)*128.0/255.0+0.5)

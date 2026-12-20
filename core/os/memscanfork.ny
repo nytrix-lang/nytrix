@@ -15,7 +15,9 @@ mut int _pidfd = -1
 mut str _error = ""
 
 fn last_error() str { _error }
+
 fn active() bool { _pidfd >= 0 && _child_pid > 0 }
+
 fn target_pid() int { active() ? _child_pid : 0 }
 
 fn _unprivileged(str status) bool {
@@ -29,7 +31,7 @@ fn _unprivileged(str status) bool {
       i += 1
    }
    to_str(fields.get("CapEff", "")) == "0000000000000000" &&
-      to_str(fields.get("CapPrm", "")) == "0000000000000000"
+   to_str(fields.get("CapPrm", "")) == "0000000000000000"
 }
 
 fn _exited(int timeout_ms=0) bool {

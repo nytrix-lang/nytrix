@@ -7,7 +7,7 @@ shape comptime_parameter_field_splice {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.codegen (new_fields_for)
+use core.comp.codegen (new_fields_for)
 @repr(c) struct ParameterSpliceRecord {
    int left
    int right = 4

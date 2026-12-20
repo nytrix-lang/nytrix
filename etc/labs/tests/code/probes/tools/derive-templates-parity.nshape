@@ -7,7 +7,7 @@ shape derive_templates_match_legacy_derive {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.codegen (load_fields_for, zero_for, eq_for, hash_for,
+use core.comp.codegen (load_fields_for, zero_for, eq_for, hash_for,
                                debug_str_for, store_for, default_ctor_for)
 
 ;; The old C derive expander and the compiler's Ny templates must expose the

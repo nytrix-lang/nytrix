@@ -3062,7 +3062,8 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
             provably_nonneg_idx = true;
         }
       }
-      if (canonical_payload && provably_nonneg_idx &&
+      int fixed_len = -1;
+      if (canonical_payload &&
           literal_target->as.list_like.len > 0 && e->as.index.target &&
           e->as.index.target->kind == NY_E_IDENT &&
           e->as.index.target->as.ident.name) {
@@ -3081,8 +3082,11 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
                 break;
               }
             }
-            if (!used_in_fn)
-              known_len = peeked;
+            if (!used_in_fn) {
+              fixed_len = (int)literal_target->as.list_like.len;
+              if (provably_nonneg_idx)
+                known_len = peeked;
+            }
           }
         }
       }
@@ -3117,8 +3121,8 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
        * stride validation (the append-built promotion below shares this
        * emitter for the same reason).
        */
-      int inline_read =
-          nyr_emit_proven_elem8_read(b, base, idx, canonical_payload);
+      int inline_read = nyr_emit_proven_elem8_read(b, base, idx,
+                                                   canonical_payload, fixed_len);
       return inline_read >= 0
                  ? inline_read
                  : nyr_emit_runtime_call(b, "rt_tbuf_index_read_raw", base, idx,
@@ -3166,7 +3170,7 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
       int idxv = nyr_lower_int_value(b, e->as.index.start);
       if (basev < 0 || idxv < 0)
         return -1;
-      int inline_read = nyr_emit_proven_elem8_read(b, base, idx, false);
+      int inline_read = nyr_emit_proven_elem8_read(b, base, idx, false, -1);
       return inline_read >= 0
                  ? inline_read
                  : nyr_emit_runtime_call(b, "rt_tbuf_index_read_raw", base, idx,
@@ -6517,10 +6521,17 @@ static int nyr_lower_expr(nyr_builder_t *b, const expr_t *e) {
   }
   if (value < 0 || !e || !semantic.resolved)
     return value;
-  for (size_t i = b->nyir.len; i > 0; --i) {
-    nyr_inst_t *inst = &b->nyir.data[i - 1];
-    if (inst->dst != value)
-      continue;
+  {
+    nyr_inst_t *inst = (nyr_inst_t *)nyr_val_def_lookup(b, value);
+    if (!inst) {
+      for (size_t i = b->nyir.len; i > 0; --i) {
+        if (b->nyir.data[i - 1].dst == value) {
+          inst = &b->nyir.data[i - 1];
+          break;
+        }
+      }
+    }
+    if (inst) {
     /* The semantic annotation describes this expression's consumer-facing
      * representation; an explicit producer class describes the SSA value
      * itself. A concrete f64 arithmetic result may flow into a tagged `any`
@@ -6570,6 +6581,7 @@ static int nyr_lower_expr(nyr_builder_t *b, const expr_t *e) {
                        nyr_negative_literal_i64(def_init, &def_value)))
         raw_integer_literal = true;
     }
+    nyr_scalar_class_t prev_class = inst->scalar_class;
     bool class_authoritative = inst->scalar_class != NYIR_SCALAR_UNKNOWN ||
                                concrete_float_producer || raw_integer_producer;
     if (inst->scalar_class == NYIR_SCALAR_UNKNOWN && concrete_float_producer)
@@ -6578,6 +6590,8 @@ static int nyr_lower_expr(nyr_builder_t *b, const expr_t *e) {
       inst->scalar_class = NYIR_SCALAR_I64_RAW;
     else if (!class_authoritative)
       inst->scalar_class = ny_native_scalar_class_from_sem_rep(semantic.rep);
+    if (inst->scalar_class != prev_class)
+      nyr_type_inc_touch(b, (size_t)(inst - b->nyir.data));
     if (raw_integer_literal && ny_dbg_is_enabled(NY_DBG_HEURISTIC))
       ny_dbg_heuristic_event(
           "NATIVE_ABI",
@@ -6586,7 +6600,7 @@ static int nyr_lower_expr(nyr_builder_t *b, const expr_t *e) {
     inst->semantic_ownership = (uint8_t)semantic.ownership;
     inst->semantic_mutable = semantic.mutable_value;
     inst->alias_class = semantic.alias_class;
-    break;
+    }
   }
   return value;
 }

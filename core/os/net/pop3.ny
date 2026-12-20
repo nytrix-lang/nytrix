@@ -8,16 +8,21 @@ module core.os.net.pop3(pop3_parse_status, pop3_connect, pop3_command, pop3_star
 use core
 use core.str (_substr)
 use core.os.net.text (net_has_ctl)
-use core.str (strip, startswith, find)
+use core.str (strip, startswith, find, upper)
 use core.os.net.line (netline_read, netline_write, netline_close)
 use core.os.net.socket (socket_connect, socket_set_timeout_ms)
 use core.os.net.tls13 (tls13_client_handshake)
 use core.os.net.err (NET_OK, NET_EINVAL, NET_EPROTO, NET_EIO, NET_EOVERFLOW)
 
 def POP3_MAX_RESPONSE=16777216
+;; RFC 1939 caps single-line responses at 512 octets including CRLF. This
+;; parser receives the line without CRLF from netline_read.
+def POP3_MAX_STATUS_LINE=510
 
 fn pop3_parse_status(str line) dict {
-   if line.len<3 || find(line,"\r")>=0 || find(line,"\n")>=0 { return {"ok":false,"error":NET_EPROTO} }
+   if line.len<3 || line.len>POP3_MAX_STATUS_LINE || find(line,"\r")>=0 || find(line,"\n")>=0 {
+      return {"ok":false,"error":line.len>POP3_MAX_STATUS_LINE?NET_EOVERFLOW:NET_EPROTO}
+   }
    if startswith(line,"+OK") && (line.len==3 || load8(line,3)==32) {
       return {"ok":true,"positive":true,"text":line.len>3?strip(_substr(line,4,line.len)):""}
    }
@@ -42,6 +47,14 @@ fn pop3_connect(str host,int port=110,int timeout_ms=10000) dict {
 
 fn pop3_command(dict session,str command) dict {
    if command.len==0||net_has_ctl(command)||int(session.get("fd",-1))<0||session.get("closed",false) { return {"ok":false,"error":NET_EINVAL,"session":session} }
+   def upper_command=upper(command)
+   mut verb=upper_command
+   def verb_end=find(upper_command," ")
+   if verb_end>=0 { verb=slice(upper_command,0,verb_end) }
+   if !session.get("secure",false) && !session.get("allow_plaintext",false) &&
+      verb!="STLS" && verb!="CAPA" && verb!="QUIT" {
+      return {"ok":false,"error":NET_EPROTO,"session":session}
+   }
    def sent=netline_write(session,command)
    if !sent.get("ok",false) { _=netline_close(session) return {"ok":false,"error":NET_EIO,"session":session} }
    def row=netline_read(sent.get("session",session))

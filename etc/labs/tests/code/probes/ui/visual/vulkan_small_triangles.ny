@@ -10,6 +10,7 @@ fn triangle(ptr p,int ax,int ay,int bx,int by,int cx,int cy,f64 depth,int rgba) 
    store32_f32(p,depth,24) store32_f32(p,depth,28) store32_f32(p,depth,32)
    store32(p,rgba,36)
 }
+
 assert(gfx.set_backend_type(gfx.BACKEND_VK) && gfx.init_window(64,64,"Compute raster",0,false,false,1),"Vulkan init")
 assert(gfx.get_active_backend()==int(gfx.BACKEND_VK),"real Vulkan")
 def ptr ctx=raster.create(64,64,5)
@@ -41,6 +42,7 @@ for mode in range(2) {
    assert(owners==(mode==1 ? 92 : 64),"exact compute owned pixel count")
    print("COMPUTE-RASTER",mode,"owners",owners,"pixels",4096)
 }
+
 raster.release(ctx)
 gfx.shutdown()
 print("VULKAN-NY-SMALL-TRIANGLES-OK")

@@ -315,7 +315,7 @@ fn _project_shortcut(dict model,int k,bool ctrl,bool alt) bool {
    if ctrl || alt || model.get("editing","")!="" || model.get("addressEdit",false) { return false }
    if !search_focus && !str.startswith(focus,row_prefix) { return false }
    if search_focus && model.get("treeOnly",false) &&
-      (k==key.KEY_ENTER || k==key.KEY_UP || k==key.KEY_DOWN || k==key.KEY_PAGE_UP || k==key.KEY_PAGE_DOWN) {
+   (k==key.KEY_ENTER || k==key.KEY_UP || k==key.KEY_DOWN || k==key.KEY_PAGE_UP || k==key.KEY_PAGE_DOWN) {
       ;; The hidden list must be visible before it can load a model.
       _project_disarm(model)
       model["treeOnly"]=false
@@ -326,7 +326,7 @@ fn _project_shortcut(dict model,int k,bool ctrl,bool alt) bool {
    def resolved_focus=gui.focused_id()
    def row=str.startswith(resolved_focus,row_prefix)
    def int at=row ? int(str.str_slice(resolved_focus,row_prefix.len,resolved_focus.len)) :
-      int(model.get("selected","")=="" ? -1 : model.get("index"))
+   int(model.get("selected","")=="" ? -1 : model.get("index"))
    if k==key.KEY_F2 && at>=0 && finder.select_row(model,at) {
       _edit(model,"rename",rows[at][0])
       return true
@@ -353,7 +353,7 @@ fn _project_shortcut(dict model,int k,bool ctrl,bool alt) bool {
    }
    ;; Home/End edit the search caret while the text box has focus.
    if k==key.KEY_UP || k==key.KEY_DOWN || k==key.KEY_PAGE_UP || k==key.KEY_PAGE_DOWN ||
-      (row && (k==key.KEY_HOME || k==key.KEY_END)) {
+   (row && (k==key.KEY_HOME || k==key.KEY_END)) {
       _project_disarm(model)
       def int stride=(k==key.KEY_PAGE_UP || k==key.KEY_PAGE_DOWN) ? int(model.get("pageRows",1)) : 1
       mut int idx=at<0 ? 0 : at+((k==key.KEY_UP || k==key.KEY_PAGE_UP) ? -stride : stride)
@@ -508,7 +508,7 @@ fn _project_row_event(dict model,list row,int i,bool clicked) {
       def int now=ticks()
       def int elapsed=now-int(model.get("clickTime",0))
       def double=model.get("selected","")==row[1] && model.get("clickPath","")==row[1] &&
-         int(model.get("clickSeq",-1))+1==seq && elapsed>=0 && elapsed<440000000
+      int(model.get("clickSeq",-1))+1==seq && elapsed>=0 && elapsed<440000000
       _=finder.select_row(model,i)
       if double { _enter(model,row) }
       else {

@@ -77,6 +77,7 @@ for i in range(W*H) {
    def b=int(load8(clear1,o))-int(load8(shadow1,o))
    if abs(a-b)>8 { changed+=1 }
 }
+
 print(["VOXEL moving shadow mask pixels",changed,old_bounds,editor.shadow_bounds(ID)])
 assert(changed>20,"live shadow footprint changes after destruction and solver movement")
 free(clear0,shadow0,clear1,shadow1)

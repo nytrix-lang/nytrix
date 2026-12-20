@@ -1,0 +1,123 @@
+shape x509_limbo_presented_intermediate_paths {
+  features [x509 certificate validation x509-limbo]
+  timeout 120
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.parse.data.json (json_decode)
+use core.os.net.x509 (x509_parse_der,x509_pem_certificates,x509_verify_chain_with_roots)
+use core.str (startswith,str_slice)
+
+def corpus=json_decode(unwrap(file_read("etc/assets/dict/crypto/x509-limbo/server-cases.json")))
+def cases=corpus.get("testcases",[])
+fn parse_pem(str pem) dict {
+   def ders=x509_pem_certificates(pem)
+   if ders.len!=1 { return {"ok":false} }
+   x509_parse_der(ders.get(0,[]))
+}
+fn limbo_time(any raw) int {
+   if type(raw)!="str" { return 1800000000 }
+   def s=to_str(raw)
+   if s.len<25 || str_slice(s,s.len-6,s.len)!="+00:00" { return -1 }
+   def year=int(str_slice(s,0,4))
+   def month=int(str_slice(s,5,7))
+   def day=int(str_slice(s,8,10))
+   def hour=int(str_slice(s,11,13))
+   def minute=int(str_slice(s,14,16))
+   def second=int(str_slice(s,17,19))
+   mut days=0
+   mut y=1970
+   while y<year {
+      def leap=(y%4==0 && y%100!=0) || y%400==0
+      days+=leap?366:365
+      y+=1
+   }
+   def month_days=[31,28,31,30,31,30,31,31,30,31,30,31]
+   mut m=1
+   while m<month {
+      days+=int(month_days.get(m-1,0))
+      if m==2 && ((year%4==0 && year%100!=0) || year%400==0) { days+=1 }
+      m+=1
+   }
+   days+=day-1
+   mut out=days*86400+hour*3600+minute*60+second
+   ;; The native verifier API accepts whole Unix seconds. Preserve its
+   ;; documented truncation when the corpus supplies subsecond timestamps.
+   out
+}
+mut checked=0
+mut expected_success=0
+mut expected_failure=0
+mut failures=[]
+mut gap_ids=[]
+mut skipped=0
+mut i=0
+while i<cases.len {
+   def tc=cases.get(i,{})
+   def intermediates=tc.get("untrusted_intermediates",[])
+   def roots_pem=tc.get("trusted_certs",[])
+   def name=tc.get("expected_peer_name",0)
+   def case_id=to_str(tc.get("id",""))
+   ;; Current verifier builds bounded paths from presented intermediates, but
+   ;; has no per-call CRL, maximum-depth, or signature-algorithm policy inputs.
+   def depth_limited=case_id=="pathlen::max-chain-depth-0" || case_id=="pathlen::max-chain-depth-0-exhausted" ||
+      case_id=="pathlen::max-chain-depth-1" || case_id=="pathlen::max-chain-depth-1-exhausted" ||
+      case_id=="pathlen::max-chain-depth-1-self-issued" || case_id=="pathological::intermediate-cycle-distinct-cas-max-depth"
+   def webpki_key_policy=startswith(case_id,"webpki::forbidden-")
+   def eku=tc.get("extended_key_usage",[])
+   def purpose=eku==["serverAuth"]?"tls_server":"any"
+   ;; The broad API currently implements RFC path verification. Keep the
+   ;; separate WebPKI profile cases visible for a later policy pass, while
+   ;; retaining every unsupported-algorithm and weak-RSA rejection vector.
+   def supported=intermediates.len+1<=8 && tc.get("crls",[]).len==0 && !depth_limited && name!=0 &&
+      case_id!="rfc5280::nc::permitted-dn-match" &&
+      tc.get("key_usage",[]).len==0 && (eku.len==0 || purpose=="tls_server") &&
+      tc.get("signature_algorithms",[]).len==0 &&
+      (!startswith(case_id,"webpki::") || webpki_key_policy)
+   if !supported { skipped+=1 }
+   else {
+      def leaf=parse_pem(to_str(tc.get("peer_certificate","")))
+      mut path_ok=leaf.get("ok",false)
+      mut chain=[leaf]
+      mut ii=0
+      while ii<intermediates.len {
+         def intermediate=parse_pem(to_str(intermediates.get(ii,"")))
+         if !intermediate.get("ok",false) { path_ok=false }
+         chain=chain.append(intermediate)
+         ii+=1
+      }
+      mut roots=[]
+      mut ri=0
+      while ri<roots_pem.len {
+         def root=parse_pem(to_str(roots_pem.get(ri,"")))
+         if !root.get("ok",false) { path_ok=false }
+         roots=roots.append(root)
+         ri+=1
+      }
+      def peer_name=to_str(name.get("value",""))
+      def check_time=limbo_time(tc.get("validation_time",0))
+      mut actual=false
+      if path_ok && check_time>=0 { actual=x509_verify_chain_with_roots(chain,roots,peer_name,check_time,purpose).get("ok",false) }
+      def expected=to_str(tc.get("expected_result",""))=="SUCCESS"
+      checked+=1
+      if expected { expected_success+=1 } else { expected_failure+=1 }
+      if actual!=expected {
+         failures=failures.append(case_id+" expected="+to_str(expected)+" actual="+to_str(actual))
+         gap_ids=gap_ids.append(case_id)
+      }
+   }
+   i+=1
+}
+if failures.len>0 {
+   mut fi=0
+   while fi<failures.len { print("x509-limbo disagreement: "+to_str(failures.get(fi,""))) fi+=1 }
+}
+print("x509-limbo totals: "+to_str(checked)+" success="+to_str(expected_success)+" failure="+to_str(expected_failure)+" skipped="+to_str(skipped))
+assert(checked==126 && expected_success==32 && expected_failure==94,
+   "execute every supported RFC and weak-key x509-limbo server case")
+assert(gap_ids.len==1 && gap_ids.get(0,"")=="rfc5280::nc::nc-forbids-othername-noop",
+   "the only x509-limbo difference is the fail-closed unsupported critical NameConstraints policy")
+print("x509-limbo: "+to_str(checked-failures.len)+"/"+to_str(checked)+" cases match; 1 documented fail-closed policy difference; "+to_str(skipped)+" need unsupported path/policy inputs")
+NY
+}

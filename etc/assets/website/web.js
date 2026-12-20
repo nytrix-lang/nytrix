@@ -511,7 +511,7 @@ const DOC_ICONS = {
   tour: "route", troubleshooting: "alert", ui: "window",
   verification: "prover", "control-flow": "workflow", dependent: "dependent",
   errors: "error", functions: "callable", ir: "compiler", kernel: "kernel",
-  linker: "link", memory: "mem", nyc: "nyc", nyr: "cpu", nytrix: "nytrix",
+  linker: "link", memory: "mem", nyc: "nyc", nyc: "nyc", nyr: "cpu", nytrix: "nytrix",
   operators: "hash", patterns: "regex", pipeline: "tree", runtime: "runtime",
   syntax: "code", traits: "reflect", types: "primitives", units: "collections",
   values: "database",
@@ -559,7 +559,7 @@ function moduleIconName(route) {
     r.includes(".net.ssh")
   )
     return "network";
-  if (r.includes(".net.curl") || r.includes(".net.requests")) return "globe";
+  if (r.includes(".net.fetch") || r.includes(".net.requests")) return "globe";
   if (r.includes(".net") || r === "core.os.net") return "cloud";
   if (r.includes(".sound")) return "sound";
   if (r.includes(".ui") || r.includes(".window") || r.includes(".render"))

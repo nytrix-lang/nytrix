@@ -12,10 +12,13 @@ use core.os.render.window.consts
 
 def int W=800,H=460
 def controls=["button","small","icon","row","choice","radio","switch","slider","number","combo","text","title","knob","fader","tab","tree","header"]
+
 fn control_id(str control) str {
    "w::target"+(control=="tab" ? "#tab0" : control=="tree" ? "#tree" : control=="header" ? "#header" : "")
 }
+
 fn lin(f64 c) f64 { c<=0.04045 ? c/12.92 : pow((c+0.055)/1.055,2.4) }
+
 fn lum(any p,int o) f64 {
    0.2126*lin(float(load8(p,o))/255.0)+0.7152*lin(float(load8(p,o+1))/255.0)+0.0722*lin(float(load8(p,o+2))/255.0)
 }
@@ -131,6 +134,7 @@ for name in appearance.names().append("Imported custom") {
       def d=draw("title",true,true)
    }
 }
+
 assert(gui.reset_theme() && gui.theme()==appearance.default_name(),"reset imported theme")
 assert((gui.theme_color_u32("accent")&0xffffff)==0xffa0b6,"reset restores built-in colors")
 gui.reset_state()

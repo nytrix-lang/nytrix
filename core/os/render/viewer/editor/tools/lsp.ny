@@ -89,9 +89,26 @@ fn uri_of(str path) str {
    "file://" + str.str_replace(str.str_replace(encoded, "%2F", "/"), "%3A", ":")
 }
 
+fn _plain_norm_path(str p) bool {
+   if p.len == 0 || load8(p, 0) != 47 { return false }
+   mut int i = 0
+   while i < p.len {
+      def int c = load8(p, i) & 255
+      if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+         c == 45 || c == 46 || c == 95 || c == 126 || c == 47 || c == 58) { return false }
+      i += 1
+   }
+   true
+}
+
 fn norm_path(str path) str {
    "Absolute normalized form of `path`, the key diagnostics are stored under."
-   path.len > 0 ? path_of(uri_of(path)) : ""
+   if path.len <= 0 { return "" }
+   if str.startswith(path, "file://") { return path_of(path) }
+   def p = ospath.normalize(path)
+   if !ospath.is_abs(p) { p = ospath.normalize(getcwd() + "/" + p) }
+   if _plain_norm_path(p) { return p }
+   path_of(uri_of(path))
 }
 
 fn path_of(str uri) str {

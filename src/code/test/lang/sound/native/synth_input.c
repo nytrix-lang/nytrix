@@ -1,4 +1,6 @@
-/* XTest user actions against an isolated native app window. */
+/*
+ * XTest user actions against an isolated native app window.
+ */
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
 #include <X11/extensions/XTest.h>

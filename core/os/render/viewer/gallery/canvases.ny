@@ -211,6 +211,7 @@ fn _nodes(dict st) {
 
 mut int _guide_rev = -1
 mut dict _guide_cache = dict(16)
+
 fn _guide_color(f64 strength) int {
    ;; Blend the semantic foreground into the actual canvas. Opaque colors
    ;; keep the guide hierarchy consistent on the mock and GPU backends, even

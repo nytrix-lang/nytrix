@@ -105,7 +105,7 @@ fn create(dict req, bool background=true) dict {
    def command = to_str(req.get("command","files"))
    def file=to_str(req.get("file",""))
    def root=(command=="view" || command=="postfx" || command=="effects") && fs.is_file(file) ?
-      path.dirname(path.normalize(path.is_abs(file) ? file : path.join(getcwd(),file))) : to_str(req.get("root","."))
+   path.dirname(path.normalize(path.is_abs(file) ? file : path.join(getcwd(),file))) : to_str(req.get("root","."))
    def s = files.create(root, background)
    s["embedded"] = true
    s["drag"]=dict(32)
@@ -256,7 +256,7 @@ fn event(dict host, any win, int typ, any data, f64 sw, f64 sh) bool {
       }
    }
    if !state.get("sidebar",false) && typ==key.EVENT_KEY_PRESSED && !gui.editing_text() && !gui.any_popup_open() &&
-      (int(data.get("mods",data.get("mod",0))) & key.MOD_CONTROL)!=0 {
+   (int(data.get("mods",data.get("mod",0))) & key.MOD_CONTROL)!=0 {
       def f64 current=app.app_preferred_zoom()
       def f64 next=zoom_key(int(data.get("key",0)),current,_dpi(win,sh))
       if next>0.0 {
@@ -334,9 +334,41 @@ fn take_editor(dict host) bool {
 
 fn set_editor_buffers(dict host,list buffers,int active,str project_root="") {
    def s=host.get("state")
+   def list raw=host.get("editorRaw",[])
+   def list items=s.get("editorDocuments",{}).get("items",[])
+   mut bool same=bool(host.get("editorDocsValid",false)) && raw.len==buffers.len*7 &&
+   items.len==buffers.len && int(s.get("editorActive",-1))==active &&
+   to_str(s.get("editorProject",""))==project_root
+   mut int bi=0
+   while same && bi<buffers.len {
+      def b=buffers[bi]
+      def int o=bi*7
+      same=to_str(b.get("name","buffer"))==to_str(raw[o]) &&
+      to_str(b.get("path",""))==to_str(raw[o+1]) &&
+      to_str(b.get("source_path",""))==to_str(raw[o+2]) &&
+      to_str(b.get("kind",""))==to_str(raw[o+3]) &&
+      bool(b.get("dirty",false))==bool(raw[o+4]) &&
+      bool(b.get("readonly",false))==bool(raw[o+5]) &&
+      bool(b.get("dir",false))==bool(raw[o+6])
+      bi+=1
+   }
+   if same { return }
    s["editorDocuments"]=documents.snapshot(buffers)
    s["editorActive"]=active
    s["editorProject"]=project_root
+   s["editorDocsRev"]=int(s.get("editorDocsRev",0))+1
+   mut list next_raw=[]
+   for b in buffers {
+      next_raw=next_raw.append(to_str(b.get("name","buffer")))
+      next_raw=next_raw.append(to_str(b.get("path","")))
+      next_raw=next_raw.append(to_str(b.get("source_path","")))
+      next_raw=next_raw.append(to_str(b.get("kind","")))
+      next_raw=next_raw.append(bool(b.get("dirty",false)))
+      next_raw=next_raw.append(bool(b.get("readonly",false)))
+      next_raw=next_raw.append(bool(b.get("dir",false)))
+   }
+   host["editorRaw"]=next_raw
+   host["editorDocsValid"]=true
 }
 
 fn enable_sidebar(dict host) {
@@ -412,9 +444,13 @@ fn _center_action(dict host,any win,str id) {
 }
 
 fn sidebar_busy(dict host) bool { files.sidebar_busy(host.get("state")) || host.get("targetCommand",{}).len>0 }
+
 fn sidebar_detail(dict host) bool { files.sidebar_detail(host.get("state")) }
+
 fn sidebar_modal(dict host) bool { center.visible(host.get("state")) }
+
 fn sidebar_can_return(dict host) bool { host.len>0 && !sidebar_busy(host) && !native_drag(host) && !sidebar_modal(host) && !gui.any_popup_open() && files.commands_ready(host.get("state")) }
+
 fn sidebar_close_detail(dict host) bool { files.sidebar_close_detail(host.get("state")) }
 
 fn sidebar_set_editor_state(dict host,dict st,str root) {

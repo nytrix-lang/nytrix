@@ -28,8 +28,8 @@ fn track_style(int lane,bool selected=false) dict {
    def bg=tint(lane,selected ? 0.30 : 0.10)
    def edge=selected ? track_color(lane) : gui.theme_color("border")
    {"active":{"background":bg,"border":edge,"text":gui.theme_color("text")},
-    "hovered":{"background":tint(lane,0.24),"border":track_color(lane),"text":gui.theme_color("text")},
-    "pressed":{"background":tint(lane,0.36),"border":track_color(lane),"text":gui.theme_color("text")}}
+      "hovered":{"background":tint(lane,0.24),"border":track_color(lane),"text":gui.theme_color("text")},
+      "pressed":{"background":tint(lane,0.36),"border":track_color(lane),"text":gui.theme_color("text")}}
 }
 
 fn section(str name,str context="") {

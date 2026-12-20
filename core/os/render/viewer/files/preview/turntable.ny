@@ -9,6 +9,7 @@ use core.os.render.viewer.engine.editor.inspect.finishes as finishes
 
 def edge = 448
 def size = edge * edge * 4
+
 ;; Bound raster work independently of triangle count: a dense or malformed
 ;; asset can cover the entire image thousands of times.
 def raster_budget = edge * edge * 64

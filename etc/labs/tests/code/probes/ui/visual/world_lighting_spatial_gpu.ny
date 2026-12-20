@@ -10,28 +10,27 @@ def int W=320,H=240,R=16,T=4,AW=R*T,AH=R*T
 assert(gfx.set_backend_type(gfx.BACKEND_VK) &&
    gfx.init_window(W,H,"World spatial parity",0,false,false,1),"native Vulkan")
 assert(gfx.get_active_backend()==int(gfx.BACKEND_VK),"real Vulkan backend")
-
 def ptr source=zalloc(48+4*AW*AH)
 store32(source,AW,0) store32(source,AH,4) store32(source,R,8) store32(source,T,12)
 store64_f64(source,1.0,16)
 for z in range(R) { for x in range(R) {
-   def int rgba=0xff000000|(40+10*x)|((30+9*z)<<8)|((80+5*x)<<16)
-   store32(source+48,rgba,4*(x+(z%T)*R+AW*(4+int(z/T)*R)))
-} }
+      def int rgba=0xff000000|(40+10*x)|((30+9*z)<<8)|((80+5*x)<<16)
+      store32(source+48,rgba,4*(x+(z%T)*R+AW*(4+int(z/T)*R)))
+   } }
 def ptr tree=tri.create(256)
 for y in [4.0,8.0] { for z in range(8) { for x in range(8) {
-   def f64 x0=float(x*2),z0=float(z*2),yy=float(y)
-   assert(tri.add(tree,x0,yy,z0,x0+2.0,yy,z0,x0+2.0,yy,z0+2.0,0),"floor/roof a")
-   assert(tri.add(tree,x0,yy,z0,x0+2.0,yy,z0+2.0,x0,yy,z0+2.0,0),"floor/roof b")
-} } }
+         def f64 x0=float(x*2),z0=float(z*2),yy=float(y)
+         assert(tri.add(tree,x0,yy,z0,x0+2.0,yy,z0,x0+2.0,yy,z0+2.0,0),"floor/roof a")
+         assert(tri.add(tree,x0,yy,z0,x0+2.0,yy,z0+2.0,x0,yy,z0+2.0,0),"floor/roof b")
+      } } }
 assert(tri.build(tree,false),"actual triangle source")
-
 def ptr v=zalloc(6*64)
 def list corners=[[0.4,0.4],[15.6,0.4],[15.6,15.6],[0.4,0.4],[15.6,15.6],[0.4,15.6]]
 for i in range(6) {
    def p=corners[i]
    gfx.push_vertex(v+i*64,float(p[0]),4.0,float(p[1]),0.0,0.0,0xffdddddd,0,0.0,1.0,0.0)
 }
+
 def mesh=gfx.mesh_create_cpu(v,6,false,{"unlit":false,"no_cull":true,"vc_mode":1})
 assert(is_dict(mesh),"real PBR receiver")
 def group={"parts":[{"mesh":mesh,"visible":true}],"parts_count":1}
@@ -53,6 +52,7 @@ fn pixels(int tex) ptr {
    assert(p,"actual pixel readback")
    p
 }
+
 def ptr off=pixels(-1)
 for mode in ["photons","prt"] {
    def dict indexed=world.create(source,tree,mode,true),legacy=world.create(source,tree,mode,false)
@@ -72,6 +72,7 @@ for mode in ["photons","prt"] {
    free(a,b,pa,pb)
    assert(world.release(indexed) && world.release(legacy),"cache cleanup")
 }
+
 free(off,source)
 tri.destroy(tree)
 assert(gfx.mesh_group_destroy(group),"mesh cleanup")

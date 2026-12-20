@@ -513,7 +513,7 @@ fn _spans(str line,int depth) list {
          if end>=0 {
             def uri=str._substr(line,next,end)
             if (str.startswith(uri,"https://") || str.startswith(uri,"http://") || str.startswith(uri,"mailto:")) &&
-               str.find(uri," ")<0 && _url(uri)!="" {
+            str.find(uri," ")<0 && _url(uri)!="" {
                source=next
                value=uri
                target=uri
@@ -562,7 +562,7 @@ fn _spans(str line,int depth) list {
          def width=end-i
          next=end
          if end<line.len && ((c==96) || (width<=3 && (c!=126 || width==2) && !str.ascii_is_space(load8(line,end)))) &&
-            (c!=95 || i==0 || !str.ascii_is_alnum(load8(line,i-1))) {
+         (c!=95 || i==0 || !str.ascii_is_alnum(load8(line,i-1))) {
             def close=_delimiter_close(line,end,c,width)
             if close>end {
                style=c==96 ? "code" : (c==126 ? "strike" : (width>=2 ? "strong" : "em"))
@@ -583,7 +583,7 @@ fn _spans(str line,int depth) list {
                for child in _spans(value,depth+1) {
                   def child_style=to_str(child[1])
                   result=result.append([child[0],child_style=="text" ? style : child_style,
-                     source+int(child[2]),target!="" ? target : child.get(3,"")])
+                        source+int(child[2]),target!="" ? target : child.get(3,"")])
                }
             } else { result=result.append([value,style,source,target]) }
          }

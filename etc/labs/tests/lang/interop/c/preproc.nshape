@@ -1,0 +1,69 @@
+shape preproc_condition_eval {
+  family "runtime-native"
+  generator "native"
+  features ["c-frontend", "ffi", "preprocessor", "conditionals", "summary"]
+  template ny-test-case
+  flags "--c-frontend=nytrix -vv"
+  expect compile_and_run
+  expect_exit 3
+  source ny <<'NY'
+#include "etc/labs/tests/lang/interop/ffi/internal-aggregate.h"
+1 + 2
+NY
+}
+
+shape preproc_continuation {
+  family "runtime-native"
+  generator "native"
+  features ["c-frontend", "ffi", "preprocessor", "line-continuation", "layout"]
+  template ny-test-case
+  flags "--c-frontend=nytrix -vv"
+  expect compile_and_run
+  expect_exit 3
+  source ny <<'NY'
+#include "etc/labs/tests/lang/interop/ffi/internal-aggregate.h"
+1 + 2
+NY
+}
+
+shape preproc_defined_eval {
+  family "runtime-native"
+  generator "native"
+  features ["c-frontend", "ffi", "preprocessor", "defined", "conditionals"]
+  template ny-test-case
+  flags "--c-frontend=nytrix -vv"
+  expect compile_and_run
+  expect_exit 3
+  source ny <<'NY'
+#include "etc/labs/tests/lang/interop/ffi/internal-aggregate.h"
+1 + 2
+NY
+}
+
+shape preproc_inactive_skip {
+  family "runtime-native"
+  generator "native"
+  features ["c-frontend", "ffi", "preprocessor", "inactive-branch", "skip"]
+  template ny-test-case
+  flags "--c-frontend=nytrix -vv"
+  expect compile_and_run
+  expect_exit 3
+  source ny <<'NY'
+#include "etc/labs/tests/lang/interop/ffi/internal-aggregate.h"
+1 + 2
+NY
+}
+
+shape preproc_summary {
+  family "runtime-native"
+  generator "native"
+  features ["c-frontend", "ffi", "preprocessor", "summary"]
+  template ny-test-case
+  flags "--c-frontend=nytrix -vv"
+  expect compile_and_run
+  expect_exit 3
+  source ny <<'NY'
+#include "etc/labs/tests/lang/interop/ffi/internal-aggregate.h"
+1 + 2
+NY
+}

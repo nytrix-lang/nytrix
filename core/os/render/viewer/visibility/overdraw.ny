@@ -9,7 +9,7 @@ fn interval(f64 center_distance,f64 radius) list {
    "Conservative near/far distance from an enclosing sphere. Unknown bounds
    fail open and block exchanges with neighboring parts."
    if !(center_distance>=0.0 && center_distance<=1e20 &&
-        radius>=0.0 && radius<=1e20) { return [] }
+      radius>=0.0 && radius<=1e20) { return [] }
    [max(0.0,center_distance-radius),center_distance+radius]
 }
 
@@ -25,7 +25,7 @@ fn order(list parts,list bounds) list {
          def a=bounds.get(j-1,[])
          def b=bounds.get(j,[])
          if !is_list(a) || !is_list(b) || a.len<2 || b.len<2 ||
-            !(float(b[1])+0.00001<float(a[0])) { break }
+         !(float(b[1])+0.00001<float(a[0])) { break }
          def pa=parts[j-1]
          parts[j-1]=parts[j]
          parts[j]=pa

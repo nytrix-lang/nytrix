@@ -2516,7 +2516,7 @@ fn _cocoa_dropped_file_url(any value) any {
       url = objc_msgSend_ptr(get_class("NSURL"), get_selector("URLWithString:"), value)
    }
    if !url || objc_msgSend_i64_sel(url,get_selector("isKindOfClass:"),get_class("NSURL"))==0 ||
-      objc_msgSend_i64(url, get_selector("isFileURL")) == 0 { return 0 }
+   objc_msgSend_i64(url, get_selector("isFileURL")) == 0 { return 0 }
    url
 }
 

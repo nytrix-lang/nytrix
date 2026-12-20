@@ -1599,7 +1599,7 @@ static int fmt_analyze_hygiene_embedded(const StrVec *files, IssueVec *issues,
 
   static const char source_prefix[] =
       "use core\n"
-      "use core.compiler.tools.fmt.analyze (scan_hygiene_batch)\n"
+      "use core.comp.tools.fmt.analyze (scan_hygiene_batch)\n"
       "use core.os (file_read, file_write, exit)\n"
       "def input_path = ";
   char *source = NULL;
@@ -1864,7 +1864,7 @@ static int fmt_collect_function_metadata_embedded(const StrVec *files,
 
   static const char source_prefix[] =
       "use core\n"
-      "use core.compiler.tools.fmt.analyze (scan_function_metadata_batch)\n"
+      "use core.comp.tools.fmt.analyze (scan_function_metadata_batch)\n"
       "use core.os (file_read, file_write, exit)\n"
       "def input_path = ";
   char *source = NULL;
@@ -2025,7 +2025,7 @@ static int fmt_collect_type_findings_embedded(const StrVec *files,
   free(payload);
   static const char prefix[] =
       "use core\n"
-      "use core.compiler.tools.fmt.analyze (scan_type_findings_batch)\n"
+      "use core.comp.tools.fmt.analyze (scan_type_findings_batch)\n"
       "use core.os (file_read, file_write, exit)\n"
       "def input_path = ";
   char *source = NULL;
@@ -2501,7 +2501,7 @@ static int fmt_collect_audit_findings_embedded(const StrVec *files,
   free(payload);
   static const char prefix[] =
       "use core\n"
-      "use core.compiler.tools.fmt.analyze (scan_audit_batch)\n"
+      "use core.comp.tools.fmt.analyze (scan_audit_batch)\n"
       "use core.os (file_read, file_write, exit)\n"
       "def input_path = ";
   char *source = NULL;
@@ -2825,7 +2825,7 @@ static int fmt_check_structure_embedded(const StrVec *files, int fix,
   free(payload);
   static const char prefix[] =
       "use core\n"
-      "use core.compiler.tools.fmt.analyze (scan_structure_batch)\n"
+      "use core.comp.tools.fmt.analyze (scan_structure_batch)\n"
       "use core.os (file_read, file_write, exit)\n"
       "def input_path = ";
   char *source = NULL;
@@ -3067,7 +3067,7 @@ static int fmt_render_issues_embedded(IssueVec *issues, int limit,
   int ok = fmt_source_append_str(
       &source, &len, &cap,
       "use core\n"
-      "use core.compiler.tools.fmt.report (render_issues)\n"
+      "use core.comp.tools.fmt.report (render_issues)\n"
       "use core.os (file_write, exit)\n"
       "def rows = [");
   size_t emitted = 0;
@@ -3163,7 +3163,7 @@ static int fmt_render_analyze_json_embedded(const AnalyzeStats *stats,
   int ok = fmt_source_append_str(
       &source, &len, &cap,
       "use core\n"
-      "use core.compiler.tools.fmt.report (render_analyze_json)\n"
+      "use core.comp.tools.fmt.report (render_analyze_json)\n"
       "use core.os (file_write, exit)\n"
       "def counts = [");
   const int counts[] = {
@@ -3240,7 +3240,7 @@ static int fmt_render_key_values_embedded(const char *const *keys,
   int ok = fmt_source_append_str(
       &source, &len, &cap,
       "use core\n"
-      "use core.compiler.tools.fmt.report (render_key_values)\n"
+      "use core.comp.tools.fmt.report (render_key_values)\n"
       "use core.os (file_write, exit)\n"
       "def labels = [");
   for (size_t i = 0; ok && i < count; ++i) {
@@ -3309,7 +3309,7 @@ static int fmt_render_audit_json_embedded(const AuditStats *stats,
   int ok = fmt_source_append_str(
       &source, &len, &cap,
       "use core\n"
-      "use core.compiler.tools.fmt.report (render_audit_json)\n"
+      "use core.comp.tools.fmt.report (render_audit_json)\n"
       "use core.os (file_write, exit)\n"
       "def counts = [");
   const int counts[] = {stats->files,
@@ -3470,7 +3470,7 @@ static int fmt_collect_selftest(void) {
       sv_free(&files);
       return 1;
     }
-    if (strcmp(files.items[i], "core/compiler/tools/doc/markdown.ny") == 0)
+    if (strcmp(files.items[i], "core/comp/tools/doc/markdown.ny") == 0)
       found_probe = 1;
   }
   sv_free(&files);
@@ -3486,7 +3486,7 @@ static int fmt_collect_selftest(void) {
     return 1;
   }
   sv_free(&files);
-  const char *cloc_roots[] = {"core/compiler/tools/doc/markdown.ny"};
+  const char *cloc_roots[] = {"core/comp/tools/doc/markdown.ny"};
   if (!fmt_collect_via_library(cloc_roots, 1, "cloc", &files) ||
       files.len != 1 || strcmp(files.items[0], cloc_roots[0]) != 0) {
     fprintf(stderr, "ny-fmt selftest: cloc file collection failed\n");
@@ -3494,7 +3494,7 @@ static int fmt_collect_selftest(void) {
     return 1;
   }
   sv_free(&files);
-  const char *code_roots[] = {"core/compiler/tools/doc/markdown.ny"};
+  const char *code_roots[] = {"core/comp/tools/doc/markdown.ny"};
   if (!fmt_collect_via_library(code_roots, 1, "code", &files) ||
       files.len != 1 || strcmp(files.items[0], code_roots[0]) != 0) {
     fprintf(stderr, "ny-fmt selftest: code file collection failed\n");

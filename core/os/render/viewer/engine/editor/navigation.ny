@@ -43,7 +43,7 @@ fn update(dict state, f64 x, f64 y, f64 height, f64 fov, f64 orbit_gain=0.24, f6
    def pan = bool(state.get("pan"))
    def yaw = float(state.get("yaw")) + (pan ? 0.0 : dx*orbit_gain)
    def pitch = pan || dy==0.0 ? float(state.get("pitch")) :
-      clamp(float(state.get("pitch")) + dy*orbit_gain,-89.5,89.5)
+   clamp(float(state.get("pitch")) + dy*orbit_gain,-89.5,89.5)
    def r = float(state.get("radius"))
    def center = state.get("center")
    def d = _direction(yaw,pitch)

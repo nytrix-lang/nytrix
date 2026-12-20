@@ -1,0 +1,84 @@
+shape nyir_metadata_bin_bad_debug {
+  family "runtime-native"
+  generator "native"
+  features ["native", "nyir", "metadata", "binary", "negative"]
+  template ny-test-case
+  flags "--nyr-metadata-bin=etc/labs/tests/code/intermediate/fixtures/nyr-bad-debug.nyr"
+  expect compile_fail
+  expect_message "invalid debug location"
+  source ny <<'NY'
+1 + 2
+NY
+}
+
+shape nyir_metadata_bin_bad_effect {
+  family "runtime-native"
+  generator "native"
+  features ["native", "nyir", "metadata", "binary", "negative"]
+  template ny-test-case
+  flags "--nyr-metadata-bin=etc/labs/tests/code/intermediate/fixtures/nyr-bad-effect.nyr"
+  expect compile_fail
+  expect_message "effect mask does not match opcode effects"
+  source ny <<'NY'
+1 + 2
+NY
+}
+
+shape nyir_metadata_bin_bad_phi_predecessor {
+  family "runtime-native"
+  generator "native"
+  features ["native", "nyir", "phi", "metadata", "binary", "negative"]
+  template ny-test-case
+  flags "--nyr-metadata-bin=etc/labs/tests/code/intermediate/fixtures/nyr-bad-phi-predecessor.nyr"
+  expect compile_fail
+  expect_message "invalid value operands"
+  source ny <<'NY'
+1 + 2
+NY
+}
+
+shape nyir_metadata_bin_bad_range {
+  family "runtime-native"
+  generator "native"
+  features ["native", "nyir", "metadata", "binary", "negative"]
+  template ny-test-case
+  flags "--nyr-metadata-bin=etc/labs/tests/code/intermediate/fixtures/nyr-bad-range.nyr"
+  expect compile_fail
+  expect_message "incomplete range fact"
+  source ny <<'NY'
+1 + 2
+NY
+}
+
+shape nyir_metadata_bin {
+  family "runtime-native"
+  generator "native"
+  features ["native", "nyir", "metadata", "binary"]
+  template ny-test-case
+  flags "--dump-nyr=build/nyr-metadata-bin.nyr --nyr-metadata=build/nyr-metadata-bin.txt --nyr-metadata-bin=build/nyr-metadata-bin.nyr"
+  expect compile_and_run
+  source ny <<'NY'
+print(1 + 2)
+NY
+}
+
+shape nyir_metadata_report {
+  family "runtime-native"
+  generator "native"
+  features [native nyir metadata report]
+  template ny-test-case
+  flags "--nyr-metadata=/tmp/nytrix-nyir-metadata-report.txt -no-std"
+  expect compile_and_run
+  expect_exit 6
+  source ny <<'NY'
+fn add(i64 x, i64 y) i64 {
+  x + y
+}
+
+mut acc = 0
+for i in 0..3 {
+  acc = add(acc, i)
+}
+acc
+NY
+}

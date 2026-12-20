@@ -1,0 +1,87 @@
+shape lemma_arith_list {
+  family "runtime/proofs"
+  generator "program"
+  features ["arith", "lemma", "list", "proofs"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.lemma.arith
+use core.math.lemma.list
+
+def proof p1 = prove(add_comm_bounded(3, 4))
+assert(proof_matches(p1, add_comm_bounded(3, 4)), "add comm")
+
+def proof p2 = prove(add_assoc_bounded(1, 2, 3))
+assert(proof_matches(p2, add_assoc_bounded(1, 2, 3)), "add assoc")
+
+def proof p3 = prove(mul_comm_bounded(3, 4))
+assert(proof_matches(p3, mul_comm_bounded(3, 4)), "mul comm")
+
+def proof p4 = prove(distrib_bounded(2, 3, 4))
+assert(proof_matches(p4, distrib_bounded(2, 3, 4)), "distrib")
+
+def proof p5 = prove(natsum_four())
+assert(proof_matches(p5, natsum_four()), "natsum closed")
+
+def int s = natsum(4)
+assert(s == 10, "natsum fn")
+
+def proof q1 = prove(append_len_comm(3, 4))
+assert(proof_matches(q1, append_len_comm(3, 4)), "append comm")
+
+def proof q2 = prove(append_len_assoc(1, 2, 3))
+assert(proof_matches(q2, append_len_assoc(1, 2, 3)), "append assoc")
+
+def proof q3 = prove(map_len(7))
+assert(proof_matches(q3, map_len(7)), "map len")
+
+def proof q4 = prove(fold_sum_four())
+assert(proof_matches(q4, fold_sum_four()), "fold sum")
+
+assert(true, "lemma arith list complete")
+NY
+}
+
+shape lemma_composition {
+  family "runtime/proofs"
+  generator "program"
+  features ["composition", "lemma", "positive", "proof"]
+  template ny-test-case
+  flags "--color=never"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn lemma positive_sum(int x, int y) {
+  x > 0 && x < 100 && y > 0 && y < 100 → x + y > 0
+}
+
+fn lemma inherited_positive(int x, int y) {
+  positive_sum(x, y)
+}
+
+def proof p = prove(inherited_positive(3, 4))
+assert(proof_matches(p, inherited_positive(3, 4)), "composed lemma proof digest")
+NY
+}
+
+shape lemma_positive {
+  family "runtime/proofs"
+  generator "program"
+  features ["lemma", "positive", "proof"]
+  template ny-test-case
+  flags "--color=never"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn lemma positive_sum(int x, int y) {
+  x > 0 && x < 100 && y > 0 && y < 100 → x + y > 0
+}
+
+def proof p = prove(positive_sum(3, 4))
+assert(proof_matches(p, positive_sum(3, 4)), "lemma proof digest")
+NY
+}

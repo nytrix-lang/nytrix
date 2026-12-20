@@ -46,16 +46,16 @@ fn poll(dict s, any win, bool active) {
    }
    if now < int(s.get("sample")) { return }
    #linux {
-         def task = proc.pid_stat(proc.read("/proc/self/stat", 4096))
-         def status = proc.read("/proc/self/status", 8192)
-         def rss = proc.kv_int(status, "VmRSS")
-         if rss >= 0 { s["memory"] = to_str(rss / 1024) + " MiB" }
-         if task.len == 10 {
-            s["cpu"] = to_str(task[4]) + " ticks"
-            s["threads"] = to_str(task[6])
-         }
-         def fds = fs.list_dir_checked("/proc/self/fd")
-         if is_list(fds) { s["fds"] = to_str(max(0, fds.len - 1)) }
+      def task = proc.pid_stat(proc.read("/proc/self/stat", 4096))
+      def status = proc.read("/proc/self/status", 8192)
+      def rss = proc.kv_int(status, "VmRSS")
+      if rss >= 0 { s["memory"] = to_str(rss / 1024) + " MiB" }
+      if task.len == 10 {
+         s["cpu"] = to_str(task[4]) + " ticks"
+         s["threads"] = to_str(task[6])
+      }
+      def fds = fs.list_dir_checked("/proc/self/fd")
+      if is_list(fds) { s["fds"] = to_str(max(0, fds.len - 1)) }
    } #endif
    def monitors = window.get_monitors()
    mut rows = []

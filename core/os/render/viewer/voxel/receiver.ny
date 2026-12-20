@@ -13,16 +13,27 @@ def int HEAD=16
 def int MAX_PASSES=5
 
 fn _n(ptr p,int k) int { int(read_f(p,k)) }
+
 fn resolution(ptr p) int { _n(p,0) }
+
 fn tiles(ptr p) int { _n(p,1) }
+
 fn width(ptr p) int { resolution(p)*tiles(p) }
+
 fn height(ptr p) int { int((resolution(p)+tiles(p)-1)/tiles(p))*resolution(p) }
+
 fn passes(ptr p) int { p ? _n(p,3) : 0 }
+
 fn probe_samples(ptr p) int { _n(p,8) }
+
 fn _count(ptr p) int { _n(p,2) }
+
 fn _means(ptr p) ptr { p+8*HEAD }
+
 fn _filtered(ptr p) ptr { _means(p)+32*_count(p) }
+
 fn _scratch(ptr p) ptr { _filtered(p)+24*_count(p) }
+
 fn mean(ptr p,int i,int channel) f64 {
    i>=0 && i<_count(p) && channel>=0 && channel<3 ? read_f(_means(p),4*i+channel) : 0.0
 }

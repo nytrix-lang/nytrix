@@ -49,6 +49,7 @@ gui.set_scale(1.0)
 assert(gui.set_theme("dark"),"dark palette")
 def int font=gfx.font_load_first(["/usr/share/fonts/TTF/DejaVuSans.ttf","etc/assets/fonts/jetbrains.ttf"],15)
 gui.set_fonts(font,font,font)
+
 ;; The first draw can create the CPU source, never an in-frame GPU
 ;; resource. Prepare uploads it before the following frame.
 frame(state,font)
@@ -75,6 +76,7 @@ assert(path!="","capture path")
 def list rgba=state["selected_rgba"]
 def int rgb=int(rgba[0])|(int(rgba[1])<<8)|(int(rgba[2])<<16)
 capture(path,int(x),int(y),rgb)
+
 if W>=350 {
    assert(gui.accessibility_action("inspect::image_inspector/channel#tab5","activate"),"activate alpha channel tab")
    frame(state,font)
@@ -86,6 +88,7 @@ if W>=350 {
       frame(state,font)
    }
 }
+
 assert(int(state["channel"])==5,"actual channel control selects alpha")
 assert(!bool(state["texture_drawn"]) && int(state["sample_step"])==1,"actual alpha channel rendering")
 capture(path+".alpha.png",int(x),int(y),int(rgba[3])*0x010101)

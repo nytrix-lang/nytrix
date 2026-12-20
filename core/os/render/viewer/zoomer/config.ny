@@ -8,7 +8,6 @@ use core.str (split, strip, lower, atof, atoi, find_last, chr)
 def str CONFIG_DEFAULT_PATH = "/.config/zoomer/config"
 
 ;; Config: the same keys, defaults and file syntax as the C original.
-
 def list CONFIG_DEFAULTS = [
    ["min_scale", "0.01"],
    ["scroll_speed", "1.5"],
@@ -36,23 +35,24 @@ def list CONFIG_DEFAULTS = [
    ["fragment_shader_path", "/etc/zoomer/frag.glsl"]
 ]
 
-mut dict cfg = dict(40)
+mut dict zcfg = dict(40)
 
 fn cfg_defaults() any {
-   cfg = dict(40)
+   zcfg = dict(40)
    mut int i = 0
    while i < CONFIG_DEFAULTS.len {
       def list entry = CONFIG_DEFAULTS.get(i, [])
       def str key = to_str(entry.get(0, ""))
       def str value = to_str(entry.get(1, ""))
-      cfg[key] = 0.0
+      zcfg[key] = 0.0
       config_set(key, value)
       i += 1
    }
    0
 }
 
-fn cf(str k) f64 { float(cfg.get(k, 0.0)) }
+fn cf(str k) f64 { float(zcfg.get(k, 0.0)) }
+
 fn cbool(str k) bool { cf(k) > 0.5 }
 
 fn parse_bool(str v) bool {
@@ -62,11 +62,11 @@ fn parse_bool(str v) bool {
 
 fn config_set(str key, str value) bool {
    def str k = to_str(lower(key))
-   if !cfg.contains(k) || k == "vertex_shader_path" || k == "fragment_shader_path" { return false }
+   if !zcfg.contains(k) || k == "vertex_shader_path" || k == "fragment_shader_path" { return false }
    if k == "lerp_camera_recenter" || k == "blur_background" ||
-      k == "blur_outside_flashlight" || k == "hide_cursor_on_flashlight" {
-      cfg[k] = parse_bool(value) ? 1.0 : 0.0
-   } else { cfg[k] = atof(value) }
+   k == "blur_outside_flashlight" || k == "hide_cursor_on_flashlight" {
+      zcfg[k] = parse_bool(value) ? 1.0 : 0.0
+   } else { zcfg[k] = atof(value) }
    true
 }
 

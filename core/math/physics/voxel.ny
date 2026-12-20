@@ -6,6 +6,7 @@ module core.math.physics.voxel(
    create, release, spawn, cut, component_count, component_handle, cell_handle, cell_count, applies, sat,
    witness, diagonal_gap
 )
+
 use core
 use core.math.physics.storage as st
 use core.math (sqrt)
@@ -19,8 +20,11 @@ fn _read(ptr p,int i) int { load64_i(p,8*i) }
 fn _write(ptr p,int i,int value) { store64_i(p,value,8*i) }
 
 fn _queue(ptr p) int { 4+3*_read(p,0) }
+
 fn _ends(ptr p) int { 4+4*_read(p,0) }
+
 fn _roots(ptr p) int { 4+5*_read(p,0) }
+
 fn _table(ptr p) int { 4+6*_read(p,0) }
 
 fn create(int capacity=4096) ptr {
@@ -52,7 +56,9 @@ fn _clear(ptr p) {
 ;; Coordinates are padded by one, so adding a face-neighbor offset can
 ;; never wrap into another row. Key zero is never a real cell.
 fn _key(int x,int y,int z) int { (x+1)+((y+1)<<10)+((z+1)<<20) }
+
 fn _coord(int key,int axis) f64 { float((key>>(10*axis))&1023)-0.5 }
+
 fn _record(int i) int { 4+3*i }
 
 fn _slot(ptr p,int key) int {
@@ -301,13 +307,15 @@ fn cut(ptr w,ptr p,int root,int cell) int {
 ;; Unlike an EPA normal near a degenerate simplex, a selected edge axis
 ;; identifies the two actual supporting line segments. No heap allocation.
 fn _abs(f64 x) f64 { x<0.0 ? -x : x }
+
 fn _clamp(f64 x,f64 e) f64 { low(e,high(-e,x)) }
+
 fn _voxel(ptr w,int a) bool { read_f(w,a+36)>0.0 && read_f(w,a+41)< -1.0 }
 
 fn applies(ptr w,int a,int b) bool {
    int(read_f(w,a+10))==st.BOX && int(read_f(w,b+10))==st.BOX &&
-      (_voxel(w,a) || _voxel(w,b)) &&
-      (_abs(read_f(w,a+26))<0.9999999 || _abs(read_f(w,b+26))<0.9999999)
+   (_voxel(w,a) || _voxel(w,b)) &&
+   (_abs(read_f(w,a+26))<0.9999999 || _abs(read_f(w,b+26))<0.9999999)
 }
 
 fn diagonal_gap(ptr w,int a,int b,ptr q) f64 {
@@ -315,8 +323,8 @@ fn diagonal_gap(ptr w,int a,int b,ptr q) f64 {
    ;; gap, rather than the largest axis gap. Keep actual closest intervals
    ;; so speculative contacts have the correct normal and torque arm.
    if int(read_f(w,a+10))!=st.BOX || int(read_f(w,b+10))!=st.BOX ||
-      !(_voxel(w,a) || _voxel(w,b)) ||
-      _abs(read_f(w,a+26))<0.9999999 || _abs(read_f(w,b+26))<0.9999999 { return -1.0 }
+   !(_voxel(w,a) || _voxel(w,b)) ||
+   _abs(read_f(w,a+26))<0.9999999 || _abs(read_f(w,b+26))<0.9999999 { return -1.0 }
    mut mask=0
    mut squared=0.0
    mut i=0

@@ -13,7 +13,9 @@ module core.os.render.viewer.diagnostics.dump(
    env_truthy_cached, env_generation, env_present_cached, env_enabled_cached, env_toggle_cached, env_int_cached,
    env_trim_cached, env_lower_cached, mode_truthy_cached, set_bool, set_bools, set_str, apply_verbose_argv, reset_env_cache,
    debug_enabled, debug_verbose_enabled, debug_deep_enabled, gfx_frame_trace_enabled, enabled,
-   trace_enabled, deep_enabled, gui_trace_enabled, dump_trace_enabled, text_immediate_enabled,
+   trace_enabled, deep_enabled, render_introspect_enabled, enable_render_introspect, render_introspect_report,
+   mark_render_introspect_runtime_loop, render_introspect_runtime_loop,
+   gui_trace_enabled, dump_trace_enabled, text_immediate_enabled,
    group_trace_enabled, perf_test_enabled, replay_enabled, studio_bench_enabled,
    world_env_disabled, world_env_spec_disabled, startup_trace_enabled, anim_frame_trace_enabled,
    static_world_fast_configured, static_world_color_reuse_override, proof_sky_enabled,
@@ -129,14 +131,14 @@ fn _refresh_trace_config() {
    ;; Named modes are part of NY_TRACE's documented configuration. They
    ;; must work equally for process values and set_str overrides.
    _trace_config_on=_truthy_text(mode) || mode=="lite" || mode=="2" ||
-      mode=="deep" || mode=="full" || mode=="verbose" || mode=="3" ||
-      mode=="spam" || mode=="perf" || mode=="bench" || mode=="fast"
+   mode=="deep" || mode=="full" || mode=="verbose" || mode=="3" ||
+   mode=="spam" || mode=="perf" || mode=="bench" || mode=="fast"
    _trace_config_deep=_truthy_text(str.lower(_explicit_env_trim("NY_TRACE_DEEP"))) ||
-      mode=="2" || mode=="deep" || mode=="full" || mode=="spam"
+   mode=="2" || mode=="deep" || mode=="full" || mode=="spam"
    _trace_config_spam=_truthy_text(str.lower(_explicit_env_trim("NY_TRACE_SPAM"))) ||
-      mode=="3" || mode=="spam"
+   mode=="3" || mode=="spam"
    _trace_config_perf=_truthy_text(str.lower(_explicit_env_trim("NY_TRACE_PERF"))) ||
-      mode=="perf" || mode=="bench" || mode=="fast"
+   mode=="perf" || mode=="bench" || mode=="fast"
    _trace_config_gen=_env_gen
 }
 
@@ -474,12 +476,17 @@ mut bool _anim_frame_trace_on = false
 mut bool _static_world_fast_on = true
 mut int _static_world_color_reuse_mode = -1
 mut bool _proof_sky_on = false
+mut bool _render_introspect_on = false
+mut bool _render_introspect_runtime_loop_on = false
 
 fn _refresh_frame_flags() {
+   _render_introspect_on = env_truthy_cached("NY_RENDER_INTROSPECT") ||
+   env_truthy_cached("NY_UI_INTROSPECT") || env_truthy_cached("NY_UI_RENDER_INTROSPECT") ||
+   _ny_trace_mode() == "introspect"
    _gfx_frame_trace_on = env_truthy_cached("NY_GFX_FRAME_TRACE")
    _profile_on = env_truthy_cached("NY_GUI_PROFILE") || env_truthy_cached("NY_UI_PROFILE")
    _profile_trace_on = env_truthy_cached("NY_UI_PROFILE_TRACE") || env_truthy_cached("NY_UI_TRACE")
-   _profile_deep_on = env_truthy_cached("NY_UI_PROFILE_DEEP")
+   _profile_deep_on = env_truthy_cached("NY_UI_PROFILE_DEEP") || _render_introspect_on
    _gui_trace_on = env_truthy_cached("NY_UI_GUI_TRACE")
    _dump_trace_on = env_truthy_cached("NY_UI_GUI_DUMP_TRACE")
    _group_trace_on = env_truthy_cached("NY_UI_GROUP_TRACE")
@@ -493,9 +500,9 @@ fn _refresh_frame_flags() {
    ;; Keep the existing missing/empty/invalid toggle semantics. A missing
    ;; reuse override lets the viewer choose according to its live mode.
    _static_world_fast_on = !env_present_cached("NY_UI_STATIC_WORLD_FAST") ||
-      env_toggle_cached("NY_UI_STATIC_WORLD_FAST", false)
+   env_toggle_cached("NY_UI_STATIC_WORLD_FAST", false)
    _static_world_color_reuse_mode = env_present_cached("NY_UI_STATIC_COLOR_REUSE") ?
-      (env_toggle_cached("NY_UI_STATIC_COLOR_REUSE", false) ? 1 : 0) : -1
+   (env_toggle_cached("NY_UI_STATIC_COLOR_REUSE", false) ? 1 : 0) : -1
    _proof_sky_on = env_truthy_cached("NY_UI_PROOF_SKYBOX")
    _frame_flags_gen = _env_gen
 }
@@ -522,6 +529,30 @@ fn trace_enabled() bool {
 fn deep_enabled() bool {
    if _frame_flags_gen != _env_gen { _refresh_frame_flags() }
    _profile_deep_on
+}
+
+@inline
+fn render_introspect_enabled() bool {
+   "Returns true when the flag-driven render introspection report is active."
+   if _frame_flags_gen != _env_gen { _refresh_frame_flags() }
+   _render_introspect_on
+}
+
+fn enable_render_introspect() bool {
+   "Enables the process-local render introspection report (CLI/startup helper)."
+   set_bool("NY_RENDER_INTROSPECT", true)
+   true
+}
+
+fn mark_render_introspect_runtime_loop() bool {
+   "Marks the viewer main loop as the rich introspection reporter, suppressing the generic render fallback."
+   _render_introspect_runtime_loop_on = true
+   true
+}
+
+fn render_introspect_runtime_loop() bool {
+   "Returns true when the viewer main loop owns render introspection output."
+   _render_introspect_runtime_loop_on
 }
 
 @inline
@@ -806,7 +837,7 @@ fn fast_nosurface_bench_enabled(int timeout_ns, int auto_dump_enabled, bool batc
 fn fast_surface_bench_enabled(int timeout_ns, int auto_dump_enabled, bool batch_dump_enabled, bool gui_dump_suite_active) bool {
    "Returns true when the surfaced fast benchmark path is enabled."
    bench_loop_ready(timeout_ns,auto_dump_enabled,batch_dump_enabled) &&
-      !nosurface_enabled() && !headless_sim_enabled() && !gui_dump_suite_active
+   !nosurface_enabled() && !headless_sim_enabled() && !gui_dump_suite_active
 }
 
 fn sim_nosurface_bench_enabled(int timeout_ns, int auto_dump_enabled, bool batch_dump_enabled) bool {
@@ -1058,7 +1089,7 @@ fn profile_dump_enabled(bool default_on=false) bool {
    "Returns whether UI frame profile JSONL dumps are enabled."
    if _profile_dump_mode==-2 {
       _profile_dump_mode=env_present_cached("NY_UI_PROFILE_DUMP") ?
-         (env_enabled_cached("NY_UI_PROFILE_DUMP") ? 1 : 0) : -1
+      (env_enabled_cached("NY_UI_PROFILE_DUMP") ? 1 : 0) : -1
    }
    _profile_dump_mode==-1 ? default_on : _profile_dump_mode==1
 }
@@ -1106,7 +1137,7 @@ fn bench_enabled(bool default_on=false) bool {
    "Returns whether no-surface benchmark profiling is enabled."
    if _bench_mode==-2 {
       _bench_mode=env_present_cached("NY_UI_BENCH_PROFILE") ?
-         (env_truthy_cached("NY_UI_BENCH_PROFILE") ? 1 : 0) : -1
+      (env_truthy_cached("NY_UI_BENCH_PROFILE") ? 1 : 0) : -1
    }
    _bench_mode==-1 ? default_on : _bench_mode==1
 }
@@ -1723,6 +1754,356 @@ fn set_framebuffer_hash_line(any line) bool {
    true
 }
 
+fn _introspect_issue(list rows, int sev, str name, str fix) list {
+   ;; Keep issues ranked by severity without allocating a sort callback.
+   mut i = rows.len
+   rows = rows.append([sev, name, fix])
+   while i > 0 {
+      def prev = rows[i - 1]
+      if int(prev[0]) >= sev { break }
+      rows[i] = prev
+      rows[i - 1] = [sev, name, fix]
+      i -= 1
+   }
+   rows
+}
+
+fn _introspect_flag(list flags, str flag) list {
+   mut i = 0
+   while i < flags.len {
+      if to_str(flags[i]) == flag { return flags }
+      i += 1
+   }
+   flags.append(flag)
+}
+
+fn _introspect_default_on_flag(list flags, str flag, str name) list {
+   ;; Default-on toggles are not actionable unless the run explicitly turned
+   ;; them off; avoid recommending flags that are already active.
+   if env_toggle_cached(name, true) { return flags }
+   _introspect_flag(flags, flag)
+}
+
+fn _introspect_ms(f64 v) str {
+   str.to_fixed(v, 2)
+}
+
+fn world_heavy(f64 world_ms, f64 frame_ms) bool {
+   world_ms > 2.0 && world_ms > frame_ms * 0.35
+}
+
+fn _introspect_issues_text(list rows) str {
+   if rows.len == 0 { return "none" }
+   mut out = ""
+   mut i = 0
+   while i < rows.len && i < 6 {
+      if i > 0 { out += " | " }
+      def row = rows[i]
+      out += to_str(i + 1) + ":" + to_str(row[1])
+      i += 1
+   }
+   out
+}
+
+fn render_introspect_report(
+   int total_frame,
+   int frames,
+   f64 fps_est,
+   f64 avg_fr,
+   f64 avg_up,
+   f64 avg_dr,
+   f64 avg_wo,
+   f64 avg_ui,
+   f64 avg_ev,
+   f64 avg_gp,
+   f64 avg_sm,
+   any renderer_stats=nil
+) bool {
+   "Aggregates frame, stage, API and GPU/draw counters, ranks bottlenecks, and prints concrete tuning flags."
+   mut dict rs = dict(8)
+   if is_dict(renderer_stats) { rs = renderer_stats }
+   def backend = to_str(rs.get("backend", "unknown"))
+   def budget = float(env_int_cached("NY_UI_FRAME_BUDGET_MS", 16, 1, 1000))
+   def draws = int(rs.get("draws", 0))
+   def dyn = int(rs.get("dynamic_draws", 0))
+   def stat = int(rs.get("static_draws", 0))
+   def indexed = int(rs.get("indexed_draws", 0))
+   def indirect = int(rs.get("indirect_draws", 0))
+   def flushes = int(rs.get("flushes", 0))
+   def pipes = int(rs.get("pipeline_binds", 0))
+   def descs = int(rs.get("descriptor_binds", 0))
+   def verts = int(rs.get("submitted_vertices", 0))
+   def tris = int(rs.get("triangles", 0))
+   def msaa = int(rs.get("msaa", rs.get("samples", 0)))
+   def width = int(rs.get("extent_w", 0))
+   def height = int(rs.get("extent_h", 0))
+   def begin_ms = float(rs.get("begin_ms", 0.0))
+   def syncpc_ms = float(rs.get("syncpc_ms", 0.0))
+   def flush_ms = float(rs.get("flush_ms", 0.0))
+   def end_ms = float(rs.get("end_ms", 0.0))
+   def gpu_ms = float(rs.get("gpu_ms", 0.0))
+   def api_ms = begin_ms + syncpc_ms + flush_ms + end_ms
+   mut bool vsync = true
+   if rs.contains("vsync") { vsync = bool(rs.get("vsync", true)) }
+   elif env_present_cached("NY_UI_VSYNC") { vsync = env_truthy_cached("NY_UI_VSYNC") }
+   def rect_quads = int(rs.get("prim_rect_quads", 0))
+   def outline_quads = int(rs.get("prim_outline_quads", 0))
+   def line_quads = int(rs.get("prim_line_quads", 0))
+   def raw_lines = int(rs.get("prim_raw_lines", 0))
+   def raw_points = int(rs.get("prim_raw_points", 0))
+   def text_calls = int(rs.get("prim_text_calls", 0))
+   def text_glyphs = int(rs.get("prim_text_glyphs", 0))
+   def flush_tex = int(rs.get("flush_tex", 0))
+   def flush_pipe = int(rs.get("flush_pipe", 0))
+   def flush_static = int(rs.get("flush_static", 0))
+   def flush_special = int(rs.get("flush_special", 0))
+   def flush_full = int(rs.get("flush_vertex_full", 0))
+   def vertex_limit_hit = bool(rs.get("vertex_limit_hit", false))
+   ;; Dominant stage from measured frame timings.
+   mut hot_name = "update"
+   mut hot_ms = avg_up
+   if avg_dr > hot_ms { hot_name = "draw" hot_ms = avg_dr }
+   if avg_wo > hot_ms { hot_name = "world" hot_ms = avg_wo }
+   if avg_ui > hot_ms { hot_name = "ui" hot_ms = avg_ui }
+   if avg_ev > hot_ms { hot_name = "events" hot_ms = avg_ev }
+   if avg_gp > hot_ms { hot_name = "prep" hot_ms = avg_gp }
+   if avg_sm > hot_ms { hot_name = "sim" hot_ms = avg_sm }
+   mut list issues = []
+   mut list try_flags = []
+   mut list probe_flags = []
+   def over_budget = avg_fr > budget * 1.05
+   def cpu_draw = avg_wo + avg_ui
+   def cpu_total = api_ms + avg_up + avg_gp + avg_ev + avg_sm
+   if over_budget {
+      ;; Stage dominance first: the biggest measured millisecond sink is the primary bottleneck.
+      if avg_ui > max(2.0, avg_wo) && avg_ui > avg_dr * 0.45 {
+         issues = _introspect_issue(issues, 86, "ui-cpu(" + _introspect_ms(avg_ui) + "ms)", "NY_UI_PROFILE=1 NY_UI_GROUP_TRACE=1 (profile UI CPU)")
+         try_flags = _introspect_default_on_flag(try_flags, "NY_GUI_TEXT_GROUP_BATCH=1", "NY_GUI_TEXT_GROUP_BATCH")
+         try_flags = _introspect_default_on_flag(try_flags, "NY_UI_TEXT_GROUP_BATCH=1", "NY_UI_TEXT_GROUP_BATCH")
+         probe_flags = _introspect_flag(probe_flags, "NY_UI_GROUP_TRACE=1")
+         probe_flags = _introspect_flag(probe_flags, "NY_UI_MAT_TRACE=1")
+      }
+      if avg_dr > max(2.0, avg_up) && avg_dr > avg_wo + avg_ui + 1.0 {
+         issues = _introspect_issue(issues, 83, "draw-cpu(" + _introspect_ms(avg_dr) + "ms)", "NYTRIX_VK_INDIRECT=1 NY_VK_PIPE_TRACE=1 (probe)")
+         try_flags = _introspect_default_on_flag(try_flags, "NY_VK_FLAT_PC_CACHE=1", "NY_VK_FLAT_PC_CACHE")
+         try_flags = _introspect_default_on_flag(try_flags, "NY_UI_TEXT_GROUP_BATCH=1", "NY_UI_TEXT_GROUP_BATCH")
+         probe_flags = _introspect_flag(probe_flags, "NY_VK_PIPE_TRACE=1")
+      }
+      if avg_wo > max(2.0, avg_ui) && avg_wo > avg_dr * 0.45 {
+         issues = _introspect_issue(issues, 84, "world/render-cpu(" + _introspect_ms(avg_wo) + "ms)", "NY_UI_STATIC_WORLD_FAST=1 NYTRIX_VK_INDIRECT=1")
+         try_flags = _introspect_default_on_flag(try_flags, "NY_VK_FLAT_PC_CACHE=1", "NY_VK_FLAT_PC_CACHE")
+         if !env_truthy_cached("NY_UI_DISABLE_ENV") {
+            try_flags = _introspect_flag(try_flags, "NY_UI_DISABLE_ENV=1")
+         }
+         probe_flags = _introspect_flag(probe_flags, "NY_VK_PIPE_TRACE=1")
+         probe_flags = _introspect_flag(probe_flags, "NY_UI_GROUP_TRACE=1")
+      }
+      if avg_up > max(2.0, avg_dr * 0.8) {
+         issues = _introspect_issue(issues, 78, "update-cpu(" + _introspect_ms(avg_up) + "ms)", "NY_UI_ENGINE_FAST_UPDATE=1")
+         try_flags = _introspect_flag(try_flags, "NY_UI_ENGINE_FAST_UPDATE=1")
+         if !env_truthy_cached("NY_UI_DISABLE_ENV") {
+            try_flags = _introspect_flag(try_flags, "NY_UI_DISABLE_ENV=1")
+         }
+         probe_flags = _introspect_flag(probe_flags, "NY_UI_ENGINE_LOOP_SUMMARY=1")
+      }
+      if avg_ev > max(2.0, avg_dr * 0.5) {
+         issues = _introspect_issue(issues, 74, "event-cpu(" + _introspect_ms(avg_ev) + "ms)", "NY_UI_ENGINE_FAST_UPDATE=1")
+         try_flags = _introspect_flag(try_flags, "NY_UI_ENGINE_FAST_UPDATE=1")
+         probe_flags = _introspect_flag(probe_flags, "NY_UI_EVENT_TRACE=1")
+      }
+      if avg_gp > max(2.0, avg_dr * 0.5) {
+         issues = _introspect_issue(issues, 68, "gui-prep(" + _introspect_ms(avg_gp) + "ms)", "NY_UI_GROUP_TRACE=1 (probe)")
+         probe_flags = _introspect_flag(probe_flags, "NY_UI_GROUP_TRACE=1")
+      }
+      if avg_sm > max(2.0, avg_dr * 0.5) {
+         issues = _introspect_issue(issues, 66, "simulation(" + _introspect_ms(avg_sm) + "ms)", "NY_UI_ENGINE_FAST_UPDATE=1")
+         try_flags = _introspect_flag(try_flags, "NY_UI_ENGINE_FAST_UPDATE=1")
+      }
+   }
+   ;; Present/queue pacing and GPU-vs-CPU balance.
+   def bool cpu_low = (cpu_draw + avg_up + api_ms) < avg_fr * 0.45
+   def gpu_bound = gpu_ms > max(2.0, avg_fr * 0.60) || (over_budget && gpu_ms > 0.0 && gpu_ms > cpu_total * 0.8)
+   if gpu_bound {
+      issues = _introspect_issue(issues, 92, "gpu-bound(" + _introspect_ms(gpu_ms) + "ms)", "NY_UI_MSAA=1 NYTRIX_VK_HIZ=1 NY_UI_DISABLE_ENV=1")
+      if msaa > 1 { try_flags = _introspect_flag(try_flags, "NY_UI_MSAA=1") }
+      try_flags = _introspect_flag(try_flags, "NYTRIX_VK_HIZ=1")
+      try_flags = _introspect_flag(try_flags, "NYTRIX_VK_HIZ_CURRENT=1")
+      if !env_truthy_cached("NY_UI_DISABLE_ENV") { try_flags = _introspect_flag(try_flags, "NY_UI_DISABLE_ENV=1") }
+      if env_truthy_cached("NY_UI_FXAA") { try_flags = _introspect_flag(try_flags, "NY_UI_FXAA=0") }
+      if env_truthy_cached("NY_UI_TAA") { try_flags = _introspect_flag(try_flags, "NY_UI_TAA=0") }
+   }
+   if over_budget && vsync && cpu_low && !gpu_bound {
+      issues = _introspect_issue(issues, 90, "vsync/present-pacing", "NY_UI_VSYNC=0")
+      try_flags = _introspect_flag(try_flags, "NY_UI_VSYNC=0")
+   }
+   if over_budget && !gpu_bound && !vsync && avg_fr > budget && gpu_ms <= 0.0 && (cpu_draw + api_ms) < avg_fr * 0.55 {
+      ;; GPU timer may be unavailable; submission/GPU work is still implied by low CPU time.
+      issues = _introspect_issue(issues, 72, "gpu/present-unmeasured", "NY_UI_MSAA=1 NYTRIX_VK_HIZ=1")
+      if msaa > 1 { try_flags = _introspect_flag(try_flags, "NY_UI_MSAA=1") }
+      try_flags = _introspect_flag(try_flags, "NYTRIX_VK_HIZ=1")
+      probe_flags = _introspect_flag(probe_flags, "NY_VK_PROFILE_TRACE=1")
+   }
+   if msaa > 1 && (over_budget || gpu_bound) {
+      issues = _introspect_issue(issues, 64, "msaa-" + to_str(msaa) + "x", "NY_UI_MSAA=1 (visual A/B)")
+      try_flags = _introspect_flag(try_flags, "NY_UI_MSAA=1")
+   }
+   if env_present_cached("NY_VK_FRAME_SLEEP_MS") && env_int_cached("NY_VK_FRAME_SLEEP_MS", 0, 0, 64) > 0 {
+      issues = _introspect_issue(issues, 70, "frame-sleep", "NY_VK_FRAME_SLEEP_MS=0")
+      try_flags = _introspect_flag(try_flags, "NY_VK_FRAME_SLEEP_MS=0")
+   }
+   ;; Renderer draw/batch/state pressure.
+   if dyn > max(36, int(float(draws) * 0.60)) && draws > 0 {
+      issues = _introspect_issue(issues, 76, "dynamic-draws(" + to_str(dyn) + "/" + to_str(draws) + ")", "NYTRIX_VK_INDIRECT=1")
+      try_flags = _introspect_flag(try_flags, "NYTRIX_VK_INDIRECT=1")
+      try_flags = _introspect_default_on_flag(try_flags, "NY_VK_FLAT_PC_CACHE=1", "NY_VK_FLAT_PC_CACHE")
+      probe_flags = _introspect_flag(probe_flags, "NY_VK_PIPE_TRACE=1")
+   }
+   if draws > 420 && stat >= dyn {
+      issues = _introspect_issue(issues, 63, "static-draw-pressure(" + to_str(draws) + ")", "NYTRIX_VK_INDIRECT=1")
+      try_flags = _introspect_flag(try_flags, "NYTRIX_VK_INDIRECT=1")
+      try_flags = _introspect_default_on_flag(try_flags, "NY_VK_FLAT_PC_CACHE=1", "NY_VK_FLAT_PC_CACHE")
+   }
+   if pipes > max(28, int(float(draws) * 0.75)) || descs > max(28, int(float(draws) * 0.80)) {
+      issues = _introspect_issue(issues, 62, "state-churn(pipes=" + to_str(pipes) + ",desc=" + to_str(descs) + ")", "NYTRIX_VK_INDIRECT=1 NY_VK_STATIC_BIND_TRACE=1 (probe)")
+      try_flags = _introspect_default_on_flag(try_flags, "NY_VK_FLAT_PC_CACHE=1", "NY_VK_FLAT_PC_CACHE")
+      try_flags = _introspect_flag(try_flags, "NYTRIX_VK_INDIRECT=1")
+      probe_flags = _introspect_flag(probe_flags, "NY_VK_STATIC_BIND_TRACE=1")
+   }
+   if flushes > max(32, int(float(draws) * 0.75)) || flush_tex > max(4, int(flushes / 2)) || text_glyphs > 12000 {
+      issues = _introspect_issue(issues, 62, "flush/text-switches(flush=" + to_str(flushes) + ",tex=" + to_str(flush_tex) + ")", "NY_UI_PROFILE=1 NY_GUI_PROFILE_MIN_MS=0 (profile text flushes)")
+      try_flags = _introspect_default_on_flag(try_flags, "NY_UI_TEXT_GROUP_BATCH=1", "NY_UI_TEXT_GROUP_BATCH")
+      try_flags = _introspect_default_on_flag(try_flags, "NY_GUI_TEXT_GROUP_BATCH=1", "NY_GUI_TEXT_GROUP_BATCH")
+      try_flags = _introspect_default_on_flag(try_flags, "NY_FONT_DEFER_FLUSH=1", "NY_FONT_DEFER_FLUSH")
+      try_flags = _introspect_default_on_flag(try_flags, "NY_VK_FAST_TEXT=1", "NY_VK_FAST_TEXT")
+      probe_flags = _introspect_flag(probe_flags, "NY_VK_PIPE_TRACE=1")
+   }
+   if text_calls > 1500 || text_glyphs > 12000 {
+      issues = _introspect_issue(issues, 65, "text-load(calls=" + to_str(text_calls) + ",glyphs=" + to_str(text_glyphs) + ")", "NY_FONT_ATLAS_SIZE=2048")
+      try_flags = _introspect_default_on_flag(try_flags, "NY_UI_TEXT_GROUP_BATCH=1", "NY_UI_TEXT_GROUP_BATCH")
+      try_flags = _introspect_flag(try_flags, "NY_FONT_ATLAS_SIZE=2048")
+   }
+   if (verts > 1500000 || tris > 400000) && (world_heavy(avg_wo, avg_fr) || avg_dr > 2.0) {
+      issues = _introspect_issue(issues, 64, "geometry(verts=" + to_str(verts) + ",tris=" + to_str(tris) + ")", "NYTRIX_VK_HIZ=1 NYTRIX_VK_SUBPIXEL_CULL=1 NY_GLTF_FRUSTUM_CULL=1")
+      try_flags = _introspect_flag(try_flags, "NYTRIX_VK_HIZ=1")
+      try_flags = _introspect_flag(try_flags, "NYTRIX_VK_SUBPIXEL_CULL=1")
+      try_flags = _introspect_flag(try_flags, "NY_GLTF_FRUSTUM_CULL=1")
+   }
+   if vertex_limit_hit {
+      issues = _introspect_issue(issues, 100, "vertex-buffer-overflow", "NYTRIX_VK_VERTEX_MB=32 NYTRIX_VK_STAGING_MB=128")
+      try_flags = _introspect_flag(try_flags, "NYTRIX_VK_VERTEX_MB=32")
+      try_flags = _introspect_flag(try_flags, "NYTRIX_VK_STAGING_MB=128")
+   }
+   if rect_quads + outline_quads + line_quads > 120000 {
+      issues = _introspect_issue(issues, 55, "primitive-overdraw(quads=" + to_str(rect_quads + outline_quads + line_quads) + ")", "NY_UI_GROUP_TRACE=1 (probe)")
+      probe_flags = _introspect_flag(probe_flags, "NY_UI_GROUP_TRACE=1")
+   }
+   if env_truthy_cached("NY_GUI_TEXT_IMMEDIATE") || env_truthy_cached("NY_UI_TEXT_IMMEDIATE") {
+      issues = _introspect_issue(issues, 68, "immediate-text", "NY_GUI_TEXT_IMMEDIATE=0 NY_UI_TEXT_IMMEDIATE=0")
+      try_flags = _introspect_flag(try_flags, "NY_GUI_TEXT_IMMEDIATE=0")
+      try_flags = _introspect_flag(try_flags, "NY_UI_TEXT_IMMEDIATE=0")
+   }
+   if env_truthy_cached("NY_VK_SAFE_TEXT") {
+      issues = _introspect_issue(issues, 75, "safe-text-fallback", "NY_VK_SAFE_TEXT=0")
+      try_flags = _introspect_flag(try_flags, "NY_VK_SAFE_TEXT=0")
+      try_flags = _introspect_default_on_flag(try_flags, "NY_VK_FAST_TEXT=1", "NY_VK_FAST_TEXT")
+   }
+   if env_truthy_cached("NY_UI_FXAA") || env_truthy_cached("NY_UI_TAA") {
+      if over_budget || gpu_bound {
+         issues = _introspect_issue(issues, 52, "postfx-fxaa/taa", "NY_UI_FXAA=0 NY_UI_TAA=0 (visual A/B)")
+         if env_truthy_cached("NY_UI_FXAA") { try_flags = _introspect_flag(try_flags, "NY_UI_FXAA=0") }
+         if env_truthy_cached("NY_UI_TAA") { try_flags = _introspect_flag(try_flags, "NY_UI_TAA=0") }
+      }
+   }
+   if env_present_cached("NY_UI_STATIC_WORLD_FAST") && !env_truthy_cached("NY_UI_STATIC_WORLD_FAST") && over_budget && avg_wo > 2.0 {
+      issues = _introspect_issue(issues, 58, "static-world-fast-off", "NY_UI_STATIC_WORLD_FAST=1")
+      try_flags = _introspect_flag(try_flags, "NY_UI_STATIC_WORLD_FAST=1")
+   }
+   if over_budget && avg_wo > 2.0 && !env_present_cached("NY_UI_STATIC_COLOR_REUSE") {
+      try_flags = _introspect_flag(try_flags, "NY_UI_STATIC_COLOR_REUSE=1")
+   }
+   def verdict = (issues.len > 0 && (over_budget || int(issues[0][0]) >= 80)) ? to_str(issues[0][1]) : (over_budget ? "over-budget" : "steady")
+   print_text("[render:introspect] f=" + to_str(total_frame) + " samples=" + to_str(frames) +
+      " fps~" + to_str(int(fps_est + 0.5)) + " frame=" + _introspect_ms(avg_fr) +
+      "ms budget=" + str.to_fixed(budget, 1) + "ms verdict=" + verdict +
+      " hot=" + hot_name + "=" + _introspect_ms(hot_ms) + "ms")
+   print_text("[render:introspect:stage] upd=" + _introspect_ms(avg_up) +
+      "ms draw=" + _introspect_ms(avg_dr) +
+      "ms world=" + _introspect_ms(avg_wo) +
+      "ms ui=" + _introspect_ms(avg_ui) +
+      "ms evt=" + _introspect_ms(avg_ev) +
+      "ms prep=" + _introspect_ms(avg_gp) +
+      "ms sim=" + _introspect_ms(avg_sm) + "ms")
+   def gpu_txt = gpu_ms > 0.0 ? (_introspect_ms(gpu_ms) + "ms") : "na"
+   print_text("[render:introspect:api] backend=" + backend +
+      " size=" + to_str(width) + "x" + to_str(height) +
+      " msaa=" + to_str(msaa) + " vsync=" + to_str(vsync) +
+      " begin=" + _introspect_ms(begin_ms) + "ms syncpc=" + _introspect_ms(syncpc_ms) +
+      "ms flush=" + _introspect_ms(flush_ms) + "ms end=" + _introspect_ms(end_ms) +
+      "ms api_cpu=" + _introspect_ms(api_ms) + "ms gpu=" + gpu_txt)
+   mut draw_line = "[render:introspect:draw] draws=" + to_str(draws) +
+   " dyn=" + to_str(dyn) + " static=" + to_str(stat) +
+   " indexed=" + to_str(indexed) + " indirect=" + to_str(indirect) +
+   " verts=" + to_str(verts) + " tris=" + to_str(tris) +
+   " flushes=" + to_str(flushes) + " pipes=" + to_str(pipes) +
+   " desc=" + to_str(descs)
+   if rs.contains("flush_tex") || flushes > 0 {
+      draw_line += " flush_tex=" + to_str(flush_tex) + " flush_pipe=" + to_str(flush_pipe) +
+      " flush_static=" + to_str(flush_static) + " flush_special=" + to_str(flush_special) +
+      " flush_full=" + to_str(flush_full)
+   }
+   draw_line += " prims=rect:" + to_str(rect_quads) + ",outline:" + to_str(outline_quads) +
+   ",line:" + to_str(line_quads) + ",lines:" + to_str(raw_lines) +
+   ",points:" + to_str(raw_points) + " text=" + to_str(text_calls) + "/" + to_str(text_glyphs)
+   print_text(draw_line)
+   print_text("[render:introspect:issues] " + _introspect_issues_text(issues))
+   def try_txt = try_flags.len > 0 ? str.join(try_flags, " ") : "none"
+   print_text("[render:introspect:try] " + try_txt)
+   if probe_flags.len > 0 {
+      print_text("[render:introspect:probe] " + str.join(probe_flags, " "))
+   }
+   if env_truthy_cached("NY_RENDER_INTROSPECT_DUMP") {
+      def raw_path = env_trim_cached("NY_RENDER_INTROSPECT_DUMP_PATH")
+      def out_path = raw_path.len > 0 ? raw_path : dump_path("NY_RENDER_INTROSPECT_DUMP_PATH", "nytrix_render_introspect.oasset.jsonl")
+      def row = "{\"format\":\"nytrix.render.introspect.v1\"" +
+      ",\"frame\":" + to_str(total_frame) +
+      ",\"samples\":" + to_str(frames) +
+      ",\"fps\":" + to_str(fps_est) +
+      ",\"frame_ms\":" + to_str(avg_fr) +
+      ",\"budget_ms\":" + to_str(budget) +
+      ",\"update_ms\":" + to_str(avg_up) +
+      ",\"draw_ms\":" + to_str(avg_dr) +
+      ",\"world_ms\":" + to_str(avg_wo) +
+      ",\"ui_ms\":" + to_str(avg_ui) +
+      ",\"event_ms\":" + to_str(avg_ev) +
+      ",\"gui_prep_ms\":" + to_str(avg_gp) +
+      ",\"sim_ms\":" + to_str(avg_sm) +
+      ",\"backend\":\"" + backend + "\"" +
+      ",\"hot\":\"" + hot_name + "\"" +
+      ",\"verdict\":\"" + verdict + "\"" +
+      ",\"msaa\":" + to_str(msaa) +
+      ",\"vsync\":" + to_str(vsync) +
+      ",\"api_cpu_ms\":" + to_str(api_ms) +
+      ",\"gpu_ms\":" + to_str(gpu_ms) +
+      ",\"draws\":" + to_str(draws) +
+      ",\"dynamic_draws\":" + to_str(dyn) +
+      ",\"static_draws\":" + to_str(stat) +
+      ",\"indexed_draws\":" + to_str(indexed) +
+      ",\"indirect_draws\":" + to_str(indirect) +
+      ",\"submitted_vertices\":" + to_str(verts) +
+      ",\"triangles\":" + to_str(tris) +
+      ",\"flushes\":" + to_str(flushes) +
+      ",\"pipeline_binds\":" + to_str(pipes) +
+      ",\"descriptor_binds\":" + to_str(descs) +
+      ",\"text_calls\":" + to_str(text_calls) +
+      ",\"text_glyphs\":" + to_str(text_glyphs) +
+      ",\"try_flags\":\"" + try_txt + "\"" +
+      ",\"probe_flags\":\"" + str.join(probe_flags, " ") + "\"" +
+      "}"
+      append_line(out_path, row)
+   }
+   true
+}
+
 #main {
    assert(force_frame_print_every(7) == 7 && frame_print_every() == 7, "ui profile frame print override")
    assert(generated_env_width(true, true) <= 128 && generated_env_width(false, false) >= 64, "ui profile generated env width")
@@ -1748,5 +2129,6 @@ fn set_framebuffer_hash_line(any line) bool {
    assert(suite_parse_text("shot.png\tpanel\tstate\tnote\tgui\n# skip\n").len == 1, "dump suite parse text")
    assert(gizmo_mode("rotate", 0) == 1 && gizmo_mode("S", 0) == 2 && gizmo_mode("w", 2) == 0 && gizmo_mode("unknown", 7) == 7, "dump gizmo modes")
    assert(is_str(framebuffer_hash_line()), "dump framebuffer hash")
+   assert(render_introspect_report(60, 60, 60.0, 16.0, 2.0, 14.0, 9.0, 5.0, 0.4, 0.2, 0.4, {"backend":"vk","draws":120,"dynamic_draws":20,"static_draws":100,"submitted_vertices":9000,"triangles":3000,"flushes":4,"pipeline_binds":8,"descriptor_binds":8,"msaa":1,"vsync":false}), "render introspect report")
    print("✓ core.os.render.viewer.diagnostics.dump self-test passed")
 }

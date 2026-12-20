@@ -9,6 +9,7 @@ use core.math (sin,cos,sqrt,exp,pow,floor,min,max,clamp,abs)
 use core.os.render.viewer.toolkit.spinners.paint as sp
 
 fn _pi() f64 { 3.141592653589793 }
+
 fn _tau() f64 { 6.283185307179586 }
 
 ;; C++ fmod preserves the dividend sign, notably for shadow trails before

@@ -74,6 +74,7 @@ shape test_input_touch {
 use core.os.render as gfx
 use core.os.render.window.input as input
 use core.os.render.window as window
+use core.os.render.viewer.toolkit.gui as gui
 
 def win = gfx.init_window(320, 180, "Nytrix browser touch", 0, true, false, 1)
 while !gfx.window_should_close() {

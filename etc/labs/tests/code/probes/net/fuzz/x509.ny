@@ -3,12 +3,14 @@ use core
 use core.os
 use core.os.net.x509 (x509_parse_der,x509_match_host,x509_pem_certificates)
 use core.math.random (seed,rand)
+use core.math.bin (str_to_bytes)
 
 fn dup_bytes(any src) bytes {
    def b=bytes(src.len)
    mut i=0
    while i<src.len {
-      b=bytes_set(b,i,load8(src,i) & 255)
+      def value=(is_str(src) || is_bytes(src)) ? load8(src,i) : int(src[i])
+      b=bytes_set(b,i,value & 255)
       i+=1
    }
    b
@@ -30,7 +32,7 @@ fn fuzz_target(any input) int {
    if is_str(env_seed) && env_seed.len>0 {
       def txt=file_read(to_str(env_seed))
       match txt {
-         ok(s) -> { if s.len>0 { corpus=corpus.append(dup_bytes(s)) } }
+         ok(s) -> { if s.len>0 { corpus=corpus.append(str_to_bytes(s)) } }
          err(ignore) -> { ignore }
       }
    }

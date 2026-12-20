@@ -11,12 +11,14 @@ def int first=depth.task_generation()
 assert(!tasks._hiz_can_claim(first+1,first,true),"generation change cannot replace a resident pipeline outside idle retirement")
 assert(tasks._claim_hiz_attempt(first,false),"ordinary first build can attempt")
 assert(tasks._claim_hiz_attempt(first,true),"DAG first build independently can attempt")
+
 ;; Simulate shader/pipeline creation returning failure after its claim.
 ;; No pipeline handles are published, exactly as with a missing shader.
 for i in range(1000) {
    assert(!tasks._claim_hiz_attempt(first,false),"ordinary failure is memoized")
    assert(!tasks._claim_hiz_attempt(first,true),"DAG failure is memoized")
 }
+
 assert(tasks._hiz_request_pending(false) && tasks._hiz_request_pending(true),"both failed requests retained for resize")
 assert(!tasks._hiz_access_ready(first,0),"failed variants cannot consume depth")
 
@@ -51,7 +53,6 @@ assert(!tasks._hiz_access_ready(second,frame+1),"retired access no longer eligib
 assert(tasks._claim_hiz_attempt(third,false) && tasks._claim_hiz_attempt(third,true),"second resize permits independent retries")
 tasks._enable_hiz_access(third)
 assert(tasks._hiz_access_ready(third,frame),"idle activation can consume next real capture")
-
 tasks.shutdown()
 assert(!tasks._hiz_request_pending(false) && !tasks._hiz_request_pending(true),"full shutdown forgets old requests")
 assert(tasks.generation()!=mesh_generation,"full shutdown invalidates mesh resources")

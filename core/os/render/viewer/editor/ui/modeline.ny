@@ -93,8 +93,8 @@ fn navigation_specs() list {
    ;; Terminal and bindings remain a compact right-hand group.
    ;; The last field is an icon, not text to be measured or truncated.
    [["sidebar","","","Toggle sidebar · Ctrl+B","muted","left",0,"view_files"],
-    ["terminal","","","Toggle terminal · C-SPC t t","muted","right",0,"terminal"],
-    ["help","","","Commands and keybindings · F1","muted","right",0,"info"]]
+      ["terminal","","","Toggle terminal · C-SPC t t","muted","right",0,"terminal"],
+      ["help","","","Commands and keybindings · F1","muted","right",0,"info"]]
 }
 
 fn navigation_edge(f64 room,int count) f64 {

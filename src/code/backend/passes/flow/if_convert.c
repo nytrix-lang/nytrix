@@ -2871,6 +2871,41 @@ static bool ifc_convert_all(nyr_func_t *f, bool *any_change,
               : 4;
       if (cost > budget)
         continue;
+      /*
+       * Avoid flattening wide multi-way match/switch chains into a single
+       * speculative block: accumulating too many SELECT_I64 instructions blows
+       * past the GPR file, adds stack spills, and executes every arm's compare
+       * on every iteration.
+       */
+      {
+        size_t new_selects = have_phi ? phi_count : store_pair_count;
+        size_t arm_selects = 0;
+        for (size_t ai = 0; ai < false_arm.count; ++ai)
+          arm_selects += f->data[false_arm.insts[ai]].op == NYIR_SELECT_I64;
+        for (size_t ai = 0; ai < true_arm.count; ++ai)
+          arm_selects += f->data[true_arm.insts[ai]].op == NYIR_SELECT_I64;
+        size_t hdr_selects = 0;
+        for (size_t hi = cfg.block_start[header]; hi < branch; ++hi)
+          hdr_selects += f->data[hi].op == NYIR_SELECT_I64;
+        if (hdr_selects + arm_selects + new_selects > 6)
+          continue;
+        if (arm_selects > 0 && hdr_selects + arm_selects + new_selects >= 4) {
+          size_t max_blk_phis = 0, cur_blk_phis = 0;
+          for (size_t k = 0; k < f->len; ++k) {
+            if (f->data[k].op == NYIR_LABEL) {
+              if (cur_blk_phis > max_blk_phis)
+                max_blk_phis = cur_blk_phis;
+              cur_blk_phis = 0;
+            } else if (f->data[k].op == NYIR_PHI) {
+              ++cur_blk_phis;
+            }
+          }
+          if (cur_blk_phis > max_blk_phis)
+            max_blk_phis = cur_blk_phis;
+          if (max_blk_phis >= 8)
+            continue;
+        }
+      }
       if (batch && batch_count < batch_cap && join_preds == 2 &&
           ifc_batch_region(f, &cfg, header, join, false_arm_block, true_arm_block)) {
         size_t region_end = cfg.block_start[join];

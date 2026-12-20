@@ -366,15 +366,45 @@ fn _path_components_are_normalized(str rest, str separator) bool {
    true
 }
 
+fn _path_components_are_normalized_from(str s, int from, str separator) bool {
+   def int n = s.len
+   def int rest_len = n - from
+   def int sep_byte = load8(separator, 0)
+   mut int start = from
+   mut int i = from
+   while i <= n {
+      if i == n || load8(s, i) == sep_byte {
+         def int len = i - start
+         if len == 0 {
+            if rest_len > 0 { return false }
+         } elif len == 1 && load8(s, start) == 46 {
+            return false
+         } elif len == 2 && load8(s, start) == 46 &&
+         load8(s, start + 1) == 46 {
+            return false
+         }
+         start = i + 1
+      }
+      i += 1
+   }
+   true
+}
+
 fn _normalize_path(any p) str {
    if !is_str(p) { return "" }
    if p.len == 0 { return "" }
    def sepch = sep()
    mut str s = to_str(p)
    #windows {
-      s = str_replace(s, "/", "\\\\")
+      if has_sep(s) { s = str_replace(s, "/", "\\\\") }
    } #else {
-      s = str_replace(s, "\\\\", "/")
+      mut bool has_backslash = false
+      mut int scan = 0
+      while scan < s.len {
+         if load8(s, scan) == 92 { has_backslash = true break }
+         scan += 1
+      }
+      if has_backslash { s = str_replace(s, "\\\\", "/") }
    } #endif
    def n = s.len
    mut str prefix = ""
@@ -396,6 +426,7 @@ fn _normalize_path(any p) str {
       }
    } #else {
       if n > 0 && load8(s, 0) == 47 {
+         if _path_components_are_normalized_from(s, 1, sepch) { return s }
          rest = _substr(s, 1, n)
       }
    } #endif

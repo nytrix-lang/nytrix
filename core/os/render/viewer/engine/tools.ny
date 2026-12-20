@@ -16,6 +16,7 @@ use core.os.render.viewer.engine.ui.panels as viewer_panels
 
 fn _state(any state) dict { is_dict(state) ? state : dict(0) }
 def dict _EMPTY_DICT = {}
+
 ;; Panel bodies only read these option maps during the call; overwrite scratch
 ;; maps instead of allocating a fresh dictionary on every frame.
 mut dict _gallery_state_scratch = dict(20)

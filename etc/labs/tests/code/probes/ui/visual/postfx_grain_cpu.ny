@@ -146,44 +146,48 @@ mut int _draw_calls=0
 mut int _blend_calls=0
 
 fn _amt(int i) f64 { _amount }
-fn _pack(f64 r,f64 g,f64 b,f64 a) int { shared.pack_rgba_u32(r,g,b,a) }
-fn capture(ptr p,int n,int tex) bool {
-   assert(p && n>0 && tex==-1,"valid submitted stream")
-   _draw_ptr=p
-   _draw_n=n
-   _draw_calls+=1
-   true
-}
-fn capture_blend(int mode) bool {
-   assert(mode==0,"straight alpha")
-   _blend_calls+=1
-   true
-}
-"""
 
+fn _pack(f64 r,f64 g,f64 b,f64 a) int { shared.pack_rgba_u32(r,g,b,a) }
+
+fn capture(ptr p,int n,int tex) bool {
+assert(p && n>0 && tex==-1,"valid submitted stream")
+_draw_ptr=p
+_draw_n=n
+_draw_calls+=1
+true
+}
+
+fn capture_blend(int mode) bool {
+assert(mode==0,"straight alpha")
+_blend_calls+=1
+true
+}
+
+"""
 def TEST = """
+
 fn check_vertices(f64 w,f64 h,f64 t,f64 a) {
-   _amount=a
-   _draw_ptr=0
-   _draw_n=0
-   def int old_draws=_draw_calls
-   def int old_blends=_blend_calls
-   _old_passes=0
-   _old_grain(w,h,t)
-   def ptr ref=_draw_ptr
-   def int n=_draw_n
-   def int passes=_old_passes
-   def int draws=_draw_calls-old_draws
-   def int blends=_blend_calls-old_blends
-   _draw_ptr=0
-   _draw_n=0
-   _new_passes=0
-   _new_grain(w,h,t)
-   assert(_new_passes==passes && _draw_calls-old_draws==draws*2,"fresh draw and pass parity")
-   assert(_blend_calls-old_blends==blends*2 && _draw_n==n,"blend and count parity")
-   assert(n==0 || memcmp(ref,_draw_ptr,n*shared.VERTEX_STRIDE)==0,"all vertex bytes equal")
-   assert(_grain_cap<=144000,"bounded cache")
-   print("EXACT",w,h,t,a,n)
+_amount=a
+_draw_ptr=0
+_draw_n=0
+def int old_draws=_draw_calls
+def int old_blends=_blend_calls
+_old_passes=0
+_old_grain(w,h,t)
+def ptr ref=_draw_ptr
+def int n=_draw_n
+def int passes=_old_passes
+def int draws=_draw_calls-old_draws
+def int blends=_blend_calls-old_blends
+_draw_ptr=0
+_draw_n=0
+_new_passes=0
+_new_grain(w,h,t)
+assert(_new_passes==passes && _draw_calls-old_draws==draws*2,"fresh draw and pass parity")
+assert(_blend_calls-old_blends==blends*2 && _draw_n==n,"blend and count parity")
+assert(n==0 || memcmp(ref,_draw_ptr,n*shared.VERTEX_STRIDE)==0,"all vertex bytes equal")
+assert(_grain_cap<=144000,"bounded cache")
+print("EXACT",w,h,t,a,n)
 }
 
 check_vertices(0.25,0.25,0.0,0.25)
@@ -216,29 +220,33 @@ assert(_grain_cap==144000 && _grain_n==144000,"maximum vertex stream")
 print("VERTEX-ORACLE-OK",_grain_cap*shared.VERTEX_STRIDE)
 
 fn timed(bool old,bool changing,int iterations,int sample) {
-   _amount=0.25
-   def f64 t=20000.0+float(sample)*1000.0
-   if old { _old_grain(1600.0,900.0,t) }
-   else { _new_grain(1600.0,900.0,t) }
-   def int start=ticks()
-   mut int i=0
-   while i<iterations {
-      def f64 time=changing ? t+float(i+1) : t
-      if old { _old_grain(1600.0,900.0,time) }
-      else { _new_grain(1600.0,900.0,time) }
-      i+=1
-   }
-   def f64 elapsed=float(ticks()-start)/float(iterations)/1000.0
-   assert(_draw_n==144000,"timed stream still submitted")
-   print("TIMING",old ? "baseline" : "cached",changing ? "changing" : "repeat",elapsed)
+_amount=0.25
+def f64 t=20000.0+float(sample)*1000.0
+
+if old { _old_grain(1600.0,900.0,t) }
+else { _new_grain(1600.0,900.0,t) }
+def int start=ticks()
+mut int i=0
+while i<iterations {
+def f64 time=changing ? t+float(i+1) : t
+
+if old { _old_grain(1600.0,900.0,time) }
+else { _new_grain(1600.0,900.0,time) }
+i+=1
+}
+
+def f64 elapsed=float(ticks()-start)/float(iterations)/1000.0
+assert(_draw_n==144000,"timed stream still submitted")
+print("TIMING",old ? "baseline" : "cached",changing ? "changing" : "repeat",elapsed)
 }
 
 for sample in range(7) {
-   timed(true,false,20,sample)
-   timed(false,false,2000,sample)
-   timed(true,true,20,sample)
-   timed(false,true,20,sample)
+timed(true,false,20,sample)
+timed(false,false,2000,sample)
+timed(true,true,20,sample)
+timed(false,true,20,sample)
 }
+
 print("POSTFX-GRAIN-GENERATION-OK")
 """
 

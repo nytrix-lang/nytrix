@@ -1,0 +1,351 @@
+shape cocoa-accessibility-macho {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "cocoa", "accessibility", "macho"]
+  template ny-test-case
+  flags "--native-backend x86_64 --host-triple x86_64-apple-darwin --nyr-verify -emit-only -o /tmp/nytrix-cocoa-accessibility-smoke.o"
+  timeout 30
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.render.window.platform.cocoa as cocoa
+
+def tree = {"children": [{
+   "id": "toggle", "role": "checkbox", "name": "Enabled", "value": true,
+   "bounds": [1, 2, 3, 4], "checked": true, "actions": ["activate"]
+}]}
+cocoa.native_accessibility_supported(0)
+cocoa.set_accessibility_tree(0, tree)
+cocoa.take_accessibility_actions(0)
+cocoa.objc_msgSend_bool(0, 0)
+NY
+}
+
+shape cocoa-clipboard-macho {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "cocoa", "clipboard", "macho"]
+  template ny-test-case
+  flags "--native-backend x86_64 --host-triple x86_64-apple-darwin --nyr-verify -emit-only -o /tmp/nytrix-cocoa-clipboard-smoke.o"
+  timeout 30
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.render.window.platform.cocoa as cocoa
+
+cocoa.set_clipboard(0, "clipboard probe")
+cocoa.get_clipboard(0)
+NY
+}
+
+shape cocoa-cursor-macho {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "cocoa", "cursor", "macho"]
+  template ny-test-case
+  flags "--native-backend x86_64 --host-triple x86_64-apple-darwin --nyr-verify -emit-only -o /tmp/nytrix-cocoa-cursor-smoke.o"
+  timeout 30
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.render.window.platform.cocoa as cocoa
+
+cocoa.set_cursor_pos({"handle": 0, "x": 0, "y": 0, "h": 100}, 5, 5)
+cocoa.create_standard_cursor(0)
+NY
+}
+
+shape cocoa-drag-destination {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "cocoa", "drag-drop"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O3"
+  expect_stdout "COCOA-DRAG-DESTINATION-OK"
+  source ny <<'NY'
+use core
+use core.mem (cstr)
+use core.os.render.window.platform.cocoa as cocoa
+use core.os.render.window.consts as flags
+
+if to_str(__env_get("NY_TEST_ELM_PLATFORM")) == "cocoa" {
+   assert(cocoa.available(), "native Cocoa host required")
+   def pool = cocoa.create_autorelease_pool()
+   defer { cocoa.drain_autorelease_pool(pool) }
+   assert(cocoa.shared_application(), "AppKit application")
+   def win = cocoa.create_basic_window("Drop destination", 120, 80, 0, 0, flags.WINDOW_HIDE)
+   assert(win && win.get("handle", 0), "hidden NSWindow")
+   defer { cocoa.destroy_basic_window(win) }
+   def view = cocoa.get_cocoa_view(win)
+   assert(view, "native content view")
+   for method in ["draggingEntered:", "draggingUpdated:", "performDragOperation:"] {
+      assert(cocoa.objc_msgSend_ptr(view, cocoa.get_selector("respondsToSelector:"), cocoa.get_selector(method)), "destination implements " + method)
+   }
+   def types = cocoa.objc_msgSend(view, cocoa.get_selector("registeredDraggedTypes"))
+   assert(types, "registered pasteboard types")
+   for name in ["public.file-url", "NSFilenamesPboardType"] {
+      def str_obj = cocoa.objc_msgSend_ptr(cocoa.get_class("NSString"), cocoa.get_selector("stringWithUTF8String:"), cstr(name))
+      assert(cocoa.objc_msgSend_ptr(types, cocoa.get_selector("containsObject:"), str_obj), "registered " + name)
+   }
+   assert(!cocoa.start_window_move(win), "window move requires a retained mouse-down")
+   assert(!cocoa.start_file_drag(win, "file:///tmp/example"), "file drag requires a retained mouse-down")
+} else {
+   print("Skipped: set NY_TEST_ELM_PLATFORM=cocoa on a native Mac")
+}
+print("COCOA-DRAG-DESTINATION-OK")
+NY
+}
+
+shape cocoa-file-drag-macho {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "cocoa", "file-drag", "macho"]
+  template ny-test-case
+  flags "--native-backend x86_64 --host-triple x86_64-apple-darwin --nyr-verify -emit-only -o /tmp/nytrix-cocoa-file-drag-smoke.o"
+  timeout 30
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.render.window.platform.cocoa as cocoa
+
+cocoa.start_file_drag({"handle": 0, "input_view": 0}, "file:///tmp/item.txt")
+NY
+}
+
+shape cocoa-ime-import {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "cocoa"]
+  template ny-test-case
+  flags "--native-only -O0 --no-progress"
+  timeout 30
+  expect compile_and_run
+  expect_stdout "COCOA-IME-IMPORT-OK"
+  source ny <<'NY'
+use core
+use core.os.render.window.platform.cocoa as cocoa
+
+assert(cocoa.get_backend_name() == "cocoa", "Cocoa backend module resolves")
+assert(!cocoa.start_file_drag(0, ""), "Cocoa file drag rejects an empty or unavailable source")
+assert(!cocoa.native_accessibility_supported(0), "Cocoa native accessibility is unavailable off macOS")
+assert(!cocoa.set_accessibility_tree(0, {}), "Cocoa accessibility tree rejects an unavailable window")
+assert(cocoa.take_accessibility_actions(0).len == 0, "Cocoa accessibility actions are empty off macOS")
+print("COCOA-IME-IMPORT-OK")
+NY
+}
+
+shape cocoa-ime-macho {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "cocoa", "macho"]
+  template ny-test-case
+  flags "--native-backend x86_64 --host-triple x86_64-apple-darwin --nyr-verify -emit-only -o /tmp/nytrix-cocoa-ime-smoke.o"
+  timeout 30
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.render.window.platform.cocoa as cocoa
+
+cocoa.get_backend_name()
+NY
+}
+
+shape cocoa-native-runtime {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "cocoa", "accessibility", "file-drag"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0"
+  expect_stdout "COCOA-NATIVE-RUNTIME-OK"
+  source ny <<'NY'
+use core
+use core.os.render.window.consts as window_consts
+use core.os.render.window.platform.api as platform_api
+use core.os.render.window.platform.cocoa as cocoa
+use core.str as string
+
+if cocoa.available() {
+   def hidden = cocoa.create_basic_window("Cocoa native UI probe", 32, 24,
+      0, 0, window_consts.WINDOW_HIDE)
+   assert(hidden && !hidden.get("visible", true), "create a hidden native Cocoa window")
+   defer { assert(cocoa.destroy_basic_window(hidden), "destroy native Cocoa window") }
+
+   def pos = cocoa.get_pos(hidden)
+   assert(cocoa.set_pos(hidden, int(pos.get(0)) + 17, int(pos.get(1)) + 23),
+      "set hidden Cocoa window position")
+   def moved = cocoa.get_pos(hidden)
+   assert(moved.get(0) == int(pos.get(0)) + 17 && moved.get(1) == int(pos.get(1)) + 23,
+      "round-trip Cocoa client origin")
+   assert(cocoa.set_size(hidden, 48, 36) && cocoa.get_size(hidden) == [48, 36],
+      "preserve Cocoa content dimensions")
+
+   def clipboard_text = "Nytrix native Cocoa clipboard probe"
+   assert(cocoa.set_clipboard(hidden, clipboard_text) &&
+      cocoa.get_clipboard(hidden) == clipboard_text,
+      "round-trip native Cocoa clipboard text")
+
+   def cursor = cocoa.create_standard_cursor(platform_api.ARROW_CURSOR)
+   assert(cursor && cocoa.destroy_cursor(cursor),
+      "create and release a native Cocoa standard cursor")
+
+   def view = cocoa.get_cocoa_view(hidden)
+   def types = view ? cocoa.objc_msgSend_ptr(view,
+      cocoa.get_selector("registeredDraggedTypes")) : 0
+   assert(types && int(cocoa.objc_msgSend_ptr_i64(types,
+      cocoa.get_selector("count"))) >= 3,
+      "register legacy and modern native Cocoa file-drop types")
+
+   assert(cocoa.native_accessibility_supported(hidden),
+      "enable native Cocoa accessibility")
+   def tree = {"children": [{"id": "kept", "role": "checkbox",
+      "name": "Kept", "checked": true, "value": nil,
+      "actions": ["activate"]}]}
+   assert(cocoa.set_accessibility_tree(hidden, tree),
+      "publish the native Cocoa accessibility tree")
+   def before = cocoa.objc_msgSend_ptr(view,
+      cocoa.get_selector("accessibilityChildren"))
+   assert(before && int(cocoa.objc_msgSend_ptr_i64(before,
+      cocoa.get_selector("count"))) == 1,
+      "expose the native Cocoa accessibility child")
+   def checkbox = cocoa.objc_msgSend_ptr_i64(before,
+      cocoa.get_selector("objectAtIndex:"), 0)
+   def role = checkbox ? cocoa.objc_msgSend_ptr(checkbox,
+      cocoa.get_selector("accessibilityRole")) : 0
+   def role_text = role ? cocoa.objc_msgSend_ptr(role,
+      cocoa.get_selector("UTF8String")) : 0
+   def label = checkbox ? cocoa.objc_msgSend_ptr(checkbox,
+      cocoa.get_selector("accessibilityLabel")) : 0
+   def label_text = label ? cocoa.objc_msgSend_ptr(label,
+      cocoa.get_selector("UTF8String")) : 0
+   assert(role_text && string.cstr_to_str(role_text) == "AXCheckBox" &&
+      label_text && string.cstr_to_str(label_text) == "Kept",
+      "expose the native checkbox role and label")
+   def checked = checkbox ? cocoa.objc_msgSend_ptr(checkbox,
+      cocoa.get_selector("accessibilityValue")) : 0
+   assert(checked && int(cocoa.objc_msgSend_ptr_i64(checked,
+      cocoa.get_selector("boolValue"))) != 0,
+      "expose checked state when the generic checkbox value is nil")
+   assert(cocoa.objc_msgSend_bool(checkbox,
+      cocoa.get_selector("accessibilityPerformPress")),
+      "perform the native accessibility press action")
+   def actions = cocoa.take_accessibility_actions(hidden)
+   assert(actions.len == 1 && actions.get(0).get("id") == "kept" &&
+      actions.get(0).get("action") == "activate",
+      "route the native accessibility action to the Ny action queue")
+   assert(!cocoa.set_accessibility_tree(hidden,
+      {"children": [{"id": "bad", "children": "invalid"}]}),
+      "reject a malformed Cocoa accessibility tree")
+   def after = cocoa.objc_msgSend_ptr(view,
+      cocoa.get_selector("accessibilityChildren"))
+   assert(after == before, "preserve the last valid Cocoa accessibility hierarchy")
+}
+print("COCOA-NATIVE-RUNTIME-OK")
+NY
+}
+
+shape cocoa-text-input {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "cocoa", "ime"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O3"
+  expect_stdout "COCOA-TEXT-INPUT-OK"
+  source ny <<'NY'
+use core
+use core.mem (cstr)
+use core.os.render.window.platform.cocoa as cocoa
+use core.os.render.window.consts as kinds
+
+#macos {
+   #link "objc"
+   @repr(c) struct TestRange { u64 location, u64 length }
+   extern {
+      fn send_mark(ptr view, ptr sel, ptr value, TestRange selected, TestRange replaced) as "objc_msgSend"
+      fn send_commit(ptr view, ptr sel, ptr value, TestRange replaced) as "objc_msgSend"
+   }
+   fn make_string(str text) any {
+      cocoa.objc_msgSend_ptr(cocoa.get_class("NSString"), cocoa.get_selector("stringWithUTF8String:"), cstr(text))
+   }
+   fn verify_text_input() {
+      def pool = cocoa.create_autorelease_pool()
+      assert(cocoa.shared_application(), "native AppKit application")
+      def first = cocoa.create_basic_window("First IME", 100, 80, 0, 0, kinds.WINDOW_HIDE)
+      def second = cocoa.create_basic_window("Second IME", 100, 80, 0, 0, kinds.WINDOW_HIDE)
+      assert(first.get("handle", 0) && second.get("handle", 0), "two hidden windows")
+      assert(cocoa.text_input_enable(first, [4, 8, 2, 16]), "first text client enabled")
+      assert(cocoa.text_input_enable(second, [6, 12, 2, 16]), "second text client enabled")
+      def view = cocoa.get_cocoa_view(second)
+      def selected = malloc(16)
+      def replaced = malloc(16)
+      store_layout(selected, "TestRange", 3, 0)
+      store_layout(replaced, "TestRange", 0, 0)
+      ;; Native UTF-16 cursor 3 follows A + surrogate pair, i.e. UTF-8 byte 5.
+      send_mark(view, cocoa.get_selector("setMarkedText:selectedRange:replacementRange:"), make_string("A😀é"), selected, replaced)
+      assert(cocoa.text_input_state(second).get("shown_preedit", "") == "A😀é", "per-view marked text")
+      assert(cocoa.text_input_state(first).get("shown_preedit", "") == "", "no cross-window composition")
+      for event in cocoa.poll_window_events(first).get(1, []) {
+         assert(event.get(0) != kinds.EVENT_TEXT_PREEDIT, "first receives no second-window text")
+      }
+      mut marked = false
+      for event in cocoa.poll_window_events(second).get(1, []) {
+         if event.get(0) == kinds.EVENT_TEXT_PREEDIT {
+            def data = event.get(3)
+            marked = data.get("text") == "A😀é" && int(data.get("cursor")) == 5
+         }
+      }
+      assert(marked, "UTF-16 preedit cursor normalized to UTF-8 bytes")
+      send_commit(view, cocoa.get_selector("insertText:replacementRange:"), make_string("é"), replaced)
+      mut cleared, committed = false, false
+      for event in cocoa.poll_window_events(second).get(1, []) {
+         if event.get(0) == kinds.EVENT_TEXT_PREEDIT { cleared = event.get(3).get("text") == "" }
+         if event.get(0) == kinds.EVENT_KEY_CHAR { committed = int(event.get(3).get("char")) == 233 }
+      }
+      assert(cleared && committed, "commit clears preedit and emits Unicode character")
+      send_mark(view, cocoa.get_selector("setMarkedText:selectedRange:replacementRange:"), make_string("test"), selected, replaced)
+      assert(cocoa.text_input_disable(second), "disable native text client")
+      assert(!cocoa.text_input_state(second).get("wanted", true), "composition disabled")
+      assert(cocoa.text_input_state(second).get("shown_preedit", "") == "", "disable clears marked text")
+      assert(cocoa.text_input_state(first).get("wanted", false), "other window remains enabled")
+      free(selected)
+      free(replaced)
+      cocoa.destroy_basic_window(second)
+      cocoa.destroy_basic_window(first)
+      cocoa.drain_autorelease_pool(pool)
+   }
+} #else {
+   fn verify_text_input() { assert(false, "native Cocoa host required") }
+} #endif
+
+if to_str(__env_get("NY_TEST_ELM_PLATFORM")) == "cocoa" { verify_text_input() }
+else { print("Skipped: set NY_TEST_ELM_PLATFORM=cocoa on a native Mac") }
+print("COCOA-TEXT-INPUT-OK")
+NY
+}
+
+shape cocoa-window-geometry-macho {
+  ci windows-skip
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "cocoa", "geometry", "macho"]
+  template ny-test-case
+  flags "--native-backend x86_64 --host-triple x86_64-apple-darwin --nyr-verify -emit-only -o /tmp/nytrix-cocoa-window-geometry-smoke.o"
+  timeout 30
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.render.window.platform.cocoa as cocoa
+
+def win = {"handle": 0, "x": 11, "y": 13, "w": 40, "h": 30}
+assert(cocoa.get_pos(win) == [11, 13], "Cocoa geometry cached-position fallback")
+assert(!cocoa.set_pos(win, 20, 25), "Cocoa geometry unavailable position setter")
+assert(cocoa.get_size(win) == [40, 30] && !cocoa.set_size(win, 48, 36),
+   "Cocoa client-size getter and setter fallback")
+def display = {"handle": 1}
+cocoa.get_video_mode(display)
+cocoa.get_video_modes(display)
+cocoa.set_window_monitor(win, display, 0, 0, 40, 30)
+NY
+}

@@ -89,7 +89,7 @@ fn _stat(int fd, ptr info) bool {
    mut statx = 332
    #aarch64 { statx = 291 } #endif
    sys.syscall(statx, fd, "", 4096, 2047, info) == 0 &&
-      (load32(info, 0) & 2047) == 2047
+   (load32(info, 0) & 2047) == 2047
 }
 
 fn _mode(int fd, int kind, bool private) bool {
@@ -164,12 +164,12 @@ fn _read(str file, ptr stop) str {
 
 fn _u32be(str data, int off) int {
    (load8(data, off) << 24) | (load8(data, off + 1) << 16) |
-      (load8(data, off + 2) << 8) | load8(data, off + 3)
+   (load8(data, off + 2) << 8) | load8(data, off + 3)
 }
 
 fn _bounded(str data, int edge) bool {
    if data.len < 45 || memcmp(data, "\x89PNG\r\n\x1a\n", 8) != 0 ||
-      _u32be(data, 8) != 13 || memcmp(ptr_add(data, 12), "IHDR", 4) != 0 { return false }
+   _u32be(data, 8) != 13 || memcmp(ptr_add(data, 12), "IHDR", 4) != 0 { return false }
    def w = _u32be(data, 16)
    def h = _u32be(data, 20)
    if w < 1 || h < 1 || w > edge || h > edge || load8(data, 24) != 8 || load8(data, 28) != 0 { return false }
@@ -202,8 +202,8 @@ fn _valid_metadata(dict image, str uri, dict source) bool {
       found[key] = str._substr(payload, n + 1, payload.len)
    }
    found.get("Thumb::URI", "") == uri &&
-      found.get("Thumb::MTime", "") == to_str(source.get("mtime")) &&
-      (!found.contains("Thumb::Size") || found.get("Thumb::Size") == to_str(source.get("size")))
+   found.get("Thumb::MTime", "") == to_str(source.get("mtime")) &&
+   (!found.contains("Thumb::Size") || found.get("Thumb::Size") == to_str(source.get("size")))
 }
 
 fn _lookup(int dir, str name, str uri, dict source, int edge, ptr stop) dict {
@@ -237,8 +237,8 @@ fn _scaled(dict image, int edge) dict {
    def h = int(image.get("height", 0))
    def pixels = image.get("data", "")
    if w < 1 || h < 1 || w > 32768 || h > 32768 || w > 16777216 / h ||
-      image.get("channels") != 4 || !(is_str(pixels) || is_bytes(pixels)) ||
-      pixels.len != w * h * 4 { return {} }
+   image.get("channels") != 4 || !(is_str(pixels) || is_bytes(pixels)) ||
+   pixels.len != w * h * 4 { return {} }
    mut dict scaled = {}
    if w <= edge && h <= edge {
       def ptr copy = bytes_new_raw(pixels.len + 1)
@@ -276,7 +276,7 @@ fn _publish(int dir, str name, str uri, str file, int fd, dict source, dict imag
    ;; The existing stronger private cache detects changes within one second.
    ;; Do not keep a shared thumbnail with stale pixels on a same-mtime rewrite.
    if prior.get("width") == scaled.get("width") && prior.get("height") == scaled.get("height") &&
-      prior.get("data", "").len == data.len && memcmp(prior.get("data"), data, data.len) == 0 { return }
+   prior.get("data", "").len == data.len && memcmp(prior.get("data"), data, data.len) == 0 { return }
    scaled["metadata"] = [["tEXt","Thumb::URI\x00" + uri],
       ["tEXt","Thumb::MTime\x00" + to_str(source.get("mtime"))],
       ["tEXt","Thumb::Size\x00" + to_str(source.get("size"))]]

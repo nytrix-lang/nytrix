@@ -1,0 +1,160 @@
+shape oracle_signed_compare_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result signedness]
+  template ny-test-case
+  flags "--native-result-oracle=31"
+  expect compile_and_run
+  source ny <<'NY'
+def a = 0 - 1
+def b = 1
+def c = 0 - 2
+def x = if a < b { 10 } else { 0 }
+def y = if b > a { 20 } else { 0 }
+def z = if c <= a { 1 } else { 0 }
+x + y + z
+NY
+}
+
+shape oracle_signed_divmod_dependent_ops {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle signed divmod dependent-ops boundaries]
+  template ny-test-case
+  flags_matrix "-O3 --native --run; -O3 --native-backend=llvm --jit --jit-engine=mcjit; -O3 --native-backend=llvm --jit --jit-engine=orc; -O3 --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+fn dependent_divmod(i64 value, i64 divisor) i64 {
+  def quotient = value / divisor
+  def remainder = value % divisor
+  if remainder < 0 {
+    quotient + remainder
+  } else {
+    quotient - remainder
+  }
+}
+
+@noinline
+fn signed_half(i64 value) i64 {
+  value / 2
+}
+
+def i64 i64_min = -9223372036854775808
+def i64 i64_max = 9223372036854775807
+assert(signed_half(i64_min) == -4611686018427387904,
+       "minimum divided by two")
+assert(signed_half(i64_max) == 4611686018427387903,
+       "maximum divided by two")
+assert(signed_half(-7) == -3, "negative division truncates toward zero")
+assert(signed_half(-1) == 0, "negative unit divided by two truncates to zero")
+assert(signed_half(7) == 3, "positive division by two")
+assert(dependent_divmod(i64_min, 64) == -144115188075855872,
+       "minimum divided by a positive power of two")
+assert(dependent_divmod(i64_max, 64) == 144115188075855808,
+       "maximum divided by a positive power of two")
+assert(dependent_divmod(-7, 2) == -4,
+       "negative dividend preserves truncating remainder")
+assert(dependent_divmod(i64_min, 3) == -3074457345618258604,
+       "minimum with dynamic non-power-of-two divisor")
+assert(dependent_divmod(i64_max, -3) == -3074457345618258603,
+       "maximum with negative dynamic divisor")
+NY
+}
+
+shape oracle_signed_divmod_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result signedness]
+  template ny-test-case
+  flags "--native-result-oracle=-41"
+  expect compile_and_run
+  source ny <<'NY'
+def a = 0 - 9
+def b = 2
+(a / b) * 10 + (a % b)
+NY
+}
+
+shape oracle_signed_power2_div_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle signed-division truncation power-of-two]
+  template ny-test-case
+  flags_matrix "-O0 --native-result-oracle=-4611686018427387904; -O1 --native-result-oracle=-4611686018427387904; -O2 --native-result-oracle=-4611686018427387904; -O3 --native-result-oracle=-4611686018427387904"
+  expect compile_and_run
+  source ny <<'NY'
+fn half(int x) int { x / 2 }
+fn eighth(int x) int { x / 8 }
+fn mod_neg_eight(int x) int { x % -8 }
+
+half(-5) + half(-4) + half(5) + half(4) +
+  eighth(-17) + eighth(-16) + eighth(17) + eighth(16) +
+  half(-9223372036854775808) +
+  mod_neg_eight(-9) + mod_neg_eight(-8) + mod_neg_eight(-7) +
+  mod_neg_eight(9) + mod_neg_eight(8) + mod_neg_eight(7) +
+  mod_neg_eight(-9223372036854775808)
+NY
+}
+
+shape oracle_signed_power2_divmod_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle signed divmod power-of-two object-jit]
+  template ny-test-case
+  flags_matrix "-O0 --native-result-oracle=-2178; -O1 --native-result-oracle=-2178; -O2 --native-result-oracle=-2178; -O3 --native-result-oracle=-2178"
+  expect compile_and_run
+  source ny <<'NY'
+fn div64(i64 value) i64 { value / 64 }
+fn rem64(i64 value) i64 { value % 64 }
+fn rem2(i64 value) i64 { value % 2 }
+fn rem4(i64 value) i64 { value % 4 }
+fn rem8(i64 value) i64 { value % 8 }
+fn rem128(i64 value) i64 { value % 128 }
+fn rem2p31(i64 value) i64 { value % 2147483648 }
+fn div_dynamic(i64 value, i64 divisor) i64 { value / divisor }
+fn rem_dynamic(i64 value, i64 divisor) i64 { value % divisor }
+
+def i64 i64_min = -9223372036854775808
+def i64 i64_max = 9223372036854775807
+def i64 negative_max = -9223372036854775807
+def negative = 0 - 130
+def positive = 130
+if (negative / 64) * 1000 + (negative % 64) * 100 +
+       (positive / 64) * 10 + (positive % 64) == -2178 &&
+   div64(i64_min) == -144115188075855872 && rem64(i64_min) == 0 &&
+   div64(i64_max) == 144115188075855871 && rem64(i64_max) == 63 &&
+   div64(negative_max) == -144115188075855871 &&
+   rem64(negative_max) == -63 &&
+   rem2(i64_min) == 0 && rem2(i64_min + 1) == -1 &&
+   rem4(i64_min) == 0 && rem4(i64_min + 1) == -3 &&
+   rem8(i64_min + 1) == -7 && rem8(-5) == -5 &&
+   rem8(5) == 5 && rem8(i64_max) == 7 &&
+   rem128(-129) == -1 && rem128(-127) == -127 &&
+   rem128(i64_max) == 127 &&
+   rem2p31(i64_min) == 0 && rem2p31(i64_min + 1) == -2147483647 &&
+   rem2p31(i64_max) == 2147483647 &&
+   div_dynamic(i64_min, 3) == -3074457345618258602 &&
+   rem_dynamic(i64_min, 3) == -2 &&
+   div_dynamic(i64_max, 0 - 3) == -3074457345618258602 &&
+   rem_dynamic(i64_max, 0 - 3) == 1 {
+  -2178
+} else {
+  1
+}
+NY
+}
+
+shape oracle_signed_shift_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result signedness shift]
+  template ny-test-case
+  flags "--native-result-oracle=-4"
+  expect compile_and_run
+  source ny <<'NY'
+def x = 0 - 8
+x >> 1
+NY
+}

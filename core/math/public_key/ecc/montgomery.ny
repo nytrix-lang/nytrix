@@ -1,5 +1,7 @@
 ;; Keywords: ecc montgomery math crypto public-key
 ;; Elliptic-curve routines for Montgomery-curve arithmetic.
+;; Linux X25519 secret operations use OpenSSL EVP. The non-Linux bigint ladder
+;; is a variable-time reference fallback and must not be used for online secrets.
 ;; Reference:
 ;; - https://cr.yp.to/ecdh/curve25519-20060209.pdf
 ;; References:
@@ -11,6 +13,114 @@ module core.math.public_key.ecc.montgomery(montgomery_is_on_curve, montgomery_ne
 use core.math.nt
 use core.math.random (rand)
 use core.math.bin (bytes_to_hex, hex_to_bytes, zero_list)
+use core.os.ffi (cstr)
+
+#linux {
+   #link "crypto"
+   extern "crypto" {
+      fn _x_evp_raw_private(ptr libctx, ptr name, ptr props, ptr key, u64 key_len) ptr as "EVP_PKEY_new_raw_private_key_ex"
+      fn _x_evp_raw_public(ptr libctx, ptr name, ptr props, ptr key, u64 key_len) ptr as "EVP_PKEY_new_raw_public_key_ex"
+      fn _x_evp_get_raw_public(ptr key, ptr out, ptr out_len) i32 as "EVP_PKEY_get_raw_public_key"
+      fn _x_evp_pkey_free(ptr key) as "EVP_PKEY_free"
+      fn _x_evp_ctx_new(ptr key, ptr engine) ptr as "EVP_PKEY_CTX_new"
+      fn _x_evp_ctx_free(ptr ctx) as "EVP_PKEY_CTX_free"
+      fn _x_evp_derive_init(ptr ctx) i32 as "EVP_PKEY_derive_init"
+      fn _x_evp_derive_set_peer(ptr ctx, ptr peer) i32 as "EVP_PKEY_derive_set_peer"
+      fn _x_evp_derive(ptr ctx, ptr out, ptr out_len) i32 as "EVP_PKEY_derive"
+   }
+} #endif
+
+fn _x_evp_name() ptr { cstr("X25519") }
+
+fn _x_wipe_bytes(list bytes) list {
+   mut i=0
+   while i<bytes.len { bytes[i]=0 i+=1 }
+   bytes
+}
+
+fn _x_evp_public_key(list private_key) list {
+   #linux {
+      if private_key.len!=32 { return [] }
+      def raw=malloc(32)
+      def out=malloc(32)
+      def out_len=malloc(8)
+      if !raw || !out || !out_len {
+         if raw { memset(raw,0,32) free(raw) }
+         if out { memset(out,0,32) free(out) }
+         if out_len { free(out_len) }
+         return []
+      }
+      mut i=0
+      while i<32 { store8(raw,int(private_key[i])&255,i) i+=1 }
+      memset(out,0,32)
+      store64(out_len,32,0)
+      def name=_x_evp_name()
+      def key=_x_evp_raw_private(0,name,0,raw,32)
+      mut result=[]
+      if key && _x_evp_get_raw_public(key,out,out_len)==1 && load64(out_len,0)==32 {
+         i=0
+         while i<32 { result=result.append(load8(out,i)&255) i+=1 }
+      }
+      if key { _x_evp_pkey_free(key) }
+      memset(raw,0,32)
+      memset(out,0,32)
+      free(raw)
+      free(out)
+      free(out_len)
+      return result
+   }
+   []
+}
+
+fn _x_evp_shared_secret(list private_key, list peer_public) list {
+   #linux {
+      if private_key.len!=32 || peer_public.len!=32 { return [] }
+      def raw_private=malloc(32)
+      def raw_public=malloc(32)
+      def out=malloc(32)
+      def out_len=malloc(8)
+      if !raw_private || !raw_public || !out || !out_len {
+         if raw_private { memset(raw_private,0,32) free(raw_private) }
+         if raw_public { memset(raw_public,0,32) free(raw_public) }
+         if out { memset(out,0,32) free(out) }
+         if out_len { free(out_len) }
+         return []
+      }
+      mut i=0
+      while i<32 {
+         store8(raw_private,int(private_key[i])&255,i)
+         store8(raw_public,int(peer_public[i])&255,i)
+         i+=1
+      }
+      memset(out,0,32)
+      store64(out_len,32,0)
+      def name=_x_evp_name()
+      def key=_x_evp_raw_private(0,name,0,raw_private,32)
+      def peer=_x_evp_raw_public(0,name,0,raw_public,32)
+      mut ctx=0
+      mut result=[]
+      if key && peer {
+         ctx=_x_evp_ctx_new(key,0)
+         if ctx && _x_evp_derive_init(ctx)==1 && _x_evp_derive_set_peer(ctx,peer)==1 &&
+            _x_evp_derive(ctx,out,out_len)==1 && load64(out_len,0)==32 {
+            i=0
+            while i<32 { result=result.append(load8(out,i)&255) i+=1 }
+         }
+      }
+      if ctx { _x_evp_ctx_free(ctx) }
+      if peer { _x_evp_pkey_free(peer) }
+      if key { _x_evp_pkey_free(key) }
+      memset(raw_private,0,32)
+      memset(raw_public,0,32)
+      memset(out,0,32)
+      free(raw_private)
+      free(raw_public)
+      free(out)
+      free(out_len)
+      return result
+   }
+   []
+}
 
 fn montgomery_is_on_curve(any P, any A, any B, any p) bool {
    "Return true when P=[x,y] lies on B*y^2 = x^3 + A*x^2 + x over Fp."
@@ -209,14 +319,26 @@ fn _x_ladder(any k, any u, any p) bigint {
 
 fn x25519_scalarmult(any priv, any pub) list {
    "X25519(k,u): clamp, mask the u top bit, reject low-order and all-zero output."
-   def kb = x25519_clamp(priv)
+   mut kb = x25519_clamp(priv)
    def ub = _x_as_u8(pub, 32)
-   if kb.len != 32 || ub.len != 32 { return [] }
+   if kb.len != 32 { return [] }
+   if ub.len != 32 { _=_x_wipe_bytes(kb) return [] }
    ub[31] = int(ub[31]) & 127
    def p = _x_p()
    def u = mod(_x_le_to_z(ub), p)
-   if x25519_is_low_order(u) { return [] }
+   if x25519_is_low_order(u) { _=_x_wipe_bytes(kb) return [] }
+   #linux {
+      def shared=_x_evp_shared_secret(kb,ub)
+      _=_x_wipe_bytes(kb)
+      if shared.len!=32 { return [] }
+      mut nonzero=0
+      mut i=0
+      while i<32 { nonzero=nonzero|(int(shared[i])&255) i+=1 }
+      if nonzero==0 { return [] }
+      return shared
+   }
    def out = _x_ladder(_x_le_to_z(kb), u, p)
+   _=_x_wipe_bytes(kb)
    if out == Z(0) { return [] }
    _x_z_to_le(out, 32)
 }
@@ -227,11 +349,20 @@ fn x25519_derive_shared(any priv, any pub) list {
 
 fn x25519_public_key(any priv) list {
    "X25519(clamp(priv), 9), the RFC 7748 §6.1 base point."
+   mut kb=x25519_clamp(priv)
+   if kb.len!=32 { return [] }
+   #linux {
+      def public_key=_x_evp_public_key(kb)
+      _=_x_wipe_bytes(kb)
+      return public_key
+   }
    mut base = []
    mut i = 0
    while i < 32 { base = base.append(0)  i += 1 }
    base[0] = 9
-   x25519_scalarmult(priv, base)
+   def public_key=x25519_scalarmult(kb, base)
+   _=_x_wipe_bytes(kb)
+   public_key
 }
 
 fn x25519_keypair() dict {

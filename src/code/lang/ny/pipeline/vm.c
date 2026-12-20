@@ -4,6 +4,7 @@
  */
 #include "code/lang/ny/pipeline/vm.h"
 #include "base/common.h"
+#include "base/elevate.h"
 #include "base/time.h"
 #include "base/util.h"
 #include "code/backend/core/abi.h"
@@ -206,8 +207,10 @@ static bool ny_native_eval_ir_func(nyr_func_t *rt_main, const ny_options *opt,
     return false;
   }
   nyr_eval_result_t result = {0};
+  ny_elevate_enter();
   bool ok = nyr_ir_eval(rt_main, locals, local_count,
                         ny_native_vm_max_steps(opt), &result, err, err_len);
+  ny_elevate_leave();
   if (!ok)
     return false;
   bool wrote = ny_native_write_eval_result(opt, &result, name, err, err_len);
@@ -332,9 +335,11 @@ static bool ny_native_vm_eval_callee(ny_native_vm_call_ctx_t *ctx,
     ctx->verified_funcs[function_index] = true;
   }
   ctx->depth++;
+  ny_elevate_enter();
   bool ok = nyr_ir_eval_with_calls_profile_verified(
       callee, locals, local_count, ctx->max_steps, result, ctx->collect_profile,
       ny_native_vm_call_resolve, ctx, err, err_len);
+  ny_elevate_leave();
   ctx->depth--;
   if (!ok)
     return false;
@@ -1420,9 +1425,11 @@ bool ny_lang_run_ir(nyr_func_t *rt_main, nyr_func_t *funcs,
   nyr_eval_result_t nested_profile = {0};
   ctx.collect_profile = opt && opt->nyr_run_profile;
   ctx.profile = &nested_profile;
+  ny_elevate_enter();
   bool ok = nyr_ir_eval_with_calls_profile(
       rt_main, locals, local_count, ny_native_vm_max_steps(opt), &result,
       ctx.collect_profile, ny_native_vm_call_resolve, &ctx, err, err_len);
+  ny_elevate_leave();
   if (!ok) {
     /*
      * An uncaught language raise surfaces as the internal marker; report
@@ -1464,9 +1471,11 @@ bool ny_lang_eval_ir_value(nyr_func_t *rt_main, nyr_func_t *funcs,
   nyr_eval_result_t top = {0};
   nyr_eval_result_t nested = {0};
   ctx.profile = &nested;
+  ny_elevate_enter();
   bool ok = nyr_ir_eval_with_calls(
       rt_main, locals, local_count, ny_native_vm_max_steps(opt), &top,
       ny_native_vm_call_resolve, &ctx, err, err_len);
+  ny_elevate_leave();
   if (!ok) {
     ny_native_vm_normalize_panic(err, err_len);
     ny_native_vm_call_ctx_free(&ctx);
@@ -1501,9 +1510,11 @@ bool ny_lang_collect_vm_profile(nyr_func_t *rt_main, nyr_func_t *funcs,
     return false;
   ctx.profile = profile;
   nyr_eval_result_t top = {0};
+  ny_elevate_enter();
   bool ok = nyr_ir_eval_with_calls(
       rt_main, locals, local_count, ny_native_vm_max_steps(opt), &top,
       ny_native_vm_call_resolve, &ctx, err, err_len);
+  ny_elevate_leave();
   if (!ok) {
     ny_native_vm_normalize_panic(err, err_len);
     ny_native_vm_call_ctx_free(&ctx);

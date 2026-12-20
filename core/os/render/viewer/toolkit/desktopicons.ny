@@ -123,8 +123,8 @@ fn _wild(str pattern) bool {
 
 fn _better(any candidate,any old) bool {
    !is_list(old) || candidate[1]>old[1] ||
-      (candidate[1]==old[1] && candidate[2].len>old[2].len) ||
-      (candidate[1]==old[1] && candidate[2].len==old[2].len && candidate[3] && !old[3])
+   (candidate[1]==old[1] && candidate[2].len>old[2].len) ||
+   (candidate[1]==old[1] && candidate[2].len==old[2].len && candidate[3] && !old[3])
 }
 
 fn _record(dict index,str key,list item) {

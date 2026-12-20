@@ -8,7 +8,7 @@ shape rev-quic-protection {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.math.bin (bytes_to_hex)
+use core.math.bin (bytes_to_hex, zero_list)
 use core.os.net (quic_initial_keys, quic_protect_initial,
    quic_unprotect_initial, quic_derive_packet_keys, quic_protect_packet,
    quic_unprotect_packet, quic_parse_long_header, quic_datagram_split, quic_crypto_frame_encode,
@@ -26,8 +26,11 @@ use core.os.net (quic_initial_keys, quic_protect_initial,
 use core.math.bin (bytes_to_str)
 use core.math.public_key.ecc.montgomery (x25519_clamp, x25519_public_key)
 use core.os.net.quic (quic_crypto_frames_parse, quic_crypto_reassemble)
-use core.os.net.quic (quic_tls_udp_handshake, quic_tls_accept_handshake_packet)
+use core.os.net.quic (quic_tls_udp_handshake, quic_tls_accept_handshake_packet, quic_tls_accept_handshake_message)
 use core.os.net.socket (udp_socket, close_socket)
+use core.os.net.bytes (net_put_u24)
+use core.os.net.x509 (x509_pem_certificates)
+use core.os.fs (file_read)
 
 fn _test_cat(list a,list b) list<int> {
    mut out=a
@@ -153,6 +156,13 @@ def list<int> retried_tp=[0,8,131,148,200,240,62,81,87,8,16,4,31,32,33,34,15,8,
 assert(quic_transport_parameters_parse(retried_tp,retry_odcid,server_cid,[31,32,33,34],true).get("ok",false),
    "validate Retry-bound server transport parameters")
 
+def rejected_state=quic_tls_client_state_new("example.com",retry_odcid,[8,7,6,5,4,3,2,1])
+def rejected_private=rejected_state.get("client",dict()).get("ephemeral_private",[])
+assert(rejected_private.len==32 && rejected_private!=zero_list(32),"QUIC fixture has a live temporary private key")
+def bad_hello=quic_tls_accept_server_hello(rejected_state,[2,0,0,1])
+assert(!bad_hello.get("ok",true) && bad_hello.get("state",dict()).get("stage","")=="closed" &&
+   rejected_private==zero_list(32),"QUIC wipes the original private key on a terminal ServerHello error")
+
 mut dict tls_quic=quic_tls_client_state_new("example.com",retry_odcid,[1,2,3,4,5,6,7,8])
 def list<int> server_private=x25519_clamp([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32])
 def list<int> server_public=x25519_public_key(server_private)
@@ -256,6 +266,13 @@ tls_quic=ee_accepted.get("state",tls_quic)
 assert(ee_packet.get("ok",false)&&ee_accepted.get("ok",false)&&
    to_str(tls_quic.get("stage",""))=="wait_certificate_request_or_certificate",
    "decrypt and accept a protected TLS-over-QUIC EncryptedExtensions packet")
+def cert_der=x509_pem_certificates(unwrap(file_read("etc/assets/dict/corpus/net/x509_valid.pem")))[0]
+def cert_entry=_test_cat(_test_cat(net_put_u24([],cert_der.len),cert_der),[0,0])
+def cert_body=_test_cat(net_put_u24([0],cert_entry.len),cert_entry)
+def cert_message=_test_cat(net_put_u24([11],cert_body.len),cert_body)
+def bad_roots=quic_tls_accept_handshake_message(tls_quic,cert_message,[[48,0]],"example.com")
+assert(!bad_roots.get("ok",true)&&to_str(tls_quic.get("stage",""))=="wait_certificate_request_or_certificate",
+   "QUIC rejects malformed DER roots cleanly without reaching certificate verification")
 tls_quic["stage"]="connected"
 tls_quic["server_cid"]=[8,7,6,5,4,3,2,1]
 tls_quic["server_handshake_packet_number"]=11

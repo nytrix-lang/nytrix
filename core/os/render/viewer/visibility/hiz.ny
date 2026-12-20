@@ -16,18 +16,26 @@ mut list _group_signature=[]
 mut bool _group_drawing=false
 
 fn set_active_revision(int revision) { _active_revision=revision>0 ? revision : 0 }
+
 fn active_revision() int { _active_revision }
+
 fn set_previous_revision(int revision) { _previous_revision=revision>0 ? revision : 0 }
+
 fn previous_revision() int { _previous_revision }
+
 fn group_revision() int { _group_signature.len>0 ? _group_revision : 0 }
+
 fn draw_revision() int {
    _active_revision==_group_revision && !_group_drawing ? 0 : _active_revision
 }
+
 fn previous_draw_revision() int { _group_drawing ? _previous_revision : 0 }
+
 fn begin_group(list signature) bool {
    _group_drawing=validate_group(signature)
    _group_drawing
 }
+
 fn end_group() { _group_drawing=false }
 
 fn _same_signature(list signature) bool {
@@ -163,8 +171,8 @@ fn occluded_box(ptr z,f64 lx,f64 ly,f64 lz,f64 hx,f64 hy,f64 hz) bool {
    corner, use its nearest depth and cover every overlapping pixel. Fail open
    for clipping, unknown depth, or malformed bounds."
    if !z || i64buf_load(z,2)==0 || !(lx<=hx && ly<=hy && lz<=hz) ||
-      !(abs(lx)<=1e30 && abs(ly)<=1e30 && abs(lz)<=1e30 &&
-        abs(hx)<=1e30 && abs(hy)<=1e30 && abs(hz)<=1e30) { return false }
+   !(abs(lx)<=1e30 && abs(ly)<=1e30 && abs(lz)<=1e30 &&
+      abs(hx)<=1e30 && abs(hy)<=1e30 && abs(hz)<=1e30) { return false }
    mut u,v,s,t,d=1.0,1.0,-1.0,-1.0,1.0
    mut i=0
    while i<8 {
@@ -211,7 +219,7 @@ fn occluded_local_box(ptr z,ptr rec,list model) bool {
    if !z || !rec || model.len<16 { return false }
    def off=model.len>=18 ? 2 : 0
    if float(model[off+3])!=0.0 || float(model[off+7])!=0.0 ||
-      float(model[off+11])!=0.0 || float(model[off+15])!=1.0 { return false }
+   float(model[off+11])!=0.0 || float(model[off+15])!=1.0 { return false }
    mut i=0
    while i<16 {
       if !(abs(float(model[off+i]))<=1e30) { return false }
@@ -254,11 +262,11 @@ fn sample_free_local_box(ptr rec,list model,list vp,int width,int height) bool {
    triangles, never wireframe, points or lines. Fail open near clipping,
    uncertain transforms or viewport edges. This does not read Hi-Z depth."
    if !rec || (model.len!=16 && model.len!=18) ||
-      (vp.len!=16 && vp.len!=18) || width<2 || height<2 { return false }
+   (vp.len!=16 && vp.len!=18) || width<2 || height<2 { return false }
    def mo=model.len-16
    def vo=vp.len-16
    if float(model[mo+3])!=0.0 || float(model[mo+7])!=0.0 ||
-      float(model[mo+11])!=0.0 || float(model[mo+15])!=1.0 { return false }
+   float(model[mo+11])!=0.0 || float(model[mo+15])!=1.0 { return false }
    mut j=0
    while j<16 {
       if !(abs(float(model[mo+j]))<=1e20 && abs(float(vp[vo+j]))<=1e20) { return false }
@@ -291,5 +299,5 @@ fn sample_free_local_box(ptr rec,list model,list vp,int width,int height) bool {
    ;; center interval on either axis (not just a subpixel area heuristic).
    def f64 guard=0.25
    ceil(u-0.5-guard)>floor(s-0.5+guard) ||
-      ceil(v-0.5-guard)>floor(t-0.5+guard)
+   ceil(v-0.5-guard)>floor(t-0.5+guard)
 }

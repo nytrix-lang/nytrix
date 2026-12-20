@@ -41,8 +41,8 @@
 #include "code/backend/passes/loops/polyhedral/poly.h"
 #include "code/backend/passes/util.h"
 #include "code/backend/passes/value/packetize.h"
-#include <stdio.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -134,8 +134,11 @@ nyr_pipeline_value_class(const nyr_func_t *f, const nyr_type_map_t *types,
   if (def->op == NYIR_PHI && def->phi_incoming_len) {
     nyr_scalar_class_t joined = NYIR_SCALAR_UNKNOWN;
     for (size_t i = 0; i < def->phi_incoming_len; ++i) {
-      nyr_scalar_class_t incoming = nyr_pipeline_value_class(
-          f, types, defs, def->phi_incoming[i].value, depth + 1);
+      int in_val = def->phi_incoming[i].value;
+      if (in_val == value)
+        return NYIR_SCALAR_UNKNOWN;
+      nyr_scalar_class_t incoming =
+          nyr_pipeline_value_class(f, types, defs, in_val, depth + 1);
       if (incoming == NYIR_SCALAR_UNKNOWN ||
           (joined != NYIR_SCALAR_UNKNOWN && joined != incoming))
         return NYIR_SCALAR_UNKNOWN;
@@ -159,25 +162,21 @@ nyr_pipeline_value_class(const nyr_func_t *f, const nyr_type_map_t *types,
  * insert a conversion or change the stored bits.
  */
 static bool nyr_stamp_local_store_classes(nyr_func_t *f) {
-  if (!f)
+  if (!f || f->len == 0)
     return true;
   bool stable = true;
-  /*
-   * This reconciliation only reads or writes LOAD_LOCAL and STORE_LOCAL.
-   * Many optimized functions have no local slots at all (or only address
-   * local storage), so avoid constructing a full value type map when there
-   * is nothing this pass can repair.
-   */
   bool has_local_store = false;
-  bool needs_reaching_store = false;
+  bool has_unknown_load = false;
   bool has_unknown_ret = false;
   bool has_float_hint = false;
   int64_t max_local = -1;
   if (f->param_types) {
     for (size_t p = 0; p < f->param_count; ++p)
       if (f->param_types[p] == NYIR_PARAM_F64 ||
-          f->param_types[p] == NYIR_PARAM_F32)
+          f->param_types[p] == NYIR_PARAM_F32) {
         has_float_hint = true;
+        break;
+      }
   }
   for (size_t i = 0; i < f->len; ++i) {
     const nyr_inst_t *in = &f->data[i];
@@ -188,10 +187,11 @@ static bool nyr_stamp_local_store_classes(nyr_func_t *f) {
       max_local = in->imm;
     if (op == NYIR_STORE_LOCAL)
       has_local_store = true;
-    if (op == NYIR_LOAD_LOCAL && in->scalar_class == NYIR_SCALAR_UNKNOWN)
-      needs_reaching_store = true;
-    if (op == NYIR_RET && in->scalar_class == NYIR_SCALAR_UNKNOWN &&
-        in->a >= 0)
+    else if (op == NYIR_LOAD_LOCAL && in->scalar_class == NYIR_SCALAR_UNKNOWN &&
+             in->imm >= 0)
+      has_unknown_load = true;
+    else if (op == NYIR_RET && in->scalar_class == NYIR_SCALAR_UNKNOWN &&
+             in->a >= 0)
       has_unknown_ret = true;
     if (!has_float_hint &&
         (in->scalar_class == NYIR_SCALAR_F64 ||
@@ -204,223 +204,250 @@ static bool nyr_stamp_local_store_classes(nyr_func_t *f) {
   }
   if (!has_local_store && !(has_unknown_ret && has_float_hint))
     return true;
+
   size_t local_count = max_local >= 0 ? (size_t)max_local + 1u : 0;
+  size_t value_count = f->next_value > 0 ? (size_t)f->next_value : 0;
+  const nyr_inst_t *defs_stack[256];
+  const nyr_inst_t **defs = NULL;
+  bool defs_heap = false;
+  if (value_count > 0) {
+    if (value_count <= 256) {
+      memset(defs_stack, 0, value_count * sizeof(*defs_stack));
+      defs = defs_stack;
+    } else {
+      defs = ny_calloc_array(value_count, sizeof(*defs));
+      if (!defs)
+        return false;
+      defs_heap = true;
+    }
+    for (size_t i = 0; i < f->len; ++i) {
+      int dst = f->data[i].dst;
+      if (dst >= 0 && (size_t)dst < value_count)
+        defs[dst] = &f->data[i];
+    }
+  }
+
   nyr_type_map_t types = {0};
-  if (!nyr_type_map_init(&types, f, local_count))
-    return false;
-  size_t value_count = (size_t)f->next_value;
-  const nyr_inst_t **defs =
-      value_count ? ny_calloc_array(value_count, sizeof(*defs)) : NULL;
-  if (value_count && !defs) {
-    nyr_type_map_free(&types);
-    return false;
-  }
-  for (size_t i = 0; i < f->len; ++i) {
-    int dst = f->data[i].dst;
-    if (dst >= 0 && (size_t)dst < value_count)
-      defs[dst] = &f->data[i];
-  }
-  for (size_t i = 0; i < f->len; ++i) {
-    nyr_inst_t *in = &f->data[i];
-    if (in->op != NYIR_STORE_LOCAL || in->a < 0 ||
-        (size_t)in->a >= types.value_count)
-      continue;
-    nyr_scalar_class_t actual =
-        nyr_pipeline_value_class(f, &types, defs, in->a, 0);
-    /*
-     * A concrete producer class is stronger than the type map's unioned
-     * inference. In particular, a raw integer can share a coarse type root
-     * with an f64 through optimizer-created copies; never let that inference
-     * silently rewrite an explicit raw store into a floating ABI boundary.
-     */
-    if (actual != NYIR_SCALAR_UNKNOWN) {
-      if (in->scalar_class != actual) {
-        stable = false;
-        in->scalar_class = actual;
-      }
-    } else if (in->scalar_class == NYIR_SCALAR_UNKNOWN &&
-               types.value_f64[in->a] && !types.value_f32[in->a]) {
-      stable = false;
-      in->scalar_class = NYIR_SCALAR_F64;
-    } else if (in->scalar_class == NYIR_SCALAR_UNKNOWN &&
-               types.value_f32[in->a] && !types.value_f64[in->a]) {
-      stable = false;
-      in->scalar_class = NYIR_SCALAR_F32;
-    }
-  }
+  bool types_init = false;
 
-  /*
-   * PHI elimination and local promotion can leave a LOAD_LOCAL carrying the
-   * class from the value that originally occupied its SSA id.  Local slots
-   * are reused, so only repair a load when every explicit store to that slot
-   * agrees on one concrete representation.  Mixed or partially unknown
-   * slots remain untouched: guessing there could hide a real dynamic ABI
-   * boundary.
-   */
-  nyr_scalar_class_t *slot_class =
-      calloc(local_count ? local_count : 1, sizeof(*slot_class));
-  bool *slot_seen = calloc(local_count ? local_count : 1, sizeof(*slot_seen));
-  bool *slot_mixed = calloc(local_count ? local_count : 1, sizeof(*slot_mixed));
-  if (slot_class && slot_seen && slot_mixed) {
+  if (has_local_store && value_count > 0) {
     for (size_t i = 0; i < f->len; ++i) {
       nyr_inst_t *in = &f->data[i];
-      if (in->op != NYIR_STORE_LOCAL || in->imm < 0 ||
-          (uint64_t)in->imm >= local_count)
+      if (in->op != NYIR_STORE_LOCAL || in->a < 0 ||
+          (size_t)in->a >= value_count)
         continue;
-      nyr_scalar_class_t cls = in->scalar_class;
-      if (cls == NYIR_SCALAR_UNKNOWN && in->a >= 0 &&
-          (size_t)in->a < types.value_count) {
-        if (types.value_f64[in->a] && !types.value_f32[in->a])
-          cls = NYIR_SCALAR_F64;
-        else if (types.value_f32[in->a] && !types.value_f64[in->a])
-          cls = NYIR_SCALAR_F32;
-      }
-      size_t slot = (size_t)in->imm;
-      if (!slot_seen[slot]) {
-        slot_seen[slot] = true;
-        slot_class[slot] = cls;
-      } else if (cls == NYIR_SCALAR_UNKNOWN || slot_class[slot] != cls) {
-        slot_mixed[slot] = true;
-      }
-    }
-    needs_reaching_store = false;
-    for (size_t i = 0; i < f->len; ++i) {
-      nyr_inst_t *in = &f->data[i];
-      if (in->op != NYIR_LOAD_LOCAL || in->imm < 0 ||
-          (uint64_t)in->imm >= local_count)
-        continue;
-      size_t slot = (size_t)in->imm;
-      if (slot_seen[slot] && !slot_mixed[slot] &&
-          slot_class[slot] != NYIR_SCALAR_UNKNOWN &&
-          in->scalar_class == NYIR_SCALAR_UNKNOWN) {
-        stable = false;
-        in->scalar_class = slot_class[slot];
-      }
-      if (in->scalar_class == NYIR_SCALAR_UNKNOWN)
-        needs_reaching_store = true;
-    }
-  } else {
-    stable = false;
-  }
-  free(slot_class);
-  free(slot_seen);
-  free(slot_mixed);
-
-  /*
-   * For a load with a nearest reaching store, the store is stronger evidence
-   * than an old class copied from a former occupant of the slot. Address-
-   * taken slots remain conservative because intervening calls can mutate
-   * them through an alias.
-   * Keep the last store per slot, with a single global barrier position.
-   * This is equivalent to the backward search but avoids repeatedly walking
-   * long instruction ranges for loads of unrelated slots.
-   */
-  size_t *last_store = needs_reaching_store && local_count
-                           ? ny_calloc_array(local_count, sizeof(*last_store))
-                           : NULL;
-  size_t barrier = 0;
-  for (size_t i = 0; needs_reaching_store && i < f->len; ++i) {
-    nyr_inst_t *load = &f->data[i];
-    nyr_op_t op = load->op;
-    bool valid_slot = load->imm >= 0 && (uint64_t)load->imm < local_count;
-    if (last_store) {
-      if (op == NYIR_LABEL || op == NYIR_BR || op == NYIR_BR_IF ||
-          op == NYIR_CALL) {
-        barrier = i + 1;
-        continue;
-      }
-      if (valid_slot && (op == NYIR_STORE_LOCAL || op == NYIR_ADDR_LOCAL)) {
-        last_store[load->imm] = op == NYIR_STORE_LOCAL ? i + 1 : 0;
-        continue;
-      }
-    }
-    if (op != NYIR_LOAD_LOCAL || !valid_slot ||
-        load->scalar_class != NYIR_SCALAR_UNKNOWN)
-      continue;
-    size_t j = i;
-    if (last_store) {
-      j = last_store[load->imm];
-      if (j <= barrier)
-        continue;
-    }
-    for (; j > 0; --j) {
-      const nyr_inst_t *prev = &f->data[j - 1];
-      if (prev->op == NYIR_STORE_LOCAL && prev->imm == load->imm) {
-        nyr_scalar_class_t cls = prev->scalar_class;
-        if (cls == NYIR_SCALAR_UNKNOWN && prev->a >= 0 &&
-            (size_t)prev->a < types.value_count) {
-          if (types.value_f64[prev->a] && !types.value_f32[prev->a])
-            cls = NYIR_SCALAR_F64;
-          else if (types.value_f32[prev->a] && !types.value_f64[prev->a])
-            cls = NYIR_SCALAR_F32;
+      nyr_scalar_class_t actual = nyr_pipeline_value_class(
+          f, types_init ? &types : NULL, defs, in->a, 0);
+      if (actual == NYIR_SCALAR_UNKNOWN && has_float_hint && !types_init &&
+          (defs[in->a] != NULL || in->scalar_class == NYIR_SCALAR_UNKNOWN)) {
+        if (!nyr_type_map_init(&types, f, local_count)) {
+          if (defs_heap)
+            free(defs);
+          return false;
         }
-        if (cls != NYIR_SCALAR_UNKNOWN &&
-            load->scalar_class == NYIR_SCALAR_UNKNOWN) {
+        types_init = true;
+        actual = nyr_pipeline_value_class(f, &types, defs, in->a, 0);
+      }
+      if (actual != NYIR_SCALAR_UNKNOWN) {
+        if (in->scalar_class != actual) {
           stable = false;
-          load->scalar_class = cls;
+          in->scalar_class = actual;
         }
-        break;
+      } else if (types_init && in->scalar_class == NYIR_SCALAR_UNKNOWN &&
+                 (size_t)in->a < types.value_count) {
+        if (types.value_f64[in->a] && !types.value_f32[in->a]) {
+          stable = false;
+          in->scalar_class = NYIR_SCALAR_F64;
+        } else if (types.value_f32[in->a] && !types.value_f64[in->a]) {
+          stable = false;
+          in->scalar_class = NYIR_SCALAR_F32;
+        }
       }
-      if (prev->op == NYIR_LABEL || prev->op == NYIR_BR ||
-          prev->op == NYIR_BR_IF || prev->op == NYIR_CALL ||
-          (prev->op == NYIR_ADDR_LOCAL && prev->imm == load->imm))
-        break;
     }
   }
-  free(last_store);
 
   /*
-   * Return register classes are a function-wide ABI contract. A return can
-   * still be UNKNOWN here even after local-store classes are repaired: before
-   * optimization its operand may be a copy/phi whose class was hidden by a
-   * branch join, while this pass's whole-function type map now proves the
-   * optimized producer is f32/f64. Infer the ABI only when every return agrees;
-   * mixed float/integer or f32/f64 exits remain for the verifier to reject
-   * rather than silently changing their calling convention.
+   * Only repair LOAD_LOCAL slots when at least one LOAD_LOCAL has UNKNOWN
+   * class and at least one STORE_LOCAL exists. Phase A has already resolved
+   * every STORE_LOCAL that `types` could classify.
    */
-  nyr_scalar_class_t merged_return = NYIR_SCALAR_UNKNOWN;
-  bool saw_return = false;
-  bool returns_agree = true;
-  for (size_t i = 0; i < f->len; ++i) {
-    const nyr_inst_t *ret = &f->data[i];
-    if (ret->op != NYIR_RET)
-      continue;
-    saw_return = true;
-    nyr_scalar_class_t cls = ret->scalar_class;
-    if (cls != NYIR_SCALAR_F32 && cls != NYIR_SCALAR_F64 && ret->a >= 0 &&
-        (size_t)ret->a < value_count)
-      cls = nyr_pipeline_value_class(f, &types, defs, ret->a, 0);
-    /*
-     * The verifier treats every non-float scalar class as the integer ABI.
-     */
-    if (cls != NYIR_SCALAR_F32 && cls != NYIR_SCALAR_F64)
-      cls = NYIR_SCALAR_I64_RAW;
-    if (merged_return == NYIR_SCALAR_UNKNOWN)
-      merged_return = cls;
-    else if (merged_return != cls)
-      returns_agree = false;
-  }
-  if (saw_return && returns_agree &&
-      (merged_return == NYIR_SCALAR_F32 || merged_return == NYIR_SCALAR_F64)) {
-    for (size_t i = 0; i < f->len; ++i) {
-      nyr_inst_t *ret = &f->data[i];
-      if (ret->op != NYIR_RET || ret->scalar_class != NYIR_SCALAR_UNKNOWN)
-        continue;
+  bool needs_reaching_store = false;
+  if (has_local_store && has_unknown_load && local_count > 0) {
+    nyr_scalar_class_t slot_class_stack[128];
+    uint8_t slot_state_stack[128]; /* 0 = unseen, 1 = single class, 2 = mixed */
+    nyr_scalar_class_t *slot_class = NULL;
+    uint8_t *slot_state = NULL;
+    bool slot_heap = false;
+    if (local_count <= 128) {
+      memset(slot_state_stack, 0, local_count * sizeof(*slot_state_stack));
+      slot_class = slot_class_stack;
+      slot_state = slot_state_stack;
+    } else {
+      slot_class = ny_calloc_array(local_count, sizeof(*slot_class));
+      slot_state = ny_calloc_array(local_count, sizeof(*slot_state));
+      slot_heap = true;
+    }
+    if (slot_class && slot_state) {
+      for (size_t i = 0; i < f->len; ++i) {
+        const nyr_inst_t *in = &f->data[i];
+        if (in->op != NYIR_STORE_LOCAL || in->imm < 0 ||
+            (uint64_t)in->imm >= local_count)
+          continue;
+        nyr_scalar_class_t cls = in->scalar_class;
+        size_t slot = (size_t)in->imm;
+        if (slot_state[slot] == 0) {
+          slot_state[slot] = 1;
+          slot_class[slot] = cls;
+        } else if (slot_state[slot] == 1 &&
+                   (cls == NYIR_SCALAR_UNKNOWN || slot_class[slot] != cls)) {
+          slot_state[slot] = 2;
+        }
+      }
+      for (size_t i = 0; i < f->len; ++i) {
+        nyr_inst_t *in = &f->data[i];
+        if (in->op != NYIR_LOAD_LOCAL ||
+            in->scalar_class != NYIR_SCALAR_UNKNOWN || in->imm < 0 ||
+            (uint64_t)in->imm >= local_count)
+          continue;
+        size_t slot = (size_t)in->imm;
+        if (slot_state[slot] == 1 &&
+            slot_class[slot] != NYIR_SCALAR_UNKNOWN) {
+          stable = false;
+          in->scalar_class = slot_class[slot];
+        } else {
+          needs_reaching_store = true;
+        }
+      }
+    } else {
       stable = false;
-      ret->scalar_class = merged_return;
-      if (ny_trace_enabled("NY_TRACE_ABI"))
-        ny_trace_line("[abi-return]",
-                      "resolve inst=%zu value=v%d class=%s from "
-                      "whole-function return producer facts",
-                      i, ret->a,
-                      merged_return == NYIR_SCALAR_F64 ? "f64" : "f32");
+    }
+    if (slot_heap) {
+      free(slot_class);
+      free(slot_state);
     }
   }
-  free(defs);
-  nyr_type_map_free(&types);
+
+  if (needs_reaching_store && local_count > 0) {
+    size_t last_store_stack[128];
+    size_t *last_store = NULL;
+    bool last_store_heap = false;
+    if (local_count <= 128) {
+      memset(last_store_stack, 0, local_count * sizeof(*last_store_stack));
+      last_store = last_store_stack;
+    } else {
+      last_store = ny_calloc_array(local_count, sizeof(*last_store));
+      last_store_heap = true;
+    }
+    size_t barrier = 0;
+    for (size_t i = 0; i < f->len; ++i) {
+      nyr_inst_t *load = &f->data[i];
+      nyr_op_t op = load->op;
+      if (last_store) {
+        if (op == NYIR_LABEL || op == NYIR_BR || op == NYIR_BR_IF ||
+            op == NYIR_CALL) {
+          barrier = i + 1;
+          continue;
+        }
+        if (op == NYIR_STORE_LOCAL || op == NYIR_ADDR_LOCAL) {
+          if (load->imm >= 0 && (uint64_t)load->imm < local_count)
+            last_store[load->imm] = op == NYIR_STORE_LOCAL ? i + 1 : 0;
+          continue;
+        }
+      }
+      if (op != NYIR_LOAD_LOCAL || load->scalar_class != NYIR_SCALAR_UNKNOWN ||
+          load->imm < 0 || (uint64_t)load->imm >= local_count)
+        continue;
+      if (last_store) {
+        size_t j = last_store[load->imm];
+        if (j <= barrier)
+          continue;
+        const nyr_inst_t *prev = &f->data[j - 1];
+        if (prev->scalar_class != NYIR_SCALAR_UNKNOWN) {
+          stable = false;
+          load->scalar_class = prev->scalar_class;
+        }
+      } else {
+        for (size_t j = i; j > 0; --j) {
+          const nyr_inst_t *prev = &f->data[j - 1];
+          if (prev->op == NYIR_STORE_LOCAL && prev->imm == load->imm) {
+            if (prev->scalar_class != NYIR_SCALAR_UNKNOWN) {
+              stable = false;
+              load->scalar_class = prev->scalar_class;
+            }
+            break;
+          }
+          if (prev->op == NYIR_LABEL || prev->op == NYIR_BR ||
+              prev->op == NYIR_BR_IF || prev->op == NYIR_CALL ||
+              (prev->op == NYIR_ADDR_LOCAL && prev->imm == load->imm))
+            break;
+        }
+      }
+    }
+    if (last_store_heap)
+      free(last_store);
+  }
+
+  if (has_unknown_ret && has_float_hint) {
+    nyr_scalar_class_t merged_return = NYIR_SCALAR_UNKNOWN;
+    bool saw_return = false;
+    bool returns_agree = true;
+    for (size_t i = 0; i < f->len; ++i) {
+      const nyr_inst_t *ret = &f->data[i];
+      if (ret->op != NYIR_RET)
+        continue;
+      saw_return = true;
+      nyr_scalar_class_t cls = ret->scalar_class;
+      if (cls != NYIR_SCALAR_F32 && cls != NYIR_SCALAR_F64 && ret->a >= 0 &&
+          (size_t)ret->a < value_count) {
+        cls = nyr_pipeline_value_class(f, types_init ? &types : NULL, defs,
+                                       ret->a, 0);
+        if (cls == NYIR_SCALAR_UNKNOWN && !types_init) {
+          if (!nyr_type_map_init(&types, f, local_count)) {
+            if (defs_heap)
+              free(defs);
+            return false;
+          }
+          types_init = true;
+          cls = nyr_pipeline_value_class(f, &types, defs, ret->a, 0);
+        }
+      }
+      if (cls != NYIR_SCALAR_F32 && cls != NYIR_SCALAR_F64) {
+        returns_agree = false;
+        break;
+      }
+      if (merged_return == NYIR_SCALAR_UNKNOWN) {
+        merged_return = cls;
+      } else if (merged_return != cls) {
+        returns_agree = false;
+        break;
+      }
+    }
+    if (saw_return && returns_agree &&
+        (merged_return == NYIR_SCALAR_F32 ||
+         merged_return == NYIR_SCALAR_F64)) {
+      bool trace_abi = ny_trace_enabled("NY_TRACE_ABI");
+      for (size_t i = 0; i < f->len; ++i) {
+        nyr_inst_t *ret = &f->data[i];
+        if (ret->op != NYIR_RET || ret->scalar_class != NYIR_SCALAR_UNKNOWN)
+          continue;
+        stable = false;
+        ret->scalar_class = merged_return;
+        if (trace_abi)
+          ny_trace_line("[abi-return]",
+                        "resolve inst=%zu value=v%d class=%s from "
+                        "whole-function return producer facts",
+                        i, ret->a,
+                        merged_return == NYIR_SCALAR_F64 ? "f64" : "f32");
+      }
+    }
+  }
+
+  if (defs_heap)
+    free(defs);
+  if (types_init)
+    nyr_type_map_free(&types);
   return stable;
 }
-
 void nyr_reconcile_local_scalar_classes(nyr_func_t *f) {
   nyr_stamp_local_store_classes(f);
 }
@@ -1088,6 +1115,7 @@ typedef struct {
 static const nyr_pass_control_t nyr_pass_controls[] = {
     {nyr_const_fold, "const_fold"},
     {nyr_peephole, "peephole"},
+    {nyr_vec_fma_fuse, "vec_fma_fuse"},
     {nyr_copy_prop, "copy_prop"},
     {nyr_cse, "cse"},
     /*
@@ -1189,6 +1217,7 @@ static const nyr_pass_control_t nyr_pass_controls[] = {
     {nyr_loop_single_trip, "loop_single_trip"},
     {nyr_loop_unroll_partial, "loop_unroll_partial"},
     {nyr_loop_periodic_unroll, "loop_periodic_unroll"},
+    {nyr_static_array_fold, "static_array_fold"},
     {nyr_iv_elim, "iv_elim"},
     {nyr_gvn_pre, "gvn_pre"},
     {nyr_loop_vectorize, "loop_vectorize"},
@@ -1243,6 +1272,12 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
                                        int opt_level, unsigned options, FILE *dump);
 static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
                                   int opt_level, unsigned options, FILE *dump) {
+  if ((!f || f->len == 0) && !dump && !nyr_disabled_pass &&
+      !nyr_stop_after_pass) {
+    if (stats)
+      memset(stats, 0, sizeof(*stats));
+    return true;
+  }
   nyr_cfg_cache_begin();
   bool ok = nyr_optimize_pipeline_impl(f, stats, opt_level, options, dump);
   nyr_cfg_cache_end();
@@ -1265,16 +1300,6 @@ bool nyr_ir_optimize(nyr_func_t *f, int opt_level) {
 
 bool nyr_ir_optimize_with_options(nyr_func_t *f, int opt_level,
                                   unsigned options) {
-  /*
-   * Execution-regression profiling needs the before/after counts, so the
-   * no-stats variant supplies a scratch stats record when profiling is on.
-   */
-  if (getenv("NYTRIX_FINGERPRINT_PROFILE")) {
-    nyr_opt_stats_t profile_stats;
-    bool ok =
-        nyr_optimize_pipeline(f, &profile_stats, opt_level, options, NULL);
-    return ok;
-  }
   return nyr_optimize_pipeline(f, NULL, opt_level, options, NULL);
 }
 
@@ -2144,7 +2169,8 @@ static bool nyr_run_finish_scalar(nyr_func_t *f, nyr_opt_stats_t *stats,
       if (in->op == NYIR_NOP)
         continue;
       if (in->op == NYIR_RET) {
-        ret_count++;
+        if (++ret_count > 1)
+          break;
         continue;
       }
       if (nyr_is_barrier(in->op) || in->op == NYIR_ALLOCA ||
@@ -2153,7 +2179,8 @@ static bool nyr_run_finish_scalar(nyr_func_t *f, nyr_opt_stats_t *stats,
         has_barrier_or_alloca = true;
         break;
       }
-      active_non_ret++;
+      if (++active_non_ret > 1)
+        break;
     }
     if (!has_barrier_or_alloca && ret_count <= 1 && active_non_ret <= 1)
       minimal_straightline = true;
@@ -2163,7 +2190,8 @@ static bool nyr_run_finish_scalar(nyr_func_t *f, nyr_opt_stats_t *stats,
       nyr_run_pass(f, nyr_dce, stats, dump, ok);
     nyr_run_pass(f, nyr_compact, stats, dump, ok);
   } else {
-    static bool (*const base[])(nyr_func_t *) = {nyr_const_fold,
+    static bool (*const base[])(nyr_func_t *) = {nyr_static_array_fold,
+                                                 nyr_const_fold,
                                                  nyr_strength_reduce,
                                                  nyr_narrow,
                                                  nyr_peephole,
@@ -2175,7 +2203,7 @@ static bool nyr_run_finish_scalar(nyr_func_t *f, nyr_opt_stats_t *stats,
                                                  nyr_tbuf_scalar_len,
                                                  nyr_tbuf_private_object,
                                                  nyr_tbuf_promote_alloca};
-    nyr_run_seq(f, base, 12, stats, dump, ok);
+    nyr_run_seq(f, base, 13, stats, dump, ok);
     if (*ok && !has_locals) {
       /*
        * Late unrolling can turn the last dynamic accesses of a stack
@@ -2185,7 +2213,15 @@ static bool nyr_run_finish_scalar(nyr_func_t *f, nyr_opt_stats_t *stats,
       for (size_t i = 0; i < f->len; ++i)
         if (f->data[i].op == NYIR_ALLOCA && f->data[i].imm > 0 &&
             f->data[i].imm <= 128) { stack_object = true; break; }
-      if (stack_object && !getenv("NYTRIX_NO_LATE_SROA"))
+      static _Atomic int no_late_sroa_cached = -1;
+      int no_late_sroa =
+          atomic_load_explicit(&no_late_sroa_cached, memory_order_relaxed);
+      if (no_late_sroa < 0) {
+        no_late_sroa = getenv("NYTRIX_NO_LATE_SROA") != NULL ? 1 : 0;
+        atomic_store_explicit(&no_late_sroa_cached, no_late_sroa,
+                              memory_order_relaxed);
+      }
+      if (stack_object && !no_late_sroa)
         nyr_run_pass(f, nyr_sroa_scalar, stats, dump, ok);
     }
     if (*ok && has_locals) {
@@ -2243,6 +2279,8 @@ static void nyr_run_post_inline_global_promote(nyr_func_t *f,
                                                FILE *dump, bool *ok) {
   if (!*ok || nyr_pass_stopped || nyr_post_inline_global_promote_disabled())
     return;
+  if (!dump && !nyr_stop_after_pass && !nyr_has_control_flow(f))
+    return;
   uint64_t fp_lgp = nyr_debug_fingerprint(f);
   nyr_run_pass(f, nyr_loop_global_promote, stats, dump, ok);
   if (*ok && !nyr_pass_stopped && nyr_debug_fingerprint(f) != fp_lgp) {
@@ -2268,9 +2306,10 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
                                           memory_order_relaxed))
     atexit(nyr_compile_profile_report);
   nyr_pass_stopped = false;
-  if (!nyr_pass_control_valid(nyr_disabled_pass) ||
-      !nyr_pass_control_valid(nyr_stop_after_pass)) {
-    const char *bad = !nyr_pass_control_valid(nyr_disabled_pass)
+  if ((nyr_disabled_pass && !nyr_pass_control_valid(nyr_disabled_pass)) ||
+      (nyr_stop_after_pass && !nyr_pass_control_valid(nyr_stop_after_pass))) {
+    const char *bad =
+        (nyr_disabled_pass && !nyr_pass_control_valid(nyr_disabled_pass))
                           ? nyr_disabled_pass
                           : nyr_stop_after_pass;
     fprintf(stderr, "native NYIR: unknown optimizer pass '%s'\n", bad);
@@ -2283,6 +2322,16 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
   };
   nyr_maintenance_scope_t *outer_maintenance = nyr_maintenance_scope;
   nyr_maintenance_scope = &maintenance;
+  nyr_opt_stats_t profile_stats;
+  static _Atomic int fp_prof_cached = -1;
+  int fp_prof = atomic_load_explicit(&fp_prof_cached, memory_order_relaxed);
+  if (fp_prof < 0) {
+    fp_prof = getenv("NYTRIX_FINGERPRINT_PROFILE") != NULL ? 1 : 0;
+    atomic_store_explicit(&fp_prof_cached, fp_prof, memory_order_relaxed);
+  }
+  bool profile_this = f && f->len > 0 && fp_prof != 0;
+  if (profile_this && !stats)
+    stats = &profile_stats;
   if (stats) {
     memset(stats, 0, sizeof(*stats));
     nyr_collect_stats(f, &stats->before_insts, &stats->before_values,
@@ -2298,7 +2347,6 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
 #if !defined(NYR_NO_EVAL)
   nyr_pipeline_grew = false;
 #endif
-  bool profile_this = getenv("NYTRIX_FINGERPRINT_PROFILE") && f && f->len > 0;
   if (profile_this) {
     nyr_ir_func_free(&profile_before);
     profile_before_valid = nyr_ir_func_clone(f, &profile_before);
@@ -2352,7 +2400,8 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
                                                nyr_cfg_simplify,
                                                nyr_compact_if_sparse};
     nyr_run_seq(f, p2, 11, stats, dump, &ok);
-    if (ok && !nyr_pass_stopped)
+    if (ok && !nyr_pass_stopped &&
+        (dump || nyr_stop_after_pass || nyr_has_control_flow(f)))
       nyr_run_pass(f, nyr_loop_global_promote, stats, dump, &ok);
     if (ok && !nyr_pass_stopped &&
         (!nyr_has_control_flow(f) || nyr_cf_mem2reg_enabled)) {
@@ -2391,16 +2440,16 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
           (!nyr_has_control_flow(f) || nyr_cf_mem2reg_enabled))
         nyr_run_pass(f, nyr_mem2reg, stats, dump, &ok);
       static bool (*const post_inline1[])(nyr_func_t *) = {
-          nyr_const_fold, nyr_sccp, nyr_copy_prop};
+          nyr_static_array_fold, nyr_const_fold, nyr_sccp, nyr_copy_prop};
       static bool (*const post_inline2[])(nyr_func_t *) = {
           nyr_cfg_simplify, nyr_if_convert, nyr_dce};
       /*
        * Inlining exposes constants and dead branch structure recursively.
        */
       uint64_t fp1 = nyr_debug_fingerprint(f);
-      nyr_run_seq(f, post_inline1, 3, stats, dump, &ok);
+      nyr_run_seq(f, post_inline1, 4, stats, dump, &ok);
       if (ok && nyr_debug_fingerprint(f) != fp1) {
-        nyr_run_seq(f, post_inline1, 3, stats, dump, &ok);
+        nyr_run_seq(f, post_inline1, 4, stats, dump, &ok);
       }
       if (ok)
         nyr_run_seq(f, post_inline2, 3, stats, dump, &ok);
@@ -2441,9 +2490,10 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
       nyr_run_pass(f, nyr_loop_periodic_unroll, stats, dump, &ok);
       if (ok && !nyr_pass_stopped && f->len != pre_per_len) {
         static bool (*const post_per[])(nyr_func_t *) = {
-            nyr_const_fold, nyr_peephole,        nyr_copy_prop, nyr_dce,
-            nyr_licm,       nyr_ilp_reassociate, nyr_licm,      nyr_cse};
-        nyr_run_seq(f, post_per, 8, stats, dump, &ok);
+            nyr_static_array_fold, nyr_const_fold, nyr_peephole,
+            nyr_copy_prop,         nyr_dce,        nyr_licm,
+            nyr_ilp_reassociate,   nyr_licm,       nyr_cse};
+        nyr_run_seq(f, post_per, 9, stats, dump, &ok);
       }
     }
     if (ok && !nyr_pass_stopped && nyr_has_loop(f)) {
@@ -2477,15 +2527,25 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
                                                       nyr_dce};
       nyr_run_seq(f, c_canon, 3, stats, dump, &ok);
     }
-    if (ok && !nyr_pass_stopped && nyr_has_loop(f))
+    if (ok && !nyr_pass_stopped && nyr_has_loop(f)) {
+      uint64_t pre_abs_fp = nyr_debug_fingerprint(f);
       nyr_run_pass(f, nyr_abs_range_fold, stats, dump, &ok);
+      if (ok && !nyr_pass_stopped && nyr_debug_fingerprint(f) != pre_abs_fp) {
+        static bool (*const post_abs_o2[])(nyr_func_t *) = {
+            nyr_dce, nyr_licm, nyr_cse, nyr_copy_prop, nyr_dce};
+        nyr_run_seq(f, post_abs_o2, 5, stats, dump, &ok);
+      }
+    }
     if (ok && !(options & NYR_IR_OPT_DISABLE_VECTORIZATION) &&
-        !nyr_pass_stopped && nyr_has_loop(f))
+        !nyr_pass_stopped && nyr_has_loop(f)) {
       nyr_run_pass(f,
                    (options & NYR_IR_OPT_AVX2_VECTORIZE)
                        ? nyr_loop_vectorize_avx2
                        : nyr_loop_vectorize,
                    stats, dump, &ok);
+      if (ok && (options & NYR_IR_OPT_FMA_FUSE) && !nyr_pass_stopped)
+        nyr_run_pass(f, nyr_vec_fma_fuse, stats, dump, &ok);
+    }
     if (ok && !nyr_pass_stopped && nyr_has_loop(f))
       nyr_run_pass(f, nyr_iv_elim, stats, dump, &ok);
     if (ok && !nyr_pass_stopped && nyr_has_loop(f)) {
@@ -2543,6 +2603,8 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
         !nyr_pass_stopped) {
       size_t pre_slp_vec = nyr_count_vec_ops(f);
       nyr_run_pass(f, nyr_slp_vectorize, stats, dump, &ok);
+      if (ok && (options & NYR_IR_OPT_FMA_FUSE) && !nyr_pass_stopped)
+        nyr_run_pass(f, nyr_vec_fma_fuse, stats, dump, &ok);
       if (ok && !nyr_pass_stopped && nyr_count_vec_ops(f) > pre_slp_vec &&
           nyr_has_loop(f))
         nyr_run_pass(f, nyr_licm_post_vectorize, stats, dump, &ok);
@@ -2666,10 +2728,10 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
         nyr_run_pass(f, nyr_loop_periodic_unroll, stats, dump, &ok);
         if (ok && !nyr_pass_stopped && f->len != pre_per_len) {
           static bool (*const post_per_o3[])(nyr_func_t *) = {
-              nyr_const_fold, nyr_peephole,        nyr_copy_prop,
-              nyr_dce,        nyr_licm,            nyr_ilp_reassociate,
-              nyr_licm};
-          nyr_run_seq(f, post_per_o3, 7, stats, dump, &ok);
+              nyr_static_array_fold, nyr_const_fold, nyr_peephole,
+              nyr_copy_prop,         nyr_dce,        nyr_licm,
+              nyr_ilp_reassociate,   nyr_licm};
+          nyr_run_seq(f, post_per_o3, 8, stats, dump, &ok);
         }
       }
       /*
@@ -2696,17 +2758,35 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
           nyr_run_seq(f, pre_vec_canon_nocse, 8, stats, dump, &ok);
         }
       }
-      if (ok && !nyr_pass_stopped)
+      if (ok && !nyr_pass_stopped) {
+        uint64_t pre_abs_fp = nyr_debug_fingerprint(f);
         nyr_run_pass(f, nyr_abs_range_fold, stats, dump, &ok);
-      if (ok && getenv("NYTRIX_DUMP_PREVEC_NYIR"))
+        if (ok && !nyr_pass_stopped && nyr_debug_fingerprint(f) != pre_abs_fp) {
+          static bool (*const post_abs_o3[])(nyr_func_t *) = {
+              nyr_dce, nyr_licm, nyr_cse, nyr_copy_prop, nyr_dce};
+          nyr_run_seq(f, post_abs_o3, 5, stats, dump, &ok);
+        }
+      }
+      static _Atomic int dump_prevec_cached = -1;
+      int dump_prevec =
+          atomic_load_explicit(&dump_prevec_cached, memory_order_relaxed);
+      if (dump_prevec < 0) {
+        dump_prevec = getenv("NYTRIX_DUMP_PREVEC_NYIR") != NULL ? 1 : 0;
+        atomic_store_explicit(&dump_prevec_cached, dump_prevec,
+                              memory_order_relaxed);
+      }
+      if (ok && dump_prevec)
         nyr_dump(stderr, f, "prevec");
       if (ok && !(options & NYR_IR_OPT_DISABLE_VECTORIZATION) &&
-          !nyr_pass_stopped)
+          !nyr_pass_stopped) {
         nyr_run_pass(f,
                      (options & NYR_IR_OPT_AVX2_VECTORIZE)
                          ? nyr_loop_vectorize_avx2
                          : nyr_loop_vectorize,
                      stats, dump, &ok);
+        if (ok && (options & NYR_IR_OPT_FMA_FUSE) && !nyr_pass_stopped)
+          nyr_run_pass(f, nyr_vec_fma_fuse, stats, dump, &ok);
+      }
       /*
        * Length alone misses in-place rewrites and equal-sized CFG changes.
        */
@@ -2726,12 +2806,15 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
         nyr_run_seq(f, pre_vec_canon_late, 11, stats, dump, &ok);
       }
       if (ok && unrolled_ssa && !(options & NYR_IR_OPT_DISABLE_VECTORIZATION) &&
-          !nyr_pass_stopped)
+          !nyr_pass_stopped) {
         nyr_run_pass(f,
                      (options & NYR_IR_OPT_AVX2_VECTORIZE)
                          ? nyr_loop_vectorize_avx2
                          : nyr_loop_vectorize,
                      stats, dump, &ok);
+        if (ok && (options & NYR_IR_OPT_FMA_FUSE) && !nyr_pass_stopped)
+          nyr_run_pass(f, nyr_vec_fma_fuse, stats, dump, &ok);
+      }
       /*
        * Vectorized loops still recompute invariant address arithmetic
        * (row offsets); the pre-vectorization LICM keeps it in place on
@@ -2823,14 +2906,16 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
             !(options & NYR_IR_OPT_DISABLE_VECTORIZATION))
           nyr_run_pass(f, nyr_memcombine, stats, dump, &ok);
       }
-      if (ok && !(options & NYR_IR_OPT_DISABLE_VECTORIZATION) &&
-          !nyr_pass_stopped) {
-        size_t pre_slp_vec = nyr_count_vec_ops(f);
-        nyr_run_pass(f, nyr_slp_vectorize, stats, dump, &ok);
-        if (ok && !nyr_pass_stopped && nyr_count_vec_ops(f) > pre_slp_vec &&
-            nyr_has_loop(f))
-          nyr_run_pass(f, nyr_licm_post_vectorize, stats, dump, &ok);
-      }
+    if (ok && !(options & NYR_IR_OPT_DISABLE_VECTORIZATION) &&
+        !nyr_pass_stopped) {
+      size_t pre_slp_vec = nyr_count_vec_ops(f);
+      nyr_run_pass(f, nyr_slp_vectorize, stats, dump, &ok);
+      if (ok && (options & NYR_IR_OPT_FMA_FUSE) && !nyr_pass_stopped)
+        nyr_run_pass(f, nyr_vec_fma_fuse, stats, dump, &ok);
+      if (ok && !nyr_pass_stopped && nyr_count_vec_ops(f) > pre_slp_vec &&
+          nyr_has_loop(f))
+        nyr_run_pass(f, nyr_licm_post_vectorize, stats, dump, &ok);
+    }
       if (ok && !nyr_pass_stopped)
         nyr_run_pass(f, nyr_tbuf_inline, stats, dump, &ok);
       if (ok && !nyr_pass_stopped)
@@ -2842,32 +2927,63 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
       nyr_run_pass(f, nyr_icp_profile, stats, dump, &ok);
     if (ok)
       nyr_run_pass(f, nyr_block_layout, stats, dump, &ok);
-    if (ok && nyr_has_control_flow(f))
-      nyr_run_pass(f, nyr_invert_fallthrough_branches, stats, dump, &ok);
+    bool inv_changed = false;
     if (ok) {
       /*
        * arm_sink moves the shared shape of switch arms below their join;
-       * the second if-conversion round then flattens the emptied arms.
-       */
-      static bool (*const cfg[])(nyr_func_t *) = {
-          nyr_cfg_simplify, nyr_phiopt,       nyr_if_convert,
-          nyr_arm_sink,     nyr_dce,          nyr_cfg_simplify,
-          nyr_phiopt,       nyr_if_convert,   nyr_select_chain_fold,
-          nyr_peephole,     nyr_copy_prop,    nyr_dce};
-      /*
-       * Join splitting may only reshape loops nothing will vectorize.
+       * iterating lets multi-level switches flatten into branchless selects
+       * before invert_fallthrough_branches reshapes loop/branch edges.
        */
       nyr_ifconv_late = true;
-      nyr_run_seq(f, cfg, 12, stats, dump, &ok);
+      static bool (*const cfg_init[])(nyr_func_t *) = {
+          nyr_cfg_simplify, nyr_phiopt, nyr_if_convert};
+      nyr_run_seq(f, cfg_init, 3, stats, dump, &ok);
+      for (int round = 0; round < 4 && ok && !nyr_pass_stopped; ++round) {
+        uint64_t pre_sink = nyr_debug_fingerprint(f);
+        nyr_run_pass(f, nyr_arm_sink, stats, dump, &ok);
+        if (!ok || nyr_pass_stopped || nyr_debug_fingerprint(f) == pre_sink)
+          break;
+        static bool (*const post_sink[])(nyr_func_t *) = {
+            nyr_dce, nyr_cfg_simplify, nyr_phiopt, nyr_if_convert};
+        nyr_run_seq(f, post_sink, 4, stats, dump, &ok);
+      }
+      if (ok && !nyr_pass_stopped) {
+        static bool (*const cfg_tail[])(nyr_func_t *) = {
+            nyr_select_chain_fold, nyr_peephole, nyr_copy_prop, nyr_dce};
+        nyr_run_seq(f, cfg_tail, 4, stats, dump, &ok);
+      }
       nyr_ifconv_late = false;
+      if (ok && !nyr_pass_stopped && nyr_has_loop(f))
+        nyr_run_pass(f, nyr_join_load_fold, stats, dump, &ok);
+    }
+    if (ok && nyr_has_control_flow(f)) {
+      uint64_t pre_inv_fp = nyr_debug_fingerprint(f);
+      nyr_run_pass(f, nyr_invert_fallthrough_branches, stats, dump, &ok);
+      inv_changed =
+          ok && !nyr_pass_stopped && nyr_debug_fingerprint(f) != pre_inv_fp;
     }
     if (ok && !nyr_pass_stopped) {
-      static bool (*const gvn_cleanup[])(nyr_func_t *) = {
+      static bool (*const gvn_cleanup_pre[])(nyr_func_t *) = {
           nyr_dead_alloc_elim,  nyr_loop_store_promote, nyr_iv_merge,
           nyr_addr_reassoc,     nyr_addr_base_reassoc,  nyr_addr_const_sink,
-          nyr_copy_prop,        nyr_gvn_pre,            nyr_range_check_fold,
-          nyr_dce,              nyr_compact_if_sparse};
-      nyr_run_seq(f, gvn_cleanup, 11, stats, dump, &ok);
+          nyr_copy_prop,        nyr_gvn_pre};
+      nyr_run_seq(f, gvn_cleanup_pre, 8, stats, dump, &ok);
+      if (ok && !nyr_pass_stopped) {
+        uint64_t pre_rc_fp = nyr_debug_fingerprint(f);
+        nyr_run_pass(f, nyr_range_check_fold, stats, dump, &ok);
+        if (ok && !nyr_pass_stopped &&
+            (inv_changed || nyr_debug_fingerprint(f) != pre_rc_fp)) {
+          static bool (*const post_rc[])(nyr_func_t *) = {
+              nyr_dce, nyr_licm_post_vectorize, nyr_cse, nyr_copy_prop,
+              nyr_dce};
+          nyr_run_seq(f, post_rc, 5, stats, dump, &ok);
+        }
+      }
+      if (ok && !nyr_pass_stopped) {
+        static bool (*const gvn_cleanup_post[])(nyr_func_t *) = {
+            nyr_dce, nyr_compact_if_sparse};
+        nyr_run_seq(f, gvn_cleanup_post, 2, stats, dump, &ok);
+      }
       /*
        * Invariant: running iv_merge after address reassociation/GVN merges newly exposed constant-offset sibling IVs while preserving SSA verified by iv_merge's nyr_ir_verify.
        */
@@ -2907,9 +3023,26 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
           nyr_loop_eq_step, nyr_loop_guard_hoist, nyr_loop_sub_iv,
           nyr_mem_dse, nyr_dce};
       nyr_run_seq(f, loop_tail, 5, stats, dump, &ok);
+      bool has_divmod = false;
+      for (size_t k = 0; k < f->len; ++k) {
+        if (f->data[k].op == NYIR_MOD_I64 || f->data[k].op == NYIR_DIV_I64) {
+          has_divmod = true;
+          break;
+        }
+      }
+      if (ok && !nyr_pass_stopped && has_divmod) {
+        uint64_t pre_sr_fp = nyr_debug_fingerprint(f);
+        nyr_run_pass(f, nyr_strength_reduce, stats, dump, &ok);
+        if (ok && !nyr_pass_stopped && nyr_debug_fingerprint(f) != pre_sr_fp) {
+          static bool (*const post_sr[])(nyr_func_t *) = {
+              nyr_copy_prop, nyr_dce};
+          nyr_run_seq(f, post_sr, 2, stats, dump, &ok);
+        }
+      }
     }
     if (ok && !nyr_pass_stopped && !(options & NYR_IR_OPT_DISABLE_VECTORIZATION) &&
         nyr_has_loop(f)) {
+      nyr_run_pass(f, nyr_alias_analysis, stats, dump, &ok);
       size_t pre_vrt_len = f->len;
       nyr_run_pass(f, nyr_vec_reg_tile, stats, dump, &ok);
       if (ok && !nyr_pass_stopped && f->len != pre_vrt_len) {
@@ -3035,7 +3168,14 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
                       stats->after_ops, NYIR_OP_COUNT);
   if (ok)
     nyr_refresh_metadata(f);
-  if (ok && getenv("NYTRIX_DUMP_FINAL_NYIR"))
+  static _Atomic int dump_final_cached = -1;
+  int dump_final =
+      atomic_load_explicit(&dump_final_cached, memory_order_relaxed);
+  if (dump_final < 0) {
+    dump_final = getenv("NYTRIX_DUMP_FINAL_NYIR") != NULL ? 1 : 0;
+    atomic_store_explicit(&dump_final_cached, dump_final, memory_order_relaxed);
+  }
+  if (ok && dump_final)
     nyr_dump(stderr, f, "final");
 
   if (dump && getenv("NYTRIX_FULL_NYIR_DUMP")) {

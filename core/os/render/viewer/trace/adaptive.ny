@@ -7,7 +7,9 @@ use core.math (sqrt,floor)
 use core.math.physics.bvh (read_f,write_f,low,high)
 
 fn _pixels(ptr p) int { int(read_f(p,0)) }
+
 fn _tiles(ptr p) int { int(read_f(p,1)) }
+
 fn _prefix(ptr p) ptr { p+8*(4+2*_pixels(p)) }
 
 fn create(int pixels,int tiles) ptr {
@@ -33,6 +35,7 @@ fn observe(ptr p,int i,f64 old_mean,f64 sample,int n) {
 }
 
 fn target(ptr p,int i) int { p ? int(read_f(p,4+_pixels(p)+i)) : 0 }
+
 fn steps(ptr p) int { p ? int(read_f(p,2)) : 0 }
 
 fn allocate(ptr p,ptr schedule,int w,int h,int size,int cols,int pilot,int final_spp) bool {

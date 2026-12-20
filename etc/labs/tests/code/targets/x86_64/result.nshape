@@ -1,0 +1,94 @@
+shape oracle_result_allocation_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result allocation]
+  template ny-test-case
+  flags "--native-result-oracle=42"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+def p = malloc(8)
+store64_i(p, 42, 0)
+load64_i(p, 0)
+NY
+}
+
+shape oracle_result_call_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result call]
+  template ny-test-case
+  flags "--native-result-oracle=42"
+  expect compile_and_run
+  source ny <<'NY'
+fn twice(i64 x) i64 { x * 2 }
+twice(21)
+NY
+}
+
+shape oracle_result_list_mutate_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result list mutation]
+  template ny-test-case
+  flags "--native-result-oracle=42"
+  expect compile_and_run
+  source ny <<'NY'
+mut values = [20]
+values = values.append(22)
+def popped = values.pop()
+values[0] + popped
+NY
+}
+
+shape oracle_result_list_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result list]
+  template ny-test-case
+  flags "--native-result-oracle=42"
+  expect compile_and_run
+  source ny <<'NY'
+def values = [20, 22]
+values[0] + values[1]
+NY
+}
+
+shape oracle_result_loop_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result loop]
+  template ny-test-case
+  flags "--native-result-oracle=28"
+  expect compile_and_run
+  source ny <<'NY'
+mut sum = 0
+for x in 1..7 { sum = sum + x }
+sum
+NY
+}
+
+shape oracle_result_scalar_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result scalar]
+  template ny-test-case
+  flags "--native-result-oracle=42"
+  expect compile_and_run
+  source ny <<'NY'
+6 * 7
+NY
+}
+
+shape oracle_result_string_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result string]
+  template ny-test-case
+  flags "--native-result-oracle=42"
+  expect compile_and_run
+  source ny <<'NY'
+def text = "nytrix"
+text.len * 7
+NY
+}

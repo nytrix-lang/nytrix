@@ -64,7 +64,6 @@ fn exercise() {
    capture(gi,texture,int(255.0*sqrt(value)+0.5),"GI diffuse cache")
    assert(bucket.show_filtered(gi,false) && bucket.output_linear(gi)==raw,"ordinary raw output remains selectable")
    assert(bucket.show_filtered(gi,true),"restore cached output")
-
    def indirect=bucket.create(tree,m,32,16,8,1,1,7,1,true,[],false,true)
    assert(indirect,"indirect job")
    defer { bucket.release(indirect) }

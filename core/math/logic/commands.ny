@@ -6,7 +6,7 @@ module core.math.logic.commands(
    new_registry, register, standard_registry, run, metadata, names)
 use core
 use core.str as str
-use core.compiler.syntax as syntax
+use core.comp.syntax as syntax
 use core.math.logic.solve as solve
 
 fn _arg_count(any args) int {

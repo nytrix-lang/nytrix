@@ -1,3 +1,69 @@
+shape x86_elf32_object_call {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native object elf32 x86 nyir reloc call]
+  template ny-test-case
+  flags "--native-backend x86 --nyr-verify -emit-only -o /tmp/nytrix-native-elf32-object-call.o"
+  expect compile_and_run
+  source ny <<'NY'
+fn add3(i64 a, i64 b, i64 c) i64 {
+  a + b + c
+}
+
+add3(4, 5, 6)
+NY
+}
+
+shape x86_elf32_object_call7 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native object elf32 x86 nyir reloc call]
+  template ny-test-case
+  flags "--native-backend x86 --nyr-verify -emit-only -o /tmp/nytrix-native-elf32-object-call7.o"
+  expect compile_and_run
+  source ny <<'NY'
+fn add7(i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 g) i64 {
+  a + b + c + d + e + f + g
+}
+
+add7(1, 2, 3, 4, 5, 6, 7)
+NY
+}
+
+shape x86_elf32_object_control {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native object elf32 x86 nyir control]
+  template ny-test-case
+  flags "--native-backend x86 --nyr-verify -emit-only -o /tmp/nytrix-native-elf32-object-control.o"
+  expect compile_and_run
+  source ny <<'NY'
+mut s = 0
+for i in 0..4 {
+  s += i
+}
+if s == 6 { 11 } else { 22 }
+NY
+}
+
+shape x86_elf32_object_divmod {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native object elf32 x86 nyir divmod]
+  template ny-test-case
+  flags "--native-backend x86 --nyr-verify -emit-only -o /tmp/nytrix-native-elf32-object-divmod.o"
+  expect compile_and_run
+  source ny <<'NY'
+def a = 10
+def b = 3
+(a / b) + (a % b)
+NY
+}
+
 shape x86_elf32_object_writer {
   ci windows-skip
   family "runtime-native"

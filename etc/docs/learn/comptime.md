@@ -73,14 +73,14 @@ then compile or test the resulting program through its intended backend.
 | Introduce a new source form | A macro handler |
 | Rewrite an existing form | A deterministic rewriter |
 
-The syntax registry lives under `core.compiler.syntax`. Macro and rewrite
+The syntax registry lives under `core.comp.syntax`. Macro and rewrite
 handlers transform accepted source forms into expanded syntax; their output
 still needs to compile and run on the intended backend. See the
 [registry reference](../spec/comptime.md#syntax-extension-registry) for local
 and process-wide registries, handler lookup, and expansion operations.
 
 ```bash
-ny doc get core.compiler.syntax
+ny doc get core.comp.syntax
 ny doc search --symbols register_macro_in
 ```
 

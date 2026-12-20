@@ -39,8 +39,14 @@ fn _lll_big_float(any x) f64 {
 fn _lll_float(any x) f64 { is_bigint(x) ? _lll_big_float(x) : float(x) }
 
 fn _lll_big_float_scaled(any x, int scale_digits) f64 {
-   mut out = __bigint_to_f64(Z(x))
-   if scale_digits != 0 { out *= pow(10.0, 0.0 - float(scale_digits)) }
+   mut f64 out = __bigint_to_f64(Z(x))
+   if scale_digits != 0 {
+      ;; `pow` returns `any` because it also supports integer powers. This
+      ;; branch is strictly floating point; make the conversion explicit so
+      ;; native lowering keeps both operands in the f64 ABI class.
+      def f64 factor = float(pow(10.0, 0.0 - float(scale_digits)))
+      out = out * factor
+   }
    out
 }
 

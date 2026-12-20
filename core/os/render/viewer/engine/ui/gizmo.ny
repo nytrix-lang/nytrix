@@ -167,7 +167,7 @@ fn _gizmo_editor_preferences() bool {
 
 fn _gizmo_has_selection(bool editor_preferences) bool {
    !(_gui_show_inspector && _gui_inspector_tab==3) && _scene_selected &&
-      (editor_preferences || _scene_selection_rect) && is_dict(active_scene) && show_scene
+   (editor_preferences || _scene_selection_rect) && is_dict(active_scene) && show_scene
 }
 
 fn _gizmo_draw_bounds(list b) bool {

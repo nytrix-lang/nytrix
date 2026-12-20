@@ -110,7 +110,6 @@ assert(is_dict(base) && int(base.get("gpu_parts_count"))==4,"baseline four parts
 def reference=capture(base)
 assert(int(reference.get("draws"))==4,"baseline four Vulkan draws")
 vk.wait_idle() scene.destroy_scene(base)
-
 _=ffi.any3(setter,"NY_GLTF_MATERIAL_ATLAS","1",1)
 def atlas=scene.load_scene_mesh(dir+"/atlas.gltf","Atlas materials")
 def records=atlas.get("mat_records")
@@ -124,7 +123,6 @@ print(["atlas page",page,vk.texture_size(page),rect0,rect1])
 def atlas_capture=capture(atlas)
 compare(reference,atlas_capture,"atlas")
 vk.wait_idle() scene.destroy_scene(atlas)
-
 _=ffi.any3(setter,"NY_UI_VERTEX_MATERIAL_BATCH","1",1)
 _=ffi.any3(setter,"NY_GLTF_TEXEL_DENSITY","71",1)
 _=ffi.any3(setter,"NY_GLTF_TEXEL_DENSITY_TOLERANCE","5",1)
@@ -137,6 +135,7 @@ for d in ds {
    def s=d.get("density")
    assert(int(s.get("triangles"))==2 && float(s.get("min"))>=67.45 && float(s.get("max"))<=74.55,"world-space texel density enforced")
 }
+
 def batched=capture(master)
 assert(int(batched.get("draws"))==1,"Vulkan draw reduction")
 compare(reference,batched,"master")
@@ -149,7 +148,6 @@ mut int changed=0
 for i in range(128*128*4) { if load8(before,i)!=load8(after,i) { changed+=1 } }
 assert(changed>100,"edited instance actually changes native pixels")
 vk.wait_idle() scene.destroy_scene(edited)
-
 _=ffi.any3(setter,"NY_GLTF_TEXEL_DENSITY","150",1)
 def rejected=scene.load_scene_mesh(dir+"/reject.gltf","Density rejection")
 assert(!rejected.get("vertex_material_batch",false) && int(rejected.get("gpu_parts_count"))==4,"density mismatch falls back to original draws")

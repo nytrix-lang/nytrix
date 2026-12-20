@@ -85,6 +85,7 @@ fn set_live(bool enabled) {
 }
 
 fn busy() bool { pending || discard || geometry_invalid || (job && !paused && !bucket.finished(job)) }
+
 fn wants_update() bool { busy() || ((follow || live) && job && !paused) }
 
 fn invalidate_geometry() {
@@ -107,7 +108,7 @@ fn _emission(dict scene) list {
       def ext=is_dict(extensions) ? extensions.get("KHR_materials_emissive_strength",{}) : {}
       def strength=is_dict(ext) ? max(0.0,float(ext.get("emissiveStrength",1.0))) : 1.0
       emitters=emitters.append([max(0.0,float(rgb.get(0,0.0)))*strength,
-         max(0.0,float(rgb.get(1,0.0)))*strength,max(0.0,float(rgb.get(2,0.0)))*strength])
+            max(0.0,float(rgb.get(1,0.0)))*strength,max(0.0,float(rgb.get(2,0.0)))*strength])
    }
    emitters
 }
@@ -180,8 +181,8 @@ fn _pick_source_part(list candidates,dict display) any {
    for candidate in candidates {
       if !is_dict(candidate) { continue }
       if int(candidate.get("base_color_u32",-1))==int(display.get("base_color_u32",-2)) &&
-         int(candidate.get("emissive_u32",0))==int(display.get("emissive_u32",0)) &&
-         int(candidate.get("material_u32",0))==int(display.get("material_u32",0)) { return candidate }
+      int(candidate.get("emissive_u32",0))==int(display.get("emissive_u32",0)) &&
+      int(candidate.get("material_u32",0))==int(display.get("material_u32",0)) { return candidate }
    }
    candidates[0]
 }
@@ -190,8 +191,8 @@ fn _draft_matches(dict edit,dict part) bool {
    ;; The mesh editor indexes the authored accessor. Only substitute a
    ;; packed part when both the vertex and corner streams prove the mapping.
    if int(part.get("draft_node",-1))!=int(edit.get("node",-2)) ||
-      int(part.get("vcnt",0))!=int(edit.get("count",-1)) ||
-      int(part.get("primitive_mode",4))!=4 { return false }
+   int(part.get("vcnt",0))!=int(edit.get("count",-1)) ||
+   int(part.get("primitive_mode",4))!=4 { return false }
    def int count=int(edit.get("count",0)), corners=int(edit.get("corners",0))
    def ptr vp=part.get("vptr",0),ip=part.get("iptr",0)
    if !vp || (ip ? int(part.get("icnt",0)) : count)!=corners { return false }
@@ -203,8 +204,8 @@ fn _draft_matches(dict edit,dict part) bool {
    for i in range(count) {
       def list xyz=vertices.original(edit,i)
       if xyz.len!=3 || abs(float(xyz[0])-float(load32_f32(vp,64*i)))>0.000001 ||
-         abs(float(xyz[1])-float(load32_f32(vp,64*i+4)))>0.000001 ||
-         abs(float(xyz[2])-float(load32_f32(vp,64*i+8)))>0.000001 { return false }
+      abs(float(xyz[1])-float(load32_f32(vp,64*i+4)))>0.000001 ||
+      abs(float(xyz[2])-float(load32_f32(vp,64*i+8)))>0.000001 { return false }
    }
    true
 }
@@ -354,7 +355,7 @@ fn _start_job(dict scene,list source_to_clip,f64 aspect,bool moving,bool camera_
    def inverse=mat.mat4_inverse(source_to_clip)
    def emitters=_emission(scene)
    job=live ? bucket.create(tree,inverse,width,height,size,1,moving ? 1 : 16,0,2,!moving,emitters,!moving,false,!profile.env_truthy_cached("NY_UI_DISABLE_RAY_SORT"),!moving && profile.env_truthy_cached("NY_UI_SDF_PROXY")) :
-      bucket.create(tree,inverse,width,height,size,order,samples,pass_id,bounces,denoise,emitters,false,screen_cache)
+   bucket.create(tree,inverse,width,height,size,order,samples,pass_id,bounces,denoise,emitters,false,screen_cache)
    if !job { _reset_trace() status="Choose a smaller output." return false }
    status=""
    if !live && screen_cache && denoise && bounces==1 && (pass_id==5 || pass_id==7) && !bucket.radiance_enabled(job) {

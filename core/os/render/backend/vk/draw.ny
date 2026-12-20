@@ -33,9 +33,42 @@ use core.os.render.backend.vk.texture (bind_texture, bind_default_texture, bindl
 use core.os.render.viewer.texture (texture_format_is_srgb)
 
 mut _ui_rect_trace_hits = 0
+def _UI_STAGE_QUADS = 256
+mut ptr _ui_stage_buf = 0
+mut ptr _ui_stage_tpl_src = 0
+mut ptr _ui_stage_sdf_buf = 0
+
+fn _ensure_ui_stage_buf(ptr tpl) ptr {
+   if !tpl { return 0 }
+   def quad_bytes = _VKR_VERT_STRIDE * 6
+   def bytes = _UI_STAGE_QUADS * quad_bytes
+   if !_ui_stage_buf {
+      _ui_stage_buf = malloc(bytes)
+      _ui_stage_tpl_src = 0
+      if !_ui_stage_buf { return 0 }
+   }
+   if _ui_stage_tpl_src != tpl {
+      mut int k = 0
+      mut ptr p = _ui_stage_buf
+      while k < _UI_STAGE_QUADS {
+         __copy_mem_raw(p, tpl, quad_bytes)
+         p += quad_bytes
+         k += 1
+      }
+      _ui_stage_tpl_src = tpl
+   }
+   _ui_stage_buf
+}
+
+fn _ensure_ui_stage_sdf_buf() ptr {
+   def bytes = _UI_STAGE_QUADS * _VKR_VERT_STRIDE * 6
+   if !_ui_stage_sdf_buf {
+      _ui_stage_sdf_buf = zalloc(bytes)
+   }
+   _ui_stage_sdf_buf
+}
 
 fn color_pack(any r, any g, any b, any a=1.0) int { _pack_color(r, g, b, a) }
-
 mut int _draw_env_gen = -1
 mut bool _draw_light_trace_bind_on = false
 mut bool _draw_gui_trace_on = false
@@ -582,6 +615,9 @@ fn draw_rects_fast_ptr(ptr rects, int count, int stride=20) int {
    def quad_bytes = _VKR_VERT_STRIDE * 6
    mut int max_batch = int(_vertex_capacity / quad_bytes)
    if max_batch < 1 { max_batch = 1 }
+   if max_batch > _UI_STAGE_QUADS { max_batch = _UI_STAGE_QUADS }
+   def ptr tpl = _quad_template
+   def ptr stage = _ensure_ui_stage_buf(tpl)
    mut done = 0
    while done < count {
       mut int batch = count - done
@@ -590,13 +626,53 @@ fn draw_rects_fast_ptr(ptr rects, int count, int stride=20) int {
       if !_check_flush(bytes) { return done }
       def base = _local_vertex_map + _vertex_offset
       simmd.prefetch_read(rects + done * stride, 3)
-      simmd.prefetch_write(base, 3)
       def tex_idx = _current_tex_index
-      def ptr tpl = _quad_template
       mut ptr rec = rects + done * stride
-      mut ptr dst = base
+      mut ptr dst = stage ? stage : base
       mut j = 0
-      if tpl {
+      if stage {
+         while j < batch {
+            def f64 x = load32_f32(rec, 0)
+            def f64 y = load32_f32(rec, 4)
+            def f64 x2 = x + load32_f32(rec, 8)
+            def f64 y2 = y + load32_f32(rec, 12)
+            def color_u32 = load32(rec, 16)
+            mut ptr bv = dst
+            store32_f32(bv, x, _VKR_OFF_X)
+            store32_f32(bv, y, _VKR_OFF_Y)
+            store32(bv, color_u32, _VKR_OFF_C)
+            store32(bv, tex_idx, _VKR_OFF_TEX)
+            bv += _VKR_VERT_STRIDE
+            store32_f32(bv, x, _VKR_OFF_X)
+            store32_f32(bv, y2, _VKR_OFF_Y)
+            store32(bv, color_u32, _VKR_OFF_C)
+            store32(bv, tex_idx, _VKR_OFF_TEX)
+            bv += _VKR_VERT_STRIDE
+            store32_f32(bv, x2, _VKR_OFF_X)
+            store32_f32(bv, y2, _VKR_OFF_Y)
+            store32(bv, color_u32, _VKR_OFF_C)
+            store32(bv, tex_idx, _VKR_OFF_TEX)
+            bv += _VKR_VERT_STRIDE
+            store32_f32(bv, x2, _VKR_OFF_X)
+            store32_f32(bv, y2, _VKR_OFF_Y)
+            store32(bv, color_u32, _VKR_OFF_C)
+            store32(bv, tex_idx, _VKR_OFF_TEX)
+            bv += _VKR_VERT_STRIDE
+            store32_f32(bv, x2, _VKR_OFF_X)
+            store32_f32(bv, y, _VKR_OFF_Y)
+            store32(bv, color_u32, _VKR_OFF_C)
+            store32(bv, tex_idx, _VKR_OFF_TEX)
+            bv += _VKR_VERT_STRIDE
+            store32_f32(bv, x, _VKR_OFF_X)
+            store32_f32(bv, y, _VKR_OFF_Y)
+            store32(bv, color_u32, _VKR_OFF_C)
+            store32(bv, tex_idx, _VKR_OFF_TEX)
+            rec += stride
+            dst += quad_bytes
+            j += 1
+         }
+         __copy_mem_raw(base, stage, bytes)
+      } elif tpl {
          while j < batch {
             def f64 x = load32_f32(rec, 0)
             def f64 y = load32_f32(rec, 4)
@@ -668,6 +744,8 @@ fn draw_rects_sdf_ptr(ptr rects, int count, int stride=20) int {
    def quad_bytes = _VKR_VERT_STRIDE * 6
    mut int max_batch = int(_vertex_capacity / quad_bytes)
    if max_batch < 1 { max_batch = 1 }
+   if max_batch > _UI_STAGE_QUADS { max_batch = _UI_STAGE_QUADS }
+   def ptr stage = _ensure_ui_stage_sdf_buf()
    mut done = 0
    while done < count {
       mut int batch = count - done
@@ -676,9 +754,8 @@ fn draw_rects_sdf_ptr(ptr rects, int count, int stride=20) int {
       if !_prepare_sdf_draw_bytes(_rounded_rect_pipeline, bytes) { return done }
       def base = _local_vertex_map + _vertex_offset
       simmd.prefetch_read(rects + done * stride, 3)
-      simmd.prefetch_write(base, 3)
       mut ptr rec = rects + done * stride
-      mut ptr dst = base
+      mut ptr dst = stage ? stage : base
       mut j = 0
       while j < batch {
          def f64 rw = load32_f32(rec, 8)
@@ -702,6 +779,7 @@ fn draw_rects_sdf_ptr(ptr rects, int count, int stride=20) int {
          dst += quad_bytes
          j += 1
       }
+      if stage { __copy_mem_raw(base, stage, bytes) }
       _vertex_offset += bytes
       _prim_rect_quads += batch
       done += batch
@@ -714,28 +792,33 @@ fn draw_lines_2d_fast_ptr(ptr lines, int count, int stride=24) int {
    "Batches packed 2D line records: f32 x1,y1,x2,y2,thickness + u32 color."
    if count <= 0 || !lines { return 0 }
    if stride < 24 { stride = 24 }
-   mut int max_batch = int(_vertex_capacity / (_VKR_VERT_STRIDE * 6))
+   def quad_bytes = _VKR_VERT_STRIDE * 6
+   mut int max_batch = int(_vertex_capacity / quad_bytes)
    if max_batch < 1 { max_batch = 1 }
+   if max_batch > _UI_STAGE_QUADS { max_batch = _UI_STAGE_QUADS }
+   def ptr stage = _ensure_ui_stage_sdf_buf()
    mut done = 0
    while done < count {
       mut int batch = count - done
       if batch > max_batch { batch = max_batch }
-      def bytes = batch * _VKR_VERT_STRIDE * 6
+      def bytes = batch * quad_bytes
       if !_prepare_sdf_line_vertices(batch * 6) { return done }
       def base = _local_vertex_map + _vertex_offset
       simmd.prefetch_read(lines + done * stride, 3)
-      simmd.prefetch_write(base, 3)
+      mut ptr dst = stage ? stage : base
       mut j = 0
       while j < batch {
          def rec = lines + (done + j) * stride
          __vkr_push_line_sdf(
-            base + j * _VKR_VERT_STRIDE * 6,
+            dst,
             load32_f32(rec, 0), load32_f32(rec, 4),
             load32_f32(rec, 8), load32_f32(rec, 12),
             load32_f32(rec, 16), load32(rec, 20)
          )
+         dst += quad_bytes
          j += 1
       }
+      if stage { __copy_mem_raw(base, stage, bytes) }
       _vertex_offset += bytes
       _prim_line_quads += batch
       done += batch

@@ -6,13 +6,13 @@ shape test_comptime {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.ast (
+use core.comp.ast (
    parse_ast, parse_ast_snapshot, parse_code as ast_parse_code, code_str,
    code_kind as ast_code_kind,
    code_category, code_name, code_has_attribute, code_expr, code_stmt,
    code_decl, code_ident, code_expr_syntax)
 use core.math.parse.data.json (json_decode)
-use core.compiler.codegen (json_for, soa_for)
+use core.comp.codegen (json_for, soa_for)
 use core.error
 use core.reflect
 use core.dict

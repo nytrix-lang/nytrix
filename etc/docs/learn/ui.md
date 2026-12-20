@@ -133,10 +133,12 @@ The repository has focused programs under [`etc/labs/`](../../../etc/labs/):
     static triangles without materials or animation. The input limit is 8 MiB
     for GLB, glTF and binary STL, or 2 MiB for OBJ and ASCII STL. glTF accepts
     embedded buffers and, on Linux, local buffers in the same folder.
-    The Contents tab lists up to 512 entries from classic ZIP and plain TAR
-    archives up to 8 MiB. It shows names and uncompressed sizes without
-    extracting files. Larger archives and unsupported formats such as ZIP64
-    or TAR with extended headers fall back to Hex.
+    The Contents tab lists up to 512 entries from single-disk ZIP, including
+    ZIP64, and TAR. For ZIP files over 8 MiB it reads only a bounded tail
+    containing the central directory. TAR listing understands PAX path
+    and size records and GNU long names. Neither route extracts members.
+    Split ZIP, ZIP directories outside the 8 MiB tail budget, TAR archives
+    over 8 MiB, and sparse TAR extensions fall back to Hex.
     Binary files open as 4 KiB pages with absolute offsets and printable ASCII.
     Choose **View as hex** for paged access to any regular file.
   - **Transfer** with F3 for split panes and Tab to change panes. On Linux
@@ -469,7 +471,19 @@ build/tone.wav` for a WAV diagnostic without an audio device. Pass
 
 Open **Generate → Arpeggiate** to transform the selected clip. **Chord changes** spreads simultaneous notes in their original chord spans while retaining unrelated onsets. **Pitch pool** repeats the pitches from the visible clip range. Choose upward, downward, up/down, as-played or seeded random order, one to four octaves, a sixteenth-, eighth- or quarter-note rate, and a gate measured in whole grid steps. Preview the resulting notes, confirm the replacement and apply it as one undoable edit. This is a clip editor, not a live MIDI arpeggiator; editing a shared pattern also changes the bars that reference it.
 
-The native pitched instruments (Sub through Bell) offer their original oscillator or sine, triangle, saw and pulse waveforms. Pulse width applies to the explicit pulse oscillator. Add a sine sub oscillator one octave below, spread the unison starting phases across up to a quarter cycle, and set filter resonance alongside the existing envelope and modulation controls. Old projects retain their original sound with the default settings. Sample, SoundFont and external plug-in instruments retain their own source controls.
+In **Arrangement**, use **Ctrl+Left/Right** to select a bar and **Ctrl+Up/Down** to select a track. The wide transport shows a miniature score for the selected track. In Session it switches to track selection without launching clips. Click a pitch in the step editor to open Notes, or click a pad to toggle that pitch at the start of a step. **First row** changes which pitches are shown. **Velocity** applies to new notes. Shared banks show how many bars will change. Use **Actions → Make independent bar** before editing a variation. In the piano roll, the wide toolbar transposes a selection by one semitone or one octave.
+
+Open **Instrument → Panel → Sound** on a pitched instrument (Sub through Bell). Choose a waveform for oscillator A or keep the original instrument. Add oscillator B, tune it up or down by up to 36 semitones, and use **Crossfade**, **Ring multiply** or **Clipped sum**. The four tuning buttons set the octave below, unison, fifth or octave above. Use **Mix LFO**, **Vibrato** or **Pulse motion** to open a modulation route. Selecting the same source and destination again opens its existing cable. Both pulse oscillators share the width control. The graph and panel edit the same instrument.
+
+Try **Fifth horizon**, **Glass mallet**, **Folded reed** or **Slow orbit** in **Presets** to hear layering, ring modulation, folding or grains. The 20 factory voices use built-in sources. A saved preset can include sample references. Older projects open with oscillator B off.
+
+Open **Instrument → Panel → FX** and choose Track, Per voice or Delay send. An empty strip offers four starter chains. Click a processor to append it to the current strip. The 39 processors include high-pass, band-pass and notch filters, tilt EQ, wavefolding, auto wah, rotary stereo and octave doubling. Each card exposes the wet mix, bypass, processing order and a link to routing. Half-time, beat repeat and rhythmic gate use the song clock and are available on mixer strips.
+
+For a reproducible view, set `NY_DAW_TRACK=1` through `6` and start the demo with `NY_DAW_VIEW=arrange`, `session`, `piano`, `tracker`, `steps`, `instrument`, `envelope`, `motion`, `fx`, `mixer` or `generate`.
+
+```sh
+NY_DAW_VIEW=fx NY_DAW_TRACK=3 build/release/ny-full --run=jit etc/labs/daw.ny -- --demo --no-startup-sound
+```
 
 Use **Ctrl+O** to browse projects and samples. **Ctrl+L** edits the path, **Ctrl+F** focuses the filter, and **Alt+Left** returns to the previous folder. Drop a sample on a track or use Load selected. The project references local sample files by absolute path. **Ctrl+S** saves, **Ctrl+Z** undoes and **Ctrl+Y** redoes. Save changes before switching songs. The default name is `Untitled.nydaw`. The app refuses to overwrite an unopened project.
 
@@ -477,13 +491,13 @@ Use **Ctrl+I** to open or close the contextual inspector. It docks on wide scree
 
 Use **Tracker** to set velocity, gate length or transposition on a step. In **Arrangement**, expand **Bar properties** to name a bar with **Marker**, assign a pattern and set its tempo and meter. **Launch** queues a pattern change for one track at the next bar. Select **Song** to return that track to the arrangement. Arm a track before playback to capture notes from the keyboard or MIDI input.
 
-For sample instruments, assign up to five zones with distinct root notes. The closest root plays. **Stretch** ranges from 0.25× to 4×. Put related sounds such as open and closed hi-hats in the same **Choke group** to fade the previous voice over 3 ms.
+For sample instruments, assign up to five zones with distinct root notes. The closest root plays. Turn off **One shot** for gated playback, then select **Play once**, **Loop selection** or **Ping pong**. Loops use the selected zone and release when the key is lifted. Granular playback and time stretching support grains from 8 to 240 ms. With a linked granular source, set **Scan speed** to zero to hold the grain position or increase it to move through the sample. **Stretch** ranges from 0.25× to 4×. Put related sounds such as open and closed hi-hats in the same **Choke group** to fade the previous voice over 3 ms.
 
 In the mixer, use **Sidechain** to choose a separate detector input for a compressor. Open **Master analysis** to view the spectrum and master monitor; at 48 kHz it shows momentary loudness over 400 ms. Spectrum analysis is not performed while the channel editing page is active. MIDI device discovery and operating-system dispatch run on the UI thread. Saved port names reconnect only when the match is unique.
 
 **Ctrl+E** renders using the Export settings. Choose 44.1, 48 or 96 kHz, a tail up to 10 seconds, optional peak normalization and TPDF dither. WAV uses the native writer. FLAC and Ogg Vorbis need libsndfile. Separate stems render each track in isolation through its own send and the shared mix processing. Nonlinear master effects and per-file normalization can change the sum of those stems.
 
-## Models and optional Prism scenes
+## Models and the native museum
 
 Drop a local GLB or glTF onto Studio to open it. Studio uses the first supported
 model in a selection. Drop a folder to browse it in Files. Ctrl+O opens the same
@@ -493,17 +507,17 @@ panel. Use Alt+Left to return to the previous folder.
 
 The bundled models live directly under [`etc/assets/models/`](../../../etc/assets/models/). The [`models/tests/`](../../../etc/assets/models/tests/) subdirectory is reserved for importer regression cases, including the minimal [`triangle.gltf`](../../../etc/assets/models/tests/triangle.gltf) engine replay fixture.
 
-The complete Museum and Motion Lab are optional assets of the separate Prism project, not bundled with Nytrix. The museum shortcuts load `tmp/projects/prism/viewer/public/Museum.glb` when available. Scene 23 contains the authored Motion Lab. The optional camera, traversal, rig, and collision integration probes require this project; the normal UI and model tests do not.
+The [Nytrix museum module](../../../core/os/render/viewer/museum/) builds the island in memory. Open it with `--engine --museum`. The park runs without Blender or a saved Museum GLB. Use `museum tests` in the engine console for isolated import and stress previews. OpenGL with `--studio` supports directional shadows. Vulkan offers cascades, screen-space occlusion and indirect lighting.
 
 Run the viewer from the repository root with `--run=jit`:
 
 ```bash
 build/release/ny-full --run=jit --no-progress etc/labs/editor.ny -- --engine -vk --studio --museum --camera "Museum / East concourse"
-build/release/ny-full --run=jit --no-progress etc/labs/editor.ny -- --engine -vk --studio --museum-motion --camera 2 --pose
+build/release/ny-full --run=jit --no-progress etc/labs/editor.ny -- --engine -vk --studio --museum --camera 41 --pose
 build/release/ny-full --run=jit --no-progress etc/labs/editor.ny -- --engine -vk --studio load etc/assets/models/Suzanne.glb
 ```
 
-For headless GPU FPS profiling of the optional Prism museum (Vulkan offscreen hardware rendering without a display server):
+For headless GPU FPS profiling of the museum (Vulkan offscreen hardware rendering without a display server):
 
 ```bash
 env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
@@ -518,18 +532,77 @@ Open the editor with **F1** and the performance HUD with **F3**. Press **F10** t
 
 On Vulkan, use **Render → Ambient occlusion** or **Render → Indirect light** to inspect contact and diffuse bounce separately. The matching command line options are `--shading ao` and `--shading gi`. In **View → Lighting and shading**, adjust the sampling radius and bounce independently of reflections. These effects use the visible perspective depth buffer. Surfaces outside the viewport cannot contribute.
 
-With the optional Prism park loaded, the Camera tab lists its 71 saved views. Choose **Museum / Campus** for a plan view, **Museum / From the lab** for the directory, or **Museum / Silhouette** for geometry resolution. Scene 23 isolates the Motion Lab. The white Motion mannequin with an orange visor is the only humanoid in the file.
+The Camera tab lists 85 views. Select a clip to recall its camera. The island has 14 animation clips. For live contacts, start at camera 54 and run `physics step 120`.
 
 | Saved camera | What to check |
 | --- | --- |
-| Cam_02_Humanoid_Full | Switch between the reach and step clips. Check shoulder rotation and foot contact. |
-| Museum / Silhouette | Compare 12, 24 and 48 line pairs. The center of each target shows where thin geometry breaks up. |
-| Normal matrix | Each column compares a nonuniform node scale with the equivalent baked mesh. Check highlight direction. |
-| Orrery | Play the nested transforms clip. The moon should orbit the moving planet. |
-| Cascade | Play the dynamics clip. Ten tiles tip on fixed edges in sequence. |
-| Cam_06_Physics_Bay | Test the stack, hollow vessel and rings with live physics. |
+| Motion Lab | Inspect the mannequin’s shoulder rotation and foot contact. |
+| Museum / Silhouette | Inspect the vessel contour against the backdrop. |
+| Orrery | Watch the moon follow the moving planet. |
+| Cascade | Scrub the tiles as they tip around their hinges. |
+| Hill climb and Ridge outlook | Walk up all three grades and descend along the same route. |
+| 78–81 | Compare morph weights, primitives, nested skin instances and visibility. |
+| 82–85 | Check shadow spacing, oblique exhibit lighting, the bronze sculpture and concrete joint scale. |
 
 In the Pose tab, click a joint and drag its ring. **R** starts rotation and **X**, **Y**, **Z** set the local axis. **Esc** cancels. The same keymap is always active: **G/R/S** directly transform the selected scene root, **W/E/T** choose its gizmo, and **Shift+Tab** toggles snapping. Middle drag pans; Alt+left or Alt+middle drag orbits. Hold the right button to fly, and release to resume normal editing.
+
+### Native Museum
+
+Engine also generates its own Museum island natively, with no Prism file. These commands open Engine with it. Code mode, an explicit model and an intentionally empty viewport (`--empty`) keep their own startup paths.
+
+```sh
+build/release/ny-full --run=jit --no-progress etc/labs/editor.ny -- --engine -vk
+build/release/ny-full --run=jit --no-progress etc/labs/editor.ny -- --engine -gl --museum --studio --camera 41
+build/release/ny-full --run=jit --no-progress etc/labs/editor.ny -- --engine -vk --museum-chamber --physics "step 120"
+```
+
+The Engine terminal accepts `museum`, `museum motion`, `museum chamber` and `museum servo`. Only Motion appears in the park. Servo stays isolated for the legacy rig tests. The scene uses metres and Y up. Camera numbers are one-based.
+
+| Views | What to inspect |
+| --- | --- |
+| 1–4 | Overview, promenade, east concourse and material wall |
+| 5–12 | Avocado, Bunny, Cow, Dragon, Duck, Milky, Suzanne and Teapot |
+| 13–30 | Six wings with two detail views each, from surface response to interpolation |
+| 31–42 | Nested orbits, bronze arcs, rebound, ramps, arrival and Motion |
+| 43–53 | Nonuniform transforms, UVs, thickness, lobes, radiance, tessellation, cascade, dynamics and park walk |
+| 54–61 | Contact fixtures, stairs, colour chart, library, skylight, convex and concave shapes, hill and outlook |
+| 62–69 | Relief normals, shell, carbon fibre, dense and sparse morphs, lamp, channel pairs, helmet and sampler wrapping |
+| 70–74 | Orthographic transfer chart, thickness atlas, infinite perspective transmission archive, animated UV pointer and point emitters |
+| 75–78 | Seven primitive modes, banded bronze Armadillo, Lantern and paired sampling controls |
+| 79–82 | Twelve morph targets, two primitives, nested skin instances and animated visibility |
+
+There are 14 clips. In the web viewer, selecting one recalls its camera. At 43, compare the nonuniformly scaled top row with the baked inverse-transpose normals below. At 44 the colour and normal maps use separate UV sets. The five columns at 67 isolate occlusion, roughness, metallic, specular and normal map inputs. At 73 the right panel animates UV offset, tint and roughness while a light and the emissive strip pulse; the left panel stays fixed.
+
+The dynamics clip uses sampled trajectories for scrubbing. It covers both friction sliders, three rebounds, the convex and concave contacts, and ten delayed edge pivots. For live collisions, try `physics step 120` at 54 or `physics ragdoll` in the chamber. `physics bvh` and `physics colliders` show the world used for collision queries. The physics world is built on demand.
+
+Use `museum tests` for the individual import and stress previews, for example `load museum:probe/morph-targets-12` and `load museum:stress/Hierarchy-depth-384`. The two text glTF cases for data and relative URIs run in the file suite. Required extension probes can deliberately exercise an unsupported decoder. The stress scenes are optional and allocate substantially more memory than a normal bookmark.
+
+**Edit and build.** The sources live in [`core/os/render/viewer/museum/`](../../../core/os/render/viewer/museum/).
+
+- `design.ny` builds the editable recipe. Change `spacing`, `aisle`, `pedestal_height` and `exhibit_size` through the options passed to `author.create`. Keep camera and node names stable because tests, animation and scene selection refer to them.
+- `landscape.ny` builds the limestone contour rings. `prototype.ny` projects the six original Prism PNGs in metres and shares images between tints. Positive and negative UV coordinates both repeat. Collision positions stay in the original coordinate frame.
+- `labs.ny`, `collection.ny`, `comparators.ny`, `kinetics.ny` and `studies.ny` author the gallery studies. `chamber.ny` shares the old physics fixtures between the workshop and the isolated chamber.
+- `author.ny` assembles geometry and the eight source models. `session.ny` registers transient GLB bytes for the normal loader. [`etc/labs/demos/museum.ny`](../../../etc/labs/demos/museum.ny) sends the same data to stdout for tools that consume a binary stream.
+- The port draws on Prism revision `b48a466d70df93e2d6de913664291681321597c9` and reinterprets the historical studies with native geometry. Camera order and animation clips differ from the archive.
+
+**Regression checks.** One native runner, [`museum.ny`](../../../etc/labs/tests/bench/graphics/museum.ny), covers both the probe suite and the visual captures.
+
+```sh
+# Probes: compiles and runs the embedded Ny probes at O0 and O2 in throw-away profiles.
+build/release/ny-full --run=jit --no-progress etc/labs/tests/bench/graphics/museum.ny -- suite --throughput --jobs 2
+build/release/ny-full --run=jit --no-progress etc/labs/tests/bench/graphics/museum.ny -- suite --only museum-native museum-island museum-replay
+```
+
+Add `--engine` for the wider Engine set. Results and case logs go under `build/museum-tests`. The island probe steps an isolated ragdoll world, verifies the original world remains unchanged, checks contact pairs, traverses the island and climbs and descends the graded path.
+
+With a compiled editor and an isolated X11 display, capture and check the views. Put the binary and output directory first. Split the captures with `--cameras` if needed.
+
+```sh
+build/release/ny-full --run=jit --no-progress etc/labs/tests/bench/graphics/museum.ny -- views build/editor build/views-vk --backend vk --extras --diagnostics
+build/release/ny-full --run=jit --no-progress etc/labs/tests/bench/graphics/museum.ny -- views build/editor build/views-gl --backend gl --cameras 2 14 26 38 41 43 44 54 67 70 73 74 75 76 77 78 79 80 81 82 --extras --compare build/views-vk
+```
+
+Linux compatibility OpenGL loads `etc/assets/shaders/compat.vert.glsl` and `compat.frag.glsl` from the asset tree. It uses the fitted scene lights, normal and occlusion maps, material factors and an approximate sky response. The GI view isolates ambient lighting. Vulkan adds screen-space GI, shadows and more complete transmission. The visual run checks for repeated frames, missing detail geometry and the three colour pairs at 78, and writes `contact.png` for reviewing framing and shading differences.
 
 ### Bundled model provenance
 

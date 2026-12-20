@@ -1,6 +1,5 @@
 ;; Studio lifetime and mesh presentation for the directional impostor baker.
 module core.os.render.viewer.engine.editor.inspect.impostor(start,advance,select,release,busy,ready)
-
 use core
 use core.math (sqrt)
 use core.math.physics.bvh as tri
@@ -30,6 +29,7 @@ fn release() {
 }
 
 fn busy() bool { source!=0 }
+
 fn ready() bool { texture>=0 }
 
 fn start(ptr tree) bool {

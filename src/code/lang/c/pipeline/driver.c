@@ -1644,6 +1644,7 @@ static bool write_assembly_data(nyr_writer_t *writer, const nyc_data_t *data,
  * and a __mcount_loc record per profiling call). Set while parsing options.
  */
 static unsigned nyc_patchable_total, nyc_patchable_before;
+static unsigned nyc_min_function_alignment;
 static bool nyc_record_mcount;
 static size_t nyc_function_note_counter;
 
@@ -1702,8 +1703,7 @@ static char *nyc_apply_entry_notes(const char *name, const char *text) {
       }
     }
   }
-  if (nyc_patchable_total) {
-    size_t id = nyc_function_note_counter++;
+  if (nyc_patchable_total || nyc_min_function_alignment) {
     char label[512];
     int label_n = snprintf(label, sizeof(label), "\n%s:\n", name);
     if (label_n < 0 || (size_t)label_n >= sizeof(label)) {
@@ -1714,6 +1714,16 @@ static char *nyc_apply_entry_notes(const char *name, const char *text) {
     if (!at)
       return out;
     size_t label_offset = (size_t)(at - out) + 1;
+    if (nyc_min_function_alignment) {
+      char align[64];
+      snprintf(align, sizeof(align), "\t.balign %u\n",
+               nyc_min_function_alignment);
+      out = nyc_text_insert(out, label_offset, align);
+      if (!out || !nyc_patchable_total)
+        return out;
+      label_offset += strlen(align);
+    }
+    size_t id = nyc_function_note_counter++;
     /*
      * NOPs after the label (and after an endbr landing pad).
      */
@@ -1869,7 +1879,8 @@ write_c_function_assembly(nyr_writer_t *assembly, const char *function_assembly,
     }
     free(label);
   }
-  if (is_x86_64 && (nyc_patchable_total || nyc_record_mcount)) {
+  if (is_x86_64 && (nyc_patchable_total || nyc_record_mcount ||
+                    nyc_min_function_alignment)) {
     char *noted = nyc_apply_entry_notes(name, stripped);
     free(stripped);
     if (!noted)
@@ -3190,6 +3201,14 @@ static int compile_source(int argc, char **argv, int source_arg,
     triple = host.target;
   }
   nyc_abi_t abi = nyc_abi_for_target(triple);
+  bool entry_notes = nyc_patchable_total || nyc_record_mcount ||
+                     nyc_min_function_alignment;
+  if (entry_notes && !driver->preprocess &&
+      (abi != NYC_ABI_SYSV_X86_64 || !compile_unit)) {
+    fputs("nyc: entry notes require whole-unit SysV x86-64 output\n", stderr);
+    free(source);
+    return 2;
+  }
   if (driver->stack_protector && !driver->preprocess &&
       abi != NYC_ABI_SYSV_X86_64) {
     fprintf(stderr, "nyc: stack protection requires SysV x86-64\n");
@@ -4063,25 +4082,26 @@ static int compile_source(int argc, char **argv, int source_arg,
     } else if (ok && !driver->assembly_output) {
       bool raw_file_asm =
           unit.raw_file_scope_asm != NULL || unit.has_hidden_references;
+      bool use_text_object = raw_file_asm || entry_notes;
       size_t function_alias_base = unit.data_count + unit.variable_alias_count;
       size_t data_count = function_alias_base + unit.alias_count;
-      nyr_c_object_data_t *data = !raw_file_asm && data_count
+      nyr_c_object_data_t *data = !use_text_object && data_count
                                       ? calloc(data_count, sizeof(*data))
                                       : NULL;
       nyr_c_object_data_reloc_t **data_relocs =
-          !raw_file_asm && unit.data_count
+          !use_text_object && unit.data_count
               ? calloc(unit.data_count, sizeof(*data_relocs))
               : NULL;
-      if (!raw_file_asm && data_count && !data) {
+      if (!use_text_object && data_count && !data) {
         snprintf(err, sizeof(err), "out of memory preparing C global data");
         ok = false;
       }
-      if (ok && !raw_file_asm && unit.data_count && !data_relocs) {
+      if (ok && !use_text_object && unit.data_count && !data_relocs) {
         snprintf(err, sizeof(err),
                  "out of memory preparing C data relocations");
         ok = false;
       }
-      for (size_t i = 0; ok && !raw_file_asm && i < unit.data_count; ++i) {
+      for (size_t i = 0; ok && !use_text_object && i < unit.data_count; ++i) {
         if (unit.data[i].reloc_count) {
           data_relocs[i] =
               calloc(unit.data[i].reloc_count, sizeof(*data_relocs[i]));
@@ -4117,19 +4137,19 @@ static int compile_source(int argc, char **argv, int source_arg,
             .relocs = data_relocs[i],
             .reloc_count = unit.data[i].reloc_count};
       }
-      for (size_t i = 0; ok && !raw_file_asm && i < unit.variable_alias_count;
+      for (size_t i = 0; ok && !use_text_object && i < unit.variable_alias_count;
            ++i)
         data[unit.data_count + i] = (nyr_c_object_data_t){
             .name = unit.variable_aliases[i].name,
             .alias_target = unit.variable_aliases[i].target,
             .is_local = unit.variable_aliases[i].is_local};
-      for (size_t i = 0; ok && !raw_file_asm && i < unit.alias_count; ++i)
+      for (size_t i = 0; ok && !use_text_object && i < unit.alias_count; ++i)
         data[function_alias_base + i] =
             (nyr_c_object_data_t){.name = unit.aliases[i].name,
                                   .alias_target = unit.aliases[i].target,
                                   .function_symbol = true,
                                   .is_weak = unit.aliases[i].is_weak};
-      if (ok && !raw_file_asm)
+      if (ok && !use_text_object)
         ok = nyr_native_emit_elf64_c_object_from_nirs_with_data(
             unit.funcs, (const char *const *)unit.names, unit.count,
             (const char *const *)unit.function_sections, unit.function_local,
@@ -4155,11 +4175,11 @@ static int compile_source(int argc, char **argv, int source_arg,
        */
       const char *strict = getenv("NYC_REQUIRE_MACH_OBJECT");
       if (strict && strict[0] == '1') {
-        if (raw_file_asm) {
+        if (use_text_object) {
           ok = false;
           snprintf(err, sizeof(err), "machine object required but unit needs GNU as");
         }
-      } else if (raw_file_asm || (!ok && asm_form)) {
+      } else if (use_text_object || (!ok && asm_form)) {
         /*
          * The object writer encodes a fixed set of inline-asm forms. Kernel
          * asm macros (alternatives, bug tables, atomics) are open-ended, so
@@ -4205,7 +4225,8 @@ static int compile_source(int argc, char **argv, int source_arg,
                     "nyc: note: %s: emitted through GNU as (object writer "
                     "has no encoding for %s)\n",
                     argv[source_arg],
-                    unit.has_hidden_references ? "ELF hidden symbol references"
+                    entry_notes                ? "function entry notes"
+                    : unit.has_hidden_references ? "ELF hidden symbol references"
                     : raw_file_asm              ? "file-scope assembly"
                                                 : "an unsupported native instruction");
             ok = true;
@@ -4701,12 +4722,16 @@ int main(int argc, char **argv) {
     }
     if (strncmp(option, "-fpatchable-function-entry=", 27) == 0) {
       char *end = NULL;
-      unsigned long total = strtoul(option + 27, &end, 10);
+      const char *total_arg = option + 27;
+      unsigned long total = strtoul(total_arg, &end, 10);
+      bool valid = total_arg[0] >= '0' && total_arg[0] <= '9';
       unsigned long before = 0;
-      if (end && *end == ',')
-        before = strtoul(end + 1, &end, 10);
-      if (!end || *end || end == option + 27 || before > total ||
-          total > 65535) {
+      if (*end == ',') {
+        const char *before_arg = end + 1;
+        before = strtoul(before_arg, &end, 10);
+        valid = valid && before_arg[0] >= '0' && before_arg[0] <= '9';
+      }
+      if (!valid || *end || before > total || total > 65535) {
         fprintf(stderr, "nyc: invalid option '%s'\n", option);
         return 2;
       }
@@ -4734,12 +4759,13 @@ int main(int argc, char **argv) {
       driver.position_independent_disabled = true;
       continue;
     }
-    if (strcmp(option, "-mindirect-branch=thunk-extern") == 0) {
-      driver.retpoline_indirect_calls = true;
-      continue;
-    }
-    if (strcmp(option, "-mindirect-branch=thunk-inline") == 0) {
-      driver.retpoline_inline_calls = true;
+    if (strcmp(option, "-mindirect-branch=thunk-extern") == 0 ||
+        strcmp(option, "-mindirect-branch=thunk-inline") == 0 ||
+        strcmp(option, "-mindirect-branch=keep") == 0) {
+      driver.retpoline_indirect_calls =
+          strcmp(option, "-mindirect-branch=thunk-extern") == 0;
+      driver.retpoline_inline_calls =
+          strcmp(option, "-mindirect-branch=thunk-inline") == 0;
       continue;
     }
     if (strcmp(option, "-fcf-protection=branch") == 0) {
@@ -4755,8 +4781,10 @@ int main(int argc, char **argv) {
               option + 16);
       goto done;
     }
-    if (strcmp(option, "-mfunction-return=thunk-extern") == 0) {
-      driver.function_return_thunk_extern = true;
+    if (strcmp(option, "-mfunction-return=thunk-extern") == 0 ||
+        strcmp(option, "-mfunction-return=keep") == 0) {
+      driver.function_return_thunk_extern =
+          strcmp(option, "-mfunction-return=thunk-extern") == 0;
       continue;
     }
     if (strcmp(option, "-mindirect-branch-register") == 0 ||
@@ -4828,6 +4856,18 @@ int main(int argc, char **argv) {
        * The x86-64 emitter uses RIP-relative symbol references, leaving the
        * kernel model's signed 2 GiB range check to the final linker.
        */
+      continue;
+    }
+    if (strncmp(option, "-fmin-function-alignment=", 25) == 0) {
+      const char *value = option + 25;
+      char *end;
+      unsigned long alignment = strtoul(value, &end, 10);
+      if (value[0] < '0' || value[0] > '9' || *end || !alignment ||
+          alignment > 65536 || (alignment & (alignment - 1))) {
+        fprintf(stderr, "nyc: invalid option '%s'\n", option);
+        goto done;
+      }
+      nyc_min_function_alignment = (unsigned)alignment;
       continue;
     }
     if (strcmp(option, "-falign-functions=16") == 0) {
@@ -4916,12 +4956,6 @@ int main(int argc, char **argv) {
   }
   if (object_mode && driver.assembly_output) {
     fputs("nyc: -c and -S cannot be combined\n", stderr);
-    goto done;
-  }
-  if (object_mode && (nyc_patchable_total || nyc_record_mcount)) {
-    fputs("nyc: -fpatchable-function-entry and -mrecord-mcount shape the "
-          "assembly text; use -S and assemble the result\n",
-          stderr);
     goto done;
   }
   if (driver.omit_frame_pointer && !driver.compile_unit && !driver.preprocess) {

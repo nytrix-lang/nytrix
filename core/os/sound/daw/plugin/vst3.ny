@@ -36,7 +36,9 @@ fn _uid(ptr dst,int a,int b,int c,int d) {
 }
 
 fn _no_interface() i32 { os.IS_WINDOWS ? -2147467262 : -1 }
+
 fn _invalid_argument() i32 { os.IS_WINDOWS ? -2147024809 : 2 }
+
 fn _not_implemented() i32 { os.IS_WINDOWS ? -2147467263 : 3 }
 
 ;; Nytrix-owned VST3 snapshot: magic + canonical class id + component
@@ -69,7 +71,7 @@ fn _stream_write(ptr stream,ptr source,i32 requested,ptr done) i32 {
    def int cursor=load64_i(stream,32)
    def int length=load64_i(stream,24)
    if load32(stream,40)==0 || requested<0 || (!source && requested>0) ||
-      requested>load64_i(stream,16)-cursor { return _stream_error(stream) }
+   requested>load64_i(stream,16)-cursor { return _stream_error(stream) }
    if requested>0 {
       def ptr data=load64(stream,8)
       if cursor>length { memset(ptr_add(data,length),0,cursor-length) }
@@ -166,13 +168,13 @@ fn _restore_state(ptr instance,str file) bool {
    if !data || !stream { return false }
    def int size=state_io.read(file,data,capacity)
    if size<_state_header || size>=capacity || memcmp(data,cstr("NYVST3S1"),8)!=0 ||
-      memcmp(ptr_add(data,8),ptr_add(instance,480),32)!=0 { return false }
+   memcmp(ptr_add(data,8),ptr_add(instance,480),32)!=0 { return false }
    def int component_bytes=load32(data,40)&4294967295
    def int raw_controller=load32(data,44)&4294967295
    def bool has_controller=raw_controller!=4294967295
    def int controller_bytes=has_controller ? raw_controller : 0
    if component_bytes>_state_limit || controller_bytes>_state_limit ||
-      size!=_state_header+component_bytes+controller_bytes { return false }
+   size!=_state_header+component_bytes+controller_bytes { return false }
    def ptr component=load64(instance,176)
    def ptr controller=load64(instance,440)
    if has_controller && !controller { return false }
@@ -321,7 +323,7 @@ fn _controller_abi() dict {
    store64(types,p,0) store64(types,u,8) store64(types,d,16)
    def int convention=os.IS_WINDOWS ? 1 : (os.IS_X86_64 ? 2 : 1)
    if ffi.any5(prep,mem,convention,2,d,types)!=0 ||
-      ffi.any5(prep,ptr_add(mem,64),convention,3,i,types)!=0 {
+   ffi.any5(prep,ptr_add(mem,64),convention,3,i,types)!=0 {
       free(mem) _=ffi.dlclose(lib) return {}
    }
    def ptr args=ptr_add(mem,152)
@@ -371,7 +373,7 @@ fn _editable(ptr instance,int id) bool {
    defer { free(info) }
    for i in range(n) {
       if ffi.pointer3uint64pointerint32(info_at,controller,i,info)==0 &&
-         (load32(info,0)&4294967295)==id { return (load32(info,788)&2)==0 }
+      (load32(info,0)&4294967295)==id { return (load32(info,788)&2)==0 }
    }
    false
 }
@@ -391,7 +393,7 @@ fn automatic(ptr instance,ptr point) {
 
 fn _queue_parameter(ptr instance,int id,f64 value,bool from_editor) bool {
    if !instance || id<0 || id>=4294967295 || !(value>=0.0 && value<=1.0) ||
-      int(atom.atomic_load(instance,192))!=0 || !_editable(instance,id) { return false }
+   int(atom.atomic_load(instance,192))!=0 || !_editable(instance,id) { return false }
    ;; A host-originated edit updates the controller as well as the processor.
    ;; The controller's own performEdit callback must not feed back into it.
    if !from_editor && !_controller_set(load64(instance,440),id,value) { return false }

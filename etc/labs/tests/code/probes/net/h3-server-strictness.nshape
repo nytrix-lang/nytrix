@@ -8,11 +8,26 @@ shape h3_and_server_header_strictness {
   source ny <<'NY'
 use core
 use core.math.bin (bytes_to_str)
-use core.os.net.h3 (h3_qpack_decode_headers, h3_qpack_encode_headers, h3_encode_frame,
+use core.os.net.h3 (h3_qpack_decode_headers, h3_qpack_encode_headers, h3_encode_frame, h3_settings_parse,
    h3_response_new, h3_response_feed, h3_response_feed_qpack)
 use core.os.net.qpack (qpack_state_new, qpack_encode_field_section, qpack_decode_field_section,
    qpack_apply_decoder_stream)
 use core.os.net.server (parse_request)
+
+;; HTTP/2 settings IDs 2 through 5 are reserved on HTTP/3 connections.
+for id in [2,3,4,5] {
+   assert(!h3_settings_parse(bytes_to_str([id,0])).get("ok",false),
+      "HTTP/3 rejects a reserved HTTP/2 setting")
+}
+assert(!h3_settings_parse(bytes_to_str([64,2,0])).get("ok",false),
+   "a longer QUIC varint cannot disguise a reserved HTTP/2 setting")
+assert(h3_settings_parse(bytes_to_str([33,0,6,16])).get("ok",false),
+   "HTTP/3 accepts unknown settings alongside defined settings")
+def misplaced_settings=h3_encode_frame(4,"")
+assert(!h3_response_feed(h3_response_new(),misplaced_settings,false).get("ok",false),
+   "static HTTP/3 responses reject SETTINGS on request streams")
+assert(!h3_response_feed_qpack(h3_response_new(),misplaced_settings,false,qpack_state_new(0),0).get("ok",false),
+   "stateful HTTP/3 responses reject SETTINGS on request streams")
 
 ;; A minimal field section: required insert count 0, delta 0, then static
 ;; indexes for :method GET, :scheme https and :path /.

@@ -11,11 +11,11 @@ fn _read(str file) str {
    def fd = __open_raw(file, 0, 0)
    if fd < 0 { return "" }
    defer { _ = __close(fd) }
-   def bytes = bytes_new_raw(limit + 2)
+   def ptr bytes = bytes_new_raw(limit + 2)
    if !bytes { return "" }
    mut int n = 0
    while n <= limit {
-      def got = __read_fd_raw(fd, ptr_add(bytes, n), limit + 1 - n)
+      def got = __read_off_raw(fd, bytes, limit + 1 - n, n)
       if got < 0 { return "" }
       if got == 0 { break }
       n += got
@@ -28,7 +28,7 @@ fn _read(str file) str {
 fn _sdk_json(str source) str {
    ;; SDK-generated manifests use double-quoted JSON with optional comments
    ;; and trailing commas. Keep each quoted field byte-for-byte.
-   def out = bytes_new_raw(source.len + 1)
+   def ptr out = bytes_new_raw((source.len + 2) & -2)
    if !out { return "" }
    mut int i = 0, n = 0, comma = -1
    mut bool string = false, escaped = false

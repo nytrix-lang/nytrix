@@ -604,7 +604,7 @@ fn meter(list rect,int peak,bool vertical=false) {
    _wave_meter_segment(ix,iy,iw,ih,0.8,1.0,value,vertical,gui.theme_color_u32("warn"),detail)
    ;; Major ticks at -48, -36, -24 and -12 dBFS. Never draw ticks over
    ;; a two-pixel transport/clip meter.
-   if (vertical ? ih>=60.0 && iw>=5.0 : iw>=80.0 && ih>=5.0) {
+   if vertical ? ih>=60.0 && iw>=5.0 : iw>=80.0 && ih>=5.0 {
       def int tick=gui.theme_color_u32("window",0.76)
       for i in range(1,5) {
          def f64 q=float(i)*0.2

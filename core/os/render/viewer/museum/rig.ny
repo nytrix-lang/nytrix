@@ -4,20 +4,23 @@ module core.os.render.viewer.museum.rig(create,rig_generate)
 use core
 use core.math (sin,cos,sqrt,atan2)
 use core.math.parse.3d.gltf.builder as builder
-use core.os.render.viewer.museum.rig_geometry as geo
-use core.os.render.viewer.museum.rig_gait as gait
+use core.os.render.viewer.museum.riggeometry as geo
+use core.os.render.viewer.museum.riggait as gait
 
 fn _floats(dict ctx,list vals,str shape,int count,dict extra={},int target=0) int {
    builder.add_accessor(ctx,builder.pack_f32(vals),5126,shape,count,extra,target==0 ? {} : {"target":target})
 }
+
 fn _uints(dict ctx,list vals,int width,str shape,int count,dict extra={},int target=0) int {
    builder.add_accessor(ctx,builder.pack_uint(vals,width),width==1 ? 5121 : 5123,shape,count,extra,target==0 ? {} : {"target":target})
 }
+
 fn _flatten(list rows) list {
    mut list out=[]
    for r in rows { out=out.extend(r) }
    out
 }
+
 fn _mesh(dict ctx,list parts,int material_count,str name) dict {
    def names=geo.joint_names()
    mut list primitives=[]
@@ -40,7 +43,7 @@ fn _mesh(dict ctx,list parts,int material_count,str name) dict {
          def list u=part["uv"]
          def list ix=part["indices"]
          sections=sections.append({"name":part["name"],"bone":names[joint],"primitive":primitives.len,
-            "firstVertex":count,"vertexCount":p.len,"firstIndex":indices.len,"indexCount":ix.len})
+               "firstVertex":count,"vertexCount":p.len,"firstIndex":indices.len,"indexCount":ix.len})
          for i in range(p.len) {
             def v=p[i]
             positions=positions.extend(v)
@@ -69,15 +72,18 @@ fn _mesh(dict ctx,list parts,int material_count,str name) dict {
    }
    return {"name":name,"primitives":primitives,"extras":{"sections":sections}}
 }
+
 fn _channel(dict animation,int node,str path,int time,int output) int {
    def int sampler=builder.push(animation,"samplers",{"input":time,"output":output,"interpolation":"LINEAR"})
    builder.push(animation,"channels",{"sampler":sampler,"target":{"node":node,"path":path}})
 }
+
 fn _time(dict ctx,int count,f64 duration) int {
    mut list times=[]
    for i in range(count) { times=times.append(duration*float(i)/float(count-1)) }
    _floats(ctx,times,"SCALAR",count,{"min":[0.0],"max":[duration]})
 }
+
 fn _animation(dict ctx,list parts,list piv,list parents,bool step) dict {
    def f64 duration=step ? 2.0 : 4.0
    def int frames=step ? 61 : 121
@@ -99,6 +105,7 @@ fn _animation(dict ctx,list parts,list piv,list parents,bool step) dict {
    }
    anim
 }
+
 fn _camera_rotation(list eye,list target) list {
    ;; Camera local +Z points backwards. Yaw followed by pitch creates the
    ;; authored world-up frame; local -Z looks at target.
@@ -107,6 +114,7 @@ fn _camera_rotation(list eye,list target) list {
    def f64 pitch=-atan2(d[1],sqrt(float(d[0])*float(d[0])+float(d[2])*float(d[2])))*0.5
    gait.qnorm(gait.qmul([0.0,sin(yaw),0.0,cos(yaw)],[sin(pitch),0.0,0.0,cos(pitch)]))
 }
+
 fn _cameras(dict doc,bool motion) list {
    def list views=[
       ["Assembly",[1.21,1.42,3.25],[0.0,0.91,0.0],38.0],
@@ -121,14 +129,15 @@ fn _cameras(dict doc,bool motion) list {
       if motion && (i==4 || i==5) { continue }
       def v=views[i]
       def int c=builder.push(doc,"cameras",{"name":v[0],"type":"perspective","perspective":{
-         "aspectRatio":1.5,"yfov":float(v[3])*0.017453292519943295,"znear":0.01,"zfar":60.0}})
+               "aspectRatio":1.5,"yfov":float(v[3])*0.017453292519943295,"znear":0.01,"zfar":60.0}})
       def d=geo.vsub(v[1],v[2])
       def int n=builder.push(doc,"nodes",{"name":v[0],"camera":c,"translation":v[1],"rotation":_camera_rotation(v[1],v[2]),
-         "extras":{"target":v[2],"focusDistance":sqrt(geo.vdot(d,d))}})
+            "extras":{"target":v[2],"focusDistance":sqrt(geo.vdot(d,d))}})
       roots=roots.append(n)
    }
    roots
 }
+
 fn create(str variant="motion") dict {
    "Create a native editable GLB builder context for Prism Motion or Prism Servo."
    if variant!="motion" && variant!="servo" { return {} }
@@ -159,16 +168,17 @@ fn create(str variant="motion") dict {
    def int inverse_bind=_floats(ctx,ibm,"MAT4",names.len)
    builder.push(doc,"skins",{"name":"Prism Humanoid","joints":ids,"skeleton":0,"inverseBindMatrices":inverse_bind})
    def int mesh_node=builder.push(doc,"nodes",{"name":motion ? "Mannequin" : "A01 / Articulated shells",
-      "mesh":0,"skin":0,"extras":{"closedShells":true}})
+         "mesh":0,"skin":0,"extras":{"closedShells":true}})
    def int armature=builder.push(doc,"nodes",{"name":title,"children":[0],"extras":{
-      "galleryPose":"Relaxed A stance","heightMeters":1.8,"restPose":"T-pose","skeletonBasis":"Y-up glTF; anatomical left/right"}})
-   def list roots=[armature,mesh_node]
+            "galleryPose":"Relaxed A stance","heightMeters":1.8,"restPose":"T-pose","skeletonBasis":"Y-up glTF; anatomical left/right"}})
+   def list roots=[].append(armature).append(mesh_node)
    def list cameras=_cameras(doc,motion)
    doc["scenes"]=[{"name":title,"nodes":roots.extend(cameras),"extras":{"defaultCamera":motion ? "Front" : "Assembly","metersPerUnit":1}}]
    builder.push(doc,"animations",_animation(ctx,parts,piv,parents,false))
    builder.push(doc,"animations",_animation(ctx,parts,piv,parents,true))
    ctx
 }
+
 fn rig_generate(str output,str variant="motion") bool {
    "Generate a new self-contained model. The builder preserves existing assets."
    def dict ctx=create(variant)

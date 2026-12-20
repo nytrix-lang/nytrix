@@ -3181,6 +3181,7 @@ void ny_options_init(ny_options *opt) {
   opt->gc_flag_seen = false;
   opt->runtime_mode = NY_RUNTIME_MODE_DEFAULT;
   opt->runtime_mode_raw = "default";
+  opt->elevate = NULL;
   opt->no_progress = ny_env_enabled("NYTRIX_NO_PROGRESS");
 }
 
@@ -3704,6 +3705,23 @@ static const ny_option_registry_entry_t ny_option_registry[] = {
      false,
      NULL,
      false,
+     "global"},
+    {"--elevate",
+     {"--sudo", "--pkexec", NULL},
+     NY_REG_ENUM,
+     "auto|sudo|pkexec|none",
+     "run",
+     "Run the program with elevated privileges via pkexec/sudo",
+     "common",
+     NULL,
+     NULL,
+     NULL,
+     NULL,
+     NULL,
+     0,
+     true,
+     NULL,
+     true,
      "global"},
     {"--watch",
      {"--hot-reload"},
@@ -4537,6 +4555,10 @@ static const ny_option_registry_entry_t ny_option_registry[] = {
 #undef NY_TRACE_LIST_VALUES
 #undef NY_DUMP_LIST_VALUES
 
+static bool ny_registry_optional_value(const ny_option_registry_entry_t *entry) {
+  return entry && strcmp(entry->name, "--elevate") == 0;
+}
+
 static void ny_registry_write_json_string(FILE *out, const char *text) {
   fputc('"', out);
   for (const unsigned char *p = (const unsigned char *)(text ? text : ""); *p; ++p) {
@@ -4947,8 +4969,9 @@ static void ny_options_print_short_help(const char *prog) {
     if (strcmp(entry->visibility, "common") != 0)
       continue;
     const char *value_suffix = entry->kind == NY_REG_PATH && !entry->takes_value ? "[=PATH]"
-                               : entry->takes_value                              ? "=VALUE"
-                                                                                 : "";
+                               : ny_registry_optional_value(entry)      ? "[=MODE]"
+                               : entry->takes_value                     ? "=VALUE"
+                                                                        : "";
     const char *value_color =
         (entry->takes_value || (entry->kind == NY_REG_PATH && !entry->takes_value))
             ? clr(NY_CLR_YELLOW)
@@ -4989,7 +5012,9 @@ static bool ny_options_print_registry_entry(const char *name) {
     if (!matches)
       continue;
     fprintf(stdout, "%s%s%s", clr(NY_CLR_BOLD NY_CLR_CYAN), entry->name, clr(NY_CLR_RESET));
-    if (entry->takes_value)
+    if (ny_registry_optional_value(entry))
+      fprintf(stdout, "%s[=MODE]%s", clr(NY_CLR_YELLOW), clr(NY_CLR_RESET));
+    else if (entry->takes_value)
       fprintf(stdout, "%s=VALUE%s", clr(NY_CLR_YELLOW), clr(NY_CLR_RESET));
     else if (entry->kind == NY_REG_PATH && !entry->takes_value)
       fprintf(stdout, "%s[=PATH]%s", clr(NY_CLR_YELLOW), clr(NY_CLR_RESET));
@@ -5021,11 +5046,14 @@ static void ny_options_print_registry_short(const ny_option_registry_entry_t *en
 }
 
 static void ny_options_print_registry_row(const ny_option_registry_entry_t *entry) {
-  size_t width = strlen(entry->name) + (entry->takes_value           ? 6u
-                                        : entry->kind == NY_REG_PATH ? 7u
-                                                                     : 0u);
+  size_t width = strlen(entry->name) + (ny_registry_optional_value(entry) ? 7u
+                                        : entry->takes_value              ? 6u
+                                        : entry->kind == NY_REG_PATH      ? 7u
+                                                                          : 0u);
   fprintf(stdout, "  %s%s%s", clr(NY_CLR_CYAN), entry->name, clr(NY_CLR_RESET));
-  if (entry->takes_value)
+  if (ny_registry_optional_value(entry))
+    fprintf(stdout, "%s[=MODE]%s", clr(NY_CLR_YELLOW), clr(NY_CLR_RESET));
+  else if (entry->takes_value)
     fprintf(stdout, "%s=VALUE%s", clr(NY_CLR_YELLOW), clr(NY_CLR_RESET));
   else if (entry->kind == NY_REG_PATH && !entry->takes_value)
     fprintf(stdout, "%s[=PATH]%s", clr(NY_CLR_YELLOW), clr(NY_CLR_RESET));
@@ -5322,6 +5350,10 @@ static void ny_options_usage_impl(const char *prog, bool show_env, const char *t
       {NY_CLR_GREEN, "--jit-perf-map", "Emit /tmp/perf-<pid>.map for Linux perf profiling"},
       {NY_CLR_GREEN, "--safe-run[=LIMITS]",
        "Run with CPU/memory/file/process limits (off by default)"},
+      {NY_CLR_GREEN, "--elevate[=MODE] / --sudo / --pkexec",
+       "Run the program with elevated privileges via pkexec/sudo "
+       "(re-authenticates this ny invocation; MODE: auto | sudo | pkexec | "
+       "none; bare: auto)"},
       {NY_CLR_GREEN, "--sanitize=KIND",
        "Compile with sanitizer and run under safe-exec supervisor\n"
        "                                        "
@@ -5594,6 +5626,8 @@ static void ny_options_usage_impl(const char *prog, bool show_env, const char *t
         {NY_CLR_YELLOW, "NYTRIX_CROSS_RUNNER",
          "QEMU or Wine runner for cross-compiled binaries (set by "
          "--cross-run)"},
+        {NY_CLR_YELLOW, "NYTRIX_ELEVATE",
+         "Elevation mode set by --elevate (auto|sudo|pkexec|none)"},
         {NULL, NULL, NULL}});
   }
   ny_usage_section("EXAMPLES");
@@ -5814,7 +5848,7 @@ static const char *ny_default_std_path(void) {
 static bool ny_cli_takes_separate_value(const char *arg) {
   for (size_t i = 0; i < sizeof(ny_option_registry) / sizeof(ny_option_registry[0]); ++i) {
     const ny_option_registry_entry_t *entry = &ny_option_registry[i];
-    if (!entry->takes_value)
+    if (!entry->takes_value || ny_registry_optional_value(entry))
       continue;
     if (strcmp(arg, entry->name) == 0)
       return true;
@@ -6092,6 +6126,17 @@ static void ny_options_format_cli_flag(int argc, char **argv, int *index, char *
     } else {
       snprintf(formatted, capacity, "%s", replacement);
     }
+    return;
+  }
+  if (ny_registry_optional_value(entry)) {
+    if (equals)
+      snprintf(formatted, capacity, "%s=%s", entry->name, equals + 1);
+    else if (strcmp(arg, "--sudo") == 0)
+      snprintf(formatted, capacity, "%s=sudo", entry->name);
+    else if (strcmp(arg, "--pkexec") == 0)
+      snprintf(formatted, capacity, "%s=pkexec", entry->name);
+    else
+      snprintf(formatted, capacity, "%s", entry->name);
     return;
   }
   if (!entry->takes_value) {
@@ -6714,7 +6759,7 @@ static void ny_response_process_token(ny_options *opt, ny_response_state_t *stat
     state->inline_code = true;
     return;
   }
-  if (entry && entry->takes_value && !equals)
+  if (entry && entry->takes_value && !equals && !ny_registry_optional_value(entry))
     state->value_next = true;
 }
 
@@ -6744,7 +6789,7 @@ static bool ny_options_has_response_input(int argc, char **argv) {
     const char *equals = strchr(arg, '=');
     size_t length = equals ? (size_t)(equals - arg) : strlen(arg);
     const ny_option_registry_entry_t *entry = ny_registry_find_spelling(arg, length);
-    if (entry && entry->takes_value && !equals)
+    if (entry && entry->takes_value && !equals && !ny_registry_optional_value(entry))
       ++i;
   }
   return false;
@@ -7473,7 +7518,8 @@ static char **ny_options_expand_short_args(ny_options *opt, int argc, char **arg
         ny_options_expand_short_cluster(opt, expanded, capacity, &count, arg, argv, argc, &i))
       continue;
     expanded[count++] = argv[i];
-    if (entry && entry->takes_value && !equals && i + 1 < argc) {
+    if (entry && entry->takes_value && !equals && !ny_registry_optional_value(entry) &&
+        i + 1 < argc) {
       expanded[count++] = argv[++i];
     }
   }
@@ -7541,6 +7587,22 @@ static bool ny_options_needs_short_expansion(int argc, char **argv) {
         return true;
   }
   return false;
+}
+
+static void ny_apply_elevate_or_die(ny_options *opt, const char *value, const char *argv0) {
+  if (value && strcmp(value, "auto") == 0)
+    opt->elevate = "auto";
+  else if (value && strcmp(value, "sudo") == 0)
+    opt->elevate = "sudo";
+  else if (value && strcmp(value, "pkexec") == 0)
+    opt->elevate = "pkexec";
+  else if (value && strcmp(value, "none") == 0)
+    opt->elevate = "none";
+  else {
+    fprintf(stderr, "%s: --elevate: expected auto|sudo|pkexec|none, got '%s'\n",
+            argv0 ? argv0 : "ny", value ? value : "");
+    exit(2);
+  }
 }
 
 static void ny_options_parse_expanded(ny_options *opt, int argc, char **argv) {
@@ -7627,6 +7689,14 @@ static void ny_options_parse_expanded(ny_options *opt, int argc, char **argv) {
         ny_safe_run_parse(NULL, &opt->safe_run, argv[0]);
       } else if (strncmp(a, "--safe-run=", 11) == 0) {
         ny_safe_run_parse(a + 11, &opt->safe_run, argv[0]);
+      } else if (strcmp(a, "--elevate") == 0) {
+        ny_apply_elevate_or_die(opt, "auto", argv[0]);
+      } else if (strncmp(a, "--elevate=", 10) == 0) {
+        ny_apply_elevate_or_die(opt, a + 10, argv[0]);
+      } else if (strcmp(a, "--sudo") == 0) {
+        ny_apply_elevate_or_die(opt, "sudo", argv[0]);
+      } else if (strcmp(a, "--pkexec") == 0) {
+        ny_apply_elevate_or_die(opt, "pkexec", argv[0]);
       } else if ((value = ny_option_value_or_die(a, "--sanitize", &i, argc, argv, argv[0])) !=
                  NULL) {
         if (strcmp(value, "ub") == 0)
@@ -8446,6 +8516,8 @@ static void ny_options_parse_expanded(ny_options *opt, int argc, char **argv) {
   ny_warn_inline_code_semicolon(opt);
   if (!opt->std_path)
     opt->std_path = ny_default_std_path();
+  if (opt->elevate)
+    ny_setenv("NYTRIX_ELEVATE", opt->elevate, 1);
   if (opt->print_flags) {
     ny_options_print_flags(opt, argc, argv, program_arg_idx);
     exit(0);

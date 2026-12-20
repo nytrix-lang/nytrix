@@ -383,9 +383,9 @@ fn decode_frames(any data, int max_bytes=536870912, int max_frames=4096, ptr sto
             continue
          }
          if ext_type == 0xff && p + 16 <= data_n && load8(data, p) == 11 &&
-            (memcmp(ptr_add(data, p + 1), "NETSCAPE2.0", 11) == 0 ||
-             memcmp(ptr_add(data, p + 1), "ANIMEXTS1.0", 11) == 0) &&
-            load8(data, p + 12) == 3 && load8(data, p + 13) == 1 {
+         (memcmp(ptr_add(data, p + 1), "NETSCAPE2.0", 11) == 0 ||
+            memcmp(ptr_add(data, p + 1), "ANIMEXTS1.0", 11) == 0) &&
+         load8(data, p + 12) == 3 && load8(data, p + 13) == 1 {
             def repeats = pbin.u16le(data, p + 14)
             loop_count = repeats == 0 ? 0 : repeats + 1
          }

@@ -653,12 +653,251 @@ static bool cse_address_reassociate(nyr_func_t *f) {
   return true;
 }
 
+static bool cse_gvn_is_pure_op(nyr_op_t op) {
+  switch (op) {
+  case NYIR_ADD_I64:
+  case NYIR_SUB_I64:
+  case NYIR_MUL_I64:
+  case NYIR_SHL_I64:
+  case NYIR_SAR_I64:
+  case NYIR_AND_I64:
+  case NYIR_OR_I64:
+  case NYIR_XOR_I64:
+  case NYIR_CMP_I64:
+  case NYIR_ADD_F64:
+  case NYIR_SUB_F64:
+  case NYIR_MUL_F64:
+  case NYIR_CMP_F64:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static bool cse_gvn_is_comm(const nyr_inst_t *in) {
+  if (cse_is_commutative(in->op))
+    return true;
+  return (in->op == NYIR_CMP_I64 || in->op == NYIR_CMP_F64) &&
+         (in->cmp == NYIR_CMP_EQ || in->cmp == NYIR_CMP_NE);
+}
+
+static bool cse_dom_call_free(const nyr_cfg_t *cfg, const bool *block_has_call,
+                              size_t dom, size_t cur) {
+  if (!cfg->idom || !nyr_cfg_dominates(cfg, dom, cur))
+    return false;
+  size_t b = cur;
+  for (size_t step = 0; step < cfg->block_count; ++step) {
+    if (block_has_call[b])
+      return false;
+    if (b == dom)
+      return true;
+    int id = cfg->idom[b];
+    if (id < 0 || (size_t)id == b || (size_t)id >= cfg->block_count)
+      return false;
+    b = (size_t)id;
+  }
+  return false;
+}
+
+static bool cse_is_const_shift3(const nyr_func_t *f, const nyr_inst_t *in) {
+  if (in->op != NYIR_SHL_I64 || in->b < 0)
+    return false;
+  for (size_t k = f->len; k-- > 0;) {
+    const nyr_inst_t *d = &f->data[k];
+    if (d->dst == in->b)
+      return d->op == NYIR_CONST_I64 && d->imm == 3;
+  }
+  return false;
+}
+
+static int cse_gvn_root(const int *replace, size_t value_len, int v) {
+  for (unsigned step = 0; step < 32 && v >= 0 && (size_t)v < value_len; ++step) {
+    int next = replace[v];
+    if (next == v)
+      break;
+    v = next;
+  }
+  return v;
+}
+
+typedef struct {
+  nyr_op_t op;
+  nyr_cmp_t cmp;
+  int a, b;
+  int value;
+  size_t block, pc, call_epoch;
+  int next;
+} cse_gvn_entry_t;
+
+static void cse_dominator_pure_gvn(nyr_func_t *f) {
+  if (!f || f->len < 4 || f->next_value <= 0 || f->len > 65536)
+    return;
+  size_t value_len = (size_t)f->next_value;
+  size_t candidate_count = 0;
+  for (size_t i = 0; i < f->len; ++i) {
+    if (f->data[i].op == NYIR_INLINE_ASM)
+      return;
+    if (cse_gvn_is_pure_op(f->data[i].op))
+      ++candidate_count;
+  }
+  if (candidate_count < 2)
+    return;
+  nyr_cfg_t cfg = {0};
+  if (!nyr_cfg_build(f, &cfg) || !cfg.block_count) {
+    nyr_cfg_free(&cfg);
+    return;
+  }
+  bool *block_has_call = calloc(cfg.block_count, sizeof(*block_has_call));
+  if (!block_has_call) {
+    nyr_cfg_free(&cfg);
+    return;
+  }
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_CALL ||
+        (nyr_effective_effects(in) &
+         (NYIR_EFFECT_IO | NYIR_EFFECT_FFI | NYIR_EFFECT_THREAD |
+          NYIR_EFFECT_UNKNOWN_SIDE_EFFECT))) {
+      size_t blk = cfg.inst_block[i];
+      if (blk < cfg.block_count)
+        block_has_call[blk] = true;
+    }
+  }
+  size_t bucket_count = 64;
+  while (bucket_count < candidate_count * 2 && bucket_count < 16384)
+    bucket_count <<= 1;
+  int *buckets = malloc(bucket_count * sizeof(*buckets));
+  cse_gvn_entry_t *table = malloc(candidate_count * sizeof(*table));
+  int *replace = malloc(value_len * sizeof(*replace));
+  if (!buckets || !table || !replace) {
+    free(buckets);
+    free(table);
+    free(replace);
+    free(block_has_call);
+    nyr_cfg_free(&cfg);
+    return;
+  }
+  for (size_t i = 0; i < bucket_count; ++i)
+    buckets[i] = -1;
+  for (size_t i = 0; i < value_len; ++i)
+    replace[i] = (int)i;
+
+  size_t count = 0;
+  bool changed = false;
+  size_t prev_block = SIZE_MAX;
+  size_t call_epoch = 0;
+  const size_t mask = bucket_count - 1;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    size_t block = cfg.inst_block[i];
+    if (block != prev_block) {
+      prev_block = block;
+      call_epoch = 0;
+    }
+    if (in->op == NYIR_CALL ||
+        (nyr_effective_effects(in) &
+         (NYIR_EFFECT_IO | NYIR_EFFECT_FFI | NYIR_EFFECT_THREAD |
+          NYIR_EFFECT_UNKNOWN_SIDE_EFFECT))) {
+      ++call_epoch;
+      continue;
+    }
+    if (!cse_gvn_is_pure_op(in->op) || in->dst < 0 ||
+        (size_t)in->dst >= value_len || in->a < 0 || in->b < 0 ||
+        in->c >= 0 || in->d >= 0 || in->e >= 0 || in->f >= 0 ||
+        in->imm != 0 || in->symbol || in->extra_args_len != 0 ||
+        (in->flags & (NYIR_INST_F_CONSTANT_TIME | NYIR_INST_F_ASSUME)) ||
+        nyr_effective_effects(in))
+      continue;
+    int a = cse_gvn_root(replace, value_len, in->a);
+    int b = cse_gvn_root(replace, value_len, in->b);
+    if (cse_gvn_is_comm(in) && a > b) {
+      int tmp = a;
+      a = b;
+      b = tmp;
+    }
+    uint64_t h = (uint64_t)(unsigned)in->op * UINT64_C(2654435761);
+    h ^= (uint64_t)(unsigned)in->cmp * UINT64_C(402653189);
+    h ^= (uint64_t)(unsigned)(a + 1) * UINT64_C(1610612741);
+    h ^= (uint64_t)(unsigned)(b + 1) * UINT64_C(805306457);
+    h ^= (uint64_t)(unsigned)in->scalar_class * UINT64_C(2246822519);
+    h ^= (uint64_t)(in->flags & ~NYIR_INST_F_IN_BOUNDS_ADDR) *
+         UINT64_C(668265263);
+    size_t slot = (size_t)((h * UINT64_C(0x9E3779B97F4A7C15)) >> 32) & mask;
+    bool found = false;
+    for (int e = buckets[slot]; e >= 0; e = table[e].next) {
+      const cse_gvn_entry_t *ent = &table[e];
+      if (ent->op != in->op || ent->cmp != in->cmp || ent->a != a ||
+          ent->b != b)
+        continue;
+      const nyr_inst_t *old = &f->data[ent->pc];
+      unsigned flag_mask =
+          in->op == NYIR_ADD_I64 ? ~NYIR_INST_F_IN_BOUNDS_ADDR : ~0u;
+      if (old->scalar_class != in->scalar_class ||
+          (old->flags & flag_mask) != (in->flags & flag_mask) ||
+          old->effects != in->effects ||
+          old->semantic_ownership != in->semantic_ownership ||
+          old->semantic_mutable != in->semantic_mutable ||
+          old->alias_class != in->alias_class ||
+          old->range.has_min != in->range.has_min ||
+          old->range.has_max != in->range.has_max ||
+          (!in->range.has_min || old->range.min == in->range.min) == false ||
+          (!in->range.has_max || old->range.max == in->range.max) == false)
+        continue;
+      bool valid_dom =
+          (ent->block == block)
+              ? (ent->call_epoch == call_epoch)
+              : (f->len <= 128 && cse_is_const_shift3(f, in) &&
+                 cse_dom_call_free(&cfg, block_has_call, ent->block, block));
+      if (!valid_dom)
+        continue;
+      int root = cse_gvn_root(replace, value_len, ent->value);
+      if (root != in->dst) {
+        replace[in->dst] = root;
+        changed = true;
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      table[count] = (cse_gvn_entry_t){in->op, in->cmp, a, b, in->dst,
+                                       block, i, call_epoch, buckets[slot]};
+      buckets[slot] = (int)count++;
+    }
+  }
+  if (changed) {
+    for (size_t i = 0; i < value_len; ++i)
+      replace[i] = cse_gvn_root(replace, value_len, (int)i);
+    for (size_t i = 0; i < f->len; ++i) {
+      nyr_inst_t *in = &f->data[i];
+      bool asm_goto = in->op == NYIR_INLINE_ASM &&
+                      (in->imm == -14 || in->imm == -82 || in->imm == -83);
+      cse_const_rewrite(&in->a, replace, value_len);
+      cse_const_rewrite(&in->b, replace, value_len);
+      if (!asm_goto)
+        cse_const_rewrite(&in->c, replace, value_len);
+      cse_const_rewrite(&in->d, replace, value_len);
+      cse_const_rewrite(&in->e, replace, value_len);
+      cse_const_rewrite(&in->f, replace, value_len);
+      for (size_t k = 0; k < in->extra_args_len; ++k)
+        cse_const_rewrite(&in->extra_args[k], replace, value_len);
+      for (size_t k = 0; k < in->phi_incoming_len; ++k)
+        cse_const_rewrite(&in->phi_incoming[k].value, replace, value_len);
+    }
+  }
+  free(buckets);
+  free(table);
+  free(replace);
+  free(block_has_call);
+  nyr_cfg_free(&cfg);
+}
+
 bool nyr_cse(nyr_func_t *f) {
   if (!f || f->next_value <= 0 || f->len == 0)
     return true;
   if (f->untagged_values || cse_all_values_proven_raw(f))
     nyr_bits_simplify(f);
   cse_unify_constants(f);
+  cse_dominator_pure_gvn(f);
   size_t value_len = (size_t)f->next_value;
   if (value_len > SIZE_MAX / (2 * sizeof(int)))
     return false;

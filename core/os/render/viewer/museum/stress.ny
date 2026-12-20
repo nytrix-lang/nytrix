@@ -31,8 +31,11 @@ fn case_names() list {
 }
 
 fn _scene(dict doc) dict { doc["scenes"][0] }
+
 fn _material(dict doc) dict { doc["materials"][0] }
+
 fn _mesh(dict doc) dict { doc["meshes"][0] }
+
 fn _primitive(dict doc) dict { _mesh(doc)["primitives"][0] }
 
 fn _base() dict {
@@ -232,7 +235,7 @@ fn _alpha(dict ctx) int {
    }
    def f64 strength=1.0-remainder
    gb.push(doc,"materials",{"extensions":{"KHR_materials_unlit":{}},"doubleSided":true,
-      "pbrMetallicRoughness":{"baseColorFactor":[strength*0.12,strength*0.66,strength*0.72,1.0]}})
+         "pbrMetallicRoughness":{"baseColorFactor":[strength*0.12,strength*0.66,strength*0.72,1.0]}})
    gb.push(doc,"meshes",{"primitives":[{"attributes":{"POSITION":0},"material":1}]})
    nodes=nodes.append({"mesh":1,"translation":[2.25,0,0]})
    roots=roots.append(144)
@@ -259,7 +262,7 @@ fn _morphs(dict ctx) int {
       if value<0.0 { low[axis]=value } else { high[axis]=value }
       def int vi=gb.append_buffer(ctx,gb.pack_f32(values))
       def int a=gb.push(doc,"accessors",{"componentType":5126,"count":3,"type":"VEC3",
-         "min":low,"max":high,"sparse":{"count":1,"indices":{"bufferView":ix,"componentType":5121},"values":{"bufferView":vi}}})
+            "min":low,"max":high,"sparse":{"count":1,"indices":{"bufferView":ix,"componentType":5121},"values":{"bufferView":vi}}})
       targets=targets.append({"POSITION":a})
       zero=zero.append(0.0)
       middle=middle.append(0.22)
@@ -275,7 +278,7 @@ fn _morphs(dict ctx) int {
    def int t=gb.add_accessor(ctx,gb.pack_f32([0,1,2]),5126,"SCALAR",3,{"min":[0],"max":[2]})
    def int w=gb.add_accessor(ctx,gb.pack_f32(all_weights),5126,"SCALAR",144)
    doc["animations"]=[{"name":"48 simultaneous sparse targets","samplers":[{"input":t,"output":w}],
-      "channels":[{"sampler":0,"target":{"node":0,"path":"weights"}}]}]
+         "channels":[{"sampler":0,"target":{"node":0,"path":"weights"}}]}]
    0
 }
 

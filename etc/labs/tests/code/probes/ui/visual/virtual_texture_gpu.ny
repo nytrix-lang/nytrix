@@ -82,7 +82,6 @@ fn exercise() {
    assert(vk.texture_format(int(color.get("atlas"))) == 43 &&
       vk.texture_format(int(linear.get("atlas"))) == 37 &&
       vk.texture_format(int(color.get("indirection"))) == 37, "color and data atlas formats")
-
    ;; No tile resident. Both custom shader and ordinary texture fallback
    ;; show the same mip-tail content.
    frame()
@@ -95,7 +94,6 @@ fn exercise() {
    sample(ap, 256, 96, 96, 48, 16, 32, 48, "missing data page uses tail")
    sample(ap, 256, 96, 160, 48, 16, 32, 48, "ordinary fallback matches")
    free(ap)
-
    ;; Load a coarser authored parent only. Fine sampling finds the parent.
    assert(vt.request(color, 1, 0, 0) && vt.stream(color, 1) == 1, "stream parent")
    frame()
@@ -106,7 +104,6 @@ fn exercise() {
    sample(bp, 256, 96, 32, 48, 40, 80, 120, "missing fine page resolves to parent")
    sample(bp, 256, 96, 96, 48, 40, 80, 120, "derivative selects mip one")
    free(bp)
-
    ;; Single-slot caches deliberately cannot hold both adjacent pages.
    ;; The second page has the real first-page gutter, so hardware linear
    ;; filtering across the boundary still produces the expected sample.
@@ -125,7 +122,6 @@ fn exercise() {
    sample(cp, 256, 96, 160, 48, 255, 255, 255, "resident base page")
    sample(cp, 256, 96, 224, 48, 16, 32, 48, "eviction exposes tail, not reused slot")
    free(cp)
-
    ;; Move to a third logical page. The old indirection must not sample
    ;; the recycled physical slot, even across consecutive submitted frames.
    assert(vt.request(color, 0, 2, 0) && vt.stream(color, 1) == 1, "move visible page")

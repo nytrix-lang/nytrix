@@ -153,7 +153,6 @@ mut any _scene_load_async_job = nil
 mut str _scene_load_async_spec = ""
 mut str _scene_load_async_path = ""
 mut str _scene_load_async_display = ""
-mut bool _scene_load_async_auto_frame = true
 mut bool _startup_post_load_pending = false
 mut bool _bench_env_bound = false
 mut bool _bench_cam_bound = false
@@ -255,6 +254,7 @@ mut int _gizmo_axis = 0
 mut bool _gizmo_snap = false
 mut bool _gizmo_precise = false
 mut bool _gizmo_ruler = true
+
 ;; Editor visibility preferences are independent of selection and tools.
 mut bool _viewport_helpers = true
 mut bool _viewport_transform = true

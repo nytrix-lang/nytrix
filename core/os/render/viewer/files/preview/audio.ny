@@ -54,7 +54,7 @@ fn _clip(dict item,int first,int last,f64 gain) dict {
    def channels=int(item.get("channels",0))
    def end=last<0 ? total : min(total,last)
    if item.get("kind")!="Audio" || (channels!=1 && channels!=2) || first<0 || first>=end ||
-      !(gain>=0.0 && gain<=1.0) || total>item.get("pcm","").len/(channels*2) { return {} }
+   !(gain>=0.0 && gain<=1.0) || total>item.get("pcm","").len/(channels*2) { return {} }
    {"item":item,"start":first,"end":end,"gain":gain}
 }
 

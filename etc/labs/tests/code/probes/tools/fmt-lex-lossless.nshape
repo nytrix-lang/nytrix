@@ -7,7 +7,7 @@ shape fmt_lex_lossless {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.tools.fmt.lex (lex_source)
+use core.comp.tools.fmt.lex (lex_source)
 use core.str (str_slice, repeat)
 
 fn partition(str source, str language, bool valid=true) dict {

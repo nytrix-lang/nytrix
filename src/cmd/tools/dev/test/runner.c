@@ -8110,7 +8110,7 @@ static int ny_test_dispatch_subcmd(int argc, char **argv) {
         ny_setenv("NYTRIX_EVIDENCE_MODE", "fast", 1);
     }
     const char *expr =
-        "\nuse core.compiler.fuzz.evidence (evidence_run_all)\n"
+        "\nuse core.comp.fuzz.evidence (evidence_run_all)\n"
         "def r = evidence_run_all()\n"
         "if is_dict(r) { assert(r.get(\"ok\", false), \"evidence suite failed\") } "
         "else { assert(r, \"evidence suite failed\") }\n"
@@ -8143,11 +8143,11 @@ static int ny_test_dispatch_subcmd(int argc, char **argv) {
       const char *fn;
     } suites[] = {
         {"core.os.net.pkix", "pkix_run_conformance_suite"},
-        {"core.compiler.fuzz.kernel", "fuzz_kernel_selftest"},
-        {"core.compiler.fuzz.grammar", "fuzz_grammar_selftest"},
+        {"core.comp.fuzz.kernel", "fuzz_kernel_selftest"},
+        {"core.comp.fuzz.grammar", "fuzz_grammar_selftest"},
         {"core.os.net.fuzz.harness", "net_fuzz_run_suite"},
         {"core.os.net.h3_interop", "h3_interop_run_suite"},
-        {"core.compiler.fuzz.evidence", "evidence_run_all"},
+        {"core.comp.fuzz.evidence", "evidence_run_all"},
     };
     char expr_buf[512];
     const char *suite_fn = NULL;
@@ -9533,7 +9533,7 @@ int ny_test_main(int argc, char **argv) {
        */
       skipped_optional_core_bc_checker++;
       timings_push(&timings, p, 0, "Skipped", "skip");
-    } else if (test_path_in(p, "lang/interop/web/")) {
+    } else if (test_path_in(p, "lang/interop/ny/web/")) {
       skipped_web_browser++;
       timings_push(&timings, p, 0, "Skipped", "skip");
     } else if ((shape_skips_ci(p) && !include_ci_probes) ||
@@ -9595,7 +9595,7 @@ int ny_test_main(int argc, char **argv) {
            nyt_clr(NYT_GRAY), nyt_clr(NYT_RESET), skipped_ci);
   if (skipped_web_browser > 0)
     printf("%s[note]%s skipped %zu browser-only fixtures under "
-           "etc/labs/tests/lang/interop/web (run via ./make web-test)\n",
+           "etc/labs/tests/lang/interop/ny/web (run via ./make web-test)\n",
            nyt_clr(NYT_GRAY), nyt_clr(NYT_RESET), skipped_web_browser);
   if (skipped_helper_sources > 0)
     printf("%s[note]%s skipped %zu standalone probe/helper sources\n",
@@ -14602,9 +14602,22 @@ static int bench_live_focus_visible(const char *name,
   return result->ny.median / best >= 1.0 + bench_focus_pct / 100.0;
 }
 
+/*
+ * While fixtures run in parallel, a conflicting-samples (NOISY) row is usually
+ * contention, and the serial confirmation pass re-measures it and prints the
+ * verdict. Showing the provisional row only taught readers to ignore NOISY.
+ */
+static int bench_defer_unstable_rows;
 static void bench_live_fixture_result(const char *name,
                                       const bench_worker_result_t *result) {
   if (!bench_live_focus_visible(name, result))
+    return;
+  if (bench_defer_unstable_rows &&
+      !(result->ny.failure_count || result->llvm.failure_count ||
+        result->c.failure_count || result->gcc.failure_count ||
+        result->nyc.failure_count) &&
+      (result->ny.unstable || result->llvm.unstable || result->c.unstable ||
+       result->gcc.unstable || result->nyc.unstable))
     return;
   char compile_ny[32], compile_llvm[32], compile_gcc[32];
   char native[32], llvm[32], c_host[32], gcc[32], nyc[32];
@@ -15206,6 +15219,10 @@ static void bench_record_result(
       row.ny_specialization_max_function_bytes >
           row.specialization_function_bytes_budget)
     row.budget_failed = 1;
+#if defined(__linux__) || defined(__APPLE__)
+  if (row.compiler_rss_budget_kb > 0 && !row.ny_peak_compiler_rss_seen)
+    row.budget_failed = 1;
+#endif
   if (row.compiler_rss_budget_kb > 0 && row.ny_peak_compiler_rss_seen &&
       row.ny_peak_compiler_rss_kb > row.compiler_rss_budget_kb)
     row.budget_failed = 1;
@@ -18536,6 +18553,7 @@ static void bench_execute_jobs(BenchJob *jobs, size_t job_count,
   if (config->compile_profile && *config->compile_profile)
     ny_setenv("NYTRIX_OPT_PROFILE", config->compile_profile, 1);
   int actual_workers = 1;
+  bench_defer_unstable_rows = 0;
   fflush(stdout);
 #ifndef _WIN32
   typedef struct {
@@ -18576,6 +18594,8 @@ static void bench_execute_jobs(BenchJob *jobs, size_t job_count,
   unsigned char *done =
       (unsigned char *)calloc(job_count ? job_count : 1, sizeof(*done));
   int child_count = 0;
+  bench_defer_unstable_rows =
+      worker_limit > 1 && !test_env_truthy("NYTRIX_BENCH_SHOW_NOISY");
   for (int worker = 1; worker < worker_limit; worker++) {
     int fd = make_test_capture_tmp(children[child_count].output_path,
                                    sizeof(children[child_count].output_path),
@@ -18723,6 +18743,7 @@ static void bench_execute_jobs(BenchJob *jobs, size_t job_count,
                         config->warmup, config->runs, config->timeout_sec,
                         NULL);
 #endif
+  bench_defer_unstable_rows = 0;
   environment->fixture_workers = actual_workers;
 }
 
@@ -19118,6 +19139,26 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
                            retry.result.nyc.failure_count;
       if (!failures_after && unstable_after < unstable_before)
         job->result = retry.result;
+      /* Still conflicting alone: one more isolated attempt before NOISY. */
+      if (!failures_after && unstable_after > 0) {
+        BenchJob again = *job;
+        bench_run_worker_jobs(&again, 1, 0, 1, bin, opt_level, tier, engine,
+                              target, compare_llvm, compare_gcc, warmup, runs,
+                              timeout_sec, NULL);
+        int unstable_again =
+            (again.result.ny.unstable != 0) + (again.result.llvm.unstable != 0) +
+            (again.result.c.unstable != 0) + (again.result.gcc.unstable != 0) +
+            (again.result.nyc.unstable != 0);
+        int failures_again = again.result.ny.failure_count +
+                             again.result.llvm.failure_count +
+                             again.result.c.failure_count +
+                             again.result.gcc.failure_count +
+                             again.result.nyc.failure_count;
+        int best_unstable =
+            unstable_after < unstable_before ? unstable_after : unstable_before;
+        if (!failures_again && unstable_again < best_unstable)
+          job->result = again.result;
+      }
     }
   }
   /*

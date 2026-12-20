@@ -39,7 +39,7 @@ fn preview_modes(str kind) list {
 fn picture_state() dict {
    ;; Independent of Manager's full-screen effects zoom.
    {"fit":true,"scale":1.0,"panX":0.0,"panY":0.0,"alpha":false,
-    "hold":false,"press":-1,"alphaTexture":-1,"alphaAttempted":false}
+      "hold":false,"press":-1,"alphaTexture":-1,"alphaAttempted":false}
 }
 
 fn picture_layout(dict view, f64 iw, f64 ih, list viewport) dict {
@@ -66,8 +66,8 @@ fn picture_layout(dict view, f64 iw, f64 ih, list viewport) dict {
    }
    def left=max(x,rx),top=max(y,ry),right=min(x+w,rx+rw),bottom=min(y+h,ry+rh)
    {"fit":fit,"scale":z,"rect":[rx,ry,rw,rh],"visible":[left,top,max(0.0,right-left),max(0.0,bottom-top)],
-    "uv":[clamp((left-rx)/rw,0.0,1.0),clamp((top-ry)/rh,0.0,1.0),
-       clamp((right-rx)/rw,0.0,1.0),clamp((bottom-ry)/rh,0.0,1.0)],"panX":px,"panY":py}
+      "uv":[clamp((left-rx)/rw,0.0,1.0),clamp((top-ry)/rh,0.0,1.0),
+         clamp((right-rx)/rw,0.0,1.0),clamp((bottom-ry)/rh,0.0,1.0)],"panX":px,"panY":py}
 }
 
 fn _apply_pan(dict view, dict slots) {
@@ -193,11 +193,11 @@ fn busy(dict s) bool {
    def model = kind == "Model"
    def pixels = kind == "Image" || kind == "Font" || model
    def live = s.get("previewVisible", false) && p.get("active") &&
-      int(item.get("mode", 0)) == 0 && !item.contains("renderError")
+   int(item.get("mode", 0)) == 0 && !item.contains("renderError")
    def upload = live && pixels && !p.get("demo") && !p.get("animationSoftware",false) && int(p.get("texture", -1)) <= 0
    def view=p.get("pictureView",{})
    def alpha=live && kind=="Image" && bool(view.get("alpha",false)) &&
-      !bool(view.get("alphaAttempted",false)) && int(p.get("texture",-1))>0
+   !bool(view.get("alphaAttempted",false)) && int(p.get("texture",-1))>0
    bool(p.contains("fragment") || p.get("thread", 0) || p.get("new", false) || upload ||
       alpha || animation_active(s) ||
       (!p.get("active") && (int(p.get("texture", -1)) > 0 || int(view.get("alphaTexture",-1))>0)) ||
@@ -264,9 +264,9 @@ fn _valid_picture(dict item) bool {
    def im=item.get("image",{})
    def w=int(item.get("width",0)),h=int(item.get("height",0))
    w>0 && h>0 && w<=32768 && h<=32768 && w<=16777216/h &&
-      int(im.get("width",0))==w && int(im.get("height",0))==h &&
-      int(im.get("channels",0))==4 && (is_str(im.get("data")) || is_bytes(im.get("data"))) &&
-      im.get("data").len==w*h*4
+   int(im.get("width",0))==w && int(im.get("height",0))==h &&
+   int(im.get("channels",0))==4 && (is_str(im.get("data")) || is_bytes(im.get("data"))) &&
+   im.get("data").len==w*h*4
 }
 
 fn _texture_matches(int tex,int w,int h) bool {
@@ -356,7 +356,7 @@ fn _prepare_fragment(dict s,dict p,dict item,bool visible) {
    if !p.contains("fragment") { return }
    def live=p["fragment"]
    if !visible || !p.get("active") || live.get("stop",false) || p.get("file")!=live.get("file") ||
-      item.get("kind")!="Text" || int(item.get("mode",0))!=0 {
+   item.get("kind")!="Text" || int(item.get("mode",0))!=0 {
       stop_fragment(s)
       return
    }
@@ -372,7 +372,7 @@ fn _prepare_fragment(dict s,dict p,dict item,bool visible) {
 fn _fragment_controls(dict p,dict item,f64 scale) {
    if !item.contains("canPreview") {
       item["canPreview"]=!item.get("limited",false) && shader.stage_for_path(p.get("file",""))=="frag" &&
-         str.str_contains(str.join(item.get("lines",[]),"\n"),"mainImage")
+      str.str_contains(str.join(item.get("lines",[]),"\n"),"mainImage")
    }
    if !item["canPreview"] { return }
    if !p.contains("fragment") {
@@ -460,7 +460,7 @@ fn prepare(dict s, bool visible=true, int now_ns=-1) {
       def file = p.get("file")
       ;; CPU bytes stay available for ASCII, alpha inspection and cache reuse.
       def tex = picture(item) ? _picture_upload(p,item) :
-         gfx.texture_upload_image_ex(item.get("image"), file, 37, false, false, 1, 33071, 33071, p.get("textureKey"), false, "")
+      gfx.texture_upload_image_ex(item.get("image"), file, 37, false, false, 1, 33071, 33071, p.get("textureKey"), false, "")
       if tex <= 0 {
          if item.get("animation",{}).len>0 { p["animationSoftware"]=true }
          else {
@@ -590,7 +590,7 @@ fn _model_view(dict s, dict item, f64 scale) {
       state["press"] = press
       def at = gui.mouse_press_xy()
       state["hold"] = gui.item_hovered() && at[0] >= bounds[0] && at[1] >= bounds[1] &&
-         at[0] < bounds[0] + edge && at[1] < bounds[1] + edge
+      at[0] < bounds[0] + edge && at[1] < bounds[1] + edge
       state["x"] = x
       state["y"] = y
    }
@@ -712,7 +712,6 @@ fn _font_view(dict p, dict item, f64 scale) {
    gui.image("specimen", p.get("texture"), w, w * 0.75, gui.theme_color("text"))
 }
 
-
 fn _metadata(dict item) {
    def format = item.get("format", "")
    def size = int(item.get("size", -1))
@@ -728,7 +727,7 @@ fn _picture_metadata(dict item) {
    def size=int(item.get("size",-1))
    def name=str.endswith(format," image") ? str.str_slice(format,0,format.len-6) : format
    def pretty=size<1024 ? to_str(size)+" B" : size<1048576 ?
-      str.to_fixed(float(size)/1024.0,1)+" KiB" : str.to_fixed(float(size)/1048576.0,1)+" MiB"
+   str.to_fixed(float(size)/1024.0,1)+" KiB" : str.to_fixed(float(size)/1048576.0,1)+" MiB"
    gui.text_colored(name+(size>=0 ? " · "+pretty : ""),"text_dim")
    gui.tooltip(format+(size>=0 ? " · "+to_str(size)+" bytes" : ""))
    def reason=to_str(item.get("reason",""))
@@ -758,7 +757,7 @@ fn _picture_tools(dict view,f64 scale) dict {
    def f64 gap=3.0*scale,h=28.0*scale
    def bool wide=available>=312.0*scale
    def list rows=wide ? [["fit","actual","out","zoom","in","alpha"]] :
-      (available>=174.0*scale ? [["fit","out","zoom","in"],["actual","alpha"]] : [["fit","actual"],["out","zoom","in"],["alpha"]])
+   (available>=174.0*scale ? [["fit","out","zoom","in"],["actual","alpha"]] : [["fit","actual"],["out","zoom","in"],["alpha"]])
    def dict tools={"fit":["Fit","asset_fit","Fit to viewport",wide ? 66.0 : 48.0],
       "actual":["1:1","","Actual pixels (100%)",42.0],"out":["−","zoom_out","Zoom out",28.0],
       "zoom":["","","",56.0],"in":["+","zoom_in","Zoom in",28.0],"alpha":["Alpha","","Toggle alpha channel",58.0]}
@@ -960,7 +959,7 @@ fn _image_view(dict p, dict item, f64 scale) {
       view["press"]=press
       def at=gui.mouse_press_xy()
       view["hold"]=gui.item_hovered() && float(at[0])>=float(viewport[0]) && float(at[1])>=float(viewport[1]) &&
-         float(at[0])<float(viewport[0])+float(viewport[2]) && float(at[1])<float(viewport[1])+float(viewport[3])
+      float(at[0])<float(viewport[0])+float(viewport[2]) && float(at[1])<float(viewport[1])+float(viewport[3])
       view["mouseX"]=mouse[0]
       view["mouseY"]=mouse[1]
    }

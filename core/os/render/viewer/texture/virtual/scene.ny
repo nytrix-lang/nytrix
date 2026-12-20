@@ -33,7 +33,7 @@ fn abort_load() {
 fn begin_load(bool eligible) {
    abort_load()
    _enabled = eligible && profile.env_truthy_cached("NY_UI_VIRTUAL_TEXTURES") &&
-      gfx.get_active_backend() == int(gfx.BACKEND_VK)
+   gfx.get_active_backend() == int(gfx.BACKEND_VK)
 }
 
 fn try_load(str path, str usage, int filter, int wrap_s, int wrap_t) int {
@@ -74,7 +74,7 @@ fn _matrix(any m, ptr dst) {
 
 fn _component(ptr m, int row, f64 x, f64 y, f64 z) f64 {
    float(load64_f64(m,row*8))*x + float(load64_f64(m,(row+4)*8))*y +
-      float(load64_f64(m,(row+8)*8))*z + float(load64_f64(m,(row+12)*8))
+   float(load64_f64(m,(row+8)*8))*z + float(load64_f64(m,(row+12)*8))
 }
 
 fn _uv_scale(int value) f64 { value == 0 ? 1.0 : float(value)*64.0/2047.0-32.0 }

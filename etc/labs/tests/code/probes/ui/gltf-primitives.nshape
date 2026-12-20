@@ -9,6 +9,7 @@ shape gltf_native_primitives {
   source ny <<'NY'
 use core
 use core.math (abs)
+use core.math.parse.3d.gltf.builder as gb
 use core.math.parse.3d.gltf.primitives as mesh
 
 fn check(dict g) {
@@ -50,8 +51,22 @@ assert(ball["positions"].len==(2+15*32)*3,"shared sphere ring vertices")
 assert(ball["indices"].len==2*15*32*3,"sphere triangles")
 check(ball)
 check(mesh.sphere(7,5))
+check(mesh.arc(3.1,0.26,0.38,-1.58,3.47))
+assert(mesh.arc(1.0,1.0,0.25,0.0,1.0).len==0,"reject collapsed arc")
 check(mesh.sphere(0,0))
 assert(mesh.geometry("missing").len==0,"unknown primitive rejected")
+def ctx=gb.document()
+for kind in ["box","bevel","cylinder","torus","sphere"] {
+   def g=mesh.geometry(kind)
+   check(g)
+   assert(gb.primitive(ctx,g).len>0,"pack validated "+kind)
+}
+assert(mesh.extrude([[0,0],[1,1],[0,1],[1,0]]).len==0,"reject crossed profiles")
+assert(mesh.torus(0.0,2.0).len==0 && mesh.revolve([[1,0],[1,0]]).len==0,"reject degenerate rings")
+def invalid=mesh.box()
+invalid["indices"][0]=24
+def size=ctx["size"]
+assert(gb.primitive(ctx,invalid).len==0 && ctx["size"]==size,"invalid index leaves buffer unchanged")
 print("GLTF-NATIVE-PRIMITIVES-OK")
 NY
 }

@@ -47,6 +47,7 @@ while p["result"].len==0 && ticks()<deadline {
    panel.prepare(host,false,0)
    msleep(2)
 }
+
 assert(p["result"].get("animation",{}).get("frame_count")==4,"real GIF worker")
 panel.prepare(host,true,1000000000)
 def tex=int(p["texture"])

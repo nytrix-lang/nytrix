@@ -113,7 +113,7 @@ fn _match_level(str q, any row) int {
    def tag = str.lower(to_str(row.get(4, "")))
    if str.startswith(title, q) || str.startswith(id, q) || str.startswith(key, q) { return 0 }
    if str.str_contains(title, q) || str.str_contains(id, q) || str.str_contains(key, q) || str.str_contains(tag, q) ||
-      str.str_contains(str.lower(to_str(row.get(3,""))),q) { return 1 }
+   str.str_contains(str.lower(to_str(row.get(3,""))),q) { return 1 }
    _fuzzy(q, _blob(row)) ? 2 : -1
 }
 

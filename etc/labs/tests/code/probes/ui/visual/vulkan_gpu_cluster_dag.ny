@@ -7,7 +7,6 @@ use core.os.render.backend.vk.geometry.tasks as tasks
 
 assert(gfx.set_backend_type(gfx.BACKEND_VK) && gfx.init_window(320,240,"Cluster DAG",0,false,false,1),"Vulkan window")
 assert(gfx.get_active_backend()==int(gfx.BACKEND_VK),"real Vulkan backend")
-
 def int w=17
 def int h=9
 def int source_indices=768
@@ -93,6 +92,7 @@ fn exercise(bool wide) {
    assert(gfx.mesh_destroy(reduced) && !reduced.get("mesh_dag_task_data",0),"GPU DAG resource release")
    gfx.mesh_destroy(reference)
 }
+
 exercise(false)
 exercise(true)
 gfx.shutdown()

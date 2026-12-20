@@ -7,7 +7,7 @@ shape codegen_typed_field_writer_rejects_wrong_type {
 
   expect_message "expected i32, got bool"
   source ny <<'NY'
-use core.compiler.codegen (store_fields_for, store_for)
+use core.comp.codegen (store_fields_for, store_for)
 
 @repr(c) struct TypedWriterRecord {
    i32 count

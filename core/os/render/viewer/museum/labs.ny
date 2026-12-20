@@ -1,4 +1,4 @@
-;; Four measured studies along the north gallery, facing +Z. All positions are
+;; Studies in a local gallery frame, facing +Z. All positions are
 ;; metres. Geometry belongs to the editable recipe. Baking adds only glTF data
 ;; that depends on resolved node, material and attribute indices.
 module core.os.render.viewer.museum.labs(populate,finish)
@@ -7,6 +7,9 @@ use core.math (sin,cos,sqrt,min,max)
 use core.math.parse.3d.gltf.builder as gb
 use core.math.parse.3d.gltf.primitives as shapes
 use core.math.parse.img.png as png
+use core.os.render.viewer.museum.collection as collection
+use core.os.render.viewer.museum.comparators as comparators
+use core.os.render.viewer.museum.kinetics as kinetics
 
 def _tau=6.283185307179586
 def _loop_name="Kinetics / Tidal loop"
@@ -14,7 +17,7 @@ def _pointer="KHR_animation_pointer"
 
 fn _material(str name,list color,f64 rough,f64 metal=0.0,dict ext={}) dict {
    def dict out={"name":name,"pbrMetallicRoughness":{
-      "baseColorFactor":color,"roughnessFactor":rough,"metallicFactor":metal}}
+         "baseColorFactor":color,"roughnessFactor":rough,"metallicFactor":metal}}
    if ext.len>0 { out["extensions"]=ext }
    out
 }
@@ -22,7 +25,7 @@ fn _material(str name,list color,f64 rough,f64 metal=0.0,dict ext={}) dict {
 fn _place(dict r,str name,str shape,str surface,list p,list scale,dict extras={}) {
    def list items=r["objects"]
    r["objects"]=items.append({"name":name,"primitive":shape,"material":surface,
-      "translation":p,"scale":scale,"extras":extras})
+         "translation":p,"scale":scale,"extras":extras})
 }
 
 fn _bench(dict r,str name,f64 x,f64 z,f64 q) {
@@ -31,8 +34,8 @@ fn _bench(dict r,str name,f64 x,f64 z,f64 q) {
    _place(r,name+" / Reveal","box","copper",[x,0.78,z-0.18],[3.60*q,0.04,1.53])
    _place(r,name+" / Counter","bevel","dark",[x,0.86,z-0.18],[3.92*q,0.12,1.72],{"physics":"static","shape":"box"})
    def list shots=r["cameras"]
-   r["cameras"]=shots.append({"name":"Museum / "+name,"eye":[x,2.0,z+3.46],
-      "target":[x,1.66,z-0.17],"fov":43.0})
+   r["cameras"]=shots.append({"name":(x<0.0 ? "Museum / "+name : name),"eye":[x,2.10,z+3.66],
+         "target":[x,1.88,z-0.17],"fov":47.0})
 }
 
 fn _surface(dict r,f64 x,f64 z,f64 q) {
@@ -42,13 +45,13 @@ fn _surface(dict r,f64 x,f64 z,f64 q) {
       {"KHR_materials_anisotropy":{"anisotropyStrength":0.93,"anisotropyRotation":0.34}})
    m["film"]=_material("Surface / Thin film",[0.16,0.32,0.38,1.0],0.19,0.62,
       {"KHR_materials_iridescence":{"iridescenceFactor":1.0,"iridescenceIor":1.36,
-         "iridescenceThicknessMinimum":100.0,"iridescenceThicknessMaximum":426.0}})
+            "iridescenceThicknessMinimum":100.0,"iridescenceThicknessMaximum":426.0}})
    ;; Matching silhouettes isolate the BRDF response on both convex and
    ;; concave surfaces. The lip rolls over a recessed opening.
    g["flask"]=shapes.revolve([[0.0,0.0],[0.155,0.0],[0.164,0.025],[0.143,0.065],
-      [0.20,0.106],[0.249,0.176],[0.267,0.265],[0.252,0.350],[0.212,0.418],
-      [0.126,0.506],[0.103,0.578],[0.103,0.625],[0.125,0.656],[0.119,0.672],
-      [0.082,0.672],[0.074,0.643],[0.074,0.566],[0.0,0.486]],32)
+         [0.20,0.106],[0.249,0.176],[0.267,0.265],[0.252,0.350],[0.212,0.418],
+         [0.126,0.506],[0.103,0.578],[0.103,0.625],[0.125,0.656],[0.119,0.672],
+         [0.082,0.672],[0.074,0.643],[0.074,0.566],[0.0,0.486]],32)
    _place(r,"Surface / Reference panel","bevel","dark",[x,1.776,z-1.10],[3.91*q,1.74,0.13])
    def list finishes=["chrome","coat","fabric","brushed","film"]
    for col in range(5) {
@@ -76,8 +79,8 @@ fn _lens(str name,f64 ior,f64 dispersion) dict {
 fn _panel(f64 u,f64 v) dict {
    ;; +Z face with V down. The tangent handedness is negative for this UV set.
    {"positions":[-0.5,-0.5,0.0, 0.5,-0.5,0.0, 0.5,0.5,0.0, -0.5,0.5,0.0],
-    "normals":[0,0,1, 0,0,1, 0,0,1, 0,0,1],"indices":[0,1,2,0,2,3],
-    "uv":[0.0,v,u,v,u,0.0,0.0,0.0],"min":[-0.5,-0.5,0.0],"max":[0.5,0.5,0.0]}
+      "normals":[0,0,1, 0,0,1, 0,0,1, 0,0,1],"indices":[0,1,2,0,2,3],
+      "uv":[0.0,v,u,v,u,0.0,0.0,0.0],"min":[-0.5,-0.5,0.0],"max":[0.5,0.5,0.0]}
 }
 
 fn _optics(dict r,f64 x,f64 z,f64 q) {
@@ -161,10 +164,11 @@ fn _kinetics(dict r,f64 x,f64 z,f64 q) {
    geo["min"]=bounds["min"]
    geo["max"]=bounds["max"]
    g["tidal"]=geo
-   def f64 center=x-0.804*q
-   _place(r,_loop_name,"tidal","tide",[center,1.87,z-0.21],[q,1.0,1.0])
+   def f64 center=x-1.339*q
+   _place(r,_loop_name,"tidal","tide",[center,1.68,z-0.21],[0.69*q,0.69,0.69])
    _place(r,"Kinetics / Pivot","cylinder","chrome",[center,1.086,z-0.21],[0.084,0.332,0.084])
    _place(r,"Kinetics / Bearing","cylinder","copper",[center,0.977,z-0.21],[0.52*q,0.114,0.52])
+   _place(r,"Elastic / Socket","cylinder","bronze",[x-0.39*q,0.99,z-0.21],[0.52,0.14,0.52])
    ;; Rebound gauges use actual engine bodies. The catches sit above the
    ;; spheres. Pressing Physics Play releases all three into the static tray.
    _place(r,"Kinetics / Drop gauge","bevel","dark",[x+0.955*q,1.764,z-0.651],[1.84*q,1.728,0.112])
@@ -180,4 +184,410 @@ fn _kinetics(dict r,f64 x,f64 z,f64 q) {
       _place(r,"Kinetics / Rebound "+id,"sphere",to_str(finishes[i]),[u,2.445-diameter*0.5,z-0.214],
          [diameter,diameter,diameter],{"physics":{"mode":1,"shape":"sphere","mass":0.42,"friction":0.5,"bounce":bounce}})
    }
+}
+
+fn _light(dict r,f64 x,f64 z,f64 q) {
+   def dict m=r["materials"]
+   def dict g=r["geometry"]
+   def dict diffuser=_material("Light / opal diffuser",[0.96,0.82,0.64,1.0],0.4)
+   diffuser["emissiveFactor"]=[1.0,0.74,0.45]
+   diffuser["extensions"]={"KHR_materials_emissive_strength":{"emissiveStrength":3.0}}
+   m["diffuser"]=diffuser
+   m["tile"]=_material("Light / glazed relief",[0.91,0.93,0.91,1.0],0.53)
+   g["tile"]=_panel(8.0,4.0)
+   _place(r,"Light / tiled field","tile","tile",[x,1.99,z-0.98],[3.82*q,2.14,1.0])
+   mut list lights=r["lights"]
+   for i in range(2) {
+      def f64 u=x+(float(i)-0.5)*1.8*q
+      def str id=i==0 ? "Amber" : "Ice"
+      def list color=i==0 ? [1.0,0.47,0.15] : [0.28,0.69,1.0]
+      _place(r,id+" / flex","cylinder","dark",[u,3.8,z],[0.021,1.26,0.021])
+      _place(r,id+" / pendant","cylinder","copper",[u,3.05,z],[0.34,0.32,0.34])
+      _place(r,id+" / diffuser","cylinder","diffuser",[u,2.874,z],[0.28,0.032,0.28])
+      _place(r,id+" / cast","flask","stone",[u,0.92,z-0.28],[1.42*q,1.44,1.42])
+      lights=lights.append({"name":id+" / aperture","type":"spot","color":color,"intensity":24.0,"range":3.6,
+            "translation":[u,2.84,z],"rotation":[-0.608761429,0.0,0.0,0.79335334],
+            "spot":{"innerConeAngle":0.21,"outerConeAngle":0.53}})
+   }
+   lights=lights.append({"name":"Optics / softbox","type":"point","color":[0.85,0.94,1.0],"intensity":12.0,
+         "translation":[0.0,2.72,z+0.9],"range":4.3})
+   r["lights"]=lights
+}
+
+fn _textiles(dict r,f64 x) {
+   ;; Shared cloth topology under three reflectance models. Analytic
+   ;; derivatives of the pleats keep the highlights smooth at each fold.
+   mut list p=[],n=[],ix=[],uv=[]
+   for i in range(65) {
+      def f64 u=float(i)/64.0
+      def f64 a=4.0*_tau*u
+      def f64 dz=0.084*4.0*_tau*cos(a)
+      def f64 inv=1.0/sqrt(1.0+dz*dz)
+      for j in range(2) {
+         p=p.append(u-0.5).append(float(j)-0.5).append(0.084*sin(a))
+         n=n.append(0.0-dz*inv).append(0.0).append(inv)
+         uv=uv.append(u).append(1.0-float(j))
+      }
+      def int a0=i*2
+      if i<64 { ix=ix.extend([a0,a0+2,a0+1,a0+1,a0+2,a0+3]) }
+   }
+   r["geometry"]["drape"]={"positions":p,"normals":n,"indices":ix,"uv":uv}
+   def surfaces=["fabric","brushed","coat"]
+   for i in range(3) {
+      def f64 u=x+1.23*float(i-1)
+      _place(r,"D / Pleated swatch","drape",to_str(surfaces[i]),[u,1.97,-0.52],[1.14,1.92,1.13])
+   }
+   for u in [-1.86,1.86] { _place(r,"D / Support","box","dark",[x+float(u),1.93,-0.52],[0.07,2.02,0.07]) }
+   _place(r,"D / Track","box","copper",[x,2.994,-0.52],[3.86,0.12,0.22])
+}
+
+fn _samples(dict r,f64 x) {
+   def m=r["materials"]
+   r["geometry"]["uvChart"]=_panel(8.0,12.0)
+   for i in range(3) {
+      def f64 u=x+1.24*float(i-1)
+      def str key="Filter "+to_str(i)
+      m[key]=_material(key,[1.0,1.0,1.0,1.0],0.76)
+      _place(r,"B / sampler "+to_str(i),"uvChart",key,[u,1.964,-0.43],[1.16,1.87,1.0])
+      _place(r,"B / mount","bevel","dark",[u,1.942,-0.51],[1.219,2.04,0.11])
+   }
+}
+
+fn _study(dict r,int bay,f64 x) {
+   def dict m=r["materials"]
+   if bay==0 {
+      ;; Faceted and smooth surfaces sharing material and screen area.
+      r["geometry"]["low"]=shapes.revolve([[0.0,-0.5],[0.36,-0.34],[0.50,0.0],[0.36,0.34],[0.0,0.5]],8)
+      for i in range(3) {
+         def f64 u=x+float(i-1)*1.21
+         def list kinds=["low","sphere","torus"]
+         _place(r,"A / Orientation "+to_str(i),to_str(kinds[i]),"coat",[u,1.48,-0.13],[1.11,1.11,1.11])
+      }
+   } elif bay==1 {
+      for i in range(5) {
+         def str key="Layer "+to_str(i)
+         m[key]=_material(key,[0.09+0.19*float(i),0.69,0.9-0.19*float(i),0.52],0.38)
+         m[key]["alphaMode"]="BLEND"
+         _place(r,"B / Layer "+to_str(i),"bevel",key,[x+0.64*float(i-2),1.81,-0.74+0.27*float(i)],[1.08,1.78,0.052])
+      }
+   } elif bay==2 {
+      r["geometry"]["prism"]=shapes.extrude([[-0.50,-0.33],[0.50,-0.33],[0.0,0.53]],1.0,0.019)
+      _place(r,"C / Grating","ruler","ruling",[x,1.94,-1.03],[3.86,1.98,1.0])
+      for i in range(3) {
+         def f64 h=1.0+0.37*float(i)
+         _place(r,"C / Prism "+to_str(i),"prism","flint",[x+float(i-1)*1.15,0.92+0.5*h,0.0],[0.97,h,0.97])
+      }
+   } elif bay==3 || bay==4 {
+      for i in range(6) {
+         def str key=(bay==3 ? "Brushing " : "Film ")+to_str(i)
+         def f64 t=100.0+140.0*float(i)
+         def ext=bay==3 ? {"KHR_materials_anisotropy":{"anisotropyStrength":0.19*float(i),"anisotropyRotation":0.5*float(i)}} :
+         {"KHR_materials_iridescence":{"iridescenceFactor":1.0,"iridescenceThicknessMinimum":t,"iridescenceThicknessMaximum":t}}
+         m[key]=_material(key,bay==3 ? [0.83,0.42,0.09,1.0] : [0.18,0.27,0.38,1.0],0.24,0.72,ext)
+         def f64 u=x+float(i%3-1)*1.16
+         def f64 y=i<3 ? 1.44 : 2.45
+         _place(r,key,"sphere",key,[u,y,-0.31],[0.99,0.99,0.99])
+      }
+      _place(r,"Sample fixture","box","dark",[x,1.96,-0.83],[3.65,2.11,0.27])
+   } else {
+      r["geometry"]["bob"]=shapes.revolve([[0.0,-1.81],[0.156,-1.76],[0.213,-1.6],[0.156,-1.44],[0.013,-1.39],[0.013,0.0],[0.0,0.0]],20)
+      for u in [-1.83,1.83] { _place(r,"F / Upright","box","dark",[x+float(u),1.92,0.0],[0.1,2.0,0.12]) }
+      _place(r,"F / Head beam","box","dark",[x,2.97,0.0],[3.78,0.19,0.19])
+      for i in range(3) {
+         def f64 u=x+float(i-1)*1.1
+         def str key="Pendulum "+to_str(i)
+         _place(r,key,"bob","copper",[u,2.92,0.0],[1.0,1.0,1.0])
+         _place(r,key+" / Anchor","cylinder","chrome",[u,2.92,0.0],[0.29,0.23,0.29])
+      }
+   }
+}
+
+fn _bake_scale(dict unit,list size) dict {
+   ;; Apply S to positions and inverse transpose(S) to the normal field.
+   mut list p=[],n=[],low=[],high=[]
+   for k in range(3) {
+      low=low.append(float(unit["min"][k])*float(size[k]))
+      high=high.append(float(unit["max"][k])*float(size[k]))
+   }
+   def list xyz=unit["positions"],normals=unit["normals"]
+   for i in range(0,xyz.len,3) {
+      def f64 x=float(normals[i])/float(size[0])
+      def f64 y=float(normals[i+1])/float(size[1])
+      def f64 z=float(normals[i+2])/float(size[2])
+      def f64 inv=1.0/sqrt(x*x+y*y+z*z)
+      n=n.extend([x*inv,y*inv,z*inv])
+      for k in range(3) { p=p.append(float(xyz[i+k])*float(size[k])) }
+   }
+   {"positions":p,"normals":n,"indices":unit["indices"],"min":low,"max":high}
+}
+
+;; The third row is the demonstration strip below each wing title.
+;; Shelves face the visitor, leaving the full centre of the plaza walkable.
+fn _niche(dict r,int bay) {
+   def m=r["materials"]
+   def g=r["geometry"]
+   def titles=["Normal matrix","Independent UVs","Optical path length","Surface lobes","Radiance ladder","Tessellation"]
+   def str title=to_str(titles[bay])
+   def list shots=r["cameras"]
+   r["cameras"]=shots.append({"name":title,"detail":true,"eye":[0.0,1.79,-11.36],"target":[0.0,1.81,-13.80],"fov":51.0})
+   _place(r,title+" / Shelf","bevel","stone",[0.0,0.93,-13.89],[4.36,0.14,0.91])
+   if bay==0 {
+      def unit=shapes.sphere(32,16)
+      g["normal control"]=unit
+      r["cameras"][r["cameras"].len-1]["expected"]="Compare node scale above with baked inverse-transpose normals below."
+      for j in range(3) {
+         def dims=[[0.70,1.40,0.91],[0.90,0.80,1.12],[0.95,1.17,0.54]][j]
+         def size=[0.49*float(dims[0]),0.39*float(dims[1]),0.49*float(dims[2])]
+         def str key="Baked / "+to_str(j+1)
+         g[key]=_bake_scale(unit,size)
+         def f64 u=0.78*float(j-1)
+         _place(r,"Node scale / "+to_str(j+1),"normal control","brushed",[u,1.94,-13.88],size,{"test":"normalMatrix","baked":false})
+         _place(r,key,key,"brushed",[u,1.34,-13.88],[1,1,1],{"test":"normalMatrix","baked":true})
+         _place(r,"Normal / Recess","bevel","dark",[u,1.63,-14.21],[0.73,1.25,0.10])
+      }
+   } elif bay==1 {
+      g["uvSquare"]=_panel(1.0,1.0)
+      g["drum"]=shapes.revolve([[0, -0.08],[0.36,-0.08],[0.44,-0.02],[0.42,0.08],[0.0,0.08]],40)
+      for j in range(3) {
+         def str key="UV set "+to_str(j)
+         m[key]=_material(key,[1.0,1.0,1.0,1.0],0.54)
+         def f64 u=1.01*float(j-1)
+         _place(r,key+" / Housing","drum","brushed",[u,1.56,-13.98],[1.08,1,1.08])
+         r["objects"][r["objects"].len-1]["rotation"]=[0.70710678,0,0,0.70710678]
+         _place(r,key,"uvSquare",key,[u,1.56,-13.88],[0.59,0.59,1.0])
+      }
+   } elif bay==2 {
+      _place(r,"Thickness / Target","ruler","ruling",[0.0,1.62,-14.29],[3.32,1.22,1.0])
+      for j in range(5) {
+         def str key="Thickness "+to_str(j)
+         def f64 depth=0.06+0.15*float(j)
+         m[key]=_material(key,[1.0,1.0,1.0,1.0],0.06,0.0,
+            {"KHR_materials_transmission":{"transmissionFactor":1.0},"KHR_materials_ior":{"ior":1.51},
+               "KHR_materials_volume":{"thicknessFactor":depth,"attenuationDistance":0.44,"attenuationColor":[0.18,0.65,0.75]}})
+         _place(r,key,"bevel",key,[float(j-2)*0.595,1.55,-13.91],[0.52,1.10,depth])
+      }
+   } elif bay==3 {
+      def finishes=["fabric","coat","brushed"]
+      for j in range(3) {
+         def str key=to_str(finishes[j])
+         _place(r,"Lobe / "+key,"flask",key,[float(j-1)*1.02,1.0,-13.87],[1.59,1.63,1.59])
+      }
+   } elif bay==4 {
+      for j in range(6) {
+         def str key="Radiance "+to_str(j)
+         def light=_material(key,[0.012,0.015,0.016,1.0],0.52)
+         light["emissiveFactor"]=[0.36,0.23,0.12]
+         light["extensions"]={"KHR_materials_emissive_strength":{"emissiveStrength":0.25*float(1<<j)}}
+         m[key]=light
+         _place(r,key,"cylinder",key,[0.49*(float(j)-2.5),1.53,-13.84],[0.38,1.06,0.38])
+      }
+   } else {
+      ;; Compare the same silhouette at progressively finer tessellations.
+      for i in range(4) {
+         def str key="Profile / "+to_str(6<<i)
+         g[key]=shapes.torus(0.27,0.087,6<<i,6<<i)
+         _place(r,key,key,"brushed",[0.87*float(i)-1.305,1.4,-13.84],[1,1,1])
+         r["objects"][r["objects"].len-1]["rotation"]=[0.70710678,0,0,0.70710678]
+      }
+   }
+}
+
+fn populate(dict r,int bay,f64 aisle) {
+   def primary=["Surface","Texture","Optics","Microstructure","Light","Kinetics"]
+   def secondary=["Primitives / Orientation","Layered Alpha / Sorting","Dispersion prisms","Brushed & Coated Finishes","Film Thickness / 100–800 Nm","Interpolation / Pendulums"]
+   ;; Two parallel tables per wing. Keep the four metre study coordinate
+   ;; frame independent of the width and depth of the plaza.
+   for row in range(2) {
+      def int first=r["objects"].len
+      def f64 z= -4.97-float(row)*aisle
+      def str name=to_str((row==0 ? primary : secondary)[bay])
+      _bench(r,name,0.0,0.0,1.0)
+      def cam=r["cameras"][row]
+      if row==0 { cam["name"]="Museum / "+name }
+      cam["eye"]=[0.0,2.15,z+3.72]
+      cam["target"]=[0.0,1.84,z-0.17]
+      if row==1 { _study(r,bay,0.0) }
+      elif bay==0 { _surface(r,0.0,0.0,1.0) }
+      elif bay==1 { _samples(r,0.0) }
+      elif bay==2 { _optics(r,0.0,0.0,1.0) }
+      elif bay==3 { _textiles(r,0.0) }
+      elif bay==4 {
+         _light(r,0.0,0.0,1.0)
+         _place(r,"Light / Rail","box","dark",[0.0,4.4,0.0],[3.77,0.12,0.14])
+         for x in [-1.81,1.81] { _place(r,"Light / Upright","box","dark",[x,2.64,0.0],[0.076,3.44,0.09]) }
+         for light in r["lights"] { light["translation"][2]=float(light["translation"][2])+z }
+      } else { _kinetics(r,0.0,0.0,1.0) }
+      def list items=r["objects"]
+      for i in range(first,items.len) {
+         def p=items[i]["translation"]
+         p[2]=float(p[2])+z
+      }
+   }
+   _niche(r,bay)
+}
+
+fn _chart(dict ctx,int kind) int {
+   ;; Repeatable sRGB tile, matching linear tangent normals, and a binary mask.
+   def int edge=kind==5 ? 256 : 64
+   def bytes pixels=bytes(edge*edge*4)
+   def ptr data=pixels
+   for y in range(edge) {
+      for x in range(edge) {
+         def int u=min(x,edge-1-x)
+         def int v=min(y,edge-1-y)
+         mut int rgba=0xffffffff
+         if kind==0 {
+            if x%16>4 && y%32>2 { rgba=0x00ffffff }
+         } elif kind==1 {
+            rgba=min(u,v)<3 ? 0xff514339 : ((x/16+y/16)%2==0 ? 0xffebd5ac : 0xffb19365)
+         } elif kind==7 { rgba=0xffffff00|(31+(219*x)/63) }
+         elif kind==4 {
+            def int band=(x/4+y/4)%2
+            def int shade=band==0 ? 121+26*(x%4) : 167+25*(y%4)
+            rgba=0xff000000|(shade<<16)|(shade<<8)|shade
+         } elif kind==3 || kind==5 {
+            mut int grey=254-((x*29+y*17+x*y*3)%11)
+            if kind==5 {
+               ;; Broad casting variation, fine vertical grain, recessed
+               ;; circular form ties and a narrow joint every 1.2 metres.
+               def int grain=((x*811+y*367+x*y*89)%173)%12
+               grey=246-grain-(x*17%11)/2-(y/128)*3
+               def int a=u-22,b=min(v,127-v)-22
+               def int d=a*a+b*b
+               if d<5 { grey=105 } elif d<=9 { grey=b>0 ? 252 : 197 }
+               if u==0 || v==0 || v==127 { grey=207 }
+            } elif min(u,v)==0 { grey=226 }
+            rgba=0xff000000|(grey<<16)|(grey<<8)|grey
+         } else {
+            if u<5 && u<v { rgba=x<32 ? 0xffe68034 : 0xffe680cc }
+            elif v<5 { rgba=y<32 ? 0xffe6cc80 : 0xffe63480 }
+            else { rgba=0xffff8080 }
+         }
+         if kind==6 { rgba=(rgba&0xffff00ff)|((255-((rgba>>8)&255))<<8) }
+         store32(data,rgba,(y*edge+x)*4)
+      }
+   }
+   def image=png.encode({"width":edge,"height":edge,"channels":4,"data":pixels})
+   if !image || len(image)==0 { return -1 }
+   def doc=gb.json_doc(ctx)
+   def view=gb.append_buffer(ctx,image)
+   def source=gb.push(doc,"images",{"mimeType":"image/png","bufferView":view})
+   gb.push(doc,"textures",{"source":source,"sampler":0})
+}
+
+fn _morph(dict ctx,dict mesh,dict geo) {
+   def target=_wave(1.0)
+   def dict delta={}
+   for field in ["positions","normals"] {
+      def list base=geo[field]
+      def list end=target[field]
+      mut list values=[]
+      for i in range(base.len) { values=values.append(float(end[i])-float(base[i])) }
+      def str attr=field=="positions" ? "POSITION" : "NORMAL"
+      delta[attr]=gb.add_accessor(ctx,gb.pack_f32(values),5126,"VEC3",base.len/3,_bounds(values),{"target":34962})
+   }
+   ;; Two local shape keys, on opposite arcs, use sparse storage. Keep
+   ;; the full-wave target so the original native silhouette survives.
+   mut list targets=[delta]
+   for center in [14,46] {
+      mut list indices=[],values=[]
+      for i in range(-7,8) {
+         def f64 c=cos(3.14159265*float(i)/16.0)
+         for j in range(12) {
+            indices=indices.append((center+i)*12+j)
+            values=values.extend([0.0,(center==14 ? 0.22 : -0.22)*c*c,0.1*c*c])
+         }
+      }
+      def ix=gb.append_buffer(ctx,gb.pack_uint(indices,2))
+      def v=gb.append_buffer(ctx,gb.pack_f32(values))
+      def acc=_bounds(values)
+      acc["min"][2]=0.0
+      if center==14 { acc["min"][1]=0.0 } else { acc["max"][1]=0.0 }
+      acc["componentType"]=5126
+      acc["type"]="VEC3"
+      acc["count"]=geo["positions"].len/3
+      acc["sparse"]={"count":indices.len,"indices":{"bufferView":ix,"componentType":5123},"values":{"bufferView":v}}
+      targets=targets.append({"POSITION":gb.push(gb.json_doc(ctx),"accessors",acc)})
+   }
+   mesh["primitives"][0]["targets"]=targets
+   mesh["weights"]=[0.0,0.0,0.0]
+   mesh["extras"]={"targetNames":["Tide","Lift","Pinch"]}
+}
+
+fn finish(dict ctx,dict ids,dict recipe,dict named) bool {
+   def doc=gb.json_doc(ctx)
+   def int mask=_chart(ctx,0),tile=_chart(ctx,1),normal=_chart(ctx,2)
+   if mask<0 || tile<0 || normal<0 { return false }
+   def materials=doc["materials"]
+   def form=_chart(ctx,5)
+   if form<0 { return false }
+   materials[ids["concrete"]]["pbrMetallicRoughness"]["baseColorTexture"]={"index":form}
+   for i in range(3) {
+      def filter=i==0 ? 9728 : 9729
+      def sampler=gb.push(doc,"samplers",{"magFilter":filter,"minFilter":i==2 ? 9987 : filter,"wrapS":10497,"wrapT":10497})
+      def index=gb.push(doc,"textures",{"source":doc["textures"][tile]["source"],"sampler":sampler})
+      materials[ids["Filter "+to_str(i)]]["pbrMetallicRoughness"]["baseColorTexture"]={"index":index}
+   }
+   _=gb.extension(doc,"KHR_texture_transform")
+   for j in range(3) {
+      def key="UV set "+to_str(j)
+      materials[ids[key]]["pbrMetallicRoughness"]["baseColorTexture"]={"index":tile,
+         "extensions":{"KHR_texture_transform":{"rotation":float(j)*0.39,"scale":[1.0+float(j),1.0+float(j)],"offset":[0.18*float(j),0.0]}}}
+   }
+   def dict panel=materials[ids["tile"]]
+   panel["pbrMetallicRoughness"]["baseColorTexture"]={"index":tile}
+   panel["normalTexture"]={"index":normal,"scale":0.67}
+   panel["occlusionTexture"]={"index":tile,"strength":0.45}
+   materials[ids["ruling"]]["pbrMetallicRoughness"]["baseColorTexture"]={"index":mask}
+   def nodes=doc["nodes"]
+   mut int wave= -1
+   mut list pendulums=[]
+   for i in range(nodes.len) {
+      def dict node=nodes[i]
+      if node.get("name","")=="Pendulum "+to_str(pendulums.len) { pendulums=pendulums.append(i) }
+      if node.get("name","")==_loop_name {
+         wave=i
+         _morph(ctx,doc["meshes"][node["mesh"]],recipe["geometry"]["tidal"])
+      }
+   }
+   def int inverse=_chart(ctx,6),weave=_chart(ctx,4)
+   def int occlusion=_chart(ctx,7)
+   if inverse<0 || weave<0 || occlusion<0 { return false }
+   collection.finish(ctx,ids,tile,normal,inverse,weave,occlusion)
+   if wave<0 || pendulums.len!=3 { return false }
+   ;; A complete oscillation, sampled at the same nine times for each
+   ;; interpolation. Tangents are derivatives of the composed quaternion.
+   def keys=gb.add_accessor(ctx,gb.pack_f32([0,1,2,3,4,5,6,7,8]),5126,"SCALAR",9,{"min":[0.0],"max":[8.0]})
+   def modes=["STEP","LINEAR","CUBICSPLINE"]
+   mut list samplers=[],channels=[]
+   for i in range(3) {
+      def int index=int(pendulums[i])
+      def list basis=nodes[index]["rotation"]
+      def f64 y=float(basis[1]),w=float(basis[3])
+      mut list values=[]
+      for k in range(9) {
+         def f64 half=k%2==0 ? -0.149 : 0.149
+         def f64 rate=0.0
+         def f64 c=cos(half),s=sin(half)
+         def tangent=[y*c*rate,0.0-y*s*rate,w*c*rate,0.0-w*s*rate]
+         if i==2 { values=values.extend(tangent) }
+         values=values.extend([y*s,y*c,w*s,w*c])
+         if i==2 { values=values.extend(tangent) }
+      }
+      def curve=gb.add_accessor(ctx,gb.pack_f32(values),5126,"VEC4",values.len/4)
+      samplers=samplers.append({"input":keys,"output":curve,"interpolation":modes[i]})
+      channels=channels.append({"sampler":i,"target":{"node":index,"path":"rotation"}})
+   }
+   def time=gb.add_accessor(ctx,gb.pack_f32([0,2,4,6,8]),5126,"SCALAR",5,{"min":[0.0],"max":[8.0]})
+   def weights=gb.add_accessor(ctx,gb.pack_f32([0,0,0, 0.5,1,0.1, 1,0.1,1, 0.5,0,0, 0,0,0]),5126,"SCALAR",15)
+   def color=gb.add_accessor(ctx,gb.pack_f32([0.015,0.46,0.55,1.0, 0.1,0.26,0.82,1.0, 0.83,0.26,0.08,1.0,
+            0.1,0.26,0.82,1.0, 0.015,0.46,0.55,1.0]),5126,"VEC4",5)
+   _=gb.extension(doc,_pointer)
+   def pointer="/materials/"+to_str(ids["tide"])+"/pbrMetallicRoughness/baseColorFactor"
+   _=gb.push(doc,"animations",{"name":"Kinetics / Eight second tide","samplers":[{"input":time,"output":weights},{"input":time,"output":color}],
+         "channels":[{"sampler":0,"target":{"node":wave,"path":"weights"}},
+            {"sampler":1,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":pointer}}}}]})
+   _=gb.push(doc,"animations",{"name":"Kinetics / Step · Linear · Spline","samplers":samplers,"channels":channels})
+   kinetics.animate(ctx,named)
+   comparators.finish(ctx,ids,tile,time,color,recipe["lights"])
 }

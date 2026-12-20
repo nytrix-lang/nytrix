@@ -7,7 +7,7 @@ shape codegen_zero {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.codegen (zero_for)
+use core.comp.codegen (zero_for)
 
 @repr(c) struct ZeroGeneratedRecord {
    i32 count

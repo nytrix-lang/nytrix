@@ -1,7 +1,6 @@
 ;; Optional Vulkan temporal antialiasing. A jittered scene is resolved
 ;; against reprojected, depth-validated scene history before editor UI.
 module core.os.render.backend.vk.effects.temporal(requested, set_enabled, supported, enabled, failed, invalidate, begin, begin_rev, apply, history_ready, release)
-
 use core
 use core.os.render as gfx
 use core.os.render.viewer.geometry.matrix as mat
@@ -13,102 +12,130 @@ use core.os.render.backend.vk.buffers as buffers
 use core.os.render.backend.vk.vulkan as vk
 
 mut int _override = -1
+
 fn requested() bool { _override >= 0 ? _override == 1 : profile.env_truthy_cached("NY_UI_TAA") }
+
 fn supported() bool {
    gfx.vk_available() && vks._cfg_msaa == 1 && !!vks._bindless_ds && renderer.temporal_depth_available()
 }
+
 fn enabled() bool { requested() && supported() }
-
 def _vertex = """#version 450
-layout(location=1) in vec2 uv;
-void main() { gl_Position = vec4(uv.x*2.0-1.0, 1.0-uv.y*2.0, 0.0, 1.0); }
-"""
 
+layout(location=1) in vec2 uv ;
+
+void main() { gl_Position = vec4(uv.x*2.0-1.0, 1.0-uv.y*2.0, 0.0, 1.0) ; }
+"""
 def _fragment = """#version 450
 #extension GL_EXT_nonuniform_qualifier : require
-layout(set=0,binding=0) uniform sampler2D texSamplers[1024];
-layout(push_constant) uniform Params {
-    layout(offset=64) mat4 depthReprojection;
-    layout(offset=128) mat4 colorReprojection;
-    layout(offset=192) uvec4 slots; // current color, current depth, history color, history depth
-    layout(offset=208) uint staticView;
-} pc;
-layout(location=0) out vec4 outColor;
-vec3 scene(ivec2 p, ivec2 extent) {
-    return texelFetch(texSamplers[nonuniformEXT(pc.slots.x)],clamp(p,ivec2(0),extent-1),0).rgb;
-}
-float depthAt(ivec2 p, ivec2 extent) {
-    float z=texelFetch(texSamplers[nonuniformEXT(pc.slots.y)],clamp(p,ivec2(0),extent-1),0).r;
-    // Raw D32 may be reverse-mapped by the Vulkan viewport. All reprojection
-    // matrices and sky/disocclusion thresholds remain in canonical clip Z.
-    return (pc.staticView & 2u)!=0u ? 1.0-z : z;
-}
-bool depthMatches(vec4 clip, ivec2 extent, vec2 halfTexel) {
-    if (!(clip.z >= 0.0 && clip.z < 0.999999)) return false;
-    vec4 prev = pc.depthReprojection * clip;
-    if (!(prev.w > 0.000001)) return false;
-    vec3 p = prev.xyz / prev.w;
-    vec2 oldUv = vec2(p.x*0.5+0.5,0.5-p.y*0.5);
-    if (p.z < 0.0 || p.z >= 0.999999 || any(lessThan(oldUv,halfTexel)) ||
-        any(greaterThan(oldUv,vec2(1.0)-halfTexel))) return false;
-    ivec2 oldPixel = clamp(ivec2(oldUv*vec2(extent)),ivec2(0),extent-1);
-    float oldZ = texelFetch(texSamplers[nonuniformEXT(pc.slots.w)],oldPixel,0).r;
-    if((pc.staticView & 2u)!=0u){oldZ=1.0-oldZ;}
-    float epsilon = max(0.00002,0.0015*(1.0-p.z));
-    return oldZ < 0.999999 && abs(oldZ-p.z)<=epsilon;
-}
-void main() {
-    ivec2 extent = textureSize(texSamplers[nonuniformEXT(pc.slots.x)],0);
-    ivec2 pixel = ivec2(gl_FragCoord.xy);
-    vec2 uv = gl_FragCoord.xy / vec2(extent);
-    vec3 current = scene(pixel,extent);
-    outColor = vec4(current,1.0);
-    float z = depthAt(pixel,extent);
-    if (!(z>=0.0 && z<=1.0)) return;
-    vec4 clip = vec4(uv.x*2.0-1.0,1.0-uv.y*2.0,z,1.0);
-    vec2 halfTexel = 0.5 / vec2(extent);
-    // On moving frames, clear depth / a mismatching depth means history
-    // cannot be reprojected. On a certified unchanged camera and scene,
-    // a local depth discontinuity can instead be subpixel coverage from
-    // the jitter itself. Accumulate that edge, including silhouettes
-    // against clear sky, without opening the moving disocclusion path.
-    bool staticView = (pc.staticView & 1u)!=0u;
-    if (!depthMatches(clip,extent,halfTexel)) {
-        if (!staticView) return;
-        bool coverageEdge = false;
-        float edgeEpsilon = max(0.00002,0.0015*(1.0-z));
-        for (int y=-1;y<=1;++y) for (int x=-1;x<=1;++x) {
-            float neighborZ = depthAt(pixel+ivec2(x,y),extent);
-            coverageEdge = coverageEdge || abs(neighborZ-z)>edgeEpsilon;
-        }
-        if (!coverageEdge) return;
-    }
-    // Raw depth lives on jittered grids. Resolved color lives on the
-    // stable, unjittered pixel grid. In a frozen camera this lookup is
-    // exactly the same pixel, preventing cumulative bilinear softening.
-    vec2 oldColorUv = uv;
-    if (!staticView) {
-        vec4 oldColorClip = pc.colorReprojection * clip;
-        if (!(oldColorClip.w > 0.000001)) return;
-        vec2 oldColorNdc = oldColorClip.xy/oldColorClip.w;
-        oldColorUv = vec2(oldColorNdc.x*0.5+0.5,0.5-oldColorNdc.y*0.5);
-        if (any(lessThan(oldColorUv,halfTexel)) || any(greaterThan(oldColorUv,vec2(1.0)-halfTexel))) return;
-    }
-    vec3 lo = current, hi = current;
-    for (int y=-1;y<=1;++y) for (int x=-1;x<=1;++x) {
-        vec3 c = scene(pixel+ivec2(x,y),extent);
-        lo = min(lo,c); hi = max(hi,c);
-    }
-    // Color neighborhood clamp removes stale lighting and limits history
-    // bleeding even when foreground and background have similar depths.
-    vec3 history = textureLod(texSamplers[nonuniformEXT(pc.slots.z)],oldColorUv,0.0).rgb;
-    history = clamp(history,lo,hi);
-    float motion = length((oldColorUv-uv)*vec2(extent));
-    float historyWeight = mix(0.90,0.68,clamp(motion/32.0,0.0,1.0));
-    outColor = vec4(mix(current,history,historyWeight),1.0);
-}
-"""
 
+layout(set=0,binding=0) uniform sampler2D texSamplers[1024] ;
+
+layout(push_constant) uniform Params {
+
+layout(offset=64) mat4 depthReprojection ;
+
+layout(offset=128) mat4 colorReprojection ;
+
+layout(offset=192) uvec4 slots ; // current color, current depth, history color, history depth
+
+layout(offset=208) uint staticView ;
+
+} pc ;
+
+layout(location=0) out vec4 outColor ;
+
+vec3 scene(ivec2 p, ivec2 extent) {
+return texelFetch(texSamplers[nonuniformEXT(pc.slots.x)],clamp(p,ivec2(0),extent-1),0).rgb ;
+}
+
+float depthAt(ivec2 p, ivec2 extent) {
+float z=texelFetch(texSamplers[nonuniformEXT(pc.slots.y)],clamp(p,ivec2(0),extent-1),0).r ;
+// Raw D32 may be reverse-mapped by the Vulkan viewport. All reprojection
+// matrices and sky/disocclusion thresholds remain in canonical clip Z.
+return (pc.staticView & 2u)!=0u ? 1.0-z : z ;
+}
+
+bool depthMatches(vec4 clip, ivec2 extent, vec2 halfTexel) {
+
+if (!(clip.z >= 0.0 && clip.z < 0.999999)) return false ;
+vec4 prev = pc.depthReprojection * clip ;
+
+if (!(prev.w > 0.000001)) return false ;
+vec3 p = prev.xyz / prev.w ;
+vec2 oldUv = vec2(p.x*0.5+0.5,0.5-p.y*0.5) ;
+
+if (p.z < 0.0 || p.z >= 0.999999 || any(lessThan(oldUv,halfTexel)) ||
+any(greaterThan(oldUv,vec2(1.0)-halfTexel))) return false ;
+ivec2 oldPixel = clamp(ivec2(oldUv*vec2(extent)),ivec2(0),extent-1) ;
+float oldZ = texelFetch(texSamplers[nonuniformEXT(pc.slots.w)],oldPixel,0).r ;
+
+if (pc.staticView & 2u)!=0u {oldZ=1.0-oldZ ;}
+float epsilon = max(0.00002,0.0015*(1.0-p.z)) ;
+return oldZ < 0.999999 && abs(oldZ-p.z)<=epsilon ;
+}
+
+void main() {
+ivec2 extent = textureSize(texSamplers[nonuniformEXT(pc.slots.x)],0) ;
+ivec2 pixel = ivec2(gl_FragCoord.xy) ;
+vec2 uv = gl_FragCoord.xy / vec2(extent) ;
+vec3 current = scene(pixel,extent) ;
+outColor = vec4(current,1.0) ;
+float z = depthAt(pixel,extent) ;
+
+if (!(z>=0.0 && z<=1.0)) return ;
+vec4 clip = vec4(uv.x*2.0-1.0,1.0-uv.y*2.0,z,1.0) ;
+vec2 halfTexel = 0.5 / vec2(extent) ;
+// On moving frames, clear depth / a mismatching depth means history
+// cannot be reprojected. On a certified unchanged camera and scene,
+// a local depth discontinuity can instead be subpixel coverage from
+// the jitter itself. Accumulate that edge, including silhouettes
+// against clear sky, without opening the moving disocclusion path.
+bool staticView = (pc.staticView & 1u)!=0u ;
+
+if !depthMatches(clip,extent,halfTexel) {
+if (!staticView) return ;
+bool coverageEdge = false ;
+float edgeEpsilon = max(0.00002,0.0015*(1.0-z)) ;
+for (int y=-1 ;y<=1;++y) for (int x=-1;x<=1;++x) {
+float neighborZ = depthAt(pixel+ivec2(x,y),extent) ;
+coverageEdge = coverageEdge || abs(neighborZ-z)>edgeEpsilon ;
+}
+
+if (!coverageEdge) return ;
+}
+
+// Raw depth lives on jittered grids. Resolved color lives on the
+// stable, unjittered pixel grid. In a frozen camera this lookup is
+// exactly the same pixel, preventing cumulative bilinear softening.
+vec2 oldColorUv = uv ;
+
+if !staticView {
+vec4 oldColorClip = pc.colorReprojection * clip ;
+
+if (!(oldColorClip.w > 0.000001)) return ;
+vec2 oldColorNdc = oldColorClip.xy/oldColorClip.w ;
+oldColorUv = vec2(oldColorNdc.x*0.5+0.5,0.5-oldColorNdc.y*0.5) ;
+
+if (any(lessThan(oldColorUv,halfTexel)) || any(greaterThan(oldColorUv,vec2(1.0)-halfTexel))) return ;
+}
+
+vec3 lo = current, hi = current ;
+for (int y=-1 ;y<=1;++y) for (int x=-1;x<=1;++x) {
+vec3 c = scene(pixel+ivec2(x,y),extent) ;
+lo = min(lo,c) ; hi = max(hi,c);
+}
+
+// Color neighborhood clamp removes stale lighting and limits history
+// bleeding even when foreground and background have similar depths.
+vec3 history = textureLod(texSamplers[nonuniformEXT(pc.slots.z)],oldColorUv,0.0).rgb ;
+history = clamp(history,lo,hi) ;
+float motion = length((oldColorUv-uv)*vec2(extent)) ;
+float historyWeight = mix(0.90,0.68,clamp(motion/32.0,0.0,1.0)) ;
+outColor = vec4(mix(current,history,historyWeight),1.0) ;
+}
+
+"""
 mut ?handle _device = 0
 mut ?handle _pass = 0
 mut ?handle _pipe = 0
@@ -136,6 +163,7 @@ mut list _color_reprojection = []
 mut bool _static_view = false
 
 fn history_ready() bool { _valid }
+
 fn invalidate() {
    _valid = false
    _prepared = false
@@ -156,7 +184,7 @@ fn set_enabled(bool on) bool {
 }
 
 fn failed() bool { _attempted && (!_pipe || !_buffer || !_pc || !_scratch || _history_color < 0 ||
-   int(_depth_slots[0]) < 0 || int(_depth_slots[1]) < 0) }
+      int(_depth_slots[0]) < 0 || int(_depth_slots[1]) < 0) }
 
 fn _drop_texture(int slot) {
    if slot >= 0 {
@@ -257,7 +285,7 @@ fn _camera_cut(list reproj) bool {
       def p=mat.mat4_mul_vec4(reproj,[0.0,0.0,z,1.0])
       def f64 w=float(p[3])
       if w>0.000001 && abs(float(p[0])/w)<0.75 && abs(float(p[1])/w)<0.75 &&
-         float(p[2])/w>=0.0 && float(p[2])/w<=1.0 { return false }
+      float(p[2])/w>=0.0 && float(p[2])/w<=1.0 { return false }
    }
    true
 }

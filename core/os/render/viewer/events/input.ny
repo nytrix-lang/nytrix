@@ -106,7 +106,7 @@ fn pad_info(any pad_state, list rows, int jid) dict {
    }
    {
       "pad": to_str(pad_state.get("axis_count", 0)) + " axes   " + to_str(pad_state.get("button_count", 0)) +
-         " buttons   " + to_str(pad_state.get("pressed_count", 0)) + " pressed",
+      " buttons   " + to_str(pad_state.get("pressed_count", 0)) + " pressed",
       "mapped_axes": str.str_replace(str.str_replace(gamepad.axes_text(pad_state, 6), "mapped ", ""), "axes ", ""),
       "raw_axes": str.str_replace(gamepad.axes_text(pad_state, 8, true), "raw axes ", ""),
       "buttons": str.str_replace(gamepad.button_text(pad_state), "buttons ", ""),
@@ -253,7 +253,6 @@ fn draw_keyboard(any win, any font_title, any font_body, any font_key, str label
    print("✓ core.os.render.viewer.events.input self-test passed")
 }
 
-
 ;; Borrow the editor window, clock and fonts. Keep sampling independent of
 ;; drawing so a short press can invalidate a previously idle frame.
 mut active = "keyboard"
@@ -330,7 +329,6 @@ fn cached_pad_info(any pad_state, list rows, int jid, str sig) dict {
    pad_info_sig = key
    pad_info_cache
 }
-
 
 mut any cache = 0
 mut any host_window = 0
@@ -494,7 +492,7 @@ fn frame(any win, int title, int body, int small, f64 sw, f64 sh, int fps, f64 d
    last_key_timer = max(0.0, last_key_timer - dt)
    def pos=window.mouse_pos(win)
    app_cache.prepare(cache,int(sw),int(sh),[active,last_key,last_code,fps,pos.get(0,0),pos.get(1,0),
-      window.mouse_down(win,0),window.mouse_down(win,1),window.mouse_down(win,2),jid,to_str(rows),last_pad_sig,lit_buttons,last_key_timer>0.0],
+         window.mouse_down(win,0),window.mouse_down(win,1),window.mouse_down(win,2),jid,to_str(rows),last_pad_sig,lit_buttons,last_key_timer>0.0],
       events>0 || float(last_key_timer)>0.0 || keyboard.any_down(win),
       capture)
    draw_rows=rows draw_jid=jid draw_fps=fps draw_w=sw draw_h=sh

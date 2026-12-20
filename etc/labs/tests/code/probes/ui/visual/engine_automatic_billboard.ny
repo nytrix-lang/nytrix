@@ -61,6 +61,7 @@ for i in range(W*H) {
    if aa && bb { overlap+=1 }
    if aa || bb { union+=1 }
 }
+
 print("BILLBOARD-COVERAGE original="+to_str(original_pixels)+" proxy="+to_str(billboard_pixels)+" overlap="+to_str(overlap)+" union="+to_str(union))
 assert(original_pixels>2000 && billboard_pixels>2000 && overlap*100>=union*70,"native silhouette overlap at representative view")
 assert(!is_dict(detail.select_mesh(ident,0.0,0.0,1.0)),"return to authored")

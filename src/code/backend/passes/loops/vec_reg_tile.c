@@ -349,8 +349,15 @@ static bool vrt_is_iv_shl3(const nyr_func_t *f, const int *defs, int val,
 
 static bool vrt_extract_vec_addr(const nyr_func_t *f, const int *defs,
                                  const nyr_cfg_t *cfg, const bool *in_O,
-                                 int addr_val, int iv_c, int *out_base) {
+                                 int addr_val, int iv_c, int c_ptr_phi,
+                                 int c_ptr_init, int *out_base, int *out_off) {
+  if (out_off)
+    *out_off = -1;
   int v = nyr_strip_copy_chain(f, defs, addr_val, 16);
+  if (c_ptr_phi >= 0 && v == c_ptr_phi) {
+    *out_base = c_ptr_init;
+    return true;
+  }
   if (v < 0 || v >= f->next_value || defs[v] < 0)
     return false;
   const nyr_inst_t *in = &f->data[(size_t)defs[v]];
@@ -361,7 +368,33 @@ static bool vrt_extract_vec_addr(const nyr_func_t *f, const int *defs,
     cand_base = in->a;
   else if (vrt_is_iv_shl3(f, defs, in->a, iv_c))
     cand_base = in->b;
-  else
+  else if (out_off) {
+    /* Also allow (base + (iv << 3)) + inv_off (e.g. unrolled B rows). */
+    for (int side = 0; side < 2; ++side) {
+      int sub = nyr_strip_copy_chain(f, defs, side ? in->b : in->a, 16);
+      int off = side ? in->a : in->b;
+      if (sub < 0 || sub >= f->next_value || defs[sub] < 0)
+        continue;
+      if (vrt_depends_on(f, defs, cfg, in_O, off, iv_c, 0))
+        continue;
+      const nyr_inst_t *sin = &f->data[(size_t)defs[sub]];
+      if (sin->op != NYIR_ADD_I64)
+        continue;
+      int sb = -1;
+      if (vrt_is_iv_shl3(f, defs, sin->b, iv_c))
+        sb = sin->a;
+      else if (vrt_is_iv_shl3(f, defs, sin->a, iv_c))
+        sb = sin->b;
+      else
+        continue;
+      if (vrt_depends_on(f, defs, cfg, in_O, sb, iv_c, 0))
+        continue;
+      *out_base = sb;
+      *out_off = off;
+      return true;
+    }
+    return false;
+  } else
     return false;
   if (vrt_depends_on(f, defs, cfg, in_O, cand_base, iv_c, 0))
     return false;
@@ -443,6 +476,8 @@ typedef struct {
   const bool *in_O;
   size_t orig_cap;
   int iv_c;
+  int c_ptr_phi;
+  int c_ptr_init;
   int c_byte_off;
   int *bk_map;
   int *p_tile_map;
@@ -546,12 +581,18 @@ static int vrt_prepare_stage_loads(vrt_emit_t *ctx, vrt_buf_t *bk_buf,
   }
   if (orig->op == NYIR_VEC4_LOAD_F64) {
     int b_base = -1;
+    int b_off = -1;
     if (!vrt_extract_vec_addr(ctx->f, ctx->defs, ctx->cfg, ctx->in_O, orig->a,
-                              ctx->iv_c, &b_base))
+                              ctx->iv_c, ctx->c_ptr_phi, ctx->c_ptr_init,
+                              &b_base, &b_off))
       return -1;
     int mapped_base = vrt_emit_inv_slice(ctx, bk_buf, ctx->bk_map, bpre_blk,
                                          bin_blk, b_base, c_load_val, 0);
     if (mapped_base < 0)
+      return -1;
+    if (b_off >= 0 &&
+        vrt_emit_inv_slice(ctx, bk_buf, ctx->bk_map, bpre_blk, bin_blk, b_off,
+                           c_load_val, 0) < 0)
       return -1;
     bool seen = false;
     for (size_t k = 0; k < *row_n; ++k) {
@@ -605,8 +646,10 @@ static int vrt_emit_lane_val(vrt_emit_t *ctx, vrt_buf_t *bk_buf, int val,
   const nyr_inst_t *orig = &ctx->f->data[(size_t)di];
   if (orig->op == NYIR_VEC4_LOAD_F64) {
     int b_base = -1;
+    int b_off = -1;
     if (!vrt_extract_vec_addr(ctx->f, ctx->defs, ctx->cfg, ctx->in_O, orig->a,
-                              ctx->iv_c, &b_base))
+                              ctx->iv_c, ctx->c_ptr_phi, ctx->c_ptr_init,
+                              &b_base, &b_off))
       return -1;
     int ptr_c = -1;
     for (size_t k = 0; k < row_n; ++k) {
@@ -618,13 +661,23 @@ static int vrt_emit_lane_val(vrt_emit_t *ctx, vrt_buf_t *bk_buf, int val,
     if (ptr_c < 0)
       return -1;
     int addr = ptr_c;
+    if (b_off >= 0) {
+      int moff = ((size_t)b_off < ctx->orig_cap && ctx->bk_map[b_off] >= 0)
+                     ? ctx->bk_map[b_off]
+                     : b_off;
+      addr = ctx->f->next_value++;
+      if (!vrt_push(bk_buf, vrt_make(NYIR_ADD_I64, addr, ptr_c, moff, 0,
+                                     NYIR_SCALAR_UNKNOWN)))
+        return -1;
+    }
     if (lane > 0) {
       int coff = ctx->f->next_value++;
+      int base_addr = addr;
       addr = ctx->f->next_value++;
       if (!vrt_push(bk_buf, vrt_make(NYIR_CONST_I64, coff, -1, -1,
                                      (int64_t)(lane * 32u),
                                      NYIR_SCALAR_I64_RAW)) ||
-          !vrt_push(bk_buf, vrt_make(NYIR_ADD_I64, addr, ptr_c, coff, 0,
+          !vrt_push(bk_buf, vrt_make(NYIR_ADD_I64, addr, base_addr, coff, 0,
                                      NYIR_SCALAR_UNKNOWN)))
         return -1;
     }
@@ -925,22 +978,56 @@ static int vrt_try(nyr_func_t *f, const nyr_scev_info_t *info,
     VRT_REJECT("h_out-not-statically-entered");
 
   /*
-   * Check H_in has only 1 PHI (I->iv) and expected compares/branches.
+   * Check H_in has I->iv and at most one derived pointer PHI (c_ptr_phi),
+   * and expected compares/branches.
    */
   size_t hin_phis = 0;
+  int c_ptr_phi = -1, c_ptr_init = -1, c_ptr_next = -1;
+  int64_t lab_bpre = cfg.block_label[b_pre];
+  int64_t lab_bin = cfg.block_label[b_in];
   for (size_t i = cfg.block_start[h_in]; i < cfg.block_end[h_in]; ++i) {
     const nyr_inst_t *in = &f->data[i];
     if (in->op == NYIR_PHI) {
       ++hin_phis;
-      if (in->dst != I->iv)
+      if (in->dst == I->iv)
+        continue;
+      if (c_ptr_phi >= 0 || I->init != 0 || in->phi_incoming_len != 2 ||
+          in->dst < 0 || lab_bpre < 0 || lab_bin < 0)
         VRT_REJECT("h_in-unexpected-phi");
+      int pi0 = -1, pi1 = -1;
+      for (size_t k = 0; k < 2; ++k) {
+        if (in->phi_incoming[k].predecessor_label == lab_bpre)
+          pi0 = in->phi_incoming[k].value;
+        else if (in->phi_incoming[k].predecessor_label == lab_bin)
+          pi1 = in->phi_incoming[k].value;
+      }
+      if (pi0 < 0 || pi1 < 0 || !vrt_is_O_invariant(f, defs, &cfg, in_O, pi0, 0))
+        VRT_REJECT("h_in-unexpected-phi");
+      int pi1s = nyr_strip_copy_chain(f, defs, pi1, 8);
+      if (pi1s < 0 || defs[pi1s] < 0)
+        VRT_REJECT("h_in-unexpected-phi");
+      const nyr_inst_t *nd = &f->data[(size_t)defs[pi1s]];
+      int64_t pstep = 0;
+      if (nd->op != NYIR_ADD_I64)
+        VRT_REJECT("h_in-unexpected-phi");
+      if (nyr_strip_copy_chain(f, defs, nd->a, 8) == in->dst &&
+          nyr_const_i64(f, defs, nd->b, &pstep) && pstep == I->step * 8)
+        ;
+      else if (nyr_strip_copy_chain(f, defs, nd->b, 8) == in->dst &&
+               nyr_const_i64(f, defs, nd->a, &pstep) && pstep == I->step * 8)
+        ;
+      else
+        VRT_REJECT("h_in-unexpected-phi");
+      c_ptr_phi = in->dst;
+      c_ptr_init = pi0;
+      c_ptr_next = pi1s;
     } else if (in->op != NYIR_LABEL && in->op != NYIR_NOP &&
                in->op != NYIR_CMP_I64 && in->op != NYIR_BR_IF &&
                in->op != NYIR_BR) {
       VRT_REJECT("h_in-unexpected-op");
     }
   }
-  if (hin_phis != 1)
+  if (hin_phis < 1 || hin_phis > 2)
     VRT_REJECT("h_in-phi-count");
 
   /*
@@ -1005,7 +1092,8 @@ static int vrt_try(nyr_func_t *f, const nyr_scev_info_t *info,
   if (c_st_val < 0 || c_st->alias_class == 0)
     VRT_REJECT("c_store-no-alias-class");
   int c_st_base = -1;
-  if (!vrt_extract_vec_addr(f, defs, &cfg, in_O, c_st->a, I->iv, &c_st_base) ||
+  if (!vrt_extract_vec_addr(f, defs, &cfg, in_O, c_st->a, I->iv, c_ptr_phi,
+                            c_ptr_init, &c_st_base, NULL) ||
       !vrt_is_O_invariant(f, defs, &cfg, in_O, c_st_base, 0))
     VRT_REJECT("c_store-addr-not-O-invariant");
 
@@ -1022,9 +1110,11 @@ static int vrt_try(nyr_func_t *f, const nyr_scev_info_t *info,
     if (in->op != NYIR_VEC4_LOAD_F64)
       continue;
     int ld_base = -1;
-    if (!vrt_extract_vec_addr(f, defs, &cfg, in_O, in->a, I->iv, &ld_base))
+    int ld_off = -1;
+    if (!vrt_extract_vec_addr(f, defs, &cfg, in_O, in->a, I->iv, c_ptr_phi,
+                              c_ptr_init, &ld_base, &ld_off))
       VRT_REJECT("b_in-load-addr");
-    if (vrt_same_inv_expr(f, defs, c_st_base, ld_base, 0) &&
+    if (ld_off < 0 && vrt_same_inv_expr(f, defs, c_st_base, ld_base, 0) &&
         in->alias_class == c_alias) {
       if (c_load_pc != SIZE_MAX)
         VRT_REJECT("multiple-C-loads");
@@ -1035,6 +1125,17 @@ static int vrt_try(nyr_func_t *f, const nyr_scev_info_t *info,
   }
   if (c_load_pc == SIZE_MAX)
     VRT_REJECT("no-matching-C-load");
+
+  if (c_ptr_phi >= 0) {
+    size_t ptr_next_pc = (size_t)defs[c_ptr_next];
+    for (size_t i = cfg.block_start[b_in]; i < cfg.block_end[b_in]; ++i) {
+      if (i != c_load_pc && i != c_store_pc && i != ptr_next_pc &&
+          vrt_inst_reads_val(&f->data[i], c_ptr_phi))
+        VRT_REJECT("c_ptr_phi-extra-uses");
+      if (vrt_inst_reads_val(&f->data[i], c_ptr_next))
+        VRT_REJECT("c_ptr_next-extra-uses");
+    }
+  }
 
   size_t stages[VRT_MAX_STAGES];
   int stage_acc_in[VRT_MAX_STAGES];
@@ -1131,6 +1232,8 @@ static int vrt_try(nyr_func_t *f, const nyr_scev_info_t *info,
       .in_O = in_O,
       .orig_cap = orig_cap,
       .iv_c = I->iv,
+      .c_ptr_phi = c_ptr_phi,
+      .c_ptr_init = c_ptr_init,
       .p_tile_map = p_tile_map,
       .bk_map = bk_map,
   };

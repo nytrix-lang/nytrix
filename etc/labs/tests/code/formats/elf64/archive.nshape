@@ -1,3 +1,68 @@
+shape x86_64_elf64_link_archive_data {
+  family "runtime-native"
+  generator "native"
+  features [native object elf64 x86_64 nyir link-run archive data]
+  template ny-test-case
+  flags "--nyr-verify --native-only --native-backend x86_64 -emit-only -o /tmp/nytrix-native-elf64-archive-data.o"
+  expect object_host_link_run_i64_42
+  link "build/test-artifacts/objects/elf64/link/ar_helper_data.a"
+  source ny <<'NY'
+extern "c" {
+  fn get_global() i64
+}
+def main = get_global()
+NY
+}
+
+shape x86_64_elf64_link_archive_multilevel {
+  family "runtime-native"
+  generator "native"
+  features [native object elf64 x86_64 nyir link-run archive multilevel]
+  template ny-test-case
+  flags "--nyr-verify --native-only --native-backend x86_64 -emit-only -o /tmp/nytrix-native-elf64-archive-multilevel-link.o"
+  expect object_host_link_run_i64_82
+  link "build/test-artifacts/objects/elf64/link/ar_multi.a"
+  source ny <<'NY'
+extern "c" {
+  fn ar_multi_a(i64 x) i64
+}
+def main = ar_multi_a(0)
+NY
+}
+
+shape x86_64_elf64_link_archive_split_links {
+  family "runtime-native"
+  generator "native"
+  features [native object elf64 x86_64 nyir link-run archive multi-link]
+  template ny-test-case
+  flags "--nyr-verify --native-only --native-backend x86_64 -emit-only -o /tmp/nytrix-native-elf64-archive-split-links.o"
+  expect object_host_link_run_i64_42
+  link "build/test-artifacts/objects/elf64/link/ar_split_a.a"
+  link "build/test-artifacts/objects/elf64/link/ar_split_b.a"
+  source ny <<'NY'
+extern "c" {
+  fn ar_split_a(i64 x) i64
+}
+def main = ar_split_a(0)
+NY
+}
+
+shape x86_64_elf64_link_archive_strlen {
+  family "runtime-native"
+  generator "native"
+  features [native object elf64 x86_64 nyir link-run archive strlen]
+  template ny-test-case
+  flags "--nyr-verify --native-only --native-backend x86_64 -emit-only -o /tmp/nytrix-native-elf64-archive-strlen-link.o"
+  expect object_host_link_run_i64_53
+  link "build/test-artifacts/objects/elf64/link/ar_helper_strlen.a"
+  source ny <<'NY'
+extern "c" {
+  fn ar_strlen_hello() i64
+}
+def main = ar_strlen_hello()
+NY
+}
+
 shape x86_64_elf64_link_archive {
   family "runtime-native"
   generator "native"

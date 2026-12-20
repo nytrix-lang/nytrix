@@ -56,8 +56,8 @@ fn bc_color_space_format(int format, bool srgb) int {
 fn material_texture_format(str usage) int {
    "Color maps use sRGB; scalar, vector, packed and HDR data use linear formats."
    if usage == "color" || usage == "base_color" || usage == "albedo" || usage == "diffuse" ||
-      usage == "emissive" || usage == "specular_color" || usage == "sheen_color" ||
-      usage == "diffuse_transmission_color" || usage == "hero" || usage == "ui" { return 43 }
+   usage == "emissive" || usage == "specular_color" || usage == "sheen_color" ||
+   usage == "diffuse_transmission_color" || usage == "hero" || usage == "ui" { return 43 }
    37
 }
 

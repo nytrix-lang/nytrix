@@ -66,7 +66,7 @@ fn _capture(dict b) ptr {
    vk.set_vertex_color_mode(1)
    ;; Raw GPU draw deliberately bypasses the static descriptor's CPU copies.
    assert(vk.draw_static_buffer_indexed_raw(int(b["handle"]),0,int(b["ibuf"]),0,3,false,1.0,0,
-      b.get("index_type_u32",false) ? 1 : 0),"real indexed GPU draw")
+         b.get("index_type_u32",false) ? 1 : 0),"real indexed GPU draw")
    assert(gfx.request_frame_capture() && gfx.end_frame(),"submit and capture")
    def fb=gfx.read_framebuffer()
    assert(is_dict(fb) && int(fb.get("width",0))==320 && int(fb.get("height",0))==240,"framebuffer size")
@@ -92,6 +92,7 @@ fn _large(int count,ptr indices,ptr reference,int submissions) {
 }
 
 _layout()
+
 if common.env_truthy("NY_UPLOAD_CPU_ONLY") {
    print("PAIRED-UPLOAD-LAYOUT-OK")
    exit(0)
@@ -106,6 +107,7 @@ def ptr v=malloc(256), v2=malloc(256), i16=malloc(6), i32=malloc(12)
 assert(v && v2 && i16 && i32,"small sources")
 _vertices(v,4)
 _vertices(v2,4)
+
 ;; Different unused fourth vertices make a stale staging read observable
 ;; without changing the triangle that both indexed draws produce.
 memset(v2+192,0xa7,64)
@@ -113,12 +115,14 @@ store16(i16,0,0) store16(i16,1,2) store16(i16,2,4)
 store32(i32,0,0) store32(i32,1,4) store32(i32,2,8)
 def b16=_create(v,4,i16,false,expected)
 def b32=_create(v2,4,i32,true,expected)
+
 ;; Draw before readback barriers, then compare actual uploaded bytes after
 ;; the second upload has overwritten the first pair's staging ranges.
 def ptr ref=_capture(b16), other=_capture(b32)
 assert(memcmp(ref,other,320*240*4)==0,"u16/u32 framebuffer parity")
 print("PAIRED-UPLOAD",expected,"submissions per small mesh",gfx._snapshot_hash_line(ref,320,240))
 def str frame_path=common.env_trim("NY_UPLOAD_FRAME_PATH")
+
 if frame_path!="" {
    def pixels=bytes(320*240*4)
    memcpy(pixels,ref,320*240*4)
@@ -127,11 +131,13 @@ if frame_path!="" {
       err(code) -> { panic("frame write failed: "+to_str(code)) }
    }
 }
+
 free(other)
 assert(vk.wait_idle(),"retire small draws")
 _readback(b16["handle"],v,256) _readback(b16["ibuf"],i16,6)
 _readback(b32["handle"],v2,256) _readback(b32["ibuf"],i32,12)
 vk.destroy_static_buffer(b16) vk.destroy_static_buffer(b32)
+
 ;; Both allocations fit separately but not together, then a chunked vertex.
 _large(cap/64,i16,ref,2)
 _large(cap/64+1,i16,ref,3)
@@ -148,6 +154,7 @@ for i in range(n) {
    assert(is_dict(b),"benchmark resident mesh")
    meshes=meshes.append(b)
 }
+
 def int elapsed=ticks()-start
 assert(buffers.upload_submissions()-base==n*expected,"actual benchmark submission count")
 print("PAIRED-UPLOAD-BENCH meshes",n,"submissions",buffers.upload_submissions()-base,"elapsed_us",elapsed/1000)

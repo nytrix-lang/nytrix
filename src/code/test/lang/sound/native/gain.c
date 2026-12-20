@@ -1,4 +1,5 @@
-/* Minimal independent CLAP 1.x gain fixture, no SDK required.
+/*
+ * Minimal independent CLAP 1.x gain fixture, no SDK required.
  * The plugin receives real planar audio, parameter events, and state streams.
  * State holds a double, including zeros (binary, not a C string).
  */

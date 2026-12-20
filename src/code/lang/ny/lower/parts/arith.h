@@ -934,8 +934,17 @@ scalar_multiply:
       return nyr_fail(
                  b,
                  "native NYIR lower: string repeat count must be an integer "
-                 "(function=%s)",
-                 b->current_fn_name ? b->current_fn_name : "<entry>"),
+                 "(function=%s at %s:%d; text operand kind=%d%s%s, count "
+                 "operand kind=%d%s%s)",
+                 b->current_fn_name ? b->current_fn_name : "<entry>",
+                 e->tok.filename ? e->tok.filename : "?", e->tok.line,
+                 (int)str_expr->kind,
+                 str_expr->kind == NY_E_IDENT ? " name=" : "",
+                 str_expr->kind == NY_E_IDENT ? str_expr->as.ident.name : "",
+                 (int)count_expr->kind,
+                 count_expr->kind == NY_E_IDENT ? " name=" : "",
+                 count_expr->kind == NY_E_IDENT ? count_expr->as.ident.name
+                                                : ""),
              -1;
     }
     int str = nyr_lower_expr(b, str_expr);

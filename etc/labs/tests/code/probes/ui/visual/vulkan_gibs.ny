@@ -13,17 +13,16 @@ def int W=65, H=49
 def list ID=mat.mat4_identity()
 def list VP=mat.mat4_ortho(-1.0,1.0,-1.0,1.0,0.1,10.0)
 def int WHITE=0xffffffff
-
 assert(gfx.set_backend_type(gfx.BACKEND_VK),"select Vulkan")
 assert(gfx.init_window(W,H,"GIBS pool",0,false,false,1),"native GPU")
 assert(gfx.get_active_backend()==int(gfx.BACKEND_VK),"Vulkan backend")
-
 def ptr vertices=zalloc(6*64)
 def list corners=[[-2.0,-2.0],[2.0,-2.0],[2.0,2.0],[-2.0,-2.0],[2.0,2.0],[-2.0,2.0]]
 for i in range(6) {
    def p=corners[i]
    gfx.push_vertex(vertices+i*64,float(p[0]),float(p[1]),-2.0,0.0,0.0,WHITE,0,0.0,0.0,1.0)
 }
+
 def mesh=gfx.mesh_create_cpu(vertices,6,false,{"unlit":false,"no_cull":true,"vc_mode":1})
 assert(is_dict(mesh),"real mesh")
 def owner={"parts":[{"mesh":mesh,"visible":true}],"parts_count":1}
@@ -105,6 +104,7 @@ fn make_skin(bool mixed) dict {
 }
 
 def ptr bones=zalloc(128)
+
 fn pose(f64 shift) {
    for j in range(2) {
       def int o=j*64
@@ -113,6 +113,7 @@ fn pose(f64 shift) {
    }
    store32_f32(bones,shift,64+48)
 }
+
 def single=make_skin(false)
 pose(0.0)
 assert(gfx.mesh_set_skin_pose(single,bones,2),"bind pose")

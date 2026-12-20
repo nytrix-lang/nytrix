@@ -486,7 +486,16 @@ fn str_add(any a, any b) str {
 @returns_owned
 fn upper(any s) any {
    "Converts string `s` to uppercase."
-   mut int n = s.len
+   if !is_str(s) { return "" }
+   def int n = __str_len(s)
+   mut bool changed = false
+   mut int scan = 0
+   while scan < n {
+      def int c = load8(s, scan)
+      if c >= 97 && c <= 122 { changed = true break }
+      scan += 1
+   }
+   if !changed { return s }
    mut out_buf = Builder(n)
    if !out_buf { return "" }
    mut i = 0
@@ -506,8 +515,17 @@ fn lower(any s) str {
    "Converts string `s` to lowercase."
    if !is_str(s) { return "" }
    def int n = __str_len(s)
+   if n == 0 { return "" }
+   mut bool changed = false
+   mut int scan = 0
+   while scan < n {
+      def int c = load8(s, scan)
+      if c >= 65 && c <= 90 { changed = true break }
+      scan += 1
+   }
+   if !changed { return s }
    def int bytes = _str_len_add(n,1)
-   if n == 0 || bytes < 0 { return "" }
+   if bytes < 0 { return "" }
    def ptr out = malloc(bytes)
    if !out { return "" }
    init_str(out,n)

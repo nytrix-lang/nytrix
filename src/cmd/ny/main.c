@@ -9,6 +9,7 @@
 #endif
 #include "base/common.h"
 #include "base/debug.h"
+#include "base/elevate.h"
 #include "base/intern.h"
 #include "base/loader.h"
 #include "base/options.h"
@@ -1321,8 +1322,9 @@ static void ny_apply_cli_env_config(ny_env_config_t *env, ny_options *opt,
     ny_env_config_set(env, "NYTRIX_OPT_PROFILE", opt->opt_profile);
   if (opt->opt_profile && strcmp(opt->opt_profile, "peak") == 0) {
     ny_env_append_unique("NYTRIX_HOST_CFLAGS",
-                         "-Ofast -march=native -mtune=native -fno-math-errno "
-                         "-fno-trapping-math -funroll-loops");
+                         "-O3 -ffast-math -fno-finite-math-only "
+                         "-march=native -mtune=native "
+                         "-fno-math-errno -fno-trapping-math -funroll-loops");
     ny_env_append_unique("NYTRIX_HOST_LDFLAGS", "-march=native -mtune=native");
 #if !(defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__)))
     {
@@ -2314,6 +2316,14 @@ static int ny_exec_backend_test_tool(const char *group) {
 }
 
 int main(int argc, char **argv, char **envp) {
+  /*
+   * Elevation support (--elevate): snapshot the pristine invocation before
+   * anything below can rewrite argv or mutate the environment, and, in the
+   * re-exec'd privileged child, restore that snapshot.  Both hooks must
+   * stay at the very top of main.
+   */
+  ny_elevate_capture(argc, argv, envp);
+  (void)ny_elevate_after_exec(argc, argv);
 #if defined(__GLIBC__)
   /*
    * A large compile allocates and frees gigabytes in many threads. glibc's
@@ -2702,6 +2712,28 @@ int main(int argc, char **argv, char **envp) {
     opt.run_aot = true;
     opt.run_jit = false;
     opt.emit_only = false;
+  }
+  /*
+   * --elevate: when the invocation actually executes user code, re-exec the
+   * whole ny process through pkexec/sudo.  Compile-only invocations (artifact
+   * emission, --emit-only, bundle/clean-cache, help/version) stay with the
+   * ordinary user so compiler outputs are never root-owned without a run.
+   */
+  {
+    bool elevate_compile_only = opt.emit_only || opt.output_file != NULL;
+    bool elevate_runs_user_code =
+        opt.mode == NY_MODE_REPL ||
+        (opt.mode == NY_MODE_RUN &&
+         (((opt.input_file || opt.command_string) && !elevate_compile_only) ||
+          (opt.nyr_run_bin_path && !opt.nyr_dump_bin) ||
+          (!opt.input_file && !opt.command_string && !opt.nyr_run_bin_path &&
+           !opt.native_from_nyir_path && !elevate_compile_only)));
+    int elevated_rc = ny_elevate_maybe_launch(
+        ny_elevate_resolve_mode(opt.elevate), elevate_runs_user_code);
+    if (elevated_rc >= 0) {
+      ny_options_free(&opt);
+      return elevated_rc;
+    }
   }
   bool gpu_backend_arg_seen = false;
   for (int i = 1; i < argc; ++i) {

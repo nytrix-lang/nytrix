@@ -5,6 +5,7 @@ module core.os.render.viewer.editor.ui.chrome(
    completion_rect, modeline_layout, view_toolbar, preview_panes,
    panel_motion, panel_motion_busy, slide_right
 )
+
 use core
 use core.math (min,max,clamp)
 use core.os.render.viewer.editor.ui.geom as geom
@@ -83,9 +84,9 @@ fn shell_layout(f64 sw,f64 sh,f64 rail_w,f64 top_h,f64 status_h=27.0,f64 fractio
    def full=rail_w<=1.0 || maxrail<48.0 ? 0.0 : min(rail_w,maxrail)
    def rail=fraction>=1.0 ? full : min(full,float(int(full*clamp(fraction,0.0,1.0)+0.5)))
    {"pad":0.0,"chrome_pad":6.0,"top":top,"rail_x":0.0,"rail_y":top,
-    "rail_w":rail,"rail_full_w":full,"rail_draw_x":rail-full,"rail_h":body,"edit_x":rail,"edit_y":top,"edit_w":w-rail,
-    "edit_h":body,"divider_x":rail,"status_y":h-status,"status_h":status,
-    "dock_open":false}
+      "rail_w":rail,"rail_full_w":full,"rail_draw_x":rail-full,"rail_h":body,"edit_x":rail,"edit_y":top,"edit_w":w-rail,
+      "edit_h":body,"divider_x":rail,"status_y":h-status,"status_h":status,
+      "dock_open":false}
 }
 
 fn dock_height(dict lay,f64 want_h,f64 fallback=0.0) f64 {
@@ -133,7 +134,7 @@ fn tab_strip(f64 width,int count,int active,int previous,f64 minimum,f64 maximum
    }
    def add=overflow ? w : min(w,_snap(float(visible)*tw))
    {"first":first,"visible":visible,"tabs":tabs,"overflow":overflow,
-    "arrow_x":max(0.0,w-48.0*s),"add_x":add,"add":terminal,"count":n,"scale":s}
+      "arrow_x":max(0.0,w-48.0*s),"add_x":add,"add":terminal,"count":n,"scale":s}
 }
 
 fn tab_hit(dict strip,f64 x) dict {
@@ -276,6 +277,6 @@ fn modeline_layout(f64 sw,f64 pad,f64 left_need,f64 middle_need,f64 cursor_need,
    def perf=remaining-path>=performance_need+12.0 && width>=520.0 ? performance_need : 0.0
    def mid=max(0.0,min(middle_need,remaining-path-perf-24.0))
    {"left_x":left,"left_w":path,"mid_x":left+path+10.0,"mid_w":mid,
-    "perf_x":right-cursor-perf-6.0,"perf_w":perf,"cursor_x":right-cursor,
-    "cursor_w":cursor,"right_x":right}
+      "perf_x":right-cursor-perf-6.0,"perf_w":perf,"cursor_x":right-cursor,
+      "cursor_w":cursor,"right_x":right}
 }

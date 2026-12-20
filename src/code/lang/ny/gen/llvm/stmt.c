@@ -9745,7 +9745,7 @@ static void gen_stmt_inner(codegen_t *cg, scope *scopes, size_t *depth,
     }
     if (s->as.macro.body) {
       if (verbose_enabled >= 2) {
-        ny_diag_hint("register '%s' in core.compiler.syntax to customize "
+        ny_diag_hint("register '%s' in core.comp.syntax to customize "
                      "expansion behavior",
                      macro_name);
       }

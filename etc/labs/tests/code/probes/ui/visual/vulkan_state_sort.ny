@@ -29,9 +29,11 @@ for i in range(10) {
    if node==8 { alpha_a=i }
    if node==9 { alpha_b=i }
 }
+
 assert(overlap_a>=0 && overlap_b>overlap_a && alpha_a==8 && alpha_b==9,"overlap and alpha order preserved: "+to_str(order))
 assert(slots.len==4,"four real texture slots: "+to_str(slots))
 def bool sorted=common.env_toggle("NY_SCENE_STATE_SORT",true)
+
 if sorted { assert(order!=[0,1,2,3,4,5,6,7,8,9],"certified disjoint parts reordered") }
 else { assert(order==[0,1,2,3,4,5,6,7,8,9],"baseline authored order") }
 assert(vk._bindless_enabled && vk._bindless_ds,"actual Vulkan bindless descriptor set")
@@ -40,6 +42,7 @@ for id in slots {
    def obj=vk._textures.get(id,0)
    assert(is_dict(obj) && obj.get("bindless_synced",false) && obj.get("bindless_synced_view",0)==obj.get("view",0),"descriptor points at current texture")
 }
+
 def ident=mat.mat4_identity()
 assert(gfx.begin_frame_clear(0xff171b24),"begin native scene frame")
 gfx.set_view_proj(ident)
@@ -59,14 +62,17 @@ for i in range(W*H) {
    if g>r+30 && g>b+30 { greens+=1 }
    for channel in range(4) { hash=((hash^load8(a,4*i+channel))*16777619)&0xffffffff }
 }
+
 print("STATE-SORT-PIXELS",reds,greens,"hash",hash)
 assert(reds>300 && greens>300,"different texture slots actually sampled")
 def str dump=common.env_trim("NY_STATE_SORT_DUMP")
+
 if dump.len>0 {
    def raw=bytes(W*H*4)
    memcpy(raw,a,W*H*4)
    assert(is_ok(file_write(dump,raw)),"write complete RGBA framebuffer")
 }
+
 free(a)
 print("STATE-SORT-OK sorted="+to_str(sorted)+" order="+to_str(order)+" slots="+to_str(slots)+" draws="+to_str(stats.get("indexed_draws",0))+" pipe="+to_str(stats.get("pipeline_binds",0))+" ds="+to_str(stats.get("descriptor_binds",0))+" red="+to_str(reds)+" green="+to_str(greens)+" hash="+to_str(hash))
 assert(scene.destroy_scene(sc),"release scene")

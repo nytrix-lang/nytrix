@@ -10,34 +10,57 @@ module core.os.net.tls13(tls13_hash_len, tls13_expand_label, tls13_derive_secret
    tls13_nonce, tls13_encrypt_record, tls13_decrypt_record, tls13_client_hello,
    tls13_new_session, tls13_handshake_message, tls13_feed_bytes, tls13_zeroize,
    tls13_derive_handshake_keys, tls13_derive_application_keys, tls13_verify_finished,
-   tls13_finished_data, tls13_verify_certificate_verify, tls13_hrr_transcript, tls13_state_accept,
+   tls13_finished_data, tls13_verify_certificate_verify, tls13_sign_certificate_verify,
+   tls13_hrr_transcript, tls13_state_accept,
    tls13_client_hello_quic, tls13_parse_server_hello, tls13_parse_encrypted_extensions, tls13_parse_certificate,
-   tls13_parse_certificate_verify, tls13_parse_finished, tls13_random_bytes,
-   tls13_client_handshake, tls13_write_application, tls13_read_application, tls13_close,
+   tls13_parse_certificate_verify, tls13_parse_finished, tls13_parse_client_hello, tls13_random_bytes,
+   tls13_client_handshake, tls13_server_handshake, tls13_write_application, tls13_read_application, tls13_close,
    tls13_key_update)
 use core
 use core.os.net.bytes (net_cat, net_put_u16, net_put_u24, net_be16, net_be24, net_quic_varint)
-use core.math.hash (sha256, sha256_bytes, sha384_bytes, sha256_hmac, sha384_hmac)
+use core.math.hash (sha256, sha256_bytes, sha384_bytes, sha512_bytes, sha256_hmac, sha384_hmac)
 use core.math.hash.hkdf (hkdf_extract, hkdf_expand, hkdf_expand_label)
 use core.math.cipher.block.mode.gcm (gcm_encrypt, gcm_decrypt)
-use core.math.cipher.symmetric.poly1305 (chacha20_poly1305_encrypt, chacha20_poly1305_decrypt)
+use core.math.cipher.symmetric.poly1305 (v_chacha20_poly1305_encrypt, v_chacha20_poly1305_decrypt)
 use core.math.bin (bytes_concat, bytes_concat3, zero_list)
 use core.math.ct (ct_eq)
 use core.math.public_key.ecc.ecdsa (ecdsa_verify_der, ecdsa_verify_sec1)
 use core.math.public_key.ecc.edwards (ed25519_verify)
 use core.math.public_key.rsa.pss (rsa_pss_verify)
-use core.math.bin (bytes_to_long, long_to_bytes)
-use core.os.net.err (NET_OK, NET_EINVAL, NET_EBADRESP, NET_EOVERFLOW, NET_EPROTO)
+use core.math.bin (bytes_to_long)
+use core.os.net.err (NET_OK, NET_EINVAL, NET_EBADRESP, NET_EOVERFLOW, NET_EPROTO, NET_EUNSUP)
 use core.os.sys (sys_open, sys_read, sys_close_quiet)
 use core.math.bin (bytes_to_str, str_to_bytes)
 use core.str (find)
 use core.os.net.socket (read_socket_exact, write_socket_all, close_socket, socket_set_timeout_ms, ipv4_parse)
 use core.math.public_key.ecc.montgomery (x25519_clamp, x25519_public_key, x25519_derive_shared)
-use core.math.public_key.ecc.ecc (ecc_curve_p256, ecc_scalar_mult)
-use core.math.public_key.ecc.ecdsa (ecdsa_sec1_decode_point)
-use core.math.nt (bigint_eq, bigint_lt)
-use core.os.net.x509 (x509_parse_der, x509_verify_chain_with_roots, x509_load_system_roots)
+use core.os.net.x509 (x509_parse_der, x509_verify_chain_with_roots, x509_load_system_roots, _x_pss_key_allows)
+use core.os.net.sign (tls13_private_key_sign)
 use core.math.cipher.symmetric.aes (v_ct_eq_bytes, v_zeroize)
+
+#linux {
+   #link "crypto"
+   extern "crypto" {
+      fn _t_ec_key_new(i32 nid) ptr as "EC_KEY_new_by_curve_name"
+      fn _t_ec_key_free(ptr key) as "EC_KEY_free"
+      fn _t_ec_key_generate(ptr key) i32 as "EC_KEY_generate_key"
+      fn _t_ec_key_private(ptr key) ptr as "EC_KEY_get0_private_key"
+      fn _t_ec_key_public(ptr key) ptr as "EC_KEY_get0_public_key"
+      fn _t_ec_key_group(ptr key) ptr as "EC_KEY_get0_group"
+      fn _t_ec_key_set_private(ptr key, ptr scalar) i32 as "EC_KEY_set_private_key"
+      fn _t_ec_point_new(ptr group) ptr as "EC_POINT_new"
+      fn _t_ec_point_free(ptr point) as "EC_POINT_free"
+      fn _t_ec_point_to_oct(ptr group, ptr point, i32 form, ptr out, u64 out_len, ptr ctx) u64 as "EC_POINT_point2oct"
+      fn _t_ec_point_from_oct(ptr group, ptr point, ptr input, u64 input_len, ptr ctx) i32 as "EC_POINT_oct2point"
+      fn _t_ec_point_on_curve(ptr group, ptr point, ptr ctx) i32 as "EC_POINT_is_on_curve"
+      fn _t_ec_point_infinity(ptr group, ptr point) i32 as "EC_POINT_is_at_infinity"
+      fn _t_ecdh_compute(ptr out, u64 out_len, ptr point, ptr key, ptr kdf) i32 as "ECDH_compute_key"
+      fn _t_bn_to_bin_pad(ptr value, ptr out, i32 out_len) i32 as "BN_bn2binpad"
+      fn _t_bn_from_bin(ptr input, i32 input_len, ptr ret) ptr as "BN_bin2bn"
+      fn _t_bn_clear_free(ptr value) as "BN_clear_free"
+      fn _t_bn_set_flags(ptr value, i32 flags) as "BN_set_flags"
+   }
+} #endif
 
 #windows {
    #link "bcrypt.lib"
@@ -46,9 +69,16 @@ use core.math.cipher.symmetric.aes (v_ct_eq_bytes, v_zeroize)
 def TLS13_MAX_PLAIN = 16384
 def TLS13_MAX_CIPHER = 16640
 def TLS13_MAX_CERTS = 8
+def TLS13_MAX_KEY_UPDATES = 1024
 def TLS13_AES_128_GCM_SHA256 = 4865
 def TLS13_AES_256_GCM_SHA384 = 4866
 def TLS13_CHACHA20_POLY1305_SHA256 = 4867
+
+fn _t_secure_x25519_available() bool {
+   "TLS key exchange is enabled only where the provider-backed X25519 path is compiled."
+   #linux { return true }
+   false
+}
 
 fn tls13_random_bytes(int n) list<int> {
    "Read cryptographic entropy from the operating-system CSPRNG; return [] on failure."
@@ -85,41 +115,98 @@ fn tls13_random_bytes(int n) list<int> {
 }
 
 fn _t_p256_keypair() dict {
-   def curve=ecc_curve_p256()
-   def n=curve[4]
-   mut private=[]
-   mut attempt=0
-   while private.len==0 && attempt<8 {
-      mut raw=tls13_random_bytes(32)
-      if raw.len!=32 { return {"ok":false} }
-      def scalar=bytes_to_long(raw)
-      if !bigint_eq(scalar,Z(0)) && bigint_lt(scalar,n) { private=raw }
-      else { _=_t_wipe(raw) }
-      attempt+=1
+   #linux {
+      "Generate P-256 ephemeral key material through OpenSSL's constant-time EC implementation."
+      def key=_t_ec_key_new(415)
+      def secret=malloc(32)
+      def public_buf=malloc(65)
+      if !key || !secret || !public_buf {
+         if key { _t_ec_key_free(key) }
+         if secret { memset(secret,0,32) free(secret) }
+         if public_buf { memset(public_buf,0,65) free(public_buf) }
+         return {"ok":false}
+      }
+      memset(secret,0,32)
+      memset(public_buf,0,65)
+      mut ok=_t_ec_key_generate(key)==1
+      mut stage=ok?"generated":"generate failed"
+      def group=_t_ec_key_group(key)
+      if ok {
+         ok=group!=0 && _t_ec_point_to_oct(group,_t_ec_key_public(key),4,public_buf,65,0)==65
+         if !ok { stage="public key export failed" }
+      }
+      if ok {
+         ok=_t_bn_to_bin_pad(_t_ec_key_private(key),secret,32)==32
+         if !ok { stage="private key export failed" }
+      }
+      mut private=[]
+      mut public=[]
+      if ok {
+         mut i=0
+         while i<32 { private=private.append(load8(secret,i)&255) i+=1 }
+         i=0
+         while i<65 { public=public.append(load8(public_buf,i)&255) i+=1 }
+      }
+      _t_ec_key_free(key)
+      memset(secret,0,32)
+      memset(public_buf,0,65)
+      free(secret)
+      free(public_buf)
+      if ok && (private.len!=32 || public.len!=65) { ok=false stage="material copy failed" }
+      if !ok { _=_t_wipe(private) return {"ok":false,"private":private,"stage":stage} }
+      return {"ok":true,"private":private,"public":public}
    }
-   if private.len!=32 { return {"ok":false} }
-   mut scalar=bytes_to_long(private)
-   def point=ecc_scalar_mult(scalar,curve[3],curve[1],curve[0],n)
-   scalar=Z(0)
-   if point==nil {
-      _=_t_wipe(private)
-      return {"ok":false,"private":private}
-   }
-   mut public=[4]
-   public=net_cat(public,long_to_bytes(point[0],32))
-   public=net_cat(public,long_to_bytes(point[1],32))
-   if public.len!=65 { _=_t_wipe(private) }
-   {"ok":public.len==65,"private":private,"public":public}
+   {"ok":false}
 }
 
 fn _t_p256_shared(list private, list peer) list<int> {
-   if private.len!=32 || peer.len!=65 { return [] }
-   def curve=ecc_curve_p256()
-   def point=ecdsa_sec1_decode_point(peer,"p256")
-   if point.len!=2 { return [] }
-   def shared=ecc_scalar_mult(bytes_to_long(private),point,curve[1],curve[0],curve[4])
-   if shared==nil { return [] }
-   long_to_bytes(shared[0],32)
+   #linux {
+      "Derive P-256 ECDH through OpenSSL and mark the private scalar constant-time."
+      if private.len!=32 || peer.len!=65 || int(peer.get(0,0))!=4 { return [] }
+      def key=_t_ec_key_new(415)
+      def scalar_buf=malloc(32)
+      def peer_buf=malloc(65)
+      def out=malloc(32)
+      if !key || !scalar_buf || !peer_buf || !out {
+         if key { _t_ec_key_free(key) }
+         if scalar_buf { memset(scalar_buf,0,32) free(scalar_buf) }
+         if peer_buf { memset(peer_buf,0,65) free(peer_buf) }
+         if out { memset(out,0,32) free(out) }
+         return []
+      }
+      mut i=0
+      while i<32 { store8(scalar_buf,int(private.get(i,0))&255,i) i+=1 }
+      i=0
+      while i<65 { store8(peer_buf,int(peer.get(i,0))&255,i) i+=1 }
+      memset(out,0,32)
+      def scalar=_t_bn_from_bin(scalar_buf,32,0)
+      def group=_t_ec_key_group(key)
+      def point=group?_t_ec_point_new(group):0
+      mut ok=scalar!=0 && point!=0 && _t_ec_key_set_private(key,scalar)==1
+      if ok {
+         def owned_scalar=_t_ec_key_private(key)
+         if owned_scalar { _t_bn_set_flags(owned_scalar,4) } else { ok=false }
+      }
+      if ok { ok=_t_ec_point_from_oct(group,point,peer_buf,65,0)==1 }
+      if ok { ok=_t_ec_point_infinity(group,point)==0 && _t_ec_point_on_curve(group,point,0)==1 }
+      if ok { ok=_t_ecdh_compute(out,32,point,key,0)==32 }
+      mut shared=[]
+      if ok {
+         i=0
+         while i<32 { shared=shared.append(load8(out,i)&255) i+=1 }
+      }
+      if point { _t_ec_point_free(point) }
+      if scalar { _t_bn_clear_free(scalar) }
+      _t_ec_key_free(key)
+      memset(scalar_buf,0,32)
+      memset(peer_buf,0,65)
+      memset(out,0,32)
+      free(scalar_buf)
+      free(peer_buf)
+      free(out)
+      return shared
+   }
+   []
 }
 
 fn tls13_hash_len(int suite) int {
@@ -156,6 +243,7 @@ fn tls13_derive_handshake_keys(int suite, list shared_secret, list transcript_ha
    def empty_hash=_t_hash(suite,[])
    def derived=tls13_derive_secret(suite,early,"derived",empty_hash)
    def hs=hkdf_extract(suite==TLS13_AES_256_GCM_SHA384 ? "sha384" : "sha256",derived,shared_secret)
+   _=_t_wipe(derived)
    def ch=tls13_derive_secret(suite,hs,"c hs traffic",transcript_hash)
    def sh=tls13_derive_secret(suite,hs,"s hs traffic",transcript_hash)
    def key_len=suite==TLS13_AES_128_GCM_SHA256 ? 16 : 32
@@ -174,6 +262,7 @@ fn tls13_derive_application_keys(int suite, list hs_secret, list client_hs, list
    def derived=tls13_derive_secret(suite,hs_secret,"derived",empty_hash)
    def zeros=zero_list(hlen)
    def master=hkdf_extract(suite==TLS13_AES_256_GCM_SHA384 ? "sha384" : "sha256",derived,zeros)
+   _=_t_wipe(derived)
    def ca=tls13_derive_secret(suite,master,"c ap traffic",transcript_hash)
    def sa=tls13_derive_secret(suite,master,"s ap traffic",transcript_hash)
    def key_len=suite==TLS13_AES_128_GCM_SHA256 ? 16 : 32
@@ -189,7 +278,9 @@ fn tls13_finished_data(int suite, list traffic_secret, list transcript_hash) lis
    def hlen=tls13_hash_len(suite)
    if hlen==0 || transcript_hash.len!=hlen { return [] }
    def fin_key=tls13_expand_label(suite,traffic_secret,"finished",[],hlen)
-   _t_hmac(suite,fin_key,transcript_hash)
+   def verify_data=_t_hmac(suite,fin_key,transcript_hash)
+   _=_t_wipe(fin_key)
+   verify_data
 }
 
 fn tls13_verify_finished(int suite, list traffic_secret, list transcript_hash, list verify_data) bool {
@@ -216,9 +307,28 @@ fn tls13_verify_certificate_verify(dict cert, int scheme, list transcript_hash, 
    if scheme==0x0807 && pk["alg"]=="ed25519" { return ed25519_verify(pk["point"],input,signature) }
    if scheme==0x0403 && pk["alg"]=="p256" { return ecdsa_verify_sec1(sha256_bytes(input),signature,pk["point"],"p256") }
    if scheme==0x0503 && pk["alg"]=="p384" { return ecdsa_verify_sec1(sha384_bytes(input),signature,pk["point"],"p384") }
-   if scheme==0x0804 && pk["alg"]=="rsa" { return rsa_pss_verify(input,bytes_to_long(signature),bytes_to_long(pk["e"]),bytes_to_long(pk["n"]),"sha256",32) }
-   if scheme==0x0805 && pk["alg"]=="rsa" { return rsa_pss_verify(input,bytes_to_long(signature),bytes_to_long(pk["e"]),bytes_to_long(pk["n"]),"sha384",48) }
+   if scheme==0x0603 && pk["alg"]=="p521" { return ecdsa_verify_sec1(sha512_bytes(input),signature,pk["point"],"p521") }
+   if scheme==0x0804 && pk["alg"]=="rsa" { return rsa_pss_verify(input,signature,bytes_to_long(pk["e"]),bytes_to_long(pk["n"]),"sha256",32) }
+   if scheme==0x0805 && pk["alg"]=="rsa" { return rsa_pss_verify(input,signature,bytes_to_long(pk["e"]),bytes_to_long(pk["n"]),"sha384",48) }
+   if scheme==0x0806 && pk["alg"]=="rsa" { return rsa_pss_verify(input,signature,bytes_to_long(pk["e"]),bytes_to_long(pk["n"]),"sha512",64) }
+   if scheme==0x0809 && _x_pss_key_allows(pk,"sha256",32) && pk["alg"]=="rsa-pss" { return rsa_pss_verify(input,signature,bytes_to_long(pk["e"]),bytes_to_long(pk["n"]),"sha256",32) }
+   if scheme==0x080a && _x_pss_key_allows(pk,"sha384",48) && pk["alg"]=="rsa-pss" { return rsa_pss_verify(input,signature,bytes_to_long(pk["e"]),bytes_to_long(pk["n"]),"sha384",48) }
+   if scheme==0x080b && _x_pss_key_allows(pk,"sha512",64) && pk["alg"]=="rsa-pss" { return rsa_pss_verify(input,signature,bytes_to_long(pk["e"]),bytes_to_long(pk["n"]),"sha512",64) }
    false
+}
+
+fn tls13_sign_certificate_verify(str private_key_pem, int scheme, list transcript_hash) dict {
+   "Sign the RFC 8446 CertificateVerify input through the native private-key provider."
+   ;; The transcript hash length is determined by the negotiated cipher suite,
+   ;; independently of the CertificateVerify signature scheme.
+   if (transcript_hash.len!=32 && transcript_hash.len!=48) ||
+      (scheme!=0x0403 && scheme!=0x0503 && scheme!=0x0603 && scheme!=0x0804 && scheme!=0x0805 && scheme!=0x0806 &&
+       scheme!=0x0807 && scheme!=0x0809 && scheme!=0x080a && scheme!=0x080b) {
+      return {"ok":false,"error":"invalid CertificateVerify parameters"}
+   }
+   def signed=tls13_private_key_sign(private_key_pem,_t_cv_input(transcript_hash),scheme)
+   if !signed.get("ok",false) { return signed }
+   {"ok":true,"scheme":scheme,"signature":signed.get("signature",[])}
 }
 
 fn tls13_hrr_transcript(int suite, list client_hello, list hrr) list<int> {
@@ -292,7 +402,9 @@ fn tls13_encrypt_record(int suite, list key, list iv, int seq, int content_type,
    mut sealed = []
    if suite == TLS13_CHACHA20_POLY1305_SHA256 {
       if key.len != 32 { return {"ok":false,"error":NET_EINVAL} }
-      sealed = chacha20_poly1305_encrypt(key,nonce,hdr,inner)
+      def aead=v_chacha20_poly1305_encrypt(key,nonce,hdr,inner)
+      if !aead.get("ok",false) { return {"ok":false,"error":NET_EPROTO} }
+      sealed=[aead.get("ct",[]),aead.get("tag",[])]
    } elif suite == TLS13_AES_128_GCM_SHA256 || suite == TLS13_AES_256_GCM_SHA384 {
       if (suite == TLS13_AES_128_GCM_SHA256 && key.len != 16) || (suite == TLS13_AES_256_GCM_SHA384 && key.len != 32) { return {"ok":false,"error":NET_EINVAL} }
       sealed = gcm_encrypt(key,nonce,hdr,inner)
@@ -328,7 +440,8 @@ fn tls13_decrypt_record(int suite, list key, list iv, int seq, list record) dict
    def nonce = tls13_nonce(iv,seq)
    mut plain = nil
    if suite == TLS13_CHACHA20_POLY1305_SHA256 {
-      plain = chacha20_poly1305_decrypt(key,nonce,hdr,ct,tag)
+      def aead=v_chacha20_poly1305_decrypt(key,nonce,hdr,ct,tag)
+      if aead.get("ok",false) { plain=aead.get("pt",[]) }
    } elif suite == TLS13_AES_128_GCM_SHA256 || suite == TLS13_AES_256_GCM_SHA384 {
       plain = gcm_decrypt(key,nonce,hdr,ct,tag)
    } else { return {"ok":false,"error":NET_EINVAL} }
@@ -543,6 +656,119 @@ fn tls13_parse_finished(list b, int suite) dict {
    {"ok":true,"verify_data":b}
 }
 
+fn tls13_parse_client_hello(list message) dict {
+   "Parse the bounded TLS 1.3 ClientHello fields used by the native server."
+   if message.len>65535 { return {"ok":false,"error":NET_EOVERFLOW} }
+   def hs=tls13_handshake_message(message)
+   if !hs.get("ok",false) || int(hs.get("type",0))!=1 { return {"ok":false,"error":NET_EBADRESP} }
+   def b=hs.get("body",[])
+   if b.len<41 || net_be16(b,0)!=0x0303 { return {"ok":false,"error":NET_EPROTO,"stage":"legacy-version"} }
+   def random=_t_take(b,2,32)
+   mut p=34
+   def sid_len=int(b[p])&255
+   p+=1
+   if sid_len>32 || p+sid_len+2>b.len { return {"ok":false,"error":NET_EBADRESP} }
+   def sid=_t_take(b,p,sid_len)
+   p+=sid_len
+   def suites_len=net_be16(b,p)
+   p+=2
+   if suites_len<2 || suites_len%2!=0 || p+suites_len+1>b.len { return {"ok":false,"error":NET_EBADRESP} }
+   mut suites=[]
+   mut i=p
+   while i<p+suites_len { suites=suites.append(net_be16(b,i)) i+=2 }
+   p+=suites_len
+   def compression_len=int(b[p])&255
+   p+=1
+   if compression_len!=1 || p+compression_len+2>b.len || (int(b[p])&255)!=0 { return {"ok":false,"error":NET_EPROTO,"stage":"compression"} }
+   p+=compression_len
+   def ext_len=net_be16(b,p)
+   p+=2
+   if ext_len!=b.len-p { return {"ok":false,"error":NET_EBADRESP} }
+   mut seen=[]
+   mut tls13=false
+   mut groups=[]
+   mut key_share=[]
+   mut sigalgs=[]
+   mut alpn=[]
+   mut sni=""
+   while p<b.len {
+      if p+4>b.len { return {"ok":false,"error":NET_EBADRESP} }
+      def typ=net_be16(b,p)
+      def n=net_be16(b,p+2)
+      p+=4
+      if n<0 || p+n>b.len { return {"ok":false,"error":NET_EBADRESP} }
+      mut si=0
+      while si<seen.len { if int(seen[si])==typ { return {"ok":false,"error":NET_EPROTO} } si+=1 }
+      seen=seen.append(typ)
+      if typ==43 {
+         if n<3 || (int(b[p])&255)!=n-1 || ((n-1)%2)!=0 { return {"ok":false,"error":NET_EBADRESP} }
+         mut q=p+1
+         while q<p+n { if net_be16(b,q)==0x0304 { tls13=true } q+=2 }
+      } elif typ==10 {
+         if n<2 || net_be16(b,p)!=n-2 || ((n-2)%2)!=0 { return {"ok":false,"error":NET_EBADRESP} }
+         mut q=p+2
+         while q<p+n { groups=groups.append(net_be16(b,q)) q+=2 }
+      } elif typ==51 {
+         if n<2 || net_be16(b,p)!=n-2 { return {"ok":false,"error":NET_EBADRESP} }
+         mut q=p+2
+         while q<p+n {
+            if q+4>p+n { return {"ok":false,"error":NET_EBADRESP} }
+            def group=net_be16(b,q)
+            def key_len=net_be16(b,q+2)
+            q+=4
+            if key_len==0 || q+key_len>p+n { return {"ok":false,"error":NET_EBADRESP} }
+            if group==29 {
+               if key_share.len>0 || key_len!=32 { return {"ok":false,"error":NET_EPROTO,"stage":"x25519-key-share"} }
+               key_share=_t_take(b,q,key_len)
+            }
+            q+=key_len
+         }
+      } elif typ==13 {
+         if n<4 || net_be16(b,p)!=n-2 || ((n-2)%2)!=0 { return {"ok":false,"error":NET_EBADRESP} }
+         mut q=p+2
+         while q<p+n { sigalgs=sigalgs.append(net_be16(b,q)) q+=2 }
+      } elif typ==16 {
+         if n<2 || net_be16(b,p)!=n-2 { return {"ok":false,"error":NET_EBADRESP} }
+         mut q=p+2
+         while q<p+n {
+            def name_len=int(b[q])&255
+            q+=1
+            if name_len==0 || q+name_len>p+n { return {"ok":false,"error":NET_EBADRESP} }
+            alpn=alpn.append(bytes_to_str(_t_take(b,q,name_len)))
+            q+=name_len
+         }
+      } elif typ==0 {
+         if n<2 || net_be16(b,p)!=n-2 { return {"ok":false,"error":NET_EBADRESP} }
+         mut q=p+2
+         while q<p+n {
+            if q+3>p+n { return {"ok":false,"error":NET_EBADRESP} }
+            def name_type=int(b[q])&255
+            def name_len=net_be16(b,q+1)
+            q+=3
+            if q+name_len>p+n { return {"ok":false,"error":NET_EBADRESP} }
+            if name_type==0 {
+               if sni.len>0 || name_len==0 || name_len>253 { return {"ok":false,"error":NET_EPROTO,"stage":"sni"} }
+               sni=bytes_to_str(_t_take(b,q,name_len))
+            }
+            q+=name_len
+         }
+      }
+      p+=n
+   }
+   if !tls13 || key_share.len!=32 ||
+      (!suites.contains(TLS13_AES_128_GCM_SHA256) &&
+       !suites.contains(TLS13_AES_256_GCM_SHA384) &&
+       !suites.contains(TLS13_CHACHA20_POLY1305_SHA256)) ||
+       (!sigalgs.contains(0x0807) && !sigalgs.contains(0x0403) && !sigalgs.contains(0x0503) && !sigalgs.contains(0x0603) &&
+       !sigalgs.contains(0x0804) && !sigalgs.contains(0x0805) && !sigalgs.contains(0x0806) &&
+       !sigalgs.contains(0x0809) && !sigalgs.contains(0x080a) && !sigalgs.contains(0x080b)) {
+      return {"ok":false,"error":NET_EPROTO,"stage":"required-extension-or-suite-missing","tls13":tls13,"key_share_len":key_share.len,
+         "cipher_suites":suites,"signature_algorithms":sigalgs}
+   }
+   {"ok":true,"random":random,"session_id":sid,"cipher_suites":suites,"groups":groups,
+      "key_share":key_share,"signature_algorithms":sigalgs,"alpn":alpn,"sni":sni}
+}
+
 fn tls13_client_hello(str host, list random, list key_share, list session_id=[], str alpn_preference="h2", int key_share_group=29) list<int> {
    if host.len == 0 || host.len > 253 || random.len != 32 || session_id.len > 32 { return [] }
    if (key_share_group==29 && key_share.len!=32) || (key_share_group==23 && key_share.len!=65) || (key_share_group!=29 && key_share_group!=23) { return [] }
@@ -578,12 +804,17 @@ fn tls13_client_hello(str host, list random, list key_share, list session_id=[],
    exts=net_put_u16(exts,23)
    ;; signature_algorithms
    exts=net_put_u16(exts,13)
-   exts=net_put_u16(exts,12)
-   exts=net_put_u16(exts,10)
+   exts=net_put_u16(exts,22)
+   exts=net_put_u16(exts,20)
    exts=net_put_u16(exts,0x0804)
    exts=net_put_u16(exts,0x0805)
+   exts=net_put_u16(exts,0x0806)
+   exts=net_put_u16(exts,0x0809)
+   exts=net_put_u16(exts,0x080a)
+   exts=net_put_u16(exts,0x080b)
    exts=net_put_u16(exts,0x0403)
    exts=net_put_u16(exts,0x0503)
+   exts=net_put_u16(exts,0x0603)
    exts=net_put_u16(exts,0x0807)
    ;; Non-HTTP protocols omit ALPN. HTTP callers advertise their selected protocol.
    if alpn_preference!="none" {
@@ -684,6 +915,7 @@ fn tls13_client_hello_quic(str host,list random,list key_share,list source_cid,
 
 fn tls13_new_session() dict {
    {"state":0,"hrr_seen":false,"suite":0,"seq_in":0,"seq_out":0,
+      "key_updates_in":0,"key_updates_out":0,
       "transcript":list(0),"hs_frag":list(0),"plain_in":list(0),"ephem_priv":zero_list(32),
       "hs_secret":zero_list(48),"c_hs_secret":zero_list(48),"s_hs_secret":zero_list(48),
       "master_secret":zero_list(48),"keys_active":false,"alpn":""}
@@ -736,6 +968,13 @@ fn _t_wipe(any secret) any {
    v_zeroize(secret)
 }
 
+fn _t_wipe_record_keys(dict session) {
+   _=_t_wipe(session.get("client_key",[]))
+   _=_t_wipe(session.get("server_key",[]))
+   _=_t_wipe(session.get("client_iv",[]))
+   _=_t_wipe(session.get("server_iv",[]))
+}
+
 fn tls13_zeroize(dict session) dict {
    _=_t_wipe(session.get("ephem_priv",[]))
    _=_t_wipe(session.get("hs_secret",[]))
@@ -744,10 +983,7 @@ fn tls13_zeroize(dict session) dict {
    _=_t_wipe(session.get("master_secret",[]))
    _=_t_wipe(session.get("client_app_secret",[]))
    _=_t_wipe(session.get("server_app_secret",[]))
-   _=_t_wipe(session.get("client_key",[]))
-   _=_t_wipe(session.get("server_key",[]))
-   _=_t_wipe(session.get("client_iv",[]))
-   _=_t_wipe(session.get("server_iv",[]))
+   _t_wipe_record_keys(session)
    session["transcript"]=[]
    session["hs_frag"]=[]
    session["plain_in"]=[]
@@ -757,8 +993,14 @@ fn tls13_zeroize(dict session) dict {
 }
 
 fn tls13_close(int fd, dict session) dict {
+   mut close_ok=true
+   if fd>=0 && int(session.get("state",0))==7 && bool(session.get("keys_active",false)) {
+      def alert=_t_send_encrypted(fd,session,21,[1,0])
+      close_ok=alert.get("ok",false)
+      session=alert.get("session",session)
+   }
    if fd>=0 { close_socket(fd) }
-   {"ok":true,"session":tls13_zeroize(session)}
+   {"ok":close_ok,"session":tls13_zeroize(session)}
 }
 
 fn _t_send_bytes(int fd, list data) bool {
@@ -803,7 +1045,10 @@ fn _t_append_transcript(dict session, list raw) dict {
 }
 
 fn _t_send_encrypted(int fd, dict session, int content_type, list content) dict {
-   def enc=tls13_encrypt_record(int(session["suite"]),session["client_key"],session["client_iv"],
+   def server_side=to_str(session.get("role","client"))=="server"
+   def key=server_side?session["server_key"]:session["client_key"]
+   def iv=server_side?session["server_iv"]:session["client_iv"]
+   def enc=tls13_encrypt_record(int(session["suite"]),key,iv,
       int(session["seq_out"]),content_type,content)
    if !enc["ok"] { return {"ok":false,"error":int(enc["error"]),"session":session} }
    if !_t_send_bytes(fd,enc["record"]) { return {"ok":false,"error":NET_EBADRESP,"session":session} }
@@ -816,15 +1061,315 @@ fn _t_recv_encrypted(int fd, dict session) dict {
    def rec=_t_read_record(fd)
    if !rec["ok"] { return rec }
    if int(rec["type"])==20 && rec["body"]==[1] && int(session["state"])<7 { return {"ok":true,"skip":true,"session":session} }
-   def dec=tls13_decrypt_record(int(session["suite"]),session["server_key"],session["server_iv"],int(session["seq_in"]),rec["record"])
+   def server_side=to_str(session.get("role","client"))=="server"
+   def key=server_side?session["client_key"]:session["server_key"]
+   def iv=server_side?session["client_iv"]:session["server_iv"]
+   def dec=tls13_decrypt_record(int(session["suite"]),key,iv,int(session["seq_in"]),rec["record"])
    if !dec["ok"] { return {"ok":false,"error":int(dec["error"])} }
    session["seq_in"]=int(dec["next_seq"])
    {"ok":true,"type":int(dec["type"]),"content":dec["content"],"session":session}
 }
 
+fn _t_server_message(int typ,list body) list<int> {
+   mut raw=[typ]
+   raw=net_put_u24(raw,body.len)
+   net_cat(raw,body)
+}
+
+fn _t_server_hello(list random,list session_id,list key_share,int suite) list<int> {
+   if random.len!=32 || session_id.len>32 || key_share.len!=32 { return [] }
+   mut body=net_put_u16([],0x0303)
+   body=net_cat(body,random)
+   body=body.append(session_id.len)
+   body=net_cat(body,session_id)
+   body=net_put_u16(body,suite)
+   body=body.append(0)
+   mut extensions=[]
+   extensions=net_put_u16(extensions,43)
+   extensions=net_put_u16(extensions,2)
+   extensions=net_put_u16(extensions,0x0304)
+   mut share=net_put_u16([],29)
+   share=net_put_u16(share,32)
+   share=net_cat(share,key_share)
+   extensions=net_put_u16(extensions,51)
+   extensions=net_put_u16(extensions,share.len)
+   extensions=net_cat(extensions,share)
+   body=net_put_u16(body,extensions.len)
+   body=net_cat(body,extensions)
+   _t_server_message(2,body)
+}
+
+fn _t_server_encrypted_extensions(str alpn) list<int> {
+   mut extensions=[]
+   if alpn!="" {
+      def name=_t_bytes(alpn)
+      if name.len==0 || name.len>255 { return [] }
+      mut value=net_put_u16([],name.len+1)
+      value=value.append(name.len)
+      value=net_cat(value,name)
+      extensions=net_put_u16(extensions,16)
+      extensions=net_put_u16(extensions,value.len)
+      extensions=net_cat(extensions,value)
+   }
+   mut body=net_put_u16([],extensions.len)
+   body=net_cat(body,extensions)
+   _t_server_message(8,body)
+}
+
+fn _t_server_certificate(list cert_chain) list<int> {
+   if cert_chain.len==0 || cert_chain.len>TLS13_MAX_CERTS { return [] }
+   mut entries=[]
+   mut i=0
+   while i<cert_chain.len {
+      def der=cert_chain.get(i,[])
+      if !is_list(der) || der.len==0 || der.len>1048576 { return [] }
+      entries=net_put_u24(entries,der.len)
+      entries=net_cat(entries,der)
+      entries=net_put_u16(entries,0)
+      if entries.len>1048576 { return [] }
+      i+=1
+   }
+   mut body=[0]
+   body=net_put_u24(body,entries.len)
+   body=net_cat(body,entries)
+   _t_server_message(11,body)
+}
+
+fn _t_server_signature_scheme(dict pubkey, list offered) int {
+   def alg=to_str(pubkey.get("alg",""))
+   mut choices=[]
+   if alg=="ed25519" { choices=[0x0807] }
+   elif alg=="p256" { choices=[0x0403] }
+   elif alg=="p384" { choices=[0x0503] }
+   elif alg=="p521" { choices=[0x0603] }
+   elif alg=="rsa" { choices=[0x0806,0x0805,0x0804] }
+   elif alg=="rsa-pss" { choices=[0x080b,0x080a,0x0809] }
+   mut i=0
+   while i<choices.len {
+      def candidate=int(choices.get(i,0))
+      mut key_allows=true
+      if alg=="rsa-pss" {
+         def hash_name=candidate==0x0809?"sha256":(candidate==0x080a?"sha384":"sha512")
+         def salt_len=candidate==0x0809?32:(candidate==0x080a?48:64)
+         key_allows=_x_pss_key_allows(pubkey,hash_name,salt_len)
+      }
+      if key_allows && offered.contains(candidate) { return candidate }
+      i+=1
+   }
+   0
+}
+
+fn tls13_server_handshake(int fd,list cert_chain,str private_key_pem,int scheme=0,
+   str alpn_preference="none",int timeout_ms=10000,list suite_preference=[]) dict {
+   "Perform a bounded TLS 1.3 server handshake using X25519 and EVP CertificateVerify signing. Scheme 0 selects from the leaf key and peer offer."
+   mut session=tls13_new_session()
+   session["role"]="server"
+   session["stage"]="read_client_hello"
+   if fd<0 || timeout_ms<1 || cert_chain.len==0 || cert_chain.len>TLS13_MAX_CERTS ||
+      (scheme!=0 && scheme!=0x0403 && scheme!=0x0503 && scheme!=0x0603 && scheme!=0x0804 && scheme!=0x0805 && scheme!=0x0806 &&
+       scheme!=0x0807 && scheme!=0x0809 && scheme!=0x080a && scheme!=0x080b) {
+      return _t_handshake_error(fd,session,NET_EINVAL)
+   }
+   if !_t_secure_x25519_available() { return _t_handshake_error(fd,session,NET_EUNSUP) }
+   if suite_preference.len==0 {
+      suite_preference=[TLS13_AES_128_GCM_SHA256,TLS13_CHACHA20_POLY1305_SHA256,TLS13_AES_256_GCM_SHA384]
+   }
+   mut preference_index=0
+   while preference_index<suite_preference.len {
+      def candidate=int(suite_preference.get(preference_index,0))
+      if candidate!=TLS13_AES_128_GCM_SHA256 && candidate!=TLS13_AES_256_GCM_SHA384 &&
+         candidate!=TLS13_CHACHA20_POLY1305_SHA256 {
+         return _t_handshake_error(fd,session,NET_EINVAL)
+      }
+      mut duplicate_index=0
+      while duplicate_index<preference_index {
+         if int(suite_preference.get(duplicate_index,0))==candidate {
+            return _t_handshake_error(fd,session,NET_EINVAL)
+         }
+         duplicate_index+=1
+      }
+      preference_index+=1
+   }
+   if socket_set_timeout_ms(fd,timeout_ms)<0 { return _t_handshake_error(fd,session,NET_EPROTO) }
+   mut client_hello=[]
+   mut reads=0
+   while client_hello.len==0 && reads<8 {
+      def rec=_t_read_record(fd)
+      if !rec.get("ok",false) { return _t_handshake_error(fd,session,int(rec.get("error",NET_EBADRESP))) }
+      reads+=1
+      if int(rec.get("type",0))==20 && rec.get("body",[])==[1] { continue }
+      if int(rec.get("type",0))!=22 { return _t_handshake_error(fd,session,NET_EPROTO) }
+      def fed=tls13_feed_bytes(session,rec.get("body",[]))
+      if !fed.get("ok",false) || fed.get("messages",[]).len>1 { return _t_handshake_error(fd,session,NET_EBADRESP) }
+      session=fed.get("session",session)
+      if fed.get("messages",[]).len==1 { client_hello=fed.get("messages",[]).get(0) }
+   }
+   if client_hello.len==0 { return _t_handshake_error(fd,session,NET_EPROTO) }
+   def ch=tls13_parse_client_hello(client_hello)
+   if !ch.get("ok",false) || !ch.get("groups",[]).contains(29) ||
+      (scheme!=0 && !ch.get("signature_algorithms",[]).contains(scheme)) {
+      return _t_handshake_error(fd,session,NET_EPROTO)
+   }
+   mut suite=0
+   preference_index=0
+   while suite==0 && preference_index<suite_preference.len {
+      def candidate=int(suite_preference.get(preference_index,0))
+      if ch.get("cipher_suites",[]).contains(candidate) { suite=candidate }
+      preference_index+=1
+   }
+   if suite==0 { return _t_handshake_error(fd,session,NET_EPROTO) }
+   if alpn_preference=="none" { alpn_preference="" }
+   if alpn_preference!="" && !ch.get("alpn",[]).contains(alpn_preference) {
+      return _t_handshake_error(fd,session,NET_EPROTO)
+   }
+   mut parsed_chain=[]
+   mut ci=0
+   while ci<cert_chain.len {
+      def parsed=x509_parse_der(cert_chain.get(ci,[]))
+      if !parsed.get("ok",false) { return _t_handshake_error(fd,session,NET_EPROTO) }
+      parsed_chain=parsed_chain.append(parsed)
+      ci+=1
+   }
+   mut selected_scheme=scheme
+   if selected_scheme==0 {
+      selected_scheme=_t_server_signature_scheme(parsed_chain.get(0,{}).get("pubkey",{}),ch.get("signature_algorithms",[]))
+      if selected_scheme==0 { return _t_handshake_error(fd,session,NET_EPROTO) }
+   }
+   def cert_msg=_t_server_certificate(cert_chain)
+   if cert_msg.len==0 { return _t_handshake_error(fd,session,NET_EOVERFLOW) }
+   mut server_raw_priv=tls13_random_bytes(32)
+   def server_random=tls13_random_bytes(32)
+   if server_raw_priv.len!=32 || server_random.len!=32 {
+      _=_t_wipe(server_raw_priv)
+      return _t_handshake_error(fd,session,NET_EPROTO)
+   }
+   mut server_priv=x25519_clamp(server_raw_priv)
+   _=_t_wipe(server_raw_priv)
+   def server_share=x25519_public_key(server_priv)
+   def shared=x25519_derive_shared(server_priv,ch.get("key_share",[]))
+   _=_t_wipe(server_priv)
+   if server_share.len!=32 || shared.len!=32 { _=_t_wipe(shared) return _t_handshake_error(fd,session,NET_EPROTO) }
+   def server_hello=_t_server_hello(server_random,ch.get("session_id",[]),server_share,suite)
+   if server_hello.len==0 || !_t_send_record(fd,22,server_hello) {
+      _=_t_wipe(shared)
+      return _t_handshake_error(fd,session,NET_EBADRESP)
+   }
+   session["suite"]=suite
+   session["transcript"]=net_cat(client_hello,server_hello)
+   def hskeys=tls13_derive_handshake_keys(suite,shared,_t_hash(suite,session["transcript"]))
+   _=_t_wipe(shared)
+   if !hskeys.get("ok",false) { return _t_handshake_error(fd,session,NET_EPROTO) }
+   _=_t_wipe(hskeys["early_secret"])
+   session["hs_secret"]=hskeys["handshake_secret"]
+   session["c_hs_secret"]=hskeys["client_hs_secret"]
+   session["s_hs_secret"]=hskeys["server_hs_secret"]
+   session["client_key"]=hskeys["client_key"]
+   session["client_iv"]=hskeys["client_iv"]
+   session["server_key"]=hskeys["server_key"]
+   session["server_iv"]=hskeys["server_iv"]
+   session["seq_in"]=0
+   session["seq_out"]=0
+   session["keys_active"]=true
+   def ee_msg=_t_server_encrypted_extensions(alpn_preference)
+   if ee_msg.len==0 { return _t_handshake_error(fd,session,NET_EPROTO) }
+   def cv_hash=_t_hash(suite,net_cat(session["transcript"],net_cat(ee_msg,cert_msg)))
+   def cv=tls13_sign_certificate_verify(private_key_pem,selected_scheme,cv_hash)
+   def list cv_sig = cv.get("signature",[])
+   def leaf_cert=parsed_chain.get(0,{})
+   def local_verify=cv.get("ok",false) && tls13_verify_certificate_verify(leaf_cert,selected_scheme,cv_hash,cv_sig)
+   if !local_verify {
+      return _t_handshake_error(fd,session,NET_EPROTO)
+   }
+   mut cv_body=net_put_u16([],selected_scheme)
+   cv_body=net_put_u16(cv_body,cv_sig.len)
+   cv_body=net_cat(cv_body,cv_sig)
+   def cv_msg=_t_server_message(15,cv_body)
+   def before_finished=net_cat(session["transcript"],net_cat(ee_msg,net_cat(cert_msg,cv_msg)))
+   def verify_data=tls13_finished_data(suite,session["s_hs_secret"],_t_hash(suite,before_finished))
+   mut finished_body=verify_data
+   def finished_msg=_t_server_message(20,finished_body)
+   def flight=net_cat(ee_msg,net_cat(cert_msg,net_cat(cv_msg,finished_msg)))
+   mut off=0
+   while off<flight.len {
+      def n=min(TLS13_MAX_PLAIN,flight.len-off)
+      def sent=_t_send_encrypted(fd,session,22,_t_take(flight,off,n))
+      if !sent.get("ok",false) { return _t_handshake_error(fd,sent.get("session",session),int(sent.get("error",NET_EBADRESP))) }
+      session=sent.get("session",session)
+      off+=n
+   }
+   session["transcript"]=net_cat(before_finished,finished_msg)
+   def app_transcript_hash=_t_hash(suite,session["transcript"])
+   session["stage"]="wait_client_finished"
+   mut client_finished=[]
+   mut finish_reads=0
+   while client_finished.len==0 && finish_reads<8 {
+      def dec=_t_recv_encrypted(fd,session)
+      if !dec.get("ok",false) { return _t_handshake_error(fd,session,int(dec.get("error",NET_EPROTO))) }
+      session=dec.get("session",session)
+      finish_reads+=1
+      if dec.get("skip",false) { continue }
+      if int(dec.get("type",0))!=22 { return _t_handshake_error(fd,session,NET_EPROTO) }
+      def fed=tls13_feed_bytes(session,dec.get("content",[]))
+      if !fed.get("ok",false) || fed.get("messages",[]).len>1 { return _t_handshake_error(fd,session,NET_EPROTO) }
+      session=fed.get("session",session)
+      if fed.get("messages",[]).len==1 { client_finished=fed.get("messages",[]).get(0) }
+   }
+   if client_finished.len==0 { return _t_handshake_error(fd,session,NET_EPROTO) }
+   def fin_hs=tls13_handshake_message(client_finished)
+   def fin=tls13_parse_finished(fin_hs.get("body",[]),suite)
+   if !fin_hs.get("ok",false) || int(fin_hs.get("type",0))!=20 || !fin.get("ok",false) ||
+      !tls13_verify_finished(suite,session["c_hs_secret"],_t_hash(suite,session["transcript"]),fin.get("verify_data",[])) {
+      return _t_handshake_error(fd,session,NET_EPROTO)
+   }
+   session=_t_append_transcript(session,client_finished)
+   def app=tls13_derive_application_keys(suite,session["hs_secret"],session["c_hs_secret"],session["s_hs_secret"],
+      app_transcript_hash)
+   if !app.get("ok",false) { return _t_handshake_error(fd,session,NET_EPROTO) }
+   _t_wipe_record_keys(session)
+   session["client_app_secret"]=app["client_app_secret"]
+   session["server_app_secret"]=app["server_app_secret"]
+   session["client_key"]=app["client_key"]
+   session["client_iv"]=app["client_iv"]
+   session["server_key"]=app["server_key"]
+   session["server_iv"]=app["server_iv"]
+   session["master_secret"]=app["master_secret"]
+   session["seq_in"]=0
+   session["seq_out"]=0
+   session["alpn"]=alpn_preference
+   session["signature_scheme"]=selected_scheme
+   session["state"]=7
+   session["stage"]="connected"
+   _=_t_wipe(session["hs_secret"])
+   _=_t_wipe(session["c_hs_secret"])
+   _=_t_wipe(session["s_hs_secret"])
+   {"ok":true,"session":session,"alpn":alpn_preference,"suite":suite,"peer":ch.get("sni","")}
+}
+
+fn _t_normalize_roots(list roots) dict {
+   mut normalized=[]
+   mut i=0
+   while i<roots.len {
+      def root=roots.get(i)
+      if is_dict(root) {
+         if !root.get("ok",false) { return {"ok":false,"error":NET_EPROTO} }
+         normalized=normalized.append(root)
+      } elif is_list(root) {
+         def parsed=x509_parse_der(root)
+         if !parsed.get("ok",false) { return {"ok":false,"error":NET_EPROTO} }
+         normalized=normalized.append(parsed)
+      } else { return {"ok":false,"error":NET_EPROTO} }
+      i+=1
+   }
+   {"ok":true,"roots":normalized}
+}
+
 fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="h2", int timeout_ms=10000) dict {
    "Perform a verified TLS 1.3 client handshake on an already-connected TCP socket."
    if fd<0 || host.len==0 { return {"ok":false,"error":NET_EINVAL} }
+   if !_t_secure_x25519_available() { return _t_handshake_error(fd,tls13_new_session(),NET_EUNSUP) }
+   def normalized_roots=_t_normalize_roots(roots)
+   if !normalized_roots.get("ok",false) { return {"ok":false,"error":int(normalized_roots.get("error",NET_EPROTO))} }
+   roots=normalized_roots.get("roots",[])
    mut session=tls13_new_session()
    def client_session_id=[]
    if socket_set_timeout_ms(fd,timeout_ms)<0 { return _t_handshake_error(fd,session,NET_EPROTO) }
@@ -868,8 +1413,8 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
    def sh=tls13_handshake_message(shmsg)
    if !sh["ok"] || int(sh["type"])!=2 { return _t_handshake_error(fd,session,NET_EPROTO) }
    mut shv=tls13_parse_server_hello(sh["body"])
-   if !shv["ok"] { return _t_handshake_error(fd,session,NET_EPROTO) }
-   if !_t_session_id_echo_ok(shv,client_session_id) { return _t_handshake_error(fd,session,NET_EPROTO) }
+   if !shv["ok"] { session["stage"]="server_hello_parse_invalid" return _t_handshake_error(fd,session,NET_EPROTO) }
+   if !_t_session_id_echo_ok(shv,client_session_id) { session["stage"]="server_hello_session_id_mismatch" return _t_handshake_error(fd,session,NET_EPROTO) }
    mut p256_retry=false
    mut retry_suite=0
    if shv["hrr"] {
@@ -923,6 +1468,7 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
    def hskeys=tls13_derive_handshake_keys(suite,shared,_t_hash(suite,session["transcript"]))
    _=_t_wipe(shared)
    if !hskeys["ok"] { return _t_handshake_error(fd,session,NET_EPROTO) }
+   _=_t_wipe(hskeys["early_secret"])
    session["hs_secret"]=hskeys["handshake_secret"]
    session["c_hs_secret"]=hskeys["client_hs_secret"]
    session["s_hs_secret"]=hskeys["server_hs_secret"]
@@ -951,7 +1497,7 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
       if !dec["ok"] { return _t_handshake_error(fd,session,int(dec["error"])) }
       session=dec["session"]
       records+=1
-      if dec["skip"] { continue }
+      if dec.get("skip",false) { continue }
       if int(dec["type"])!=22 { return _t_handshake_error(fd,session,NET_EPROTO) }
       def fed=tls13_feed_bytes(session,dec["content"])
       if !fed["ok"] { return _t_handshake_error(fd,session,int(fed["error"])) }
@@ -991,7 +1537,7 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
             while k<cp["certificates"].len {
                session["stage"]="parse_certificate_der_"+to_str(k)
                def parsed_cert=x509_parse_der(cp["certificates"].get(k))
-               if !parsed_cert["ok"] { return _t_handshake_error(fd,session,NET_EPROTO) }
+               if !parsed_cert.get("ok",false) { return _t_handshake_error(fd,session,NET_EPROTO) }
                if k==0 { leaf=parsed_cert }
                chain=chain.append(parsed_cert)
                k+=1
@@ -1025,8 +1571,7 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
       }
    }
    if !got_ee || !got_cert || !got_cv || !got_finished { return _t_handshake_error(fd,session,NET_EPROTO) }
-   def app=tls13_derive_application_keys(suite,session["hs_secret"],session["c_hs_secret"],session["s_hs_secret"],_t_hash(suite,session["transcript"]))
-   if !app["ok"] { return _t_handshake_error(fd,session,NET_EPROTO) }
+   def app_transcript_hash=_t_hash(suite,session["transcript"])
    if cert_requested {
       def cert_msg=[11,0,0,4,0,0,0,0]
       def sentcert=_t_send_encrypted(fd,session,22,cert_msg)
@@ -1042,6 +1587,9 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
    if !sentfin["ok"] { return _t_handshake_error(fd,session,int(sentfin["error"])) }
    session=sentfin["session"]
    session=_t_append_transcript(session,finmsg)
+   def app=tls13_derive_application_keys(suite,session["hs_secret"],session["c_hs_secret"],session["s_hs_secret"],app_transcript_hash)
+   if !app["ok"] { return _t_handshake_error(fd,session,NET_EPROTO) }
+   _t_wipe_record_keys(session)
    session["client_app_secret"]=app["client_app_secret"]
    session["server_app_secret"]=app["server_app_secret"]
    session["client_key"]=app["client_key"]
@@ -1071,17 +1619,32 @@ fn tls13_read_application(int fd, dict session) dict {
    if int(session["state"])!=7 { return _t_handshake_error(fd,session,NET_EPROTO) }
    def rec=_t_read_record(fd)
    if !rec["ok"] { return _t_handshake_error(fd,session,int(rec["error"])) }
-   def dec=tls13_decrypt_record(int(session["suite"]),session["server_key"],session["server_iv"],int(session["seq_in"]),rec["record"])
+   def server_side=to_str(session.get("role","client"))=="server"
+   def key=server_side?session["client_key"]:session["server_key"]
+   def iv=server_side?session["client_iv"]:session["server_iv"]
+   def dec=tls13_decrypt_record(int(session["suite"]),key,iv,int(session["seq_in"]),rec["record"])
    if !dec["ok"] { return _t_handshake_error(fd,session,int(dec["error"])) }
    session["seq_in"]=int(dec["next_seq"])
    def content=dec["content"]
-   if int(dec["type"])==22 && content.len>=4 && (int(content[0])&255)==24 {
+   if int(dec["type"])==22 {
+      ;; After Finished, the only post-handshake message supported here is
+      ;; KeyUpdate. Do not leak arbitrary handshake bytes to the application.
+      if content.len!=5 || (int(content[0])&255)!=24 {
+         return _t_handshake_error(fd,session,NET_EPROTO)
+      }
       def upd=tls13_key_update(fd,session,content)
       if !upd["ok"] { return _t_handshake_error(fd,session,int(upd["error"])) }
       ;; A KeyUpdate carries no application data; report it as an empty
       ;; handshake record so callers keep reading.
       return {"ok":true,"type":22,"content":[],"key_update":true,"session":upd["session"]}
    }
+   if int(dec["type"])==21 {
+      if content.len==2 && (int(content[1])&255)==0 {
+         return {"ok":true,"type":21,"content":[],"closed":true,"session":session}
+      }
+      return _t_handshake_error(fd,session,NET_EPROTO)
+   }
+   if int(dec["type"])!=23 { return _t_handshake_error(fd,session,NET_EPROTO) }
    {"ok":true,"type":int(dec["type"]),"content":content,"session":session}
 }
 
@@ -1105,25 +1668,44 @@ fn tls13_key_update(int fd, dict session, list message) dict {
    def request=int(message[4])&255
    if request>1 { return {"ok":false,"error":NET_EPROTO} }
    def suite=int(session["suite"])
-   def old_server=session.get("server_app_secret",[])
-   if old_server.len!=tls13_hash_len(suite) { return {"ok":false,"error":NET_EPROTO} }
-   def srv=_t_next_traffic(suite,old_server)
-   _=_t_wipe(old_server)
-   session["server_app_secret"]=srv["secret"]
-   session["server_key"]=srv["key"]
-   session["server_iv"]=srv["iv"]
+   def server_side=to_str(session.get("role","client"))=="server"
+   def updates_in=int(session.get("key_updates_in",0))
+   def updates_out=int(session.get("key_updates_out",0))
+   if updates_in<0 || updates_out<0 || updates_in>=TLS13_MAX_KEY_UPDATES ||
+      (request==1 && updates_out>=TLS13_MAX_KEY_UPDATES) {
+      return {"ok":false,"error":NET_EPROTO}
+   }
+   def in_secret_key=server_side?"client_app_secret":"server_app_secret"
+   def in_key=server_side?"client_key":"server_key"
+   def in_iv=server_side?"client_iv":"server_iv"
+   def old_in=session.get(in_secret_key,[])
+   if old_in.len!=tls13_hash_len(suite) { return {"ok":false,"error":NET_EPROTO} }
+   def stepped_in=_t_next_traffic(suite,old_in)
+   _=_t_wipe(old_in)
+   _=_t_wipe(session.get(in_key,[]))
+   _=_t_wipe(session.get(in_iv,[]))
+   session[in_secret_key]=stepped_in["secret"]
+   session[in_key]=stepped_in["key"]
+   session[in_iv]=stepped_in["iv"]
    session["seq_in"]=0
+   session["key_updates_in"]=updates_in+1
    if request==1 {
       def sent=_t_send_encrypted(fd,session,22,[24,0,0,1,0])
       if !sent["ok"] { return {"ok":false,"error":int(sent.get("error",NET_EPROTO))} }
       session=sent["session"]
-      def old_client=session.get("client_app_secret",[])
-      def cli=_t_next_traffic(suite,old_client)
-      _=_t_wipe(old_client)
-      session["client_app_secret"]=cli["secret"]
-      session["client_key"]=cli["key"]
-      session["client_iv"]=cli["iv"]
+      def out_secret_key=server_side?"server_app_secret":"client_app_secret"
+      def out_key=server_side?"server_key":"client_key"
+      def out_iv=server_side?"server_iv":"client_iv"
+      def old_out=session.get(out_secret_key,[])
+      def stepped_out=_t_next_traffic(suite,old_out)
+      _=_t_wipe(old_out)
+      _=_t_wipe(session.get(out_key,[]))
+      _=_t_wipe(session.get(out_iv,[]))
+      session[out_secret_key]=stepped_out["secret"]
+      session[out_key]=stepped_out["key"]
+      session[out_iv]=stepped_out["iv"]
       session["seq_out"]=0
+      session["key_updates_out"]=updates_out+1
    }
    {"ok":true,"error":NET_OK,"session":session}
 }

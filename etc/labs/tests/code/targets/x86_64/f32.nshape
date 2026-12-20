@@ -1,0 +1,95 @@
+shape oracle_f32_arith_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result f32 arithmetic]
+  template ny-test-case
+  flags "--native-result-oracle=4599075939685498880"
+  expect compile_and_run
+  source ny <<'NY'
+def f32 a = 0.1
+def f32 b = 0.2
+def f64 c = a + b
+c
+NY
+}
+
+shape oracle_f32_call_stack_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result f32 call stack]
+  template ny-test-case
+  flags "--native-result-oracle"
+  expect compile_and_run
+  source ny <<'NY'
+fn sum9(f32 a, f32 b, f32 c, f32 d, f32 e, f32 f, f32 g, f32 h, f32 i) f32 {
+  a + b + c + d + e + f + g + h + i
+}
+
+def f64 y = sum9(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.5)
+y
+NY
+}
+
+shape oracle_f32_call_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result f32 call]
+  template ny-test-case
+  flags "--native-result-oracle"
+  expect compile_and_run
+  source ny <<'NY'
+fn add(f32 a, f32 b) f32 {
+  a + b
+}
+
+def f64 y = add(0.1, 0.2)
+y
+NY
+}
+
+shape oracle_f32_compare_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result f32 compare]
+  template ny-test-case
+  flags "--native-result-oracle=0"
+  expect compile_and_run
+  source ny <<'NY'
+def f32 a = 0.1
+def f32 b = 0.2
+def f32 c = a + b
+def f32 t = 0.30000001
+c > t
+NY
+}
+
+shape oracle_f32_constant_branch_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 nyir f32 constant-fold comparison branch cfg]
+  template ny-test-case
+  flags_matrix "-O0 --native-result-oracle=42; -O1 --native-result-oracle=42; -O2 --native-result-oracle=42; -O3 --native-result-oracle=42"
+  expect compile_and_run
+  source ny <<'NY'
+if 1.5f32 < 2.0f32 {
+  42
+} else {
+  7
+}
+NY
+}
+
+shape oracle_f32_direct_return_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result f32 direct-return]
+  template ny-test-case
+  flags "--native-result-oracle=1081081856"
+  expect compile_and_run
+  source ny <<'NY'
+def f32 x = 1.5f32
+def f32 y = 2.25f32
+x + y
+NY
+}

@@ -64,7 +64,7 @@ fn swatch(int word) dict {
 
 fn constant_uv_words(int word) list {
    "A texture-free material slot stores its original RGBA8 sample in word0.
-   UV-transform bit 31 is reserved (authored transforms occupy bits 0..30).
+   UV-transform bit 31 is reserved(authored transforms occupy bits 0..30).
    Keeping the sample separate from its factor preserves factor edits and
    avoids a second quantization of color, metallic, roughness or occlusion."
    [word & 0xffffffff,0x80000000]
@@ -83,7 +83,7 @@ fn atlas_rect(int word0,int word1) list {
 
 fn atlas_tile(any im) ptr {
    "Opaque BC1 tile with aligned original blocks. The shared atlas adds its
-   own one-pixel gutter; two pixels before and four after the tile place the
+   own one-pixel gutter ; two pixels before and four after the tile place the
    original origin and each following tile on a 4x4 block boundary. The caller
    owns the returned raw allocation."
    if !valid_rgba(im) { return 0 }
@@ -116,7 +116,7 @@ fn transform_uv(f64 u,f64 v,int word0,int word1) list {
 
 fn density_stats(ptr verts,int vcnt,ptr inds,int icnt,bool wide,int w,int h) dict {
    "Triangle area texel density in authored world units. Vertices already
-   contain world positions and transformed UV0; atlas callers pass tile size."
+   contain world positions and transformed UV0 ; atlas callers pass tile size."
    if !verts || !inds || vcnt<3 || icnt<3 || icnt%3!=0 || w<1 || h<1 { return {} }
    mut f64 world=0.0, texels=0.0, lo=1e30, hi=0.0
    mut int count=0

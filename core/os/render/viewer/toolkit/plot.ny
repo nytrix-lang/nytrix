@@ -15,7 +15,9 @@ fn valid_number(any value) bool {
 }
 
 fn transform(f64 v,str scale="linear") f64 { scale=="log" ? log10(max(1e-100,v)) : v }
+
 fn inverse(f64 v,str scale="linear") f64 { scale=="log" ? float(pow(10.0,clamp(v,-99.0,99.0))) : v }
+
 fn _valid(any v,str scale) bool { valid_number(v) && (scale!="log" || float(v)>0.0) }
 
 fn palette(int i) int {
@@ -119,7 +121,7 @@ fn tick_values(f64 lo,f64 hi,int count=6,str scale="linear") list<f64> {
 fn project(list b,list r,f64 x,f64 y,str xs="linear",str ys="linear") list<f64> {
    def f64 a=transform(float(b[0]),xs),c=transform(float(b[2]),ys)
    [float(r[0])+float(r[2])*(transform(x,xs)-a)/max(1e-100,transform(float(b[1]),xs)-a),
-    float(r[1])+float(r[3])*(1.0-(transform(y,ys)-c)/max(1e-100,transform(float(b[3]),ys)-c))]
+      float(r[1])+float(r[3])*(1.0-(transform(y,ys)-c)/max(1e-100,transform(float(b[3]),ys)-c))]
 }
 
 fn unproject(list b,list r,f64 x,f64 y,str xs="linear",str ys="linear") list<f64> {

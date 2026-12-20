@@ -16,7 +16,8 @@
 ;; connect_timeout_ms (or connect_timeout seconds), http_version
 ;; ("1.1" or "2"), roots (parsed certificates), ca / ca_info / cainfo (PEM
 ;; bundle path), ca_dir, max_body (or max_filesize), pool (keep-alive reuse),
-;; allow_downgrade, range, referer, cookie, userpwd or username + password.
+;; range, referer, cookie, userpwd or username + password. The legacy
+;; allow_downgrade option is accepted but cannot override downgrade blocking.
 ;; Certificate verification cannot be disabled: verify=false is an error,
 ;; and so are libcurl-only options (proxy, unix_socket, client cert/key,
 ;; cookie files, interface, resolve) rather than being silently ignored.
@@ -530,7 +531,7 @@ fn _exchange(str method, str url, any body, list headers, str ua, dict opts, int
    if host.len == 0 || net_has_ctl_header(host) || find(host, " ") >= 0 { return _fail(method, url, NET_EINVAL, "url", "missing or invalid HTTP host") }
    if port <= 0 || port > 65535 { return _fail(method, url, NET_EINVAL, "url", "invalid port") }
    def authority = _authority(scheme, host, port)
-   mut pairs = _option_headers(headers, opts, to_str(u.get("userinfo", "")))
+   mut pairs = headers
    if !_pairs_have(pairs, "user-agent") && ua.len > 0 && !net_has_ctl_header(ua) { pairs = pairs.append(["User-Agent", ua]) }
    def target = to_str(u.get("target", "/"))
    mut attempt = 0
@@ -572,7 +573,12 @@ fn net_http_request(any method, any url, any data=0, any headers=0, any timeout_
    mut current_url = strip(url)
    mut current_method = m
    mut current_body = (data == nil || data == 0) ? nil : data
-   mut current_headers = _header_pairs(headers)
+   def original_url = http.http_parse_url_ex(current_url)
+   def original_userinfo = original_url.get("ok", false) ? to_str(original_url.get("userinfo", "")) : ""
+   ;; Resolve credentials and other option headers once. Rebuilding these on
+   ;; every hop would restore cookies/authentication after a cross-origin
+   ;; redirect deliberately removed them from current_headers.
+   mut current_headers = _option_headers(_header_pairs(headers), opts, original_userinfo)
    mut redirects = 0
    mut chain = ""
    while true {

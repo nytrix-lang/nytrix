@@ -89,6 +89,19 @@ assert(compact_sparse.get("indices").get("bufferView")==old_view_count-3 && comp
 def roundtrip=compose.decode_model(compose.encode_model(dest))
 assert(roundtrip.get("ok",false),"round trip")
 assert(roundtrip.get("doc").get("scenes").len==3,"separate scenes preserved")
+def tri=builder.document()
+def td=builder.json_doc(tri)
+def shape=builder.primitive(tri,{"positions":[0,0,0,1,0,0,0,1,0],"normals":[0,0,1,0,0,1,0,0,1],"indices":[0,1,2]})
+td["meshes"]=[{"primitives":[shape]}]
+td["nodes"]=[{"mesh":0,"rotation":[0.0,0.0,0.382683432365,0.923879532511]}]
+td["scenes"][0]["nodes"]=[0]
+def rotated=builder.model(tri)
+def accurate=compose.bounds(rotated,-1,true)
+assert(compose.bounds(rotated)["max"][1]>1.41,"rotated accessor bounds")
+assert(accurate["max"][1]>0.707 && accurate["max"][1]<0.708,"precise vertex bounds exclude the empty corner")
+def blank=compose.new_model("Transaction")
+def failed=compose.append_batch(blank,[{"model":rotated},{"model":rotated,"options":{"scene":12}}])
+assert(!failed.get("ok",false) && !blank["doc"].contains("nodes") && blank["doc"]["scenes"][0]["nodes"].len==0 && blank["bin"].len==0,"failed batch leaves destination intact")
 print("GLTF-COMPOSE-OK")
 
 NY

@@ -57,7 +57,7 @@ module core.os.render(
    set_win_size, __cam_compute_vectors, log, snapshot,
    clear_depth, request_frame_capture, set_backend_type, get_backend_type,
    apply_backend_name, apply_backend_env, apply_backend_argv, apply_verbose_argv, scissor_push,
-   scissor_pop, texture_load, texture_load_ex, texture_load_gltf, texture_load_hdr, texture_upload_hdr, texture_try_load_hdr_cached, texture_hdr_cache_ready,
+   scissor_push_is_noop, scissor_pop, texture_load, texture_load_ex, texture_load_gltf, texture_load_hdr, texture_upload_hdr, texture_try_load_hdr_cached, texture_hdr_cache_ready,
    texture_try_load_cached_ex, texture_disk_cache_ready, texture_upload_image_ex, texture_create_rgba, texture_update_rgba,
    texture_destroy, texture_destroy_generation, texture_bind, texture_bind_default,
    texture_last_created_id, texture_count,
@@ -102,6 +102,8 @@ use core.os.render.backend.vk.draw as lib_vk_draw
 use core.os.render.backend.vk.font as lib_vk_font
 use core.os.render.backend.gl as lib_glr
 use core.os.render.backend.gl.state as lib_gl_state
+use core.os.render.backend.gl.shadow as gl_shadow
+use core.os.render.backend.gl.inspect as gl_inspection
 use core.os.render.window.consts (WINDOW_TRANSPARENT)
 use core.os.render.viewer.texture as render_texture
 use core.os.render.viewer.texture.bcn as render_bcn
@@ -154,6 +156,21 @@ use core.math.parse.data.zlib as lib_zlib
 use core.math.parse.3d.obj as lib_obj
 use core.cache as cache
 
+#if comptime { os() == "web" } {
+   extern "" {
+      fn _web_gl_begin_mode_3d(f64 x, f64 y, f64 z) bool as "core.os.render.begin_mode_3d"
+      fn _web_gl_end_mode_3d() bool as "core.os.render.end_mode_3d"
+      fn _web_gl_draw_cube(f64 x, f64 y, f64 z, f64 size, f64 r, f64 g, f64 b, f64 a) bool as "core.os.render.draw_cube"
+      fn _web_canvas_width() int as "ny_web_canvas_width"
+      fn _web_canvas_height() int as "ny_web_canvas_height"
+   }
+} #else {
+   fn _web_gl_begin_mode_3d(f64 x, f64 y, f64 z) bool { false }
+   fn _web_gl_end_mode_3d() bool { false }
+   fn _web_gl_draw_cube(f64 x, f64 y, f64 z, f64 size, f64 r, f64 g, f64 b, f64 a) bool { false }
+   fn _web_canvas_width() int { 0 }
+   fn _web_canvas_height() int { 0 }
+} #endif
 def BACKEND_NONE = 0
 def BACKEND_GL   = 1
 def BACKEND_VK   = 2
@@ -257,6 +274,13 @@ mut _vk_cam_pos_z = 0.0
 mut _start_time = 0
 mut _start_time_sec = 0.0
 mut _last_frame_time = 0
+mut bool _introspect_vsync_requested = false
+mut int _introspect_last_end_ns = 0
+mut int _introspect_begin_ns = 0
+mut int _introspect_win_frames = 0
+mut int _introspect_win_ns = 0
+mut int _introspect_win_draw_ns = 0
+mut int _introspect_total_frames = 0
 mut f64 _current_frame_time = 0.0
 mut int _replay_rendered_frames = 0
 mut _frame_time_accum = 0.0
@@ -1600,6 +1624,11 @@ fn get_pixel(int x, int y) any {
 
 fn get_framebuffer_size() list {
    "Returns [width, height] of the active framebuffer."
+   if os() == "web" {
+      def fw = int(_web_canvas_width())
+      def fh = int(_web_canvas_height())
+      if fw > 0 && fh > 0 { return [fw, fh] }
+   }
    if _backend == BACKEND_VK {
       if _active_win {
          def fresh = lib_uiw.get_win(_active_win)
@@ -2214,6 +2243,7 @@ fn _font_prime_range(int font_id, int cp_start, int cp_end) bool {
 }
 
 fn _font_prime_fast_data(int font_id, any glyphs=nil) any {
+   lib_vk_font.invalidate_text_run_cache()
    "Allocates fast_glyphs table and eagerly primes ASCII + common terminal codepoints.
    All glyph pixels accumulate in atlas CPU buffers during resolve, then ONE
    atlas_flush() per atlas uploads everything in a single GPU call."
@@ -2419,7 +2449,10 @@ fn _font_ensure_gpu_atlases(int font_id) bool {
    mut changed = _font_ensure_atlas_chain_gpu(f)
    if _font_apply_fallback_chain(f, true) { changed = true }
    def ready_now = _font_atlas_chain_ready(f)
-   if changed || backend_changed || (!cached_ready && ready_now) { _font_resync_cached_glyphs(font_id) }
+   if changed || backend_changed || (!cached_ready && ready_now) {
+      _font_resync_cached_glyphs(font_id)
+      lib_vk_font.invalidate_text_run_cache()
+   }
    if ready_now {
       _font_gpu_ready[font_id] = true
       _font_gpu_backend[font_id] = want_backend
@@ -2619,6 +2652,7 @@ fn _font_sync_fast_glyph(int font_id, int cp) bool {
       store32(off, 1, 40)
       store32(off, 0, 44)
    }
+   lib_vk_font.invalidate_text_run_cache()
    true
 }
 
@@ -4272,6 +4306,7 @@ fn init_mock_surface(int width=1280, int height=720) any {
       "pressed_keys": dict(32), "modifiers": 0,
    }
    _active_win = win
+   lib_uiw.register_surface_window(win)
    set_win_size(int(max(1, width)), int(max(1, height)))
    if !_cpu_ensure_surface() {
       _backend = 0
@@ -4354,6 +4389,9 @@ fn init_window(int width, int height, str title, int flags=0, any vsync=false, b
    "Initializes a window with renderer config and graphics context. Returns window dict or false; window_error() says why when no window of the requested backend appeared."
    _ensure_matrix_scratch()
    _window_error = ""
+   _introspect_vsync_requested = ui_profile.env_present_cached("NY_UI_VSYNC") ?
+   ui_profile.env_truthy_cached("NY_UI_VSYNC") : _vsync_requested(vsync)
+   if os() == "web" && _backend_pref != BACKEND_MOCK { set_backend_type(BACKEND_MOCK) }
    ;; An explicit automatic request can choose a CPU terminal surface.
    def auto_choice = _backend_requested == BACKEND_AUTO
    if !_tty_mode && auto_choice && render_tty.auto_selected() {
@@ -4591,6 +4629,7 @@ mut bool _frame_env_log_input = false
 mut bool _frame_env_log_stats = false
 mut bool _frame_env_soft_cursor = false
 mut bool _frame_env_auto_dump = false
+mut bool _frame_env_replay_silent = false
 
 @inline
 fn _sync_frame_env() {
@@ -4607,12 +4646,16 @@ fn _sync_frame_env() {
    _frame_env_log_stats=ui_profile.env_truthy_cached("NY_UI_FRAME_LOG_STATS")
    _frame_env_soft_cursor=ui_profile.env_truthy_cached("NY_WIN_SOFTWARE_CURSOR")
    _frame_env_auto_dump=ui_profile.env_truthy_cached("NYTRIX_AUTO_DUMP")
+   _frame_env_replay_silent=ui_profile.env_truthy_cached("NYTRIX_UI_REPLAY_SILENT")
    _frame_env_gen=gen
 }
 
 fn begin_drawing() bool {
    "Begins a new drawing frame, clearing states."
    if !_active_win { return false }
+   if ui_profile.render_introspect_enabled() && !ui_profile.render_introspect_runtime_loop() {
+      _introspect_begin_ns = ticks()
+   }
    _sync_frame_env()
    def bool replay=_frame_env_replay
    if replay {
@@ -4797,6 +4840,34 @@ fn _frame_log() bool {
    true
 }
 
+fn _introspect_after_frame(bool ok) {
+   if !ok || !ui_profile.render_introspect_enabled() || ui_profile.render_introspect_runtime_loop() { return }
+   def now = ticks()
+   def draw_ns = _introspect_begin_ns > 0 && now >= _introspect_begin_ns ? now - _introspect_begin_ns : 0
+   _introspect_begin_ns = 0
+   if _introspect_last_end_ns > 0 && now >= _introspect_last_end_ns {
+      _introspect_win_frames += 1
+      _introspect_win_ns += now - _introspect_last_end_ns
+      _introspect_win_draw_ns += draw_ns
+   }
+   _introspect_last_end_ns = now
+   _introspect_total_frames += 1
+   def every = ui_profile.env_int_cached("NY_RENDER_INTROSPECT_EVERY", 60, 1, 1000000)
+   if _introspect_win_frames < every { return }
+   def n = _introspect_win_frames
+   def avg_fr = float(_introspect_win_ns) / float(n) / 1000000.0
+   def avg_dr = float(_introspect_win_draw_ns) / float(n) / 1000000.0
+   def fps_est = avg_fr > 0.0001 ? 1000.0 / avg_fr : 0.0
+   def avg_up = max(0.0, avg_fr - avg_dr)
+   mut dict rs = renderer_frame_stats()
+   if !rs.contains("vsync") { rs["vsync"] = _introspect_vsync_requested }
+   if !rs.contains("msaa") { rs["msaa"] = int(rs.get("samples", 0)) }
+   ui_profile.render_introspect_report(_introspect_total_frames, n, fps_est, avg_fr, avg_up, avg_dr, 0.0, 0.0, 0.0, 0.0, 0.0, rs)
+   _introspect_win_frames = 0
+   _introspect_win_ns = 0
+   _introspect_win_draw_ns = 0
+}
+
 fn end_frame() bool {
    "Finalizes and presents the current frame."
    _sync_frame_env()
@@ -4808,6 +4879,7 @@ fn end_frame() bool {
       _frame_log_count += 1
       _sync_frame_env()
       if _frame_env_log || _frame_env_index { _frame_log() }
+      _introspect_after_frame(true)
    }
    if ok && take_diagnostic { print("NYTRIX_UI_CAPTURE",snapshot(diagnostic_capture),diagnostic_capture) }
    if ok && _tty_mode && render_tty.active() { _tty_present_frame() }
@@ -4816,15 +4888,17 @@ fn end_frame() bool {
       def replay_win = lib_uiw.get_win(_active_win)
       def replay_size = lib_uiw.size(replay_win)
       def replay_mouse = lib_uiw.mouse_pos(replay_win)
-      print("NYTRIX_UI_STATE frame=" + to_str(_replay_rendered_frames) +
-         " size=" + to_str(replay_size.get(0, 0)) + "x" + to_str(replay_size.get(1, 0)) +
-         " mouse=" + to_str(replay_mouse.get(0, 0)) + "," + to_str(replay_mouse.get(1, 0)))
-      ;; NYTRIX_UI_REPLAY_HASH=0 keeps replayed GPU frames free of the
-      ;; framebuffer readback when only frame timing is being measured.
-      def hash_line = ui_profile.env_lower_cached("NYTRIX_UI_REPLAY_HASH") == "0" ? ""
-      : ui_profile.framebuffer_hash_line()
-      if hash_line.len > 0 {
-         print("NYTRIX_UI_FRAMEHASH frame=" + to_str(_replay_rendered_frames) + " " + hash_line)
+      if !_frame_env_replay_silent {
+         print("NYTRIX_UI_STATE frame=" + to_str(_replay_rendered_frames) +
+            " size=" + to_str(replay_size.get(0, 0)) + "x" + to_str(replay_size.get(1, 0)) +
+            " mouse=" + to_str(replay_mouse.get(0, 0)) + "," + to_str(replay_mouse.get(1, 0)))
+         ;; NYTRIX_UI_REPLAY_HASH=0 keeps replayed GPU frames free of the
+         ;; framebuffer readback when only frame timing is being measured.
+         def hash_line = ui_profile.env_lower_cached("NYTRIX_UI_REPLAY_HASH") == "0" ? ""
+         : ui_profile.framebuffer_hash_line()
+         if hash_line.len > 0 {
+            print("NYTRIX_UI_FRAMEHASH frame=" + to_str(_replay_rendered_frames) + " " + hash_line)
+         }
       }
       lib_uiw.replay_advance_frame()
    }
@@ -4888,6 +4962,9 @@ fn end_drawing() bool {
       if ok { _show_pending_after_first_frame() }
       return ok
    }
+   if _backend == BACKEND_MOCK && os() == "web" && _cpu_buf != 0 && _cpu_w > 0 && _cpu_h > 0 {
+      __web_present_rgba(_cpu_buf, _cpu_w, _cpu_h)
+   }
    _show_pending_after_first_frame()
    true
 }
@@ -4896,6 +4973,10 @@ fn begin_mode_3d(any camera) bool {
    "Enters 3D rendering mode using the specified camera."
    if !_active_win { return false }
    _ortho2d_active = false
+   if os() == "web" {
+      def cpos = is_dict(camera) ? camera.get("pos", [0.0, 0.0, 0.0]) : camera.get(0, [0.0, 0.0, 0.0])
+      _web_gl_begin_mode_3d(_camera_vec3_component(cpos, 0), _camera_vec3_component(cpos, 1), _camera_vec3_component(cpos, 2))
+   }
    if _backend == BACKEND_VK {
       lib_vkr.set_unlit(false)
       lib_vkr.set_mask(0)
@@ -5034,6 +5115,7 @@ fn _sync_combined_vp() bool {
 
 fn end_mode_3d() bool {
    "Exits 3D rendering mode, restoring the 2D default projection."
+   if os() == "web" { _web_gl_end_mode_3d() }
    _proj_matrix = nil
    _view_matrix = nil
    _planes_ready=false
@@ -6252,6 +6334,9 @@ fn draw_rect(f64 x, f64 y, f64 w, f64 h, any color) bool {
       lib_glr.draw_rect_fast(x, y, w, h, _pack_color_from(color, 1.0, 1.0, 1.0, 1.0, true))
       return true
    }
+   if _backend == BACKEND_MOCK {
+      return _cpu_draw_rect_packed(x, y, w, h, _pack_color_from(color, 1.0, 1.0, 1.0, 1.0, true))
+   }
    draw_quad([x, y, 0.0], [x+w, y, 0.0], [x+w, y+h, 0.0], [x, y+h, 0.0], color)
 }
 
@@ -6647,21 +6732,23 @@ fn _draw_radial_polyline_fallback(
 ) bool {
    if steps < 1 { steps = 1 }
    def limit = closed ? steps : steps + 1
-   mut points, i = list(limit), 0
+   if limit <= 1 { return true }
+   def f64 first_x = cx + cos(start_rad) * rx
+   def f64 first_y = cy + sin(start_rad) * ry
+   mut f64 prev_x = first_x
+   mut f64 prev_y = first_y
+   mut int i = 1
    while i < limit {
       def angle = start_rad + (span_rad * float(i) / float(steps))
-      points = points.append([cx + cos(angle) * rx, cy + sin(angle) * ry, 0.0])
+      def f64 cur_x = cx + cos(angle) * rx
+      def f64 cur_y = cy + sin(angle) * ry
+      draw_line_2d(prev_x, prev_y, cur_x, cur_y, color, thickness)
+      prev_x = cur_x
+      prev_y = cur_y
       i += 1
    }
-   i = 0
-   while i + 1 < points.len {
-      def p0, p1 = points[i], points[i + 1]
-      draw_line_2d(p0.get(0, 0.0), p0.get(1, 0.0), p1.get(0, 0.0), p1.get(1, 0.0), color, thickness)
-      i += 1
-   }
-   if closed && points.len > 1 {
-      def p0, p1 = points[points.len - 1], points[0]
-      draw_line_2d(p0.get(0, 0.0), p0.get(1, 0.0), p1.get(0, 0.0), p1.get(1, 0.0), color, thickness)
+   if closed {
+      draw_line_2d(prev_x, prev_y, first_x, first_y, color, thickness)
    }
    true
 }
@@ -6935,6 +7022,8 @@ fn draw_glass_panel(f64 x, f64 y, f64 w, f64 h, f64 radius, any color,
    true
 }
 
+mut _sdf_outline_rect = [0.0, 0.0, 0.0, 0.0]
+
 fn draw_rect_rounded_sdf_outline(f64 x, f64 y, f64 w, f64 h, f64 radius, f64 thickness, any color) bool {
    "Draws a rounded-rectangle outline. Vulkan evaluates the stroke in its SDF; OpenGL and software use the rounded line mesh."
    if w <= 0.0 || h <= 0.0 || thickness <= 0.0 { return false }
@@ -6944,7 +7033,11 @@ fn draw_rect_rounded_sdf_outline(f64 x, f64 y, f64 w, f64 h, f64 radius, f64 thi
    if _backend == BACKEND_VK && radius > 0.0 {
       return lib_vkr.draw_rounded_rect_outline_sdf(x, y, w, h, radius, thickness, r, g, b, a)
    }
-   draw_rect_rounded_lines_ex([x, y, w, h], max(0.0, radius), 48, thickness, color)
+   _sdf_outline_rect[0] = x
+   _sdf_outline_rect[1] = y
+   _sdf_outline_rect[2] = w
+   _sdf_outline_rect[3] = h
+   draw_rect_rounded_lines_ex(_sdf_outline_rect, max(0.0, radius), 48, thickness, color)
 }
 
 fn draw_rect_rounded_sdf_outline_clipped(f64 x, f64 y, f64 w, f64 h, f64 radius, f64 thickness, any color, any clip) bool {
@@ -7590,6 +7683,11 @@ fn draw_axes(f64 length=1.0, f64 thickness=0.02) bool {
 fn draw_cube(list pos, f64 size, any color) bool {
    "Draws a colored 3D cube."
    def x, y, z = pos.get(0, 0.0), pos.get(1, 0.0), pos.get(2, 0.0)
+   if os() == "web" {
+      return _web_gl_draw_cube(x, y, z, size,
+         _color_at(color, 0, 1.0), _color_at(color, 1, 1.0),
+         _color_at(color, 2, 1.0), _color_at(color, 3, 1.0))
+   }
    if _backend == BACKEND_VK {
       def col = _pack_color_from(color)
       lib_vkr.draw_cube_3d(x, y, z, size, 0.0, 0.0, 0.0, col)
@@ -7717,7 +7815,7 @@ fn _set_model_matrix_owned(list mat, any f32_copy=0) bool {
       def ptr raw = __ffi_untag_ptr(f32_copy)
       if raw { lib_vkr.set_model_matrix_f32(raw) } else { lib_vkr.set_model_matrix(mat) }
    }
-   elif _backend == BACKEND_GL { lib_glr.set_model_matrix(mat) }
+   elif _backend == BACKEND_GL { lib_gl_state.set_model_matrix(mat,__ffi_untag_ptr(f32_copy)) }
    true
 }
 
@@ -8089,9 +8187,9 @@ fn get_backend_type() int {
    _backend_requested
 }
 
-fn scissor_push(f64 x, f64 y, f64 w, f64 h) bool {
-   "Enables scissor testing for the specified rectangular area."
-   _ensure_scissor_stack()
+fn _scissor_effective_rect(f64 x, f64 y, f64 w, f64 h) list {
+   ;; Match scissor_push normalization so a caller can tell whether the next
+   ;; push would leave the active backend scissor rectangle unchanged.
    mut rx, ry = float(x), float(y)
    mut rw, rh = max(0.0, float(w)), max(0.0, float(h))
    if rx < 0.0 {
@@ -8110,18 +8208,37 @@ fn scissor_push(f64 x, f64 y, f64 w, f64 h) bool {
       def ay0 = float(prev.get(1, 0.0))
       def ax1 = ax0 + float(prev.get(2, 0.0))
       def ay1 = ay0 + float(prev.get(3, 0.0))
-      def bx0 = rx
-      def by0 = ry
-      def bx1 = rx + rw
-      def by1 = ry + rh
-      def cx0 = max(ax0, bx0)
-      def cy0 = max(ay0, by0)
-      def cx1 = min(ax1, bx1)
-      def cy1 = min(ay1, by1)
+      def cx0 = max(ax0, rx)
+      def cy0 = max(ay0, ry)
+      def cx1 = min(ax1, rx + rw)
+      def cy1 = min(ay1, ry + rh)
       rx, ry = cx0, cy0
       rw, rh = max(0.0, cx1 - cx0), max(0.0, cy1 - cy0)
    }
-   def rect = [rx, ry, rw, rh]
+   [rx, ry, rw, rh]
+}
+
+fn scissor_push_is_noop(f64 x, f64 y, f64 w, f64 h) bool {
+   "Reports whether scissor_push would leave the active backend scissor rectangle unchanged."
+   _ensure_scissor_stack()
+   def rect = _scissor_effective_rect(x, y, w, h)
+   if _backend == BACKEND_VK {
+      return lib_vkr.scissor_rect_unchanged(
+         int(float(rect.get(0, 0.0))),
+         int(float(rect.get(1, 0.0))),
+         int(float(rect.get(2, 0.0))),
+         int(float(rect.get(3, 0.0)))
+      )
+   }
+   false
+}
+
+fn scissor_push(f64 x, f64 y, f64 w, f64 h) bool {
+   "Enables scissor testing for the specified rectangular area."
+   _ensure_scissor_stack()
+   def rect = _scissor_effective_rect(x, y, w, h)
+   def rx, ry = float(rect.get(0, 0.0)), float(rect.get(1, 0.0))
+   def rw, rh = float(rect.get(2, 0.0)), float(rect.get(3, 0.0))
    _scissor_stack = _scissor_stack.append(rect)
    _cpu_sync_scissor()
    if _backend == BACKEND_VK { lib_vkr.set_scissor_rect(int(rx), int(ry), int(rw), int(rh)) }
@@ -8538,7 +8655,7 @@ fn _texture_cache_try_upload_ntex(
    def gt0 = deep_on ? ticks() : 0
    mut tex_id = -1
    if _backend == BACKEND_GL {
-      tex_id = lib_glr.create_texture_ex(w, h, data_ptr + 32, fmt, filter, wrap_s, wrap_t, levels > 1, payload)
+      tex_id = lib_glr.create_texture_ex(w, h, data_ptr + 32, fmt, filter, wrap_s, wrap_t, levels > 1, payload, usage)
    } else {
       tex_id = lib_vkr.create_texture_ex(w, h, data_ptr + 32, fmt, filter, wrap_s, wrap_t, levels > 1, payload)
    }
@@ -9255,7 +9372,7 @@ fn _texture_upload_image_ex(
          wrap_s,
          wrap_t,
          use_mipmaps,
-         upload_prebaked_bytes
+         upload_prebaked_bytes, usage
       )
    } elif tex_id < 0 {
       tex_id = lib_vkr.create_texture_ex(
@@ -9364,6 +9481,9 @@ fn texture_load_gltf(str uri, str base_path="", str usage="color", int filter=-1
 }
 
 mut int _texture_destroy_gen = 0
+mut dict _mock_tex_sizes = dict(8)
+mut dict _mock_tex_pixels = dict(8)
+mut int _mock_next_tex = 1
 
 fn texture_destroy_generation() int {
    "Returns a monotonically increasing counter incremented whenever a texture is destroyed."
@@ -9384,7 +9504,10 @@ fn texture_destroy(int tex) bool {
    }
    if _backend == BACKEND_GL { lib_glr.destroy_texture(tex) }
    elif _backend == BACKEND_VK { lib_vkr.destroy_texture(tex) }
-   else { return false }
+   elif _backend == BACKEND_MOCK {
+      if is_dict(_mock_tex_sizes) { _mock_tex_sizes = _mock_tex_sizes.delete(tex) }
+      if is_dict(_mock_tex_pixels) { _mock_tex_pixels = _mock_tex_pixels.delete(tex) }
+   } else { return false }
    _texture_destroy_gen += 1
    true
 }
@@ -9406,6 +9529,15 @@ fn texture_create_rgba(int w, int h, any pixels, int format=37, int filter=1, in
    ;; way the file loaders do: against the slot the backend created last.
    if _backend == BACKEND_GL { return _texture_recover_upload_id(lib_glr.create_texture_ex(w, h, pixels, format, filter, wrap_s, wrap_t, use_mipmaps, 0), w, h) }
    if _backend == BACKEND_VK { return _texture_recover_upload_id(lib_vkr.create_texture_ex(w, h, pixels, format, filter, wrap_s, wrap_t, use_mipmaps, 0), w, h) }
+   if _backend == BACKEND_MOCK {
+      if !is_dict(_mock_tex_sizes) { _mock_tex_sizes = dict(8) }
+      if !is_dict(_mock_tex_pixels) { _mock_tex_pixels = dict(8) }
+      def id = _mock_next_tex
+      _mock_next_tex += 1
+      _mock_tex_sizes[id] = [w, h]
+      _mock_tex_pixels[id] = pixels
+      return id
+   }
    -1
 }
 
@@ -9451,6 +9583,11 @@ fn texture_count() int {
 fn texture_size(int tex) list {
    "Returns [width, height] for a live texture id, or [0, 0] if unavailable."
    if !is_int(tex) || tex <= 0 { return [0, 0] }
+   if _backend == BACKEND_MOCK {
+      if !is_dict(_mock_tex_sizes) { return [0, 0] }
+      def sz = _mock_tex_sizes.get(tex, 0)
+      return is_list(sz) ? sz : [0, 0]
+   }
    if _backend == BACKEND_GL {
       def gl_sz = lib_glr.texture_size(tex)
       return is_list(gl_sz) ? gl_sz : [0, 0]
@@ -9464,6 +9601,42 @@ fn draw_texture(int tex, f64 x, f64 y, f64 scale=1.0, any color=WHITE) bool {
    "Draws a texture at the given position with optional scale."
    if !is_int(tex) || tex <= 0 { return false }
    if scale <= 0.0 { return false }
+   if _backend == BACKEND_MOCK {
+      if !_cpu_buf || _cpu_w <= 0 || _cpu_h <= 0 { return false }
+      if !is_dict(_mock_tex_sizes) || !is_dict(_mock_tex_pixels) { return false }
+      def msz = _mock_tex_sizes.get(tex, 0)
+      def px = _mock_tex_pixels.get(tex, 0)
+      if !is_list(msz) || !is_list(px) { return false }
+      def w, h = int(msz.get(0, 0)), int(msz.get(1, 0))
+      if w <= 0 || h <= 0 || px.len < w * h * 4 { return false }
+      def cr, cg = _color_at(color, 0, 1.0), _color_at(color, 1, 1.0)
+      def cb, ca = _color_at(color, 2, 1.0), _color_at(color, 3, 1.0)
+      def ox, oy = int(x), int(y)
+      def tw, th = max(1, int(float(w) * scale)), max(1, int(float(h) * scale))
+      mut dy = 0
+      while dy < th {
+         def py = oy + dy
+         if py >= 0 && py < _cpu_h {
+            def sy = min(h - 1, (dy * h) / th)
+            mut dx = 0
+            while dx < tw {
+               def px_x = ox + dx
+               if px_x >= 0 && px_x < _cpu_w {
+                  def sx = min(w - 1, (dx * w) / tw)
+                  def idx = ((sy * w) + sx) * 4
+                  def r8 = float(int(px.get(idx, 0))) / 255.0 * cr
+                  def g8 = float(int(px.get(idx + 1, 0))) / 255.0 * cg
+                  def b8 = float(int(px.get(idx + 2, 0))) / 255.0 * cb
+                  def a8 = float(int(px.get(idx + 3, 255))) / 255.0 * ca
+                  store32(_cpu_buf, _cpu_pack_color(r8, g8, b8, a8), ((py * _cpu_w) + px_x) * 4)
+               }
+               dx += 1
+            }
+         }
+         dy += 1
+      }
+      return true
+   }
    if _backend != BACKEND_VK && _backend != BACKEND_GL { return false }
    def sz = (_backend == BACKEND_GL) ? lib_glr.texture_size(tex) : lib_vkr.texture_size(tex)
    if !is_list(sz) { return false }
@@ -9551,6 +9724,7 @@ fn font_destroy(int font) bool {
    "Unloads a font and releases its memory and glyph caches."
    if !is_int(font) || font <= 0 { return false }
    if _backend == BACKEND_VK { renderer_wait_idle() }
+   lib_vk_font.invalidate_text_run_cache()
    def font_obj = _font_get(font)
    if font_obj {
       _font_destroy_glyph_bitmaps(font, font_obj)
@@ -10109,6 +10283,7 @@ fn draw_rects_sdf_ptr(ptr rects, int count, int stride=20) int {
    "Draws packed rect records through the rounded SDF pipeline when the backend supports it."
    if count <= 0 || !rects { return 0 }
    if _backend == BACKEND_VK { return lib_vkr.draw_rects_sdf_ptr(rects, count, stride) }
+   if _mock_fast_fill_enabled() { return count }
    if stride < 32 { stride = 32 }
    mut i = 0
    while i < count {
@@ -11255,27 +11430,27 @@ fn _mesh_dag_uniform_vertices(ptr p,int count) bool {
 fn mesh_dag_scene_eligible(dict part) bool {
    "Restrict opt-in static scene LOD to resident opaque triangle primitives; textured/lit reductions require an attribute-certified graph."
    if _backend!=BACKEND_VK || !ui_profile.env_truthy_cached("NY_UI_CLUSTER_DAG") ||
-      int(part.get("skin_idx",-1))>=0 || int(part.get("morph_target_count",0))>0 || part.get("morphable",false) ||
-      part.get("instanced_part",false) || part.get("flip_winding",false) || int(part.get("primitive_mode",4))!=4 ||
-      (int(part.get("alpha_u32",0))&3)!=0 ||
-      (int(part.get("bsdf0_u32",0))&0x00ff0000)!=0 || (int(part.get("bsdf5_u32",0))&0xffff)!=0 { return false }
+   int(part.get("skin_idx",-1))>=0 || int(part.get("morph_target_count",0))>0 || part.get("morphable",false) ||
+   part.get("instanced_part",false) || part.get("flip_winding",false) || int(part.get("primitive_mode",4))!=4 ||
+   (int(part.get("alpha_u32",0))&3)!=0 ||
+   (int(part.get("bsdf0_u32",0))&0x00ff0000)!=0 || (int(part.get("bsdf5_u32",0))&0xffff)!=0 { return false }
    def ptr p=part.get("vptr",0)
    def int count=int(part.get("vcnt",0))
    def int icnt=int(part.get("icnt",0))
    if !p || !part.get("iptr",0) || count<=0 || count>32768 || icnt<768 || icnt>24576 || icnt%3!=0 { return false }
    if ui_profile.env_truthy_cached("NY_UI_MESH_TASK_MATERIALS") { return true }
    part.get("unlit",false) && int(part.get("tex_id",-1))<0 && int(part.get("normal_tex_id",-1))<0 &&
-      int(part.get("emissive_tex_id",-1))<0 && int(part.get("occlusion",-1))<0 &&
-      (int(part.get("material_u32",0x0000ff00))&0x7fff0000)==0 &&
-      int(part.get("ext2_tex_word",0x80000000))==0x80000000 && _mesh_dag_uniform_vertices(p,count)
+   int(part.get("emissive_tex_id",-1))<0 && int(part.get("occlusion",-1))<0 &&
+   (int(part.get("material_u32",0x0000ff00))&0x7fff0000)==0 &&
+   int(part.get("ext2_tex_word",0x80000000))==0x80000000 && _mesh_dag_uniform_vertices(p,count)
 }
 
 fn _mesh_dag_simple_slab(ptr p) bool {
    ;; Recheck live texture and optical state before using a reduced cut.
    ;; Material edits may have invalidated the original scene eligibility.
    p && load32(p,20)==0xffffffff && load32(p,12)==0xffffffff && load32(p,28)==0xffffffff &&
-      (load32(p,4)&0x7fff0000)==0 && (load32(p,100)&0xffff)==0xffff &&
-      load32(p,152)==0x80000000 && (load32(p,36)&0x00ff0000)==0 && (load32(p,148)&0xffff)==0
+   (load32(p,4)&0x7fff0000)==0 && (load32(p,100)&0xffff)==0xffff &&
+   load32(p,152)==0x80000000 && (load32(p,36)&0x00ff0000)==0 && (load32(p,148)&0xffff)==0
 }
 
 fn mesh_create_indexed(?ptr p, int count, ?ptr idx_ptr, int idx_count, any opts=0, bool is_lines=false) any {
@@ -11325,8 +11500,8 @@ fn mesh_create_indexed(?ptr p, int count, ?ptr idx_ptr, int idx_count, any opts=
    def want_dag=is_dict(opts) ? opts.get("cluster_dag",ui_profile.env_truthy_cached("NY_UI_CLUSTER_DAG")) : ui_profile.env_truthy_cached("NY_UI_CLUSTER_DAG")
    def bool material_dag=ui_profile.env_truthy_cached("NY_UI_MESH_TASK_MATERIALS")
    if want_dag && !use_points && !is_lines && count<=32768 &&
-      int(out.get("draw_index_count",0))==idx_count &&
-      (material_dag || (use_unlit && _mesh_dag_uniform_vertices(p,count))) {
+   int(out.get("draw_index_count",0))==idx_count &&
+   (material_dag || (use_unlit && _mesh_dag_uniform_vertices(p,count))) {
       def ptr graph=mesh_dag.build(p,count,VERTEX_STRIDE,idx_ptr,idx_count,use_u32,4,material_dag)
       if graph {
          def extra=_tag_static_buffer(lib_vkr.create_static_index_buffer(mesh_dag.indices(graph),mesh_dag.index_count(graph),true),"vk")
@@ -11352,8 +11527,8 @@ fn mesh_create_indexed(?ptr p, int count, ?ptr idx_ptr, int idx_count, any opts=
    ;; remaps for the indexed fallback. GPU upload/ownership is unchanged.
    def cluster_default=ui_profile.env_truthy_cached("NY_UI_MESHLET_CULL") || mesh_tasks.available()
    if !is_lines && !use_points && idx_count>=6 &&
-      int(out.get("draw_index_count",0))==idx_count &&
-      (is_dict(opts) ? opts.get("clustered",cluster_default) : cluster_default) {
+   int(out.get("draw_index_count",0))==idx_count &&
+   (is_dict(opts) ? opts.get("clustered",cluster_default) : cluster_default) {
       def ptr packed=meshlets.build(p,count,VERTEX_STRIDE,idx_ptr,idx_count,use_u32)
       if meshlets.meshlet_count(packed)>1 {
          out["meshlet_data"]=packed
@@ -11391,7 +11566,7 @@ fn mesh_create_skinned(ptr vertices,int count,ptr idx,int icnt,ptr joints,ptr we
    m["dynamic_vertices"]=true
    m["mesh_skin_data"]=skin
    if _backend==BACKEND_VK && (unlit || ui_profile.env_truthy_cached("NY_UI_MESH_TASK_MATERIALS")) &&
-      mesh_tasks.available() && (!is_dict(opts) || opts.get("mesh_tasks",true)) {
+   mesh_tasks.available() && (!is_dict(opts) || opts.get("mesh_tasks",true)) {
       def ptr packed=meshlets.build(mesh_skin.bind_vertices(skin),count,VERTEX_STRIDE,idx,icnt,wide)
       if packed {
          def ptr gpu=mesh_tasks.upload_skin(packed,mesh_skin.bind_vertices(skin),count,mesh_skin.joints(skin),mesh_skin.weights(skin),joint_count)
@@ -11414,16 +11589,16 @@ fn mesh_set_skin_pose(dict m,ptr matrices,int count) bool {
 fn mesh_attach_gltf_skin(dict m,dict part) bool {
    "Attach an immutable task-skin resource to an existing glTF dynamic indexed mesh. Retain the ordinary CPU skin for bounds and alternate passes."
    if _backend!=BACKEND_VK || !mesh_tasks.available() || !ui_profile.env_truthy_cached("NY_UI_MESH_SKIN") ||
-      !m.get("dynamic_vertices",false) ||
-      (int(part.get("alpha_u32",0))&3)!=0 || part.get("flip_winding",false) || part.get("morphable",false) ||
-      (int(part.get("bsdf0_u32",0))&0x00ff0000)!=0 || (int(part.get("bsdf5_u32",0))&0xffff)!=0 ||
-      int(part.get("morph_target_count",0))>0 || int(part.get("primitive_mode",4))!=4 ||
-      m.get("mesh_skin_data",0) { return false }
+   !m.get("dynamic_vertices",false) ||
+   (int(part.get("alpha_u32",0))&3)!=0 || part.get("flip_winding",false) || part.get("morphable",false) ||
+   (int(part.get("bsdf0_u32",0))&0x00ff0000)!=0 || (int(part.get("bsdf5_u32",0))&0xffff)!=0 ||
+   int(part.get("morph_target_count",0))>0 || int(part.get("primitive_mode",4))!=4 ||
+   m.get("mesh_skin_data",0) { return false }
    if !ui_profile.env_truthy_cached("NY_UI_MESH_TASK_MATERIALS") &&
-      (!part.get("unlit",false) || int(part.get("tex_id",-1))>=0 ||
-       int(part.get("normal_tex_id",-1))>=0 || int(part.get("emissive_tex_id",-1))>=0 ||
-       int(part.get("occlusion",-1))>=0 || int(part.get("ext2_tex_word",0x80000000))!=0x80000000 ||
-       (int(part.get("material_u32",0x0000ff00))&0x7fff0000)!=0) { return false }
+   (!part.get("unlit",false) || int(part.get("tex_id",-1))>=0 ||
+      int(part.get("normal_tex_id",-1))>=0 || int(part.get("emissive_tex_id",-1))>=0 ||
+      int(part.get("occlusion",-1))>=0 || int(part.get("ext2_tex_word",0x80000000))!=0x80000000 ||
+      (int(part.get("material_u32",0x0000ff00))&0x7fff0000)!=0) { return false }
    def int count=int(part.get("skin_vcnt",part.get("vcnt",0)))
    def int jcnt=int(part.get("skin_joint_count",0))
    def ptr bind=part.get("skin_bind_vptr",0)
@@ -11467,7 +11642,7 @@ fn mesh_update_gltf_skin(dict part,any gltf_data,any anim_mats,any cache) bool {
       m["__gibs_gltf_skin"]=true
       mut list matrix=[]
       if bone>=0 && !part.get("morphable",false) && int(part.get("morph_target_count",0))==0 &&
-         is_list(rec) && rec.get(1,0) && bone<int(rec.get(2,0)) {
+      is_list(rec) && rec.get(1,0) && bone<int(rec.get(2,0)) {
          def ptr joint=rec.get(1,0)+bone*64
          for k in range(16) { matrix=matrix.append(load32_f32(joint,k*4)) }
       }
@@ -11980,6 +12155,28 @@ fn mesh_group_destroy(any group) bool {
    def hybrid_gpu_slab = group.get("hybrid_gpu_slab", 0)
    freed_ptrs = _free_ptr_once(hybrid_gpu_slab, freed_ptrs)
    if hybrid_gpu_slab { group["hybrid_gpu_slab"] = 0 lib_vkr.invalidate_flat_mdi_bake() }
+   def hybrid_dyn_rigid_slab = group.get("hybrid_dyn_rigid_slab", 0)
+   if hybrid_dyn_rigid_slab {
+      lib_vkr.invalidate_flat_mdi_slab(_scene_gpu_slab_ptr(hybrid_dyn_rigid_slab))
+      freed_ptrs = _free_ptr_once(hybrid_dyn_rigid_slab, freed_ptrs)
+      group["hybrid_dyn_rigid_slab"] = 0
+      group["hybrid_dyn_rigid_count"] = 0
+   }
+   def hybrid_dyn_rigid_resources = group.get("hybrid_dyn_rigid_resources", [])
+   if is_list(hybrid_dyn_rigid_resources) {
+      mut rhi = 0
+      def rhi_n = hybrid_dyn_rigid_resources.len
+      while rhi < rhi_n {
+         mut rhm = hybrid_dyn_rigid_resources[rhi]
+         if is_dict(rhm) {
+            def rhprep = _mesh_prepare_for_destroy(rhm, freed_ptrs)
+            rhm, freed_ptrs = rhprep.get(0, rhm), rhprep.get(1, freed_ptrs)
+            mesh_destroy(rhm)
+            hybrid_dyn_rigid_resources[rhi] = rhm
+         }
+         rhi += 1
+      }
+   }
    def scene_lights_slab = group.get("scene_lights_slab", 0)
    freed_ptrs = _free_ptr_once(scene_lights_slab, freed_ptrs)
    if scene_lights_slab { group["scene_lights_slab"] = 0 }
@@ -12192,6 +12389,21 @@ fn _draw_mesh_gl_fast(dict m, bool is_lines=false, f64 width=1.0) bool {
    ;; Animated skin/morph meshes rewrite their CPU vertex stream every frame.
    ;; Do not let the GL path silently promote them to a static VBO/IBO, or GL
    ;; keeps drawing the first uploaded pose while the animation sampler advances.
+   ;; The GL draw record already has offsets and integer object names.
+   ;; Read the live material slab every draw, including pointer overrides.
+   def gpu=m.get("gpu_draw",0)
+   def slab=m.get("material_slab",0)
+   if slab && is_list(gpu) && gpu.len>=8 && gpu[0] && gpu[2] && int(gpu[5])>0 &&
+   !m.get("dynamic_vertices",false) && !ui_profile.env_truthy_cached("NY_MESH_PIPE_TRACE") {
+      def int flags=int(gpu[6])
+      def points=(flags&_MESH_GPU_POINTS)!=0 || load32(slab,140)!=0
+      def lines=!points && (is_lines || (flags&_MESH_GPU_LINES)!=0 || load32(slab,120)!=0)
+      def nocull=(flags&_MESH_GPU_NOCULL)!=0 || m.get("draw_nocull",m.get("no_cull",false))
+      lib_glr.set_unlit(points || lines || (flags&_MESH_GPU_UNLIT)!=0 || load32(slab,128)!=0)
+      lib_glr.set_mesh_raster_state(nocull && !points && !lines,load32(slab,156)!=0)
+      lib_glr.set_material_from_slab_base(slab,int(m.get("tex_id",-1)),int(m.get("vc_mode",0)))
+      return lib_glr.draw_static_buffer_indexed_raw(gpu[0],gpu[1],gpu[2],gpu[3],gpu[5],lines,width,0,gpu[7] ? 1 : 0,points,!lines && !points)
+   }
    def dynamic_vertices = m.get("dynamic_vertices", false) ? true : false
    mut gpu_slab = dynamic_vertices ? 0 : m.get("gpu_draw_slab", 0)
    mut source = _mesh_unpack_draw_source(m, gpu_slab)
@@ -12266,8 +12478,8 @@ fn _draw_mesh_gl_fast(dict m, bool is_lines=false, f64 width=1.0) bool {
    def points = _points_flag || mesh_points
    def lines = !points && (is_lines || _lines_flag || mesh_lines)
    def vc_mode = int(m.get("vc_mode", 0))
-   def material_only = cpu_tex_id <= 0 && vc_mode == 0
-   def use_unlit = _unlit_flag || mesh_unlit || points || material_only
+   ;; Constant PBR factors still use the authored vertex normals.
+   def use_unlit = _unlit_flag || mesh_unlit || points || lines
    def use_nocull = (_nocull_flag || mesh_nocull) && !lines && !points
    def use_material_color = !lines && !points
    if ui_profile.env_truthy_cached("NY_MESH_PIPE_TRACE") {
@@ -12343,6 +12555,8 @@ fn _draw_mesh_gl_fast(dict m, bool is_lines=false, f64 width=1.0) bool {
       if idx_count > 0 {
          def cpu_idx_ptr = m.get("idx_ptr", 0)
          if cpu_ptr && cpu_idx_ptr {
+            if lib_glr.draw_vertices_indexed_raw(cpu_ptr,draw_count,0,cpu_idx_ptr,idx_count,
+               idx_u32 ? 1 : 0,cpu_tex_id,lines,width,0,points,use_material_color) { return true }
             def exp = render_utils.gltf_expand_indexed_vertices(cpu_ptr, draw_count, cpu_idx_ptr, idx_count, idx_u32)
             if exp {
                if points { ok = lib_glr.draw_points_raw(exp, idx_count, cpu_tex_id, use_material_color) }
@@ -12648,7 +12862,7 @@ fn _mesh_draw_hiz_spans(ptr packed,ptr depth,list model,int sbuf,int sbuf_off,in
          }
          if (sample_free && hiz.sample_free_local_box(rec,model,_line_view_proj,
                int(vk_state._swapchain_extent_w),int(vk_state._swapchain_extent_h))) ||
-            (depth && hiz.occluded_local_box(depth,rec,model)) {
+         (depth && hiz.occluded_local_box(depth,rec,model)) {
             if run_count>0 {
                lib_vkr.draw_static_buffer_indexed_raw(sbuf,sbuf_off,ibuf,ibuf_off+elem_bytes*run_first,
                   run_count,false,width,pipeline,index_type,false)
@@ -12673,7 +12887,7 @@ fn _mesh_draw_hiz_spans(ptr packed,ptr depth,list model,int sbuf,int sbuf_off,in
 
 fn _mesh_draw_dag(dict m,int vb,int vo,int original_count,any pipe,bool nocull,f64 width) bool {
    if !vk_state.frame_open() || vk_state._is_wireframe || bool(vk_state._use_custom_pc) ||
-      !vk_state._current_frame_cb || !pipe { return false }
+   !vk_state._current_frame_cb || !pipe { return false }
    if pipe!=(nocull ? vk_state._mesh_opaque_nocull_pipeline : vk_state._mesh_opaque_pipeline) { return false }
    def ptr graph=m.get("mesh_dag_data",0)
    if !graph || mesh_dag.source_count(graph)!=original_count { return false }
@@ -12793,8 +13007,8 @@ fn _draw_mesh_vk_fast(dict m, bool is_lines=false, f64 width=1.0, bool restore_u
    if !sbuf_handle && !dynamic_vertices && cpu_ptr && !m.get("__vk_lazy_tried", false) {
       def lazy_indexed = idx_count > 0 && cpu_idx_ptr
       def lazy_plain = idx_count <= 0 && draw_count > 0 &&
-         !m.get("mesh_skin_data", 0) && !m.get("morphable", false) &&
-         !m.get("baked_vertices", false)
+      !m.get("mesh_skin_data", 0) && !m.get("morphable", false) &&
+      !m.get("baked_vertices", false)
       if lazy_indexed || lazy_plain {
          m["__vk_lazy_tried"] = true
          if _backend == BACKEND_VK {
@@ -12894,13 +13108,13 @@ fn _draw_mesh_vk_fast(dict m, bool is_lines=false, f64 width=1.0, bool restore_u
    if dm_prof { _dm_bind_ns += dm_t2 - dm_t1 }
    _mesh_diag("before dispatch")
    if _mesh_env_small_triangles && bool(m.get("small_triangles",true)) &&
-      !lines && !points && use_nocull && !mesh_flip && !mesh_blend &&
-      !dynamic_vertices && !m.get("mesh_skin_data",0) && !m.get("mesh_dag_data",0) &&
-      cpu_tex_id<0 && mesh_alpha_u32==0 {
+   !lines && !points && use_nocull && !mesh_flip && !mesh_blend &&
+   !dynamic_vertices && !m.get("mesh_skin_data",0) && !m.get("mesh_dag_data",0) &&
+   cpu_tex_id<0 && mesh_alpha_u32==0 {
       def ptr verts=m.get("ptr",0)
       def ptr inds=m.get("idx_ptr",0)
       if verts && (idx_count==0 || inds) &&
-         draw_small_triangles(verts,draw_count,inds,idx_count,idx_u32,pipe_override) {
+      draw_small_triangles(verts,draw_count,inds,idx_count,idx_u32,pipe_override) {
          if restore_unlit && use_unlit { lib_vkr.set_unlit(false) }
          return true
       }
@@ -12912,8 +13126,8 @@ fn _draw_mesh_vk_fast(dict m, bool is_lines=false, f64 width=1.0, bool restore_u
       def bool scene_skin=m.get("mesh_skin_scene",false)
       def bool simple_skin=use_unlit && (!material_slab || (scene_skin && _mesh_dag_simple_slab(material_slab))) && cpu_tex_id<0
       if gpu && _planes_ready && !lines && !points && !mesh_blend && !mesh_flip &&
-         (simple_skin || _mesh_env_task_materials) && (mesh_alpha_u32&3)==0 &&
-         (!scene_skin || m.get("mesh_skin_pose_ready",false)) {
+      (simple_skin || _mesh_env_task_materials) && (mesh_alpha_u32&3)==0 &&
+      (!scene_skin || m.get("mesh_skin_pose_ready",false)) {
          skin_drawn=draw_mesh_tasks(gpu,int(m.get("mesh_skin_task_generation",0)),use_nocull,idx_count,
             pipe_override,2,0.0,scene_skin,mesh_skin.pose(skin),mesh_skin.joint_count(skin))
       }
@@ -12963,7 +13177,7 @@ fn _draw_mesh_vk_fast(dict m, bool is_lines=false, f64 width=1.0, bool restore_u
          def bool material_task=_mesh_env_task_materials
          if _planes_ready && !lines && !points && !mesh_blend && !mesh_flip && !dynamic_vertices && (mesh_alpha_u32&3)==0 {
             if hiz.previous_draw_revision()==0 && m.get("mesh_dag_data",0) &&
-               (simple_task || (material_task && m.get("mesh_dag_material_safe",false))) {
+            (simple_task || (material_task && m.get("mesh_dag_material_safe",false))) {
                def ptr graph_gpu=m.get("mesh_dag_task_data",0)
                if graph_gpu {
                   def f64 budget=float(m.get("mesh_dag_pixels",1.0))
@@ -12980,35 +13194,35 @@ fn _draw_mesh_vk_fast(dict m, bool is_lines=false, f64 width=1.0, bool restore_u
             }
          }
          if !task_drawn {
-         mut int span_total=-1
-         mut ptr packed=0
-         if _planes_ready && !lines && !points && !mesh_blend && !dynamic_vertices && is_list(_model_matrix) {
-            packed=m.get("meshlet_data",0)
-            if packed && meshlets.source_index_count(packed)==idx_count {
-               span_total=meshlets.select_spans(packed,_scene_planes,_model_matrix)
-            }
-         }
-         if span_total<0 {
-            lib_vkr.draw_static_buffer_indexed_raw(sbuf_handle, sbuf_offset, ibuf, ibuf_offset, idx_count, lines, width, pipe_override, index_type, points)
-         } else {
-            def int element_bytes=idx_u32 ? 4 : 2
-            def int revision=hiz.draw_revision()
-            def ptr depth=revision>0 && !mesh_blend && !mesh_flip && (mesh_alpha_u32&3)==0 ? meshlet_depth(revision) : 0
-            def sample_free=vk_state._cfg_msaa==1 && !vk_state._is_wireframe &&
-               _mat4_valid(_line_view_proj) && _mesh_env_subpixel_cull
-            if span_total>0 && (depth || sample_free) {
-               _mesh_draw_hiz_spans(packed,depth,_model_matrix,sbuf_handle,sbuf_offset,ibuf,ibuf_offset,
-                  element_bytes,index_type,width,pipe_override,span_total,sample_free)
-            } else {
-               mut int si=0
-               while si<span_total {
-                  def first=meshlets.span_first(packed,si)
-                  def size=meshlets.span_count(packed,si)
-                  lib_vkr.draw_static_buffer_indexed_raw(sbuf_handle,sbuf_offset,ibuf,ibuf_offset+element_bytes*first,size,false,width,pipe_override,index_type,false)
-                  si+=1
+            mut int span_total=-1
+            mut ptr packed=0
+            if _planes_ready && !lines && !points && !mesh_blend && !dynamic_vertices && is_list(_model_matrix) {
+               packed=m.get("meshlet_data",0)
+               if packed && meshlets.source_index_count(packed)==idx_count {
+                  span_total=meshlets.select_spans(packed,_scene_planes,_model_matrix)
                }
             }
-         }
+            if span_total<0 {
+               lib_vkr.draw_static_buffer_indexed_raw(sbuf_handle, sbuf_offset, ibuf, ibuf_offset, idx_count, lines, width, pipe_override, index_type, points)
+            } else {
+               def int element_bytes=idx_u32 ? 4 : 2
+               def int revision=hiz.draw_revision()
+               def ptr depth=revision>0 && !mesh_blend && !mesh_flip && (mesh_alpha_u32&3)==0 ? meshlet_depth(revision) : 0
+               def sample_free=vk_state._cfg_msaa==1 && !vk_state._is_wireframe &&
+               _mat4_valid(_line_view_proj) && _mesh_env_subpixel_cull
+               if span_total>0 && (depth || sample_free) {
+                  _mesh_draw_hiz_spans(packed,depth,_model_matrix,sbuf_handle,sbuf_offset,ibuf,ibuf_offset,
+                     element_bytes,index_type,width,pipe_override,span_total,sample_free)
+               } else {
+                  mut int si=0
+                  while si<span_total {
+                     def first=meshlets.span_first(packed,si)
+                     def size=meshlets.span_count(packed,si)
+                     lib_vkr.draw_static_buffer_indexed_raw(sbuf_handle,sbuf_offset,ibuf,ibuf_offset+element_bytes*first,size,false,width,pipe_override,index_type,false)
+                     si+=1
+                  }
+               }
+            }
          }
       } else {
          lib_vkr.draw_static_buffer_raw(sbuf_handle, sbuf_offset, draw_count, lines, width, pipe_override, points)
@@ -13749,7 +13963,7 @@ fn _scene_draw_group_gpu_gl(
          }
          if sbuf && ((ibuf && idx_count > 0) || vertex_count > 0) {
             def part_vc_mode = load32(base, 248)
-            def part_unlit = load32(base, 132) != 0 || (tex_id <= 0 && part_vc_mode == 0)
+            def part_unlit = load32(base, 132) != 0 || prim != 0
             def normal_word = load32(base, 236)
             mut part_nocull = band(normal_word, 0x40000) != 0 || prim != 0
             mut part_flip = band(normal_word, 0x20000) != 0
@@ -13839,6 +14053,19 @@ fn _scene_draw_group_cpu(
    _bind_scene_lights_for_draw(have_scene_lights, group_scene_light_slab, group_scene_light_count, group_scene_lights)
    if _backend == BACKEND_VK { lib_vkr.set_mask(0) }
    _ = _scene_draw_epoch_note(saved_model2, have_saved_model, cpu_parts_baked)
+   if _backend==BACKEND_GL && gl_inspection.mode==5 && gl_shadow.begin_depth() {
+      for idx in range(render_count) {
+         def part=render_parts[idx]
+         if !is_dict(part) || !part.get("visible",true) || int(part.get("primitive_mode",4))!=4 ||
+            (int(part.get("alpha_u32",0))&3)!=0 || _cpu_part_is_optical(part) { continue }
+         def mesh=part.get("mesh",0)
+         if !is_dict(mesh) { continue }
+         if _scene_part_draw_model(part,saved_model2,have_saved_model,cpu_parts_baked) {
+            gl_shadow.submit(mesh,__ffi_untag_ptr(part.get("__draw_model_f32",0)))
+         }
+      }
+      gl_shadow.end_depth()
+   }
    if cpu_optical_start > 0 {
       mut i = 0
       while i < cpu_optical_start {
@@ -13974,6 +14201,66 @@ fn _scene_draw_group_hybrid(
    if hy_on { _hy_gpu_ns += ticks() - hy_g0 }
    mut int last_unlit = -1
    mut int dyn_drawn = 0
+   def ptr rigid_slab = _scene_gpu_slab_ptr(group.get("hybrid_dyn_rigid_slab", 0))
+   def int rigid_count = int(group.get("hybrid_dyn_rigid_count", 0))
+   def rigid_indices = group.get("hybrid_dyn_rigid_indices", 0)
+   if rigid_slab && rigid_count > 0 && is_list(rigid_indices) && rigid_indices.len == rigid_count {
+      def int geo_rev = int(group.get("geometry_revision", 0))
+      if geo_rev != int(group.get("hybrid_dyn_rigid_sync_rev", -1)) {
+         mut int ri = 0
+         mut int rvis_count = 0
+         while ri < rigid_count {
+            def int pi = int(rigid_indices[ri])
+            def ptr base = rigid_slab + ri * 256
+            if pi >= 0 && pi < render_parts.len {
+               def part = render_parts[pi]
+               def bool vis = is_dict(part) && part.get("visible", true)
+               store32(base, vis ? 1 : 0, 228)
+               if vis {
+                  rvis_count += 1
+                  def ptr raw_model = __ffi_untag_ptr(part.get("__raw_model", 0))
+                  if raw_model {
+                     mut int mk = 0
+                     while mk < 16 {
+                        store32_f32(base + 64, load64_f64(raw_model, mk * 8), mk * 4)
+                        mk += 1
+                     }
+                     store32(base, 0, 252)
+                  } else {
+                     def pm = part.get("model", 0)
+                     if is_list(pm) && (pm.len == 18 || pm.len == 16) {
+                        def int moff = pm.len == 18 ? 2 : 0
+                        mut int mk = 0
+                        while mk < 16 {
+                           store32_f32(base + 64, float(pm[moff + mk]), mk * 4)
+                           mk += 1
+                        }
+                        store32(base, 0, 252)
+                     }
+                  }
+               }
+            } else {
+               store32(base, 0, 228)
+            }
+            ri += 1
+         }
+         group["hybrid_dyn_rigid_sync_rev"] = geo_rev
+         group["hybrid_dyn_rigid_visible"] = rvis_count
+      }
+      def int rigid_vis = int(group.get("hybrid_dyn_rigid_visible", rigid_count))
+      if rigid_vis > 0 {
+         def hy_rg0 = hy_on ? ticks() : 0
+         if hybrid_parts_baked {
+            set_model_matrix(mat4_identity())
+         } elif have_saved_model {
+            set_model_matrix(saved_model2)
+         }
+         _ = lib_vkr.update_flat_mdi_models(rigid_slab, rigid_count)
+         _ = lib_vkr.draw_parts_flat_range_no_restore(rigid_slab, 0, rigid_count, 0)
+         dyn_drawn += rigid_vis
+         if hy_on { _hy_gpu_ns += ticks() - hy_rg0 }
+      }
+   }
    def hy_c0 = hy_on ? ticks() : 0
    def dyn_opaque = group.get("hybrid_dyn_opaque", 0)
    if is_list(dyn_opaque) {
@@ -14052,7 +14339,7 @@ fn _hiz_affine_values(any matrix) list {
    def int off=_mat4_data_off(matrix)
    if off<0 { return [] }
    if float(matrix[off+3])!=0.0 || float(matrix[off+7])!=0.0 ||
-      float(matrix[off+11])!=0.0 || float(matrix[off+15])!=1.0 { return [] }
+   float(matrix[off+11])!=0.0 || float(matrix[off+15])!=1.0 { return [] }
    mut list values=[]
    for i in range(16) {
       def f64 v=float(matrix[off+i])
@@ -14066,13 +14353,13 @@ fn hiz_group_signature(any group,any model) list {
    "Certify the resident, wholly opaque rigid per-part scene path. Copy the depth-relevant state so edits cannot reuse an old certificate."
    def bool trace=ui_profile.env_truthy_cached("NYTRIX_VK_HIZ_TRACE")
    if _backend!=BACKEND_VK || !is_dict(group) || !ui_profile.env_truthy_cached("NYTRIX_VK_HIZ") ||
-      group.get("gpu_parts_slab",0) || int(group.get("gpu_parts_count",0))>0 ||
-      group.get("hybrid_gpu_slab",0) || int(group.get("hybrid_gpu_count",0))>0 ||
-      group.get("anim_playing",false) || group.get("anim_time_override",false) ||
-      int(group.get("anim_count",0))>0 || int(group.get("skin_count",0))>0 ||
-      int(group.get("morph_target_count",0))>0 || group.get("physics",false) ||
-      group.contains("physics_edits") || group.get("virtual_textures",0) ||
-      _scene_group_edit_active(group) { if trace { print("HZB-SIGNATURE-REJECT",1) } return [] }
+   group.get("gpu_parts_slab",0) || int(group.get("gpu_parts_count",0))>0 ||
+   group.get("hybrid_gpu_slab",0) || int(group.get("hybrid_gpu_count",0))>0 ||
+   group.get("anim_playing",false) || group.get("anim_time_override",false) ||
+   int(group.get("anim_count",0))>0 || int(group.get("skin_count",0))>0 ||
+   int(group.get("morph_target_count",0))>0 || group.get("physics",false) ||
+   group.contains("physics_edits") || group.get("virtual_textures",0) ||
+   _scene_group_edit_active(group) { if trace { print("HZB-SIGNATURE-REJECT",1) } return [] }
    def list root=_hiz_affine_values(model)
    def any parts=group.get("parts",0)
    def any gpu_state=group.get("gpu_draw_state",0)
@@ -14084,26 +14371,26 @@ fn hiz_group_signature(any group,any model) list {
    for part_index in range(parts.len) {
       def any part=parts.get(part_index,0)
       if !is_dict(part) || int(part.get("skin_idx",-1))>=0 || int(part.get("morph_target_count",0))>0 ||
-         part.get("morphable",false) || part.get("instanced_part",false) || part.get("baked_vertices",false) ||
-         part.get("is_lines",false) || part.get("is_points",false) || part.get("flip_winding",false) ||
-         int(part.get("primitive_mode",4))!=4 || (int(part.get("alpha_u32",0))&3)!=0 ||
-         (int(part.get("bsdf0_u32",0))&0x00ff0000)!=0 || (int(part.get("bsdf5_u32",0))&65535)!=0 { if trace { print("HZB-SIGNATURE-REJECT",4,is_dict(part),part.get("skin_idx",-1),part.get("morph_target_count",0),part.get("morphable",false),part.get("instanced_part",false),part.get("baked_vertices",false),part.get("is_lines",false),part.get("is_points",false),part.get("flip_winding",false),part.get("primitive_mode",4),part.get("alpha_u32",0),part.get("bsdf0_u32",0),part.get("bsdf5_u32",0)) } return [] }
+      part.get("morphable",false) || part.get("instanced_part",false) || part.get("baked_vertices",false) ||
+      part.get("is_lines",false) || part.get("is_points",false) || part.get("flip_winding",false) ||
+      int(part.get("primitive_mode",4))!=4 || (int(part.get("alpha_u32",0))&3)!=0 ||
+      (int(part.get("bsdf0_u32",0))&0x00ff0000)!=0 || (int(part.get("bsdf5_u32",0))&65535)!=0 { if trace { print("HZB-SIGNATURE-REJECT",4,is_dict(part),part.get("skin_idx",-1),part.get("morph_target_count",0),part.get("morphable",false),part.get("instanced_part",false),part.get("baked_vertices",false),part.get("is_lines",false),part.get("is_points",false),part.get("flip_winding",false),part.get("primitive_mode",4),part.get("alpha_u32",0),part.get("bsdf0_u32",0),part.get("bsdf5_u32",0)) } return [] }
       def any mesh=part.get("mesh",0)
       if !is_dict(mesh) || mesh.get("dynamic_vertices",false) || mesh.get("mesh_skin_data",0) ||
-         mesh.get("impostor",false) || mesh.get("is_lines",false) || mesh.get("is_points",false) ||
-         mesh.get("flip_winding",false) || int(mesh.get("hiz_mesh_serial",0))<=0 ||
-         !mesh.get("sbuf_handle",0) ||
-         (mesh.get("mesh_dag_data",0) && !mesh.get("mesh_dag_material_safe",false)) ||
-         mesh.get("mesh_dag_debug",false) { if trace { print("HZB-SIGNATURE-REJECT",5) } return [] }
+      mesh.get("impostor",false) || mesh.get("is_lines",false) || mesh.get("is_points",false) ||
+      mesh.get("flip_winding",false) || int(mesh.get("hiz_mesh_serial",0))<=0 ||
+      !mesh.get("sbuf_handle",0) ||
+      (mesh.get("mesh_dag_data",0) && !mesh.get("mesh_dag_material_safe",false)) ||
+      mesh.get("mesh_dag_debug",false) { if trace { print("HZB-SIGNATURE-REJECT",5) } return [] }
       def ptr gpu=_scene_gpu_slab_ptr(mesh.get("gpu_draw_slab",0))
       def ptr material=_scene_gpu_slab_ptr(mesh.get("material_slab",0))
       if !gpu || !load64_h(gpu,0) || !load64_h(gpu,16) || (load32(gpu,40)&17)!=0 ||
-         int(load32(gpu,36))<3 || int(load32(gpu,36))%3!=0 { if trace { print("HZB-SIGNATURE-REJECT",6) } return [] }
+      int(load32(gpu,36))<3 || int(load32(gpu,36))%3!=0 { if trace { print("HZB-SIGNATURE-REJECT",6) } return [] }
       def int alpha=material ? int(load32(material,24)) : int(mesh.get("alpha_u32",0))
       def int bsdf0=material ? int(load32(material,36)) : int(mesh.get("bsdf0_u32",0))
       def int bsdf5=material ? int(load32(material,148)) : int(mesh.get("bsdf5_u32",0))
       if (alpha&3)!=0 || (bsdf0&0x00ff0000)!=0 || (bsdf5&65535)!=0 ||
-         (material && (load32(material,120)!=0 || load32(material,140)!=0 || load32(material,156)!=0)) { if trace { print("HZB-SIGNATURE-REJECT",7) } return [] }
+      (material && (load32(material,120)!=0 || load32(material,140)!=0 || load32(material,156)!=0)) { if trace { print("HZB-SIGNATURE-REJECT",7) } return [] }
       def any pm=part.get("model",0)
       def list matrix=pm ? _hiz_affine_values(_model_matrix_to_render_mat(pm)) : []
       if pm && matrix.len!=16 { if trace { print("HZB-SIGNATURE-REJECT",8) } return [] }
@@ -14123,7 +14410,7 @@ fn hiz_group_signature(any group,any model) list {
       def any bounds=part.get("local_bounds",0)
       if is_list(bounds) {
          if bounds.len!=2 || !is_list(bounds[0]) || !is_list(bounds[1]) ||
-            bounds[0].len!=3 || bounds[1].len!=3 { if trace { print("HZB-SIGNATURE-REJECT",9) } return [] }
+         bounds[0].len!=3 || bounds[1].len!=3 { if trace { print("HZB-SIGNATURE-REJECT",9) } return [] }
          signature=signature.append(6)
          for point in bounds {
             for value in point { signature=signature.append(float(value)) }
@@ -14139,7 +14426,7 @@ fn draw_mesh_group(any group) bool {
    "Draws a grouped mesh scene, binding per-part textures when present."
    if !is_dict(group) { return false }
    def bool hiz_scope=hiz.group_revision()>0 &&
-      (hiz.active_revision()==hiz.group_revision() || hiz.previous_revision()==hiz.group_revision())
+   (hiz.active_revision()==hiz.group_revision() || hiz.previous_revision()==hiz.group_revision())
    if hiz_scope { _=hiz.begin_group(hiz_group_signature(group,_model_matrix)) }
    defer { if hiz_scope { hiz.end_group() } }
    _draw_lights_revision = int(group.get("scene_lights_revision", 0))

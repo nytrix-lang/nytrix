@@ -1,0 +1,193 @@
+shape dynamic_container_booleans {
+  family "runtime-native"
+  generator "native"
+  features [native nyir dict list bool dynamic]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "DYNAMIC-CONTAINER-BOOL-OK"
+  expect_stdout "true\ntrue\nfalse\ntrue\ntrue\nfalse\nDYNAMIC-CONTAINER-BOOL-OK"
+  source ny <<'NY'
+use core
+
+fn write_flag(any target, bool value) any {
+   target["enabled"] = value
+   target
+}
+fn write_item(any target, int index, bool value) any {
+   target[index] = value
+   target
+}
+mut flags = dict(4)
+flags["literal"] = true
+print(bool(flags.get("literal", false)))
+flags = write_flag(flags, true)
+print(bool(flags.get("enabled", false)))
+if !bool(flags.get("enabled", false)) { panic("dynamic setter lost true") }
+flags = write_flag(flags, false)
+print(bool(flags.get("enabled", true)))
+if bool(flags.get("enabled", true)) { panic("dynamic setter lost false") }
+flags = write_flag(flags, 3 < 4)
+print(bool(flags.get("enabled", false)))
+if !bool(flags.get("enabled", false)) { panic("dynamic setter lost boolean expression") }
+mut values = own([false, true])
+values = write_item(values, 0, true)
+values = write_item(values, 1, false)
+print(bool(values.get(0)))
+print(bool(values.get(1)))
+if !bool(values.get(0)) || bool(values.get(1)) { panic("dynamic sequence setter lost booleans") }
+print("DYNAMIC-CONTAINER-BOOL-OK")
+NY
+}
+
+shape dynamic-container-write {
+  family "native-nyir"
+  generator "regression"
+  features ["ny", "native", "dynamic", "container", "write"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.iter as iter
+
+fn indexed_row_length(list rows) int {
+  len(rows[0])
+}
+
+def chunks = iter.chunk([1, 2, 3, 4, 5], 2)
+def first = chunks.get(0, nil)
+assert(first[0] == 1, "dynamic chunk write preserves first value")
+assert(first[1] == 2, "dynamic chunk write preserves odd value")
+
+def nested = [[1, 2], [3, 4], [5, 6], [7, 8]]
+assert(indexed_row_length(nested) == 2,
+       "length accepts tagged indexed list values")
+def filtered = nested.filter(fn(v) { v.get(0, nil) > 2 })
+assert(filtered.len == 3, "dynamic filter retains all matching values")
+assert(filtered[0][0] == 3, "dynamic filter preserves nested value")
+print("dynamic_container_write ok")
+NY
+}
+
+shape dynamic-dict-scalar-box {
+  family "native-nyir"
+  generator "regression"
+  features ["ny", "native", "dict"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn wrap_fd(int fd) dict {
+   mut d = dict(4)
+   set(d, "fd", fd)
+   set(d, "ready", fd >= 0)
+   d
+}
+
+def d = wrap_fd(5)
+assert(d.get("fd", -1) == 5, "typed integer survives dynamic dict setter")
+assert(d.get("ready", false) == true, "typed boolean survives dynamic dict setter")
+def e = wrap_fd(-1)
+assert(e.get("fd", 0) == -1, "negative typed integer survives dynamic dict setter")
+assert(e.get("ready", true) == false, "false predicate survives dynamic dict setter")
+
+fn store_value(dict target, any key, any value) {
+   target[key] = value
+}
+
+def values = dict(8)
+store_value(values, "backend", "x11")
+store_value(values, "zero", 0)
+store_value(values, "odd", 5)
+store_value(values, "negative", -7)
+store_value(values, "fraction", 0.25)
+store_value(values, "ready", true)
+store_value(values, "nested", {"answer": 42})
+store_value(values, "items", [3, 5, 7])
+assert(values.get("backend") == "x11", "dynamic indexed store preserves string identity")
+assert(values.get("zero") == 0, "dynamic indexed store preserves zero instead of nil")
+assert(values.get("odd") == 5 && values.get("negative") == -7, "dynamic indexed store preserves integer tags")
+assert(values.get("fraction") == 0.25, "dynamic indexed store preserves floats")
+assert(values.get("ready") == true, "dynamic indexed store preserves booleans")
+assert(values.get("nested").get("answer") == 42, "dynamic indexed store preserves dictionaries")
+assert(values.get("items")[1] == 5, "dynamic indexed store preserves lists")
+
+mut int_keys = {}
+int_keys[7] = 1
+int_keys[7] = 9
+assert(int_keys.get(7, 0) == 9 && int_keys.len == 1,
+       "native integer-key dictionary updates an existing first-probe entry")
+
+print("dynamic_dict_scalar_box ok")
+NY
+}
+
+shape dynamic-index-raw {
+  family "native-nyir"
+  generator "regression"
+  features ["ny", "native", "dynamic", "index"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "-O0; -O2; -O3; --native-only -O0; --native-only -O2; --native-only -O3"
+  timeout 25
+  source ny <<'NY'
+use core.math.logic.prolog as prolog
+use core.math.logic.solve as solve
+use core.iter as iter
+
+def expression = prolog.term("mul", [
+   prolog.term("add", [2, 3]), 4])
+def result = solve.arithmetic(expression)
+assert(result.get("decided") == true, "dynamic arithmetic is decided")
+assert(result.get("value") == 20,
+   "raw native indices preserve odd dynamic list positions")
+def chunks = iter.chunk([1, 2, 3, 4, 5], 2)
+def first = chunks[0]
+def first_value = first[0]
+def second_value = first[1]
+assert(first_value == 1, "bound nested dynamic index preserves first scalar")
+assert(second_value == 2, "bound nested dynamic index preserves odd scalar")
+assert(first[0] == 1, "direct dynamic index comparison preserves first scalar")
+assert(first[1] == 2, "direct dynamic index comparison preserves odd scalar")
+;; Generic list slots carry raw values after indexing. Applying int(any) to
+;; that already-raw payload must not low-bit-decode odd values a second time.
+mut values = []
+values = append(values, 4198747)
+values = append(values, 4198760)
+values = append(values, 4198767)
+mut converted = []
+mut i = 0
+while i < values.len {
+   converted = append(converted, int(values[i]))
+   i += 1
+}
+assert(converted[0] == 4198747 && converted[1] == 4198760 &&
+   converted[2] == 4198767,
+   "int cast preserves raw odd and even dynamic-list values")
+print("dynamic_index_raw ok")
+NY
+}
+
+shape dynamic_list_middle_index {
+  family "native-nyir"
+  generator "regression"
+  features ["ny", "native", "dynamic", "list", "append", "index"]
+  template ny-test-case
+  flags_matrix "-O0; -O1; -O2; -O3; --native-only -O0; --native-only -O1; --native-only -O2; --native-only -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+def n = 1000
+mut xs = []
+mut i = 0
+while i < n {
+  xs = append(xs, i)
+  i += 1
+}
+def int checksum = xs[0] + xs[n / 2] + xs[n - 1]
+assert(checksum == 1499,
+  "optimized append-built dynamic lists preserve the middle element")
+print("dynamic_list_middle_index ok")
+NY
+}

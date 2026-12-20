@@ -108,7 +108,7 @@ fn draw(f64 sw,f64 sh,list viewport,int font,bool embedded=false) bool {
       def item=result()
       def kind=to_str(item.get("kind",""))
       def summary=kind=="Image" && int(item.get("width",0))>0 ?
-         to_str(int(item.get("width",0)))+"×"+to_str(int(item.get("height",0))) : kind
+      to_str(int(item.get("width",0)))+"×"+to_str(int(item.get("height",0))) : kind
       def label=summary!="" ? name+"  ·  "+summary : name
       def back_w=max(112.0*z,gui.menu_label_width("Back to scene")+8.0*z)
       def avail=gui.remaining_w()

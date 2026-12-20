@@ -39,8 +39,11 @@ use core.os.render.viewer.toolkit.spinners.paint as sp
 use core.os.render.viewer.toolkit.spinners.painter as painter
 
 fn catalog() list { "Implemented upstream names, groups, labels and parameter signatures." styles.entries() }
+
 fn featured() list { "Curated set for ordinary application loading states." styles.featured() }
+
 fn groups() list { styles.groups() }
+
 fn sample(str name,f64 seconds,dict options=dict(0)) dict { model.sample(name,seconds,options) }
 
 fn _copy(dict source) dict {

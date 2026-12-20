@@ -17,8 +17,9 @@ use core.os
 use core.os.time as wallclock
 use core.os.net.err (NET_OK, NET_EINVAL, NET_EBADRESP, NET_EPROTO, NET_ENOTFOUND)
 use core.os.net.socket (ipv6_parse)
-use core.math.hash (sha256_bytes, sha384_bytes)
-use core.math.bin (bytes_to_long)
+use core.math.hash (sha256_bytes, sha384_bytes, sha512_bytes)
+use core.math.bin (bytes_to_hex, bytes_to_long)
+use core.math.big (bigint_bit_length)
 use core.math.public_key.ecc.ecdsa (ecdsa_verify_der, ecdsa_verify_sec1)
 use core.math.public_key.ecc.edwards (ed25519_verify)
 use core.math.public_key.rsa.pkcs1_v15 (rsa_pkcs1_v15_verify)
@@ -30,6 +31,7 @@ def X509_MAX_SAN = 32
 
 fn _xbyte(any b, int i) int {
    if i < 0 || i >= b.len { return -1 }
+   if is_bytes(b) { return load8(b,i) & 255 }
    int(b[i]) & 255
 }
 
@@ -232,6 +234,128 @@ fn _x_parse_validity(any b, dict v) dict {
    {"ok":true, "not_before":nb, "not_after":na}
 }
 
+fn _x_hash_algorithm(any b, dict alg) str {
+   if !alg.get("ok",false) || int(alg.get("tag",0))!=48 { return "" }
+   def oid=_x_tlv(b,int(alg["off"]),int(alg["next"]),6)
+   if !oid.get("ok",false) { return "" }
+   mut valid=int(oid["next"])==int(alg["next"])
+   if !valid {
+      def nullp=_x_tlv(b,int(oid["next"]),int(alg["next"]),5)
+      valid=nullp.get("ok",false) && int(nullp.get("len",-1))==0 && int(nullp.get("next",-1))==int(alg["next"])
+   }
+   if !valid { return "" }
+   if _x_oid(b,oid,"2b0e03021a") { return "sha1" }
+   if _x_oid(b,oid,"608648016503040204") { return "sha224" }
+   if _x_oid(b,oid,"608648016503040201") { return "sha256" }
+   if _x_oid(b,oid,"608648016503040202") { return "sha384" }
+   if _x_oid(b,oid,"608648016503040203") { return "sha512" }
+   ""
+}
+
+fn _x_pss_key_params(any b, dict alg) dict {
+   def oid=_x_tlv(b,int(alg["off"]),int(alg["next"]),6)
+   if !oid.get("ok",false) || !_x_oid(b,oid,"2a864886f70d01010a") { return {"ok":false} }
+   if int(oid["next"])==int(alg["next"]) { return {"ok":true,"restricted":false} }
+   def params=_x_tlv(b,int(oid["next"]),int(alg["next"]),48)
+   if !params.get("ok",false) || int(params["next"])!=int(alg["next"]) { return {"ok":false} }
+   mut hash_name="sha1"
+   mut mgf_hash="sha1"
+   mut salt_min=20
+   mut trailer=1
+   mut p=int(params["off"])
+   mut prev_tag=159
+   while p<int(params["next"]) {
+      def field=x509_der_tlv(b,p,int(params["next"]))
+      if !field.get("ok",false) || int(field["tag"])<160 || int(field["tag"])>163 || int(field["tag"])<=prev_tag { return {"ok":false} }
+      prev_tag=int(field["tag"])
+      if int(field["tag"])==160 {
+         def hseq=_x_tlv(b,int(field["off"]),int(field["next"]),48)
+         if !hseq.get("ok",false) || int(hseq["next"])!=int(field["next"]) { return {"ok":false} }
+         hash_name=_x_hash_algorithm(b,hseq)
+         if hash_name=="" { return {"ok":false} }
+      } elif int(field["tag"])==161 {
+         def mgf=_x_tlv(b,int(field["off"]),int(field["next"]),48)
+         if !mgf.get("ok",false) { return {"ok":false} }
+         def moid=_x_tlv(b,int(mgf["off"]),int(mgf["next"]),6)
+         if !moid.get("ok",false) || !_x_oid(b,moid,"2a864886f70d010108") { return {"ok":false} }
+         def mh=x509_der_tlv(b,int(moid["next"]),int(mgf["next"]))
+         if !mh.get("ok",false) || int(mh["next"])!=int(mgf["next"]) { return {"ok":false} }
+         mgf_hash=_x_hash_algorithm(b,mh)
+         if mgf_hash=="" { return {"ok":false} }
+      } elif int(field["tag"])==162 || int(field["tag"])==163 {
+         def value=_x_tlv(b,int(field["off"]),int(field["next"]),2)
+         if !value.get("ok",false) || int(value["next"])!=int(field["next"]) || int(value["len"])==0 || int(value["len"])>3 || (_xbyte(b,int(value["off"]))&128)!=0 { return {"ok":false} }
+         if int(value["len"])>1 && _xbyte(b,int(value["off"]))==0 && (_xbyte(b,int(value["off"])+1)&128)==0 { return {"ok":false} }
+         mut n=0
+         mut i=0
+         while i<int(value["len"]) { n=n*256+_xbyte(b,int(value["off"])+i) i+=1 }
+         if int(field["tag"])==162 { salt_min=n }
+         else {
+            if n!=1 { return {"ok":false} }
+            trailer=n
+         }
+      }
+      p=int(field["next"])
+   }
+   {"ok":true,"restricted":true,"hash":hash_name,"mgf_hash":mgf_hash,"salt_min":salt_min,"trailer":trailer}
+}
+
+fn _x_pss_key_allows(dict pk, str hash_name, int salt_len) bool {
+   if pk.get("alg","")=="rsa" { return true }
+   if pk.get("alg","")!="rsa-pss" { return false }
+   if !pk.get("pss_restricted",false) { return true }
+   pk.get("pss_hash","")==hash_name && pk.get("pss_mgf_hash","")==hash_name &&
+      int(pk.get("pss_trailer",0))==1 && salt_len>=int(pk.get("pss_salt_min",65536))
+}
+
+;; TLS certificate RSA keys follow the deployed WebPKI bounds: at least
+;; 2048 modulus bits, a whole-byte modulus size, and a small odd public
+;; exponent. This also rejects malformed oversized exponents before any
+;; signature verification is attempted.
+fn _x_rsa_public_key_allowed(any n_bytes, any e_bytes) bool {
+   if n_bytes.len<1 || e_bytes.len<1 || e_bytes.len>5 { return false }
+   def bits=bigint_bit_length(bytes_to_long(n_bytes))
+   if bits<2048 || bits%8!=0 || (int(n_bytes.get(n_bytes.len-1,0))&1)==0 { return false }
+   mut exponent=0
+   mut i=0
+   while i<e_bytes.len {
+      exponent=exponent*256+int(e_bytes.get(i,0))
+      i+=1
+   }
+   exponent>=3 && exponent<=4294967295 && (exponent&1)==1
+}
+
+;; Validate an IA5 dNSName as a DNS name before using it as certificate
+;; identity material. A wildcard is allowed only as the complete leftmost
+;; label; underscores, empty labels, and oversized labels are rejected.
+fn _x_dns_name_valid(any name) bool {
+   if name.len==0 || name.len>254 { return false }
+   mut end=name.len
+   if int(name.get(end-1,0))==46 { end-=1 }
+   if end==0 || end>253 { return false }
+   mut start=0
+   mut labels=0
+   while start<end {
+      mut stop=start
+      while stop<end && int(name.get(stop,0))!=46 { stop+=1 }
+      def len=stop-start
+      if len==0 || len>63 { return false }
+      def wildcard=start==0 && len==1 && int(name.get(start,0))==42 && stop<end
+      if !wildcard {
+         if int(name.get(start,0))==45 || int(name.get(stop-1,0))==45 { return false }
+         mut i=start
+         while i<stop {
+            def c=int(name.get(i,0))&255
+            if !((c>=65&&c<=90)||(c>=97&&c<=122)||(c>=48&&c<=57)||c==45) { return false }
+            i+=1
+         }
+      }
+      labels+=1
+      start=stop+1
+   }
+   labels>=1
+}
+
 fn _x_spki(any b, dict spki) dict {
    if !spki["ok"] { return {"ok":false} }
    def alg = _x_tlv(b, spki["off"], spki["next"], 48)
@@ -243,24 +367,92 @@ fn _x_spki(any b, dict spki) dict {
    def key_off = bits["off"] + 1
    def key_len = bits["len"] - 1
    if _x_oid(b, oid, "2a864886f70d010101") {
+      ;; rsaEncryption accepts absent parameters for compatibility with
+      ;; deployed certificates, or one canonical NULL. Other parameters
+      ;; change the key algorithm's meaning and must not be ignored.
+      mut params_ok=oid["next"]==alg["next"]
+      if !params_ok {
+         def nullp=_x_tlv(b,oid["next"],alg["next"],5)
+         params_ok=nullp["ok"] && nullp["len"]==0 && nullp["next"]==alg["next"]
+      }
+      if !params_ok { return {"ok":false} }
       def rs = x509_der_tlv(b,key_off,key_off+key_len)
       if !rs["ok"] || rs["tag"] != 48 || rs["next"] != key_off + key_len { return {"ok":false} }
       def n = _x_tlv(b, rs["off"], rs["next"], 2)
       if !n["ok"] { return {"ok":false} }
       def e = _x_tlv(b, n["next"], rs["next"], 2)
       if !e["ok"] || e["next"] != rs["next"] || n["len"] == 0 || e["len"] == 0 { return {"ok":false} }
-      return {"ok":true,"alg":"rsa","n":_x_copy(b,n["off"],n["len"]),"e":_x_copy(b,e["off"],e["len"])}
+      def n_bytes=_x_copy(b,n["off"],n["len"])
+      def e_bytes=_x_copy(b,e["off"],e["len"])
+      return {"ok":true,"alg":"rsa","n":n_bytes,"e":e_bytes}
+   }
+   if _x_oid(b,oid,"2a864886f70d01010a") {
+      def params=_x_pss_key_params(b,alg)
+      if !params.get("ok",false) { return {"ok":false} }
+      def rs=x509_der_tlv(b,key_off,key_off+key_len)
+      if !rs.get("ok",false) || int(rs["tag"])!=48 || int(rs["next"])!=key_off+key_len { return {"ok":false} }
+      def n=_x_tlv(b,int(rs["off"]),int(rs["next"]),2)
+      if !n.get("ok",false) { return {"ok":false} }
+      def e=_x_tlv(b,int(n["next"]),int(rs["next"]),2)
+      if !e.get("ok",false) || int(e["next"])!=int(rs["next"]) || int(n["len"])==0 || int(e["len"])==0 { return {"ok":false} }
+      def n_bytes=_x_copy(b,int(n["off"]),int(n["len"]))
+      def e_bytes=_x_copy(b,int(e["off"]),int(e["len"]))
+      mut out={"ok":true,"alg":"rsa-pss","n":n_bytes,"e":e_bytes,"pss_restricted":params.get("restricted",false)}
+      if params.get("restricted",false) {
+         out["pss_hash"]=params.get("hash","")
+         out["pss_mgf_hash"]=params.get("mgf_hash","")
+         out["pss_salt_min"]=params.get("salt_min",0)
+         out["pss_trailer"]=params.get("trailer",1)
+      }
+      return out
    }
    if _x_oid(b, oid, "2a8648ce3d0201") {
       def curve = x509_der_tlv(b, oid["next"], alg["next"])
+      if !curve["ok"] || curve["next"]!=alg["next"] { return {"ok":false} }
       if _x_oid(b, curve, "2a8648ce3d030107") { return {"ok":true,"alg":"p256","point":_x_copy(b,key_off,key_len)} }
       if _x_oid(b, curve, "2b81040022") { return {"ok":true,"alg":"p384","point":_x_copy(b,key_off,key_len)} }
+      if _x_oid(b, curve, "2b81040023") { return {"ok":true,"alg":"p521","point":_x_copy(b,key_off,key_len)} }
       return {"ok":false}
    }
    if _x_oid(b, oid, "2b6570") && alg["next"] == oid["next"] && key_len == 32 {
       return {"ok":true,"alg":"ed25519","point":_x_copy(b,key_off,key_len)}
    }
    {"ok":false}
+}
+
+;; Extract legacy emailAddress attributes so RFC 5280 rfc822Name constraints
+;; also cover subject DNs on certificates that do not carry subjectAltName.
+fn _x_subject_emails(any b, dict subject) dict {
+   if !subject.get("ok",false) || subject.get("tag",0)!=48 { return {"ok":false} }
+   mut emails=[]
+   mut rdn_pos=int(subject.get("off",0))
+   def subject_end=int(subject.get("next",0))
+   while rdn_pos<subject_end {
+      def rdn=_x_tlv(b,rdn_pos,subject_end,49)
+      if !rdn.get("ok",false) || int(rdn.get("len",0))==0 { return {"ok":false} }
+      mut attr_pos=int(rdn["off"])
+      while attr_pos<int(rdn["next"]) {
+         def attr=_x_tlv(b,attr_pos,int(rdn["next"]),48)
+         if !attr.get("ok",false) { return {"ok":false} }
+         def oid=_x_tlv(b,int(attr["off"]),int(attr["next"]),6)
+         if !oid.get("ok",false) { return {"ok":false} }
+         def value=x509_der_tlv(b,int(oid["next"]),int(attr["next"]))
+         if !value.get("ok",false) || int(value["next"])!=int(attr["next"]) { return {"ok":false} }
+         if _x_oid(b,oid,"2a864886f70d010901") {
+            if int(value["tag"])!=22 || int(value["len"])==0 { return {"ok":false} }
+            mut i=0
+            while i<int(value["len"]) {
+               def c=_xbyte(b,int(value["off"])+i)
+               if c<1 || c>127 { return {"ok":false} }
+               i+=1
+            }
+            emails=emails.append(_x_copy(b,int(value["off"]),int(value["len"])))
+         }
+         attr_pos=int(attr["next"])
+      }
+      rdn_pos=int(rdn["next"])
+   }
+   {"ok":rdn_pos==subject_end,"emails":emails}
 }
 
 fn _x_pss_hash(any b, dict alg) str {
@@ -290,6 +482,7 @@ fn _x_pss_hash(any b, dict alg) str {
          }
          if _x_oid(b,hoid,"608648016503040201") { hash_name="sha256" }
          if _x_oid(b,hoid,"608648016503040202") { hash_name="sha384" }
+         if _x_oid(b,hoid,"608648016503040203") { hash_name="sha512" }
       }
       if field["tag"]==161 {
          def mgf=_x_tlv(b,field["off"],field["next"],48)
@@ -308,6 +501,7 @@ fn _x_pss_hash(any b, dict alg) str {
          }
          if _x_oid(b,mhoid,"608648016503040201") { mgf_hash="sha256" }
          if _x_oid(b,mhoid,"608648016503040202") { mgf_hash="sha384" }
+         if _x_oid(b,mhoid,"608648016503040203") { mgf_hash="sha512" }
       }
       if field["tag"]==162 {
          def sl=_x_tlv(b,field["off"],field["next"],2)
@@ -326,8 +520,45 @@ fn _x_pss_hash(any b, dict alg) str {
       p=field["next"]
    }
    if hash_name=="" || hash_name!=mgf_hash { return "" }
-   if (hash_name=="sha256" && salt_len!=32) || (hash_name=="sha384" && salt_len!=48) { return "" }
+   if (hash_name=="sha256" && salt_len!=32) || (hash_name=="sha384" && salt_len!=48) ||
+      (hash_name=="sha512" && salt_len!=64) { return "" }
    hash_name
+}
+
+fn _x_signature_algorithm(any b, dict alg) str {
+   if !alg["ok"] { return "" }
+   def oid=_x_tlv(b,alg["off"],alg["next"],6)
+   if !oid["ok"] { return "" }
+   def param_off=oid["next"]
+   if _x_oid(b,oid,"2a864886f70d01010b") || _x_oid(b,oid,"2a864886f70d01010c") {
+      mut sig_alg=_x_oid(b,oid,"2a864886f70d01010b")?"rsa-sha256":"rsa-sha384"
+      if param_off==alg["next"] { return sig_alg }
+      def nullp=_x_tlv(b,param_off,alg["next"],5)
+      if !nullp["ok"] || nullp["len"]!=0 || nullp["next"]!=alg["next"] { return "" }
+      return sig_alg
+   }
+   if _x_oid(b,oid,"2a8648ce3d040302") || _x_oid(b,oid,"2a8648ce3d040303") || _x_oid(b,oid,"2a8648ce3d040304") {
+      if param_off!=alg["next"] { return "" }
+      return _x_oid(b,oid,"2a8648ce3d040302")?"ecdsa-sha256":(_x_oid(b,oid,"2a8648ce3d040303")?"ecdsa-sha384":"ecdsa-sha512")
+   }
+   if _x_oid(b,oid,"2b6570") {
+      if param_off!=alg["next"] { return "" }
+      return "ed25519"
+   }
+   if _x_oid(b,oid,"2a864886f70d01010a") {
+      def pss_hash=_x_pss_hash(b,alg)
+      if pss_hash=="sha256" { return "rsa-pss-sha256" }
+      if pss_hash=="sha384" { return "rsa-pss-sha384" }
+      if pss_hash=="sha512" { return "rsa-pss-sha512" }
+      return ""
+   }
+   ;; Keep weak signature identifiers distinguishable so an explicitly
+   ;; trusted root can be loaded even when its self-signature is old. The
+   ;; chain verifier has no acceptance path for "weak", so these algorithms
+   ;; cannot authenticate an intermediate or leaf.
+   if _x_oid(b,oid,"2a864886f70d010104") || _x_oid(b,oid,"2a864886f70d010105") ||
+      _x_oid(b,oid,"2a8648ce3d0401") { return "weak" }
+   "unknown"
 }
 
 fn _x_extensions(any b, dict wrapper, dict cert) dict {
@@ -358,40 +589,94 @@ fn _x_extensions(any b, dict wrapper, dict cert) dict {
       }
       def value = _x_tlv(b,q,ext["next"],4)
       if !value["ok"] || value["next"] != ext["next"] { return {"ok":false} }
-      def known = _x_oid(b,oid,"551d13") || _x_oid(b,oid,"551d0f") || _x_oid(b,oid,"551d11") || _x_oid(b,oid,"551d0e")
-      || _x_oid(b,oid,"551d25")
+      ;; SubjectKeyIdentifier is required to be noncritical by RFC 5280 and
+      ;; is not otherwise consumed here. Do not treat it as a supported
+      ;; critical extension merely because its OID is familiar.
+      def known = _x_oid(b,oid,"551d13") || _x_oid(b,oid,"551d0f") || _x_oid(b,oid,"551d11")
+      || _x_oid(b,oid,"551d25") || _x_oid(b,oid,"551d1e")
       if critical && !known { return {"ok":false} }
+      ;; NameConstraints and PolicyConstraints are defined as critical in
+      ;; RFC 5280. This verifier does not implement policy-tree processing.
+      if _x_oid(b,oid,"551d1e") && !critical { return {"ok":false} }
+      if _x_oid(b,oid,"551d24") { return {"ok":false} }
+      if _x_oid(b,oid,"551d0e") {
+         if critical { return {"ok":false} }
+         def ski=_x_tlv(b,value["off"],value["next"],4)
+         if !ski["ok"] || ski["len"]==0 || ski["next"]!=value["next"] { return {"ok":false} }
+         cert["ski_present"]=true
+      }
+      if _x_oid(b,oid,"551d23") {
+         if critical { return {"ok":false} }
+         def aki=_x_tlv(b,value["off"],value["next"],48)
+         if !aki["ok"] || aki["next"]!=value["next"] || aki["len"]==0 { return {"ok":false} }
+         mut q=aki["off"]
+         mut previous_rank=-1
+         mut fields=0
+         while q<aki["next"] {
+            def field=x509_der_tlv(b,q,aki["next"])
+            if !field["ok"] || (field["tag"]!=128 && field["tag"]!=161 && field["tag"]!=130) { return {"ok":false} }
+            def rank=field["tag"]==128?0:(field["tag"]==161?1:2)
+            if rank<=previous_rank { return {"ok":false} }
+            previous_rank=rank
+            if field["tag"]==128 && field["len"]==0 { return {"ok":false} }
+            if field["tag"]==161 && field["len"]==0 { return {"ok":false} }
+            if field["tag"]==130 && (field["len"]==0 || field["len"]>20 || (_xbyte(b,field["off"])&128)!=0) { return {"ok":false} }
+            fields+=1
+            q=field["next"]
+         }
+         if fields==0 { return {"ok":false} }
+         cert["aki_present"]=true
+      }
       if _x_oid(b,oid,"551d13") {
          def bc = _x_tlv(b,value["off"],value["next"],48)
-         if !bc["ok"] { return {"ok":false} }
+         if !bc["ok"] || bc["next"]!=value["next"] { return {"ok":false} }
          mut r = bc["off"]
+         mut is_ca=false
+         mut path_len=-1
          if r < bc["next"] {
             def ca = x509_der_tlv(b,r,bc["next"])
-            if ca["ok"] && ca["tag"] == 1 && ca["len"] == 1 {
-               cert["is_ca"] = _xbyte(b,ca["off"]) == 255
+            if ca["ok"] && ca["tag"] == 1 {
+               ;; cA has DEFAULT FALSE, which DER encodes by omitting it.
+               ;; If present it must therefore be canonical TRUE.
+               if ca["len"]!=1 || _xbyte(b,ca["off"])!=255 { return {"ok":false} }
+               is_ca=true
                r=ca["next"]
             }
          }
          if r < bc["next"] {
             def pl = _x_tlv(b,r,bc["next"],2)
-            if pl["ok"] && pl["next"] == bc["next"] && pl["len"] <= 2 {
-               mut n=0
-               mut k=0
-               while k < pl["len"] {
-                  n=n*256+_xbyte(b,pl["off"]+k)
-                  k+=1
-               }
-               cert["path_len"]=n
+            if !is_ca || !pl["ok"] || pl["next"]!=bc["next"] || pl["len"]==0 ||
+               (_xbyte(b,pl["off"])&128)!=0 || pl["len"]>4 { return {"ok":false} }
+            mut n=0
+            mut k=0
+            while k < pl["len"] {
+               n=n*256+_xbyte(b,pl["off"]+k)
+               k+=1
             }
+            path_len=n
          }
+         cert["is_ca"]=is_ca
+         cert["path_len"]=path_len
          cert["has_basic_constraints"]=true
+         if is_ca && !critical { return {"ok":false} }
       }
       if _x_oid(b,oid,"551d0f") {
          def ku = _x_tlv(b,value["off"],value["next"],3)
-         if !ku["ok"] || ku["len"] < 2 { return {"ok":false} }
+         if !ku["ok"] || ku["next"]!=value["next"] || ku["len"]<2 || ku["len"]>3 { return {"ok":false} }
+         def unused=_xbyte(b,ku["off"])
+         def first_bits=_xbyte(b,ku["off"]+1)
+         if unused<0 || unused>7 || first_bits==0 { return {"ok":false} }
+         if ku["len"]==2 {
+            if unused>0 && ((first_bits & ((1<<unused)-1))!=0 || (first_bits & (1<<unused))==0) { return {"ok":false} }
+            if unused==0 && (first_bits&1)==0 { return {"ok":false} }
+         } else {
+            ;; KeyUsage defines exactly one bit in its second octet
+            ;; (decipherOnly, bit 8); DER omits every trailing zero bit.
+            if unused!=7 || _xbyte(b,ku["off"]+2)!=128 { return {"ok":false} }
+         }
          cert["has_key_usage"]=true
-         cert["digital_signature"]=((_xbyte(b,ku["off"]+1) >> 7) & 1) == 1
-         cert["key_cert_sign"]=((_xbyte(b,ku["off"]+1) >> 2) & 1) == 1
+         cert["digital_signature"]=((first_bits >> 7) & 1) == 1
+         cert["key_cert_sign"]=((first_bits >> 2) & 1) == 1
       }
       if _x_oid(b,oid,"551d25") {
          def eku = _x_tlv(b,value["off"],value["next"],48)
@@ -412,30 +697,106 @@ fn _x_extensions(any b, dict wrapper, dict cert) dict {
       }
       if _x_oid(b,oid,"551d11") {
          def names = _x_tlv(b,value["off"],value["next"],48)
-         if !names["ok"] { return {"ok":false} }
+         if !names["ok"] || names["next"]!=value["next"] || names["len"]==0 { return {"ok":false} }
          mut r=names["off"]
          mut dns=[]
          mut ips=[]
+         mut emails=[]
          mut count=0
+         mut general_name_count=0
          while r < names["next"] {
             def gn=x509_der_tlv(b,r,names["next"])
             if !gn["ok"] { return {"ok":false} }
-            if count < X509_MAX_SAN && gn["tag"] == 130 {
-               dns=dns.append(_x_copy(b,gn["off"],gn["len"]))
+            if gn["tag"]!=160 && gn["tag"]!=129 && gn["tag"]!=130 && gn["tag"]!=163 &&
+               gn["tag"]!=164 && gn["tag"]!=165 && gn["tag"]!=134 && gn["tag"]!=135 && gn["tag"]!=136 {
+               return {"ok":false}
+            }
+            general_name_count+=1
+            if general_name_count>X509_MAX_SAN { return {"ok":false} }
+            if gn["tag"] == 130 {
+               if count>=X509_MAX_SAN { return {"ok":false} }
+               def dns_name=_x_copy(b,gn["off"],gn["len"])
+               if !_x_dns_name_valid(dns_name) { return {"ok":false} }
+               dns=dns.append(dns_name)
                count+=1
             }
-            if count < X509_MAX_SAN && gn["tag"] == 135 {
+            if gn["tag"] == 135 {
+               if count>=X509_MAX_SAN { return {"ok":false} }
                ips=ips.append(_x_copy(b,gn["off"],gn["len"]))
+               count+=1
+            }
+            if gn["tag"] == 129 {
+               if count>=X509_MAX_SAN { return {"ok":false} }
+               emails=emails.append(_x_copy(b,gn["off"],gn["len"]))
                count+=1
             }
             r=gn["next"]
          }
          cert["san_present"]=true
+         cert["san_critical"]=critical
          cert["san_dns"]=dns
          cert["san_ip"]=ips
+         cert["san_email"]=emails
+      }
+      if _x_oid(b,oid,"551d1e") {
+         ;; RFC 5280 NameConstraints. Keep DNS, rfc822Name and iPAddress subtrees;
+         ;; unsupported GeneralName forms fail closed even when noncritical.
+         def nc=_x_tlv(b,value["off"],value["next"],48)
+         if !nc["ok"] || nc["next"]!=value["next"] { return {"ok":false} }
+         mut permitted_dns=[]
+         mut excluded_dns=[]
+         mut permitted_ip=[]
+         mut excluded_ip=[]
+         mut permitted_email=[]
+         mut excluded_email=[]
+         mut nr=nc["off"]
+         mut seen_permitted=false
+         mut seen_excluded=false
+         while nr<nc["next"] {
+            def group=x509_der_tlv(b,nr,nc["next"])
+            if !group["ok"] || (group["tag"]!=160 && group["tag"]!=161) { return {"ok":false} }
+            def is_permitted=group["tag"]==160
+            if (is_permitted && seen_permitted) || (!is_permitted && seen_excluded) { return {"ok":false} }
+            if is_permitted { seen_permitted=true } else { seen_excluded=true }
+            mut sr=group["off"]
+            mut subtree_count=0
+            while sr<group["next"] {
+               def subtree=_x_tlv(b,sr,group["next"],48)
+               if !subtree["ok"] { return {"ok":false} }
+               def base=x509_der_tlv(b,subtree["off"],subtree["next"])
+               if !base["ok"] || (base["tag"]==129 || base["tag"]==130) && base["len"]==0 { return {"ok":false} }
+               ;; Minimum/maximum bounds are not supported. Reject them rather
+               ;; than silently applying a weaker subtree constraint.
+               if base["next"]!=subtree["next"] { return {"ok":false} }
+               if base["tag"]==130 {
+                  def dns_constraint=_x_copy(b,base["off"],base["len"])
+                  if dns_constraint.len==0 || int(dns_constraint.get(0,0))==46 ||
+                     int(dns_constraint.get(dns_constraint.len-1,0))==46 || !_x_dns_name_valid(dns_constraint) { return {"ok":false} }
+                  if is_permitted { permitted_dns=permitted_dns.append(dns_constraint) }
+                  else { excluded_dns=excluded_dns.append(dns_constraint) }
+               } elif base["tag"]==135 {
+                  if base["len"]!=8 && base["len"]!=32 { return {"ok":false} }
+                  if is_permitted { permitted_ip=permitted_ip.append(_x_copy(b,base["off"],base["len"])) }
+                  else { excluded_ip=excluded_ip.append(_x_copy(b,base["off"],base["len"])) }
+               } elif base["tag"]==129 {
+                  if is_permitted { permitted_email=permitted_email.append(_x_copy(b,base["off"],base["len"])) }
+                  else { excluded_email=excluded_email.append(_x_copy(b,base["off"],base["len"])) }
+               } else { return {"ok":false} }
+               subtree_count+=1
+               if subtree_count>X509_MAX_SAN { return {"ok":false} }
+               sr=subtree["next"]
+            }
+            if subtree_count==0 { return {"ok":false} }
+            nr=group["next"]
+         }
+         if !seen_permitted && !seen_excluded { return {"ok":false} }
+         cert["name_constraints"]={"permitted_dns":permitted_dns,"excluded_dns":excluded_dns,
+            "permitted_ip":permitted_ip,"excluded_ip":excluded_ip,
+            "permitted_email":permitted_email,"excluded_email":excluded_email}
       }
       p=ext["next"]
    }
+   if cert.get("name_constraints",nil)!=nil && !cert.get("is_ca",false) { return {"ok":false} }
    cert
 }
 
@@ -457,8 +818,12 @@ fn x509_parse_der(any der) dict {
    }
    if version < 0 || version > 2 { return {"ok":false,"error":NET_EPROTO} }
    def serial = _x_tlv(der,p,tbs["next"],2)
-   if !serial["ok"] || serial["len"] == 0 || (_xbyte(der,serial["off"]) & 128) != 0 { return {"ok":false,"error":NET_EBADRESP} }
+   if !serial["ok"] || serial["len"] == 0 || serial["len"]>20 || (_xbyte(der,serial["off"]) & 128) != 0 { return {"ok":false,"error":NET_EBADRESP} }
    if serial["len"] > 1 && _xbyte(der,serial["off"]) == 0 && (_xbyte(der,serial["off"]+1) & 128) == 0 { return {"ok":false,"error":NET_EBADRESP} }
+   mut serial_nonzero=false
+   mut serial_i=0
+   while serial_i<serial["len"] { if _xbyte(der,serial["off"]+serial_i)!=0 { serial_nonzero=true } serial_i+=1 }
+   if !serial_nonzero { return {"ok":false,"error":NET_EBADRESP} }
    p = serial["next"]
    def salg = _x_tlv(der,p,tbs["next"],48)
    if !salg["ok"] { return {"ok":false,"error":NET_EBADRESP} }
@@ -471,6 +836,8 @@ fn x509_parse_der(any der) dict {
    def subject = _x_tlv(der,validity["next"],tbs["next"],48)
    def spki = _x_tlv(der,subject["next"],tbs["next"],48)
    if !issuer["ok"] || !subject["ok"] || !valid["ok"] || !spki["ok"] { return {"ok":false,"error":NET_EBADRESP} }
+   def subject_emails=_x_subject_emails(der,subject)
+   if !subject_emails.get("ok",false) { return {"ok":false,"error":NET_EBADRESP} }
    def pk = _x_spki(der,spki)
    if !pk["ok"] { return {"ok":false,"error":NET_EPROTO} }
    mut ex = spki["next"]
@@ -495,18 +862,8 @@ fn x509_parse_der(any der) dict {
       } else { return {"ok":false,"error":NET_EBADRESP} }
       ex = opt["next"]
    }
-   mut sig_alg = "unknown"
-   if _x_oid(der,aoid,"2a864886f70d01010b") { sig_alg="rsa-sha256" }
-   elif _x_oid(der,aoid,"2a864886f70d01010c") { sig_alg="rsa-sha384" }
-   elif _x_oid(der,aoid,"2a8648ce3d040302") { sig_alg="ecdsa-sha256" }
-   elif _x_oid(der,aoid,"2a8648ce3d040303") { sig_alg="ecdsa-sha384" }
-   elif _x_oid(der,aoid,"2b6570") { sig_alg="ed25519" }
-   elif _x_oid(der,aoid,"2a864886f70d01010a") {
-      def pss_hash=_x_pss_hash(der,salg)
-      if pss_hash=="sha256" { sig_alg="rsa-pss-sha256" }
-      if pss_hash=="sha384" { sig_alg="rsa-pss-sha384" }
-      if pss_hash=="" { return {"ok":false,"error":NET_EPROTO} }
-   }
+   def sig_alg=_x_signature_algorithm(der,salg)
+   if sig_alg=="" { return {"ok":false,"error":NET_EPROTO} }
    def outeralg = _x_tlv(der,tbs["next"],outer["next"],48)
    def bit = _x_tlv(der,outeralg["next"],outer["next"],3)
    if !outeralg["ok"] || !bit["ok"] || bit["next"] != outer["next"] || bit["len"] < 1 || _xbyte(der,bit["off"]) != 0 { return {"ok":false,"error":NET_EBADRESP} }
@@ -518,10 +875,13 @@ fn x509_parse_der(any der) dict {
       "pubkey":pk,"not_before":valid["not_before"],"not_after":valid["not_after"],
       "is_ca":false,"path_len":-1,"has_key_usage":false,"key_cert_sign":false,
       "digital_signature":false,"extended_key_usage_present":false,"server_auth":false,
-      "any_extended_key_usage":false,
-      "san_present":false,"san_dns":[],"san_ip":[]}
+      "any_extended_key_usage":false,"ski_present":false,"aki_present":false,
+      "san_present":false,"san_critical":false,"san_dns":[],"san_ip":[],"san_email":[],
+      "subject_email":subject_emails.get("emails",[])}
    if ext_wrapper["ok"] { cert = _x_extensions(der,ext_wrapper,cert) }
    if !cert["ok"] { return {"ok":false,"error":NET_EBADRESP} }
+   if cert.get("key_cert_sign",false) && !cert.get("is_ca",false) { return {"ok":false,"error":NET_EBADRESP} }
+   if subject["len"]==0 && (!cert.get("san_present",false) || !cert.get("san_critical",false)) { return {"ok":false,"error":NET_EBADRESP} }
    cert
 }
 
@@ -641,19 +1001,175 @@ fn x509_match_host(dict cert, str host_in) bool {
    false
 }
 
+fn _x_dns_in_subtree(any subtree, any name) bool {
+   if subtree.len==0 || name.len==0 { return false }
+   mut start=0
+   def strict=int(subtree[0])==46
+   if strict { start=1 }
+   if start>=subtree.len || name.len<subtree.len-start { return false }
+   mut i=0
+   while i<subtree.len-start {
+      if _x_ascii_lower(int(subtree[start+i]))!=_x_ascii_lower(int(name[name.len-(subtree.len-start)+i])) { return false }
+      i+=1
+   }
+   if name.len==subtree.len-start { return !strict }
+   int(name[name.len-(subtree.len-start)-1])==46
+}
+
+fn _x_ip_in_subtree(any subtree, any address) bool {
+   if address.len*2!=subtree.len { return false }
+   mut i=0
+   while i<address.len {
+      def mask=int(subtree[address.len+i]) & 255
+      if ((int(address[i]) ^ int(subtree[i])) & mask)!=0 { return false }
+      i+=1
+   }
+   true
+}
+
+fn _x_email_in_subtree(any subtree, any email) bool {
+   if subtree.len==0 { return false }
+   mut at=-1
+   mut i=0
+   while i<email.len {
+      if int(email[i])==64 { if at>=0 { return false } at=i }
+      i+=1
+   }
+   if at<=0 || at>=email.len-1 { return false }
+   mut constraint_at=-1
+   i=0
+   while i<subtree.len {
+      if int(subtree[i])==64 { if constraint_at>=0 { return false } constraint_at=i }
+      i+=1
+   }
+   if constraint_at>=0 {
+      if at!=constraint_at { return false }
+      i=0
+      while i<at { if int(email[i])!=int(subtree[i]) { return false } i+=1 }
+      def constraint_domain=subtree.slice(constraint_at+1,subtree.len)
+      def email_domain=email.slice(at+1,email.len)
+      return _x_dns_exact(constraint_domain,email_domain)
+   }
+   def domain=email.slice(at+1,email.len)
+   if int(subtree[0])==46 { return _x_dns_in_subtree(subtree,domain) }
+   _x_dns_exact(subtree,domain)
+}
+
+fn _x_dns_exact(any a, any b) bool {
+   if a.len==0 || a.len!=b.len { return false }
+   mut i=0
+   while i<a.len {
+      if _x_ascii_lower(int(a[i]))!=_x_ascii_lower(int(b[i])) { return false }
+      i+=1
+   }
+   true
+}
+
+fn _x_constraints_allow(dict ca, dict child) bool {
+   def nc=ca.get("name_constraints",nil)
+   if nc==nil { return true }
+   def dns=child.get("san_dns",[])
+   def ips=child.get("san_ip",[])
+   mut emails=child.get("san_email",[])
+   ;; RFC 5280 §4.2.1.10 applies rfc822Name constraints to the legacy
+   ;; emailAddress DN attribute when subjectAltName is absent.
+   if !child.get("san_present",false) {
+      emails=emails+child.get("subject_email",[])
+   }
+   def pd=nc.get("permitted_dns",[])
+   def ed=nc.get("excluded_dns",[])
+   def pi=nc.get("permitted_ip",[])
+   def ei=nc.get("excluded_ip",[])
+   def pe=nc.get("permitted_email",[])
+   def ee=nc.get("excluded_email",[])
+   mut i=0
+   while i<dns.len {
+      def name=dns.get(i)
+      ;; A wildcard SAN denotes a set of possible DNS identities. Applying a
+      ;; subtree check to the literal asterisk is ambiguous, so constrained
+      ;; paths fail closed instead of treating the wildcard as one hostname.
+      mut has_wildcard=false
+      mut wi=0
+      while wi<name.len { if int(name[wi])==42 { has_wildcard=true } wi+=1 }
+      if has_wildcard { return false }
+      mut matched=pd.len==0
+      mut j=0
+      while j<pd.len {
+         if _x_dns_in_subtree(pd.get(j),name) { matched=true }
+         j+=1
+      }
+      if !matched { return false }
+      j=0
+      while j<ed.len {
+         if _x_dns_in_subtree(ed.get(j),name) { return false }
+         j+=1
+      }
+      i+=1
+   }
+   i=0
+   while i<ips.len {
+      def address=ips.get(i)
+      mut matched=pi.len==0
+      mut j=0
+      while j<pi.len {
+         if _x_ip_in_subtree(pi.get(j),address) { matched=true }
+         j+=1
+      }
+      if !matched { return false }
+      j=0
+      while j<ei.len {
+         if _x_ip_in_subtree(ei.get(j),address) { return false }
+         j+=1
+      }
+      i+=1
+   }
+   i=0
+   while i<emails.len {
+      def email=emails.get(i)
+      mut matched=pe.len==0
+      mut j=0
+      while j<pe.len { if _x_email_in_subtree(pe.get(j),email) { matched=true } j+=1 }
+      if !matched { return false }
+      j=0
+      while j<ee.len { if _x_email_in_subtree(ee.get(j),email) { return false } j+=1 }
+      i+=1
+   }
+   true
+}
+
+;; RFC 5280 skips constraints on a self-issued intermediate to allow CA key
+;; rollover, while the target certificate remains constrained.
+fn _x_path_constraints_allow(dict ca, dict child, int path_index) bool {
+   if path_index>0 && net_bytes_eq(child.get("subject",[]),child.get("issuer",[])) { return true }
+   _x_constraints_allow(ca,child)
+}
+
+fn _x_nonself_issued_ca_below(list chain, int ca_index) int {
+   mut count=0
+   mut i=1
+   while i<ca_index && i<chain.len {
+      def c=chain.get(i)
+      if c.get("is_ca",false) && !net_bytes_eq(c.get("subject",[]),c.get("issuer",[])) { count+=1 }
+      i+=1
+   }
+   count
+}
+
 fn _x_verify_sig(dict issuer, dict child) bool {
    def pk = issuer["pubkey"]
    def sig = child["sig"]
    def msg = child["tbs"]
    if child["sig_alg"] == "ed25519" && pk["alg"] == "ed25519" { return ed25519_verify(pk["point"],msg,sig) }
-   if child["sig_alg"] == "ecdsa-sha256" && (pk["alg"] == "p256" || pk["alg"] == "p384") { return ecdsa_verify_sec1(sha256_bytes(msg),sig,pk["point"],pk["alg"]) }
-   if child["sig_alg"] == "ecdsa-sha384" && (pk["alg"] == "p256" || pk["alg"] == "p384") { return ecdsa_verify_sec1(sha384_bytes(msg),sig,pk["point"],pk["alg"]) }
-   if child["sig_alg"] == "rsa-sha256" && pk["alg"] == "rsa" { return rsa_pkcs1_v15_verify(msg,bytes_to_long(sig),bytes_to_long(pk["e"]),bytes_to_long(pk["n"]),"sha256") }
-   if child["sig_alg"] == "rsa-sha384" && pk["alg"] == "rsa" { return rsa_pkcs1_v15_verify(msg,bytes_to_long(sig),bytes_to_long(pk["e"]),bytes_to_long(pk["n"]),"sha384") }
-   if child["sig_alg"] == "rsa-pss-sha256" && pk["alg"] == "rsa" {
-      return rsa_pss_verify(msg,bytes_to_long(sig),bytes_to_long(pk["e"]),bytes_to_long(pk["n"]),"sha256",32)
+   if child["sig_alg"] == "ecdsa-sha256" && (pk["alg"] == "p256" || pk["alg"] == "p384" || pk["alg"] == "p521") { return ecdsa_verify_sec1(sha256_bytes(msg),sig,pk["point"],pk["alg"]) }
+   if child["sig_alg"] == "ecdsa-sha384" && (pk["alg"] == "p256" || pk["alg"] == "p384" || pk["alg"] == "p521") { return ecdsa_verify_sec1(sha384_bytes(msg),sig,pk["point"],pk["alg"]) }
+   if child["sig_alg"] == "ecdsa-sha512" && (pk["alg"] == "p256" || pk["alg"] == "p384" || pk["alg"] == "p521") { return ecdsa_verify_sec1(sha512_bytes(msg),sig,pk["point"],pk["alg"]) }
+   if child["sig_alg"] == "rsa-sha256" && pk["alg"] == "rsa" { return rsa_pkcs1_v15_verify(msg,sig,bytes_to_long(pk["e"]),bytes_to_long(pk["n"]),"sha256") }
+   if child["sig_alg"] == "rsa-sha384" && pk["alg"] == "rsa" { return rsa_pkcs1_v15_verify(msg,sig,bytes_to_long(pk["e"]),bytes_to_long(pk["n"]),"sha384") }
+   if child["sig_alg"] == "rsa-pss-sha256" && _x_pss_key_allows(pk,"sha256",32) {
+      return rsa_pss_verify(msg,sig,bytes_to_long(pk["e"]),bytes_to_long(pk["n"]),"sha256",32)
    }
-   if child["sig_alg"] == "rsa-pss-sha384" && pk["alg"] == "rsa" { return rsa_pss_verify(msg,bytes_to_long(sig),bytes_to_long(pk["e"]),bytes_to_long(pk["n"]),"sha384",48) }
+   if child["sig_alg"] == "rsa-pss-sha384" && _x_pss_key_allows(pk,"sha384",48) { return rsa_pss_verify(msg,sig,bytes_to_long(pk["e"]),bytes_to_long(pk["n"]),"sha384",48) }
+   if child["sig_alg"] == "rsa-pss-sha512" && _x_pss_key_allows(pk,"sha512",64) { return rsa_pss_verify(msg,sig,bytes_to_long(pk["e"]),bytes_to_long(pk["n"]),"sha512",64) }
    false
 }
 
@@ -664,17 +1180,42 @@ fn _x_same_public_key(dict a, dict b) bool {
       ;; accepts bigint operands, and treats unrelated list pointers as zero.
       return net_bytes_eq(a["n"],b["n"]) && net_bytes_eq(a["e"],b["e"])
    }
+   if a["alg"] == "rsa-pss" {
+      return net_bytes_eq(a["n"],b["n"]) && net_bytes_eq(a["e"],b["e"]) &&
+         a.get("pss_restricted",false)==b.get("pss_restricted",false) &&
+         a.get("pss_hash","")==b.get("pss_hash","") && a.get("pss_mgf_hash","")==b.get("pss_mgf_hash","") &&
+         int(a.get("pss_salt_min",0))==int(b.get("pss_salt_min",0)) && int(a.get("pss_trailer",1))==int(b.get("pss_trailer",1))
+   }
    net_bytes_eq(a["point"],b["point"])
+}
+
+fn _x_certificate_key_allowed(dict cert) bool {
+   ;; Enforce RFC 5280 key-identifier profile requirements during path
+   ;; validation. Keep x509_parse_der structural so callers can inspect
+   ;; otherwise parseable certificates without silently changing their data.
+   if cert.get("ski_present",nil)!=nil && cert.get("is_ca",false) && !cert.get("ski_present",false) { return false }
+   if cert.get("aki_present",nil)!=nil &&
+      !net_bytes_eq(cert.get("subject",[]),cert.get("issuer",[])) && !cert.get("aki_present",false) { return false }
+   def pk=cert.get("pubkey",{})
+   if pk.get("alg","")=="rsa" || pk.get("alg","")=="rsa-pss" {
+      return _x_rsa_public_key_allowed(pk.get("n",[]),pk.get("e",[]))
+   }
+   true
 }
 
 ;; Roots indexed under this certificate's subject and issuer, without
 ;; duplicates (a self-issued root appears under both keys).
 fn _x_root_candidates(dict index, dict c) list {
-   def by_subject = index.get(c["subject"].hex, [])
+   def by_subject = index.get(bytes_to_hex(c.get("subject",[])), [])
    if net_bytes_eq(c["subject"], c["issuer"]) { return by_subject }
-   mut out = by_subject
-   def by_issuer = index.get(c["issuer"].hex, [])
+   def by_issuer = index.get(bytes_to_hex(c.get("issuer",[])), [])
+   mut out = []
    mut i = 0
+   while i < by_subject.len {
+      out = out.append(by_subject.get(i))
+      i += 1
+   }
+   i = 0
    while i < by_issuer.len {
       out = out.append(by_issuer.get(i))
       i += 1
@@ -682,7 +1223,12 @@ fn _x_root_candidates(dict index, dict c) list {
    out
 }
 
-fn x509_verify_chain_with_roots(list chain, list roots, str host, int now=0, str purpose="any") dict {
+fn _x_server_eku_allowed(dict cert) bool {
+   !bool(cert.get("extended_key_usage_present",false)) ||
+      bool(cert.get("server_auth",false)) || bool(cert.get("any_extended_key_usage",false))
+}
+
+fn _x_verify_ordered_chain(list chain, list roots, str host, int now, str purpose) dict {
    if chain.len == 0 || chain.len > X509_MAX_CHAIN { return {"ok":false,"error":NET_EINVAL} }
    if purpose!="any" && purpose!="tls_server" { return {"ok":false,"error":NET_EINVAL} }
    if now == 0 { now = wallclock.unix() }
@@ -699,18 +1245,25 @@ fn x509_verify_chain_with_roots(list chain, list roots, str host, int now=0, str
    while i < chain.len {
       def c = chain.get(i)
       if !c["ok"] || now < c["not_before"] || now > c["not_after"] { return {"ok":false,"error":NET_EPROTO} }
+      if !_x_certificate_key_allowed(c) { return {"ok":false,"error":NET_EPROTO} }
       if i == 0 && !x509_match_host(c,host) { return {"ok":false,"error":NET_EPROTO} }
       if purpose=="tls_server" &&
       ((i == 0 && bool(c.get("has_key_usage",false)) && !bool(c.get("digital_signature",false))) ||
-         (bool(c.get("extended_key_usage_present",false)) &&
-            !bool(c.get("server_auth",false)) && !bool(c.get("any_extended_key_usage",false)))) {
+         !_x_server_eku_allowed(c)) {
          return {"ok":false,"error":NET_EPROTO}
+      }
+      ;; Every CA constraint applies to every subordinate certificate, not
+      ;; only to its direct child in the presented chain.
+      mut ancestor=i+1
+      while ancestor<chain.len {
+         if !_x_path_constraints_allow(chain.get(ancestor),c,i) { return {"ok":false,"error":NET_EPROTO} }
+         ancestor+=1
       }
       if i + 1 < chain.len {
          def parent = chain.get(i+1)
          if !net_bytes_eq(c["issuer"],parent["subject"]) { return {"ok":false,"error":NET_EPROTO} }
          if !parent["is_ca"] || (parent["has_key_usage"] && !parent["key_cert_sign"]) || !_x_verify_sig(parent,c) { return {"ok":false,"error":NET_EPROTO} }
-         if parent["path_len"] >= 0 && i > parent["path_len"] { return {"ok":false,"error":NET_EPROTO} }
+         if parent["path_len"] >= 0 && _x_nonself_issued_ca_below(chain,i+1) > parent["path_len"] { return {"ok":false,"error":NET_EPROTO} }
       } else {
          ;; Only roots whose subject is this certificate's subject (an exact
          ;; or cross-signed anchor) or its issuer can establish trust.
@@ -719,23 +1272,32 @@ fn x509_verify_chain_with_roots(list chain, list roots, str host, int now=0, str
          mut trusted=false
          while !trusted && r<candidates.len {
             def root=candidates.get(r)
-            if net_bytes_eq(c["der"],root["der"]) && root["is_ca"] &&
+            if purpose=="tls_server" && !_x_server_eku_allowed(root) { r+=1 continue }
+            mut names_ok=true
+            mut ci=0
+            while ci<chain.len && names_ok {
+               names_ok=_x_path_constraints_allow(root,chain.get(ci),ci)
+               ci+=1
+            }
+            if net_bytes_eq(c["der"],root["der"]) && root["is_ca"] && _x_certificate_key_allowed(root) &&
             (!root.get("has_key_usage",false) || root.get("key_cert_sign",false)) &&
-            now>=root["not_before"] && now<=root["not_after"] { trusted=true }
+            now>=root["not_before"] && now<=root["not_after"] && names_ok { trusted=true }
             ;; A cross-signed CA may stand in for a trusted root when the
             ;; system store holds the same subject and public key. Never let
             ;; the peer leaf itself take this shortcut: its subject and SPKI
             ;; are public data, so a self-signed copy would otherwise become
             ;; a trust anchor for any host. Only a CA below the leaf may use
             ;; it.
-            if !trusted && i > 0 && c["is_ca"] && net_bytes_eq(c["subject"],root["subject"]) && root["is_ca"] &&
+            if !trusted && i > 0 && c["is_ca"] && net_bytes_eq(c["subject"],root["subject"]) && root["is_ca"] && _x_certificate_key_allowed(root) &&
             (!root.get("has_key_usage",false) || root.get("key_cert_sign",false)) &&
             now>=root["not_before"] && now<=root["not_after"] &&
-            (root["path_len"]<0 || chain.len-2<=root["path_len"]) &&
+            names_ok &&
+            (root["path_len"]<0 || _x_nonself_issued_ca_below(chain,chain.len)<=root["path_len"]) &&
             _x_same_public_key(c["pubkey"],root["pubkey"]) { trusted=true }
-            if !trusted && net_bytes_eq(c["issuer"],root["subject"]) && root["is_ca"] && (!root["has_key_usage"] || root["key_cert_sign"]) &&
+            if !trusted && net_bytes_eq(c["issuer"],root["subject"]) && root["is_ca"] && _x_certificate_key_allowed(root) && (!root["has_key_usage"] || root["key_cert_sign"]) &&
             now>=root["not_before"] && now<=root["not_after"] &&
-            (root["path_len"]<0 || chain.len-2<=root["path_len"]) && _x_verify_sig(root,c) { trusted=true }
+            names_ok &&
+            (root["path_len"]<0 || _x_nonself_issued_ca_below(chain,chain.len)<=root["path_len"]) && _x_verify_sig(root,c) { trusted=true }
             r+=1
          }
          if !trusted { return {"ok":false,"error":NET_ENOTFOUND} }
@@ -743,6 +1305,53 @@ fn x509_verify_chain_with_roots(list chain, list roots, str host, int now=0, str
       i += 1
    }
    {"ok":true,"error":NET_OK}
+}
+
+fn _x_path_contains_der(list path, dict candidate) bool {
+   mut i=0
+   while i<path.len {
+      if net_bytes_eq(path.get(i,{}).get("der",[]),candidate.get("der",[])) { return true }
+      i+=1
+   }
+   false
+}
+
+fn x509_verify_chain_with_roots(list chain, list roots, str host, int now=0, str purpose="any") dict {
+   if chain.len==0 || chain.len>X509_MAX_CHAIN { return {"ok":false,"error":NET_EINVAL} }
+   ;; First honor a caller-supplied ordered path. If it fails, build bounded
+   ;; alternate paths from the presented intermediates by matching issuer to
+   ;; subject. This handles cross-signs, irrelevant or expired extras, and
+   ;; unordered intermediate lists without making an optional certificate
+   ;; mandatory to every path.
+   def ordered=_x_verify_ordered_chain(chain,roots,host,now,purpose)
+   if ordered.get("ok",false) || chain.len==1 { return ordered }
+   mut queue=[[chain.get(0,{})]]
+   mut head=0
+   mut attempts=0
+   while head<queue.len && attempts<256 {
+      def path=queue.get(head,[])
+      head+=1
+      attempts+=1
+      def result=_x_verify_ordered_chain(path,roots,host,now,purpose)
+      if result.get("ok",false) { return result }
+      if path.len<X509_MAX_CHAIN {
+         def tail=path.get(path.len-1,{})
+         mut i=1
+         while i<chain.len && queue.len<256 {
+            def candidate=chain.get(i,{})
+            if candidate.get("ok",false) && candidate.get("is_ca",false) &&
+               net_bytes_eq(tail.get("issuer",[]),candidate.get("subject",[])) &&
+               !_x_path_contains_der(path,candidate) {
+               ;; list.append mutates its receiver. Clone before extending so
+               ;; sibling search branches keep independent certificate paths.
+               def next_path=clone(path)
+               queue=queue.append(next_path.append(candidate))
+            }
+            i+=1
+         }
+      }
+   }
+   ordered
 }
 
 fn x509_verify_chain(list chain, str host, int now=0) dict {
@@ -874,7 +1483,7 @@ fn x509_root_index(list roots) dict {
    mut i = 0
    while i < roots.len {
       def root = roots.get(i)
-      def key = root["subject"].hex
+      def key = bytes_to_hex(root.get("subject",[]))
       index[key] = index.get(key, []).append(root)
       i += 1
    }

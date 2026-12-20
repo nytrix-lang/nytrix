@@ -8,6 +8,7 @@
 ;; OpenGL renderer state: init, materials, scissor, raster and lighting.
 module core.os.render.backend.gl.state(_upload_compressed_level, _set_compressed_max_level, set_blend_mode, _apply_current_color, _apply_lighting, _apply_matrices, _base_uv_offset, _bind_buffer, _bound_tex, _call0, _call1, _call1f, _call1u, _call2, _call2f, _call3, _call3f, _call4, _call4f, _call7, _call9, _call_trace_enabled, _call_trace_mode, _cfg_gl_finish_each_draw, _cfg_gl_force_base_only, _cfg_gl_lit_textures, _cfg_gl_perf, _cfg_gl_preview_textures, _cfg_gl_vertex_colors, _clear_a, _clear_b, _clear_g, _clear_r, _color_chan, _current_alpha_u32, _current_base_color_u32, _current_base_tex_id, _current_base_uv_xf0, _current_base_uv_xf1, _current_material_u32, _current_unlit, _current_vc_mode, _decode_uv_offset16, _decode_uv_rot8, _decode_uv_scale11, _default_ortho, _default_tex, _delete_name, _depth_mask_enabled, _draw_immediate_vertices, _draw_mode, _dynamic_vbo, _enable_draw_state, _ensure_dynamic_vbo, _ensure_libgl, _ensure_light_buf, _ensure_matrix_buf, _ensure_name_ptr, _ensure_scratch, _filter_value, _format_external, _format_internal, _frame_draw_calls, _frame_dynamic_draw_calls, _frame_indexed_draw_calls, _frame_open, _frame_static_draw_calls, _frame_submitted_vertices, _gen_name, _gl_finish_each_draw, _gl_lit_textures, _gl_preview_textures, _gl_refresh_config, _gl_use_vertex_colors, _h, _has, _last_frame_draw_calls, _last_frame_dynamic_draw_calls, _last_frame_indexed_draw_calls, _last_frame_static_draw_calls, _last_submitted_vertices, _last_tex, _last_tex_env_mode, _last_texture_xf0, _last_texture_xf1, _libgl, _light_buf, _lighting_enabled, _load_base_uv_texture_matrix, _load_mat, _material_uses_vertex_color, _matrix_buf, _mesh_cull_enabled, _mesh_front_face, _model, _mvp, _name_ptr, _next_frame_load_color, _norm_i32, _ny_glBegin, _ny_glBindBuffer, _ny_glBlendFunc, _ny_glBufferData, _ny_glColor4d, _ny_glColor4ub, _ny_glColorMaterial, _ny_glColorPointer, _ny_glColorPointerOffset, _ny_glDepthFunc, _ny_glDisable, _ny_glDisableClientState, _ny_glDrawArrays, _ny_glDrawElements, _ny_glDrawElementsOffset, _ny_glEnable, _ny_glEnableClientState, _ny_glEnd, _ny_glFinish, _ny_glFrontFace, _ny_glLightfv, _ny_glNormal3d, _ny_glNormal3f, _ny_glNormalPointer, _ny_glNormalPointerOffset, _ny_glReadBuffer, _ny_glReadPixels, _ny_glRectd, _ny_glScissor, _ny_glTexCoord2d, _ny_glTexCoord2f, _ny_glTexCoordPointer, _ny_glTexCoordPointerOffset, _ny_glTexEnvi, _ny_glVertex3d, _ny_glVertex3f, _ny_glVertexPointer, _ny_glVertexPointerOffset, _proc, _procs, _publish_frame_stats, _record_draw, _reset_frame_stats, _reset_ui_draw_state, _scratch, _scratch_cap, _set_depth_mask, _set_tex_env_mode, _setup_arrays, _setup_arrays_vbo, _soft_active_tex, _soft_buf, _soft_clear, _soft_color_blend, _soft_color_chan, _soft_color_lerp2, _soft_color_lerp3, _soft_copy_texture_pixels, _soft_draw_indexed, _soft_draw_line_segment, _soft_draw_lines, _soft_draw_points, _soft_draw_tri, _soft_draw_vertices, _soft_enabled, _soft_ensure_surface, _soft_fill_rect_raw, _soft_h, _soft_index, _soft_mode, _soft_mul_color, _soft_pack, _soft_plot_line_sample, _soft_project, _soft_put, _soft_rect, _soft_sample_tex, _soft_scissor, _soft_sh, _soft_sw, _soft_sx, _soft_sy, _soft_tex_meta, _soft_update_texture_pixels, _soft_vertex_color, _soft_w, _store_light_vec, _store_vertex, _tex_formats, _tex_live, _tex_pixels, _upload_dynamic_vertices, _uv_xf_identity, _w, _win, _wireframe, a, active_tex, alpha, area, b, base_tex_id, begin_frame, bind_default_texture, bind_texture, bo, bytes, c, c0, c00, c01, c10, c11, capabilities, clear, clear_depth, col, cp, cr, cw, dr, dx, e0, e1, e2, end_frame, env_mode, face, fb, first_off, frame_stats, fx, fy, get_swapchain_height, get_swapchain_image_count, get_swapchain_width, glColor4d, glColor4ub, glRectd, glRecti, h, i, id, init, inv, ix, k, keys, last_x, m, mat, material_preview, max_x, max_y, meta, min_x, min_y, n, need, notify_window_resize, nx, o0, o1, off, off_x, off_y, old_sc, p, p0, p1, p2, pi, pix, pkeys, pp, pt, px, radius, renderer_vertex_offset, reset_scissor_rect, rot, rot_bits, rough, row_bytes, row_pixels, sa, scl_x, scl_y, set_clear_color, set_material, set_material_from_slab, set_material_from_slab_base, set_material_packed, set_mesh_raster_state, set_model_matrix, set_mvp, set_next_frame_load_color, set_ortho, set_perspective, set_scissor_rect, set_ui_material, set_unlit, set_vertex_color_mode, set_wireframe, shade, shutdown, sr, steps, sx, sz, t, trace_mode, tu, tv, tw, tx, ty, u, u0, u1, u2, uu, uv_off, v, vi, want_cull, x, x0, x1, x2, xx, y, y0, y1, yy)
 use core.os.render.backend.gl.constants as gl_constants
+use core.os.render.backend.gl.inspect as inspection
 use core
 use core.str as core_str
 use core.common as common
@@ -80,7 +81,9 @@ fn _check_gl_error(str where) bool {
       fn _ny_glBlendFuncSeparate(u32 srcRGB, u32 dstRGB, u32 srcAlpha, u32 dstAlpha) as "glBlendFuncSeparate"
       fn _ny_glBindBuffer(u32 target, u32 buffer) as "glBindBuffer"
       fn _ny_glBufferData(u32 target, i64 size, ptr data, u32 usage) as "glBufferData"
+      fn _ny_glClientActiveTexture(u32 unit) as "glClientActiveTexture"
       fn _ny_glColorMaterial(u32 face, u32 mode) as "glColorMaterial"
+      fn _ny_glMaterialfv(u32 face, u32 pname, ptr params) as "glMaterialfv"
       fn _ny_glLightfv(u32 light, u32 pname, ptr params) as "glLightfv"
       fn _ny_glTexEnvi(u32 target, u32 pname, i32 param) as "glTexEnvi"
       fn _ny_glEnableClientState(u32 array) as "glEnableClientState"
@@ -138,6 +141,7 @@ fn _check_gl_error(str where) bool {
    fn _ny_glBindBuffer(int _target, int _buffer) any { nil }
    fn _ny_glBufferData(int _target, int _size, any _data, int _usage) any { nil }
    fn _ny_glColorMaterial(int _face, int _mode) any { nil }
+   fn _ny_glMaterialfv(int _face, int _pname, any _params) any { nil }
    fn _ny_glLightfv(int _light, int _pname, any _params) any { nil }
    fn _ny_glTexEnvi(int _target, int _pname, int _param) any { nil }
    fn _ny_glEnableClientState(int _array) any { nil }
@@ -226,6 +230,11 @@ mut _current_unlit = true
 mut _current_vc_mode = 12
 mut _current_base_color_u32 = 0xffffffff
 mut _current_material_u32 = 0x0000ff00
+mut int _current_glow=0
+mut int _relief=65535,_relief_xf0=0,_relief_xf1=0
+mut bool _relief_array=false,_ao_array=false
+mut int _ao_uv=0,_ao_xf0=0,_ao_xf1=0
+mut int _current_occlusion_tex = -1
 mut _current_base_tex_id = -1
 mut _current_alpha_u32 = 0
 mut _current_bsdf0_u32 = 0
@@ -1168,6 +1177,14 @@ fn _enable_draw_state(int tex_id=-1, bool depth_write=false) bool {
    ;; appear as gray bands even when the texture id was valid.
    mut active_tex = tex_id
    if active_tex == -2 && _current_base_tex_id > 0 { active_tex = _current_base_tex_id }
+   if inspection.mode!=0 {
+      if inspection.mode==3 { active_tex= -1 }
+      def meta=active_tex>0 ? _tex_live.get(active_tex,0) : 0
+      def int tint=_material_uses_vertex_color() ? _current_base_color_u32 : 0xffffffff
+      inspection.material(_current_material_u32,active_tex>0,_current_unlit,_current_glow,
+         max((_current_bsdf0_u32>>16)&255,_current_bsdf5_u32&255),_relief,tint,is_dict(meta) && meta.get("decoded",false),
+         _current_bsdf0_u32&255,_current_occlusion_tex,(_current_alpha_u32>>16)&255)
+   }
    if active_tex > 0 {
       if !_texture_2d_enabled {
          _ny_glEnable(GL_TEXTURE_2D)
@@ -1230,41 +1247,61 @@ fn _color_chan(int color_u32, int shift) f64 {
    float((int(color_u32) >> shift) & 255) / 255.0
 }
 
+fn _display_factor(int shift) f64 {
+   def f64 value=_color_chan(_current_base_color_u32,shift)
+   ;; Fixed-function GL modulates display-space textures. Convert only
+   ;; linear material factors, leaving UI colours and alpha unchanged.
+   if !_lighting_enabled { return value }
+   if value<=0.0031308 { return 12.92*value }
+   1.055*pow(value,1.0/2.4)-0.055
+}
+
 fn _apply_current_color() bool {
+   if inspection.mode!=0 {
+      def int c=_current_base_color_u32
+      _ny_glColor4ub(c&255,(c>>8)&255,(c>>16)&255,(c>>24)&255)
+      return true
+   }
    if _current_base_tex_id > 0 && _gl_preview_textures() {
       _call4f("glColor4f", 1.0, 1.0, 1.0, 1.0)
       return true
    }
-   def mat = int(_current_material_u32)
-   def rough = float((mat >> 8) & 255) / 255.0
-   mut shade = 1.0
-   if mat != 0x0000ff00 {
-      if _current_base_tex_id <= 0 {
-         shade = max(0.46, min(1.02, 1.02 - rough * 0.52))
-      } else {
-         shade = max(0.68, min(1.06, 1.03 - rough * 0.28))
-      }
-   }
+   ;; Roughness changes the specular lobe, never the base colour itself.
    _call4f("glColor4f",
-      _color_chan(_current_base_color_u32, 0) * shade,
-      _color_chan(_current_base_color_u32, 8) * shade,
-      _color_chan(_current_base_color_u32, 16) * shade,
+      _display_factor(0),
+      _display_factor(8),
+      _display_factor(16),
       _color_chan(_current_base_color_u32, 24))
 }
 
 fn _apply_lighting(bool enabled) bool {
    if !enabled {
+      if !_lighting_enabled { return true }
       _call1("glDisable", GL_LIGHTING)
       _call1("glDisable", GL_LIGHT0)
+      _call1("glDisable", GL_LIGHT0+1)
       _call1("glDisable", GL_COLOR_MATERIAL)
       _lighting_enabled = false
       return true
    }
    def p = _ensure_light_buf()
    if !p { return false }
-   _store_light_vec(0, 0.38, 0.38, 0.38, 1.0)
-   _store_light_vec(16, 0.65, 0.65, 0.65, 1.0)
-   _store_light_vec(32, 0.25, 0.25, 0.25, 1.0)
+   ;; Compatibility lighting approximates the metallic / roughness factors.
+   ;; glMaterialfv reads its inputs immediately so the light scratch is reusable.
+   def f64 metal=_color_chan(_current_material_u32,0)
+   def f64 rough=_color_chan(_current_material_u32,8)
+   def f64 f0=0.04*(1.0-metal)
+   _store_light_vec(0, f0+metal*_color_chan(_current_base_color_u32,0),
+      f0+metal*_color_chan(_current_base_color_u32,8),f0+metal*_color_chan(_current_base_color_u32,16),1.0)
+   _ny_glMaterialfv(GL_FRONT_AND_BACK,GL_SPECULAR,p)
+   _store_light_vec(0,min(128.0,2.0/max(0.01,rough*rough)-2.0),0.0,0.0,0.0)
+   _ny_glMaterialfv(GL_FRONT_AND_BACK,0x1601,p)
+   ;; Only the specular response varies per mesh. Both lights are set in
+   ;; identity space and stay fixed until an unlit draw disables them.
+   if _lighting_enabled { return true }
+   _store_light_vec(0, 0.18, 0.19, 0.20, 1.0)
+   _store_light_vec(16, 0.60, 0.59, 0.58, 1.0)
+   _store_light_vec(32, 0.84, 0.82, 0.79, 1.0)
    _store_light_vec(48, 0.45, 0.75, 1.0, 0.0)
    _call1("glEnable", GL_NORMALIZE)
    _call1("glEnable", GL_LIGHTING)
@@ -1280,6 +1317,14 @@ fn _apply_lighting(bool enabled) bool {
    _call0("glPushMatrix")
    _call0("glLoadIdentity")
    _call3("glLightfv", GL_LIGHT0, GL_POSITION, p + 48)
+   ;; Soft fill from the far side keeps reverse-facing specimens legible.
+   _call1("glEnable", GL_LIGHT0+1)
+   _store_light_vec(0, -0.55, 0.65, -0.85, 0.0)
+   _store_light_vec(16, 0.36, 0.39, 0.42, 1.0)
+   _store_light_vec(32, 0.42, 0.46, 0.49, 1.0)
+   _call3("glLightfv", GL_LIGHT0+1, GL_POSITION, p)
+   _call3("glLightfv", GL_LIGHT0+1, GL_DIFFUSE, p + 16)
+   _call3("glLightfv", GL_LIGHT0+1, GL_SPECULAR, p + 32)
    _call0("glPopMatrix")
    _lighting_enabled = true
    true
@@ -1298,9 +1343,45 @@ fn _material_uses_vertex_color() bool {
    band(int(_current_vc_mode), 1) != 0 || band(int(_current_vc_mode), 4) != 0
 }
 
+fn _map_coordinates(any base,bool vbo,int unit,bool enabled,bool previous,int offset,int xf0,int xf1) {
+   #linux {
+      _ny_glClientActiveTexture(GL_TEXTURE0+unit)
+      if enabled {
+         if !previous { _ny_glEnableClientState(GL_TEXTURE_COORD_ARRAY) }
+         if vbo { _ny_glTexCoordPointerOffset(2,GL_FLOAT,_STRIDE,int(base)+offset) }
+         else { _ny_glTexCoordPointer(2,GL_FLOAT,_STRIDE,base+offset) }
+         ;; Texture matrices belong to separate units. Preserve the cached
+         ;; base transform when updating the normal and occlusion matrices.
+         def old0=_last_texture_xf0,old1=_last_texture_xf1
+         _ny_glActiveTexture(GL_TEXTURE0+unit)
+         _last_texture_xf0= -1
+         _last_texture_xf1= -1
+         _load_base_uv_texture_matrix(xf0,xf1)
+         _last_texture_xf0=old0
+         _last_texture_xf1=old1
+         _ny_glActiveTexture(GL_TEXTURE0)
+      } else { _ny_glDisableClientState(GL_TEXTURE_COORD_ARRAY) }
+      _ny_glClientActiveTexture(GL_TEXTURE0)
+   }
+}
+
+fn _relief_coordinates(any base,bool vbo) {
+   def int tex=_relief&65535
+   def bool normal=inspection.mode!=0 && tex>0 && tex<65535
+   def bool ao=inspection.mode>=3 && _current_occlusion_tex>0
+   if normal || _relief_array {
+      _map_coordinates(base,vbo,1,normal,_relief_array,(_relief&65536)!=0 ? _OFF_U2 : _OFF_U,_relief_xf0,_relief_xf1)
+      _relief_array=normal
+   }
+   if ao || _ao_array {
+      _map_coordinates(base,vbo,2,ao,_ao_array,_ao_uv==1 ? _OFF_U2 : _OFF_U,_ao_xf0,_ao_xf1)
+      _ao_array=ao
+   }
+}
+
 fn _setup_arrays(any base, bool use_vertex_color=true, bool lit_material=false) bool {
-   def material_preview = lit_material && _gl_preview_textures()
-   _apply_lighting(lit_material && !material_preview)
+   def material_preview = inspection.mode==0 && lit_material && _gl_preview_textures()
+   _apply_lighting(inspection.mode==0 && lit_material && !material_preview)
    _ny_glEnableClientState(GL_VERTEX_ARRAY)
    if use_vertex_color && !material_preview {
       _ny_glEnableClientState(GL_COLOR_ARRAY)
@@ -1310,7 +1391,7 @@ fn _setup_arrays(any base, bool use_vertex_color=true, bool lit_material=false) 
       _apply_current_color()
    }
    _ny_glEnableClientState(GL_TEXTURE_COORD_ARRAY)
-   if lit_material && !material_preview {
+   if inspection.mode==1 || (lit_material && !material_preview) {
       _ny_glEnableClientState(GL_NORMAL_ARRAY)
       _ny_glNormalPointer(GL_FLOAT, _STRIDE, base + _OFF_NX)
    } else {
@@ -1318,13 +1399,14 @@ fn _setup_arrays(any base, bool use_vertex_color=true, bool lit_material=false) 
    }
    _ny_glVertexPointer(3, GL_FLOAT, _STRIDE, base + _OFF_X)
    _ny_glTexCoordPointer(2, GL_FLOAT, _STRIDE, base + _base_uv_offset())
+   _relief_coordinates(base,false)
    true
 }
 
 fn _setup_arrays_vbo(any base, bool use_vertex_color=true, bool lit_material=false) bool {
    def bo = int(base)
-   def material_preview = lit_material && _gl_preview_textures()
-   _apply_lighting(lit_material && !material_preview)
+   def material_preview = inspection.mode==0 && lit_material && _gl_preview_textures()
+   _apply_lighting(inspection.mode==0 && lit_material && !material_preview)
    _ny_glEnableClientState(GL_VERTEX_ARRAY)
    if use_vertex_color && !material_preview {
       _ny_glEnableClientState(GL_COLOR_ARRAY)
@@ -1334,7 +1416,7 @@ fn _setup_arrays_vbo(any base, bool use_vertex_color=true, bool lit_material=fal
       _apply_current_color()
    }
    _ny_glEnableClientState(GL_TEXTURE_COORD_ARRAY)
-   if lit_material && !material_preview {
+   if inspection.mode==1 || (lit_material && !material_preview) {
       _ny_glEnableClientState(GL_NORMAL_ARRAY)
       _ny_glNormalPointerOffset(GL_FLOAT, _STRIDE, bo + _OFF_NX)
    } else {
@@ -1342,6 +1424,7 @@ fn _setup_arrays_vbo(any base, bool use_vertex_color=true, bool lit_material=fal
    }
    _ny_glVertexPointerOffset(3, GL_FLOAT, _STRIDE, bo + _OFF_X)
    _ny_glTexCoordPointerOffset(2, GL_FLOAT, _STRIDE, bo + _base_uv_offset())
+   _relief_coordinates(bo,true)
    true
 }
 
@@ -1391,6 +1474,9 @@ fn set_vertex_color_mode(int mode) any {
 
 ;; Updates the material and returns the resulting state.
 fn set_material(any base_color, any metallic, any roughness) any {
+   _relief=65535
+   _current_glow=0
+   _current_occlusion_tex = -1
    metallic
    roughness
    _current_base_color_u32 = render_shared.color_u32(base_color)
@@ -1407,6 +1493,9 @@ fn set_material(any base_color, any metallic, any roughness) any {
 
 ;; Updates the ui material and returns the resulting state.
 fn set_ui_material(int base_tex_id=-1, int alpha_u32=0, int vc_mode=12) any {
+   _relief=65535
+   _current_glow=0
+   _current_occlusion_tex = -1
    _current_base_color_u32 = 0xffffffff
    _current_material_u32 = 0x0000ff00
    _current_unlit = true
@@ -1439,11 +1528,16 @@ fn set_material_packed(
    int ext2_tex_word = 0x80000000, int vc_mode = 0
 ) any {
    material_u32
-   emissive_u32
+   _current_glow=emissive_u32
+   _relief=normal_tex_id
+   _relief_xf0=normal_uv_xf0
+   _relief_xf1=normal_uv_xf1
    emissive_tex_id
    emissive_uv_set
-   occlusion_tex_id
-   occlusion_uv_set
+   _current_occlusion_tex = _norm_i32(occlusion_tex_id)
+   _ao_uv=occlusion_uv_set
+   _ao_xf0=occlusion_uv_xf0
+   _ao_xf1=occlusion_uv_xf1
    bsdf0_u32
    bsdf1_u32
    bsdf2_u32
@@ -1646,6 +1740,7 @@ fn init(any win) bool {
 fn shutdown() bool {
    "Shuts down OpenGL backend state held by Nytrix."
    if _win && !_soft_enabled() { lib_uiw.make_current(_win) }
+   inspection.release()
    def keys = dict_keys(_tex_live)
    mut i = 0
    while i < keys.len {
@@ -1863,9 +1958,14 @@ fn set_mvp(any mat) bool {
 }
 
 ;; Returns true when set model matrix.
-fn set_model_matrix(any mat) bool {
+fn set_model_matrix(any mat,ptr packed=0) bool {
    _model = mat
-   if _frame_open && !_soft_enabled() { _apply_matrices() }
+   if _frame_open && !_soft_enabled() {
+      if packed {
+         _ny_glMatrixMode(GL_MODELVIEW)
+         _ny_glLoadMatrixf(packed)
+      } else { _load_mat(GL_MODELVIEW,mat) }
+   }
    true
 }
 

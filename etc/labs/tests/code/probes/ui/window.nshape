@@ -1,0 +1,243 @@
+shape window_error_report {
+  family "runtime-ui"
+  generator "embedded"
+  features [window backend diagnostics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect compile_and_run
+  expect_message "WINDOW-ERROR-REPORT-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+;; window_error() is how a program learns that the window it asked for did
+;; not appear. A surface that was requested and delivered leaves it empty.
+;; The failing side needs a session without a display and is checked on the
+;; compositor harness: with WAYLAND_DISPLAY pointing nowhere and DISPLAY
+;; unset, init_window returns false for both GL and Vulkan and the message
+;; names the requested backend and the display variables.
+assert(gfx.window_error() == "", "no error before any window was requested")
+gfx.set_backend_type(gfx.BACKEND_MOCK)
+def win = gfx.init_window(320, 200, "probe")
+assert(win, "the mock surface opens")
+assert(gfx.get_backend_type() == gfx.BACKEND_MOCK, "the mock backend is active")
+assert(gfx.window_error() == "", "a delivered surface reports no error")
+gfx.close_window()
+print("WINDOW-ERROR-REPORT-OK")
+NY
+}
+
+shape window-geometry-restore {
+  family "probe-suite"
+  generator "regression"
+  template ny-test-case
+  expect compile_and_run
+  timeout 180
+  flags_matrix "--native-only -O0"
+  expect_stdout "window-audit-ok"
+  source ny <<'NY'
+use core
+use core.os.render as render
+use core.os.render.window as window
+def win = render.init_mock_surface(320, 240)
+window.move(win, 21, 32)
+def initial = window.get_win(win)
+def int initial_w = int(initial.get("w"))
+def int initial_h = int(initial.get("h"))
+window.set_window_borderless(win, true)
+window.move(win, 99, 88)
+window.resize(win, 640, 480)
+assert(window.set_window_borderless(win, false), "restore borderless geometry")
+def restored = window.get_win(win)
+assert(int(restored.get("x")) == 21, "restore x")
+assert(int(restored.get("y")) == 32, "restore y")
+assert(int(restored.get("w")) == initial_w, "restore width")
+assert(int(restored.get("h")) == initial_h, "restore height")
+assert(!window.key_down(win, window.KEY_A), "initial key")
+window.on_key(win, window.KEY_A, true)
+assert(window.key_down(win, window.KEY_A), "injected key")
+print("window-audit-ok")
+NY
+}
+
+shape runtime-window-headless-init {
+  family "runtime/device"
+  generator "embedded"
+  features ["ny", "sys"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.common as common
+use core.os.render.window as window
+use core.os.render.window.native as native
+use core.os.render.window.platform as platform
+
+#linux {
+   if common.env_trim("DISPLAY").len == 0 &&
+      common.env_trim("WAYLAND_DISPLAY").len == 0 &&
+      common.env_lower("NY_UI_BACKEND") != "none" {
+      assert(native.get_backend_name() == "none", "headless selects no native backend")
+      assert(!window.available(), "automatic headless backend is unavailable")
+      assert(!native.init(), "headless native init reports unavailable")
+      assert(!window.open_window("headless-probe", 0, 0, 320, 240, 0),
+         "headless window creation reports unavailable")
+      platform.init_hint(platform.PLATFORM, platform.PLATFORM_NULL)
+      assert(window.available(), "explicit null backend remains available")
+      assert(native.init(), "explicit null backend initializes")
+   }
+}
+
+NY
+}
+
+shape runtime_window_explicit_null_backend_init {
+  family "runtime/device"
+  generator "embedded"
+  features ["ny", "sys", "window", "null-backend", "headless"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.os.render.window as window
+use core.os.render.window.native as native
+use core.os.render.window.platform as platform
+
+platform.init_hint(platform.PLATFORM, platform.PLATFORM_NULL)
+assert(window.available(), "explicit null backend is available")
+assert(native.init(), "explicit null backend initializes without a display")
+NY
+}
+
+shape window-input-gamepad {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "sys"]
+  ci skip
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.render.window.input.gamepad as gamepad
+use core.os.render.window.platform.win32.joystick as winjoy
+assert(gamepad.get_gamepad_axis_count(-1) == 0, "invalid joystick axis count")
+assert(gamepad.get_gamepad_button_count(-1) == 0, "invalid joystick button count")
+assert(!gamepad.get_gamepad_button(-1, "A"), "invalid joystick button is up")
+assert(gamepad.get_gamepad_axis(-1, "LEFTX") == 0.0, "invalid joystick axis is centered")
+def win_mapping = "fedcba9876543210fedcba9876543210,Windows Probe Pad,a:b0,b:b1,x:b2,y:b3,leftx:a0,lefty:a1,platform:Windows,"
+assert(winjoy.update_gamepad_mappings(win_mapping) == 1, "win32 mapping parser delegates")
+def count = malloc(4)
+def state = malloc(64)
+assert(count && state, "win32 probe buffers allocate")
+#windows {
+   winjoy.init()
+   winjoy.poll_joysticks()
+} #else {
+   assert(!winjoy.init(), "non-windows win32 init is false")
+   assert(!winjoy.poll_joysticks(), "non-windows win32 poll is false")
+   assert(!winjoy.joystick_present(0), "non-windows win32 joystick absent")
+   assert(winjoy.get_joystick_name(0) == "Unknown", "non-windows win32 name fallback")
+   assert(winjoy.get_joystick_guid(0) == "00000000000000000000000000000000", "non-windows win32 guid fallback")
+   assert(!winjoy.get_joystick_axes(0, count), "non-windows win32 axes absent")
+   assert(load32(count, 0) == 0, "non-windows win32 axis count clears")
+   assert(!winjoy.get_joystick_buttons(0, count), "non-windows win32 buttons absent")
+   assert(load32(count, 0) == 0, "non-windows win32 button count clears")
+   store8(state, 123, 0)
+   assert(!winjoy.get_gamepad_state(0, state), "non-windows win32 state absent")
+   assert(load8(state, 0) == 0, "non-windows win32 state clears")
+   assert(winjoy.get_gamepad_name(0) == "Unknown", "non-windows win32 gamepad name fallback")
+}
+free(count)
+free(state)
+NY
+}
+
+shape window-joystick-backends {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "sys"]
+  ci skip
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.render.window.platform.cocoa.joystick as cocoajoy
+use core.os.render.window.platform.linux.joystick as linuxjoy
+def linux_mapping = "00112233445566778899aabbccddeeff,Linux Probe Pad,a:b0,b:b1,x:b2,y:b3,leftx:a0,lefty:a1,platform:Linux,"
+def macos_mapping = "ffeeddccbbaa99887766554433221100,Mac Probe Pad,a:b0,b:b1,x:b2,y:b3,leftx:a0,lefty:a1,platform:Mac OS X,"
+assert(linuxjoy.update_gamepad_mappings(linux_mapping) == 1, "linux mapping parser delegates")
+assert(cocoajoy.update_gamepad_mappings(macos_mapping) == 1, "cocoa mapping parser delegates")
+def count = malloc(4)
+def state = malloc(64)
+assert(count && state, "backend probe buffers allocate")
+assert(!linuxjoy.joystick_present(-1), "linux invalid joystick absent")
+assert(linuxjoy.get_joystick_name(-1) == "Unknown", "linux invalid name fallback")
+assert(linuxjoy.get_joystick_guid(-1) == "00000000000000000000000000000000", "linux invalid guid fallback")
+assert(!linuxjoy.get_joystick_axes(-1, count), "linux invalid axes absent")
+assert(load32(count, 0) == 0, "linux invalid axis count clears")
+assert(!linuxjoy.get_joystick_buttons(-1, count), "linux invalid buttons absent")
+assert(load32(count, 0) == 0, "linux invalid button count clears")
+assert(!linuxjoy.get_joystick_hats(-1, count), "linux invalid hats absent")
+assert(load32(count, 0) == 0, "linux invalid hat count clears")
+store8(state, 77, 0)
+assert(!linuxjoy.get_gamepad_state(-1, state), "linux invalid gamepad state absent")
+assert(load8(state, 0) == 0, "linux invalid gamepad state clears")
+assert(!cocoajoy.joystick_present(-1), "cocoa invalid joystick absent")
+assert(cocoajoy.get_joystick_name(-1) == "Unknown", "cocoa invalid name fallback")
+assert(cocoajoy.get_joystick_guid(-1) == "00000000000000000000000000000000", "cocoa invalid guid fallback")
+assert(!cocoajoy.get_joystick_axes(-1, count), "cocoa invalid axes absent")
+assert(load32(count, 0) == 0, "cocoa invalid axis count clears")
+assert(!cocoajoy.get_joystick_buttons(-1, count), "cocoa invalid buttons absent")
+assert(load32(count, 0) == 0, "cocoa invalid button count clears")
+store8(state, 88, 0)
+assert(!cocoajoy.get_gamepad_state(-1, state), "cocoa invalid gamepad state absent")
+assert(load8(state, 0) == 0, "cocoa invalid gamepad state clears")
+#macos {
+   cocoajoy.terminate()
+} #else {
+   assert(!cocoajoy.init(), "non-macos cocoa init is false")
+   assert(!cocoajoy.poll_joysticks(), "non-macos cocoa poll is false")
+}
+linuxjoy.terminate()
+free(count)
+free(state)
+NY
+}
+
+shape window-key-snapshot-native {
+  family "probe-suite"
+  generator "regression"
+  ci skip
+  template ny-test-case
+  expect compile_and_run
+  timeout 180
+  expect_stdout "native-key-snapshot-ok"
+  source ny <<'NY'
+;; Requires a dedicated Wayland compositor, NY_UI_BACKEND=wayland,
+;; NY_UI_KEY_QUERY_STATS=1, and NY_UI_HEADLESS=0.
+use core
+use core.os.render.window as window
+use core.os.render.window.platform as platform
+assert(platform.get_backend_name() == "wayland", "native Wayland backend")
+def win = window.create(320, 240, "key snapshot audit", window.WINDOW_CPU)
+assert(!!win, "native window opens")
+window.poll_events()
+window.key_query_stats(true)
+mut int i = 0
+while i < 30 {
+   assert(!window.key_down(win, window.KEY_A), "unpressed native key")
+   i += 1
+}
+def first = window.key_query_stats()
+print("queries=", first)
+assert(int(first.get(0)) == 1, "one native query per poll interval")
+assert(int(first.get(1)) == 29, "repeated queries hit snapshot")
+window.poll_events()
+assert(!window.key_down(win, window.KEY_A), "native key after poll")
+assert(int(window.key_query_stats().get(0)) == 2, "poll invalidates snapshot")
+window.on_key(win, window.KEY_A, true)
+assert(window.key_down(win, window.KEY_A), "press transition")
+window.on_key(win, window.KEY_A, false)
+assert(!window.key_down(win, window.KEY_A), "release transition")
+assert(int(window.key_query_stats().get(0)) == 3, "release invalidates snapshot")
+window.close(win)
+print("native-key-snapshot-ok")
+NY
+}

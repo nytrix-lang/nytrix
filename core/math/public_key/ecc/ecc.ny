@@ -8,7 +8,7 @@
 ;; - core.math.public_key.ecc
 module core.math.public_key.ecc.ecc(ecc_point_add, ecc_point_double, ecc_scalar_mult, ecc_scalar_mult_jacobian,
    ecc_negate, ecc_sub, ecc_is_on_curve, ecc_parameter_recovery,
-   ecc_curve_secp256k1, ecc_curve_p256, ecc_curve_p384, ecc_sqrt_mod,
+   ecc_curve_secp256k1, ecc_curve_p256, ecc_curve_p384, ecc_curve_p521, ecc_sqrt_mod,
    ecc_to_jacobian, ecc_from_jacobian, ecc_jacobian_add, ecc_jacobian_double,
    ecc_precompute_table, ecc_glv_decompose)
 use core.math.nt
@@ -207,6 +207,23 @@ fn ecc_curve_p384() list {
          "3617DE4A96262C6F5D9E98BF9292DC29F8F41DBD289A147CE9DA3113B5F0B8C0" +
          "0A60B1CE1D7E819D7A431D7C90EA0E5F"
       )
+   ]
+   [p, a, b, G, n]
+}
+
+fn ecc_curve_p521() list {
+   "Return NIST P-521 parameters as [p, a, b, G, n]."
+   def p = hex_to_bigint("01FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF")
+   def a = Z("-3")
+   def b = hex_to_bigint(
+      "051953EB9618E1C9A1F929A21A0B68540EEA2DA725B99B315F3B8B489918EF109E156193951EC7E937B1652C0BD3BB1BF073573DF883D2C34F1EF451FD46B503F00"
+   )
+   def n = hex_to_bigint(
+      "01FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA51868783BF2F966B7FCC0148F709A5D03BB5C9B8899C47AEBB6FB71E91386409"
+   )
+   def G = [
+      hex_to_bigint("00C6858E06B70404E9CD9E3ECB662395B4429C648139053FB521F828AF606B4D3DBAA14B5E77EFE75928FE1DC127A2FFA8DE3348B3C1856A429BF97E7E31C2E5BD66"),
+      hex_to_bigint("011839296A789A3BC0045C8A5FB42C7D1BD998F54449579B446817AFBD17273E662C97EE72995EF42640C550B9013FAD0761353C7086A272C24088BE94769FD16650")
    ]
    [p, a, b, G, n]
 }

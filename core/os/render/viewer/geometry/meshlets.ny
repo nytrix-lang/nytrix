@@ -13,10 +13,15 @@ def int _header=64
 def int _record=48
 
 fn release(ptr p) { if p { free(p) } }
+
 fn meshlet_count(ptr p) int { p ? load32(p,0) : 0 }
+
 fn source_index_count(ptr p) int { p ? load32(p,24) : 0 }
+
 fn records(ptr p) ptr { p ? ptr_add(p,_header) : 0 }
+
 fn vertices(ptr p) ptr { p ? ptr_add(p,load32(p,4)) : 0 }
+
 fn triangles(ptr p) ptr { p ? ptr_add(p,load32(p,8)) : 0 }
 
 fn _idx(ptr p,int i,bool wide) int {
@@ -54,8 +59,8 @@ fn _finish(ptr rec,ptr src,int stride,ptr verts,int vo,int to,int vc,int tc) boo
 fn build(ptr src,int vcnt,int stride,ptr idx,int icnt,bool wide=false,int max_vertices=256,int max_triangles=128) ptr {
    "Partition an immutable indexed triangle stream into bounded meshlets. Positions are the first three f32s in each vertex. The returned slab owns its data and scratch."
    if !src || !idx || vcnt<1 || vcnt>16777216 || stride<12 || stride>4096 ||
-      icnt<3 || icnt>16777216 || icnt%3!=0 || max_vertices<3 || max_vertices>256 ||
-      max_triangles<1 || max_triangles>256 { return 0 }
+   icnt<3 || icnt>16777216 || icnt%3!=0 || max_vertices<3 || max_vertices>256 ||
+   max_triangles<1 || max_triangles>256 { return 0 }
    def int tc=icnt/3
    def int min_tris=min(max_triangles,int(max_vertices/3))
    def int cap=(tc+min_tris-1)/min_tris

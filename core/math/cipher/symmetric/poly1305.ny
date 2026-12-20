@@ -176,7 +176,7 @@ fn poly1305(list key, list msg) list {
    "Poly1305 one-time MAC(RFC 8439 §2.5). `key` is 32 bytes(r || s);
    returns the 16-byte tag, or [] when the key is short."
    if key.len < 32 { return [] }
-   def r = _p1305_r(key)
+   mut r = _p1305_r(key)
    mut pad = []
    mut i = 0
    while i < 16 {
@@ -199,7 +199,11 @@ fn poly1305(list key, list msg) list {
       h = _p1305_muladd(h, r, _p1305_limbs(block))
       off += n
    }
-   _p1305_finish(h, pad)
+   def tag=_p1305_finish(h, pad)
+   _=v_zeroize(r,r.len)
+   _=v_zeroize(pad,pad.len)
+   _=v_zeroize(h,h.len)
+   tag
 }
 
 fn poly1305_verify(list a, list b) bool {
@@ -240,18 +244,21 @@ fn _le64(int n) list {
 
 fn chacha20_poly1305_tag(list key, list nonce, list aad, list ct) list {
    "RFC 8439 §2.8 tag: Poly1305 over AAD || pad || CT || pad || len(A) || len(C)."
-   def otk_stream = chacha20.chacha20_encrypt(key, nonce, 0, zero_list(64))
+   mut otk_stream = chacha20.chacha20_encrypt(key, nonce, 0, zero_list(64))
    mut otk = []
    mut i = 0
    while i < 32 {
       otk = otk.append(int(otk_stream.get(i, 0)))
       i += 1
    }
+   _=v_zeroize(otk_stream,otk_stream.len)
    mut mac = []
    mac = mac.concat(aad).concat(_pad16(aad.len))
    mac = mac.concat(ct).concat(_pad16(ct.len))
    mac = mac.concat(_le64(aad.len)).concat(_le64(ct.len))
-   poly1305(otk, mac)
+   def tag=poly1305(otk,mac)
+   _=v_zeroize(otk,otk.len)
+   tag
 }
 
 fn chacha20_poly1305_encrypt(list key, list nonce, list aad, list plaintext) list {
@@ -329,6 +336,8 @@ fn v_chacha20_poly1305_encrypt(any key, any nonce, any aad, any pt) dict {
    def ab = _to_u8(aad)
    def pb = _to_u8(pt)
    if kb.len != 32 || nb.len != 12 {
+      _ = v_zeroize(kb, kb.len)
+      _ = v_zeroize(pb, pb.len)
       return {"ok": false, "ct": [], "tag": []}
    }
    mut otk = _otk_generate(kb, nb)
@@ -336,6 +345,8 @@ fn v_chacha20_poly1305_encrypt(any key, any nonce, any aad, any pt) dict {
    def mac_data = _poly_input(ab, ct)
    def tag = poly1305(otk, mac_data)
    _ = v_zeroize(otk, otk.len)
+   _ = v_zeroize(kb, kb.len)
+   _ = v_zeroize(pb, pb.len)
    {"ok": true, "ct": ct, "tag": tag}
 }
 
@@ -346,6 +357,8 @@ fn v_chacha20_poly1305_decrypt(any key, any nonce, any aad, any ct, any tag) dic
    def cb = _to_u8(ct)
    def tb = _to_u8(tag)
    if kb.len != 32 || nb.len != 12 || tb.len != 16 {
+      _ = v_zeroize(kb, kb.len)
+      _ = v_zeroize(cb, cb.len)
       return {"ok": false, "pt": []}
    }
    mut otk = _otk_generate(kb, nb)
@@ -353,9 +366,15 @@ fn v_chacha20_poly1305_decrypt(any key, any nonce, any aad, any ct, any tag) dic
    def expected = poly1305(otk, mac_data)
    _ = v_zeroize(otk, otk.len)
    if expected.len != 16 || v_ct_eq_bytes(expected, tb, 16) != 1 {
+      _ = v_zeroize(kb, kb.len)
+      _ = v_zeroize(cb, cb.len)
+      _ = v_zeroize(expected, expected.len)
       return {"ok": false, "pt": []}
    }
    def pt = cb.len > 0 ? chacha20_encrypt(kb, nb, 1, cb) : []
+   _ = v_zeroize(kb, kb.len)
+   _ = v_zeroize(cb, cb.len)
+   _ = v_zeroize(expected, expected.len)
    {"ok": true, "pt": pt}
 }
 

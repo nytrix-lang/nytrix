@@ -1,0 +1,113 @@
+shape test_dynamic_arithmetic_type {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.time (ticks)
+
+fn type_through_any(any value) str { type(value) }
+
+assert_eq(type(3), "int", "literal integer type")
+assert_eq(type(3.5), "float", "float type remains dynamic-float aware")
+assert_eq(type(true), "bool", "boolean type remains immediate-aware")
+assert_eq(type("value"), "str", "string type remains object-aware")
+
+def start = ticks()
+def stop = ticks()
+def delta = stop - start
+assert_eq(type(delta), "int", "stored arithmetic result has int type")
+assert_eq(type(stop - start), "int", "direct arithmetic result has int type")
+assert_eq(type(delta + 1), "int", "chained arithmetic result has int type")
+assert_eq(type_through_any((stop - start) + 1), "int",
+   "arithmetic argument crosses any with int representation")
+NY
+}
+
+shape test_dynamic_list_element_int_formal {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test", "native", "regression"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn guarded_div(int numerator, int denominator) int {
+   if denominator != 0 { numerator / denominator } else { 17 }
+}
+
+fn run() int {
+   def converted = list()
+   converted.append(58)
+   converted[0] = 59
+   def expected = 59
+   assert(int(converted[0]) == expected, "dynamic list int conversion")
+   assert(__any_to_i64(converted[0]) == expected, "dynamic list raw conversion")
+
+   def data = [3, 0, -2, 5, 0, 7, 1, -4]
+   mut acc = 0
+   mut i = 0
+   while i < 8 {
+      acc += guarded_div(120000, data[i])
+      i += 1
+   }
+   acc
+}
+
+assert(run() == 111176, "dynamic list elements decode at int formals")
+print("ok dynamic list element int formal")
+NY
+}
+
+shape dynamic_list_float_fallback_is_boxed {
+  family "runtime/values"
+  generator "regression"
+  features ["ny", "test", "runtime", "values", "list", "float", "abi"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math
+
+fn lookup(any values) any {
+   values.get(4, 2.5)
+}
+
+def result = lookup([1.25])
+assert(float(result) == 2.5, "dynamic list lookup preserves f64 fallback")
+def signed_values = [-36.0, 0.0, -0.045]
+assert(float(signed_values.get(0, 0.0)) == -36.0,
+       "negative float literal stays f64 through dynamic get")
+assert(float(signed_values[2]) == -0.045,
+       "negative float literal stays f64 through indexed read")
+assert(abs(tan(PI / 6.0) - 0.5773502691896257) < 0.000000001,
+       "tan returns f64 on the VM route")
+assert(abs(atan(1.0) - PI / 4.0) < 0.000000001,
+       "atan returns f64 on the VM route")
+print("DYNAMIC_LIST_FLOAT_DEFAULT_OK")
+NY
+}
+
+shape dynamic_nested_dictionary_index {
+  family "lang/values"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--run=native -O0; --run=native -O3; --native-backend=llvm --run=jit -O0; --native-backend=llvm --run=jit -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+fn nested(any record) int { int(record["related"]["start"]) }
+fn get_record(list records) any { records.get(0) }
+def record = {"related":{"start":7,"end":9},"message":"test"}
+assert(nested(record) == 7, "string keys on nested dynamic dictionaries do not use list accessors")
+def dynamic = get_record([record])
+assert(int(dynamic["related"]["end"]) == 9, "dynamic list result retains nested dictionary access")
+assert(int(dynamic["related"]["missing"]) == 0, "missing nested key keeps dictionary default")
+NY
+}

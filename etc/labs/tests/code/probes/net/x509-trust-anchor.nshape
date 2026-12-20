@@ -7,7 +7,7 @@ shape x509_trust_anchor_cross_sign_rules {
   source ny <<'NY'
 use core
 use core.math.bin (str_to_bytes)
-use core.os.net.x509 (x509_verify_chain_with_roots)
+use core.os.net.x509 (x509_verify_chain_with_roots, x509_root_index, _x_root_candidates)
 use core.os.net.err (NET_ENOTFOUND)
 use core.math.public_key.ecc.edwards (v_ed25519_sign)
 
@@ -41,6 +41,17 @@ fn root_record() dict {
     "is_ca":true, "path_len":-1, "has_key_usage":true, "key_cert_sign":true,
     "sig_alg":"ed25519", "sig":[]}
 }
+
+;; Looking up a cross-signed subject must not append the issuer's roots to
+;; the shared subject bucket on every verification.
+def index_root=root_record()
+def index_cross=root_record().set("subject",other).set("der",[9])
+def index=x509_root_index([index_root,index_cross])
+def tail=root_record().set("subject",other)
+def first_candidates=_x_root_candidates(index,tail)
+def second_candidates=_x_root_candidates(index,tail)
+assert(first_candidates.len==2 && second_candidates.len==2 && index.get(other.hex,[]).len==1,
+   "issuer lookup leaves the indexed subject bucket unchanged")
 
 ;; A cross-signed CA can stand in for a trusted root: same subject and public
 ;; key, but a different DER encoding, as a re-issued root would have.
@@ -77,6 +88,12 @@ def server_cert = leaf_record().set("has_key_usage",true).set("digital_signature
    .set("extended_key_usage_present",true).set("server_auth",true)
 assert(x509_verify_chain_with_roots([server_cert, root_record()],[root_record()],"example.com",1800000000,"tls_server")["ok"],
    "serverAuth and digitalSignature permit TLS server authentication")
+def client_only_anchor=root_record().set("extended_key_usage_present",true)
+   .set("server_auth",false).set("any_extended_key_usage",false)
+assert(!x509_verify_chain_with_roots([server_cert],[client_only_anchor],"example.com",1800000000,"tls_server")["ok"],
+   "a clientAuth-only trust anchor cannot authenticate a TLS server")
+assert(x509_verify_chain_with_roots([server_cert],[root_record()],"example.com",1800000000,"tls_server")["ok"],
+   "an unconstrained trust anchor can authenticate a TLS server")
 
 ;; A trusted root's KeyUsage still gates the anchor itself.
 def signing_forbidden = root_record().set("key_cert_sign",false)

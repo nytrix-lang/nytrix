@@ -691,7 +691,7 @@ fn _prev(dict font, dict lk, list buf, int i) int {
 ;; Match `count` input items after position i; item k (k >= 1) is checked by
 ;; match_fn(kind, value_at, gid). Returns positions or [] when unmatched.
 fn _match_input(dict font, dict lk, list buf, int i, int count, int kind, str d, int base, int stride, any extra) list {
-   mut pos = [i]
+   mut list pos = [].append(i)
    mut j = i
    mut k = 1
    while k < count {

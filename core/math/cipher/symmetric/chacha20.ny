@@ -6,6 +6,7 @@
 module core.math.cipher.symmetric.chacha20(chacha20_encrypt, chacha20_decrypt, chacha20_encrypt_64nonce, chacha20_decrypt_64nonce, chacha20_block)
 use core
 use core.math.bin (zero_list, unpack_le32, hex_to_bytes, bytes_to_hex)
+use core.math.cipher.symmetric.aes (v_zeroize)
 
 fn _rotl32(int x, int n) int { ((x << n) | (x >> (32 - n))) & 0xffffffff }
 
@@ -101,6 +102,11 @@ fn _chacha20_crypt_ctx(list ctx, int counter, list data, bool wide_counter) list
       p += 64
       block_counter += 1
    }
+   ;; `ctx` and the working states contain key words and keystream. The
+   ;; caller transfers ownership of the context to this routine.
+   _ = v_zeroize(ctx, ctx.len)
+   _ = v_zeroize(st, st.len)
+   _ = v_zeroize(st_orig, st_orig.len)
    res
 }
 

@@ -1,4 +1,6 @@
-/* Send a real XTest button press to the independent plug-in's child window. */
+/*
+ * Send a real XTest button press to the independent plug-in's child window.
+ */
 #include <X11/Xlib.h>
 #include <X11/extensions/XTest.h>
 #include <string.h>

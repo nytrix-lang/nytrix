@@ -13,6 +13,7 @@ use core.os.render.viewer.toolkit.icons as icons
 use core.os.render.viewer.toolkit.dials as dials
 use core.os.render.viewer.toolkit.textselect as textselect
 use core.os.render.viewer.daw.actions as actions
+
 def W=860
 def H=650
 def report="Alpha é音\nSecond π line\nThird"
@@ -30,7 +31,7 @@ fn frame() {
    gfx.set_ortho_2d(0.0,float(W),float(H),0.0)
    gui.begin_frame(0,font,float(W),float(H),0.05)
    assert(gui.begin_window("dials","",0.0,0.0,float(W),float(H),
-      {"titlebar":false,"pinned":true,"scrollable":false,"movable":false,"resizable":false}))
+         {"titlebar":false,"pinned":true,"scrollable":false,"movable":false,"resizable":false}))
    gui.layout_row([110.0,110.0,110.0,110.0],6.0)
    _=gui.drag_int("tempo","BPM",116,0.5,40,260)
    _=gui.drag_int("swing","Swing",9,0.25,0,48)
@@ -62,31 +63,38 @@ fn node(str id) dict {
    }
    {}
 }
+
 fn focus(str id) {
    assert(gui.accessibility_action("dials::"+id,"focus"),"focus "+id)
    frame()
 }
+
 fn key(int k,int mods=0) {
    assert(gui.feed_event(EVENT_KEY_PRESSED,{"key":k,"mods":mods}),"owned key "+to_str(k))
    frame()
 }
+
 fn character(int cp) {
    assert(gui.feed_event(EVENT_KEY_CHAR,{"char":cp}),"owned character")
    frame()
 }
+
 fn move(f64 x,f64 y) {
    _=gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y})
 }
+
 fn down(f64 x,f64 y,int mods=0) {
    move(x,y)
    assert(gui.feed_event(EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":x,"y":y,"mods":mods}),"owned pointer press")
    frame()
 }
+
 fn up(f64 x,f64 y) {
    move(x,y)
    _=gui.feed_event(EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":x,"y":y})
    frame()
 }
+
 @effects(all)
 fn capture(str path) {
    if path=="" { return }
@@ -114,6 +122,7 @@ fn capture(str path) {
    }
    assert(is_ok(image.save({"width":W,"height":H,"channels":4,"data":data},path)),"save framebuffer")
 }
+
 @effects(all)
 fn run() {
    def bool mock=__env_get("NY_DIAL_BACKEND")=="mock"
@@ -226,4 +235,5 @@ fn run() {
    gfx.shutdown()
    print("DIALS-TEXTSELECT-NATIVE-OK")
 }
+
 run()

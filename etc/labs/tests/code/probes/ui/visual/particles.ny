@@ -16,9 +16,11 @@ def ptr state=zalloc(count*16)
 assert(state,"particle state allocation")
 particles.seed(state,count)
 mut ptr ctx=0
+
 if !common.env_truthy("NY_PARTICLES_CPU") && gfx.get_active_backend()==int(gfx.BACKEND_VK) {
    ctx=particles.create(state,count)
 }
+
 print(ctx ? (particles.asynchronous(ctx) ? "PARTICLES GPU async compute" : "PARTICLES GPU graphics-queue compute") : "PARTICLES CPU fallback")
 mut int frame=0
 while !gfx.window_should_close(window) && (limit<=0 || frame<limit) {
@@ -47,6 +49,7 @@ while !gfx.window_should_close(window) && (limit<=0 || frame<limit) {
       break
    }
 }
+
 if ctx { particles.release(ctx) }
 free(state)
 gfx.shutdown()

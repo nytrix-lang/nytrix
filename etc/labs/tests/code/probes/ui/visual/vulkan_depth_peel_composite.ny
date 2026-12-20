@@ -33,6 +33,7 @@ for i in range(2) {
    store16(idx,b,j*2) store16(idx,b+1,(j+1)*2) store16(idx,b+2,(j+2)*2)
    store16(idx,b,(j+3)*2) store16(idx,b+2,(j+4)*2) store16(idx,b+3,(j+5)*2)
 }
+
 def opts=dict(3)
 opts["no_cull"]=true
 opts["unlit"]=true
@@ -82,6 +83,7 @@ for frame in range(2) {
    if frame==0 { reference=hash }
    else { assert(hash==reference,"all GPU color layers deterministic across frames") }
 }
+
 vk.wait_idle()
 assert(gfx.mesh_destroy(m),"mesh released")
 free(idx) free(v)

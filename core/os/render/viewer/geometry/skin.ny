@@ -5,13 +5,21 @@ use core
 use core.math (sqrt)
 
 def int _header=64
+
 fn release(ptr p) { if p { free(p) } }
+
 fn vertex_count(ptr p) int { p ? int(load32(p,0)) : 0 }
+
 fn joint_count(ptr p) int { p ? int(load32(p,4)) : 0 }
+
 fn bind_vertices(ptr p) ptr { p ? ptr_add(p,_header) : 0 }
+
 fn joints(ptr p) ptr { p ? ptr_add(p,int(load32(p,8))) : 0 }
+
 fn weights(ptr p) ptr { p ? ptr_add(p,int(load32(p,12))) : 0 }
+
 fn pose(ptr p) ptr { p ? ptr_add(p,int(load32(p,16))) : 0 }
+
 fn dirty(ptr p) bool { p && load32(p,20)!=0 }
 
 fn create(ptr bind,ptr ids,ptr ws,int vcnt,int jcnt) ptr {

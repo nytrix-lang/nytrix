@@ -63,6 +63,7 @@ def soft = use_gl && common.env_truthy("NY_GL_SOFTWARE_DRAW")
 def backend = use_gl ? gfx.BACKEND_GL : gfx.BACKEND_VK
 assert(gfx.set_backend_type(backend) && gfx.init_window(128,96,"BC6H HDR",0,false,false,1), "native init")
 assert(gfx.get_active_backend() == int(backend), "backend")
+
 fn fmt(int id) int { use_gl ? gl.texture_format(id) : vk.texture_format(id) }
 def path = temp_dir() + "/ny-bcn-hdr-" + to_str(pid()) + ".exr"
 def str source = make_exr(7,5)
@@ -77,6 +78,7 @@ def int tex = viewer.load_equirect_skybox(path)
 print(["source texture",tex,fmt(tex)])
 assert(tex > 0 && fmt(tex) == (soft ? 37 : 143), "actual viewer loads BC6H or display fallback")
 mut int cached = tex
+
 if !soft {
    assert(gfx.texture_hdr_cache_ready(path), "BC6 cache")
    gfx.texture_destroy(tex)
@@ -188,6 +190,7 @@ if use_gl && !soft {
    print(["GL display fallback",word])
    assert((word&255)>200 && ((word>>8)&255)>170 && ((word>>16)&255)>160, "tonemapped display fallback")
 }
+
 gfx.texture_destroy(cached)
 gfx.texture_destroy(varied)
 file_remove(path) file_remove(varied_path)

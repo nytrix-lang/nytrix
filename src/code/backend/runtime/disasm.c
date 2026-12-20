@@ -161,6 +161,62 @@ static int nyr_x64_rm(const unsigned char *b, int64_t n, int64_t *ip,
   return 1;
 }
 
+static const char *nyr_x64_sse_int_name(unsigned char op2) {
+  switch (op2) {
+  case 0x60: return "punpcklbw";
+  case 0x61: return "punpcklwd";
+  case 0x62: return "punpckldq";
+  case 0x63: return "packsswb";
+  case 0x64: return "pcmpgtb";
+  case 0x65: return "pcmpgtw";
+  case 0x66: return "pcmpgtd";
+  case 0x67: return "packuswb";
+  case 0x68: return "punpckhbw";
+  case 0x69: return "punpckhwd";
+  case 0x6a: return "punpckhdq";
+  case 0x6b: return "packssdw";
+  case 0x6d: return "punpckhqdq";
+  case 0x74: return "pcmpeqb";
+  case 0x75: return "pcmpeqw";
+  case 0x76: return "pcmpeqd";
+  case 0xd1: return "psrlw";
+  case 0xd2: return "psrld";
+  case 0xd3: return "psrlq";
+  case 0xd5: return "pmullw";
+  case 0xd8: return "psubusb";
+  case 0xd9: return "psubusw";
+  case 0xda: return "pminub";
+  case 0xdc: return "paddusb";
+  case 0xdd: return "paddusw";
+  case 0xde: return "pmaxub";
+  case 0xdf: return "pandn";
+  case 0xe0: return "pavgb";
+  case 0xe1: return "psraw";
+  case 0xe2: return "psrad";
+  case 0xe3: return "pavgw";
+  case 0xe4: return "pmulhuw";
+  case 0xe5: return "pmulhw";
+  case 0xe8: return "psubsb";
+  case 0xe9: return "psubsw";
+  case 0xea: return "pminsw";
+  case 0xec: return "paddsb";
+  case 0xed: return "paddsw";
+  case 0xee: return "pmaxsw";
+  case 0xf1: return "psllw";
+  case 0xf2: return "pslld";
+  case 0xf4: return "pmuludq";
+  case 0xf5: return "pmaddwd";
+  case 0xf6: return "psadbw";
+  case 0xf8: return "psubb";
+  case 0xf9: return "psubw";
+  case 0xfa: return "psubd";
+  case 0xfc: return "paddb";
+  case 0xfd: return "paddw";
+  case 0xfe: return "paddd";
+  default: return 0;
+  }
+}
+
 static int nyr_x64_vec_rm(const unsigned char *b, int64_t n, int64_t *ip,
                           unsigned modrm, unsigned rex, unsigned vector_width,
                           unsigned memory_width, char *out, size_t out_size) {
@@ -262,8 +318,15 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
     int64_t rel = 0;
     unsigned imm = 0;
     unsigned w = (rex & 8) ? 8 : (op16 ? 2 : 4);
-    if (op == 0x90)
+    if (op == 0x90 && !(rex & 1))
       DIS_SET(m, rep == 0xf3 ? "pause" : "nop");
+    else if (op >= 0x90 && op <= 0x97) {
+      /* xchg rAX, r (short form); 41 90 is xchg r8, rax */
+      unsigned r = (op & 7) + ((rex & 1) ? 8 : 0);
+      DIS_SET(m, "xchg");
+      snprintf(args, sizeof(args), "%s, %s", nyr_x64_reg(r, w, rex),
+               nyr_x64_reg(0, w, rex));
+    }
     else if (op == 0xf1)
       DIS_SET(m, "int1");
     else if (op == 0xf4)
@@ -608,6 +671,85 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
           goto unsupported;
         DIS_SET(m, "punpcklqdq");
         snprintf(args, sizeof(args), "%s, %s", reg_name, rm_name);
+      } else if ((op2 == 0x12 || op2 == 0x13 || op2 == 0x16 || op2 == 0x17) &&
+                 !rep && i < n && (b[i] >> 6) != 3) {
+        unsigned char mr = b[i++];
+        reg = ((mr >> 3) & 7) + ((rex & 4) ? 8 : 0);
+        char reg_name[16], rm_name[192];
+        snprintf(reg_name, sizeof(reg_name), "xmm%u", reg);
+        if (!nyr_x64_vec_rm(b, n, &i, mr, rex, 128, 8, rm_name,
+                            sizeof(rm_name)))
+          goto unsupported;
+        int hi = op2 >= 0x16;
+        DIS_SET(m, op16 ? (hi ? "movhpd" : "movlpd") : (hi ? "movhps" : "movlps"));
+        if (op2 & 1)
+          snprintf(args, sizeof(args), "%s, %s", rm_name, reg_name);
+        else
+          snprintf(args, sizeof(args), "%s, %s", reg_name, rm_name);
+      } else if (op2 == 0xc2 && i < n) {
+        /* cmpps/cmppd/cmpss/cmpsd xmm, xmm/m, imm8 predicate */
+        unsigned char mr = b[i++];
+        reg = ((mr >> 3) & 7) + ((rex & 4) ? 8 : 0);
+        char reg_name[16], rm_name[192];
+        snprintf(reg_name, sizeof(reg_name), "xmm%u", reg);
+        unsigned vw = rep == 0xf2 ? 8 : rep == 0xf3 ? 4 : 16;
+        if (!nyr_x64_vec_rm(b, n, &i, mr, rex, 128, vw, rm_name,
+                            sizeof(rm_name)) ||
+            i >= n)
+          goto unsupported;
+        static const char *const pred[] = {"eq", "lt", "le", "unord",
+                                           "neq", "nlt", "nle", "ord"};
+        unsigned pr = b[i++];
+        const char *sfx = rep == 0xf2 ? "sd" : rep == 0xf3 ? "ss" : op16 ? "pd" : "ps";
+        if (pr < 8) {
+          char nm[24];
+          snprintf(nm, sizeof(nm), "cmp%s%s", pred[pr], sfx);
+          DIS_SET(m, nm);
+          snprintf(args, sizeof(args), "%s, %s", reg_name, rm_name);
+        } else {
+          char nm[24];
+          snprintf(nm, sizeof(nm), "cmp%s", sfx);
+          DIS_SET(m, nm);
+          snprintf(args, sizeof(args), "%s, %s, 0x%x", reg_name, rm_name, pr);
+        }
+      } else if ((op2 == 0xc4 || op2 == 0xc5) && op16 && !rep && i < n) {
+        unsigned char mr = b[i++];
+        reg = ((mr >> 3) & 7) + ((rex & 4) ? 8 : 0);
+        char xr[16], other[192];
+        snprintf(xr, sizeof(xr), "xmm%u", reg);
+        if (op2 == 0xc4) {
+          if (!nyr_x64_rm(b, n, &i, mr, rex, (mr >> 6) == 3 ? 4 : 2, other,
+                          sizeof(other)) || i >= n)
+            goto unsupported;
+          DIS_SET(m, "pinsrw");
+          snprintf(args, sizeof(args), "%s, %s, 0x%x", xr, other, b[i++]);
+        } else {
+          if ((mr >> 6) != 3 || i >= n)
+            goto unsupported;
+          unsigned src = (mr & 7) | ((rex & 1) ? 8 : 0);
+          DIS_SET(m, "pextrw");
+          snprintf(args, sizeof(args), "%s, xmm%u, 0x%x", nyr_x64_reg(reg, 4, rex), src, b[i++]);
+        }
+      } else if (op2 == 0x18 && i < n && ((b[i] >> 3) & 7) < 4 && (b[i] >> 6) != 3) {
+        unsigned char mr = b[i++];
+        char dst[128];
+        static const char *const pf[] = {"prefetchnta", "prefetcht0",
+                                         "prefetcht1", "prefetcht2"};
+        if (!nyr_x64_rm(b, n, &i, mr, rex, 1, dst, sizeof(dst)))
+          goto unsupported;
+        DIS_SET(m, pf[(mr >> 3) & 7]);
+        snprintf(args, sizeof(args), "%s", dst);
+      } else if (op2 == 0x70 && !op16 && (rep == 0xf2 || rep == 0xf3) && i < n) {
+        unsigned char mr = b[i++];
+        reg = ((mr >> 3) & 7) + ((rex & 4) ? 8 : 0);
+        char reg_name[16], rm_name[192];
+        snprintf(reg_name, sizeof(reg_name), "xmm%u", reg);
+        if (!nyr_x64_vec_rm(b, n, &i, mr, rex, 128, 16, rm_name,
+                            sizeof(rm_name)) ||
+            i >= n)
+          goto unsupported;
+        DIS_SET(m, rep == 0xf2 ? "pshuflw" : "pshufhw");
+        snprintf(args, sizeof(args), "%s, %s, 0x%x", reg_name, rm_name, b[i++]);
       } else if (op2 == 0x70 && op16 && !rep && i < n) {
         unsigned char mr = b[i++];
         reg = ((mr >> 3) & 7) + ((rex & 4) ? 8 : 0);
@@ -636,12 +778,53 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
                    : op2 == 0xef ? "pxor"
                                  : "psllq");
         snprintf(args, sizeof(args), "%s, %s", reg_name, rm_name);
-      } else if (op2 == 0x73 && op16 && !rep && i + 2 <= n) {
+      } else if (op16 && !rep && i < n && nyr_x64_sse_int_name(op2)) {
+        /* 66 0F packed-integer two-operand family (punpck*, pcmp*, padd*, ...) */
         unsigned char mr = b[i++];
-        if ((mr >> 6) != 3 || ((mr >> 3) & 7) != 6)
+        reg = ((mr >> 3) & 7) + ((rex & 4) ? 8 : 0);
+        char reg_name[16], rm_name[192];
+        snprintf(reg_name, sizeof(reg_name), "xmm%u", reg);
+        if (!nyr_x64_vec_rm(b, n, &i, mr, rex, 128, 16, rm_name,
+                            sizeof(rm_name)))
+          goto unsupported;
+        DIS_SET(m, nyr_x64_sse_int_name(op2));
+        snprintf(args, sizeof(args), "%s, %s", reg_name, rm_name);
+      } else if ((op2 == 0x7e && rep == 0xf3) || (op2 == 0xd6 && op16 && !rep)) {
+        /* movq xmm, xmm/m64 (F3 0F 7E) and movq xmm/m64, xmm (66 0F D6) */
+        if (i >= n)
+          goto unsupported;
+        unsigned char mr = b[i++];
+        reg = ((mr >> 3) & 7) + ((rex & 4) ? 8 : 0);
+        char reg_name[16], rm_name[192];
+        snprintf(reg_name, sizeof(reg_name), "xmm%u", reg);
+        if (!nyr_x64_vec_rm(b, n, &i, mr, rex, 128, 8, rm_name,
+                            sizeof(rm_name)))
+          goto unsupported;
+        DIS_SET(m, "movq");
+        if (op2 == 0x7e)
+          snprintf(args, sizeof(args), "%s, %s", reg_name, rm_name);
+        else
+          snprintf(args, sizeof(args), "%s, %s", rm_name, reg_name);
+      } else if ((op2 == 0x71 || op2 == 0x72 || op2 == 0x73) && op16 && !rep &&
+                 i + 2 <= n) {
+        /* 66 0F 71/72/73 /r ib: packed shift by immediate */
+        unsigned char mr = b[i++];
+        unsigned sub = (mr >> 3) & 7;
+        const char *nm = NULL;
+        if (op2 == 0x71)
+          nm = sub == 2 ? "psrlw" : sub == 4 ? "psraw" : sub == 6 ? "psllw" : NULL;
+        else if (op2 == 0x72)
+          nm = sub == 2 ? "psrld" : sub == 4 ? "psrad" : sub == 6 ? "pslld" : NULL;
+        else
+          nm = sub == 2   ? "psrlq"
+               : sub == 3 ? "psrldq"
+               : sub == 6 ? "psllq"
+               : sub == 7 ? "pslldq"
+                          : NULL;
+        if ((mr >> 6) != 3 || !nm)
           goto unsupported;
         unsigned dest = (mr & 7) | ((rex & 1) ? 8 : 0);
-        DIS_SET(m, "psllq");
+        DIS_SET(m, nm);
         snprintf(args, sizeof(args), "xmm%u, 0x%x", dest, b[i++]);
       } else if (op2 == 0x12 && rep == 0xf2 && i < n) {
         unsigned char mr = b[i++];
@@ -1583,6 +1766,11 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
         mn = "cmp";
         acc = 1;
         break;
+      case 0xa8:
+      case 0xa9:
+        mn = "test";
+        acc = 1;
+        break;
       case 0x89:
         mn = "mov";
         break;
@@ -1759,7 +1947,7 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
         } else if (op == 0xd2 || op == 0xd3) {
           snprintf(args, sizeof(args), "%s, cl", dst);
         } else {
-          snprintf(args, sizeof(args), "%s", dst);
+          snprintf(args, sizeof(args), "%s, 0x1", dst);
         }
       } else if (op == 0x80 || op == 0x81 || op == 0x83 || op == 0xc6 ||
                  op == 0xc7) {
@@ -1786,6 +1974,8 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
         i += imm;
         const char *imn = op == 0xc6 || op == 0xc7 ? "mov"
                           : reg == 0               ? "add"
+                          : reg == 2               ? "adc"
+                          : reg == 3               ? "sbb"
                           : reg == 5               ? "sub"
                           : reg == 7               ? "cmp"
                           : reg == 4               ? "and"

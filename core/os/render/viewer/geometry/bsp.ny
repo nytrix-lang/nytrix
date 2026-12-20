@@ -11,10 +11,15 @@ def int HEADER=4
 def int STRIDE=8
 
 fn nodes(ptr p) int { p ? int(read_f(p,1)) : 0 }
+
 fn oblique_nodes(ptr p) int { p ? int(read_f(p,2)) : 0 }
+
 fn _node(int id) int { HEADER+STRIDE*id }
+
 fn _indices(ptr p) int { HEADER+2*STRIDE*int(read_f(p,0)) }
+
 fn _face(ptr p,int i) int { int(read_f(p,_indices(p)+i)) }
+
 fn _swap(ptr p,int i,int j) {
    if i==j { return }
    def int base=_indices(p)
@@ -81,7 +86,7 @@ fn _build(ptr p,ptr source,int first,int end,int depth) int {
    write_f(p,at,px) write_f(p,at+1,py) write_f(p,at+2,pz) write_f(p,at+3,split)
    write_f(p,at+4,float(l)) write_f(p,at+5,float(r-l))
    if (abs(px)>1e-8 && abs(py)>1e-8) || (abs(px)>1e-8 && abs(pz)>1e-8) ||
-      (abs(py)>1e-8 && abs(pz)>1e-8) { write_f(p,2,read_f(p,2)+1.0) }
+   (abs(py)>1e-8 && abs(pz)>1e-8) { write_f(p,2,read_f(p,2)+1.0) }
    if l>first { write_f(p,at+6,float(_build(p,source,first,l,depth+1))) }
    if r<end { write_f(p,at+7,float(_build(p,source,r,end,depth+1))) }
    id
@@ -169,12 +174,12 @@ fn _trace(ptr p,ptr source,int id,ptr work,f64 x,f64 y,f64 z,f64 dx,f64 dy,f64 d
 }
 
 fn hit(ptr q,ptr p,ptr source,ptr work,f64 x,f64 y,f64 z,f64 dx,f64 dy,f64 dz,
-      f64 limit,bool shadow=false,int face_slot=-1) bool {
+   f64 limit,bool shadow=false,int face_slot=-1) bool {
    "Exact closest/double-sided or any-hit query, in the rays.hit ABI.
-   Caller supplies 3 f64 work slots; slot 2 accumulates triangle tests."
+   Caller supplies 3 f64 work slots ; slot 2 accumulates triangle tests."
    if !p || !source || !work || (!shadow && !q) || !(limit>1e-7 && limit<=1e100) ||
-      !(abs(x)<=1e100 && abs(y)<=1e100 && abs(z)<=1e100 &&
-        abs(dx)<=1e100 && abs(dy)<=1e100 && abs(dz)<=1e100) { return false }
+   !(abs(x)<=1e100 && abs(y)<=1e100 && abs(z)<=1e100 &&
+      abs(dx)<=1e100 && abs(dy)<=1e100 && abs(dz)<=1e100) { return false }
    write_f(work,0,limit) write_f(work,1,0.0)
    if _trace(p,source,0,work,x,y,z,dx,dy,dz,shadow) && shadow { return true }
    def int a=int(read_f(work,1))

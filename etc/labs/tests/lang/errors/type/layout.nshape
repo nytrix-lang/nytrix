@@ -1,0 +1,59 @@
+shape layout-duplicate-field {
+  family "compiler-errors/layout"
+  generator "error"
+  features ["error", "layout", "negative", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+
+  expect_message "duplicate field 'x' in layout 'Bad'"
+  source ny <<'NY'
+use core
+
+@repr(c) struct Bad {
+   int x
+   int x
+}
+
+print(1)
+NY
+}
+
+shape type-layout-member-unknown {
+  family "compiler-errors/type"
+  generator "error"
+  features ["error", "type", "negative", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+
+  expect_message "unknown member 'y' for layout 'HMPair'"
+  source ny <<'NY'
+use core
+
+@repr(c) struct HMPair {
+   i32 x
+}
+
+def *HMPair p = nil
+print(p.y)
+NY
+}
+
+shape type-layout-unknown-field {
+  family "compiler-errors/type"
+  generator "error"
+  features ["error", "type", "negative", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+
+  expect_message "unknown field 'missing' in layout 'BadLayout'"
+  source ny <<'NY'
+use core
+
+@repr(c) struct BadLayout {
+   i32 x
+}
+
+def ptr p = malloc(__layout_size("BadLayout"))
+load_layout(p, "BadLayout", "missing")
+NY
+}

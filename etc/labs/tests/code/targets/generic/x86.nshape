@@ -1,0 +1,494 @@
+shape x86_call3_target {
+  family "runtime-native/x86-target-call"
+  generator "native"
+  features [native x86 target call]
+  template ny-test-case
+  flags "--emit-asm=/tmp/nytrix-native-x86-call3-target.s --native-backend x86"
+  expect compile_and_run
+  source ny <<'NY'
+fn add3(i64 a, i64 b, i64 c) i64 { a + b + c }
+add3(1, 2, 3)
+NY
+}
+
+shape x86_call7_target {
+  family "runtime-native/x86-target-call"
+  generator "native"
+  features [native x86 target call]
+  template ny-test-case
+  flags "--emit-asm=/tmp/nytrix-native-x86-call7-target.s --native-backend x86"
+  expect compile_and_run
+  source ny <<'NY'
+fn add7(i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 g) i64 { a + b + c + d + e + f + g }
+add7(1, 2, 3, 4, 5, 6, 7)
+NY
+}
+
+shape x86_call9_target {
+  family "runtime-native/x86-target-call"
+  generator "native"
+  features [native x86 target call]
+  template ny-test-case
+  flags "--emit-asm=/tmp/nytrix-native-x86-call9-target.s --native-backend x86"
+  expect compile_and_run
+  source ny <<'NY'
+fn sum9(i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 g, i64 h, i64 i) i64 { a + b + c + d + e + f + g + h + i }
+sum9(1, 2, 3, 4, 5, 6, 7, 8, 9)
+NY
+}
+
+shape x86_case_target {
+  family "runtime-native"
+  generator "native"
+  features [native nyir case x86 target]
+  template ny-test-case
+  flags "--emit-asm=/tmp/nytrix-native-x86-case-target.s --native-backend x86 -no-std"
+  expect compile_and_run
+  source ny <<'NY'
+fn classify(v) {
+  match v {
+    1..9 if v % 2 == 0 -> 20
+    1..9 -> 10
+    _ -> 0
+  }
+}
+
+classify(4) + classify(5) + classify(12)
+NY
+}
+
+shape x86_target_deref_assign {
+  family "runtime-native"
+  generator "native"
+  features [native x86 target pointer deref assign]
+  template ny-test-case
+  flags "--native --nyr-run --native-backend x86 --emit-asm /tmp/nytrix-native-x86-deref-assign.s"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn ptr_assign() i64 {
+  def *int p = malloc(8)
+  if p == nil { return 0 }
+  *p = 42
+  def i64 v = *p
+  free(p)
+  v
+}
+
+ptr_assign()
+NY
+}
+
+shape x86_target_deref {
+  family "runtime-native"
+  generator "native"
+  features [native x86 target pointer deref]
+  template ny-test-case
+  flags "--native --nyr-run --native-backend x86 --emit-asm /tmp/nytrix-native-x86-deref.s"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn ptr_deref() i64 {
+  def *int p = malloc(8)
+  if p == nil { return 0 }
+  store64_i(p, 42)
+  def i64 v = *p
+  free(p)
+  v
+}
+
+ptr_deref()
+NY
+}
+
+shape native_x86_f32_arith {
+  family "runtime-native"
+  generator "native"
+  features [native x86 oracle f32]
+  template ny-test-case
+  flags "--native-backend x86 --native-result-oracle=4599075939685498880"
+  expect compile_and_run
+  source ny <<'NY'
+def f32 a = 0.1
+def f32 b = 0.2
+def f64 c = a + b
+c
+NY
+}
+
+shape native_x86_f32_call {
+  family "runtime-native"
+  generator "native"
+  features [native x86 oracle f32 call]
+  template ny-test-case
+  flags "--native-backend x86 --native-result-oracle=4599075939685498880"
+  expect compile_and_run
+  source ny <<'NY'
+fn add(f32 a, f32 b) f32 {
+  a + b
+}
+
+def f64 y = add(0.1, 0.2)
+y
+NY
+}
+
+shape native_x86_f32_compare {
+  family "runtime-native"
+  generator "native"
+  features [native x86 oracle f32 compare]
+  template ny-test-case
+  flags "--native-backend x86 --native-result-oracle=1"
+  expect compile_and_run
+  source ny <<'NY'
+def f32 a = 0.1
+def f32 b = 0.2
+def f32 c = a + b
+def f32 t = 0.30000001
+c == t
+NY
+}
+
+shape native_x86_f32_regalloc {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 object oracle f32 regalloc]
+  template ny-test-case
+  flags "--native-backend x86_64 --native-result-oracle=1101332480"
+  expect compile_and_run
+  source ny <<'NY'
+fn combine(f32 a, f32 b, f32 c, f32 d) f32 {
+  def sum = a + b
+  def delta = c - d
+  sum * delta
+}
+combine(1.5, 2.25, 10.0, 4.5)
+NY
+}
+
+shape native_x86_f64_arith {
+  family "runtime-native"
+  generator "native"
+  features [native x86 oracle f64]
+  template ny-test-case
+  flags "--native-backend x86 --native-result-oracle=4615626668101337088"
+  expect compile_and_run
+  source ny <<'NY'
+def a = 1.5
+def b = 2.25
+a + b
+NY
+}
+
+shape native_x86_f64_call {
+  family "runtime-native"
+  generator "native"
+  features [native x86 oracle f64 call]
+  template ny-test-case
+  flags "--native-backend x86 --native-result-oracle=4615626668101337088"
+  expect compile_and_run
+  source ny <<'NY'
+fn val() f64 {
+  3.75
+}
+
+val()
+NY
+}
+
+shape native_x86_f64_compare_lt {
+  family "runtime-native"
+  generator "native"
+  features [native x86 oracle f64 compare]
+  template ny-test-case
+  flags "--native --run --native-backend x86 --native-result-oracle=8"
+  expect compile_and_run
+  source ny <<'NY'
+fn lt(f64 x, f64 y) bool {
+  x < y
+}
+
+lt(1.5, 2.25)
+NY
+}
+
+shape native_x86_f64_compare {
+  family "runtime-native"
+  generator "native"
+  features [native x86 oracle f64 compare]
+  template ny-test-case
+  flags "--native --run --native-backend x86 --native-result-oracle=8"
+  expect compile_and_run
+  source ny <<'NY'
+fn gt(f64 x, f64 y) bool {
+  x > y
+}
+
+gt(2.25, 1.5)
+NY
+}
+
+shape native_x86_f64_params {
+  family "runtime-native"
+  generator "native"
+  features [native x86 oracle f64 call params]
+  template ny-test-case
+  flags "--native-backend x86 --native-result-oracle=4615626668101337088"
+  expect compile_and_run
+  source ny <<'NY'
+fn add(f64 x, f64 y) f64 {
+  x + y
+}
+
+add(1.5, 2.25)
+NY
+}
+
+shape native_x86_f64_regalloc_call {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 object oracle f64 regalloc call abi]
+  template ny-test-case
+  flags "--native-backend x86_64 --native-result-oracle=4624070917402656768"
+  expect compile_and_run
+  source ny <<'NY'
+fn twice(f64 value) f64 {
+  value + value
+}
+fn after_call(f64 value) f64 {
+  def doubled = twice(value)
+  doubled * 2.0
+}
+after_call(3.5)
+NY
+}
+
+shape native_x86_f64_regalloc_cfg {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 object oracle f64 regalloc cfg]
+  template ny-test-case
+  flags "--native-backend x86_64 --native-result-oracle=4627589354611539968"
+  expect compile_and_run
+  source ny <<'NY'
+fn branch_sum(f64 x, bool choose) f64 {
+  if choose {
+    (x * x) + (x * x)
+  } else {
+    (x * x) - (x * x)
+  }
+}
+branch_sum(3.5, true)
+NY
+}
+
+shape native_x86_f64_regalloc_mixed {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 object oracle f64 regalloc mixed]
+  flags "-O1 --native-backend x86_64 --native-result-oracle=4"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+fn score() int {
+  mut a = 1.5
+  mut b = 0.75
+  mut hits = 0
+  {
+    a = a + b * 0.000001
+    b = b + a * 0.0000005
+    if a > b { hits = hits + 1 }
+    a = a + b * 0.000001
+    b = b + a * 0.0000005
+    if a > b { hits = hits + 1 }
+    a = a + b * 0.000001
+    b = b + a * 0.0000005
+    if a > b { hits = hits + 1 }
+    a = a + b * 0.000001
+    b = b + a * 0.0000005
+    if a > b { hits = hits + 1 }
+  }
+  return hits
+}
+print(score())
+score()
+NY
+}
+
+shape native_x86_f64_regalloc_pointer {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 object oracle f64 regalloc pointer memory]
+  template ny-test-case
+  flags "--native-only --native-backend x86_64 --native-result-oracle=4.5"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn pointer_round_trip() f64 {
+  def *f64 p = malloc(8)
+  if p == nil { return 0.0 }
+  store64_f64(p, 3.5)
+  def f64 value = load64_f64(p)
+  free(p)
+  value + 1.0
+}
+pointer_round_trip()
+NY
+}
+
+shape native_x86_f64_regalloc {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 object oracle f64 regalloc]
+  template ny-test-case
+  flags "--native-backend x86_64 --native-result-oracle=4626498639076786176"
+  expect compile_and_run
+  source ny <<'NY'
+fn combine(f64 a, f64 b, f64 c, f64 d) f64 {
+  def sum = a + b
+  def delta = c - d
+  sum * delta
+}
+combine(1.5, 2.25, 10.0, 4.5)
+NY
+}
+
+shape native_x86_64_flto_whole_program {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 nyir whole-program lto inline]
+  template ny-test-case
+  flags "--native-backend x86_64 -O0 -flto --native-result-oracle=42"
+  expect compile_and_run
+  source ny <<'NY'
+fn seed(i64 value) i64 { value + 1 }
+fn answer(i64 value) i64 { seed(value) * 2 }
+answer(20)
+NY
+}
+
+shape x86_for_range_target {
+  family "runtime-native"
+  generator "native"
+  features [native nyir for range x86 target]
+  template ny-test-case
+  flags "--emit-asm=/tmp/nytrix-native-x86-for-range-target.s --native-backend x86"
+  expect compile_and_run
+  source ny <<'NY'
+mut s = 0
+for i in 0..4 {
+  s += i
+}
+s
+NY
+}
+
+shape native_x86_gpr_scratch_call_pressure {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 regalloc memory calls pressure]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; -O0; -O3"
+  timeout 25
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.tbuf
+
+@noinline
+fn pressure(ptr p, int a, int b, int c, int d, int e, int f,
+            int g, int h, int i, int j, int k) int {
+  i64buf_store(p, 0, k)
+  a + b + c + d + e + f + g + h + i + j + k
+}
+
+@noinline
+fn clobber(int a, int b, int c, int d, int e, int f) int {
+  a + b + c + d + e + f
+}
+
+@noinline
+fn across_call(int a, int b, int c, int d, int e, int f,
+               int g, int h, int i, int j, int k) int {
+  def result = clobber(101, 102, 103, 104, 105, 106)
+  result + a + b + c + d + e + f + g + h + i + j + k
+}
+
+def p = i64buf_new(1)
+assert(pressure(p, 1,2,3,4,5,6,7,8,9,10,11) == 66, "live GPR values")
+assert(i64buf_load(p, 0) == 11, "store scratch preserves address")
+assert(across_call(1,2,3,4,5,6,7,8,9,10,11) == 687,
+       "caller-saved registers are not live across calls")
+print("GPR_PRESSURE_OK")
+NY
+}
+
+shape x86_logical_target {
+  family "runtime-native"
+  generator "native"
+  features [native nyir logical x86 target]
+  template ny-test-case
+  flags "--emit-asm=/tmp/nytrix-native-x86-logical-target.s --native-backend x86"
+  expect compile_and_run
+  source ny <<'NY'
+def a = 1
+def b = 0
+(a || b) + (a && b)
+NY
+}
+
+shape x86_loop_break_target {
+  family "runtime-native"
+  generator "native"
+  features [native nyir loop break x86 target]
+  template ny-test-case
+  flags "--emit-asm=/tmp/nytrix-native-x86-loop-break-target.s --native-backend x86"
+  expect compile_and_run
+  source ny <<'NY'
+def x = 7
+while 1 {
+  break
+}
+x
+NY
+}
+
+shape x86_target_pointer_memory {
+  family "runtime-native"
+  generator "native"
+  features [native x86 target pointer memory]
+  template ny-test-case
+  flags "--native --nyr-run --native-backend x86 --emit-asm /tmp/nytrix-native-x86-pointer-memory.s"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn ptr_mem() i64 {
+  def *int p = malloc(8)
+  if p == nil { return 0 }
+  store64_i(p, 41)
+  def i64 v = load64_i(p)
+  free(p)
+  v + 1
+}
+
+ptr_mem()
+NY
+}
+
+shape x86_ternary_target {
+  family "runtime-native"
+  generator "native"
+  features [native nyir ternary x86 target]
+  template ny-test-case
+  flags "--emit-asm=/tmp/nytrix-native-x86-ternary-target.s --native-backend x86"
+  expect compile_and_run
+  source ny <<'NY'
+def a = 7
+def b = 3
+a > b ? a * 6 : b * 100
+NY
+}

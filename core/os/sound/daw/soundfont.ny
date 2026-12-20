@@ -9,6 +9,7 @@ use core.os.prim as os
 use core.str as str
 
 def int CHANNELS=64
+
 ;; A raw record retains its own library reference and prebound C functions.
 ;; No mutable global loader state races independent project/control threads.
 def int LIB=0,SETTINGS=8,SYNTH=16,SFID=24
@@ -16,7 +17,6 @@ def int DELETE_SYNTH=32,DELETE_SETTINGS=40,NOTE_ON=48,NOTE_OFF=56
 def int PANIC=64,BEND=72,PRESSURE=80,CC=88,WRITE_FLOAT=96
 def int KEY_PRESSURE=104,PITCH_SENS=112
 def int HANDLE_BYTES=120
-
 #windows {
    #link "kernel32"
    extern "" {
@@ -48,8 +48,8 @@ fn _supported() bool {
 fn _fluid_library() any {
    if !_supported() { return 0 }
    def list names=os.IS_WINDOWS ? ["libfluidsynth-3.dll","fluidsynth-3.dll","libfluidsynth.dll"] :
-      (os.IS_MACOS ? ["libfluidsynth.3.dylib","/opt/homebrew/lib/libfluidsynth.3.dylib","/usr/local/lib/libfluidsynth.3.dylib","libfluidsynth.dylib"] :
-       ["libfluidsynth.so.3","libfluidsynth.so"])
+   (os.IS_MACOS ? ["libfluidsynth.3.dylib","/opt/homebrew/lib/libfluidsynth.3.dylib","/usr/local/lib/libfluidsynth.3.dylib","libfluidsynth.dylib"] :
+      ["libfluidsynth.so.3","libfluidsynth.so"])
    for name in names {
       def lib=_library(name)
       if !lib { continue }
@@ -83,12 +83,12 @@ fn _abi_library() any {
    ;; dynamic FFI integer call gates cannot marshal this mixed signature.
    ;; libffi is used only while preparing a synth (never during rendering).
    def list names=os.IS_WINDOWS ? ["libffi-8.dll","libffi-7.dll","libffi.dll"] :
-      (os.IS_MACOS ? ["/usr/lib/libffi.dylib","libffi.dylib"] : ["libffi.so.8","libffi.so.7","libffi.so"])
+   (os.IS_MACOS ? ["/usr/lib/libffi.dylib","libffi.dylib"] : ["libffi.so.8","libffi.so.7","libffi.so"])
    for name in names {
       def lib=_library(name)
       if !lib { continue }
       if ffi.dlsym(lib,"ffi_prep_cif") && ffi.dlsym(lib,"ffi_call") &&
-         ffi.dlsym(lib,"ffi_type_pointer") && ffi.dlsym(lib,"ffi_type_double") && ffi.dlsym(lib,"ffi_type_sint32") {
+      ffi.dlsym(lib,"ffi_type_pointer") && ffi.dlsym(lib,"ffi_type_double") && ffi.dlsym(lib,"ffi_type_sint32") {
          return lib
       }
       _=ffi.dlclose(lib)
@@ -211,7 +211,7 @@ fn open(str path,int rate,int bank=0,int program=0) ptr {
       ;; Channel 9 must not silently select the GM percussion bank. Explicit
       ;; selection also permits a percussion preset on any independent slot.
       if ffi.any3(type,synth,ch,bank==128 ? 1 : 0)!=0 ||
-         ffi.any5(select,synth,ch,sfid,bank,program)!=0 {
+      ffi.any5(select,synth,ch,sfid,bank,program)!=0 {
          close(h)
          return 0
       }
@@ -243,6 +243,7 @@ fn presets(str path) list {
 }
 
 fn _channel(int ch) bool { ch>=0 && ch<CHANNELS }
+
 fn _midi(int v) bool { v>=0 && v<=127 }
 
 fn note_on(ptr h,int note,int velocity,int channel=0) bool {
@@ -253,7 +254,7 @@ fn note_on(ptr h,int note,int velocity,int channel=0) bool {
 
 fn note_off(ptr h,int note,int channel=0) bool {
    h && _channel(channel) && _midi(note) &&
-      ffi.any3(_fn(h,NOTE_OFF),load64(h,SYNTH),channel,note)==0
+   ffi.any3(_fn(h,NOTE_OFF),load64(h,SYNTH),channel,note)==0
 }
 
 fn all_sounds_off(ptr h,int channel=-1) bool {
@@ -270,27 +271,27 @@ fn all_sounds_off(ptr h,int channel=-1) bool {
 fn pitch_bend(ptr h,int value,int channel=0) bool {
    "14-bit MIDI pitch bend; center is 8192."
    h && _channel(channel) && value>=0 && value<=16383 &&
-      ffi.any3(_fn(h,BEND),load64(h,SYNTH),channel,value)==0
+   ffi.any3(_fn(h,BEND),load64(h,SYNTH),channel,value)==0
 }
 
 fn pitch_sensitivity(ptr h,int semitones,int channel=0) bool {
    h && _channel(channel) && _midi(semitones) &&
-      ffi.any3(_fn(h,PITCH_SENS),load64(h,SYNTH),channel,semitones)==0
+   ffi.any3(_fn(h,PITCH_SENS),load64(h,SYNTH),channel,semitones)==0
 }
 
 fn pressure(ptr h,int value,int channel=0) bool {
    h && _channel(channel) && _midi(value) &&
-      ffi.any3(_fn(h,PRESSURE),load64(h,SYNTH),channel,value)==0
+   ffi.any3(_fn(h,PRESSURE),load64(h,SYNTH),channel,value)==0
 }
 
 fn key_pressure(ptr h,int note,int value,int channel=0) bool {
    h && _channel(channel) && _midi(note) && _midi(value) &&
-      ffi.any4(_fn(h,KEY_PRESSURE),load64(h,SYNTH),channel,note,value)==0
+   ffi.any4(_fn(h,KEY_PRESSURE),load64(h,SYNTH),channel,note,value)==0
 }
 
 fn cc(ptr h,int controller,int value,int channel=0) bool {
    h && _channel(channel) && _midi(controller) && _midi(value) &&
-      ffi.any4(_fn(h,CC),load64(h,SYNTH),channel,controller,value)==0
+   ffi.any4(_fn(h,CC),load64(h,SYNTH),channel,controller,value)==0
 }
 
 fn render(ptr h,ptr pcm,int frames) bool {

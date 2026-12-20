@@ -61,6 +61,7 @@ fn _default_options() dict {
       "dump_delay_frames": -1, "timeout_sec": -1.0,
       "profile": false, "profile_frame_trace": false, "render_trace": false,
       "frame_trace": false, "frame_print_every": false, "profile_dir": "",
+      "render_introspect": false,
       "render_backend": "", "verbose": false, "help": false
    }
 }
@@ -73,7 +74,7 @@ fn _set_headless(out, bool bench=false, bool sim=false) {
 }
 
 fn _parse_mode_option(out, str key) bool {
-   if key == "--museum-motion" || key == "--museum-servo" {
+   if key == "--museum-chamber" || key == "--museum-motion" || key == "--museum-servo" {
       if !out.contains("scene_index") { out["scene_index"] = museum.embedded_scene }
    } elif key == "--headless" {
       _set_headless(out)
@@ -113,6 +114,8 @@ fn _parse_switch_option(out, str key) bool {
       out["dump_missing"] = true
    } elif key == "--ms-profile" || key == "--msprofile" || key == "--profile-ms" {
       out["profile"] = true
+   } elif key == "--render-introspect" || key == "--introspect" || key == "--render-inspect" {
+      out["render_introspect"] = true
    } elif key == "--render-trace" {
       out["profile"] = true
       out["profile_frame_trace"] = true
@@ -237,8 +240,8 @@ fn startup_plan(args, one_arg_cmds=[]) dict {
          i += 1
          continue
       }
-      if token_l == "--museum-motion" || token_l == "--museum-servo" {
-         direct_scene = token_l=="--museum-motion" ? museum.mannequin : museum.servo
+      if token_l == "--museum-chamber" || token_l == "--museum-motion" || token_l == "--museum-servo" {
+         direct_scene = token_l=="--museum-chamber" ? museum.chamber : token_l=="--museum-motion" ? museum.mannequin : museum.servo
          actions = actions.append({"kind":"scene","value":direct_scene})
          i += 1
          continue
@@ -352,10 +355,12 @@ fn print_help() any {
    _ui_help_line("--studio", "Vulkan shadows, horizon AO, indirect light, bloom and AgX")
    _ui_help_line("--spawn NODE", "Duplicate a mesh from the active glTF by node index")
    _ui_help_line("--physics ACTION", "play, pause, step N, reset, ragdoll, drive, react, nudge, walk, fly, record, replay, colliders, bvh, hide")
-   _ui_help_line("--shading MODE", "Vulkan shading modes include lit, normals, mr, ao and gi")
+   _ui_help_line("--shading MODE", "Inspect lit, normals, mr, ao, gi or wireframe")
    _ui_help_line("F3", "toggle the compact all-in-one frame profiler HUD")
    _ui_help_line("F3 + Tab/arrows", "cycle optional HUD focus modes")
    _ui_help_line("--museum", "generate the native Museum demo (default when no scene is selected)")
+   _ui_help_line("museum tests", "list in-memory diagnostics, e.g. load museum:probe/morph-targets-12")
+   _ui_help_line("--museum-chamber", "generate the isolated physics chamber")
    _ui_help_line("--museum-motion", "generate the native animated Motion Lab")
    _ui_help_line("--museum-servo", "generate the native animated Servo Lab")
    _ui_help_line("--empty", "start with an empty viewport instead of the Museum")
@@ -388,6 +393,7 @@ fn print_help() any {
    _ui_help_line("-v, --verbose", "bounded startup/input/render diagnostics")
    _ui_help_line("-vv", "compact deep diagnostics/profiler summaries")
    _ui_help_line("--trace-spam", "last-resort per-stage/per-glyph/per-frame tracing")
+   _ui_help_line("--render-introspect", "rank render bottlenecks and print tuning flags")
    _ui_help_line("--render-trace", "print render frame trace")
    print("")
    print(_ui_cli_color("1;33", "Examples"))

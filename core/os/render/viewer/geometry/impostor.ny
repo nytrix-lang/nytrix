@@ -1,6 +1,5 @@
 ;; Orthographic, alpha-cutout impostor atlas baked against an authored BVH.
 module core.os.render.viewer.geometry.impostor(view_count,columns,rows,basis,nearest,bake_tile)
-
 use core
 use core.math (sqrt,max,min)
 use core.math.physics.bvh as tri
@@ -17,7 +16,7 @@ fn _code(int index) int {
    def int ring=(index-25)%16
    def int layer=int((index-25)/16)+1
    def int offset=ring<5 ? ring : ring>=11 ? ring+9 :
-      (int((ring-5)/2)+1)*5+((ring-5)%2)*4
+   (int((ring-5)/2)+1)*5+((ring-5)%2)*4
    layer*25+offset
 }
 

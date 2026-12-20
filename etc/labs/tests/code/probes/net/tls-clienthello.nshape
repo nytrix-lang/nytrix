@@ -1,0 +1,39 @@
+shape tls13_client_hello_parser_bounds {
+  suite "native"
+  family "net"
+  generator "deterministic"
+  features [tls13 client-hello parser x25519 alpn sni]
+  timeout 60
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.net.tls13 (tls13_client_hello, tls13_handshake_message, tls13_parse_client_hello, tls13_random_bytes)
+
+def random=tls13_random_bytes(32)
+def share=tls13_random_bytes(32)
+def hello=tls13_client_hello("example.test",random,share,[7,8,9],"h2")
+def hs=tls13_handshake_message(hello)
+assert(hs.get("ok",false),"ClientHello handshake framing: "+to_str(hello.len)+"/"+
+   to_str(((int(hello[1])&255)<<16)|((int(hello[2])&255)<<8)|(int(hello[3])&255)))
+def parsed=tls13_parse_client_hello(hello)
+assert(parsed.get("ok",false),"valid ClientHello parses: "+to_str(parsed))
+assert_eq(parsed.get("sni",""),"example.test","SNI extracted")
+assert_eq(parsed.get("session_id",[]),[7,8,9],"legacy session id preserved")
+assert_eq(parsed.get("key_share",[]),share,"X25519 key share extracted")
+assert(parsed.get("cipher_suites",[]).contains(0x1301),"AES-128-GCM suite detected")
+assert(parsed.get("signature_algorithms",[]).contains(0x0807),"Ed25519 signature scheme detected")
+assert(parsed.get("signature_algorithms",[]).contains(0x0809) &&
+   parsed.get("signature_algorithms",[]).contains(0x080a) &&
+   parsed.get("signature_algorithms",[]).contains(0x080b),
+   "RSA-PSS subjectPublicKeyInfo schemes advertised")
+assert_eq(parsed.get("alpn",[]),["h2"],"offered ALPN protocols extracted")
+mut truncated=[]
+mut i=0
+while i<hello.len-1 { truncated=truncated.append(hello[i]) i+=1 }
+assert(!tls13_parse_client_hello(truncated).get("ok",false),"truncated ClientHello rejected")
+assert(!tls13_parse_client_hello([2,0,0,0]).get("ok",false),"non-ClientHello rejected")
+
+print("✓ TLS 1.3 ClientHello parser probe passed")
+NY
+}

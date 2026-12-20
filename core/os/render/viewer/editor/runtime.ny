@@ -80,6 +80,7 @@ mut int FONT_BODY_SIZE = 0
 mut int FONT_SMALL_SIZE = 0
 mut int FONT_MODELINE_SIZE = 0
 mut f64 TOP_H = 0.0
+
 ;; Editor-specific font defaults describe the shared 85% baseline. Layout
 ;; and input use one framebuffer scale, independent of temporary workspaces.
 mut f64 _code_scale = 0.85
@@ -90,66 +91,74 @@ mut f64 _code_status_h = 27.0
 mut f64 _code_top_h = 24.6
 
 fn _ui_px(f64 value) f64 { value*_code_ratio }
+
 fn _line_h() f64 { _code_line_h }
+
 fn _status_h() f64 { _code_status_h }
+
 fn _top_h() f64 { _code_top_h }
+
 fn _code_visible_rows(f64 edit_h) int { max(1,int((edit_h-_ui_px(12.0))/_line_h())) }
+
 fn _code_row_at(dict lay,f64 y,int scroll) int {
    int((y-float(lay.get("edit_y",0.0))-_ui_px(6.0))/_line_h())+scroll
 }
+
 fn _code_tree_visible(f64 h) int { project.visible_count(h/_code_ratio) }
+
 fn _code_tree_y(f64 y,int i) f64 { y+_ui_px(project.row_y(0.0,i)) }
+
 fn _code_tree_at(f64 px,f64 py,f64 pw,f64 ph,f64 x,f64 y,int n) int {
    project.row_at(0.0,0.0,pw/_code_ratio,ph/_code_ratio,(x-px)/_code_ratio,(y-py)/_code_ratio,n)
 }
+
 fn _code_outline_y(f64 y,int i) f64 { y+_ui_px(outline.row_y(0.0,i)) }
+
 fn _code_outline_at(f64 px,f64 py,f64 pw,f64 ph,f64 x,f64 y,int n) int {
    outline.row_at(0.0,0.0,pw/_code_ratio,ph/_code_ratio,(x-px)/_code_ratio,(y-py)/_code_ratio,n)
 }
 
 def UI_FONT_CANDIDATES = borrow([
-   "etc/assets/fonts/jetbrains.ttf",
-   "etc/assets/fonts/maplemono.ttf",
-   "/usr/share/fonts/TTF/JetBrainsMonoNerdFontMono-Regular.ttf",
-   "/usr/share/fonts/TTF/JetBrainsMonoNLNerdFontMono-Regular.ttf",
-   "/usr/share/fonts/OTF/FiraMonoNerdFontMono-Regular.otf",
-   "/usr/share/fonts/TTF/MesloLGSNerdFontMono-Regular.ttf",
-   "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-   "etc/assets/fonts/monocraft.ttf",
-])
-
+      "etc/assets/fonts/jetbrains.ttf",
+      "etc/assets/fonts/maplemono.ttf",
+      "/usr/share/fonts/TTF/JetBrainsMonoNerdFontMono-Regular.ttf",
+      "/usr/share/fonts/TTF/JetBrainsMonoNLNerdFontMono-Regular.ttf",
+      "/usr/share/fonts/OTF/FiraMonoNerdFontMono-Regular.otf",
+      "/usr/share/fonts/TTF/MesloLGSNerdFontMono-Regular.ttf",
+      "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+      "etc/assets/fonts/monocraft.ttf",
+   ])
 def CHROME_FONT_CANDIDATES = borrow([
-   "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
-   "/usr/share/fonts/TTF/DejaVuSans.ttf",
-   "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-   "etc/assets/fonts/jetbrains.ttf",
-])
-
+      "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+      "/usr/share/fonts/TTF/DejaVuSans.ttf",
+      "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+      "etc/assets/fonts/jetbrains.ttf",
+   ])
 def TITLE_FONT_CANDIDATES = borrow([
-   "etc/assets/fonts/jetbrains.ttf",
-   "etc/assets/fonts/maplemono.ttf",
-   "/usr/share/fonts/TTF/JetBrainsMonoNerdFontMono-Regular.ttf",
-   "etc/assets/fonts/monocraft.ttf",
-])
-
+      "etc/assets/fonts/jetbrains.ttf",
+      "etc/assets/fonts/maplemono.ttf",
+      "/usr/share/fonts/TTF/JetBrainsMonoNerdFontMono-Regular.ttf",
+      "etc/assets/fonts/monocraft.ttf",
+   ])
 def MODELINE_FONT_CANDIDATES = borrow([
-   "etc/assets/fonts/jetbrains.ttf",
-   "/usr/share/fonts/TTF/JetBrainsMonoNerdFontMono-Regular.ttf",
-   "/usr/share/fonts/TTF/JetBrainsMonoNLNerdFontMono-Regular.ttf",
-   "/usr/share/fonts/TTF/MesloLGSNerdFontMono-Regular.ttf",
-   "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-   "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-])
-
+      "etc/assets/fonts/jetbrains.ttf",
+      "/usr/share/fonts/TTF/JetBrainsMonoNerdFontMono-Regular.ttf",
+      "/usr/share/fonts/TTF/JetBrainsMonoNLNerdFontMono-Regular.ttf",
+      "/usr/share/fonts/TTF/MesloLGSNerdFontMono-Regular.ttf",
+      "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+      "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+   ])
 def RAIL_MIN_W = 38.0
 def EDIT_MIN_W = 56.0
 def DOCK_MIN_H = 34.0
 def EDIT_MIN_H = 28.0
 def PANE_MAX = 4096.0
-
 def int RENDER_BACKEND_MOCK = int(gfx.BACKEND_MOCK)
+
 struct EditorState { dict data }
+
 mut EditorState editor_state = EditorState(borrow(dict(0)))
+
 ;; Mutable borrowed view: keeps writes visible to the record owner across calls.
 mut dict _editor_values = borrow(dict(0))
 mut dict _rail_transition={}, _dock_transition={}, _inspector_transition={}
@@ -159,12 +168,15 @@ mut bool _terminal_closing=false
 
 fn _panel_snap() bool {
    ui_dump.env_truthy_cached("NY_UI_REDUCED_MOTION") ||
-      ui_dump.env_truthy_cached("NY_UI_HEADLESS") || ui_dump.env_truthy_cached("NYTRIX_UI_REPLAY")
+   ui_dump.env_truthy_cached("NY_UI_HEADLESS") || ui_dump.env_truthy_cached("NYTRIX_UI_REPLAY")
 }
 
 fn _rail_moving() bool { chrome.panel_motion_busy(_rail_transition) }
+
 fn _dock_moving() bool { chrome.panel_motion_busy(_dock_transition) }
+
 fn _inspector_moving() bool { chrome.panel_motion_busy(_inspector_transition) }
+
 fn _panels_moving() bool { _rail_moving() || _dock_moving() || _inspector_moving() }
 
 fn _terminal_open() bool { !_terminal_closing && termpane.is_open(_editor_get("term_state")) }
@@ -235,6 +247,7 @@ fn _rail_draw_layout(dict lay) dict {
    out["rail_w"]=full
    out
 }
+
 fn _editor_get(str name) any { borrow(_editor_values.get(name, nil)) }
 mut _render_mutex = 0
 mut _render_packet = []
@@ -247,6 +260,7 @@ mut _render_last_result = 0
 mut _render_thread_handle = 0
 mut _render_started = false
 mut _render_start_ok = false
+
 ;; These immutable packets own their packed geometry. A frame only borrows
 ;; them; replacing or freeing one requires draining the render worker first.
 mut _tree_draw_key = ""
@@ -350,7 +364,7 @@ fn _workspace_pending() bool {
 
 fn _workspace_key(any data) bool {
    is_dict(data) && int(data.get("key",0)) == key.KEY_M &&
-      int(data.get("mods",data.get("mod",0))) == (key.MOD_CONTROL | key.MOD_SHIFT)
+   int(data.get("mods",data.get("mod",0))) == (key.MOD_CONTROL | key.MOD_SHIFT)
 }
 
 fn _escape_filter(int typ,any data,bool palette_open=false) bool {
@@ -370,13 +384,13 @@ fn _escape_filter(int typ,any data,bool palette_open=false) bool {
 fn _workspace_filter_event(int typ, any data) bool {
    if !is_dict(data) { return false }
    if typ==key.EVENT_KEY_PRESSED && int(data.get("action",1))==ACTION_REPEAT &&
-      int(data.get("mods",data.get("mod",0)))==(key.MOD_CONTROL | key.MOD_SHIFT) &&
-      (data.get("key")==key.KEY_M || data.get("key")==key.KEY_G) { return true }
+   int(data.get("mods",data.get("mod",0)))==(key.MOD_CONTROL | key.MOD_SHIFT) &&
+   (data.get("key")==key.KEY_M || data.get("key")==key.KEY_G) { return true }
    if typ == key.EVENT_KEY_CHAR || typ == key.EVENT_KEY_CHAR_MODS {
       def mods = int(data.get("mods",data.get("mod",0)))
       def cp = int(data.get("char",0))
       if (mods & (key.MOD_CONTROL | key.MOD_SHIFT)) == (key.MOD_CONTROL | key.MOD_SHIFT) &&
-         (cp == 77 || cp == 109 || cp == 13 || cp==71 || cp==103 || cp==7) { return true }
+      (cp == 77 || cp == 109 || cp == 13 || cp==71 || cp==103 || cp==7) { return true }
    }
    if typ == key.EVENT_MOUSE_BUTTON_RELEASED || typ == key.EVENT_MOUSE_BUTTON_PRESSED {
       def b = int(data.get("button",-1))
@@ -400,9 +414,9 @@ fn _workspace_request(str target="files") int {
       return 0
    }
    if termpane.pointer_dragging(_editor_get("term_state")) ||
-      _editor_get("st").get("drag_select",false) || _editor_get("st").get("drag_divider",false) ||
-      _editor_get("st").get("drag_terminal",false) || _editor_get("st").get("drag_scrollbar",false) ||
-      _editor_get("project_drag").get("armed",false) || gui.drag_active() {
+   _editor_get("st").get("drag_select",false) || _editor_get("st").get("drag_divider",false) ||
+   _editor_get("st").get("drag_terminal",false) || _editor_get("st").get("drag_scrollbar",false) ||
+   _editor_get("project_drag").get("armed",false) || gui.drag_active() {
       _status("Finish the current drag first")
       return 0
    }
@@ -658,10 +672,10 @@ fn _sidebar_event(dict lay,int typ,any data) bool {
       def captured=int(_editor_values.get("sidebar_pointer",0))
       def st=_editor_get("st")
       def editor_drag=st.get("drag_select",false) || st.get("drag_terminal",false) || st.get("drag_divider",false) ||
-         st.get("drag_scrollbar",false) || termpane.pointer_dragging(_editor_get("term_state"))
+      st.get("drag_scrollbar",false) || termpane.pointer_dragging(_editor_get("term_state"))
       def owns=modal || gui.any_popup_open() || gui.drag_active("manager-files") || captured!=0 ||
-         (!editor_drag && (rail || detail || gui.top_window_at(px,py)=="transfer")) ||
-         (typ==window.EVENT_DATA_DROP && focus=="files" && !data.contains("x"))
+      (!editor_drag && (rail || detail || gui.top_window_at(px,py)=="transfer")) ||
+      (typ==window.EVENT_DATA_DROP && focus=="files" && !data.contains("x"))
       if owns {
          if !move { files_workspace.sidebar_set_editor_state(host,st,project.root(_editor_get("project_state"))) }
          if press {
@@ -689,8 +703,8 @@ fn _sidebar_event(dict lay,int typ,any data) bool {
       return busy
    }
    def keyboard=typ==key.EVENT_KEY_PRESSED || typ==key.EVENT_KEY_RELEASED ||
-      typ==key.EVENT_KEY_CHAR || typ==key.EVENT_KEY_CHAR_MODS ||
-      typ==window.EVENT_TEXT_PREEDIT || typ==window.EVENT_TEXT_DELETE_SURROUNDING
+   typ==key.EVENT_KEY_CHAR || typ==key.EVENT_KEY_CHAR_MODS ||
+   typ==window.EVENT_TEXT_PREEDIT || typ==window.EVENT_TEXT_DELETE_SURROUNDING
    if !keyboard { return false }
    if busy || modal || gui.any_popup_open() || focus=="files" || files_workspace.sidebar_detail(host) {
       files_workspace.sidebar_set_editor_state(host,_editor_get("st"),project.root(_editor_get("project_state")))
@@ -912,7 +926,7 @@ fn _workspace_frame(f64 sw, f64 sh, int fps, f64 dt, bool ui_replay=false, int u
    }
    def drawn = scene_mode ? result==1 : input_mode ? input_view.frame(win,int(_editor_get("font_title")),int(_editor_get("font_body")),
       int(_editor_get("font_small")),sw,sh,fps,dt,n,capture || (auto_dump_on && !dump_done)) :
-      files_workspace.frame(host,win,sw,sh,fps)
+   files_workspace.frame(host,win,sw,sh,fps)
    if drawn {
       if capture && !gfx.snapshot(snapshot) { eprint("editor: could not save " + snapshot) }
       _editor_values["begin_fail_count"] = 0
@@ -923,7 +937,7 @@ fn _workspace_frame(f64 sw, f64 sh, int fps, f64 dt, bool ui_replay=false, int u
    def int next_fc = fc + 1
    if !input_mode && !scene_mode {
       _=_workspace_collect_request(host)
-      if ui_replay {
+      if ui_replay && !ALLOC_GATE {
          print("NYTRIX_UI_APP_STATE demo=editor workspace=files frame=" + to_str(next_fc) +
             " window=" + to_str(window.id(win)) + " page=" + to_str(host.get("state",{}).get("page",0)))
       }
@@ -950,7 +964,6 @@ mut any cursor_arrow = 0
 mut any cursor_text = 0
 mut any cursor_resize = 0
 mut any cursor_resize_ns = 0
-
 def SECTION_H = project.TREE_HEADER_H
 def EDITOR_TEXT_TOP = 6.0
 mut bool INPUT_TRACE = false
@@ -981,9 +994,10 @@ def TERM_TAB_MAX_W = 104.0
 def PANEL_SPLIT_HIT = 4.0
 def CARET_BLINK_SEC = 0.22
 def PROBE_TEXT = "abc\ndef\nghi\njkl\nmno\npqr\nstu\nvwx\nyz0\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve\nthirteen\nfourteen\nfifteen\nsixteen\nseventeen\neighteen\nnineteen\ntwenty\ntwenty-one\ntwenty-two\ntwenty-three\ntwenty-four\ntwenty-five\ntwenty-six\ntwenty-seven\ntwenty-eight\ntwenty-nine\nthirty\nthirty-one\nthirty-two\nthirty-three\nthirty-four\nthirty-five\nthirty-six\nthirty-seven\nthirty-eight\nthirty-nine\nforty"
-fn _light_canvas() bool { appearance.light_canvas(gui.theme_color("bg_canvas")) }
 
+fn _light_canvas() bool { appearance.light_canvas(gui.theme_color("bg_canvas")) }
 mut dict CODE_COLORS = {}
+
 fn _code_color(str role) any {
    gfx.color_alpha(CODE_COLORS.get(role, gui.theme_color("text")), 1.0)
 }
@@ -1157,6 +1171,8 @@ mut int OMNI_TRACE_FRAMES = 0
 mut int OMNI_TRACE_EVERY = 0
 mut bool PERF_ADVISOR = false
 mut bool PERF_LOG = false
+mut bool ALLOC_GATE = false
+mut int ALLOC_GATE_WARMUP = 0
 mut int PERF_ADVISOR_MIN_MS = 0
 mut int PERF_ADVISOR_LIMIT = 0
 mut int CACHE_SAVE_SECONDS = 0
@@ -1200,6 +1216,7 @@ fn _perf_analyze_pacing() int {
    _editor_values["perf_p95_ms"] = float(ranked.get(int(max(0, ceil(float(history.len) * 0.95) - 1)), 0.0))
    _editor_values["perf_worst_ms"] = float(ranked.get(history.len - 1, 0.0))
    _editor_values["perf_hitches"] = hitches
+   _editor_values["perf_p99_ms"] = float(ranked.get(int(max(0, ceil(float(history.len) * 0.99) - 1)), 0.0))
    0
 }
 
@@ -1214,7 +1231,6 @@ fn _perf_add_pacing_sample(f64 ms) int {
    _editor_values["perf_sample_count"] = int(_editor_get("perf_sample_count")) + 1
    if int(_editor_get("perf_sample_count")) % 16 == 0 || samples.len <= 2 { _perf_analyze_pacing() }
    0
-   _editor_values["perf_p99_ms"] = float(ranked.get(int(max(0, ceil(float(history.len) * 0.99) - 1)), 0.0))
 }
 
 fn _perf_reset() int {
@@ -1227,6 +1243,14 @@ fn _perf_reset() int {
    _editor_values["perf_worst_ms"] = 0.0
    _editor_values["perf_pacing_fps"] = 0
    _editor_values["perf_hitches"] = 0
+   _editor_values["perf_p99_ms"] = 0.0
+   _editor_values["perf_gc_collections"] = __heap_collect(10)
+   _editor_values["perf_gc_hitch_frames"] = 0
+   _editor_values["perf_gc_hitch_matches"] = 0
+   _editor_values["perf_gc_pending_collections"] = 0
+   _editor_values["perf_alloc_total"] = 0
+   _editor_values["perf_alloc_frames"] = 0
+   _editor_values["perf_alloc_max"] = 0
    0
 }
 
@@ -1241,11 +1265,6 @@ fn _inspector_close() int {
 }
 
 fn _inspector_open(int tab) int {
-   _editor_values["perf_p99_ms"] = 0.0
-   _editor_values["perf_gc_collections"] = __heap_collect(10)
-   _editor_values["perf_gc_hitch_frames"] = 0
-   _editor_values["perf_gc_hitch_matches"] = 0
-   _editor_values["perf_gc_pending_collections"] = 0
    if !bool(_editor_get("perf_visible")) { _perf_reset() }
    _editor_values["perf_visible"] = true
    _editor_values["inspector_tab"] = tab
@@ -1276,8 +1295,10 @@ fn _perf_smooth_stage(str name, int a, int b) int {
 }
 
 fn _perf_record(int t_start, int t_update, int t_events, int t_begin, int t_top, int t_rail,
-   int t_editor, int t_terminal, int t_status, int t_draw, int t_flush, int t_end) int {
+   int t_editor, int t_terminal, int t_status, int t_draw, int t_flush, int t_end, int alloc_start) int {
    if t_start <= 0 { return 0 }
+   mut int alloc_delta = 0
+   if ALLOC_GATE { alloc_delta = max(0, int(__runtime_alloc_count()) - alloc_start) }
    def last = int(_editor_get("perf_last_start_ns"))
    def interval_ms = last > 0 && t_start > last ? float(t_start - last) / 1000000.0 : 0.0
    def gc_collections = __heap_collect(10)
@@ -1314,12 +1335,35 @@ fn _perf_record(int t_start, int t_update, int t_events, int t_begin, int t_top,
    _perf_smooth_stage("perf_rail_ms", t_top, t_rail)
    _perf_smooth_stage("perf_editor_ms", t_rail, t_editor)
    _perf_smooth_stage("perf_status_ms", t_terminal, t_status)
+   if ALLOC_GATE {
+      if alloc_delta > 0 {
+         _editor_values["perf_alloc_total"] = int(_editor_get("perf_alloc_total")) + alloc_delta
+         _editor_values["perf_alloc_frames"] = int(_editor_get("perf_alloc_frames")) + 1
+      }
+      if alloc_delta > int(_editor_get("perf_alloc_max")) { _editor_values["perf_alloc_max"] = alloc_delta }
+   }
    0
 }
 
 fn _perf_log_summary() int {
-   if !PERF_LOG { return 0 }
+   if !PERF_LOG && !ALLOC_GATE { return 0 }
    _perf_analyze_pacing()
+   if ALLOC_GATE {
+      def int alloc_total = int(_editor_get("perf_alloc_total"))
+      def int alloc_frames = int(_editor_get("perf_alloc_frames"))
+      def int alloc_max = int(_editor_get("perf_alloc_max"))
+      def int p99_budget = int(common.env_int_clamped("NY_EDITOR_ALLOC_GATE_P99_MS", 20, 1, 100000))
+      print("[editor:alloc-gate] samples=" + to_str(int(_editor_get("perf_sample_count"))) +
+         " allocations=" + to_str(alloc_total) +
+         " alloc_frames=" + to_str(alloc_frames) +
+         " alloc_max=" + to_str(alloc_max) +
+         " p95=" + _perf_ms_label(float(_editor_get("perf_p95_ms"))) +
+         " p99=" + _perf_ms_label(float(_editor_get("perf_p99_ms"))) + "ms")
+      assert(alloc_total == 0, "editor frame path allocated " + to_str(alloc_total) + " times after warmup")
+      assert(float(_editor_get("perf_p99_ms")) <= float(p99_budget), "editor frame P99 exceeds " + to_str(p99_budget) + " ms")
+      print("EDITOR-ALLOC-GATE-OK")
+   }
+   if !PERF_LOG { return 0 }
    print("[editor:profile] samples=" + to_str(_editor_get("perf_samples").len) +
       " fps=" + to_str(int(_editor_get("perf_pacing_fps"))) +
       " avg=" + _perf_ms_label(float(_editor_get("perf_avg_ms"))) + "ms" +
@@ -1394,7 +1438,7 @@ fn _trace_frame(
       " total=" + _trace_ms(t0, t_end) +
       " vk.draws=" + to_str(int(rs.get("draws", 0))) +
       " vk.flush=" + to_str(int(rs.get("flush_total", 0))) +
-   " text=" + to_str(int(rs.get("prim_text_calls", 0))) + "/" + to_str(int(rs.get("prim_text_glyphs", 0))))
+      " text=" + to_str(int(rs.get("prim_text_calls", 0))) + "/" + to_str(int(rs.get("prim_text_glyphs", 0))))
    0
 }
 
@@ -1415,7 +1459,7 @@ fn _trace_draw(
       " editor=" + _trace_ms(t_rail, t_editor) +
       " terminal=" + _trace_ms(t_editor, t_terminal) +
       " status=" + _trace_ms(t_terminal, t_status) +
-   " popups=" + _trace_ms(t_status, t_popups))
+      " popups=" + _trace_ms(t_status, t_popups))
    0
 }
 
@@ -1516,6 +1560,7 @@ fn _editor_dynamic_ui_active() bool {
 }
 
 def dict _reuse_disabled={"enabled":false}
+
 fn _editor_reuse_opts(f64 sw, f64 sh) dict {
    def reuse_enabled = !_render_thread_handle && !_editor_get("sidebar_renderer") && _live_path=="" && ui_dump.env_truthy_cached("NY_UI_EDITOR_IDLE_REUSE")
    if !reuse_enabled { return _reuse_disabled }
@@ -1549,7 +1594,7 @@ fn _bench_finish() int {
       " backend=" + gfx.get_active_backend_name() +
       " reused=" + to_str(int(_editor_get("reuse_present_count"))) +
       " reused_streak=" + to_str(ui_reuse.reused_frames(_editor_get("reuse_state"))) +
-   " full_ready=" + to_str(ui_reuse.ready_frames(_editor_get("reuse_state"))))
+      " full_ready=" + to_str(ui_reuse.ready_frames(_editor_get("reuse_state"))))
    if gfx.get_active_backend_name() != "mock" {
       def rs = gfx.renderer_frame_stats()
       print("[editor:bench:renderer] backend=" + to_str(rs.get("backend", "")) +
@@ -1841,6 +1886,7 @@ fn _code_zoom_key(int k) int {
 }
 
 fn _zoom_editor_font(int delta) int { _code_zoom_key(delta>0 ? key.KEY_EQUAL : key.KEY_MINUS) }
+
 fn _reset_editor_font() int { _code_zoom_key(key.KEY_0) }
 
 fn _line_limit(dict lay) int {
@@ -2975,7 +3021,7 @@ fn _selection_ranges_active() list {
                int(_editor_get("st").get("sel_a_line", 0)), int(_editor_get("st").get("sel_a_col", 0)),
                int(_editor_get("st").get("sel_b_line", 0)), int(_editor_get("st").get("sel_b_col", 0)),
                true
-      ))]
+            ))]
    }
    []
 }
@@ -2986,7 +3032,7 @@ fn _multi_selection_anchor_if_needed() int {
          int(_editor_get("st").get("cursor_line", 0)), int(_editor_get("st").get("cursor_col", 0)),
          int(_editor_get("st").get("cursor_line", 0)), int(_editor_get("st").get("cursor_col", 0)),
          true
-   )]
+      )]
    def extras = _extra_cursors()
    mut i = 0
    while i < extras.len {
@@ -3015,7 +3061,7 @@ fn _multi_selection_update() int {
             int(r.get(0, 0)), int(r.get(1, 0)),
             int(_editor_get("st").get("cursor_line", 0)), int(_editor_get("st").get("cursor_col", 0)),
             true
-      ))
+         ))
       idx = 1
    }
    def extras = _extra_cursors()
@@ -5083,7 +5129,7 @@ fn _moving_panel_blocks(dict lay,int typ,any data) bool {
       return !(typ==window.EVENT_MOUSE_BUTTON_PRESSED && _rail_resize_hit(lay,x,y))
    }
    if (_dock_moving() || _rail_moving() || !_terminal_open()) && bool(lay.get("dock_open",false)) &&
-      widgets.hit(x,y,float(lay.get("dock_x",0.0)),float(lay.get("dock_y",0.0)),float(lay.get("dock_w",0.0)),float(lay.get("dock_h",0.0))) {
+   widgets.hit(x,y,float(lay.get("dock_x",0.0)),float(lay.get("dock_y",0.0)),float(lay.get("dock_w",0.0)),float(lay.get("dock_h",0.0))) {
       return !(typ==window.EVENT_MOUSE_BUTTON_PRESSED && _dock_resize_hit(lay,x,y))
    }
    false
@@ -5094,8 +5140,13 @@ fn _dock_height_from_mouse(dict lay, f64 my) f64 { chrome.dock_height(lay,float(
 fn _tab_strip(bool terminal, f64 width, int count, int active) dict {
    def key=terminal ? "first_terminal_tab" : "first_file_tab"
    def previous=int(_editor_values.get(key,0))
+   def strip_key=[terminal,width,count,active,previous]
+   def cached=_editor_values.get("tab_strip_cache",nil)
+   if is_dict(cached) && strip_key == _editor_values.get("tab_strip_key",nil) { return cached }
    def strip=chrome.tab_strip(width,count,active,previous,terminal ? _ui_px(TERM_TAB_MIN_W) : _ui_px(TOP_TAB_MIN_W),terminal ? _ui_px(TERM_TAB_MAX_W) : _ui_px(TOP_TAB_MAX_W),terminal,_code_ratio)
    if int(strip["first"])!=previous { _editor_values[key]=strip["first"] }
+   _editor_values["tab_strip_key"]=strip_key
+   _editor_values["tab_strip_cache"]=strip
    strip
 }
 
@@ -5222,7 +5273,7 @@ fn _apply_scrollbar_target(dict target, f64 my) int {
       int(target.get("visible", 0)),
       my
    )
-   match to_str(target.get("kind", "")){
+   match to_str(target.get("kind", "")) {
       "editor" -> { _editor_get("st")["scroll"] = value _editor_get("st")["scroll_follow"] = false }
       "tree" -> { _editor_get("st")["tree_scroll"] = value }
       "outline" -> { _editor_get("st")["outline_scroll"] = value }
@@ -5460,7 +5511,6 @@ fn _lsp_start() int {
 ;; ---- language server ---------------------------------------------------
 ;; Requests are asynchronous: _lsp_request sends, _lsp_pump (once per frame)
 ;; routes the answers. Text changes are debounced into one didChange.
-
 def int LSP_CHANGE_DEBOUNCE_NS = 150000000
 def int LSP_COMPLETION_LIMIT = 80
 
@@ -5625,8 +5675,8 @@ fn _inlay_live_probe(dict lay) int {
    def int phase = int(_editor_values.get("inlay_probe_phase", 0))
    if int(_editor_get("frame_count")) > 5900 {
       def diag = "INLAY-LIVE-DIAG phase=" + to_str(phase) + " hints=" + to_str(_inlays_for_line(0).len) +
-         " lens=" + to_str(_editor_get("code_lens_rects").len) + " folds=" + to_str(_editor_get("fold_ranges").len) +
-         " fold_rects=" + to_str(_editor_get("fold_rects").len) + " lsp=" + lsp.status(_editor_get("lsp_state"))
+      " lens=" + to_str(_editor_get("code_lens_rects").len) + " folds=" + to_str(_editor_get("fold_ranges").len) +
+      " fold_rects=" + to_str(_editor_get("fold_rects").len) + " lsp=" + lsp.status(_editor_get("lsp_state"))
       print(diag)
       panic("live inlay probe timed out: " + diag)
    }
@@ -5668,7 +5718,7 @@ fn _inlay_live_probe(dict lay) int {
       while i + 3 < runs.len {
          def float dx = float(runs.get(i + 1, 0.0)) - float(x0)
          if to_str(runs.get(i, "")) == " : int " && int(runs.get(i + 3, 0)) == 10006 &&
-            (dx < 1.0 && dx > -1.0) { displayed = true }
+         (dx < 1.0 && dx > -1.0) { displayed = true }
          i += 4
       }
       ;; The hint arrives between frames; the draw that shows it may land a few
@@ -5959,7 +6009,6 @@ fn _lsp_diagnostics() int {
 }
 
 ;; ---- completion / hover / signature ----
-
 fn _lsp_show_completion(dict e) int {
    if !bool(_lsp().get("popups", true)) { return 0 }
    if lsp.norm_path(to_str(e.get("path", ""))) != lsp.norm_path(_current_path()) || int(e.get("line", -1)) != int(_editor_get("st").get("cursor_line", 0)) { return 0 }
@@ -6030,7 +6079,6 @@ fn _lsp_show_signature(dict e) int {
 }
 
 ;; ---- locations ----
-
 fn _lsp_goto(dict loc) int {
    def path = to_str(loc.get("path", ""))
    if path.len <= 0 { return 0 }
@@ -6111,7 +6159,6 @@ fn _lsp_show_actions(dict e) int {
 }
 
 ;; ---- edits ----
-
 fn _lsp_edit_before(dict a, dict b) bool {
    def int al = int(a.get("line", 0))
    def int bl = int(b.get("line", 0))
@@ -6201,8 +6248,6 @@ fn _lsp_apply_workspace(dict by_path, str what) int {
 }
 
 ;; ---- drawing ----
-
-
 fn _diag_color(int severity) any {
    severity == 1 ? C_DIAG_ERROR : (severity == 2 ? C_DIAG_WARN : (severity == 3 ? C_DIAG_INFO : C_DIAG_HINT))
 }
@@ -6409,8 +6454,6 @@ fn _draw_lsp_popup(dict lay, f64 sw, f64 sh) int {
 ;; F8 starts (or F5 continues), F9 toggles a breakpoint (also a gutter click),
 ;; C-SPC d n/s/f step over/in/out, C-SPC d q stops. Execution stops jump to
 ;; the source line; a panel shows the stack, variables and program output.
-
-
 fn _dap() dict { _editor_get("dap_state") }
 
 fn _dap_start() int {
@@ -7502,7 +7545,7 @@ fn _editor_should_close() bool {
    ;; exit policy. Ordinary window close requests must protect dirty buffers.
    if bool(_editor_get("quit_approved")) || int(_editor_get("begin_fail_count"))>=BEGIN_FAIL_LIMIT { return true }
    for name in probe_flags.keys() { if bool(probe_flags.get(name,false)) { return true } }
-   if timeout_limit>0 || common.env_truthy("NYTRIX_AUTO_DUMP_EXIT") || common.env_truthy("NYTRIX_UI_REPLAY") || FRAME_HASH { return true }
+   if timeout_limit>0 || ui_dump.env_truthy_cached("NYTRIX_AUTO_DUMP_EXIT") || ui_dump.env_truthy_cached("NYTRIX_UI_REPLAY") || FRAME_HASH { return true }
    !_quit_native_guard()
 }
 
@@ -8337,7 +8380,7 @@ fn _process_events(dict lay) int {
       ;; The start timestamp alone is not an input-capture flag. Once
       ;; the splash is dismissed or times out, all normal input must flow.
       if !bool(_editor_values.get("boot_done",false)) && int(_editor_values.get("boot_start",0))>0 &&
-         (typ==key.EVENT_KEY_PRESSED || typ==key.EVENT_MOUSE_BUTTON_PRESSED) {
+      (typ==key.EVENT_KEY_PRESSED || typ==key.EVENT_MOUSE_BUTTON_PRESSED) {
          if typ==key.EVENT_KEY_PRESSED && is_dict(data) && !_cmd_mod(data) && !_alt(data) {
             _suppress_char_from_key(data)
          }
@@ -8384,8 +8427,8 @@ fn _process_events(dict lay) int {
          continue
       }
       if typ==key.EVENT_KEY_PRESSED && is_dict(data) && _ctrl(data) && !_alt(data) &&
-         !_gui_overlay_open() && !gui.any_popup_open() &&
-         ["files","terminal"].contains(to_str(_editor_get("st").get("focus","editor"))) {
+      !_gui_overlay_open() && !gui.any_popup_open() &&
+      ["files","terminal"].contains(to_str(_editor_get("st").get("focus","editor"))) {
          def int k=int(data.get("key",0))
          def int zoom_key=k==key.KEY_KP_EQUAL ? key.KEY_EQUAL : k
          if ui_app.app_ui_zoom_key(zoom_key,ui_app.app_preferred_zoom(),_code_dpi)>0.0 {
@@ -8569,7 +8612,7 @@ fn _process_events(dict lay) int {
          def mouse_ev = is_mouse_press || is_mouse_release || is_mouse_move
          def term_drag = termpane.pointer_dragging(_editor_get("term_state"))
          def term_mouse = mouse_ev && is_dict(data) &&
-            ((dock_visible && !_dock_moving() && !_rail_moving() && termpane.point_contains(_editor_get("term_state"), float(data.get("x", -1.0)), float(data.get("y", -1.0)))) || ((is_mouse_release || is_mouse_move) && term_drag))
+         ((dock_visible && !_dock_moving() && !_rail_moving() && termpane.point_contains(_editor_get("term_state"), float(data.get("x", -1.0)), float(data.get("y", -1.0)))) || ((is_mouse_release || is_mouse_move) && term_drag))
          if term_mouse || (!mouse_ev && !_gui_overlay_open() && !prompt.rename_is_open(_editor_get("rename_state")) && to_str(_editor_get("st").get("focus", "editor")) == "terminal") {
             def tres = termpane.handle_event(_editor_get("term_state"), typ, data)
             _editor_values["term_state"] = tres.get(0, _editor_get("term_state"))
@@ -8770,7 +8813,6 @@ fn _tokenize_language(str lang, str line) list {
 ;; comment or an open string gets that prefix coloured here, and the rest of
 ;; the line is tokenized normally. States: "" (code), "c" (block comment),
 ;; "s<delim>" (inside a string closed by <delim>).
-
 def int SYNTAX_STATE_MAX_LINES = 60000
 
 fn _syn_line_comment(str lang) str {
@@ -9293,8 +9335,8 @@ fn _prepare_visible_runs(
    bool show_numbers,
    bool big_file
 ) int {
-   def key = _visible_runs_key(filename, scroll, rows, text_x, y, num_x, draw_limit, show_numbers, big_file)
-   if key == to_str(_editor_get("visible_runs_cache_key")) { return 0 }
+   def key = [int(_editor_get("content_rev")), filename, scroll, rows, text_x, y, num_x, draw_limit, show_numbers, big_file]
+   if key == _editor_get("visible_runs_cache_key") { return 0 }
    mut line_runs = []
    mut text_runs = []
    mut i = 0
@@ -9635,12 +9677,6 @@ fn _draw_find_visible(list lines, list view, int start, int rows, f64 text_x, f6
 }
 
 fn _draw_inspector_performance() {
-   gui.property_row("p99","P99 interval",_perf_ms_label(float(_editor_get("perf_p99_ms")))+" ms")
-   gui.separator()
-   gui.text_colored("HEAP COLLECTOR", "accent")
-   gui.property_row("gc_collections","Collections / freed bytes",to_str(int(_editor_get("perf_gc_collections")))+" / "+to_str(int(_editor_get("perf_gc_freed_bytes"))))
-   gui.property_row("gc_pause","Last / longest pause",to_str(int(_editor_get("perf_gc_last_pause_us")))+" / "+to_str(int(_editor_get("perf_gc_longest_pause_us")))+" µs")
-   gui.property_row("gc_hitches","Hitch intervals matched to GC",to_str(int(_editor_get("perf_gc_hitch_matches"))))
    def z=gui.scale()
    gui.text_colored("FRAME PACING", "accent")
    gui.layout_row([0.0,0.0],6.0*z)
@@ -9648,6 +9684,12 @@ fn _draw_inspector_performance() {
    gui.stat_card("p95","P95",_perf_ms_label(float(_editor_get("perf_p95_ms")))+" ms","95th percentile",0.0,76.0*z)
    gui.property_row("interval","Frame average / max",_perf_ms_label(float(_editor_get("perf_avg_ms")))+" / "+_perf_ms_label(float(_editor_get("perf_worst_ms")))+" ms")
    gui.property_row("spikes","Spikes >33 ms",to_str(int(_editor_get("perf_hitches")))+" / "+to_str(_editor_get("perf_samples").len)+" frames")
+   gui.property_row("p99","P99 interval",_perf_ms_label(float(_editor_get("perf_p99_ms")))+" ms")
+   gui.separator()
+   gui.text_colored("HEAP COLLECTOR", "accent")
+   gui.property_row("gc_collections","Collections / freed bytes",to_str(int(_editor_get("perf_gc_collections")))+" / "+to_str(int(_editor_get("perf_gc_freed_bytes"))))
+   gui.property_row("gc_pause","Last / longest pause",to_str(int(_editor_get("perf_gc_last_pause_us")))+" / "+to_str(int(_editor_get("perf_gc_longest_pause_us")))+" µs")
+   gui.property_row("gc_hitches","Hitch intervals matched to GC",to_str(int(_editor_get("perf_gc_hitch_matches"))))
    def r=gui.grid_canvas("pacing","Recent intervals · 50 ms scale",0.0,96.0*z,24.0*z,4)
    def history=_editor_get("perf_samples")
    def int n=int(min(70,history.len))
@@ -10260,7 +10302,7 @@ fn _draw_outline_uncached(f64 x, f64 y, f64 w, f64 h) int {
 
 fn _rail_geometry_key(f64 x, f64 y, f64 w, f64 h, int scroll) str {
    to_str(x) + ":" + to_str(y) + ":" + to_str(w) + ":" + to_str(h) + ":" +
-      to_str(scroll) + ":" + to_str(int(_editor_get("font_small")))
+   to_str(scroll) + ":" + to_str(int(_editor_get("font_small")))
 }
 
 fn _draw_project_tree(f64 x, f64 y, f64 w, f64 h) int {
@@ -10269,9 +10311,7 @@ fn _draw_project_tree(f64 x, f64 y, f64 w, f64 h) int {
    def model = _editor_get("project_state")
    def scroll = project.clamp_scroll(int(_editor_get("st").get("tree_scroll", 0)), project.tree(model).len, _code_tree_visible(h))
    _editor_get("st")["tree_scroll"] = scroll
-   def key = _rail_geometry_key(x, y, w, h, scroll) + ":" +
-      to_str(int(model.get("visual_rev", 0))) + ":" + to_str(int(_editor_get("project_selection_rev"))) + ":" +
-      project.root(model) + "\n" + _buffer_source_path(ed.current_buffer(_editor_get("st")))
+   def key = [x,y,w,h,scroll,int(_editor_get("font_small")),int(model.get("visual_rev",0)),int(_editor_get("project_selection_rev")),project.root(model),_buffer_source_path(ed.current_buffer(_editor_get("st")))]
    if key != _tree_draw_key {
       if _tree_draw_group.len > 0 {
          if _render_thread_handle { _editor_render_wait() }
@@ -10291,9 +10331,7 @@ fn _draw_outline(f64 x, f64 y, f64 w, f64 h) int {
    def syms = _outline_symbols()
    def scroll = _outline_clamp(int(_editor_get("st").get("outline_scroll", 0)), syms.len, _outline_visible(h))
    _editor_get("st")["outline_scroll"] = scroll
-   def key = _rail_geometry_key(x, y, w, h, scroll) + ":" +
-      to_str(int(_editor_get("outline_cache_rev"))) + ":" + to_str(int(_editor_get("st").get("cursor_line", 0))) + ":" +
-      to_str(_editor_get("outline_cache_name"))
+   def key = [x,y,w,h,scroll,int(_editor_get("font_small")),int(_editor_get("outline_cache_rev")),int(_editor_get("st").get("cursor_line",0)),to_str(_editor_get("outline_cache_name"))]
    if key != _outline_draw_key {
       if _outline_draw_group.len > 0 {
          if _render_thread_handle { _editor_render_wait() }
@@ -10763,6 +10801,10 @@ fn _set_view_mode(str mode) int {
 }
 
 fn _top_toolbar(dict lay) dict {
+   def file=_current_path()
+   def preview_mode=_preview_supported() ? _view_mode() : "plain"
+   def key=[float(lay.get("status_h",0.0)),_layout_sw(lay),gui.scale(),_code_ratio,file,to_str(_editor_values.get("scene_file","")),preview_mode,lay.contains("action")]
+   if key == _editor_get("toolbar_cache_key") { return _editor_get("toolbar_cache") }
    mut actions=[]
    if _preview_supported() { actions=["source","split","preview"] }
    elif lay.contains("action") { actions=["asset"] }
@@ -10776,13 +10818,14 @@ fn _top_toolbar(dict lay) dict {
       }
    }
    ;; Keep Scene at the same edge across documents and preview modes.
-   def file=_current_path()
    def target=finder.scene_file(file) ? file : to_str(_editor_values.get("scene_file",""))
    def label=target=="" ? "Scene" : "Scene · "+_modeline_text(ospath.basename(target))
    def font=int(_editor_get("font_modeline"))
    def width=min(_ui_px(224.0),_measure_ui(font,label,_ui_px(48.0))+_ui_px(38.0))
    def bar=chrome.view_toolbar(_layout_sw(lay),actions.append("scene"),width,_code_ratio)
    bar["scene_label"]=label
+   _editor_values["toolbar_cache_key"]=key
+   _editor_values["toolbar_cache"]=bar
    bar
 }
 
@@ -10818,7 +10861,7 @@ fn _toolbar_label(str id) str {
          def file=_current_path()
          def last=to_str(_editor_values.get("scene_file",""))
          def target=finder.scene_file(file) ? "Open "+ospath.basename(file)+" in Scene" :
-            (last!="" ? "Resume Scene · "+ospath.basename(last) : "Scene viewport")
+         (last!="" ? "Resume Scene · "+ospath.basename(last) : "Scene viewport")
          target+"   Ctrl+Shift+G"
       }
       "asset" -> "Open asset tools"
@@ -11355,8 +11398,8 @@ fn _preview_badge_row(list badges,int font,f64 left,f64 right,f64 yy,f64 bh,f64 
       xx+=bw+gap
    }
    {"line":badges[0]["line"],"last_line":badges[badges.len-1]["line"],
-    "y":yy,"height":bh+6.0,"kind":"badges","font":font,"runs":runs,
-    "offsets":[],"marks":[],"first":true,"badges":badges}
+      "y":yy,"height":bh+6.0,"kind":"badges","font":font,"runs":runs,
+      "offsets":[],"marks":[],"first":true,"badges":badges}
 }
 
 ;; Cache only the visible rows, with their original document indices. Resizing
@@ -11391,7 +11434,7 @@ fn _preview_rows(list lines, int start, f64 x, f64 y, f64 w, f64 h) list {
       def visible=prefix>0 && li!=editing ? str._substr(line,prefix,line.len) : line
       def marker=_markdown_fence_marker(visible)
       def block=li==editing && fenced=="" ? ["edit",line] :
-         (marker!=0 && fenced=="" ? ["fence",_markdown_fence_lang(visible)] : md.block(visible,fenced.len>0))
+      (marker!=0 && fenced=="" ? ["fence",_markdown_fence_lang(visible)] : md.block(visible,fenced.len>0))
       def str kind=to_str(block[0])
       if kind=="hidden" { li+=1 continue }
       def centered=li!=editing && bool(centers.get(li,false))
@@ -11759,7 +11802,6 @@ fn _draw_editor(dict lay, bool caret) int {
    def blame_runs = _queue_git_inline(lay, rows)
    _queue_fold_markers(lay, view, start_vis, rows)
    _flush_rects()
-
    if text_runs.len > 0 {
       if folded_view { _draw_editor_body_runs(font_body_ed, text_runs) }
       else {
@@ -12246,7 +12288,6 @@ fn _context_contains(dict lay, f64 mx, f64 my) bool {
 ;; The palette, context menu, find bar and colour picker are drawn with the
 ;; shared toolkit (viewer/gui.ny) in a gui frame after the editor's own
 ;; drawing. Mouse events reach the toolkit while one of them is open.
-
 def GUI_OVERLAY_OPTS = {"titlebar":false,"resizable":false,"movable":false,"collapsible":false,"closable":false,"pinned":true,"scrollable":true}
 mut bool _gui_overlay_live = false
 
@@ -12429,9 +12470,13 @@ fn _overlay_point(dict lay,f64 x,f64 y) bool {
 }
 
 fn _boot_enabled() bool {
-   common.env_toggle("NY_EDITOR_BOOT",true) && !ui_dump.auto_dump_enabled() &&
-      !common.env_truthy("NYTRIX_UI_REPLAY") && !common.env_truthy("NY_UI_HEADLESS") &&
-      !cli.args().contains("--audio") && !cli.flag("--input")
+   def cached = _editor_values.get("boot_enabled_cache", nil)
+   if is_bool(cached) { return bool(cached) }
+   def enabled = common.env_toggle("NY_EDITOR_BOOT",true) && !ui_dump.auto_dump_enabled() &&
+   !common.env_truthy("NYTRIX_UI_REPLAY") && !common.env_truthy("NY_UI_HEADLESS") &&
+   !cli.args().contains("--audio") && !cli.flag("--input")
+   _editor_values["boot_enabled_cache"] = enabled
+   enabled
 }
 
 fn _finish_boot() {
@@ -12545,7 +12590,7 @@ fn _audio_event(int typ,any data) bool {
       return true
    }
    if typ==key.EVENT_KEY_PRESSED && !gui.editing_text() && !gui.any_popup_open() &&
-      (int(data.get("mods",data.get("mod",0))) & key.MOD_CONTROL)!=0 {
+   (int(data.get("mods",data.get("mod",0))) & key.MOD_CONTROL)!=0 {
       def int k=int(data.get("key",0))
       if ui_app.app_ui_zoom_key(k,ui_app.app_preferred_zoom(),_code_monitor_dpi())>0.0 {
          _=_code_zoom_key(k)
@@ -12595,8 +12640,8 @@ fn _gui_overlay_open() bool {
 
 fn _color_keyboard_active() bool {
    colorpicker.is_open(_editor_get("color_state")) && !pal.is_open(_editor_get("palette_state")) &&
-      !find.is_open(_editor_get("find_state")) && !prompt.context_is_open(_editor_get("context_state")) &&
-      !prompt.rename_is_open(_editor_get("rename_state"))
+   !find.is_open(_editor_get("find_state")) && !prompt.context_is_open(_editor_get("context_state")) &&
+   !prompt.rename_is_open(_editor_get("rename_state"))
 }
 
 fn _gui_overlay_window(str id, f64 x, f64 y, f64 w, f64 h) any {
@@ -12610,14 +12655,20 @@ fn _gui_feed_mouse(int typ, any data) bool {
    gui.feed_event(typ, data)
 }
 
+mut _rail_clip_scratch = [0.0, 0.0, 0.0, 0.0]
+
 fn _sync_gui_overlay_windows() any {
    ;; Closed host overlays must not keep stale toolkit hit rectangles.
-   for row in [["ed_inspector",_inspector_motion>0.0],["ed_context",prompt.context_is_open(_editor_get("context_state"))],
-      ["ed_color",colorpicker.is_open(_editor_get("color_state"))],
-      ["ed_find",find.is_open(_editor_get("find_state"))],
-      ["ed_palette",pal.is_open(_editor_get("palette_state"))]] {
-      if gui.window_visible(row[0]) != bool(row[1]) { gui.show_window(row[0],bool(row[1])) }
-   }
+   def bool vis_insp = _inspector_motion > 0.0
+   if gui.window_visible("ed_inspector") != vis_insp { gui.show_window("ed_inspector", vis_insp) }
+   def bool vis_ctx = prompt.context_is_open(_editor_get("context_state"))
+   if gui.window_visible("ed_context") != vis_ctx { gui.show_window("ed_context", vis_ctx) }
+   def bool vis_col = colorpicker.is_open(_editor_get("color_state"))
+   if gui.window_visible("ed_color") != vis_col { gui.show_window("ed_color", vis_col) }
+   def bool vis_find = find.is_open(_editor_get("find_state"))
+   if gui.window_visible("ed_find") != vis_find { gui.show_window("ed_find", vis_find) }
+   def bool vis_pal = pal.is_open(_editor_get("palette_state"))
+   if gui.window_visible("ed_palette") != vis_pal { gui.show_window("ed_palette", vis_pal) }
    0
 }
 
@@ -12655,9 +12706,12 @@ fn _draw_gui_overlays(dict lay, f64 sw, f64 sh) int {
    }
    if sidebar {
       gui.begin_disabled(_gui_overlay_open() || prompt.rename_is_open(_editor_get("rename_state")) || bool(_editor_get("st").get("quit_prompt",false)))
-      def rail_clip=[0.0,float(lay.get("rail_y",0.0)),float(lay.get("rail_w",0.0)),float(lay.get("rail_h",0.0))]
+      _rail_clip_scratch[0]=0.0
+      _rail_clip_scratch[1]=float(lay.get("rail_y",0.0))
+      _rail_clip_scratch[2]=float(lay.get("rail_w",0.0))
+      _rail_clip_scratch[3]=float(lay.get("rail_h",0.0))
       files_workspace.sidebar_draw(_sidebar_host(),_editor_get("win"),_sidebar_rect(_rail_draw_layout(lay)),_sidebar_detail_rect(lay),
-         int(_editor_get("font_body")),int(_editor_get("font_small")),sw,sh,rail_clip,_sidebar_visible() && !_rail_moving())
+         int(_editor_get("font_body")),int(_editor_get("font_small")),sw,sh,_rail_clip_scratch,_sidebar_visible() && !_rail_moving())
       gui.end_disabled()
       if _rail_moving() && !_sidebar_detail() { _=window.set_direct_save_targets(_editor_get("win"),[]) }
    }
@@ -12747,13 +12801,13 @@ fn _modeline_meta(dict b) dict {
    def run_cmd = b.get("readonly", false) ? [] : runner.command_for(path)
    _editor_values["modeline_cache_key"] = key
    _editor_values["modeline_cache"] = borrow({
-      "name": name,
-      "kind": kind,
-      "path": path,
-      "display_path": _modeline_path(path, name),
-      "run_hint": run_cmd.len > 0 ? to_str(run_cmd.get(0, "")) : "no-runner",
-      "language": kind.len > 0 && kind != "code" && kind != "doc" && kind != "file" ? kind : syntax.detect_language(name)
-   })
+         "name": name,
+         "kind": kind,
+         "path": path,
+         "display_path": _modeline_path(path, name),
+         "run_hint": run_cmd.len > 0 ? to_str(run_cmd.get(0, "")) : "no-runner",
+         "language": kind.len > 0 && kind != "code" && kind != "doc" && kind != "file" ? kind : syntax.detect_language(name)
+      })
    _editor_get("modeline_cache")
 }
 
@@ -12808,8 +12862,6 @@ fn _modeline_specs() list {
    def changes=project.counts(_editor_get("project_state"))
    def modified=int(changes.get("modified",0)),added=int(changes.get("added",0)),removed=int(changes.get("deleted",0)),untracked=int(changes.get("untracked",0))
    def change_count=modified+added+removed+untracked
-   def git=branch!="" ? branch+(change_count>0 ? " +"+to_str(change_count) : "") : ""
-   def git_detail="Project changes: "+branch+"  +"+to_str(added)+" ~"+to_str(modified)+" -"+to_str(removed)+" ?"+to_str(untracked)
    def language_state=_lsp()
    mut errors=0,warnings=0
    if file!="" && !ro {
@@ -12835,23 +12887,30 @@ fn _modeline_specs() list {
    def message=_modeline_text(interact.status(_editor_get("ui_state")))
    def feedback=pending ? chord.describe(_editor_get("chord_state"))+" …" : (message!="ready" ? message : (last!="" ? "Key "+last : ""))
    def keys="C-SPC"
-   ;; Primary left identity, optional context, right-aligned cursor and help.
-   ;; Information is genuinely contextual: no fabricated encoding, file size,
-   ;; Git cleanliness or diagnostic claims for unavailable states.
+   def spec_key=[flag,path,name,file,tone,buffer_n,language,mode,focus,selection,cursors>1,mark,region,branch,change_count,added,modified,removed,untracked,diag,errors,warnings,ring,past,future,feedback,performance,fps,line,total,col,point]
+   def cached=_editor_values.get("modeline_specs_value",nil)
+   if is_list(cached) && spec_key == _editor_values.get("modeline_specs_key",nil) {
+      return cached
+   }
+   def git=branch!="" ? branch+(change_count>0 ? " +"+to_str(change_count) : "") : ""
+   def git_detail="Project changes: "+branch+"  +"+to_str(added)+" ~"+to_str(modified)+" -"+to_str(removed)+" ?"+to_str(untracked)
+   ;; Position, document and discoverable keys are the stable anchor cells.
    mut specs=[ ["document",flag+path,flag+name,(file!="" ? file : "Memory buffer")+" · Switch buffers (C-SPC x b)",tone,"left",0],
-     ["buffer",buffer_n,buffer_n,"Open buffers · "+buffer_n+" · Click to switch","muted","left",3],
-     ["mode",language+" · "+mode,language,"Document info · "+language+" · "+mode+" · "+focus,"accent","left",2],
-     ["selection",selection,cursors>1 ? to_str(cursors)+" curs" : (mark ? "Mark" : region),"Region, mark and multicursor commands (C-SPC e)","accent","left",0],
-     ["git",git,branch,git_detail+" · Open changes","muted","left",5],
-     ["lsp",diag,errors+warnings>0 ? "!"+to_str(errors+warnings) : "LSP",diag+" · Inspect diagnostics",errors>0 ? "warn" : "accent2","left",errors+warnings>0 ? 1 : 6],
-     ["ring",ring>0 ? "Kill "+to_str(ring) : "",ring>0 ? "K"+to_str(ring) : "","Kill ring · "+to_str(ring)+" entries · Alt+Y to browse","muted","left",7],
-     ["history",past+future>0 ? "Undo "+to_str(past)+"/"+to_str(future) : "","","Undo / redo snapshots · C-Z / C-Shift-Z · Open timeline","muted","left",8],
-     ["focus",focus!="editor" ? focus : "",focus,"Focused pane · Click to cycle (C-SPC w o)","accent2","left",1],
-     ["message",feedback,feedback,feedback,"accent","right",0],
-     ["performance",performance,fps,"Renderer performance · Click for frame profiler","muted","right",4],
-     ["position",position,point,"Line "+to_str(line)+" of "+to_str(total)+", column "+to_str(col)+" · Go to line (Ctrl+G)","text","right",0],
-     ["keys",keys,keys,"Ctrl+Space: command groups · Alt+X: search · F1: bindings · Click for commands","accent","right",0] ]
+      ["buffer",buffer_n,buffer_n,"Open buffers · "+buffer_n+" · Click to switch","muted","left",3],
+      ["mode",language+" · "+mode,language,"Document info · "+language+" · "+mode+" · "+focus,"accent","left",2],
+      ["selection",selection,cursors>1 ? to_str(cursors)+" curs" : (mark ? "Mark" : region),"Region, mark and multicursor commands (C-SPC e)","accent","left",0],
+      ["git",git,branch,git_detail+" · Open changes","muted","left",5],
+      ["lsp",diag,errors+warnings>0 ? "!"+to_str(errors+warnings) : "LSP",diag+" · Inspect diagnostics",errors>0 ? "warn" : "accent2","left",errors+warnings>0 ? 1 : 6],
+      ["ring",ring>0 ? "Kill "+to_str(ring) : "",ring>0 ? "K"+to_str(ring) : "","Kill ring · "+to_str(ring)+" entries · Alt+Y to browse","muted","left",7],
+      ["history",past+future>0 ? "Undo "+to_str(past)+"/"+to_str(future) : "","","Undo / redo snapshots · C-Z / C-Shift-Z · Open timeline","muted","left",8],
+      ["focus",focus!="editor" ? focus : "",focus,"Focused pane · Click to cycle (C-SPC w o)","accent2","left",1],
+      ["message",feedback,feedback,feedback,"accent","right",0],
+      ["performance",performance,fps,"Renderer performance · Click for frame profiler","muted","right",4],
+      ["position",position,point,"Line "+to_str(line)+" of "+to_str(total)+", column "+to_str(col)+" · Go to line (Ctrl+G)","text","right",0],
+      ["keys",keys,keys,"Ctrl+Space: command groups · Alt+X: search · F1: bindings · Click for commands","accent","right",0] ]
    for spec in modeline.navigation_specs() { specs=specs.append(spec) }
+   _editor_values["modeline_specs_key"]=spec_key
+   _editor_values["modeline_specs_value"]=specs
    specs
 }
 
@@ -12942,7 +13001,16 @@ fn _draw_status(dict lay, f64 in_mx=0.0, f64 in_my=0.0, bool has_mouse=false) in
    def font=int(_editor_get("font_modeline"))
    def adv=float(max(1.0,float(_editor_get("FONT_MODELINE_CLIP_ADV"))))
    mut list cells=[]
-   for row in modeline.cells(sw/_code_ratio,6.0,adv/_code_ratio,_modeline_specs()) {
+   def mspecs=_modeline_specs()
+   def cell_key=[sw/_code_ratio,6.0,adv/_code_ratio,mspecs]
+   def cached_cells=_editor_values.get("modeline_cells_cache",nil)
+   mut mcells=cached_cells
+   if !is_list(mcells) || cell_key != _editor_values.get("modeline_cells_key",nil) {
+      mcells=modeline.cells(sw/_code_ratio,6.0,adv/_code_ratio,mspecs)
+      _editor_values["modeline_cells_key"]=cell_key
+      _editor_values["modeline_cells_cache"]=mcells
+   }
+   for row in mcells {
       cells=__append(cells,[row[0],_ui_px(float(row[1])),_ui_px(float(row[2])),row[3],row[4],row[5],row.get(6,"")])
    }
    _editor_values["modeline_cells"]=cells
@@ -13056,7 +13124,6 @@ fn _initial_buffers() list {
 
 ;; Application lifecycle. These phases keep initialization side effects in the
 ;; same order as the original entrypoint, and are not run at import time.
-
 fn _configure() {
    _rail_transition={}
    _dock_transition={}
@@ -13081,7 +13148,6 @@ fn _configure() {
 
 fn _initialize_window() bool {
    _editor_values["win"] = gfx.init_window(START_W, START_H, "Nytrix Editor", START_FLAGS, EDITOR_PRESENT_MODE, false, 4)
-
    if !_editor_get("win") { panic("window init failed") }
    window.set_exit_key(_editor_get("win"), key.KEY_NULL)
    if is_dict(_editor_get("win")) && !!_editor_get("win").get("_mock", false) && !common.env_truthy("NYTRIX_UI_REPLAY") {
@@ -13089,7 +13155,6 @@ fn _initialize_window() bool {
       gfx.close_window()
       return false
    }
-
    if gfx.get_active_backend_name() == "opengl" {
       if gfx.begin_frame_clear(gui.theme_color("bg_canvas")) {
          gfx.set_ortho_2d(0.0, float(START_W), 0.0, float(START_H))
@@ -13308,14 +13373,6 @@ fn _initialize_state() {
    _editor_get("inspector_display")["defer_controls"]=true
    _editor_values["quit_approved"]=false
    _editor_values["quit_choice"]=0
-   _editor_values["perf_p99_ms"] = 0.0
-   _editor_values["perf_gc_collections"] = __heap_collect(10)
-   _editor_values["perf_gc_freed_bytes"] = __heap_collect(13)
-   _editor_values["perf_gc_last_pause_us"] = __heap_collect(14)
-   _editor_values["perf_gc_longest_pause_us"] = __heap_collect(16)
-   _editor_values["perf_gc_hitch_frames"] = 0
-   _editor_values["perf_gc_hitch_matches"] = 0
-   _editor_values["perf_gc_pending_collections"] = 0
    _editor_values["quit_pressed"]=-1
    _editor_values["quit_notice"]=""
    _editor_values["escape_held"]=false
@@ -13328,6 +13385,17 @@ fn _initialize_state() {
    _editor_values["perf_worst_ms"] = 0.0
    _editor_values["perf_pacing_fps"] = 0
    _editor_values["perf_hitches"] = 0
+   _editor_values["perf_p99_ms"] = 0.0
+   _editor_values["perf_gc_collections"] = __heap_collect(10)
+   _editor_values["perf_gc_freed_bytes"] = __heap_collect(13)
+   _editor_values["perf_gc_last_pause_us"] = __heap_collect(14)
+   _editor_values["perf_gc_longest_pause_us"] = __heap_collect(16)
+   _editor_values["perf_gc_hitch_frames"] = 0
+   _editor_values["perf_gc_hitch_matches"] = 0
+   _editor_values["perf_gc_pending_collections"] = 0
+   _editor_values["perf_alloc_total"] = 0
+   _editor_values["perf_alloc_frames"] = 0
+   _editor_values["perf_alloc_max"] = 0
    _editor_values["perf_update_ms"] = 0.0
    _editor_values["perf_events_ms"] = 0.0
    _editor_values["perf_draw_ms"] = 0.0
@@ -13365,7 +13433,7 @@ fn _initialize_state() {
    ;; Forcing the framebuffer hash in that mode introduces a GPU readback and
    ;; a render-worker barrier on every frame, obscuring real frame throughput.
    FRAME_HASH = common.env_truthy("NY_EDITOR_FRAME_HASH") || common.env_truthy("NY_UI_FRAME_HASH_LOCK") ||
-      (common.env_truthy("NYTRIX_UI_REPLAY") && common.env_trim("NYTRIX_UI_REPLAY_HASH") != "0")
+   (common.env_truthy("NYTRIX_UI_REPLAY") && common.env_trim("NYTRIX_UI_REPLAY_HASH") != "0")
    FRAME_HASH_FRAME = int(common.env_int_clamped("NY_EDITOR_FRAME_HASH_FRAME", 2, 0, 1000000))
    FRAME_HASH_EXPECT = common.env_trim("NY_EDITOR_FRAME_HASH_EXPECT")
    OMNI_TRACE = common.env_truthy("NY_EDITOR_OMNI") || common.env_truthy("NY_EDITOR_STATE_DUMP")
@@ -13373,6 +13441,8 @@ fn _initialize_state() {
    OMNI_TRACE_EVERY = int(common.env_int_clamped("NY_EDITOR_OMNI_EVERY", 1, 1, 100000))
    PERF_ADVISOR = FRAME_TRACE || common.env_truthy("NY_EDITOR_PERF_ADVISOR")
    PERF_LOG = common.env_truthy("NY_EDITOR_PERF_LOG")
+   ALLOC_GATE = common.env_truthy("NY_EDITOR_ALLOC_GATE")
+   ALLOC_GATE_WARMUP = int(common.env_int_clamped("NY_EDITOR_ALLOC_GATE_WARMUP", 8, 0, 100000))
    PERF_ADVISOR_MIN_MS = int(common.env_int_clamped("NY_EDITOR_PERF_ADVISOR_MIN_MS", 18, 1, 1000))
    PERF_ADVISOR_LIMIT = int(common.env_int_clamped("NY_EDITOR_PERF_ADVISOR_FRAMES", 12, 1, 10000))
    CACHE_SAVE_SECONDS = int(common.env_int_clamped("NY_EDITOR_CACHE_SAVE_SECONDS", 5, 1, 300))
@@ -13421,14 +13491,12 @@ fn _initialize_buffers() {
    _editor_values["next_cache_save_time"] = gfx.get_time() + float(CACHE_SAVE_SECONDS)
    _nav_record_current()
    _editor_values["fps_state"] = ui_runtime.fps_begin()
-
    if probe_flags.get("NAV", false) {
       _nav_push_current()
       _editor_values["st"] = ed.select_buffer(_editor_get("st"), 1)
       _buffer_changed(false)
       _nav_record_current()
    }
-
    _lsp_sync_current(true)
 }
 
@@ -13451,7 +13519,6 @@ fn _run_startup_probes() {
       _perf_reset()
       print("EDITOR-PERF-OK")
    }
-
    if probe_flags.get("GOTO", false) {
       def root = common.env_trim("NY_EDITOR_PROBE_GOTO_ROOT")
       mut target_path = common.env_trim("NY_EDITOR_PROBE_GOTO_TARGET")
@@ -13477,7 +13544,6 @@ fn _run_startup_probes() {
       assert(int(_editor_get("st").get("cursor_line", -1)) == 0, "goto no symbol stays put")
       window.set_should_close(_editor_get("win"), true)
    }
-
    if probe_flags.get("SOUND_PLAYER",false) {
       def file=common.env_trim("NY_EDITOR_PROBE_SOUND_PLAYER_FILE")
       assert(sound_player.accepts(file) && osfs.is_file(file),"sound player fixture")
@@ -13498,7 +13564,6 @@ fn _run_startup_probes() {
       print("EDITOR-SOUND-PLAYER-HOST-OK")
       window.set_should_close(_editor_get("win"),true)
    }
-
    if probe_flags.get("ZOOM", false) {
       def f64 prior=ui_app.app_preferred_zoom()
       ;; Start away from either clamp; the probe must never write the user's
@@ -13534,7 +13599,6 @@ fn _run_startup_probes() {
       print("EDITOR-SHARED-ZOOM-OK")
       window.set_should_close(_editor_get("win"),true)
    }
-
    if probe_flags.get("FIND", false) {
       _run_command("find")
       _editor_values["find_state"] = find.set_query(_editor_get("find_state"), "tw")
@@ -13556,7 +13620,6 @@ fn _run_startup_probes() {
       assert(_current_text() == "one two\ntwo two", "replace undo")
       window.set_should_close(_editor_get("win"), true)
    }
-
    if probe_flags.get("BUFFER_SEARCH", false) {
       _handle_key({"key": key.KEY_F, "mods": key.MOD_CONTROL | key.MOD_SHIFT})
       assert(pal.items_mode(_editor_get("palette_state")) == "find-buffers", "multi-buffer search opens from its keymap")
@@ -13579,7 +13642,6 @@ fn _run_startup_probes() {
       print("EDITOR-MULTI-BUFFER-SEARCH-OK")
       window.set_should_close(_editor_get("win"), true)
    }
-
    if probe_flags.get("QUICK_OPEN", false) {
       _run_command("open-file")
       assert(pal.is_open(_editor_get("palette_state")) && pal.items_mode(_editor_get("palette_state")) == "files", "quick open shows project files")
@@ -13606,7 +13668,6 @@ fn _run_startup_probes() {
       print("EDITOR-QUICK-OPEN-OK")
       window.set_should_close(_editor_get("win"), true)
    }
-
    if probe_flags.get("COLUMN", false) {
       _editor_values["st"] = ed.state([ed.buffer("column.ny", "", "abc\nabc\nabc")])
       _column_update(0, 1, 2, 2)
@@ -13632,7 +13693,6 @@ fn _run_startup_probes() {
       print("EDITOR-COLUMN-OK")
       window.set_should_close(_editor_get("win"), true)
    }
-
    if probe_flags.get("GOTO_LINE", false) {
       _run_command("goto-line")
       assert(pal.is_open(_editor_get("palette_state")) && pal.items_mode(_editor_get("palette_state")) == "goto-line", "go to line opens")
@@ -13644,7 +13704,6 @@ fn _run_startup_probes() {
       print("EDITOR-GOTO-LINE-OK")
       window.set_should_close(_editor_get("win"), true)
    }
-
    if probe_flags.get("CONTEXT", false) {
       _open_context(9999.0, 9999.0, _editor_context_entry(), "editor")
       assert(prompt.context_is_open(_editor_get("context_state")), "editor context opens")
@@ -13653,7 +13712,6 @@ fn _run_startup_probes() {
       assert(float(fit_ctx.get(0, 0.0)) + _ui_px(CONTEXT_W) <= START_W - 8.0 && float(fit_ctx.get(1, 0.0)) + _ui_px(CONTEXT_ROW_H) * 4.0 <= START_H - 8.0, "context menu fits viewport")
       window.set_should_close(_editor_get("win"), true)
    }
-
    if probe_flags.get("PALETTE", false) {
       _handle_key({"key": key.KEY_P, "mods": key.MOD_CONTROL | key.MOD_SHIFT})
       assert(pal.is_open(_editor_get("palette_state")), "ctrl-shift-p opens palette")
@@ -13680,7 +13738,6 @@ fn _run_startup_probes() {
       print("EDITOR-PALETTE-ESCAPE-OK")
       window.set_should_close(win,true)
    }
-
    if probe_flags.get("WHICH_KEY", false) {
       def top_keys = pal.which_key("C-SPC")
       assert(top_keys.len > 0 && cmd.id_for_chord("C-f") == "find", "which-key and ctrl-f command registry")
@@ -13689,7 +13746,6 @@ fn _run_startup_probes() {
       assert(str.str_contains(_which_key_detail("C-SPC", "f"), "continue"), "which-key prefix detail")
       window.set_should_close(_editor_get("win"), true)
    }
-
    if probe_flags.get("UNIFIED_KEYS", false) {
       assert(cmd.keymap() == "unified" && cmd.id_for_chord("C-c") == "copy" &&
          cmd.id_for_chord("C-x") == "cut" && cmd.id_for_chord("C-y") == "redo", "unified modern keys")
@@ -13735,7 +13791,6 @@ fn _run_startup_probes() {
       print("EDITOR-UNIFIED-KEYS-OK")
       window.set_should_close(_editor_get("win"), true)
    }
-
    if probe_flags.get("SELECT", false) {
       _editor_get("st")["cursor_line"] = 1
       _editor_get("st")["cursor_col"] = 1
@@ -13759,7 +13814,6 @@ fn _run_startup_probes() {
       assert(_editor_get("st").get("buffers", []).len == 2 && bool(_editor_get("st").get("kill_confirm", false)) && int(_editor_get("st").get("kill_confirm_buf", -1)) == 1, "dirty kill confirm does not transfer")
       window.set_should_close(_editor_get("win"), true)
    }
-
    if probe_flags.get("MULTICURSOR", false) {
       _editor_get("st")["cursor_line"] = 0
       _editor_get("st")["cursor_col"] = 2
@@ -13810,7 +13864,6 @@ fn _run_startup_probes() {
       assert(_selection_ranges_active().len == 2 && _selected_text_all() == "abc\ndef", "select-line selects all cursor lines")
       window.set_should_close(_editor_get("win"), true)
    }
-
    if probe_flags.get("TERMINAL_DUMP", false) {
       _editor_get("term_state")["open"] = true
       _editor_get("term_state")["focus"] = true
@@ -13837,7 +13890,6 @@ fn _run_startup_probes() {
       }
       _set_focus("terminal")
    }
-
    if probe_flags.get("SYNTAX", false) {
       def probe = "fn main() int { return 1 + value_name }"
       def runs = _syntax_runs("probe.ny", probe, 0)
@@ -13946,14 +13998,12 @@ fn _run_startup_probes() {
       print("EDITOR-SYNTAX-PROBE-OK")
       window.set_should_close(_editor_get("win"), true)
    }
-
    if probe_flags.get("MODELINE", false) {
       def safe = _modeline_safe("ok \tbox " + chr(0x03BB) + chr(0x2192) + chr(0x2713))
       assert(_modeline_utf8_clean(safe) && str.utf8_valid(safe), "modeline preserves valid utf8 and strips controls")
       assert(str.utf8_valid(_preview_modeline(safe, 36.0)), "modeline clips on utf8 boundaries")
       window.set_should_close(_editor_get("win"), true)
    }
-
    if probe_flags.get("TEXTGRID", false) {
       def row0 = _editor_row_y(32.0, 0)
       def row1 = _editor_row_y(32.0, 1)
@@ -13974,17 +14024,14 @@ fn _run_startup_probes() {
       _editor_values["FONT_BODY_ADV"] = cell
       window.set_should_close(_editor_get("win"), true)
    }
-
    if probe_flags.get("IMAGE", false) {
       def ib = ed.current_buffer(_editor_get("st"))
       assert(to_str(ib.get("kind", "")) == "image", "image probe opens a preview buffer")
       assert(_is_svg_path(_buffer_source_path(ib)), "image probe uses svg source path")
    }
-
    if probe_flags.get("TERMINAL", false) && common.env_truthy("NY_UI_HEADLESS") {
       assert(termpane.is_open(_editor_get("term_state")), "terminal pane open")
    }
-
 }
 
 fn _start_render_worker() {
@@ -14003,10 +14050,10 @@ fn _start_render_worker() {
       ;; Publish the atlas while the application thread still owns the GL
       ;; context. Recorded frames only carry the resulting texture and UVs.
       icons.warm_sprites(["nytrix","nyc","close","tree","shot_prev","shot_next","folder","file","file_code","text_file",
-         "file_3d","dict","str","image","sound","play","package","compiler","asset_material",
-         "terminal","history","git_branch","info","callable","collections","mod","tag","atom",
-         "add","search","network","code_edit","split_view","preview","view_files","alert","lock","check","save","copy","cut","paste",
-         "trash","back","forward","refresh","list","format","script","debug","box","globe","chevron","collapse","link","route","repl"],16)
+            "file_3d","dict","str","image","sound","play","package","compiler","asset_material",
+            "terminal","history","git_branch","info","callable","collections","mod","tag","atom",
+            "add","search","network","code_edit","split_view","preview","view_files","alert","lock","check","save","copy","cut","paste",
+            "trash","back","forward","refresh","list","format","script","debug","box","globe","chevron","collapse","link","route","repl"],16)
       icons.warm_sprites(["image"],44)
       _render_mutex = mutex_new()
       if _render_mutex {
@@ -14067,10 +14114,12 @@ fn _frame_loop() {
    def bool _pf_TERMINAL = bool(probe_flags.get("TERMINAL",false))
    def bool _pf_TERMINAL_DUMP = bool(probe_flags.get("TERMINAL_DUMP",false))
    def bool _pf_UNDO = bool(probe_flags.get("UNDO",false))
-   while !_editor_should_close() {
+   while true {
+      def int alloc_frame_start = ALLOC_GATE ? int(__runtime_alloc_count()) : 0
+      if _editor_should_close() { break }
       _inspector_poll()
       mut perf_visible = bool(_editor_get("perf_visible"))
-      def bool profile_timing = FRAME_TRACE || PERF_ADVISOR || PERF_LOG || perf_visible
+      def bool profile_timing = FRAME_TRACE || PERF_ADVISOR || PERF_LOG || perf_visible || ALLOC_GATE
       def t_frame0 = profile_timing ? ticks() : 0
       def dt = gfx.get_delta_time()
       if !_panel_motion_ready { _=_panel_motion_tick(ticks()) }
@@ -14114,7 +14163,7 @@ fn _frame_loop() {
       mut lay=_editor_shell_layout(sw,sh,st)
       lay = _preview_layout(_layout_with_terminal(lay, sh))
       lay["scroll_x"]=_editor_values.get("scroll_x",0.0)
-      if ui_replay {
+      if ui_replay && !ALLOC_GATE {
          def replay_lines = ed.current_lines(_editor_get("st"))
          def replay_project_rows = project.tree(_editor_get("project_state"))
          print("NYTRIX_UI_APP_STATE demo=editor frame=" + to_str(int(_editor_get("frame_count")) + 1) +
@@ -14127,7 +14176,7 @@ fn _frame_loop() {
             " buffers=" + to_str(_editor_get("st").get("buffers", []).len) +
             " lines=" + to_str(replay_lines.len) +
             " cursor=" + to_str(int(_editor_get("st").get("cursor_line", 0))) + ":" +
-               to_str(int(_editor_get("st").get("cursor_col", 0))) +
+            to_str(int(_editor_get("st").get("cursor_col", 0))) +
             " scroll=" + to_str(int(_editor_get("st").get("scroll", 0))) +
             " project_rows=" + to_str(replay_project_rows.len) +
             " hierarchy=" + to_str(bool(_editor_get("st").get("show_hierarchy", true))) +
@@ -14240,10 +14289,10 @@ fn _frame_loop() {
          assert(termpane.pointer_dragging(_editor_get("term_state")), "terminal pointer drag survives motion outside pane")
          def ts = _editor_get("term_state")
          window.push_event(_editor_get("win"), window.EVENT_MOUSE_BUTTON_RELEASED, {
-            "button": 0,
-            "x": float(ts.get("x", 0.0)) + float(ts.get("w", 0.0)) + 80.0,
-            "y": float(ts.get("y", 0.0)) + float(ts.get("h", 0.0)) + 80.0
-         })
+               "button": 0,
+               "x": float(ts.get("x", 0.0)) + float(ts.get("w", 0.0)) + 80.0,
+               "y": float(ts.get("y", 0.0)) + float(ts.get("h", 0.0)) + 80.0
+            })
       }
       def f64 before_input_scale=_code_scale
       _process_events(lay)
@@ -14415,7 +14464,8 @@ fn _frame_loop() {
          if !_sidebar_detail() {
             if !lay.get("preview_only",false) { _draw_editor(lay, caret && !_editor_values.get("md_edit",false)) }
             if lay.get("live",false) { _draw_live(lay) }
-            if !lay.get("preview_only",false) { _draw_debug_gutter(lay) _draw_diagnostics(lay) }
+            if !lay.get("preview_only",false) { _draw_debug_gutter(lay) }
+            if !lay.get("preview_only",false) { _draw_diagnostics(lay) }
          }
          t_editor = profile_timing ? ticks() : 0
          _draw_terminal(lay, mpx, mpy)
@@ -14494,9 +14544,9 @@ fn _frame_loop() {
       if reuse_enabled { _editor_values["reuse_state"]=ui_reuse.note_full_draw(_editor_get("reuse_state"),reuse_opts) }
       def int ffr = int(_editor_get("force_full_redraw"))
       if ffr > 0 { _editor_values["force_full_redraw"] = ffr - 1 }
-      if perf_visible || PERF_LOG {
+      if perf_visible || PERF_LOG || ALLOC_GATE {
          _perf_record(t_frame0, t_update, t_events, t_begin, t_top, t_rail,
-            t_editor, t_terminal, t_status, t_draw, t_flush, t_end)
+            t_editor, t_terminal, t_status, t_draw, t_flush, t_end, alloc_frame_start)
       }
       if PERF_ADVISOR { _perf_advisor_frame(fc, t_frame0, t_update, t_events, t_begin, t_draw, t_flush, t_end) }
       _trace_frame(fc, t_frame0, t_update, t_events, t_begin, t_draw, t_flush, t_end)
@@ -14507,6 +14557,7 @@ fn _frame_loop() {
          _editor_values["fps_state"] = fps_st
          _perf_reset()
       }
+      if ALLOC_GATE && ALLOC_GATE_WARMUP > 0 && next_fc == ALLOC_GATE_WARMUP { _perf_reset() }
       if _pf_IMAGE && next_fc >= 2 { window.set_should_close(win, true) }
       if _pf_BENCH && next_fc >= BENCH_FRAME_LIMIT { window.set_should_close(win, true) }
       if req_limit>0 && next_fc>=req_limit { window.set_should_close(win,true) }

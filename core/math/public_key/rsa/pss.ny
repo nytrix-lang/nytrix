@@ -75,18 +75,20 @@ fn pss_hash_len(str alg) int {
    "Digest length for the PSS hash algorithm identifiers used by TLS 1.3."
    if alg == "sha384" { return 48 }
    if alg == "sha512" { return 64 }
-   32
+   if alg == "sha256" { return 32 }
+   0
 }
 
 fn _pss_hash(str alg, any data) list {
    if alg == "sha384" { return sha384_bytes(data) }
    if alg == "sha512" { return sha512_bytes(data) }
-   sha256(data)
+   if alg == "sha256" { return sha256(data) }
+   []
 }
 
 fn mgf1(any seed, int mask_len, str alg="sha256") list {
    "MGF1(RFC 8017 §B.2.1) over SHA-256, SHA-384, or SHA-512."
-   if mask_len < 0 { return [] }
+   if mask_len < 0 || (alg != "sha256" && alg != "sha384" && alg != "sha512") { return [] }
    mut out = list(mask_len)
    mut counter = 0
    mut written = 0
@@ -117,6 +119,7 @@ fn mgf1(any seed, int mask_len, str alg="sha256") list {
 
 fn emsa_pss_verify(any m_hash, list em, int em_bits, str alg="sha256", int s_len=-1) bool {
    "EMSA-PSS-VERIFY(RFC 8017 §9.1.2). `m_hash` is Hash(M)."
+   if alg != "sha256" && alg != "sha384" && alg != "sha512" { return false }
    def hlen = pss_hash_len(alg)
    mut salt_len = s_len
    if salt_len < 0 { salt_len = hlen }
@@ -163,6 +166,7 @@ fn emsa_pss_verify(any m_hash, list em, int em_bits, str alg="sha256", int s_len
 
 fn rsa_pss_verify(any msg, any sig, any e, any n, str alg="sha256", int s_len=-1) bool {
    "RSASSA-PSS-VERIFY(RFC 8017 §8.1.2) for a public key(n, e)."
+   if alg != "sha256" && alg != "sha384" && alg != "sha512" { return false }
    ;; Accept n and sig either as bigints or as big-endian byte lists, the two
    ;; shapes produced by `unhex` and by the RSA key parsers.
    mut nn = Z(0)
@@ -172,17 +176,23 @@ fn rsa_pss_verify(any msg, any sig, any e, any n, str alg="sha256", int s_len=-1
       nn = Z(n)
    }
    def mod_bits = bit_length(nn)
-   if mod_bits < 2 { return false }
+   if mod_bits < 2048 { return false }
+   if !(is_int(e) || is_bigint(e)) { return false }
+   def ee = Z(e)
+   if ee < Z(65537) || ee > Z(4294967295) || (ee & Z(1)) == Z(0) { return false }
    def em_bits = mod_bits - 1
    def em_len = (em_bits + 7) / 8
    mut s = Z(0)
    if is_list(sig) || is_bytes(sig) {
+      ;; RFC 8017 signatures are exactly k octets. Converting to an integer
+      ;; before checking length would accept non-canonical leading zeroes.
+      if sig.len != (mod_bits + 7) / 8 { return false }
       s = bytes_to_bigint(sig)
    } else {
       s = Z(sig)
    }
    if s < Z(0) || s >= nn { return false }
-   def m = power_mod(s, e, nn)
+   def m = power_mod(s, ee, nn)
    def raw = bigint_to_bytes(m)
    if raw.len > em_len { return false }
    mut em = list(em_len)
@@ -236,6 +246,7 @@ fn v_mgf1(any seed, int mask_len, str alg="sha256") list<int> {
 
 fn v_emsa_pss_encode(any m_hash, int em_bits, list<int> salt, str alg="sha256") list<int> {
    def hlen = pss_hash_len(alg)
+   if hlen == 0 || m_hash.len != hlen { return [] }
    def em_len = (em_bits + 7) / 8
    if em_len < hlen + salt.len + 2 || m_hash.len != hlen { return [] }
    def mprime = _concat3(zero_list(8), m_hash, salt)
@@ -272,6 +283,8 @@ fn v_emsa_pss_verify(any m_hash, list<int> em, int em_bits, str alg="sha256", in
 }
 
 fn v_rsa_pss_sign(any msg, any d, any n, str alg="sha256", list<int> salt=[]) list<int> {
+   "VARIABLE-TIME bigint signing helper; use only for deterministic vectors/offline checks."
+   if pss_hash_len(alg) == 0 { return [] }
    def nz = Z(n)
    def dz = Z(d)
    def hlen = pss_hash_len(alg)
@@ -296,8 +309,10 @@ fn v_rsa_pss_sign(any msg, any d, any n, str alg="sha256", list<int> salt=[]) li
 }
 
 fn v_rsa_pss_verify(any msg, any sig, any e, any n, str alg="sha256", int s_len=-1) bool {
+   if pss_hash_len(alg) == 0 || !(is_int(e) || is_bigint(e)) { return false }
    def nn = (is_list(n) || is_bytes(n)) ? _be_to_z(n) : Z(n)
    def ee = Z(e)
+   if ee < Z(65537) || ee > Z(4294967295) || (ee & Z(1)) == Z(0) { return false }
    def ss = (is_list(sig) || is_bytes(sig)) ? _be_to_z(sig) : Z(sig)
    if bigint_lt(ss, Z(0)) || bigint_ge(ss, nn) { return false }
    mut mod_bits = 0

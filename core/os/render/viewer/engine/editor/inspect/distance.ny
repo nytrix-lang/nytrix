@@ -40,6 +40,7 @@ mut int reflection_texture=-1
 mut bool reflections=false
 mut bool compute_reflections=false
 mut ptr atlas=0
+
 ;; The dense authored light signal survives screen-size LOD changes. Only the
 ;; tiny compact octree and its GPU material atlas are regenerated per camera;
 ;; transport, visibility, source materials and reflections are not rebaked.
@@ -49,6 +50,7 @@ mut int _last_cache_budget= -1
 mut int _last_cache_depth= -1
 mut int _last_cache_nodes=0
 mut bool _cache_gpu_active=false
+
 ;; Optional static PBR fallback representations. Only the current asset's
 ;; authored transport is owned here; material/glTF bindless maps stay intact.
 mut str _world_light_mode="off"
@@ -103,20 +105,21 @@ fn has_surfaces() bool {
 }
 
 fn uses_irradiance() bool { mode==5 && !pending && atlas_texture>=0 }
+
 fn enabled() bool { pending || has_surfaces() || uses_irradiance() || ((mode==6 || mode==1) && impostor.busy()) }
 
 fn _current_world_mode() str {
    ;; Resolve environment at BAKE TIME. Module-global environment reads can
    ;; run during VM/bootstrap and capture the wrong process's empty value.
    def str requested=_world_light_overridden ? _world_light_mode :
-      common.env_trim("NY_UI_WORLD_LIGHT_MODE")
+   common.env_trim("NY_UI_WORLD_LIGHT_MODE")
    world_light.mode_valid(requested) ? requested : "off"
 }
 
 fn world_light_status() str {
    def str variant=_current_world_mode()
    variant+" | "+(uses_irradiance() ? "bound" : "not baked")+
-      " | "+to_str(_authored_lightmap_stats.len>0 ? _authored_lightmap_stats : _world_reflection_stats.len>0 ? _world_reflection_stats : world_light.stats(_world_light_cache))
+   " | "+to_str(_authored_lightmap_stats.len>0 ? _authored_lightmap_stats : _world_reflection_stats.len>0 ? _world_reflection_stats : world_light.stats(_world_light_cache))
 }
 
 fn set_world_light(str variant) bool {
@@ -227,7 +230,7 @@ fn sync_scene(any scene) bool {
    _scene_geometry_revision=geometry
    _scene_material_revision=material
    if !current.contains("error") && eq(current.get("signature",[]),_scene_signature) &&
-      bool(current.get("mixed",false))==_mixed_world {
+   bool(current.get("mixed",false))==_mixed_world {
       if profile.env_truthy_cached("NY_UI_STUDIO_TRACE") {
          print("[studio] world subset retained",geometry,material)
       }
@@ -249,7 +252,7 @@ fn _cached_atlas(ptr source,int budget,int pixels) list {
    def int started=timing ? ticks() : 0
    mut built=_gpu_cache_ctx ? irradiance_gpu.run(_gpu_cache_ctx,source,budget,pixels) : {}
    mut bool gpu_used=is_dict(built) && bool(built.get("gpu_backend",false)) &&
-      int(built.get("gpu_stage_mask",0))==7 && int(built.get("gpu_dispatches",0))==3
+   int(built.get("gpu_stage_mask",0))==7 && int(built.get("gpu_dispatches",0))==3
    if !gpu_used {
       built=irradiance_cache.build(source,budget,pixels)
    }
@@ -288,7 +291,7 @@ fn _refresh_planar(list eye) bool {
    if !_world_reflection_tree || !_world_reflection_raw { return false }
    def f64 threshold=load64_f64(_world_reflection_raw,16)*0.025
    if _planar_eye.len==3 && abs(float(eye[0])-float(_planar_eye[0]))<threshold &&
-      abs(float(eye[1])-float(_planar_eye[1]))<threshold && abs(float(eye[2])-float(_planar_eye[2]))<threshold { return false }
+   abs(float(eye[1])-float(_planar_eye[1]))<threshold && abs(float(eye[2])-float(_planar_eye[2]))<threshold { return false }
    def capture=world_reflection.planar(_world_reflection_raw,_world_reflection_tree,_planar_axis,_planar_coordinate,eye)
    if !_upload_world_reflection(capture) { return false }
    _planar_eye=[eye[0],eye[1],eye[2]]
@@ -297,10 +300,10 @@ fn _refresh_planar(list eye) bool {
 
 fn refresh_irradiance(any scene,f64 eye_x,f64 eye_y,f64 eye_z,f64 fov,int viewport_h,list source_model=[]) bool {
    "Dynamically rebudget the EXISTING static irradiance signal after camera or
-   viewport changes. Quantized screen-size nodes prevent per-frame churn;
+   viewport changes. Quantized screen-size nodes prevent per-frame churn ;
    the reused GPU context dispatches outside the render pass."
    if !uses_irradiance() || !_dense_atlas || !is_dict(scene) ||
-      !gfx.vk_available() || viewport_h<1 { return false }
+   !gfx.vk_available() || viewport_h<1 { return false }
    def int pixels=irradiance_cache.projected_pixels_live(scene,viewport_h,eye_x,eye_y,eye_z,fov)
    def int budget=irradiance_cache.budget_for_pixels(pixels)
    def int depth=irradiance_cache.lod_depth(int(load32(_dense_atlas,8)),pixels)
@@ -680,10 +683,10 @@ fn apply(any scene) {
       if atlas_texture<0 { status="Could not upload the light bake." return }
       mode=selected
       status=to_str(light_bounces)+" diffuse bounces on authored materials"+
-         (cache_nodes>0 ? " ("+to_str(cache_nodes)+" hierarchical irradiance nodes)" : "")
+      (cache_nodes>0 ? " ("+to_str(cache_nodes)+" hierarchical irradiance nodes)" : "")
       if custom_reflection {
          status+=selected_world=="planar" && _world_reflection_tree ? " with planar mirror capture" :
-            reflection_texture>=0 ? " with captured specular probes" : " (reflection capture unavailable)"
+         reflection_texture>=0 ? " with captured specular probes" : " (reflection capture unavailable)"
       } elif reflections {
          if reflection_texture<0 { status="Voxel reflections unavailable. Using screen-space reflections." }
          else { status+=compute_baked ? " with Vulkan compute reflections" : packed_reflection ? " with palette-hierarchical voxel reflections" : " with voxel reflections" }
@@ -705,8 +708,8 @@ fn apply(any scene) {
    ;; Automatic LOD keeps its existing near/voxel/horizon choices while the
    ;; bounded static directional atlas bakes incrementally on later updates.
    def bool auto_billboard=selected==1 && gfx.vk_available() &&
-      int(scene.get("anim_count",0))==0 && int(scene.get("skin_count",0))==0 &&
-      int(scene.get("morph_target_count",0))==0 && tri.face_count(source)<=100000
+   int(scene.get("anim_count",0))==0 && int(scene.get("skin_count",0))==0 &&
+   int(scene.get("morph_target_count",0))==0 && tri.face_count(source)<=100000
    if auto_billboard { changed=impostor.start(source) }
    else { tri.destroy(source) }
    _detail_box=malloc(48)

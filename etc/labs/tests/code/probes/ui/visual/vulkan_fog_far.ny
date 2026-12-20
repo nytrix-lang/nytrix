@@ -58,6 +58,7 @@ for frame in range(2) {
    if frame==0 { reference=hash }
    else { assert(hash==reference,"stable fog geometry across frames") }
 }
+
 vk.wait_idle()
 assert(gfx.mesh_destroy(mesh),"mesh released")
 free(idx) free(v)

@@ -1,6 +1,6 @@
 /*
  * Ny-side frontend desugar pass (--ny-desugar=ny): runs the
- * core.compiler.desugar library over the user source through a child
+ * core.comp.desugar library over the user source through a child
  * compiler process and swaps in the rewritten text before the pipeline
  * parses it.  The C reference pass is the in-parser compound-assignment
  * desugar; --ny-desugar=c keeps that path unchanged, and the differential
@@ -13,7 +13,7 @@
 #define NY_DESUGAR_CPU_SECONDS 30
 #define NY_DESUGAR_WALL_SECONDS 30
 /*
- * The Ny desugar worker compiles core.compiler.desugar itself; its native
+ * The Ny desugar worker compiles core.comp.desugar itself; its native
  * lowering needs more than 1 GiB of virtual address space even for tiny
  * inputs. Keep the worker bounded while leaving room for that compiler pass.
  */
@@ -120,7 +120,7 @@ static char *ny_pipeline_desugar_via_ny(const char *source, size_t source_len,
   char program[2048];
   snprintf(program, sizeof(program),
            "use core.os (file_read, file_write)\n"
-           "use core.compiler.desugar (desugar_file)\n"
+           "use core.comp.desugar (desugar_file)\n"
            "match desugar_file(\"%s\", \"%s\") {\n"
            "   ok(_) -> {}\n"
            "   err(reason) -> { print(\"ny-desugar: \" + reason)\n"

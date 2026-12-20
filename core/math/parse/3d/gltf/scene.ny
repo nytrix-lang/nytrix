@@ -62,6 +62,17 @@ fn _gltf_root_relevant_for_mesh_limit(any g, int node_idx, int mesh_limit) bool 
    true
 }
 
+fn _light_power(dict light,int index,any overrides) f64 {
+   if is_dict(overrides) {
+      for rec in overrides.get("__pointers",[]) {
+         if rec.get("kind","")=="lightIntensity" && rec.get("slot","")==to_str(index) {
+            return max(0.0,float(rec["value"][0]))
+         }
+      }
+   }
+   float(light.get("intensity",1.0))
+}
+
 fn gltf_scene_punctual_lights(any gltf_data, any overrides=0, any posed_mats=0, any posed_vis=0) list {
    "Returns a list of world-space KHR_lights_punctual lights for the active scene.
    When `overrides` are provided, light transforms and visibility follow animated TRS/visibility.
@@ -133,7 +144,7 @@ fn gltf_scene_punctual_lights(any gltf_data, any overrides=0, any posed_mats=0, 
          def light = lights.get(light_idx, 0)
          def world_m = node_world_mats.get(i, gltf_math.mat4_identity())
          def color = light.get("color", [1.0, 1.0, 1.0])
-         def intensity = float(light.get("intensity", 1.0))
+         def intensity = _light_power(light,light_idx,overrides)
          def range = float(light.get("range", 0.0))
          def ltype = to_str(light.get("type", "point"))
          def spot = light.get("spot", 0)
@@ -305,7 +316,7 @@ fn gltf_scene_punctual_lights_update(any gltf_data, any overrides, any posed_mat
       def raw_type = light.get("type", "point")
       def ltype = is_str(raw_type) ? raw_type : to_str(raw_type)
       rec["type"] = ltype
-      rec["intensity"] = float(light.get("intensity", 1.0))
+      rec["intensity"] = _light_power(light,light_idx,overrides)
       rec["range"] = float(light.get("range", 0.0))
       def spot = light.get("spot", 0)
       def outer_angle = is_dict(spot) ? float(spot.get("outerConeAngle", 0.785398)) : 0.785398
@@ -392,7 +403,9 @@ fn _gltf_node_local_visibility(any g, int node_idx, any overrides=0) bool {
    def ov = shr._gltf_anim_override_for_node(overrides, node_idx)
    if is_dict(ov) && ov.contains("VIS") {
       def vv = ov.get("VIS", true)
-      if is_int(vv) { vis = vv != 0 }
+      ;; Booleans also satisfy is_int, but false and integer zero are distinct.
+      if is_bool(vv) { vis = bool(vv) }
+      elif is_int(vv) { vis = vv != 0 }
       elif is_float(vv) { vis = float(vv) >= 0.5 }
       else { vis = !!vv }
    }

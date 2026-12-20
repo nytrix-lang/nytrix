@@ -109,7 +109,7 @@ Fixtures under `etc/labs/tests/` exercise one language surface or runtime bounda
 
 | Topic | Fixtures |
 | --- | --- |
-| ADTs and matching | [adt.nshape](../../../etc/labs/tests/lang/types/aggregates/adt.nshape), [match.nshape](../../../etc/labs/tests/lang/patterns/match.nshape) |
+| ADTs and matching | [adt.nshape](../../../etc/labs/tests/lang/types/aggregates/adt.nshape), [match.nshape](../../../etc/labs/tests/lang/control-flow/match.nshape) |
 | Concurrency and threads | [concurrency.nshape](../../../etc/labs/tests/lang/concurrency/concurrency.nshape), [thread.nshape](../../../etc/labs/tests/lang/concurrency/thread.nshape) |
 | Comptime | [comptime.nshape](../../../etc/labs/tests/lang/comptime/comptime.nshape), [table.nshape](../../../etc/labs/tests/lang/values/table.nshape) |
 | Native boundary | [ffi.nshape](../../../etc/labs/tests/lang/interop/ny/ffi.nshape), [extern.nshape](../../../etc/labs/tests/lang/interop/ny/extern.nshape), [asm.nshape](../../../etc/labs/tests/lang/interop/ny/asm.nshape) |

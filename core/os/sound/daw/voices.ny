@@ -15,8 +15,10 @@ def int poly_slots=rack.poly_voices
 def int total_slots=slots+poly_slots
 def int end_offset=rack.first
 def f64 tau=6.283185307179586
+
 ;; v+2080..2083 are modulation followers, v+2084..2087 the stereo SVF.
-;; The remaining eight words are independent half-frequency phases.
+;; Eight sub phases followed by eight independent oscillator B phases.
+def int layer_phase=2096
 def int sub_phase=2088
 
 @inline
@@ -95,6 +97,15 @@ fn _table(ptr data,int n,f64 at,bool wrap) f64 {
    x+(f32buf_load(data,next)-x)*(at-float(i))
 }
 
+;; Read within the selected zone. Ping pong reflects around the last
+;; actual frame, so neither turn repeats a frame or reads a neighboring key.
+fn _cursor(f64 at,int n,int mode) f64 {
+   if mode==0 || at<0.0 || n<2 { return at }
+   def f64 period=mode==1 ? float(n) : 2.0*float(n-1)
+   def f64 phase=at-period*float(int(at/period))
+   mode==2 && phase>float(n-1) ? period-phase : phase
+}
+
 fn _sample(ptr s,ptr p,int a,int v,int patch,f64 phase,f64 dt,int age) f64 {
    def int zone=patch==11 ? get_i(p,get_i(p,a+24)+get_i(s,v)) : a+20
    def ptr table=load64(p,zone*8)
@@ -106,9 +117,13 @@ fn _sample(ptr s,ptr p,int a,int v,int patch,f64 phase,f64 dt,int age) f64 {
    def f64 speed=get_f(p,zone+2)*dt/get_f(p,1760+get_i(p,zone+3))
    def f64 stretch=get_f(p,a+25)
    def int markers=get_i(p,a+30)
-   if patch==11 && stretch==1.0 && markers==0 { return _table(table,n,float(age)*speed,false) }
-   ;; Two overlapping 64 ms grains with complementary Hann windows.
-   def f64 span=float(plan.rate(p))*0.064
+   def int extra=plan.synth_at(a)
+   def int loop_mode=get_i(p,extra+11)
+   if patch==11 && stretch==1.0 && markers==0 {
+      return _table(table,n,_cursor(float(age)*speed,n,loop_mode),loop_mode==1)
+   }
+   ;; Two overlapping grains with complementary Hann windows.
+   def f64 span=float(plan.rate(p))*get_f(p,extra+9)
    def t=float(age)/span
    def u=t-float(int(t))
    mut result=0.0
@@ -124,14 +139,14 @@ fn _sample(ptr s,ptr p,int a,int v,int patch,f64 phase,f64 dt,int age) f64 {
             ;; Remap the grain centre, keeping the in-grain pitch fixed.
             ;; Beyond the final marker, continue into silence, never pin a
             ;; repeating grain to the sample tail.
-            def f64 center=(t-f+0.5)*span*speed/stretch
+            def f64 center=_cursor((t-f+0.5)*span*speed/stretch,n,loop_mode)
             if center>=0.0 && center<float(n) {
                pos=curves.evaluate(p,markers,center/float(n))*float(n)+(f-0.5)*span*speed
             } else { pos=center+(f-0.5)*span*speed }
          }
-         result+=gain*_table(table,n,pos,false)
+         result+=gain*_table(table,n,_cursor(pos,n,loop_mode),loop_mode==1)
       } elif table {
-         def f64 pos=(t-f)*span*get_f(p,a+22)*0.45+f*span*speed
+         def f64 pos=(t-f)*span*get_f(p,a+22)*get_f(p,extra+10)+f*span*speed
          if pos>=0.0 { result+=gain*_table(table,n,pos-float(int(pos/float(n)))*float(n),true) }
       } else {
          result+=gain*__flt_sin(tau*dt*span*f*(1.0+0.013*float(layer)))
@@ -235,7 +250,10 @@ fn render(ptr s,ptr p,int a,int v,int modulation_offset) {
    mut f64 width=get_f(p,a+6)
    def int extra=plan.synth_at(a)
    def int wave_kind=get_i(p,extra)
-   def f64 duty=wave_kind==5 ? get_f(p,extra+1) : 0.5
+   def int second=get_i(p,extra+5)
+   def int blend=get_i(p,extra+8)
+   mut f64 balance=get_f(p,extra+6),ratio=get_f(p,extra+7)
+   mut f64 duty=get_f(p,extra+1),tuning=0.0
    def f64 sub=get_f(p,extra+2)
    def f64 spread=get_f(p,extra+3)
    mut f64 pan=0.0,pitch_mod=0.0,resonance=get_f(p,extra+4),detune=get_f(p,a+7)
@@ -253,6 +271,9 @@ fn render(ptr s,ptr p,int a,int v,int modulation_offset) {
       elif target==5 { pitch_mod+=delta }
       elif target==6 { resonance+=delta resonance_route=true }
       elif target==7 { detune+=0.05*delta }
+      elif target==8 { balance+=delta }
+      elif target==9 { duty+=delta }
+      elif target==10 { tuning+=delta }
       route+=1
    }
    if routes>0 {
@@ -260,6 +281,9 @@ fn render(ptr s,ptr p,int a,int v,int modulation_offset) {
       drive=modulator.unit_range(drive)
       amplitude=modulator.unit_range(amplitude*0.5)*2.0
       width=modulator.unit_range(width)
+      balance=modulator.unit_range(balance)
+      duty=duty<0.05 ? 0.05 : (duty>0.95 ? 0.95 : duty)
+      if second>0 && tuning!=0.0 { ratio*=__flt_pow(2.0,_signed_range(tuning)) }
    }
    ;; Pitch routes alter oscillator phase increment (one octave at depth
    ;; one). Kit/noise/string and sample/grain playback use other clocks;
@@ -295,7 +319,17 @@ fn render(ptr s,ptr p,int a,int v,int modulation_offset) {
          elif position>=1.0 { position-=1.0 }
       }
       mut sample=wave_kind==0 ? _osc(s,p,a,v,patch,position,dt,age) :
-         oscillator.wave_sample(wave_kind,position*tau,duty,dt*tau)
+      oscillator.wave_sample(wave_kind,position*tau,duty,dt*tau)
+      if second>0 {
+         ;; Keep running through zero mix for continuous modulation.
+         def f64 step=dt*ratio>0.49 ? 0.49 : dt*ratio
+         def f64 phase_b=get_f(s,v+layer_phase+i)
+         def f64 b=oscillator.wave_sample(second,phase_b*tau,duty,step*tau)
+         def f64 wet=blend==1 ? sample*b : (blend==2 ? _signed_range(sample+b) : b)
+         sample+=(wet-sample)*balance
+         def f64 next_b=phase_b+step
+         put_f(s,v+layer_phase+i,next_b>=1.0 ? next_b-1.0 : next_b)
+      }
       if sub>0.0 {
          def f64 phase_sub=get_f(s,v+sub_phase+i)
          def f64 mix=sub*0.5

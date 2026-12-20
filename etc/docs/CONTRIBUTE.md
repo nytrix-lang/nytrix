@@ -500,7 +500,7 @@ Native window and renderer checks are described in
 [UI verification](learn/ui.md#verification); browser execution has a
 different host contract.
 
-`./make web-test` reads `etc/labs/tests/lang/interop/web/tests.json`. Each fixture
+`./make web-test` reads `etc/labs/tests/lang/interop/ny/web/tests.json`. Each fixture
 needs an observable browser result and a bounded virtual-time budget. The
 maintained `wasm-bare` path and the separate Emscripten adapter have different
 build/import contracts. Check WebGL2, Asyncify, assets, persisted VFS, and other

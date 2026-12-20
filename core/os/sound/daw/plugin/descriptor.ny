@@ -20,7 +20,6 @@ fn supported() bool {
       fn LoadLibraryExW(ptr name,ptr file,u32 flags) ptr
    }
 } #endif
-
 #macos {
    #link "-framework CoreFoundation"
    extern "" {

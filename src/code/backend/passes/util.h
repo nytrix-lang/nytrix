@@ -162,6 +162,10 @@ bool nyr_analyze_local_escapes(const nyr_func_t *f,
                                nyr_local_escape_info_t *info,
                                size_t slot_count);
 
+/* Fold constant-offset loads of a never-escaping clone of a static scalar
+ * list into immediates (mem/static_array_fold.c). */
+bool nyr_static_array_fold(nyr_func_t *f);
+
 /* Function-level queries used by the optimization pipeline. */
 bool nyr_has_control_flow(const nyr_func_t *f);
 /* Conservative prefilter; callers requiring proof must use nyr_has_loop. */

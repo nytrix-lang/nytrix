@@ -1,0 +1,280 @@
+shape test_list_append_raw_int_result {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test", "native", "list", "regression"]
+  template ny-test-case
+  flags_matrix "-O0 --native-only; -O3 --native-only; --nyr-run; --native-backend=llvm --jit --jit-engine=orc"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+;; A user function's `int` result is a raw word. Appending it to a dynamic list
+;; must box it: odd values used to read back halved (113 -> 81 -> 40).
+fn upper(int b) int {
+   if b >= 97 && b <= 122 { return b - 32 }
+   b
+}
+fn lt(int a, int b) bool { a < b }
+
+mut xs = []
+xs = xs.append(upper(113))
+xs = xs.append(upper(65))
+xs = xs.append(upper(7))
+def list src = [97, 120, 33]
+mut i = 0
+while i < src.len {
+   xs = xs.append(upper(int(src.get(i, 0))))
+   i += 1
+}
+xs = xs.append(lt(1, 2))
+assert(xs.get(0, 0) == 81 && xs.get(1, 0) == 65 && xs.get(2, 0) == 7, "direct raw results")
+assert(xs.get(3, 0) == 65 && xs.get(4, 0) == 88 && xs.get(5, 0) == 33, "loop raw results")
+assert(is_bool(xs.get(6, 0)) && xs.get(6, false), "boolean results stay booleans")
+print("ok list append raw int result")
+NY
+}
+
+shape test_list_dynamic_get_abi {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn first_in_dynamic_list(any s) any {
+   def xs = [s, 0, 0, "", s.len, 0]
+   return xs.get(0)
+}
+
+fn indexed_in_dynamic_list(any s, int index) any {
+   def xs = [s, 17, false, "tail"]
+   return xs.get(index)
+}
+
+fn indexed_after_dynamic_append(int index) any {
+   mut list xs = [11]
+   xs = xs.append(17)
+   return xs.get(index)
+}
+
+fn return_false() bool { false }
+fn return_true() bool { true }
+
+fn false_call_from_dynamic_list() bool {
+   def values = [return_false()]
+   if values.get(0, false) { return false }
+   return true
+}
+
+fn true_call_from_dynamic_list() bool {
+   def values = [return_true()]
+   if values.get(0, false) { return true }
+   return false
+}
+
+fn raw_any_index(any xs, int index) any {
+   __tbuf_index_any_raw(xs, index)
+}
+
+assert(first_in_dynamic_list("7") == "7",
+   "list.get preserves a string stored through an any parameter")
+assert(indexed_in_dynamic_list("7", 1) == 17,
+   "list.get normalizes an odd index once")
+assert(indexed_in_dynamic_list("7", 2) == false,
+   "list.get preserves dynamic boolean elements")
+assert(indexed_in_dynamic_list("7", 9) == 0,
+   "list.get returns its default for an out-of-range index")
+assert(indexed_after_dynamic_append(1) == 17,
+   "list.get decodes a raw index after a dynamic-list append")
+assert(false_call_from_dynamic_list(),
+   "list.get preserves false returned by a function")
+assert(true_call_from_dynamic_list(),
+   "list.get preserves true returned by a function")
+assert(raw_any_index([11, 17], 1) == 17,
+   "raw tbuf accessor result retains its declared tagged-value representation")
+NY
+}
+
+shape list_get_negative_raw {
+  family "runtime/values"
+  generator "regression"
+  features ["ny", "list", "abi", "any"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_stdout "NEG-GET-OK"
+  source ny <<'NY'
+use core
+;; A raw negative element congruent to 4 mod 8 (-4, -12, -20, ...) carries
+;; bit 63 and the callable tag in its low bits; the dynamic read used to keep
+;; it unboxed as if it were a callable handle, so get() returned nil.
+def l = [4, -12, 9, -4, -20, -1, -8]
+assert(l.get(1) == -12 && l.get(1, 0) == -12, "get of -12")
+assert(l.get(3) == -4 && l.get(4) == -20, "get of -4 and -20")
+assert(l.get(5) == -1 && l.get(6) == -8, "other negatives")
+mut n = []
+n = n.append(-12)
+def any g = n.get(0)
+assert(g == -12 && is_int(g), "appended negative stays an int")
+fn first(list xs) any { xs.get(0) }
+assert(first([-12, 3]) == -12, "through a list parameter")
+print("NEG-GET-OK")
+NY
+}
+
+shape list_index_set_typed_local_abi {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test", "list", "abi"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+mut values = []
+values = append(values, 10)
+values = append(values, 20)
+values = append(values, 30)
+values = append(values, 40)
+values[3] = 7
+assert(int(values[0]) == 10, "odd index store preserves slot 0")
+assert(int(values[1]) == 20, "odd index store preserves slot 1")
+assert(int(values[2]) == 30, "odd index store preserves slot 2")
+assert(int(values[3]) == 7, "odd index store updates slot 3")
+NY
+}
+
+shape list_length_fact_survives_copy_on_write_append {
+  family "runtime/values"
+  generator "program"
+  features ["runtime", "list", "length", "copy-on-write", "regression"]
+  template ny-test-case
+  flags_matrix "--color=never; --native-only --color=never; -O3 --color=never; --native-only -O3 --color=never"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+mut xs = []
+mut i = 0
+while i < 4 {
+   xs = append(xs, i)
+   i += 1
+}
+assert(xs.len() == 4, "append length after carrier copy")
+
+def alias = xs
+alias = append(alias, 40)
+assert(alias.len() == 5, "appended copy length")
+assert(alias[4] == 40, "appended copy contains the new element")
+assert(xs.len() == 4, "copy-on-write preserves the source length")
+assert(xs[3] == 3, "copy-on-write preserves the source elements")
+NY
+}
+
+shape list_set_f64_abi {
+  family "runtime/values/list"
+  generator "embedded"
+  features ["ny", "test", "list", "f64", "abi"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn set_float_after_widen() bool {
+   mut values = [1, 2, 3]
+   values.set(1, 2.5)
+   def any stored = values[1]
+   type(stored) == "float" && __flt_eq(stored, 2.5)
+}
+
+assert(set_float_after_widen(), "list.set stores f64 after integer-list creation")
+NY
+}
+
+shape list_set_len_bytes {
+  family "runtime/compiler"
+  generator "embedded"
+  features ["ny", "codegen"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "LIST_SET_LEN_BYTES_OK"
+  source ny <<'NY'
+use core
+fn mk(int n) list {
+   mut xs = list(n)
+   __list_set_len(xs, n)
+   mut i = 0
+   while i < n {
+      xs[i] = i + 65
+      i += 1
+   }
+   xs
+}
+def b = mk(4)
+assert(b.get(0, 0) == 65 && b[3] == 68 && is_list(b) && !is_str(b), "list(n) with __list_set_len stays a list")
+print("LIST_SET_LEN_BYTES_OK")
+NY
+}
+
+shape test_list_type_name_stability {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+def l0 = [1]
+def l1 = [l0]
+def l2 = [l1]
+def l3 = [l2]
+def l4 = [l3]
+def l5 = [l4]
+def l6 = [l5]
+def l7 = [l6]
+def l8 = [l7]
+def l9 = [l8]
+def l10 = [l9]
+def l11 = [l10]
+def l12 = [l11]
+def l13 = [l12]
+def l14 = [l13]
+def l15 = [l14]
+def l16 = [l15]
+def l17 = [l16]
+def l18 = [l17]
+def l19 = [l18]
+def l20 = [l19]
+def l21 = [l20]
+def l22 = [l21]
+def l23 = [l22]
+def l24 = [l23]
+def l25 = [l24]
+def l26 = [l25]
+def l27 = [l26]
+def l28 = [l27]
+def l29 = [l28]
+def l30 = [l29]
+def l31 = [l30]
+def l32 = [l31]
+def l33 = [l32]
+def l34 = [l33]
+def l35 = [l34]
+def l36 = [l35]
+def l37 = [l36]
+def l38 = [l37]
+def l39 = [l38]
+mut l40 = [l39]
+;; Keep the final chain mutable so this fixture isolates nested type-name
+;; stability; the immutable-global call-result representation is covered
+;; separately by the global scalar ABI fixtures.
+assert(l40[0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0] == 1, "deep typed-list indexing keeps inferred type names stable")
+NY
+}

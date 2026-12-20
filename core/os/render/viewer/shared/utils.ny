@@ -47,6 +47,7 @@ comptime table GltfAnimPointerKind {
    "uvScale" -> 7
    "uvRotation" -> 8
    "uvTexCoord" -> 9
+   "emissiveStrength" -> 10
 }
 
 @repr(c)
@@ -549,73 +550,108 @@ fn gltf_anim_apply_material_pointer_overrides(any part, any ptr_overrides, any p
    mut mesh_changed = false
    mut oi = 0
    def overrides_n = scan.len
+   mut bool emission_done=false
    while oi < overrides_n {
       def pr = scan.get(oi, 0)
-      if is_dict(pr) && _anim_pointer_material_idx(pr.get("material", -2)) == mat_idx {
-         def kind = to_str(pr.get("kind", ""))
-         def kind_code = comptime match GltfAnimPointerKind(kind, 0)
-         def val = pr.get("value", [])
-         if kind_code == 1 && is_list(val) {
-            def rgba = pack_rgba_u32(val)
-            if int(out.get("base_color_u32", -1)) != rgba || !out.get("animated_color_override", false) {
-               out["base_color_u32"] = rgba
-               out["animated_color_override"] = true
-               changed = true
-               if slab { store32(slab, rgba, 0) }
+      if is_dict(pr) {
+         mut int pr_mat = int(pr.get("__mat_i", -999999))
+         if pr_mat == -999999 {
+            pr_mat = _anim_pointer_material_idx(pr.get("material", -2))
+            pr["__mat_i"] = pr_mat
+         }
+         if pr_mat == mat_idx {
+            mut int kind_code = int(pr.get("__kc", -1))
+            def kind = kind_code < 0 ? to_str(pr.get("kind", "")) : ""
+            if kind_code < 0 {
+               kind_code = comptime match GltfAnimPointerKind(kind, 0)
+               pr["__kc"] = kind_code
             }
-            if is_dict(mesh)
-            && (int(mesh.get("base_color_u32", -1)) != rgba
-               || !mesh.get("animated_color_override", false)){
-               mesh["base_color_u32"] = rgba
-               mesh["animated_color_override"] = true
-               mesh_changed = true
-            }
-         } elif kind_code == 2 && is_list(val) {
-            def em = pack_emissive_u32(val)
-            if int(out.get("emissive_u32", -1)) != em {
-               out["emissive_u32"] = em
-               changed = true
-               if slab { store32(slab, em, 8) }
-            }
-            if is_dict(mesh) && int(mesh.get("emissive_u32", -1)) != em {
-               mesh["emissive_u32"] = em
-               mesh_changed = true
-            }
-         } elif (kind_code == 3 || kind_code == 4) && is_list(val) && val.len > 0 {
-            mut mesh_mat = 0x0000ff00
-            if is_dict(mesh) { mesh_mat = int(mesh.get("material_u32", 0x0000ff00)) }
-            def cur_mat = int(out.get("material_u32", mesh_mat))
-            def next_mat = pack_material_scalar_u32(cur_mat, kind, val.get(0, 0.0))
-            if cur_mat != next_mat {
-               out["material_u32"] = next_mat
-               changed = true
-               if slab { store32(slab, next_mat, 4) }
-            }
-            if is_dict(mesh) && int(mesh.get("material_u32", 0x0000ff00)) != next_mat {
-               mesh["material_u32"] = next_mat
-               mesh_changed = true
-            }
-         } elif kind_code == 5 && is_list(val) && val.len > 0 {
-            mut mesh_alpha = 0
-            if is_dict(mesh) { mesh_alpha = int(mesh.get("alpha_u32", 0)) }
-            def cur_alpha = int(out.get("alpha_u32", mesh_alpha))
-            def next_alpha = pack_alpha_cutoff_u32(cur_alpha, val.get(0, 0.5))
-            if cur_alpha != next_alpha {
-               out["alpha_u32"] = next_alpha
-               changed = true
-               if slab { store32(slab, next_alpha, 24) }
-            }
-            if is_dict(mesh) && int(mesh.get("alpha_u32", 0)) != next_alpha {
-               mesh["alpha_u32"] = next_alpha
-               mesh_changed = true
-            }
-         } elif kind_code >= 6 && kind_code <= 9 {
-            def uv_res = gltf_anim_apply_uv_pointer_override(out, mesh, slab, to_str(pr.get("slot", "")), kind, val)
-            if bool(uv_res.get(2, false)) {
-               out = uv_res.get(0, out)
-               mesh = uv_res.get(1, mesh)
-               changed = true
-               if is_dict(mesh) { mesh_changed = true }
+            def val = pr.get("value", [])
+            if kind_code == 1 && is_list(val) {
+               def rgba = pack_rgba_u32(val)
+               if int(out.get("base_color_u32", -1)) != rgba || !out.get("animated_color_override", false) {
+                  out["base_color_u32"] = rgba
+                  out["animated_color_override"] = true
+                  changed = true
+                  if slab { store32(slab, rgba, 0) }
+               }
+               if is_dict(mesh)
+               && (int(mesh.get("base_color_u32", -1)) != rgba
+                  || !mesh.get("animated_color_override", false)){
+                  mesh["base_color_u32"] = rgba
+                  mesh["animated_color_override"] = true
+                  mesh_changed = true
+               }
+            } elif (kind_code==2 || kind_code==10) && !emission_done {
+               ;; Factor and strength can arrive in either order. Pack once,
+               ;; retaining the authored component when only one is animated.
+               mut list factor=out.get("emissive_factor",[0.0,0.0,0.0])
+               mut f64 strength=float(out.get("emissive_strength",1.0))
+               for sample in scan {
+                  mut int sm = int(sample.get("__mat_i", -999999))
+                  if sm == -999999 {
+                     sm = _anim_pointer_material_idx(sample.get("material",-2))
+                     sample["__mat_i"] = sm
+                  }
+                  if sm != mat_idx { continue }
+                  mut int skc = int(sample.get("__kc", -1))
+                  if skc < 0 {
+                     skc = comptime match GltfAnimPointerKind(to_str(sample.get("kind", "")), 0)
+                     sample["__kc"] = skc
+                  }
+                  def values=sample.get("value",[])
+                  if skc == 2 && values.len==3 { factor=values }
+                  elif skc == 10 && values.len==1 { strength=float(values[0]) }
+               }
+               emission_done=true
+               def em=pack_emissive_u32(factor,strength)
+               if int(out.get("emissive_u32", -1)) != em {
+                  out["emissive_u32"] = em
+                  changed = true
+                  if slab { store32(slab, em, 8) }
+               }
+               if is_dict(mesh) && int(mesh.get("emissive_u32", -1)) != em {
+                  mesh["emissive_u32"] = em
+                  mesh_changed = true
+               }
+            } elif (kind_code == 3 || kind_code == 4) && is_list(val) && val.len > 0 {
+               def kind_s = to_str(pr.get("kind", ""))
+               mut mesh_mat = 0x0000ff00
+               if is_dict(mesh) { mesh_mat = int(mesh.get("material_u32", 0x0000ff00)) }
+               def cur_mat = int(out.get("material_u32", mesh_mat))
+               def next_mat = pack_material_scalar_u32(cur_mat, kind_s, val.get(0, 0.0))
+               if cur_mat != next_mat {
+                  out["material_u32"] = next_mat
+                  changed = true
+                  if slab { store32(slab, next_mat, 4) }
+               }
+               if is_dict(mesh) && int(mesh.get("material_u32", 0x0000ff00)) != next_mat {
+                  mesh["material_u32"] = next_mat
+                  mesh_changed = true
+               }
+            } elif kind_code == 5 && is_list(val) && val.len > 0 {
+               mut mesh_alpha = 0
+               if is_dict(mesh) { mesh_alpha = int(mesh.get("alpha_u32", 0)) }
+               def cur_alpha = int(out.get("alpha_u32", mesh_alpha))
+               def next_alpha = pack_alpha_cutoff_u32(cur_alpha, val.get(0, 0.5))
+               if cur_alpha != next_alpha {
+                  out["alpha_u32"] = next_alpha
+                  changed = true
+                  if slab { store32(slab, next_alpha, 24) }
+               }
+               if is_dict(mesh) && int(mesh.get("alpha_u32", 0)) != next_alpha {
+                  mesh["alpha_u32"] = next_alpha
+                  mesh_changed = true
+               }
+            } elif kind_code >= 6 && kind_code <= 9 {
+               def kind_s = to_str(pr.get("kind", ""))
+               def uv_res = gltf_anim_apply_uv_pointer_override(out, mesh, slab, to_str(pr.get("slot", "")), kind_s, val)
+               if bool(uv_res.get(2, false)) {
+                  out = uv_res.get(0, out)
+                  mesh = uv_res.get(1, mesh)
+                  changed = true
+                  if is_dict(mesh) { mesh_changed = true }
+               }
             }
          }
       }

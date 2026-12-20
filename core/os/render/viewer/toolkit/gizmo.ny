@@ -580,7 +580,6 @@ fn draw_overlay(mvp, win_w, win_h, px, py, pz, axis_len, mode) bool {
 ;; the geometry, ray solving, matrix application, and rendering are native.
 ;; World/local translation and rotation operate about the object's origin.
 ;; Nonuniform scaling is explicitly local, so it cannot introduce shear.
-
 fn _tf_finite(f64 v) bool { !is_nan(v) && !is_inf(v) }
 
 fn _tf_dot(list a,list b) f64 {
@@ -636,7 +635,7 @@ fn _tf_world_axes() list {
 fn _tf_local_axes(list model) list {
    if !_tf_matrix_valid(model) { return [] }
    if abs(float(model[5]))>0.000001 || abs(float(model[9]))>0.000001 ||
-      abs(float(model[13]))>0.000001 || abs(float(model[17])-1.0)>0.000001 { return [] }
+   abs(float(model[13]))>0.000001 || abs(float(model[17])-1.0)>0.000001 { return [] }
    def list a=_tf_norm(_tf_column(model,0))
    def list b=_tf_norm(_tf_column(model,1))
    def list c=_tf_norm(_tf_column(model,2))
@@ -1048,7 +1047,7 @@ fn draw_transform(dict geo,int hover= -1,int active= -1) bool {
                def f64 uy=dy/len
                def int color=color_u32(ink)
                gui.paint_triangles([x,y,color,x-ux*11.0+uy*4.5,y-uy*11.0-ux*4.5,color,
-                  x-ux*11.0-uy*4.5,y-uy*11.0+ux*4.5,color])
+                     x-ux*11.0-uy*4.5,y-uy*11.0+ux*4.5,color])
             }
          }
       }

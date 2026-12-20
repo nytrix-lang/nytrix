@@ -1,0 +1,250 @@
+shape proof_policy_backend_matrix {
+  ci windows-skip
+  family "runtime/proofs"
+  generator "program"
+  features ["backend-matrix", "policy", "proofs", "tri-state"]
+  estimate_ms 21000
+  template ny-test-case
+  flags_matrix "--proof-solver=auto; --proof-solver=presburger; --proof-solver=z3; --proof-solver=none"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.proof
+
+;; The same obligations run under every --proof-solver mode: verdicts are
+;; backend-consistent.  Proved stays proved everywhere, refuted stays
+;; refuted, and unknown never turns into false.  The Ny policy talks to
+;; the bounded kernels through explicit per-call modes, so core.proof
+;; answers must not drift with the CLI setting at all.
+
+def ob_proved = proof.obligation("binary:>(name:x,int:0)", "x=5..5")
+def cert_proved = proof.solve(ob_proved)
+assert(proof.verdict_of(cert_proved) == "proved", "bounded obligation proves on every backend")
+assert(proof.check(cert_proved), "proved certificate validates on every backend")
+
+def ob_refuted = proof.obligation("binary:>(name:x,int:0)", "x=0..5")
+def cert_refuted = proof.solve(ob_refuted)
+assert(proof.verdict_of(cert_refuted) == "refuted", "counterexample range refutes on every backend")
+assert(proof.check(cert_refuted), "refuted certificate validates on every backend")
+
+def ob_unknown = proof.obligation("binary:>(binary:*(name:x,name:x),int:1)",
+   "x=-9..9", "presburger")
+def cert_unknown = proof.solve(ob_unknown)
+assert(proof.verdict_of(cert_unknown) == "unknown", "nonlinear obligation stays unknown")
+assert(proof.check(cert_unknown), "unknown certificate validates on every backend")
+assert(!proof.check_texts(
+       proof.obligation("binary:>(name:x,int:0)", "x=0..5").get("text"),
+       proof.certificate_text(cert_unknown)),
+   "certificates bind to their own obligation on every backend")
+
+;; Compiler-side proves that every mode must accept: the range and fold
+;; tactics do not consult the CLI solver at all.
+def n = 5
+def proof p_range = prove(n > 0, "by_range")
+assert(proof_matches(p_range, n > 0), "range tactic witness matches")
+
+assert_compile(2 + 2 == 4, "fold accepts closed truths on every backend")
+
+assert(true, "backend matrix complete")
+NY
+}
+
+shape proof_policy_enum_reflexive {
+  family "runtime/proofs"
+  generator "program"
+  features ["enum", "policy", "proofs", "reflexivity"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+enum Color { Red, Green }
+
+def proof red_reflexive = prove(Color.Red == Color.Red)
+assert(proof_matches(red_reflexive, Color.Red == Color.Red),
+   "identical enum members are reflexively provable")
+
+assert(true, "enum reflexivity complete")
+NY
+}
+
+shape proof_policy_enum_distinct_negative {
+  family "runtime/proofs"
+  generator "program"
+  features ["enum", "fail-closed", "policy", "proofs"]
+  template ny-test-case
+  expect compile_fail
+  source ny <<'NY'
+use core
+
+enum Color { Red, Green }
+
+def proof distinct = prove(Color.Red == Color.Green)
+print("never reached")
+NY
+}
+
+shape proof_policy_malformed {
+  family "runtime/proofs"
+  generator "program"
+  features ["fail-closed", "malformed", "policy", "proofs"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.str
+use core.proof
+
+;; Malformed obligations and certificates fail closed: the strongest
+;; verdict a malformed record can carry is unknown, and the independent
+;; checker rejects anything stronger.
+
+def bad_format = {"format": "ny-proof-obligation-v0", "canonical":
+   "binary:>(name:x,int:0)", "ranges": "x=5..5", "policy": "",
+   "budgets": "v8,c32,d64", "text": "ny-proof-obligation-v0|x|y|z|b",
+   "digest": __proof_policy_digest_hex("ny-proof-obligation-v0|x|y|z|b")}
+def cert_bad = proof.solve(bad_format)
+assert(proof.verdict_of(cert_bad) == "unknown", "malformed obligation stays unknown")
+assert(!proof.check(cert_bad), "malformed record yields no trusted certificate")
+
+def bad_prop = proof.obligation("float:1.5", "x=5..5")
+def cert_bad_prop = proof.solve(bad_prop)
+assert(proof.verdict_of(cert_bad_prop) == "unknown",
+   "unsupported proposition token stays unknown")
+
+def unbalanced = proof.obligation("binary:>(name:x,int:0", "x=5..5")
+def cert_unbalanced = proof.solve(unbalanced)
+assert(proof.verdict_of(cert_unbalanced) == "unknown",
+   "unbalanced proposition stays unknown")
+
+;; A certificate text mutated into garbage is rejected by the checker.
+def ob = proof.obligation("binary:>(name:x,int:0)", "x=5..5")
+def cert = proof.solve(ob)
+def good_text = proof.certificate_text(cert)
+assert(proof.check(cert), "baseline certificate checks")
+
+def fields = good_text.split("|")
+assert(fields.len == 7, "certificate has seven fields")
+
+def rest = good_text.split("|")
+def mangled = "not-a-certificate|" + get(rest, 1) + "|" + get(rest, 2) + "|" +
+   get(rest, 3) + "|" + get(rest, 4) + "|" + get(rest, 5) + "|" + get(rest, 6)
+assert(!proof.check_texts(ob.get("text"), mangled), "wrong format is rejected")
+
+def short_cert = get(fields, 0) + "|" + get(fields, 1) + "|" + get(fields, 2)
+assert(!proof.check_texts(ob.get("text"), short_cert), "truncated certificate is rejected")
+
+def empty_digest = get(fields, 0) + "|0000000000000000|" + get(fields, 2) +
+   "|" + get(fields, 3) + "|" + get(fields, 4) + "|" + get(fields, 5) +
+   "|" + get(fields, 6)
+assert(!proof.check_texts(ob.get("text"), empty_digest), "zeroed digest is rejected")
+
+def no_expl = get(fields, 0) + "|" + get(fields, 1) + "|unknown|" +
+   get(fields, 3) + "|" + get(fields, 4) + "|" + get(fields, 5) + "|"
+assert(!proof.check_texts(ob.get("text"), no_expl),
+   "unknown without an explanation is rejected")
+
+;; An obligation mutated after the fact invalidates its certificate.
+def moved_range = proof.obligation("binary:>(name:x,int:0)", "x=0..5")
+assert(!proof.check_texts(moved_range.get("text"), good_text),
+   "certificate does not transfer across obligations")
+
+;; A single-tactic policy only runs that tactic: fold cannot decide a
+;; proposition over names, so the verdict is unknown, never false.
+def strict_fold = proof.obligation("binary:>(name:x,int:0)", "x=5..5", "fold")
+assert(proof.verdict_of(proof.solve(strict_fold)) == "unknown",
+   "a fold-only policy cannot decide named propositions")
+def closed_fold = proof.obligation("binary:<(int:1,int:2)", "", "fold")
+assert(proof.verdict_of(proof.solve(closed_fold)) == "proved",
+   "an explicit fold policy still proves closed propositions")
+
+assert(true, "malformed policy fixtures complete")
+NY
+}
+
+shape proof_policy_malformed_strategy {
+  family "runtime/proofs"
+  generator "program"
+  features ["fail-closed", "malformed", "policy", "proofs"]
+  template ny-test-case
+  expect compile_fail
+  expect_message "malformed proof strategy"
+  source ny <<'NY'
+use core
+
+;; A token shaped like a tactic must name a real tactic on every backend.
+def proof p = prove(1 < 2, "by_vibes")
+print("never reached")
+NY
+}
+
+shape proof_policy_mutation {
+  family "runtime/proofs"
+  generator "program"
+  features ["digest-binding", "mutation", "policy", "proofs"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.str
+use core.proof
+
+;; Every field of the versioned interface is digest- or checker-bound:
+;; mutating one field invalidates the certificate.  Unknown stays distinct
+;; from false under mutation too - flipping a verdict cannot forge trust.
+
+def ob = proof.obligation("binary:>(name:x,int:0)", "x=5..5")
+def cert = proof.solve(ob)
+def good_text = proof.certificate_text(cert)
+def ob_text = ob.get("text")
+def fields = good_text.split("|")
+
+assert(proof.verdict_of(cert) == "proved", "baseline proves")
+assert(proof.check_texts(ob_text, good_text), "baseline checks")
+
+;; Flip the verdict to refuted: the digest still matches the obligation,
+;; but a refutation without a counterexample is rejected.
+def flipped = get(fields, 0) + "|" + get(fields, 1) + "|refuted|" +
+   get(fields, 3) + "|" + get(fields, 4) + "|" + get(fields, 5) + "|" +
+   get(fields, 6)
+assert(!proof.check_texts(ob_text, flipped), "verdict flip to refuted is rejected")
+
+;; Flip the verdict to unknown: the checker decided the obligation, so an
+;; unknown claim contradicts its own evidence.
+def weakened = get(fields, 0) + "|" + get(fields, 1) + "|unknown|" +
+   get(fields, 3) + "|" + get(fields, 4) + "|" + get(fields, 5) +
+   "|mutated explanation"
+assert(!proof.check_texts(ob_text, weakened), "verdict downgrade is rejected")
+
+;; Forge a stronger backend claim: the verdict must re-derive, not parse.
+def forged = get(fields, 0) + "|" + get(fields, 1) + "|proved|solver|z3||forged"
+assert(proof.check_texts(ob_text, forged),
+   "a correct verdict with new metadata still re-derives")
+
+;; Mutate the obligation the certificate binds to.
+def other = proof.obligation("binary:>=(name:x,int:0)", "x=5..5")
+assert(!proof.check_texts(other.get("text"), good_text),
+   "changed proposition is rejected")
+
+def widened = proof.obligation("binary:>(name:x,int:0)", "x=0..5")
+assert(!proof.check_texts(widened.get("text"), good_text),
+   "changed ranges are rejected")
+
+def different_policy = proof.obligation("binary:>(name:x,int:0)",
+   "x=5..5", "range")
+assert(!proof.check_texts(different_policy.get("text"), good_text),
+   "a changed policy field invalidates the certificate")
+
+;; Counterexample tampering: a binding outside the obligation range.
+def ob_open = proof.obligation("binary:>(name:x,int:0)", "x=0..5")
+def cert_open = proof.solve(ob_open)
+assert(proof.verdict_of(cert_open) == "refuted", "open range refutes")
+def open_fields = proof.certificate_text(cert_open).split("|")
+def tampered = get(open_fields, 0) + "|" + get(open_fields, 1) + "|refuted|" +
+   get(open_fields, 3) + "|" + get(open_fields, 4) + "|x=9|x tampered"
+assert(!proof.check_texts(ob_open.get("text"), tampered),
+   "out-of-range counterexample is rejected")
+
+assert(true, "mutation fixtures complete")
+NY
+}

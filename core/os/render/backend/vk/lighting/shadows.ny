@@ -10,38 +10,51 @@ use core.os.render.backend.vk.pipeline as pipeline
 use core.os.render.viewer.diagnostics.dump as profile
 
 def _shader="""#version 450
-layout(local_size_x=8,local_size_y=8) in;
-layout(set=0,binding=0) uniform sampler2D sourceDepth;
-layout(set=0,binding=1,std430) buffer ShadowAtlas { float values[]; } atlas;
-layout(push_constant) uniform Params { ivec4 sizes; ivec4 offsets; } pc;
-float readDepth(ivec2 p) {
-    vec3 rgb=round(texelFetch(sourceDepth,clamp(p,ivec2(0),pc.sizes.xy-1),0).rgb*255.0);
-    return dot(rgb,vec3(65536.0,256.0,1.0))/16777215.0;
-}
-void main() {
-    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
-    if(p.x>=pc.sizes.x||p.y>=pc.sizes.w) return;
-    vec2 moment=vec2(1.0);
-    if(p.x<pc.sizes.z) {
-        ivec2 q=min(p*pc.offsets.z+pc.offsets.z/2,pc.sizes.xy-1);
-        if(pc.offsets.w==0) {
-            float z=readDepth(q); moment=vec2(z,z*z);
-        } else {
-            moment=vec2(0.0); float sum=0.0;
-            // Tent filter the first AND second depth moments independently.
-            for(int y=-2;y<=2;y++) for(int x=-2;x<=2;x++) {
-                float z=readDepth(q+ivec2(x,y)*pc.offsets.z);
-                float weight=float((3-abs(x))*(3-abs(y)));
-                moment+=weight*vec2(z,z*z); sum+=weight;
-            }
-            moment/=sum;
-        }
-    }
-    atlas.values[p.x+(p.y+pc.offsets.x)*pc.sizes.x]=moment.x;
-    atlas.values[p.x+(p.y+pc.offsets.x+pc.offsets.y)*pc.sizes.x]=moment.y;
-}
-"""
 
+layout(local_size_x=8,local_size_y=8) in ;
+
+layout(set=0,binding=0) uniform sampler2D sourceDepth ;
+
+layout(set=0,binding=1,std430) buffer ShadowAtlas { float values[] ; } atlas;
+
+layout(push_constant) uniform Params { ivec4 sizes ; ivec4 offsets; } pc;
+
+float readDepth(ivec2 p) {
+vec3 rgb=round(texelFetch(sourceDepth,clamp(p,ivec2(0),pc.sizes.xy-1),0).rgb*255.0) ;
+return dot(rgb,vec3(65536.0,256.0,1.0))/16777215.0 ;
+}
+
+void main() {
+ivec2 p=ivec2(gl_GlobalInvocationID.xy) ;
+
+if (p.x>=pc.sizes.x||p.y>=pc.sizes.w) return ;
+vec2 moment=vec2(1.0) ;
+
+if (p.x<pc.sizes.z)
+{
+ivec2 q=min(p*pc.offsets.z+pc.offsets.z/2,pc.sizes.xy-1) ;
+
+if (pc.offsets.w==0)
+{
+float z=readDepth(q) ; moment=vec2(z,z*z);
+} else {
+moment=vec2(0.0) ; float sum=0.0;
+// Tent filter the first AND second depth moments independently.
+for(int y=-2 ;y<=2;y++) for(int x=-2;x<=2;x++) {
+float z=readDepth(q+ivec2(x,y)*pc.offsets.z) ;
+float weight=float((3-abs(x))*(3-abs(y))) ;
+moment+=weight*vec2(z,z*z) ; sum+=weight;
+}
+
+moment/=sum ;
+}
+}
+
+atlas.values[p.x+(p.y+pc.offsets.x)*pc.sizes.x]=moment.x ;
+atlas.values[p.x+(p.y+pc.offsets.x+pc.offsets.y)*pc.sizes.x]=moment.y ;
+}
+
+"""
 mut ?handle _owner=0
 mut ?handle _source_view=0
 mut ?handle _source_image=0
@@ -64,6 +77,7 @@ mut bool _ready=false
 mut bool _attempted=false
 
 fn texture_id() int { _ready ? _slot : -1 }
+
 fn invalidate() { _ready=false _mask=0 }
 
 fn release() {

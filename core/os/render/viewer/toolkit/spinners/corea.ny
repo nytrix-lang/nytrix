@@ -8,44 +8,69 @@ use core.str as strings
 use core.os.render.viewer.toolkit.spinners.paint as sp
 
 def f64 PI=3.141592653589793,TAU=6.283185307179586,HALF=1.5707963267948966,QUARTER=0.7853981633974483
+
 fn _r(dict c) f64 { float(c["radius"]) }
+
 fn _t(dict c) f64 { float(c["time"]) }
+
 fn _w(dict o) f64 { max(0.01,sp.num(o,"thickness",2.0)) }
+
 fn _phase(dict c,dict o) f64 { _t(c)*sp.num(o,"speed",2.8) }
+
 fn _color(dict c,dict o) int { sp.ink(o,"color",int(c["color"])) }
+
 fn _bg(dict c,dict o) int { sp.ink(o,"bg",int(c["bg"])) }
+
 fn _c1(dict c,dict o) int { sp.ink(o,"color1",int(c["color"])) }
+
 fn _c2(dict c,dict o) int { sp.ink(o,"color2",int(c["alt"])) }
+
 fn _mode(dict o) int { int(sp.num(o,"mode",0.0)) }
+
 fn _angle(dict o,f64 d=PI) f64 { sp.num(o,"angle",d) }
+
 fn _segments(f64 r) int { int(max(4,sp.segments(abs(r)))) }
+
 fn _clamp(f64 x,f64 lo=0.0,f64 hi=1.0) f64 { max(lo,min(hi,x)) }
+
 fn _alpha(int col) f64 { float((col>>24)&255)/255.0 }
+
 ;; Some upstream functions assign alpha rather than multiplying it.
 fn _with_alpha(int col,f64 a) int { (col&0xffffff)|(int(_clamp(a)*255.0+0.5)<<24) }
+
 fn _infinity(f64 t,f64 a) f64 { def f64 s=sin(t) a*s*cos(t)/(1.0+s*s) }
+
 fn _trifolium(f64 a,f64 k=1.0) f64 { -k*sin(3.0*a) }
+
 fn _gravity(f64 t) f64 {
    ;; Upstream advances by 0.01 second steps, then stays on the floor.
    def f64 q=float(ceil(max(0.0,t)*100.0))*0.01
    max(0.0,1.0-0.4905*q*q)
 }
+
 fn _spring(f64 t) f64 { HALF*exp(-0.5*t)*cos(sqrt(7.5)*t)+HALF }
+
 fn _outquad(f64 t) f64 { t*(2.0-t) }
+
 fn _inoutquad(f64 t) f64 { t<0.5 ? 2.0*t*t : -1.0+(4.0-2.0*t)*t }
+
 fn _inoutexpo(f64 t) f64 {
    if t==0.0 || t==1.0 { return t }
    t<0.5 ? 0.5*float(pow(2.0,20.0*t-10.0)) : 0.5*(2.0-float(pow(2.0,-20.0*t+10.0)))
 }
+
 fn _ease2(int mode,f64 t,f64 a) f64 {
    ;; The upstream template sometimes supplies only two floats even when
    ;; the selected easing reads four. Provide defined spring defaults.
    sp.ease(mode,[t,a,1.0,0.0])
 }
+
 fn _ease4(int mode,f64 t) f64 { sp.ease(mode,[t,PI,1.0,0.0]) }
+
 fn _stroke(dict c,list points,f64 w,int color) {
    if points.len>=2 { sp.path(c,points,w,color) }
 }
+
 fn _arc_points(f64 radius,f64 begin,f64 step,int n,f64 x=0.0,f64 y=0.0,bool clover=false,f64 k=1.0,bool reverse=false) list {
    mut list p=[]
    for i in range(n) {
@@ -55,13 +80,16 @@ fn _arc_points(f64 radius,f64 begin,f64 step,int n,f64 x=0.0,f64 y=0.0,bool clov
    }
    p
 }
+
 fn _arc_n(dict c,f64 r,f64 a,f64 step,int n,f64 w,int col,f64 x=0.0,f64 y=0.0,bool clover=false,f64 k=1.0,bool reverse=false) {
    _stroke(c,_arc_points(r,a,step,n,x,y,clover,k,reverse),w,col)
 }
+
 fn _dot_polar(dict c,f64 r,f64 a,f64 size,int col,f64 x=0.0,f64 y=0.0) {
    ;; Dots and VDots explicitly use an eight-vertex filled circle.
    if size>0.0 { sp.poly(c,_arc_points(size,0.0,TAU/8.0,8,x+r*cos(a),y+r*sin(a)),col) }
 }
+
 fn _state(dict o) dict {
    if o.contains("state") && is_dict(o["state"]) { return o["state"] }
    {}
@@ -415,6 +443,7 @@ fn _twin360(dict c,dict o) {
 }
 
 fn _mid(list a,list b) list { [(float(a[0])+float(b[0]))*0.5,(float(a[1])+float(b[1]))*0.5] }
+
 ;; 25: recursive triangle subdivision and angular phase fade. In the
 ;; pinned definition scale and mode are declared but never read.
 fn _fade_tris(dict c,dict o) {
@@ -459,9 +488,11 @@ fn _arc_rotation(dict c,dict o) {
       _arc_n(c,r,start+b+angle*fi,angle/float(n),n+1,w,sp.fade(col,max(0.1,fi/float(arcs))))
    }
 }
+
 fn _fade_progress(f64 start,f64 a,f64 arc) f64 {
    start>a && start<a+arc ? 1.0-(start-a)/arc : (start<a ? 1.0 : 0.0)
 }
+
 ;; 28: static arcs whose visible alpha progresses through two full turns.
 fn _arc_fade(dict c,dict o) {
    def f64 r=_r(c),start=sp.mod(_phase(c,o),PI*4.0),w=_w(o)

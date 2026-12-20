@@ -1,7 +1,7 @@
 ;; Ny-owned structural analysis command; the C launcher supplies source paths.
 use core
-use core.compiler.tools.fmt.structure (analyze_structure)
-use core.compiler.tools.fmt.analysis (analyze_source)
+use core.comp.tools.fmt.structure (analyze_structure)
+use core.comp.tools.fmt.analysis (analyze_source)
 use core.os.args (positionals)
 use core.os (file_read, exit)
 use core.str (endswith)

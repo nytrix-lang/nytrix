@@ -165,6 +165,10 @@ RT_DEF("__msleep_ms", rt_msleep_ms, 1, "fn __msleep_ms(ms)",
 RT_DEF("__web_fetch", rt_web_fetch, 1, "fn __web_fetch(url)",
        "Fetches a browser URL through the web host bridge; native hosts return "
        "failure.")
+RT_DEF("__web_present_rgba", rt_web_present_rgba, 3,
+       "fn __web_present_rgba(pixels, width, height)",
+       "Presents a packed RGBA framebuffer to the browser canvas; native hosts "
+       "ignore it.")
 RT_DEF("__web_clipboard_write", rt_web_clipboard_write, 1,
        "fn __web_clipboard_write(text)",
        "Writes browser clipboard text; native hosts return failure.")
@@ -1415,6 +1419,9 @@ RT_DEF("__axpy_strided3_f32", rt_axpy_strided3_f32, 6,
 RT_DEF("__normalize_strided3_f32", rt_normalize_strided3_f32, 3,
        "fn __normalize_strided3_f32(dst, dst_stride, count)",
        "Normalizes the x, y, z f32 triple of each strided record in place.")
+RT_DEF("__bounds_strided3_f32", rt_bounds_strided3_f32, 4,
+       "fn __bounds_strided3_f32(src, src_stride, count, out_f64_ptr)",
+       "Computes min/max bounds of strided xyz f32 triples.")
 RT_DEF("rt_copy_strided32_raw", rt_copy_strided32_raw, 6,
        "fn rt_copy_strided32_raw(dst, dst_stride, src, src_stride, count, words)",
        "Native raw-ABI strided 32-bit lane copy.")
@@ -1430,6 +1437,9 @@ RT_DEF("rt_axpy_strided3_f32_raw", rt_axpy_strided3_f32_raw, 6,
 RT_DEF("rt_normalize_strided3_f32_raw", rt_normalize_strided3_f32_raw, 3,
        "fn rt_normalize_strided3_f32_raw(dst, dst_stride, count)",
        "Native raw-ABI strided xyz f32 normalization.")
+RT_DEF("rt_bounds_strided3_f32_raw", rt_bounds_strided3_f32_raw, 4,
+       "fn rt_bounds_strided3_f32_raw(src, src_stride, count, out_f64_ptr)",
+       "Native raw-ABI strided xyz f32 bounds computation.")
 RT_DEF("rt_memcmp_raw", rt_memcmp_raw, 3, "fn rt_memcmp_raw(a, b, n)",
        "Native raw-ABI byte comparison bridge.")
 RT_DEF("__memset", rt_memset, 3, "fn __memset(p, v, n)",

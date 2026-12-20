@@ -30,15 +30,20 @@ fn database(str source, bool arguments=true) {
    assert(is_ok(file_write(input, source)), "write probe source")
 }
 fn lint() dict { run_capture([fmt, "--c-lint", "--c-build-dir", dir, input], [], nil, false) }
+fn lint_serial() dict {
+   run_capture(["env", "NYTRIX_C_ANALYSIS_SERIAL=1", fmt, "--c-lint", "--c-build-dir", dir, input], [], nil, false)
+}
 database(clean)
 def positive = lint()
 assert(positive["code"] == 0, "all three C analyzers accept clean code: " + positive["stdout"])
+assert(lint_serial()["code"] == 0, "serial C analysis accepts clean input")
 database(clean, false)
 assert(lint()["code"] == 0, "quoted command field preserves paths with spaces")
 database("/* Deliberate invalid dereference. */\nint main(void) { int *p = 0; return *p; }\n")
 def negative = lint()
 assert(negative["code"] != 0 && str.str_contains(negative["stdout"], "null"), "analyzers reject a real null dereference")
 assert(str.str_contains(negative["stdout"], "analyzer-null-dereference"), "GCC analyzer performs code analysis")
+assert(lint_serial()["code"] != 0, "serial C analysis propagates findings")
 assert(is_ok(file_write(input, clean)), "restore valid source")
 for malformed in ["", "[", "[{", "[{\"directory\":", "[{\"directory\":\"x\",}]", "[] trailing"] {
    assert(is_ok(file_write(db, malformed)), "write malformed database")

@@ -28,7 +28,7 @@ fn frame() {
    gui.begin_frame(0,font,float(W),float(H),0.05)
    def f64 width=narrow ? 295.0 : float(W)
    assert(gui.begin_window("fixture","",0.0,0.0,width,float(H),
-      {"titlebar":false,"pinned":true,"scrollable":true,"movable":false,"resizable":false}))
+         {"titlebar":false,"pinned":true,"scrollable":true,"movable":false,"resizable":false}))
    gui.push_id("outer")
    if !narrow { _=gui.begin_columns([1.0,1.0],16.0) }
    date=cal.picker("date","Bounded date",date,views,[2024,2,15],[2024,3,7],false,[2024,2,29])
@@ -60,14 +60,17 @@ fn down(f64 x,f64 y) {
    assert(gui.feed_event(EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":x,"y":y}),"pointer owned")
    frame()
 }
+
 fn move(f64 x,f64 y) {
    _=gui.feed_event(EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y})
    frame()
 }
+
 fn up(f64 x,f64 y) {
    _=gui.feed_event(EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":x,"y":y})
    frame()
 }
+
 fn click(str suffix,bool popup=false) {
    def node=find(suffix,popup)
    assert(node.len>0,"visible "+suffix)
@@ -75,21 +78,26 @@ fn click(str suffix,bool popup=false) {
    def f64 x=float(r[0])+float(r[2])*0.5,y=float(r[1])+float(r[3])*0.5
    down(x,y) up(x,y) frame()
 }
+
 fn activate(str suffix,bool popup=false,str action="activate",any value=nil) {
    def node=find(suffix,popup)
    assert(node.len>0 && gui.accessibility_action(node["id"],action,value),"accessible "+suffix+" "+action)
    frame() frame()
 }
+
 fn key(int k) {
    assert(gui.feed_event(EVENT_KEY_PRESSED,{"key":k,"mods":0}),"owned keyboard")
    frame()
 }
+
 fn close_to(f64 a,f64 b) bool { abs(a-b)<0.0001 }
+
 fn context_ok() {
    def n=find("outer/sentinel")
    assert(n.get("id","")=="fixture::outer/sentinel","outer scoped identity after popup")
    assert(find("outer/date/open").len>0 && find("outer/optional/open").len>0,"distinct picker ids")
 }
+
 @effects(all)
 fn capture(str name) {
    def str prefix=to_str(__env_get("NY_CALVEC_CAPTURE"))
@@ -179,4 +187,5 @@ fn run() {
    gfx.shutdown()
    print("CALENDAR-VECTOR-NATIVE-OK")
 }
+
 run()

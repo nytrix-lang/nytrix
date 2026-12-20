@@ -8,8 +8,11 @@ shape rev-net-fuzz-grammar {
   expect compile_and_run
   source ny <<'NY'
 use core
+use core.math.bin (bytes_to_str)
 use core.os (file_exists)
 use core.os.net.fuzz.harness (net_fuzz_targets, net_fuzz_run_suite)
+use core.os.net.sftp (sftp_parse_packet, sftp_parse_status, sftp_parse_handle, sftp_parse_data)
+use core.os.net.socket (ipv4_parse, ipv6_parse)
 
 def targets = net_fuzz_targets()
 assert_eq(targets.len, 18, "18 protocol targets")
@@ -20,6 +23,20 @@ assert_eq(int(res.get("targets", 0)), 18, "executed all 18 targets")
 assert(int(res.get("total_execs", 0)) >= 18 * 24, "minimum executions met")
 assert_eq(int(res.get("unique_crashes", 1)), 0, "zero unique crashes")
 assert(file_exists("build/fuzz/evidence/net.json"), "net fuzz evidence emitted")
+
+def status=sftp_parse_packet(bytes_to_str([0,0,0,17,101,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0]))
+def handle=sftp_parse_packet(bytes_to_str([0,0,0,10,102,0,0,0,1,0,0,0,1,65]))
+def data=sftp_parse_packet(bytes_to_str([0,0,0,12,103,0,0,0,1,0,0,0,3,65,66,67]))
+assert(sftp_parse_status(status).get("ok",false) && int(sftp_parse_status(status).get("status",-1))==0,
+   "valid SFTP status reply parses")
+assert(sftp_parse_handle(handle).get("ok",false) && to_str(sftp_parse_handle(handle).get("handle",""))=="A",
+   "valid SFTP handle reply parses")
+assert(sftp_parse_data(data).get("ok",false) && to_str(sftp_parse_data(data).get("data",""))=="ABC",
+   "valid SFTP data reply parses")
+assert(ipv4_parse("127.0.0.1")!=0 && ipv4_parse("256.0.0.1")==0,
+   "IPv4 address parser accepts bounded octets and rejects overflow")
+assert(ipv6_parse("2001:db8::1").len==16 && ipv6_parse("2001:db8::g").len==0,
+   "IPv6 address parser accepts a valid compressed address and rejects non-hex")
 
 print("✓ fuzz-grammar probe passed")
 NY

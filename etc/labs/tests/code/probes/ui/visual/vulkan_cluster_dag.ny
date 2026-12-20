@@ -6,7 +6,6 @@ use core.math.parse.3d.meshopt as dag
 
 assert(gfx.set_backend_type(gfx.BACKEND_VK) && gfx.init_window(320,240,"Cluster DAG",0,false,false,1),"Vulkan window")
 assert(gfx.get_active_backend()==int(gfx.BACKEND_VK),"real Vulkan backend")
-
 def int w=17
 def int h=9
 def int source_indices=768

@@ -275,7 +275,6 @@ mut str _footer_dump_out = ""
 mut str _footer_probe_in = ""
 mut int _footer_probe_budget = -1
 mut str _footer_probe_out = ""
-
 mut int _settings_fold_rev = -1
 mut any _settings_fold_style = nil
 
@@ -403,7 +402,7 @@ fn draw_layout_tab(dict st) list {
          }
       }
    }
-   if (dense ? _settings_fold("workspace_diagnostics",probe_overlay ? "Diagnostics (overlay on)" : "Diagnostics") : gui.collapsing_header("workspace_diagnostics","Diagnostics",false)) {
+   if dense ? _settings_fold("workspace_diagnostics",probe_overlay ? "Diagnostics (overlay on)" : "Diagnostics") : gui.collapsing_header("workspace_diagnostics","Diagnostics",false) {
       probe_overlay = gui.checkbox("probe_overlay", "Debug overlay", probe_overlay)
       ;; Both old capture actions invoke the same snapshot in the runtime.
       ;; Keep the legacy IDs in the non-dense UI, expose one action here.

@@ -1,0 +1,219 @@
+shape test_float_builtin_boxed_routes {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test", "native", "vm", "regression"]
+  template ny-test-case
+  flags_matrix "--nyr-run; --native-only; --native --run; --native-backend=llvm --jit --jit-engine=orc"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math
+
+;; Boxed float builtins stay boxed on every route. The VM read tan/atan results
+;; as raw doubles, which pushed the engine's fitted camera to z=47380.
+fn tangent(f64 x) f64 { __flt_tan(x) }
+fn arc(f64 x) f64 { __flt_atan(x) }
+fn near(any a, f64 b) bool { abs(float(a) - b) < 0.000001 }
+
+assert(near(__flt_tan(0.5), 0.546302), "boxed tan")
+assert(near(__flt_atan(0.5), 0.463648), "boxed atan")
+assert(near(tangent(0.5), 0.546302), "tan crosses the f64 boundary")
+assert(near(arc(0.5), 0.463648), "atan crosses the f64 boundary")
+assert(near(tan(0.5), 0.546302), "library tan")
+assert(near(2.0 * atan(tan(0.5) * 1.1), 1.082210), "nested camera solve")
+print("ok float builtin boxed routes")
+NY
+}
+
+shape test_float_builtin_f64_abi {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test", "native", "llvm", "regression"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn power() f64 { __flt_pow(2.0, 3.0) }
+fn sine() f64 { __flt_sin(0.5) }
+
+assert(power() == 8.0, "boxed pow result crosses the f64 boundary")
+assert(float(__flt_pow(3.0, 2.0)) == 9.0, "boxed pow remains usable as any")
+assert(sine() > 0.4794 && sine() < 0.4795,
+       "boxed sine result crosses the f64 boundary")
+assert(float(__flt_sin(0.5)) > 0.4794 && float(__flt_sin(0.5)) < 0.4795,
+       "boxed sine remains usable as any")
+print("ok float builtin f64 ABI")
+NY
+}
+
+shape float_exp_log_pow_raw {
+  family "runtime/compiler"
+  generator "embedded"
+  features ["ny", "float", "math", "abi"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit; --nyr-run --nyr-run-max-steps=50000000 -O0"
+  expect compile_and_run
+  expect_message "FLOAT-EXP-LOG-POW-RAW-OK"
+  source ny <<'NY'
+use core
+use core.math (exp, log, pow)
+;; exp, log and __flt_pow lower to raw-double runtime calls. Typed, dynamic
+;; and integer arguments must all give the same values as before, when each
+;; call boxed its argument and its result.
+fn near(f64 a, f64 b) bool { a - b < 0.000000001 && b - a < 0.000000001 }
+fn typed(f64 x) f64 { exp(x) + log(x + 1.0) }
+fn dynamic(any x) f64 { exp(x) + log(x) }
+fn gauss(f64 dx, f64 dy) f64 { exp(-(dx * dx + dy * dy)) }
+fn curve(f64 c) f64 { 1.055 * float(__flt_pow(c, 1.0 / 2.4)) - 0.055 }
+assert(near(exp(0.0), 1.0) && near(exp(1.0), 2.718281828459045), "exp of typed literals")
+assert(near(log(1.0), 0.0) && near(log(2.718281828459045), 1.0), "log of typed literals")
+assert(near(typed(1.0), 2.718281828459045 + 0.6931471805599453), "typed parameters")
+assert(near(dynamic(1), 2.718281828459045), "an integer argument is converted")
+assert(near(dynamic(2.0), 7.38905609893065 + 0.6931471805599453), "a boxed float argument is unboxed")
+assert(near(gauss(1.0, 2.0), 0.006737946999085467), "exp of a negated sum")
+assert(near(curve(0.5), 0.7353569830524495), "pow through the float intrinsic")
+assert(near(float(__flt_pow(2, 10)), 1024.0), "pow of integers")
+def list vals = [0.5, 1.5, 2.5]
+mut f64 acc = 0.0
+mut i = 0
+while i < vals.len {
+   acc = acc + exp(float(vals[i])) + log(vals.get(i, 1.0))
+   i += 1
+}
+assert(near(acc, 1.6487212707001282 + 4.4816890703380645 + 12.182493960703473 - 0.6931471805599453 + 0.4054651081081644 + 0.9162907318741551), "elements read from a list")
+print("FLOAT-EXP-LOG-POW-RAW-OK")
+NY
+}
+
+shape float_local_dynamic_branch_assign {
+  family "runtime/compiler"
+  generator "embedded"
+  features ["ny", "codegen", "float"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "FLOAT-LOCAL-DYNAMIC-BRANCH-ASSIGN-OK"
+  source ny <<'NY'
+use core
+
+;; `1.5 * pow(..)` is a dynamic product (rt_any_mul). Assigned to a float
+;; local in one branch of an if/else, it reached the join still tagged and
+;; the LLVM route returned the box pointer's bits as a double (~4.6e-310).
+;; core.math.parse.img.exr's half-float table, and so every EXR sky, read
+;; back as zero.
+fn scaled(int e) float {
+   mut out = 0.0
+   if e == 0 { out = 0.0 } else { out = 1.5 * pow(2.0, float(e)) }
+   out
+}
+
+fn half_to_float(int bits) float {
+   def exp = (bits >> 10) & 31
+   def frac = bits & 1023
+   mut out = 0.0
+   if exp == 0 { out = float(frac) * pow(2.0, -24.0) }
+   else { out = (1.0 + float(frac) / 1024.0) * pow(2.0, float(exp - 15)) }
+   out
+}
+
+assert(scaled(3) == 12.0, "dynamic product assigned in a branch keeps its value")
+assert(scaled(0) == 0.0, "the other branch still yields its constant")
+assert(half_to_float(0x3c00) == 1.0, "half 0x3c00 decodes to 1.0")
+assert(half_to_float(0x3800) == 0.5, "half 0x3800 decodes to 0.5")
+print("FLOAT-LOCAL-DYNAMIC-BRANCH-ASSIGN-OK")
+NY
+}
+
+shape float_memory_dict_address {
+  family "runtime/compiler"
+  generator "embedded"
+  features ["ny", "codegen", "memory", "float"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "FLOAT-MEMORY-DICT-ADDRESS-OK"
+  source ny <<'NY'
+use core
+use core.math.bin
+
+;; An address read back from a dict is a tagged `any` integer. The float
+;; memory helpers must decode it like load32/load8 do: load32_f32 used to
+;; read 0 and load64_f64 dereferenced addr*2+1, so glTF attributes stored at
+;; a non-zero buffer offset (normals, UVs) packed as zeros.
+fn read_f32(any p, int off) f64 { load32_f32(p, off) }
+
+def base = malloc(64)
+store32(base, 77, 8)
+store32_f32(base, 1.5, 12)
+store64_f64(base, 2.25, 16)
+def record = {"ptr": ptr_add(base, 8)}
+def any p = record.get("ptr", 0)
+assert(load32(p, 0) == 77, "integer load decodes a dict-held address")
+assert(load32_f32(p, 4) == 1.5, "f32 load decodes a dict-held address")
+assert(f32le(p, 4) == 1.5, "f32le decodes a dict-held address")
+assert(read_f32(record.get("ptr", 0), 4) == 1.5, "any formal decodes a dict-held address")
+assert(load64_f64(p, 8) == 2.25, "f64 load decodes a dict-held address")
+store32_f32(p, 3.5, 4)
+store64_f64(p, 4.75, 8)
+assert(load32_f32(base, 12) == 3.5, "f32 store decodes a dict-held address")
+assert(load64_f64(base, 16) == 4.75, "f64 store decodes a dict-held address")
+free(base)
+print("FLOAT-MEMORY-DICT-ADDRESS-OK")
+NY
+}
+
+shape test_float_modulo {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test", "native", "regression"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn modulo(number value, number divisor) number {
+   value % divisor
+}
+
+assert(modulo(5.5, 2.0) == 1.5, "floating remainder uses numeric modulo")
+print("ok floating modulo")
+NY
+}
+
+shape float_rounding_boundaries {
+  family "runtime/values"
+  generator "program"
+  features ["runtime", "float", "rounding", "regression"]
+  template ny-test-case
+  flags_matrix "--color=never; --native-only --color=never; -O3 --color=never; --native-only -O3 --color=never"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math as math
+use core.math.float as flt
+
+fn identity(any v) any { v }
+
+assert(flt.floor(-1.2) == -2, "floor negative")
+assert(flt.ceil(-1.2) == -1, "ceil negative")
+assert(flt.floor(1.2) == 1, "floor positive")
+assert(flt.ceil(1.2) == 2, "ceil positive")
+assert(flt.floor(9) == 9 && flt.ceil(-9) == -9, "integer fast path")
+assert(flt.round(0.49999999999999994) == 0, "round below positive half")
+assert(flt.round(-0.49999999999999994) == 0, "round above negative half")
+assert(flt.round(0.5) == 1 && flt.round(-0.5) == -1, "round ties away")
+assert(flt.round(1.5) == 2 && flt.round(-1.5) == -2, "round midpoint")
+assert(flt.round(1.4999999999999998) == 1, "round below 1.5")
+assert(flt.int(-2.9) == -2 && flt.trunc(2.9) == 2, "trunc toward zero")
+assert(math.floor(-1.2) == flt.floor(-1.2), "modules floor agree")
+assert(math.ceil(-1.2) == flt.ceil(-1.2), "modules ceil agree")
+assert(math.round(-1.5) == flt.round(-1.5), "modules round agree")
+assert(__flt_floor(identity(1.2)) == 1, "runtime floor tagged result")
+assert(__flt_ceil(identity(-1.2)) == -1, "runtime ceil tagged result")
+assert(__flt_round(identity(-0.5)) == -1, "runtime round tagged result")
+print("ok float-rounding-boundaries")
+NY
+}

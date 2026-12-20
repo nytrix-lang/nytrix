@@ -6,7 +6,7 @@ shape ast_type_declarations {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.ast (parse_code, parse_ast_snapshot, code_str)
+use core.comp.ast (parse_code, parse_ast_snapshot, code_str)
 use core.math.parse.data.json (json_decode)
 
 fn missing_type_origin(any value, str path) str {

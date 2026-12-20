@@ -11,8 +11,8 @@ use core.os.render.backend.vk.vulkan as vk
 fn _eligible(list rec,ptr base) bool {
    ;; Opaque triangle primitives only; original fragment pipeline is cloned.
    int(rec.get(36,0))!=0 && (int(rec.get(8,0))&17)==0 &&
-      (int(rec.get(17,0))&3)==0 && int(rec.get(7,0))>0 &&
-      load32_h(base,228)!=0 && load64(base,16)!=0 && load64(base,32)!=0
+   (int(rec.get(17,0))&3)==0 && int(rec.get(7,0))>0 &&
+   load32_h(base,228)!=0 && load64(base,16)!=0 && load64(base,32)!=0
 }
 
 fn _same(ptr a,ptr b) bool {
@@ -40,6 +40,7 @@ fn release(dict plan) {
 }
 
 fn run_count(dict plan) int { plan.get("runs",[]).len }
+
 fn instance_count(dict plan) int { int(plan.get("instances",0)) }
 
 fn create(list records,ptr slab) dict {

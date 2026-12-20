@@ -61,7 +61,7 @@ fn classify(dict scene) dict {
       }
    }
    {"active":active,"scoped":scoped,"scene_index":selected,
-    "dynamic":_descendants(nodes,animated),"dynamic_materials":materials}
+      "dynamic":_descendants(nodes,animated),"dynamic_materials":materials}
 }
 
 fn _raw_source(dict scene) list {
@@ -93,9 +93,9 @@ fn _model(dict part,dict scene,bool fitted) list {
    def f64 s=1.0/max(1e-12,float(scene.get("fit_scale",1.0)))
    def f64 x=float(scene.get("fit_tx",0.0)),y=float(scene.get("fit_ty",0.0)),z=float(scene.get("fit_tz",0.0))
    [float(m[k])*s,float(m[k+1])*s,float(m[k+2])*s,float(m[k+3]),
-    float(m[k+4])*s,float(m[k+5])*s,float(m[k+6])*s,float(m[k+7]),
-    float(m[k+8])*s,float(m[k+9])*s,float(m[k+10])*s,float(m[k+11]),
-    (float(m[k+12])-x)*s,(float(m[k+13])-y)*s,(float(m[k+14])-z)*s,float(m[k+15])]
+      float(m[k+4])*s,float(m[k+5])*s,float(m[k+6])*s,float(m[k+7]),
+      float(m[k+8])*s,float(m[k+9])*s,float(m[k+10])*s,float(m[k+11]),
+      (float(m[k+12])-x)*s,(float(m[k+13])-y)*s,(float(m[k+14])-z)*s,float(m[k+15])]
 }
 
 fn _faces(dict part) int {
@@ -147,8 +147,8 @@ fn select(dict scene,dict classes,bool capture=true,int limit=100000) dict {
       }
       total+=n
       def bool posed=dynamic.contains(to_str(node)) || animated_materials.contains(to_str(material)) ||
-         int(p.get("skin_idx",-1))>=0 || p.get("morphable",false) ||
-         p.get("dynamic_vertices",false) || p.get("is_skinned",false)
+      int(p.get("skin_idx",-1))>=0 || p.get("morphable",false) ||
+      p.get("dynamic_vertices",false) || p.get("is_skinned",false)
       def m=material>=0 && material<mats.len ? mats[material] : {}
       def rec=!live && material>=0 && material<records.len ? records[material] : p
       def int alpha=int(rec.get("alpha_u32",p.get("alpha_u32",0)))
@@ -157,8 +157,8 @@ fn select(dict scene,dict classes,bool capture=true,int limit=100000) dict {
       ;; alpha cutouts, transmission, texture samples, or environmental
       ;; backdrop geometry. Those retain the raster/SSR path.
       def bool unsupported=(alpha&3)!=0 || ((bsdf>>16)&255)!=0 || p.get("is_backdrop",false) ||
-         p.get("unlit",false) || m.get("alphaMode","OPAQUE")!="OPAQUE" ||
-         m.get("pbrMetallicRoughness",{}).contains("baseColorTexture") || m.contains("emissiveTexture")
+      p.get("unlit",false) || m.get("alphaMode","OPAQUE")!="OPAQUE" ||
+      m.get("pbrMetallicRoughness",{}).contains("baseColorTexture") || m.contains("emissiveTexture")
       ;; Mixed is stable across dynamic visibility animation: a currently
       ;; hidden unsupported surface may become visible on the next pose.
       if posed || unsupported || !p.get("vptr",0) { mixed=true }
@@ -177,16 +177,16 @@ fn select(dict scene,dict classes,bool capture=true,int limit=100000) dict {
       ;; Engine's explicit invalidate hook; rigid pose changes are detected
       ;; by the copied transform and visibility here.
       signature=signature.append([node,material,int(p.get("vptr",0)),int(p.get("iptr",0)),n,
-         int(p.get("vcnt",0)),color,alpha,bsdf,int(rec.get("material_u32",0)),
-         int(rec.get("emissive_u32",0)),model])
+            int(p.get("vcnt",0)),color,alpha,bsdf,int(rec.get("material_u32",0)),
+            int(rec.get("emissive_u32",0)),model])
       if capture {
          parts=parts.append({"vptr":p.get("vptr"),"vcnt":p.get("vcnt",0),"iptr":p.get("iptr",0),
-            "icnt":p.get("icnt",0),"index_type_u32":p.get("index_type_u32",false),
-            "primitive_mode":4,"visible":true,"node_idx":node,"base_color_u32":color,"model":model})
+               "icnt":p.get("icnt",0),"index_type_u32":p.get("index_type_u32",false),
+               "primitive_mode":4,"visible":true,"node_idx":node,"base_color_u32":color,"model":model})
       }
    }
    {"parts":parts,"signature":signature,"triangles":included,"active_triangles":total,
-    "dynamic_triangles":dynamic_faces,"material_triangles":material_faces,"hidden_triangles":hidden_faces,
-    "unmatched_triangles":unmatched_faces,"outside_triangles":outside_faces,"mixed":mixed,
-    "scene_index":classes.get("scene_index",0),"live":live}
+      "dynamic_triangles":dynamic_faces,"material_triangles":material_faces,"hidden_triangles":hidden_faces,
+      "unmatched_triangles":unmatched_faces,"outside_triangles":outside_faces,"mixed":mixed,
+      "scene_index":classes.get("scene_index",0),"live":live}
 }

@@ -87,7 +87,9 @@ bool nyr_call_args(const nyr_inst_t *in, int value_count, int *args,
  */
 typedef struct {
   unsigned char dst, a, b, c, stored;
-  /* Make the immutable opcode record a single zero-testable word. */
+  /*
+   * Make the immutable opcode record a single zero-testable word.
+   */
   unsigned char reserved[3];
 } nyr_type_facts_t;
 _Static_assert(sizeof(nyr_type_facts_t) == sizeof(uint64_t),
@@ -213,6 +215,8 @@ static bool nyr_type_has_typed_values(const nyr_func_t *nyir,
 static bool nyr_type_roots_fill(size_t value_count, const nyr_func_t *nyir,
                                 size_t local_count, size_t param_count,
                                 size_t *parents, unsigned char *root_types) {
+  const nyr_inst_t *data = nyir->data;
+  size_t len = nyir->len;
   /*
    * Copies and unclassified local loads/stores preserve type. An explicit
    * scalar_class on a local access is the representation contract for that
@@ -220,12 +224,12 @@ static bool nyr_type_roots_fill(size_t value_count, const nyr_func_t *nyir,
    * that value through the shared slot. Collapse compatible constraints once
    * so long chains remain near-linear instead of rescanning the function.
    */
-  for (size_t i = 0; i < nyir->len; ++i) {
-    const nyr_inst_t *in = &nyir->data[i];
+  for (size_t i = 0; i < len; ++i) {
+    const nyr_inst_t *in = &data[i];
     switch (in->op) {
     case NYIR_COPY:
-      if (in->dst >= 0 && in->a >= 0 && (size_t)in->dst < value_count &&
-          (size_t)in->a < value_count)
+      if (in->dst >= 0 && in->a >= 0 && in->dst != in->a &&
+          (size_t)in->dst < value_count && (size_t)in->a < value_count)
         nyr_type_union(parents, (size_t)in->dst, (size_t)in->a);
       break;
     case NYIR_PHI:
@@ -234,7 +238,8 @@ static bool nyr_type_roots_fill(size_t value_count, const nyr_func_t *nyir,
       if (in->dst >= 0 && (size_t)in->dst < value_count) {
         for (size_t k = 0; k < in->phi_incoming_len; ++k) {
           int incoming = in->phi_incoming[k].value;
-          if (incoming >= 0 && (size_t)incoming < value_count)
+          if (incoming >= 0 && (size_t)incoming < value_count &&
+              incoming != in->dst)
             nyr_type_union(parents, (size_t)in->dst, (size_t)incoming);
         }
       }
@@ -263,8 +268,8 @@ static bool nyr_type_roots_fill(size_t value_count, const nyr_func_t *nyir,
       root_types[nyr_type_root(parents, value_count + i)] |= 2u;
   }
 
-  for (size_t i = 0; i < nyir->len; ++i) {
-    const nyr_inst_t *in = &nyir->data[i];
+  for (size_t i = 0; i < len; ++i) {
+    const nyr_inst_t *in = &data[i];
     nyr_op_t op = in->op;
     /*
      * A classified store declares the slot's carrier on that path. Seed the
@@ -283,6 +288,8 @@ static bool nyr_type_roots_fill(size_t value_count, const nyr_func_t *nyir,
       continue;
     }
     nyr_type_facts_t facts = nyr_type_facts(in);
+    if ((facts.dst | facts.a | facts.b | facts.c | facts.stored) == 0)
+      continue;
 #define ADD_FACT(v, bits)                                                        \
     do {                                                                         \
       if ((bits) && (v) >= 0 && (size_t)(v) < value_count)                       \
@@ -292,8 +299,10 @@ static bool nyr_type_roots_fill(size_t value_count, const nyr_func_t *nyir,
     ADD_FACT(in->a, facts.a);
     ADD_FACT(in->b, facts.b);
     ADD_FACT(in->c, facts.c);
-    int stored = in->b >= 0 ? in->b : in->c;
-    ADD_FACT(stored, facts.stored);
+    if (facts.stored) {
+      int stored = in->b >= 0 ? in->b : in->c;
+      ADD_FACT(stored, facts.stored);
+    }
 #undef ADD_FACT
   }
   return true;
@@ -495,6 +504,8 @@ typedef struct {
   size_t param_count, param_cap, value_count;
   int *phi_values;
   size_t phi_len, phi_cap;
+  const nyr_func_t *owner;
+  uint64_t owner_epoch;
   bool valid;
   size_t node_used; /* nodes [0, node_used) may differ from identity */
   /*
@@ -713,6 +724,18 @@ static void ti_pack(const nyr_inst_t *in, uint32_t *w) {
   w[8] = in->op == NYIR_PHI ? (uint32_t)in->phi_incoming_len : 0;
 }
 
+static inline bool ti_snap_matches(const nyr_inst_t *in, const uint32_t *w) {
+  uint64_t imm = (uint64_t)in->imm;
+  uint32_t phi_len = in->op == NYIR_PHI ? (uint32_t)in->phi_incoming_len : 0u;
+  uint32_t diff = (w[0] ^ (uint32_t)in->op) | (w[1] ^ (uint32_t)in->dst) |
+                  (w[2] ^ (uint32_t)in->a) | (w[3] ^ (uint32_t)in->b) |
+                  (w[4] ^ (uint32_t)in->c) |
+                  (w[5] ^ (uint32_t)in->scalar_class) |
+                  (w[6] ^ (uint32_t)imm) | (w[7] ^ (uint32_t)(imm >> 32)) |
+                  (w[8] ^ phi_len);
+  return diff == 0u;
+}
+
 static void ti_reset(void) {
   for (size_t i = 0; i < g_ti.node_used && i < g_ti.node_cap; ++i) {
     g_ti.parent[i] = (uint32_t)i;
@@ -720,6 +743,8 @@ static void ti_reset(void) {
   }
   g_ti.len = 0;
   g_ti.phi_len = 0;
+  g_ti.owner = NULL;
+  g_ti.owner_epoch = 0;
   g_ti.undo_failed = false;
   g_ti.node_used = 0;
   g_ti.valid = false;
@@ -814,6 +839,9 @@ static bool ti_grow(void **ptr, size_t *capacity, size_t need, size_t width) {
   return true;
 }
 
+/*
+ * Replace nyr_type_value_bits_incremental (lines 831-937)
+ */
 int nyr_type_value_bits_incremental(const nyr_func_t *nyir, int value) {
   if (!nyir || value < 0 || value >= nyir->next_value)
     return 0;
@@ -826,41 +854,62 @@ int nyr_type_value_bits_incremental(const nyr_func_t *nyir, int value) {
   if (!nyr_type_register_cleanup())
     return -1;
   size_t value_count = (size_t)nyir->next_value;
-  bool reuse = g_ti.valid && g_ti.len <= nyir->len &&
+  const nyr_inst_t *data = nyir->data;
+  size_t len = nyir->len;
+  bool reuse = g_ti.valid && g_ti.owner == NULL && g_ti.len <= len &&
                value_count >= g_ti.value_count &&
                g_ti.param_count == nyir->param_count &&
                (!nyir->param_count ||
                 memcmp(g_ti.param_types, nyir->param_types,
                        nyir->param_count * sizeof(*nyir->param_types)) == 0);
-  size_t phi_pos = 0;
-  uint32_t w[TI_SNAP_WORDS];
-  for (size_t i = 0; reuse && i < g_ti.len; ++i) {
-    ti_pack(&nyir->data[i], w);
-    if (memcmp(w, &g_ti.snap[i * TI_SNAP_WORDS], sizeof(w)) != 0) {
+  if (reuse) {
+    size_t snap_len = g_ti.len;
+    const uint32_t *snap = g_ti.snap;
+    if (snap_len > 0 &&
+        !ti_snap_matches(&data[snap_len - 1],
+                         &snap[(snap_len - 1) * TI_SNAP_WORDS])) {
       reuse = false;
-      break;
-    }
-    const nyr_inst_t *in = &nyir->data[i];
-    if (in->op == NYIR_PHI) {
-      if (in->phi_incoming_len > g_ti.phi_len - phi_pos ||
-          (in->phi_incoming_len && !in->phi_incoming)) {
-        reuse = false;
-        break;
-      }
-      for (size_t k = 0; k < in->phi_incoming_len; ++k)
-        if (g_ti.phi_values[phi_pos++] != in->phi_incoming[k].value) {
+    } else {
+      const nyr_inst_t *in = data;
+      const uint32_t *w = snap;
+      const int *phi_values = g_ti.phi_values;
+      size_t phi_len = g_ti.phi_len;
+      size_t phi_pos = 0;
+      for (size_t i = 0; i < snap_len; ++i, ++in, w += TI_SNAP_WORDS) {
+        if (!ti_snap_matches(in, w)) {
           reuse = false;
           break;
         }
+        if (in->op == NYIR_PHI) {
+          size_t phi_n = in->phi_incoming_len;
+          if (phi_n) {
+            if (phi_n > phi_len - phi_pos || !in->phi_incoming) {
+              reuse = false;
+              break;
+            }
+            for (size_t k = 0; k < phi_n; ++k) {
+              if (phi_values[phi_pos + k] != in->phi_incoming[k].value) {
+                reuse = false;
+                break;
+              }
+            }
+            if (!reuse)
+              break;
+            phi_pos += phi_n;
+          }
+        }
+      }
     }
   }
   if (!reuse) {
     ti_reset();
-    void *params = g_ti.param_types;
-    if (!ti_grow(&params, &g_ti.param_cap, nyir->param_count,
-                 sizeof(*g_ti.param_types)))
-      return -1;
-    g_ti.param_types = params;
+    if (nyir->param_count > g_ti.param_cap) {
+      void *params = g_ti.param_types;
+      if (!ti_grow(&params, &g_ti.param_cap, nyir->param_count,
+                   sizeof(*g_ti.param_types)))
+        return -1;
+      g_ti.param_types = params;
+    }
     g_ti.param_count = nyir->param_count;
     if (nyir->param_count)
       memcpy(g_ti.param_types, nyir->param_types,
@@ -876,46 +925,65 @@ int nyr_type_value_bits_incremental(const nyr_func_t *nyir, int value) {
     g_ti.valid = true;
   }
   g_ti.value_count = value_count;
-  void *snap = g_ti.snap;
-  if (!ti_grow(&snap, &g_ti.snap_cap, nyir->len,
-               TI_SNAP_WORDS * sizeof(*g_ti.snap))) {
-    g_ti.valid = false;
-    return -1;
-  }
-  g_ti.snap = snap;
   /*
    * Callers rewrite the newest few instructions (stamping a class, filling a
    * PHI) far more often than older ones: fold those only temporarily.
    */
-  size_t stable = nyir->len > 16 ? nyir->len - 16 : 0;
-  for (size_t i = g_ti.len; i < stable; ++i) {
-    if (!ti_fold(&nyir->data[i], value_count)) {
-      g_ti.valid = false;
-      return -1;
-    }
-    const nyr_inst_t *in = &nyir->data[i];
-    if (in->op == NYIR_PHI) {
-      void *values = g_ti.phi_values;
-      if (in->phi_incoming_len > SIZE_MAX - g_ti.phi_len ||
-          !ti_grow(&values, &g_ti.phi_cap,
-                   g_ti.phi_len + in->phi_incoming_len, sizeof(int))) {
+  size_t stable = len > 16 ? len - 16 : 0;
+  if (g_ti.len < stable) {
+    if (len > g_ti.snap_cap) {
+      void *snap_buf = g_ti.snap;
+      if (!ti_grow(&snap_buf, &g_ti.snap_cap, len,
+                   TI_SNAP_WORDS * sizeof(*g_ti.snap))) {
         g_ti.valid = false;
         return -1;
       }
-      g_ti.phi_values = values;
-      for (size_t k = 0; k < in->phi_incoming_len; ++k)
-        g_ti.phi_values[g_ti.phi_len++] = in->phi_incoming[k].value;
+      g_ti.snap = snap_buf;
     }
-    ti_pack(in, &g_ti.snap[i * TI_SNAP_WORDS]);
-    g_ti.len = i + 1;
+    uint32_t *w = &g_ti.snap[g_ti.len * TI_SNAP_WORDS];
+    for (size_t i = g_ti.len; i < stable; ++i, w += TI_SNAP_WORDS) {
+      const nyr_inst_t *in = &data[i];
+      if (!ti_fold(in, value_count)) {
+        g_ti.valid = false;
+        return -1;
+      }
+      if (in->op == NYIR_PHI) {
+        size_t phi_n = in->phi_incoming_len;
+        if (phi_n) {
+          if (phi_n > SIZE_MAX - g_ti.phi_len) {
+            g_ti.valid = false;
+            return -1;
+          }
+          size_t need_phi = g_ti.phi_len + phi_n;
+          if (need_phi > g_ti.phi_cap) {
+            void *values = g_ti.phi_values;
+            if (!ti_grow(&values, &g_ti.phi_cap, need_phi, sizeof(int))) {
+              g_ti.valid = false;
+              return -1;
+            }
+            g_ti.phi_values = values;
+          }
+          int *dst_phi = &g_ti.phi_values[g_ti.phi_len];
+          for (size_t k = 0; k < phi_n; ++k)
+            dst_phi[k] = in->phi_incoming[k].value;
+          g_ti.phi_len = need_phi;
+        }
+      }
+      ti_pack(in, w);
+    }
+    g_ti.len = stable;
   }
   g_ti.temp = true;
   g_ti.undo_len = 0;
   g_ti.undo_failed = false;
   int result = -1;
   bool ok = true;
-  for (size_t i = g_ti.len; ok && i < nyir->len; ++i)
-    ok = ti_fold(&nyir->data[i], value_count);
+  for (size_t i = g_ti.len; i < len; ++i) {
+    if (!ti_fold(&data[i], value_count)) {
+      ok = false;
+      break;
+    }
+  }
   if (ok && ti_reserve_nodes(TI_V((size_t)value) + 1u))
     result = g_ti.state[ti_root(TI_V((size_t)value))] & 0xffu;
   ti_rollback();
@@ -923,7 +991,83 @@ int nyr_type_value_bits_incremental(const nyr_func_t *nyir, int value) {
   g_ti.undo_failed = false;
   return result;
 }
-
+int nyr_type_value_bits_builder(const nyr_func_t *nyir, int value,
+                                uint64_t epoch) {
+  if (!epoch)
+    return nyr_type_value_bits_incremental(nyir, value);
+  if (!nyir || value < 0 || value >= nyir->next_value)
+    return 0;
+  if ((nyir->param_count && !nyir->param_types) ||
+      (nyir->len && !nyir->data) ||
+      nyir->param_count >= UINT32_MAX / 2u ||
+      nyir->param_count > SIZE_MAX / sizeof(*nyir->param_types) ||
+      (size_t)nyir->next_value >= UINT32_MAX / 2u)
+    return -1;
+  if (!nyr_type_register_cleanup())
+    return -1;
+  size_t value_count = (size_t)nyir->next_value;
+  const nyr_inst_t *data = nyir->data;
+  size_t len = nyir->len;
+  bool reuse = g_ti.valid && g_ti.owner == nyir && g_ti.owner_epoch == epoch &&
+               g_ti.len <= len && value_count >= g_ti.value_count &&
+               g_ti.param_count == nyir->param_count &&
+               (!nyir->param_count ||
+                memcmp(g_ti.param_types, nyir->param_types,
+                       nyir->param_count * sizeof(*nyir->param_types)) == 0);
+  if (!reuse) {
+    ti_reset();
+    if (nyir->param_count > g_ti.param_cap) {
+      void *params = g_ti.param_types;
+      if (!ti_grow(&params, &g_ti.param_cap, nyir->param_count,
+                   sizeof(*g_ti.param_types)))
+        return -1;
+      g_ti.param_types = params;
+    }
+    g_ti.param_count = nyir->param_count;
+    if (nyir->param_count)
+      memcpy(g_ti.param_types, nyir->param_types,
+             nyir->param_count * sizeof(*nyir->param_types));
+    if (!ti_reserve_nodes(TI_L((size_t)nyir->param_count) + 1u))
+      return -1;
+    for (size_t i = 0; i < nyir->param_count; ++i) {
+      if (nyir->param_types[i] == NYIR_PARAM_F64)
+        ti_or(ti_root(TI_L(i)), 1u);
+      else if (nyir->param_types[i] == NYIR_PARAM_F32)
+        ti_or(ti_root(TI_L(i)), 2u);
+    }
+    g_ti.owner = nyir;
+    g_ti.owner_epoch = epoch;
+    g_ti.valid = true;
+  }
+  g_ti.value_count = value_count;
+  size_t stable = len > 16 ? len - 16 : 0;
+  if (g_ti.len < stable) {
+    for (size_t i = g_ti.len; i < stable; ++i) {
+      if (!ti_fold(&data[i], value_count)) {
+        g_ti.valid = false;
+        return -1;
+      }
+    }
+    g_ti.len = stable;
+  }
+  g_ti.temp = true;
+  g_ti.undo_len = 0;
+  g_ti.undo_failed = false;
+  int result = -1;
+  bool ok = true;
+  for (size_t i = g_ti.len; i < len; ++i) {
+    if (!ti_fold(&data[i], value_count)) {
+      ok = false;
+      break;
+    }
+  }
+  if (ok && ti_reserve_nodes(TI_V((size_t)value) + 1u))
+    result = g_ti.state[ti_root(TI_V((size_t)value))] & 0xffu;
+  ti_rollback();
+  g_ti.temp = false;
+  g_ti.undo_failed = false;
+  return result;
+}
 bool nyr_type_roots_init(nyr_type_roots_t *roots, const nyr_func_t *nyir,
                          size_t local_count) {
   if (!roots || !nyir)
@@ -973,7 +1117,9 @@ bool nyr_type_roots_init(nyr_type_roots_t *roots, const nyr_func_t *nyir,
 unsigned nyr_type_roots_value_bits(const nyr_type_roots_t *roots, int value) {
   if (roots && roots->incremental) {
     const nyr_func_t *f = roots->incremental;
-    int bits = nyr_type_value_bits_incremental(f, value);
+    int bits = roots->builder_epoch
+                   ? nyr_type_value_bits_builder(f, value, roots->builder_epoch)
+                   : nyr_type_value_bits_incremental(f, value);
     if (bits >= 0)
       return (unsigned)bits;
     nyr_type_roots_t full = {0};

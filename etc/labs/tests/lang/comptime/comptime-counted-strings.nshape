@@ -6,7 +6,7 @@ shape comptime_counted_strings {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.ast (parse_ast_snapshot, code_str)
+use core.comp.ast (parse_ast_snapshot, code_str)
 use core.math.parse.data.json (json_decode)
 
 def snapshot = parse_ast_snapshot("comptime template text(value) {\n def untouched = \"a\\0z\"\n def mixed = \"left\\0${value}:end\"\n def inserted = ${value}\n}\ncomptime emit text(\"b\\0c\")")

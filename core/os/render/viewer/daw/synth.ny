@@ -885,16 +885,16 @@ fn run(list options=args.args()) int {
       update_pointer(win, ui_w, ui_h)
       def int now=ticks()
       def f64 dt=common.env_truthy("NYTRIX_UI_REPLAY") ?
-         float(common.env_int_clamped("NYTRIX_FIXTURE_FRAME_MS",16,1,1000))/1000.0 : float(now-last_tick)/1000000000.0
+      float(common.env_int_clamped("NYTRIX_FIXTURE_FRAME_MS",16,1,1000))/1000.0 : float(now-last_tick)/1000000000.0
       last_tick=now
       if pulse > 0.0 { pulse = max_f64(0.0, pulse - dt * 2.8) }
       update_keys(win)
       midi_poll()
       app_cache.prepare(cache,int(fb_w),int(fb_h),[gui.theme_revision(),mx,my,OCT,patch,last,_held_mask(),
-         p_master,p_drive,p_comp,p_hpf,p_lpf,p_delay,p_time,p_fb,p_reverb,p_chorus,p_flanger,p_crush,p_trem,p_pan,p_fx,
-         preset_status,preset_file,MIDI_STREAMS.len,MIDI_SOURCES],
+            p_master,p_drive,p_comp,p_hpf,p_lpf,p_delay,p_time,p_fb,p_reverb,p_chorus,p_flanger,p_crush,p_trem,p_pan,p_fx,
+            preset_status,preset_file,MIDI_STREAMS.len,MIDI_SOURCES],
          md || md_prev || mp || pulse>0.0 || mouse_note>=0 || drag_id!="" || fx_dirty)
-      if app_cache.present(cache,gui.theme_color("bg_canvas"),fn(){ draw_frame(ui_w,ui_h) }) { continue }
+      if app_cache.present(cache,gui.theme_color("bg_canvas"),fn() { draw_frame(ui_w,ui_h) }) { continue }
       if !gfx.begin_frame() { continue }
       draw_frame(ui_w,ui_h)
       if gfx.end_frame() { app_cache.drawn(cache) }

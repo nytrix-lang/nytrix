@@ -33,6 +33,7 @@ for i in range(W*H) {
    hash=((hash^g)*16777619)&0xffffffff
    hash=((hash^b)*16777619)&0xffffffff
 }
+
 assert(colored>2000,"nonblank scene")
 free(a)
 assert(scene.destroy_scene(sc),"release loaded scene")

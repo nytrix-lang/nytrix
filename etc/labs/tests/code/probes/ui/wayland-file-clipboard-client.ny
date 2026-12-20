@@ -14,6 +14,7 @@ extern "wayland-client" {
    fn attach(ptr proxy,i32 op,ptr iface,u32 ver,u32 flags,ptr buf,i32 x,i32 y) ptr as "wl_proxy_marshal_flags"
    fn request(ptr proxy,i32 op,ptr iface,u32 ver,u32 flags) ptr as "wl_proxy_marshal_flags"
 }
+
 extern "" {
    fn memfd_create(ptr name,u32 flags) i32
    fn ftruncate(i32 fd,i64 length) i32
@@ -139,4 +140,5 @@ fn exercise() {
    print("WAYLAND-FILE-CLIPBOARD-CLIENT-OK")
    0
 }
+
 exercise()

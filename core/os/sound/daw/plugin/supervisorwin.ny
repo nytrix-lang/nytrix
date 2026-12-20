@@ -44,7 +44,6 @@ use core.str as str
       fn DeleteFileW(ptr name) i32
       fn GetFileAttributesW(ptr name) u32
    }
-
    fn _wide(str text) ptr {
       if str.find(text,"\0")>=0 { return 0 }
       def int n=MultiByteToWideChar(65001,8,cstr(text),-1,0,0)
@@ -54,7 +53,6 @@ use core.str as str
       if MultiByteToWideChar(65001,8,cstr(text),-1,out,n)!=n { free(out) return 0 }
       out
    }
-
    fn _utf8(ptr wide,int n) str {
       def int size=WideCharToMultiByte(65001,0,wide,n,0,0,0,0)
       if size<=0 { return "" }
@@ -63,7 +61,6 @@ use core.str as str
       if WideCharToMultiByte(65001,0,wide,n,out,size,0,0)!=size { free(out) return "" }
       __init_str_raw(out,size)
    }
-
    ;; Windows CRT argv quoting: backslashes immediately before a quote or
    ;; the final delimiter must be doubled. No shell is involved.
    fn _quote(str arg) str {
@@ -80,11 +77,9 @@ use core.str as str
       for j in range(slashes*2) { quoted+="\\" }
       quoted+"\""
    }
-
    fn _capture_result(int code,str output="") dict {
       {"code":code,"stdout":output}
    }
-
    fn _drain(ptr pipe,ptr child,ptr job,int seconds,int limit) dict {
       def ptr bytes=zalloc(limit+1)
       def ptr info=zalloc(64)
@@ -145,7 +140,6 @@ use core.str as str
       memcpy(result,bytes,count)
       _capture_result(code,__init_str_raw(result,count))
    }
-
    fn _capture(list argv,int seconds,int limit) dict {
       if argv.len<1 || seconds<1 || seconds>600 || limit<1 || limit>1048576 { return _capture_result(125) }
       def str app=to_str(argv[0])

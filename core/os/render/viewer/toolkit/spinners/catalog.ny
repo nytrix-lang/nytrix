@@ -306,7 +306,9 @@ def list _entries=[
 ]
 
 fn entries() list { _entries }
+
 fn groups() list { ["All styles","Rings & motion","Dots","Bars","Shapes","Text"] }
+
 fn lookup(str name) list {
    for raw in _entries {
       def list row=raw
@@ -314,6 +316,7 @@ fn lookup(str name) list {
    }
    []
 }
+
 fn featured() list {
    mut list rows=[]
    for raw in _entries {

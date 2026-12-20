@@ -13,16 +13,16 @@ def int W=320, H=240, R=8, T=3
 assert(gfx.set_backend_type(gfx.BACKEND_VK) &&
    gfx.init_window(W,H,"Hierarchical irradiance cache",0,false,false,1),"real Vulkan")
 assert(gfx.get_active_backend()==int(gfx.BACKEND_VK),"native GPU backend")
-
 def ptr vertices=malloc(64*6)
 assert(vertices,"opaque receiving surface")
 def int color=0xffdddddd
 def list p=[[0.4,4.0,0.4],[7.6,4.0,0.4],[7.6,4.0,7.6],
-    [0.4,4.0,0.4],[7.6,4.0,7.6],[0.4,4.0,7.6]]
+   [0.4,4.0,0.4],[7.6,4.0,7.6],[0.4,4.0,7.6]]
 for i in range(6) {
    def v=p[i]
    gfx.push_vertex(vertices+i*64,float(v[0]),float(v[1]),float(v[2]),0.0,0.0,color,0,0.0,1.0,0.0)
 }
+
 def mesh=gfx.mesh_create_cpu(vertices,6,false,{"vc_mode":1,"unlit":false,"no_cull":true})
 assert(is_dict(mesh),"lit Engine mesh")
 def owner={"parts":[{"mesh":mesh,"visible":true}],"parts_count":1}
@@ -96,6 +96,7 @@ assert(int(repeat.get("committed_nodes",0))==257 &&
    "rebudgeting same source restores bit-exact GPU node topology/radiance")
 def other=gpu.run(gb,b,257,384)
 assert(int(other.get("gpu_stage_mask",0))==7,"second object allocates on GPU")
+
 ;; Exercise the same live-camera footprint mapping used by the Engine update
 ;; hook, not just manually selected GPU budgets. A zoom/dolly changes actual
 ;; compute allocations without rebaking any radiance from the source texture.

@@ -7,7 +7,7 @@ shape doc_meta_header {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.tools.doc.meta (parse, resolve, render_entry)
+use core.comp.tools.doc.meta (parse, resolve, render_entry)
 
 @effects(all)
 fn test_header_metadata() {

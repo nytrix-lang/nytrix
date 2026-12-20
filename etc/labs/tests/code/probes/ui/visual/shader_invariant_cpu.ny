@@ -19,9 +19,9 @@ def MATERIAL_FLAGS = [
    "NY_VK_DEPTH_PEEL",
    "NY_VK_FOG_FAR"
 ]
+
 def HIZ_FLAGS = ["NY_VK_REVERSE_Z", "HIZ_SAMPLE_FREE", "HIZ_STATS", "HIZ_CONE_BACKFACE"]
 def FOG = "#define NY_VK_FOG_FAR float(100)\n#define NY_VK_FOG_NEAR_FRACTION (float(75)/100.0)\n#define NY_VK_FOG_COLOR vec3(float(100)/255.0,float(115)/255.0,float(135)/255.0)"
-
 def FIELDS = [
    "name", "opt", "bytes", "instructions", "loads", "stores", "access_chains",
    "inverse", "determinant", "length", "transpose", "query_levels", "flags"
@@ -363,9 +363,9 @@ fn _compile_one(str root, str out_dir, list item, str opt, str shaders_dir) list
    _write_text(src, _source(root, filename, flags, shaders_dir))
    def target = stage == "mesh" || stage == "task" ? "vulkan1.2" : "vulkan1.0"
    _run_ok([
-      "glslc", opt, "--target-env=" + target, "-fshader-stage=" + stage,
-      "-I" + shaders_dir, src, "-o", spv
-   ])
+         "glslc", opt, "--target-env=" + target, "-fshader-stage=" + stage,
+         "-I" + shaders_dir, src, "-o", spv
+      ])
    _run_ok(["spirv-val", "--target-env", target, spv])
    def disasm = _run_ok(["spirv-dis", spv])
    _write_text(path.join(out_dir, tag + ".spvasm"), disasm)
@@ -550,8 +550,8 @@ fn _access_chain_ids(str assembly) list {
    for line in lines {
       def words = str.split_words(line)
       if words.len >= 6 && str.startswith(to_str(words.get(0, "")), "%") &&
-         to_str(words.get(1, "")) == "=" && to_str(words.get(2, "")) == "OpAccessChain" &&
-         to_str(words.get(4, "")) == "%vPartIdx" {
+      to_str(words.get(1, "")) == "=" && to_str(words.get(2, "")) == "OpAccessChain" &&
+      to_str(words.get(4, "")) == "%vPartIdx" {
          ids = ids.append(to_str(words.get(0, "")))
       }
    }
@@ -563,7 +563,7 @@ fn _has_op_store(str assembly, str result_id, str value_id) bool {
    for line in lines {
       def words = str.split_words(line)
       if words.len >= 3 && to_str(words.get(0, "")) == "OpStore" &&
-         to_str(words.get(1, "")) == result_id {
+      to_str(words.get(1, "")) == result_id {
          def target = to_str(words.get(2, ""))
          if target == value_id { return true }
          if str.startswith(target, value_id) && target.len > value_id.len {
@@ -625,11 +625,11 @@ fn _interface_checks(str out_dir, list items, str shaders_dir) {
          if !_has(fragments, frag) { continue }
          def tag = to_str(mesh_name) + "-" + mode + ".link"
          def log = _run_ok([
-            "glslangValidator", "--target-env", "vulkan1.2", "-l", "-I" + shaders_dir,
-            path.join(out_dir, to_str(mesh_name) + "-O0.mesh"),
-            path.join(out_dir, frag + "-O0.frag"),
-            "-o", path.join(out_dir, tag + ".spv")
-         ])
+               "glslangValidator", "--target-env", "vulkan1.2", "-l", "-I" + shaders_dir,
+               path.join(out_dir, to_str(mesh_name) + "-O0.mesh"),
+               path.join(out_dir, frag + "-O0.frag"),
+               "-o", path.join(out_dir, tag + ".spv")
+            ])
          _write_text(path.join(out_dir, tag + ".log"), log)
       }
    }
@@ -879,7 +879,6 @@ fn _visibility_oracle() {
       assert(bool(_full_scan(eight).get(0, false)) == bool(_early_scan(eight).get(0, false)), "NaN visibility agreement")
    }
    print("FRUSTUM-EXACT " + to_str(count) + " float32 AABBs; corners " + to_str(old) + " -> " + to_str(new))
-
    ;; Exhaust all acceptability/termination sequences through and beyond
    ;; the eight-parent cap, and check visibility side effects are identical.
    mut int cases = 0

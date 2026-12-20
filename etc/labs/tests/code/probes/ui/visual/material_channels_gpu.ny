@@ -191,7 +191,6 @@ def base_capture=capture(baseline)
 print(["baseline",base_stats,"draws",base_capture.get("draws")])
 vk.wait_idle()
 scene.destroy_scene(baseline)
-
 _=ffi.any3(setter,"NY_GLTF_CHANNEL_PACKING","1",1)
 assert(common.env_toggle("NY_GLTF_CHANNEL_PACKING",false),"optimized toggle")
 def optimized=scene.load_scene_mesh(dir+"/quad-packed.gltf","Packed materials")
@@ -212,6 +211,7 @@ for i in range(4) {
    }
    assert((int(records[i].get("material_u32"))&65535)==(int(base_records[i].get("material_u32"))&65535),"original metallic and roughness factors")
 }
+
 assert(int(r.get("occlusion_uv_set"))==1 && int(r.get("metallic_roughness_uv_set"))==0,"distinct authored UV sets")
 def opt_stats=measure(records)
 def opt_capture=capture(optimized)
@@ -221,7 +221,6 @@ assert(int(opt_capture.get("draws"))>0 && int(opt_capture.get("draws"))<=int(bas
 compare(base_capture.get("pixels"),opt_capture.get("pixels"))
 vk.wait_idle()
 scene.destroy_scene(optimized)
-
 _=ffi.any3(setter,"NY_GLTF_CHANNEL_PACKING","0",1)
 def uniform_base=scene.load_scene_mesh(dir+"/uniform.gltf","Uniform maps")
 def uniform_base_records=uniform_base.get("mat_records")
@@ -236,9 +235,11 @@ def uniform_rec=uniform_records[1]
 for slot in ["base","metallic_roughness","occlusion","emissive"] {
    assert(int(uniform_base_records[1].get(slot,-1))>0 && int(uniform_rec.get(slot,-1))==-1,"real uniform texture replaced: "+slot)
 }
+
 for item in [["base",0xffc64184],["mr",0xffc64100],["occlusion",0xff000084],["emissive",0xffc64184]] {
    assert(int(uniform_rec.get(item[0]+"_uv_xf1"))==0x80000000 && int(uniform_rec.get(item[0]+"_uv_xf0"))==int(item[1]),"literal slot word: "+item[0])
 }
+
 def uniform_stats=measure(uniform_records)
 def uniform_capture=capture(uniform_packed)
 print(["uniform scalar/vector",uniform_base_stats,uniform_stats])

@@ -1,0 +1,669 @@
+shape vec_const_mod_reduction_matches_scalar_remainder {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 optimization vectorizer remainder reduction]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "VEC-CONST-MOD-OK"
+  source ny <<'NY'
+;; `r += (i + s) % C` with no memory access vectorizes as x - (x / C) * C.
+;; The remainder must stay truncated (sign of the dividend) for negative
+;; dividends, negative and very large divisors, odd trip counts, and loops
+;; with more remainders than the expansion table holds.
+use core
+use core.common (parse_nonneg_int)
+use core.os.prim (env)
+def int z = parse_nonneg_int(env("MODSTRESS_Z"))
+mut acc = 0
+fn t3(int s) int {
+   mut r = 0
+   mut i = 0
+   while i < 1001 {
+      r += (i + s) % 7
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t3(z - 777777)) % 1000000007
+fn t4(int s) int {
+   mut r = 0
+   mut i = 5
+   while i < 4102 {
+      r += (i + s) % 7
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t4(z + 1099511627776)) % 1000000007
+fn t6(int s) int {
+   mut r = 0
+   mut i = 1
+   while i < 1003 {
+      r += (i + s) % 501
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t6(z + 1099511627776)) % 1000000007
+fn t7(int s) int {
+   mut r = 0
+   mut i = -70000
+   while i < -3 {
+      r += (i + s) % 501
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t7(z - 9000000000000)) % 1000000007
+fn t9(int s) int {
+   mut r = 0
+   mut i = -1000
+   while i < 2002 {
+      r += (i + s) % 1024
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t9(z - 9000000000000)) % 1000000007
+fn t10(int s) int {
+   mut r = 0
+   mut i = 2147483000
+   while i < 2147490007 {
+      r += (i + s) % 1024
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t10(z + 3)) % 1000000007
+fn t18(int s) int {
+   mut r = 0
+   mut i = 2147483000
+   while i < 2147490007 {
+      r += (i + s) % 4294967296
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t18(z + 1099511627776)) % 1000000007
+fn t19(int s) int {
+   mut r = 0
+   mut i = 0
+   while i < 1001 {
+      r += (i + s) % 4294967296
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t19(z - 9000000000000)) % 1000000007
+fn t24(int s) int {
+   mut r = 0
+   mut i = 0
+   while i < 500000 {
+      r += (i + s) % -7
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t24(z + 3)) % 1000000007
+fn t25(int s) int {
+   mut r = 0
+   mut i = -1000
+   while i < 2002 {
+      r += (i + s) % -7
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t25(z - 777777)) % 1000000007
+fn t27(int s) int {
+   mut r = 0
+   mut i = 0
+   while i < 1001 {
+      r += (i + s) % -501
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t27(z - 777777)) % 1000000007
+fn t28(int s) int {
+   mut r = 0
+   mut i = 5
+   while i < 4102 {
+      r += (i + s) % -501
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t28(z + 1099511627776)) % 1000000007
+fn t33(int s) int {
+   mut r = 0
+   mut i = -1000
+   while i < 2002 {
+      r += (i + s) % -1000000007
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t33(z - 9000000000000)) % 1000000007
+fn t34(int s) int {
+   mut r = 0
+   mut i = 2147483000
+   while i < 2147490007 {
+      r += (i + s) % -1000000007
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t34(z + 3)) % 1000000007
+fn t36(int s) int {
+   mut r = 0
+   mut i = 5
+   while i < 4102 {
+      r += (i + s) % 4611686018427387847
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t36(z + 3)) % 1000000007
+fn t37(int s) int {
+   mut r = 0
+   mut i = 1099511627000
+   while i < 1099511628003 {
+      r += (i + s) % 4611686018427387847
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t37(z - 777777)) % 1000000007
+fn t39(int s) int {
+   mut r = 0
+   mut i = -70000
+   while i < -3 {
+      r += (i + s) % 1
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t39(z - 777777)) % 1000000007
+fn t40(int s) int {
+   mut r = 0
+   mut i = 0
+   while i < 500000 {
+      r += (i + s) % 1
+      i += 1
+   }
+   r
+}
+acc = (acc * 131 + t40(z + 1099511627776)) % 1000000007
+fn many(int s) int {
+   mut r = 0
+   mut i = 0
+   while i < 100003 {
+      r += (i + s) % 3
+      r += (i + s) % 5
+      r += (i + s) % 7
+      r += (i + s) % 11
+      r += (i + s) % 13
+      r += (i + s) % 17
+      r += (i + s) % 19
+      r += (i + s) % 23
+      r += (i + s) % 29
+      r += (i + s) % 31
+      r += (i + s) % 37
+      r += (i + s) % 41
+      r += (i + s) % 43
+      r += (i + s) % 47
+      r += (i + s) % 53
+      r += (i + s) % 59
+      r += (i + s) % 61
+      r += (i + s) % 67
+      r += (i + s) % 71
+      r += (i + s) % 73
+      i += 1
+   }
+   r
+}
+def got = acc + many(z - 41) + many(z + 3) * 3
+print("got=", got)
+assert(got == 292843365, "vector remainder reductions: " + to_str(got))
+print("VEC-CONST-MOD-OK")
+NY
+}
+
+shape vec_invariant_store_fill_and_vector_function_floats {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 loop-vectorize regalloc]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "VEC-INVARIANT-STORE-OK"
+  source ny <<'NY'
+;; A loop storing a loop-invariant value (a fill repeated by an outer loop)
+;; is vectorized as a splat store; one-off fills stay scalar. The float
+;; accumulators below share the function with those vector loops, so they also
+;; exercise the loop-float register limit of vector functions.
+use core
+use core.tbuf
+def N = 101
+mut fa = f64buf_new(N)
+mut fb = f64buf_new(N)
+def ib = i64buf_new(N)
+mut j = 0
+while j < N {
+   f64buf_store(fa, j, 1.0 / float(N))
+   j += 1
+}
+mut fsum = 0.0
+mut isum = 0
+mut it = 0
+while it < 40 {
+   ;; f64 fill (odd length: vector body plus scalar tail)
+   j = 0
+   while j < N {
+      f64buf_store(fb, j, 0.25 / float(N))
+      j += 1
+   }
+   ;; i64 fill with a value that changes per outer iteration
+   def fillv = it * 7 + 3
+   j = 0
+   while j < N {
+      i64buf_store(ib, j, fillv)
+      j += 1
+   }
+   ;; float accumulation into fb[0] and a scalar float sum
+   mut i = 0
+   while i < N {
+      def c = f64buf_load(fa, i) * 0.75
+      f64buf_store(fb, 0, f64buf_load(fb, 0) + c)
+      fsum += c * float(i64buf_load(ib, i) % 5 + 1)
+      i += 1
+   }
+   i = 0
+   while i < N {
+      isum = (isum * 31 + i64buf_load(ib, i) + i) % 1000000007
+      i += 1
+   }
+   def t = fa
+   fa = fb
+   fb = t
+   it += 1
+}
+mut chk = 0
+j = 0
+while j < N {
+   chk = (chk * 131 + int(f64buf_load(fa, j) * 1000000000.0)) % 1000000007
+   j += 1
+}
+def fs = int(fsum * 1000000.0)
+assert(chk == 825631299, "f64 fill/accumulate: " + to_str(chk))
+assert(isum == 104089274, "i64 fill: " + to_str(isum))
+assert(fs == 89999999, "float sum: " + to_str(fs))
+print("VEC-INVARIANT-STORE-OK")
+NY
+}
+
+shape vec_iv_update_index {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 optimization loops vector]
+  template ny-test-case
+  flags_matrix "--native-backend=llvm --jit -O2; --native-backend=llvm --jit -O3; --native-only -O3; --native-only -O0"
+  expect compile_and_run
+  expect_stdout "68320\n204960"
+  source ny <<'NY'
+use core
+use core.tbuf
+
+;; `i + 1` is both the loop counter's update and the index of c[i + 1] (the two
+;; were merged). The vectorizer turned the update into `i + 4` and so loaded
+;; c[i + 4], dropping three elements per lane: 68128 and 204384.
+fn run(int k0, int m) int {
+   def c = i64buf_new(1100)
+   mut int f = 0
+   while f < 1100 { i64buf_store(c, f, 1100 - f)  f += 1 }
+   mut int t = 0
+   mut int i1 = 0
+   while i1 < 64 {
+      t += m * i64buf_load(c, i1 + 1)
+      i1 += 1
+   }
+   t
+}
+print(run(7, 1))
+print(run(7, 3))
+NY
+}
+
+shape vec_tail_exit_values {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 optimization vector]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "VEC-TAIL-EXIT-OK"
+  source ny <<'NY'
+use core
+use core.tbuf
+use core.common (parse_nonneg_int)
+use core.os.prim (env)
+;; `i <= C` and `i < C` loops: inclusive last element, remainders after the
+;; vector chunks, short trips, an empty loop, and the induction value seen
+;; after the loop (it must come from the scalar tail, not the vector counter).
+def int z = parse_nonneg_int(env("LE_Z"))
+def a = i64buf_new(1100)
+def b = i64buf_new(1100)
+mut i = 0
+while i <= 1099 {
+   i64buf_store(a, i, i * 7 + 3 + z)
+   i += 1
+}
+mut s1 = 0
+i = 0
+while i <= 1022 {
+   s1 += i64buf_load(a, i)
+   i += 1
+}
+mut s2 = 0
+i = 1
+while i <= 8 {
+   s2 += i64buf_load(a, i) * 3
+   i += 1
+}
+mut s3 = 0
+i = 5
+while i <= 5 {
+   s3 += i64buf_load(a, i)
+   i += 1
+}
+mut s4 = 77
+i = 9
+while i <= 3 {
+   s4 += i64buf_load(a, i)
+   i += 1
+}
+i = 0
+while i <= 1001 {
+   i64buf_store(b, i, i64buf_load(a, i) + 11)
+   i += 1
+}
+mut s5 = 0
+i = 0
+while i <= 1022 {
+   s5 += i64buf_load(a, i)
+   i += 1
+}
+def after_le = i
+mut s6 = 0
+i = 0
+while i < 1021 {
+   s6 += i64buf_load(a, i)
+   i += 1
+}
+def after_lt = i
+def n = 1013 + z
+mut s7 = 0
+i = 0
+while i < n {
+   s7 += i64buf_load(a, i)
+   i += 1
+}
+assert(after_le == 1023 && after_lt == 1021 && i == 1013,
+       "exit values: " + to_str(after_le) + " " + to_str(after_lt) + " " + to_str(i))
+mut ck = ((s1 * 31 + s2) * 31 + s3) * 31 + s4
+ck += s5 * 3 + s6 * 5 + s7 * 7
+i = 0
+while i < 1100 {
+   ck = (ck * 131 + i64buf_load(b, i)) % 1000000007
+   i += 1
+}
+assert(ck == 91903266, "le totals: " + to_str(ck))
+print("VEC-TAIL-EXIT-OK")
+NY
+}
+
+shape vec_tail_advances_every_induction {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 llvm optimization vector]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-backend=llvm --jit; --native-backend=llvm --jit -O2; --native-only -O0"
+  expect compile_and_run
+  expect_stdout "3662340 1023"
+  source ny <<'NY'
+use core
+use core.tbuf
+use core.common (parse_nonneg_int)
+use core.os.prim (env)
+def int z = parse_nonneg_int(env("LE_Z"))
+;; Keep nothing after the final print: extra uses of s1 or i change the loop
+;; shape and hide the bug this covers.
+def a = i64buf_new(1100)
+mut i = 0
+while i < 1100 {
+   i64buf_store(a, i, i * 7 + 3 + z)
+   i += 1
+}
+mut s1 = 0
+i = 0
+while i < 1023 {
+   s1 += i64buf_load(a, i)
+   i += 1
+}
+print(s1, i)
+NY
+}
+
+shape vec_unroll_keeps_stores_after_induction {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 llvm optimization vector]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-backend=llvm --jit; --native-backend=llvm --jit -O2; --native-only -O0"
+  expect compile_and_run
+  expect_stdout "VEC-UNROLL-STORE-OK"
+  source ny <<'NY'
+use core
+use core.tbuf
+use core.common (parse_nonneg_int)
+use core.os.prim (env)
+;; `i <= C` and `i < C` loops: inclusive last element, remainders after the
+;; vector chunks, short trips, an empty loop, and the induction value seen
+;; after the loop (it must come from the scalar tail, not the vector counter).
+def int z = parse_nonneg_int(env("LE_Z"))
+def a = i64buf_new(1100)
+def b = i64buf_new(1100)
+;; An unrolled copy loop whose store sits after the induction update, and a
+;; scalar tail beside a second induction: both lost elements.
+mut i = 0
+while i < 1100 {
+   i64buf_store(a, i, i * 7 + 3 + z)
+   i += 1
+}
+mut s1 = 0
+i = 0
+mut s2 = 0
+i = 1
+mut s3 = 0
+i = 5
+mut s4 = 77
+i = 9
+i = 0
+while i < 1002 {
+   i64buf_store(b, i, i64buf_load(a, i) + 11)
+   i += 1
+}
+mut s5 = 0
+i = 0
+while i < 1023 {
+   s5 += i64buf_load(a, i)
+   i += 1
+}
+def after_le = i
+mut s6 = 0
+i = 0
+while i < 1021 {
+   s6 += i64buf_load(a, i)
+   i += 1
+}
+def after_lt = i
+def n = 1013 + z
+mut s7 = 0
+i = 0
+while i < n {
+   s7 += i64buf_load(a, i)
+   i += 1
+}
+assert(after_le == 1023 && after_lt == 1021 && i == 1013,
+       "exit values: " + to_str(after_le) + " " + to_str(after_lt) + " " + to_str(i))
+mut ck = ((s1 * 31 + s2) * 31 + s3) * 31 + s4
+ck += s5 * 3 + s6 * 5 + s7 * 7
+i = 0
+mut bs = 0
+i = 0
+while i < 1100 {
+   bs += i64buf_load(b, i) * (i + 1)
+   i += 1
+}
+assert(bs == 2354394056 && ck == 54364857,
+       "copy totals: " + to_str(bs) + " " + to_str(ck))
+
+;; A sum with a second, strength-reduced induction and a scalar tail.
+mut s8 = 0
+i = 0
+while i < 1023 {
+   s8 += i64buf_load(a, i)
+   i += 1
+}
+assert(s8 == 3662340, "tail totals: " + to_str(s8))
+print("VEC-UNROLL-STORE-OK")
+NY
+}
+
+shape vec_unroll_wide_sum_keeps_exact_totals {
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 optimization vectorizer unroll reduction]
+  template ny-test-case
+  flags_matrix "--native-only -O3; --native-only -O2; --native-only -O0; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_stdout "VEC-UNROLL-WIDE-SUM-OK"
+  source ny <<'NY'
+;; A sum reduction with a long vector body unrolls 2x only when the trip count
+;; splits into two-vector steps. Totals must not change for any trip count.
+use core
+use core.tbuf
+use core.common (parse_nonneg_int)
+use core.os.prim (env)
+def int z = parse_nonneg_int(env("WIDESUM_Z"))
+def w = i64buf_new(4200)
+mut j = 0
+while j < 4200 {
+   i64buf_store(w, j, ((j + z) * 2654435761 + 7) & 0xFFFFFFFF)
+   j += 1
+}
+mut acc = 0
+fn pop0(ptr w) int {
+   mut sum = 0
+   mut i = 0
+   while i < 64 {
+      mut v = i64buf_load(w, i) & 0xFFFFFFFF
+      v = v - ((v >> 1) & 0x55555555)
+      v = (v & 0x33333333) + ((v >> 2) & 0x33333333)
+      v = (v + (v >> 4)) & 0x0F0F0F0F
+      sum += ((v * 0x01010101) & 0xFFFFFFFF) >> 24
+      i += 1
+   }
+   sum
+}
+acc = (acc * 131 + pop0(w)) % 1000000007
+fn pop1(ptr w) int {
+   mut sum = 0
+   mut i = 0
+   while i < 72 {
+      mut v = i64buf_load(w, i) & 0xFFFFFFFF
+      v = v - ((v >> 1) & 0x55555555)
+      v = (v & 0x33333333) + ((v >> 2) & 0x33333333)
+      v = (v + (v >> 4)) & 0x0F0F0F0F
+      sum += ((v * 0x01010101) & 0xFFFFFFFF) >> 24
+      i += 1
+   }
+   sum
+}
+acc = (acc * 131 + pop1(w)) % 1000000007
+fn pop2(ptr w) int {
+   mut sum = 0
+   mut i = 0
+   while i < 100 {
+      mut v = i64buf_load(w, i) & 0xFFFFFFFF
+      v = v - ((v >> 1) & 0x55555555)
+      v = (v & 0x33333333) + ((v >> 2) & 0x33333333)
+      v = (v + (v >> 4)) & 0x0F0F0F0F
+      sum += ((v * 0x01010101) & 0xFFFFFFFF) >> 24
+      i += 1
+   }
+   sum
+}
+acc = (acc * 131 + pop2(w)) % 1000000007
+fn pop3(ptr w) int {
+   mut sum = 0
+   mut i = 0
+   while i < 128 {
+      mut v = i64buf_load(w, i) & 0xFFFFFFFF
+      v = v - ((v >> 1) & 0x55555555)
+      v = (v & 0x33333333) + ((v >> 2) & 0x33333333)
+      v = (v + (v >> 4)) & 0x0F0F0F0F
+      sum += ((v * 0x01010101) & 0xFFFFFFFF) >> 24
+      i += 1
+   }
+   sum
+}
+acc = (acc * 131 + pop3(w)) % 1000000007
+fn pop4(ptr w) int {
+   mut sum = 0
+   mut i = 0
+   while i < 1000 {
+      mut v = i64buf_load(w, i) & 0xFFFFFFFF
+      v = v - ((v >> 1) & 0x55555555)
+      v = (v & 0x33333333) + ((v >> 2) & 0x33333333)
+      v = (v + (v >> 4)) & 0x0F0F0F0F
+      sum += ((v * 0x01010101) & 0xFFFFFFFF) >> 24
+      i += 1
+   }
+   sum
+}
+acc = (acc * 131 + pop4(w)) % 1000000007
+fn pop5(ptr w) int {
+   mut sum = 0
+   mut i = 0
+   while i < 4096 {
+      mut v = i64buf_load(w, i) & 0xFFFFFFFF
+      v = v - ((v >> 1) & 0x55555555)
+      v = (v & 0x33333333) + ((v >> 2) & 0x33333333)
+      v = (v + (v >> 4)) & 0x0F0F0F0F
+      sum += ((v * 0x01010101) & 0xFFFFFFFF) >> 24
+      i += 1
+   }
+   sum
+}
+acc = (acc * 131 + pop5(w)) % 1000000007
+fn pop6(ptr w) int {
+   mut sum = 0
+   mut i = 0
+   while i < 4104 {
+      mut v = i64buf_load(w, i) & 0xFFFFFFFF
+      v = v - ((v >> 1) & 0x55555555)
+      v = (v & 0x33333333) + ((v >> 2) & 0x33333333)
+      v = (v + (v >> 4)) & 0x0F0F0F0F
+      sum += ((v * 0x01010101) & 0xFFFFFFFF) >> 24
+      i += 1
+   }
+   sum
+}
+acc = (acc * 131 + pop6(w)) % 1000000007
+assert(acc == 345717634, "wide sum totals: " + to_str(acc))
+print("VEC-UNROLL-WIDE-SUM-OK")
+NY
+}

@@ -10,7 +10,7 @@ shape test_type {
 ;; operators, and layouts.
 use core
 use core.set as sets
-use core.compiler.syntax.type as ty
+use core.comp.syntax.type as ty
 use core.math.vector as vec
 use core.math.bin
 use core.math.nt

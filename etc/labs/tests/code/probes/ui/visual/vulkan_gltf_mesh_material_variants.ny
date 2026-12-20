@@ -56,6 +56,7 @@ mut dict opaque={}
 for p in parts {
    if (int(p.get("alpha_u32",0))&3)==0 { opaque=p }
 }
+
 def dict mesh=opaque.get("mesh",{})
 def ptr graph=mesh.get("mesh_dag_data",0)
 assert(graph && mesh.get("mesh_dag_task_data",0) && mesh.get("mesh_dag_material_safe",false),"certified loaded PBR DAG")
@@ -71,7 +72,6 @@ compare(base,leaf,"PBR-DAG-LEAVES")
 free(base,root,leaf)
 vk.wait_idle()
 assert(scene.destroy_scene(mixed),"destroy mixed")
-
 def dict skin=scene.load_scene_path("etc/labs/tests/code/probes/ui/fixtures/mesh-task-skin-pbr.gltf")
 assert(is_dict(skin) && int(skin.get("skin_count",0))==1 && int(skin.get("anim_count",0))==1,"animated glTF")
 def dict sp=skin.get("parts",[]).get(0,{})
@@ -110,6 +110,7 @@ for part in combined.get("parts",[]) {
       dag_parts+=1
    } else { mask_parts+=1 }
 }
+
 assert(dag_parts==1 && skin_parts==1 && mask_parts==1,"three separate routing classes")
 combined["anim_time_override"]=true
 def dict combined_bind=scene.apply_gltf_animation(combined,0,0.0)

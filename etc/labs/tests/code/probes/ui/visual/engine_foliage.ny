@@ -55,17 +55,14 @@ assert(int(first.get("procedural_faces",0))>0,"real opaque mesh group")
 def a=frame(first)
 assert(int(a.get(1,0))>150 && int(a.get(2,0))>10,"green canopy and brown opaque bark pixels")
 assert(scene.destroy_scene(first) && first.get("parts",[]).len==0,"scene replacement frees old group")
-
 def second=foliage.create_scene(43)
 def b=frame(second)
 assert(int(b.get(1,0))>150 && int(b.get(2,0))>10 && int(b.get(0))!=int(a.get(0)),"second seed changes native rendered pixels")
 assert(scene.destroy_scene(second) && second.get("parts",[]).len==0,"second scene released")
-
 def regenerated=foliage.create_scene(42)
 def c=frame(regenerated)
 assert(c==a,"recreated seed reproduces exact Engine framebuffer and materials")
 assert(scene.destroy_scene(regenerated) && regenerated.get("parts",[]).len==0,"regeneration release")
-
 def blank=frame(0)
 assert(int(blank.get(0))!=int(a.get(0)) && int(blank.get(0))!=int(b.get(0)) && int(blank.get(1,0))==0,
    "empty Engine scene presents no ghost foliage")

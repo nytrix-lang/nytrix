@@ -28,24 +28,37 @@ fn completed(ptr p) int { int(read_f(p,10)) }
 fn emissive_count(ptr p) int { p ? lights.emitter_count(load64(p,288)) : 0 }
 
 fn _budget(ptr p) ptr { load64(p,320) }
+
 fn _radial(ptr p) ptr { load64(p,328) }
+
 fn depth_probes(ptr p) int { p ? radial.probes(_radial(p)) : 0 }
+
 fn _guiding(ptr p) ptr { load64(p,344) }
+
 fn guided_cells(ptr p) int { p ? guiding.trained(_guiding(p)) : 0 }
 
 fn _queue(ptr p) ptr { load64(p,360) }
+
 fn sorted_rays(ptr p) int { p ? queue.sorted_rays(_queue(p)) : 0 }
+
 fn ray_waves(ptr p) int { p ? queue.waves(_queue(p)) : 0 }
 
 fn _proxy(ptr p) ptr { load64(p,368) }
+
 fn proxy_tested(ptr p) int { p ? sdf_proxy.tested(_proxy(p)) : 0 }
+
 fn proxy_rejected(ptr p) int { p ? sdf_proxy.rejected(_proxy(p)) : 0 }
+
 fn proxy_marched(ptr p) int { p ? sdf_proxy.marched(_proxy(p)) : 0 }
 
 fn _radiance(ptr p) ptr { load64(p,352) }
+
 fn radiance_enabled(ptr p) bool { p && _radiance(p)!=0 }
+
 fn radiance_probes(ptr p) int { p ? radiance.probes(_radiance(p)) : 0 }
+
 fn radiance_rays(ptr p) int { p ? radiance.rays_cast(_radiance(p)) : 0 }
+
 fn radiance_filled(ptr p) int { p ? radiance.filled(_radiance(p)) : 0 }
 
 fn work(ptr p) int {

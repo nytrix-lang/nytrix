@@ -477,6 +477,7 @@ def _WP_PENDING_MOTION = 2
 def _WP_PENDING_BUTTON = 4
 def _WP_SET_CURSOR = 0
 def _WP_RELEASE = 1
+
 ;; Same upper bound as the clipboard and shared file-URI parser.
 def _DND_PAYLOAD_LIMIT = 4194304
 
@@ -2727,7 +2728,7 @@ fn start_file_drag(any win, str uri_list) bool {
       print("[wayland:drag] begin serial="+to_str(serial)+" origin="+to_str(load64_h(state,_WG_DRAG_PRESS_SURFACE)==surface)+" manager="+to_str(!!manager)+" device="+to_str(!!device)+" previous="+to_str(!!_drag_source)+" bytes="+to_str(uri_list.len))
    }
    if !manager || !device || !serial || !surface || _drag_source ||
-      load64_h(state,_WG_DRAG_PRESS_SURFACE)!=surface { return false }
+   load64_h(state,_WG_DRAG_PRESS_SURFACE)!=surface { return false }
    if !_install_data_device_listener(state) { return false }
    def source = _new_data_source(manager)
    if !source { return false }
@@ -4760,6 +4761,7 @@ comptime template _wl_monitor_get1(name, doc, key, defv, fallback){
 comptime emit _wl_monitor_get2(get_monitor_pos,
    "Returns [x, y] of a Wayland output.",
    "x", 0, "y", 0)
+
 fn get_monitor_workarea(any monitor) list {
    "Returns the logical output rectangle; wl_output does not expose reserved desktop work areas."
    if !is_dict(monitor) { return [0, 0, 0, 0] }
@@ -4771,6 +4773,7 @@ fn get_monitor_workarea(any monitor) list {
    def int logical_h = (swap ? w : h) / scale
    [monitor.get("x", 0), monitor.get("y", 0), logical_w, logical_h]
 }
+
 comptime emit _wl_monitor_get2(get_monitor_physical_size,
    "Returns [width_mm, height_mm] of a Wayland output.",
    "width_mm", 0, "height_mm", 0)

@@ -44,67 +44,71 @@ fn _command_rows() list {
    def selection=viewport_tools.selection_rows({})
    def catalog=passes.catalog_for({},false)
    [
-   [3,"Save camera copy","camera save","Ctrl+S",key.KEY_S,true],
-   [2,"Museum","load "+cli.museum_path,"",0,false],
-   [2,"Museum · Motion Lab","museum motion","",0,false],
-   [2,"Open asset browser","files","Ctrl+O / Ctrl+K",key.KEY_O,true],
-   [0,"Edit mesh","mesh","",0,false],
-   _catalog_entry(0,history[0],key.KEY_Z,true),
-   _catalog_entry(0,history[1],key.KEY_Y,true),
-   _catalog_entry(1,frames[0],key.KEY_F,false,"Focus"),
-   _catalog_entry(1,frames[1]),
-   [1,"Render view in tiles","bucket","",0,false],
-   _shading_entry(catalog,"lit"),
-   _shading_entry(catalog,"wireframe"),
-   _shading_entry(catalog,"normals"),
-   _shading_entry(catalog,"mr"),
-   _shading_entry(catalog,"ao"),
-   _shading_entry(catalog,"gi"),
-   _catalog_entry(2,viewport_tools.snap_row({}),0,false,"Toggle snapping"),
-   [2,"Place on floor","ground","",0,false],
-   _catalog_entry(2,selection[0],key.KEY_Q,false,"Select"),
-   _catalog_entry(2,modes[0],key.KEY_W),
-   _catalog_entry(2,modes[1],key.KEY_E),
-   _catalog_entry(2,modes[2],key.KEY_T),
-   [2,"Generate voxel foliage","foliage 24681357","",0,false],
-   [3,"Map and saved views","map","M",key.KEY_M,false],
-   [3,"Previous","camera prev","",0,false],
-   [3,"Next","camera next","",0,false],
-   [3,"Walk","physics walk","",0,false],
-   [3,"Fly","physics fly","",0,false],
-   [3,"Hierarchy","outliner","Ctrl+2",key.KEY_2,true],
-   [3,"Appearance","appearance","Ctrl+3",key.KEY_3,true],
-   [3,"Workspace layout","workspace_layout","Ctrl+4",key.KEY_4,true],
-   [4,"Play / pause","physics toggle","Space",key.KEY_SPACE,false],
-   [4,"Stop and restore","physics stop","",0,false],
-   [4,"Step","physics step",".",key.KEY_PERIOD,false],
-   [4,"Reset","physics reset","",0,false],
-   [4,"Record","physics record","",0,false],
-   [4,"Replay","physics replay","",0,false],
-   [4,"Drop rig","physics ragdoll","",0,false],
-   [4,"Toggle pose motors","physics drive","",0,false],
-   [4,"Reactive pose","physics react","",0,false],
-   [4,"Nudge torso","physics nudge","",0,false],
-   [5,"Colliders","physics colliders","",0,false],
-   [5,"BVH / SDF","physics bvh","",0,false],
-   [5,"Hide overlays","physics hide","",0,false],
-   [5,"Output log","drawer console","",0,false],
-   _catalog_entry(5,viewport_tools.stats_row({}),key.KEY_F3,false,"Frame Profiler"),
-   [5,"Profiler details","stats details","",0,false],
-   [4,"Voxelize static asset","voxel build","",0,false],
-   [4,"Voxel play","voxel play","",0,false],
-   [4,"Voxel pause","voxel pause","",0,false],
-   [4,"Voxel step","voxel step","",0,false],
-   [4,"Voxel GI on","voxel gi on","",0,false],
-   [4,"Voxel GI off","voxel gi off","",0,false],
-   [4,"Voxel camera streaming","voxel follow on","",0,false],
-   [4,"Voxel reset","voxel reset","",0,false],
-   [4,"Voxel command help","voxel help","",0,false]
+      [3,"Save camera copy","camera save","Ctrl+S",key.KEY_S,true],
+      [2,"Museum","load "+cli.museum_path,"",0,false],
+      [2,"Museum · Motion Lab","museum motion","",0,false],
+      [2,"Open asset browser","files","Ctrl+O / Ctrl+K",key.KEY_O,true],
+      [0,"Edit mesh","mesh","",0,false],
+      _catalog_entry(0,history[0],key.KEY_Z,true),
+      _catalog_entry(0,history[1],key.KEY_Y,true),
+      _catalog_entry(1,frames[0],key.KEY_F,false,"Focus"),
+      _catalog_entry(1,frames[1]),
+      [1,"Render view in tiles","bucket","",0,false],
+      _shading_entry(catalog,"lit"),
+      _shading_entry(catalog,"wireframe"),
+      _shading_entry(catalog,"normals"),
+      _shading_entry(catalog,"mr"),
+      _shading_entry(catalog,"ao"),
+      _shading_entry(catalog,"gi"),
+      _catalog_entry(2,viewport_tools.snap_row({}),0,false,"Toggle snapping"),
+      [2,"Place on floor","ground","",0,false],
+      _catalog_entry(2,selection[0],key.KEY_Q,false,"Select"),
+      _catalog_entry(2,modes[0],key.KEY_W),
+      _catalog_entry(2,modes[1],key.KEY_E),
+      _catalog_entry(2,modes[2],key.KEY_T),
+      [2,"Generate voxel foliage","foliage 24681357","",0,false],
+      [3,"Map and saved views","map","M",key.KEY_M,false],
+      [3,"Previous","camera prev","",0,false],
+      [3,"Next","camera next","",0,false],
+      [3,"Walk","physics walk","",0,false],
+      [3,"Fly","physics fly","",0,false],
+      [3,"Hierarchy","outliner","Ctrl+2",key.KEY_2,true],
+      [3,"Appearance","appearance","Ctrl+3",key.KEY_3,true],
+      [3,"Workspace layout","workspace_layout","Ctrl+4",key.KEY_4,true],
+      [4,"Play / pause","physics toggle","Space",key.KEY_SPACE,false],
+      [4,"Stop and restore","physics stop","",0,false],
+      [4,"Step","physics step",".",key.KEY_PERIOD,false],
+      [4,"Reset","physics reset","",0,false],
+      [4,"Record","physics record","",0,false],
+      [4,"Replay","physics replay","",0,false],
+      [4,"Drop rig","physics ragdoll","",0,false],
+      [4,"Toggle pose motors","physics drive","",0,false],
+      [4,"Reactive pose","physics react","",0,false],
+      [4,"Nudge torso","physics nudge","",0,false],
+      [5,"Colliders","physics colliders","",0,false],
+      [5,"BVH / SDF","physics bvh","",0,false],
+      [5,"Hide overlays","physics hide","",0,false],
+      [5,"Output log","drawer console","",0,false],
+      _catalog_entry(5,viewport_tools.stats_row({}),key.KEY_F3,false,"Frame Profiler"),
+      [5,"Profiler details","stats details","",0,false],
+      [4,"Voxelize static asset","voxel build","",0,false],
+      [4,"Voxel play","voxel play","",0,false],
+      [4,"Voxel pause","voxel pause","",0,false],
+      [4,"Voxel step","voxel step","",0,false],
+      [4,"Voxel GI on","voxel gi on","",0,false],
+      [4,"Voxel GI off","voxel gi off","",0,false],
+      [4,"Voxel camera streaming","voxel follow on","",0,false],
+      [4,"Voxel reset","voxel reset","",0,false],
+      [4,"Voxel command help","voxel help","",0,false],
+      [2,"Museum · Servo Lab","museum servo","",0,false],
+      [2,"Museum · Physics Chamber","museum chamber","",0,false],
+      [5,"List Museum tests","museum tests","",0,false]
    ]
 }
 
 mut list rows=[]
 mut bool _rows_loaded=false
+
 fn _rows() list {
    if !_rows_loaded {
       _rows_loaded=true
@@ -176,8 +180,8 @@ fn _owned_elsewhere(str cmd,int section,bool viewport,bool tools,bool unified) b
    ;; Ownership depends on whether a group is reachable, not whether it has
    ;; a dedicated physical toolbar cell. Unified View has the same fallback.
    (viewport && section==1 && (cmd=="focus" || cmd=="autofit" || str.startswith(cmd,"shading "))) ||
-      (unified && section==3 && (cmd=="map" || str.startswith(cmd,"camera ") || str.startswith(cmd,"physics "))) ||
-      (tools && (cmd=="undo" || cmd=="redo" || cmd=="snap" || cmd=="ground" || cmd=="select" ||
+   (unified && section==3 && (cmd=="map" || str.startswith(cmd,"camera ") || str.startswith(cmd,"physics "))) ||
+   (tools && (cmd=="undo" || cmd=="redo" || cmd=="snap" || cmd=="ground" || cmd=="select" ||
          str.startswith(cmd,"gizmo ") || cmd=="stats"))
 }
 
@@ -200,7 +204,7 @@ fn _section(dict state,list names,int index,int section,bool mesh,bool snap,bool
             gui.menu_separator()
          }
          mut bool enabled=cmd=="drawer console" || cmd=="stats" || cmd=="stats details" || cmd=="assets" || cmd=="files" ||
-            cmd=="load "+cli.museum_path || cmd=="museum motion" || cmd=="outliner" || cmd=="appearance" || cmd=="workspace_layout" || (state.contains("gltf_data") &&
+         cmd=="load "+cli.museum_path || cmd=="museum tests" || cmd=="museum chamber" || cmd=="museum motion" || cmd=="museum servo" || cmd=="outliner" || cmd=="appearance" || cmd=="workspace_layout" || (state.contains("gltf_data") &&
             ((cmd!="map" && cmd!="camera next" && cmd!="camera prev") || names.len>0) &&
             (cmd!="undo" || state.get("undo",[]).len>0) &&
             (cmd!="redo" || state.get("redo",[]).len>0) &&
@@ -212,12 +216,12 @@ fn _section(dict state,list names,int index,int section,bool mesh,bool snap,bool
          elif cmd=="voxel build" {
             def asset=state.get("gltf_data",{}).get("gltf",{})
             enabled=state.contains("gltf_data") && asset.get("animations",[]).len==0 && asset.get("skins",[]).len==0 &&
-               !state.get("physics",{}).get("world",0)
+            !state.get("physics",{}).get("world",0)
          } elif cmd=="voxel play" || cmd=="voxel pause" || cmd=="voxel step" || cmd=="voxel gi on" ||
          cmd=="voxel gi off" || cmd=="voxel follow on" || cmd=="voxel reset" { enabled=voxel_edit.active() }
          def save_mesh=cmd=="camera save" && mesh
          def label=save_mesh ? "Save mesh copy" :
-            (compact && cmd=="camera prev" ? "Previous camera" :
+         (compact && cmd=="camera prev" ? "Previous camera" :
             (compact && cmd=="camera next" ? "Next camera" : row.get(1)))
          def checked=(cmd=="snap" && snap) || (cmd=="physics toggle" && state.get("physics",{}).get("playing",false))
          def item=viewport_tools.menu_row("action_"+to_str(i),label,save_mesh ? "save_mesh" : cmd,"",row.get(3),enabled,checked)

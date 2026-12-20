@@ -4,6 +4,7 @@
 module core.os.render.viewer.daw.presets(library,refresh,factory,capture,valid,save,revisions,load,apply,compare,draw,retention)
 use core
 use core.str as str
+use core.tbuf (i64buf_load)
 use core.os (getcwd,pid,uid,ticks,file_remove)
 use core.os.path as path
 use core.os.fs as fs
@@ -23,18 +24,15 @@ def int _max_revision=999999999
 def list _fields=["patch","tone","drive","width","unison","detune","attack","decay","sustain","release",
    "modulation","ratio","depth","warp","routes","mod_steps","envelope","pan_depth","pan_hz",
    "rack","voice_rack","send_rack","sample","zones","root","one_shot","stretch","reverse","start","end","warp_markers",
-   "soundfont","sf_bank","sf_program","osc_wave","pulse_width","sub","phase_spread","filter_resonance"]
-def list _optional_fields=["soundfont","sf_bank","sf_program","osc_wave","pulse_width","sub","phase_spread","filter_resonance"]
+   "soundfont","sf_bank","sf_program","osc_wave","pulse_width","sub","phase_spread","filter_resonance","layer_wave","layer_mix","layer_tune","layer_mode","grain_ms","grain_scan","sample_loop"]
+def list _optional_fields=["soundfont","sf_bank","sf_program","osc_wave","pulse_width","sub","phase_spread","filter_resonance","layer_wave","layer_mix","layer_tune","layer_mode","grain_ms","grain_scan","sample_loop"]
 
-fn _default(str key) any {
-   if key=="soundfont" { return "" }
-   if key=="pulse_width" { return 0.5 }
-   if key=="sub" || key=="phase_spread" || key=="filter_resonance" { return 0.0 }
-   return 0
-}
+def dict _defaults={"soundfont":"","sf_bank":0,"sf_program":0,"osc_wave":0,"pulse_width":0.5,
+   "sub":0.0,"phase_spread":0.0,"filter_resonance":0.0,"layer_wave":0,"layer_mix":0.0,
+   "layer_tune":0.0,"layer_mode":0,"sample_loop":0,"grain_ms":64.0,"grain_scan":0.45}
 
 fn _field(dict settings,str key) any {
-   if _optional_fields.contains(key) { return settings.get(key,_default(key)) }
+   if _optional_fields.contains(key) { return settings.get(key,_defaults[key]) }
    return settings.get(key)
 }
 
@@ -43,7 +41,7 @@ fn _upgrade(dict p) any {
    ;; original bytes. Supply only the new defaults in the decoded copy.
    if !is_dict(p.get("settings")) { return p }
    def dict settings=p["settings"]
-   for key in _optional_fields { if !settings.contains(key) { settings[key]=_default(key) } }
+   for key in _optional_fields { if !settings.contains(key) { settings[key]=_defaults[key] } }
    return p
 }
 
@@ -76,7 +74,7 @@ fn _between(any x,f64 lo,f64 hi) bool {
 
 fn valid(any p) bool {
    if !is_dict(p) || p.len!=3 || p.get("format")!="nyinstrument-1" ||
-      !is_int(p.get("origin")) || !_lane(p["origin"]) || !is_dict(p.get("settings")) { return false }
+   !is_int(p.get("origin")) || !_lane(p["origin"]) || !is_dict(p.get("settings")) { return false }
    def dict fields=p.get("settings",{})
    for key in keys(fields) { if !_fields.contains(key) { return false } }
    def doc=tl.project()
@@ -89,8 +87,8 @@ fn valid(any p) bool {
    if fields["sample"]=="" && (fields["patch"]==11 || fields["zones"].len>0) { return false }
    for zone in fields["zones"] {
       if !_path_ok(zone["sample"]) || !_between(zone.get("start",0.0),0.0,1.0) ||
-         !_between(zone.get("end",1.0),0.0,1.0) || zone.get("start",0.0)>=zone.get("end",1.0) ||
-         !is_bool(zone.get("reverse",false)) { return false }
+      !_between(zone.get("end",1.0),0.0,1.0) || zone.get("start",0.0)>=zone.get("end",1.0) ||
+      !is_bool(zone.get("reverse",false)) { return false }
    }
    true
 }
@@ -98,7 +96,11 @@ fn valid(any p) bool {
 fn _capture_track(dict t,int lane) dict {
    def dict defaults=tl.project()["tracks"].get(lane,{})
    def dict fields={}
-   for key in _fields { fields[key]=t.get(key,_optional_fields.contains(key) ? _default(key) : defaults.get(key)) }
+   for key in _fields {
+      if t.contains(key) { fields[key]=t[key] }
+      elif _optional_fields.contains(key) { fields[key]=_defaults[key] }
+      else { fields[key]=defaults.get(key) }
+   }
    ;; A deep copy prevents later rack/route/zone edits from mutating a saved
    ;; snapshot, even before it is serialized to disk.
    def p=_decode(json_encode({"format":"nyinstrument-1","origin":lane,"settings":fields}))
@@ -152,13 +154,26 @@ fn factory() list {
    }
    def list extra=[
       ["Hollow pulse bass",{"patch":1,"osc_wave":4,"pulse_width":0.28,"sub":0.45,"tone":0.45,
-         "filter_resonance":0.22,"drive":0.18,"attack":0.008,"decay":0.18,"sustain":0.72,"release":0.12}],
+            "filter_resonance":0.22,"drive":0.18,"attack":0.008,"decay":0.18,"sustain":0.72,"release":0.12}],
       ["Wide analog lead",{"patch":3,"osc_wave":3,"unison":5,"detune":0.017,"phase_spread":0.65,"width":0.85,
-         "tone":0.65,"filter_resonance":0.28,"attack":0.012,"decay":0.20,"sustain":0.78,"release":0.24}],
+            "tone":0.65,"filter_resonance":0.28,"attack":0.012,"decay":0.20,"sustain":0.78,"release":0.24}],
       ["Triangle keys",{"patch":1,"osc_wave":2,"sub":0.18,"tone":0.82,"drive":0.04,
-         "attack":0.006,"decay":0.25,"sustain":0.24,"release":0.29}],
+            "attack":0.006,"decay":0.25,"sustain":0.24,"release":0.29}],
       ["Resonant acid pulse",{"patch":4,"osc_wave":4,"pulse_width":0.38,"tone":0.48,"filter_resonance":0.68,
-         "drive":0.24,"attack":0.003,"decay":0.09,"sustain":0.18,"release":0.09}]
+            "drive":0.24,"attack":0.003,"decay":0.09,"sustain":0.18,"release":0.09}],
+      ["Fifth horizon",{"patch":5,"osc_wave":2,"layer_wave":3,"layer_mix":0.29,"layer_tune":7.02,
+            "attack":0.22,"release":0.74,"width":0.95,"unison":4,"detune":0.008,
+            "routes":[{"source":0,"target":8,"math":0,"lane":1,"rate":0.17,"depth":0.19}],
+            "rack":[_slot(38,0.39,0.3,1.0),_slot(28,0.71,0.46,0.38)]}],
+      ["Glass mallet",{"patch":1,"layer_wave":1,"layer_mix":0.65,"layer_mode":1,"layer_tune":18.8,
+            "attack":0.002,"decay":0.39,"sustain":0.04,"release":0.28,"tone":0.85,
+            "rack":[_slot(36,0.32,0.24,0.52),_slot(17,0.44,0.45,0.24)]}],
+      ["Folded reed",{"patch":3,"osc_wave":4,"layer_wave":2,"layer_mix":0.46,"layer_tune":-12.0,"layer_mode":2,
+            "pulse_width":0.47,"tone":0.61,"unison":2,"detune":0.002,
+            "routes":[{"source":1,"target":9,"math":0,"lane":1,"rate":0.59,"depth":0.32}],
+            "rack":[_slot(34,0.21,0.58,0.27),_slot(35,0.48,0.52,0.32)]}],
+      ["Slow orbit",{"patch":8,"grain_ms":145.0,"attack":0.18,"release":0.8,"unison":3,"width":0.8,
+            "rack":[_slot(33,0.43,0.5,0.81),_slot(36,0.7,0.06,0.7),_slot(28,0.62,0.44,0.3)]}]
    ]
    for item in extra {
       def dict t=tl.project()["tracks"].get(1,{})
@@ -227,8 +242,8 @@ fn _sample_ready(dict t) bool {
    def rate=int(m.get("rate",0))
    def format=int(m.get("sample_fmt",0))
    n>=2 && n<=16000000 && channels>=1 && channels<=32 && rate>0 &&
-      format>=1 && format<=5 && m.get("ptr",0)!=0 &&
-      int(float(t.get("end",1.0))*float(n))-int(float(t.get("start",0.0))*float(n))>=2
+   format>=1 && format<=5 && m.get("ptr",0)!=0 &&
+   int(float(t.get("end",1.0))*float(n))-int(float(t.get("start",0.0))*float(n))>=2
 }
 
 fn apply(dict s,int lane,dict p) bool {
@@ -263,8 +278,8 @@ fn apply(dict s,int lane,dict p) bool {
       session.flush(s)
       if int(t.get("patch",0))==13 || int(settings.get("patch",0))==13 {
          if t.get("patch")!=settings.get("patch") || t.get("soundfont","")!=settings.get("soundfont","") ||
-            int(t.get("sf_bank",0))!=int(settings.get("sf_bank",0)) ||
-            int(t.get("sf_program",0))!=int(settings.get("sf_program",0)) { session.release_keys(s,lane) }
+         int(t.get("sf_bank",0))!=int(settings.get("sf_bank",0)) ||
+         int(t.get("sf_program",0))!=int(settings.get("sf_program",0)) { session.release_keys(s,lane) }
       }
       for field in _fields { t[field]=settings.get(field) }
       session.edit(s)
@@ -289,7 +304,7 @@ fn _filename(str name,int revision) str { name+"."+to_str(revision)+".nypreset" 
 fn _entry(str leaf) list {
    def parts=str.split(leaf,".")
    if parts.len!=3 || parts[2]!="nypreset" || !_name_ok(parts[0]) ||
-      parts[1].len==0 || parts[1].len>9 { return [] }
+   parts[1].len==0 || parts[1].len>9 { return [] }
    mut int n=0
    for i in range(parts[1].len) {
       def c=load8(parts[1],i)
@@ -321,7 +336,7 @@ fn _stat(int fd,int kind,ptr info) bool {
    if sys.syscall(number,fd,"",4096,2047,info)!=0 || (load32(info,0)&2047)!=2047 { return false }
    def mode=load16(info,28)
    (mode&61440)==kind && (mode&18)==0 && load32(info,20)==uid() &&
-      (kind!=32768 || load32(info,16)==1)
+   (kind!=32768 || load32(info,16)==1)
 }
 
 fn _mkdirs(str dir,int depth=0) bool {
@@ -413,25 +428,27 @@ fn _read(str file) str {
    if !info { return "" }
    defer { free(info) }
    if !_stat(fd,32768,info) { return "" }
-   def n=load64_i(info,40)
+   def int n=i64buf_load(info,5)
    if n<1 || n>_max_record { return "" }
-   def data=bytes_new_raw(n+1)
+   ;; Reserve the terminator and round up to an even raw capacity.
+   def ptr data=bytes_new_raw((n+2)& -2)
    if !data { return "" }
    mut at=0
    while at<n {
-      def got=__read_fd_raw(fd,ptr_add(data,at),n-at)
+      def got=__read_off_raw(fd,data,n-at,at)
       if got<=0 { return "" }
       at+=got
    }
-   if __read_fd_raw(fd,ptr_add(data,n),1)!=0 { return "" }
+   if __read_off_raw(fd,data,1,n)!=0 { return "" }
    store8(data,0,n)
    init_str(data,n)
 }
 
-fn _record(str file,str name,int revision) str {
-   def r=_decode(_read(file),_max_record)
+fn _revision_payload(str file,str name,int revision) str {
+   def str data=_read(file)
+   def r=_decode(data,_max_record)
    if r.len!=5 || r.get("format")!="nyinstrument-revision-1" ||
-      r.get("name")!=name || r.get("revision")!=revision { return "" }
+   r.get("name")!=name || r.get("revision")!=revision { return "" }
    def payload=r.get("payload")
    if !is_str(payload) || payload.len>_max_payload || r.get("sha256")!=digest.sha256_hex(payload) { return "" }
    if !valid(_decode(payload)) { return "" }
@@ -445,7 +462,7 @@ fn _cached(dict lib,str name,int revision) str {
    def fd=_directory(lib)
    if fd<0 { return "" }
    defer { sys.sys_close_quiet(fd) }
-   def payload=_record(path.join(_fd_path(fd),key),name,revision)
+   def payload=_revision_payload(path.join(_fd_path(fd),key),name,revision)
    ;; Bound cached strings separately from the index. Invalid files are also
    ;; cached so repeated comparison never repeatedly parses corrupt content.
    if cache.len>=64 { lib["cache"]={} }
@@ -526,7 +543,7 @@ fn save(dict lib,str name,dict p) int {
    def int revision=int(ids.get(0,0))+1
    if revision>_max_revision { lib["message"]="Revision limit reached" return 0 }
    def data=json_encode({"format":"nyinstrument-revision-1","name":name,"revision":revision,
-      "payload":payload,"sha256":digest.sha256_hex(payload)})
+         "payload":payload,"sha256":digest.sha256_hex(payload)})
    if data.len>_max_record || !_publish(fd,_filename(name,revision),data) {
       _index(lib,fd)
       lib["message"]="Could not publish revision; refresh and try again"
@@ -537,7 +554,8 @@ fn save(dict lib,str name,dict p) int {
    mut kept=1
    for n in ids {
       def file=path.join(_fd_path(fd),_filename(name,n))
-      if _record(file,name,n)!="" {
+      def str saved=_revision_payload(file,name,n)
+      if saved.len>0 {
          if kept>=retention { _=file_remove(file) }
          else { kept+=1 }
       }

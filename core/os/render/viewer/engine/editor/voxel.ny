@@ -47,6 +47,7 @@ mut bool atlas_dirty=false
 mut ptr receiver_history=0
 mut bool atlas_upload=false
 mut list _shadow_local_bounds=[]
+
 ;; Half of the prior 12^3 receiver tracing lattice, reconstructed by the
 ;; ordinary material shader. Five passes sample at most 216 probes each.
 def int ATLAS_FULL_RES=12
@@ -57,8 +58,11 @@ def int ATLAS_H=12
 def list receiver_matrix=mat.mat4_identity()
 
 fn active() bool { field!=0 }
+
 fn receivers() bool { receiver_geometry!=0 }
+
 fn world_handle() ptr { world }
+
 fn scene_handle() ptr { field }
 
 fn release() {
@@ -475,8 +479,8 @@ fn draw(bool shadowed=false) bool {
 fn status() str {
    if !active() { return "Destructible voxel mode is off." }
    "Voxel asset: "+to_str(authored_cells)+" authored cells, "+to_str(chunks.resident_count(field))+"/"+to_str(authored_chunks)+
-      " resident chunks, "+to_str(st.body_count(world)-(receivers() ? 0 : 1))+" active physics rows, GI "+(indirect ? "on" : "off")+
-      ", "+(playing ? "playing" : "paused")+", "+(follow ? "camera streaming" : "manual streaming")
+   " resident chunks, "+to_str(st.body_count(world)-(receivers() ? 0 : 1))+" active physics rows, GI "+(indirect ? "on" : "off")+
+   ", "+(playing ? "playing" : "paused")+", "+(follow ? "camera streaming" : "manual streaming")
 }
 
 fn _int_arg(list parts,int i,int fallback) int {
@@ -484,6 +488,19 @@ fn _int_arg(list parts,int i,int fallback) int {
    def s=to_str(parts[i])
    def n=str.atoi(s)
    s==to_str(n) ? n : -1
+}
+
+fn _option(str action,list parts) str {
+   if action=="follow" {
+      def enabled=to_str(parts.get(2,"on"))!="off"
+      def radius=parts.len>3 ? str.atof(to_str(parts[3])) : follow_radius
+      if !(radius>0.0 && radius<=1024.0) { return "Follow radius must be positive, in grid units." }
+      follow=enabled follow_radius=radius
+   }
+   elif action=="gi" { indirect=to_str(parts.get(2,"on"))!="off" dirty=true }
+   elif action=="gravity" { write_f(world,8,to_str(parts.get(2,"on"))=="off" ? 0.0 : -9.81*unit) }
+   elif action!="status" { return "Unknown voxel command. See voxel help." }
+   ""
 }
 
 fn command(any asset,list parts) str {
@@ -562,15 +579,10 @@ fn command(any asset,list parts) str {
       if !_step(n) { return "Voxel solver capacity exceeded." }
    } elif action=="play" { playing=true accumulator=0.0 }
    elif action=="pause" { playing=false accumulator=0.0 }
-   elif action=="follow" {
-      def enabled=to_str(parts.get(2,"on"))!="off"
-      def radius=parts.len>3 ? str.atof(to_str(parts[3])) : follow_radius
-      if !(radius>0.0 && radius<=1024.0) { return "Follow radius must be positive, in grid units." }
-      follow=enabled follow_radius=radius
+   else {
+      def message=_option(action,parts)
+      if message!="" { return message }
    }
-   elif action=="gi" { indirect=to_str(parts.get(2,"on"))!="off" dirty=true }
-   elif action=="gravity" { write_f(world,8,to_str(parts.get(2,"on"))=="off" ? 0.0 : -9.81*unit) }
-   elif action!="status" { return "Unknown voxel command. See voxel help." }
    print("[studio] "+status())
    status()
 }
