@@ -1,5 +1,7 @@
-/* Independent 64-bit VST3 C-ABI audio fixture. No SDK or GUI dependency.
- * Tests class IDs, the host query, lifecycle and the parameter queue. */
+/*
+ * Independent 64-bit VST3 C-ABI audio fixture. No SDK or GUI dependency.
+ * Tests class IDs, the host query, lifecycle and the parameter queue.
+ */
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>

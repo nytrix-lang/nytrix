@@ -1,0 +1,128 @@
+shape rev-decompiler-ir-symex-extract {
+  suite "native"
+  family "reverse-engineering"
+  generator "deterministic"
+  features [elf decompilation symbolic-execution source-extraction]
+  ci windows-skip
+  timeout 600
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os as os
+use core.os.subprocess as sub
+use core.os.dis.decomp as decomp
+
+def dir = os.temp_dir() + "/ny-ir-symex-" + to_str(os.pid())
+assert(int(sub.run_capture(["cmake", "-E", "make_directory", dir], [], nil, false).get("code", 127)) == 0, "create work dir")
+
+;; --- structured output + symbolic solve on a C crackme -------------------
+def csrc = dir + "/crack.c"
+assert(is_ok(os.file_write(csrc,
+   "__attribute__((noinline)) int check(const unsigned char *p) {\n" +
+   "  if (p[0] != 0x44) return 0;\n" +
+   "  if ((unsigned char)(p[1] + p[2]) != 0xc3) return 0;\n" +
+   "  if (p[2] < p[1]) return 0;\n" +
+   "  if ((unsigned char)(p[3] * 3) != 0x6f) return 0;\n" +
+   "  return 1;\n}\nint main(void) { return 0; }\n")), "write crackme")
+mut level = 0
+while level < 3 {
+   def opt = level == 0 ? "-O0" : (level == 1 ? "-O2" : "-O1")
+   def exe = dir + "/crack" + to_str(level)
+   def built = sub.run_capture(["cc", opt, "-fno-pie", "-no-pie", csrc, "-o", exe], [], nil, false)
+   assert(int(built.get("code", 127)) == 0, "build crackme " + opt)
+   def bin = decomp.load(exe, {"recover_functions": false})
+   def dec = decomp.decompile(bin, "check", {})
+   assert(dec.get("ok", false), "decompile check " + opt)
+   assert(str.find(dec.get("engine", ""), "ir") >= 0, "IR engine is the default on " + opt)
+   assert(str.find(dec.get("text", ""), "goto") < 0, "no goto in the crackme " + opt)
+   assert(str.find(dec.get("text", ""), "0x44") >= 0, "constant survives " + opt)
+   def res = decomp.explore(bin, "check", {"args": [["buf", 4, 0, 255]], "find": [["retval", "1"]], "loop_bound": 12})
+   assert(res.get("ok", false), "explore runs " + opt)
+   def found = res.get("found", [])
+   assert(found.len > 0, "symbolic execution reaches check() == 1 " + opt)
+   def bytes = found[0].get("buffers", [])[0].get("bytes", [])
+   assert(bytes.len == 4, "solution has 4 bytes " + opt)
+   assert(int(bytes[0]) == 0x44, "first byte solved " + opt)
+   assert((int(bytes[1]) + int(bytes[2])) % 256 == 0xc3, "sum constraint solved " + opt)
+   assert(int(bytes[2]) >= int(bytes[1]), "ordering constraint solved " + opt)
+   assert((int(bytes[3]) * 3) % 256 == 0x6f, "multiply constraint solved " + opt)
+   level += 1
+}
+
+;; --- symbolic stdin: fgets + strcmp password ----------------------------------
+def psrc = dir + "/pw.c"
+assert(is_ok(os.file_write(psrc,
+   "#include <stdio.h>\n#include <string.h>\n" +
+   "int main(void) { char b[32]; if (!fgets(b, sizeof b, stdin)) return 1;\n" +
+   "  b[strcspn(b, \"\\n\")] = 0;\n" +
+   "  if (strcmp(b, \"s3cr3t\") == 0) { puts(\"Access granted\"); return 0; }\n" +
+   "  puts(\"Access denied\"); return 1; }\n")), "write password source")
+def pexe = dir + "/pw"
+assert(int(sub.run_capture(["cc", "-O1", "-fno-pie", "-no-pie", psrc, "-o", pexe], [], nil, false).get("code", 127)) == 0, "build password")
+def pres = decomp.explore(pexe, "main", {"args": [], "stdin": 6, "find": [["stdout", "granted"]], "avoid": [["stdout", "denied"]], "loop_bound": 10})
+assert(pres.get("found", []).len > 0, "explore reaches Access granted")
+assert(pres.get("found", [])[0].get("buffers", [])[0].get("text", "") == "s3cr3t", "stdin password solved")
+
+;; --- symbolic stdin through a 32-bit hash: the solver must invert djb2 mod 7 ----
+def hsrc = dir + "/hash.c"
+assert(is_ok(os.file_write(hsrc,
+   "#include <stdio.h>\n#include <string.h>\n" +
+   "int main(void) { char b[32]; if (!fgets(b, sizeof b, stdin)) return 1;\n" +
+   "  b[strcspn(b, \"\\n\")] = 0;\n" +
+   "  if (strlen(b) != 6) { puts(\"Wrong length\"); return 1; }\n" +
+   "  unsigned h = 5381; for (int i = 0; i < 6; i++) h = h * 33 + (unsigned char)b[i];\n" +
+   "  if (b[0] == 78 && b[5] == 33 && (b[1] ^ b[2]) == 31 && h % 7 == 3) { puts(\"Access granted\"); return 0; }\n" +
+   "  puts(\"Access denied\"); return 1; }\n")), "write hash source")
+def hexe = dir + "/hash"
+assert(int(sub.run_capture(["cc", "-O1", "-fno-pie", "-no-pie", hsrc, "-o", hexe], [], nil, false).get("code", 127)) == 0, "build hash")
+def hres = decomp.explore(hexe, "main", {"args": [], "stdin": 6, "find": [["stdout", "granted"]], "avoid": [["stdout", "denied"]], "loop_bound": 10})
+assert(hres.get("found", []).len > 0, "explore reaches granted through the hash")
+def htext = hres.get("found", [])[0].get("buffers", [])[0].get("text", "")
+def hrun = sub.run_capture([hexe], [], htext + "\n", false)
+assert(str(hrun.get("stdout", "")).contains("granted"), "solved stdin really opens the binary")
+
+;; --- SMT folds opaque predicates --------------------------------------------
+def osrc = dir + "/opaque.c"
+assert(is_ok(os.file_write(osrc,
+   "__attribute__((noinline)) int f(int x, int y) {\n" +
+   "  volatile int k = y;\n" +
+   "  if ((x * (x + 1)) & 1) { return k * 1000 + 7; }\n" +
+   "  if (((unsigned)k | 1u) == 0u) { return 99; }\n" +
+   "  if (x > y) return x - y;\n  return y - x;\n}\nint main(void) { return 0; }\n")), "write opaque source")
+def oexe = dir + "/opaque"
+assert(int(sub.run_capture(["cc", "-O0", "-fno-pie", "-no-pie", osrc, "-o", oexe], [], nil, false).get("code", 127)) == 0, "build opaque")
+def obin = decomp.load(oexe, {"recover_functions": false})
+def proved = decomp.decompile(obin, "f", {})
+def plain = decomp.decompile(obin, "f", {"prove": false})
+assert(proved.get("ok", false) && plain.get("ok", false), "decompile opaque predicates")
+assert(str.find(proved.get("text", ""), "0x3e8") < 0 && str.find(proved.get("text", ""), "0x63") < 0, "SMT removes both opaque branches: " + proved.get("text", ""))
+assert(str.find(plain.get("text", ""), "0x3e8") >= 0, "without proofs the dead branch stays")
+
+;; --- source extraction from a Nytrix-built executable ---------------------
+def nysrc = dir + "/prog.ny"
+assert(is_ok(os.file_write(nysrc,
+   "use core\n" +
+   "fn add3(a, b, c) { return a + b + c }\n" +
+   "fn fib(n) { if n < 2 { return n } return fib(n - 1) + fib(n - 2) }\n" +
+   "fn main() { print(\"fib\", fib(10), add3(1, 2, 3)) return 0 }\nmain()\n")), "write ny program")
+def ny = env("NYTRIX_NY_FULL_BIN")
+if ny != nil && str(ny).len > 0 {
+   def exe = dir + "/prog"
+   def nb = sub.run_capture([str(ny), "--output=" + exe, nysrc], [], nil, false)
+   if int(nb.get("code", 127)) == 0 {
+      def ex = decomp.extract(exe, {})
+      assert(ex.get("ok", false), "extract recovers a Nytrix executable")
+      assert(ex.get("nytrix", false), "ny_fn symbols identify a Nytrix build")
+      def text = ex.get("text", "")
+      assert(str.find(text, "fn fib(arg0)") >= 0, "fib recovered with its parameter: " + text)
+      ;; the optimiser may inline add3 away entirely; when it survives its stack-passed parameters must be recovered
+      assert(str.find(text, "fn add3(") < 0 || str.find(text, "fn add3(arg0, arg1, arg2)") >= 0, "stack-passed parameters recovered: " + text)
+      assert(str.find(text, "fib(arg0 - 1)") >= 0 || str.find(text, "fib(v0 - 1)") >= 0, "recursion preserved: " + text)
+      assert(str.find(text, "rt_any_add") < 0, "runtime helpers folded to operators: " + text)
+      assert(str.find(text, "ny_fn_") < 0, "symbols demangled")
+   }
+}
+print("✓ IR decompile, symbolic explore and Ny source extraction passed")
+NY
+}

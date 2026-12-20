@@ -333,7 +333,7 @@ fn _grain_generate(ptr dst, int cols, int rows, int n, int initial_seed, int lig
 fn _grain_vertices(int cols, int rows, int n, int initial_seed, int light, int dark) ptr {
    def int count = n * 6
    if _grain_vb && _grain_n == count && _grain_cols == cols && _grain_rows == rows &&
-      _grain_seed == initial_seed && _grain_light == light && _grain_dark == dark {
+   _grain_seed == initial_seed && _grain_light == light && _grain_dark == dark {
       return _grain_vb
    }
    if count > _grain_cap {
@@ -471,18 +471,18 @@ mut list _hiz_static_model = []
 fn _hiz_static_surface_revision(dict scene,list model,any surface,bool permitted) int {
    "Certify one immutable, fully opaque mesh as a safe depth snapshot."
    if !permitted || !is_dict(surface) || model.len<16 ||
-      surface.get("dynamic_vertices",false) || surface.get("impostor",false) ||
-      surface.get("is_lines",false) || surface.get("is_points",false) ||
-      surface.get("morphable",false) || surface.get("skinned",false) ||
-      surface.get("animated",false) || scene.get("anim_playing",false) ||
-      scene.get("anim_time_override",false) || scene.get("anim_gpu_rigid_ready",false) {
+   surface.get("dynamic_vertices",false) || surface.get("impostor",false) ||
+   surface.get("is_lines",false) || surface.get("is_points",false) ||
+   surface.get("morphable",false) || surface.get("skinned",false) ||
+   surface.get("animated",false) || scene.get("anim_playing",false) ||
+   scene.get("anim_time_override",false) || scene.get("anim_gpu_rigid_ready",false) {
       _hiz_static_valid=false
       return 0
    }
    def slab=surface.get("gpu_draw_slab",0)
    def material=surface.get("material_slab",0)
    if !slab || !surface.get("sbuf_handle",0) ||
-      int(surface.get("draw_count",surface.get("count",0)))<3 {
+   int(surface.get("draw_count",surface.get("count",0)))<3 {
       _hiz_static_valid=false
       return 0
    }
@@ -501,27 +501,27 @@ fn _hiz_static_surface_revision(dict scene,list model,any surface,bool permitted
    def bsdf0=material ? int(load32(material,36)) : int(surface.get("bsdf0_u32",0))
    def bsdf5=material ? int(load32(material,148)) : int(surface.get("bsdf5_u32",0))
    if (alpha&3)!=0 || (int(surface.get("alpha_u32",alpha))&3)!=0 ||
-      ((bsdf0>>16)&255)!=0 || (bsdf5&65535)!=0 {
+   ((bsdf0>>16)&255)!=0 || (bsdf5&65535)!=0 {
       _hiz_static_valid=false
       return 0
    }
    def off=model.len>=18 ? 2 : 0
    if float(model[off+3])!=0.0 || float(model[off+7])!=0.0 ||
-      float(model[off+11])!=0.0 || float(model[off+15])!=1.0 {
+   float(model[off+11])!=0.0 || float(model[off+15])!=1.0 {
       _hiz_static_valid=false
       return 0
    }
    mut bool equal=_hiz_static_valid && _hiz_static_scene==to_int(scene) &&
-      _hiz_static_surface==to_int(surface) && _hiz_static_slab==to_int(slab) &&
-      _hiz_static_material==to_int(material) &&
-      _hiz_static_vertex_buffer==vertex_buffer && _hiz_static_index_buffer==index_buffer &&
-      _hiz_static_vertex_offset==vertex_offset && _hiz_static_index_offset==index_offset &&
-      _hiz_static_gpu_flags==gpu_flags &&
-      _hiz_static_geometry==int(scene.get("geometry_revision",0)) &&
-      _hiz_static_alpha==alpha &&
-      _hiz_static_count==int(surface.get("count",0)) &&
-      _hiz_static_indices==int(surface.get("draw_index_count",0)) &&
-      _hiz_static_model.len==16
+   _hiz_static_surface==to_int(surface) && _hiz_static_slab==to_int(slab) &&
+   _hiz_static_material==to_int(material) &&
+   _hiz_static_vertex_buffer==vertex_buffer && _hiz_static_index_buffer==index_buffer &&
+   _hiz_static_vertex_offset==vertex_offset && _hiz_static_index_offset==index_offset &&
+   _hiz_static_gpu_flags==gpu_flags &&
+   _hiz_static_geometry==int(scene.get("geometry_revision",0)) &&
+   _hiz_static_alpha==alpha &&
+   _hiz_static_count==int(surface.get("count",0)) &&
+   _hiz_static_indices==int(surface.get("draw_index_count",0)) &&
+   _hiz_static_model.len==16
    mut i=0
    while i<16 {
       def value=float(model[off+i])
@@ -579,7 +579,7 @@ fn _geometry_pass(dict mesh, list model, list vp, int pass_id,any surface,int pr
    gfx.reset_overlay_state()
    gfx.set_unlit(false)
    def bool certified_group=pass_id==2 && !is_dict(surface) && prepared_revision>0 &&
-      prepared_revision==hiz.group_revision()
+   prepared_revision==hiz.group_revision()
    if certified_group { hiz.set_previous_revision(prepared_revision) }
    def drawn = is_dict(surface) ? gfx.draw_mesh(surface) : gfx.draw_mesh_group(mesh)
    def bool valid_group=!certified_group || hiz.previous_revision()==prepared_revision
@@ -604,7 +604,7 @@ fn prepare_scene(dict mesh, list model, list view_proj, any background,any surfa
    def surface_revision=_hiz_static_surface_revision(mesh,model,surface,
       static_hiz && pass_profile.env_truthy_cached("NYTRIX_VK_HIZ"))
    def bool certify_group=static_hiz && !is_dict(surface) &&
-      pass_profile.env_truthy_cached("NYTRIX_VK_HIZ")
+   pass_profile.env_truthy_cached("NYTRIX_VK_HIZ")
    mut list group_signature=[]
    if certify_group { group_signature=gfx.hiz_group_signature(mesh,model) }
    def int group_revision=hiz.certify_group(group_signature)
@@ -616,15 +616,15 @@ fn prepare_scene(dict mesh, list model, list view_proj, any background,any surfa
    }
    def want_gibs=pass_profile.env_truthy_cached("NY_UI_GIBS")
    def peel=pass_profile.env_truthy_cached("NYTRIX_VK_DEPTH_PEEL") &&
-      is_dict(surface) && surface.get("gpu_draw_slab",0) &&
-      !surface.get("material_slab",0) && !surface.get("mesh_task_data",0) &&
-      !surface.get("mesh_dag_task_data",0) && !surface.get("mesh_skin_data",0) &&
-      !surface.get("dynamic_vertices",false) && !surface.get("skinned",false) &&
-      !surface.get("animated",false) && !surface.get("is_lines",false) &&
-      !surface.get("is_points",false) && !surface.get("impostor",false) &&
-      (int(surface.get("alpha_u32",0))&3)==0 &&
-      (int(surface.get("bsdf0_u32",0))&0x00ff0000)==0 &&
-      (int(surface.get("bsdf5_u32",0))&65535)==0
+   is_dict(surface) && surface.get("gpu_draw_slab",0) &&
+   !surface.get("material_slab",0) && !surface.get("mesh_task_data",0) &&
+   !surface.get("mesh_dag_task_data",0) && !surface.get("mesh_skin_data",0) &&
+   !surface.get("dynamic_vertices",false) && !surface.get("skinned",false) &&
+   !surface.get("animated",false) && !surface.get("is_lines",false) &&
+   !surface.get("is_points",false) && !surface.get("impostor",false) &&
+   (int(surface.get("alpha_u32",0))&3)==0 &&
+   (int(surface.get("bsdf0_u32",0))&0x00ff0000)==0 &&
+   (int(surface.get("bsdf5_u32",0))&65535)==0
    def active = lighting.active()
    if light_prepass.requested() && pass_profile.env_truthy_cached("NY_UI_LIGHT_PREPASS_TRACE") {
       print("[vk:light-prepass] eligibility",active,_studio_active,static_hiz,is_dict(surface),hiz_pass,want_gibs,peel,
@@ -636,11 +636,11 @@ fn prepare_scene(dict mesh, list model, list view_proj, any background,any surfa
       ;; buckets, editing/deformation, studio effects and other auxiliary
       ;; pass configurations keep the ordinary forward renderer.
       if light_prepass.requested() && static_hiz && !is_dict(surface) &&
-         !hiz_pass && !want_gibs && !peel &&
-         !pass_profile.env_truthy_cached("NYTRIX_VK_DEPTH_PEEL") &&
-         is_dict(mesh.get("gltf_data",0)) &&
-         int(mesh.get("scene_lights_count",0))>0 &&
-         !mesh.get("has_blend",false) && !mesh.get("has_optical",false) {
+      !hiz_pass && !want_gibs && !peel &&
+      !pass_profile.env_truthy_cached("NYTRIX_VK_DEPTH_PEEL") &&
+      is_dict(mesh.get("gltf_data",0)) &&
+      int(mesh.get("scene_lights_count",0))>0 &&
+      !mesh.get("has_blend",false) && !mesh.get("has_optical",false) {
          def normal=_geometry_pass(mesh,model,view_proj,5,0)
          def lit=normal && _geometry_pass(mesh,model,view_proj,6,0)
          gfx.clear_background(background)
@@ -733,10 +733,10 @@ fn scene_peel_requested(dict scene) bool {
    Refraction needs the ordinary opaque-color capture, and animated/deforming
    geometry cannot be replayed several times without advancing its pose."
    if !pass_profile.env_truthy_cached("NYTRIX_VK_DEPTH_PEEL") || !gfx.vk_available() ||
-      !scene.get("has_blend",false) || scene.get("has_optical",false) ||
-      scene.get("anim_playing",false) || scene.get("anim_time_override",false) ||
-      int(scene.get("anim_count",0))>0 || int(scene.get("skin_count",0))>0 ||
-      int(scene.get("morph_target_count",0))>0 || scene.get("physics_edits",false) { return false }
+   !scene.get("has_blend",false) || scene.get("has_optical",false) ||
+   scene.get("anim_playing",false) || scene.get("anim_time_override",false) ||
+   int(scene.get("anim_count",0))>0 || int(scene.get("skin_count",0))>0 ||
+   int(scene.get("morph_target_count",0))>0 || scene.get("physics_edits",false) { return false }
    def parts=scene.get("parts",[])
    if is_list(parts) {
       for part in parts {
@@ -750,7 +750,7 @@ fn scene_peel_requested(dict scene) bool {
 fn render_scene_transparency(dict scene,list model,list vp,int layers=8) bool {
    "Composite the nearest distinct scene layers using per-fragment material alpha.
    Called after the opaque sky and editor background have been drawn. Depth
-   peeling is opt-in and bounded; layers behind the limit are omitted."
+   peeling is opt-in and bounded ; layers behind the limit are omitted."
    if !scene_peel_requested(scene) || !vk_pass.peel_prepare(layers) { return false }
    if !vk_pass.capture_temporal_history(peel.color_slot(-1)) { return false }
    hiz.set_active_revision(0)
@@ -796,10 +796,9 @@ fn render_peel_composite(dict scene,list model,list vp,any background,dict surfa
    rear layer/background. This handles one certified static mesh, not general
    glTF blend/optical transparency."
    if !pass_profile.env_truthy_cached("NYTRIX_VK_DEPTH_PEEL") ||
-      !gfx.vk_available() || front_opacity<0.0 || front_opacity>1.0 ||
-      !is_dict(surface) || !is_list(background) || background.len<3 { return false }
+   !gfx.vk_available() || front_opacity<0.0 || front_opacity>1.0 ||
+   !is_dict(surface) || !is_list(background) || background.len<3 { return false }
    if !prepare_scene(scene,model,vp,background,surface) { return false }
-
    ;; Render the nearest full-color layer without the peel test. A transparent
    ;; clear is crucial: otherwise its captured background becomes an opaque
    ;; overlay and erases pixels that have no front-layer coverage.
@@ -833,7 +832,6 @@ fn render_peel_composite(dict scene,list model,list vp,any background,dict surfa
       return false
    }
    vk_pass.set_mask(0)
-
    ;; Source-over first: where both layers exist, front opacity mixes them.
    def w=vk_pass.get_swapchain_width()
    def h=vk_pass.get_swapchain_height()
@@ -843,7 +841,6 @@ fn render_peel_composite(dict scene,list model,list vp,any background,dict surfa
       vk_pass.clear_scene_color_capture()
       return false
    }
-
    ;; Complete the nearest surface where there is NO second layer. The
    ;; existing Porter-Duff destination-over operator (source factor
    ;; 1-destination alpha, destination factor 1) restores both RGB and alpha

@@ -22,6 +22,7 @@ use core.os.render.window.consts
 use core.os.render.viewer.toolkit.gui as gui
 use core.os.render.window.input as uin
 use core.common as common
+use core.os.render.viewer.diagnostics.dump as ui_profile
 
 def _APP_SCENE_FEATURE_FLAGS = [
    [16, "specular"], [32, "sheen"], [64, "clearcoat"], [128, "transmission"],
@@ -232,8 +233,8 @@ fn app_gui_scale_from_env() f64 {
 def f64 _default_ui_zoom=0.85
 mut f64 _shared_ui_zoom=0.85
 mut str _shared_zoom_path="",_shared_zoom_override=""
-mut int _shared_zoom_poll=0
-mut bool _shared_zoom_loaded=false,_shared_zoom_local=false
+mut int _shared_zoom_poll=0,_shared_zoom_env_gen=-1
+mut bool _shared_zoom_loaded=false,_shared_zoom_local=false,_shared_zoom_has_override=false
 
 fn _valid_ui_zoom(f64 zoom) bool { zoom>=0.5 && zoom<=3.0 }
 
@@ -269,16 +270,23 @@ fn _ui_zoom_directory(str dir) bool {
 @effects(all)
 fn app_preferred_zoom() f64 {
    "Current logical interface zoom, shared across workspaces and launches."
+   def int gen=ui_profile.env_generation()
+   def int now=ticks()
+   if _shared_zoom_loaded && gen==_shared_zoom_env_gen {
+      if _shared_zoom_has_override || _shared_zoom_local { return _shared_ui_zoom }
+      if _shared_zoom_poll>0 && now>=_shared_zoom_poll && now-_shared_zoom_poll<500000000 { return _shared_ui_zoom }
+   }
    def str file=ospath.join(ospath.config_dir(),"nytrix/ui-scale.txt")
    def str override=common.env_trim("NY_UI_SCALE")
-   def int now=ticks()
+   _shared_zoom_env_gen=gen
    if !_shared_zoom_loaded || file!=_shared_zoom_path || override!=_shared_zoom_override {
       _shared_zoom_path=file _shared_zoom_override=override
       _shared_zoom_loaded=true _shared_zoom_local=false
+      _shared_zoom_has_override=_parse_ui_zoom(override)>0.0
       _shared_zoom_poll=0
       _shared_ui_zoom=app_default_zoom()
    }
-   if _parse_ui_zoom(override)>0.0 || _shared_zoom_local { return _shared_ui_zoom }
+   if _shared_zoom_has_override || _shared_zoom_local { return _shared_ui_zoom }
    if _shared_zoom_poll>0 && now>=_shared_zoom_poll && now-_shared_zoom_poll<500000000 { return _shared_ui_zoom }
    _shared_zoom_poll=now
    mut f64 zoom=_default_ui_zoom
@@ -303,7 +311,7 @@ fn app_set_ui_zoom(f64 zoom) bool {
    ;; Environment overrides are useful for deterministic screenshots/tests.
    ;; Changes still work within that process but cannot alter preferences.
    if _parse_ui_zoom(_shared_zoom_override)>0.0 ||
-      common.env_truthy("NYTRIX_TEST_MODE") || common.env_truthy("CI") {
+   common.env_truthy("NYTRIX_TEST_MODE") || common.env_truthy("CI") {
       _shared_zoom_local=true
       return true
    }

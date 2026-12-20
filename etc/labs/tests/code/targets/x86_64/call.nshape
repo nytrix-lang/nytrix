@@ -1,0 +1,84 @@
+shape oracle_call_branch_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result call branch]
+  template ny-test-case
+  flags "--native-result-oracle=111"
+  expect compile_and_run
+  source ny <<'NY'
+fn add4(i64 a, i64 b, i64 c, i64 d) i64 {
+  a + b + c + d
+}
+if add4(1, 2, 3, 4) == 10 { 111 } else { 222 }
+NY
+}
+
+shape oracle_call_live_regalloc_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result call regalloc]
+  template ny-test-case
+  flags "--native-result-oracle=14"
+  expect compile_and_run
+  source ny <<'NY'
+fn add(a, b) {
+  a + b
+}
+
+7 + add(3, 4)
+NY
+}
+
+shape oracle_call_locals_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result call locals]
+  template ny-test-case
+  flags "--native-result-oracle=40"
+  expect compile_and_run
+  source ny <<'NY'
+fn add4(i64 a, i64 b, i64 c, i64 d) i64 {
+  a + b + c + d
+}
+mut x = 10
+mut y = 20
+add4(1, 2, 3, 4) + x + y
+NY
+}
+
+shape oracle_call_loop_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result call loop]
+  template ny-test-case
+  flags "--native-result-oracle=4"
+  expect compile_and_run
+  source ny <<'NY'
+fn inc(i64 x) i64 {
+  x + 1
+}
+mut x = 0
+while x < 4 {
+  x = inc(x)
+}
+x
+NY
+}
+
+shape oracle_call_nested_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result nested call]
+  template ny-test-case
+  flags "--native-result-oracle=10"
+  expect compile_and_run
+  source ny <<'NY'
+fn add2(i64 a, i64 b) i64 {
+  a + b
+}
+fn add4(i64 a, i64 b, i64 c, i64 d) i64 {
+  add2(a, b) + add2(c, d)
+}
+add4(1, 2, 3, 4)
+NY
+}

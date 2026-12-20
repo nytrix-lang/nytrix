@@ -57,13 +57,19 @@ static inline void ny_fun_sig_set_min_arity(fun_sig *sig,
   sig->min_arity_known = true;
 }
 
+static inline char *ny_fun_sig_intern_dup(const char *s) {
+  if (!s)
+    return NULL;
+  ny_sym_id id = ny_intern_cstr(s);
+  return id ? (char *)ny_intern_get(id) : ny_strdup(s);
+}
+
 static inline void ny_fun_sig_set_param_types(fun_sig *sig,
                                               const ny_param_list *params) {
   if (!sig || !params)
     return;
   for (size_t i = 0; i < params->len; i++)
-    vec_push(&sig->param_types,
-             params->data[i].type ? ny_strdup(params->data[i].type) : NULL);
+    vec_push(&sig->param_types, ny_fun_sig_intern_dup(params->data[i].type));
 }
 
 static inline void ny_fun_sig_set_params(fun_sig *sig,
@@ -87,7 +93,8 @@ static inline void ny_fun_sig_init(fun_sig *sig, const char *name,
   sig->value = value;
   sig->stmt_t = stmt;
   sig->source_file =
-      (stmt && stmt->tok.filename) ? ny_strdup(stmt->tok.filename) : NULL;
+      (stmt && stmt->tok.filename) ? ny_fun_sig_intern_dup(stmt->tok.filename)
+                                   : NULL;
   sig->arity = arity;
   sig->min_arity = arity < 0 ? 0 : arity;
   sig->min_arity_known = true;
@@ -107,15 +114,15 @@ static inline void ny_fun_sig_free_members(fun_sig *sig) {
     return;
   if (sig->name && !ny_intern_contains_ptr(sig->name))
     free((void *)sig->name);
-  if (sig->module_name)
+  if (sig->module_name && !ny_intern_contains_ptr(sig->module_name))
     free((void *)sig->module_name);
-  if (sig->source_file)
+  if (sig->source_file && !ny_intern_contains_ptr(sig->source_file))
     free((void *)sig->source_file);
   if (sig->link_name)
     free((void *)sig->link_name);
   if (sig->llvm_name)
     free((void *)sig->llvm_name);
-  if (sig->return_type)
+  if (sig->return_type && !ny_intern_contains_ptr(sig->return_type))
     free((void *)sig->return_type);
   if (sig->dependent_return_param)
     free((void *)sig->dependent_return_param);
@@ -124,7 +131,9 @@ static inline void ny_fun_sig_free_members(fun_sig *sig) {
   if (sig->inferred_return_type)
     free((void *)sig->inferred_return_type);
   for (size_t i = 0; i < sig->param_types.len; i++)
-    free(sig->param_types.data[i]);
+    if (sig->param_types.data[i] &&
+        !ny_intern_contains_ptr(sig->param_types.data[i]))
+      free(sig->param_types.data[i]);
   vec_free(&sig->param_types);
   for (size_t i = 0; i < sig->native_byval_param_layouts.len; i++)
     free(sig->native_byval_param_layouts.data[i]);

@@ -168,8 +168,8 @@ fn _draw_board_batch(any win,int font_key,f64 scale,f64 sx,f64 sy,f64 mx,f64 my)
    ;; Keep the ordered path on GL (its outline is inset, not SDF), mock,
    ;; narrow windows, and explicit shaping/debug modes.
    if scale<1.0 || gfx.get_active_backend()!=int(gfx.BACKEND_VK) ||
-      !profile.env_toggle_cached("NY_UI_APP_FAST_DRAW",true) ||
-      profile.env_truthy_cached("NY_VK_SAFE_TEXT") || profile.env_truthy_cached("NY_VK_FORCE_SHAPE_ASCII") { return false }
+   !profile.env_toggle_cached("NY_UI_APP_FAST_DRAW",true) ||
+   profile.env_truthy_cached("NY_VK_SAFE_TEXT") || profile.env_truthy_cached("NY_VK_FORCE_SHAPE_ASCII") { return false }
    if !_board_rects { _board_rects=malloc_raw(BOARD_CAP*20) }
    if !_board_lines { _board_lines=malloc_raw(BOARD_CAP*4*24) }
    if !_board_rects || !_board_lines { return false }

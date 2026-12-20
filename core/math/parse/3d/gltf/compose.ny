@@ -1,6 +1,6 @@
 ;; Editable self-contained glTF 2.0 composition. An imported scene is copied,
 ;; never mutated. Use the same {doc,bin} contract as gltf.builder.model.
-module core.math.parse.3d.gltf.compose(new_model,open_model,decode_model,append_model,compact_model,write_model,encode_model,bounds,add_camera,frame_camera)
+module core.math.parse.3d.gltf.compose(new_model,open_model,decode_model,append_model,append_batch,compact_model,write_model,encode_model,bounds,add_camera,frame_camera)
 use core
 use core.math (sqrt,min,max,abs,tan)
 use core.math.bin (u32le)
@@ -19,8 +19,8 @@ fn _boxed_index(int index) any { index }
 fn new_model(str name="Scene") dict {
    "Create a mutable document with one empty scene and an embedded BIN payload."
    {"doc":{"asset":{"version":"2.0","generator":"Nytrix glTF composition"},
-      "scene":0,"scenes":[{"name":name,"nodes":[]}],"buffers":[{"byteLength":0}]},
-    "bin":bytes(0),"ok":true}
+         "scene":0,"scenes":[{"name":name,"nodes":[]}],"buffers":[{"byteLength":0}]},
+      "bin":bytes(0),"ok":true}
 }
 
 fn _copy_range(any raw,int start,int count) bytes {
@@ -114,22 +114,6 @@ fn open_model(str path) dict {
    decode_model(unwrap(input))
 }
 
-fn _join_binary(any a,any b) bytes {
-   def int offset=(len(a)+3)&(-4)
-   def bytes out=bytes(offset+len(b))
-   def ptr dst=out
-   if len(a)>0 {
-      def ptr src=a
-      memcpy(dst,src,len(a))
-   }
-   if offset>len(a) { memset(dst+len(a),0,offset-len(a)) }
-   if len(b)>0 {
-      def ptr src=b
-      memcpy(dst+offset,src,len(b))
-   }
-   out
-}
-
 fn _merge_table(dict dest,dict src,str key) {
    mut list values=dest.get(key,[])
    for v in src.get(key,[]) { values=values.append(v) }
@@ -179,28 +163,122 @@ fn _set_buffer(dict doc,int size) {
    else { _=dict_set(doc,"buffers",[]) }
 }
 
+fn _trim_table(dict doc,str table) str {
+   def lengths=refs.sizes(doc)
+   def collect=refs.context(lengths,{}, {},table)
+   def err=refs.rewrite(doc,collect)
+   if err!="" { return err }
+   def seen=collect["seen"]
+   def list old=doc.get(table,[])
+   mut list kept=[]
+   def map={}
+   for i in range(old.len) {
+      if refs.present(seen,to_str(i)) {
+         _=dict_set(map,to_str(i),_boxed_index(kept.len))
+         kept=kept.append(old.get(i))
+      }
+   }
+   if kept.len==0 { _=dict_remove(doc,table) }
+   else { _=dict_set(doc,table,kept) }
+   def mappings={}
+   _=dict_set(mappings,table,map)
+   refs.rewrite(doc,refs.context(lengths,{},mappings))
+}
+
+fn _exclude_cameras(dict doc) str {
+   ;; A camera can share a node with a mesh, a joint or a parent transform.
+   ;; Only disconnect camera-only leaves. A skin or animation may still
+   ;; reference their transforms, in which case the remapper retains them.
+   def nodes=doc.get("nodes",[])
+   def leaves={}
+   for i in range(nodes.len) {
+      def node=nodes[i]
+      if !refs.present(node,"camera") { continue }
+      _=dict_remove(node,"camera")
+      if !refs.present(node,"mesh") && !refs.present(node,"skin") && node.get("children",[]).len==0 && node.get("extensions",{}).len==0 {
+         _=dict_set(leaves,to_str(i),true)
+      }
+   }
+   for table in ["nodes","scenes"] {
+      def key=table=="nodes" ? "children" : "nodes"
+      for item in doc.get(table,[]) {
+         if !refs.present(item,key) { continue }
+         mut list kept=[]
+         for child in item.get(key,[]) {
+            if !leaves.contains(to_str(child)) { kept=kept.append(_boxed_index(int(child))) }
+         }
+         if kept.len==0 { _=dict_remove(item,key) }
+         else { _=dict_set(item,key,kept) }
+      }
+   }
+   def issue=_trim_table(doc,"nodes")
+   if issue!="" { return issue }
+   _trim_table(doc,"cameras")
+}
+
+fn append_batch(dict dest,list imports) dict {
+   "Atomically place a list of {model,options} imports with one document copy
+   and one aligned BIN allocation. The destination stays unchanged on failure."
+   if !is_dict(dest.get("doc")) { return _error("Missing destination document") }
+   def old=dest.get("bin",bytes(0))
+   def error=_validate(dest["doc"],old)
+   if error!="" { return _error(error) }
+   mut int total=len(old)
+   for entry in imports {
+      if !is_dict(entry) || !is_dict(entry.get("model")) || !is_dict(entry.get("options",{})) { return _error("Invalid import") }
+      def src=entry["model"]
+      if !is_dict(src.get("doc")) { return _error("Missing editable source") }
+      def bin=src.get("bin",bytes(0))
+      def problem=_validate(src["doc"],bin)
+      if problem!="" { return _error(problem) }
+      total=((total+3)&(-4))+len(bin)
+      if total>0xffffffff { return _error("GLB buffer exceeds 32-bit limit") }
+   }
+   def dict output=refs.copy_doc(dest["doc"])
+   def bytes binary=bytes(total)
+   def ptr dst=binary
+   mut int offset=len(old)
+   if offset>0 {
+      def ptr origin=old
+      memcpy(dst,origin,offset)
+   }
+   mut list results=[]
+   for entry in imports {
+      def src=entry["model"]
+      def bin=src.get("bin",bytes(0))
+      def int aligned=(offset+3)&(-4)
+      def item=_place(output,src["doc"],entry.get("options",{}),aligned)
+      if !item.get("ok",false) { return item }
+      if aligned>offset { memset(dst+offset,0,aligned-offset) }
+      if len(bin)>0 {
+         def ptr origin=bin
+         memcpy(dst+aligned,origin,len(bin))
+      }
+      offset=aligned+len(bin)
+      results=results.append(item)
+   }
+   _set_buffer(output,total)
+   _=dict_set(dest,"doc",output)
+   _=dict_set(dest,"bin",binary)
+   _=dict_set(dest,"ok",true)
+   {"ok":true,"results":results}
+}
+
 fn append_model(dict dest,dict src,dict options={}) dict {
-   "Append source scene(s) or attach a selected scene's roots to an existing scene.
-   All source indices and BIN offsets are rebased, including sparse data and
-   animation pointers. Changes are committed only after validation.
-   Options: scene=-1 appends separate scenes, otherwise attaches to that scene.
-   source_scene selects a source scene (default active, or all for separate mode).
-   exclude_cameras filters camera roots; matrix or TRS adds a placement parent.
-   Returns ok, roots (selected source or placement parent), scenes, and offsets.
-   Read the updated dest.doc and dest.bin after success; source stays unchanged."
-   if !is_dict(dest.get("doc")) || !is_dict(src.get("doc")) { return _error("Missing editable source or destination") }
-   def source_doc=src["doc"]
-   def source_bin=src.get("bin",bytes(0))
-   def dest_bin=dest.get("bin",bytes(0))
-   def src_error=_validate(source_doc,source_bin)
-   if src_error.len>0 { return _error(src_error) }
-   def dst_error=_validate(dest["doc"],dest_bin)
-   if dst_error.len>0 { return _error(dst_error) }
+   "Attach a source scene to options.scene or append scenes separately.
+   Select source_scene, exclude_cameras, prefix and optional matrix or TRS.
+   Returns the roots, scenes and table offsets of the placed model."
+   def result=append_batch(dest,[{"model":src,"options":options}])
+   if !result.get("ok",false) { return result }
+   result["results"][0]
+}
+
+fn _place(dict output,dict source_doc,dict options,int byte_offset) dict {
    mut int source_index=int(options.get("source_scene",-1))
    if source_index<0 { source_index=int(source_doc.get("scene",0)) }
    def int target_index=int(options.get("scene",-1))
    def source_scenes=source_doc.get("scenes",[])
-   def old_scenes=dest["doc"].get("scenes",[])
+   def old_scenes=output.get("scenes",[])
    if source_index<0 || source_index>=source_scenes.len || target_index < -1 || target_index>=old_scenes.len { return _error("Invalid source or destination scene") }
    def bool separate=target_index<0
    def bool all_scenes=separate && !refs.present(options,"source_scene")
@@ -215,7 +293,10 @@ fn append_model(dict dest,dict src,dict options={}) dict {
       }
    }
    def dict imported=refs.copy_doc(source_doc)
-   def dict output=refs.copy_doc(dest["doc"])
+   if options.get("exclude_cameras",false) && imported.get("cameras",[]).len>0 {
+      def issue=_exclude_cameras(imported)
+      if issue!="" { return _error(issue) }
+   }
    def offsets=refs.sizes(output)
    def lengths=refs.sizes(imported)
    ;; A pointer to a scene can only be preserved if that scene has an
@@ -230,8 +311,6 @@ fn append_model(dict dest,dict src,dict options={}) dict {
    def ctx=refs.context(lengths,offsets,mappings)
    def rewrite_error=refs.rewrite(imported,ctx)
    if rewrite_error.len>0 { return _error(rewrite_error) }
-   def int byte_offset=(len(dest_bin)+3)&(-4)
-   if byte_offset+len(source_bin)>0xffffffff { return _error("GLB buffer exceeds 32-bit limit") }
    for view in imported.get("bufferViews",[]) {
       _=dict_set(view,"byteOffset",view.get("byteOffset",0)+byte_offset)
    }
@@ -250,7 +329,6 @@ fn append_model(dict dest,dict src,dict options={}) dict {
    }
    def ext_error=_merge_extensions(output,imported)
    if ext_error.len>0 { return _error(ext_error) }
-   def bool exclude=bool(options.get("exclude_cameras",false))
    mut list imported_scenes=[]
    mut list chosen_roots=[]
    mut index=0
@@ -258,7 +336,6 @@ fn append_model(dict dest,dict src,dict options={}) dict {
       if all_scenes || index==source_index {
          mut list roots=[]
          for root in scene.get("nodes",[]) {
-            if exclude && refs.present(output.get("nodes",[]).get(root),"camera") { continue }
             roots=roots.append(root)
          }
          roots=_wrapper(output,roots,options)
@@ -288,11 +365,6 @@ fn append_model(dict dest,dict src,dict options={}) dict {
       }
       index+=1
    }
-   def any binary=_join_binary(dest_bin,source_bin)
-   _set_buffer(output,len(binary))
-   _=dict_set(dest,"doc",output)
-   _=dict_set(dest,"bin",binary)
-   _=dict_set(dest,"ok",true)
    {"ok":true,"roots":chosen_roots,"scenes":imported_scenes,"offsets":offsets}
 }
 
@@ -302,24 +374,8 @@ fn compact_model(dict model) bool {
    def binary=model.get("bin",bytes(0))
    if _validate(model["doc"],binary).len>0 { return false }
    def dict doc=refs.copy_doc(model["doc"])
-   for table in ["meshes","materials","textures","images","samplers","accessors","bufferViews"] {
-      def lengths=refs.sizes(doc)
-      def collect=refs.context(lengths,{}, {},table)
-      if refs.rewrite(doc,collect).len>0 { return false }
-      def seen=collect["seen"]
-      def list old=doc.get(table,[])
-      mut list kept=[]
-      def map={}
-      for i in range(old.len) {
-         if refs.present(seen,to_str(i)) {
-            _=dict_set(map,to_str(i),_boxed_index(kept.len))
-            kept=kept.append(refs.copy_doc(old.get(i)))
-         }
-      }
-      _=dict_set(doc,table,kept)
-      def mappings={}
-      _=dict_set(mappings,table,map)
-      if refs.rewrite(doc,refs.context(lengths,{},mappings)).len>0 { return false }
+   for table in ["cameras","meshes","materials","textures","images","samplers","accessors","bufferViews"] {
+      if _trim_table(doc,table)!="" { return false }
    }
    mut int size=0
    def views=doc.get("bufferViews",[])
@@ -393,7 +449,57 @@ fn _expand_bounds(dict result,list p) {
    }
 }
 
-fn _node_bounds(dict doc,int index,list parent,dict result,dict active) {
+fn _mixed_axes(list m) bool {
+   ;; For axis permutations and rescaling, accessor extrema are already exact.
+   for i in range(3) {
+      mut int terms=0
+      for j in range(3) { if float(m[i+j*4])!=0.0 { terms+=1 } }
+      if terms>1 { return true }
+   }
+   false
+}
+
+fn _vertex_bounds(dict doc,any binary,dict accessor,list m,dict result) bool {
+   if accessor.get("componentType")!=5126 || accessor.get("type")!="VEC3" || accessor.contains("sparse") { return false }
+   def int idx=int(accessor.get("bufferView",-1))
+   def list views=doc.get("bufferViews",[])
+   if idx<0 || idx>=views.len || !is_bytes(binary) { return false }
+   def dict view=views[idx]
+   def int base=int(view.get("byteOffset",0))
+   def int size=int(view.get("byteLength",0))
+   def int offset=int(accessor.get("byteOffset",0))
+   def int stride=int(view.get("byteStride",12))
+   def int count=int(accessor.get("count",0))
+   if view.get("buffer",-1)!=0 || base<0 || base>binary.len || size<12 || size>binary.len-base ||
+   offset<0 || offset>size-12 || stride<12 || stride>252 || (base+offset)%4!=0 || stride%4!=0 ||
+   count<1 || count-1>(size-offset-12)/stride {
+      result["error"]="Invalid float position range"
+      return true
+   }
+   def ptr data=binary
+   def f64 a=float(m[0]),b=float(m[4]),c=float(m[8])
+   def f64 d=float(m[1]),e=float(m[5]),f=float(m[9])
+   def f64 g=float(m[2]),h=float(m[6]),k=float(m[10])
+   mut f64 lx=1e300,ly=1e300,lz=1e300,hx= -1e300,hy= -1e300,hz= -1e300
+   for i in range(count) {
+      def int address=base+offset+i*stride
+      def f64 x=load32_f32(data,address)
+      def f64 y=load32_f32(data,address+4)
+      def f64 z=load32_f32(data,address+8)
+      def f64 u=a*x+b*y+c*z,v=d*x+e*y+f*z,w=g*x+h*y+k*z
+      lx=min(lx,u)
+      ly=min(ly,v)
+      lz=min(lz,w)
+      hx=max(hx,u)
+      hy=max(hy,v)
+      hz=max(hz,w)
+   }
+   _expand_bounds(result,[lx+float(m[12]),ly+float(m[13]),lz+float(m[14])])
+   _expand_bounds(result,[hx+float(m[12]),hy+float(m[13]),hz+float(m[14])])
+   true
+}
+
+fn _node_bounds(dict doc,any binary,int index,list parent,dict result,dict active) {
    def nodes=doc.get("nodes",[])
    def str key=to_str(index)
    if index<0 || index>=nodes.len || refs.present(active,key) {
@@ -417,6 +523,7 @@ fn _node_bounds(dict doc,int index,list parent,dict result,dict active) {
                continue
             }
             def accessor=accessors[pos]
+            if is_bytes(binary) && _mixed_axes(matrix) && _vertex_bounds(doc,binary,accessor,matrix,result) { continue }
             def low=accessor.get("min",[])
             def high=accessor.get("max",[])
             if low.len!=3 || high.len!=3 {
@@ -432,13 +539,14 @@ fn _node_bounds(dict doc,int index,list parent,dict result,dict active) {
          }
       }
    }
-   for child in node.get("children",[]) { _node_bounds(doc,int(child),matrix,result,active) }
+   for child in node.get("children",[]) { _node_bounds(doc,binary,int(child),matrix,result,active) }
    _=dict_remove(active,key)
 }
 
-fn bounds(dict model,int scene=-1) dict {
-   "Conservative world-space bounds of the static mesh geometry in a selected scene.
-   Hierarchical node transforms are applied; animation, morph/skin deformation and
+fn bounds(dict model,int scene=-1,bool precise=false) dict {
+   "World bounds of static geometry. Precise mode scans transformed dense float
+   positions for rotated meshes, falling back to accessor boxes for other encodings.
+   Hierarchical node transforms are applied ; animation, morph/skin deformation and
    per-instance GPU transforms are excluded."
    if !is_dict(model.get("doc")) { return _error("Missing model") }
    def doc=model["doc"]
@@ -446,8 +554,9 @@ fn bounds(dict model,int scene=-1) dict {
    def scenes=doc.get("scenes",[])
    if selected<0 || selected>=scenes.len { return _error("Invalid bounds scene") }
    def result={"ok":false,"error":""}
+   def binary=precise ? model.get("bin") : nil
    for root in scenes[selected].get("nodes",[]) {
-      _node_bounds(doc,int(root),gm.mat4_identity(),result,{})
+      _node_bounds(doc,binary,int(root),gm.mat4_identity(),result,{})
    }
    if result["error"]!="" { return _error(result["error"]) }
    if !result["ok"] { return _error("Scene has no bounded mesh geometry") }
@@ -466,8 +575,8 @@ fn bounds(dict model,int scene=-1) dict {
 
 fn _cross(list a,list b) list {
    [float(a[1])*float(b[2])-float(a[2])*float(b[1]),
-    float(a[2])*float(b[0])-float(a[0])*float(b[2]),
-    float(a[0])*float(b[1])-float(a[1])*float(b[0])]
+      float(a[2])*float(b[0])-float(a[0])*float(b[2]),
+      float(a[0])*float(b[1])-float(a[1])*float(b[0])]
 }
 
 fn _length(list a) f64 {
@@ -506,7 +615,7 @@ fn add_camera(dict model,int scene,str name,list eye,list target,f64 fov=43.0,f6
    def matrix=[right[0],right[1],right[2],0.0,up[0],up[1],up[2],0.0,
       back[0],back[1],back[2],0.0,eye[0],eye[1],eye[2],1.0]
    def int lens=builder.push(doc,"cameras",{"name":name,"type":"perspective","perspective":{
-      "aspectRatio":aspect,"yfov":fov*0.017453292519943295,"znear":max(0.001,distance/500.0),"zfar":max(1.0,distance*30.0)}})
+            "aspectRatio":aspect,"yfov":fov*0.017453292519943295,"znear":max(0.001,distance/500.0),"zfar":max(1.0,distance*30.0)}})
    def int node=builder.push(doc,"nodes",{"name":name,"camera":lens,"matrix":matrix,"extras":{"target":target,"focusDistance":distance}})
    def chosen=scenes[scene]
    _=dict_set(chosen,"nodes",chosen.get("nodes",[]).append(_boxed_index(node)))

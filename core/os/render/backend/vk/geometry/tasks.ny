@@ -27,11 +27,13 @@ mut ?handle _dsl=0
 mut ?handle _layout=0
 mut ?handle _pipe=0
 mut ?handle _pipe_nocull=0
+
 ;; Optional same-command-buffer HZB task variant. The original task/mesh
 ;; pipeline is retained as a strict fallback whenever depth cannot be reused.
 mut ?handle _hiz_layout=0
 mut ?handle _hiz_pipe=0
 mut ?handle _hiz_pipe_nocull=0
+
 ;; Generation doubles as an attempt guard, even when shader/layout creation
 ;; failed. The resize owner retires the old generation at device idle.
 mut int _hiz_depth_generation= -1
@@ -41,6 +43,7 @@ mut int _hiz_access_frame=-1
 mut ptr _scratch=0
 mut ptr _resources=0
 mut bool _attempted=false
+
 ;; Variant draw data is snapshotted per command in a bounded coherent ring.
 ;; Dynamic storage offsets keep each pose and pixel budget immutable until
 ;; that frame slot's fence is waited at the next reuse.
@@ -126,10 +129,10 @@ fn probe(any pd,int instance_api) int {
    store32(p,1000328001,0) ;; VkPhysicalDeviceMeshShaderPropertiesEXT
    get_physical_device_properties2(pd,tmp)
    if load32(p,32)<_task_batch || load32(p,36)<_task_batch || load32(p,48)<128 ||
-      load32(p,52)<132 || load32(p,56)<260 ||
-      load32(p,60)<_task_batch || load32(p,64)<_task_batch || load32(p,76)<64 || load32(p,80)<64 ||
-      load32(p,96)<128 || load32(p,100)<32768 || load32(p,104)<32896 || load32(p,108)<23 ||
-      load32(p,112)<256 || load32(p,116)<128 { return 0 }
+   load32(p,52)<132 || load32(p,56)<260 ||
+   load32(p,60)<_task_batch || load32(p,64)<_task_batch || load32(p,76)<64 || load32(p,80)<64 ||
+   load32(p,96)<128 || load32(p,100)<32768 || load32(p,104)<32896 || load32(p,108)<23 ||
+   load32(p,112)<256 || load32(p,116)<128 { return 0 }
    def int limit=min(int(load32(p,16)),int(load32(p,20)))
    memset(tmp,0,1280)
    store32(tmp,1000059000,0) ;; VkPhysicalDeviceFeatures2
@@ -154,9 +157,13 @@ fn enable(int limit) {
 }
 
 fn available() bool { _limit>0 && bool(_draw_proc) && bool(_device) }
+
 fn generation() int { _generation }
+
 fn dispatches() int { _dispatches }
+
 fn dag_dispatches() int { _dag_dispatches }
+
 fn skin_dispatches() int { _skin_dispatches }
 
 fn prepass_worthwhile(ptr p,int gen) bool {
@@ -368,7 +375,7 @@ fn _ensure_hiz_pipeline() bool {
       return _hiz_depth_generation==gen
    }
    if !_hiz_attempt_pending(gen,false) || !available() || !_layout || !_dsl || !_scratch || _cfg_msaa!=1 ||
-      !common.env_truthy("NYTRIX_VK_HIZ_CURRENT") { return false }
+   !common.env_truthy("NYTRIX_VK_HIZ_CURRENT") { return false }
    if !_claim_hiz_attempt(gen,false) { return false }
    def ?handle depth_layout=current_depth.task_layout()
    if !depth_layout { return false }
@@ -383,7 +390,7 @@ fn _ensure_hiz_pipeline() bool {
    ;; face can be discarded on an incorrectly inferred material state.
    def cone_source=_hiz_shader_defines(raw_task_source,true)
    def cone_task=common.env_truthy("NYTRIX_VK_HIZ_CONE") ?
-      create_shader_module_from_source(cone_source,"task") : 0
+   create_shader_module_from_source(cone_source,"task") : 0
    def mesh=create_shader_module_from_source(mesh_source,"mesh")
    if !mesh {
       if cone_task { destroy_shader_module(_device,cone_task,0) }
@@ -555,7 +562,7 @@ fn _ensure_dag_hiz_pipeline() bool {
       return _dag_hiz_depth_generation==gen
    }
    if !_hiz_attempt_pending(gen,true) || !available() || _cfg_msaa!=1 || !common.env_truthy("NYTRIX_VK_HIZ_CURRENT") ||
-      !_ensure_variant(1) || !_claim_hiz_attempt(gen,true) { return false }
+   !_ensure_variant(1) || !_claim_hiz_attempt(gen,true) { return false }
    def ?handle depth_layout=current_depth.task_layout()
    if !depth_layout { return false }
    ;; Share the exact bounds test with lossless meshlets. The hierarchy
@@ -573,7 +580,7 @@ fn _ensure_dag_hiz_pipeline() bool {
    def task=create_shader_module_from_source(_hiz_shader_defines(dag_source),"task")
    if !task { return false }
    def cone=common.env_truthy("NYTRIX_VK_HIZ_CONE") ?
-      create_shader_module_from_source(_hiz_shader_defines(dag_source,true),"task") : 0
+   create_shader_module_from_source(_hiz_shader_defines(dag_source,true),"task") : 0
    def mesh=create_shader_module_from_source(mesh_source,"mesh")
    if !mesh {
       if cone { destroy_shader_module(_device,cone,0) }
@@ -687,20 +694,20 @@ fn record_variant(ptr p,int gen,any cb,bool nocull,int icnt,int kind,f64 budget=
    "One real task dispatch for all DAG candidates or skinned clusters. Every draw has its own immutable parameter snapshot."
    def int t0=_profile_draw ? ticks() : 0
    if !available() || !p || gen!=_generation || !cb || !_variant_layout || !_variant_set || !_variant_ring ||
-      !_bindless_ds || !_current_frame_ubo_ds || !_pc_buffer || bool(_use_custom_pc) || _is_wireframe ||
-      int(load32(p,36))!=icnt || int(load32(p,40))!=kind { return false }
+   !_bindless_ds || !_current_frame_ubo_ds || !_pc_buffer || bool(_use_custom_pc) || _is_wireframe ||
+   int(load32(p,36))!=icnt || int(load32(p,40))!=kind { return false }
    def int n=load32(p,32)
    if n<1 || n>_limit { return false }
    def int revision=hiz.draw_revision()
    def int depth_gen=current_depth.task_generation()
    def ?handle depth_set=kind==1 && revision>0 && revision==hiz.group_revision() &&
-      _dag_hiz_layout && _dag_hiz_depth_generation==depth_gen &&
-      _hiz_access_ready(depth_gen,int(_total_frames)) ?
-      current_depth.current_set(_current_mvp,revision) : 0
+   _dag_hiz_layout && _dag_hiz_depth_generation==depth_gen &&
+   _hiz_access_ready(depth_gen,int(_total_frames)) ?
+   current_depth.current_set(_current_mvp,revision) : 0
    def bool hiz_ready=bool(depth_set) && bool(_dag_hiz_pipe) && bool(_dag_hiz_pipe_nocull)
    def ?handle draw_layout=hiz_ready ? _dag_hiz_layout : _variant_layout
    def ?handle pipe=hiz_ready ? (nocull ? _dag_hiz_pipe_nocull : _dag_hiz_pipe) :
-      (kind==1 ? (nocull ? _dag_pipe_nocull : _dag_pipe) : (nocull ? _skin_pipe_nocull : _skin_pipe))
+   (kind==1 ? (nocull ? _dag_pipe_nocull : _dag_pipe) : (nocull ? _skin_pipe_nocull : _skin_pipe))
    if !pipe { return false }
    def int fw=int(_swapchain_extent_w)
    def int fh=int(_swapchain_extent_h)
@@ -784,21 +791,21 @@ fn record(ptr p,int gen,any cb,bool nocull,int icnt,bool previous=false,bool all
    "Record one actual vkCmdDrawMeshTasksEXT. Caller has flushed and synced ordinary material push constants. Invalid resources fall back to indexed."
    def int t0=_profile_draw ? ticks() : 0
    if !available() || !p || gen!=_generation || !cb || !_pipe || !_pipe_nocull ||
-      !_bindless_ds || !_current_frame_ubo_ds || !_pc_buffer || _use_custom_pc!=0 || _is_wireframe ||
-      int(load32(p,36))!=icnt { return false }
+   !_bindless_ds || !_current_frame_ubo_ds || !_pc_buffer || _use_custom_pc!=0 || _is_wireframe ||
+   int(load32(p,36))!=icnt { return false }
    def int n=load32(p,32)
    if n<1 || n>_limit { return false }
    def int revision=previous ? hiz.previous_draw_revision() : hiz.draw_revision()
    def int depth_gen=current_depth.task_generation()
    def ?handle depth_set=revision>0 && _hiz_layout &&
-      _hiz_depth_generation==depth_gen && _hiz_access_ready(depth_gen,int(_total_frames)) ?
-      (previous ? current_depth.previous_set(_current_mvp,revision) : current_depth.current_set(_current_mvp,revision)) : 0
+   _hiz_depth_generation==depth_gen && _hiz_access_ready(depth_gen,int(_total_frames)) ?
+   (previous ? current_depth.previous_set(_current_mvp,revision) : current_depth.current_set(_current_mvp,revision)) : 0
    def bool hiz_ready=bool(depth_set) && bool(_hiz_pipe) && bool(_hiz_pipe_nocull)
    if previous && !hiz_ready && !allow_unoccluded { return false }
    def ?handle draw_layout=hiz_ready ? _hiz_layout : _layout
    def int t1=_profile_draw ? ticks() : 0
    def ?handle pipe=hiz_ready ? (nocull ? _hiz_pipe_nocull : _hiz_pipe) :
-      (nocull ? _pipe_nocull : _pipe)
+   (nocull ? _pipe_nocull : _pipe)
    _bind_task_pipeline(cb,pipe)
    store64_h(_scratch,_bindless_ds,0)
    store64_h(_scratch,_current_frame_ubo_ds,8)

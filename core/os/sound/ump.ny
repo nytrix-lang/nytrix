@@ -180,7 +180,6 @@ fn configure_alsa_framing(int fd) bool {
       def version_ok = _ioctl(fd, _IOCTL_USER_PVERSION, version) >= 0
       free(version)
       if !version_ok { return false }
-
       ;; struct snd_rawmidi_params (LP64): stream@0, buffer_size@8,
       ;; avail_min@16, no_active_sensing@24, mode@28, reserved@32.
       def params = zalloc_or_panic(_INPUT_PARAMS_SIZE, "ALSA UMP input params")
@@ -203,7 +202,6 @@ fn receive_alsa_framed(dict handle) list {
    def buffer = handle.get("buf", 0)
    def fd = int(handle.get("fd", -1))
    if !buffer || fd < 0 { return output }
-
    ;; No data packet can contain more than four UMP words.  Keep incomplete
    ;; packets between reads, including the first word's kernel timestamp.
    mut pending = handle.get("ump_frame_words", [])
@@ -221,7 +219,7 @@ fn receive_alsa_framed(dict handle) list {
          def nanos = load32(buffer, off + 4)
          def seconds = load64(buffer, off + 8)
          if frame_type != 0 || length < 4 || length > _FRAMING_PAYLOAD_SIZE ||
-            (length & 3) != 0 || nanos >= 1000000000 || seconds < 0 || seconds > 9223372035 {
+         (length & 3) != 0 || nanos >= 1000000000 || seconds < 0 || seconds > 9223372035 {
             ;; Discard an incomplete packet when a frame is corrupt; do not
             ;; combine words across an unknown or malformed kernel record.
             pending = []

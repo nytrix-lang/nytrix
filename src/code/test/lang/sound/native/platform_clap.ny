@@ -14,6 +14,7 @@ def rows=desc.describe(file)
 assert(rows.len==1 && rows[0]["id"]==id,"native CLAP factory")
 print("CLAP-DESCRIBE-OK")
 def h=clap.open(file,id,48000)
+
 if h.len==0 { eprint("CLAP-OPEN-FAILED") exit(1) }
 def ptr instance=h.get("instance",0)
 assert(instance,"CLAP open (requires native libffi)")
@@ -32,6 +33,7 @@ def ptr raw=zalloc(9)
 assert(state.read(output,raw,9)==8 && load64_f64(raw)==0.25,"binary state bytes")
 free(raw)
 def restored=clap.open(file,id,48000,output)
+
 if restored.len==0 { eprint("CLAP-RELOAD-FAILED") exit(1) }
 def ptr instance2=restored.get("instance",0)
 assert(instance2 && clap.start(instance2),"state reload and start")

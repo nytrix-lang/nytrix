@@ -473,6 +473,10 @@ fn http_parse_query(any q) dict {
    "Parses URL query string into decoded dictionary."
    mut d = _d.dict(16)
    if q == 0 || !is_str(q) { return d }
+   ;; url_decode intentionally rejects malformed percent escapes; turn that
+   ;; into a parser error value (an empty result) instead of letting untrusted
+   ;; query bytes raise an assertion in the caller.
+   if !codec.percent_is_valid(q) { return d }
    if startswith(q, "?") { q = _http_substr(q, 1, q.len) }
    mut i = 0
    def n = q.len

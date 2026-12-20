@@ -12,6 +12,7 @@ use core.os.sound.daw.plugin.vst3 as vst
 use core.os.sound.daw.plugin.stateio as state_io
 
 def dir=args.value("--dir","build/worker5/vst3")
+
 fn peak(dict view,ptr meter,int ms) f64 {
    mut f64 max_peak=0.0
    def deadline=ticks()+ms*1000000
@@ -21,6 +22,7 @@ fn peak(dict view,ptr meter,int ms) f64 {
    }
    max_peak
 }
+
 def s=session.create(dir+"/vst-song.nydaw",true)
 s["doc"]["master"]=0.12
 session.edit(s)
@@ -54,6 +56,7 @@ def f64 clicked_peak=peak(view,meter,400)
 print("VST3 clicked peak",clicked_peak)
 assert(clicked_peak<0.00001,"native editor callback muted processor")
 assert(float(session.read_insert_parameters(s)[0]["value"])==0.0,"native editor live value")
+
 ;; Save immediately after a manual edit: wait for the real processor ack.
 def preset=dir+"/gain.nyvst3state"
 assert(session.set_insert_parameter(s,"91","0.25"),"queue gain before save")
@@ -72,6 +75,7 @@ assert(session.set_insert_parameter(s,"91","0"),"restored plugin remains control
 _=peak(monitor.analyzer(),s["driver"]["meter"],400)
 assert(peak(monitor.analyzer(),s["driver"]["meter"],400)<0.00001,"restored native VST3 mute")
 session.close(s)
+
 ;; Reject malformed/truncated and foreign-class snapshots without exposing a
 ;; half-initialized live instance. Test the actual restore path.
 def ptr data=zalloc(256)
@@ -90,5 +94,6 @@ for name in ["truncated","foreign","malformed"] {
    assert(h.len==0,"reject "+name+" snapshot")
    vst.close(h)
 }
+
 print("VST3-STATE-REJECTION-OK")
 print("VST3-NATIVE-OK",before,restored,reopened)

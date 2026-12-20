@@ -44,12 +44,14 @@ mut int _hiz_level_count=0
 mut int _hiz_word_count=0
 
 fn task_generation() int { _hiz_task_generation }
+
 fn cpu_builds() int { _hiz_cpu_builds }
+
 fn pyramid_levels() int { _hiz_compute_pipeline ? _hiz_level_count : 0 }
 
 fn pyramid_word_offset(int level) int {
    "Offset in u32 elements relative to a frame's depth SSBO descriptor.
-   Level 0 is the copied D32 image; higher levels hold the conservative
+   Level 0 is the copied D32 image ; higher levels hold the conservative
    maximum of 2x2 children. Return -1 for invalid levels."
    if level<0 || level>=_hiz_level_count { return -1 }
    mut off=4
@@ -67,8 +69,8 @@ fn pyramid_depth_at(int level,int x,int y) f64 {
    "Diagnostic only: read a completed max-depth mip after its frame fence.
    Never call while the GPU might still be recording or writing this slice."
    if !_hiz_mapped || _hiz_current_revision<=0 || level<0 ||
-      level>=_hiz_level_count || _hiz_task_access==0 ||
-      int(load32(_hiz_mapped+_hiz_offset,12))!=_hiz_level_count { return -1.0 }
+   level>=_hiz_level_count || _hiz_task_access==0 ||
+   int(load32(_hiz_mapped+_hiz_offset,12))!=_hiz_level_count { return -1.0 }
    mut w=_hiz_width
    mut h=_hiz_height
    for i in range(level) { w=(w+1)/2 h=(h+1)/2 }
@@ -91,7 +93,7 @@ fn _hiz_depth_word_count(int w,int h) int {
 fn _hiz_reduction_source() str {
    def dir=profile.env_trim_cached("NY_UI_SHADER_DIR")
    def path=dir.len>0 ? ospath.join(dir,"hiz.reduce.comp.glsl") :
-      ospath.resolve_repo_asset("etc/assets/shaders/hiz.reduce.comp.glsl")
+   ospath.resolve_repo_asset("etc/assets/shaders/hiz.reduce.comp.glsl")
    def res=file_read(path)
    if is_ok(res) && is_str(unwrap(res)) { return unwrap(res) }
    ""
@@ -105,7 +107,7 @@ fn _create_compute() bool {
    if !_hiz_task_slab || !_hiz_task_layout || _hiz_level_count<2 { return false }
    def raw_source=_hiz_reduction_source()
    def shader_source=profile.env_truthy_cached("NYTRIX_VK_REVERSE_Z") ?
-      raw_source.replace("#version 450","#version 450\n#define NY_VK_REVERSE_Z 1") : raw_source
+   raw_source.replace("#version 450","#version 450\n#define NY_VK_REVERSE_Z 1") : raw_source
    if shader_source.len==0 { return false }
    def shader=create_shader_module_from_source(shader_source,"comp")
    if !shader { return false }
@@ -137,7 +139,7 @@ fn _create_compute() bool {
 
 fn _hiz_storage_readback(int size) ptr {
    "A coherent TRANSFER_DST | STORAGE buffer. GPU task reads see the just-
-   copied D32 image; the CPU still waits for the ordinary frame fence."
+   copied D32 image ; the CPU still waits for the ordinary frame fence."
    def ptr out=zalloc(80)
    if !out { return 0 }
    def ci=VkBufferCreateInfo(size,0x22,0)
@@ -156,7 +158,7 @@ fn _hiz_storage_readback(int size) ptr {
    if result!=0 { destroy_buffer(_device,buffer,0) free(out) return 0 }
    def memory=load64_h(out,8)
    if bind_buffer_memory(_device,buffer,memory,0)!=0 ||
-      map_memory(_device,memory,0,size,0,out+16)!=0 {
+   map_memory(_device,memory,0,size,0,out+16)!=0 {
       destroy_buffer(_device,buffer,0)
       free_memory(_device,memory,0)
       free(out)
@@ -183,8 +185,8 @@ fn _task_sets_failed() bool {
 
 fn _create_task_sets() bool {
    if _hiz_task_attempted || _hiz_task_layout || !_hiz_destination || _hiz_slots<1 ||
-      _hiz_stride>134217728 ||
-      !profile.env_truthy_cached("NYTRIX_VK_HIZ_CURRENT") { return false }
+   _hiz_stride>134217728 ||
+   !profile.env_truthy_cached("NYTRIX_VK_HIZ_CURRENT") { return false }
    _hiz_task_attempted=true
    _hiz_task_slab=zalloc(256+8*_hiz_slots)
    if !_hiz_task_slab { return false }
@@ -242,9 +244,9 @@ fn set_task_access(bool enabled) { _hiz_task_access=enabled ? 1 : 0 }
 
 fn current_set(ptr vp,int revision) ?handle {
    if !_hiz_task_access || !_hiz_task_slab || !_hiz_task_layout ||
-      revision<=0 || revision!=_hiz_current_revision ||
-      _hiz_frame<0 || _hiz_frame>=_hiz_slots || !vp ||
-      memcmp(vp,_hiz_slab+192,64)!=0 { return 0 }
+   revision<=0 || revision!=_hiz_current_revision ||
+   _hiz_frame<0 || _hiz_frame>=_hiz_slots || !vp ||
+   memcmp(vp,_hiz_slab+192,64)!=0 { return 0 }
    load64_h(_hiz_task_slab,256+8*_hiz_frame)
 }
 
@@ -252,8 +254,8 @@ fn previous_set(ptr vp,int revision) ?handle {
    ;; The prior region belongs to the same already-waited frame slot. The
    ;; current capture writes a different region until this slot's next fence.
    if !_hiz_temporal || !_hiz_task_access || !_hiz_task_slab || !_hiz_task_layout ||
-      _hiz_previous_frame<0 || revision<=0 || revision!=_hiz_ready ||
-      !vp || memcmp(vp,_hiz_slab+128,64)!=0 { return 0 }
+   _hiz_previous_frame<0 || revision<=0 || revision!=_hiz_ready ||
+   !vp || memcmp(vp,_hiz_slab+128,64)!=0 { return 0 }
    load64_h(_hiz_task_slab,256+8*_hiz_previous_frame)
 }
 
@@ -266,7 +268,7 @@ fn task_counts(bool previous=false) list {
    "Fence-completed GPU counters: frustum, HZB, cone, sample-free, emitted meshlets, emitted triangles. Enable NYTRIX_VK_HIZ_STATS before device init."
    def int slot=previous ? _hiz_previous_frame : _hiz_frame
    if !_hiz_mapped || !_hiz_task_access || slot<0 || slot>=_hiz_slots ||
-      (!previous && _hiz_current_revision<=0) { return [0,0,0,0,0,0] }
+   (!previous && _hiz_current_revision<=0) { return [0,0,0,0,0,0] }
    def ptr stats=_hiz_mapped+slot*_hiz_stride+16+4*_hiz_word_count
    mut list counts=[]
    for i in range(6) { counts=counts.append(int(load32(stats,i*4))) }
@@ -311,7 +313,7 @@ fn init(int w,int h,int frames) bool {
    w>16384 || h>16384 || frames<1 || frames>8 || w*h*frames>67108864 { return false }
    _hiz_width=w _hiz_height=h _hiz_frame_slots=frames
    _hiz_temporal=profile.env_truthy_cached("NYTRIX_VK_HIZ_PREVIOUS") &&
-      profile.env_truthy_cached("NYTRIX_VK_HIZ_CURRENT") && w*h*frames<=33554432
+   profile.env_truthy_cached("NYTRIX_VK_HIZ_CURRENT") && w*h*frames<=33554432
    _hiz_slots=_hiz_temporal ? frames*2 : frames
    if _hiz_temporal {
       _hiz_frame_toggle=zalloc(frames*4)
@@ -384,7 +386,7 @@ fn rotate(int frame) {
          _hiz_cpu_prior=prior
          if !_hiz_task_access && !_build_cpu_pyramid() { _hiz_ready=0 }
          if _hiz_temporal && _hiz_task_access &&
-            int(load32(_hiz_mapped+prior_offset,12))==_hiz_level_count {
+         int(load32(_hiz_mapped+prior_offset,12))==_hiz_level_count {
             _hiz_previous_frame=prior
             store32(_hiz_mapped+prior_offset,0,8)
             memset(_hiz_mapped+prior_offset+16+4*_hiz_word_count,0,24)
@@ -433,7 +435,7 @@ fn _hiz_buffer_barrier(any cb,int source_stage,int target_stage,int source_acces
 
 fn _record_max_depth_mips(any cb) bool {
    if !_hiz_compute_pipeline || !_hiz_compute_layout || !_hiz_task_slab ||
-      _hiz_level_count<2 || _hiz_frame<0 || _hiz_frame>=_hiz_slots { return false }
+   _hiz_level_count<2 || _hiz_frame<0 || _hiz_frame>=_hiz_slots { return false }
    _hiz_buffer_barrier(cb,0x1000,0x800,0x1000,0x20)
    cmd_bind_pipeline(cb,1,_hiz_compute_pipeline)
    cmd_bind_descriptor_sets(cb,1,_hiz_compute_layout,0,1,

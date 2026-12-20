@@ -603,30 +603,92 @@ bool nyr_native_build_debug_line(const nyr_native_debug_line_t *lines,
   out->len = 0;
   if (!line_count)
     return true;
-  nyr_native_debug_line_t *ordered = calloc(line_count, sizeof(*ordered));
-  const char **files = calloc(line_count, sizeof(*files));
-  unsigned *file_ids = calloc(line_count, sizeof(*file_ids));
-  if (!ordered || !files || !file_ids) {
-    free(ordered);
+  bool sorted = true;
+  for (size_t i = 1; i < line_count; ++i) {
+    if (lines[i].offset < lines[i - 1].offset) {
+      sorted = false;
+      break;
+    }
+  }
+  nyr_native_debug_line_t *ordered_owned = NULL;
+  const nyr_native_debug_line_t *ordered = lines;
+  if (!sorted) {
+    ordered_owned = malloc(line_count * sizeof(*ordered_owned));
+    if (!ordered_owned) {
+      nyr_set_error(err, err_len, "DWARF line table allocation failed");
+      return false;
+    }
+    memcpy(ordered_owned, lines, line_count * sizeof(*ordered_owned));
+    qsort(ordered_owned, line_count, sizeof(*ordered_owned),
+          nyr_native_debug_line_cmp);
+    ordered = ordered_owned;
+  }
+  const char **files = malloc(line_count * sizeof(*files));
+  unsigned *file_ids = malloc(line_count * sizeof(*file_ids));
+  size_t hash_cap = 256;
+  size_t *file_slots = calloc(hash_cap, sizeof(*file_slots));
+  if (!files || !file_ids || !file_slots) {
+    free(ordered_owned);
     free(files);
     free(file_ids);
+    free(file_slots);
     nyr_set_error(err, err_len, "DWARF line table allocation failed");
     return false;
   }
-  memcpy(ordered, lines, line_count * sizeof(*ordered));
-  qsort(ordered, line_count, sizeof(*ordered), nyr_native_debug_line_cmp);
   size_t file_count = 0;
+  const char *last_file = NULL;
+  unsigned last_file_id = 0;
   for (size_t i = 0; i < line_count; ++i) {
     const char *file =
         ordered[i].file && ordered[i].file[0] ? ordered[i].file : "<source>";
-    size_t file_id = 0;
-    for (; file_id < file_count; ++file_id)
-      if (strcmp(files[file_id], file) == 0)
+    if (file == last_file) {
+      file_ids[i] = last_file_id;
+      continue;
+    }
+    uint64_t h = 1469598103934665603ULL;
+    for (const unsigned char *p = (const unsigned char *)file; *p; ++p)
+      h = (h ^ *p) * 1099511628211ULL;
+    size_t slot = (size_t)h & (hash_cap - 1);
+    size_t file_id = SIZE_MAX;
+    while (file_slots[slot]) {
+      size_t idx = file_slots[slot] - 1;
+      if (files[idx] == file || strcmp(files[idx], file) == 0) {
+        file_id = idx;
         break;
-    if (file_id == file_count)
-      files[file_count++] = file;
-    file_ids[i] = (unsigned)file_id + 1;
+      }
+      slot = (slot + 1) & (hash_cap - 1);
+    }
+    if (file_id == SIZE_MAX) {
+      file_id = file_count++;
+      files[file_id] = file;
+      if (file_count * 2 >= hash_cap) {
+        size_t new_cap = hash_cap * 2;
+        size_t *new_slots = calloc(new_cap, sizeof(*new_slots));
+        if (new_slots) {
+          for (size_t k = 0; k < file_count; ++k) {
+            uint64_t kh = 1469598103934665603ULL;
+            for (const unsigned char *p = (const unsigned char *)files[k]; *p;
+                 ++p)
+              kh = (kh ^ *p) * 1099511628211ULL;
+            size_t ks = (size_t)kh & (new_cap - 1);
+            while (new_slots[ks])
+              ks = (ks + 1) & (new_cap - 1);
+            new_slots[ks] = k + 1;
+          }
+          free(file_slots);
+          file_slots = new_slots;
+          hash_cap = new_cap;
+        }
+      } else {
+        file_slots[slot] = file_id + 1;
+      }
+    }
+    last_file = file;
+    last_file_id = (unsigned)file_id + 1;
+    file_ids[i] = last_file_id;
   }
+  free(file_slots);
+  file_slots = NULL;
 
   if (!nyr_obj_u32(out, 0))
     goto oom;
@@ -698,13 +760,14 @@ bool nyr_native_build_debug_line(const nyr_native_debug_line_t *lines,
   nyr_obj_patch_u32(out, header_len_off,
                     (uint32_t)(program_off - (header_len_off + 4)));
   nyr_obj_patch_u32(out, 0, (uint32_t)(out->len - 4));
-  free(ordered);
+  free(ordered_owned);
   free(files);
   free(file_ids);
   return true;
 
 oom:
-  free(ordered);
+  free(file_slots);
+  free(ordered_owned);
   free(files);
   free(file_ids);
   nyr_set_error(err, err_len, "DWARF line table emission failed");
@@ -3226,7 +3289,9 @@ static bool nyr_x64_obj_build_c_bundle(
       }
       size_t function_def = *def_count;
       char function_err[256] = {0};
-      /* The direct encoder is only used when requested as a reference. */
+      /*
+       * The direct encoder is only used when requested as a reference.
+       */
       bool machine = false;
       char reason[256] = {0};
       if (use_machine && nyr_x64_c_asm_needs_text(&funcs[i]))

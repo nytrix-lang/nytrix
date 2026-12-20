@@ -289,11 +289,14 @@ fn h3_settings_parse(str payload) dict {
    while p<payload.len {
       def key=quic_varint_decode(payload,p)
       if !key.get("ok",false) { return {"ok":false,"error":NET_EPROTO} }
+      def id=int(key.get("value",0))
+      ;; RFC 9114 sections 7.2.4.1 and 11.2.2 reserve the superseded HTTP/2 settings.
+      if id>=2 && id<=5 { return {"ok":false,"error":NET_EPROTO} }
       p=int(key.get("next",0))
       def value=quic_varint_decode(payload,p)
       if !value.get("ok",false) { return {"ok":false,"error":NET_EPROTO} }
       p=int(value.get("next",0))
-      def k=to_str(key.get("value",0))
+      def k=to_str(id)
       if settings.has(k) { return {"ok":false,"error":NET_EPROTO} }
       settings=settings.set(k,value.get("value",0))
       count+=1
@@ -483,6 +486,9 @@ fn h3_response_feed_qpack(dict state,str data,bool fin,dict qpack_state,int stre
       } elif typ==0 {
          if !state.get("headers_seen",false) { return {"ok":false,"error":NET_EPROTO,"state":state,"qpack_state":qstate} }
          if !_h3_body_push(state,payload) { return {"ok":false,"error":NET_EOVERFLOW,"state":state,"qpack_state":qstate} }
+      } elif typ==4 {
+         ;; SETTINGS belongs on the control stream, never a request stream.
+         return {"ok":false,"error":NET_EPROTO,"state":state,"qpack_state":qstate}
       }
       p=int(frame.get("consumed",0))
       frames+=1

@@ -73,23 +73,23 @@ fn create_scene(int seed,bool static_gpu=true) dict {
             def int n=int(mesh.get("index_count",0)/3)
             if tier==2 { triangles+=n }
             parts=parts.append({"mesh":mesh,"visible":tier==2,"min":lo,"max":hi,
-               "unlit":true,"vc_mode":1,"triangles":n,"terrain_tier":tier,
-               "name":"Terrain "+to_str(px)+","+to_str(pz),"material_name":"Height colors"})
+                  "unlit":true,"vc_mode":1,"triangles":n,"terrain_tier":tier,
+                  "name":"Terrain "+to_str(px)+","+to_str(pz),"material_name":"Height colors"})
          }
       }
    }
    def bounds_min=[-32.0,0.0,-32.0]
    def bounds_max=[32.0,7.0,32.0]
    {"scene_name":"Terrain #"+to_str(seed),"gltf_path":"terrain:"+to_str(seed),
-    "gltf_data":{"scene_index":0,"gltf":{"scene":0,"scenes":[{"name":"Procedural terrain","nodes":[]}],
-      "nodes":[],"meshes":[],"materials":[],"animations":[],"cameras":[]}},
-    "procedural_kind":"terrain","procedural_seed":seed,
-    "terrain_triangles":triangles,"terrain_revision":0,
-    "parts":parts,"parts_count":parts.len,"has_blend":false,
-    "min":bounds_min,"max":bounds_max,"fit_scale":1.0,"fit_tx":0.0,"fit_ty":0.0,"fit_tz":0.0,
-    "fit_applied":true,"parts_model_baked":false,"gpu_model_baked":false,
-    "fit_world_min":bounds_min,"fit_world_max":bounds_max,
-    "fit_target_x":0.0,"fit_target_y":3.5,"fit_target_z":0.0,
-    "fit_cam_x":45.0,"fit_cam_y":42.0,"fit_cam_z":50.0,
-    "fit_cam_yaw":-42.0,"fit_cam_pitch":-29.0,"fit_cam_fov":65.0,"fit_cam_aspect":16.0/9.0}
+      "gltf_data":{"scene_index":0,"gltf":{"scene":0,"scenes":[{"name":"Procedural terrain","nodes":[]}],
+            "nodes":[],"meshes":[],"materials":[],"animations":[],"cameras":[]}},
+      "procedural_kind":"terrain","procedural_seed":seed,
+      "terrain_triangles":triangles,"terrain_revision":0,
+      "parts":parts,"parts_count":parts.len,"has_blend":false,
+      "min":bounds_min,"max":bounds_max,"fit_scale":1.0,"fit_tx":0.0,"fit_ty":0.0,"fit_tz":0.0,
+      "fit_applied":true,"parts_model_baked":false,"gpu_model_baked":false,
+      "fit_world_min":bounds_min,"fit_world_max":bounds_max,
+      "fit_target_x":0.0,"fit_target_y":3.5,"fit_target_z":0.0,
+      "fit_cam_x":45.0,"fit_cam_y":42.0,"fit_cam_z":50.0,
+      "fit_cam_yaw":-42.0,"fit_cam_pitch":-29.0,"fit_cam_fov":65.0,"fit_cam_aspect":16.0/9.0}
 }

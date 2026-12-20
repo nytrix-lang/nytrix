@@ -11,6 +11,7 @@ def list parts=sc.get("parts",[])
 assert(parts.len==2,"actual fixture parts")
 def ptr gpu=zalloc(48), material=zalloc(160)
 assert(gpu && material,"test slabs")
+
 ;; Valid-shaped CPU memory only. No fake Vulkan calls are made.
 store64_h(gpu,16,0) store64_h(gpu,32,16) store32(gpu,3,36)
 def list ident=gfx.mat4_identity()
@@ -46,6 +47,7 @@ def list baseline=gfx.hiz_group_signature(sc,ident)
 assert(baseline.len==178,"initial certificate")
 def int revision=hiz.certify_group(baseline)
 for i in range(4) { compare_surrogate(sc,ident,int(to_int(sc)),revision) }
+
 ;; Geometry-affecting edits still invalidate the original certificate.
 def dict first=parts[0]
 first["visible"]=false
@@ -54,6 +56,7 @@ assert(changed.len==178 && hiz.certify_group(changed)!=revision,"visibility inva
 first["visible"]=true
 first["alpha_u32"]=2
 assert(gfx.hiz_group_signature(sc,ident).len==0,"blend cannot certify opaque depth")
+
 ;; Restore original mesh/model fields before releasing CPU-only test slabs.
 for i in range(parts.len) {
    def dict part=parts[i]
@@ -61,5 +64,6 @@ for i in range(parts.len) {
    part["mesh"]=original.get(0,0)
    part["model"]=original.get(1,0)
 }
+
 free(gpu,material)
 print("HIZ-GROUP-CERTIFICATE-OK")

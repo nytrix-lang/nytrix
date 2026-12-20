@@ -20,6 +20,7 @@ assert(gfx.get_active_backend()==int(gfx.BACKEND_VK),"native backend")
 def str path=ANIM ? "etc/labs/tests/code/probes/ui/fixtures/mesh-task-mixed-animated.gltf" : "etc/labs/tests/code/probes/ui/fixtures/light-prepass.gltf"
 mut dict sc=scene.load_scene_path(path,"Live preview",0,0,0,0,0)
 assert(is_dict(sc) && preview.has_live_parts(sc),"loaded traceable scene")
+
 if ANIM { sc=scene.apply_gltf_animation(sc,0,0.0) }
 def ptr bounds=preview.posed(sc,true)
 assert(bounds,"posed source")
@@ -89,6 +90,7 @@ converge(sc,moved)
 snapshot("camera")
 assert(contents(PREFIX+"-initial.png")!=contents(PREFIX+"-camera.png"),"camera changes image")
 mut str edited="geometry"
+
 if ANIM {
    def int before=int(sc.get("geometry_revision",0))
    sc=scene.apply_gltf_animation(sc,0,0.6)
@@ -101,6 +103,7 @@ if ANIM {
    part["visible"]=false
    preview.invalidate_geometry()
 }
+
 _=preview.advance(sc,moved,aspect,false)
 assert(!preview.snapshot_ready(),"geometry or animation rejects history")
 converge(sc,moved)

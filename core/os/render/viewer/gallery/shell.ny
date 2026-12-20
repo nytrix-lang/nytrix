@@ -81,8 +81,26 @@ fn _build_nav_groups(list rows) list {
    cats
 }
 
+fn _build_nav_view(list groups) list {
+   ;; Resolve ids, titles and icon sprites once per query instead of per frame.
+   mut list out=[]
+   for raw in groups {
+      def list group=raw
+      def list children=group[1]
+      mut list view=[]
+      for entry in children {
+         def str id=to_str(entry.get("id",""))
+         def str title=to_str(entry.get("title",id))
+         view=view.append([id,title,_row_id(id),_sprite(to_str(entry.get("icon","")))])
+      }
+      out=out.append([to_str(group[0]),view])
+   }
+   out
+}
+
 mut dict _row_id_cache = dict(128)
 mut dict _cat_id_cache = dict(32)
+
 fn _row_id(str id) str {
    def any hit = _row_id_cache.get(id, 0)
    if is_str(hit) { return hit }
@@ -90,6 +108,7 @@ fn _row_id(str id) str {
    if _row_id_cache.len < 1024 { _row_id_cache[id] = v }
    v
 }
+
 fn _cat_id(str cat) str {
    def any hit = _cat_id_cache.get(cat, 0)
    if is_str(hit) { return hit }
@@ -97,9 +116,22 @@ fn _cat_id(str cat) str {
    if _cat_id_cache.len < 256 { _cat_id_cache[cat] = v }
    v
 }
+
+mut float _sprite_scale = -1.0
+mut dict _sprite_cache = dict(64)
+
 fn _sprite(str name) any {
    if name.len==0 { return -1 }
-   icons.icon_sprite(name,icons.sprite_pixels(18.0,gui.scale()))
+   def z = gui.scale()
+   if z != _sprite_scale {
+      _sprite_scale = z
+      _sprite_cache = dict(64)
+   }
+   def any hit = _sprite_cache.get(name, 0)
+   if hit != 0 { return hit }
+   def spr = icons.icon_sprite(name, icons.sprite_pixels(18.0, z))
+   _sprite_cache[name] = spr
+   spr
 }
 
 fn _button(str id,str name,str icon,f64 h=0.0) bool {
@@ -109,21 +141,53 @@ fn _button(str id,str name,str icon,f64 h=0.0) bool {
 }
 
 fn _rows(dict st,list entries,list rows) {
+   ;; rows are pre-resolved [id, title, widget_id, sprite] display records.
    def item_h=gui._item_h()
+   def gap=gui.layout_gap()
+   def clip=gui._current_clip()
+   def clip_top=float(clip.get(1,0.0)), clip_bottom=clip_top+float(clip.get(3,0.0))
+   def bool need_span=bool(st.get("reveal",false))
    mut selected_id=st.get("selected")
-   for row in rows {
-      def id=to_str(row.get("id",""))
-      def title=to_str(row.get("title",id))
-      if gui.selectable(_row_id(id),title,selected_id==id,0.0,item_h,"",_sprite(to_str(row.get("icon","")))) {
+   mut i=0
+   def n=rows.len
+   while i<n {
+      def list row=rows.get(i)
+      def str id=to_str(row[0])
+      def y=gui.layout_cursor_y()
+      def row_y=gui._snap(y)
+      def row_h=gui._snap(item_h)
+      if row_y>=clip_bottom && !need_span {
+         ;; Everything below the viewport can be skipped in a tight advance;
+         ;; only the cursor height drives the scroll range.
+         while i<n {
+            def cy=gui.layout_cursor_y()
+            gui.spacer_px(gui._snap(cy)+row_h+gap-cy)
+            i+=1
+         }
+         break
+      }
+      if row_y+row_h<=clip_top || row_y>=clip_bottom {
+         if need_span && selected_id==id {
+            def top=row_y-gui._scroll_area_start_y
+            st["selected_span"]=[top,top+row_h]
+         }
+         ;; Match the snapped row rectangle and trailing gap of _layout_rect.
+         gui.spacer_px(row_y+row_h+gap-y)
+         i+=1
+         continue
+      }
+      def title=to_str(row[1])
+      if gui.selectable(row[2],title,selected_id==id,0.0,item_h,"",row[3]) {
          _=select(st,entries,id)
          selected_id=st.get("selected")
       }
-      if selected_id==id {
+      if need_span && selected_id==id {
          def r=gui.last_item_rect()
          def top=float(r[1])-gui._scroll_area_start_y
          st["selected_span"]=[top,top+float(r[3])]
       }
       gui.tooltip(title)
+      i+=1
    }
 }
 
@@ -175,13 +239,15 @@ fn _nav(dict st,list entries,list rect) {
          st["reveal"]=true
       }
       def query=to_str(st.get("query",""))
-      if !st.contains("nav_query_cache") || st.get("nav_query_cache",nil)!=query || st.get("nav_collection_cache","")!=st.get("collection","widgets") {
+      if !st.contains("nav_query_cache") || st.get("nav_query_cache",nil)!=query || st.get("nav_collection_cache","")!=st.get("collection","widgets") || float(st.get("nav_scale_cache",-1.0))!=z {
          def built_rows=filtered(entries,query)
          st["nav_rows_cache"]=built_rows
          st["nav_query_cache"]=query
          st["nav_collection_cache"]=st.get("collection","widgets")
          st["nav_groups_cache"]=_build_nav_groups(built_rows)
+         st["nav_view_groups_cache"]=_build_nav_view(st["nav_groups_cache"])
          st["nav_searching_cache"]=str.strip(query).len>0
+         st["nav_scale_cache"]=z
          st["nav_count_text"]=to_str(built_rows.len)+" of "+to_str(entries.len)+" examples"
       }
       def rows=st.get("nav_rows_cache",[])
@@ -191,7 +257,7 @@ fn _nav(dict st,list entries,list rect) {
       mut f64 visible=0.0
       if gui.begin_scroll_area("catalog_scroll",gui.remaining_w(),max(1.0,gui.remaining_h())) {
          visible=gui.scroll_area_visible_h()
-         if rows.len>0 { _tree(st,entries,st.get("nav_groups_cache",[]),bool(st.get("nav_searching_cache",false))) }
+         if rows.len>0 { _tree(st,entries,st.get("nav_view_groups_cache",[]),bool(st.get("nav_searching_cache",false))) }
          else { gui.text_colored("No matching examples","text_dim") }
       }
       gui.end_scroll_area()
@@ -301,22 +367,22 @@ fn _detail(dict st,list entries,fnptr draw_example,fnptr after_example,any win,l
             if _button("reset_example","Reset","refresh",24.0*z) { _reset_example(st,id) }
             gui.finish_layout_row()
          } else {
-         def wide=gui.remaining_w()>=510.0*z
-         if wide { gui.layout_row([0.0,118.0*z,82.0*z],6.0*z) }
-         _heading(to_str(entry.get("title",id)),24.0*z)
-         if !wide && gui.remaining_w()>=204.0*z { gui.layout_row([118.0*z,82.0*z],4.0*z) }
-         gui.begin_disabled(snippet.len==0)
-         if _button("copy_usage","Copy usage","copy",24.0*z) {
-            st["copied_snippet"]=snippet
-            def native=window.get_win(win)
-            if is_dict(native) && int(native.get("handle",0))!=0 {
-               window.set_clipboard(native,snippet)
-               gui.toast("Usage copy requested")
-            } else { gui.toast("Raw usage ready; clipboard needs a native window") }
-         }
-         gui.end_disabled()
-         if _button("reset_example","Reset","refresh",24.0*z) { _reset_example(st,id) }
-         gui.finish_layout_row()
+            def wide=gui.remaining_w()>=510.0*z
+            if wide { gui.layout_row([0.0,118.0*z,82.0*z],6.0*z) }
+            _heading(to_str(entry.get("title",id)),24.0*z)
+            if !wide && gui.remaining_w()>=204.0*z { gui.layout_row([118.0*z,82.0*z],4.0*z) }
+            gui.begin_disabled(snippet.len==0)
+            if _button("copy_usage","Copy usage","copy",24.0*z) {
+               st["copied_snippet"]=snippet
+               def native=window.get_win(win)
+               if is_dict(native) && int(native.get("handle",0))!=0 {
+                  window.set_clipboard(native,snippet)
+                  gui.toast("Usage copy requested")
+               } else { gui.toast("Raw usage ready; clipboard needs a native window") }
+            }
+            gui.end_disabled()
+            if _button("reset_example","Reset","refresh",24.0*z) { _reset_example(st,id) }
+            gui.finish_layout_row()
          }
          def description=to_str(entry.get("description",""))
          if description.len>0 { _wrapped(description) }

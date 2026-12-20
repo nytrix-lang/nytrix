@@ -1,3 +1,110 @@
+shape x86_64_elf64_object_call_reloc {
+  family "runtime-native"
+  generator "native"
+  features ["native", "object", "elf", "reloc", "x86_64", "nyir"]
+  template ny-test-case
+  flags "--native-backend x86_64 --nyr-verify -emit-only -o /tmp/nytrix-native-elf64-object-call.o"
+  expect compile_and_run
+  source ny <<'NY'
+fn add(i64 x, i64 y) i64 { x + y }
+add(40, 2)
+NY
+}
+
+shape elf64_object_call4 {
+  family "runtime-native/elf64-object-call"
+  generator "native"
+  features [native object elf64 call]
+  template ny-test-case
+  flags "--native-backend x86_64 --nyr-verify -emit-only -o /tmp/nytrix-native-elf64-object-call4.o"
+  expect compile_and_run
+  source ny <<'NY'
+fn add4(i64 a, i64 b, i64 c, i64 d) i64 { a + b + c + d }
+add4(1, 2, 3, 4)
+NY
+}
+
+shape elf64_object_call6 {
+  family "runtime-native/elf64-object-call"
+  generator "native"
+  features [native object elf64 call]
+  template ny-test-case
+  flags "--native-backend x86_64 --nyr-verify -emit-only -o /tmp/nytrix-native-elf64-object-call6.o"
+  expect compile_and_run
+  source ny <<'NY'
+fn add6(i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) i64 { a + b + c + d + e + f }
+add6(1, 2, 3, 4, 5, 6)
+NY
+}
+
+shape elf64_object_f64_call {
+  family "runtime-native"
+  generator "native"
+  features [native object elf64 f64 call]
+  template ny-test-case
+  flags "--native-backend x86_64 --nyr-verify -emit-only -o /tmp/nytrix-native-elf64-object-f64-call.o"
+  expect compile_and_run
+  source ny <<'NY'
+fn add(f64 x, f64 y) f64 { x + y }
+add(1.5, 2.25)
+NY
+}
+
+shape elf64_object_f64 {
+  family "runtime-native"
+  generator "native"
+  features [native object elf64 f64]
+  template ny-test-case
+  flags "--native-backend x86_64 --nyr-verify -emit-only -o /tmp/nytrix-native-elf64-object-f64.o"
+  expect compile_and_run
+  source ny <<'NY'
+def a = 1.5
+def b = 2.25
+if a + b == 3.75 {
+  a + b
+} else {
+  0.0
+}
+NY
+}
+
+shape x86_64_elf64_object_multifunc {
+  family "runtime-native"
+  generator "native"
+  features ["native", "object", "elf", "multifunc", "reloc", "x86_64", "nyir"]
+  template ny-test-case
+  flags "--native-backend x86_64 --nyr-verify -emit-only -o /tmp/nytrix-native-elf64-object-multifunc.o"
+  expect compile_and_run
+  source ny <<'NY'
+fn add(i64 x, i64 y) i64 { x + y }
+fn mix(i64 z) i64 { add(z, 5) * 2 }
+mix(7)
+NY
+}
+
+shape elf64_object_pointer_memory {
+  family "runtime-native"
+  generator "native"
+  features [native object elf64 pointer memory load64 store64]
+  template ny-test-case
+  flags "--native-backend x86_64 -emit-only -o /tmp/nytrix-native-elf64-object-pointer-memory.o"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn ptr_mem() i64 {
+  def *int p = malloc(8)
+  if p == nil { return 0 }
+  store64_i(p, 41)
+  def i64 v = load64_i(p)
+  free(p)
+  v + 1
+}
+
+ptr_mem()
+NY
+}
+
 shape x86_64_elf64_object_writer {
   family "runtime-native"
   generator "native"

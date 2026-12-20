@@ -292,7 +292,7 @@ fn _asset_neighbors(dict s) list {
    def int revision=int(tab.get("visibleRevision",0)),serial=int(tab.get("serial",0))
    def side=int(s.get("active",0))
    if p.get("neighborFile","")==file && int(p.get("neighborRevision",-1))==revision &&
-      int(p.get("neighborSerial",-1))==serial && int(p.get("neighborSide",-1))==side {
+   int(p.get("neighborSerial",-1))==serial && int(p.get("neighborSide",-1))==side {
       return [int(p.get("neighborLeft",-1)),int(p.get("neighborRight",-1))]
    }
    mut int at=int(tab.get("index",-1))
@@ -470,7 +470,7 @@ fn drag_out(dict s,any win) bool {
 
 fn _hit_bounds(list r,f64 x,f64 y) bool {
    r.len==4 && x>=float(r.get(0)) && y>=float(r.get(1)) &&
-      x<float(r.get(0))+float(r.get(2)) && y<float(r.get(1))+float(r.get(3))
+   x<float(r.get(0))+float(r.get(2)) && y<float(r.get(1))+float(r.get(3))
 }
 
 fn external_drop(dict s, any data) bool {
@@ -528,8 +528,8 @@ fn external_drop(dict s, any data) bool {
             side=int(hit.get("side",0))
             def current=panes.current(s,side)
             pane_hit=int(hit.get("serial",-1))==int(current.get("serial",0)) &&
-               int(hit.get("slot",-1))==int(s.get("panes")[side].get("index",0)) &&
-               hit.get("folder","")==current.get("dir","")
+            int(hit.get("slot",-1))==int(s.get("panes")[side].get("index",0)) &&
+            hit.get("folder","")==current.get("dir","")
             if pane_hit { break }
          }
       }
@@ -545,8 +545,8 @@ fn external_drop(dict s, any data) bool {
       ;; use hit rectangles from the current pane and current tab snapshot.
       for hit in s.get("rowHits",[]) {
          if int(hit.get("side",-1))==side && hit.get("source","")=="file" &&
-            hit.get("directory",false) && int(hit.get("serial",-1))==int(tab.get("serial",0)) &&
-            hit.get("folder","")==tab.get("dir","") && _hit_bounds(hit.get("bounds",[]),x,y) {
+         hit.get("directory",false) && int(hit.get("serial",-1))==int(tab.get("serial",0)) &&
+         hit.get("folder","")==tab.get("dir","") && _hit_bounds(hit.get("bounds",[]),x,y) {
             target=to_str(hit.get("path",""))
             break
          }
@@ -672,7 +672,7 @@ fn _poll(dict s) {
    }
    def cut=q.get("clipboardCut",{})
    if cut.len>0 && status=="done" && int(q.get("completed",0))==int(q.get("count",0)) &&
-      s.get("fileClipboard",{}).get("text","")==cut.get("text","") {
+   s.get("fileClipboard",{}).get("text","")==cut.get("text","") {
       def offer=window.get_file_clipboard(s.get("win"))
       if offer.get("owned",false) && clip.owns(cut,to_str(offer.get("text",""))) {
          _=window.set_clipboard(s.get("win"),"")
@@ -737,8 +737,8 @@ fn _banner(dict s, f64 sw, f64 sh) f64 {
 
 fn pointer_event(dict s,any win,int typ,any data) bool {
    if typ==key.EVENT_MOUSE_SCROLL && int(s.get("page",0))==routes.FILES && !storage_visible(s) &&
-      !_quick(s.get("preview")) && !actions.reviewing(s) && !gui.any_popup_open() && !gui.drag_active() &&
-      (int(data.get("mods",data.get("mod",0))) & key.MOD_CONTROL)!=0 {
+   !_quick(s.get("preview")) && !actions.reviewing(s) && !gui.any_popup_open() && !gui.drag_active() &&
+   (int(data.get("mods",data.get("mod",0))) & key.MOD_CONTROL)!=0 {
       def extent=window.size(win)
       def fb=window.get_framebuffer_size(win)
       if extent.len<2 || fb.len<2 || extent[0]<=0 || extent[1]<=0 { return false }
@@ -749,7 +749,7 @@ fn pointer_event(dict s,any win,int typ,any data) bool {
          def r=hit.get("bounds",[])
          def side=int(hit.get("side",-1))
          if r.len==4 && side>=0 && gui.top_window_at(x,y)=="pane"+to_str(side) &&
-            x>=float(r[0]) && y>=float(r[1]) && x<float(r[0])+float(r[2]) && y<float(r[1])+float(r[3]) {
+         x>=float(r[0]) && y>=float(r[1]) && x<float(r[0])+float(r[2]) && y<float(r[1])+float(r[3]) {
             def tab=panes.current(s,side)
             def dy=float(data.get("dy",0.0))
             if dy!=0.0 && tab.get("editing","")=="" { _content_zoom(tab,dy>0.0 ? 1 : -1) return true }
@@ -864,8 +864,8 @@ fn event(dict s, any win, dict data) bool {
    def focus=gui.focused_id()
    def activate=k==key.KEY_ENTER || k==key.KEY_SPACE
    def pane_control=(str.startswith(focus,"pane0::") || str.startswith(focus,"pane1::")) &&
-      !str.startswith(focus,"pane0::row") && !str.startswith(focus,"pane1::row") &&
-      !str.endswith(focus,"::draft") && !str.endswith(focus,"::filter")
+   !str.startswith(focus,"pane0::row") && !str.startswith(focus,"pane1::row") &&
+   !str.endswith(focus,"::draft") && !str.endswith(focus,"::filter")
    if activate && !ctrl && !alt && (pane_control || str.startswith(focus,"lateral::") || str.startswith(focus,"navigation::") || str.startswith(focus,"documents::") || str.startswith(focus,"quick::") ||
       str.startswith(focus,"fx_panel::") || str.startswith(focus,"previewPane::") ||
       (int(s.get("page",0))!=routes.FILES && focus.len>0)) { return false }
@@ -1022,13 +1022,36 @@ fn _tool(str id, str icon, str tip, bool active=false) bool {
    hit
 }
 
+mut list _pane_rect_scratch=[0.0,0.0,0.0,0.0]
+mut dict _chrome_style_idle_cache={}
+mut dict _chrome_style_active_cache={}
+mut int _chrome_style_idle_k0=0,_chrome_style_idle_k1=0,_chrome_style_idle_k2=0,_chrome_style_idle_k3=0,_chrome_style_idle_k4=0
+mut int _chrome_style_active_k0=0,_chrome_style_active_k1=0,_chrome_style_active_k2=0,_chrome_style_active_k3=0,_chrome_style_active_k4=0
+
 fn _chrome_style(bool active=false) dict {
    def idle=gui.theme_color(active ? "surface_active" : "window")
    def hover=gui.theme_color("surface_hover")
    def press=gui.theme_color("surface_active")
-   {"active":{"background":idle,"border":idle,"text":gui.theme_color(active ? "text" : "text_dim")},
-      "disabled":{"background":idle,"border":idle,"text":gui.theme_color("text_faint")},
+   def txt=gui.theme_color(active ? "text" : "text_dim")
+   def dis=gui.theme_color("text_faint")
+   if active {
+      if _chrome_style_active_cache.len>0 && _chrome_style_active_k0==idle && _chrome_style_active_k1==hover && _chrome_style_active_k2==press && _chrome_style_active_k3==txt && _chrome_style_active_k4==dis {
+         return _chrome_style_active_cache
+      }
+      _chrome_style_active_k0=idle _chrome_style_active_k1=hover _chrome_style_active_k2=press _chrome_style_active_k3=txt _chrome_style_active_k4=dis
+      _chrome_style_active_cache={"active":{"background":idle,"border":idle,"text":txt},
+         "disabled":{"background":idle,"border":idle,"text":dis},
+         "hovered":{"background":hover,"border":hover},"pressed":{"background":press,"border":press}}
+      return _chrome_style_active_cache
+   }
+   if _chrome_style_idle_cache.len>0 && _chrome_style_idle_k0==idle && _chrome_style_idle_k1==hover && _chrome_style_idle_k2==press && _chrome_style_idle_k3==txt && _chrome_style_idle_k4==dis {
+      return _chrome_style_idle_cache
+   }
+   _chrome_style_idle_k0=idle _chrome_style_idle_k1=hover _chrome_style_idle_k2=press _chrome_style_idle_k3=txt _chrome_style_idle_k4=dis
+   _chrome_style_idle_cache={"active":{"background":idle,"border":idle,"text":txt},
+      "disabled":{"background":idle,"border":idle,"text":dis},
       "hovered":{"background":hover,"border":hover},"pressed":{"background":press,"border":press}}
+   _chrome_style_idle_cache
 }
 
 fn _chrome_tool(str id,str icon,str fallback,str tip,bool active=false,bool enabled=true) bool {
@@ -1050,6 +1073,9 @@ fn _chrome_tool(str id,str icon,str fallback,str tip,bool active=false,bool enab
    enabled && hit
 }
 
+mut list _hdr_row5=[0.0,0.0,0.0,0.0,0.0]
+mut list _hdr_row4=[0.0,0.0,0.0,0.0]
+
 fn _overflow(str id,str popup,str tip,str label="",f64 width=0.0) {
    def z=gui.scale()
    def sprite=icons.icon_sprite("more")
@@ -1059,7 +1085,11 @@ fn _overflow(str id,str popup,str tip,str label="",f64 width=0.0) {
       def dot=max(1.0,2.0*z)
       def cx=float(r[0])+float(r[2])*0.5
       def cy=float(r[1])+float(r[3])*0.5
-      for i in range(3) { gui.paint_rect(cx-5.0*z+float(i)*4.0*z,cy-dot*0.5,dot,dot,gui.theme_color("text")) }
+      mut int i = 0
+      while i < 3 {
+         gui.paint_rect(cx-5.0*z+float(i)*4.0*z,cy-dot*0.5,dot,dot,gui.theme_color("text"))
+         i += 1
+      }
    }
    if hit { gui.open_popup(popup,max(0.0,float(r[0])+float(r[2])-238.0*z),float(r[1])+float(r[3]),true) }
    gui.tooltip(tip)
@@ -1085,7 +1115,7 @@ fn _row_hit(dict s,dict tab,int side,str file,bool directory,str source="file",i
    def bottom=min(float(r[1])+float(r[3]),float(clip[1])+float(clip[3]))
    if right<=x || bottom<=y { return }
    s["rowHits"]=s.get("rowHits",[]).append({"side":side,"bounds":[x,y,right-x,bottom-y],
-      "path":file,"directory":directory,"serial":int(tab.get("serial",0)),"slot":int(s.get("panes")[side].get("index",0)),"folder":tab.get("dir"),"source":source,"index":index})
+         "path":file,"directory":directory,"serial":int(tab.get("serial",0)),"slot":int(s.get("panes")[side].get("index",0)),"folder":tab.get("dir"),"source":source,"index":index})
 }
 
 fn _feedback(dict s, dict drag) {
@@ -1605,7 +1635,7 @@ fn _crumb_link(str id,str label,str folder,bool leaf,f64 height) bool {
    gui._register_focusable(full)
    gui._begin_interact_widget(full,x,y,w,h,true)
    def hit=bool(gui._iw_clicked) || gui._widget_key_activate(full) ||
-      bool(gui._accessibility_take(full,"activate").get("found",false))
+   bool(gui._accessibility_take(full,"activate").get("found",false))
    gui._accessibility_record(full,"button","Open folder "+label,folder,rect,false,leaf)
    if gui._iw_visible {
       if gui._iw_hovered || gui._iw_held { gui._gui_rect_fast(x,y,w,h,gui._panel_hover_u32) }
@@ -1741,16 +1771,39 @@ fn _rail_header(dict s,dict tab,int side) str {
       return to_str(tab.get("query",""))
    }
    def dir=to_str(tab.get("dir",""))
-   def trail=panes.crumbs(dir)
-   def name=path.basename(dir)
-   def label=name!="" ? name : dir
+   mut list trail=[]
+   mut str name=""
+   mut str label=""
+   mut bool has_parent=false
+   def cached=tab.get("railHeaderMeta",nil)
+   mut str dir_tip=""
+   if is_dict(cached) && to_str(cached.get("dir",""))==dir {
+      trail=cached.get("trail",[])
+      name=to_str(cached.get("name",""))
+      label=to_str(cached.get("label",""))
+      has_parent=bool(cached.get("has_parent",false))
+      dir_tip=to_str(cached.get("dir_tip",""))
+   } else {
+      trail=panes.crumbs(dir)
+      name=path.basename(dir)
+      label=name!="" ? name : dir
+      has_parent=path.dirname(dir)!=dir
+      dir_tip=dir+" · Ctrl+L"
+      tab["railHeaderMeta"]={"dir":dir,"trail":trail,"name":name,"label":label,"has_parent":has_parent,"dir_tip":dir_tip}
+   }
    def wide=gui.remaining_w()>=178.0*z
    def actions_w=gui.remaining_w()>=286.0*z ? 86.0*z : edge
-   gui.layout_row(wide ? [edge,edge,0.0,edge,actions_w] : [edge,0.0,edge,actions_w],2.0*z)
+   if wide {
+      _hdr_row5[0]=edge _hdr_row5[1]=edge _hdr_row5[2]=0.0 _hdr_row5[3]=edge _hdr_row5[4]=actions_w
+      gui.layout_row(_hdr_row5,2.0*z)
+   } else {
+      _hdr_row4[0]=edge _hdr_row4[1]=0.0 _hdr_row4[2]=edge _hdr_row4[3]=actions_w
+      gui.layout_row(_hdr_row4,2.0*z)
+   }
    if wide && _chrome_tool("back","back","<","Back · Alt+Left",false,int(tab.get("cursor",0))>0) { _=finder.travel(tab,-1) }
-   if _chrome_tool("parentFolder","folder_up","^","Parent folder · Alt+Up",false,path.dirname(dir)!=dir) { _=finder.visit(tab,"..") }
+   if _chrome_tool("parentFolder","folder_up","^","Parent folder · Alt+Up",false,has_parent) { _=finder.visit(tab,"..") }
    if gui.icon_button("edit",icons.icon_sprite("folder"),label,gui.remaining_w(),edge,false,_chrome_style(),"Change folder location · Ctrl+L") { _edit(tab,"location") }
-   gui.tooltip(dir+" · Ctrl+L")
+   gui.tooltip(dir_tip)
    if gui.drag_active("manager-files") { _drop(s,tab,dir) }
    def searching=bool(tab.get("filterOpen",false)) || tab.get("query","")!="" || tab.get("focus","")=="filter"
    if _chrome_tool("searchFiles","search","?","Filter files · Ctrl+F",searching) {
@@ -1961,7 +2014,18 @@ fn _selection_items(dict s,dict tab,list row,int side) {
 fn _context(dict s,dict tab,int i,list row,int side) {
    ;; Stable identity keeps a popup from acting on a different row after a
    ;; refresh, sort or tab switch. A right click selects the row only once.
-   def id="entry"+to_str(tab.get("serial",0))+":"+to_str(row[1])
+   def file=to_str(row[1])
+   def serial=int(tab.get("serial",0))
+   if int(tab.get("ctxIdsSerial",-1))!=serial {
+      tab["ctxIdsSerial"]=serial
+      tab["ctxIds"]=dict(64)
+   }
+   def ids=tab.get("ctxIds",{})
+   def id=ids.get(file,nil)
+   if !is_str(id) {
+      id="entry"+to_str(serial)+":"+file
+      if ids.len<4096 { ids[file]=id }
+   }
    if !gui.begin_context_menu(id) { return }
    s["active"]=side
    if !tab.get("marks",{}).contains(to_str(i)) { sel.choose(tab,i) }
@@ -1981,8 +2045,8 @@ fn _marquee(dict s, dict tab, list origin, int cols, f64 pitch, f64 step, f64 w,
       def f64 px=float(press[0])-float(origin[0]),py=float(press[1])-float(origin[1])
       def int col=int(px/pitch),row=int(py/step),index=row*cols+col
       def bool on_row=px>=0.0 && py>=scroll && py<scroll+gui.scroll_area_visible_h() &&
-         col>=0 && col<cols && index>=0 && index<tab.get("filtered",[]).len &&
-         px-float(col)*pitch<w && py-float(row)*step<h
+      col>=0 && col<cols && index>=0 && index<tab.get("filtered",[]).len &&
+      px-float(col)*pitch<w && py-float(row)*step<h
       if !on_row && tab.get("editing", "") == "" {
          tab["marquee"] = [px, py]
       }
@@ -2014,6 +2078,14 @@ fn _rows(dict s, dict tab, list rows, f64 height, int side) {
    def f64 icon_edge=(mode==1 ? 52.0 : (rail ? 16.0 : 15.0))*content
    def dict row_style={"tile":mode==1,"icon_size":icon_edge,"rail":rail && mode!=1}
    def active_file=rail ? to_str(docbar.active(s).get("path","")) : ""
+   def int docs_rev=int(s.get("editorDocsRev",0))
+   if int(tab.get("rowDocRev",-1))!=docs_rev {
+      tab["rowDocMap"]=dict(64)
+      tab["rowDocRev"]=docs_rev
+   }
+   def dict doc_map=tab.get("rowDocMap",{})
+   def dict kind_map=tab.get("rowKindMap",{})
+   if !is_dict(tab.get("rowKindMap",nil)) { tab["rowKindMap"]=kind_map }
    def area = "items" + to_str(tab.get("serial", 0))
    gui.set_scroll_area_content_hint(area, float(total) * step + 4.0)
    if tab.get("reveal", false) {
@@ -2038,9 +2110,20 @@ fn _rows(dict s, dict tab, list rows, f64 height, int side) {
    if i > 0 { gui.spacer_px(float(i / cols) * step) }
    while i < int(span[1]) {
       def row = rows[i]
-      def info = _kind(row)
+      def str row_file = to_str(row[1])
+      def info_hit = kind_map.get(row_file,nil)
+      def info = is_list(info_hit) ? info_hit : _kind(row)
+      if !is_list(info_hit) && kind_map.len < 4096 { kind_map[row_file]=info }
       def selected = tab.get("marks", {}).contains(to_str(i))
-      def doc=row[3] ? {} : docbar.lookup(s,to_str(row[1]))
+      def doc = {}
+      if !row[3] {
+         def doc_hit = doc_map.get(row_file,nil)
+         if is_dict(doc_hit) { doc = doc_hit }
+         else {
+            doc = docbar.lookup(s,row_file)
+            if doc_map.len < 4096 { doc_map[row_file]=doc }
+         }
+      }
       def detail = mode == 0 && w > 260.0 * scale ? (doc.len>0 ? (doc.get("dirty",false) ? "Unsaved buffer" : "Open buffer") : info[1]) : ""
       mut any sprite=-1
       if !row[3] && tab.get("thumbnails",true) { sprite=thumbnails.sprite(s.get("thumbnails"),to_str(row[1])) }
@@ -2099,9 +2182,10 @@ fn _rows(dict s, dict tab, list rows, f64 height, int side) {
 
 fn _pane(dict s, int side, f64 x, f64 y, f64 w, f64 h) {
    def scale = gui.scale()
-   def id = "pane" + to_str(side)
+   def id = side == 0 ? "pane0" : (side == 1 ? "pane1" : "pane" + to_str(side))
    if !gui.window_visible(id) { gui.show_window(id, true) }
-   gui.apply_window_rect(id,[x,y,w,h])
+   _pane_rect_scratch[0]=x _pane_rect_scratch[1]=y _pane_rect_scratch[2]=w _pane_rect_scratch[3]=h
+   gui.apply_window_rect(id,_pane_rect_scratch)
    def rail=bool(s.get("sidebar",false))
    if !gui.begin_window(id, "", x, y, w, h, rail ? rail_fixed : fixed) { return }
    if gui.mouse_down() {
@@ -2582,7 +2666,7 @@ fn _lateral(dict s,f64 y,f64 w,f64 h,bool expanded) {
 fn _publish_direct_save(dict s,any win,f64 sw,f64 sh) {
    if window.backend()!="x11" { return }
    if !_sidebar_browsing(s) || !commands_ready(s) || gui.any_popup_open() || center.visible(s) ||
-      gui._disabled_on>0 || sw<=0.0 || sh<=0.0 { return }
+   gui._disabled_on>0 || sw<=0.0 || sh<=0.0 { return }
    def dims=window.size(win)
    if dims[0]<=0 || dims[1]<=0 { return }
    def f64 sx=float(dims[0])/sw,sy=float(dims[1])/sh

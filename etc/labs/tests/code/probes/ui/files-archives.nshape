@@ -24,6 +24,20 @@ def zip = bytes_from_hex("504b0304140000080800179a8e5d127076950b0000008403000009
 def listing = archive.zip_entries(zip)
 assert(listing.get("entries")[0][0] == "café.txt", "UTF-8 member")
 assert(listing.get("entries")[0][1] == 900 && !listing.get("limited"), "uncompressed size")
+;; ZIP64 directory and per-entry size extra field. Listing does not read
+;; the compressed member, so the file stays small even with a large size.
+def zip64 = bytes_from_hex("504b0304140000080800179a8e5d127076950b0000008403000009000000636166c3a92e747874aba81805a360140c240000504b01021403140000080800179a8e5d127076950b000000ffffffff09000c000000000000000000800100000000636166c3a92e747874010008008403000001000000504b06062c000000000000002d002d0000000000000000000100000000000000010000000000000043000000000000003200000000000000504b060700000000750000000000000001000000504b050600000000ffffffffffffffffffffffff0000")
+def big = archive.zip_entries(zip64)
+assert(big.get("entries")[0][0] == "café.txt", "ZIP64 member")
+assert(big.get("entries")[0][1] == 4294968196 && !big.get("limited"), "ZIP64 size")
+def tail = str._substr(zip64, 50, zip64.len)
+assert(archive.zip_tail_entries(tail, 50).get("entries")[0][1] == 4294968196, "ZIP64 offsets are relative to the file")
+assert(archive.zip_tail_entries(tail, 51).len == 0, "ZIP64 central directory must fit in the tail")
+def bad_zip64 = bytes_from_hex("504b0304140000080800179a8e5d127076950b0000008403000009000000636166c3a92e747874aba81805a360140c240000504b01021403140000080800179a8e5d127076950b000000ffffffff09000c000000000000000000800100000000636166c3a92e747874010008008403000001000000504b06062c000000000000002d002d0000000000000000000100000000000000010000000000000043000000000000003200000000000000504b060700000000000000000000008001000000504b050600000000ffffffffffffffffffffffff0000")
+assert(archive.zip_entries(bad_zip64).len == 0, "reject oversized ZIP64 offsets")
+for n in range(zip64.len) {
+   assert(archive.zip_entries(str._substr(zip64, 0, n)).len == 0, "short ZIP64")
+}
 def empty = bytes_from_hex("504b0506000000000000000000000000000000000000")
 assert(archive.zip_entries(empty).get("entries").len == 0, "empty zip")
 for n in range(zip.len) {
@@ -40,10 +54,66 @@ assert(archive.tar_entries(header).len == 0, "tar payload required")
 assert(archive.tar_entries("a" + str._substr(tar, 1, tar.len)).len == 0, "tar checksum")
 def many = archive.tar_entries(str.repeat(entry, 513) + zeros)
 assert(many.get("limited") && many.get("entries").len == 512, "bounded listing")
+fn tar_pad(str data, str zeros) str { data + str._substr(zeros, 0, 512 - data.len) }
+def pax_header = tar_pad(bytes_from_hex("50617848656164657200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000303030303634340030303030303030003030303030303000303030303030303030343100303030303030303030303000303037363334002078000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007573746172003030"), zeros)
+def pax_data = bytes_from_hex("323420706174683d657874656e6465642fc3a92e7478740a392073697a653d310a")
+def fallback_header = tar_pad(bytes_from_hex("73686f72742e74787400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000303030303634340030303030303030003030303030303000303030303030303030303000303030303030303030303000303037363333002030000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007573746172003030"), zeros)
+def pax_archive = pax_header + tar_pad(pax_data, zeros) + fallback_header + tar_pad("X", zeros) + entry + zeros
+def pax_rows = archive.tar_entries(pax_archive).get("entries")
+assert(pax_rows.len == 2 && pax_rows[0][0] == "extended/é.txt" && pax_rows[0][1] == 1, "PAX path and size")
+assert(pax_rows[1][0] == "note.txt", "PAX local fields expire after one entry")
+def broken_pax = pax_header + tar_pad("9" + str._substr(pax_data, 1, pax_data.len), zeros) + fallback_header + zeros
+assert(archive.tar_entries(broken_pax).len == 0, "malformed PAX length")
+def long_header = tar_pad(bytes_from_hex("2e2f2e2f404c6f6e674c696e6b00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000030303030363434003030303030303000303030303030300030303030303030303230320030303030303030303030300030303737363500204c0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000075737461722020"), zeros)
+def long_data = bytes_from_hex("6c6f6e672f6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161612e74787400")
+def long_rows = archive.tar_entries(long_header + tar_pad(long_data, zeros) + entry + zeros).get("entries")
+assert(long_rows.len == 1 && long_rows[0][0] == "long/" + str.repeat("a", 120) + ".txt", "GNU long name")
 def stop = atom.atomic_i64()
 atom.atomic_store(stop, 1)
 assert(archive.zip_entries(zip, stop).len == 0 && archive.tar_entries(tar, stop).len == 0, "cancel")
 atom.atomic_free(stop)
 print("FILES-ARCHIVES-OK")
+NY
+}
+
+shape files_large_zip {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags "--native-only -O0"
+  expect compile_and_run
+  expect_message "FILES-LARGE-ZIP-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os (msleep, ticks)
+use core.os.render.viewer.files.preview as preview
+
+fn bytes_from_hex(str hex) str {
+   def bytes = hex.unhex
+   def p = bytes_new_raw(bytes.len + 1)
+   for i in range(bytes.len) { store8(p, bytes[i], i) }
+   init_str(p, bytes.len)
+}
+
+def file = temp_dir() + "/ny-zip-tail-" + to_str(pid()) + ".zip"
+def head = bytes_from_hex("504b030414000000000000002100c9ac587e0000900000009000090000006c617267652e747874")
+def tail = bytes_from_hex("504b0102140314000000000000002100c9ac587e00009000000090000900000000000000000000008001000000006c617267652e747874504b0506000000000100010037000000270090000000")
+assert(is_ok(file_write(file, head + str.repeat("a", 9437184) + tail)), "write large ZIP")
+defer { file_remove(file) }
+def state = preview.create()
+defer { preview.close(state) }
+preview.request(state, file)
+def deadline = ticks() + 15000000000
+mut result = {}
+while ticks() < deadline {
+   result = preview.poll(state)
+   if result.len > 0 { break }
+   msleep(4)
+}
+assert(result.get("kind") == "Archive" && result.get("size", 0) > 9437184, "large ZIP opens from tail")
+assert(str.str_contains(result.get("lines")[1], "large.txt"), "archive lists the member")
+print("FILES-LARGE-ZIP-OK")
 NY
 }

@@ -53,16 +53,16 @@ fn _bounded(any value,f64 lo,f64 hi) bool {
 
 fn valid_patch(any doc) bool {
    if !is_dict(doc) || doc.get("version",0)!=1 || !is_str(doc.get("preset")) ||
-      settings(doc["preset"]).len==0 || !is_int(doc.get("octave")) ||
-      int(doc["octave"])< -1 || int(doc["octave"])>4 ||
-      !is_bool(doc.get("enabled")) || !_bounded(doc.get("master"),0.0,1.0) { return false }
+   settings(doc["preset"]).len==0 || !is_int(doc.get("octave")) ||
+   int(doc["octave"])< -1 || int(doc["octave"])>4 ||
+   !is_bool(doc.get("enabled")) || !_bounded(doc.get("master"),0.0,1.0) { return false }
    def effects=doc.get("effects")
    if !is_dict(effects) || effects.len!=13 { return false }
    for key in ["drive","comp","delay","reverb","chorus","flanger","crush","trem","autopan"] {
       if !_bounded(effects.get(key),0.0,1.0) { return false }
    }
    _bounded(effects.get("hpf"),10.0,600.0) && _bounded(effects.get("lpf"),1000.0,22000.0) &&
-      _bounded(effects.get("delay_time"),0.025,1.0) && _bounded(effects.get("feedback"),0.0,0.9)
+   _bounded(effects.get("delay_time"),0.025,1.0) && _bounded(effects.get("feedback"),0.0,0.9)
 }
 
 fn encode_patch(dict doc) str { valid_patch(doc) ? json_encode(doc) : "" }

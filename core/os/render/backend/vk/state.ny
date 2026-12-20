@@ -17,7 +17,6 @@ fn _state_alloc(any size) ptr {
 ;; Independent of the per-material draw mask, which scene buckets reset.
 mut int _peel_draw_word = 0
 mut ?handle _peel_flip_pipeline = 0
-
 mut _frame_draw_calls = 0
 mut _total_draw_calls = 0
 mut _current_window_flags = 0

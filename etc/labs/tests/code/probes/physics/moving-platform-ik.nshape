@@ -18,10 +18,11 @@ use core.math.physics.ragdoll as rig
 use core.math.physics.solver as solver
 use core.math.physics.bvh (write_f,read_f)
 use core.os.render.viewer.engine.assets.museum as museum
+use core.os.render.viewer.museum.session as session
 use core.math.physics.sdf as sdf
 use core.math.physics.bvh as tri
 use core.math.physics.collider as collider
-mut park=gltf.load_gltf_file(museum.park)
+mut park=session.load(museum.chamber)
 park["scene_index"]=museum.embedded_scene
 def parts=gltf.gltf_to_mesh_group_indexed(park,0,0).get("parts",[])
 def fields=sdf.cache()
@@ -35,7 +36,7 @@ for part in parts {
    tri.destroy(tree)
 }
 assert(grid,"baked vessel")
-def data=gltf.load_gltf_file(museum.mannequin)
+def data=session.load(museum.mannequin)
 for vessel in [false,true] {
    def w=st.create(32)
    def offset=vessel ? 0.091 : 0.1

@@ -38,6 +38,7 @@ mut int _async_graphics_sequence=0
 ;; 2 independent submission pending, 3 signal pending graphics submit,
 ;; 4 graphics submitted (retire after the graphics fence completes).
 def SLOT_BYTES=64
+
 ;; Query indices 0/1 are the existing frame begin/end. 2..7 are
 ;; optional ordered stage-boundary timestamps, with a recorded-bit mask.
 ;; Keep the old result and state offsets intact.
@@ -134,8 +135,11 @@ fn timestamp_extension(any physical) str {
 }
 
 fn _lane(bool transfer) ptr { transfer ? _async_transfer_lane : _async_compute_lane }
+
 fn available(bool transfer=false) bool { bool(_lane(transfer)) }
+
 fn queue_family(bool transfer=false) int { def ptr lane=_lane(transfer) lane ? int(load32(lane,24)) : -1 }
+
 fn queue_handle(bool transfer=false) ?handle { def ptr lane=_lane(transfer) lane ? load64_h(lane,0) : 0 }
 
 fn _slot(ptr lane,int slot) ptr {
@@ -277,6 +281,7 @@ fn share_buffer(ptr info,bool transfer=false) bool {
 }
 
 mut int _async_trace_cached = -1
+
 fn _async_trace_enabled() bool {
    if _async_trace_cached < 0 { _async_trace_cached = common.env_truthy("NY_VK_ASYNC_COMPUTE_TRACE") ? 1 : 0 }
    _async_trace_cached == 1
@@ -362,6 +367,7 @@ fn mark_graphics_submitted(int slot,bool transfer=false) {
 }
 
 fn submissions(bool transfer=false) int { def ptr lane=_lane(transfer) lane ? int(load32(lane,44)) : 0 }
+
 fn graphics_dependencies(bool transfer=false) int { def ptr lane=_lane(transfer) lane ? int(load32(lane,48)) : 0 }
 
 fn _retire_lane(int slot,bool transfer) bool {

@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.math.parse.data
 ;; - core.math.parse
-module core.math.parse.data.zlib(decompress_zlib, compress_zlib, error, last_out_len, decompress_zlib_limit, decompress_zlib_exact, decompress_zlib_exact_silent)
+module core.math.parse.data.zlib(decompress_zlib, decompress_deflate, compress_zlib, error, last_out_len, decompress_zlib_limit, decompress_zlib_exact, decompress_zlib_exact_silent)
 use core
 use core.checksum as csum
 use core.math.parse.data.huffman as huffman
@@ -308,6 +308,48 @@ fn _inflate_blocks(any s, ptr r, ptr ob, int window, ptr lens, ptr lit, ptr dist
 
 ;; Inflates into the buffer described by `ob` (see _out_grow); the buffer may
 ;; be replaced when it grows.
+fn _inflate_raw(any s, ptr ob) int {
+   "Inflate a bare deflate stream (gzip/zip members): no header, no checksum."
+   def n = s.len
+   if n < 2 { return -1 }
+   def r = zalloc(16)
+   def lens = zalloc(320)
+   def lit = malloc(65536)
+   def dist = malloc(65536)
+   def clen = malloc(256)
+   if !r || !lens || !lit || !dist || !clen {
+      if r { free(r) }
+      if lens { free(lens) }
+      if lit { free(lit) }
+      if dist { free(dist) }
+      if clen { free(clen) }
+      return -3
+   }
+   store64_h(r, 0, 0)
+   store64_h(r, n * 8, 8)
+   def size = _inflate_blocks(s, r, ob, 32768, lens, lit, dist, clen)
+   free(r, lens, lit, dist, clen)
+   size
+}
+
+fn decompress_deflate(any s, int out_cap=0) str {
+   "Inflates a bare deflate stream (as found in gzip and zip)."
+   mut cap = out_cap > 0 ? out_cap : s.len * 8
+   if cap < 4096 { cap = 4096 }
+   def ob = zalloc(24)
+   if !ob { return "" }
+   def raw0 = malloc(cap + 32)
+   if !raw0 { free(ob) return "" }
+   store64(ob, raw0, 0)
+   store64(ob, cap, 8)
+   store64(ob, out_cap > 0 ? 0 : 1, 16)
+   def size = _inflate_raw(s, ob)
+   def ptr raw = load64(ob, 0)
+   free(ob)
+   if size < 0 { free(raw) return "" }
+   _result(raw, size, true)
+}
+
 fn _inflate(any s, ptr ob, bool exact=false) int {
    def n = s.len
    if n < 6 { return -1 }

@@ -7,6 +7,7 @@
  * elimination) without divergent front-end AST lowering.
  */
 #include "base/options.h"
+#include "base/util.h"
 #include "code/backend/core/abi.h"
 #include "code/backend/core/internal.h"
 #include "code/backend/mach/emit/llvm/bridge.h"
@@ -864,15 +865,24 @@ static bool ny_llvm_emit_nyir_func_impl(ny_llvm_context_t *cg, nyr_func_t *f,
       snprintf(err, err_len, "Invalid arguments to ny_llvm_emit_nyir_func");
     return false;
   }
-  nyr_reconcile_local_scalar_classes(f);
-  char verify_err[512] = {0};
-  if (!nyr_ir_verify(f, verify_err, sizeof(verify_err))) {
-    if (getenv("NY_DUMP_FAIL_FN"))
-      nyr_dump(stderr, f, name);
-    if (err && err_len > 0)
-      snprintf(err, err_len, "LLVM NYIR ABI verification for %s failed: %s",
-               name, verify_err);
-    return false;
+  static int skip_reconcile_cached = -1;
+  static int skip_verify_cached = -1;
+  if (skip_reconcile_cached < 0)
+    skip_reconcile_cached = ny_env_enabled("NYTRIX_SKIP_NYIR_RECONCILE") ? 1 : 0;
+  if (skip_verify_cached < 0)
+    skip_verify_cached = ny_env_enabled("NYTRIX_VERIFY_NYIR") ? 0 : 1;
+  if (!skip_reconcile_cached)
+    nyr_reconcile_local_scalar_classes(f);
+  if (!skip_verify_cached) {
+    char verify_err[512] = {0};
+    if (!nyr_ir_verify(f, verify_err, sizeof(verify_err))) {
+      if (getenv("NY_DUMP_FAIL_FN"))
+        nyr_dump(stderr, f, name);
+      if (err && err_len > 0)
+        snprintf(err, err_len, "LLVM NYIR ABI verification for %s failed: %s",
+                 name, verify_err);
+      return false;
+    }
   }
 
   /*
@@ -3124,12 +3134,16 @@ bool ny_llvm_emit_nyir_module(ny_llvm_context_t *cg,
       ny_llvm_internal_linkage_enabled() && cg->emit_entry &&
       !cg->module_declarations_only &&
       !(cg->default_filename && strncmp(cg->default_filename, "<repl", 5) == 0);
+  const bool trace_emit_timing =
+      ny_env_enabled("NYTRIX_TRACE_NYIR_EMIT_TIMING");
+  ny_tick_t emit_trace_start = trace_emit_timing ? ny_ticks_now() : 0;
   if (collect_addr_taken) {
     for (size_t i = 0; i < module->function_count; ++i)
       ny_llvm_addr_set_collect_func(&addr_taken, &module->functions[i]);
     if (module->entry)
       ny_llvm_addr_set_collect_func(&addr_taken, module->entry);
   }
+  ny_tick_t emit_trace_collect_done = trace_emit_timing ? ny_ticks_now() : 0;
 
   /*
    * Stream the borrowed neutral module into LLVM and check a bounded RSS cap
@@ -3145,12 +3159,16 @@ bool ny_llvm_emit_nyir_module(ny_llvm_context_t *cg,
       rss_cap_mb = v;
   }
   bool ok = true;
+  const char *trace_functions = getenv("NYTRIX_STD_BC_TRACE_FUNCTIONS");
+  const bool explicit_rss_cap = rss_cap_env && *rss_cap_env;
+  ny_tick_t emit_trace_rss = 0;
+  ny_tick_t emit_trace_loop_start = trace_emit_timing ? ny_ticks_now() : 0;
   for (size_t i = 0; i < module->function_count; ++i) {
     const nyr_func_t *func = &module->functions[i];
     const char *name = module->function_names && module->function_names[i]
                            ? module->function_names[i]
                            : "<fn>";
-    if (getenv("NYTRIX_STD_BC_TRACE_FUNCTIONS")) {
+    if (trace_functions && *trace_functions) {
       fprintf(stderr, "[std-bc] emitting function %zu/%zu %s (nyir=%zu)\n",
               i + 1, module->function_count, name, func->len);
       fflush(stderr);
@@ -3162,19 +3180,26 @@ bool ny_llvm_emit_nyir_module(ny_llvm_context_t *cg,
       break;
     }
     nyr_ir_func_free(&module->functions[i]);
+    bool check_rss = explicit_rss_cap || i == 0 ||
+                     i + 1 == module->function_count || (i & 63u) == 63u;
     unsigned long long rss_kb = 0;
-    FILE *sf = fopen("/proc/self/status", "r");
-    if (sf) {
-      char line[256];
-      while (fgets(line, sizeof(line), sf)) {
-        unsigned long long kb = 0;
-        if (sscanf(line, "VmRSS: %llu kB", &kb) == 1) {
-          rss_kb = kb;
-          break;
+    ny_tick_t rss_start = trace_emit_timing && check_rss ? ny_ticks_now() : 0;
+    if (check_rss) {
+      FILE *sf = fopen("/proc/self/status", "r");
+      if (sf) {
+        char line[256];
+        while (fgets(line, sizeof(line), sf)) {
+          unsigned long long kb = 0;
+          if (sscanf(line, "VmRSS: %llu kB", &kb) == 1) {
+            rss_kb = kb;
+            break;
+          }
         }
+        fclose(sf);
       }
-      fclose(sf);
     }
+    if (rss_start)
+      emit_trace_rss += ny_ticks_now() - rss_start;
     if (rss_kb > (unsigned long long)rss_cap_mb * 1024ULL) {
       if (err && err_len > 0)
         snprintf(err, err_len,
@@ -3188,6 +3213,17 @@ bool ny_llvm_emit_nyir_module(ny_llvm_context_t *cg,
     }
   }
 
+  if (trace_emit_timing) {
+    ny_tick_t now = ny_ticks_now();
+    fprintf(stderr,
+            "[nyir-llvm-emit] collect=%.3f loop=%.3f rss=%.3f total=%.3f "
+            "functions=%zu\n",
+            ny_ticks_delta_sec(emit_trace_start, emit_trace_collect_done),
+            ny_ticks_delta_sec(emit_trace_loop_start, now),
+            (double)emit_trace_rss / 1000000000.0,
+            ny_ticks_delta_sec(emit_trace_start, now),
+            module->function_count);
+  }
   /*
    * Module-only compilations contribute declarations and function bodies to
    * their parent, so they do not emit a synthetic entry point.

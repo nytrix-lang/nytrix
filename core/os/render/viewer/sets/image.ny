@@ -6,7 +6,7 @@ use core.math.parse.img.png as png
 fn encode_png(ptr source,int frame_w,int frame_h,int width,int height) any {
    "Encode the left-hand viewport, excluding the sidebar. Does not take ownership of the source buffer."
    if !source || width<=0 || height<=0 || width>frame_w || height>frame_h ||
-      width>32768 || height>32768 || width*height>16777216 { return 0 }
+   width>32768 || height>32768 || width*height>16777216 { return 0 }
    ;; PNG encoders consume length-bearing byte sequences, not raw pointers.
    def rgba=bytes(width*height*4)
    if !rgba || rgba.len!=width*height*4 { return 0 }

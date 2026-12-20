@@ -9,14 +9,17 @@ shape museum_native_preview {
   source ny <<'NY'
 use core
 use core.math (abs,max)
+use core.str as str
 use core.os (temp_dir,pid,ticks,file_remove,file_exists)
 use core.os.path as path
 use core.math.parse.3d.gltf as gltf
 use core.math.parse.3d.gltf.source as source
 use core.math.parse.3d.gltf.compose as compose
 use core.math.parse.3d.gltf.cameras as cameras
+use core.os.render.viewer.shared.utils as utils
 use core.os.render.viewer.museum.author as author
 use core.os.render.viewer.museum.design as design
+use core.os.render.viewer.museum.prototype as prototype
 use core.os.render.viewer.museum.session as session
 use core.os.render.viewer.engine.assets.museum as route
 use core.os.render.viewer.engine.cli as cli
@@ -27,13 +30,21 @@ assert(route.startup_scene("",false)=="","explicit blank viewport")
 assert(route.startup_scene("Duck")== "Duck","explicit model wins")
 assert(route.startup_scene(route.mannequin)==route.mannequin,"explicit rig wins")
 assert(cli.startup_plan(["engine","--museum"]).get("direct_scene")==route.park,"Museum CLI")
+assert(cli.startup_plan(["engine","--museum-chamber"]).get("direct_scene")==route.chamber,"Chamber CLI")
 assert(cli.startup_plan(["engine","--museum-motion"]).get("direct_scene")==route.mannequin,"Motion CLI")
 assert(cli.startup_plan(["engine","--museum-servo"]).get("direct_scene")==route.servo,"Servo CLI")
+assert(cli.startup_plan(["engine","--empty"])["direct_scene"]=="","explicit blank requests no load")
+assert(cli.startup_plan(["engine","--empty","load","Duck"])["direct_scene"]=="Duck","model beats empty")
 assert(author.available(),"eight bundled model sources available")
 def dict ready=session.prepare(route.startup_scene(""))
 assert(!ready.contains("error"),"native scene generated")
 def str file=ready.get("path","")
 assert(source.is_memory(file) && !file_exists(file),"generated scene is not a disk asset")
+def any original=unwrap(source.read(file))
+def any repeat=author.encode()
+def ptr first_bytes=original
+def ptr second_bytes=repeat
+assert(original.len==repeat.len && memcmp(first_bytes,second_bytes,repeat.len)==0,"deterministic park bytes")
 def data=gltf.load_gltf_file(file)
 assert(is_dict(data) && !data.contains("error"),"ordinary glTF loader accepts generated scene")
 def dict doc=data.get("gltf",{})
@@ -47,7 +58,10 @@ mut list used=[]
 for root in roots {
    def int id=int(root)
    def dict node=nodes[id]
-   if node.contains("mesh") { physical+=1 }
+   if node.contains("mesh") && !node.contains("skin") { physical+=1 }
+   for scale in node.get("scale",[]) {
+      assert(float(scale)>0.0 && float(scale)<1000.0,"valid finite dimensions")
+   }
    if node.contains("children") {
       def str label=node.get("name","")
       for name in names {
@@ -62,19 +76,162 @@ for root in roots {
 }
 assert(exhibits==8 && used.len==8,"eight exhibit roots only")
 for name in names { assert(used.contains(name),"allowlisted exhibit "+to_str(name)) }
-assert(physical==design.create().get("objects",[]).len,"all architecture instantiated")
+;; The orrery is a real hierarchy. Its meshless tilt node is the only group.
+def recipe=design.create()
+assert(physical+6==recipe.get("objects",[]).len,"all architecture and five parented orrery meshes")
+prototype.prepare(recipe)
+mut int projected=0
+for item in recipe["objects"] {
+   if !str.startswith(item["primitive"],"Grid / ") { continue }
+   def dict shapes=recipe["geometry"]
+   def str key=item["primitive"]
+   def dict geo=shapes.get(key,{})
+   def list uv=geo.get("uv",[])
+   assert(uv.len>=6,"projected geometry")
+   for value in uv { assert(abs(float(value))<64.0,"bounded signed prototype UV") }
+   if item["name"]=="Central promenade" {
+      assert(abs(float(uv[0])+18.0)<0.001 && abs(float(uv[2])+14.0)<0.001,"two metres per repeat")
+   }
+   projected+=1
+}
+assert(projected>20,"projection covers the floors, ramps and fixtures")
 assert(meshes.len<physical,"primitive variants share meshes")
 def list views=gltf.gltf_camera_instances(data)
-assert(views.len==12,"twelve active native viewpoints")
+assert(views.len==85 && doc.get("cameras",[]).len==views.len,"85 active viewpoints, no detached source cameras")
+assert(doc["cameras"][69]["type"]=="orthographic","color transfer uses parallel projection")
+assert(!doc["cameras"][71]["perspective"].contains("zfar"),"infinite perspective archive")
+def list expected=["Avocado","Bunny","Cow","Dragon","Duck","Milky","Suzanne","Teapot"]
+assert(names==expected && design.model_path(".","../Museum")=="","exact import policy")
+mut list camera_names=[]
+mut list controls=[]
+mut int dynamic_count=0,cascade=0,patches=0,fixtures=0,stops=0,baked=0,scaled=0
+for node in nodes {
+   def str label=node.get("name","")
+   for excluded in ["Clock /","Chronograph","Chess","Salon /","Armadillo","Study / Armadillo","Legend / ARMADILLO","Servo","Lagoon","Prism / Reflecting basin"] {
+      assert(!str.startswith(label,excluded),"retired display "+label)
+   }
+   if str.startswith(label,"Sample ") || str.startswith(label,"Reference ") {
+      if ["Sample 0","Sample 1","Sample 2","Reference 0","Reference 1","Reference 2"].contains(label) {
+         assert(!controls.contains(label),"one sampling control per swatch")
+         controls=controls.append(label)
+      }
+   }
+   if str.startswith(label,"Patch ") { patches+=1 }
+   if node.get("extras",{}).get("test","")=="edgePivot" { cascade+=1 }
+   elif node.get("extras",{}).get("test","")=="normalMatrix" {
+      if node["extras"]["baked"] { baked+=1 } else { scaled+=1 }
+   }
+   elif node.get("extras",{}).contains("test") { fixtures+=1 }
+   if node.get("extras",{}).contains("pavilion") { stops+=1 }
+   if node.contains("camera") {
+      assert(!camera_names.contains(node["name"]),"duplicate bookmark "+label)
+      camera_names=camera_names.append(node["name"])
+   }
+   if node.get("extras",{}).get("physics",{}).get("mode",-1)==1 {
+      dynamic_count+=1
+   }
+}
+for name in expected { assert(camera_names.contains(name+" / Exhibit"),"each exhibit has its own lens") }
+for name in ["Museum Entry","Museum / East concourse","Museum / Materials laboratory","Museum / Surface","Museum / Optics","Museum / Kinetics","Museum / Light","Reflectance chart","Daylight stair","Contacts","Material library","Skylight gallery","Tessellation","Cascade","Morph storage","Hill climb","Iridescence Abalone","Stained Glass Lamp"] {
+   assert(camera_names.contains(name),"gallery camera "+name)
+}
+assert(controls.len==6,"one sampler bench with three pairs")
+assert(baked==3 && scaled==3,"paired normal matrix controls")
+assert(cascade==10 && fixtures==18 && patches==24,"cascade, contact lab and full swatch chart")
+assert(stops==18,"two studies and a detail per wing")
+assert(dynamic_count==7,"three rebound gauges, two sliders and two paired collision spheres")
+assert(doc["scenes"].len==1,"every arcade and skin belongs to the active island")
+assert(gltf.gltf_skin_count(data)==4 && doc["skins"][0]["joints"].len==22,"Motion is the only humanoid")
+for i in [1,2,3] { assert(doc["skins"][i]["joints"].len==3,"three-joint kinetic studies") }
+assert(gltf.gltf_morph_target_count(data)==12 && gltf.gltf_animation_count(data)==14,"complete kinetic archive")
+def named={}
+for i in range(nodes.len) { named[nodes[i].get("name","")]=i }
+def world=gltf.gltf_rebuild_animated_mats(data,{})["__world_list"]
+def clips={}
+for i in range(doc["animations"].len) {
+   def a=doc["animations"][i]
+   assert(!clips.contains(a["name"]),"duplicate clip")
+   assert(camera_names.contains(a.get("extras",{}).get("camera","")),"clip bookmark "+a["name"])
+   clips[a["name"]]=i
+   def seen={}
+   for ch in a["channels"] {
+      def target=ch["target"]
+      def key=target["path"]=="pointer" ? target["extensions"]["KHR_animation_pointer"]["pointer"] : to_str(target["node"])+"/"+target["path"]
+      assert(!seen.contains(key),"one channel per animated property")
+      seen[key]=true
+      if target.contains("node") { assert(is_list(world[target["node"]]),"reachable track "+key) }
+   }
+}
+for name in ["Motion / Skinned elastic column","morph-targets-12 / 0","morph-multiple-primitives / 0",
+   "nested-skin-instances / 4","nested-skin-instances / 9","pointer-color-and-visibility / 0"] {
+   assert(nodes[named[name]].contains("mesh") && is_list(world[named[name]]),"visible study "+name)
+}
+def keys=gltf.gltf_sample_animation(data,clips["Detail / morph-targets-12"],11.25)
+assert(keys.get(named["morph-targets-12 / 0"],{})["W"][11]>0.99,"last STEP shape moves")
+def uv=gltf.gltf_sample_animation(data,clips["UV / Independent texture transforms"],2.0)
+for i in range(3) { assert(abs(float(uv.get(named["UV set "+to_str(i)],{})["R"][2]))>0.3,"independent rotation") }
+def arm=gltf.gltf_sample_animation(data,clips["Motion / Three-bone armature"],1.16)
+assert(float(arm.get(named["Elastic / Middle"],{})["R"][2])>0.25 && float(arm.get(named["Elastic / Tip"],{})["R"][2])< -0.3,"opposing bend")
+def vis=gltf.gltf_sample_animation(data,clips["Detail / pointer-color-and-visibility"],2.1)
+assert(!vis.get(named["pointer-color-and-visibility / 0"],{})["VIS"] && vis.get(named["pointer-color-and-visibility / 1"],{})["VIS"],"step visibility")
+def sim=gltf.gltf_sample_animation(data,clips["Dynamics / Slide, rebound and cascade"],2.0)
+for i in range(nodes.len) {
+   def item=nodes[i]
+   def body=item.get("extras",{}).get("physics",{})
+   if body.get("mode",-1)!=1 { continue }
+   def pos=sim.get(i,{})["T"]
+   if item["name"]=="Range / Slider" {
+      def f64 travel=float(pos[0])-float(item["translation"][0])
+      assert(float(body["friction"])>0.5 ? abs(travel)<0.001 : travel>2.9,"slider friction")
+   } else { assert(float(pos[1])<float(item["translation"][1]),"falling body "+item["name"]) }
+}
+def pulse=gltf.gltf_sample_animation(data,clips["Motion / Pointer radiance and fill"],2.0)
+def pointers=pulse["__pointers"]
+assert(pointers.len==6 && doc["extensionsUsed"].contains("KHR_animation_pointer"),"UV, colour, roughness, emission and fill")
+def part={"mesh":{},"mat_idx":pointers[3]["material"]}
+def updated=utils.gltf_anim_apply_material_pointer_overrides(part,pointers)
+assert(updated["emissive_u32"]==utils.pack_emissive_u32(pointers[3]["value"],9.0),"emissive strength applied once")
+def lit=gltf.gltf_scene_punctual_lights(data,pulse)
+assert(abs(float(lit[7]["intensity"])-1.8)<0.001,"sampled light power")
+def combined=gltf.gltf_sample_animation_merged(data,2.0)
+def int tile=named["pointer-color-and-visibility / 0"],bulb=named["pointer-color-and-visibility / 1"]
+def hidden=gltf.gltf_resolve_node_visibility(data,combined)
+assert(!hidden.get(tile,true) && hidden.get(bulb,false),"effective visibility hides the tile")
+def merged_lights=gltf.gltf_scene_punctual_lights(data,combined)
+assert(abs(float(merged_lights[7]["intensity"])-1.8)<0.001,"merged clip preserves light power")
+def dark=gltf.gltf_sample_animation_merged(data,1.2)
+def exposed=gltf.gltf_resolve_node_visibility(data,dark)
+assert(exposed.get(tile,false) && !exposed.get(bulb,true),"reverse seek restores the tile and hides the light")
+assert(gltf.gltf_scene_punctual_lights(data,dark).len==merged_lights.len-1,"hidden light leaves the scene")
+def restored=gltf.gltf_resolve_node_visibility(data,gltf.gltf_sample_animation_merged(data,0.0))
+assert(restored.get(tile,false) && restored.get(bulb,false),"rewind restores tile and light")
+def rest_lights=gltf.gltf_scene_punctual_lights(data,0)
+assert(abs(float(rest_lights[7]["intensity"])-0.9)<0.001,"restored light power")
+assert(doc.get("textures",[]).len>=9,"embedded model and procedural textures")
+mut list grids=[]
+for image in doc["images"] {
+   def str key=image.get("name","")
+   if !str.startswith(key,"prototype_grid_") { continue }
+   assert(!grids.contains(key) && image.contains("bufferView"),"prototype image embedded once")
+   grids=grids.append(key)
+}
+assert(grids.len==6,"six Prism prototype finishes")
 def book=shots.catalog(data,views)
+assert(shots.for_clip(book,data,-1)== -1 && shots.for_clip(book,data,14)== -1,"free camera for merged and absent clips")
+for i in range(doc["animations"].len) {
+   def int view=shots.for_clip(book,data,i)
+   assert(view>=0 && book["names"][view]==doc["animations"][i]["extras"]["camera"],"recall study by clip name")
+}
 assert(book.get("initial",-1)>=0 && book.get("names",[])[book.get("initial") ]=="Museum Overlook","default overview camera")
-assert(gltf.gltf_scene_punctual_lights(data,0).len==2,"two active native lights")
+assert(gltf.gltf_scene_punctual_lights(data,0).len==9,"sun, six points and two spots")
+def lamps=doc["extensions"]["KHR_lights_punctual"]["lights"]
+assert(float(lamps[4]["intensity"])>1.0 && float(lamps[5]["intensity"])>3.0 && float(lamps[6]["intensity"])>5.8,"metered emitter slots")
 def str copy=path.join(temp_dir(),"ny-museum-camera-"+to_str(pid())+"-"+to_str(ticks())+".glb")
 assert(!file_exists(copy),"unique export path")
 defer { _=file_remove(copy) }
 assert(cameras.save_copy(file,copy,0,{"name":"Copy","type":"perspective","perspective":{"yfov":0.8,"znear":0.1}},[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,3.0,10.0,1.0]),"camera copy from transient source")
 def exported=gltf.load_gltf_file(copy)
-assert(!exported.contains("error") && gltf.gltf_camera_instances(exported).len==13,"export retains scene and added camera")
+assert(!exported.contains("error") && gltf.gltf_camera_instances(exported).len==views.len+1,"export retains scene and added camera")
 gltf.gltf_free_data(exported)
 gltf.gltf_free_data(data)
 def dict second=session.prepare(route.mannequin)
@@ -87,6 +244,22 @@ assert(source.register_memory("overflow",unwrap(source.read(motion)))=="","memor
 assert(source.forget_memory(file) && is_err(source.read(file)),"old source removed after switch")
 assert(is_ok(source.read(motion)),"replacement source retained")
 assert(source.forget_memory(motion) && is_err(source.read(motion)),"unload clears replacement")
+mut list specs=[]
+for exhibit in route.previews() {
+   def str spec=exhibit["spec"]
+   assert(!specs.contains(spec) && route.is_scene(spec),"unique runnable preview")
+   specs=specs.append(spec)
+}
+assert(specs.len==38 && !route.is_scene("museum:probe/missing"),"preview catalogue")
+for spec in ["museum:probe/morph-targets-12","museum:stress/Hierarchy-depth-384"] {
+   assert(cli.startup_plan(["engine","load",spec])["direct_scene"]==spec,"CLI preview selection")
+   def preview=session.load(spec)
+   assert(!preview.contains("error"),"load preview "+spec)
+   if str.startswith(spec,"museum:probe/") {
+      assert(preview["gltf"]["meshes"][0]["primitives"][0]["targets"].len==12,"12 morph targets")
+   } else { assert(preview["gltf"]["nodes"].len>=386,"deep parent stack") }
+   gltf.gltf_free_data(preview)
+}
 print("MUSEUM-NATIVE-PREVIEW-OK")
 NY
 }

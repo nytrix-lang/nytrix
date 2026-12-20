@@ -30,6 +30,7 @@ use core.math.cipher.symmetric.aes (v_ct_eq_bytes, v_zeroize, v_aes_key_schedule
       fn _gcm_ossl_new() ptr as "EVP_CIPHER_CTX_new"
       fn _gcm_ossl_free(ptr ctx) as "EVP_CIPHER_CTX_free"
       fn _gcm_ossl_aes128() ptr as "EVP_aes_128_gcm"
+      fn _gcm_ossl_aes192() ptr as "EVP_aes_192_gcm"
       fn _gcm_ossl_aes256() ptr as "EVP_aes_256_gcm"
       fn _gcm_ossl_enc_init(ptr ctx, ptr cipher, ptr impl, ptr key, ptr iv) i32 as "EVP_EncryptInit_ex"
       fn _gcm_ossl_enc_update(ptr ctx, ptr out, ptr n, ptr src, i32 len) i32 as "EVP_EncryptUpdate"
@@ -60,10 +61,10 @@ fn _gcm_copy_from_raw(ptr src, int n) list<int> {
 }
 
 fn _gcm_native_record(bool encrypt, list key, list nonce, list ad, list data, list tag=[]) any {
-   if nonce.len!=12 || (key.len!=16 && key.len!=32) ||
+   if nonce.len!=12 || (key.len!=16 && key.len!=24 && key.len!=32) ||
    (!encrypt && tag.len!=16) || data.len>2147483647 || ad.len>2147483647 { return nil }
    #linux {
-      def ptr cipher=key.len==16 ? _gcm_ossl_aes128() : _gcm_ossl_aes256()
+      def ptr cipher=key.len==16 ? _gcm_ossl_aes128() : (key.len==24 ? _gcm_ossl_aes192() : _gcm_ossl_aes256())
       if !cipher { return nil }
       def ptr ctx=_gcm_ossl_new()
       if !ctx { return nil }
@@ -431,7 +432,7 @@ fn gcm_auth_ghash(list h, list ad, list ciphertext) list {
 fn gcm_encrypt(list key, list nonce, list ad, list plaintext) list {
    "Authenticated Encryption using AES-GCM. Returns [ciphertext, tag]."
    #linux {
-      if plaintext.len>=128 && nonce.len==12 && (key.len==16 || key.len==32) &&
+      if nonce.len==12 && (key.len==16 || key.len==24 || key.len==32) &&
       to_str(__env_get("NY_GCM_DISABLE_ACCEL"))!="1" {
          def native=_gcm_native_record(true,key,nonce,ad,plaintext)
          if is_list(native) && native.len==2 { return native }
@@ -439,13 +440,13 @@ fn gcm_encrypt(list key, list nonce, list ad, list plaintext) list {
          ;; in-language implementation instead of returning an invalid result.
       }
    } #endif
-   def ctx = aes_init(key)
-   def h = aes_encrypt_block(ctx, [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0])
-   def j0 = _gcm_j0(h, nonce)
-   def ciphertext = _gcm_ctr_crypt(ctx, j0, plaintext)
-   def s = gcm_auth_ghash(h, ad, ciphertext)
-   def e0 = aes_encrypt_block(ctx, j0)
-   [ciphertext, _gcm_xor(s, e0, 16)]
+   ;; Never route secret-key record work through aes_init: its compact AES
+   ;; implementation indexes the S-box with secret state. EVP handles Linux
+   ;; records when available; the constant-time bitsliced implementation
+   ;; covers disabled acceleration and other targets.
+   def secure=v_aes_gcm_encrypt(key,nonce,ad,plaintext)
+   if !secure.get("ok",false) { return [] }
+   [secure.get("ct",[]),secure.get("tag",[])]
 }
 
 fn gcm_verify_tag(list a, list b) bool {
@@ -464,19 +465,16 @@ fn gcm_decrypt(list key, list nonce, list ad, list ciphertext, list tag) any {
    "Authenticated AES-GCM decryption. Returns plaintext, or nil when tag verification fails."
    if tag.len != 16 { return nil }
    #linux {
-      if ciphertext.len>=128 && nonce.len==12 && (key.len==16 || key.len==32) &&
+      if nonce.len==12 && (key.len==16 || key.len==24 || key.len==32) &&
       to_str(__env_get("NY_GCM_DISABLE_ACCEL"))!="1" {
          return _gcm_native_record(false,key,nonce,ad,ciphertext,tag)
       }
    } #endif
-   def ctx = aes_init(key)
-   def h = aes_encrypt_block(ctx, [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0])
-   def j0 = _gcm_j0(h, nonce)
-   def s = gcm_auth_ghash(h, ad, ciphertext)
-   def e0 = aes_encrypt_block(ctx, j0)
-   def expected = _gcm_xor(s, e0, 16)
-   if !gcm_verify_tag(expected, tag) { return nil }
-   _gcm_ctr_crypt(ctx, j0, ciphertext)
+   ;; Match the encryption fallback: authenticate and decrypt through the
+   ;; constant-time bitsliced implementation when the EVP path is not active.
+   def secure=v_aes_gcm_decrypt(key,nonce,ad,ciphertext,tag)
+   if !secure.get("ok",false) { return nil }
+   secure.get("pt",[])
 }
 
 fn gcm_recover_keystream(list ct, list known_pt) list {
@@ -745,7 +743,9 @@ fn v_aes_gcm_encrypt(any key, any iv, any aad, any pt) dict {
    def ivb = _to_u8_list(iv)
    def aadb = _to_u8_list(aad)
    def ptb = _to_u8_list(pt)
-   if (kb.len != 16 && kb.len != 32) || ivb.len == 0 {
+   if (kb.len != 16 && kb.len != 24 && kb.len != 32) || ivb.len == 0 {
+      _ = v_zeroize(kb, kb.len)
+      _ = v_zeroize(ptb, ptb.len)
       return {"ok": false, "ct": [], "tag": []}
    }
    def nr = (kb.len / 4) + 6
@@ -757,6 +757,10 @@ fn v_aes_gcm_encrypt(any key, any iv, any aad, any pt) dict {
    def s_enc = _gctr(rk, nr, j0, s)
    _ = v_zeroize(rk, rk.len)
    _ = v_zeroize(h, h.len)
+   _ = v_zeroize(kb, kb.len)
+   _ = v_zeroize(ptb, ptb.len)
+   _ = v_zeroize(j0, j0.len)
+   _ = v_zeroize(s, s.len)
    {"ok": true, "ct": ct, "tag": s_enc}
 }
 
@@ -766,7 +770,9 @@ fn v_aes_gcm_decrypt(any key, any iv, any aad, any ct, any tag) dict {
    def aadb = _to_u8_list(aad)
    def ctb = _to_u8_list(ct)
    def tagb = _to_u8_list(tag)
-   if (kb.len != 16 && kb.len != 32) || ivb.len == 0 || tagb.len != 16 {
+   if (kb.len != 16 && kb.len != 24 && kb.len != 32) || ivb.len == 0 || tagb.len != 16 {
+      _ = v_zeroize(kb, kb.len)
+      _ = v_zeroize(ctb, ctb.len)
       return {"ok": false, "pt": []}
    }
    def nr = (kb.len / 4) + 6
@@ -779,11 +785,21 @@ fn v_aes_gcm_decrypt(any key, any iv, any aad, any ct, any tag) dict {
    if eq_ok != 1 {
       _ = v_zeroize(rk, rk.len)
       _ = v_zeroize(h, h.len)
+      _ = v_zeroize(kb, kb.len)
+      _ = v_zeroize(ctb, ctb.len)
+      _ = v_zeroize(j0, j0.len)
+      _ = v_zeroize(s, s.len)
+      _ = v_zeroize(expected, expected.len)
       return {"ok": false, "pt": []}
    }
    def pt = _gctr(rk, nr, _inc32(j0), ctb)
    _ = v_zeroize(rk, rk.len)
    _ = v_zeroize(h, h.len)
+   _ = v_zeroize(kb, kb.len)
+   _ = v_zeroize(ctb, ctb.len)
+   _ = v_zeroize(j0, j0.len)
+   _ = v_zeroize(s, s.len)
+   _ = v_zeroize(expected, expected.len)
    {"ok": true, "pt": pt}
 }
 
@@ -821,8 +837,16 @@ fn v_aes_gcm_decrypt(any key, any iv, any aad, any ct, any tag) dict {
    def nonce = [0,0,0,0,0,0,0,0,0,0,0,0]
    def empty = gcm_encrypt(key, nonce, [], [])
    assert(empty[0] == [], "empty ciphertext")
-   print("actual tag: " + to_str(empty[1]))
+   assert(bytes_to_hex(empty[1])=="58e2fccefa7e3061367f1d57a4e7455a", "regular GCM API NIST empty-message vector")
    assert(gcm_decrypt(key, nonce, [], empty[0], empty[1]) == [], "empty decrypt")
+   def regular_nist_pt=hex_to_bytes("00000000000000000000000000000000")
+   def regular_nist=gcm_encrypt(key,nonce,[],regular_nist_pt)
+   assert(bytes_to_hex(regular_nist[0])=="0388dace60b6a392f328c2b971b2fe78" &&
+      bytes_to_hex(regular_nist[1])=="ab6e47d42cec13bdf53a67b21257bddf", "regular GCM API NIST 16-byte vector")
+   assert(gcm_decrypt(key,nonce,[],regular_nist[0],regular_nist[1])==regular_nist_pt, "regular GCM API NIST decrypt")
+   mut regular_nist_bad_tag=clone(regular_nist[1])
+   regular_nist_bad_tag[0]=int(regular_nist_bad_tag[0])^1
+   assert(gcm_decrypt(key,nonce,[],regular_nist[0],regular_nist_bad_tag)==nil, "regular GCM API rejects forged tag")
    mut bad_tag = empty[1]
    bad_tag[0] = bad_tag[0] ^ 1
    assert(gcm_decrypt(key, nonce, [], empty[0], bad_tag) == nil, "bad tag rejected")

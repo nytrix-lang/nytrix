@@ -158,7 +158,7 @@ fn startup_config() dict {
    ;; removes that artificial limit on both GL and Vulkan. Vsync remains opt-in
    ;; for users prioritizing tear-free output/power draw over throughput.
    def EDITOR_PRESENT_MODE = common.env_truthy("NY_EDITOR_FAST_PRESENT") ? "immediate" :
-      (common.env_truthy("NY_EDITOR_VSYNC") ? "fifo" : "immediate")
+   (common.env_truthy("NY_EDITOR_VSYNC") ? "fifo" : "immediate")
    def UI_DENSITY = _env_float_between("NY_EDITOR_DENSITY", 0.82, 0.54, 1.25)
    def int FONT_TITLE_SIZE = common.env_int_clamped("NY_EDITOR_TITLE_FONT_SIZE", 24, 8, 96)
    def int FONT_BODY_SIZE = common.env_int_clamped("NY_EDITOR_FONT_SIZE", 16, 8, 96)
@@ -170,7 +170,6 @@ fn startup_config() dict {
 
 fn configure_renderer() {
    ui_dump.apply_verbose_argv()
-
    if common.env_truthy("NY_UI_HEADLESS") { gfx.set_backend_type(gfx.BACKEND_MOCK) }
    else {
       gfx.apply_backend_env()

@@ -55,8 +55,9 @@ fn check(dict data) {
    st.destroy(w)
 }
 use core.os.render.viewer.engine.assets.museum as museum
-def path = museum.park
-mut compact = gltf.load_gltf_file(path)
+use core.os.render.viewer.museum.session as session
+def path = museum.chamber
+mut compact = session.load(path)
 compact["scene_index"] = museum.embedded_scene
 check(compact)
 use core.math.physics.bvh as tri
@@ -103,7 +104,7 @@ fn automatic(dict data) {
    st.destroy(w)
    tri.destroy(floor)
 }
-automatic(gltf.load_gltf_file(museum.mannequin))
+automatic(session.load(museum.mannequin))
 print("REACTION-OK")
 NY
 }

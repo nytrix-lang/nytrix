@@ -21,6 +21,7 @@ use core.os.sys as sys
 use core.checksum as checksum
 
 def int HEAD=17
+def int SRC_BIAS=8-HEAD
 def int META=16
 def int SAVED=49
 def int FACE=16
@@ -32,19 +33,33 @@ def int MAX_BACKING=32768
 def int MAX_CELLS=512
 
 fn _n(ptr p,int k) int { int(read_f(p,k)) }
+
 fn _world(ptr p) ptr { load64(p,64) }
+
 fn _scratch(ptr p) ptr { load64(p,72) }
+
 fn ray_grid(ptr p) ptr { p ? load64(p,120) : 0 }
+
 fn _chunk(ptr p,int id) int { HEAD+id*(META+5*_n(p,3)+2*_n(p,2)*SAVED) }
+
 fn _colors(ptr p,int c) ptr { p+8*(c+META+_n(p,3)) }
+
 fn _records(ptr p,int c) ptr { p+8*(c+META+5*_n(p,3)) }
+
 fn _cells(ptr p) ptr { p+8*_chunk(p,_n(p,0)) }
+
 fn _neighbors(ptr p) ptr { _cells(p)+8*_n(p,1)*_n(p,2) }
+
 fn _faces(ptr p) ptr { _neighbors(p)+8*_n(p,12) }
+
 fn vertices(ptr p) ptr { _faces(p)+8*FACE*(6*_n(p,1)*_n(p,2)+FLOOR) }
+
 fn face_count(ptr p) int { _n(p,6) }
+
 fn floor_bounce(ptr p) f64 { read_f(p,7) }
+
 fn resident_count(ptr p) int { _n(p,5) }
+
 fn stream_revision(ptr p) int { _n(p,11) }
 
 fn create(ptr w,int chunks,int limit,int cells,int volume=256) ptr {
@@ -109,6 +124,7 @@ fn set_cell_color(ptr p,int id,int x,int y,int z,int color) bool {
 }
 
 fn resident(ptr p,int id) bool { p && id>=0 && id<_n(p,4) && _n(p,_chunk(p,id))==2 }
+
 fn _owns(ptr w,int a,int id) bool { _n(w,a+10)==st.COMPOUND && _n(w,a+41)==-2-id }
 
 fn root(ptr p,int id,int index=0) int {
@@ -229,7 +245,7 @@ fn _save(ptr p,int id) bool {
    true
 }
 
-fn _checkpoint_bytes(ptr p) int { 64+8*(_chunk(p,_n(p,4))-HEAD) }
+fn _checkpoint_bytes(ptr p) int { 8*(_chunk(p,_n(p,4))+SRC_BIAS) }
 
 fn checkpoint(ptr p,str path) bool {
    "Save the current registered asset, including all resident and cold fragment states, without evicting live physics."
@@ -250,7 +266,7 @@ fn checkpoint(ptr p,str path) bool {
       if resident(p,i) {
          if !_evictable(p,i) { return false }
          def c=_chunk(p,i)
-         def dst=out+64+8*(c-HEAD)
+         def dst=out+8*(c+SRC_BIAS)
          def n=_serialize(p,i,dst+8*(META+5*_n(p,3)))
          if n<0 { return false }
          write_f(dst,11,float(n))
@@ -296,8 +312,8 @@ fn _valid_records(ptr p,ptr chunk,ptr seen) bool {
       def j=i*SAVED
       def count=read_f(data,j+48)
       if !(count>=1.0 && count<=float(int(n)-i-1)) || float(int(count))!=count ||
-         read_f(data,j+10)!=float(st.COMPOUND) || read_f(data,j+11)!=float(st.DYNAMIC) ||
-         !(read_f(data,j+6)>0.0 && read_f(data,j+6)<=1e12) { return false }
+      read_f(data,j+10)!=float(st.COMPOUND) || read_f(data,j+11)!=float(st.DYNAMIC) ||
+      !(read_f(data,j+6)>0.0 && read_f(data,j+6)<=1e12) { return false }
       mut k=0
       while k<14 {
          if !_finite(read_f(data,j+k)) { return false }
@@ -357,8 +373,8 @@ fn restore(ptr p,str path) bool {
    defer { free(blob) }
    if !_read_checkpoint(path,blob,size) { return false }
    if read_f(blob,0)!=1314289713.0 || read_f(blob,1)!=1.0 ||
-      read_f(blob,2)!=read_f(p,4) || read_f(blob,3)!=read_f(p,2) ||
-      read_f(blob,4)!=read_f(p,3) || read_f(blob,5)!=read_f(p,1) || !_finite(read_f(blob,6)) { return false }
+   read_f(blob,2)!=read_f(p,4) || read_f(blob,3)!=read_f(p,2) ||
+   read_f(blob,4)!=read_f(p,3) || read_f(blob,5)!=read_f(p,1) || !_finite(read_f(blob,6)) { return false }
    def crc=read_f(blob,7)
    write_f(blob,7,0.0)
    if crc!=float(checksum.crc32_raw(0,blob,size)) { return false }
@@ -368,11 +384,11 @@ fn restore(ptr p,str path) bool {
    mut count,rows=0,0
    mut i=0
    while i<_n(p,4) {
-      def c=_chunk(p,i)
-      def src=blob+64+8*(c-HEAD)
+      def int ci=_chunk(p,i)
+      def src=blob+8*(ci+SRC_BIAS)
       ;; Initial layout, occupancy and colors identify the exact asset.
-      if memcmp(src+16,p+8*(c+2),9*8)!=0 ||
-         memcmp(src+8*META,p+8*(c+META),40*_n(p,3))!=0 { return false }
+      if memcmp(src+16,p+8*(ci+2),9*8)!=0 ||
+      memcmp(src+8*META,p+8*(ci+META),40*_n(p,3))!=0 { return false }
       def state=read_f(src,0)
       if state!=1.0 && state!=2.0 && state!=3.0 { return false }
       if state!=1.0 && !_valid_records(p,src,seen) { return false }
@@ -398,11 +414,12 @@ fn restore(ptr p,str path) bool {
    write_f(w,8,read_f(blob,6))
    i=0
    while i<_n(p,4) {
-      def c=_chunk(p,i)
-      def src=blob+64+8*(c-HEAD)
-      memcpy(p+8*c,src,8*(_chunk(p,i+1)-c))
-      if _n(p,c)==2 {
-         write_f(p,c,3.0)
+      def int ck=_chunk(p,i)
+      def int ck_words=META+5*_n(p,3)+2*_n(p,2)*SAVED
+      def src=blob+8*(ck+SRC_BIAS)
+      memcpy(p+8*ck,src,8*ck_words)
+      if _n(p,ck)==2 {
+         write_f(p,ck,3.0)
          if !_load(p,i) { return false }
       }
       i+=1
@@ -536,7 +553,8 @@ fn release(ptr p) {
       i+=1
    }
    vox.release(_scratch(p))
-   raster.release(load64(p,128))
+   def rctx=load64(p,128)
+   if rctx > 0 { raster.release(rctx) }
    ray.release(ray_grid(p))
    free(p)
 }
@@ -644,9 +662,9 @@ fn _build_ray_grid(ptr p,ptr cells,int n,bool gpu_raster) bool {
          mut ctx=load64(p,128)
          if !ctx {
             ctx=raster.create(grid)
-            store64(p,ctx,128)
+            store64(p,ctx ? ctx : -1,128)
          }
-         if ctx && raster.run(ctx,grid) { return true }
+         if ctx > 0 && raster.run(ctx,grid) { return true }
       }
       ray.raster_cpu(grid)
    }
@@ -911,7 +929,7 @@ fn receiver_atlas(ptr p,ptr pixels,int res,int tiles,f64 ox,f64 oy,f64 oz,f64 st
             receiver_sample(p,x,y,z,q,80)
             def r,g,b=read_f(q,80),read_f(q,81),read_f(q,82)
             def color=int(255.0*sqrt(low(1.0,r)))|(int(255.0*sqrt(low(1.0,g)))<<8)|
-               (int(255.0*sqrt(low(1.0,b)))<<16)|0xff000000
+            (int(255.0*sqrt(low(1.0,b)))<<16)|0xff000000
             def px=ix+(iz%tiles)*res
             def py=iy+int(iz/tiles)*res
             store32(pixels,color,4*(px+py*width))

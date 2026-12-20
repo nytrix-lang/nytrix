@@ -114,6 +114,7 @@ def dict mat_record=sc.get("mat_records",[]).get(0,{})
 for slot in ["base","normal","metallic_roughness","occlusion","emissive"] {
    assert(int(mat_record.get(slot,-1))>=0,"loaded texture "+slot)
 }
+
 assert(int(mat_record.get("metallic_roughness_uv_set",-1))==1 && int(mat_record.get("occlusion_uv_set",-1))==0,"separate MR and AO UV sets")
 def vp=gfx.mat4_identity()
 
@@ -151,10 +152,12 @@ for i in range(320*240) {
    if a!=b { changed+=1 }
    for c in range(4) { max_error=max(max_error,abs(int(load8(indexed,i*4+c))-int(load8(task,i*4+c)))) }
 }
+
 print("GLTF-MESH-MATERIAL",lit_pixels,changed,max_error)
 assert(lit_pixels>8000 && load32(indexed,(100*320+100)*4)!=load32(indexed,(100*320+220)*4),"nonuniform lit material actually rasterized")
 assert(memcmp(indexed,task,320*240*4)==0,"loaded textured PBR and next UI draw match indexed")
 free(indexed,task)
+
 ;; A live alpha-mode edit must still use the indexed path with culling
 ;; enabled, despite resident task data on the mesh.
 def ptr slab=__ffi_untag_ptr(mesh.get("material_slab",0))

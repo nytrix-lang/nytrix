@@ -6,6 +6,7 @@
 #include "base/compat.h"
 #include "code/backend/core/nyr.h"
 #include "code/backend/passes/util.h"
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -393,15 +394,15 @@ static bool cfg_dominates_bit_debug(const nyr_cfg_t *cfg, size_t dominator,
 }
 
 static bool nir_value_dominates_use(const nyr_func_t *f, const nyr_cfg_t *cfg,
-                                    const int *definitions, int value,
+                                    const size_t *definitions, int value,
                                     size_t use, char *err, size_t err_len,
                                     const nyr_inst_t *in) {
-  if (!nir_value_valid(f, value) || !definitions || definitions[value] < 0) {
+  if (!nir_value_valid(f, value) || !definitions || !definitions[value]) {
     char detail[64];
     snprintf(detail, sizeof(detail), "value v%d has no definition", value);
     return nir_verify_inst_err(f, err, err_len, in, use, detail);
   }
-  size_t def = (size_t)definitions[value];
+  size_t def = definitions[value] - 1;
   size_t def_block = cfg->inst_block[def];
   size_t use_block = cfg->inst_block[use];
   /*
@@ -414,7 +415,13 @@ static bool nir_value_dominates_use(const nyr_func_t *f, const nyr_cfg_t *cfg,
   if ((def_block == use_block && def < use) ||
       (def_block != use_block && nyr_cfg_dominates(cfg, def_block, use_block)))
     return true;
-  if (getenv("NY_DEBUG_DOM")) {
+  static _Atomic int dbg_dom_cached = -1;
+  int dbg_dom = atomic_load_explicit(&dbg_dom_cached, memory_order_relaxed);
+  if (dbg_dom < 0) {
+    dbg_dom = getenv("NY_DEBUG_DOM") != NULL ? 1 : 0;
+    atomic_store_explicit(&dbg_dom_cached, dbg_dom, memory_order_relaxed);
+  }
+  if (dbg_dom) {
     fprintf(stderr,
             "[dom-debug] def_block=%zu (label=%lld reachable=%d) "
             "use_block=%zu (label=%lld reachable=%d)\n",
@@ -1488,20 +1495,41 @@ static bool nir_verify_ownership_flow(const nyr_func_t *f, char *err,
 
 static bool nir_verify_dominance(const nyr_func_t *f, char *err,
                                  size_t err_len) {
+  bool needs_cfg = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    nyr_op_t op = f->data[i].op;
+    if (op == NYIR_BR || op == NYIR_BR_IF || op == NYIR_BR_INDIRECT ||
+        op == NYIR_PHI || op == NYIR_LABEL) {
+      needs_cfg = true;
+      break;
+    }
+  }
+  /*
+   * Single-block functions without branches, labels, or PHIs have every
+   * instruction in reachable block 0; the sequential defined[] check in
+   * nir_verify_impl already proves strict def < use dominance.
+   */
+  if (!needs_cfg)
+    return true;
   nyr_cfg_t cfg = {0};
   if (!nyr_cfg_build(f, &cfg))
     return nyr_err(err, err_len, "native NYIR verify: cannot build CFG");
-  /*
-   * value -> defining instruction index, used by the dominance checks
-   * below.  NULL when next_value <= 0; the CHECK_DOMINATES paths already
-   * tolerate a NULL map (they test definitions[value] < 0 first).  The
-   * fill loop previously ran unconditionally outside the next_value > 0
-   * guard; the helper now owns both the guard and the dst bounds check.
-   */
-  int *definitions = nyr_build_defs(f);
-  if (f->next_value > 0 && !definitions) {
-    nyr_cfg_free(&cfg);
-    return nyr_err(err, err_len, "native NYIR verify: out of memory");
+  const size_t *definitions = NULL;
+  size_t *owned_definitions = NULL;
+  if (nir_verify_func == f && nir_verify_definitions) {
+    definitions = nir_verify_definitions;
+  } else if (f->next_value > 0) {
+    owned_definitions = calloc((size_t)f->next_value, sizeof(*owned_definitions));
+    if (!owned_definitions) {
+      nyr_cfg_free(&cfg);
+      return nyr_err(err, err_len, "native NYIR verify: out of memory");
+    }
+    for (size_t i = 0; i < f->len; ++i) {
+      int dst = f->data[i].dst;
+      if (dst >= 0 && dst < f->next_value)
+        owned_definitions[dst] = i + 1;
+    }
+    definitions = owned_definitions;
   }
 
 #define CHECK_DOMINATES(value)                                                 \
@@ -1518,21 +1546,21 @@ static bool nir_verify_dominance(const nyr_func_t *f, char *err,
       size_t phi_block = cfg.inst_block[i];
       for (size_t k = 0; k < in->phi_incoming_len; ++k) {
         int pred = -1;
-        for (size_t b = 0; b < cfg.block_count; ++b)
-          if (cfg.block_label[b] == in->phi_incoming[k].predecessor_label) {
-            pred = (int)b;
-            break;
-          }
+        size_t pred_b = 0;
+        if (nyr_cfg_block_for_label(&cfg, in->phi_incoming[k].predecessor_label,
+                                    &pred_b))
+          pred = (int)pred_b;
         int value = in->phi_incoming[k].value;
         if (pred >= 0 && !cfg.reachable[pred])
           continue;
-        if (pred < 0 || value < 0 || !definitions || definitions[value] < 0 ||
-            !nyr_cfg_dominates(&cfg, cfg.inst_block[(size_t)definitions[value]],
+        size_t def_1b = (value >= 0 && value < f->next_value && definitions)
+                            ? definitions[value]
+                            : 0;
+        if (pred < 0 || !def_1b ||
+            !nyr_cfg_dominates(&cfg, cfg.inst_block[def_1b - 1],
                                (size_t)pred)) {
           char reason[160];
-          int def_at = value >= 0 && value < f->next_value && definitions
-                           ? definitions[value]
-                           : -1;
+          int def_at = def_1b ? (int)(def_1b - 1) : -1;
           size_t def_block =
               def_at >= 0 ? cfg.inst_block[(size_t)def_at] : SIZE_MAX;
           snprintf(reason, sizeof(reason),
@@ -1654,12 +1682,12 @@ static bool nir_verify_dominance(const nyr_func_t *f, char *err,
     }
   }
 #undef CHECK_DOMINATES
-  free(definitions);
+  free(owned_definitions);
   nyr_cfg_free(&cfg);
   return true;
 fail:
 #undef CHECK_DOMINATES
-  free(definitions);
+  free(owned_definitions);
   nyr_cfg_free(&cfg);
   return false;
 }
@@ -3331,7 +3359,13 @@ static bool nir_verify_impl(const nyr_func_t *f, char *err, size_t err_len) {
       break;
     case NYIR_STORE_LOCAL:
       if (in->imm < 0 || in->a < 0 || !nir_value_defined(f, defined, in->a)) {
-        if (getenv("NYC_KERNEL_COMPAT")) {
+        static _Atomic int kcompat_cached = -1;
+        int kcompat = atomic_load_explicit(&kcompat_cached, memory_order_relaxed);
+        if (kcompat < 0) {
+          kcompat = getenv("NYC_KERNEL_COMPAT") != NULL ? 1 : 0;
+          atomic_store_explicit(&kcompat_cached, kcompat, memory_order_relaxed);
+        }
+        if (kcompat) {
           /*
            * Allow in kernel compat for trace macros
            */

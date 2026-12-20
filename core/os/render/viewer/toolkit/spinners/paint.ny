@@ -9,29 +9,36 @@ use core.str as str
 
 def f64 PI=3.141592653589793
 def f64 TAU=6.283185307179586
+
 ;; Hard bounds protect custom counts, extreme sizes and invalid caller data.
 def int COMMAND_LIMIT=8192
 def int POINT_LIMIT=1024
 
 fn _finite(f64 x) bool { x>= -1000000.0 && x<=1000000.0 }
+
 fn num(dict o,str key,f64 fallback) f64 {
    def any raw=o.get(key,fallback)
    if !is_int(raw) && !is_float(raw) { return fallback }
    def f64 value=float(raw)
    _finite(value) ? value : fallback
 }
+
 fn count(dict o,str key,int fallback,int lo=1,int hi=128) int {
    int(clamp(num(o,key,float(fallback)),float(lo),float(hi)))
 }
+
 fn flag(dict o,str key,bool fallback) bool {
    def any v=o.get(key,fallback)
    if is_bool(v) || is_int(v) { return bool(v) }
    fallback
 }
+
 fn _byte(f64 x) int { int(clamp(x,0.0,1.0)*255.0+0.5) }
+
 fn pack(f64 r,f64 g,f64 b,f64 a=1.0) int {
    _byte(r)|(_byte(g)<<8)|(_byte(b)<<16)|(_byte(a)<<24)
 }
+
 fn ink(dict o,str key,int fallback) int {
    def any v=o.get(key,fallback)
    if is_int(v) { return int(v)&0xffffffff }
@@ -40,11 +47,14 @@ fn ink(dict o,str key,int fallback) int {
    }
    fallback
 }
+
 fn fade(int color,f64 alpha) int {
    def f64 a=float((color>>24)&255)*clamp(alpha,0.0,1.0)
    (color&0xffffff)|(int(a+0.5)<<24)
 }
+
 fn lerp(f64 a,f64 b,f64 t) f64 { a+(b-a)*t }
+
 fn mix(int a,int b,f64 t) int {
    def f64 f=clamp(t,0.0,1.0)
    mut int v=0
@@ -55,12 +65,15 @@ fn mix(int a,int b,f64 t) int {
    }
    v
 }
+
 fn mod(f64 x,f64 period) f64 {
    if !_finite(x) || period<=0.0000001 || !_finite(period) { return 0.0 }
    def f64 p=fmod(x,period)
    p<0.0 ? p+period : p
 }
+
 fn fract(f64 x) f64 { mod(x,1.0) }
+
 fn hsv(f64 hue,f64 sat,f64 val,f64 alpha=1.0) int {
    def f64 h=fract(hue)*6.0,s=clamp(sat,0.0,1.0),v=clamp(val,0.0,1.0)
    def int i=int(floor(h))
@@ -74,6 +87,7 @@ fn hsv(f64 hue,f64 sat,f64 val,f64 alpha=1.0) int {
       _ -> pack(v,p,q,alpha)
    }
 }
+
 fn rgb_hsv(int color) list {
    def f64 r=float(color&255)/255.0,g=float((color>>8)&255)/255.0,b=float((color>>16)&255)/255.0
    def f64 v=max(r,max(g,b)),lo=min(r,min(g,b)),d=v-lo
@@ -85,21 +99,27 @@ fn rgb_hsv(int color) list {
    }
    [fract(h/6.0),v>0.0 ? d/v : 0.0,v,float((color>>24)&255)/255.0]
 }
+
 fn polar(f64 radius,f64 angle,f64 x=0.0,f64 y=0.0) list { [x+radius*cos(angle),y+radius*sin(angle)] }
+
 fn rot(list p,f64 angle) list {
    def f64 x=float(p[0]),y=float(p[1]),co=cos(angle),si=sin(angle)
    [x*co-y*si,x*si+y*co]
 }
+
 fn segments(f64 radius) int {
    ;; Conservative chord error at the nominal logical scale; renderer
    ;; increases arc tessellation with physical DPI when necessary.
    int(clamp(float(ceil(TAU*sqrt(max(1.0,radius)/2.0))),12.0,128.0))
 }
+
 fn _quad(f64 t) f64 { t<0.5 ? 2.0*t*t : -1.0+(4.0-2.0*t)*t }
+
 fn _expo(f64 t) f64 {
    if t==0.0 || t==1.0 { return t }
    t<0.5 ? 0.5*pow(2.0,20.0*t-10.0) : 0.5*(2.0-pow(2.0,-20.0*t+10.0))
 }
+
 fn _elastic(f64 t,f64 amplitude,f64 period) f64 {
    if t==0.0 || t==1.0 { return t }
    def f64 p=max(0.00001,abs(period)),a=max(1.0,amplitude)
@@ -108,6 +128,7 @@ fn _elastic(f64 t,f64 amplitude,f64 period) f64 {
    if u<1.0 { return -0.5*a*pow(2.0,10.0*(u-1.0))*sin((u-1.0-s)*TAU/p) }
    a*pow(2.0,-10.0*(u-1.0))*sin((u-1.0-s)*TAU/p)*0.5+1.0
 }
+
 fn ease(int mode,list params) f64 {
    ;; Upstream e_ease_* modes 0..8, with bounded inputs and the same
    ;; equations. Gravity's 0.01s integration is evaluated analytically.
@@ -133,6 +154,7 @@ fn ease(int mode,list params) f64 {
 fn context(f64 radius,f64 seconds,int color=0xffffffff,int bg=0x80ffffff,int alt=0xff0000ff,f64 font_size=13.0,dict metrics=dict(0)) dict {
    {"radius":clamp(radius,1.0,256.0),"time":_finite(seconds) ? seconds : 0.0,"color":color,"bg":bg,"alt":alt,"font_size":clamp(font_size,1.0,96.0),"metrics":metrics,"commands":[],"clip_depth":0,"truncated":false}
 }
+
 @noinline
 @effects(all)
 fn emit(dict c,list cmd) {
@@ -140,7 +162,9 @@ fn emit(dict c,list cmd) {
    if items.len>=COMMAND_LIMIT { c["truncated"]=true return }
    c["commands"]=items.append(cmd)
 }
+
 fn _pos(f64 x,f64 y) bool { _finite(x) && _finite(y) }
+
 fn _points(list points) bool {
    if points.len<2 || points.len>POINT_LIMIT { return false }
    for raw in points {
@@ -149,14 +173,17 @@ fn _points(list points) bool {
    }
    true
 }
+
 @noinline
 @effects(all)
 fn dot(dict c,f64 x,f64 y,f64 radius,int color) {
    if _pos(x,y) && radius>0.0 && _finite(radius) && ((color>>24)&255)!=0 { emit(c,["dot",x,y,radius,color]) }
 }
+
 @noinline
 @effects(all)
 fn ring(dict c,f64 x,f64 y,f64 radius,f64 width,int color) { arc(c,x,y,radius,0.0,TAU,width,color) }
+
 @noinline
 @effects(all)
 fn arc(dict c,f64 x,f64 y,f64 radius,f64 start,f64 end,f64 width,int color) {
@@ -164,6 +191,7 @@ fn arc(dict c,f64 x,f64 y,f64 radius,f64 start,f64 end,f64 width,int color) {
    def f64 sweep=clamp(end-start,-TAU*8.0,TAU*8.0),a=mod(start,TAU)
    emit(c,["arc",x,y,radius,a,a+sweep,width,color])
 }
+
 @noinline
 @effects(all)
 fn sector(dict c,f64 x,f64 y,f64 radius,f64 start,f64 end,int color) {
@@ -171,11 +199,13 @@ fn sector(dict c,f64 x,f64 y,f64 radius,f64 start,f64 end,int color) {
    def f64 a=mod(start,TAU)
    emit(c,["sector",x,y,radius,a,a+clamp(end-start,-TAU,TAU),color])
 }
+
 @noinline
 @effects(all)
 fn line(dict c,f64 x1,f64 y1,f64 x2,f64 y2,f64 width,int color) {
    if _pos(x1,y1) && _pos(x2,y2) && _finite(width) && width>0.0 && ((color>>24)&255)!=0 { emit(c,["line",x1,y1,x2,y2,width,color]) }
 }
+
 @noinline
 @effects(all)
 fn rect(dict c,f64 x1,f64 y1,f64 x2,f64 y2,int color,f64 rounding=0.0) {
@@ -183,6 +213,7 @@ fn rect(dict c,f64 x1,f64 y1,f64 x2,f64 y2,int color,f64 rounding=0.0) {
       emit(c,["rect",min(x1,x2),min(y1,y2),max(x1,x2),max(y1,y2),color,max(0.0,rounding)])
    }
 }
+
 @noinline
 @effects(all)
 fn outline(dict c,f64 x1,f64 y1,f64 x2,f64 y2,f64 width,int color,f64 rounding=0.0) {
@@ -190,16 +221,19 @@ fn outline(dict c,f64 x1,f64 y1,f64 x2,f64 y2,f64 width,int color,f64 rounding=0
       emit(c,["outline",min(x1,x2),min(y1,y2),max(x1,x2),max(y1,y2),width,color,max(0.0,rounding)])
    }
 }
+
 @noinline
 @effects(all)
 fn poly(dict c,list points,int color) {
    if points.len>=3 && _points(points) && ((color>>24)&255)!=0 { emit(c,["poly",points,color]) }
 }
+
 @noinline
 @effects(all)
 fn path(dict c,list points,f64 width,int color,bool closed=false) {
    if _points(points) && width>0.0 && _finite(width) && ((color>>24)&255)!=0 { emit(c,["path",points,width,color,closed]) }
 }
+
 @noinline
 @effects(all)
 fn clip(dict c,list r) {
@@ -208,6 +242,7 @@ fn clip(dict c,list r) {
    emit(c,["clip",r])
    c["clip_depth"]=int(c.get("clip_depth",0))+1
 }
+
 @noinline
 @effects(all)
 fn unclip(dict c) {
@@ -215,6 +250,7 @@ fn unclip(dict c) {
    emit(c,["unclip"])
    c["clip_depth"]=int(c["clip_depth"])-1
 }
+
 fn chars(str s) list {
    ;; Split by Unicode scalar, not UTF-8 bytes. The cap bounds text effects.
    mut list out=[]
@@ -229,12 +265,14 @@ fn chars(str s) list {
    }
    out
 }
+
 fn measure(dict c,str value,f64 size) list {
    def dict metrics=c.get("metrics",{})
    mut f64 width=0.0
    for ch in chars(value) { width+=float(metrics.get(ch,0.60))*size }
    [width,size*float(c.get("line_ratio",1.0))]
 }
+
 @noinline
 @effects(all)
 fn text(dict c,f64 x,f64 y,str value,f64 size,int color,f64 rotation=0.0,f64 sx=1.0,f64 sy=1.0,list pivot=[],list perspective=[]) {

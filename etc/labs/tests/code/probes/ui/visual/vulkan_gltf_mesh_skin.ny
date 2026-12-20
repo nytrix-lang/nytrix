@@ -9,6 +9,7 @@ use core.os.render.backend.vk as vk
 use core.os.render.backend.vk.geometry.tasks as tasks
 
 def str probe=common.env_trim("NY_UI_SKIN_ATTRIBUTE_SPV")
+
 if probe.len>0 { gfx.renderer_config(false,true,"",probe,1) }
 assert(gfx.set_backend_type(gfx.BACKEND_VK) && gfx.init_window(320,240,"glTF mesh skin",0,false,false,1),"Vulkan window")
 assert(tasks.available(),"task mesh device")
@@ -43,11 +44,13 @@ def ptr bind_gpu=__ffi_untag_ptr(capture(sc,0.0,true))
 assert(memcmp(bind_cpu,bind_gpu,320*240*4)==0,"bind pose parity")
 def ptr moved_cpu=__ffi_untag_ptr(capture(sc,1.0,false))
 def ptr moved_gpu=__ffi_untag_ptr(capture(sc,1.0,true))
+
 if memcmp(moved_cpu,moved_gpu,320*240*4)!=0 {
    mut int n=0
    for i in range(320*240) { if load32(moved_cpu,i*4)!=load32(moved_gpu,i*4) { n+=1 } }
    print("GLTF-DIFF",n)
 }
+
 assert(memcmp(moved_cpu,moved_gpu,320*240*4)==0,"animated pose parity")
 assert(memcmp(bind_cpu,moved_cpu,320*240*4)!=0,"animation changes actual rendered pixels")
 free(bind_cpu,bind_gpu,moved_cpu,moved_gpu)

@@ -1,0 +1,75 @@
+shape wycheproof_rsa_pkcs1_and_pss_full_vectors {
+  suite "native"
+  family "net"
+  generator "deterministic"
+  features [crypto rsa-pkcs1 rsa-pss wycheproof]
+  timeout 240
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.parse.data.json (json_decode)
+use core.math.bin (bytes_to_long)
+use core.math.public_key.rsa.pkcs1_v15 (rsa_pkcs1_v15_verify)
+use core.math.public_key.rsa.pss (rsa_pss_verify)
+
+fn check_rsa_suite(str path,str kind,int want_valid,int want_invalid,int want_acceptable=0,
+   int want_policy_reject=0) int {
+   def parsed=json_decode(unwrap(file_read(path)))
+   def groups=parsed.get("testGroups",[])
+   mut valid_count=0
+   mut invalid_count=0
+   mut acceptable_count=0
+   mut policy_reject_count=0
+   mut failures=[]
+   mut group_index=0
+   while group_index<groups.len {
+      def group=groups.get(group_index,{})
+      def pub=group.get("publicKey",{})
+      def modulus=bytes_to_long(to_str(pub.get("modulus","")).unhex())
+      def exponent=bytes_to_long(to_str(pub.get("publicExponent","")).unhex())
+      def tests=group.get("tests",[])
+      mut test_index=0
+      while test_index<tests.len {
+         def test=tests.get(test_index,{})
+         def msg=to_str(test.get("msg","")).unhex()
+         def signature=to_str(test.get("sig","")).unhex()
+         def result=to_str(test.get("result",""))
+         def accepted=kind=="pkcs1" ?
+            rsa_pkcs1_v15_verify(msg,signature,exponent,modulus,"sha256") :
+            rsa_pss_verify(msg,signature,exponent,modulus,"sha256",32)
+         if result=="valid" {
+            valid_count+=1
+            if exponent<65537 {
+               policy_reject_count+=1
+               if accepted { failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" weak exponent accepted") }
+            } elif !accepted { failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" valid signature rejected") }
+         } elif result=="invalid" {
+            invalid_count+=1
+            if accepted { failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" invalid signature accepted") }
+         } elif result=="acceptable" {
+            acceptable_count+=1
+         } else {
+            failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" unknown result")
+         }
+         test_index+=1
+      }
+      group_index+=1
+   }
+   if failures.len>0 {
+      mut i=0
+      while i<failures.len { print("Wycheproof RSA "+kind+" failure: "+to_str(failures.get(i,""))) i+=1 }
+   }
+   assert(valid_count==want_valid && invalid_count==want_invalid && acceptable_count==want_acceptable &&
+      policy_reject_count==want_policy_reject,
+      "execute all RSA "+kind+" vectors")
+   assert(failures.len==0,"RSA "+kind+" Wycheproof valid and invalid vectors pass")
+   valid_count+invalid_count+acceptable_count
+}
+
+def pkcs_count=check_rsa_suite("etc/assets/dict/crypto/wycheproof/rsa_signature_2048_sha256_test.json","pkcs1",9,249,1,2)
+def pss_count=check_rsa_suite("etc/assets/dict/crypto/wycheproof/rsa_pss_2048_sha256_mgf1_32_test.json","pss",63,45)
+print("Wycheproof RSA PKCS#1 and PSS passed "+to_str(pkcs_count+pss_count)+
+   " vectors (weak exponent policy rejections="+to_str(2)+")")
+NY
+}

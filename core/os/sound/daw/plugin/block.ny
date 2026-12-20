@@ -11,6 +11,7 @@ comptime template _block_layout(capacity) {
    def int output_left=8*${capacity}
    def int output_right=12*${capacity}
 }
+
 comptime emit _block_layout(512)
 
 fn create() ptr { zalloc(16*frames) }

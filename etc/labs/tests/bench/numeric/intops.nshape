@@ -7,7 +7,11 @@ shape intops {
   source ny <<'NY'
 use core
 use core.os.time
-def int n = 200000
+use core.os.prim (env)
+use core.common (parse_nonneg_int)
+;; The trip count is runtime input so neither compiler can fold the loop.
+def int n_in = parse_nonneg_int(env("NYTRIX_BENCH_INTOPS_N"))
+def int n = n_in == 0 ? 200000 : n_in
 def int start = ticks()
 mut int acc = 0
 mut int i = 1
@@ -37,7 +41,9 @@ static int64_t now_ns(void) {
 }
 
 int main(void) {
-    const int n = 200000;
+    const char *input = getenv("NYTRIX_BENCH_INTOPS_N");
+    long long parsed = input ? strtoll(input, NULL, 10) : 0;
+    const int n = parsed > 0 ? (int)parsed : 200000;
     const int xs[4] = {3, 7, 11, 13};
     int64_t acc = 0;
     int64_t start = now_ns();

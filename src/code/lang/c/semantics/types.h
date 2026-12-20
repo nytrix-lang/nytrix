@@ -231,6 +231,9 @@ static c_type_t c_remove_pointer_levels(c_type_t type, unsigned levels) {
     case C_C128_PTR:
       type = C_C128;
       break;
+    case C_C_LDOUBLE_PTR:
+      type = C_C_LDOUBLE;
+      break;
     case C_AGG_ARRAY_PTR:
       type = C_AGG_PTR;
       break;
@@ -360,7 +363,7 @@ static bool c_type_is_arithmetic_pointer(c_type_t type) {
          type == C_CHAR_PTR_PTR || type == C_I8_PTR_PTR ||
          type == C_U16_PTR_PTR || type == C_OPAQUE_PTR_PTR ||
          type == C_OPAQUE_PTR_PTR_PTR || type == C_AGG_PTR_PTR ||
-         type == C_VOID_PTR || type == C_AGG_ARRAY_PTR;
+         type == C_VOID_PTR || type == C_AGG_ARRAY_PTR || type == C_C_LDOUBLE_PTR;
 }
 
 static int64_t c_pointer_scale(nyc_abi_t abi, c_type_t type) {
@@ -374,6 +377,8 @@ static int64_t c_pointer_scale(nyc_abi_t abi, c_type_t type) {
     return 8;
   if (type == C_C128_PTR)
     return 16;
+  if (type == C_C_LDOUBLE_PTR)
+    return (int64_t)c_type_size(abi, C_C_LDOUBLE);
   return (int64_t)c_type_size(abi, C_VOID_PTR);
 }
 

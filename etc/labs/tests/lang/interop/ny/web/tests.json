@@ -1,7 +1,7 @@
 [
   {
     "id": "time-now",
-    "source": "etc/labs/tests/lang/interop/web/time.nshape",
+    "source": "etc/labs/tests/lang/interop/ny/web/time.nshape",
     "route": "app",
     "virtual_time_ms": 16000,
     "required_regex": [
@@ -12,7 +12,7 @@
   },
   {
     "id": "time-sleep",
-    "source": "etc/labs/tests/lang/interop/web/time.nshape",
+    "source": "etc/labs/tests/lang/interop/ny/web/time.nshape",
     "route": "app",
     "virtual_time_ms": 16000,
     "required_regex": [
@@ -23,7 +23,7 @@
   },
   {
     "id": "filesystem-directories",
-    "source": "etc/labs/tests/lang/interop/web/filesystem.nshape",
+    "source": "etc/labs/tests/lang/interop/ny/web/filesystem.nshape",
     "route": "app",
     "virtual_time_ms": 16000,
     "required": [
@@ -35,7 +35,7 @@
   },
   {
     "id": "network-fetch",
-    "source": "etc/labs/tests/lang/interop/web/network.nshape",
+    "source": "etc/labs/tests/lang/interop/ny/web/network.nshape",
     "route": "app",
     "virtual_time_ms": 16000,
     "required": [
@@ -46,7 +46,7 @@
   },
   {
     "id": "clipboard",
-    "source": "etc/labs/tests/lang/interop/web/clipboard.nshape",
+    "source": "etc/labs/tests/lang/interop/ny/web/clipboard.nshape",
     "route": "app",
     "virtual_time_ms": 16000,
     "clipboard": true,
@@ -60,7 +60,7 @@
   },
   {
     "id": "websocket-lifecycle",
-    "source": "etc/labs/tests/lang/interop/web/network.nshape",
+    "source": "etc/labs/tests/lang/interop/ny/web/network.nshape",
     "route": "app",
     "skip_headless": true,
     "virtual_time_ms": 16000,
@@ -75,7 +75,7 @@
   },
   {
     "id": "websocket-echo",
-    "source": "etc/labs/tests/lang/interop/web/network.nshape",
+    "source": "etc/labs/tests/lang/interop/ny/web/network.nshape",
     "route": "app",
     "virtual_time_ms": 3000,
     "websocket_echo": true,
@@ -91,7 +91,7 @@
   },
   {
     "id": "websocket-rejection",
-    "source": "etc/labs/tests/lang/interop/web/network.nshape",
+    "source": "etc/labs/tests/lang/interop/ny/web/network.nshape",
     "route": "app",
     "virtual_time_ms": 16000,
     "required_regex": [
@@ -103,7 +103,7 @@
   },
   {
     "id": "cmp",
-    "source": "etc/labs/tests/lang/interop/web/renderer.nshape",
+    "source": "etc/labs/tests/lang/interop/ny/web/renderer.nshape",
     "shape": "test_cmp",
     "route": "app",
     "virtual_time_ms": 8000,
@@ -116,7 +116,7 @@
   },
   {
     "id": "zz-tex",
-    "source": "etc/labs/tests/lang/interop/web/renderer.nshape",
+    "source": "etc/labs/tests/lang/interop/ny/web/renderer.nshape",
     "shape": "test_zz_tex",
     "route": "app",
     "virtual_time_ms": 8000,

@@ -578,6 +578,30 @@ static int sb_add_json_str(sb_t *sb, const char *s) {
   return sb_add_json_strn(sb, s ? s : "", s ? strlen(s) : 0);
 }
 
+/*
+ * JSON embedded in a script element must not contain literal '<' bytes.
+ * HTML tokenization happens before JS/JSON parsing, even inside strings.
+ * Escape only at the HTML boundary so other JSON consumers see unchanged
+ * data and browsers recover the original source text when parsing it.
+ */
+static int sb_add_script_json(sb_t *sb, const char *json) {
+  const char *lt;
+  while ((lt = strchr(json, '<')) != NULL) {
+    if (!sb_addn(sb, json, (size_t)(lt - json)) ||
+        !sb_add(sb, "\\u003c"))
+      return 0;
+    json = lt + 1;
+  }
+  return sb_add(sb, json);
+}
+
+static int sb_add_script_json_str(sb_t *sb, const char *s) {
+  sb_t json = {0};
+  int ok = sb_add_json_str(&json, s) && sb_add_script_json(sb, json.data);
+  free(json.data);
+  return ok;
+}
+
 static char *strndup0(const char *s, size_t n) {
   char *p = (char *)malloc(n + 1);
   if (!p)
@@ -3971,7 +3995,10 @@ static char *replace_doc_template(const char *tpl, const char *data,
   const char *p = tpl;
   while (*p) {
     if (strncmp(p, "DATA_PLACEHOLDER", 16) == 0) {
-      sb_add(&out, data);
+      if (!sb_add_script_json(&out, data)) {
+        free(out.data);
+        return NULL;
+      }
       p += 16;
     } else if (strncmp(p, "SCRIPT_PLACEHOLDER", 18) == 0) {
       sb_add(&out, script);
@@ -4241,7 +4268,7 @@ static void append_site_ld_json(sb_t *out, const char *site,
               "                {\n"
               "                    \"@type\": \"WebSite\",\n"
               "                    \"@id\": ");
-  sb_add_json_str(out, doc_url);
+  sb_add_script_json_str(out, doc_url);
   sb_add(out, ",\n                    \"name\": \"Nytrix Lang\",\n"
               "                    \"headline\": \"Nytrix native programming "
               "language manual\",\n"
@@ -4249,11 +4276,11 @@ static void append_site_ld_json(sb_t *out, const char *site,
               "quick start, examples, standard library API reference, and "
               "local documentation search.\",\n"
               "                    \"url\": ");
-  sb_add_json_str(out, doc_url);
+  sb_add_script_json_str(out, doc_url);
   sb_add(out, ",\n                    \"sameAs\": [");
-  sb_add_json_str(out, "https://discord.gg/XQDR6DZWb");
+  sb_add_script_json_str(out, "https://discord.gg/XQDR6DZWb");
   sb_add(out, ", ");
-  sb_add_json_str(out, "https://mastodon.social/@nytrix");
+  sb_add_script_json_str(out, "https://mastodon.social/@nytrix");
   sb_add(out, "]");
   sb_add(out,
          ",\n                    \"about\": [\"native programming language\", "
@@ -4268,11 +4295,11 @@ static void append_site_ld_json(sb_t *out, const char *site,
       sb_add(out, ",");
     first_part = false;
     sb_add(out, "\n                        {\"@type\":\"WebPage\",\"name\":");
-    sb_add_json_str(out, docs->data[i].title ? docs->data[i].title : "");
+    sb_add_script_json_str(out, docs->data[i].title ? docs->data[i].title : "");
     sb_add(out, ",\"url\":");
     sb_t page_url = {0};
     append_doc_url(&page_url, site, docs->data[i].route);
-    sb_add_json_str(out, page_url.data ? page_url.data : "");
+    sb_add_script_json_str(out, page_url.data ? page_url.data : "");
     free(page_url.data);
     sb_add(out, "}");
   }
@@ -4285,10 +4312,10 @@ static void append_site_ld_json(sb_t *out, const char *site,
   if (site && *site) {
     sb_t search_url = {0};
     append_site_url(&search_url, site, "?q={search_term_string}");
-    sb_add_json_str(out, search_url.data ? search_url.data : "");
+    sb_add_script_json_str(out, search_url.data ? search_url.data : "");
     free(search_url.data);
   } else {
-    sb_add_json_str(out, "?q={search_term_string}");
+    sb_add_script_json_str(out, "?q={search_term_string}");
   }
   sb_add(out, ",\n                        \"query-input\": \"required "
               "name=search_term_string\"\n"
@@ -4298,7 +4325,7 @@ static void append_site_ld_json(sb_t *out, const char *site,
               "                    \"@type\": \"SoftwareSourceCode\",\n"
               "                    \"name\": \"Nytrix\",\n"
               "                    \"codeRepository\": ");
-  sb_add_json_str(out, "https://github.com/nytrix-lang/nytrix");
+  sb_add_script_json_str(out, "https://github.com/nytrix-lang/nytrix");
   sb_add(
       out,
       ",\n                    \"programmingLanguage\": \"Nytrix\",\n"
@@ -4314,9 +4341,9 @@ static void append_site_ld_json(sb_t *out, const char *site,
       "                    \"@type\": \"TechArticle\",\n"
       "                    \"name\": \"Nytrix Documentation\",\n"
       "                    \"url\": ");
-  sb_add_json_str(out, doc_url);
+  sb_add_script_json_str(out, doc_url);
   sb_add(out, ",\n                    \"isPartOf\": {\"@id\": ");
-  sb_add_json_str(out, doc_url);
+  sb_add_script_json_str(out, doc_url);
   sb_add(out,
          "}\n                }\n            ]\n        }\n    </script>\n");
 }
@@ -6113,11 +6140,20 @@ static void write_api_seo_index(const char *out_dir, const char *site,
   char **names = NULL;
   int names_n = 0, names_cap = 0;
   const char *p = docs_json;
-  while ((p = strstr(p, "\"name\":\"std."))) {
-    p += strlen("\"name\":");
+  /*
+   * Match the module records produced by parse_docs_json, not a legacy
+   * namespace prefix or the names of individual symbols.
+   */
+  while ((p = strstr(p, "{\"name\":"))) {
+    p += strlen("{\"name\":");
     char *name = json_read_string(&p);
     if (!name)
       break;
+    if (strcmp(name, "Overview") == 0 ||
+        strncmp(p, ",\"module_doc\":", strlen(",\"module_doc\":")) != 0) {
+      free(name);
+      continue;
+    }
     if (names_n == names_cap) {
       int next_cap = names_cap ? names_cap * 2 : 128;
       char **next = (char **)realloc(names, (size_t)next_cap * sizeof(char *));
@@ -7122,8 +7158,10 @@ static int web_copy_output_assets(const web_paths_t *paths) {
             paths->out_website_assets_dir);
     return 0;
   }
-  /* Keep the established generated website URLs, but source both logo
-     formats from the same artwork used by the native boot screen. */
+  /*
+   * Keep the established generated website URLs, but source both logo
+   * formats from the same artwork used by the native boot screen.
+   */
   const char *logos[] = {paths->logo_path, paths->logo_png_path};
   const char *names[] = {"logo.svg", "logo.png"};
   for (size_t i = 0; i < sizeof(logos) / sizeof(logos[0]); ++i) {

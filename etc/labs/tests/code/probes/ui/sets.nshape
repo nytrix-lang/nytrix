@@ -1,0 +1,334 @@
+shape sets-deep-precision {
+  family "runtime/ui"
+  generator "regression"
+  features ["ny", "math", "render"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "SETS-DEEP-PRECISION-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,max)
+use core.os.render.viewer.sets as sets
+use core.os.render.viewer.sets.precision as dd
+
+fn point_error(list a,list b,f64 span,f64 h) f64 {
+   def list dx=dd.sub([float(a[0]),float(a[2])],[float(b[0]),float(b[2])])
+   def list dy=dd.sub([float(a[1]),float(a[3])],[float(b[1]),float(b[3])])
+   max(abs(float(dx[0])),abs(float(dy[0])))*h/span
+}
+fn same_view(list a,list b) bool {
+   for i in range(5) { if float(a[i])!=float(b[i]) { return false } }
+   true
+}
+
+def list one=dd.add([1.0,0.0],[1e-25,0.0])
+assert(float(one[0])==1.0 && float(one[1])==1e-25,"sub-ULP addition retained")
+def list sq=dd.mul([1.0000000000000002,0.0],[1.0000000000000002,0.0])
+assert(float(sq[0])==1.0000000000000004 && float(sq[1])==4.930380657631324e-32,"exact product residual")
+assert(float(dd.sub(one,[1.0,0.0])[0])==1e-25,"cancellation retains residual")
+
+def f64 w=758.0,h=700.0,x=119.5,y=506.5
+def list start=dd.view([-0.743643887037151,0.131825904205330,1e-20,-2.5e-25,3.8e-25])
+def list pixel0=dd.point(start,w,h,w*0.5,h*0.5)
+def list pixel1=dd.point(start,w,h,w*0.5+1.0,h*0.5)
+assert(float(pixel0[0])==float(pixel1[0]) && float(pixel0[2])!=float(pixel1[2]),"adjacent pixels below FP64 precision")
+assert(abs(point_error(pixel0,pixel1,float(start[2]),h)-1.0)<1e-8,"adjacent samples one pixel apart")
+def list anchor=dd.point(start,w,h,x,y)
+def list goal=dd.zoom_target(start,1e-5,w,h,x,y,true,true)
+assert(float(goal[2])<1.01e-25,"zoom into sub-FP64 scale")
+assert(point_error(dd.point(goal,w,h,x,y),anchor,float(goal[2]),h)<0.02,"deep wheel target retains anchor")
+mut list current=start
+mut f64 worst=0.0
+for i in range(180) {
+   current=dd.advance_view(current,goal,h,1.0/60.0)
+   worst=max(worst,point_error(dd.point(current,w,h,x,y),anchor,float(current[2]),h))
+}
+assert(same_view(current,goal) && worst<0.05,"deep easing terminates and preserves anchor: "+to_str(worst))
+def list second_anchor=dd.point(goal,w,h,620.5,75.5)
+def list combined=dd.zoom_target(goal,0.8,w,h,620.5,75.5,true,true)
+assert(point_error(dd.point(combined,w,h,620.5,75.5),second_anchor,float(combined[2]),h)<0.02,"successive deep wheel targets anchor independently")
+for hz in [30,60,144] {
+   mut list v=start
+   for i in range(hz) { v=dd.advance_view(v,combined,h,1.0/float(hz)) }
+   assert(same_view(v,combined),"deep easing terminates independently of refresh rate")
+}
+def list moved=dd.pan(goal,h,153.0,-72.0)
+assert(point_error(dd.point(moved,w,h,x+153.0,y-72.0),anchor,float(goal[2]),h)<0.02,"deep drag retains grabbed coordinate")
+def list restored=dd.pan(moved,h,-153.0,72.0)
+assert(point_error(dd.point(restored,w,h,x,y),anchor,float(goal[2]),h)<0.02,"deep reverse drag")
+def list bounded=dd.zoom_target(goal,1e-10,w,h,x,y,true,true)
+def f64 floor=dd.precision_floor(bounded,h,true,true)
+assert(float(bounded[2])>=floor && floor<1e-26,"conservative double-double floor")
+def list at_floor=dd.point(bounded,w,h,w*0.5,h*0.5)
+def list floor_neighbor=dd.point(bounded,w,h,w*0.5+1.0,h*0.5)
+assert(abs(point_error(at_floor,floor_neighbor,float(bounded[2]),h)-1.0)<0.02,"adjacent samples remain distinct at the actual floor")
+assert(dd.precision_floor(bounded,h,true,false)/floor>1e14,"more than fourteen additional orders of zoom")
+assert(dd.precision_floor(bounded,h,false,false)==sets.precision_floor(bounded,h,false),"FP32 fallback unchanged")
+assert(dd.precision_floor(bounded,h,true,false)==sets.precision_floor(bounded,h,true),"FP64 fallback unchanged")
+assert(dd.choose_deep(goal,h,false,true,true) && !dd.choose_deep(goal,h,true,true,false),"deep capability gate")
+assert(!dd.choose_deep([0.0,0.0,h*6e-15],h,false,true,true) && dd.choose_deep([0.0,0.0,h*6e-15],h,true,true,true),"deep precision hysteresis")
+assert(!dd.choose_deep([0.0,0.0,h*9e-15],h,true,true,true),"return to FP64 when safe")
+
+;; For z^2, z^3, abs(z)^2 and conjugate(z)^2 with Julia c=0,
+;; the real unit circle is an exact independent boundary. Binary64 rounds
+;; both +/-1e-25 perturbations to 1; double-double must classify them apart.
+def list zero=[0.0,0.0]
+for f in range(4) {
+   def list inside=dd.escape_sample(f,1,[1.0,-1e-25],zero,zero,zero,256)
+   def list outside=dd.escape_sample(f,1,[1.0,1e-25],zero,zero,zero,256)
+   assert(!bool(inside[0]) && bool(outside[0]),"sub-ULP Julia boundary formula "+to_str(f))
+   assert(!bool(sets.escape_sample(f,1,1.0,0.0,0.0,0.0,256)[0]),"binary64 loses perturbation")
+   for m in range(2) {
+      def list a=dd.escape_sample(f,m,[3.0,0.0],[3.0,0.0],zero,zero,128)
+      def list b=sets.escape_sample(f,m,3.0,3.0,0.0,0.0,128)
+      assert(bool(a[0])==bool(b[0]) && int(a[2])==int(b[2]),"ordinary recurrence parity")
+   }
+}
+;; Picked Julia constants must also retain the low word. At c=-2, z=0 is
+;; bounded; just below -2 it escapes and just above it remains bounded.
+assert(bool(dd.escape_sample(0,1,zero,zero,[-2.0,-1e-25],zero,256)[0]),"Julia parameter low word changes orbit")
+assert(!bool(dd.escape_sample(0,1,zero,zero,[-2.0,1e-25],zero,256)[0]),"bounded Julia parameter low word")
+print("SETS-DEEP-ANCHOR",worst,"floor",floor)
+print("SETS-DEEP-PRECISION-OK")
+NY
+}
+
+shape sets-exploration {
+  family "runtime/ui"
+  generator "regression"
+  features ["ny", "math", "render"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "SETS-EXPLORATION-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,max,exp,log)
+use core.os.render.window.consts as k
+use core.os.render.viewer.sets as sets
+
+fn point_error(list a,list b,f64 span,f64 h) f64 {
+   max(abs(float(a[0])-float(b[0])),abs(float(a[1])-float(b[1])))*h/span
+}
+
+fn same_view(list a,list b) bool {
+   float(a[0])==float(b[0]) && float(a[1])==float(b[1]) && float(a[2])==float(b[2])
+}
+
+def f64 w=726.0,h=700.0,x=131.5,y=489.5
+def start=sets.reset_view(0,0)
+def goal=sets.zoom_target(start,0.31,w,h,x,y,true)
+def anchor=sets.point(start,w,h,x,y)
+mut list current=start
+mut f64 worst=0.0
+for i in range(100) {
+   def next=sets.advance_view(current,goal,h,1.0/60.0)
+   assert(float(next[2])<=float(current[2]) && float(next[2])>=float(goal[2]),"zoom eases monotonically")
+   worst=max(worst,point_error(sets.point(next,w,h,x,y),anchor,float(next[2]),h))
+   current=next
+}
+assert(same_view(current,goal),"easing terminates exactly")
+assert(worst<1e-8,"cursor anchor is stationary at every frame: "+to_str(worst))
+
+;; Wheel events at two different positions must compose; the first residual
+;; zoom must not be re-anchored to the second pointer.
+def second_x=620.5,second_y=75.5
+def second_anchor=sets.point(goal,w,h,second_x,second_y)
+def combined=sets.zoom_target(goal,0.8,w,h,second_x,second_y,true)
+assert(point_error(sets.point(combined,w,h,second_x,second_y),second_anchor,float(combined[2]),h)<1e-8,"second event anchors its own target")
+for hz in [30,60,144] {
+   mut list v=start
+   for i in range(hz) { v=sets.advance_view(v,combined,h,1.0/float(hz)) }
+   assert(same_view(v,combined),"frame-rate independent final view at "+to_str(hz))
+}
+mut list at30=start,at120=start
+for i in range(3) { at30=sets.advance_view(at30,combined,h,1.0/30.0) }
+for i in range(12) { at120=sets.advance_view(at120,combined,h,1.0/120.0) }
+assert(abs(float(at30[2])-float(at120[2]))<1e-12 && point_error(at30,at120,float(at30[2]),h)<1e-8,"equal elapsed time gives equal camera during motion")
+
+def moved=sets.pan(goal,h,153.0,-72.0)
+assert(point_error(sets.point(moved,w,h,x+153.0,y-72.0),anchor,float(goal[2]),h)<1e-8,"captured pan preserves the grabbed complex point")
+assert(point_error(sets.pan(moved,h,-153.0,72.0),goal,float(goal[2]),h)<1e-8,"opposite pan restores centre")
+
+;; Coordinate limits and FP64 selection stay stable across the entry band.
+def deep=[-0.743643887037151,0.131825904205330,1e-11]
+def floor64=sets.precision_floor(deep,h,true)
+def floor32=sets.precision_floor(deep,h,false)
+assert(floor64<1e-12 && floor32>0.0001,"precision floors reflect actual floating-point coordinate steps")
+def bounded=sets.zoom_target(deep,1e-8,w,h,x,y,true)
+assert(float(bounded[2])>=sets.precision_floor(bounded,h,true),"deep zoom reaches representable floor")
+mut list eased=deep
+mut f64 deep_worst=0.0
+def deep_anchor=sets.point(deep,w,h,x,y)
+for i in range(200) {
+   eased=sets.advance_view(eased,bounded,h,1.0/60.0)
+   deep_worst=max(deep_worst,point_error(sets.point(eased,w,h,x,y),deep_anchor,float(eased[2]),h))
+}
+assert(same_view(eased,bounded),"deep camera cannot get stuck on sub-ULP easing")
+assert(deep_worst<1.0,"deep anchor remains within one pixel: "+to_str(deep_worst))
+def zoom_out=sets.zoom_target(bounded,2.0,w,h,x,y,true)
+assert(float(zoom_out[2])>float(bounded[2]),"zoom out from precision limit still works")
+def limited32=sets.clamp_view(deep,h,false)
+def p0=sets.point(limited32,w,h,w*0.5,h*0.5)
+def p1=sets.point(limited32,w,h,w*0.5+1.0,h*0.5)
+def ptr words=malloc_raw(8)
+store32_f32(words,float(p0[0]),0) store32_f32(words,float(p1[0]),4)
+assert(load32_f32(words,0)!=load32_f32(words,4),"adjacent FP32 pixels remain distinguishable at the floor")
+free_raw(words)
+assert(sets.point(bounded,w,h,w*0.5,h*0.5)[0]!=sets.point(bounded,w,h,w*0.5+1.0,h*0.5)[0],"adjacent FP64 pixels remain distinguishable at the floor")
+assert(sets.choose_wide([0.0,0.0,h*0.0000019],h,false,true,true),"FP64 enters before FP32 limit")
+assert(!sets.choose_wide([0.0,0.0,h*0.000003],h,false,true,true),"FP32 stays active inside hysteresis band")
+assert(sets.choose_wide([0.0,0.0,h*0.000003],h,true,true,true),"FP64 stays active inside hysteresis band")
+assert(!sets.choose_wide([0.0,0.0,h*0.0000041],h,true,true,true),"FP64 exits above upper threshold")
+assert(!sets.choose_wide(deep,h,true,true,false) && sets.choose_wide(start,h,false,false,true),"capability gates cannot select missing pipeline")
+
+;; A popup or UI widget must not also move the plane. An existing drag
+;; still owns its release even if the pointer has crossed the sidebar.
+assert(sets.pointer_action(k.EVENT_MOUSE_SCROLL,0,true,true,false,false,0)=="","claimed wheel is ignored")
+assert(sets.pointer_action(k.EVENT_MOUSE_SCROLL,0,true,false,true,false,0)=="","popup blocks plane wheel")
+assert(sets.pointer_action(k.EVENT_MOUSE_SCROLL,0,true,false,false,false,0)=="zoom","unclaimed viewport wheel zooms")
+assert(sets.pointer_action(k.EVENT_MOUSE_BUTTON_PRESSED,0,true,false,false,false,0)=="begin","viewport press starts capture")
+assert(sets.pointer_action(k.EVENT_MOUSE_BUTTON_PRESSED,0,false,false,false,false,0)=="","sidebar press cannot start capture")
+assert(sets.pointer_action(k.EVENT_MOUSE_POS_CHANGED,0,false,true,true,true,0)=="pan","captured motion crosses sidebar")
+assert(sets.pointer_action(k.EVENT_MOUSE_BUTTON_RELEASED,0,false,true,true,true,0)=="release","captured release cannot stick")
+assert(sets.pointer_action(k.EVENT_MOUSE_BUTTON_PRESSED,1,true,false,false,false,0)=="julia","parameter point opens its Julia set")
+assert(sets.pointer_action(k.EVENT_MOUSE_BUTTON_PRESSED,1,true,false,false,false,1)=="","Julia plane cannot repick parameter accidentally")
+
+;; Quality changes only in hysteretic bands and after sustained slow
+;; movement. Brief motion/idle alternation must not cause cap flicker.
+def base=256
+def below=3.0*exp(-47.0*log(2.0)/48.0),above=3.0*exp(-49.0*log(2.0)/48.0)
+assert(sets.quality_target(base,true,below,base)==base,"lower side of quality band")
+def high=sets.quality_target(base,true,above,base)
+assert(high==base+64 && sets.quality_target(base,true,below,high)==high,"quality hysteresis around boundary")
+mut list q=sets.quality([],base,true,1e-8,false,0.016)
+def target=int(q[0])
+assert(target>512 && int(q[1])==target,"deep view gets adaptive detail")
+for i in range(60) {
+   q=sets.quality(q,base,true,1e-8,true,i%2==0 ? 0.051 : 0.049)
+   assert(int(q[1])==target,"brief slow frames do not oscillate budget")
+}
+for i in range(4) { q=sets.quality(q,base,true,1e-8,true,0.06) }
+def reduced=int(q[1])
+assert(reduced==target-128,"sustained slow movement reduces budget in a bounded step")
+for i in range(40) {
+   q=sets.quality(q,base,true,1e-8,i%2==0,0.016)
+   assert(int(q[1])==reduced,"repeated short gestures do not bounce quality")
+}
+for i in range(60) {
+   def prev=int(q[1])
+   q=sets.quality(q,base,true,1e-8,false,0.016)
+   assert(int(q[1])>=prev && int(q[1])<=target,"idle refinement is monotonic")
+}
+assert(int(q[1])==target,"settled view recovers full target")
+def manual=sets.quality(q,2048,false,1e-10,true,0.1)
+assert(int(manual[0])==2048 && int(manual[1])==2048,"manual iterations are never silently capped")
+
+;; Independent known complex points distinguish the four recurrences,
+;; including the non-holomorphic formulas (no Mandelbrot interior shortcut).
+assert(bool(sets.escape_sample(0,0,0.5,0.5,0.0,0.0,128)[0]),"quadratic escapes at half plus half i")
+assert(!bool(sets.escape_sample(1,0,0.5,0.5,0.0,0.0,128)[0]),"cubic retains half plus half i")
+assert(!bool(sets.escape_sample(2,0,-1.0,-0.5,0.0,0.0,128)[0]),"Burning Ship retains western coast point")
+assert(bool(sets.escape_sample(0,0,-1.0,-0.5,0.0,0.0,128)[0]),"quadratic differs from Ship")
+assert(!bool(sets.escape_sample(3,0,0.5,0.85,0.0,0.0,128)[0]),"Tricorn retains upper arm point")
+assert(bool(sets.escape_sample(0,0,0.5,0.85,0.0,0.0,128)[0]),"quadratic differs from Tricorn")
+for f in range(4) {
+   assert(!bool(sets.escape_sample(f,0,0.0,0.0,0.0,0.0,128)[0]),"origin bounded")
+   assert(bool(sets.escape_sample(f,0,3.0,3.0,0.0,0.0,128)[0]),"distant parameter escapes")
+   assert(!bool(sets.escape_sample(f,1,0.1,0.1,0.0,0.0,128)[0]),"Julia initial point is bounded with c=0")
+   assert(bool(sets.escape_sample(f,1,2.0,2.0,0.0,0.0,128)[0]),"Julia initial point escapes with c=0")
+}
+assert(float(sets.presets(0,0)[0][0])==-1.76826775 && float(sets.presets(0,1)[0][0])==-0.348827,"original numbered presets unchanged")
+assert(sets.presets(0,0).len==9 && sets.formula_names.len==4,"original named views and new formulas available")
+
+;; Generate deterministic CPU reference pixels for each plane/formula.
+;; Compare the actual color of every pixel that escaped at both budgets:
+;; refinement must reveal more detail without recoloring settled exteriors.
+mut list hashes=[]
+mut int stable_pixels=0,interior_pixels=0,escape_pixels=0
+for mode in range(2) {
+   for f in range(4) {
+      assert(sets.presets(f,mode).len==sets.preset_names(f,mode).len,"preset labels match values")
+      def v=sets.reset_view(f,mode)
+      def c=sets.presets(f,1)[0]
+      mut int inside=0,outside=0,signature=0
+      for iy in range(36) {
+         for ix in range(48) {
+            def p=sets.point(v,48.0,36.0,float(ix)+0.5,float(iy)+0.5)
+            def low=sets.escape_sample(f,mode,float(p[0]),float(p[1]),float(c[0]),float(c[1]),64)
+            def high=sets.escape_sample(f,mode,float(p[0]),float(p[1]),float(c[0]),float(c[1]),256)
+            def rgb=sets.pixel_color(high,0)
+            if bool(high[0]) { outside+=1 } else { inside+=1 }
+            if bool(low[0]) {
+               assert(bool(high[0]) && int(low[2])==int(high[2]),"escaped sample stays escaped at the higher limit")
+               for palette in range(4) {
+                  def lo=sets.pixel_color(low,palette),hi=sets.pixel_color(high,palette)
+                  assert(int(lo[0])==int(hi[0]) && int(lo[1])==int(hi[1]) && int(lo[2])==int(hi[2]),"palette stable across iteration budgets")
+               }
+               stable_pixels+=1
+            }
+            signature=(signature*33+int(rgb[0])*3+int(rgb[1])*5+int(rgb[2])*7)%1000000007
+         }
+      }
+      assert(inside>20 && outside>20,"each default view has bounded and escaped pixels")
+      assert(!hashes.contains(signature),"formulas and Julia planes yield distinct images")
+      hashes=hashes.append(signature)
+      interior_pixels+=inside escape_pixels+=outside
+      print("SETS-PIXELS",mode,f,inside,outside,signature)
+   }
+}
+assert(stable_pixels>10000 && interior_pixels>500 && escape_pixels>10000,"reference grid covers varied and stable escaped pixels")
+print("SETS-ANCHOR",worst,deep_worst,"stable pixels",stable_pixels)
+print("SETS-EXPLORATION-OK")
+NY
+}
+
+shape sets-export {
+  family "runtime/ui"
+  generator "regression"
+  features ["ny", "render", "png"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "SETS-EXPORT-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.math.parse.img.png as png
+use core.os.render.viewer.sets.image as sets_export
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(64,48,"Sets export"),"CPU framebuffer")
+assert(gfx.begin_frame_clear([0.0,0.0,0.0,1.0]),"begin frame")
+gfx.set_ortho_2d(0.0,64.0,48.0,0.0)
+gfx.draw_rect_fast(0.0,0.0,40.0,24.0,gfx.color_pack(0.9,0.3,0.1))
+gfx.draw_rect_fast(0.0,24.0,40.0,24.0,gfx.color_pack(0.1,0.5,0.9))
+gfx.draw_rect_fast(40.0,0.0,24.0,48.0,gfx.color_pack(1.0,0.0,1.0))
+assert(gfx.end_frame(),"present CPU framebuffer")
+def fb=gfx.read_framebuffer()
+def ptr src=fb.get("data",0)
+assert(src!=0 && int(fb.get("width",0))==64 && int(fb.get("height",0))==48,"actual capture")
+assert(!sets_export.encode_png(src,64,48,65,48),"reject crop outside capture")
+assert(!sets_export.encode_png(src,64,48,0,48),"reject empty crop")
+def encoded=sets_export.encode_png(src,64,48,40,48)
+assert(is_str(encoded) && encoded.len>50,"crop encodes as PNG")
+def decoded=png.decode(encoded)
+assert(is_dict(decoded) && int(decoded.get("width",0))==40 && int(decoded.get("height",0))==48,"PNG contains only complex plane")
+def pixels=decoded.get("data")
+assert(pixels.len==40*48*4,"RGBA length")
+def ptr raw=__ffi_untag_ptr(src)
+for y in range(48) {
+   for x in range(40) {
+      for c in range(4) {
+         assert(load8(pixels,(y*40+x)*4+c)==load8(raw,(y*64+x)*4+c),"cropped pixel is byte-exact")
+      }
+   }
+}
+assert(load8(pixels,0)>200 && load8(pixels,2)<40,"upper viewport is red")
+def lower=40*30*4
+assert(load8(pixels,lower)<40 && load8(pixels,lower+2)>200,"lower viewport is blue")
+free(src)
+gfx.shutdown()
+print("SETS-EXPORT-OK")
+NY
+}

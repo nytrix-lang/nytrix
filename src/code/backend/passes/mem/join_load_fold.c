@@ -535,9 +535,10 @@ static bool jlf_try_load(nyr_func_t *f, const nyr_cfg_t *cfg, const int *defs,
       plan->block = edge->block;
       plan->count = 0;
       /*
-       * `select(flag, index + 1, index)` replaces the index step so the
-       * comparison feeds only selects; the encoder then turns the pair into
-       * `cmp; cmov; cmov` instead of materializing the boolean.
+       * Emit `one; stepped; index_sel; val_sel` so `edge->index` dies at
+       * `index_sel`, freeing its register for `val_sel` to coalesce into the
+       * join PHI with zero spills, while keeping both SELECTs consecutive so
+       * x64 fuses `cmp; cmov; cmov` without materializing the boolean.
        */
       if (edge->step_only) {
         int one = f->next_value++;
@@ -744,6 +745,171 @@ static bool jlf_run(nyr_func_t *f, bool *changed) {
   return ok;
 }
 
+static bool jlf_addrs_equal(const jlf_addr_t *a, const jlf_addr_t *b) {
+  return a->root == b->root && a->index == b->index && a->shift == b->shift &&
+         a->delta == b->delta;
+}
+
+static bool jlf_fold_select_index_loads(nyr_func_t *f, bool *changed) {
+  nyr_cfg_t cfg = {0};
+  int *defs = nyr_build_defs(f);
+  if (!defs || !nyr_cfg_build(f, &cfg)) {
+    free(defs);
+    nyr_cfg_free(&cfg);
+    return false;
+  }
+  for (size_t block = 0; block < cfg.block_count; ++block) {
+    if (!cfg.reachable[block])
+      continue;
+    size_t start = cfg.block_start[block];
+    size_t end = cfg.block_end[block];
+    for (size_t i = start; i < end; ++i) {
+      nyr_inst_t *ld = &f->data[i];
+      if (!jlf_plain_load(ld))
+        continue;
+      int addr_v = nyr_strip_copy_chain(f, defs, ld->a, 16);
+      const nyr_inst_t *add = nyr_value_def(f, defs, addr_v);
+      if (!add || add->op != NYIR_ADD_I64)
+        continue;
+      int base = -1;
+      int sel_v = -1;
+      unsigned shift = 0;
+      for (int side = 0; side < 2; ++side) {
+        int cand_base =
+            nyr_strip_copy_chain(f, defs, side ? add->b : add->a, 16);
+        int cand_idx =
+            nyr_strip_copy_chain(f, defs, side ? add->a : add->b, 16);
+        const nyr_inst_t *sh = nyr_value_def(f, defs, cand_idx);
+        if (!sh || sh->op != NYIR_SHL_I64)
+          continue;
+        int64_t sh_imm = 0;
+        if (!jlf_const(f, defs, sh->b, &sh_imm) || sh_imm < 0 || sh_imm > 6)
+          continue;
+        int s = nyr_strip_copy_chain(f, defs, sh->a, 16);
+        const nyr_inst_t *sel = nyr_value_def(f, defs, s);
+        if (sel && sel->op == NYIR_SELECT_I64 && sel->a >= 0 && sel->b >= 0 &&
+            sel->c >= 0) {
+          base = cand_base;
+          sel_v = s;
+          shift = (unsigned)sh_imm;
+          break;
+        }
+      }
+      if (base < 0 || sel_v < 0)
+        continue;
+      const nyr_inst_t *sel = nyr_value_def(f, defs, sel_v);
+      if (!sel)
+        continue;
+      jlf_addr_t want_t = jlf_addr_empty();
+      jlf_addr_t want_f = jlf_addr_empty();
+      jlf_addr_t idx_t = jlf_addr_empty();
+      jlf_addr_t idx_f = jlf_addr_empty();
+      if (!jlf_flatten(f, defs, base, &want_t, 0) ||
+          !jlf_flatten(f, defs, base, &want_f, 0))
+        continue;
+      {
+        int raw_t = nyr_strip_copy_chain(f, defs, sel->b, 16);
+        const nyr_inst_t *dt = nyr_value_def(f, defs, raw_t);
+        int64_t dt_k = 0;
+        if (dt && dt->op == NYIR_ADD_I64) {
+          if (jlf_const(f, defs, dt->b, &dt_k)) {
+            idx_t.index = nyr_strip_copy_chain(f, defs, dt->a, 16);
+            idx_t.delta = dt_k;
+          } else if (jlf_const(f, defs, dt->a, &dt_k)) {
+            idx_t.index = nyr_strip_copy_chain(f, defs, dt->b, 16);
+            idx_t.delta = dt_k;
+          } else {
+            idx_t.index = raw_t;
+          }
+        } else if (dt && dt->op == NYIR_SUB_I64 &&
+                   jlf_const(f, defs, dt->b, &dt_k)) {
+          idx_t.index = nyr_strip_copy_chain(f, defs, dt->a, 16);
+          idx_t.delta = -dt_k;
+        } else {
+          idx_t.index = raw_t;
+        }
+        int64_t scaled = 0;
+        if (__builtin_mul_overflow(idx_t.delta, (int64_t)1 << shift, &scaled))
+          continue;
+        idx_t.shift = shift;
+        idx_t.delta = scaled;
+        if (!jlf_merge(&want_t, &idx_t))
+          continue;
+      }
+      {
+        int raw_f = nyr_strip_copy_chain(f, defs, sel->c, 16);
+        const nyr_inst_t *df = nyr_value_def(f, defs, raw_f);
+        int64_t df_k = 0;
+        if (df && df->op == NYIR_ADD_I64) {
+          if (jlf_const(f, defs, df->b, &df_k)) {
+            idx_f.index = nyr_strip_copy_chain(f, defs, df->a, 16);
+            idx_f.delta = df_k;
+          } else if (jlf_const(f, defs, df->a, &df_k)) {
+            idx_f.index = nyr_strip_copy_chain(f, defs, df->b, 16);
+            idx_f.delta = df_k;
+          } else {
+            idx_f.index = raw_f;
+          }
+        } else if (df && df->op == NYIR_SUB_I64 &&
+                   jlf_const(f, defs, df->b, &df_k)) {
+          idx_f.index = nyr_strip_copy_chain(f, defs, df->a, 16);
+          idx_f.delta = -df_k;
+        } else {
+          idx_f.index = raw_f;
+        }
+        int64_t scaled = 0;
+        if (__builtin_mul_overflow(idx_f.delta, (int64_t)1 << shift, &scaled))
+          continue;
+        idx_f.shift = shift;
+        idx_f.delta = scaled;
+        if (!jlf_merge(&want_f, &idx_f))
+          continue;
+      }
+      int ld_t = -1;
+      int ld_f = -1;
+      for (size_t j = i; j-- > start;) {
+        const nyr_inst_t *prev = &f->data[j];
+        if (prev->op == NYIR_CALL || prev->op == NYIR_INLINE_ASM ||
+            (nyr_effective_effects(prev) &
+             (NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_IO | NYIR_EFFECT_FFI |
+              NYIR_EFFECT_THREAD | NYIR_EFFECT_UNKNOWN_SIDE_EFFECT)))
+          break;
+        if (!jlf_plain_load(prev) || prev->scalar_class != ld->scalar_class)
+          continue;
+        jlf_addr_t pa = jlf_addr_empty();
+        if (!jlf_flatten(f, defs, prev->a, &pa, 0))
+          continue;
+        if (ld_t < 0 && jlf_addrs_equal(&pa, &want_t))
+          ld_t = prev->dst;
+        if (ld_f < 0 && jlf_addrs_equal(&pa, &want_f))
+          ld_f = prev->dst;
+        if (ld_t >= 0 && ld_f >= 0)
+          break;
+      }
+      if (ld_t < 0 || ld_f < 0)
+        continue;
+      /* Check that sel->a dominates i (same block check: sel_def < i). */
+      int cond_v = sel->a;
+      if (cond_v < 0 || cond_v >= f->next_value || defs[cond_v] < 0)
+        continue;
+      if (cfg.inst_block[defs[cond_v]] == block && (size_t)defs[cond_v] >= i)
+        continue;
+      int dst = ld->dst;
+      nyr_scalar_class_t sc = ld->scalar_class;
+      nyr_debug_loc_t dbg = ld->debug;
+      nyr_inst_discard(ld);
+      *ld = nyr_make_inst(NYIR_SELECT_I64, dst, cond_v, ld_t);
+      ld->c = ld_f;
+      ld->scalar_class = sc;
+      ld->debug = dbg;
+      *changed = true;
+    }
+  }
+  nyr_cfg_free(&cfg);
+  free(defs);
+  return true;
+}
+
 bool nyr_join_load_fold(nyr_func_t *f) {
   if (!f || f->next_value <= 0 || f->is_constant_time || jlf_disabled())
     return true;
@@ -752,6 +918,8 @@ bool nyr_join_load_fold(nyr_func_t *f) {
   if (jlf_trace_enabled())
     ny_trace_line("JOIN_LOAD", "run: len=%zu values=%d", f->len,
                   f->next_value);
+  bool sel_changed = false;
+  (void)jlf_fold_select_index_loads(f, &sel_changed);
   for (unsigned round = 0; round < JLF_MAX_FOLDS; ++round) {
     bool changed = false;
     if (!jlf_run(f, &changed))

@@ -35,6 +35,7 @@ for p in parts {
    }
    resources=resources.append([m.get("mesh_task_data",0),m.get("mesh_dag_task_data",0)])
 }
+
 def list ident=gfx.mat4_identity()
 def list vp=hierarchy ? ident : [0.00625,0.0,0.0,0.0,0.0,-0.0083333333,0.0,0.0,0.0,0.0,1.0,0.0,-1.0,1.0,0.1,1.0]
 
@@ -109,6 +110,7 @@ for extent in [[352,264],[288,216]] {
    compare(sc,ident,vp,hierarchy,mesh_gen,resources,w,h)
    assert(depth.task_generation()!=prior,"depth generation advanced")
 }
+
 vk.wait_idle()
 assert(scene.destroy_scene(sc),"release scene")
 gfx.shutdown()

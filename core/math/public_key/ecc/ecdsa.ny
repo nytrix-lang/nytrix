@@ -60,7 +60,8 @@ fn ecdsa_forge_with_known_k(any m, any k, list G, any d, any a, any p, any curve
 }
 
 fn ecdsa_sign(any m, any k, list G, any d, any a, any p, any curve_n) any {
-   "Compute ECDSA signature for message hash m with nonce k and private key d.
+   "VARIABLE-TIME math helper. Do not use for online signing or long-term keys.
+   Compute ECDSA signature for message hash m with nonce k and private key d.
    Returns [r, s] or nil."
    ecdsa_forge_with_known_k(m, k, G, d, a, p, curve_n)
 }
@@ -69,6 +70,19 @@ fn ecdsa_verify(any m, list sig, list G, any Q, any a, any p, any curve_n) bool 
    "Verify ECDSA signature [r,s] for message hash m.
    G: base point. Q: public key = d*G. a,p: curve params. curve_n: order.
    Returns true if valid, false otherwise."
+   if sig.len != 2 || G.len != 2 || Q == nil || Q.len != 2 { return false }
+   def pp = Z(p)
+   if bigint_le(pp, Z(3)) { return false }
+   def gx = Z(G[0])
+   def gy = Z(G[1])
+   def qx = Z(Q[0])
+   def qy = Z(Q[1])
+   if bigint_lt(gx, Z(0)) || bigint_ge(gx, pp) || bigint_lt(gy, Z(0)) || bigint_ge(gy, pp) ||
+      bigint_lt(qx, Z(0)) || bigint_ge(qx, pp) || bigint_lt(qy, Z(0)) || bigint_ge(qy, pp) { return false }
+   ;; The generic verifier receives a, p, and G but not b. Derive b from
+   ;; the supplied generator, then reject malformed/off-curve public points.
+   def b = mod(bigint_sub(bigint_sub(bigint_mul(gy, gy), bigint_mul(bigint_mul(gx, gx), gx)), bigint_mul(Z(a), gx)), pp)
+   if !ecc_is_on_curve([gx, gy], Z(a), b, pp) || !ecc_is_on_curve([qx, qy], Z(a), b, pp) { return false }
    def rr = Z(sig[0])
    def ss = Z(sig[1])
    def nn = Z(curve_n)
@@ -503,6 +517,7 @@ fn _rfc6979_k(list<int> priv32, list<int> h1) bigint {
 }
 
 fn v_ecdsa_p256_sign_rfc6979(any priv_scalar, list<int> msg_hash32) dict {
+   "VARIABLE-TIME reference signer; use for vectors/offline checks, never online or with long-term keys."
    def prm = v_p256_params()
    def p = Z(prm.get("p"))
    def a = Z(prm.get("a"))
@@ -589,6 +604,7 @@ fn _ec_hash_z(any h) bigint {
 fn _ec_curve(str name) any {
    if name == "p256" { return ecc_curve_p256() }
    if name == "p384" { return ecc_curve_p384() }
+   if name == "p521" { return ecc_curve_p521() }
    nil
 }
 
@@ -723,6 +739,8 @@ fn ecdsa_verify_sec1(any msg_hash, any der_sig, any sec1_point, str curve="p256"
    assert(sig != nil, "ecdsa sign returns sig")
    def Q = ecc_scalar_mult(d, ecc_p256_G, ecc_p256_a, ecc_p256_p)
    assert(ecdsa_verify(h, sig, ecc_p256_G, Q, ecc_p256_a, ecc_p256_p, ecc_p256_n), "ecdsa verify passes")
+   assert(!ecdsa_verify(h, [], ecc_p256_G, Q, ecc_p256_a, ecc_p256_p, ecc_p256_n), "ecdsa rejects short signature")
+   assert(!ecdsa_verify(h, sig, ecc_p256_G, [Z(1), Z(1)], ecc_p256_a, ecc_p256_p, ecc_p256_n), "ecdsa rejects off-curve public key")
    def pk = ecdsa_private_key_from_nonce(sig, h, ecc_p256_n, k)
    assert(pk == d, "ecdsa private key from nonce")
    def parsed = ecdsa_hnp_parse_line("0xdeadbeef cafebabedeadbeef")

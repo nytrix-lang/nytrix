@@ -21,7 +21,7 @@
 ;; Use aliases when a flat export surface would hide its owner, for example
 ;; `use core.str as str`. Recoverable failures are explicit values;
 ;; compiler diagnostics handle invalid Nytrix programs.
-module core(bool, init_str, load8, load16, load32, load64, load32_h, load64_h, load64_i, load32_f32, load64_f64, store8, store16, store32, store64, store32_h, store64_h, store64_i, store32_f32, store64_f64, memcpy, copy_strided32, copy_uint_strided, fill_strided32, normalize_strided3_f32, axpy_strided3_f32, memset, memcmp, memchr, ptr_add, ptr_sub, addr_of, malloc, free, malloc_raw, calloc_raw, free_raw, realloc, zalloc, malloc_or_panic, zalloc_or_panic, realloc_or_panic, borrow, borrow_mut, own, release, forget, list, vec2, vec3, vec4, bytes, bytes_get, bytes_set, Vector2, Vector3, Vector4, is_ptr, is_nil, is_none, is_int, is_nytrix_obj, is_list, is_dict, is_set, is_tuple, is_range, is_str, is_bytes, is_float, to_int, from_int, is_kwargs, __kwarg, kwarg, get_kwarg_key, get_kwarg_val, len, clone, load_item, store_item, swap, swapped, get, set_idx, index_read, slice, put, delete, clear, append, pop, extend, sort, sorted, replace, join, to_str, format_spec, str, dict, dict_has, dict_del, dict_get, dict_set, dict_pop, dict_popitem, dict_setdefault, dict_clone, dict_merge, dict_items, dict_keys, dict_values, dict_clear, items, keys, values, set, contains, startswith, endswith, type, type_shape, is_shape, require_shape, assert_shape, hash, repr, debug_print_val, debug_print, breakpoint, print_history_drain, print_history_clear, print_to_stdout, add, sub, mul, div, mod, pow, band, bor, bxor, bshl, bshr, bnot, eq, ne, lt, le, gt, ge, argc, argv, __argv, envc, envp, errno, atoi, globals, set_globals, OS, ARCH, IS_LINUX, IS_MACOS, IS_WINDOWS, IS_X86_64, IS_AARCH64, IS_ARM, is_truthy, is_falsy, not_none, min, max, sqrt, abs, round, divmod, ok, err, is_ok, is_err, unwrap, unwrap_or, panic, panic_if, assert, assert_eq, checked_fin, print, eprint, _eprint_raw, chr, retain, rc_count, _pow2, _core_bigint_to_bytes, _clone_list, mapcat, flatten, map, filter, take, drop, reverse, range, range2, reduce, sum, each, count, count_if, first, last, compact, chunk, windowed, Counter, counter, counter_add, counter_inc, counter_update, count_by, most_common, group_by, default_get, Queue, queue, queue_push, queue_pop, queue_try_pop, queue_peek, queue_len, queue_empty, queue_clear, Channel, channel, chan, chan_send, chan_try_send, chan_recv, chan_try_recv, chan_close, chan_closed, chan_len)
+module core(bool, init_str, load8, load16, load32, load64, load32_h, load64_h, load64_i, load32_f32, load64_f64, store8, store16, store32, store64, store32_h, store64_h, store64_i, store32_f32, store64_f64, memcpy, copy_strided32, copy_uint_strided, fill_strided32, normalize_strided3_f32, axpy_strided3_f32, bounds_strided3_f32, memset, memcmp, memchr, ptr_add, ptr_sub, addr_of, malloc, free, malloc_raw, calloc_raw, free_raw, realloc, zalloc, malloc_or_panic, zalloc_or_panic, realloc_or_panic, borrow, borrow_mut, own, release, forget, list, vec2, vec3, vec4, bytes, bytes_get, bytes_set, Vector2, Vector3, Vector4, is_ptr, is_nil, is_none, is_int, is_nytrix_obj, is_list, is_dict, is_set, is_tuple, is_range, is_str, is_bytes, is_float, to_int, from_int, is_kwargs, __kwarg, kwarg, get_kwarg_key, get_kwarg_val, len, clone, load_item, store_item, swap, swapped, get, set_idx, index_read, slice, put, delete, clear, append, pop, extend, sort, sorted, replace, join, to_str, format_spec, str, dict, dict_has, dict_del, dict_get, dict_set, dict_pop, dict_popitem, dict_setdefault, dict_clone, dict_merge, dict_items, dict_keys, dict_values, dict_clear, items, keys, values, set, contains, startswith, endswith, type, type_shape, is_shape, require_shape, assert_shape, hash, repr, debug_print_val, debug_print, breakpoint, print_history_drain, print_history_clear, print_to_stdout, add, sub, mul, div, mod, pow, band, bor, bxor, bshl, bshr, bnot, eq, ne, lt, le, gt, ge, argc, argv, __argv, envc, envp, errno, atoi, globals, set_globals, OS, ARCH, IS_LINUX, IS_MACOS, IS_WINDOWS, IS_X86_64, IS_AARCH64, IS_ARM, is_truthy, is_falsy, not_none, min, max, sqrt, abs, round, divmod, ok, err, is_ok, is_err, unwrap, unwrap_or, panic, panic_if, assert, assert_eq, checked_fin, print, eprint, _eprint_raw, chr, retain, rc_count, _pow2, _core_bigint_to_bytes, _clone_list, mapcat, flatten, map, filter, take, drop, reverse, range, range2, reduce, sum, each, count, count_if, first, last, compact, chunk, windowed, Counter, counter, counter_add, counter_inc, counter_update, count_by, most_common, group_by, default_get, Queue, queue, queue_push, queue_pop, queue_try_pop, queue_peek, queue_len, queue_empty, queue_clear, Channel, channel, chan, chan_send, chan_try_send, chan_recv, chan_try_recv, chan_close, chan_closed, chan_len)
 use core.primitives
 use core.reflect as core_ref
 use core.dict
@@ -789,6 +789,11 @@ fn normalize_strided3_f32(any dst, int dst_stride, int count) bool {
    __normalize_strided3_f32(dst, dst_stride, count) == 1
 }
 
+fn bounds_strided3_f32(any src, int src_stride, int count, any out_ptr) bool {
+   "Computes min/max bounds of `count` xyz f32 triples spaced `src_stride` bytes apart, storing six f64s (min_x..max_z) at `out_ptr`."
+   __bounds_strided3_f32(src, src_stride, count, out_ptr) == 1
+}
+
 @jit
 fn memset(any dst, int v, int n) any {
    "Sets `n` bytes at `dst` to value `v`."
@@ -1039,6 +1044,7 @@ fn _core_has_tag(any x, any tag) bool {
 
 @jit
 @inline
+
 ;; Returns whether `x` is a list.
 fn is_list(any x) bool {
    return _core_has_tag(x, runtime_tag_raw("list"))
@@ -1046,6 +1052,7 @@ fn is_list(any x) bool {
 
 @jit
 @inline
+
 ;; Returns whether `x` is a dictionary.
 fn is_dict(any x) bool {
    return _core_has_tag(x, runtime_tag_raw("dict"))
@@ -1053,6 +1060,7 @@ fn is_dict(any x) bool {
 
 @jit
 @inline
+
 ;; Returns whether `x` is a set.
 fn is_set(any x) bool {
    return _core_has_tag(x, runtime_tag_raw("set"))
@@ -1060,6 +1068,7 @@ fn is_set(any x) bool {
 
 @jit
 @inline
+
 ;; Returns whether `x` is a tuple.
 fn is_tuple(any x) bool {
    return _core_has_tag(x, runtime_tag_raw("tuple"))
@@ -1067,6 +1076,7 @@ fn is_tuple(any x) bool {
 
 @jit
 @inline
+
 ;; Returns whether `x` is a range.
 fn is_range(any x) bool {
    return _core_has_tag(x, runtime_tag_raw("range"))
@@ -1074,6 +1084,7 @@ fn is_range(any x) bool {
 
 @jit
 @inline
+
 ;; Returns whether `x` is a byte string.
 fn is_bytes(any x) bool {
    return _core_has_tag(x, runtime_tag_raw("bytes"))
@@ -1169,7 +1180,7 @@ fn format_spec(any v, str spec) str {
    def n = spec.len
    ;; Common fixed-point specs (".3f", ".1f", ...) skip parsing and padding.
    if n >= 3 && n <= 8 && load8(spec, 0) == 46 && load8(spec, n - 1) == 102 &&
-      (is_float(v) || is_int(v)) {
+   (is_float(v) || is_int(v)) {
       mut prec = 0
       mut ok = true
       mut pi = 1

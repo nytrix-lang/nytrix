@@ -25,7 +25,7 @@ fn decode(str ext,str data,ptr stop=0) dict {
    def frames=result.get("frames",[])
    def w=int(result.get("width",0)),h=int(result.get("height",0))
    if frames.len==0 || frames.len>max_frames || w<=0 || h<=0 ||
-      w>16384 || h>16384 || w>max_bytes/(h*4) || frames.len>max_bytes/(w*h*4) { return {} }
+   w>16384 || h>16384 || w>max_bytes/(h*4) || frames.len>max_bytes/(w*h*4) { return {} }
    mut int duration=0
    mut ends=[]
    for frame in frames {

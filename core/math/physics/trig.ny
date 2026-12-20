@@ -67,4 +67,5 @@ fn _angle(f64 x,bool cosine) f64 {
 
 ;; Distinct names avoid the compiler's leaf-name sin/cos intrinsic lowering.
 fn angle_sin(f64 x) f64 { _angle(x,false) }
+
 fn angle_cos(f64 x) f64 { _angle(x,true) }

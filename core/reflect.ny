@@ -44,8 +44,8 @@ use core.primitives
 use core.primitives as core_prim
 use core.dict
 use core.set as core_set
-use core.compiler.syntax.type
-use core.compiler.reflect.semantic as semantic_facts
+use core.comp.syntax.type
+use core.comp.reflect.semantic as semantic_facts
 
 ;; Typed compiler artifacts use the same public reflection namespace as the
 ;; compile-time declaration snapshots below. The implementation remains in a

@@ -25,7 +25,7 @@ shape codegen_match_rejects_other_enum {
   expect compile_fail
   expect_message "function argument: expected Left, got Right"
   source ny <<'NY'
-use core.compiler.codegen (match_gen)
+use core.comp.codegen (match_gen)
 enum Left { A }
 enum Right { B }
 comptime emit match_gen(Left)

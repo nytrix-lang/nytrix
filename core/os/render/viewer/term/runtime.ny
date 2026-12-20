@@ -95,8 +95,11 @@ mut _input_debug_count = 0
 mut _input_debug_max = 0
 
 fn max_f64(f64 a, f64 b) f64 { a > b ? a : b }
+
 fn min_f64(f64 a, f64 b) f64 { a < b ? a : b }
+
 fn max_int(int a, int b) int { a > b ? a : b }
+
 fn min_int(int a, int b) int { a < b ? a : b }
 
 fn _term_shutdown() any {
@@ -141,9 +144,7 @@ fn _consume_zoom_plus_char(any data) bool {
 
 fn _consume_terminal_control_char(any data) bool {
    if !is_dict(data) { return false }
-
    def ch = int(data.get("char", data.get("codepoint", data.get("unicode", 0))))
-
    ;; Enter/Return is handled by EVENT_KEY_PRESSED. Drop backend-generated
    ;; KEY_CHAR LF/CR so held Enter cannot submit twice per repeat tick.
    ch == 10 || ch == 13
@@ -288,12 +289,10 @@ fn _input_debug_event(str stage, int typ, any data) any {
    if _input_debug_max == 0 { _input_debug_max = _input_debug_limit() }
    if _input_debug_max > 0 && _input_debug_count >= _input_debug_max { return 0 }
    _input_debug_count += 1
-
    if !is_dict(data) {
       eprint("[term:input:" + stage + "] type=" + _input_event_name(typ) + " raw=" + to_str(data))
       return 0
    }
-
    eprint(
       "[term:input:" + stage + "] type=" + _input_event_name(typ) +
       " key=" + to_str(data.get("key", "")) +
@@ -602,11 +601,10 @@ fn _vterm_event_data(int typ, any data) any {
          def k = ui.normalize_key(ev_data.get("key", 0))
          def md = view.normalize_mod(ev_data.get("mod", ev_data.get("mods", 0)))
          def action = (typ == EVENT_KEY_RELEASED) ? 3 : _term_key_action(ev_data, k, md)
-
          ev_data = ev_data
-            .set("key", k)
-            .set("mod", md)
-            .set("action", action)
+         .set("key", k)
+         .set("mod", md)
+         .set("action", action)
       }
       if ui.is_mouse_event(typ) {
          def event_button = int(ev_data.get("button", -1))
@@ -769,7 +767,6 @@ fn _xrepeat_interval_ns() int {
 
 fn _term_repeatable_key(int k, int md) bool {
    if (md & (MOD_SUPER | MOD_META)) != 0 { return false }
-
    k == 13 || k == KEY_ENTER || k == KEY_KP_ENTER ||
    k == 8 || k == KEY_BACKSPACE ||
    k == 9 || k == KEY_TAB ||
@@ -783,23 +780,21 @@ fn _term_repeatable_key(int k, int md) bool {
 
 fn _term_key_action(any data, int k, int md) int {
    if !is_dict(data) { return 1 }
-
    def a = int(data.get("action", data.get("state", 1)))
    if a == 3 || a == 0 { return 3 }
-
    ;; Trust the native backend stream by default.  X11 auto-repeat commonly
    ;; arrives as repeated key-press events with repeat=false, so same-key
    ;; presses must not be rewritten and dropped in the term layer.
    if a == 2 ||
-      !!data.get("repeat", false) ||
-      !!data.get("repeated", false) ||
-      !!data.get("is_repeat", false) ||
-      !!data.get("autorepeat", false) {
+   !!data.get("repeat", false) ||
+   !!data.get("repeated", false) ||
+   !!data.get("is_repeat", false) ||
+   !!data.get("autorepeat", false) {
       return 2
    }
-
    1
 }
+
 fn _term_repeat_clear() any {
    _repeat_key = 0
    _repeat_mod = 0
@@ -820,14 +815,12 @@ fn _term_repeat_arm(int k, int md) any {
       _term_repeat_clear()
       return 0
    }
-
    if _repeat_down && _repeat_key == k && _repeat_mod == md {
       ;; A native repeat tick arrived.  Keep forwarding it normally, but move
       ;; the synthetic fallback clock forward so we do not double-send.
       _repeat_next_ticks = ticks() + _xrepeat_interval_ns()
       return 0
    }
-
    _repeat_key = k
    _repeat_mod = md
    _repeat_down = true
@@ -839,10 +832,8 @@ fn _term_pump_key_repeat(int now_ticks) bool {
    if !_term_synth_repeat_enabled() { return false }
    if !_repeat_down || _repeat_key == 0 { return false }
    if now_ticks < _repeat_next_ticks { return false }
-
    def interval = _xrepeat_interval_ns()
    def max_burst = common.env_int_clamped("NY_TERM_XREPEAT_BURST_MAX", 4, 1, 16)
-
    mut sent = 0
    while _repeat_down && now_ticks >= _repeat_next_ticks && sent < max_burst {
       mut dict repeat_data = dict(6)
@@ -856,24 +847,20 @@ fn _term_pump_key_repeat(int now_ticks) bool {
       _repeat_next_ticks += interval
       sent += 1
    }
-
    if sent > 0 {
       _request_redraw(1)
       return true
    }
-
    false
 }
 
 fn _term_idle_sleep_ms(int now_ticks) int {
    mut sleep_ms = vterm.idle_sleep_ms(vt, now_ticks)
-
    if _term_synth_repeat_enabled() && _repeat_down {
       def left_ns = _repeat_next_ticks - ticks()
       def rep_ms = (left_ns <= 0) ? 0 : max_int(1, int(left_ns / 1000000))
       if sleep_ms > rep_ms { sleep_ms = rep_ms }
    }
-
    sleep_ms
 }
 
@@ -1035,16 +1022,13 @@ fn update(int now_ticks) any {
          def k = ui.normalize_key(data.get("key", 0))
          def md = view.normalize_mod(data.get("mod", data.get("mods", 0)))
          def action = _term_key_action(data, k, md)
-
          input_hot = true
          key_input_hot = true
-
          ;; Forward native key presses exactly as delivered.  The local repeat
          ;; clock is only a fallback / rate stabilizer, and native repeats push
          ;; its next tick forward to avoid double sends.
          if _term_synth_repeat_enabled() { _term_repeat_arm(k, md) }
          else { _term_repeat_clear() }
-
          if _find_key(k,md) || (action == 1 && _handle_app_key(k, md)) {
             ;; App layer consumed this key (e.g. Ctrl-= for font zoom). Cancel
             ;; the synth-repeat we just armed for it so subsequent repeats of
@@ -1060,10 +1044,8 @@ fn update(int now_ticks) any {
       } elif typ == EVENT_KEY_RELEASED {
          def k = ui.normalize_key(data.get("key", 0))
          def md = view.normalize_mod(data.get("mod", data.get("mods", 0)))
-
          _term_repeat_clear_key(k)
          _stop_font_zoom_key(k)
-
          if (md & MOD_CONTROL) == 0 {
             _stop_font_zoom_hold()
             _clear_plus_char_suppress()
@@ -1325,7 +1307,6 @@ fn run(list argv) int {
       draw()
       live_win = _live_window()
    }
-
    _term_shutdown()
    exit_status(fx)
 }

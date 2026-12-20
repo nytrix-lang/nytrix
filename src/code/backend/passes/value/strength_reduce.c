@@ -663,8 +663,10 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
   nyr_scev_info_t info = {0};
   int *defs = nyr_build_defs(f);
   int *uses = calloc((size_t)f->next_value, sizeof(*uses));
+  nyr_value_fact_t *facts = calloc((size_t)f->next_value, sizeof(*facts));
   int result = 0;
-  if (!defs || !uses || !nyr_cfg_build(f, &cfg) ||
+  if (!defs || !uses || !facts || !nyr_cfg_build(f, &cfg) ||
+      !nyr_analyze_values(f, facts, (size_t)f->next_value, NULL, 0) ||
       !nyr_scev_analyze_with_cfg(f, &info, &cfg, defs, NULL)) {
     result = -1;
     goto done;
@@ -681,6 +683,8 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
     nyr_scev_affine_t a;
     int scale = -1; /* loop-invariant multiplier y, or -1 */
     int64_t scale_max = 0;
+    int addend = -1; /* loop-invariant nonnegative addend, or -1 */
+    int64_t addend_max = 0;
     /*
      * Both operand orders of `x * y`; each loop picks the one whose x is
      * its own induction variable.
@@ -688,6 +692,7 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
     nyr_scev_affine_t cand_a[2];
     int cand_y[2] = {-1, -1};
     int64_t cand_max[2] = {0, 0};
+    bool is_addend_form = false;
     if (!nyr_scev_affine_at_cfg(f, &info, defs, &cfg, mod->a, i, &a) ||
         a.iv[0] < 0 || a.iv[1] >= 0 || a.coefficient[0] == 0 ||
         a.range.min < 0) {
@@ -696,46 +701,103 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
         const char *env = getenv("NYTRIX_NO_SR_SCALED_REMAINDER");
         no_scaled = env && *env && strcmp(env, "0") != 0;
       }
-      const nyr_inst_t *mul = defs[mod->a] >= 0 ? &f->data[defs[mod->a]] : NULL;
-      if (no_scaled || !mul || mul->op != NYIR_MUL_I64 || mul->a < 0 ||
-          mul->b < 0 || mul->c >= 0 || mul->flags)
+      const nyr_inst_t *def = defs[mod->a] >= 0 ? &f->data[defs[mod->a]] : NULL;
+      if (no_scaled || !def || def->a < 0 || def->b < 0 || def->c >= 0 ||
+          def->flags)
         continue;
-      bool found = false;
-      for (int side = 0; side < 2; ++side) {
-        int x = side ? mul->b : mul->a, y = side ? mul->a : mul->b;
-        nyr_scev_affine_t ya;
-        if (y < 0 || y >= f->next_value || defs[y] < 0 ||
-            !nyr_scev_affine_at_cfg(f, &info, defs, &cfg, x, i, &a) ||
-            a.iv[0] < 0 || a.iv[1] >= 0 || a.coefficient[0] == 0 ||
-            !nyr_scev_affine_at_cfg(f, &info, defs, &cfg, y, i, &ya) ||
-            !ya.range.has_min || !ya.range.has_max || ya.range.min < 0 ||
-            ya.range.max <= 0)
+      if (def->op == NYIR_MUL_I64) {
+        bool found = false;
+        for (int side = 0; side < 2; ++side) {
+          int x = side ? def->b : def->a, y = side ? def->a : def->b;
+          nyr_scev_affine_t ya;
+          if (y < 0 || y >= f->next_value || defs[y] < 0 ||
+              !nyr_scev_affine_at_cfg(f, &info, defs, &cfg, x, i, &a) ||
+              a.iv[0] < 0 || a.iv[1] >= 0 || a.coefficient[0] == 0 ||
+              !nyr_scev_affine_at_cfg(f, &info, defs, &cfg, y, i, &ya) ||
+              !ya.range.has_min || !ya.range.has_max || ya.range.min < 0 ||
+              ya.range.max <= 0)
+            continue;
+          cand_a[side] = a;
+          cand_y[side] = y;
+          cand_max[side] = ya.range.max;
+          found = true;
+        }
+        if (!found)
           continue;
-        cand_a[side] = a;
-        cand_y[side] = y;
-        cand_max[side] = ya.range.max;
-        found = true;
-      }
-      if (!found)
+        scale = -2; /* resolved per loop below */
+      } else if (def->op == NYIR_ADD_I64) {
+        bool found = false;
+        for (int side = 0; side < 2; ++side) {
+          int x = side ? def->b : def->a, y = side ? def->a : def->b;
+          nyr_scev_affine_t xa, ya;
+          if (y < 0 || y >= f->next_value || defs[y] < 0 ||
+              !nyr_scev_affine_at_cfg(f, &info, defs, &cfg, x, i, &xa) ||
+              xa.iv[0] < 0 || xa.iv[1] >= 0 || xa.coefficient[0] == 0)
+            continue;
+          int64_t ymax = -1;
+          if (facts[y].range.has_min && facts[y].range.min >= 0 &&
+              facts[y].range.has_max && facts[y].range.max >= 0) {
+            ymax = facts[y].range.max;
+          } else if (nyr_scev_affine_at_cfg(f, &info, defs, &cfg, y, i, &ya) &&
+                     ya.range.has_min && ya.range.min >= 0 &&
+                     ya.range.has_max && ya.range.max >= 0) {
+            ymax = ya.range.max;
+          }
+          if (ymax < 0)
+            continue;
+          cand_a[side] = xa;
+          cand_y[side] = y;
+          cand_max[side] = ymax;
+          found = true;
+        }
+        if (!found)
+          continue;
+        is_addend_form = true;
+        addend = -2; /* resolved per loop below */
+      } else {
         continue;
-      scale = -2; /* resolved per loop below */
+      }
     }
     bool scaled_form = scale == -2;
+    bool add_form = is_addend_form && addend == -2;
     for (size_t j = 0; j < info.count; ++j) {
       const nyr_scev_loop_t *loop = &info.loops[j];
-      if (scaled_form) {
+      if (scaled_form || add_form) {
         int pick = cand_y[0] >= 0 && cand_a[0].iv[0] == loop->iv   ? 0
                    : cand_y[1] >= 0 && cand_a[1].iv[0] == loop->iv ? 1
                                                                    : -1;
         if (pick < 0)
           continue;
         a = cand_a[pick];
-        scale = cand_y[pick];
-        scale_max = cand_max[pick];
+        if (scaled_form) {
+          scale = cand_y[pick];
+          scale_max = cand_max[pick];
+        } else {
+          addend = cand_y[pick];
+          addend_max = cand_max[pick];
+        }
+      }
+      bool trip_ok = loop->trip_count_known && loop->trip_count >= 8 &&
+                     loop->trip_count <= INT32_MAX;
+      bool dynamic_trip_ok = false;
+      if (!trip_ok && !scaled_form && !add_form && !loop->trip_count_known &&
+          loop->init_is_const && loop->init >= 0 && loop->step > 0 &&
+          a.coefficient[0] > 0 && a.constant >= 0 &&
+          a.constant <= INT64_MAX - loop->step) {
+        /*
+         * Allow dynamic-trip cyclic remainder when the dividend itself is
+         * proven nonnegative (either via facts or non-wrapping flag).
+         */
+        const nyr_inst_t *ad =
+            defs[mod->a] >= 0 ? &f->data[defs[mod->a]] : NULL;
+        bool mod_a_nonneg =
+            facts[mod->a].range.has_min && facts[mod->a].range.min >= 0;
+        bool mod_a_nowrap = ad && (ad->flags & NYIR_INST_F_NO_OVERFLOW);
+        if (mod_a_nonneg || mod_a_nowrap)
+          dynamic_trip_ok = true;
       }
       if (loop->iv != a.iv[0] || !loop->init_is_const ||
-          !loop->trip_count_known || loop->trip_count < 8 ||
-          loop->trip_count > INT32_MAX)
+          (!trip_ok && !dynamic_trip_ok))
         continue;
       size_t h = loop->header_block, l = loop->latch_block,
              p = loop->preheader_block, b = cfg.inst_block[i];
@@ -756,14 +818,15 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
       bool inside = nyr_cfg_natural_loop_blocks(&cfg, l, h, members,
                                                 cfg.block_count) && members[b];
       /*
-       * The multiplier is computed before the loop and dominates it.
+       * The multiplier/addend is computed before the loop and dominates it.
        */
-      bool scale_ok =
-          scale < 0 ||
-          (!members[cfg.inst_block[(size_t)defs[scale]]] &&
-           nyr_cfg_dominates(&cfg, cfg.inst_block[(size_t)defs[scale]], p));
+      int inv_v = scale >= 0 ? scale : addend;
+      bool inv_ok =
+          inv_v < 0 ||
+          (!members[cfg.inst_block[(size_t)defs[inv_v]]] &&
+           nyr_cfg_dominates(&cfg, cfg.inst_block[(size_t)defs[inv_v]], p));
       free(members);
-      if (!inside || !scale_ok)
+      if (!inside || !inv_ok)
         continue;
       /*
        * Signed remainder agrees with a positive residue only when the
@@ -774,23 +837,30 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
       if (start < 0 || start > INT64_MAX || delta < INT64_MIN ||
           delta > INT64_MAX)
         continue;
-      ny_i128 last = start + delta * (loop->trip_count - 1);
-      if (last < 0 || last > INT64_MAX)
-        continue;
-      if (scale >= 0) {
-        /*
-         * Every y * (c*iv + k) in [0, INT64_MAX], including y * delta.
-         */
-        ny_i128 hi = last > start ? last : start;
-        ny_i128 ad = delta < 0 ? -delta : delta;
-        if (delta < 0 || (ny_i128)scale_max * hi > INT64_MAX ||
-            (ny_i128)scale_max * ad > INT64_MAX)
+      if (!dynamic_trip_ok) {
+        ny_i128 last = start + delta * (loop->trip_count - 1);
+        if (last < 0 || last > INT64_MAX)
           continue;
+        if (scale >= 0) {
+          /*
+           * Every y * (c*iv + k) in [0, INT64_MAX], including y * delta.
+           */
+          ny_i128 hi = last > start ? last : start;
+          ny_i128 ad = delta < 0 ? -delta : delta;
+          if (delta < 0 || (ny_i128)scale_max * hi > INT64_MAX ||
+              (ny_i128)scale_max * ad > INT64_MAX)
+            continue;
+        }
+        if (addend >= 0) {
+          ny_i128 hi = last > start ? last : start;
+          if ((ny_i128)addend_max + hi > INT64_MAX)
+            continue;
+        }
       }
       int64_t step = (int64_t)delta % d;
       if (step < 0)
         step += d;
-      if (!step && scale < 0)
+      if (!step && scale < 0 && addend < 0)
         continue;
       size_t pre_at = nyr_block_last_non_nop(f, &cfg, p);
       if (pre_at > cfg.block_start[p]) {
@@ -828,10 +898,28 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
       int cmp = f->next_value++, next = f->next_value++;
       nyr_inst_t pre[7];
       size_t pre_count = 3;
-      if (scale < 0) {
+      if (scale < 0 && addend < 0) {
         pre[0] = sr_make_inst(NYIR_CONST_I64, seed, -1, -1, (int64_t)(start % d));
         pre[1] = sr_make_inst(NYIR_CONST_I64, stride, -1, -1, step);
         pre[2] = sr_make_inst(NYIR_CONST_I64, divisor, -1, -1, d);
+      } else if (addend >= 0) {
+        if (start == 0 && addend_max < d) {
+          seed = addend;
+          pre[0] = sr_make_inst(NYIR_CONST_I64, stride, -1, -1, step);
+          pre[1] = sr_make_inst(NYIR_CONST_I64, divisor, -1, -1, d);
+          pre[0].scalar_class = pre[1].scalar_class = NYIR_SCALAR_I64_RAW;
+          pre_count = 2;
+        } else {
+          int c_start = f->next_value++, init_sum = f->next_value++;
+          pre[0] = sr_make_inst(NYIR_CONST_I64, stride, -1, -1, step);
+          pre[1] = sr_make_inst(NYIR_CONST_I64, divisor, -1, -1, d);
+          pre[2] = sr_make_inst(NYIR_CONST_I64, c_start, -1, -1, (int64_t)start);
+          pre[3] = sr_make_inst(NYIR_ADD_I64, init_sum, addend, c_start, 0);
+          pre[4] = sr_make_inst(NYIR_MOD_I64, seed, init_sum, divisor, 0);
+          for (size_t k = 0; k < 5; ++k)
+            pre[k].scalar_class = NYIR_SCALAR_I64_RAW;
+          pre_count = 5;
+        }
       } else {
         int c_start = f->next_value++, c_delta = f->next_value++;
         int prod_start = f->next_value++, prod_delta = f->next_value++;
@@ -893,6 +981,7 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
 done:
   free(defs);
   free(uses);
+  free(facts);
   nyr_cfg_free(&cfg);
   nyr_scev_free(&info);
   return result;
@@ -1350,6 +1439,448 @@ static bool sr_has_affine_remainder_candidate(const nyr_func_t *f) {
     has_phi |= f->data[i].op == NYIR_PHI;
   }
   return has_mod && has_phi && f->next_value <= INT_MAX - 8;
+}
+
+static bool sr_val_min_ge_one(const nyr_func_t *f,
+                              const nyr_value_fact_t *facts, int fact_count,
+                              int v, int assume_nonneg_v, int counter_v,
+                              int depth) {
+  if (depth > 4 || v < 0 || v >= fact_count)
+    return false;
+  if (counter_v >= 0 && v == counter_v)
+    return true;
+  if (facts[v].range.has_min && facts[v].range.min >= 1)
+    return true;
+  const nyr_inst_t *d = NULL;
+  for (size_t k = f->len; k-- > 0;)
+    if (f->data[k].dst == v) {
+      d = &f->data[k];
+      break;
+    }
+  if (!d)
+    return false;
+  if (d->op == NYIR_CONST_I64)
+    return d->imm >= 1;
+  if (d->op == NYIR_COPY)
+    return sr_val_min_ge_one(f, facts, fact_count, d->a, assume_nonneg_v,
+                             counter_v, depth + 1);
+  if (d->op == NYIR_SELECT_I64)
+    return sr_val_min_ge_one(f, facts, fact_count, d->b, assume_nonneg_v,
+                             counter_v, depth + 1) &&
+           sr_val_min_ge_one(f, facts, fact_count, d->c, assume_nonneg_v,
+                             counter_v, depth + 1);
+  if (d->op == NYIR_ADD_I64) {
+    int64_t k = 0;
+    if (nyr_strength_recover_const(f, facts, fact_count, d->b, &k) && k >= 1 &&
+        ((d->a >= 0 && d->a < fact_count && facts[d->a].range.has_min &&
+          facts[d->a].range.min >= 0) ||
+         (assume_nonneg_v >= 0 && d->a == assume_nonneg_v)))
+      return true;
+    if (nyr_strength_recover_const(f, facts, fact_count, d->a, &k) && k >= 1 &&
+        ((d->b >= 0 && d->b < fact_count && facts[d->b].range.has_min &&
+          facts[d->b].range.min >= 0) ||
+         (assume_nonneg_v >= 0 && d->b == assume_nonneg_v)))
+      return true;
+  }
+  return false;
+}
+
+static bool sr_val_bounded_sub(const nyr_func_t *f,
+                               const nyr_value_fact_t *facts, int fact_count,
+                               int sub_v, int counter_v, int64_t max_sub,
+                               int depth) {
+  if (depth > 4 || sub_v < 0 || sub_v >= fact_count)
+    return false;
+  if (sub_v == counter_v)
+    return true;
+  if (facts[sub_v].range.has_min && facts[sub_v].range.min >= 0 &&
+      facts[sub_v].range.has_max && facts[sub_v].range.max <= max_sub)
+    return true;
+  const nyr_inst_t *d = NULL;
+  for (size_t k = f->len; k-- > 0;)
+    if (f->data[k].dst == sub_v) {
+      d = &f->data[k];
+      break;
+    }
+  if (!d)
+    return false;
+  if (d->op == NYIR_CONST_I64)
+    return d->imm >= 0 && d->imm <= max_sub;
+  if (d->op == NYIR_COPY)
+    return sr_val_bounded_sub(f, facts, fact_count, d->a, counter_v, max_sub,
+                              depth + 1);
+  if (d->op == NYIR_SELECT_I64)
+    return sr_val_bounded_sub(f, facts, fact_count, d->b, counter_v, max_sub,
+                              depth + 1) &&
+           sr_val_bounded_sub(f, facts, fact_count, d->c, counter_v, max_sub,
+                              depth + 1);
+  if (d->op == NYIR_ADD_I64) {
+    int64_t k = 0;
+    if (nyr_strength_recover_const(f, facts, fact_count, d->b, &k) &&
+        k >= 0 && k <= max_sub &&
+        sr_val_bounded_sub(f, facts, fact_count, d->a, counter_v, max_sub - k,
+                           depth + 1))
+      return true;
+  }
+  if (d->op == NYIR_MOD_I64) {
+    int64_t div = 0;
+    if (nyr_strength_recover_const(f, facts, fact_count, d->b, &div) &&
+        div > 1 && div - 1 <= max_sub)
+      return true;
+  }
+  return false;
+}
+
+/*
+ * Check if a loop header block has a strictly decreasing positive counter PHI
+ * initialized to a small constant C (<= 1024), bounding the loop trip count.
+ */
+static bool sr_header_trip_bound(const nyr_func_t *f,
+                                 const nyr_value_fact_t *facts, int fact_count,
+                                 size_t phi_idx, int assume_nonneg_v,
+                                 uint64_t *out_trips, int *out_counter_v,
+                                 uint64_t *out_counter_max) {
+  size_t hstart = phi_idx;
+  while (hstart > 0 && f->data[hstart].op != NYIR_LABEL)
+    --hstart;
+  size_t hend = phi_idx;
+  while (hend < f->len &&
+         (f->data[hend].op == NYIR_PHI || f->data[hend].op == NYIR_LABEL ||
+          f->data[hend].op == NYIR_NOP))
+    ++hend;
+  for (size_t p = hstart; p < hend; ++p) {
+    const nyr_inst_t *c = &f->data[p];
+    if (c->op != NYIR_PHI || c->phi_incoming_len != 2)
+      continue;
+    int64_t c_init = 0;
+    bool found_init = false;
+    int next_v = -1;
+    for (size_t k = 0; k < 2; ++k) {
+      int iv = c->phi_incoming[k].value;
+      if (!found_init &&
+          nyr_strength_recover_const(f, facts, fact_count, iv, &c_init) &&
+          c_init > 0 && c_init <= 1024)
+        found_init = true;
+      else
+        next_v = iv;
+    }
+    if (!found_init || next_v < 0 || next_v >= fact_count)
+      continue;
+    const nyr_inst_t *nd = NULL;
+    for (size_t i = f->len; i-- > 0;)
+      if (f->data[i].dst == next_v) {
+        nd = &f->data[i];
+        break;
+      }
+    if (!nd || nd->op != NYIR_SUB_I64 || nd->a != c->dst)
+      continue;
+    if (!sr_val_min_ge_one(f, facts, fact_count, nd->b, assume_nonneg_v, c->dst,
+                           0))
+      continue;
+    if (!sr_val_bounded_sub(f, facts, fact_count, nd->b, c->dst, 1024, 0))
+      continue;
+    /* Require a header guard requiring c > 0 (or c >= 1) to stay in loop. */
+    bool guarded = false;
+    for (size_t i = hend; i < f->len; ++i) {
+      const nyr_inst_t *g = &f->data[i];
+      if (g->op == NYIR_LABEL)
+        break;
+      if (g->op == NYIR_CMP_I64 && g->a == c->dst) {
+        int64_t lim = 0;
+        if (nyr_strength_recover_const(f, facts, fact_count, g->b, &lim) &&
+            ((g->cmp == NYIR_CMP_GT && lim >= 0) ||
+             (g->cmp == NYIR_CMP_GE && lim >= 1))) {
+          guarded = true;
+          break;
+        }
+      }
+    }
+    if (guarded) {
+      *out_trips = (uint64_t)c_init;
+      if (out_counter_v)
+        *out_counter_v = c->dst;
+      if (out_counter_max)
+        *out_counter_max = (uint64_t)c_init;
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool sr_drop_mod_zero_phi_addend(const nyr_func_t *f,
+                                        const nyr_value_fact_t *facts,
+                                        int fact_count, int sum_v,
+                                        int assume_nonneg_v, int64_t divisor,
+                                        int *out_base, uint64_t *out_phi_max,
+                                        int *out_counter_v,
+                                        uint64_t *out_counter_max) {
+  if (divisor <= 1 || sum_v < 0 || sum_v >= fact_count)
+    return false;
+  const nyr_inst_t *add = NULL;
+  for (size_t k = f->len; k-- > 0;)
+    if (f->data[k].dst == sum_v) {
+      add = &f->data[k];
+      break;
+    }
+  if (!add || add->op != NYIR_ADD_I64)
+    return false;
+  for (int side = 0; side < 2; ++side) {
+    int cand_phi = side ? add->b : add->a;
+    int cand_base = side ? add->a : add->b;
+    size_t phi_idx = SIZE_MAX;
+    for (size_t k = f->len; k-- > 0;)
+      if (f->data[k].dst == cand_phi) {
+        phi_idx = k;
+        break;
+      }
+    if (phi_idx == SIZE_MAX)
+      continue;
+    const nyr_inst_t *phi = &f->data[phi_idx];
+    if (phi->op != NYIR_PHI || phi->phi_incoming_len != 2)
+      continue;
+    int64_t init = 0;
+    bool have_init = false;
+    int next_v = -1;
+    for (size_t k = 0; k < 2; ++k) {
+      int iv = phi->phi_incoming[k].value;
+      if (!have_init &&
+          nyr_strength_recover_const(f, facts, fact_count, iv, &init) &&
+          init >= 0 && (init % divisor) == 0)
+        have_init = true;
+      else
+        next_v = iv;
+    }
+    if (!have_init || next_v < 0 || next_v >= fact_count)
+      continue;
+    const nyr_inst_t *nd = NULL;
+    for (size_t k = f->len; k-- > 0;)
+      if (f->data[k].dst == next_v) {
+        nd = &f->data[k];
+        break;
+      }
+    if (!nd || nd->op != NYIR_ADD_I64)
+      continue;
+    int64_t step = 0;
+    bool ok_step = false;
+    if (nd->a == cand_phi &&
+        nyr_strength_recover_const(f, facts, fact_count, nd->b, &step) &&
+        step >= 0 && (step % divisor) == 0)
+      ok_step = true;
+    else if (nd->b == cand_phi &&
+             nyr_strength_recover_const(f, facts, fact_count, nd->a, &step) &&
+             step >= 0 && (step % divisor) == 0)
+      ok_step = true;
+    if (!ok_step)
+      continue;
+    uint64_t trips = 0;
+    int cv = -1;
+    uint64_t cmax = 0;
+    if (!sr_header_trip_bound(f, facts, fact_count, phi_idx, assume_nonneg_v,
+                              &trips, &cv, &cmax))
+      continue;
+    ny_u128 pmax = (ny_u128)init + (ny_u128)trips * (ny_u128)step;
+    if (pmax > (ny_u128)(UINT64_C(1) << 28))
+      continue;
+    *out_base = cand_base;
+    *out_phi_max = (uint64_t)pmax;
+    if (out_counter_v)
+      *out_counter_v = cv;
+    if (out_counter_max)
+      *out_counter_max = cmax;
+    return true;
+  }
+  return false;
+}
+
+static bool sr_recover_nonneg_max(const nyr_func_t *f,
+                                  const nyr_value_fact_t *facts,
+                                  int fact_count, int v, int known_v,
+                                  uint64_t known_max, uint64_t *out_max,
+                                  int depth) {
+  if (depth > 6 || v < 0 || v >= fact_count)
+    return false;
+  if (known_v >= 0 && v == known_v) {
+    *out_max = known_max;
+    return true;
+  }
+  const nyr_range_t *r = &facts[v].range;
+  if (r->has_min && r->min >= 0 && r->has_max && r->max >= 0) {
+    *out_max = (uint64_t)r->max;
+    return true;
+  }
+  size_t def_idx = SIZE_MAX;
+  const nyr_inst_t *d = NULL;
+  for (size_t k = f->len; k-- > 0;) {
+    if (f->data[k].dst == v) {
+      d = &f->data[k];
+      def_idx = k;
+      break;
+    }
+  }
+  if (!d)
+    return false;
+  if (d->op == NYIR_CONST_I64 && d->imm >= 0) {
+    *out_max = (uint64_t)d->imm;
+    return true;
+  }
+  if (d->op == NYIR_COPY)
+    return sr_recover_nonneg_max(f, facts, fact_count, d->a, known_v, known_max,
+                                 out_max, depth + 1);
+  if (d->op == NYIR_PHI && d->phi_incoming_len == 2) {
+    /*
+     * Recover upward-counted bounded PHI (e.g. g = phi(0, g + 13) guarded by
+     * slt g, 2600000 in its header block).
+     */
+    int64_t init = 0;
+    bool have_init = false;
+    int next_v = -1;
+    for (size_t k = 0; k < 2; ++k) {
+      int iv = d->phi_incoming[k].value;
+      if (!have_init &&
+          nyr_strength_recover_const(f, facts, fact_count, iv, &init) &&
+          init >= 0)
+        have_init = true;
+      else
+        next_v = iv;
+    }
+    if (have_init && next_v >= 0 && next_v < fact_count) {
+      const nyr_inst_t *nd = NULL;
+      for (size_t k = f->len; k-- > 0;)
+        if (f->data[k].dst == next_v) {
+          nd = &f->data[k];
+          break;
+        }
+      int64_t step = 0;
+      bool inc_ok =
+          nd && nd->op == NYIR_ADD_I64 &&
+          ((nd->a == v &&
+            nyr_strength_recover_const(f, facts, fact_count, nd->b, &step)) ||
+           (nd->b == v &&
+            nyr_strength_recover_const(f, facts, fact_count, nd->a, &step))) &&
+          step > 0;
+      if (inc_ok) {
+        size_t hend = def_idx + 1;
+        while (hend < f->len &&
+               (f->data[hend].op == NYIR_PHI || f->data[hend].op == NYIR_NOP))
+          ++hend;
+        for (size_t k = hend; k < f->len; ++k) {
+          const nyr_inst_t *g = &f->data[k];
+          if (g->op == NYIR_LABEL)
+            break;
+          if (g->op == NYIR_CMP_I64 && g->a == v &&
+              (g->cmp == NYIR_CMP_LT || g->cmp == NYIR_CMP_LE)) {
+            int64_t lim = 0;
+            if (nyr_strength_recover_const(f, facts, fact_count, g->b, &lim) &&
+                lim >= 0 && lim <= INT64_MAX - step) {
+              *out_max = (uint64_t)lim;
+              return true;
+            }
+          }
+        }
+      }
+    }
+  }
+  if (d->op == NYIR_ADD_I64) {
+    /*
+     * Recover (x - y) + (y << sh) == x + y * ((1 << sh) - 1) without losing
+     * correlation in interval arithmetic (e.g. leela's pile * 7 + g * 13).
+     */
+    const nyr_inst_t *da = NULL, *db = NULL;
+    for (size_t k = f->len; k-- > 0;) {
+      if (f->data[k].dst == d->a)
+        da = &f->data[k];
+      if (f->data[k].dst == d->b)
+        db = &f->data[k];
+      if (da && db)
+        break;
+    }
+    for (int side = 0; side < 2; ++side) {
+      const nyr_inst_t *sub_i = side ? db : da;
+      const nyr_inst_t *shl_i = side ? da : db;
+      if (!sub_i || !shl_i || sub_i->op != NYIR_SUB_I64 ||
+          shl_i->op != NYIR_SHL_I64 || sub_i->b != shl_i->a)
+        continue;
+      int64_t sh = 0;
+      if (!nyr_strength_recover_const(f, facts, fact_count, shl_i->b, &sh) ||
+          sh < 1 || sh > 30)
+        continue;
+      uint64_t mx = 0, my = 0;
+      if (!sr_recover_nonneg_max(f, facts, fact_count, sub_i->a, known_v,
+                                 known_max, &mx, depth + 1) ||
+          !sr_recover_nonneg_max(f, facts, fact_count, sub_i->b, known_v,
+                                 known_max, &my, depth + 1))
+        continue;
+      ny_u128 total = (ny_u128)mx + (ny_u128)my * (((ny_u128)1 << sh) - 1);
+      if (total <= (ny_u128)INT64_MAX) {
+        *out_max = (uint64_t)total;
+        return true;
+      }
+    }
+    uint64_t ma = 0, mb = 0;
+    if (sr_recover_nonneg_max(f, facts, fact_count, d->a, known_v, known_max,
+                              &ma, depth + 1) &&
+        sr_recover_nonneg_max(f, facts, fact_count, d->b, known_v, known_max,
+                              &mb, depth + 1)) {
+      ny_u128 total = (ny_u128)ma + (ny_u128)mb;
+      if (total <= (ny_u128)INT64_MAX) {
+        *out_max = (uint64_t)total;
+        return true;
+      }
+    }
+  }
+  if (d->op == NYIR_SUB_I64) {
+    /*
+     * Recover (y << sh) - y == y * ((1 << sh) - 1) (e.g. leela's pile * 7).
+     */
+    const nyr_inst_t *da = NULL;
+    for (size_t k = f->len; k-- > 0;) {
+      if (f->data[k].dst == d->a) {
+        da = &f->data[k];
+        break;
+      }
+    }
+    int64_t sh = 0;
+    uint64_t my = 0;
+    if (da && da->op == NYIR_SHL_I64 && da->a == d->b &&
+        nyr_strength_recover_const(f, facts, fact_count, da->b, &sh) &&
+        sh >= 1 && sh <= 30 &&
+        sr_recover_nonneg_max(f, facts, fact_count, d->b, known_v, known_max,
+                              &my, depth + 1)) {
+      ny_u128 total = (ny_u128)my * (((ny_u128)1 << sh) - 1);
+      if (total <= (ny_u128)INT64_MAX) {
+        *out_max = (uint64_t)total;
+        return true;
+      }
+    }
+  }
+  if (d->op == NYIR_MUL_I64) {
+    uint64_t ma = 0, mb = 0;
+    if (sr_recover_nonneg_max(f, facts, fact_count, d->a, known_v, known_max,
+                              &ma, depth + 1) &&
+        sr_recover_nonneg_max(f, facts, fact_count, d->b, known_v, known_max,
+                              &mb, depth + 1)) {
+      ny_u128 total = (ny_u128)ma * (ny_u128)mb;
+      if (total <= (ny_u128)INT64_MAX) {
+        *out_max = (uint64_t)total;
+        return true;
+      }
+    }
+  }
+  if (d->op == NYIR_SHL_I64) {
+    int64_t sh = 0;
+    uint64_t ma = 0;
+    if (nyr_strength_recover_const(f, facts, fact_count, d->b, &sh) &&
+        sh >= 0 && sh <= 30 &&
+        sr_recover_nonneg_max(f, facts, fact_count, d->a, known_v, known_max,
+                              &ma, depth + 1)) {
+      ny_u128 total = (ny_u128)ma << sh;
+      if (total <= (ny_u128)INT64_MAX) {
+        *out_max = (uint64_t)total;
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 bool nyr_strength_reduce(nyr_func_t *f) {
@@ -2003,9 +2534,39 @@ strength_reduce_pass:
         ++i;
       } else if (divisor > 1) {
         bool reduced = false;
-        if (dividend_nonnegative && dividend_range->has_max &&
+        uint64_t umax = 0;
+        bool have_umax = false;
+        if (in->op == NYIR_MOD_I64) {
+          int stripped_base = -1;
+          uint64_t phi_max = 0;
+          int cv = -1;
+          uint64_t cmax = 0;
+          if (sr_drop_mod_zero_phi_addend(f, facts, fact_count, in->a, in->dst,
+                                          divisor, &stripped_base, &phi_max,
+                                          &cv, &cmax)) {
+            uint64_t base_max = 0;
+            if (sr_recover_nonneg_max(f, facts, fact_count, stripped_base, cv,
+                                      cmax, &base_max, 0) &&
+                (ny_u128)base_max + (ny_u128)phi_max <=
+                    (ny_u128)(UINT64_C(1) << 28)) {
+              in->a = stripped_base;
+              umax = base_max;
+              have_umax = true;
+              progress_in_place = true;
+            }
+          }
+        }
+        if (!have_umax && dividend_nonnegative && dividend_range->has_max &&
             dividend_range->max >= 0 && dividend_range->max <= (1LL << 28)) {
-          uint64_t umax = (uint64_t)dividend_range->max;
+          umax = (uint64_t)dividend_range->max;
+          have_umax = true;
+        } else if (!have_umax &&
+                   sr_recover_nonneg_max(f, facts, fact_count, in->a, -1, 0,
+                                         &umax, 0) &&
+                   umax <= (UINT64_C(1) << 28)) {
+          have_umax = true;
+        }
+        if (have_umax) {
           uint64_t ud = (uint64_t)divisor;
           int chosen_s = -1;
           uint64_t chosen_m = 0;

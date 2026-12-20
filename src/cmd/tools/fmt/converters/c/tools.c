@@ -25,6 +25,11 @@ static const char fmt_c_tidy_config[] =
 #include <unistd.h>
 #endif
 
+static bool fmt_c_analysis_serial(void) {
+  const char *serial = getenv("NYTRIX_C_ANALYSIS_SERIAL");
+  return serial && strcmp(serial, "1") == 0;
+}
+
 static int fmt_c_backend(int backend, const char *build, const char *database,
                          const StrVec *files) {
   if (backend == 0) {
@@ -37,7 +42,7 @@ static int fmt_c_backend(int backend, const char *build, const char *database,
                           "--inline-suppr",
                           "--suppress=missingIncludeSystem",
                           "--quiet",
-                          "-j4",
+                          fmt_c_analysis_serial() ? "-j1" : "-j4",
                           NULL};
     return ny_exec_spawn(args) != 0;
   }
@@ -77,6 +82,12 @@ static int fmt_c_analyze(const FmtOpts *opts, const char *build, const char *dat
     return fmt_c_backend(2, build, database, files);
   int rc = 0;
 #ifndef _WIN32
+  if (fmt_c_analysis_serial()) {
+    for (int i = 0; i < 3; ++i)
+      if (fmt_c_backend(i, build, database, files) != 0)
+        rc = 1;
+    return rc;
+  }
   pid_t children[3] = {0};
   for (int i = 0; i < 3; ++i) {
     children[i] = fork();

@@ -6,7 +6,7 @@ shape ast_string_serialization {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.ast (parse_ast, parse_ast_snapshot, code_str)
+use core.comp.ast (parse_ast, parse_ast_snapshot, code_str)
 use core.math.parse.data.json (json_decode)
 
 def source = "def text = \"a\\t\\r\\b\\f\\0z\"\ndef formatted = f\"a\\0z{7}\""

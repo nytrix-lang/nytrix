@@ -29,7 +29,7 @@ fn select_device(str query,bool input) any {
    mut matches=[]
    for d in midi.list_devices() {
       if bool(d.get(input ? "input" : "output",false)) &&
-         (to_str(d.get("id",""))==query || to_str(d.get("name",""))==query) {
+      (to_str(d.get("id",""))==query || to_str(d.get("name",""))==query) {
          matches=matches.append(d)
       }
    }
@@ -54,7 +54,6 @@ fn usage() {
 }
 
 if args.flag("--help") || args.flag("-h") { usage() exit(0) }
-
 def input_name=args.value("--input","")
 def output_name=args.value("--output","")
 def mode=args.value("--mode","clock")
@@ -63,24 +62,29 @@ def seconds=args.int_value("--seconds",30)
 def max_ppm=args.int_value("--max-ppm",2000)
 def group=args.int_value("--group",0)
 def software_test=args.flag("--software-test")
-if args.flag("--list") { show_devices() exit(0) }
 
+if args.flag("--list") { show_devices() exit(0) }
 if input_name=="" || (mode!="clock" && mode!="loopback") || bpm<30 || bpm>300 || seconds<5 || seconds>3600 || max_ppm<0 || group<0 || group>15 {
    usage()
    exit(2)
 }
+
 if mode=="loopback" && output_name=="" {
    print("Physical loopback requires --output and a cable between physical OUT and IN")
    exit(2)
 }
+
 def in_dev=select_device(input_name,true)
+
 if !is_dict(in_dev) {
    print("NO UNIQUE INPUT DEVICE: "+input_name)
    show_devices()
    exit(2)
 }
+
 if !software_test && virtual_port(in_dev) { print("SOFTWARE PORT: Midi Through cannot qualify as physical I/O") exit(2) }
 def input=midi.open_input(in_dev)
+
 if !is_dict(input) { print("INPUT OPEN FAILED: "+input_name) exit(2) }
 print("Input: "+to_str(in_dev.get("id",""))+" "+to_str(in_dev.get("name",""))+" ("+to_str(in_dev.get("backend",""))+")")
 
@@ -99,10 +103,10 @@ if mode=="loopback" {
    mut bool sent=false
    if to_str(out_dev.get("backend",""))=="alsa-ump" {
       sent=midi.write_message(output,{"type":"midi2","words":[0x40956100 | (group<<24),103<<25]}) &&
-         midi.write_message(output,{"type":"midi2","words":[0x40b56600 | (group<<24),83<<25]})
+      midi.write_message(output,{"type":"midi2","words":[0x40b56600 | (group<<24),83<<25]})
    } else {
       sent=midi.write_message(output,midi.note_on(5,97,103)) &&
-         midi.write_message(output,midi.control_change(5,102,83))
+      midi.write_message(output,midi.control_change(5,102,83))
    }
    if !sent {
       send_off(output,out_dev,group)
@@ -176,11 +180,14 @@ while ticks()<deadline && count<expected_pulses {
       }
    }
 }
+
 _=midi.close_stream(input)
+
 if count<expected_pulses || nonmonotonic>0 || untimestamped>0 || long_gaps>0 || last<=first {
    print("EXTERNAL CLOCK FAIL: received="+to_str(count)+" required="+to_str(expected_pulses)+" invalid_timestamps="+to_str(nonmonotonic)+" host_read_timestamps="+to_str(untimestamped)+" long_gaps="+to_str(long_gaps))
    exit(1)
 }
+
 def int expected_ns=(count-1)*target_interval
 def int elapsed=last-first
 def f64 measured_bpm=60000000000.0*float(count-1)/(24.0*float(elapsed))
@@ -189,8 +196,10 @@ def int absolute_error=error_ns<0 ? -error_ns : error_ns
 def f64 drift_ppm=float(absolute_error)*1000000.0/float(expected_ns)
 print("External clock pulses: "+to_str(count)+"; measured BPM: "+to_str(measured_bpm))
 print("Clock-rate error: "+to_str(drift_ppm)+" ppm; min/max arrival spacing: "+to_str(float(min_delta)/1000000.0)+"/"+to_str(float(max_delta)/1000000.0)+" ms")
+
 if drift_ppm>float(max_ppm) {
    print("EXTERNAL CLOCK DRIFT FAIL: exceeds "+to_str(max_ppm)+" ppm")
    exit(1)
 }
+
 print((software_test ? "SOFTWARE CLOCK DRIFT PASS" : "EXTERNAL CLOCK DRIFT PASS")+" (kernel receive timestamps)")

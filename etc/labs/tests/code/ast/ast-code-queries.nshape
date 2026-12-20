@@ -7,7 +7,7 @@ shape ast_code_queries {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.ast (parse_ast, parse_code, parse_code_typed, code_kind, code_name,
+use core.comp.ast (parse_ast, parse_code, parse_code_typed, code_kind, code_name,
                   code_has_attribute, code_str, code_origin, code_attributes,
                   code_signature, code_contract, code_category, Code, CodeExpr, CodeStmt,
                   CodeDecl, CodeIdent, code_expr, code_stmt, code_decl,

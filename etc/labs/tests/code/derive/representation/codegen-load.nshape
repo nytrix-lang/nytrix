@@ -7,7 +7,7 @@ shape codegen_load {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.codegen (json_for, load_fields_for)
+use core.comp.codegen (json_for, load_fields_for)
 
 @repr(c) struct GeneratedLoadRecord {
    i32 count

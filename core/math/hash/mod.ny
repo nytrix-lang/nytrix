@@ -3,7 +3,7 @@
 ;; References:
 ;; - https://www.rfc-editor.org/rfc/rfc1321
 ;; - https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf
-module core.math.hash(crc32, adler32, fnv1a, xxh32, sha1, md5, md5_bytes, md5_into, sha256, sha256_start, sha256_finish, sha256_into, sha512, sha512_into, sha512_bytes, sha384, sha384_bytes, sha384_hex, sha384_into, sha384_hmac, digest_mem, ripemd160_bytes, ripemd160_hex, sha3_256, sha3_512, blake2s, sha256_hex, sha256_bytes, sha256_hmac, sha256_hmac_bytes, pbkdf2_sha256, md5_hmac, md4_bytes, md4_hex, ntlm_hash, dcc_hash, dcc2_hash, native_available, native_backend_name, native_last_error, md5_padding, sha1_padding, sha256_padding, birthday, rainbow, length_extension, hash_dict_crack, hash_brute_crack)
+module core.math.hash(crc32, adler32, fnv1a, xxh32, sha1, md5, md5_bytes, md5_into, sha256, sha256_start, sha256_finish, sha256_into, sha512, sha512_into, sha512_bytes, sha384, sha384_bytes, sha384_hex, sha384_into, sha384_hmac, sha512_hmac, digest_mem, ripemd160_bytes, ripemd160_hex, sha3_256, sha3_512, blake2s, sha256_hex, sha256_bytes, sha256_hmac, sha256_hmac_bytes, pbkdf2_sha256, md5_hmac, md4_bytes, md4_hex, ntlm_hash, dcc_hash, dcc2_hash, native_available, native_backend_name, native_last_error, md5_padding, sha1_padding, sha256_padding, birthday, rainbow, length_extension, hash_dict_crack, hash_brute_crack)
 use core
 use core.mem (zalloc, zalloc_size, malloc, free, memcpy, __copy_mem)
 use core.math.bin (
@@ -535,6 +535,57 @@ fn sha384_hmac(any key, any data) list {
       i += 1
    }
    sha384_bytes(outer)
+}
+
+fn sha512_hmac(any key, any data) list {
+   "HMAC-SHA512(RFC 2104) with a 128-byte block; returns a 64-byte list."
+   def block_size = 128
+   mut key_bytes = _hash_data_bytes(key)
+   if key_bytes.len > block_size { key_bytes = sha512_bytes(key_bytes) }
+   mut padded_key = list(block_size)
+   __list_set_len(padded_key,block_size)
+   mut i = 0
+   while i < block_size {
+      if i < key_bytes.len { padded_key[i] = int(key_bytes.get(i)) & 255 }
+      i += 1
+   }
+   mut o_key_pad = list(block_size)
+   mut i_key_pad = list(block_size)
+   __list_set_len(o_key_pad,block_size)
+   __list_set_len(i_key_pad,block_size)
+   i=0
+   while i<block_size {
+      o_key_pad[i] = int(padded_key[i]) ^ 0x5c
+      i_key_pad[i] = int(padded_key[i]) ^ 0x36
+      i+=1
+   }
+   def data_bytes = _hash_data_bytes(data)
+   mut inner = list(block_size + data_bytes.len)
+   __list_set_len(inner,block_size + data_bytes.len)
+   i=0
+   while i<block_size {
+      inner[i]=i_key_pad[i]
+      i+=1
+   }
+   i=0
+   while i<data_bytes.len {
+      inner[block_size+i]=int(data_bytes.get(i))&255
+      i+=1
+   }
+   def inner_hash=sha512_bytes(inner)
+   mut outer=list(block_size+inner_hash.len)
+   __list_set_len(outer,block_size+inner_hash.len)
+   i=0
+   while i<block_size {
+      outer[i]=o_key_pad[i]
+      i+=1
+   }
+   i=0
+   while i<inner_hash.len {
+      outer[block_size+i]=int(inner_hash.get(i))&255
+      i+=1
+   }
+   sha512_bytes(outer)
 }
 
 fn _sha512_digest_ptr(ptr data, int n) list {

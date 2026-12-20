@@ -95,6 +95,39 @@ assert(!early_ack["ok"] && early_ack["h2_error"]==1, "an ACK cannot be the serve
 def bad2 = h2_feed(h2_connection_new(), h2_settings_encode([]) + h2_frame_encode(5,4,1,[0,0,0,2]))
 assert(!bad2["ok"],"PUSH_PROMISE rejected")
 
+;; RFC 9113 §6.7 requires exactly eight PING payload octets and stream zero.
+def ping_setup = h2_feed(h2_connection_new(), h2_settings_encode([]))
+assert(ping_setup["ok"], "PING conformance test first completes peer SETTINGS")
+def short_ping = h2_feed(ping_setup["conn"], h2_frame_encode(6, 0, 0, [1,2,3,4,5,6,7]))
+assert(!short_ping["ok"] && short_ping["h2_error"]==6, "short PING payload returns FRAME_SIZE_ERROR")
+def ping_setup_long = h2_feed(h2_connection_new(), h2_settings_encode([]))
+def long_ping = h2_feed(ping_setup_long["conn"], h2_frame_encode(6, 0, 0, [1,2,3,4,5,6,7,8,9]))
+assert(!long_ping["ok"] && long_ping["h2_error"]==6, "long PING payload returns FRAME_SIZE_ERROR")
+def ping_setup_stream = h2_feed(h2_connection_new(), h2_settings_encode([]))
+def stream_ping = h2_feed(ping_setup_stream["conn"], h2_frame_encode(6, 0, 1, [1,2,3,4,5,6,7,8]))
+assert(!stream_ping["ok"] && stream_ping["h2_error"]==1, "PING on a nonzero stream returns PROTOCOL_ERROR")
+
+;; A header block must remain contiguous until END_HEADERS on its stream.
+def cont_req = h2_request(h2_connection_new(), "GET", "example.com", "/")
+def cont_settings = h2_feed(cont_req["conn"], h2_settings_encode([]))
+def cont_start = h2_feed(cont_settings["conn"], h2_frame_encode(1, 0, 1, [0x88]))
+assert(cont_start["ok"], "HEADERS may continue a fragmented header block")
+def wrong_cont_req = h2_request(h2_connection_new(), "GET", "example.com", "/")
+def wrong_cont_settings = h2_feed(wrong_cont_req["conn"], h2_settings_encode([]))
+def wrong_cont_start = h2_feed(wrong_cont_settings["conn"], h2_frame_encode(1, 0, 1, [0x88]))
+def cont_wrong_stream = h2_feed(wrong_cont_start["conn"], h2_frame_encode(9, 4, 3, []))
+assert(!cont_wrong_stream["ok"] && cont_wrong_stream["h2_error"]==1,
+   "CONTINUATION must use the stream that opened the header block")
+def interleaved_req = h2_request(h2_connection_new(), "GET", "example.com", "/")
+def interleaved_settings = h2_feed(interleaved_req["conn"], h2_settings_encode([]))
+def interleaved_start = h2_feed(interleaved_settings["conn"], h2_frame_encode(1, 0, 1, [0x88]))
+def cont_interleaved = h2_feed(interleaved_start["conn"], h2_frame_encode(6, 0, 0, [1,2,3,4,5,6,7,8]))
+assert(!cont_interleaved["ok"] && cont_interleaved["h2_error"]==1,
+   "no frame may interleave before CONTINUATION ends the header block")
+def cont_end = h2_feed(cont_start["conn"], h2_frame_encode(9, 4, 1, []))
+assert(cont_end["ok"] && h2_response(cont_end["conn"], 1)["status"]==200,
+   "matching END_HEADERS CONTINUATION completes the response headers")
+
 ;; HEAD responses may advertise the GET representation length without DATA.
 mut head_conn = h2_connection_new()
 def hq = h2_request(head_conn, "HEAD", "example.com", "/meta")

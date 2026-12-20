@@ -20,14 +20,17 @@ def bool nocull=common.env_truthy("NY_HIZ_CONE_NO_CULL")
 def model=mirror ? [-1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0] : ident
 def ptr v=zalloc(9*64)
 def ptr idx=zalloc(1152*2)
+
 ;; Meshlet 0 is back-facing under the renderer's negative-height viewport.
 gfx.push_vertex(v,-0.8,-0.5,0.5,0.0,0.0,gfx.WHITE)
 gfx.push_vertex(ptr_add(v,64),-0.5,0.5,0.5,0.0,0.0,gfx.WHITE)
 gfx.push_vertex(ptr_add(v,128),-0.2,-0.5,0.5,0.0,0.0,gfx.WHITE)
+
 ;; Meshlet 1 reverses the normal cone and is hardware front-facing.
 gfx.push_vertex(ptr_add(v,192),0.2,-0.5,0.5,0.0,0.0,gfx.WHITE)
 gfx.push_vertex(ptr_add(v,256),0.8,-0.5,0.5,0.0,0.0,gfx.WHITE)
 gfx.push_vertex(ptr_add(v,320),0.5,0.5,0.5,0.0,0.0,gfx.WHITE)
+
 ;; Meshlet 2 has both windings; its cone spans opposite hemispheres and
 ;; contains at least one visible front-facing triangle.
 gfx.push_vertex(ptr_add(v,384),-0.15,-0.4,0.5,0.0,0.0,gfx.WHITE)
@@ -40,6 +43,7 @@ for i in range(128) {
       store16(idx,6+(i>=64 ? 2-j : j),2*(768+3*i+j))
    }
 }
+
 def mesh=gfx.mesh_create_indexed(v,9,idx,1152,
    {"clustered":true,"mesh_tasks":true,"unlit":true,"no_cull":nocull})
 assert(is_dict(mesh) && meshlets.meshlet_count(mesh.get("meshlet_data",0))==3 &&
@@ -69,6 +73,7 @@ for frame in range(2) {
    vk.wait_idle()
    assert(depth.task_culled()==(cone && !nocull ? 1 : 0),"single-sided cone only, double-sided retains all")
 }
+
 print("VULKAN-HIZ-CONE-OK active="+to_str(cone)+" culled="+to_str(depth.task_culled())+" hash="+to_str(reference))
 vk.wait_idle()
 assert(gfx.mesh_destroy(mesh),"mesh released")

@@ -77,13 +77,13 @@ fn _layout_xml(dict st, f64 scale=1.0) str {
    def tag = int(st.get("direction", 0)) == 0 ? "row" : "column"
    def justify = ["start", "center", "end", "between", "around", "evenly"][int(st.get("justify", 0))]
    "<" + tag + " id='layout_root' class='bg-surface rounded-lg border text-primary items-stretch' w='grow' h='grow' gap='" +
-      to_str(float(st.get("gap", 8)) * scale) + "' pad='" + to_str(float(st.get("pad", 8)) * scale) + "' justify='" + justify + "'>" +
-      "<component name='card'><column class='bg-surface-muted rounded-md p-2 gap-2 text-primary' w='grow'><slot/></column></component>" +
-      "<use component='card' id='layout_form'><text class='text-lg'>Form</text><input id='layout_name' action='rename' w='grow' placeholder='Project name'>Name</input>" +
-      "<checkbox id='layout_enabled' action='enable' w='grow'>Enabled</checkbox></use>" +
-      "<use component='card' id='layout_settings'><text class='text-lg'>Settings</text><slider id='layout_level' action='level' w='grow' min='0' max='1'>Level</slider>" +
-      "<combo id='layout_mode' action='mode' w='grow'>Mode<option>Draft</option><option>Review</option><option>Final</option></combo>" +
-      "<button id='layout_apply' action='apply' w='grow'>Apply</button></use></" + tag + ">"
+   to_str(float(st.get("gap", 8)) * scale) + "' pad='" + to_str(float(st.get("pad", 8)) * scale) + "' justify='" + justify + "'>" +
+   "<component name='card'><column class='bg-surface-muted rounded-md p-2 gap-2 text-primary' w='grow'><slot/></column></component>" +
+   "<use component='card' id='layout_form'><text class='text-lg'>Form</text><input id='layout_name' action='rename' w='grow' placeholder='Project name'>Name</input>" +
+   "<checkbox id='layout_enabled' action='enable' w='grow'>Enabled</checkbox></use>" +
+   "<use component='card' id='layout_settings'><text class='text-lg'>Settings</text><slider id='layout_level' action='level' w='grow' min='0' max='1'>Level</slider>" +
+   "<combo id='layout_mode' action='mode' w='grow'>Mode<option>Draft</option><option>Review</option><option>Final</option></combo>" +
+   "<button id='layout_apply' action='apply' w='grow'>Apply</button></use></" + tag + ">"
 }
 
 fn layout_tree(dict st, f64 scale=1.0) dict {
@@ -120,8 +120,8 @@ fn grid_tree(dict st, f64 width, f64 scale=1.0) dict {
       def id = "grid_cell_" + to_str(i)
       def label = ["Overview", "Timeline", "Assets", "Inspector", "Metrics", "Notes"][i]
       cells = cells.append(flex.styled_node(id, "bg-surface-muted rounded-md border text-primary items-center justify-center",
-         [flex.text(id + "_text", label, {"font_size": int(14.0 * scale), "h": 18.0 * scale})],
-         {"w": "grow", "h": "grow", "grid_column_span": i == 0 && columns >= 3 ? 2 : 1}))
+            [flex.text(id + "_text", label, {"font_size": int(14.0 * scale), "h": 18.0 * scale})],
+            {"w": "grow", "h": "grow", "grid_column_span": i == 0 && columns >= 3 ? 2 : 1}))
    }
    flex.grid("responsive_grid", tracks, cells, [], gap, gap, {"w": "grow", "h": "grow"})
 }
@@ -387,12 +387,12 @@ fn _elm_model_card(dict snapshot, dict cache) {
    def key = "elm_model_card|164.0|" + to_str(model.get("count")) + "|" + to_str(model.get("step")) + "|" + to_str(snapshot.get("revision"))
    if _elm_panel_hit(cache, "elm_model_card", key, 164.0) { return }
    _elm_panel_build(cache, "elm_model_card", key, 164.0, [
-      _elm_line("model_open", "{", "text_dim"),
-      _elm_line("model_count", "  count: " + to_str(model.get("count")) + ",", "text", 18, 24),
-      _elm_line("model_step", "  step: " + to_str(model.get("step")), "text", 18, 24),
-      _elm_line("model_close", "}", "text_dim"),
-      _elm_line("model_revision", "Revision " + to_str(snapshot.get("revision")), "accent")
-   ])
+         _elm_line("model_open", "{", "text_dim"),
+         _elm_line("model_count", "  count: " + to_str(model.get("count")) + ",", "text", 18, 24),
+         _elm_line("model_step", "  step: " + to_str(model.get("step")), "text", 18, 24),
+         _elm_line("model_close", "}", "text_dim"),
+         _elm_line("model_revision", "Revision " + to_str(snapshot.get("revision")), "accent")
+      ])
 }
 
 fn _elm_view_card(dict snapshot, dict cache, str view_key) list {
@@ -405,8 +405,8 @@ fn _elm_message_card(dict snapshot, dict cache) {
    _elm_heading("Msg", "Action from the View")
    def message = snapshot.get("last_message", nil)
    def key = is_dict(message) ?
-      "elm_msg_card|196.0|" + to_str(message.get("action")) + "|" + to_str(message.get("id")) + "|" + to_str(message.contains("value")) + "|" + to_str(message.get("value")) + "|" + to_str(snapshot.get("revision")) :
-      "elm_msg_card|196.0|none"
+   "elm_msg_card|196.0|" + to_str(message.get("action")) + "|" + to_str(message.get("id")) + "|" + to_str(message.contains("value")) + "|" + to_str(message.get("value")) + "|" + to_str(snapshot.get("revision")) :
+   "elm_msg_card|196.0|none"
    if _elm_panel_hit(cache, "elm_msg_card", key, 196.0) { return }
    mut lines = []
    if is_dict(message) {
@@ -433,7 +433,7 @@ fn _elm_update_card(dict snapshot, any previous, dict cache) {
    def kind = is_dict(message) ? to_str(message.get("action")) : ""
    def model = snapshot.get("model")
    def key = "elm_update_card|196.0|" + kind + "|" + to_str(model.get("count")) + "|" + to_str(model.get("step")) + "|" +
-      (is_dict(previous) ? to_str(previous.get("count")) + "|" + to_str(previous.get("step")) : "none")
+   (is_dict(previous) ? to_str(previous.get("count")) + "|" + to_str(previous.get("step")) : "none")
    if _elm_panel_hit(cache, "elm_update_card", key, 196.0) { return }
    mut lines = [
       _elm_line("rule_add", "add:      count + step", kind == "add" ? "accent" : "text"),
@@ -504,7 +504,7 @@ fn palette(dict st) dict {
    def surface = st.get("surface")
    def accent = st.get("accent")
    if _palette_cache_valid && is_list(bg) && is_list(surface) && is_list(accent) &&
-      bg == _palette_cache_bg && surface == _palette_cache_surface && accent == _palette_cache_accent {
+   bg == _palette_cache_bg && surface == _palette_cache_surface && accent == _palette_cache_accent {
       return _palette_cache_palette
    }
    def result = gui.generate_palette(bg, surface, accent)
@@ -645,7 +645,7 @@ fn _draw_icons(dict st) {
       def start = cur_page * capacity
       def finish = int(min(matches.len, start + capacity))
       st["icon_page_label"] = matches.len == 0 ? "0 matching SVGs" :
-         to_str(start + 1) + "-" + to_str(finish) + " of " + to_str(matches.len) + " SVGs | Page " + to_str(cur_page + 1) + "/" + to_str(pages)
+      to_str(start + 1) + "-" + to_str(finish) + " of " + to_str(matches.len) + " SVGs | Page " + to_str(cur_page + 1) + "/" + to_str(pages)
       def warm_key = query + "|" + to_str(cur_page) + "|" + to_str(pixels) + "|" + to_str(capacity)
       def built_visible = icon_page(matches, cur_page, capacity)
       st["icon_visible_cache"] = built_visible

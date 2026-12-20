@@ -1,0 +1,255 @@
+shape bcn_byte_parity {
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "BCN-BYTE-PARITY-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.texture.bcn as bc
+use core.os.render.viewer.texture as tx
+
+@effects(all)
+fn fingerprint(ptr p,int n) int {
+   mut int h=2166136261
+   for i in range(n) { h=((h^load8(p,i))*16777619)&0xffffffff }
+   h
+}
+@effects(all)
+fn encode_case(int w,int h,int format,bool mips,int pattern,int expected) {
+   def ptr p=malloc(w*h*4)
+   assert(p,"input allocation")
+   mut int seed=13579
+   for y in range(h) {
+      for x in range(w) {
+         seed=(seed*1664525+1013904223)&0xffffffff
+         def int r=(pattern==0 ? 127 : ((seed>>16)&255))
+         def int g=(pattern==0 ? 139 : ((x*5+y*19)&255))
+         def int b=(pattern==0 ? 255 : ((x*13+y*7)&255))
+         def int a=(pattern==2 ? seed&255 : 255)
+         store32(p,r|(g<<8)|(b<<16)|(a<<24),4*(x+y*w))
+      }
+   }
+   def int n=tx.bc_mip_bytes(w,h,format,mips ? tx.rgba_mip_level_count(w,h) : 1)
+   def ptr dst=malloc(n)
+   assert(dst,"output allocation")
+   assert(bc.encode_into(p,w,h,format,mips,dst,n),"encode")
+   assert(fingerprint(dst,n)==expected,"historical native encoded bytes")
+   free(p,dst)
+}
+encode_case(17,21,131,true,2,1768629614)
+encode_case(1,1,131,true,0,3764607382)
+encode_case(256,256,131,false,1,1024157498)
+encode_case(17,21,132,true,2,19093596)
+encode_case(1,1,132,true,0,3764607382)
+encode_case(256,256,132,false,1,1024157498)
+encode_case(17,21,137,true,2,4198158337)
+encode_case(1,1,137,true,0,2968728328)
+encode_case(256,256,137,false,1,1994612522)
+encode_case(17,21,138,true,2,810972063)
+encode_case(1,1,138,true,0,2968728328)
+encode_case(256,256,138,false,1,1994612522)
+encode_case(17,21,139,true,2,3825510432)
+encode_case(1,1,139,true,0,2869351051)
+encode_case(256,256,139,false,1,979184592)
+encode_case(17,21,141,true,2,2571830850)
+encode_case(1,1,141,true,0,2418576969)
+encode_case(256,256,141,false,1,47628264)
+encode_case(17,21,145,true,2,638211054)
+encode_case(1,1,145,true,0,4108939705)
+encode_case(256,256,145,false,1,2317281521)
+encode_case(17,21,146,true,2,931787521)
+encode_case(1,1,146,true,0,4108939705)
+encode_case(256,256,146,false,1,2317281521)
+encode_case(512,512,131,true,0,1964993862)
+encode_case(512,512,131,true,1,210404172)
+encode_case(512,512,141,true,1,68160794)
+encode_case(512,512,145,false,2,47298016)
+print("BCN-BYTE-PARITY-OK")
+NY
+}
+
+shape bcn_dds_contract {
+  family "runtime/ui"
+  generator "embedded"
+  features [ny ui render texture dds]
+  template ny-test-case
+  expect compile_and_run
+  expect_message "BCN-DDS-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.texture as tex
+
+fn dds(int dxgi, int format, int levels=3) bytes {
+   def p = bytes(148 + tex.bc_mip_bytes(7, 5, format, levels))
+   store32(p, 0x20534444, 0)
+   store32(p, 124, 4)
+   store32(p, 0xa1007, 8)
+   store32(p, 5, 12)
+   store32(p, 7, 16)
+   store32(p, tex.bc_level_bytes(7, 5, format), 20)
+   store32(p, levels, 28)
+   store32(p, 32, 76)
+   store32(p, 4, 80)
+   store32(p, 0x30315844, 84)
+   store32(p, 0x401008, 108)
+   store32(p, dxgi, 128)
+   store32(p, 3, 132)
+   store32(p, 1, 140)
+   store32(p, 3, 144)
+   p
+}
+
+assert(tex.bc_mip_bytes(7, 5, 131, 3) == 48, "odd dimensions include edge blocks and minimum-size mip tails")
+assert(tex.bc_mip_bytes(7, 5, 137, 3) == 96, "sixteen-byte blocks include mip tails")
+assert(tex.bc_mip_levels_for_bytes(7, 5, 131, 40) == 2, "valid partial mip chain")
+assert(tex.bc_mip_levels_for_bytes(7, 5, 131, 41) == 0, "reject incomplete block")
+assert(tex.bc_mip_bytes(7, 5, 131, 4) == 0, "reject levels below 1x1")
+assert(tex.bc_level_bytes(0, 5, 131) == 0, "invalid extent")
+assert(tex.bc_level_bytes(1000000000, 5, 131) == 0, "bounded extent")
+
+for pair in [[71, 131], [72, 132], [77, 137], [78, 138], [80, 139], [81, 140], [83, 141], [84, 142], [95, 143], [96, 144], [98, 145], [99, 146]] {
+   def format = int(pair[1])
+   def p = dds(int(pair[0]), format)
+   def parsed = tex.parse_bc_dds(p, format)
+   assert(is_dict(parsed) && int(parsed.get("format")) == format && int(parsed.get("bytes")) == p.len - 148, "exact typed DDS format and payload")
+   assert(tex.bc_gl_format(format) != 0, "native GL mapping")
+   if format >= 139 && format <= 144 {
+      assert(!tex.bc_is_srgb(format) && tex.bc_color_space_format(format, true) == 0, "scalar, normal and HDR maps have no sRGB view")
+   }
+   assert(!tex.bc_is_srgb(tex.bc_color_space_format(format, false)), "linear view does not decode sRGB")
+}
+
+def p = dds(72, 132)
+assert(!tex.parse_bc_dds(p, 131), "exact request rejects a mismatched native format")
+store32(p, 2, 140)
+assert(!tex.parse_bc_dds(p), "reject texture arrays")
+store32(p, 1, 140)
+store32(p, 4, 136)
+assert(!tex.parse_bc_dds(p), "reject cube textures")
+store32(p, 0, 136)
+store32(p, 2, 28)
+assert(!tex.parse_bc_dds(p), "reject trailing level not declared in header")
+;; Legacy FourCC headers have no color space tag; explicit BC1/3 sRGB
+;; requests may select that view without changing block data.
+for pair in [[0x31545844, 131], [0x35545844, 137], [0x31495441, 139], [0x32495441, 141]] {
+   def format = int(pair[1])
+   def legacy = bytes(128 + tex.bc_mip_bytes(7, 5, format, 3))
+   memcpy(legacy, p, 128)
+   store32(legacy, 3, 28)
+   store32(legacy, int(pair[0]), 84)
+   def parsed = tex.parse_bc_dds(legacy, format)
+   assert(is_dict(parsed) && int(parsed.get("offset")) == 128 && int(parsed.get("format")) == format, "legacy DDS block layout")
+   if format == 131 || format == 137 {
+      assert(is_dict(tex.parse_bc_dds(legacy, format + 1)), "legacy DDS explicit sRGB view")
+   }
+   def truncated = bytes(legacy.len - 1)
+   memcpy(truncated, legacy, truncated.len)
+   assert(!tex.parse_bc_dds(truncated), "reject truncated DDS payload")
+}
+assert(tex.texture_format_is_srgb(43) && tex.texture_format_is_srgb(132) && tex.texture_format_is_srgb(138) && tex.texture_format_is_srgb(146), "shared draw path recognizes BC sRGB formats")
+assert(!tex.texture_format_is_srgb(37) && !tex.texture_format_is_srgb(139) && !tex.texture_format_is_srgb(141) && !tex.texture_format_is_srgb(143), "shared draw path recognizes linear data formats")
+assert(tex.material_texture_format("base_color") == 43 && tex.material_texture_format("emissive") == 43, "authored colors")
+assert(tex.material_texture_format("normal") == 37 && tex.material_texture_format("metallic_roughness") == 37 && tex.material_texture_format("occlusion") == 37, "linear material data")
+print("BCN-DDS-OK")
+NY
+}
+
+shape bcn_encoder_contract {
+  family "runtime/ui"
+  generator "embedded"
+  features [ny ui render texture bcn]
+  template ny-test-case
+  expect compile_and_run
+  expect_message "BCN-ENCODER-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.texture.bcn as bc
+use core.os.render.viewer.texture as tex
+
+def ptr p = zalloc(7 * 5 * 4)
+for i in range(35) { store32(p, 0xff0000ff, i * 4) }
+assert(bc.select_format(p, 7, 5, "base_color", 43) == 132, "opaque albedo uses BC1 sRGB")
+assert(bc.select_format(p, 7, 5, "metallic_roughness", 37) == 131, "packed material data is linear")
+assert(bc.select_format(p, 7, 5, "occlusion", 37) == 139, "red channel mask uses BC4")
+assert(bc.select_format(p, 7, 5, "specular", 37) != 139, "alpha mask must retain alpha")
+assert(bc.select_format(p, 7, 5, "hero", 43) == 146, "hero uses BC7")
+assert(bc.select_format(p, 7, 5, "normal", 37) == 0, "invalid normal does not lose Z")
+def bytes c = bc.encode_rgba(p, 7, 5, 132, true)
+def bytes same = bc.encode_rgba(p, 7, 5, 132, true)
+assert(c.len == 48 && same.len == c.len && memcmp(c, same, c.len) == 0, "exact reproducible mip chain")
+assert(load16(c, 0) > load16(c, 2) && load16(c, 2) == 0xf800, "four-color BC1 red endpoint")
+assert(load32(c, 4) == 0x55555555, "indices select exact flat red endpoint")
+assert(load32(c, 44) == 0x55555555, "odd image tail retains edge color")
+
+store8(p, 91, 3)
+assert(bc.select_format(p, 7, 5, "base_color", 43) == 138, "nonopaque albedo uses BC3")
+def bytes a = bc.encode_rgba(p, 7, 5, 138)
+assert(a.len == 64 && load8(a, 0) == 255 && load8(a, 1) == 91 && (load8(a, 2) & 7) == 1, "BC3 alpha endpoints and indices")
+for i in range(35) { store32(p, 0xffee80bf, i * 4) }
+assert(bc.normal_compatible(p, 7, 5), "positive unit normals eligible")
+assert(bc.select_format(p, 7, 5, "normal", 37) == 141, "linear BC5 normal")
+def bytes n = bc.encode_rgba(p, 7, 5, 141, true)
+assert(n.len == 96 && load8(n, 0) == 191 && load8(n, 8) == 128, "BC5 XY endpoints")
+store8(p, 17, 2)
+assert(!bc.normal_compatible(p, 7, 5), "negative Z retained as RGB")
+
+for i in range(35) { store32(p, 0xff808080, i * 4) }
+def bytes b7 = bc.encode_rgba(p, 7, 5, 146, true)
+assert(b7.len == 96 && (load8(b7, 0) & 127) == 64 && (load8(b7, 80) & 127) == 64, "BC7 mode 6 block and tail")
+free(p)
+print("BCN-ENCODER-OK")
+NY
+}
+
+shape bcn_hdr_encoder_contract {
+  family "runtime/ui"
+  generator "embedded"
+  features [ny ui render texture bcn hdr exr]
+  template ny-test-case
+  expect compile_and_run
+  expect_message "BCN-HDR-ENCODER-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.img.hdr as hdr
+use core.os.render.viewer.texture.bcn as bc
+use core.os.render.viewer.texture as tx
+
+assert(hdr.float_bits_half(0x41000000)==0x4800,"8.0 binary32 conversion")
+assert(hdr.float_bits_half(0x3f800000)==0x3c00,"1.0 binary32 conversion")
+assert(hdr.float_bits_half(0x33800000)==1,"smallest half subnormal")
+assert(hdr.float_bits_half(0x33000000)==0,"halfway rounds to even zero")
+assert(hdr.float_bits_half(0x7f800000)==0x7bff && hdr.float_bits_half(0x7fc00000)==0,"nonfinite radiance policy")
+assert(hdr.float_bits_half(0xbf800000)==0 && hdr.clean_half(0xbc00)==0,"negative radiance policy")
+for h in range(31744) {
+   def int u = hdr.half_units(h)
+   assert(hdr.average_half_units(u,1)==h,"all positive half values roundtrip")
+   assert(hdr.average_half_units(u*9,9)==h,"constant mip roundtrip")
+}
+assert(hdr.average_half_units(hdr.half_units(0x4800)+hdr.half_units(0x4000),2)==0x4500,"average 8 and 2 in linear light is 5")
+
+def ptr p = zalloc(7*5*8)
+for i in range(35) {
+   store16(p,i%7%4<2 ? 0x4800 : 0x4000,i*8)
+   store16(p,i%7%4<2 ? 0x4400 : 0x3c00,i*8+2)
+   store16(p,i%7%4<2 ? 0x4000 : 0x3800,i*8+4)
+   store16(p,0x3c00,i*8+6)
+}
+def int n = tx.bc_mip_bytes(7,5,143,3)
+assert(n==96,"BC6 odd image block geometry")
+def ptr out = malloc(n)
+def ptr again = malloc(n)
+assert(!bc.encode_hdr_into(p,7,5,true,out,n-1),"strict output capacity")
+assert(bc.encode_hdr_into(p,7,5,true,out,n) && bc.encode_hdr_into(p,7,5,true,again,n),"real native encoder")
+assert(memcmp(out,again,n)==0,"deterministic bytes")
+for i in range(6) { assert((load8(out,i*16)&31)==3,"legal BC6H mode11") }
+def int half_n = bc.half_mip_bytes(7,5,true)
+def ptr half = malloc(half_n)
+assert(bc.generate_half_mips(p,7,5,half,half_n),"half fallback mips")
+assert(memcmp(half,p,7*5*8)==0,"preserved source half bytes")
+assert(load16(half,half_n-8)>0x4400,"final mip retains HDR")
+free(half) free(again) free(out) free(p)
+print("BCN-HDR-ENCODER-OK")
+NY
+}

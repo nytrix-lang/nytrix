@@ -7,6 +7,7 @@ use core.math.physics.bvh (read_f,write_f,low,high)
 def int STRIDE=5
 
 fn point_count(ptr p) int { p ? int(read_f(p,0)) : 0 }
+
 fn _at(int i) int { 1+STRIDE*i }
 
 fn _swap(ptr p,int i,int j) {
@@ -75,7 +76,7 @@ fn create(ptr points,int n,int stride=4) ptr {
 fn release(ptr p) { if p { free(p) } }
 
 fn _radius(ptr p,ptr out,int capacity,int first,int end,int offset,
-      f64 x,f64 y,f64 z,f64 r2,ptr tests) int {
+   f64 x,f64 y,f64 z,f64 r2,ptr tests) int {
    if first>=end { return offset }
    def int mid=first+(end-first)/2
    def int a=_at(mid)
@@ -104,6 +105,6 @@ fn radius(ptr p,ptr out,int capacity,f64 x,f64 y,f64 z,f64 radius2,ptr tests=0) 
    "Return the full hit count; store at most capacity payloads in f64 slots.
    An optional f64 counter accumulates actual point-distance evaluations."
    if !p || capacity<0 || (capacity>0 && !out) || !(radius2>=0.0 && radius2<=1e200) ||
-      !(abs(x)<=1e100 && abs(y)<=1e100 && abs(z)<=1e100) { return 0 }
+   !(abs(x)<=1e100 && abs(y)<=1e100 && abs(z)<=1e100) { return 0 }
    _radius(p,out,capacity,0,point_count(p),0,x,y,z,radius2,tests)
 }

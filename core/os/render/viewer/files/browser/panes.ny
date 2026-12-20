@@ -100,7 +100,7 @@ fn manager_layout(f64 width,f64 scale,bool want_dual,bool want_preview,bool want
    def room=max(1.0,width-sidebar)
    def preview_w=peek ? min(420.0*z,max(246.0*z,float(int(room*0.32)))) : 0.0
    def pane_w=dual ? max(1.0,float(int((room-gap)*0.5))) :
-      max(1.0,room-(peek ? preview_w+gap : 0.0))
+   max(1.0,room-(peek ? preview_w+gap : 0.0))
    {"dual":dual,"peek":peek,"sidebar":sidebar,"expanded":expanded,"gap":gap,"pane_w":pane_w,
       "second_x":sidebar+pane_w+gap,"preview_w":preview_w}
 }

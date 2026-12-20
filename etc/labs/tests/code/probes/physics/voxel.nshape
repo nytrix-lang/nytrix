@@ -1,0 +1,316 @@
+shape voxel_contact_patch {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "PHYSICS-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sqrt)
+use core.math.physics.storage as st
+use core.math.physics.contacts as contacts
+use core.math.physics.manifold as patch
+use core.math.physics.sdf as sdf
+use core.math.physics.bvh as tri
+use core.math.physics.bvh (read_f,write_f)
+
+;; Bake a closed slab. Its field has a flat interior face, independent of
+;; the diagonal shared by the authored triangles.
+def mesh=tri.create(12)
+def pts=[[-2.0,-0.5,-2.0],[2.0,-0.5,-2.0],[2.0,-0.5,2.0],[-2.0,-0.5,2.0],
+   [-2.0,0.5,-2.0],[2.0,0.5,-2.0],[2.0,0.5,2.0],[-2.0,0.5,2.0]]
+for f in [[0,1,2],[0,2,3],[4,6,5],[4,7,6],[0,4,5],[0,5,1],
+   [1,5,6],[1,6,2],[2,6,7],[2,7,3],[3,7,4],[3,4,0]] {
+   def a,b,c=pts.get(f.get(0)),pts.get(f.get(1)),pts.get(f.get(2))
+   assert(tri.add(mesh,a.get(0),a.get(1),a.get(2),b.get(0),b.get(1),b.get(2),
+      c.get(0),c.get(1),c.get(2)),"slab triangle")
+}
+assert(tri.build(mesh),"slab BVH")
+def fields=sdf.cache()
+def grid=sdf.bake(fields,mesh,24)
+assert(grid,"baked slab")
+tri.destroy(mesh)
+def w=st.create(4)
+st.add_body(w,st.STATIC,st.FIELD,0.0,-0.5,0.0,2.0,0.5,2.0,1.0,0.65,0.0,grid)
+def cube=st.add_body(w,st.DYNAMIC,st.BOX,0.0,0.49,0.0,0.5,0.5,0.5)
+def row=st.resolve(w,cube)
+def j=st.contact(w,0)
+def int before=__runtime_alloc_count()
+contacts.generate(w)
+def int after=__runtime_alloc_count()
+assert(before==after,"field narrowphase allocates nothing")
+assert(st.contact_count(w)==1 && patch.point_count(w,j)==4,"field face support")
+mut i=0
+while i<4 {
+   def x,y,z=patch.contact_point(w,j,i,0),patch.contact_point(w,j,i,1),patch.contact_point(w,j,i,2)
+   assert(abs(abs(x)-0.5)<1e-6 && abs(abs(z)-0.5)<1e-6 && abs(y+0.01)<1e-6,"face corners")
+   i+=1
+}
+;; Tip the cube 45 degrees around Z. The supporting feature is an edge.
+write_f(w,row+1,sqrt(0.5)-0.01)
+write_f(w,row+25,0.3826834323650898) write_f(w,row+26,0.9238795325112867)
+contacts.generate(w)
+assert(st.contact_count(w)==1 && patch.point_count(w,j)==2,"field edge support")
+assert(abs(patch.contact_point(w,j,0,2)-patch.contact_point(w,j,1,2))>0.99999,"edge extremes")
+;; A further rotation around X leaves only one supporting corner.
+write_f(w,row+1,0.85)
+write_f(w,row+23,0.3535533905932738) write_f(w,row+24,-0.1464466094067262)
+write_f(w,row+25,0.3535533905932738) write_f(w,row+26,0.8535533905932737)
+contacts.generate(w)
+assert(st.contact_count(w)==1 && patch.point_count(w,j)==1,"field corner support")
+st.destroy(w)
+sdf.release(fields)
+print("PHYSICS-OK")
+NY
+}
+
+shape voxel_destruction {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "PHYSICS-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sqrt)
+use core.math.physics.storage as st
+use core.math.physics.voxel as vox
+use core.math.physics.solver as solver
+use core.math.physics.contacts as contacts
+use core.math.physics.bvh (read_f,write_f)
+
+def scratch=vox.create(16)
+def cells=malloc(16)
+memset(cells,1,16)
+def w=st.create(16)
+write_f(w,8,0.0)
+def int start=__runtime_alloc_count()
+def count=vox.spawn(w,scratch,cells,5,5,1,1,-2.5,2.0,-0.5,1.0,2.0)
+def int end=__runtime_alloc_count()
+assert(count==1 && start==end,"spawn single connected chunk without allocations")
+def root=vox.component_handle(scratch,0)
+def a=st.resolve(w,root)
+assert(vox.cell_count(w,root)==5 && st.body_count(w)==6,"five colliders and one owner")
+assert(abs(read_f(w,a+6)-0.1)<1e-12 && abs(read_f(w,a))<1e-12,"initial mass and centre")
+assert(abs(1.0/read_f(w,a+29)-65.0/3.0)<1e-10,"parallel axis inertia")
+def middle=vox.cell_handle(w,root,2,0,0)
+def left=vox.cell_handle(w,root,0,0,0)
+def right=vox.cell_handle(w,root,4,0,0)
+assert(middle && left && right,"stable cell ids")
+def snapshot=st.snapshot(w)
+assert(snapshot,"snapshot stores voxel topology")
+def probe=st.add_body(w,st.DYNAMIC,st.SPHERE,0.0,3.19,0.0,0.2,0.2,0.2)
+contacts.generate(w)
+assert(st.contact_count(w)==1,"bridge cell collides before removal")
+write_f(w,st.resolve(w,probe)+1,2.5)
+
+def int before=__runtime_alloc_count()
+def split=vox.cut(w,scratch,root,middle)
+def int after=__runtime_alloc_count()
+assert(split==2 && before==after,"bridge cut creates two owners without allocations")
+assert(!st.resolve(w,middle) && st.body_count(w)==7,"removed collider and new owner")
+def l=vox.component_handle(scratch,0)
+def r=vox.component_handle(scratch,1)
+assert(l==root && r!=root && vox.cell_count(w,l)==2 && vox.cell_count(w,r)==2,"two chunks")
+def la,ra=st.resolve(w,l),st.resolve(w,r)
+assert(st.owner_row(w,st.resolve(w,left))==la && st.owner_row(w,st.resolve(w,right))==ra,"reparent existing cell handles")
+assert(abs(read_f(w,la)+1.5)<1e-12 && abs(read_f(w,ra)-1.5)<1e-12,"split centres")
+assert(abs(read_f(w,la+6)-0.25)<1e-12 && abs(read_f(w,ra+6)-0.25)<1e-12,"surviving mass")
+assert(abs(1.0/read_f(w,la+29)-5.0/3.0)<1e-10,"fragment inertia")
+
+;; The removed cell is a real collision opening, including for the solver.
+contacts.generate(w)
+assert(st.contact_count(w)==0,"no hidden root collider or internal cell collision")
+assert(solver.impulse(w,l,-4.0,0.0,0.0),"push left chunk")
+def int tick_start=__runtime_alloc_count()
+def ok=solver.step(w)
+def int tick_end=__runtime_alloc_count()
+assert(ok && tick_start==tick_end,"independent rigid chunk tick allocates nothing")
+assert(read_f(w,la)<-1.51 && abs(read_f(w,ra)-1.5)<1e-12,"left moves independently")
+assert(abs(read_f(w,st.resolve(w,left))-read_f(w,la)+0.5)<1e-10,"cell follows owner")
+;; A sphere contacting one surviving cell yields an owner contact.
+def ball=st.resolve(w,probe)
+write_f(w,ball,1.0) write_f(w,ball+1,3.19)
+contacts.generate(w)
+assert(st.contact_count(w)==1,"surviving cell collides")
+def j=st.contact(w,0)
+assert((int(read_f(w,j))==ra && int(read_f(w,j+1))==ball) ||
+   (int(read_f(w,j+1))==ra && int(read_f(w,j))==ball),"contact applied to fragment owner")
+assert(st.velocity(w,probe,0.0,-2.0,0.0) && solver.step(w),"fragment collision response")
+assert(read_f(w,ra+4)<-0.1 && abs(read_f(w,la+4))<1e-12,"only impacted chunk receives momentum")
+
+assert(vox.cut(w,scratch,l,left)==1 && vox.cell_count(w,l)==1,"successive cut")
+def last=vox.cell_handle(w,l,1,0,0)
+assert(vox.cut(w,scratch,l,last)==0 && !st.resolve(w,l),"last cell destroys owner")
+assert(vox.cell_count(w,r)==2 && st.resolve(w,right),"other chunk unaffected")
+st.destroy(w)
+
+;; The edit state remains intact. Cut a rotated, spinning copy and inherit
+;; rigid velocity at each new centre instead of copying only translation.
+def s=st.resolve(snapshot,root)
+assert(vox.cell_count(snapshot,root)==5 && st.resolve(snapshot,middle),"snapshot isolation")
+write_f(snapshot,s+25,sqrt(0.5)) write_f(snapshot,s+26,sqrt(0.5))
+write_f(snapshot,s+3,2.0) write_f(snapshot,s+22,3.0)
+assert(vox.cut(snapshot,scratch,root,middle)==2,"rotated bridge split")
+def u=st.resolve(snapshot,vox.component_handle(scratch,0))
+def v=st.resolve(snapshot,vox.component_handle(scratch,1))
+assert(abs(read_f(snapshot,u))<1e-10 && abs(read_f(snapshot,u+1)-1.0)<1e-10 &&
+   abs(read_f(snapshot,v+1)-4.0)<1e-10,"rotated centres")
+assert(abs(read_f(snapshot,u+3)-6.5)<1e-10 && abs(read_f(snapshot,v+3)+2.5)<1e-10,"inherited angular velocity field")
+assert(read_f(snapshot,u+22)==3.0 && read_f(snapshot,v+22)==3.0,"both retain angular velocity")
+st.destroy(snapshot)
+
+;; Diagonal adjacency is not a bond. An edit that would exceed the arena
+;; must leave the original cell, owner and generation handles intact.
+def tight=st.create(6)
+memset(cells,0,9)
+store8(cells,1,1) store8(cells,1,3) store8(cells,1,4) store8(cells,1,5) store8(cells,1,7)
+assert(vox.spawn(tight,scratch,cells,9,3,3,1,0.0,0.0,0.0,1.0)==1,"cross")
+def cross=vox.component_handle(scratch,0)
+def centre=vox.cell_handle(tight,cross,1,1,0)
+def checksum=solver.checksum(tight)
+def tiny=vox.create(2)
+assert(vox.cut(tight,tiny,cross,centre)==-1 && solver.checksum(tight)==checksum,"scratch overflow is atomic")
+vox.release(tiny)
+assert(vox.cut(tight,scratch,cross,centre)==-1 && vox.component_count(scratch)==0,"capacity rejection")
+assert(st.resolve(tight,centre) && vox.cell_count(tight,cross)==5 && solver.checksum(tight)==checksum,"atomic capacity rejection")
+st.destroy(tight)
+def diag=st.create(8)
+memset(cells,0,4)
+store8(cells,1,0) store8(cells,1,3)
+assert(vox.spawn(diag,scratch,cells,4,2,2,1,0.0,0.0,0.0,1.0)==2,"diagonal cells are separate")
+assert(st.body_count(diag)==4,"one owner per diagonal cell")
+st.destroy(diag)
+def vertical=st.create(8)
+memset(cells,1,3)
+assert(vox.spawn(vertical,scratch,cells,3,1,1,3,0.0,0.0,0.0,1.0)==1,"face adjacency along Z")
+def column=vox.component_handle(scratch,0)
+assert(vox.cut(vertical,scratch,column,vox.cell_handle(vertical,column,0,0,1))==2,"three dimensional connectivity")
+st.destroy(vertical)
+free(cells)
+vox.release(scratch)
+print("PHYSICS-OK")
+NY
+}
+
+shape voxel_oriented_contact {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "PHYSICS-OK"
+  source ny <<'NY'
+use core
+use core.math (sqrt)
+use core.math.physics.storage as st
+use core.math.physics.voxel as vox
+use core.math.physics.contacts as contacts
+use core.math.physics.manifold as patch
+use core.math.physics.bvh (read_f,write_f)
+
+fn near(f64 a,f64 b,f64 tolerance=1e-8) bool {
+   (a-b)*(a-b)<tolerance*tolerance
+}
+def ptr scratch=vox.create(1)
+def ptr cell=malloc(1)
+store8(cell,1,0)
+def ptr w=st.create(8)
+write_f(w,8,0.0)
+assert(vox.spawn(w,scratch,cell,1,1,1,1,0.3062167592728637,0.3062167592728637,0.3062167592728637,1.0)==1,"one voxel")
+def root=vox.component_handle(scratch,0)
+def a=st.resolve(w,root)
+def c=st.resolve(w,vox.cell_handle(w,root,0,0,0))
+write_f(w,a+25,0.3002931752092615) write_f(w,a+26,0.9538469525677271)
+def other=st.add_body(w,st.STATIC,st.BOX,0.0,0.0,0.0,0.5,0.5,0.5)
+def b=st.resolve(w,other)
+write_f(w,b+23,0.384808188808245) write_f(w,b+26,0.9229965643631173)
+def int begin=__runtime_alloc_count()
+contacts.generate(w)
+def int end=__runtime_alloc_count()
+assert(begin==end && st.contact_count(w)==1,"allocation-free edge contact")
+def j=st.contact(w,0)
+assert(int(read_f(w,j))==a && int(read_f(w,j+1))==b,"contact belongs to rigid fragment owner")
+assert((int(read_f(w,j+12))&65535)==111,"cross-product feature A1 x B2")
+assert(near(read_f(w,j+5),-0.014774887708997486),"exact separating-axis penetration")
+assert(near(read_f(w,j+2),0.7095857368148114) && near(read_f(w,j+3),0.4959428558628723) &&
+   near(read_f(w,j+4),0.5005284865295474),"edge normal")
+assert(patch.point_count(w,j)==1,"edge-edge produces one finite witness")
+assert(near(patch.contact_point(w,j,0,0),0.4947579752093275) &&
+   near(patch.contact_point(w,j,0,1),0.390207851082684) &&
+   near(patch.contact_point(w,j,0,2),0.30991438536467797),"closest edge segment midpoint")
+assert(read_f(w,j+44)>1e-6,"edge contact supplies real owner torque")
+write_f(w,a,read_f(w,a)+0.04*read_f(w,j+2))
+write_f(w,a+1,read_f(w,a+1)+0.04*read_f(w,j+3))
+write_f(w,a+2,read_f(w,a+2)+0.04*read_f(w,j+4))
+contacts.generate(w)
+assert(st.contact_count(w)==0,"separated cross axis is rejected")
+st.destroy(w)
+
+def ptr floor_world=st.create(8)
+write_f(floor_world,8,0.0)
+assert(vox.spawn(floor_world,scratch,cell,1,1,1,1,-0.3,0.3435533905932737,-0.8,1.0)==1,"corner voxel")
+def r=vox.component_handle(scratch,0)
+def row=st.resolve(floor_world,r)
+write_f(floor_world,row+23,0.3535533905932738) write_f(floor_world,row+24,-0.1464466094067262)
+write_f(floor_world,row+25,0.3535533905932738) write_f(floor_world,row+26,0.8535533905932737)
+assert(st.add_body(floor_world,st.STATIC,st.BOX,0.0,-0.5,0.0,3.0,0.5,3.0),"floor")
+contacts.generate(floor_world)
+def k=st.contact(floor_world,0)
+assert(st.contact_count(floor_world)==1 && patch.point_count(floor_world,k)==1,"vertex-face support")
+assert(near(read_f(floor_world,k+3),1.0) && near(read_f(floor_world,k+5),-0.01),"floor normal and penetration")
+assert(near(patch.contact_point(floor_world,k,0,0),0.2) && near(patch.contact_point(floor_world,k,0,1),-0.005) &&
+   near(patch.contact_point(floor_world,k,0,2),-0.44644660940672626),"actual corner-face midpoint")
+assert(read_f(floor_world,k+44)>1e-6,"corner support applies torque")
+write_f(floor_world,row+1,sqrt(0.5)-0.01)
+write_f(floor_world,row+23,0.0) write_f(floor_world,row+24,0.0)
+write_f(floor_world,row+25,0.3826834323650898) write_f(floor_world,row+26,0.9238795325112867)
+contacts.generate(floor_world)
+assert(st.contact_count(floor_world)==1 && patch.point_count(floor_world,k)==2,"edge-face retains clipped two-point support")
+assert(near((patch.contact_point(floor_world,k,0,2)-patch.contact_point(floor_world,k,1,2))*
+   (patch.contact_point(floor_world,k,0,2)-patch.contact_point(floor_world,k,1,2)),1.0,1e-6),"edge extremes")
+st.destroy(floor_world)
+
+;; Near parallel edge and corner pairs must use a Euclidean separation:
+;; individual axis gaps of 3 mm do not imply a contact within 4 mm.
+def ptr diagonal=st.create(8)
+write_f(diagonal,8,0.0)
+assert(vox.spawn(diagonal,scratch,cell,1,1,1,1,0.503,0.503,-0.5,1.0)==1,"diagonal voxel")
+def handle=vox.component_handle(scratch,0)
+def dr=st.resolve(diagonal,handle)
+assert(st.add_body(diagonal,st.STATIC,st.BOX,0.0,0.0,0.0,0.5,0.5,0.5),"diagonal support")
+contacts.generate(diagonal)
+assert(st.contact_count(diagonal)==0,"Euclidean edge gap rejects false speculative contact")
+write_f(diagonal,dr,1.002) write_f(diagonal,dr+1,1.002)
+def int before_diagonal=__runtime_alloc_count()
+contacts.generate(diagonal)
+def int after_diagonal=__runtime_alloc_count()
+def dj=st.contact(diagonal,0)
+assert(before_diagonal==after_diagonal && st.contact_count(diagonal)==1,"allocation-free parallel edge contact")
+assert(near(read_f(diagonal,dj+5),sqrt(8e-6)) && near(read_f(diagonal,dj+2),sqrt(0.5)) &&
+   near(read_f(diagonal,dj+3),sqrt(0.5)),"diagonal separation and normal")
+assert(patch.point_count(diagonal,dj)==2,"parallel supporting edge endpoints")
+assert(near(patch.contact_point(diagonal,dj,0,0),0.501) &&
+   near(patch.contact_point(diagonal,dj,0,1),0.501) &&
+   near((patch.contact_point(diagonal,dj,0,2)-patch.contact_point(diagonal,dj,1,2))*
+   (patch.contact_point(diagonal,dj,0,2)-patch.contact_point(diagonal,dj,1,2)),1.0),"true parallel edge segment")
+write_f(diagonal,dr+2,1.002)
+contacts.generate(diagonal)
+assert(st.contact_count(diagonal)==1 && patch.point_count(diagonal,dj)==1,"diagonal corner contact")
+assert(near(read_f(diagonal,dj+5),sqrt(12e-6)) && near(read_f(diagonal,dj+4),1.0/sqrt(3.0)) &&
+   near(patch.contact_point(diagonal,dj,0,2),0.501),"corner distance and witness")
+write_f(diagonal,dr,1.003) write_f(diagonal,dr+1,1.003) write_f(diagonal,dr+2,1.003)
+contacts.generate(diagonal)
+assert(st.contact_count(diagonal)==0,"Euclidean corner gap rejects false contact")
+st.destroy(diagonal)
+free(cell) vox.release(scratch)
+print("PHYSICS-OK")
+NY
+}

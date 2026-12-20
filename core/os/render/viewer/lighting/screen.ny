@@ -14,16 +14,27 @@ def int record=16+85*4
 def int directions=64
 
 fn _w(ptr p) int { int(read_f(p,0)) }
+
 fn _h(ptr p) int { int(read_f(p,1)) }
+
 fn _count(ptr p) int { _w(p)*_h(p) }
+
 fn _map(ptr p) ptr { p+header*8 }
+
 fn _queue(ptr p) ptr { _map(p)+_count(p)*4 }
+
 fn _records(ptr p) ptr { _queue(p)+_count(p)*4 }
+
 fn _probe(ptr p,int k) ptr { _records(p)+k*record*8 }
+
 fn probes(ptr p) int { p ? int(read_f(p,5)) : 0 }
+
 fn rays_cast(ptr p) int { p ? int(read_f(p,10)) : 0 }
+
 fn filled(ptr p) int { p ? int(read_f(p,9)) : 0 }
+
 fn ready(ptr p) bool { p && read_f(p,3)==3.0 }
+
 fn leaf_count(ptr p,int size) int { p && (size==16 || size==8 || size==4) ? int(read_f(p,size==16 ? 11 : (size==8 ? 12 : 13))) : 0 }
 
 fn create(int w,int h) ptr {
@@ -37,6 +48,7 @@ fn create(int w,int h) ptr {
 }
 
 fn release(ptr p) { if p { free(p) } }
+
 fn reset(ptr p) {
    if p { memset(p+24,0,(header-3)*8+_count(p)*8) }
 }
@@ -45,6 +57,7 @@ fn owner(ptr p,int i) int {
    if !p || i<0 || i>=_count(p) { return -1 }
    load32(_map(p),i*4)-1
 }
+
 fn leaf_size(ptr p,int i) int {
    def k=owner(p,i)
    k>=0 ? int(read_f(_probe(p,k),1)) : 0
@@ -55,7 +68,7 @@ fn _valid(ptr g) bool {
    def f64 nx=load32_f32(g,4) def f64 ny=load32_f32(g,8) def f64 nz=load32_f32(g,12)
    def f64 n=nx*nx+ny*ny+nz*nz
    d>0.0 && d<1e12 && n>0.81 && n<1.21 &&
-      abs(read_f(g,3))<1e12 && abs(read_f(g,4))<1e12 && abs(read_f(g,5))<1e12
+   abs(read_f(g,3))<1e12 && abs(read_f(g,4))<1e12 && abs(read_f(g,5))<1e12
 }
 
 fn _compatible(ptr a,ptr b) bool {

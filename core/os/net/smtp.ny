@@ -9,7 +9,7 @@ use core
 use core.os.net.line (netline_read)
 use core.str (_substr)
 use core.os.net.text (net_has_ctl)
-use core.str (strip, split)
+use core.str (strip, split, find, upper)
 use core.math.bin (str_to_bytes, bytes_to_base64, zero_list)
 use core.os.net.tls13 (tls13_client_handshake, tls13_write_application, tls13_close)
 use core.os.net.socket (socket_connect, socket_set_timeout_ms, write_socket_all, close_socket)
@@ -103,6 +103,14 @@ fn smtp_command(dict session, str command) dict {
    if command.len == 0 || net_has_ctl(command) || int(session.get("fd", -1)) < 0 || session.get("closed", false) {
       return {"ok": false, "error": NET_EINVAL, "session": session}
    }
+   def upper_command=upper(command)
+   mut verb=upper_command
+   def verb_end=find(upper_command," ")
+   if verb_end>=0 { verb=slice(upper_command,0,verb_end) }
+   if !session.get("secure",false) && !session.get("allow_plaintext",false) &&
+      verb!="STARTTLS" && verb!="EHLO" && verb!="HELO" && verb!="QUIT" {
+      return {"ok":false,"error":NET_EPROTO,"session":session}
+   }
    def sent = _smtp_send(session, command + "\r\n")
    if !sent.get("ok", false) { _ = smtp_close(session) return sent }
    def reply = _smtp_reply(sent.get("session", session))
@@ -160,6 +168,9 @@ fn _smtp_safe_address(str s) bool {
 }
 
 fn smtp_send_mail(dict session, str from, str recipient, str body) dict {
+   if !session.get("secure",false) && !session.get("allow_plaintext",false) {
+      return {"ok":false,"error":NET_EPROTO,"session":session}
+   }
    if !_smtp_safe_address(from) || !_smtp_safe_address(recipient) { return {"ok": false, "error": NET_EINVAL, "session": session} }
    def a = smtp_command(session, "MAIL FROM:<"+from+">")
    if !a.get("ok",false) || int(a.get("code",0)) != 250 { return a }

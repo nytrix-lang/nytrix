@@ -1290,6 +1290,70 @@ bool nyr_peephole(nyr_func_t *f) {
           nir_make_copy(in, db->a);
           break;
         }
+        /*
+         * (a - b) + (b << k) -> a + (b * ((1 << k) - 1)) for 1 <= k <= 30.
+         * Exact mod 2^64 and avoids interval-analysis cancellation loss.
+         */
+        for (int side = 0; side < 2; ++side) {
+          const nyr_inst_t *sub_i = side ? db : da;
+          const nyr_inst_t *shl_i = side ? da : db;
+          if (!sub_i || !shl_i || sub_i->op != NYIR_SUB_I64 ||
+              shl_i->op != NYIR_SHL_I64 || sub_i->b != shl_i->a)
+            continue;
+          if (shl_i->b < 0 || shl_i->b >= f->next_value ||
+              !known[shl_i->b] || kind[shl_i->b] != 1)
+            continue;
+          int64_t sh = value[shl_i->b];
+          if (sh < 1 || sh > 30)
+            continue;
+          if (sub_i->a < 0 || sub_i->b < 0 ||
+              sub_i->a >= f->next_value || sub_i->b >= f->next_value)
+            continue;
+          if (!nyr_wrapping_arith(in) || !nyr_wrapping_arith(sub_i) ||
+              !nyr_wrapping_arith(shl_i))
+            continue;
+          nyr_inst_t saved = *in;
+          int base_a = sub_i->a;
+          int var_b = sub_i->b;
+          int64_t mult = (INT64_C(1) << sh) - 1;
+          nyr_scalar_class_t sc = saved.scalar_class;
+          int cst = f->next_value++;
+          int prod = f->next_value++;
+          if (!nir_ensure_inst_space(f, 2)) {
+            f->next_value -= 2;
+            break;
+          }
+          memmove(&f->data[i + 2], &f->data[i],
+                  (f->len - i) * sizeof(nyr_inst_t));
+          f->len += 2;
+          f->data[i] = (nyr_inst_t){.op = NYIR_CONST_I64,
+                                    .dst = cst,
+                                    .a = -1,
+                                    .b = -1,
+                                    .c = -1,
+                                    .d = -1,
+                                    .e = -1,
+                                    .f = -1,
+                                    .imm = mult,
+                                    .scalar_class = NYIR_SCALAR_I64_RAW};
+          f->data[i + 1] = (nyr_inst_t){.op = NYIR_MUL_I64,
+                                        .dst = prod,
+                                        .a = var_b,
+                                        .b = cst,
+                                        .c = -1,
+                                        .d = -1,
+                                        .e = -1,
+                                        .f = -1,
+                                        .scalar_class = sc};
+          f->data[i + 2] = saved;
+          f->data[i + 2].op = NYIR_ADD_I64;
+          f->data[i + 2].a = base_a;
+          f->data[i + 2].b = prod;
+          f->data[i + 2].effects = NYIR_EFFECT_NONE;
+          nyr_clear_derived_facts(&f->data[i + 2]);
+          i += 2;
+          break;
+        }
       }
       break;
     case NYIR_SUB_I64:
@@ -2638,5 +2702,126 @@ bool nyr_peephole(nyr_func_t *f) {
     free(puse);
     free(pdefs);
   }
+  return true;
+}
+
+/*
+ * Fuse same-block single-use VEC4_MUL_F64 feeds into NYIR_VEC4_FMA_F64:
+ *   add(mul(a, b), c) -> fma(a, b, c)      (imm = 0)
+ *   sub(c, mul(a, b)) -> fma(-a, b, c)     (imm = 1)
+ * Only runs when the host supports FMA3 and NYTRIX_NO_VEC_FMA is unset.
+ */
+bool nyr_vec_fma_fuse(nyr_func_t *f) {
+  static _Atomic int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_VEC_FMA");
+    disabled = (env && env[0] && strcmp(env, "0") != 0) ? 1 : 0;
+  }
+  if (disabled || !nyr_native_host_has_fma() || !f || f->len < 2 ||
+      f->next_value <= 0)
+    return true;
+  bool has_vec_mul = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    if (f->data[i].op == NYIR_VEC4_MUL_F64) {
+      has_vec_mul = true;
+      break;
+    }
+  }
+  if (!has_vec_mul)
+    return true;
+  int nv = f->next_value;
+  uint32_t *use_count = ny_calloc_array((size_t)nv, sizeof(*use_count));
+  int *def_idx = ny_malloc_array((size_t)nv, sizeof(*def_idx));
+  uint32_t *block_id = ny_malloc_array(f->len, sizeof(*block_id));
+  if (!use_count || !def_idx || !block_id) {
+    free(use_count);
+    free(def_idx);
+    free(block_id);
+    return false;
+  }
+  for (int v = 0; v < nv; ++v)
+    def_idx[v] = -1;
+  uint32_t cur_blk = 0;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_LABEL && i > 0)
+      cur_blk++;
+    block_id[i] = cur_blk;
+    if (in->op == NYIR_NOP)
+      continue;
+    if (in->dst >= 0 && in->dst < nv)
+      def_idx[in->dst] = (int)i;
+    int ops[6] = {in->a, in->b, in->c, in->d, in->e, in->f};
+    for (int k = 0; k < 6; ++k) {
+      if (ops[k] >= 0 && ops[k] < nv)
+        use_count[ops[k]]++;
+    }
+    if (in->op == NYIR_PHI && in->phi_incoming) {
+      for (size_t p = 0; p < in->phi_incoming_len; ++p) {
+        int pv = in->phi_incoming[p].value;
+        if (pv >= 0 && pv < nv)
+          use_count[pv]++;
+      }
+    }
+    if (in->extra_args && in->extra_args_len) {
+      for (size_t k = 0; k < in->extra_args_len; ++k) {
+        int ev = in->extra_args[k];
+        if (ev >= 0 && ev < nv)
+          use_count[ev]++;
+      }
+    }
+    if (in->op == NYIR_BR || in->op == NYIR_BR_IF || in->op == NYIR_RET)
+      cur_blk++;
+  }
+  for (size_t i = 0; i < f->len; ++i) {
+    nyr_inst_t *in = &f->data[i];
+    if (in->op != NYIR_VEC4_ADD_F64 && in->op != NYIR_VEC4_SUB_F64)
+      continue;
+    int64_t fma_imm = -1;
+    int mul_v = -1;
+    int addend_v = -1;
+    if (in->op == NYIR_VEC4_ADD_F64) {
+      if (in->a >= 0 && in->a < nv && use_count[in->a] == 1 &&
+          def_idx[in->a] >= 0 && block_id[(size_t)def_idx[in->a]] == block_id[i] &&
+          f->data[def_idx[in->a]].op == NYIR_VEC4_MUL_F64) {
+        mul_v = in->a;
+        addend_v = in->b;
+        fma_imm = 0;
+      } else if (in->b >= 0 && in->b < nv && use_count[in->b] == 1 &&
+                 def_idx[in->b] >= 0 &&
+                 block_id[(size_t)def_idx[in->b]] == block_id[i] &&
+                 f->data[def_idx[in->b]].op == NYIR_VEC4_MUL_F64) {
+        mul_v = in->b;
+        addend_v = in->a;
+        fma_imm = 0;
+      }
+    } else if (in->op == NYIR_VEC4_SUB_F64) {
+      if (in->b >= 0 && in->b < nv && use_count[in->b] == 1 &&
+          def_idx[in->b] >= 0 && block_id[(size_t)def_idx[in->b]] == block_id[i] &&
+          f->data[def_idx[in->b]].op == NYIR_VEC4_MUL_F64) {
+        mul_v = in->b;
+        addend_v = in->a;
+        fma_imm = 1;
+      }
+    }
+    if (mul_v < 0 || addend_v < 0 || addend_v >= nv)
+      continue;
+    nyr_inst_t *mul = &f->data[def_idx[mul_v]];
+    if (mul->a < 0 || mul->b < 0 || mul->a >= nv || mul->b >= nv)
+      continue;
+    int ma = mul->a;
+    int mb = mul->b;
+    nyr_inst_discard(mul);
+    in->op = NYIR_VEC4_FMA_F64;
+    in->a = ma;
+    in->b = mb;
+    in->c = addend_v;
+    in->imm = fma_imm;
+    in->effects = nyr_inst_effects(in);
+    nyr_clear_derived_facts(in);
+  }
+  free(use_count);
+  free(def_idx);
+  free(block_id);
   return true;
 }

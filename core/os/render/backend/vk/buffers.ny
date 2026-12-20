@@ -540,8 +540,8 @@ fn _paired_staging_offset(int vsize, int isize, int capacity) int {
 
 fn _upload_indexed_pair(?ptr vert_ptr, ?handle vbuf, int vsize, ?ptr idx_ptr, ?handle ibuf, int isize, int ioff) bool {
    if !vert_ptr || !idx_ptr || !vbuf || !ibuf || !_device || !_graphics_queue ||
-      !_staging_buffer || !_staging_map || !_upload_bi || !_upload_region || !_upload_si ||
-      !_upload_cb_arr || !_upload_fence_ptr || !_upload_fence { return false }
+   !_staging_buffer || !_staging_map || !_upload_bi || !_upload_region || !_upload_si ||
+   !_upload_cb_arr || !_upload_fence_ptr || !_upload_fence { return false }
    if ioff < 0 || ioff != _paired_staging_offset(vsize, isize, _staging_capacity_value()) { return false }
    def cb = _ensure_upload_cb()
    if !cb || !_begin_upload_cb(cb) { return false }
@@ -626,9 +626,9 @@ fn create_static_indexed_buffer(?ptr vert_ptr, int count, ?ptr idx_ptr, int idx_
    def isize = idx_count * (use_u32 ? 4 : 2)
    if vsize <= 0 || isize <= 0 { return 0 }
    def bool paired_enabled = !ui_profile.env_present_cached("NYTRIX_VK_PAIRED_UPLOADS") ||
-      ui_profile.env_truthy_cached("NYTRIX_VK_PAIRED_UPLOADS")
+   ui_profile.env_truthy_cached("NYTRIX_VK_PAIRED_UPLOADS")
    def int pair_off = paired_enabled ?
-      _paired_staging_offset(vsize, isize, _staging_capacity_value()) : -1
+   _paired_staging_offset(vsize, isize, _staging_capacity_value()) : -1
    def bool paired = pair_off >= 0
    ;; Optional transfer-source usage enables exact diagnostic readback.
    def int readback_usage = is_dict(opts) && opts.get("transfer_src", false) ? _vk_usage_transfer_src() : 0
@@ -653,7 +653,7 @@ fn create_static_indexed_buffer(?ptr vert_ptr, int count, ?ptr idx_ptr, int idx_
    def di_mem = load64_h(ib, 8)
    free(ib)
    def bool uploaded = paired ? _upload_indexed_pair(vert_ptr, d_buf, vsize, idx_ptr, di_buf, isize, pair_off) :
-      _upload_host_to_buffer(idx_ptr, di_buf, isize)
+   _upload_host_to_buffer(idx_ptr, di_buf, isize)
    if !uploaded {
       _destroy_bound_buffer(di_buf, di_mem)
       _destroy_bound_buffer(d_buf, d_mem)

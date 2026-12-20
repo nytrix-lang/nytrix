@@ -31,8 +31,11 @@ fn _pwl(list knots,list values,f64 t) f64 {
 }
 
 fn _ease(f64 u) f64 { def f64 k=1.0-u 1.0-k*k*k }
+
 fn _pingpong(f64 t) f64 { 2.0*min(t,1.0-t) }
+
 fn _deg(f64 a) f64 { a*PI/180.0 }
+
 fn _corners(f64 x0,f64 y0,f64 x1,f64 y1) list {
    [[x0,y0],[x1,y0],[x1,y1],[x0,y1]]
 }
@@ -55,6 +58,7 @@ fn _rotate(list pts,f64 a,f64 px=0.0,f64 py=0.0) list {
 }
 
 fn _shift(list pts,f64 dx,f64 dy) list { _map(pts,1.0,0.0,0.0,1.0,dx,dy) }
+
 fn _scale(list pts,f64 sx,f64 sy,f64 px=0.0,f64 py=0.0) list {
    _map(pts,sx,0.0,0.0,sy,px*(1.0-sx),py*(1.0-sy))
 }

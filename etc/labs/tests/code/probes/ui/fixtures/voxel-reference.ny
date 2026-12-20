@@ -1,4 +1,5 @@
 #!/usr/bin/env ny
+
 ;; Historical reference fixture: exact original bridge/foliage capture and streaming semantics.
 ;; Not part of the production River Crossing application.
 ;; Voxel lab: live destruction, streamed physics, indirect lighting,
@@ -109,8 +110,8 @@ fn _bridge(bool presentation=false) dict {
                   if load8(cells,x+nx*(y+ny*z))==0 { continue }
                   def bool joint=(x==3 && y==3 && z==1) || ((x==1 || x==5) && y==2 && z==1)
                   def int color=joint ? 0xff65c4ff : chunk==0 ?
-                     (y==0 ? 0xff80776a : y==4 ? 0xffe2e7e8 : 0xffa3cc63) :
-                     (y==0 ? 0xff8e7871 : y==4 ? 0xffe2e7e8 : 0xffe5a56f)
+                  (y==0 ? 0xff80776a : y==4 ? 0xffe2e7e8 : 0xffa3cc63) :
+                  (y==0 ? 0xff8e7871 : y==4 ? 0xffe2e7e8 : 0xffe5a56f)
                   assert(scene.set_cell_color(p,chunk,x,y,z,color),"chamber cell finish")
                }
             }
@@ -201,7 +202,7 @@ fn _can_split(dict bridge) bool {
 
 fn _can_shatter(dict bridge) bool {
    bool(bridge.get("presentation",false)) && !_can_split(bridge) &&
-      (_cell_owner(bridge,1,2,1)!=0 || _cell_owner(bridge,5,2,1)!=0)
+   (_cell_owner(bridge,1,2,1)!=0 || _cell_owner(bridge,5,2,1)!=0)
 }
 
 fn _fragments(dict bridge) int {
@@ -645,9 +646,9 @@ fn _control_style(str role,bool selected=false) dict {
    def list hover=_mix_color(bg,text,0.10)
    def list edge=primary ? bg : selected ? _mix_color(bg,accent,0.45) : _mix_color(bg,gui.theme_color("border"),0.35)
    {"active":{"background":bg,"border":edge,"text":ink},
-    "hovered":{"background":hover,"border":_mix_color(edge,accent,0.35),"text":ink},
-    "pressed":{"background":_mix_color(bg,panel,0.23),"border":highlight,"text":ink},
-    "disabled":{"background":_mix_color(panel,surface,0.32),"border":panel,"text":gui.theme_color("text_faint")}}
+      "hovered":{"background":hover,"border":_mix_color(edge,accent,0.35),"text":ink},
+      "pressed":{"background":_mix_color(bg,panel,0.23),"border":highlight,"text":ink},
+      "disabled":{"background":_mix_color(panel,surface,0.32),"border":panel,"text":gui.theme_color("text_faint")}}
 }
 
 fn _button(str id,str label,str hint,bool enabled=true,bool selected=false) bool {
@@ -816,11 +817,11 @@ fn _header(dict s,f64 width,f64 opening) {
    def f64 a=x+18.0*z
    def f64 b=y+7.0*z
    _=gui.paint_triangles([a,b,top,a+11.0*z,b+6.0*z,top,a,b+12.0*z,top,
-      a,b,top,a,b+12.0*z,top,a-11.0*z,b+6.0*z,top,
-      a-11.0*z,b+6.0*z,left,a,b+12.0*z,left,a,b+23.0*z,left,
-      a-11.0*z,b+6.0*z,left,a,b+23.0*z,left,a-11.0*z,b+17.0*z,left,
-      a,b+12.0*z,right,a+11.0*z,b+6.0*z,right,a+11.0*z,b+17.0*z,right,
-      a,b+12.0*z,right,a+11.0*z,b+17.0*z,right,a,b+23.0*z,right])
+         a,b,top,a,b+12.0*z,top,a-11.0*z,b+6.0*z,top,
+         a-11.0*z,b+6.0*z,left,a,b+12.0*z,left,a,b+23.0*z,left,
+         a-11.0*z,b+6.0*z,left,a,b+23.0*z,left,a-11.0*z,b+17.0*z,left,
+         a,b+12.0*z,right,a+11.0*z,b+6.0*z,right,a+11.0*z,b+17.0*z,right,
+         a,b+12.0*z,right,a+11.0*z,b+17.0*z,right,a,b+23.0*z,right])
    _=gui.paint_text(x+46.0*z,y+1.0*z,"Voxel Lab / "+title,gui.theme_color("text"))
    _=gui.paint_text(x+46.0*z,y+21.0*z,subtitle,gui.theme_color("text_dim"),true)
    if width>=690.0*z {

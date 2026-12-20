@@ -1,0 +1,86 @@
+shape oracle_sccp_divergent_phi_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle nyir sccp executable-edge divergent-phi]
+  template ny-test-case
+  flags_matrix "-O2 --native-enable-cf-mem2reg --native-result-oracle=16; -O3 --native-enable-cf-mem2reg --native-result-oracle=16"
+  expect compile_and_run
+  source ny <<'NY'
+fn branch_value(i64 x) i64 {
+  if x < 0 {
+    x = 7
+  } else {
+    x = 9
+  }
+  x
+}
+
+branch_value(-3) + branch_value(4)
+NY
+}
+
+shape oracle_sccp_f64_phi_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle nyir sccp f64 phi]
+  template ny-test-case
+  flags_matrix "-O2 --native-enable-cf-mem2reg --native-result-oracle=3.0; -O3 --native-enable-cf-mem2reg --native-result-oracle=3.0"
+  expect compile_and_run
+  source ny <<'NY'
+fn same_float(i64 x) f64 {
+  if x < 0 {
+    1.5
+  } else {
+    1.5
+  }
+}
+
+same_float(-1) + same_float(2)
+NY
+}
+
+shape oracle_sccp_float_fold_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle nyir sccp f64 f32 constant-fold]
+  template ny-test-case
+  flags_matrix "-O0 --native-result-oracle=8; -O1 --native-result-oracle=8; -O2 --native-enable-cf-mem2reg --native-result-oracle=8; -O3 --native-enable-cf-mem2reg --native-result-oracle=8"
+  expect compile_and_run
+  source ny <<'NY'
+fn sccp_floats() bool {
+  def a = 1.5
+  def b = 2.5
+  def c = a + b
+  def d = c * 2.0
+  def e = d - 1.0
+  e > 6.0
+}
+
+sccp_floats()
+NY
+}
+
+shape oracle_sccp_identical_phi_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle nyir sccp executable-edge phi]
+  template ny-test-case
+  flags_matrix "-O2 --native-enable-cf-mem2reg --native-result-oracle=14; -O3 --native-enable-cf-mem2reg --native-result-oracle=14"
+  expect compile_and_run
+  source ny <<'NY'
+fn branch_constant(i64 x) i64 {
+  if x < 0 {
+    x = 7
+  } else {
+    x = 7
+  }
+  x
+}
+
+branch_constant(-3) + branch_constant(4)
+NY
+}

@@ -18,7 +18,7 @@ module core.os.net.requests(
 )
 
 use core.os.net.http
-use core.os.net.curl as curl
+use core.os.net.fetch as fetch
 use core.os.net.context as netctx
 use core
 use core.str (_substr)
@@ -559,11 +559,11 @@ fn _send_prepared(dict p) any {
    }
    if native {
       if parsed {
-         def r = _finish(curl.curl_request(method, url, body, headers, p.get("timeout_sec", 60), p.get("user_agent", "nytrix/1.0"), opts), p, transport == "h2" ? "native-h2" : "native")
+         def r = _finish(fetch.fetch_request(method, url, body, headers, p.get("timeout_sec", 60), p.get("user_agent", "nytrix/1.0"), opts), p, transport == "h2" ? "native-h2" : "native")
          _log_parsed_result(opts, method, url, r)
          return r
       }
-      def raw = curl.curl_request_raw(method, url, body, headers, p.get("timeout_sec", 60), p.get("user_agent", "nytrix/1.0"), opts)
+      def raw = fetch.fetch_request_raw(method, url, body, headers, p.get("timeout_sec", 60), p.get("user_agent", "nytrix/1.0"), opts)
       _log_raw_result(opts, method, url, raw)
       return raw
    }

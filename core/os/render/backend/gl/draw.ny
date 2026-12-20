@@ -28,7 +28,14 @@ fn draw_vertices(any p, int count, int tex_id=-1, bool use_material=false) bool 
    }
    _enable_draw_state(tex_id, use_material)
    gl_state._check_gl_error("draw_vertices_state")
-   if _upload_dynamic_vertices(p, count) {
+   if !use_material && count<=1024 {
+      ;; The driver consumes client arrays during DrawArrays. Avoid orphaning
+      ;; and refilling a VBO for each short run of text or UI triangles.
+      _bind_buffer(GL_ARRAY_BUFFER,0)
+      _setup_arrays(p,true,false)
+      _ny_glDrawArrays(GL_TRIANGLES,0,count)
+      gl_state._check_gl_error("draw_vertices_client")
+   } elif _upload_dynamic_vertices(p, count) {
       _setup_arrays_vbo(0, !use_material || _material_uses_vertex_color(), use_material && !_current_unlit)
       _ny_glDrawArrays(GL_TRIANGLES, 0, count)
       gl_state._check_gl_error("draw_vertices")
@@ -97,10 +104,13 @@ fn draw_vertices_indexed_raw(
       return true
    }
    _enable_draw_state(tex_id, use_material)
-   _call1f("glLineWidth", max(1.0, width))
-   if !_upload_dynamic_vertices(p, count) { return false }
+   if is_lines { _call1f("glLineWidth", max(1.0, width)) }
+   def bool client=!use_material && count<=1024
+   if client { _bind_buffer(GL_ARRAY_BUFFER,0) }
+   elif !_upload_dynamic_vertices(p, count) { return false }
    if idx_buf { _bind_buffer(GL_ELEMENT_ARRAY_BUFFER, idx_buf) } else { _bind_buffer(GL_ELEMENT_ARRAY_BUFFER, 0) }
-   _setup_arrays_vbo(0, !use_material || _material_uses_vertex_color(), use_material && !_current_unlit)
+   if client { _setup_arrays(p,true,false) }
+   else { _setup_arrays_vbo(0, !use_material || _material_uses_vertex_color(), use_material && !_current_unlit) }
    def idx_ty = index_type == 1 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT
    if idx_buf { _ny_glDrawElementsOffset(_draw_mode(is_lines, is_points), idx_count, idx_ty, int(idx_offset)) }
    else { _ny_glDrawElements(_draw_mode(is_lines, is_points), idx_count, idx_ty, idx_offset) }
@@ -152,10 +162,13 @@ fn draw_rect_fast(f64 x, f64 y, f64 w, f64 h, int color_u32) bool {
       return true
    }
    _reset_ui_draw_state()
-   def p = _ensure_scratch(_STRIDE * 6)
-   if !p { return false }
-   _store_rect(p, x, y, w, h, color_u32)
-   draw_vertices(p, 6, -1)
+   ;; Compatibility GL batches consecutive rects itself. Avoid allocating
+   ;; and orphaning a 384-byte stream buffer for every editor separator.
+   _enable_draw_state(-1,false)
+   _apply_lighting(false)
+   _ny_glColor4ub(color_u32&255,(color_u32>>8)&255,(color_u32>>16)&255,(color_u32>>24)&255)
+   _ny_glRectd(x,y,x+w,y+h)
+   _record_draw(6,false,false)
 }
 
 fn _store_fan_step(any p, int vi, f64 cx, f64 cy, f64 x0, f64 y0, f64 x1, f64 y1, int c) bool {
@@ -522,15 +535,16 @@ fn draw_line_fast(f64 x1, f64 y1, f64 x2, f64 y2, f64 thickness, int color_u32) 
    if len <= 0.000001 { return draw_rect_fast(x1, y1, max(1.0, thickness), max(1.0, thickness), color_u32) }
    def px, py = -dy / len * thickness * 0.5, dx / len * thickness * 0.5
    _reset_ui_draw_state()
-   def p = _ensure_scratch(_STRIDE * 6)
-   if !p { return false }
-   _store_vertex(p, 0, x1 + px, y1 + py, 0.0, 0.0, 0.0, color_u32)
-   _store_vertex(p, 1, x1 - px, y1 - py, 0.0, 0.0, 0.0, color_u32)
-   _store_vertex(p, 2, x2 - px, y2 - py, 0.0, 0.0, 0.0, color_u32)
-   _store_vertex(p, 3, x1 + px, y1 + py, 0.0, 0.0, 0.0, color_u32)
-   _store_vertex(p, 4, x2 - px, y2 - py, 0.0, 0.0, 0.0, color_u32)
-   _store_vertex(p, 5, x2 + px, y2 + py, 0.0, 0.0, 0.0, color_u32)
-   draw_vertices(p, 6, -1)
+   _enable_draw_state(-1,false)
+   _apply_lighting(false)
+   _ny_glColor4ub(color_u32&255,(color_u32>>8)&255,(color_u32>>16)&255,(color_u32>>24)&255)
+   _ny_glBegin(0x0007)
+   _ny_glVertex3d(x1+px,y1+py,0.0)
+   _ny_glVertex3d(x1-px,y1-py,0.0)
+   _ny_glVertex3d(x2-px,y2-py,0.0)
+   _ny_glVertex3d(x2+px,y2+py,0.0)
+   _ny_glEnd()
+   _record_draw(6,false,false)
 }
 
 ;; Returns true when draw line.

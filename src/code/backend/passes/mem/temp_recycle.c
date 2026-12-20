@@ -6,36 +6,43 @@
 #include "base/trace.h"
 #include "code/backend/core/nyr.h"
 #include "code/backend/passes/util.h"
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static int g_tr_disabled = -1;
-static int g_tr_trace = -1;
+static _Atomic int g_tr_disabled = -1;
+static _Atomic int g_tr_trace = -1;
 
 static inline bool tr_disabled(void) {
-  if (__builtin_expect(g_tr_disabled < 0, 0)) {
+  int v = atomic_load_explicit(&g_tr_disabled, memory_order_relaxed);
+  if (__builtin_expect(v < 0, 0)) {
     const char *e = getenv("NYTRIX_NO_TEMP_RECYCLE");
-    g_tr_disabled = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+    v = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+    atomic_store_explicit(&g_tr_disabled, v, memory_order_relaxed);
   }
-  return g_tr_disabled != 0;
+  return v != 0;
 }
 
 static inline bool tr_trace_enabled(void) {
-  if (__builtin_expect(g_tr_trace < 0, 0)) {
+  int v = atomic_load_explicit(&g_tr_trace, memory_order_relaxed);
+  if (__builtin_expect(v < 0, 0)) {
     const char *e = getenv("NYTRIX_TRACE_TEMP_RECYCLE");
-    g_tr_trace = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+    v = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+    atomic_store_explicit(&g_tr_trace, v, memory_order_relaxed);
   }
-  return g_tr_trace != 0;
+  return v != 0;
 }
 
 static bool tr_into_ext_disabled(void) {
-  static int disabled = -1;
-  if (__builtin_expect(disabled < 0, 0)) {
+  static _Atomic int disabled = -1;
+  int v = atomic_load_explicit(&disabled, memory_order_relaxed);
+  if (__builtin_expect(v < 0, 0)) {
     const char *e = getenv("NYTRIX_NO_BIGINT_INTO_EXT");
-    disabled = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+    v = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+    atomic_store_explicit(&disabled, v, memory_order_relaxed);
   }
-  return disabled != 0;
+  return v != 0;
 }
 
 static bool tr_is_fresh_producer(const nyr_inst_t *in) {

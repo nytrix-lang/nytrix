@@ -7,7 +7,7 @@ shape codegen_table {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.codegen (table_gen)
+use core.comp.codegen (table_gen)
 
 @repr(c) struct TableRecord {
    i32 id

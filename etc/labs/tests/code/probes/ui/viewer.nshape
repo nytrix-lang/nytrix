@@ -1,0 +1,352 @@
+shape viewer_env_cache {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "VIEWER-ENV-CACHE-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.diagnostics.dump as p
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+fn put(str name,str value) {
+   assert(setenv(cstr(name),cstr(value),1)==0,"set process environment")
+}
+
+put("NY_TRACE","0")
+put("NY_CACHE_PROBE_BOOL","  YES  ")
+put("NY_CACHE_PROBE_NUM","125.9")
+put("NY_CACHE_PROBE_EMPTY","")
+put("NY_CACHE_PROBE_INVALID","custom")
+p.reset_env_cache()
+assert(p.env_present_cached("NY_CACHE_PROBE_BOOL") && p.env_enabled_cached("NY_CACHE_PROBE_BOOL") &&
+   p.env_truthy_cached("NY_CACHE_PROBE_BOOL") && p.env_toggle_cached("NY_CACHE_PROBE_BOOL"),"truthy raw value")
+assert(p.env_trim_cached("NY_CACHE_PROBE_BOOL")=="YES" && p.env_lower_cached("NY_CACHE_PROBE_BOOL")=="yes","shared text value")
+assert(p.env_int_cached("NY_CACHE_PROBE_NUM",0,0,100)==100,"first clamp")
+assert(p.env_int_cached("NY_CACHE_PROBE_NUM",0,0,200)==125,"integer cache must retain unclamped parse")
+assert(p.env_int_cached("NY_CACHE_PROBE_NUM",0,130,200)==130,"different minimum")
+assert(!p.env_present_cached("NY_CACHE_PROBE_EMPTY") && !p.env_enabled_cached("NY_CACHE_PROBE_EMPTY") &&
+   !p.env_truthy_cached("NY_CACHE_PROBE_EMPTY") && p.env_trim_cached("NY_CACHE_PROBE_EMPTY")=="","cached absence")
+assert(p.env_int_cached("NY_CACHE_PROBE_EMPTY",7)==7 && p.env_int_cached("NY_CACHE_PROBE_EMPTY",9)==9,"caller default not cached")
+assert(!p.env_toggle_cached("NY_CACHE_PROBE_INVALID",false) && p.env_toggle_cached("NY_CACHE_PROBE_INVALID",true),"unrecognized toggle uses caller default")
+assert(p.env_enabled_cached("NY_CACHE_PROBE_INVALID") && !p.env_truthy_cached("NY_CACHE_PROBE_INVALID"),"enabled differs from truthy")
+put("NY_CACHE_PROBE_BOOL","0")
+put("NY_CACHE_PROBE_NUM","99")
+put("NY_CACHE_PROBE_EMPTY","true")
+assert(p.env_truthy_cached("NY_CACHE_PROBE_BOOL") && p.env_lower_cached("NY_CACHE_PROBE_BOOL")=="yes","process change waits for reset")
+assert(p.env_int_cached("NY_CACHE_PROBE_NUM")==125 && !p.env_present_cached("NY_CACHE_PROBE_EMPTY"),"numeric and absent snapshots")
+def int generation=p.env_generation()
+p.set_bool("NY_CACHE_PROBE_BOOL",false)
+assert(p.env_generation()>generation && p.env_present_cached("NY_CACHE_PROBE_BOOL"),"explicit false is present")
+assert(!p.env_truthy_cached("NY_CACHE_PROBE_BOOL") && !p.env_enabled_cached("NY_CACHE_PROBE_BOOL") &&
+   !p.env_toggle_cached("NY_CACHE_PROBE_BOOL",true) && p.env_trim_cached("NY_CACHE_PROBE_BOOL")=="0" &&
+   p.env_int_cached("NY_CACHE_PROBE_BOOL",9)==0,"false override across getters")
+p.set_str("NY_CACHE_PROBE_BOOL"," On ")
+assert(p.env_truthy_cached("NY_CACHE_PROBE_BOOL") && p.env_lower_cached("NY_CACHE_PROBE_BOOL")=="on","string supersedes bool")
+p.set_str("NY_CACHE_PROBE_NUM","42.8")
+assert(p.env_int_cached("NY_CACHE_PROBE_NUM",0,0,40)==40 && p.env_int_cached("NY_CACHE_PROBE_NUM")==42,"integer override")
+assert(p.env_toggle_cached("NY_CACHE_PROBE_BOOL") && !p.env_present_cached("NY_CACHE_PROBE_EMPTY"),"unrelated overrides preserve snapshot")
+p.set_str("NY_CACHE_PROBE_BOOL","  ")
+assert(!p.env_present_cached("NY_CACHE_PROBE_BOOL") && p.env_toggle_cached("NY_CACHE_PROBE_BOOL",true),"explicit blank override")
+p.reset_env_cache()
+assert(!p.env_truthy_cached("NY_CACHE_PROBE_BOOL") && p.env_trim_cached("NY_CACHE_PROBE_BOOL")=="0" &&
+   p.env_int_cached("NY_CACHE_PROBE_NUM")==99 && p.env_truthy_cached("NY_CACHE_PROBE_EMPTY"),"reset clears override and process snapshot")
+
+;; Trace-derived defaults, explicit source and override precedence.
+put("NY_UI_PROFILE_TRACE","")
+put("NY_VK_PROFILE_EVERY","")
+put("NY_VK_STAGE_TRACE","")
+put("NY_TRACE_DEEP","0")
+put("NY_TRACE_SPAM","0")
+put("NY_TRACE_PERF","0")
+p.reset_env_cache()
+assert(!p.env_present_cached("NY_UI_PROFILE_TRACE"),"trace off")
+p.set_str("NY_TRACE","deep")
+assert(p.env_truthy_cached("NY_TRACE") && p.env_truthy_cached("NY_UI_PROFILE_TRACE") &&
+   p.env_int_cached("NY_VK_PROFILE_EVERY")==120,"named trace mode refresh")
+p.set_bool("NY_UI_PROFILE_TRACE",false)
+assert(!p.env_truthy_cached("NY_UI_PROFILE_TRACE") && p.env_present_cached("NY_UI_PROFILE_TRACE"),"explicit override beats trace default")
+p.set_str("NY_TRACE","spam")
+assert(p.env_truthy_cached("NY_VK_STAGE_TRACE") && !p.env_truthy_cached("NY_UI_PROFILE_TRACE"),"trace changes keep other overrides")
+p.set_str("NY_TRACE","perf")
+assert(p.env_int_cached("NY_VK_PROFILE_EVERY")==1000000 && !p.env_truthy_cached("NY_VK_STAGE_TRACE"),"trace-derived int and flag refresh")
+p.set_bool("NY_TRACE",false)
+assert(!p.env_present_cached("NY_VK_PROFILE_EVERY") && !p.env_truthy_cached("NY_VK_STAGE_TRACE"),"disable trace invalidates derived defaults")
+p.reset_env_cache()
+assert(!p.env_present_cached("NY_UI_PROFILE_TRACE"),"reset clears trace overrides")
+put("NY_TRACE","deep")
+put("NY_UI_PROFILE_TRACE","0")
+put("NY_UI_PROFILE","")
+p.reset_env_cache()
+assert(p.env_truthy_cached("NY_TRACE") && p.env_truthy_cached("NY_UI_PROFILE") &&
+   !p.env_truthy_cached("NY_UI_PROFILE_TRACE"),"process trace mode and explicit process precedence")
+put("NY_TRACE","0")
+p.reset_env_cache()
+
+;; Local scalar policy caches and forced settings must follow generation.
+put("NY_UI_HEADLESS","0")
+put("NY_UI_HEADLESS_GUI","0")
+put("NY_UI_BACKEND","none")
+put("NY_UI_BENCH","1")
+put("NY_UI_HEADLESS_SIM","0")
+put("NY_UI_REAL_HEADLESS_SIM","0")
+put("NY_UI_FRAME_PRINT_EVERY","11")
+put("NY_UI_GUI_DUMP_SUITE_EXIT","0")
+put("NY_UI_WORLD_GRID","")
+put("NY_UI_PROFILE_DUMP","")
+put("NY_UI_BENCH_PROFILE","")
+p.reset_env_cache()
+assert(!p.headless_enabled() && !p.headless_gui_enabled() && p.frame_print_every()==11 && !p.suite_exit_enabled(),"initial scalar modes")
+assert(!p.world_grid_enabled(false,false,false) && p.world_grid_enabled(true,false,false),"grid default is live")
+assert(!p.profile_dump_enabled(false) && p.profile_dump_enabled(true),"profile caller default")
+assert(!p.bench_enabled(false) && p.bench_enabled(true),"benchmark caller default")
+p.force_headless(true,true,false)
+assert(p.headless_enabled() && p.nosurface_enabled(),"force headless updates cached mode")
+assert(!p.fast_nosurface_bench_enabled(0,0,false) && p.fast_nosurface_bench_enabled(10,0,false) &&
+   !p.fast_nosurface_bench_enabled(10,1,false) && !p.fast_nosurface_bench_enabled(10,0,true),"bench gate uses live caller state")
+p.force_frame_print_every(7)
+p.profile_dump_force(false)
+p.bench_force(false)
+p.set_bool("NY_UI_GUI_DUMP_SUITE_EXIT",true)
+p.set_bool("NY_UI_WORLD_GRID",false)
+assert(p.frame_print_every()==7 && !p.profile_dump_enabled(true) && !p.bench_enabled(true) &&
+   p.suite_exit_enabled() && !p.world_grid_enabled(true,true,true),"forced policies survive unrelated overrides")
+p.reset_env_cache()
+assert(!p.headless_enabled() && p.frame_print_every()==11 && !p.suite_exit_enabled() &&
+   p.world_grid_enabled(true,false,false) && p.profile_dump_enabled(true) && p.bench_enabled(true),"reset clears scalar overrides")
+print("VIEWER-ENV-CACHE-OK")
+NY
+}
+
+shape viewer_frame_flags_hash {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "VIEWER-FRAME-FLAGS-HASH-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.diagnostics.dump as profile
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+
+assert(setenv(cstr("NY_TRACE"),cstr("0"),1)==0,"explicit trace baseline")
+assert(setenv(cstr("NY_UI_GROUP_TRACE"),cstr("1"),1)==0,"explicit group baseline")
+profile.reset_env_cache()
+assert(profile.group_trace_enabled(),"read process environment")
+def int generation=profile.env_generation()
+profile.set_bool("NY_UI_GROUP_TRACE",false)
+assert(profile.env_generation()>generation && !profile.group_trace_enabled(),"refresh after false override")
+assert(!profile.env_truthy_cached("NY_UI_GROUP_TRACE"),"cached false is a hit")
+profile.set_bool("NY_UI_GROUP_TRACE",true)
+assert(profile.group_trace_enabled(),"refresh after true override")
+profile.set_bool("NY_UI_PERF_TEST",true)
+profile.set_bool("NYTRIX_UI_REPLAY",true)
+profile.set_bool("NY_UI_DISABLE_ENV",true)
+profile.set_bool("NY_UI_DISABLE_ENV_SPEC",true)
+assert(profile.perf_test_enabled() && profile.replay_enabled() &&
+   profile.world_env_disabled() && profile.world_env_spec_disabled(),"independent hot flags")
+profile.set_bool("NY_UI_PERF_TEST",false)
+profile.set_bool("NYTRIX_UI_REPLAY",false)
+profile.set_bool("NY_UI_DISABLE_ENV",false)
+assert(!profile.perf_test_enabled() && !profile.replay_enabled() &&
+   !profile.world_env_disabled() && profile.world_env_spec_disabled(),"independent overrides")
+profile.set_bool("NY_UI_PROFILE_TRACE",false)
+profile.set_bool("NY_UI_TRACE",false)
+assert(!profile.trace_enabled(),"combined trace disabled")
+profile.set_bool("NY_UI_TRACE",true)
+assert(profile.trace_enabled(),"combined trace enabled")
+profile.set_bool("NY_UI_TRACE",false)
+profile.set_bool("NY_UI_PROFILE_TRACE",true)
+assert(profile.trace_enabled(),"alternate trace enabled")
+profile.set_bool("NY_UI_GROUP_TRACE",false)
+profile.reset_env_cache()
+assert(profile.group_trace_enabled(),"reset restores environment")
+
+;; Missing/blank flags retain the default dynamic policy, explicit false
+;; and unrecognized values disable the optimization as before.
+assert(setenv(cstr("NY_UI_STATIC_WORLD_FAST"),cstr(""),1)==0,"missing fast policy")
+assert(setenv(cstr("NY_UI_STATIC_COLOR_REUSE"),cstr(""),1)==0,"missing reuse policy")
+profile.reset_env_cache()
+assert(profile.static_world_fast_configured() && profile.static_world_color_reuse_override()==-1,"default static policies")
+assert(setenv(cstr("NY_UI_STATIC_WORLD_FAST"),cstr("off"),1)==0,"explicit disable")
+assert(setenv(cstr("NY_UI_STATIC_COLOR_REUSE"),cstr("0"),1)==0,"explicit no reuse")
+profile.reset_env_cache()
+assert(!profile.static_world_fast_configured() && profile.static_world_color_reuse_override()==0,"explicit disabled policies")
+assert(setenv(cstr("NY_UI_STATIC_WORLD_FAST"),cstr("yes"),1)==0,"explicit enable")
+assert(setenv(cstr("NY_UI_STATIC_COLOR_REUSE"),cstr("on"),1)==0,"explicit reuse")
+profile.reset_env_cache()
+assert(profile.static_world_fast_configured() && profile.static_world_color_reuse_override()==1,"explicit enabled policies")
+assert(setenv(cstr("NY_UI_STATIC_WORLD_FAST"),cstr("invalid"),1)==0,"invalid fast policy")
+assert(setenv(cstr("NY_UI_STATIC_COLOR_REUSE"),cstr("invalid"),1)==0,"invalid reuse policy")
+profile.reset_env_cache()
+assert(!profile.static_world_fast_configured() && profile.static_world_color_reuse_override()==0,"unrecognized toggle remains false")
+profile.set_bool("NY_UI_PROOF_SKYBOX",true)
+assert(profile.proof_sky_enabled(),"proof sky override on")
+profile.set_bool("NY_UI_PROOF_SKYBOX",false)
+assert(!profile.proof_sky_enabled(),"proof sky override off")
+
+def ptr p=malloc(8)
+assert(p!=0,"pixel storage")
+store8(p,1,0) store8(p,2,1) store8(p,3,2) store8(p,4,3)
+store8(p,128,4) store8(p,255,5) store8(p,0,6) store8(p,9,7)
+assert(profile._framebuffer_hash32(p,8,4)==2582963198,"RGBA visible RGB FNV-1a")
+assert(profile._framebuffer_hash32(p,8,1)==2556859619,"non-RGBA hashes every byte")
+store8(p,255,3) store8(p,0,7)
+assert(profile._framebuffer_hash32(p,8,4)==2582963198,"ignore alpha only")
+store8(p,4,2)
+assert(profile._framebuffer_hash32(p,8,4)==1318170793,"changed RGB is visible")
+free(p)
+print("VIEWER-FRAME-FLAGS-HASH-OK")
+NY
+}
+
+shape viewer_perf_denominators {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "VIEWER-PERF-DENOMINATORS-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render.viewer.engine.runtime as engine
+
+fn fields(str line) dict {
+   mut dict out={}
+   for word in str.split_words(line) {
+      def parts=str.split(word,"=")
+      if parts.len==2 { out[parts[0]]=float(atof(parts[1])) }
+   }
+   out
+}
+
+engine._pt_reset()
+;; Seven updates reach the render path; the eighth exits before attempting
+;; a frame. Updates, submissions, actual draws and direct end calls differ.
+for i in range(8) { engine._pt_record(engine._PT_UPD,6000) }
+engine._pt_record(engine._PT_ANIM,2000)
+engine._pt_record(engine._PT_ANIM,6000)
+
+engine._pt_record_begin(1000,false)
+engine._pt_record_frame_result(false,false,false)
+;; Direct fresh frame; a real world draw and two overlay preparations.
+engine._pt_record_begin(3000,true)
+engine._pt_record(engine._PT_WORLD,12000)
+engine._pt_record(engine._PT_DRAW,20000)
+engine._pt_record(engine._PT_W_ENV,3000)
+engine._pt_record(engine._PT_PREP,2000)
+engine._pt_record(engine._PT_PREP,4000)
+engine._pt_record_end(6000,true)
+engine._pt_record_frame_result(true,false,false)
+;; Cached static world: successful begin/end but no world/draw timing.
+engine._pt_record_begin(5000,true)
+engine._pt_record_end(9000,true)
+engine._pt_record_frame_result(true,false,true)
+;; Idle present only: internal begin/end are opaque; wrapper has own sample.
+engine._pt_record_reuse(10000,true)
+engine._pt_record_frame_result(true,true,false)
+;; An unsuccessful idle attempt redraws, then direct fallback draws again.
+;; Both actual draw calls count even though the final submit fails.
+engine._pt_record(engine._PT_DRAW,40000)
+engine._pt_record(engine._PT_WORLD,24000)
+engine._pt_record_reuse(30000,false)
+engine._pt_record_begin(7000,true)
+engine._pt_record(engine._PT_DRAW,60000)
+engine._pt_record(engine._PT_WORLD,36000)
+engine._pt_record_end(12000,false)
+engine._pt_record_frame_result(false,false,false)
+;; Another cache-only submission, followed by a successful redraw through
+;; the idle wrapper (fresh outcome, no direct begin/end timing).
+engine._pt_record_reuse(20000,true)
+engine._pt_record_frame_result(true,true,false)
+engine._pt_record(engine._PT_DRAW,80000)
+engine._pt_record(engine._PT_WORLD,48000)
+engine._pt_record_reuse(40000,true)
+engine._pt_record_frame_result(true,false,false)
+
+def f=fields(engine._pt_summary_line(5))
+assert(f.get("frames")==5 && f.get("submitted")==5,"successful frames")
+assert(f.get("fresh")==2 && f.get("cached")==2 && f.get("world_cached")==1 && f.get("failed")==2,"distinct outcomes")
+assert(f.get("upd_calls")==8 && f.get("upd_us")==6,"all updates including no render")
+assert(f.get("anim_calls")==2 && f.get("anim_us")==4,"animation uses own sample count")
+assert(f.get("begin_calls")==4 && f.get("begin_failed")==1 && f.get("begin_us")==4,"begin attempts include failed acquire")
+assert(f.get("end_calls")==3 && f.get("end_failed")==1 && f.get("end_us")==9,"end attempts include failed submit")
+assert(f.get("world_calls")==4 && f.get("world_us")==30,"actual world draws, including failed submit")
+assert(f.get("draw_calls")==4 && f.get("draw_us")==50,"actual draws, not submissions or updates")
+assert(f.get("prep_calls")==2 && f.get("prep_us")==3,"independent overlay preparations")
+assert(f.get("w_env_calls")==1 && f.get("w_env_us")==3,"subphase absent on static path")
+assert(f.get("stats_calls")==0 && f.get("stats_us")==0,"unsampled stage reports zero")
+assert(f.get("reuse_calls")==4 && f.get("reuse_submitted")==3 && f.get("reuse_us")==25,"reuse wrapper independent")
+
+engine._pt_reset()
+def empty=fields(engine._pt_summary_line(0))
+assert(empty.get("upd_calls")==0 && empty.get("draw_us")==0 && empty.get("begin_failed")==0 && empty.get("submitted")==0,"reset clears samples")
+print("VIEWER-PERF-DENOMINATORS-OK")
+NY
+}
+
+shape viewer-text-context {
+  family "probe-suite"
+  generator "regression"
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0"
+  timeout 180
+  expect_stdout "VIEWER-TEXT-CONTEXT-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer as viewer
+use core.os.render as render
+use core.os.render.viewer.text as text
+use core.os.render.viewer.geometry.mesh as mesh
+assert(text.FONT_FILTER_DEFAULT == render.FONT_FILTER_DEFAULT, "text API compatibility")
+def destroy_mesh = mesh.mesh_destroy
+assert(destroy_mesh != nil, "mesh API export")
+def first = viewer.new_text_context()
+def second = viewer.new_text_context()
+viewer.queue_text("alpha", 1.0, 2.0, 0xffffffff, first)
+viewer.queue_text("beta", 3.0, 4.0, 0xffffffff, second)
+assert(viewer.text_char_count(first) == 5, "first characters")
+assert(viewer.text_char_count(second) == 4, "second characters")
+viewer.begin_text(first)
+assert(viewer.text_run_count(first) == 0, "first reset")
+assert(viewer.text_run_count(second) == 1, "second retained")
+viewer.set_font(12, first)
+viewer.set_font(23, second)
+assert(int(first.get("font")) == 12 && int(second.get("font")) == 23, "font isolation")
+viewer.queue_text("legacy", 0.0, 0.0, 0xffffffff)
+assert(viewer.text_run_count() == 1, "legacy context")
+assert(viewer.text_run_count(second) == 1, "legacy isolation")
+print("VIEWER-TEXT-CONTEXT-OK")
+NY
+}
+
+shape viewer-trace-sink {
+  family "ui"
+  generator "embedded"
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.render.viewer.host.trace as trace
+mut captured = dict(4)
+fn capture(any record) int {
+   captured = record
+   0
+}
+trace.set_sink(capture)
+trace.emit("editor.frame", 7, "frame-message")
+assert(captured.get("kind") == "editor.frame", "trace kind")
+assert(captured.get("frame") == 7, "trace frame")
+assert(captured.get("message") == "frame-message", "trace message")
+trace.set_sink()
+print("trace-sink-ok")
+NY
+}

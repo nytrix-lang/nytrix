@@ -1,0 +1,87 @@
+shape vector_f64_memory_backend_parity {
+  family "runtime"
+  generator "native"
+  features [optimizer vectorization f64 memory backend-parity]
+  template ny-test-case
+  flags "-O2"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.tbuf
+
+def N = 16
+mut input = f64buf_new(N)
+mut output = f64buf_new(N)
+mut i = 0
+while i < N {
+   f64buf_store(input, i, float(i))
+   i += 1
+}
+
+mut total = 0
+mut i = 1
+while i < N - 1 {
+   def value = (f64buf_load(input, i - 1) + f64buf_load(input, i + 1)) * 0.5
+   f64buf_store(output, i, value)
+   total += int(f64buf_load(output, i) * 1000.0)
+   i += 1
+}
+assert(total == 105000, "f64 loop checksum")
+print("vector-f64-memory=ok")
+NY
+}
+
+shape optcheck_vector_f64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle f64 vector optcheck]
+  template ny-test-case
+  flags "-O2 --native-backend x86_64 --native-result-oracle=-104.12441123775415"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+mut sum = 0.0
+for i in 1..1000 {
+   def a = float(i) * 0.001
+   def b = float(i % 37) * 0.027
+   sum = sum + a * b - a / (b + 1.0)
+}
+sum
+NY
+}
+
+shape opt_vector_indexed_load_keeps_address {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 opt vector loop indexed-load bounds correctness]
+  template ny-test-case
+  flags_matrix "--native-only --native-backend=x86_64 --native-tier=baseline -O3 --native-result-oracle=0 --nyr-verify --no-progress; --native-only --native-backend=x86_64 --native-tier=opt -O3 --native-result-oracle=0 --nyr-verify --no-progress; --native-backend=llvm --jit --jit-engine=orc -O3 --no-progress"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn vector_indexed_sum() int {
+  def int width = 100
+  mut list<int> values = []
+  mut int i = 0
+  while i < width * width {
+    values = append(values, i)
+    i += 1
+  }
+  mut int total = 0
+  mut int row = 0
+  while row < width {
+    mut int column = 0
+    while column < width {
+      total += values[row * width + column]
+      column += 1
+    }
+    row += 1
+  }
+  total == 49995000 ? 0 : 1
+}
+
+vector_indexed_sum()
+NY
+}

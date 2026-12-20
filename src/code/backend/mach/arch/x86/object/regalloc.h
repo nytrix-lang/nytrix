@@ -14,8 +14,8 @@ static void mach_try_build_fast_regalloc(
   }
   bool ok = *seeded &&
             (vector_class
-                 ? nyr_mach_regalloc_build_class(mach, NYR_MACH_REGCLASS_VECTOR,
-                                                 color_count, regalloc)
+                 ? nyr_mach_regalloc_build_x64_vector_class(mach, color_count,
+                                                            regalloc)
                  : nyr_mach_regalloc_build_x64_class(
                        mach, NYR_MACH_REGCLASS_FPR, color_count, regalloc));
   if (ok)

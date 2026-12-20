@@ -246,9 +246,15 @@ not general FS/GS address-space support.
 
 `-mindirect-branch=thunk-extern` requires the linked indirect-call thunk
 `__x86_indirect_thunk_r11`; `thunk-inline` emits a local retpoline. The
-single-function route rejects these options. For other implemented x86-64
-protection and instrumentation modes, see the evidence below; `-pg` and
-`-mfentry` are distinct from unsupported kernel tracing options.
+single-function route rejects these options. On SysV x86-64, whole-unit
+`-S` and `-c` support `-fpatchable-function-entry=N[,M]`,
+`-mrecord-mcount`, and power-of-two `-fmin-function-alignment=N`.
+For patchable entries, alignment applies before the NOP prefix.
+Object output assembles the annotated text with GNU `as` so both the padding
+and the entry records reach the ELF object. `-mindirect-branch=keep` and
+`-mfunction-return=keep` reset the corresponding thunk policy.
+`NYC_REQUIRE_MACH_OBJECT=1` rejects these notes in object mode because
+they require assembly emission.
 
 ## GNU assembly
 
@@ -289,6 +295,9 @@ parallel from the repository root with
 `ctest --test-dir build/release -R '^nyr-c-frontend' -j 8`. A chunk writes to
 its own `nyr-c-tests/shard-N/` directory and must not read another chunk's
 artifacts; put shared corpus paths above the `# @nyc-shard-begin` marker.
+Standalone C and assembly inputs for generated codegen, ABI, ELF, and complex
+probes live under `src/code/test/lang/c/fixtures/`; the runner copies them into
+each shard's private output directory.
 Running `run.cmake` without `-DNYC_SHARD` still executes the whole corpus
 serially. Keep generated
 one-off comparisons and profiling captures in private lab storage; they are
@@ -369,6 +378,13 @@ in full on 2026-12-19 (481.9 s at 48 jobs), including the IBT objtool
 configuration. GNU `as` assembles the kernel's assembly. See the
 [verification evidence](#verification-evidence) for the history and the
 [changelog](../CHANGELOG.md) for user-visible changes.
+
+The gate also passed on 2026-12-20 with ten build jobs in 1163.13 seconds.
+All 3002 C compiler steps used NYC, objtool and modpost reported zero
+warnings, and all eight QEMU boots reached `NYC_KERNEL_INIT_REACHED`.
+The gate copied the compiler before the subsequent tracing-option changes.
+Its SHA-256 was
+`f55ff4edcba9e1eb9389b7e53591d30ebe3209221f09280c2294cdfeecf70405`.
 
 ## Verification evidence
 
@@ -681,7 +697,7 @@ of stdout and stderr. The report at
 hashes, and outputs. Its machine-preferred object route may select the direct
 writer for individual functions.
 
-### Current build evidence
+### Protected Linux 7.3.5 investigation (2026-11-20)
 
 A fresh protected Linux 7.3.5 attempt in
 `/tmp/nyc-nov20-kbuild.QxR9yW` used the upstream tarball and
@@ -696,12 +712,10 @@ files in `/tmp/nyc-fixed-select-replay.fpckwxqa`. The setup replay with the
 earlier frozen binary reached 64 sectors and `_end=0x88d0`, above the
 `0x8000` limit.
 
-The protected configuration requests `-fpatchable-function-entry=16,16`
-with `CONFIG_CALL_PADDING=y`. A focused C object probe confirmed that
-kernel compatibility mode accepts the flag without emitting the padding
-or the `__patchable_function_entries` section. GCC put the function at
-offset `0x10` and emitted that section. NYC put it at offset zero. This
-configured protection remains an acceptance blocker.
+In the historical protected build, `CONFIG_CALL_PADDING=y` requested
+`-fpatchable-function-entry=16,16`. The compiler used for that run emitted
+neither padding nor the `__patchable_function_entries` section. The current
+output routes are described under Stack protection and indirect calls.
 
 The fresh retry in `/tmp/nyc-protected-retry.OyKdYd` used the same upstream
 sources and a new output directory. It linked `vmlinux`, the compressed
@@ -1231,10 +1245,10 @@ component-wise; double `*` and `/` call `__muldc3`/`__divdc3`), imaginary
 literals (`2.0i`, `1.5fi`), and scalar-to-complex assignment. `float _Complex` multiplication and division call `__mulsc3`/`__divsc3`,
 `1.0iF`-style imaginary suffixes are accepted, float/double complex assignment
 converts lanes, and complex local initializers accept complex, imaginary, or
-real values. `long double _Complex` follows nyc's eight-byte `long double`
-model, so it is a 16-byte SSE/SSE object; mixed scalar/complex arithmetic
-(`2.0 * I`, `I * I`), complex comparisons, and unary negation are also
-covered. The complex checklist item is removed.
+real values. Mixed scalar/complex arithmetic (`2.0 * I`, `I * I`), complex
+comparisons, and unary negation are also covered for float and double complex.
+The later complex support record distinguishes extended precision storage
+from component operations and calling conventions.
 
 Unmodified source: an upstream Linux 7.3 tree checked out outside the
 repository.
@@ -1480,69 +1494,37 @@ Honored, with the expected instructions in the output:
 - `-mfunction-return=thunk-extern` and `=thunk-inline` replace `ret` with
   `__x86_return_thunk`.
 - `-mindirect-branch=thunk-extern` emits `__x86_indirect_thunk_*` for indirect
-  calls; `=thunk-inline` emits an `lfence` retpoline. `=keep` is rejected
-  (exit 2) even though GCC accepts it.
+  calls; `=thunk-inline` emits an `lfence` retpoline. `=keep` clears the
+  corresponding thunk selection, and the last policy option wins.
 
 `-pg` now inserts the profiling entry hook, and `-mfentry` selects
 `__fentry__` instead of `mcount`; `no_instrument_function` opts a function out
 of both. Verified in assembly and object output and by running linked stubs:
 `mcount`/`__fentry__` were entered once per live function, arguments survived
-the call, and an opted-out function produced no hook. `-mrecord-mcount` and
-`-fpatchable-function-entry=N[,M]` are still rejected loudly (exit 2, never
-silently ignored), as is `-finstrument-functions`; `__mcount_loc` records and
-patchable NOP prefixes are not implemented, so Kbuild's
-`cc-option,-mfentry -mrecord-mcount` probe fails and a build must take the
-`-pg` plus `recordmcount` fallback. The tracing half of the code-generation
-item stays open.
+the call, and an opted-out function produced no hook. At the time of this
+probe, missing `__mcount_loc` records made Kbuild use the `-pg` plus
+`recordmcount` route. See Stack protection and indirect calls for the
+current support.
 
-`_Complex` has no representation in the C frontend's own type model, so no
-complex declaration, expression, or ABI path exists:
+`float _Complex` and `double _Complex` support declarations, locals, globals,
+arrays, struct members, pointer indexing, initialization, copies, component
+access, casts, equality, addition, subtraction, multiplication, division, and
+the C complex literal suffixes. The x86-64 SysV lowering represents each as a
+two-lane aggregate; the regression checks both compiler-internal calls and
+cross-compiler calls in both directions. The focused NYC frontend and
+conformance gates passed on 2026-12-20.
 
-- `double _Complex g;` and `double _Complex f(void)` fail with "function
-  declaration requires a parameter list", which is a misleading diagnostic for
-  a type problem.
-- `_Complex double g;` fails with "unsupported C type", and a complex
-  parameter fails with "expected ',', found 'a'".
-- `__real__`/`__imag__` are not operators in the frontend, and imaginary
-  literals are unsupported.
-
-Progress (2026-11-17): the frontend now has `C_C64`/`C_C128` type tags with
-8/16-byte sizes, pointer forms, and `_Complex` accepted both before and after
-the base type. `double _Complex g;`, `_Complex double h;`, `float _Complex f;`
-and `double _Complex *p;` parse and compile; `long double _Complex` and
-non-floating `_Complex` fail closed with specific messages. `sizeof` and
-`_Alignof` are correct for type names, globals, locals, and dereferenced
-pointers (`16 8 8 4`, matching GCC), pinned by the `complex-layout` regression.
-Complex struct fields now lay out and classify as SSE/SSE, and member type
-resolution returns the complex tag; reading a complex member as a value still
-fails closed, and arrays of complex fields are rejected. Still open: every
-arithmetic and conversion path (`__real__`, `__imag__`, `+ - * /`), ABI proof,
-and complex value support. `long double _Complex` (32 bytes, 16-byte aligned)
-is now a type, so the system `<complex.h>` declarations parse; sizes and
-layouts match GCC (`32 16 32` for size, alignment, and the containing struct). Complex component access (`__real__`/`__imag__`) is implemented for double and
-float complex objects, including lvalue assignment, and verified against GCC;
-`long double _Complex` components and complex arrays are rejected. There is
-still no complex rvalue form: every unimplemented value path fails closed —
-complex parameters and returns, local and global reads, complex casts,
-`*p = *p`, `p[0] = p[1]`, and `s->z = s->z` produce diagnostics, never wrong
-code. Next: a two-lane rvalue form with temporary storage, then `+`/`-`/`*`/`/`
-with an explicit C99 `__muldc3`/`__divdc3` decision, then the two-SSE
-argument/return ABI with a GCC-differential test.
-
-Design decision for that rvalue form: carry a complex value as
-`(address, C_AGG, synthetic two-field aggregate)` instead of adding a new
-`c_value_t` shape. Reusing the aggregate tag makes the established 16-byte copy
-path, the SSE/SSE argument classification, and the two-eightbyte aggregate
-return apply unchanged, while arithmetic keeps rejecting `C_AGG` operands
-rather than treating the address as an integer. Component access already works
-from an address, so `__real__`/`__imag__` need only recognize the synthetic
-aggregate marker to keep their current lowering. File-scope complex arrays inherit the existing limitation that
-file-scope floating-point arrays are unsupported (plain `double arr[3];` fails
-the same way). The item must not be removed until the open pieces work.
-
-The layout helper (`ny_ctype_layout`, `2 * sizeof(T)` with element alignment)
-and the FFI mapping (c64/c128) exist, but nothing reaches them from a parsed C
-translation unit, so `complex.h` still cannot be compiled.
+`long double _Complex` has 32-byte storage with 16-byte alignment on
+SysV x86-64. Pointer arithmetic uses the full object stride. The
+`complex-long-double-storage` regression copies a host-constructed value
+through a pointer and checks both components and the neighboring object.
+Component access, arithmetic, and by-value function signatures still require
+x87 lowering. NYC still models scalar `long double` as an
+8-byte value, so those operations cannot safely be enabled by reusing the
+double complex path. Non-floating `_Complex` types and unsupported operators
+are rejected with diagnostics. Full long double support requires an x87
+80-bit scalar representation, arithmetic, conversions, and matching ABI
+lowering before its complex operations can be enabled.
 
 #### SysV aggregate/variadic audit (2026-11-17)
 
@@ -1617,20 +1599,16 @@ extraction.
   hidden sret pointers, mixed register classes, and stack rollback, but do not
   replace the remaining boundary audit.
 
-### Diagnostic history and unresolved families
+### Earlier diagnostics and current boundaries
 
-`complex.h` still fails because the C frontend has no complex type (see the
-2026-11-17 probe record). Physical machine lowering still falls back to stack
-encoders, including for the new stack-guard operations. Kernel tracing flags
-`-mrecord-mcount` and `-fpatchable-function-entry` are rejected rather than
-implemented; `-pg` and `-mfentry` are implemented. The next full build must use a newly frozen
-compiler and fresh output tree after these blockers are addressed.
-
-Historical logs contained unreachable-instruction, missing-`noreturn`,
-UACCESS-state, section-mismatch, and other `objtool` diagnostics. Classify the
-complete current log and fix each unsafe family; earlier partial warning counts
-are not a final review. See [Native code generation](native.md) for
-supported behavior and current implementation limits.
+Several old probe notes below record blockers that have since been fixed:
+float/double complex value lowering, the direct-object route, tracing entry
+notes, and kernel objtool/modpost warnings. Current complex support and the
+remaining long-double boundary are summarized above. The latest complete
+Linux 7.3 gate and its zero-warning evidence are recorded in [Linux kernel
+status](#linux-kernel-status). These dated records remain as history;
+they do not describe the current acceptance status. For current target and
+shape limits, see [Native code generation](native.md).
 
 Fresh strict retry (2026-11-14): `/tmp/nyc-recovered-setup-20261114` was
 prepared from the prior diagnostic configuration and built with the frozen
@@ -3061,14 +3039,13 @@ run directory under `/tmp`.
   `-mrecord-mcount` are implemented for assembly output: M NOPs go before each
   function symbol and N-M after it (after an `endbr64`), with a
   `__patchable_function_entries` record of the first NOP, and each `-pg` call
-  to `__fentry__`/`mcount` gets a `__mcount_loc` entry. `-c` rejects both
-  options rather than ignoring them, because the direct object encoder does
-  not print this text. The kernel build, which passes
+  to `__fentry__`/`mcount` gets a `__mcount_loc` entry. At the time,
+  `-c` rejected both options. The kernel build, which passes
   `-fpatchable-function-entry=16,16`, now produces the padding and records on
-  every unit and still boots; function alignment is not adjusted, so the
-  16-byte prefix is not guaranteed to be 16-byte aligned as with GCC's
-  `-fmin-function-alignment=16`. The `patchable-entry` fixture checks the
-  three-before, two-after layout and both sections after the host assembler.
+  every unit and still boots. This run predated support for
+  `-fmin-function-alignment`. The `patchable-entry` fixture checks the
+  three-before, two-after layout, both sections after assembly, and
+  64-byte ELF text alignment on the object route.
 - FS/GS address-space forms (2026-11-24). A probe of ten forms against the
   assembly output found that a `__seg_gs`/`__seg_fs` qualifier on an aggregate
   pointer (`p->b`), a struct field holding a segment pointer, a typedef of a

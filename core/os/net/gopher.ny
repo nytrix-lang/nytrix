@@ -22,6 +22,9 @@ fn _gopher_fail(int code, str message) dict {
 
 fn gopher_parse_menu(str raw, int max_items=GOPHER_MAX_ITEMS) dict {
    "Parse RFC 1436 menu records; terminal dot line is not exposed as an item."
+   if raw.len > GOPHER_MAX_RESPONSE || max_items < 0 || max_items > GOPHER_MAX_ITEMS {
+      return _gopher_fail(NET_EOVERFLOW, "menu input limit exceeded")
+   }
    mut items = []
    mut pos = 0
    mut terminated = false

@@ -7,7 +7,7 @@ shape codegen_default_values {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.codegen (defaults_for, default_for, default_ctor_for,
+use core.comp.codegen (defaults_for, default_for, default_ctor_for,
                       load_fields_for)
 
 fn computed_default() int { return 29 }

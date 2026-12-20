@@ -100,8 +100,8 @@ fn _geometry(dict p) bool {
    ;; Renderer packs strips/fans as triangle streams; points/lines use
    ;; other topology and are supported only by approximate bounds.
    p.get("vptr",0) && vc>0 && vc<=50000000 && n>=3 && n%3==0 &&
-      n<=150000000 && mode>=4 && mode<=6 &&
-      !p.get("is_lines",false) && !p.get("is_points",false)
+   n<=150000000 && mode>=4 && mode<=6 &&
+   !p.get("is_lines",false) && !p.get("is_points",false)
 }
 
 fn _source_table(dict scene,int only_node=-1) dict {
@@ -148,7 +148,7 @@ fn _local_bounds(dict display,dict geometry) list {
       return _display_bounds(display)
    }
    if !display.contains("bounds_world") && geometry.contains("bounds_world") &&
-      !geometry.get("bounds_world",true) {
+   !geometry.get("bounds_world",true) {
       return _display_bounds(geometry)
    }
    ;; A merged CPU batch can inherit the first source primitive's accessor
@@ -158,7 +158,7 @@ fn _local_bounds(dict display,dict geometry) list {
    ;; deformed geometry are not reliable. Keep the CPU triangle test, but
    ;; do not use the stale box to reject it or to draw the selection outline.
    if int(display.get("skin_idx",-1))>=0 || int(geometry.get("skin_idx",-1))>=0 ||
-      display.get("morphable",false) || geometry.get("morphable",false) { return [] }
+   display.get("morphable",false) || geometry.get("morphable",false) { return [] }
    def local=display.get("local_bounds",[])
    if _bounds(local) { return local }
    def source_local=geometry.get("local_bounds",[])
@@ -241,7 +241,7 @@ fn pick_detail(dict scene,list parts_to_clip,f64 w,f64 h,f64 x,f64 y) dict {
    "Returns {part,method,depth}: triangle, bounds (approximate), or none. Inputs are framebuffer pixels and the actual display-part scene-to-clip matrix."
    def miss={"part":-1,"method":"none","depth":-1.0}
    if !_finite(w) || !_finite(h) || !_finite(x) || !_finite(y) ||
-      w<=0.0 || h<=0.0 || x<0.0 || x>=w || y<0.0 || y>=h { return miss }
+   w<=0.0 || h<=0.0 || x<0.0 || x>=w || y<0.0 || y>=h { return miss }
    def parts=scene.get("parts",[])
    if !is_list(parts) || parts.len==0 { return miss }
    def clip=_matrix(parts_to_clip)

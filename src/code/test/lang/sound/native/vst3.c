@@ -1,6 +1,8 @@
-/* Independent minimal VST3 C-ABI effect + genuine X11 editor for host testing.
+/*
+ * Independent minimal VST3 C-ABI effect + genuine X11 editor for host testing.
  * No Steinberg SDK or proprietary code. The child window responds to X input,
- * and sends a normalized edit through the host's component handler. */
+ * and sends a normalized edit through the host's component handler.
+ */
 #include <X11/Xlib.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -45,7 +47,9 @@ static int32_t process(Object *o,Process *p){State *s=o->state;
  if(p->ni!=1||p->no!=1||p->frames<1||p->frames>512||p->in->channels!=2||p->out->channels!=2)return 2;
  if(p->params){int n=M(p->params,3,int(*)(void*))(p->params);for(int i=0;i<n;i++){void *q=M(p->params,4,void*(*)(void*,int))(p->params,i); if(q&&M(q,3,unsigned(*)(void*))(q)==91){int k=M(q,4,int(*)(void*))(q);for(int j=0;j<k;j++){int32_t off;double v;if(!M(q,5,int(*)(void*,int,int32_t*,double*))(q,j,&off,&v)){s->gain=v;fprintf(stderr,"VST3 param value %.17g offset %d\n",v,off);}}}}}
  double v=s->gain;for(int c=0;c<2;c++)for(int i=0;i<p->frames;i++)p->out->audio[c][i]=(float)(p->in->audio[c][i]*v);return 0;}
-/* Exercise real IBStream vtable, seek/tell and embedded zero bytes. */
+/*
+ * Exercise real IBStream vtable, seek/tell and embedded zero bytes.
+ */
 static const unsigned char iid_stream[16]={0xc3,0xbf,0x6e,0xa2,0x30,0x99,0x47,0x52,0x9b,0x6b,0xf9,0x90,0x1e,0xe3,0x3e,0x9b};
 static int stream_write(void *st,const void *p,int n){int32_t done=-1;return M(st,4,int(*)(void*,const void*,int32_t,int32_t*))(st,p,n,&done)==0&&done==n;}
 static int stream_read(void *st,void *p,int n){int32_t done=-1;return M(st,3,int(*)(void*,void*,int32_t,int32_t*))(st,p,n,&done)==0&&done==n;}

@@ -1,0 +1,65 @@
+shape wycheproof_aes_gcm_full_vectors {
+  suite "native"
+  family "net"
+  generator "deterministic"
+  features [crypto aes-gcm wycheproof]
+  timeout 120
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.parse.data.json (json_decode)
+use core.math.cipher.block.mode.gcm (v_aes_gcm_encrypt, v_aes_gcm_decrypt)
+
+def path="etc/assets/dict/crypto/wycheproof/aes_gcm_test.json"
+def parsed=json_decode(unwrap(file_read(path)))
+assert(parsed.get("algorithm","")=="AES-GCM","load pinned Wycheproof AES-GCM vectors")
+def groups=parsed.get("testGroups",[])
+mut valid_count=0
+mut invalid_count=0
+mut failures=[]
+mut group_index=0
+while group_index<groups.len {
+   def tests=groups.get(group_index,{}).get("tests",[])
+   mut test_index=0
+   while test_index<tests.len {
+      def test=tests.get(test_index,{})
+      def key=to_str(test.get("key","")).unhex()
+      def iv=to_str(test.get("iv","")).unhex()
+      def aad=to_str(test.get("aad","")).unhex()
+      def msg=to_str(test.get("msg","")).unhex()
+      def ct=to_str(test.get("ct","")).unhex()
+      def tag=to_str(test.get("tag","")).unhex()
+      def result=to_str(test.get("result",""))
+      def opened=v_aes_gcm_decrypt(key,iv,aad,ct,tag)
+      if result=="valid" {
+         valid_count+=1
+         if !opened.get("ok",false) || opened.get("pt",[])!=msg {
+            failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" valid decrypt")
+         } else {
+            def sealed=v_aes_gcm_encrypt(key,iv,aad,msg)
+            if !sealed.get("ok",false) || sealed.get("ct",[])!=ct || sealed.get("tag",[])!=tag {
+               failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" valid encrypt")
+            }
+         }
+      } elif result=="invalid" {
+         invalid_count+=1
+         if opened.get("ok",false) {
+            failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" invalid decrypt accepted")
+         }
+      } else {
+         failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" unknown result")
+      }
+      test_index+=1
+   }
+   group_index+=1
+}
+if failures.len>0 {
+   mut i=0
+   while i<failures.len { print("Wycheproof AES-GCM failure: "+to_str(failures.get(i,""))) i+=1 }
+}
+assert(valid_count==229 && invalid_count==87,"execute all pinned AES-GCM vectors")
+assert(failures.len==0,"AES-GCM Wycheproof KAT and rejection vectors pass")
+print("Wycheproof AES-GCM passed "+to_str(valid_count+invalid_count)+" vectors")
+NY
+}

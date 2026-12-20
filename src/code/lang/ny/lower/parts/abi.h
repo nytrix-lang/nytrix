@@ -175,6 +175,7 @@ static bool nyr_set_param_types(nyr_builder_impl_t *b, const stmt_t *fn) {
     free(param_abis);
     return true;
   }
+  b->type_inc_epoch = nyr_next_builder_epoch();
   b->nyir.param_types = calloc(count, sizeof(*b->nyir.param_types));
   if (!b->nyir.param_types) {
     free(param_abis);

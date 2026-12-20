@@ -26,10 +26,10 @@ def list CAPTURE_TOOLS = [
 ]
 
 ;; Screen capture
-
 mut ptr shot = 0
 mut int shot_w = 0
 mut int shot_h = 0
+
 ;; Keep both samplers resident: toggling never destroys an in-flight texture.
 mut int shot_tex = 0
 mut int shot_tex_nearest = 0
@@ -239,11 +239,16 @@ fn rgb_hex(int c) str {
    to_str(upper(to_hex(c & 255, 2)))
 }
 
-
 fn width() int { shot_w }
+
 fn height() int { shot_h }
+
 fn texture() int { shot_tex }
+
 fn nearest_texture() int { shot_tex_nearest }
+
 fn blurred_texture() int { blur_tex }
+
 fn source() str { shot_source }
+
 fn has_image() bool { shot != 0 }

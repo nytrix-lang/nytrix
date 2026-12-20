@@ -38,7 +38,7 @@ fn release(ptr h) {
 }
 
 @inline
-fn _sample(ptr h,int index,int channel) f64 {
+fn _history_sample(ptr h,int index,int channel) f64 {
    load32_f32(h,16+index*8+channel*4)
 }
 
@@ -46,8 +46,7 @@ fn _sample(ptr h,int index,int channel) f64 {
 fn _write(ptr h,int index,f64 l,f64 r) {
    store32_f32(h,l,16+index*8)
    store32_f32(h,r,20+index*8)
-   ;; A bare final float store returns the value as a boxed Ny float.
-   ;; Discard it explicitly: this helper runs every audio frame.
+   ;; Avoid boxing the final store in the audio callback.
    return
 }
 
@@ -58,8 +57,10 @@ fn _tap(ptr h,int n,int cursor,int filled,f64 delay,int channel,f64 dry) f64 {
    mut int at=cursor-whole
    if at<0 { at+=n }
    def int prior=at>0 ? at-1 : n-1
-   def f64 a=_sample(h,at,channel)
-   a+(_sample(h,prior,channel)-a)*(delay-float(whole))
+   def f64 current=_history_sample(h,at,channel)
+   def f64 previous=_history_sample(h,prior,channel)
+   def f64 fraction=delay-float(whole)
+   current*(1.0-fraction)+previous*fraction
 }
 
 @inline
@@ -143,8 +144,8 @@ fn _repeat(ptr e,int z,ptr h,f64 l,f64 r,int repeats,int division,int beat_frame
          def f64 a=_clamp(float(pos)/(edge+1.0))
          def f64 b=_clamp((span-float(pos))/(edge+1.0))
          def f64 w=_smooth(a<b ? a : b)
-         x=l+(_sample(h,at,0)-l)*w
-         y=r+(_sample(h,at,1)-r)*w
+         x=l+(_history_sample(h,at,0)-l)*w
+         y=r+(_history_sample(h,at,1)-r)*w
          si(e,z+23,pos+1)
       }
    }
@@ -176,7 +177,6 @@ fn run_timed(ptr e,int z,int kind,ptr h,f64 l,f64 r,f64 amount,f64 rate,f64 hz,i
 ;; Original stereo color, dynamics and ambience processors.
 ;; No allocations or per-frame transcendental functions.
 ;; The rack owns reset, mix and routing.
-
 @inline
 fn _abs(f64 x) f64 { x<0.0 ? -x : x }
 

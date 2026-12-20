@@ -8,8 +8,8 @@ shape fmt_source_analysis {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.tools.fmt.analysis (analyze_source)
-use core.compiler.tools.fmt.lex (lex_source)
+use core.comp.tools.fmt.analysis (analyze_source)
+use core.comp.tools.fmt.lex (lex_source)
 use core.str (chr)
 for lang in ["ny", "c"] {
    def r = analyze_source("f(x, [1,2])\n", lang)

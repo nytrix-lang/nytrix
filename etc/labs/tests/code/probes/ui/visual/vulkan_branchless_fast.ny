@@ -17,7 +17,6 @@ mut dict material=materials[0]
 material["pbrMetallicRoughness"]={"baseColorFactor":[1,1,1,1],"metallicFactor":0,"roughnessFactor":1}
 materials[0]=material source["materials"]=materials
 assert(is_ok(os.file_write(path,json.json_encode(source))),"neutral fast-PBR fixture")
-
 def int W=256,H=128
 assert(gfx.set_backend_type(gfx.BACKEND_VK) && gfx.init_window(W,H,"Branchless fast PBR",0,false,false,1),"real Vulkan")
 assert(gfx.get_active_backend()==int(gfx.BACKEND_VK),"native renderer")
@@ -58,6 +57,7 @@ for z in [5.0,-5.0] {
    print("BRANCHLESS-FAST-PIXELS",z,lit,h)
    free(a,b)
 }
+
 fp.set_flags(-1)
 assert(scene.destroy_scene(group),"scene cleanup")
 gfx.shutdown()

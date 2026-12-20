@@ -66,6 +66,7 @@ for p in range(W*H) {
       if delta>0 { changed+=1 if purple { fallback_changed+=1 } }
    }
 }
+
 print("LIGHT-PREPASS-PIXELS used",used,"fallback",fallback,"changed",changed,"max RGB error",worst,"fallback changed",fallback_changed,"dispatches",lp.dispatches())
 assert(used>5000 && fallback>5000,"actual deferred use and unsupported full PBR fallback")
 assert(worst<=1 && fallback_changed==0,"native pixel parity within one RGB code, exact full-PBR fallback")

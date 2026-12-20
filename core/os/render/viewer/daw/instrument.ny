@@ -12,6 +12,7 @@ use core.os.sound.daw.rack as rack
 use core.os.render.viewer.toolkit.gui as gui
 use core.os.render.viewer.daw.session as session
 use core.os.render.viewer.daw.modular as modular
+use core.os.render.viewer.daw.effects as effects
 use core.os.render.viewer.daw.design as design
 use core.os.render.viewer.daw.graph as paint
 use core.os.render.viewer.daw.waveforms as waveforms
@@ -128,15 +129,27 @@ fn _source_name(int patch,int wave=0) str {
    "Wavetable · harmonic fallback"
 }
 
-fn _grain_at(f64 at) f64 {
+fn _grain_at(f64 at,f64 span) f64 {
    ;; Same C4 procedural source, complementary Hann windows and detuned
    ;; second layer as voices._sample when no audio table is linked.
-   def f64 t=at/0.064
+   def f64 t=at/span
    def f64 u=t-float(int(t))
    def f64 second=u>=0.5 ? u-0.5 : u+0.5
    def f64 a=0.5-0.5*sin(TAU*(u+0.25))
    def f64 b=0.5-0.5*sin(TAU*(second+0.25))
-   a*sin(TAU*261.625565*0.064*u)+b*sin(TAU*261.625565*0.064*second*1.013)
+   a*sin(TAU*261.625565*span*u)+b*sin(TAU*261.625565*span*second*1.013)
+}
+
+fn _module(int lane,str name,str detail) {
+   def f64 z=gui.scale()
+   def list r=gui._layout_rect(gui.remaining_w(),28.0*z)
+   def f64 x=float(r[0]),y=float(r[1]),w=float(r[2])
+   gui.paint_rounded_rect(x,y,w,28.0*z,4.0*z,design.tint(lane,0.12))
+   gui.paint_rect(x,y+5.0*z,3.0*z,18.0*z,design.track_color(lane))
+   gui.push_clip_rect(r)
+   gui.paint_text(x+10.0*z,y+6.0*z,name,gui.theme_color("text"))
+   if w>=390.0*z { gui.paint_text(x+156.0*z,y+7.0*z,detail,gui.theme_color("text_dim"),true) }
+   gui.pop_clip_rect()
 }
 
 fn _source(dict s,dict t,int lane) {
@@ -145,9 +158,9 @@ fn _source(dict s,dict t,int lane) {
    def int wave=pitched ? int(t.get("osc_wave",0)) : 0
    def f64 sub=pitched ? float(t.get("sub",0.0)) : 0.0
    def f64 pulse_width=float(t.get("pulse_width",0.5))
-   design.section("Source",_source_name(patch,wave))
+   _module(lane,"Source",_source_name(patch,wave))
    if pitched {
-      def int selected=gui.combo_box("osc_wave","Wave",["Patch original","Sine","Triangle","Saw","Pulse"],wave)
+      def int selected=gui.combo_box("osc_wave","Oscillator A",["Patch original","Sine","Triangle","Saw","Pulse"],wave)
       if selected!=wave { session.update(s,t,"osc_wave",selected) }
    }
    def bool file_source=patch==8 || patch==11 || patch==12
@@ -158,16 +171,31 @@ fn _source(dict s,dict t,int lane) {
       gui.tooltip(path.basename(t["sample"]))
    } elif patch>=1 && patch<=7 || patch==12 {
       def bool fm=wave==0 && (patch==6 || patch==7)
-      def list r=_plot(fm ? "C4 · frozen FM onset" : "C4 · one oscillator",96.0,lane,true)
+      def int second=pitched ? int(t.get("layer_wave",0)) : 0
+      def list r=_plot(second>0 ? "C4 · A + B" : (fm ? "C4 · frozen FM onset" : "C4 · one oscillator"),96.0,lane,true)
       mut list<f64> values=[]
       def f64 cycles=(patch==7 && wave==0) || sub>0.0 ? 2.0 : 1.0
       def f64 warp=float(t["warp"])
-      for i in range(193) { values=values.append(source_preview(patch,cycles*float(i)/192.0,warp,wave,pulse_width,sub)) }
+      def f64 ratio=pow(2.0,float(t.get("layer_tune",0.0))/12.0)
+      def f64 mix=float(t.get("layer_mix",0.0))
+      def int blend=int(t.get("layer_mode",0))
+      for i in range(193) {
+         def f64 phase=cycles*float(i)/192.0
+         mut f64 value=source_preview(patch,phase,warp,wave,pulse_width,0.0)
+         if second>0 {
+            def f64 b=phase*ratio
+            def f64 layer=oscillator.wave_sample(second>=3 ? second+1 : second,(b-float(int(b)))*TAU,pulse_width,TAU*ratio*261.625565/48000.0)
+            def f64 wet=blend==1 ? value*layer : (blend==2 ? min(1.0,max(-1.0,value+layer)) : layer)
+            value+=(wet-value)*mix
+         }
+         values=values.append(value*(1.0-sub*0.5)+sub*0.5*sin(TAU*phase*0.5))
+      }
       _trace(r,values,lane,true)
       _caption(r,"0°",cycles==2.0 ? "720°" : "360°")
-      gui.tooltip("Single source before unison, modulation, ADSR and filtering. C4 at 48 kHz.")
+      gui.tooltip("Source mix before unison, modulation, ADSR and filtering. C4 at 48 kHz.")
       if pitched {
          if wave==4 { _field(s,t,"pulse_width","Pulse width",0.05,0.95,0.5) }
+         modular.layer_controls(s,t)
          _field(s,t,"sub","Sub · octave below")
       }
    } elif patch==0 {
@@ -182,7 +210,7 @@ fn _source(dict s,dict t,int lane) {
    } elif patch==8 {
       def list r=_plot("Procedural grains · C4 reference",112.0,lane,true)
       mut list<f64> values=[]
-      for i in range(257) { values=values.append(_grain_at(0.128*float(i)/256.0)) }
+      for i in range(257) { values=values.append(_grain_at(0.128*float(i)/256.0,float(t.get("grain_ms",64.0))*0.001)) }
       _trace(r,values,lane,true)
       _caption(r,"0","128 ms")
    } elif patch==9 || patch==10 {
@@ -206,6 +234,7 @@ fn _source(dict s,dict t,int lane) {
       gui.pop_clip_rect()
    }
    if file_source {
+      modular.playback_controls(s,t)
       if action.button("sampleEdit","folder",linked ? "Sample / key zones" : "Link sample") { _graph(s,0,"osc") }
       if linked {
          session.update(s,t,"reverse",gui.checkbox("reverse","Reverse",t["reverse"]))
@@ -306,7 +335,7 @@ fn _filter_reference(dict s,dict t) list {
 }
 
 fn _filter(dict s,dict t,int lane) {
-   design.section("Filter & drive","Low-pass followed by soft drive")
+   _module(lane,"Filter & drive","Low pass  →  soft drive")
    def f64 tone=float(t["tone"])
    def int patch=int(t["patch"])
    def bool pitched=patch>=1 && patch<=7
@@ -340,7 +369,7 @@ fn _filter(dict s,dict t,int lane) {
 }
 
 fn _envelope(dict s,dict t,int lane) {
-   design.section("Amplitude","Linear ADSR")
+   _module(lane,"Amplitude","Linear ADSR")
    def list r=_plot("Note held through decay + 160 ms",112.0,lane)
    def f64 attack=float(t["attack"]),decay=float(t["decay"]),sustain=float(t["sustain"]),release=float(t["release"])
    def f64 hold=0.16
@@ -484,6 +513,98 @@ fn _track_links(dict s,dict t,f64 z,bool voice=false) {
    gui.finish_layout_row()
 }
 
+;; Use the same processor factory and validation as the graph. The library
+;; adds to the chosen chain and leaves existing slots in their current order.
+fn _library(dict s,int lane,int strip,f64 z) {
+   def bool wide=gui.remaining_w()>=780.0*z
+   def int cols=wide ? 4 : (gui.remaining_w()>=400.0*z ? 2 : 1)
+   def list slots=modular.chain(s,lane,strip)
+   if slots.len==rack.slots { return }
+   if slots.len==0 {
+      gui.text_colored("Start with a chain","text_dim")
+      def list presets=[
+         ["Velvet keys",[31,10,28]],["Glass echo",[37,12,17]],
+         ["Cut bass",[35,34,14]],["Tape drift",[26,36,38]]]
+      for i in range(presets.len) {
+         if i%cols==0 && cols>1 { gui.layout_row(wide ? [0.0,0.0,0.0,0.0] : [0.0,0.0],6.0*z) }
+         def list preset=presets[i]
+         def list ids=preset[1]
+         if gui.button("chain"+to_str(i),preset[0],0.0,32.0*z,design.track_style(lane)) {
+            mut list chain=[]
+            for id in ids { chain=chain.append(effects.create(int(id))) }
+            _=modular.set_chain(s,lane,strip,chain)
+            return
+         }
+         gui.tooltip(rack.kinds[ids[0]]+"  →  "+rack.kinds[ids[1]]+"  →  "+rack.kinds[ids[2]])
+      }
+   }
+   gui.separator()
+   gui.text_colored("Add a processor   ·   "+to_str(rack.slots-slots.len)+" slots free","text_dim")
+   for row in range((effects.categories.len-2+cols)/cols) {
+      if cols>1 { gui.begin_columns(cols,10.0*z) }
+      mut bool added=false
+      for col in range(cols) {
+         if col>0 { gui.next_column() }
+         def int group=row*cols+col+1
+         if group>=effects.categories.len || added || (strip==5 && group==1) { continue }
+         _module(lane,effects.categories[group],"")
+         for k in range(rack.kinds.len) {
+            if effects.category(k)!=group || !effects.allowed(k,strip==5) { continue }
+            if gui.button("insert"+to_str(k),rack.kinds[k],gui.remaining_w(),25.0*z) {
+               added=modular.add_slot(s,lane,strip,k)
+               break
+            }
+            gui.tooltip(effects.description(k))
+         }
+      }
+      if cols>1 { gui.end_columns() }
+      if added { return }
+   }
+}
+
+;; Full-width insert cards use the graph's slot operations. A strip is
+;; always explicit, so changing tracks cannot redirect edits to a bus.
+fn _inserts(dict s,int lane,f64 z) {
+   def int scope=gui.tab_strip("fxScope",["Track","Per voice","Delay send"],int(s.get("front_scope",0)))
+   s["front_scope"]=scope
+   def int strip=[0,5,6][scope]
+   def list slots=modular.chain(s,lane,strip)
+   def f64 width=gui.remaining_w()
+   def int columns=max(1,min(4,int(width/(245.0*z))))
+   for row in range((slots.len+columns-1)/columns) {
+      if columns>1 { gui.begin_columns(columns,10.0*z) }
+      mut bool changed=false
+      for col in range(columns) {
+         if col>0 { gui.next_column() }
+         def int i=row*columns+col
+         if changed || i>=slots.len { continue }
+         gui.push_id("inline"+to_str(strip)+"_"+to_str(i))
+         def dict fx=slots[i]
+         def int k=int(fx["kind"])
+         _module(lane,to_str(i+1)+"   "+rack.kinds[k],"")
+         gui.layout_row([0.0,86.0*z],4.0*z)
+         session.update(s,fx,"bypass",gui.checkbox("bypass","Bypass",fx["bypass"]))
+         if gui.button("edit","Routing",0.0) { _graph(s,3,"slot"+to_str(i),strip) }
+         gui.tooltip(effects.description(k))
+         gui.begin_disabled(fx["bypass"])
+         effects.edit_parameters(s,"",fx)
+         gui.end_disabled()
+         gui.layout_row([0.0,0.0,0.0],3.0*z)
+         gui.begin_disabled(i==0)
+         if gui.button("earlier","Earlier",0.0) { changed=modular.move_slot(s,lane,strip,i,-1) }
+         gui.end_disabled()
+         gui.begin_disabled(i+1>=slots.len)
+         if gui.button("later","Later",0.0) { changed=modular.move_slot(s,lane,strip,i,1) }
+         gui.end_disabled()
+         if gui.button("remove","Remove",0.0) { changed=modular.remove_slot(s,lane,strip,i) }
+         gui.pop_id()
+      }
+      if columns>1 { gui.end_columns() }
+      if changed { return }
+   }
+   _library(s,lane,strip,z)
+}
+
 fn draw(dict s,int lane,f64 footer) {
    def dict t=s["doc"]["tracks"][lane]
    def f64 z=gui.scale()
@@ -509,17 +630,19 @@ fn draw(dict s,int lane,f64 footer) {
       }
       _track_links(s,t,z,true)
       gui.separator()
-      def int page=gui.tab_strip("frontPage",["Sound","Envelope","Motion"],int(s.get("synth_front_page",0)))
+      def int page=gui.tab_strip("frontPage",["Sound","Envelope","Motion","FX"],int(s.get("synth_front_page",0)))
       s["synth_front_page"]=page
       if page==0 {
-         if width>=560.0*z { gui.begin_columns([1.15,1.0],10.0*z) }
+         if width>=1000.0*z { gui.begin_columns([1.08,1.0,1.0],14.0*z) }
+         elif width>=560.0*z { gui.begin_columns([1.15,1.0],10.0*z) }
          _source(s,t,lane)
          if width>=560.0*z { gui.next_column() } else { gui.separator() }
+         if width>=1000.0*z { _envelope(s,t,lane) gui.next_column() }
          _filter(s,t,lane)
          if width>=560.0*z { gui.end_columns() }
       } elif page==1 {
          _envelope(s,t,lane)
-      } else {
+      } elif page==3 { _inserts(s,lane,z) } else {
          if width>=720.0*z { gui.begin_columns([1.0,1.55],13.0*z) }
          _motion(s,t,lane)
          if width>=720.0*z { gui.next_column() } else { gui.separator() }

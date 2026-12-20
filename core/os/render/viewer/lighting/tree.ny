@@ -8,6 +8,7 @@ use core.math.physics.bvh as tri
 def int stride=8
 
 fn _node(int id) int { 1+stride*id }
+
 fn _center(ptr source,int face,int axis) f64 {
    tri.read_f(source,face+axis)/3.0+tri.read_f(source,face+axis+3)/3.0+tri.read_f(source,face+axis+6)/3.0
 }

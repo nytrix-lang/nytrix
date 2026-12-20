@@ -55,66 +55,71 @@ fn bounds(str id) list {
    }
    []
 }
+
 fn move(f64 x,f64 y) { _=gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y}) }
+
 fn down(dict view,dict transform,f64 x,f64 y) { move(x,y) _=gui.feed_event(key.EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":x,"y":y}) frame(view,transform) }
+
 fn up(dict view,dict transform,f64 x,f64 y) { move(x,y) _=gui.feed_event(key.EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":x,"y":y}) frame(view,transform) }
+
 fn activate(dict view,dict transform,str id) {
    assert(gui.accessibility_action(id,"activate"),"activate "+id)
    frame(view,transform)
 }
 
 fn run() {
-def dict view={}
-def dict transform={}
-assert(gfx.set_backend_type(to_str(env("NY_GIZMO_TEST_BACKEND"))=="vk" ? gfx.BACKEND_VK : gfx.BACKEND_GL))
-assert(gfx.init_window(W,H,"Native gizmos",0,false,false,1),"native window")
-assert(int(gfx.get_active_backend())==int(to_str(env("NY_GIZMO_TEST_BACKEND"))=="vk" ? gfx.BACKEND_VK : gfx.BACKEND_GL),"actual renderer")
-defer { gfx.shutdown() }
-gui.reset_state()
-gui.set_enabled(true)
-gui.set_headless_input(true)
-gui.set_scale(1.0)
-def int font=gfx.font_load_first(["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf","etc/assets/fonts/quantico.ttf"],15)
-assert(font>=0,"font")
-gui.set_fonts(font,font,font)
-frame(view,transform) frame(view,transform,prefix!="" ? prefix+"-initial.png" : "")
-def list vr=bounds("view::view_orientation")
-assert(vr.len==4,"view canvas bounds")
-def dict geo=vg.geometry(view["view_camera"],vr)
-def list tips=geo["tips"]
-mut f64 tx=0.0
-mut f64 ty=0.0
-for raw in tips {
-   def dict tip=raw
-   if int(tip["id"])==5 {
-      tx=float(tip["x"])
-      ty=float(tip["y"])
+   def dict view={}
+   def dict transform={}
+   assert(gfx.set_backend_type(to_str(env("NY_GIZMO_TEST_BACKEND"))=="vk" ? gfx.BACKEND_VK : gfx.BACKEND_GL))
+   assert(gfx.init_window(W,H,"Native gizmos",0,false,false,1),"native window")
+   assert(int(gfx.get_active_backend())==int(to_str(env("NY_GIZMO_TEST_BACKEND"))=="vk" ? gfx.BACKEND_VK : gfx.BACKEND_GL),"actual renderer")
+   defer { gfx.shutdown() }
+   gui.reset_state()
+   gui.set_enabled(true)
+   gui.set_headless_input(true)
+   gui.set_scale(1.0)
+   def int font=gfx.font_load_first(["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf","etc/assets/fonts/quantico.ttf"],15)
+   assert(font>=0,"font")
+   gui.set_fonts(font,font,font)
+   frame(view,transform) frame(view,transform,prefix!="" ? prefix+"-initial.png" : "")
+   def list vr=bounds("view::view_orientation")
+   assert(vr.len==4,"view canvas bounds")
+   def dict geo=vg.geometry(view["view_camera"],vr)
+   def list tips=geo["tips"]
+   mut f64 tx=0.0
+   mut f64 ty=0.0
+   for raw in tips {
+      def dict tip=raw
+      if int(tip["id"])==5 {
+         tx=float(tip["x"])
+         ty=float(tip["y"])
+      }
    }
+   assert(vg.pick(view["view_camera"],vr,tx,ty)==5,"visible front tip: "+to_str([vr,view["view_camera"],tx,ty,vg.pick(view["view_camera"],vr,tx,ty)]))
+   down(view,transform,tx,ty) up(view,transform,tx,ty)
+   assert(abs(float(view["view_camera"][6]))<0.0001,"tip selects actual front camera")
+   down(view,transform,tx,ty) move(tx+36.0,ty+24.0) frame(view,transform) up(view,transform,tx+36.0,ty+24.0)
+   assert(abs(float(view["view_camera"][6]))>1.0,"drag orbits actual camera")
+   activate(view,transform,"view::view_reset")
+   assert(abs(float(view["view_camera"][6])-35.0)<0.0001,"reset orientation")
+   activate(view,transform,"view::view_axis_3")
+   assert(abs(float(view["view_camera"][7])+90.0)<0.0001,"accessible +Y selection")
+   activate(view,transform,"view::view_reset")
+   def list tr=bounds("transform::transform_canvas")
+   assert(tr.len==4,"transform canvas bounds")
+   def f64 x=float(tr[0])+float(tr[2])*0.5
+   def f64 y=float(tr[1])+float(tr[3])*0.5
+   down(view,transform,x,y) move(x+30.0,y-18.0) frame(view,transform) up(view,transform,x+30.0,y-18.0)
+   assert(abs(m.mat4_get(transform["transform_matrix"],0,3))+abs(m.mat4_get(transform["transform_matrix"],1,3))+abs(m.mat4_get(transform["transform_matrix"],2,3))>0.01,"GUI drag moves matrix")
+   activate(view,transform,"transform::transform_reset")
+   assert(abs(m.mat4_get(transform["transform_matrix"],0,3))<0.0001,"GUI reset")
+   activate(view,transform,"transform::transform_mode#tab1")
+   assert(int(transform["transform_mode"])==1,"rotate mode")
+   frame(view,transform,prefix!="" ? prefix+"-rotate.png" : "")
+   activate(view,transform,"transform::transform_mode#tab2")
+   assert(int(transform["transform_mode"])==2,"scale mode")
+   frame(view,transform,prefix!="" ? prefix+"-scale.png" : "")
+   print("NATIVE-GIZMOS-OK")
 }
-assert(vg.pick(view["view_camera"],vr,tx,ty)==5,"visible front tip: "+to_str([vr,view["view_camera"],tx,ty,vg.pick(view["view_camera"],vr,tx,ty)]))
-down(view,transform,tx,ty) up(view,transform,tx,ty)
-assert(abs(float(view["view_camera"][6]))<0.0001,"tip selects actual front camera")
-down(view,transform,tx,ty) move(tx+36.0,ty+24.0) frame(view,transform) up(view,transform,tx+36.0,ty+24.0)
-assert(abs(float(view["view_camera"][6]))>1.0,"drag orbits actual camera")
-activate(view,transform,"view::view_reset")
-assert(abs(float(view["view_camera"][6])-35.0)<0.0001,"reset orientation")
-activate(view,transform,"view::view_axis_3")
-assert(abs(float(view["view_camera"][7])+90.0)<0.0001,"accessible +Y selection")
-activate(view,transform,"view::view_reset")
-def list tr=bounds("transform::transform_canvas")
-assert(tr.len==4,"transform canvas bounds")
-def f64 x=float(tr[0])+float(tr[2])*0.5
-def f64 y=float(tr[1])+float(tr[3])*0.5
-down(view,transform,x,y) move(x+30.0,y-18.0) frame(view,transform) up(view,transform,x+30.0,y-18.0)
-assert(abs(m.mat4_get(transform["transform_matrix"],0,3))+abs(m.mat4_get(transform["transform_matrix"],1,3))+abs(m.mat4_get(transform["transform_matrix"],2,3))>0.01,"GUI drag moves matrix")
-activate(view,transform,"transform::transform_reset")
-assert(abs(m.mat4_get(transform["transform_matrix"],0,3))<0.0001,"GUI reset")
-activate(view,transform,"transform::transform_mode#tab1")
-assert(int(transform["transform_mode"])==1,"rotate mode")
-frame(view,transform,prefix!="" ? prefix+"-rotate.png" : "")
-activate(view,transform,"transform::transform_mode#tab2")
-assert(int(transform["transform_mode"])==2,"scale mode")
-frame(view,transform,prefix!="" ? prefix+"-scale.png" : "")
-print("NATIVE-GIZMOS-OK")
-}
+
 run()

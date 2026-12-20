@@ -1,0 +1,749 @@
+shape oracle_closed_form_accumulator_cubic_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form cubic regression]
+  template ny-test-case
+  flags "--native-result-oracle=2025 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+mut s = 0
+mut i = 0
+while i < 10 {
+  s = s + i * i * i
+  i = i + 1
+}
+s
+NY
+}
+
+shape oracle_closed_form_accumulator_init_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form non-zero-init regression]
+  template ny-test-case
+  flags "--native-result-oracle=35 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+mut s = 0
+mut i = 5
+while i < 10 {
+  s = s + i
+  i = i + 1
+}
+s
+NY
+}
+
+shape oracle_closed_form_accumulator_le_bound_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form le-bound regression]
+  template ny-test-case
+  flags "--native-result-oracle=5050 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+mut s = 0
+mut i = 0
+while i <= 100 {
+  s = s + i
+  i = i + 1
+}
+s
+NY
+}
+
+shape oracle_closed_form_accumulator_never_runs_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form never-runs regression]
+  template ny-test-case
+  flags "--native-result-oracle=0 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+mut s = 0
+mut i = 0
+while i > 5 {
+  s = s + i
+  i = i + 1
+}
+s
+NY
+}
+
+shape oracle_closed_form_accumulator_offset_add_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form offset-add regression]
+  template ny-test-case
+  flags "--native-result-oracle=95 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+mut s = 0
+mut i = 0
+while i < 10 {
+  s = s + (i + 5)
+  i = i + 1
+}
+s
+NY
+}
+
+shape oracle_closed_form_accumulator_offset_licm_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form offset-licm regression]
+  template ny-test-case
+  flags "--native-result-oracle=115 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+mut s = 0
+mut i = 0
+while i < 10 {
+  s = s + 7 + i
+  i = i + 1
+}
+s
+NY
+}
+
+shape oracle_closed_form_accumulator_quadratic_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form quadratic regression]
+  template ny-test-case
+  flags "--native-result-oracle=285 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+mut s = 0
+mut i = 0
+while i < 10 {
+  s = s + i * i
+  i = i + 1
+}
+s
+NY
+}
+
+shape oracle_closed_form_accumulator_runtime_bound_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form runtime-bound regression]
+  template ny-test-case
+  flags "--native-result-oracle=4950 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn sum_to(n) i64 {
+  mut s = 0
+  mut i = 0
+  while i < n {
+    s = s + i
+    i = i + 1
+  }
+  s
+}
+
+sum_to(100)
+NY
+}
+
+shape oracle_closed_form_accumulator_runtime_noncanonical_le_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form runtime-init-step-le regression]
+  template ny-test-case
+  flags "--native-result-oracle=26 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn sum_to_le_stride(n) i64 {
+  mut s = 0
+  mut i = 2
+  while i <= n {
+    s = s + i
+    i = i + 3
+  }
+  s
+}
+
+sum_to_le_stride(11)
+NY
+}
+
+shape oracle_closed_form_accumulator_runtime_noncanonical_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form runtime-init-step regression]
+  template ny-test-case
+  flags "--native-result-oracle=26 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn sum_to_stride(n) i64 {
+  mut s = 0
+  mut i = 2
+  while i < n {
+    s = s + i
+    i = i + 3
+  }
+  s
+}
+
+sum_to_stride(12)
+NY
+}
+
+shape oracle_closed_form_accumulator_runtime_nonzero_init_scaled_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form runtime nonzero-init scale regression]
+  template ny-test-case
+  flags "--native-result-oracle=140 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn sum_from_5_scale3(n) {
+  mut s = 5
+  mut i = 0
+  while i < n {
+    s = s + i * 3
+    i = i + 1
+  }
+  s
+}
+sum_from_5_scale3(10)
+NY
+}
+
+shape oracle_closed_form_accumulator_runtime_nonzero_init_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form runtime nonzero-init regression]
+  template ny-test-case
+  flags "--native-result-oracle=4960 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn sum_from_10(n) {
+  mut s = 10
+  mut i = 0
+  while i < n {
+    s = s + i
+    i = i + 1
+  }
+  s
+}
+sum_from_10(100)
+NY
+}
+
+shape oracle_closed_form_accumulator_scale_mul_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form scale-mul regression]
+  template ny-test-case
+  flags "--native-result-oracle=135 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+mut s = 0
+mut i = 0
+while i < 10 {
+  s = s + i * 3
+  i = i + 1
+}
+s
+NY
+}
+
+shape oracle_closed_form_accumulator_scale_shl_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form scale-shl regression]
+  template ny-test-case
+  flags "--native-result-oracle=180 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+mut s = 0
+mut i = 0
+while i < 10 {
+  s = s + (i << 2)
+  i = i + 1
+}
+s
+NY
+}
+
+shape oracle_closed_form_accumulator_step_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form step-two regression]
+  template ny-test-case
+  flags "--native-result-oracle=2450 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+mut s = 0
+mut i = 0
+while i < 100 {
+  s = s + i
+  i = i + 2
+}
+s
+NY
+}
+
+shape oracle_closed_form_runtime_bound_wrap_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form runtime bound-wrap regression]
+  template ny-test-case
+  flags "--native-result-oracle=0 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+; Counter starts at 2^62 and the runtime bound is INT64_MIN.  The loop never
+; runs, so the closed form must yield 0.  N - i0 wraps to a huge positive
+; value here, so the trip-count guard must compare the bound against the
+; initial counter directly instead of testing the wrapped difference.
+fn big_start(n) i64 {
+  mut s = int(0)
+  mut i = int(4611686018427387904)
+  while i < n {
+    s = int(s + i)
+    i = int(i + 1)
+  }
+  s
+}
+big_start(int(-9223372036854775808))
+NY
+}
+
+shape oracle_closed_form_runtime_nonzero_init_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form runtime nonzero-init regression]
+  template ny-test-case
+  flags "--native-result-oracle=200 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+; s = 10 + sum(0..19) = 10 + 190 = 200
+fn acc_init(n) i64 {
+  mut s = 10
+  mut i = 0
+  while i < n {
+    s = s + i
+    i = i + 1
+  }
+  s
+}
+acc_init(20)
+NY
+}
+
+shape oracle_closed_form_runtime_offset_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form runtime offset regression]
+  template ny-test-case
+  flags "--native-result-oracle=65 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+; s = sum(2 + i) for i in [0,10) = 20 + 45 = 65
+fn offset(n) i64 {
+  mut s = 0
+  mut i = 0
+  while i < n {
+    s = s + 2 + i
+    i = i + 1
+  }
+  s
+}
+offset(10)
+NY
+}
+
+shape oracle_closed_form_runtime_scaled_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form runtime scaled regression]
+  template ny-test-case
+  flags "--native-result-oracle=135 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+; s = sum(i * 3) for i in [0,10) = 3 * 45 = 135
+fn scaled(n) i64 {
+  mut s = 0
+  mut i = 0
+  while i < n {
+    s = s + i * 3
+    i = i + 1
+  }
+  s
+}
+scaled(10)
+NY
+}
+
+shape oracle_closed_form_runtime_shifted_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form runtime shifted regression]
+  template ny-test-case
+  flags "--native-result-oracle=180 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+; s = sum(i << 2) for i in [0,10) = 4 * 45 = 180
+fn shifted(n) i64 {
+  mut s = 0
+  mut i = 0
+  while i < n {
+    s = s + (i << 2)
+    i = i + 1
+  }
+  s
+}
+shifted(10)
+NY
+}
+
+shape oracle_closed_form_runtime_step_two_init_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form runtime step-two init regression]
+  template ny-test-case
+  flags "--native-result-oracle=44 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+; i = 0, 2 (i = 4 stops); s = 42 + 0 + 2 = 44.  Non-zero init with step 2
+; and a runtime bound whose trip count needs the ceil-with-remainder path.
+fn step2(n) i64 {
+  mut s = 42
+  mut i = 0
+  while i < n {
+    s = s + i
+    i = i + 2
+  }
+  s
+}
+step2(3)
+NY
+}
+
+shape oracle_closed_form_runtime_zero_trip_init_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop ivelim closed-form runtime zero-trip init regression]
+  template ny-test-case
+  flags "--native-result-oracle=42 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+; Zero-trip loop must leave the non-zero accumulator untouched.
+fn zero_trip(n) i64 {
+  mut s = 42
+  mut i = 0
+  while i < n {
+    s = s + i
+    i = i + 1
+  }
+  s
+}
+zero_trip(0)
+NY
+}
+
+shape oracle_fuzz_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle nyir fuzz sccp]
+  template ny-test-case
+  flags_matrix "--native-oracle-fuzz=50"
+  expect compile_and_run
+source ny <<'NY'
+0
+NY
+}
+
+shape oracle_if_convert_select_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle if-convert select cmov]
+  template ny-test-case
+  flags_matrix "-O2 --native-enable-cf-mem2reg --native-result-oracle=30; -O3 --native-enable-cf-mem2reg --native-result-oracle=30"
+  expect compile_and_run
+  source ny <<'NY'
+fn choose(int x) int {
+  mut result = 0
+  if x < 0 {
+    result = x + 5
+  } else {
+    result = x + 3
+  }
+  return result
+}
+choose(-3) * 10 + choose(7)
+NY
+}
+
+shape oracle_peephole_mul16_shl4_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle peephole mul-to-shl mul16 regression]
+  template ny-test-case
+  flags "--native-result-oracle=96 -O2"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+; 6 * 16 = 96
+fn hex(i64 x) i64 { x * 16 }
+hex(6)
+NY
+}
+
+shape oracle_peephole_mul2_shl1_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle peephole mul-to-shl mul2 regression]
+  template ny-test-case
+  flags "--native-result-oracle=84 -O2"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+; 42 * 2 = 84
+fn double(i64 x) i64 { x * 2 }
+double(42)
+NY
+}
+
+shape oracle_peephole_mul4_shl2_static_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle peephole mul-to-shl mul4 regression]
+  template ny-test-case
+  flags "--native-result-oracle=100 -O2"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+; 25 * 4 = 100
+fn quad(i64 x) i64 { x * 4 }
+quad(25)
+NY
+}
+
+shape oracle_peephole_mul4_shl2_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle loop peephole mul-to-shl regression]
+  template ny-test-case
+  flags "--native-result-oracle=180 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+mut s = 0
+mut i = 0
+while i < 10 {
+  s = s + i * 4
+  i = i + 1
+}
+s
+NY
+}
+
+shape oracle_peephole_mul8_shl3_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle peephole mul-to-shl mul8 regression]
+  template ny-test-case
+  flags "--native-result-oracle=88 -O2"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+; 11 * 8 = 88
+fn octal(i64 x) i64 { x * 8 }
+octal(11)
+NY
+}
+
+shape oracle_phi_elim_cond_merge_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle phi-elim phi mem2reg loop if-merge multi-path swap regression]
+  template ny-test-case
+  flags_matrix "-O2 --native-enable-cf-mem2reg --native-result-oracle=66; -O3 --native-enable-cf-mem2reg --native-result-oracle=66"
+  expect compile_and_run
+  source ny <<'NY'
+mut a = 1
+mut b = 2
+mut i = 0
+while i < 6 {
+  if i % 2 == 0 {
+    mut saved = a
+    a = b
+    b = saved
+  } else {
+    a = a + 1
+    b = b + 2
+  }
+  i = i + 1
+}
+a * 10 + b
+NY
+}
+
+shape oracle_phi_elim_early_cond_edge_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle phi-elim phi loop conditional-edge first-terminator regression]
+  template ny-test-case
+  flags_matrix "-O2 --native-result-oracle=1884699; -O3 --native-result-oracle=1884699"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+def N = 6
+mut values = []
+mut seed = 42
+mut i = 0
+while i < N {
+  seed = (seed * 3877 + 29573) % 139968
+  values = append(values, seed)
+  i += 1
+}
+
+i = 1
+while i < N {
+  def key = values[i]
+  mut j = i - 1
+  while j >= 0 && values[j] > key {
+    values[j + 1] = values[j]
+    j -= 1
+  }
+  values[j + 1] = key
+  i += 1
+}
+
+mut checksum = 0
+i = 0
+while i < N {
+  checksum += values[i] * (i + 1)
+  i += 1
+}
+checksum
+NY
+}
+
+shape oracle_phi_elim_fib_backedge_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle phi-elim phi mem2reg loop backedge multi-var merge regression]
+  template ny-test-case
+  flags_matrix "-O2 --native-enable-cf-mem2reg --native-result-oracle=196418; -O3 --native-enable-cf-mem2reg --native-result-oracle=196418"
+  expect compile_and_run
+  source ny <<'NY'
+fn fib_big(i64 n) i64 {
+  mut a = 0
+  mut b = 1
+  mut i = 0
+  while i < n {
+    mut t = a + b
+    a = b
+    b = t
+    i = i + 1
+  }
+  a
+}
+
+fib_big(27)
+NY
+}
+
+shape oracle_phi_elim_running_sum_runtime_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle phi-elim phi mem2reg loop runtime-bound accumulator merge regression]
+  template ny-test-case
+  flags_matrix "-O2 --native-enable-cf-mem2reg --native-result-oracle=4950; -O3 --native-enable-cf-mem2reg --native-result-oracle=4950"
+  expect compile_and_run
+  source ny <<'NY'
+fn sum_to(n) i64 {
+  mut s = 0
+  mut i = 0
+  while i < n {
+    s = s + i
+    i = i + 1
+  }
+  s
+}
+
+sum_to(100)
+NY
+}
+
+shape oracle_phi_elim_running_sum_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle phi-elim phi mem2reg loop accumulator merge regression]
+  template ny-test-case
+  flags_matrix "-O2 --native-enable-cf-mem2reg --native-result-oracle=4950; -O3 --native-enable-cf-mem2reg --native-result-oracle=4950"
+  expect compile_and_run
+  source ny <<'NY'
+fn sum_to(i64 n) i64 {
+  mut s = 0
+  mut i = 0
+  while i < n {
+    s = s + i
+    i = i + 1
+  }
+  s
+}
+
+sum_to(100)
+NY
+}

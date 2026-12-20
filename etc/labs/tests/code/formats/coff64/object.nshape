@@ -1,3 +1,51 @@
+shape x86_64_coff_object_call_reloc {
+  family "runtime-native"
+  generator "native"
+  features ["native", "object", "coff", "reloc", "x86_64", "nyir"]
+  template ny-test-case
+  flags "--native-backend x86_64 --host-triple x86_64-w64-windows-gnu --nyr-verify -emit-only -o /tmp/nytrix-native-coff64-object-call.obj"
+  expect compile_and_run
+  source ny <<'NY'
+fn add(i64 x, i64 y) i64 { x + y }
+add(40, 2)
+NY
+}
+
+shape x86_64_coff_object_multifunc {
+  family "runtime-native"
+  generator "native"
+  features ["native", "object", "coff", "multifunc", "reloc", "x86_64", "nyir"]
+  template ny-test-case
+  flags "--native-backend x86_64 --host-triple x86_64-w64-windows-gnu --nyr-verify -emit-only -o /tmp/nytrix-native-coff64-object-multifunc.obj"
+  expect compile_and_run
+  source ny <<'NY'
+fn add(i64 x, i64 y) i64 { x + y }
+fn mix(i64 z) i64 { add(z, 5) * 2 }
+mix(7)
+NY
+}
+
+shape x86_64_coff_object_ssa_phi {
+  family "runtime-native"
+  generator "native"
+  features [native object coff x86_64 nyir ssa phi edge-copy]
+  template ny-test-case
+  flags "--native-backend x86_64 --host-triple x86_64-w64-windows-gnu -O3 --nyr-verify -emit-only -o /tmp/nytrix-coff64-ssa-phi.obj"
+  expect compile_and_run
+  source ny <<'NY'
+mut a = 1
+mut b = 2
+mut i = 0
+while i < 5 {
+  def t = a
+  a = b
+  b = t
+  i = i + 1
+}
+a * 10 + b
+NY
+}
+
 shape x86_64_coff_object_writer {
   family "runtime-native"
   generator "native"

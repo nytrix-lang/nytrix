@@ -482,7 +482,7 @@ fn _outliner_tree(any nodes, any roots) list {
       def parent_label = parent >= 0 ? asset_catalog.hierarchy_node_label(nodes.get(parent, {}), parent) : ""
       seen[_outliner_node_key(idx)] = true
       rows = rows.append([idx, depth, parent, false, _outliner_short_label(label, parent_label),
-         str.lower(label + " " + asset_catalog.hierarchy_node_detail(node)), label])
+            str.lower(label + " " + asset_catalog.hierarchy_node_detail(node)), label])
       def any links = node.get("children", 0)
       if !is_list(links) { continue }
       i = links.len
@@ -532,6 +532,7 @@ fn _outliner_part_compact_label(any part, int idx, any materials) str {
 }
 
 fn _outliner_key(str kind,int idx) str { kind+":"+to_str(idx) }
+
 fn _outliner_row_key(any row) str {
    def rk=row.get(8,0)
    if is_str(rk) { return rk }
@@ -580,7 +581,7 @@ fn _outliner_unified_tree(any scene,any authored,any parts,any nodes,any materia
       def nk=_outliner_node_key(idx)
       def ids=by_node.get(nk,[])
       rows=rows.append([idx,depth,parent>=0 ? _outliner_node_key(parent) : model_key,
-         bool(row.get(3)) || ids.len>0,row.get(4),row.get(5),row.get(6),"node",nk,to_str(idx),"","","",""])
+            bool(row.get(3)) || ids.len>0,row.get(4),row.get(5),row.get(6),"node",nk,to_str(idx),"","","",""])
       for i in ids { rows=rows.append(_outliner_part_row(parts.get(i),i,nodes,materials,depth+1,nk)) }
    }
    for i in unmapped {
@@ -771,7 +772,7 @@ fn _outliner_context(str idp, any scene, any g, list nodes, list tree, any parts
    def root=kind=="scene"
    def idx=root ? -1 : _context_index(parts,nodes,tree,_row_context)
    if _row_context.get("owner","")!=idp ||
-      (root ? to_int(_row_context.get("ref",0))!=to_int(scene) || _outliner_find_row(tree,-1,"scene")<0 : idx<0) {
+   (root ? to_int(_row_context.get("ref",0))!=to_int(scene) || _outliner_find_row(tree,-1,"scene")<0 : idx<0) {
       gui.close_popup()
       _row_context={}
       return
@@ -779,7 +780,7 @@ fn _outliner_context(str idp, any scene, any g, list nodes, list tree, any parts
    def part_mode=kind=="part"
    def camera_node=kind=="node" ? _outliner_camera_node(scene,g,nodes,tree,idx) : -1
    def name=root ? to_str(scene.get("scene_name","Scene root")) : part_mode ? _outliner_part_compact_label(parts.get(idx),idx,materials) :
-      asset_catalog.hierarchy_node_label(nodes.get(idx),idx)
+   asset_catalog.hierarchy_node_label(nodes.get(idx),idx)
    def state=_outliner_visibility_state(scene,part_mode,idx)
    mut str action=""
    if gui.begin_popup(popup,210.0*gui.scale()) {
@@ -826,9 +827,9 @@ fn _outliner_nav(str idp, str window_prefix, any rows, any parts, any expanded, 
    def prefix=window_prefix+idp+"_outliner_"
    if !str.startswith(focus,prefix) { return false }
    if !gui.key_pressed(key.KEY_UP) && !gui.key_pressed(key.KEY_DOWN) &&
-      !gui.key_pressed(key.KEY_HOME) && !gui.key_pressed(key.KEY_END) &&
-      !gui.key_pressed(key.KEY_PAGE_UP) && !gui.key_pressed(key.KEY_PAGE_DOWN) &&
-      !gui.key_pressed(key.KEY_LEFT) && !gui.key_pressed(key.KEY_RIGHT) { return false }
+   !gui.key_pressed(key.KEY_HOME) && !gui.key_pressed(key.KEY_END) &&
+   !gui.key_pressed(key.KEY_PAGE_UP) && !gui.key_pressed(key.KEY_PAGE_DOWN) &&
+   !gui.key_pressed(key.KEY_LEFT) && !gui.key_pressed(key.KEY_RIGHT) { return false }
    mut int pos=-1
    for i in range(rows.len) {
       def row=rows.get(i)
@@ -985,7 +986,7 @@ fn visibility_eye_button(str id,list rect,str state,str action,bool selected=fal
    gui._register_focusable(full)
    gui._begin_interact_widget(full,x,y,w,h,true)
    def clicked=bool(gui._iw_clicked) || gui._widget_key_activate(full) ||
-      bool(gui._accessibility_take(full,"activate").get("found",false))
+   bool(gui._accessibility_take(full,"activate").get("found",false))
    gui._accessibility_record(full,"button",action,state,rect,state=="visible",false,false,false,(detail.len>0 ? {"description":detail} : _OUTLINER_EYE_EXTRA))
    if gui._iw_visible {
       def focused=gui.focused_id()==full
@@ -998,7 +999,7 @@ fn visibility_eye_button(str id,list rect,str state,str action,bool selected=fal
       def f64 edge=min((prominent ? 16.0 : 14.0)*gui.scale(),max(1.0,min(h,w)-4.0))
       def int tone=gui.theme_color_u32(focused || selected || hovered || prominent ? "text" : "text_dim")
       def sprite=use_icons && _outliner_icons_enabled(false) ?
-         icons.icon_sprite(state=="hidden" ? "eye_off" : state=="mixed" ? "eye_mixed" : "eye",int(edge+0.5)) : -1
+      icons.icon_sprite(state=="hidden" ? "eye_off" : state=="mixed" ? "eye_mixed" : "eye",int(edge+0.5)) : -1
       def ix=x+(w-edge)*0.5,iy=y+(h-edge)*0.5
       if _icon_missing(sprite) { _outliner_eye(ix,iy,edge,state,tone) }
       else { gui._draw_control_icon(sprite,ix,iy,edge,1.0,focused || selected || hovered || prominent) }
@@ -1044,14 +1045,14 @@ fn _outliner_row(str row_id, str label, str full_label, bool selected, int depth
       def clip=gui._current_clip()
       def f64 px=gui._mouse_press1_x,py=gui._mouse_press1_y
       right=gui._top_window_id_at(px,py)==gui._current_window_id_cache &&
-         gui._rect_hit(px,py,x,y,w,h) &&
-         gui._rect_hit(px,py,float(clip[0]),float(clip[1]),float(clip[2]),float(clip[3]))
+      gui._rect_hit(px,py,x,y,w,h) &&
+      gui._rect_hit(px,py,float(clip[0]),float(clip[1]),float(clip[2]),float(clip[3]))
    }
    def bool context=visible && (right ||
       ((focused || (disclose && gui.focused_id()==gui._wid(expand_id)) ||
-         (eye_w>0.0 && gui.focused_id()==gui._wid(visibility_id))) && gui.key_pressed(key.KEY_MENU)))
+            (eye_w>0.0 && gui.focused_id()==gui._wid(visibility_id))) && gui.key_pressed(key.KEY_MENU)))
    mut bool choose=bool(gui._iw_clicked) || gui._widget_key_activate(full) ||
-      bool(gui._accessibility_take(full,"activate").get("found",false))
+   bool(gui._accessibility_take(full,"activate").get("found",false))
    gui._accessibility_record(full,"option",label,selected,rect,false,selected,false,false,active ? _OUTLINER_ACTIVE_EXTRA : _OUTLINER_IDLE_EXTRA)
    if visible {
       if selected { gui._gui_rect_fast(x,y,w,h,gui._select_u32) }
@@ -1077,7 +1078,7 @@ fn _outliner_row(str row_id, str label, str full_label, bool selected, int depth
       gui._begin_interact_widget(did,dx,y,disclosure_w,h,true)
       over_disclosure=bool(gui._iw_hovered)
       toggle=bool(gui._iw_clicked) || gui._widget_key_activate(did) ||
-         bool(gui._accessibility_take(did,"activate").get("found",false))
+      bool(gui._accessibility_take(did,"activate").get("found",false))
       gui._accessibility_record(did,"button",action,"",dr,false,false,open)
       if toggle { choose=false }
       if gui._iw_visible {
@@ -1134,7 +1135,7 @@ fn draw_outliner(idp, scene, height, bool parity_lock=false,int active_camera_no
    def any materials = gltf_list(g, "materials")
    def int active = _scene_index(scene)
    def bool rebuilt = !is_dict(_outliner_cache) || int(_outliner_cache.get("nodes_n", -1)) != nodes.len ||
-      (nodes.len > 0 && to_int(_outliner_cache.get("nodes", 0)) != to_int(nodes))
+   (nodes.len > 0 && to_int(_outliner_cache.get("nodes", 0)) != to_int(nodes))
    if rebuilt {
       _outliner_cache = {"nodes": nodes, "nodes_n": nodes.len, "authored": _outliner_tree(nodes, _outliner_roots(g, nodes, active)),
          "expanded": dict(32), "query": "", "dirty": true}
@@ -1146,11 +1147,11 @@ fn draw_outliner(idp, scene, height, bool parity_lock=false,int active_camera_no
    def str model_name=to_str(scene.get("scene_name",""))
    def bool free_view=active_camera_node>=-1
    def bool tree_changed=rebuilt || !is_list(cache.get("tree",0)) ||
-      to_int(cache.get("parts",0))!=to_int(parts) || int(cache.get("parts_n",-1))!=parts.len ||
-      int(cache.get("mat_rev",-1))!=mat_rev ||
-      (to_str(cache.get("query","")).len>0 && int(cache.get("rev",-1))!=rev) ||
-      cache.get("model_name","")!=model_name || cache.get("free_view",false)!=free_view ||
-      cache.get("environment_label","")!=environment_label
+   to_int(cache.get("parts",0))!=to_int(parts) || int(cache.get("parts_n",-1))!=parts.len ||
+   int(cache.get("mat_rev",-1))!=mat_rev ||
+   (to_str(cache.get("query","")).len>0 && int(cache.get("rev",-1))!=rev) ||
+   cache.get("model_name","")!=model_name || cache.get("free_view",false)!=free_view ||
+   cache.get("environment_label","")!=environment_label
    if tree_changed {
       cache["tree"]=_outliner_unified_tree(scene,cache.get("authored",[]),parts,nodes,materials,free_view,environment_label)
       cache["parts"]=parts
@@ -1229,12 +1230,12 @@ fn draw_outliner(idp, scene, height, bool parity_lock=false,int active_camera_no
       def any collapse_icon = use_icons ? icons.icon_sprite("collapse") : -1
       if ui_profile.env_truthy_cached("NY_UI_HIERARCHY_TRACE") {
          def str state="id="+to_str(idp)+" parity="+to_str(parity_lock)+" enabled="+to_str(use_icons)+
-            " toggle="+ui_profile.env_trim_cached("NY_UI_SVG_HIERARCHY_ICONS")+
-            " scale="+to_str(gui.scale())+
-            " group="+to_str(_outliner_tex_id(group_icon))+" node="+to_str(_outliner_tex_id(node_icon))+
-            " model="+to_str(_outliner_tex_id(model_icon))+" camera="+to_str(_outliner_tex_id(camera_icon))+
-            " light="+to_str(_outliner_tex_id(light_icon))+" skin="+to_str(_outliner_tex_id(animation_icon))+
-            " disclosure="+to_str(_outliner_tex_id(expand_icon))+"/"+to_str(_outliner_tex_id(collapse_icon))
+         " toggle="+ui_profile.env_trim_cached("NY_UI_SVG_HIERARCHY_ICONS")+
+         " scale="+to_str(gui.scale())+
+         " group="+to_str(_outliner_tex_id(group_icon))+" node="+to_str(_outliner_tex_id(node_icon))+
+         " model="+to_str(_outliner_tex_id(model_icon))+" camera="+to_str(_outliner_tex_id(camera_icon))+
+         " light="+to_str(_outliner_tex_id(light_icon))+" skin="+to_str(_outliner_tex_id(animation_icon))+
+         " disclosure="+to_str(_outliner_tex_id(expand_icon))+"/"+to_str(_outliner_tex_id(collapse_icon))
          if state!=_outliner_icon_trace { _outliner_icon_trace=state ui_profile.print_text("[outliner:icons] "+state) }
       }
       while i < end {
@@ -1265,16 +1266,16 @@ fn draw_outliner(idp, scene, height, bool parity_lock=false,int active_camera_no
          }
          def str state=entity ? _outliner_visibility_state(scene,part_mode,idx) : ""
          def str kind=part_mode ? "asset_model" : row_kind=="free" ? "asset_camera" :
-            row_kind=="environment" ? "globe" : root_mode ? (scene.get("procedural_kind","")=="terrain" ? "asset_grid" : "tree") :
-            _outliner_icon_kind(nodes.get(idx,{}),branch)
+         row_kind=="environment" ? "globe" : root_mode ? (scene.get("procedural_kind","")=="terrain" ? "asset_grid" : "tree") :
+         _outliner_icon_kind(nodes.get(idx,{}),branch)
          def any icon=row_kind=="free" ? free_icon : kind=="asset_model" ? model_icon : kind=="asset_camera" ? camera_icon :
-            kind=="asset_light" ? light_icon : kind=="asset_animation" ? animation_icon :
-            kind=="tree" ? group_icon : kind=="globe" ? env_icon : kind=="asset_grid" ? terrain_icon : node_icon
+         kind=="asset_light" ? light_icon : kind=="asset_animation" ? animation_icon :
+         kind=="tree" ? group_icon : kind=="globe" ? env_icon : kind=="asset_grid" ? terrain_icon : node_icon
          def bool selected=part_mode ? _selected_row_kind=="part" && _selected_part==idx :
-            node_mode ? _selected_row_kind=="node" && _selected_node==idx :
-            root_mode && (scene_root_selected || (active_camera_node<-1 && _selected_row_kind=="scene"))
+         node_mode ? _selected_row_kind=="node" && _selected_node==idx :
+         root_mode && (scene_root_selected || (active_camera_node<-1 && _selected_row_kind=="scene"))
          def bool active_view=row_kind=="free" ? active_camera_node==-1 :
-            node_mode && active_camera_node>=0 && idx==active_camera_node && kind=="asset_camera"
+         node_mode && active_camera_node>=0 && idx==active_camera_node && kind=="asset_camera"
          def int action=_outliner_row(row_id,to_str(row.get(4)),to_str(row.get(6)),selected,int(row.get(1)),
             true,branch && query.len==0,open,expand_id,kind,icon,
             open ? collapse_icon : expand_icon,use_icons,row_h,state,visibility_id,active_view)

@@ -18,10 +18,10 @@ fn label(dict b) str {
    (b.get("dirty",false) ? "* " : "")+to_str(b.get("name","buffer"))
 }
 
-fn icon(dict b) str {
-   if b.get("dir",false) { return "folder" }
-   def name=to_str(b.get("name",""))
-   def kind=to_str(b.get("kind",project.file_kind(name)))
+mut dict _icon_cache = dict(64)
+
+fn _icon_value(str name, str raw_kind) str {
+   def kind=raw_kind!="" ? raw_kind : project.file_kind(name)
    def ext=str.lower(path.extname(name))
    if kind=="term" || kind=="terminal" { return "terminal" }
    if kind=="diff" { return "git_branch" }
@@ -43,6 +43,18 @@ fn icon(dict b) str {
    }
 }
 
+fn icon(dict b) str {
+   if b.get("dir",false) { return "folder" }
+   def name=to_str(b.get("name",""))
+   def raw=b.get("kind",nil)
+   def str raw_kind=is_str(raw) ? to_str(raw) : ""
+   def hit=_icon_cache.get(name,nil)
+   if is_list(hit) && to_str(hit.get(0,""))==raw_kind { return to_str(hit.get(1,"")) }
+   def result=_icon_value(name, raw_kind)
+   if _icon_cache.len < 4096 { _icon_cache[name]=[raw_kind,result] }
+   result
+}
+
 fn live_preview(str file) bool {
    file!="" && (syntax.detect_language(file)=="markdown" || shader.stage_for_path(file)=="frag")
 }
@@ -55,8 +67,8 @@ fn snapshot(list buffers) dict {
    for b in buffers {
       def file=session.file_identity(source_path(b))
       items=items.append({"index":i,"name":to_str(b.get("name","buffer")),
-         "label":label(b),"icon":icon(b),"path":file,"dirty":bool(b.get("dirty",false)),
-         "readonly":bool(b.get("readonly",false)),"preview":live_preview(file)})
+            "label":label(b),"icon":icon(b),"path":file,"dirty":bool(b.get("dirty",false)),
+            "readonly":bool(b.get("readonly",false)),"preview":live_preview(file)})
       ;; Match session.buffer_index_for_path's first-open-buffer semantics.
       for source in [b.get("path",""),b.get("source_path","")] {
          def identity=session.file_identity(to_str(source))

@@ -7,7 +7,7 @@ shape doc_search_rank_library {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.tools.doc.rank (fuzzy_score, score, rank)
+use core.comp.tools.doc.rank (fuzzy_score, score, rank)
 
 def entries = [
    {"kind":"function", "name":"parse", "full_name":"core.math.parse",

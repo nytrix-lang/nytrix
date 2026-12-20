@@ -17,8 +17,8 @@ assert(gfx.set_backend_type(gfx.BACKEND_VK) &&
 assert(gfx.get_active_backend()==int(gfx.BACKEND_VK) && tasks.available(),"VK_EXT_mesh_shader available")
 def active=common.env_truthy("NYTRIX_VK_HIZ_CURRENT")
 def reversed=common.env_truthy("NYTRIX_VK_REVERSE_Z")
-if active { assert(depth.task_layout(),"GPU HZB storage layout available") }
 
+if active { assert(depth.task_layout(),"GPU HZB storage layout available") }
 def ident=[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
 def vp=[0.00625,0.0,0.0,0.0,0.0,-0.0083333333,0.0,0.0,0.0,0.0,1.0,0.0,-1.0,1.0,0.1,1.0]
 def ptr v=zalloc(15*64)
@@ -29,16 +29,19 @@ gfx.push_vertex(ptr_add(v,128),160.0,220.0,0.0,0.0,0.0,gfx.WHITE)
 gfx.push_vertex(ptr_add(v,192),158.0,117.0,0.7,0.0,0.0,gfx.WHITE)
 gfx.push_vertex(ptr_add(v,256),162.0,117.0,0.7,0.0,0.0,gfx.WHITE)
 gfx.push_vertex(ptr_add(v,320),160.0,123.0,0.7,0.0,0.0,gfx.WHITE)
+
 ;; Third meshlet straddles the occluder's sloping left edge. Some of its
 ;; footprint is background depth=1, so it must NOT be culled.
 gfx.push_vertex(ptr_add(v,384),96.0,117.0,0.7,0.0,0.0,gfx.WHITE)
 gfx.push_vertex(ptr_add(v,448),104.0,117.0,0.7,0.0,0.0,gfx.WHITE)
 gfx.push_vertex(ptr_add(v,512),100.0,124.0,0.7,0.0,0.0,gfx.WHITE)
+
 ;; Meshlet 3 has a 50x45-pixel box, so old per-pixel-only HZB necessarily
 ;; failed open; the new GPU MAX pyramid can prove it fully hidden.
 gfx.push_vertex(ptr_add(v,576),135.0,100.0,0.7,0.0,0.0,gfx.WHITE)
 gfx.push_vertex(ptr_add(v,640),185.0,100.0,0.7,0.0,0.0,gfx.WHITE)
 gfx.push_vertex(ptr_add(v,704),160.0,145.0,0.7,0.0,0.0,gfx.WHITE)
+
 ;; Meshlet 4 also has broad bounds, but crosses the occluder's sloping edge
 ;; into clear background. Its distant (depth=1) max-mip child must survive.
 gfx.push_vertex(ptr_add(v,768),90.0,110.0,0.7,0.0,0.0,gfx.WHITE)
@@ -53,15 +56,17 @@ for i in range(128) {
       store16(idx,12+j,2*(1536+3*i+j))
    }
 }
+
 def m=gfx.mesh_create_indexed(v,15,idx,1920,{"clustered":true,"mesh_tasks":true,"unlit":true,"no_cull":true})
 assert(is_dict(m) && meshlets.meshlet_count(m.get("meshlet_data",0))==5 &&
    m.get("mesh_task_data",0),"five GPU task meshlets")
+
 if active {
    assert(depth.pyramid_levels()>4 && depth.pyramid_word_offset(1)>depth.pyramid_word_offset(0),
       "actual GPU max-depth reduction pipeline and mip chain present")
 }
-def scene={}
 
+def scene={}
 mut int baseline_hash=0
 mut int culled=0
 mut int drawn=0
@@ -85,12 +90,12 @@ for frame in range(2) {
    free(p)
    if frame==0 { baseline_hash=hash }
    else { assert(hash==baseline_hash,"successive task frames match image") }
-   vk.wait_idle()   ;; Ensures the diagnostic task counter is host visible.
+   vk.wait_idle() ;; Ensures the diagnostic task counter is host visible.
    if active {
       def f64 foreground=depth.pyramid_depth_at(0,160,120)
       def f64 background=depth.pyramid_depth_at(0,0,0)
       assert((reversed ? foreground>0.7 && foreground<=1.0 && background<0.01 :
-         foreground>0.0 && foreground<0.3 && background>0.99),
+            foreground>0.0 && foreground<0.3 && background>0.99),
          "D32 level-zero captures foreground and uncovered far depth")
       mut sw=320
       mut sh=240
@@ -122,6 +127,7 @@ for frame in range(2) {
    else { assert(depth.task_culled()==0,"disabled second pass leaves the task shader unchanged") }
    culled=depth.task_culled()
 }
+
 ;; On the next frame, skipping the prepass MUST force a normal task draw:
 ;; a resident older D32 buffer is not proof of this frame's occluder set.
 assert(gfx.begin_frame_clear(gfx.BLACK),"begin uncertified frame")
@@ -133,6 +139,7 @@ assert(gfx.end_frame(),"submit without prepass")
 assert(tasks.dispatches()==3,"uncertified frame used hardware task draw")
 vk.wait_idle()
 assert(depth.task_culled()==0,"no current-frame D32 cull without opaque prepass")
+
 ;; A valid opaque prepass with a different second-pass camera must fail open.
 def shifted_vp=[0.00625,0.0,0.0,0.0,0.0,-0.0083333333,0.0,0.0,0.0,0.0,1.0,0.0,-0.875,1.0,0.1,1.0]
 assert(gfx.begin_frame_clear(gfx.BLACK),"camera-transition frame")
@@ -144,6 +151,7 @@ assert(gfx.end_frame(),"submit camera-changed task")
 assert(tasks.dispatches()==4,"camera-changed task still submitted")
 vk.wait_idle()
 assert(depth.task_culled()==0,"current GPU pyramid requires exact camera VP match")
+
 ;; A changed caller revision without a new depth prepass is also unsafe.
 assert(gfx.begin_frame_clear(gfx.BLACK),"revision-transition frame")
 assert(postfx.prepare_scene(scene,ident,vp,gfx.BLACK,m,true),"prepass before revision invalidation")
@@ -156,6 +164,7 @@ assert(gfx.end_frame(),"submit invalidated revision")
 assert(tasks.dispatches()==5,"revision mismatch submits normal task draw")
 vk.wait_idle()
 assert(depth.task_culled()==0,"no current-frame HZB when certified revision changed")
+
 ;; Vulkan's renderer always uses a negative-height viewport. A lopsided
 ;; projection must query the real depth rows, not their mirrored union.
 def asymmetric_vp=[0.00625,0.0,0.0,0.0,0.0,-0.0083333333,0.0,0.0,0.0,0.0,1.0,0.0,-1.0,0.55,0.1,1.0]

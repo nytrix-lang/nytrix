@@ -129,9 +129,9 @@ fn _field_style() dict {
    def text=gui.theme_color("text")
    def edge=gui.theme_color("border")
    {"active":{"background":gui.theme_color("surface"),"border":edge,"text":text},
-    "hovered":{"background":gui.theme_color("surface_hover"),"border":gui.theme_color("accent"),"text":text},
-    "pressed":{"background":gui.theme_color("surface_active"),"border":gui.theme_color("accent"),"text":text},
-    "disabled":{"background":gui.theme_color("surface"),"border":edge,"text":gui.theme_color("text_faint")}}
+      "hovered":{"background":gui.theme_color("surface_hover"),"border":gui.theme_color("accent"),"text":text},
+      "pressed":{"background":gui.theme_color("surface_active"),"border":gui.theme_color("accent"),"text":text},
+      "disabled":{"background":gui.theme_color("surface"),"border":edge,"text":gui.theme_color("text_faint")}}
 }
 
 fn _day_cells(f64 width,f64 gap) list {

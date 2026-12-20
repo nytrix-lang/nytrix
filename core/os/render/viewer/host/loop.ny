@@ -83,10 +83,12 @@ fn record_frame_profile(
    f64 last_frame_ms,
    f64 last_evt_ms,
    f64 last_gui_prep_ms,
-   f64 last_sim_ms
+   f64 last_sim_ms,
+   any renderer_stats=nil
 ) bool {
-   "Records frame timings and prints the configured aggregate profile line."
-   if !trace { return false }
+   "Records frame timings and prints the configured aggregate profile/introspection report."
+   def introspect = render_profile.render_introspect_enabled()
+   if !trace && !introspect { return false }
    render_profile.frame_record(
       last_update_ms,
       last_draw_ms,
@@ -96,7 +98,9 @@ fn record_frame_profile(
       last_evt_ms,
       last_gui_prep_ms,
       last_sim_ms)
-   def nprint = render_profile.frame_print_every()
+   def nprint = introspect ?
+   render_profile.env_int_cached("NY_RENDER_INTROSPECT_EVERY", 60, 1, 1000000) :
+   render_profile.frame_print_every()
    if render_profile.frame_samples() < nprint { return false }
    def n = render_profile.frame_samples()
    def avg_up = render_profile.frame_avg("update_ms")
@@ -126,6 +130,12 @@ fn record_frame_profile(
       " hint=" + hint +
       deep_profile_msg)
    render_profile.profile_dump_row(total_frames, n, fps_est, avg_fr, avg_up, avg_dr, avg_wo, avg_ui, avg_ev, avg_gp, avg_sm)
+   if introspect {
+      render_profile.render_introspect_report(
+         total_frames, n, fps_est, avg_fr,
+         avg_up, avg_dr, avg_wo, avg_ui, avg_ev, avg_gp, avg_sm,
+         renderer_stats)
+   }
    render_profile.frame_reset()
    true
 }

@@ -50,6 +50,7 @@ def GLYPH_TEX = 36
 def GLYPH_PRESENT = 40
 def GLYPH_IS_COLOR = 44
 def MAX_TEXTURES = 4096
+
 ;; Vulkan's clustered forward path retains up to 128 punctual lights.
 def SCENE_LIGHT_MAX = 128
 

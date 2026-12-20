@@ -1,3 +1,54 @@
+shape test_result_dynamic_error_payloads {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test", "result", "dynamic-abi"]
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn mixed_error_result(bool text_error) Result<int, any> {
+   if text_error { return err("text failure") }
+   return err(17)
+}
+
+match mixed_error_result(true) {
+   err(payload) -> { assert(payload == "text failure", "dynamic string error payload") }
+   ok(_) -> { assert(false, "expected string error") }
+}
+match mixed_error_result(false) {
+   err(payload) -> { assert(payload == 17, "dynamic integer error payload") }
+   ok(_) -> { assert(false, "expected integer error") }
+}
+NY
+}
+
+shape result_unwrap_jit_parity {
+  family "runtime/values"
+  generator "embedded"
+  features [ny jit result payload parity]
+  template ny-test-case
+  flags_matrix "--native-backend=llvm --jit --jit-engine=mcjit; --native-only"
+  expect compile_and_run
+  timeout 25
+  source ny <<'NY'
+use core
+use core.math.parse.data.json as json
+
+def cfg = json.json_decode("{\"name\":\"ny\",\"ports\":[8080,8081]}")
+assert(cfg.get("name", "") == "ny", "JSON name payload")
+assert(cfg.get("ports", [])[0] == 8080, "JSON ports payload")
+print("JSON_OK")
+
+def r = ok(42)
+def e = err("missing")
+assert(is_ok(r) && is_err(e), "Result variants")
+assert(unwrap(r) == 42, "unwrap keeps the resolved scalar representation")
+print("RESULT_OK")
+NY
+}
+
 shape test_result {
   family "runtime/values"
   generator "embedded"

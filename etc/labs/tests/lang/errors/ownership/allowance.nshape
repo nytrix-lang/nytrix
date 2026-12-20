@@ -1,0 +1,299 @@
+shape ownership-allowance-exceeded {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "negative", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+
+  expect_message "ownership allowance exceeded for 'y': observed 2 > allowance 1"
+  flags "--ownership-strict"
+  source ny <<'NY'
+use core
+
+@consumes(y)
+@allowance(y, 1)
+fn twice(any y) any {
+   y + y
+}
+
+twice([1])
+NY
+}
+
+shape ownership_allowance_fixed_range_if_reassignment_negative {
+  family "compiler-errors/ownership"
+  generator "error"
+  features [ownership allowance fixed-range conditional-reassignment negative]
+  template ny-compile-fail
+  flags "--ownership-strict --nyr-verify"
+  expect compile_fail
+  expect_message "ownership allowance exceeded"
+  source ny <<'NY'
+use core
+
+@allowance(x, [0,1])
+fn too_many(bool choose, int x) int {
+  def before = x
+  for index in 0..1 {
+    if choose { x = 7 } else { x = 8 }
+    def during = x
+  }
+  def after = x
+  0
+}
+
+too_many(true, 3)
+
+@allowance(y, [0,2])
+fn too_many_on_one_sided_path(bool choose, int y) int {
+  for index in 0..1 {
+    if choose { y = 7 }
+    def during = y
+  }
+  def after = y
+  0
+}
+
+too_many_on_one_sided_path(false, 3)
+NY
+}
+
+shape ownership_allowance_fixed_range_match_reassignment_underflow {
+  family "compiler-errors/ownership"
+  generator "error"
+  features [error ownership allowance fixed-range match reassignment underflow]
+  template ny-compile-fail
+  flags "--ownership-strict"
+  expect compile_fail
+  expect_message "ownership allowance below"
+  source ny <<'NY'
+use core
+
+@allowance(x, [1,1])
+fn match_reassignment(int selector, int x) int {
+  for index in 0..1 {
+    match selector {
+      0 -> { x = 7 }
+      _ -> { x = 8 }
+    }
+  }
+  0
+}
+
+match_reassignment(0, 3)
+NY
+}
+
+shape ownership_allowance_fixed_range_match_upper_bound_negative {
+  family "compiler-errors/ownership"
+  generator "error"
+  features [error ownership allowance fixed-range match upper-bound negative]
+  template ny-compile-fail
+  flags "--ownership-strict --nyr-verify"
+  flags "--ownership-strict --nyr-verify"
+  expect compile_fail
+  expect_message "ownership allowance"
+  source ny <<'NY'
+use core
+
+@allowance(x, [0,3])
+fn too_many_on_one_match_path(int selector, int x) int {
+  for index in 0..1 {
+    match selector {
+      0 -> {
+        def first = x
+        def second = x
+      }
+      _ -> { def only = x }
+    }
+  }
+  0
+}
+
+too_many_on_one_match_path(0, 3)
+NY
+}
+
+shape ownership_rule_allowance_interval_below {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "negative", "allowance", "interval"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "ownership allowance below for 'x'"
+  source ny <<'NY'
+use core
+
+@allowance(x, [1,1])
+fn not_used_on_every_path(bool cond, int x) int {
+  if cond { x } else { 0 }
+}
+
+not_used_on_every_path(true, 5)
+NY
+}
+
+shape ownership_rule_allowance_interval_early_return {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "negative", "allowance", "interval", "return"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "ownership allowance below for 'x'"
+  source ny <<'NY'
+use core
+
+@allowance(x, [1,omega])
+fn return_before_use(bool stop, int x) int {
+  if stop { return 0 } else { x }
+  x
+}
+
+return_before_use(true, 5)
+NY
+}
+
+shape ownership_rule_allowance_interval_invalid {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "negative", "allowance", "interval"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "expected non-negative integer or valid [lo,hi] interval"
+  source ny <<'NY'
+use core
+
+@allowance(x, [2,1])
+fn invalid_interval(int x) int {
+  x
+}
+
+invalid_interval(5)
+NY
+}
+
+shape ownership_rule_allowance_interval_loop {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "negative", "allowance", "loop"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "ownership allowance exceeded for 'x'"
+  source ny <<'NY'
+use core
+
+@allowance(x, [0,1])
+fn loop_may_use_more_than_once(bool cond, int x) int {
+  while cond {
+    x
+  }
+  0
+}
+
+loop_may_use_more_than_once(false, 5)
+NY
+}
+
+shape ownership_rule_allowance_interval_match_guards {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "negative", "allowance", "interval", "match"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "ownership allowance exceeded for 'x'"
+  source ny <<'NY'
+use core
+
+@allowance(x, [0,1])
+fn fall_through_guards(int tag, int x) int {
+  return match tag {
+    1 if x > 0 -> 1
+    1 if x < 0 -> 2
+    _ -> 0
+  }
+}
+
+fall_through_guards(1, 5)
+NY
+}
+
+shape ownership_rule_allowance_interval_try_return {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "negative", "allowance", "interval", "try"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "ownership allowance below for 'r'"
+  source ny <<'NY'
+use core
+
+@allowance(r, [2,omega])
+fn use_after_try(Result<int,str> r) Result<int,str> {
+  def first = r?
+  return ok(first + r?)
+}
+
+use_after_try(err("stop"))
+NY
+}
+
+shape ownership_allowance_trailing_defer_reassignment_checks_pre_exit_epoch {
+  family "compiler-errors/ownership"
+  generator "error"
+  features [error ownership allowance trailing-defer reassignment upper-bound]
+  template ny-compile-fail
+  flags_matrix "--ownership-strict --native --run --nyr-verify; --ownership-strict --native-backend=llvm --jit --jit-engine=mcjit --nyr-verify; --ownership-strict --native-backend=llvm --jit --jit-engine=orc --nyr-verify; --ownership-strict --native-only --nyr-verify"
+  expect compile_fail
+  expect_message "ownership allowance exceeded"
+  source ny <<'NY'
+use core
+
+@allowance(x, [0,1])
+fn too_many_before_defer(int x) {
+  x
+  x
+  defer {
+    x = 7
+  }
+}
+
+too_many_before_defer(3)
+NY
+}
+
+shape ownership_allowance_potentially_throwing_try_reassignment_fails_closed {
+  family "compiler-errors/ownership"
+  generator "error"
+  features [error ownership allowance try reassignment potentially throwing inconclusive negative]
+  template ny-compile-fail
+  flags "--ownership-strict"
+  expect compile_fail
+  expect_message "cannot validate ownership allowance"
+  source ny <<'NY'
+use core
+
+fn maybe_throw(int value) int {
+  if value > 0 { return value }
+  assert(false, "throw")
+  0
+}
+
+@allowance(x, [0,1])
+fn update(int x) int {
+  try {
+    x = maybe_throw(x)
+  } catch _ {
+    x = 8
+  }
+  0
+}
+
+update(3)
+NY
+}

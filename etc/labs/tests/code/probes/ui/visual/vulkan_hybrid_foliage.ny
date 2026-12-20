@@ -64,7 +64,9 @@ for i in range(W*H) {
    if g>r+15 && g>b+8 && g>50 { greens+=1 }
    if r>g+15 && g>b+5 && r>50 { browns+=1 }
 }
+
 print("HYBRID-FOLIAGE pixels",W*H,"mismatch",mismatch,"max delta",maxdelta,"over 1",over1,"coverage mismatch",coverage,"greens",greens,"browns",browns)
+
 ;; Hardware and compute interpolation can round a lit UNORM8 channel on
 ;; opposite sides of a code boundary. Never relax geometry coverage or allow
 ;; more than one code of shading error in any channel.

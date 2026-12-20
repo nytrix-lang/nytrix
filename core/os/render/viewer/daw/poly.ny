@@ -13,7 +13,9 @@ use core.os.render.viewer.toolkit.gui as gui
 use core.os.render.window.consts as key
 
 fn _clamp(int x,int lo,int hi) int { x<lo ? lo : (x>hi ? hi : x) }
+
 fn _count(list ctx) int { _clamp(int(ctx[2]),1,tl.STEPS) }
+
 fn _same(list a,list b) bool {
    if a.len!=b.len { return false }
    for i in range(a.len) { if int(a[i])!=int(b[i]) { return false } }
@@ -448,14 +450,14 @@ fn _tools(dict s,list ctx,f64 scale) {
    def f64 w=gui.remaining_w(),h=26.0*scale,gap=3.0*scale
    ;; The three editing modes are the primary tools; clipboard operations
    ;; stay as compact labeled icons. Keep every action accessible at any size.
-   def bool wide=w>=510.0*scale
+   def bool wide=w>=510.0*scale,full=w>=864.0*scale
    def int columns=wide ? 9 : _clamp(int((w+gap)/(32.0*scale+gap)),1,9)
    mut int first=0
    while first<labels.len {
       def int n=_clamp(labels.len-first,1,columns)
-      def f64 bw=min(38.0*scale,(w-gap*float(n-1))/float(n))
+      def f64 bw=min((full ? 144.0 : 38.0)*scale,(w-gap*float(n-1))/float(n))
       mut list widths=[]
-      for i in range(n) { widths=widths.append(wide && first+i<3 ? 82.0*scale : bw) }
+      for i in range(n) { widths=widths.append(!full && wide && first+i<3 ? 82.0*scale : bw) }
       gui.layout_row(widths,gap)
       for i in range(n) {
          def int k=first+i
@@ -464,9 +466,9 @@ fn _tools(dict s,list ctx,f64 scale) {
          def bool have=s.get("poly_selected",[]).len>0
          def bool disabled=!tool && (k==6 ? s.get("poly_clipboard",[]).len==0 : (k==3 ? false : !have))
          gui.begin_disabled(disabled)
-         def bool pressed=wide && tool ?
-            actions.button(ids[k],icons[k],labels[k],tips[k],82.0*scale,h,chosen) :
-            actions.icon(ids[k],icons[k],labels[k],tips[k],bw,h,chosen)
+         def bool pressed=full || (wide && tool) ?
+         actions.button(ids[k],icons[k],labels[k],tips[k],full ? bw : 82.0*scale,h,chosen) :
+         actions.icon(ids[k],icons[k],labels[k],tips[k],bw,h,chosen)
          if pressed {
             if tool {
                s["poly_tool"]=k
@@ -491,16 +493,34 @@ fn toolbar(dict s,list ctx,f64 scale) {
    def int pitch=rows.len>0 ? int(rows[0][2]) : _clamp(int(s.get("note",60)),1,127)
    def f64 w=gui.remaining_w(),gap=3.0*scale
    def bool wide=w>=570.0*scale
-   def f64 field=min(132.0*scale,(w-gap*2.0-(wide ? 168.0*scale : 0.0))/3.0)
+   def bool transpose=w>=850.0*scale
+   def f64 field=min(214.0*scale,(w-gap*3.0-(transpose ? 420.0*scale : (wide ? 168.0*scale : 0.0)))/3.0)
    def str context=rows.len>1 ? to_str(rows.len)+" notes selected" : (rows.len==1 ? tracker.pitch_name(pitch)+" · Step "+to_str(int(rows[0][1])+1) : tracker.pitch_name(pitch)+" · New note")
    ;; Three stable fields on one line even when space is tight. The context
    ;; label is part of the row at full size and remains visible on compact panes.
    if !wide { gui.text_colored(context,design.track_color(int(ctx[0]))) }
-   gui.layout_row(wide ? [field,field,field,0.0] : [field,field,field],gap)
+   if transpose {
+      gui.layout_row([field,field,field,0.0,56.0*scale,49.0*scale,49.0*scale,56.0*scale],gap)
+   } else { gui.layout_row(wide ? [field,field,field,0.0] : [field,field,field],gap) }
    def int next_pitch=gui.drag_int("poly_pitch",rows.len>1 ? "Pitch rel." : "Pitch",pitch,0.3,1,127,field)
    def int next_len=gui.drag_int("poly_length",rows.len>1 ? "Steps rel." : "Steps",length,0.2,1,length_max,field)
    def int next_vel=gui.drag_int("poly_velocity","Velocity",velocity,0.5,1,127,field)
    if wide { gui.text_cell(context) }
+   if transpose {
+      for semis in [-12,-1,1,12] {
+         def str text=(semis>0 ? "+" : "")+to_str(semis)
+         mut bool fits=pitch+semis>=1 && pitch+semis<=127
+         for row in rows { if int(row[2])+semis<1 || int(row[2])+semis>127 { fits=false } }
+         gui.begin_disabled(!fits)
+         if gui.button("poly_transpose"+text,text,0.0,gui._labelled_h("Pitch")) {
+            if rows.len>0 { _=_commit(s,ctx,rows,_transform(ctx,rows,0,semis,0)) }
+            else { s["note"]=pitch+semis }
+            s["piano_reveal"]=true
+         }
+         gui.tooltip((rows.len>0 ? "Transpose selection " : "Change drawing pitch ")+text+" semitones")
+         gui.end_disabled()
+      }
+   }
    if rows.len>0 {
       if next_len!=length || next_vel!=velocity || next_pitch!=pitch {
          _=_commit(s,ctx,rows,_transform(ctx,rows,0,next_pitch-pitch,next_len-length,next_vel!=velocity ? next_vel : -1))
@@ -617,9 +637,13 @@ fn draw_velocity(dict s,list ctx,f64 gutter,f64 scale,f64 height=76.0) {
          def f64 bw=sub-2.0*inset
          if bw>0.0 {
             def f64 radius=min(2.0*scale,bw*0.25)
-            _=gui.paint_rounded_rect(bx+inset,y+height-h-2.0,bw,h,radius,picked ? design.blend(color,[1.0,1.0,1.0,1.0],0.12) : design.blend(color,surface,0.16))
-            if picked { gui.paint_rect(bx+inset,y+height-h-2.0,bw,min(2.0,h),gui.theme_color("text")) }
-            if bw>=29.0*scale && h>=18.0*scale { gui.paint_text(bx+inset+2.0*scale,y+height-h, to_str(velocity),[0.08,0.07,0.10,1.0],true) }
+            def f64 top=y+height-h-2.0
+            def list ink=picked ? gui.theme_color("text") : color
+            _=gui.paint_rounded_rect(bx+inset,top,bw,h,radius,design.blend(surface,color,picked ? 0.46 : 0.23))
+            gui.paint_rect(bx+inset,top,bw,min(2.5*scale,h),ink)
+            if bw>=29.0*scale && h>=20.0*scale {
+               gui.paint_centered_text([bx+inset,top+3.0*scale,bw,16.0*scale],to_str(velocity),ink,true)
+            }
          }
          hits=hits.append([[bx,y,sub,height],n])
       }

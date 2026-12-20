@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #endif
 #include "base/common.h"
+#include "base/elevate.h"
 #include "base/loader.h"
 #include "base/options.h"
 #include "base/subprocess.h"
@@ -2413,7 +2414,9 @@ static void repl_init_engine(std_mode_t mode, doc_list_t *docs) {
         g_trace_requested = 0;
         g_trace_suspended = 1;
         rt_trace_refresh_env();
+        ny_elevate_enter();
         ((int64_t (*)(void))init_addr)();
+        ny_elevate_leave();
         if (saved_trace)
           repl_setenv_force("NYTRIX_TRACE", saved_trace);
         if (saved_calls)
@@ -2829,7 +2832,9 @@ static int repl_eval_snippet(const char *full_input, int is_stmt, char *an,
         nyr_jit_image_free(&image);
         last_status = 1;
       } else {
+        ny_elevate_enter();
         int64_t result = (__extension__ (int64_t (*)(void))image.entry)();
+        ny_elevate_leave();
         rt_print_flush();
         if (!is_stmt && tty_in)
           printf("%lld\n", (long long)result);
@@ -3038,6 +3043,7 @@ static int repl_eval_snippet(const char *full_input, int is_stmt, char *an,
             g_panic_env_stack.cap = _nc2;
           }
           g_panic_env_stack.data[g_panic_env_stack.len++] = _pe2;
+          ny_elevate_enter();
           if (_setjmp(_pb2) == 0) {
             rt_trace_func(0);
             ((void (*)(void))addr)();
@@ -3045,6 +3051,7 @@ static int repl_eval_snippet(const char *full_input, int is_stmt, char *an,
           } else {
             panicked = 1;
           }
+          ny_elevate_leave();
           g_panic_env_stack.len--;
         }
         g_repl_eval_active = 0;

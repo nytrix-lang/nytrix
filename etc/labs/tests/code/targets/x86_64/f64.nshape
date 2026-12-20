@@ -1,0 +1,125 @@
+shape oracle_f64_arith_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result f64]
+  template ny-test-case
+  flags "--native-result-oracle=4615626668101337088"
+  expect compile_and_run
+  source ny <<'NY'
+1.5 + 2.25
+NY
+}
+
+shape oracle_f64_call_simple_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result call f64]
+  template ny-test-case
+  flags "--native-result-oracle=4615626668101337088"
+  expect compile_and_run
+  source ny <<'NY'
+fn add(f64 x, f64 y) f64 { x + y }
+add(1.5, 2.25)
+NY
+}
+
+shape oracle_f64_call_stack_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result call f64 stack-args]
+  template ny-test-case
+  flags "--native-result-oracle=4630263366890291200"
+  expect compile_and_run
+  source ny <<'NY'
+fn f(f64 a, i64 b, f64 c, bool ok, f64 d, i64 e, f64 g, f64 h, f64 i, f64 j, f64 k) f64 {
+  a + c + d + g + h + i + j + k
+}
+f(1.0, 99, 2.0, true, 3.0, 42, 4.0, 5.0, 6.0, 7.0, 8.0)
+NY
+}
+
+shape oracle_f64_compare_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result f64 compare promotion]
+  template ny-test-case
+  flags "--native-result-oracle=31"
+  expect compile_and_run
+  source ny <<'NY'
+fn score(f64 a, i64 b, f64 c) i64 {
+  if a < c {
+    if b <= c {
+      if c != a {
+        31
+      } else {
+        11
+      }
+    } else {
+      13
+    }
+  } else {
+    17
+  }
+}
+score(1.5, 2, 3.25)
+NY
+}
+
+shape oracle_f64_object_call_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle object f64 call]
+  template ny-test-case
+  flags "--native-result-oracle=4630263366890291200"
+  expect compile_and_run
+  source ny <<'NY'
+fn f(f64 a, i64 b, f64 c, bool ok, f64 d, i64 e, f64 g, f64 h, f64 i, f64 j, f64 k) f64 {
+  a + c + d + g + h + i + j + k
+}
+f(1.0, 99, 2.0, true, 3.0, 42, 4.0, 5.0, 6.0, 7.0, 8.0)
+NY
+}
+
+shape oracle_f64_promotion_x86_64 {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle result f64 promotion]
+  template ny-test-case
+  flags "--native-result-oracle=4620974692658839552"
+  expect compile_and_run
+  source ny <<'NY'
+fn mix(i64 a, f64 b) f64 {
+  a * b + 1
+}
+mix(3, 2.5)
+NY
+}
+
+shape oracle_f64_reduction_phi_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features ["native", "x86_64", "f64", "regalloc", "phi", "loop", "convert"]
+  template ny-test-case
+  flags_matrix "--native-result-oracle=0 -O0; --native-result-oracle=0 -O2; --native-result-oracle=0 -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+@noinline
+fn sum(int mode) int {
+  mut i = 0
+  mut acc = 0.0
+  while i < 10 {
+    acc = acc + float(i)
+    if i == 4 {
+      acc = acc + 1.0
+      def bump = float(mode)
+      if bump > 0.0 { acc = acc + 3.0 }
+    }
+    i += 1
+  }
+  int(acc)
+}
+if sum(0) == 46 && sum(1) == 49 { 0 } else { 1 }
+NY
+}

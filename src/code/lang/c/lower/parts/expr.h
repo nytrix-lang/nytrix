@@ -2690,6 +2690,10 @@ static c_value_t parse_call(c_parser_t *p, ny_ctok_t name) {
    * A prototype that returns a complex type (libm's conj, cexp, ...) returns a
    * two-lane aggregate; use the aggregate path for it, as for a definition.
    */
+  if (fn->result == C_C_LDOUBLE) {
+    fail(p, "long double _Complex return requires x87 ABI support");
+    return (c_value_t){-1, C_BAD, NULL};
+  }
   c_function_t complex_result_fn;
   if (c_type_is_complex(fn->result)) {
     complex_result_fn = *fn;
@@ -2823,6 +2827,10 @@ static c_value_t parse_call(c_parser_t *p, ny_ctok_t name) {
        * argument to the matching complex shape and compare by shape, since
        * expression results use their own static aggregate descriptors.
        */
+      if (param && param->type == C_C_LDOUBLE) {
+        fail(p, "long double _Complex parameter requires x87 ABI support");
+        goto call_error;
+      }
       c_param_t complex_param;
       bool defined_complex_param =
           param && param->type == C_AGG && param->agg &&
@@ -3163,6 +3171,10 @@ static c_value_t parse_indirect_call(c_parser_t *p, c_value_t target) {
     fail(p, "indirect C call requires a function pointer");
     return (c_value_t){-1, C_BAD, NULL};
   }
+  if (has_result_signature && indirect_result_type == C_C_LDOUBLE) {
+    fail(p, "long double _Complex return requires x87 ABI support");
+    return (c_value_t){-1, C_BAD, NULL};
+  }
   bool empty_agg_result =
       indirect_result_type == C_AGG && indirect_result_agg &&
       indirect_result_agg->complete && indirect_result_agg->size == 0;
@@ -3204,6 +3216,10 @@ static c_value_t parse_indirect_call(c_parser_t *p, c_value_t target) {
       c_value_t value = parse_expr(p, 1);
       if (value.value < 0)
         return (c_value_t){-1, C_BAD, NULL};
+      if (value.type == C_AGG && value.agg == c_complex_aggregate(C_C_LDOUBLE)) {
+        fail(p, "indirect long double _Complex argument requires x87 ABI support");
+        return (c_value_t){-1, C_BAD, NULL};
+      }
       /* A _Bool parameter receives 0 or 1, not the low byte of the value. */
       size_t param_index = argc - first_param_arg;
       if (param_index < 64 && (bool_params >> param_index & 1u) &&
@@ -3683,12 +3699,14 @@ static c_value_t lower_pointer_index_rvalue(c_parser_t *p, c_value_t value) {
     }
     int address = lower_pointer_index_address_for(p, value.type, value.agg,
                                                   value.value, index.value);
-    if (element_type == C_C64 || element_type == C_C128) {
+    if (c_type_is_complex(element_type)) {
+      if (element_type == C_C_LDOUBLE && p->abi != NYC_ABI_SYSV_X86_64) {
+        fail(p, "long double _Complex access requires the SysV x86-64 layout");
+        return (c_value_t){-1, C_BAD, NULL};
+      }
       if (address < 0)
         return (c_value_t){-1, C_BAD, NULL};
-      value = (c_value_t){address, C_AGG,
-                          element_type == C_C64 ? &lower_complex_value_f32
-                                                : &lower_complex_value_f64};
+      value = (c_value_t){address, C_AGG, c_complex_aggregate(element_type)};
       continue;
     }
     if (element_type == C_AGG) {
@@ -4524,7 +4542,7 @@ static c_value_t parse_primary(c_parser_t *p) {
        */
       c_value_t whole = parse_unary(p);
       if (whole.value < 0 || whole.type != C_AGG || !whole.agg ||
-          whole.agg->scope_id != SIZE_MAX) {
+          whole.agg->scope_id != SIZE_MAX || whole.agg->size == 32) {
         fail(p, "__real__/__imag__ requires a double or float complex object");
         return (c_value_t){-1, C_BAD, NULL};
       }
@@ -6384,6 +6402,7 @@ static c_value_t parse_primary(c_parser_t *p) {
         if ((value_type == C_OPAQUE_PTR_PTR ||
              value_type == C_OPAQUE_PTR_PTR_PTR ||
              value_type == C_CHAR_PTR_PTR || value_type == C_I8_PTR_PTR ||
+             value_type == C_C_LDOUBLE_PTR ||
              value_type == C_FUNC_PTR_PTR || value_type == C_AGG_PTR_PTR) &&
             tok_is(p, p->pos, "["))
           return lower_pointer_index_rvalue(
@@ -6843,27 +6862,11 @@ static c_value_t parse_primary(c_parser_t *p) {
         return address < 0 ? (c_value_t){-1, C_BAD, NULL}
                            : (c_value_t){address, C_AGG_ARRAY_PTR, local->agg};
       }
-      if (local->type == C_C64_PTR || local->type == C_C128_PTR) {
-        /* p[i] on a complex pointer is the complex object at p + i. */
-        c_value_t index = parse_expr(p, 1);
-        if (index.value < 0 || !c_type_is_integer(index.type) ||
-            !expect(p, "]")) {
-          fail(p, "complex pointer index must be an integer");
-          return (c_value_t){-1, C_BAD, NULL};
-        }
-        bool single = local->type == C_C64_PTR;
-        int stride = emit_i64_constant(p, single ? 8 : 16);
-        int scaled = stride < 0 ? -1
-                                : emit_i64_binary(p, NYIR_MUL_I64, index.value,
-                                                  stride);
-        int address = scaled < 0 ? -1
-                                 : emit_i64_binary(p, NYIR_ADD_I64, value,
-                                                   scaled);
-        if (address < 0)
-          return (c_value_t){-1, C_BAD, NULL};
-        return (c_value_t){address, C_AGG,
-                           single ? &lower_complex_value_f32
-                                  : &lower_complex_value_f64};
+      if (local->type == C_C64_PTR || local->type == C_C128_PTR ||
+          local->type == C_C_LDOUBLE_PTR) {
+        --p->pos; /* The shared pointer-index path consumes '['. */
+        return lower_pointer_index_rvalue(p, (c_value_t){value, local->type,
+                                                        NULL});
       }
       if (local->type != C_CHAR_PTR && local->type != C_I8_PTR &&
           local->type != C_I32_PTR && local->type != C_U32_PTR &&
@@ -7494,6 +7497,7 @@ static c_value_t parse_unary(c_parser_t *p) {
                    ? 8
                : object_type == C_C64_PTR  ? 8
                : object_type == C_C128_PTR ? 16
+               : object_type == C_C_LDOUBLE_PTR ? c_type_size(p->abi, C_C_LDOUBLE)
                : c_type_is_pointer(object_type) && object_type != C_AGG_PTR
                    ? c_type_size(p->abi, object_type)
                    : 0;
@@ -9106,37 +9110,12 @@ static c_value_t parse_unary(c_parser_t *p) {
     }
     if (address.type == C_C64_PTR || address.type == C_C128_PTR ||
         address.type == C_C_LDOUBLE_PTR) {
-      static c_agg_type_t complex_ptr_f32 = {
-          .scope_id = SIZE_MAX,
-          .complete = true,
-          .size = 8,
-          .align = 4,
-          .field_count = 2,
-          .fields = {
-              {.kind = C_AGG_FIELD_F32, .offset = 0, .size = 4, .align = 4},
-              {.kind = C_AGG_FIELD_F32, .offset = 4, .size = 4, .align = 4}}};
-      static c_agg_type_t complex_ptr_f64 = {
-          .scope_id = SIZE_MAX,
-          .complete = true,
-          .size = 16,
-          .align = 8,
-          .field_count = 2,
-          .fields = {
-              {.kind = C_AGG_FIELD_F64, .offset = 0, .size = 8, .align = 8},
-              {.kind = C_AGG_FIELD_F64, .offset = 8, .size = 8, .align = 8}}};
-      static c_agg_type_t complex_ptr_ldouble = {
-          .scope_id = SIZE_MAX,
-          .complete = true,
-          .size = 16,
-          .align = 8,
-          .field_count = 2,
-          .fields = {
-              {.kind = C_AGG_FIELD_F64, .offset = 0, .size = 8, .align = 8},
-              {.kind = C_AGG_FIELD_F64, .offset = 8, .size = 8, .align = 8}}};
-      c_agg_type_t *pointee_agg = address.type == C_C64_PTR ? &complex_ptr_f32
-                                  : address.type == C_C128_PTR
-                                      ? &complex_ptr_f64
-                                      : &complex_ptr_ldouble;
+      if (address.type == C_C_LDOUBLE_PTR && p->abi != NYC_ABI_SYSV_X86_64) {
+        fail(p, "long double _Complex dereference requires the SysV x86-64 layout");
+        return (c_value_t){-1, C_BAD, NULL};
+      }
+      const c_agg_type_t *pointee_agg =
+          c_complex_aggregate(c_remove_pointer_levels(address.type, 1));
       if (!record_lvalue(p, address.value, address.value, C_AGG,
                          c_value_pointee_volatile(address)))
         return (c_value_t){-1, C_BAD, NULL};
@@ -9216,6 +9195,10 @@ static c_value_t parse_unary(c_parser_t *p) {
     c_value_t value = parse_unary(p);
     if (value.value < 0)
       return value;
+    if (value.type == C_AGG && value.agg == c_complex_aggregate(C_C_LDOUBLE)) {
+      fail(p, "long double _Complex arithmetic is not supported yet");
+      return (c_value_t){-1, C_BAD, NULL};
+    }
     if (ny_ctok_eq(op, "-") && value.type == C_AGG && value.agg &&
         value.agg->scope_id == SIZE_MAX && value.agg->size != 32) {
       bool neg_single = value.agg->size == 8;
@@ -9890,6 +9873,11 @@ static c_value_t lower_complex_binary(c_parser_t *p, ny_ctok_t op,
       fail(p, "unsupported complex binary operator");
       return (c_value_t){-1, C_BAD, NULL};
     }
+    if ((left_complex && left.agg->size == 32) ||
+        (right_complex && right.agg->size == 32)) {
+      fail(p, "long double _Complex arithmetic is not supported yet");
+      return (c_value_t){-1, C_BAD, NULL};
+    }
     bool widen = (left_complex && left.agg->size == 16) ||
                  (right_complex && right.agg->size == 16) ||
                  (!left_complex && left.type == C_F64) ||
@@ -9974,10 +9962,6 @@ static c_value_t lower_complex_binary(c_parser_t *p, ny_ctok_t op,
       else
         right = promoted_value;
     }
-    if (left.agg->size == 32) {
-      fail(p, "long double _Complex arithmetic is not supported yet");
-      return (c_value_t){-1, C_BAD, NULL};
-    }
     if (equality) {
       bool single_eq = left.agg->size == 8;
       size_t eq_lane = single_eq ? 4 : 8;
@@ -10024,11 +10008,6 @@ static c_value_t lower_complex_binary(c_parser_t *p, ny_ctok_t op,
                                            .a = real_cmp,
                                            .b = imag_cmp});
       return (c_value_t){combined, C_I64, NULL};
-    }
-    if ((multiply || divide) && left.agg->size == 32) {
-      fail(p, "long double _Complex multiplication and division are not "
-              "supported yet");
-      return (c_value_t){-1, C_BAD, NULL};
     }
     if (multiply || divide) {
       bool single_call = left.agg->size == 8;

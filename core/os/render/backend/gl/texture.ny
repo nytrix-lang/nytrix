@@ -28,7 +28,7 @@ fn create_texture_ex(
    int wrap_s=GL_REPEAT,
    int wrap_t=GL_REPEAT,
    bool use_mipmaps=false,
-   int _upload_prebaked_bytes=0
+   int _upload_prebaked_bytes=0, str usage=""
 ) int {
    "Creates an OpenGL texture from raw pixels."
    if width <= 0 || height <= 0 { return -1 }
@@ -62,6 +62,12 @@ fn create_texture_ex(
    _call3("glTexParameteri", GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap_s)
    _call3("glTexParameteri", GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap_t)
    _call2("glPixelStorei", GL_UNPACK_ALIGNMENT, 1)
+   ;; Decode material colour before interpolation and mip generation. Fixed
+   ;; function UI textures still feed display-space values to the framebuffer.
+   mut bool decoded=compressed && render_texture.bc_is_srgb(format)
+   #linux {
+      if !compressed && usage!="" && usage!="ui" && usage!="hero" && (format==43 || format==50) { decoded=true }
+   }
    if compressed {
       def internal = render_texture.bc_gl_format(format)
       def ptr source = __ffi_untag_ptr(pixels)
@@ -85,10 +91,10 @@ fn create_texture_ex(
          return -1
       }
    } else {
-      _call9("glTexImage2D", GL_TEXTURE_2D, 0, _format_internal(format), width, height, 0, _format_external(format), GL_UNSIGNED_BYTE, pixels)
+      _call9("glTexImage2D", GL_TEXTURE_2D, 0, decoded ? 0x8C43 : _format_internal(format), width, height, 0, _format_external(format), GL_UNSIGNED_BYTE, pixels)
       if use_mipmaps { _call1("glGenerateMipmap", GL_TEXTURE_2D) }
    }
-   _tex_live[id] = {"width": width, "height": height, "format": format, "filter": filter}
+   _tex_live[id] = {"width": width, "height": height, "format": format, "filter": filter, "decoded":decoded}
    _tex_formats[id] = format
    _last_tex = id
    id

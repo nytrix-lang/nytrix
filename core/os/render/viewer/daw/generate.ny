@@ -309,7 +309,7 @@ fn _stage(dict track,int clip,list events,int steps) list {
 @effects(all)
 fn _apply_many(dict s,list lanes,int clip,list batches,int steps) bool {
    if clip<0 || clip>=tl.PATTERNS || steps<1 || steps>tl.STEPS ||
-      lanes.len==0 || lanes.len!=batches.len { return false }
+   lanes.len==0 || lanes.len!=batches.len { return false }
    def dict doc=s.get("doc",{})
    if !tl.valid(doc) { return false }
    mut list changed=[]

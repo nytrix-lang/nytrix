@@ -141,7 +141,9 @@ fn gltf_resolve_node_visibility(any a, any b) any = sub_scene.gltf_resolve_node_
 fn gltf_apply_morph_weights(any a, any b) any = sub_anim.gltf_apply_morph_weights(a, b)
 
 fn gltf_sample_animation_merged(any a, any b) any = sub_anim.gltf_sample_animation_merged(a, b)
+
 fn gltf_sample_animation_merged_raw(any a, any b) any = sub_anim.gltf_sample_animation_merged_raw(a, b)
+
 fn gltf_rebuild_animated_mats_raw(any a, any b) any = sub_anim.gltf_rebuild_animated_mats_raw(a, b)
 
 fn _gltf_read_f32_fast(any data, int offset, int comp_type) f64 = sub_shared._gltf_read_f32_fast(data, offset, comp_type)

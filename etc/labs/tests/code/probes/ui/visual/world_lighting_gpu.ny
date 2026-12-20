@@ -13,15 +13,15 @@ def int W=320,H=240,R=8,T=3
 assert(gfx.set_backend_type(gfx.BACKEND_VK) &&
    gfx.init_window(W,H,"World-space PBR cache native",0,false,false,1),"real native Vulkan window")
 assert(gfx.get_active_backend()==int(gfx.BACKEND_VK),"not a mock or software raster fallback")
-
 def ptr verts=malloc(64*6)
 def int tint=0xffdddddd
 def list p=[[0.4,4.0,0.4],[7.6,4.0,0.4],[7.6,4.0,7.6],
-    [0.4,4.0,0.4],[7.6,4.0,7.6],[0.4,4.0,7.6]]
+   [0.4,4.0,0.4],[7.6,4.0,7.6],[0.4,4.0,7.6]]
 for i in range(6) {
    def v=p[i]
    gfx.push_vertex(verts+i*64,float(v[0]),float(v[1]),float(v[2]),0.0,0.0,tint,0,0.0,1.0,0.0)
 }
+
 def mesh=gfx.mesh_create_cpu(verts,6,false,{"vc_mode":1,"unlit":false,"no_cull":true})
 assert(is_dict(mesh),"lit PBR material mesh")
 def owner={"parts":[{"mesh":mesh,"visible":true}],"parts_count":1}
@@ -29,7 +29,6 @@ def proj=mat.mat4_perspective(0.9,float(W)/float(H),0.1,120.0)
 def eye=mat.mat4_look_at_into_xyz(10.0,15.0,11.0,4.0,4.0,4.0,0.0,1.0,0.0,mat.mat4_identity())
 def vp=mat.mat4_mul_into(proj,eye,mat.mat4_identity())
 def ident=mat.mat4_identity()
-
 def int atlas_w=R*T,atlas_h=R*T
 def ptr source=zalloc(48+4*atlas_w*atlas_h)
 assert(source,"surface source data")
@@ -37,15 +36,16 @@ store32(source,atlas_w,0) store32(source,atlas_h,4)
 store32(source,R,8) store32(source,T,12)
 store64_f64(source,1.0,16)
 for z in range(R) { for x in range(R) {
-   def int red=40+26*x,green=55+15*z,blue=45+13*x
-   store32(source+48,0xff000000|red|(green<<8)|(blue<<16),
-      4*(x+(z%T)*R+atlas_w*(4+int(z/T)*R)))
-} }
+      def int red=40+26*x,green=55+15*z,blue=45+13*x
+      store32(source+48,0xff000000|red|(green<<8)|(blue<<16),
+         4*(x+(z%T)*R+atlas_w*(4+int(z/T)*R)))
+   } }
 def tree=tri.create(4)
 for yy in [4.0,5.6] {
    assert(tri.add(tree,0.0,yy,0.0,8.0,yy,0.0,8.0,yy,8.0,0xffffff),"BVH plane a")
    assert(tri.add(tree,0.0,yy,0.0,8.0,yy,8.0,0.0,yy,8.0,0xffffff),"BVH plane b")
 }
+
 assert(tri.build(tree,false),"true BVH for photons and PRT shadows")
 
 fn frame(int tex) int {
@@ -62,11 +62,11 @@ fn frame(int tex) int {
    assert(rgba,"valid actual GPU pixel pointer")
    mut int hash=2166136261
    for y in range(60,186) { for x in range(55,266) {
-      def int off=4*(x+W*y)
-      for c in range(3) {
-         hash=((hash^int(load8(rgba,off+c)))*16777619)&0xffffffff
-      }
-   } }
+         def int off=4*(x+W*y)
+         for c in range(3) {
+            hash=((hash^int(load8(rgba,off+c)))*16777619)&0xffffffff
+         }
+      } }
    free(rgba)
    hash
 }
@@ -89,6 +89,7 @@ for variant in ["cards","lightmap","probes","photons","prt"] {
    free(atlas)
    assert(world.release(cache),"release static method representation")
 }
+
 def probe=world.create(source,tree,"probes")
 def coarse=world.bake(probe,32)
 def fine=world.bake(probe,1200)
@@ -112,7 +113,6 @@ free(scrolled,restored)
 assert(gfx.texture_destroy(coarse_tex) && gfx.texture_destroy(fine_tex),"clipmap GPU cleanup")
 free(coarse) free(fine)
 world.release(probe)
-
 def prt=world.create(source,tree,"prt")
 def sun_high=world.bake(prt,400,[0.0,1.0,0.0])
 def sun_low=world.bake(prt,400,[0.0,-1.0,0.0])

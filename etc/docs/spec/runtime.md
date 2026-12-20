@@ -299,7 +299,7 @@ and read-until operations.
 On the browser target, `core.os.time.msleep(ms)` uses the runner's Asyncify
 bridge to yield to the browser event loop and resume the suspended Wasm stack
 after the delay. It does not block the browser thread. The fixture
-`etc/labs/tests/lang/interop/web/time.nshape:test_time_sleep` verifies this behavior.
+`etc/labs/tests/lang/interop/ny/web/time.nshape:test_time_sleep` verifies this behavior.
 
 ### Threads and mutexes
 

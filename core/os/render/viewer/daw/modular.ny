@@ -1,6 +1,6 @@
 ;; A view of the actual DAW processing plan. Nodes are projections of the
 ;; project, not a second DSP graph. All changes go through the session.
-module core.os.render.viewer.daw.modular(graph,draw,draw_source,soundfont_active,chain,set_chain,add_slot,move_slot,remove_slot,set_route,connect_route,remove_route,set_send,select_patch)
+module core.os.render.viewer.daw.modular(layer_controls,playback_controls,graph,draw,draw_source,soundfont_active,chain,set_chain,add_slot,move_slot,remove_slot,set_route,connect_route,remove_route,set_send,select_patch)
 use core
 use core.math (min,max)
 use core.str as str
@@ -120,7 +120,7 @@ fn connect_route(dict s,int lane,int source,int target,f64 depth=0.25) int {
 
 fn set_send(dict s,int lane,int destination,f64 level) bool {
    if !_valid_lane(lane) || destination<0 || destination>=8 || destination==lane ||
-      !(level>=0.0 && level<=1.0) { return false }
+   !(level>=0.0 && level<=1.0) { return false }
    def tracks=s["doc"]["tracks"]
    def sends=tracks[lane]["sends"]
    def old=sends[destination]
@@ -180,6 +180,7 @@ fn _rack_count(list slots) str { to_str(slots.len)+" / "+to_str(rack.slots)+" in
 ;; These overrides are published only by the pitched native oscillator
 ;; patches. Other sources retain their original algorithms.
 def list _wave_names=["Original","Sine","Triangle","Saw","Pulse"]
+
 fn _pitched(int patch) bool { patch>=1 && patch<=7 }
 
 fn _native(dict s,int lane) dict {
@@ -235,6 +236,8 @@ fn _signal(dict s,int lane,dict g,int columns) {
       mut str description=tl.patches[patch]
       def int wave=int(t.get("osc_wave",0))
       if _pitched(patch) && wave>0 && wave<_wave_names.len { description+=" · "+_wave_names[wave] }
+      if _pitched(patch) && int(t.get("layer_wave",0))>0 { description+=" + "+_wave_names[int(t["layer_wave"])] }
+      if patch==11 && !t.get("one_shot",false) { description+=[""," · Loop"," · Ping pong"][int(t.get("sample_loop",0))] }
       entries=entries.append(_node("osc",source,description+" · "+to_str(unison)+" unison","osc","audio",float(unison)/8.0))
       entries=entries.append(_node("env","Amplitude","A "+to_str(int(float(t["attack"])*1000.0))+" ms · S "+_pct(t["sustain"]),"env","audio",float(t["sustain"])))
       mut str filter_detail=_pct(t["tone"])+" cutoff"
@@ -282,8 +285,8 @@ fn _routing(dict s,int lane,dict g,int columns) {
    def native=_native(s,lane)
    if native["instrument"].len>0 && !native["staged"] {
       _chain(g,[_node("direct","Native instrument","Master plug-in path","native","plugin"),
-         _node("master","Master chain","Configured native master FX","native","plugin"),
-         _node("device","Output","Audio device","output")],columns,[],"Direct output")
+            _node("master","Master chain","Configured native master FX","native","plugin"),
+            _node("device","Output","Audio device","output")],columns,[],"Direct output")
       g["note"]="This native instrument is mixed outside the internal track sends and group buses."
       return
    }
@@ -302,17 +305,17 @@ fn _routing(dict s,int lane,dict g,int columns) {
    ;; and delay-return strip. A zero send is editable, but has no active edge.
    def send_kind=float(t["send"])>0.0 ? "audio" : "inactive"
    _chain(g,[_node("delayTap",tap,"Delay send "+_pct(t["send"]),"delayLevel"),
-      _node("delaySendFX","Send FX",_rack_count(t["send_rack"]),"rack6"),
-      _node("delay","Delay",to_str(int(s["doc"]["delay_ms"]))+" ms","delay"),
-      _node("delayReturn","Delay return",_rack_count(chain(s,lane,3)),"rack3"),
-      _node("delayMix","Master sum","Mixes into master before its FX","rack4")],columns,[send_kind,send_kind,send_kind,send_kind],"Delay send")
+         _node("delaySendFX","Send FX",_rack_count(t["send_rack"]),"rack6"),
+         _node("delay","Delay",to_str(int(s["doc"]["delay_ms"]))+" ms","delay"),
+         _node("delayReturn","Delay return",_rack_count(chain(s,lane,3)),"rack3"),
+         _node("delayMix","Master sum","Mixes into master before its FX","rack4")],columns,[send_kind,send_kind,send_kind,send_kind],"Delay send")
    def list sends=t["sends"]
    for i in range(8) {
       if i==lane || float(sends[i])<=0.0 { continue }
       def id="aux"+to_str(i)
       def label=i<tl.TRACKS ? _track(s,i)["name"] : rack.labels[i-5]
       _chain(g,[_node(id+"src",tap,_pct(sends[i])+" auxiliary send",id,"audio",float(sends[i])),
-         _node(id+"dst",label,i<tl.TRACKS ? "Before destination track FX" : "Group bus",id)],columns,[],"Auxiliary "+to_str(i+1))
+            _node(id+"dst",label,i<tl.TRACKS ? "Before destination track FX" : "Group bus",id)],columns,[],"Auxiliary "+to_str(i+1))
    }
 }
 
@@ -349,7 +352,7 @@ fn graph(dict s,int lane,int view=0,int strip=0,int columns=3) dict {
    g
 }
 
-fn _color(str role) str {
+fn _wire_role(str role) str {
    role=="control" ? "info" : (role=="modulation" ? "accent" : (role=="plugin" ? "warn" : (role=="inactive" ? "text_faint" : "ok")))
 }
 
@@ -361,7 +364,7 @@ fn _rect(dict n,f64 x,f64 y,f64 width,f64 height,f64 gap,list tops) list {
 ;; links are also dashed so the graph does not depend on color alone.
 fn _segment(f64 x,f64 y,f64 length,bool horizontal,str kind,f64 z) {
    if length<=0.0 { return }
-   def c=gui.theme_color(_color(kind))
+   def c=gui.theme_color(_wire_role(kind))
    def f64 t=max(1.0,1.8*z)
    if kind=="control" || kind=="inactive" {
       mut f64 at=0.0
@@ -380,13 +383,13 @@ fn _segment(f64 x,f64 y,f64 length,bool horizontal,str kind,f64 z) {
 fn _terminal(f64 x,f64 y,str kind,f64 z) {
    ;; A colored ring surrounds a recessed socket. The inner core is the
    ;; actual cable color, distinct from the card and the focus outline.
-   def list ink=gui.theme_color(_color(kind))
+   def list ink=gui.theme_color(_wire_role(kind))
    _=paint.handle(x,y,5.0*z,gui.theme_color("window"),ink)
    _=paint.rounded([x-1.6*z,y-1.6*z,3.2*z,3.2*z],1.6*z,ink)
 }
 
 fn _arrow(f64 x,f64 y,int dx,int dy,str kind,f64 z) {
-   def c=gui.theme_color(_color(kind))
+   def c=gui.theme_color(_wire_role(kind))
    def f64 back=4.5*z
    def f64 side=3.0*z
    if dx!=0 { _=paint.stroke([[x-float(dx)*back,y-side],[x,y],[x-float(dx)*back,y+side]],c,1.7*z) }
@@ -408,7 +411,7 @@ fn _wire(list a,list b,str kind,f64 z) {
          def f64 d=abs(to-from)*0.42
          def f64 bend=4.0*z
          _=paint.curve(from,ay,from+float(dx)*d,ay+bend,to-float(dx)*d,ay+bend,to,ay,gui.theme_color("window"),4.5*z)
-         _=paint.curve(from,ay,from+float(dx)*d,ay+bend,to-float(dx)*d,ay+bend,to,ay,gui.theme_color(_color(kind)),2.3*z)
+         _=paint.curve(from,ay,from+float(dx)*d,ay+bend,to-float(dx)*d,ay+bend,to,ay,gui.theme_color(_wire_role(kind)),2.3*z)
       }
       _arrow((from+to)*0.5+float(dx)*2.0*z,ay+(kind=="control" || kind=="inactive" ? 0.0 : 3.0*z),dx,0,kind,z)
    } else {
@@ -541,7 +544,7 @@ fn _canvas(dict s,dict g,f64 scale,bool compact=false) str {
    for i in range(nodes.len) {
       def dict n=nodes[i]
       def rect=rects[n["id"]]
-      def role=_color(n["role"])
+      def role=_wire_role(n["role"])
       def bool active=n["select"]==nodes[selected]["select"]
       if gui.button_at("node_"+n["id"],"",rect,hit_style,false,active,false,n["label"]+" · "+n["detail"]) {
          selected=i
@@ -585,6 +588,70 @@ fn _optional_slider(dict s,dict t,str field,str label,f64 fallback=0.0,f64 lo=0.
    def f64 value=float(t.get(field,fallback))
    def f64 next=gui.slider_float(field,label,value,lo,hi)
    if next!=value { session.update(s,t,field,next) }
+}
+
+;; Both the compact panel and the graph edit the same optional parameters.
+fn _motion_link(dict s,int target,str label,f64 depth) {
+   def int lane=int(s["track"])
+   def list routes=_track(s,lane)["routes"]
+   def int existing=_pair_index(routes,0,target)
+   gui.begin_disabled(existing<0 && routes.len>=mod.limit)
+   if gui.button("layer_lfo"+to_str(target),(existing<0 ? "+ " : "")+label,0.0) {
+      def int index=connect_route(s,lane,0,target,depth)
+      if index>=0 {
+         s["synth_front"]=false
+         _show_view(s,1,0,"mod"+to_str(index))
+      }
+   }
+   gui.tooltip((existing<0 ? "Connect a sine LFO to " : "Edit the sine LFO on ")+mod.targets[target])
+   gui.end_disabled()
+}
+
+fn layer_controls(dict s,dict t) {
+   def int old=int(t.get("layer_wave",0))
+   def int wave=gui.combo_box("layer_wave","Oscillator B",["Off","Sine","Triangle","Saw","Pulse"],old)
+   if wave!=old {
+      if old==0 && float(t.get("layer_mix",0.0))==0.0 { t["layer_mix"]=0.35 }
+      session.update(s,t,"layer_wave",wave)
+   }
+   if wave==0 {
+      if int(t.get("osc_wave",0))==4 { _motion_link(s,9,"Pulse motion",0.20) }
+      return
+   }
+   def int mode=int(t.get("layer_mode",0))
+   def int next=gui.combo_box("layer_mode","Combine",["Crossfade","Ring multiply","Clipped sum"],mode)
+   if next!=mode { session.update(s,t,"layer_mode",next) }
+   _optional_slider(s,t,"layer_mix","Osc B mix")
+   def f64 tune=float(t.get("layer_tune",0.0))
+   def f64 pitch=gui.drag_float("layer_tune","B · semitones",tune,0.01,-36.0,36.0,2)
+   if pitch!=tune { session.update(s,t,"layer_tune",pitch) }
+   gui.layout_row([0.0,0.0,0.0,0.0],3.0*gui.scale())
+   for interval in [-12,0,7,12] {
+      if gui.button("tune"+to_str(interval),to_str(interval),0.0) { session.update(s,t,"layer_tune",float(interval)) }
+      gui.tooltip("Tune oscillator B to "+to_str(interval)+" semitones")
+   }
+   if wave==4 && int(t.get("osc_wave",0))!=4 { _optional_slider(s,t,"pulse_width","Pulse width",0.5,0.05,0.95) }
+   if gui.remaining_w()>=245.0*gui.scale() { gui.layout_row([0.0,0.0],4.0*gui.scale()) }
+   _motion_link(s,8,"Mix LFO",0.23)
+   _motion_link(s,10,"Vibrato",0.012)
+   if wave==4 || int(t.get("osc_wave",0))==4 { _motion_link(s,9,"Pulse motion",0.20) }
+}
+
+fn playback_controls(dict s,dict t) {
+   def int patch=int(t["patch"])
+   if patch==11 {
+      session.update(s,t,"one_shot",gui.checkbox("oneShot","One shot",t["one_shot"]))
+      if !t["one_shot"] {
+         def int old=int(t.get("sample_loop",0))
+         def int mode=gui.combo_box("sample_loop","While held",["Play once","Loop selection","Ping pong"],old)
+         if mode!=old { session.update(s,t,"sample_loop",mode) }
+      }
+      _slider(s,t,"stretch","Stretch",0.25,4.0)
+   }
+   if patch==8 || (patch==11 && (float(t["stretch"])!=1.0 || t["warp_markers"].len>0)) {
+      _optional_slider(s,t,"grain_ms","Grain length · ms",64.0,8.0,240.0)
+   }
+   if patch==8 && t["sample"]!="" { _optional_slider(s,t,"grain_scan","Scan speed",0.45,0.0,2.0) }
 }
 
 fn _pairs(dict s,dict t,list specs) {
@@ -731,11 +798,10 @@ fn _signal_controls(dict s,int lane,str node) {
          _slider(s,t,"start","Start",0.0,float(t["end"])-0.001)
          _slider(s,t,"end","End",float(t["start"])+0.001,1.0)
          if patch==11 {
-            session.update(s,t,"one_shot",gui.checkbox("oneShot","One shot",t["one_shot"]))
-            _slider(s,t,"stretch","Stretch",0.25,4.0)
             session.update(s,t,"choke",gui.combo_box("choke","Choke group",["Off","1","2","3","4","5","6","7","8"],t["choke"]))
          }
       }
+      playback_controls(s,t)
       if patch==8 || patch==11 || patch==12 {
          if gui.button("sampleEdit",t["sample"]=="" ? "Import sample" : "Sample / key zones") { _sound_inspector(s,lane) }
          if t["sample"]=="" { gui.text_colored("Add a sample for this source.","text_dim") }
@@ -747,6 +813,7 @@ fn _signal_controls(dict s,int lane,str node) {
          if picked!=wave { session.update(s,t,"osc_wave",picked) }
          if picked==4 { _optional_slider(s,t,"pulse_width","Pulse width",0.5,0.05,0.95) }
          _optional_slider(s,t,"sub","Sub oscillator")
+         layer_controls(s,t)
       }
       if patch!=0 && patch!=9 && patch!=10 && patch!=11 {
          _parameter_section("Voicing")
@@ -842,6 +909,12 @@ fn _mod_controls(dict s,int lane,str node) {
    if target==5 {
       gui.text_colored((patch>=1 && patch<=7) || patch==12 ? "Full depth: up to an octave of oscillator pitch" : "Oscillator pitch is inactive for this source", "text_dim")
    } elif target==7 && int(t["unison"])<=1 { gui.text_colored("Detune requires multiple unison voices", "text_dim") }
+   if (target==8 || target==10) && (!_pitched(patch) || int(t.get("layer_wave",0))==0) {
+      gui.text_colored("Enable oscillator B in Source to hear this route.","text_dim")
+   }
+   if target==9 && (!_pitched(patch) || (int(t.get("osc_wave",0))!=4 && int(t.get("layer_wave",0))!=4)) {
+      gui.text_colored("Select Pulse on oscillator A or B.","text_dim")
+   }
    r["math"]=gui.combo_box("shape","Shape",mod.operations,r["math"])
    r["polarity"]=gui.combo_box("polarity","Polarity",mod.polarities,int(r.get("polarity",0)))
    r["depth"]=gui.slider_float("depth","Depth",float(r["depth"]),-1.0,1.0)

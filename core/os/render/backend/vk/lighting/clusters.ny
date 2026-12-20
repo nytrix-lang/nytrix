@@ -9,12 +9,15 @@ use core.mem
 use core.math
 
 fn light_max() int { 128 }
+
 fn ubo_size() int { 14896 }
 
 ;; -1 restores environment defaults. Bits 0/1/2 select clusters, GPU binning
 ;; and candidate visualization respectively. Full evaluation is flag 0.
 mut int _flags=-1
+
 fn set_flags(int value) { _flags=value<0 ? -1 : (value&7) }
+
 fn flags() int { _flags }
 
 ;; Preserve the legacy first eight lights and all existing scene fields.
@@ -27,7 +30,9 @@ def _CELLS=6608
 def _GRID=8
 
 fn _pos(int i) int { i<8 ? i*16 : _EXTRA+(i-8)*48 }
+
 fn _col(int i) int { i<8 ? 128+i*16 : _EXTRA+(i-8)*48+16 }
+
 fn _dir(int i) int { i<8 ? 256+i*16 : _EXTRA+(i-8)*48+32 }
 
 fn pack(ptr dst, ptr src, int i, f64 exposure) {

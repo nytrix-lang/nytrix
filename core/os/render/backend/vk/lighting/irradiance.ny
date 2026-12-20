@@ -34,214 +34,211 @@ fn _node_count(int depth) int {
 fn _shader() str {
    "
    #version 450
-   layout(local_size_x=64,local_size_y=1,local_size_z=1) in;
-   layout(push_constant) uniform PC { uint phase; } pc;
+   layout(local_size_x=64,local_size_y=1,local_size_z=1) in ;
+   layout(push_constant) uniform PC { uint phase ; } pc;
    layout(std430,binding=0) buffer Source {
-      uint res, depth, budget, total;
-      uint voxels[];
-   } src;
+   uint res, depth, budget, total ;
+   uint voxels[] ;
+   } src ;
    struct Metric {
-      uint quota, count;
-      float r,g,b,coverage,delta,demand;
-      uint childIndex, mapped;
-   };
-   layout(std430,binding=1) buffer Metrics { Metric nodes[]; } tree;
+   uint quota, count ;
+   float r,g,b,coverage,delta,demand ;
+   uint childIndex, mapped ;
+   } ;
+   layout(std430,binding=1) buffer Metrics { Metric nodes[] ; } tree;
    struct Live {
-      uint depth,ix,iy,iz,child,source;
-      float r,g,b,coverage;
-      uint spare0,spare1,spare2,spare3,spare4,spare5;
-   };
+   uint depth,ix,iy,iz,child,source ;
+   float r,g,b,coverage ;
+   uint spare0,spare1,spare2,spare3,spare4,spare5 ;
+   } ;
    layout(std430,binding=2) buffer Result {
-      uint used, capacity, stageMask, status;
-      Live live[];
-   } result;
-
+   uint used, capacity, stageMask, status ;
+   Live live[] ;
+   } result ;
    uint pow8(uint exp) {
-      uint n=1u;
-      for(uint k=0u;k<exp;k++) n*=8u;
-      return n;
+   uint n=1u ;
+   for(uint k=0u ;k<exp;k++) n*=8u;
+   return n ;
    }
    uint levelStart(uint level) {
-      uint first=0u, width=1u;
-      for(uint k=0u;k<level;k++){first+=width;width*=8u;}
-      return first;
+   uint first=0u, width=1u ;
+   for(uint k=0u ;k<level;k++){first+=width;width*=8u;}
+   return first ;
    }
    uvec3 coords(uint local,uint level) {
-      uvec3 c=uvec3(0u);
-      for(uint k=0u;k<level;k++) {
-         uint oct=(local >> (3u*(level-1u-k)))&7u;
-         c=c*2u+uvec3(oct&1u,(oct>>1u)&1u,(oct>>2u)&1u);
-      }
-      return c;
+   uvec3 c=uvec3(0u) ;
+   for(uint k=0u ;k<level;k++) {
+   uint oct=(local >> (3u*(level-1u-k)))&7u ;
+   c=c*2u+uvec3(oct&1u,(oct>>1u)&1u,(oct>>2u)&1u) ;
+   }
+   return c ;
    }
    void metrics() {
-      uint lane=gl_LocalInvocationID.x;
-      for(int level=int(src.depth);level>=0;level--) {
-         uint first=levelStart(uint(level)), width=pow8(uint(level));
-         for(uint local=lane;local<width;local+=64u) {
-            uint id=first+local;
-            tree.nodes[id].quota=0u;
-            tree.nodes[id].childIndex=0xffffffffu;
-            tree.nodes[id].mapped=0xffffffffu;
-            if(level==int(src.depth)) {
-               uvec3 cell=coords(local,uint(level));
-               uint scale=1u<<uint(level);
-               uvec3 lo=cell*src.res/scale;
-               uvec3 hi=(cell+uvec3(1u))*src.res/scale;
-               uint volume=(hi.x-lo.x)*(hi.y-lo.y)*(hi.z-lo.z);
-               vec4 sum=vec4(0.0);
-               for(uint z=lo.z;z<hi.z;z++) {
-                  for(uint y=lo.y;y<hi.y;y++) {
-                     for(uint x=lo.x;x<hi.x;x++) {
-                        uint word=src.voxels[x+src.res*(y+src.res*z)];
-                        if((word>>24u)!=0u) {
-                           vec3 rgb=vec3(float(word&255u),float((word>>8u)&255u),
-                              float((word>>16u)&255u))*(1.0/255.0);
-                           sum+=vec4(rgb*rgb,1.0);
-                        }
-                     }
-                  }
-               }
-               sum/=float(max(1u,volume));
-               tree.nodes[id].count=volume;
-               tree.nodes[id].r=sum.r;
-               tree.nodes[id].g=sum.g;
-               tree.nodes[id].b=sum.b;
-               tree.nodes[id].coverage=sum.a;
-               tree.nodes[id].delta=0.0;
-               tree.nodes[id].demand=0.0;
-            } else {
-               uint child=8u*id+1u, count=0u;
-               vec4 sum=vec4(0.0);
-               float downstream=0.0;
-               for(uint k=0u;k<8u;k++) {
-                  Metric c=tree.nodes[child+k];
-                  count+=c.count;
-                  sum+=vec4(c.r,c.g,c.b,c.coverage)*float(c.count);
-                  downstream+=c.demand;
-               }
-               sum/=float(max(count,1u));
-               float delta=0.0;
-               for(uint k=0u;k<8u;k++) {
-                  Metric c=tree.nodes[child+k];
-                  vec4 diff=abs(vec4(c.r,c.g,c.b,c.coverage)-sum);
-                  delta+=float(c.count)/float(max(count,1u)) *
-                     (diff.r+diff.g+diff.b+0.24*diff.a);
-               }
-               tree.nodes[id].count=count;
-               tree.nodes[id].r=sum.r;
-               tree.nodes[id].g=sum.g;
-               tree.nodes[id].b=sum.b;
-               tree.nodes[id].coverage=sum.a;
-               tree.nodes[id].delta=delta;
-               tree.nodes[id].demand=delta+0.7*downstream;
-            }
-         }
-         memoryBarrierBuffer();
-         barrier();
-      }
-      if(lane==0u) {
-         result.used=0u;
-         result.capacity=min(src.budget,src.total);
-         result.stageMask=1u;
-         result.status=0u;
-      }
+   uint lane=gl_LocalInvocationID.x ;
+   for(int level=int(src.depth) ;level>=0;level--) {
+   uint first=levelStart(uint(level)), width=pow8(uint(level)) ;
+   for(uint local=lane ;local<width;local+=64u) {
+   uint id=first+local ;
+   tree.nodes[id].quota=0u ;
+   tree.nodes[id].childIndex=0xffffffffu ;
+   tree.nodes[id].mapped=0xffffffffu ;
+   if level==int(src.depth) {
+   uvec3 cell=coords(local,uint(level)) ;
+   uint scale=1u<<uint(level) ;
+   uvec3 lo=cell*src.res/scale ;
+   uvec3 hi=(cell+uvec3(1u))*src.res/scale ;
+   uint volume=(hi.x-lo.x)*(hi.y-lo.y)*(hi.z-lo.z) ;
+   vec4 sum=vec4(0.0) ;
+   for(uint z=lo.z ;z<hi.z;z++) {
+   for(uint y=lo.y ;y<hi.y;y++) {
+   for(uint x=lo.x ;x<hi.x;x++) {
+   uint word=src.voxels[x+src.res*(y+src.res*z)] ;
+   if (word>>24u)!=0u {
+   vec3 rgb=vec3(float(word&255u),float((word>>8u)&255u),
+   float((word>>16u)&255u))*(1.0/255.0) ;
+   sum+=vec4(rgb*rgb,1.0) ;
    }
-
+   }
+   }
+   }
+   sum/=float(max(1u,volume)) ;
+   tree.nodes[id].count=volume ;
+   tree.nodes[id].r=sum.r ;
+   tree.nodes[id].g=sum.g ;
+   tree.nodes[id].b=sum.b ;
+   tree.nodes[id].coverage=sum.a ;
+   tree.nodes[id].delta=0.0 ;
+   tree.nodes[id].demand=0.0 ;
+   } else {
+   uint child=8u*id+1u, count=0u ;
+   vec4 sum=vec4(0.0) ;
+   float downstream=0.0 ;
+   for(uint k=0u ;k<8u;k++) {
+   Metric c=tree.nodes[child+k] ;
+   count+=c.count ;
+   sum+=vec4(c.r,c.g,c.b,c.coverage)*float(c.count) ;
+   downstream+=c.demand ;
+   }
+   sum/=float(max(count,1u)) ;
+   float delta=0.0 ;
+   for(uint k=0u ;k<8u;k++) {
+   Metric c=tree.nodes[child+k] ;
+   vec4 diff=abs(vec4(c.r,c.g,c.b,c.coverage)-sum) ;
+   delta+=float(c.count)/float(max(count,1u)) *
+   (diff.r+diff.g+diff.b+0.24*diff.a) ;
+   }
+   tree.nodes[id].count=count ;
+   tree.nodes[id].r=sum.r ;
+   tree.nodes[id].g=sum.g ;
+   tree.nodes[id].b=sum.b ;
+   tree.nodes[id].coverage=sum.a ;
+   tree.nodes[id].delta=delta ;
+   tree.nodes[id].demand=delta+0.7*downstream ;
+   }
+   }
+   memoryBarrierBuffer() ;
+   barrier() ;
+   }
+   if lane==0u {
+   result.used=0u ;
+   result.capacity=min(src.budget,src.total) ;
+   result.stageMask=1u ;
+   result.status=0u ;
+   }
+   }
    uint potentialCount(uint depth) {
-      uint total=1u, width=1u;
-      for(uint k=0u;k<depth;k++) {width*=8u;total+=width;}
-      return total;
+   uint total=1u, width=1u ;
+   for(uint k=0u ;k<depth;k++) {width*=8u;total+=width;}
+   return total ;
    }
    void plan() {
-      if(gl_LocalInvocationID.x!=0u) return;
-      uint budget=min(src.budget,src.total);
-      budget=1u+8u*((budget-1u)/8u);
-      tree.nodes[0].quota=budget;
-      uint breadth=1u, end=1u, level=0u;
-      for(uint node=0u;node<src.total;node++) {
-         while(node>=end) {breadth*=8u;end+=breadth;level++;}
-         uint grant=tree.nodes[node].quota;
-         if(grant<9u || level>=src.depth) continue;
-         uint splitSlots=(grant-9u)/8u;
-         uint capacity=(potentialCount(src.depth-level-1u)-1u)/8u;
-         uint first=8u*node+1u;
-         float sum=0.0;
-         for(uint oct=0u;oct<8u;oct++) {
-            sum+=max(0.000001,tree.nodes[first+oct].demand);
-         }
-         float prefix=0.0;
-         uint allotted=0u;
-         uint quotas[8];
-         for(uint oct=0u;oct<8u;oct++) {
-            prefix+=max(0.000001,tree.nodes[first+oct].demand);
-            uint next=uint(float(splitSlots)*prefix/sum);
-            uint slots=min(capacity,next>allotted ? next-allotted : 0u);
-            quotas[oct]=slots;
-            allotted+=slots;
-         }
-         uint spare=splitSlots-allotted;
-         for(uint attempt=0u;attempt<splitSlots && spare>0u;attempt++) {
-            bool progress=false;
-            for(uint oct=0u;oct<8u;oct++) {
-               if(spare>0u && quotas[oct]<capacity) {
-                  quotas[oct]++;
-                  spare--;
-                  progress=true;
-               }
-            }
-            if(!progress) break;
-         }
-         for(uint oct=0u;oct<8u;oct++) {
-            tree.nodes[first+oct].quota=1u+8u*quotas[oct];
-         }
-      }
-      result.capacity=budget;
-      result.stageMask|=2u;
+   if (gl_LocalInvocationID.x!=0u) return ;
+   uint budget=min(src.budget,src.total) ;
+   budget=1u+8u*((budget-1u)/8u) ;
+   tree.nodes[0].quota=budget ;
+   uint breadth=1u, end=1u, level=0u ;
+   for(uint node=0u ;node<src.total;node++) {
+   while node>=end {breadth*=8u ;end+=breadth;level++;}
+   uint grant=tree.nodes[node].quota ;
+   if (grant<9u || level>=src.depth) continue ;
+   uint splitSlots=(grant-9u)/8u ;
+   uint capacity=(potentialCount(src.depth-level-1u)-1u)/8u ;
+   uint first=8u*node+1u ;
+   float sum=0.0 ;
+   for(uint oct=0u ;oct<8u;oct++) {
+   sum+=max(0.000001,tree.nodes[first+oct].demand) ;
    }
-
+   float prefix=0.0 ;
+   uint allotted=0u ;
+   uint quotas[8] ;
+   for(uint oct=0u ;oct<8u;oct++) {
+   prefix+=max(0.000001,tree.nodes[first+oct].demand) ;
+   uint next=uint(float(splitSlots)*prefix/sum) ;
+   uint slots=min(capacity,next>allotted ? next-allotted : 0u) ;
+   quotas[oct]=slots ;
+   allotted+=slots ;
+   }
+   uint spare=splitSlots-allotted ;
+   for(uint attempt=0u ;attempt<splitSlots && spare>0u;attempt++) {
+   bool progress=false ;
+   for(uint oct=0u ;oct<8u;oct++) {
+   if spare>0u && quotas[oct]<capacity {
+   quotas[oct]++ ;
+   spare-- ;
+   progress=true ;
+   }
+   }
+   if (!progress) break ;
+   }
+   for(uint oct=0u ;oct<8u;oct++) {
+   tree.nodes[first+oct].quota=1u+8u*quotas[oct] ;
+   }
+   }
+   result.capacity=budget ;
+   result.stageMask|=2u ;
+   }
    void outputNode(uint liveIndex,uint potentialIndex,uint depth,uvec3 cell) {
-      Metric m=tree.nodes[potentialIndex];
-      result.live[liveIndex].depth=depth;
-      result.live[liveIndex].ix=cell.x;
-      result.live[liveIndex].iy=cell.y;
-      result.live[liveIndex].iz=cell.z;
-      result.live[liveIndex].child=0xffffffffu;
-      result.live[liveIndex].source=potentialIndex;
-      result.live[liveIndex].r=m.r;
-      result.live[liveIndex].g=m.g;
-      result.live[liveIndex].b=m.b;
-      result.live[liveIndex].coverage=m.coverage;
-      tree.nodes[potentialIndex].mapped=liveIndex;
+   Metric m=tree.nodes[potentialIndex] ;
+   result.live[liveIndex].depth=depth ;
+   result.live[liveIndex].ix=cell.x ;
+   result.live[liveIndex].iy=cell.y ;
+   result.live[liveIndex].iz=cell.z ;
+   result.live[liveIndex].child=0xffffffffu ;
+   result.live[liveIndex].source=potentialIndex ;
+   result.live[liveIndex].r=m.r ;
+   result.live[liveIndex].g=m.g ;
+   result.live[liveIndex].b=m.b ;
+   result.live[liveIndex].coverage=m.coverage ;
+   tree.nodes[potentialIndex].mapped=liveIndex ;
    }
    void emit() {
-      if(gl_LocalInvocationID.x!=0u) return;
-      result.used=1u;
-      outputNode(0u,0u,0u,uvec3(0u));
-      uint breadth=1u,end=1u,level=0u;
-      for(uint node=0u;node<src.total;node++) {
-         while(node>=end) {breadth*=8u;end+=breadth;level++;}
-         if(tree.nodes[node].quota<9u || level>=src.depth) continue;
-         uint next=result.used;
-         if(next+8u>result.capacity) {result.status=1u;break;}
-         result.used=next+8u;
-         uint mapping=tree.nodes[node].mapped;
-         result.live[mapping].child=next;
-         uint local=node-levelStart(level);
-         uvec3 cell=coords(local,level);
-         uint first=8u*node+1u;
-         for(uint oct=0u;oct<8u;oct++) {
-            uvec3 childCell=2u*cell+uvec3(oct&1u,(oct>>1u)&1u,(oct>>2u)&1u);
-            outputNode(next+oct,first+oct,level+1u,childCell);
-         }
-      }
-      result.stageMask|=4u;
-      if(result.used!=result.capacity) result.status=2u;
+   if (gl_LocalInvocationID.x!=0u) return ;
+   result.used=1u ;
+   outputNode(0u,0u,0u,uvec3(0u)) ;
+   uint breadth=1u,end=1u,level=0u ;
+   for(uint node=0u ;node<src.total;node++) {
+   while node>=end {breadth*=8u ;end+=breadth;level++;}
+   if (tree.nodes[node].quota<9u || level>=src.depth) continue ;
+   uint next=result.used ;
+   if next+8u>result.capacity {result.status=1u ;break;}
+   result.used=next+8u ;
+   uint mapping=tree.nodes[node].mapped ;
+   result.live[mapping].child=next ;
+   uint local=node-levelStart(level) ;
+   uvec3 cell=coords(local,level) ;
+   uint first=8u*node+1u ;
+   for(uint oct=0u ;oct<8u;oct++) {
+   uvec3 childCell=2u*cell+uvec3(oct&1u,(oct>>1u)&1u,(oct>>2u)&1u) ;
+   outputNode(next+oct,first+oct,level+1u,childCell) ;
+   }
+   }
+   result.stageMask|=4u ;
+   if (result.used!=result.capacity) result.status=2u ;
    }
    void main() {
-      if(pc.phase==0u) metrics();
-      else if(pc.phase==1u) plan();
-      else if(pc.phase==2u) emit();
+   if (pc.phase==0u) metrics() ;
+   else if (pc.phase==1u) plan() ;
+   else if (pc.phase==2u) emit() ;
    }
    "
 }
@@ -306,7 +303,6 @@ fn _init(ptr ctx) bool {
    destroy_shader_module(_device,shader,0)
    if built!=0 { return false }
    if timing { print("[bake:gpu] shader",float(compiled-started)/1e6,"pipeline",float(ticks()-compiled)/1e6) }
-
    def int res=int(load32(ctx,112))
    def int total=int(load32(ctx,116))
    def int capacity=int(load32(ctx,120))
@@ -319,7 +315,6 @@ fn _init(ptr ctx) bool {
    def output=mapped_commands(16+LIVE_BYTES*capacity)
    if !output { return false }
    memcpy(ctx+88,output,24) free(output)
-
    memset(p,0,512)
    ;; One VkDescriptorPoolSize entry, containing three STORAGE_BUFFER
    ;; descriptors. poolSizeCount=1, NOT 3 (which would read uninitialized
@@ -351,8 +346,8 @@ fn create(ptr source) ptr {
    if !available() || !source { return 0 }
    def int res=int(load32(source,8)), tiles=int(load32(source,12))
    if res<2 || res>64 || tiles<1 || tiles>8 || tiles*tiles<res ||
-      int(load32(source,0))!=tiles*res ||
-      int(load32(source,4))!=res*int((res+tiles-1)/tiles) { return 0 }
+   int(load32(source,0))!=tiles*res ||
+   int(load32(source,4))!=res*int((res+tiles-1)/tiles) { return 0 }
    mut int depth=0
    while depth<5 && (1<<(depth+1))<=res { depth+=1 }
    def ptr ctx=zalloc(256)
@@ -400,7 +395,6 @@ fn run(ptr ctx,ptr source,int budget,int screen_pixels) dict {
    def ptr output=load64(ctx,104)
    memset(metrics,0,METRIC_BYTES*count)
    memset(output,0,16+LIVE_BYTES*grant)
-
    def cb=_ensure_upload_cb()
    if !_begin_upload_cb(cb) { return {} }
    def layout_handle=load64_h(ctx,8)

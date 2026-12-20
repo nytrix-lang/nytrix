@@ -337,7 +337,7 @@ fn _trusted_top(str dir, ptr buf, bool shared) bool {
    ;; A sticky directory prevents other writers from replacing the user's
    ;; Trash. Its owner must also be trusted to keep that directory in place.
    (mode & 61440) == 16384 && (owner == 0 || owner == uid()) &&
-      ((mode & 512) != 0 || (!shared && (mode & 18) == 0))
+   ((mode & 512) != 0 || (!shared && (mode & 18) == 0))
 }
 
 fn _trash_root(str root, str top, bool create) bool {
@@ -487,8 +487,8 @@ fn _original(str file, list location) str {
    mut statx = 332
    #aarch64 { statx = 291 } #endif
    if sys.syscall(statx, fd, "", 4096, 2047, info) != 0 ||
-      (load16(info, 28) & 61440) != 32768 || load32(info, 20) != uid() ||
-      (load16(info, 28) & 18) != 0 { return "" }
+   (load16(info, 28) & 61440) != 32768 || load32(info, 20) != uid() ||
+   (load16(info, 28) & 18) != 0 { return "" }
    def ptr buf = bytes_new_raw(16386)
    if !buf { return "" }
    mut int n = 0
@@ -668,7 +668,7 @@ fn _move(str action, list row, str stamp,ptr stop=0) int {
       } else {
          meta_id = identity(meta)
          if meta_id == "" || _mount(src) != _mount(path.dirname(src)) || _original(src, location) != dest ||
-            identity(meta) != meta_id { return -116 }
+         identity(meta) != meta_id { return -116 }
       }
    }
    ;; Local Trash never falls back to copying across an unexpected mount.

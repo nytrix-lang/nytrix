@@ -22,7 +22,7 @@ fn _stat(int fd, ptr info) bool {
    mut number = 332
    #aarch64 { number = 291 } #endif
    sys.syscall(number, fd, "", 4096, 2047, info) == 0 &&
-      (load32(info, 0) & 2047) == 2047
+   (load32(info, 0) & 2047) == 2047
 }
 
 fn source_info(int fd) dict {
@@ -160,7 +160,7 @@ fn _decode(str record, str key, str head) dict {
    def pixel_len = load32(body, 4)
    def points_len = load32(body, 8)
    if meta_len < 1 || meta_len > max_metadata || pixel_len < 0 || points_len < 0 ||
-      12 + meta_len + pixel_len + points_len != body.len { return {} }
+   12 + meta_len + pixel_len + points_len != body.len { return {} }
    def parsed = json_try_decode_bounded(_slice(body, 12, meta_len), 6)
    if !parsed.get("ok", false) { return {} }
    def meta = parsed.get("value")

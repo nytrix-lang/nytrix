@@ -135,6 +135,16 @@ static bool hoist_fixed_storage(c_parser_t *p) {
 
 static bool compile_function(c_parser_t *parser, c_function_t *fn,
                              nyr_func_t *out) {
+  if (fn->result == C_C_LDOUBLE) {
+    fail(parser, "long double _Complex return requires x87 ABI support");
+    return false;
+  }
+  for (size_t i = 0; i < fn->param_count; ++i) {
+    if (fn->params[i].type == C_C_LDOUBLE) {
+      fail(parser, "long double _Complex parameter requires x87 ABI support");
+      return false;
+    }
+  }
   size_t saved_enum_constant_count = parser->enum_constant_count;
   size_t saved_enum_tag_count = parser->enum_tag_count;
   size_t saved_tag_scope_id = parser->tag_scope_id;

@@ -7,7 +7,7 @@ shape ast_parse_size_limit {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.ast (parse_ast, parse_ast_snapshot, parse_code, parse_code_typed,
+use core.comp.ast (parse_ast, parse_ast_snapshot, parse_code, parse_code_typed,
                   code_expr_from_json)
 use core.str as str
 

@@ -132,14 +132,16 @@ void collect_sigs(codegen_t *cg, stmt_t *s) {
     fun_sig sig;
     ny_fun_sig_init(&sig, final_name, ft, f, s, (int)s->as.fn.params.len,
                     s->as.fn.is_variadic, s->as.fn.is_extern);
-    sig.module_name =
-        cg->current_module_name ? ny_strdup(cg->current_module_name) : NULL;
+    sig.module_name = cg->current_module_name
+                          ? ny_fun_sig_intern_dup(cg->current_module_name)
+                          : NULL;
     ny_fun_sig_set_params(&sig, &s->as.fn.params);
     sig.is_native_abi = use_native_abi;
     sig.tailcall = s->as.fn.attr_tailcall;
     sig.link_name = s->as.fn.link_name ? ny_strdup(s->as.fn.link_name) : NULL;
-    sig.return_type =
-        s->as.fn.return_type ? ny_strdup(s->as.fn.return_type) : NULL;
+    sig.return_type = s->as.fn.return_type
+                          ? ny_fun_sig_intern_dup(s->as.fn.return_type)
+                          : NULL;
     sig.dependent_return_param =
         s->as.fn.dependent_return_param
             ? ny_strdup(s->as.fn.dependent_return_param)
@@ -148,7 +150,8 @@ void collect_sigs(codegen_t *cg, stmt_t *s) {
     ny_fun_sig_copy_contracts(&sig, &s->as.fn);
     {
       const char *inferred_types[16] = {0};
-      if (!sig.return_type && s->as.fn.params.len <= 16) {
+      if (!sig.return_type && s->as.fn.params.len <= 16 &&
+          !ny_is_stdlib_tok(s->tok)) {
         ny_infer_param_types(s, inferred_types);
         char *inferred_ret = ny_infer_fn_return_type(s, inferred_types);
         sig.inferred_return_type = inferred_ret;
@@ -491,14 +494,16 @@ void collect_sigs(codegen_t *cg, stmt_t *s) {
   } else if (s->kind == NY_S_MACRO) {
     collect_sigs(cg, s->as.macro.body);
   } else if (s->kind == NY_S_INCLUDE) {
-    if (cg->skip_stdlib && ny_is_stdlib_tok(s->tok) &&
-        !ny_env_enabled("NYTRIX_STDBC_IMPORT_FFI"))
+    if ((cg->skip_stdlib ||
+         (cg->sema_only && !ny_env_enabled("NYTRIX_NO_SEMA_SKIP_STDLIB_FFI"))) &&
+        ny_is_stdlib_tok(s->tok) && !ny_env_enabled("NYTRIX_STDBC_IMPORT_FFI"))
       return;
     ny_ffi_clang_import(cg, s->as.inc.path, s->as.inc.prefix, s->as.inc.is_std,
                         s->as.inc.lib);
   } else if (s->kind == NY_S_DEFINE) {
-    if (cg->skip_stdlib && ny_is_stdlib_tok(s->tok) &&
-        !ny_env_enabled("NYTRIX_STDBC_IMPORT_FFI"))
+    if ((cg->skip_stdlib ||
+         (cg->sema_only && !ny_env_enabled("NYTRIX_NO_SEMA_SKIP_STDLIB_FFI"))) &&
+        ny_is_stdlib_tok(s->tok) && !ny_env_enabled("NYTRIX_STDBC_IMPORT_FFI"))
       return;
     if (s->as.def.value && s->as.def.value[0]) {
       size_t nlen = strlen(s->as.def.name);

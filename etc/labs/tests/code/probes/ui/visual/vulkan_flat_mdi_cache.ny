@@ -15,8 +15,10 @@ assert(gfx.get_active_backend()==int(gfx.BACKEND_VK),"no mock fallback")
 def sc=scene.load_scene_path("etc/labs/tests/code/probes/ui/fixtures/standard-state-sort.gltf")
 assert(int(sc.get("gpu_parts_count",0))==10,"ten authored indexed parts")
 mut ptr src=__ffi_untag_ptr(sc.get("gpu_parts_slab",0))
+
 if (int(src)&1)!=0 { src=__ffi_untag_ptr(src) }
 assert(src,"source packed slab")
+
 ;; Two adjacent same-state commands guarantee that actual MDI submissions
 ;; can be distinguished from an accidental scalar fallback via draw counts.
 def ptr slab=zalloc(12*256), dyn=zalloc(256)
@@ -103,6 +105,7 @@ parity(1,6,false,false,5)
 parity(0,4,true,false,5)
 parity(2,7,false,false,5)
 parity(2,7,false,true,1)
+
 ;; In-place material edit under a new certified revision.
 vr.invalidate_flat_mdi_bake()
 store32(slab+256,0xffc0ffff,136)

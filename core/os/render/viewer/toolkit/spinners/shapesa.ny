@@ -9,16 +9,20 @@ def f64 PI=3.141592653589793
 use core.os.render.viewer.toolkit.spinners.paint as sp
 
 fn _radius(dict c) f64 { float(c["radius"]) }
+
 fn _phase(dict c,dict o) f64 { float(c["time"])*sp.num(o,"speed",1.0) }
+
 fn _cycle(dict c,dict o,f64 period) f64 {
    def f64 t=sp.mod(_phase(c,o),period)/period
    if int(sp.num(o,"mode",0.0))==2 { return 1.0-t }
    t
 }
+
 fn _ease(f64 u) f64 {
    def f64 k=1.0-u
    1.0-k*k*k
 }
+
 fn _pwl(list knots,list values,f64 t) f64 {
    if t<=float(knots[0]) { return float(values[0]) }
    for i in range(knots.len-1) {
@@ -28,10 +32,13 @@ fn _pwl(list knots,list values,f64 t) f64 {
    }
    float(values[values.len-1])
 }
+
 fn _deg(f64 a) f64 { a*PI/180.0 }
+
 fn _corners(f64 x0,f64 y0,f64 x1,f64 y1) list {
    [[x0,y0],[x1,y0],[x1,y1],[x0,y1]]
 }
+
 ;; Affine operations preserve the order of the reference CSS transforms.
 @noinline
 fn _map(list pts,f64 xx,f64 xy,f64 yx,f64 yy,f64 dx=0.0,f64 dy=0.0) list {
@@ -43,20 +50,25 @@ fn _map(list pts,f64 xx,f64 xy,f64 yx,f64 yy,f64 dx=0.0,f64 dy=0.0) list {
    }
    mapped
 }
+
 fn _rotate(list pts,f64 a,f64 px=0.0,f64 py=0.0) list {
    def f64 ca=cos(a)
    def f64 sa=sin(a)
    _map(pts,ca,-sa,sa,ca,px-px*ca+py*sa,py-px*sa-py*ca)
 }
+
 fn _shift(list pts,f64 dx,f64 dy) list { _map(pts,1.0,0.0,0.0,1.0,dx,dy) }
+
 fn _scale(list pts,f64 sx,f64 sy,f64 px=0.0,f64 py=0.0) list {
    _map(pts,sx,0.0,0.0,sy,px*(1.0-sx),py*(1.0-sy))
 }
+
 @noinline
 @effects(all)
 fn _draw(dict c,list pts,f64 k,int col) {
    sp.poly(c,_scale(pts,k,k),col)
 }
+
 @noinline
 @effects(all)
 fn _rect(dict c,f64 x0,f64 y0,f64 x1,f64 y1,f64 k,int col) {
@@ -230,6 +242,7 @@ fn _tri_diamond(dict c,dict o) {
       _draw(c,_scale(_rotate(_shift(pts,-25.0,ty-25.0),cr),1.0,sy),k,int(c["color"]))
    }
 }
+
 ;; SpinnerTwinBlades: stepped half-turns, second blade delayed and quarter-turned.
 @noinline
 @effects(all)
@@ -293,6 +306,7 @@ fn _pie_fan(dict c,f64 r,f64 a,f64 sweep,int n,f64 x,f64 y,int col) {
       prev=next
    }
 }
+
 @noinline
 @effects(all)
 fn _pie_bounce(dict c,dict o) {

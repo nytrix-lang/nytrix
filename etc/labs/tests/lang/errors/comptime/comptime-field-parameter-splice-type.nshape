@@ -6,7 +6,7 @@ shape comptime_field_parameter_splice_rejects_wrong_type {
   expect compile_fail
   expect_message "expected int"
   source ny <<'NY'
-use core.compiler.codegen (new_fields_for)
+use core.comp.codegen (new_fields_for)
 
 @repr(c) struct SpliceTypedRecord {
    int count

@@ -168,11 +168,11 @@ assert(particles.draw(ctx) && gfx.end_drawing() && vk.wait_idle(),"warm graphics
 particles.step_cpu(cpu,n,1)
 def int base_compute=queues.submissions(), base_copy=queues.submissions(true)
 def int base_cdeps=queues.graphics_dependencies(), base_tdeps=queues.graphics_dependencies(true)
-
 mut int best=0
 for i in range(4) {
    best=max(best,_sample(ctx,src,dst,vertices,scratch,i==0,i))
 }
+
 particles.step_cpu(cpu,n,4*64)
 assert(particles.readback(ctx,result) && memcmp(cpu,result,n*16)==0,"exact final particle state")
 assert(queues.submissions()-base_compute==4 && queues.graphics_dependencies()-base_cdeps==4 &&

@@ -35,7 +35,6 @@ fn launch(str folder) bool {
    process.run("/usr/bin/setsid", ["--fork", "/usr/bin/env", "--chdir=" + folder, "PWD=" + folder, app]) == 0
 }
 
-
 fn default_available() bool {
    #linux { return _executable("/usr/bin/gio") && _executable("/usr/bin/setsid") } #endif
    false

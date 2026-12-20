@@ -40,7 +40,6 @@ use core.os.render.window as window
 def MOUSE_LEFT    = 0
 def MOUSE_RIGHT   = 1
 def MOUSE_MIDDLE  = 2
-
 mut _chord_parse_cache = dict(32)
 
 comptime table _CocoaFunctionKey {
@@ -227,6 +226,7 @@ fn resize_event_extent(any win, any data, any current_w=1280, any current_h=720)
 fn _active_window() any { window.last() }
 
 fn _resolve_window(any maybe_win=0) any {
+   if is_dict(maybe_win) && maybe_win.contains("handle") { return maybe_win }
    def w = maybe_win ? window.get_win(maybe_win) : 0
    if is_dict(w) && w.contains("handle") { return w }
    _active_window()

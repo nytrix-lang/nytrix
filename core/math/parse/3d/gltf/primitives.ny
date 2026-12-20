@@ -1,7 +1,7 @@
 ;; Native parametric mesh geometry. Right-handed, Y-up, outward CCW triangles.
 ;; All arrays are flat (XYZ positions/normals, scalar triangle indices).
 ;; Geometry is material-independent so a scene can share accessor storage.
-module core.math.parse.3d.gltf.primitives(box,sphere,revolve,extrude,torus,geometry)
+module core.math.parse.3d.gltf.primitives(box,sphere,revolve,extrude,torus,arc,geometry)
 use core
 use core.math (sin,cos,max,min,sqrt,abs)
 
@@ -37,7 +37,7 @@ fn box() dict {
       indices=indices.append(a).append(a+1).append(a+2).append(a).append(a+2).append(a+3)
    }
    {"positions":positions,"normals":normals,"indices":indices,"uv":uv,
-    "min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5]}
+      "min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5]}
 }
 
 fn sphere(int segments=32,int stacks=16) dict {
@@ -92,7 +92,7 @@ fn geometry(str kind) dict {
    if kind=="torus" { return torus() }
    if kind=="bevel" {
       return extrude([[-0.45,-0.5],[0.45,-0.5],[0.5,-0.45],[0.5,0.45],
-         [0.45,0.5],[-0.45,0.5],[-0.5,0.45],[-0.5,-0.45]],1.0,0.035)
+            [0.45,0.5],[-0.45,0.5],[-0.5,0.45],[-0.5,-0.45]],1.0,0.035)
    }
    if kind=="box" { return box() }
    if kind=="sphere" { return sphere() }
@@ -152,7 +152,7 @@ fn revolve(list profile,int segments=32,bool smooth=false) dict {
             def f64 u=float(col)/float(cols)
             def f64 angle=col==cols ? 0.0 : 6.283185307179586*u
             def f64 c=cos(angle),s=sin(angle)
-            p=p.append(r*c).append(point[1]).append(r*s)
+            p=p.append(r*c).append(float(point[1])).append(r*s)
             n=n.append(nx*c).append(ny).append(nx*s)
             uv=uv.append(u).append(v)
          }
@@ -209,7 +209,14 @@ fn extrude(list polygon,f64 height=1.0,f64 bevel=0.0) dict {
          ix=ix.append(base).append(base+j+side).append(base+j+1-side)
       }
    }
-   def list rings=bevel>0.0 ? [[cap,-h],[1.0,-h*cap],[1.0,h*cap],[cap,h]] : [[1.0,-h],[1.0,h]]
+   mut list radii=[cap]
+   mut list levels=[0.0-h]
+   if bevel>0.0 {
+      radii=radii.append(1.0).append(1.0)
+      levels=levels.append(0.0-h*cap).append(h*cap)
+   }
+   radii=radii.append(cap)
+   levels=levels.append(h)
    for i in range(polygon.len) {
       def list a=polygon[i],b=polygon[(i+1)%polygon.len]
       def f64 dx=float(b[0])-float(a[0]),dz=float(b[1])-float(a[1])
@@ -218,24 +225,63 @@ fn extrude(list polygon,f64 height=1.0,f64 bevel=0.0) dict {
          def list q=polygon[j]
          if !(dx*(float(q[1])-float(a[1]))>dz*(float(q[0])-float(a[0]))) { return {} }
       }
-      for k in range(1,rings.len) {
-         def list lo=rings[k-1],hi=rings[k]
-         def f64 dr=float(hi[0])-float(lo[0]),dy=float(hi[1])-float(lo[1])
+      for k in range(1,levels.len) {
+         def f64 dr=float(radii[k])-float(radii[k-1]),dy=float(levels[k])-float(levels[k-1])
          def f64 nx=dy*dz,nz=-dy*dx
          def f64 ny=dr*(dx*(float(a[1])-cz)-dz*(float(a[0])-cx))
          def f64 length=sqrt(nx*nx+ny*ny+nz*nz)
          if !(length>0.0000001) { return {} }
          def int first=p.len/3
          for corner in range(4) {
-            def list ring=corner==1 || corner==2 ? hi : lo
+            def int row=(corner==1 || corner==2) ? k : k-1
             def list pt=corner<2 ? a : b
-            def f64 factor=float(ring[0])
-            p=p.append(cx+factor*(float(pt[0])-cx)).append(ring[1]).append(cz+factor*(float(pt[1])-cz))
+            def f64 factor=float(radii[row])
+            p=p.append(cx+factor*(float(pt[0])-cx)).append(float(levels[row])).append(cz+factor*(float(pt[1])-cz))
             n=n.append(nx/length).append(ny/length).append(nz/length)
-            uv=uv.append(corner<2 ? 0.0 : 1.0).append(0.5-float(ring[1])/height)
+            uv=uv.append(corner<2 ? 0.0 : 1.0).append(0.5-float(levels[row])/height)
          }
          ix=ix.append(first).append(first+1).append(first+2).append(first).append(first+2).append(first+3)
       }
+   }
+   _finish(p,n,uv,ix)
+}
+
+fn arc(f64 radius,f64 width,f64 depth,f64 start,f64 end,int steps=90) dict {
+   "Sweep a rectangular section along a circular arc in XY. Angles in
+   radians increase counterclockwise. Split the two caps and four edges."
+   if !(radius>width && width>0.0 && depth>0.0 && end>start && end-start<6.28318530718) { return {} }
+   def int count=max(3,min(steps,512))
+   def list radii=[radius,radius,radius-width,radius-width]
+   def list heights=[-depth*0.5,depth*0.5,depth*0.5,-depth*0.5]
+   mut list p=[],n=[],uv=[],ix=[]
+   for face in range(4) {
+      def f64 radial=face==0 ? 1.0 : face==2 ? -1.0 : 0.0
+      def f64 axial=face==1 ? 1.0 : face==3 ? -1.0 : 0.0
+      for i in range(count+1) {
+         def f64 t=float(i)/float(count)
+         def f64 a=start+(end-start)*t
+         def int k=p.len/3
+         for j in range(2) {
+            def int b=(face+j)%4
+            def f64 r=float(radii[b])
+            p=p.append(r*cos(a)).append(r*sin(a)).append(float(heights[b]))
+            n=n.append(radial*cos(a)).append(radial*sin(a)).append(axial)
+            uv=uv.append(t).append(float(j))
+         }
+         if i<count { ix=ix.extend([k,k+2,k+3,k,k+3,k+1]) }
+      }
+   }
+   for side in [-1,1] {
+      def f64 a=side<0 ? start : end
+      def int k=p.len/3
+      for i in range(4) {
+         def int j=side<0 ? i : 3-i
+         def f64 r=float(radii[j])
+         p=p.append(r*cos(a)).append(r*sin(a)).append(float(heights[j]))
+         n=n.append(-float(side)*sin(a)).append(float(side)*cos(a)).append(0.0)
+         uv=uv.append(j<2 ? 1.0 : 0.0).append(j==1 || j==2 ? 1.0 : 0.0)
+      }
+      ix=ix.extend([k,k+1,k+2,k,k+2,k+3])
    }
    _finish(p,n,uv,ix)
 }

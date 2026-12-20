@@ -17,6 +17,7 @@ def dict part=parts.get(0,{})
 def dict mesh=part.get("mesh",{})
 assert(parts.len==1 && mesh.get("mesh_dag_scene",false) && mesh.get("mesh_dag_task_data",0),"loaded primitive has GPU hierarchy")
 def list identity=[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
+
 ;; The scene loader applies its fit transform to static part models. Undo
 ;; that scale and translation in VP to exercise the known mixed-cut budget.
 def list model=part.get("model",[])

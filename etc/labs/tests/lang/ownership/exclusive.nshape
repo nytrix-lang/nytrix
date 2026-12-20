@@ -1,0 +1,991 @@
+shape ownership_rule_exclusive_borrow_constant_expression_index_overlap {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "borrow", "exclusive", "constant-index", "overlap"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict --nyr-verify"
+
+  source ny <<'NY'
+use core
+
+fn borrow_same_computed_index() int {
+  mut list<int> values = [7, 8, 9, 10]
+  def exclusive = &mut values[1 + 1]
+  values[5 - 3] = 12
+  def observed = exclusive
+  observed
+}
+
+borrow_same_computed_index()
+NY
+}
+
+shape ownership_exclusive_borrow_copied_alias_negative {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "borrow", "exclusive", "alias", "negative"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+
+  source ny <<'NY'
+use core
+
+fn copied_alias_conflict() int {
+  mut int value = 5
+  def borrowed = &mut value
+  def alias = borrowed
+  value = value + 1
+  def observed = alias
+  value
+}
+
+copied_alias_conflict()
+NY
+}
+
+shape ownership_exclusive_borrow_copied_alias_positive {
+  family "language/ownership"
+  generator "syntax"
+  features ["ownership", "borrow", "exclusive", "alias", "positive"]
+  template ny-test-case
+  expect compile_and_run
+  expect_message "[noalias]"
+  flags "--ownership-strict --native-only --nyr-verify --nyr-dump"
+  source ny <<'NY'
+use core
+
+fn copied_alias() int {
+  mut int value = 5
+  def borrowed = &mut value
+  def alias = borrowed
+  def observed = alias
+  value = value + 1
+  value
+}
+
+assert(copied_alias() == 6, "borrow liveness follows a copied alias")
+NY
+}
+
+shape ownership_rule_exclusive_borrow_dereferenced_place_fails_closed {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "borrow", "exclusive", "dereference", "fail-closed", "negative"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict --nyr-verify"
+
+  source ny <<'NY'
+use core
+
+fn borrow_through_pointer() int {
+  mut int value = 5
+  def pointer = borrow_mut(value)
+  def exclusive = borrow_mut(*pointer)
+  value = 6
+  def observed = exclusive
+  observed
+}
+
+borrow_through_pointer()
+NY
+}
+
+shape ownership_exclusive_borrow_disjoint_dictionary_keys {
+  family "language/ownership"
+  generator "regression"
+  features [ny ownership borrow exclusive noalias dictionary-key positive]
+  template ny-test-case
+  flags_matrix "--ownership-strict --native --run; --ownership-strict --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn disjoint_dictionary_keys() int {
+  mut dict values = {"first": 5, "second": 8}
+  def exclusive = &mut values["first"]
+  values["second"] = 9
+  def observed = exclusive
+  observed + 9
+}
+
+assert(disjoint_dictionary_keys() == 14,
+       "different literal dictionary keys are disjoint places")
+NY
+}
+
+shape ownership_exclusive_borrow_overlapping_dictionary_key {
+  family "compiler-errors/ownership"
+  generator "error"
+  features [error ownership borrow exclusive dictionary-key overlap negative]
+  template ny-compile-fail
+  flags_matrix "--ownership-strict --native --run; --ownership-strict --native-only"
+  expect compile_fail
+
+  source ny <<'NY'
+use core
+
+fn overlapping_dictionary_key() int {
+  mut dict values = {"first": 5, "second": 8}
+  def exclusive = &mut values["first"]
+  def conflicting = values["first"]
+  def observed = exclusive
+  conflicting + observed
+}
+
+overlapping_dictionary_key()
+NY
+}
+
+shape ownership_rule_exclusive_borrow_direct_deref_disjoint_positive {
+  family "runtime/language"
+  generator "regression"
+  features ["ownership", "borrow", "exclusive", "dereference", "disjoint", "positive"]
+  template ny-run
+  expect compile_and_run
+  flags "--ownership-strict --native --run --nyr-verify"
+  source ny <<'NY'
+use core
+
+fn direct_borrow_dereference() int {
+  mut int value = 5
+  mut int other = 8
+  def exclusive = borrow_mut(*borrow_mut(value))
+  other = 9
+  def observed = exclusive
+  other
+}
+
+0
+NY
+}
+
+shape ownership_rule_exclusive_borrow_direct_deref_overlap_negative {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "borrow", "exclusive", "dereference", "overlap", "negative"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict --nyr-verify"
+
+  source ny <<'NY'
+use core
+
+fn direct_borrow_dereference() int {
+  mut int value = 5
+  def exclusive = borrow_mut(*borrow_mut(value))
+  value = 6
+  def observed = exclusive
+  observed
+}
+
+direct_borrow_dereference()
+NY
+}
+
+shape ownership_rule_exclusive_borrow_disjoint_branch_positive {
+  family "language/ownership"
+  generator "syntax"
+  features ["ownership", "borrow", "exclusive", "branch", "positive"]
+  template ny-test-case
+  expect compile_and_run
+  flags "--ownership-strict"
+  source ny <<'NY'
+use core
+
+fn disjoint_branch(bool read_borrow) int {
+  mut int value = 5
+  def exclusive = &mut value
+  if read_borrow {
+    def observed = exclusive
+  } else {
+    value = value + 1
+  }
+  value
+}
+
+fn shared_disjoint_branch(bool read_borrow) int {
+  mut int value = 9
+  def shared = &value
+  if read_borrow {
+    def observed = shared
+  } else {
+    value = value + 1
+  }
+  value
+}
+
+assert(disjoint_branch(true) == 5,
+       "the borrow arm reads its alias without touching its source")
+assert(disjoint_branch(false) == 6,
+       "the other arm can mutate the source after path-specific last use")
+assert(shared_disjoint_branch(true) == 9,
+       "the shared-borrow arm reads its alias")
+assert(shared_disjoint_branch(false) == 10,
+       "the other arm can mutate after a path-specific shared last use")
+NY
+}
+
+shape ownership_rule_exclusive_borrow_disjoint_fields_positive {
+  family "language/ownership"
+  generator "syntax"
+  features ["ownership", "borrow", "exclusive", "aggregate", "disjoint-fields", "positive"]
+  template ny-test-case
+  expect compile_and_run
+  flags "--ownership-strict --nyr-verify --nyr-dump"
+  expect_message "[noalias]"
+  source ny <<'NY'
+use core
+
+@repr(c) struct Pair { int left, int right }
+
+fn borrow_left(bool read_borrow) int {
+  mut Pair pair = Pair(5, 8)
+  def exclusive = &mut pair.left
+  if read_borrow {
+    def observed = exclusive
+  } else {
+    def observed_right = pair.right
+  }
+  pair.left + pair.right
+}
+
+assert(borrow_left(true) == 13,
+       "the borrow arm reads its aliased field")
+assert(borrow_left(false) == 13,
+       "a disjoint field stays accessible on the other branch")
+NY
+}
+
+shape ownership_exclusive_borrow_disjoint_compound_index_write {
+  family "language/ownership"
+  generator "syntax"
+  features ["ownership", "borrow", "exclusive", "compound-write", "disjoint-index"]
+  template ny-test-case
+  expect compile_and_run
+  flags "--ownership-strict --nyr-verify"
+  expect_message "[noalias]"
+  source ny <<'NY'
+use core
+
+fn update_disjoint_element() int {
+  mut list<int> values = [5, 8]
+  def exclusive = &mut values[0]
+  values[1] += 1
+  def observed = exclusive
+  values[0] + values[1]
+}
+
+assert(update_disjoint_element() == 14,
+       "compound write to a disjoint element is allowed while the borrow lives")
+NY
+}
+
+shape ownership_exclusive_borrow_overlapping_compound_index_write {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "borrow", "exclusive", "compound-write", "overlap"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict --nyr-verify"
+  source ny <<'NY'
+use core
+
+fn update_borrowed_element() int {
+  mut list<int> values = [5, 8]
+  def exclusive = &mut values[0]
+  values[0] += 1
+  def observed = exclusive
+  values[0] + values[1]
+}
+
+update_borrowed_element()
+NY
+}
+
+shape ownership_exclusive_borrow_disjoint_compound_constant_expression_index {
+  family "language/ownership"
+  generator "syntax"
+  features [ownership borrow exclusive compound-write constant-expression-index disjoint]
+  template ny-test-case
+  expect compile_and_run
+  flags "--ownership-strict --nyr-verify"
+  expect_message "[noalias]"
+  source ny <<'NY'
+use core
+
+fn update_computed_disjoint_element() int {
+  mut list<int> values = [5, 8, 9]
+  def exclusive = &mut values[0]
+  values[1 + 1] += 1
+  def observed = exclusive
+  values[0] + values[2]
+}
+
+assert(update_computed_disjoint_element() == 15,
+       "constant-expression compound writes remain disjoint from the live borrow")
+NY
+}
+
+shape ownership_exclusive_borrow_overlapping_compound_constant_expression_index {
+  family "compiler-errors/ownership"
+  generator "error"
+  features [error ownership borrow exclusive compound-write constant-expression-index overlap]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict --nyr-verify"
+  source ny <<'NY'
+use core
+
+fn update_computed_borrowed_element() int {
+  mut list<int> values = [5, 8, 9]
+  def exclusive = &mut values[1 + 1]
+  values[5 - 3] += 1
+  def observed = exclusive
+  values[0] + values[2]
+}
+
+update_computed_borrowed_element()
+NY
+}
+
+shape ownership_exclusive_borrow_disjoint_match_positive {
+  family "runtime/ownership"
+  generator "regression"
+  features ["ownership", "borrow", "exclusive", "match", "positive"]
+  template ny-test-case
+  expect compile_and_run
+  flags "--ownership-strict --nyr-verify"
+  source ny <<'NY'
+use core
+
+fn good(int tag) int {
+  mut list value = [4]
+  def exclusive = &mut value
+  match tag {
+    0 -> exclusive
+    _ -> value.append(5)
+  }
+  return value[0]
+}
+
+assert(good(0) == 4, "exclusive borrow on first arm")
+assert(good(1) == 4, "mutation on disjoint match arm")
+NY
+}
+
+shape ownership_rule_exclusive_borrow_dynamic_index_overlap_negative {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "borrow", "exclusive", "dynamic-index", "overlap"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict --nyr-verify"
+
+  source ny <<'NY'
+use core
+
+@repr(c) struct Pair { int left, int right }
+
+fn borrow_dynamic_member() int {
+  mut list<Pair> values = [Pair(7, 8)]
+  def borrowed_index = 0
+  def access_index = 0
+  def exclusive = &mut values[borrowed_index].left
+  values[access_index].left
+  def observed = exclusive
+  observed
+}
+
+borrow_dynamic_member()
+NY
+}
+
+shape ownership_rule_exclusive_borrow_index_disjoint_positive {
+  family "language/ownership"
+  generator "syntax"
+  features ["ownership", "borrow", "exclusive", "index", "branch", "positive"]
+  template ny-test-case
+  expect compile_and_run
+  flags "--ownership-strict --nyr-verify"
+  source ny <<'NY'
+use core
+
+fn borrow_index(bool read_alias) int {
+  mut list<int> values = [7, 8]
+  def first = &mut values[0]
+  if read_alias {
+    def observed = first
+  } else {
+    values[1] = 9
+  }
+  values[0]
+}
+
+assert(borrow_index(true) == 7, "read the exclusive indexed borrow")
+assert(borrow_index(false) == 7, "mutate a disjoint control-flow arm")
+NY
+}
+
+shape ownership_exclusive_borrow_interprocedural_branch_unknown_negative {
+  family "language/ownership"
+  generator "syntax"
+  features ["ownership", "borrow", "exclusive", "interprocedural", "branch", "negative"]
+  template ny-test-case
+  expect compile_failure
+  expect_message "unverified borrow"
+  flags "--ownership-strict --native-only"
+  source ny <<'NY'
+use core
+
+fn choose_branch(bool choose) bool {
+  return choose
+}
+
+@returns_borrow(x)
+fn mutable_borrow_parameter_branch(any x) any {
+  if choose_branch(true) {
+    return borrow_mut(x)
+  } else {
+    return borrow_mut(x)
+  }
+}
+
+fn disjoint_write() int {
+  mut list<int> values = [41, 43]
+  def exclusive = mutable_borrow_parameter_branch(values[0])
+  values[1] = 44
+  def observed = exclusive
+  observed
+}
+
+disjoint_write()
+NY
+}
+
+shape ownership_exclusive_borrow_interprocedural_match_overlap_negative {
+  family "language/ownership"
+  generator "syntax"
+  features [ownership borrow exclusive interprocedural match negative]
+  template ny-test-case
+  expect compile_failure
+  expect_message "borrow is live"
+  flags "--ownership-strict --native-only --nyr-verify"
+  source ny <<'NY'
+use core
+
+@returns_borrow(x)
+fn mutable_borrow_parameter_match(bool choose, any x) any {
+  match choose {
+    true -> { return borrow_mut(x) }
+    _ -> { return borrow_mut(x) }
+  }
+}
+
+fn overlapping_write() int {
+  mut list<int> values = [41, 43]
+  def exclusive = mutable_borrow_parameter_match(false, values[0])
+  values[0] = 44
+  def observed = exclusive
+  observed
+}
+
+overlapping_write()
+NY
+}
+
+shape ownership_exclusive_borrow_interprocedural_overlap_negative {
+  family "language/ownership"
+  generator "syntax"
+  features ["ownership", "borrow", "exclusive", "interprocedural", "negative"]
+  template ny-test-case
+  expect compile_failure
+  expect_message "borrow is live"
+  flags "--ownership-strict --native-only"
+  source ny <<'NY'
+use core
+
+@returns_borrow(x)
+fn mutable_borrow_parameter(any x) any {
+  def alias = borrow_mut(x)
+  return alias
+}
+
+@returns_borrow(x)
+fn mutable_borrow_parameter_branch(bool choose, any x) any {
+  if choose {
+    return borrow_mut(x)
+  } else {
+    return borrow_mut(x)
+  }
+}
+
+fn conflicting_write() int {
+  mut int value = 41
+  def exclusive = mutable_borrow_parameter(value)
+  value = 42
+  def observed = exclusive
+  observed
+}
+
+fn conflicting_branch_write() int {
+  mut list<int> values = [41, 43]
+  def exclusive = mutable_borrow_parameter_branch(true, values[0])
+  values[0] = 44
+  def observed = exclusive
+  observed
+}
+
+conflicting_write()
+conflicting_branch_write()
+NY
+}
+
+shape ownership_exclusive_borrow_last_use_positive {
+  family "runtime/ownership"
+  generator "regression"
+  features ["ownership", "borrow", "exclusive", "liveness", "positive"]
+  template ny-test-case
+  expect compile_and_run
+  flags "--ownership-strict"
+  source ny <<'NY'
+use core
+
+fn good() int {
+  mut int value = 1
+  def exclusive = &mut value
+  def observed = exclusive
+  value = 2
+  return value
+}
+
+fn good_try() int {
+  mut int value = 3
+  def exclusive = &mut value
+  try {
+    def observed = exclusive
+  } catch _ {
+  }
+  value = 4
+  value
+}
+
+assert(good() == 2, "exclusive borrow ends after its last lexical use")
+assert(good_try() == 4,
+       "exclusive borrow ends after its last use in a try body")
+NY
+}
+
+shape ownership_rule_exclusive_borrow_live_try_access {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "borrow", "exclusive", "liveness", "try"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+
+  source ny <<'NY'
+use core
+
+fn bad_try() int {
+  mut int value = 3
+  def exclusive = &mut value
+  try {
+    if value == 3 {
+      def observed = exclusive
+    }
+  } catch _ {
+  }
+  value
+}
+
+bad_try()
+NY
+}
+
+shape ownership_rule_exclusive_borrow_mixed_sign_index_negative {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "borrow", "exclusive", "index", "overlap", "negative"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict --nyr-verify"
+
+  source ny <<'NY'
+use core
+
+fn borrow_negative_index() int {
+  mut list<int> values = [7, 8, 9]
+  def exclusive = &mut values[-1]
+  values[2] = 10
+  def observed = exclusive
+  values[-1]
+}
+
+borrow_negative_index()
+NY
+}
+
+shape ownership_exclusive_borrow_nested_branch_negative {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "borrow", "exclusive", "nested-branch", "negative"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+
+  source ny <<'NY'
+use core
+
+fn nested_conflict(bool outer, bool inner) int {
+  mut int value = 5
+  def exclusive = &mut value
+  if outer {
+    if inner {
+      value = value + 1
+    }
+    def observed = exclusive
+  }
+  value
+}
+
+nested_conflict(true, true)
+NY
+}
+
+shape ownership_exclusive_borrow_nested_branch_positive {
+  family "language/ownership"
+  generator "syntax"
+  features ["ownership", "borrow", "exclusive", "nested-branch", "positive"]
+  template ny-test-case
+  expect compile_and_run
+  flags "--ownership-strict --nyr-verify --nyr-dump"
+  expect_message "[noalias]"
+  source ny <<'NY'
+use core
+
+fn nested_disjoint(bool outer, bool inner) int {
+  mut int value = 5
+  def exclusive = &mut value
+  if outer {
+    if inner {
+      def observed = exclusive
+    } else {
+      value = value + 1
+    }
+  } else {
+    value = value + 2
+  }
+  value
+}
+
+assert(nested_disjoint(true, true) == 5, "nested alias branch")
+assert(nested_disjoint(true, false) == 6, "nested disjoint branch")
+assert(nested_disjoint(false, false) == 7, "outer disjoint branch")
+NY
+}
+
+shape ownership_exclusive_borrow_nested_copied_alias_negative {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "borrow", "exclusive", "nested", "alias", "negative"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+
+  source ny <<'NY'
+use core
+
+fn nested_copy_conflict(bool choose) int {
+  mut int value = 5
+  def borrowed = &mut value
+  if choose {
+    def alias = borrowed
+    value = value + 1
+    def observed = alias
+  }
+  value
+}
+
+nested_copy_conflict(true)
+NY
+}
+
+shape ownership_exclusive_borrow_nested_copied_alias_positive {
+  family "language/ownership"
+  generator "syntax"
+  features ["ownership", "borrow", "exclusive", "nested", "alias", "positive"]
+  template ny-test-case
+  expect compile_and_run
+  flags "--ownership-strict --native-only --nyr-verify"
+  source ny <<'NY'
+use core
+
+fn nested_copy(bool choose) int {
+  mut int value = 5
+  def borrowed = &mut value
+  if choose {
+    def alias = borrowed
+    def observed = alias
+  } else {
+    value = value + 1
+  }
+  value
+}
+
+assert(nested_copy(true) == 5, "copied borrow remains on its nested path")
+assert(nested_copy(false) == 6, "sibling path ends before owner access")
+NY
+}
+
+shape ownership_exclusive_borrow_nested_loop_negative {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "borrow", "exclusive", "liveness", "nested", "loop"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+
+  source ny <<'NY'
+use core
+
+fn bad(int count) int {
+  mut int value = 9
+  def exclusive = &mut value
+  mut int i = 0
+  while value < count {
+    if i % 2 == 0 {
+      def observed = exclusive
+    }
+    i += 1
+  }
+  value
+}
+
+bad(4)
+NY
+}
+
+shape ownership_exclusive_borrow_nested_loop_positive {
+  family "runtime/ownership"
+  generator "regression"
+  features ["ownership", "borrow", "exclusive", "liveness", "nested", "positive"]
+  template ny-test-case
+  expect compile_and_run
+  flags "--ownership-strict"
+  source ny <<'NY'
+use core
+
+fn good(int count) int {
+  mut int value = 9
+  def exclusive = &mut value
+  mut int i = 0
+  while i < count {
+    if i % 2 == 0 {
+      def observed = exclusive
+    }
+    i += 1
+  }
+  value
+}
+
+assert(good(4) == 9, "nested loop borrow expires after the loop")
+NY
+}
+
+shape ownership_exclusive_borrow_noalias_positive {
+  family "language/ownership"
+  generator "syntax"
+  features ["ownership", "borrow", "exclusive", "noalias", "positive"]
+  template ny-test-case
+  expect compile_and_run
+  expect_exit 0
+  expect_message "[noalias]"
+  flags "--ownership-strict --nyr-verify --nyr-dump"
+  source ny <<'NY'
+use core
+
+fn exclusive_noalias_witness() int {
+  mut int value = 7
+  def exclusive = &mut value
+  def observed = exclusive
+  value
+}
+
+assert(exclusive_noalias_witness() == 7,
+       "verified exclusive borrow result")
+NY
+}
+
+shape ownership_rule_exclusive_borrow_overlapping_field_negative {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "borrow", "exclusive", "aggregate", "overlap", "negative"]
+  template ny-compile-fail
+  expect compile_fail
+  flags_matrix "--mode=safe --nyr-verify --native-only; --mode=safe --nyr-verify --native --run; --mode=safe --nyr-verify --native-backend=llvm --jit --jit-engine=mcjit; --mode=safe --nyr-verify --native-backend=llvm --jit --jit-engine=orc; --mode=safe --nyr-verify --wasm"
+
+  source ny <<'NY'
+use core
+
+@repr(c) struct Pair { int left, int right }
+
+fn borrow_left() int {
+  mut Pair pair = Pair(5, 8)
+  def exclusive = &mut pair.left
+  def observed_left = pair.left
+  def observed = exclusive
+  pair.right
+}
+
+borrow_left()
+NY
+}
+
+shape ownership_exclusive_borrow_place_noalias_positive {
+  family "language/ownership"
+  generator "syntax"
+  features ["ownership", "borrow", "exclusive", "noalias", "field", "index"]
+  template ny-test-case
+  expect compile_and_run
+  expect_message "[noalias]"
+  flags "--ownership-strict --native-only --nyr-verify --nyr-dump"
+  source ny <<'NY'
+use core
+
+@repr(c) struct Pair { int left, int right }
+@repr(c) struct Nest { Pair inner, int tail }
+
+@returns_borrow(x)
+fn mutable_borrow_parameter(any x) any {
+  return borrow_mut(x)
+}
+
+@returns_borrow(x)
+fn mutable_borrow_parameter_via_local(any x) any {
+  def alias = borrow_mut(x)
+  return alias
+}
+
+@returns_borrow(x)
+fn mutable_borrow_parameter_branch(bool choose, any x) any {
+  if choose {
+    return borrow_mut(x)
+  } else {
+    return borrow_mut(x)
+  }
+}
+
+@returns_borrow(x)
+fn mutable_borrow_parameter_match(bool choose, any x) any {
+  match choose {
+    true -> { return borrow_mut(x) }
+    _ -> { return borrow_mut(x) }
+  }
+}
+
+fn field_borrow() int {
+  mut Pair pair = Pair(5, 8)
+  def exclusive = &mut pair.left
+  def observed = exclusive
+  pair.left + pair.right
+}
+
+fn index_borrow() int {
+  mut list<int> values = [7, 8]
+  def exclusive = &mut values[0]
+  values[1] = 9
+  def observed = exclusive
+  values[0] + values[1]
+}
+
+fn negative_index_borrow() int {
+  mut list<int> values = [7, 8, 9]
+  def exclusive = &mut values[-1]
+  values[-2] = 10
+  def observed = exclusive
+  values[2] + values[1]
+}
+
+fn nested_field_borrow() int {
+  mut Nest value = Nest(Pair(11, 13), 17)
+  def exclusive = &mut value.inner.left
+  def observed = exclusive
+  value.inner.left + value.inner.right + value.tail
+}
+
+fn dynamic_index_distinct_member_borrow() int {
+  mut list<Pair> values = [Pair(19, 23)]
+  def left_index = 0
+  def right_index = 0
+  def exclusive = &mut values[left_index].left
+  def untouched = values[right_index].right
+  def observed = exclusive
+  untouched + observed
+}
+
+fn constant_expression_index_borrow() int {
+  mut list<int> values = [3, 5, 7, 11]
+  def exclusive = &mut values[0 + 1]
+  values[3 - 1] = 13
+  def observed = exclusive
+  values[1] + values[2]
+}
+
+fn returned_mutable_borrow() int {
+  mut Pair pair = Pair(29, 31)
+  def exclusive = mutable_borrow_parameter(pair.left)
+  def untouched = pair.right
+  def observed = exclusive
+  def keep_live = observed == untouched
+  0
+}
+
+fn returned_mutable_borrow_via_local() int {
+  mut Pair pair = Pair(43, 47)
+  def exclusive = mutable_borrow_parameter_via_local(pair.left)
+  def untouched = pair.right
+  def observed = exclusive
+  def keep_live = observed == untouched
+  0
+}
+
+fn returned_mutable_borrow_branch() int {
+  mut Pair pair = Pair(53, 59)
+  def exclusive = mutable_borrow_parameter_branch(true, pair.left)
+  def untouched = pair.right
+  def observed = exclusive
+  def keep_live = observed == untouched
+  0
+}
+
+fn returned_mutable_borrow_match() int {
+  mut list<int> values = [61, 67]
+  def exclusive = mutable_borrow_parameter_match(true, values[0])
+  values[1] = 71
+  def observed = exclusive
+  observed
+}
+
+assert(field_borrow() == 13, "field borrow keeps a verified certificate")
+assert(index_borrow() == 16, "disjoint index access keeps a verified borrow")
+assert(negative_index_borrow() == 19,
+       "distinct negative indices keep a verified borrow")
+assert(nested_field_borrow() == 41,
+       "a nested aggregate place keeps a verified borrow certificate")
+assert(dynamic_index_distinct_member_borrow() == 42,
+       "distinct members remain disjoint under dynamic list indices")
+assert(constant_expression_index_borrow() == 18,
+       "constant arithmetic indices retain exact disjointness")
+assert(returned_mutable_borrow() == 0,
+       "an attributed returned mutable borrow preserves its exact place")
+assert(returned_mutable_borrow_via_local() == 0,
+       "a direct local alias preserves its attributed mutable place")
+assert(returned_mutable_borrow_branch() == 0,
+       "side-effect-free branches preserve the attributed mutable place")
+assert(returned_mutable_borrow_match() == 61,
+       "exhaustive safe match arms preserve the attributed mutable place")
+NY
+}

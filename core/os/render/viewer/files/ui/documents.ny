@@ -15,18 +15,22 @@ fn document_items(dict s) list {
    def list result=snapshot.get("items",[])
    return result
 }
+
 fn items(dict s) list { document_items(s) }
+
 fn active(dict s) dict {
    def idx=int(s.get("editorActive",-1))
    def list docs=document_items(s)
    idx>=0 && idx<docs.len ? docs.get(idx,{}) : {}
 }
+
 fn lookup(dict s,str file) dict {
    def dict snapshot=s.get("editorDocuments",{})
    def idx=documents.index_for(snapshot,file)
    def list docs=document_items(s)
    idx>=0 && idx<docs.len ? docs.get(idx,{}) : {}
 }
+
 fn project_root(dict s) str { to_str(s.get("editorProject","")) }
 
 fn request_buffer(dict s,int idx,str mode="") {
@@ -39,7 +43,7 @@ fn request_buffer(dict s,int idx,str mode="") {
 fn detail(dict doc) str {
    def file=to_str(doc.get("path",""))
    (file!="" ? file : to_str(doc.get("name","buffer")))+
-      (doc.get("dirty",false) ? " · Unsaved changes" : (doc.get("readonly",false) ? " · Read-only" : ""))
+   (doc.get("dirty",false) ? " · Unsaved changes" : (doc.get("readonly",false) ? " · Read-only" : ""))
 }
 
 fn height(dict s,f64 width) f64 {

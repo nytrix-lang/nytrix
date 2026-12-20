@@ -25,7 +25,7 @@ fn _tag(str data, int p, str kind) bool {
 
 fn _signature(str data) bool {
    data.len>=33 && memcmp(data,"\x89PNG\r\n\x1a\n",8)==0 &&
-      _u32(data,8)==13 && _tag(data,8,"IHDR")
+   _u32(data,8)==13 && _tag(data,8,"IHDR")
 }
 
 fn is_animation(str data) bool {

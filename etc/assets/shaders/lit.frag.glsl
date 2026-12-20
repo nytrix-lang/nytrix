@@ -346,6 +346,24 @@ vec2 baseAtlasUv(vec2 uv,vec4 rect,uint index){
 vec2 mapUv(uint packedIndex, uint xf0, uint xf1){ return applyUvXf(((packedIndex & 0x10000u) != 0u) ? vUV2 : vUV, xf0, xf1) ; }
 
 // ---------------------------------------------------------------- geometry
+// The same view-projection matrix positions both scalar and indirect draws.
+// Solve for the eye vector from clip X, Y and W. This also handles off-axis
+// projections and keeps orthographic rays parallel across the entire frame.
+vec3 surfaceToEye(vec3 position){
+  mat4 rows = transpose(pc.vp);
+  vec3 forward = rows[3].xyz;
+  vec3 right = cross(rows[1].xyz,forward);
+  vec3 up = cross(forward,rows[0].xyz);
+  float det = dot(rows[0].xyz,right);
+  if(abs(det)>1e-12){
+    vec4 clip = pc.vp*vec4(position,1.0);
+    vec3 ray = clip.x*right + clip.y*up + clip.w*cross(rows[0].xyz,rows[1].xyz);
+    return -sign(det)*ray;
+  }
+  vec3 axis = cross(rows[0].xyz,rows[1].xyz);
+  return dot(axis,axis)>1e-20 ? axis : vec3(0,0,1);
+}
+
 vec3 getNormal(){
   float nl = length(vNormal) ;
   if(nl >= 1e-5){ return vNormal / nl ; }
@@ -1467,7 +1485,7 @@ void main(){
   vec3 N = getNormal() ;
   if(backFace){ N = -N ; }
   vec3 Ngeom = N ;
-  vec3 V = normalize(NY_CAM_POS - vWorldPos) ;
+  vec3 V = normalize(surfaceToEye(vWorldPos)) ;
   float normalScale = decodeNormalScale7(pc.normalTexIndex) ;
 #ifndef NY_LIT_FAST
   bool clearcoatOnlyNormal = (pc.normalTexIndex & 0x80000000u) != 0u ;

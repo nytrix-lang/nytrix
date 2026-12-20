@@ -92,11 +92,14 @@ module core.os.net(
    ssh_ed25519_fingerprint, ssh_verify_ed25519_host_signature, ssh_verify_ed25519_host_pin,
    ssh_handshake, ssh_connect, ssh_send, ssh_receive, ssh_close,
    ssh_channel_open_session, ssh_channel_request, ssh_channel_write, ssh_channel_read, ssh_channel_close,
+   tls13_private_key_sign, tls13_signing_available, tls13_sign_certificate_verify, tls13_parse_client_hello,
+   tls13_client_handshake, tls13_server_handshake, tls13_write_application, tls13_read_application,
+   tls13_key_update, tls13_close,
    sftp_parse_packet, sftp_init_packet, sftp_request_packet, sftp_open_request, sftp_read_request,
    sftp_write_request, sftp_close_request, sftp_parse_status, sftp_parse_handle, sftp_parse_data, sftp_string,
    sftp_start, sftp_client_open, sftp_client_read, sftp_client_write, sftp_client_close,
    sftp_download_file, sftp_upload_file, sftp_shutdown,
-   curl_available, curl_request, curl_request_raw, curl_get, curl_fetch
+   fetch_available, fetch_request, fetch_request_raw, fetch_get, fetch_body
 )
 
 use core.os.net.socket as sock
@@ -104,7 +107,7 @@ use core.os.net.context as netctx
 use core.os.net.remote as rem
 use core.os.net.http as http
 use core.os.net.requests as req
-use core.os.net.curl as curl
+use core.os.net.fetch as fetch
 use core.os.net.h1 as h1
 use core.os.net.ftp as ftp
 use core.os.net.gopher as gopher
@@ -121,12 +124,42 @@ use core.os.net.h3 as h3
 use core.os.net.qpack as qpackmod
 use core.os.net.ssh as ssh
 use core.os.net.sftp as sftp
+use core.os.net.sign as signmod
+use core.os.net.tls13 (tls13_sign_certificate_verify, tls13_parse_client_hello,
+   tls13_client_handshake as _tls13_client_handshake,
+   tls13_server_handshake as _tls13_server_handshake,
+   tls13_write_application as _tls13_write_application,
+   tls13_read_application as _tls13_read_application,
+   tls13_key_update as _tls13_key_update, tls13_close as _tls13_close)
 use core.math.bin (bytes_to_str)
 use core.os.net.err (NET_EINVAL, NET_EPROTO, NET_EOVERFLOW)
 use core
 use core.os.net.server as server
 
 fn htons(int x) { return sock.htons(x) }
+
+fn tls13_private_key_sign(str private_key_pem, list message, int scheme) dict {
+   signmod.tls13_private_key_sign(private_key_pem,message,scheme)
+}
+
+fn tls13_signing_available() bool { signmod.tls13_signing_available() }
+
+fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="h2", int timeout_ms=10000) dict {
+   _tls13_client_handshake(fd,host,roots,alpn_preference,timeout_ms)
+}
+
+fn tls13_server_handshake(int fd, list cert_chain, str private_key_pem, int scheme=0,
+   str alpn_preference="none", int timeout_ms=10000,list suite_preference=[]) dict {
+   _tls13_server_handshake(fd,cert_chain,private_key_pem,scheme,alpn_preference,timeout_ms,suite_preference)
+}
+
+fn tls13_write_application(int fd, dict session, list plaintext, int content_type=23) dict {
+   _tls13_write_application(fd,session,plaintext,content_type)
+}
+
+fn tls13_read_application(int fd, dict session) dict { _tls13_read_application(fd,session) }
+fn tls13_key_update(int fd, dict session, list message) dict { _tls13_key_update(fd,session,message) }
+fn tls13_close(int fd, dict session) dict { _tls13_close(fd,session) }
 
 fn ipv4_parse(str s) { return sock.ipv4_parse(s) }
 
@@ -1055,26 +1088,26 @@ fn requests_parse_query(str q) { return req.requests_parse_query(q) }
 
 fn requests_parse_response(str raw) { return req.requests_parse_response(raw) }
 
-fn curl_available() bool { return curl.curl_available() }
+fn fetch_available() bool { return fetch.fetch_available() }
 
-fn curl_request(str method, str url, any data=0, any headers=0, int timeout_sec=60, str user_agent="nytrix/1.0", any options=0) any {
-   "Runs the curl request operation."
-   return curl.curl_request(method, url, data, headers, timeout_sec, user_agent, options)
+fn fetch_request(str method, str url, any data=0, any headers=0, int timeout_sec=60, str user_agent="nytrix/1.0", any options=0) any {
+   "Runs the fetch request operation."
+   return fetch.fetch_request(method, url, data, headers, timeout_sec, user_agent, options)
 }
 
-fn curl_request_raw(str method, str url, any data=0, any headers=0, int timeout_sec=60, str user_agent="nytrix/1.0", any options=0) str {
-   "Runs the curl request raw operation."
-   return curl.curl_request_raw(method, url, data, headers, timeout_sec, user_agent, options)
+fn fetch_request_raw(str method, str url, any data=0, any headers=0, int timeout_sec=60, str user_agent="nytrix/1.0", any options=0) str {
+   "Runs the fetch request raw operation."
+   return fetch.fetch_request_raw(method, url, data, headers, timeout_sec, user_agent, options)
 }
 
-fn curl_get(str url, any headers=0, int timeout_sec=60, str user_agent="nytrix/1.0", any options=0) any {
-   "Runs the curl get operation."
-   return curl.curl_get(url, headers, timeout_sec, user_agent, options)
+fn fetch_get(str url, any headers=0, int timeout_sec=60, str user_agent="nytrix/1.0", any options=0) any {
+   "Runs the fetch get operation."
+   return fetch.fetch_get(url, headers, timeout_sec, user_agent, options)
 }
 
-fn curl_fetch(str url, int timeout_sec=60, str user_agent="nytrix/1.0") any {
-   "Runs the curl fetch operation."
-   return curl.curl_fetch(url, timeout_sec, user_agent)
+fn fetch_body(str url, int timeout_sec=60, str user_agent="nytrix/1.0") any {
+   "Runs the fetch fetch operation."
+   return fetch.fetch_body(url, timeout_sec, user_agent)
 }
 
 #main {
@@ -1084,6 +1117,6 @@ fn curl_fetch(str url, int timeout_sec=60, str user_agent="nytrix/1.0") any {
    assert(url.get(0) == "example.com" && url.get(1) == 8080 && url.get(2) == "/a?b=c", "net http facade")
    assert(req_url.get(0) == "example.com" && req_url.get(1) == 443 && req_url.get(2) == "/x", "net requests facade")
    def query = http_parse_query("a=1&b=two")
-   assert(query.get("a") == "1" && query.get("b") == "two" && is_bool(curl_available()), "net parse/curl facade")
+   assert(query.get("a") == "1" && query.get("b") == "two" && is_bool(fetch_available()), "net parse/fetch facade")
    print("✓ core.os.net self-test passed")
 }

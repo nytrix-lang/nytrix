@@ -4,7 +4,7 @@
 ;; - core.os.render.backend.vk
 ;; - core.os.render
 ;; - core.os.render.viewer.geometry.matrix
-module core.os.render.backend.vk.renderer(inspection_targets, inspection_scene_supported, ui_cache_epoch, ui_cache_image, ui_cache_supported, ui_cache_guard, ui_cache_loaded, peel_prepare, peel_layer_begin, peel_layer_end, peel_capture, instancing_allowed, draw_flat_instanced, gibs_draw_owner, gibs_capture_active, gibs_skin_begin, gibs_skin_end, draw_mesh_tasks, bake_reflection_atlas, meshlet_depth, begin_geometry_pass, finish_geometry_pass, configure_lighting, set_voxel_irradiance, renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_model_matrix_f32, set_mvp, set_ortho, set_perspective, set_frame_time_sec, set_skip_default_mvp, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, temporal_depth_available, temporal_color_format, capture_temporal_scene, capture_temporal_history, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, frame_stats, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_scene_unit_scale, set_ui_material, set_material_from_slab, set_material_from_slab_base, set_material_from_slab_cached, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, draw_part0_flat_direct, debug_stage, set_flat_mdi_parts_baked, invalidate_flat_mdi_bake)
+module core.os.render.backend.vk.renderer(inspection_targets, inspection_scene_supported, ui_cache_epoch, ui_cache_image, ui_cache_supported, ui_cache_guard, ui_cache_loaded, peel_prepare, peel_layer_begin, peel_layer_end, peel_capture, instancing_allowed, draw_flat_instanced, gibs_draw_owner, gibs_capture_active, gibs_skin_begin, gibs_skin_end, draw_mesh_tasks, bake_reflection_atlas, meshlet_depth, begin_geometry_pass, finish_geometry_pass, configure_lighting, set_voxel_irradiance, renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_model_matrix_f32, set_mvp, set_ortho, set_perspective, set_frame_time_sec, set_skip_default_mvp, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, scissor_rect_unchanged, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, temporal_depth_available, temporal_color_format, capture_temporal_scene, capture_temporal_history, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, frame_stats, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_scene_unit_scale, set_ui_material, set_material_from_slab, set_material_from_slab_base, set_material_from_slab_cached, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, draw_part0_flat_direct, debug_stage, set_flat_mdi_parts_baked, invalidate_flat_mdi_bake, invalidate_flat_mdi_slab, update_flat_mdi_models)
 use core
 use core.os.render.backend.vk.geometry.indirect as stream
 use core.os.render.backend.vk.compute.queues as async_compute
@@ -130,7 +130,9 @@ fn _vk_descriptor_uniform_buffer() int { 6 }
 
 fn _headless_swapchain_sentinel() int { 0x8000000001 }
 
-fn _allow_headless_surface() bool { common.env_truthy("NYTRIX_VK_ALLOW_HEADLESS") }
+fn _allow_headless_surface() bool {
+   common.env_truthy("NYTRIX_VK_ALLOW_HEADLESS") || common.env_truthy("NY_UI_HEADLESS")
+}
 
 fn _same_int_value(int a, int b) bool { a == b }
 mut _vk_headless_bench_skip_default_mvp = -1
@@ -245,11 +247,14 @@ mut int _ui_cache_expected_images=0
 mut bool _ui_cache_did_load=false
 
 fn ui_cache_epoch() int { _ui_cache_epoch }
-fn ui_cache_image() int { int(_image_index) }
-fn ui_cache_supported() bool { _cfg_msaa<=1 && _framebuffers_count>0 && _handle_ok(_render_pass_load_color_clear_depth) }
-fn ui_cache_guard(int epoch,int images=0) { _ui_cache_expected_epoch=epoch _ui_cache_expected_images=images }
-fn ui_cache_loaded() bool { _ui_cache_did_load }
 
+fn ui_cache_image() int { int(_image_index) }
+
+fn ui_cache_supported() bool { _cfg_msaa<=1 && _framebuffers_count>0 && _handle_ok(_render_pass_load_color_clear_depth) }
+
+fn ui_cache_guard(int epoch,int images=0) { _ui_cache_expected_epoch=epoch _ui_cache_expected_images=images }
+
+fn ui_cache_loaded() bool { _ui_cache_did_load }
 mut _scene_color_capture_tex_id, _active_scene_color_tex_id = -1, -1
 mut _scene_color_capture_w, _scene_color_capture_h = 0, 0
 mut int _scene_color_capture_levels = 1
@@ -283,6 +288,7 @@ mut ptr _voxel_lighting = 0
 mut int _voxel_texture = -1
 mut bool _lp_first_pass=false
 mut bool _lp_frame_ready=false
+
 ;; Inspection only: a successful producer in this frame, never allocation
 ;; alone, makes an auxiliary target eligible for the editor.
 mut int _inspection_mask=0
@@ -295,9 +301,9 @@ fn _inspection_texture(int slot) dict {
    if !_bindless_ds || slot<=0 || slot>=1024 || slot>=_textures.len { return {} }
    def t=_textures.get(slot,0)
    if !is_dict(t) || !t.get("image",0) || !t.get("view",0) ||
-      !t.get("sampler",0) || !t.get("bindless_synced",false) || t.get("is_cubemap",false) { return {} }
+   !t.get("sampler",0) || !t.get("bindless_synced",false) || t.get("is_cubemap",false) { return {} }
    if t.get("bindless_synced_view",0)!=t.get("view",0) ||
-      t.get("bindless_synced_sampler",0)!=t.get("sampler",0) { return {} }
+   t.get("bindless_synced_sampler",0)!=t.get("sampler",0) { return {} }
    def int fmt=int(t.get("format",0))
    def int w=int(t.get("width",0)),h=int(t.get("height",0))
    if !_inspection_color_format(fmt) || w<=0 || h<=0 { return {} }
@@ -306,7 +312,7 @@ fn _inspection_texture(int slot) dict {
 
 fn inspection_scene_supported() bool {
    vk_state.frame_open() && _geometry_pass==0 && !!_bindless_ds && !!_render_pass_load &&
-      !!_frame_draw_image() && _inspection_color_format(_render_color_format())
+   !!_frame_draw_image() && _inspection_color_format(_render_color_format())
 }
 
 fn inspection_targets() dict {
@@ -381,7 +387,7 @@ fn begin_geometry_pass(int mode) bool {
       ;; chain; the geometry image is a valid one-level dummy sampler.
       def radiance_tex=_reflection_source>=0 ? _reflection_source : _gibs_geometry
       if _gibs_geometry < 0 ||
-         !gibs.prepare(_gibs_geometry,_pass_width,_pass_height,radiance_tex) { return false }
+      !gibs.prepare(_gibs_geometry,_pass_width,_pass_height,radiance_tex) { return false }
       gibs.begin_capture()
       _gibs_owner=0
       gibs_skin_end()
@@ -425,8 +431,8 @@ fn finish_geometry_pass(int revision=0, bool screen_hierarchy=false,int cascade=
    _is_wireframe = _restore_wireframe
    _pc_dirty = true
    def reduce = screen_hierarchy && target == _view_depth &&
-      !ui_profile.env_truthy_cached("NY_UI_SSR_LINEAR") &&
-      screen_hiz.prepare(target,_pass_width,_pass_height)
+   !ui_profile.env_truthy_cached("NY_UI_SSR_LINEAR") &&
+   screen_hiz.prepare(target,_pass_width,_pass_height)
    ;; A cascade atlas is inspectable only after all three reductions in
    ;; the same frame, not just because an older atlas remains allocated.
    if mode==1 && cascade==0 { _inspection_mask=_inspection_mask&(~3840) }
@@ -491,7 +497,7 @@ fn configure_lighting(any sun_vp, bool shadow, bool depth, f64 ao, f64 bloom, f6
       memset(tail,0,160)
       def atlas=shadow_atlas.texture_id()
       if shadow && atlas>=0 && shadow_mode>0 && is_dict(cascades) &&
-         _store_mat4_cm(tail,cascades.get("near",0)) && _store_mat4_cm(tail+64,cascades.get("mid",0)) {
+      _store_mat4_cm(tail,cascades.get("near",0)) && _store_mat4_cm(tail+64,cascades.get("mid",0)) {
          store32_f32(tail,float(cascades.get("split0",0.0)),128)
          store32_f32(tail,float(cascades.get("split1",0.0)),132)
          store32_f32(tail,float(cascades.get("blend0",0.0)),136)
@@ -668,6 +674,11 @@ fn _vk_deep_every() int {
 
 mut int _vk_profile_gen = 0
 mut bool _vk_profile_on = false
+mut int _last_flush_reason_tex = 0
+mut int _last_flush_reason_pipe = 0
+mut int _last_flush_reason_static = 0
+mut int _last_flush_reason_special = 0
+mut int _last_flush_reason_vertex_full = 0
 mut bool _pc_full_valid = false
 mut bool _pc_model_only_ok = false
 
@@ -675,7 +686,7 @@ mut bool _pc_model_only_ok = false
 fn _vk_profile_enabled() bool {
    def int gen = ui_profile.env_generation()
    if _vk_profile_gen != gen {
-      _vk_profile_on = ui_profile.env_truthy_cached("NY_VK_PROFILE_TRACE")
+      _vk_profile_on = ui_profile.env_truthy_cached("NY_VK_PROFILE_TRACE") || ui_profile.render_introspect_enabled()
       _vk_profile_gen = gen
    }
    _vk_profile_on
@@ -900,6 +911,7 @@ mut int _vk_env_cache_gen = -1
 mut int _vk_frame_sleep_ms_cached = 0
 mut bool _vk_trace_proc_cached = false
 mut bool _vk_reverse_z_cached = false
+mut bool _flat_pc_cache_default = true
 
 fn _vk_refresh_frame_env_cache() {
    def int gen = ui_profile.env_generation()
@@ -908,12 +920,19 @@ fn _vk_refresh_frame_env_cache() {
    _vk_stage_trace_gen = gen
    _vk_stage_trace_on = ui_profile.env_truthy_cached("NY_VK_STAGE_TRACE")
    _vk_profile_gen = gen
-   _vk_profile_on = ui_profile.env_truthy_cached("NY_VK_PROFILE_TRACE")
+   _vk_profile_on = ui_profile.env_truthy_cached("NY_VK_PROFILE_TRACE") || ui_profile.render_introspect_enabled()
    _flush_diag_gen = gen
    _flush_diag_on = ui_profile.env_truthy_cached("NY_GLTF_FORCE_GROUP_DIAG") || ui_profile.env_truthy_cached("NY_VK_PIPE_TRACE")
    _vk_frame_sleep_ms_cached = ui_profile.env_present_cached("NY_VK_FRAME_SLEEP_MS") ? ui_profile.env_int_cached("NY_VK_FRAME_SLEEP_MS", 0, 0, 64) : 0
    _vk_trace_proc_cached = ui_profile.trace_process_enabled()
    _vk_reverse_z_cached = ui_profile.env_truthy_cached("NYTRIX_VK_REVERSE_Z")
+   _flat_fast_env_gen = gen
+   _flat_fast_on = common.env_toggle("NY_VK_FLAT_FAST_ON", true) ? 1 : 0
+   _fr_prof_env_gen = gen
+   _fr_prof_env_on = ui_profile.env_truthy_cached("NY_UI_PERF_TEST")
+   _scene_fast_trace_gen = gen
+   _scene_fast_trace_cached_flag = ui_profile.env_truthy_cached("NY_SCENE_FAST_TRACE")
+   _flat_pc_cache_default = ui_profile.env_toggle_cached("NY_VK_FLAT_PC_CACHE", true)
 }
 
 @inline
@@ -1140,6 +1159,28 @@ fn _apply_scissor_rect_i32(int x, int y, int w, int h) bool {
    true
 }
 
+fn scissor_rect_unchanged(int x, int y, int w, int h) bool {
+   "Reports whether an integer scissor rectangle matches the active Vulkan scissor."
+   if !vk_state.frame_open() || !_current_frame_cb { return false }
+   mut sx, sy = int(x), int(y)
+   mut sw, sh = int(w), int(h)
+   if sx < 0 {
+      sw += sx
+      sx = 0
+   }
+   if sy < 0 {
+      sh += sy
+      sy = 0
+   }
+   if sw < 0 { sw = 0 }
+   if sh < 0 { sh = 0 }
+   if sx > _swapchain_extent_w { sx = _swapchain_extent_w }
+   if sy > _swapchain_extent_h { sy = _swapchain_extent_h }
+   if sx + sw > _swapchain_extent_w { sw = max(0, _swapchain_extent_w - sx) }
+   if sy + sh > _swapchain_extent_h { sh = max(0, _swapchain_extent_h - sy) }
+   sx == _active_scissor_x && sy == _active_scissor_y && sw == _active_scissor_w && sh == _active_scissor_h
+}
+
 fn set_scissor_rect(int x, int y, int w, int h) bool {
    "Applies a clipped scissor rectangle for subsequent draw calls."
    _apply_scissor_rect_i32(x, y, w, h)
@@ -1159,9 +1200,9 @@ fn capture_scene_color_resume_pass() bool {
 
 fn peel_prepare(int layers) bool {
    if !temporal_depth_available() || _geometry_pass!=0 || !vk_state.frame_open() ||
-      _is_wireframe || !_bindless_ds { return false }
+   _is_wireframe || !_bindless_ds { return false }
    if !_get_mesh_opaque_pipeline() || !_get_mesh_opaque_nocull_pipeline() ||
-      !_get_mesh_opaque_nocull_flip_pipeline() { return false }
+   !_get_mesh_opaque_nocull_flip_pipeline() { return false }
    peel.prepare(_swapchain_extent_w,_swapchain_extent_h,_render_color_format(),layers)
 }
 
@@ -1185,7 +1226,7 @@ fn peel_layer_end() {
 
 fn peel_capture(int color,int depth) bool {
    if !temporal_depth_available() || _geometry_pass!=0 || !vk_state.frame_open() ||
-      _peel_draw_word!=0 { return false }
+   _peel_draw_word!=0 { return false }
    def target=_textures.get(depth,0)
    if !is_dict(target) || int(target.get("format",0))!=100 { return false }
    _copy_frame_attachment(color,1,false,0,target.get("image",0),peel.buffer(),peel.scratch())
@@ -1200,11 +1241,11 @@ fn temporal_color_format() int { _render_color_format() }
 fn capture_temporal_scene(int depth_slot, handle buffer, ptr scratch) bool {
    "Capture completed scene color and actual D32 depth, then resume drawing."
    if !temporal_depth_available() || _geometry_pass != 0 || !vk_state.frame_open() ||
-      !_current_frame_cb || !buffer || !scratch || depth_slot < 0 { return false }
+   !_current_frame_cb || !buffer || !scratch || depth_slot < 0 { return false }
    def target = _textures.get(depth_slot, 0)
    if !is_dict(target) || int(target.get("format",0)) != 100 ||
-      int(target.get("width",0)) != _swapchain_extent_w ||
-      int(target.get("height",0)) != _swapchain_extent_h { return false }
+   int(target.get("width",0)) != _swapchain_extent_w ||
+   int(target.get("height",0)) != _swapchain_extent_h { return false }
    def image = target.get("image",0)
    if !_handle_ok(image) || !_ensure_scene_color_capture_tex() { return false }
    _copy_frame_attachment(_scene_color_capture_tex_id, _scene_color_capture_levels, true, 0, image, buffer, scratch)
@@ -1215,8 +1256,8 @@ fn capture_temporal_history(int target) bool {
    if _geometry_pass != 0 || !vk_state.frame_open() { return false }
    def tex = _textures.get(target, 0)
    if !is_dict(tex) || int(tex.get("format",0)) != _render_color_format() ||
-      int(tex.get("width",0)) != _swapchain_extent_w ||
-      int(tex.get("height",0)) != _swapchain_extent_h { return false }
+   int(tex.get("width",0)) != _swapchain_extent_w ||
+   int(tex.get("height",0)) != _swapchain_extent_h { return false }
    _copy_frame_attachment(target, 1, false)
 }
 
@@ -1492,7 +1533,7 @@ fn _store_attachment_desc(
    store32(atts, samples, off + 8)
    store32(atts, load_op, off + 12)
    def safe_store_op = off == 36 && format == 126 && samples == 1 &&
-      (visibility.enabled() || _temporal_depth_transfer) ? 0 : (store_op == 2 ? 1 : store_op)
+   (visibility.enabled() || _temporal_depth_transfer) ? 0 : (store_op == 2 ? 1 : store_op)
    def safe_stencil_store_op = stencil_store_op == 2 ? 1 : stencil_store_op
    store32(atts, safe_store_op, off + 16)
    store32(atts, stencil_load_op, off + 20)
@@ -2056,11 +2097,11 @@ fn _sync_flat_part_model(?ptr base) any {
 @inline
 fn _mat4_ptr_is_identity(any p) bool {
    if !p { return false }
-   load32_f32(p, 0) == 1.0 && load32_f32(p, 20) == 1.0 && load32_f32(p, 40) == 1.0 && load32_f32(p, 60) == 1.0 &&
-   load32_f32(p, 4) == 0.0 && load32_f32(p, 8) == 0.0 && load32_f32(p, 12) == 0.0 &&
-   load32_f32(p, 16) == 0.0 && load32_f32(p, 24) == 0.0 && load32_f32(p, 28) == 0.0 &&
-   load32_f32(p, 32) == 0.0 && load32_f32(p, 36) == 0.0 && load32_f32(p, 44) == 0.0 &&
-   load32_f32(p, 48) == 0.0 && load32_f32(p, 52) == 0.0 && load32_f32(p, 56) == 0.0
+   ;; IEEE-754 1.0f == 0x3f800000; 0.0f == 0x00000000 (treat +0.0 as exact identity).
+   if load32(p, 0) != 0x3f800000 || load32(p, 20) != 0x3f800000 ||
+   load32(p, 40) != 0x3f800000 || load32(p, 60) != 0x3f800000 { return false }
+   (load64(p, 4) | load32(p, 12) | load32(p, 16) | load64(p, 24) |
+      load64(p, 32) | load64(p, 44) | load64(p, 52)) == 0
 }
 
 @inline
@@ -2126,29 +2167,17 @@ mut bool _scene_fast_trace_cached_flag = false
 
 @jit
 fn _vk_flat_fast_on_cached() bool {
-   def int gen = ui_profile.env_generation()
-   if _flat_fast_env_gen != gen {
-      _flat_fast_env_gen = gen
-      _flat_fast_on = common.env_toggle("NY_VK_FLAT_FAST_ON", true) ? 1 : 0
-   }
+   if _vk_env_cache_gen < 0 { _vk_refresh_frame_env_cache() }
    _flat_fast_on == 1
 }
 
 fn _fr_prof_enabled() bool {
-   def int gen = ui_profile.env_generation()
-   if _fr_prof_env_gen != gen {
-      _fr_prof_env_gen = gen
-      _fr_prof_env_on = ui_profile.env_truthy_cached("NY_UI_PERF_TEST")
-   }
+   if _vk_env_cache_gen < 0 { _vk_refresh_frame_env_cache() }
    _fr_prof_env_on
 }
 
 fn _scene_fast_trace_cached() bool {
-   def int gen = ui_profile.env_generation()
-   if _scene_fast_trace_gen != gen {
-      _scene_fast_trace_gen = gen
-      _scene_fast_trace_cached_flag = ui_profile.env_truthy_cached("NY_SCENE_FAST_TRACE")
-   }
+   if _vk_env_cache_gen < 0 { _vk_refresh_frame_env_cache() }
    _scene_fast_trace_cached_flag
 }
 
@@ -2383,7 +2412,7 @@ fn _flat_model_cache_prepare(?ptr slab_ptr, int end_idx, any base_model) ptr {
    def ptr slab_first = slab_ptr + 64
    def ptr meta_first = meta + 64
    mut valid = _flat_model_cache_slab_key == int(slab_ptr) && memcmp(meta, base_model, 64) == 0 &&
-      memcmp(meta_first, slab_first, 64) == 0
+   memcmp(meta_first, slab_first, 64) == 0
    if !valid {
       memcpy(meta, base_model, 64)
       memcpy(meta + 64, slab_first, 64)
@@ -2466,10 +2495,11 @@ fn _draw_static_mesh_part_fast(any sbuf, int soff, any ibuf, int ioff, int idx_c
       _dynamic_vbo_bound = false
    }
    if ibuf {
-      def idx_size = (index_type == 1) ? 4 : 2
-      def can_base_index = (ioff % idx_size) == 0
+      def idx_shift = (index_type == 1) ? 2 : 1
+      def idx_mask = (1 << idx_shift) - 1
+      def can_base_index = (ioff & idx_mask) == 0
       def ibo_bind_off = can_base_index ? 0 : ioff
-      def first_index = can_base_index ? int(ioff / idx_size) : 0
+      def first_index = can_base_index ? (ioff >> idx_shift) : 0
       if ibuf != _last_static_ibuf || ibo_bind_off != _last_static_ibuf_off || index_type != _last_static_ibuf_type {
          cmd_bind_index_buffer(cb, ibuf, ibo_bind_off, index_type)
          _last_static_ibuf = ibuf
@@ -2518,7 +2548,12 @@ mut int _mdi_cmd_count = 0
 mut int _mdi_last_part = -1
 mut int _mdi_bake_revision = 1
 mut int _mdi_bake_stamp = 0
+mut int _mdi_cursor_parts = 0
 mut ptr _mdi_slot_keys = 0
+mut ptr _mdi_slab_revs = 0
+mut ptr _mdi_range_reuse = 0
+mut int _MDI_MAX_SLABS = 4
+mut int _MDI_REUSE_CAP = 32
 mut int _mdi_cursor_frame = -1
 mut int _mdi_cursor_cmds = 0
 mut bool _mdi_device_supported = false
@@ -2545,10 +2580,109 @@ fn invalidate_flat_mdi_bake() any {
    0
 }
 
+fn invalidate_flat_mdi_slab(?ptr slab_ptr) any {
+   "Invalidates one slab's cached MDI metadata without disturbing other baked slabs."
+   def int key = int(slab_ptr)
+   if key == 0 { return 0 }
+   if !_mdi_slab_revs { _mdi_slab_revs = zalloc(_MDI_MAX_SLABS * 16) }
+   if !_mdi_slab_revs { return invalidate_flat_mdi_bake() }
+   mut int found = -1
+   mut int empty = -1
+   mut int i = 0
+   while i < _MDI_MAX_SLABS {
+      def int k = load64(_mdi_slab_revs, i * 16)
+      if k == key { found = i break }
+      if empty < 0 && k == 0 { empty = i }
+      i += 1
+   }
+   if found >= 0 {
+      store64(_mdi_slab_revs, load64(_mdi_slab_revs, found * 16 + 8) + 1, found * 16 + 8)
+   } elif empty >= 0 {
+      store64(_mdi_slab_revs, key, empty * 16)
+      store64(_mdi_slab_revs, 1, empty * 16 + 8)
+   } else {
+      invalidate_flat_mdi_bake()
+   }
+   0
+}
+
+fn _mdi_slab_rev(int key) int {
+   if !_mdi_slab_revs || key == 0 { return 0 }
+   mut int i = 0
+   while i < _MDI_MAX_SLABS {
+      if load64(_mdi_slab_revs, i * 16) == key {
+         return load64(_mdi_slab_revs, i * 16 + 8)
+      }
+      i += 1
+   }
+   0
+}
+
 fn set_flat_mdi_parts_baked(bool v) any {
    "Reports whether the slab's per-part models are baked and stable across frames."
    _flat_mdi_parts_baked = v ? 1 : 0
    0
+}
+
+fn _mdi_slice_base(int sk_idx) int {
+   if sk_idx == 0 { return 0 }
+   if sk_idx == 1 { return 6144 }
+   if sk_idx == 2 { return 7168 }
+   if sk_idx == 3 { return 7680 }
+   -1
+}
+
+fn _mdi_slice_limit(int sk_idx) int {
+   if sk_idx == 0 { return 6144 }
+   if sk_idx == 1 { return 1024 }
+   if sk_idx == 2 { return 512 }
+   if sk_idx == 3 { return 512 }
+   0
+}
+
+mut ptr _mdi_mat_tmp = 0
+
+fn update_flat_mdi_models(?ptr slab_ptr, int count) bool {
+   "Updates per-part model matrices in-place in the baked _mdi_part_map slice without invalidating metadata or indirect runs."
+   if !slab_ptr || count <= 0 || !_mdi_part_map || !_mdi_slot_keys || !_current_model { return false }
+   def int slot = int(_current_frame)
+   if slot < 0 || slot >= _frames_in_flight() { return false }
+   def int key = int(slab_ptr)
+   def int slab_rev = _mdi_slab_rev(key)
+   def ptr sk_base = _mdi_slot_keys + slot * _MDI_MAX_SLABS * 112
+   mut int sk_idx = -1
+   mut int si = 0
+   while si < _MDI_MAX_SLABS {
+      if load64(sk_base + si * 112, 0) == key { sk_idx = si break }
+      si += 1
+   }
+   if sk_idx < 0 { return false }
+   def ptr sk = sk_base + sk_idx * 112
+   if load64_h(sk, 8) != _mdi_bake_revision || load64_h(sk, 104) != slab_rev || load32_h(sk, 16) < count { return false }
+   def int part_base = load32_h(sk, 96)
+   def int part_limit = _mdi_slice_limit(sk_idx)
+   if part_base < 0 || count > part_limit || part_base + count > _MDI_PART_CAP { return false }
+   def base_model = _current_model
+   def bool base_model_identity = _mat4_ptr_is_identity(base_model)
+   def bool model_match = (base_model_identity && load32(sk, 20) == 1) || memcmp(sk + 32, base_model, 64) == 0
+   if !model_match { return false }
+   if !base_model_identity && !_mdi_mat_tmp { _mdi_mat_tmp = malloc(64) }
+   def ptr md = _mdi_part_map + (slot * int(_MDI_PART_CAP) + part_base) * int(_MDI_PART_RECORD)
+   mut int i = 0
+   while i < count {
+      def ptr src = slab_ptr + i * 256 + 64
+      def ptr dst = md + i * _MDI_PART_RECORD
+      if base_model_identity {
+         memcpy(dst, src, 64)
+      } elif _mdi_mat_tmp {
+         _mat4_ptr_mul_store(base_model, src, _mdi_mat_tmp)
+         memcpy(dst, _mdi_mat_tmp, 64)
+      } else {
+         _mat4_ptr_mul_store(base_model, src, dst)
+      }
+      i += 1
+   }
+   true
 }
 
 fn _mdi_enabled_cached() bool {
@@ -2563,6 +2697,7 @@ fn _mdi_enabled_cached() bool {
 }
 
 mut int _mdi_trace_cached = -1
+
 fn _mdi_trace() bool {
    def int gen = ui_profile.env_generation()
    if _mdi_trace_gen != gen {
@@ -2593,12 +2728,12 @@ fn _mdi_sync_material(ptr mp) bool {
    ((ext2 & 0x80000000) != 0 || band(ext2, 0xffff) >= MAX_TEXTURES || _mdi_sync_texture(band(ext2, 0xffff)))
 }
 
-fn _mdi_bake_metadata(ptr slab_ptr, int first, int count, int slot, ptr model, bool model_identity) bool {
+fn _mdi_bake_metadata(ptr slab_ptr, int first, int count, int slot, int part_base, ptr model, bool model_identity) bool {
    ;; Compose with the same CPU function as the scalar path. The shader
    ;; receives identity as its group model, avoiding different rounding
    ;; from composing a nonidentity transform on the GPU.
-   if !_mdi_part_map || slot < 0 || slot >= _frames_in_flight() || first < 0 || first > count || count > _MDI_PART_CAP { return false }
-   def ptr md = _mdi_part_map + slot * int(_MDI_PART_CAP) * int(_MDI_PART_RECORD)
+   if !_mdi_part_map || slot < 0 || slot >= _frames_in_flight() || first < 0 || first > count || part_base < 0 || part_base + count > _MDI_PART_CAP { return false }
+   def ptr md = _mdi_part_map + (slot * int(_MDI_PART_CAP) + part_base) * int(_MDI_PART_RECORD)
    mut i = first
    while i < count {
       def ptr base = slab_ptr + i * 256
@@ -2607,38 +2742,38 @@ fn _mdi_bake_metadata(ptr slab_ptr, int first, int count, int slot, ptr model, b
       else { _mat4_ptr_mul_store(model, base + 64, dst) }
       def ptr mp = base + 136
       if !_mdi_sync_material(mp) { return false }
-      store32(dst, 0, 64)                                        ;; isMask (no mask, no geometry pass)
-      store32(dst, load32_h(base, 132) != 0 ? 1 : 0, 68)         ;; isUnlit
-      store32(dst, load32_h(mp, 0), 72)                          ;; baseColor
-      store32(dst, load32_h(mp, 4), 76)                          ;; metallic/roughness
-      store32(dst, 0, 80)                                        ;; viewportW: global (pushed)
-      store32(dst, 0, 84)                                        ;; viewportH: global (pushed)
-      store32(dst, load32_h(mp, 96), 88)                         ;; bsdf4
-      store32(dst, load32_h(mp, 104), 92)                        ;; bsdf5
-      store32(dst, 0, 96)                                        ;; camPos.x: global (pushed)
+      store32(dst, 0, 64) ;; isMask (no mask, no geometry pass)
+      store32(dst, load32_h(base, 132) != 0 ? 1 : 0, 68) ;; isUnlit
+      store32(dst, load32_h(mp, 0), 72) ;; baseColor
+      store32(dst, load32_h(mp, 4), 76) ;; metallic/roughness
+      store32(dst, 0, 80) ;; viewportW: global (pushed)
+      store32(dst, 0, 84) ;; viewportH: global (pushed)
+      store32(dst, load32_h(mp, 96), 88) ;; bsdf4
+      store32(dst, load32_h(mp, 104), 92) ;; bsdf5
+      store32(dst, 0, 96) ;; camPos.x: global (pushed)
       store32(dst, 0, 100)
       store32(dst, 0, 104)
-      store32(dst, load32_h(mp, 8), 108)                         ;; emissive
+      store32(dst, load32_h(mp, 8), 108) ;; emissive
       store32(dst, _pack_emissive_tex_word(_norm_i32(load32_h(mp, 12)), load32_h(mp, 16)), 112)
       store32(dst, _pack_base_tex_word(_norm_i32(load32_h(mp, 20)), load32_h(mp, 112)), 116)
-      store32(dst, load32_h(mp, 24), 120)                        ;; alpha
+      store32(dst, load32_h(mp, 24), 120) ;; alpha
       store32(dst, _pack_occlusion_tex_word(_norm_i32(load32_h(mp, 28)), load32_h(mp, 32)), 124)
-      store32(dst, load32_h(mp, 36), 128)                        ;; bsdf0
-      store32(dst, load32_h(mp, 40), 132)                        ;; bsdf1
-      store32(dst, load32_h(mp, 44), 136)                        ;; bsdf2
-      store32(dst, load32_h(mp, 48), 140)                        ;; bsdf3
-      store32(dst, load32_h(mp, 52), 144)                        ;; baseUvXf0
-      store32(dst, load32_h(mp, 56), 148)                        ;; baseUvXf1
-      store32(dst, load32_h(mp, 60), 152)                        ;; normalUvXf0
-      store32(dst, load32_h(mp, 64), 156)                        ;; normalUvXf1
-      store32(dst, load32_h(mp, 68), 160)                        ;; mrUvXf0
-      store32(dst, load32_h(mp, 72), 164)                        ;; mrUvXf1
-      store32(dst, load32_h(mp, 76), 168)                        ;; occlusionUvXf0
-      store32(dst, load32_h(mp, 80), 172)                        ;; occlusionUvXf1
-      store32(dst, load32_h(mp, 84), 176)                        ;; emissiveUvXf0
-      store32(dst, load32_h(mp, 88), 180)                        ;; emissiveUvXf1
+      store32(dst, load32_h(mp, 36), 128) ;; bsdf0
+      store32(dst, load32_h(mp, 40), 132) ;; bsdf1
+      store32(dst, load32_h(mp, 44), 136) ;; bsdf2
+      store32(dst, load32_h(mp, 48), 140) ;; bsdf3
+      store32(dst, load32_h(mp, 52), 144) ;; baseUvXf0
+      store32(dst, load32_h(mp, 56), 148) ;; baseUvXf1
+      store32(dst, load32_h(mp, 60), 152) ;; normalUvXf0
+      store32(dst, load32_h(mp, 64), 156) ;; normalUvXf1
+      store32(dst, load32_h(mp, 68), 160) ;; mrUvXf0
+      store32(dst, load32_h(mp, 72), 164) ;; mrUvXf1
+      store32(dst, load32_h(mp, 76), 168) ;; occlusionUvXf0
+      store32(dst, load32_h(mp, 80), 172) ;; occlusionUvXf1
+      store32(dst, load32_h(mp, 84), 176) ;; emissiveUvXf0
+      store32(dst, load32_h(mp, 88), 180) ;; emissiveUvXf1
       store32(dst, _pack_normal_tex_word_current(_norm_normal_tex_word(load32_h(mp, 100)), load32_h(mp, 64)), 184)
-      store32(dst, load32_h(mp, 108), 188)                       ;; ext2 tex word
+      store32(dst, load32_h(mp, 108), 188) ;; ext2 tex word
       i += 1
    }
    true
@@ -2647,19 +2782,19 @@ fn _mdi_bake_metadata(ptr slab_ptr, int first, int count, int slot, ptr model, b
 fn _mdi_pipeline_supported(int p) bool {
    ;; Only built-in triangle variants with the lit shader's PartData ABI.
    p != 0 && (p == _pipeline || p == _nocull_pipeline ||
-   p == _unlit_pipeline || p == _unlit_nocull_pipeline ||
-   p == _flip_pipeline || p == _flip_unlit_pipeline ||
-   p == _mesh_opaque_pipeline || p == _mesh_opaque_nocull_pipeline ||
-   p == _mesh_opaque_nocull_flip_pipeline || p == _mesh_opaque_unlit_pipeline ||
-   p == _mesh_opaque_unlit_nocull_pipeline || p == _mesh_opaque_unlit_nocull_flip_pipeline ||
-   p == _mesh_fast_opaque_pipeline || p == _mesh_fast_opaque_nocull_pipeline ||
-   p == _mesh_fast_opaque_flip_pipeline || p == _mesh_fast_opaque_nocull_flip_pipeline ||
-   p == _mesh_fast_env_opaque_pipeline || p == _mesh_fast_env_opaque_nocull_pipeline ||
-   p == _mesh_fast_env_opaque_flip_pipeline || p == _mesh_fast_env_opaque_nocull_flip_pipeline ||
-   p == _mesh_alpha_pipeline || p == _mesh_alpha_nocull_pipeline ||
-   p == _mesh_alpha_nocull_flip_pipeline || p == _mesh_alpha_unlit_pipeline ||
-   p == _mesh_alpha_unlit_nocull_pipeline || p == _mesh_alpha_unlit_nocull_flip_pipeline ||
-   p == _mesh_alpha_flip_pipeline || p == _mesh_alpha_unlit_flip_pipeline)
+      p == _unlit_pipeline || p == _unlit_nocull_pipeline ||
+      p == _flip_pipeline || p == _flip_unlit_pipeline ||
+      p == _mesh_opaque_pipeline || p == _mesh_opaque_nocull_pipeline ||
+      p == _mesh_opaque_nocull_flip_pipeline || p == _mesh_opaque_unlit_pipeline ||
+      p == _mesh_opaque_unlit_nocull_pipeline || p == _mesh_opaque_unlit_nocull_flip_pipeline ||
+      p == _mesh_fast_opaque_pipeline || p == _mesh_fast_opaque_nocull_pipeline ||
+      p == _mesh_fast_opaque_flip_pipeline || p == _mesh_fast_opaque_nocull_flip_pipeline ||
+      p == _mesh_fast_env_opaque_pipeline || p == _mesh_fast_env_opaque_nocull_pipeline ||
+      p == _mesh_fast_env_opaque_flip_pipeline || p == _mesh_fast_env_opaque_nocull_flip_pipeline ||
+      p == _mesh_alpha_pipeline || p == _mesh_alpha_nocull_pipeline ||
+      p == _mesh_alpha_nocull_flip_pipeline || p == _mesh_alpha_unlit_pipeline ||
+      p == _mesh_alpha_unlit_nocull_pipeline || p == _mesh_alpha_unlit_nocull_flip_pipeline ||
+      p == _mesh_alpha_flip_pipeline || p == _mesh_alpha_unlit_flip_pipeline)
 }
 
 fn _mdi_ensure_run_cache() bool {
@@ -2670,8 +2805,9 @@ fn _mdi_ensure_run_cache() bool {
    if !_mdi_vis_cache { _mdi_vis_cache = malloc(capacity) }
    if !_mdi_cmd_scratch { _mdi_cmd_scratch = malloc(capacity * 20) }
    if !_mdi_run_tmp { _mdi_run_tmp = malloc(48) }
-   if !_mdi_slot_keys { _mdi_slot_keys = zalloc(_frames_in_flight() * 96) }
-   !!_mdi_run_slab && !!_mdi_run_cache && !!_mdi_vis_cache && !!_mdi_cmd_scratch && !!_mdi_run_tmp && !!_mdi_slot_keys
+   if !_mdi_slot_keys { _mdi_slot_keys = zalloc(_frames_in_flight() * _MDI_MAX_SLABS * 112) }
+   if !_mdi_range_reuse { _mdi_range_reuse = zalloc(_frames_in_flight() * _MDI_REUSE_CAP * 40) }
+   !!_mdi_run_slab && !!_mdi_run_cache && !!_mdi_vis_cache && !!_mdi_cmd_scratch && !!_mdi_run_tmp && !!_mdi_slot_keys && !!_mdi_range_reuse
 }
 
 @jit
@@ -2686,12 +2822,12 @@ fn _mdi_visibility_matches(ptr slab_ptr, int start_idx, int end_idx, ptr mask) b
 }
 
 @jit
-fn _mdi_build_runs(ptr slab_ptr, int start_idx, int end_idx, int slot, int base_cmd, int stamp) bool {
+fn _mdi_build_runs(ptr slab_ptr, int start_idx, int end_idx, int slot, int base_cmd, int stamp, int part_base) bool {
    ;; Reserve the entire range length even when some parts are culled.
    ;; Thus command and run regions never overlap and their addresses remain
    ;; stable as visibility changes. Each fence slot owns its own regions.
    if slot < 0 || slot >= _frames_in_flight() || start_idx < 0 || end_idx <= start_idx ||
-      end_idx > _MDI_PART_CAP || base_cmd < 0 || base_cmd + end_idx - start_idx > _MDI_PART_CAP { return false }
+   end_idx > _MDI_PART_CAP || base_cmd < 0 || base_cmd + end_idx - start_idx > _MDI_PART_CAP { return false }
    def int range_base = slot * int(_MDI_PART_CAP) + base_cmd
    def ptr rs = _mdi_run_slab + range_base * 48
    def ptr cache = _mdi_run_cache + range_base * 32
@@ -2699,7 +2835,7 @@ fn _mdi_build_runs(ptr slab_ptr, int start_idx, int end_idx, int slot, int base_
    def int cached_start = load32_h(cache, 8)
    def int cached_end = load32_h(cache, 12)
    if load64_h(cache, 0) == stamp && cached_start == start_idx && cached_end == end_idx &&
-      _mdi_visibility_matches(slab_ptr, start_idx, end_idx, mask) {
+   _mdi_visibility_matches(slab_ptr, start_idx, end_idx, mask) {
       _mdi_run_count = load32_h(cache, 16)
       _mdi_cmd_count = load32_h(cache, 20)
       _mdi_last_part = load32_h(cache, 24) - 1
@@ -2735,8 +2871,8 @@ fn _mdi_build_runs(ptr slab_ptr, int start_idx, int end_idx, int slot, int base_
       store8(mask, active, i - start_idx)
       if active == 0 { i += 1 continue }
       if (load32_h(base + 136, 24) & 3) == 2
-         || band(bshr(load32_h(base + 136, 36), 16), 255) > 0
-         || (load32_h(base + 136, 104) & 0xffff) != 0 { all_opaque = false }
+      || band(bshr(load32_h(base + 136, 36), 16), 255) > 0
+      || (load32_h(base + 136, 104) & 0xffff) != 0 { all_opaque = false }
       def pipe = int(load64(base, 8))
       def sbuf = int(load64(base, 16))
       def soff = load64_h(base, 24)
@@ -2754,7 +2890,7 @@ fn _mdi_build_runs(ptr slab_ptr, int start_idx, int end_idx, int slot, int base_
       (soff % stride) != 0 || (ioff % idx_size) != 0 ||
       soff / stride > 0x7fffffff || ioff / idx_size > 0xffffffff { return false }
       if run_idx < 0 || pipe != run_pipe || sbuf != run_sbuf || ibuf != run_ibuf || index_type != run_itype ||
-         run_parts >= _mdi_draw_limit || run_indices + idx_count > 0xffffffff {
+      run_parts >= _mdi_draw_limit || run_indices + idx_count > 0xffffffff {
          if run_idx >= 0 {
             store32(rs, run_parts, run_idx * 48 + 32)
             store32(rs, run_indices, run_idx * 48 + 40)
@@ -2779,7 +2915,7 @@ fn _mdi_build_runs(ptr slab_ptr, int start_idx, int end_idx, int slot, int base_
       store32(dm, 1, cmds * 20 + 4)
       store32(dm, ioff / idx_size, cmds * 20 + 8)
       store32(dm, soff / stride, cmds * 20 + 12)
-      store32(dm, i, cmds * 20 + 16)
+      store32(dm, i + part_base, cmds * 20 + 16)
       cmds += 1
       run_parts += 1
       run_indices += idx_count
@@ -2812,9 +2948,9 @@ fn _mdi_build_runs(ptr slab_ptr, int start_idx, int end_idx, int slot, int base_
             def p_ibuf = load64(prev, 16)
             def p_itype = load32_h(prev, 24)
             def bool ordered = p_pipe < t_pipe
-               || (p_pipe == t_pipe && p_sbuf < t_sbuf)
-               || (p_pipe == t_pipe && p_sbuf == t_sbuf && p_ibuf < t_ibuf)
-               || (p_pipe == t_pipe && p_sbuf == t_sbuf && p_ibuf == t_ibuf && p_itype <= t_itype)
+            || (p_pipe == t_pipe && p_sbuf < t_sbuf)
+            || (p_pipe == t_pipe && p_sbuf == t_sbuf && p_ibuf < t_ibuf)
+            || (p_pipe == t_pipe && p_sbuf == t_sbuf && p_ibuf == t_ibuf && p_itype <= t_itype)
             if ordered { break }
             memcpy(rs + b * 48, prev, 48)
             b -= 1
@@ -2841,7 +2977,7 @@ fn _mdi_build_runs(ptr slab_ptr, int start_idx, int end_idx, int slot, int base_
          if out_runs > 0 {
             def ptr prev = rs + (out_runs - 1) * 48
             merge = int(load64(prev, 0)) == pipe && int(load64(prev, 8)) == sbuf
-               && int(load64(prev, 16)) == ibuf && load32_h(prev, 24) == itype
+            && int(load64(prev, 16)) == ibuf && load32_h(prev, 24) == itype
          }
          if merge {
             def ptr prev = rs + (out_runs - 1) * 48
@@ -2886,11 +3022,11 @@ fn _mdi_try_draw(ptr slab_ptr, int start_idx, int end_idx, any base_model, bool 
    ;; Geometry modes 1/2/3/5/6 use the same material ABI and a global
    ;; pass selector; mode 4 additionally requires a per-draw GIBS owner.
    if !_mdi_device_supported || !_mdi_part_full || _geometry_pass == 4 ||
-      _peel_draw_word != 0 || _is_wireframe || _last_is_mask != 0 ||
-      !vk_state.frame_open() || !_vk_flat_fast_on_cached() { return -1 }
+   _peel_draw_word != 0 || _is_wireframe || _last_is_mask != 0 ||
+   !vk_state.frame_open() || !_vk_flat_fast_on_cached() { return -1 }
    if !_bindless_ds || !_current_frame_ubo_ds || _use_custom_pc ||
-      !_handle_ok(_current_frame_cb) || !_handle_ok(_pipeline_layout) ||
-      !_static_vbo_ptr || !_static_off_ptr || !base_model {
+   !_handle_ok(_current_frame_cb) || !_handle_ok(_pipeline_layout) ||
+   !_static_vbo_ptr || !_static_off_ptr || !base_model {
       if mdi_trace_on { ui_profile.print_text("[mdi:skip] bindless=" + to_str(_bindless_ds != 0) + " custom_pc=" + to_str(_use_custom_pc) + " cb=" + to_str(_handle_ok(_current_frame_cb)) + " layout=" + to_str(_handle_ok(_pipeline_layout))) }
       return -1
    }
@@ -2903,39 +3039,101 @@ fn _mdi_try_draw(ptr slab_ptr, int start_idx, int end_idx, any base_model, bool 
    if frame_key != _mdi_cursor_frame {
       _mdi_cursor_frame = frame_key
       _mdi_cursor_cmds = 0
+      _mdi_cursor_parts = 0
+      memset(_mdi_range_reuse + slot * _MDI_REUSE_CAP * 40, 0, _MDI_REUSE_CAP * 40)
    }
-   def base_cmd = _mdi_cursor_cmds
-   if base_cmd + end_idx - start_idx > _MDI_PART_CAP { return -1 }
-   ;; Slot identity is valid only for the certified revision and the exact
-   ;; group matrix. Earlier draws in this command buffer may still reference
-   ;; these records; never replace them until the slot fence completes.
-   def ptr sk = _mdi_slot_keys + slot * 96
+   def int slab_rev = _mdi_slab_rev(key)
+   ;; Find or allocate one of _MDI_MAX_SLABS entries for this frame slot.
+   def ptr sk_base = _mdi_slot_keys + slot * _MDI_MAX_SLABS * 112
+   mut int sk_idx = -1
+   mut int si = 0
+   mut int free_idx = -1
+   while si < _MDI_MAX_SLABS {
+      def ptr cand = sk_base + si * 112
+      def int ck = load64(cand, 0)
+      if ck == key { sk_idx = si break }
+      if free_idx < 0 && ck == 0 { free_idx = si }
+      si += 1
+   }
+   if sk_idx < 0 {
+      if free_idx >= 0 { sk_idx = free_idx }
+      else {
+         if _mdi_cursor_cmds > 0 { return -1 }
+         sk_idx = 0
+      }
+   }
+   def ptr sk = sk_base + sk_idx * 112
+   def bool model_match = (base_model_identity && load32(sk, 20) == 1) ||
+   memcmp(sk + 32, base_model, 64) == 0
+   def int cur_part_base = load32_h(sk, 96)
    def same_bake = load64(sk, 0) == key && load64_h(sk, 8) == _mdi_bake_revision &&
-      memcmp(sk + 32, base_model, 64) == 0
+   load64_h(sk, 104) == slab_rev && model_match
+   def int part_limit = _mdi_slice_limit(sk_idx)
+   def int fixed_base = _mdi_slice_base(sk_idx)
+   if fixed_base < 0 || end_idx > part_limit || fixed_base + end_idx > _MDI_PART_CAP { return -1 }
+   mut int part_base = fixed_base
    if !same_bake {
-      if base_cmd > 0 { return -1 }
       _mdi_bake_stamp += 1
       store64(sk, key, 0)
       store64_h(sk, _mdi_bake_revision, 8)
       store32(sk, 0, 16)
+      store32(sk, base_model_identity ? 1 : 0, 20)
       store64_h(sk, _mdi_bake_stamp, 24)
+      store32(sk, part_base, 96)
+      store64(sk, slab_rev, 104)
       memcpy(sk + 32, base_model, 64)
    }
    def int slot_count = load32_h(sk, 16)
    if slot_count < end_idx {
-      ;; Appending a suffix is safe even if a previous draw references the
-      ;; already baked prefix. Do not write any of those records again.
-      if !_mdi_bake_metadata(slab_ptr, slot_count, end_idx, slot, base_model, base_model_identity) {
+      if !_mdi_bake_metadata(slab_ptr, slot_count, end_idx, slot, part_base, base_model, base_model_identity) {
          if mdi_trace_on { ui_profile.print_text("[mdi:skip] bake failed count=" + to_str(end_idx)) }
          return -1
       }
       store32(sk, end_idx, 16)
    }
-   if !_mdi_build_runs(slab_ptr, start_idx, end_idx, slot, base_cmd, load64_h(sk, 24)) {
-      if mdi_trace_on { ui_profile.print_text("[mdi:skip] run build failed start=" + to_str(start_idx) + " end=" + to_str(end_idx)) }
-      return -1
+   def int stamp = load64_h(sk, 24)
+   ;; Reuse an already-built indirect command/run slice for the same
+   ;; (stamp, start_idx, end_idx) within this frame (multiple --studio passes).
+   def ptr rr_base = _mdi_range_reuse + slot * _MDI_REUSE_CAP * 40
+   mut int use_base_cmd = -1
+   mut int ri = 0
+   while ri < _MDI_REUSE_CAP {
+      def ptr re = rr_base + ri * 40
+      if load64(re, 0) == stamp && load32_h(re, 8) == start_idx && load32_h(re, 12) == end_idx {
+         use_base_cmd = load32_h(re, 16)
+         _mdi_run_count = load32_h(re, 20)
+         _mdi_cmd_count = load32_h(re, 24)
+         _mdi_last_part = load32_h(re, 28) - 1
+         _prof_mdi_hits += 1
+         break
+      }
+      ri += 1
    }
-   _mdi_cursor_cmds = base_cmd + end_idx - start_idx
+   mut int base_cmd = use_base_cmd
+   if base_cmd < 0 {
+      base_cmd = _mdi_cursor_cmds
+      if base_cmd + end_idx - start_idx > _MDI_PART_CAP { return -1 }
+      if !_mdi_build_runs(slab_ptr, start_idx, end_idx, slot, base_cmd, stamp, part_base) {
+         if mdi_trace_on { ui_profile.print_text("[mdi:skip] run build failed start=" + to_str(start_idx) + " end=" + to_str(end_idx)) }
+         return -1
+      }
+      _mdi_cursor_cmds = base_cmd + end_idx - start_idx
+      mut int wi = 0
+      while wi < _MDI_REUSE_CAP {
+         def ptr re = rr_base + wi * 40
+         if load64(re, 0) == 0 {
+            store64(re, stamp, 0)
+            store32(re, start_idx, 8)
+            store32(re, end_idx, 12)
+            store32(re, base_cmd, 16)
+            store32(re, _mdi_run_count, 20)
+            store32(re, _mdi_cmd_count, 24)
+            store32(re, _mdi_last_part + 1, 28)
+            break
+         }
+         wi += 1
+      }
+   }
    if mdi_trace_on { _prof_mdi_build_ns += ticks() - t_b0 }
    if mdi_trace_on { ui_profile.print_text("[mdi:call] frame=" + to_str(_total_frames) + " start=" + to_str(start_idx) + " end=" + to_str(end_idx) + " runs=" + to_str(_mdi_run_count) + " cmds=" + to_str(_mdi_cmd_count) + " base_cmd=" + to_str(base_cmd)) }
    if _mdi_cmd_count == 0 { return 0 }
@@ -3044,7 +3242,7 @@ fn _draw_parts_flat_range_impl(
          return mdi_n
       }
    }
-   _flat_pc_cache_active = ui_profile.env_toggle_cached("NY_VK_FLAT_PC_CACHE", true)
+   _flat_pc_cache_active = _flat_pc_cache_default
    if _flat_pc_cache_active {
       _flat_pc_env_scene = _packed_env_scene_word()
       _flat_pc_env_spec = _packed_env_spec_word()
@@ -3551,43 +3749,9 @@ fn begin_frame() bool {
    store64_h(_flush_buf, _vertex_buffer, 0)
    _dynamic_vbo_bound = false
    if _vk_stage_trace_on { _vk_stage("begin.pc.init") }
-   memcpy(_pc_buffer, _current_mvp, 64)
    _store_identity_mat4(_current_model)
-   memcpy(_pc_buffer + 64, _current_model, 64)
-   store32(_pc_buffer, 0, 128)
-   store32(_pc_buffer, _current_is_unlit, 132)
-   store32(_pc_buffer, _current_base_color_u32, 136)
-   store32(_pc_buffer, _current_metallic_roughness_u32, 140)
-   store32(_pc_buffer, _packed_env_scene_word(), 144)
-   store32(_pc_buffer, _packed_env_spec_word(), 148)
-   store32(_pc_buffer, _current_bsdf4_u32, 152)
-   store32(_pc_buffer, _current_bsdf5_u32, 156)
-   store32_f32(_pc_buffer, _cam_pos_x, 160)
-   store32_f32(_pc_buffer, _cam_pos_y, 164)
-   store32_f32(_pc_buffer, _cam_pos_z, 168)
-   store32(_pc_buffer, _current_emissive_u32, 172)
-   store32(_pc_buffer, _current_emissive_tex_word, 176)
-   store32(_pc_buffer, _current_base_tex_word, 180)
-   store32(_pc_buffer, _current_alpha_u32, 184)
-   store32(_pc_buffer, _current_occlusion_tex_word, 188)
-   store32(_pc_buffer, _current_bsdf0_u32, 192)
-   store32(_pc_buffer, _current_bsdf1_u32, 196)
-   store32(_pc_buffer, _current_bsdf2_u32, 200)
-   store32(_pc_buffer, _current_bsdf3_u32, 204)
-   store32(_pc_buffer, _current_base_uv_xf0, 208)
-   store32(_pc_buffer, _current_base_uv_xf1, 212)
-   store32(_pc_buffer, _current_normal_uv_xf0, 216)
-   store32(_pc_buffer, _current_normal_uv_xf1, 220)
-   store32(_pc_buffer, _current_mr_uv_xf0, 224)
-   store32(_pc_buffer, _current_mr_uv_xf1, 228)
-   store32(_pc_buffer, _current_occlusion_uv_xf0, 232)
-   store32(_pc_buffer, _current_occlusion_uv_xf1, 236)
-   store32(_pc_buffer, _current_emissive_uv_xf0, 240)
-   store32(_pc_buffer, _current_emissive_uv_xf1, 244)
-   store32(_pc_buffer, _current_normal_tex_word, 248)
-   store32(_pc_buffer, _current_ext2_tex_word, 252)
-   _mvp_dirty = false
-   _model_dirty = false
+   _mvp_dirty = true
+   _model_dirty = true
    _pc_dirty = true
    _pc_full_valid = false
    _pc_model_only_ok = false
@@ -3622,8 +3786,11 @@ fn set_target_pipeline(?handle target) bool {
          _flush()
       }
       _target_pipeline = target
-      _use_custom_pc = 0
-      _pc_dirty = true
+      if _use_custom_pc != 0 {
+         _use_custom_pc = 0
+         _pc_dirty = true
+         _pc_full_valid = false
+      }
    }
    true
 }
@@ -4059,8 +4226,8 @@ fn set_material_from_slab_cached(?ptr p, int bsdf4_off=144, int bsdf5_off=148, i
    "Sets material state from an immutable material slab, skipping unchanged repeats."
    if !p { return 0 }
    if _slab_mat_cache_serial == _material_state_serial &&
-      _slab_mat_cache_ptr == p && _slab_mat_cache_vc == vc_mode &&
-      _slab_mat_cache_bytes && memcmp(p, _slab_mat_cache_bytes, 160) == 0 { return 0 }
+   _slab_mat_cache_ptr == p && _slab_mat_cache_vc == vc_mode &&
+   _slab_mat_cache_bytes && memcmp(p, _slab_mat_cache_bytes, 160) == 0 { return 0 }
    if !_slab_mat_cache_bytes { _slab_mat_cache_bytes = malloc(160) }
    _set_material_from_slab_offsets(p, bsdf4_off, bsdf5_off, ext2_off, vc_mode)
    if _slab_mat_cache_bytes {
@@ -4512,6 +4679,7 @@ fn set_scene_unit_scale(f64 scale) any {
 }
 
 mut int _last_forward_flags=-1
+
 fn _forward_flags() int {
    def int override=forward_plus.flags()
    if override>=0 { return override }
@@ -4666,7 +4834,7 @@ fn gibs_draw_owner(int key,int subkey) {
 
 fn gibs_capture_active() bool {
    "True only while the current Vulkan command buffer records the live GIBS
-   geometry capture; CPU skin preparation can otherwise use its normal path."
+   geometry capture ; CPU skin preparation can otherwise use its normal path."
    _geometry_pass==4 && vk_state.frame_open()
 }
 
@@ -4704,6 +4872,7 @@ fn _sync_pc(bool task_only=false) any {
          return 0
       }
    }
+   mut bool mats_dirty = true
    if !_use_custom_pc {
       ;; Every setter marks _pc_dirty; skip the field-by-field drift checks for
       ;; the common already-staged draw when no push-constant input is dirty.
@@ -4712,7 +4881,8 @@ fn _sync_pc(bool task_only=false) any {
       if _current_vc_mode != _last_vc_mode { _last_vc_mode = _current_vc_mode _pc_dirty = true }
       if _current_metallic != _last_metallic { _pc_dirty = true }
       if _current_roughness != _last_roughness { _pc_dirty = true }
-      if _mvp_dirty || _model_dirty { _pc_dirty = true }
+      mats_dirty = _mvp_dirty || _model_dirty
+      if mats_dirty { _pc_dirty = true }
       if !_pc_dirty { return 0 }
       if _mvp_dirty {
          memcpy(pc_ptr, _current_mvp, 64)
@@ -4784,9 +4954,14 @@ fn _sync_pc(bool task_only=false) any {
             " baseUvXf=0x" + text.to_hex(load32(pc_ptr, 208)) + "/0x" + text.to_hex(load32(pc_ptr, 212)) +
             " ntex=0x" + text.to_hex(load32(pc_ptr, 248)))
       }
-      cmd_push_constants(cb, _pipeline_layout, 0x00000001 | 0x00000010, 0, shader_pc_bytes(), pc_ptr)
+      def int pc_bytes = shader_pc_bytes()
+      if !_use_custom_pc && _pc_full_valid && !mats_dirty && pc_bytes > 128 {
+         cmd_push_constants(cb, _pipeline_layout, 0x00000001 | 0x00000010, 128, pc_bytes - 128, pc_ptr + 128)
+      } else {
+         cmd_push_constants(cb, _pipeline_layout, 0x00000001 | 0x00000010, 0, pc_bytes, pc_ptr)
+         _pc_full_valid = true
+      }
       _pc_dirty = false
-      _pc_full_valid = true
    }
    if _prof_on { _frame_sync_pc_cpu_us += float(ticks() - _t0) / 1000.0 }
    0
@@ -4813,7 +4988,7 @@ fn draw_mesh_tasks(ptr data,int gen,bool nocull,int icnt,?handle pipe_override,i
    ;; an uncertified/stale HZB query.
    def bool large_prepass=certified_prepass && mesh_tasks.prepass_worthwhile(data,gen)
    if !data || !mesh_tasks.available() || !vk_state.frame_open() || !_current_frame_cb ||
-      (_geometry_pass!=0 && !previous && !large_prepass) || _peel_draw_word!=0 || _is_wireframe || bool(_use_custom_pc) || !pipe_override { return false }
+   (_geometry_pass!=0 && !previous && !large_prepass) || _peel_draw_word!=0 || _is_wireframe || bool(_use_custom_pc) || !pipe_override { return false }
    if pipe_override!=(nocull ? _mesh_opaque_nocull_pipeline : _mesh_opaque_pipeline) { return false }
    if _vertex_offset!=_last_flush_offset {
       _flush_reason=3
@@ -4823,7 +4998,7 @@ fn draw_mesh_tasks(ptr data,int gen,bool nocull,int icnt,?handle pipe_override,i
    ;; layout. An indexed fallback or subsequent draw repushes after invalidation.
    _sync_pc(true)
    def ok=variant==0 ? mesh_tasks.record(data,gen,_current_frame_cb,nocull,icnt,previous,large_prepass) :
-      mesh_tasks.record_variant(data,gen,_current_frame_cb,nocull,icnt,variant,budget,debug,pose,joint_count)
+   mesh_tasks.record_variant(data,gen,_current_frame_cb,nocull,icnt,variant,budget,debug,pose,joint_count)
    invalidate_mesh_task_state(ok)
    if !ok { return false }
    ;; These are input triangles; the task stage's surviving primitive
@@ -4846,12 +5021,12 @@ fn _small_raster_release() {
 
 fn _small_raster_capable() bool {
    if !ui_profile.env_truthy_cached("NY_UI_SMALL_TRIANGLES") ||
-      _vk_reverse_z_cached ||
-      _cfg_msaa!=1 || _depth_format!=126 || !_temporal_depth_transfer ||
-      (_has_valid_surface() && !_offscreen_draw_enabled()) { return false }
+   _vk_reverse_z_cached ||
+   _cfg_msaa!=1 || _depth_format!=126 || !_temporal_depth_transfer ||
+   (_has_valid_surface() && !_offscreen_draw_enabled()) { return false }
    def int fmt=_render_color_format()
    if (fmt!=37 && fmt!=44) || !_format_optimal_supports(126,0x8000) ||
-      !_format_optimal_supports(fmt,0x4000) || !_format_optimal_supports(fmt,0x8000) { return false }
+   !_format_optimal_supports(fmt,0x4000) || !_format_optimal_supports(fmt,0x8000) { return false }
    def ptr props=zalloc(1024)
    if !props { return false }
    defer { free(props) }
@@ -4890,18 +5065,18 @@ fn draw_small_triangles(ptr vertices,int vcnt,ptr indices,int icnt,bool wide,?ha
       print("SMALL-RASTER route",_small_raster_transfer,_small_raster_slots.len,_current_frame,_total_frames,_small_raster_last_frame,"pipe",pipe_override==_mesh_opaque_nocull_pipeline,"unlit",_current_is_unlit,"base",text.to_hex(_current_base_color_u32),"texture",text.to_hex(_current_base_tex_word),"alpha",_current_alpha_u32,"scissor",_active_scissor_x,_active_scissor_y,_active_scissor_w,_active_scissor_h,"extent",_swapchain_extent_w,_swapchain_extent_h,"load",bool(_render_pass_load))
    }
    if !_small_raster_transfer ||
-      _current_frame<0 || _current_frame>=_small_raster_slots.len ||
-      !vertices || !vk_state.frame_open() || !_current_frame_cb ||
-      _geometry_pass!=0 || _peel_draw_word!=0 || _is_wireframe || bool(_use_custom_pc) ||
-      !_mesh_opaque_nocull_pipeline || pipe_override!=_mesh_opaque_nocull_pipeline ||
-      _current_base_color_u32!=0xffffffff || _current_alpha_u32!=0 || (_current_base_uv_xf1&0x80000000)!=0 ||
-      (_current_base_tex_word!=0x80000000 && _current_base_tex_word!=0xc0000000) ||
-      _active_scissor_x!=0 || _active_scissor_y!=0 ||
-      _active_scissor_w!=_swapchain_extent_w || _active_scissor_h!=_swapchain_extent_h ||
-      !_handle_ok(_render_pass_load) || !_vk_handle_slab_ready(_framebuffers_slab,_framebuffers_count,_image_index) { return false }
+   _current_frame<0 || _current_frame>=_small_raster_slots.len ||
+   !vertices || !vk_state.frame_open() || !_current_frame_cb ||
+   _geometry_pass!=0 || _peel_draw_word!=0 || _is_wireframe || bool(_use_custom_pc) ||
+   !_mesh_opaque_nocull_pipeline || pipe_override!=_mesh_opaque_nocull_pipeline ||
+   _current_base_color_u32!=0xffffffff || _current_alpha_u32!=0 || (_current_base_uv_xf1&0x80000000)!=0 ||
+   (_current_base_tex_word!=0x80000000 && _current_base_tex_word!=0xc0000000) ||
+   _active_scissor_x!=0 || _active_scissor_y!=0 ||
+   _active_scissor_w!=_swapchain_extent_w || _active_scissor_h!=_swapchain_extent_h ||
+   !_handle_ok(_render_pass_load) || !_vk_handle_slab_ready(_framebuffers_slab,_framebuffers_count,_image_index) { return false }
    def color=_frame_draw_image()
    if !_handle_ok(color) || !_handle_ok(_depth_image) ||
-      !_handle_ok(load64_h(_framebuffers_slab,_image_index*8)) { return false }
+   !_handle_ok(load64_h(_framebuffers_slab,_image_index*8)) { return false }
    if _small_raster_last_frame!=_total_frames {
       _small_raster_last_frame=_total_frames
       _small_raster_used=0
@@ -4949,7 +5124,7 @@ fn draw_small_triangles(ptr vertices,int vcnt,ptr indices,int icnt,bool wide,?ha
          if lit { _sync_pc() material=_pc_buffer }
          cmd_end_render_pass(_current_frame_cb)
          assert(small_raster.record_attachments(ctx,_current_frame_cb,color,_depth_image,_frame_draw_image_pass_layout(),size,_small_raster_used+i,
-            material,_bindless_ds,_current_frame_ubo_ds),"hybrid compute record")
+               material,_bindless_ds,_current_frame_ubo_ds),"hybrid compute record")
          _begin_load_render_pass()
          invalidate_mesh_task_state()
          _small_raster_dispatches+=1
@@ -5288,8 +5463,6 @@ fn _end_frame_internal(bool present) bool {
       store32(_ptr_stages,async_compute.wait_stage(_current_frame,true),wait_count*4)
       wait_count+=1
    }
-   store32(_ptr_sub, VK_STRUCTURE_TYPE_SUBMIT_INFO, 0)
-   store64_h(_ptr_sub, 0, 8)
    if wait_count>0 {
       store32(_ptr_sub, wait_count, 16)
       store64_h(_ptr_sub, _ptr_wait_sems, 24)
@@ -5299,10 +5472,7 @@ fn _end_frame_internal(bool present) bool {
       store64_h(_ptr_sub, 0, 24)
       store64_h(_ptr_sub, 0, 32)
    }
-   store32(_ptr_sub, 1, 40)
-   mut cb_ptr = _ptr_sub + 80
-   store64_h(cb_ptr, cb, 0)
-   store64_h(_ptr_sub, cb_ptr, 48)
+   store64_h(_ptr_sub + 80, cb, 0)
    if has_surface {
       store32(_ptr_sub, 1, 56)
       store64_h(_ptr_sub, _ptr_sig_sems, 64)
@@ -5332,6 +5502,11 @@ fn _end_frame_internal(bool present) bool {
    if _vk_frame_sleep_ms_cached > 0 { msleep(_vk_frame_sleep_ms_cached) }
    vk_state.publish_frame_draw_stats()
    _last_flush_total = _flush_total
+   _last_flush_reason_tex = _flush_reason_tex
+   _last_flush_reason_pipe = _flush_reason_pipe
+   _last_flush_reason_static = _flush_reason_static
+   _last_flush_reason_special = _flush_reason_special
+   _last_flush_reason_vertex_full = _flush_reason_vertex_full
    _last_pipeline_bind_count = _pipeline_bind_count
    _last_descriptor_bind_count = _descriptor_bind_count
    _last_submitted_vertices = int(_vertex_offset / _VKR_VERT_STRIDE) + vk_state._last_static_submitted_vertices
@@ -6251,7 +6426,7 @@ fn _pick_physical_device() bool {
    def int mdi_range = int(_MDI_PART_CAP) * int(_MDI_PART_RECORD)
    def int mdi_align = load64_h(props, 624)
    _mdi_storage_supported = mdi_align > 0 && mdi_range % mdi_align == 0 &&
-      mdi_range <= load32_h(props, 324)
+   mdi_range <= load32_h(props, 324)
    if vk_state._debug_gfx_enabled {
       ;; deviceName is an inline UTF-8 array, not a string literal. Read
       ;; only the selected adapter and keep the scan inside its 256 bytes.
@@ -6413,7 +6588,7 @@ fn _create_logical_device() bool {
    if load32(supported_core, 36) != 0 { store32(dev_features, 1, 36) }
    if load32(supported_core, 40) != 0 { store32(dev_features, 1, 40) }
    _mdi_device_supported = load32(supported_core, 36) != 0 && load32(supported_core, 40) != 0 &&
-      _mdi_draw_limit > 0 && _mdi_storage_supported
+   _mdi_draw_limit > 0 && _mdi_storage_supported
    if load32(supported_core, 52) != 0 { store32(dev_features, 1, 52) }
    if load32(supported_core, 60) != 0 { store32(dev_features, 1, 60) }
    ;; VkPhysicalDeviceFeatures.textureCompressionBC (feature 22).
@@ -6590,8 +6765,9 @@ fn _choose_present_mode() int {
       ;; FIFO blocks inside vkQueuePresentKHR until the compositor sends a
       ;; frame callback. After a burst of client resizes a compositor can stop
       ;; sending them, and the application froze in the driver (a headless
-      ;; Weston stress hung on every run). MAILBOX is equally tear-free and
-      ;; never blocks; the application loop paces itself.
+      ;; Weston stress hung on every run). When uncapped (!vsync), prefer
+      ;; IMMEDIATE; otherwise MAILBOX is tear-free and never blocks.
+      if !_cfg_vsync && immediate_supported { return VK_PRESENT_MODE_IMMEDIATE_KHR }
       if mailbox_supported { return VK_PRESENT_MODE_MAILBOX_KHR }
       return VK_PRESENT_MODE_FIFO_KHR
    }
@@ -7659,7 +7835,10 @@ fn _mdi_release() {
    if _mdi_cmd_scratch { free(_mdi_cmd_scratch) }
    if _mdi_run_tmp { free(_mdi_run_tmp) }
    if _mdi_slot_keys { free(_mdi_slot_keys) }
-   _mdi_run_slab, _mdi_run_cache, _mdi_vis_cache, _mdi_cmd_scratch, _mdi_run_tmp, _mdi_slot_keys = 0, 0, 0, 0, 0, 0
+   if _mdi_slab_revs { free(_mdi_slab_revs) }
+   if _mdi_mat_tmp { free(_mdi_mat_tmp) _mdi_mat_tmp = 0 }
+   if _mdi_range_reuse { free(_mdi_range_reuse) }
+   _mdi_run_slab, _mdi_run_cache, _mdi_vis_cache, _mdi_cmd_scratch, _mdi_run_tmp, _mdi_slot_keys, _mdi_slab_revs, _mdi_range_reuse = 0, 0, 0, 0, 0, 0, 0, 0
    _mdi_run_count, _mdi_cmd_count, _mdi_last_part = 0, 0, -1
    _mdi_cursor_frame, _mdi_cursor_cmds = -1, 0
    _mdi_part_full, _mdi_device_supported = false, false
@@ -7782,6 +7961,11 @@ fn frame_stats() dict {
       "vertex_limit_hit": bool(vk_state._vertex_limit_hit),
       "current_draws": vk_state._frame_draw_calls,
       "flushes": _last_flush_total,
+      "flush_tex": _last_flush_reason_tex,
+      "flush_pipe": _last_flush_reason_pipe,
+      "flush_static": _last_flush_reason_static,
+      "flush_special": _last_flush_reason_special,
+      "flush_vertex_full": _last_flush_reason_vertex_full,
       "pipeline_binds": _last_pipeline_bind_count,
       "descriptor_binds": _last_descriptor_bind_count,
       "submitted_vertices": _last_submitted_vertices,

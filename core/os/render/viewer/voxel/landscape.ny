@@ -19,6 +19,7 @@ fn _hash(int seed,int x,int z,int salt) int {
 }
 
 fn _at(int x,int y,int z) int { x+NX*(y+NY*z) }
+
 fn _put(ptr p,int x,int y,int z,int kind,bool empty=false) {
    if x<0 || y<0 || z<0 || x>=NX || y>=NY || z>=NZ { return }
    def int i=_at(x,y,z)
@@ -123,7 +124,7 @@ fn grid(int seed,int biome=0) ptr {
             for dz in range(-1,2) {
                for dx in range(-1,2) {
                   if x+dx>=0 && x+dx<NX && z+dz>=0 && z+dz<NZ &&
-                     load8(heights,x+dx+NX*(z+dz))>=SEA { coast=true }
+                  load8(heights,x+dx+NX*(z+dz))>=SEA { coast=true }
                }
             }
             for y in range(h+1,SEA+1) {

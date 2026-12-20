@@ -7,6 +7,7 @@
 #include "code/backend/core/nyr.h"
 #include "code/backend/lower/machine.h"
 #include <nyr/ir.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -676,6 +677,15 @@ static bool verify_tied_input(const nyr_mach_inst_t *in, uint32_t value,
     return (in->src1.kind == NYR_MACH_OPERAND_VREG &&
             in->src1.as.reg == value) ||
            (in->src2.kind == NYR_MACH_OPERAND_VREG && in->src2.as.reg == value);
+  /*
+   * The x64 FMA encoder accumulates in the destination (vfmadd231pd) when the
+   * result shares the addend's register, so a dying addend is a valid tie: an
+   * `acc = a*b + acc` chain then needs no staging copy per link.
+   */
+  if (allow_rhs_tie && in->opcode == NYR_MACH_FMA &&
+      reg_class == NYR_MACH_REGCLASS_VECTOR &&
+      in->src2.kind == NYR_MACH_OPERAND_VREG && in->src2.as.reg == value)
+    return true;
   return (in->src0.kind == NYR_MACH_OPERAND_VREG && in->src0.as.reg == value) ||
          (allow_rhs_tie && rhs_tie_supported(reg_class, in->opcode) &&
           in->src1.kind == NYR_MACH_OPERAND_VREG && in->src1.as.reg == value);
@@ -812,7 +822,13 @@ static bool regalloc_verify_mode(const nyr_mach_func_t *mach,
                                  const nyr_mach_regalloc_t *alloc,
                                  nyr_mach_reg_class_t reg_class,
                                  bool allow_rhs_tie) {
-  const bool debug = getenv("NY_REGALLOC_VERIFY_DEBUG") != NULL;
+  static _Atomic int debug_cached = -1;
+  int debug_val = atomic_load_explicit(&debug_cached, memory_order_relaxed);
+  if (debug_val < 0) {
+    debug_val = getenv("NY_REGALLOC_VERIFY_DEBUG") != NULL ? 1 : 0;
+    atomic_store_explicit(&debug_cached, debug_val, memory_order_relaxed);
+  }
+  const bool debug = debug_val != 0;
   if (!mach || !alloc)
     return false;
   if ((mach->block_len && !mach->blocks) || (mach->inst_len && !mach->insts) ||
@@ -1469,6 +1485,8 @@ static int affinity_hint_color(const nyr_mach_func_t *mach,
                                nyr_mach_reg_class_t reg_class,
                                bool allow_rhs_tie, uint32_t dst_vreg,
                                size_t start, size_t end,
+                               size_t color_limit, bool use_color_mask,
+                               uint64_t blocked_mask, const bool *blocked,
                                uint32_t *source_vreg) {
   if (source_vreg)
     *source_vreg = UINT32_MAX;
@@ -1495,10 +1513,14 @@ static int affinity_hint_color(const nyr_mach_func_t *mach,
           affinity_index_segment_at(a, index, ref->src, ref->pc);
       if (!src || src->color < 0 || src->end != ref->pc)
         continue;
+      if ((size_t)src->color >= color_limit)
+        continue;
+      if (use_color_mask ? (blocked_mask & (UINT64_C(1) << src->color)) != 0
+                         : (blocked && blocked[src->color]))
+        continue;
       if (source_vreg)
         *source_vreg = ref->src;
-      if (src->color >= 0)
-        return src->color;
+      return src->color;
     }
     return -1;
   }
@@ -1517,6 +1539,11 @@ static int affinity_hint_color(const nyr_mach_func_t *mach,
         continue;
       const nyr_mach_live_segment_t *src = segment_at(a, src_vreg, pc);
       if (!src || src->color < 0 || src->end != pc)
+        continue;
+      if ((size_t)src->color >= color_limit)
+        continue;
+      if (use_color_mask ? (blocked_mask & (UINT64_C(1) << src->color)) != 0
+                         : (blocked && blocked[src->color]))
         continue;
       if (source_vreg)
         *source_vreg = src_vreg;
@@ -1991,7 +2018,9 @@ static bool color_segments(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
     uint32_t affinity_source = UINT32_MAX;
     int color =
         affinity_hint_color(mach, a, &affinity_index, reg_class, allow_rhs_tie,
-                            s->vreg, s->start, s->end, &affinity_source);
+                            s->vreg, s->start, s->end, color_limit,
+                            use_color_mask, blocked_mask, blocked,
+                            &affinity_source);
     /*
      * A copy neighbor may suggest a caller-saved color.  Call arguments are
      * consumed at the ABI boundary, so keep the callee-saved preference
@@ -2083,6 +2112,70 @@ static bool color_segments(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
         }
       }
     }
+    if (color < 0 && s->start < mach->inst_len) {
+      static _Atomic int no_dead_input_fallback = -1;
+      if (no_dead_input_fallback < 0) {
+        const char *env = getenv("NYTRIX_NO_REGALLOC_DEAD_INPUT_FALLBACK");
+        no_dead_input_fallback = env && *env && strcmp(env, "0") != 0;
+      }
+      if (!no_dead_input_fallback) {
+        const nyr_mach_inst_t *in = &mach->insts[s->start];
+        if (in->dst.kind == NYR_MACH_OPERAND_VREG &&
+            in->dst.as.reg == s->vreg) {
+          uint32_t inputs[3 + NYIR_CALL_MAX_ARGS];
+          size_t input_count =
+              inst_uses(in, inputs, sizeof(inputs) / sizeof(*inputs));
+          bool reads_own_dst = false;
+          for (size_t k = 0; k < input_count; ++k)
+            reads_own_dst |= inputs[k] == s->vreg;
+          if (!reads_own_dst) {
+            int best_cand = -1;
+            for (size_t k = 0; k < input_count; ++k) {
+              uint32_t iv = inputs[k];
+              if (iv >= a->vreg_len ||
+                  !regalloc_affinity_input(in, iv, reg_class, allow_rhs_tie))
+                continue;
+              const nyr_mach_live_segment_t *source =
+                  affinity_index_segment_at(a, &affinity_index, iv, s->start);
+              if (!source || source->end != s->start || source->color < 0 ||
+                  (size_t)source->color >= color_limit)
+                continue;
+              int cand = source->color;
+              bool color_blocked =
+                  use_color_mask
+                      ? (blocked_mask & (UINT64_C(1) << cand)) != 0
+                      : blocked[cand];
+              if (color_blocked)
+                continue;
+              size_t source_index = (size_t)(source - a->segments);
+              size_t active_source = SIZE_MAX;
+              bool color_has_other_live_value = false;
+              for (size_t j = 0; j < active_n; ++j) {
+                if (active[j].color != cand)
+                  continue;
+                if (active[j].seg == source_index &&
+                    active[j].end == s->start && active_source == SIZE_MAX)
+                  active_source = j;
+                else
+                  color_has_other_live_value = true;
+              }
+              if (active_source == SIZE_MAX || color_has_other_live_value)
+                continue;
+              if (best_cand < 0)
+                best_cand = cand;
+              if (!prefer_callee || cand < 5) {
+                best_cand = cand;
+                break;
+              }
+            }
+            if (best_cand >= 0) {
+              color = best_cand;
+              choice = "dead-input-fallback";
+            }
+          }
+        }
+      }
+    }
     if (color < 0) {
       size_t victim = SIZE_MAX;
       eviction_score_t best =
@@ -2149,8 +2242,11 @@ static bool color_segments(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
               continue;
             nyr_mach_live_segment_t *other = &a->segments[active[k].seg];
             if (!active[k].eviction_metadata_ready) {
-              segment_use_bounds(&use_index, other, &active[k].use_cursor,
+              size_t first_use = 0;
+              segment_use_bounds(&use_index, other, &first_use,
                                  &active[k].use_end);
+              active[k].use_cursor = first_use;
+              active[k].use_count_total = active[k].use_end - first_use;
               active[k].loop_depth = loop_depth && other->block != UINT32_MAX
                                          ? loop_depth[other->block]
                                          : 0;
@@ -2334,7 +2430,13 @@ static void block_evict_color_conflicts_excl(
         break;
       }
     if (!excluded) {
-      if (getenv("NY_DUMP_REGALLOC_CONFLICTS"))
+      static _Atomic int dump_conflicts = -1;
+      int dc = atomic_load_explicit(&dump_conflicts, memory_order_relaxed);
+      if (dc < 0) {
+        dc = getenv("NY_DUMP_REGALLOC_CONFLICTS") != NULL ? 1 : 0;
+        atomic_store_explicit(&dump_conflicts, dc, memory_order_relaxed);
+      }
+      if (dc)
         fprintf(stderr,
                 "[regalloc-conflict] B%u color=%d keeper=v%u [%zu,%zu] "
                 "evicts=v%u [%zu,%zu] carried=%d\n",
@@ -2386,7 +2488,13 @@ static void block_evict_color_all_excl(nyr_mach_regalloc_t *a, size_t block,
         break;
       }
     if (!excluded) {
-      if (getenv("NY_DUMP_REGALLOC_CONFLICTS"))
+      static _Atomic int dump_conflicts_edge = -1;
+      int dce = atomic_load_explicit(&dump_conflicts_edge, memory_order_relaxed);
+      if (dce < 0) {
+        dce = getenv("NY_DUMP_REGALLOC_CONFLICTS") != NULL ? 1 : 0;
+        atomic_store_explicit(&dump_conflicts_edge, dce, memory_order_relaxed);
+      }
+      if (dce)
         fprintf(stderr,
                 "[regalloc-conflict] B%zu color=%d edge-owner=v%u evicts=v%u "
                 "[%zu,%zu] carried=%d\n",
@@ -2667,15 +2775,33 @@ static bool loop_phi_carry_enabled(nyr_mach_reg_class_t reg_class) {
    * opt-out for diagnosis. Scalar GPR/FPR carry remains opt-in.
    */
   const bool vector = reg_class == NYR_MACH_REGCLASS_VECTOR;
-  const char *value =
-      getenv(vector ? "NYTRIX_VECTOR_LOOP_CARRY" : "NYTRIX_GPR_LOOP_CARRY");
-  if (vector && !value)
-    return true;
-  return (reg_class == NYR_MACH_REGCLASS_GPR ||
-          reg_class == NYR_MACH_REGCLASS_FPR ||
-          reg_class == NYR_MACH_REGCLASS_VECTOR) &&
-         value && strcmp(value, "0") != 0 && strcmp(value, "off") != 0 &&
-         strcmp(value, "false") != 0;
+  if (vector) {
+    static _Atomic int vec_carry = -1;
+    int vc = atomic_load_explicit(&vec_carry, memory_order_relaxed);
+    if (vc < 0) {
+      const char *value = getenv("NYTRIX_VECTOR_LOOP_CARRY");
+      vc = (!value || (strcmp(value, "0") != 0 && strcmp(value, "off") != 0 &&
+                       strcmp(value, "false") != 0))
+               ? 1
+               : 0;
+      atomic_store_explicit(&vec_carry, vc, memory_order_relaxed);
+    }
+    return vc != 0;
+  }
+  if (reg_class != NYR_MACH_REGCLASS_GPR &&
+      reg_class != NYR_MACH_REGCLASS_FPR)
+    return false;
+  static _Atomic int gpr_carry = -1;
+  int gc = atomic_load_explicit(&gpr_carry, memory_order_relaxed);
+  if (gc < 0) {
+    const char *value = getenv("NYTRIX_GPR_LOOP_CARRY");
+    gc = (value && strcmp(value, "0") != 0 && strcmp(value, "off") != 0 &&
+          strcmp(value, "false") != 0)
+             ? 1
+             : 0;
+    atomic_store_explicit(&gpr_carry, gc, memory_order_relaxed);
+  }
+  return gc != 0;
 }
 
 /*
@@ -2860,7 +2986,13 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
    * Read this process-wide switch once, not once per candidate PHI.
    */
   const bool carry_enabled = loop_phi_carry_enabled(reg_class);
-  const bool carry_debug = getenv("NY_CARRY_DEBUG") != NULL;
+  static _Atomic int carry_dbg_cached = -1;
+  int cd = atomic_load_explicit(&carry_dbg_cached, memory_order_relaxed);
+  if (cd < 0) {
+    cd = getenv("NY_CARRY_DEBUG") != NULL ? 1 : 0;
+    atomic_store_explicit(&carry_dbg_cached, cd, memory_order_relaxed);
+  }
+  const bool carry_debug = cd != 0;
   /*
    * Structural checks below restrict carries to loop chains whose incoming
    * edges materialize one consistent physical register.
@@ -3080,8 +3212,15 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
                     "copy at %zu; keep homes (src=v%u class=%s vregs=%zu)\n",
                     h, v, e, copy_pc, src, reg_class_name(reg_class),
                     (size_t)mach->vreg_len);
-            if (getenv("NY_CARRY_DEBUG_BLOCK") &&
-                reg_class == NYR_MACH_REGCLASS_VECTOR) {
+            static _Atomic int carry_dbg_blk_cached = -1;
+            int cdb =
+                atomic_load_explicit(&carry_dbg_blk_cached, memory_order_relaxed);
+            if (cdb < 0) {
+              cdb = getenv("NY_CARRY_DEBUG_BLOCK") != NULL ? 1 : 0;
+              atomic_store_explicit(&carry_dbg_blk_cached, cdb,
+                                    memory_order_relaxed);
+            }
+            if (cdb && reg_class == NYR_MACH_REGCLASS_VECTOR) {
               const nyr_mach_block_t *bb = &mach->blocks[e];
               for (size_t q = bb->first_inst;
                    q < (size_t)bb->first_inst + bb->inst_count; ++q) {
@@ -3786,7 +3925,13 @@ static void coalesce_segments(const nyr_mach_func_t *mach,
    * Block membership is fixed after coloring, so the caller builds this
    * index once and shares it with the loop-edge coalescer.
    */
-  const bool edge_debug = getenv("NY_CARRY_DEBUG") != NULL;
+  static _Atomic int edge_dbg_cached = -1;
+  int ed = atomic_load_explicit(&edge_dbg_cached, memory_order_relaxed);
+  if (ed < 0) {
+    ed = getenv("NY_CARRY_DEBUG") != NULL ? 1 : 0;
+    atomic_store_explicit(&edge_dbg_cached, ed, memory_order_relaxed);
+  }
+  const bool edge_debug = ed != 0;
   uint8_t *expensive_vreg =
       calloc(a->vreg_len ? a->vreg_len : 1, sizeof(*expensive_vreg));
   if (expensive_vreg)
@@ -4717,9 +4862,21 @@ static bool nyr_mach_regalloc_build_class_mode_once(
   {
     char verr[256] = {0};
     if (!nyr_mach_verify(mach, 0, verr, sizeof(verr))) {
-      if (getenv("NYTRIX_TRACE_REGALLOC_FAIL")) {
+      static _Atomic int trace_fail_cached = -1;
+      int tf = atomic_load_explicit(&trace_fail_cached, memory_order_relaxed);
+      if (tf < 0) {
+        tf = getenv("NYTRIX_TRACE_REGALLOC_FAIL") != NULL ? 1 : 0;
+        atomic_store_explicit(&trace_fail_cached, tf, memory_order_relaxed);
+      }
+      if (tf) {
         fprintf(stderr, "regalloc: machine verify failed: %s\n", verr);
-        if (getenv("NYTRIX_TRACE_REGALLOC_DUMP"))
+        static _Atomic int trace_dump_cached = -1;
+        int td = atomic_load_explicit(&trace_dump_cached, memory_order_relaxed);
+        if (td < 0) {
+          td = getenv("NYTRIX_TRACE_REGALLOC_DUMP") != NULL ? 1 : 0;
+          atomic_store_explicit(&trace_dump_cached, td, memory_order_relaxed);
+        }
+        if (td)
           nyr_mach_dump(mach, stderr);
       }
       return false;
@@ -5465,6 +5622,20 @@ bool nyr_mach_regalloc_build_x64_class(const nyr_mach_func_t *mach,
   bool preserve_gpr_calls = reg_class == NYR_MACH_REGCLASS_GPR;
   return nyr_mach_regalloc_build_class_mode(mach, reg_class, color_count,
                                             preserve_gpr_calls, true, out);
+}
+
+/*
+ * x64 vector class: enables the dying-addend FMA tie (see verify_tied_input);
+ * no other opcode gains an RHS tie because rhs_tie_supported() lists none for
+ * vectors.
+ */
+bool nyr_mach_regalloc_build_x64_vector_class(const nyr_mach_func_t *mach,
+                                              size_t color_count,
+                                              nyr_mach_regalloc_t *out) {
+  static _Atomic int disabled = -1;
+  bool tie = !ny_env_flag_cached(&disabled, "NYTRIX_NO_FMA_ADDEND_TIE", false);
+  return nyr_mach_regalloc_build_class_mode(
+      mach, NYR_MACH_REGCLASS_VECTOR, color_count, false, tie, out);
 }
 
 /*

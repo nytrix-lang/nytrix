@@ -1,0 +1,68 @@
+shape aarch64_elf64_internal_link_run_allocator_cfg {
+  family "runtime-native"
+  generator "native"
+  features [native object elf64 aarch64 qemu regalloc scalar control]
+  template ny-test-case
+  flags "--native-backend aarch64 -O3 --nyr-verify -emit-only -o /tmp/nytrix-aarch64-link-allocator-cfg-v5.o"
+  expect object_link_run_i64_10
+  source ny <<'NY'
+fn choose(i64 a, i64 b, i64 c, i64 d) i64 {
+  def selected = if a < 0 { b + c } else { c + d }
+  selected * 2
+}
+
+choose(5, 1, 2, 3)
+NY
+}
+
+shape aarch64_elf64_internal_link_run_allocator_f64_cmp {
+  family "runtime-native"
+  generator "native"
+  features [native object elf64 aarch64 internal-link qemu regalloc f64 cmp]
+  template ny-test-case
+  flags "--native-backend aarch64 -O3 --nyr-verify -emit-only -o /tmp/nytrix-aarch64-link-allocator-f64-cmp.o"
+  expect object_link_run_bool_1
+  source ny <<'NY'
+fn greater(f64 a, f64 b) bool {
+  a > b
+}
+
+greater(3.5, 2.0)
+NY
+}
+
+shape aarch64_elf64_internal_link_run_allocator_f64 {
+  family "runtime-native"
+  generator "native"
+  features [native object elf64 aarch64 internal-link qemu regalloc f64]
+  template ny-test-case
+  flags "--native-backend aarch64 -O3 --nyr-verify -emit-only -o /tmp/nytrix-aarch64-link-allocator-f64.o"
+  expect object_link_run_f64_3.75
+  source ny <<'NY'
+fn combine(f64 a, f64 b) f64 {
+  def sum = a + b
+  sum
+}
+
+combine(1.5, 2.25)
+NY
+}
+
+shape aarch64_elf64_internal_link_run_allocator_scalar {
+  family "runtime-native"
+  generator "native"
+  features [native object elf64 aarch64 internal-link qemu regalloc scalar]
+  template ny-test-case
+  flags "--native-backend aarch64 -O3 --nyr-verify -emit-only -o /tmp/nytrix-aarch64-link-allocator-v3.o"
+  expect object_link_run_i64_11
+  source ny <<'NY'
+fn combine(i64 a, i64 b) i64 {
+  def sum = a + b
+  def scaled = sum * 3
+  def remainder = scaled % 7
+  remainder + sum * 2
+}
+
+combine(2, 3)
+NY
+}

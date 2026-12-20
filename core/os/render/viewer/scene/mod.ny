@@ -477,7 +477,6 @@ fn _scene_skin_solid_merge_i32_field_defaults() list {
    _scene_skin_solid_merge_i32_field_defaults_cache
 }
 
-
 fn scene_asset_name_from_gltf_path(str path) str {
    "Returns the sample asset folder name for nested glTF/glTF-Binary paths."
    def dir_path = ospath.dirname(path)
@@ -993,13 +992,13 @@ fn _scene_apply_anim_part_raw(dict part, any gltf_data, any raw_anim_mats, ptr r
 }
 
 mut int _scene_anim_parts_token = 0
-
 mut int _scene_perf_env_gen = -1
 mut bool _scene_perf_env_on = false
 mut bool _scene_rigid_gpu_present = false
 mut bool _scene_rigid_gpu_value = false
 mut bool _scene_skin_model_identity_on = false
 mut bool _scene_skin_bind_pose_on = false
+
 @inline
 fn _refresh_scene_env_flags() {
    def int gen = ui_profile.env_generation()
@@ -1012,21 +1011,25 @@ fn _refresh_scene_env_flags() {
       _scene_skin_bind_pose_on = ui_profile.env_truthy_cached("NY_GLTF_SKIN_BIND_POSE")
    }
 }
+
 @inline
 fn _scene_skin_model_identity_enabled() bool {
    _refresh_scene_env_flags()
    _scene_skin_model_identity_on
 }
+
 @inline
 fn _scene_skin_bind_pose_enabled() bool {
    _refresh_scene_env_flags()
    _scene_skin_bind_pose_on
 }
+
 @inline
 fn _scene_perf_test_enabled() bool {
    _refresh_scene_env_flags()
    _scene_perf_env_on
 }
+
 fn _scene_rigid_gpu_anim_enabled(bool fallback) bool {
    _refresh_scene_env_flags()
    _scene_rigid_gpu_present ? _scene_rigid_gpu_value : fallback
@@ -1111,7 +1114,7 @@ fn _scene_anim_dynamic_part_indices(list parts, any anim_reached, any vis_reache
             if is_list(anim_reached) && node_idx < anim_reached.len && bool(anim_reached[node_idx]) { dynamic = true }
             if is_list(vis_reached) && node_idx < vis_reached.len && bool(vis_reached[node_idx]) { dynamic = true }
          }
-         if !dynamic && mat_set.len > 0 && mat_set.contains(_scene_anim_part_material(part)) { dynamic = true }
+         if !dynamic && mat_set.get(_scene_anim_part_material(part),false) { dynamic = true }
          if dynamic { out = out.append(i) }
       }
       i += 1
@@ -1176,7 +1179,7 @@ fn _scene_apply_anim_parts(dict scene, list parts, any gltf_data, dict anim_mats
    if raw_ctx_parts { raw_world = load64(raw_ctx_parts, 64) }
    def any world_ref = raw_world ? anim_mats.get("__raw_anim", 0) : anim_mats.get("__world_list", 0)
    def selectable = can_select && is_dict(gltf_data) && bool(world_ref) && parts_n > 0 &&
-      (anim_sig.len == 0 || is_list(anim_reached)) && (vis_sig.len == 0 || is_list(vis_reached))
+   (anim_sig.len == 0 || is_list(anim_reached)) && (vis_sig.len == 0 || is_list(vis_reached))
    ;; This cache belongs to the draw list, not the shared glTF document.
    ;; Edits, a replacement draw list, a different matrix buffer or a
    ;; different clip must refresh every part before selecting a subset.
@@ -1184,14 +1187,14 @@ fn _scene_apply_anim_parts(dict scene, list parts, any gltf_data, dict anim_mats
    def rev = int(scene.get("geometry_revision", 0))
    def mat_rev = int(scene.get("material_tweak_revision", 0))
    def bool have_ptr_overrides = is_list(ptr_overrides) && ptr_overrides.len > 0
-   def same_source = is_list(sel) && sel.len == 15 && int(sel.get(1, -1)) == parts_n &&
-      int(scene.get("anim_last_idx", -2147483647)) == int(scene.get("anim_idx", 0)) &&
-      bool(sel.get(5, false)) == use_vis_map &&
-      int(sel.get(12, -1)) == (raw_world ? 1 : 0) &&
-      __ffi_untag_ptr(sel.get(7, 0)) == __ffi_untag_ptr(parts) &&
-      __ffi_untag_ptr(sel.get(8, 0)) == __ffi_untag_ptr(world_ref) &&
-      __ffi_untag_ptr(sel.get(9, 0)) == __ffi_untag_ptr(gltf_data) &&
-      int(sel.get(10, -1)) == rev && int(sel.get(11, -1)) == mat_rev
+   def same_source = is_list(sel) && sel.len == 16 && int(sel.get(1, -1)) == parts_n &&
+   int(scene.get("anim_last_idx", -2147483647)) == int(scene.get("anim_idx", 0)) &&
+   bool(sel.get(5, false)) == use_vis_map &&
+   int(sel.get(12, -1)) == (raw_world ? 1 : 0) &&
+   __ffi_untag_ptr(sel.get(7, 0)) == __ffi_untag_ptr(parts) &&
+   __ffi_untag_ptr(sel.get(8, 0)) == __ffi_untag_ptr(world_ref) &&
+   __ffi_untag_ptr(sel.get(9, 0)) == __ffi_untag_ptr(gltf_data) &&
+   int(sel.get(10, -1)) == rev && int(sel.get(11, -1)) == mat_rev
    mut bool reuse = false
    mut bool tok_eq = false
    mut bool sig_eq = false
@@ -1220,10 +1223,25 @@ fn _scene_apply_anim_parts(dict scene, list parts, any gltf_data, dict anim_mats
       }
    }
    if reuse {
-      if raw_world && !use_vis_map {
+      if raw_world {
          ;; Fast raw pose reuse: node matrices live in the raw world buffer and
          ;; all part model pointers were established on the first pass. Only
-         ;; material-pointer parts and skinned parts need per-frame work.
+         ;; visibility-animated, material-pointer, and skinned parts need work.
+         if use_vis_map {
+            def vis_idxs = sel.get(15, _scene_empty_sig_list)
+            mut vi = 0
+            def vis_n = vis_idxs.len
+            while vi + 1 < vis_n {
+               def int i = int(vis_idxs.get(vi, 0))
+               def int node_idx = int(vis_idxs.get(vi + 1, -1))
+               vi += 2
+               def part0 = parts.get(i, 0)
+               if is_dict(part0) && node_idx >= 0 {
+                  def next_vis = vis_map.get(node_idx, true) ? true : false
+                  if (part0.get("visible", true) ? true : false) != next_vis { part0["visible"] = next_vis }
+               }
+            }
+         }
          def ptr_idxs = sel.get(14, _scene_empty_sig_list)
          mut pi = 0
          def ptr_n = ptr_idxs.len
@@ -1310,13 +1328,22 @@ fn _scene_apply_anim_parts(dict scene, list parts, any gltf_data, dict anim_mats
          def dyn_idxs = _scene_anim_dynamic_part_indices(parts, anim_reached, vis_reached, ptr_materials)
          mut skin_idxs = _scene_empty_sig_list
          mut ptr_idxs = _scene_empty_sig_list
-         if raw_world && !use_vis_map {
+         mut vis_idxs = _scene_empty_sig_list
+         if raw_world {
             mut sks = []
             mut pts = []
+            mut vss = []
             mut pi = 0
             while pi < parts_n {
                def p = parts.get(pi, 0)
                if is_dict(p) {
+                  if use_vis_map {
+                     def int nidx = int(p.get("node_idx", -1))
+                     if nidx >= 0 && is_list(vis_reached) && nidx < vis_reached.len && bool(vis_reached[nidx]) {
+                        vss = vss.append(pi)
+                        vss = vss.append(nidx)
+                     }
+                  }
                   if int(p.get("skin_idx", -1)) >= 0 { sks = sks.append(pi) }
                   if have_ptr_overrides {
                      def mesh = p.get("mesh", 0)
@@ -1332,10 +1359,11 @@ fn _scene_apply_anim_parts(dict scene, list parts, any gltf_data, dict anim_mats
             }
             skin_idxs = sks
             ptr_idxs = pts
+            vis_idxs = vss
          }
          scene["__anim_part_sel"] = [tok, parts_n, anim_sig, vis_sig, ptr_materials, use_vis_map,
             dyn_idxs, parts, world_ref, gltf_data, rev + 1, mat_rev,
-            raw_world ? 1 : 0, skin_idxs, ptr_idxs]
+            raw_world ? 1 : 0, skin_idxs, ptr_idxs, vis_idxs]
       } else {
          scene["__anim_part_sel"] = 0
       }
@@ -1416,14 +1444,14 @@ fn _scene_light_source_matches(any lights, any snapshot) bool {
       if is_dict(l) {
          if !is_list(row) || row.len < 7 { return false }
          if l.get("type", "point") != row[0] ||
-            float(l.get("intensity", 1.0)) != row[1] ||
-            float(l.get("range", 0.0)) != row[2] { return false }
+         float(l.get("intensity", 1.0)) != row[1] ||
+         float(l.get("range", 0.0)) != row[2] { return false }
          def any c = l.get("color", 0)
          def any spot = l.get("spot", 0)
          if (is_list(c) ? float(c.get(0, 1.0)) : 1.0) != row[3] ||
-            (is_list(c) ? float(c.get(1, 1.0)) : 1.0) != row[4] ||
-            (is_list(c) ? float(c.get(2, 1.0)) : 1.0) != row[5] ||
-            (is_dict(spot) ? float(spot.get("outerConeAngle", 0.785398)) : 0.785398) != row[6] { return false }
+         (is_list(c) ? float(c.get(1, 1.0)) : 1.0) != row[4] ||
+         (is_list(c) ? float(c.get(2, 1.0)) : 1.0) != row[5] ||
+         (is_dict(spot) ? float(spot.get("outerConeAngle", 0.785398)) : 0.785398) != row[6] { return false }
       } elif row { return false }
       i += 1
    }
@@ -1464,9 +1492,18 @@ fn _scene_refresh_anim_lights(dict scene, any gltf_data, dict overrides, any pos
    def fit_ty = float(scene.get("fit_ty", 0.0))
    def fit_tz = float(scene.get("fit_tz", 0.0))
    def ptr raw_ctx = is_dict(posed_mats) ? __ffi_untag_ptr(posed_mats.get("__raw_anim", 0)) : 0
-   def bool static_raw = raw_ctx && int(load64(raw_ctx, 144)) == 0
+   mut bool static_raw = raw_ctx && int(load64(raw_ctx, 144)) == 0
+   if static_raw {
+      for rec in overrides.get("__pointers",[]) {
+         if rec.get("kind","")=="lightIntensity" {
+            static_raw=false
+            _=dict_remove(scene,"__anim_lights_static_key")
+            break
+         }
+      }
+   }
    def any light_vis = static_raw && !is_dict(posed_vis) && gltf.gltf_has_node_visibility(gltf_data, overrides) ?
-      gltf.gltf_resolve_node_visibility(gltf_data, overrides) : posed_vis
+   gltf.gltf_resolve_node_visibility(gltf_data, overrides) : posed_vis
    mut any light_defs = 0
    if static_raw {
       def any g = gltf_data.get("gltf", 0)
@@ -1488,18 +1525,18 @@ fn _scene_refresh_anim_lights(dict scene, any gltf_data, dict overrides, any pos
    ;; visibility, storage and draw state can change independently. Keep
    ;; the cheap no-repack path only while all of these inputs still match.
    if is_list(cached) && cached.len == 16 &&
-      __ffi_untag_ptr(cached.get(0)) == raw_ctx &&
-      __ffi_untag_ptr(cached.get(1)) == __ffi_untag_ptr(gltf_data) &&
-      __ffi_untag_ptr(cached.get(2)) == __ffi_untag_ptr(scene.get("scene_lights", 0)) &&
-      cached.get(3) == scene.get("scene_lights_slab", 0) &&
-      int(cached.get(4)) == old_count && int(cached.get(5)) == int(scene.get("scene_lights_revision", 0)) &&
-      float(cached.get(6)) == fit_scale && float(cached.get(7)) == fit_tx &&
-      float(cached.get(8)) == fit_ty && float(cached.get(9)) == fit_tz &&
-      __ffi_untag_ptr(cached.get(10)) == __ffi_untag_ptr(gltf_data.get("__light_nodes", 0)) &&
-      __ffi_untag_ptr(cached.get(11)) == __ffi_untag_ptr(scene.get("gpu_draw_state", 0)) &&
-      _scene_light_source_matches(light_defs, cached.get(12)) &&
-      ((light_vis_static && bool(cached.get(15)) && __ffi_untag_ptr(cached.get(14)) == __ffi_untag_ptr(light_vis)) ||
-       _scene_light_visibility_matches(gltf_data.get("__light_nodes", 0), light_vis, cached.get(13))) {
+   __ffi_untag_ptr(cached.get(0)) == raw_ctx &&
+   __ffi_untag_ptr(cached.get(1)) == __ffi_untag_ptr(gltf_data) &&
+   __ffi_untag_ptr(cached.get(2)) == __ffi_untag_ptr(scene.get("scene_lights", 0)) &&
+   cached.get(3) == scene.get("scene_lights_slab", 0) &&
+   int(cached.get(4)) == old_count && int(cached.get(5)) == int(scene.get("scene_lights_revision", 0)) &&
+   float(cached.get(6)) == fit_scale && float(cached.get(7)) == fit_tx &&
+   float(cached.get(8)) == fit_ty && float(cached.get(9)) == fit_tz &&
+   __ffi_untag_ptr(cached.get(10)) == __ffi_untag_ptr(gltf_data.get("__light_nodes", 0)) &&
+   __ffi_untag_ptr(cached.get(11)) == __ffi_untag_ptr(scene.get("gpu_draw_state", 0)) &&
+   _scene_light_source_matches(light_defs, cached.get(12)) &&
+   ((light_vis_static && bool(cached.get(15)) && __ffi_untag_ptr(cached.get(14)) == __ffi_untag_ptr(light_vis)) ||
+      _scene_light_visibility_matches(gltf_data.get("__light_nodes", 0), light_vis, cached.get(13))) {
       return scene
    }
    ;; A moving-light sample invalidates the static proof.
@@ -1708,7 +1745,7 @@ fn _scene_anim_gpu_mapping(list parts, list gpu_parts) any {
       if key.len <= 0 { return 0 }
       def pi = int(exact.get(key, -1))
       if pi < 0 || pi >= n || int(indices[pi]) >= 0 ||
-         !_scene_anim_part_matches_gpu_rec(parts.get(pi, 0), rec) { return 0 }
+      !_scene_anim_part_matches_gpu_rec(parts.get(pi, 0), rec) { return 0 }
       indices[pi] = i
       i += 1
    }
@@ -1761,11 +1798,11 @@ fn _scene_sync_rigid_anim_gpu(dict scene, any parts, any dirty=0) dict {
    def mat_rev = int(scene.get("material_tweak_revision", 0))
    def cached = scene.get("__rigid_gpu_part_map", 0)
    mut bool reuse = is_list(dirty) && bool(gpu_slab) && bool(scene.get("anim_gpu_rigid_ready", false)) &&
-      is_list(cached) && cached.len == 7 &&
-      __ffi_untag_ptr(cached.get(0, 0)) == __ffi_untag_ptr(parts) &&
-      __ffi_untag_ptr(cached.get(1, 0)) == __ffi_untag_ptr(gpu_parts) &&
-      _scene_slab_ptr(cached.get(2, 0)) == gpu_slab && int(cached.get(3, -1)) == parts_n &&
-      int(cached.get(4, -1)) == mat_rev && int(cached.get(5, -1)) == rev
+   is_list(cached) && cached.len == 7 &&
+   __ffi_untag_ptr(cached.get(0, 0)) == __ffi_untag_ptr(parts) &&
+   __ffi_untag_ptr(cached.get(1, 0)) == __ffi_untag_ptr(gpu_parts) &&
+   _scene_slab_ptr(cached.get(2, 0)) == gpu_slab && int(cached.get(3, -1)) == parts_n &&
+   int(cached.get(4, -1)) == mat_rev && int(cached.get(5, -1)) == rev
    mut mapping = reuse ? cached.get(6, 0) : _scene_anim_gpu_mapping(parts, gpu_parts)
    mut all_matched = _scene_anim_gpu_validate_models(parts, gpu_parts, mapping, reuse ? dirty : 0)
    if !all_matched && reuse {
@@ -1923,9 +1960,9 @@ fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
       ;; node_idx needed for parent->child world transforms.
       def sources = scene.get("__anim_node_identity_sources", 0)
       def identity_known = bool(scene.get("anim_parts_node_identity_ready", false)) && is_list(parts) && parts.len == raw_anim_parts.len &&
-         is_list(sources) && sources.len == 2 &&
-         __ffi_untag_ptr(sources.get(0)) == __ffi_untag_ptr(parts) &&
-         __ffi_untag_ptr(sources.get(1)) == __ffi_untag_ptr(raw_anim_parts)
+      is_list(sources) && sources.len == 2 &&
+      __ffi_untag_ptr(sources.get(0)) == __ffi_untag_ptr(parts) &&
+      __ffi_untag_ptr(sources.get(1)) == __ffi_untag_ptr(raw_anim_parts)
       if !identity_known && !_scene_parts_keep_gltf_node_identity(parts, raw_anim_parts) {
          parts = _scene_rebuild_drawable_parts_from_raw(raw_anim_parts)
          scene["anim_parts_node_identity_ready"] = false
@@ -4230,14 +4267,14 @@ fn _raw_cache_copy_part(dict part,dict state) dict {
    ;; A cached snapshot owns only static raw vertex/index buffers. Skin,
    ;; morph and uploaded-resource owners are never copied into this cache.
    if part.get("mesh",0) || part.get("skin_bind_vptr",0) ||
-      part.get("skin_joints_ptr",0) || part.get("skin_weights_ptr",0) ||
-      part.get("skin_runtime_slab",0) || part.get("morphable",false) { return {} }
+   part.get("skin_joints_ptr",0) || part.get("skin_weights_ptr",0) ||
+   part.get("skin_runtime_slab",0) || part.get("morphable",false) { return {} }
    def int vcnt=int(part.get("vcnt",0)),icnt=int(part.get("icnt",0))
    def ptr v=part.get("vptr",0),ix=part.get("iptr",0)
    if !v || vcnt<=0 || icnt<0 || (icnt>0 && !ix) { return {} }
    def int index_stride=_scene_part_index_u32(part) ? 4 : 2
    if vcnt>_GLTF_OGEOM_CACHE_BYTES_LIMIT/VERTEX_STRIDE ||
-      icnt>_GLTF_OGEOM_CACHE_BYTES_LIMIT/index_stride { return {} }
+   icnt>_GLTF_OGEOM_CACHE_BYTES_LIMIT/index_stride { return {} }
    def int vbytes=vcnt*VERTEX_STRIDE
    def int ibytes=icnt*index_stride
    def ptr vc=_raw_cache_copy_buffer(state,v,vbytes)
@@ -4999,7 +5036,7 @@ fn _save_ogeom_cache(any gltf_path, any mesh) int {
    _gltf_ogeom_cache[gltf_path] = cached
    _gltf_ogeom_cache_bytes+=int(cached.get("bytes",0))
    while _gltf_ogeom_cache_order.len > _GLTF_OGEOM_CACHE_LIMIT ||
-      _gltf_ogeom_cache_bytes > _GLTF_OGEOM_CACHE_BYTES_LIMIT {
+   _gltf_ogeom_cache_bytes > _GLTF_OGEOM_CACHE_BYTES_LIMIT {
       def drop = to_str(_gltf_ogeom_cache_order.get(0, ""))
       _gltf_ogeom_cache_order = slice(_gltf_ogeom_cache_order, 1, _gltf_ogeom_cache_order.len, 1)
       if drop.len > 0 {
@@ -5271,7 +5308,7 @@ fn _try_load_tex(any uri, str base_path, str usage="color", int filter=-1, any s
    def wrap_t = is_dict(sampler) ? int(sampler.get("wrap_t", 10497)) : 10497
    if resolved.len <= 0 { resolved = base_path + "|" + p }
    def virtual_filter = filter >= 0 ? filter :
-      (is_dict(sampler) && (sampler.get("mag_nearest",false) || sampler.get("min_nearest",false)) ? 0 : 1)
+   (is_dict(sampler) && (sampler.get("mag_nearest",false) || sampler.get("min_nearest",false)) ? 0 : 1)
    def virtual_tid = virtual_scene.try_load(resolved, usage, virtual_filter, wrap_s, wrap_t)
    if virtual_tid >= 0 { return virtual_tid }
    mut key = to_str(usage) + "|"
@@ -6662,9 +6699,9 @@ fn _scene_state_sort_enabled() bool { ui_profile.env_toggle_cached("NY_SCENE_STA
 
 fn _scene_raw_state_sort_bounds(any part) list {
    if !is_dict(part) || _cpu_part_pass_bucket(part)!=0 ||
-      (int(part.get("alpha_u32",0))&3)!=0 || int(part.get("primitive_mode",4))!=4 ||
-      int(part.get("skin_idx",-1))>=0 || part.get("morphable",false) ||
-      !part.get("visible",true) || !part.get("bounds_world",false) || !is_list(part.get("local_bounds",0)) { return [] }
+   (int(part.get("alpha_u32",0))&3)!=0 || int(part.get("primitive_mode",4))!=4 ||
+   int(part.get("skin_idx",-1))>=0 || part.get("morphable",false) ||
+   !part.get("visible",true) || !part.get("bounds_world",false) || !is_list(part.get("local_bounds",0)) { return [] }
    state_order.bounds(part.get("min",[]),part.get("max",[]))
 }
 
@@ -6673,8 +6710,8 @@ fn _scene_state_sort_item_bounds(any item,bool cpu_parts) list {
    ;; records have a load-time spatial certificate.
    if cpu_parts { return [] }
    if !is_list(item) || item.len<49 || !item.get(48,false) ||
-      _gpu_rec_pass_bucket(item)!=0 || (int(item.get(17,0))&3)!=0 ||
-      (int(item.get(8,0))&17)!=0 || !item.get(37,0) { return [] }
+   _gpu_rec_pass_bucket(item)!=0 || (int(item.get(17,0))&3)!=0 ||
+   (int(item.get(8,0))&17)!=0 || !item.get(37,0) { return [] }
    state_order.bounds(item.get(38,[]),item.get(39,[]))
 }
 
@@ -6768,15 +6805,15 @@ fn _scene_part_center_world_depth2(any model_m, any minv, any maxv, f64 cam_x, f
 fn _scene_opaque_distance_interval(any model,any low,any high,f64 cx,f64 cy,f64 cz) list {
    "Conservatively bound camera distance using a local bounding sphere and
    the full affine transform's Frobenius norm. Unknown matrices/bounds block
-   reordering; source order survives every depth/coplanar ambiguity."
+   reordering ; source order survives every depth/coplanar ambiguity."
    if !is_list(model) || !is_list(low) || !is_list(high) ||
-      low.len<3 || high.len<3 { return [] }
+   low.len<3 || high.len<3 { return [] }
    def n=model.len
    def int off=n==16 ? 0 : (n==18 && int(model.get(0,0))==4 &&
       int(model.get(1,0))==4 ? 2 : (n==18 && is_str(model.get(16,0)) ? 0 : -1))
    if off<0 { return [] }
    if float(model[off+3])!=0.0 || float(model[off+7])!=0.0 ||
-      float(model[off+11])!=0.0 || float(model[off+15])!=1.0 { return [] }
+   float(model[off+11])!=0.0 || float(model[off+15])!=1.0 { return [] }
    mut f64 half2=0.0
    for i in range(3) {
       def f64 a=float(low[i]), b=float(high[i])
@@ -6803,19 +6840,19 @@ fn _scene_sort_opaque_front_to_back(any parts,bool cpu,f64 cam_x,f64 cam_y,f64 c
    for item in parts {
       if cpu {
          if !is_dict(item) || _cpu_part_pass_bucket(item)!=0 ||
-            (int(item.get("alpha_u32",0))&3)!=0 {
+         (int(item.get("alpha_u32",0))&3)!=0 {
             bounds=bounds.append([])
          } else {
             bounds=bounds.append(_scene_opaque_distance_interval(item.get("model",[]),
-               item.get("min",[]),item.get("max",[]),cam_x,cam_y,cam_z))
+                  item.get("min",[]),item.get("max",[]),cam_x,cam_y,cam_z))
          }
       } else {
          if !is_list(item) || _gpu_rec_pass_bucket(item)!=0 ||
-            (int(item.get(17,0))&3)!=0 {
+         (int(item.get(17,0))&3)!=0 {
             bounds=bounds.append([])
          } else {
             bounds=bounds.append(_scene_opaque_distance_interval(item.get(10,[]),
-               item.get(38,[]),item.get(39,[]),cam_x,cam_y,cam_z))
+                  item.get(38,[]),item.get(39,[]),cam_x,cam_y,cam_z))
          }
       }
    }
@@ -7236,7 +7273,6 @@ fn _scene_material_slab_key(ptr p) int {
    key == 0 ? 1 : key
 }
 
-
 fn _scene_trace_gpu_part_slab(any base, list rec, int i, bool trace_slab) bool {
    if !trace_slab || i >= 4 { return false }
    ui_profile.print_text("[scene:slab] i=" + to_str(i) +
@@ -7567,10 +7603,10 @@ fn _scene_part_indices_valid(any part) bool {
    ;; once (hybrid partition, packed-upload candidate, merge checks). Cache a
    ;; successful validation keyed by the exact buffer/count/type tuple.
    if part.get("__idx_valid_ok", false) &&
-      to_int(part.get("__idx_valid_ptr", 0)) == to_int(iptr) &&
-      int(part.get("__idx_valid_icnt", -1)) == icnt &&
-      int(part.get("__idx_valid_vcnt", -1)) == vcnt &&
-      bool(part.get("__idx_valid_u32", false)) == idx_u32 {
+   to_int(part.get("__idx_valid_ptr", 0)) == to_int(iptr) &&
+   int(part.get("__idx_valid_icnt", -1)) == icnt &&
+   int(part.get("__idx_valid_vcnt", -1)) == vcnt &&
+   bool(part.get("__idx_valid_u32", false)) == idx_u32 {
       return true
    }
    mut i = 0
@@ -8297,8 +8333,8 @@ fn sync_indexed_pool(ptr pool,any resident=0) any {
    next
 }
 
-fn _upload_scene_gpu_parts_packed(any parts, f64 scene_area_like) any {
-   if !_scene_pack_upload_candidate(parts) { return 0 }
+fn _upload_scene_gpu_parts_packed(any parts, f64 scene_area_like, bool keep_order=false, int min_parts=0) any {
+   if !_scene_pack_upload_candidate(parts, min_parts) { return 0 }
    def counts = _scene_parts_vertex_index_counts(parts)
    def parts_n = counts[0]
    def total_v = counts[1]
@@ -8379,7 +8415,7 @@ fn _upload_scene_gpu_parts_packed(any parts, f64 scene_area_like) any {
       iwrite += icnt
       i += 1
    }
-   if parts_n > 1 { _sort_gpu_parts_by_blend_tex(gpu_parts) }
+   if parts_n > 1 && !keep_order { _sort_gpu_parts_by_blend_tex(gpu_parts) }
    def gpu_optical_start = _gpu_parts_optical_start(gpu_parts)
    def gpu_blend_start = _gpu_parts_blend_start(gpu_parts)
    source_resources[parts_n] = gpu_part
@@ -9004,18 +9040,18 @@ fn _scene_static_mesh_material_group(any parts) bool {
    ;; per-part buffers. Small, optical, alpha, line and mirrored parts keep
    ;; their indexed paths and the existing scene pass ordering.
    if !common.env_truthy("NY_UI_MESH_TASK_MATERIALS") || !render.vk_available() ||
-      !material_mesh_tasks.available() || !is_list(parts) || parts.len<=0 { return false }
+   !material_mesh_tasks.available() || !is_list(parts) || parts.len<=0 { return false }
    mut bool candidate=false
    for part in parts {
       if !is_dict(part) || int(part.get("skin_idx",-1))>=0 ||
-         int(part.get("morph_target_count",0))>0 || part.get("morphable",false) ||
-         part.get("instanced_part",false) { return false }
+      int(part.get("morph_target_count",0))>0 || part.get("morphable",false) ||
+      part.get("instanced_part",false) { return false }
       if part.get("flip_winding",false) ||
-         int(part.get("primitive_mode",4))!=4 || part.get("is_lines",false) ||
-         part.get("is_points",false) || (int(part.get("alpha_u32",0))&3)!=0 ||
-         _cpu_part_is_optical(part) || !part.get("vptr",0) || !part.get("iptr",0) ||
-         int(part.get("vcnt",0))<=0 || int(part.get("icnt",0))<768 ||
-         int(part.get("icnt",0))%3!=0 { continue }
+      int(part.get("primitive_mode",4))!=4 || part.get("is_lines",false) ||
+      part.get("is_points",false) || (int(part.get("alpha_u32",0))&3)!=0 ||
+      _cpu_part_is_optical(part) || !part.get("vptr",0) || !part.get("iptr",0) ||
+      int(part.get("vcnt",0))<=0 || int(part.get("icnt",0))<768 ||
+      int(part.get("icnt",0))%3!=0 { continue }
       candidate=true
    }
    candidate
@@ -9281,6 +9317,7 @@ fn _scene_load_gltf_stage(str gltf_path, str scene_name, bool diag_on, bool stag
    _scene_prof_ms(prof_on, "parse", t_parse_ms)
    if gltf_data == 0 || (is_dict(gltf_data) && gltf_data.contains("error")) {
       def load_err = is_dict(gltf_data) ? to_str(gltf_data.get("error", "")) : ""
+      _scene_stage(stage_trace, "mesh.parse_failed "+load_err)
       if load_err.len > 0 {
          terminal.log("Failed to load glTF: " + scene_name + " error=" + load_err)
       } else {
@@ -9343,8 +9380,8 @@ fn _scene_mesh_convert_stage(str gltf_path, dict gltf_data, any prefetched_raw_m
    ;; Generated URLs are unique to a scene lifetime. A deep copy in the
    ;; persistent geometry cache could never be hit by a regeneration.
    def bool cache_allowed=!model_source.is_memory(gltf_path) && !morph_runtime_active && !deform_runtime_active &&
-      int(gltf_data.get("scene_index",gltf_data.get("gltf",{}).get("scene",0)))==
-      int(gltf_data.get("gltf",{}).get("scene",0))
+   int(gltf_data.get("scene_index",gltf_data.get("gltf",{}).get("scene",0)))==
+   int(gltf_data.get("gltf",{}).get("scene",0))
    mut any mesh=nil
    if cache_allowed && is_dict(prefetched_raw_mesh) {
       def prepared=_raw_cache_snapshot(prefetched_raw_mesh)
@@ -9741,7 +9778,8 @@ fn _scene_collect_dynamic_sets(dict gltf_data, list parts) list {
       mut list queue = []
       mut qi = 0
       while qi < nodes_n {
-         if dyn_node_set.contains(qi) { queue = queue.append(qi) }
+         ;; glTF indices are numeric dictionary keys, including node zero.
+         if dyn_node_set.get(qi,false) { queue = queue.append(qi) }
          qi += 1
       }
       mut head = 0
@@ -9754,7 +9792,7 @@ fn _scene_collect_dynamic_sets(dict gltf_data, list parts) list {
             if is_list(kids) {
                for kid in kids {
                   def kidx = int(kid)
-                  if kidx >= 0 && !dyn_node_set.contains(kidx) {
+                  if kidx >= 0 && !dyn_node_set.get(kidx,false) {
                      dyn_node_set[kidx] = true
                      queue = queue.append(kidx)
                   }
@@ -9817,9 +9855,12 @@ fn _scene_build_hybrid_gpu_stage(any mesh_in, int scene_lights_count, bool prof_
    ;; Pre-size the partition lists and append by index; repeated list.append
    ;; in a ~900-part scene copies the growing list and dominates load time.
    mut list static_upload_parts = list(parts_n)
+   mut list dyn_rigid_upload_parts = list(parts_n)
+   mut list dyn_rigid_indices = list(parts_n)
    mut list dyn_opaque = list(parts_n)
    mut list dyn_translucent = list(parts_n)
    mut int static_n = 0
+   mut int dyn_rigid_n = 0
    mut int dyn_opaque_n = 0
    mut int dyn_translucent_n = 0
    mut bool dyn_has_optical = false
@@ -9827,22 +9868,31 @@ fn _scene_build_hybrid_gpu_stage(any mesh_in, int scene_lights_count, bool prof_
    while i < parts_n {
       def part = parts[i]
       mut bool is_dyn = !is_dict(part)
+      mut bool is_dyn_rigid = false
       if !is_dyn {
          def int node_idx = int(part.get("node_idx", -1))
          def int mat_idx = int(part.get("mat_idx", part.get("material_idx", -1)))
-         if int(part.get("skin_idx", -1)) >= 0 || int(part.get("morph_source", -1)) >= 0 ||
-         bool(part.get("morphable", false)) || bool(part.get("dynamic_vertices", false)) ||
-         bool(part.get("is_skinned", false)) ||
-         (node_idx >= 0 && dyn_node_set.contains(node_idx)) ||
-         (mat_idx >= 0 && dyn_mat_set.contains(mat_idx)) ||
-         !part.get("vptr", 0) || int(part.get("vcnt", 0)) <= 0 ||
-         int(part.get("primitive_mode", 4)) != 4 ||
-         _scene_part_bool_field(part, "instanced_part", false) ||
-         ((part.get("iptr", 0) && int(part.get("icnt", 0)) > 0) && !_scene_part_indices_valid(part)) {
+         def bool hard_dyn = int(part.get("skin_idx", -1)) >= 0 || int(part.get("morph_source", -1)) >= 0 ||
+            bool(part.get("morphable", false)) || bool(part.get("dynamic_vertices", false)) ||
+            bool(part.get("is_skinned", false)) ||
+            (mat_idx >= 0 && dyn_mat_set.get(mat_idx,false)) ||
+            !part.get("vptr", 0) || int(part.get("vcnt", 0)) <= 0 ||
+            int(part.get("primitive_mode", 4)) != 4 ||
+            _scene_part_bool_field(part, "instanced_part", false) ||
+            ((part.get("iptr", 0) && int(part.get("icnt", 0)) > 0) && !_scene_part_indices_valid(part))
+         def bool node_dyn = node_idx >= 0 && dyn_node_set.get(node_idx,false)
+         if hard_dyn || node_dyn {
             is_dyn = true
+            if !hard_dyn && node_dyn && !_scene_part_is_optical_hybrid(part) && !_scene_part_is_translucent_hybrid(part) {
+               is_dyn_rigid = true
+            }
          }
       }
-      if is_dyn {
+      if is_dyn_rigid {
+         dyn_rigid_upload_parts[dyn_rigid_n] = _scene_static_pose_upload_part(part)
+         dyn_rigid_indices[dyn_rigid_n] = i
+         dyn_rigid_n += 1
+      } elif is_dyn {
          if _scene_part_is_optical_hybrid(part) { dyn_has_optical = true }
          if _scene_part_is_translucent_hybrid(part) {
             dyn_translucent[dyn_translucent_n] = i
@@ -9858,9 +9908,13 @@ fn _scene_build_hybrid_gpu_stage(any mesh_in, int scene_lights_count, bool prof_
       i += 1
    }
    if static_n != parts_n { static_upload_parts = static_upload_parts.slice(0, static_n) }
+   if dyn_rigid_n != parts_n {
+      dyn_rigid_upload_parts = dyn_rigid_upload_parts.slice(0, dyn_rigid_n)
+      dyn_rigid_indices = dyn_rigid_indices.slice(0, dyn_rigid_n)
+   }
    if dyn_opaque_n != parts_n { dyn_opaque = dyn_opaque.slice(0, dyn_opaque_n) }
    if dyn_translucent_n != parts_n { dyn_translucent = dyn_translucent.slice(0, dyn_translucent_n) }
-   def int dyn_total = dyn_opaque_n + dyn_translucent_n
+   def int dyn_total = dyn_opaque_n + dyn_translucent_n + dyn_rigid_n
    if static_upload_parts.len < 32 || static_upload_parts.len <= dyn_total {
       _scene_prof(prof_on, "stage=hybrid_gpu skip=partition static=" + to_str(static_upload_parts.len) + " dyn=" + to_str(dyn_total))
       return mesh
@@ -9880,6 +9934,40 @@ fn _scene_build_hybrid_gpu_stage(any mesh_in, int scene_lights_count, bool prof_
       _scene_prof_skip(prof_on, "hybrid_gpu", "slab_failed")
       return mesh
    }
+   mut any dyn_rigid_slab = 0
+   mut int dyn_rigid_count = 0
+   mut list dyn_rigid_resources = []
+   if dyn_rigid_n >= 4 {
+      def rigid_area_like = _scene_parts_area_like(dyn_rigid_upload_parts)
+      def rigid_upload = _upload_scene_gpu_parts_packed(dyn_rigid_upload_parts, rigid_area_like, true, 4)
+      if is_dict(rigid_upload) && int(rigid_upload.get("upload_ok", 0)) == dyn_rigid_n {
+         def rigid_gpu_parts = rigid_upload.get("gpu_parts", [])
+         if is_list(rigid_gpu_parts) && rigid_gpu_parts.len == dyn_rigid_n {
+            def packed_rigid = _pack_scene_gpu_parts_slab(rigid_gpu_parts, scene_lights_count <= 0)
+            if packed_rigid {
+               dyn_rigid_slab = packed_rigid
+               dyn_rigid_count = dyn_rigid_n
+               dyn_rigid_resources = rigid_upload.get("gpu_resources", [])
+            }
+         }
+      }
+      if !dyn_rigid_slab {
+         ;; Fall back cleanly: draw rigid animated parts through dyn_opaque.
+         mut rfi = 0
+         while rfi < dyn_rigid_n {
+            dyn_opaque = dyn_opaque.append(dyn_rigid_indices[rfi])
+            rfi += 1
+         }
+         dyn_rigid_indices = []
+      }
+   } elif dyn_rigid_n > 0 {
+      mut rfi = 0
+      while rfi < dyn_rigid_n {
+         dyn_opaque = dyn_opaque.append(dyn_rigid_indices[rfi])
+         rfi += 1
+      }
+      dyn_rigid_indices = []
+   }
    mesh["hybrid_gpu_slab"] = hybrid_gpu_slab
    mesh["hybrid_gpu_parts"] = hybrid_gpu_parts
    mesh["hybrid_gpu_count"] = hybrid_gpu_parts.len
@@ -9888,12 +9976,18 @@ fn _scene_build_hybrid_gpu_stage(any mesh_in, int scene_lights_count, bool prof_
    mesh["hybrid_has_optical"] = bool(upload.get("has_optical", false))
    mesh["hybrid_has_blend"] = bool(upload.get("has_blend", false))
    mesh["hybrid_resources"] = upload.get("gpu_resources", [])
+   mesh["hybrid_dyn_rigid_slab"] = dyn_rigid_slab
+   mesh["hybrid_dyn_rigid_count"] = dyn_rigid_count
+   mesh["hybrid_dyn_rigid_indices"] = dyn_rigid_indices
+   mesh["hybrid_dyn_rigid_resources"] = dyn_rigid_resources
+   mesh["hybrid_dyn_rigid_sync_rev"] = -1
    mesh["hybrid_dyn_opaque"] = dyn_opaque
    mesh["hybrid_dyn_translucent"] = dyn_translucent
    mesh["hybrid_dyn_has_optical"] = dyn_has_optical
    mesh["hybrid_parts_len"] = parts_n
    _scene_prof(prof_on, "stage=hybrid_gpu static=" + to_str(hybrid_gpu_parts.len) +
       " dyn=" + to_str(dyn_total) +
+      " dyn_rigid=" + to_str(dyn_rigid_count) +
       " dyn_op=" + to_str(dyn_opaque.len) +
       " dyn_tr=" + to_str(dyn_translucent.len) +
       " ms=" + to_str(ui_profile.elapsed_ms(t0)))
@@ -10077,7 +10171,7 @@ fn load_scene_mesh(str gltf_path, str scene_name="Scene", any cam3d=0, any M_SP=
          " force_cpu=" + to_str(force_cpu_group) + " gpu_usable=" + to_str(gpu_upload_usable))
    }
    if force_cpu_group && !gpu_upload_usable && !upload_stage.get("cluster_dag_group",false) &&
-      !upload_stage.get("mesh_material_task_group",false) {
+   !upload_stage.get("mesh_material_task_group",false) {
       mesh = _scene_build_hybrid_gpu_stage(mesh, scene_lights_count, prof_on)
    }
    if anim_cnt > 0 || skin_cnt > 0 || morph_cnt > 0 {
@@ -10181,7 +10275,7 @@ fn scene_set_part_visibility(dict scene,list plan) bool {
       if i<0 || i>=parts.len || !is_dict(parts[i]) { return false }
       if count>0 {
          if !slab || !is_list(records) || records.len!=count || slot<0 || slot>=count ||
-            !is_list(records[slot]) || records[slot].len<41 { return false }
+         !is_list(records[slot]) || records[slot].len<41 { return false }
       } elif slot!=-1 { return false }
    }
    ;; Clone display dictionaries instead of touching the authored geometry
@@ -10343,10 +10437,10 @@ fn _scene_fast_group_state_matches(any group) bool {
    def gpu_state = group.get("gpu_draw_state", 0)
    if is_list(gpu_state) && gpu_state.len >= 7 {
       return to_int(_scene_slab_ptr(gpu_state.get(0, 0))) == to_int(_scene_fast_gpu_slab) &&
-         int(gpu_state.get(1, 0)) == _scene_fast_gpu_count
+      int(gpu_state.get(1, 0)) == _scene_fast_gpu_count
    }
    to_int(_scene_slab_ptr(group.get("gpu_parts_slab", 0))) == to_int(_scene_fast_gpu_slab) &&
-      int(group.get("gpu_parts_count", 0)) == _scene_fast_gpu_count
+   int(group.get("gpu_parts_count", 0)) == _scene_fast_gpu_count
 }
 
 fn _scene_fast_group_has_packed_state(any group) bool {

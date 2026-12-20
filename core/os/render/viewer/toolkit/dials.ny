@@ -9,12 +9,14 @@ module core.os.render.viewer.toolkit.dials(knob,wheel,arc_progress,spinner,draw_
 use core
 use core.math (sin,cos,ceil,floor,abs,min,max,clamp,PI)
 use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.host.batch as gui_batch
 use core.os.render.viewer.toolkit.anim as anim
 
 fn _pack(list c) int {
    gui.pack_rgba(float(c[0]),float(c[1]),float(c[2]),float(c[3]))
 }
 
+@jit
 fn _arc(f64 cx,f64 cy,f64 radius,f64 width,f64 a,f64 b,int ink) {
    ;; A continuous annulus, with inner/outer coverage fringes. Angles start
    ;; at twelve o'clock and increase clockwise. All triangles stay ordered.
@@ -24,15 +26,86 @@ fn _arc(f64 cx,f64 cy,f64 radius,f64 width,f64 a,f64 b,int ink) {
    def fringe=min(0.7,half*0.45)
    def inner=max(0.0,radius-half)
    def outer=radius+half
+   def f64 r0_0=inner,r1_0=inner+fringe
+   def f64 r0_1=inner+fringe,r1_1=outer-fringe
+   def f64 r0_2=outer-fringe,r1_2=outer
    def int transparent=ink&0xffffff
+   def f64 step=(b-a)/float(count)
+   if gui._ov_depth<=0 {
+      gui._flush_text_runs()
+      def ptr buf=gui_batch.tri_begin(count*18)
+      if buf {
+         def f64 dco=cos(step),dsi=sin(step)
+         mut f64 sx=sin(a),sy=-cos(a)
+         mut int off=0
+         mut int i=0
+         while i<count {
+            def f64 ex=sx*dco-sy*dsi
+            def f64 ey=sy*dco+sx*dsi
+            gui_batch.tri_put(buf,off,cx+r0_0*sx,cy+r0_0*sy,transparent)
+            gui_batch.tri_put(buf,off+1,cx+r1_0*sx,cy+r1_0*sy,ink)
+            gui_batch.tri_put(buf,off+2,cx+r1_0*ex,cy+r1_0*ey,ink)
+            gui_batch.tri_put(buf,off+3,cx+r0_0*sx,cy+r0_0*sy,transparent)
+            gui_batch.tri_put(buf,off+4,cx+r1_0*ex,cy+r1_0*ey,ink)
+            gui_batch.tri_put(buf,off+5,cx+r0_0*ex,cy+r0_0*ey,transparent)
+            gui_batch.tri_put(buf,off+6,cx+r0_1*sx,cy+r0_1*sy,ink)
+            gui_batch.tri_put(buf,off+7,cx+r1_1*sx,cy+r1_1*sy,ink)
+            gui_batch.tri_put(buf,off+8,cx+r1_1*ex,cy+r1_1*ey,ink)
+            gui_batch.tri_put(buf,off+9,cx+r0_1*sx,cy+r0_1*sy,ink)
+            gui_batch.tri_put(buf,off+10,cx+r1_1*ex,cy+r1_1*ey,ink)
+            gui_batch.tri_put(buf,off+11,cx+r0_1*ex,cy+r0_1*ey,ink)
+            gui_batch.tri_put(buf,off+12,cx+r0_2*sx,cy+r0_2*sy,ink)
+            gui_batch.tri_put(buf,off+13,cx+r1_2*sx,cy+r1_2*sy,transparent)
+            gui_batch.tri_put(buf,off+14,cx+r1_2*ex,cy+r1_2*ey,transparent)
+            gui_batch.tri_put(buf,off+15,cx+r0_2*sx,cy+r0_2*sy,ink)
+            gui_batch.tri_put(buf,off+16,cx+r1_2*ex,cy+r1_2*ey,transparent)
+            gui_batch.tri_put(buf,off+17,cx+r0_2*ex,cy+r0_2*ey,ink)
+            off+=18
+            sx=ex
+            sy=ey
+            i+=1
+         }
+         gui_batch.tri_commit(off)
+         return
+      }
+      mut f64 sx=sin(a),sy=-cos(a)
+      def f64 dco=cos(step),dsi=sin(step)
+      mut int i=0
+      while i<count {
+         def f64 ex=sx*dco-sy*dsi
+         def f64 ey=sy*dco+sx*dsi
+         _=gui_batch.queue_color_quad_raw(
+            cx+r0_0*sx,cy+r0_0*sy,transparent,
+            cx+r1_0*sx,cy+r1_0*sy,ink,
+            cx+r1_0*ex,cy+r1_0*ey,ink,
+            cx+r0_0*ex,cy+r0_0*ey,transparent
+         )
+         _=gui_batch.queue_color_quad_raw(
+            cx+r0_1*sx,cy+r0_1*sy,ink,
+            cx+r1_1*sx,cy+r1_1*sy,ink,
+            cx+r1_1*ex,cy+r1_1*ey,ink,
+            cx+r0_1*ex,cy+r0_1*ey,ink
+         )
+         _=gui_batch.queue_color_quad_raw(
+            cx+r0_2*sx,cy+r0_2*sy,ink,
+            cx+r1_2*sx,cy+r1_2*sy,transparent,
+            cx+r1_2*ex,cy+r1_2*ey,transparent,
+            cx+r0_2*ex,cy+r0_2*ey,ink
+         )
+         sx=ex
+         sy=ey
+         i+=1
+      }
+      return
+   }
    mut list mesh=[]
    for i in range(count) {
-      def from=a+(b-a)*float(i)/float(count)
-      def to=a+(b-a)*float(i+1)/float(count)
+      def from=a+step*float(i)
+      def to=a+step*float(i+1)
       def f64 sx=sin(from),sy=-cos(from),ex=sin(to),ey=-cos(to)
       for band in range(3) {
-         def f64 r0=band==0 ? inner : band==1 ? inner+fringe : outer-fringe
-         def f64 r1=band==0 ? inner+fringe : band==1 ? outer-fringe : outer
+         def f64 r0=band==0 ? r0_0 : band==1 ? r0_1 : r0_2
+         def f64 r1=band==0 ? r1_0 : band==1 ? r1_1 : r1_2
          def int c0=band==0 ? transparent : ink
          def int c1=band==2 ? transparent : ink
          def f64 x0=cx+r0*sx,y0=cy+r0*sy,x1=cx+r1*sx,y1=cy+r1*sy
@@ -40,7 +113,7 @@ fn _arc(f64 cx,f64 cy,f64 radius,f64 width,f64 a,f64 b,int ink) {
          for v in [x0,y0,c0,x1,y1,c1,x3,y3,c1,x0,y0,c0,x3,y3,c1,x2,y2,c0] { mesh=mesh.append(v) }
       }
    }
-   _=gui.paint_triangles(mesh)
+   _=gui._ov_push(9,mesh,0,0,0,0)
 }
 
 fn _color(bool disabled,bool active=false) list {

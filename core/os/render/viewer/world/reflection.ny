@@ -18,8 +18,8 @@ fn _valid(ptr source,ptr tree) bool {
    if !source || !tree { return false }
    def int r=int(load32(source,8)),t=int(load32(source,12))
    r>=2 && r<=64 && t>=1 && t<=8 && t*t>=r &&
-      int(load32(source,0))==t*r && int(load32(source,4))==r*int((r+t-1)/t) &&
-      load64_f64(source,16)>1e-12
+   int(load32(source,0))==t*r && int(load32(source,4))==r*int((r+t-1)/t) &&
+   load64_f64(source,16)>1e-12
 }
 
 fn _texel(ptr source,int x,int y,int z) int {

@@ -138,6 +138,9 @@ static const nyr_runtime_effect_entry_t nyr_runtime_effects[] = {
     {"rt_normalize_strided3_f32_raw",
      NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
          NYIR_EFFECT_MAY_TRAP | NYIR_EFFECT_FENV},
+    {"rt_bounds_strided3_f32_raw",
+     NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
+         NYIR_EFFECT_MAY_TRAP},
     /*
      * Type probing consults heap registries and may inspect candidate object
      * headers reached through its value argument.

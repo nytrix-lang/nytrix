@@ -19,12 +19,14 @@ use core.tbuf (f32buf_store,i64buf_load as get_i,i64buf_store as put_i,f64buf_lo
 def int delay_base=latency.storage+latency.lines*256
 def int POLY_VOICES=voice.poly_slots
 def int LIVE_VOICES=voice.total_slots
+
 ;; Monotonic sample clock, next deadline, six held masks, six render masks,
 ;; six touched rack masks, six live-key masks, then fixed note records
 ;; (deadline, pitch/flags, start time).
 def int poly_live=20
 def int poly_header=26
 def int poly_words=poly_header+tl.TRACKS*POLY_VOICES*3
+
 ;; A SoundFont lane has 32 independent sequencer channels, one legacy
 ;; channel, one ordinary live channel and sixteen MPE member channels.
 ;; Its private scratch is rendered in spans of at most 64 stereo frames.
@@ -34,6 +36,7 @@ def int sf_member=34
 def int sf_domains=17
 def int sf_chunk=64
 def int sf_live_words=sf_domains*128
+
 ;; Source identity, active synth, and whether audio is unmuted after panic.
 def int sf_header=18
 def int sf_ranges=sf_header+tl.TRACKS*sf_live_words
@@ -44,11 +47,14 @@ def int sf_words=sf_scratch+tl.TRACKS*sf_chunk
 def int member_note=1048576
 def int expression=16777216
 def int reset_expression=8388608
+
 ;; Above the largest possible existing expression event (96 semitones).
 def int sf_control=134217728
+
 ;; A single queue word carries six three-bit clip choices and a transport
 ;; action. This range lies above all member notes and below reset_expression.
 def int session_command=4194304
+
 ;; Separate stop/restart opcode clears live overrides on returning to song.
 def int arrangement_command=32
 def int session_mode_word=62
@@ -151,13 +157,13 @@ fn mpe_reset(ptr e) bool { e && exchange.push(load64(e,16),reset_expression) }
 
 fn _sf_control(ptr e,int lane,int member,int kind,int value) bool {
    e && lane>=0 && lane<tl.TRACKS && member>= -1 && member<16 &&
-      exchange.push(load64(e,16),sf_control+(kind<<22)+(lane<<19)+((member+1)<<14)+value)
+   exchange.push(load64(e,16),sf_control+(kind<<22)+(lane<<19)+((member+1)<<14)+value)
 }
 
 fn soundfont_cc(ptr e,int lane,int controller,int value,int member=-1) bool {
    "Queue a MIDI controller on a SoundFont audition channel."
    controller>=0 && controller<=127 && value>=0 && value<=127 &&
-      _sf_control(e,lane,member,0,(controller<<7)|value)
+   _sf_control(e,lane,member,0,(controller<<7)|value)
 }
 
 fn soundfont_bend(ptr e,int lane,int value,int member=-1) bool {
@@ -170,14 +176,14 @@ fn soundfont_pressure(ptr e,int lane,int value,int member=-1) bool {
 
 fn soundfont_key_pressure(ptr e,int lane,int pitch,int value,int member=-1) bool {
    pitch>=1 && pitch<=127 && value>=0 && value<=127 &&
-      _sf_control(e,lane,member,3,(pitch<<7)|value)
+   _sf_control(e,lane,member,3,(pitch<<7)|value)
 }
 
 fn soundfont_reset(ptr e,int lane,int member=-1) bool {
    "Panic/reset one audition domain, or all live domains with -2. Sequencer channels are unaffected."
    if member!= -2 { return _sf_control(e,lane,member,4,0) }
    e && lane>=0 && lane<tl.TRACKS &&
-      exchange.push(load64(e,16),sf_control+(4<<22)+(lane<<19)+(31<<14))
+   exchange.push(load64(e,16),sf_control+(4<<22)+(lane<<19)+(31<<14))
 }
 
 fn launch(ptr e,int track,int pattern) bool {
@@ -1016,42 +1022,42 @@ fn process(ptr e,ptr out,int frames,bool loop=true,bool floating=false,ptr instr
                l=load32_f32(pcm,sf_read*8) r=load32_f32(pcm,sf_read*8+4)
             }
          } else {
-         def int voice_id=rack.voices+t*voice.slots
-         def individual=get_i(p,rack.base+voice_id*24)>0
-         mut j=0
-         while j<voice.slots {
-            def int v=voice.first(t,j)
-            def active=get_i(e,v)>0
-            if active { voice.render(e,p,a,v,plan.modulation_at(t)) }
-            if individual {
-               ;; Continue feeding silence after note-off so inserts ring out.
-               rack.run(e,p,voice_id+j,active ? get_f(e,v+16) : 0.0,active ? get_f(e,v+17) : 0.0,float(rate))
-               l+=get_f(e,96) r+=get_f(e,97)
-            } elif active { l+=get_f(e,v+16) r+=get_f(e,v+17) }
-            j+=1
-         }
-         def int prior=get_i(e,meta+8+t)
-         mut int poly=prior,keep=prior
-         while poly!=0 {
-            def int slot=ctz64(poly)
-            def int v=voice.first(t,voice.slots+slot)
-            def bool active=get_i(e,v)>0
-            if active { voice.render(e,p,a,v,plan.modulation_at(t)) }
-            if individual {
-               rack.run(e,p,rack.voice_strip(t,voice.slots+slot),active ? get_f(e,v+16) : 0.0,active ? get_f(e,v+17) : 0.0,float(rate))
-               l+=get_f(e,96) r+=get_f(e,97)
-            } elif active {
-               l+=get_f(e,v+16) r+=get_f(e,v+17)
+            def int voice_id=rack.voices+t*voice.slots
+            def individual=get_i(p,rack.base+voice_id*24)>0
+            mut j=0
+            while j<voice.slots {
+               def int v=voice.first(t,j)
+               def active=get_i(e,v)>0
+               if active { voice.render(e,p,a,v,plan.modulation_at(t)) }
+               if individual {
+                  ;; Continue feeding silence after note-off so inserts ring out.
+                  rack.run(e,p,voice_id+j,active ? get_f(e,v+16) : 0.0,active ? get_f(e,v+17) : 0.0,float(rate))
+                  l+=get_f(e,96) r+=get_f(e,97)
+               } elif active { l+=get_f(e,v+16) r+=get_f(e,v+17) }
+               j+=1
             }
-            if get_i(e,v)==0 {
-               def int bit=1<<slot
-               def int held=get_i(e,meta+poly_live+t)
-               if (held&bit)!=0 { put_i(e,meta+poly_live+t,held&~bit) }
-               if !individual { keep=keep&~bit }
+            def int prior=get_i(e,meta+8+t)
+            mut int poly=prior,keep=prior
+            while poly!=0 {
+               def int slot=ctz64(poly)
+               def int v=voice.first(t,voice.slots+slot)
+               def bool active=get_i(e,v)>0
+               if active { voice.render(e,p,a,v,plan.modulation_at(t)) }
+               if individual {
+                  rack.run(e,p,rack.voice_strip(t,voice.slots+slot),active ? get_f(e,v+16) : 0.0,active ? get_f(e,v+17) : 0.0,float(rate))
+                  l+=get_f(e,96) r+=get_f(e,97)
+               } elif active {
+                  l+=get_f(e,v+16) r+=get_f(e,v+17)
+               }
+               if get_i(e,v)==0 {
+                  def int bit=1<<slot
+                  def int held=get_i(e,meta+poly_live+t)
+                  if (held&bit)!=0 { put_i(e,meta+poly_live+t,held&~bit) }
+                  if !individual { keep=keep&~bit }
+               }
+               poly=poly&(poly-1)
             }
-            poly=poly&(poly-1)
-         }
-         if keep!=prior { put_i(e,meta+8+t,keep) }
+            if keep!=prior { put_i(e,meta+8+t,keep) }
          }
          if compensate {
             latency.align(e,p,plan.lines,line,cursor,l,r)

@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,6 +56,56 @@ static void ny_builder_dwarf_flag(char *buf, size_t buf_len, bool debug) {
   snprintf(buf, buf_len, "-gdwarf-%d", ny_builder_dwarf_version());
 #endif
 }
+
+#if !defined(__APPLE__) && !defined(_WIN32)
+static bool ny_linker_tool_exists(const char *name) {
+  if (!name || !*name)
+    return false;
+  char candidate[PATH_MAX];
+  int n = snprintf(candidate, sizeof(candidate), "/usr/bin/%s", name);
+  if (n > 0 && (size_t)n < sizeof(candidate) && access(candidate, X_OK) == 0)
+    return true;
+  const char *path_env = getenv("PATH");
+  if (!path_env || !*path_env)
+    return false;
+  const char *p = path_env;
+  while (*p) {
+    const char *colon = strchr(p, ':');
+    size_t dir_len = colon ? (size_t)(colon - p) : strlen(p);
+    if (dir_len > 0 && dir_len + 1 + strlen(name) < sizeof(candidate)) {
+      memcpy(candidate, p, dir_len);
+      candidate[dir_len] = '/';
+      strcpy(candidate + dir_len + 1, name);
+      if (access(candidate, X_OK) == 0)
+        return true;
+    }
+    if (!colon)
+      break;
+    p = colon + 1;
+  }
+  return false;
+}
+
+static const char *ny_auto_linker_flag(void) {
+  /* 0 = unknown, 1 = mold, 2 = lld, 3 = system */
+  static _Atomic int cached = 0;
+  int v = atomic_load_explicit(&cached, memory_order_relaxed);
+  if (v == 0) {
+    if (ny_linker_tool_exists("mold"))
+      v = 1;
+    else if (ny_linker_tool_exists("ld.lld"))
+      v = 2;
+    else
+      v = 3;
+    atomic_store_explicit(&cached, v, memory_order_relaxed);
+  }
+  if (v == 1)
+    return "-fuse-ld=mold";
+  if (v == 2)
+    return "-fuse-ld=lld";
+  return NULL;
+}
+#endif
 
 static void ny_free_host_pool(char *pool[], size_t pool_len) {
   if (!pool)
@@ -643,10 +694,17 @@ static int spawn_with_host_flags(const char *const base[], const char *env,
   if (env && *env && idx + 1 < max) {
     char *copy = ny_strdup(env);
     if (copy) {
-      char *tok = strtok(copy, " \t");
-      while (tok && idx + 1 < max) {
-        argv[idx++] = tok;
-        tok = strtok(NULL, " \t");
+      char *p = copy;
+      while (*p && idx + 1 < max) {
+        while (*p == ' ' || *p == '\t')
+          ++p;
+        if (!*p)
+          break;
+        argv[idx++] = p;
+        while (*p && *p != ' ' && *p != '\t')
+          ++p;
+        if (*p)
+          *p++ = '\0';
       }
       if (*pool_len < 16)
         pool[(*pool_len)++] = copy;
@@ -667,10 +725,17 @@ static void append_host_flags(const char *env, const char *argv[], size_t *idx,
   if (env && *env) {
     char *copy = ny_strdup(env);
     if (copy) {
-      char *tok = strtok(copy, " \t");
-      while (tok && *idx + 1 < max) {
-        argv[(*idx)++] = tok;
-        tok = strtok(NULL, " \t");
+      char *p = copy;
+      while (*p && *idx + 1 < max) {
+        while (*p == ' ' || *p == '\t')
+          ++p;
+        if (!*p)
+          break;
+        argv[(*idx)++] = p;
+        while (*p && *p != ' ' && *p != '\t')
+          ++p;
+        if (*p)
+          *p++ = '\0';
       }
       if (*pool_len < 16)
         pool[(*pool_len)++] = copy;
@@ -1788,12 +1853,20 @@ static bool ny_builder_link_impl(
       argv[idx++] = "-fuse-ld=mold";
     } else if (linker && strcmp(linker, "lld") == 0) {
       argv[idx++] = "-fuse-ld=lld";
-    } else if (linker && *linker && strcmp(linker, "system") != 0) {
+    } else if (linker && strcmp(linker, "system") == 0) {
+      if (verbose_enabled >= 2)
+        NY_LOG_V2("Using default system linker.\n");
+    } else if (linker && *linker) {
       NY_LOG_ERR("NYTRIX_LINKER must be system, lld, or mold (got '%s')\n",
                  linker);
       return false;
-    } else if (verbose_enabled >= 2) {
-      NY_LOG_V2("Using default system linker.\n");
+    } else {
+      const char *auto_ld = ny_auto_linker_flag();
+      if (auto_ld) {
+        argv[idx++] = auto_ld;
+      } else if (verbose_enabled >= 2) {
+        NY_LOG_V2("Using default system linker.\n");
+      }
     }
   }
 #endif

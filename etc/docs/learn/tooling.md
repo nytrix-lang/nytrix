@@ -119,9 +119,10 @@ NYIR memory/control-flow operations; pop updates the count and returns the
 removed value. An invalid index exits with status 1. Dynamic-list operations
 that still require managed runtime helpers remain unsupported in bare mode.
 Among managed-string operations, bare mode supports C-string conversion,
-concatenation, equality, comparison, `str.chr`, and `str.repeat`. Floating-point
-formatting, other runtime helpers, external libraries, and target/OS
-combinations without a bare adapter remain unsupported. Other execution routes
+concatenation, equality, comparison, `str.chr`, and `str.repeat`. The embedded
+payload supports floating-point conversion and output on Linux x86-64 and
+AArch64. External libraries and operations without a bare runtime
+implementation remain unsupported. Other execution routes
 retain the bare runtime policy and are not freestanding.
 
 ## NYR instruction listing
@@ -169,7 +170,7 @@ no root-level Clang configuration files are required. Run
 build. `ny fmt --c-tidy` runs only clang-tidy. These modes also work through
 `./make fmt`. These oracle modes require the corresponding external executables.
 The shared lossless lexer is implemented in Nytrix in
-`core/compiler/tools/fmt/lex.ny`; migration of the primary formatting and
+`core/comp/tools/fmt/lex.ny`; migration of the primary formatting and
 semantic analysis passes to that module stack is still in progress.
 
 `ny fmt --analyze-source [--json] PATH...` runs shared C/Ny source safety
@@ -181,7 +182,7 @@ pass. Findings and incomplete analysis return a failing exit status. The native
 worker is built alongside `ny-fmt`; external analyzer tools are optional oracles.
 
 `ny fmt --structure [--json] PATH...` runs the Ny-owned lexical and delimiter
-analysis in `core/compiler/tools/fmt/`. It reports byte spans, one-based byte
+analysis in `core/comp/tools/fmt/`. It reports byte spans, one-based byte
 columns, expected and actual delimiters, and recovery hints. JSON output is
 one `ny-fmt.structure.v1` record per source file. Each result includes `ok`
 and `complete`; budget exhaustion and inputs requiring preprocessing cannot
@@ -201,8 +202,10 @@ clang-tidy analyzes the selected translation units and their headers; cppcheck
 checks the complete database. GCC commands are decoded without invoking a
 shell and write their object output to the host null device. Unsupported
 command quoting or malformed databases fail the check. Findings return a
-nonzero status. These checks are available explicitly; the default `check`
-gate has not yet been extended to run the C analyzer stack.
+nonzero status. Run `./make check --with-c-analysis` to include the C
+analyzers in the quality gate. This opt-in phase runs the three analyzers
+sequentially with one cppcheck worker, writes a separate report, and propagates
+any failure. Install clang-tidy, cppcheck, and GCC before enabling it.
 
 ## Find API documentation
 

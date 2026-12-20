@@ -1,0 +1,284 @@
+shape wasm32_memory_class_aggregate_argument_uses_wasm32_pointer {
+  requires_tools "wasmtime wat2wasm"
+  family "runtime-native"
+  generator "embedded"
+  features [ny test wasm32 aggregate memory-class c-abi nyir]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os (file_exists, file_remove, file_write, run_capture, temp_dir, pid)
+
+def compiler = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(compiler) && compiler.len > 0,
+       "test runner provides the compiler path")
+def stem = temp_dir() + "/ny-wasm-aggregate-arg-" + to_str(pid())
+def host_wat = stem + "-host.wat"
+def host_wasm = stem + "-host.wasm"
+def provider_wat = stem + "-provider.wat"
+def provider_wasm = stem + "-provider.wasm"
+def host_source =
+    "#include \"etc/labs/tests/lang/interop/c/internal-byvalue-param-import.h\"\n" +
+    "use core\ndef wide = malloc(24)\ndef sse = malloc(16)\n" +
+    "def small = malloc(8)\ndef small_float = malloc(8)\n" +
+    "def scalar_i32 = malloc(8)\nstore64_i(scalar_i32, 17)\n" +
+    "def scalar_f32 = make_single_float()\n" +
+    "sum_pair(wide) == 120 && sum_sse_pair(sse) == 4 && " +
+    "inspect_small_integer_pair(small) == 8 && " +
+    "inspect_small_float_pair(small_float) == 8 && " +
+    "inspect_single_integer32(scalar_i32) == 8 && " +
+    "inspect_single_float(scalar_f32) == 8 ? 0 : 1"
+def compile = run_capture(
+    [compiler, "--native-backend=wasm", "--native-only", "--nyr-verify",
+     "--emit-asm=" + host_wat, "-no-std", "-emit-only", "-e", host_source],
+    [], nil, false)
+def assemble = run_capture(["wat2wasm", host_wat, "-o", host_wasm],
+                           [], nil, false)
+def provider_write = file_write(
+    provider_wat,
+    "(module\n" +
+    "  (func (export \"sum_pair\") (param i32) (result i64)\n" +
+    "    local.get 0\n" +
+    "    i32.eqz\n" +
+    "    if unreachable end\n" +
+    "    i64.const 120)\n" +
+    "  (func (export \"sum_sse_pair\") (param i32) (result i64)\n" +
+    "    local.get 0\n" +
+    "    i32.eqz\n" +
+    "    if unreachable end\n" +
+    "    i64.const 4)\n" +
+    "  (func (export \"inspect_small_integer_pair\") (param i32) (result i64)\n" +
+    "    local.get 0\n" +
+    "    i32.eqz\n" +
+    "    if unreachable end\n" +
+    "    i64.const 8)\n" +
+    "  (func (export \"inspect_small_float_pair\") (param i32) (result i64)\n" +
+    "    local.get 0\n" +
+    "    i32.eqz\n" +
+    "    if unreachable end\n" +
+    "    i64.const 8)\n" +
+    "  (func (export \"inspect_single_integer32\") (param i32) (result i64)\n" +
+    "    local.get 0\n" +
+    "    i32.const 17\n" +
+    "    i32.eq\n" +
+    "    if (result i64) i64.const 8 else i64.const 0 end)\n" +
+    "  (func (export \"make_single_float\") (result f32)\n" +
+    "    f32.const 1.25)\n" +
+    "  (func (export \"inspect_single_float\") (param f32) (result i64)\n" +
+    "    local.get 0\n" +
+    "    f32.const 1.25\n" +
+    "    f32.eq\n" +
+    "    if (result i64) i64.const 8 else i64.const 0 end))\n")
+def provider_assemble =
+    run_capture(["wat2wasm", provider_wat, "-o", provider_wasm],
+                [], nil, false)
+def execute = run_capture(
+    ["wasmtime", "run", "--preload", "env=" + provider_wasm,
+     "--invoke", "rt_main", host_wasm],
+    [], nil, false)
+def removed_host_wasm =
+    if file_exists(host_wasm) { is_ok(file_remove(host_wasm)) } else { true }
+def removed_host_wat =
+    if file_exists(host_wat) { is_ok(file_remove(host_wat)) } else { true }
+def removed_provider_wasm =
+    if file_exists(provider_wasm) {
+      is_ok(file_remove(provider_wasm))
+    } else { true }
+def removed_provider_wat =
+    if file_exists(provider_wat) {
+      is_ok(file_remove(provider_wat))
+    } else { true }
+assert(removed_host_wasm && removed_host_wat &&
+       removed_provider_wasm && removed_provider_wat,
+       "remove generated aggregate-argument artifacts")
+assert(provider_write && compile.get("code", 127) == 0 &&
+       assemble.get("code", 127) == 0 &&
+       provider_assemble.get("code", 127) == 0,
+       "memory-class aggregate import emits and assembles with an i32 pointer")
+assert(execute.get("code", 127) == 0 &&
+       endswith(execute.get("stdout", ""), "1\n"),
+       "Wasm providers receive non-null pointers for memory-class aggregate arguments")
+NY
+}
+
+shape wasm32_sret_aggregate_import_executes {
+  requires_tools "wasmtime wat2wasm"
+  family "runtime/compiler"
+  generator "embedded"
+  features ["ny", "test", "wasm", "aggregate", "sret", "c-abi", "nyir"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os (file_exists, file_remove, file_write, run_capture, temp_dir, pid)
+
+def compiler = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(compiler) && compiler.len > 0,
+       "test runner provides the compiler path")
+def stem = temp_dir() + "/ny-wasm-sret-" + to_str(pid())
+def host_wat = stem + "-host.wat"
+def host_wasm = stem + "-host.wasm"
+def provider_wat = stem + "-provider.wat"
+def provider_wasm = stem + "-provider.wasm"
+def host_source =
+    "#include \"etc/labs/tests/lang/interop/c/internal-byvalue-param-import.h\"\n" +
+    "struct Triple { i64 first, i64 second, i64 third }\n" +
+    "extern \"c\" { fn host_triple() Triple }\n" +
+    "def pair = make_small_integer_pair()\n" +
+    "def float_pair = make_small_float_pair()\n" +
+    "def scalar_i32 = make_single_integer32()\n" +
+    "host_triple()\npair != nil && float_pair != nil && " +
+    "scalar_i32 != nil && inspect_single_integer32(scalar_i32) == 8 ? 0 : 1"
+def compile = run_capture(
+    [compiler, "--no-effect-require-known", "--native-backend=wasm",
+     "--native-only", "--nyr-verify", "--emit-asm=" + host_wat,
+     "-no-std", "-emit-only", "-e", host_source],
+    [], nil, false)
+def assemble = run_capture(["wat2wasm", host_wat, "-o", host_wasm],
+                           [], nil, false)
+def provider_write = file_write(
+    provider_wat,
+    "(module (memory 1)\n" +
+    "  (func (export \"make_small_integer_pair\") (param i32)\n" +
+    "    local.get 0\n" +
+    "    i32.eqz\n" +
+    "    if unreachable end\n" +
+    "    local.get 0\n" +
+    "    i32.const 7\n" +
+    "    i32.store\n" +
+    "    local.get 0\n" +
+    "    i32.const 4\n" +
+    "    i32.add\n" +
+    "    i32.const 11\n" +
+    "    i32.store)\n" +
+    "  (func (export \"make_small_float_pair\") (param i32)\n" +
+    "    local.get 0\n" +
+    "    i32.eqz\n" +
+    "    if unreachable end\n" +
+    "    local.get 0\n" +
+    "    f32.const 1.5\n" +
+    "    f32.store\n" +
+    "    local.get 0\n" +
+    "    i32.const 4\n" +
+    "    i32.add\n" +
+    "    f32.const 2.5\n" +
+    "    f32.store)\n" +
+    "  (func (export \"make_single_integer32\") (result i32)\n" +
+    "    i32.const 17)\n" +
+    "  (func (export \"inspect_single_integer32\") (param i32) (result i64)\n" +
+    "    local.get 0\n" +
+    "    i32.const 17\n" +
+    "    i32.eq\n" +
+    "    if (result i64) i64.const 8 else i64.const 0 end)\n" +
+    "  (func (export \"host_triple\") (param i32)\n" +
+    "    local.get 0\n" +
+    "    i32.eqz\n" +
+    "    if unreachable end))\n")
+def provider_assemble =
+    run_capture(["wat2wasm", provider_wat, "-o", provider_wasm],
+                [], nil, false)
+def execute = run_capture(
+    ["wasmtime", "run", "--preload", "env=" + provider_wasm,
+     "--invoke", "rt_main", host_wasm],
+    [], nil, false)
+def removed_host_wasm =
+    if file_exists(host_wasm) { is_ok(file_remove(host_wasm)) } else { true }
+def removed_host_wat =
+    if file_exists(host_wat) { is_ok(file_remove(host_wat)) } else { true }
+def removed_provider_wasm =
+    if file_exists(provider_wasm) { is_ok(file_remove(provider_wasm)) } else { true }
+def removed_provider_wat =
+    if file_exists(provider_wat) { is_ok(file_remove(provider_wat)) } else { true }
+assert(removed_host_wasm && removed_host_wat &&
+       removed_provider_wasm && removed_provider_wat,
+       "remove generated aggregate-import artifacts")
+assert(provider_write && compile.get("code", 127) == 0 &&
+       assemble.get("code", 127) == 0 &&
+       provider_assemble.get("code", 127) == 0,
+       "sret aggregate import emits valid Wasm and provider modules")
+assert(execute.get("code", 127) == 0 &&
+       endswith(execute.get("stdout", ""), "1\n"),
+       "Wasm sret import receives a non-null caller-owned result pointer")
+NY
+}
+
+shape wasm32_single_scalar_aggregate_imports_use_direct_values {
+  requires_tools "wasmtime wat2wasm"
+  family "runtime-native"
+  generator "embedded"
+  features [ny test wasm32 aggregate integer sse c-abi nyir]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os (file_exists, file_remove, file_write, run_capture, temp_dir, pid)
+
+def compiler = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(compiler) && compiler.len > 0,
+       "test runner provides the compiler path")
+def stem = temp_dir() + "/ny-wasm-single-sse-" + to_str(pid())
+def host_wat = stem + "-host.wat"
+def host_wasm = stem + "-host.wasm"
+def provider_wat = stem + "-provider.wat"
+def provider_wasm = stem + "-provider.wasm"
+def host_source =
+    "#include \"etc/labs/tests/lang/interop/c/internal-byvalue-param-import.h\"\n" +
+    "use core\ndef source = malloc(8)\n" +
+    "store64_f64(source, 3.5)\n" +
+    "def echoed = inspect_single_sse(source)\n" +
+    "def returned = make_single_sse()\n" +
+    "def integer_source = malloc(8)\n" +
+    "store64_i(integer_source, 6789)\n" +
+    "def integer_echoed = inspect_single_integer(integer_source)\n" +
+    "def integer_returned = make_single_integer()\n" +
+    "def ok = echoed == 3.5 && load64_f64(returned) == 3.5 && " +
+    "integer_echoed == 6789 && load64_i(integer_returned) == 6789\n" +
+    "ok ? 0 : 1"
+def compile = run_capture(
+    [compiler, "--native-backend=wasm", "--native-only", "--nyr-verify",
+     "--emit-asm=" + host_wat, "-no-std", "-emit-only", "-e", host_source],
+    [], nil, false)
+def assemble = run_capture(["wat2wasm", host_wat, "-o", host_wasm],
+                           [], nil, false)
+def provider_write = file_write(
+    provider_wat,
+    "(module\n" +
+    "  (func (export \"inspect_single_sse\") (param f64) (result f64)\n" +
+    "    local.get 0)\n" +
+    "  (func (export \"make_single_sse\") (result f64)\n" +
+    "    f64.const 3.5)\n" +
+    "  (func (export \"inspect_single_integer\") (param i64) (result i64)\n" +
+    "    local.get 0)\n" +
+    "  (func (export \"make_single_integer\") (result i64)\n" +
+    "    i64.const 6789))\n")
+def provider_assemble =
+    run_capture(["wat2wasm", provider_wat, "-o", provider_wasm],
+                [], nil, false)
+def execute = run_capture(
+    ["wasmtime", "run", "--preload", "env=" + provider_wasm,
+     "--invoke", "rt_main", host_wasm],
+    [], nil, false)
+def removed_host_wasm =
+    if file_exists(host_wasm) { is_ok(file_remove(host_wasm)) } else { true }
+def removed_host_wat =
+    if file_exists(host_wat) { is_ok(file_remove(host_wat)) } else { true }
+def removed_provider_wasm =
+    if file_exists(provider_wasm) {
+      is_ok(file_remove(provider_wasm))
+    } else { true }
+def removed_provider_wat =
+    if file_exists(provider_wat) {
+      is_ok(file_remove(provider_wat))
+    } else { true }
+assert(removed_host_wasm && removed_host_wat &&
+       removed_provider_wasm && removed_provider_wat,
+       "remove generated single-SSE aggregate artifacts")
+assert(provider_write && compile.get("code", 127) == 0 &&
+       assemble.get("code", 127) == 0 &&
+       provider_assemble.get("code", 127) == 0,
+       "single-SSE aggregate imports emit and assemble as f64")
+assert(execute.get("code", 127) == 0 &&
+       endswith(execute.get("stdout", ""), "1\n"),
+       "Wasm marshals single-piece INTEGER and SSE aggregate imports")
+NY
+}

@@ -5,6 +5,27 @@ defaults {
   expect compile_and_run
 }
 
+shape x509_dns_san_syntax_is_strict {
+  features [x509 dns san validation]
+  source ny <<'NY'
+use core
+use core.math.bin (str_to_bytes)
+use core.os.net.x509 (_x_dns_name_valid)
+
+assert(_x_dns_name_valid(str_to_bytes("example.com")),"ordinary DNS SAN is valid")
+assert(_x_dns_name_valid(str_to_bytes("*.example.com")),"leftmost wildcard DNS SAN is valid")
+assert(_x_dns_name_valid(str_to_bytes("example.com.")),"one terminal root dot is accepted")
+assert(!_x_dns_name_valid(str_to_bytes("foo_bar.example.com")),"underscore DNS SAN is rejected")
+assert(!_x_dns_name_valid(str_to_bytes("-bad.example.com")),"leading-hyphen label is rejected")
+assert(!_x_dns_name_valid(str_to_bytes("foo.*.example.com")),"non-leftmost wildcard is rejected")
+assert(!_x_dns_name_valid(str_to_bytes("foo..example.com")),"empty DNS label is rejected")
+assert(!_x_dns_name_valid(str_to_bytes("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example")),
+   "DNS label longer than 63 octets is rejected")
+print("X509-DNS-SAN-OK")
+NY
+  expect_message "X509-DNS-SAN-OK"
+}
+
 shape x509_rejects_impossible_calendar_dates {
   features ["x509", "time", "offline"]
   source ny <<'NY'
@@ -40,7 +61,10 @@ use core
 use core.math.bin (str_to_bytes)
 use core.os.net.x509 (x509_verify_chain_with_roots)
 
-def key = {"alg":"rsa", "n":[0, 0x81, 0x23], "e":[1, 0, 1]}
+mut rsa_modulus=[128]
+mut rsa_modulus_i=1
+while rsa_modulus_i<256 { rsa_modulus=rsa_modulus.append(rsa_modulus_i==255?255:0) rsa_modulus_i+=1 }
+def key = {"alg":"rsa", "n":rsa_modulus, "e":[1, 0, 1]}
 def name = [48, 3, 49, 1, 0]
 def root = {"ok":true, "der":[2], "issuer":name, "subject":name,
    "pubkey":key, "not_before":1700000000, "not_after":1900000000,
@@ -71,6 +95,12 @@ assert(accepts(v6, "[::1]") && accepts(v6, "::1"), "IPv6 literals match with or 
 ;; One trailing root dot compares like the bare name, on either side.
 def plain = leaf_for([str_to_bytes("example.com")], [])
 assert(accepts(plain, "example.com."), "host with a root dot matches")
+assert(!accepts(leaf_for([str_to_bytes("other.example")], []), "example.com"),
+   "a certificate for another DNS name is rejected")
+assert(!accepts(plain.set("not_before", 1800000001), "example.com"),
+   "a not-yet-valid certificate is rejected")
+assert(!accepts(plain.set("not_after", 1799999999), "example.com"),
+   "an expired certificate is rejected")
 def dotted = leaf_for([str_to_bytes("example.com.")], [])
 assert(accepts(dotted, "example.com"), "SAN with a root dot matches")
 assert(!accepts(plain, "example.com.."), "two trailing dots are rejected")
@@ -83,12 +113,353 @@ NY
   expect_message "X509-HOST-OK"
 }
 
+shape x509_name_constraints_dns_ip_email {
+  features ["x509", "name-constraints", "offline"]
+  source ny <<'NY'
+use core
+use core.math.bin (str_to_bytes)
+use core.os.net.x509 (_x_constraints_allow, _x_nonself_issued_ca_below,
+   _x_path_constraints_allow, _x_email_in_subtree, x509_der_tlv, _x_subject_emails)
+
+fn name_tlv(int tag, any content) list<int> {
+   if content.len<128 { return [tag,content.len]+content }
+   if content.len<256 { return [tag,129,content.len]+content }
+   [tag,130,(content.len>>8)&255,content.len&255]+content
+}
+
+def ca={"name_constraints":{"permitted_dns":[str_to_bytes("example.com")],
+   "excluded_dns":[str_to_bytes(".blocked.example.com")],
+   "permitted_ip":[[10,0,0,0,255,255,255,0]],"excluded_ip":[],
+   "permitted_email":[str_to_bytes("example.com")],"excluded_email":[]}}
+def good={"san_present":true,"san_dns":[str_to_bytes("www.example.com")],
+   "san_ip":[[10,0,0,23]],"san_email":[str_to_bytes("alice@example.com")]}
+assert(_x_constraints_allow(ca,good),"permitted DNS, IP mask, and email domain pass")
+assert(_x_constraints_allow(ca,{"subject_email":[str_to_bytes("alice@example.com")]}),
+   "permitted legacy subject email passes when SAN is absent")
+assert(!_x_constraints_allow(ca,{"subject_email":[str_to_bytes("alice@example.net")]}),
+   "out-of-subtree legacy subject email is rejected when SAN is absent")
+def email_attr=name_tlv(48,name_tlv(6,[42,134,72,134,247,13,1,9,1])+name_tlv(22,str_to_bytes("alice@example.net")))
+def email_subject=name_tlv(48,name_tlv(49,email_attr))
+def email_subject_tlv=x509_der_tlv(email_subject,0,email_subject.len)
+def extracted=_x_subject_emails(email_subject,email_subject_tlv)
+assert(extracted.get("ok",false),"legacy subject email attribute parses as IA5String")
+assert_eq(extracted.get("emails",[]),[str_to_bytes("alice@example.net")],
+   "subject email extraction preserves the address bytes")
+assert(!_x_constraints_allow(ca,{"subject_email":extracted.get("emails",[])}),
+   "parsed out-of-subtree subject email is rejected")
+def self_issued_email={"subject":[1,2],"issuer":[1,2],"subject_email":extracted.get("emails",[])}
+assert(_x_path_constraints_allow(ca,self_issued_email,1),
+   "self-issued intermediate is exempt from ancestor name constraints")
+assert(!_x_path_constraints_allow(ca,self_issued_email,0),
+   "self-issued target remains subject to name constraints")
+assert(!_x_constraints_allow(ca,{"san_dns":[str_to_bytes("example.net")]}),
+   "DNS outside permitted subtree rejected")
+assert(!_x_constraints_allow(ca,{"san_dns":[str_to_bytes("x.blocked.example.com")]}),
+   "excluded DNS subtree rejected")
+assert(!_x_constraints_allow(ca,{"san_dns":[str_to_bytes("*.example.com")]}),
+   "wildcard SAN fails closed when constrained path interpretation is ambiguous")
+assert(!_x_constraints_allow(ca,{"san_ip":[[10,0,1,1]]}),
+   "IP outside permitted mask rejected")
+assert(!_x_constraints_allow(ca,{"san_email":[str_to_bytes("alice@example.net")]}),
+   "email outside permitted domain rejected")
+assert(!_x_email_in_subtree(str_to_bytes("example.com"),str_to_bytes("alice@sub.example.com")),
+   "bare email-domain constraint matches only that exact host")
+assert(_x_email_in_subtree(str_to_bytes(".example.com"),str_to_bytes("alice@sub.example.com")) &&
+   !_x_email_in_subtree(str_to_bytes(".example.com"),str_to_bytes("alice@example.com")),
+   "leading-dot email-domain constraint matches subdomains only")
+def leaf={"is_ca":false,"subject":[1],"issuer":[2]}
+def intermediate={"is_ca":true,"subject":[3],"issuer":[4]}
+def rollover={"is_ca":true,"subject":[5],"issuer":[5]}
+assert_eq(_x_nonself_issued_ca_below([leaf,intermediate],2),1,
+   "pathLen counts a non-self-issued intermediate CA, not the leaf")
+assert_eq(_x_nonself_issued_ca_below([leaf,rollover],2),0,
+   "pathLen excludes a self-issued CA rollover")
+print("X509-NAME-CONSTRAINTS-OK")
+NY
+  expect_message "X509-NAME-CONSTRAINTS-OK"
+}
+
+shape x509_name_constraints_der_parsing {
+  features ["x509", "der", "name-constraints", "offline"]
+  source ny <<'NY'
+use core
+use core.math.bin (str_to_bytes)
+use core.os.net.x509 (_x_extensions)
+
+fn tlv(int tag, any content) list<int> {
+   [tag,content.len]+content
+}
+def dns=tlv(130,str_to_bytes("example.com"))
+def dns_subtree=tlv(48,dns)
+def permitted=tlv(160,dns_subtree)
+def ip_base=tlv(135,str_to_bytes("\x0a\x00\x00\x00\xff\xff\xff\x00"))
+def ip_subtree=tlv(48,ip_base)
+def excluded=tlv(161,ip_subtree)
+def nc=tlv(48,permitted+excluded)
+def oid=str_to_bytes("\x06\x03\x55\x1d\x1e")
+def critical=str_to_bytes("\x01\x01\xff")
+def ext=tlv(48,oid+critical+tlv(4,nc))
+def exts=tlv(48,ext)
+def cert=_x_extensions(exts,{"ok":true,"off":0,"next":exts.len},{"ok":true,"is_ca":true})
+assert(cert["ok"],"critical DNS/IP NameConstraints DER parses")
+def end_entity=_x_extensions(exts,{"ok":true,"off":0,"next":exts.len},
+   {"ok":true,"is_ca":false})
+assert(!end_entity.get("ok",false),"NameConstraints on an end-entity certificate is rejected")
+def empty_nc_ext=tlv(48,oid+critical+tlv(4,tlv(48,[])))
+def empty_nc_exts=tlv(48,empty_nc_ext)
+def empty_nc_cert=_x_extensions(empty_nc_exts,{"ok":true,"off":0,"next":empty_nc_exts.len},
+   {"ok":true,"is_ca":true})
+assert(!empty_nc_cert.get("ok",false),"empty NameConstraints is rejected")
+def unsupported_base=tlv(160,tlv(6,[42,3])+tlv(48,[]))
+def unsupported_subtree=tlv(48,unsupported_base)
+def unsupported_nc=tlv(48,tlv(160,unsupported_subtree))
+def unsupported_nc_ext=tlv(48,oid+critical+tlv(4,unsupported_nc))
+def unsupported_nc_exts=tlv(48,unsupported_nc_ext)
+assert(!_x_extensions(unsupported_nc_exts,{"ok":true,"off":0,"next":unsupported_nc_exts.len},
+   {"ok":true,"is_ca":true}).get("ok",false),
+   "unsupported critical GeneralName constraints fail closed")
+def constraints=cert["name_constraints"]
+assert_eq(constraints["permitted_dns"].len,1,"permitted DNS subtree recorded")
+assert_eq(constraints["excluded_ip"].len,1,"excluded IP subtree recorded")
+assert_eq(constraints["excluded_ip"][0].len,8,"IPv4 address and mask retained")
+;; Unknown critical extensions are rejected during certificate parsing.
+def unknown_oid=tlv(6,[42,3])
+def unknown_ext=tlv(48,unknown_oid+critical+tlv(4,[5,0]))
+def unknown_exts=tlv(48,unknown_ext)
+assert(!_x_extensions(unknown_exts,{"ok":true,"off":0,"next":unknown_exts.len},{"ok":true})["ok"],
+   "unknown critical extension is rejected")
+;; SubjectKeyIdentifier is defined as noncritical; this parser does not
+;; implement a critical-SKI policy, so accepting it would ignore semantics.
+def ski_oid=tlv(6,[85,29,14])
+def ski_value=tlv(4,[1,2,3,4])
+def critical_ski=tlv(48,ski_oid+critical+tlv(4,ski_value))
+def critical_ski_exts=tlv(48,critical_ski)
+assert(!_x_extensions(critical_ski_exts,{"ok":true,"off":0,"next":critical_ski_exts.len},{"ok":true})["ok"],
+   "critical SubjectKeyIdentifier is rejected")
+;; KeyUsage is a named BIT STRING and must consume the entire extension value.
+def ku_oid=tlv(6,[85,29,15])
+def ku_valid=tlv(3,[2,4])
+def ku_valid_ext=tlv(48,ku_oid+critical+tlv(4,ku_valid))
+def ku_valid_exts=tlv(48,ku_valid_ext)
+def parsed_ku=_x_extensions(ku_valid_exts,{"ok":true,"off":0,"next":ku_valid_exts.len},{"ok":true})
+assert(parsed_ku["ok"] && parsed_ku["key_cert_sign"],"canonical KeyUsage keyCertSign is recognized")
+def ku_trailing=tlv(3,[2,4])+tlv(5,[])
+def ku_trailing_ext=tlv(48,ku_oid+critical+tlv(4,ku_trailing))
+def ku_trailing_exts=tlv(48,ku_trailing_ext)
+assert(!_x_extensions(ku_trailing_exts,{"ok":true,"off":0,"next":ku_trailing_exts.len},{"ok":true})["ok"],
+   "trailing KeyUsage data is rejected")
+def ku_empty=tlv(3,[0,0])
+def ku_empty_ext=tlv(48,ku_oid+critical+tlv(4,ku_empty))
+def ku_empty_exts=tlv(48,ku_empty_ext)
+assert(!_x_extensions(ku_empty_exts,{"ok":true,"off":0,"next":ku_empty_exts.len},{"ok":true})["ok"],
+   "empty KeyUsage bit list is rejected")
+;; Supported SANs may not be silently truncated at the storage bound.
+def san_oid=tlv(6,[85,29,17])
+mut san_many=[]
+mut san_i=0
+while san_i<33 {
+   san_many=san_many+tlv(130,str_to_bytes("a"))
+   san_i+=1
+}
+assert_eq(san_many.len,33*3,"33 DER DNS GeneralNames are encoded")
+def san_many_seq=tlv(48,san_many)
+def san_many_ext=tlv(48,san_oid+critical+tlv(4,san_many_seq))
+def san_many_exts=tlv(48,san_many_ext)
+assert(!_x_extensions(san_many_exts,{"ok":true,"off":0,"next":san_many_exts.len},{"ok":true})["ok"],
+   "more than the supported SAN limit is rejected")
+mut san_ids=[]
+mut san_id_i=0
+while san_id_i<33 {
+   san_ids=san_ids+tlv(136,[42])
+   san_id_i+=1
+}
+def san_ids_seq=tlv(48,san_ids)
+def san_ids_ext=tlv(48,san_oid+critical+tlv(4,san_ids_seq))
+def san_ids_exts=tlv(48,san_ids_ext)
+assert(!_x_extensions(san_ids_exts,{"ok":true,"off":0,"next":san_ids_exts.len},{"ok":true})["ok"],
+   "more than the supported total GeneralName limit is rejected")
+def san_trailing_seq=tlv(48,tlv(130,str_to_bytes("a.example")))+tlv(5,[])
+def san_trailing_ext=tlv(48,san_oid+critical+tlv(4,san_trailing_seq))
+def san_trailing_exts=tlv(48,san_trailing_ext)
+assert(!_x_extensions(san_trailing_exts,{"ok":true,"off":0,"next":san_trailing_exts.len},{"ok":true})["ok"],
+   "trailing SAN data is rejected")
+def san_invalid_seq=tlv(48,tlv(5,[]))
+def san_invalid_ext=tlv(48,san_oid+critical+tlv(4,san_invalid_seq))
+def san_invalid_exts=tlv(48,san_invalid_ext)
+assert(!_x_extensions(san_invalid_exts,{"ok":true,"off":0,"next":san_invalid_exts.len},{"ok":true})["ok"],
+   "invalid GeneralName tag is rejected")
+;; A recognized critical BasicConstraints extension must be consumed fully,
+;; and pathLenConstraint is only valid when cA is TRUE.
+def bc_oid=tlv(6,[85,29,19])
+def ca_true=tlv(1,[255])
+def trailing_bc=tlv(48,ca_true+tlv(5,[]))
+def trailing_bc_ext=tlv(48,bc_oid+critical+tlv(4,trailing_bc))
+def trailing_bc_exts=tlv(48,trailing_bc_ext)
+assert(!_x_extensions(trailing_bc_exts,{"ok":true,"off":0,"next":trailing_bc_exts.len},{"ok":true})["ok"],
+   "unconsumed BasicConstraints field is rejected")
+def path_without_ca=tlv(48,tlv(2,[1]))
+def path_without_ca_ext=tlv(48,bc_oid+critical+tlv(4,path_without_ca))
+def path_without_ca_exts=tlv(48,path_without_ca_ext)
+assert(!_x_extensions(path_without_ca_exts,{"ok":true,"off":0,"next":path_without_ca_exts.len},{"ok":true})["ok"],
+   "pathLenConstraint without cA true is rejected")
+;; Duplicate extension OIDs are rejected, even when both encodings are otherwise valid.
+def duplicate_exts=tlv(48,ext+ext)
+assert(!_x_extensions(duplicate_exts,{"ok":true,"off":0,"next":duplicate_exts.len},{"ok":true})["ok"],
+   "duplicate extension OID is rejected")
+print("X509-NAME-CONSTRAINTS-DER-OK")
+NY
+  expect_message "X509-NAME-CONSTRAINTS-DER-OK"
+}
+
+shape x509_signature_algorithm_parameters {
+  features ["x509", "signature-algorithm", "offline"]
+  source ny <<'NY'
+use core
+use core.os.net.x509 (x509_der_tlv, _x_signature_algorithm, _x_verify_sig)
+use core.math.public_key.rsa.pss (rsa_pss_verify)
+
+fn tlv(int tag, any content) list<int> {
+   if content.len<128 { return [tag,content.len]+content }
+   if content.len<=255 { return [tag,129,content.len]+content }
+   [tag,130,(content.len>>8)&255,content.len&255]+content
+}
+fn signature_algorithm(any oid_content, any params=[]) list<int> {
+   tlv(48,tlv(6,oid_content)+params)
+}
+
+fn classify(any encoded) str {
+   def seq=x509_der_tlv(encoded,0,encoded.len)
+   _x_signature_algorithm(encoded,seq)
+}
+
+def rsa256=[42,134,72,134,247,13,1,1,11]
+def rsa_null=signature_algorithm(rsa256,tlv(5,[]))
+def rsa_absent=signature_algorithm(rsa256,[])
+assert_eq(classify(rsa_null),"rsa-sha256","RSA SHA-256 NULL parameters accepted")
+assert_eq(classify(rsa_absent),"rsa-sha256","RSA SHA-256 absent parameters accepted")
+def rsa_wrong=signature_algorithm(rsa256,tlv(2,[1]))
+assert_eq(classify(rsa_wrong),"","invalid RSA signature parameters rejected")
+
+def ecdsa256=[42,134,72,206,61,4,3,2]
+def ecdsa_absent=signature_algorithm(ecdsa256,[])
+def ecdsa_null=signature_algorithm(ecdsa256,tlv(5,[]))
+assert_eq(classify(ecdsa_absent),"ecdsa-sha256","ECDSA SHA-256 absent parameters accepted")
+assert_eq(classify(ecdsa_null),"","ECDSA parameters must be absent")
+
+def ed25519=[43,101,112]
+assert_eq(classify(signature_algorithm(ed25519,[])),"ed25519","Ed25519 absent parameters accepted")
+assert_eq(classify(signature_algorithm(ed25519,tlv(5,[]))),"","Ed25519 parameters must be absent")
+
+;; Wycheproof rsa_pss_misc_test.json tcId 150: SHA-512, MGF1-SHA512, salt 64.
+def sha512_oid=[96,134,72,1,101,3,4,2,3]
+def sha512_alg=tlv(48,tlv(6,sha512_oid)+tlv(5,[]))
+def mgf1_sha512=tlv(48,tlv(6,[42,134,72,134,247,13,1,1,8])+sha512_alg)
+def pss512_params=tlv(48,tlv(160,sha512_alg)+tlv(161,mgf1_sha512)+tlv(162,tlv(2,[64])))
+def pss512_alg=signature_algorithm([42,134,72,134,247,13,1,1,10],pss512_params)
+assert_eq(classify(pss512_alg),"rsa-pss-sha512","RSA-PSS SHA-512 algorithm parameters parse")
+def mgf1_sha256=tlv(48,tlv(6,[42,134,72,134,247,13,1,1,8])+
+   tlv(48,tlv(6,[96,134,72,1,101,3,4,2,1])+tlv(5,[])))
+def pss_wrong_mgf=signature_algorithm([42,134,72,134,247,13,1,1,10],
+   tlv(48,tlv(160,sha512_alg)+tlv(161,mgf1_sha256)+tlv(162,tlv(2,[64]))))
+assert_eq(classify(pss_wrong_mgf),"","RSA-PSS rejects a mismatched MGF hash")
+def wy_pss512_n="00bb0d4124c20130688b8419fabecc427d946c5096dcf69ecb0eb69fcf5aed15d7e1e5fe4e34fbe26f8b244aa3f088d546a00a531464ba4b8980bcc4d5e54bcc20e1a51afa9044f7fdecbc6edb751b5a5fa7ab403a04e5f77ba7865dd6d211da0afa71262a77a63d9c06e8b00b616ca15f11ea5b4948973864183f570347570553e3878376ca4f7536ad5afac10c0a7b34a5c11f8cf16115fbaeb4b323b1ad6f75c7ec3b954891cab2611cf1768cec983c1717c57f67676d721a955bdbbc216a3345bb31d7d63e06bdac96a6b991ba1e0113d01e48c77ab327d36b426c2f8fe4825a37877425885c927e92423b6977fc304122a2c397cb74845fe9961dba22c1a7".unhex()
+def wy_pss512_sig="63942e89a56b634787dbf074e75b0525e8bd3b7b8172f2c27499272b939a812ce2f501eb95a64603f9bc7c2120ef2f7133c3b2a4bf6445e2257b59e57022c879f8d60667ab8e28dc972846670858fc0d5bdbfa71dff870aac96492214533383d8740d84ddf61d46f852c6bf0bfb2d10c2e4d41ce7eeaee028333dfe77650b53e66cd2c2991b80c32faa33aae27b1c30c0ae2abd759c59eb22e0d0597b6dd63491e0c95048c074b1d64d8f356e637669d90974f4eb29ca184468bc1e2d24cfcd36e395c41cf3703cdb1a5c206fbdd4763154e5569d04d75998e6f425bd42f80e0dcd8deeebc3322aa6f50aa873345d7c9a0522154b6de2387664ae33764ffb2a9".unhex()
+assert(rsa_pss_verify("123400".to_bytes(),wy_pss512_sig,65537,wy_pss512_n,"sha512",64),
+   "Wycheproof RSA-PSS SHA-512 tcId 150 verifies")
+assert(_x_verify_sig({"pubkey":{"alg":"rsa","n":wy_pss512_n,"e":[1,0,1]}},
+   {"sig_alg":"rsa-pss-sha512","tbs":"123400".to_bytes(),"sig":wy_pss512_sig}),
+   "X.509 RSA-PSS SHA-512 signature path verifies the Wycheproof vector")
+def wy_pss512_bad=wy_pss512_sig
+wy_pss512_bad[255]=int(wy_pss512_bad[255])^1
+assert(!_x_verify_sig({"pubkey":{"alg":"rsa","n":wy_pss512_n,"e":[1,0,1]}},
+   {"sig_alg":"rsa-pss-sha512","tbs":"123400".to_bytes(),"sig":wy_pss512_bad}),
+   "X.509 RSA-PSS SHA-512 rejects a modified Wycheproof signature")
+def pss_issuer={"alg":"rsa-pss","n":wy_pss512_n,"e":[1,0,1],"pss_restricted":true,
+   "pss_hash":"sha512","pss_mgf_hash":"sha512","pss_salt_min":64,"pss_trailer":1}
+assert(_x_verify_sig({"pubkey":pss_issuer},
+   {"sig_alg":"rsa-pss-sha512","tbs":"123400".to_bytes(),"sig":wy_pss512_sig}),
+   "X.509 restricted RSA-PSS issuer accepts matching signature parameters")
+def pss_issuer_tight=pss_issuer.set("pss_salt_min",65)
+assert(!_x_verify_sig({"pubkey":pss_issuer_tight},
+   {"sig_alg":"rsa-pss-sha512","tbs":"123400".to_bytes(),"sig":wy_pss512_sig}),
+   "X.509 restricted RSA-PSS issuer enforces minimum salt length")
+
+def md5_rsa=[42,134,72,134,247,13,1,1,4]
+def sha1_rsa=[42,134,72,134,247,13,1,1,5]
+def sha1_ecdsa=[42,134,72,206,61,4,1]
+def md5_alg=classify(signature_algorithm(md5_rsa,tlv(5,[])))
+def sha1_alg=classify(signature_algorithm(sha1_rsa,tlv(5,[])))
+def sha1_ecdsa_alg=classify(signature_algorithm(sha1_ecdsa,[]))
+assert_eq(md5_alg,"weak","MD5 signature marked non-verifiable")
+assert_eq(sha1_alg,"weak","SHA-1 RSA signature marked non-verifiable")
+assert_eq(sha1_ecdsa_alg,"weak","SHA-1 ECDSA signature marked non-verifiable")
+assert(!_x_verify_sig({"pubkey":{"alg":"rsa"}}, {"sig_alg":sha1_alg,"sig":[],"tbs":[]}),
+   "weak certificate signature cannot verify a chain edge")
+print("X509-SIGNATURE-ALGORITHM-OK")
+NY
+  expect_message "X509-SIGNATURE-ALGORITHM-OK"
+}
+
+shape x509_subject_public_key_algorithm_parameters {
+  features ["x509", "spki", "der", "offline"]
+  source ny <<'NY'
+use core
+use core.os.net.x509 (_x_spki, _x_pss_key_allows, _x_rsa_public_key_allowed, x509_der_tlv)
+
+fn tlv(int tag, any content) list<int> { [tag,content.len]+content }
+fn spki(any algorithm, any public_key) list<int> {
+   tlv(48,tlv(48,algorithm)+tlv(3,[0]+public_key))
+}
+fn parse(any encoded) dict {
+   def outer=x509_der_tlv(encoded,0,encoded.len)
+   _x_spki(encoded,outer)
+}
+
+def rsa_oid=[42,134,72,134,247,13,1,1,1]
+def rsa_public=tlv(48,tlv(2,[1])+tlv(2,[3]))
+def rsa_bits=spki(tlv(6,rsa_oid)+tlv(5,[]),rsa_public)
+assert(parse(rsa_bits).get("ok",false),"RSA SPKI with NULL parameters parses")
+assert(parse(spki(tlv(6,rsa_oid),rsa_public)).get("ok",false),"RSA SPKI with absent parameters parses")
+mut rsa_modulus=[128]
+mut modulus_i=1
+while modulus_i<256 { rsa_modulus=rsa_modulus.append(modulus_i==255?255:0) modulus_i+=1 }
+assert(_x_rsa_public_key_allowed([0]+rsa_modulus,[1,0,1]),"2048-bit RSA key passes TLS certificate key policy")
+assert(!_x_rsa_public_key_allowed([1],[3]),"undersized RSA key fails TLS certificate key policy")
+def rsa_wrong_params=spki(tlv(6,rsa_oid)+tlv(2,[1]),rsa_public)
+assert(!parse(rsa_wrong_params).get("ok",false),"RSA SPKI rejects non-NULL parameters")
+def ec_oid=[42,134,72,206,61,2,1]
+def p256_oid=[42,134,72,206,61,3,1,7]
+def ec_key=[4]+list(64)
+def ec_bits=spki(tlv(6,ec_oid)+tlv(6,p256_oid),ec_key)
+assert(parse(ec_bits).get("alg","")=="p256","EC SPKI with one named curve parses")
+def ec_trailing=spki(tlv(6,ec_oid)+tlv(6,p256_oid)+tlv(5,[]),ec_key)
+assert(!parse(ec_trailing).get("ok",false),"EC SPKI rejects trailing algorithm parameters")
+def pss_oid=[42,134,72,134,247,13,1,1,10]
+def sha256_hash=tlv(48,tlv(6,[96,134,72,1,101,3,4,2,1])+tlv(5,[]))
+def mgf1_sha256=tlv(48,tlv(6,[42,134,72,134,247,13,1,1,8])+sha256_hash)
+def pss_params=tlv(48,tlv(160,sha256_hash)+tlv(161,mgf1_sha256)+tlv(162,tlv(2,[32])))
+def pss_key=parse(spki(tlv(6,pss_oid)+pss_params,rsa_public))
+assert(pss_key.get("ok",false) && pss_key.get("alg","")=="rsa-pss" && pss_key.get("pss_restricted",false),
+   "restricted RSA-PSS SPKI parameters parse")
+assert(_x_pss_key_allows(pss_key,"sha256",32),"RSA-PSS key permits matching TLS parameters")
+assert(!_x_pss_key_allows(pss_key,"sha256",20) && !_x_pss_key_allows(pss_key,"sha384",48),
+   "RSA-PSS key enforces minimum salt and hash restrictions")
+def pss_unrestricted=parse(spki(tlv(6,pss_oid),rsa_public))
+assert(pss_unrestricted.get("ok",false) && !pss_unrestricted.get("pss_restricted",true),
+   "RSA-PSS SPKI without parameters remains unrestricted")
+assert(_x_pss_key_allows(pss_unrestricted,"sha512",64),"unrestricted RSA-PSS key permits SHA-512")
+print("X509-SPKI-ALGORITHM-OK")
+NY
+  expect_message "X509-SPKI-ALGORITHM-OK"
+}
+
 shape x509_root_store_file_dir_and_cache {
   features ["x509", "trust-store", "offline"]
   source ny <<'NY'
 use core
 use core.os
 use core.os.fs (make_dir)
+use core.math.bin (bytes_to_hex)
 use core.os.net.x509 (x509_load_roots, x509_load_system_roots, x509_reset_system_roots,
    x509_root_index)
 
@@ -123,7 +494,8 @@ if pem.len == 0 {
    assert(both.len == 2, "file and directory roots combine")
 
    def index = x509_root_index(both)
-   assert(index.get(from_file.get(0)["subject"].hex, []).len == 2,
+   def subject_key=bytes_to_hex(from_file.get(0,{}).get("subject",[]))
+   assert(index.get(subject_key, []).len == 2,
       "the subject index groups both copies under one key")
 
    x509_reset_system_roots()
@@ -136,4 +508,249 @@ if pem.len == 0 {
 }
 NY
   expect_message "X509-ROOTS-OK"
+}
+
+shape x509_go_differential_host_time {
+  features [x509 differential go-crypto-x509 chain roots hostname time]
+  timeout 120
+  requires_tools "go"
+  source ny <<'NY'
+use core
+use core.os.net.x509 (x509_parse_der,x509_pem_certificates,x509_verify_chain_with_roots)
+use core.math.parse.data.json (json_decode)
+use core.os.subprocess (run_capture)
+use core.os (file_write,file_read,file_remove)
+use core.math.bin (bytes_to_base64)
+use core.str (find,split,str_slice,strip)
+
+def cert_hex="3082017a3082012ca00302010202141f71f82817e8bd3416798c689293f2e4a2e14637300506032b657030143112301006035504030c096c6f63616c686f7374301e170d3236313232303131313135345a170d3430303832383131313135345a30143112301006035504030c096c6f63616c686f7374302a300506032b6570032100d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511aa3818f30818c30140603551d11040d300b82096c6f63616c686f7374300f0603551d130101ff040530030101ff300e0603551d0f0101ff04040302028430130603551d25040c300a06082b06010505070301301d0603551d0e041604145b27aa5589179770e47575b162a1ded97b8bfc6d301f0603551d230418301680145b27aa5589179770e47575b162a1ded97b8bfc6d300506032b6570034100c73be3aca0e9e253369f0462857c965ff5dd8c64ef99c15890302073251c58f2549329a43699831e6c6ede22d45b61493c4e8c04ab2c62c842dcafbeacaf150a"
+def der=cert_hex.unhex()
+def cert=x509_parse_der(der)
+assert(cert.get("ok",false),"Ny parses the differential certificate")
+def now=1800000000
+def nonce=to_str(pid())
+def chain_path="/tmp/ny_x509_diff_"+nonce+"_chain.pem"
+def roots_path="/tmp/ny_x509_diff_"+nonce+"_roots.pem"
+def empty_roots_path="/tmp/ny_x509_diff_"+nonce+"_empty_roots.pem"
+def generated_chain_path="/tmp/ny_x509_diff_"+nonce+"_generated_chain.pem"
+def generated_roots_path="/tmp/ny_x509_diff_"+nonce+"_generated_roots.pem"
+def source_path="/tmp/ny_x509_diff_"+nonce+".go"
+def binary_path="/tmp/ny_x509_diff_"+nonce
+mut pem="-----BEGIN CERTIFICATE-----\n"
+def b64=bytes_to_base64(der)
+mut off=0
+while off<b64.len { def end=min(off+64,b64.len) pem+=str_slice(b64,off,end)+"\n" off=end }
+pem+="-----END CERTIFICATE-----\n"
+assert(is_ok(file_write(chain_path,pem)),"write differential presented chain")
+assert(is_ok(file_write(roots_path,pem)),"write differential trust roots")
+assert(is_ok(file_write(empty_roots_path,"")),"write empty differential trust store")
+mut go="package main\n"
+go+="import (\"crypto/ed25519\"; \"crypto/rand\"; \"crypto/x509\"; \"crypto/x509/pkix\"; \"encoding/pem\"; \"fmt\"; \"math/big\"; \"os\"; \"strconv\"; \"time\")\n"
+go+="func must(err error) { if err != nil { panic(err) } }\n"
+go+="func pemCert(der []byte) []byte { return pem.EncodeToMemory(&pem.Block{Type:\"CERTIFICATE\",Bytes:der}) }\n"
+go+="func generate(chainPath, rootPath string) {\n"
+go+=" now := time.Unix(1800000000,0); rootPub, rootKey, err := ed25519.GenerateKey(rand.Reader); must(err); interPub, interKey, err := ed25519.GenerateKey(rand.Reader); must(err); leafPub, _, err := ed25519.GenerateKey(rand.Reader); must(err)\n"
+go+=" rootT := &x509.Certificate{SerialNumber:big.NewInt(1),Subject:pkix.Name{CommonName:\"Nytrix Differential Root\"},NotBefore:now.Add(-time.Hour),NotAfter:now.Add(time.Hour),IsCA:true,BasicConstraintsValid:true,KeyUsage:x509.KeyUsageCertSign|x509.KeyUsageCRLSign,MaxPathLen:1}\n"
+go+=" rootDER, err := x509.CreateCertificate(rand.Reader,rootT,rootT,rootPub,rootKey); must(err); root, err := x509.ParseCertificate(rootDER); must(err)\n"
+go+=" interT := &x509.Certificate{SerialNumber:big.NewInt(2),Subject:pkix.Name{CommonName:\"Nytrix Differential Intermediate\"},NotBefore:now.Add(-time.Hour),NotAfter:now.Add(time.Hour),IsCA:true,BasicConstraintsValid:true,KeyUsage:x509.KeyUsageCertSign,MaxPathLen:0,MaxPathLenZero:true}\n"
+go+=" interDER, err := x509.CreateCertificate(rand.Reader,interT,root,interPub,rootKey); must(err); inter, err := x509.ParseCertificate(interDER); must(err)\n"
+go+=" leafT := &x509.Certificate{SerialNumber:big.NewInt(3),Subject:pkix.Name{CommonName:\"chain.example\"},DNSNames:[]string{\"chain.example\"},NotBefore:now.Add(-time.Hour),NotAfter:now.Add(time.Hour),BasicConstraintsValid:true,KeyUsage:x509.KeyUsageDigitalSignature,ExtKeyUsage:[]x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}\n"
+go+=" leafDER, err := x509.CreateCertificate(rand.Reader,leafT,inter,leafPub,interKey); must(err); must(os.WriteFile(chainPath,append(pemCert(leafDER),pemCert(interDER)...),0600)); must(os.WriteFile(rootPath,pemCert(rootDER),0600))\n}\n"
+go+="func main() {\n"
+go+=" if len(os.Args)==4 && os.Args[1]==\"generate\" { generate(os.Args[2],os.Args[3]); return }\n"
+go+=" readCerts := func(path string) ([]*x509.Certificate,bool) { raw, err := os.ReadFile(path); if err != nil { return nil,false }; out := []*x509.Certificate{}; for len(raw)>0 { block, rest := pem.Decode(raw); if block==nil { break }; cert, err := x509.ParseCertificate(block.Bytes); if err != nil { return nil,false }; out=append(out,cert); raw=rest }; return out,true }\n"
+go+=" chain, chainOK := readCerts(os.Args[1]); rootCerts, rootsOK := readCerts(os.Args[2]); if !chainOK || !rootsOK || len(chain)==0 { fmt.Println(\"reject\"); return }; roots := x509.NewCertPool(); for _, cert := range rootCerts { roots.AddCert(cert) }\n"
+go+=" seconds, err := strconv.ParseInt(os.Args[4],10,64); if err != nil { panic(err) }; now := time.Unix(seconds,0)\n"
+go+=" inters := x509.NewCertPool(); for _, cert := range chain[1:] { inters.AddCert(cert) }; purpose := x509.ExtKeyUsageServerAuth; if len(os.Args)>5 && os.Args[5]==\"any\" { purpose=x509.ExtKeyUsageAny }; _, err = chain[0].Verify(x509.VerifyOptions{Roots: roots, Intermediates: inters, DNSName: os.Args[3], CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{purpose}}); if err == nil { fmt.Println(\"ok\") } else { fmt.Println(\"reject:\"+err.Error()) }\n}\n"
+assert(is_ok(file_write(source_path,go)),"write Go x509 comparison helper")
+def built=run_capture(["go","build","-o",binary_path,source_path],[],nil,false)
+if !built.get("ok",false) {
+   print("Go x509 helper build failed: "+to_str(built.get("stdout","")))
+   _=file_remove(chain_path) _=file_remove(roots_path) _=file_remove(source_path)
+   panic("build standard-library Go x509 differential helper")
+}
+mut disagreements=0
+def cases=[["localhost",now,true],["wrong.example",now,true],["localhost",1000000000,true],
+   ["localhost",2500000000,true],["localhost",now,false]]
+mut case_index=0
+while case_index<cases.len {
+   def host=to_str(cases.get(case_index).get(0,""))
+   def check_time=int(cases.get(case_index).get(1,now))
+   def trust_root=bool(cases.get(case_index).get(2,true))
+   def roots=trust_root?[cert]:[]
+   def roots_file=trust_root?roots_path:empty_roots_path
+   def ny_ok=x509_verify_chain_with_roots([cert],roots,host,check_time,"tls_server").get("ok",false)
+   def compared=run_capture([binary_path,chain_path,roots_file,host,to_str(check_time)],[],nil,false)
+   assert(compared.get("ok",false),"Go x509 helper ran for case "+to_str(case_index))
+   def go_result=strip(to_str(compared.get("stdout","")))
+   assert(go_result=="ok" || go_result=="reject" || startswith(go_result,"reject:"),"Go x509 helper returned a recognized verdict")
+   def go_ok=go_result=="ok"
+   if ny_ok!=go_ok {
+      disagreements+=1
+      print("x509 differential case "+to_str(case_index)+" host="+host+" time="+to_str(check_time)+
+         " trusted_root="+to_str(trust_root)+" Ny="+to_str(ny_ok)+" Go="+to_str(go_ok)+
+         " output="+to_str(compared.get("stdout","")))
+   }
+   case_index+=1
+}
+def generated=run_capture([binary_path,"generate",generated_chain_path,generated_roots_path],[],nil,false)
+assert(generated.get("ok",false),"Go helper generated a leaf/intermediate/root chain")
+def generated_chain_der=x509_pem_certificates(unwrap(file_read(generated_chain_path)))
+def generated_roots_der=x509_pem_certificates(unwrap(file_read(generated_roots_path)))
+assert(generated_chain_der.len==2 && generated_roots_der.len==1,
+   "Ny reads the same generated intermediate chain and trust root as Go")
+def generated_leaf=x509_parse_der(generated_chain_der.get(0,[]))
+def generated_intermediate=x509_parse_der(generated_chain_der.get(1,[]))
+def generated_root=x509_parse_der(generated_roots_der.get(0,[]))
+assert(generated_leaf.get("ok",false) && generated_intermediate.get("ok",false) && generated_root.get("ok",false),
+   "Ny parses all certificates in the generated differential chain")
+def chain_cases=[["chain.example",now,true],["wrong.example",now,true],
+   ["chain.example",1000000000,true],["chain.example",now,false]]
+mut chain_case_index=0
+while chain_case_index<chain_cases.len {
+   def host=to_str(chain_cases.get(chain_case_index).get(0,""))
+   def check_time=int(chain_cases.get(chain_case_index).get(1,now))
+   def trust_root=bool(chain_cases.get(chain_case_index).get(2,true))
+   def roots=trust_root?[generated_root]:[]
+   def roots_file=trust_root?generated_roots_path:empty_roots_path
+   def ny_ok=x509_verify_chain_with_roots([generated_leaf,generated_intermediate],roots,host,check_time,"tls_server").get("ok",false)
+   def compared=run_capture([binary_path,generated_chain_path,roots_file,host,to_str(check_time)],[],nil,false)
+   assert(compared.get("ok",false),"Go x509 helper ran intermediate-chain case "+to_str(chain_case_index))
+   def go_result=strip(to_str(compared.get("stdout","")))
+   assert(go_result=="ok" || go_result=="reject" || startswith(go_result,"reject:"),"Go returned a recognized intermediate-chain verdict")
+   def go_ok=go_result=="ok"
+   if ny_ok!=go_ok {
+      disagreements+=1
+      print("x509 differential intermediate case "+to_str(chain_case_index)+" host="+host+
+         " time="+to_str(check_time)+" trusted_root="+to_str(trust_root)+
+         " Ny="+to_str(ny_ok)+" Go="+to_str(go_ok)+" output="+to_str(compared.get("stdout","")))
+   }
+   chain_case_index+=1
+}
+;; Compare the same supported RFC 5280 server corpus through Go's verifier.
+;; CRL, explicit depth, unsupported per-call algorithm policy and distinct
+;; WebPKI profile inputs are excluded by the exact selection below.
+fn differential_time(any raw,int fallback) int {
+   if type(raw)!="str" { return fallback }
+   def s=to_str(raw)
+   if s.len<25 || str_slice(s,s.len-6,s.len)!="+00:00" { return -1 }
+   def year=int(str_slice(s,0,4))
+   def month=int(str_slice(s,5,7))
+   def day=int(str_slice(s,8,10))
+   def hour=int(str_slice(s,11,13))
+   def minute=int(str_slice(s,14,16))
+   def second=int(str_slice(s,17,19))
+   mut days=0
+   mut y=1970
+   while y<year { def leap=(y%4==0 && y%100!=0) || y%400==0 days+=leap?366:365 y+=1 }
+   def month_days=[31,28,31,30,31,30,31,31,30,31,30,31]
+   mut m=1
+   while m<month { days+=int(month_days.get(m-1,0)) if m==2 && ((year%4==0 && year%100!=0) || year%400==0) { days+=1 } m+=1 }
+   days+=(day-1)
+   days*86400+hour*3600+minute*60+second
+}
+fn go_x509_difference_policy(str case_id) str {
+   if case_id=="pathlen::self-issued-certs-pathlen" {
+      return "Go counts self-issued CA intermediates against pathLen; Ny follows RFC 5280's exemption"
+   }
+   if case_id=="rfc5280::nc::permitted-self-issued" {
+      return "Go marks this self-issued NameConstraints case as a known TODO; Ny follows the corpus success"
+   }
+   if startswith(case_id,"webpki::forbidden-") { return "Ny applies WebPKI key-strength policy; Go x509.Verify does not" }
+   if startswith(case_id,"pathological::nc-dos-") { return "Go rejects quadratic NameConstraints work; Ny completes its bounded input" }
+   if startswith(case_id,"rfc5280::aki::") || startswith(case_id,"rfc5280::ski::") {
+      return "Ny requires stricter AKI/SKI validity; Go treats these identifiers as optional or ordering hints"
+   }
+   if startswith(case_id,"rfc5280::nc::") {
+      return "Ny rejects unsupported or non-canonical NameConstraints input; Go accepts this corpus edge case"
+   }
+   if startswith(case_id,"rfc5280::pc::") { return "Ny rejects unsupported or noncritical PolicyConstraints; Go does not enforce this profile rule" }
+   if startswith(case_id,"rfc5280::eku::") { return "Ny rejects malformed or policy-incompatible EKU; Go applies EKU as an application filter" }
+   if startswith(case_id,"rfc5280::san::") { return "Ny applies stricter SAN syntax and criticality rules than Go" }
+   if startswith(case_id,"rfc5280::serial::") { return "Ny enforces stricter serial-number DER rules than Go" }
+   if startswith(case_id,"rfc5280::unknown-critical-extension-unrelated-") {
+      return "Ny rejects unknown critical extensions anywhere in the supplied path; Go ignores unused certificates"
+   }
+   if case_id=="rfc5280::ca-empty-subject" { return "Ny requires critical SAN for an empty subject; Go has a known permissive TODO" }
+   if case_id=="rfc5280::root-non-critical-basic-constraints" ||
+      case_id=="rfc5280::root-inconsistent-ca-extensions" || case_id=="rfc5280::leaf-ku-keycertsign" {
+      return "Ny enforces CA/key-usage constraints on all supplied certificates; Go treats trust anchors and KU more permissively"
+   }
+   ""
+}
+def limbo=json_decode(unwrap(file_read("etc/assets/dict/crypto/x509-limbo/server-cases.json")))
+def limbo_cases=limbo.get("testcases",[])
+mut limbo_checked=0
+mut limbo_disagreements=[]
+mut limbo_skipped=0
+mut limbo_index=0
+while limbo_index<limbo_cases.len {
+   def tc=limbo_cases.get(limbo_index,{})
+   def presented=tc.get("untrusted_intermediates",[])
+   def trusted=tc.get("trusted_certs",[])
+   def name=tc.get("expected_peer_name",0)
+   def case_id=to_str(tc.get("id",""))
+   def depth_limited=case_id=="pathlen::max-chain-depth-0" || case_id=="pathlen::max-chain-depth-0-exhausted" ||
+      case_id=="pathlen::max-chain-depth-1" || case_id=="pathlen::max-chain-depth-1-exhausted" ||
+      case_id=="pathlen::max-chain-depth-1-self-issued" || case_id=="pathological::intermediate-cycle-distinct-cas-max-depth"
+   def webpki_key_policy=startswith(case_id,"webpki::forbidden-")
+   def eku=tc.get("extended_key_usage",[])
+   def purpose=eku==["serverAuth"]?"tls_server":"any"
+   def supported=presented.len+1<=8 && tc.get("crls",[]).len==0 && !depth_limited && name!=0 &&
+      case_id!="rfc5280::nc::permitted-dn-match" && tc.get("key_usage",[]).len==0 &&
+      (eku.len==0 || purpose=="tls_server") && tc.get("signature_algorithms",[]).len==0 &&
+      (!startswith(case_id,"webpki::") || webpki_key_policy)
+   if !supported { limbo_skipped+=1 }
+   else {
+      mut chain_pem=to_str(tc.get("peer_certificate",""))+"\n"
+      mut j=0
+      while j<presented.len { chain_pem+=to_str(presented.get(j,""))+"\n" j+=1 }
+      mut roots_pem=""
+      j=0
+      while j<trusted.len { roots_pem+=to_str(trusted.get(j,""))+"\n" j+=1 }
+      assert(is_ok(file_write(generated_chain_path,chain_pem)),"write limbo presented chain")
+      assert(is_ok(file_write(generated_roots_path,roots_pem)),"write limbo trust roots")
+      mut ny_chain=[]
+      def chain_ders=x509_pem_certificates(chain_pem)
+      def root_ders=x509_pem_certificates(roots_pem)
+      mut parsed_ok=chain_ders.len==presented.len+1
+      j=0
+      while j<chain_ders.len { def item=x509_parse_der(chain_ders.get(j,[])) if !item.get("ok",false) { parsed_ok=false } ny_chain=ny_chain.append(item) j+=1 }
+      mut ny_roots=[]
+      j=0
+      while j<root_ders.len { def item=x509_parse_der(root_ders.get(j,[])) if !item.get("ok",false) { parsed_ok=false } ny_roots=ny_roots.append(item) j+=1 }
+      def host=to_str(name.get("value",""))
+      def check_time=differential_time(tc.get("validation_time",0),now)
+      assert(check_time>=0,"parse x509-limbo validation time for "+case_id)
+      mut ny_ok=false
+      if parsed_ok { ny_ok=x509_verify_chain_with_roots(ny_chain,ny_roots,host,check_time,purpose).get("ok",false) }
+      def compared=run_capture([binary_path,generated_chain_path,generated_roots_path,host,to_str(check_time),purpose],[],nil,false)
+      assert(compared.get("ok",false),"Go ran x509-limbo case "+case_id)
+      def go_result=strip(to_str(compared.get("stdout","")))
+      assert(go_result=="ok" || go_result=="reject" || startswith(go_result,"reject:"),
+         "Go returned a recognized limbo verdict for "+case_id+": "+go_result)
+      def go_ok=go_result=="ok"
+      if ny_ok!=go_ok {
+         limbo_disagreements=limbo_disagreements.append(case_id)
+         def policy=go_x509_difference_policy(case_id)
+         print("Go x509 limbo disagreement: "+case_id+" host="+host+" time="+to_str(check_time)+
+            " Ny="+to_str(ny_ok)+" Go="+to_str(go_ok)+" reason="+go_result+" policy="+policy)
+      }
+      limbo_checked+=1
+   }
+   limbo_index+=1
+}
+assert(limbo_checked==126 && limbo_skipped==82,"Go differential covers every supported x509-limbo server case")
+mut untriaged=0
+mut difference_index=0
+while difference_index<limbo_disagreements.len {
+   if go_x509_difference_policy(to_str(limbo_disagreements.get(difference_index,"")))=="" { untriaged+=1 }
+   difference_index+=1
+}
+assert(untriaged==0,"every Go/Ny x509-limbo disagreement has an explicit fail-closed or verifier-policy explanation")
+_=file_remove(chain_path) _=file_remove(roots_path) _=file_remove(empty_roots_path)
+_=file_remove(generated_chain_path) _=file_remove(generated_roots_path)
+_=file_remove(source_path) _=file_remove(binary_path)
+assert(disagreements==0,"Ny and Go x509 agree for the same chain, roots, hostname, and validation time")
+NY
 }

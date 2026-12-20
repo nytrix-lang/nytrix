@@ -6,7 +6,7 @@ shape ast_declaration_metadata {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.ast (parse_ast, parse_ast_snapshot, code_str)
+use core.comp.ast (parse_ast, parse_ast_snapshot, code_str)
 use core.math.parse.data.json (json_decode)
 
 def source = "@inline\n@effects(none)\n@total\nfn countdown(int n=3) int requires n >= 0 decreases n {\n   \"A bounded countdown.\"\n   return n\n}"

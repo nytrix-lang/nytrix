@@ -354,6 +354,7 @@ fn __vkr_push_rect_sdf(ptr p, f64 x, f64 y, f64 w, f64 h, int c, f64 nx, f64 ny,
       }
    }
 }
+
 fn _check_debug_env() any {
    if _cached_ubo_env < 0 {
       match ui_profile.env_lower_cached("NYTRIX_UBO") {
@@ -465,19 +466,19 @@ fn _vkr_pipeline_known(?handle p) bool {
 ;; write, so even BLEND surfaces compete for the nearest remaining fragment.
 fn _peel_pipeline(?handle original) ?handle {
    if original==_mesh_alpha_nocull_flip_pipeline || original==_mesh_opaque_nocull_flip_pipeline ||
-      original==_mesh_alpha_unlit_nocull_flip_pipeline || original==_mesh_opaque_unlit_nocull_flip_pipeline ||
-      original==_mesh_fast_opaque_nocull_flip_pipeline || original==_mesh_fast_env_opaque_nocull_flip_pipeline {
+   original==_mesh_alpha_unlit_nocull_flip_pipeline || original==_mesh_opaque_unlit_nocull_flip_pipeline ||
+   original==_mesh_fast_opaque_nocull_flip_pipeline || original==_mesh_fast_env_opaque_nocull_flip_pipeline {
       return _mesh_opaque_nocull_flip_pipeline
    }
    if original==_mesh_alpha_flip_pipeline || original==_mesh_alpha_unlit_flip_pipeline ||
-      original==_flip_pipeline || original==_flip_unlit_pipeline ||
-      original==_mesh_fast_opaque_flip_pipeline || original==_mesh_fast_env_opaque_flip_pipeline {
+   original==_flip_pipeline || original==_flip_unlit_pipeline ||
+   original==_mesh_fast_opaque_flip_pipeline || original==_mesh_fast_env_opaque_flip_pipeline {
       return _peel_flip_pipeline
    }
    if original==_mesh_alpha_nocull_pipeline || original==_mesh_opaque_nocull_pipeline ||
-      original==_mesh_alpha_unlit_nocull_pipeline || original==_mesh_opaque_unlit_nocull_pipeline ||
-      original==_mesh_fast_opaque_nocull_pipeline || original==_mesh_fast_env_opaque_nocull_pipeline ||
-      original==_unlit_nocull_pipeline || original==_unlit_pipeline || original==_nocull_pipeline {
+   original==_mesh_alpha_unlit_nocull_pipeline || original==_mesh_opaque_unlit_nocull_pipeline ||
+   original==_mesh_fast_opaque_nocull_pipeline || original==_mesh_fast_env_opaque_nocull_pipeline ||
+   original==_unlit_nocull_pipeline || original==_unlit_pipeline || original==_nocull_pipeline {
       return _mesh_opaque_nocull_pipeline
    }
    _mesh_opaque_pipeline

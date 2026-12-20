@@ -24,7 +24,7 @@ def WINDOW_OPTS={"titlebar":false,"resizable":false,"movable":false,"collapsible
 fn accepts(str file) bool {
    def ext=str.lower(path.extname(file))
    ext==".wav" || ext==".wave" || ext==".flac" || ext==".mp3" || ext==".mp2" || ext==".mp1" ||
-      ext==".ogg" || ext==".oga" || ext==".opus" || ext==".aiff" || ext==".aif" || ext==".aifc" || ext==".au" || ext==".snd"
+   ext==".ogg" || ext==".oga" || ext==".opus" || ext==".aiff" || ext==".aif" || ext==".aifc" || ext==".au" || ext==".snd"
 }
 
 fn _absolute(str base,str file) str {

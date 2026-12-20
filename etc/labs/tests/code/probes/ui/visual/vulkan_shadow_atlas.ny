@@ -31,7 +31,7 @@ fn quad(list center,list right,list normal,f64 half_height,int color,int materia
    }
    mut m=gfx.mesh_create_cpu(p,6,false,{"unlit":unlit,"no_cull":true,"vc_mode":0})
    m["material_slab"]=ru.pack_material_slab({"base_color_u32":color,"material_u32":material,
-      "double_sided":true,"unlit":unlit})
+         "double_sided":true,"unlit":unlit})
    allocated=allocated.append(m)
    m
 }
@@ -58,9 +58,9 @@ fn read_pixels() ptr {
 
 fn compile_rect(str fragment) handle {
    def vs=gfx.compile_shader("""#version 450
-layout(location=1) in vec2 uv;
-void main(){gl_Position=vec4(uv.x*2.0-1.0,1.0-uv.y*2.0,0.0,1.0);}
-""","vert")
+      layout(location=1) in vec2 uv ;
+      void main(){gl_Position=vec4(uv.x*2.0-1.0,1.0-uv.y*2.0,0.0,1.0) ;}
+      ""","vert")
    def fs=gfx.compile_shader(fragment,"frag")
    assert(vs&&fs,"compile native probe shader")
    def pipe=gfx.create_pipeline(vs,fs,3,0,0,0)
@@ -103,7 +103,7 @@ fn verify_tile(handle verify,int c,bool variance,bool opened) {
          if mean2-mean*mean>0.01 { mixed+=1 }
          def off=(y*W+x)*4
          if abs(int(load8(pixels,off))-int(mean*255.0+0.5))>1 ||
-            abs(int(load8(pixels,off+1))-int(mean2*255.0+0.5))>1 { bad+=1 }
+         abs(int(load8(pixels,off+1))-int(mean2*255.0+0.5))>1 { bad+=1 }
       }
    }
    print(["SHADOW atlas tile",c,dw,dh,variance,bad,mixed])
@@ -114,31 +114,31 @@ fn verify_tile(handle verify,int c,bool variance,bool opened) {
 
 fn check_atlas(bool variance) {
    def src=compile_rect("""#version 450
-layout(push_constant) uniform Params {layout(offset=64) int cascade;} pc;
-layout(location=0) out vec4 color;
-void main(){
-   ivec2 p=ivec2(gl_FragCoord.xy);
-   float z=(p.x+3*p.y+7*pc.cascade)%17<8?0.25:0.75;
-   uint d=uint(z*16777215.0+0.5);
-   color=vec4(vec3(d>>16u,(d>>8u)&255u,d&255u)/255.0,1);
-}
-""")
+      layout(push_constant) uniform Params {layout(offset=64) int cascade ;} pc;
+      layout(location=0) out vec4 color ;
+      void main(){
+      ivec2 p=ivec2(gl_FragCoord.xy) ;
+      float z=(p.x+3*p.y+7*pc.cascade)%17<8?0.25:0.75 ;
+      uint d=uint(z*16777215.0+0.5) ;
+      color=vec4(vec3(d>>16u,(d>>8u)&255u,d&255u)/255.0,1) ;
+      }
+      """)
    def verify=compile_rect("""#version 450
-#extension GL_EXT_nonuniform_qualifier : require
-layout(set=0,binding=0) uniform sampler2D texSamplers[1024];
-layout(push_constant) uniform Params {layout(offset=64) uint slot; int cascade;} pc;
-layout(location=0) out vec4 color;
-void main(){
-   ivec2 p=ivec2(gl_FragCoord.xy);
-   int stepSize=1<<pc.cascade;
-   ivec2 sz=(ivec2(161,119)+stepSize-1)/stepSize;
-   int row=pc.cascade==0?0:pc.cascade==1?119:179;
-   if(any(greaterThanEqual(p,sz))){color=vec4(0,0,0,1);return;}
-   float mean=texelFetch(texSamplers[nonuniformEXT(pc.slot)],p+ivec2(0,row),0).r;
-   float mean2=texelFetch(texSamplers[nonuniformEXT(pc.slot)],p+ivec2(0,row+209),0).r;
-   color=vec4(mean,mean2,0,1);
-}
-""")
+      #extension GL_EXT_nonuniform_qualifier : require
+      layout(set=0,binding=0) uniform sampler2D texSamplers[1024] ;
+      layout(push_constant) uniform Params {layout(offset=64) uint slot ; int cascade;} pc;
+      layout(location=0) out vec4 color ;
+      void main(){
+      ivec2 p=ivec2(gl_FragCoord.xy) ;
+      int stepSize=1<<pc.cascade ;
+      ivec2 sz=(ivec2(161,119)+stepSize-1)/stepSize ;
+      int row=pc.cascade==0?0:pc.cascade==1?119:179 ;
+      if any(greaterThanEqual(p,sz)) {color=vec4(0,0,0,1) ;return;}
+      float mean=texelFetch(texSamplers[nonuniformEXT(pc.slot)],p+ivec2(0,row),0).r ;
+      float mean2=texelFetch(texSamplers[nonuniformEXT(pc.slot)],p+ivec2(0,row+209),0).r ;
+      color=vec4(mean,mean2,0,1) ;
+      }
+      """)
    def ptr pc=zalloc(4)
    assert(gfx.begin_frame_clear(BLACK),"atlas geometry frame")
    for c in range(3) {
@@ -184,7 +184,7 @@ fn shadow_frame(dict plane,dict block,list light_vp,int mode,any plan) ptr {
    gfx.clear_background(BLACK)
    setup_view()
    assert(vr.configure_lighting(light_vp,mode>=0,false,0.0,0.0,0.0,0,0,0.6,0.0,0.8,2.0,
-      1.0,1.0,1.0,false,false,0.0,false,1.0,0.0,2,plan,int(max(0,mode))),"shadow scene binding")
+         1.0,1.0,1.0,false,false,0.0,false,1.0,0.0,2,plan,int(max(0,mode))),"shadow scene binding")
    draw_pair(VP,plane,block)
    read_pixels()
 }
@@ -208,7 +208,6 @@ assert(gfx.init_window(W,H,"Cascaded variance shadow pixels",0,false,false,1),"n
 assert(gfx.vk_available(),"no mock fallback")
 check_atlas(false)
 check_atlas(true)
-
 def plane=quad([0.0,0.0,-5.0],[3.5,0.0,0.0],[0.0,0.0,1.0],2.7,WHITE,0xff00)
 def block=quad([0.35,0.0,-3.6],[0.45,0.0,0.0],[0.0,0.0,1.0],0.65,WHITE,0xff00)
 def light_view=mat.mat4_look_at_xyz(6.0,0.0,3.0,0.0,0.0,-5.0,0.0,1.0,0.0)
@@ -227,6 +226,7 @@ mut int different=0
 for i in range(W*H) {
    if abs(int(load8(pcf,i*4))-int(load8(vsm,i*4)))>4 { different+=1 }
 }
+
 print(["SHADOW PCF vs variance pixels",different])
 assert(different>50,"variance and comparison filters differ on real penumbra")
 free(clear,single,pcf,vsm)
@@ -237,5 +237,6 @@ for m in allocated {
    m["material_slab"]=0
    gfx.mesh_destroy(m)
 }
+
 gfx.shutdown()
 print("VULKAN-CASCADED-SHADOW-PIXELS-OK")

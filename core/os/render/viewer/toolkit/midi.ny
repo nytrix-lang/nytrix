@@ -64,7 +64,7 @@ fn _short_text(any value,int cap) str {
 
 fn ingest(dict state,any event,bool simulated=false) bool {
    "Consume a native short MIDI1 message on the UI/control thread.
-   The event is copied and normalized; timestamps are retained only when
+   The event is copied and normalized ; timestamps are retained only when
    supplied by a real input. Unsupported SysEx/UMP are counted, not retained."
    def dict item=midi.osc_normalize(event)
    if item.len==0 {
@@ -153,7 +153,7 @@ fn rows(dict state,int channel=-1,str kind="",int limit=128) list {
 fn preview(dict state,any event) str {
    "Pure byte preview. No output side effects."
    def dict mapped=midi.osc_map_event(event,{"channel":int(state.get("filter_channel",-1)),
-      "output_channel":int(state.get("output_channel",-1)),"kind":state.get("filter_kind","")})
+         "output_channel":int(state.get("output_channel",-1)),"kind":state.get("filter_kind","")})
    if mapped.len==0 { return "" }
    def str path=state.get("osc_address","/notes")
    if int(state.get("osc_format",0))==1 { return midi.osc_encode_event(mapped,path) }
@@ -307,7 +307,7 @@ fn _demo_input(dict state) {
 
 fn draw_demo(dict state) {
    "Standalone simulated input + real monitor and OSC byte preview.
-   Uses a private nested state; no port discovery, audio or network activity."
+   Uses a private nested state ; no port discovery, audio or network activity."
    if !is_dict(state.get("midi_tools")) { state["midi_tools"]=create() }
    def dict monitor=state["midi_tools"]
    gui.push_id("midiTools")

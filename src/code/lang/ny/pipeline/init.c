@@ -5,6 +5,7 @@
 #define _CRT_RAND_S
 #include "base/common.h"
 #include "base/debug.h"
+#include "base/elevate.h"
 #include "base/hash.h"
 #include "base/loader.h"
 #include "base/progress.h"
@@ -424,9 +425,11 @@ static int ny_jit_safe_child(void *raw) {
   ny_jit_safe_call_t *call = (ny_jit_safe_call_t *)raw;
   if (!call || !ny_jit_prepare_call(call->script_addr, call->main_addr))
     return 1;
+  ny_elevate_enter();
   ((void (*)(void))call->script_addr)();
   if (call->main_addr)
     (void)((int64_t (*)(void))call->main_addr)();
+  ny_elevate_leave();
   rt_print_flush();
   ny_exit_if_threads_outlive_program(0);
   return 0;
@@ -435,7 +438,9 @@ static int ny_jit_safe_child(void *raw) {
 #ifndef _WIN32
 static int ny_native_cache_safe_child(void *raw) {
   void (*entry)(void) = __extension__ (void (*)(void))raw;
+  ny_elevate_enter();
   entry();
+  ny_elevate_leave();
   rt_print_flush();
   ny_exit_if_threads_outlive_program(0);
   return 0;
@@ -491,7 +496,9 @@ static int ny_native_jit_safe_child(void *raw) {
     return 1;
   if (!ny_jit_prepare_execution((uint64_t)(uintptr_t)call->entry))
     return 1;
+  ny_elevate_enter();
   int64_t result = call->entry();
+  ny_elevate_leave();
   rt_print_flush();
   ny_exit_if_threads_outlive_program((int)(result & 0xff));
   return (int)(result & 0xff);
@@ -555,11 +562,13 @@ static int ny_spawn_aot_program(const ny_options *opt, const char *path,
     run_argv = cross_argv;
   }
   const char *executable = runner ? runner : path;
+  ny_elevate_enter();
   int result = safe
                    ? ny_safe_run_spawn_argv0(
                          &opt->safe_run, executable, run_argv,
                          opt->input_file ? opt->input_file : path)
                    : ny_exec_spawn_argv0(executable, run_argv);
+  ny_elevate_leave();
   free(cross_argv);
   return result;
 }
@@ -3707,7 +3716,12 @@ int ny_pipeline_run(ny_options *opt) {
       g_std_ast_cache.arena = (arena_t *)malloc(sizeof(arena_t));
       if (g_std_ast_cache.arena) {
         memset(g_std_ast_cache.arena, 0, sizeof(arena_t));
-        g_std_ast_cache.src = ny_strdup(std_src);
+        g_std_ast_cache.src = (char *)malloc(stdlib_bytes + 1);
+        if (!g_std_ast_cache.src)
+          ny_std_ast_cache_clear();
+      }
+      if (g_std_ast_cache.arena && g_std_ast_cache.src) {
+        memcpy(g_std_ast_cache.src, std_src, stdlib_bytes + 1);
         parser_t std_parser;
         parser_init_with_arena(&std_parser, g_std_ast_cache.src, "<stdlib>",
                                g_std_ast_cache.arena);
@@ -3771,23 +3785,26 @@ int ny_pipeline_run(ny_options *opt) {
       prog = (program_t){0};
       size_t std_len = g_std_ast_cache.prog.body.len;
       size_t user_len = user_prog.body.len;
-      vec_reserve_arena(arena, &prog.body, std_len + user_len);
-      for (size_t i = 0; i < std_len; i++) {
-        stmt_t *s = g_std_ast_cache.prog.body.data[i];
+      size_t total_len = std_len + user_len;
+      if (total_len) {
+        vec_reserve_arena(arena, &prog.body, total_len);
         /*
          * std AST is owned by g_std_ast_cache.arena (process lifetime),
          * which outlives this compilation, so reuse pointers directly
          * instead of deep-cloning every stdlib statement.
          */
-        vec_push_arena(arena, &prog.body, s);
-      }
-      for (size_t i = 0; i < user_len; i++) {
-        vec_push_arena(arena, &prog.body, user_prog.body.data[i]);
+        if (std_len)
+          memcpy(prog.body.data, g_std_ast_cache.prog.body.data,
+                 std_len * sizeof(stmt_t *));
+        if (user_len)
+          memcpy(prog.body.data + std_len, user_prog.body.data,
+                 user_len * sizeof(stmt_t *));
+        prog.body.len = total_len;
       }
       prog.diagnostic_rules = user_prog.diagnostic_rules;
       prog.doc = user_prog.doc;
       prog.raw_src = source;
-      prog.raw_src_len = strlen(source);
+      prog.raw_src_len = parser_bytes;
     }
   } else {
     parser_init_with_arena(&parser, source, std_src ? "<stdlib>" : parse_name,
@@ -4233,6 +4250,8 @@ int ny_pipeline_run(ny_options *opt) {
         opt->opt_internalize, opt->debug_symbols,
         (unsigned long)ny_std_latest_mtime(),
         ny_stage_semantic_config_fingerprint(opt));
+    bool jit_manifest_checked = false;
+    bool jit_manifest_valid = false;
 #ifndef _WIN32
     /*
      * Reserve the native path even on a cold compile: the newly generated
@@ -4243,23 +4262,29 @@ int ny_pipeline_run(ny_options *opt) {
     if (jit_cache_file && opt->run_jit && ny_jit_native_cache_enabled() &&
         ny_native_cache_targets_host(opt)) {
       native_cache_file = ny_jit_native_cache_path(jit_cache_file);
-      if (native_cache_file &&
-          (ny_cache_artifact_manifest_valid(jit_cache_file, source) ||
-           ny_cache_artifact_manifest_valid(native_cache_file, source)) &&
-          ny_jit_native_cache_load(native_cache_file, &native_cache_handle,
-                                   &native_cache_entry)) {
-        if (opt->verbose || ny_env_enabled("NYTRIX_TRACE_CACHE"))
-          fprintf(stderr, "JIT native cache hit: %s\n", native_cache_file);
-        loaded_from_cache = true;
-        goto skip_compilation;
+      if (native_cache_file && ny_access(native_cache_file, R_OK) == 0) {
+        jit_manifest_checked = true;
+        jit_manifest_valid =
+            ny_cache_artifact_manifest_valid(jit_cache_file, source);
+        if ((jit_manifest_valid ||
+             ny_cache_artifact_manifest_valid(native_cache_file, source)) &&
+            ny_jit_native_cache_load(native_cache_file, &native_cache_handle,
+                                     &native_cache_entry)) {
+          if (opt->verbose || ny_env_enabled("NYTRIX_TRACE_CACHE"))
+            fprintf(stderr, "JIT native cache hit: %s\n", native_cache_file);
+          loaded_from_cache = true;
+          goto skip_compilation;
+        }
       }
     }
 #endif
     /*
      * LLVM parsing happens only after the provenance sidecar is accepted.
      */
-    if (jit_cache_file &&
-        ny_cache_artifact_manifest_valid(jit_cache_file, source)) {
+    if (jit_cache_file && ny_access(jit_cache_file, R_OK) == 0 &&
+        (jit_manifest_checked
+             ? jit_manifest_valid
+             : ny_cache_artifact_manifest_valid(jit_cache_file, source))) {
       LLVMModuleRef cached_mod = NULL;
       if (ny_jit_cache_load(jit_cache_file, cg.ctx, &cached_mod)) {
         if (opt->verbose)
@@ -4293,6 +4318,12 @@ int ny_pipeline_run(ny_options *opt) {
     }
   }
 
+  if (opt->std_bc_path && ny_access(opt->std_bc_path, R_OK) == 0) {
+    cg.skip_stdlib = true;
+    use_std_bc_cache = true;
+    std_bc_cache = opt->std_bc_path;
+  }
+
   bool parallel_modules = false;
 #ifndef _WIN32
   ny_module_list mods = {0};
@@ -4311,11 +4342,6 @@ int ny_pipeline_run(ny_options *opt) {
   }
 #endif
 
-  if (opt->std_bc_path && ny_access(opt->std_bc_path, R_OK) == 0) {
-    cg.skip_stdlib = true;
-    use_std_bc_cache = true;
-    std_bc_cache = opt->std_bc_path;
-  }
   if (use_std_bc_cache)
     cg.skip_stdlib = true;
   cg.emit_cached_stdlib_init = use_std_bc_cache;
@@ -4334,6 +4360,20 @@ int ny_pipeline_run(ny_options *opt) {
     cg.emit_module_decls_only = true;
   }
 #endif
+  /*
+   * A Nytrix-owned backend lowers the program itself when it writes the
+   * object, so LLVM IR declarations and the LLVM module are only needed by
+   * LLVM consumers. Compute this before codegen_prepare so collect_sigs skips
+   * building unused LLVM function/global declarations.
+   */
+  bool skip_llvm_module =
+      opt->native_backend != NY_NATIVE_BACKEND_LLVM && !opt->run_jit &&
+      !opt->emit_ir_path && !opt->emit_ir_pre_path && !opt->emit_bc_path &&
+      !opt->emit_module && !opt->dump_llvm && !opt->dump_llvm_passes &&
+      !opt->dump_diagnose && !opt->emit_artifact_path && !opt->emit_shapes &&
+      !cg.emit_module_decls_only && !ny_env_enabled("NY_IR_DUMP");
+  if (skip_llvm_module)
+    cg.sema_only = true;
   cg.source_string = source;
   cg.prog_owned = false;
   NY_DBG(NY_DBG_PASS, "PHASE semantic-prepare begin statements=%zu",
@@ -4594,16 +4634,9 @@ int ny_pipeline_run(ny_options *opt) {
   char nyr_llvm_err[512] = {0};
   bool llvm_emit_ok = false;
   /*
-   * A Nytrix-owned backend lowers the program itself when it writes the
-   * object, so the LLVM module is only needed by LLVM consumers. Building it
-   * anyway runs the whole NYIR pipeline twice.
+   * skip_llvm_module was computed before codegen_prepare so unused LLVM IR
+   * declarations were skipped as well.
    */
-  bool skip_llvm_module =
-      opt->native_backend != NY_NATIVE_BACKEND_LLVM && !opt->run_jit &&
-      !opt->emit_ir_path && !opt->emit_ir_pre_path && !opt->emit_bc_path &&
-      !opt->emit_module && !opt->dump_llvm && !opt->dump_llvm_passes &&
-      !opt->dump_diagnose && !opt->emit_artifact_path && !opt->emit_shapes &&
-      !cg.emit_module_decls_only && !ny_env_enabled("NY_IR_DUMP");
   ny_pipe_trace_phase_memory("nyir-to-llvm.begin");
   bool retain_compiled_nir =
       opt->native_backend != NY_NATIVE_BACKEND_LLVM && !opt->emit_module &&
@@ -5355,7 +5388,9 @@ skip_compilation:
         if (rc != 0)
           exit_code = rc;
       } else {
+        ny_elevate_enter();
         native_cache_entry();
+        ny_elevate_leave();
         rt_print_flush();
         ny_exit_if_threads_outlive_program(0);
       }
@@ -5436,9 +5471,11 @@ skip_compilation:
             NY_LOG_ERR("JIT code memory is not executable\n");
             exit_code = 1;
           } else {
+            ny_elevate_enter();
             ((void (*)(void))saddr)();
             if (call_implicit_main && main_addr)
               (void)((int64_t (*)(void))main_addr)();
+            ny_elevate_leave();
             rt_print_flush();
             ny_exit_if_threads_outlive_program(0);
           }
@@ -5532,9 +5569,11 @@ skip_compilation:
         } else {
           if (verbose_enabled >= 3)
             NY_LOG_V3("JIT: executing script\n");
+          ny_elevate_enter();
           ((void (*)(void))saddr)();
           if (main_addr)
             (void)((int64_t (*)(void))main_addr)();
+          ny_elevate_leave();
           rt_print_flush();
           ny_exit_if_threads_outlive_program(0);
         }

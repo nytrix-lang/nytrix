@@ -181,15 +181,24 @@ static unsigned char *nir_addr_only_values(const nyr_func_t *f) {
  * load/store addresses. Folding it lets the encoder address the frame
  * directly instead of keeping (and reloading) a retagged base per use site.
  */
-static bool nir_copy_addr_only_alloca(const nyr_func_t *f, const int *defs,
-                                      const unsigned char *addr_only,
-                                      const int *alias, const nyr_inst_t *in) {
+static bool nir_copy_addr_only_base(const nyr_func_t *f, const int *defs,
+                                    const unsigned char *addr_only,
+                                    const int *alias, const nyr_inst_t *in) {
   if (!addr_only || !defs || !in || in->dst < 0 || !addr_only[in->dst])
     return false;
   int s = nir_alias_find(alias, in->a);
   if (s < 0 || s >= f->next_value || defs[s] < 0)
     return false;
-  return f->data[(size_t)defs[s]].op == NYIR_ALLOCA;
+  const nyr_inst_t *def = &f->data[(size_t)defs[s]];
+  if (def->op == NYIR_ALLOCA)
+    return true;
+  /* Typed-buffer allocators return an untagged raw pointer; a ptr copy used
+   * exclusively as load/store base addresses can alias it directly. */
+  if (def->op == NYIR_CALL && def->symbol &&
+      (strcmp(def->symbol, "rt_tbuf_new_typed_raw") == 0 ||
+       strcmp(def->symbol, "rt_tbuf_new_raw") == 0))
+    return true;
+  return false;
 }
 
 /*
@@ -232,54 +241,94 @@ static unsigned char *nir_call_arg_values(const nyr_func_t *f) {
 static nyr_scalar_class_t *nir_value_classes(nyr_func_t *f, bool *mutated) {
   if (!f || f->next_value <= 0)
     return NULL;
-  nyr_scalar_class_t *vclass = calloc((size_t)f->next_value, sizeof(*vclass));
-  if (!vclass)
+  size_t nv = (size_t)f->next_value;
+  nyr_scalar_class_t *vclass = calloc(nv, sizeof(*vclass));
+  unsigned char *is_phi = calloc(nv, 1);
+  if (!vclass || !is_phi) {
+    free(vclass);
+    free(is_phi);
     return NULL;
+  }
   for (size_t i = 0; i < f->len; ++i) {
     const nyr_inst_t *in = &f->data[i];
-    if (in->dst >= 0 && in->dst < f->next_value)
+    if (in->dst >= 0 && (size_t)in->dst < nv) {
       vclass[in->dst] = in->scalar_class;
-  }
-  bool changed = true;
-  for (int round = 0; changed && round < 8; ++round) {
-    changed = false;
-    for (size_t i = 0; i < f->len; ++i) {
-      nyr_inst_t *in = &f->data[i];
-      if (in->op != NYIR_PHI || in->dst < 0 || in->dst >= f->next_value ||
-          vclass[in->dst] != NYIR_SCALAR_UNKNOWN || !in->phi_incoming ||
-          in->phi_incoming_len == 0)
-        continue;
-      nyr_scalar_class_t joined = NYIR_SCALAR_UNKNOWN;
-      bool valid = true;
-      for (size_t k = 0; k < in->phi_incoming_len; ++k) {
-        int iv = in->phi_incoming[k].value;
-        if (iv == in->dst)
-          continue;
-        if (iv < 0 || iv >= f->next_value) {
-          valid = false;
-          break;
-        }
-        nyr_scalar_class_t ic = vclass[iv];
-        if (ic != NYIR_SCALAR_I64_RAW && ic != NYIR_SCALAR_F64 &&
-            ic != NYIR_SCALAR_F32) {
-          valid = false;
-          break;
-        }
-        if (joined == NYIR_SCALAR_UNKNOWN) {
-          joined = ic;
-        } else if (joined != ic) {
-          valid = false;
-          break;
-        }
-      }
-      if (valid && joined != NYIR_SCALAR_UNKNOWN) {
-        vclass[in->dst] = joined;
-        in->scalar_class = joined;
-        if (mutated) *mutated = true;
-        changed = true;
-      }
+      if (in->op == NYIR_PHI)
+        is_phi[in->dst] = 1;
     }
   }
+  /*
+   * Optimistic fixed-point over unknown PHIs so mutually recursive raw-scalar
+   * PHI cycles (e.g. outer/inner loop-carried indices) resolve uniformly.
+   */
+  const unsigned char kBad = 255;
+  unsigned char *state = calloc(nv, 1);
+  if (state) {
+    for (size_t i = 0; i < nv; ++i) {
+      if (vclass[i] == NYIR_SCALAR_I64_RAW || vclass[i] == NYIR_SCALAR_F64 ||
+          vclass[i] == NYIR_SCALAR_F32)
+        state[i] = (unsigned char)vclass[i];
+      else if (is_phi[i] && vclass[i] == NYIR_SCALAR_UNKNOWN)
+        state[i] = 0; /* optimistic top */
+      else
+        state[i] = kBad;
+    }
+    bool changed = true;
+    for (int round = 0; changed && round < 16; ++round) {
+      changed = false;
+      for (size_t i = 0; i < f->len; ++i) {
+        const nyr_inst_t *in = &f->data[i];
+        if (in->op != NYIR_PHI || in->dst < 0 || (size_t)in->dst >= nv ||
+            vclass[in->dst] != NYIR_SCALAR_UNKNOWN ||
+            state[in->dst] == kBad || !in->phi_incoming ||
+            in->phi_incoming_len == 0)
+          continue;
+        unsigned char next = state[in->dst];
+        for (size_t k = 0; k < in->phi_incoming_len; ++k) {
+          int iv = in->phi_incoming[k].value;
+          if (iv == in->dst)
+            continue;
+          if (iv < 0 || (size_t)iv >= nv) {
+            next = kBad;
+            break;
+          }
+          unsigned char ic = state[iv];
+          if (ic == 0)
+            continue; /* optimistic top */
+          if (ic == kBad) {
+            next = kBad;
+            break;
+          }
+          if (next == 0)
+            next = ic;
+          else if (next != ic) {
+            next = kBad;
+            break;
+          }
+        }
+        if (next != state[in->dst]) {
+          state[in->dst] = next;
+          changed = true;
+        }
+      }
+    }
+    for (size_t i = 0; i < f->len; ++i) {
+      nyr_inst_t *in = &f->data[i];
+      if (in->op == NYIR_PHI && in->dst >= 0 && (size_t)in->dst < nv &&
+          vclass[in->dst] == NYIR_SCALAR_UNKNOWN &&
+          (state[in->dst] == NYIR_SCALAR_I64_RAW ||
+           state[in->dst] == NYIR_SCALAR_F64 ||
+           state[in->dst] == NYIR_SCALAR_F32)) {
+        nyr_scalar_class_t c = (nyr_scalar_class_t)state[in->dst];
+        vclass[in->dst] = c;
+        in->scalar_class = c;
+        if (mutated)
+          *mutated = true;
+      }
+    }
+    free(state);
+  }
+  free(is_phi);
   return vclass;
 }
 
@@ -492,7 +541,7 @@ static bool copy_prop_cfg(nyr_func_t *f) {
         nir_copy_dst_calls_safe(f, defs, call_used, alias, in) &&
         (!nir_copy_has_class_contract(f, in) ||
          nir_copy_class_preserved(vclass, call_used, alias, in) ||
-         nir_copy_addr_only_alloca(f, defs, addr_only, alias, in))) {
+         nir_copy_addr_only_base(f, defs, addr_only, alias, in))) {
       int s = nir_alias_find(alias, in->a);
       bool safe = false;
       size_t src_blk = SIZE_MAX;
@@ -655,7 +704,7 @@ bool nyr_copy_prop_with_changes(nyr_func_t *f, bool *changed) {
           nir_copy_dst_calls_safe(f, defs, call_used, alias, in) &&
           (!nir_copy_has_class_contract(f, in) ||
            nir_copy_class_preserved(vclass, call_used, alias, in) ||
-           nir_copy_addr_only_alloca(f, defs, addr_only, alias, in)))
+           nir_copy_addr_only_base(f, defs, addr_only, alias, in)))
         alias[in->dst] = nir_alias_find(alias, in->a);
       else {
         if (nir_copy_has_class_contract(f, in) &&

@@ -28,7 +28,6 @@ use core.os.render.viewer.engine.ui.performance as perf_hud
 mut list _gui_editor_rect = [20.0, 20.0, 520.0, 700.0]
 mut list _gui_inspector_rect = [860.0, 20.0, 390.0, 430.0]
 mut dict _gui_asset_state_cache = own(dict(0))
-
 mut int _gui_layout_env_gen = -1
 mut str _gui_layout_env_val = ""
 
@@ -68,8 +67,8 @@ fn _proof_dump_active() bool {
    if _proof_dump_env_gen != gen {
       _proof_dump_env_gen = gen
       _proof_dump_env_on =
-         ui_profile.env_truthy_cached("NY_UI_PROOF_DUMP") ||
-         ui_profile.env_truthy_cached("NY_UI_PROOF_SKYBOX")
+      ui_profile.env_truthy_cached("NY_UI_PROOF_DUMP") ||
+      ui_profile.env_truthy_cached("NY_UI_PROOF_SKYBOX")
    }
    _proof_dump_env_on
 }
@@ -573,7 +572,6 @@ mut _gui_dock_preset = ""
 mut int _gui_dock_tick = 0
 mut int _gui_dock_last_save_ns = 0
 mut int _dock_class = -1
-
 mut int _gui_dock_env_gen = -1
 mut bool _gui_dock_env_on = true
 
@@ -588,9 +586,8 @@ fn _gui_dock_enabled() bool {
 
 fn _gui_studio_split() bool {
    _gui_show_editor && _gui_workspace_mode==1 && _gui_dock_enabled() &&
-      ui_shell.dock_class(_win_w,_win_h,_gui_scale)==2
+   ui_shell.dock_class(_win_w,_win_h,_gui_scale)==2
 }
-
 
 fn _gui_dock_path() str {
    def explicit = ui_profile.env_trim_cached("NY_UI_LAYOUT_FILE")
@@ -704,7 +701,12 @@ fn _gui_dock_begin_frame(f64 inset=0.0,bool drawer=false,bool files=false) bool 
       def path = _gui_dock_path()
       if !capture && _gui_show_editor && _gui_workspace_mode==1 && path.len > 0 && osfs.is_file(path) {
          def saved = file_read(path)
-         if is_ok(saved) { loaded = gui.dock_layout_load("engine", str.strip(to_str(unwrap(saved)))) }
+         if is_ok(saved) {
+            def saved_tree=str.strip(to_str(unwrap(saved)))
+            ;; Older sessions could persist just the Assets leaf during
+            ;; shutdown. Such a tree covers the entire 3D viewport.
+            if str.find(saved_tree,"@viewport")>=0 { loaded=gui.dock_layout_load("engine",saved_tree) }
+         }
       }
       if !loaded {
          if !_gui_dock_default_layout() && capture { exit(2) }
@@ -747,7 +749,7 @@ fn _gui_dock_begin_frame(f64 inset=0.0,bool drawer=false,bool files=false) bool 
       if save_now - _gui_dock_last_save_ns >= 1000000000 {
          _gui_dock_last_save_ns = save_now
          def now = gui.dock_layout_save("engine")
-         if now != _gui_dock_saved {
+         if now != _gui_dock_saved && str.find(now,"@viewport")>=0 {
             _gui_dock_saved = now
             def path = _gui_dock_path()
             if path.len > 0 {

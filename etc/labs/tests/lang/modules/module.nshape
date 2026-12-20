@@ -1,0 +1,653 @@
+shape module_buffer_growth {
+  family "runtime/compiler"
+  generator "embedded"
+  features ["ny", "codegen"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "MODULE-BUFFER-GROWTH-OK"
+  source ny <<'NY'
+use core
+module bq(
+   q,
+   state,
+){
+   def RECT_STRIDE = 20
+   def RECT_INITIAL_CAP = 4
+   mut ptr _rects = 0
+   mut _cap = 0
+   mut _count = 0
+   fn _reserve(int need) bool {
+      if need <= _cap { return true }
+      mut cap = _cap > 0 ? _cap : RECT_INITIAL_CAP
+      while cap < need { cap *= 2 }
+      def bytes = cap * RECT_STRIDE
+      def p = _rects ? realloc(_rects, bytes) : malloc(bytes)
+      if !p { return false }
+      _rects, _cap = p, cap
+      true
+   }
+   fn q(f64 x) bool {
+      if !_reserve(_count + 1) { return false }
+      def rec = _rects + _count * RECT_STRIDE
+      store32_f32(rec, float(x), 0)
+      store32(rec, 7, 16)
+      _count += 1
+      true
+   }
+   fn state() list { [_count, _cap, load32(_rects, 16)] }
+}
+mut i = 0
+while i < 10 {
+   bq.q(float(i))
+   i += 1
+}
+assert(bq.state() == [10, 16, 7], "a growing module buffer keeps every record")
+print("MODULE-BUFFER-GROWTH-OK")
+NY
+}
+
+shape module_def_constant_ternary {
+  family "runtime/compiler"
+  generator "embedded"
+  features ["ny", "codegen"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "MODULE-DEF-CONSTANT-TERNARY-OK"
+  source ny <<'NY'
+use core
+module mt(
+   f,
+   setc,
+){
+   def INIT = 4
+   mut _cap = 0
+   fn setc(int c) bool {
+      _cap = c
+      true
+   }
+   fn f() any {
+      mut cap = _cap > 0 ? _cap : INIT
+      def a = cap
+      cap *= 2
+      def bytes = cap * 20
+      [a, cap, bytes]
+   }
+}
+def r1 = mt.f()
+mt.setc(8)
+def r2 = mt.f()
+assert(r1 == [4, 8, 160] && r2 == [8, 16, 320], "a module constant ternary arm keeps its value")
+print("MODULE-DEF-CONSTANT-TERNARY-OK")
+NY
+}
+
+shape module_global_max_assign {
+  family "runtime/compiler"
+  generator "embedded"
+  features ["ny", "codegen"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "MODULE-GLOBAL-MAX-ASSIGN-OK"
+  source ny <<'NY'
+use core
+module tt(
+   set_delay,
+   delay,
+){
+   mut _d = 0
+   fn set_delay(int n) bool {
+      _d = max(1, n)
+      true
+   }
+   fn delay() int { _d }
+}
+tt.set_delay(3)
+assert(tt.delay() == 3, "max(1, n) stored into a module global")
+print("MODULE-GLOBAL-MAX-ASSIGN-OK")
+NY
+}
+
+shape module_global_name_shared_with_list_local {
+  family "runtime/modules"
+  generator "embedded"
+  features ["ny", "modules", "globals", "imports"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "MODULE-GLOBAL-NAME-SHARED-WITH-LIST-LOCAL-OK"
+  source ny <<'NY'
+use core
+
+;; An integer module global shares its name with a list bound in the
+;; `#main` self-test block of an unrelated module (core.math.gf has
+;; `def alpha = [0, 1]` there). The bare-name lookup found that list, and
+;; `zq_mix * 1000` on the imported integer became a list repeat.
+module other(make){
+   fn make() list { [0, 1] }
+   #main {
+      def zq_mix = [0, 1]
+      assert(zq_mix.len == 2, "self test")
+   }
+}
+module st(zq_mix, zq_vc){
+   mut zq_mix = 0
+   mut zq_vc = 0
+}
+module rr(setm, peek){
+   use st
+   fn setm(int a, int v) any {
+      zq_mix = a
+      zq_vc = v
+      0
+   }
+   fn peek() int { zq_mix * 1000 + zq_vc }
+}
+rr.setm(2, 12)
+assert(rr.peek() == 2012, "the imported integer multiplies as an integer")
+assert(other.make().len == 2, "the unrelated list is unchanged")
+print("MODULE-GLOBAL-NAME-SHARED-WITH-LIST-LOCAL-OK")
+NY
+}
+
+shape module_global_negative_init_qualified_read {
+  family "runtime/modules"
+  generator "embedded"
+  features ["ny", "modules", "globals", "abi"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "MODULE-GLOBAL-NEGATIVE-INIT-QUALIFIED-READ-OK"
+  source ny <<'NY'
+use core
+;; `mut word = -1` owns a raw integer cell. A qualified read `st.word` from
+;; the root program was stamped tagged and decoded again, so 7 read as 3.
+module st(word, pos){
+   mut word = -1
+   mut pos = 5
+}
+module rr(setw, getw){
+   use st
+   fn setw(int a) any {
+      word = a
+      pos = a
+      0
+   }
+   fn getw() int { word }
+}
+assert(st.word == -1 && st.pos == 5, "initial values")
+rr.setw(7)
+assert(rr.getw() == 7, "the importing module reads its store")
+assert(st.word == 7 && st.pos == 7, "qualified reads from the root see the raw cell")
+rr.setw(-3)
+assert(st.word == -3, "a negative odd value survives the qualified read")
+print("MODULE-GLOBAL-NEGATIVE-INIT-QUALIFIED-READ-OK")
+NY
+}
+
+shape module_global_raw_int_dynamic_read {
+  family "runtime/modules"
+  generator "embedded"
+  features ["ny", "modules", "globals", "abi"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "MODULE-GLOBAL-RAW-INT-DYNAMIC-READ-OK"
+  source ny <<'NY'
+use core
+
+;; `mut cur = -1` is a raw-integer cell. A read typed `any` was stamped as a
+;; tagged word, so odd values halved and even values read as false. The GL
+;; renderer's current-texture global bound texture 3 for texture 7 and drew
+;; every glTF mesh untextured.
+module cell(
+   set_cur,
+   get_cur,
+   cur_plus,
+){
+   mut cur = -1
+   fn set_cur(int v) bool {
+      cur = v
+      true
+   }
+   fn get_cur() any { cur }
+   fn cur_plus() int { cur + 0 }
+}
+
+cell.set_cur(7)
+assert(cell.get_cur() == 7, "odd value read through any")
+assert(cell.cur_plus() == 7, "odd value read as int")
+cell.set_cur(2)
+assert(cell.get_cur() == 2, "even value read through any")
+cell.set_cur(-1)
+assert(cell.get_cur() == -1, "negative value read through any")
+print("MODULE-GLOBAL-RAW-INT-DYNAMIC-READ-OK")
+NY
+}
+
+shape module_global_same_leaf_two_owners {
+  family "runtime/modules"
+  generator "embedded"
+  features ["ny", "modules", "globals", "imports"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "MODULE-GLOBAL-SAME-LEAF-OK"
+  source ny <<'NY'
+use core
+
+;; Two state modules each own a global named `zq_blend`. A leaf-only lookup
+;; is ambiguous, so a third module using the bare name through its import
+;; stopped addressing a cell: reads folded to an initializer and stores were
+;; dropped. The Vulkan renderer lost its text blend mode this way, because
+;; the GL state module keeps globals with the same names.
+module state_a(zq_blend, zq_mode){
+   mut zq_blend = 0
+   mut zq_mode = 0
+}
+module state_b(zq_blend, zq_mode){
+   mut zq_blend = 7
+   mut zq_mode = 12
+}
+module user_a(set_a, sum_a){
+   use state_a as sa
+   fn set_a(int blend = 0, int mode = 12) bool {
+      if zq_blend == blend && zq_mode == mode { return false }
+      zq_blend = blend
+      zq_mode = mode
+      true
+   }
+   fn sum_a() int { zq_blend * 100 + zq_mode }
+}
+module user_b(set_b, sum_b){
+   use state_b
+   fn set_b(int blend) bool {
+      zq_blend = blend
+      true
+   }
+   fn sum_b() int { zq_blend * 100 + zq_mode }
+}
+
+assert(user_a.sum_a() == 0 && user_b.sum_b() == 712, "each user starts from its own module's initializers")
+assert(user_a.set_a(2, 12), "a changed value is stored")
+assert(user_a.sum_a() == 212, "the store is visible to a later read in the importing module")
+assert(user_b.sum_b() == 712, "the other owner is untouched")
+assert(!user_a.set_a(2, 12), "an unchanged value compares equal")
+user_b.set_b(3)
+assert(user_b.sum_b() == 312 && user_a.sum_a() == 212, "the second owner updates independently")
+;; Qualified reads from the root program pick the spelled owner's cell.
+assert(state_a.zq_blend == 2 && state_a.zq_mode == 12, "state_a's cells")
+assert(state_b.zq_blend == 3 && state_b.zq_mode == 12, "state_b's cells")
+print("MODULE-GLOBAL-SAME-LEAF-OK")
+NY
+}
+
+shape module_imported_global_receiver {
+  family "runtime/modules"
+  generator "regression"
+  features ["ny", "modules", "globals", "methods"]
+  template ny-test-case
+  flags "--native-only"
+  timeout 180
+  expect compile_and_run
+  expect_message "IMPORTED-GLOBAL-RECEIVER-OK"
+  source ny <<'NY'
+use core
+use core.os (env, file_remove, file_write, pid, run_capture, temp_dir)
+
+;; A typed list global declared in another module file has no top-level
+;; binding in the importing file. Native lowering took such a bare target
+;; for a module namespace and dropped it from the arguments, so
+;; `cmds = cmds.append(c)` became the one-argument `list.append` and failed
+;; to compile as an undefined symbol (the engine's post-load commands).
+def ny = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(ny) && ny.len > 0, "full compiler is available")
+def dir = temp_dir() + "/ny-global-receiver-" + to_str(pid())
+def state_path = dir + "/grstate.ny"
+def user_path = dir + "/gruser.ny"
+def main_path = dir + "/main.ny"
+run_capture(["mkdir", "-p", dir], [], nil, false)
+defer {
+   file_remove(state_path)
+   file_remove(user_path)
+   file_remove(main_path)
+}
+def state_src = "module grstate *\nuse core\nmut list _gr_cmds = []\n"
+def user_src = "module gruser(run)\nuse core\nuse grstate\nfn setup(dict opts) {\n   _gr_cmds = opts.get(\"cmds\", [])\n   for c in [\"a\", \"b\"] { _gr_cmds = _gr_cmds.append(c) }\n}\nfn run() int {\n   setup({\"cmds\": [\"x\"]})\n   if _gr_cmds.len > 0 { _gr_cmds = _gr_cmds.append(\"tail\") }\n   _gr_cmds.len\n}\n"
+def main_src = "use core\nuse gruser (run)\nprint(\"count\", run())\n"
+assert(is_ok(file_write(state_path, state_src)), "write state module")
+assert(is_ok(file_write(user_path, user_src)), "write user module")
+assert(is_ok(file_write(main_path, main_src)), "write main")
+for route in [["--native-only"], ["--native-only", "-O2"], ["--native-backend=llvm", "--jit"], ["--run=aot"]] {
+   mut args = [ny]
+   for flag in route { args = args.append(flag) }
+   def out = run_capture(args.append(main_path), [], nil, false)
+   def text = to_str(out.get("stdout", ""))
+   assert(out.get("code", 127) == 0 && text.contains("count 4"), "route " + to_str(route) + " -> " + text + to_str(out.get("stderr", "")))
+}
+print("IMPORTED-GLOBAL-RECEIVER-OK")
+NY
+}
+
+shape module_init_entry_result {
+  family "runtime/modules"
+  generator "embedded"
+  features [module initializer entry native]
+  template ny-test-case
+  flags_matrix "--native-only --native-backend=x86_64 -O0; --native-only --native-backend=x86_64 -O3; --native-backend=llvm -O0"
+  expect compile_and_run
+  source ny <<'NY'
+module initializer_only(values, fraction)
+mut values = [11, 22, 33]
+mut fraction = 1.25
+NY
+}
+
+shape module_list_get_float_sum {
+  family "runtime/compiler"
+  generator "embedded"
+  features ["ny", "codegen"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "MODULE-LIST-GET-FLOAT-SUM-OK"
+  source ny <<'NY'
+use core
+module tk(
+   g,
+){
+   fn g(int i) f64 {
+      def xs = [0.5, 1.5, 2.5, 3.5, 4.5]
+      xs.get(i + 1, 0.0) + xs.get(i * 2, 0.0)
+   }
+}
+assert(tk.g(1) == 5.0, "sum of two float list reads")
+print("MODULE-LIST-GET-FLOAT-SUM-OK")
+NY
+}
+
+shape module_list_of_dicts_index {
+  family "runtime/compiler"
+  generator "embedded"
+  features ["ny", "codegen"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "MODULE_LIST_OF_DICTS_INDEX_OK"
+  source ny <<'NY'
+use core
+module prod(
+   rows,
+){
+   fn rows() list { [{"n": 1}, {"n": 2}] }
+}
+module cons(
+   second_n,
+){
+   fn second_n() int {
+      def xs = prod.rows()
+      mut i = 1
+      def v = xs[i]
+      int(v.get("n", -1))
+   }
+}
+assert(cons.second_n() == 2, "indexing a list of dicts from another module")
+print("MODULE_LIST_OF_DICTS_INDEX_OK")
+NY
+}
+
+shape module_mat4_mul_into_clone {
+  family "runtime/compiler"
+  generator "embedded"
+  features ["ny", "codegen"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "MODULE_MAT4_MUL_INTO_CLONE_OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.geometry.matrix
+module mm(
+   build,
+){
+   use core.os.render.viewer.geometry.matrix
+   fn build() list {
+      def a = mat4_translate(1.0, 2.0, 3.0)
+      def b = mat4_scale(2.0, 2.0, 2.0)
+      def m = mat4_identity()
+      mat4_mul_into(a, b, m)
+      def rec = [0, 0, 0]
+      mut rec2 = clone(rec)
+      rec2[1] = m
+      rec2
+   }
+}
+def r = mm.build()
+assert(float(r[1][2]) == 2.0, "mat4_mul_into result stored in a clone")
+print("MODULE_MAT4_MUL_INTO_CLONE_OK")
+NY
+}
+
+shape module_max_float {
+  family "runtime/compiler"
+  generator "embedded"
+  features ["ny", "codegen"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "MODULE_MAX_FLOAT_OK"
+  source ny <<'NY'
+use core
+module mx(
+   f,
+){
+   fn f(any x) f64 { max(1.0, float(x)) }
+}
+assert(mx.f(5) == 5.0 && mx.f(0) == 1.0, "max inside a module")
+print("MODULE_MAX_FLOAT_OK")
+NY
+}
+
+shape module_member_leaf_collision {
+  ci windows-skip
+  family "runtime/modules"
+  generator "embedded"
+  features ["ny", "modules", "imports", "effects", "intrinsics"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "MODULE-MEMBER-LEAF-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.effects.postfx as fx
+
+;; `alias.name` must reach the module's own `name`, never another module's
+;; function or a runtime intrinsic with the same leaf:
+;; - the effect pass resolved `lm.detach()` inside a function to core.os's
+;;   thread detach (its import aliases were not bound yet), failing the
+;;   effect policy;
+;; - a stdlib module's `color` lowered to the terminal intrinsic `color`;
+;; - `fx.EFFECTS.len` became the function value `core.any.len` (a pointer
+;;   on native, 0 on LLVM), and a loop bounded by it ran away;
+;; - `initmod.PAIR` is a folded `def` that calls another module's function;
+;;   read through an alias, that function was never emitted (native:
+;;   unresolved symbol, LLVM: crash);
+;; - a module's own `extern "" { fn dup(i32) i32 }` lost to the `def dup`
+;;   in core.mem's self-test and was called as a dynamic value.
+module leafmod(detach, color, NAMES){
+   fn detach() str { "leafmod.detach" }
+   fn color(str n) str { "leafmod.color " + n }
+   def NAMES = ["a", "b", "c"]
+}
+use leafmod as lm
+
+module makermod(mk){
+   fn mk(f64 a, f64 b) list { [a, b] }
+}
+module initmod(PAIR){
+   use makermod as mm
+   def PAIR = mm.mk(0.5, 0.25)
+}
+use initmod as im
+
+module externmod(dup_ok){
+   extern "" {
+      fn dup(i32 fd) i32
+      fn close(i32 fd) i32
+   }
+   fn dup_ok() bool {
+      def int fd = dup(1)
+      def bool ok = fd > 2
+      close(fd)
+      ok
+   }
+}
+use externmod as xm
+
+fn in_function() int {
+   assert(lm.detach() == "leafmod.detach", "detach in a function")
+   assert(lm.color("x") == "leafmod.color x", "color in a function")
+   assert(lm.NAMES.len == 3, "module list length in a function")
+   assert(fx.EFFECTS.len == 8, "stdlib module list length in a function")
+   mut int n = 0
+   mut int i = 0
+   while i < fx.EFFECTS.len {
+      n += 1
+      i += 1
+   }
+   n
+}
+
+assert(lm.detach() == "leafmod.detach", "detach at top level")
+assert(lm.NAMES.len == 3 && fx.EFFECTS.len == 8, "module list lengths at top level")
+assert(in_function() == 8, "loop bounded by an imported list length")
+assert(xm.dup_ok(), "a module's extern wins over another module's same-named value")
+assert(float(im.PAIR[0]) == 0.5 && float(im.PAIR[1]) == 0.25, "folded def initializer calls are emitted")
+print("MODULE-MEMBER-LEAF-OK")
+NY
+}
+
+shape module_qualified_call_over_extern {
+  family "runtime/compiler"
+  generator "embedded"
+  features ["ny", "codegen"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "MODULE-QUALIFIED-CALL-OVER-EXTERN-OK"
+  source ny <<'NY'
+use core
+use core.os.render.window
+module pal2(
+   close,
+   hide,
+   handle_key,
+){
+   fn close(any st) int { 42 }
+   fn hide(any st) int { 7 }
+   fn handle_key(any st, int k) any { {"k": k} }
+}
+def r1 = pal2.close(0)
+def r2 = pal2.handle_key(0, 5)
+assert(r1 == 42 && is_dict(r2) && r2.get("k", 0) == 5 && pal2.hide(0) == 7, "qualified calls bind to the module")
+print("MODULE-QUALIFIED-CALL-OVER-EXTERN-OK")
+NY
+}
+
+shape module_raw_int_representation {
+  family "runtime/modules"
+  generator "regression"
+  features ["ny", "module", "abi", "boxing", "ternary"]
+  template ny-test-case
+  timeout 180
+  expect compile_and_run
+  expect_stdout "MODULE-RAW-INT-OK"
+  source ny <<'NY'
+use core
+use core.os (file_write, file_remove, pid, run_capture, temp_dir)
+use core.os.fs (make_dir)
+
+;; Imported modules are not fully annotated by the semantic pass, so code
+;; there exercises the lowering's own representation choices:
+;;  - unary minus was labelled tagged, a ternary joining it with a raw arm
+;;    was unboxed again on return, and odd results were halved (783 -> 391);
+;;  - `for k in [0, 1]` bound raw ints that int(k) decoded again (1 -> 0);
+;;  - list literals must tag raw integer locals (glTF covers the dict case).
+
+def compiler = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(compiler) && compiler.len > 0, "runner provides the compiler")
+def dir = temp_dir() + "/ny-module-raw-int-" + to_str(pid())
+make_dir(dir)
+def module_src = "module rawmod(run, lowest)\nuse core\n" +
+   "fn lowest(list rows) list {\n   mut c = int(rows.get(1).get(1))\n   mut k = 1\n" +
+   "   while k < rows.len {\n      c = min(c, int(rows.get(k).get(1)))\n      k += 1\n   }\n   [99, c]\n}\n" +
+   "fn scale(int v) int {\n   def n = v * 1280\n   n >= 0 ? (n + 1024) / 2048 : -((-n + 1024) / 2048)\n}\n" +
+   "fn run() list {\n   mut rows = []\n   for k in [0, 2] { rows = rows.append([1251 + int(k), 0]) }\n" +
+   "   mut out = []\n   mut i = 0\n   while i < rows.len {\n      def p = rows.get(i)\n" +
+   "      out = out.append(scale(int(p.get(0))))\n      i += 1\n   }\n   out\n}\n"
+assert(is_ok(file_write(dir + "/rawmod.ny", module_src)), "write module")
+assert(is_ok(file_write(dir + "/main.ny", "use core\nuse rawmod\nprint(rawmod.run())\n" +
+   "print(rawmod.lowest([[0, 0], [1, 3], [2, 5]]))\n")), "write main")
+for route in [["--native-only"], ["--native-backend=llvm"]] {
+   mut args = [compiler]
+   for flag in route { args = args.append(flag) }
+   args = args.append("main.ny")
+   def result = run_capture(["sh", "-c", "cd '" + dir + "' && exec \"$@\"", "sh"] + args, [], nil, false)
+   def out = to_str(result.get("stdout", ""))
+   assert(int(result.get("code", 127)) == 0, "module program runs: " + out + to_str(result.get("stderr", "")))
+   assert(out.contains("[782, 783]"), to_str(route) + " keeps raw ints across the module boundary: " + out)
+   ;; A loop-carried min() local stored in a list literal keeps its value
+   ;; (3, not 1).
+   assert(out.contains("[99, 3]"), to_str(route) + " list literal keeps a raw local: " + out)
+}
+file_remove(dir + "/rawmod.ny")
+file_remove(dir + "/main.ny")
+print("MODULE-RAW-INT-OK")
+NY
+}
+
+shape module_unary_neg_ternary_raw {
+  family "runtime/modules"
+  generator "regression"
+  features ["ny", "modules", "ternary", "abi"]
+  template ny-test-case
+  flags "--native-only"
+  timeout 180
+  expect compile_and_run
+  expect_message "UNARY-NEG-TERNARY-OK"
+  source ny <<'NY'
+use core
+use core.os (env, file_remove, file_write, pid, run_capture, temp_dir)
+
+;; In an imported module file the HM facts that classify `-a` are not
+;; available to the native lowering, so `a < 0 ? -a : a` joined a RAW arm
+;; with an UNKNOWN one and the result went through the low-bit tag guess:
+;; every odd result came back halved on the JIT routes (7 -> 3), which broke
+;; FreeType-style fixed-point helpers (FT_DivFix) and silently scaled glyphs.
+def ny = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(ny) && ny.len > 0, "full compiler is available")
+def dir = temp_dir() + "/ny-neg-ternary-" + to_str(pid())
+def mod_path = dir + "/negmod.ny"
+def main_path = dir + "/main.ny"
+run_capture(["mkdir", "-p", dir], [], nil, false)
+defer {
+   file_remove(mod_path)
+   file_remove(main_path)
+}
+def mod_src = "module negmod(absmul, divfix)\nuse core\nfn absmul(int a, int b) int {\n   def ua = a < 0 ? -a : a\n   ua * 10 + b\n}\nfn divfix(int a, int b) int {\n   mut s = 1\n   mut ua = a\n   if ua < 0 {\n      ua = -ua\n      s = -s\n   }\n   def q = ((ua << 16) + (b >> 1)) / b\n   s < 0 ? -q : q\n}\n"
+def main_src = "use core\nuse core.os (env)\nuse negmod\ndef k = env(\"NEG_K\").len\nprint(negmod.absmul(7 * k, 3), negmod.absmul(-7 * k, 3), negmod.divfix(7 * k, 3), negmod.divfix(-7 * k, 3), negmod.divfix(1024 * k, 1000))\n"
+assert(is_ok(file_write(mod_path, mod_src)), "write module")
+assert(is_ok(file_write(main_path, main_src)), "write main")
+def want = "73 73 152917 -152917 67109"
+for route in [["--native-only"], ["--native-only", "-O2"], ["--native-backend=llvm", "--jit"], ["--run=aot"]] {
+   mut args = [ny]
+   for flag in route { args = args.append(flag) }
+   def out = run_capture(["env", "NEG_K=x"] + args.append(main_path), [], nil, false)
+   def text = to_str(out.get("stdout", ""))
+   assert(out.get("code", 127) == 0 && text.contains(want), "route " + to_str(route) + " -> " + text + to_str(out.get("stderr", "")))
+}
+print("UNARY-NEG-TERNARY-OK")
+NY
+}

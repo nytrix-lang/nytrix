@@ -252,8 +252,10 @@ static void ny_progress_trim_visible(char *line, size_t line_capacity,
       clen = 3;
     else if ((c & 0xf8) == 0xf0)
       clen = 4;
-    /* A byte-limited name or prefix may end in a partial UTF-8 glyph.
-     * Never copy that fragment (or consume a following escape as part of it). */
+    /*
+     * A byte-limited name or prefix may end in a partial UTF-8 glyph.
+     * Never copy that fragment (or consume a following escape as part of it).
+     */
     size_t avail = 1;
     while (avail < clen && (s[avail] & 0xc0) == 0x80)
       avail++;
@@ -499,8 +501,10 @@ static void ny_progress_render_node(ny_progress_render_t *r,
       int filled = (int)((done * (size_t)barw) / node->total);
       if (filled > barw)
         filled = barw;
-      /* Every Unicode bar cell is three bytes; reserve a separate NUL
-       * even when all cells are filled or all cells are empty. */
+      /*
+       * Every Unicode bar cell is three bytes; reserve a separate NUL
+       * even when all cells are filled or all cells are empty.
+       */
       char bf[NY_PROGRESS_BAR_MAX_WIDTH * (sizeof("━") - 1) + 1] = {0};
       char be[sizeof(bf)] = {0};
       size_t p = 0, q = 0;

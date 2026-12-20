@@ -42,24 +42,24 @@ fn create_scene(int seed) dict {
    ;; the procedural vertex stream; parts_model_baked remains false so the
    ;; regular per-scene fit transform is applied exactly once at draw time.
    {"scene_name":"Foliage #"+to_str(seed),
-    "gltf_path":"foliage:"+to_str(seed),
-    ;; Minimal catalog metadata keeps standard scene/editor controls enabled;
-    ;; there is no external glTF file or glTF material owner to release.
-    "gltf_data":{"scene_index":0,"gltf":{"scene":0,
-       "scenes":[{"name":"Procedural foliage","nodes":[]}],
-       "nodes":[],"meshes":[],"materials":[],"animations":[],"cameras":[]}},
-    "procedural_kind":"voxel-foliage","procedural_seed":seed,
-    "procedural_seed_bytes":4,
-    "procedural_occupied":built.get("occupied",0),
-    "procedural_faces":built.get("faces",0),
-    "parts":[part],"parts_count":1,"has_blend":false,"has_optical":false,
-    "min":bounds_min,"max":bounds_max,
-    "fit_scale":72.0/22.0,"fit_tx":0.0,"fit_ty":0.0,"fit_tz":0.0,
-    "fit_applied":true,"parts_model_baked":false,"gpu_model_baked":false,
-    "fit_world_min":[-540.0/22.0,0.0,-540.0/22.0],
-    "fit_world_max":[540.0/22.0,72.0,540.0/22.0],
-    "fit_target_x":0.0,"fit_target_y":36.0,"fit_target_z":0.0,
-    "fit_cam_x":96.0,"fit_cam_y":71.0,"fit_cam_z":114.0,
-    "fit_cam_yaw":-40.0,"fit_cam_pitch":-13.0,
-    "fit_cam_fov":65.0,"fit_cam_aspect":16.0/9.0}
+      "gltf_path":"foliage:"+to_str(seed),
+      ;; Minimal catalog metadata keeps standard scene/editor controls enabled;
+      ;; there is no external glTF file or glTF material owner to release.
+      "gltf_data":{"scene_index":0,"gltf":{"scene":0,
+            "scenes":[{"name":"Procedural foliage","nodes":[]}],
+            "nodes":[],"meshes":[],"materials":[],"animations":[],"cameras":[]}},
+      "procedural_kind":"voxel-foliage","procedural_seed":seed,
+      "procedural_seed_bytes":4,
+      "procedural_occupied":built.get("occupied",0),
+      "procedural_faces":built.get("faces",0),
+      "parts":[part],"parts_count":1,"has_blend":false,"has_optical":false,
+      "min":bounds_min,"max":bounds_max,
+      "fit_scale":72.0/22.0,"fit_tx":0.0,"fit_ty":0.0,"fit_tz":0.0,
+      "fit_applied":true,"parts_model_baked":false,"gpu_model_baked":false,
+      "fit_world_min":[-540.0/22.0,0.0,-540.0/22.0],
+      "fit_world_max":[540.0/22.0,72.0,540.0/22.0],
+      "fit_target_x":0.0,"fit_target_y":36.0,"fit_target_z":0.0,
+      "fit_cam_x":96.0,"fit_cam_y":71.0,"fit_cam_z":114.0,
+      "fit_cam_yaw":-40.0,"fit_cam_pitch":-13.0,
+      "fit_cam_fov":65.0,"fit_cam_aspect":16.0/9.0}
 }

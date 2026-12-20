@@ -102,6 +102,7 @@ for i in range(5) {
    assert(load8(pixels,4*(120*320+160))>100 && load8(pixels,0)<10,"Hiz-only path preserves visible result")
    free(pixels)
 }
+
 ;; A camera move must not make the just-recorded VP validate the previous
 ;; completed depth image, even when the opaque scene revision is unchanged.
 def shifted_vp=[0.00625,0.0,0.0,0.0,0.0,-0.0083333333,0.0,0.0,0.0,0.0,1.0,0.0,-0.8,1.0,0.1,1.0]
@@ -126,6 +127,7 @@ for i in range(128) {
       store16(mi,3+j,2*(384+3*i+j))
    }
 }
+
 def clustered=gfx.mesh_create_indexed(mv,6,mi,768,{"clustered":true,"mesh_tasks":false,"unlit":true,"no_cull":true})
 assert(is_dict(clustered) && meshlets.meshlet_count(clustered.get("meshlet_data",0))==2,"two real indexed meshlets")
 def live_scene={}
@@ -159,7 +161,9 @@ for i in range(5) {
       free(pixels)
    }
 }
+
 print("HZB-INDEXED-CULL baseline="+to_str(baseline_triangles)+" culled="+to_str(culled_triangles))
+
 ;; A frame with no prepass must ignore a still resident depth pyramid, even
 ;; though the view/projection and static geometry have not changed.
 assert(gfx.begin_frame_clear(gfx.BLACK),"frame without HZB prepass")
@@ -169,6 +173,7 @@ gfx.set_model_matrix(ident)
 assert(gfx.draw_mesh(clustered),"full mesh visible without prepass")
 assert(gfx.end_frame(),"submit without HZB prepass")
 assert(int(vk.frame_stats().get("triangles",-1))==256,"uncertified frame retains every meshlet")
+
 ;; Revision changes invalidate prior GPU depth without needing a GPU wait.
 live_scene["geometry_revision"]=1
 assert(gfx.begin_frame_clear(gfx.BLACK),"edited scene frame")
@@ -191,7 +196,6 @@ assert(gfx.end_frame(),"submit masked frame")
 free(baseline_pixels)
 assert(gfx.mesh_destroy(clustered),"release indexed meshlets")
 free(mi) free(mv)
-
 free(ref) free(wide)
 vk.wait_idle()
 vk.destroy_static_buffer(b)

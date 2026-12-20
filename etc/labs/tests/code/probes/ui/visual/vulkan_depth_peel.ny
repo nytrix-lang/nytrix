@@ -31,6 +31,7 @@ for i in range(2) {
    store16(idx,b,j*2) store16(idx,b+1,(j+1)*2) store16(idx,b+2,(j+2)*2)
    store16(idx,b,(j+3)*2) store16(idx,b+2,(j+4)*2) store16(idx,b+3,(j+5)*2)
 }
+
 def opts=dict(4)
 opts["no_cull"]=true
 opts["unlit"]=true
@@ -70,6 +71,7 @@ for frame in range(2) {
          "same-frame peel stable, skipped following prepass does not retain prior marker")
    }
 }
+
 vk.wait_idle()
 assert(gfx.mesh_destroy(m),"release mesh")
 free(idx) free(v)

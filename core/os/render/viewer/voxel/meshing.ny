@@ -118,7 +118,7 @@ fn _sweep(ptr grid,int nx,int ny,int nz,ptr mask,ptr colors,bool greedy,bool amb
 fn build(ptr grid,int nx,int ny,int nz,list palette,bool greedy=true,bool ambient=true,bool static_gpu=false,list origin=[0.0,0.0,0.0],f64 size=1.0) dict {
    "Opaque byte material IDs (0=air), ABGR palette, exact-size mesh and surface counters."
    if !grid || nx<1 || ny<1 || nz<1 || nx>96 || ny>96 || nz>96 ||
-      nx*ny*nz>262144 || palette.len<2 || palette.len>256 || origin.len!=3 || !(size>0.0 && size<=1000.0) { return {} }
+   nx*ny*nz>262144 || palette.len<2 || palette.len>256 || origin.len!=3 || !(size>0.0 && size<=1000.0) { return {} }
    mut int occupied=0
    for i in range(nx*ny*nz) {
       def int kind=int(load8(grid,i))

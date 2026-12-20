@@ -18,6 +18,7 @@ for i in range(6) {
    def p=pts[i]
    gfx.push_vertex(v+64*i,float(p[0]),float(p[1]),float(p[2]),0.0,0.0,0xffffffff,0,0.0,1.0,0.0)
 }
+
 def dict opts={"vc_mode":1,"unlit":false,"no_cull":true}
 mut mesh=gfx.mesh_create_cpu(v,6,false,opts)
 mesh["material_slab"]=ru.pack_material_slab({"base_color_u32":0xffffffff,"material_u32":0x14ff,"double_sided":true})
@@ -32,6 +33,7 @@ store32(dense,T*R,0) store32(dense,T*R,4)
 store32(dense,R,8) store32(dense,T,12)
 store64_f64(dense,1.0,16)
 def empty=gfx.texture_create_rgba(T*R,T*R,dense+48,37,0)
+
 ;; Empty space between the mirror and a red/blue radiance wall exercises
 ;; the large-block skip before the first occupied fine cell.
 for z in range(R) {
@@ -41,6 +43,7 @@ for z in range(R) {
       store32(dense+48,c,4*(x+(z%T)*R+T*R*int(z/T)*R))
    }
 }
+
 def packed=ray.pack_atlas(dense)
 assert(packed,"packed atlas")
 def legacy=gfx.texture_create_rgba(T*R,T*R,dense+48,37,0)
@@ -83,6 +86,7 @@ for i in range(W*H) {
    if different { changed+=1 }
    if unequal { mismatch+=1 }
 }
+
 print("VOXEL-PALETTE-GPU changed="+to_str(changed)+" mismatch="+to_str(mismatch)+" max_error="+to_str(max_error))
 assert(changed>1000 && mismatch==0,"packed reflection matches legacy on actual lit pixels")
 gfx.renderer_set_voxel_irradiance(-1,0,0,[])

@@ -148,11 +148,11 @@ fn buffer_rows(dict s) list { docs.picker_rows(s.get("editorDocuments",{}),int(s
 
 fn _root_rows(dict s) list {
    [["File and preview actions","group:f","f",context_name(s)+" commands","prefix"],
-    ["Buffers and project","group:x","x","Switch, reveal or browse documents","prefix"],
-    ["Open buffers","buffers","b","Search the real editor session","buffer"],
-    ["Workspaces and panes","group:w","w","Navigate Files, System sections and editor","prefix"],
-    ["Help and keys","group:h","h","Explore current commands and shortcuts","prefix"],
-    ["All commands","commands","SPC","Fuzzy-search the current workspace","help"]]
+      ["Buffers and project","group:x","x","Switch, reveal or browse documents","prefix"],
+      ["Open buffers","buffers","b","Search the real editor session","buffer"],
+      ["Workspaces and panes","group:w","w","Navigate Files, System sections and editor","prefix"],
+      ["Help and keys","group:h","h","Explore current commands and shortcuts","prefix"],
+      ["All commands","commands","SPC","Fuzzy-search the current workspace","help"]]
 }
 
 fn visible(dict s) bool { pal.is_open(s.get("commandCenter",{})) }

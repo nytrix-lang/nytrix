@@ -37,7 +37,7 @@ fn hit(dict s,f64 x,f64 y) list {
    def r=s.get("piano_rect",[])
    if r.len!=8 || !_same_context(s.get("piano_context",[]),_context(s)) { return [-1,-1] }
    if float(r[5])<=0.0 || float(r[7])<=0.0 || x<float(r[0]) || y<float(r[1]) ||
-      x>=float(r[0])+float(r[2]) || y>=float(r[1])+float(r[3]) { return [-1,-1] }
+   x>=float(r[0])+float(r[2]) || y>=float(r[1])+float(r[3]) { return [-1,-1] }
    def int step=int(r[4])+int((x-float(r[0]))/float(r[5]))
    def int pitch=int(r[6])-int((y-float(r[1]))/float(r[7]))
    if step<0 || step>=session.step_count(s) || pitch<1 || pitch>127 { return [-1,-1] }

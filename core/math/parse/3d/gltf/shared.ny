@@ -961,6 +961,9 @@ fn _gltf_pointer_material_target(any pointer) any {
    && to_str(parts[4]) == "roughnessFactor"{
       return {"material": mat_idx, "kind": "roughnessFactor"}
    }
+   if parts.len==6 && parts[3]=="extensions" && parts[4]=="KHR_materials_emissive_strength" && parts[5]=="emissiveStrength" {
+      return {"material":mat_idx,"kind":"emissiveStrength"}
+   }
    if to_str(parts[3]) == "emissiveFactor" { return {"material": mat_idx, "kind": "emissiveFactor"} }
    if to_str(parts[3]) == "alphaCutoff" { return {"material": mat_idx, "kind": "alphaCutoff"} }
    mut ktt_idx = -1

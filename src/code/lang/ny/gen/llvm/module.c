@@ -2399,6 +2399,64 @@ static void ny_add_import_aliases_from_full_scoped_weak(codegen_t *cg,
   ny_add_import_aliases_from_full_weak(cg, user_use, full_name);
 }
 
+/*
+ * True when `target` names a symbol of one of the implicit bare-core surface
+ * modules (core.str.lower and friends).
+ */
+static bool ny_target_in_bare_core_surface(const char *target) {
+  if (!target)
+    return false;
+  for (size_t mi = 0; mi < sizeof(k_core_bare_surface_modules) /
+                               sizeof(k_core_bare_surface_modules[0]);
+       ++mi) {
+    const char *mod = k_core_bare_surface_modules[mi];
+    size_t n = strlen(mod);
+    /* The symbol's own module must be the surface module (no deeper path). */
+    if (strncmp(target, mod, n) == 0 && target[n] == '.' &&
+        !strchr(target + n + 1, '.'))
+      return true;
+  }
+  return false;
+}
+
+/*
+ * An explicit `use some.module` names its exports on purpose, so one of them
+ * must beat a same-named symbol that only arrived through the implicit
+ * bare-core surface (`use core` brings core.str.lower; `use
+ * core.math.schedule` then exports its own `lower`).  Two explicit modules
+ * that clash keep the existing first-wins weak behavior.
+ */
+static void ny_add_explicit_import_alias_from_full(codegen_t *cg,
+                                                   bool user_use,
+                                                   const char *used_module,
+                                                   const char *full_name) {
+  const char *leaf = ny_name_leaf(full_name);
+  /* Only symbols the used module defines itself take priority; re-exported
+   * children keep the weak first-wins rule. */
+  size_t used_len = used_module ? strlen(used_module) : 0;
+  bool own_module = leaf && used_len && leaf > full_name + 1 &&
+                    (size_t)(leaf - full_name - 1) == used_len &&
+                    strncmp(full_name, used_module, used_len) == 0;
+  if (cg && leaf && *leaf && own_module && !(cg->current_module_name &&
+                               *cg->current_module_name) &&
+      !ny_target_in_bare_core_surface(full_name)) {
+    size_t n = strlen(leaf);
+    uint64_t h = ny_hash_name(leaf, n);
+    for (int pass = 0; pass < 2; ++pass) {
+      bool user_only = pass == 1;
+      if (user_only && !user_use)
+        break;
+      const char *cur = ny_lookup_import_alias_indexed(cg, user_only, leaf, n, h);
+      if (cur && strcmp(cur, full_name) != 0 &&
+          ny_target_in_bare_core_surface(cur))
+        ny_push_import_alias_unique_ex_hashed(cg, user_only, leaf, n, h,
+                                              full_name, true);
+    }
+  }
+  ny_add_import_aliases_from_full_scoped_weak(cg, user_use, full_name);
+}
+
+
 void process_default_core_imports(codegen_t *cg) {
   if (!cg)
     return;
@@ -2541,8 +2599,7 @@ void process_use_imports(codegen_t *cg, stmt_t *s) {
           if (!module_leaf || !export_leaf ||
               strcmp(module_leaf, export_leaf) != 0)
             ny_add_module_alias_from_full_if_module(cg, exports->data[i]);
-          ny_add_import_aliases_from_full_scoped_weak(cg, user_use,
-                                                      export_target);
+          ny_add_explicit_import_alias_from_full(cg, user_use, mod, export_target);
         }
       }
       free(mod);
@@ -4327,13 +4384,12 @@ static void ny_export_aliased_symbol(codegen_t *cg, stmt_t *mod,
     ny_copy_exported_global(cg, alias, gb);
 }
 
-static void process_exports_inner(codegen_t *cg, const char *mod_name,
-                                  stmt_t *child) {
+static void process_exports_inner(codegen_t *cg, stmt_t *mod,
+                                  const char *mod_name, stmt_t *child) {
   if (child->kind == NY_S_EXPORT) {
     if (child->as.exprt.is_internal)
       return;
     for (size_t j = 0; j < child->as.exprt.names.len; ++j) {
-      stmt_t *mod = ny_module_lookup_stmt_by_name(cg, mod_name);
       ny_export_aliased_symbol(cg, mod, child->as.exprt.names.data[j]);
     }
   } else if (child->kind == NY_S_MODULE) {
@@ -4342,18 +4398,18 @@ static void process_exports_inner(codegen_t *cg, const char *mod_name,
     bool truthy = false;
     if (ny_eval_comptime_if(cg, child, &truthy)) {
       if (truthy) {
-        process_exports_inner(cg, mod_name, child->as.iff.conseq);
+        process_exports_inner(cg, mod, mod_name, child->as.iff.conseq);
       } else if (child->as.iff.alt) {
-        process_exports_inner(cg, mod_name, child->as.iff.alt);
+        process_exports_inner(cg, mod, mod_name, child->as.iff.alt);
       }
     } else {
-      process_exports_inner(cg, mod_name, child->as.iff.conseq);
+      process_exports_inner(cg, mod, mod_name, child->as.iff.conseq);
       if (child->as.iff.alt)
-        process_exports_inner(cg, mod_name, child->as.iff.alt);
+        process_exports_inner(cg, mod, mod_name, child->as.iff.alt);
     }
   } else if (child->kind == NY_S_BLOCK) {
     for (size_t i = 0; i < child->as.block.body.len; ++i)
-      process_exports_inner(cg, mod_name, child->as.block.body.data[i]);
+      process_exports_inner(cg, mod, mod_name, child->as.block.body.data[i]);
   }
 }
 
@@ -4363,8 +4419,9 @@ void process_exports(codegen_t *cg, stmt_t *s) {
   const char *prev_mod = cg->current_module_name;
   cg->current_module_name = s->as.module.name;
   const char *mod_name = s->as.module.name;
+  stmt_t *mod = ny_module_lookup_stmt_by_name(cg, mod_name);
   for (size_t i = 0; i < s->as.module.body.len; ++i) {
-    process_exports_inner(cg, mod_name, s->as.module.body.data[i]);
+    process_exports_inner(cg, mod, mod_name, s->as.module.body.data[i]);
   }
   cg->current_module_name = prev_mod;
 }

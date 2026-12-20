@@ -10,7 +10,9 @@ use core.os.render.viewer.toolkit.gui as gui
 use core.os.render.viewer.toolkit.graph as graph
 
 fn _clamp(f64 v,f64 lo,f64 hi) f64 { v<lo ? lo : (v>hi ? hi : v) }
+
 fn _min(f64 a,f64 b) f64 { a<b ? a : b }
+
 fn _max(f64 a,f64 b) f64 { a>b ? a : b }
 
 fn key(f64 time,f64 value,int mode=2) dict {
@@ -42,8 +44,11 @@ fn _cubic(f64 a,f64 b,f64 c,f64 d,f64 u) f64 {
 }
 
 fn _out_x(dict a,dict b) f64 { float(a["time"])+_min(float(a["out_dx"]),(float(b["time"])-float(a["time"]))*0.5) }
+
 fn _in_x(dict a,dict b) f64 { float(b["time"])-_min(float(b["in_dx"]),(float(b["time"])-float(a["time"]))*0.5) }
+
 fn _out_y(dict a) f64 { _clamp(float(a["value"])+float(a["out_dy"]),0.0,1.0) }
+
 fn _in_y(dict b) f64 { _clamp(float(b["value"])+float(b["in_dy"]),0.0,1.0) }
 
 fn _segment(dict a,dict b,f64 t) f64 {
@@ -121,8 +126,11 @@ fn _hit_style() dict {
 }
 
 fn _px(list plot,f64 t) f64 { float(plot[0])+float(plot[2])*t }
+
 fn _py(list plot,f64 v) f64 { float(plot[1])+float(plot[3])*(1.0-v) }
+
 fn _t(list plot,f64 x) f64 { (x-float(plot[0]))/float(plot[2]) }
+
 fn _v(list plot,f64 y) f64 { 1.0-(y-float(plot[1]))/float(plot[3]) }
 
 fn _screen_points(list keys,list plot) list {

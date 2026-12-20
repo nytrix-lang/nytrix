@@ -782,6 +782,76 @@ static bool jt_hoist_branch_consts(nyr_func_t *f) {
  * fact range that leaves room for the step.  The exit block must be free of
  * PHIs, because the threaded edge would otherwise need new incoming values.
  */
+static bool jt_noninc_phi_max(const nyr_func_t *f, const int *defs, int v,
+                              int64_t *out_max, int *visited, int depth) {
+  if (depth > 8 || v < 0 || v >= f->next_value || defs[v] < 0)
+    return false;
+  for (int i = 0; i < depth; ++i)
+    if (visited[i] == v)
+      return true; /* Cycle edge already guarded below. */
+  const nyr_inst_t *d = &f->data[defs[v]];
+  if (d->op == NYIR_CONST_I64) {
+    *out_max = d->imm;
+    return true;
+  }
+  if (d->op == NYIR_COPY)
+    return jt_noninc_phi_max(f, defs, d->a, out_max, visited, depth);
+  if (d->op == NYIR_SUB_I64) {
+    int64_t k = 0;
+    if (!nyr_const_i64(f, defs, d->b, &k) || k <= 0 || k > 64)
+      return false;
+    /* Only safe against wrapping if the source stays >= k or is bounded. */
+    visited[depth] = v;
+    int64_t base_max = 0;
+    if (!jt_noninc_phi_max(f, defs, d->a, &base_max, visited, depth + 1))
+      return false;
+    /* Require a direct positive equality/comparison exit guard on this sub. */
+    bool guarded = false;
+    for (size_t i = 0; i < f->len; ++i) {
+      const nyr_inst_t *u = &f->data[i];
+      if (u->op == NYIR_CMP_I64 && u->a == v &&
+          (u->cmp == NYIR_CMP_EQ || u->cmp == NYIR_CMP_LE ||
+           u->cmp == NYIR_CMP_LT)) {
+        int64_t lim = 0;
+        if (nyr_const_i64(f, defs, u->b, &lim) && lim >= 0) {
+          guarded = true;
+          break;
+        }
+      }
+    }
+    if (!guarded)
+      return false;
+    *out_max = base_max;
+    return true;
+  }
+  if (d->op == NYIR_PHI && d->phi_incoming_len > 0) {
+    bool has_init = false;
+    int64_t mx = INT64_MIN;
+    visited[depth] = v;
+    for (size_t k = 0; k < d->phi_incoming_len; ++k) {
+      int iv = d->phi_incoming[k].value;
+      int64_t imx = INT64_MIN;
+      bool is_self = false;
+      for (int i = 0; i <= depth; ++i)
+        if (visited[i] == iv)
+          is_self = true;
+      if (is_self)
+        continue;
+      if (!jt_noninc_phi_max(f, defs, iv, &imx, visited, depth + 1))
+        return false;
+      if (!has_init || imx > mx) {
+        mx = imx;
+        has_init = true;
+      }
+    }
+    if (!has_init)
+      return false;
+    *out_max = mx;
+    return true;
+  }
+  return false;
+}
+
 static bool jt_step_decides_cmp(const nyr_func_t *f, const int *defs,
                                 const nyr_value_fact_t *facts,
                                 const nyr_cfg_t *cfg,
@@ -840,14 +910,21 @@ static bool jt_step_decides_cmp(const nyr_func_t *f, const int *defs,
    * Wrapping would flip the comparison; require headroom on the base.
    */
   nyr_range_t r = {0};
-  if (!nir_value_range_at_with_cfg(f, facts, cfg, defs, y, at, &r) || !r.has_min ||
-      !r.has_max)
-    return false;
+  bool have_r = nir_value_range_at_with_cfg(f, facts, cfg, defs, y, at, &r);
   if (k > 0) {
-    if (r.max > INT64_MAX - k)
+    int64_t hi = 0;
+    if (have_r && r.has_max && r.max <= INT64_MAX - k) {
+      hi = r.max;
+    } else {
+      int visited[10] = {0};
+      if (!jt_noninc_phi_max(f, defs, y, &hi, visited, 0))
+        return false;
+    }
+    if (hi > INT64_MAX - k)
       return false;
-  } else if (r.min < INT64_MIN - k) {
-    return false;
+  } else {
+    if (!have_r || !r.has_min || r.min < INT64_MIN - k)
+      return false;
   }
   switch (rel) {
   case NYIR_CMP_LE:
@@ -935,11 +1012,33 @@ static bool jt_thread_step_exits(nyr_func_t *f) {
     if (other_label < 0) {
       /*
        * The CFG builder may split the unconditional branch into its own
-       * block, so fall back to the other successor of the test block.
+       * unlabeled trampoline block, so look through NOP+BR when needed.
        */
-      for (size_t s = cfg.succ_offsets[h]; s < cfg.succ_offsets[h + 1]; ++s)
-        if (cfg.block_label[cfg.succ_blocks[s]] != taken_label)
-          other_label = cfg.block_label[cfg.succ_blocks[s]];
+      for (size_t s = cfg.succ_offsets[h]; s < cfg.succ_offsets[h + 1]; ++s) {
+        size_t sb = cfg.succ_blocks[s];
+        if (cfg.block_label[sb] >= 0 && cfg.block_label[sb] != taken_label) {
+          other_label = cfg.block_label[sb];
+          break;
+        }
+        if (cfg.block_label[sb] < 0) {
+          int64_t tramp = -1;
+          bool ok_tramp = true;
+          for (size_t k = cfg.block_start[sb]; k < cfg.block_end[sb]; ++k) {
+            if (f->data[k].op == NYIR_NOP)
+              continue;
+            if (f->data[k].op == NYIR_BR && tramp < 0)
+              tramp = f->data[k].imm;
+            else {
+              ok_tramp = false;
+              break;
+            }
+          }
+          if (ok_tramp && tramp >= 0 && tramp != taken_label) {
+            other_label = tramp;
+            break;
+          }
+        }
+      }
     }
     if (other_label < 0)
       continue;

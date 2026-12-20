@@ -85,6 +85,7 @@ opts["terminal_open"]=true
 assert(!reuse.should_present(st,opts),"active terminal prevents static cache")
 opts["terminal_open"]=false
 _=warm(st,opts)
+
 ;; Real framebuffer recreation, even if window dimensions haven't changed
 ;; yet in caller opts, must not load a previous epoch's image.
 def int old_epoch=vk.ui_cache_epoch()

@@ -11,7 +11,6 @@ use core.math.parse.data.json (json_encode)
 #link "libgdk-3.so.0"
 #link "libgobject-2.0.so.0"
 #link "libglib-2.0.so.0"
-
 extern "gtk-3" {
    fn gtk_init_check(ptr argc,ptr argv) i32
    fn gtk_window_new(i32 kind) ptr
@@ -188,7 +187,7 @@ fn receive(ptr widget,ptr context,i32 x,i32 y,ptr data,u32 info,u32 timestamp,pt
    def str mime=atom_name(gtk_selection_data_get_data_type(data))
    def list uris=selection_uris(data)
    record(dropped ? "data" : "metadata",context,{"mime":mime,"length":length,
-      "format":int(gtk_selection_data_get_format(data)),"uris":uris,"time":int(timestamp)})
+         "format":int(gtk_selection_data_get_format(data)),"uris":uris,"time":int(timestamp)})
    if !dropped && mode=="metadata" {
       metadata_ready=uris.len>0
       gdk_drag_status(context,metadata_ready ? COPY : 0,timestamp)
@@ -219,7 +218,7 @@ fn receive(ptr widget,ptr context,i32 x,i32 y,ptr data,u32 info,u32 timestamp,pt
    def int n=raw && length>0 ? length : 0
    assert(g_file_set_contents(cstr(output+"/payload"),n>0 ? raw : cstr(""),n,0)!=0,"write MIME payload")
    def str result=json_encode({"mime":mime,"uris":uris,"files":files,
-      "actions":int(gdk_drag_context_get_actions(context)),"selected":int(gdk_drag_context_get_selected_action(context))})
+         "actions":int(gdk_drag_context_get_actions(context)),"selected":int(gdk_drag_context_get_selected_action(context))})
    assert(is_ok(file_write(output+"/result.tmp",result)),"write receiver result")
    assert(is_ok(file_rename(output+"/result.tmp",output+"/result.json")),"publish receiver result")
    gtk_drag_finish(context,files.len>0 ? 1 : 0,0,timestamp)

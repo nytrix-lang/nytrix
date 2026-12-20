@@ -3,12 +3,14 @@ use core
 use core.os.args as args
 use core.os.sound.daw.plugin.descriptor as desc
 use core.os.sound.daw.plugin.vst3 as vst
+
 def str file=args.value("--file","")
 def str id="2A112233445566778899AABBCCDDEEFF"
 assert(file!="","pass --file")
 def rows=desc.describe(file)
 assert(rows.len==1 && rows[0]["id"]==id,"native VST3 factory canonical ID")
 def h=vst.open(file,id,48000)
+
 if h.len==0 { eprint("VST3-OPEN-FAILED") exit(1) }
 def ptr instance=h.get("instance",0)
 assert(instance && h.get("latency",0)==73,"VST3 open/latency")

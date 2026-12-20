@@ -7,11 +7,13 @@ use core.math (sin,cos,sqrt,acos,atan2,clamp,min,max,abs)
 use core.os.render.viewer.toolkit.spinners.paint as sp
 
 def f64 PI=3.141592653589793
+
 fn _phase(f64 t,f64 period,int mode) f64 {
    def f64 p=sp.mod(t,period)/period
    if mode==2 { return 1.0-p }
    p
 }
+
 fn _pwl(list keys,list values,f64 t) f64 {
    for i in range(keys.len-1) {
       def f64 a=float(keys[i]),b=float(keys[i+1])
@@ -19,7 +21,9 @@ fn _pwl(list keys,list values,f64 t) f64 {
    }
    float(values[values.len-1])
 }
+
 fn _out(f64 t) f64 { def f64 k=1.0-t 1.0-k*k*k }
+
 @noinline
 @effects(all)
 fn _morph(dict c,f64 r,f64 p,int ink) {
@@ -50,6 +54,7 @@ fn _morph(dict c,f64 r,f64 p,int ink) {
    }
    sp.poly(c,pts,ink)
 }
+
 @noinline
 @effects(all)
 fn _fold(dict c,f64 r,f64 p,int ink) {
@@ -71,6 +76,7 @@ fn _fold(dict c,f64 r,f64 p,int ink) {
       sp.poly(c,pts,ink)
    }
 }
+
 @noinline
 @effects(all)
 fn _corners(dict c,f64 r,f64 p,int ink) {
@@ -82,6 +88,7 @@ fn _corners(dict c,f64 r,f64 p,int ink) {
       sp.arc(c,off*cos(bis),off*sin(bis),14.5*k,a,a+PI*0.5,11.0*k,ink)
    }
 }
+
 @noinline
 @effects(all)
 fn _grid(dict c,f64 r,f64 u,int ink) {
@@ -94,6 +101,7 @@ fn _grid(dict c,f64 r,f64 u,int ink) {
       }
    }
 }
+
 @noinline
 @effects(all)
 fn _disc(dict c,f64 k,f64 a,f64 d,int parity,int ink) {
@@ -112,6 +120,7 @@ fn _disc(dict c,f64 k,f64 a,f64 d,int parity,int ink) {
       sp.poly(c,pts,ink)
    }
 }
+
 @noinline
 @effects(all)
 fn render(str name,dict c,dict o) bool {

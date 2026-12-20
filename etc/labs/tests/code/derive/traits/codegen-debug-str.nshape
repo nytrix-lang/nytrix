@@ -7,7 +7,7 @@ shape codegen_debug_str {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.codegen (debug_str_for)
+use core.comp.codegen (debug_str_for)
 
 @repr(c) struct GeneratedDebugRecord {
    i32 value

@@ -52,6 +52,7 @@ for frame in range(2) {
    if frame==0 { reference=hash coverage=lit }
    else { assert(hash==reference && coverage==lit,"static bitwise pattern has no temporal shimmer") }
 }
+
 vk.wait_idle()
 assert(gfx.mesh_destroy(mesh),"release mesh")
 free(idx) free(v)

@@ -10,6 +10,7 @@ module core.math.parse.3d.meshopt(
    cluster_first, cluster_indices, select_cut, select_cut_f32, cut_count, cut_node, cut_indices,
    projected_error, gpu_node
 )
+
 use core
 use core.math
 use core.common as common
@@ -865,27 +866,49 @@ def int _leaf_triangles=64
 def int _max_fan=64
 
 fn release(ptr p) { if p { free(p) } }
+
 fn indices(ptr p) ptr { p ? ptr_add(p,load32(p,16)) : 0 }
+
 fn index_count(ptr p) int { p ? int(load32(p,4)) : 0 }
+
 fn source_count(ptr p) int { p ? int(load32(p,24)) : 0 }
+
 fn node_count(ptr p) int { p ? int(load32(p,0)) : 0 }
+
 fn root_first(ptr p) int { p ? int(load32(p,8)) : 0 }
+
 fn root_count(ptr p) int { p ? int(load32(p,12)) : 0 }
+
 fn _node(ptr p,int n) ptr { ptr_add(p,_header+n*_record) }
+
 fn node_first(ptr p,int n) int { int(load32(_node(p,n),0)) }
+
 fn node_indices(ptr p,int n) int { int(load32(_node(p,n),4)) }
+
 fn node_child_first(ptr p,int n) int { int(load32(_node(p,n),8)) }
+
 fn node_child_count(ptr p,int n) int { int(load32(_node(p,n),12)) }
+
 fn node_source_first(ptr p,int n) int { int(load32(_node(p,n),16)) }
+
 fn node_source_count(ptr p,int n) int { int(load32(_node(p,n),20)) }
+
 fn node_level(ptr p,int n) int { int(load32(_node(p,n),24)) }
+
 fn node_error(ptr p,int n) f64 { load64_f64(_node(p,n),32) }
+
 fn node_cluster_first(ptr p,int n) int { int(load32(_node(p,n),64)) }
+
 fn node_cluster_count(ptr p,int n) int { int(load32(_node(p,n),68)) }
+
 fn cluster_first(ptr p,int n,int local) int { node_first(p,n)+local*_leaf_triangles*3 }
+
 fn cluster_indices(ptr p,int n,int local) int { min(_leaf_triangles*3,node_indices(p,n)-local*_leaf_triangles*3) }
+
 fn cut_count(ptr p) int { p ? int(load32(p,28)) : 0 }
+
 fn cut_indices(ptr p) int { p ? int(load32(p,32)) : 0 }
+
 fn cut_node(ptr p,int i) int {
    if !p || i<0 || i>=cut_count(p) { return -1 }
    int(load32(p,int(load32(p,20))+i*4))
@@ -1058,7 +1081,7 @@ fn _material_fan(ptr src,int stride,int v,ptr ring,int rn,ptr normal) bool {
    while j<rn {
       def int c=int(load32(ring,j*4))
       if load32(src,c*stride+20)!=load32(src,v*stride+20) ||
-         load32(src,c*stride+60)!=load32(src,v*stride+60) { return false }
+      load32(src,c*stride+60)!=load32(src,v*stride+60) { return false }
       def f64 cx=_pos(src,stride,c,x)-_pos(src,stride,v,x)
       def f64 cy=_pos(src,stride,c,y)-_pos(src,stride,v,y)
       def f64 wa=cx*by-cy*bx
@@ -1264,7 +1287,7 @@ fn _valid_edges(ptr ix,int icnt,int vcnt) bool {
 fn build(ptr src,int vcnt,int stride,ptr input,int icnt,bool wide=false,int levels=4,bool material_safe=false) ptr {
    "Build a bounded static cluster DAG. Returns zero on invalid inputs or if no useful simplification was found."
    if !src || !input || stride<12 || stride>4096 || (material_safe && stride!=64) || vcnt<3 || vcnt>32768 ||
-      icnt<6 || icnt>24576 || icnt%3!=0 || levels<2 || levels>8 { return 0 }
+   icnt<6 || icnt>24576 || icnt%3!=0 || levels<2 || levels>8 { return 0 }
    def int leaves=(icnt+_leaf_triangles*3-1)/(_leaf_triangles*3)
    if leaves<2 { return 0 }
    def int cap=2*leaves+levels
@@ -1409,9 +1432,11 @@ fn _matrix_f32(ptr out,any vp,any model) bool {
 }
 
 fn _row(ptr matrix,int row,int col) f64 { load64_f64(matrix,(col*4+row)*8) }
+
 fn _clip(ptr matrix,int row,f64 x,f64 y,f64 z) f64 {
    _row(matrix,row,0)*x+_row(matrix,row,1)*y+_row(matrix,row,2)*z+_row(matrix,row,3)
 }
+
 fn _norm_bound(ptr matrix,int row) f64 {
    abs(_row(matrix,row,0))+abs(_row(matrix,row,1))+abs(_row(matrix,row,2))
 }

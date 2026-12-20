@@ -1,0 +1,252 @@
+shape internal_aggregate_pointer_import_lowering {
+  family "runtime-native"
+  generator "native"
+  features [c-frontend ffi import-lowering aggregate-pointer no-libclang]
+  template ny-test-case
+  flags "--c-frontend=nytrix -vv"
+  expect compile_and_run
+  expect_exit 3
+  source ny <<'NY'
+#include "etc/labs/tests/lang/interop/ffi/internal-aggregate-pointer-import.h" as "c"
+use core
+
+fn probe() i64 {
+  def *int p = malloc(8)
+  if p == nil { return 0 }
+  c.memset(p, 7, 8)
+  def i64 v = load64_i(p)
+  free(p)
+  v
+}
+
+assert(probe() == 506381209866536711, "internal c aggregate pointer import memset")
+1 + 2
+NY
+}
+
+shape internal_bitfield {
+  family "runtime-native"
+  features [c-frontend ffi structs no-libclang]
+  generator "native"
+  template ny-test-case
+  flags "--c-frontend=nytrix"
+  expect compile_and_run
+  source ny <<'NY'
+#include "etc/labs/tests/lang/interop/c/zw_bitfield.h" as "c"
+
+assert(sizeof(ZWBitfieldA) == 5, "ZWBitfieldA size should be 5")
+assert(sizeof(ZWBitfieldB) == 1, "ZWBitfieldB size should be 1")
+assert(sizeof(ZWBitfieldC) == 9, "ZWBitfieldC size should be 9")
+
+0
+NY
+}
+
+shape internal_broader_callbacks {
+  family "runtime-native"
+  generator "native"
+  features [c-frontend ffi callback f64 pointer-return no-libclang]
+  template ny-test-case
+  flags "--c-frontend=nytrix --no-progress --color=never"
+  expect compile_and_run
+  expect_exit 3
+  source ny <<'NY'
+#include "etc/labs/tests/lang/interop/c/internal-callbacks.h" link "etc/labs/tests/lang/interop/c/internal-callbacks.so"
+use core
+
+fn add_callback(f64 left, f64 right) f64 {
+  left + right
+}
+
+fn offset_callback(ptr pointer, i64 offset) ptr {
+  ptr_add(pointer, offset)
+}
+
+def memory = malloc(16)
+def shifted = apply_pointer_callback(offset_callback, memory, 8)
+assert(apply_binary_callback(add_callback, 1.25, 2.5) == 3.75,
+       "internal floating callback signature")
+assert(shifted == ptr_add(memory, 8), "internal pointer-return callback signature")
+free(memory)
+1 + 2
+NY
+}
+
+shape internal_byvalue_aggregate_import_lowering {
+  family "runtime-native"
+  generator "native"
+  features [c-frontend ffi import-lowering aggregate-return no-libclang]
+  template ny-test-case
+  flags "--c-frontend=nytrix -vv"
+  expect compile_and_run
+  expect_exit 3
+  source ny <<'NY'
+#include "etc/labs/tests/lang/interop/ffi/internal-byvalue-aggregate-import.h" as "c"
+use core
+
+fn probe() i64 {
+  def r = c.div(7, 3)
+  def i64 q = load_layout(r, "NytrixInternalDiv", "quot")
+  def i64 m = load_layout(r, "NytrixInternalDiv", "rem")
+  free(r)
+  q * 10 + m
+}
+
+assert(probe() == 21, "internal c by-value aggregate return div")
+1 + 2
+NY
+}
+
+shape internal_define_import_lowering {
+  family "runtime-native"
+  generator "native"
+  features [c-frontend ffi import-lowering define no-libclang]
+  template ny-test-case
+  flags "--c-frontend=nytrix -vv"
+  expect compile_and_run
+  expect_exit 3
+  source ny <<'NY'
+#include "etc/labs/tests/lang/interop/ffi/internal-define-import.h"
+assert(NYTRIX_INTERNAL_DEFINE_A == 17, "internal define A")
+assert(NYTRIX_INTERNAL_DEFINE_B == 42, "internal define B")
+1 + 2
+NY
+}
+
+shape internal_function_pointer_import_lowering {
+  family "runtime-native"
+  generator "native"
+  features [c-frontend ffi import-lowering function-pointer no-libclang]
+  template ny-test-case
+  flags "--c-frontend=nytrix -vv"
+  expect compile_and_run
+  expect_exit 3
+  source ny <<'NY'
+#include "etc/labs/tests/lang/interop/ffi/internal-function-pointer-import.h" as "c"
+use core
+
+fn cmp(ptr a, ptr b) i32 {
+  def i64 av = load64_i(a)
+  def i64 bv = load64_i(b)
+  if av < bv { return -1 }
+  if av > bv { return 1 }
+  0
+}
+
+@effects(all)
+fn probe() i64 {
+  def *int p = malloc(16)
+  if p == nil { return 0 }
+  store64_i(p, 20)
+  store64_i(p, 10, 8)
+  def any dynamic_pointer = {"buffer": p}.get("buffer")
+  c.qsort(dynamic_pointer, 2, 8, cmp)
+  def i64 first = load64_i(p)
+  def i64 second = load64_i(p, 8)
+  free(p)
+  first * 100 + second
+}
+
+assert(probe() == 1020, "internal c function pointer import qsort callback")
+1 + 2
+NY
+}
+
+shape internal_fwd_decl {
+  family "runtime-native"
+  generator "native"
+  template ny-test-case
+  flags "--native-backend x86 -emit-only -o /tmp/nytrix-internal-fwd-decl.o"
+  link "build/test-artifacts/objects/interop-c/fwd_decl.a"
+  expect object_link_run_i64_0
+ci windows-skip
+  source ny <<'NY'
+extern "c" {
+  fn take_fwd(any ptr) i64
+}
+
+take_fwd(nil)
+NY
+}
+
+shape internal_lowering_abi {
+  family "runtime-native"
+  generator "native"
+  features [c-frontend ffi lowering abi arrays unions packed int128 long-double complex typedef no-libclang]
+  template ny-test-case
+  flags "--c-frontend=nytrix -vv"
+  expect compile_and_run
+  expect_exit 3
+  source ny <<'NY'
+#include "etc/labs/tests/lang/interop/ffi/internal-lowering-abi.h"
+use core
+
+; L-1: struct with array fields lowers as [N x T]: char[4] + int[3] = 16.
+assert(__layout_size("NyLowerArray") == 16, "L-1 array struct size 16")
+
+; L-2: union lowers as [size x i8]; size = max member = pointer (8).
+assert(__layout_size("NyLowerWord") == 8, "L-2 union size 8")
+
+; L-3: __attribute__((packed)): 1 + 4 = 5, no padding.
+assert(__layout_size("NyLowerPacked") == 5, "L-3 packed struct size 5")
+
+; L-5: long double is a 16-byte slot on SysV x86-64.
+assert(__layout_size("NyLowerLongDouble") == 16, "L-5 long double size 16")
+
+; L-6: __int128 is 16 bytes.
+assert(__layout_size("NyLowerInt128") == 16, "L-6 int128 size 16")
+
+; L-7: _Complex float = 8 bytes, _Complex double = 16 bytes.
+assert(__layout_size("NyLowerComplexFloat") == 8, "L-7 complex float size 8")
+assert(__layout_size("NyLowerComplexDouble") == 16, "L-7 complex double size 16")
+
+; L-12: typedef struct Bar {...} Foo registers under both tag and typedef names.
+assert(__layout_size("NyLowerAliasedTypedef") == 8, "L-12 typedef name size 8")
+assert(__layout_size("NyLowerAliasedTag") == 8, "L-12 tag name size 8")
+
+; Verify field loadability through the registered layout (load_layout round-trip).
+def box = NyLowerAliasedTypedef(0, 0)
+assert(load_layout(box, "NyLowerAliasedTypedef", "a") == 0, "L-12 layout field load")
+free(box)
+
+print("ok: internal C frontend lowering ABI")
+1 + 2
+NY
+}
+
+shape internal_scalar_import_lowering {
+  family "runtime-native"
+  generator "native"
+  features [c-frontend ffi import-lowering scalar no-libclang]
+  template ny-test-case
+  flags "--c-frontend=nytrix -vv"
+  expect compile_and_run
+  expect_exit 3
+  source ny <<'NY'
+#include "etc/labs/tests/lang/interop/ffi/internal-scalar-import.h"
+assert(labs(-7) == 7, "internal c scalar import labs")
+assert(labs(-9) == 9, "internal c unaliased import")
+1 + 2
+NY
+}
+
+shape internal_variadic_import_lowering {
+  family "runtime-native"
+  generator "native"
+  features [c-frontend ffi import-lowering variadic no-libclang]
+  template ny-test-case
+  flags "--c-frontend=nytrix -vv"
+  expect compile_and_run
+  expect_exit 3
+  source ny <<'NY'
+#include "etc/labs/tests/lang/interop/c/internal-variadic-import.h"
+use core
+
+def *int p = malloc(32)
+assert(p != nil, "variadic import allocation")
+def n = snprintf(p, 32, "ny%d", 7)
+free(p)
+assert(n > 0 && n < 32, "internal c variadic import snprintf")
+1 + 2
+NY
+}

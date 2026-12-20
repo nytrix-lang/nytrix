@@ -10,9 +10,9 @@ use core.os.fs as fs
 fn document(str generator="Nytrix procedural glTF") dict {
    "Create a mutable document and binary builder. Add geometry and scene roots explicitly."
    {"doc":{"asset":{"version":"2.0","generator":generator},"scene":0,
-      "scenes":[{"nodes":[]}],"nodes":[],"meshes":[],"materials":[],
-      "buffers":[{"byteLength":0}],"bufferViews":[],"accessors":[]},
-    "chunks":[],"size":0}
+         "scenes":[{"nodes":[]}],"nodes":[],"meshes":[],"materials":[],
+         "buffers":[{"byteLength":0}],"bufferViews":[],"accessors":[]},
+      "chunks":[],"size":0}
 }
 
 fn json_doc(dict ctx) dict { ctx.get("doc",{}) }
@@ -136,8 +136,8 @@ fn _u32le(ptr p,int off,int value) int {
 
 fn _omit_empty(str key,any value) bool {
    is_list(value) && len(value)==0 &&
-      ["accessors","animations","bufferViews","buffers","cameras","extensionsRequired",
-       "extensionsUsed","images","materials","meshes","nodes","samplers","skins","textures"].contains(key)
+   ["accessors","animations","bufferViews","buffers","cameras","extensionsRequired",
+      "extensionsUsed","images","materials","meshes","nodes","samplers","skins","textures"].contains(key)
 }
 
 fn _serial_doc(dict ctx,int bin_size) dict {
@@ -232,8 +232,8 @@ fn primitive(dict ctx,dict geometry) dict {
    def int count=p.len/3
    if count<3 || p.len%3!=0 || n.len!=p.len || ix.len==0 || ix.len%3!=0 { return {} }
    if (uv.len>0 && uv.len!=2*count) || !_floats(p) || !_floats(n) || !_floats(uv) { return {} }
-   def list lo=[p[0],p[1],p[2]]
-   def list hi=[p[0],p[1],p[2]]
+   def list lo=[1e38,1e38,1e38]
+   def list hi=[-1e38,-1e38,-1e38]
    for i in range(count) {
       mut f64 length2=0.0
       for axis in range(3) {

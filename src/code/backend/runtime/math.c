@@ -723,18 +723,19 @@ int64_t rt_flt_box_val(int64_t bits) {
   uint64_t x = (uint64_t)bits;
   x ^= x >> 31;
   x *= UINT64_C(0x9E3779B97F4A7C15);
-  size_t slot_idx = (size_t)((x >> (64u - RT_FLT_BOX_CACHE_BITS)) &
-                             RT_FLT_BOX_CACHE_MASK);
+  size_t slot_idx = (size_t)(x >> (64u - RT_FLT_BOX_CACHE_BITS));
   rt_flt_box_cache_entry_t *cache = &rt_flt_box_cache[slot_idx];
-  if (cache->box && cache->bits == bits) {
-    if (cache->interned)
-      return (int64_t)cache->box;
-    int64_t have = 0;
-    memcpy(&have, (const void *)(cache->box - 8), 8);
-    if (have == TAG_FLOAT) {
-      memcpy(&have, (const void *)cache->box, 8);
-      if (have == bits)
-        return (int64_t)cache->box;
+  uintptr_t box = cache->box;
+  if (__builtin_expect(cache->bits == bits && box != 0, 1)) {
+    if (__builtin_expect(cache->interned != 0, 1))
+      return (int64_t)box;
+    int64_t tag = 0;
+    memcpy(&tag, (const void *)(box - 8), 8);
+    if (__builtin_expect(tag == TAG_FLOAT, 1)) {
+      int64_t have = 0;
+      memcpy(&have, (const void *)box, 8);
+      if (__builtin_expect(have == bits, 1))
+        return (int64_t)box;
     }
   }
   int64_t interned = rt_flt_intern(bits);

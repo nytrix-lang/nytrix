@@ -1,3 +1,305 @@
+shape gltf_camera_bookmarks_prism {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf camera renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_message "PRISM-CAMERAS-OK"
+  source ny <<'NY'
+use core
+use core.math
+use core.os.render.viewer.scene.camera as camera
+use core.os.render.viewer.engine.shots as shots
+use core.os.render.viewer.engine.cli as cli
+use core.math.parse.3d.gltf as gltf
+use core.math.parse.3d.gltf.source as source
+use core.os.render.viewer.museum.session as native
+use core.os.render.viewer.engine.assets.museum as route
+def fit = {"fit_scale": 2.0,"fit_tx": 1.0,"fit_ty": -1.0,"fit_tz": 2.0}
+for spec in [route.mannequin,route.servo] {
+   def ready=native.prepare(spec)
+   assert(!ready.contains("error"),"generated rig source")
+   def str file=ready.get("path","")
+   def lab=gltf.load_gltf_file(file)
+   assert(!lab.contains("error"),"generated lab loaded")
+   def authored=shots.catalog(lab)
+   assert(authored.get("views").len==(spec==route.mannequin ? 5 : 7) && authored.get("initial")>=0,"native rig viewpoints")
+   assert(lab.get("gltf").get("skins")[0].get("joints").len==22,"complete mannequin skin")
+   def list views=authored.get("views",[])
+   for view in views {
+   def lens = view.get("camera")
+   def aspect = float(lens.get("aspect_ratio", 1.0))
+   mut pose = camera.gltf_pose(fit, view, aspect)
+   pose["aspect"] = aspect
+   def saved = camera.gltf_frame(fit, pose, view.get("name"))
+   assert(abs(saved.get("lens").get("perspective").get("yfov")-lens.get("yfov"))<1e-6, "preserve authored lens")
+   mut j = 0
+   while j < 16 {
+      assert(abs(saved.get("matrix")[j]-view.get("world_matrix")[j])<1e-5, "world transform round trip")
+      j += 1
+   }
+   }
+   gltf.gltf_free_data(lab)
+   _=source.forget_memory(file)
+}
+print("PRISM-CAMERAS-OK")
+NY
+}
+
+shape gltf_camera_bookmarks {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf camera renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_message "GLTF-CAMERAS-OK"
+  source ny <<'NY'
+use core
+use core.math
+use core.os.render.viewer.scene.camera as camera
+use core.os.render.viewer.engine.shots as shots
+use core.os.render.viewer.engine.cli as cli
+use core.math.parse.3d.gltf as gltf
+
+def ref = {"KHR_lights_punctual": {"light": 0}}
+def lit = {"gltf": {"scene": 0, "scenes": [{"nodes":[0]}, {"nodes":[1]}],
+   "extensions":{"KHR_lights_punctual":{"lights":[{"type":"directional"}]}},
+   "nodes":[{"extensions":ref},{"extensions":ref}]}}
+def active = gltf.gltf_scene_punctual_lights(lit,0)
+assert(active.len == 1 && active[0].get("node_idx") == 0,"exclude lights from inactive scenes")
+
+def doc = {"gltf": {"scene": 0, "scenes": [
+   {"nodes": [0], "extras": {"defaultCamera": "Roll"}},
+   {"nodes": [3]}],
+   "nodes": [{"translation": [4,5,6], "children": [1,2]},
+      {"name": "Wide", "camera": 0, "translation": [1,2,3]},
+      {"name": "Roll", "camera": 1, "rotation": [0.0,0.0,0.7071067811865476,0.7071067811865476]},
+      {"name": "Detail", "camera": 0}],
+   "cameras": [{"type": "perspective", "perspective": {"yfov": 0.7, "znear": 0.01, "zfar": 200.0}},
+      {"type": "orthographic", "orthographic": {"xmag": 2.0, "ymag": 1.0, "znear": 0.1, "zfar": 10.0}}]}}
+def book = shots.catalog(doc)
+def labels=shots.catalog({},[{"name":"Cam_01_Detail_View"},{"name":"Cam_XY_Preserve"}])
+assert(labels["labels"]==["Detail View","Cam_XY_Preserve"] && shots.resolve(labels,0,"detail view")==0 && shots.resolve(labels,0,"Cam_01_Detail_View")==0,"display labels retain original camera names")
+assert(book.get("names").len == 2 && book.get("initial") == 1, "active scene filters out foreign cameras")
+assert(shots.resolve(book,1,"next") == 0 && shots.resolve(book,0,"prev") == 1, "wrap views")
+assert(shots.resolve(book,0,"2") == 1 && shots.resolve(book,1,"wiDE") == 0, "slot and name")
+assert(shots.resolve(book,1,"unknown") == -1 && shots.hotkey(book,3) == -1, "missing slots")
+assert(shots.hotkey(book,2) == 1 && shots.hotkey(book,0) == -1, "one based")
+def fit = {"fit_scale": 2.0,"fit_tx": 1.0,"fit_ty": -1.0,"fit_tz": 2.0}
+def wide = camera.gltf_pose(fit,book.get("views")[0],1.0)
+assert(wide.get("x") == 11.0 && wide.get("y") == 13.0 && wide.get("z") == 20.0, "node ancestry and fit")
+assert(abs(float(wide.get("near"))-0.02)<0.00001 && wide.get("far") == 400.0, "clip range")
+def roll = camera.gltf_pose(fit,book.get("views")[1],1.0)
+assert(roll.get("ortho") && roll.get("zoom") == 4.0, "orthographic aspect gate")
+def frame = camera.gltf_frame(fit,roll,"Copy")
+def m = frame.get("matrix")
+assert(abs(float(m[1])-1.0)<0.00001 && abs(float(m[4])+1.0)<0.00001 && m[12]==4.0, "export undoes fit with camera roll")
+def other = shots.catalog({"gltf": doc.get("gltf"), "scene_index": 1})
+assert(other.get("names").len == 1 && other.get("names")[0] == "Detail","scene selection")
+def args = ["engine","--museum","--scene-index","1","--camera","My view","--save-camera","other.glb"]
+def opts = cli.parse_options(args)
+assert(opts.get("scene_index") == 1 && opts.get("post_load_cmds")[0] == "camera My view" && opts.get("post_load_cmds")[1] == "camera save other.glb","ordered camera commands")
+assert(opts.get("render_backend") == "", "no CLI renderer override")
+assert(cli.parse_options(["engine", "--auto"]).get("render_backend") == "auto", "explicit automatic policy")
+assert(cli.parse_options(["engine", "--auto", "--gl"]).get("render_backend") == "gl", "last explicit renderer wins")
+print("GLTF-CAMERAS-OK")
+NY
+}
+
+shape gltf_image_cache_batch {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "GLTF-IMAGE-BATCH-OK"
+  source ny <<'NY'
+use core
+use core.mem (cstr)
+use core.os (file_exists,file_read,file_write,file_remove)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.subprocess (run_capture)
+use core.math.parse.3d.gltf.material as material
+use core.str as str
+
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+
+fn make_doc(str name,int n) dict {
+   mut images=[]
+   mut views=[]
+   mut textures=[]
+   mut mats=[]
+   mut str payload=""
+   for i in range(n) {
+      def str part=name+"-"+to_str(i)
+      views=views.append({"byteOffset":payload.len,"byteLength":part.len})
+      images=images.append({"bufferView":i,"mimeType":"image/png"})
+      textures=textures.append({"source":i})
+      mats=mats.append({"pbrMetallicRoughness":{"baseColorTexture":{"index":i}}})
+      payload+=part
+   }
+   {"source_path":name,"gltf":{"images":images,"bufferViews":views,"textures":textures,"materials":mats},"binary_data":payload}
+}
+
+fn exercise() {
+   def tmp=run_capture("mktemp",["-d",path.join(path.temp_dir(),"ny-image-batch-XXXXXX")],nil,false)
+   assert(tmp.get("ok",false),"private cache")
+   def str root=str.strip(tmp.get("stdout",""))
+   assert(root.len>0 && setenv(cstr("NYTRIX_CACHE_DIR"),cstr(root),1)==0 && path.cache_dir()==root,"isolated cache")
+   defer {
+      for name in fs.list_dir(root) { _=file_remove(path.join(root,name)) }
+      _=fs.remove_dir(root)
+   }
+   def old=make_doc("old-cache",140)
+   def old_mats=material.gltf_material_infos(old)
+   assert(old_mats.len==140 && len(old.get("_ny_image_files",{}))==140,"old working set")
+   def fresh=make_doc("new-cache",145)
+   def limited=material.gltf_material_infos_limited(fresh,17)
+   assert(limited.len==17 && len(fresh.get("_ny_image_files",{}))==17,"limited batch")
+   assert(fs.list_dir(root).len<=128,"limited cache bounds")
+   def mats=material.gltf_material_infos(fresh)
+   assert(mats.len==145 && len(fresh.get("_ny_image_files",{}))==145,"complete new working set")
+   for i in range(145) {
+      def str uri=to_str(mats.get(i,{}).get("base_color_uri",""))
+      assert(file_exists(uri),"current image pinned")
+      assert(unwrap(file_read(uri))=="new-cache-"+to_str(i),"exact payload")
+   }
+   assert(fs.list_dir(root).len<=145,"cache bound follows pinned working set")
+   def str victim=to_str(mats.get(3,{}).get("base_color_uri",""))
+   assert(is_ok(file_remove(victim)),"simulate eviction")
+   _=material.gltf_material_infos(fresh)
+   assert(unwrap(file_read(victim))=="new-cache-3","cached material restore")
+   assert(is_ok(file_write(victim,"bad-cache-3")),"same length corruption")
+   def reopened=make_doc("new-cache",145)
+   def repaired=material._gltf_extract_embedded_image(reopened,3)
+   assert(repaired==victim && unwrap(file_read(victim))=="new-cache-3","exact-byte corruption repair")
+   assert(!bool(fresh.get("_ny_image_batch",false)),"batch flag retired")
+}
+exercise()
+print("GLTF-IMAGE-BATCH-OK")
+NY
+}
+
+shape gltf_image_working_set {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  timeout 120
+  expect compile_and_run
+  expect_message "GLTF-IMAGE-CACHE-OK"
+  source ny <<'NY'
+use core
+use core.mem (cstr)
+use core.os (file_exists, file_remove, file_read)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.subprocess (run_capture)
+use core.math.parse.3d.gltf.material as material
+use core.str as str
+
+extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 }
+
+fn exercise() {
+   def tmp = run_capture("mktemp", ["-d", path.join(path.temp_dir(), "ny-image-XXXXXX")], nil, false)
+   assert(tmp.get("ok", false), "temporary cache")
+   def root = str.strip(tmp.get("stdout", ""))
+   assert(root.len > 0 && setenv(cstr("NYTRIX_CACHE_DIR"), cstr(root), 1) == 0 && path.cache_dir() == root, "isolated cache")
+   defer {
+      for name in fs.list_dir(root) { _ = file_remove(path.join(root, name)) }
+      _ = fs.remove_dir(root)
+   }
+   ;; Distinct embedded byte slices exercise discovery before texture decoding.
+   mut images = []
+   mut views = []
+   mut bytes = ""
+   mut i = 0
+   while i < 140 {
+      def payload = "image-" + to_str(i)
+      views = views.append({"byteOffset":bytes.len, "byteLength":payload.len})
+      images = images.append({"bufferView":i, "mimeType":"image/png"})
+      bytes += payload
+      i += 1
+   }
+   def data = {"gltf":{"images":images,"bufferViews":views,"materials":[{}]}, "binary_data":bytes}
+   mut paths = []
+   i = 0
+   while i < images.len {
+      paths = paths.append(material._gltf_extract_embedded_image(data, i))
+      i += 1
+   }
+   for uri in paths { assert(file_exists(uri), "material discovery evicted an active texture") }
+   _ = material.gltf_material_infos(data)
+   assert(is_ok(file_remove(paths[0])), "simulate eviction between loads")
+   _ = material.gltf_material_infos(data)
+   assert(unwrap(file_read(paths[0])) == "image-0", "cache hit restored an evicted texture")
+   def next = {"gltf":{"images":images,"bufferViews":views}, "binary_data":"other-0"}
+   def other = material._gltf_extract_embedded_image(next, 0)
+   assert(file_exists(other) && fs.list_dir(root).len <= 128, "release the previous working set")
+}
+exercise()
+print("GLTF-IMAGE-CACHE-OK")
+NY
+}
+
+shape gltf_vertex_attributes {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_message "GLTF-VERTEX-ATTRIBUTES-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.3d.gltf.load as gltf
+use core.math.parse.3d.gltf as facade
+
+;; NORMAL and TEXCOORD_0 live at non-zero buffer offsets. Both used to pack
+;; as zeros (only an attribute at offset 0 survived), so textured scenes such
+;; as BarramundiFish loaded but drew nothing.
+def model = gltf.load_gltf_file("etc/assets/images/tests/ui-triangle-attrs.gltf")
+assert(is_dict(model) && !model.contains("error"), "loads the attribute fixture")
+def group = facade.gltf_to_mesh_group_indexed(model, 0, 0)
+def parts = group.get("parts", [])
+assert(is_list(parts) && parts.len == 1, "one primitive emits one part")
+def any part = parts.get(0, 0)
+assert(int(part.get("vcnt", 0)) == 3, "three packed vertices")
+def ptr v = part.get("vptr", 0)
+assert(load32_f32(v, 0) == -0.5 && load32_f32(v, 4) == -0.5, "position at offset 0")
+assert(load32_f32(v, 64 + 12) == 1.0 && load32_f32(v, 64 + 16) == 0.0, "texcoord at a non-zero offset")
+assert(load32_f32(v, 128 + 12) == 0.5 && load32_f32(v, 128 + 16) == 1.0, "third texcoord")
+assert(load32_f32(v, 24) == 0.0 && load32_f32(v, 28) == 0.0 && load32_f32(v, 32) == 1.0,
+   "normal at a non-zero offset is read and normalized")
+;; Material ids and words pass through dict copies inside the glTF module.
+;; A raw int stored there untagged read back halved (texture 7 bound as 3,
+;; colour 0xffffffff became 0x7fffffff), so GL drew the wrong texture.
+def textured = facade.gltf_to_mesh_group_indexed(model, 0, [7])
+def any tpart = textured.get("parts", []).get(0, 0)
+assert(int(tpart.get("tex_id", -1)) == 7, "material texture id survives the part build")
+assert(int(tpart.get("base_color_u32", 0)) == 0xffffffff, "opaque colour word survives the part build")
+;; A valid authored second UV set may alias the primary accessor. Both
+;; packed channels must still contain the authored coordinates.
+def attrs=model.get("gltf",{}).get("meshes",[]).get(0,{}).get("primitives",[]).get(0,{}).get("attributes",{})
+attrs["TEXCOORD_1"]=int(attrs.get("TEXCOORD_0",-1))
+def alias_group=facade.gltf_to_mesh_group_indexed(model,0,0)
+def ptr alias_v=alias_group.get("parts",[]).get(0,{}).get("vptr",0)
+assert(alias_v && load32_f32(alias_v,64+52)==1.0 && load32_f32(alias_v,128+56)==1.0,
+   "explicit TEXCOORD_1 alias populates both UV channels")
+print("GLTF-VERTEX-ATTRIBUTES-OK")
+NY
+}
+
 shape gltf_embedded_buffer {
   ci windows-skip
   family "runtime-ui"

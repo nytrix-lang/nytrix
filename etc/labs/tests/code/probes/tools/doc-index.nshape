@@ -7,7 +7,7 @@ shape doc_markdown_index_sections {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.tools.doc.index (markdown_sections)
+use core.comp.tools.doc.index (markdown_sections)
 
 def sections = markdown_sections(
    "Lead\n\n## First ##  \nOne\n\n### Second\nTwo\n",

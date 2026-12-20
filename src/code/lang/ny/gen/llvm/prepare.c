@@ -528,6 +528,27 @@ void codegen_prepare(codegen_t *cg) {
       deadline = (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec + 15000000000LL;
     ny_ffi_set_global_deadline(deadline);
   }
+  /* Pre-reserve fun_sigs so repeated vector growth does not keep invalidating
+   * and rebuilding the fun_exact hash table during collect_sigs. */
+  if (cg->prog->body.len > 16) {
+    size_t est_fns = 0;
+    for (size_t i = 0; i < cg->prog->body.len; i++) {
+      const stmt_t *s = cg->prog->body.data[i];
+      if (!s)
+        continue;
+      if (s->kind == NY_S_FUNC)
+        est_fns++;
+      else if (s->kind == NY_S_MODULE)
+        est_fns += s->as.module.body.len;
+      else if (s->kind == NY_S_BLOCK)
+        est_fns += s->as.block.body.len;
+    }
+    size_t want_cap = cg->fun_sigs.len + est_fns;
+    if (want_cap > 32768)
+      want_cap = 32768;
+    if (want_cap > cg->fun_sigs.cap)
+      vec_reserve_try(&cg->fun_sigs, want_cap);
+  }
   for (size_t i = 0; i < cg->prog->body.len; i++) {
     cg->current_module_name = NULL;
     stmt_t *s = cg->prog->body.data[i];

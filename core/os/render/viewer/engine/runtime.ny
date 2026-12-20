@@ -35,6 +35,8 @@ use core.os.render.viewer.diagnostics.dump as ui_profile
 use core.os.render as gfx
 use core.os.render.viewer.effects.postfx as postfx
 use core.os.render.backend.vk.lighting.prepass as light_prepass
+use core.os.render.backend.gl.inspect as gl_inspect
+use core.os.render.backend.gl.state as gl_state
 use core.os.render.backend.vk.compute.queues as gpu_timing
 use core.os.render.backend.vk.effects.fxaa as fxaa
 use core.os.render.backend.vk.effects.temporal as taa
@@ -103,11 +105,13 @@ mut int _shot = -1
 mut bool _authored_lens = false
 mut str _view_direction = ""
 mut str _orientation_hover = ""
+
 ;; Scene focus owns free navigation until Escape or focus loss.
 mut bool _viewport_fly=false
 mut list _rmb_context_origin=[]
 mut int _rmb_hold_ns=0
 def int _RMB_LOOK_HOLD_NS=180000000
+
 ;; Primary click selects on release; drag or sustained hold flies the camera.
 ;; Preserve the owning button so an unrelated release cannot cancel capture.
 mut int _look_button=1
@@ -160,6 +164,7 @@ mut f64 _shot_roll = 0.0
 mut f64 _shot_near = 0.1
 mut f64 _shot_far = 1000.0
 mut any _app_win = nil
+
 ;; Native mouse enter/leave events are independent of keyboard focus. A
 ;; pointer that left the window must not be recaptured by the bare viewer.
 mut bool _pointer_inside = true
@@ -248,6 +253,9 @@ fn _ui_apply_cli_options() bool {
    }
    if bool(opts.get("profile", false)) {
       ui_profile.profile_dump_force(true)
+   }
+   if bool(opts.get("render_introspect", false)) {
+      ui_profile.enable_render_introspect()
    }
    if bool(opts.get("profile_frame_trace", false)) || bool(opts.get("frame_trace", false)) {
       ui_profile.set_bool("NY_UI_PROFILE_TRACE", true)
@@ -401,6 +409,15 @@ fn _prime_dump_anim_pose() {
    active_scene["parts_model_baked"] = false
    active_scene["gpu_model_baked"] = false
    active_scene = scene_engine.apply_gltf_animation(active_scene, _anim_idx, _anim_time)
+   if ui_profile.env_truthy_cached("NY_UI_DUMP_POSE_TRACE") {
+      print("[pose] clip",_anim_idx,"time",_anim_time,"duration",_anim_duration)
+      for part in active_scene.get("parts",[]) {
+         if part.get("animated_color_override",false) || !part.get("visible",true) {
+            print("[pose] node",part.get("node_idx",-1),"material",part.get("mat_idx",-1),
+               "visible",part.get("visible",true),"rgba",part.get("base_color_u32",0))
+         }
+      }
+   }
    scene_engine.scene_fast_reset(active_scene)
    _static_world_color_reuse_reset()
    _dbg_ui("[ui] dump anim pose: t=" + f"{_anim_time:.3f}" + "/" + f"{_anim_duration:.3f}")
@@ -515,7 +532,6 @@ fn _scene_load_async_clear() {
    _scene_load_async_spec = ""
    _scene_load_async_path = ""
    _scene_load_async_display = ""
-   _scene_load_async_auto_frame = true
    if mu {
       mutex_unlock(mu)
    }
@@ -555,6 +571,8 @@ fn _scene_select_active_loaded(str reason="scene loaded") bool {
    true
 }
 
+mut bool _trace_scene_presentation=false
+
 fn _scene_runtime_finish_loaded(new_scene, old_scene, old_name, auto_frame=true) {
    if !is_dict(new_scene) {
       return false
@@ -563,6 +581,7 @@ fn _scene_runtime_finish_loaded(new_scene, old_scene, old_name, auto_frame=true)
       scene_engine.unload_scene(old_scene, old_name)
    }
    active_scene = new_scene
+   _trace_scene_presentation=common.env_truthy("NY_SCENE_STAGE_TRACE")
    _init_scene_cameras(active_scene)
    _loaded_scene_name = to_str(active_scene.get("scene_name", _loaded_scene_name))
    _gui_material_selected_idx = -1
@@ -576,13 +595,23 @@ fn _scene_runtime_finish_loaded(new_scene, old_scene, old_name, auto_frame=true)
    _sync_anim_state_from_scene(active_scene)
    _apply_batch_scene_clear_color(_loaded_scene_name)
    _prime_dump_anim_pose()
-   _sync_model_index_from_loaded()
+   ;; Never walk external asset trees on the first frame. Cycling and
+   ;; explicit catalog actions enumerate them lazily and resync by name.
+   _gui_model_selected_name=_loaded_scene_name
+   _model_index=viewer_catalog.model_index(_model_names,_loaded_scene_name)
    _release_scene_loading_input("scene loaded")
    ;; Consume a held asset-activation click through release, not ten rendered frames.
    gui.suppress_mouse_clicks(1, true)
-   if auto_frame {
+   ;; Preserve a scene's nominated bookmark on both hosted and CLI loads.
+   ;; Refitting to the full extent of the horizon can dwarf the island.
+   def int initial=int(_shots.get("initial",-1))
+   if _trace_scene_presentation {
+      print("[scene:stage] cameras",_shots.get("views",[]).len,"initial",initial,"auto",auto_frame)
+   }
+   if initial>=0 && (auto_frame || museum.is_scene(active_scene.get("procedural_spec",""))) {
+      _=_select_shot(initial,false)
+   } elif auto_frame {
       _cmd_autofit(false)
-      _cmd_lookat(false)
    }
    _scene_select_active_loaded("scene loaded")
    ;; Click-to-ready time, so load latency can be read from the console.
@@ -649,31 +678,23 @@ fn _resolve_gltf_path_or_log(want) {
    gltf_path
 }
 
-fn _finish_scene_load_path(gltf_path, want, auto_frame=true) {
-   mut any old_scene = active_scene
-   mut old_name = _loaded_scene_name
-   if is_dict(old_scene) && old_name == want {
-      scene_engine.unload_scene(old_scene, old_name)
-      active_scene = nil
-      show_scene = false
-      _scene_selected = false
-      _loaded_scene_name = ""
-      _clear_anim_state()
-      _scene_edit_redraw(2)
-      old_scene = 0
-      old_name = ""
-   }
+fn _finish_scene_load_path(gltf_path,want,auto_frame=true,any prepared=0) {
+   ;; Keep the old scene live until the replacement owns a valid GPU upload.
+   def generated=museum.is_scene(want)
+   def title=generated ? museum.title(want) : ""
    _reset_camera_fov_for_load()
    def chosen_scene = _requested_scene
    _requested_scene = -1
-   def new_scene = scene_engine.load_scene_path(gltf_path, "", camthreed, M_SP, M_PT, M_PS, chosen_scene)
+   def new_scene = scene_engine.load_scene_path(gltf_path,title,camthreed,M_SP,M_PT,M_PS,chosen_scene,prepared)
+   if generated && !is_dict(new_scene) { _=model_source.forget_memory(gltf_path) }
    if !is_dict(new_scene) {
       terminal.log("Load failed: " + want)
       _set_scene_load_status("error", want, "The file could not be parsed or uploaded")
       return false
    }
    _set_scene_load_status("", "")
-   _scene_runtime_finish_loaded(new_scene, old_scene, old_name, auto_frame)
+   if generated { _=dict_set(new_scene,"procedural_spec",want) }
+   _scene_runtime_finish_loaded(new_scene,active_scene,_loaded_scene_name,auto_frame)
 }
 
 fn _load_scene_runtime_sync(spec, auto_frame=true, show_loading=true) {
@@ -696,20 +717,7 @@ fn _load_scene_runtime_sync(spec, auto_frame=true, show_loading=true) {
          _set_scene_load_status("error",title,message)
          return false
       }
-      def str file=ready.get("path","")
-      def int chosen_scene=_requested_scene
-      _requested_scene=-1
-      _reset_camera_fov_for_load()
-      def new_scene=scene_engine.load_scene_path(file,title,camthreed,M_SP,M_PT,M_PS,chosen_scene)
-      if !is_dict(new_scene) {
-         _=model_source.forget_memory(file)
-         _set_scene_load_status("error",title,"Generated scene could not be uploaded")
-         terminal.log("Load failed: "+title)
-         return false
-      }
-      _=dict_set(new_scene,"procedural_spec",want)
-      _set_scene_load_status("","")
-      return _scene_runtime_finish_loaded(new_scene,active_scene,_loaded_scene_name,auto_frame)
+      return _finish_scene_load_path(ready.get("path",""),want,auto_frame)
    }
    if procedural_foliage.is_foliage(want) {
       def seed = procedural_foliage.seed_from_name(want)
@@ -750,12 +758,24 @@ fn _load_scene_runtime_sync(spec, auto_frame=true, show_loading=true) {
 
 fn _scene_load_async_worker() {
    "Background half of a scene load: parse and prepare the glTF, then publish the result."
-   def ok = scene_engine.prefetch_gltf_asset_path(_scene_load_async_path)
+   def generated=museum.is_scene(_scene_load_async_spec)
+   def t=ticks()
+   def ready=generated ? museum_session.prepare(_scene_load_async_spec) : {"path":_scene_load_async_path}
+   def file=to_str(ready.get("path",""))
+   def built=ticks()
+   def data=file!="" ? gltf.load_gltf_file(file) : 0
+   def ok=is_dict(data) && !data.contains("error")
+   if common.env_truthy("NY_SCENE_STAGE_TRACE") {
+      print("[scene:stage] worker",_scene_load_async_spec,"generate_ms",float(built-t)/1e6,"parse_ms",float(ticks()-built)/1e6)
+   }
    def mu = _scene_load_async_mutex()
    if mu {
       mutex_lock(mu)
    }
    if is_dict(_scene_load_async_job) {
+      _scene_load_async_job["path"]=file
+      _scene_load_async_job["prepared"]=data
+      _scene_load_async_job["error"]=ready.get("error","The file could not be read or parsed")
       _scene_load_async_job["ok"] = ok ? true : false
       _scene_load_async_job["done"] = true
    }
@@ -769,7 +789,6 @@ fn _load_scene_runtime_async(spec, auto_frame=true) {
    if want.len == 0 {
       return false
    }
-   if museum.is_scene(want) { return _load_scene_runtime_sync(want,auto_frame,true) }
    if to_str(str.lower(want)) == "list" {
       return _load_scene_runtime_sync(want, auto_frame, false)
    }
@@ -777,19 +796,19 @@ fn _load_scene_runtime_async(spec, auto_frame=true) {
       terminal.log("Load already in progress: " + _scene_load_async_spec)
       return false
    }
-   def gltf_path = _resolve_gltf_path_or_log(want)
+   def gltf_path = museum.is_scene(want) ? want : _resolve_gltf_path_or_log(want)
    if gltf_path.len == 0 {
       return false
    }
    _app_release_pointer_ownership("scene load start")
-   mut job = dict(4)
+   mut job = dict(8)
    job["done"] = false
    job["ok"] = false
    _scene_load_async_job = own(job)
    _scene_load_async_spec = want
    _scene_load_async_path = gltf_path
-   _scene_load_async_display = want
-   _scene_load_async_auto_frame = auto_frame
+   _scene_load_async_display = museum.is_scene(want) ? museum.title(want) : want
+   _scene_load_async_job["auto_frame"]=bool(auto_frame)
    ;; Create the mutex before the worker exists so both sides share one.
    def _discard_async_mu = _scene_load_async_mutex()
    _scene_load_async_thread = int(thread_spawn(_scene_load_async_worker))
@@ -804,7 +823,7 @@ fn _load_scene_runtime_async(spec, auto_frame=true) {
    _sync_cursor_state("scene load async")
    _scene_load_async_t0 = ticks()
    terminal.log("Loading in background: " + want)
-   _set_scene_load_status("loading", want)
+   _set_scene_load_status("loading",_scene_load_async_display,museum.is_scene(want) ? "Building geometry" : "Parsing model")
    false
 }
 
@@ -820,14 +839,17 @@ fn _poll_scene_load_async() {
    _scene_load_async_thread = 0
    def ok = bool(st.get(1, false))
    def want = _scene_load_async_spec
-   def gltf_path = _scene_load_async_path
-   def auto_frame = _scene_load_async_auto_frame
+   def gltf_path = _scene_load_async_job.get("path","")
+   def prepared = _scene_load_async_job.get("prepared")
+   def message = _scene_load_async_job.get("error","")
+   def auto_frame = bool(_scene_load_async_job.get("auto_frame",true))
    _scene_load_finalizing = true
    _app_release_pointer_ownership("scene finalization")
    _scene_load_async_clear()
    if !ok {
       terminal.log("Background load failed: " + want)
-      _set_scene_load_status("error", want, "The file could not be read or parsed")
+      if model_source.is_memory(gltf_path) { _=model_source.forget_memory(gltf_path) }
+      _set_scene_load_status("error",want,message)
       if _startup_post_load_pending {
          _startup_post_load_pending = false
          _apply_initial_render_requests()
@@ -845,7 +867,7 @@ fn _poll_scene_load_async() {
       _invalidate_chrome_frame(2)
       _=render_thread_obj()
    }
-   def loaded_ok = _finish_scene_load_path(gltf_path, want, auto_frame)
+   def loaded_ok = _finish_scene_load_path(gltf_path,want,auto_frame,prepared)
    if _startup_post_load_pending {
       _startup_post_load_pending = false
       if loaded_ok {
@@ -918,9 +940,8 @@ fn _load_scene_runtime(spec, auto_frame=true) {
    }
    ;; A seed URI is an in-memory procedural asset, not a filesystem path and
    ;; does not need the glTF async prefetch worker.
-   if museum.is_scene(want) { return _load_scene_runtime_sync(want,auto_frame,true) }
    if procedural_foliage.is_foliage(want) || procedural_terrain.is_terrain(want) { return _load_scene_runtime_sync(want,auto_frame,false) }
-   if !_batch_dump_enabled() && !ui_profile.headless_enabled() {
+   if !_batch_dump_enabled() && !ui_profile.headless_enabled() && (_hosted || !_auto_dump_enabled) {
       return _load_scene_runtime_async(want, auto_frame)
    }
    return _load_scene_runtime_sync(want, auto_frame, true)
@@ -1945,7 +1966,7 @@ fn _desired_cursor_mode() {
    }
    def editor=_gui_enabled_now() || _gui_visible
    def ready=_pointer_window_available() && _ui_scene_visible() && !_term_open &&
-      !_scene_drag_active && !_middle_mouse_active && !(editor && gui.any_popup_open())
+   !_scene_drag_active && !_middle_mouse_active && !(editor && gui.any_popup_open())
    _cursor_mode_for(ready,_rmb_look_active,editor,_cursor_lock_enabled,_scene_selected,_focused_scene_look_active())
 }
 
@@ -2171,9 +2192,9 @@ fn _apply_startup_render_env() bool {
    ;; FXAA/TAA use the single-sample scene path. Opt-in depth peeling also
    ;; requires D32 transfer; an explicit MSAA choice retains its fallback.
    def bool peel_samples=ui_profile.env_truthy_cached("NYTRIX_VK_DEPTH_PEEL") &&
-      !ui_profile.env_present_cached("NY_UI_MSAA")
+   !ui_profile.env_present_cached("NY_UI_MSAA")
    if (ui_profile.env_truthy_cached("NY_UI_FXAA") || ui_profile.env_truthy_cached("NY_UI_TAA") || peel_samples) &&
-      (gfx.get_backend_type() == int(gfx.BACKEND_VK) || gfx.get_backend_type() == int(gfx.BACKEND_AUTO)) { APP_MSAA = 1 }
+   (gfx.get_backend_type() == int(gfx.BACKEND_VK) || gfx.get_backend_type() == int(gfx.BACKEND_AUTO)) { APP_MSAA = 1 }
    APP_VSYNC = bool(cfg.get("vsync", APP_VSYNC))
    APP_FILTER_LINEAR = bool(cfg.get("filter_linear", APP_FILTER_LINEAR))
    true
@@ -2860,7 +2881,7 @@ fn _apply_scene_fit_camera(mesh) {
    ;; A default radius of four units makes the fitted 72-unit scene orbit,
    ;; pan and dolly around a point immediately in front of the camera.
    _orbit_radius=navigation.focus_radius(camthreed,[float(st.get("target_x",0.0)),
-      float(st.get("target_y",0.0)),float(st.get("target_z",0.0))],_orbit_radius)
+         float(st.get("target_y",0.0)),float(st.get("target_z",0.0))],_orbit_radius)
    _orbit_radius_dirty=false
    true
 }
@@ -3127,6 +3148,10 @@ fn _anim_select(idx, play=false, label="switched to") {
    if play {
       _anim_enabled = true
    }
+   ;; Only explicit clip changes recall the authored study. Autoplay and
+   ;; seeking must preserve the visitor's current view.
+   def int shot=shots.for_clip(_shots,_anim_gltf_data,idx)
+   if shot>=0 { _select_shot(shot) }
    terminal.log("[anim] " + label + " #" + to_str(_anim_idx) + " dur=" + to_str(_anim_duration) + "s")
    true
 }
@@ -3168,10 +3193,10 @@ fn _draw_infinite_world_grid(cam_px, cam_pz, include_axes=false, bool include_gr
    def fine_ink=gui.theme_color_alpha("text_faint",0.17)
    def major_ink=gui.theme_color_alpha("text_dim",0.34)
    if include_grid { draw_grid_pair(
-      fine_span, fine_cell, fine_ink, fine_ink, line_w,
-      major_span, major_cell, major_ink, major_ink, major_w,
-      mx - gx, mz - gz, true
-   ) }
+         fine_span, fine_cell, fine_ink, fine_ink, line_w,
+         major_span, major_cell, major_ink, major_ink, major_w,
+         mx - gx, mz - gz, true
+      ) }
    if trace_grid { ui_profile.print_text("[ui:grid] pair.after") }
    if include_axes {
       def ax, ay, az = 0.0 - gx, 0.035, 0.0 - gz
@@ -3806,12 +3831,16 @@ fn _exec_scene_cmd(cmd, parts) bool {
    if cmd == "museum" {
       if _scene_load_async_active() { return true }
       def str variant=to_str(parts.get(1,""))
-      if variant!="" && variant!="park" && variant!="motion" && variant!="servo" {
-         terminal.log("Museum: use museum, museum motion or museum servo")
+      if variant=="tests" {
+         for entry in museum.previews() { terminal.log("load "+entry["spec"]) }
+         return true
+      }
+      def str target=variant=="" ? museum.park : "museum:"+variant
+      if !museum.is_scene(target) {
+         terminal.log("Use museum, museum chamber, museum motion, museum servo or museum tests")
          return true
       }
       _requested_scene = -1
-      def str target=variant=="motion" ? museum.mannequin : variant=="servo" ? museum.servo : museum.park
       _=_load_scene_runtime(target,true)
       return true
    }
@@ -4192,8 +4221,8 @@ fn _studio_bar_plan(f64 room,f64 z,bool loaded,bool cameras,bool stats=false,boo
    }
    if (!loaded || stats) && rest>=gap+124.0*z { status_w=rest-gap }
    {"global":menu_cell,"tools":tools,"camera":0.0,"pass":pass_w,
-    "open":open_w,"output":output_w,"status":status_w,"gap":gap,
-    "actions":actions,"action_w":action_w}
+      "open":open_w,"output":output_w,"status":status_w,"gap":gap,
+      "actions":actions,"action_w":action_w}
 }
 
 fn _studio_bar(f64 height) {
@@ -4293,7 +4322,7 @@ fn _studio_bar(f64 height) {
 
 fn _orientation_viewport() list {
    if !_gui_show_editor || !_gui_dock_enabled() || !_viewport_helpers || !_viewport_orientation ||
-      _term_open || _proof_dump_active() || _gui_probe_mode_enabled() || !_active_scene_valid() || asset_preview.active() { return [] }
+   _term_open || _proof_dump_active() || _gui_probe_mode_enabled() || !_active_scene_valid() || asset_preview.active() { return [] }
    def area=gui.dock_spacer_rect("engine","@viewport")
    if area.len!=4 { return [] }
    mut r=clone(area)
@@ -4895,9 +4924,9 @@ fn _apply_inspector_result(st) any {
    } elif !visibility_locked && st.contains("seek") { _seek_clip(float(st.get("seek"))) }
    if st.get("pose_changed",false) && _pose_active() { _pose_refresh() }
    if _apply_gizmo_options({"mode":st.get("gizmo_mode",_gizmo_mode),"axis":st.get("gizmo_axis",_gizmo_axis),
-      "snap":st.get("gizmo_snap",_gizmo_snap),"precise":st.get("gizmo_precise",_gizmo_precise),
-      "grid":st.get("gizmo_ruler",_gizmo_ruler),"move_grid":st.get("move_grid",_move_grid),
-      "angle_grid":st.get("angle_grid",_angle_grid),"scale_grid":st.get("scale_grid",_scale_grid)}) {
+         "snap":st.get("gizmo_snap",_gizmo_snap),"precise":st.get("gizmo_precise",_gizmo_precise),
+         "grid":st.get("gizmo_ruler",_gizmo_ruler),"move_grid":st.get("move_grid",_move_grid),
+         "angle_grid":st.get("angle_grid",_angle_grid),"scale_grid":st.get("scale_grid",_scale_grid)}) {
       _scene_edit_redraw(2)
    }
    if !gui.mouse_down() { _inspector_editing = false }
@@ -5393,6 +5422,28 @@ fn _draw_active_scene_fast_or_fallback(bool deform_checked=false) bool {
    }
    def debug_state = active_scene.get("physics", 0)
    def debug = is_dict(debug_state) && int(debug_state.get("debug", 0)) > 0
+   ;; Overlay draws reset polygon state every frame. Scope both the GL
+   ;; inspection program and wireframe to the scene, including early exits.
+   def bool inspect_gl=gfx.get_active_backend()==gfx.BACKEND_GL && !gl_state._soft_enabled()
+   if inspect_gl {
+      if APP_WIRE { set_wireframe(true) }
+      elif !gl_state._gl_preview_textures() || lighting.display!=0 {
+         def f64 unit=float(active_scene.get("fit_scale",1.0))
+         def f64 distance=max(_orbit_radius,unit)
+         def focus=camera.target_from_angles(0.0,0.0,0.0,_h_yaw,_h_pch)
+         focus[0]=_cam_px_cache+distance*float(focus[0])
+         focus[1]=_cam_py_cache+distance*float(focus[1])
+         focus[2]=_cam_pz_cache+distance*float(focus[2])
+         gl_inspect.begin_view(lighting.display,__ffi_untag_ptr(active_scene.get("scene_lights_slab",0)),
+            int(active_scene.get("scene_lights_count",0)),_cam_px_cache,_cam_py_cache,_cam_pz_cache,focus,max(12.0*unit,1.15*distance))
+      }
+   }
+   defer {
+      if inspect_gl {
+         gl_inspect.end_view()
+         if APP_WIRE { set_wireframe(false) }
+      }
+   }
    if !debug && (deform_checked || !_scene_deform_blocks_static()) && scene_engine.scene_fast_draw(active_scene, _active_scene_model_matrix(), draw_trace) {
       return true
    }
@@ -5400,6 +5451,7 @@ fn _draw_active_scene_fast_or_fallback(bool deform_checked=false) bool {
    _set_active_scene_model_matrix()
    gfx.reset_overlay_state()
    gfx.set_unlit(false)
+   if inspect_gl && APP_WIRE { set_wireframe(true) }
    draw_mesh_group(active_scene)
    if debug {
       gfx.set_model_matrix(M_SP)
@@ -5455,9 +5507,9 @@ fn _draw_viewport_selection_caption(list area) bool {
    def axis=["Free","X axis","Y axis","Z axis"].get(_gizmo_axis,"Free")
    def title=modal ? tool+" · "+axis+(_gizmo_snap ? " · Snap" : "") : name!="" ? name : "Scene viewport"
    def detail=modal ? "Move mouse · X/Y/Z axis · Click/Enter confirm · Esc/RMB cancel" :
-      _rmb_look_active ? "" : _mesh_active() || _pose_active() ? "" :
-      _direct_transform_available() ? "G move scene · R rotate · S scale · F frame" :
-      "Click to select · RMB look · MMB pan · Wheel zoom"
+   _rmb_look_active ? "" : _mesh_active() || _pose_active() ? "" :
+   _direct_transform_available() ? "G move scene · R rotate · S scale · F frame" :
+   "Click to select · RMB look · MMB pan · Wheel zoom"
    def fitted=viewer_loading.fit_text(title,available-14.0*z,measure)
    def hint=viewer_loading.fit_text(detail,available-14.0*z,measure)
    def w=min(available,max(float(measure(fitted)),float(measure(hint)))+14.0*z)
@@ -5594,6 +5646,7 @@ fn _draw_editor_gui(phase) {
 ;; Reuse state only reads these values during the call and never retains the
 ;; dictionary; overwrite one scratch map instead of allocating per frame.
 mut dict _idle_opts_scratch = dict(40)
+
 fn _idle_opts(gui_now_frame, want_auto_capture=false) dict {
    if _loop_measure { _loop_idle_opts_builds+=1 }
    def anim_live = _anim_enabled || (is_dict(active_scene) && (bool(active_scene.get("anim_playing", false)) || bool(active_scene.get("anim_time_override", false))))
@@ -5655,10 +5708,10 @@ fn try_present(gui_now_frame, want_auto_capture=false) bool {
    _main_loop_cached_present = true
    def int reuse_t = _pt_collecting ? ticks() : 0
    def bool presented = ui_idle.try_present(_idle_opts(gui_now_frame, want_auto_capture),fn() {
-      _main_loop_cached_present = false
-      if _pt_collecting { _pt_reuse_redraws += 1 }
-      _draw_frame(_render_phase,_term_open)
-   })
+         _main_loop_cached_present = false
+         if _pt_collecting { _pt_reuse_redraws += 1 }
+         _draw_frame(_render_phase,_term_open)
+      })
    if _pt_collecting { _pt_record_reuse(ticks() - reuse_t, presented) }
    if !presented {
       _main_loop_cached_present = false
@@ -5720,8 +5773,8 @@ fn _camera_interactive_enabled() bool {
    ;; Capture/replay, proof and walking modes keep the historical camera
    ;; integrator and scroll semantics. The new response is for the live scene.
    if !_active_scene_valid() || ui_profile.headless_enabled() || ui_profile.replay_enabled() ||
-      ui_profile.ui_bench_enabled() || _auto_dump_enabled==1 || _cli_dump_requested ||
-      _batch_dump_enabled() || _gui_dump_suite_active || _gui_probe_mode_enabled() || _proof_dump_active() { return false }
+   ui_profile.ui_bench_enabled() || _auto_dump_enabled==1 || _cli_dump_requested ||
+   _batch_dump_enabled() || _gui_dump_suite_active || _gui_probe_mode_enabled() || _proof_dump_active() { return false }
    def physics=active_scene.get("physics",0)
    if is_dict(physics) && bool(physics.get("walk",false)) { return false }
    ui_profile.env_toggle_cached("NY_UI_EDITOR_NAVIGATION",true)
@@ -5827,7 +5880,7 @@ fn _ui_handle_menu_hotkey(typ, data, fast=false) bool {
    _ui_set_update_stage("hotkey.menu.range")
    if !uin.is_function_key(k) || k==uin.KEY_F2 {
       if typ == EVENT_KEY_PRESSED && int(data.get("action",1)) != 2 &&
-         _hotkey_f3_down && APP_STATS && uin.event_function_key(data)==0 {
+      _hotkey_f3_down && APP_STATS && uin.event_function_key(data)==0 {
          if _perf_hud_mode_hotkey(k) {
             _ui_begin_hotkey_text_suppress()
             return true
@@ -6005,11 +6058,11 @@ fn _startup_editor_default_enabled() bool {
       return ui_profile.env_toggle_cached("NY_UI_START_EDITOR",false)
    }
    if ui_profile.headless_enabled() || ui_profile.nosurface_enabled() || ui_profile.replay_enabled() ||
-      _proof_dump_active() || _gui_dump_suite_active || _gui_probe_mode_enabled() ||
-      ui_profile.frame_hash_lock_enabled() || _auto_dump_enabled==1 || _cli_dump_requested ||
-      ui_dump.gui_auto_dump_path(_cli_gui_auto_dump).len>0 || _timeout_ns>0 ||
-      _startup_post_has_timeout() || ui_profile.env_present_cached("NY_UI_CMD") ||
-      _gui_enabled_now() || _term_open { return false }
+   _proof_dump_active() || _gui_dump_suite_active || _gui_probe_mode_enabled() ||
+   ui_profile.frame_hash_lock_enabled() || _auto_dump_enabled==1 || _cli_dump_requested ||
+   ui_dump.gui_auto_dump_path(_cli_gui_auto_dump).len>0 || _timeout_ns>0 ||
+   _startup_post_has_timeout() || ui_profile.env_present_cached("NY_UI_CMD") ||
+   _gui_enabled_now() || _term_open { return false }
    def startup=viewer_cli.startup_plan(viewer_cli.argv_list(),STARTUP_ONE_ARG_CMDS)
    startup.get("actions",[]).len==0
 }
@@ -6179,9 +6232,9 @@ fn _startup_exec_commands_and_scene() {
    ;; Default only at entry. Explicit scene requests and deliberate empty
    ;; scripted/probe sessions retain precedence; unloading never regenerates.
    if !show_scene && !is_dict(active_scene) && !_batch_dump_enabled() &&
-      !process_args.flag("--empty") && !ui_profile.replay_enabled() &&
-      !ui_profile.headless_enabled() && !ui_profile.nosurface_enabled() &&
-      !_gui_probe_mode_enabled() && !_gui_dump_suite_active {
+   !process_args.flag("--empty") && !ui_profile.replay_enabled() &&
+   !ui_profile.headless_enabled() && !ui_profile.nosurface_enabled() &&
+   !_gui_probe_mode_enabled() && !_gui_dump_suite_active {
       _loaded_scene_name=museum.startup_scene("")
       _gui_model_selected_name=_loaded_scene_name
       show_scene=true
@@ -6202,14 +6255,14 @@ fn _startup_exec_commands_and_scene() {
       ;; preparation runs. Timed scripts, proofs, headless and procedural
       ;; loads keep their deterministic synchronous startup path.
       def async_startup=show_startup_loading && !ui_profile.headless_enabled() &&
-         !ui_profile.nosurface_enabled() && !ui_profile.replay_enabled() &&
-         !ui_profile.ui_bench_enabled() && !_proof_dump_active() &&
-         !_gui_dump_suite_active && !_gui_probe_mode_enabled() && !ui_profile.frame_hash_lock_enabled() &&
-         ui_dump.gui_auto_dump_path(_cli_gui_auto_dump).len==0 && _auto_dump_enabled!=1 && !_cli_dump_requested &&
-         _timeout_ns<=0 && !_startup_post_has_timeout() && !procedural_foliage.is_foliage(startup_scene_name) &&
-         !procedural_terrain.is_terrain(startup_scene_name) && !museum.is_scene(startup_scene_name)
+      !ui_profile.nosurface_enabled() && !ui_profile.replay_enabled() &&
+      !ui_profile.ui_bench_enabled() && !_proof_dump_active() &&
+      !_gui_dump_suite_active && !_gui_probe_mode_enabled() && !ui_profile.frame_hash_lock_enabled() &&
+      ui_dump.gui_auto_dump_path(_cli_gui_auto_dump).len==0 && _auto_dump_enabled!=1 && !_cli_dump_requested &&
+      _timeout_ns<=0 && !_startup_post_has_timeout() && !procedural_foliage.is_foliage(startup_scene_name) &&
+      !procedural_terrain.is_terrain(startup_scene_name) && !museum.is_scene(startup_scene_name)
       def loaded=async_startup ? _load_scene_runtime_async(startup_scene_name,true) :
-         _load_scene_runtime_sync(startup_scene_name,true,show_startup_loading)
+      _load_scene_runtime_sync(startup_scene_name,true,show_startup_loading)
       if loaded {
          _startup_post_load_pending = false
          _startup_exec_post_load_cmds()
@@ -6441,9 +6494,9 @@ fn _app_simulate_camera_frame(dt, bool prep_gui, bool gui_nav_blocking) {
    ;; camera integrator is exactly an identity. Preserve its RMB smoothing
    ;; reset and update the dt smoother above even when stationary.
    if _loop_fast_updates && !walking && !key_w && !key_s && !key_a && !key_d && !key_space && !key_ctrl &&
-      (gui_mouse || skip_look || (abs(dx)<=0.0001 && abs(dy)<=0.0001 &&
+   (gui_mouse || skip_look || (abs(dx)<=0.0001 && abs(dy)<=0.0001 &&
          (!live_nav || (abs(_rmb_dx_smooth)<=0.0001 && abs(_rmb_dy_smooth)<=0.0001)))) &&
-      _vx==0.0 && _vy==0.0 && _vz==0.0 && _spdx==0.0 && _spdy==0.0 && _spd_z==0.0 {
+   _vx==0.0 && _vy==0.0 && _vz==0.0 && _spdx==0.0 && _spdy==0.0 && _spd_z==0.0 {
       if _rmb_look_active { _rmb_dx_smooth=0.0 _rmb_dy_smooth=0.0 }
       return
    }
@@ -6693,7 +6746,7 @@ fn _pose_end(dict p, bool cancel) {
 
 fn _direct_transform_available() bool {
    if !_gui_show_editor || !_active_scene_valid() || asset_preview.active() || passes.active() ||
-      _term_open || _scene_loading_input_guard_active() || _mesh_active() || _pose_active() { return false }
+   _term_open || _scene_loading_input_guard_active() || _mesh_active() || _pose_active() { return false }
    if _scene_selected { return true }
    ;; A picked mesh identifies the imported scene's editable root. Authored
    ;; node-local transforms are read-only; cameras/environment aren't moves.
@@ -6702,13 +6755,13 @@ fn _direct_transform_available() bool {
 
 fn _begin_direct_transform(int mode,bool menu=false) bool {
    if !_direct_transform_available() || _rmb_look_active || _middle_mouse_active ||
-      _rmb_context_origin.len>0 || _scene_drag_active || gui.editing_text() || gui.drag_active() { return false }
+   _rmb_context_origin.len>0 || _scene_drag_active || gui.editing_text() || gui.drag_active() { return false }
    if !menu && gui.any_popup_open() { return false }
    def area=_loading_viewport(_win_w,_win_h)
    if area.len!=4 { return false }
    mut list pos=_edit_pointer.len==2 ? clone(_edit_pointer) : _cursor_xy_view()
    def inside=pos.len==2 && !gui.hit_test(float(pos[0]),float(pos[1])) &&
-      ui_selection.selection_rect_contains(area,float(pos[0]),float(pos[1]))
+   ui_selection.selection_rect_contains(area,float(pos[0]),float(pos[1]))
    if !inside {
       if !menu { return false }
       ;; Menu actions start from the real current mouse position. Do not
@@ -6862,8 +6915,8 @@ fn _edit_pointer_move(any data) bool {
       def xy = _event_mouse_xy_view(data)
       def area=_loading_viewport(_win_w,_win_h)
       def view = _camera_interactive_enabled() ?
-         navigation.advance(_nav_drag,xy[0],xy[1],float(area.get(3,_win_h)),_cam_fov,_orbit_gain,_pan_gain,is_ortho ? 2.0*_ortho_zoom : 0.0) :
-         navigation.update(_nav_drag,xy[0],xy[1],float(area.get(3,_win_h)),_cam_fov,_orbit_gain,_pan_gain,is_ortho ? 2.0*_ortho_zoom : 0.0)
+      navigation.advance(_nav_drag,xy[0],xy[1],float(area.get(3,_win_h)),_cam_fov,_orbit_gain,_pan_gain,is_ortho ? 2.0*_ortho_zoom : 0.0) :
+      navigation.update(_nav_drag,xy[0],xy[1],float(area.get(3,_win_h)),_cam_fov,_orbit_gain,_pan_gain,is_ortho ? 2.0*_ortho_zoom : 0.0)
       _leave_saved_view()
       _commit_fit_camera_state(view[0],view[1],view[2],view[3],view[4],_cam_fov)
       _static_world_redraw(2)
@@ -6994,8 +7047,8 @@ fn _app_handle_key_pressed(data, gui_blocks_world, gui_block_keys, gui_enabled_f
       return _edit_modal_key(k,mods)
    }
    if gui_enabled_frame && !_rmb_look_active && int(data.get("action",1))==2 &&
-      (k==uin.KEY_G || k==uin.KEY_R || k==uin.KEY_S || k==uin.KEY_TAB) &&
-      !gui.editing_text() { return true }
+   (k==uin.KEY_G || k==uin.KEY_R || k==uin.KEY_S || k==uin.KEY_TAB) &&
+   !gui.editing_text() { return true }
    if _rmb_look_active && (k==uin.KEY_ESCAPE || k==256) {
       _release_scene_focus()
       return true
@@ -7008,9 +7061,9 @@ fn _app_handle_key_pressed(data, gui_blocks_world, gui_block_keys, gui_enabled_f
    }
    if _lmb_look_origin.len==2 && (!_left_look_allowed() || gui_event_consumed) { _clear_pending_left_look() }
    if (_lmb_look_origin.len==2 || _rmb_context_origin.len==2) && _active_scene_valid() && !gui.any_popup_open() && !_term_open &&
-      (k==uin.KEY_W || k==uin.KEY_A || k==uin.KEY_S || k==uin.KEY_D || k==uin.KEY_SPACE ||
-       ui_app.app_key_is_ctrl(k,sc) || ui_app.app_key_is_shift(k,sc) ||
-       (_rmb_context_origin.len==2 && (k==uin.KEY_Q || k==uin.KEY_E))) {
+   (k==uin.KEY_W || k==uin.KEY_A || k==uin.KEY_S || k==uin.KEY_D || k==uin.KEY_SPACE ||
+      ui_app.app_key_is_ctrl(k,sc) || ui_app.app_key_is_shift(k,sc) ||
+      (_rmb_context_origin.len==2 && (k==uin.KEY_Q || k==uin.KEY_E))) {
       if _lmb_look_origin.len==2 { _focus_scene_view(_MOUSE_LEFT,_lmb_look_origin) }
       else { _begin_rmb_look(_MOUSE_RIGHT) }
       _=_app_set_move_key(k,sc,true)
@@ -7151,8 +7204,8 @@ fn _advance_left_look(bool held,int now) bool {
 
 fn _right_look_allowed() bool {
    _gui_show_editor && _active_scene_valid() && !_term_open && !_scene_loading_input_guard_active() && !asset_preview.active() &&
-      _pointer_window_available() && !_scene_drag_active && !_middle_mouse_active &&
-      !(_mesh_active() && mesh_tool.dragging(mesh_tool.session(active_scene))) && !gui.any_popup_open()
+   _pointer_window_available() && !_scene_drag_active && !_middle_mouse_active &&
+   !(_mesh_active() && mesh_tool.dragging(mesh_tool.session(active_scene))) && !gui.any_popup_open()
 }
 
 fn _advance_right_look(bool held,int now) bool {
@@ -7288,7 +7341,7 @@ fn _app_handle_mouse_pos(data, gui_on_event) {
       gui_blocks_look = gui_on_event && gui.hit_test(float(mp_for_hit.get(0, 0.0)), float(mp_for_hit.get(1, 0.0)))
    }
    def viewport_free_look = (_cursor_lock_enabled || focus_mouse_look) && !gui_blocks_look &&
-      !_gui_enabled_now() && !_gui_visible && _pointer_window_available() && !_middle_mouse_active
+   !_gui_enabled_now() && !_gui_visible && _pointer_window_available() && !_middle_mouse_active
    def captured_look = _rmb_look_active || viewport_free_look
    if !_term_open && captured_look {
       if !is_dict(data) { return }
@@ -7304,7 +7357,7 @@ fn _app_handle_mouse_pos(data, gui_on_event) {
          ;; positions so a backend which loses its lock can fall back without
          ;; a large jump or a permanently dead absolute camera.
          if (_mouse_look_last_source=="raw" || _mouse_look_last_source=="fallback") &&
-            (!_camera_interactive_enabled() || ticks()-_mouse_look_last_event_ns<250000000) { return }
+         (!_camera_interactive_enabled() || ticks()-_mouse_look_last_event_ns<250000000) { return }
          mdx=float(xy[0])-float(prev[0])
          mdy=float(xy[1])-float(prev[1])
          _mouse_look_last_source="absolute"
@@ -7348,7 +7401,7 @@ fn _mouse_look_accept_event(dict data, bool captured_look) bool {
    def is_relative = _camera_relative_motion(data)
    if !is_relative { return false }
    if _camera_interactive_enabled() && abs(float(data.get("dx",0.0)))<=0.000001 &&
-      abs(float(data.get("dy",0.0)))<=0.000001 { return false }
+   abs(float(data.get("dy",0.0)))<=0.000001 { return false }
    ;; Pick one mouse source per capture session.  X11/Wayland can emit both raw
    ;; relative events and cursor-warp fallback events around the same frame.  Even
    ;; if each event is valid alone, alternating sources makes yaw/pitch jitter.
@@ -7464,7 +7517,7 @@ fn _app_handle_mouse_button_pressed(data, gui_enabled_frame, gui_event_consumed)
       return _edit_pointer_down(b,mx,my,false)
    }
    if gui_enabled_frame && !_term_open && (b==3 || b==4) &&
-      file_panel.pointer_nav(b,mx,my,gui.top_window_at(mx,my)) {
+   file_panel.pointer_nav(b,mx,my,gui.top_window_at(mx,my)) {
       _invalidate_chrome_frame(2)
       return true
    }
@@ -7478,7 +7531,7 @@ fn _app_handle_mouse_button_pressed(data, gui_enabled_frame, gui_event_consumed)
    def viewport_hit=!gui_mouse_now && !asset_preview.active() && ui_selection.selection_rect_contains(_loading_viewport(_win_w,_win_h),mx,my)
    def alt=(int(data.get("mod",data.get("mods",0))) & MOD_ALT)!=0 || key_down(_app_win,uin.KEY_LEFT_ALT) || key_down(_app_win,uin.KEY_RIGHT_ALT)
    if !_term_open && viewport_hit && _active_scene_valid() && !_scene_drag_active && !_mesh_active() && !_pose_active() &&
-      (b==_MOUSE_MIDDLE || (b==_MOUSE_LEFT && alt)) {
+   (b==_MOUSE_MIDDLE || (b==_MOUSE_LEFT && alt)) {
       return _start_viewport_navigation(b,mx,my,b==_MOUSE_MIDDLE && !alt)
    }
    if gui_enabled_frame && b==_MOUSE_LEFT && !gui_mouse_now && !gui.any_popup_open() {
@@ -7538,7 +7591,7 @@ fn _app_handle_mouse_button_pressed(data, gui_enabled_frame, gui_event_consumed)
    }
    def gui_mouse = overlay_mouse || gui_mouse_now
    def gui_blocks_viewport_rmb = overlay_mouse || gui_under_mouse || gui_event_consumed || _scene_drag_active ||
-      (gui_enabled_frame && (gui.any_popup_open() || gui.drag_active() || (gui.mouse_down() && gui.active_id()!="")))
+   (gui_enabled_frame && (gui.any_popup_open() || gui.drag_active() || (gui.mouse_down() && gui.active_id()!="")))
    if !_term_open && b == _MOUSE_MIDDLE {
       _middle_mouse_suppress_scroll_until_ns = ticks() + _MIDDLE_SCROLL_SUPPRESS_NS
       if viewport_hit && is_dict(active_scene) && show_scene { return _start_viewport_navigation(b,mx,my,true) }
@@ -7700,7 +7753,7 @@ fn _flush_rmb_delta() bool {
    def live=_camera_interactive_enabled()
    def alpha=float(ui_profile.env_int_cached("NY_UI_MOUSE_LOOK_SMOOTH_PCT",100,0,100))/100.0
    if abs(_mouse_dx_acc)<=0.0001 && abs(_mouse_dy_acc)<=0.0001 &&
-      (!live || (abs(_rmb_dx_smooth)<=0.0001 && abs(_rmb_dy_smooth)<=0.0001)) { return false }
+   (!live || (abs(_rmb_dx_smooth)<=0.0001 && abs(_rmb_dy_smooth)<=0.0001)) { return false }
    def state={"dt":max(0.001,_camera_sim_dt_smooth),"dx":_mouse_dx_acc,"dy":_mouse_dy_acc,
       "rmb_look_active":true,"yaw":_h_yaw,"pitch":_h_pch,
       "target_yaw":_target_yaw,"target_pitch":_target_pch,
@@ -7757,7 +7810,7 @@ fn _app_reconcile_pointer() {
    if _lmb_look_origin.len==2 { _advance_left_look(mouse_down(_app_win,_MOUSE_LEFT),ticks()) }
    if _rmb_look_active {
       def allowed=_pointer_window_available() && _ui_scene_visible() && !_term_open &&
-         !_scene_loading_input_guard_active() && !(_gui_enabled_now() && gui.any_popup_open())
+      !_scene_loading_input_guard_active() && !(_gui_enabled_now() && gui.any_popup_open())
       _reconcile_rmb_look(_viewport_fly || mouse_down(_app_win,_look_button),allowed)
    }
    if _middle_mouse_active && (!mouse_down(_app_win,_nav_button) || !_pointer_window_available() || gui.any_popup_open()) { _middle_mouse_stop() }
@@ -7935,16 +7988,16 @@ fn _app_gui_blocks_keys(gui_on_event, gui_event_consumed) bool {
 
 fn _viewport_edit_key(any data) bool {
    if !is_dict(data) || !_gui_show_editor || !_scene_editor_tools_enabled() || asset_preview.active() ||
-      !_active_scene_valid() || _term_open || _rmb_look_active || _middle_mouse_active ||
-      gui.any_popup_open() || gui.editing_text() || gui.drag_active() || gui.active_id()!="" { return false }
+   !_active_scene_valid() || _term_open || _rmb_look_active || _middle_mouse_active ||
+   gui.any_popup_open() || gui.editing_text() || gui.drag_active() || gui.active_id()!="" { return false }
    def mods=int(data.get("mods",data.get("mod",0)))
    def k=uin.event_key(data)
    def snap=mods==MOD_SHIFT && k==uin.KEY_TAB
    if !snap && (mods!=0 || !(k==uin.KEY_G || k==uin.KEY_R || k==uin.KEY_S ||
-      k==uin.KEY_W || k==uin.KEY_E || k==uin.KEY_T || k==uin.KEY_F || k==uin.KEY_Q)) { return false }
+         k==uin.KEY_W || k==uin.KEY_E || k==uin.KEY_T || k==uin.KEY_F || k==uin.KEY_Q)) { return false }
    def pos=_edit_pointer.len==2 ? _edit_pointer : _cursor_xy_view()
    !gui.hit_test(float(pos[0]),float(pos[1])) &&
-      ui_selection.selection_rect_contains(_loading_viewport(_win_w,_win_h),float(pos[0]),float(pos[1]))
+   ui_selection.selection_rect_contains(_loading_viewport(_win_w,_win_h),float(pos[0]),float(pos[1]))
 }
 
 fn _ui_trace_event(typ, data, tag="event") {
@@ -8011,7 +8064,7 @@ fn _app_process_events() {
          gui_on_event = false
       }
       if _scene_drag_active && _scene_drag_state.get("modal",false) &&
-         (typ==EVENT_MOUSE_BUTTON_PRESSED || typ==EVENT_KEY_PRESSED || typ==EVENT_KEY_CHAR || typ==EVENT_KEY_CHAR_MODS) {
+      (typ==EVENT_MOUSE_BUTTON_PRESSED || typ==EVENT_KEY_PRESSED || typ==EVENT_KEY_CHAR || typ==EVENT_KEY_CHAR_MODS) {
          gui_on_event=false
       }
       if gui_on_event && typ==EVENT_KEY_PRESSED && _viewport_edit_key(data) {
@@ -8028,7 +8081,7 @@ fn _app_process_events() {
       ;; A new primary press after a lost release/focus change starts a new
       ;; gesture, never inherits suppression from the old viewport gesture.
       if typ==EVENT_MOUSE_BUTTON_PRESSED && int(data.get("button",-1))==_MOUSE_LEFT &&
-         _lmb_gui_owned && !_rmb_look_active && _lmb_look_origin.len==0 { _finish_left_gui_ownership() }
+      _lmb_gui_owned && !_rmb_look_active && _lmb_look_origin.len==0 { _finish_left_gui_ownership() }
       def popup_owned_press=gui_on_event && typ==EVENT_MOUSE_BUTTON_PRESSED && gui.any_popup_open()
       def gui_event_consumed = (gui_on_event ? gui.feed_event(typ, data) : false) || popup_owned_press
       def gui_block_keys = _app_gui_blocks_keys(gui_on_event, gui_event_consumed)
@@ -8110,19 +8163,19 @@ fn _camera_state_snapshot() {
 fn _camera_state_changed(prev) bool {
    if is_list(prev) && prev.len >= 14 {
       return _cam_px != float(prev[0]) ||
-         _cam_py != float(prev[1]) ||
-         _cam_pz != float(prev[2]) ||
-         _vx != float(prev[3]) ||
-         _vy != float(prev[4]) ||
-         _vz != float(prev[5]) ||
-         _h_yaw != float(prev[6]) ||
-         _h_pch != float(prev[7]) ||
-         _target_yaw != float(prev[8]) ||
-         _target_pch != float(prev[9]) ||
-         _spdx != float(prev[10]) ||
-         _spdy != float(prev[11]) ||
-         _spd_z != float(prev[12]) ||
-         _cam_fov != float(prev[13])
+      _cam_py != float(prev[1]) ||
+      _cam_pz != float(prev[2]) ||
+      _vx != float(prev[3]) ||
+      _vy != float(prev[4]) ||
+      _vz != float(prev[5]) ||
+      _h_yaw != float(prev[6]) ||
+      _h_pch != float(prev[7]) ||
+      _target_yaw != float(prev[8]) ||
+      _target_pch != float(prev[9]) ||
+      _spdx != float(prev[10]) ||
+      _spdy != float(prev[11]) ||
+      _spd_z != float(prev[12]) ||
+      _cam_fov != float(prev[13])
    }
    _cam_px != float(prev.get(0, _cam_px)) ||
    _cam_py != float(prev.get(1, _cam_py)) ||
@@ -8272,8 +8325,8 @@ fn _ui_update_projection(f64 px, f64 py, f64 pz, f64 tx, f64 ty, f64 tz) bool {
       }
    }
    M_P = (_dock_dx == 0.0 && _dock_dy == 0.0 && _dock_height == 1.0) ?
-      next_projection :
-      ui_shell.dock_projection(next_projection, _dock_dx, _dock_dy, _dock_height)
+   next_projection :
+   ui_shell.dock_projection(next_projection, _dock_dx, _dock_dy, _dock_height)
    if ui_profile.env_truthy_cached("NY_UI_STUDIO_TRACE") { print("[studio] projection", _shot, _cam_fov, M_P[7]) }
    _ui_set_update_stage("projection.multiply")
    M_VP = rmat.mat4_mul_into(M_P, M_V, M_VP)
@@ -8392,7 +8445,7 @@ fn app_update(dt) {
    if _app_update_fast_path(dt) { return }
    ;; The in-app profiler needs live samples without requiring diagnostic
    ;; environment flags. Collect its phases only while the profiler is open.
-   def trace = _gui_show_editor || ui_profile.trace_enabled() || APP_STATS || ui_profile.studio_bench_enabled()
+   def trace = _gui_show_editor || ui_profile.trace_enabled() || ui_profile.render_introspect_enabled() || APP_STATS || ui_profile.studio_bench_enabled()
    def deep_trace = trace && (ui_profile.deep_enabled() || APP_STATS)
    def bench = ui_profile.ui_bench_enabled()
    def t_evt0 = deep_trace ? ticks() : 0
@@ -8467,7 +8520,7 @@ fn _draw_world_grid_and_scene(phase, cam_px, cam_pz, chrome_on, gui_probe_on, gu
       def probe_mode = gui_probe_on
       def studio_helpers = _gui_show_editor && !probe_mode && _selection_overlay_dump_mode==0
       grid_visible = studio_helpers ? (_viewport_helpers && _gizmo_ruler) :
-         (!have_scene || ui_profile.world_grid_enabled(_gui_visible,_scene_selected,probe_mode) || (_gizmo_ruler && _gui_editor_shell_open()))
+      (!have_scene || ui_profile.world_grid_enabled(_gui_visible,_scene_selected,probe_mode) || (_gizmo_ruler && _gui_editor_shell_open()))
       have_axes = is_dict(_axes_mesh) && (studio_helpers ? (_viewport_helpers && _viewport_axes) : grid_visible)
    }
    def bool grid_draw = can_draw_grid && (grid_visible || have_axes)
@@ -8541,8 +8594,8 @@ fn _draw_world_grid_and_scene(phase, cam_px, cam_pz, chrome_on, gui_probe_on, gu
          _ = gfx.draw_mesh(surface)
       } else {
          if APP_WIRE || _anim_enabled || _pose_active() || _mesh_active() ||
-            !(bool(active_scene.get("has_blend", false)) || bool(active_scene.get("has_optical", false))) ||
-            !postfx.render_scene_transparency(active_scene,_active_scene_model_matrix(),M_VP) {
+         !(bool(active_scene.get("has_blend", false)) || bool(active_scene.get("has_optical", false))) ||
+         !postfx.render_scene_transparency(active_scene,_active_scene_model_matrix(),M_VP) {
             _draw_active_scene_fast_or_fallback()
          }
       }
@@ -8596,12 +8649,12 @@ fn _taa_key_next(int geom,int parts_rev,int slab,int env_tex,int env_spec,bool s
    def int slab_ptr = int(slab)
    def str scene_name = _loaded_scene_name
    mut bool changed = !_taa_key_valid ||
-      scene_name != _taa_key_scene_name || geom_rev != _taa_key_geom_rev ||
-      parts != _taa_key_parts_rev || slab_ptr != _taa_key_slab ||
-      _shot != _taa_key_shot || is_ortho != _taa_key_ortho ||
-      env_tex != _taa_key_env_tex || env_spec != _taa_key_env_spec ||
-      sky != _taa_key_sky || _taa_list_changed(_taa_key_model,model) ||
-      _taa_list_changed(_taa_key_proj,proj) || _taa_list_changed(_taa_key_bg,bg)
+   scene_name != _taa_key_scene_name || geom_rev != _taa_key_geom_rev ||
+   parts != _taa_key_parts_rev || slab_ptr != _taa_key_slab ||
+   _shot != _taa_key_shot || is_ortho != _taa_key_ortho ||
+   env_tex != _taa_key_env_tex || env_spec != _taa_key_env_spec ||
+   sky != _taa_key_sky || _taa_list_changed(_taa_key_model,model) ||
+   _taa_list_changed(_taa_key_proj,proj) || _taa_list_changed(_taa_key_bg,bg)
    def int l_display = lighting.display
    def int l_tone = lighting.tone
    def f64 l_exposure = lighting.exposure
@@ -8624,12 +8677,12 @@ fn _taa_key_next(int geom,int parts_rev,int slab,int env_tex,int env_spec,bool s
    def int l_shadow_mode = lighting.shadow_mode
    def list L = _taa_key_light
    if L[0] != l_display || L[1] != l_tone || L[2] != l_exposure ||
-      L[3] != l_shadows || L[4] != l_reflections || L[5] != l_overcast ||
-      L[6] != l_contact || L[7] != l_indirect || L[8] != l_radius ||
-      L[9] != l_bloom || L[10] != l_override_sun || L[11] != l_azimuth ||
-      L[12] != l_elevation || L[13] != l_intensity || L[14] != l_sun_diameter ||
-      L[15] != l_red || L[16] != l_green || L[17] != l_blue ||
-      L[18] != l_ao_mode || L[19] != l_shadow_mode { changed = true }
+   L[3] != l_shadows || L[4] != l_reflections || L[5] != l_overcast ||
+   L[6] != l_contact || L[7] != l_indirect || L[8] != l_radius ||
+   L[9] != l_bloom || L[10] != l_override_sun || L[11] != l_azimuth ||
+   L[12] != l_elevation || L[13] != l_intensity || L[14] != l_sun_diameter ||
+   L[15] != l_red || L[16] != l_green || L[17] != l_blue ||
+   L[18] != l_ao_mode || L[19] != l_shadow_mode { changed = true }
    if changed {
       _taa_key_scene_name = scene_name
       _taa_key_geom_rev = geom_rev
@@ -8660,11 +8713,11 @@ fn _taa_world_vp(int env_tex,int env_spec,bool sky) list {
    ;; Without per-object motion vectors, do not accumulate changing mesh,
    ;; animation, transparent or impostor content. Use spatial FXAA instead.
    def stable = _ui_scene_visible() && is_dict(active_scene) && !APP_WIRE &&
-      !_anim_enabled && !_pose_active() && !_mesh_active() && !_scene_drag_active &&
-      !voxel_edit.active() && !preview.is_live() && !detail.has_surfaces() &&
-      !simulation.playing(active_scene) && !active_scene.get("anim_playing",false) &&
-      !active_scene.get("anim_time_override",false) && !active_scene.get("has_blend",false) &&
-      !active_scene.get("has_optical",false) && active_scene.get("procedural_kind","")!="terrain"
+   !_anim_enabled && !_pose_active() && !_mesh_active() && !_scene_drag_active &&
+   !voxel_edit.active() && !preview.is_live() && !detail.has_surfaces() &&
+   !simulation.playing(active_scene) && !active_scene.get("anim_playing",false) &&
+   !active_scene.get("anim_time_override",false) && !active_scene.get("has_blend",false) &&
+   !active_scene.get("has_optical",false) && active_scene.get("procedural_kind","")!="terrain"
    if !stable { return taa.begin(M_VP,"",false) }
    ;; Projection/viewport changes, scene identity and edits invalidate.
    ;; Continuous camera translation/rotation does not: it is reprojected.
@@ -8684,7 +8737,7 @@ fn _finish_scene_aa(list base_vp) {
    } else { _ = fxaa.apply() }
 }
 
-fn _draw_world(phase, cam_px, cam_py, cam_pz) {
+fn _draw_world(phase, f64 cam_px, f64 cam_py, f64 cam_pz) {
    gpu_timing.graphics_mark(0)
    def pt_w_on = _pt_collecting
    def pt_w0 = pt_w_on ? ticks() : 0
@@ -8712,9 +8765,9 @@ fn _draw_world(phase, cam_px, cam_py, cam_pz) {
    def int scene_mat_mask_now = scene_ok ? int(active_scene.get("material_feature_mask", 0)) : 0
    def int scene_env_sens_now = scene_ok && active_scene.get("scene_env_sensitive_materials", false) ? 1 : 0
    def int prefs_bits = (_scene_pref_studio ? 1 : 0) | (_scene_pref_neutral ? 2 : 0) |
-      (_scene_pref_reflect ? 4 : 0) | (_scene_pref_visible ? 8 : 0) |
-      (_scene_pref_optical ? 16 : 0) | (_scene_pref_black_visible ? 32 : 0) |
-      (show_scene ? 64 : 0) | (gui_probe_has_scene ? 128 : 0)
+   (_scene_pref_reflect ? 4 : 0) | (_scene_pref_visible ? 8 : 0) |
+   (_scene_pref_optical ? 16 : 0) | (_scene_pref_black_visible ? 32 : 0) |
+   (show_scene ? 64 : 0) | (gui_probe_has_scene ? 128 : 0)
    def bool gui_enabled_now = _gui_enabled_now()
    def bool gui_draw_bg = world_gui_draw_bg()
    def bool proof_skybox = world_proof_skybox()
@@ -8729,21 +8782,21 @@ fn _draw_world(phase, cam_px, cam_py, cam_pz) {
    def int env_id_neutral = int(neutral_env_tex_id)
    def int env_id_neutral_spec = int(neutral_env_spec_tex_id)
    def bool env_cache_allowed = !batch_on && !proof_on && !gui_probe_on &&
-      _gui_env_mode == 0 && (env_id_sky >= 0 || env_id_compare >= 0 || env_id_compare_visible >= 0 || env_id_neutral >= 0)
+   _gui_env_mode == 0 && (env_id_sky >= 0 || env_id_compare >= 0 || env_id_compare_visible >= 0 || env_id_neutral >= 0)
    mut bool env_cache_hit = false
    if env_cache_allowed && _world_env_cache_valid == 1 &&
-      scene_id == _we_scene_id && scene_mat_mask_now == _we_mat_mask &&
-      scene_env_sens_now == _we_env_sensitive && _gui_env_mode == _we_gui_env_mode &&
-      prefs_bits == _we_prefs_bits && skybox_enabled == _we_skybox_enabled &&
-      gui_enabled_now == _we_gui_enabled && gui_draw_bg == _we_gui_draw_bg &&
-      proof_skybox == _we_proof_skybox &&
-      world_env_disabled_now == _we_env_disabled &&
-      world_env_spec_disabled_now == _we_env_spec_disabled &&
-      env_id_sky == _we_env_id_sky && env_id_sky_spec == _we_env_id_sky_spec &&
-      env_id_compare == _we_env_id_compare && env_id_compare_spec == _we_env_id_compare_spec &&
-      env_id_compare_visible == _we_env_id_compare_visible &&
-      env_id_compare_reflect_spec == _we_env_id_compare_reflect_spec &&
-      env_id_neutral == _we_env_id_neutral && env_id_neutral_spec == _we_env_id_neutral_spec {
+   scene_id == _we_scene_id && scene_mat_mask_now == _we_mat_mask &&
+   scene_env_sens_now == _we_env_sensitive && _gui_env_mode == _we_gui_env_mode &&
+   prefs_bits == _we_prefs_bits && skybox_enabled == _we_skybox_enabled &&
+   gui_enabled_now == _we_gui_enabled && gui_draw_bg == _we_gui_draw_bg &&
+   proof_skybox == _we_proof_skybox &&
+   world_env_disabled_now == _we_env_disabled &&
+   world_env_spec_disabled_now == _we_env_spec_disabled &&
+   env_id_sky == _we_env_id_sky && env_id_sky_spec == _we_env_id_sky_spec &&
+   env_id_compare == _we_env_id_compare && env_id_compare_spec == _we_env_id_compare_spec &&
+   env_id_compare_visible == _we_env_id_compare_visible &&
+   env_id_compare_reflect_spec == _we_env_id_compare_reflect_spec &&
+   env_id_neutral == _we_env_id_neutral && env_id_neutral_spec == _we_env_id_neutral_spec {
       env_cache_hit = true
    }
    mut int env_tex = -1
@@ -8835,7 +8888,9 @@ fn _draw_world(phase, cam_px, cam_py, cam_pz) {
          _world_env_cache_valid = 0
       }
    }
-   if !env_cache_hit { gfx.set_cam_pos(cam_px, cam_py, cam_pz) }
+   ;; A cached environment is independent of the camera's world position.
+   ;; The renderer already deduplicates unchanged coordinates.
+   gfx.set_cam_pos(cam_px, cam_py, cam_pz)
    gfx.set_env_tex(env_tex)
    gfx.set_env_spec_tex(env_spec_tex)
    _world_trace_parity(env_tex, env_spec_tex, draw_env_background, scene_mat_mask, batch_on, proof_on, gui_probe_on)
@@ -8926,7 +8981,7 @@ fn _draw_world(phase, cam_px, cam_py, cam_pz) {
 
 fn _draw_selected_part_outline() bool {
    if !_gui_show_editor || _scene_selected || !_viewport_helpers || !_viewport_bounds || !_active_scene_valid() ||
-      _proof_dump_active() || _gui_probe_mode_enabled() { return false }
+   _proof_dump_active() || _gui_probe_mode_enabled() { return false }
    def idx=viewer_hierarchy.selected_part()
    if idx<0 { return false }
    def b=mesh_selection.selected_bounds(active_scene,_active_scene_model_matrix(),idx)
@@ -9055,7 +9110,7 @@ fn _draw_frame_impl(f64 phase, bool term_open) {
    def cam_px = _cam_px_cache
    def cam_py = _cam_py_cache
    def cam_pz = _cam_pz_cache
-   def trace = _gui_show_editor || ui_profile.trace_enabled() || APP_STATS || ui_profile.studio_bench_enabled()
+   def trace = _gui_show_editor || ui_profile.trace_enabled() || ui_profile.render_introspect_enabled() || APP_STATS || ui_profile.studio_bench_enabled()
    def t0 = trace ? ticks() : 0
    if _ui_debug_enabled == 1 {
       def cur_to = term_open ? 1 : 0
@@ -9528,7 +9583,7 @@ fn _run_simulated_nosurface_bench_loop() {
    _bench_reset_runtime(ticks())
    mut frame_iter = 0
    mut phase = 0.0
-   def trace = ui_profile.trace_enabled()
+   def trace = ui_profile.trace_enabled() || ui_profile.render_introspect_enabled()
    _ui_update_projection_fast()
    gfx.set_view_proj(M_VP)
    mut static_update_clean = _ui_static_update_clean()
@@ -9616,6 +9671,10 @@ fn _release_engine_render_resources() {
    if _scene_load_async_thread>0 {
       thread_join(_scene_load_async_thread)
       _scene_load_async_thread=0
+      def data=_scene_load_async_job.get("prepared")
+      if is_dict(data) && !data.contains("error") { gltf.gltf_free_data(data) }
+      def file=_scene_load_async_job.get("path","")
+      if model_source.is_memory(file) { _=model_source.forget_memory(file) }
       _scene_load_async_clear()
    }
    _startup_post_load_pending=false
@@ -9643,8 +9702,8 @@ fn _run_fast_view_loop() bool {
    if _fps_log_enabled == 1 {
       def _discard_94 = ui_profile.print_text("[fast-view] mode=static_view backend=" + to_str(get_active_backend_name()) +
          " extent=" + to_str(int(_win_w)) + "x" + to_str(int(_win_h)) +
-      " msaa=" + to_str(APP_MSAA) + " vsync=" + to_str(APP_VSYNC) +
-      " _timeout_ns=" + to_str(_timeout_ns) +
+         " msaa=" + to_str(APP_MSAA) + " vsync=" + to_str(APP_VSYNC) +
+         " _timeout_ns=" + to_str(_timeout_ns) +
          " loaded_scene=" + to_str(_loaded_scene_name))
    }
    _bench_reset_runtime(ticks())
@@ -9861,10 +9920,10 @@ fn _main_loop_trace_pre_enter() {
       mut local_should_close = "not-window"
       mut real_should_close = "not-window"
       if is_dict(_app_win) {
-         local_should_close = _app_win.get("should_close", "missing")
+         local_should_close = to_str(_app_win.get("should_close", "missing"))
       }
       if is_dict(_pre_win) {
-         real_should_close = _pre_win.get("should_close", "missing")
+         real_should_close = to_str(_pre_win.get("should_close", "missing"))
       }
       ui_profile.print_text("[ui:loop] pre-enter closing=" + to_str(should_close(_app_win)) +
          " local=" + to_str(local_should_close) +
@@ -9979,7 +10038,7 @@ fn _main_loop_try_idle_present(int update_t1, bool trace, bool gui_now_frame) bo
    if show_scene && is_dict(active_scene) && is_dict(active_scene.get("virtual_textures",0)) {
       _ui_update_projection_fast()
       def virtual_vp = active_scene.get("fit_applied",false) ?
-         _source_to_clip() : rmat.mat4_mul(M_VP,_active_scene_model_matrix())
+      _source_to_clip() : rmat.mat4_mul(M_VP,_active_scene_model_matrix())
       if scene_engine.prepare_virtual_textures(active_scene,virtual_vp,float(_win_w),float(_win_h)) {
          _main_loop_force_full_render = true
          _static_world_redraw(2)
@@ -10014,6 +10073,10 @@ fn _main_loop_render_frame(int frame_t0, int update_t1, bool trace) {
       ui_profile.eprint_text("[ui:panic] stage=" + _ui_update_stage +
          " frame=" + to_str(total_frames))
       panic(err)
+   }
+   if _trace_scene_presentation && _main_loop_rendered && is_dict(active_scene) {
+      print("[scene:stage] presented",_loaded_scene_name,"frame",total_frames)
+      _trace_scene_presentation=false
    }
    if _first_frame_trace_allowed() && _startup_trace_enabled() {
       ui_profile.print_text("[ui:loop] render.after=" + to_str(_main_loop_rendered))
@@ -10054,7 +10117,7 @@ fn _main_loop_record_timing(rendered, trace, frame_t0, draw_t0, draw_t1) {
    _last_frame_ms = trace ? ui_profile.ms_between(draw_t1, frame_t0) : 0.0
    if ui_profile.studio_bench_enabled() && rendered {
       def stats = renderer_frame_stats()
-      print("[studio:frame]",total_frames,_last_frame_ms,_last_world_ms,_last_ui_ms,stats.get("draws",0),stats.get("triangles",0))
+      print("[studio:frame]",total_frames,_last_frame_ms,_last_world_ms,_last_ui_ms,stats.get("draws",0),stats.get("triangles",0),stats.get("cpu_ms",0.0),stats.get("gpu_ms",0.0))
    }
    if _gui_show_editor && _last_frame_ms>0.0 {
       def blend=_smooth_frame>0.0 && total_frames>1 ? 0.12 : 1.0
@@ -10164,6 +10227,14 @@ fn _main_loop_after_render_success(bool gui_now_frame, str gui_dump_path) {
 
 fn _main_loop_profile_flush(trace) {
    if !trace { return }
+   mut any stats = nil
+   if ui_profile.render_introspect_enabled() {
+      _=ui_profile.mark_render_introspect_runtime_loop()
+      def s = renderer_frame_stats()
+      s["vsync"] = APP_VSYNC
+      s["msaa"] = APP_MSAA
+      stats = s
+   }
    ui_loop.record_frame_profile(
       bool(trace),
       int(total_frames),
@@ -10174,7 +10245,8 @@ fn _main_loop_profile_flush(trace) {
       _last_frame_ms,
       _last_evt_ms,
       _last_gui_prep_ms,
-      _last_sim_ms)
+      _last_sim_ms,
+      stats)
 }
 
 fn _main_loop_finish_auto_dump(rendered, want_auto_capture) {
@@ -10309,9 +10381,9 @@ fn _advance_scene(f64 dt,int elapsed) {
    if ui_profile.group_trace_enabled() { ui_profile.print_text("[ui:loop] update.begin") }
    _main_loop_call_update(dt)
    if total_frames>0 && !_visibility_locked() && preview.wants_update() &&
-      preview.advance(active_scene,_preview_source_to_clip(),_camera_view_aspect(),
-         _anim_enabled || simulation.playing(active_scene) || _pose_active() || _mesh_active(),
-         _ui_move_input_active() || _rmb_look_active || _middle_mouse_active) { _static_world_redraw(2) }
+   preview.advance(active_scene,_preview_source_to_clip(),_camera_view_aspect(),
+      _anim_enabled || simulation.playing(active_scene) || _pose_active() || _mesh_active(),
+      _ui_move_input_active() || _rmb_look_active || _middle_mouse_active) { _static_world_redraw(2) }
    if ui_profile.group_trace_enabled() { ui_profile.print_text("[ui:loop] update.after") }
 }
 
@@ -10367,7 +10439,7 @@ fn _run_main_loop() {
       if ui_profile.replay_enabled() {
          elapsed = int(float(total_frames) * dt * 1000000000.0)
       }
-      def trace = loop_rows || _gui_show_editor || ui_profile.trace_enabled() || APP_STATS || ui_profile.studio_bench_enabled()
+      def trace = loop_rows || _gui_show_editor || ui_profile.trace_enabled() || ui_profile.render_introspect_enabled() || APP_STATS || ui_profile.studio_bench_enabled()
       def timeout_close = _main_loop_timeout_close(elapsed)
       _batch_dump_check_model_timeout(now)
       _advance_scene(dt,elapsed)
@@ -10468,6 +10540,7 @@ fn _run_main_loop() {
 }
 
 mut dict _layers={}
+
 ;; [ui:perf] measures the normal loop only. Every stage has its own sample
 ;; count: a loop may update, fail to acquire, reuse color, or draw and fail
 ;; to submit. Failed direct begin/end attempts are included in their means.
@@ -10549,11 +10622,11 @@ fn _pt_end_frame() bool {
 
 fn _pt_summary_line(int frames) str {
    mut str out="[ui:perf] frames="+to_str(frames)+
-      " submitted="+to_str(_pt_submitted)+" fresh="+to_str(_pt_fresh)+
-      " cached="+to_str(_pt_cached)+" world_cached="+to_str(_pt_world_cached)+
-      " failed="+to_str(_pt_failed)+" begin_failed="+to_str(_pt_begin_failed)+
-      " end_failed="+to_str(_pt_end_failed)+" reuse_submitted="+to_str(_pt_reuse_submitted)+
-      " reuse_redraws="+to_str(_pt_reuse_redraws)
+   " submitted="+to_str(_pt_submitted)+" fresh="+to_str(_pt_fresh)+
+   " cached="+to_str(_pt_cached)+" world_cached="+to_str(_pt_world_cached)+
+   " failed="+to_str(_pt_failed)+" begin_failed="+to_str(_pt_begin_failed)+
+   " end_failed="+to_str(_pt_end_failed)+" reuse_submitted="+to_str(_pt_reuse_submitted)+
+   " reuse_redraws="+to_str(_pt_reuse_redraws)
    mut int i=0
    while i<_pt_stage_names.len {
       def str name=_pt_stage_names[i]
@@ -10583,7 +10656,7 @@ fn _sim_update(dt) {
 fn _editor_event(kind,code,data) bool {
    if kind!=layer_bus.Input { return false }
    if _hosted && code==EVENT_KEY_PRESSED && is_dict(data) && (uin.event_key(data)==uin.KEY_M || uin.event_key(data)==uin.KEY_G) &&
-      int(data.get("mods",data.get("mod",0)))==(MOD_CONTROL | MOD_SHIFT) {
+   int(data.get("mods",data.get("mod",0)))==(MOD_CONTROL | MOD_SHIFT) {
       if int(data.get("action",1))!=2 { _editor_return={"view":"code"} }
       return true
    }
@@ -10634,6 +10707,7 @@ fn _editor_event(kind,code,data) bool {
 }
 
 mut bool _custom_layers=false
+
 fn _mount_layers() {
    _custom_layers=_preferences.get("layers",[]).len>0
    _layers=layer_bus.create()
@@ -10727,7 +10801,7 @@ fn enter_workspace(any win,str root,str file,list fonts=[]) {
    if file!="" && asset_finder.scene_file(file) && file!=_workspace_scene_file() {
       _=_queue_gui_model_load(file)
    } elif first_enter && file=="" && !is_dict(active_scene) && !process_args.flag("--empty") &&
-      !ui_profile.replay_enabled() && !ui_profile.headless_enabled() {
+   !ui_profile.replay_enabled() && !ui_profile.headless_enabled() {
       _=_queue_gui_model_load(museum.startup_scene(""))
    }
    _proj_dirty=true

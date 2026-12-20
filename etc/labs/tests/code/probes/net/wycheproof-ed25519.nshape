@@ -1,0 +1,60 @@
+shape wycheproof_ed25519_full_vectors {
+  suite "native"
+  family "net"
+  generator "deterministic"
+  features [crypto ed25519 wycheproof]
+  timeout 120
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.parse.data.json (json_decode)
+use core.math.public_key.ecc.edwards (v_ed25519_verify)
+
+def path="etc/assets/dict/crypto/wycheproof/ed25519_test.json"
+def parsed=json_decode(unwrap(file_read(path)))
+assert(parsed.get("algorithm","")=="EDDSA","load pinned Wycheproof Ed25519 vectors")
+def groups=parsed.get("testGroups",[])
+mut valid_count=0
+mut invalid_count=0
+mut acceptable_count=0
+mut acceptable_accepted=0
+mut failures=[]
+mut group_index=0
+while group_index<groups.len {
+   def group=groups.get(group_index,{})
+   def public_key=to_str(group.get("publicKey",{}).get("pk","")).unhex()
+   def tests=group.get("tests",[])
+   mut test_index=0
+   while test_index<tests.len {
+      def test=tests.get(test_index,{})
+      def msg=to_str(test.get("msg","")).unhex()
+      def signature=to_str(test.get("sig","")).unhex()
+      def result=to_str(test.get("result",""))
+      def accepted=v_ed25519_verify(public_key,msg,signature)
+      if result=="valid" {
+         valid_count+=1
+         if !accepted { failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" valid signature rejected") }
+      } elif result=="invalid" {
+         invalid_count+=1
+         if accepted { failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" invalid signature accepted") }
+      } elif result=="acceptable" {
+         acceptable_count+=1
+         if accepted { acceptable_accepted+=1 }
+      } else {
+         failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" unknown result")
+      }
+      test_index+=1
+   }
+   group_index+=1
+}
+if failures.len>0 {
+   mut i=0
+   while i<failures.len { print("Wycheproof Ed25519 failure: "+to_str(failures.get(i,""))) i+=1 }
+}
+assert(valid_count==117 && invalid_count==64 && acceptable_count==29,"execute all pinned Ed25519 vectors")
+assert(failures.len==0,"Ed25519 Wycheproof valid and invalid vectors pass")
+print("Wycheproof Ed25519 passed "+to_str(valid_count+invalid_count+acceptable_count)+
+   " vectors (acceptable accepted="+to_str(acceptable_accepted)+")")
+NY
+}

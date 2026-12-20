@@ -7,7 +7,6 @@ use core.os.render.viewer.geometry.meshlets as meshlets
 
 assert(gfx.set_backend_type(gfx.BACKEND_VK) && gfx.init_window(320,240,"Meshlet fallback",0,false,false,1),"Vulkan window")
 assert(gfx.get_active_backend()==int(gfx.BACKEND_VK),"real Vulkan backend")
-
 def vp=[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
 def outside=[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,10.0,0.0,0.0,1.0]
 
@@ -57,6 +56,7 @@ fn exercise(bool wide) {
    vk.wait_idle()
    assert(gfx.mesh_destroy(m) && !m.get("meshlet_data",0),"release meshlet allocation")
 }
+
 exercise(false)
 exercise(true)
 gfx.shutdown()

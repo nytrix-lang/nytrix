@@ -3736,7 +3736,7 @@ def _load_web_demo_manifest() -> list[dict[str, object]]:
     return out
 
 def _load_web_test_manifest() -> list[dict[str, object]]:
-    path = ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "web" / "tests.json"
+    path = ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "ny" / "web" / "tests.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -4359,7 +4359,7 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
     if run_web_demos(build_root, kind, ["--out", str(out_dir), "--clean", "--require-ny-wasm"]) != 0:
         return 1
     negative = _materialize_web_fixture_source(
-        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "web" / "portability.nshape",
+        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "ny" / "web" / "portability.nshape",
         build_root, "unsupported-process", "test_unsupported_process",
     )
     try:
@@ -4417,7 +4417,7 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
             server.kill()
     dom = result.stdout if 'result' in locals() else ""
     audio = _materialize_web_fixture_source(
-        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "web" / "audio.nshape",
+        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "ny" / "web" / "audio.nshape",
         build_root, "audio-init", "test_audio_init",
     )
     if run_web_check(build_root, kind, [str(audio)]) != 0:
@@ -4430,7 +4430,7 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
     if audio_data.get("ok") is not True or audio_data.get("unsupported") != []:
         raise SystemExit("web-test: browser audio lifecycle imports are not fully hosted")
     requests = _materialize_web_fixture_source(
-        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "web" / "window.nshape",
+        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "ny" / "web" / "window.nshape",
         build_root, "window-requests", "test_window_requests",
     )
     if run_web_check(build_root, kind, [str(requests)]) != 0:
@@ -4495,10 +4495,10 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
         raise SystemExit("web-test: browser audio did not remain gesture-gated and visible")
     ok("web-test: browser audio is visible and waits for a user gesture")
     decode = _materialize_web_fixture_source(
-        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "web" / "audio.nshape",
+        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "ny" / "web" / "audio.nshape",
         build_root, "audio-decode", "test_audio_decode",
     )
-    decode_assets = ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "web" / "assets"
+    decode_assets = ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "ny" / "web" / "assets"
     decode_dir = build_root / "web" / "audio-decode"
     if run_web(build_root, kind, [str(decode), "--out", str(decode_dir),
                                   "--assets", str(decode_assets), "--preload-all"]) != 0:
@@ -4532,7 +4532,7 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
         raise SystemExit("web-test: browser did not decode and start the packed audio asset")
     ok("web-test: browser decoded and started the packed audio asset")
     asset_read = _materialize_web_fixture_source(
-        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "web" / "filesystem.nshape",
+        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "ny" / "web" / "filesystem.nshape",
         build_root, "filesystem-asset-read", "test_filesystem_asset_read",
     )
     if run_web_check(build_root, kind, [str(asset_read)]) != 0:
@@ -4570,7 +4570,7 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
         raise SystemExit("web-test: packaged asset was not readable through core.os.file_read")
     ok("web-test: packaged asset read through core.os.file_read")
     persistence = _materialize_web_fixture_source(
-        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "web" / "filesystem.nshape",
+        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "ny" / "web" / "filesystem.nshape",
         build_root, "filesystem-persistence", "test_filesystem_persistence",
     )
     if run_web_check(build_root, kind, [str(persistence)]) != 0:
@@ -4615,7 +4615,7 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
             continue
         ok(f"web-test: browser fixture passed: {item['id']}")
     renderer3d = _materialize_web_fixture_source(
-        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "web" / "renderer.nshape",
+        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "ny" / "web" / "renderer.nshape",
         build_root, "renderer-3d", "test_renderer_3d",
     )
     target = "wasm-bare"
@@ -4639,7 +4639,7 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
         raise SystemExit(f"web-test: {target} 3D baseline did not reach the WebGL2 draw path")
     ok(f"web-test: {target} 3D baseline reached the WebGL2 draw path")
     pointer = _materialize_web_fixture_source(
-        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "web" / "input.nshape",
+        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "ny" / "web" / "input.nshape",
         build_root, "input-pointer", "test_input_pointer",
     )
     if run_web_check(build_root, kind, [str(pointer)]) != 0:
@@ -4674,7 +4674,7 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
         raise SystemExit("web-test: browser pointer input fixture did not execute")
     ok("web-test: browser pointer input facade executed")
     touch = _materialize_web_fixture_source(
-        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "web" / "input.nshape",
+        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "ny" / "web" / "input.nshape",
         build_root, "input-touch", "test_input_touch",
     )
     if run_web_check(build_root, kind, [str(touch)]) != 0:
@@ -4713,7 +4713,7 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
         raise SystemExit("web-test: browser touch input did not flow through the public facade")
     ok("web-test: browser touch input flowed through the public facade")
     gamepad = _materialize_web_fixture_source(
-        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "web" / "input.nshape",
+        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "ny" / "web" / "input.nshape",
         build_root, "input-gamepad", "test_input_gamepad",
     )
     if run_web_check(build_root, kind, [str(gamepad)]) != 0:
@@ -4752,7 +4752,7 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
         raise SystemExit("web-test: browser gamepad mapping did not flow through the public facade")
     ok("web-test: browser gamepad mapping flowed through the public facade")
     framebuf = _materialize_web_fixture_source(
-        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "web" / "renderer.nshape",
+        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "ny" / "web" / "renderer.nshape",
         build_root, "renderer-framebuffer", "test_renderer_framebuffer",
     )
     if run_web_check(build_root, kind, [str(framebuf)]) != 0:
@@ -4794,7 +4794,7 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
         raise SystemExit("web-test: browser framebuffer probe did not round-trip through the host")
     ok("web-test: browser framebuffer probe round-tripped through the host")
     texture = _materialize_web_fixture_source(
-        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "web" / "renderer.nshape",
+        ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "ny" / "web" / "renderer.nshape",
         build_root, "renderer-2d-texture", "test_renderer_2d_texture",
     )
     if run_web_check(build_root, kind, [str(texture)]) != 0:
@@ -4987,8 +4987,12 @@ def _is_deferred_native_web_import(name: str) -> bool:
                 # their POSIX calls in Wasm even when the target selects the
                 # browser implementation. They remain trap-on-call imports in
                 # wasm.js; only the portable browser adapter is executable.
-                "close", "connect", "fclose", "fopen", "gethostbyname",
-                "recv", "send", "socket",
+                "accept", "bind", "close", "connect", "fcntl", "fclose",
+                "fopen", "freeaddrinfo", "gai_strerror", "getaddrinfo",
+                "gethostbyname", "getpeername", "getsockname", "getsockopt",
+                "inet_ntop", "inet_pton", "listen", "recv", "recvfrom",
+                "send", "sendto", "setsockopt", "shutdown", "socket",
+                "strerror",
             } or
             re.match(r"^(?:FT_|egl[A-Z]|gl[A-Z]|vk[A-Z]|wl_[a-z]|jack_[a-z]|pa_[a-z]|snd_[a-z])", name) is not None)
 
@@ -5571,11 +5575,13 @@ def _check_report_summary(phase: str, output: str, report_path: Path, rc: int,
 
 
 def run_check_tool(build_root: Path, kind: str, phase: str, args: list[str],
-                   report_dir: Path) -> int:
+                   report_dir: Path, *, env_overrides: dict[str, str] | None = None) -> int:
     """Run one quality phase without flooding the terminal with its report."""
     binp = resolve_tool_bin(build_root, kind, "ny-fmt")
     launch = tool_launch_path(binp)
     env = _vendor_env(build_root)
+    if env_overrides:
+        env.update(env_overrides)
     env["NYTRIX_TOOL_COLOR"] = "never"
     env["NO_COLOR"] = "1"
     started = time.perf_counter()
@@ -5803,7 +5809,7 @@ _CORE_BC_SIGNATURE_PREFIX = (
 
 def _core_bc_identity_matches(bitcode: Path, core_source: Path,
                               signature_path: Path, inputs_path: Path) -> bool:
-    """Python twin of core.compiler.tools.core_bc_cache._matches."""
+    """Python twin of core.comp.tools.cache._matches."""
     try:
         if not (bitcode.is_file() and bitcode.stat().st_size > 0
                 and core_source.is_file() and signature_path.is_file()
@@ -7435,9 +7441,13 @@ def parse(argv: list[str]) -> tuple[list[str], list[str], int, bool, bool, bool,
                     raise SystemExit("make: missing value for --color")
                 v = argv[i]
             color_mode = parse_color_mode(v)
-        elif a in ("-j", "--jobs") or a.startswith("--jobs="):
+        elif a in ("-j", "--jobs") or a.startswith("--jobs=") or (
+            a.startswith("-j") and len(a) > 2 and a[2:].isdigit()
+        ):
             if a.startswith("--jobs="):
                 v = a.split("=", 1)[1]
+            elif a.startswith("-j") and len(a) > 2:
+                v = a[2:]
             else:
                 i += 1
                 if i >= len(argv):
@@ -9704,10 +9714,17 @@ def main() -> int:
                 rc = run_check_tool(build_root, active_kind, "check", ["--check"], report_dir)
             if rc == 0:
                 rc = run_check_tool(build_root, active_kind, "audit", ["--audit"], report_dir)
+            check_args = [arg for arg in extra if arg != "--with-c-analysis"]
+            if rc == 0 and "--with-c-analysis" in extra:
+                rc = run_check_tool(
+                    build_root, active_kind, "c-analysis",
+                    ["--c-lint", "--c-build-dir", str(cmake_build_dir(build_root, active_kind))],
+                    report_dir, env_overrides={"NYTRIX_C_ANALYSIS_SERIAL": "1"},
+                )
             if rc == 0:
-                if "--no-test-suite" in extra:
+                if "--no-test-suite" in check_args:
                     step("skip full test suite (--no-test-suite)")
-                elif "--quick" in extra:
+                elif "--quick" in check_args:
                     # Budgeted local feedback; never a substitute for the full
                     # gate. See _smart_check_selection for the order.
                     os.environ["NYTRIX_TEST_COLD"] = "1"
@@ -9724,7 +9741,7 @@ def main() -> int:
                         f"breadth {counts['breadth']}, rotation {counts['rotation']}); "
                         f"~{est_s:.0f} CPU-s on {quick_jobs} jobs; "
                         "./make check runs everything")
-                    quick_args = [a for a in extra if a != "--quick"]
+                    quick_args = [a for a in check_args if a != "--quick"]
                     quick_args += ["--cold", "--files-from", str(list_path)]
                     if run_preflight:
                         quick_args.append("--with-preflight")
@@ -9740,7 +9757,7 @@ def main() -> int:
                     os.environ.setdefault("NYTRIX_CHECK_BENCH_PARITY_DIR",
                                           str(report_dir))
                     check_test_args = [
-                        arg for arg in extra if arg != "--no-test-suite"
+                        arg for arg in check_args if arg != "--no-test-suite"
                     ]
                     if "--with-stdlib" not in check_test_args and "--no-stdlib" not in check_test_args:
                         check_test_args.append("--with-stdlib")

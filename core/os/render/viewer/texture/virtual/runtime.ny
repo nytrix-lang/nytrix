@@ -25,7 +25,7 @@ fn _blend(list a, list b, f64 weight) int {
       def f64 x = float(a[c])/255.0
       def f64 y = float(b[c])/255.0
       def v = c == 3 ? int((x+(y-x)*weight)*255.0+0.5) :
-         tex.linear_to_srgb_u8(tex.srgb_to_linear_chan(x)*(1.0-weight)+tex.srgb_to_linear_chan(y)*weight)
+      tex.linear_to_srgb_u8(tex.srgb_to_linear_chan(x)*(1.0-weight)+tex.srgb_to_linear_chan(y)*weight)
       packed = packed | (v << (c*8))
    }
    packed
@@ -41,10 +41,10 @@ fn recipe(any raw) dict {
    def base = raw.get("base",0)
    def layer = raw.get("layer",0)
    if !is_int(size) || size < 2048 || size > 16384 || (size & (size-1)) != 0 ||
-      !is_int(cells) || cells < 2 || cells > size || (cells & (cells-1)) != 0 ||
-      !is_int(opacity) || opacity < 0 || opacity > 255 ||
-      (pattern != "checker" && pattern != "stripes_x" && pattern != "stripes_y") ||
-      !_rgba(base) || !_rgba(layer) { return {} }
+   !is_int(cells) || cells < 2 || cells > size || (cells & (cells-1)) != 0 ||
+   !is_int(opacity) || opacity < 0 || opacity > 255 ||
+   (pattern != "checker" && pattern != "stripes_x" && pattern != "stripes_y") ||
+   !_rgba(base) || !_rgba(layer) { return {} }
    def f64 weight = float(opacity)/255.0
    {"size":size,"cells":cells,"pattern":pattern,
       "off":_blend(base,layer,0.0),"on":_blend(base,layer,weight),
@@ -54,7 +54,7 @@ fn recipe(any raw) dict {
 fn bake_region(dict r, ptr dst, int dim, int x0, int y0, int width, int height) bool {
    "Generate one mip rectangle, including clamped one-texel gutters. Work is proportional to the requested rectangle, never logical resolution."
    if r.len == 0 || !dst || dim <= 0 || (dim & (dim-1)) != 0 || dim > int(r.get("size")) ||
-      width <= 0 || height <= 0 || width > 130 || height > 130 { return false }
+   width <= 0 || height <= 0 || width > 130 || height > 130 { return false }
    def cells = int(r.get("cells"))
    def on = int(r.get("on"))
    def off = int(r.get("off"))

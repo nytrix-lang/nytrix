@@ -8,7 +8,7 @@ shape doc_static_markdown_rendering {
   source ny <<'SRC'
 use core
 use core.str as str
-use core.compiler.tools.doc.markdown (render_static)
+use core.comp.tools.doc.markdown (render_static)
 
 def html = render_static(
    "<!-- private metadata\nnot prose -->\n# Types and `calls`\n\nA `call(\nvalue)` keeps <brackets> & café.\n\n1. Read the **contract**\n   before calling.\n2. Check *errors*.\n\n| Operator | Meaning |\n| --- | --- |\n| `a \\| b` | bitwise OR |\n\n[Types](../spec/types.md#proof-and-refinement-types)\n\n```ny\nx < 2\n```\n",

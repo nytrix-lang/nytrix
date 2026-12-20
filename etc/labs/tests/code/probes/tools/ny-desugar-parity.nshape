@@ -9,7 +9,7 @@ shape ny_desugar_parity_compound_assignments {
 ;; Differential fixture for the compound-assignment desugar pass:
 ;; every row of the flags matrix compiles this same source through a
 ;; different backend and desugar implementation (--ny-desugar=c keeps the
-;; in-parser C pass, --ny-desugar=ny runs the core.compiler.desugar
+;; in-parser C pass, --ny-desugar=ny runs the core.comp.desugar
 ;; library over the raw AST).  Identical expected output across all rows is
 ;; the cross-implementation checksum proof.
 use core

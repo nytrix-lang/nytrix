@@ -533,70 +533,70 @@ fn _gltf_skin_joint_slab_fill_fast(any gltf_data, int skin_idx, dict node_world_
       if !is_list(jw) || jw.len < 16 { return false }
       def ib = inv_bind_mats.get(ji, 0)
       if !is_list(ib) || ib.len < 16 { return false }
-   def f64 a0 = float(jw.get(0, 1.0))
-   def f64 a1 = float(jw.get(1, 0.0))
-   def f64 a2 = float(jw.get(2, 0.0))
-   def f64 a3 = float(jw.get(3, 0.0))
-   def f64 a4 = float(jw.get(4, 0.0))
-   def f64 a5 = float(jw.get(5, 1.0))
-   def f64 a6 = float(jw.get(6, 0.0))
-   def f64 a7 = float(jw.get(7, 0.0))
-   def f64 a8 = float(jw.get(8, 0.0))
-   def f64 a9 = float(jw.get(9, 0.0))
-   def f64 a10 = float(jw.get(10, 1.0))
-   def f64 a11 = float(jw.get(11, 0.0))
-   def f64 a12 = float(jw.get(12, 0.0))
-   def f64 a13 = float(jw.get(13, 0.0))
-   def f64 a14 = float(jw.get(14, 0.0))
-   def f64 a15 = float(jw.get(15, 1.0))
-   def f64 b0 = float(ib.get(0, 1.0))
-   def f64 b1 = float(ib.get(1, 0.0))
-   def f64 b2 = float(ib.get(2, 0.0))
-   def f64 b3 = float(ib.get(3, 0.0))
-   def f64 b4 = float(ib.get(4, 0.0))
-   def f64 b5 = float(ib.get(5, 1.0))
-   def f64 b6 = float(ib.get(6, 0.0))
-   def f64 b7 = float(ib.get(7, 0.0))
-   def f64 b8 = float(ib.get(8, 0.0))
-   def f64 b9 = float(ib.get(9, 0.0))
-   def f64 b10 = float(ib.get(10, 1.0))
-   def f64 b11 = float(ib.get(11, 0.0))
-   def f64 b12 = float(ib.get(12, 0.0))
-   def f64 b13 = float(ib.get(13, 0.0))
-   def f64 b14 = float(ib.get(14, 0.0))
-   def f64 b15 = float(ib.get(15, 1.0))
-   def f64 t0 = a0 * b0 + a4 * b1 + a8 * b2 + a12 * b3
-   def f64 t1 = a1 * b0 + a5 * b1 + a9 * b2 + a13 * b3
-   def f64 t2 = a2 * b0 + a6 * b1 + a10 * b2 + a14 * b3
-   def f64 t3 = a3 * b0 + a7 * b1 + a11 * b2 + a15 * b3
-   def f64 t4 = a0 * b4 + a4 * b5 + a8 * b6 + a12 * b7
-   def f64 t5 = a1 * b4 + a5 * b5 + a9 * b6 + a13 * b7
-   def f64 t6 = a2 * b4 + a6 * b5 + a10 * b6 + a14 * b7
-   def f64 t7 = a3 * b4 + a7 * b5 + a11 * b6 + a15 * b7
-   def f64 t8 = a0 * b8 + a4 * b9 + a8 * b10 + a12 * b11
-   def f64 t9 = a1 * b8 + a5 * b9 + a9 * b10 + a13 * b11
-   def f64 t10 = a2 * b8 + a6 * b9 + a10 * b10 + a14 * b11
-   def f64 t11 = a3 * b8 + a7 * b9 + a11 * b10 + a15 * b11
-   def f64 t12 = a0 * b12 + a4 * b13 + a8 * b14 + a12 * b15
-   def f64 t13 = a1 * b12 + a5 * b13 + a9 * b14 + a13 * b15
-   def f64 t14 = a2 * b12 + a6 * b13 + a10 * b14 + a14 * b15
-   def f64 t15 = a3 * b12 + a7 * b13 + a11 * b14 + a15 * b15
-   def f64 x0 = m0 * t0 + m4 * t1 + m8 * t2 + m12 * t3
-   def f64 x1 = m1 * t0 + m5 * t1 + m9 * t2 + m13 * t3
-   def f64 x2 = m2 * t0 + m6 * t1 + m10 * t2 + m14 * t3
-   def f64 x3 = m3 * t0 + m7 * t1 + m11 * t2 + m15 * t3
-   def f64 x4 = m0 * t4 + m4 * t5 + m8 * t6 + m12 * t7
-   def f64 x5 = m1 * t4 + m5 * t5 + m9 * t6 + m13 * t7
-   def f64 x6 = m2 * t4 + m6 * t5 + m10 * t6 + m14 * t7
-   def f64 x7 = m3 * t4 + m7 * t5 + m11 * t6 + m15 * t7
-   def f64 x8 = m0 * t8 + m4 * t9 + m8 * t10 + m12 * t11
-   def f64 x9 = m1 * t8 + m5 * t9 + m9 * t10 + m13 * t11
-   def f64 x10 = m2 * t8 + m6 * t9 + m10 * t10 + m14 * t11
-   def f64 x11 = m3 * t8 + m7 * t9 + m11 * t10 + m15 * t11
-   def f64 x12 = m0 * t12 + m4 * t13 + m8 * t14 + m12 * t15
-   def f64 x13 = m1 * t12 + m5 * t13 + m9 * t14 + m13 * t15
-   def f64 x14 = m2 * t12 + m6 * t13 + m10 * t14 + m14 * t15
-   def f64 x15 = m3 * t12 + m7 * t13 + m11 * t14 + m15 * t15
+      def f64 a0 = float(jw.get(0, 1.0))
+      def f64 a1 = float(jw.get(1, 0.0))
+      def f64 a2 = float(jw.get(2, 0.0))
+      def f64 a3 = float(jw.get(3, 0.0))
+      def f64 a4 = float(jw.get(4, 0.0))
+      def f64 a5 = float(jw.get(5, 1.0))
+      def f64 a6 = float(jw.get(6, 0.0))
+      def f64 a7 = float(jw.get(7, 0.0))
+      def f64 a8 = float(jw.get(8, 0.0))
+      def f64 a9 = float(jw.get(9, 0.0))
+      def f64 a10 = float(jw.get(10, 1.0))
+      def f64 a11 = float(jw.get(11, 0.0))
+      def f64 a12 = float(jw.get(12, 0.0))
+      def f64 a13 = float(jw.get(13, 0.0))
+      def f64 a14 = float(jw.get(14, 0.0))
+      def f64 a15 = float(jw.get(15, 1.0))
+      def f64 b0 = float(ib.get(0, 1.0))
+      def f64 b1 = float(ib.get(1, 0.0))
+      def f64 b2 = float(ib.get(2, 0.0))
+      def f64 b3 = float(ib.get(3, 0.0))
+      def f64 b4 = float(ib.get(4, 0.0))
+      def f64 b5 = float(ib.get(5, 1.0))
+      def f64 b6 = float(ib.get(6, 0.0))
+      def f64 b7 = float(ib.get(7, 0.0))
+      def f64 b8 = float(ib.get(8, 0.0))
+      def f64 b9 = float(ib.get(9, 0.0))
+      def f64 b10 = float(ib.get(10, 1.0))
+      def f64 b11 = float(ib.get(11, 0.0))
+      def f64 b12 = float(ib.get(12, 0.0))
+      def f64 b13 = float(ib.get(13, 0.0))
+      def f64 b14 = float(ib.get(14, 0.0))
+      def f64 b15 = float(ib.get(15, 1.0))
+      def f64 t0 = a0 * b0 + a4 * b1 + a8 * b2 + a12 * b3
+      def f64 t1 = a1 * b0 + a5 * b1 + a9 * b2 + a13 * b3
+      def f64 t2 = a2 * b0 + a6 * b1 + a10 * b2 + a14 * b3
+      def f64 t3 = a3 * b0 + a7 * b1 + a11 * b2 + a15 * b3
+      def f64 t4 = a0 * b4 + a4 * b5 + a8 * b6 + a12 * b7
+      def f64 t5 = a1 * b4 + a5 * b5 + a9 * b6 + a13 * b7
+      def f64 t6 = a2 * b4 + a6 * b5 + a10 * b6 + a14 * b7
+      def f64 t7 = a3 * b4 + a7 * b5 + a11 * b6 + a15 * b7
+      def f64 t8 = a0 * b8 + a4 * b9 + a8 * b10 + a12 * b11
+      def f64 t9 = a1 * b8 + a5 * b9 + a9 * b10 + a13 * b11
+      def f64 t10 = a2 * b8 + a6 * b9 + a10 * b10 + a14 * b11
+      def f64 t11 = a3 * b8 + a7 * b9 + a11 * b10 + a15 * b11
+      def f64 t12 = a0 * b12 + a4 * b13 + a8 * b14 + a12 * b15
+      def f64 t13 = a1 * b12 + a5 * b13 + a9 * b14 + a13 * b15
+      def f64 t14 = a2 * b12 + a6 * b13 + a10 * b14 + a14 * b15
+      def f64 t15 = a3 * b12 + a7 * b13 + a11 * b14 + a15 * b15
+      def f64 x0 = m0 * t0 + m4 * t1 + m8 * t2 + m12 * t3
+      def f64 x1 = m1 * t0 + m5 * t1 + m9 * t2 + m13 * t3
+      def f64 x2 = m2 * t0 + m6 * t1 + m10 * t2 + m14 * t3
+      def f64 x3 = m3 * t0 + m7 * t1 + m11 * t2 + m15 * t3
+      def f64 x4 = m0 * t4 + m4 * t5 + m8 * t6 + m12 * t7
+      def f64 x5 = m1 * t4 + m5 * t5 + m9 * t6 + m13 * t7
+      def f64 x6 = m2 * t4 + m6 * t5 + m10 * t6 + m14 * t7
+      def f64 x7 = m3 * t4 + m7 * t5 + m11 * t6 + m15 * t7
+      def f64 x8 = m0 * t8 + m4 * t9 + m8 * t10 + m12 * t11
+      def f64 x9 = m1 * t8 + m5 * t9 + m9 * t10 + m13 * t11
+      def f64 x10 = m2 * t8 + m6 * t9 + m10 * t10 + m14 * t11
+      def f64 x11 = m3 * t8 + m7 * t9 + m11 * t10 + m15 * t11
+      def f64 x12 = m0 * t12 + m4 * t13 + m8 * t14 + m12 * t15
+      def f64 x13 = m1 * t12 + m5 * t13 + m9 * t14 + m13 * t15
+      def f64 x14 = m2 * t12 + m6 * t13 + m10 * t14 + m14 * t15
+      def f64 x15 = m3 * t12 + m7 * t13 + m11 * t14 + m15 * t15
       def base = slab + ji * 64
       store32_f32(base, x0, 0)
       store32_f32(base, x1, 4)
@@ -708,43 +708,122 @@ fn _gltf_skin_f64_bad(f64 v) bool {
 }
 
 @jit
+fn _gltf_skin_palette_finite(ptr skin_slab, int mat_count) bool {
+   mut int mi = 0
+   while mi < mat_count {
+      def int mb = mi * 64
+      if _gltf_skin_f64_bad(load32_f32(skin_slab, mb + 0)) ||
+      _gltf_skin_f64_bad(load32_f32(skin_slab, mb + 4)) ||
+      _gltf_skin_f64_bad(load32_f32(skin_slab, mb + 8)) ||
+      _gltf_skin_f64_bad(load32_f32(skin_slab, mb + 16)) ||
+      _gltf_skin_f64_bad(load32_f32(skin_slab, mb + 20)) ||
+      _gltf_skin_f64_bad(load32_f32(skin_slab, mb + 24)) ||
+      _gltf_skin_f64_bad(load32_f32(skin_slab, mb + 32)) ||
+      _gltf_skin_f64_bad(load32_f32(skin_slab, mb + 36)) ||
+      _gltf_skin_f64_bad(load32_f32(skin_slab, mb + 40)) ||
+      _gltf_skin_f64_bad(load32_f32(skin_slab, mb + 48)) ||
+      _gltf_skin_f64_bad(load32_f32(skin_slab, mb + 52)) ||
+      _gltf_skin_f64_bad(load32_f32(skin_slab, mb + 56)) { return false }
+      mi += 1
+   }
+   true
+}
+
+@jit
 fn _gltf_apply_skinning_slab(ptr vptr, ptr bind_vptr, ptr joints_ptr, ptr weights_ptr, int vcnt, ptr skin_slab, int mat_count, bool copy_static_attrs=true) bool {
    if !vptr || !bind_vptr || !joints_ptr || !weights_ptr || !skin_slab || vcnt <= 0 || mat_count <= 0 { return false }
-   ;; The whole vertex record only needs to be copied once: UVs, color,
-   ;; material ids, tangents, and other static attributes do not change during
-   ;; skinning.  Per-frame copies of large meshes such as BrainStem were
-   ;; burning bandwidth before the actual joint math even started.
-   if copy_static_attrs { memcpy(vptr, bind_vptr, vcnt * shr._GLTF_VTX_STRIDE) }
-   mut vi = 0
+   def int v_stride = shr._GLTF_VTX_STRIDE
+   def int off_x = shr._GLTF_VTX_OFF_X
+   def int off_y = shr._GLTF_VTX_OFF_Y
+   def int off_z = shr._GLTF_VTX_OFF_Z
+   def int off_nx = shr._GLTF_VTX_OFF_NX
+   def int off_ny = shr._GLTF_VTX_OFF_NY
+   def int off_nz = shr._GLTF_VTX_OFF_NZ
+   if copy_static_attrs { memcpy(vptr, bind_vptr, vcnt * v_stride) }
+   def bool palette_ok = _gltf_skin_palette_finite(skin_slab, mat_count)
+   mut int last_j = -1
+   mut f64 cm00, f64 cm01, f64 cm02, f64 cm10, f64 cm11, f64 cm12 = 1.0, 0.0, 0.0, 0.0, 1.0, 0.0
+   mut f64 cm20, f64 cm21, f64 cm22, f64 cm30, f64 cm31, f64 cm32 = 0.0, 0.0, 1.0, 0.0, 0.0, 0.0
+   mut int vi = 0
+   mut int boff = 0
+   mut int side_off = 0
    while vi < vcnt {
-      def boff = vi * shr._GLTF_VTX_STRIDE
-      def f64 px = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_X)
-      def f64 py = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_Y)
-      def f64 pz = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_Z)
-      def f64 nx0 = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_NX)
-      def f64 ny0 = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_NY)
-      def f64 nz0 = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_NZ)
-      def has_norm = (nx0 * nx0 + ny0 * ny0 + nz0 * nz0) > 0.000001
-      def side_off = vi * 16
-      def j0 = int(load32(joints_ptr, side_off + 0))
-      def j1 = int(load32(joints_ptr, side_off + 4))
-      def j2 = int(load32(joints_ptr, side_off + 8))
-      def j3 = int(load32(joints_ptr, side_off + 12))
+      def f64 px = load32_f32(bind_vptr, boff + off_x)
+      def f64 py = load32_f32(bind_vptr, boff + off_y)
+      def f64 pz = load32_f32(bind_vptr, boff + off_z)
+      def f64 nx0 = load32_f32(bind_vptr, boff + off_nx)
+      def f64 ny0 = load32_f32(bind_vptr, boff + off_ny)
+      def f64 nz0 = load32_f32(bind_vptr, boff + off_nz)
+      def bool has_norm = (nx0 * nx0 + ny0 * ny0 + nz0 * nz0) > 0.000001
       def f64 w0 = load32_f32(weights_ptr, side_off + 0)
       def f64 w1 = load32_f32(weights_ptr, side_off + 4)
       def f64 w2 = load32_f32(weights_ptr, side_off + 8)
       def f64 w3 = load32_f32(weights_ptr, side_off + 12)
-      def use0 = w0 > 0.000001 && j0 >= 0 && j0 < mat_count
-      def use1 = w1 > 0.000001 && j1 >= 0 && j1 < mat_count
-      def use2 = w2 > 0.000001 && j2 >= 0 && j2 < mat_count
-      def use3 = w3 > 0.000001 && j3 >= 0 && j3 < mat_count
+      def int j0 = int(load32(joints_ptr, side_off + 0))
+      if w1 <= 0.000001 && w2 <= 0.000001 && w3 <= 0.000001 && w0 > 0.000001 && j0 >= 0 && j0 < mat_count {
+         if j0 != last_j {
+            last_j = j0
+            def int mb = j0 * 64
+            cm00 = load32_f32(skin_slab, mb + 0)
+            cm01 = load32_f32(skin_slab, mb + 4)
+            cm02 = load32_f32(skin_slab, mb + 8)
+            cm10 = load32_f32(skin_slab, mb + 16)
+            cm11 = load32_f32(skin_slab, mb + 20)
+            cm12 = load32_f32(skin_slab, mb + 24)
+            cm20 = load32_f32(skin_slab, mb + 32)
+            cm21 = load32_f32(skin_slab, mb + 36)
+            cm22 = load32_f32(skin_slab, mb + 40)
+            cm30 = load32_f32(skin_slab, mb + 48)
+            cm31 = load32_f32(skin_slab, mb + 52)
+            cm32 = load32_f32(skin_slab, mb + 56)
+         }
+         def f64 sx = cm00 * px + cm10 * py + cm20 * pz + cm30
+         def f64 sy = cm01 * px + cm11 * py + cm21 * pz + cm31
+         def f64 sz = cm02 * px + cm12 * py + cm22 * pz + cm32
+         if palette_ok || (!_gltf_skin_f64_bad(sx) && !_gltf_skin_f64_bad(sy) && !_gltf_skin_f64_bad(sz)) {
+            store32_f32(vptr, sx, boff + off_x)
+            store32_f32(vptr, sy, boff + off_y)
+            store32_f32(vptr, sz, boff + off_z)
+         } else {
+            store32_f32(vptr, px, boff + off_x)
+            store32_f32(vptr, py, boff + off_y)
+            store32_f32(vptr, pz, boff + off_z)
+         }
+         if has_norm {
+            def f64 snx = cm00 * nx0 + cm10 * ny0 + cm20 * nz0
+            def f64 sny = cm01 * nx0 + cm11 * ny0 + cm21 * nz0
+            def f64 snz = cm02 * nx0 + cm12 * ny0 + cm22 * nz0
+            def f64 nl = sqrt(snx * snx + sny * sny + snz * snz)
+            if nl > 0.000001 && (palette_ok || !_gltf_skin_f64_bad(nl)) {
+               def f64 inv_n = 1.0 / nl
+               store32_f32(vptr, snx * inv_n, boff + off_nx)
+               store32_f32(vptr, sny * inv_n, boff + off_ny)
+               store32_f32(vptr, snz * inv_n, boff + off_nz)
+            } else {
+               store32_f32(vptr, nx0, boff + off_nx)
+               store32_f32(vptr, ny0, boff + off_ny)
+               store32_f32(vptr, nz0, boff + off_nz)
+            }
+         }
+         vi += 1
+         boff += v_stride
+         side_off += 16
+         continue
+      }
+      def int j1 = int(load32(joints_ptr, side_off + 4))
+      def int j2 = int(load32(joints_ptr, side_off + 8))
+      def int j3 = int(load32(joints_ptr, side_off + 12))
+      def bool use0 = w0 > 0.000001 && j0 >= 0 && j0 < mat_count
+      def bool use1 = w1 > 0.000001 && j1 >= 0 && j1 < mat_count
+      def bool use2 = w2 > 0.000001 && j2 >= 0 && j2 < mat_count
+      def bool use3 = w3 > 0.000001 && j3 >= 0 && j3 < mat_count
       def f64 ew0 = use0 ? w0 : 0.0
       def f64 ew1 = use1 ? w1 : 0.0
       def f64 ew2 = use2 ? w2 : 0.0
       def f64 ew3 = use3 ? w3 : 0.0
       def f64 wsum = ew0 + ew1 + ew2 + ew3
       if wsum > 0.000001 {
-         def f64 inv_w = 1.0 / wsum
+         def f64 inv_w = (wsum > 0.99999 && wsum < 1.00001) ? 1.0 : (1.0 / wsum)
          mut f64 sx = 0.0
          mut f64 sy = 0.0
          mut f64 sz = 0.0
@@ -752,30 +831,33 @@ fn _gltf_apply_skinning_slab(ptr vptr, ptr bind_vptr, ptr joints_ptr, ptr weight
          mut f64 sny = 0.0
          mut f64 snz = 0.0
          if use0 {
-            def mb = j0 * 64
-            def f64 m00 = load32_f32(skin_slab, mb + 0)
-            def f64 m01 = load32_f32(skin_slab, mb + 4)
-            def f64 m02 = load32_f32(skin_slab, mb + 8)
-            def f64 m10 = load32_f32(skin_slab, mb + 16)
-            def f64 m11 = load32_f32(skin_slab, mb + 20)
-            def f64 m12 = load32_f32(skin_slab, mb + 24)
-            def f64 m20 = load32_f32(skin_slab, mb + 32)
-            def f64 m21 = load32_f32(skin_slab, mb + 36)
-            def f64 m22 = load32_f32(skin_slab, mb + 40)
-            def f64 m30 = load32_f32(skin_slab, mb + 48)
-            def f64 m31 = load32_f32(skin_slab, mb + 52)
-            def f64 m32 = load32_f32(skin_slab, mb + 56)
-            sx += ew0 * (m00 * px + m10 * py + m20 * pz + m30)
-            sy += ew0 * (m01 * px + m11 * py + m21 * pz + m31)
-            sz += ew0 * (m02 * px + m12 * py + m22 * pz + m32)
+            if j0 != last_j {
+               last_j = j0
+               def int mb = j0 * 64
+               cm00 = load32_f32(skin_slab, mb + 0)
+               cm01 = load32_f32(skin_slab, mb + 4)
+               cm02 = load32_f32(skin_slab, mb + 8)
+               cm10 = load32_f32(skin_slab, mb + 16)
+               cm11 = load32_f32(skin_slab, mb + 20)
+               cm12 = load32_f32(skin_slab, mb + 24)
+               cm20 = load32_f32(skin_slab, mb + 32)
+               cm21 = load32_f32(skin_slab, mb + 36)
+               cm22 = load32_f32(skin_slab, mb + 40)
+               cm30 = load32_f32(skin_slab, mb + 48)
+               cm31 = load32_f32(skin_slab, mb + 52)
+               cm32 = load32_f32(skin_slab, mb + 56)
+            }
+            sx += ew0 * (cm00 * px + cm10 * py + cm20 * pz + cm30)
+            sy += ew0 * (cm01 * px + cm11 * py + cm21 * pz + cm31)
+            sz += ew0 * (cm02 * px + cm12 * py + cm22 * pz + cm32)
             if has_norm {
-               snx += ew0 * (m00 * nx0 + m10 * ny0 + m20 * nz0)
-               sny += ew0 * (m01 * nx0 + m11 * ny0 + m21 * nz0)
-               snz += ew0 * (m02 * nx0 + m12 * ny0 + m22 * nz0)
+               snx += ew0 * (cm00 * nx0 + cm10 * ny0 + cm20 * nz0)
+               sny += ew0 * (cm01 * nx0 + cm11 * ny0 + cm21 * nz0)
+               snz += ew0 * (cm02 * nx0 + cm12 * ny0 + cm22 * nz0)
             }
          }
          if use1 {
-            def mb = j1 * 64
+            def int mb = j1 * 64
             def f64 m00 = load32_f32(skin_slab, mb + 0)
             def f64 m01 = load32_f32(skin_slab, mb + 4)
             def f64 m02 = load32_f32(skin_slab, mb + 8)
@@ -798,7 +880,7 @@ fn _gltf_apply_skinning_slab(ptr vptr, ptr bind_vptr, ptr joints_ptr, ptr weight
             }
          }
          if use2 {
-            def mb = j2 * 64
+            def int mb = j2 * 64
             def f64 m00 = load32_f32(skin_slab, mb + 0)
             def f64 m01 = load32_f32(skin_slab, mb + 4)
             def f64 m02 = load32_f32(skin_slab, mb + 8)
@@ -821,7 +903,7 @@ fn _gltf_apply_skinning_slab(ptr vptr, ptr bind_vptr, ptr joints_ptr, ptr weight
             }
          }
          if use3 {
-            def mb = j3 * 64
+            def int mb = j3 * 64
             def f64 m00 = load32_f32(skin_slab, mb + 0)
             def f64 m01 = load32_f32(skin_slab, mb + 4)
             def f64 m02 = load32_f32(skin_slab, mb + 8)
@@ -846,42 +928,44 @@ fn _gltf_apply_skinning_slab(ptr vptr, ptr bind_vptr, ptr joints_ptr, ptr weight
          sx *= inv_w
          sy *= inv_w
          sz *= inv_w
-         if _gltf_skin_f64_bad(sx) || _gltf_skin_f64_bad(sy) || _gltf_skin_f64_bad(sz) {
-            store32_f32(vptr, px, boff + shr._GLTF_VTX_OFF_X)
-            store32_f32(vptr, py, boff + shr._GLTF_VTX_OFF_Y)
-            store32_f32(vptr, pz, boff + shr._GLTF_VTX_OFF_Z)
+         if palette_ok || (!_gltf_skin_f64_bad(sx) && !_gltf_skin_f64_bad(sy) && !_gltf_skin_f64_bad(sz)) {
+            store32_f32(vptr, sx, boff + off_x)
+            store32_f32(vptr, sy, boff + off_y)
+            store32_f32(vptr, sz, boff + off_z)
          } else {
-            store32_f32(vptr, sx, boff + shr._GLTF_VTX_OFF_X)
-            store32_f32(vptr, sy, boff + shr._GLTF_VTX_OFF_Y)
-            store32_f32(vptr, sz, boff + shr._GLTF_VTX_OFF_Z)
+            store32_f32(vptr, px, boff + off_x)
+            store32_f32(vptr, py, boff + off_y)
+            store32_f32(vptr, pz, boff + off_z)
          }
          if has_norm {
             snx *= inv_w
             sny *= inv_w
             snz *= inv_w
             def f64 nl = sqrt(snx * snx + sny * sny + snz * snz)
-            if nl > 0.000001 && !_gltf_skin_f64_bad(nl) {
+            if nl > 0.000001 && (palette_ok || !_gltf_skin_f64_bad(nl)) {
                def f64 inv_n = 1.0 / nl
-               store32_f32(vptr, snx * inv_n, boff + shr._GLTF_VTX_OFF_NX)
-               store32_f32(vptr, sny * inv_n, boff + shr._GLTF_VTX_OFF_NY)
-               store32_f32(vptr, snz * inv_n, boff + shr._GLTF_VTX_OFF_NZ)
+               store32_f32(vptr, snx * inv_n, boff + off_nx)
+               store32_f32(vptr, sny * inv_n, boff + off_ny)
+               store32_f32(vptr, snz * inv_n, boff + off_nz)
             } else {
-               store32_f32(vptr, nx0, boff + shr._GLTF_VTX_OFF_NX)
-               store32_f32(vptr, ny0, boff + shr._GLTF_VTX_OFF_NY)
-               store32_f32(vptr, nz0, boff + shr._GLTF_VTX_OFF_NZ)
+               store32_f32(vptr, nx0, boff + off_nx)
+               store32_f32(vptr, ny0, boff + off_ny)
+               store32_f32(vptr, nz0, boff + off_nz)
             }
          }
       } else {
-         store32_f32(vptr, px, boff + shr._GLTF_VTX_OFF_X)
-         store32_f32(vptr, py, boff + shr._GLTF_VTX_OFF_Y)
-         store32_f32(vptr, pz, boff + shr._GLTF_VTX_OFF_Z)
+         store32_f32(vptr, px, boff + off_x)
+         store32_f32(vptr, py, boff + off_y)
+         store32_f32(vptr, pz, boff + off_z)
          if has_norm {
-            store32_f32(vptr, nx0, boff + shr._GLTF_VTX_OFF_NX)
-            store32_f32(vptr, ny0, boff + shr._GLTF_VTX_OFF_NY)
-            store32_f32(vptr, nz0, boff + shr._GLTF_VTX_OFF_NZ)
+            store32_f32(vptr, nx0, boff + off_nx)
+            store32_f32(vptr, ny0, boff + off_ny)
+            store32_f32(vptr, nz0, boff + off_nz)
          }
       }
       vi += 1
+      boff += v_stride
+      side_off += 16
    }
    true
 }
@@ -889,23 +973,31 @@ fn _gltf_apply_skinning_slab(ptr vptr, ptr bind_vptr, ptr joints_ptr, ptr weight
 @jit
 fn _gltf_apply_skinning_slab_single(ptr vptr, ptr bind_vptr, ptr joints_ptr, ptr weights_ptr, int vcnt, ptr skin_slab, int mat_count, bool copy_static_attrs=true) bool {
    if !vptr || !bind_vptr || !joints_ptr || !weights_ptr || !skin_slab || vcnt <= 0 || mat_count <= 0 { return false }
-   if copy_static_attrs { memcpy(vptr, bind_vptr, vcnt * shr._GLTF_VTX_STRIDE) }
+   def int v_stride = shr._GLTF_VTX_STRIDE
+   def int off_x = shr._GLTF_VTX_OFF_X
+   def int off_y = shr._GLTF_VTX_OFF_Y
+   def int off_z = shr._GLTF_VTX_OFF_Z
+   def int off_nx = shr._GLTF_VTX_OFF_NX
+   def int off_ny = shr._GLTF_VTX_OFF_NY
+   def int off_nz = shr._GLTF_VTX_OFF_NZ
+   if copy_static_attrs { memcpy(vptr, bind_vptr, vcnt * v_stride) }
+   def bool palette_ok = _gltf_skin_palette_finite(skin_slab, mat_count)
    mut int last_j = -1
    mut f64 m00, f64 m01, f64 m02, f64 m10, f64 m11, f64 m12 = 1.0, 0.0, 0.0, 0.0, 1.0, 0.0
    mut f64 m20, f64 m21, f64 m22, f64 m30, f64 m31, f64 m32 = 0.0, 0.0, 1.0, 0.0, 0.0, 0.0
-   mut vi = 0
+   mut int vi = 0
+   mut int boff = 0
+   mut int side_off = 0
    while vi < vcnt {
-      def boff = vi * shr._GLTF_VTX_STRIDE
-      def side_off = vi * 16
-      def j0 = int(load32(joints_ptr, side_off))
+      def int j0 = int(load32(joints_ptr, side_off))
       def f64 w0 = load32_f32(weights_ptr, side_off)
-      def f64 px = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_X)
-      def f64 py = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_Y)
-      def f64 pz = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_Z)
+      def f64 px = load32_f32(bind_vptr, boff + off_x)
+      def f64 py = load32_f32(bind_vptr, boff + off_y)
+      def f64 pz = load32_f32(bind_vptr, boff + off_z)
       if j0 >= 0 && j0 < mat_count && w0 > 0.000001 {
          if j0 != last_j {
             last_j = j0
-            def mb = j0 * 64
+            def int mb = j0 * 64
             m00 = load32_f32(skin_slab, mb + 0)
             m01 = load32_f32(skin_slab, mb + 4)
             m02 = load32_f32(skin_slab, mb + 8)
@@ -922,40 +1014,42 @@ fn _gltf_apply_skinning_slab_single(ptr vptr, ptr bind_vptr, ptr joints_ptr, ptr
          def f64 sx = m00 * px + m10 * py + m20 * pz + m30
          def f64 sy = m01 * px + m11 * py + m21 * pz + m31
          def f64 sz = m02 * px + m12 * py + m22 * pz + m32
-         if _gltf_skin_f64_bad(sx) || _gltf_skin_f64_bad(sy) || _gltf_skin_f64_bad(sz) {
-            store32_f32(vptr, px, boff + shr._GLTF_VTX_OFF_X)
-            store32_f32(vptr, py, boff + shr._GLTF_VTX_OFF_Y)
-            store32_f32(vptr, pz, boff + shr._GLTF_VTX_OFF_Z)
+         if palette_ok || (!_gltf_skin_f64_bad(sx) && !_gltf_skin_f64_bad(sy) && !_gltf_skin_f64_bad(sz)) {
+            store32_f32(vptr, sx, boff + off_x)
+            store32_f32(vptr, sy, boff + off_y)
+            store32_f32(vptr, sz, boff + off_z)
          } else {
-            store32_f32(vptr, sx, boff + shr._GLTF_VTX_OFF_X)
-            store32_f32(vptr, sy, boff + shr._GLTF_VTX_OFF_Y)
-            store32_f32(vptr, sz, boff + shr._GLTF_VTX_OFF_Z)
+            store32_f32(vptr, px, boff + off_x)
+            store32_f32(vptr, py, boff + off_y)
+            store32_f32(vptr, pz, boff + off_z)
          }
-         def f64 nx0 = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_NX)
-         def f64 ny0 = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_NY)
-         def f64 nz0 = load32_f32(bind_vptr, boff + shr._GLTF_VTX_OFF_NZ)
+         def f64 nx0 = load32_f32(bind_vptr, boff + off_nx)
+         def f64 ny0 = load32_f32(bind_vptr, boff + off_ny)
+         def f64 nz0 = load32_f32(bind_vptr, boff + off_nz)
          if (nx0 * nx0 + ny0 * ny0 + nz0 * nz0) > 0.000001 {
             def f64 snx = m00 * nx0 + m10 * ny0 + m20 * nz0
             def f64 sny = m01 * nx0 + m11 * ny0 + m21 * nz0
             def f64 snz = m02 * nx0 + m12 * ny0 + m22 * nz0
             def f64 nl = sqrt(snx * snx + sny * sny + snz * snz)
-            if nl > 0.000001 && !_gltf_skin_f64_bad(nl) {
+            if nl > 0.000001 && (palette_ok || !_gltf_skin_f64_bad(nl)) {
                def f64 inv_n = 1.0 / nl
-               store32_f32(vptr, snx * inv_n, boff + shr._GLTF_VTX_OFF_NX)
-               store32_f32(vptr, sny * inv_n, boff + shr._GLTF_VTX_OFF_NY)
-               store32_f32(vptr, snz * inv_n, boff + shr._GLTF_VTX_OFF_NZ)
+               store32_f32(vptr, snx * inv_n, boff + off_nx)
+               store32_f32(vptr, sny * inv_n, boff + off_ny)
+               store32_f32(vptr, snz * inv_n, boff + off_nz)
             } else {
-               store32_f32(vptr, nx0, boff + shr._GLTF_VTX_OFF_NX)
-               store32_f32(vptr, ny0, boff + shr._GLTF_VTX_OFF_NY)
-               store32_f32(vptr, nz0, boff + shr._GLTF_VTX_OFF_NZ)
+               store32_f32(vptr, nx0, boff + off_nx)
+               store32_f32(vptr, ny0, boff + off_ny)
+               store32_f32(vptr, nz0, boff + off_nz)
             }
          }
       } else {
-         store32_f32(vptr, px, boff + shr._GLTF_VTX_OFF_X)
-         store32_f32(vptr, py, boff + shr._GLTF_VTX_OFF_Y)
-         store32_f32(vptr, pz, boff + shr._GLTF_VTX_OFF_Z)
+         store32_f32(vptr, px, boff + off_x)
+         store32_f32(vptr, py, boff + off_y)
+         store32_f32(vptr, pz, boff + off_z)
       }
       vi += 1
+      boff += v_stride
+      side_off += 16
    }
    true
 }
@@ -1069,10 +1163,12 @@ fn _gltf_apply_skinning_fallback(
 
 mut int _anim_perf_flag = -1
 mut int _dbg_mat_stats = 0
+
 fn _anim_perf_on() bool {
    _anim_perf_flag = common.cached_env_truthy(_anim_perf_flag, "NY_UI_PERF_TEST")
    _anim_perf_flag == 1
 }
+
 mut int _sk_rec_ns = 0
 mut int _sk_loop_ns = 0
 mut int _sk_calls = 0
@@ -2243,6 +2339,7 @@ fn _gltf_anim_sample_component_count(str path, bool is_visibility_pointer, any p
       def kind = to_str(ptr_mat_target.get("kind", ""))
       if kind == "baseColorFactor" { return 4 }
       if kind == "emissiveFactor" { return 3 }
+      if kind=="emissiveStrength" || kind=="lightIntensity" { return 1 }
       if kind == "metallicFactor" || kind == "roughnessFactor" || kind == "alphaCutoff" { return 1 }
       if kind == "uvOffset" || kind == "uvScale" { return 2 }
       if kind == "uvRotation" || kind == "uvTexCoord" { return 1 }
@@ -2346,7 +2443,7 @@ fn gltf_sample_animation(any gltf_data, int anim_idx, f64 time_sec, bool node_li
          def path = to_str(tgt.get("path", ""))
          def ptr_vis_node_idx = shr._gltf_pointer_node_visibility_idx(ptr)
          def is_visibility_pointer = ptr_vis_node_idx >= 0
-         def ptr_mat_target = shr._gltf_pointer_material_target(ptr)
+         def ptr_mat_target = _gltf_sample_pointer_target(ptr)
          def is_material_pointer = is_dict(ptr_mat_target)
          if (node_idx >= 0
             && (eq(path, "translation")
@@ -2409,7 +2506,7 @@ fn _gltf_anim_slow_records(any gltf_data, int anim_idx) any {
             def path = to_str(tgt.get("path", ""))
             def ptr_vis_node_idx = shr._gltf_pointer_node_visibility_idx(ptr)
             def is_visibility_pointer = ptr_vis_node_idx >= 0
-            def ptr_mat_target = shr._gltf_pointer_material_target(ptr)
+            def ptr_mat_target = _gltf_sample_pointer_target(ptr)
             def is_material_pointer = is_dict(ptr_mat_target)
             if (node_idx >= 0 && (eq(path, "translation") || eq(path, "rotation") || eq(path, "scale") || eq(path, "weights"))) || is_visibility_pointer || is_material_pointer {
                def samp = samplers.get(samp_idx)
@@ -2463,12 +2560,17 @@ mut int _mp_plan_misses = 0
 mut _mp_slow_by_clip = dict(16)
 mut bool _mp_dbg_once = false
 
-fn _gltf_pointer_light_idx(str pointer) int {
-   if pointer.len == 0 { return -1 }
-   def parts = str.split(pointer, "/")
-   if !is_list(parts) || parts.len < 6 { return -1 }
-   if to_str(parts[1]) != "extensions" || to_str(parts[2]) != "KHR_lights_punctual" || to_str(parts[3]) != "lights" { return -1 }
-   -2
+fn _gltf_sample_pointer_target(str pointer) any {
+   ;; Both single-clip sampling and merged playback carry scalar light
+   ;; channels in the pointer list. Material buckets skip negative indices.
+   if str.find(pointer,"/extensions/KHR_lights_punctual/lights/")==0 {
+      def parts=str.split(pointer,"/")
+      if parts.len==6 && parts[5]=="intensity" && str.parse_int(parts[4],10)>=0 {
+         return {"material":-1,"kind":"lightIntensity","slot":parts[4]}
+      }
+      return 0
+   }
+   shr._gltf_pointer_material_target(pointer)
 }
 
 fn _gltf_pointer_light_id(str pointer) int {
@@ -2481,7 +2583,7 @@ fn _gltf_pointer_light_id(str pointer) int {
 
 fn _gltf_scene_filter(any g, any gltf_data) any {
    "Reachable nodes and used material/light indices for the active scene,
-   or 0 when the scene cannot be resolved (include every clip)."
+   or 0 when the scene cannot be resolved(include every clip)."
    if !is_dict(g) { return 0 }
    def nodes = g.get("nodes", 0)
    def scenes = g.get("scenes", 0)
@@ -2606,8 +2708,8 @@ fn _gltf_merged_plan(any gltf_data, int anims_n) list {
    def scene_idx = is_dict(g) ? shr._gltf_active_scene_idx(g, gltf_data) : -1
    def stored = gltf_data.get("__merged_plan", 0)
    if is_list(stored) && stored.len == 5 &&
-      int(stored.get(0, -1)) == anims_n && bool(stored.get(1)) == fast_on &&
-      bool(stored.get(2)) == skin_ok && int(stored.get(3, -2)) == scene_idx {
+   int(stored.get(0, -1)) == anims_n && bool(stored.get(1)) == fast_on &&
+   bool(stored.get(2)) == skin_ok && int(stored.get(3, -2)) == scene_idx {
       def cached = stored.get(4, 0)
       if is_list(cached) { return cached }
    }
@@ -2702,7 +2804,6 @@ fn _gltf_merged_plan(any gltf_data, int anims_n) list {
    gltf_data["__merged_plan"] = [anims_n, fast_on, skin_ok, scene_idx, plan]
    plan
 }
-
 
 @jit
 fn _gltf_raw_anim_clean(f64 v) f64 {
@@ -2991,7 +3092,6 @@ fn _gltf_raw_anim_state_build(any gltf_data, any plan, list fast_lanes, list slo
    def nodes_n = nodes.len
    def base_local_mats = shr._gltf_node_local_mats(g)
    if !is_list(base_local_mats) || base_local_mats.len != nodes_n { return 0 }
-
    def scenes = g.get("scenes")
    def scene_idx = shr._gltf_active_scene_idx(g, gltf_data)
    if !is_list(scenes) || scene_idx < 0 || scene_idx >= scenes.len { return 0 }
@@ -3102,13 +3202,21 @@ fn _gltf_raw_anim_state_build(any gltf_data, any plan, list fast_lanes, list slo
    if one3 { free(one3) }
    if oneq { free(oneq) }
    memcpy(world_mats, rest_world, bytes)
-   ;; Node override list for clearing flags each frame.
-   def ov_n = merged_nodes.len
+   ;; Node override list for clearing transform flags and light dirty checks.
+   ;; Filter to nodes carrying T/R/S overrides so morph-only and visibility-only
+   ;; nodes do not trigger unnecessary clears or mark static lights dirty.
+   def ov_total = merged_nodes.len
+   mut ov_n = 0
    mut oi = 0
-   while oi < ov_n {
+   while oi < ov_total {
       def node_rec = merged_nodes.get(oi, 0)
-      def ni = is_dict(node_rec) ? int(node_rec.get("node", -1)) : -1
-      store64(ov_nodes, ni, oi * 8)
+      if is_dict(node_rec) && (node_rec.contains("T") || node_rec.contains("R") || node_rec.contains("S")) {
+         def ni = int(node_rec.get("node", -1))
+         if ni >= 0 {
+            store64(ov_nodes, ni, ov_n * 8)
+            ov_n += 1
+         }
+      }
       oi += 1
    }
    ;; Clip durations into raw f64 array.
@@ -3195,6 +3303,7 @@ fn _gltf_raw_anim_rebuild_ctx(ptr ctx, any order) bool {
    def ptr rest_local = load64(ctx, 48)
    def ptr node_over = load64(ctx, 16)
    def ptr identity = load64(ctx, 120)
+   def int nodes_n = int(load64(ctx, 72))
    def int order_ptr_id = int(__ffi_untag_ptr(order))
    mut ptr pairs = load64(ctx, 104)
    mut int pair_count = int(load64(ctx, 112))
@@ -3216,19 +3325,49 @@ fn _gltf_raw_anim_rebuild_ctx(ptr ctx, any order) bool {
       def ptr light_ptr = load64(ctx, 128)
       def int light_n = int(load64(ctx, 136))
       mut int dirty = 0
-      mut li = 0
-      while li < light_n {
-         def int ln = int(load64(light_ptr, li * 8))
-         mut pi2 = 0
-         while pi2 < pair_count {
-            if int(load64(pairs, pi2 * 16)) == ln { dirty = 1 }
-            pi2 += 1
+      if light_n > 0 && nodes_n > 0 {
+         def ptr ov_nodes = load64(ctx, 24)
+         def int ov_n = int(load64(ctx, 32))
+         def ptr anim_mark = malloc(nodes_n)
+         if anim_mark {
+            memset(anim_mark, 0, nodes_n)
+            mut oi = 0
+            while oi < ov_n {
+               def int oni = int(load64(ov_nodes, oi * 8))
+               if oni >= 0 && oni < nodes_n { store8(anim_mark, 1, oni) }
+               oi += 1
+            }
+            mut pi2 = 0
+            while pi2 < pair_count {
+               def int ni2 = int(load64(pairs, pi2 * 16))
+               def int par2 = int(load64(pairs, pi2 * 16 + 8))
+               if ni2 >= 0 && ni2 < nodes_n && par2 >= 0 && par2 < nodes_n && load8(anim_mark, par2) != 0 {
+                  store8(anim_mark, 1, ni2)
+               }
+               pi2 += 1
+            }
+            mut li = 0
+            while li < light_n {
+               def int ln = int(load64(light_ptr, li * 8))
+               if ln >= 0 && ln < nodes_n && load8(anim_mark, ln) != 0 { dirty = 1 break }
+               li += 1
+            }
+            free(anim_mark)
+         } else {
+            mut li = 0
+            while li < light_n {
+               def int ln = int(load64(light_ptr, li * 8))
+               mut pi2 = 0
+               while pi2 < pair_count {
+                  if int(load64(pairs, pi2 * 16)) == ln { dirty = 1 }
+                  pi2 += 1
+               }
+               li += 1
+            }
          }
-         li += 1
       }
       store64(ctx, dirty, 144)
    }
-   def int nodes_n = int(load64(ctx, 72))
    def ptr one3 = malloc(24)
    def ptr oneq = malloc(32)
    if !one3 || !oneq {
@@ -3326,8 +3465,6 @@ fn _gltf_merged_state_build(any gltf_data, list plan, list anims) any {
          for sr in slow_records {
             if !is_dict(sr) { continue }
             def int field = int(sr.get("field", 4))
-            def ai = int(sr.get("in", 0))
-            def ao = int(sr.get("out", 0))
             def n_comp = int(sr.get("n_comp", 1))
             def rot = bool(sr.get("rot", false))
             def packed = bool(sr.get("packed", false))
@@ -3335,9 +3472,9 @@ fn _gltf_merged_state_build(any gltf_data, list plan, list anims) any {
             if bool(sr.get("mat", false)) {
                def mut_slot = list(max(1, n_comp))
                if n_comp > 0 { __list_set_len(mut_slot, n_comp) }
-               def pr = {"material": int(sr.get("mat_i", -1)), "kind": to_str(sr.get("kind", "")), "slot": to_str(sr.get("slot", "")), "value": mut_slot}
+               def pr = {"material": int(sr.get("mat_i", -1)), "__mat_i": int(sr.get("mat_i", -1)), "kind": to_str(sr.get("kind", "")), "__kc": -1, "slot": to_str(sr.get("slot", "")), "value": mut_slot}
                ptr_recs = ptr_recs.append(pr)
-               slow_lanes = slow_lanes.append([fi, sr, pr, 0, mut_slot])
+               slow_lanes = slow_lanes.append([fi, sr, pr, 0, mut_slot, sr.get("in", 0), sr.get("out", 0), n_comp, rot, packed, interp])
                continue
             }
             def node_idx = int(sr.get("node", -1))
@@ -3364,7 +3501,7 @@ fn _gltf_merged_state_build(any gltf_data, list plan, list anims) any {
             elif field == 3 { node_rec["S"] = val_slot }
             elif field == 4 { node_rec["W"] = val_slot }
             elif field == 5 { node_rec["VIS"] = false }
-            slow_lanes = slow_lanes.append([fi, sr, node_rec, field, val_slot])
+            slow_lanes = slow_lanes.append([fi, sr, node_rec, field, val_slot, sr.get("in", 0), sr.get("out", 0), n_comp, rot, packed, interp])
          }
          fi += 1
          continue
@@ -3513,24 +3650,23 @@ fn gltf_sample_animation_merged(any gltf_data, f64 time_sec, bool raw_mode=false
    mut si = 0
    while si < slow_lanes.len {
       def lane = slow_lanes.get(si, 0)
-      def sr = lane.get(1, 0)
       def dest = lane.get(2, 0)
       def int field = int(lane.get(3, 0))
       def val = lane.get(4, 0)
-      def in_res = int(sr.get("in", 0))
-      def out_res = int(sr.get("out", 0))
-      def interp = to_str(sr.get("interp", "LINEAR"))
+      def in_res = lane.get(5, 0)
+      def out_res = lane.get(6, 0)
+      def int n_comp = int(lane.get(7, 1))
+      def bool rot = bool(lane.get(8, false))
+      def bool packed = bool(lane.get(9, false))
+      def str interp = lane.get(10, "LINEAR")
       if is_list(val) {
-         _gltf_sample_channel_into(data, in_res, out_res, float(clip_times[int(lane.get(0, 0))]), int(sr.get("n_comp", 1)), bool(sr.get("rot", false)), bool(sr.get("packed", false)), interp, val)
+         _gltf_sample_channel_into(data, in_res, out_res, float(clip_times[int(lane.get(0, 0))]), n_comp, rot, packed, interp, val)
+         ;; _gltf_merged_state_build already bound dest["T"/"R"/"S"/"W"/"value"]
+         ;; to val, so only visibility (field 5) needs a per-frame dict update.
          if field == 5 { dest["VIS"] = float(val.get(0, 1.0)) >= 0.5 }
-         elif field == 1 { dest["T"] = val }
-         elif field == 2 { dest["R"] = val }
-         elif field == 3 { dest["S"] = val }
-         elif field == 4 { dest["W"] = val }
-         else { dest["value"] = val }
-         if raw_ctx && field >= 1 && field <= 3 { _gltf_raw_over_from_list(load64(raw_ctx, 16), dest, field, val) }
+         elif raw_ctx && field >= 1 && field <= 3 { _gltf_raw_over_from_list(load64(raw_ctx, 16), dest, field, val) }
       } else {
-         def old_val = _gltf_sample_channel(data, empty_sampler, in_res, out_res, float(clip_times[int(lane.get(0, 0))]), int(sr.get("n_comp", 1)), bool(sr.get("rot", false)), bool(sr.get("packed", false)), interp)
+         def old_val = _gltf_sample_channel(data, empty_sampler, in_res, out_res, float(clip_times[int(lane.get(0, 0))]), n_comp, rot, packed, interp)
          if field == 0 { dest["value"] = old_val }
          elif field == 5 { dest["VIS"] = float(old_val.get(0, 1.0)) >= 0.5 }
          elif field == 1 { dest["T"] = old_val }
@@ -3560,7 +3696,6 @@ fn gltf_sample_animation_merged(any gltf_data, f64 time_sec, bool raw_mode=false
    }
    overrides
 }
-
 
 fn _gltf_sample_animation_merged_legacy(any gltf_data, int anims_n, f64 time_sec, list plan, bool mp_on, int mp_t0) any {
    "Legacy merge path used only when a clip has no prebuilt fast/slow records."

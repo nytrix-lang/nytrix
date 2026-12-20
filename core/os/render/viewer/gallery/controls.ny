@@ -13,12 +13,14 @@ use core.os.render.viewer.toolkit.icons as icons
 def int row_count=10000
 def list kinds=["Mesh","Material","Texture","Audio"]
 def list choices=["Draft","Balanced","High quality"]
+
 ;; An independent small, sortable table. Its selection is a data ID, not
 ;; the current sort position.
 def list assets=[
    ["Lantern",48,"Mesh"],["Stone",8,"Material"],["Sky",256,"Texture"],
    ["Rain",96,"Audio"],["Bridge",128,"Mesh"],["Clay",4,"Material"]
 ]
+
 def list dialog_ids=["demo_msg","demo_text","demo_file"]
 def list _DD_TONEMAP=["Linear","Reinhard","ACES","AgX","Filmic"]
 def list _DD_COLOR=["sRGB","Display P3","Rec.2020","Linear"]

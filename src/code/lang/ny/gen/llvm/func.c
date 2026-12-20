@@ -915,6 +915,18 @@ void ny_resolve_fn_attrs(codegen_t *cg, stmt_t *fn_stmt) {
   stmt_func_t *decl = &fn_stmt->as.fn;
   if (decl->attrs_resolved)
     return;
+  if (fn_stmt->attributes.len == 0 && !decl->attr_consteval &&
+      !decl->attr_accel && !decl->attr_tailcall && !decl->attr_jit &&
+      !decl->attr_thread && !decl->attr_returns_owned &&
+      !decl->attr_returns_borrow && decl->attr_borrows.len == 0 &&
+      decl->attr_consumes.len == 0 && decl->attr_mutates.len == 0 &&
+      decl->attr_releases.len == 0 && decl->attr_forgets.len == 0 &&
+      decl->attr_allowances.len == 0) {
+    decl->effect_contract_known = false;
+    decl->effect_contract_mask = NY_FX_ALL;
+    decl->attrs_resolved = true;
+    return;
+  }
   bool is_naked = false, is_jit = false, is_thread = false,
        is_async_effects = false;
   bool is_pure = false, is_cache = false;

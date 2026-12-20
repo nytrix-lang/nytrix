@@ -78,6 +78,13 @@ parsing. Sources with external link directives or compiler diagnostics retain
 the parse path. Report median, geomean, p95, and sample spread separately for
 each cache state.
 
+The `linpack` and `dict-oracle` fixtures also declare peak NYR compiler
+RSS budgets of 640 MiB and 768 MiB. Check them with
+`--jobs 1 --bench-cache cold --budget-fail`. The JSON report gives the
+measured RSS, whether it was captured, and the budget in KiB. On Linux
+and macOS a declared budget fails if the runner cannot capture the
+measurement.
+
 NYC checksums participate in correctness checks. Build failures, execution
 errors, missing checksums, and mismatches remain visible and fail the run;
 there is no fallback to host-compiled C for NYC. JSON and CSV expose

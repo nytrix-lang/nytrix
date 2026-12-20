@@ -74,6 +74,7 @@ fn storage_mounts(bool refresh=false) list {
    }
    mount_rows
 }
+
 mut disk_meta, net_meta, pressure_rows = {}, {}, []
 mut last_metadata = 0
 mut sleeping, stopped, zombies = 0, 0, 0

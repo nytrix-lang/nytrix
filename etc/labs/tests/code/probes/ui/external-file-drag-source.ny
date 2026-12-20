@@ -15,6 +15,7 @@ extern "wayland-client" {
    fn attach(ptr proxy,i32 op,ptr iface,u32 ver,u32 flags,ptr buf,i32 x,i32 y) ptr as "wl_proxy_marshal_flags"
    fn request(ptr proxy,i32 op,ptr iface,u32 ver,u32 flags) ptr as "wl_proxy_marshal_flags"
 }
+
 extern "" {
    fn memfd_create(ptr name,u32 flags) i32
    fn ftruncate(i32 fd,i64 length) i32
@@ -84,7 +85,7 @@ fn exercise() {
             def size=window.size(win)
             def x=float(d.get("x",0)),y=float(d.get("y",0))
             def outside=typ==window.EVENT_MOUSE_LEAVE ||
-               (typ==window.EVENT_MOUSE_POS_CHANGED && (x<0.0 || y<0.0 || x>=float(size[0]) || y>=float(size[1])))
+            (typ==window.EVENT_MOUSE_POS_CHANGED && (x<0.0 || y<0.0 || x>=float(size[0]) || y>=float(size[1])))
             if outside {
                if backend=="x11" && typ==window.EVENT_MOUSE_LEAVE {
                   assert(is_dict(d) && d.get("left_down",false),"native held-button leave carries drag handoff data")
@@ -126,4 +127,5 @@ fn exercise() {
    print("EXTERNAL-FILE-DRAG-SOURCE-OK")
    0
 }
+
 exercise()

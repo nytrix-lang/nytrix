@@ -8,9 +8,14 @@ shape net_protocols_regression {
 use core
 use core.math.bin (hex_to_bytes, bytes_to_str)
 use core.os.net.dict (dict_parse_reply)
-use core.os.net.imap (imap_parse_line, imap_login)
+use core.os.net.imap (imap_parse_line, imap_login, imap_command)
+use core.os.net.smtp (smtp_command, smtp_send_mail)
+use core.os.net.pop3 (pop3_command, pop3_login, pop3_parse_status)
+use core.os.net.ftp (ftp_command, ftp_login, ftp_parse_reply)
+use core.os.net.gopher (gopher_parse_menu)
 use core.os.net.tftp (tftp_parse_packet, tftp_request, tftp_download, tftp_upload)
-use core.os.net.ssh (ssh_ed25519_fingerprint, ssh_verify_ed25519_host_pin, ssh_verify_ed25519_host_signature, ssh_parse_identification, ssh_parse_packet)
+use core.os.net.ssh (ssh_ed25519_fingerprint, ssh_verify_ed25519_host_pin, ssh_verify_ed25519_host_signature, ssh_parse_identification, ssh_parse_packet, ssh_close,
+   ssh_kdf_sha256, ssh_gcm_encrypt_packet, ssh_gcm_decrypt_packet)
 use core.os.net.sftp (sftp_init_packet, sftp_parse_packet, sftp_open_request)
 
 ;; DICT RFC 2229 single-line and multiline text responses.
@@ -19,6 +24,8 @@ assert(d_single.get("ok", false) && int(d_single.get("code", 0)) == 220, "DICT s
 def d_multi = dict_parse_reply("150 1 definitions retrieved\r\n151 \"ny\" gcide \"GCIDE\"\r\n250 looks like text\r\nline 2\r\n.\r\n250 ok\r\n")
 assert(d_multi.get("ok", false) && int(d_multi.get("code", 0)) == 150 && int(d_multi.get("terminal_code", 0)) == 250, "DICT multiline 150/151/./250")
 assert(!dict_parse_reply("151 \"ny\" gcide \"GCIDE\"\r\nunterminated\r\n250 ok\r\n").get("ok", false), "DICT rejects unterminated text block")
+assert(!dict_parse_reply("220 "+repeat("x",8189)+"\r\n").get("ok",true),
+   "DICT parser enforces the same 8 KiB line bound as its network reader")
 
 ;; IMAP minimal tagged status and plaintext login fail-closed guard.
 def i_min = imap_parse_line("N000001 OK")
@@ -28,11 +35,33 @@ assert(i_txt.get("ok", false) && to_str(i_txt.get("text", "")) == "NOOP complete
 assert(!imap_parse_line("N000003 BOGUS").get("ok", false), "IMAP rejects invalid status without text")
 def i_login = imap_login({"fd": 1, "secure": false, "tag": 0}, "user", "pass")
 assert(!i_login.get("ok", false), "IMAP rejects plaintext LOGIN without TLS")
+def i_select=imap_command({"fd":1,"secure":false,"tag":0},"SELECT INBOX")
+assert(!i_select.get("ok",false),"IMAP rejects plaintext mailbox commands")
+def s_mail=smtp_send_mail({"fd":1,"secure":false},"a@example.com","b@example.com","body")
+assert(!s_mail.get("ok",false),"SMTP rejects plaintext mail submission")
+def s_raw=smtp_command({"fd":1,"secure":false},"MAIL FROM:<a@example.com>")
+assert(!s_raw.get("ok",false),"SMTP rejects plaintext envelope commands")
+def p_stat=pop3_command({"fd":1,"secure":false},"STAT")
+assert(!p_stat.get("ok",false),"POP3 rejects plaintext mailbox access")
+assert(!pop3_parse_status("+OK "+repeat("x",507)).get("ok",true),
+   "POP3 rejects a status line over the RFC 512-octet limit including CRLF")
+def p_login=pop3_login({"fd":1,"secure":false},"user","pass")
+assert(!p_login.get("ok",false),"POP3 rejects plaintext credentials")
+def f_login=ftp_login({"fd":1,"secure":false},"user","pass")
+assert(!f_login.get("ok",false),"FTP rejects plaintext credentials")
+def f_pwd=ftp_command({"fd":1,"secure":false},"PWD")
+assert(!f_pwd.get("ok",false),"FTP rejects plaintext control commands")
+assert(!ftp_parse_reply("220 "+repeat("x",4093)+"\r\n").get("ok",true),
+   "FTP parser enforces the same 4096-byte line bound as its network reader")
+assert(!gopher_parse_menu(repeat("x",8388609)).get("ok",true),
+   "Gopher menu parser enforces its response byte limit")
 
 ;; TFTP port validation and codec bounds.
 assert(!tftp_download("127.0.0.1", "a", 100, 1024, 0).get("ok", false), "TFTP rejects invalid port 0")
 assert(!tftp_upload("127.0.0.1", "a", "abc", 100, 70000).get("ok", false), "TFTP rejects port > 65535")
 assert(tftp_parse_packet(bytes_to_str([0, 3, 0, 1]) + "hi").get("ok", false), "TFTP DATA parse")
+assert(!tftp_parse_packet(bytes_to_str([0, 6]) + repeat("x", 65506)).get("ok", true),
+   "TFTP rejects packets larger than the maximum IPv4 UDP payload")
 assert(tftp_request(1, "boot") == bytes_to_str([0, 1]) + "boot" + bytes_to_str([0]) + "octet" + bytes_to_str([0]), "TFTP RRQ build")
 
 ;; SSH Ed25519 host key pin and RFC 8032 TV1 signature check.
@@ -50,6 +79,27 @@ assert(ssh_verify_ed25519_host_signature(host_blob, sig_blob, []), "SSH Ed25519 
 assert(!ssh_verify_ed25519_host_signature(host_blob, sig_blob, [1]), "SSH Ed25519 rejects tampered message")
 assert(ssh_parse_identification("SSH-2.0-OpenSSH_9.9\r\n").get("ok", false), "SSH ident ok")
 assert(!ssh_parse_packet(bytes_to_str([0, 0, 0, 5, 0])).get("ok", false), "SSH rejects invalid padding")
+def ssh_secrets={"c_key":[1,2],"s_key":[3,4],"c_iv":[5,6],"s_iv":[7,8],"ephemeral_private":[9,10]}
+def ssh_session=ssh_secrets.set("fd",-1).set("secure",true)
+def c_key_alias=ssh_session.get("c_key",[])
+def s_key_alias=ssh_session.get("s_key",[])
+def c_iv_alias=ssh_session.get("c_iv",[])
+def s_iv_alias=ssh_session.get("s_iv",[])
+def ephemeral_alias=ssh_session.get("ephemeral_private",[])
+def ssh_closed=ssh_close(ssh_session)
+assert(ssh_closed.get("session",{}).get("closed",false),"SSH close marks the session closed")
+assert(c_key_alias==[0,0] && s_key_alias==[0,0] && c_iv_alias==[0,0] &&
+   s_iv_alias==[0,0] && ephemeral_alias==[0,0],"SSH close wipes the original key and IV buffers")
+def exchange_hash=hex_to_bytes("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+assert(ssh_kdf_sha256([0,0,0,1,66],exchange_hash,exchange_hash,65,40)==
+   hex_to_bytes("b7f5ee35ebbea1ba9249427536b20f32c99e693cd8a74e7f2d9b7e31f45ec143ca6d023a6402ea33"),
+   "SSH KDF preserves the two-block output when wiping scratch buffers")
+def packet_key=hex_to_bytes("000102030405060708090a0b0c0d0e0f")
+def packet_iv=hex_to_bytes("000102030405060708090a0b")
+def packet=ssh_gcm_encrypt_packet(packet_key,packet_iv,0,[21,22,23])
+def decoded_packet=ssh_gcm_decrypt_packet(packet_key,packet_iv,0,packet)
+assert(decoded_packet.get("ok",false)&&decoded_packet.get("payload",[])==[21,22,23],
+   "SSH packet payload survives wiping the temporary padded plaintext")
 assert(sftp_parse_packet(sftp_open_request(7, "/tmp/x", 1)).get("ok", false), "SFTP open packet ok")
 print("NET_PROTOCOLS_REGRESSION_OK")
 NY

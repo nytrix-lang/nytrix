@@ -7,7 +7,7 @@ shape codegen_store_fields {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.codegen (store_fields_for, store_dict_for, new_for,
+use core.comp.codegen (store_fields_for, store_dict_for, new_for,
                       new_fields_for, load_fields_for, store_for)
 
 fn computed_store_default() int { return 29 }

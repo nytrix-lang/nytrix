@@ -6,11 +6,17 @@ use core
 use core.math (sin,cos,sqrt,ceil,floor,abs,min,max,clamp)
 use core.os.render as gfx
 use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.host.batch as gui_batch
 
 def f64 PI=3.141592653589793
 def f64 TAU=6.283185307179586
+
 ;; queue_color_triangles allows at most 8192 vertices. Keep complete tris.
 def int MESH_LIMIT=8190*3
+mut bool _p_overlay=false
+mut bool _p_sdf_run=false
+mut bool _p_tri_ready=false
+mut bool _p_vk=false
 
 fn _finite(f64 x) bool { x>= -10000000.0 && x<=10000000.0 }
 
@@ -40,20 +46,33 @@ fn _intersection(list a,list b) list {
 
 fn _visible(list clip,f64 x1,f64 y1,f64 x2,f64 y2) bool {
    x2>float(clip[0]) && y2>float(clip[1]) &&
-      x1<float(clip[0])+float(clip[2]) && y1<float(clip[1])+float(clip[3])
+   x1<float(clip[0])+float(clip[2]) && y1<float(clip[1])+float(clip[3])
 }
 
 fn _flush(dict batch) bool {
    def list v=batch["mesh"]
    batch["mesh"]=[]
-   batch["sdf_run"]=false
+   _p_sdf_run=false
+   _p_tri_ready=false
    if v.len==0 { return true }
    gui.paint_triangles(v)
 }
 
 fn _queue(dict batch,list v) bool {
    if v.len==0 { return true }
-   batch["sdf_run"]=false
+   _p_sdf_run=false
+   if !_p_overlay {
+      if !_p_tri_ready {
+         _p_tri_ready=true
+         gui._flush_text_runs()
+      }
+      mut int first=0
+      while v.len-first>MESH_LIMIT {
+         if !gui_batch.queue_color_triangles(slice(v,first,first+MESH_LIMIT)) { return false }
+         first+=MESH_LIMIT
+      }
+      return first==0 ? gui_batch.queue_color_triangles(v) : gui_batch.queue_color_triangles(slice(v,first,v.len))
+   }
    def list pending=batch["mesh"]
    if v.len<=MESH_LIMIT && pending.len+v.len<=MESH_LIMIT {
       if pending.len==0 { batch["mesh"]=v return true }
@@ -72,15 +91,84 @@ fn _queue(dict batch,list v) bool {
    true
 }
 
+@jit
+fn _emit_tri(dict batch,f64 ax,f64 ay,f64 bx,f64 by,f64 cx,f64 cy,int ca,int cb,int cc) bool {
+   if _p_overlay {
+      _p_sdf_run=false
+      mut list pending=batch["mesh"]
+      if pending.len+9>MESH_LIMIT {
+         if !_flush(batch) { return false }
+         pending=[]
+      }
+      pending=pending.append(ax).append(ay).append(ca)
+      pending=pending.append(bx).append(by).append(cb)
+      pending=pending.append(cx).append(cy).append(cc)
+      batch["mesh"]=pending
+      return true
+   }
+   if _p_sdf_run || !_p_tri_ready {
+      _p_sdf_run=false
+      _p_tri_ready=true
+      gui._flush_text_runs()
+   }
+   def ptr b=gui_batch.tri_begin(3)
+   if !b { return false }
+   gui_batch.tri_put(b,0,ax,ay,ca)
+   gui_batch.tri_put(b,1,bx,by,cb)
+   gui_batch.tri_put(b,2,cx,cy,cc)
+   gui_batch.tri_commit(3)
+   true
+}
+
+@jit
+fn _emit_quad(
+   dict batch,
+   f64 ax,f64 ay,f64 bx,f64 by,f64 cx,f64 cy,f64 dx,f64 dy,
+   int ca,int cb,int cc,int cd
+) bool {
+   if _p_overlay {
+      _p_sdf_run=false
+      mut list pending=batch["mesh"]
+      if pending.len+18>MESH_LIMIT {
+         if !_flush(batch) { return false }
+         pending=[]
+      }
+      pending=pending.append(ax).append(ay).append(ca)
+      pending=pending.append(bx).append(by).append(cb)
+      pending=pending.append(cx).append(cy).append(cc)
+      pending=pending.append(ax).append(ay).append(ca)
+      pending=pending.append(cx).append(cy).append(cc)
+      pending=pending.append(dx).append(dy).append(cd)
+      batch["mesh"]=pending
+      return true
+   }
+   if _p_sdf_run || !_p_tri_ready {
+      _p_sdf_run=false
+      _p_tri_ready=true
+      gui._flush_text_runs()
+   }
+   def ptr b=gui_batch.tri_begin(6)
+   if !b { return false }
+   gui_batch.tri_put(b,0,ax,ay,ca)
+   gui_batch.tri_put(b,1,bx,by,cb)
+   gui_batch.tri_put(b,2,cx,cy,cc)
+   gui_batch.tri_put(b,3,ax,ay,ca)
+   gui_batch.tri_put(b,4,cx,cy,cc)
+   gui_batch.tri_put(b,5,dx,dy,cd)
+   gui_batch.tri_commit(6)
+   true
+}
+
 fn _sdf(dict batch,f64 x,f64 y,f64 w,f64 h,f64 radius,int color) bool {
    ;; Flex's existing unsnapped rounded packet supports overlays too.
    ;; Drain preceding triangles/text once per SDF run; consecutive dots
    ;; share the packed rounded-quad batch. Tiny shapes use coverage meshes
    ;; because the analytic shader's quad ends at the nominal boundary.
-   if !bool(batch["sdf_run"]) {
-      if !_flush(batch) { return false }
+   if !_p_sdf_run {
+      _p_tri_ready=false
+      if _p_overlay && !_flush(batch) { return false }
       gui._flush_text_runs()
-      batch["sdf_run"]=true
+      _p_sdf_run=true
    }
    bool(gui._draw_flex_rounded_values(x,y,w,h,radius,0.0,color))
 }
@@ -174,7 +262,8 @@ fn _arc_points(f64 x,f64 y,f64 r,f64 a,f64 sweep,int n,bool closed) list {
    pts
 }
 
-fn _disk_mesh(f64 x,f64 y,f64 r,int ink) list {
+@jit
+fn _emit_disk(dict batch,f64 x,f64 y,f64 r,int ink) bool {
    ;; One shared center fan, and a centered one-pixel coverage fringe.
    ;; For a subpixel disk retain a one-pixel support and conserve its
    ;; approximate integrated area instead of inflating it into a 1px dot.
@@ -182,25 +271,79 @@ fn _disk_mesh(f64 x,f64 y,f64 r,int ink) list {
    def f64 coverage=min(1.0,3.0*r*r/(inside*inside+inside*outside+outside*outside))
    def int solid=_alpha(ink,coverage),clear=ink&0xffffff
    def int n=_steps(outside,TAU,12)
-   def list center=[x,y]
-   mut list a=_polar(x,y,inside,0.0),b=_polar(x,y,outside,0.0),v=[]
-   for i in range(1,n+1) {
-      def f64 angle=TAU*float(i)/float(n)
-      def list q=_polar(x,y,inside,angle),e=_polar(x,y,outside,angle)
-      if inside>0.0 { v=_tri(v,center,a,q,solid,solid,solid) }
-      v=_quad(v,a,b,e,q,solid,clear,clear,solid)
-      a=q b=e
+   def f64 step=TAU/float(n)
+   def f64 dco=cos(step),dsi=sin(step)
+   mut f64 co=1.0,si=0.0
+   mut f64 ax=x+inside,ay=y,bx=x+outside,by=y
+   if !_p_overlay {
+      if _p_sdf_run || !_p_tri_ready {
+         _p_sdf_run=false
+         _p_tri_ready=true
+         gui._flush_text_runs()
+      }
+      def int v_per = inside>0.0 ? 9 : 6
+      def ptr buf=gui_batch.tri_begin(n*v_per)
+      if buf {
+         mut int off=0
+         mut int i=1
+         while i<=n {
+            def f64 nco=co*dco-si*dsi
+            def f64 nsi=si*dco+co*dsi
+            co=nco
+            si=nsi
+            def f64 qx=x+co*inside,qy=y+si*inside
+            def f64 ex=x+co*outside,ey=y+si*outside
+            if inside>0.0 {
+               gui_batch.tri_put(buf,off,x,y,solid)
+               gui_batch.tri_put(buf,off+1,ax,ay,solid)
+               gui_batch.tri_put(buf,off+2,qx,qy,solid)
+               off+=3
+            }
+            gui_batch.tri_put(buf,off,ax,ay,solid)
+            gui_batch.tri_put(buf,off+1,bx,by,clear)
+            gui_batch.tri_put(buf,off+2,ex,ey,clear)
+            gui_batch.tri_put(buf,off+3,ax,ay,solid)
+            gui_batch.tri_put(buf,off+4,ex,ey,clear)
+            gui_batch.tri_put(buf,off+5,qx,qy,solid)
+            off+=6
+            ax=qx
+            ay=qy
+            bx=ex
+            by=ey
+            i+=1
+         }
+         gui_batch.tri_commit(off)
+         return true
+      }
    }
-   v
+   mut int i=1
+   while i<=n {
+      def f64 nco=co*dco-si*dsi
+      def f64 nsi=si*dco+co*dsi
+      co=nco
+      si=nsi
+      def f64 qx=x+co*inside,qy=y+si*inside
+      def f64 ex=x+co*outside,ey=y+si*outside
+      if inside>0.0 {
+         if !_emit_tri(batch,x,y,ax,ay,qx,qy,solid,solid,solid) { return false }
+      }
+      if !_emit_quad(batch,ax,ay,bx,by,ex,ey,qx,qy,solid,clear,clear,solid) { return false }
+      ax=qx
+      ay=qy
+      bx=ex
+      by=ey
+      i+=1
+   }
+   true
 }
 
 fn _dot(dict batch,list clip,f64 x,f64 y,f64 r,int ink) bool {
    if !_finite(x) || !_finite(y) || !_finite(r) { return false }
    if r<=0.0 || ((ink>>24)&255)==0 || !_visible(clip,x-r-1.0,y-r-1.0,x+r+1.0,y+r+1.0) { return true }
-   if bool(batch["vk"]) && r>=3.0 {
+   if _p_vk && r>=3.0 {
       return _sdf(batch,x-r,y-r,r*2.0,r*2.0,r,ink)
    }
-   _queue(batch,_disk_mesh(x,y,r,ink))
+   _emit_disk(batch,x,y,r,ink)
 }
 
 fn _area(list pts) f64 {
@@ -215,14 +358,14 @@ fn _area(list pts) f64 {
    total*0.5
 }
 
-fn _fill_mesh(list pts,int ink,bool sector=false) list {
+fn _emit_fill(dict batch,list pts,int ink,bool sector=false) bool {
    ;; Fill is convex except for sectors over 180 degrees, which remain
    ;; star-shaped about their first (apex) vertex. The boundary gets one
    ;; joined AA fringe, never a set of independently blended triangles.
    def int n=pts.len
-   if n<3 { return [] }
+   if n<3 { return true }
    def f64 area=_area(pts)
-   if abs(area)<0.00000001 { return [] }
+   if abs(area)<0.00000001 { return true }
    def f64 sign=area>0.0 ? 1.0 : -1.0
    mut f64 cx=0.0,cy=0.0
    for p in pts { cx+=float(p[0]) cy+=float(p[1]) }
@@ -246,20 +389,32 @@ fn _fill_mesh(list pts,int ink,bool sector=false) list {
    }
    def f64 ai=abs(_area(inner)),ao=abs(_area(outer))
    def int solid=_alpha(ink,min(1.0,abs(area)/max(0.00000001,(ai+ao)*0.5))),clear=ink&0xffffff
-   mut list v=[]
-   for i in range(1,n-1) { v=_tri(v,inner[0],inner[i],inner[i+1],solid,solid,solid) }
+   def list i0=inner[0]
+   def f64 i0x=float(i0[0]),i0y=float(i0[1])
+   for i in range(1,n-1) {
+      def list ia=inner[i],ib=inner[i+1]
+      if !_emit_tri(batch,i0x,i0y,float(ia[0]),float(ia[1]),float(ib[0]),float(ib[1]),solid,solid,solid) { return false }
+   }
    for i in range(n) {
       def int j=(i+1)%n
-      v=_quad(v,inner[i],outer[i],outer[j],inner[j],solid,clear,clear,solid)
+      def list ii=inner[i],oi=outer[i],oj=outer[j],ij=inner[j]
+      if !_emit_quad(
+         batch,
+         float(ii[0]),float(ii[1]),
+         float(oi[0]),float(oi[1]),
+         float(oj[0]),float(oj[1]),
+         float(ij[0]),float(ij[1]),
+         solid,clear,clear,solid
+      ) { return false }
    }
-   v
+   true
 }
 
 fn _fill(dict batch,list clip,list points,int ink,bool sector=false) bool {
    def list pts=_clean(points,true)
    if pts.len<3 { return true }
    if !_points_visible(clip,pts,2.0) || ((ink>>24)&255)==0 { return true }
-   _queue(batch,_fill_mesh(pts,ink,sector))
+   _emit_fill(batch,pts,ink,sector)
 }
 
 fn _rounded_points(f64 x,f64 y,f64 w,f64 h,f64 radius) list {
@@ -284,28 +439,85 @@ fn _rect_fill(dict batch,list clip,f64 x,f64 y,f64 w,f64 h,f64 radius,int ink) b
    def f64 r=clamp(radius,0.0,min(w,h)*0.5)
    ;; Integer-aligned flat fills already have exact pixel coverage; keep
    ;; them on the cheaper native packed-rectangle path.
-   if !bool(batch["overlay"]) && r==0.0 && x==float(floor(x)) && y==float(floor(y)) &&
-      w==float(floor(w)) && h==float(floor(h)) { return _sdf(batch,x,y,w,h,0.0,ink) }
-   if bool(batch["vk"]) && r>=1.5 && min(w,h)>=6.0 { return _sdf(batch,x,y,w,h,r,ink) }
+   if !_p_overlay && r==0.0 && x==float(floor(x)) && y==float(floor(y)) &&
+   w==float(floor(w)) && h==float(floor(h)) { return _sdf(batch,x,y,w,h,0.0,ink) }
+   if _p_vk && r>=1.5 && min(w,h)>=6.0 { return _sdf(batch,x,y,w,h,r,ink) }
    _fill(batch,clip,_rounded_points(x,y,w,h,r),ink)
 }
 
-fn _cap(list v,list p,list normal,f64 direction,f64 inside,f64 outside,int solid,int clear) list {
+@jit
+fn _emit_cap(dict batch,f64 px,f64 py,f64 nx,f64 ny,f64 direction,f64 inside,f64 outside,int solid,int clear) bool {
    ;; A half disk touches the strip's endpoint cross-section exactly.
    ;; The cap does not cover the adjacent segment a second time.
-   def f64 nx=float(normal[0]),ny=float(normal[1])
    def f64 tx=ny*direction,ty=-nx*direction
    def int n=_steps(outside,PI,6)
-   mut list a=_offset(p,normal,inside),b=_offset(p,normal,outside),out=v
-   for i in range(1,n+1) {
-      def f64 a0=PI*float(i)/float(n)
-      def list d=[nx*cos(a0)+tx*sin(a0),ny*cos(a0)+ty*sin(a0)]
-      def list q=_offset(p,d,inside),e=_offset(p,d,outside)
-      if inside>0.0 { out=_tri(out,p,a,q,solid,solid,solid) }
-      out=_quad(out,a,b,e,q,solid,clear,clear,solid)
-      a=q b=e
+   def f64 step=PI/float(n)
+   def f64 dco=cos(step),dsi=sin(step)
+   mut f64 ca=1.0,sa=0.0
+   mut f64 ax=px+nx*inside,ay=py+ny*inside
+   mut f64 bx=px+nx*outside,by=py+ny*outside
+   if !_p_overlay {
+      if _p_sdf_run || !_p_tri_ready {
+         _p_sdf_run=false
+         _p_tri_ready=true
+         gui._flush_text_runs()
+      }
+      def int v_per = inside>0.0 ? 9 : 6
+      def ptr buf=gui_batch.tri_begin(n*v_per)
+      if buf {
+         mut int off=0
+         mut int i=1
+         while i<=n {
+            def f64 nca=ca*dco-sa*dsi
+            def f64 nsa=sa*dco+ca*dsi
+            ca=nca
+            sa=nsa
+            def f64 dx=nx*ca+tx*sa,dy=ny*ca+ty*sa
+            def f64 qx=px+dx*inside,qy=py+dy*inside
+            def f64 ex=px+dx*outside,ey=py+dy*outside
+            if inside>0.0 {
+               gui_batch.tri_put(buf,off,px,py,solid)
+               gui_batch.tri_put(buf,off+1,ax,ay,solid)
+               gui_batch.tri_put(buf,off+2,qx,qy,solid)
+               off+=3
+            }
+            gui_batch.tri_put(buf,off,ax,ay,solid)
+            gui_batch.tri_put(buf,off+1,bx,by,clear)
+            gui_batch.tri_put(buf,off+2,ex,ey,clear)
+            gui_batch.tri_put(buf,off+3,ax,ay,solid)
+            gui_batch.tri_put(buf,off+4,ex,ey,clear)
+            gui_batch.tri_put(buf,off+5,qx,qy,solid)
+            off+=6
+            ax=qx
+            ay=qy
+            bx=ex
+            by=ey
+            i+=1
+         }
+         gui_batch.tri_commit(off)
+         return true
+      }
    }
-   out
+   mut int i=1
+   while i<=n {
+      def f64 nca=ca*dco-sa*dsi
+      def f64 nsa=sa*dco+ca*dsi
+      ca=nca
+      sa=nsa
+      def f64 dx=nx*ca+tx*sa,dy=ny*ca+ty*sa
+      def f64 qx=px+dx*inside,qy=py+dy*inside
+      def f64 ex=px+dx*outside,ey=py+dy*outside
+      if inside>0.0 {
+         if !_emit_tri(batch,px,py,ax,ay,qx,qy,solid,solid,solid) { return false }
+      }
+      if !_emit_quad(batch,ax,ay,bx,by,ex,ey,qx,qy,solid,clear,clear,solid) { return false }
+      ax=qx
+      ay=qy
+      bx=ex
+      by=ey
+      i+=1
+   }
+   true
 }
 
 fn _stroke_normals(list pts,bool closed) list {
@@ -320,38 +532,63 @@ fn _stroke_normals(list pts,bool closed) list {
    normals
 }
 
-fn _stroke_band(list v,list p,list q,list a,list b,f64 wa,f64 wb,int ink) list {
+@jit
+fn _emit_stroke_band(
+   dict batch,
+   f64 px,f64 py,f64 qx,f64 qy,
+   f64 nax,f64 nay,f64 nbx,f64 nby,
+   f64 wa,f64 wb,int ink
+) bool {
    def f64 ai=max(0.0,wa*0.5-0.5),ao=max(1.0,wa*0.5+0.5)
    def f64 bi=max(0.0,wb*0.5-0.5),bo=max(1.0,wb*0.5+0.5)
    def int ca=_alpha(ink,min(1.0,wa)),cb=_alpha(ink,min(1.0,wb)),clear=ink&0xffffff
-   def list p1=_offset(p,a,ai),p2=_offset(p,a,-ai)
-   def list p3=_offset(p,a,ao),p4=_offset(p,a,-ao)
-   def list q1=_offset(q,b,bi),q2=_offset(q,b,-bi)
-   def list q3=_offset(q,b,bo),q4=_offset(q,b,-bo)
-   mut list out=v
-   if ai>0.0 || bi>0.0 { out=_quad(out,p1,p2,q2,q1,ca,ca,cb,cb) }
-   out=_quad(out,p3,p1,q1,q3,clear,ca,cb,clear)
-   _quad(out,p2,p4,q4,q2,ca,clear,clear,cb)
+   def f64 p1x=px+nax*ai,p1y=py+nay*ai
+   def f64 p2x=px-nax*ai,p2y=py-nay*ai
+   def f64 p3x=px+nax*ao,p3y=py+nay*ao
+   def f64 p4x=px-nax*ao,p4y=py-nay*ao
+   def f64 q1x=qx+nbx*bi,q1y=qy+nby*bi
+   def f64 q2x=qx-nbx*bi,q2y=qy-nby*bi
+   def f64 q3x=qx+nbx*bo,q3y=qy+nby*bo
+   def f64 q4x=qx-nbx*bo,q4y=qy-nby*bo
+   if ai>0.0 || bi>0.0 {
+      if !_emit_quad(batch,p1x,p1y,p2x,p2y,q2x,q2y,q1x,q1y,ca,ca,cb,cb) { return false }
+   }
+   if !_emit_quad(batch,p3x,p3y,p1x,p1y,q1x,q1y,q3x,q3y,clear,ca,cb,clear) { return false }
+   _emit_quad(batch,p2x,p2y,p4x,p4y,q4x,q4y,q2x,q2y,ca,clear,clear,cb)
 }
 
-fn _stroke_mesh(list pts,f64 width,int ink,bool closed) list {
+fn _emit_stroke(dict batch,list pts,f64 width,int ink,bool closed) bool {
    ;; Connected cross-sections form a continuous core and coverage fringe.
    ;; A closed path joins its seam rather than painting two overlapping caps.
    def int n=pts.len
    def f64 inside=max(0.0,width*0.5-0.5),outside=max(1.0,width*0.5+0.5)
    def int solid=_alpha(ink,min(1.0,width)),clear=ink&0xffffff
    def list normals=_stroke_normals(pts,closed)
-   mut list v=[]
-   if !closed { v=_cap(v,pts[0],normals[0],-1.0,inside,outside,solid,clear) }
-   for i in range(closed ? n : n-1) {
-      def int j=(i+1)%n
-      v=_stroke_band(v,pts[i],pts[j],normals[i],normals[j],width,width,ink)
+   if !closed {
+      def list p0=pts[0],n0=normals[0]
+      if !_emit_cap(batch,float(p0[0]),float(p0[1]),float(n0[0]),float(n0[1]),-1.0,inside,outside,solid,clear) { return false }
    }
-   if !closed { v=_cap(v,pts[n-1],normals[n-1],1.0,inside,outside,solid,clear) }
-   v
+   def int segs=closed ? n : n-1
+   for i in range(segs) {
+      def int j=(i+1)%n
+      def list pi=pts[i],pj=pts[j],ni=normals[i],nj=normals[j]
+      if !_emit_stroke_band(
+         batch,
+         float(pi[0]),float(pi[1]),
+         float(pj[0]),float(pj[1]),
+         float(ni[0]),float(ni[1]),
+         float(nj[0]),float(nj[1]),
+         width,width,ink
+      ) { return false }
+   }
+   if !closed {
+      def list pn=pts[n-1],nn=normals[n-1]
+      if !_emit_cap(batch,float(pn[0]),float(pn[1]),float(nn[0]),float(nn[1]),1.0,inside,outside,solid,clear) { return false }
+   }
+   true
 }
 
-fn _profile_mesh(list pts,list widths,list colors,bool closed) list {
+fn _emit_profile(dict batch,list pts,list widths,list colors,bool closed) bool {
    ;; Consecutive upstream AddLine calls often describe one tapered or
    ;; colored curve. Share the join, rather than layering translucent
    ;; capsule ends. Each segment keeps its color and exact centerline;
@@ -359,11 +596,11 @@ fn _profile_mesh(list pts,list widths,list colors,bool closed) list {
    ;; at the segment midpoint.
    def int n=pts.len,count=widths.len
    def list normals=_stroke_normals(pts,closed)
-   mut list v=[]
    if !closed {
       def f64 w=float(widths[0])
       def int ink=int(colors[0])
-      v=_cap(v,pts[0],normals[0],-1.0,max(0.0,w*0.5-0.5),max(1.0,w*0.5+0.5),_alpha(ink,min(1.0,w)),ink&0xffffff)
+      def list p0=pts[0],n0=normals[0]
+      if !_emit_cap(batch,float(p0[0]),float(p0[1]),float(n0[0]),float(n0[1]),-1.0,max(0.0,w*0.5-0.5),max(1.0,w*0.5+0.5),_alpha(ink,min(1.0,w)),ink&0xffffff) { return false }
    }
    for i in range(count) {
       def int j=(i+1)%n
@@ -371,22 +608,26 @@ fn _profile_mesh(list pts,list widths,list colors,bool closed) list {
       def f64 wa=!closed && i==0 ? w : (w+float(widths[(i+count-1)%count]))*0.5
       def f64 wb=!closed && i==count-1 ? w : (w+float(widths[(i+1)%count]))*0.5
       def int ink=int(colors[i])
-      def list p=pts[i],q=pts[j]
+      def list p=pts[i],q=pts[j],ni=normals[i],nj=normals[j]
+      def f64 px=float(p[0]),py=float(p[1]),qx=float(q[0]),qy=float(q[1])
       if abs(wa-w)+abs(wb-w)<0.00001 {
-         v=_stroke_band(v,p,q,normals[i],normals[j],w,w,ink)
+         if !_emit_stroke_band(batch,px,py,qx,qy,float(ni[0]),float(ni[1]),float(nj[0]),float(nj[1]),w,w,ink) { return false }
       } else {
-         def list mid=[(float(p[0])+float(q[0]))*0.5,(float(p[1])+float(q[1]))*0.5]
-         def list edge=_normal(p,q)
-         v=_stroke_band(v,p,mid,normals[i],edge,wa,w,ink)
-         v=_stroke_band(v,mid,q,edge,normals[j],w,wb,ink)
+         def f64 mx=(px+qx)*0.5,my=(py+qy)*0.5
+         def f64 dx=qx-px,dy=qy-py,dlen=sqrt(dx*dx+dy*dy)
+         def f64 ex=dlen>0.000001 ? -dy/dlen : 0.0
+         def f64 ey=dlen>0.000001 ? dx/dlen : 1.0
+         if !_emit_stroke_band(batch,px,py,mx,my,float(ni[0]),float(ni[1]),ex,ey,wa,w,ink) { return false }
+         if !_emit_stroke_band(batch,mx,my,qx,qy,ex,ey,float(nj[0]),float(nj[1]),w,wb,ink) { return false }
       }
    }
    if !closed {
       def f64 w=float(widths[count-1])
       def int ink=int(colors[count-1])
-      v=_cap(v,pts[n-1],normals[n-1],1.0,max(0.0,w*0.5-0.5),max(1.0,w*0.5+0.5),_alpha(ink,min(1.0,w)),ink&0xffffff)
+      def list pn=pts[n-1],nn=normals[n-1]
+      if !_emit_cap(batch,float(pn[0]),float(pn[1]),float(nn[0]),float(nn[1]),1.0,max(0.0,w*0.5-0.5),max(1.0,w*0.5+0.5),_alpha(ink,min(1.0,w)),ink&0xffffff) { return false }
    }
-   v
+   true
 }
 
 fn _stroke(dict batch,list clip,list points,f64 width,int ink,bool closed=false) bool {
@@ -399,7 +640,7 @@ fn _stroke(dict batch,list clip,list points,f64 width,int ink,bool closed=false)
       def list p=pts[0]
       return _dot(batch,clip,float(p[0]),float(p[1]),width*0.5,ink)
    }
-   _queue(batch,_stroke_mesh(pts,width,ink,closed && pts.len>=3))
+   _emit_stroke(batch,pts,width,ink,closed && pts.len>=3)
 }
 
 fn _line_point(list cmd,int at,f64 cx,f64 cy,f64 scale) list {
@@ -415,7 +656,7 @@ fn _line_run(dict batch,list clip,list commands,int start,f64 cx,f64 cy,f64 scal
    def f64 w=float(first[5])*scale
    def int ink=int(first[6])
    if !_finite(w) || w<=0.0 || !_finite(float(a[0])) || !_finite(float(a[1])) ||
-      !_finite(float(b[0])) || !_finite(float(b[1])) { return -1 }
+   !_finite(float(b[0])) || !_finite(float(b[1])) { return -1 }
    if _distance(a,b)<0.00001 {
       return _dot(batch,clip,float(a[0]),float(a[1]),w*0.5,ink) ? start+1 : -1
    }
@@ -430,7 +671,7 @@ fn _line_run(dict batch,list clip,list commands,int start,f64 cx,f64 cy,f64 scal
       def list p=_line_point(cmd,1,cx,cy,scale),q=_line_point(cmd,3,cx,cy,scale)
       def f64 thick=float(cmd[5])*scale
       if !_finite(thick) || thick<=0.0 || !_finite(float(p[0])) || !_finite(float(p[1])) ||
-         !_finite(float(q[0])) || !_finite(float(q[1])) { break }
+      !_finite(float(q[0])) || !_finite(float(q[1])) { break }
       def list last=points[points.len-1],prior=points[points.len-2]
       if _distance(last,p)>0.00001 || _distance(last,q)<0.00001 { break }
       def list n0=_normal(prior,last),n1=_normal(last,q)
@@ -449,31 +690,175 @@ fn _line_run(dict batch,list clip,list commands,int start,f64 cx,f64 cy,f64 scal
    if widths.len==1 {
       return _stroke(batch,clip,points,w,ink) ? at : -1
    }
-   _queue(batch,_profile_mesh(points,widths,colors,closed)) ? at : -1
+   _emit_profile(batch,points,widths,colors,closed) ? at : -1
 }
 
-fn _ring_mesh(f64 x,f64 y,f64 r,f64 width,int ink) list {
+@jit
+fn _emit_ring(dict batch,f64 x,f64 y,f64 r,f64 width,int ink) bool {
    ;; Analytic radial cross-sections for full turns: no seam and no caps,
    ;; including rings so wide that their inner hole closes.
    def f64 r0=max(0.0,r-width*0.5),r1=r+width*0.5
-   if r0<=0.00001 { return _disk_mesh(x,y,r1,ink) }
+   if r0<=0.00001 { return _emit_disk(batch,x,y,r1,ink) }
    def f64 left=max(0.0,r0-0.5),right=r1+0.5
    def f64 a=width<1.0 ? r : r0+0.5,b=width<1.0 ? r : r1-0.5
    def f64 lo=width<1.0 ? max(0.0,r-1.0) : left,hi=width<1.0 ? r+1.0 : right
    def int solid=_alpha(ink,min(1.0,width)),clear=ink&0xffffff
-   def list radii=[lo,a,b,hi],colors=[clear,solid,solid,clear]
    def int n=_steps(hi,TAU,12)
-   mut list v=[]
-   for i in range(n) {
-      def f64 from=TAU*float(i)/float(n),to=TAU*float(i+1)/float(n)
-      for band in range(3) {
-         def f64 rlo=float(radii[band]),rhi=float(radii[band+1])
-         if rhi<=rlo { continue }
-         def int c0=int(colors[band]),c1=int(colors[band+1])
-         v=_quad(v,_polar(x,y,rlo,from),_polar(x,y,rhi,from),_polar(x,y,rhi,to),_polar(x,y,rlo,to),c0,c1,c1,c0)
+   def f64 step=TAU/float(n)
+   def f64 dco=cos(step),dsi=sin(step)
+   mut f64 cf=1.0,sf=0.0
+   if !_p_overlay {
+      if _p_sdf_run || !_p_tri_ready {
+         _p_sdf_run=false
+         _p_tri_ready=true
+         gui._flush_text_runs()
+      }
+      def int bands = (a>lo ? 1 : 0) + (b>a ? 1 : 0) + (hi>b ? 1 : 0)
+      def ptr buf=gui_batch.tri_begin(n*bands*6)
+      if buf {
+         mut int off=0
+         mut int i=0
+         while i<n {
+            def f64 ct=cf*dco-sf*dsi
+            def f64 st=sf*dco+cf*dsi
+            if a>lo {
+               gui_batch.tri_put(buf,off,x+lo*cf,y+lo*sf,clear)
+               gui_batch.tri_put(buf,off+1,x+a*cf,y+a*sf,solid)
+               gui_batch.tri_put(buf,off+2,x+a*ct,y+a*st,solid)
+               gui_batch.tri_put(buf,off+3,x+lo*cf,y+lo*sf,clear)
+               gui_batch.tri_put(buf,off+4,x+a*ct,y+a*st,solid)
+               gui_batch.tri_put(buf,off+5,x+lo*ct,y+lo*st,clear)
+               off+=6
+            }
+            if b>a {
+               gui_batch.tri_put(buf,off,x+a*cf,y+a*sf,solid)
+               gui_batch.tri_put(buf,off+1,x+b*cf,y+b*sf,solid)
+               gui_batch.tri_put(buf,off+2,x+b*ct,y+b*st,solid)
+               gui_batch.tri_put(buf,off+3,x+a*cf,y+a*sf,solid)
+               gui_batch.tri_put(buf,off+4,x+b*ct,y+b*st,solid)
+               gui_batch.tri_put(buf,off+5,x+a*ct,y+a*st,solid)
+               off+=6
+            }
+            if hi>b {
+               gui_batch.tri_put(buf,off,x+b*cf,y+b*sf,solid)
+               gui_batch.tri_put(buf,off+1,x+hi*cf,y+hi*sf,clear)
+               gui_batch.tri_put(buf,off+2,x+hi*ct,y+hi*st,clear)
+               gui_batch.tri_put(buf,off+3,x+b*cf,y+b*sf,solid)
+               gui_batch.tri_put(buf,off+4,x+hi*ct,y+hi*st,clear)
+               gui_batch.tri_put(buf,off+5,x+b*ct,y+b*st,solid)
+               off+=6
+            }
+            cf=ct
+            sf=st
+            i+=1
+         }
+         gui_batch.tri_commit(off)
+         return true
       }
    }
-   v
+   mut int i=0
+   while i<n {
+      def f64 ct=cf*dco-sf*dsi
+      def f64 st=sf*dco+cf*dsi
+      if a>lo {
+         if !_emit_quad(batch,x+lo*cf,y+lo*sf,x+a*cf,y+a*sf,x+a*ct,y+a*st,x+lo*ct,y+lo*st,clear,solid,solid,clear) { return false }
+      }
+      if b>a {
+         if !_emit_quad(batch,x+a*cf,y+a*sf,x+b*cf,y+b*sf,x+b*ct,y+b*st,x+a*ct,y+a*st,solid,solid,solid,solid) { return false }
+      }
+      if hi>b {
+         if !_emit_quad(batch,x+b*cf,y+b*sf,x+hi*cf,y+hi*sf,x+hi*ct,y+hi*st,x+b*ct,y+b*st,solid,clear,clear,solid) { return false }
+      }
+      cf=ct
+      sf=st
+      i+=1
+   }
+   true
+}
+
+@jit
+fn _emit_arc_stroke(dict batch,f64 x,f64 y,f64 r,f64 start,f64 sweep,f64 width,int ink) bool {
+   ;; Zero-allocation partial circular arc with radial coverage fringes and
+   ;; matching endpoint half-disk caps.
+   def int n=_steps(r+width*0.5,sweep)
+   def f64 inside=max(0.0,width*0.5-0.5),outside=max(1.0,width*0.5+0.5)
+   def f64 r0=max(0.0,r-width*0.5),r1=r+width*0.5
+   def f64 a=width<1.0 ? r : r0+0.5,b=width<1.0 ? r : r1-0.5
+   def f64 lo=width<1.0 ? max(0.0,r-1.0) : max(0.0,r0-0.5)
+   def f64 hi=width<1.0 ? r+1.0 : r1+0.5
+   def int solid=_alpha(ink,min(1.0,width)),clear=ink&0xffffff
+   def f64 step=sweep/float(n)
+   def f64 dco=cos(step),dsi=sin(step)
+   def f64 sdir=sweep<0.0 ? -1.0 : 1.0
+   mut f64 cf=cos(start),sf=sin(start)
+   if !_emit_cap(batch,x+r*cf,y+r*sf,cf,sf,-sdir,inside,outside,solid,clear) { return false }
+   if !_p_overlay {
+      if _p_sdf_run || !_p_tri_ready {
+         _p_sdf_run=false
+         _p_tri_ready=true
+         gui._flush_text_runs()
+      }
+      def int bands = (a>lo ? 1 : 0) + (b>a ? 1 : 0) + (hi>b ? 1 : 0)
+      def ptr buf=gui_batch.tri_begin(n*bands*6)
+      if buf {
+         mut int off=0
+         mut int i=0
+         while i<n {
+            def f64 ct=cf*dco-sf*dsi
+            def f64 st=sf*dco+cf*dsi
+            if a>lo {
+               gui_batch.tri_put(buf,off,x+lo*cf,y+lo*sf,clear)
+               gui_batch.tri_put(buf,off+1,x+a*cf,y+a*sf,solid)
+               gui_batch.tri_put(buf,off+2,x+a*ct,y+a*st,solid)
+               gui_batch.tri_put(buf,off+3,x+lo*cf,y+lo*sf,clear)
+               gui_batch.tri_put(buf,off+4,x+a*ct,y+a*st,solid)
+               gui_batch.tri_put(buf,off+5,x+lo*ct,y+lo*st,clear)
+               off+=6
+            }
+            if b>a {
+               gui_batch.tri_put(buf,off,x+a*cf,y+a*sf,solid)
+               gui_batch.tri_put(buf,off+1,x+b*cf,y+b*sf,solid)
+               gui_batch.tri_put(buf,off+2,x+b*ct,y+b*st,solid)
+               gui_batch.tri_put(buf,off+3,x+a*cf,y+a*sf,solid)
+               gui_batch.tri_put(buf,off+4,x+b*ct,y+b*st,solid)
+               gui_batch.tri_put(buf,off+5,x+a*ct,y+a*st,solid)
+               off+=6
+            }
+            if hi>b {
+               gui_batch.tri_put(buf,off,x+b*cf,y+b*sf,solid)
+               gui_batch.tri_put(buf,off+1,x+hi*cf,y+hi*sf,clear)
+               gui_batch.tri_put(buf,off+2,x+hi*ct,y+hi*st,clear)
+               gui_batch.tri_put(buf,off+3,x+b*cf,y+b*sf,solid)
+               gui_batch.tri_put(buf,off+4,x+hi*ct,y+hi*st,clear)
+               gui_batch.tri_put(buf,off+5,x+b*ct,y+b*st,solid)
+               off+=6
+            }
+            cf=ct
+            sf=st
+            i+=1
+         }
+         gui_batch.tri_commit(off)
+         return _emit_cap(batch,x+r*cf,y+r*sf,cf,sf,sdir,inside,outside,solid,clear)
+      }
+   }
+   mut int i=0
+   while i<n {
+      def f64 ct=cf*dco-sf*dsi
+      def f64 st=sf*dco+cf*dsi
+      if a>lo {
+         if !_emit_quad(batch,x+lo*cf,y+lo*sf,x+a*cf,y+a*sf,x+a*ct,y+a*st,x+lo*ct,y+lo*st,clear,solid,solid,clear) { return false }
+      }
+      if b>a {
+         if !_emit_quad(batch,x+a*cf,y+a*sf,x+b*cf,y+b*sf,x+b*ct,y+b*st,x+a*ct,y+a*st,solid,solid,solid,solid) { return false }
+      }
+      if hi>b {
+         if !_emit_quad(batch,x+b*cf,y+b*sf,x+hi*cf,y+hi*sf,x+hi*ct,y+hi*st,x+b*ct,y+b*st,solid,clear,clear,solid) { return false }
+      }
+      cf=ct
+      sf=st
+      i+=1
+   }
+   _emit_cap(batch,x+r*cf,y+r*sf,cf,sf,sdir,inside,outside,solid,clear)
 }
 
 fn _arc(dict batch,list clip,f64 x,f64 y,f64 r,f64 start,f64 end,f64 width,int ink) bool {
@@ -486,12 +871,11 @@ fn _arc(dict batch,list clip,f64 x,f64 y,f64 r,f64 start,f64 end,f64 width,int i
    mut f64 sweep=clamp(end-start,-TAU*8.0,TAU*8.0)
    def f64 direction=sweep<0.0 ? -1.0 : 1.0
    while abs(sweep)>=TAU-0.000001 {
-      if !_queue(batch,_ring_mesh(x,y,r,width,ink)) { return false }
+      if !_emit_ring(batch,x,y,r,width,ink) { return false }
       sweep-=direction*TAU
    }
    if abs(sweep)<0.000001 { return true }
-   def int n=_steps(r+width*0.5,sweep)
-   _stroke(batch,clip,_arc_points(x,y,r,start,sweep,n,false),width,ink)
+   _emit_arc_stroke(batch,x,y,r,start,sweep,width,ink)
 }
 
 fn _sector(dict batch,list clip,f64 x,f64 y,f64 r,f64 start,f64 end,int ink) bool {
@@ -600,7 +984,11 @@ fn paint(dict c,list bounds,int font=0) bool {
    ;; Use the same subpixel AA geometry as other backends in popups; it
    ;; preserves the exact ink and avoids the lossy flex overlay path.
    def bool overlay=gui._ov_depth>0
-   def dict batch={"mesh":[],"sdf_run":false,"vk":gfx.get_active_backend()==gfx.BACKEND_VK && !overlay,"overlay":overlay}
+   _p_overlay=overlay
+   _p_sdf_run=false
+   _p_tri_ready=false
+   _p_vk=gfx.get_active_backend()==gfx.BACKEND_VK && !overlay
+   def dict batch={"mesh":[]}
    mut bool ok=true
    mut int at=0
    while at<commands.len {

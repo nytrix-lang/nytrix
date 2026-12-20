@@ -6,7 +6,7 @@ shape test_extensible {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.syntax as syntax
+use core.comp.syntax as syntax
 
 fn __list_has(xs, want) {
    mut i = 0

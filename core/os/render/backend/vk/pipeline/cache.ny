@@ -33,7 +33,7 @@ fn _target(str stage) str {
 
 fn _valid_binary(str binary) bool {
    binary.len>=20 && binary.len%4==0 && load32(binary,0)==0x07230203 &&
-      load32(binary,12)>0 && load32(binary,16)==0
+   load32(binary,12)>0 && load32(binary,16)==0
 }
 
 fn _fresh(str source, str stage, str target) any {
@@ -47,8 +47,8 @@ fn _fresh(str source, str stage, str target) any {
    if !is_ok(file_write(src,source)) { return 0 }
    def flag="-fshader-stage="+stage
    def rc=target.len>0
-      ? proc.run("glslc",["glslc",target,flag,src,"-o",spv])
-      : proc.run("glslc",["glslc",flag,src,"-o",spv])
+   ? proc.run("glslc",["glslc",target,flag,src,"-o",spv])
+   : proc.run("glslc",["glslc",flag,src,"-o",spv])
    if rc!=0 {
       print("[vk:shader] glslc failed rc="+to_str(rc)+" stage="+stage+" (is glslc installed?)")
       return 0
@@ -71,10 +71,10 @@ fn _private_stat(int fd, ptr info, int kind) bool {
    mut number=332
    #aarch64 { number=291 } #endif
    if sys.syscall(number,fd,"",4096,2047,info)!=0 ||
-      (load32(info,0)&2047)!=2047 { return false }
+   (load32(info,0)&2047)!=2047 { return false }
    def mode=load16(info,28)
    (mode&61440)==kind && (mode&63)==0 && load32(info,20)==uid() &&
-      (kind!=32768 || load32(info,16)==1)
+   (kind!=32768 || load32(info,16)==1)
 }
 
 fn _private(int fd, int kind) bool {
@@ -112,8 +112,8 @@ fn _key(str source, str stage, str target) str {
    ;; line-by-line rather than rejecting any comment/identifier containing
    ;; "include" (the extension directive alone disabled the cache).
    if source.len>_max_source || str.str_contains(source,"\\") ||
-      str.str_contains(source,"__FILE__") || str.str_contains(source,"__DATE__") ||
-      str.str_contains(source,"__TIME__") || str.str_contains(source,"__TIMESTAMP__") { return "" }
+   str.str_contains(source,"__FILE__") || str.str_contains(source,"__DATE__") ||
+   str.str_contains(source,"__TIME__") || str.str_contains(source,"__TIMESTAMP__") { return "" }
    for line in str.split(source,"\n") {
       def trimmed=str.strip(to_str(line))
       if trimmed.len>0 && str.str_contains(trimmed,"#") {

@@ -6,7 +6,7 @@ shape ast_layout_metadata {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.ast (parse_ast_snapshot, parse_ast, code_str)
+use core.comp.ast (parse_ast_snapshot, parse_ast, code_str)
 use core.math.parse.data.json (json_decode)
 
 def source = "layout Buffer(int n=16) pack(1) align(8) {\n  [u8, n] data\n  i32 tag align(8) = 7\n  fn count() int { return 1 }\n}"

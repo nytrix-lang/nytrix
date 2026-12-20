@@ -21,7 +21,7 @@ use core.os.render.window.platform.state as platform_state
 use core.os.render.window.platform.state (_get_platform_val as _platform_get_val, _set_platform_val as _platform_set_val)
 use core.os.render.window.platform.linux.x11.common as x11_common
 use core.os.render.window.platform.linux.x11.keymap as x11_keymap
-use core.os.render.window.platform.linux.x11.direct_save as xds
+use core.os.render.window.platform.linux.x11.directsave as xds
 use core.os.render.window.fileuri as file_uri
 use core.common as common
 use core.os.render.window.debug as ui_debug
@@ -3040,7 +3040,7 @@ fn _xdnd_find_target(any win) any {
       if prop && is_dict(prop) {
          def data = _prop_data_ptr(prop)
          version = data && prop.get("type",0)==XA_ATOM && prop.get("format",0)==32 &&
-            int(prop.get("count",0))==1 ? load64_h(data,0) : 0
+         int(prop.get("count",0))==1 ? load64_h(data,0) : 0
          if data { _c_xfree(_x11_raw(data)) }
          if version > 0 { target = candidate break }
       }
@@ -3909,7 +3909,7 @@ fn _xrandr_scale_for_window(any win, any fallback=0) list {
       }
       if inside || !found || dist < best_dist {
          def valid_fallback = is_list(fallback) && fallback.len >= 2 &&
-            float(fallback.get(0, 0.0)) > 0.0 && float(fallback.get(1, 0.0)) > 0.0
+         float(fallback.get(0, 0.0)) > 0.0 && float(fallback.get(1, 0.0)) > 0.0
          if !bool(monitor.get("density_known", true)) {
             if valid_fallback {
                out = [float(fallback.get(0, 1.0)), float(fallback.get(1, 1.0))]
@@ -5205,7 +5205,7 @@ fn _translate_client_message_event(
          win["xdnd_y"]=y
          win["mouse_x"] = x
          win["mouse_y"] = y
-         def data = {"x": x, "y": y, "accept": !!xdnd_fmt, "format": xdnd_fmt, "direct_save":!!direct && xdnd_fmt==direct}
+         def data = {"x": x, "y": y, "accept": !!xdnd_fmt, "format": xdnd_fmt, "directsave":!!direct && xdnd_fmt==direct}
          events = _push_translated_event(events, 17, win, data)
          if direct {
             ;; Ask for every motion so crossing folder bounds updates status.
@@ -5270,7 +5270,7 @@ fn _translate_selection_notify_event(any win, any event_ptr, list events, any di
                ;; the requested target atom itself for the status byte.
                def typ=prop.get("type",0)
                success=(typ==XA_STRING || typ==target) && prop.get("format",0)==8 && prop.get("count",0)==1 &&
-                  prop.get("bytes_after",0)==0 && load8(bytes,0)==83
+               prop.get("bytes_after",0)==0 && load8(bytes,0)==83
                _c_xfree(_x11_raw(bytes))
             }
          }
@@ -5637,11 +5637,11 @@ fn _translate_event_input_dispatch(
             win["modifiers"] = mods
             win["xdnd_drag_time"] = load64_h(event_ptr, 56)
             events = _push_translated_event(events, 13, win, {
-               "x": x, "y": y, "mods": mods, "mod": mods,
-               "left_down": band(raw_state, Button1Mask) != 0,
-               "middle_down": band(raw_state, Button2Mask) != 0,
-               "right_down": band(raw_state, Button3Mask) != 0,
-            })
+                  "x": x, "y": y, "mods": mods, "mod": mods,
+                  "left_down": band(raw_state, Button1Mask) != 0,
+                  "middle_down": band(raw_state, Button2Mask) != 0,
+                  "right_down": band(raw_state, Button3Mask) != 0,
+               })
          }
       }
       MotionNotify -> {

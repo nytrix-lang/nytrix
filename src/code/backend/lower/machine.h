@@ -379,6 +379,9 @@ bool nyr_mach_regalloc_build_class(const nyr_mach_func_t *mach,
                                    size_t color_count,
                                    nyr_mach_regalloc_t *out);
 /* x86 two-address encoders can preserve selected dying rhs operands. */
+bool nyr_mach_regalloc_build_x64_vector_class(const nyr_mach_func_t *mach,
+                                              size_t color_count,
+                                              nyr_mach_regalloc_t *out);
 bool nyr_mach_regalloc_build_x64_class(const nyr_mach_func_t *mach,
                                        nyr_mach_reg_class_t reg_class,
                                        size_t color_count,

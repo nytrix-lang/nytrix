@@ -1,0 +1,110 @@
+shape museum-island {
+  ci optional
+  family "physics"
+  generator "embedded"
+  features [physics gltf]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "ISLAND-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sqrt)
+use core.math.parse.3d.gltf as gltf
+use core.os.render.viewer.museum.session as session
+use core.os.render.viewer.engine.assets.museum as route
+use core.math.physics.world as world
+use core.math.physics.storage as st
+use core.math.physics.bvh (read_f)
+use core.math.physics.solver as solver
+use core.math.physics.trace as trace
+use core.math.physics.character as mover
+
+def data=session.load(route.park)
+assert(!data.contains("error"),data.get("error","load"))
+def group=gltf.gltf_to_mesh_group_indexed(data,0,0)
+def state=world.build(data,group["parts"],true,{})
+assert(!state.contains("error"),state.get("error","build"))
+def ptr w=state["world"]
+assert(st.body_count(w)==45 && st.joint_count(w)==20,"live bodies and articulated mannequin")
+def base=solver.checksum(w)
+def preview=world.begin_play(state)
+def ptr live=preview["world"]
+for i in range(120) { assert(solver.step(live),"physics step") }
+mut int checked=0
+for i in range(1,st.body_count(live)+1) {
+   def a=st.body(i)
+   def node=data["gltf"]["nodes"][int(read_f(live,a+41))]
+   def label=node["name"]
+   def x=read_f(live,a),y=read_f(live,a+1),z=read_f(live,a+2)
+   assert(y>0.0 && y<5.0,"body supported "+label)
+   if label=="Range / Slider" {
+      assert(z>38.0 ? abs(x+36.74)<0.05 : x> -34.5 && x< -33.3,"friction and end stop")
+      checked+=1
+   } elif label=="Convex / Contact sphere" {
+      assert(z<23.7 && y<0.6,"deflected from pyramid")
+      checked+=1
+   } elif label=="Concave / Contact sphere" {
+      assert(abs(z-27.99)<0.08 && abs(y-0.565)<0.01,"held by receiver")
+      checked+=1
+   } elif node.get("extras",{}).get("test","")=="ring" {
+      assert(abs(y-1.788)<0.018,"threaded on peg")
+      checked+=1
+   } elif node.get("extras",{}).get("test","")=="drop" {
+      assert(abs(y-0.356)<0.01,"inside vessel")
+      checked+=1
+   }
+}
+assert(checked==10 && solver.checksum(w)==base,"edit world isolated")
+def q=trace.query()
+def tree=st.geometry(w)
+fn walk(ptr q,ptr tree,f64 x,f64 y,f64 z,f64 dx,f64 dz,int steps) list {
+   for i in range(steps) {
+      assert(mover.move(q,tree,x,y,z,dx,-0.002,dz,0.18,1.2),"continuous foot support "+to_str(i))
+      x=trace.position(q,0)
+      y=trace.position(q,1)
+      z=trace.position(q,2)
+   }
+   [x,y,z]
+}
+def summit=walk(q,tree,-5.66,0.281,-5.3,0.0,-0.05,342)
+assert(float(summit[2])< -21.2 && abs(float(summit[1])-2.83)<0.01,"three uphill grades")
+def back=walk(q,tree,summit[0],summit[1],summit[2],0.0,0.05,342)
+assert(float(back[2])> -5.8 && abs(float(back[1])-0.28)<0.01,"downhill grounding")
+def list cross_island=walk(q,tree,23.5,0.281,32.0,-0.08,0.0,580)
+assert(float(cross_island[0])< -22.4,"clear cross-island path")
+for side in [-1.0,1.0] {
+   def pier=walk(q,tree,8.64*side,0.281,32.0,0.0,-0.05,120)
+   assert(float(pier[2])>28.69 && float(pier[2])<29.3,"loggia pier stops the capsule")
+   def aisle=walk(q,tree,11.0*side,0.281,32.0,0.0,-0.05,120)
+   assert(float(aisle[2])<26.2 && abs(float(aisle[1])-0.28)<0.01,"clear level loggia crossing")
+}
+def stopped=walk(q,tree,10.35,0.281,0.65,0.0,-0.04,90)
+assert(float(stopped[2])> -1.78,"cannot pass through a wall")
+def plinth=walk(q,tree,7.15,0.281,14.4,0.0,-0.05,46)
+assert(float(plinth[2])>13.0,"solid side aisle plinth")
+def screen=walk(q,tree,0.0,0.281,53.0,0.0,-0.05,63)
+assert(float(screen[2])>51.0,"transmission bench blocks forward motion")
+def nodes=data["gltf"]["nodes"]
+def named={}
+for i in range(nodes.len) { named[nodes[i].get("name","")]=i }
+for t in [0.0,0.75,2.38,4.0,6.12] {
+   def mats=gltf.gltf_rebuild_animated_mats(data,gltf.gltf_sample_animation(data,2,t))["__world_list"]
+   def list planet=mats[named["Orrery / Planet"]],moon=mats[named["Orrery / Moon"]]
+   mut f64 distance=0.0
+   for axis in range(12,15) {
+      def f64 delta=float(moon[axis])-float(planet[axis])
+      distance+=delta*delta
+   }
+   assert(abs(sqrt(distance)-0.355)<0.001,"nested moon orbit")
+}
+def mats=gltf.gltf_rebuild_animated_mats(data,gltf.gltf_sample_animation(data,3,1.15))["__world_list"]
+def lead=mats[named["Cascade / Tile 1"]]
+def last=mats[named["Cascade / Tile 10"]]
+assert(float(lead[14])>37.60 && abs(float(last[14])-40.12)<0.01,"edge pivot and delayed follower")
+world.release(preview)
+gltf.gltf_free_data(data)
+print("ISLAND-OK")
+NY
+}

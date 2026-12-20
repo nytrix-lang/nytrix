@@ -9,25 +9,35 @@ use core.math (PI,cos,sin,abs,min,max,ceil,exp,sqrt,fmod)
 use core.os.render.viewer.toolkit.spinners.paint as sp
 
 fn _r(dict c) f64 { max(0.0,float(c["radius"])) }
+
 fn _th(dict o) f64 { max(0.0,sp.num(o,"thickness",2.0)) }
+
 fn _phase(dict c,dict o,f64 speed=2.8) f64 { float(c["time"])*sp.num(o,"speed",speed) }
+
 fn _mode(dict o) int { int(sp.num(o,"mode",0.0)) }
+
 fn _lt(dict o) int { sp.count(o,"lt",8,0,128) }
+
 fn _height(dict c) f64 { 2.0*(_r(c)+max(0.0,float(c.get("padding_y",0.0)))) }
+
 fn _spacing(f64 r,f64 t,f64 k,f64 cap=128.0) f64 {
    min(cap,2.0*r/(max(t,0.01)*k))
 }
+
 fn _hue(list hsv,f64 delta) int {
    sp.hsv(sp.fract(float(hsv[0])+delta),float(hsv[1]),float(hsv[2]))
 }
+
 fn _spring(f64 t,f64 a=1.5707963267948966,f64 b=1.5707963267948966) f64 {
    ;; damped_spring(1,10,1,t,a,b)
    exp(-0.5*t)*cos(sqrt(10.0)*sqrt(0.75)*t)*a+b
 }
+
 fn _infinity(f64 t,f64 a) f64 {
    def f64 s=sin(t)
    a*s*cos(t)/(1.0+s*s)
 }
+
 fn _point(dict c,f64 x,f64 y,f64 r,int col,int segments=0) {
    if r<=0.0 { return }
    if segments<=0 { sp.dot(c,x,y,r,col) return }
@@ -39,6 +49,7 @@ fn _point(dict c,f64 x,f64 y,f64 r,int col,int segments=0) {
    }
    sp.poly(c,pts,col)
 }
+
 fn _polar_dot(dict c,f64 r,f64 a,f64 t,int col,int segments=8) {
    _point(c,r*cos(a),r*sin(a),t,col,segments)
 }
@@ -468,6 +479,7 @@ fn _smuggle_point(dict c,f64 r,f64 t,f64 height,f64 delta,f64 start,bool vertica
    if vertical { _point(c,pp,along,th,col,lt) }
    else { _point(c,along,pp,th,col,lt) }
 }
+
 fn _three_smuggle_dots(dict c,dict o) {
    def f64 r=_r(c),t=_th(o),height=_height(c),delta=sp.num(o,"delta",0.5)
    def f64 start=sp.mod(_phase(c,o,4.8),2.0*PI)

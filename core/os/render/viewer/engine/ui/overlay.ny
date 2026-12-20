@@ -23,10 +23,8 @@ mut _color_fps_w = 0
 mut _color_fps_b = 0
 mut _color_cross_c = 0
 mut _color_cross_o = 0
-
 def list _ORIENTATION_NAMES = ["right", "top", "front", "left", "bottom", "back"]
 def list _ORIENTATION_AXIS_LABELS = ["+X", "+Y", "+Z", "-X", "-Y", "-Z"]
-
 mut bool _ot_valid = false
 mut f64 _ot_v00 = 0.0 mut f64 _ot_v01 = 0.0 mut f64 _ot_v02 = 0.0
 mut f64 _ot_v10 = 0.0 mut f64 _ot_v11 = 0.0 mut f64 _ot_v12 = 0.0
@@ -34,7 +32,6 @@ mut f64 _ot_v20 = 0.0 mut f64 _ot_v21 = 0.0 mut f64 _ot_v22 = 0.0
 mut f64 _ot_rx = 0.0 mut f64 _ot_ry = 0.0 mut f64 _ot_rw = 0.0 mut f64 _ot_rh = 0.0
 mut f64 _ot_scale = 0.0
 mut list _ot_cached = []
-
 mut int _cached_marker_src_font = 0
 mut int _cached_marker_px = -1
 mut int _cached_marker_font = 0
@@ -227,9 +224,9 @@ fn orientation_targets(any view,any rect,f64 scale=1.0) list {
    def v10=rmat.mat4_get(view,1,0),v11=rmat.mat4_get(view,1,1),v12=rmat.mat4_get(view,1,2)
    def v20=rmat.mat4_get(view,2,0),v21=rmat.mat4_get(view,2,1),v22=rmat.mat4_get(view,2,2)
    if _ot_valid && _ot_scale==scale && _ot_rx==rx && _ot_ry==ry && _ot_rw==w && _ot_rh==h &&
-      _ot_v00==v00 && _ot_v01==v01 && _ot_v02==v02 &&
-      _ot_v10==v10 && _ot_v11==v11 && _ot_v12==v12 &&
-      _ot_v20==v20 && _ot_v21==v21 && _ot_v22==v22 {
+   _ot_v00==v00 && _ot_v01==v01 && _ot_v02==v02 &&
+   _ot_v10==v10 && _ot_v11==v11 && _ot_v12==v12 &&
+   _ot_v20==v20 && _ot_v21==v21 && _ot_v22==v22 {
       return _ot_cached
    }
    def cx=rx+w-45.0*scale

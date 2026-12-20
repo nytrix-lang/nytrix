@@ -766,22 +766,151 @@ static bool nyr_native_jit_compile_aarch64_bundle(
  */
 #if !defined(_WIN32) && defined(__x86_64__)
 typedef struct {
-  uint64_t magic, code_len, def_count, reloc_count, flags, diag_meta_hash,
-      diag_len, checksum;
+  uint64_t magic, code_len, def_count, reloc_count, strtab_len, flags,
+      diag_meta_hash, diag_len, checksum;
 } nyr_jit_cache_header_t;
 
-#define NYR_JIT_CACHE_MAGIC UINT64_C(0x4e594a49544f4233)
+typedef struct {
+  uint32_t name_off;
+  uint32_t is_data;
+  uint64_t off;
+  uint64_t size;
+} nyr_jit_cache_def_t;
+
+typedef struct {
+  uint32_t sym_off;
+  uint32_t type;
+  uint64_t disp_off;
+} nyr_jit_cache_reloc_t;
+
+#define NYR_JIT_CACHE_MAGIC_V2 UINT64_C(0x4e594a49544f4234)
 #define NYR_JIT_CACHE_BEFORE_PARSE UINT64_C(1)
 #define NYR_JIT_CACHE_MAX_DIAG (64u * 1024u)
+#define NYR_JIT_CACHE_MAX_STRTAB (64u * 1024u * 1024u)
+
+#ifndef NYR_NO_EVAL
+typedef struct {
+  char *buf;
+  size_t len;
+  size_t cap;
+  uint32_t *slots; /* offset + 1; 0 means empty */
+  size_t slot_cap;
+  size_t count;
+} nyr_jit_strtab_t;
+
+static void nyr_jit_strtab_free(nyr_jit_strtab_t *st) {
+  free(st->buf);
+  free(st->slots);
+  *st = (nyr_jit_strtab_t){0};
+}
+
+static bool nyr_jit_strtab_init(nyr_jit_strtab_t *st, size_t expected_unique) {
+  *st = (nyr_jit_strtab_t){0};
+  size_t scap = 128;
+  while (scap < expected_unique * 2u && scap < ((size_t)1 << 28))
+    scap <<= 1;
+  st->cap = expected_unique > 0 ? expected_unique * 24u : 4096u;
+  if (st->cap < 4096u)
+    st->cap = 4096u;
+  if (st->cap > NYR_JIT_CACHE_MAX_STRTAB)
+    st->cap = NYR_JIT_CACHE_MAX_STRTAB;
+  st->buf = malloc(st->cap);
+  st->slots = calloc(scap, sizeof(*st->slots));
+  st->slot_cap = scap;
+  return st->buf && st->slots;
+}
+
+static inline uint64_t nyr_jit_cstr_hash_len(const char *s, size_t *out_len) {
+  uint64_t h = UINT64_C(1469598103934665603);
+  const unsigned char *p = (const unsigned char *)s;
+  while (*p) {
+    h = (h ^ *p++) * UINT64_C(1099511628211);
+  }
+  *out_len = (size_t)((const char *)p - s);
+  return h;
+}
+
+static bool nyr_jit_strtab_rehash(nyr_jit_strtab_t *st) {
+  size_t new_cap = st->slot_cap << 1;
+  if (new_cap < st->slot_cap || new_cap > ((size_t)1 << 29))
+    return false;
+  uint32_t *ns = calloc(new_cap, sizeof(*ns));
+  if (!ns)
+    return false;
+  size_t mask = new_cap - 1u;
+  for (size_t i = 0; i < st->slot_cap; ++i) {
+    uint32_t v = st->slots[i];
+    if (!v)
+      continue;
+    size_t dummy = 0;
+    uint64_t h = nyr_jit_cstr_hash_len(st->buf + (v - 1u), &dummy);
+    size_t k = (size_t)h & mask;
+    while (ns[k])
+      k = (k + 1u) & mask;
+    ns[k] = v;
+  }
+  free(st->slots);
+  st->slots = ns;
+  st->slot_cap = new_cap;
+  return true;
+}
+
+static bool nyr_jit_strtab_intern(nyr_jit_strtab_t *st, const char *s,
+                                  uint32_t *out_off) {
+  size_t slen = 0;
+  uint64_t h = nyr_jit_cstr_hash_len(s, &slen);
+  size_t mask = st->slot_cap - 1u;
+  size_t k = (size_t)h & mask;
+  while (st->slots[k]) {
+    uint32_t off = st->slots[k] - 1u;
+    if (strcmp(st->buf + off, s) == 0) {
+      *out_off = off;
+      return true;
+    }
+    k = (k + 1u) & mask;
+  }
+  if ((st->count + 1u) * 2u > st->slot_cap) {
+    if (!nyr_jit_strtab_rehash(st))
+      return false;
+    mask = st->slot_cap - 1u;
+    k = (size_t)h & mask;
+    while (st->slots[k])
+      k = (k + 1u) & mask;
+  }
+  if (slen + 1u > NYR_JIT_CACHE_MAX_STRTAB - st->len)
+    return false;
+  if (st->len + slen + 1u > st->cap) {
+    size_t ncap = st->cap * 2u;
+    while (ncap < st->len + slen + 1u)
+      ncap *= 2u;
+    if (ncap > NYR_JIT_CACHE_MAX_STRTAB)
+      ncap = NYR_JIT_CACHE_MAX_STRTAB;
+    char *nb = realloc(st->buf, ncap);
+    if (!nb)
+      return false;
+    st->buf = nb;
+    st->cap = ncap;
+  }
+  uint32_t off = (uint32_t)st->len;
+  memcpy(st->buf + off, s, slen + 1u);
+  st->len += slen + 1u;
+  st->slots[k] = off + 1u;
+  st->count++;
+  *out_off = off;
+  return true;
+}
+#endif
 
 static uint64_t nyr_native_jit_cache_checksum(
-    const nyr_obj_buf_t *code, const nyr_x64_obj_symbol_def_t *defs,
-    size_t def_count, const nyr_x64_obj_reloc_t *relocs, size_t reloc_count,
-    uint64_t flags, uint64_t diag_meta_hash, const char *diag_bytes,
-    size_t diag_len) {
+    const nyr_obj_buf_t *code, const nyr_jit_cache_def_t *defs,
+    size_t def_count, const nyr_jit_cache_reloc_t *relocs, size_t reloc_count,
+    const char *strtab, size_t strtab_len, uint64_t flags,
+    uint64_t diag_meta_hash, const char *diag_bytes, size_t diag_len) {
   uint64_t h = ny_hash64(code->data, code->len);
   h ^= ny_hash64(defs, def_count * sizeof(*defs));
   h ^= ny_hash64(relocs, reloc_count * sizeof(*relocs));
+  if (strtab_len && strtab)
+    h ^= ny_hash64(strtab, strtab_len);
   if (diag_len && diag_bytes)
     h ^= ny_hash64(diag_bytes, diag_len);
   h = ny_hash64_u64(h, flags);
@@ -805,10 +934,52 @@ static void nyr_native_jit_cache_save(
     diag_bytes = NULL;
     diag_meta_hash = 0;
   }
+  nyr_jit_strtab_t strtab = {0};
+  nyr_jit_cache_def_t *pdefs = calloc(def_count ? def_count : 1, sizeof(*pdefs));
+  nyr_jit_cache_reloc_t *prelocs =
+      calloc(reloc_count ? reloc_count : 1, sizeof(*prelocs));
+  if (!pdefs || !prelocs || !nyr_jit_strtab_init(&strtab, def_count + 64u)) {
+    nyr_jit_strtab_free(&strtab);
+    free(pdefs);
+    free(prelocs);
+    return;
+  }
+  bool pack_ok = true;
+  for (size_t i = 0; i < def_count; ++i) {
+    uint32_t off = 0;
+    if (!nyr_jit_strtab_intern(&strtab, defs[i].name, &off)) {
+      pack_ok = false;
+      break;
+    }
+    pdefs[i].name_off = off;
+    pdefs[i].is_data = defs[i].is_data ? 1u : 0u;
+    pdefs[i].off = (uint64_t)defs[i].off;
+    pdefs[i].size = (uint64_t)defs[i].size;
+  }
+  for (size_t i = 0; pack_ok && i < reloc_count; ++i) {
+    uint32_t off = 0;
+    if (!nyr_jit_strtab_intern(&strtab, relocs[i].symbol, &off)) {
+      pack_ok = false;
+      break;
+    }
+    prelocs[i].sym_off = off;
+    prelocs[i].type = (uint32_t)relocs[i].type;
+    prelocs[i].disp_off = (uint64_t)relocs[i].disp_off;
+  }
+  if (!pack_ok || strtab.len == 0) {
+    nyr_jit_strtab_free(&strtab);
+    free(pdefs);
+    free(prelocs);
+    return;
+  }
   char object_path[4096], tmp[4096], dir[4096];
   int n = snprintf(object_path, sizeof(object_path), "%s.obj", path);
-  if (n <= 0 || (size_t)n >= sizeof(object_path))
+  if (n <= 0 || (size_t)n >= sizeof(object_path)) {
+    nyr_jit_strtab_free(&strtab);
+    free(pdefs);
+    free(prelocs);
     return;
+  }
   snprintf(dir, sizeof(dir), "%s", object_path);
   char *slash = strrchr(dir, '/');
   if (slash) {
@@ -817,34 +988,51 @@ static void nyr_native_jit_cache_save(
   }
   n = snprintf(tmp, sizeof(tmp), "%s.tmp.%ld.XXXXXX", object_path,
                (long)getpid());
-  if (n <= 0 || (size_t)n >= sizeof(tmp))
+  if (n <= 0 || (size_t)n >= sizeof(tmp)) {
+    nyr_jit_strtab_free(&strtab);
+    free(pdefs);
+    free(prelocs);
     return;
+  }
   int fd = mkstemp(tmp);
-  if (fd < 0)
+  if (fd < 0) {
+    nyr_jit_strtab_free(&strtab);
+    free(pdefs);
+    free(prelocs);
     return;
+  }
   FILE *f = fdopen(fd, "wb");
   if (!f) {
     close(fd);
     unlink(tmp);
+    nyr_jit_strtab_free(&strtab);
+    free(pdefs);
+    free(prelocs);
     return;
   }
   uint64_t flags = load_before_parse ? NYR_JIT_CACHE_BEFORE_PARSE : 0;
   nyr_jit_cache_header_t header = {
-      NYR_JIT_CACHE_MAGIC,
+      NYR_JIT_CACHE_MAGIC_V2,
       code->len,
       def_count,
       reloc_count,
+      strtab.len,
       flags,
       diag_meta_hash,
       (uint64_t)diag_len,
-      nyr_native_jit_cache_checksum(code, defs, def_count, relocs, reloc_count,
-                                    flags, diag_meta_hash, diag_bytes,
-                                    diag_len)};
+      nyr_native_jit_cache_checksum(code, pdefs, def_count, prelocs,
+                                    reloc_count, strtab.buf, strtab.len, flags,
+                                    diag_meta_hash, diag_bytes, diag_len)};
   bool ok = fwrite(&header, sizeof(header), 1, f) == 1 &&
             fwrite(code->data, 1, code->len, f) == code->len &&
-            fwrite(defs, sizeof(*defs), def_count, f) == def_count &&
-            fwrite(relocs, sizeof(*relocs), reloc_count, f) == reloc_count &&
+            fwrite(pdefs, sizeof(*pdefs), def_count, f) == def_count &&
+            (!reloc_count ||
+             fwrite(prelocs, sizeof(*prelocs), reloc_count, f) == reloc_count) &&
+            fwrite(strtab.buf, 1, strtab.len, f) == strtab.len &&
             (!diag_len || fwrite(diag_bytes, 1, diag_len, f) == diag_len);
+  nyr_jit_strtab_free(&strtab);
+  free(pdefs);
+  free(prelocs);
   if (fclose(f) != 0)
     ok = false;
   if (!ok || !ny_cache_publish_file(tmp, object_path))
@@ -1121,19 +1309,21 @@ bool nyr_jit_cache_load(const char *path, bool before_parse,
   struct stat st;
   bool valid = fstat(fileno(f), &st) == 0 &&
                fread(&header, sizeof(header), 1, f) == 1 &&
-               header.magic == NYR_JIT_CACHE_MAGIC &&
+               header.magic == NYR_JIT_CACHE_MAGIC_V2 &&
                (header.flags & ~NYR_JIT_CACHE_BEFORE_PARSE) == 0 &&
                (!before_parse || (header.flags & NYR_JIT_CACHE_BEFORE_PARSE)) &&
                header.code_len > 0 && header.code_len <= 64 * 1024 * 1024 &&
                header.def_count > 0 && header.def_count <= NY_NATIVE_MAX_DEFS &&
                header.reloc_count <= NY_X64_OBJ_MAX_RELOCS &&
+               header.strtab_len > 0 &&
+               header.strtab_len <= NYR_JIT_CACHE_MAX_STRTAB &&
                header.diag_len <= NYR_JIT_CACHE_MAX_DIAG;
   if (!valid ||
       (uint64_t)st.st_size !=
           sizeof(header) + header.code_len +
-              header.def_count * sizeof(nyr_x64_obj_symbol_def_t) +
-              header.reloc_count * sizeof(nyr_x64_obj_reloc_t) +
-              header.diag_len) {
+              header.def_count * sizeof(nyr_jit_cache_def_t) +
+              header.reloc_count * sizeof(nyr_jit_cache_reloc_t) +
+              header.strtab_len + header.diag_len) {
     fclose(f);
     return false;
   }
@@ -1146,32 +1336,78 @@ bool nyr_jit_cache_load(const char *path, bool before_parse,
   code.data = malloc(code.len);
   size_t def_count = (size_t)header.def_count;
   size_t reloc_count = (size_t)header.reloc_count;
+  size_t strtab_len = (size_t)header.strtab_len;
   size_t diag_len = (size_t)header.diag_len;
-  nyr_x64_obj_symbol_def_t *defs =
-      nyr_jit_pool_alloc(def_count, sizeof(*defs));
-  nyr_x64_obj_reloc_t *relocs =
-      nyr_jit_pool_alloc(reloc_count ? reloc_count : 1, sizeof(*relocs));
+  nyr_jit_cache_def_t *pdefs = malloc(def_count * sizeof(*pdefs));
+  nyr_jit_cache_reloc_t *prelocs =
+      malloc((reloc_count ? reloc_count : 1) * sizeof(*prelocs));
+  char *strtab = malloc(strtab_len);
   char *diag = diag_len ? malloc(diag_len + 1u) : NULL;
-  valid = code.data && defs && relocs && (!diag_len || diag) &&
+  valid = code.data && pdefs && prelocs && strtab && (!diag_len || diag) &&
           fread(code.data, 1, code.len, f) == code.len &&
-          fread(defs, sizeof(*defs), def_count, f) == def_count &&
-          fread(relocs, sizeof(*relocs), reloc_count, f) == reloc_count &&
+          fread(pdefs, sizeof(*pdefs), def_count, f) == def_count &&
+          (!reloc_count ||
+           fread(prelocs, sizeof(*prelocs), reloc_count, f) == reloc_count) &&
+          fread(strtab, 1, strtab_len, f) == strtab_len &&
           (!diag_len || fread(diag, 1, diag_len, f) == diag_len);
   fclose(f);
   if (diag)
     diag[diag_len] = '\0';
   if (valid)
-    valid = nyr_native_jit_cache_checksum(
-                &code, defs, def_count, relocs, reloc_count, header.flags,
-                header.diag_meta_hash, diag, diag_len) == header.checksum;
-  for (size_t i = 0; valid && i < def_count; ++i)
-    valid = memchr(defs[i].name, '\0', sizeof(defs[i].name)) &&
-            defs[i].off < code.len && defs[i].size <= code.len - defs[i].off;
-  for (size_t i = 0; valid && i < reloc_count; ++i)
-    valid =
-        memchr(relocs[i].symbol, '\0', sizeof(relocs[i].symbol)) &&
-        code.len >= 4 && relocs[i].disp_off <= code.len - 4 &&
-        (relocs[i].type == NY_RELOC_PC32 || relocs[i].type == NY_RELOC_PLT32);
+    valid = strtab[strtab_len - 1u] == '\0' &&
+            nyr_native_jit_cache_checksum(
+                &code, pdefs, def_count, prelocs, reloc_count, strtab,
+                strtab_len, header.flags, header.diag_meta_hash, diag,
+                diag_len) == header.checksum;
+  nyr_x64_obj_symbol_def_t *defs = NULL;
+  nyr_x64_obj_reloc_t *relocs = NULL;
+  if (valid) {
+    defs = nyr_jit_pool_alloc(def_count, sizeof(*defs));
+    relocs = nyr_jit_pool_alloc(reloc_count ? reloc_count : 1, sizeof(*relocs));
+    valid = defs && relocs;
+  }
+  for (size_t i = 0; valid && i < def_count; ++i) {
+    uint32_t noff = pdefs[i].name_off;
+    if (noff >= strtab_len || pdefs[i].is_data > 1u ||
+        pdefs[i].off >= code.len || pdefs[i].size > code.len - pdefs[i].off) {
+      valid = false;
+      break;
+    }
+    const char *nm = strtab + noff;
+    size_t nlen = strnlen(nm, sizeof(defs[i].name));
+    if (nlen >= sizeof(defs[i].name)) {
+      valid = false;
+      break;
+    }
+    memset(&defs[i], 0, sizeof(defs[i]));
+    memcpy(defs[i].name, nm, nlen + 1u);
+    defs[i].off = (size_t)pdefs[i].off;
+    defs[i].size = (size_t)pdefs[i].size;
+    defs[i].is_data = pdefs[i].is_data != 0;
+  }
+  for (size_t i = 0; valid && i < reloc_count; ++i) {
+    uint32_t soff = prelocs[i].sym_off;
+    if (soff >= strtab_len || code.len < 4 ||
+        prelocs[i].disp_off > code.len - 4 ||
+        (prelocs[i].type != (uint32_t)NY_RELOC_PC32 &&
+         prelocs[i].type != (uint32_t)NY_RELOC_PLT32)) {
+      valid = false;
+      break;
+    }
+    const char *sym = strtab + soff;
+    size_t slen = strnlen(sym, sizeof(relocs[i].symbol));
+    if (slen >= sizeof(relocs[i].symbol)) {
+      valid = false;
+      break;
+    }
+    memset(&relocs[i], 0, sizeof(relocs[i]));
+    memcpy(relocs[i].symbol, sym, slen + 1u);
+    relocs[i].disp_off = (size_t)prelocs[i].disp_off;
+    relocs[i].type = (int)prelocs[i].type;
+  }
+  free(pdefs);
+  free(prelocs);
+  free(strtab);
   if (!valid) {
     nyr_obj_free(&code);
     nyr_jit_pool_free(defs);
@@ -1218,7 +1454,7 @@ bool nyr_jit_cache_object_is_preparse(const char *path) {
     return false;
   nyr_jit_cache_header_t header;
   bool ok = fread(&header, sizeof(header), 1, f) == 1 &&
-            header.magic == NYR_JIT_CACHE_MAGIC &&
+            header.magic == NYR_JIT_CACHE_MAGIC_V2 &&
             (header.flags & ~NYR_JIT_CACHE_BEFORE_PARSE) == 0 &&
             (header.flags & NYR_JIT_CACHE_BEFORE_PARSE) != 0;
   fclose(f);
@@ -1489,29 +1725,81 @@ bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
    * synthetic binding node.  Give unresolved data relocations a private
    * eight-byte cell; call relocations and named externals still fail normally.
    */
-  for (size_t i = 0; i < reloc_count; ++i) {
-    const char *symbol = relocs[i].symbol;
-    if (relocs[i].type != NY_RELOC_PC32 || !symbol || !symbol[0] ||
-        symbol[0] == '.' || strncmp(symbol, "ny_fn_", 6) == 0 ||
-        ny_native_runtime_abi_decl(symbol) != NULL ||
-        nyr_x64_obj_def_index(defs, def_count, symbol) >= 0 ||
-        (module->runtime_services && module->runtime_services->resolve_symbol &&
-         module->runtime_services->resolve_symbol(
-             module->runtime_services->userdata, symbol)))
-      continue;
-    if (def_count >= NY_NATIVE_MAX_DEFS)
-      break;
-    while (code.len & 7u)
-      if (!nyr_obj_u8(&code, 0))
+  {
+    size_t seen_cap = 128;
+    while (seen_cap < def_count * 4u && seen_cap < ((size_t)1 << 24))
+      seen_cap <<= 1;
+    const char **seen_syms = calloc(seen_cap, sizeof(*seen_syms));
+    size_t seen_count = 0;
+    size_t seen_mask = seen_cap - 1u;
+    for (size_t i = 0; i < reloc_count; ++i) {
+      const char *symbol = relocs[i].symbol;
+      if (relocs[i].type != NY_RELOC_PC32 || !symbol || !symbol[0] ||
+          symbol[0] == '.' || strncmp(symbol, "ny_fn_", 6) == 0)
+        continue;
+      if (seen_syms) {
+        size_t dummy = 0;
+        uint64_t h = nyr_jit_cstr_hash_len(symbol, &dummy);
+        size_t k = (size_t)h & seen_mask;
+        bool already_seen = false;
+        while (seen_syms[k]) {
+          if (strcmp(seen_syms[k], symbol) == 0) {
+            already_seen = true;
+            break;
+          }
+          k = (k + 1u) & seen_mask;
+        }
+        if (already_seen)
+          continue;
+        if ((seen_count + 1u) * 2u > seen_cap && seen_cap < ((size_t)1 << 24)) {
+          size_t ncap = seen_cap << 1;
+          const char **ns = calloc(ncap, sizeof(*ns));
+          if (ns) {
+            size_t nmask = ncap - 1u;
+            for (size_t j = 0; j < seen_cap; ++j) {
+              if (!seen_syms[j])
+                continue;
+              uint64_t jh = nyr_jit_cstr_hash_len(seen_syms[j], &dummy);
+              size_t jk = (size_t)jh & nmask;
+              while (ns[jk])
+                jk = (jk + 1u) & nmask;
+              ns[jk] = seen_syms[j];
+            }
+            free(seen_syms);
+            seen_syms = ns;
+            seen_cap = ncap;
+            seen_mask = nmask;
+            k = (size_t)h & seen_mask;
+            while (seen_syms[k])
+              k = (k + 1u) & seen_mask;
+          }
+        }
+        if (!seen_syms[k]) {
+          seen_syms[k] = symbol;
+          seen_count++;
+        }
+      }
+      if (ny_native_runtime_abi_decl(symbol) != NULL ||
+          nyr_x64_obj_def_index(defs, def_count, symbol) >= 0 ||
+          (module->runtime_services && module->runtime_services->resolve_symbol &&
+           module->runtime_services->resolve_symbol(
+               module->runtime_services->userdata, symbol)))
+        continue;
+      if (def_count >= NY_NATIVE_MAX_DEFS)
         break;
-    size_t off = code.len;
-    if (!nyr_obj_u64(&code, 0))
-      break;
-    snprintf(defs[def_count].name, sizeof(defs[def_count].name), "%s", symbol);
-    defs[def_count].off = off;
-    defs[def_count].size = 8;
-    defs[def_count].is_data = true;
-    ++def_count;
+      while (code.len & 7u)
+        if (!nyr_obj_u8(&code, 0))
+          break;
+      size_t off = code.len;
+      if (!nyr_obj_u64(&code, 0))
+        break;
+      snprintf(defs[def_count].name, sizeof(defs[def_count].name), "%s", symbol);
+      defs[def_count].off = off;
+      defs[def_count].size = 8;
+      defs[def_count].is_data = true;
+      ++def_count;
+    }
+    free(seen_syms);
   }
   for (size_t i = 0; i < def_count; ++i)
     /*

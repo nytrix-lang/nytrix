@@ -22,7 +22,9 @@ def int MAX_TOTAL=32768
 def int MAX_RANK=6
 
 fn _imin(int a,int b) int { a<b ? a : b }
+
 fn _imax(int a,int b) int { a>b ? a : b }
+
 fn _iclamp(int v,int lo,int hi) int { v<lo ? lo : (v>hi ? hi : v) }
 
 fn _error(str message) dict { {"ok":false,"error":message} }
@@ -118,7 +120,7 @@ fn prepare(any model) dict {
    mut dict ids={},producers={}
    for item in source {
       if !is_dict(item) || !_name(item.get("id")) || !_name(item.get("name",item.get("id"))) || !_name(item.get("op")) ||
-         !is_list(item.get("inputs")) || !is_list(item.get("outputs")) { return _error("Invalid node definition") }
+      !is_list(item.get("inputs")) || !is_list(item.get("outputs")) { return _error("Invalid node definition") }
       def str id=item["id"]
       if ids.contains(id) { return _error("Duplicate node ID: "+id) }
       def list ins=item["inputs"],outs=item["outputs"]
@@ -257,7 +259,7 @@ fn _sidecar(dict blobs,str file,str id) dict {
 fn from_nnview(any graph,any blobs) dict {
    "Adapt decoded Chainer-TRT JSON and a caller-provided filename-to-bytes dictionary. Supports input, LinearFunction and ReLU; rejects unknown operations, missing weights and unsupported graph encodings. Returns prepare() result."
    if !is_dict(graph) || !is_list(graph.get("layers")) || !is_dict(blobs) || graph["layers"].len<1 ||
-      graph["layers"].len>MAX_NODES || blobs.len>MAX_TENSORS { return _error("Invalid nnview graph or sidecar map") }
+   graph["layers"].len>MAX_NODES || blobs.len>MAX_TENSORS { return _error("Invalid nnview graph or sidecar map") }
    mut list nodes=[],tensors=[]
    mut dict seen={},weights={}
    mut int total=0
@@ -266,7 +268,7 @@ fn from_nnview(any graph,any blobs) dict {
       if !is_dict(layers[i]) { return _error("Invalid nnview layer") }
       def dict layer=layers[i]
       if !is_dict(layer) || !_name(layer.get("name")) || !is_list(layer.get("output_names")) ||
-         layer["output_names"].len!=1 || !_name(layer["output_names"][0]) { return _error("Expected single-output named nnview layer") }
+      layer["output_names"].len!=1 || !_name(layer["output_names"][0]) { return _error("Expected single-output named nnview layer") }
       def str name=layer["name"],op=to_str(layer.get("type","")),out=layer["output_names"][0]
       if !["input","LinearFunction","ReLU"].contains(op) { return _error("Unsupported nnview operation: "+op) }
       if seen.contains(out) { return _error("Duplicate nnview tensor: "+out) }
@@ -337,14 +339,14 @@ fn demo() dict {
    def list b2=[0.05,-0.1,0.2]
    def list y=_dense(relu,w2,b2)
    prepare({"name":"MLP · 4 → 6 → 3","format":"Native example · computed forward pass",
-      "nodes":[{"id":"input","name":"Features","op":"Input","inputs":[],"outputs":["x"]},
-      {"id":"hidden","name":"Hidden","op":"Linear 4→6","inputs":["x","w1","b1"],"outputs":["h"]},
-      {"id":"relu","name":"Activation","op":"ReLU","inputs":["h"],"outputs":["a"]},
-      {"id":"output","name":"Logits","op":"Linear 6→3","inputs":["a","w2","b2"],"outputs":["y"]}],
-      "tensors":[_example_tensor("x","Input features",[4],x),_example_tensor("w1","Hidden weights",[6,4],w1),
-      _example_tensor("b1","Hidden bias",[6],b1),_example_tensor("h","Hidden preactivation",[6],h),
-      _example_tensor("a","ReLU activation",[6],relu),_example_tensor("w2","Output weights",[3,6],w2),
-      _example_tensor("b2","Output bias",[3],b2),_example_tensor("y","Output logits",[3],y)]})
+         "nodes":[{"id":"input","name":"Features","op":"Input","inputs":[],"outputs":["x"]},
+            {"id":"hidden","name":"Hidden","op":"Linear 4→6","inputs":["x","w1","b1"],"outputs":["h"]},
+            {"id":"relu","name":"Activation","op":"ReLU","inputs":["h"],"outputs":["a"]},
+            {"id":"output","name":"Logits","op":"Linear 6→3","inputs":["a","w2","b2"],"outputs":["y"]}],
+         "tensors":[_example_tensor("x","Input features",[4],x),_example_tensor("w1","Hidden weights",[6,4],w1),
+            _example_tensor("b1","Hidden bias",[6],b1),_example_tensor("h","Hidden preactivation",[6],h),
+            _example_tensor("a","ReLU activation",[6],relu),_example_tensor("w2","Output weights",[3,6],w2),
+            _example_tensor("b2","Output bias",[3],b2),_example_tensor("y","Output logits",[3],y)]})
 }
 
 ;; Graph geometry is in logical units; projected rectangles stay in physical
@@ -355,7 +357,7 @@ fn _inside(list r,f64 x,f64 y) bool {
 
 fn _overlap(list a,list b) bool {
    float(a[0])<float(b[0])+float(b[2]) && float(b[0])<float(a[0])+float(a[2]) &&
-      float(a[1])<float(b[1])+float(b[3]) && float(b[1])<float(a[1])+float(a[3])
+   float(a[1])<float(b[1])+float(b[3]) && float(b[1])<float(a[1])+float(a[3])
 }
 
 fn _layout_size(dict graph) list {
@@ -401,7 +403,7 @@ fn _rects(dict state,list nodes,list r) list {
 
 fn _port(list rect,int index,int count,bool output) list {
    [float(rect[0])+(output ? float(rect[2]) : 0.0),
-    float(rect[1])+float(rect[3])*(0.36+0.52*float(index+1)/float(count+1))]
+      float(rect[1])+float(rect[3])*(0.36+0.52*float(index+1)/float(count+1))]
 }
 
 fn _node_ink(str op) list {

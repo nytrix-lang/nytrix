@@ -26,6 +26,7 @@ fn quad(int x,int y,int size,f64 z,int color) dict {
 mut dict back=quad(4,4,36,0.8,0xff0000ff)
 def ptr mixed=zalloc(18*64)
 quad_into(mixed,12,12,16,0.4,0xff00ff00)
+
 ;; Hardware-sized, same-depth primitive lies between two compute runs.
 quad_into(mixed+6*64,18,18,24,0.4,0xffcc8800)
 quad_into(mixed+12*64,20,20,12,0.4,0xffff00ff)
@@ -61,9 +62,11 @@ for i in range(4096) {
    if (load32(ref,i*4)&0xffffff)!=0 { colored+=1 }
    if load32(ref,i*4)!=load32(result,i*4) { mismatch+=1 }
 }
+
 print("HYBRID-PRODUCTION pixels",colored,"mismatch",mismatch)
 assert(colored>1000 && mismatch==0,"hardware/compute color and depth-interaction parity")
 free(ref,result)
+
 ;; Positive clip W varies with X; the same projected plane now has varying
 ;; window Z. Both mixed runs remain below 32px, the intervening run above.
 def list perspective=[1.0,0.0,0.0,0.25, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0]
@@ -73,6 +76,7 @@ for i in range(4096) { if load32(pref,i*4)!=load32(presult,i*4) { pmismatch+=1 }
 print("HYBRID-PERSPECTIVE mismatch",pmismatch)
 assert(pmismatch==0,"perspective color and depth-interaction parity")
 free(pref,presult)
+
 ;; Exercise the same <32px / hardware-sized / <32px sequence with smoothly
 ;; varying vertex colors and normals, not merely a flat unlit material.
 def ptr lit_mixed=zalloc(18*64), lit_extra=zalloc(6*64)
@@ -83,6 +87,7 @@ for i in range(18) {
    store32_f32(lit_mixed,float(i%3)*0.15,i*64+24)
    store32_f32(lit_mixed,float(i%2)*0.2,i*64+28)
 }
+
 vk.wait_idle()
 assert(gfx.mesh_destroy(target) && gfx.mesh_destroy(extra),"replace flat meshes")
 target=gfx.mesh_create_cpu(lit_mixed,18,false,{"unlit":false,"no_cull":true,"vc_mode":1})
@@ -96,6 +101,7 @@ for i in range(4096) {
    lmax=int(max(lmax,delta))
    if delta>1 { lover1+=1 print("HYBRID-LIT delta",i%64,int(i/64),delta) }
 }
+
 print("HYBRID-LIT-PERSPECTIVE mismatch",ldiff,"max delta",lmax,"over 1",lover1)
 assert(lover1==0,"lit perspective coverage, depth interaction and one-code shader precision parity")
 free(lref,lresult)

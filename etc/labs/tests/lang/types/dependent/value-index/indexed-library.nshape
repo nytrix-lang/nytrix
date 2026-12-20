@@ -3,7 +3,7 @@ shape indexed_library_vectors {
   generator "embedded"
   features ["ny", "dependent", "indexed", "library"]
   template ny-test-case
-  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=orc"
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=orc; --wasm"
   expect compile_and_run
   expect_message "INDEXED-OK 2 7 8 1 [7, 8] 15 5 3"
   source ny <<'NY'
@@ -24,6 +24,7 @@ shape indexed_library_empty_head_negative {
   generator "error"
   features ["error", "dependent", "indexed", "library"]
   template ny-compile-fail
+  flags_matrix "--native-only; --wasm"
   expect compile_fail
   expect_message "cannot infer implicit binder 'n'"
   source ny <<'NY'

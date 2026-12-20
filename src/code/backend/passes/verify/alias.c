@@ -297,106 +297,153 @@ bool nyr_alias_analysis(nyr_func_t *f) {
    *   ADD/SUB_I64      → same class as base pointer operand (union later)
    *   others           → class 0 (unknown / scalar / non-pointer)
    */
+  int *defs = nyr_build_defs(f);
   int next_unique = nvals + nslots; /* high water mark for fresh classes */
 
-  for (size_t i = 0; i < f->len; ++i) {
-    const nyr_inst_t *in = &f->data[i];
-    if (in->dst < 0 || in->dst >= nvals)
-      continue;
+  for (int pass = 0; pass < 2; ++pass) {
+    for (size_t i = 0; i < f->len; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      if (in->dst < 0 || in->dst >= nvals)
+        continue;
 
-    switch (in->op) {
-    case NYIR_ADDR_LOCAL:
-      if (in->imm >= 0 && (size_t)in->imm < (size_t)nslots &&
-          !escaped[in->imm]) {
+      switch (in->op) {
+      case NYIR_ADDR_LOCAL:
+        if (pass == 0 && in->imm >= 0 && (size_t)in->imm < (size_t)nslots &&
+            !escaped[in->imm]) {
+          /*
+           * Merge this SSA value with the local-slot anchor.
+           */
+          int anchor = nvals + (int)in->imm;
+          uf_ptr[in->dst] = true;
+          uf_ptr[anchor] = true;
+          uf_union_ptr(&uf, uf_ptr, in->dst, anchor);
+          seed[in->dst] = (uint32_t)(in->imm + 1); /* 1-based local class */
+        }
         /*
-         * Merge this SSA value with the local-slot anchor.
+         * Escaped: stays class 0 (may-alias-anything).
          */
-        int anchor = nvals + (int)in->imm;
-        uf_ptr[in->dst] = true;
-        uf_ptr[anchor] = true;
-        uf_union_ptr(&uf, uf_ptr, in->dst, anchor);
-        seed[in->dst] = (uint32_t)(in->imm + 1); /* 1-based local class */
-      }
-      /*
-       * Escaped: stays class 0 (may-alias-anything).
-       */
-      break;
+        break;
 
-    case NYIR_ALLOCA:
-      /*
-       * Each allocation site is its own class root.
-       */
-      seed[in->dst] = (uint32_t)(++next_unique);
-      uf_ptr[in->dst] = true;
-      break;
+      case NYIR_ALLOCA:
+        if (pass == 0) {
+          /*
+           * Each allocation site is its own class root.
+           */
+          seed[in->dst] = (uint32_t)(++next_unique);
+          uf_ptr[in->dst] = true;
+        }
+        break;
 
-    case NYIR_ADDR_SYMBOL: {
-      /*
-       * Symbol addresses are allocation sites only when the symbols differ.
-       * Two ADDR_SYMBOL instructions for the same global/string literal are
-       * the same address.  Treating every instruction as a fresh allocation
-       * lets store sinking move an initialization past a load from that
-       * global, which is a miscompile at O3.
-       */
-      int same = -1;
-      if (in->symbol) {
-        for (size_t j = 0; j < i; ++j) {
-          const nyr_inst_t *prior = &f->data[j];
-          if (prior->op == NYIR_ADDR_SYMBOL && prior->dst >= 0 &&
-              prior->symbol && strcmp(prior->symbol, in->symbol) == 0) {
-            same = prior->dst;
-            break;
+      case NYIR_ADDR_SYMBOL: {
+        if (pass != 0)
+          break;
+        /*
+         * Symbol addresses are allocation sites only when the symbols differ.
+         * Two ADDR_SYMBOL instructions for the same global/string literal are
+         * the same address.  Treating every instruction as a fresh allocation
+         * lets store sinking move an initialization past a load from that
+         * global, which is a miscompile at O3.
+         */
+        int same = -1;
+        if (in->symbol) {
+          for (size_t j = 0; j < i; ++j) {
+            const nyr_inst_t *prior = &f->data[j];
+            if (prior->op == NYIR_ADDR_SYMBOL && prior->dst >= 0 &&
+                prior->symbol && strcmp(prior->symbol, in->symbol) == 0) {
+              same = prior->dst;
+              break;
+            }
           }
         }
-      }
-      uf_ptr[in->dst] = true;
-      if (same >= 0)
-        uf_union_ptr(&uf, uf_ptr, in->dst, same);
-      seed[in->dst] = (uint32_t)(++next_unique);
-      break;
-    }
-
-    case NYIR_CALL:
-      /*
-       * Fresh allocator constructors return disjoint storage, so two such
-       * results (and pointers derived from them by the ADD/SUB rule below)
-       * never overlap. Pointers loaded from memory stay unknown (class 0).
-       */
-      if (in->dst >= 0 && in->dst < nvals && in->symbol &&
-          (strcmp(in->symbol, "rt_tbuf_new_typed_raw") == 0 ||
-           nyr_is_hosted_fresh_alloc_call(f, in))) {
-        seed[in->dst] = (uint32_t)(++next_unique);
         uf_ptr[in->dst] = true;
+        if (same >= 0)
+          uf_union_ptr(&uf, uf_ptr, in->dst, same);
+        seed[in->dst] = (uint32_t)(++next_unique);
+        break;
       }
-      break;
 
-    case NYIR_COPY:
-      if (in->a >= 0 && in->a < nvals)
-        uf_union_ptr(&uf, uf_ptr, in->dst, in->a);
-      break;
+      case NYIR_CALL:
+        if (pass == 0) {
+          /*
+           * Fresh allocator constructors return disjoint storage, so two such
+           * results (and pointers derived from them by the ADD/SUB rule below)
+           * never overlap. Pointers loaded from memory stay unknown (class 0).
+           */
+          if (in->dst >= 0 && in->dst < nvals && in->symbol &&
+              (strcmp(in->symbol, "rt_tbuf_new_typed_raw") == 0 ||
+               nyr_is_hosted_fresh_alloc_call(f, in))) {
+            seed[in->dst] = (uint32_t)(++next_unique);
+            uf_ptr[in->dst] = true;
+          }
+        }
+        break;
 
-    case NYIR_ADD_I64:
-    case NYIR_SUB_I64:
-      /*
-       * Pointer arithmetic inherits the class of the base pointer operand,
-       * including commutative (offset + base) integer-to-pointer adds.
-       */
-      if (in->a >= 0 && in->a < nvals && uf_ptr[uf_find(&uf, in->a)])
-        uf_union_ptr(&uf, uf_ptr, in->dst, in->a);
-      else if (in->op == NYIR_ADD_I64 && in->b >= 0 && in->b < nvals &&
-               uf_ptr[uf_find(&uf, in->b)])
-        uf_union_ptr(&uf, uf_ptr, in->dst, in->b);
-      else if (in->a >= 0 && in->a < nvals)
-        uf_union_ptr(&uf, uf_ptr, in->dst, in->a);
-      break;
+      case NYIR_COPY:
+        if (in->a >= 0 && in->a < nvals)
+          uf_union_ptr(&uf, uf_ptr, in->dst, in->a);
+        break;
 
-    default:
-      /*
-       * Scalar ops, constants, float ops, etc.: class 0 (no alias).
-       */
-      break;
+      case NYIR_PHI:
+        if (in->phi_incoming_len > 0) {
+          bool have_ptr = false;
+          bool all_ok = true;
+          for (size_t k = 0; k < in->phi_incoming_len; ++k) {
+            int iv = in->phi_incoming[k].value;
+            if (iv < 0 || iv >= nvals) {
+              all_ok = false;
+              break;
+            }
+            if (uf_ptr[uf_find(&uf, iv)]) {
+              have_ptr = true;
+              continue;
+            }
+            if (iv == in->dst)
+              continue;
+            if (defs && defs[iv] >= 0) {
+              const nyr_inst_t *d = &f->data[(size_t)defs[iv]];
+              if ((d->op == NYIR_ADD_I64 || d->op == NYIR_SUB_I64 ||
+                   d->op == NYIR_COPY) &&
+                  (d->a == in->dst ||
+                   (d->op == NYIR_ADD_I64 && d->b == in->dst)))
+                continue;
+            }
+            all_ok = false;
+            break;
+          }
+          if (all_ok && have_ptr) {
+            for (size_t k = 0; k < in->phi_incoming_len; ++k) {
+              int iv = in->phi_incoming[k].value;
+              if (uf_ptr[uf_find(&uf, iv)])
+                uf_union_ptr(&uf, uf_ptr, in->dst, iv);
+            }
+          }
+        }
+        break;
+
+      case NYIR_ADD_I64:
+      case NYIR_SUB_I64:
+        /*
+         * Pointer arithmetic inherits the class of the base pointer operand,
+         * including commutative (offset + base) integer-to-pointer adds.
+         */
+        if (in->a >= 0 && in->a < nvals && uf_ptr[uf_find(&uf, in->a)])
+          uf_union_ptr(&uf, uf_ptr, in->dst, in->a);
+        else if (in->op == NYIR_ADD_I64 && in->b >= 0 && in->b < nvals &&
+                 uf_ptr[uf_find(&uf, in->b)])
+          uf_union_ptr(&uf, uf_ptr, in->dst, in->b);
+        else if (in->a >= 0 && in->a < nvals)
+          uf_union_ptr(&uf, uf_ptr, in->dst, in->a);
+        break;
+
+      default:
+        /*
+         * Scalar ops, constants, float ops, etc.: class 0 (no alias).
+         */
+        break;
+      }
     }
   }
+  free(defs);
 
   /*
    * Second pass: assign final alias_class from union-find roots and

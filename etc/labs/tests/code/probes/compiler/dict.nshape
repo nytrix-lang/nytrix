@@ -1,0 +1,60 @@
+shape dict_int_key {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "lang"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+mut d = dict(0)
+d = dict_set(d, 0, "hello")
+print("is_dict=" + to_str(is_dict(d)))
+print("k0=" + to_str(dict_get(d, 0, "none")))
+print("kstr=" + to_str(dict_get(d, "0", "none")))
+NY
+}
+
+shape dict_provenance_saturation {
+  family "runtime/containers"
+  generator "regression"
+  features [dict provenance saturation fallback]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit -O0; --native-backend=llvm --jit --jit-engine=orc -O0; --nyr-run --nyr-run-max-steps=20000000"
+  expect compile_and_run
+  expect_message "DICT-SATURATION-OK"
+  source ny <<'NY'
+use core
+mut first = 0
+mut last = 0
+mut int i = 0
+while i < 70000 {
+   def d = dict(8)
+   d["index"] = i
+   if i == 0 { first = d }
+   last = d
+   i += 1
+}
+assert(first.get("index", -1) == 0)
+assert(last.get("index", -1) == 69999)
+assert(!is_dict("not a dictionary"))
+print("DICT-SATURATION-OK")
+NY
+}
+
+shape dict_set_ret {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "lang"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+mut d = dict(0)
+def r = dict_set(d, "a", 1)
+print("r_is_dict=" + to_str(is_dict(r)))
+print("r_is_list=" + to_str(is_list(r)))
+print("d_is_dict=" + to_str(is_dict(d)))
+print("d_a=" + to_str(dict_get(d, "a", -1)))
+NY
+}

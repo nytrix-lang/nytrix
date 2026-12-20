@@ -104,18 +104,14 @@ static c_agg_type_t c_complex_local_f64 = {
     .field_count = 2,
     .fields = {{.kind = C_AGG_FIELD_F64, .offset = 0, .size = 8, .align = 8},
                {.kind = C_AGG_FIELD_F64, .offset = 8, .size = 8, .align = 8}}};
-/*
- * nyc models `long double` as an eight-byte type, so `long double _Complex` is
- * two eight-byte lanes, matching double _Complex on this target.
- */
+/* Storage shape for SysV x86-64. The x87 lanes remain opaque to NYIR. */
 static c_agg_type_t c_complex_local_ldouble = {
     .scope_id = SIZE_MAX,
     .complete = true,
-    .size = 16,
-    .align = 8,
-    .field_count = 2,
-    .fields = {{.kind = C_AGG_FIELD_F64, .offset = 0, .size = 8, .align = 8},
-               {.kind = C_AGG_FIELD_F64, .offset = 8, .size = 8, .align = 8}}};
+    .size = 32,
+    .align = 16,
+    .field_count = 1,
+    .fields = {{.kind = C_AGG_FIELD_C_LDOUBLE, .size = 32, .align = 16}}};
 
 static c_agg_type_t *c_complex_aggregate(c_type_t type) {
   return type == C_C64    ? &c_complex_local_f32
@@ -3622,6 +3618,10 @@ static bool lower_pointer_store(c_parser_t *p, c_value_t address,
   }
   if (address.type == C_C64_PTR || address.type == C_C128_PTR ||
       address.type == C_C_LDOUBLE_PTR) {
+    if (address.type == C_C_LDOUBLE_PTR && p->abi != NYC_ABI_SYSV_X86_64) {
+      fail(p, "long double _Complex assignment requires the SysV x86-64 layout");
+      return false;
+    }
     if (read_only) {
       fail(p, "cannot assign through a pointer to const complex data");
       return false;

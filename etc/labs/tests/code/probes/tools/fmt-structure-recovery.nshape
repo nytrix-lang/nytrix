@@ -8,8 +8,8 @@ shape fmt_structure_recovery {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.tools.fmt.structure (analyze_structure)
-use core.compiler.tools.fmt.lex (lex_source)
+use core.comp.tools.fmt.structure (analyze_structure)
+use core.comp.tools.fmt.lex (lex_source)
 use core.str (repeat)
 
 fn valid(str source, str language="ny") {

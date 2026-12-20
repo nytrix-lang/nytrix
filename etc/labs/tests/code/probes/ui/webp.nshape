@@ -1,0 +1,537 @@
+shape webp_libwebp_exact {
+  family "runtime/ui"
+  generator "regression"
+  features [ny webp vp8 lossy alpha animation byte-exact]
+  template ny-test-case
+  timeout 180
+  flags_matrix "--native-only -O2; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_stdout "WEBP-LIBWEBP-EXACT-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read)
+use core.math.parse.img.webp as webp
+
+;; .rgba references are libwebp 1.6 WebPAnimDecoder output (RGBA, first
+;; frame) for files encoded by Pillow: low and high quality, method 0 and 6,
+;; compressed and raw alpha, and lossy/mixed animations. The native decoder
+;; must reproduce every byte, including the fancy chroma upsampler.
+def dir = "etc/assets/images/tests/ui-libwebp-"
+for name in ["ly-q5-37x29-k2", "ly-q90-37x29-k1", "ly-m6-37x29-k0", "ly-q100-37x29-k0",
+      "ly-alpha-aq50-37x29-k1", "ly-alpha-aq100-37x29-k2", "anim-ly-37x29", "anim-mixed-37x29"] {
+   def encoded = unwrap(file_read(dir + name + ".webp"))
+   def reference = unwrap(file_read(dir + name + ".rgba"))
+   def any image = webp.decode(encoded)
+   assert(is_dict(image), name + " decodes")
+   assert(int(image["width"]) == 37 && int(image["height"]) == 29, name + " dimensions")
+   def str pixels = image["data"]
+   assert(pixels.len == reference.len, name + " RGBA length")
+   mut first_diff = -1
+   mut i = 0
+   while i < pixels.len && first_diff < 0 {
+      if load8(pixels, i) != load8(reference, i) { first_diff = i }
+      i += 1
+   }
+   assert(first_diff < 0, name + " matches libwebp byte for byte; first difference at " + to_str(first_diff))
+}
+print("WEBP-LIBWEBP-EXACT-OK")
+NY
+}
+
+shape webp_lossless_extended {
+  family "runtime/ui"
+  generator "regression"
+  features [ny webp native lossless lz77 transforms palette alpha]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect compile_and_run
+  expect_message "WEBP-LOSSLESS-EXTENDED-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read)
+use core.math.parse.data.vp8 as vp8
+use core.math.parse.img.webp as webp
+
+fn checksum(str rgba) int {
+   mut int s = 0
+   mut i = 0
+   while i < rgba.len {
+      s = (s + (i + 1) * load8(rgba, i)) % 2147483647
+      i += 1
+   }
+   s
+}
+
+fn check_file(str name, str reference_name, int width, int height, int expected) {
+   def filename = "etc/assets/images/tests/" + name
+   def r = file_read(filename)
+   assert(is_ok(r), "lossless WebP fixture readable")
+   def encoded = unwrap(r)
+   def image = vp8.decode_lossless(encoded, 20, encoded.len - 20)
+   assert(is_dict(image), "native VP8L decoder accepts sample")
+   assert(int(image.get("width")) == width && int(image.get("height")) == height, "VP8L sample dimensions")
+   def bytes = image.get("data")
+   assert(is_str(bytes) && bytes.len == width * height * 4, "VP8L sample output RGBA")
+   def reference_path = "etc/assets/images/tests/" + reference_name
+   def reference_read = file_read(reference_path)
+   assert(is_ok(reference_read), "independent Pillow RGBA reference readable")
+   def reference = unwrap(reference_read)
+   assert(is_str(reference) && reference.len == bytes.len, "Pillow RGBA reference length")
+   assert(bytes == reference, "VP8L output matches independent Pillow bytes exactly")
+   assert(checksum(bytes) == expected, "VP8L pixels match independent reference")
+   def public_image = webp.decode(encoded)
+   assert(is_dict(public_image), "public WebP route decodes VP8L sample")
+   def public_bytes = public_image.get("data", 0)
+   assert(is_str(public_bytes) && public_bytes == reference, "public WebP route matches Pillow RGBA bytes")
+}
+
+;; .rgba fixtures are independent Pillow decodes (libwebp 1.6.0) of saved WebP bytes.
+check_file("ui-vp8l-gradient.webp", "ui-vp8l-gradient.rgba", 37, 31, 1701962548)
+check_file("ui-vp8l-stripes.webp", "ui-vp8l-stripes.rgba", 77, 41, 1871842852)
+;; Encoder may canonicalize the RGB channels of fully transparent pixels;
+;; reference hashes are computed by independently decoding saved .webp bytes.
+check_file("ui-vp8l-alpha.webp", "ui-vp8l-alpha.rgba", 31, 27, 734700297)
+print("WEBP-LOSSLESS-EXTENDED-OK")
+NY
+}
+
+shape webp_lossy_4k_rss {
+  family "runtime/ui"
+  generator "regression"
+  features [ny webp native vp8 lossy 4k rss-budget]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native --run -O0"
+  expect compile_and_run
+  expect_message "WEBP-LOSSY-4K-RSS-OK"
+  source ny <<'NY'
+use core
+use core.os
+use core.math.parse.img.webp as webp
+
+fn proc_kb(str key) int {
+   def r = file_read("/proc/self/status")
+   if !is_ok(r) { return -1 }
+   def s = unwrap(r)
+   def kl = key.len
+   mut i = 0
+   while i + kl < s.len {
+      mut ok = true
+      mut j = 0
+      while j < kl {
+         if load8(s, i + j) != load8(key, j) { ok = false break }
+         j += 1
+      }
+      if ok {
+         mut p = i + kl
+         while p < s.len && (load8(s, p) < 48 || load8(s, p) > 57) { p += 1 }
+         mut val = 0
+         while p < s.len && load8(s, p) >= 48 && load8(s, p) <= 57 {
+            val = val * 10 + (load8(s, p) - 48)
+            p += 1
+         }
+         return val
+      }
+      while i < s.len && load8(s, i) != 10 { i += 1 }
+      i += 1
+   }
+   -1
+}
+
+def input = file_read("etc/assets/images/tests/ui-vp8-4k.webp")
+assert(is_ok(input), "4K VP8 fixture readable")
+def rss_before = proc_kb("VmRSS:")
+def img = webp.decode(unwrap(input))
+def hwm_after = proc_kb("VmHWM:")
+assert(is_dict(img), "native VP8 decodes 4K frame")
+assert(int(img.get("width")) == 3840 && int(img.get("height")) == 2160, "4K dimensions")
+def pixels = img.get("data")
+assert(is_str(pixels) && pixels.len == 3840 * 2160 * 4, "4K RGBA payload")
+
+fn check_pixel(str pixels, int x, int y, list expected) {
+   def offset = (y * 3840 + x) * 4
+   mut i = 0
+   while i < 4 {
+      def diff = int(load8(pixels, offset + i)) - int(expected[i])
+      assert(diff >= -2 && diff <= 2, "4K VP8 pixel matches Pillow reference")
+      i += 1
+   }
+}
+
+check_pixel(pixels, 0, 0, [0, 2, 141, 255])
+check_pixel(pixels, 1920, 1080, [120, 67, 139, 255])
+check_pixel(pixels, 3839, 2159, [240, 134, 140, 255])
+
+if rss_before > 0 && hwm_after > 0 {
+   def delta_mib = (hwm_after - rss_before) / 1024
+   assert(delta_mib <= 256, "4K VP8 decode RSS delta stays well under 512 MiB budget (got " + to_str(delta_mib) + " MiB)")
+}
+
+print("WEBP-LOSSY-4K-RSS-OK")
+NY
+}
+
+shape webp_lossy_alpha {
+  family "runtime/ui"
+  generator "regression"
+  features [ny webp native vp8 lossy alpha raw compressed filtering]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native --run -O0"
+  expect compile_and_run
+  expect_message "WEBP-LOSSY-ALPHA-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read)
+use core.math.parse.img.webp as webp
+use core.math.parse.img as img
+
+fn check_file(str name) {
+   def prefix = "etc/assets/images/tests/" + name
+   def compressed = file_read(prefix + ".webp")
+   def reference = file_read(prefix + ".rgba")
+   assert(is_ok(compressed) && is_ok(reference), "lossy-alpha fixture readable")
+   def expected = unwrap(reference)
+   def decoded = webp.decode(unwrap(compressed))
+   assert(is_dict(decoded), "native WebP reads lossy alpha")
+   assert(int(decoded.get("width")) == 37 && int(decoded.get("height")) == 29, "alpha frame dimensions")
+   def pixels = decoded.get("data")
+   assert(is_str(pixels) && pixels.len == expected.len, "RGBA output size")
+   mut i = 0
+   while i < pixels.len {
+      def difference = int(load8(pixels, i)) - int(load8(expected, i))
+      if (i & 3) == 3 {
+         assert(difference == 0, "alpha channel matches decoded image exactly")
+      } else {
+         assert(difference >= -1 && difference <= 1, "VP8 RGB within one rounding unit")
+      }
+      i += 1
+   }
+   def via_loader = img.load(prefix + ".webp")
+   assert(is_dict(via_loader), "generic image loader accepts native WebP alpha")
+}
+
+check_file("ui-vp8-alpha-60")
+check_file("ui-vp8-alpha-85")
+check_file("ui-vp8-alpha-100")
+check_file("ui-vp8-alpha-raw0")
+check_file("ui-vp8-alpha-raw1")
+check_file("ui-vp8-alpha-raw2")
+check_file("ui-vp8-alpha-raw3")
+def malformed = file_read("etc/assets/images/tests/ui-vp8-alpha-85.webp")
+assert(is_ok(malformed), "invalid ALPH fixture available")
+def invalid = unwrap(malformed)
+;; ALPH payload begins after RIFF(12) and VP8X(18) plus the ALPH header(8).
+store8(invalid, 2, 38)
+assert(webp.decode(invalid) == 0, "reject an unsupported ALPH compression method")
+print("WEBP-LOSSY-ALPHA-OK")
+NY
+}
+
+shape webp_lossy_large {
+  family "runtime/ui"
+  generator "regression"
+  features [ny webp native vp8 lossy large-image]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native --run -O0"
+  expect compile_and_run
+  expect_message "WEBP-LOSSY-LARGE-OK"
+  source ny <<'NY'
+use core
+use core.os
+use core.math.parse.img.webp as webp
+
+def input = file_read("etc/assets/images/tests/ui-vp8-large.webp")
+assert(is_ok(input), "large native WebP fixture readable")
+def img = webp.decode(unwrap(input))
+assert(is_dict(img), "native VP8 decodes beyond one megapixel")
+assert(int(img.get("width")) == 1920 && int(img.get("height")) == 1080, "full-HD dimensions")
+def pixels = img.get("data")
+assert(is_str(pixels) && pixels.len == 1920 * 1080 * 4, "full-HD RGBA payload")
+
+fn check_pixel(str pixels, int x, int y, list expected) {
+   def offset = (y * 1920 + x) * 4
+   mut i = 0
+   while i < 4 {
+      def difference = int(load8(pixels, offset + i)) - int(expected[i])
+      assert(difference >= -1 && difference <= 1, "large VP8 pixel matches independent reference")
+      i += 1
+   }
+}
+
+check_pixel(pixels, 0, 0, [37,105,180,255])
+check_pixel(pixels, 960, 540, [37,104,182,255])
+check_pixel(pixels, 1919, 1079, [37,104,182,255])
+print("WEBP-LOSSY-LARGE-OK")
+NY
+}
+
+shape webp_lossy_multiblock {
+  family "runtime/ui"
+  generator "regression"
+  features [ny webp native vp8 lossy macroblocks prediction segmentation filtering y2 yuv]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native --run -O0"
+  expect compile_and_run
+  expect_message "WEBP-LOSSY-MULTIBLOCK-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read)
+use core.math.parse.img.webp as webp
+use core.math.parse.img as img
+
+fn check_file(str stem, int width, int height, bool partial_corner) {
+   def prefix = "etc/assets/images/tests/" + stem
+   def source = file_read(prefix + ".webp")
+   def golden = file_read(prefix + ".rgba")
+   assert(is_ok(source) && is_ok(golden), "VP8 fixture and independent golden output readable")
+   def expected = unwrap(golden)
+   assert(expected.len == width * height * 4, "RGBA reference size")
+   def decoded = webp.decode(unwrap(source))
+   assert(is_dict(decoded), "native VP8 decodes multiple macroblocks")
+   assert(int(decoded.get("width")) == width && int(decoded.get("height")) == height, "VP8 dimensions")
+   assert(int(decoded.get("channels")) == 4, "native VP8 emits RGBA")
+   def actual = decoded.get("data")
+   assert(is_str(actual) && actual.len == expected.len, "VP8 output byte length")
+   mut different = 0
+   mut corner = 0
+   mut i = 0
+   while i < expected.len {
+      def difference = int(load8(actual, i)) - int(load8(expected, i))
+      ;; Independent implementations can differ by one unit when rounding
+      ;; chroma upsampling. On a partial corner block some tail-padding bits
+      ;; affect the final edge pixel; the rest still must match closely.
+      if difference < -1 || difference > 1 {
+         assert(partial_corner && (i / 4) % width >= width - 2 &&
+                i / (width * 4) >= height - 2 &&
+                difference >= -30 && difference <= 30, "VP8 corner difference limited")
+         corner += 1
+      }
+      if difference != 0 { different += 1 }
+      i += 1
+   }
+   assert(corner <= 8 && different < width * height, "VP8 image matches reference")
+   def via_loader = img.load(prefix + ".webp")
+   assert(is_dict(via_loader), "image dispatcher decodes lossy WebP natively")
+}
+
+check_file("ui-vp8-solid", 32, 32, false)
+check_file("ui-vp8-gradient", 32, 32, false)
+check_file("ui-vp8-stripes", 32, 32, false)
+check_file("ui-vp8-segmented17", 17, 17, false)
+check_file("ui-vp8-segmented32", 32, 32, false)
+check_file("ui-vp8-segmented65", 65, 49, false)
+check_file("ui-vp8-segmented65-corner", 65, 49, true)
+print("WEBP-LOSSY-MULTIBLOCK-OK")
+NY
+}
+
+shape webp_lossy_pillow_interop {
+  family "runtime/ui"
+  generator "regression"
+  features [ny webp native vp8 lossy pillow libwebp rgb rgba alpha interoperability]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O3; --native --run -O3"
+  expect compile_and_run
+  expect_message "WEBP-LOSSY-PILLOW-INTEROP-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read,file_write)
+use core.math.parse.img.webp as webp
+use core.math.parse.img as image
+
+def dimensions=[[3,2],[15,17],[17,31],[31,16],[65,49]]
+def modes=["rgb","rgba"]
+def qualities=[25,60,90]
+mut cases=0
+mut maximum=0
+mut total_error=0
+mut compared=0
+mut di=0
+while di<dimensions.len {
+   def width=int(dimensions[di][0])
+   def height=int(dimensions[di][1])
+   mut mi=0
+   while mi<modes.len {
+      def mode=modes[mi]
+      mut qi=0
+      while qi<qualities.len {
+         def quality=int(qualities[qi])
+         def stem="etc/assets/images/tests/ui-vp8-pillow-"+mode+"-"+
+            to_str(width)+"x"+to_str(height)+"-q"+to_str(quality)
+         def encoded=file_read(stem+".webp")
+         def golden=file_read(stem+".rgba")
+         assert(is_ok(encoded) && is_ok(golden),"Pillow fixture files available")
+         def bytes=unwrap(encoded)
+         def expected=unwrap(golden)
+         def decoded=webp.decode(bytes)
+         assert(is_dict(decoded),"native VP8 decodes independent libwebp stream")
+         assert(int(decoded.get("width"))==width && int(decoded.get("height"))==height,"native VP8 dimensions")
+         def actual=decoded.get("data")
+         assert(is_str(actual) && actual.len==expected.len,"native VP8 RGBA buffer")
+         mut i=0
+         while i<expected.len {
+            def delta=int(load8(actual,i))-int(load8(expected,i))
+            def absolute=delta<0 ? -delta : delta
+            if (i & 3)==3 {
+               assert(delta==0,"VP8 alpha is not chroma-subsampled")
+            }
+            if absolute>maximum { maximum=absolute }
+            ;; VP8 chroma is 4:2:0. Chroma upsampling/filter rounding can
+            ;; differ slightly from libwebp; larger deviations indicate a
+            ;; bitstream or predictor error, not subsampling.
+            assert(absolute<=3,"native/libwebp channel delta exceeds chroma-rounding allowance")
+            total_error+=absolute
+            compared+=1
+            i+=1
+         }
+         ;; Generic image dispatch must take the same native VP8 route.
+         def path_image=image.decode(bytes)
+         assert(is_dict(path_image),"generic image dispatcher decodes independent VP8")
+         assert(path_image.get("data")==actual,"generic dispatcher pixels equal WebP decoder")
+         cases+=1
+         qi+=1
+      }
+      mi+=1
+   }
+   di+=1
+}
+assert(cases==30,"all Pillow RGB/RGBA dimensions and qualities tested")
+;; Exercise malformed input boundaries with a valid independent fixture.
+def sample_result=file_read("etc/assets/images/tests/ui-vp8-pillow-rgba-17x31-q60.webp")
+assert(is_ok(sample_result),"malformed stream source fixture")
+def sample=unwrap(sample_result)
+def truncated_raw=malloc(9+32)
+def truncated=init_str(truncated_raw,9)
+mut ti=0
+while ti<9 { store8(truncated,load8(sample,ti),ti) ti+=1 }
+assert(webp.decode(truncated)==0,"reject truncated RIFF header")
+def oversized_raw=malloc(sample.len+32)
+def oversized=init_str(oversized_raw,sample.len)
+memcpy(oversized,sample,sample.len)
+store8(oversized,255,4)
+store8(oversized,255,5)
+store8(oversized,255,6)
+store8(oversized,127,7)
+assert(webp.decode(oversized)==0,"reject RIFF size beyond available bytes")
+def wrong_tag_raw=malloc(sample.len+32)
+def wrong_tag=init_str(wrong_tag_raw,sample.len)
+memcpy(wrong_tag,sample,sample.len)
+store8(wrong_tag,88,12)
+store8(wrong_tag,88,13)
+store8(wrong_tag,88,14)
+store8(wrong_tag,88,15)
+assert(webp.decode(wrong_tag)==0,"reject stream without a VP8 image chunk")
+def chunk_raw=malloc(sample.len+32)
+def bad_chunk=init_str(chunk_raw,sample.len)
+memcpy(bad_chunk,sample,sample.len)
+store8(bad_chunk,255,16)
+store8(bad_chunk,255,17)
+store8(bad_chunk,255,18)
+store8(bad_chunk,127,19)
+assert(webp.decode(bad_chunk)==0,"reject oversized first chunk")
+print("Pillow interoperability: "+to_str(cases)+" fixtures, max delta="+to_str(maximum)+", absolute error sum="+to_str(total_error)+", samples="+to_str(compared))
+assert(file_write("/tmp/ny-webp-pillow-decode-metrics.txt",to_str(cases)+" fixtures; max delta="+to_str(maximum)+"; absolute error sum="+to_str(total_error)+"; samples="+to_str(compared)),"write interop metrics")
+print("WEBP-LOSSY-PILLOW-INTEROP-OK")
+NY
+}
+
+shape webp_meta_huffman {
+  ci windows-skip
+  family "runtime/ui"
+  generator "regression"
+  features [ny webp native lossless meta-huffman groups]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect compile_and_run
+  expect_message "WEBP-META-HUFFMAN-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read)
+use core.math.parse.img.webp as webp
+use core.math.hash as hash
+
+;; The fixture's VP8L meta-Huffman flag is active: prefix_bits=6, entropy map
+;; 32x32, with 84 distinct prefix-code groups (verified in the decoder).
+def path = "etc/assets/images/tests/ui-vp8l-meta-groups.webp"
+def encoded_read = file_read(path)
+assert(is_ok(encoded_read), "meta-Huffman WebP fixture readable")
+def encoded = unwrap(encoded_read)
+def decoded = webp.decode(encoded)
+assert(is_dict(decoded), "public WebP route decodes VP8L meta-Huffman fixture")
+assert(int(decoded.get("width")) == 2048 && int(decoded.get("height")) == 2048, "meta-Huffman dimensions")
+def rgba = decoded.get("data")
+assert(is_str(rgba) && rgba.len == 2048 * 2048 * 4, "meta-Huffman RGBA length")
+assert(hash.sha256_hex(rgba) == "2841d657c776d91c34dbf249280d7b5fc661dc6e99378f53f97c50f0debf63da", "meta-Huffman Pillow RGBA SHA-256")
+mut checksum = 0
+mut i = 0
+while i < rgba.len {
+   checksum = (checksum + (i + 1) * load8(rgba, i)) % 2147483647
+   i += 1
+}
+assert(checksum == 1487953594, "meta-Huffman RGBA checksum")
+print("WEBP-META-HUFFMAN-OK")
+NY
+}
+
+shape webp_native_decode {
+  family "runtime/ui"
+  generator "regression"
+  features [ny webp native vp8 vp8l lossless lossy riff]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect compile_and_run
+  expect_message "WEBP-NATIVE-DECODE-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.img.webp as webp
+use core.math.parse.data.vp8 as vp8
+
+fn hexbytes(str hex) str {
+   def byte_values = hex.unhex
+   def n = byte_values.len
+   def raw = malloc(n + 32)
+   assert(raw, "fixture allocation")
+   mut i = 0
+   while i < n {
+      store8(raw, byte_values[i], i)
+      i += 1
+   }
+   init_str(raw, n)
+}
+
+def lossless = hexbytes("524946463c000000574542505650384c300000002f024000102f201048da1f7a0d02491bd7fccd3fff049236361f4ffe80b913742628641b014eed1e8333bb88fec77a00")
+def decoded_lossless = vp8.decode_lossless(lossless, 20, lossless.len - 20)
+assert(is_dict(decoded_lossless), "native VP8L decodes sample")
+assert(int(decoded_lossless.get("width")) == 3 && int(decoded_lossless.get("height")) == 2, "VP8L dimensions")
+def rgba_lossless = decoded_lossless.get("data")
+assert(is_str(rgba_lossless) && rgba_lossless.len == 24, "VP8L RGBA output")
+assert(load8(rgba_lossless, 0) == 255 && load8(rgba_lossless, 1) == 0, "VP8L red")
+assert(load8(rgba_lossless, 11) == 128 && load8(rgba_lossless, 23) == 0, "VP8L transparency")
+
+def lossy = hexbytes("52494646700000005745425056503820640000009002009d012a0300020000c01225a80274470064807e8002dd9f393a8000fefe2e7ff886fffed7ff8eb1ffbfce9f7fddfa2d32ffd6121fbc4a8898225deffeaf4ffc53cae91d3fffc80ffffabd3ff14f2ba474ffc5d1fe78e213bb507e78e21388c00000")
+def decoded_lossy = webp.decode(lossy)
+assert(is_dict(decoded_lossy), "native VP8 decodes sample")
+def rgba_lossy = decoded_lossy.get("data")
+assert(is_str(rgba_lossy) && rgba_lossy.len == 24, "VP8 RGBA output")
+def reference = [108,73,5,255,171,145,122,255,31,25,88,255,255,223,155,255,89,64,40,255,0,0,53,255]
+mut i = 0
+while i < 24 {
+   assert(load8(rgba_lossy, i) == int(reference[i]), "VP8 channel matches reference")
+   i += 1
+}
+
+assert(webp.decode("not a WebP image") == 0, "invalid header")
+assert(webp.decode("RIFF\x00\x00\x00\x00WEBP") == 0, "invalid RIFF size")
+;; A RIFF size larger than supplied bytes must fail closed.
+def huge = hexbytes("52494646ffffffff574542505650384c300000002f024000102f201048da1f7a0d02491bd7fccd3fff049236361f4ffe80b913742628641b014eed1e8333bb88fec77a00")
+assert(webp.decode(huge) == 0, "truncated RIFF payload")
+print("WEBP-NATIVE-DECODE-OK")
+NY
+}

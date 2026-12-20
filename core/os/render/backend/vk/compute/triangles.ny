@@ -45,7 +45,9 @@ fn release(ptr ctx) {
 }
 
 fn triangles(ptr ctx) ptr { ctx ? load64(ctx,56) : 0 }
+
 fn pixels(ptr ctx) ptr { ctx ? load64(ctx,80) : 0 }
+
 fn lit_available(ptr ctx) bool { bool(ctx && load64_h(ctx,328) && load64_h(ctx,368)) }
 
 fn _init_projected(ptr ctx,ptr p) bool {
@@ -294,10 +296,11 @@ fn record_attachments(ptr ctx,any cb,any color,any depth,int color_layout,int co
 
 fn _small_matrix_component(ptr m,int row,f64 x,f64 y,f64 z,f64 w) f64 {
    float(load32_f32(m,row*4))*x+float(load32_f32(m,16+row*4))*y+
-      float(load32_f32(m,32+row*4))*z+float(load32_f32(m,48+row*4))*w
+   float(load32_f32(m,32+row*4))*z+float(load32_f32(m,48+row*4))*w
 }
 
 fn mesh_flags(ptr ctx) ptr { ctx+560 }
+
 fn mesh_scratch(ptr ctx) ptr { ctx+560+int(load32(ctx,96)) }
 
 fn _pack_triangle(ptr t,ptr attr,ptr vertices,int vcnt,ptr indices,bool wide,int i,ptr model,ptr vp,int w,int h,int color_format,bool vertex_color) bool {

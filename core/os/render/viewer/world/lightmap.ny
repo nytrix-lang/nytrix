@@ -34,8 +34,8 @@ fn load(dict data) dict {
          def a=accessors[uv]
          def int component=int(a.get("componentType",0))
          if a.get("type","")!="VEC2" || int(a.get("count",0))<1 ||
-            int(a.get("count",0))!=int(accessors[pos].get("count",-1)) ||
-            !(component==5126 || ((component==5121 || component==5123) && bool(a.get("normalized",false)))) {
+         int(a.get("count",0))!=int(accessors[pos].get("count",-1)) ||
+         !(component==5126 || ((component==5121 || component==5123) && bool(a.get("normalized",false)))) {
             return _fail("Lightmap TEXCOORD_1 must be a complete glTF VEC2 accessor.")
          }
          count+=1
@@ -56,5 +56,5 @@ fn load(dict data) dict {
    def rgba=channels==4 ? decoded : image.convert_channels(decoded,4)
    if !is_dict(rgba) { return _fail("Lightmap requires an 8-bit RGB/RGBA image.") }
    {"present":true,"error":"","width":w,"height":h,"pixels":rgba.get("data",0),
-    "format":encoding=="srgb" ? 43 : 37,"primitive_count":count}
+      "format":encoding=="srgb" ? 43 : 37,"primitive_count":count}
 }

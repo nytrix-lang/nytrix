@@ -2,7 +2,6 @@
 ;; a real typographic ASCII rendering of the canonical logo and its SVG raster.
 ;; No animated images, segmented scanline effect, or per-frame CPU rasterization.
 module core.os.render.viewer.boot(draw,draw_in,overlay_in,advance,prepare,release,prepared,REVEAL_END,HOLD_END,CYCLE)
-
 use core
 use core.common as common
 use core.math as math
@@ -25,7 +24,6 @@ def str ALPHABET="ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 def str CAPTION="MADE WITH"
 def str TITLE="NYTRIX"
 def str ASCII=".:+=*#@"
-
 mut bool attempted=false,reduced=false,ready=false
 mut str face_path=""
 mut ptr logo_source=0
@@ -225,7 +223,6 @@ fn _stamp(ptr canvas,int stride,ptr atlas,str value,int y,int ink) {
       i+=1
    }
 }
-
 
 ;; Paint an ASCII rendition from actual source colors. Every cell samples
 ;; the canonical SVG-derived logo; character density follows luminance.
@@ -437,5 +434,7 @@ fn _draw(f64 timeline,f64 width,f64 height,bool record) {
 }
 
 fn draw(f64 timeline) { _draw(timeline,VIEW_W,VIEW_H,false) }
+
 fn draw_in(f64 timeline,f64 width,f64 height) { _draw(timeline,width,height,true) }
+
 fn overlay_in(f64 timeline,f64 width,f64 height) { _draw(timeline,width,height,true) }

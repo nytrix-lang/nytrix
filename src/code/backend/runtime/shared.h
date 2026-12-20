@@ -469,6 +469,14 @@ static inline int rt_addr_probe_os(uintptr_t p, size_t n);
 /* Whether the byte at `p` can be read, decided by having the kernel copy it
  * (works for device mappings that process_vm_readv refuses). Linux only. */
 int rt_addr_probe_copy(uintptr_t p);
+#ifdef __linux__
+extern _Atomic pid_t g_rt_cached_pid;
+pid_t rt_cached_pid_slow(void);
+static inline pid_t rt_cached_pid(void) {
+  pid_t p = atomic_load_explicit(&g_rt_cached_pid, memory_order_relaxed);
+  return __builtin_expect(p > 0, 1) ? p : rt_cached_pid_slow();
+}
+#endif
 
 static inline int rt_addr_mapped(uintptr_t p, size_t n) {
   if (p < 0x1000 || n == 0)
@@ -542,7 +550,7 @@ static inline int rt_addr_probe_os(uintptr_t p, size_t n) {
   static _Atomic int vm_read_unavailable = 0;
   if (!atomic_load_explicit(&vm_read_unavailable, memory_order_relaxed)) {
     int saved_errno = errno;
-    pid_t self = getpid();
+    pid_t self = rt_cached_pid();
     uintptr_t cur = p;
     for (;;) {
       struct iovec local = {&vec, 1};
@@ -883,7 +891,7 @@ static inline int rt_safe_read_bytes(uintptr_t p, void *out, size_t n) {
   struct iovec local = {out, n};
   struct iovec remote = {(void *)p, n};
   int saved_errno = errno;
-  ssize_t got = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
+  ssize_t got = process_vm_readv(rt_cached_pid(), &local, 1, &remote, 1, 0);
   int err = errno;
   errno = saved_errno;
   if (got == (ssize_t)n)
@@ -1802,6 +1810,8 @@ int64_t rt_file_exists(int64_t path);
 int64_t rt_file_exists_raw(int64_t path);
 int64_t rt_sound_backend_name(void);
 int64_t rt_sound_web_play(int64_t path);
+int64_t rt_web_fetch(int64_t url);
+int64_t rt_web_present_rgba(int64_t pixels, int64_t width, int64_t height);
 int64_t rt_web_test_report_touch(int64_t count, int64_t x, int64_t y);
 int64_t rt_web_test_report_gamepad(int64_t count, int64_t button_a,
                                    int64_t left_x);

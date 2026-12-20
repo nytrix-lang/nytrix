@@ -1,6 +1,6 @@
 ;; Independent, editable glTF importer probes. Geometry, scene graphs and
 ;; animation tracks are assembled from source; only codec seeds are encoded.
-module core.os.render.viewer.museum.probes(build,ensure,names,manifest)
+module core.os.render.viewer.museum.probes(build,ensure,names,manifest,make_case)
 use core
 use core.os (file_exists,file_write,file_remove,file_rename,pid)
 use core.os.fs as fs
@@ -66,8 +66,11 @@ fn names() list {
 }
 
 fn _triangle() list { [-1,-1,0,1,-1,0,0,1,0] }
+
 fn _uv() list { [0,1,1,1,0.5,0] }
+
 fn _normals() list { [0,0,1,0,0,1,0,0,1] }
+
 fn _identity() list { [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1] }
 
 fn _u8s(list values) str {
@@ -93,6 +96,7 @@ fn _u16s(list values) str {
 fn _mesh(int pos=0,int material=0) dict {
    {"primitives":[{"attributes":{"POSITION":pos},"material":material}]}
 }
+
 fn _document(bool position=true) dict {
    def dict s=builder.document("Prism diagnostic laboratory")
    def dict d=builder.json_doc(s)
@@ -112,6 +116,7 @@ fn _document(bool position=true) dict {
 fn _add(dict d,str key,any val) int {
    builder.push(d,key,val)
 }
+
 fn _ext_entry(str key,any val) dict {
    def dict out={}
    out[key]=val
@@ -119,14 +124,19 @@ fn _ext_entry(str key,any val) dict {
 }
 
 fn _scene(dict d) dict { d.get("scenes")[0] }
+
 fn _node(dict d) dict { d.get("nodes")[0] }
+
 fn _primitive(dict d) dict { d.get("meshes")[0].get("primitives")[0] }
+
 fn _pbr(dict d) dict { d.get("materials")[0].get("pbrMetallicRoughness") }
+
 fn _attr(dict d,str name,int accessor) int {
    def dict a=_primitive(d).get("attributes")
    a[name]=accessor
    accessor
 }
+
 fn _extend(dict d,str key,bool required=false) any {
    builder.extension(d,key,required)
 }
@@ -134,9 +144,11 @@ fn _extend(dict d,str key,bool required=false) any {
 fn _accessor(dict s,any data,int component,str shape,int count,dict extra={}) int {
    builder.add_accessor(s,data,component,shape,count,extra)
 }
+
 fn _floats(dict s,list values,str shape,int count,dict extra={}) int {
    _accessor(s,builder.pack_f32(values),5126,shape,count,extra)
 }
+
 fn _image(dict s,str data,str mime="image/png") int {
    _add(builder.json_doc(s),"images",{"mimeType":mime,"bufferView":builder.append_buffer(s,data)})
 }
@@ -156,6 +168,7 @@ fn _codec(str name) str {
 ;; stored DEFLATE block (all images here are smaller than 64 KiB), so no codec
 ;; or image library is needed to generate the uncompressed pixel samples.
 fn _be(int v) str { _u8s([(v>>24)&255,(v>>16)&255,(v>>8)&255,v&255]) }
+
 fn _crc(str data) int {
    mut int crc=0xffffffff
    for i in range(data.len) {
@@ -164,10 +177,12 @@ fn _crc(str data) int {
    }
    crc^0xffffffff
 }
+
 fn _chunk(str kind,str body) str {
    def str content=kind+body
    _be(body.len)+content+_be(_crc(content))
 }
+
 fn _png(int w,int h,list colors,int gamma=0) str {
    ;; colors is either one solid RGB triple or one RGB triple per pixel.
    mut list raw=[]
@@ -358,7 +373,7 @@ fn _skin(dict s) any {
    sc["nodes"]=[0,5]
    _attr(d,"JOINTS_0",_accessor(s,builder.pack_uint([0,0,0,0,0,0,0,0,2,0,0,0],1),5121,"VEC4",3))
    _attr(d,"WEIGHTS_0",_accessor(s,builder.pack_uint([255,0,0,0,255,0,0,0,255,0,0,0],1),
-      5121,"VEC4",3,{"normalized":true}))
+         5121,"VEC4",3,{"normalized":true}))
    mut list matrices=[]
    for i in range(3) { matrices=matrices.extend(_identity()) }
    def int ibm=_floats(s,matrices,"MAT4",3)
@@ -405,6 +420,7 @@ fn _unlit_material(list color=[],bool texture=false) dict {
    if texture { pbr["baseColorTexture"]={"index":0} }
    {"extensions":_ext_entry(_unlit,{}),"pbrMetallicRoughness":pbr}
 }
+
 fn _pair(dict d) any {
    _add(d,"meshes",_mesh(0,1))
    d["nodes"]=[{"mesh":0,"translation":[-1.1,0,0]},{"mesh":1,"translation":[1.1,0,0]}]
@@ -528,9 +544,9 @@ fn _variants(dict d) any {
    _extend(d,key)
    d["extensions"]=_ext_entry(key,{"variants":[{"name":"Copper"},{"name":"Cobalt"}]})
    _add(d,"materials",{"name":"Copper","doubleSided":true,"pbrMetallicRoughness":{
-      "baseColorFactor":[0.84,0.32,0.13,1],"metallicFactor":0.85,"roughnessFactor":0.28}})
+            "baseColorFactor":[0.84,0.32,0.13,1],"metallicFactor":0.85,"roughnessFactor":0.28}})
    _add(d,"materials",{"name":"Cobalt","doubleSided":true,"pbrMetallicRoughness":{
-      "baseColorFactor":[0.09,0.21,0.76,1],"metallicFactor":0.05,"roughnessFactor":0.4}})
+            "baseColorFactor":[0.09,0.21,0.76,1],"metallicFactor":0.05,"roughnessFactor":0.4}})
    def dict p=_primitive(d)
    p["extensions"]=_ext_entry(key,{"mappings":[{"material":1,"variants":[0]},{"material":2,"variants":[1]}]})
 }
@@ -617,6 +633,21 @@ fn _write_new(str dest,any content) bool {
    if file_exists(dest) { _=file_remove(temp) return fs.is_file(dest) }
    if !is_ok(file_rename(temp,dest)) { _=file_remove(temp) return false }
    true
+}
+
+fn make_case(int index) dict {
+   "Build a self-contained probe for an in-memory Engine preview. URI cases stay in the file suite."
+   def cases=manifest()
+   if index<0 || index>=cases.len { return {} }
+   def c=cases[index]
+   def str file=c["file"]
+   if path.extname(file)!=".glb" { return {} }
+   def ctx=_recipe(file)
+   if ctx.len==0 { return {} }
+   def doc=builder.json_doc(ctx)
+   _scene(doc)["name"]=path.splitext(file)[0]
+   doc["asset"]["extras"]={"expected":c["expected"]}
+   ctx
 }
 
 fn _save(str dir,dict c) bool {

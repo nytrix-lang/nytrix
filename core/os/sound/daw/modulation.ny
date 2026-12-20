@@ -8,7 +8,7 @@ use core.tbuf (i64buf_store as put_i,i64buf_load as get_i,f64buf_store as put_f,
 ;; Serialized IDs are append-only. Existing macro IDs and legacy DSP stay
 ;; exactly where they were in nydaw-1 and nyinstrument-1.
 def list sources=["Sine","Triangle","Sample & hold","Steps","Envelope","Follower","Velocity","Macro 1","Macro 2","Macro 3","Macro 4","Macro 5","Macro 6","Macro 7","Macro 8","Rising saw","Falling saw","Square","Smooth random","Keytrack","ADSR"]
-def list targets=["Cutoff","Drive","Amplitude","Width","Pan","Pitch","Resonance","Detune"]
+def list targets=["Cutoff","Drive","Amplitude","Width","Pan","Pitch","Resonance","Detune","Osc B mix","Pulse width","Osc B pitch"]
 def list operations=["Linear","Absolute","Squared","Inverted"]
 def list polarities=["Natural","Unipolar","Bipolar"]
 def int limit=8
@@ -36,10 +36,15 @@ fn valid(dict t) bool {
    if !is_list(steps) || steps.len!=8 || !is_list(routes) || routes.len>limit || !curves.valid(t.get("envelope",[]),false) { return false }
    for step in steps { if !_in(step,-1.0,1.0) { return false } }
    for r in routes {
-      if !is_dict(r) || !is_int(r.get("source")) || !_in(r["source"],0.0,float(sources.len-1)) ||
-      !is_int(r.get("target")) || !_in(r["target"],0.0,float(targets.len-1)) || !is_int(r.get("math")) || !_in(r["math"],0.0,3.0) ||
-      !is_int(r.get("polarity",0)) || !_in(r.get("polarity",0),0.0,2.0) ||
-      !is_int(r.get("lane")) || !_in(r["lane"],0.0,5.0) || !_in(r.get("depth"),-1.0,1.0) || !_in(r.get("rate"),0.05,32.0) { return false }
+      if !is_dict(r) { return false }
+      ;; Last serialized IDs are ADSR (20) and oscillator B pitch (10).
+      def source=r.get("source"),target=r.get("target")
+      if !is_int(source) || source<0 || source>20 { return false }
+      if !is_int(target) || target<0 || target>10 { return false }
+      if !is_int(r.get("math")) || !_in(r["math"],0.0,3.0) { return false }
+      if !is_int(r.get("polarity",0)) || !_in(r.get("polarity",0),0.0,2.0) { return false }
+      if !is_int(r.get("lane")) || !_in(r["lane"],0.0,5.0) { return false }
+      if !_in(r.get("depth"),-1.0,1.0) || !_in(r.get("rate"),0.05,32.0) { return false }
       if r["source"]==4 && t["envelope"].len==0 { return false }
    }
    true

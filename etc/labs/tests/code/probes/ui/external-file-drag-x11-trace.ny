@@ -13,7 +13,6 @@ use core.os.render.window.platform.linux.x11 as x11
 #link "libX11.so.6"
 #include <X11/Xlib.h>
 #include <X11/extensions/record.h> link "libXtst.so.6"
-
 extern "Xtst" {
    fn XRecordQueryVersion(ptr display,ptr major,ptr minor) i32
    fn XRecordAllocRange() ptr
@@ -21,9 +20,11 @@ extern "Xtst" {
    fn XRecordFreeData(ptr record)
    fn XRecordFreeContext(ptr display,u64 context) i32
 }
+
 extern "X11" {
    fn _range_free(ptr range) i32 as "XFree"
 }
+
 extern "c" {
    fn _line_puts(ptr line) i32 as "puts"
    fn _line_flush(ptr stream) i32 as "fflush"
@@ -56,7 +57,7 @@ def int X_UNGRAB_POINTER=27
 fn _private_display() bool {
    def str display=common.env_trim("DISPLAY")
    if display.len<2 || load8(display,0)!=58 ||
-      display!=common.env_trim("NY_DND_TRACE_DISPLAY") { return false }
+   display!=common.env_trim("NY_DND_TRACE_DISPLAY") { return false }
    ;; The fixture uses :N, not a TCP host or a forwarded display.
    for i in range(1,display.len) {
       def int digit=load8(display,i)
@@ -121,7 +122,7 @@ fn _event(ptr p,bool swapped,str direction,int destination,int client,int server
       def int index=_atom_index(_word(p,8,swapped))
       if index>=0 && index<9 {
          def str payload=_hex(_word(p,12,swapped))+","+_hex(_word(p,16,swapped))+","+
-            _hex(_word(p,20,swapped))+","+_hex(_word(p,24,swapped))+","+_hex(_word(p,28,swapped))
+         _hex(_word(p,20,swapped))+","+_hex(_word(p,24,swapped))+","+_hex(_word(p,28,swapped))
          _line(prefix+to_str(names[index])+source+" dest="+_hex(destination)+
             " window="+_hex(_word(p,4,swapped))+" data="+payload+" time="+to_str(server_time))
       }

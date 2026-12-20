@@ -8,16 +8,15 @@ use core.os.render.backend.vk as vk
 use core.os.render.viewer.geometry.meshlets as meshlets
 
 def bool msaa4=common.env_truthy("NY_HIZ_TEST_MSAA4")
-
 assert(gfx.set_backend_type(gfx.BACKEND_VK) &&
    gfx.init_window(320,240,"Subpixel meshlet",0,false,false,msaa4 ? 4 : 1),"real Vulkan initialized")
 assert(gfx.get_active_backend()==int(gfx.BACKEND_VK),"native renderer, no mock fallback")
-
 def ident=[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
 def ptr v=zalloc(6*64)
 def ptr idx=zalloc(768*2)
 def f64 tx=0.003125
 def f64 ty=0.0041666666667
+
 ;; First meshlet is between centers; second surrounds one pixel center.
 for i in range(2) {
    def ptr base=ptr_add(v,int(i)*192)
@@ -32,6 +31,7 @@ for i in range(2) {
       store16(idx,3*i+2,2*(384*i+3*j+2))
    }
 }
+
 def m=gfx.mesh_create_indexed(v,6,idx,768,{"clustered":true,"mesh_tasks":false,"unlit":true,"no_cull":true})
 assert(is_dict(m) && meshlets.meshlet_count(m.get("meshlet_data",0))==2,"two indexed meshlets")
 def bool subpixel=common.env_truthy("NYTRIX_VK_SUBPIXEL_CULL")
@@ -55,6 +55,7 @@ for frame in range(2) {
       free(pixels)
    } else { base=pixels }
 }
+
 mut int fnv=2166136261
 mut int lit=0
 for i in range(320*240*4) {
@@ -62,6 +63,7 @@ for i in range(320*240*4) {
    fnv=(fnv^k)*16777619
    if i%4==0 && k>64 { lit+=1 }
 }
+
 if !msaa4 { assert(lit>0 && lit<10,"one subpixel triangle genuinely covers a pixel sample") }
 print("VULKAN-HIZ-SUBPIXEL-OK triangles="+to_str(effective ? 128 : 256)+" lit="+to_str(lit)+" hash="+to_str(fnv))
 free(base)

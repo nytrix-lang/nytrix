@@ -114,7 +114,7 @@ strings, rather than scope-marked `code<ident>` values.
 `quote` produces syntax that can be spliced into a template. It preserves scope
 marks and source origins and checks expression, statement, and declaration
 categories at insertion. The library provides typed
-`core.compiler.ast.Code<T>` values with distinct `CodeExpr`, `CodeStmt`, `CodeDecl`,
+`core.comp.ast.Code<T>` values with distinct `CodeExpr`, `CodeStmt`, `CodeDecl`,
 and `CodeIdent` marker types. `code_expr`, `code_stmt`, `code_decl`, and
 `code_ident` validate the syntax category before constructing a value; typed
 accessors and category-specific JSON decoders validate the versioned
@@ -138,7 +138,7 @@ scalar and homogeneous sequence categories are rejected before cloning. For
 example, `code<expr>` accepts a quoted expression or a homogeneous list of
 quoted expressions, including an empty list, while rejecting a quoted
 declaration. Empty sequences can fill expression, statement, and declaration
-sequence slots, but cannot satisfy scalar `code<ident>`. `core.compiler.ast.code_str`
+sequence slots, but cannot satisfy scalar `code<ident>`. `core.comp.ast.code_str`
 returns compact canonical JSON with recursively sorted object keys, stable
 floating-point round-trips, and preserved snapshot origins and syntax marks.
 `code_category` reports the category from the versioned syntax record.
@@ -200,7 +200,7 @@ surrounding template expands.
 
 ### Parsing and inspecting syntax
 
-`core.compiler.ast.parse_code(source)` is the declaration-only companion to
+`core.comp.ast.parse_code(source)` is the declaration-only companion to
 `parse_ast`. It returns versioned declaration records only when the source is
 well formed and every top-level node is a declaration; empty input, executable
 statements, and syntax errors return nil. `parse_code_typed` returns a
@@ -244,7 +244,7 @@ facts.
 
 ## Library code generation
 
-Use `core.compiler.codegen` for generators that should be ordinary library APIs.
+Use `core.comp.codegen` for generators that should be ordinary library APIs.
 `json_for(Layout)` emits a helper that loads each field into a dictionary
 keyed by field name. Pass that value to a JSON encoder when serialized text is
 needed. `soa_for(Layout)` emits a helper that transposes a list of pointers to
@@ -275,7 +275,7 @@ null or an empty dictionary for allocation failure/null input rather than
 dereferencing a null pointer.
 
 ```ny
-use core.compiler.codegen (json_for, soa_for, table_gen)
+use core.comp.codegen (json_for, soa_for, table_gen)
 
 @repr(c) struct Packet {
    i32 id
@@ -306,7 +306,7 @@ parsed source structure and checked compiler facts, respectively.
 
 ### Syntax snapshots
 
-`core.compiler.ast.parse_ast_snapshot(source)` returns a versioned syntax envelope
+`core.comp.ast.parse_ast_snapshot(source)` returns a versioned syntax envelope
 with schema `nytrix.ast`, version `1`, and a `nodes` list. Each syntax node has
 a `source_origin` record containing its source filename, line, and column.
 Template-generated nodes also carry an `expansion_origin` record for the
@@ -354,7 +354,7 @@ typed-artifact API below.
 
 The compiler's HM artifact contains the type, representation, ownership,
 effect, layout, origin, and proof-obligation records used by tooling. The
-`core.compiler.reflect.semantic` module reads a `typed_ast.v1` HM artifact emitted
+`core.comp.reflect.semantic` module reads a `typed_ast.v1` HM artifact emitted
 with `--stop-after=hm --emit-artifact=PATH` and exposes its typed facts as a
 `nytrix.reflect.semantic` version-1 envelope. `semantic_get(record, key)` reads
 a field and `semantic_items(sequence)` reads sequence items. Every JSON object
@@ -460,13 +460,13 @@ attributes in source order, binding each item to its name. The initial
 `core.reflect.attributes_for(Declaration)` API packages the ordered names
 in an immutable `nytrix.reflect.attributes` version-1 tuple.
 
-`core.compiler.ast.code_signature(code)` inspects function, extern, and anonymous
+`core.comp.ast.code_signature(code)` inspects function, extern, and anonymous
 `fn` syntax as an immutable versioned tuple. Parameter defaults are canonical
 AST JSON strings, with parameter origins retained. `code_contract(code)`
 returns canonical JSON strings for a function's `requires` and `decreases`
 clauses.
 
-`core.compiler.codegen.match_gen(Enum)` emits `Enum_variant_name(Enum value)` for
+`core.comp.codegen.match_gen(Enum)` emits `Enum_variant_name(Enum value)` for
 unit and payload enums. It inspects the variant without reading its payload;
 arguments from a different enum are rejected by normal type checking.
 
@@ -620,10 +620,10 @@ def text = embed("etc/labs/tests/lang/language/embed.nshape")
 
 ## Syntax extension registry
 
-`core.compiler.syntax` exposes the runtime/comptime syntax registry used by the extension tests:
+`core.comp.syntax` exposes the runtime/comptime syntax registry used by the extension tests:
 
 ```ny
-use core.compiler.syntax as syntax
+use core.comp.syntax as syntax
 
 mut reg = syntax.new_registry()
 reg = syntax.register_macro_in(reg, "double", handler)

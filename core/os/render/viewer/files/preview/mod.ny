@@ -138,8 +138,7 @@ fn _text(str data, str file, ptr stop) dict {
    {"kind":"Text", "lines":lines, "runs":_highlight(lines, file, stop), "limited":data.len > end || parts.len > lines.len}
 }
 
-fn _archive(str data, str ext, ptr stop) dict {
-   def info = ext == ".tar" ? archive.tar_entries(data, stop) : archive.zip_entries(data, stop)
+fn _archive_listing(dict info) dict {
    if !info.contains("entries") { return {} }
    def entries = info.get("entries")
    mut lines = []
@@ -158,7 +157,7 @@ fn _cached(dict job, str file, bool raw, int offset, str stamp, str data, str de
    ;; file in place, even within one timestamp tick, cannot serve old pixels.
    for entry in job.get("cache", []) {
       if entry.get("file") != file || entry.get("raw") != raw ||
-         entry.get("offset") != offset || entry.get("stamp") != stamp || entry.get("dependencies") != dependencies { continue }
+      entry.get("offset") != offset || entry.get("stamp") != stamp || entry.get("dependencies") != dependencies { continue }
       def source = entry.get("source")
       if source.len == data.len && memcmp(source, data, data.len) == 0 {
          job["hit"] = true
@@ -172,7 +171,7 @@ fn _remember(dict job, str file, bool raw, int offset, str stamp, str data, str 
    def cost = data.len + item.get("points", "").len + int(item.get("width", 0)) * int(item.get("height", 0)) * 4
    if cost > 16777216 { return }
    mut kept = [{"file":file, "raw":raw, "offset":offset, "dependencies":dependencies,
-      "stamp":stamp, "source":data, "item":clone(item), "cost":cost}]
+         "stamp":stamp, "source":data, "item":clone(item), "cost":cost}]
    mut total = cost
    for entry in job.get("cache", []) {
       if kept.len >= 4 || (entry.get("file") == file &&
@@ -226,8 +225,8 @@ fn _svg_root(str data) bool {
       if c != 60 || pos + 4 >= data.len { return false }
       def tail = load8(data, pos + 4)
       return (load8(data, pos + 1) | 32) == 115 &&
-         (load8(data, pos + 2) | 32) == 118 && (load8(data, pos + 3) | 32) == 103 &&
-         (tail == 9 || tail == 10 || tail == 13 || tail == 32 || tail == 47 || tail == 62)
+      (load8(data, pos + 2) | 32) == 118 && (load8(data, pos + 3) | 32) == 103 &&
+      (tail == 9 || tail == 10 || tail == 13 || tail == 32 || tail == 47 || tail == 62)
    }
    false
 }
@@ -298,6 +297,23 @@ fn _read_more(int fd, ptr buf, int from, int limit, ptr stop) int {
    n
 }
 
+fn _large_zip(int fd, int size, ptr stop) dict {
+   ;; Most directories fit in the first tail read. Retry only within the
+   ;; ordinary preview budget and never read compressed member data to decode it.
+   for length in [262144, 8388608] {
+      def base = size - length
+      if !hexview.seek_bytes(fd, base) { return {} }
+      def ptr buffer = bytes_new_raw(length + 1)
+      if !buffer { return {} }
+      def n = _read_more(fd, buffer, 0, length - 1, stop)
+      def bytes = init_str(buffer, n == length ? n : 0)
+      if n != length { return {} }
+      def listing = archive.zip_tail_entries(bytes, base, stop)
+      if listing.contains("entries") { return _archive_listing(listing) }
+   }
+   {}
+}
+
 fn _load(str file, bool raw, int offset, ptr stop, dict job) dict {
    if offset < 0 || (!raw && offset != 0) { return {"error":"Invalid preview byte offset."} }
    ;; Do not open a FIFO, device, symlink or directory as a byte stream.
@@ -337,6 +353,22 @@ fn _load(str file, bool raw, int offset, ptr stop, dict job) dict {
    }
    def full = kind == "Image" || kind == "Archive" || kind == "Font" || kind == "Model"
    def limit = full ? (ext == ".exr" ? texture_preview.exr_input_limit : ext == ".hdr" ? rgbe.input_limit : 8388608) : initial
+   def int source_size = int(source.get("size", -1))
+   if !raw && kind == "Archive" && ext == ".zip" && stamp != "" && source_size > limit {
+      def item = _large_zip(fd, source_size, stop)
+      if atom.atomic_load(stop) != 0 { return {} }
+      if disk.source_stamp(fd) != stamp { return {"error":"File changed while reading preview."} }
+      if item.len > 0 {
+         item["bytes"] = _prefix(data, 4096)
+         item["format"] = "ZIP archive"
+         item["size"] = source_size
+         return item
+      }
+      def fallback = _fallback(data, 0, "ZIP directory exceeds the preview budget or is unsupported. Showing bytes.")
+      fallback["format"] = "ZIP archive"
+      fallback["size"] = source_size
+      return fallback
+   }
    if full && n > initial {
       def ptr large = bytes_new_raw(limit + 2)
       if !large { return {"error":"Cannot allocate preview."} }
@@ -363,7 +395,7 @@ fn _load(str file, bool raw, int offset, ptr stop, dict job) dict {
    ;; The standard identity tracks one source file, not sibling buffers.
    ;; Keep external-buffer models in the stronger private cache only.
    def share = !raw && (kind == "Image" || kind == "Model") &&
-      (!gltf || (eligible && prepared.get("_ny_preview_dependencies", "") == ""))
+   (!gltf || (eligible && prepared.get("_ny_preview_dependencies", "") == ""))
    if atom.atomic_load(stop) != 0 { return {} }
    if stamp != "" && gltf && disk.source_stamp(fd) != stamp { return {"error":"File changed while reading preview."} }
    if job.get("thumbnail_only", false) && gltf && share {
@@ -479,7 +511,7 @@ fn _webp_bounded(str data) bool {
       w = 1 + (packed & 16383)
       h = 1 + ((packed >> 14) & 16383)
    } elif _magic(data, 12, "VP8 ") && data.len >= 30 && load8(data, 23) == 157 &&
-      load8(data, 24) == 1 && load8(data, 25) == 42 {
+   load8(data, 24) == 1 && load8(data, 25) == 42 {
       w = load16(data, 26) & 16383
       h = load16(data, 28) & 16383
    }
@@ -508,7 +540,8 @@ fn _decode(str file, str model_file, dict info, int offset, int fd, str data, st
    }
    if n > limit && kind != "Audio" { return _fallback(data, offset, "File exceeds the " + to_str(limit / 1048576) + " MiB content preview limit. Showing bytes.") }
    if kind == "Archive" {
-      def item = _archive(data, ext, stop)
+      def listing = ext == ".tar" ? archive.tar_entries(data, stop) : archive.zip_entries(data, stop)
+      def item = _archive_listing(listing)
       if item.len > 0 { item["bytes"] = head return item }
    }
    elif kind == "Font" {
@@ -578,7 +611,7 @@ fn _decode(str file, str model_file, dict info, int offset, int fd, str data, st
          def w = int(pixels.get("width", 0))
          def h = int(pixels.get("height", 0))
          if w > 0 && h > 0 && w <= 32768 && h <= 32768 && w <= 16777216 / h &&
-            pixels.get("channels", 0) == 4 && pixels.get("data", "").len == w * h * 4 {
+         pixels.get("channels", 0) == 4 && pixels.get("data", "").len == w * h * 4 {
             def item = {"kind":"Image", "bytes":head, "image":pixels, "width":w, "height":h}
             if ext == ".exr" || ext == ".hdr" { item["reason"] = "HDR radiance tone-mapped to display RGBA8." }
             if anim.len>0 && anim["frames"].len>1 { item["animation"]=anim }

@@ -17,6 +17,7 @@ def sc=scene.load_scene_path("etc/labs/tests/code/probes/ui/fixtures/depth-peel-
 assert(sc.get("has_blend",false) && int(sc.get("gpu_parts_count",0))==4,"authored mixed-alpha geometry")
 def ident=mat.mat4_identity()
 assert(postfx.scene_peel_requested(sc),"production peel route requested")
+
 ;; A later ordinary draw should see the restored nearest D32. Cover the
 ;; viewport with yellow at depth 0.5 (behind both crossing front surfaces).
 def ptr v=zalloc(4*64), idx=zalloc(6*2)
@@ -30,14 +31,17 @@ store16(idx,0,6) store16(idx,2,8) store16(idx,3,10)
 def overlay=gfx.mesh_create_indexed(v,4,idx,6,{"no_cull":true,"unlit":true,"clustered":false})
 assert(is_dict(overlay),"ordinary geometry for depth restoration test")
 overlay["vc_mode"]=1
+
 fn pixel(ptr p,int x,int y) list {
    def k=4*(y*W+x)
    [int(load8(p,k)),int(load8(p,k+1)),int(load8(p,k+2)),int(load8(p,k+3))]
 }
+
 fn near(list a,list b) bool {
    for i in range(4) { if int(abs(int(a[i])-int(b[i])))>2 { return false } }
    true
 }
+
 mut int reference=0
 for frame in range(6) {
    assert(gfx.begin_frame_clear(gfx.BLACK),"begin native scene frame")
@@ -68,6 +72,7 @@ for frame in range(6) {
    elif frame==2 || frame==5 { assert(hash!=reference,"ordinary ordering or later geometry changes image") }
    else { assert(hash==reference,"repeat frame, reuse after skip and larger layer budget parity") }
 }
+
 vk.wait_idle()
 assert(gfx.mesh_destroy(overlay),"destroy ordinary geometry")
 free(idx) free(v)

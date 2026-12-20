@@ -6,7 +6,7 @@ shape ast_numeric_serialization {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.ast (parse_ast, parse_ast_snapshot)
+use core.comp.ast (parse_ast, parse_ast_snapshot)
 
 def source = "def precise = 1.2345678901234567\ndef tiny = 0.00000000012345678901234567\ndef wide = 9223372036854775807"
 def raw = __parse_ast(source)

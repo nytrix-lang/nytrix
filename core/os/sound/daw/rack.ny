@@ -8,7 +8,7 @@ use core.os.sound.daw.dynamics as dynamics
 use core.os.sound.daw.fx as processors
 use core.tbuf (i64buf_load as gi,i64buf_store as si,f64buf_load as gf,f64buf_store as sf)
 
-def list kinds=["Gain","Stereo width","DC block","Saturate","Bitcrusher","Tremolo","Ring mod","Low pass","Ladder","Comb","Chorus","Flanger","Phaser","Gate","Compressor","Pan","Formant","FDN reverb","Transient shaper","Multiband compressor","True peak limiter","Frequency shifter","Eight-band EQ","Dynamic EQ","Half-time","Beat repeat","Vintage color","Multiband lift","Diffuse reverb","Digital degrade","Rhythmic gate"]
+def list kinds=["Gain","Stereo width","DC block","Saturate","Bitcrusher","Tremolo","Ring mod","Low pass","Ladder","Comb","Chorus","Flanger","Phaser","Gate","Compressor","Pan","Formant","FDN reverb","Transient shaper","Multiband compressor","True peak limiter","Frequency shifter","Eight-band EQ","Dynamic EQ","Half-time","Beat repeat","Vintage color","Multiband lift","Diffuse reverb","Digital degrade","Rhythmic gate","High pass","Band pass","Notch","Wavefolder","Auto wah","Rotary","Octave up","Tilt EQ"]
 def list labels=["Track","Group A","Group B","Delay return","Master","Per voice","Delay send"]
 def list routes=["Serial","Parallel","Mid","Side","Low band","Middle band","High band","Feedback"]
 def int slots=4
@@ -24,15 +24,17 @@ def int legacy_channels=voices+6*legacy_voices
 def int channels=legacy_channels+6*poly_voices
 def int base=1888
 def int filters=base+channels*24
+
 ;; Append a pointer per mixer slot, not per voice. Legacy strip/filter
 ;; offsets and the four-slot stride remain identical.
 def int time_base=filters+channels*slots*16
 def int time_flag=time_base+voices*slots
 def int limit=time_flag+1
 def int voice_base=128
+
 ;; Reserve the tail beyond the plucked-string delay for the expanded
 ;; modulation followers and per-channel filter resonance state.
-def int voice_words=2096
+def int voice_words=2104
 def int legacy_voice_end=voice_base+6*legacy_voices*voice_words
 def int first=legacy_voice_end+6*poly_voices*voice_words
 def int stride=8352
@@ -68,7 +70,7 @@ fn valid(any chain,bool per_voice=false) bool {
 
 fn time_resource(ptr p,int strip,int slot) ptr {
    p && strip>=0 && strip<voices && slot>=0 && slot<slots ?
-      load64(p,8*(time_base+strip*slots+slot)) : 0
+   load64(p,8*(time_base+strip*slots+slot)) : 0
 }
 
 fn history_frames(ptr e,int strip,int slot) int {
@@ -191,14 +193,37 @@ fn _process(ptr e,int z,int kind,f64 x,f64 a,f64 b,f64 lfo,f64 hz) f64 {
    }
    if kind==6 { return x*(1.0-a*0.5*(1.0+lfo)) }
    if kind==7 { return x*lfo*a }
-   if kind==8 {
-      ;; TPT state-variable low pass. tan(w/2) is the integrator gain.
-      def angle=0.001+1.25*a*a
+   if kind==35 {
+      ;; Symmetric sine folds. A low pass after folding tames the top end.
+      return _pole(e,z,__flt_sin(x*(1.0+18.0*a)),0.035+0.93*b*b)
+   }
+   if kind==38 {
+      ;; Full-wave rectification doubles a sinusoid. Remove the DC term.
+      def f64 rectified=x<0.0 ? -x : x
+      def f64 up=rectified-_pole(e,z,rectified,65.0/hz)
+      return _pole(e,z+1,up*(1.0+2.0*a),0.025+0.95*b)
+   }
+   if kind==39 {
+      def f64 low=_pole(e,z,x,0.004+0.5*b*b)
+      return low*(1.5-a)+(x-low)*(0.5+a)
+   }
+   if kind==8 || (kind>=32 && kind<=34) || kind==36 {
+      ;; TPT state-variable outputs share the same two integrators.
+      mut f64 cut=a
+      if kind==36 {
+         def f64 peak=x<0.0 ? -x : x
+         def f64 env=_pole(e,z+2,peak,peak>gf(e,z+2) ? 320.0/hz : 9.0/hz)
+         cut=0.07+0.8*a*env/(0.08+env)
+      }
+      def angle=0.001+1.25*cut*cut
       def g=__flt_sin(angle)/__flt_sin(1.57079632679+angle)
       def d=2.0-1.9*b
       def v1=(gf(e,z)+g*(x-gf(e,z+1)))/(1.0+g*(g+d))
       def v2=gf(e,z+1)+g*v1
       sf(e,z,2.0*v1-gf(e,z)) sf(e,z+1,2.0*v2-gf(e,z+1))
+      if kind==32 { return x-d*v1-v2 }
+      if kind==33 || kind==36 { return v1*(0.5+0.5*d) }
+      if kind==34 { return x-d*v1 }
       return v2
    }
    if kind==9 {
@@ -322,6 +347,14 @@ fn run(ptr e,ptr p,int strip,f64 left,f64 right,f64 hz,int beat_frames=0,f64 bea
       } elif kind==16 {
          x=l*(amount<0.5 ? 1.0 : 2.0-2.0*amount)
          y=r*(amount>0.5 ? 1.0 : 2.0*amount)
+      } elif kind==37 {
+         ;; Rotate in the stereo plane without changing total energy.
+         def f64 phase=gf(e,z+3)
+         def f64 angle=amount*1.57079632679*__flt_sin(tau*phase)
+         def f64 c=__flt_sin(angle+1.57079632679),sn=__flt_sin(angle)
+         x=c*l-sn*r y=sn*l+c*r
+         def f64 next=phase+(0.1+9.9*rate*rate)/hz
+         sf(e,z+3,next>=1.0 ? next-1.0 : next)
       } elif kind==18 {
          _room(e,z,l,r,amount,rate,hz)
          x=gf(e,z+8) y=gf(e,z+9)

@@ -58,6 +58,7 @@ mut int overlay_changes = 0
 mut int overlay_white = 0
 mut int overlay_black = 0
 mut int changed_when_off = 0
+
 ;; Y-down orthographic projection and native readback may use different row
 ;; order. Identify the UI corner from its white checker on the raw frame.
 mut int top_white = 0
@@ -68,6 +69,7 @@ for y in range(4,28) {
       if load8(raw,((H-1-y)*W+x)*4) > 250 { bottom_white += 1 }
    }
 }
+
 def bool flipped = bottom_white > top_white
 for y in range(H) {
    for x in range(W) {
@@ -88,12 +90,15 @@ for y in range(H) {
       if load8(raw,at)!=load8(again,at) || load8(raw,at+1)!=load8(again,at+1) || load8(raw,at+2)!=load8(again,at+2) { changed_when_off += 1 }
    }
 }
+
 print(["FXAA pixels",changed,softened,flat_changes,overlay_changes,overlay_white,overlay_black,changed_when_off])
+
 if MSAA_TEST {
    assert(changed == 0 && softened == 0,"unsupported multisample target remains unchanged")
 } else {
    assert(softened>40 && changed>40 && changed<W*H/4,"FXAA changes hard edges, not the entire framebuffer")
 }
+
 assert(flat_changes==0,"flat scene stays unchanged")
 assert(overlay_changes==0 && overlay_white>200 && overlay_black>200,"UI is crisp and unaffected")
 assert(changed_when_off==0,"disabling restores original scene exactly")

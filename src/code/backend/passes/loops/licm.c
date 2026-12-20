@@ -411,7 +411,8 @@ static bool licm_float_memory_address_component(const nyr_func_t *f,
 
 static bool licm_uses_stay_in_loop(const nyr_use_def_t *uses,
                                    const nyr_func_t *f, const nyr_cfg_t *cfg,
-                                   const bool *in_loop, int value) {
+                                   const bool *in_loop, size_t preheader,
+                                   size_t insert_at, int value) {
   if (!uses || !f || !cfg || !in_loop || value < 0 ||
       (size_t)value >= uses->value_count)
     return false;
@@ -419,8 +420,13 @@ static bool licm_uses_stay_in_loop(const nyr_use_def_t *uses,
        ++use) {
     size_t user = uses->users[use];
     if (user >= f->len || !cfg->inst_block ||
-        cfg->inst_block[user] >= cfg->block_count ||
-        !in_loop[cfg->inst_block[user]])
+        cfg->inst_block[user] >= cfg->block_count)
+      return false;
+    size_t user_block = cfg->inst_block[user];
+    if (in_loop[user_block])
+      continue;
+    if (f->data[user].op == NYIR_PHI || user_block == preheader ||
+        user < insert_at || !nyr_cfg_dominates(cfg, preheader, user_block))
       return false;
   }
   return true;
@@ -725,7 +731,8 @@ static bool licm_candidate(
    * remains on a path that reaches that preheader (for example, a dispatch
    * comparison before a loop selected as the hoist target).
    */
-  if (!licm_uses_stay_in_loop(uses, f, cfg, in_loop, in->dst))
+  if (!licm_uses_stay_in_loop(uses, f, cfg, in_loop, preheader, insert_at,
+                              in->dst))
     return false;
   unsigned effects = nyr_effective_effects(in);
   bool direct_symbol_slot_read =
@@ -1325,14 +1332,42 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
     return false;
   }
 
-  for (size_t latch = 0; latch < cfg.block_count; ++latch) {
-    for (size_t e = cfg.succ_offsets[latch]; e < cfg.succ_offsets[latch + 1];
-         ++e) {
-      size_t header = cfg.succ_blocks[e];
-      if (!nyr_cfg_is_backedge(&cfg, latch, header) ||
-          !nyr_cfg_natural_loop_blocks(&cfg, latch, header, in_loop,
-                                       cfg.block_count))
+  for (size_t header = 0; header < cfg.block_count; ++header) {
+    size_t latch = SIZE_MAX;
+    size_t latch_count = 0;
+    memset(in_loop, 0, cfg.block_count * sizeof(*in_loop));
+    for (size_t p = cfg.pred_offsets[header]; p < cfg.pred_offsets[header + 1];
+         ++p) {
+      size_t lp = cfg.pred_blocks[p];
+      if (!nyr_cfg_is_backedge(&cfg, lp, header))
         continue;
+      if (latch_count == 0) {
+        if (!nyr_cfg_natural_loop_blocks(&cfg, lp, header, in_loop,
+                                         cfg.block_count))
+          continue;
+        latch = lp;
+        latch_count = 1;
+      } else {
+        bool *tmp = calloc(cfg.block_count, sizeof(*tmp));
+        if (!tmp) {
+          free(in_loop);
+          licm_shared_free(&shared);
+          nyr_cfg_free(&cfg);
+          nyr_scev_free(&scev);
+          return false;
+        }
+        if (nyr_cfg_natural_loop_blocks(&cfg, lp, header, tmp,
+                                        cfg.block_count)) {
+          for (size_t b = 0; b < cfg.block_count; ++b)
+            in_loop[b] |= tmp[b];
+          latch_count++;
+        }
+        free(tmp);
+      }
+    }
+    if (latch_count == 0)
+      continue;
+    {
       size_t preheader = SIZE_MAX;
       if (!licm_find_preheader(&cfg, in_loop, header, &preheader)) {
         if (nyr_licm_trace_enabled())
@@ -1406,12 +1441,14 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
         scev_ready = true;
       }
       bool positive_trip = false;
-      for (size_t si = 0; si < scev.count; ++si) {
-        const nyr_scev_loop_t *sl = &scev.loops[si];
-        if (sl->header_block == header && sl->latch_block == latch &&
-            sl->trip_count_known && sl->trip_count > 0) {
-          positive_trip = true;
-          break;
+      if (latch_count == 1) {
+        for (size_t si = 0; si < scev.count; ++si) {
+          const nyr_scev_loop_t *sl = &scev.loops[si];
+          if (sl->header_block == header && sl->latch_block == latch &&
+              sl->trip_count_known && sl->trip_count > 0) {
+            positive_trip = true;
+            break;
+          }
         }
       }
       if (nyr_licm_trace_enabled())
@@ -1493,9 +1530,10 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
                 licm_load_in_bounds(f, defs, facts, &scev, i, in);
             trap_equivalent_read =
                 trap_equivalent_read ||
-                (is_may_trap && licm_trap_equivalent_read(
-                                   &cfg, in_loop, header, latch, preheader,
-                                   block, in->op == NYIR_CALL, positive_trip));
+                (is_may_trap && latch_count == 1 &&
+                 licm_trap_equivalent_read(&cfg, in_loop, header, latch,
+                                           preheader, block,
+                                           in->op == NYIR_CALL, positive_trip));
             bool stable_managed_read = false;
             if (readonly_tbuf_enabled &&
                 (!loop_has_call || loop_calls_only_tbuf_len)) {
@@ -1518,7 +1556,7 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
                  */
                 if (header_load) {
                   trap_equivalent_read =
-                      block == header &&
+                      latch_count == 1 && block == header &&
                       licm_tbuf_header_prefix_safe(f, &cfg, block, i) &&
                       licm_trap_equivalent_read(
                           &cfg, in_loop, header, latch, preheader, block,

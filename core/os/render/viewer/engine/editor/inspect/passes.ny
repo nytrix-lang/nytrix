@@ -18,6 +18,7 @@ def list _shading=[
    ["gi","Indirect light","shading gi","Indirect","Indirect lighting view"],
    ["wireframe","Wireframe","shading wireframe","Wireframe","Triangle edges"]
 ]
+
 ;; ID, full label, group, description, viewport-aligned, compact label.
 def list _targets=[
    ["scene_color","Scene color","Scene output","After scene AA, before editor overlays",true,"Scene color"],
@@ -40,7 +41,9 @@ mut bool _focus_search=false
 mut str _list_focus=""
 
 fn selected_id() str { _selected }
+
 fn active() bool { _selected.len>0 }
+
 fn selector_open() bool { _open && gui.any_popup_open() }
 
 fn _shading_index(bool wire,int display) int { wire ? 5 : int(clamp(display,0,4)) }
@@ -73,9 +76,9 @@ fn _format(int format) str {
 
 fn _valid(any target) bool {
    is_dict(target) && is_int(target.get("texture")) && is_int(target.get("width")) &&
-      is_int(target.get("height")) && is_int(target.get("format")) &&
-      int(target.get("texture",-1))>0 && int(target.get("texture",-1))<1024 &&
-      int(target.get("width",0))>0 && int(target.get("height",0))>0 && _format(int(target.get("format",0))).len>0
+   is_int(target.get("height")) && is_int(target.get("format")) &&
+   int(target.get("texture",-1))>0 && int(target.get("texture",-1))<1024 &&
+   int(target.get("width",0))>0 && int(target.get("height",0))>0 && _format(int(target.get("format",0))).len>0
 }
 
 fn catalog_for(dict resources,bool capture_supported) list {
@@ -83,7 +86,7 @@ fn catalog_for(dict resources,bool capture_supported) list {
    mut list rows=[]
    for entry in _shading {
       rows=rows.append({"id":entry[0],"label":entry[1],"short":entry[3],"group":"Shading views","action":entry[2],
-         "description":entry[4],"available":true,"ready":true,"target":false})
+            "description":entry[4],"available":true,"ready":true,"target":false})
    }
    for entry in _targets {
       def resource=resources.get(entry[0],{})
@@ -91,12 +94,12 @@ fn catalog_for(dict resources,bool capture_supported) list {
       def bool available=ready || (entry[0]=="scene_color" && capture_supported)
       def format=ready ? _format(int(resource.get("format"))) : ""
       def detail=ready ? to_str(resource.get("width"))+" x "+to_str(resource.get("height"))+" | "+format :
-         (available ? "Capture on select" : "Not produced this frame")
+      (available ? "Capture on select" : "Not produced this frame")
       rows=rows.append({"id":entry[0],"label":entry[1],"short":entry[5],"group":entry[2],"description":entry[3],"viewport":entry[4],
-         "action":"","available":available,"ready":ready,"target":true,
-         "texture":ready ? int(resource.get("texture")) : -1,
-         "width":ready ? int(resource.get("width")) : 0,"height":ready ? int(resource.get("height")) : 0,
-         "format":format,"detail":detail})
+            "action":"","available":available,"ready":ready,"target":true,
+            "texture":ready ? int(resource.get("texture")) : -1,
+            "width":ready ? int(resource.get("width")) : 0,"height":ready ? int(resource.get("height")) : 0,
+            "format":format,"detail":detail})
    }
    rows
 }

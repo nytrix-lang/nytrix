@@ -1,0 +1,488 @@
+shape optcheck_kernel_crypto_arx_rounds {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle optcheck kernel-family crypto arx rotate wrap xor]
+  template ny-test-case
+  flags_matrix "-O0 --color=never; -O3 --color=never; --native-only -O0 --color=never; --native-only -O3 --color=never; --native-backend=llvm --jit --jit-engine=mcjit --color=never"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+;; Adversarial ARX (add-rotate-xor) differential for the cryptographic-rounds
+;; transform family.  Four 32-bit lanes seeded with edge words (0, 0xFFFFFFFF)
+;; run 48 rounds of wrapping adds, xor, and data-dependent rotations over a
+;; masked 32-bit domain.  Legality bar: reassociation may not assume unmasked
+;; wrapping behavior, rotations may not be strengthened past their masking,
+;; and the round-count-dependent rotate amount must not be hoisted out of the
+;; round loop.
+
+fn rotr32(int value, int amount) int {
+   ((value >> amount) | (value << (32 - amount))) & 0xFFFFFFFF
+}
+
+fn run() int {
+   mut a = 0
+   mut b = 0xFFFFFFFF
+   mut c = 0x01234567
+   mut d = 0x89ABCDEF
+   mut round = 0
+   while round < 48 {
+      def t = (d + round + 0x9E3779B9) & 0xFFFFFFFF
+      d = c
+      c = b
+      b = (a + rotr32(t, 7) + b) & 0xFFFFFFFF
+      a = t ^ 0xFFFFFFFF
+      ;; Data-dependent rotate amount: constant only within one round.
+      b = b ^ rotr32(a, (round & 15) + 1)
+      round = round + 1
+   }
+   ((a + (b * 3) + (c * 5) + (d * 7)) & 0xFFFFFFFF)
+}
+
+def checksum = run()
+print("checksum=", checksum)
+assert(checksum == 1942488320, "ARX rounds checksum")
+NY
+}
+
+shape optcheck_kernel_family_combined {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle optcheck kernel-family numeric crypto mutation alias]
+  template ny-test-case
+  flags_matrix "-O0 --color=never; -O3 --color=never; --native-only -O0 --color=never; --native-only -O3 --color=never; --native-backend=llvm --jit --jit-engine=mcjit --color=never"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+mut effect_calls = 0
+
+fn effectful_tick(int value) int {
+  effect_calls += 1
+  value * effect_calls
+}
+
+fn effectful_loop_kernel() int {
+  mut total = 0
+  mut i = 0
+  while i < 17 {
+    total += effectful_tick(i)
+    i += 1
+  }
+  total + effect_calls
+}
+
+fn reduction_kernel() int {
+  def divisors = [3, 0, -2, 5, 0, 7, 1, -4]
+  mut acc = 0
+  mut hi = 2305843009213693951
+  mut lo = -2305843009213693951
+  mut i = 0
+  while i < 64 {
+    hi -= 1
+    lo += 1
+    acc = (acc ^ (hi + lo)) + 31
+    if (i & 1) == 1 { acc += 7 }
+    def d = divisors[i & 7]
+    if d != 0 { acc += 120000 / d } else { acc += 17 }
+    i += 1
+  }
+  acc
+}
+
+fn list_mutation_kernel() int {
+  mut xs = []
+  mut i = 0
+  while i < 32 {
+    xs = append(xs, (i * 37 + 11) & 0xFFFF)
+    i += 1
+  }
+  mut acc = 0
+  mut j = 0
+  while j < 32 {
+    xs[j] = (xs[j] * 7 + j) & 0xFFFF
+    acc = (acc + xs[j]) & 0xFFFFFFFF
+    if j == 15 {
+      xs = append(xs, 65535)
+      acc = (acc + xs.len()) & 0xFFFFFFFF
+    }
+    j += 1
+  }
+  acc = (acc + xs[32]) & 0xFFFFFFFF
+  acc
+}
+
+fn alias_kernel() int {
+  mut xs = [1, 2, 3, 4]
+  def alias = xs
+  alias[1] = 20
+  xs = append(xs, 5)
+  assert(xs.len() == 5 && alias.len() == 4,
+         "copy-on-write lengths remain independent")
+  assert(xs[1] == 2 && alias[1] == 20,
+         "copy-on-write indexed stores remain independent")
+  xs[3] = 40
+  assert(xs[3] == 40 && alias[3] == 4,
+         "later mutation preserves the original alias")
+  xs[0] + xs[1] + xs[2] + xs[3] + xs[4] +
+      alias[0] + alias[1] + alias[2] + alias[3]
+}
+
+fn rotr32(int value, int amount) int {
+  ((value >> amount) | (value << (32 - amount))) & 0xFFFFFFFF
+}
+
+fn crypto_kernel() int {
+  mut a = 0
+  mut b = 0xFFFFFFFF
+  mut c = 0x01234567
+  mut d = 0x89ABCDEF
+  mut round = 0
+  while round < 48 {
+    def t = (d + round + 0x9E3779B9) & 0xFFFFFFFF
+    d = c
+    c = b
+    b = (a + rotr32(t, 7) + b) & 0xFFFFFFFF
+    a = t ^ 0xFFFFFFFF
+    b = b ^ rotr32(a, (round & 15) + 1)
+    round += 1
+  }
+  (a + (b * 3) + (c * 5) + (d * 7)) & 0xFFFFFFFF
+}
+
+def reduction = reduction_kernel()
+def mutation = list_mutation_kernel()
+def aliasing = alias_kernel()
+def crypto = crypto_kernel()
+def effects = effectful_loop_kernel()
+print("kernels=", reduction, ",", mutation, ",", aliasing, ",", crypto,
+      ",", effects)
+assert(reduction == 891616, "combined reduction checksum")
+assert(mutation == 196992, "combined list mutation checksum")
+assert(aliasing == 79, "combined alias checksum")
+assert(crypto == 1942488320, "combined crypto checksum")
+assert(effects == 1649 && effect_calls == 17,
+       "effectful loop calls stay ordered and observable")
+NY
+}
+
+shape optcheck_kernel_list_alias_cow {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle optcheck kernel-family list alias copy-on-write]
+  template ny-test-case
+  flags_matrix "-O0 --color=never; -O3 --color=never; --native-only -O0 --color=never; --native-only -O3 --color=never; --native-backend=llvm --jit --jit-engine=mcjit --color=never"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+;; Sweep list sizes around buffer growth boundaries. The compiler's bounded
+;; append-to-fill rewrite must publish the final logical length before aliases
+;; are observed and xs is repeatedly grown.
+fn run() int {
+   mut checksum = 0
+   mut n = 1
+   while n <= 513 {
+      mut xs = []
+      mut i = 0
+      while i < n {
+         xs = append(xs, i)
+         i += 1
+      }
+      ;; The zero at index zero must not make a typed buffer look like an
+      ;; empty C string at either length API boundary.
+      assert(xs.len() == n, "zero-leading list method length")
+      assert(len(xs) == n, "zero-leading list builtin length")
+      def alias = xs
+      mut j = 0
+      while j < n {
+         alias[j] = j * 7 + 3
+         xs = append(xs, 1000 + j)
+         j += 1
+      }
+      mut sum = xs.len() * 100000 + alias.len() * 1000
+      j = 0
+      while j < alias.len() {
+         sum += alias[j]
+         j += 1
+      }
+      j = n
+      while j < xs.len() {
+         sum += xs[j]
+         j += 1
+      }
+      def expected = 201999 * n + 4 * n * n
+      assert(sum == expected,
+         "copy-on-write length at growth boundary: n=" + to_str(n) +
+         " sum=" + to_str(sum) + " expected=" + to_str(expected) +
+         " xs_len=" + to_str(xs.len()) + " alias_len=" + to_str(alias.len()))
+      checksum += sum
+      n += 1
+   }
+   checksum
+}
+
+def checksum = run()
+print("checksum=", checksum)
+assert(checksum == 26812284435, "copy-on-write growth-boundary checksum")
+NY
+}
+
+shape entry_fill_preserves_observable_globals {
+  family "runtime-native"
+  generator "native"
+  features [native nyir optcheck list globals alias capture]
+  template ny-test-case
+  flags_matrix "-O0; -O3; --native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+mut int private_index = 0
+mut list<int> private_values = []
+while private_index < 17 {
+   private_values = append(private_values, private_index * 3)
+   private_index += 1
+}
+assert(private_index == 17 && len(private_values) == 17,
+   "private entry fill publishes its counter and logical length")
+assert(private_values[0] == 0 && private_values[16] == 48,
+   "private typed entry fill preserves its element representation")
+
+mut list<int> reset_values = []
+mut int reset_index = 0
+while reset_index < 11 {
+   reset_values = append(reset_values, reset_index * 7)
+   reset_index += 1
+}
+reset_index = 0
+while reset_index < 11 {
+   assert(reset_values[reset_index] == reset_index * 7,
+      "reusing a fill counter preserves its reset and subsequent reads")
+   reset_index += 1
+}
+assert(reset_index == 11, "reset counter loop terminates at its original bound")
+
+mut list<int> recurrent_values = []
+mut int recurrent_index = 0
+while recurrent_index < 7 {
+   recurrent_values = append(recurrent_values, 0)
+   recurrent_index += 1
+}
+recurrent_index = 0
+while recurrent_index < 7 {
+   mut local_value = 0
+   mut local_index = 0
+   while local_index < 3 {
+      local_value += 1
+      local_index += 1
+   }
+   recurrent_values[recurrent_index] = local_value
+   recurrent_index += 1
+}
+assert(recurrent_values[0] == 3 && recurrent_values[6] == 3,
+   "indexed stores preserve values computed by local scalar recurrences")
+
+mut int captured_index = 0
+mut list<int> captured_values = []
+fn observe_captured() int { captured_index + len(captured_values) }
+while captured_index < 9 {
+   captured_values = append(captured_values, captured_index)
+   captured_index += 1
+   assert(observe_captured() == captured_index * 2,
+      "called functions observe the same mutable scalar and list cells")
+}
+assert(observe_captured() == 18 && captured_values[8] == 8,
+   "captured entry bindings remain shared after the loop")
+
+mut int addressed = 7
+def address = &addressed
+addressed += 4
+assert(load64(address) == 11,
+   "address-taken entry bindings retain their storage identity")
+
+mut int closed_over = 0
+def read_closure = fn() { return closed_over }
+closed_over += 23
+assert(read_closure() == 23,
+   "entry-frame optimization preserves closure capture")
+NY
+}
+
+shape optcheck_kernel_list_index_mutation {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle optcheck kernel-family list index mutation bounds growth]
+  template ny-test-case
+  flags_matrix "-O0 --color=never; -O3 --color=never; --native-only -O0 --color=never; --native-only -O3 --color=never; --native-backend=llvm --jit --jit-engine=mcjit --color=never"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+;; Adversarial list/index-loop differential for the dynamic-list transform
+;; family.  The kernel indexes, stores, and grows one list while observing a
+;; saved length: optimizers may eliminate bounds checks only when the proof
+;; covers the mid-loop growth (an append at j == 15 keeps every later index
+;; in range), and may not cache element values across the indexed stores.
+;; Aliased-binding observation of indexed stores and post-append growth is
+;; deliberately out of scope for this fixture and remains a separate
+;; optimizer investigation.
+
+fn run() int {
+   mut xs = []
+   mut i = 0
+   while i < 32 {
+      xs = append(xs, (i * 37 + 11) & 0xFFFF)
+      i += 1
+   }
+   def saved = xs.len()
+   assert(saved == 32, "post-append length")
+   mut acc = 0
+   mut j = 0
+   while j < 32 {
+      xs[j] = (xs[j] * 7 + j) & 0xFFFF
+      ;; The read must observe this loop's own store, not a cached value.
+      acc = (acc + xs[j]) & 0xFFFFFFFF
+      if j == 15 {
+         xs = append(xs, 65535)
+         acc = (acc + xs.len()) & 0xFFFFFFFF
+      }
+      j = j + 1
+   }
+   assert(xs.len() == 33, "growth observed")
+   acc = (acc + xs[32]) & 0xFFFFFFFF
+   acc
+}
+
+def checksum = run()
+print("checksum=", checksum)
+;; Sum(260*j + 77, j=0..31), plus the growth length and appended value.
+assert(checksum == 196992, "list kernel checksum")
+NY
+}
+
+shape optcheck_kernel_recursive_constant {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle optcheck kernel-family recursion constant arguments overflow masked]
+  template ny-test-case
+  flags_matrix "-O0 --color=never; -O3 --color=never; --native-only -O0 --color=never; --native-only -O3 --color=never; --native-backend=llvm --jit --jit-engine=mcjit --color=never"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+;; Recursive constant-call kernel with explicit 32-bit wrapping. The constant
+;; depth and edge seeds exercise specialization without permitting unbounded
+;; recursion or signed-overflow assumptions.
+fn rec_mix(int depth, int seed) int {
+   if depth <= 0 { return (seed ^ 0xA5A5A5A5) & 0xFFFFFFFF }
+   def left = rec_mix(depth - 1, (seed * 33 + depth) & 0xFFFFFFFF)
+   def right = rec_mix(depth - 1, (seed ^ (depth * 0x9E3779B9)) & 0xFFFFFFFF)
+   (((left * 5 + right * 3 + depth) ^ (left >> (depth & 7))) & 0xFFFFFFFF)
+}
+
+mut checksum = 0
+mut seed = 0
+while seed < 8 {
+   checksum = (checksum + rec_mix(8, seed * 0x1F123BB5)) & 0xFFFFFFFF
+   seed += 1
+}
+print("checksum=", checksum)
+assert(checksum == 3979291040, "recursive constant checksum")
+NY
+}
+
+shape optcheck_kernel_reduction_overflow {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle optcheck kernel-family reduction xor trap-guard branch]
+  template ny-test-case
+  flags_matrix "-O0 --color=never; -O3 --color=never; --native-only -O0 --color=never; --native-only -O3 --color=never; --native-backend=llvm --jit --jit-engine=mcjit --color=never"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+;; Adversarial integer-reduction differential for the reduction transform
+;; family.  The checksum folds an xor tree over opposing high-bit counters,
+;; a loop-invariant branch the optimizer may unswitch, and a division whose
+;; zero-divisor trap is owned by a dominating guard fed from runtime data.
+;; Optimizers may unswitch or specialize, but may not reorder the xor/add
+;; chain across the branch, speculate the guarded division (the divisor is
+;; zero twice), or drop the known-answer assertion.
+
+fn run() int {
+   ;; Known-answer guard so a broken reduction cannot pass silently.
+   def probe = [1, 2, 3, 4]
+   mut probe_sum = 0
+   mut p = 0
+   while p < 4 {
+      probe_sum += probe[p] * (p + 1)
+      p += 1
+   }
+   assert(probe_sum == 30, "known-answer reduction")
+
+   def divisors = [3, 0, -2, 5, 0, 7, 1, -4]
+   mut acc = 0
+   mut hi = 2305843009213693951
+   mut lo = -2305843009213693951
+   mut i = 0
+   while i < 64 {
+      hi = hi - 1
+      lo = lo + 1
+      acc = (acc ^ (hi + lo)) + 31
+      ;; Loop-invariant condition: legal to unswitch, illegal to reorder
+      ;; across the reduction chain.
+      if (i & 1) == 1 {
+         acc = acc + 7
+      }
+      ;; The divisor is zero for i = 1 and i = 4; the guard owns the trap.
+      def d = divisors[i & 7]
+      if d != 0 { acc = acc + 120000 / d } else { acc = acc + 17 }
+      i += 1
+   }
+   acc
+}
+
+def checksum = run()
+print("checksum=", checksum)
+assert(checksum == 891616, "reduction checksum")
+NY
+}
+
+shape optcheck_kernel_strided_numeric {
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle optcheck kernel-family strided numeric bounds mutation]
+  template ny-test-case
+  flags_matrix "-O0 --color=never; -O3 --color=never; --native-only -O0 --color=never; --native-only -O3 --color=never; --native-backend=llvm --jit --jit-engine=mcjit --color=never"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+;; Interleaved lanes force a stride-two access pattern. Each iteration writes
+;; both streams and reads them back; bounds-sensitive loop transforms must
+;; preserve the lane pairing and the final odd/even boundary values.
+mut values = []
+mut i = 0
+while i < 64 {
+   values = append(values, (i * 29 + 7) & 0xFFFF)
+   i += 1
+}
+
+mut checksum = 0
+mut lane = 0
+while lane < 32 {
+   def even_index = lane * 2
+   def odd_index = even_index + 1
+   def even = (values[even_index] * 3 + lane) & 0xFFFF
+   def odd = (values[odd_index] * 5 - lane) & 0xFFFF
+   values[even_index] = even
+   values[odd_index] = odd
+   checksum = (checksum + values[even_index] * 7 + values[odd_index] * 11) & 0xFFFFFFFF
+   lane += 1
+}
+checksum = (checksum + values[0] + values[63]) & 0xFFFFFFFF
+print("checksum=", checksum)
+assert(checksum == 2261608, "strided numeric checksum")
+NY
+}

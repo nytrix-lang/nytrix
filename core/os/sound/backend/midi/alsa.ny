@@ -68,6 +68,7 @@ def _O_RDONLY = 0
 def _O_NONBLOCK = 0x800
 def _O_CLOEXEC = 0x80000
 def _POLLIN = 1
+
 ;; ALSA returns variable-length SysEx alongside fixed-size events. A small
 ;; read buffer can leave a large event queued indefinitely (EAGAIN).
 def _READ_BUF = 65536
@@ -233,7 +234,7 @@ fn _event_time(any client,any buffer,int off) list {
    "Convert a kernel arrival timestamp into the monotonic-ns domain."
    def queue=int(client.get("timestamp_queue",-1))
    if queue>=0 && load8(buffer,off+3)==queue &&
-      (load8(buffer,off+1)&_TIME_STAMP_REAL)!=0 {
+   (load8(buffer,off+1)&_TIME_STAMP_REAL)!=0 {
       def int seconds=load32(buffer,off+4)
       def int nanos=load32(buffer,off+8)
       if nanos<1000000000 {

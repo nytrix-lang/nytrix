@@ -44,7 +44,7 @@ use core.os.net.tls13 (tls13_random_bytes, tls13_client_hello_quic,
    tls13_parse_encrypted_extensions, tls13_parse_certificate,
    tls13_parse_certificate_verify, tls13_parse_finished,
    tls13_verify_certificate_verify, tls13_verify_finished,
-   tls13_derive_application_keys, tls13_finished_data)
+   tls13_derive_application_keys, tls13_finished_data, _t_normalize_roots)
 use core.os.net.x509 (x509_parse_der, x509_verify_chain_with_roots,
    x509_load_system_roots)
 use core.math.public_key.ecc.montgomery (x25519_clamp, x25519_public_key,
@@ -153,7 +153,12 @@ fn quic_derive_packet_keys(int suite,list traffic_secret) dict {
    def key=hkdf_expand_label(hash,traffic_secret,"quic key",[],key_len)
    def iv=hkdf_expand_label(hash,traffic_secret,"quic iv",[],12)
    def hp=hkdf_expand_label(hash,traffic_secret,"quic hp",[],key_len)
-   if key.len!=key_len||iv.len!=12||hp.len!=key_len { return {"ok":false,"error":NET_EPROTO} }
+   if key.len!=key_len||iv.len!=12||hp.len!=key_len {
+      _=v_zeroize(key)
+      _=v_zeroize(iv)
+      _=v_zeroize(hp)
+      return {"ok":false,"error":NET_EPROTO}
+   }
    {"ok":true,"suite":suite,"key":key,"iv":iv,"hp":hp}
 }
 
@@ -716,28 +721,40 @@ fn quic_tls_client_state_new(str host,list destination_cid,list source_cid) dict
 fn quic_tls_accept_server_hello(dict state,list message) dict {
    if to_str(state.get("stage",""))!="wait_server_hello" { return {"ok":false,"error":NET_EPROTO,"state":state} }
    def parsed_message=tls13_handshake_message(message)
-   if !parsed_message.get("ok",false)||int(parsed_message.get("type",-1))!=2 { return {"ok":false,"error":NET_EPROTO,"state":state} }
+   if !parsed_message.get("ok",false)||int(parsed_message.get("type",-1))!=2 {
+      return _quic_tls_server_hello_error(state,NET_EPROTO)
+   }
    def server_hello=tls13_parse_server_hello(parsed_message.get("body",[]))
-   if !server_hello.get("ok",false)||server_hello.get("hrr",false)||int(server_hello.get("group",-1))!=29 { return {"ok":false,"error":NET_EUNSUP,"state":state} }
+   if !server_hello.get("ok",false)||server_hello.get("hrr",false)||int(server_hello.get("group",-1))!=29 {
+      return _quic_tls_server_hello_error(state,NET_EUNSUP)
+   }
    def client=state.get("client",dict())
    mut private=client.get("ephemeral_private",[])
    def shared=x25519_derive_shared(private,server_hello.get("key_share",[]))
    private=v_zeroize(private)
    client["ephemeral_private"]=private
-   if shared.len!=32 { shared=v_zeroize(shared) return {"ok":false,"error":NET_EPROTO,"state":state} }
+   if shared.len!=32 { _=v_zeroize(shared) return _quic_tls_server_hello_error(state,NET_EPROTO) }
    def transcript=net_cat(state.get("transcript",[]),message)
    def suite=int(server_hello.get("suite",0))
    def transcript_hash=suite==4866?sha384_bytes(transcript):sha256_bytes(transcript)
    def keys=tls13_derive_handshake_keys(suite,shared,transcript_hash)
    shared=v_zeroize(shared)
-   if !keys.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"state":state} }
+   if !keys.get("ok",false) { return _quic_tls_server_hello_error(state,NET_EPROTO) }
+   state["handshake_keys"]=keys
    def server_packet_keys=quic_derive_packet_keys(suite,keys.get("server_hs_secret",[]))
    def client_packet_keys=quic_derive_packet_keys(suite,keys.get("client_hs_secret",[]))
    if !server_packet_keys.get("ok",false)||!client_packet_keys.get("ok",false) {
-      return {"ok":false,"error":NET_EPROTO,"state":state}
+      _quic_wipe_packet_keys(server_packet_keys)
+      _quic_wipe_packet_keys(client_packet_keys)
+      return _quic_tls_server_hello_error(state,NET_EPROTO)
    }
    ;; TLS record keys use the raw "key"/"iv" labels. QUIC packet protection
    ;; requires the distinct "quic key"/"quic iv" derivations.
+   _=v_zeroize(keys.get("early_secret",[]))
+   _=v_zeroize(keys.get("server_key",[]))
+   _=v_zeroize(keys.get("server_iv",[]))
+   _=v_zeroize(keys.get("client_key",[]))
+   _=v_zeroize(keys.get("client_iv",[]))
    keys["server_key"]=server_packet_keys.get("key",[])
    keys["server_iv"]=server_packet_keys.get("iv",[])
    keys["client_key"]=client_packet_keys.get("key",[])
@@ -751,6 +768,16 @@ fn quic_tls_accept_server_hello(dict state,list message) dict {
    state["server_hello"]=message
    state["stage"]="wait_encrypted_extensions"
    {"ok":true,"error":NET_OK,"state":state,"stage":state["stage"],"suite":suite}
+}
+
+fn _quic_wipe_packet_keys(dict keys) {
+   _=v_zeroize(keys.get("key",[]))
+   _=v_zeroize(keys.get("iv",[]))
+   _=v_zeroize(keys.get("hp",[]))
+}
+
+fn _quic_tls_server_hello_error(dict state,int code) dict {
+   {"ok":false,"error":code,"tls_stage":"wait_server_hello","state":_quic_tls_zeroize_state(state)}
 }
 
 fn _quic_tls_hash(int suite,list transcript) list<int> {
@@ -795,7 +822,7 @@ fn quic_tls_accept_handshake_message(dict state,list message,list roots=[],str h
       def certmsg=tls13_parse_certificate(body)
       if !certmsg.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"state":state} }
       def certificate_der=certmsg.get("certificates",[])
-      if certificate_der.len==0||certificate_der.len>8||roots.len==0||host.len==0 {
+      if certificate_der.len==0||certificate_der.len>8||host.len==0 {
          return {"ok":false,"error":NET_EINVAL,"state":state}
       }
       mut list<dict> chain=[]
@@ -806,7 +833,9 @@ fn quic_tls_accept_handshake_message(dict state,list message,list roots=[],str h
          chain=chain.append(parsed_cert)
          cert_index+=1
       }
-      def verified=x509_verify_chain_with_roots(chain,roots,host)
+      def trust=_t_normalize_roots(roots)
+      if !trust.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"state":state} }
+      def verified=x509_verify_chain_with_roots(chain,trust.get("roots",[]),host,0,"tls_server")
       if !verified.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"state":state,"certificate":verified} }
       def leaf=chain[0]
       state["leaf_certificate"]=leaf

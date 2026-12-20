@@ -31,6 +31,9 @@ fn ftp_parse_reply(str raw) dict {
       mut end = pos
       while end + 1 < raw.len && !(load8(raw, end) == 13 && load8(raw, end + 1) == 10) { end += 1 }
       if end + 1 >= raw.len { return {"ok": false, "error": NET_EPROTO, "code": 0, "lines": []} }
+      ;; Keep direct parser calls consistent with _ftp_read_reply's 4096-byte
+      ;; per-line input bound.
+      if end - pos > 4096 { return {"ok": false, "error": NET_EOVERFLOW, "code": 0, "lines": []} }
       def line = _substr(raw, pos, end)
       if line.len < 4 { return {"ok": false, "error": NET_EPROTO, "code": 0, "lines": []} }
       mut current = 0
@@ -117,6 +120,10 @@ fn ftp_command(dict session, str command, str argument="") dict {
    (argument.len > 0 && verb == "QUIT") {
       return {"ok": false, "error": NET_EINVAL, "code": 0, "session": session}
    }
+   if !session.get("secure",false) && !session.get("allow_plaintext",false) &&
+      !(verb=="AUTH" && upper(strip(argument))=="TLS") && verb!="QUIT" {
+      return {"ok":false,"error":NET_EPROTO,"code":0,"session":session}
+   }
    def sent=netline_write(session,verb+(argument.len>0?" "+argument:""))
    if !sent.get("ok",false) { _ = ftp_close(session) return {"ok": false, "error": NET_EIO, "code": 0, "session": session} }
    def reply = _ftp_read_reply(sent.get("session",session))
@@ -128,6 +135,9 @@ fn ftp_command(dict session, str command, str argument="") dict {
 
 fn ftp_login(dict session, str user, str password) dict {
    "Authenticate with USER/PASS; password is not returned in the result."
+   if !session.get("secure",false) && !session.get("allow_plaintext",false) {
+      return {"ok":false,"error":NET_EPROTO,"session":session}
+   }
    if net_has_ctl(user) || net_has_ctl(password) { return {"ok": false, "error": NET_EINVAL, "session": session} }
    def u = ftp_command(session, "USER", user)
    if !u.get("ok", false) { return u }
@@ -247,6 +257,9 @@ fn ftp_port_argument(str ipv4, int port) str {
 
 fn _ftp_transfer(dict session, str command, str name, str upload="", int max_bytes=FTP_MAX_FILE) dict {
    if max_bytes <= 0 || max_bytes > FTP_MAX_FILE { return {"ok": false, "error": NET_EINVAL, "session": session, "body": ""} }
+   if !session.get("secure",false) && !session.get("allow_plaintext",false) {
+      return {"ok":false,"error":NET_EPROTO,"session":session,"body":""}
+   }
    if (command == "RETR" || command == "STOR") && (name.len == 0 || net_has_ctl(name)) { return {"ok": false, "error": NET_EINVAL, "session": session, "body": ""} }
    mut p={"ok":false,"session":session,"data_fd":-1}
    if session.get("active",false) { p={"ok":true,"session":session,"data_fd":-1} }

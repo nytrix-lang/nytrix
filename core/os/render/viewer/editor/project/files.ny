@@ -55,8 +55,8 @@ fn _stat(int fd,str file) dict {
          if kind!=32768 && kind!=16384 { return {"state":"special"} }
          def identity=to_str(load64_i(info,136))+"/"+to_str(load64_i(info,32))
          def meta=identity+"/"+to_str(mode)+"/"+to_str(load64_i(info,40))+
-            "/"+to_str(load64_i(info,96))+"/"+to_str(load32(info,104))+
-            "/"+to_str(load64_i(info,112))+"/"+to_str(load32(info,120))
+         "/"+to_str(load64_i(info,96))+"/"+to_str(load32(info,104))+
+         "/"+to_str(load64_i(info,112))+"/"+to_str(load32(info,120))
          return {"state":kind==32768 ? "file" : "directory","identity":identity,
             "meta":meta,"size":load64_i(info,40)}
       } #endif
@@ -97,7 +97,7 @@ fn _checksum(str file,dict info) str {
       }
    }
    if __read_fd_raw(fd,ptr_add(buf,used),1)!=0 || _stat(fd,"").get("meta")!=info.get("meta") ||
-      _stat(-100,file).get("meta")!=info.get("meta") { return "" }
+   _stat(-100,file).get("meta")!=info.get("meta") { return "" }
    def result=digest.sha256_finish(hash,buf,used,total)
    result.len==32 ? bin.bytes_to_hex(result) : ""
 }
@@ -133,7 +133,7 @@ fn _read_editable(str file,dict stamp) dict {
       total+=n
    }
    if __read_fd_raw(fd,ptr_add(buf,size),1)!=0 || _stat(fd,"").get("meta")!=stamp.get("meta") ||
-      _stat(-100,file).get("meta")!=stamp.get("meta") { return {} }
+   _stat(-100,file).get("meta")!=stamp.get("meta") { return {} }
    store8(buf,0,size)
    def raw=init_str(buf,size)
    if digest.sha256_hex(raw)!=stamp.get("digest","") || !str.utf8_valid(raw) { return {} }
@@ -198,7 +198,7 @@ fn _verified(dict stamp,bool readonly=false) bool {
 
 fn _same(dict a,dict b) bool {
    a.get("state") == b.get("state") && a.get("meta","") == b.get("meta","") &&
-      a.get("digest","") == b.get("digest","")
+   a.get("digest","") == b.get("digest","")
 }
 
 fn _conflict(str file,str reason) str {
@@ -261,7 +261,7 @@ fn reconcile(dict st,dict before) dict {
          ;; if the old pathname is later recreated with identical bytes.
          conflicts+=1
       } elif !_verified(now,readonly) || !_verified(entry,readonly) ||
-         (known && !_verified(prior,readonly)) {
+      (known && !_verified(prior,readonly)) {
          def reason=now.get("state")=="missing" ? "File missing or moved" : "Cannot verify source file"
          b=_set_conflict(b,file,reason)
          conflicts+=1
@@ -279,13 +279,13 @@ fn reconcile(dict st,dict before) dict {
             def fresh=_fresh_buffer(file,now,readonly)
             def after=_stamp(file,readonly)
             if session.file_identity(_source(fresh))!=file || !_verified(after,readonly) || !_same(now,after) ||
-               (fresh.get("readonly",false) && fresh.get("kind","")=="file") {
+            (fresh.get("readonly",false) && fresh.get("kind","")=="file") {
                b=_set_conflict(b,file,"Cannot safely reload changed source")
                conflicts+=1
                changed=true
             } else {
                def different=external || ed.join_lines(b.get("lines",[""]))!=ed.join_lines(fresh.get("lines",[""])) ||
-                  b.get("kind","")!=fresh.get("kind","") || readonly!=bool(fresh.get("readonly",false))
+               b.get("kind","")!=fresh.get("kind","") || readonly!=bool(fresh.get("readonly",false))
                if different {
                   ;; Preserve per-tab view state and other editor metadata.
                   for key in ["name","path","source_path","lines","kind","readonly","dirty"] {
@@ -314,7 +314,7 @@ fn reconcile(dict st,dict before) dict {
       st["multi_selects"]=[]
    }
    def message=conflicts>0 ? to_str(conflicts)+" file conflict(s); original buffers retained. Resolve before saving." :
-      reloaded>0 ? "Reloaded "+to_str(reloaded)+" changed file(s)." : ""
+   reloaded>0 ? "Reloaded "+to_str(reloaded)+" changed file(s)." : ""
    if message.len>0 { st=session.set_status(st,message) }
    {"st":st,"changed":changed,"conflicts":conflicts,"reloaded":reloaded,"message":message}
 }

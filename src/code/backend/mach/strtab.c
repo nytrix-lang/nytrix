@@ -635,6 +635,59 @@ enum { NY_ARRAYTAB_NAME = 32, NY_ARRAYTAB_MAX_ELEMS = 65536 };
 ny_arraytab_ent_t *nyr_arraytab;
 size_t nyr_arraytab_len;
 static size_t ny_arraytab_cap;
+static uint32_t *ny_arraytab_buckets;
+static size_t ny_arraytab_bucket_cap;
+
+static uint64_t ny_arraytab_hash(const nyr_array_elem_t *v, size_t n,
+                                 size_t stride) {
+  uint64_t h = 1469598103934665603ULL;
+  h ^= (uint64_t)n;
+  h *= 1099511628211ULL;
+  h ^= (uint64_t)stride;
+  h *= 1099511628211ULL;
+  for (size_t k = 0; k < n; ++k) {
+    h ^= (uint64_t)v[k].value;
+    h *= 1099511628211ULL;
+    h ^= (uint64_t)v[k].tag;
+    h *= 1099511628211ULL;
+    h ^= (uint64_t)v[k].str_len;
+    h *= 1099511628211ULL;
+    if (v[k].str_len && v[k].str) {
+      for (size_t j = 0; j < v[k].str_len; ++j) {
+        h ^= (uint8_t)v[k].str[j];
+        h *= 1099511628211ULL;
+      }
+    }
+  }
+  h ^= h >> 33;
+  h *= 0xff51afd7ed558ccdULL;
+  h ^= h >> 33;
+  return h;
+}
+
+static bool ny_arraytab_rehash(size_t new_cap) {
+  size_t bcap = ny_arraytab_bucket_cap ? ny_arraytab_bucket_cap : 64;
+  while (bcap < new_cap * 2) {
+    if (bcap > SIZE_MAX / 2)
+      return false;
+    bcap *= 2;
+  }
+  uint32_t *buckets = calloc(bcap, sizeof(*buckets));
+  if (!buckets)
+    return false;
+  size_t mask = bcap - 1;
+  for (size_t i = 0; i < nyr_arraytab_len; ++i) {
+    const ny_arraytab_ent_t *e = &nyr_arraytab[i];
+    size_t slot = (size_t)ny_arraytab_hash(e->values, e->count, e->stride) & mask;
+    while (buckets[slot] != 0)
+      slot = (slot + 1) & mask;
+    buckets[slot] = (uint32_t)(i + 1u);
+  }
+  free(ny_arraytab_buckets);
+  ny_arraytab_buckets = buckets;
+  ny_arraytab_bucket_cap = bcap;
+  return true;
+}
 
 static bool ny_arraytab_reserve(size_t want) {
   if (want <= ny_arraytab_cap)
@@ -665,32 +718,47 @@ void nyr_arraytab_clear(void) {
     free(nyr_arraytab[i].data_ptr);
   }
   free(nyr_arraytab);
+  free(ny_arraytab_buckets);
   nyr_arraytab = NULL;
   nyr_arraytab_len = 0;
   ny_arraytab_cap = 0;
+  ny_arraytab_buckets = NULL;
+  ny_arraytab_bucket_cap = 0;
 }
 
 const char *nyr_arraytab_intern(const nyr_array_elem_t *v, size_t n,
                                 size_t stride, char *out, size_t cap) {
   if (!v || !n || n > NY_ARRAYTAB_MAX_ELEMS || (stride != 8 && stride != 24))
     return NULL;
-  for (size_t i = 0; i < nyr_arraytab_len; ++i) {
-    bool equal = nyr_arraytab[i].count == n && nyr_arraytab[i].stride == stride;
-    for (size_t k = 0; equal && k < n; ++k) {
-      equal = nyr_arraytab[i].values[k].value == v[k].value &&
-              nyr_arraytab[i].values[k].tag == v[k].tag &&
-              nyr_arraytab[i].values[k].str_len == v[k].str_len;
-      if (equal && v[k].str_len)
-        equal = memcmp(nyr_arraytab[i].strings[k], v[k].str, v[k].str_len) == 0;
-    }
-    if (equal) {
-      if (out && cap)
-        snprintf(out, cap, "%s", nyr_arraytab[i].name);
-      return nyr_arraytab[i].name;
+  uint64_t h = ny_arraytab_hash(v, n, stride);
+  if (ny_arraytab_bucket_cap > 0) {
+    size_t mask = ny_arraytab_bucket_cap - 1;
+    size_t slot = (size_t)h & mask;
+    while (ny_arraytab_buckets[slot] != 0) {
+      size_t i = (size_t)ny_arraytab_buckets[slot] - 1u;
+      bool equal = nyr_arraytab[i].count == n && nyr_arraytab[i].stride == stride;
+      for (size_t k = 0; equal && k < n; ++k) {
+        equal = nyr_arraytab[i].values[k].value == v[k].value &&
+                nyr_arraytab[i].values[k].tag == v[k].tag &&
+                nyr_arraytab[i].values[k].str_len == v[k].str_len;
+        if (equal && v[k].str_len)
+          equal = memcmp(nyr_arraytab[i].strings[k], v[k].str, v[k].str_len) == 0;
+      }
+      if (equal) {
+        if (out && cap)
+          snprintf(out, cap, "%s", nyr_arraytab[i].name);
+        return nyr_arraytab[i].name;
+      }
+      slot = (slot + 1) & mask;
     }
   }
   if (!ny_arraytab_reserve(nyr_arraytab_len + 1u))
     return NULL;
+  if (ny_arraytab_bucket_cap == 0 ||
+      (nyr_arraytab_len + 1u) * 2 > ny_arraytab_bucket_cap) {
+    if (!ny_arraytab_rehash(nyr_arraytab_len + 1u))
+      return NULL;
+  }
   ny_arraytab_ent_t *e = &nyr_arraytab[nyr_arraytab_len];
   e->values = calloc(n, sizeof(*e->values));
   e->strings = calloc(n, sizeof(*e->strings));
@@ -728,6 +796,11 @@ const char *nyr_arraytab_intern(const nyr_array_elem_t *v, size_t n,
     e->strings[k][v[k].str_len] = '\0';
     e->values[k].str = e->strings[k];
   }
+  size_t mask = ny_arraytab_bucket_cap - 1;
+  size_t slot = (size_t)h & mask;
+  while (ny_arraytab_buckets[slot] != 0)
+    slot = (slot + 1) & mask;
+  ny_arraytab_buckets[slot] = (uint32_t)(nyr_arraytab_len + 1u);
   ++nyr_arraytab_len;
   if (out && cap)
     snprintf(out, cap, "%s", e->name);

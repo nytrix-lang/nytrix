@@ -876,14 +876,34 @@ typedef struct ny_part_codegen_job_t {
   bool ok;
 } ny_part_codegen_job_t;
 
+static void ny_prune_unused_decls(LLVMModuleRef mod) {
+  for (LLVMValueRef fn = LLVMGetFirstFunction(mod); fn;) {
+    LLVMValueRef next_fn = LLVMGetNextFunction(fn);
+    if (!LLVMGetFirstBasicBlock(fn) && !LLVMGetFirstUse(fn))
+      LLVMDeleteFunction(fn);
+    fn = next_fn;
+  }
+  for (LLVMValueRef gv = LLVMGetFirstGlobal(mod); gv;) {
+    LLVMValueRef next_gv = LLVMGetNextGlobal(gv);
+    if (LLVMIsDeclaration(gv) && !LLVMGetFirstUse(gv))
+      LLVMDeleteGlobal(gv);
+    gv = next_gv;
+  }
+}
+
 static void *ny_part_codegen_worker(void *arg) {
   ny_part_codegen_job_t *job = (ny_part_codegen_job_t *)arg;
   job->ok = false;
   LLVMContextRef ctx = LLVMContextCreate();
   if (!ctx)
     return NULL;
+  LLVMContextSetDiscardValueNames(ctx, 1);
   LLVMModuleRef mod = NULL;
   LLVMBool parse_err = LLVMParseBitcodeInContext2(ctx, job->bitcode, &mod);
+  if (job->bitcode) {
+    LLVMDisposeMemoryBuffer(job->bitcode);
+    job->bitcode = NULL;
+  }
   if (parse_err || !mod) {
     if (mod)
       LLVMDisposeModule(mod);
@@ -904,6 +924,7 @@ static void *ny_part_codegen_worker(void *arg) {
       gv = next_gv;
     }
   }
+  ny_prune_unused_decls(mod);
 
   if (job->run_opt &&
       (job->opt_level > 0 || (job->opt_pipeline && *job->opt_pipeline))) {
@@ -955,6 +976,176 @@ typedef struct {
   unsigned block_count;
 } ny_part_body_t;
 
+typedef struct ny_part_group_job_t {
+  LLVMMemoryBufferRef bitcode;
+  const uint8_t *sub_part_of_fn;
+  size_t fn_count;
+  size_t part_start;
+  size_t part_end;
+  ny_part_codegen_job_t *jobs;
+  pthread_t *threads;
+  const pthread_attr_t *thread_attr;
+  size_t leaf_bitcode_bytes;
+  bool ok;
+} ny_part_group_job_t;
+
+static size_t ny_choose_split_groups(size_t num_parts) {
+  int env_groups = ny_env_int("NYTRIX_PARALLEL_CODEGEN_GROUPS", 0);
+  size_t groups = 1;
+  if (env_groups > 0) {
+    groups = (size_t)env_groups;
+  } else if (num_parts >= 40) {
+    groups = 6;
+  } else if (num_parts >= 20) {
+    groups = 4;
+  } else if (num_parts >= 12) {
+    groups = 3;
+  } else if (num_parts >= 6) {
+    groups = 2;
+  }
+  if (groups > num_parts / 2)
+    groups = num_parts / 2;
+  return groups < 1 ? 1 : groups;
+}
+
+static void *ny_part_splitter_worker(void *arg) {
+  ny_part_group_job_t *grp = (ny_part_group_job_t *)arg;
+  grp->ok = false;
+  grp->leaf_bitcode_bytes = 0;
+
+  LLVMContextRef ctx = LLVMContextCreate();
+  if (!ctx)
+    return NULL;
+  LLVMContextSetDiscardValueNames(ctx, 1);
+
+  LLVMModuleRef mod = NULL;
+  LLVMBool parse_err = LLVMParseBitcodeInContext2(ctx, grp->bitcode, &mod);
+  if (grp->bitcode) {
+    LLVMDisposeMemoryBuffer(grp->bitcode);
+    grp->bitcode = NULL;
+  }
+  if (parse_err || !mod) {
+    if (mod)
+      LLVMDisposeModule(mod);
+    LLVMContextDispose(ctx);
+    return NULL;
+  }
+
+  if (grp->part_start > 0) {
+    for (LLVMValueRef gv = LLVMGetFirstGlobal(mod); gv;) {
+      LLVMValueRef next_gv = LLVMGetNextGlobal(gv);
+      const char *gname = LLVMGetValueName(gv);
+      if (gname && strncmp(gname, "llvm.", 5) == 0) {
+        LLVMDeleteGlobal(gv);
+      } else if (!LLVMIsDeclaration(gv)) {
+        LLVMSetInitializer(gv, NULL);
+        LLVMSetLinkage(gv, LLVMExternalLinkage);
+      }
+      gv = next_gv;
+    }
+  }
+  ny_prune_unused_decls(mod);
+
+  size_t fn_count = 0;
+  size_t block_count = 0;
+  for (LLVMValueRef fn = LLVMGetFirstFunction(mod); fn;
+       fn = LLVMGetNextFunction(fn)) {
+    unsigned count = LLVMCountBasicBlocks(fn);
+    if (!count)
+      continue;
+    fn_count++;
+    block_count += count;
+  }
+  if (fn_count != grp->fn_count) {
+    LLVMDisposeModule(mod);
+    LLVMContextDispose(ctx);
+    return NULL;
+  }
+
+  ny_part_body_t *bodies = fn_count ? calloc(fn_count, sizeof(*bodies)) : NULL;
+  LLVMBasicBlockRef *blocks =
+      block_count ? calloc(block_count, sizeof(*blocks)) : NULL;
+  if ((fn_count && !bodies) || (block_count && !blocks)) {
+    free(bodies);
+    free(blocks);
+    LLVMDisposeModule(mod);
+    LLVMContextDispose(ctx);
+    return NULL;
+  }
+
+  size_t index = 0, offset = 0;
+  for (LLVMValueRef fn = LLVMGetFirstFunction(mod); fn;
+       fn = LLVMGetNextFunction(fn)) {
+    unsigned count = LLVMCountBasicBlocks(fn);
+    if (!count)
+      continue;
+    bodies[index++] = (ny_part_body_t){fn, offset, count};
+    LLVMGetBasicBlocks(fn, blocks + offset);
+    for (unsigned j = 0; j < count; ++j)
+      LLVMRemoveBasicBlockFromParent(blocks[offset + j]);
+    offset += count;
+  }
+
+  size_t spawned = 0;
+  bool ok = true;
+  for (size_t part = grp->part_start; ok && part < grp->part_end; ++part) {
+    for (size_t i = 0; i < fn_count; ++i) {
+      if (grp->sub_part_of_fn[i] != part)
+        continue;
+      ny_part_body_t *body = &bodies[i];
+      for (unsigned j = 0; j < body->block_count; ++j)
+        LLVMAppendExistingBasicBlock(body->fn, blocks[body->first_block + j]);
+    }
+    grp->jobs[part].bitcode = LLVMWriteBitcodeToMemoryBuffer(mod);
+    if (grp->jobs[part].bitcode)
+      grp->leaf_bitcode_bytes += LLVMGetBufferSize(grp->jobs[part].bitcode);
+    if (part == 0) {
+      for (LLVMValueRef gv = LLVMGetFirstGlobal(mod); gv;) {
+        LLVMValueRef next_gv = LLVMGetNextGlobal(gv);
+        const char *gname = LLVMGetValueName(gv);
+        if (gname && strncmp(gname, "llvm.", 5) == 0) {
+          LLVMDeleteGlobal(gv);
+        } else if (!LLVMIsDeclaration(gv)) {
+          LLVMSetInitializer(gv, NULL);
+          LLVMSetLinkage(gv, LLVMExternalLinkage);
+        }
+        gv = next_gv;
+      }
+    }
+    ok = grp->jobs[part].bitcode &&
+         pthread_create(&grp->threads[part], grp->thread_attr,
+                        ny_part_codegen_worker, &grp->jobs[part]) == 0;
+    if (ok)
+      ++spawned;
+    for (size_t i = 0; i < fn_count; ++i) {
+      if (grp->sub_part_of_fn[i] != part)
+        continue;
+      ny_part_body_t *body = &bodies[i];
+      for (unsigned j = 0; j < body->block_count; ++j)
+        LLVMRemoveBasicBlockFromParent(blocks[body->first_block + j]);
+    }
+  }
+
+  for (size_t i = 0; i < fn_count; ++i) {
+    ny_part_body_t *body = &bodies[i];
+    for (unsigned j = 0; j < body->block_count; ++j)
+      LLVMAppendExistingBasicBlock(body->fn, blocks[body->first_block + j]);
+  }
+  free(blocks);
+  free(bodies);
+  LLVMDisposeModule(mod);
+  LLVMContextDispose(ctx);
+
+  for (size_t k = 0; k < spawned; ++k) {
+    size_t part = grp->part_start + k;
+    pthread_join(grp->threads[part], NULL);
+    if (!grp->jobs[part].ok)
+      ok = false;
+  }
+  grp->ok = ok;
+  return NULL;
+}
+
 static bool ny_emit_partitions(LLVMModuleRef mod, const uint8_t *part_of_fn,
                                 size_t fn_count, size_t num_parts,
                                 ny_part_codegen_job_t *jobs, pthread_t *threads) {
@@ -997,6 +1188,39 @@ static bool ny_emit_partitions(LLVMModuleRef mod, const uint8_t *part_of_fn,
     offset += count;
   }
   /*
+   * Non-first partitions drop global initializers right after parsing.
+   * Clear the initializers once before serializing those partitions so the
+   * bitcode writer does not copy every global payload into each partition.
+   */
+  typedef struct {
+    LLVMValueRef gv;
+    LLVMValueRef init;
+    LLVMLinkage linkage;
+  } ny_part_global_t;
+  size_t global_count = 0;
+  for (LLVMValueRef gv = LLVMGetFirstGlobal(mod); gv;
+       gv = LLVMGetNextGlobal(gv)) {
+    const char *gname = LLVMGetValueName(gv);
+    if (!LLVMIsDeclaration(gv) && !(gname && strncmp(gname, "llvm.", 5) == 0))
+      global_count++;
+  }
+  ny_part_global_t *saved_globals =
+      global_count ? calloc(global_count, sizeof(*saved_globals)) : NULL;
+  if (!saved_globals)
+    global_count = 0;
+  if (global_count) {
+    size_t gi = 0;
+    for (LLVMValueRef gv = LLVMGetFirstGlobal(mod); gv;
+         gv = LLVMGetNextGlobal(gv)) {
+      const char *gname = LLVMGetValueName(gv);
+      if (LLVMIsDeclaration(gv) ||
+          (gname && strncmp(gname, "llvm.", 5) == 0))
+        continue;
+      saved_globals[gi++] = (ny_part_global_t){
+          gv, LLVMGetInitializer(gv), LLVMGetLinkage(gv)};
+    }
+  }
+  /*
    * LLVM's bitcode reader and optimizer recurse deeply on large modules.
    * Default thread stacks follow RLIMIT_STACK, and glibc falls back to
    * 2 MiB when that limit is unlimited, which overflows; size them
@@ -1006,43 +1230,191 @@ static bool ny_emit_partitions(LLVMModuleRef mod, const uint8_t *part_of_fn,
   bool have_attr = pthread_attr_init(&attr) == 0;
   if (have_attr)
     (void)pthread_attr_setstacksize(&attr, (size_t)64 << 20);
+  bool trace_parts = ny_env_enabled("NYTRIX_TRACE_NYIR_EMIT_TIMING");
+  ny_tick_t parts_t0 = trace_parts ? ny_ticks_now() : 0;
+  ny_tick_t serial_write_ns = 0;
+  size_t total_bitcode_bytes = 0;
+  size_t leaf_bitcode_bytes = 0;
   size_t spawned = 0;
   bool ok = true;
-  for (size_t part = 0; ok && part < num_parts; ++part) {
-    for (size_t i = 0; i < fn_count; ++i) {
-      if (part_of_fn[i] != part)
-        continue;
-      ny_part_body_t *body = &bodies[i];
-      for (unsigned j = 0; j < body->block_count; ++j)
-        LLVMAppendExistingBasicBlock(body->fn, blocks[body->first_block + j]);
-    }
-    jobs[part].bitcode = LLVMWriteBitcodeToMemoryBuffer(mod);
-    ok = jobs[part].bitcode &&
-         pthread_create(&threads[part], have_attr ? &attr : NULL,
-                        ny_part_codegen_worker, &jobs[part]) == 0;
-    if (ok)
-      ++spawned;
-    for (size_t i = 0; i < fn_count; ++i) {
-      if (part_of_fn[i] != part)
-        continue;
-      ny_part_body_t *body = &bodies[i];
-      for (unsigned j = 0; j < body->block_count; ++j)
-        LLVMRemoveBasicBlockFromParent(blocks[body->first_block + j]);
+
+  size_t num_groups = ny_choose_split_groups(num_parts);
+  ny_part_group_job_t *group_jobs = NULL;
+  pthread_t *group_threads = NULL;
+  uint8_t *group_of_part = NULL;
+  uint8_t **group_sub_parts = NULL;
+  size_t spawned_groups = 0;
+
+  if (num_groups > 1) {
+    group_jobs = calloc(num_groups, sizeof(*group_jobs));
+    group_threads = calloc(num_groups, sizeof(*group_threads));
+    group_of_part = calloc(num_parts, sizeof(*group_of_part));
+    group_sub_parts = calloc(num_groups, sizeof(*group_sub_parts));
+    if (!group_jobs || !group_threads || !group_of_part || !group_sub_parts) {
+      free(group_jobs);
+      free(group_threads);
+      free(group_of_part);
+      free(group_sub_parts);
+      group_jobs = NULL;
+      group_threads = NULL;
+      group_of_part = NULL;
+      group_sub_parts = NULL;
+      num_groups = 1;
     }
   }
+
+  if (num_groups > 1) {
+    size_t base = num_parts / num_groups;
+    size_t rem = num_parts % num_groups;
+    size_t pcur = 0;
+    for (size_t g = 0; g < num_groups; ++g) {
+      size_t cnt = base + (g < rem ? 1 : 0);
+      group_jobs[g].part_start = pcur;
+      group_jobs[g].part_end = pcur + cnt;
+      group_jobs[g].jobs = jobs;
+      group_jobs[g].threads = threads;
+      group_jobs[g].thread_attr = have_attr ? &attr : NULL;
+      for (size_t p = pcur; p < pcur + cnt; ++p)
+        group_of_part[p] = (uint8_t)g;
+      pcur += cnt;
+    }
+    for (size_t i = 0; i < fn_count; ++i)
+      group_jobs[group_of_part[part_of_fn[i]]].fn_count++;
+    for (size_t g = 0; ok && g < num_groups; ++g) {
+      if (group_jobs[g].fn_count) {
+        group_sub_parts[g] = calloc(group_jobs[g].fn_count, sizeof(uint8_t));
+        if (!group_sub_parts[g])
+          ok = false;
+        group_jobs[g].sub_part_of_fn = group_sub_parts[g];
+      }
+    }
+    if (ok) {
+      size_t *fill = calloc(num_groups, sizeof(*fill));
+      if (!fill) {
+        ok = false;
+      } else {
+        for (size_t i = 0; i < fn_count; ++i) {
+          uint8_t g = group_of_part[part_of_fn[i]];
+          group_sub_parts[g][fill[g]++] = part_of_fn[i];
+        }
+        free(fill);
+      }
+    }
+    for (size_t g = 0; ok && g < num_groups; ++g) {
+      for (size_t i = 0; i < fn_count; ++i) {
+        if (group_of_part[part_of_fn[i]] != g)
+          continue;
+        ny_part_body_t *body = &bodies[i];
+        for (unsigned j = 0; j < body->block_count; ++j)
+          LLVMAppendExistingBasicBlock(body->fn, blocks[body->first_block + j]);
+      }
+      ny_tick_t write_t0 = trace_parts ? ny_ticks_now() : 0;
+      group_jobs[g].bitcode = LLVMWriteBitcodeToMemoryBuffer(mod);
+      if (trace_parts) {
+        serial_write_ns += ny_ticks_now() - write_t0;
+        if (group_jobs[g].bitcode)
+          total_bitcode_bytes += LLVMGetBufferSize(group_jobs[g].bitcode);
+      }
+      if (g == 0) {
+        for (size_t gi = 0; gi < global_count; ++gi) {
+          LLVMSetInitializer(saved_globals[gi].gv, NULL);
+          LLVMSetLinkage(saved_globals[gi].gv, LLVMExternalLinkage);
+        }
+      }
+      ok = group_jobs[g].bitcode &&
+           pthread_create(&group_threads[g], have_attr ? &attr : NULL,
+                          ny_part_splitter_worker, &group_jobs[g]) == 0;
+      if (ok)
+        ++spawned_groups;
+      for (size_t i = 0; i < fn_count; ++i) {
+        if (group_of_part[part_of_fn[i]] != g)
+          continue;
+        ny_part_body_t *body = &bodies[i];
+        for (unsigned j = 0; j < body->block_count; ++j)
+          LLVMRemoveBasicBlockFromParent(blocks[body->first_block + j]);
+      }
+    }
+  } else {
+    for (size_t part = 0; ok && part < num_parts; ++part) {
+      for (size_t i = 0; i < fn_count; ++i) {
+        if (part_of_fn[i] != part)
+          continue;
+        ny_part_body_t *body = &bodies[i];
+        for (unsigned j = 0; j < body->block_count; ++j)
+          LLVMAppendExistingBasicBlock(body->fn, blocks[body->first_block + j]);
+      }
+      ny_tick_t write_t0 = trace_parts ? ny_ticks_now() : 0;
+      jobs[part].bitcode = LLVMWriteBitcodeToMemoryBuffer(mod);
+      if (trace_parts) {
+        serial_write_ns += ny_ticks_now() - write_t0;
+        if (jobs[part].bitcode)
+          total_bitcode_bytes += LLVMGetBufferSize(jobs[part].bitcode);
+      }
+      if (part == 0) {
+        for (size_t gi = 0; gi < global_count; ++gi) {
+          LLVMSetInitializer(saved_globals[gi].gv, NULL);
+          LLVMSetLinkage(saved_globals[gi].gv, LLVMExternalLinkage);
+        }
+      }
+      ok = jobs[part].bitcode &&
+           pthread_create(&threads[part], have_attr ? &attr : NULL,
+                          ny_part_codegen_worker, &jobs[part]) == 0;
+      if (ok)
+        ++spawned;
+      for (size_t i = 0; i < fn_count; ++i) {
+        if (part_of_fn[i] != part)
+          continue;
+        ny_part_body_t *body = &bodies[i];
+        for (unsigned j = 0; j < body->block_count; ++j)
+          LLVMRemoveBasicBlockFromParent(blocks[body->first_block + j]);
+      }
+    }
+  }
+  for (size_t gi = 0; gi < global_count; ++gi) {
+    LLVMSetInitializer(saved_globals[gi].gv, saved_globals[gi].init);
+    LLVMSetLinkage(saved_globals[gi].gv, saved_globals[gi].linkage);
+  }
+  free(saved_globals);
   for (size_t i = 0; i < fn_count; ++i) {
     ny_part_body_t *body = &bodies[i];
     for (unsigned j = 0; j < body->block_count; ++j)
       LLVMAppendExistingBasicBlock(body->fn, blocks[body->first_block + j]);
   }
-  if (have_attr)
-    pthread_attr_destroy(&attr);
   free(blocks);
   free(bodies);
+  for (size_t g = 0; g < spawned_groups; ++g) {
+    pthread_join(group_threads[g], NULL);
+    leaf_bitcode_bytes += group_jobs[g].leaf_bitcode_bytes;
+    if (!group_jobs[g].ok)
+      ok = false;
+  }
   for (size_t i = 0; i < spawned; ++i) {
     pthread_join(threads[i], NULL);
     if (!jobs[i].ok)
       ok = false;
+  }
+  if (have_attr)
+    pthread_attr_destroy(&attr);
+  if (group_jobs) {
+    for (size_t g = 0; g < num_groups; ++g) {
+      if (group_jobs[g].bitcode)
+        LLVMDisposeMemoryBuffer(group_jobs[g].bitcode);
+      free(group_sub_parts[g]);
+    }
+    free(group_sub_parts);
+    free(group_of_part);
+    free(group_threads);
+    free(group_jobs);
+  }
+  if (trace_parts) {
+    ny_tick_t now = ny_ticks_now();
+    fprintf(stderr,
+            "[parallel-parts] serial_bitcode=%.3f total=%.3f parts=%zu "
+            "groups=%zu functions=%zu bitcode_mb=%.1f leaf_bitcode_mb=%.1f\n",
+            (double)serial_write_ns / 1000000000.0,
+            ny_ticks_delta_sec(parts_t0, now), num_parts, num_groups, fn_count,
+            (double)total_bitcode_bytes / (1024.0 * 1024.0),
+            (double)leaf_bitcode_bytes / (1024.0 * 1024.0));
   }
   return ok;
 }
@@ -1204,6 +1576,10 @@ bool ny_jit_native_cache_save_ex(const char *so_path, LLVMModuleRef module,
                                  size_t link_count) {
   if (!so_path || !module)
     return false;
+  const bool trace_save = ny_env_enabled("NYTRIX_TRACE_NYIR_EMIT_TIMING");
+  ny_tick_t save_trace_start = trace_save ? ny_ticks_now() : 0;
+  ny_tick_t save_trace_prep = save_trace_start;
+  ny_tick_t save_trace_parts = 0;
   char obj_path[4096], tmp_so[4096];
   int n = snprintf(tmp_so, sizeof(tmp_so), "%s.tmp.%ld.XXXXXX", so_path,
                    (long)getpid());
@@ -1277,9 +1653,11 @@ bool ny_jit_native_cache_save_ex(const char *so_path, LLVMModuleRef module,
 
   size_t num_parts = 0;
   char(*part_objs)[4096] = NULL;
+  save_trace_prep = trace_save ? ny_ticks_now() : 0;
   bool parallel_ok = ny_jit_native_cache_emit_parallel(
       emit_mod, tmp_so, opt_level, opt_loops, opt_pipeline,
       run_opt_in_partitions, &num_parts, &part_objs);
+  save_trace_parts = trace_save ? ny_ticks_now() : 0;
   if (!parallel_ok) {
     if (run_opt_in_partitions &&
         (opt_level > 0 || (opt_pipeline && *opt_pipeline))) {
@@ -1366,6 +1744,17 @@ bool ny_jit_native_cache_save_ex(const char *so_path, LLVMModuleRef module,
       if (!wrote || !ny_cache_publish_file(temporary, libs_path))
         remove(temporary);
     }
+  }
+  if (trace_save) {
+    ny_tick_t now = ny_ticks_now();
+    fprintf(stderr,
+            "[parallel-emit-timing] prep=%.3f parts=%.3f link=%.3f "
+            "total=%.3f parts_count=%zu parallel=%d\n",
+            ny_ticks_delta_sec(save_trace_start, save_trace_prep),
+            ny_ticks_delta_sec(save_trace_prep, save_trace_parts),
+            ny_ticks_delta_sec(save_trace_parts, now),
+            ny_ticks_delta_sec(save_trace_start, now), num_parts,
+            parallel_ok ? 1 : 0);
   }
   return true;
 }

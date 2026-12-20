@@ -310,6 +310,11 @@ fn _select_backend_name() str {
    def requested = common.env_lower("NY_UI_BACKEND")
    mut name = ""
    if requested == "none" { name = "none" }
+   elif (requested == "" || requested == "auto") &&
+   common.env_truthy("NY_UI_HEADLESS") &&
+   common.env_present("WAYLAND_DISPLAY") {
+      name = "none"
+   }
    else {
       #macos {
          if (requested == "" || requested == "auto" || requested == "cocoa" || requested == "macos") && cocoa_impl.available() {
@@ -358,7 +363,9 @@ fn available() bool {
    "Returns whether a native backend or explicitly selected null backend is available."
    def backend = _select_backend_name()
    if backend != "none" { return true }
-   common.env_lower("NY_UI_BACKEND") == "none" || _null_backend_is_requested()
+   common.env_lower("NY_UI_BACKEND") == "none" ||
+   common.env_truthy("NY_UI_HEADLESS") ||
+   _null_backend_is_requested()
 }
 
 fn uses_native_events() bool { "Returns true because this backend owns native event polling." true }
@@ -532,7 +539,7 @@ fn init() bool {
    }
    if b == "none" {
       def requested = common.env_lower("NY_UI_BACKEND")
-      if requested == "none" || _null_backend_is_requested() {
+      if requested == "none" || common.env_truthy("NY_UI_HEADLESS") || _null_backend_is_requested() {
          _set_platform_val("initialized", true)
          return true
       }
@@ -1932,6 +1939,7 @@ fn get_window_pos(any win) list { get_pos(win) }
 comptime emit _native_set2_all(set_pos, x11_backend.set_pos, win32_impl.set_pos, cocoa_impl.set_pos)
 
 fn set_window_pos(any win, int x, int y) any { set_pos(win, x, y) }
+
 fn get_window_monitor(any win) any {
    def b=_select_backend_name()
    def native=_native_window(win)

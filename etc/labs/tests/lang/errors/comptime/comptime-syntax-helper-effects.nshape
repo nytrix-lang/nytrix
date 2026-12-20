@@ -6,7 +6,7 @@ shape comptime_syntax_helper_rejects_side_effects {
   expect compile_fail
   expect_message "comptime template arguments must be literal values or symbols"
   source ny <<'NY'
-use core.compiler.ast (code_expr)
+use core.comp.ast (code_expr)
 
 fn syntax_helper_with_io(any syntax) any {
    print("syntax helper IO must not run")

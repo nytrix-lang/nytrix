@@ -285,7 +285,7 @@ set(NYTRIX_DWARF_VERSION "5" CACHE STRING "DWARF version for Unix-like debug bui
 set_property(CACHE NYTRIX_DWARF_VERSION PROPERTY STRINGS 2 3 4 5)
 
 set(NYTRIX_VERSION_MAJOR "0")
-set(NYTRIX_VERSION_MINOR "11")
+set(NYTRIX_VERSION_MINOR "12")
 set(NYTRIX_VERSION_PATCH "0")
 set(NYTRIX_VERSION_REF "" CACHE STRING
     "Git ref used for version metadata; empty prefers the upstream remote ref")
@@ -359,7 +359,7 @@ if(NOT _version_major)
   set(_version_major "0")
 endif()
 if(NOT _version_minor)
-  set(_version_minor "11")
+  set(_version_minor "12")
 endif()
 if(NOT _version_patch)
   set(_version_patch "0")
@@ -3095,7 +3095,7 @@ if (NYTRIX_CORE_BC_CHECKER)
   set(NYTRIX_CORE_BC_CHECKER_SOURCE
     "${CMAKE_BINARY_DIR}/ny-core-bc-check.ny")
   file(WRITE "${NYTRIX_CORE_BC_CHECKER_SOURCE}"
-    "use core.compiler.tools.core_bc_cache (run_checker)\n"
+    "use core.comp.tools.cache (run_checker)\n"
     "#main {\n"
     "  run_checker()\n"
     "}\n")
@@ -3105,7 +3105,7 @@ if (NYTRIX_CORE_BC_CHECKER)
       "--output=${NYTRIX_CORE_BC_CHECKER_OBJECT}"
       "${NYTRIX_CORE_BC_CHECKER_SOURCE}"
     DEPENDS ny-full "${NYTRIX_CORE_BC_CHECKER_SOURCE}"
-      "${NYTRIX_ROOT}/core/compiler/tools/core_bc_cache.ny"
+      "${NYTRIX_ROOT}/core/comp/tools/cache.ny"
     WORKING_DIRECTORY "${NYTRIX_ROOT}"
     COMMENT "Compiling Ny shared-core cache checker"
     VERBATIM

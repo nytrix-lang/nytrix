@@ -11,6 +11,7 @@ def int NZ=15
 def int CELLS=NX*NY*NZ
 
 fn _at(int x,int y,int z) int { x+NX*(y+NY*z) }
+
 fn _hash(int seed,int x,int y,int z) int {
    mut int v=(seed ^ (x*73856093) ^ (y*19349663) ^ (z*83492791)) & 0xffffffff
    v=(v ^ (v>>13))*1274126177

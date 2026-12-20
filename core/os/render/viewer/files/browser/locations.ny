@@ -33,7 +33,6 @@ fn parse(str input) dict {
       if decoded=="" { return dict(0) }
       return {"kind":"path","value":decoded}
    }
-
    for scheme in ["smb","sftp","ftp","ftps","dav","davs"] {
       def prefix=scheme+"://"
       if !str.startswith(input,prefix) { continue }

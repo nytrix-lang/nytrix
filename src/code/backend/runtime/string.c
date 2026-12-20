@@ -515,25 +515,48 @@ int64_t rt_cstr_eq(int64_t a_ptr, int64_t b_ptr) {
    */
   size_t a_tagged_len = 0, b_tagged_len = 0;
   bool a_tagged = rt_str_info(a_ptr, &a_tagged_len);
+  if (!a_tagged && !rt_addr_readable_safe((uintptr_t)a_ptr, 1))
+    return 0;
   bool b_tagged = rt_str_info(b_ptr, &b_tagged_len);
+  if (!b_tagged && !rt_addr_readable_safe((uintptr_t)b_ptr, 1))
+    return 0;
   const char *a = (const char *)(uintptr_t)a_ptr;
   const char *b = (const char *)(uintptr_t)b_ptr;
-  /*
-   * This helper is also reached from generated fast paths. A stale scalar
-   * or a misclassified dynamic value must not become an arbitrary strlen()
-   * read; reject non-string words at the C-string boundary.
-   */
-  if ((!a_tagged && !rt_addr_readable_safe((uintptr_t)a_ptr, 1)) ||
-      (!b_tagged && !rt_addr_readable_safe((uintptr_t)b_ptr, 1)))
-    return 0;
-  if (a_tagged || b_tagged) {
-    size_t a_len = a_tagged ? a_tagged_len : strlen(a);
-    size_t b_len = b_tagged ? b_tagged_len : strlen(b);
-    return a_len == b_len && memcmp(a, b, a_len) == 0;
+  if (a_tagged && b_tagged) {
+    if (a_tagged_len != b_tagged_len)
+      return 0;
+    if (a_tagged_len == 0)
+      return 1;
+    if (a[0] != b[0])
+      return 0;
+    return a_tagged_len == 1 || memcmp(a + 1, b + 1, a_tagged_len - 1) == 0;
   }
-  return strcmp(a, b) == 0;
-}
-int64_t rt_cstr_cmp(int64_t a_ptr, int64_t b_ptr) {
+  if (a_tagged) {
+    if (a_tagged_len == 0)
+      return b[0] == '\0';
+    if (b[0] == '\0' || a[0] != b[0])
+      return 0;
+    if (a_tagged_len == 1)
+      return b[1] == '\0';
+    return strlen(b + 1) == a_tagged_len - 1 &&
+           memcmp(a + 1, b + 1, a_tagged_len - 1) == 0;
+  }
+  if (b_tagged) {
+    if (b_tagged_len == 0)
+      return a[0] == '\0';
+    if (a[0] == '\0' || a[0] != b[0])
+      return 0;
+    if (b_tagged_len == 1)
+      return a[1] == '\0';
+    return strlen(a + 1) == b_tagged_len - 1 &&
+           memcmp(a + 1, b + 1, b_tagged_len - 1) == 0;
+  }
+  if (a[0] != b[0])
+    return 0;
+  if (a[0] == '\0')
+    return 1;
+  return strcmp(a + 1, b + 1) == 0;
+}int64_t rt_cstr_cmp(int64_t a_ptr, int64_t b_ptr) {
   const char *a = (const char *)(uintptr_t)a_ptr;
   const char *b = (const char *)(uintptr_t)b_ptr;
   if (!a || !b)

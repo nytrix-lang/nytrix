@@ -20,10 +20,12 @@ use core.os.render.backend.vk.pipeline as pipeline
 def int UBO_SIZE=14896
 def int UBO_STRIDE=15104
 mut int _lp_mode=-1
-fn set_mode(int mode) { _lp_mode=mode<0 ? -1 : (mode&3) }
-fn requested() bool { _lp_mode>=0 ? (_lp_mode&1)!=0 : profile.env_truthy_cached("NY_UI_LIGHT_PREPASS") }
-fn diagnostic() bool { _lp_mode>=0 ? (_lp_mode&2)!=0 : profile.env_truthy_cached("NY_UI_LIGHT_PREPASS_DEBUG") }
 
+fn set_mode(int mode) { _lp_mode=mode<0 ? -1 : (mode&3) }
+
+fn requested() bool { _lp_mode>=0 ? (_lp_mode&1)!=0 : profile.env_truthy_cached("NY_UI_LIGHT_PREPASS") }
+
+fn diagnostic() bool { _lp_mode>=0 ? (_lp_mode&2)!=0 : profile.env_truthy_cached("NY_UI_LIGHT_PREPASS_DEBUG") }
 mut ?handle _lp_owner_device=0
 mut int _lp_w=0
 mut int _lp_h=0
@@ -50,7 +52,9 @@ mut bool _lp_ready=false
 mut int _lp_dispatches=0
 
 fn target(int mode) int { mode==5 ? _lp_normal : mode==6 ? _lp_depth : -1 }
+
 fn atlas_slot() int { _lp_ready ? _lp_atlas : -1 }
+
 fn dispatches() int { _lp_dispatches }
 
 fn _source(str name) str {
@@ -279,5 +283,5 @@ fn matches_lights(ptr scene_ubo,int frame) bool {
    if !_lp_ready || !scene_ubo || frame<0 || frame>=4 { return false }
    def ptr snapshot=_lp_ubo_mapped+frame*UBO_STRIDE
    memcmp(snapshot,scene_ubo,384)==0 &&
-      memcmp(snapshot+784,scene_ubo+784,14800-784)==0
+   memcmp(snapshot+784,scene_ubo+784,14800-784)==0
 }

@@ -1,0 +1,99 @@
+shape render_allocation_size_overflow {
+  family "runtime/system/ui"
+  generator "hand"
+  features ["ui", "memory"]
+  template ny-test-case
+  flags_matrix "-O0; -O3; --native-only -O0; --native-only -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.render.viewer.shared.utils as render_utils
+use core.os.render.viewer.shared as render_shared
+
+def src = malloc(3 * render_shared.VERTEX_STRIDE)
+def idx = malloc(8)
+assert(src != 0 && idx != 0, "test buffers allocated")
+store32_f32(src, 1.0, 0)
+store32_f32(src, 2.0, render_shared.VERTEX_STRIDE)
+store32_f32(src, 3.0, render_shared.VERTEX_STRIDE * 2)
+store16(idx, 2, 0)
+store16(idx, 0, 2)
+store16(idx, 1, 4)
+def expanded = render_utils.gltf_expand_indexed_vertices(src, 3, idx, 3, false)
+assert(expanded != 0 && load32_f32(expanded, 0) == 3.0 &&
+       load32_f32(expanded, render_shared.VERTEX_STRIDE) == 1.0,
+       "expanded vertex order survives ownership transfer")
+def rewound = render_utils.gltf_rewind_triangle_vertices(src, 3)
+assert(rewound != 0 && load32_f32(rewound, 0) == 1.0 &&
+       load32_f32(rewound, render_shared.VERTEX_STRIDE) == 3.0,
+       "rewound vertex order survives ownership transfer")
+def i64 max_int = 9223372036854775807
+assert(render_utils.gltf_expand_indexed_vertices(src, 1, idx, max_int, false) == 0,
+       "expanded vertex allocation size overflow is rejected")
+assert(render_utils.gltf_expand_indexed_vertices(src, 1, idx, max_int, true) == 0,
+       "expanded index allocation size overflow is rejected")
+assert(render_utils.gltf_rewind_triangle_vertices(src, max_int) == 0,
+       "rewound vertex allocation size overflow is rejected")
+free(src)
+free(idx)
+free(expanded)
+free(rewound)
+print("render allocation overflow guards passed")
+NY
+}
+
+shape render-camera-contract {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "sys", "render"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.render as camera
+use core.os.render.viewer.geometry.matrix as matrix
+
+def cam = camera.camera_init([8.0, 6.0, 11.0], -144.0, -18.0)
+assert(is_list(cam), "camera is positional list")
+assert(len(cam) >= 7, "camera has projection fields")
+assert(cam.get(0).len == 3, "camera position is vec3")
+assert(cam.get(1).len == 3, "camera target is vec3")
+def view = matrix.mat4_look_at(cam.get(0), cam.get(1), cam.get(2))
+assert(len(view) >= 18 && view.get(17) == 1.0, "camera vectors build look-at matrix")
+assert(view.get(2) != 0.0 || view.get(6) != 0.0 || view.get(10) != 0.0, "camera side basis is not degenerate")
+print("RENDER_CAMERA_CONTRACT_OK target=" + to_str(cam.get(1)))
+NY
+}
+
+shape renderer_color_carriers {
+  family "runtime/device"
+  generator "regression"
+  features ["ny", "render", "color", "abi"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native --run; --native-only; --native-backend=llvm --jit --jit-engine=mcjit"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.shared as colors
+fn check(any color) bool {
+   assert(colors.color_component(color, 0) == 0.2, "red carrier")
+   assert(colors.color_component(color, 1) == 0.4, "green carrier")
+   assert(colors.color_component(color, 2) == 0.6, "blue carrier")
+   assert(colors.color_component(color, 3) == 0.8, "alpha carrier")
+   assert(colors.color_u32(color) == 0xCC996633, "packed carrier")
+   true
+}
+assert(check(vec4(0.2, 0.4, 0.6, 0.8)))
+assert(check([0.2, 0.4, 0.6, 0.8]))
+assert(check(0xCC996633))
+def hex = gfx.color_hex("#336699")
+assert(colors.color_component(hex, 0) == 0.2, "hex red")
+assert(colors.color_component(hex, 1) == 0.4, "hex green")
+assert(colors.color_component(hex, 2) == 0.6, "hex blue")
+assert(colors.color_component(hex, 3) == 1.0, "hex alpha")
+assert(colors.color_component(vec4(0.2, 0.4, 0.6, 0.8), 4, 0.5) == 0.5)
+assert(colors.color_component([0.2, 0.4, 0.6], 3) == 1.0)
+print("RENDERER-COLOR-CARRIERS-OK")
+NY
+}

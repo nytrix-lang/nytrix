@@ -7,7 +7,7 @@ shape comptime_ast_module {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.compiler.ast (parse_code)
+use core.comp.ast (parse_code)
 
 comptime template insert_parsed_declarations(declarations) {
    ${declarations}

@@ -1,0 +1,248 @@
+shape smem-compact-workspace {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [ui memory scratch watch]
+  template ny-test-case
+  flags "--native-only -O0 --no-progress"
+  timeout 600
+  expect compile_and_run
+  expect_stdout "SMEM-COMPACT-WORKSPACE-OK"
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+def str compiler=to_str(env("NYTRIX_NY_FULL_BIN"))
+assert(compiler.len>0,"runner supplies compiler")
+;; On a compact window, open Watch, visit Samples, toggle the shared editing
+;; preference directly in the header, then return to Watch rather than Blocks.
+def str events="2,key_down,54,2;3,key_up,54,2;5,mouse_move,330,136;6,mouse_down,0,330,136;7,mouse_up,0,330,136;8,mouse_move,250,20;9,mouse_down,0,250,20;10,mouse_up,0,250,20;13,mouse_move,330,136;14,mouse_down,0,330,136;15,mouse_up,0,330,136;18,close"
+for opt in ["-O0","-O2"] {
+   def dict result=run_capture(["env","NY_UI_HEADLESS=1","NY_UI_SCALE=1","NY_UI_DPI_SCALE=1","NYTRIX_AUTO_DUMP=0",
+      "NYTRIX_UI_REPLAY=1","NYTRIX_UI_REPLAY_HASH=0","NYTRIX_FIXTURE_WIDTH=390","NYTRIX_FIXTURE_HEIGHT=480","NYTRIX_FIXTURE_EVENTS="+events,
+      compiler,"--native-only",opt,"--run=jit","--no-progress","etc/labs/smem.ny"],[],nil,false)
+   def str out=to_str(result.get("stdout",""))
+   assert(int(result.get("code",127))==0,"compact workspace exits: "+opt)
+   assert(out.contains("consent=false pids=0 attached=true writable=false"),"only scratch is used")
+   assert(out.contains("SMEM_WATCH frame=4 open=true fields=2 changed=0 filter=false steps=0"),"Watch opens")
+   assert(out.contains("SMEM_INSPECT frame=8 page=3 mode=0 section=0 offset=0 decoder=5 scope=0"),"Samples opens on compact layout")
+   assert(out.contains("SMEM_EDIT frame=11 allowed=false pending=false"),"header edit toggle works")
+   assert(out.contains("SMEM_INSPECT frame=16 page=0 mode=0 section=0 offset=0 decoder=5 scope=0"),"returns to memory workspace")
+   assert(out.contains("SMEM_WATCH frame=16 open=true fields=2 changed=0 filter=false steps=0"),"returns to previous Watch view")
+   assert(out.contains("SMEM_EDIT frame=16 allowed=false pending=false"),"editing preference survives navigation")
+   print("SMEM-COMPACT-WORKSPACE-OK "+opt)
+}
+NY
+}
+
+shape smem-edit-settings {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [ui memory scratch inspector watch]
+  template ny-test-case
+  flags "--native-only -O0 --no-progress"
+  timeout 600
+  expect compile_and_run
+  expect_stdout "SMEM-EDIT-SETTINGS-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.subprocess (run_capture)
+def str compiler=to_str(env("NYTRIX_NY_FULL_BIN"))
+assert(compiler.len>0,"runner supplies compiler")
+;; All interactions are with the application's own sample allocation.
+;; Disable edits after changing A; try reset, counters, float, flag and text.
+;; Search while read-only, re-enable, cancel a draft and reject a stale draft.
+def str events="2,key_down,291,0;3,key_up,291,0;5,mouse_move,285,189;6,mouse_down,0,285,189;7,mouse_up,0,285,189;9,key_down,69,2;10,key_up,69,2;12,mouse_move,285,160;13,mouse_down,0,285,160;14,mouse_up,0,285,160;16,mouse_move,285,189;17,mouse_down,0,285,189;18,mouse_up,0,285,189;20,mouse_move,285,247;21,mouse_down,0,285,247;22,mouse_up,0,285,247;24,mouse_move,17,275;25,mouse_down,0,17,275;26,mouse_up,0,17,275;28,mouse_move,155,309;29,mouse_down,0,155,309;30,mouse_up,0,155,309;32,key_down,65,2;33,key_up,65,2;35,char,88;38,key_down,53,2;39,key_up,53,2;41,key_down,291,0;42,key_up,291,0;44,key_down,298,0;45,key_up,298,0;47,key_down,51,2;48,key_up,51,2;50,mouse_move,130,189;51,mouse_down,0,130,189;52,mouse_up,0,130,189;54,mouse_move,455,264;55,mouse_down,0,455,264;56,mouse_up,0,455,264;58,mouse_move,532,264;59,mouse_down,0,532,264;60,mouse_up,0,532,264;62,key_down,69,2;63,key_up,69,2;65,mouse_move,455,264;66,mouse_down,0,455,264;67,mouse_up,0,455,264;69,key_down,65,2;70,key_up,65,2;72,char,54;73,char,55;76,mouse_move,590,264;77,mouse_down,0,590,264;78,mouse_up,0,590,264;80,mouse_move,455,264;81,mouse_down,0,455,264;82,mouse_up,0,455,264;84,key_down,65,2;85,key_up,65,2;87,char,54;88,char,55;91,mouse_move,285,189;92,mouse_down,0,285,189;93,mouse_up,0,285,189;95,mouse_move,532,264;96,mouse_down,0,532,264;97,mouse_up,0,532,264;99,mouse_move,590,264;100,mouse_down,0,590,264;101,mouse_up,0,590,264;104,close"
+for opt in ["-O0","-O2"] {
+   def dict result=run_capture(["env","NY_UI_HEADLESS=1","NY_UI_SCALE=1","NY_UI_DPI_SCALE=1","NYTRIX_AUTO_DUMP=0",
+      "NYTRIX_UI_REPLAY=1","NYTRIX_UI_REPLAY_HASH=0","NYTRIX_FIXTURE_WIDTH=1180","NYTRIX_FIXTURE_HEIGHT=760","NYTRIX_FIXTURE_EVENTS="+events,
+      compiler,"--native-only",opt,"--run=jit","--no-progress","etc/labs/smem.ny"],[],nil,false)
+   def str out=to_str(result.get("stdout",""))
+   assert(int(result.get("code",127))==0,"edit settings app exits: "+opt)
+   assert(out.contains("consent=false pids=0 attached=true writable=false"),"only scratch is used")
+   def list expected=[
+      "SMEM_EDIT frame=1 allowed=true pending=false",
+      "SMEM_EDIT frame=11 allowed=false pending=false",
+      "SMEM_SCRATCH frame=39 a=101 b=100 float=3.50 flag=1 text_matches=0 level=1 matches=2 self=true",
+      "SMEM_SCRATCH frame=43 a=101 b=100 float=3.50 flag=1 text_matches=2 level=1 matches=2 self=true",
+      "SMEM_SCRATCH frame=46 a=101 b=100 float=3.50 flag=1 text_matches=2 level=2 matches=1 self=true",
+      "SMEM_INSPECT frame=53 page=0 mode=2 section=1 offset=0 decoder=3 scope=0",
+      "SMEM_EDIT frame=61 allowed=false pending=false",
+      "SMEM_SCRATCH frame=61 a=101 b=100 float=3.50 flag=1 text_matches=2 level=2 matches=1 self=true",
+      "SMEM_EDIT frame=64 allowed=true pending=false",
+      "SMEM_EDIT frame=74 allowed=true pending=true",
+      "SMEM_SCRATCH frame=74 a=101 b=100 float=3.50 flag=1 text_matches=2 level=2 matches=1 self=true",
+      "SMEM_EDIT frame=79 allowed=true pending=false",
+      "SMEM_SCRATCH frame=79 a=101 b=100 float=3.50 flag=1 text_matches=2 level=2 matches=1 self=true",
+      "SMEM_EDIT frame=89 allowed=true pending=true",
+      "SMEM_EDIT frame=98 allowed=true pending=true",
+      "SMEM_SCRATCH frame=98 a=102 b=100 float=3.50 flag=1 text_matches=2 level=2 matches=1 self=true",
+      "SMEM_EDIT frame=102 allowed=true pending=false",
+      "SMEM_SCRATCH frame=102 a=102 b=100 float=3.50 flag=1 text_matches=2 level=2 matches=1 self=true"]
+   def list lines=str.split(out,"\n")
+   for raw in expected {
+      def str wanted=to_str(raw)
+      mut bool found=false
+      for line in lines { if to_str(line)==wanted { found=true break } }
+      assert(found,"missing edit state: "+wanted+" ("+opt+")")
+   }
+   print("SMEM-EDIT-SETTINGS-OK "+opt)
+}
+NY
+}
+
+shape smem-hex-edit {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [ui memory scratch inspector]
+  template ny-test-case
+  flags "--native-only -O0 --no-progress"
+  timeout 600
+  expect compile_and_run
+  expect_stdout "SMEM-HEX-EDIT-OK"
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+def str compiler=to_str(env("NYTRIX_NY_FULL_BIN"))
+assert(compiler.len>0,"runner supplies compiler")
+;; Scan the two sample counters. Inspect A, try invalid hex, then draft and
+;; explicitly apply 65 hex. The existing Increased scan must find only A.
+def str events="2,key_down,291,0;3,key_up,291,0;5,mouse_move,130,189;6,mouse_down,0,130,189;7,mouse_up,0,130,189;10,mouse_move,455,264;11,mouse_down,0,455,264;12,mouse_up,0,455,264;14,key_down,65,2;15,key_up,65,2;17,char,71;18,char,71;21,mouse_move,532,264;22,mouse_down,0,532,264;23,mouse_up,0,532,264;26,mouse_move,455,264;27,mouse_down,0,455,264;28,mouse_up,0,455,264;30,key_down,65,2;31,key_up,65,2;33,char,54;34,char,53;38,mouse_move,532,264;39,mouse_down,0,532,264;40,mouse_up,0,532,264;43,key_down,298,0;44,key_up,298,0;49,close"
+for opt in ["-O0","-O2"] {
+   def dict result=run_capture(["env","NY_UI_HEADLESS=1","NY_UI_SCALE=1","NY_UI_DPI_SCALE=1","NYTRIX_AUTO_DUMP=0",
+      "NYTRIX_UI_REPLAY=1","NYTRIX_UI_REPLAY_HASH=0","NYTRIX_FIXTURE_WIDTH=1180","NYTRIX_FIXTURE_HEIGHT=760","NYTRIX_FIXTURE_EVENTS="+events,
+      compiler,"--native-only",opt,"--run=jit","--no-progress","etc/labs/smem.ny"],[],nil,false)
+   def str out=to_str(result.get("stdout",""))
+   assert(int(result.get("code",127))==0,"hex editor exits: "+opt)
+   assert(out.contains("consent=false pids=0 attached=true writable=false"),"only owned scratch is used")
+   assert(out.contains("frame=24 a=100 b=100 float=3.50 flag=1 text_matches=0 level=1 matches=2 self=true"),"invalid hex does not edit memory")
+   assert(out.contains("frame=37 a=100 b=100 float=3.50 flag=1 text_matches=0 level=1 matches=2 self=true"),"valid draft still does not edit memory")
+   assert(out.contains("frame=41 a=101 b=100 float=3.50 flag=1 text_matches=0 level=1 matches=2 self=true"),"Apply changes exactly the sample byte and preserves history")
+   assert(out.contains("frame=46 a=101 b=100 float=3.50 flag=1 text_matches=0 level=2 matches=1 self=true"),"Increased finds the edited value")
+   print("SMEM-HEX-EDIT-OK "+opt)
+}
+NY
+}
+
+shape smem-inspector {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [ui memory scratch inspector]
+  template ny-test-case
+  flags "--native-only -O0 --no-progress"
+  timeout 600
+  expect compile_and_run
+  expect_stdout "SMEM-INSPECTOR-OK"
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+def str compiler=to_str(env("NYTRIX_NY_FULL_BIN"))
+assert(compiler.len>0,"runner supplies compiler")
+;; Select a real scratch block, step one byte, switch to hex, choose a
+;; bounded scan scope, scan, and inspect its one matching result.
+def str events="2,mouse_move,510,209;3,mouse_down,0,510,209;4,mouse_up,0,510,209;10,mouse_move,1148,189;11,mouse_down,0,1148,189;12,mouse_up,0,1148,189;16,mouse_move,350,115;17,mouse_down,0,350,115;18,mouse_up,0,350,115;22,mouse_move,80,50;23,mouse_down,0,80,50;24,mouse_up,0,80,50;27,key_down,264,0;28,key_up,264,0;30,key_down,256,0;31,key_up,256,0;34,key_down,291,0;35,key_up,291,0;39,mouse_move,520,243;40,mouse_down,0,520,243;41,mouse_up,0,520,243;46,close"
+for opt in ["-O0","-O2"] {
+   def dict result=run_capture(["env","NY_UI_HEADLESS=1","NY_UI_SCALE=1","NY_UI_DPI_SCALE=1","NYTRIX_AUTO_DUMP=0",
+      "NYTRIX_UI_REPLAY=1","NYTRIX_UI_REPLAY_HASH=0","NYTRIX_FIXTURE_WIDTH=1180","NYTRIX_FIXTURE_HEIGHT=760","NYTRIX_FIXTURE_EVENTS="+events,
+      compiler,"--native-only",opt,"--run=jit","--no-progress","etc/labs/smem.ny"],[],nil,false)
+   def str out=to_str(result.get("stdout",""))
+   assert(int(result.get("code",127))==0,"inspector exits: "+opt)
+   assert(out.contains("consent=false pids=0 attached=true writable=false"),"only the owned scratch target is used")
+   assert(out.contains("page=0 mode=2 section=1 offset=0 decoder=3 scope=0"),"block opens typed inspector without changing scope")
+   assert(out.contains("page=0 mode=2 section=1 offset=1 decoder=3 scope=0"),"byte navigation")
+   assert(out.contains("page=0 mode=1 section=1 offset=1 decoder=3 scope=0"),"hex preserves selection")
+   assert(out.contains("page=0 mode=1 section=1 offset=1 decoder=3 scope=1"),"explicit scope change")
+   assert(out.contains("a=100 b=100 float=3.50 flag=1 text_matches=0 level=1 matches=1 self=true"),"only selected section is scanned")
+   assert(out.contains("page=0 mode=2 section=1 offset=0 decoder=3 scope=1"),"result opens inspector and preserves scope")
+   print("SMEM-INSPECTOR-OK "+opt)
+}
+NY
+}
+
+shape smem-scratch {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [ui memory scratch]
+  template ny-test-case
+  flags "--native-only -O0 --no-progress"
+  timeout 600
+  expect compile_and_run
+  expect_stdout "SMEM-SCRATCH-OK"
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+def str compiler=to_str(env("NYTRIX_NY_FULL_BIN"))
+assert(compiler.len>0,"runner supplies compiler")
+;; Exercise the actual default app. All values and searches belong to its own
+;; scratch allocation; no other process is enumerated or attached.
+def str events="2,key_down,291,0;3,key_up,291,0;5,mouse_move,285,189;6,mouse_down,0,285,189;7,mouse_up,0,285,189;9,key_down,298,0;10,key_up,298,0;12,mouse_move,1040,115;13,mouse_down,0,1040,115;14,mouse_up,0,1040,115;16,key_down,291,0;17,key_up,291,0;19,mouse_move,155,309;20,mouse_down,0,155,309;21,mouse_up,0,155,309;23,key_down,65,2;24,key_up,65,2;26,char,88;29,key_down,291,0;30,key_up,291,0;32,mouse_move,246,189;33,mouse_down,0,246,189;34,mouse_up,0,246,189;37,mouse_move,285,247;38,mouse_down,0,285,247;39,mouse_up,0,285,247;42,mouse_move,17,275;43,mouse_down,0,17,275;44,mouse_up,0,17,275;48,close"
+for opt in ["-O0","-O2"] {
+   def dict result=run_capture(["env","NY_UI_HEADLESS=1","NY_UI_SCALE=1","NY_UI_DPI_SCALE=1","NYTRIX_AUTO_DUMP=0",
+      "NYTRIX_UI_REPLAY=1","NYTRIX_UI_REPLAY_HASH=0","NYTRIX_FIXTURE_WIDTH=1180","NYTRIX_FIXTURE_HEIGHT=760","NYTRIX_FIXTURE_EVENTS="+events,
+      compiler,"--native-only",opt,"--run=jit","--no-progress","etc/labs/smem.ny"],[],nil,false)
+   def str out=to_str(result.get("stdout",""))
+   assert(int(result.get("code",127))==0,"scratch app exits: "+opt)
+   assert(out.contains("consent=false pids=0 attached=true writable=false"),"default self attachment without external enumeration")
+   assert(out.contains("a=100 b=100 float=3.50 flag=1 text_matches=0 level=1 matches=2 self=true"),"two original integer matches")
+   assert(out.contains("a=101 b=100 float=3.50 flag=1 text_matches=0 level=2 matches=1 self=true"),"increment and Increased narrow the real scan")
+   assert(out.contains("a=101 b=100 float=3.50 flag=1 text_matches=2 level=2 matches=1 self=true"),"two text matches with numeric history retained")
+   assert(out.contains("a=101 b=100 float=3.50 flag=1 text_matches=1 level=2 matches=1 self=true"),"editing text changes the real byte search")
+   assert(out.contains("a=100 b=100 float=4.00 flag=0 text_matches=1 level=2 matches=1 self=true"),"decrement, float adjustment and boolean toggle")
+   print("SMEM-SCRATCH-OK "+opt)
+}
+NY
+}
+
+shape smem-watch {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [ui memory scratch inspector watch]
+  template ny-test-case
+  flags "--native-only -O0 --no-progress"
+  timeout 600
+  expect compile_and_run
+  expect_stdout "SMEM-WATCH-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.subprocess (run_capture)
+def str compiler=to_str(env("NYTRIX_NY_FULL_BIN"))
+assert(compiler.len>0,"runner supplies compiler")
+;; Compare named fields inside the owned scratch allocation.
+def str events="2,mouse_move,680,108;3,mouse_down,0,680,108;4,mouse_up,0,680,108;6,mouse_move,285,189;7,mouse_down,0,285,189;8,mouse_up,0,285,189;10,mouse_move,1153,189;11,mouse_down,0,1153,189;12,mouse_up,0,1153,189;14,mouse_move,1070,189;15,mouse_down,0,1070,189;16,mouse_up,0,1070,189;18,mouse_move,1153,189;19,mouse_down,0,1153,189;20,mouse_up,0,1153,189;22,mouse_move,120,247;23,mouse_down,0,120,247;24,mouse_up,0,120,247;26,mouse_move,1154,218;27,mouse_down,0,1154,218;28,mouse_up,0,1154,218;30,mouse_move,100,115;31,mouse_down,0,100,115;32,mouse_up,0,100,115;34,mouse_move,1154,348;35,mouse_down,0,1154,348;36,mouse_up,0,1154,348;38,mouse_move,285,160;39,mouse_down,0,285,160;40,mouse_up,0,285,160;42,key_down,291,0;43,key_up,291,0;46,mouse_move,285,189;47,mouse_down,0,285,189;48,mouse_up,0,285,189;50,key_down,298,0;51,key_up,298,0;54,key_down,292,0;55,key_up,292,0;58,key_down,293,0;59,key_up,293,0;64,close"
+for opt in ["-O0","-O2"] {
+   def dict result=run_capture(["env","NY_UI_HEADLESS=1","NY_UI_SCALE=1","NY_UI_DPI_SCALE=1","NYTRIX_AUTO_DUMP=0",
+      "NYTRIX_UI_REPLAY=1","NYTRIX_UI_REPLAY_HASH=0","NYTRIX_FIXTURE_WIDTH=1180","NYTRIX_FIXTURE_HEIGHT=760","NYTRIX_FIXTURE_EVENTS="+events,
+      compiler,"--native-only",opt,"--run=jit","--no-progress","etc/labs/smem.ny"],[],nil,false)
+   def str out=to_str(result.get("stdout",""))
+   assert(int(result.get("code",127))==0,"watch app exits: "+opt)
+   assert(out.contains("consent=false pids=0 attached=true writable=false"),"only scratch is used")
+   def list expected=[
+      "SMEM_WATCH frame=5 open=true fields=2 changed=0 filter=false steps=0",
+      "SMEM_WATCH frame=9 open=true fields=2 changed=1 filter=false steps=0",
+      "SMEM_WATCH frame=13 open=true fields=2 changed=1 filter=true steps=0",
+      "SMEM_WATCH frame=17 open=true fields=2 changed=0 filter=true steps=0",
+      "SMEM_WATCH frame=21 open=true fields=2 changed=0 filter=false steps=0",
+      "SMEM_WATCH frame=29 open=true fields=3 changed=0 filter=false steps=0",
+      "SMEM_WATCH frame=37 open=true fields=2 changed=0 filter=false steps=0",
+      "SMEM_WATCH frame=45 open=true fields=2 changed=1 filter=false steps=1",
+      "SMEM_WATCH frame=53 open=true fields=2 changed=0 filter=false steps=2",
+      "SMEM_WATCH frame=57 open=true fields=2 changed=0 filter=false steps=1",
+      "SMEM_WATCH frame=61 open=true fields=2 changed=0 filter=false steps=0"]
+   def list lines=str.split(out,"\n")
+   for raw in expected {
+      def str wanted=to_str(raw)
+      mut bool found=false
+      for line in lines { if to_str(line)==wanted { found=true break } }
+      if !found { print(out) }
+      assert(found,"missing watch state: "+wanted+" ("+opt+")")
+   }
+   print("SMEM-WATCH-OK "+opt)
+}
+NY
+}

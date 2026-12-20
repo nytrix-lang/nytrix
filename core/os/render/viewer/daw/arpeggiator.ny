@@ -18,8 +18,8 @@ fn _clamp(int x,int lo,int hi) int { x<lo ? lo : (x>hi ? hi : x) }
 
 fn _valid_settings(int steps,int mode,int order,int octaves,int rate,int gate,int seed) bool {
    steps>=1 && steps<=tl.STEPS && mode>=0 && mode<2 && order>=0 && order<orders.len &&
-      octaves>=1 && octaves<=4 && (rate==1 || rate==2 || rate==4) &&
-      gate>=1 && gate<=rate && seed>=0 && seed<=999999
+   octaves>=1 && octaves<=4 && (rate==1 || rate==2 || rate==4) &&
+   gate>=1 && gate<=rate && seed>=0 && seed<=999999
 }
 
 ;; The audible legacy pitch is transposed by its own command. Its velocity
@@ -156,7 +156,7 @@ fn _covers(list group,list phrase) bool {
 @effects(all)
 fn _model(list block,int patch,int clip,int steps,int mode,int order,int octaves,int rate,int gate,int seed,bool accent) dict {
    if !_valid_settings(steps,mode,order,octaves,rate,gate,seed) || block.len!=3 ||
-      block[0].len!=tl.STEPS || block[1].len!=tl.STEPS || !tl.valid_notes(block[2],block[0]) { return {} }
+   block[0].len!=tl.STEPS || block[1].len!=tl.STEPS || !tl.valid_notes(block[2],block[0]) { return {} }
    def list settings=[steps,mode,order,octaves,rate,gate,seed,accent]
    def list groups=_onsets(block,patch,steps)
    def dict p={"source":block,"clip":clip,"patch":patch,"settings":settings,"events":[],"replacement":[],
@@ -208,7 +208,7 @@ fn _model(list block,int patch,int clip,int steps,int mode,int order,int octaves
    p["groups"]=transformed p["skipped"]=skipped p["removed"]=removed
    if generated.len==0 {
       p["reason"]=skipped>0 ? "Chord spans are too short for this rate. Try a faster rate or Pitch pool." :
-         "No simultaneous chord onsets. Use Pitch pool for a melody or legacy grid."
+      "No simultaneous chord onsets. Use Pitch pool for a melody or legacy grid."
       return p
    }
    def list grid=slice(block[0],0,tl.STEPS),commands=slice(block[1],0,tl.STEPS)
@@ -258,7 +258,7 @@ fn preview(dict track,int clip,int steps,int mode=0,int order=0,int octaves=1,in
 fn apply(dict s,int lane,int clip,dict p,bool confirmed=false) bool {
    "Commit a confirmed, still-current preview as one undoable edit."
    if !confirmed || lane<0 || lane>=tl.TRACKS || clip<0 || clip>=tl.PATTERNS ||
-      p.get("clip",-1)!=clip || !p.get("changed",false) || !is_list(p.get("source")) || !is_list(p.get("replacement")) { return false }
+   p.get("clip",-1)!=clip || !p.get("changed",false) || !is_list(p.get("source")) || !is_list(p.get("replacement")) { return false }
    def dict doc=s.get("doc",{})
    if !tl.valid(doc) { return false }
    def dict track=doc["tracks"][lane]

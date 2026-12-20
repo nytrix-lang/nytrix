@@ -57,7 +57,7 @@ fn note_events(dict track,int clip) list {
 
 fn valid_notes(any events,any legacy=[]) bool {
    if !is_list(events) || events.len>512 || !is_list(legacy) ||
-      (legacy.len!=0 && legacy.len!=STEPS) { return false }
+   (legacy.len!=0 && legacy.len!=STEPS) { return false }
    mut list counts=[]
    for i in range(STEPS) {
       def note=legacy.get(i,0)
@@ -69,7 +69,7 @@ fn valid_notes(any events,any legacy=[]) bool {
       for value in row { if !is_int(value) { return false } }
       def int at=int(row.get(0,-1)),pitch=int(row.get(1,0)),length=int(row.get(2,0)),velocity=int(row.get(3,0))
       if at<0 || at>=STEPS || pitch<1 || pitch>127 || length<1 || length>STEPS-at ||
-         velocity<1 || velocity>127 { return false }
+      velocity<1 || velocity>127 { return false }
       def int count=int(counts.get(at,0))+1
       if count>16 { return false }
       counts[at]=count
@@ -231,7 +231,7 @@ fn _valid_insert(any effect) bool {
 
 fn _valid_session(any state) bool {
    if !is_dict(state) || !_between(state.get("bpm"),40.0,260.0) ||
-      !is_bool(state.get("started")) { return false }
+   !is_bool(state.get("started")) { return false }
    def selected=state.get("selected")
    def clips=state.get("clips")
    if !is_list(selected) || selected.len!=TRACKS || !is_list(clips) || clips.len!=TRACKS { return false }
@@ -249,7 +249,7 @@ fn _valid_soundfont(dict t) bool {
    def bank=t.get("sf_bank",0)
    def program=t.get("sf_program",0)
    if !is_str(file) || file.len>4096 || !is_int(bank) || bank<0 || bank>16383 ||
-      !is_int(program) || program<0 || program>127 { return false }
+   !is_int(program) || program<0 || program>127 { return false }
    for i in range(file.len) { if load8(file,i)==0 { return false } }
    if file!="" {
       def str lower=str.lower(file)
@@ -301,10 +301,16 @@ fn valid(any doc) bool {
       ;; These optional controls are dormant on non-oscillator patches.
       ;; Absence is the legacy sound; explicit values must still validate
       ;; so changing a patch cannot activate malformed saved settings.
-      if t.contains("osc_wave") {
-         def wave=t.get("osc_wave",nil)
-         if is_nil(wave) || is_bool(wave) || !is_int(wave) || wave<0 || wave>4 { return false }
+      for field in ["osc_wave","layer_wave","layer_mode","sample_loop"] {
+         if !t.contains(field) { continue }
+         def value=t.get(field,nil)
+         def int limit=field=="osc_wave" || field=="layer_wave" ? 4 : 2
+         if is_nil(value) || is_bool(value) || !is_int(value) || value<0 || value>limit { return false }
       }
+      if !_optional_synth_range(t,"layer_tune",-36.0,36.0) ||
+      !_optional_synth_range(t,"layer_mix",0.0,1.0) ||
+      !_optional_synth_range(t,"grain_ms",8.0,240.0) ||
+      !_optional_synth_range(t,"grain_scan",0.0,2.0) { return false }
       if !_optional_synth_range(t,"pulse_width",0.05,0.95) { return false }
       for field in ["sub","phase_spread","filter_resonance"] {
          if !_optional_synth_range(t,field,0.0,1.0) { return false }
@@ -382,8 +388,8 @@ fn encode(dict doc) str {
    ;; controls are at their defaults. Explicit non-default settings remain
    ;; optional track fields; decoding never inserts defaults into old songs.
    ;; Canonicalize a copy, never mutate the editing model while saving.
-   def list fields=["osc_wave","pulse_width","sub","phase_spread","filter_resonance"]
-   def list defaults=[0,0.5,0.0,0.0,0.0]
+   def list fields=["osc_wave","pulse_width","sub","phase_spread","filter_resonance","layer_wave","layer_mix","layer_tune","layer_mode","grain_ms","grain_scan","sample_loop"]
+   def list defaults=[0,0.5,0.0,0.0,0.0,0,0.0,0.0,0,64.0,0.45,0]
    mut bool sparse=false
    for t in doc["tracks"] {
       for i in range(fields.len) {

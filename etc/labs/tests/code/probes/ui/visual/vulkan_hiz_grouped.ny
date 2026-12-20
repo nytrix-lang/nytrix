@@ -29,6 +29,7 @@ for part in parts {
    total+=count
    if count==2 { front=part }
 }
+
 assert(total==9 && front.len>0,"two foreground and seven rear meshlets")
 def bool sample_free=common.env_truthy("NYTRIX_VK_SUBPIXEL_CULL")
 def bool temporal=common.env_truthy("NYTRIX_VK_HIZ_PREVIOUS")
@@ -81,8 +82,10 @@ for i in range(6) {
    }
    free(p)
 }
+
 assert(previous_seen==temporal,"previous GPU HZB was consumed only when enabled")
 assert(depth.cpu_builds()==0,"GPU-only frames do not rebuild completed D32 mips on CPU")
+
 ;; A mixed task/indexed frame still needs the old conservative CPU pyramid.
 ;; Defer that work until a real indexed draw requests it, once for the frame.
 def dict front_mesh=front.get("mesh",{})
@@ -97,6 +100,7 @@ def ptr shifted_ref=__ffi_untag_ptr(capture(sc,shifted,false,false))
 def ptr shifted_gpu=__ffi_untag_ptr(capture(sc,shifted,true,true))
 assert(memcmp(shifted_ref,shifted_gpu,320*240*4)==0 && depth.previous_culled()==0,"camera change rejects previous depth")
 free(shifted_ref,shifted_gpu,baseline)
+
 ;; Invalidate the current certificate when the second-pass camera changes.
 def ptr camera_ref=__ffi_untag_ptr(capture(sc,shifted,false,false))
 assert(gfx.begin_frame_clear(gfx.BLACK),"camera transition begin")
@@ -109,6 +113,7 @@ def ptr camera_gpu=__ffi_untag_ptr(gfx.read_framebuffer().get("data"))
 vk.wait_idle()
 assert(depth.task_culled()==0 && memcmp(camera_ref,camera_gpu,320*240*4)==0,"current VP mismatch fails open")
 free(camera_ref,camera_gpu)
+
 ;; Occluder visibility can change after the prepass. Hidden rear geometry
 ;; must reappear in the final material pass, including the formerly hidden
 ;; small and large triangles.

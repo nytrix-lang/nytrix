@@ -21,11 +21,13 @@ store32(features,1000059000,0)
 vulkan.get_physical_device_features2(vks._physical_device,features)
 def bool supported=load32(features,172)!=0
 free_raw(features)
+
 if !supported {
    print("SETS-DEEP-VULKAN-SKIP shaderFloat64 unavailable")
    gfx.shutdown()
    return 0
 }
+
 def v=gfx.compile_shader(sets.shader_vertex,"vert")
 def f=gfx.compile_shader(deep.fragment,"frag")
 def f64_module=gfx.compile_shader(sets.shader_fragment(true),"frag")
@@ -71,6 +73,7 @@ store32(pc,1,48) store32(pc,256,52) store32(pc,2,56) store32_f32(pc,1.0,60)
 def ptr old=capture(wide,pc,64,64)
 mut int old_bright=0
 for x in range(W) { if bright(old,x,H/2) { old_bright+=1 } }
+
 if output!="" { assert(is_ok(file_write(output+"/fp64-control.png",png.encode_png(old,W,H,W,H))),"save FP64 control") }
 print("SETS-FP64-CONTROL",old_bright,[load8(old,0),load8(old,1),load8(old,2)])
 assert(old_bright==0,"FP64 control loses the sub-ULP boundary")
@@ -92,11 +95,13 @@ for formula in range(4) {
    assert(left==0 && right==(W/2)*H,"deep shader resolves the exact Julia boundary: "+to_str([formula,left,right]))
    free(pixels)
 }
+
 ;; The CPU-supplied low coordinate word must shift the visible boundary.
 deep.write_params(pc,[1.0,0.0,1e-24,-1e-25,0.0],[0.0,0.0,0.0,0.0],float(W),float(H),0,1,256,2,1.0)
 def ptr shifted=capture(high,pc,128,0)
 assert(!bright(shifted,W/2+5,H/2) && bright(shifted,W/2+12,H/2),"center low word shifts the real boundary")
 free(shifted)
+
 ;; A right-click at deep zoom supplies the two-word Julia parameter.
 ;; The exact z=0 sample is bounded for c=-2+epsilon and escapes for
 ;; c=-2-epsilon, though both round to -2 in binary64.

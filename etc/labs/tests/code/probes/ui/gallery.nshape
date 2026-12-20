@@ -1,0 +1,1286 @@
+shape gallery_canvases {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "GALLERY-CANVASES-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sqrt,max)
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.gallery.canvases as demo
+use core.os.render.window.consts as key
+
+def W=800
+def H=720
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(W,H,"Gallery canvases"),"CPU mock")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_dense(true)
+gui.set_scale(1.0)
+gui.set_headless_input(true)
+mut dict st=demo.create()
+mut str page="plots"
+mut f64 width=760.0
+mut list last=[]
+def options={"pinned":true,"movable":false,"resizable":false,"closable":false,"collapsible":false,"scrollable":true}
+
+fn frame() {
+   gui.prepare_input(0,float(W),float(H))
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"begin CPU frame")
+   gfx.set_ortho_2d(0.0,float(W),float(H),0.0)
+   gui.begin_frame(0,0,float(W),float(H),0.05)
+   if gui.begin_window("showcase","Examples",0.0,0.0,width,float(H),options) {
+      demo.draw(st,page)
+      last=gui.last_item_rect()
+   }
+   gui.end_window()
+   gui.end_frame()
+   assert(gfx.end_frame(),"present CPU frame")
+}
+
+fn find(str id) dict {
+   def full="showcase::canvases/"+page+"/"+id
+   for win in gui.accessibility_tree().get("children",[]) {
+      for node in win.get("children",[]) {
+         if node.get("id","")==full { return node }
+      }
+   }
+   {}
+}
+
+fn action(str id,str act="activate",any value=nil) {
+   def item=find(id)
+   assert(item.len>0 && gui.accessibility_action(item["id"],act,value),"real widget action: "+id)
+   frame()
+}
+fn switch(str to) {
+   page=to
+   gui.reset_window_scroll("showcase")
+   gui.clear_focus()
+   frame()
+   frame()
+}
+
+fn node(int index) dict {
+   def list nodes=st.get("nodes",[])
+   nodes.get(index,{})
+}
+
+fn check_graph_bounds() {
+   def w=float(st["node_width"]),h=float(st["node_height"]),z=float(st["node_scale"])
+   mut i=0
+   while i<4 {
+      def a=node(i)
+      def ax=float(a["x"]),ay=float(a["y"]),aw=float(a["w"]),ah=(i==2 ? 86.0 : 70.0)*z
+      assert(ax>=0.0 && ay>=0.0 && ax+aw<=w && ay+ah<=h,"default node fits canvas")
+      mut j=i+1
+      while j<4 {
+         def b=node(j)
+         def bx=float(b["x"]),by=float(b["y"]),bw=float(b["w"]),bh=(j==2 ? 86.0 : 70.0)*z
+         assert(ax+aw<=bx || bx+bw<=ax || ay+ah<=by || by+bh<=ay,"default nodes do not overlap")
+         j+=1
+      }
+      i+=1
+   }
+}
+
+fn move(f64 x,f64 y) {
+   _=gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y})
+}
+fn button(bool down,f64 x,f64 y) {
+   move(x,y)
+   _=gui.feed_event(down ? key.EVENT_MOUSE_BUTTON_PRESSED : key.EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":x,"y":y})
+   frame()
+}
+
+@effects(all)
+fn pixel(f64 fx,f64 fy) int {
+   def fb=gfx.read_framebuffer()
+   def ptr p=__ffi_untag_ptr(fb.get("data",0))
+   def off=(int(fy)*W+int(fx))*4
+   def c=load32(p,off)&0xffffffff
+   free(p)
+   c
+}
+
+fn rgb_distance(int a,int b) int {
+   abs((a&255)-(b&255))+abs(((a>>8)&255)-((b>>8)&255))+abs(((a>>16)&255)-((b>>16)&255))
+}
+
+fn guide_distance(f64 x,f64 y,int bg) int {
+   ;; Allow for the renderer's pixel snapping of thin lines.
+   mut distance=0
+   for dy in [-1,0,1] {
+      for dx in [-1,0,1] {
+         distance=max(distance,rgb_distance(pixel(x+float(dx),y+float(dy)),bg))
+      }
+   }
+   distance
+}
+
+fn check_guides(str theme) {
+   assert(gui.set_theme(theme),"set guide test theme")
+   def bg=gui.theme_color_u32("bg_canvas")
+   def full=rgb_distance(gui.theme_color_u32("text"),bg)
+   switch("drawing")
+   def x=float(last[0])+1.0,y=float(last[1])+26.0,w=float(last[2])-2.0,h=float(last[3])-34.0
+   def active=guide_distance(x+w*0.65,y+h*0.22,bg)
+   assert(active>full/3 && active<full*2/3,"active clip edge is visible and muted")
+   action("clip")
+   def inactive=guide_distance(x+w*0.65,y+h*0.22,bg)
+   assert(inactive>full/5 && inactive<active,"disabled clip edge is quieter")
+   action("clip")
+   switch("motion")
+   def cy=float(last[1])-gui.layout_gap()-212.0
+   def margin=max(0.25,max(-float(st["motion_value"]),float(st["motion_value"])-1.0)+0.06)
+   def unit=(float(last[2])-24.0)/(1.0+2.0*margin)
+   def start=float(last[0])+12.0+unit*margin
+   def rail=guide_distance(start+unit*0.25,cy+157.0,bg)
+   def reference=guide_distance(start+unit*float(st["tween_progress"]),cy+149.0,bg)
+   def grid=guide_distance(float(last[0])+48.0,cy+190.0,bg)
+   assert(grid<rail && rail<reference && reference<full*4/5,"motion grid, rail and target have distinct contrast")
+}
+
+frame()
+frame()
+assert(find("amplitude").get("role")=="slider" && find("reset").get("name")=="Reset signal","named signal controls")
+assert(st["samples"].len==128 && st["bins"].len==64,"sample and bin counts")
+action("amplitude","set_value",0.8)
+action("cycles","set_value",4)
+action("harmonic","set_value",0.6)
+def list bins=st["bins"]
+assert(abs(float(bins[4])-0.5)<0.00001 && abs(float(bins[12])-0.3)<0.00001 && float(bins[3])==0.0,"coherent spectrum bins follow controls")
+assert(abs(float(st["rms"])-sqrt(0.17))<0.00001 && float(st["peak"])<=0.8,"signal RMS and peak match actual samples")
+action("amplitude","set_value",0.0)
+assert(st["peak"]==0.0 && st["rms"]==0.0,"zero amplitude silences generated signal")
+action("reset")
+assert(st["amplitude"]==0.85 && st["cycles"]==3 && st["harmonic"]==0.35 && float(st["peak"])>0.0,"reset regenerates samples")
+
+switch("nodes")
+assert(st["nodes"].len==4 && bool(node(0).get("selected",false)),"initial graph")
+check_graph_bounds()
+assert(node(0).get("outputs",[])==["Signal"] && node(1).get("outputs",[])==["Gain"] &&
+   node(2).get("inputs",[])==["Signal","Gain"] && node(3).get("inputs",[])==["Audio"],"port topology")
+def graph_y=float(last[1])-gui.layout_gap()-float(st["node_height"])
+def before_x=float(node(1).get("x",0.0))
+def before_y=float(node(1).get("y",0.0))
+def sx=float(last[0])+before_x+20.0
+def sy=graph_y+before_y+12.0
+button(true,sx,sy)
+assert(bool(node(1).get("selected",false)) && !bool(node(0).get("selected",false)),"pointer selects envelope")
+move(sx+48.0,sy+22.0)
+frame()
+button(false,sx+48.0,sy+22.0)
+frame()
+assert(abs(float(node(1).get("x",0.0))-before_x-48.0)<1.0 && abs(float(node(1).get("y",0.0))-before_y-22.0)<1.0,"pointer drag moves node")
+action("grid","set_value",48)
+assert(st["node_grid"]==48,"node grid spacing changes")
+width=390.0
+frame()
+frame()
+assert(bool(node(1).get("selected",false)) && float(node(1).get("x",0.0))<=float(st["node_width"])-float(node(1).get("w",0.0)),"resize keeps selection and bounds")
+action("reset")
+assert(st["node_grid"]==24 && bool(node(0).get("selected",false)) && !bool(node(1).get("selected",false)),"graph reset")
+check_graph_bounds()
+width=300.0
+frame()
+frame()
+action("reset")
+check_graph_bounds()
+
+width=760.0
+switch("drawing")
+assert(find("clip").get("role")=="checkbox" && st["clip"],"clipping checkbox")
+def x=float(last[0]),y=float(last[1]),w=float(last[2]),h=float(last[3])
+def clipped=pixel(x+w*0.10,y+h*0.45)
+def inside=pixel(x+w*0.22,y+h*0.45)
+def caption_bg=pixel(x+w*0.45,y+6.0)
+action("clip")
+assert(!st["clip"],"clip checkbox changes actual state")
+def unclipped=pixel(x+w*0.10,y+h*0.45)
+assert(unclipped!=clipped && unclipped==inside,"inset clips overflowing rectangle in mock framebuffer")
+action("size","set_value",1.5)
+assert(pixel(x+w*0.45,y+6.0)==caption_bg,"maximum unclipped geometry leaves canvas caption clear")
+action("size","set_value",1.3)
+action("stroke","set_value",7.0)
+action("grid","set_value",36)
+assert(st["shape_size"]==1.3 && st["stroke"]==7.0 && st["draw_grid"]==36,"geometry controls change")
+action("reset")
+assert(st["clip"] && st["shape_size"]==1.0 && st["stroke"]==3.0 && st["draw_grid"]==24,"drawing reset")
+
+switch("motion")
+assert(st["target"]==0.15 && st["motion_value"]==0.15,"initial spring position")
+action("move")
+assert(st["target"]==0.9 && float(st["motion_value"])>0.15 && float(st["motion_value"])<0.9 && gui.animation_busy(),"spring moves on real GUI frame")
+mut i=0
+while i<60 { frame() i+=1 }
+assert(abs(float(st["motion_value"])-0.9)<0.01 && !gui.animation_busy(),"spring settles")
+action("frequency","set_value",3.0)
+action("damping","set_value",0.5)
+action("progress","set_value",0.75)
+assert(st["frequency"]==3.0 && st["damping"]==0.5 && st["tween_progress"]==0.75,"motion controls edit")
+action("reset")
+assert(st["target"]==0.15 && st["frequency"]==2.0 && st["damping"]==0.65 && st["tween_progress"]==0.45,"motion reset")
+check_guides("Engine Studio")
+check_guides("light")
+width=300.0
+frame()
+frame()
+assert(find("target").len>0 && find("move").len>0,"narrow motion controls reachable")
+switch("plots")
+assert(find("amplitude").len>0 && find("harmonic").len>0,"narrow plot controls reachable")
+gfx.shutdown()
+print("GALLERY-CANVASES-OK")
+NY
+}
+
+shape gallery_controls {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "GALLERY-CONTROLS-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.fs as fs
+use core.os.path as path
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.gallery.controls as demo
+use core.os.render.window.consts as key
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,1000,"Gallery controls"),"CPU mock")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_dense(true)
+gui.set_scale(1.0)
+gui.set_headless_input(true)
+mut dict st=demo.create()
+mut str page="actions"
+mut f64 width=760.0,height=960.0
+def options={"pinned":true,"movable":false,"resizable":false,"closable":false,"collapsible":false,"scrollable":true}
+
+fn frame() {
+   gui.prepare_input(0,1000.0,1000.0)
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"begin CPU frame")
+   gfx.set_ortho_2d(0.0,1000.0,1000.0,0.0)
+   gui.begin_frame(0,0,1000.0,1000.0)
+   if gui.begin_window("showcase","Examples",0.0,0.0,width,height,options) { demo.draw(st,page) }
+   gui.end_window()
+   demo.draw_dialogs(st)
+   gui.end_frame()
+   assert(gfx.end_frame(),"present CPU frame")
+}
+
+fn route(str next) {
+   page=next
+   gui.reset_window_scroll("showcase")
+   gui.clear_focus(true)
+   frame()
+   frame()
+}
+
+fn nodes() list {
+   def tree=gui.accessibility_tree()
+   mut list all=tree.get("orphans",[])
+   for root in tree.get("children",[]) {
+      for node in root.get("children",[]) { all=all.append(node) }
+   }
+   all
+}
+
+fn widget(str full) dict {
+   for item in nodes() { if item.get("id","")==full { return item } }
+   {}
+}
+
+fn local(str id) dict { widget("showcase::"+id) }
+
+fn suffix(str id) dict {
+   for item in nodes() {
+      if str.endswith(item.get("id",""),"::"+id) { return item }
+   }
+   {}
+}
+
+fn named(str parent,str name) dict {
+   for item in nodes() {
+      if item.get("parent","")==parent && item.get("name","")==name { return item }
+   }
+   {}
+}
+
+fn action(dict item,str act="activate",any value=nil) {
+   assert(item.len>0 && gui.accessibility_action(item["id"],act,value),"real widget action: "+to_str(item))
+   frame()
+}
+
+fn press(str id) { action(local(id)) }
+
+fn keypress(int k) { _=gui.feed_event(key.EVENT_KEY_PRESSED,{"key":k,"mod":0}) frame() }
+
+fn move(f64 x,f64 y) { _=gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y}) }
+
+fn button(bool down,int b,f64 x,f64 y) {
+   move(x,y)
+   _=gui.feed_event(down ? key.EVENT_MOUSE_BUTTON_PRESSED : key.EVENT_MOUSE_BUTTON_RELEASED,{"button":b,"x":x,"y":y})
+   frame()
+}
+
+fn point(dict item) list {
+   def r=item.get("bounds",[])
+   assert(r.len==4,"visible target")
+   [float(r[0])+float(r[2])*0.5,float(r[1])+float(r[3])*0.5]
+}
+
+fn click(f64 x,f64 y) { button(true,0,x,y) button(false,0,x,y) frame() }
+
+fn drag(str source,str target,str kind) {
+   def a=point(local(source)),b=point(local(target))
+   button(true,0,a[0],a[1])
+   move(float(a[0])+18.0,a[1])
+   frame()
+   assert(gui.drag_active("gallery_"+kind),"actual typed drag starts")
+   move(b[0],b[1])
+   frame()
+   button(false,0,b[0],b[1])
+   frame()
+   assert(!gui.drag_active(),"drag ended")
+}
+
+frame()
+frame()
+assert(st["all_rows"].len==0,"large dataset is lazy")
+assert(local("demo_button").get("role")=="button" && local("demo_icon_button").get("name")=="Reset counter","real named buttons")
+press("demo_button")
+assert(st["clicks"]==1,"counter increments")
+press("demo_icon_button")
+assert(st["clicks"]==0,"icon button resets")
+press("demo_labeled_icon")
+assert(st["preview"],"labeled icon button toggles")
+press("demo_checkbox")
+press("demo_toggle")
+press("demo_radio_2")
+assert(!st["grid"] && st["shadows"] && st["radio"]==2,"choice widgets update actual state")
+action(local("demo_choice"),"focus")
+keypress(key.KEY_END)
+assert(st["choice"]==2,"keyboard combo selection")
+assert(local("demo_button").get("bounds")[2]<200.0 && local("demo_toggle").get("bounds")[2]<200.0,"actions stay compact in a wide pane")
+route("inputs")
+action(local("demo_name"),"set_value","Bridge")
+assert(st["name"]=="Bridge","text editing")
+action(local("demo_slider"),"set_value",0.8)
+action(local("demo_slider_int"),"set_value",32)
+action(local("demo_drag_int"),"set_value",12)
+action(local("demo_knob"),"set_value",0.2)
+action(local("demo_fader"),"set_value",0.9)
+assert(abs(float(st["exposure"])-0.8)<0.001 && st["samples"]==32 && st["steps"]==12 &&
+   abs(float(st["knob"])-0.2)<0.001 && abs(float(st["fader"])-0.9)<0.001,"real numeric controls")
+gui.clear_focus(true)
+def gain_point=point(local("demo_drag"))
+click(gain_point[0],gain_point[1])
+keypress(key.KEY_ENTER)
+for c in [49,46,53] { _=gui.feed_event(key.EVENT_KEY_CHAR,{"char":c}) }
+frame()
+keypress(key.KEY_ENTER)
+assert(abs(float(st["gain"])-1.5)<0.001,"typed numeric entry")
+def knob=local("demo_knob").get("bounds"),fader=local("demo_fader").get("bounds")
+assert(abs(float(knob[0])-float(fader[0]))<200.0 && knob[3]==fader[3],"mixer controls aligned in a compact row")
+route("disabled")
+assert(local("demo_disabled_button").get("disabled") && local("demo_disabled_slider").get("disabled"),"disabled state exposed")
+assert(!gui.accessibility_action(local("demo_disabled_button")["id"],"activate"),"disabled action rejected")
+press("demo_lock")
+press("demo_disabled_button")
+assert(st["locked_count"]==1,"enabled group uses actual action")
+
+route("virtual")
+assert(st["rows"].len==10000,"actual ten thousand rows")
+mut int visible=0
+for item in nodes() {
+   if str.startswith(item.get("id",""),"showcase::demo_rows#row") { visible+=1 }
+}
+assert(visible>0 && visible<60,"virtualized list submits bounded visible rows")
+press("demo_last")
+assert(st["selected_id"]==9999 && local("demo_rows#row9999").get("selected"),"jump to virtual final row")
+action(local("demo_rows#row9999"),"focus")
+for i in range(20) { keypress(key.KEY_UP) }
+frame()
+assert(st["selected_id"]==9979 && local("demo_rows#row9979").get("selected"),"keyboard selection scrolls into view across the viewport boundary")
+action(local("demo_filter"),"set_value","Texture")
+assert(st["rows"].len==2500 && st["selected_id"]==-1,"case-insensitive filter, selection cleared if excluded")
+press("demo_first")
+assert(st["selected_id"]==2,"filtered row maps to stable data ID")
+action(local("demo_filter"),"set_value","Asset 3 ")
+assert(st["selected_id"]==2 && local("demo_rows#row0").get("selected"),"filtered selection identity retained")
+action(local("demo_filter"),"set_value","no matching demonstration asset")
+assert(st["rows"].len==0 && st["selected_id"]==-1 && local("demo_last").get("disabled"),"empty result controls disabled")
+action(local("demo_filter"),"set_value","")
+assert(st["rows"].len==10000 && st["all_rows"].len==10000,"clear filter")
+route("table")
+press("demo_table_row_0")
+assert(st["table_selected"]==0,"table selection uses stable data ID")
+def first=local("demo_table_row_0").get("bounds")
+def header_y=float(first[1])-gui._small_item_h()*0.5
+def header_x=float(first[0])+16.0
+click(header_x,header_y)
+assert(st["table_sort"]==0 && !st["table_desc"] && st["table_order"][0]==4 &&
+   st["table_selected"]==0,"actual header sorts name ascending and preserves selection")
+click(header_x,header_y)
+assert(st["table_desc"] && st["table_order"][0]==1,"second header click reverses sorting")
+def before=local("demo_table_row_0").get("bounds")
+def edge=float(before[0])+float(before[2])+6.0*gui.scale()
+button(true,0,edge,header_y)
+move(edge-40.0,header_y)
+frame()
+button(false,0,edge-40.0,header_y)
+frame()
+def after=local("demo_table_row_0").get("bounds")
+assert(float(after[2])<float(before[2])-20.0 && st["table_desc"],"dragging heading edge resizes without changing sort")
+route("drag")
+assert(local("demo_clear_slots").get("disabled"),"empty drop slots need no clearing")
+drag("demo_drag_source","demo_material_target","mesh")
+assert(st["mesh_slot"]=="" && st["material_slot"]=="" && st["drops"]==0,"wrong typed target refuses payload")
+drag("demo_drag_source","demo_drop_target","mesh")
+drag("demo_material_source","demo_material_target","material")
+assert(st["mesh_slot"]=="Lantern" && st["material_slot"]=="Stone" && st["drops"]==2,"both typed drops delivered")
+press("demo_clear_slots")
+assert(st["drops"]==0 && st["mesh_slot"]=="" && st["material_slot"]=="","clear actual slots")
+frame()
+assert(local("demo_clear_slots").get("disabled"),"clear becomes disabled again")
+
+route("menus")
+press("demo_popup")
+assert(gui.any_popup_open() && suffix("demo_popup_info").len>0,"actual popup")
+action(suffix("demo_nested#menu"))
+frame()
+action(suffix("demo_nested_quality#menu"))
+frame()
+action(suffix("demo_menu_quality_0"))
+assert(st["choice"]==0 && !gui.any_popup_open(),"nested popup action")
+def target=point(local("demo_context_target"))
+button(true,1,target[0],target[1])
+button(false,1,target[0],target[1])
+assert(gui.any_popup_open() && suffix("demo_context_reset").len>0,"real right-click context menu")
+action(suffix("demo_context_reset"))
+assert(st["status"]=="Context: Display options reset" && st["choice"]==1 && st["grid"],"context action restores the displayed choices")
+route("dialogs")
+press("demo_message")
+assert(gui.dialog_is_open("demo_msg"),"stock message dialog opens")
+action(named("window:stockdlg:demo_msg","Apply"))
+assert(st["message_choice"]==0 && st["dialog"]=="" && !gui.dialog_is_open("demo_msg"),"stock dialog result")
+frame()
+press("demo_text_dialog")
+assert(gui.dialog_is_open("demo_text"),"stock text dialog opens")
+action(widget("stockdlg:demo_text::stockdlg_field"),"set_value","Edited name")
+action(named("window:stockdlg:demo_text","Save"))
+assert(st["dialog_name"]=="Edited name" && st["dialog"]=="","stock dialog text committed")
+frame()
+press("demo_file_dialog")
+assert(gui.dialog_is_open("demo_file") && named("window:stockdlg:demo_file","..").len>0,"real local file browser")
+if fs.is_dir("etc/assets/images") {
+   action(named("window:stockdlg:demo_file","images/"))
+   action(named("window:stockdlg:demo_file","Open"))
+   frame()
+   def item=named("window:stockdlg:demo_file","DaySkyHDRI041B_4K_HDR.exr")
+   action(item)
+   action(named("window:stockdlg:demo_file","Open"))
+   assert(path.basename(st["file_path"])=="DaySkyHDRI041B_4K_HDR.exr" && fs.is_file(st["file_path"]),"actual returned path, no file mutation")
+} else {
+   action(named("window:stockdlg:demo_file","Cancel"))
+   assert(st["file_path"]=="","file dialog cancellation")
+}
+assert(st["dialog"]=="" && !gui.dialog_is_open("demo_file"),"stock file picker closes")
+route("feedback")
+press("demo_toast")
+assert(st["status"]=="Toast requested","toast action")
+assert(local("demo_copy").get("disabled") && local("demo_paste").get("disabled"),"mock reports native clipboard unavailable")
+press("demo_error_toast")
+assert(st["status"]=="Error toast requested","error notification updates the route result")
+
+;; The page remains a regular window body at narrow sizes and when its
+;; virtual list is scrolled completely out of view.
+page="lists"
+width=320.0 height=380.0
+gui.reset_window_scroll("showcase")
+frame()
+assert(local("demo_filter").len>0 && local("demo_first").len>0 && local("demo_last").len>0,"narrow list controls reachable")
+assert(!gui._scroll_area_active,"list restores scroll layout")
+frame()
+def top=point(local("demo_list_group#header"))
+move(top[0],top[1])
+_=gui.feed_event(key.EVENT_MOUSE_SCROLL,{"dx":0.0,"dy":-1000.0,"x":top[0],"y":top[1]})
+frame()
+frame()
+assert(local("demo_filter").len==0 && local("demo_clear_slots").len>0,"outer scroll reaches lower examples")
+assert(!gui._scroll_area_active,"fully clipped list leaves no active child scroll layout")
+def fresh=demo.create()
+assert(fresh["all_rows"].len==0 && fresh["clicks"]==0 && fresh["dialog_name"]=="Lantern" && fresh["file_path"]=="","fresh model state")
+gfx.shutdown()
+print("GALLERY-CONTROLS-OK")
+NY
+}
+
+shape gallery_diagnostics {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "GALLERY-DIAGNOSTICS-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.gallery.diagnostics as diag
+use core.os.render.window.consts as key
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,1000,"Diagnostics fixture"),"explicit CPU mock")
+assert(gfx.get_active_backend()==gfx.BACKEND_MOCK,"no GPU")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(1.0)
+mut dict st=diag.create()
+mut str page="input"
+mut f64 demo_w=760.0,demo_h=960.0
+def opts={"pinned":true,"movable":false,"resizable":false,"closable":false,"collapsible":false,"scrollable":true}
+
+fn frame() {
+   diag.frame(st,0.02)
+   gui.prepare_input(0,1000.0,1000.0)
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"mock frame")
+   gfx.set_ortho_2d(0.0,1000.0,1000.0,0.0)
+   gui.begin_frame(0,0,1000.0,1000.0,0.02)
+   assert(gui.begin_window("diag","Diagnostics",0.0,0.0,demo_w,demo_h,opts),"demo window")
+   diag.draw(st,page)
+   gui.end_window()
+   gui.end_frame()
+   assert(gfx.end_frame(),"present mock frame")
+}
+
+fn nodes() list {
+   def tree=gui.accessibility_tree()
+   mut all=tree.get("orphans",[])
+   for root in tree.get("children",[]) { for n in root.get("children",[]) { all=all.append(n) } }
+   all
+}
+
+fn widget(str local) dict {
+   for n in nodes() { if n.get("id","")=="diag::"+local { return n } }
+   {}
+}
+
+fn snapshot(str local) dict {
+   for n in st["nodes"] { if n.get("id","")=="diag::"+local { return n } }
+   {}
+}
+
+fn action(str local,str act="activate",any value=nil) {
+   def n=widget(local)
+   assert(n.len>0 && gui.accessibility_action(n["id"],act,value),"real action "+local+" / "+act)
+   frame()
+}
+
+fn feed(int typ,dict data) {
+   _=gui.feed_event(typ,data)
+   diag.event(st,typ,data)
+}
+
+fn point(str local) list {
+   def b=widget(local).get("bounds",[])
+   assert(b.len==4,"visible target "+local)
+   [float(b[0])+float(b[2])*0.5,float(b[1])+float(b[3])*0.5]
+}
+
+fn mouse(bool down,list p) {
+   feed(key.EVENT_MOUSE_POS_CHANGED,{"x":p[0],"y":p[1]})
+   feed(down ? key.EVENT_MOUSE_BUTTON_PRESSED : key.EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":p[0],"y":p[1]})
+   frame()
+}
+
+fn in_panel(str local) {
+   def b=widget(local).get("bounds",[])
+   assert(b.len==4 && float(b[0])>=0.0 && float(b[1])>=0.0 &&
+      float(b[0])+float(b[2])<=demo_w+1.0 && float(b[1])+float(b[3])<=demo_h+1.0,"visible within panel: "+local)
+}
+
+;; A timing history is in milliseconds. The toolkit plot expects samples
+;; normalized to [0,1], so distinct measured durations must stay distinct.
+def summary=diag._history_summary([4.0,12.0,20.0])
+assert(summary["axis"]==30.0 && summary["peak"]==20.0 && summary["mean"]==12.0,"honest timing axis and summary")
+def normalized=summary["values"]
+assert(abs(float(normalized[0])*30.0-4.0)<0.001 && abs(float(normalized[1])*30.0-12.0)<0.001 &&
+   abs(float(normalized[2])*30.0-20.0)<0.001 && float(normalized[2])<1.0,"timings are not clamped to a flat plot")
+
+frame()
+frame()
+assert(snapshot("diag_target_button").get("role")=="button","actual previous-frame button")
+assert(snapshot("diag_target_disabled").get("disabled",false),"disabled metadata")
+assert(!gui.accessibility_action("diag::diag_target_disabled","activate"),"disabled action rejected")
+assert(snapshot("diag_readonly").get("role")=="progressbar" && snapshot("diag_readonly").get("actions",[]).len==0,"read-only semantic mirror")
+assert(snapshot("diag_target_text").get("value")=="(editable text redacted)","text privacy")
+assert(st["node_total"]>=st["nodes"].len && st["nodes"].len<=512,"bounded real nodes")
+assert(st["caps"].get("software") && st["stats"].get("backend")==gfx.get_active_backend_name(),"real renderer metadata")
+assert(st["delta"]==0.02 && st["history"].get(0)==20.0,"host delta in milliseconds")
+
+action("diag_target_button")
+assert(st["clicks"]==1,"accessibility activation changes model")
+action("diag_target_button","focus")
+assert(gui.focused_id()=="diag::diag_target_button","actual keyboard focus")
+feed(key.EVENT_KEY_PRESSED,{"key":key.KEY_ENTER,"mod":0})
+frame()
+assert(st["clicks"]==2,"keyboard activation")
+feed(key.EVENT_KEY_PRESSED,{"key":key.KEY_TAB,"mod":0})
+frame()
+assert(gui.focused_id()!="" && gui.focused_id()!="diag::diag_target_button","Tab moves toolkit focus")
+action("diag_target_text","set_value","private practice text")
+assert(st["sample"]=="private practice text","real textbox action")
+feed(key.EVENT_KEY_CHAR,{"char":65,"text":"private event contents"})
+frame()
+assert(!str.str_contains(to_str(st["events"]),"private") && !str.str_contains(to_str(st["nodes"]),"private practice text"),"logs and snapshots redact typed content")
+
+def p=point("diag_target_button")
+feed(key.EVENT_TOUCH_BEGIN,{"id":"private-touch-id","x":p[0],"y":p[1]})
+frame()
+frame()
+assert(st["mouse_down"] && st["active"]=="diag::diag_target_button","touch owns real widget capture")
+feed(key.EVENT_TOUCH_END,{"id":"private-touch-id","x":p[0],"y":p[1]})
+frame()
+frame()
+assert(st["clicks"]==3 && !st["mouse_down"],"touch release activates and clears capture")
+feed(key.EVENT_TOUCH_BEGIN,{"id":"private-touch-id","x":p[0],"y":p[1]})
+frame()
+feed(key.EVENT_TOUCH_CANCEL,{"id":"private-touch-id","x":p[0],"y":p[1]})
+frame()
+frame()
+assert(st["clicks"]==3 && !st["mouse_down"],"touch cancel never activates")
+assert(st["counts"].get("Touch began")==2 && st["counts"].get("Touch cancelled")==1 && !str.str_contains(to_str(st["events"]),"private-touch-id"),"observed touch lifecycle without IDs")
+
+def a=point("diag_drag_source"),b=point("diag_drop_target")
+mouse(true,a)
+feed(key.EVENT_MOUSE_POS_CHANGED,{"x":float(a[0])+20.0,"y":a[1]})
+frame()
+assert(gui.drag_active("gallery_diagnostics_item"),"typed payload is live")
+feed(key.EVENT_MOUSE_POS_CHANGED,{"x":b[0],"y":b[1]})
+frame()
+mouse(false,b)
+frame()
+assert(st["payload"]=="Sample item" && st["drops"]==1 && !gui.drag_active(),"typed demo item accepted")
+
+action("diag_tabs#tab1")
+assert(st["tab"]==1,"inspector tab")
+action("diag_filter","set_value","diag_target_button")
+action("diag_nodes#row0")
+assert(st["selected"]=="diag::diag_target_button" && st["selected_node"].get("role")=="button","select actual node by stable ID")
+action("diag_action_activate")
+assert(str.startswith(st["action_status"],"Queued:"),"inspector calls live accessibility action")
+frame()
+assert(st["clicks"]==4,"inspector activation reaches real target next frame")
+action("diag_filter","set_value","diag_target_level")
+assert(st["selected"]=="","filter clears invisible selection")
+action("diag_nodes#row0")
+assert(widget("diag_action_activate").len==0 && widget("diag_action_set_value").get("name")=="Set to 75%","only supported slider actions presented")
+action("diag_action_set_value")
+frame()
+assert(abs(float(st["level"])-0.75)<0.001,"inspector sends supported numeric payload")
+action("diag_filter","set_value","diag_target_text")
+action("diag_nodes#row0")
+assert(widget("diag_action_activate").len==0 && widget("diag_action_set_value").get("name")=="Set sample text","clear textbox action label")
+action("diag_action_set_value")
+frame()
+assert(st["sample"]=="Accessible sample","inspector sends safe fixed text payload")
+action("diag_filter","set_value","diag_target_disabled")
+action("diag_nodes#row0")
+assert(st["selected_node"].get("disabled",false) && widget("diag_action_activate").len==0,"disabled target cannot receive inspector action")
+action("diag_filter","set_value","diag_filter")
+action("diag_nodes#row0")
+assert(st["selected"]=="diag::diag_filter" && widget("diag_action_activate").len==0,"inspector cannot operate its own unrelated controls")
+assert(widget("diag_filter").get("name")=="Filter nodes","filter has an accessible label")
+action("diag_filter","set_value","this-node-does-not-exist")
+assert(st["selected"]=="" && st["selected_node"].len==0 && widget("diag_nodes#row0").len==0,"empty filter result clears stale selection and rows")
+action("diag_clear_filter")
+frame()
+assert(st["query"]=="" && widget("diag_nodes#row0").len>0 && widget("diag_clear_filter").get("disabled",false),"clear filter restores results")
+
+for i in range(80) { diag.event(st,key.EVENT_KEY_PRESSED,{"key":key.KEY_A,"text":"private"}) }
+assert(st["events"].len==48 && st["counts"].get("Key pressed",0)>=80,"bounded lifecycle log")
+action("diag_tabs#tab2")
+assert(widget("diag_log#row0").len>0,"event log rows are accessible")
+action("diag_clear_log")
+assert(st["events"].len==0 && st["counts"].len==0 && widget("diag_log#row0").len==0,"clear event log and stale rows")
+
+page="metrics"
+frame()
+frame()
+assert(widget("diag_filter").len>0 && st["stats"].get("backend")==gfx.renderer_frame_stats().get("backend"),"metrics uses actual renderer and tree")
+for i in range(120) { diag.frame(st,0.01) }
+assert(st["history"].len==90 && st["history"].get(89)==10.0,"bounded timing history")
+assert(!st["stats"].contains("gpu_ms"),"no invented GPU measurement")
+
+;; The default gallery's detail viewport is about 850 x 580 after its
+;; header. Verify the supported actions are reachable without page scrolling.
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(0.85)
+st=diag.create()
+page="input"
+demo_w=850.0
+demo_h=580.0
+frame()
+frame()
+for id in ["diag_target_button","diag_target_check","diag_target_level","diag_target_text","diag_target_disabled","diag_readonly","diag_drag_source","diag_drop_target"] { in_panel(id) }
+def left=widget("diag_target_button")["bounds"],right=widget("diag_target_check")["bounds"]
+assert(float(left[0])+float(left[2])<=float(right[0]),"aligned practice controls")
+action("diag_tabs#tab1")
+action("diag_filter","set_value","diag_target_level")
+action("diag_nodes#row0")
+for id in ["diag_filter","diag_clear_filter","diag_nodes#row0","diag_action_focus","diag_action_set_value","diag_action_increment","diag_action_decrement"] { in_panel(id) }
+action("diag_action_set_value")
+frame()
+assert(abs(float(st["level"])-0.75)<0.001,"compact viewport inspector action remains live")
+assert(!gui._scroll_area_active,"inspector restores layout after virtualization")
+
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(1.0)
+st=diag.create()
+demo_w=350.0
+demo_h=520.0
+frame()
+frame()
+for id in ["diag_target_button","diag_target_check","diag_target_level","diag_target_text","diag_target_disabled","diag_drag_source","diag_drop_target"] { in_panel(id) }
+assert(!gui._scroll_area_active,"narrow stacked layout remains balanced")
+gfx.close_window()
+print("GALLERY-DIAGNOSTICS-OK")
+NY
+}
+
+shape gallery_layouts {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "GALLERY-LAYOUTS-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render.viewer.toolkit.flex as flex
+use core.os.render.viewer.host.elm as elm
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.gallery.layouts as demo
+use core.os.render.viewer.toolkit.icons as icons
+use core.os.render.window.consts as key
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,1000,"Gallery layouts"),"CPU mock")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_scale(1.0)
+gui.set_dense(true)
+gui.set_headless_input(true)
+mut dict st=demo.create()
+mut str page="layout"
+mut f64 width=760.0,height=960.0
+def options={"pinned":true,"movable":false,"resizable":false,"closable":false,"collapsible":false,"scrollable":true}
+
+fn frame() {
+   gui.prepare_input(0,1000.0,1000.0)
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"begin CPU frame")
+   gfx.set_ortho_2d(0.0,1000.0,1000.0,0.0)
+   gui.begin_frame(0,0,1000.0,1000.0)
+   if gui.begin_window("showcase","Examples",0.0,0.0,width,height,options) { demo.draw(st,page) }
+   gui.end_window()
+   gui.end_frame()
+   assert(gfx.end_frame(),"present CPU frame")
+}
+fn nodes() list {
+   def tree=gui.accessibility_tree()
+   mut all=tree.get("orphans",[])
+   for root in tree.get("children",[]) {
+      for node in root.get("children",[]) { all=all.append(node) }
+   }
+   all
+}
+fn item(str id) dict {
+   for node in nodes() {
+      if node.get("id","")=="showcase::gallery_layouts/"+id { return node }
+   }
+   {}
+}
+fn action(str id,str act="activate",any value=nil) {
+   def node=item(id)
+   assert(node.len>0,"visible widget "+id)
+   assert(gui.accessibility_action(node["id"],act,value),"real widget action: "+id)
+   frame()
+}
+fn select_last(str id) {
+   action(id,"focus")
+   _=gui.feed_event(key.EVENT_KEY_PRESSED,{"key":key.KEY_END,"mod":0})
+   frame()
+   gui.clear_focus(true)
+}
+fn switch(str next) {
+   page=next
+   gui.reset_window_scroll("showcase")
+   gui.clear_focus(true)
+   frame()
+   frame()
+}
+
+frame()
+frame()
+assert(item("layout_apply").get("role")=="button","XML button rendered")
+assert(item("layout_name").get("value")=="Draft","XML input bound to model")
+assert(float(item("layout_enabled").get("bounds")[2])>=float(item("layout_name").get("bounds")[2])-1.0,
+   "XML checkbox has the full card width for its caption")
+action("layout_name","set_value","Bridge")
+action("layout_enabled")
+action("layout_level","set_value",0.75)
+select_last("layout_mode")
+action("layout_apply")
+def values=st.get("layout_values")
+assert(values.get("layout_name")=="Bridge","XML input updates value: "+to_str(values))
+assert(!values.get("layout_enabled"),"XML checkbox updates value: "+to_str(values))
+assert(abs(float(values.get("layout_level"))-0.75)<0.001,"XML slider updates value: "+to_str(values))
+assert(values.get("layout_mode")==2,"XML combo updates value: "+to_str(values))
+assert(st.get("layout_clicks")==1 && st.get("layout_action")=="apply","XML button action dispatched")
+def row=flex.solve(demo.layout_tree(st),720.0,244.0)
+def row_a=flex.rect_of(row,"layout_form"),row_b=flex.rect_of(row,"layout_settings")
+assert(float(row_b[0])>float(row_a[0]) && row_a[1]==row_b[1],"row actually lays out side by side")
+select_last("layout_direction")
+action("layout_gap","set_value",16)
+action("layout_pad","set_value",12)
+assert(st.get("direction")==1 && st.get("gap")==16 && st.get("pad")==12,"layout controls edit actual values")
+def col=flex.solve(demo.layout_tree(st),720.0,430.0)
+def col_a=flex.rect_of(col,"layout_form"),col_b=flex.rect_of(col,"layout_settings")
+assert(col_a[0]==col_b[0] && abs(float(col_b[1])-float(col_a[1])-float(col_a[3])-16.0)<0.001,"column uses updated gap")
+assert(abs(float(col_a[0])-12.0)<0.001,"column uses updated padding")
+select_last("layout_justify")
+assert(st.get("justify")==5,"justify selection")
+def distributed=flex.solve(demo.layout_tree(st),720.0,430.0)
+assert(float(flex.rect_of(distributed,"layout_form")[1])>float(col_a[1]),"justify moves content")
+action("grid_min","set_value",200)
+assert(st.get("grid_min")==200,"responsive grid control")
+def wide=flex.solve(demo.grid_tree(st,720.0),720.0,150.0)
+def narrow=flex.solve(demo.grid_tree(st,180.0),180.0,360.0)
+def wide_a=flex.rect_of(wide,"grid_cell_0"),wide_b=flex.rect_of(wide,"grid_cell_1")
+def narrow_a=flex.rect_of(narrow,"grid_cell_0"),narrow_b=flex.rect_of(narrow,"grid_cell_1")
+assert(float(wide_a[2])>float(wide_b[2])*1.9 && wide_a[1]==wide_b[1],"wide grid spans first two tracks")
+assert(narrow_a[0]==narrow_b[0] && float(narrow_b[1])>float(narrow_a[1]),"narrow grid reflows")
+
+;; The requested row still stacks when its maximum padding and gap would
+;; leave too little room for both cards.
+width=375.0
+st["direction"]=0 st["pad"]=20 st["gap"]=24 st["justify"]=0
+switch("layout")
+def stacked_name=item("layout_name").get("bounds",[])
+def stacked_apply=item("layout_apply").get("bounds",[])
+assert(stacked_name.len>=4 && stacked_apply.len>=4 && stacked_name[0]==stacked_apply[0] &&
+   float(stacked_apply[1])>float(stacked_name[1])+float(stacked_name[3]),"high-spacing preview stacks both forms at medium width")
+assert(st.get("direction")==0,"responsive layout preserves requested direction")
+width=760.0
+
+switch("elm")
+def initial_view=flex.solve(demo.elm_view({"count":0,"step":1}),420.0,164.0)
+def counter_rect=flex.rect_of(initial_view,"elm_count")
+def minus_rect=flex.rect_of(initial_view,"elm_minus")
+assert(float(minus_rect[1])>=float(counter_rect[1])+float(counter_rect[3]),"counter title reserves its own row")
+action("elm_step","set_value",3)
+def app=st.get("elm")
+assert(elm.model(app).get("step")==3 && elm.model(app).get("count")==0 &&
+   app.get("last_message").get("action")=="step" && int(app.get("last_message").get("value"))==3 &&
+   st.get("elm_before").get("step")==1,"actual step message and previous model recorded")
+frame()
+assert(item("elm_plus").get("name")=="+ 3" && item("elm_minus").get("name")=="- 3" &&
+   int(item("elm_step").get("value"))==3,"View derives both labels and the spinbox value from Model")
+action("elm_plus")
+assert(st.get("elm_before").get("count")==0 && elm.model(app).get("count")==3 &&
+   app.get("last_message").get("action")=="add" && app.get("last_message").get("id")=="elm_plus",
+   "transition shows the actual dispatched message and previous model")
+action("elm_plus")
+action("elm_minus")
+assert(elm.model(app).get("count")==3 && elm.model(app).get("step")==3 && elm.revision(app)==4,"actual Elm messages update model and revision")
+assert(st.get("elm_before").get("count")==6 && app.get("last_message").get("action")=="subtract","last subtract transition")
+def snapshot=elm.snapshot(app,demo.elm_view)
+assert(snapshot.get("view").get("children")[0].get("text")=="Count: 3","view derives from model")
+action("elm_reset")
+assert(elm.model(app).get("count")==0 && elm.revision(app)==5,"reset dispatch")
+assert(st.get("elm_before").get("count")==3 && app.get("last_message").get("action")=="reset","last reset transition")
+width=320.0 height=380.0
+switch("elm")
+for id in ["elm_minus","elm_plus","elm_reset","elm_step"] {
+   def b=item(id).get("bounds",[])
+   assert(b.len==4 && float(b[0])>=0.0 && float(b[1])>=0.0 && float(b[0])+float(b[2])<=width &&
+      float(b[1])+float(b[3])<=height,"narrow Elm keeps the live View control reachable: "+id)
+}
+action("elm_plus")
+assert(elm.model(app).get("count")==3 && elm.revision(app)==6,"narrow View still dispatches to same model")
+width=760.0 height=960.0
+
+switch("style")
+def theme=gui.theme()
+def original=gui.export_theme()
+action("style_light")
+def colors=demo.palette(st)
+assert(float(colors.get("text")[0])==0.0,"light generated palette")
+def style=demo.scoped_style(colors)
+assert(style.get("hovered").get("background")==colors.get("surface_hover") && style.get("disabled").get("text")==colors.get("text_faint"),"state-specific styles")
+def styled_check=item("style_check").get("bounds")
+def styled_slider=item("style_slider").get("bounds")
+assert(abs(float(styled_check[2])-float(styled_slider[2]))<=1.0 &&
+   float(styled_slider[0])+float(styled_slider[2])<width-12.0,"both scoped controls stay inside the preview's right inset")
+action("style_button")
+action("style_check")
+action("style_slider","set_value",0.2)
+assert(st.get("style_clicks")==1 && !st.get("style_checked") && abs(float(st.get("style_value"))-0.2)<0.001,"styled widgets interactive")
+action("style_disabled")
+assert(item("style_button").get("disabled") && item("style_slider").get("disabled"),"disabled scope")
+assert(!gui.accessibility_action(item("style_button")["id"],"activate"),"disabled action rejected")
+assert(gui.theme()==theme && gui.export_theme()==original,"preview preserves global palette")
+
+switch("icons")
+def names=st.get("icon_names")
+assert(names.len>=214 && names.contains("save") && names.contains("tool_move"),"discover SVG library")
+assert(st.get("icon_warmed")>0 && st.get("icon_warmed")<=24,"only visible sprites warmed")
+def first=demo.icon_page(names,0,24)
+def last=demo.icon_page(names,(names.len-1)/24,24)
+assert(first.len==24 && last.len>0 && last.contains(names[names.len-1]),"all entries reachable through pagination")
+action("icons_next")
+assert(st.get("icon_page")==1 && st.get("icon_warmed")<=24,"page navigation warms bounded batch")
+def anchor=int(st.get("icon_page"))*int(st.get("icon_capacity"))
+width=350.0
+frame()
+frame()
+assert(demo.icon_page(names,int(st.get("icon_page")),int(st.get("icon_capacity"))).contains(names[anchor]),
+   "resizing the icon browser keeps the old first visible name on the page")
+width=760.0
+frame()
+frame()
+action("icons_prev")
+assert(st.get("icon_page")==0 && st.get("icon_warmed")==0,"return to cached page")
+frame()
+assert(item("icons_prev").get("disabled"),"previous disabled at first page")
+action("icons_query","set_value","SAVE")
+assert(st.get("icon_page")==0 && st.get("icon_matches").contains("save"),"case-insensitive icon search")
+action("icon_save")
+assert(st.get("icon_selected")=="save","actual icon selection")
+select_last("icons_size")
+assert(st.get("icon_size")==3,"raster size control")
+def spr=icons.icon_sprite("save",48)
+assert(is_dict(spr) && spr.get("px")==48 && spr.get("uv",[]).len==4 && spr.get("tex")==-1,"actual SVG raster packed in CPU atlas without GPU texture")
+assert(icons.warm_sprites(["save"],48)==0,"same raster reused")
+action("icons_query","set_value","nothing-matches-gallery")
+assert(st.get("icon_matches").len==0 && st.get("icon_page")==0,"empty filter")
+assert(item("icons_prev").get("disabled") && item("icons_next").get("disabled") && st.get("icon_selected")=="","empty filter disables navigation and clears selection")
+width=320.0 height=380.0
+switch("layout")
+assert(item("layout_direction").len>0,"narrow layout controls visible")
+gfx.shutdown()
+print("GALLERY-LAYOUTS-OK")
+NY
+}
+
+shape gallery_texture {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "GALLERY-TEXTURE-OK"
+  source ny <<'NY'
+use core
+use core.common as common
+use core.math (abs,max,min)
+use core.math.parse.img as image
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.toolkit.texture as texture
+use core.os.render.viewer.gallery as gallery
+use core.os.render.viewer.gallery.shell as shell
+use core.os.render.window.consts
+
+fn near(f64 a,f64 b) bool { abs(a-b)<0.001 }
+
+fn demo(dict st) dict {
+   def dict showcase=st["showcase"]
+   def dict examples=showcase["examples"]
+   examples["texture"]
+}
+
+fn detail() dict { gui._window_lookup("showcase_detail") }
+
+@effects(all)
+fn frame(dict st,any win,f64 w=1120.0,f64 h=720.0,bool prep=true,str capture="",bool request=false) {
+   ;; Same phase order as etc/labs/demos/widgets.ny. The very first frame
+   ;; has no previously submitted example to prepare.
+   if prep { gallery.frame(st,0.02) }
+   def int body=gallery.configure_fonts(st,1.0)
+   gui.prepare_input(0,w,h)
+   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"begin gallery frame")
+   gfx.set_ortho_2d(0.0,w,h,0.0)
+   gui.begin_frame(0,body,w,h)
+   gallery.draw(st,win,w,h)
+   gui.end_frame()
+   if capture!="" || request { _=gfx.request_frame_capture() }
+   assert(gfx.end_frame(),"present gallery frame")
+   if capture!="" { assert(gfx.snapshot(capture),"capture gallery frame") }
+}
+
+fn deliver(dict st,int typ,dict data) {
+   if !gallery.route_event(st,typ,data) {
+      _=gui.feed_event(typ,data)
+      gallery.event(st,typ,data)
+   }
+}
+
+fn mouse(dict st,f64 x,f64 y) {
+   deliver(st,EVENT_MOUSE_POS_CHANGED,{"x":x,"y":y})
+}
+
+fn wheel(dict st,f64 x,f64 y,f64 dy) {
+   mouse(st,x,y)
+   deliver(st,EVENT_MOUSE_SCROLL,{"dx":0.0,"dy":dy,"x":x,"y":y})
+}
+
+fn node(str suffix) dict {
+   def dict tree=gui.accessibility_tree()
+   for root in tree.get("children",[]) {
+      for raw in root.get("children",[]) {
+         def str id=to_str(raw.get("id",""))
+         if id==suffix || str.endswith(id,"/"+suffix) { return raw }
+      }
+   }
+   for raw in tree.get("orphans",[]) {
+      def str id=to_str(raw.get("id",""))
+      if id==suffix || str.endswith(id,"/"+suffix) { return raw }
+   }
+   {}
+}
+
+fn activate(str suffix) {
+   def dict n=node(suffix)
+   assert(n.len>0,"visible control "+suffix)
+   assert(gui.accessibility_action(to_str(n["id"]),"activate"),"activate "+suffix)
+}
+
+@effects(all)
+fn check_pixel(f64 x,f64 y,list rgba,str output) {
+   def dict fb=gfx.read_framebuffer()
+   def ptr p=gfx._snapshot_data_ptr(fb.get("data",0))
+   def int stride=int(fb["width"])
+   assert(p && rgba.len==4,"framebuffer and actual source sample")
+   def int rgb=int(rgba[0])|(int(rgba[1])<<8)|(int(rgba[2])<<16)
+   def int observed=load32(p,(int(y)*stride+int(x))*4)&0xffffff
+   assert(observed==rgb,"gallery displayed selected source RGB")
+   if output!="" {
+      def int h=int(fb["height"])
+      def any data=bytes(stride*h*4)
+      memcpy(__ffi_untag_ptr(data),p,stride*h*4)
+      assert(is_ok(image.save({"width":stride,"height":h,"channels":4,"data":data},output)),"save exact checked frame")
+   }
+   free(p)
+}
+
+@effects(all)
+fn run(any win,bool native,str proof) {
+   def dict st=gallery.create(false,0,"","browse","triangle","showcase","texture")
+   frame(st,win,1120.0,720.0,false)
+   def dict first=demo(st)
+   def dict initial=first["demo_source"]
+   assert(!bool(first.get("demo_upload_attempted",false)) && int(initial["tex"])<0 &&
+      !bool(first["texture_drawn"]) && int(first["sample_step"])==1,"first frame draws real CPU source without upload")
+   frame(st,win)
+   frame(st,win)
+   def int tex=int(initial["tex"])
+   assert(bool(first["demo_upload_attempted"]),"pre-frame preparation ran")
+   assert(native ? tex>0 && bool(first["texture_drawn"]) : tex<0 && int(first["sample_step"])==1,"backend-specific draw route")
+   def dict geo=first["geometry"]
+   def list rect=geo["rect"]
+   def f64 z=float(geo["scale"])
+   def f64 x=float(rect[0])+10.5*z,y=float(rect[1])+7.5*z
+   mouse(st,x,y) frame(st,win)
+   deliver(st,EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":x,"y":y})
+   frame(st,win)
+   deliver(st,EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":x,"y":y})
+   frame(st,win,1120.0,720.0,true,"",native)
+   def list rgba=first["selected_rgba"]
+   assert(first["selected"]==[10,7] && rgba==texture.sample(initial,10,7),"actual integrated hover and selection")
+   check_pixel(x,y,rgba,proof=="" ? "" : proof+"/gallery-texture.png")
+   ;; Reset through the real toolbar after changing visible controls.
+   activate("channel#tab5") frame(st,win)
+   assert(int(first["channel"])==5,"alpha tab")
+   activate("showcase_detail::reset_example")
+   frame(st,win)
+   def dict next=demo(st)
+   def dict next_source=next["demo_source"]
+   assert(next["fit"] && int(next.get("channel",0))==0 && next["selected"].len==0,"reset restores view and channel")
+   assert(int(next_source["tex"])<0 && !bool(next["demo_upload_attempted"]),"reset frame does not upload")
+   assert(int(initial["tex"])==tex && first.contains("demo_source"),"retired source lives through current submission")
+   frame(st,win)
+   assert(!first.contains("demo_source") && int(initial["tex"])<0,"next prepare cleans retired resource")
+   assert(native ? int(next_source["tex"])>0 && bool(next["texture_drawn"]) : int(next["sample_step"])==1,"new source prepared once")
+   def int newtex=int(next_source["tex"])
+   frame(st,win)
+   assert(int(next_source["tex"])==newtex,"no per-frame texture creation")
+   ;; In a short detail pane content overflows. Outside-canvas wheel must
+   ;; scroll the parent; canvas wheel must zoom without moving the parent.
+   def f64 w=350.0,h=420.0
+   frame(st,win,w,h) frame(st,win,w,h)
+   assert(gui.window_visible("showcase_detail") && !gui.window_visible("showcase_nav"),"compact demo page")
+   def dict d=detail()
+   assert(float(d["content_h"])>float(d["body_h"]),"short pane has real scrollable content")
+   def list v=next["viewport"]
+   assert(float(v[3])>=100.0,"short pane retains usable canvas")
+   def list body=gui.window_rect("showcase_detail")
+   def f64 body_top=float(body[1]),body_bottom=body_top+float(body[3])
+   ;; If canvas is below the fold, move the page using the outside title.
+   mut int i=0
+   while float(v[1])+12.0>=body_bottom && i<12 {
+      wheel(st,float(body[0])+14.0,body_top+8.0,-2.0)
+      frame(st,win,w,h)
+      v=next["viewport"]
+      i+=1
+   }
+   def f64 cx=float(v[0])+float(v[2])*0.5
+   def f64 cy=(max(float(v[1]),body_top)+min(float(v[1])+float(v[3]),body_bottom))*0.5
+   assert(cy>body_top && cy<body_bottom && cy>=float(v[1]) && cy<float(v[1])+float(v[3]),"canvas has visible clipped region")
+   mouse(st,cx,cy) frame(st,win,w,h)
+   def f64 before=float(detail().get("scroll_y",0.0))
+   def f64 scale=float(next["geometry"]["scale"])
+   wheel(st,cx,cy,-1.0)
+   frame(st,win,w,h)
+   def f64 after=float(detail().get("scroll_y",0.0))
+   assert(near(before,after),"wheel over canvas does not scroll parent")
+   assert(float(next["geometry"]["scale"])<scale,"wheel over canvas zooms")
+   ;; The detail's top padding is outside the clipped canvas.
+   wheel(st,float(body[0])+14.0,body_top+3.0,-3.0)
+   frame(st,win,w,h)
+   def f64 outside=float(detail().get("scroll_y",0.0))
+   assert(outside>after || near(after,float(detail()["content_h"])-float(detail()["body_h"])),"wheel outside canvas scrolls parent unless already at end")
+   ;; The narrow channel picker should remain accessible, not six
+   ;; unreadable tabs. Scroll to the top and use a narrower width.
+   _=gui.reset_window_scroll("showcase_detail")
+   frame(st,win,220.0,520.0) frame(st,win,220.0,520.0)
+   assert(node("channel_compact").len>0,"narrow channel selector")
+   assert(float(next["viewport"][3])>=100.0,"narrow canvas remains available")
+   ;; Switching to nav-only must expire the canvas wheel region.
+   activate("showcase_pages::pages#tab0")
+   frame(st,win,220.0,520.0)
+   def f64 saved=float(next["scale"])
+   wheel(st,100.0,300.0,-2.0)
+   frame(st,win,220.0,520.0)
+   assert(!gui.window_visible("showcase_detail") && shell.visible_example(st["showcase"])=="" && near(float(next["scale"]),saved),"hidden demo does not receive wheel")
+   activate("showcase_pages::pages#tab1")
+   frame(st,win,350.0,420.0)
+   frame(st,win,350.0,420.0)
+   _=gallery.release_fonts(st)
+   assert(!next.contains("demo_source") && int(next_source["tex"])<0,"gallery release cleans owned texture")
+   _=gallery.release_fonts(st)
+}
+
+@effects(all)
+fn compact_native(any win,f64 w,f64 h,str proof) {
+   ;; Use an actual compact framebuffer here. A compact projection on a
+   ;; desktop-sized render target does not produce a valid visual capture.
+   def list fb=gfx.framebuffer_size_f64(w,h)
+   assert(near(float(fb[0]),w) && near(float(fb[1]),h),"native compact framebuffer size")
+   def dict st=gallery.create(false,0,"","browse","triangle","showcase","texture")
+   frame(st,win,w,h,false)
+   frame(st,win,w,h)
+   frame(st,win,w,h)
+   def dict model=demo(st)
+   def list pane=gui.window_rect("showcase_detail")
+   def f64 top=float(pane[1]),bottom=top+float(pane[3])
+   def dict source=model["demo_source"]
+   assert(int(source["tex"])>0,"compact texture prepared before drawing")
+   if w<260.0 {
+      assert(node("channel_compact").len>0,"compact dropdown is visible")
+   }
+   mut int attempt=0
+   mut dict geo=model["geometry"]
+   mut list r=geo["rect"]
+   mut f64 z=float(geo["scale"])
+   mut f64 x=float(r[0])+10.5*z,y=float(r[1])+7.5*z
+   while y>=bottom-8.0 && attempt<12 {
+      wheel(st,float(pane[0])+14.0,top+3.0,-2.0)
+      frame(st,win,w,h)
+      geo=model["geometry"] r=geo["rect"]
+      z=float(geo["scale"])
+      x=float(r[0])+10.5*z y=float(r[1])+7.5*z
+      attempt+=1
+   }
+   assert(y>top && y<bottom && bool(model["texture_drawn"]),"actual compact image visible")
+   mouse(st,x,y) frame(st,win,w,h)
+   def f64 scroll=float(detail().get("scroll_y",0.0))
+   wheel(st,x,y,1.0)
+   frame(st,win,w,h)
+   def dict zoomed=model["geometry"]
+   assert(float(zoomed["scale"])>z && near(float(detail().get("scroll_y",0.0)),scroll),"compact Vulkan wheel zoom without parent scroll")
+   ;; Fit again for pixel proof. At this zoom, the center of the selected
+   ;; opaque source texel avoids grid strokes.
+   texture.fit(model)
+   frame(st,win,w,h)
+   geo=model["geometry"] r=geo["rect"] z=float(geo["scale"])
+   x=float(r[0])+10.5*z y=float(r[1])+7.5*z
+   mouse(st,x,y) frame(st,win,w,h)
+   deliver(st,EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":x,"y":y})
+   frame(st,win,w,h)
+   deliver(st,EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":x,"y":y})
+   frame(st,win,w,h,true,"",true)
+   def list rgba=model["selected_rgba"]
+   assert(model["selected"]==[10,7] && rgba==texture.sample(source,10,7),"actual compact texel selection")
+   check_pixel(x,y,rgba,proof=="" ? "" : proof+"/gallery-texture-compact-"+to_str(int(w))+".png")
+   ;; Reach the selected sample status and Usage disclosure through the
+   ;; parent's real scroll path even at the smallest supported view.
+   if proof!="" {
+      wheel(st,float(pane[0])+14.0,top+3.0,-20.0)
+      frame(st,win,w,h,true,proof+"/gallery-texture-compact-"+to_str(int(w))+"-status.png")
+      assert(model["selected"]==[10,7],"parent scrolling preserves selected texel")
+   }
+   _=gallery.release_fonts(st)
+   assert(int(source["tex"])<0,"compact release")
+}
+
+;; Native capture is opt-in. The ordinary regression uses mock pixels
+;; with exactly the same gallery and toolkit paths.
+def bool native=common.env_trim("NY_TEXTURE_GALLERY_NATIVE")=="1"
+def str proof=common.env_trim("NY_TEXTURE_GALLERY_PROOF")
+def int cw=native ? common.env_int_clamped("NY_TEXTURE_GALLERY_COMPACT",0,0,350) : 0
+def int width=cw>0 ? cw : 1120
+def int height=cw>0 ? (cw<260 ? 540 : 420) : 720
+assert(gfx.set_backend_type(native ? gfx.BACKEND_VK : gfx.BACKEND_MOCK),"renderer")
+def win=gfx.init_window(width,height,"Integrated texture gallery",0,false,false,1)
+assert(win && gfx.get_active_backend()==(native ? gfx.BACKEND_VK : gfx.BACKEND_MOCK),"requested backend")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_dense(true)
+gui.set_headless_input(true)
+assert(gui.set_theme("dark"),"gallery palette")
+if cw>0 { compact_native(win,float(width),float(height),proof) }
+else { run(win,native,proof) }
+gfx.shutdown()
+print("GALLERY-TEXTURE-OK")
+NY
+}

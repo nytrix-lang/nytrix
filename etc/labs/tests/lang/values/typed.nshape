@@ -1,0 +1,266 @@
+shape typed_global_list_stride {
+  ci windows-skip
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test", "native", "list", "representation"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.str
+
+fn read_slot(list<int> values, int index) int {
+   values[index]
+}
+
+def size = 8
+mut list<int> values = list(size)
+mut i = 0
+while i < size {
+   values[i] = (i + 1) * 101
+   i += 1
+}
+
+;; The generic list(size) initializer must not override the declared int
+;; element ABI when indexed writes happen in the synthesized top-level body.
+def saved = values[0]
+values[0] = values[7]
+values[7] = saved
+assert(read_slot(values, 0) == 808, "first slot after swap")
+assert(read_slot(values, 7) == 101, "last slot after swap")
+assert(read_slot(values, 4) == 505, "unmodified slot keeps its stride")
+assert(values[-1] == 101, "typed global negative index wraps")
+mut bounds_error = ""
+try {
+   values[size]
+} catch e {
+   bounds_error = e
+}
+assert(str_contains(bounds_error, "index_read out of range"),
+   "typed global out-of-range index remains catchable")
+NY
+}
+
+shape typed_int_any_store_abi {
+  ci windows-skip
+  family "runtime/values"
+  generator "embedded"
+  features [runtime abi int any local store slot-class regression]
+  template ny-test-case
+  flags_matrix "--run --color=never; --native --run --color=never; --native-backend=llvm --jit --jit-engine=mcjit --color=never; --native-backend=llvm --jit --jit-engine=orc --color=never; --native-only --color=never; --native-only --native --run --color=never"
+  expect compile_and_run
+  timeout 25
+  source ny <<'NY'
+use core
+
+fn dynamic_odd() any { 321 }
+fn dynamic_even() any { 480 }
+
+fn exercise_typed_local() int {
+  mut int frame_count = dynamic_odd()
+  assert(frame_count == 321, "typed int initialization decodes tagged odd value")
+  frame_count = dynamic_even()
+  assert(frame_count == 480, "typed int reassignment decodes tagged even value")
+  frame_count = dynamic_odd()
+  assert(frame_count == 321, "typed int slot stays raw across repeated writes")
+  frame_count
+}
+
+assert(exercise_typed_local() == 321, "typed int function result remains raw")
+NY
+}
+
+shape test_typed_list_int_formal_abi {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test", "native", "regression"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn divide(int numerator, int denominator) int {
+   numerator / denominator
+}
+
+fn checksum(list<int> values) int {
+   mut int total = 0
+   mut i = 0
+   while i < values.len {
+      total += divide(120000, values[i])
+      i += 1
+   }
+   total
+}
+
+def inferred = [1, 2, 3, 4, 5, 6, 7, 8]
+def list<int> explicit = [1, 2, 3, 4, 5, 6, 7, 8]
+assert(checksum(inferred) == 326142, "inferred typed-list element passed to int formal")
+assert(checksum(explicit) == 326142, "explicit typed-list element passed to int formal")
+print("ok typed-list int formal abi")
+NY
+}
+
+shape test_typed_list_scalar_abi_boundaries {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test", "native", "regression"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+;; Regression set for the typed list<int> elem-8 scalar ABI at its consumer
+;; boundaries: literal appends, direct prints, and arithmetic with a literal
+;; operand.  A raw slot payload used to be decoded as a tagged word (raw 0
+;; printed as nil, raw 2 as false) and `xs[i] + 1` used to tag only the
+;; literal, storing i + 3.
+mut list<int> a = []
+a = append(a, 0)
+a = append(a, 1)
+a = append(a, 2)
+a = append(a, 3)
+a = append(a, 4)
+a = append(a, 5)
+a = append(a, 100)
+assert(a.len == 7, "append length")
+assert(a[0] == 0, "slot 0")
+assert(a[1] == 1, "slot 1")
+assert(a[2] == 2, "slot 2")
+assert(a[3] == 3, "slot 3")
+assert(a[6] == 100, "slot 6")
+;; `int(any)` on an indexed typed-list value must preserve the raw payload.
+;; The low bit cannot distinguish raw odd integers from tagged values here.
+mut list<int> converted = []
+mut cast_i = 0
+while cast_i < 7 {
+   converted = append(converted, int(a[cast_i]))
+   cast_i += 1
+}
+assert(converted[0] == 0 && converted[1] == 1 && converted[2] == 2 &&
+   converted[3] == 3 && converted[6] == 100,
+   "int cast preserves raw indexed typed-list values")
+mut int s = 0
+mut i = 0
+while i < 7 {
+   s += a[i]
+   i += 1
+}
+assert(s == 115, "indexed sum")
+;; Arithmetic over a typed read with a literal operand stays in the raw
+;; domain on both sides.
+mut list<int> b = []
+i = 0
+while i < 5 {
+   b = append(b, a[i] + 1)
+   i += 1
+}
+assert(b[0] == 1, "arith slot 0")
+assert(b[1] == 2, "arith slot 1")
+assert(b[4] == 5, "arith slot 4")
+mut list<int> c = []
+i = 0
+while i < 5 {
+   c = append(c, 1 + a[i])
+   i += 1
+}
+assert(c[0] == 1, "mirrored arith slot 0")
+assert(c[4] == 5, "mirrored arith slot 4")
+;; Iterator-pipeline shape: map, reverse, chain over typed lists.
+def n = 64
+mut list<int> xs = []
+mut list<int> mapped = []
+mut list<int> chained = []
+i = 0
+while i < n {
+   xs = append(xs, i)
+   i += 1
+}
+i = 0
+while i < n {
+   mapped = append(mapped, xs[i] + 1)
+   chained = append(chained, xs[i] + 1)
+   i += 1
+}
+i = 0
+while i < n {
+   chained = append(chained, mapped[n - 1 - i])
+   i += 1
+}
+mut int sum = 0
+i = 0
+while i < n * 2 {
+   sum += chained[i]
+   i += 1
+}
+assert(sum == n * (n + 1), "pipeline checksum")
+print("ok typed-list scalar abi boundaries", s, sum)
+NY
+}
+
+shape test_typed_list_walk_read_abi {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test", "native", "regression"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+;; Regression: assigning a typed list<int> element into an untyped
+;; loop-carried local must keep the raw elem-8 payload.  The LLVM-surface
+;; lowering used to decode the raw read through rt_any_to_i64, halving every
+;; odd element (stored 19 read back as 9) and corrupting the cycle walk.
+def N = 20
+mut list<int> next_ = []
+mut list<int> vis = []
+mut i = 0
+while i < N {
+   next_ = append(next_, 0)
+   vis = append(vis, 0)
+   i += 1
+}
+mut seed = 42
+i = 0
+while i < N {
+   seed = (seed * 3877 + 29573) % 139968
+   next_[i] = seed % N
+   vis[i] = 0
+   i += 1
+}
+;; Fold and indexed reads must agree on the true slot payloads.
+mut int hand = 0
+i = 0
+while i < N {
+   hand += next_[i]
+   i += 1
+}
+assert(sum(next_) == hand, "sum matches indexed reads")
+assert(next_[0] == 19, "slot 0 raw")
+assert(next_[1] == 0, "slot 1 raw")
+assert(next_[2] == 5, "slot 2 raw")
+assert(next_[16] == 15, "slot 16 raw")
+;; Loop-carried read into an untyped local (the corrupted walk shape).
+mut cycles = 0
+mut pass_id = 0
+i = 0
+while i < N {
+   if vis[i] == 0 {
+      pass_id += 1
+      mut cur = i
+      while vis[cur] == 0 {
+         vis[cur] = pass_id
+         cur = next_[cur]
+      }
+      if vis[cur] == pass_id { cycles += 1 }
+   }
+   i += 1
+}
+assert(cycles == 2, "cycle count")
+print("ok typed-list walk read abi", hand, cycles)
+NY
+}

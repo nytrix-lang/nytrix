@@ -88,7 +88,6 @@ fn exercise(str root,str cache) {
    assert(fd>=0,"source descriptor")
    thumb.publish(cache,fd,disk.source_info(fd),{"kind":"Image","image":img.create(128,64,[20,90,210,255])},0)
    sys.sys_close_quiet(fd)
-
    def s=rows.create(cache)
    defer { rows.close(s) }
    assert(s.get("decoder").get("thumbnail_only"),"row-specific decoder")
@@ -98,7 +97,6 @@ fn exercise(str root,str cache) {
    assert(rows.sprite(s,picture)==-1 && rows.sprite(s,vector)==-1 && s.get("next")==picture,"single pending visible candidate")
    rows.prepare(s,false)
    assert(s.get("next")=="" && s.get("file")=="" && !s.get("decoder").get("thread",0),"hidden cache does not launch")
-
    def p=positive(s,picture,96,48,true)
    assert(pixel(int(p.get("tex")),64,64)==0xd25a14,"external PNG reaches GPU unchanged")
    def v=positive(s,vector,96,48,false)
@@ -107,7 +105,6 @@ fn exercise(str root,str cache) {
    def model_color=pixel(int(m.get("tex")),64,64)
    assert(model_color!=0,"model rendered visible pixels")
    assert(rows.sprite(s,picture).get("tex")==p.get("tex"),"stable row sprite reused")
-
    ;; Cold rows can subsequently consume both newly published image/model
    ;; PNGs. Their old texture IDs are not retained after close.
    def warm=rows.create(cache)
@@ -122,7 +119,6 @@ fn exercise(str root,str cache) {
    rows.close(warm)
    assert(gfx.texture_size(int(warm_v.get("tex")))==[0,0] &&
       gfx.texture_size(int(warm_m.get("tex")))==[0,0],"close releases actual textures")
-
    ;; Preserve the old mtime seconds (and subsecond value), so the desktop
    ;; cache's weak identity still matches. The known row must bypass it.
    def ref=root+"/time-ref"
@@ -150,7 +146,6 @@ fn exercise(str root,str cache) {
    def raced=positive(s,race,96,48,false)
    assert(pixel(int(raced.get("tex")),64,64)==0x461ec8,"observed mid-job change forces strong cache retry")
    print("ROW-PIXEL-AND-STALE-OK")
-
    ;; A .gltf descriptor can keep the same inode and mtime while its
    ;; external vertex data changes. Its visible row periodically retries
    ;; the dependency-aware path rather than trusting a standard thumbnail.
@@ -170,7 +165,6 @@ fn exercise(str root,str cache) {
    def updated=positive(s,gltf,96,96,false)
    assert(coverage>0 && colored_pixels(int(updated.get("tex")))!=coverage,"changed sibling geometry reaches real row texture")
    print("ROW-EXTERNAL-MODEL-OK")
-
    ;; A corrupt source initially falls back to the file icon. It is not
    ;; permanently blacklisted, even before a directory refresh.
    def bad=root+"/bad.png"
@@ -184,7 +178,6 @@ fn exercise(str root,str cache) {
    def fixed=positive(s,bad,48,24,false)
    assert(pixel(int(fixed.get("tex")),64,64)==0x0a64dc,"failed row repaired")
    print("ROW-NEGATIVE-RETRY-OK")
-
    ;; Directories, symlinks and FIFOs with image suffixes do not launch
    ;; a blocking stream or turn into textures.
    def link=root+"/link.png", fifo=root+"/pipe.png", dir=root+"/dir.png"
@@ -195,7 +188,6 @@ fn exercise(str root,str cache) {
          !s.get("decoder").get("thread",0),"nonregular row remains fallback icon")
    }
    print("ROW-NONREGULAR-OK")
-
    ;; Invalidation while a row job is active discards the old generation;
    ;; no worker result may publish a texture after the view is hidden.
    def pending=root+"/pending.png"
@@ -210,7 +202,6 @@ fn exercise(str root,str cache) {
    assert(gfx.texture_size(int(v.get("tex")))==[0,0] && gfx.texture_size(int(m.get("tex")))==[0,0],
       "invalidation retires old GPU resources")
    print("ROW-CANCELLATION-OK")
-
    ;; Exercise the production eviction scheduler with an actual image
    ;; texture and 95 negative entries. A viewport at capacity stays stable;
    ;; after scrolling, an offscreen texture is retired to admit the new row.

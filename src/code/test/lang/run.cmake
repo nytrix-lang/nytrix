@@ -174,10 +174,16 @@ endif()
 include(CMakeParseArguments)
 
 set(NY_C_CORPUS_DIR "${SOURCE_DIR}/c")
+function(nyc_copy_fixture relative_path)
+  get_filename_component(_fixture_name "${relative_path}" NAME)
+  configure_file("${NY_C_CORPUS_DIR}/fixtures/${relative_path}"
+    "${BINARY_DIR}/${_fixture_name}" COPYONLY)
+endfunction()
+
 file(GLOB_RECURSE NY_C_CORPUS_FILES LIST_DIRECTORIES false
   "${NY_C_CORPUS_DIR}/*")
 # These trees have their own runners and are not ordinary C regression files.
-list(FILTER NY_C_CORPUS_FILES EXCLUDE REGEX "/(benchmarks|conformance)/")
+list(FILTER NY_C_CORPUS_FILES EXCLUDE REGEX "/(benchmarks|conformance|fixtures)/")
 list(SORT NY_C_CORPUS_FILES)
 set(_ny_c_corpus_names)
 foreach(_corpus_file IN LISTS NY_C_CORPUS_FILES)
@@ -798,29 +804,8 @@ endif()
 # Frame-pointer omission in object mode: ordinary call, loop, array, and leaf
 # shapes must not open an rbp frame. The entry byte is checked at runtime
 # instead of relying on objdump being installed.
-file(WRITE "${BINARY_DIR}/omit-fp-defs.c" [=[
-int callee(int);
-int calls(int x) { return callee(x); }
-int loop(int n) { int s = 0; for (int i = 0; i < n; ++i) s += i; return s; }
-int array(int x) { int a[4]; a[0] = x; return a[0]; }
-int leaf(void) { return 4; }
-int vol(void) { volatile int v = 3; v = v + 1; return v; }
-]=])
-file(WRITE "${BINARY_DIR}/omit-fp-main.c" [=[
-#include <stdio.h>
-int callee(int x) { return x + 1; }
-int calls(int); int loop(int); int array(int); int leaf(void); int vol(void);
-static int opens_frame(const void *fn) {
-  return ((const unsigned char *)fn)[0] == 0x55;
-}
-int main(void) {
-  printf("%d %d %d %d %d %d\n", opens_frame((const void *)calls),
-         opens_frame((const void *)loop), opens_frame((const void *)array),
-         opens_frame((const void *)leaf), opens_frame((const void *)vol),
-         calls(1) + loop(3) + array(2) + leaf() + vol());
-  return 0;
-}
-]=])
+nyc_copy_fixture("codegen/omit-fp-defs.c")
+nyc_copy_fixture("codegen/omit-fp-main.c")
 nyc_execute_ok(
   [=[omit-frame-pointer definitions failed\n${stdout}${stderr}]=]
   COMMAND "${NYC}" -O2 -fomit-frame-pointer -c "${BINARY_DIR}/omit-fp-defs.c"
@@ -846,10 +831,7 @@ endif()
 
 # Assembly-route PIC must use GOT-relative data addressing like the object
 # route, and stay direct without -fPIC.
-file(WRITE "${BINARY_DIR}/pic-asm.c" [=[
-int g = 7;
-int read(void) { return g; }
-]=])
+nyc_copy_fixture("codegen/pic-asm.c")
 nyc_execute_ok(
   [=[-fPIC -S compilation failed\n${stdout}${stderr}]=]
   COMMAND "${NYC}" -O2 -fPIC -S "${BINARY_DIR}/pic-asm.c"
@@ -893,23 +875,8 @@ endif()
 # Exercise actual physical PIC emission, including a named text section and
 # rematerialized external addresses. A successful link alone cannot prove
 # that the machine encoder was selected.
-file(WRITE "${BINARY_DIR}/pic-machine.c" [=[
-extern int shared_value;
-static int private_value = 11;
-__attribute__((section(".pic_machine")))
-int pic_machine(int x) {
-  shared_value += x;
-  return shared_value + private_value++;
-}
-]=])
-file(WRITE "${BINARY_DIR}/pic-machine-main.c" [=[
-int shared_value = 7;
-int pic_machine(int);
-int main(void) {
-  return pic_machine(3) == 21 && pic_machine(2) == 24 && shared_value == 12
-             ? 0 : 1;
-}
-]=])
+nyc_copy_fixture("codegen/pic-machine.c")
+nyc_copy_fixture("codegen/pic-machine-main.c")
 foreach(route IN ITEMS assembly direct machine)
   set(pic_flags -c)
   set(pic_compiler "${NYC}")
@@ -950,52 +917,7 @@ endforeach()
 
 # Unsigned arithmetic, 16/32-bit widths, and named sections must agree across
 # the assembly and direct-object routes and with the pinned reference output.
-file(WRITE "${BINARY_DIR}/width-parity.c" [=[
-#include <stdio.h>
-__attribute__((section("mydata"))) int sec_g = 5;
-__attribute__((section(".mytext"))) int secf(void) { return sec_g; }
-int pointer_before(const void *a, const void *b) { return a < b; }
-int unsigned_before(unsigned a, unsigned b) { return a < b; }
-int bool_local(unsigned flags, double from_float) {
-  _Bool selected = flags & 16u;
-  int pools[] = {7, 9};
-  int pool = pools[selected];
-  selected = flags & 256u;
-  int assigned = selected;
-  selected += 2;
-  _Bool converted = from_float;
-  return pool * 1000 + assigned * 100 + selected * 10 + converted;
-}
-struct stack_arg { unsigned long a, b, c; };
-__attribute__((noinline))
-unsigned long stack_args(unsigned long a, unsigned long b, unsigned long c,
-                         unsigned long d, unsigned long e, unsigned long f,
-                         struct stack_arg x, unsigned long middle,
-                         struct stack_arg y) {
-  return a + b + c + d + e + f + middle + x.a + 3*x.b + 5*x.c +
-         7*y.a + 11*y.b + 13*y.c;
-}
-int main(void) {
-  unsigned a = 0xffffffffu, q, r;
-  unsigned short s = 65535; short ss = -32768; unsigned char uc = 250;
-  unsigned long long u64 = 0xffffffffffffffffULL;
-  unsigned short s2 = (unsigned short)(s + 1), prod = (unsigned short)(s * 3u);
-  q = a / 3u; r = a % 3u;
-  printf("%u %u %u %d %u %d\n", q, r, a >> 31, (int)ss, (unsigned)s2, (int)uc);
-  printf("%llu %llu %u %u %d\n", u64 / 10u, u64 % 10u,
-         (unsigned)(s / 7u), (unsigned)prod, (int)(s2 < 2));
-  printf("%d %u %d\n", secf(), (unsigned)(uc + 10u) & 0xffu, (int)(ss >> 3));
-  const void *upper = (const void *)0xffff800000000002ULL;
-  const void *lower = (const void *)254UL;
-  printf("%d %d\n", pointer_before(upper, lower), pointer_before(lower, upper));
-  printf("%d %d\n", unsigned_before(0x80000000u, 1),
-         unsigned_before(1, 0xffffffffu));
-  printf("%d %d\n", bool_local(272u, 0.25), bool_local(0u, -0.0));
-  struct stack_arg x = {11, 12, 13}, y = {21, 22, 23};
-  printf("%lu\n", stack_args(1, 2, 3, 4, 5, 6, x, 101, y));
-  return 0;
-}
-]=])
+nyc_copy_fixture("codegen/width-parity.c")
 set(width_expected "1431655765 0 1 -32768 0 250\n1844674407370955161 5 9362 65533 1\n5 4 -4096\n0 1\n0 1\n9111 7010\n922\n")
 nyc_check_x64_parity(width-parity "${width_expected}" STRICT_MACHINE)
 file(READ "${BINARY_DIR}/width-parity-assembly.s" width_asm)
@@ -1018,57 +940,14 @@ endif()
 # Floating point, a by-value struct with a 16-bit member and an address-taken
 # member, arrays, and break/continue/switch control flow must agree across both
 # routes and with the pinned reference output.
-file(WRITE "${BINARY_DIR}/mixed-shapes.c" [=[
-#include <stdio.h>
-struct P { int x; short y; };
-struct P make(int a, int b) { struct P p; p.x = a; p.y = (short)b; return p; }
-int sumP(struct P p) { int *q = &p.x; *q += 3; return p.x + (int)p.y; }
-int loops(int n) {
-  int s = 0;
-  for (int i = 0; i < n; ++i) { if (i == 3) continue; s += i * 3; }
-  int j = 0;
-  while (j < n) { ++j; if (j > 7) break; s += 1; }
-  switch (n % 3) { case 0: s += 2; break; case 1: s -= 1; break; default: s += 5; }
-  return s;
-}
-int array_sum(int a) {
-  int arr[5];
-  for (int i = 0; i < 5; ++i) arr[i] = i * a;
-  int s = 0;
-  for (int i = 0; i < 5; ++i) s += arr[i];
-  return s;
-}
-int main(void) {
-  int A = 17, B = 23;
-  double D = A * 1.25 + B * 0.5;
-  double E = D / 2.0;
-  float F = (float)(D * 0.5f);
-  int I = (int)(E * 4.0);
-  struct P p = make(A + 1, B - 2);
-  printf("%d %d %.4f %.4f %.4f %d %d %d\n", sumP(p), loops(A % 9), D, E,
-         (double)F, I, array_sum(B), A < B);
-  return 0;
-}
-]=])
+nyc_copy_fixture("codegen/mixed-shapes.c")
 set(mixed_expected "42 87 32.7500 16.3750 16.3750 65 230 1\n")
 nyc_check_x64_parity(mixed-shapes "${mixed_expected}")
 
 # The assembly-route machine text emitter must encode the 16/32-bit, unsigned,
 # and SHR shapes C lowering produces, so these functions must not fall back to
 # the NYIR emitter and their output must stay correct.
-file(WRITE "${BINARY_DIR}/asm-machine-reject.c" [=[
-int leaf(int x) { return x + 1; }
-int caller(int x) { return leaf(x) * 2; }
-unsigned udiv(unsigned a, unsigned b) { return a / b; }
-unsigned ushr(unsigned a) { return a >> 3; }
-int narrow(short a) { return a + 1; }
-int main(void) {
-  return caller(3) == 8 && udiv(9, 2) == 4 && ushr(16) == 2 &&
-                 narrow(-2) == -1
-             ? 0
-             : 1;
-}
-]=])
+nyc_copy_fixture("codegen/asm-machine-reject.c")
 execute_process(
   COMMAND "${CMAKE_COMMAND}" -E env NYC_TRACE_MACHINE_FALLBACK=1
           "${NYC}" -O2 -S "${BINARY_DIR}/asm-machine-reject.c"
@@ -1090,26 +969,8 @@ nyc_execute_ok(
 
 # Assembly-route stack guards and extern retpoline thunks must be emitted and
 # remain executable.
-file(WRITE "${BINARY_DIR}/asm-hardening.c" [=[
-#include <stdio.h>
-int (*volatile fp)(int) = 0;
-int inc(int x) { return x + 1; }
-int call_through(int x) { return fp ? fp(x) : x; }
-int guarded(const char *s) { char b[8]; b[0] = s[0]; b[1] = 0; return b[0]; }
-int main(void) {
-  fp = inc;
-  printf("%d %d\n", call_through(1), guarded("A"));
-  return 0;
-}
-]=])
-file(WRITE "${BINARY_DIR}/asm-hardening-stub.c" [=[
-__asm__(".globl __x86_indirect_thunk_rax\n"
-        "__x86_indirect_thunk_rax:\n"
-        "jmp *%rax\n"
-        ".globl __x86_indirect_thunk_r11\n"
-        "__x86_indirect_thunk_r11:\n"
-        "jmp *%r11\n");
-]=])
+nyc_copy_fixture("codegen/asm-hardening.c")
+nyc_copy_fixture("codegen/asm-hardening-stub.c")
 nyc_execute_ok(
   [=[assembly hardening compilation failed\n${stdout}${stderr}]=]
   COMMAND "${NYC}" -O2 -S -fstack-protector-all
@@ -1138,40 +999,7 @@ endif()
 
 # Complex component access through a pointer, including address-of a complex
 # local. Offsets are 0 and 8 for double complex and 0 and 4 for float complex.
-file(WRITE "${BINARY_DIR}/complex-components.c" [=[
-#include <stdio.h>
-struct S { double _Complex z; };
-void store(double _Complex *p, double re, double im) {
-  __real__ *p = re;
-  __imag__ *p = im;
-}
-double load_real(double _Complex *p) { return __real__ *p; }
-double load_imag(double _Complex *p) { return __imag__ *p; }
-void fstore(float _Complex *p, float re, float im) {
-  __real__ *p = re;
-  __imag__ *p = im;
-}
-float fload_real(float _Complex *p) { return __real__ *p; }
-float fload_imag(float _Complex *p) { return __imag__ *p; }
-int main(void) {
-  double _Complex z;
-  float _Complex w;
-  store(&z, 1.25, -2.5);
-  fstore(&w, 0.5f, -1.5f);
-  printf("%g %g\n", load_real(&z), load_imag(&z));
-  printf("%g %g\n", fload_real(&w), fload_imag(&w));
-  struct S s;
-  struct S *sp = &s;
-  __real__ sp->z = 1.25;
-  __imag__ sp->z = -2.5;
-  __real__ s.z += 0.25;
-  printf("%g %g\n", __real__ s.z, __imag__ s.z);
-  struct S t;
-  t.z = s.z;
-  printf("%g %g\n", __real__ t.z, __imag__ t.z);
-  return 0;
-}
-]=])
+nyc_copy_fixture("complex/complex-components.c")
 nyc_execute_ok(
   [=[complex component object compilation failed\n${stdout}${stderr}]=]
   COMMAND "${NYC}" -O2 -c "${BINARY_DIR}/complex-components.c"
@@ -1193,103 +1021,7 @@ endif()
 
 # Complex locals are aggregate objects: two eight-byte slots for double
 # complex, one for float complex. Copies must survive the optimizer at -O2.
-file(WRITE "${BINARY_DIR}/complex-locals.c" [=[
-#include <complex.h>
-#include <stdio.h>
-struct S { double _Complex z; };
-static double _Complex cadd(double _Complex a, double _Complex b) {
-  return a + b;
-}
-static float _Complex fcadd(float _Complex a, float _Complex b) {
-  return a + b;
-}
-static void complex_copy(double _Complex *d, double _Complex *s) { *d = *s; }
-int main(void) {
-  double _Complex x, y;
-  __real__ x = 1.5;
-  __imag__ x = 2.5;
-  y = x;
-  printf("%zu %zu %g %g %g %g\n", sizeof x, sizeof y, __real__ y, __imag__ y,
-         __real__ x, __imag__ x);
-  __real__ y += 0.25;
-  printf("%g %g\n", __real__ y, __imag__ y);
-  float _Complex a, b;
-  __real__ a = 0.5f;
-  __imag__ a = -1.5f;
-  b = a;
-  printf("%g %g\n", __real__ b, __imag__ b);
-  struct S s, t;
-  __real__ s.z = 1.25;
-  __imag__ s.z = -2.5;
-  t.z = s.z;
-  printf("%g %g\n", __real__ t.z, __imag__ t.z);
-  double _Complex u, v;
-  __real__ u = 3.5;
-  __imag__ u = -4.5;
-  complex_copy(&v, &u);
-  printf("%g %g\n", __real__ v, __imag__ v);
-  double _Complex p, q, r;
-  __real__ p = 1.5;
-  __imag__ p = 2.5;
-  __real__ q = 0.5;
-  __imag__ q = -4.0;
-  r = p + q;
-  printf("%g %g\n", __real__ r, __imag__ r);
-  r = p - q;
-  printf("%g %g\n", __real__ r, __imag__ r);
-  float _Complex fp, fq, fr;
-  __real__ fp = 1.5f;
-  __imag__ fp = 2.5f;
-  __real__ fq = 0.5f;
-  __imag__ fq = -4.0f;
-  fr = fp + fq;
-  printf("%g %g\n", __real__ fr, __imag__ fr);
-  r = p * q;
-  printf("%g %g\n", __real__ r, __imag__ r);
-  r = p / q;
-  printf("%g %g\n", __real__ r, __imag__ r);
-  r = cadd(p, q);
-  printf("%g %g\n", __real__ r, __imag__ r);
-  fr = fcadd(fp, fq);
-  printf("%g %g\n", __real__ fr, __imag__ fr);
-  fr = fp * fq;
-  printf("%g %g\n", __real__ fr, __imag__ fr);
-  fr = fp / fq;
-  printf("%g %g\n", __real__ fr, __imag__ fr);
-  double _Complex lit;
-  lit = 2.0i;
-  printf("%g %g\n", __real__ lit, __imag__ lit);
-  lit = 2.0;
-  printf("%g %g\n", __real__ lit, __imag__ lit);
-  lit = 3;
-  printf("%g %g\n", __real__ lit, __imag__ lit);
-  float _Complex flit;
-  flit = 1.5fi;
-  printf("%g %g\n", __real__ flit, __imag__ flit);
-  double _Complex dfromf;
-  dfromf = 1.0iF;
-  printf("%g %g\n", __real__ dfromf, __imag__ dfromf);
-  float _Complex ffromd;
-  ffromd = 2.0i;
-  printf("%g %g\n", __real__ ffromd, __imag__ ffromd);
-  double _Complex initd = 2.0i;
-  printf("%g %g\n", __real__ initd, __imag__ initd);
-  float _Complex initf = 1.5fi;
-  printf("%g %g\n", __real__ initf, __imag__ initf);
-  double _Complex initv = 4.0;
-  printf("%g %g\n", __real__ initv, __imag__ initv);
-  double _Complex initcross = 3.0iF;
-  printf("%g %g\n", __real__ initcross, __imag__ initcross);
-  double _Complex mixc = 2.0 * I;
-  printf("%g %g\n", __real__ mixc, __imag__ mixc);
-  double _Complex sqc = I * I;
-  printf("%g %g\n", __real__ sqc, __imag__ sqc);
-  double _Complex negc = -(2.0 + 3.0i);
-  printf("%g %g\n", __real__ negc, __imag__ negc);
-  printf("%d %d\n", mixc == mixc, mixc != sqc);
-  return 0;
-}
-]=])
+nyc_copy_fixture("complex/complex-locals.c")
 foreach(complex_opt IN ITEMS -O0 -O2)
   string(REPLACE "-" "" complex_tag "${complex_opt}")
   nyc_execute_ok(
@@ -1313,11 +1045,38 @@ foreach(complex_opt IN ITEMS -O0 -O2)
   endif()
 endforeach()
 
+# Complex aggregate ABI must interoperate with the host compiler in both
+# directions. The in-translation-unit test above would miss a self-consistent
+# but non-SysV register assignment.
+nyc_copy_fixture("complex/complex-abi-nyc.c")
+nyc_copy_fixture("complex/complex-abi-host.c")
+nyc_execute_ok(
+  [=[NYC complex ABI definition compilation failed\n${stdout}${stderr}]=]
+  COMMAND "${NYC}" -O2 -c "${BINARY_DIR}/complex-abi-nyc.c"
+          -o "${BINARY_DIR}/complex-abi-nyc.o"
+)
+nyc_execute_ok(
+  [=[host complex ABI caller compilation failed\n${stdout}${stderr}]=]
+  COMMAND "${CC}" -std=gnu11 -O2 -c "${BINARY_DIR}/complex-abi-host.c"
+          -o "${BINARY_DIR}/complex-abi-host.o"
+)
+nyc_execute_ok(
+  [=[host complex ABI link failed\n${stdout}${stderr}]=]
+  COMMAND "${CC}" "${BINARY_DIR}/complex-abi-host.o"
+          "${BINARY_DIR}/complex-abi-nyc.o" -o "${BINARY_DIR}/complex-abi"
+)
+execute_process(
+  COMMAND "${BINARY_DIR}/complex-abi"
+  RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+if(NOT status EQUAL 0 OR
+   NOT stdout STREQUAL "1.25 2.50 0.50 -1.50 2.50 2.50 -3.00 4.00\n")
+  message(FATAL_ERROR
+    "complex cross-compiler ABI mismatch (${status})\n${stdout}${stderr}")
+endif()
+
 # Unsupported complex forms must stay hard diagnostics, never a scalar or an
 # unclassified aggregate substitute.
-file(WRITE "${BINARY_DIR}/complex-unsupported.c" [=[
-void bad(void) { double _Complex a, b; a = a % b; }
-]=])
+nyc_copy_fixture("complex/complex-unsupported.c")
 execute_process(
   COMMAND "${NYC}" -O2 -c "${BINARY_DIR}/complex-unsupported.c"
           -o "${BINARY_DIR}/complex-unsupported.o"
@@ -1327,10 +1086,7 @@ if(status EQUAL 0 OR
   message(FATAL_ERROR
     "unsupported complex form was not rejected:\n${stdout}${stderr}")
 endif()
-file(WRITE "${BINARY_DIR}/complex-long-double.c" [=[
-long double _Complex z;
-long double real_part(void) { return __real__ z; }
-]=])
+nyc_copy_fixture("complex/complex-long-double.c")
 execute_process(
   COMMAND "${NYC}" -O2 -c "${BINARY_DIR}/complex-long-double.c"
           -o "${BINARY_DIR}/complex-long-double.o"
@@ -1341,51 +1097,34 @@ if(status EQUAL 0 OR
     "long double complex component was not rejected:\n${stdout}${stderr}")
 endif()
 
+# Verify the storage contract using values constructed by the host compiler.
+foreach(optimization IN ITEMS -O0 -O2)
+  nyc_compile_obj_run("complex-long-double-storage${optimization}"
+    "${NY_C_CORPUS_DIR}/fixtures/complex/complex-long-double-storage.c"
+    NYC_FLAGS "${optimization}"
+    HOST_SOURCES "${NY_C_CORPUS_DIR}/fixtures/complex/complex-long-double-storage-host.c")
+  nyc_compile_asm_run("complex-long-double-storage-asm${optimization}"
+    "${NY_C_CORPUS_DIR}/fixtures/complex/complex-long-double-storage.c"
+    NYC_FLAGS "${optimization}"
+    HOST_SOURCES "${NY_C_CORPUS_DIR}/fixtures/complex/complex-long-double-storage-host.c")
+endforeach()
+execute_process(
+  COMMAND "${NYC}" -O2 -c
+          "${NY_C_CORPUS_DIR}/fixtures/complex/complex-long-double-return.c"
+          -o "${BINARY_DIR}/complex-long-double-return.o"
+  RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+if(status EQUAL 0 OR NOT stderr MATCHES "return requires x87 ABI support")
+  message(FATAL_ERROR
+    "long double complex return must diagnose the unsupported ABI:
+${stdout}${stderr}")
+endif()
+
 # Cross-compiler ABI: NYC-compiled and host-compiled counterparts must
 # interoperate in both directions for INTEGER/INTEGER, mixed classes, SSE/SSE, and
 # MEMORY-class (sret) aggregate returns. Compiling both sides with NYC hides
 # a wrong but self-consistent convention, so the host compiler is the oracle.
-file(WRITE "${BINARY_DIR}/abi-cross-defs.c" [=[
-struct II { const char *p; unsigned long n; };
-struct MI { long i; double d; };
-struct IM { double d; long i; };
-struct MM { double a, b; };
-struct BIG { long a, b, c; double d; };
-struct II f_ii(struct II v) { v.p += 1; v.n *= 3; return v; }
-struct MI f_mi(struct MI v) { v.i += 1; v.d *= 2; return v; }
-struct IM f_im(struct IM v) { v.d *= 2; v.i -= 1; return v; }
-struct MM f_mm(struct MM v) { v.a += v.b; v.b -= 1; return v; }
-struct BIG f_big(struct BIG v) { v.a += 1; v.d += 2; return v; }
-double f_split(long a, long b, long c, long d, long e, long f, long g,
-               struct MM v, long h) {
-  return a + b + c + d + e + f + g + h + 2*v.a + 3*v.b;
-}
-]=])
-file(WRITE "${BINARY_DIR}/abi-cross-main.c" [=[
-#include <stdio.h>
-struct II { const char *p; unsigned long n; };
-struct MI { long i; double d; };
-struct IM { double d; long i; };
-struct MM { double a, b; };
-struct BIG { long a, b, c; double d; };
-struct II f_ii(struct II v);
-struct MI f_mi(struct MI v);
-struct IM f_im(struct IM v);
-struct MM f_mm(struct MM v);
-struct BIG f_big(struct BIG v);
-double f_split(long, long, long, long, long, long, long, struct MM, long);
-int main(void) {
-  struct II z = f_ii((struct II){"abc", 257});
-  struct MI a = f_mi((struct MI){3, 1.5});
-  struct IM m = f_im((struct IM){2.25, 9});
-  struct MM b = f_mm((struct MM){2.5, 4.0});
-  struct BIG c = f_big((struct BIG){1, 2, 3, 4.5});
-  printf("%s %lu | %ld %g | %g %ld | %g %g | %ld %ld %ld %g\n",
-         z.p, z.n, a.i, a.d, m.d, m.i, b.a, b.b, c.a, c.b, c.c, c.d);
-  printf("%g\n", f_split(1, 2, 3, 4, 5, 6, 7, (struct MM){2.5, 4.0}, 8));
-  return 0;
-}
-]=])
+nyc_copy_fixture("abi/abi-cross-defs.c")
+nyc_copy_fixture("abi/abi-cross-main.c")
 set(abi_cross_expected "bc 771 | 4 3 | 4.5 8 | 6.5 3 | 2 2 3 6.5\n53\n")
 nyc_execute_ok(
   [=[cross ABI: NYC callees compilation failed\n${stdout}${stderr}]=]
@@ -1466,53 +1205,7 @@ endforeach()
 # SysV aggregate/variadic boundary audit: mixed integer/SSE classes, hidden
 # sret, stack aggregates, register-bank rollback, and fixed aggregate named
 # arguments before va_start.
-file(WRITE "${BINARY_DIR}/sysv-boundary.c" [=[
-#include <stdarg.h>
-#include <stdio.h>
-struct MI { long i; double d; };
-struct MM { double a, b; };
-struct II { long a, b; };
-struct BIG { long a, b, c; double d; };
-struct MI f_mi(struct MI v) { v.i += 1; v.d *= 2; return v; }
-struct MM f_mm(struct MM v) { v.a += v.b; v.b -= 1; return v; }
-struct II f_ii(struct II v) { v.a += v.b; v.b *= 3; return v; }
-struct BIG f_big(struct BIG v) { v.a += 1; v.d += 2; return v; }
-double spill(int a, int b, int c, int d, int e, struct MI m, struct MM n,
-             struct II o, long p) {
-  return a + b + c + d + e + m.i + m.d + n.a + n.b + o.a + o.b + p;
-}
-double stacked(int a, int b, int c, int d, int e, int f, int g,
-               struct II h, struct MM i, struct MI j) {
-  return a + b + c + d + e + f + g + h.a + h.b + i.a + i.b + j.i + j.d;
-}
-double va_after(struct MI fixed, int n, ...) {
-  va_list ap; va_start(ap, n);
-  double s = fixed.i + fixed.d;
-  for (int k = 0; k < n; ++k) s += va_arg(ap, double);
-  va_end(ap); return s;
-}
-double va_scalars(int a, double b, int c, double d, int n, ...) {
-  va_list ap; va_start(ap, n);
-  double s = a + b + c + d;
-  for (int k = 0; k < n; ++k) { s += va_arg(ap, int); s += va_arg(ap, double); }
-  va_end(ap); return s;
-}
-int main(void) {
-  struct MI mi = f_mi((struct MI){3, 1.5});
-  struct MM mm = f_mm((struct MM){2.5, 4.0});
-  struct II ii = f_ii((struct II){7, 5});
-  struct BIG bg = f_big((struct BIG){1, 2, 3, 4.5});
-  printf("%ld %g\n", mi.i, mi.d);
-  printf("%g %g\n", mm.a, mm.b);
-  printf("%ld %ld\n", ii.a, ii.b);
-  printf("%ld %ld %ld %g\n", bg.a, bg.b, bg.c, bg.d);
-  printf("%g\n", spill(1,2,3,4,5,(struct MI){6,0.5},(struct MM){1.5,2.5},(struct II){8,9},10));
-  printf("%g\n", stacked(1,2,3,4,5,6,7,(struct II){8,9},(struct MM){1.5,2.5},(struct MI){6,0.5}));
-  printf("%g\n", va_after((struct MI){4,0.25}, 2, 1.5, 2.5));
-  printf("%g\n", va_scalars(1,2.5,3,4.5,2, 5,6.5,7,8.5));
-  return 0;
-}
-]=])
+nyc_copy_fixture("abi/sysv-boundary.c")
 nyc_execute_ok(
   [=[SysV boundary object compilation failed\n${stdout}${stderr}]=]
   COMMAND "${NYC}" -O2 -c "${BINARY_DIR}/sysv-boundary.c"
@@ -1535,26 +1228,7 @@ if(NOT sysv_status EQUAL 0 OR NOT sysv_stdout STREQUAL sysv_expected)
 endif()
 
 # Complex type layout: sizes and alignments must match the host ABI.
-file(WRITE "${BINARY_DIR}/complex-layout.c" [=[
-#include <stdio.h>
-struct S { double _Complex z; };
-struct F { float _Complex z; };
-struct M { char c; double _Complex z; };
-struct L { long double _Complex z; };
-int main(void) {
-  printf("%zu %zu %zu %zu %zu %zu %zu %zu %zu %zu\n",
-         sizeof(double _Complex), sizeof(float _Complex),
-         _Alignof(double _Complex), _Alignof(float _Complex),
-         sizeof(struct S), sizeof(struct F), sizeof(struct M),
-         sizeof(long double _Complex), _Alignof(long double _Complex),
-         sizeof(struct L));
-  double _Complex g;
-  __real__ g = 1.5;
-  __imag__ g = -2.5;
-  printf("%g %g\n", __real__ g, __imag__ g);
-  return 0;
-}
-]=])
+nyc_copy_fixture("complex/complex-layout.c")
 nyc_execute_ok(
   [=[complex layout object compilation failed\n${stdout}${stderr}]=]
   COMMAND "${NYC}" -O2 -c "${BINARY_DIR}/complex-layout.c"
@@ -2204,6 +1878,22 @@ foreach(thunk IN ITEMS extern inline)
   )
 endforeach()
 nyc_execute_ok(
+  [=[nyc failed to reset explicit thunk policies with =keep\n${stdout}${stderr}]=]
+  COMMAND "${NYC}" -O2 -c -mindirect-branch=thunk-extern
+          -mindirect-branch=thunk-inline -mindirect-branch=keep
+          -mfunction-return=thunk-extern -mfunction-return=keep
+          "${retpoline_source}" -o "${BINARY_DIR}/retpoline-keep.o"
+)
+nyc_execute_ok(
+  [=[=keep retained a dependency on an external thunk\n${stdout}${stderr}]=]
+  COMMAND "${CC}" -no-pie "${retpoline_harness}"
+          "${BINARY_DIR}/retpoline-keep.o" -o "${BINARY_DIR}/retpoline-keep-host"
+)
+nyc_execute_ok(
+  [=[=keep changed indirect call behavior\n${stdout}${stderr}]=]
+  COMMAND "${BINARY_DIR}/retpoline-keep-host"
+)
+nyc_execute_ok(
   [=[nyc failed to emit assembly with external retpoline calls\n${stdout}${stderr}]=]
   COMMAND "${NYC}" -S -mindirect-branch=thunk-extern
             -mindirect-branch-register "${retpoline_source}" -o
@@ -2571,18 +2261,8 @@ if(status EQUAL 0 OR
     "nyc did not reject unsupported full control-flow protection\n${stdout}${stderr}")
 endif()
 set(cf_protection_source "${NY_C_CORPUS_cf-protection-branch.c}")
-file(WRITE "${BINARY_DIR}/ibt-target.c" [=[
-int ibt_target(void) { volatile int v = 5; return v; }
-]=])
-file(WRITE "${BINARY_DIR}/ibt-main.c" [=[
-#include <stdio.h>
-int ibt_target(void);
-int main(void) {
-  unsigned char *p = (unsigned char *)(void *)ibt_target;
-  printf("%d %d %d %d %d\n", p[0], p[1], p[2], p[3], ibt_target());
-  return 0;
-}
-]=])
+nyc_copy_fixture("elf/ibt-target.c")
+nyc_copy_fixture("elf/ibt-main.c")
 nyc_execute_ok(
   [=[IBT object compilation failed\n${stdout}${stderr}]=]
   COMMAND "${NYC}" -O0 -fcf-protection=branch -c "${BINARY_DIR}/ibt-target.c"
@@ -2606,30 +2286,9 @@ if(NOT status EQUAL 0 OR NOT stdout STREQUAL "243 15 30 250 5\n")
     "IBT object entry is missing its endbr64 landing pad: ${stdout}${stderr}")
 endif()
 set(rethunk_source "${NY_C_CORPUS_cf-protection-branch.c}")
-file(WRITE "${BINARY_DIR}/return-thunk-target.c" [=[
-int rethunk_target(int selector) {
-  if (selector == 0) return 3;
-  volatile int v = 7;
-  return v;
-}
-]=])
-file(WRITE "${BINARY_DIR}/return-thunk-stub.s" [=[
-	.text
-	.globl __x86_return_thunk
-	.type __x86_return_thunk,@function
-__x86_return_thunk:
-	addl $1, %eax
-	ret
-	.size __x86_return_thunk, .-__x86_return_thunk
-]=])
-file(WRITE "${BINARY_DIR}/return-thunk-main.c" [=[
-#include <stdio.h>
-int rethunk_target(int);
-int main(void) {
-  printf("%d %d\n", rethunk_target(0), rethunk_target(1));
-  return 0;
-}
-]=])
+nyc_copy_fixture("elf/return-thunk-target.c")
+nyc_copy_fixture("elf/return-thunk-stub.s")
+nyc_copy_fixture("elf/return-thunk-main.c")
 nyc_execute_ok(
   [=[return-thunk object compilation failed\n${stdout}${stderr}]=]
   COMMAND "${NYC}" -O0 -mfunction-return=thunk-extern -c
@@ -4624,33 +4283,43 @@ nyc_execute_ok(
   [=[the host assembler rejected the patchable-entry output (${status})\n${stdout}${stderr}]=]
   COMMAND "${CC}" -c "${BINARY_DIR}/patchable-entry.s" -o "${BINARY_DIR}/patchable-entry.o"
 )
-if(OBJDUMP)
-  nyc_execute_ok(
-    [=[objdump failed on the patchable-entry object (${status})\n${stdout}${stderr}]=]
-    COMMAND "${OBJDUMP}" -dr -j .text "${BINARY_DIR}/patchable-entry.o"
-  )
-  # Three NOPs sit before the symbol, two after it, then the profiling call.
-  if(NOT stdout MATCHES "nop[^\n]*\n[^\n]*nop[^\n]*\n[^\n]*nop[^\n]*\n\n?[^\n]*<patchable_entry>:\n[^\n]*nop[^\n]*\n[^\n]*nop[^\n]*\n")
-    message(FATAL_ERROR "patchable entry padding is not 3 before and 2 after the symbol\n${stdout}")
-  endif()
-  nyc_execute_ok(
-    [=[objdump -h failed (${status})\n${stdout}${stderr}]=]
-    COMMAND "${OBJDUMP}" -h "${BINARY_DIR}/patchable-entry.o"
-  )
-  if(NOT stdout MATCHES "__patchable_function_entries" OR NOT stdout MATCHES "__mcount_loc")
-    message(FATAL_ERROR "missing __patchable_function_entries or __mcount_loc\n${stdout}")
-  endif()
-endif()
 nyc_execute_ok(
-  [=[-c must reject -fpatchable-function-entry instead of ignoring it]=]
-  COMMAND "${CMAKE_COMMAND}" -E true
+  [=[nyc -c failed to assemble function entry metadata\n${stdout}${stderr}]=]
+  COMMAND "${NYC}" -O2 -c -fpatchable-function-entry=5,3 -fmin-function-alignment=64
+          -pg -mfentry -mrecord-mcount
+          "${NY_C_CORPUS_patchable-entry.c}" -o "${BINARY_DIR}/patchable-entry-direct.o"
 )
-execute_process(
-  COMMAND "${NYC}" -c -O2 -fpatchable-function-entry=5,3 "${NY_C_CORPUS_patchable-entry.c}"
-          -o "${BINARY_DIR}/patchable-entry-reject.o"
-  RESULT_VARIABLE reject_status OUTPUT_QUIET ERROR_QUIET)
-if(reject_status EQUAL 0)
-  message(FATAL_ERROR "nyc -c silently accepted -fpatchable-function-entry")
+if(OBJDUMP)
+  foreach(entry_object IN ITEMS patchable-entry patchable-entry-direct)
+    nyc_execute_ok(
+      [=[objdump failed on the patchable-entry object (${status})\n${stdout}${stderr}]=]
+      COMMAND "${OBJDUMP}" -dr -j .text "${BINARY_DIR}/${entry_object}.o"
+    )
+    # Three NOPs sit before the symbol, two after it, then the profiling call.
+    if(NOT stdout MATCHES "nop[^\n]*\n[^\n]*nop[^\n]*\n[^\n]*nop[^\n]*\n\n?[^\n]*<patchable_entry>:\n[^\n]*nop[^\n]*\n[^\n]*nop[^\n]*\n")
+      message(FATAL_ERROR "patchable entry padding is not 3 before and 2 after the symbol\n${stdout}")
+    endif()
+    nyc_execute_ok(
+      [=[objdump -h failed (${status})\n${stdout}${stderr}]=]
+      COMMAND "${OBJDUMP}" -h "${BINARY_DIR}/${entry_object}.o"
+    )
+    if(NOT stdout MATCHES "__patchable_function_entries" OR NOT stdout MATCHES "__mcount_loc")
+      message(FATAL_ERROR "missing __patchable_function_entries or __mcount_loc\n${stdout}")
+    endif()
+  endforeach()
+endif()
+if(READELF)
+  nyc_execute_ok(
+    [=[readelf failed on the aligned entry object (${status})
+${stdout}${stderr}]=]
+    COMMAND "${READELF}" -SW "${BINARY_DIR}/patchable-entry-direct.o"
+  )
+  if(NOT stdout MATCHES "[.]text[ 	]+PROGBITS[^
+]*[ 	]64
+")
+    message(FATAL_ERROR "patchable prefix did not raise text alignment to 64
+${stdout}")
+  endif()
 endif()
 foreach(seg_form IN ITEMS SEG_AGGREGATE_PARAM SEG_FIELD SEG_TYPEDEF SEG_GLOBAL_ARRAY SEG_LOCAL_ARRAY SEG_PARAM_ARRAY)
   execute_process(
@@ -4736,10 +4405,7 @@ foreach(route_case IN ITEMS shift-sext-fusion licm-dead-loop)
 endforeach()
 # File-scope asm naming a section without flags gets no flags, as with GNU as,
 # so the linker merges it with objects built by the host assembler.
-file(WRITE "${BINARY_DIR}/asm-section-noflags.c" [=[
-__asm__(".pushsection .discard.nyc_test\n.long 1\n.popsection\n");
-int f(void) { return 1; }
-]=])
+nyc_copy_fixture("assembly/asm-section-noflags.c")
 nyc_execute_output(
   [=[nyc -S failed for the section-without-flags fixture\n${stdout}${stderr}]=]
   "${BINARY_DIR}/asm-section-noflags.s"
@@ -4753,15 +4419,7 @@ endif()
 # The kernel's RDMSR wrapper (`unsigned long` outputs plus an exception-table
 # entry) must reach the output as a real rdmsr, not vanish, and an inline asm
 # NYC cannot lower must fail the compile instead of being dropped.
-file(WRITE "${BINARY_DIR}/rdmsr-wide.c" [=[
-typedef unsigned long u64; typedef unsigned int u32;
-static inline __attribute__((__always_inline__)) u64 rd(u32 msr) {
-  unsigned long low, high;
-  asm volatile("1: rdmsr\n2:\n .pushsection __ex_table, \"aM\", @progbits, 12\n .balign 4\n .long (1b) - .\n .long (2b) - .\n .long 9 \n .popsection\n" : "=a"(low), "=d"(high) : "c"(msr));
-  return (low) | (high) << 32;
-}
-u64 f(void) { return rd(27); }
-]=])
+nyc_copy_fixture("assembly/rdmsr-wide.c")
 nyc_execute_output(
   [=[nyc -S failed for the wide rdmsr fixture\n${stdout}${stderr}]=]
   "${BINARY_DIR}/rdmsr-wide.s"
@@ -4777,21 +4435,7 @@ endif()
 # words, not the area pointer.
 # Assigning a compound literal in place must zero exactly the target's bytes:
 # a 4-byte lock followed by a live neighbour was overrun by a rounded-up fill.
-file(WRITE "${BINARY_DIR}/inplace-literal-exact.c" [=[
-typedef struct { int v; } lock_t;
-struct two { lock_t a; unsigned char tag[3]; };
-struct holder { lock_t lk; int neighbour; };
-static struct holder h;
-static lock_t *where(struct holder *x) { return &x->lk; }
-__attribute__((noinline)) void init(struct holder *x) { *where(x) = (lock_t){0}; }
-__attribute__((noinline)) void init3(unsigned char (*t)[8]) { struct { unsigned char b[3]; } *q = (void *)t; *q = (typeof(*q)){{1,2,3}}; }
-int main(void) {
-  unsigned char buf[8] = {9,9,9,9,9,9,9,9};
-  h.lk.v = 5; h.neighbour = 77;
-  init(&h); init3(&buf);
-  return h.neighbour == 77 && h.lk.v == 0 && buf[2] == 3 && buf[3] == 9 ? 0 : 1;
-}
-]=])
+nyc_copy_fixture("assembly/inplace-literal-exact.c")
 foreach(level IN ITEMS -O0 -O2)
   nyc_execute_ok(
     [=[inplace-literal-exact compilation failed\n${stdout}${stderr}]=]
@@ -4805,17 +4449,7 @@ foreach(level IN ITEMS -O0 -O2)
     [=[inplace-literal-exact overran its target at ${level}\n${stdout}${stderr}]=]
     COMMAND "${BINARY_DIR}/inplace-literal-exact")
 endforeach()
-file(WRITE "${BINARY_DIR}/int128-address-truth.c" [=[
-typedef unsigned long u64;
-__attribute__((noinline)) int probe(int set_high) {
-  __uint128_t zero = 0, wide = 0;
-  u64 *words = (u64 *)&wide;
-  if (set_high)
-    words[1] = 64;
-  return (!zero ? 1 : 0) | (wide ? 2 : 0) | (!wide ? 4 : 0);
-}
-int main(void) { return probe(0) == 5 && probe(1) == 3 ? 0 : 1; }
-]=])
+nyc_copy_fixture("assembly/int128-address-truth.c")
 foreach(level IN ITEMS -O0 -O2)
   nyc_execute_ok(
     [=[int128-address-truth compilation failed\n${stdout}${stderr}]=]
@@ -4834,80 +4468,7 @@ endforeach()
 # the base home for the store value between the address add and the store
 # (kernel net_assign_generic). The inline asm selects the NYIR text emitter
 # just as the kernel's BUG_ON table does.
-file(WRITE "${BINARY_DIR}/indexed-store-home.c" [=[
-typedef unsigned int u32;
-struct rcu_head { struct rcu_head *next; void (*func)(struct rcu_head *); };
-struct net_generic {
-  union {
-    struct { u32 len; struct rcu_head rcu; } s;
-    struct { struct {} __empty; void *ptr[]; };
-  };
-};
-struct net { char pad[64]; struct net_generic *gen; };
-#define GENERIC_BYTES (24 + 16 * sizeof(void *))
-static union { struct net_generic ng; unsigned char raw[GENERIC_BYTES]; }
-    generic_store;
-static union { struct net_generic ng; unsigned char raw[GENERIC_BYTES]; }
-    old_store;
-static int rcu_calls;
-static struct net_generic *last_rcu;
-static struct net_generic *alloc_generic(void) {
-  for (unsigned i = 0; i < GENERIC_BYTES; ++i)
-    generic_store.raw[i] = 0;
-  generic_store.ng.s.len = 13;
-  return &generic_store.ng;
-}
-static void kfree_rcu_stub(struct net_generic *ng, struct rcu_head *rcu) {
-  (void)rcu;
-  last_rcu = ng;
-  rcu_calls++;
-}
-static __attribute__((noinline)) int
-net_assign_generic(struct net *net, u32 id, void *data) {
-  struct net_generic *ng, *old_ng;
-  if (__builtin_expect(!!(id < 3), 0))
-    do {
-      __asm__ volatile("925: nop\n\t"
-                       ".pushsection .discard.annotate_insn, \"M\", @progbits, "
-                       "8; .long 925b - ., 3; .popsection" ::: "memory");
-      __builtin_unreachable();
-    } while (0);
-  old_ng = net->gen;
-  if (old_ng->s.len > id) {
-    old_ng->ptr[id] = data;
-    return 0;
-  }
-  ng = alloc_generic();
-  if (!ng)
-    return -12;
-  for (unsigned i = 3; i < old_ng->s.len; ++i)
-    ng->ptr[i] = old_ng->ptr[i];
-  ng->ptr[id] = data;
-  net->gen = ng;
-  kfree_rcu_stub(old_ng, &old_ng->s.rcu);
-  return 0;
-}
-int main(void) {
-  struct net net;
-  void *p = (void *)0x1234, *q = (void *)0x5678;
-  for (unsigned i = 0; i < sizeof net; ++i)
-    ((unsigned char *)&net)[i] = 0;
-  for (unsigned i = 0; i < sizeof old_store; ++i)
-    old_store.raw[i] = 0;
-  old_store.ng.s.len = 13;
-  net.gen = &old_store.ng;
-  int fast = net_assign_generic(&net, 5, p);
-  if (fast != 0 || old_store.ng.ptr[5] != p || net.gen != &old_store.ng)
-    return 1;
-  old_store.ng.s.len = 4;
-  int slow = net_assign_generic(&net, 6, q);
-  if (slow != 0 || net.gen != &generic_store.ng ||
-      generic_store.ng.s.len != 13 || generic_store.ng.ptr[6] != q ||
-      rcu_calls != 1 || last_rcu != &old_store.ng)
-    return 2;
-  return 0;
-}
-]=])
+nyc_copy_fixture("assembly/indexed-store-home.c")
 foreach(indexed_home_opt IN ITEMS -O0 -O2)
   nyc_execute_ok(
     [=[indexed-store-home assembly compilation failed\n${stdout}${stderr}]=]
@@ -4934,13 +4495,7 @@ foreach(indexed_home_opt IN ITEMS -O0 -O2)
     [=[indexed-store-home object returned ${indexed_home_opt} failure\n${stdout}${stderr}]=]
     COMMAND "${BINARY_DIR}/indexed-store-home-obj-${indexed_home_opt}")
 endforeach()
-file(WRITE "${BINARY_DIR}/asm-unsupported-dropped.c" [=[
-unsigned long g(unsigned long r, unsigned long y) {
-  unsigned long q;
-  __asm__("bswapq %0 ; sarq $3, %0" : "=r"(q) : "0"(r));
-  return q + y;
-}
-]=])
+nyc_copy_fixture("assembly/asm-unsupported-dropped.c")
 execute_process(
   COMMAND "${NYC}" -O2 -S "${BINARY_DIR}/asm-unsupported-dropped.c"
           -o "${BINARY_DIR}/asm-unsupported-dropped.s"

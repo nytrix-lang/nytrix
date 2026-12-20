@@ -1,0 +1,66 @@
+shape oracle_tv_cfg_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle translation-validation cfg branch]
+  template ny-test-case
+  flags_matrix "-O2 --native-tv-seed=20 --native-result-oracle=11; -O3 --native-enable-cf-mem2reg --native-tv-seed=20 --native-result-oracle=11"
+  expect compile_and_run
+  source ny <<'NY'
+fn clamp(i64 x) i64 {
+  if x < 0 { x = 0 }
+  if x > 10 { x = 10 }
+  x + 1
+}
+clamp(10)
+NY
+}
+
+shape oracle_tv_loop_bmc_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle translation-validation z3 cfg ite bounded-loop]
+  template ny-test-case
+  timeout 60
+  flags_matrix "-O2 --native-tv-seed=32 --native-result-oracle=0; -O3 --native-tv-seed=32 --native-result-oracle=0"
+  expect compile_and_run
+  source ny <<'NY'
+fn folded() i64 {
+  mut x = 0
+  mut y = 1
+  while x < 7 {
+    if x % 2 == 0 {
+      y = y + x * 3
+    } else {
+      y = y - x
+    }
+    x = x + 1
+  }
+  y
+}
+if folded() == 28 { 0 } else { 1 }
+NY
+}
+
+shape oracle_tv_seed_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle translation-validation seed straightline]
+  template ny-test-case
+  flags_matrix "-O2 --native-tv-seed=24 --native-result-oracle=99; -O3 --native-tv-seed=24 --native-result-oracle=99"
+  expect compile_and_run
+  source ny <<'NY'
+fn mix(i64 x) i64 {
+  def y = (x & 31) + 1
+  def a = y * 5
+  def b = y * 9
+  def c = y / y
+  def d = y % y
+  a + b + c + d
+}
+
+mix(6)
+NY
+}

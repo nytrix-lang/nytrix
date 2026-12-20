@@ -13,6 +13,7 @@ def int BOX=2
 def int CAPSULE=3
 def int FIELD=4
 def int HULL=5
+
 ;; A compound root carries mass and pose. Its attached shapes own collision.
 ;; Voxel children reserve negative node ids below -1 for packed cell keys.
 def int COMPOUND=6

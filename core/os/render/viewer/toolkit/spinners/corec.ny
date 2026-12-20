@@ -8,22 +8,34 @@ use core.math (PI,cos,sin,abs,min,max,clamp)
 use core.os.render.viewer.toolkit.spinners.paint as sp
 
 fn _r(dict c) f64 { float(c["radius"]) }
+
 fn _th(dict o) f64 { max(0.0,sp.num(o,"thickness",2.0)) }
+
 fn _phase(dict c,dict o,f64 speed=2.8) f64 { float(c["time"])*sp.num(o,"speed",speed) }
+
 fn _mode(dict o,int fallback=0) int { int(sp.num(o,"mode",float(fallback))) }
+
 fn _n(f64 r) int { int(clamp(float(sp.segments(r)),4.0,128.0)) }
+
 fn _alpha(int col) f64 { float((col>>24)&255)/255.0 }
+
 fn _with_alpha(int col,f64 a) int { (col&0xffffff)|(int(clamp(a,0.0,1.0)*255.0+0.5)<<24) }
+
 fn _hue(list hsv,f64 d) int { sp.hsv(sp.fract(float(hsv[0])+d),float(hsv[1]),float(hsv[2])) }
+
 fn _dot_p(dict c,list p,f64 r,int col) { sp.dot(c,float(p[0]),float(p[1]),r,col) }
+
 fn _line_p(dict c,list a,list b,f64 t,int col) { sp.line(c,float(a[0]),float(a[1]),float(b[0]),float(b[1]),t,col) }
+
 fn _radial(dict c,f64 a,f64 lo,f64 hi,f64 t,int col) {
    _line_p(c,sp.polar(lo,a),sp.polar(hi,a),t,col)
 }
+
 fn _ellipse_p(f64 a,f64 b,f64 alpha,f64 theta,f64 x=0.0,f64 y=0.0) list {
    [a*cos(theta)*cos(alpha)+b*sin(theta)*sin(alpha)+x,
       b*sin(theta)*cos(alpha)-a*cos(theta)*sin(alpha)+y]
 }
+
 fn _ellipse(dict c,f64 a,f64 b,f64 alpha,f64 x,f64 y,int n,f64 t,int col) {
    mut list pts=[]
    for i in range(n) {
@@ -31,9 +43,11 @@ fn _ellipse(dict c,f64 a,f64 b,f64 alpha,f64 x,f64 y,int n,f64 t,int col) {
    }
    sp.path(c,pts,t,col)
 }
+
 fn _band_quad(dict c,f64 left,f64 right,f64 lo,f64 hi,int col) {
    sp.poly(c,[sp.polar(lo,left),sp.polar(hi,left),sp.polar(hi,right),sp.polar(lo,right)],col)
 }
+
 fn _phase_ellipse(dict c,f64 phase,f64 offset,f64 alpha,f64 x,f64 y,f64 r,int n,f64 t,int col) {
    ;; Both expanding/shrinking arcs use the original discrete sample gates.
    def f64 aoffset=sp.mod(offset,2.0*PI)
@@ -192,7 +206,7 @@ fn _rotated_atom(dict c,dict o) {
       for j in range(n) {
          def f64 a=2.0*PI*float(j)/float(n)
          pts=pts.append([(r+h)*cos(a)*cos(alpha)+r*0.5*sin(a)*sin(alpha),
-            (r*0.5+h)*sin(a)*cos(alpha)-r*cos(a)*sin(alpha)])
+               (r*0.5+h)*sin(a)*cos(alpha)-r*cos(a)*sin(alpha)])
       }
       sp.path(c,pts,t,col,true)
    }
@@ -314,6 +328,7 @@ fn _spiral_eye(dict c,dict o) {
 }
 
 fn _block_positions() list { [[0,0],[1,0],[2,0],[2,1],[2,2],[1,2],[0,2],[0,1]] }
+
 fn _block(dict c,list p,f64 x,f64 y,f64 offset,f64 side,int col) {
    def f64 px=x+float(p[0])*offset
    def f64 py=y+float(p[1])*offset

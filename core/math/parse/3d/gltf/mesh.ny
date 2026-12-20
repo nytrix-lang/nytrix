@@ -397,9 +397,22 @@ fn _gltf_apply_morph_targets_bulk(any buf, int count, list morph_targets) bool {
    true
 }
 
+mut ptr _morph_bounds_scratch = 0
+
 fn _gltf_packed_position_bounds(any buf, int count) any {
    "Local bounds of packed vertex positions, or 0 when there are none."
    if count <= 0 { return 0 }
+   if !_morph_bounds_scratch { _morph_bounds_scratch = malloc(48) }
+   if _morph_bounds_scratch && bounds_strided3_f32(ptr_add(buf, shr._GLTF_VTX_OFF_X), shr._GLTF_VTX_STRIDE, count, _morph_bounds_scratch) {
+      def f64 min_x = load64_f64(_morph_bounds_scratch, 0)
+      def f64 min_y = load64_f64(_morph_bounds_scratch, 8)
+      def f64 min_z = load64_f64(_morph_bounds_scratch, 16)
+      def f64 max_x = load64_f64(_morph_bounds_scratch, 24)
+      def f64 max_y = load64_f64(_morph_bounds_scratch, 32)
+      def f64 max_z = load64_f64(_morph_bounds_scratch, 40)
+      if min_x > max_x { return 0 }
+      return [[min_x, min_y, min_z], [max_x, max_y, max_z]]
+   }
    mut f64 min_x, min_y, min_z = 1e9, 1e9, 1e9
    mut f64 max_x, max_y, max_z = -1e9, -1e9, -1e9
    mut vi = 0
@@ -1240,10 +1253,50 @@ fn _gltf_indexed_emit_primitive(
    [emitted.get(0, parts), emitted.get(1, bounds), vcache, icache]
 }
 
+fn _gltf_morph_ensure_f32_delta(any res, int vcount) list {
+   "Returns [ptr, stride, count, owned_ptr] with unnormalized f32[3] deltas."
+   if !is_dict(res) { return [0, 0, 0, 0] }
+   if _gltf_morph_res_plain_f32(res) {
+      return [res.get("ptr", 0), int(res.get("stride", 0)), int(res.get("count", 0)), 0]
+   }
+   def ptr = res.get("ptr", 0)
+   def int rows = min(vcount, int(res.get("count", 0)))
+   if !ptr || rows <= 0 { return [0, 0, 0, 0] }
+   def int cols = int(res.get("cols", 1))
+   if cols > 1 { return [0, 0, 0, -1] }
+   def int comp = int(res.get("comp", shr.GLTF_COMP_FLOAT))
+   def bool norm = bool(res.get("normalized", false))
+   def int stride = int(res.get("stride", 0))
+   def int cs = shr._gltf_comp_size(comp)
+   def buf = malloc(rows * 12)
+   if !buf { return [0, 0, 0, -1] }
+   mut vi = 0
+   while vi < rows {
+      def int off = vi * stride
+      def int dst = vi * 12
+      store32_f32(buf, shr._gltf_read_f32_acc(ptr, off + cs * 0, comp, norm), dst + 0)
+      store32_f32(buf, shr._gltf_read_f32_acc(ptr, off + cs * 1, comp, norm), dst + 4)
+      store32_f32(buf, shr._gltf_read_f32_acc(ptr, off + cs * 2, comp, norm), dst + 8)
+      vi += 1
+   }
+   [buf, 12, rows, buf]
+}
+
+fn _gltf_morph_free_ptrs(list ptrs) bool {
+   mut i = 0
+   while i < ptrs.len {
+      def p = ptrs.get(i, 0)
+      if p { free(p) }
+      i += 1
+   }
+   true
+}
+
 fn _gltf_morph_build_fast_plan(any gltf_data, list plan, dict g, any data, any nodes, any node_vis_map, int packed_color) any {
    def entries = plan.get(0, 0)
    if !is_list(entries) || entries.len <= 0 { return 0 }
    mut list caches = []
+   mut int fast_count = 0
    def entries_n = entries.len
    mut ei = 0
    while ei < entries_n {
@@ -1259,30 +1312,75 @@ fn _gltf_morph_build_fast_plan(any gltf_data, list plan, dict g, any data, any n
       def int uv_set = int(entry.get(9, 0))
       def uv_xform = entry.get(10, 0)
       def int prim_mode = int(entry.get(11, shr.GLTF_MODE_TRIANGLES))
-      if pcount != 1 || !is_dict(meta) || prim_mode != shr.GLTF_MODE_TRIANGLES { return 0 }
+      mut bool can_fast = pcount == 1 && is_dict(meta) && prim_mode == shr.GLTF_MODE_TRIANGLES
+      if can_fast {
+         def is_mat_pair = is_list(inst_pair) && inst_pair.len == 2 && is_list(inst_pair.get(0))
+         def int part_node_idx = is_mat_pair ? int(inst_pair.get(1, -1)) : -1
+         if part_node_idx >= 0 && part_node_idx < nodes.len {
+            def node_obj = nodes.get(part_node_idx, 0)
+            if is_dict(node_obj) && int(node_obj.get("skin", -1)) >= 0 && bool(meta.get("is_skinned_candidate", false)) {
+               can_fast = false
+            }
+         }
+      }
+      if !can_fast {
+         caches = caches.append({"slow": true, "entry": entry})
+         ei += 1
+         continue
+      }
       def is_mat_pair = is_list(inst_pair) && inst_pair.len == 2 && is_list(inst_pair.get(0))
       def base_model = is_mat_pair ? inst_pair.get(0) : inst_pair
       def int part_node_idx = is_mat_pair ? int(inst_pair.get(1, -1)) : -1
-      if part_node_idx >= 0 && part_node_idx < nodes.len {
-         def node_obj = nodes.get(part_node_idx, 0)
-         if is_dict(node_obj) {
-            if int(node_obj.get("skin", -1)) >= 0 && bool(meta.get("is_skinned_candidate", false)) { return 0 }
-         }
-      }
       def model = gltf_math.safe_model_mat4(base_model)
       def bool part_visible = part_node_idx < 0 || bool(node_vis_map.get(part_node_idx, true))
       def targets_n = int(meta.get("morph_target_count", 0))
       def targets_raw = meta.get("targets", 0)
-      if targets_n <= 0 || !is_list(targets_raw) || targets_raw.len != targets_n { return 0 }
+      if targets_n <= 0 || !is_list(targets_raw) || targets_raw.len != targets_n {
+         caches = caches.append({"slow": true, "entry": entry})
+         ei += 1
+         continue
+      }
       mut zero_w = list(targets_n)
       __list_set_len(zero_w, targets_n)
       mut zi = 0
       while zi < targets_n { zero_w[zi] = 0.0 zi += 1 }
+      def meta0 = dict_clone(meta)
+      meta0["morph_weights"] = zero_w
+      def base = _gltf_pack_unique_vertices(g, data, meta0, packed_color, tex_id, uv_set, uv_xform)
+      if !is_dict(base) {
+         caches = caches.append({"slow": true, "entry": entry})
+         ei += 1
+         continue
+      }
+      def base_ptr = base.get("ptr", 0)
+      def int vcount = int(base.get("count", 0))
+      if !base_ptr || vcount <= 0 {
+         caches = caches.append({"slow": true, "entry": entry})
+         ei += 1
+         continue
+      }
+      def inds = _gltf_pack_indices(g, data, meta)
+      if !is_dict(inds) {
+         caches = caches.append({"slow": true, "entry": entry})
+         ei += 1
+         continue
+      }
+      def iptr = inds.get("ptr", 0)
+      def int icnt = int(inds.get("count", 0))
+      if !iptr || icnt <= 0 {
+         caches = caches.append({"slow": true, "entry": entry})
+         ei += 1
+         continue
+      }
       def mts = anim._gltf_collect_morph_targets(g, data, targets_raw, zero_w)
-      if !is_list(mts) || mts.len != targets_n { return 0 }
+      if !is_list(mts) || mts.len != targets_n {
+         caches = caches.append({"slow": true, "entry": entry})
+         ei += 1
+         continue
+      }
       mut mts_cleanup = mts
       defer { if is_list(mts_cleanup) { anim._gltf_release_morph_targets(mts_cleanup) } }
-      if !_gltf_morph_targets_plain_f32(mts) { return 0 }
+      mut list owned_ptrs = []
       mut list p_ptrs = []
       mut list p_strides = []
       mut list p_counts = []
@@ -1294,19 +1392,28 @@ fn _gltf_morph_build_fast_plan(any gltf_data, list plan, dict g, any data, any n
       mut list t_counts = []
       mut has_norm = false
       mut has_tan = false
+      mut bool targets_ok = true
       mut ti = 0
       while ti < targets_n {
          def mt = mts.get(ti, 0)
          def pr = mt.get("pos_res", 0)
-         if !is_dict(pr) { return 0 }
-         p_ptrs = p_ptrs.append(pr.get("ptr", 0))
-         p_strides = p_strides.append(int(pr.get("stride", 0)))
-         p_counts = p_counts.append(int(pr.get("count", 0)))
+         if !is_dict(pr) { targets_ok = false break }
+         def pd = _gltf_morph_ensure_f32_delta(pr, vcount)
+         def pd_own = pd.get(3, 0)
+         if int(pd_own) == -1 { targets_ok = false break }
+         if pd_own { owned_ptrs = owned_ptrs.append(pd_own) }
+         p_ptrs = p_ptrs.append(pd.get(0, 0))
+         p_strides = p_strides.append(int(pd.get(1, 0)))
+         p_counts = p_counts.append(int(pd.get(2, 0)))
          def nr = mt.get("norm_res", 0)
          if is_dict(nr) {
-            n_ptrs = n_ptrs.append(nr.get("ptr", 0))
-            n_strides = n_strides.append(int(nr.get("stride", 0)))
-            n_counts = n_counts.append(int(nr.get("count", 0)))
+            def nd = _gltf_morph_ensure_f32_delta(nr, vcount)
+            def nd_own = nd.get(3, 0)
+            if int(nd_own) == -1 { targets_ok = false break }
+            if nd_own { owned_ptrs = owned_ptrs.append(nd_own) }
+            n_ptrs = n_ptrs.append(nd.get(0, 0))
+            n_strides = n_strides.append(int(nd.get(1, 0)))
+            n_counts = n_counts.append(int(nd.get(2, 0)))
             has_norm = true
          } else {
             n_ptrs = n_ptrs.append(0)
@@ -1315,9 +1422,13 @@ fn _gltf_morph_build_fast_plan(any gltf_data, list plan, dict g, any data, any n
          }
          def tr = mt.get("tan_res", 0)
          if is_dict(tr) {
-            t_ptrs = t_ptrs.append(tr.get("ptr", 0))
-            t_strides = t_strides.append(int(tr.get("stride", 0)))
-            t_counts = t_counts.append(int(tr.get("count", 0)))
+            def td = _gltf_morph_ensure_f32_delta(tr, vcount)
+            def td_own = td.get(3, 0)
+            if int(td_own) == -1 { targets_ok = false break }
+            if td_own { owned_ptrs = owned_ptrs.append(td_own) }
+            t_ptrs = t_ptrs.append(td.get(0, 0))
+            t_strides = t_strides.append(int(td.get(1, 0)))
+            t_counts = t_counts.append(int(td.get(2, 0)))
             has_tan = true
          } else {
             t_ptrs = t_ptrs.append(0)
@@ -1326,23 +1437,17 @@ fn _gltf_morph_build_fast_plan(any gltf_data, list plan, dict g, any data, any n
          }
          ti += 1
       }
-      def meta0 = dict_clone(meta)
-      meta0["morph_weights"] = zero_w
-      def base = _gltf_pack_unique_vertices(g, data, meta0, packed_color, tex_id, uv_set, uv_xform)
-      if !is_dict(base) { return 0 }
-      def base_ptr = base.get("ptr", 0)
-      def int vcount = int(base.get("count", 0))
-      if !base_ptr || vcount <= 0 { return 0 }
-      def inds = _gltf_pack_indices(g, data, meta)
-      if !is_dict(inds) { return 0 }
-      def iptr = inds.get("ptr", 0)
-      def int icnt = int(inds.get("count", 0))
-      if !iptr || icnt <= 0 { return 0 }
+      if !targets_ok {
+         _gltf_morph_free_ptrs(owned_ptrs)
+         caches = caches.append({"slow": true, "entry": entry})
+         ei += 1
+         continue
+      }
       def idx_u32 = bool(inds.get("u32", false))
       def raw = {"vptr": base_ptr, "vcnt": vcount, "iptr": iptr, "icnt": icnt,
          "tex_id": tex_id, "index_type_u32": idx_u32, "model": model,
          "node_idx": part_node_idx, "visible": part_visible}
-      def c = {"first": first, "mesh_idx": mesh_idx, "weight_node": inst_node_idx,
+      def c = {"slow": false, "first": first, "mesh_idx": mesh_idx, "weight_node": inst_node_idx,
          "targets_n": targets_n, "vcount": vcount, "base_ptr": base_ptr,
          "base_bytes": vcount * shr._GLTF_VTX_STRIDE,
          "p_ptrs": p_ptrs, "p_strides": p_strides, "p_counts": p_counts,
@@ -1350,15 +1455,22 @@ fn _gltf_morph_build_fast_plan(any gltf_data, list plan, dict g, any data, any n
          "t_ptrs": t_ptrs, "t_strides": t_strides, "t_counts": t_counts,
          "has_norm": has_norm, "has_tan": has_tan,
          "iptr": iptr, "icnt": icnt, "idx_u32": idx_u32, "tex_id": tex_id,
-         "model": model, "visible": part_visible, "raw": raw, "mts_keep": mts}
+         "model": model, "visible": part_visible, "raw": raw, "mts_keep": mts,
+         "owned_ptrs": owned_ptrs}
       mts_cleanup = 0
       caches = caches.append(c)
+      fast_count += 1
       ei += 1
    }
-   caches
+   fast_count > 0 ? caches : 0
 }
 
 fn _gltf_morph_repack_fast(any gltf_data, list fast, dict g, list plan) any {
+   def data = ld._gltf_primary_data_ptr(gltf_data)
+   def nodes = g.get("nodes")
+   def node_vis_map = plan.get(2, 0)
+   def packed_color = mat._gltf_indexed_default_color(gltf_data)
+   mut use_static = gltf_data.get("storage", "static")
    mut bounds = mat._gltf_scene_bounds_accum_part(mat._gltf_scene_bounds_new(), plan.get(1, mat._gltf_scene_bounds_new()))
    mut list out = []
    def fast_n = fast.len
@@ -1366,6 +1478,31 @@ fn _gltf_morph_repack_fast(any gltf_data, list fast, dict g, list plan) any {
    while ci < fast_n {
       def c = fast.get(ci, 0)
       if !is_dict(c) { return 0 }
+      if bool(c.get("slow", false)) {
+         def entry = c.get("entry", 0)
+         if !is_list(entry) || entry.len < 13 { return 0 }
+         def int first = int(entry.get(0, 0))
+         def int count = int(entry.get(1, 0))
+         def int mesh_idx = int(entry.get(2, 0))
+         def meta = entry.get(3, 0)
+         if !is_dict(meta) { return 0 }
+         mut meta_inst = dict_clone(meta)
+         meta_inst["morph_weights"] = _gltf_node_or_mesh_morph_weights(g, mesh_idx, int(entry.get(5, -1)), int(meta.get("morph_target_count", 0)))
+         def emitted = _gltf_indexed_emit_primitive([], bounds, gltf_data, g, data, nodes, [entry.get(4, 0)], node_vis_map,
+            meta_inst, entry.get(6, {}), int(entry.get(7, packed_color)), int(entry.get(8, -1)), int(entry.get(9, 0)),
+            entry.get(10, 0), int(entry.get(11, shr.GLTF_MODE_TRIANGLES)), entry.get(12, 0), true, use_static,
+            packed_color, false, 0, 0)
+         def fresh = emitted.get(0, [])
+         if !is_list(fresh) || fresh.len != count { return 0 }
+         bounds = emitted.get(1, bounds)
+         mut k = 0
+         while k < count {
+            out = out.append([first + k, fresh.get(k)])
+            k += 1
+         }
+         ci += 1
+         continue
+      }
       def int targets_n = int(c.get("targets_n", 0))
       def weights = _gltf_node_or_mesh_morph_weights(g, int(c.get("mesh_idx", 0)), int(c.get("weight_node", -1)), targets_n)
       def int vcount = int(c.get("vcount", 0))

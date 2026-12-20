@@ -31,6 +31,7 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <nyr/ir.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -4982,6 +4983,7 @@ bool nyr_inline_small(nyr_func_t *f) {
     return true;
   if (!nyr_devirt_known_callables(f))
     return false;
+  size_t wrapper_inlines = 0;
   for (size_t i = 0; i < f->len; ++i) {
     nyr_inst_t *in = &f->data[i];
     if (in->op != NYIR_CALL || !in->symbol)
@@ -5004,6 +5006,174 @@ bool nyr_inline_small(nyr_func_t *f) {
       continue;
     }
     const nyr_func_t *callee = nyr_find_inline_callee(in->symbol);
+    /*
+     * Trivial single-call wrapper fast path (e.g. core.calloc_raw(n) ->
+     * rt_calloc_raw(n)): splice directly before small-candidate filtering.
+     */
+    if (callee && callee != f && wrapper_inlines < 64 && callee->len > 0 &&
+        callee->len <= 10 && !callee->return_aggregate_size &&
+        !(in->flags & NYIR_INST_F_EXTERN) && in->dst >= 0 &&
+        in->extra_args_len == 0 && !in->arg_sizes) {
+      int args[6] = {in->a, in->b, in->c, in->d, in->e, in->f};
+      int arity = (int)in->imm;
+      if (arity < 0)
+        arity = 0;
+      if (arity > 6)
+        arity = 6;
+      const nyr_inst_t *inner_call = NULL;
+      int ret_src = -1;
+      size_t ret_n = 0;
+      bool wrap_ok = true;
+      int max_loc = -1;
+      for (size_t k = 0; k < callee->len && wrap_ok; ++k) {
+        const nyr_inst_t *c = &callee->data[k];
+        if (c->op == NYIR_NOP || (c->op == NYIR_LABEL && k == 0))
+          continue;
+        if (c->op == NYIR_LOAD_LOCAL) {
+          if (c->imm < 0 || c->imm >= arity)
+            wrap_ok = false;
+          else if ((int)c->imm > max_loc)
+            max_loc = (int)c->imm;
+          continue;
+        }
+        if (c->op == NYIR_COPY || c->op == NYIR_CONST_I64)
+          continue;
+        if (c->op == NYIR_CALL && !inner_call && c->symbol &&
+            c->extra_args_len == 0 && !c->arg_sizes && c->dst >= 0 &&
+            !(c->flags & NYIR_INST_F_EXTERN) &&
+            strcmp(c->symbol, in->symbol) != 0 &&
+            nyr_find_inline_callee(c->symbol) != f) {
+          inner_call = c;
+          continue;
+        }
+        if (c->op == NYIR_RET) {
+          ++ret_n;
+          ret_src = c->a;
+          continue;
+        }
+        wrap_ok = false;
+      }
+      if (wrap_ok && inner_call && ret_n == 1 && ret_src >= 0 &&
+          inner_call->scalar_class == in->scalar_class &&
+          callee->next_value > 0 && callee->next_value <= 32) {
+        /* Chase COPY chain from ret_src to inner_call->dst. */
+        int cur = ret_src;
+        for (int hops = 0; hops < 8 && cur != inner_call->dst; ++hops) {
+          int next = -1;
+          for (size_t k = 0; k < callee->len; ++k)
+            if (callee->data[k].op == NYIR_COPY && callee->data[k].dst == cur) {
+              next = callee->data[k].a;
+              break;
+            }
+          if (next < 0)
+            break;
+          cur = next;
+        }
+        if (cur == inner_call->dst) {
+          /* Map each inner_call operand to outer arg or a const_i64 value. */
+          int c_ops[6] = {inner_call->a, inner_call->b, inner_call->c,
+                          inner_call->d, inner_call->e, inner_call->f};
+          int mapped_ops[6] = {-1, -1, -1, -1, -1, -1};
+          int64_t const_imms[6] = {0};
+          bool is_const_op[6] = {false};
+          size_t n_consts = 0;
+          bool ops_ok = true;
+          int c_arity = (int)inner_call->imm;
+          if (c_arity < 0)
+            c_arity = 0;
+          if (c_arity > 6)
+            c_arity = 6;
+          for (int p = 0; p < c_arity && ops_ok; ++p) {
+            int cv = c_ops[p];
+            for (int hops = 0; hops < 8 && cv >= 0; ++hops) {
+              const nyr_inst_t *def = NULL;
+              for (size_t k = 0; k < callee->len; ++k)
+                if (callee->data[k].dst == cv) {
+                  def = &callee->data[k];
+                  break;
+                }
+              if (!def) {
+                ops_ok = false;
+                break;
+              }
+              if (def->op == NYIR_COPY) {
+                cv = def->a;
+                continue;
+              }
+              if (def->op == NYIR_LOAD_LOCAL && def->imm >= 0 &&
+                  def->imm < arity) {
+                mapped_ops[p] = args[def->imm];
+                cv = -2;
+                break;
+              }
+              if (def->op == NYIR_CONST_I64) {
+                is_const_op[p] = true;
+                const_imms[p] = def->imm;
+                ++n_consts;
+                cv = -2;
+                break;
+              }
+              ops_ok = false;
+              break;
+            }
+            if (cv != -2)
+              ops_ok = false;
+          }
+          if (ops_ok) {
+            const char *owned_sym = nyr_func_own_symbol_copy(f, inner_call->symbol);
+            if (!owned_sym)
+              return false;
+            int outer_dst = in->dst;
+            nyr_inst_t repl = *inner_call;
+            repl.dst = outer_dst;
+            repl.symbol = owned_sym;
+            repl.extra_args = NULL;
+            repl.extra_args_len = 0;
+            repl.arg_sizes = NULL;
+            repl.phi_incoming = NULL;
+            repl.phi_incoming_len = 0;
+            repl.debug = in->debug;
+            if (n_consts > 0 && !nyr_ensure_insert(f, i, n_consts))
+              return false;
+            size_t w = i;
+            for (int p = 0; p < c_arity; ++p) {
+              if (is_const_op[p]) {
+                int cv = f->next_value++;
+                f->data[w++] = (nyr_inst_t){
+                    .op = NYIR_CONST_I64,
+                    .dst = cv,
+                    .a = -1,
+                    .b = -1,
+                    .c = -1,
+                    .d = -1,
+                    .e = -1,
+                    .f = -1,
+                    .imm = const_imms[p],
+                    .scalar_class = NYIR_SCALAR_I64_RAW,
+                    .range = {.has_min = true,
+                              .has_max = true,
+                              .min = const_imms[p],
+                              .max = const_imms[p]}};
+                mapped_ops[p] = cv;
+              }
+            }
+            repl.a = c_arity > 0 ? mapped_ops[0] : -1;
+            repl.b = c_arity > 1 ? mapped_ops[1] : -1;
+            repl.c = c_arity > 2 ? mapped_ops[2] : -1;
+            repl.d = c_arity > 3 ? mapped_ops[3] : -1;
+            repl.e = c_arity > 4 ? mapped_ops[4] : -1;
+            repl.f = c_arity > 5 ? mapped_ops[5] : -1;
+            nyr_inst_discard(&f->data[w]);
+            f->data[w] = repl;
+            i = w;
+            ++wrapper_inlines;
+            nyr_inline_small_trace(i, repl.symbol, "accept",
+                                   "trivial single-call wrapper");
+            continue;
+          }
+        }
+      }
+    }
     bool small_candidate = callee && nyr_func_is_inline_candidate(callee);
     if (!callee || (!small_candidate && callee->len > 48)) {
       nyr_inline_small_trace(i, in->symbol, "keep-out-of-line",
@@ -5321,10 +5491,10 @@ bool nyr_inline_small(nyr_func_t *f) {
     }
 
     /*
-     * General pure body splice (≤12 insts): map load.local p → arg, remap
+     * General pure body splice (≤22 insts): map load.local p → arg, remap
      * temps, replace CALL with inlined stream ending in COPY to call dst.
      */
-    if (callee_ret_count == 1 && callee->len <= 14 && callee->len >= 2 &&
+    if (callee_ret_count == 1 && callee->len <= 24 && callee->len >= 2 &&
         in->dst >= 0) {
       int args[6] = {in->a, in->b, in->c, in->d, in->e, in->f};
       int arity = (int)in->imm;
@@ -5363,7 +5533,7 @@ bool nyr_inline_small(nyr_func_t *f) {
               callee->data[k].op != NYIR_NOP &&
               callee->data[k].op != NYIR_LABEL)
             body_n++;
-        if (body_n > 0 && body_n <= 12) {
+        if (body_n > 0 && body_n <= 22) {
           /*
            * nyr_ensure_insert below may move f->data.  Preserve the CALL
            * destination now rather than dereferencing `in` afterward.
@@ -5371,7 +5541,7 @@ bool nyr_inline_small(nyr_func_t *f) {
           int call_dst = in->dst;
           nyr_inline_small_trace(
               i, in->symbol, "accept",
-              "pure straight-line body fits 12-instruction splice limit");
+              "pure straight-line body fits 22-instruction splice limit");
           int *vmap = NULL;
           if (callee->next_value > 0) {
             vmap = calloc((size_t)callee->next_value, sizeof(int));
@@ -6970,7 +7140,15 @@ bool nyr_inline_general(nyr_func_t *f) {
   const size_t body_cap = nyr_inline_body_cap();
   const size_t splice_cap = nyr_inline_splice_cap();
   size_t splice_count = 0;
-  if (getenv("NY_INLINE_STATS"))
+  static _Atomic int inline_stats_cached = -1;
+  int inline_stats =
+      atomic_load_explicit(&inline_stats_cached, memory_order_relaxed);
+  if (inline_stats < 0) {
+    inline_stats = getenv("NY_INLINE_STATS") != NULL ? 1 : 0;
+    atomic_store_explicit(&inline_stats_cached, inline_stats,
+                          memory_order_relaxed);
+  }
+  if (inline_stats)
     fprintf(stderr, "[inline] entry len=%zu cap=%zu splices=%zu\n", f->len,
             body_cap, splice_cap);
   if (f->len > body_cap)

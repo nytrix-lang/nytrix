@@ -78,7 +78,7 @@ fn mode_rows(dict st,bool select_root=false) list {
    for i in range(_modes.len) {
       def entry=_modes[i]
       rows=rows.append(menu_row(entry[0],to_str(entry[1])+" gizmo","gizmo "+to_str(entry[0]),"transform",entry[2],
-         loaded && (selected || select_root),selected && int(st.get("mode",select_root ? 0 : -1))==i,entry[3]))
+            loaded && (selected || select_root),selected && int(st.get("mode",select_root ? 0 : -1))==i,entry[3]))
    }
    rows
 }
@@ -93,12 +93,12 @@ fn direct_rows(dict st) list {
    ;; must never advertise an available direct operation.
    def pass_id=to_str(st.get("pass",""))
    def ready=bool(st.get("direct_transform",false)) && bool(st.get("has_scene",false)) &&
-      (bool(st.get("selected",false)) || bool(st.get("part_selected",false))) && !bool(st.get("asset_preview",false)) &&
-      (pass_id=="" || pass_id=="normal")
+   (bool(st.get("selected",false)) || bool(st.get("part_selected",false))) && !bool(st.get("asset_preview",false)) &&
+   (pass_id=="" || pass_id=="normal")
    mut list rows=[]
    for entry in _modes {
       rows=rows.append(menu_row("direct_"+to_str(entry[0]),entry[6],"transform "+to_str(entry[5]),
-         "direct_transform",entry[4],ready,false,entry[3]))
+            "direct_transform",entry[4],ready,false,entry[3]))
    }
    rows
 }
@@ -328,7 +328,7 @@ fn _wide_body() f64 {
    def int rev = gui.theme_revision()
    if sc != _wide_body_scale || dn != _wide_body_dense || rev != _wide_body_rev {
       _wide_body_val = max(gui.menu_label_width("","tool_move"),max(gui.menu_label_width("","tool_rotate"),gui.menu_label_width("","tool_scale")))+
-         gui.menu_label_width("","layers")+gui.menu_label_width("","tool_snap")
+      gui.menu_label_width("","layers")+gui.menu_label_width("","tool_snap")
       _wide_body_scale = sc
       _wide_body_dense = dn
       _wide_body_rev = rev

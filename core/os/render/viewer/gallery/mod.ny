@@ -93,6 +93,7 @@ fn _say(dict st,str message) {
 }
 
 fn _light() bool { appearance.light_canvas(gui.theme_color("bg_canvas")) }
+
 fn _toggle_theme() { _=gui.set_theme(_light() ? appearance.default_name() : "light") }
 
 fn key_event(dict st,int code) bool {
@@ -740,7 +741,7 @@ fn _asset_order(int column,bool desc) list {
       for b in range(a+1,order.len) {
          def i=int(order[b]),j=int(order[best])
          def less=column==1 ? int(asset_sizes[i])<int(asset_sizes[j]) :
-            column==2 ? to_str(asset_kinds[i])<to_str(asset_kinds[j]) : to_str(asset_names[i])<to_str(asset_names[j])
+         column==2 ? to_str(asset_kinds[i])<to_str(asset_kinds[j]) : to_str(asset_names[i])<to_str(asset_names[j])
          if desc ? !less : less { best=b }
       }
       if best!=a {
@@ -902,7 +903,7 @@ fn draw(dict st,any win,f64 sw,f64 sh) {
    ;; A narrow/short tiled capture has one fixed panel at a time; all
    ;; three remain reachable through an actual accessible tab strip.
    def tile_tabs=!showcase && st.get("tiled",false) &&
-      ((band==0 && sh-base<760.0*z) || (band==1 && sh-base<420.0*z))
+   ((band==0 && sh-base<760.0*z) || (band==1 && sh-base<420.0*z))
    def top=base+(tile_tabs ? 26.0*z : 0.0)
    def content=max(1.0,sh-top)
    def float_notes=st.get("layout_mode")=="split" && band==2 && content>=440.0*z
@@ -951,12 +952,12 @@ fn draw(dict st,any win,f64 sw,f64 sh) {
    } else {
       if st.get("layout_ready",false) && st.get("auto_layout",false) {
          if _dock_shape()!=st.get("auto_shape","") ||
-            (st.get("float_notes",false) && (gui._active_window_move=="notes" || gui._active_window_resize=="notes" || !gui.window_visible("notes"))) {
+         (st.get("float_notes",false) && (gui._active_window_move=="notes" || gui._active_window_resize=="notes" || !gui.window_visible("notes"))) {
             st["auto_layout"]=false
          }
       }
       if !st.get("layout_ready",false) || st.get("reset_layout",false) ||
-         (st.get("auto_layout",false) && (int(st.get("band",-1))!=band || st.get("float_notes",false)!=float_notes)) {
+      (st.get("auto_layout",false) && (int(st.get("band",-1))!=band || st.get("float_notes",false)!=float_notes)) {
          _default_layout(st,band,sw,sh,top,float_notes)
       } elif st.get("auto_layout",false) && float_notes {
          def previous=st.get("auto_extent",[])

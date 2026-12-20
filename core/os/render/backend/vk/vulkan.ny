@@ -767,31 +767,50 @@ fn vk_get_physical_device_wayland_presentation_support_khr(any pd, int fam, any 
    } #endif
 }
 
+;; Use the loader's typed KHR entry points on Linux. A boxed device address
+;; can itself fall inside the mapped heap after a large upload. A dynamic
+;; pointer probe cannot distinguish that integer from a raw pointer.
 fn get_physical_device_surface_support_khr(any inst, any pd, int qf, any surf, any p) int {
    "Calls `vkGetPhysicalDeviceSurfaceSupportKHR` through the instance loader."
    if !inst || !pd || !surf || surf == 0x8000000000 || !p { return -1 }
-   _vk_surface_call4(inst, "vkGetPhysicalDeviceSurfaceSupportKHR", pd, qf, surf, p)
+   #linux {
+      return vkGetPhysicalDeviceSurfaceSupportKHR(pd, qf, surf, p)
+   } #else {
+      _vk_surface_call4(inst, "vkGetPhysicalDeviceSurfaceSupportKHR", pd, qf, surf, p)
+   } #endif
 }
 
 fn get_physical_device_surface_formats_khr(any inst, any pd, any surf, any c, any p) int {
    "Calls `vkGetPhysicalDeviceSurfaceFormatsKHR` through the instance loader."
    if !inst || !pd || !surf || surf == 0x8000000000 || !c { return -1 }
-   _vk_surface_call4(inst, "vkGetPhysicalDeviceSurfaceFormatsKHR", pd, surf, c, p)
+   #linux {
+      return vkGetPhysicalDeviceSurfaceFormatsKHR(pd, surf, c, p)
+   } #else {
+      _vk_surface_call4(inst, "vkGetPhysicalDeviceSurfaceFormatsKHR", pd, surf, c, p)
+   } #endif
 }
 
 fn get_physical_device_surface_present_modes_khr(any inst, any pd, any surf, any c, any p) int {
    "Calls `vkGetPhysicalDeviceSurfacePresentModesKHR` through the instance loader."
    if !inst || !pd || !surf || surf == 0x8000000000 || !c { return -1 }
-   _vk_surface_call4(inst, "vkGetPhysicalDeviceSurfacePresentModesKHR", pd, surf, c, p)
+   #linux {
+      return vkGetPhysicalDeviceSurfacePresentModesKHR(pd, surf, c, p)
+   } #else {
+      _vk_surface_call4(inst, "vkGetPhysicalDeviceSurfacePresentModesKHR", pd, surf, c, p)
+   } #endif
 }
 
 fn get_physical_device_surface_capabilities_khr(any inst, any pd, any surf, any p) int {
    "Calls `vkGetPhysicalDeviceSurfaceCapabilitiesKHR` through the instance loader."
    if !inst || !pd || !surf || surf == 0x8000000000 || !p { return -1 }
-   def f = _vk_instance_proc_cached(inst, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")
-   if !f { return -1 }
-   def res = calls.pointer3uint64pointerint32(f, pd, surf, p)
-   vk_result_code(res)
+   #linux {
+      return vkGetPhysicalDeviceSurfaceCapabilitiesKHR(pd, surf, p)
+   } #else {
+      def f = _vk_instance_proc_cached(inst, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")
+      if !f { return -1 }
+      def res = calls.pointer3uint64pointerint32(f, pd, surf, p)
+      vk_result_code(res)
+   } #endif
 }
 
 ;; Releases the surface khr.

@@ -1,0 +1,61 @@
+shape parser-asm-constraint-arity {
+  family "compiler-errors/parser"
+  generator "error"
+  features [error parser negative diagnostic asm]
+  template ny-compile-fail
+  expect compile_fail
+
+  expect_message "asm constraint/input count mismatch"
+  source ny <<'NY'
+use core
+
+def value = asm("mov $1, $0", "=r", 7, 8)
+NY
+}
+
+shape parser-asm-empty-structured {
+  family "compiler-errors/parser"
+  generator "error"
+  features [error parser negative diagnostic asm]
+  template ny-compile-fail
+  expect compile_fail
+
+  expect_message "structured asm requires an instruction"
+  source ny <<'NY'
+use core
+
+def value = asm {
+   in reg input = 7
+}
+NY
+}
+
+shape parser-asm-empty-template {
+  family "compiler-errors/parser"
+  generator "error"
+  features [error parser negative diagnostic asm]
+  template ny-compile-fail
+  expect compile_fail
+
+  expect_message "asm template must not be empty"
+  source ny <<'NY'
+use core
+
+def value = asm("   ", "=r")
+NY
+}
+
+shape parser-asm-unsupported-constraint {
+  family "compiler-errors/parser"
+  generator "error"
+  features [error parser negative diagnostic asm]
+  template ny-compile-fail
+  expect compile_fail
+
+  expect_message "unsupported asm constraint"
+  source ny <<'NY'
+use core
+
+def value = asm("nop", "=z")
+NY
+}

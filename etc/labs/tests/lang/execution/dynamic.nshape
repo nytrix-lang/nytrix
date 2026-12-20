@@ -1,0 +1,258 @@
+shape dynamic_accessor_length {
+  family "runtime/compiler"
+  generator "regression"
+  features [ny dynamic dict list string length]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --nyr-run"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+fn preserve_string(str value) str { value }
+fn string_member(any node) str { node.get("name") }
+fn check(any node) {
+   assert(node.get("name").len == 4, "dynamic string length")
+   assert(preserve_string(node.get("name")) == "word",
+      "dynamic getter crosses a typed string argument boundary")
+   assert(string_member(node) == "word",
+      "dynamic getter return is normalized to the declared string ABI")
+   assert(node.get("args").len == 3, "dynamic list length")
+   assert(node.get("attributes").len == 2, "dynamic dictionary length")
+   def children = node.get("args")
+   assert(children.len == 3, "dynamic length through a local")
+}
+check({"name":"word", "args":[1,2,3], "attributes":{"a":1,"b":2}})
+NY
+}
+
+shape dynamic_callback_raw_result {
+  family "runtime/execution"
+  generator "embedded"
+  features ["ny", "test"]
+  template ny-test-case
+  flags_matrix "--native --run -O0; --native --run -O3; --native-backend=llvm --jit --jit-engine=mcjit -O0; --native-backend=llvm --jit --jit-engine=mcjit -O3; --native-backend=llvm --jit --jit-engine=orc -O0; --native-backend=llvm --jit --jit-engine=orc -O3; --native-only -O0; --native-only -O3"
+  timeout 25
+  expect compile_and_run
+  source ny <<'NY'
+fn add_typed(int x) int { x + 1 }
+fn add_dynamic(any x) int { to_int(x) + 1 }
+@effects(all)
+fn apply(f, v) { f(v) }
+
+assert(apply(add_typed, 45) == 46,
+   "generic apply preserves an even raw callback result")
+assert(apply(add_typed, 46) == 47,
+   "generic apply preserves an odd raw callback result")
+assert(apply(add_dynamic, 45) == 46,
+   "generic apply preserves a dynamically converted even result")
+def typed_lambda = fn(int x) int { x + 1 }
+assert(typed_lambda(41) == 42, "raw 42 is not a pointer encoding")
+assert(typed_lambda(7) == 8, "raw 8 is not a boolean encoding")
+assert(typed_lambda(1) == 2, "raw 2 is not nil")
+assert(typed_lambda(-4) == -3, "negative raw callback result")
+assert(apply(add_typed, 41) == 42, "raw integer contract through apply")
+def list_sum = fn(list<int> xs) { xs[0] + xs[1] }
+assert(list_sum([4, 5]) == 9, "raw sequence arguments preserve a tagged inferred result")
+assert(list_sum([4, 4]) == 8, "inferred callback result is boxed exactly once")
+NY
+}
+
+shape nyir_map_invokes_captured_untyped_callback {
+  family "runtime/execution"
+  generator "regression"
+  features ["ny", "test", "runtime", "callback", "abi", "nyir"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+def base = 100
+def values = range(3).map(fn(i) { i + base })
+assert(values == [100, 101, 102],
+       "NYIR resolves captured untyped callbacks passed through map")
+NY
+}
+
+shape test_dynamic_callback_vm {
+  family "runtime/execution"
+  generator "embedded"
+  features ["ny", "test"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+fn vm_callback_marker(dict values) bool { values.get("x") == 1 }
+@effects(all)
+fn vm_invoke_callback(any callback, dict value) bool { callback(value) }
+fn vm_callback_pair(dict values, int expected) bool {
+   values.get("x") == expected
+}
+@effects(all)
+fn vm_invoke_callback_pair(any callback, dict value, int expected) bool {
+   callback(value, expected)
+}
+fn vm_callback_any_equal(any left, any right) bool { left == right }
+@effects(all)
+fn vm_invoke_callback_any_pair(any callback, any left, any right) bool {
+   callback(left, right)
+}
+fn vm_make_threshold_callback(int threshold) any {
+   return fn(dict values) bool { values.get("x") == threshold }
+}
+fn vm_make_int_threshold_callback(int threshold) any {
+   return fn(int value) bool { value >= threshold }
+}
+@effects(all)
+fn vm_invoke_int_callback(any callback, int value) bool { callback(value) }
+fn vm_make_int_range_callback(int lower) any {
+   return fn(int value, int upper) bool { value >= lower && value <= upper }
+}
+@effects(all)
+fn vm_invoke_int_range_callback(any callback, int value, int upper) bool {
+   callback(value, upper)
+}
+fn vm_make_int_sum_callback(int threshold) any {
+   return fn(int first, int second, int third) bool {
+      first + second + third >= threshold
+   }
+}
+@effects(all)
+fn vm_invoke_int_sum_callback(any callback, int first, int second,
+      int third) bool { callback(first, second, third) }
+fn vm_make_int_window_callback(int lower) any {
+   return fn(int first, int second, int third, int fourth) bool {
+      first >= lower && second <= third && fourth == 4
+   }
+}
+@effects(all)
+fn vm_invoke_int_window_callback(any callback, int first, int second,
+      int third, int fourth) bool { callback(first, second, third, fourth) }
+fn vm_make_int_window5_callback(int lower) any {
+   return fn(int first, int second, int third, int fourth, int fifth) bool {
+      first >= lower && second <= third && fourth == 4 && fifth == 5
+   }
+}
+@effects(all)
+fn vm_invoke_int_window5_callback(any callback, int first, int second,
+      int third, int fourth, int fifth) bool {
+   callback(first, second, third, fourth, fifth)
+}
+fn vm_make_sum5_callback() any {
+   return fn(int first, int second, int third, int fourth, int fifth) int {
+      first + second + third + fourth + fifth
+   }
+}
+fn vm_make_sum6_callback() any {
+   return fn(int first, int second, int third, int fourth, int fifth,
+      int sixth) int { first + second + third + fourth + fifth + sixth }
+}
+@effects(all)
+fn vm_invoke_int_sum5_callback(any callback, int first, int second,
+      int third, int fourth, int fifth) int {
+   callback(first, second, third, fourth, fifth)
+}
+@effects(all)
+fn vm_invoke_int_sum6_callback(any callback, int first, int second,
+      int third, int fourth, int fifth, int sixth) int {
+   callback(first, second, third, fourth, fifth, sixth)
+}
+fn vm_make_any_threshold_callback(int threshold) any {
+   return fn(any value) bool { to_int(value) >= threshold }
+}
+@effects(all)
+fn vm_invoke_any_int_callback(any callback, any value) bool {
+   callback(value)
+}
+fn vm_make_int_result_callback(int offset) any {
+   return fn(int value) int { value + offset }
+}
+@effects(all)
+fn vm_invoke_int_result_callback(any callback, int value) int {
+   callback(value)
+}
+fn vm_make_payload_callback(any payload) any {
+   return fn(int ignored) any { payload }
+}
+fn vm_make_zero_payload_callback(any payload) any {
+   return fn() any { payload }
+}
+fn vm_callback_payload() any { ["heap", "value"] }
+@effects(all)
+fn vm_invoke_zero_callback(any callback) any { callback() }
+@effects(all)
+fn vm_invoke_payload_callback(any callback) any { callback(0) }
+assert(vm_invoke_callback(vm_callback_marker, {"x": 1}),
+   "NYIR VM invokes named dynamic callbacks")
+assert(vm_invoke_callback_pair(vm_callback_pair, {"x": 42}, 42),
+   "NYIR VM invokes two-argument named dynamic callbacks")
+assert(vm_invoke_callback_any_pair(vm_callback_any_equal, 7, 7),
+   "NYIR VM preserves tagged any values in two-argument callbacks")
+def vm_captured_callback = vm_make_threshold_callback(42)
+assert(vm_invoke_callback(vm_captured_callback, {"x": 42}),
+   "NYIR VM invokes captured closures with their environment")
+def vm_captured_int_callback = vm_make_int_threshold_callback(43)
+assert(!vm_invoke_int_callback(vm_captured_int_callback, 42),
+   "captured bool callbacks preserve tagged typed-int arguments below threshold")
+assert(vm_invoke_int_callback(vm_captured_int_callback, 44),
+   "captured bool callbacks preserve tagged typed-int arguments above threshold")
+def vm_captured_int_range = vm_make_int_range_callback(40)
+assert(vm_invoke_int_range_callback(vm_captured_int_range, 42, 44),
+   "two-argument captured bool callbacks preserve typed-int arguments")
+def vm_captured_int_sum = vm_make_int_sum_callback(12)
+assert(vm_invoke_int_sum_callback(vm_captured_int_sum, 3, 4, 5),
+   "three-argument captured bool callbacks preserve typed-int arguments")
+def vm_captured_int_window = vm_make_int_window_callback(40)
+assert(vm_invoke_int_window_callback(vm_captured_int_window, 42, 2, 3, 4),
+   "four-argument captured bool callbacks preserve typed-int arguments")
+def vm_captured_any_callback = vm_make_any_threshold_callback(43)
+assert(vm_invoke_any_int_callback(vm_captured_any_callback, 44),
+   "bool result metadata does not untag a captured callback's any argument")
+def vm_captured_int_result = vm_make_int_result_callback(2)
+assert(vm_invoke_int_result_callback(vm_captured_int_result, 45) == 47,
+   "captured callback raw integer results are normalized exactly once")
+def vm_zero_payload = vm_invoke_zero_callback(vm_callback_payload)
+assert(vm_zero_payload[1] == "value",
+   "zero-argument callbacks return heap values through the dynamic ABI")
+def vm_retained_payload = vm_invoke_payload_callback(
+   vm_make_payload_callback(["heap", "value"]))
+assert(vm_retained_payload[1] == "value",
+   "dynamic callbacks preserve captured heap values through the return ABI")
+def vm_zero_captured_payload = vm_invoke_zero_callback(
+   vm_make_zero_payload_callback(["heap", "value"]))
+assert(vm_zero_captured_payload[1] == "value",
+   "zero-argument captured callbacks preserve their environment and result")
+def vm_captured_window5 = vm_make_int_window5_callback(40)
+assert(vm_invoke_int_window5_callback(vm_captured_window5, 42, 2, 3, 4, 5),
+   "five-argument captured bool callbacks preserve typed-int arguments")
+def vm_sum5 = vm_make_sum5_callback()
+assert(vm_invoke_int_sum5_callback(vm_sum5, 1, 2, 3, 4, 5) == 15,
+   "five-argument callbacks invoke the target exactly once")
+def vm_sum6 = vm_make_sum6_callback()
+assert(vm_invoke_int_sum6_callback(vm_sum6, 1, 2, 3, 4, 5, 6) == 21,
+   "six-argument callbacks invoke the target exactly once")
+NY
+}
+
+shape test_dynamic_sequence_index {
+  family "runtime/execution"
+  generator "embedded"
+  features ["ny", "test"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn fold(xs) {
+   mut i = 0
+   mut total = 0
+   while i < 10 {
+      total += xs[i % xs.len]
+      i += 1
+   }
+   total
+}
+
+assert(fold([7, 8, 9]) == 79, "dynamic sequence modulo index")
+print("✓ dynamic sequence index passed")
+NY
+}

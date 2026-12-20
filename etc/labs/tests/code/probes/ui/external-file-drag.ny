@@ -18,11 +18,11 @@ use core.encoding as encoding
 
 #link "libX11.so.6"
 #link "libXtst.so.6"
-
 extern "c" {
    fn child_wait(i32 pid,ptr status,i32 options) i32 as "waitpid"
    fn child_signal(i32 pid,i32 sig) i32 as "kill"
 }
+
 extern "X11" {
    fn XOpenDisplay(ptr name) ptr
    fn XCloseDisplay(ptr display) i32
@@ -36,6 +36,7 @@ extern "X11" {
    fn XGetSelectionOwner(ptr display,u64 atom) u64
    fn XCreateSimpleWindow(ptr display,u64 parent,i32 x,i32 y,u32 w,u32 h,u32 border,u64 edge,u64 bg) u64
 }
+
 extern "Xtst" {
    fn XTestFakeMotionEvent(ptr display,i32 screen,i32 x,i32 y,u64 delay) i32
    fn XTestFakeButtonEvent(ptr display,u32 button,i32 press,u64 delay) i32
@@ -90,7 +91,7 @@ fn parse_options() dict {
       i+=1
    }
    if !["x11","wayland"].contains(a["backend"]) || !["copy","metadata","move-only"].contains(a["mode"]) ||
-      !["-O0","-O2"].contains(a["opt"]) || !["standalone","sidebar"].contains(a["manager-layout"]) { return {} }
+   !["-O0","-O2"].contains(a["opt"]) || !["standalone","sidebar"].contains(a["manager-layout"]) { return {} }
    if (a["x11-trace"] && a["backend"]!="x11") || (a["wayland-trace"] && a["backend"]!="wayland") { return {} }
    if a["manager"]!="" && a["source-bin"]!="" { return {} }
    def int repeat=str.atoi(a["repeat"])
@@ -132,6 +133,7 @@ fn write_text(dict s,str p,str v) bool {
 }
 
 fn work_file(dict s,str name) str { path.join(s["work"],name) }
+
 fn receiver_file(dict s,str name) str { work_file(s,"receiver/"+name) }
 
 ;; Use argv, never interpolate paths or user arguments into a shell script.
@@ -399,7 +401,7 @@ fn prepare(dict s,dict a) bool {
 fn build_helper(dict s,dict a,str source,str name) str {
    def str bin=work_file(s,name)
    def str output=command(s,[s["ny"],"--native-only",a["opt"],"--warn=none","--no-progress",
-      "--run=none","--output="+bin,path.join(s["repo"],source)],600)
+         "--run=none","--output="+bin,path.join(s["repo"],source)],600)
    _=write_text(s,work_file(s,name+"-build.log"),output)
    s["error"]=="" && fs.is_file(bin) ? bin : ""
 }
@@ -456,14 +458,14 @@ fn seat_script(dict s,dict a) str {
          script+="wait_file "+w+"/go"+suffix+"\nmove "+to_str(px)+" "+to_str(py)+"\nsleep 0.3\n"
          if a["preselect"] { script+="down\nsleep 0.12\nup\nsleep 0.5\n" }
          script+="down\nsleep "+(a["rapid"] ? "0.02" : "0.15")+"\nmove "+to_str(px+40)+" "+to_str(py)+
-            "\nsleep "+(a["rapid"] ? "0.02" : "0.35")+"\nlog DRAG-HELD"+suffix+"\nwait_file "+w+"/cross"+suffix+
-            "\nmove 1300 220\nsleep 0.15\n"
+         "\nsleep "+(a["rapid"] ? "0.02" : "0.35")+"\nlog DRAG-HELD"+suffix+"\nwait_file "+w+"/cross"+suffix+
+         "\nmove 1300 220\nsleep 0.15\n"
          if !a["stationary"] { script+="move 1320 220\n" }
          script+="log DRAG-OUTSIDE"+suffix+"\nwait_file "+w+"/release"+suffix+"\nup\nsleep 0.3\n"
       }
    } else {
       script="wait_file "+w+"/go\nmove 210 200\nsleep 0.3\nmove 220 200\nwait_file "+w+
-         "/pointer\nsleep 0.3\ndown\nwait_file "+w+"/press\nmove 320 210\nsleep 0.25\nmove 920 220\nwait_file "+w+"/started\n"
+      "/pointer\nsleep 0.3\ndown\nwait_file "+w+"/press\nmove 320 210\nsleep 0.25\nmove 920 220\nwait_file "+w+"/started\n"
       if !a["stationary"] { script+="move 940 220\n" }
       script+="wait_file "+w+"/release\nup\nsleep 0.3\n"
    }
@@ -493,7 +495,7 @@ fn setup_wayland(dict s,dict a) bool {
 fn start_clients(dict s,dict a) bool {
    if a["manager"]!="" {
       s["source"]=spawn(s,[s["source_bin"],a["manager-layout"]=="standalone" ? "--files" : "--browse",
-         work_file(s,"files"),a["backend"]=="x11" ? "-gl" : "-vk"],"manager",work_file(s,"cwd"))
+            work_file(s,"files"),a["backend"]=="x11" ? "-gl" : "-vk"],"manager",work_file(s,"cwd"))
    } else {
       s["source"]=spawn(s,[s["source_bin"]],"source")
       if s["source"].len==0 || !wait_for(s,"file",work_file(s,"ready"),"public source mapped",90000) { return false }
@@ -545,7 +547,7 @@ fn validate_drop(dict s,dict a,dict motion) bool {
       def result=json_decode(read_text(receiver_file(s,"result.json")))
       def str hex=encoding.hex_encode(ptr_add(CONTENTS,0),CONTENTS.len)
       if !is_dict(result) || result.get("mime","")!="text/uri-list" || int(result.get("selected",0))!=2 ||
-         result.get("uris",[])!=[s["uri"]] || result.get("files",[])!=[{"path":s["fixture"],"bytes":hex}] {
+      result.get("uris",[])!=[s["uri"]] || result.get("files",[])!=[{"path":s["fixture"],"bytes":hex}] {
          return fail(s,"Unexpected GTK file result: "+to_str(result))
       }
       def str raw=read_text(receiver_file(s,"payload"))
@@ -616,8 +618,8 @@ fn wayland_gestures(dict s,dict a) bool {
    def str size=a["manager"]!="" ? "1100 height 750" : "480 height 300"
    def str tx=a["manager"]!="" ? "1180" : "740"
    if !sway(s,source_id+" floating enable, border none, resize set width "+size+", move position 40 80") ||
-      !sway(s,dest_id+" floating enable, border none, resize set width 360 height 320, move position "+tx+" 100") ||
-      !sway(s,source_id+" focus") { return false }
+   !sway(s,dest_id+" floating enable, border none, resize set width 360 height 320, move position "+tx+" 100") ||
+   !sway(s,source_id+" focus") { return false }
    os.msleep(a["manager"]!="" ? 1500 : 200)
    if a["manager"]!="" {
       def moved=sway_tree(s,{"id":src["id"]})
@@ -648,7 +650,7 @@ fn wayland_gestures(dict s,dict a) bool {
       if i<int(a["repeat"])-1 && a["mode"]!="move-only" {
          def str archive="-"+to_str(i+1)
          if !is_ok(os.file_rename(receiver_file(s,"result.json"),receiver_file(s,"result"+archive+".json"))) ||
-            !is_ok(os.file_rename(receiver_file(s,"payload"),receiver_file(s,"payload"+archive))) {
+         !is_ok(os.file_rename(receiver_file(s,"payload"),receiver_file(s,"payload"+archive))) {
             return fail(s,"Archive repeated gesture results")
          }
       }

@@ -1,4 +1,4 @@
-use core.compiler.codegen (table_gen)
+use core.comp.codegen (table_gen)
 
 fn semantic_effect_io() {
    print("artifact runtime call must not execute")

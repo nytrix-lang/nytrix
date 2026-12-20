@@ -3,12 +3,12 @@
 ;; References:
 ;; - core.os.render
 ;; - core.os.render.viewer.toolkit.gui
-module core.os.render.viewer.host.batch(reset, shutdown, queued_count, flush, set_packet_recording, packet_recording, take_frame, begin_retained_group, end_retained_group, queue_retained_group, draw_frame, release_frame, queue_text, queue_text_transform, queue_text_center, queue_text_runs, queue_text_runs_flat_colors, queue_text_runs_flat_colors_shared, queue_text_runs_flat, queue_begin_frame, queue_ortho, queue_end_frame, queue_frame_capture, queue_line_2d, queue_lines_2d, queue_color_triangles, queue_rect_rounded, queue_rect_rounded_lines_ex, queue_scissor_push, queue_scissor_pop, queue_rect, queue_sdf, queue_outline, checker, static_checker, release_static_checker, rgba_mesh, release_mesh, draw_mesh, draw_tex_uv, queue_rect_tex, queue_rect_tex_uv, queue_shader_rect)
+module core.os.render.viewer.host.batch(reset, shutdown, queued_count, flush, set_packet_recording, packet_recording, take_frame, begin_retained_group, end_retained_group, queue_retained_group, draw_frame, release_frame, queue_text, queue_text_transform, queue_text_center, queue_text_runs, queue_text_runs_flat_colors, queue_text_runs_flat_colors_shared, queue_text_runs_flat, queue_begin_frame, queue_ortho, queue_end_frame, queue_frame_capture, queue_line_2d, queue_lines_2d, queue_color_triangles, queue_color_tri_raw, queue_color_quad_raw, tri_begin, tri_put, tri_commit, queue_rect_rounded, queue_rect_rounded_lines_ex, queue_scissor_push, queue_scissor_pop, queue_rect, queue_sdf, queue_outline, checker, static_checker, release_static_checker, rgba_mesh, release_mesh, draw_mesh, draw_tex_uv, queue_rect_tex, queue_rect_tex_uv, queue_shader_rect)
 use core
 use core.alloc as alloc
 use core.math as math
 use core.os.render as gfx
-use core.os (mutex_new, mutex_lock, mutex_unlock)
+use core.os (mutex_new, mutex_lock, mutex_unlock, mutex_free)
 use core.os.render.viewer.shared (color_component as _color_component)
 use core.os.render.viewer.geometry.matrix as rmat
 
@@ -18,6 +18,10 @@ def RECT_STRIDE = 32
 def TEX_STRIDE = 52
 def RECT_INITIAL_CAP = 1024
 def RECT_SOFT_FLUSH = 32768
+def TRI_INITIAL_CAP = 1536
+def TRI_MAX_BATCH = 8190
+def LINE_INITIAL_CAP = 128
+def LINE_MAX_BATCH = 4096
 def VERTEX_STRIDE = 64
 def DEG_TO_RAD = 0.017453292519943295
 mut ptr _rects = 0
@@ -26,6 +30,14 @@ mut int _count = 0
 mut ptr _tex = 0
 mut int _tex_cap = 0
 mut int _tex_count = 0
+mut ptr _tri_buf = 0
+mut int _tri_cap = 0
+mut int _tri_count = 0
+mut ptr _line_buf = 0
+mut int _line_buf_cap = 0
+mut int _line_buf_count = 0
+mut ptr _line_scratch = 0
+mut int _line_scratch_cap = 0
 mut int _shape_mode = 0
 mut _last_rect_valid = false
 mut _last_rect_x, _last_rect_y, _last_rect_w, _last_rect_h = 0.0, 0.0, 0.0, 0.0
@@ -68,7 +80,7 @@ fn _frame_arena_claim() int {
    if !_frame_arenas_ensure() { _frame_arena_active = -1 return -1 }
    mutex_lock(_frame_arena_mutex)
    mut slot = -1
-   mut int i = 0
+   mut i = 0
    while i < FRAME_ARENA_COUNT {
       if !bool(_frame_arena_busy.get(i, false)) { slot = i break }
       i += 1
@@ -92,6 +104,8 @@ fn reset() any {
    _count = 0
    _shape_mode = 0
    _tex_count = 0
+   _tri_count = 0
+   _line_buf_count = 0
    _last_rect_valid = false
 }
 
@@ -100,8 +114,14 @@ fn shutdown() any {
    flush()
    if _rects { free(_rects) }
    if _tex { free(_tex) }
+   if _tri_buf { free(_tri_buf) }
+   if _line_buf { free(_line_buf) }
+   if _line_scratch { free(_line_scratch) }
    _rects, _cap, _count = 0, 0, 0
    _tex, _tex_cap, _tex_count = 0, 0, 0
+   _tri_buf, _tri_cap, _tri_count = 0, 0, 0
+   _line_buf, _line_buf_cap, _line_buf_count = 0, 0, 0
+   _line_scratch, _line_scratch_cap = 0, 0
    _last_rect_valid = false
    _packet_recording = false
 }
@@ -118,7 +138,7 @@ fn packet_recording() bool {
 
 fn queued_count() int {
    "Returns queued rectangle count."
-   _count + _tex_count
+   _count + _tex_count + _tri_count + _line_buf_count
 }
 
 fn _reserve(int need) bool {
@@ -246,24 +266,116 @@ fn _draw_rect_run(ptr data,int count) {
    if start<count { gfx.draw_rects_sdf_ptr(ptr_add(data,start*RECT_STRIDE),count-start,RECT_STRIDE) }
 }
 
+fn _reserve_tri(int need) bool {
+   if need <= 0 || need > TRI_MAX_BATCH { return false }
+   if _tri_buf && need <= _tri_cap { return true }
+   def int old_cap = _tri_buf ? _tri_cap : 0
+   mut int cap = TRI_INITIAL_CAP
+   if old_cap > 0 { cap = old_cap }
+   while cap < need { cap = cap * 2 }
+   if cap > TRI_MAX_BATCH { cap = TRI_MAX_BATCH }
+   def int bytes = cap * VERTEX_STRIDE
+   def ptr p = _tri_buf ? realloc(_tri_buf, bytes) : malloc(bytes)
+   if !p { return false }
+   mut int idx = old_cap
+   while idx < cap {
+      def ptr o = p + idx * VERTEX_STRIDE
+      store32_f32(o, 0.0, 8)
+      store32_f32(o, 0.0, 12)
+      store32_f32(o, 0.0, 16)
+      store32_f32(o, 0.0, 24)
+      store32_f32(o, 0.0, 28)
+      store32_f32(o, 1.0, 32)
+      store32_f32(o, 1.0, 36)
+      store32_f32(o, 0.0, 40)
+      store32_f32(o, 0.0, 44)
+      store32_f32(o, 1.0, 48)
+      store32_f32(o, 0.0, 52)
+      store32_f32(o, 0.0, 56)
+      store32(o, 0, 60)
+      idx += 1
+   }
+   _tri_buf, _tri_cap = p, cap
+   true
+}
+
+fn _reserve_lines(int need) bool {
+   if need <= 0 || need > LINE_MAX_BATCH { return false }
+   if _line_buf && need <= _line_buf_cap { return true }
+   mut int cap = LINE_INITIAL_CAP
+   if _line_buf_cap > 0 { cap = _line_buf_cap }
+   while cap < need { cap = cap * 2 }
+   if cap > LINE_MAX_BATCH { cap = LINE_MAX_BATCH }
+   def int bytes = cap * 24
+   def ptr p = _line_buf ? realloc(_line_buf, bytes) : malloc(bytes)
+   if !p { return false }
+   _line_buf, _line_buf_cap = p, cap
+   true
+}
+
+@jit
+fn _flush_lines() int {
+   if _line_buf_count <= 0 || !_line_buf {
+      _line_buf_count = 0
+      return 0
+   }
+   def int n = int(_line_buf_count)
+   _line_buf_count = 0
+   if _packet_recording {
+      def int bytes = n * 24
+      def ptr copy = malloc(bytes)
+      if !copy { return 0 }
+      __copy_mem(copy, _line_buf, bytes)
+      _frame_actions = __append(_frame_actions, [18, copy, n])
+      return n
+   }
+   gfx.draw_lines_2d_fast_ptr(_line_buf, n, 24)
+}
+
+@jit
+fn _flush_tris() int {
+   if _tri_count <= 0 || !_tri_buf {
+      _tri_count = 0
+      return 0
+   }
+   def int n = int(_tri_count)
+   _tri_count = 0
+   if _packet_recording {
+      def int bytes = n * VERTEX_STRIDE
+      def ptr copy = malloc(bytes)
+      if !copy { return 0 }
+      __copy_mem(copy, _tri_buf, bytes)
+      _frame_actions = __append(_frame_actions, [20, copy, n])
+      return n
+   }
+   _=gfx.draw_vertices(_tri_buf, n, -1)
+   n
+}
+
 @jit
 @effects(all)
 fn flush() int {
    "Submits queued packed rectangles/textures and returns the submitted count. Packet recording leaves commands queued for take_frame."
    if _packet_recording { return _seal_records() }
+   mut int total = 0
+   if _tri_count > 0 { total += _flush_tris() }
+   if _line_buf_count > 0 { total += _flush_lines() }
    def int n = int(_count)
    def int mode = int(_shape_mode)
    def ptr rects = _rects
    _count = 0
    _shape_mode = 0
    if n>0 && rects {
-      if mode == 0 { _=gfx.draw_rects_fast_ptr(rects,n,RECT_STRIDE) }
+      if mode == 0 {
+         if gfx.get_active_backend() == gfx.BACKEND_VK { _=gfx.draw_rects_sdf_ptr(rects,n,RECT_STRIDE) }
+         else { _=gfx.draw_rects_fast_ptr(rects,n,RECT_STRIDE) }
+      }
       elif mode == 1 { _=gfx.draw_rects_sdf_ptr(rects,n,RECT_STRIDE) }
       else { _draw_rect_run(rects,n) }
    }
    _last_rect_valid = false
-   if _tex_count > 0 { return n + _flush_tex() }
-   n
+   if _tex_count > 0 { return total + n + _flush_tex() }
+   total + n
 }
 
 fn _copy_records(ptr src, int count, int stride) ptr {
@@ -308,11 +420,14 @@ fn _take_segment() list {
 
 @effects(all)
 fn _seal_records() int {
-   if _count == 0 && _tex_count == 0 { return 0 }
+   mut int total = 0
+   if _tri_count > 0 { total += _flush_tris() }
+   if _line_buf_count > 0 { total += _flush_lines() }
+   if _count == 0 && _tex_count == 0 { return total }
    def list segment = _take_segment()
-   if segment.len == 0 { return 0 }
+   if segment.len == 0 { return total }
    _frame_actions = __append(_frame_actions, [0, segment])
-   int(segment.get(1, 0)) + int(segment.get(3, 0))
+   total + int(segment.get(1, 0)) + int(segment.get(3, 0))
 }
 
 fn take_frame() list {
@@ -353,7 +468,10 @@ fn _draw_segment(list segment) int {
    mut drawn = 0
    if rect_count > 0 && rects {
       def int shape_mode = int(segment.get(4, 0))
-      if shape_mode == 0 { gfx.draw_rects_fast_ptr(rects,rect_count,RECT_STRIDE) }
+      if shape_mode == 0 {
+         if gfx.get_active_backend() == gfx.BACKEND_VK { gfx.draw_rects_sdf_ptr(rects,rect_count,RECT_STRIDE) }
+         else { gfx.draw_rects_fast_ptr(rects,rect_count,RECT_STRIDE) }
+      }
       elif shape_mode == 1 { gfx.draw_rects_sdf_ptr(rects,rect_count,RECT_STRIDE) }
       else { _draw_rect_run(rects, rect_count) }
       drawn += rect_count
@@ -426,6 +544,8 @@ fn draw_frame(list packet) int {
          drawn+=gfx.draw_lines_2d_fast_ptr(action.get(1,0),int(action.get(2,0)),24)
       } elif kind == 19 {
          if _draw_text_transform(action.get(1,[])) { drawn+=1 }
+      } elif kind == 20 {
+         if gfx.draw_vertices(action.get(1,0),int(action.get(2,0)),-1) { drawn+=1 }
       }
    }
    drawn
@@ -437,9 +557,9 @@ fn release_frame(list packet) any {
    for action in packet {
       def int kind=int(action.get(0,-1))
       if kind==21 { arena_slot=int(action.get(1,-1)) continue }
-      if kind==18 {
-         def ptr lines=action.get(1,0)
-         if lines { free(lines) }
+      if kind==18 || kind==20 {
+         def ptr buf=action.get(1,0)
+         if buf { free(buf) }
          continue
       }
       if kind!=0 { continue }
@@ -507,7 +627,7 @@ fn queue_text_runs_flat_colors(int font, list runs) bool {
 }
 
 fn queue_text_runs_flat_colors_shared(int font, list runs) bool {
-   "Queues immutable flat runs without copying; caller must not mutate until packet release."
+   "Queues an immutable run list by reference. The caller must not mutate it while any frame packet can still use it."
    flush()
    if !_packet_recording { return gfx.draw_text_runs_flat_colors(font, runs) }
    _frame_actions = __append(_frame_actions, [4, font, runs])
@@ -566,10 +686,28 @@ fn queue_rect_tex_uv(f64 x, f64 y, f64 w, f64 h, int texture, f64 u1, f64 v1, f6
    draw_tex_uv(x, y, w, h, texture, u1, v1, u2, v2, r, g, b, a)
 }
 
+@jit
 fn queue_line_2d(f64 x1, f64 y1, f64 x2, f64 y2, any color, f64 thickness=0.02) bool {
-   flush()
-   if !_packet_recording { return gfx.draw_line_2d(x1, y1, x2, y2, color, thickness) }
-   _frame_actions = __append(_frame_actions, [10, x1, y1, x2, y2, color, thickness])
+   if _tri_count > 0 || _count > 0 || _tex_count > 0 { flush() }
+   if !(abs(x1) <= 10000000.0 && abs(y1) <= 10000000.0 && abs(x2) <= 10000000.0 && abs(y2) <= 10000000.0 && thickness > 0.0 && thickness <= 4096.0) {
+      if !_packet_recording { return gfx.draw_line_2d(x1, y1, x2, y2, color, thickness) }
+      _frame_actions = __append(_frame_actions, [10, x1, y1, x2, y2, color, thickness])
+      return true
+   }
+   if _line_buf_count >= LINE_MAX_BATCH { _flush_lines() }
+   if !_reserve_lines(_line_buf_count + 1) {
+      if !_packet_recording { return gfx.draw_line_2d(x1, y1, x2, y2, color, thickness) }
+      _frame_actions = __append(_frame_actions, [10, x1, y1, x2, y2, color, thickness])
+      return true
+   }
+   def ptr rec = _line_buf + _line_buf_count * 24
+   store32_f32(rec, x1, 0)
+   store32_f32(rec, y1, 4)
+   store32_f32(rec, x2, 8)
+   store32_f32(rec, y2, 12)
+   store32_f32(rec, thickness, 16)
+   store32(rec, _queue_color_u32(color), 20)
+   _line_buf_count += 1
    true
 }
 
@@ -578,15 +716,32 @@ fn queue_lines_2d(list segments) bool {
    def int count=segments.len
    if count==0 { return true }
    if count>1048576 { return false }
-   def ptr p=malloc(count*24)
-   if !p { return false }
+   mut ptr p=0
+   if !_packet_recording {
+      if count>_line_scratch_cap || !_line_scratch {
+         mut int next_cap=128
+         if _line_scratch_cap>0 { next_cap=_line_scratch_cap }
+         while next_cap<count { next_cap=next_cap*2 }
+         def ptr grown=_line_scratch ? realloc(_line_scratch,next_cap*24) : malloc(next_cap*24)
+         if !grown { return false }
+         _line_scratch, _line_scratch_cap = grown, next_cap
+      }
+      p=_line_scratch
+   } else {
+      p=malloc(count*24)
+      if !p { return false }
+   }
    for i in range(count) {
       def row=segments[i]
-      if !is_list(row) || row.len!=6 { free(p) return false }
+      if !is_list(row) || row.len!=6 {
+         if _packet_recording { free(p) }
+         return false
+      }
       def ptr rec=ptr_add(p,i*24)
       def f64 x1=float(row[0]),y1=float(row[1]),x2=float(row[2]),y2=float(row[3]),width=float(row[5])
       if !(abs(x1)<=10000000.0 && abs(y1)<=10000000.0 && abs(x2)<=10000000.0 && abs(y2)<=10000000.0 && width>0.0 && width<=4096.0) {
-         free(p) return false
+         if _packet_recording { free(p) }
+         return false
       }
       store32_f32(rec,x1,0)
       store32_f32(rec,y1,4)
@@ -598,10 +753,68 @@ fn queue_lines_2d(list segments) bool {
    flush()
    if !_packet_recording {
       def int drawn=gfx.draw_lines_2d_fast_ptr(p,count,24)
-      free(p)
       return drawn==count
    }
    _frame_actions=__append(_frame_actions,[18,p,count])
+   true
+}
+
+@jit
+fn tri_begin(int needed_verts) ptr {
+   "Reserves contiguous pre-initialized vertices in the native triangle staging buffer."
+   if needed_verts <= 0 || needed_verts > TRI_MAX_BATCH { return 0 }
+   if _count > 0 || _tex_count > 0 || _line_buf_count > 0 { flush() }
+   if _tri_count + needed_verts > TRI_MAX_BATCH { _flush_tris() }
+   if !_reserve_tri(_tri_count + needed_verts) { return 0 }
+   _tri_buf + _tri_count * VERTEX_STRIDE
+}
+
+@inline
+@jit
+fn tri_put(ptr base, int idx, f64 x, f64 y, int c) any {
+   def ptr o = base + idx * VERTEX_STRIDE
+   store32_f32(o, x, 0)
+   store32_f32(o, y, 4)
+   store32(o, c, 20)
+   0
+}
+
+@inline
+@jit
+fn tri_commit(int verts) any {
+   _tri_count += verts
+   0
+}
+
+@jit
+fn queue_color_tri_raw(f64 x0, f64 y0, int c0, f64 x1, f64 y1, int c1, f64 x2, f64 y2, int c2) bool {
+   "Queues one interpolated colored triangle into the reusable native staging buffer."
+   def ptr b = tri_begin(3)
+   if !b { return false }
+   tri_put(b, 0, x0, y0, c0)
+   tri_put(b, 1, x1, y1, c1)
+   tri_put(b, 2, x2, y2, c2)
+   tri_commit(3)
+   true
+}
+
+@jit
+fn queue_color_quad_raw(
+   f64 x0, f64 y0, int c0,
+   f64 x1, f64 y1, int c1,
+   f64 x2, f64 y2, int c2,
+   f64 x3, f64 y3, int c3
+) bool {
+   "Queues one interpolated colored quad (2 triangles) into the reusable native staging buffer."
+   def ptr b = tri_begin(6)
+   if !b { return false }
+   tri_put(b, 0, x0, y0, c0)
+   tri_put(b, 1, x1, y1, c1)
+   tri_put(b, 2, x2, y2, c2)
+   tri_put(b, 3, x0, y0, c0)
+   tri_put(b, 4, x2, y2, c2)
+   tri_put(b, 5, x3, y3, c3)
+   tri_commit(6)
    true
 }
 
@@ -623,10 +836,25 @@ fn _draw_color_triangles(list vertices) bool {
 
 fn queue_color_triangles(list vertices) bool {
    "Submits flat x,y,packed-RGBA triples as interpolated triangles, in painter order. The list is immutable after submission."
-   if vertices.len==0 || vertices.len%9!=0 || vertices.len>8192*3 { return false }
-   flush()
-   if !_packet_recording { return _draw_color_triangles(vertices) }
-   _frame_actions=__append(_frame_actions, [16,vertices])
+   def int count=vertices.len/3
+   if count<=0 || vertices.len%9!=0 || count>8192 { return false }
+   if _count > 0 || _tex_count > 0 || _line_buf_count > 0 { flush() }
+   if count > TRI_MAX_BATCH {
+      _flush_tris()
+      if !_packet_recording { return _draw_color_triangles(vertices) }
+      _frame_actions=__append(_frame_actions, [16,vertices])
+      return true
+   }
+   if _tri_count + count > TRI_MAX_BATCH { _flush_tris() }
+   if !_reserve_tri(_tri_count + count) { return false }
+   def int base = _tri_count
+   mut i = 0
+   while i < count {
+      def o = i * 3
+      _put_vertex(_tri_buf, base + i, float(vertices[o]), float(vertices[o+1]), 0.0, 0.0, int(vertices[o+2]), 0)
+      i += 1
+   }
+   _tri_count = base + count
    true
 }
 
@@ -649,6 +877,8 @@ fn queue_rect_rounded(f64 x, f64 y, f64 w, f64 h, f64 radius, any color, int seg
 
 @jit
 fn queue_rect_rounded_lines_ex(any rect, f64 radius, int segments, f64 thickness, any color) bool {
+   if _tri_count > 0 { _flush_tris() }
+   if _line_buf_count > 0 { _flush_lines() }
    def x, y = float(rect.get(0, 0.0)), float(rect.get(1, 0.0))
    def w, h = float(rect.get(2, 0.0)), float(rect.get(3, 0.0))
    if w <= 0.0 || h <= 0.0 || thickness <= 0.0 { return true }
@@ -683,6 +913,8 @@ fn queue_scissor_pop() bool {
 @jit
 fn queue_sdf(f64 x,f64 y,f64 w,f64 h,f64 radius,int color) bool {
    "Record a shaped quad in the same raw buffer as its straight neighbors."
+   if _tri_count > 0 { _flush_tris() }
+   if _line_buf_count > 0 { _flush_lines() }
    if _tex_count>0 { flush() }
    if w<=0.0 || h<=0.0 { return true }
    if radius==0.0 { return queue_rect(x,y,w,h,color) }
@@ -700,6 +932,8 @@ fn queue_sdf(f64 x,f64 y,f64 w,f64 h,f64 radius,int color) bool {
 fn queue_rect(f64 x, f64 y, f64 w, f64 h, int color) bool {
    "Queues one packed solid rectangle."
    if w <= 0.0 || h <= 0.0 { return true }
+   if _tri_count > 0 { _flush_tris() }
+   if _line_buf_count > 0 { _flush_lines() }
    if _tex_count>0 { flush() }
    if _last_rect_valid && color == _last_rect_color &&
    abs(x - _last_rect_x) <= 0.000001 &&
@@ -725,6 +959,8 @@ fn queue_rect(f64 x, f64 y, f64 w, f64 h, int color) bool {
 
 fn queue_outline(f64 x, f64 y, f64 w, f64 h, int color) bool {
    "Queues a 1px outline as four packed solid rectangles."
+   if _tri_count > 0 { _flush_tris() }
+   if _line_buf_count > 0 { _flush_lines() }
    if _tex_count>0 { flush() }
    if w <= 0.0 || h <= 0.0 { return true }
    if !_reserve(_count + 4) {
@@ -1012,6 +1248,8 @@ fn draw_tex_uv(
 ) bool {
    "Queues a textured rectangle. Solids and textures are flushed together before text."
    if w <= 0.0 || h <= 0.0 { return true }
+   if _tri_count > 0 { _flush_tris() }
+   if _line_buf_count > 0 { _flush_lines() }
    if !_reserve_tex(_tex_count + 1) {
       if _packet_recording { return false }
       flush()

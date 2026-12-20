@@ -13,6 +13,7 @@ use core.os.net.err (NET_OK, NET_EINVAL, NET_EPROTO, NET_EIO, NET_EOVERFLOW)
 
 def DICT_MAX_REPLY = 1048576
 def DICT_MAX_LINES = 20000
+def DICT_MAX_LINE = 8192
 
 fn _dict_starts_text_block(int code) bool {
    code == 110 || code == 111 || code == 112 || code == 113 || code == 114 || code == 151 || code == 152
@@ -44,6 +45,7 @@ fn dict_parse_reply(str raw) dict {
       mut end = pos
       while end + 1 < raw.len && !(load8(raw, end) == 13 && load8(raw, end + 1) == 10) { end += 1 }
       if end + 1 >= raw.len { return {"ok": false, "error": NET_EPROTO, "code": 0} }
+      if end - pos > DICT_MAX_LINE { return {"ok": false, "error": NET_EOVERFLOW, "code": 0} }
       def line = _substr(raw, pos, end)
       if in_text {
          if line == "." { in_text = false }

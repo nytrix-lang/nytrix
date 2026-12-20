@@ -23,20 +23,23 @@ def int lines=routing+6*10
 ;; Word 799 is between the timing sentinel and the first track.
 def int automation=lines+latency.lines
 def int modulation_base=automation+12*curves.words
+
 ;; A count and up to sixteen packed events per onset, across all banks.
 ;; The producer fills these fixed slots; the callback walks only the count.
 def int poly_base=modulation_base+6*modulator.words
 def int poly_stride=17
 def int poly_cells=tl.PATTERNS*tl.STEPS
 def int sf_base=poly_base+tl.TRACKS*poly_cells*poly_stride
+
 ;; A stable quarter-note duration for each real timeline step. Do not
 ;; infer tempo from just one swung step (or a fabricated default BPM).
 def int beat_base=sf_base+tl.TRACKS
 def int source_base=beat_base+256
+
 ;; Append immutable oscillator controls after every existing packed region.
 ;; Do not consume legacy track offsets, which end at the note cells.
 def int synth_base=source_base+tl.TRACKS
-def int synth_stride=5
+def int synth_stride=12
 def int size=synth_base+tl.TRACKS*synth_stride
 
 ;; The producer owns the reference count. The consumer sees only the
@@ -57,7 +60,7 @@ fn _sf_release(ptr resource) {
 
 fn _sf_matches(ptr resource,str file,int hz,int bank,int program) bool {
    if !resource || i64buf_load(resource,2)!=hz || i64buf_load(resource,3)!=bank ||
-      i64buf_load(resource,4)!=program || i64buf_load(resource,5)!=file.len { return false }
+   i64buf_load(resource,4)!=program || i64buf_load(resource,5)!=file.len { return false }
    mut int i=0
    while i<file.len {
       if load8(resource,48+i)!=load8(file,i) { return false }
@@ -209,7 +212,7 @@ fn _clear(ptr p) {
 
 fn release(ptr p) { if p { _clear(p) free(p) } }
 
-fn _sample(ptr p,int a,dict t) bool {
+fn _compile_sample_region(ptr p,int a,dict t) bool {
    def src=res.load(t.get("sample"))
    if !is_list(src) || src.get(0)!="SOUND_SOURCE" { return false }
    def m=src[1]
@@ -255,11 +258,11 @@ fn _zones(ptr p,int lane,dict t) bool {
    i64buf_store(p,a+26,int(t["choke"]))
    i64buf_store(p,a+31,t.get("one_shot",false) ? 1 : 0)
    if t["sample"]=="" { return t["patch"]!=11 }
-   if !_sample(p,a+20,t) { return false }
+   if !_compile_sample_region(p,a+20,t) { return false }
    mut offsets=[a+20]
    for zone in t["zones"] {
       def pos=base+128+4*(offsets.len-1)
-      if !_sample(p,pos,zone) { return false }
+      if !_compile_sample_region(p,pos,zone) { return false }
       offsets=offsets.append(pos)
    }
    mut key=0
@@ -333,8 +336,13 @@ fn compile(ptr p,dict doc,int hz,ptr previous=0) bool {
       }
       i64buf_store(p,a+12,int(t["unison"]))
       def int patch=int(t["patch"])
+      def int extra=synth_at(a)
+      if patch==8 || patch==11 {
+         f64buf_store(p,extra+9,float(t.get("grain_ms",64.0))*0.001)
+         f64buf_store(p,extra+10,float(t.get("grain_scan",0.45)))
+         if patch==11 && !t.get("one_shot",false) { i64buf_store(p,extra+11,int(t.get("sample_loop",0))) }
+      }
       if patch>=1 && patch<=7 {
-         def int extra=synth_at(a)
          ;; Project IDs 3/4 map to the shared oscillator's saw/pulse IDs 4/5.
          def int wave=int(t.get("osc_wave",0))
          i64buf_store(p,extra,wave>=3 ? wave+1 : wave)
@@ -342,6 +350,11 @@ fn compile(ptr p,dict doc,int hz,ptr previous=0) bool {
          f64buf_store(p,extra+2,float(t.get("sub",0.0)))
          f64buf_store(p,extra+3,float(t.get("phase_spread",0.0)))
          f64buf_store(p,extra+4,float(t.get("filter_resonance",0.0)))
+         def int second=int(t.get("layer_wave",0))
+         i64buf_store(p,extra+5,second>=3 ? second+1 : second)
+         f64buf_store(p,extra+6,float(t.get("layer_mix",0.0)))
+         f64buf_store(p,extra+7,__flt_pow(2.0,float(t.get("layer_tune",0.0))/12.0))
+         i64buf_store(p,extra+8,int(t.get("layer_mode",0)))
       }
       i64buf_store(p,a+13,int(t["modulation"]))
       f64buf_store(p,a+14,float(t["depth"]))
@@ -357,7 +370,7 @@ fn compile(ptr p,dict doc,int hz,ptr previous=0) bool {
       i64buf_store(p,source_base+i,key)
       def bool preserve=previous && i64buf_load(previous,source_base+i)==key
       if !rack.compile(p,i,t["rack"],previous,preserve) ||
-         !rack.compile(p,rack.sends+i,t["send_rack"],previous,preserve) { return false }
+      !rack.compile(p,rack.sends+i,t["send_rack"],previous,preserve) { return false }
       mut slot=0
       while slot<rack.legacy_voices+rack.poly_voices {
          if !rack.compile(p,rack.voice_strip(i,slot),t["voice_rack"]) { return false }

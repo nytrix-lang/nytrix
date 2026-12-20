@@ -16,15 +16,25 @@ def int PALETTE_BYTES=1024
 def int INF=1000000000
 
 fn _n(ptr p,int k) int { int(read_f(p,k)) }
+
 fn _cube(int n) int { n*n*n }
+
 fn _dim(int res,int scale) int { int((res+scale-1)/scale) }
+
 fn _mask_bytes(int res,int scale) int { int((_cube(_dim(res,scale))+7)/8) }
+
 fn _align4(int n) int { (n+3)& ~3 }
+
 fn _palette(ptr p) ptr { p+8*HEAD }
+
 fn _records(ptr p) ptr { _palette(p)+PALETTE_BYTES }
+
 fn _record(ptr p,int i) ptr { _records(p)+8*RECORD*i }
+
 fn _static(ptr p) ptr { _records(p)+8*RECORD*_n(p,1) }
+
 fn _dynamic(ptr p) ptr { _static(p)+_cube(_n(p,0)) }
+
 fn _mask(ptr p,int scale) ptr {
    def res=_n(p,0)
    def start=_dynamic(p)+_cube(res)
@@ -32,22 +42,32 @@ fn _mask(ptr p,int scale) ptr {
    if scale==4 { return start+_mask_bytes(res,2) }
    start+_mask_bytes(res,2)+_mask_bytes(res,4)
 }
+
 fn _stride(ptr p) int { int((_n(p,1)+7)/8) }
+
 fn _mask_total(int res) int { _mask_bytes(res,2)+_mask_bytes(res,4)+_mask_bytes(res,8) }
+
 fn _static_masks(ptr p) ptr { _mask(p,8)+_mask_bytes(_n(p,0),8) }
+
 fn _candidates(ptr p) ptr { _static_masks(p)+_mask_total(_n(p,0)) }
+
 fn _visited(ptr p) ptr { _candidates(p)+_cube(_dim(_n(p,0),4))*_stride(p) }
+
 fn _offset(int x,int y,int z,int dim) int { x+dim*(y+dim*z) }
+
 fn _bit(ptr p,int i) bool { (load8(p,i>>3)&(1<<(i&7)))!=0 }
+
 fn _set(ptr p,int i) { def at=i>>3 store8(p,load8(p,at)|(1<<(i&7)),at) }
+
 fn _inside_grid(int res,int x,int y,int z) bool { x>=0 && y>=0 && z>=0 && x<res && y<res && z<res }
+
 fn _finite(f64 x) bool { x>= -1e24 && x<=1e24 }
 
 fn create(int res,int dynamic_capacity=0) ptr {
    if res<2 || res>64 || dynamic_capacity<0 || dynamic_capacity>512 { return 0 }
    def stride=int((dynamic_capacity+7)/8)
    def bytes=8*HEAD+PALETTE_BYTES+8*RECORD*dynamic_capacity+2*_cube(res)+
-      2*_mask_total(res)+_cube(_dim(res,4))*stride+stride
+   2*_mask_total(res)+_cube(_dim(res,4))*stride+stride
    def ptr p=malloc(bytes)
    if !p { return 0 }
    memset(p,0,bytes)
@@ -68,8 +88,11 @@ fn reset(ptr p,f64 ox,f64 oy,f64 oz,f64 spacing) bool {
 }
 
 fn resolution(ptr p) int { p ? _n(p,0) : 0 }
+
 fn static_count(ptr p) int { p ? _n(p,23) : 0 }
+
 fn dynamic_count(ptr p) int { p ? _n(p,2) : 0 }
+
 fn raster_gpu(ptr p) bool { p && _n(p,25)==1 }
 
 fn same_lattice(ptr p,f64 ox,f64 oy,f64 oz,f64 spacing) bool {
@@ -96,8 +119,8 @@ fn reset_dynamic(ptr p) bool {
 }
 
 fn palette_count(ptr p) int { _n(p,3) }
-fn palette_color(ptr p,int index) int { index>0 && index<=palette_count(p) ? int(load32(_palette(p),4*index)) : 0 }
 
+fn palette_color(ptr p,int index) int { index>0 && index<=palette_count(p) ? int(load32(_palette(p),4*index)) : 0 }
 mut dict _palette_index_cache = 0
 
 fn _palette_index(ptr p,int color) int {
@@ -181,8 +204,8 @@ fn _triangle_cell(ptr t,int k,f64 x,f64 y,f64 z,f64 inv) bool {
       def v=edge==0 ? by-ay : edge==1 ? cy-by : ay-cy
       def w=edge==0 ? bz-az : edge==1 ? cz-bz : az-cz
       if _separated(0.0,w,-v,ax,ay,az,bx,by,bz,cx,cy,cz) ||
-         _separated(-w,0.0,u,ax,ay,az,bx,by,bz,cx,cy,cz) ||
-         _separated(v,-u,0.0,ax,ay,az,bx,by,bz,cx,cy,cz) { return false }
+      _separated(-w,0.0,u,ax,ay,az,bx,by,bz,cx,cy,cz) ||
+      _separated(v,-u,0.0,ax,ay,az,bx,by,bz,cx,cy,cz) { return false }
       edge+=1
    }
    true
@@ -310,9 +333,13 @@ fn raster_cpu(ptr p) {
 }
 
 fn _words(ptr p) int { int((_n(p,1)+31)/32) }
+
 fn _gpu_fine(ptr p) int { 16+32*_n(p,1) }
+
 fn _gpu_packed(ptr p) int { _gpu_fine(p)+4*_cube(resolution(p)) }
+
 fn _gpu_masks(ptr p) int { _gpu_packed(p)+_align4(_cube(resolution(p))) }
+
 fn _gpu_candidates(ptr p) int {
    def r=resolution(p)
    _gpu_masks(p)+_align4(_mask_bytes(r,2))+_align4(_mask_bytes(r,4))+_align4(_mask_bytes(r,8))
@@ -341,8 +368,8 @@ fn raster_export(ptr p,ptr output) {
 
 fn raster_import(ptr p,ptr input) bool {
    if !p || !input || int(load32(input,0))!=resolution(p) ||
-      int(load32(input,4))!=dynamic_count(p) || int(load32(input,8))!=_n(p,1) ||
-      int(load32(input,12))!=_words(p) || int(load32(input,44))!=0x56525832 { return false }
+   int(load32(input,4))!=dynamic_count(p) || int(load32(input,8))!=_n(p,1) ||
+   int(load32(input,12))!=_words(p) || int(load32(input,44))!=0x56525832 { return false }
    def res=resolution(p)
    memcpy(_dynamic(p),input+_gpu_packed(p),_cube(res))
    mut i=0
@@ -372,13 +399,21 @@ fn raster_import(ptr p,ptr input) bool {
 }
 
 fn hit_body(ptr p) int { _n(p,12) }
+
 fn hit_time(ptr p) f64 { read_f(p,13) }
+
 fn hit_start(ptr p) f64 { read_f(p,27) }
+
 fn hit_color(ptr p) int { palette_color(p,_n(p,14)) }
+
 fn rays(ptr p) int { _n(p,8) }
+
 fn steps(ptr p) int { _n(p,9) }
+
 fn skipped(ptr p) int { _n(p,10) }
+
 fn box_tests(ptr p) int { _n(p,11) }
+
 fn raster_starts(ptr p) int { _n(p,26) }
 
 fn _count(ptr p,int slot) { write_f(p,slot,read_f(p,slot)+1.0) }
@@ -463,7 +498,7 @@ fn trace(ptr p,f64 x,f64 y,f64 z,f64 dx,f64 dy,f64 dz,int ignore_a=0,int ignore_
    def vy=dy*scale
    def vz=dz*scale
    if !_finite(ox) || !_finite(oy) || !_finite(oz) || !_finite(vx) || !_finite(vy) || !_finite(vz) ||
-      vx*vx+vy*vy+vz*vz<1e-24 { return 0 }
+   vx*vx+vy*vy+vz*vz<1e-24 { return 0 }
    def res=_n(p,0)
    mut enter,exit=near,far
    mut k=0
@@ -606,7 +641,7 @@ fn pack_atlas(ptr source) ptr {
       z+=1
    }
    def bytes=4+PALETTE_BYTES+_align4(_cube(res))+
-      _align4(_mask_bytes(res,2))+_align4(_mask_bytes(res,4))+_align4(_mask_bytes(res,8))
+   _align4(_mask_bytes(res,2))+_align4(_mask_bytes(res,4))+_align4(_mask_bytes(res,8))
    def width=256
    def height=int((bytes+4*width-1)/(4*width))
    def ptr out=malloc(48+4*width*height)

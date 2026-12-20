@@ -92,6 +92,7 @@ module core.os.dis.symbolic(
 use core
 use core.str as str
 use core.os.time as ostime
+use core.os as osfs
 use core.math.smt as smt
 use core.math.big as big
 use core.math.parse.data.zlib as zlib
@@ -1138,12 +1139,68 @@ fn arch_info(any arch="x86_64", any mode="64") dict {
       "unicorn_supported": unicorn_arch_supported(arch)}
 }
 
+fn _le(any data, int off, int n) int {
+   mut v = 0
+   mut i = n - 1
+   while i >= 0 {
+      v = (v << 8) | (load8(data, off + i) & 255)
+      i -= 1
+   }
+   v
+}
+
+fn _elf_loads(any data) dict {
+   "Parse ELF64 PT_LOAD segments into project loads (CLE-style): {entry, loads}."
+   if !is_str(data) || data.len < 64 { return dict() }
+   if load8(data, 0) != 127 || load8(data, 1) != 69 || load8(data, 2) != 76 || load8(data, 3) != 70 { return dict() }
+   if load8(data, 4) != 2 { return dict() }
+   def entry = _le(data, 24, 8)
+   def phoff = _le(data, 32, 8)
+   def phentsize = _le(data, 54, 2)
+   def phnum = _le(data, 56, 2)
+   mut loads = []
+   mut i = 0
+   while i < phnum {
+      def ph = phoff + i * phentsize
+      if ph + 56 <= data.len && _le(data, ph, 4) == 1 {
+         def flags = _le(data, ph + 4, 4)
+         def off = _le(data, ph + 8, 8)
+         def vaddr = _le(data, ph + 16, 8)
+         def filesz = _le(data, ph + 32, 8)
+         def memsz = _le(data, ph + 40, 8)
+         mut seg = str._substr(data, off, off + filesz)
+         ;; zero-fill bss so reads of .bss are defined
+         if memsz > filesz && memsz - filesz < 1048576 {
+            def pad = str.repeat(chr(0), memsz - filesz)
+            seg = seg + pad
+         }
+         def perms = ((flags & 4) != 0 ? "r" : "-") + ((flags & 2) != 0 ? "w" : "-") + ((flags & 1) != 0 ? "x" : "-")
+         loads = append(loads, {"addr": vaddr, "size": memsz > filesz ? memsz : filesz, "data": seg, "perms": perms, "offset": off})
+      }
+      i += 1
+   }
+   {"entry": entry, "loads": loads}
+}
+
 fn project(any target="", any opts=dict()) dict {
-   "Create a lightweight angr-style project record for binary analysis code."
+   "Create an angr-style project record. A path to an ELF64 file is loaded:
+   its PT_LOAD segments become project loads and its entry point the default entry."
    def arch = opts.get("arch", "x86_64")
    def mode = opts.get("mode", "64")
-   {"kind": "project", "target": target, "arch": arch_info(arch, mode), "options": opts,
-      "entry": opts.get("entry", 0), "base": opts.get("base", 0), "backend": backend_status()}
+   mut o = opts
+   mut entry = opts.get("entry", 0)
+   if is_str(target) && target.len > 0 && target != "<blob>" && !opts.contains("loads") {
+      def fr = osfs.file_read(target)
+      if is_ok(fr) {
+         def img = _elf_loads(unwrap(fr))
+         if img.len > 0 {
+            o = o.set("loads", img.get("loads", []))
+            if entry == 0 { entry = int(img.get("entry", 0)) }
+         }
+      }
+   }
+   {"kind": "project", "target": target, "arch": arch_info(arch, mode), "options": o,
+      "entry": entry, "base": opts.get("base", 0), "backend": backend_status()}
 }
 
 fn project_hooks(dict proj) dict {
@@ -1296,7 +1353,7 @@ fn entry_state(any proj, any opts=dict()) dict {
 
 fn call_state(any proj, int addr, list args=[], any opts=dict()) dict {
    "Create a simple call state with architecture ABI argument registers populated."
-   mut st = blank_state(proj, addr, opts)
+   mut st = _state_map_project_loads(blank_state(proj, addr, opts), proj)
    def regs = _abi_profile(st.get("arch", dict())).get("args", [])
    mut i = 0
    while i < args.len && i < regs.len {
@@ -10704,13 +10761,19 @@ fn state_successors(dict st, int count=1, any opts=dict()) list {
          if cur.get("deadended", false) || !cur.get("step_ok", true) {
             next = next.append(cur)
          } elif hook.len > 0 {
-            next = next.append(_apply_hook(cur, hook))
+            def hooked = _apply_hook(cur, hook)
+            next = next.append(hooked)
          } elif opts.get("backend", "lite") != "unicorn" && _project_arch(cur.get("project", 0)) == "x86" {
             def succ = _x86_lite_successors(cur)
             mut sj = 0
-            while sj < succ.len { next = next.append(succ[sj]) sj += 1 }
+            while sj < succ.len {
+               def one = succ[sj]
+               next = next.append(one)
+               sj += 1
+            }
          } else {
-            next = next.append(state_step(cur, 1, opts))
+            def stepped = state_step(cur, 1, opts)
+            next = next.append(stepped)
          }
          si += 1
       }

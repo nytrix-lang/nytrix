@@ -1,0 +1,2504 @@
+shape editor-cursor-state {
+  family "probe-suite"
+  generator "regression"
+  template ny-test-case
+  expect compile_and_run
+  timeout 180
+  flags_matrix "--native-only -O0"
+  expect_stdout "editor-cursor-state-ok"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.editor as ed
+def st = ed.state([ed.buffer("probe.ny", "", "first\nsecond\nthird")])
+st["cursor_line"] = __box_i64(0)
+st["cursor_col"] = __box_i64(1)
+st = ed.clamp_cursor(st)
+assert(int(st.get("cursor_col")) == 1, "right movement survives normalization")
+st["cursor_line"] = __box_i64(1)
+st["cursor_col"] = __box_i64(1)
+st = ed.clamp_cursor(st)
+assert(int(st.get("cursor_line")) == 1, "down movement survives normalization")
+assert(int(st.get("cursor_col")) == 1, "column survives normalization")
+print("editor-cursor-state-ok")
+NY
+}
+
+shape editor_daw_link {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "EDITOR-DAW-LINK-OK"
+  source ny <<'NY'
+use core
+use core.os (file_exists,file_remove,ticks,msleep,pid)
+use core.os.path as path
+use core.mem (cstr)
+use core.os.render.viewer.editor.daw_link as link
+
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+
+;; Independent process and a spaced filename exercise literal argv handling.
+def root=path.join(path.temp_dir(),"nytrix daw link "+to_str(pid())+"-"+to_str(ticks()))
+def sync=root+" sync"
+def async_path=root+" async"
+assert(setenv(cstr("NY_DAW_EXECUTABLE"),cstr("/usr/bin/touch"),1)==0,"isolated launcher override")
+def list cmd=link.command([sync])
+assert(cmd.len==2 && cmd[0]=="/usr/bin/touch" && cmd[1]==sync,"literal argv")
+assert(link.run([sync])==0 && file_exists(sync),"blocking legacy forwarding")
+assert(link.launch(async_path),"detached UI launch accepted")
+def deadline=ticks()+5000000000
+while !file_exists(async_path) && ticks()<deadline { msleep(5) }
+assert(file_exists(async_path),"separate child receives whole path")
+_=file_remove(sync)
+_=file_remove(async_path)
+print("EDITOR-DAW-LINK-OK")
+NY
+}
+
+shape editor-document-inventory {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "EDITOR-DOCUMENT-INVENTORY-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.editor as ed
+use core.os.render.viewer.editor.buffer.documents as docs
+use core.os.render.viewer.files.ui.documents as bar
+use core.os.render.viewer.files.runtime as manager
+use core.os.render.viewer.files.ui.commands as center
+use core.os.render.viewer.toolkit.gui as gui
+
+def first=ed.buffer("one.md","README.md","unsaved")
+first["dirty"]=true
+def second=ed.buffer("two.ny","etc/labs/editor.ny","readonly")
+second["readonly"]=true
+def list buffers=[first,second]
+def dict state={"embedded":true,"editorBufferRequest":-1,"editorViewRequest":"","preview":{},"page":0}
+def dict host={"state":state}
+manager.set_editor_buffers(host,buffers,1,".")
+def list rows=bar.document_items(state)
+assert(rows.len==2,"two documents, not reflection pairs")
+def dict one=rows[0]
+def dict two=bar.active(state)
+assert(one.get("name")=="one.md" && bool(one.get("dirty")) && !one.contains("lines"),"dirty metadata only")
+assert(two.get("name")=="two.ny" && bool(two.get("readonly")),"active readonly buffer")
+def dict found=bar.lookup(state,"./README.md")
+assert(int(found.get("index",-1))==0 && bool(found.get("preview")),"normalized live-preview identity")
+assert(bar.lookup(state,"missing-buffer-unique.ny").len==0,"missing path cannot select first buffer")
+bar.request_buffer(state,9)
+assert(manager.take_editor_buffer(host)==-1,"invalid buffer rejected")
+bar.request_buffer(state,0,"preview")
+assert(manager.take_editor_buffer(host)==0 && manager.take_editor_view(host)=="preview","return to existing buffer")
+assert(manager.take_editor_buffer(host)==-1 && manager.take_editor_view(host)=="","requests consumed once")
+gui.set_scale(1.0)
+assert(bar.height(state,1280.0)>0.0 && bar.height(state,480.0)==0.0,"adaptive strip")
+def list choices=center.buffer_rows(state)
+assert(choices.len==2 && choices[0][1]=="buffer:0" && choices[1][1]=="buffer:1","same inventory in command center")
+state["editorActive"]=99
+assert(bar.active(state).len==0,"out-of-range active index")
+manager.set_editor_buffers(host,[],0,".")
+assert(bar.document_items(state).len==0 && bar.height(state,1280.0)==0.0,"empty inventory does not draw phantom strip")
+print("EDITOR-DOCUMENT-INVENTORY-OK")
+NY
+}
+
+shape editor-edit {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "sys", "render"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0"
+  expect_stdout "EDITOR-EDIT-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.editor as ed
+
+fn check(bool ok, str what) { assert(ok, what) }
+fn text(dict st) str { ed.join_lines(ed.current_lines(st)) }
+fn setc(dict st, int line, int col) {
+   st["cursor_line"] = __box_i64(line)
+   st["cursor_col"] = __box_i64(col)
+}
+
+;; Backspace at column 0 joins with the previous line
+mut st = ed.state([ed.buffer("a", "", "ab\ncd")])
+setc(st, 1, 0)
+st = ed.backspace(st)
+check(text(st) == "abcd", "backspace joins lines")
+check(int(st.get("cursor_line", -1)) == 0 && int(st.get("cursor_col", -1)) == 2, "cursor lands at the join")
+
+;; Backspace at the very start is a no-op
+st = ed.state([ed.buffer("a", "", "ab")])
+setc(st, 0, 0)
+st = ed.backspace(st)
+check(text(st) == "ab", "backspace at start is a no-op")
+
+;; Delete at end of line pulls the next line up
+st = ed.state([ed.buffer("a", "", "ab\ncd")])
+setc(st, 0, 2)
+st = ed.delete_char(st)
+check(text(st) == "abcd", "delete joins the next line")
+
+;; Delete at the end of the buffer is a no-op
+st = ed.state([ed.buffer("a", "", "ab")])
+setc(st, 0, 2)
+st = ed.delete_char(st)
+check(text(st) == "ab", "delete at end is a no-op")
+
+;; Newline in the middle, at the start and at the end
+st = ed.state([ed.buffer("a", "", "abc")])
+setc(st, 0, 1)
+st = ed.newline(st)
+check(text(st) == "a\nbc" && int(st.get("cursor_line", -1)) == 1 && int(st.get("cursor_col", -1)) == 0, "newline mid-line")
+st = ed.state([ed.buffer("a", "", "abc")])
+setc(st, 0, 0)
+st = ed.newline(st)
+check(text(st) == "\nabc", "newline at start")
+st = ed.state([ed.buffer("a", "", "abc")])
+setc(st, 0, 3)
+st = ed.newline(st)
+check(text(st) == "abc\n", "newline at end")
+
+;; Multi-line paste in the middle of a line, with a following line preserved
+st = ed.state([ed.buffer("a", "", "ab\nzz")])
+setc(st, 0, 1)
+st = ed.insert_text(st, "X\nY\nZ")
+check(text(st) == "aX\nY\nZb\nzz", "multi-line paste")
+check(int(st.get("cursor_line", -1)) == 2 && int(st.get("cursor_col", -1)) == 1, "cursor after paste")
+
+;; Selection across lines
+st = ed.state([ed.buffer("a", "", "hello\nworld\nagain")])
+setc(st, 0, 3)
+st = ed.set_selection_anchor(st)
+setc(st, 2, 2)
+st = ed.update_selection(st)
+check(ed.selection_valid(st), "selection is valid")
+check(ed.selection_text(st) == "lo\nworld\nag", "selection text spans lines")
+st = ed.delete_selection(st)
+check(text(st) == "helain", "delete selection joins the ends")
+check(int(st.get("cursor_line", -1)) == 0 && int(st.get("cursor_col", -1)) == 3, "cursor at selection start")
+
+;; Selection within one line, made backwards
+st = ed.state([ed.buffer("a", "", "abcdef")])
+setc(st, 0, 4)
+st = ed.set_selection_anchor(st)
+setc(st, 0, 1)
+st = ed.update_selection(st)
+check(ed.selection_text(st) == "bcd", "backward selection text")
+st = ed.delete_selection(st)
+check(text(st) == "aef", "backward selection delete")
+print("EDITOR-EDIT-OK")
+NY
+}
+
+shape editor_files_detail_clip {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "EDITOR-FILES-DETAIL-CLIP-OK"
+  source ny <<'NY'
+use core
+use core.os (file_write)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.subprocess (run_capture)
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.runtime as files
+use core.os.render.viewer.files.system as tasks
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+
+def int W=1000,H=720
+
+fn visible_detail(dict host,any win,str page,f64 width) {
+   ;; The folder surface retains its full layout while sliding offscreen.
+   ;; The detail begins at the revealed edge and must remain unclipped
+   ;; even when the folder is disabled or its scissor has zero width.
+   def list rail=width>0.0 ? [width-250.0,45.0,250.0,630.0] : []
+   def list clip=[0.0,45.0,width,630.0]
+   def list detail=[width,30.0,float(W)-width,660.0]
+   files.sidebar_prepare(host,width>0.0)
+   gui.prepare_input(0,float(W),float(H))
+   assert(gfx.begin_frame_clear(gfx.color_hex("e719ad")),"begin detail frame")
+   gfx.set_ortho_2d(0.0,float(W),float(H),0.0)
+   gui.begin_frame(0,0,float(W),float(H))
+   files.sidebar_draw(host,win,rail,detail,0,0,float(W),float(H),clip,width==250.0)
+   gui.end_frame()
+   assert(gfx.end_frame(),"present detail frame")
+   def frame=gfx.read_framebuffer()
+   assert(is_dict(frame) && int(frame["width"])==W && int(frame["height"])==H,"read CPU framebuffer")
+   def ptr pixels=gfx._snapshot_data_ptr(frame.get("data",0))
+   assert(pixels!=0,"read actual pixels")
+   defer { free(pixels) }
+   def int clear=load32(pixels,0)
+   def int panel=load32(pixels,(65*W+int(width)+10)*4)
+   mut int painted=0,variation=0
+   mut int y=55
+   while y<665 {
+      mut int x=int(width)+12
+      while x<W-12 {
+         def int pixel=load32(pixels,(y*W+x)*4)
+         if pixel!=clear { painted+=1 }
+         if pixel!=clear && pixel!=panel { variation+=1 }
+         x+=4
+      }
+      y+=4
+   }
+   assert(painted>1000,page+" detail not erased by rail clip at "+to_str(width))
+   assert(variation>40,page+" detail contains controls at "+to_str(width))
+   print("DETAIL-PIXELS "+page+" rail="+to_str(width)+" painted="+to_str(painted)+" variation="+to_str(variation))
+}
+
+fn exercise() {
+   def root=str.strip(run_capture("/usr/bin/mktemp",["-d"],nil,false).get("stdout",""))
+   assert(path.is_abs(root) && fs.is_dir(root),"isolated folder")
+   defer { _=run_capture("/usr/bin/rm",["-rf","--",root],nil,false) }
+   assert(setenv(cstr("XDG_DATA_HOME"),cstr(root+"/data"),1)==0,"isolated data")
+   assert(setenv(cstr("XDG_CONFIG_HOME"),cstr(root+"/config"),1)==0,"isolated config")
+   assert(setenv(cstr("XDG_CACHE_HOME"),cstr(root+"/cache"),1)==0,"isolated cache")
+   assert(is_ok(file_write(root+"/sample.txt","fixture")),"fixture")
+   assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"CPU renderer")
+   def win=gfx.init_window(W,H,"Editor detail clip fixture")
+   assert(win,"host window")
+   defer { gfx.close_window() }
+   gui.reset_state()
+   gui.set_enabled(true)
+   gui.set_headless_input(true)
+   gui.set_scale(1.0)
+   def host=files.create(files.request(["editor","--browse",root]),false)
+   defer { files.close(host) }
+   files.enable_sidebar(host)
+   for page in ["system-processes","system-performance","system-network","disk-usage"] {
+      assert(files.sidebar_tool(host,win,page) && files.sidebar_detail(host),"open "+page)
+      for width in [250.0,125.0,0.0] {
+         visible_detail(host,win,page,float(width))
+      }
+   }
+}
+
+#linux { exercise() } #endif
+print("EDITOR-FILES-DETAIL-CLIP-OK")
+NY
+}
+
+shape editor_files_sidebar {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "EDITOR-FILES-SIDEBAR-OK"
+  source ny <<'NY'
+use core
+use core.os (file_write, file_exists, ticks, msleep)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.subprocess (run_capture)
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.runtime as files
+use core.os.render.viewer.files.ui.commands as commands
+use core.os.render.viewer.editor.input.commands as editor_cmd
+use core.os.render.viewer.editor.ui.palette as pal
+use core.os.render.viewer.files.system as tasks
+use core.os.render.viewer.files.browser.panes as panes
+use core.os.render.viewer.files.browser.selection as sel
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.files.ops.actions as actions
+use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.editor as ed
+use core.os.render.viewer.editor.buffer.session as session
+use core.os.render.viewer.editor.project.files as disk
+use core.os.render.window.consts as key
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+
+fn select(dict state,str file) {
+   def tab=panes.current(state,0)
+   mut int i=0
+   for row in tab.get("filtered",[]) {
+      if row[1]==file { sel.choose(tab,i) gui.clear_focus(true) return }
+      i+=1
+   }
+   assert(false,"visible file "+file)
+}
+
+fn exercise() {
+   def root=str.strip(run_capture("/usr/bin/mktemp",["-d"],nil,false).get("stdout",""))
+   assert(path.is_abs(root) && fs.is_dir(root),"isolated folder")
+   defer { _=run_capture("/usr/bin/rm",["-rf","--",root],nil,false) }
+   assert(setenv(cstr("XDG_DATA_HOME"),cstr(root+"/data"),1)==0,"isolated data")
+   assert(setenv(cstr("XDG_CONFIG_HOME"),cstr(root+"/config"),1)==0,"isolated config")
+   def file=root+"/note.txt",other=root+"/other.txt",dir=root+"/child"
+   assert(is_ok(file_write(file,"disk version")) && is_ok(file_write(other,"another file")) && is_ok(fs.make_dir(dir)),"fixtures")
+   assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"mock renderer")
+   def win=gfx.init_window(1000,700,"Editor sidebar fixture")
+   assert(win,"one host window")
+   defer { gfx.close_window() }
+   gui.reset_state()
+   gui.set_enabled(true)
+   gui.set_headless_input(true)
+   gui.set_scale(1.0)
+   def browse=files.request(["editor","--browse",root])
+   assert(browse.get("root")==root && !browse.get("standalone"),"browse opens the integrated editor")
+   assert(files.request(["editor","--files",root]).get("standalone"),"explicit standalone Manager launch")
+   assert(files.request(["editor","manager",root]).get("standalone"),"standalone Manager alias")
+   assert(!files.request(["editor","system"]).get("standalone"),"system opens integrated detail")
+   def host=files.create(browse,false)
+   defer { files.close(host) }
+   files.enable_sidebar(host)
+   def s=host.get("state")
+   mut st=ed.state([session.read_buffer(file)])
+   st=ed.set_lines(st,["unsaved content"])
+   files.sidebar_set_editor_state(host,st,root)
+   def rect=[0.0,45.0,340.0,590.0]
+   def detail=[341.0,45.0,659.0,620.0]
+   files.sidebar_prepare(host,true)
+   gui.prepare_input(0,1000.0,700.0)
+   gui.begin_frame(0,0,1000.0,700.0)
+   files.sidebar_draw(host,win,rect,detail,0,0,1000.0,700.0)
+   gui.end_frame()
+   assert(gui.window_visible("pane0") && !gui.window_visible("lateral") && !gui.window_visible("navigation"),"one embedded browser, no Manager shell")
+   assert(s.get("rowHits",[]).len>=3,"visible browser rows")
+   assert(editor_cmd.id_for_chord("M-x")=="palette","Alt+X remains the editor command palette")
+   def list input_matches=pal.matches("input settings")
+   assert(input_matches.len>0 && input_matches[0][1]=="workspace-input","Input settings is a searchable tool")
+   def list monitor_matches=pal.matches("input monitor")
+   assert(monitor_matches.len>0 && monitor_matches[0][1]=="workspace-input","old monitor name remains discoverable")
+   ;; The integrated Files command palette exposes the same editor tool.
+   _=files.event(host,win,key.EVENT_KEY_PRESSED,{"key":key.KEY_X,"mods":key.MOD_ALT},1000.0,700.0)
+   assert(commands.visible(s),"Alt+X opens the Files command palette")
+   for cp in [105,110,112,117,116] {
+      _=files.event(host,win,key.EVENT_KEY_CHAR,{"char":cp,"mods":0},1000.0,700.0)
+   }
+   _=files.event(host,win,key.EVENT_KEY_PRESSED,{"key":key.KEY_ENTER,"mods":0},1000.0,700.0)
+   assert(!commands.visible(s) && files.take_input(host) && !files.take_input(host),"Input tool handoff is one-shot")
+   assert(st.get("buffers")[0].get("dirty",false) && panes.current(s,0).get("dir")==root,"tool request preserves buffer and folder")
+   select(s,file)
+   _=files.event(host,win,key.EVENT_KEY_PRESSED,{"key":key.KEY_ENTER,"mods":0},1000.0,700.0)
+   assert(files.take_editor_buffer(host)==0 && files.take_open(host)=="","open existing dirty editor tab")
+   select(s,other)
+   _=files.event(host,win,key.EVENT_KEY_PRESSED,{"key":key.KEY_ENTER,"mods":0},1000.0,700.0)
+   assert(files.take_open(host)==other && files.take_open(host)=="","new file handoff exactly once")
+   _=files.event(host,win,key.EVENT_KEY_PRESSED,{"key":key.KEY_SPACE,"mods":0},1000.0,700.0)
+   assert(files.sidebar_detail(host) && files.take_open(host)=="","Quick Look stays central")
+   assert(files.sidebar_close_detail(host) && !files.sidebar_detail(host),"close central detail")
+   files.disable_sidebar(host)
+   assert(!s.get("sidebar",false),"standalone preference restored")
+   for row in commands.rows(s) { assert(row[1]!="workspace-input","standalone Manager has no editor Input tool") }
+   panes.open_tab(s,0,dir)
+   panes.split_view(s)
+   s["active"]=1
+   def active_dir=panes.current(s,1).get("dir")
+   files.enable_sidebar(host)
+   assert(!s.get("dual",true) && s.get("active")==1 && panes.current(s,1).get("dir")==active_dir,"embedded uses the existing active folder without split")
+   for row in commands.rows(s) { assert(!["new-tab","close-tab","open-tab","split","copy","move"].contains(row[1]),"no hidden tab or split actions in editor") }
+   files.sidebar_hide(host)
+   assert(!gui.window_visible("pane0") && s.get("rowHits",[]).len==0,"hidden browser does not own hit targets")
+   assert(s.get("panes")[0].get("tabs").len==2 && panes.current(s,0).get("dir")==dir,"same browser state survives hide")
+   files.disable_sidebar(host)
+   assert(s.get("dual",false) && s.get("active")==1 && s.get("panes")[0].get("tabs").len==2,"standalone split and tabs survive embedded mode")
+   s["active"]=0
+   files.enable_sidebar(host)
+   panes.close_tab(s,0)
+
+   if ops.supported() && disk.supported() {
+      ;; The editor palette supplies an explicit target, not a possibly stale selection.
+      assert(files.sidebar_target_command(host,win,"new-file",dir),"explicit new file target")
+      assert(!files.sidebar_can_return(host),"pending action keeps keyboard ownership")
+      gui.begin_frame(0,0,1000.0,700.0)
+      files.sidebar_draw(host,win,rect,detail,0,0,1000.0,700.0)
+      gui.end_frame()
+      assert(panes.current(s,0).get("dir")==dir && panes.current(s,0).get("editing","")=="file","new file prompt is in exact folder")
+      _=files.event(host,win,key.EVENT_KEY_PRESSED,{"key":key.KEY_ESCAPE,"mods":0},1000.0,700.0)
+      assert(files.sidebar_can_return(host),"cancel leaves editor focus available")
+      assert(files.sidebar_target_command(host,win,"trash-file",file),"explicit Trash target begins in a different folder")
+      gui.begin_frame(0,0,1000.0,700.0)
+      files.sidebar_draw(host,win,rect,detail,0,0,1000.0,700.0)
+      gui.end_frame()
+      assert(actions.busy(s) && file_exists(other),"only the exact target reaches the shared mutation queue")
+      assert(files.sidebar_busy(host) && files.sidebar_take_changes(host).len==0,"do not reconcile before operation finishes")
+      def deadline=ticks()+10000000000
+      while actions.busy(s) && ticks()<deadline { actions.poll(s) msleep(1) }
+      assert(!actions.busy(s) && !file_exists(file),"actual Trash operation completed")
+      def changed=files.sidebar_take_changes(host)
+      assert(changed.contains("before") && files.sidebar_take_changes(host).len==0,"one snapshot consumed per completed change")
+      def result=disk.reconcile(st,changed.get("before"))
+      st=result.get("st")
+      assert(result.get("conflicts")==1 && ed.join_lines(ed.current_lines(st))=="unsaved content","dirty buffer survives disk removal")
+      assert(disk.save_guard(ed.current_buffer(st))!="","saving to removed source is blocked")
+      assert(files.sidebar_tool(host,win,"system-network") && tasks.system_page()==2 && files.sidebar_detail(host),"network command opens detail")
+      assert(files.sidebar_tool(host,win,"system-performance") && tasks.system_page()==1,"performance command opens detail")
+      assert(files.sidebar_tool(host,win,"system-processes") && tasks.system_page()==0,"process command opens detail")
+      assert(files.sidebar_tool(host,win,"disk-usage") && s.get("storage",false),"disk usage command opens detail")
+      assert(files.sidebar_tool(host,win,"browse-files") && !files.sidebar_detail(host),"return to the same folder browser")
+   }
+}
+exercise()
+print("EDITOR-FILES-SIDEBAR-OK")
+NY
+}
+
+shape editor-flow {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "sys", "editor"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect_stdout "EDITOR-FLOW-OK"
+  source ny <<'NY'
+use core
+use core.os (ticks, pid, file_remove)
+use core.os.path as path
+use core.os.render.viewer.editor as ed
+use core.os.render.viewer.editor.buffer.session as session
+use core.os.render.viewer.editor.buffer.history as history
+
+fn open_fresh(str file) dict {
+   session.open_file(ed.state([ed.buffer("scratch", "", "keep me")]), file)
+}
+fn text(dict st) str { ed.join_lines(ed.current_lines(st)) }
+fn dirty(dict st) bool { bool(ed.current_buffer(st).get("dirty", false)) }
+
+def file = path.temp_dir() + "/editor-flow-" + to_str(pid()) + "-" + to_str(ticks()) + ".ny"
+defer { file_remove(file) }
+def original = ";; café"
+def code = "fn x() int { return 41 }"
+assert(session.write_text(file, original), "create fixture")
+def opened = open_fresh(file)
+assert(text(opened) == original && !dirty(opened), "open clean UTF-8 source")
+def inserted = history.insert_text(history.new(), opened, code)
+assert(text(inserted["st"]) == code + original && dirty(inserted["st"]), "insert into active tab")
+def split = history.newline(inserted["hist"], inserted["st"])
+def edited = code + "\n" + original
+assert(text(split["st"]) == edited, "enter separates code and comment")
+def joined = history.undo(split["hist"], split["st"])
+assert(text(joined["st"]) == code + original, "undo line break")
+def restored = history.undo(joined["hist"], joined["st"])
+assert(text(restored["st"]) == original, "undo insertion")
+def again = history.redo(restored["hist"], restored["st"])
+def ready = history.redo(again["hist"], again["st"])
+assert(text(ready["st"]) == edited && dirty(ready["st"]), "redo both edits")
+assert(session.read_text(file) == original, "edits stay in memory until save")
+def saved = session.save(ready["st"])
+assert(!dirty(saved) && session.read_text(file) == edited, "save marks the active file clean")
+saved["cursor_line"] = 1
+saved["cursor_col"] = 6
+saved["scroll"] = 1
+def sibling = ed.select_buffer(saved, 0)
+assert(text(sibling) == "keep me", "sibling tab unchanged")
+assert(int(sibling["cursor_line"]) == 0 && int(sibling["scroll"]) == 0, "fresh sibling viewport")
+sibling["cursor_col"] = 3
+def back = ed.switch_buffer(sibling, 1)
+assert(int(back["cursor_line"]) == 1 && int(back["cursor_col"]) == 6 && int(back["scroll"]) == 1, "restore caret and scroll")
+assert(int(ed.select_buffer(back, 1)["cursor_col"]) == 6, "reselecting the active tab preserves the caret")
+assert(int(ed.switch_buffer(back, -1)["cursor_col"]) == 3, "independent sibling caret")
+def reopened = open_fresh(file)
+assert(text(reopened) == edited && !dirty(reopened), "fresh session reads saved bytes")
+print("EDITOR-FLOW-OK")
+NY
+}
+
+shape editor_git_inline {
+  family "runtime-ui"
+  generator "embedded"
+  features ["ui", "editor", "git"]
+  template ny-test-case
+  flags "--native --run -O0 --no-progress"
+  timeout 600
+  expect compile_and_run
+  expect_stdout "EDITOR-GIT-INLINE-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.subprocess (run_capture)
+def compiler = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(compiler) && compiler.len > 0, "runner provides compiler")
+def result = run_capture(["env", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_GIT_INLINE=1", "NYTRIX_UI_REPLAY=1",
+   "NYTRIX_UI_REPLAY_HASH=0", "NYTRIX_FIXTURE_FRAMES=120", compiler, "--native-only", "-O0", "--run",
+   "etc/labs/tests/code/probes/ui/support/editor-probe-run.ny", compiler], [], nil, false)
+def out = to_str(result.get("stdout", ""))
+assert(int(result.get("code", 127)) == 0, "editor git inline probe exits cleanly: " + str.str_slice(out, out.len > 900 ? out.len - 900 : 0, out.len))
+assert(out.contains("EDITOR-GIT-INLINE-OK"), "real blame reaches the editor frame")
+print("EDITOR-GIT-INLINE-OK")
+NY
+}
+
+shape editor-gui-popups {
+  family "runtime-ui"
+  generator "embedded"
+  features [ui editor gui popups palette find context colorpicker]
+  template ny-test-case
+  flags "--native --run -O0 --no-progress"
+  timeout 600
+  expect compile_and_run
+  expect_stdout "EDITOR-GUI-POPUPS-OK"
+  source ny <<'NY'
+;; The editor's command palette, context menu, find bar and colour picker are
+;; toolkit (viewer/gui.ny) windows. The editor's POPUPS probe opens each one
+;; and clicks its widgets through the window event queue: a palette row runs
+;; its command, a click outside closes the context menu and a menu item runs,
+;; the find bar's Case toggle flips the search option, and a click in the
+;; colour picker rewrites the hex literal in the buffer.
+use core
+use core.str as str
+use core.os.subprocess (run_capture)
+def compiler = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(compiler) && compiler.len > 0, "runner provides compiler")
+def result = run_capture(["env", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_POPUPS=1", "NYTRIX_UI_REPLAY=1",
+   "NYTRIX_UI_REPLAY_HASH=0", "NY_EDITOR_FRAME_HASH_FRAME=1000", "NYTRIX_FIXTURE_FRAMES=60",
+   compiler, "--native-only", "-O0", "--run", "etc/labs/tests/code/probes/ui/support/editor-probe-run.ny", compiler], [], nil, false)
+def out = to_str(result.get("stdout", ""))
+assert(int(result.get("code", 127)) == 0, "editor popup probe exits cleanly: " + str.str_slice(out, out.len > 900 ? out.len - 900 : 0, out.len))
+assert(out.contains("EDITOR-GUI-POPUPS-OK"), "editor popup probe reached the end")
+print("EDITOR-GUI-POPUPS-OK")
+NY
+}
+
+shape editor-history {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "sys", "render"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0"
+  expect_stdout "EDITOR-HISTORY-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.editor as ed
+use core.os.render.viewer.editor.buffer.history as h
+
+fn check(bool ok, str what) { assert(ok, what) }
+fn text(dict st) str { ed.join_lines(ed.current_lines(st)) }
+
+;; --- a no-op Backspace (start of buffer) must not touch history
+mut hist = h.new()
+mut st = ed.state([ed.buffer("a", "", "one")])
+mut r = h.insert_text(hist, st, "x")
+hist = r.get("hist", hist)
+st = r.get("st", st)
+check(text(st) == "xone", "insert")
+r = h.undo(hist, st)
+hist = r.get("hist", hist)
+st = r.get("st", st)
+check(text(st) == "one", "undo restores")
+st["cursor_line"] = 0
+st["cursor_col"] = 0
+r = h.backspace(hist, st)
+hist = r.get("hist", hist)
+st = r.get("st", st)
+check(text(st) == "one", "backspace at start is a no-op")
+r = h.redo(hist, st)
+check(to_str(r.get("status", "")) == "redo" && text(r.get("st", st)) == "xone", "no-op backspace keeps the redo stack")
+
+;; --- a no-op Delete (end of buffer) must not add an undo step
+hist = h.new()
+st = ed.state([ed.buffer("a", "", "ab")])
+r = h.insert_text(hist, st, "c")
+hist = r.get("hist", hist)
+st = r.get("st", st)
+check(text(st) == "cab", "insert c")
+st["cursor_line"] = 0
+st["cursor_col"] = 3
+r = h.delete_char(hist, st)
+hist = r.get("hist", hist)
+st = r.get("st", st)
+check(text(st) == "cab", "delete at end is a no-op")
+r = h.undo(hist, st)
+check(text(r.get("st", st)) == "ab", "one undo reverts the real edit, not a phantom one")
+
+;; --- real edits still undo and redo
+hist = h.new()
+st = ed.state([ed.buffer("a", "", "ab")])
+st["cursor_line"] = 0
+st["cursor_col"] = 2
+r = h.backspace(hist, st)
+hist = r.get("hist", hist)
+st = r.get("st", st)
+check(text(st) == "a", "backspace deletes")
+r = h.undo(hist, st)
+hist = r.get("hist", hist)
+st = r.get("st", st)
+check(text(st) == "ab", "undo of backspace")
+r = h.redo(hist, st)
+check(text(r.get("st", st)) == "a", "redo of backspace")
+
+;; --- multi-step chain, redo cleared by a new edit
+hist = h.new()
+st = ed.state([ed.buffer("a", "", "")])
+mut step = 0
+while step < 5 {
+   r = h.insert_text(hist, st, str(step))
+   hist = r.get("hist", hist)
+   st = r.get("st", st)
+   step += 1
+}
+check(text(st) == "01234", "five inserts")
+mut back = 0
+while back < 3 {
+   r = h.undo(hist, st)
+   hist = r.get("hist", hist)
+   st = r.get("st", st)
+   back += 1
+}
+check(text(st) == "01", "three undos")
+r = h.redo(hist, st)
+hist = r.get("hist", hist)
+st = r.get("st", st)
+check(text(st) == "012", "redo one")
+r = h.insert_text(hist, st, "Z")
+hist = r.get("hist", hist)
+st = r.get("st", st)
+r = h.redo(hist, st)
+check(to_str(r.get("status", "")) == "nothing to redo", "a new edit clears redo")
+
+;; --- newline and pair insertion undo cleanly
+hist = h.new()
+st = ed.state([ed.buffer("a", "", "ab")])
+st["cursor_line"] = 0
+st["cursor_col"] = 1
+r = h.newline(hist, st)
+hist = r.get("hist", hist)
+st = r.get("st", st)
+check(text(st) == "a\nb", "newline splits the line")
+r = h.undo(hist, st)
+hist = r.get("hist", hist)
+st = r.get("st", st)
+check(text(st) == "ab", "undo of newline rejoins")
+r = h.insert_pair(hist, st, "(", ")")
+hist = r.get("hist", hist)
+st = r.get("st", st)
+check(text(st) == "a()b", "pair inserted")
+check(int(st.get("cursor_col", -1)) == 2, "cursor sits between the pair")
+r = h.undo(hist, st)
+st = r.get("st", st)
+check(text(st) == "ab", "undo of pair")
+
+;; --- history is bounded
+hist = h.new()
+st = ed.state([ed.buffer("a", "", "")])
+mut n = 0
+while n < 200 {
+   r = h.insert_text(hist, st, "x")
+   hist = r.get("hist", hist)
+   st = r.get("st", st)
+   n += 1
+}
+check(hist.get("undo", []).len <= 128, "undo stack is capped at 128")
+mut undone = 0
+while undone < 200 {
+   r = h.undo(hist, st)
+   hist = r.get("hist", hist)
+   st = r.get("st", st)
+   undone += 1
+}
+check(text(st).len == 72, "128 undos remove exactly 128 of 200 characters")
+
+;; --- undo restores the right buffer when several are open
+hist = h.new()
+st = ed.state([ed.buffer("a", "", "one"), ed.buffer("b", "", "two")])
+st["active"] = 1
+st["cursor_line"] = 0
+st["cursor_col"] = 3
+r = h.insert_text(hist, st, "!")
+hist = r.get("hist", hist)
+st = r.get("st", st)
+check(text(st) == "two!", "edit second buffer")
+r = h.undo(hist, st)
+st = r.get("st", st)
+check(text(st) == "two" && int(st.get("active", -1)) == 1, "undo keeps the active buffer")
+check(ed.join_lines(st.get("buffers", [])[0].get("lines", [])) == "one", "other buffer untouched")
+print("EDITOR-HISTORY-OK")
+NY
+}
+
+shape editor_inlay_layout {
+  family "runtime-ui"
+  generator "embedded"
+  features ["ui", "editor", "inlay"]
+  template ny-test-case
+  flags "--native --run -O0 --no-progress"
+  timeout 600
+  expect compile_and_run
+  expect_stdout "EDITOR-INLAY-LAYOUT-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.subprocess (run_capture)
+def compiler = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(compiler) && compiler.len > 0, "runner provides compiler")
+def result = run_capture(["env", "NY_TERM_NO_THEME=1", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_SYNTAX=1", "NYTRIX_UI_REPLAY=1",
+   "NYTRIX_UI_REPLAY_HASH=0", "NYTRIX_FIXTURE_FRAMES=3", compiler, "--native-only", "-O0", "--run",
+   "etc/labs/tests/code/probes/ui/support/editor-probe-run.ny", compiler], [], nil, false)
+def out = to_str(result.get("stdout", ""))
+assert(int(result.get("code", 127)) == 0, "editor inlay probe exits cleanly: " + str.str_slice(out, out.len > 900 ? out.len - 900 : 0, out.len))
+assert(out.contains("EDITOR-SYNTAX-PROBE-OK"), "editor inlay probe completed")
+def live_argv = ["env", "NY_TERM_NO_THEME=1", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_INLAY_LIVE=1", "NYTRIX_UI_REPLAY=1",
+   "NYTRIX_UI_REPLAY_HASH=0", "NY_EDITOR_FRAME_HASH_FRAME=100000", "NYTRIX_FIXTURE_FRAMES=6000",
+   compiler, "--native-only", "-O0", "--run", "etc/labs/tests/code/probes/ui/support/editor-probe-run.ny", compiler]
+;; The headless GL stack on shared CI hosts occasionally dies with SIGSEGV (exit 139)
+;; in the first frames, before the language server is involved. Retry only that
+;; crash; assertion failures and timeouts still fail on the first attempt.
+mut live = run_capture(live_argv, [], nil, false)
+mut live_attempts = 1
+while int(live.get("code", 127)) == 139 && live_attempts < 3 {
+   live = run_capture(live_argv, [], nil, false)
+   live_attempts += 1
+}
+def live_out = to_str(live.get("stdout", ""))
+mut crash_report = ""
+if int(live.get("code", 127)) == 139 {
+   ;; Triage for a deterministic crash: is the server binary there, and does the
+   ;; editor still crash with the language server disabled?
+   def lsp_stat = run_capture(["sh", "-c", "ls -la build/release/ny-lsp 2>&1; ulimit -s; uname -m; nproc"], [], nil, false)
+   def nolsp = run_capture(["env", "NY_TERM_NO_THEME=1", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_INLAY_LIVE=1", "NYTRIX_UI_REPLAY=1", "NYTRIX_UI_REPLAY_HASH=0",
+      "NY_EDITOR_FRAME_HASH_FRAME=100000", "NYTRIX_FIXTURE_FRAMES=300", "NY_EDITOR_LSP=0",
+      compiler, "--native-only", "-O0", "--run", "etc/labs/tests/code/probes/ui/support/editor-probe-run.ny", compiler], [], nil, false)
+   crash_report = " nolsp=" + to_str(nolsp.get("code", 127)) + " env=" + str.str_replace(to_str(lsp_stat.get("stdout", "")), "\n", "|")
+   ;; Where it crashed: rerun with the runtime's fatal-signal report and
+   ;; resolve the frames against the probe binary with nm.
+   def bt = run_capture(["env", "NYTRIX_CRASH_BACKTRACE=1", "NY_TERM_NO_THEME=1", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_INLAY_LIVE=1", "NYTRIX_UI_REPLAY=1",
+      "NYTRIX_UI_REPLAY_HASH=0", "NY_EDITOR_FRAME_HASH_FRAME=100000", "NYTRIX_FIXTURE_FRAMES=6000",
+      compiler, "--native-only", "-O0", "--run", "etc/labs/tests/code/probes/ui/support/editor-probe-run.ny", compiler], [], nil, false)
+   def crash_text = to_str(bt.get("stdout", ""))
+   def crash_path = "/tmp/ny-inlay-crash.txt"
+   if is_err(file_write(crash_path, crash_text)) { eprint("could not write crash report " + crash_path) }
+   def symbolized = run_capture([compiler, "--native-only", "-O0", "--run",
+      "etc/labs/tests/code/probes/ui/support/crash-symbolize.ny", crash_path], [], nil, false)
+   print("INLAY-CRASH-BACKTRACE\n" + to_str(symbolized.get("stdout", "")))
+   if int(symbolized.get("code", 127)) != 0 { eprint("crash symbolizer exited " + to_str(symbolized.get("code", 127))) }
+   def crash_lines = str.split(crash_text, "\n")
+   mut tail_start = crash_lines.len - 12
+   if tail_start < 0 { tail_start = 0 }
+   print("--- tail")
+   mut tail_i = tail_start
+   while tail_i < crash_lines.len {
+      print(to_str(crash_lines.get(tail_i, "")))
+      tail_i += 1
+   }
+}
+def diag_at = live_out.find("INLAY-LIVE-DIAG")
+def fail_at = live_out.find("assertion failed")
+def panic_at = live_out.find("PanicError")
+def msg_at = diag_at >= 0 ? diag_at : (fail_at >= 0 ? fail_at : panic_at)
+def diag_text = msg_at >= 0 ? str.str_slice(live_out, msg_at, min(live_out.len, msg_at + 300)) : "no message; head=" + str.str_slice(live_out, 0, min(live_out.len, 300))
+if crash_report.len > 0 { print("INLAY-TRIAGE" + crash_report + " tail=" + str.str_slice(live_out, live_out.len > 600 ? live_out.len - 600 : 0, live_out.len)) }
+def short_report = crash_report.len > 200 ? str.str_slice(crash_report, 0, 200) : crash_report
+assert(int(live.get("code", 127)) == 0, "inlay crash code=" + to_str(live.get("code", 127)) + short_report + " :: " + diag_text)
+assert(live_out.contains("EDITOR-INLAY-LIVE-OK"), "live server hint reaches rendered editor frame")
+print("EDITOR-INLAY-LAYOUT-OK")
+NY
+}
+
+shape editor_input_tool {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "EDITOR-INPUT-TOOL-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.window as window
+use core.os.render.window.consts as key
+use core.os.render.viewer.events.input as input
+
+fn click(any win,int index,f64 sw,f64 sh,int button=0) int {
+   def r=input.tool_layout(sw,sh)[index]
+   def logical=window.size(win)
+   ;; Deliver logical coordinates, even when the framebuffer has twice
+   ;; the dimensions of the window. The same geometry drives drawing.
+   def f64 x=(float(r[0])+float(r[2])*0.5)*float(logical[0])/sw
+   def f64 y=(float(r[1])+float(r[3])*0.5)*float(logical[1])/sh
+   input.tool_event(win,key.EVENT_MOUSE_BUTTON_PRESSED,{"button":button,"x":x,"y":y},sw,sh)
+}
+
+for sw in [160.0,320.0,640.0,1280.0] {
+   for sh in [120.0,240.0,720.0] {
+      def rects=input.tool_layout(sw,sh)
+      assert(rects.len==4,"shared toolbar geometry")
+      for i in range(3) {
+         def r=rects[i]
+         assert(r[0]>=0 && r[1]>=0 && r[2]>0 && r[3]>0 &&
+            r[0]+r[2]<=sw+0.001 && r[1]+r[3]<=sh+0.001,"primary control inside framebuffer")
+         if i>0 { assert(rects[i-1][0]+rects[i-1][2]<=r[0],"non-overlapping hit targets") }
+      }
+   }
+}
+
+def rows=[{"jid":7,"name":"Raw joystick"},{"jid":2,"name":"Mapped pad"},{"jid":10,"name":"Auxiliary controller"}]
+assert(input.next_device([],7)==-1,"empty device list")
+assert(input.next_device(rows,-1,2)==2,"initial preferred controller")
+assert(input.next_device(rows,7,2)==7,"retain explicit choice")
+assert(input.next_device(rows,2,2,true)==10 && input.next_device(rows,10,2,true)==7,"cycle every connected device")
+assert(input.next_device(rows,5,2)==2 && input.next_device(rows,5,-1)==7,"disconnected selection falls back")
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"mock backend")
+def win=gfx.init_window(320,240,"Input workspace")
+assert(win,"mock window")
+input.suspend()
+assert(!input.tool_state()["open"] && input.tool_state()["page"]=="keyboard","closed state")
+assert(click(win,1,640.0,480.0)==1 && input.tool_state()["page"]=="gamepad","click gamepad at 2x framebuffer scale")
+assert(click(win,0,640.0,480.0,1)==0 && input.tool_state()["page"]=="gamepad","secondary button does not select")
+assert(click(win,0,640.0,480.0)==1 && input.tool_state()["page"]=="keyboard","click keyboard")
+assert(input.tool_event(win,key.EVENT_KEY_PRESSED,{"key":key.KEY_TAB,"action":1},640.0,480.0)==1,"Tab handled")
+assert(input.tool_state()["page"]=="gamepad","Tab selects gamepad")
+assert(input.tool_event(win,key.EVENT_KEY_PRESSED,{"key":key.KEY_TAB,"action":2},640.0,480.0)==1 &&
+   input.tool_state()["page"]=="gamepad","repeat does not toggle")
+assert(input.tool_event(win,key.EVENT_KEY_PRESSED,{"key":key.KEY_A},640.0,480.0)==1 &&
+   input.tool_state()["last_code"]==key.KEY_A && input.tool_state()["last_key"]=="A" &&
+   input.tool_state()["page"]=="gamepad","live key diagnostics do not steal selected page")
+assert(input.frame(win,0,0,0,320.0,240.0,60,0.016,1,false),"actual gamepad frame")
+assert(input.tool_state()["open"] && input.tool_state()["page"]=="gamepad","frame does not toggle page again")
+assert(click(win,0,320.0,240.0)==1 && input.frame(win,0,0,0,320.0,240.0,60,0.016,1,false),"actual narrow keyboard frame")
+assert(input.tool_event(win,key.EVENT_FOCUS_OUT,{},320.0,240.0)==0 && !input.tool_state()["pressed"],"focus loss clears press flash")
+assert(click(win,2,640.0,480.0)==2,"click Editor returns control to host")
+assert(input.tool_event(win,key.EVENT_KEY_PRESSED,{"key":key.KEY_ESCAPE},320.0,240.0)==2,"Escape returns")
+assert(input.tool_event(win,key.EVENT_KEY_PRESSED,{"key":key.KEY_X,"mods":key.MOD_ALT},320.0,240.0)==2,"Alt X returns")
+assert(input.tool_event(win,key.EVENT_MOUSE_POS_CHANGED,{"x":0,"y":0},320.0,240.0)==0,"unhandled event contract")
+input.suspend()
+def closed=input.tool_state()
+assert(!closed["open"] && closed["last_key"]=="-" && closed["jid"]==-1 && closed["devices"]==0 &&
+   closed["highlights"]==0 && closed["pad_signature"]=="","suspend resets diagnostic and device cache")
+assert(input.frame(win,0,0,0,320.0,240.0,60,0.016,0,false) && input.tool_state()["page"]=="keyboard","clean reopen")
+input.suspend()
+gfx.shutdown()
+print("EDITOR-INPUT-TOOL-OK")
+NY
+}
+
+shape editor-keychord-prefix {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "editor", "keymap", "unified"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0"
+  timeout 300
+  expect_stdout "EDITOR-KEYCHORD-PREFIX-OK"
+  source ny <<'NY'
+;; Prefix keys: the unified C-SPC leader waits for its suffix, expires after
+;; PREFIX_TIMEOUT, is cancelled by C-M-g, and never leaks into the next chord.
+use core
+use core.os.render.window.consts as key
+use core.os.render.viewer.editor.input.commands as cmd
+use core.os.render.viewer.editor.input.keychord as chord
+
+fn press(any st, int k, int mods) list { chord.command_chord(st, {"key": k, "mods": mods}) }
+
+assert(cmd.set_keymap("emacs") && cmd.keymap() == "unified", "legacy profile selects unified keymap")
+mut any st = chord.empty_state()
+assert(!chord.pending(st) && chord.describe(st) == "", "no prefix at rest")
+
+;; C-SPC waits; C-x remains an immediate Cut shortcut.
+mut r = press(st, key.KEY_SPACE, key.MOD_CONTROL)
+st = r.get(0)
+assert(chord.pending(st) && chord.describe(st) == "C-SPC" && to_str(r.get(1, "x")) == "", "C-SPC is a pending prefix")
+
+;; It survives until just before the timeout, then expires.
+st = chord.tick(st, chord.PREFIX_TIMEOUT * 0.5)
+assert(chord.pending(st), "prefix survives half the timeout")
+st = chord.tick(st, chord.PREFIX_TIMEOUT * 0.4)
+assert(chord.pending(st), "prefix survives most of the timeout")
+st = chord.tick(st, chord.PREFIX_TIMEOUT * 0.2)
+assert(!chord.pending(st) && chord.describe(st) == "", "prefix expires after the timeout")
+
+;; After expiry the next key stands alone: C-s is not read as C-SPC C-s.
+r = press(st, key.KEY_S, key.MOD_CONTROL)
+st = r.get(0)
+assert(to_str(r.get(1, "")) == "C-s" && !chord.pending(st), "expired prefix does not leak into the next chord")
+assert(cmd.id_for_chord("C-s") == "save", "standalone save shortcut remains bound")
+
+;; Completed in time, the suffix resolves and the state is clean.
+r = press(st, key.KEY_SPACE, key.MOD_CONTROL)
+st = chord.tick(r.get(0), 0.25)
+r = press(st, key.KEY_G, 0)
+st = r.get(0)
+assert(to_str(r.get(1, "")) == "C-SPC g" && !chord.pending(st), "prefix plus suffix resolves")
+assert(cmd.id_for_chord("C-SPC g") == "refresh", "and names refresh")
+
+;; Each prefix key press restarts the timer (a three-key chord).
+r = press(st, key.KEY_SPACE, key.MOD_CONTROL)
+st = chord.tick(r.get(0), chord.PREFIX_TIMEOUT * 0.9)
+r = press(st, key.KEY_F, 0)
+st = r.get(0)
+assert(chord.pending(st) && chord.describe(st) == "C-SPC f", "second prefix key keeps waiting")
+st = chord.tick(st, chord.PREFIX_TIMEOUT * 0.9)
+assert(chord.pending(st), "the timer restarted at the second key")
+r = press(st, key.KEY_S, 0)
+st = r.get(0)
+assert(to_str(r.get(1, "")) == "C-SPC f s" && !chord.pending(st), "three-key chord resolves")
+assert(cmd.id_for_chord("C-SPC f s") == "save", "and names save")
+
+;; C-M-g cancels a pending prefix and reports cancel.
+r = press(st, key.KEY_SPACE, key.MOD_CONTROL)
+r = press(r.get(0), key.KEY_G, key.MOD_CONTROL | key.MOD_ALT)
+st = r.get(0)
+assert(to_str(r.get(1, "")) == "cancel" && !chord.pending(st), "C-M-g cancels the prefix")
+
+;; An unbound suffix resolves to the full chord text and clears the prefix,
+;; so the caller can report it instead of inserting the character.
+r = press(st, key.KEY_SPACE, key.MOD_CONTROL)
+r = press(r.get(0), key.KEY_9, 0)
+st = r.get(0)
+assert(to_str(r.get(1, "")) == "C-SPC 9" && !chord.pending(st), "unbound suffix ends the prefix")
+assert(cmd.id_for_chord("C-SPC 9") == "", "and names no command")
+
+;; Legacy profile names keep unified bindings: C-x always cuts immediately.
+assert(cmd.set_keymap("default"), "default keymap")
+r = press(chord.empty_state(), key.KEY_X, key.MOD_CONTROL)
+assert(to_str(r.get(1, "")) == "C-x" && !chord.pending(r.get(0)) && cmd.id_for_chord("C-x") == "cut", "C-x cuts immediately in the unified keymap")
+print("EDITOR-KEYCHORD-PREFIX-OK")
+NY
+}
+
+shape editor_keymap_profiles {
+  family "runtime-ui"
+  generator "regression"
+  features [ui editor keymap unified emacs-inspired help]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  timeout 420
+  expect compile_and_run
+  expect_message "commands ok"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.editor.input.commands (rebind, unbind, user_bindings, parse_bindings, load_bindings_file, commands, all_commands, enabled, with_tag, by_id, id_for_chord, which_key, has_id, config, set_enabled, is_enabled, toggle, toggles, row_id, row_key, row_tag, keymap, set_keymap, keymap_names, bindings_for, describe_chord)
+use core.os.render.viewer.editor.input.keychord as chord
+use core.os.render.window.consts as key
+use core.os (pid, file_write, file_remove)
+use core.os.path as path
+
+assert(keymap() == "unified" && keymap_names() == ["unified"], "single unified keymap")
+assert(id_for_chord("C-SPC f s") == "save" && id_for_chord("C-c") == "copy" && id_for_chord("C-x") == "cut" && id_for_chord("C-v") == "paste" && id_for_chord("C-y") == "redo" && by_id("lsp-status").len > 0, "modern command keys")
+mut cfg = config()
+cfg = set_enabled(cfg, "lsp", false)
+assert(which_key("C-SPC").len > 0 && with_tag("lsp", cfg).len == 0 && toggles().len > 0, "editor which-key")
+assert(id_for_chord("C-SPC x s") == "save" && id_for_chord("C-SPC x f") == "open-file" && id_for_chord("C-SPC h k") == "describe-key", "Emacs-inspired commands in same map")
+assert(id_for_chord("C-x") == "cut" && id_for_chord("C-h") == "replace" && which_key("C-SPC x").len >= 10 && which_key("C-SPC h").len >= 4, "modern direct keys and discoverable leader prefixes")
+assert(describe_chord("C-SPC x f").contains("open-file") && describe_chord("C-q").contains("not bound"), "describe-key text")
+assert(set_keymap("emacs") && keymap() == "unified" && id_for_chord("C-y") == "redo", "old Emacs setting cannot swap meanings")
+assert(set_keymap("default") && keymap() == "unified" && id_for_chord("C-c") == "copy", "legacy default setting resolves to unified")
+assert(!set_keymap("vim"), "unknown keymap rejected")
+
+;; Every chord in the unified map has exactly one meaning.
+def rows = all_commands()
+mut seen = dict(256)
+mut dup = ""
+mut i = 0
+while i < rows.len {
+   def k = row_key(rows.get(i))
+   if seen.contains(k) && to_str(seen.get(k, "")) != row_id(rows.get(i)) { dup = k }
+   seen[k] = row_id(rows.get(i))
+   i += 1
+}
+assert(dup == "", "unified keymap has no conflicting chord: " + dup)
+;; No chord is both bound and the prefix of a longer chord (that would make
+;; the longer one unreachable through the prefix timeout).
+mut shadow = ""
+mut a = 0
+while a < rows.len {
+   def ka = row_key(rows.get(a))
+   mut c = 0
+   while c < rows.len {
+      def kc = row_key(rows.get(c))
+      if kc.len > ka.len && kc.slice(0, ka.len + 1) == ka + " " { shadow = ka + " shadows " + kc }
+      c += 1
+   }
+   a += 1
+}
+assert(shadow == "", "unified keymap prefix conflict: " + shadow)
+assert(id_for_chord("C-Shift-SPC") == "set-mark" && id_for_chord("C-@") == "set-mark" && id_for_chord("C-SPC e m") == "set-mark" &&
+   id_for_chord("C-SPC e x") == "exchange-mark", "mark and region always available")
+assert(id_for_chord("M-b") == "move-left-fast" && id_for_chord("M-f") == "move-right-fast" &&
+   id_for_chord("M-<") == "buffer-start" && id_for_chord("M->") == "buffer-end", "Emacs-inspired motion without mode")
+assert(id_for_chord("C-SPC x b") == "switch-buffer" && id_for_chord("C-SPC x 2") == "pane-split-below", "unified Emacs-inspired buffer/pane groups")
+assert(id_for_chord("M-d") == "kill-next-word" && id_for_chord("M-BACKSPACE") == "kill-prev-word" &&
+   id_for_chord("C-SPC e d") == "kill-next-word", "Emacs-inspired kill-word is available next to desktop shortcuts")
+assert(bindings_for("save").contains("C-SPC x s") && bindings_for("save").contains("C-s"), "both save routes in help")
+assert(id_for_chord("C-p") == "open-file" && id_for_chord("C-g") == "goto-line" && id_for_chord("C-w") == "kill-buffer" &&
+   id_for_chord("C-M-g") == "cancel", "quick-open, goto, close, cancel coexist")
+assert(!chord.pending(chord.command_chord(chord.empty_state(), {"key": key.KEY_C, "mods": key.MOD_CONTROL}).get(0)), "Ctrl+C performs a single copy, never arms a prefix")
+assert(id_for_chord(chord.event_chord({"key": key.KEY_SPACE, "mods": key.MOD_CONTROL | key.MOD_SHIFT})) == "set-mark", "Ctrl+Shift+Space is distinct from leader")
+assert(set_keymap("unified") && keymap() == "unified", "single map selected")
+;; User rebinding wins over the one map and can unbind.
+assert(rebind("C-q", "save") && id_for_chord("C-q") == "save", "user binding applies")
+assert(rebind("C-s", "find") && id_for_chord("C-s") == "find", "user binding overrides a profile chord")
+assert(unbind("C-s") && id_for_chord("C-s") == "", "unbind removes a chord")
+assert(!rebind("C-q", "no-such-command"), "unknown command rejected")
+def parsed = parse_bindings("# comment\nC-SPC x C-k = kill-buffer\nbad line\nC-o =\n")
+assert(parsed.len == 2 && to_str(parsed.get(0).get(1, "")) == "kill-buffer" && to_str(parsed.get(1).get(1, "x")) == "", "binding file parser")
+assert(load_bindings_file("/nonexistent/keys") == -1, "missing file reported")
+def keys_path = path.join(path.temp_dir(), "nytrix-context-keys-" + to_str(pid()))
+defer { file_remove(keys_path) }
+file_write(keys_path, "C-q when selection && writable = cut\nC-q when selection && readonly = copy\nM-9 z when selection && !readonly = save\nC-c when readonly || scratch && selection = find\nM-8 when selection & writable = save\n")
+assert(load_bindings_file(keys_path) == 4, "only well-formed conditional bindings are loaded")
+def editable = {"selection": true, "writable": true, "readonly": false}
+def preview = {"selection": true, "writable": false, "readonly": true}
+assert(id_for_chord("C-q", editable) == "cut" && id_for_chord("C-q", preview) == "copy" && id_for_chord("C-q", {}) == "save",
+   "the same key dispatches by context and retains its unconditional fallback")
+assert(describe_chord("C-q", preview).contains("runs copy") && which_key("M-9", preview).len == 0 &&
+   which_key("M-9", editable).get(0).get(0) == "z", "help describes only active actions and suffixes")
+def pending = chord.command_chord(chord.empty_state(), {"key": key.KEY_9, "mods": key.MOD_ALT}, editable)
+def inactive = chord.command_chord(chord.empty_state(), {"key": key.KEY_9, "mods": key.MOD_ALT}, preview)
+assert(chord.pending(pending.get(0)) && !chord.pending(inactive.get(0)), "an inactive predicate does not consume a key as a prefix")
+def resolved = chord.command_chord(pending.get(0), {"key": key.KEY_Z}, editable)
+assert(id_for_chord(resolved.get(1), editable) == "save", "the conditional chord resolves its registered action")
+def overridden = chord.command_chord(chord.empty_state(), {"key": key.KEY_C, "mods": key.MOD_CONTROL}, preview)
+assert(!chord.pending(overridden.get(0)) && id_for_chord(overridden.get(1), preview) == "find" &&
+   id_for_chord("C-c", {"scratch": true}) == "copy", "an exact conditional action overrides copy while and binds before or")
+
+;; Buffer switcher: the palette over an item list (C-SPC x b).
+use core.os.render.viewer.editor.ui.palette as pal
+def buf_rows = [["README.md", "buffer:0", "current", "etc/docs/README.md", "buffer"],
+                ["editor.ny", "buffer:1", "", "etc/labs/editor.ny", "buffer"],
+                ["* scratch", "buffer:2", "", "scratch", "buffer"]]
+mut ps = pal.open_items(pal.state(), buf_rows, "buffers")
+assert(pal.is_open(ps) && pal.items_mode(ps) == "buffers", "item palette opens in buffers mode")
+assert(pal.state_matches(ps).len == 3, "an empty query lists every buffer")
+ps["query"] = "edi"
+def editor_hit = pal.state_matches(ps)
+assert(editor_hit.len == 1 && to_str(editor_hit.get(0).get(1)) == "buffer:1", "the query filters buffers by name")
+ps["query"] = "scr"
+assert(pal.state_matches(ps).len == 1 && to_str(pal.state_matches(ps).get(0).get(1)) == "buffer:2", "dirty buffers match their name")
+ps = pal.open(ps)
+assert(pal.items_mode(ps) == "" && pal.state_matches(ps).len > 3, "a plain open returns to the command list")
+def unique = pal.state_matches(ps)
+mut command_ids = dict(128)
+for row in unique {
+   def id = to_str(row.get(1, ""))
+   assert(!command_ids.contains(id), "palette should list each action just once")
+   command_ids[id] = true
+}
+assert(pal.matches("C-SPC x b").len > 0 && to_str(pal.matches("C-SPC x b").get(0).get(1, "")) == "switch-buffer",
+   "all keyboard aliases are searchable without duplicate commands")
+print("commands ok")
+NY
+}
+
+shape editor_lsp_live {
+  family "ui/editor"
+  generator "embedded"
+  features ["ny", "editor", "lsp"]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "editor lsp live passed"
+  source ny <<'NY'
+use core
+use core.os as os
+use core.os.render.viewer.editor.tools.lsp as lsp
+def path = "/tmp/ny-editor-lsp-live.ny"
+mut st = lsp.new()
+st = lsp.start(st, path, "def answer = 42\nfn demo() { answer }\n", "/tmp")
+mut int n = 0
+while !lsp.ready(st) && n < 500 { def events = lsp.pump(st) if events.len > 0 { n += 0 } os.msleep(10) n += 1 }
+assert(lsp.ready(st), "language server initializes with nested method token")
+assert(to_str(st.get("encoding", "")) == "utf-8", "server negotiates its byte position encoding")
+st = lsp.semantic_tokens(st, path)
+st = lsp.did_change(st, path, ";; é\ndef answer = 43\nfn demo() { answer }\n")
+st = lsp.semantic_tokens(st, path)
+st = lsp.inlay_hints(st, path, 0, 1)
+st = lsp.inlay_hints(st, path, 1, 2)
+st = lsp.inlay_hints(st, path, 1, 1, 10)
+st = lsp.inlay_hints(st, path, 1, 1, 11)
+st = lsp.code_lens(st, path)
+mut tokens = []
+mut hints = []
+mut lenses = []
+mut int token_events = 0
+mut bool got_hints = false
+mut bool got_lenses = false
+mut bool empty_range = false
+mut bool before_end = false
+mut bool after_end = false
+n = 0
+while (token_events < 1 || !got_hints || !got_lenses || !empty_range || !before_end || !after_end) && n < 500 {
+   for e in lsp.pump(st) {
+      if to_str(e.get("kind", "")) == "semantic_tokens" { token_events += 1 tokens = e.get("items", []) }
+      if to_str(e.get("kind", "")) == "code_lenses" { got_lenses = true lenses = e.get("items", []) }
+      if to_str(e.get("kind", "")) == "inlay_hints" {
+         if int(e.get("start_line", -1)) == 0 { empty_range = e.get("items", []).len == 0 }
+         elif int(e.get("end_col", 0)) == 10 { before_end = e.get("items", []).len == 0 }
+         elif int(e.get("end_col", 0)) == 11 { after_end = e.get("items", []).len == 1 }
+         else { got_hints = true hints = e.get("items", []) }
+      }
+   }
+   os.msleep(10) n += 1
+}
+assert(token_events == 1 && tokens.len > 0, "current tokens received and stale response discarded")
+mut bool keyword = false
+mut bool unicode_comment = false
+for t in tokens {
+   if to_str(t.get("type", "")) == "keyword" { keyword = true }
+   if to_str(t.get("type", "")) == "comment" && int(t.get("line", -1)) == 0 && int(t.get("length", 0)) == 5 { unicode_comment = true }
+}
+assert(keyword && unicode_comment, "server legend and UTF-8 token length decoded")
+def hint = hints.get(0, dict(0))
+assert(empty_range && before_end && after_end && got_hints && hints.len > 0 && to_str(hint.get("label", "")) == ": int" && int(hint.get("line", -1)) == 1, "live inlay hint decoded in requested range")
+assert(got_lenses && lenses.len == 2 && to_str(lenses.get(0).get("title", "")) == "▶ Run" && to_str(lenses.get(1).get("title", "")) == "Debug", "live code lenses decoded at the source line")
+assert(to_str(lenses.get(0).get("command", dict(0)).get("command", "")) == "nytrix.run" && int(lenses.get(0).get("line", -1)) == 0, "code lens command and position preserved")
+st = lsp.execute_command(st, "nytrix.run", [{"uri": lsp.uri_of(path), "line": 0}])
+mut bool got_command = false
+mut dict action = dict(0)
+n = 0
+while !got_command && n < 500 {
+   for e in lsp.pump(st) {
+      if to_str(e.get("kind", "")) == "command" { got_command = true action = e.get("result", dict(0)) }
+   }
+   os.msleep(10) n += 1
+}
+assert(got_command && to_str(action.get("kind", "")) == "process" && to_str(action.get("command", "")).len > 0, "code lens command returns a runnable process action")
+def fold_path = "/tmp/ny-editor-lsp-fold.ny"
+st = lsp.did_open(st, fold_path, "fn outer() {\n   if true {\n      answer\n   }\n}\n")
+st = lsp.folding_ranges(st, fold_path)
+mut fold_items = []
+mut bool got_folds = false
+n = 0
+while !got_folds && n < 500 {
+   for e in lsp.pump(st) {
+      if to_str(e.get("kind", "")) == "folding_ranges" { got_folds = true fold_items = e.get("items", []) }
+   }
+   os.msleep(10) n += 1
+}
+mut bool outer_fold = false
+mut bool inner_fold = false
+for r in fold_items {
+   if int(r.get("start", -1)) == 0 && int(r.get("end", -1)) == 4 { outer_fold = true }
+   if int(r.get("start", -1)) == 1 && int(r.get("end", -1)) == 3 { inner_fold = true }
+}
+assert(got_folds && fold_items.len == 2 && outer_fold && inner_fold, "live nested folding ranges decoded")
+lsp.stop(st)
+print("editor lsp live passed")
+NY
+}
+
+shape editor_lsp_tokens {
+  family "ui/editor"
+  generator "embedded"
+  features ["ny", "editor", "lsp"]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_stdout "editor lsp tokens passed"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.editor.tools.lsp as lsp
+use core.math.parse.syntax as syntax
+
+fn merged_kind(list runs, int col) int {
+   for run in runs {
+      def int start = int(run.get(1, 0))
+      if col >= start && col < start + int(run.get(2, 0)) { return int(run.get(0, -1)) }
+   }
+   -1
+}
+
+def st = lsp.new()
+st["caps"] = {"semanticTokensProvider": {"legend": {"tokenTypes": ["variable", "function"], "tokenModifiers": ["declaration", "readonly"]}}}
+def tokens = lsp.decode_semantic_tokens(st, {"data": [0, 2, 3, 0, 1, 0, 4, 2, 1, 2, 2, 1, 5, 0, 3]})
+assert(tokens.len == 3 && int(tokens.get(1).get("col")) == 6 && int(tokens.get(2).get("line")) == 2 && int(tokens.get(2).get("col")) == 1, "relative semantic positions")
+assert(to_str(tokens.get(1).get("type")) == "function" && tokens.get(2).get("modifiers").len == 2, "semantic legend and modifiers")
+assert(lsp.decode_semantic_tokens(st, {"data": [0, 0, 1, 99, 0]}).len == 0 && lsp.decode_semantic_tokens(st, {"data": [1]}).len == 0, "invalid token data rejected")
+st["encoding"] = "utf-16"
+def merged = lsp.merge_semantic_tokens(st, "a😀b", [[syntax.TOK_COMMENT, 0, 6]], [{"col": 3, "length": 1, "type": "function"}])
+assert(merged.len == 2 && int(merged.get(0).get(1)) == 0 && int(merged.get(0).get(2)) == 5 && int(merged.get(1).get(0)) == syntax.TOK_FUNCTION && int(merged.get(1).get(1)) == 5, "semantic UTF-16 spans overlay lexical bytes")
+def fallback = lsp.merge_semantic_tokens(st, "abc", [[syntax.TOK_COMMENT, 0, 3]], [{"col": 0, "length": 2, "type": "unknown"}])
+assert(fallback.len == 1 && int(fallback.get(0).get(0)) == syntax.TOK_COMMENT, "unknown types preserve syntax")
+def modifier_runs = lsp.merge_semantic_tokens(st, "a b c d e", [[syntax.TOK_VARIABLE, 0, 9]], [
+   {"col": 0, "length": 1, "type": "variable", "modifiers": ["readonly"]},
+   {"col": 2, "length": 1, "type": "function", "modifiers": ["deprecated"]},
+   {"col": 4, "length": 1, "type": "variable", "modifiers": ["declaration"]},
+   {"col": 6, "length": 1, "type": "method", "modifiers": ["async"]},
+   {"col": 8, "length": 1, "type": "variable", "modifiers": ["modification"]}
+])
+assert(merged_kind(modifier_runs, 0) == 10008 && merged_kind(modifier_runs, 2) == 10007 && merged_kind(modifier_runs, 4) == 10009 && merged_kind(modifier_runs, 6) == 10010 && merged_kind(modifier_runs, 8) == 10011, "LSP modifiers select distinct editor styles")
+def standard_modifiers = lsp.merge_semantic_tokens(st, "a b c d", [[syntax.TOK_VARIABLE, 0, 7]], [
+   {"col": 0, "length": 1, "type": "variable", "modifiers": ["static"]},
+   {"col": 2, "length": 1, "type": "class", "modifiers": ["abstract"]},
+   {"col": 4, "length": 1, "type": "string", "modifiers": ["documentation"]},
+   {"col": 6, "length": 1, "type": "variable", "modifiers": ["defaultLibrary"]}
+])
+assert(merged_kind(standard_modifiers, 0) == 10012 && merged_kind(standard_modifiers, 2) == 10013 && merged_kind(standard_modifiers, 4) == 10014 && merged_kind(standard_modifiers, 6) == 10015, "remaining standard semantic modifiers select visible editor styles")
+st["caps"] = {"semanticTokensProvider": {"legend": {"tokenTypes": ["event", "decorator", "label", "other", "method"]}}}
+def standard = lsp.decode_semantic_tokens(st, {"data": [0, 0, 3, 0, 0, 0, 4, 3, 1, 0, 0, 4, 3, 2, 0, 0, 4, 3, 3, 0, 0, 4, 3, 4, 0]})
+def standard_runs = lsp.merge_semantic_tokens(st, "abc def ghi jkl mno", [[syntax.TOK_COMMENT, 0, 19]], standard)
+assert(merged_kind(standard_runs, 1) == syntax.TOK_PROPERTY && merged_kind(standard_runs, 5) == syntax.TOK_DIRECTIVE && merged_kind(standard_runs, 9) == syntax.TOK_LABEL && merged_kind(standard_runs, 13) == syntax.TOK_TEXT && merged_kind(standard_runs, 17) == syntax.TOK_FUNCTION, "all remaining standard semantic token kinds overlay lexical colors")
+def hints = lsp.decode_inlay_hints([{"position": {"line": 1, "character": 3}, "label": [{"value": ": "}, {"value": "i32", "tooltip": {"kind": "markdown", "value": "inferred **i32**"}, "location": {"uri": "file:///tmp/a.ny"}}], "paddingLeft": true, "tooltip": "inferred type", "textEdits": [{"range": {"start": {"line": 1, "character": 3}, "end": {"line": 1, "character": 3}}, "newText": " : i32"}]}])
+def hint = hints.get(0, dict(0))
+assert(hints.len == 1 && to_str(hint.get("label", "")) == ": i32" && bool(hint.get("padding_left", false)), "inlay label parts and padding")
+assert(to_str(hint.get("tooltip", "")) == "inferred type" && to_str(hint.get("parts", []).get(1, dict(0)).get("tooltip", "")) == "inferred **i32**", "inlay tooltip data survives decoding")
+assert(to_str(hint.get("parts", []).get(1, dict(0)).get("location", dict(0)).get("uri", "")) == "file:///tmp/a.ny" && to_str(hint.get("text_edits", []).get(0, dict(0)).get("text", "")) == " : i32", "inlay navigation and edit payloads survive decoding")
+def lenses = lsp.decode_code_lenses([
+   {"range": {"start": {"line": 2, "character": 0}, "end": {"line": 2, "character": 0}}, "command": {"title": "Run", "command": "nytrix.run", "arguments": [{"uri": "file:///tmp/a.ny", "line": 2}]}},
+   {"range": {"start": {"line": 4, "character": 1}, "end": {"line": 4, "character": 1}}, "command": "legacy.lens", "arguments": []},
+   {"range": {"start": {"line": 6, "character": 0}, "end": {"line": 6, "character": 0}}, "command": {"title": "Unresolved", "command": ""}},
+   {"range": {"start": {"line": 7, "character": 0}, "end": {"line": 7, "character": 0}}}
+])
+assert(lenses.len == 2, "resolved code lenses only")
+assert(int(lenses.get(0).get("line", -1)) == 2 && to_str(lenses.get(0).get("title", "")) == "Run" && to_str(lenses.get(0).get("command", dict(0)).get("command", "")) == "nytrix.run" && lenses.get(0).get("command", dict(0)).get("arguments", []).len == 1, "code lens range and command arguments")
+assert(to_str(lenses.get(1).get("command", dict(0)).get("command", "")) == "legacy.lens", "string code lens commands normalize")
+def folds = lsp.decode_folding_ranges([
+   {"startLine": 1, "endLine": 4, "kind": "region"},
+   {"startLine": 6, "endLine": 6},
+   {"startLine": -1, "endLine": 8},
+   {"startLine": 9, "endLine": 9, "collapsedText": "..."}
+])
+assert(folds.len == 1 && int(folds.get(0).get("start", -1)) == 1 && int(folds.get(0).get("end", -1)) == 4 && to_str(folds.get(0).get("kind", "")) == "region", "folding ranges normalize and reject empty spans")
+print("editor lsp tokens passed")
+NY
+}
+
+shape editor-markdown {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 60
+  expect compile_and_run
+  expect_stdout "EDITOR-MARKDOWN-REGRESSION-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render.viewer.editor.preview.markdown as md
+
+def str row="[Website](https://nytrix.org/) · [Changelog](etc/docs/CHANGELOG.md)"
+def list spans=md.spans(row)
+assert(spans.len==3,"README inline spans")
+def list web=spans[0],separator=spans[1],change=spans[2]
+assert(web[0]=="Website" && web[1]=="link" && web[3]=="https://nytrix.org/","first link")
+assert(separator[0]==" · " && separator[1]=="text","Unicode separator")
+assert(change[0]=="Changelog" && change[1]=="link" && change[3]=="etc/docs/CHANGELOG.md","second link intact")
+assert(int(change[2])==35 && str._substr(row,int(change[2]),int(change[2])+9)=="Changelog","byte-exact source mapping")
+def list unicode=md.spans("你好 [Café](café.md) — **été**")
+assert(unicode.len==4 && unicode[0][0]=="你好 " && unicode[1][0]=="Café" && unicode[1][3]=="café.md" && unicode[2][0]==" — " && unicode[3][0]=="été","Unicode links and emphasis")
+assert(md.from_html("<p>é &amp; 世界 <a href='café.md'>été</a></p>")=="é & 世界 [été](café.md)","Unicode HTML paste")
+
+def list image=md.spans("[![Version](https://img.shields.io/badge/version-0.11.0-2f6fed)](etc/docs/CHANGELOG.md)")
+assert(image.len==1 && image[0][1]=="image" && image[0][0]=="Version","linked image")
+def dict version=md.badge(to_str(image[0][3]))
+assert(version["label"]=="version" && version["message"]=="0.11.0" && version["color"]=="2f6fed","version badge")
+def dict license=md.badge("https://img.shields.io/badge/license-MIT-green")
+assert(license["label"]=="license" && license["message"]=="MIT" && license["color"]=="97ca00","license badge")
+def dict platforms=md.badge("https://img.shields.io/badge/Linux%20%7C%20macOS%20%7C%20Windows-x86__64%20%7C%20arm64-lightgrey")
+assert(platforms["label"]=="Linux | macOS | Windows" && platforms["message"]=="x86_64 | arm64" && platforms["color"]=="9f9f9f","platform badge")
+def dict escaped=md.badge("https://img.shields.io/badge/test--suite-caf%C3%A9_works-abc.svg")
+assert(escaped["label"]=="test-suite" && escaped["message"]=="café works" && escaped["color"]=="aabbcc","escaping and color")
+assert(md.badge("https://img.shields.io/badge/passing-brightgreen")["message"]=="passing","message only")
+assert(md.badge("https://img.shields.io.evil/badge/a-b-green").len==0 && md.badge("https://img.shields.io/github/stars/a/b").len==0,"exact static host and path")
+assert(md.badge("https://img.shields.io/badge/a-b-invalid").len==0 && md.badge("https://img.shields.io/badge/a-%0Ab-green").len==0,"invalid badge rejected")
+assert(md.badge("https://img.shields.io/badge/a-b-green?logo=test").len==0,"unsupported variants retain alt fallback")
+
+def list center=md.center_rows(["<div align=\"center\">","# Nytrix","<div>","inner","</div>","links","<p align='left'>","left","</p>","centered","</div>","outside"])
+assert(center.len==12 && center[1] && center[3] && center[5] && !center[7] && center[9] && !center[11],"nested center and left scopes")
+def list hidden=md.center_rows(["<!--","<center>","-->","outside","~~~html","<center>","~~~","outside"])
+assert(!hidden[3] && !hidden[5] && !hidden[7],"comments and code do not change alignment")
+print("EDITOR-MARKDOWN-REGRESSION-OK")
+NY
+}
+
+shape editor-modeline {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 120
+  expect compile_and_run
+  expect_stdout "EDITOR-MODELINE-OK"
+  source ny <<'NY'
+use core
+use core.os (getcwd)
+use core.os.path as path
+use core.str as str
+use core.os.render.viewer.editor.ui.modeline as m
+
+def glyphs=chr(0x03bb)+chr(0x2192)+chr(0x2713)
+assert(m.safe("a\t\nb"+glyphs)=="a b"+glyphs,"controls replaced, valid glyphs retained")
+assert(m.utf8_clean(glyphs) && str.utf8_valid(glyphs) && !m.utf8_clean("a\tb"),"UTF-8/control contract")
+assert(m.preview("abcdef",4)=="a..." && m.preview("abcdef",3)=="abc","ASCII clip and ellipsis")
+assert(m.preview(glyphs,2)==chr(0x03bb)+chr(0x2192),"UTF-8 clip by character")
+assert(m.preview(glyphs,0)=="" && m.fit("abcdef",45.0,10.0)=="a...","bounded monospace fitting")
+assert(m.fit(glyphs,0.0,8.0)=="","empty region")
+def root=path.join(getcwd(),"project")
+def file=path.join(root,"src.ny")
+def outside=path.join(getcwd(),"other.ny")
+assert(m.relative_path(file,"fallback",root)=="src.ny","project-relative path")
+assert(m.relative_path(outside,"fallback",root)==path.normalize(outside),"outside path")
+assert(m.relative_path("","fallback",root)=="fallback","unsaved fallback")
+print("EDITOR-MODELINE-OK")
+NY
+}
+
+shape editor-multi-buffer-search {
+  family "runtime-ui"
+  generator "embedded"
+  features [ui editor search selection palette]
+  template ny-test-case
+  flags "--native --run -O0 --no-progress"
+  timeout 600
+  expect compile_and_run
+  expect_stdout "EDITOR-MULTI-BUFFER-SEARCH-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.subprocess (run_capture)
+def compiler = to_str(env("NYTRIX_NY_FULL_BIN"))
+assert(compiler.len > 0, "runner supplies the compiler")
+def result = run_capture(["env", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_BUFFER_SEARCH=1", "NYTRIX_UI_REPLAY=1",
+   "NYTRIX_UI_REPLAY_HASH=0", "NYTRIX_FIXTURE_FRAMES=3", compiler, "--native-only", "-O0", "--run",
+   "etc/labs/tests/code/probes/ui/support/editor-probe-run.ny", compiler], [], nil, false)
+def out = to_str(result.get("stdout", ""))
+def assertion = str.find(out, "Nytrix assertion failed:")
+def error_at = assertion >= 0 ? assertion : max(0, out.len - 420)
+assert(int(result.get("code", 127)) == 0, "editor search probe exits cleanly: " + str.str_slice(out, error_at, out.len))
+assert(out.contains("EDITOR-MULTI-BUFFER-SEARCH-OK"), "editor search probe reached the exact selection assertion")
+print("EDITOR-MULTI-BUFFER-SEARCH-OK")
+NY
+}
+
+shape editor_native_preview {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "EDITOR-NATIVE-PREVIEW-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render.viewer.gpu.shader as shader
+use core.os.render.viewer.host.batch as batch
+use core.os.render.viewer.editor.buffer.session as session
+use core.os.render.viewer.files.preview.audio as audio
+use core.os.render.viewer.files.preview as preview
+
+for stage in ["vert","frag","geom","comp","tesc","tese","mesh","task","rgen"] {
+   def name="test."+stage+".glsl"
+   assert(shader.stage_for_path(name)==stage,"compound shader "+name)
+   assert(session.file_kind("test."+stage)=="shader","stage file type")
+}
+assert(shader.stage_for_path("A.COMP.GLSL")=="comp" && shader.stage_for_path("lit.spv")=="","shader suffixes")
+def code="void mainImage(out vec4 c, in vec2 f){c=vec4(f/iResolution.xy,iControls.x,1.);}"
+assert(str.str_contains(shader.preview_fragment(code),"#line 1"),"diagnostics refer to the buffer")
+def full="#version 450\nvoid main(){}"
+assert(shader.preview_fragment(full)==full,"standalone program preserved")
+for ext in [".mp3",".opus",".aiff",".glb",".stl",".ttf",".png"] {
+   def file="asset"+ext
+   assert(session.file_kind(file)==str.lower(preview.classify(file,"sample").get("kind","")),"shared asset type "+ext)
+}
+def item={"kind":"Audio","channels":2,"frames":3,"pcm":"123456789012"}
+assert(audio.play(item,2,2).len==0 && audio.play(item,-1,2).len==0,"reject empty and invalid intervals")
+assert(audio.play(item,0,3,1.5).len==0,"reject excess gain")
+def file="etc/labs/editor.ny"
+def buffers=session.seed_buffers(["editor",file,getcwd()+"/"+file,"./"+file])
+assert(buffers.len==1 && session.buffer_index_for_path({"buffers":buffers},"./"+file)==0,"file aliases")
+
+batch.set_packet_recording(true)
+for i in range(50) { _=batch.queue_rect_tex(1,float(i),0.0,1.0,1.0) }
+_=batch.queue_rect(0.0,0.0,4.0,4.0,1234)
+def packet=batch.take_frame()
+assert(packet.len==2 && int(packet[0][1][3])==50 && int(packet[1][1][1])==1,"one texture run before the solid")
+batch.release_frame(packet)
+batch.shutdown()
+print("EDITOR-NATIVE-PREVIEW-OK")
+NY
+}
+
+shape editor-palette-picker {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "editor", "palette", "find"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0"
+  timeout 300
+  expect_stdout "EDITOR-PALETTE-PICKER-OK"
+  source ny <<'NY'
+;; The editor keeps each popup's state in one table and replaces it with what
+;; the popup module returns. This drives the buffer picker, the find bar and
+;; the colour picker through that exact pattern, with the window module
+;; imported the way the editor imports it: closing a popup used to hand back
+;; an OS error code (the call resolved to the file-descriptor close), so the
+;; popup could not be opened a second time, and Enter in the picker ran the
+;; first command instead of the chosen row.
+use core
+use core.os.render.window
+use core.os.render.window.consts as key
+use core.os.render.viewer.editor.tools.find as find
+use core.os.render.viewer.editor.ui.colorpicker as colorpicker
+use core.os.render.viewer.editor.ui.palette as pal
+
+mut any V = dict(8)
+fn get(str k) any { borrow(V.get(k, nil)) }
+fn buffer_rows() list {
+   return [["set.ny", "buffer:0", "current", "core/set.ny", "buffer"], ["dict.ny", "buffer:1", "", "core/dict.ny", "buffer"], ["mod.ny", "buffer:2", "", "core/mod.ny", "buffer"]]
+}
+fn chosen_id() str {
+   def row = pal.selected(get("p"))
+   if row.len < 2 { return "" }
+   to_str(row.get(1, ""))
+}
+
+V["p"] = borrow(pal.state())
+mut round = 0
+while round < 3 {
+   V["p"] = pal.open_items(get("p"), buffer_rows(), "buffers")
+   assert(is_dict(get("p")) && pal.is_open(get("p")), "picker opens (round " + to_str(round) + ")")
+   assert(pal.items_mode(get("p")) == "buffers" && pal.query(get("p")) == "", "picker starts with an empty query")
+   assert(!pal.wants_choose(get("p")), "a fresh picker has nothing chosen")
+   assert(chosen_id() == "buffer:0", "first row is selected")
+   V["p"] = pal.set_visible(get("p"), 12)
+   ;; Typed characters filter the rows.
+   V["p"] = pal.handle_char(get("p"), {"char": 100})
+   V["p"] = pal.handle_char(get("p"), {"char": 105})
+   V["p"] = pal.handle_char(get("p"), {"char": 99})
+   assert(pal.query(get("p")) == "dic", "typed characters build the query")
+   assert(pal.state_matches(get("p")).len == 1 && chosen_id() == "buffer:1", "the query filters buffers by name")
+   ;; Backspace widens the filter again.
+   V["p"] = pal.handle_key(get("p"), {"key": key.KEY_BACKSPACE, "mod": 0})
+   assert(pal.query(get("p")) == "di" && is_dict(get("p")), "backspace edits the query")
+   assert(!pal.wants_choose(get("p")), "backspace chooses nothing")
+   ;; Enter asks the caller to apply the selected row.
+   V["p"] = pal.handle_key(get("p"), {"key": key.KEY_ENTER, "mod": 0})
+   assert(is_dict(get("p")) && pal.wants_choose(get("p")), "Enter chooses")
+   assert(chosen_id() == "buffer:1", "the chosen row is the filtered buffer, not a command")
+   V["p"] = pal.dismiss(get("p"))
+   assert(is_dict(get("p")) && !pal.is_open(get("p")), "dismiss hides the picker and keeps its state a dict")
+   round += 1
+}
+;; Escape hides without choosing; arrows move the selection.
+V["p"] = pal.open_items(get("p"), buffer_rows(), "buffers")
+V["p"] = pal.handle_key(get("p"), {"key": key.KEY_DOWN, "mod": 0})
+assert(chosen_id() == "buffer:1", "Down moves the selection")
+V["p"] = pal.handle_key(get("p"), {"key": key.KEY_ESCAPE, "mod": 0})
+assert(is_dict(get("p")) && !pal.is_open(get("p")) && !pal.wants_choose(get("p")), "Escape hides without choosing")
+;; The command palette (no item list) still lists commands.
+V["p"] = pal.open(get("p"))
+assert(pal.items_mode(get("p")) == "" && pal.state_matches(get("p")).len > 10, "command palette lists commands")
+V["p"] = pal.dismiss(get("p"))
+
+;; Find bar: open, dismiss, open again.
+V["f"] = borrow(find.state())
+round = 0
+while round < 3 {
+   V["f"] = find.open(get("f"))
+   assert(is_dict(get("f")) && find.is_open(get("f")), "find bar opens (round " + to_str(round) + ")")
+   V["f"] = find.dismiss(get("f"))
+   assert(is_dict(get("f")) && !find.is_open(get("f")), "find bar dismisses and keeps its state")
+   round += 1
+}
+;; Colour picker state survives a dismiss too.
+V["c"] = borrow(colorpicker.state())
+V["c"] = colorpicker.dismiss(get("c"))
+assert(is_dict(get("c")) && !colorpicker.is_open(get("c")), "colour picker dismisses and keeps its state")
+print("EDITOR-PALETTE-PICKER-OK")
+NY
+}
+
+shape editor_pane_bounds_selection {
+  family "runtime/ui"
+  generator "embedded"
+  features [ny editor layout resize selection]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  timeout 180
+  expect compile_and_run
+  expect_message "EDITOR-PANE-BOUNDS-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.editor.window as panes
+use core.os.render.viewer.editor.ui.geom as geom
+
+;; File and terminal rows share their overflow calculations.
+for minimum in [128.0, 88.0] {
+   for width in [72.0, 84.0, 144.0, 213.0, 278.0, 324.0, 619.0, 1208.0, 1908.0] {
+      def visible = geom.tab_capacity(width, 32, minimum)
+      def tw = geom.tab_width(width, 32, visible, minimum == 128.0 ? 168.0 : 104.0)
+      def reserved = visible < 32 && width >= 84.0 ? 48.0 : 0.0
+      assert(visible >= 1 && tw >= 36.0, "active tab fits narrow row")
+      assert(tw * float(visible) + reserved <= width + 0.001, "no partial last tab")
+      if reserved > 0.0 { assert(tw * float(visible) + reserved >= width - 0.001, "add button clears both arrows") }
+      mut first = 0
+      for active in [0, 1, 21, 31, 30, 2, 0] {
+         first = geom.tab_first(32, visible, active, first)
+         assert(first <= active && active < first + visible, "active tab remains visible")
+         assert(first >= 0 && first + visible <= 32, "visible range valid")
+         assert(geom.tab_first(32, visible, active, first) == first, "stable between frames")
+      }
+   }
+}
+assert(geom.tab_capacity(1208.0, 0, 144.0) == 0, "empty strip")
+assert(geom.tab_capacity(432.0, 3, 144.0) == 3, "all fit without arrows")
+assert(geom.tab_first(2, 2, 1, 12) == 0, "closing tabs clears stale scroll")
+
+mut tree = panes.split_right(panes.root(7), 7)
+tree = panes.split_below(tree, 8)
+tree = panes.pane_layout(tree, 10.0, 20.0, 160.0, 100.0)
+def rows = panes.leaves(tree)
+mut i = 0
+while i < rows.len {
+  def r = rows[i]
+  assert(float(r.get("x")) >= 10.0 && float(r.get("y")) >= 20.0, "pane origin inside parent")
+  assert(float(r.get("w")) >= 0.0 && float(r.get("h")) >= 0.0, "nonnegative pane extent")
+  assert(float(r.get("x")) + float(r.get("w")) <= 170.0, "pane right inside parent")
+  assert(float(r.get("y")) + float(r.get("h")) <= 120.0, "pane bottom inside parent")
+  i += 1
+}
+for width in [0.0, 1.0, 32.0, 95.0, 96.0, 160.0, 192.0, 400.0, 1920.0] {
+  tree = panes.pane_layout(tree, 0.0, 0.0, width, width * 0.75)
+  for r in panes.leaves(tree) {
+    assert(float(r.get("x")) + float(r.get("w")) <= width, "resize keeps horizontal bounds")
+    assert(float(r.get("y")) + float(r.get("h")) <= width * 0.75, "resize keeps vertical bounds")
+  }
+}
+tree = panes.pane_layout(tree, 10.0, 20.0, 160.0, 100.0)
+tree = panes.select_at(tree, 11.0, 21.0)
+mut count = 0
+for r in panes.leaves(tree) {
+  if r.get("active", false) { count += 1 }
+}
+assert(count == 1, "duplicate buffers do not activate multiple panes")
+tree = panes.select_next(tree, -1000)
+count = 0
+for r in panes.leaves(tree) {
+  if r.get("active", false) { count += 1 }
+}
+assert(count == 1, "large negative navigation keeps one active pane")
+tree = panes.select_at(tree, 11.0, 21.0)
+tree = panes.delete_selected(tree)
+count = 0
+for r in panes.leaves(tree) {
+  if r.get("active", false) { count += 1 }
+}
+assert(count == 1, "collapsing a split selects a surviving leaf")
+print("EDITOR-PANE-BOUNDS-OK")
+NY
+}
+
+shape editor_panel_motion {
+  family "runtime/ui"
+  generator "regression"
+  features [ny editor chrome layout animation timing]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "EDITOR-PANEL-MOTION-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.os.render.viewer.editor.ui.chrome as chrome
+
+fn near(f64 a,f64 b) bool { abs(a-b)<0.0001 }
+
+def rail={}
+assert(near(chrome.panel_motion(rail,1.0,0),1.0) && !chrome.panel_motion_busy(rail),"first layout is immediate")
+assert(near(chrome.panel_motion(rail,0.0,10000000000),1.0) && chrome.panel_motion_busy(rail),"close starts at last displayed value after idle")
+assert(near(chrome.panel_motion(rail,0.0,10100000000),0.5),"halfway at 100ms")
+assert(near(chrome.panel_motion(rail,0.0,10200000000),0.0) && !chrome.panel_motion_busy(rail),"finite endpoint and idle")
+assert(near(chrome.panel_motion(rail,1.0,12000000000),0.0),"open from hidden")
+def partial=chrome.panel_motion(rail,1.0,12060000000)
+assert(partial>0.0 && partial<0.5,"intermediate visible frame")
+assert(near(chrome.panel_motion(rail,0.0,12060000000),partial),"retarget from exact displayed position")
+def reversed=chrome.panel_motion(rail,0.0,12100000000)
+assert(reversed<partial && reversed>0.0,"reversal without overshoot")
+assert(near(chrome.panel_motion(rail,0.0,12260000000),0.0) && !chrome.panel_motion_busy(rail),"reversal settles promptly")
+_=chrome.panel_motion(rail,1.0,13000000000)
+_=chrome.panel_motion(rail,1.0,13050000000)
+assert(near(chrome.panel_motion(rail,1.0,13050000000,true),1.0) && !chrome.panel_motion_busy(rail),"direct drag or reduced motion snaps and clears schedule")
+;; A cold paint longer than the entire transition must still reveal
+;; intermediate frames rather than jump from hidden to fully open.
+def hitch=dict(8)
+_=chrome.panel_motion(hitch,0.0,0,false,50000000)
+_=chrome.panel_motion(hitch,1.0,1000000000,false,50000000)
+assert(near(chrome.panel_motion(hitch,1.0,3000000000,false,50000000),0.15625),"cold frame advances at most 50ms")
+assert(near(chrome.panel_motion(hitch,1.0,3050000000,false,50000000),0.5),"ordinary time resumes after hitch")
+_=chrome.panel_motion(hitch,1.0,3100000000,false,50000000)
+assert(near(chrome.panel_motion(hitch,1.0,3150000000,false,50000000),1.0) && !chrome.panel_motion_busy(hitch),"hitch recovery reaches finite endpoint")
+
+for sw in [72.0,240.0,800.0,1100.0] {
+   for sh in [48.0,160.0,750.0] {
+      def full=chrome.shell_layout(sw,sh,250.0,30.0,27.0)
+      mut f64 last=0.0
+      for fraction in [0.0,0.1,0.25,0.5,0.9,1.0] {
+         def lay=chrome.shell_layout(sw,sh,250.0,30.0,27.0,fraction)
+         def w=float(lay["rail_w"])
+         assert(w>=last && w<=float(full["rail_w"]),"rail monotonic bounds")
+         assert(near(float(lay["rail_full_w"]),float(full["rail_w"])),"rail content width stays fixed")
+         assert(near(float(lay["rail_draw_x"])+float(lay["rail_full_w"]),w),"painted right edge matches divider")
+         assert(near(float(lay["edit_x"]),w) && near(float(lay["edit_w"])+w,sw),"no sidebar gap or overlap")
+         last=w
+         def dock=chrome.dock_layout(lay,true,200.0,fraction)
+         def height=float(dock["dock_h"])
+         assert(height>=0.0 && height<=float(dock["dock_full_h"]),"bounded moving dock")
+         assert(near(float(dock["dock_y"])+height,float(dock["status_y"])),"dock clipped above status")
+         assert(near(float(dock["edit_y"])+float(dock["edit_h"]),float(dock["dock_y"])),"editor follows moving divider")
+         assert(bool(dock["dock_open"])==(height>0.0),"hidden dock reserves no area")
+      }
+   }
+}
+def rect=[542.0,40.0,550.0,650.0]
+assert(chrome.slide_right(rect,1100.0,0.0)[0]==1100.0,"closed inspector outside framebuffer")
+assert(chrome.slide_right(rect,1100.0,0.5)[0]==821.0,"inspector slides halfway")
+def final=chrome.slide_right(rect,1100.0,1.0)
+assert(near(float(final[0]),542.0) && near(float(final[2]),550.0),"final inspector bounds")
+print("EDITOR-PANEL-MOTION-OK")
+NY
+}
+
+shape editor-power-modeline {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 120
+  expect compile_and_run
+  expect_stdout "EDITOR-POWER-MODELINE-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.editor.ui.modeline as m
+use core.os.render.viewer.editor.input.commands as cmd
+use core.os.render.viewer.editor.ui.palette as pal
+use core.os.render.viewer.editor.buffer.ring as kills
+use core.os.render.viewer.editor.input.keychord as chord
+use core.os.render.window.consts as key
+def specs=[["document","project/src/a-long-document.ny","a-long-document.ny","file","text","left",0],["mode","Nytrix | edit","Nytrix","mode","accent","left",2],["selection","Mark 3L","Mark","region","accent","left",0],["git","main +19","main","git","muted","left",5],["message","A very long message that should fit or truncate safely","A message","message","accent","right",0],["performance","60 fps 16.7 ms","60 fps","performance","muted","right",4],["position","Ln 130:20 50%","130:20","position","text","right",0],["keys","C-SPC F1","F1","help","accent","right",0]]
+for width in [240.0,320.0,440.0,800.0,1220.0,1920.0] {
+   def rows=m.cells(width,6.0,7.0,specs)
+   mut found=false
+   for row in rows {
+      assert(float(row[1])>=0.0 && float(row[2])>0.0 && float(row[1])+float(row[2])<=width+0.01,"modeline bounds")
+      if row[0]=="position" { found=true assert(row[3]=="Ln 130:20 50%" || row[3]=="130:20","readable position") }
+      for other in rows {
+         if row[0]!=other[0] { assert(float(row[1])+float(row[2])<=float(other[1])+0.01 || float(other[1])+float(other[2])<=float(row[1])+0.01,"modeline segments never overlap") }
+      }
+   }
+   assert(found,"position always visible")
+}
+;; The normal tab strip no longer owns these three navigation actions.
+;; Reserve real icon hit targets before optional metrics, even at 240px.
+mut list with_navigation=clone(specs)
+for spec in m.navigation_specs() { with_navigation=with_navigation.append(spec) }
+for width in [240.0,320.0,440.0,800.0,1220.0,1920.0] {
+   def list rows=m.cells(width,6.0,7.0,with_navigation)
+   mut list controls=[]
+   mut bool document=false,position=false
+   for row in rows {
+      def str id=row[0]
+      if id=="document" { document=true }
+      if id=="position" { position=true }
+      if id=="keys" { assert(row[3]=="C-SPC F1" || row[3]=="F1","never show a partial shortcut") }
+      if to_str(row.get(6,""))!="" {
+         controls=controls.append(row)
+         assert(float(row[2])>=22.0 && float(row[2])<=28.0,"usable compact icon target")
+         assert(row[3]=="" && to_str(row[4])!="","icon-only cell has a tooltip")
+      }
+      assert(float(row[1])>=0.0 && float(row[1])+float(row[2])<=width,"navigation inside modeline")
+      for other in rows {
+         if id!=other[0] { assert(float(row[1])+float(row[2])<=float(other[1])+0.01 || float(other[1])+float(other[2])<=float(row[1])+0.01,"navigation never overlaps metadata") }
+      }
+   }
+   assert(document && position && controls.len==3,"document, cursor and all three controls")
+   assert(controls[0][0]=="sidebar" && controls[1][0]=="help" && controls[2][0]=="terminal","leading sidebar and stable right-hand group")
+   assert(float(controls[0][1])==6.0,"sidebar anchored to the far left")
+   assert(rows[0][0]=="sidebar" && rows[1][0]=="document","document follows sidebar")
+   assert(float(controls[1][1])+float(controls[1][2])==width-6.0,"right anchored icon group")
+   for i in [2] {
+      assert(float(controls[i][1])+float(controls[i][2])==float(controls[i-1][1]),"contiguous right icon targets")
+   }
+}
+assert(m.navigation_edge(84.0,3)==0.0 && m.sidebar_edge(84.0,3)==0.0,"extremely narrow fallback rather than tiny icons")
+assert(m.navigation_edge(110.0,3)==0.0 && m.sidebar_edge(110.0,3)==24.0,"sidebar survives before secondary controls")
+for width in [120.0,140.0,160.0] {
+   def rows=m.cells(width,6.0,7.0,with_navigation)
+   assert(rows[0][0]=="sidebar" && float(rows[0][1])==6.0,"narrow sidebar still at left edge")
+   mut int icons=0
+   for row in rows {
+      if to_str(row.get(6,""))!="" { icons+=1 }
+      for other in rows {
+         if row[0]!=other[0] { assert(float(row[1])+float(row[2])<=float(other[1])+0.01 || float(other[1])+float(other[2])<=float(row[1])+0.01,"narrow fallback has no overlap") }
+      }
+   }
+   assert(icons==(m.navigation_edge(width-12.0,3)>0.0 ? 3 : 1),"secondary controls appear only when room permits")
+}
+mut st=chord.empty_state()
+def a=chord.command_chord(st,{"key":key.KEY_SPACE,"mods":key.MOD_CONTROL})
+def b=chord.command_chord(a.get(0),{"key":key.KEY_F,"mods":0})
+def modifier=chord.command_chord(b.get(0),{"key":key.KEY_LEFT_SHIFT,"mods":key.MOD_SHIFT})
+assert(chord.describe(modifier.get(0))=="C-SPC f" && modifier.get(1)=="","native modifier press keeps leader pending")
+def c=chord.command_chord(modifier.get(0),{"key":key.KEY_S,"mods":key.MOD_SHIFT})
+assert(c.get(1)=="C-SPC f S" && cmd.id_for_chord(c.get(1))=="save-as","uppercase leader key")
+def help=cmd.help_rows()
+assert(help.len>100,"active binding aliases listed")
+def p=pal.open_items(pal.state(),help,"bindings")
+p["query"]="C-SPC f S"
+assert(pal.state_matches(p).len>0,"search binding aliases")
+def r=kills.remember(kills.remember([],"hello"),"world")
+assert(kills.entry(r,0)=="world" && kills.entry(r,1)=="hello","kill ring order")
+assert(kills.remember(r,"hello").len==2,"duplicate ring items collapse")
+print("EDITOR-POWER-MODELINE-OK")
+NY
+}
+
+shape editor-responsive-chrome {
+  family "runtime/ui"
+  generator "regression"
+  features ["ny", "editor", "layout", "render"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "EDITOR-RESPONSIVE-CHROME-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,max)
+use core.os.render.viewer.editor.ui.chrome as chrome
+
+fn bounds(list r,f64 sw,f64 sh) bool {
+   float(r[0])>=0.0 && float(r[1])>=0.0 &&
+   float(r[2])>=0.0 && float(r[3])>=0.0 &&
+   float(r[0])+float(r[2])<=sw+0.001 && float(r[1])+float(r[3])<=sh+0.001
+}
+
+for sw in [0.0,1.0,36.0,96.0,240.0,320.0,440.0,800.0,1220.0,1920.0] {
+   for sh in [0.0,1.0,40.0,180.0,360.0,760.0,1080.0] {
+      for slide in [-12.0,0.0,12.0] {
+         assert(bounds(chrome.fit_rect(sw-4.0,sh-4.0,640.0,320.0,sw,sh,8.0,slide),sw,sh),"animated popup remains in framebuffer")
+         def palette=chrome.palette_rect(sw,sh,100,44.0,26.0,44.0,12,slide)
+         assert(bounds(palette,sw,sh),"palette bounds")
+         if int(palette[4])>0 { assert(float(palette[3])>=94.0+26.0*float(palette[4]),"palette rows fit") }
+         def key=chrome.which_key_rect(sw,sh,100,22.0,14,slide)
+         assert(bounds(key,sw,sh),"which-key bounds")
+         if int(key[5])>0 { assert(float(key[3])>=50.0+22.0*float(int((int(key[5])+int(key[4])-1)/int(key[4]))),"which-key rows fit") }
+         assert(bounds(chrome.find_layout(sw,sh,0.0,true,1.0,slide),sw,sh),"find bounds")
+      }
+      for hidden_i in range(2) {
+         def bool hidden=hidden_i==1
+         def lay=chrome.shell_layout(sw,sh,250.0,25.0,hidden ? 0.0 : 27.0)
+         def x=float(lay["edit_x"]),y=float(lay["edit_y"]),w=float(lay["edit_w"]),h=float(lay["edit_h"])
+         assert(bounds([x,y,w,h],sw,sh),"bounded editor")
+         assert(bounds([lay["rail_x"],lay["rail_y"],lay["rail_w"],lay["rail_h"]],sw,sh),"bounded rail")
+         assert(float(lay["status_y"])+float(lay["status_h"])==sh,"status anchored to bottom")
+         if hidden { assert(float(lay["status_h"])==0.0 && y+h==sh,"hidden status frees space") }
+         if sw>=240.0 { assert(w>=sw*0.60 || w>=320.0,"code remains readable on narrow windows") }
+         def dock=chrome.dock_layout(lay,true,600.0)
+         assert(bounds([dock["dock_x"],dock["dock_y"],dock["dock_w"],dock["dock_h"]],sw,sh),"dock inside viewport")
+         assert(float(dock["edit_y"])+float(dock["edit_h"])<=float(dock["dock_y"])+0.001,"no dock overlap")
+         assert(float(dock["dock_y"])+float(dock["dock_h"])==float(dock["status_y"]),"dock ends above status")
+         for mode in ["source","split","preview"] {
+            def pane=chrome.preview_panes(chrome.shell_layout(sw,sh,250.0,25.0,hidden ? 0.0 : 27.0),mode)
+            if mode=="source" || w<=0.0 || h<=0.0 { assert(!pane.contains("md_x"),"no preview in source or empty body") }
+            else {
+               assert(bounds([pane["md_x"],pane["md_y"],pane["md_w"],pane["md_h"]],sw,sh),"preview inside framebuffer")
+               assert(abs(float(pane["edit_w"])*float(pane["edit_h"])+float(pane["md_w"])*float(pane["md_h"])-w*h)<0.001,"preview partitions editor area")
+               assert(bool(pane["preview_only"])==(mode=="preview"),"full preview state matches mode")
+            }
+         }
+      }
+   }
+}
+
+for sw in [0.0,36.0,96.0,240.0,440.0,800.0,1920.0] {
+   def actions=["source","split","preview","sidebar","terminal","browse"]
+   def bar=chrome.view_toolbar(sw,actions)
+   def rows=bar["rows"]
+   assert(rows.len==actions.len,"toolbar retains all actions")
+   mut f64 last=float(bar["tab_w"])
+   for i in range(rows.len) {
+      def row=rows[i]
+      assert(row[0]==actions[i] && float(row[1])>=last-0.001 && float(row[2])>=float(row[1]) && float(row[2])<=sw+0.001,"toolbar does not overlap tabs or buttons")
+      last=float(row[2])
+   }
+   if sw>=440.0 { assert(float(rows[0][2])-float(rows[0][1])==32.0,"wide toolbar uses full-size controls") }
+}
+
+;; The rendered tab bounds and hit ranges are represented by the same rows,
+;; including rounded pixel edges, overflow navigation and the terminal add.
+for terminal_i in range(2) {
+   def bool terminal=terminal_i==1
+   for w in [0.0,12.0,35.0,36.0,72.0,84.0,128.0,213.0,619.0,1208.0,1908.0] {
+      for active in [0,1,16,31] {
+         def strip=chrome.tab_strip(w,32,active,9,terminal ? 88.0 : 128.0,terminal ? 104.0 : 168.0,terminal)
+         def tabs=strip["tabs"]
+         if w>=36.0 { assert(tabs.len>0 && int(strip["first"])<=active && active<int(strip["first"])+tabs.len,"active tab visible") }
+         mut f64 last=0.0
+         for tab in tabs {
+            def left=float(tab[1]),right=float(tab[2]),close=float(tab[3])
+            assert(left>=last && right<=w && right>left,"tab bounds and order")
+            def selected=chrome.tab_hit(strip,(left+close)*0.5)
+            assert(selected["action"]=="select" && int(selected["idx"])==int(tab[0]),"painted tab selects matching index")
+            if close<right { assert(chrome.tab_hit(strip,(close+right)*0.5)["action"]=="close","visible close area matches hit") }
+            last=right
+         }
+         if strip["overflow"] {
+            def ax=float(strip["arrow_x"])
+            assert(last<=ax,"tab cannot cover arrows")
+            def next=chrome.tab_hit(strip,ax+36.0)
+            assert(next["action"]==(int(strip["first"])+tabs.len<32 ? "select" : ""),"next arrow disabled at end")
+         }
+         def add=float(strip["add_x"])
+         assert(chrome.tab_hit(strip,add+12.0)["action"]==(terminal ? "new" : ""),"terminal add only where drawn")
+         assert(chrome.tab_hit(strip,add+24.0)["action"]=="","no phantom hit after add")
+      }
+   }
+}
+
+for scale in [0.85,1.25,2.0,3.0] {
+   def strip=chrome.tab_strip(650.0*scale,32,12,9,128.0*scale,168.0*scale,true,scale)
+   assert(strip["overflow"],"scaled overflow")
+   def ax=float(strip["arrow_x"])
+   assert(chrome.tab_hit(strip,ax+36.0*scale)["action"]=="select","scaled next arrow")
+   for tab in strip["tabs"] {
+      assert(chrome.tab_hit(strip,(float(tab[1])+float(tab[3]))*0.5)["idx"]==tab[0],"scaled tab pick")
+      assert(chrome.tab_hit(strip,(float(tab[2])+float(tab[3]))*0.5)["action"]=="close","scaled close pick")
+   }
+   def add=float(strip["add_x"])
+   assert(chrome.tab_hit(strip,add+12.0*scale)["action"]=="new","scaled add pick")
+   assert(chrome.tab_hit(strip,add+25.0*scale)["action"]=="","scaled add boundary")
+   def bar=chrome.view_toolbar(1000.0*scale,["source","scene"],180.0*scale,scale)
+   def list controls=bar["rows"]
+   def list source=controls[0],scene=controls[1]
+   assert(abs(float(source[2])-float(source[1])-32.0*scale)<0.001,"scaled toolbar control")
+   assert(abs(float(source[2])-float(scene[1]))<0.001 && abs(float(scene[2])-float(scene[1])-180.0*scale)<0.001,"scaled Scene label and hit area")
+}
+
+for w in [208.0,288.0,408.0,748.0,1200.0] {
+   for scale in [0.75,1.0,1.5,2.0] {
+      for replace_i in range(2) {
+         def bool replace=replace_i==1
+         def rows=chrome.find_rows(w,replace,scale)
+         mut list seen=[]
+         for row in rows {
+            mut f64 used=0.0
+            for item in row {
+               assert(!seen.contains(item[0]),"one instance per find action")
+               seen=seen.append(item[0])
+               used+=float(item[2])
+            }
+            assert(used+float(row.len-1)*6.0*scale<=w+0.001,"all controls fit their row")
+         }
+         for action in ["regex","case","word","replace","prev","next","close"] { assert(seen.contains(action),"all essential find actions present") }
+         assert(seen.contains("all")==replace,"replace-all only in replace mode")
+      }
+   }
+}
+assert(chrome.find_rows(408.0,true).len==2 && chrome.find_rows(748.0,true).len==1,"responsive wrapping stays compact")
+
+for y in [12.0,60.0,120.0,240.0,590.0,710.0] {
+   def r=chrome.completion_rect(800.0,760.0,760.0,y,22.0,30,27.0)
+   assert(bounds(r,800.0,733.0),"completion stays above status")
+   if int(r[4])>0 {
+      assert(float(r[3])==40.0+26.0*float(r[4]),"completion contains whole rows")
+      assert(float(r[1])+float(r[3])<=y || float(r[1])>=y+22.0,"completion never covers its caret")
+   }
+}
+def bottom=chrome.completion_rect(320.0,180.0,240.0,116.0,22.0,20,27.0)
+assert(int(bottom[4])>0 && float(bottom[1])+float(bottom[3])<116.0,"short view flips completion above caret")
+
+for sw in [240.0,320.0,440.0,800.0,1220.0,1920.0] {
+   def slots=chrome.modeline_layout(sw,6.0,320.0,400.0,116.0,140.0)
+   assert(float(slots["cursor_w"])==116.0,"cursor location prioritized")
+   def px=float(slots["perf_x"]),pw=float(slots["perf_w"])
+   def mx=float(slots["mid_x"]),mw=float(slots["mid_w"])
+   if mw>0.0 { assert(mx+mw<=float(slots["cursor_x"]) && (pw<=0.0 || mx+mw<=px),"modeline zones cannot overlap") }
+   if pw>0.0 { assert(px+pw<=float(slots["cursor_x"]),"performance does not cover cursor position") }
+   if sw<520.0 { assert(pw==0.0,"narrow modeline drops optional performance") }
+}
+print("EDITOR-RESPONSIVE-CHROME-OK")
+NY
+}
+
+shape editor-runtime-import {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "EDITOR-RUNTIME-IMPORT-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.editor.launch as launch
+use core.os.render.viewer.editor.runtime as editor
+
+;; Taking the exported entrypoint is not equivalent to executing it.
+def entry=editor.run
+assert(entry && !gfx.get_active_window(),"importing editor runtime does not open a window")
+def backend=gfx.get_backend_type()
+def cfg=launch.startup_config()
+assert(int(cfg.get("START_W",0))>=240 && int(cfg.get("START_H",0))>=180,"window configuration")
+assert(float(cfg.get("UI_DENSITY",0.0))>=0.54 && float(cfg.get("UI_DENSITY",0.0))<=1.25,"bounded density")
+assert(int(cfg.get("FONT_BODY_SIZE",0))>=8 && int(cfg.get("FONT_BODY_SIZE",0))<=96,"bounded font configuration")
+def mode=cfg.get("EDITOR_PRESENT_MODE","")
+assert(mode=="fifo" || mode=="immediate","presentation configuration")
+def probes=launch.probe_flags()
+assert(probes.len>=34 && is_bool(probes.get("POPUPS")) && is_bool(probes.get("LSP")) && is_bool(probes.get("DAP")),"complete runtime probe configuration")
+assert(!gfx.get_active_window() && gfx.get_backend_type()==backend,"reading configuration has no renderer side effects")
+print("EDITOR-RUNTIME-IMPORT-OK")
+NY
+}
+
+shape editor_scene_workspace {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "EDITOR-SCENE-WORKSPACE-OK"
+  source ny <<'NY'
+use core
+use core.os (file_write,file_remove,ticks)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.render as gfx
+use core.os.render.window.consts as key
+use core.os.render.viewer.editor.launch as launch
+use core.os.render.viewer.editor.input.commands as commands
+use core.os.render.viewer.editor.ui.chrome as chrome
+use core.os.render.viewer.editor.buffer.session as session
+use core.os.render.viewer.engine.editor.files as assets
+use core.os.render.viewer.files.runtime as files
+use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.files.browser.panes as panes
+use core.os.render.viewer.files.browser.selection as sel
+
+fn exercise() {
+   def root=path.join(path.temp_dir(),"ny-scene-"+to_str(ticks()))
+   def folder=path.join(root,"models")
+   def model=path.join(folder,"Two Words.GLB")
+   def code=path.join(root,"script.ny")
+   assert(is_ok(fs.make_dir(root)) && is_ok(fs.make_dir(folder)),"project")
+   defer {
+      _=file_remove(model)
+      _=file_remove(code)
+      _=fs.remove_dir(folder)
+      _=fs.remove_dir(root)
+   }
+   assert(is_ok(file_write(model,"glTF")) && is_ok(file_write(code,"use core")),"fixtures")
+   def request=launch.scene_request(["editor","--","--engine","--studio","-gl",code,"load",model])
+   assert(request["file"]==model && request["documents"].len==3,"launch model independent of active document")
+   def buffers=session.seed_buffers(request["documents"])
+   assert(buffers.len==2 && buffers[0]["path"]==code && buffers[1]["readonly"],"source and safe model tab")
+   assert(launch.scene_request(["editor","--engine","--gltf",model])["file"]==model,"explicit glTF option")
+   assert(launch.scene_request(["editor","--engine"])["file"]=="","empty scene")
+   for tail in [["--help"],["--studio","--museum"],["load","Avocado"],[model,"--dump"],[model,"--camera","1"],[model,model],["--headless"]] {
+      assert(launch.scene_request(["editor","--engine"].extend(tail)).len==0,"preserve scripted launch")
+   }
+   assert(commands.id_for_chord("C-Shift-g")=="workspace-scene","scene binding")
+   for width in [240.0,480.0,1220.0] {
+      def bar=chrome.view_toolbar(width,["source","split","preview","scene"],180.0)
+      def rows=bar["rows"]
+      assert(float(rows[0][1])>=float(bar["tab_w"]) && rows[2][2]==rows[3][1] && rows[3][2]==width,"shared paint and hit bounds")
+      assert(width-float(rows[3][1])==(width>=600.0 ? 180.0 : 32.0),"compact scene control")
+   }
+   assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"mock backend")
+   def win=gfx.init_window(840,640,"Scene handoff")
+   defer { gfx.close_window() }
+   assets.open_project(root,model)
+   assert(assets.selected_file()==model,"scene browser reveals model")
+   assets.open_project(root)
+   assert(assets.selected_file()==model,"resume retains selection")
+   def host=files.create(files.request(["editor","--files",folder]),false)
+   defer { files.close(host) }
+   def tab=panes.current(host["state"],0)
+   def rows=finder.visible(tab,"",false,false,false)
+   assert(rows.len==1 && rows[0][1]==model,"single model")
+   sel.choose(tab,0)
+   def shortcut={"key":key.KEY_G,"mods":key.MOD_CONTROL|key.MOD_SHIFT,"action":1}
+   _=files.event(host,win,key.EVENT_KEY_PRESSED,shortcut,840.0,640.0)
+   assert(files.take_open(host)==model && files.take_editor_view(host)=="scene","Files opens selected model")
+   files.enable_sidebar(host)
+   files.set_editor_buffers(host,buffers,0,root)
+   files.preview(host,model)
+   _=files.event(host,win,key.EVENT_KEY_PRESSED,shortcut,840.0,640.0)
+   assert(files.take_editor_buffer(host)==1 && files.take_editor_view(host)=="scene" && files.take_open(host)=="","Quick Look reuses model tab")
+}
+exercise()
+print("EDITOR-SCENE-WORKSPACE-OK")
+NY
+}
+
+shape editor_sound_player {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags "--native-only -O0"
+  expect compile_and_run
+  expect_message "EDITOR-SOUND-PLAYER-OK"
+  source ny <<'NY'
+use core
+use core.os (env,file_read,file_write,file_remove,ticks,msleep)
+use core.os.fs as fs
+use core.os.subprocess (run_capture)
+use core.os.sound.source as source
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.editor.player as player
+use core.str as str
+
+fn settle(dict s) {
+   def deadline=ticks()+20000000000
+   while player.busy(s) {
+      assert(ticks()<deadline,"player worker timeout")
+      player.prepare(s)
+      msleep(1)
+   }
+}
+
+fn frame(dict s,f64 w=1000.0,f64 h=660.0) {
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   player.draw(s,0.0,0.0,w,h)
+   gui.end_frame()
+}
+
+fn exercise() {
+   def dir=str.strip(run_capture("mktemp",["-d"],nil,false).get("stdout",""))
+   assert(dir.len>1 && fs.is_dir(dir),"private fixture folder")
+   def long=dir+"/long.WAV",short=dir+"/short.wav",other=dir+"/ignored.txt",sub=dir+"/folder"
+   assert(is_ok(fs.make_dir(sub)) && is_ok(file_write(other,"not audio")),"browser fixtures")
+   def frames=8000*16
+   def ptr pcm=malloc(frames*4)
+   assert(!!pcm,"PCM allocation")
+   memset(pcm,0,frames*4)
+   store16(pcm,32768,2)
+   store16(pcm,16384,119999*4)
+   assert(source.write_wav(source.make_memory_source(pcm,frames*4,2,8000,16),long),"long PCM file")
+   assert(source.write_wav(source.make_memory_source(pcm,800*4,2,8000,16),short),"short PCM file")
+   free(pcm)
+   def s=player.create(dir)
+   defer {
+      player.close(s)
+      _=file_remove(long) _=file_remove(short) _=file_remove(other)
+      _=fs.remove_dir(sub) _=fs.remove_dir(dir)
+   }
+   assert(player.open(s,short) && player.open(s,long),"replace pending selection")
+   assert(!player.open(s,other),"reject non-audio filename")
+   settle(s)
+   assert(s["rows"].len==3 && s["rows"][0][2],"folder and two audio assets")
+   assert(s["file"]==long && s["error"]=="","latest sound wins")
+   def item=s["item"]
+   assert(item["frames"]==frames && item["wave_frames"]==120000 && item["rate"]==8000 && item["channels"]==2,
+      "full duration distinct from bounded waveform")
+   def peaks=item["peaks"]
+   assert(peaks.len==240 && peaks[0]==1.0 && peaks[239]==0.5 && peaks[1]==0.0,"both channels and final waveform frame")
+   frame(s)
+   assert(gui.accessibility_action("editor_player_browser::filter","set_value","short"),"filter control")
+   frame(s)
+   assert(s["filtered"].len==1 && s["filtered"][0][1]==short,"filter matches basename")
+   assert(gui.accessibility_action("editor_player_detail::position","set_value",15.5),"seek control")
+   frame(s)
+   assert(s["cursor"]==124000 && s["cursor"]>item["wave_frames"],"seek beyond analyzed waveform")
+   if env("NY_EDITOR_PLAYER_NULL_TEST")=="1" {
+      ;; Opt-in only: normal regression runs must never touch a real device.
+      assert(env("NY_AUDIO_BACKEND")=="alsa" && env("NY_AUDIO_ALSA_DEVICE")=="null","force isolated ALSA")
+      def config=file_read(env("ALSA_CONFIG_PATH"))
+      assert(is_ok(config) && unwrap(config)=="pcm.!null { type null }\npcm.!default { type null }\n","null-only ALSA configuration")
+      assert(gui.accessibility_action("editor_player_detail::play","activate"),"play from beyond preview")
+      frame(s)
+      assert(player.busy(s),"actual output worker started")
+      settle(s)
+      assert(s["error"]=="" && s["cursor"]==frames,"null playback reaches actual end of track")
+      print("EDITOR-SOUND-PLAYER-NULL-OK")
+      frame(s)
+   }
+   assert(gui.accessibility_action("editor_player_detail::rewind","activate"),"rewind control")
+   frame(s)
+   assert(s["cursor"]==0,"rewind")
+   assert(gui.accessibility_action("editor_player_browser::folder","set_value",sub),"folder address")
+   frame(s)
+   assert(gui.accessibility_action("editor_player_browser::go","activate"),"navigate folder")
+   frame(s)
+   settle(s)
+   assert(s["folder"]==sub && s["rows"].len==0,"folder navigation")
+   frame(s,480.0,800.0)
+   assert(gui.accessibility_action("editor_player_browser::root","activate"),"root at narrow width")
+   frame(s,480.0,800.0)
+   settle(s)
+   assert(s["folder"]==dir && s["rows"].len==3,"root navigation")
+   assert(player.open(s,short),"start another selection")
+   player.close(s)
+   assert(!player.busy(s),"close joins active workers")
+}
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,800,"Sound player"),"mock renderer")
+gui.set_headless_input(true)
+exercise()
+gfx.close_window()
+print("EDITOR-SOUND-PLAYER-OK")
+NY
+}
+
+shape editor-state-owner {
+  family "probe-suite"
+  generator "regression"
+  template ny-test-case
+  expect compile_and_run
+  timeout 180
+  flags_matrix "--native-only -O0"
+  expect_stdout "owned-editor-state-ok"
+  source ny <<'NY'
+use core
+struct EditorState { dict data }
+def EditorState editor_state = EditorState(borrow(dict(8)))
+mut dict values = borrow(editor_state.data)
+fn state_get(str name) any { values.get(name, nil) }
+values["counter"] = 0
+values["panel"] = dict(4)
+state_get("panel")["open"] = false
+values["items"] = [1, 2]
+fn advance() int {
+   values["counter"] = int(state_get("counter")) + 1
+   state_get("panel")["open"] = true
+   values["items"] = state_get("items").append(3)
+   0
+}
+advance()
+assert(int(state_get("counter")) == 1, "frame counter persistence")
+assert(state_get("panel").get("open", false), "nested state persistence")
+assert(state_get("items").len == 3, "list state persistence")
+assert(int(editor_state.data.get("counter", -1)) == 1, "owner sees updated state")
+print("owned-editor-state-ok")
+NY
+}
+
+shape editor-state-window-events {
+  family "probe-suite"
+  generator "regression"
+  template ny-test-case
+  expect compile_and_run
+  timeout 180
+  flags_matrix "--native-only -O0"
+  expect_stdout "editor-window-state-ok"
+  source ny <<'NY'
+use core
+use core.os.render as render
+use core.os.render.window as window
+struct EditorState { dict data }
+def EditorState editor_state = EditorState(borrow(dict(8)))
+mut dict values = borrow(editor_state.data)
+fn state_get(str name) any { borrow(values.get(name, nil)) }
+values["win"] = render.init_mock_surface(320, 240)
+assert(window.push_event(state_get("win"), window.EVENT_KEY_PRESSED, {"key": window.KEY_RIGHT, "mods": 0}), "push event")
+assert(window.push_event(state_get("win"), window.EVENT_KEY_PRESSED, {"key": window.KEY_DOWN, "mods": 0}), "push second event")
+assert(window.push_event(state_get("win"), window.EVENT_MOUSE_SCROLL, {"dy": -2.0}), "push scroll event")
+def event = window.check_event(window.get_win(state_get("win")))
+assert(window.event_type(event) == window.EVENT_KEY_PRESSED, "record-owned window event")
+assert(window.event_key_is(window.event_data(event), window.KEY_RIGHT), "first key")
+def second = window.check_event(window.get_win(state_get("win")))
+assert(window.event_key_is(window.event_data(second), window.KEY_DOWN), "second key")
+def third = window.check_event(window.get_win(state_get("win")))
+assert(window.event_type(third) == window.EVENT_MOUSE_SCROLL, "third event")
+assert(!window.check_event(window.get_win(state_get("win"))), "queue drained")
+print("editor-window-state-ok")
+NY
+}
+
+shape editor-utf8 {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "sys", "render", "unicode"]
+    ;; Cursor columns count code points (the unit str_slice uses); movement and
+  ;; deletion treat a base plus its combining marks, ZWJ emoji sequences and
+  ;; flag pairs as one character and never split UTF-8.
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0"
+  expect_stdout "EDITOR-UTF8-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render.viewer.editor as ed
+
+fn check(bool ok, str what) { assert(ok, what) }
+fn text(dict st) str { ed.join_lines(ed.current_lines(st)) }
+fn col(dict st) int { int(st.get("cursor_col", -1)) }
+fn setc(dict st, int line, int c) {
+   st["cursor_line"] = __box_i64(line)
+   st["cursor_col"] = __box_i64(c)
+}
+fn at_end(str s) dict {
+   mut st = ed.state([ed.buffer("u", "", s)])
+   setc(st, 0, str.utf8_len(s))
+   st
+}
+
+fn bs(str s) dict { ed.backspace(at_end(s)) }
+
+fn case_backspace() {
+   ;; Accented (2 bytes), CJK (3), emoji (4): one backspace, one character
+   def a = bs("café")
+   check(text(a) == "caf" && col(a) == 3, "backspace accented")
+   def b = bs("a中")
+   check(text(b) == "a" && col(b) == 1, "backspace cjk")
+   def c = bs("x😀")
+   check(text(c) == "x" && col(c) == 1, "backspace emoji")
+   ;; Combining mark, ZWJ family and flag pair stay with their base
+   check(text(bs("aé")) == "a", "backspace combining")
+   check(text(bs("-👨‍👩‍👧")) == "-", "backspace zwj sequence")
+   check(text(bs("-🇫🇷")) == "-", "backspace flag")
+   def d = bs("abc")
+   check(text(d) == "ab" && col(d) == 2, "ascii backspace")
+}
+
+fn case_delete() {
+   mut st = ed.state([ed.buffer("u", "", "ééz")])
+   setc(st, 0, 0)
+   st = ed.delete_char(st)
+   check(text(st) == "éz", "delete accented")
+   st = ed.delete_char(st)
+   check(text(st) == "z", "delete combining")
+}
+
+fn case_steps() {
+   def line = "aé中😀"
+   check(ed.char_next(line, 0) == 1 && ed.char_next(line, 1) == 2, "next ascii/2-byte")
+   check(ed.char_next(line, 2) == 3 && ed.char_next(line, 3) == 4, "next 3/4-byte")
+   check(ed.char_prev(line, 4) == 3 && ed.char_prev(line, 3) == 2, "prev 4/3-byte")
+   check(ed.char_prev(line, 2) == 1 && ed.char_prev(line, 1) == 0, "prev 2-byte/ascii")
+   check(ed.char_next("aéz", 1) == 3 && ed.char_prev("aéz", 3) == 1, "combining is one step")
+   mut st = ed.state([ed.buffer("u", "", line)])
+   setc(st, 0, 9)
+   st = ed.clamp_cursor(st)
+   check(col(st) == 4, "clamp to code points")
+   check(ed.line_delete_before("abé", 4) == "ab", "line_delete_before utf8")
+}
+
+fn case_insert() {
+   mut st = at_end("é")
+   st = ed.insert_text(st, "中x")
+   check(text(st) == "é中x" && col(st) == 3, "insert advances by code points")
+}
+
+case_backspace()
+case_delete()
+case_steps()
+case_insert()
+print("EDITOR-UTF8-OK")
+NY
+}
+
+shape editor_workspace_files {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "EDITOR-WORKSPACE-FILES-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read,file_write,file_remove,file_exists,pid,ticks)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.subprocess (run_capture)
+use core.math.hash as digest
+use core.os.render.viewer.editor as ed
+use core.os.render.viewer.editor.buffer.session as session
+use core.os.render.viewer.editor.buffer.history as history
+use core.os.render.viewer.editor.project.files as workspace
+
+fn write(str file,str text) {
+   assert(is_ok(file_write(file,text)),"write fixture "+file)
+}
+fn at(dict st,int i) dict { st.get("buffers")[i] }
+fn text_at(dict st,int i) str { ed.join_lines(at(st,i).get("lines")) }
+fn has_conflict(dict b) bool { to_str(b.get("workspace_conflict","")).len>0 }
+
+fn cleanup(str root) {
+   ;; Only the unique private test tree and its immediate subfolders.
+   for dir in ["src","renamed","src-extra"] {
+      def folder=path.join(root,dir)
+      for name in fs.list_dir(folder) { _=file_remove(path.join(folder,name)) }
+      _=fs.remove_dir(folder)
+   }
+   for name in fs.list_dir(root) { _=file_remove(path.join(root,name)) }
+   _=fs.remove_dir(root)
+}
+
+fn exercise() {
+   def root=path.join(path.temp_dir(),"ny-editor-workspace-"+to_str(pid())+"-"+to_str(ticks()))
+   assert(is_ok(fs.make_dir(root)),"private test root")
+   def dir=path.join(root,"src"), renamed=path.join(root,"renamed"), sibling=path.join(root,"src-extra")
+   assert(is_ok(fs.make_dir(dir)) && is_ok(fs.make_dir(sibling)),"nested source directories")
+   def clean=path.join(root,"clean.ny"), dirty=path.join(root,"dirty.ny")
+   def missing=path.join(root,"missing.ny"), moved=path.join(dir,"move.ny")
+   def keep=path.join(sibling,"keep.ny"), preview=path.join(dir,"preview.png")
+   def binary=path.join(root,"binary.png"), crlf=path.join(root,"windows.txt")
+   def recovered=path.join(root,"recovered.ny"), alias=path.join(root,"alias.ny")
+   def old=path.join(root,"old.ny"), fifo=path.join(root,"pipe")
+   defer { cleanup(root) }
+   write(clean,"long first line\nlong second line\nthird")
+   write(dirty,"disk version")
+   write(missing,"clean copy")
+   write(moved,"original descendant")
+   write(keep,"do not touch")
+   write(preview,"PNG fixture")
+   write(binary,"first preview")
+   write(crlf,"line one\r\nline two\r\n")
+   def scratch=ed.buffer("scratch","","keep scratch")
+   def output=ed.buffer("*diff*","","generated diff")
+   output["kind"]="diff"
+   output["readonly"]=true
+   output["source_path"]=clean
+   ;; Model an already-open normalized buffer. The pre-existing session
+   ;; reader's CRLF path is separate from the workspace helper being tested.
+   def windows_text=ed.buffer("windows.txt",crlf,"line one\nline two\n")
+   windows_text["kind"]=session.file_kind(crlf)
+   mut st=ed.state([session.read_buffer(clean),session.read_buffer(dirty),session.read_buffer(missing),
+      session.read_buffer(moved),session.read_buffer(keep),session.read_buffer(preview),
+      session.read_buffer(binary),windows_text,scratch,output])
+   st=ed.select_buffer(st,1)
+   st=ed.set_lines(st,["unsaved edit"])
+   st["cursor_line"]=0
+   st["cursor_col"]=5
+   st["scroll"]=0
+   at(st,0)["view_line"]=2
+   at(st,0)["view_col"]=4
+   at(st,0)["view_scroll"]=2
+   def hist=history.push(history.new(),st)
+   def enter=workspace.snapshot(st)
+   assert(enter.len==8 && enter[dirty].get("digest")==digest.sha256_hex("disk version"),
+      "actual disk fingerprints, not dirty contents or generated output")
+   assert(!at(st,1).contains("workspace_stamp"),"snapshot is pure")
+   def unchanged=workspace.reconcile(st,enter)
+   st=unchanged.get("st")
+   assert(!unchanged.get("changed") && unchanged.get("reloaded")==0 && unchanged.get("conflicts")==0,
+      "unchanged switch (including CRLF) leaves content alone: "+to_str(unchanged.get("message")))
+   assert(st.get("active")==1 && st.get("cursor_col")==5 && at(st,1).get("dirty") &&
+      text_at(st,1)=="unsaved edit" && text_at(st,8)=="keep scratch" && text_at(st,9)=="generated diff",
+      "dirty text, caret, scratch and output survive")
+   assert(workspace.save_guard(at(st,1))=="","unchanged dirty buffer can save")
+   def rebased=workspace.sync_history(hist,st)
+   assert(rebased.get("undo").len==1 &&
+      rebased.get("undo")[0].get("buffers")[1].get("workspace_stamp").get("digest")==enter[dirty].get("digest"),
+      "history metadata is rebased without discarding ordinary undo")
+
+   ;; A real same-size external write and a moved parent: no path guesses,
+   ;; no accidental prefix matching, and never write stale dirty text.
+   def before=workspace.snapshot(st)
+   write(clean,"x")
+   write(dirty,"new version!")
+   assert(is_ok(file_remove(missing)),"remove clean source")
+   assert(is_ok(fs.rename(dir,renamed)),"rename parent with open descendants")
+   write(binary,"changed preview")
+   write(crlf,"new\r\nline\r")
+   def back=workspace.reconcile(st,before)
+   st=back.get("st")
+   assert(back.get("changed") && back.get("conflicts")==4 && back.get("reloaded")==3,
+      "three reloads and four conflicts: "+to_str(back.get("message"))+" reloads="+to_str(back.get("reloaded")))
+   assert(text_at(st,0)=="x" && !at(st,0).get("dirty") && at(st,0).get("view_line")==0 &&
+      at(st,0).get("view_col")==1 && at(st,0).get("view_scroll")==0,"clean reload and per-tab clamping")
+   assert(st.get("active")==1 && st.get("cursor_col")==5 && text_at(st,1)=="unsaved edit" &&
+      at(st,1).get("dirty"),"dirty conflict preserves text and caret")
+   for i in [1,2,3,5] {
+      assert(has_conflict(at(st,i)) && workspace.save_guard(at(st,i))!="","guard stale source "+to_str(i))
+   }
+   assert(text_at(st,2)=="clean copy" && text_at(st,3)=="original descendant" &&
+      at(st,3).get("path")==moved && at(st,5).get("source_path")==preview,
+      "missing and moved buffers retained at original paths")
+   assert(text_at(st,4)=="do not touch" && !has_conflict(at(st,4)) &&
+      workspace.save_guard(at(st,4))=="","similarly named sibling is untouched")
+   assert(at(st,6).get("readonly") && at(st,6).get("kind")=="image" &&
+      at(st,6).get("source_path")==binary && !has_conflict(at(st,6)),
+      "changed preview reload keeps its source and readonly classification")
+   assert(text_at(st,7)=="new\nline\n" && at(st,7).get("lines").len==3,
+      "verified CRLF and lone CR reload without garbage or phantom lines")
+   assert(text_at(st,9)=="generated diff" && !has_conflict(at(st,9)),"diff output not replaced by source file")
+   assert(unwrap(file_read(dirty))=="new version!" && !file_exists(missing) && !file_exists(moved),
+      "reconciliation performs no disk writes or path recreation")
+   def cleared=workspace.sync_history(rebased,st,back.get("changed"))
+   assert(cleared.get("undo").len==0 && cleared.get("redo").len==0,"obsolete text history cannot restore stale paths")
+   assert(workspace.save_guard(at(st,1),path.join(root,"./dirty.ny"))!="","normalized destination cannot bypass guard")
+   def link=run_capture(["ln",dirty,alias],[],nil,false)
+   assert(link.get("code")==0 && workspace.save_guard(at(st,1),alias)!="","hardlink alias cannot bypass guard")
+   assert(workspace.save_guard(at(st,1),recovered)=="","different Save As destination allowed")
+   write(recovered,text_at(st,1))
+   mut saved=at(st,1)
+   saved["path"]=recovered
+   saved["source_path"]=recovered
+   saved["name"]="recovered.ny"
+   saved["dirty"]=false
+   saved=workspace.accept_saved(saved)
+   st.get("buffers")[1]=saved
+   assert(!has_conflict(saved) && workspace.save_guard(saved)=="" &&
+      unwrap(file_read(dirty))=="new version!","successful Save As resolves only recovered buffer")
+   ;; A subsequent ordinary save updates the verified baseline; the next
+   ;; switch must not mistake the Editor's own successful write for an edit.
+   saved["lines"]=["ordinary save"]
+   saved["dirty"]=true
+   assert(workspace.save_guard(saved)=="","same-path save allowed")
+   write(recovered,"ordinary save")
+   saved["dirty"]=false
+   saved=workspace.accept_saved(saved)
+   st.get("buffers")[1]=saved
+   assert(workspace.save_guard(saved)=="" && saved.get("workspace_stamp").get("digest")==digest.sha256_hex("ordinary save"),
+      "ordinary save advances the baseline")
+   write(recovered,"different now")
+   assert(workspace.save_guard(saved)!="" && workspace.save_guard(saved,recovered)!="",
+      "guard rechecks disk immediately before subsequent save")
+   assert(has_conflict(saved),"late write guard failure also marks conflict")
+   ;; Recreating the old pathname is not a resolution of the original conflict.
+   write(missing,"clean copy")
+   def again=workspace.reconcile(st,workspace.snapshot(st))
+   st=again.get("st")
+   assert(has_conflict(at(st,2)) && workspace.save_guard(at(st,2))!="",
+      "sticky missing conflict survives later recreation")
+
+   ;; A previously untracked clean file already changed before first
+   ;; entry must reload; a known dirty baseline guards pre-entry changes.
+   write(old,"many lines\nwith columns")
+   mut one=ed.state([session.read_buffer(old)])
+   one["cursor_line"]=1
+   one["cursor_col"]=5
+   one["scroll"]=1
+   one["sel_active"]=true
+   write(old,"z")
+   def first=workspace.reconcile(one,workspace.snapshot(one))
+   one=first.get("st")
+   assert(first.get("reloaded")==1 && text_at(one,0)=="z" && one.get("cursor_line")==0 &&
+      one.get("cursor_col")==1 && one.get("scroll")==0 && !one.get("sel_active"),
+      "first clean stale source reloads and active selection clamps")
+   one=ed.set_lines(one,["local edit"])
+   write(old,"new external")
+   def conflict=workspace.reconcile(one,workspace.snapshot(one))
+   assert(conflict.get("conflicts")==1 && text_at(conflict.get("st"),0)=="local edit",
+      "known dirty baseline detects modification before next workspace entry")
+
+   ;; Never block reading a named pipe substituted for a file.
+   assert(run_capture(["mkfifo",fifo],[],nil,false).get("code")==0,"named pipe")
+   def special=ed.state([ed.buffer("pipe",fifo,"unsaved")])
+   def unsafe=workspace.reconcile(special,workspace.snapshot(special))
+   assert(unsafe.get("conflicts")==1 && workspace.save_guard(at(unsafe.get("st"),0))!="",
+      "non-regular source fails closed without reading it")
+}
+
+#linux {
+   #if x86_64 || aarch64 { exercise() } #endif
+} #endif
+print("EDITOR-WORKSPACE-FILES-OK")
+NY
+}

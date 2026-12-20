@@ -8,8 +8,8 @@ use core.os.render.viewer.host.reuse as reuse
 
 fn enabled() bool {
    profile.env_toggle_cached("NY_UI_APP_FAST_DRAW",true) &&
-      profile.env_toggle_cached("NY_UI_GUI_IDLE_REUSE",true) &&
-      !profile.env_truthy_cached("NY_UI_DISABLE_GUI_IDLE_REUSE")
+   profile.env_toggle_cached("NY_UI_GUI_IDLE_REUSE",true) &&
+   !profile.env_truthy_cached("NY_UI_DISABLE_GUI_IDLE_REUSE")
 }
 
 fn create() dict {
@@ -42,10 +42,10 @@ fn prepare(dict state,int w,int h,list signature,bool busy=false,bool capture=fa
    ;; for one specific frame does not disable reuse for an entire benchmark.
    def capture_frame=profile.env_int_cached("NY_UI_FRAME_LOG_CAPTURE_FRAME",30,1,1000000)
    def diagnostic=profile.env_truthy_cached("NY_UI_FRAME_LOG") &&
-      profile.env_trim_cached("NY_UI_FRAME_LOG_CAPTURE")!="" && frames(state)+1==capture_frame
+   profile.env_trim_cached("NY_UI_FRAME_LOG_CAPTURE")!="" && frames(state)+1==capture_frame
    opts["capture_active"]=capture || diagnostic ||
-      (profile.env_truthy_cached("NYTRIX_UI_REPLAY") &&
-       profile.env_lower_cached("NYTRIX_UI_REPLAY_HASH")!="0")
+   (profile.env_truthy_cached("NYTRIX_UI_REPLAY") &&
+      profile.env_lower_cached("NYTRIX_UI_REPLAY_HASH")!="0")
 }
 
 fn present(dict state,any clear_color,any redraw) bool {

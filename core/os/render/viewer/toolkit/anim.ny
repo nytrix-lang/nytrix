@@ -175,20 +175,32 @@ fn set_now(dict a, str id, f64 v) dict {
 fn value(dict a, str id, f64 target, dict sp=dict(0)) f64 {
    "Current animated value for `id`, moved one frame toward `target`. The
    first request returns `target` directly."
-   def vals = a.get("vals", dict(32))
+   def any raw_vals = a.get("vals", nil)
+   if !is_dict(raw_vals) {
+      raw_vals = dict(32)
+      a["vals"] = raw_vals
+   }
+   def dict vals = raw_vals
    if !vals.contains(id) {
       vals[id] = [target, 0.0]
       return target
    }
-   def cur = vals.get(id, [target, 0.0])
+   def any cur = vals.get(id, nil)
+   if !is_list(cur) {
+      vals[id] = [target, 0.0]
+      return target
+   }
    def f64 pos = float(cur.get(0, target))
    def f64 vel = float(cur.get(1, 0.0))
    def f64 eps = float(a.get("eps", 0.01))
    if abs(pos - target) < eps && abs(vel) < eps {
-      vals[id] = [target, 0.0]
+      ;; Already settled: keep the stored slot, avoiding a fresh list each frame.
+      if pos != target || vel != 0.0 { vals[id] = [target, 0.0] }
       return target
    }
-   def nx = spring_step(sp.len > 0 ? sp : a.get("spring", spring()), pos, vel, target, float(a.get("dt", 0.0)))
+   def any stored_spring = sp.len > 0 ? sp : a.get("spring", nil)
+   def dict use_spring = is_dict(stored_spring) ? stored_spring : spring()
+   def nx = spring_step(use_spring, pos, vel, target, float(a.get("dt", 0.0)))
    vals[id] = nx
    a["busy"] = true
    float(nx.get(0, target))

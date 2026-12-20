@@ -913,9 +913,11 @@ static void skip_stmt(ny_parser_t *p) {
   }
   if (parse_kw(p, "case")) {
     parse_advance(p);
-    /* A case label ends at its colon, not at the following case. The old
+    /*
+     * A case label ends at its colon, not at the following case. The old
      * loop consumed ':' and then tried to parse the entire case body as
-     * an expression, getting stuck on its closing brace. */
+     * an expression, getting stuck on its closing brace.
+     */
     skip_expr(p);
     if (parse_accept(p, "..."))
       skip_expr(p);
@@ -2851,8 +2853,10 @@ static int parse_enum_body(ny_parser_t *p, ny_ctype_t *ty) {
     if (value > max_value)
       max_value = value;
     parser_note_define(p, name.start, name.len, value);
-    /* A negative enumerator is represented by its integer bit pattern in
-     * the extent evaluator. In particular, -1 must be followed by 0. */
+    /*
+     * A negative enumerator is represented by its integer bit pattern in
+     * the extent evaluator. In particular, -1 must be followed by 0.
+     */
     next_value = value + 1u;
     if (!parse_accept(p, ","))
       break;
@@ -4119,9 +4123,11 @@ int ny_parse_decl(ny_parser_t *p, ny_cdecl_t *out) {
   parser_record_lex_error(p);
   if (p->fatal_error)
     return -1;
-  /* The parameter array contains full aggregate type records for the
+  /*
+   * The parameter array contains full aggregate type records for the
    * maximum C arity. Only parse_params writes/reads its live prefix; do not
-   * clear hundreds of KiB of unused parameters for every declaration. */
+   * clear hundreds of KiB of unused parameters for every declaration.
+   */
   out->kind = NY_CDECL_VAR;
   out->flags = 0;
   out->name = cempty_tok();

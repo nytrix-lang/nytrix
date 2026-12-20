@@ -1,0 +1,552 @@
+shape ownership_resource_aggregate_inferred_move_use_after {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "aggregate", "inferred", "move", "use-after-move", "negative"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "linear resource 'original.left' is used after it was moved"
+  source ny <<'NY'
+use core
+
+@repr(c) linear struct File { int fd }
+@repr(c) struct ResourcePair { File left, int tag }
+
+fn transfer_then_read_source() int {
+  def ResourcePair original = ResourcePair(File(11), 7)
+  def transferred = original
+  def observed = original.left.fd
+  transferred.tag
+}
+
+transfer_then_read_source()
+NY
+}
+
+shape ownership_rule_resource_aggregate_move_negative {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "linear", "aggregate", "move"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "linear resource 'file' may be consumed at most once on every path"
+  source ny <<'NY'
+use core
+@repr(c) linear struct File { int fd }
+
+@consumes(file)
+fn consume_file(File file) int {
+  forget(file)
+  0
+}
+
+fn duplicate_aggregate_move() int {
+  def File file = File(7)
+  def pair = (file, 1)
+  consume_file(pair[0])
+  forget(file)
+  0
+}
+
+duplicate_aggregate_move()
+NY
+}
+
+shape ownership_rule_resource_aggregate_must_use_negative {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "linear", "aggregate"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "linear resource 'pair' must be consumed exactly once"
+  source ny <<'NY'
+use core
+@repr(c) linear struct File { int fd }
+
+fn lose_resource_in_tuple() int {
+  def File file = File(7)
+  def pair = (file, 1)
+  0
+}
+
+lose_resource_in_tuple()
+NY
+}
+
+shape ownership_resource_aggregate_partial_extraction_positive {
+  family "language/ownership"
+  generator "syntax"
+  features ["ownership", "resource", "linear", "aggregate", "partial-extraction", "positive"]
+  template ny-test-case
+  expect compile_and_run
+  expect_exit 0
+  flags "--ownership-strict --nyr-verify"
+  source ny <<'NY'
+use core
+@repr(c) linear struct File { int fd }
+@repr(c) struct Pair { File left, File right }
+
+@consumes(file)
+fn dispose(File file) int { forget(file) 0 }
+
+fn partial_extraction() int {
+  def Pair pair = Pair(File(1), File(2))
+  def File left = pair.left
+  dispose(left)
+  def File right = pair.right
+  dispose(right)
+  0
+}
+
+assert(partial_extraction() == 0, "each extracted resource is consumed")
+NY
+}
+
+shape resource_dynamic_list_double_extraction {
+  family "language/ownership"
+  generator "error"
+  features ["ownership", "resource", "linear", "list", "dynamic-index"]
+  template ny-compile-fail
+  expect compile_fail
+  flags_matrix "--ownership-strict --native-only; --ownership-strict --native-backend=llvm; --ownership-strict --wasm"
+  expect_message "linear resource 'files'"
+  source ny <<'NY'
+use core
+@repr(c) linear struct File { int fd }
+@consumes(file)
+fn dispose(File file) int { forget(file) 0 }
+fn run(int index) int {
+   def list<File> files = [File(7), File(8)]
+   def File first = files[index]
+   def File second = files[index]
+   dispose(first)
+   dispose(second)
+   forget(files)
+   0
+}
+run(0)
+NY
+}
+
+shape resource_dynamic_dict_double_extraction {
+  family "language/ownership"
+  generator "error"
+  features ["ownership", "resource", "linear", "dict", "dynamic-index"]
+  template ny-compile-fail
+  expect compile_fail
+  flags_matrix "--ownership-strict --native-only; --ownership-strict --native-backend=llvm; --ownership-strict --wasm"
+  expect_message "linear resource 'files'"
+  source ny <<'NY'
+use core
+@repr(c) linear struct File { int fd }
+@consumes(file)
+fn dispose(File file) int { forget(file) 0 }
+fn run(str key) int {
+   def dict<str, File> files = {"left": File(7), "right": File(8)}
+   def File first = files[key]
+   def File second = files[key]
+   dispose(first)
+   dispose(second)
+   forget(files)
+   0
+}
+run("left")
+NY
+}
+
+shape resource_nested_collection_owner_reuse {
+  family "language/ownership"
+  generator "error"
+  features ["ownership", "resource", "linear", "aggregate", "dynamic-index"]
+  template ny-compile-fail
+  expect compile_fail
+  flags_matrix "--ownership-strict --native-only; --ownership-strict --native-backend=llvm; --ownership-strict --wasm"
+  expect_message "linear resource 'holder.files'"
+  source ny <<'NY'
+use core
+@repr(c) linear struct File { int fd }
+type FileList = list<File>
+@repr(c) struct Holder { FileList files, int tag }
+@consumes(file)
+fn dispose(File file) int { forget(file) 0 }
+fn run(int index) int {
+   def Holder holder = Holder([File(7)], 3)
+   def File chosen = holder.files[index]
+   dispose(chosen)
+   forget(holder)
+   0
+}
+run(0)
+NY
+}
+
+shape resource_collection_scalar_reads_positive {
+  family "language/ownership"
+  generator "regression"
+  features ["ownership", "resource", "linear", "list", "dict", "positive"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--ownership-strict --native-only; --ownership-strict --native-backend=llvm"
+  source ny <<'NY'
+use core
+@repr(c) linear struct File { int fd }
+fn inspect(int index, str key) int {
+   def list<File> files = [File(7), File(8)]
+   def dict<str, File> entries = {"left": File(11)}
+   def fd = files[index].fd
+   def other = entries[key].fd
+   forget(files)
+   forget(entries)
+   fd + other
+}
+assert(inspect(1, "left") == 19, "scalar projections do not consume their collection")
+0
+NY
+}
+
+shape ownership_rule_resource_generic_aggregate_param_negative {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "linear", "generic", "aggregate"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "linear resource 'files' must be consumed exactly once"
+  source ny <<'NY'
+use core
+@repr(c) linear struct File { int fd }
+
+fn lose_resource_list(list<File> files) int {
+  0
+}
+
+fn lose_resource_dict(dict<int, File> files) int {
+  0
+}
+
+fn lose_resource_set(set<File> files) int {
+  0
+}
+
+fn lose_resource_tuple(tuple<File, int> files) int {
+  0
+}
+
+0
+NY
+}
+
+shape ownership_rule_affine_match_guard_double_consume {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "affine", "match", "guard"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "affine resource 'file' may be consumed at most once"
+  source ny <<'NY'
+use core
+
+@repr(c) affine struct File { int fd }
+
+@consumes(file)
+fn consume_file(File file) bool {
+  forget(file)
+  true
+}
+
+fn bad() int {
+  def File file = File(1)
+  match 0 {
+    0 if consume_file(file) -> {
+      consume_file(file)
+      1
+    }
+    _ -> 0
+  }
+}
+
+bad()
+NY
+}
+
+shape ownership_rule_resource_move_reassignment_positive {
+  family "language/ownership"
+  generator "syntax"
+  features ["ownership", "resource", "linear", "move", "positive"]
+  template ny-test-case
+  expect compile_and_run
+  flags "--ownership-strict"
+  source ny <<'NY'
+use core
+
+@repr(c) linear struct File { int fd }
+
+@consumes(file)
+fn close_file(File file) int {
+  forget(file)
+  0
+}
+
+fn replace_file() int {
+  mut File slot = File(3)
+  def File incoming = File(7)
+  close_file(slot)
+  slot = incoming
+  def fd = slot.fd
+  close_file(slot)
+  fd
+}
+
+assert(replace_file() == 7,
+       "a consumed linear slot can receive and consume a moved value")
+NY
+}
+
+shape ownership_rule_resource_overwrite_live_negative {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "linear", "move"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "linear resource 'slot' is overwritten before consumption"
+  source ny <<'NY'
+@repr(c) linear struct File { int fd }
+
+fn overwrite_live() int {
+  mut File slot = File(3)
+  slot = File(4)
+  forget(slot)
+  0
+}
+
+overwrite_live()
+NY
+}
+
+shape ownership_resource_partial_extraction_double_move {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "aggregate", "partial-move", "double-move", "negative"]
+  template ny-compile-fail
+  expect compile_fail
+  flags_matrix "--mode=safe --native-only; --mode=safe --native --run; --mode=safe --native-backend=llvm --jit --jit-engine=mcjit; --mode=safe --native-backend=llvm --jit --jit-engine=orc; --mode=safe --wasm"
+  expect_message "linear resource 'pair.left' may be consumed at most once"
+  source ny <<'NY'
+use core
+
+@repr(c) linear struct File { int fd }
+@repr(c) struct ResourcePair { File left, int tag }
+
+fn move_field_twice() int {
+  def ResourcePair pair = ResourcePair(File(11), 7)
+  def File first = pair.left
+  def File second = pair.left
+  forget(first)
+  forget(second)
+  0
+}
+
+move_field_twice()
+NY
+}
+
+shape ownership_resource_partial_extraction_positive {
+  family "language/ownership"
+  generator "syntax"
+  features ["ownership", "resource", "linear", "aggregate", "partial-move", "positive"]
+  template ny-test-case
+  expect compile_and_run
+  flags "--ownership-strict --nyr-verify"
+  source ny <<'NY'
+use core
+
+@repr(c) linear struct File { int fd }
+@repr(c) struct ResourcePair { File left, File right, int tag }
+
+fn consume_fields() int {
+  def pair = ResourcePair(File(11), File(22), 7)
+  def File left = pair.left
+  forget(left)
+  def File right = pair.right
+  forget(right)
+  pair.tag
+}
+
+assert(consume_fields() == 7,
+       "each resource field can move and discharge independently")
+NY
+}
+
+shape ownership_resource_partial_extraction_use_after_move {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "aggregate", "partial-move", "use-after-move", "negative"]
+  template ny-compile-fail
+  expect compile_fail
+  flags_matrix "--mode=safe --native-only; --mode=safe --native --run; --mode=safe --native-backend=llvm --jit --jit-engine=mcjit; --mode=safe --native-backend=llvm --jit --jit-engine=orc; --mode=safe --wasm"
+  expect_message "linear resource 'pair.left' is used after it was moved"
+  source ny <<'NY'
+use core
+
+@repr(c) linear struct File { int fd }
+@repr(c) struct ResourcePair { File left, int tag }
+
+fn use_moved_field() int {
+  def ResourcePair pair = ResourcePair(File(11), 7)
+  def File left = pair.left
+  forget(left)
+  pair.left.fd
+}
+
+use_moved_field()
+NY
+}
+
+shape ownership_rule_resource_qualifier_positive {
+  family "language/ownership"
+  generator "syntax"
+  features ["ownership", "resource", "linear", "positive"]
+  template ny-test-case
+  expect compile_and_run
+  flags "--ownership-strict"
+  source ny <<'NY'
+@repr(c) linear struct File { int fd }
+@repr(c) affine struct Socket { int fd }
+
+fn read_fd(File file) int {
+  def fd = file.fd
+  forget(file)
+  fd
+}
+
+fn optional_fd(bool read, Socket socket) int {
+  if read {
+    def fd = socket.fd
+    forget(socket)
+    fd
+  } else { 0 }
+}
+
+fn local_fd() int {
+  def File file = File(19)
+  def fd = file.fd
+  forget(file)
+  fd
+}
+
+fn make_file() File {
+  File(23)
+}
+
+fn factory_fd() int {
+  def file = make_file()
+  def fd = file.fd
+  forget(file)
+  fd
+}
+
+fn moved_fd() int {
+  def File first = File(29)
+  def File second = first
+  def fd = second.fd
+  forget(second)
+  fd
+}
+
+@consumes(first, second)
+fn consume_pair(File first, File second) int {
+  forget(first)
+  forget(second)
+  0
+}
+
+fn move_pair() int {
+  def File first = File(41)
+  def File second = File(43)
+  consume_pair(first, second)
+}
+
+assert(read_fd(File(11)) == 11, "linear parameter is consumed once")
+assert(optional_fd(false, Socket(13)) == 0,
+       "affine parameter may be unused")
+assert(optional_fd(true, Socket(17)) == 17,
+       "affine parameter may be consumed once")
+assert(local_fd() == 19, "a local linear resource is consumed once")
+assert(factory_fd() == 23, "a factory result keeps its linear qualifier")
+assert(moved_fd() == 29, "a local resource is transferred to its destination")
+assert(move_pair() == 0, "a call may consume multiple resource parameters")
+NY
+}
+
+shape ownership_rule_resource_wrapper_positive {
+  family "language/ownership"
+  generator "syntax"
+  features ["ownership", "resource", "linear", "wrapper", "positive"]
+  template ny-test-case
+  expect compile_and_run
+  flags "--ownership-strict"
+  source ny <<'NY'
+@repr(c) linear struct File { int fd }
+@repr(c) struct Holder { File file }
+enum MaybeFile<T> { Some(T file), None }
+
+fn consume_holder(Holder holder) int {
+  def fd = holder.file.fd
+  forget(holder)
+  fd
+}
+
+fn make_maybe_file() MaybeFile<File> {
+  MaybeFile.Some(File(37))
+}
+
+fn consume_maybe_file(MaybeFile<File> file) int {
+  def result = match file {
+    MaybeFile.Some(value) -> 1
+    MaybeFile.None -> 0
+  }
+  result
+}
+
+fn consume_tuple_resource() int {
+  def File file = File(41)
+  def pair = (file, 1)
+  forget(pair)
+  0
+}
+
+@consumes(files)
+fn consume_file_list(list<File> files) int {
+  forget(files)
+  0
+}
+
+@consumes(files)
+fn consume_file_dict(dict<int, File> files) int {
+  forget(files)
+  0
+}
+
+@consumes(files)
+fn consume_file_set(set<File> files) int {
+  forget(files)
+  0
+}
+
+
+assert(consume_holder(Holder(File(53))) == 53,
+       "nested resource fields keep their scalar ABI through an inferred local")
+assert(consume_maybe_file(make_maybe_file()) == 1,
+       "enum wrappers inherit linear resource use")
+assert(consume_tuple_resource() == 0,
+       "tuples inherit and discharge contained linear resources")
+assert(consume_file_list([File(43)]) == 0,
+       "generic collections inherit contained linear resources")
+assert(consume_file_dict({1: File(47)}) == 0,
+       "generic dictionaries inherit contained linear resources")
+NY
+}

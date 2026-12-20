@@ -1,0 +1,65 @@
+shape wycheproof_chacha20_poly1305_full_vectors {
+  suite "native"
+  family "net"
+  generator "deterministic"
+  features [crypto chacha20-poly1305 wycheproof]
+  timeout 120
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.parse.data.json (json_decode)
+use core.math.cipher.symmetric.poly1305 (v_chacha20_poly1305_encrypt, v_chacha20_poly1305_decrypt)
+
+def path="etc/assets/dict/crypto/wycheproof/chacha20_poly1305_test.json"
+def parsed=json_decode(unwrap(file_read(path)))
+assert(parsed.get("algorithm","")=="CHACHA20-POLY1305","load pinned Wycheproof ChaCha20-Poly1305 vectors")
+def groups=parsed.get("testGroups",[])
+mut valid_count=0
+mut invalid_count=0
+mut failures=[]
+mut group_index=0
+while group_index<groups.len {
+   def tests=groups.get(group_index,{}).get("tests",[])
+   mut test_index=0
+   while test_index<tests.len {
+      def test=tests.get(test_index,{})
+      def key=to_str(test.get("key","")).unhex()
+      def iv=to_str(test.get("iv","")).unhex()
+      def aad=to_str(test.get("aad","")).unhex()
+      def msg=to_str(test.get("msg","")).unhex()
+      def ct=to_str(test.get("ct","")).unhex()
+      def tag=to_str(test.get("tag","")).unhex()
+      def result=to_str(test.get("result",""))
+      def opened=v_chacha20_poly1305_decrypt(key,iv,aad,ct,tag)
+      if result=="valid" {
+         valid_count+=1
+         if !opened.get("ok",false) || opened.get("pt",[])!=msg {
+            failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" valid decrypt")
+         } else {
+            def sealed=v_chacha20_poly1305_encrypt(key,iv,aad,msg)
+            if !sealed.get("ok",false) || sealed.get("ct",[])!=ct || sealed.get("tag",[])!=tag {
+               failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" valid encrypt")
+            }
+         }
+      } elif result=="invalid" {
+         invalid_count+=1
+         if opened.get("ok",false) {
+            failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" invalid decrypt accepted")
+         }
+      } else {
+         failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" unknown result")
+      }
+      test_index+=1
+   }
+   group_index+=1
+}
+if failures.len>0 {
+   mut i=0
+   while i<failures.len { print("Wycheproof ChaCha20-Poly1305 failure: "+to_str(failures.get(i,""))) i+=1 }
+}
+assert(valid_count==256 && invalid_count==69,"execute all pinned ChaCha20-Poly1305 vectors")
+assert(failures.len==0,"ChaCha20-Poly1305 Wycheproof KAT and rejection vectors pass")
+print("Wycheproof ChaCha20-Poly1305 passed "+to_str(valid_count+invalid_count)+" vectors")
+NY
+}

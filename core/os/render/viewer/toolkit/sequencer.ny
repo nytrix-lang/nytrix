@@ -8,11 +8,15 @@ use core.os.render.viewer.toolkit.gui as gui
 use core.os.render.viewer.toolkit.graph as graph
 
 fn _min(int a,int b) int { a<b ? a : b }
+
 fn _max(int a,int b) int { a>b ? a : b }
+
 fn _clamp(int a,int lo,int hi) int { a<lo ? lo : (a>hi ? hi : a) }
+
 fn _round(f64 x) int { x>=0.0 ? int(x+0.5) : int(x-0.5) }
 
 fn span(str id,str label,int start,int end) dict { {"id":id,"label":label,"start":start,"end":end} }
+
 fn row(str label,list ranges=[]) dict { {"label":label,"ranges":ranges} }
 
 fn valid(list rows,int first,int last) bool {
@@ -91,6 +95,7 @@ fn _hit_style() dict {
 }
 
 fn _px(f64 x,f64 w,int a,int b,int frame) f64 { x+w*float(frame-a)/float(b-a) }
+
 fn _frame(f64 x,f64 w,int a,int b,f64 px) int { _round(float(a)+(px-x)*float(b-a)/w) }
 
 fn _select(dict state,int lane,str id) {

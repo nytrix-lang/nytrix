@@ -1,0 +1,270 @@
+shape ownership_borrow_capture_aggregate_branch {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "negative", "borrow", "closure", "aggregate", "branch"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "a second-class borrow cannot be captured by a closure"
+  source ny <<'NY'
+use core
+
+@effects(all)
+fn bad(int x, bool choose) {
+  def ref = &x
+  mut list holder = [x]
+  if choose { holder = [ref] }
+  def later = fn() { holder }
+  later()
+}
+
+bad(1, true)
+NY
+}
+
+shape ownership_borrow_capture_aggregate_positive {
+  family "language/ownership"
+  generator "syntax"
+  features ["ownership", "borrow", "closure", "aggregate", "provenance"]
+  template ny-test-case
+  expect compile_and_run
+  flags "--ownership-strict --native-only"
+  source ny <<'NY'
+use core
+
+fn good(int x) int {
+  def holder = [x]
+  def later = fn() { holder[0] }
+  later()
+  0
+}
+
+assert(good(7) == 0, "non-borrowing aggregate captures remain valid")
+NY
+}
+
+shape ownership_borrow_capture_aggregate {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "negative", "borrow", "closure", "aggregate"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "a second-class borrow cannot be captured by a closure"
+  source ny <<'NY'
+use core
+
+@effects(all)
+fn bad(int x) {
+  def ref = &x
+  def holder = [ref]
+  def later = fn() { holder }
+  later()
+}
+
+bad(1)
+NY
+}
+
+shape ownership_rule_borrow_capture_closure {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "negative", "borrow", "closure"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "a second-class borrow cannot be captured by a closure"
+  source ny <<'NY'
+use core
+
+fn bad(int x) {
+  def ref = &x
+  def later = fn() { ref }
+  later()
+}
+
+bad(1)
+NY
+}
+
+shape ownership_rule_borrow_capture_escaping_closure {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "negative", "borrow", "closure", "escape"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "a second-class borrow cannot be captured by a closure"
+  source ny <<'NY'
+use core
+
+fn make(int x) {
+  def ref = &x
+  return fn() { ref }
+}
+
+def saved = make(1)
+saved()
+NY
+}
+
+shape ownership_rule_borrow_capture_match_expression_positive {
+  family "runtime/ownership"
+  generator "regression"
+  features ["ownership", "positive", "borrow", "closure", "match"]
+  template ny-test-case
+  expect compile_and_run
+  flags "--ownership-strict --nyr-verify"
+  source ny <<'NY'
+use core
+
+@effects(all)
+fn good(int value) int {
+  def borrowed = &value
+  def delayed = match true {
+    true -> fn() { value }
+    _ -> fn() { 0 }
+  }
+  borrowed
+  value
+}
+
+assert(good(7) == 7, "closure in a match expression without borrow capture")
+NY
+}
+
+shape ownership_rule_borrow_capture_match_expression {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "negative", "borrow", "closure", "match"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "a second-class borrow cannot be captured by a closure"
+  source ny <<'NY'
+use core
+
+@effects(all)
+fn bad(int value) int {
+  def borrowed = &value
+  def delayed = match true {
+    true -> fn() { borrowed }
+    _ -> fn() { 0 }
+  }
+  delayed()
+}
+
+bad(1)
+NY
+}
+
+shape ownership_rule_borrow_return_contract_positive {
+  family "language/ownership"
+  generator "syntax"
+  features ["ownership", "borrow", "return", "positive"]
+  template ny-test-case
+  expect compile_and_run
+  flags "--ownership-strict"
+  source ny <<'NY'
+use core
+
+@returns_borrow(x)
+fn identity_borrow(any x) any {
+  def ref = &x
+  return ref
+}
+
+@returns_borrow(x)
+fn choose_borrow(bool choose_left, any x) any {
+  def ref = &x
+  if choose_left {
+    ref = &x
+  } else {
+    ref = &x
+  }
+  return ref
+}
+
+@returns_borrow(x)
+fn choose_borrow_match(int arm, any x) any {
+  def ref = &x
+  match arm {
+    0 -> { ref = &x }
+    _ -> { ref = &x }
+  }
+  return ref
+}
+
+def int value = 42
+def ref = identity_borrow(value)
+assert(ref == value, "borrow aliases its source")
+def ref_from_branch = choose_borrow(true, value)
+assert(ref_from_branch == value, "matching branch sources preserve borrow contract")
+def ref_from_match = choose_borrow_match(1, value)
+assert(ref_from_match == value, "matching match sources preserve borrow contract")
+NY
+}
+
+shape ownership_rule_borrow_return_without_contract {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "negative", "borrow", "return"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "returning a borrow requires @returns_borrow(param)"
+  source ny <<'NY'
+use core
+
+fn bad(int x) {
+  def ref = &x
+  return ref
+}
+
+bad(1)
+NY
+}
+
+shape ownership_rule_borrow_store_collection {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "negative", "borrow", "collection"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "a second-class borrow cannot be stored in a collection"
+  source ny <<'NY'
+use core
+
+fn bad(int x) {
+  mut list xs = []
+  xs.append(&x)
+  xs
+}
+
+bad(1)
+NY
+}
+
+shape ownership_rule_borrow_store_field {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "negative", "borrow", "field"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "a second-class borrow cannot be stored in a field"
+  source ny <<'NY'
+use core
+
+@repr(c) struct BorrowField { ptr value }
+
+fn bad(int x) {
+  def ptr box = malloc(__layout_size("BorrowField"))
+  store_layout_field(box, "BorrowField", "value", &x)
+  free(box)
+}
+
+bad(1)
+NY
+}

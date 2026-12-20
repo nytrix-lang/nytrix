@@ -20,6 +20,10 @@ module core.math.smt(z3_available, z3_version, z3_version_str,
    z3_bvudiv, z3_bvsdiv, z3_bvurem, z3_bvsrem, z3_bvule, z3_bvult,
    z3_bvuge, z3_bvugt, z3_bvsle, z3_bvslt, z3_bvsge, z3_bvsgt, z3_ite,
    z3_solver_assert, z3_solver_check, z3_solver_check_assumptions, z3_model_eval_u64,
+   z3_solver_push, z3_solver_pop, z3_solver_reset, z3_model_eval_int, z3_const_decl,
+   z3_mk_not, z3_mk_neq, z3_int_lt, z3_int_gt, z3_int_to_bv, z3_bv_to_uint, z3_bv_to_sint,
+   z3_bvnand, z3_bvnor, z3_bvxnor, z3_bvcomp, z3_bvredand, z3_bvredor, z3_bvsmod,
+   z3_bvrotl, z3_bvrotr,
    z3_tactic_new, z3_tactic_del, z3_tactic_and_then, z3_tactic_try_for,
    z3_tactic_using_params, z3_solver_new_from_tactic,
    SAT, UNSAT, UNKNOWN, global_param_set, global_timeout_ms,
@@ -78,6 +82,18 @@ fn _native_solver_store(any solver, dict state) any {
    if !_native_solver_registered(solver) { return false }
    _native_solver_registry = _native_solver_registry.set(_native_solver_key(solver), state)
    solver
+}
+
+fn _native_touch_query(dict solver) dict {
+   "Bump the query revision so cached model/result checks are invalidated."
+   solver.set("_query_version",int(solver.get("_query_version",0))+1).
+      delete("_check_version")
+}
+
+fn _native_invalidate_query(dict solver) dict {
+   "Bump the query revision and clear the visible result/model after a reset."
+   _native_touch_query(solver).set("result","unknown").
+      set("model",dict()).set("visited",0)
 }
 
 fn _native_tactic(any tactic) bool {
@@ -139,7 +155,7 @@ fn _native_direct_command_head(str command) str {
       if c == 9 || c == 10 || c == 13 || c == 32 || c == 41 { break }
       end += 1
    }
-   slice(command,start,end,1)
+   str._substr(command,start,end)
 }
 
 fn _native_direct_split_commands(str script) dict {
@@ -187,7 +203,7 @@ fn _native_direct_split_commands(str script) dict {
          if depth < 0 { return {"ok":false,"reason":"unbalanced_parenthesis"} }
          i += 1
          if depth == 0 {
-            def command = slice(script,start,i,1)
+            def command = str._substr(script,start,i)
             def head = _native_direct_command_head(command)
             if head != "set-info" && head != "set-option" {
                commands = commands.append(command)
@@ -265,71 +281,130 @@ fn z3_eval_smtlib2(str script, int timeout_ms=0) dict {
       return {"ok":false,"reason":to_str(split.get("reason","smt_parse_failed")),
          "output":"","backend":"nytrix-native"}
    }
+   def commands = split.get("commands",[])
+   ;; Reassemble the filtered command list and parse it once. Parsing each
+   ;; command separately re-tokenizes declarations and creates substantial
+   ;; overhead on ordinary SMT-LIB benchmarks.
+   mut str_builder = str.Builder(max(64,script.len))
+   mut int command_index = 0
+   while command_index < commands.len {
+      str_builder = str.builder_append(str_builder,to_str(commands[command_index]))
+      str_builder = str.builder_append(str_builder,"\n")
+      command_index += 1
+   }
+   def filtered = str.builder_to_str(str_builder)
+   str.builder_free(str_builder)
+   def parsed = parse_smtlib(filtered)
+   if !parsed.get("ok",false) {
+      return {"ok":false,"reason":to_str(parsed.get("reason","smt_parse_failed")),
+         "output":"","backend":"nytrix-native"}
+   }
    mut declarations = dict()
    mut list<dict> scope_stack = []
    mut list<dict> assertion_exprs = []
+   mut list<any> assertion_nodes = []
    mut solver = native_solver_new(_native_direct_budget(timeout_ms))
-   def commands = split.get("commands",[])
    mut output = ""
-   mut i = 0
-   while i < commands.len {
-      mut prefix = ""
-      mut p = 0
-      while p < scope_stack.len {
-         prefix += "(push 1)"
-         p += 1
-      }
-      def parsed = parse_smtlib(prefix + to_str(commands[i]),declarations)
-      if !parsed.get("ok",false) {
-         return {"ok":false,"reason":to_str(parsed.get("reason","smt_parse_failed")),
-            "output":output,"backend":"nytrix-native"}
-      }
-      declarations = parsed.get("declarations",declarations)
-      def actions = parsed.get("actions",[])
-      if actions.len > 0 {
-         def action = actions[actions.len - 1]
-         def op = to_str(action.get("op",""))
-         if op == "declare" {
-            ;; Unconstrained declarations belong to the solver's model, too.
-            ;; Register their variables without restricting the solution set.
-            def declared = action.get("expr",dict())
-            solver = solver_assert_expr(solver,
-               expr_eq(declared,declared))
-         } elif op == "assert" {
-            def expr = action.get("expr",dict())
-            assertion_exprs = assertion_exprs.append(expr)
-            solver = solver_assert_expr(solver,expr)
-         } elif op == "push" {
-            mut int level = 0
-            def levels = int(action.get("levels",1))
-            while level < levels {
-               scope_stack = scope_stack.append({
-                     "declarations":_native_direct_copy_map(declarations),
-                     "assertions":assertion_exprs.len})
-               level += 1
-            }
-         } elif op == "pop" {
-            def levels = int(action.get("levels",1))
-            if levels < 0 || levels > scope_stack.len {
-               solver = solver.set("error","scope_underflow")
-            } else if levels > 0 {
-               mut snapshot = dict()
-               mut int n = 0
-               while n < levels {
-                  snapshot = scope_stack[scope_stack.len - 1]
-                  scope_stack = scope_stack.slice(0,scope_stack.len - 1)
-                  n += 1
-               }
-               declarations = snapshot.get("declarations",dict())
-               assertion_exprs = assertion_exprs.slice(0,
-                  int(snapshot.get("assertions",0)))
-               solver = _native_direct_rebuild(declarations,assertion_exprs,timeout_ms)
-            }
-         } elif op == "assumptions" {
-            solver = native_solver_check_assumptions(solver,action.get("exprs",[]))
-            if output.len > 0 { output += "\n" }
-            output += to_str(solver.get("result","unknown"))
+   def actions = parsed.get("actions",[])
+   mut int i = 0
+   while i < actions.len {
+      def action = actions[i]
+      def op = to_str(action.get("op",""))
+      if op == "declare" {
+         def symbol = to_str(action.get("name",""))
+         def declared = action.get("expr",dict())
+         declarations = declarations.set(symbol,declared)
+         ;; Unconstrained declarations belong to the solver's model, too.
+         ;; Register their variables without restricting the solution set.
+         solver = solver_assert_expr(solver,expr_eq(declared,declared))
+      } elif op == "assert" {
+         def expr = action.get("expr",dict())
+         assertion_exprs = assertion_exprs.append(expr)
+         assertion_nodes = assertion_nodes.append(action.get("node",nil))
+         solver = solver_assert_expr(solver,expr)
+      } elif op == "push" {
+         mut int level = 0
+         def levels = int(action.get("levels",1))
+         while level < levels {
+            scope_stack = scope_stack.append({
+                  "declarations":_native_direct_copy_map(declarations),
+                  "assertions":assertion_exprs.len})
+            level += 1
          }
+      } elif op == "pop" {
+         def levels = int(action.get("levels",1))
+         if levels < 0 || levels > scope_stack.len {
+            solver = solver.set("error","scope_underflow")
+         } else if levels > 0 {
+            mut snapshot = dict()
+            mut int n = 0
+            while n < levels {
+               snapshot = scope_stack[scope_stack.len - 1]
+               scope_stack = scope_stack.slice(0,scope_stack.len - 1)
+               n += 1
+            }
+            declarations = snapshot.get("declarations",dict())
+            def keep_assertions = int(snapshot.get("assertions",0))
+            assertion_exprs = assertion_exprs.slice(0,keep_assertions)
+            assertion_nodes = assertion_nodes.slice(0,keep_assertions)
+            solver = _native_direct_rebuild(declarations,assertion_exprs,timeout_ms)
+         }
+      } elif op == "assumptions" {
+         solver = native_solver_check_assumptions(solver,action.get("exprs",[]))
+         if output.len > 0 { output += "\n" }
+         output += to_str(solver.get("result","unknown"))
+      } elif op == "get_model" {
+         if to_str(solver.get("result","unknown"))=="sat" {
+            if output.len > 0 { output += "\n" }
+            output += _smt_model_string(declarations,solver.get("model",dict()))
+         }
+      } elif op == "get_value" {
+         if to_str(solver.get("result","unknown"))=="sat" {
+            def model=solver.get("model",dict())
+            def terms=action.get("exprs",[])
+            def rendered=action.get("terms",[])
+            mut str line="("
+            mut int term_index=0
+            while term_index<terms.len {
+               def expression=terms[term_index]
+               def evaluated=expr_eval(expression,model)
+               mut str value_text="?"
+               if evaluated.get("known",false) && !evaluated.contains("error") {
+                  value_text=_smt_format_value(expression,evaluated.get("value",0))
+               }
+               if term_index>0 { line=line+" " }
+               line=line+"("+to_str(rendered[term_index])+" "+value_text+")"
+               term_index+=1
+            }
+            line=line+")"
+            if output.len > 0 { output += "\n" }
+            output += line
+         }
+      } elif op == "get_assertions" {
+         mut str line="("
+         mut int assertion_index=0
+         while assertion_index<assertion_nodes.len {
+            if assertion_index>0 { line=line+"\n " }
+            line=line+_smt_render_node(assertion_nodes[assertion_index])
+            assertion_index+=1
+         }
+         line=line+")"
+         if output.len > 0 { output += "\n" }
+         output += line
+      } elif op == "echo" {
+         if output.len > 0 { output += "\n" }
+         output += to_str(action.get("text",""))
+      } elif op == "reset_assertions" {
+         assertion_exprs = []
+         assertion_nodes = []
+         scope_stack = []
+         solver = _native_direct_rebuild(declarations,[],timeout_ms)
+      } elif op == "reset" {
+         declarations = dict()
+         assertion_exprs = []
+         assertion_nodes = []
+         scope_stack = []
+         solver = native_solver_new(_native_direct_budget(timeout_ms))
       }
       if solver.contains("error") {
          return {"ok":false,"reason":to_str(solver.get("error","solver_error")),
@@ -500,6 +575,48 @@ fn z3_solver_new_from_tactic(any ctx, any tactic) any {
 fn z3_solver_del(any ctx, any solver) any { _native_ctx(ctx) ? solver_del(ctx, solver) : nil }
 
 fn z3_solver_from_string(any ctx, any solver, str script) any { _native_ctx(ctx) ? solver_from_string(ctx, solver, script) : false }
+
+fn z3_solver_push(any ctx, any solver) any { _native_ctx(ctx) ? solver_push(ctx, solver) : nil }
+
+fn z3_solver_pop(any ctx, any solver, any levels=1) any { _native_ctx(ctx) ? solver_pop(ctx, solver, levels) : nil }
+
+fn z3_solver_reset(any ctx, any solver) any { _native_ctx(ctx) ? solver_reset(ctx, solver) : nil }
+
+fn z3_model_eval_int(any ctx, any solver, any expression) any { _native_ctx(ctx) ? model_eval_int(ctx, solver, expression) : nil }
+
+fn z3_const_decl(any ctx, any ast) any { _native_ctx(ctx) ? const_decl(ctx, ast) : nil }
+
+fn z3_mk_not(any ctx, any value) any { _native_ctx(ctx) ? mk_not(ctx, value) : _native_compat_expr(ctx) }
+
+fn z3_mk_neq(any ctx, any left, any right) any { _native_ctx(ctx) ? mk_neq(ctx, left, right) : _native_compat_expr(ctx) }
+
+fn z3_int_lt(any ctx, any left, any right) any { _native_ctx(ctx) ? int_lt(ctx, left, right) : _native_compat_expr(ctx) }
+
+fn z3_int_gt(any ctx, any left, any right) any { _native_ctx(ctx) ? int_gt(ctx, left, right) : _native_compat_expr(ctx) }
+
+fn z3_int_to_bv(any ctx, any bits, any value) any { _native_ctx(ctx) ? int_to_bv(ctx, bits, value) : _native_compat_expr(ctx) }
+
+fn z3_bv_to_uint(any ctx, any value) any { _native_ctx(ctx) ? bv_to_uint(ctx, value) : _native_compat_expr(ctx) }
+
+fn z3_bv_to_sint(any ctx, any value) any { _native_ctx(ctx) ? bv_to_sint(ctx, value) : _native_compat_expr(ctx) }
+
+fn z3_bvnand(any ctx, any left, any right) any { _native_ctx(ctx) ? bvnand(ctx, left, right) : _native_compat_expr(ctx) }
+
+fn z3_bvnor(any ctx, any left, any right) any { _native_ctx(ctx) ? bvnor(ctx, left, right) : _native_compat_expr(ctx) }
+
+fn z3_bvxnor(any ctx, any left, any right) any { _native_ctx(ctx) ? bvxnor(ctx, left, right) : _native_compat_expr(ctx) }
+
+fn z3_bvcomp(any ctx, any left, any right) any { _native_ctx(ctx) ? bvcomp(ctx, left, right) : _native_compat_expr(ctx) }
+
+fn z3_bvredand(any ctx, any value) any { _native_ctx(ctx) ? bvredand(ctx, value) : _native_compat_expr(ctx) }
+
+fn z3_bvredor(any ctx, any value) any { _native_ctx(ctx) ? bvredor(ctx, value) : _native_compat_expr(ctx) }
+
+fn z3_bvsmod(any ctx, any left, any right) any { _native_ctx(ctx) ? bvsmod(ctx, left, right) : _native_compat_expr(ctx) }
+
+fn z3_bvrotl(any ctx, any left, any shift, any bits) any { _native_ctx(ctx) ? bvrotl(ctx, left, shift, bits) : _native_compat_expr(ctx) }
+
+fn z3_bvrotr(any ctx, any left, any shift, any bits) any { _native_ctx(ctx) ? bvrotr(ctx, left, shift, bits) : _native_compat_expr(ctx) }
 
 fn _native_compat_expr(any ctx) dict { expr_unsupported("native_context_required") }
 
@@ -1278,7 +1395,7 @@ fn _native_small_qfbv_sat(dict state,list<dict> expressions) dict {
    if names.len!=1 { return {"supported":false} }
    def bits=int(vars.get(to_str(names[0]),0))
    if bits<=0 || bits>12 { return {"supported":false} }
-   def checked=native_solver_check(state)
+   def checked=_solver_check_inner(state)
    def result=to_str(checked.get("result","unknown"))
    if result=="sat" {
       def model=checked.get("model",dict())
@@ -1295,10 +1412,38 @@ fn _native_small_qfbv_sat(dict state,list<dict> expressions) dict {
    {"supported":true,"state":checked.set("_solver_backend","nytrix-native-finite-qfbv")}
 }
 
+fn _native_expr_has_wide_div(dict expression,int depth) bool {
+   if depth>128 || !is_dict(expression) { return false }
+   def kind=to_str(expression.get("kind",""))
+   if (kind=="udiv"||kind=="urem"||kind=="sdiv"||kind=="srem") &&
+   int(expression.get("bits",0))>32 {
+      return true
+   }
+   if expression.contains("left") &&
+   _native_expr_has_wide_div(expression.get("left",dict()),depth+1) { return true }
+   if expression.contains("right") &&
+   _native_expr_has_wide_div(expression.get("right",dict()),depth+1) { return true }
+   if expression.contains("value") &&
+   _native_expr_has_wide_div(expression.get("value",dict()),depth+1) { return true }
+   if expression.contains("condition") &&
+   _native_expr_has_wide_div(expression.get("condition",dict()),depth+1) { return true }
+   if expression.contains("when_true") &&
+   _native_expr_has_wide_div(expression.get("when_true",dict()),depth+1) { return true }
+   if expression.contains("when_false") &&
+   _native_expr_has_wide_div(expression.get("when_false",dict()),depth+1) { return true }
+   false
+}
+
 fn _native_boolean_sat(dict state,list<dict> extra=[]) dict {
    "Use native CDCL bit-blasting for supported Boolean and QF_BV formulas."
    if state.contains("error") { return {"supported":false} }
    def constraints=state.get("constraints",{"n":0})
+   ;; Explicit tiny budgets with top-level Boolean disjunctions retain the
+   ;; legacy bounded branching path so UNKNOWN still reports the branch limit.
+   if int(state.get("max_assignments",1000000))<=16 &&
+   _solver_find_bool_or(constraints)>=0 {
+      return {"supported":false}
+   }
    def count=int(constraints.get("n",0))
    mut list<dict> expressions=[]
    mut int i=0
@@ -1325,6 +1470,15 @@ fn _native_boolean_sat(dict state,list<dict> extra=[]) dict {
       expressions=expressions.append(expression)
       i+=1
    }
+   ;; Wide division/remainder bit-blasting grows large; the legacy interval
+   ;; propagation engine solves those formulas directly and much faster.
+   i=0
+   while i<expressions.len {
+      if _native_expr_has_wide_div(expressions[i],0) {
+         return {"supported":false}
+      }
+      i+=1
+   }
    if extra.len==0 {
       def finite=_native_small_qfbv_sat(state,expressions)
       if finite.get("supported",false) { return finite }
@@ -1335,9 +1489,22 @@ fn _native_boolean_sat(dict state,list<dict> extra=[]) dict {
    to_str(solved.get("status","unknown"))=="unknown" {
       return {"supported":false}
    }
-   def result_state=state.set("result",solved.get("status","unknown"))
-   .set("model",solved.get("model",dict()))
-   .set("visited",int(solved.get("decisions",0))+int(solved.get("conflicts",0)))
+   def status=to_str(solved.get("status","unknown"))
+   def visited_count=status=="unsat"?int(solved.get("decisions",0)):
+      int(solved.get("decisions",0))+int(solved.get("conflicts",0))
+   mut model=dict_clone(solved.get("model",dict()))
+   if status=="sat" {
+      def names=state.get("vars",dict()).keys()
+      mut int vi=0
+      while vi<names.len {
+         def vname=to_str(names[vi])
+         if !model.contains(vname) { model=model.set(vname,0) }
+         vi+=1
+      }
+   }
+   def result_state=state.set("result",status)
+   .set("model",model)
+   .set("visited",visited_count)
    .set("reason","").set("_solver_backend","nytrix-native-sat")
    {"supported":true,"state":result_state}
 }
@@ -1346,17 +1513,22 @@ fn solver_check_result(any ctx, any s) int {
    "Return SAT(1), UNSAT(-1), or UNKNOWN(0) for solver `s`."
    if !_native_ctx(ctx) || !_native_solver_registered(s) { return UNKNOWN }
    def current=_native_solver_state(s)
-   def boolean_result=_native_boolean_sat(current)
-   if boolean_result.get("supported",false) {
-      def checked=boolean_result.get("state",current)
-      _native_solver_store(s,checked)
-      def status=to_str(checked.get("result","unknown"))
-      return status=="sat"?SAT:(status=="unsat"?UNSAT:UNKNOWN)
+   def pending_assumptions=current.get("assumptions",[]).len>0
+   if !pending_assumptions &&
+   int(current.get("_check_version",-1))==int(current.get("_query_version",0)) {
+      def cached_status=to_str(current.get("result","unknown"))
+      return cached_status=="sat"?SAT:(cached_status=="unsat"?UNSAT:UNKNOWN)
    }
-   def checked = native_solver_check(current)
-   _native_solver_store(s, checked)
-   to_str(checked.get("result", "")) == "sat" ? SAT :
-   (to_str(checked.get("result", "")) == "unsat" ? UNSAT : UNKNOWN)
+   mut checked=native_solver_check(current)
+   if pending_assumptions {
+      checked=checked.delete("_check_version")
+   } else {
+      checked=checked.set("_check_version",
+         int(checked.get("_query_version",0)))
+   }
+   _native_solver_store(s,checked)
+   def status=to_str(checked.get("result",""))
+   status=="sat"?SAT:(status=="unsat"?UNSAT:UNKNOWN)
 }
 
 fn solver_check_assumptions(any ctx,any s,list assumptions) int {
@@ -1377,13 +1549,13 @@ fn solver_check_assumptions(any ctx,any s,list assumptions) int {
    if assumptions_are_dicts {
       def boolean_result=_native_boolean_sat(current,boolean_assumptions)
       if boolean_result.get("supported",false) {
-         def checked=boolean_result.get("state",current)
+         def checked=boolean_result.get("state",current).delete("_check_version")
          _native_solver_store(s,checked)
          def status=to_str(checked.get("result","unknown"))
          return status=="sat"?SAT:(status=="unsat"?UNSAT:UNKNOWN)
       }
    }
-   def checked=native_solver_check_assumptions(current,assumptions)
+   def checked=native_solver_check_assumptions(current,assumptions).delete("_check_version")
    _native_solver_store(s,checked)
    to_str(checked.get("result",""))=="sat"?SAT:
    (to_str(checked.get("result",""))=="unsat"?UNSAT:UNKNOWN)
@@ -1610,10 +1782,16 @@ fn solver_assert_bytes_ascii_range(any ctx, any solver, list xs, any lo=32, any 
 
 fn _bv_shift(any ctx, any shift, any bits) any { bv_u64(ctx, int(shift) % int(bits), bits) }
 
+fn _bv_rotation_amount(any shift, any bits) int {
+   def width = int(bits)
+   if width <= 0 { return 0 }
+   big.bigint_to_int(big.bigint_mod(nt.Z(shift), big.bigint_from_int(width)))
+}
+
 fn bvrotl(any ctx, any a, any shift, any bits) any {
    "Rotate bitvector `a` left by constant `shift` within `bits` bits."
-   if _native_ctx(ctx) { return expr_rol(a, expr_bv_const(int(bits), shift)) }
-   def s = int(shift) % int(bits)
+   def s = _bv_rotation_amount(shift, bits)
+   if _native_ctx(ctx) { return expr_rol(a, expr_bv_const(int(bits), s)) }
    if s == 0 { return a }
    def left = bvshl(ctx, a, _bv_shift(ctx, s, bits))
    def right = bvlshr(ctx, a, _bv_shift(ctx, int(bits) - s, bits))
@@ -1622,8 +1800,8 @@ fn bvrotl(any ctx, any a, any shift, any bits) any {
 
 fn bvrotr(any ctx, any a, any shift, any bits) any {
    "Rotate bitvector `a` right by constant `shift` within `bits` bits."
-   if _native_ctx(ctx) { return expr_ror(a, expr_bv_const(int(bits), shift)) }
-   def s = int(shift) % int(bits)
+   def s = _bv_rotation_amount(shift, bits)
+   if _native_ctx(ctx) { return expr_ror(a, expr_bv_const(int(bits), s)) }
    if s == 0 { return a }
    def right = bvlshr(ctx, a, _bv_shift(ctx, s, bits))
    def left = bvshl(ctx, a, _bv_shift(ctx, int(bits) - s, bits))
@@ -1936,7 +2114,7 @@ fn solve_qf_bv_ascii(str script, str prefix, int n) any {
 fn native_solver_new(int max_assignments=1000000) dict {
    {"native": true, "vars": dict(), "int_vars": dict(), "bool_vars":dict(), "constraints": {"n": 0},
       "declarations":dict(),"scopes":[],"assumptions":[],"max_assignments": max(1, max_assignments),
-      "result": "unknown", "model": dict(), "visited": 0}
+      "_query_version":0,"result": "unknown", "model": dict(), "visited": 0}
 }
 
 fn expr_bv_const(int bits, any value) dict {
@@ -2354,7 +2532,8 @@ fn _solver_assert_expr_inner(dict solver, dict expression, int depth=0) dict {
 }
 
 fn solver_assert_expr(dict solver, dict expression) dict {
-   _solver_assert_expr_inner(solver,expression)
+   def asserted=_solver_assert_expr_inner(solver,expression)
+   asserted.contains("error") ? asserted : _native_invalidate_query(asserted)
 }
 
 fn solver_scope_push(dict solver) dict {
@@ -2366,7 +2545,7 @@ fn solver_scope_push(dict solver) dict {
       "bool_vars":dict_clone(solver.get("bool_vars",dict())),
       "declarations":dict_clone(solver.get("declarations",dict()))}
    def scopes = solver.get("scopes",[]).append(snapshot)
-   solver.set("scopes",scopes).set("result","unknown").set("model",dict())
+   _native_invalidate_query(solver.set("scopes",scopes))
 }
 
 fn solver_scope_pop(dict solver, int levels=1) dict {
@@ -2394,12 +2573,12 @@ fn solver_scope_pop(dict solver, int levels=1) dict {
       set("bool_vars",snapshot.get("bool_vars",dict())).
       set("declarations",snapshot.get("declarations",dict()))
    }
-   restored
+   _native_invalidate_query(restored)
 }
 
 fn native_solver_reset(dict solver) dict {
-   solver.delete("error").set("constraints",{"n":0}).set("scopes",[]).
-   set("assumptions",[]).set("result","unknown").set("model",dict()).set("visited",0)
+   _native_invalidate_query(solver.delete("error").set("constraints",{"n":0}).
+      set("scopes",[]).set("assumptions",[]))
 }
 
 fn bv_var(dict solver, str name, int bits) dict {
@@ -2408,7 +2587,7 @@ fn bv_var(dict solver, str name, int bits) dict {
    }
    mut vars = solver.get("vars", dict())
    vars = vars.set(name, bits)
-   solver.set("vars", vars)
+   _native_invalidate_query(solver.set("vars", vars))
 }
 
 fn _add_constraint(dict solver, str kind, str name, int a, int b) dict {
@@ -2418,9 +2597,7 @@ fn _add_constraint(dict solver, str kind, str name, int a, int b) dict {
    def record = {"kind": kind, "name": name, "a": a, "b": b}
    constraints = constraints.set("c" + to_str(n), record)
    constraints = constraints.set("n", n + 1)
-   mut out = solver
-   out = out.set("constraints", constraints)
-   out
+   _native_invalidate_query(solver.set("constraints", constraints))
 }
 
 fn assert_eq(dict solver, str name, int value) dict {
@@ -2482,7 +2659,7 @@ fn _add_global(dict solver, str kind, str prefix, int count, int value) dict {
    def record = {"kind": kind, "name": prefix, "a": count, "b": value}
    constraints = constraints.set("c" + to_str(n), record)
    constraints = constraints.set("n", n + 1)
-   solver.set("constraints", constraints)
+   _native_invalidate_query(solver.set("constraints", constraints))
 }
 
 fn assert_sum8(dict solver, str prefix, int count, int value) dict {
@@ -2504,7 +2681,7 @@ fn _add_binary(dict solver, str kind, str left, str right, int result=0) dict {
    def record = {"kind": kind, "name": left, "other": right, "a": 0, "b": result}
    constraints = constraints.set("c" + to_str(n), record)
    constraints = constraints.set("n", n + 1)
-   solver.set("constraints", constraints)
+   _native_invalidate_query(solver.set("constraints", constraints))
 }
 
 fn assert_var_eq(dict solver, str left, str right) dict {
@@ -3050,38 +3227,52 @@ fn _expr_eval(dict expression, dict model, int depth=0) dict {
    {"known": true, "value": value & mask}
 }
 
-fn _smt_is_space(int c) bool {
-   c == 9 || c == 10 || c == 13 || c == 32
-}
-
 fn _smt_tokenize(str script) dict {
+   "Tokenize SMT-LIB text with an inlined delimiter scan for speed."
    mut list<str> tokens = []
    mut int i = 0
-   while i < script.len {
-      def c = load8(script, i)
-      if _smt_is_space(c) { i += 1 }
-      elif c == 59 {
-         while i < script.len && load8(script, i) != 10 { i += 1 }
-      } elif c == 40 || c == 41 {
-         tokens = tokens.append(str.chr(c))
+   def n = script.len
+   while i < n {
+      def c = load8(script,i)
+      if c == 32 || c == 10 || c == 9 || c == 13 {
+         i += 1
+      } elif c == 59 {
+         while i < n && load8(script,i) != 10 { i += 1 }
+      } elif c == 40 {
+         tokens = tokens.append("(")
+         i += 1
+      } elif c == 41 {
+         tokens = tokens.append(")")
          i += 1
       } elif c == 34 {
-         return {"ok":false,"reason":"string_literals_unsupported"}
+         def start = i
+         i += 1
+         mut bool closed = false
+         while i < n && !closed {
+            if load8(script,i) == 34 {
+               if i + 1 < n && load8(script,i + 1) == 34 { i += 2 }
+               else { i += 1 closed = true }
+            } else { i += 1 }
+         }
+         if !closed { return {"ok":false,"reason":"unterminated_string_literal"} }
+         tokens = tokens.append(str._substr(script,start,i))
       } elif c == 124 {
          def start = i + 1
          i += 1
-         while i < script.len && load8(script, i) != 124 { i += 1 }
-         if i >= script.len { return {"ok":false,"reason":"unterminated_quoted_symbol"} }
-         tokens = tokens.append(str.str_slice(script, start, i))
+         while i < n && load8(script,i) != 124 { i += 1 }
+         if i >= n { return {"ok":false,"reason":"unterminated_quoted_symbol"} }
+         tokens = tokens.append(str._substr(script,start,i))
          i += 1
       } else {
          def start = i
-         while i < script.len && !_smt_is_space(load8(script, i)) &&
-         load8(script, i) != 40 && load8(script, i) != 41 && load8(script, i) != 59 {
+         i += 1
+         while i < n {
+            def d = load8(script,i)
+            if d == 32 || d == 10 || d == 9 || d == 13 ||
+            d == 40 || d == 41 || d == 59 { break }
             i += 1
          }
-         if start == i { return {"ok":false,"reason":"invalid_token"} }
-         tokens = tokens.append(str.str_slice(script, start, i))
+         tokens = tokens.append(str._substr(script,start,i))
       }
    }
    {"ok":true,"tokens":tokens}
@@ -3199,14 +3390,17 @@ fn _smt_apply_binary(str op, dict left, dict right) dict {
 }
 
 fn _smt_compile_atom(str token, dict declarations) dict {
+   if token.len > 0 && load8(token,0) == 34 {
+      return expr_unsupported("string_literals_unsupported")
+   }
    if token == "true" { return expr_bool_const(true) }
    if token == "false" { return expr_bool_const(false) }
    if declarations.contains(token) { return declarations.get(token,dict()) }
    if str.startswith(token,"#x") {
-      return expr_bv_hex((token.len - 2) * 4, str.str_slice(token,2,token.len))
+      return expr_bv_hex((token.len - 2) * 4, str._substr(token,2,token.len))
    }
    if str.startswith(token,"#b") {
-      def digits = str.str_slice(token,2,token.len)
+      def digits = str._substr(token,2,token.len)
       mut bigint value = big.bigint_from_int(0)
       mut int i = 0
       while i < digits.len {
@@ -3227,7 +3421,7 @@ fn _smt_compile(any node, dict declarations, int depth=0) dict {
    if is_str(node) { return _smt_compile_atom(to_str(node),declarations) }
    if !is_list(node) || node.len == 0 { return expr_unsupported("invalid_smt_term") }
    if node[0] == "_" && node.len == 3 && str.startswith(to_str(node[1]),"bv") {
-      def number = _smt_decimal(str.str_slice(to_str(node[1]),2,to_str(node[1]).len))
+      def number = _smt_decimal(str._substr(to_str(node[1]),2,to_str(node[1]).len))
       def width = _smt_decimal(to_str(node[2]))
       if !number.get("ok",false) || !width.get("ok",false) {
          return expr_unsupported("invalid_bitvector_literal")
@@ -3238,7 +3432,8 @@ fn _smt_compile(any node, dict declarations, int depth=0) dict {
    if is_list(op_node) {
       if !is_list(op_node) || op_node.len < 2 { return expr_unsupported("invalid_indexed_operator") }
       def indexed_op = to_str(op_node[1])
-      if indexed_op == "int_to_bv" && op_node.len == 3 && node.len == 2 {
+      if (indexed_op == "int_to_bv" || indexed_op == "int2bv") &&
+      op_node.len == 3 && node.len == 2 {
          def width = _smt_decimal(to_str(op_node[2]))
          if !width.get("ok", false) { return expr_unsupported("invalid_int_to_bv_width") }
          return expr_int_to_bv(big.bigint_to_int(width.get("value", 0)),
@@ -3261,14 +3456,16 @@ fn _smt_compile(any node, dict declarations, int depth=0) dict {
       if (indexed_op == "rotate_left" || indexed_op == "rotate_right") &&
       op_node.len == 3 && node.len == 2 {
          def value = _smt_compile(node[1],declarations,depth+1)
+         if value.get("kind","") == "error" { return value }
          def amount = _smt_decimal(to_str(op_node[2]))
          if !amount.get("ok",false) { return expr_unsupported("invalid_rotation_amount") }
          def bits = int(value.get("bits",0))
          def shift = big.bigint_to_int(amount.get("value",0))
-         if bits <= 0 || shift < 0 || shift >= bits {
+         if bits <= 0 || shift < 0 {
             return expr_unsupported("rotation_amount_out_of_range")
          }
-         def shift_expr = expr_bv_const(bits,shift)
+         ;; SMT-LIB indexed rotations reduce the amount modulo the bit width.
+         def shift_expr = expr_bv_const(bits,shift % bits)
          return indexed_op == "rotate_left" ? expr_rol(value,shift_expr) : expr_ror(value,shift_expr)
       }
       if indexed_op == "repeat" && op_node.len == 3 && node.len == 2 {
@@ -3314,10 +3511,10 @@ fn _smt_compile(any node, dict declarations, int depth=0) dict {
       }
       return _smt_compile(node[2],local,depth+1)
    }
-   if op == "ubv_to_int" || op == "sbv_to_int" {
+   if op == "ubv_to_int" || op == "bv2nat" || op == "sbv_to_int" {
       if node.len != 2 { return expr_unsupported("invalid_unary_arity_" + op) }
       def value = _smt_compile(node[1], declarations, depth + 1)
-      return op == "ubv_to_int" ? expr_bv_to_uint(value) : expr_bv_to_sint(value)
+      return op == "sbv_to_int" ? expr_bv_to_sint(value) : expr_bv_to_uint(value)
    }
    if op == "not" || op == "bvnot" || op == "bvneg" || op == "bvredand" ||
    op == "bvredor" || op == "-" {
@@ -3394,6 +3591,84 @@ fn _smt_compile(any node, dict declarations, int depth=0) dict {
       _smt_compile(node[2],declarations,depth+1))
 }
 
+fn _smt_render_node(any node,int depth=0) str {
+   if depth>128 { return "..." }
+   if is_list(node) {
+      mut str out="("
+      mut int i=0
+      while i<node.len {
+         if i>0 { out=out+" " }
+         out=out+_smt_render_node(node[i],depth+1)
+         i+=1
+      }
+      return out+")"
+   }
+   return to_str(node)
+}
+
+fn _smt_format_value(dict expression,any value) str {
+   def sort=to_str(expression.get("sort","bv"))
+   if sort=="bool" {
+      def text=to_str(value)
+      return text=="true"?"true":(text=="false"?"false":(int(value)!=0?"true":"false"))
+   }
+   def bits=int(expression.get("bits",0))
+   if sort=="bv"&&bits>0&&bits<=4096 {
+      def raw=nt.Z(value)
+      mut str digits=""
+      mut int i=bits-1
+      while i>=0 {
+         def bit=big.bigint_and(big.bigint_rshift(raw,i),big.bigint_from_int(1))
+         digits=digits+(big.bigint_eq(bit,big.bigint_from_int(0))?"0":"1")
+         i-=1
+      }
+      return "#b"+digits
+   }
+   to_str(value)
+}
+
+fn _smt_string_value(str token) str {
+   "Decode an SMT-LIB string token, including doubled-quote escapes."
+   mut out = str.Builder(max(0,token.len))
+   mut int i = 1
+   def limit = token.len - 1
+   while i < limit {
+      def c = load8(token,i)
+      if c == 34 && i + 1 < limit && load8(token,i + 1) == 34 {
+         out = str.builder_append(out,str.chr(34))
+         i += 2
+      } else {
+         out = str.builder_append(out,str.chr(c))
+         i += 1
+      }
+   }
+   def text = str.builder_to_str(out)
+   str.builder_free(out)
+   text
+}
+
+fn _smt_model_string(dict declarations,dict model) str {
+   mut str out="(model"
+   def names=declarations.keys()
+   mut int i=0
+   while i<names.len {
+      def name=to_str(names[i])
+      def expression=declarations.get(name,dict())
+      def sort=to_str(expression.get("sort","bv"))
+      if model.contains(name) && (sort=="bool"||sort=="bv"||sort=="int") {
+         mut str sort_text="Int"
+         if sort=="bool" { sort_text="Bool" }
+         elif sort=="bv" {
+            sort_text="(_ BitVec "+to_str(int(expression.get("bits",0)))+")"
+         }
+         out=out+"\n  (define-fun "+name+" () "+sort_text+" "+
+            _smt_format_value(expression,model.get(name,0))+")"
+      }
+      i+=1
+   }
+   return out+"\n)"
+}
+
 fn parse_smtlib(str script, dict initial_declarations=dict()) dict {
    def tokenized = _smt_tokenize(script)
    if !tokenized.get("ok",false) { return tokenized }
@@ -3402,8 +3677,7 @@ fn parse_smtlib(str script, dict initial_declarations=dict()) dict {
    mut dict declarations = initial_declarations
    mut list<dict> expressions = []
    mut list<dict> actions = []
-   mut list<int> expression_scopes = []
-   mut list<dict> declaration_scopes = []
+   mut list<dict> scope_stack = []
    mut int command_count = 0
    while cursor < tokens.len {
       def parsed = _smt_parse_node(tokens,cursor)
@@ -3445,7 +3719,8 @@ fn parse_smtlib(str script, dict initial_declarations=dict()) dict {
             return {"ok":false,"reason":"asserted_expression_must_be_boolean"}
          }
          expressions = expressions.append(expression)
-         actions = actions.append({"op":"assert","expr":expression})
+         actions = actions.append({"op":"assert","expr":expression,
+            "node":command[1]})
       } elif (name == "push" || name == "pop") && command.len <= 2 {
          mut int levels = 1
          if command.len == 2 {
@@ -3457,25 +3732,25 @@ fn parse_smtlib(str script, dict initial_declarations=dict()) dict {
          if name == "push" {
             mut int i = 0
             while i < levels {
-               expression_scopes = expression_scopes.append(expressions.len)
-               declaration_scopes = declaration_scopes.append(dict_clone(declarations))
+               scope_stack = scope_stack.append({
+                     "expressions":expressions.len,
+                     "declarations":dict_clone(declarations)})
                i += 1
             }
             actions = actions.append({"op":"push","levels":levels})
          } else {
-            if levels > expression_scopes.len {
+            if levels > scope_stack.len {
                return {"ok":false,"reason":"scope_underflow"}
             }
             if levels > 0 {
-               def keep = expression_scopes.len - levels
-               def expr_count = expression_scopes[keep]
-               declarations = declaration_scopes[keep]
-               mut list<int> scopes_left = []
-               mut list<dict> declarations_left = []
+               def keep = scope_stack.len - levels
+               def snapshot = scope_stack[keep]
+               def expr_count = int(snapshot.get("expressions",0))
+               declarations = snapshot.get("declarations",dict())
+               mut list<dict> scopes_left = []
                mut int i = 0
                while i < keep {
-                  scopes_left = scopes_left.append(expression_scopes[i])
-                  declarations_left=declarations_left.append(declaration_scopes[i])
+                  scopes_left = scopes_left.append(scope_stack[i])
                   i += 1
                }
                mut list<dict> expressions_left = []
@@ -3484,8 +3759,7 @@ fn parse_smtlib(str script, dict initial_declarations=dict()) dict {
                   expressions_left = expressions_left.append(expressions[i])
                   i += 1
                }
-               expression_scopes = scopes_left
-               declaration_scopes = declarations_left
+               scope_stack = scopes_left
                expressions = expressions_left
             }
             actions = actions.append({"op":"pop","levels":levels})
@@ -3505,8 +3779,40 @@ fn parse_smtlib(str script, dict initial_declarations=dict()) dict {
          actions = actions.append({"op":"assumptions","exprs":assumptions})
       } elif name == "check-sat" && command.len == 1 {
          actions = actions.append({"op":"assumptions","exprs":[]})
+      } elif name == "get-value" && command.len == 2 && is_list(command[1]) {
+         mut list<dict> terms = []
+         mut list<str> rendered = []
+         mut int i = 0
+         while i < command[1].len {
+            def expression = _smt_compile(command[1][i],declarations)
+            if expression.get("kind","") == "error" {
+               return {"ok":false,"reason":expression.get("reason","invalid_get_value_term")}
+            }
+            terms = terms.append(expression)
+            rendered = rendered.append(_smt_render_node(command[1][i]))
+            i += 1
+         }
+         actions = actions.append({"op":"get_value","exprs":terms,"terms":rendered})
+      } elif name == "get-model" && command.len == 1 {
+         actions = actions.append({"op":"get_model"})
+      } elif name == "get-assertions" && command.len == 1 {
+         actions = actions.append({"op":"get_assertions"})
+      } elif name == "echo" && command.len == 2 && is_str(command[1]) &&
+      command[1].len >= 2 && load8(command[1],0) == 34 &&
+      load8(command[1],command[1].len - 1) == 34 {
+         actions = actions.append({"op":"echo",
+            "text":_smt_string_value(to_str(command[1]))})
+      } elif name == "reset-assertions" && command.len == 1 {
+         expressions = []
+         scope_stack = []
+         actions = actions.append({"op":"reset_assertions"})
+      } elif name == "reset" && command.len == 1 {
+         declarations = dict()
+         expressions = []
+         scope_stack = []
+         actions = actions.append({"op":"reset"})
       } elif name == "set-logic" || name == "set-option" || name == "set-info" ||
-      name == "get-model" || name == "exit" {
+      name == "exit" {
          0
       } else { return {"ok":false,"reason":"unsupported_smt_command_" + name} }
       command_count += 1
@@ -3531,7 +3837,7 @@ fn native_solver_from_string(dict solver, str script) dict {
          if out.contains("error") { return out }
          mut dict declarations=out.get("declarations",dict())
          declarations=declarations.set(symbol,expression)
-         out=out.set("declarations",declarations)
+         out=_native_invalidate_query(out.set("declarations",declarations))
       } elif op == "push" {
          mut int level=0
          while level<int(action.get("levels",1)) {
@@ -3541,7 +3847,18 @@ fn native_solver_from_string(dict solver, str script) dict {
       }
       elif op == "pop" { out = solver_scope_pop(out,int(action.get("levels",1))) }
       elif op == "assert" { out = solver_assert_expr(out,action.get("expr",dict())) }
-      elif op == "assumptions" { out = out.set("assumptions",action.get("exprs",[])) }
+      elif op == "assumptions" {
+         out=_native_invalidate_query(out.set("assumptions",action.get("exprs",[])))
+      }
+      elif op == "reset_assertions" {
+         out=_native_invalidate_query(out.set("constraints",{"n":0}).
+            set("assumptions",[]).set("scopes",[]))
+      } elif op == "reset" {
+         out=_native_invalidate_query(out.set("constraints",{"n":0}).
+            set("assumptions",[]).set("scopes",[]).
+            set("declarations",dict()).set("vars",dict()).
+            set("int_vars",dict()).set("bool_vars",dict()))
+      }
       if out.contains("error") { return out }
       i += 1
    }
@@ -4116,7 +4433,17 @@ fn _expr_require_value(dict domains, dict expression, int target, int depth=0) d
    if depth > 128 { return domains.set("_unsat", true) }
    def kind = to_str(expression.get("kind", ""))
    def bits = int(expression.get("bits", 0))
-   if bits <= 0 || bits > 62 { return domains.set("_unsat", true) }
+   if bits > 62 {
+      def known = _expr_eval(expression, dict())
+      if known.get("known", false) && !known.contains("error") {
+         def modulus = big.bigint_lshift(big.bigint_from_int(1), bits)
+         def actual = nt.mod(nt.Z(known.get("value", 0)), modulus)
+         def wanted = nt.mod(nt.Z(target), modulus)
+         return big.bigint_eq(actual, wanted) ? domains : domains.set("_unsat", true)
+      }
+      return domains.set("_unsat", true)
+   }
+   if bits <= 0 { return domains.set("_unsat", true) }
    def mask = (1 << bits) - 1
    def wanted = target & mask
    if kind == "ite" {
@@ -6034,7 +6361,16 @@ fn _solver_check_inner(dict solver) dict {
 
 fn native_solver_check(dict solver) dict {
    def assumptions = solver.get("assumptions", [])
-   if assumptions.len == 0 { return _solver_check_inner(solver) }
+   if assumptions.len == 0 {
+      ;; Prefer the iterative CDCL + bit-blasting engine for supported
+      ;; Boolean/QF_BV queries; retain the finite-domain engine as fallback
+      ;; for integers, wide bitvectors, and unsupported operators.
+      def boolean_result = _native_boolean_sat(solver)
+      if boolean_result.get("supported", false) {
+         return boolean_result.get("state", solver)
+      }
+      return _solver_check_inner(solver)
+   }
    def original_constraints = solver.get("constraints", {"n": 0})
    ;; Dict values are reference-backed; clone before adding temporary query
    ;; constraints so check-assumptions never asserts them on the base solver.
@@ -6061,13 +6397,15 @@ fn native_solver_check(dict solver) dict {
       i += 1
    }
    def query_solver = dict_clone(solver).set("constraints", constraints).set("assumptions", [])
-   def checked = _solver_check_inner(query_solver)
+   def boolean_result = _native_boolean_sat(query_solver)
+   def checked = boolean_result.get("supported", false) ?
+      boolean_result.get("state", query_solver) : _solver_check_inner(query_solver)
    solver.set("result", checked.get("result", "unknown")).
    set("model", checked.get("model", dict())).
    set("visited", checked.get("visited", 0)).
    set("reason", checked.get("reason", "")).
    set("_bool_branch_nodes", checked.get("_bool_branch_nodes", 0)).
-   set("assumptions",[])
+   set("assumptions",[]).delete("_check_version")
 }
 
 fn native_solver_check_assumptions(dict solver,list assumptions) dict {
@@ -6079,7 +6417,14 @@ fn solver_model(dict solver) dict { solver.get("model", dict()) }
 ;; Embedded Boolean/QF_BV SAT implementation.
 fn sat_solver_new(int variable_count) dict {
    if variable_count < 0 { return {"ok":false,"reason":"negative_variable_count"} }
-   {"ok":true,"variables":variable_count,"clauses":[],"watchers":dict(),"watch_positions":[],
+   mut list<list<int>> watchers=[]
+   mut int slot_count=variable_count*2+2
+   mut int i=0
+   while i<slot_count {
+      watchers=watchers.append([])
+      i+=1
+   }
+   {"ok":true,"variables":variable_count,"clauses":[],"watchers":watchers,"watch_positions":[],
       "status":"unknown","model":[],"decisions":0,"conflicts":0}
 }
 
@@ -6095,7 +6440,20 @@ fn sat__sat_literal_value(list<int> assignment,int literal) int {
    (literal>0?value:-value)
 }
 
-fn sat__sat_watch_key(int literal) str { to_str(literal) }
+fn sat__sat_watch_slot(int literal) int {
+   def variable=int(abs(literal))
+   literal>0?variable*2:variable*2+1
+}
+
+fn sat__sat_grow_watchers(any initial,int variables) any {
+   def needed=variables*2+2
+   if initial.len>=needed { return initial }
+   mut any watchers=initial
+   while watchers.len<needed {
+      watchers=append(watchers,[])
+   }
+   watchers
+}
 
 fn sat__sat_copy_ints(list<int> values) list<int> {
    mut list<int> copied=[]
@@ -6146,16 +6504,21 @@ fn sat__sat_add_clause(dict solver,list<int> literals,bool private_builder) dict
    if tautology { return solver }
    mut list<list<int>> clauses=solver.get("clauses",[])
    mut list<list<int>> positions=solver.get("watch_positions",[])
-   mut dict watchers=solver.get("watchers",dict())
+   mut list<list<int>> watchers=solver.get("watchers",[])
+   mut list<int> deleted=solver.get("deleted",[])
+   if deleted.len<clauses.len { deleted=sat__sat_cdcl_fill_ints(clauses.len,0) }
    ;; The bit blaster owns its CNF until solving begins. Public callers can
    ;; retain earlier solver values, so their clause and watch lists need copies.
    if !private_builder {
       clauses=sat__sat_copy_int_lists(clauses)
       positions=sat__sat_copy_int_lists(positions)
-      watchers=dict_clone(watchers)
+      watchers=sat__sat_copy_int_lists(watchers)
+      deleted=sat__sat_copy_ints(deleted)
    }
+   watchers=sat__sat_grow_watchers(watchers,int(solver.get("variables",0)))
    def clause_id=clauses.len
    clauses=clauses.append(normalized)
+   deleted=deleted.append(0)
    if normalized.len==0 {
       positions=positions.append([0,0])
    } elif normalized.len==1 {
@@ -6164,114 +6527,26 @@ fn sat__sat_add_clause(dict solver,list<int> literals,bool private_builder) dict
       positions=positions.append([0,1])
    }
    if normalized.len>0 {
-      def first_key=sat__sat_watch_key(normalized[0])
-      mut list<int> first_watch=watchers.get(first_key,[])
+      def first_slot=sat__sat_watch_slot(int(normalized[0]))
+      mut list<int> first_watch=watchers[first_slot]
       if !private_builder { first_watch=sat__sat_copy_ints(first_watch) }
       first_watch=first_watch.append(clause_id)
-      watchers=watchers.set(first_key,first_watch)
+      watchers[first_slot]=first_watch
       if normalized.len>1 {
-         def second_key=sat__sat_watch_key(normalized[1])
-         mut list<int> second_watch=watchers.get(second_key,[])
+         def second_slot=sat__sat_watch_slot(int(normalized[1]))
+         mut list<int> second_watch=watchers[second_slot]
          if !private_builder { second_watch=sat__sat_copy_ints(second_watch) }
          second_watch=second_watch.append(clause_id)
-         watchers=watchers.set(second_key,second_watch)
+         watchers[second_slot]=second_watch
       }
    }
    mut dict updated=solver
    if !private_builder { updated=dict_clone(solver) }
-   updated.set("clauses",clauses).set("watch_positions",positions).set("watchers",watchers)
-}
-
-fn sat__sat_enqueue(dict state,int literal) dict {
-   mut list<int> assignments=state.get("assignment",[])
-   def variable=int(abs(literal))
-   if variable<=0||variable>=assignments.len { return dict_clone(state).set("enqueue_conflict",true) }
-   def wanted=literal>0?1:-1
-   def current=assignments[variable]
-   if current==wanted { return state }
-   if current==(0-wanted) { return dict_clone(state).set("enqueue_conflict",true) }
-   assignments[variable]=wanted
-   mut list<int> trail=state.get("trail",[])
-   trail=trail.append(literal)
-   state.set("assignment",assignments).set("trail",trail)
-}
-
-fn sat__sat_propagate(dict initial) dict {
-   mut dict state=dict_clone(initial).set("conflict_clause",-1).set("enqueue_conflict",false)
-   mut list<int> trail=state.get("trail",[])
-   mut qhead=int(state.get("qhead",0))
-   while qhead<trail.len {
-      def true_literal=trail[qhead]
-      def false_literal=0-true_literal
-      def false_key=sat__sat_watch_key(false_literal)
-      mut list<int> watch_list=state.get("watchers",dict()).get(false_key,[])
-      mut list<int> retained=[]
-      mut wi=0
-      mut stopped=false
-      while wi<watch_list.len && !stopped {
-         def clause_id=int(watch_list[wi])
-         mut list<list<int>> clauses=state.get("clauses",[])
-         mut list<int> clause=clauses[clause_id]
-         mut list<list<int>> positions=state.get("watch_positions",[])
-         mut list<int> pair=positions[clause_id]
-         def pos0=int(pair[0])
-         def pos1=int(pair[1])
-         mut false_pos=pos0
-         mut other_pos=pos1
-         if clause[pos0]!=false_literal { false_pos=pos1 other_pos=pos0 }
-         def other_literal=clause[other_pos]
-         def other_value=sat__sat_literal_value(state.get("assignment",[]),other_literal)
-         if other_value==1 {
-            retained=retained.append(clause_id)
-         } else {
-            mut replacement=-1
-            mut ci=0
-            while ci<clause.len && replacement<0 {
-               if ci!=false_pos && ci!=other_pos &&
-               sat__sat_literal_value(state.get("assignment",[]),clause[ci])!=-1 {
-                  replacement=ci
-               }
-               ci+=1
-            }
-            if replacement>=0 {
-               mut updated_pair=pair
-               if false_pos==pos0 { updated_pair=[replacement,pos1] }
-               else { updated_pair=[pos0,replacement] }
-               positions[clause_id]=updated_pair
-               mut dict watchers=state.get("watchers",dict())
-               def replacement_key=sat__sat_watch_key(clause[replacement])
-               mut list<int> new_watch=sat__sat_copy_ints(watchers.get(replacement_key,[]))
-               new_watch=new_watch.append(clause_id)
-               state=state.set("watchers",watchers.set(replacement_key,new_watch))
-            } else {
-               retained=retained.append(clause_id)
-               if other_value==-1 {
-                  state=state.set("conflict_clause",clause_id)
-                  stopped=true
-               } else {
-                  state=sat__sat_enqueue(state,other_literal)
-                  if state.get("enqueue_conflict",false) {
-                     state=state.set("conflict_clause",clause_id)
-                     stopped=true
-                  }
-               }
-            }
-         }
-         wi+=1
-      }
-      if stopped {
-         while wi<watch_list.len {
-            retained=retained.append(watch_list[wi])
-            wi+=1
-         }
-      }
-      mut dict watchers=state.get("watchers",dict())
-      state=state.set("watchers",watchers.set(false_key,retained))
-      if stopped { return state.set("qhead",qhead) }
-      qhead+=1
-      trail=state.get("trail",[])
-   }
-   state.set("qhead",qhead)
+   updated=updated.set("clauses",clauses)
+   updated=updated.set("watch_positions",positions)
+   updated=updated.set("watchers",watchers)
+   updated=updated.set("deleted",deleted)
+   return updated
 }
 
 fn sat__sat_variable_activities(list<list<int>> clauses,int variables) list<int> {
@@ -6290,25 +6565,6 @@ fn sat__sat_variable_activities(list<list<int>> clauses,int variables) list<int>
       clause_index+=1
    }
    activities
-}
-
-fn sat__sat_choose_variable(dict state) int {
-   mut list<int> assignment=state.get("assignment",[])
-   mut list<int> activities=state.get("activities",[])
-   mut variable=1
-   mut int selected=0
-   mut int selected_activity=0
-   while variable<assignment.len {
-      if assignment[variable]==0 {
-         def activity=variable<activities.len?int(activities[variable]):0
-         if activity>selected_activity {
-            selected=variable
-            selected_activity=activity
-         }
-      }
-      variable+=1
-   }
-   selected
 }
 
 fn sat__sat_model_satisfies(list<list<int>> clauses,list<int> model) bool {
@@ -6330,95 +6586,577 @@ fn sat__sat_model_satisfies(list<list<int>> clauses,list<int> model) bool {
    true
 }
 
-fn sat__sat_search(dict state,int decision_limit,int depth=0) dict {
-   if depth>int(state.get("variables",0)) { return state.set("status","unknown").set("reason","decision_depth_limit") }
-   def propagated=sat__sat_propagate(state)
-   if int(propagated.get("conflict_clause",-1))>=0 {
-      mut list<int> learned=[]
-      mut list<int> decision_stack=propagated.get("decision_stack",[])
+;; The native SAT core is an iterative CDCL solver:
+;;   * two-watched literals with compact literal-indexed watcher slots
+;;   * first-UIP conflict analysis with sound clause learning
+;;   * VSIDS activity with decay and overflow rescaling
+;;   * phase saving and non-chronological backtracking
+;;   * geometric restarts and periodic learned-clause reduction
+;; Every SAT result is verified against the full clause database before it
+;; is returned; every public solver value is treated as immutable input.
+
+fn sat__sat_cdcl_fill_ints(int count,int value) list<int> {
+   mut list<int> values=[]
+   mut int i=0
+   while i<count {
+      values=values.append(value)
+      i+=1
+   }
+   values
+}
+
+fn sat__sat_cdcl_fill_floats(int count,float value) list<float> {
+   mut list<float> values=[]
+   mut int i=0
+   while i<count {
+      values=values.append(value)
+      i+=1
+   }
+   values
+}
+
+fn sat__sat_cdcl_prefix_ints(list<int> values,int count) list<int> {
+   mut list<int> copied=[]
+   mut int i=0
+   def limit=count<values.len?count:values.len
+   while i<limit {
+      copied=copied.append(int(values[i]))
+      i+=1
+   }
+   copied
+}
+
+fn sat__sat_cdcl_enqueue(dict state,int literal,int reason) dict {
+   mut list<int> assignment=state.get("assignment",[])
+   def variable=int(abs(literal))
+   if variable<=0||variable>=assignment.len {
+      return state.set("enqueue_conflict",true)
+   }
+   def wanted=literal>0?1:-1
+   def current=int(assignment[variable])
+   if current==wanted { return state.set("enqueue_conflict",false) }
+   if current==(0-wanted) { return state.set("enqueue_conflict",true) }
+   assignment[variable]=wanted
+   mut list<int> trail=state.get("trail",[])
+   trail=trail.append(literal)
+   mut list<int> levels=state.get("var_level",[])
+   mut list<int> reasons=state.get("var_reason",[])
+   levels[variable]=int(state.get("decision_level",0))
+   reasons[variable]=reason
+   state=state.set("assignment",assignment)
+   state=state.set("trail",trail)
+   state=state.set("var_level",levels)
+   state=state.set("var_reason",reasons)
+   state=state.set("enqueue_conflict",false)
+}
+
+fn sat__sat_cdcl_propagate(dict initial) dict {
+   mut dict state=initial.set("conflict_clause",-1).set("enqueue_conflict",false)
+   def list<list<int>> clauses=state.get("clauses",[])
+   def list<int> deleted=state.get("deleted",[])
+   mut list<list<int>> watchers=state.get("watchers",[])
+   mut list<list<int>> positions=state.get("watch_positions",[])
+   mut list<int> assignment=state.get("assignment",[])
+   mut list<int> trail=state.get("trail",[])
+   mut int qhead=int(state.get("qhead",0))
+   while qhead<trail.len {
+      def true_literal=int(trail[qhead])
+      def false_literal=0-true_literal
+      def false_slot=sat__sat_watch_slot(false_literal)
+      mut list<int> watch_list=watchers[false_slot]
+      mut list<int> retained=[]
+      mut int wi=0
+      mut bool conflict=false
+      while wi<watch_list.len && !conflict {
+         def clause_id=int(watch_list[wi])
+         if clause_id<deleted.len && int(deleted[clause_id])!=0 {
+            wi+=1
+            continue
+         }
+         def list<int> clause=clauses[clause_id]
+         def list<int> pair=positions[clause_id]
+         def pos0=int(pair[0])
+         def pos1=int(pair[1])
+         mut int false_pos=pos0
+         mut int other_pos=pos1
+         if int(clause[pos0])!=false_literal {
+            false_pos=pos1
+            other_pos=pos0
+         }
+         def other_literal=int(clause[other_pos])
+         def other_value=sat__sat_literal_value(assignment,other_literal)
+         if other_value==1 {
+            retained=retained.append(clause_id)
+         } else {
+            mut int replacement=-1
+            mut int ci=0
+            while ci<clause.len && replacement<0 {
+               if ci!=false_pos && ci!=other_pos &&
+               sat__sat_literal_value(assignment,int(clause[ci]))!=-1 {
+                  replacement=ci
+               }
+               ci+=1
+            }
+            if replacement>=0 {
+               if false_pos==pos0 { positions[clause_id]=[replacement,pos1] }
+               else { positions[clause_id]=[pos0,replacement] }
+               def replacement_slot=sat__sat_watch_slot(int(clause[replacement]))
+               mut list<int> new_watch=watchers[replacement_slot]
+               new_watch=new_watch.append(clause_id)
+               watchers[replacement_slot]=new_watch
+            } else {
+               retained=retained.append(clause_id)
+               if other_value==-1 {
+                  state=state.set("conflict_clause",clause_id)
+                  conflict=true
+               } else {
+                  state=sat__sat_cdcl_enqueue(state,other_literal,clause_id)
+                  assignment=state.get("assignment",[])
+                  trail=state.get("trail",[])
+                  if state.get("enqueue_conflict",false) {
+                     state=state.set("conflict_clause",clause_id)
+                     conflict=true
+                  }
+               }
+            }
+         }
+         wi+=1
+      }
+      if conflict {
+         while wi<watch_list.len {
+            retained=retained.append(int(watch_list[wi]))
+            wi+=1
+         }
+      }
+      watchers[false_slot]=retained
+      if conflict {
+         state=state.set("watchers",watchers)
+         state=state.set("watch_positions",positions)
+         state=state.set("trail",trail)
+         return state.set("qhead",qhead)
+      }
+      qhead+=1
+      trail=state.get("trail",[])
+   }
+   state=state.set("watchers",watchers)
+   state=state.set("watch_positions",positions)
+   state=state.set("trail",trail)
+   state.set("qhead",qhead)
+}
+
+fn sat__sat_cdcl_analyze(dict initial,int conflict_id) dict {
+   mut dict state=initial
+   def list<list<int>> clauses=state.get("clauses",[])
+   def list<int> levels=state.get("var_level",[])
+   def list<int> reasons=state.get("var_reason",[])
+   def list<int> trail=state.get("trail",[])
+   def current_level=int(state.get("decision_level",0))
+   mut list<int> seen=state.get("seen",[])
+   mut list<float> activity=state.get("activity",[])
+   mut float variable_increment=float(state.get("var_inc",1.0))
+   mut list<int> learned=[0]
+   mut int path_count=0
+   mut int p=0
+   mut int index=trail.len-1
+   mut int clause_id=conflict_id
+   mut int skip_var=0
+   mut bool resolved=false
+   while !resolved {
+      def list<int> clause=clauses[clause_id]
       mut int li=0
-      while li<decision_stack.len {
-         learned=learned.append(0-int(decision_stack[li]))
+      while li<clause.len {
+         def literal=int(clause[li])
+         def variable=int(abs(literal))
+         if variable!=skip_var && int(seen[variable])==0 &&
+         int(levels[variable])>0 {
+            seen[variable]=1
+            if variable>0 && variable<activity.len {
+               activity[variable]=float(activity[variable])+variable_increment
+            }
+            if int(levels[variable])==current_level {
+               path_count+=1
+            } else {
+               learned=learned.append(literal)
+            }
+         }
          li+=1
       }
-      def learned_state=sat_solver_add_clause(propagated,learned)
-      return learned_state.set("status","unsat").
-      set("learned_clause",learned).
-      set("conflicts",int(propagated.get("conflicts",0))+1)
-   }
-   state=propagated.set("enqueue_conflict",false)
-   def variable=sat__sat_choose_variable(state)
-   if variable==0 {
-      mut list<int> model=state.get("assignment",[])
-      mut int i=1
-      while i<model.len {
-         if model[i]==0 { model[i]=-1 }
-         i+=1
+      mut int found=-1
+      while index>=0 {
+         def trail_var=int(abs(int(trail[index])))
+         if int(seen[trail_var])==1 {
+            found=trail_var
+            break
+         }
+         index-=1
       }
-      if !sat__sat_model_satisfies(state.get("clauses",[]),model) {
-         return state.set("status","unknown").set("reason","invalid_sat_model")
+      if found<0 {
+         resolved=true
+      } else {
+         p=int(trail[index])
+         index-=1
+         seen[found]=0
+         path_count-=1
+         if path_count<=0 {
+            resolved=true
+         } else {
+            def reason=int(reasons[found])
+            if reason<0 {
+               resolved=true
+            } else {
+               clause_id=reason
+               skip_var=found
+            }
+         }
       }
-      return state.set("status","sat").set("model",model)
    }
-   def decisions=int(state.get("decisions",0))
-   if decisions>=decision_limit {
-      return state.set("status","unknown").set("reason","decision_limit")
+   if p!=0 { learned[0]=0-p }
+   mut int ri=1
+   while ri<learned.len {
+      def v=int(abs(int(learned[ri])))
+      seen[v]=0
+      ri+=1
    }
-   ;; The positive branch owns its assignments and trail. The negative
-   ;; branch can reuse the parent buffers once the positive branch returns.
-   def positive_base=dict_clone(state).set("decisions",decisions+1)
-   .set("assignment",sat__sat_copy_ints(state.get("assignment",[])))
-   .set("trail",sat__sat_copy_ints(state.get("trail",[])))
-   mut list<int> positive_stack=sat__sat_copy_ints(state.get("decision_stack",[]))
-   positive_stack=positive_stack.append(variable)
-   def positive_start=sat__sat_enqueue(positive_base,variable).set("decision_stack",positive_stack)
-   def positive=sat__sat_search(positive_start,decision_limit,depth+1)
-   if to_str(positive.get("status",""))=="sat" { return positive }
-   if to_str(positive.get("status",""))=="unknown" { return positive }
-   mut dict negative_base=state.
-   set("clauses",positive.get("clauses",[])).
-   set("watchers",positive.get("watchers",dict())).
-   set("watch_positions",positive.get("watch_positions",[])).
-   set("conflicts",positive.get("conflicts",0)).
-   set("decisions",positive.get("decisions",decisions+1))
-   mut list<int> negative_stack=sat__sat_copy_ints(state.get("decision_stack",[]))
-   negative_stack=negative_stack.append(0-variable)
-   def negative_start=sat__sat_enqueue(negative_base,0-variable).set("decision_stack",negative_stack)
-   def negative=sat__sat_search(negative_start,decision_limit,depth+1)
-   if to_str(negative.get("status",""))=="unsat" {
-      return negative.set("status","unsat")
+   mut int backtrack_level=0
+   if learned.len>1 {
+      mut int max_index=1
+      mut int max_level=int(levels[int(abs(int(learned[1])))])
+      mut int j=2
+      while j<learned.len {
+         def lv=int(levels[int(abs(int(learned[j])))])
+         if lv>max_level {
+            max_level=lv
+            max_index=j
+         }
+         j+=1
+      }
+      def swapped=int(learned[1])
+      learned[1]=int(learned[max_index])
+      learned[max_index]=swapped
+      backtrack_level=max_level
    }
-   negative
+   variable_increment=variable_increment*1.05
+   if variable_increment>1000000000.0 {
+      mut int ai=0
+      while ai<activity.len {
+         activity[ai]=float(activity[ai])*0.000000001
+         ai+=1
+      }
+      variable_increment=variable_increment*0.000000001
+   }
+   state=state.set("activity",activity).set("var_inc",variable_increment)
+   state.set("learned_clause",learned).set("backtrack_level",backtrack_level)
+}
+
+fn sat__sat_cdcl_backtrack(dict initial,int target_level) dict {
+   mut dict state=initial
+   def current=int(state.get("decision_level",0))
+   if current<=target_level { return state }
+   def list<int> trail=state.get("trail",[])
+   def list<int> level_starts=state.get("trail_lim",[])
+   mut list<int> assignment=state.get("assignment",[])
+   mut list<int> levels=state.get("var_level",[])
+   mut list<int> reasons=state.get("var_reason",[])
+   mut list<int> phase=state.get("phase",[])
+   mut int keep=trail.len
+   if target_level<level_starts.len {
+      keep=int(level_starts[target_level])
+   }
+   ;; Unassign only the suffix above the target level; scanning the trail
+   ;; is proportional to work undone instead of the total variable count.
+   mut int trail_index=trail.len-1
+   while trail_index>=keep {
+      def variable=int(abs(int(trail[trail_index])))
+      if variable<assignment.len {
+         if int(assignment[variable])!=0 {
+            if variable<phase.len { phase[variable]=int(assignment[variable]) }
+            assignment[variable]=0
+         }
+         levels[variable]=0
+         reasons[variable]=-1
+      }
+      trail_index-=1
+   }
+   state=state.set("trail",sat__sat_cdcl_prefix_ints(trail,keep))
+   state=state.set("trail_lim",sat__sat_cdcl_prefix_ints(level_starts,target_level))
+   state=state.set("assignment",assignment)
+   state=state.set("var_level",levels)
+   state=state.set("var_reason",reasons)
+   state=state.set("phase",phase)
+   state=state.set("decision_level",target_level)
+   state.set("qhead",keep)
+}
+
+fn sat__sat_cdcl_choose_literal(dict state) int {
+   def assignment=state.get("assignment",[])
+   def activity=state.get("activity",[])
+   def phase=state.get("phase",[])
+   mut int selected=0
+   mut float selected_activity=0.0
+   mut int variable=1
+   while variable<assignment.len {
+      if int(assignment[variable])==0 {
+         def act=variable<activity.len?float(activity[variable]):0.0
+         if act>selected_activity && act>0.0 {
+            selected=variable
+            selected_activity=act
+         }
+      }
+      variable+=1
+   }
+   if selected==0 { return 0 }
+   if selected<phase.len && int(phase[selected])==1 { return selected }
+   0-selected
+}
+
+fn sat__sat_cdcl_compact(dict initial) dict {
+   "Rebuild clause storage, watchers, and reason ids after reducing the
+   learned clause database."
+   mut dict state=initial
+   def list<list<int>> old_clauses=state.get("clauses",[])
+   def list<int> old_deleted=state.get("deleted",[])
+   def list<list<int>> old_positions=state.get("watch_positions",[])
+   mut list<int> mapping=sat__sat_cdcl_fill_ints(old_clauses.len,-1)
+   mut list<list<int>> clauses=[]
+   mut list<list<int>> positions=[]
+   mut int new_id=0
+   mut int old_id=0
+   while old_id<old_clauses.len {
+      if old_id>=old_deleted.len || int(old_deleted[old_id])==0 {
+         mapping[old_id]=new_id
+         clauses=clauses.append(old_clauses[old_id])
+         positions=positions.append(old_positions[old_id])
+         new_id+=1
+      }
+      old_id+=1
+   }
+   def list<int> old_reasons=state.get("var_reason",[])
+   mut list<int> reasons=sat__sat_cdcl_fill_ints(old_reasons.len,-1)
+   mut int vi=1
+   while vi<old_reasons.len {
+      def reason=int(old_reasons[vi])
+      if reason>=0 && reason<mapping.len {
+         reasons[vi]=int(mapping[reason])
+      }
+      vi+=1
+   }
+   def old_learned=state.get("learned_ids",[])
+   mut list<int> learned_ids=[]
+   mut int li=0
+   while li<old_learned.len {
+      def old_learned_id=int(old_learned[li])
+      if old_learned_id>=0 && old_learned_id<mapping.len &&
+      int(mapping[old_learned_id])>=0 {
+         learned_ids=learned_ids.append(int(mapping[old_learned_id]))
+      }
+      li+=1
+   }
+   def variables=int(state.get("variables",0))
+   mut list<list<int>> watchers=sat__sat_grow_watchers([],variables)
+   mut int ci=0
+   while ci<clauses.len {
+      def clause=clauses[ci]
+      if clause.len>0 {
+         def first_slot=sat__sat_watch_slot(int(clause[0]))
+         mut list<int> first_watch=watchers[first_slot]
+         first_watch=first_watch.append(ci)
+         watchers[first_slot]=first_watch
+      }
+      if clause.len>1 {
+         def second_slot=sat__sat_watch_slot(int(clause[1]))
+         mut list<int> second_watch=watchers[second_slot]
+         second_watch=second_watch.append(ci)
+         watchers[second_slot]=second_watch
+      }
+      ci+=1
+   }
+   state=state.set("clauses",clauses)
+   state=state.set("watch_positions",positions)
+   state=state.set("watchers",watchers)
+   state=state.set("deleted",sat__sat_cdcl_fill_ints(clauses.len,0))
+   state=state.set("var_reason",reasons)
+   state=state.set("learned_ids",learned_ids)
+   return state.set("conflict_clause",-1)
+}
+
+fn sat__sat_cdcl_reduce(dict initial) dict {
+   mut dict state=initial
+   def list<list<int>> clauses=state.get("clauses",[])
+   def list<int> deleted=state.get("deleted",[])
+   def learned_ids=state.get("learned_ids",[])
+   mut list<int> locked=sat__sat_cdcl_fill_ints(clauses.len,0)
+   def assignment=state.get("assignment",[])
+   def reasons=state.get("var_reason",[])
+   mut int vi=1
+   while vi<assignment.len {
+      if int(assignment[vi])!=0 && vi<reasons.len {
+         def reason=int(reasons[vi])
+         if reason>=0 && reason<locked.len { locked[reason]=1 }
+      }
+      vi+=1
+   }
+   mut int candidates=0
+   mut int li=0
+   while li<learned_ids.len {
+      def id=int(learned_ids[li])
+      if id>=0 && id<clauses.len && (id>=deleted.len || int(deleted[id])==0) &&
+      clauses[id].len>3 && int(locked[id])==0 {
+         candidates+=1
+      }
+      li+=1
+   }
+   mut int quota=candidates/2
+   if quota<1 && candidates>0 { quota=1 }
+   mut list<int> next_deleted=[]
+   mut int di=0
+   while di<clauses.len {
+      next_deleted=next_deleted.append(di<deleted.len?int(deleted[di]):0)
+      di+=1
+   }
+   li=0
+   while li<learned_ids.len && quota>0 {
+      def id=int(learned_ids[li])
+      if id>=0 && id<clauses.len && int(next_deleted[id])==0 &&
+      clauses[id].len>3 && int(locked[id])==0 {
+         next_deleted[id]=1
+         quota-=1
+      }
+      li+=1
+   }
+   state=state.set("deleted",next_deleted)
+   ;; Deleted clauses are dropped from the watch lists lazily by propagate, and
+   ;; locked reasons are never deleted, so the id space stays stable. (Renumbering
+   ;; through sat__sat_cdcl_compact desynchronised watches and positions.)
+   state=state.set("reductions",int(state.get("reductions",0))+1)
+   return state
+}
+
+fn sat__sat_cdcl_run(dict initial,int decision_limit) dict {
+   mut dict state=initial
+   mut bool finished=false
+   while !finished {
+      state=sat__sat_cdcl_propagate(state)
+      def conflict=int(state.get("conflict_clause",-1))
+      if conflict>=0 {
+         state=state.set("conflicts",int(state.get("conflicts",0))+1)
+         def level=int(state.get("decision_level",0))
+         if level==0 {
+            return state.set("status","unsat").set("reason","")
+         }
+         state=sat__sat_cdcl_analyze(state,conflict)
+         def learned=state.get("learned_clause",[])
+         if learned.len==0 || int(learned[0])==0 {
+            return state.set("status","unknown").set("reason","conflict_analysis_failed")
+         }
+         def backtrack_level=int(state.get("backtrack_level",0))
+         state=sat__sat_add_clause(state,learned,true)
+         def learned_id=state.get("clauses",[]).len-1
+         mut list<int> learned_ids=state.get("learned_ids",[])
+         learned_ids=learned_ids.append(learned_id)
+         state=state.set("learned_ids",learned_ids)
+         state=state.set("learned_count",int(state.get("learned_count",0))+1)
+         state=sat__sat_cdcl_backtrack(state,backtrack_level)
+         state=sat__sat_cdcl_enqueue(state,int(learned[0]),learned_id)
+         if state.get("enqueue_conflict",false) {
+            return state.set("status","unsat").set("reason","")
+         }
+         def since=int(state.get("conflicts_since_restart",0))+1
+         def limit=int(state.get("restart_limit",64))
+         state=state.set("conflicts_since_restart",since)
+         if since>=limit {
+            state=sat__sat_cdcl_backtrack(state,0)
+            state=state.set("conflicts_since_restart",0)
+            state=state.set("restart_limit",min(limit*2,10000))
+            state=state.set("restarts",int(state.get("restarts",0))+1)
+            if state.get("clauses",[]).len>2500 {
+               state=sat__sat_cdcl_reduce(state)
+               state=sat__sat_cdcl_backtrack(state,0)
+            }
+         }
+      } else {
+         def decision_literal=sat__sat_cdcl_choose_literal(state)
+         if decision_literal==0 {
+            mut list<int> model=sat__sat_copy_ints(state.get("assignment",[]))
+            mut int mi=1
+            while mi<model.len {
+               if int(model[mi])==0 { model[mi]=-1 }
+               mi+=1
+            }
+            if !sat__sat_model_satisfies(state.get("clauses",[]),model) {
+               return state.set("status","unknown").set("reason","invalid_sat_model")
+            }
+            return state.set("status","sat").set("model",model)
+         }
+         def decisions=int(state.get("decisions",0))
+         if decisions>=decision_limit {
+            return state.set("status","unknown").set("reason","decision_limit")
+         }
+         mut list<int> level_starts=state.get("trail_lim",[])
+         def start=int(state.get("trail",[]).len)
+         level_starts=level_starts.append(start)
+         def int new_level=int(level_starts.len)
+         state=state.set("trail_lim",level_starts)
+         state=state.set("decision_level",new_level)
+         state=state.set("decisions",decisions+1)
+         state=sat__sat_cdcl_enqueue(state,decision_literal,-1)
+         if state.get("enqueue_conflict",false) {
+            return state.set("status","unknown").set("reason","decision_enqueue_conflict")
+         }
+      }
+   }
+   state
 }
 
 fn sat_solver_check(dict solver,int decision_limit=100000) dict {
    if !solver.get("ok",false) { return solver.set("status","unknown") }
    def variables=int(solver.get("variables",0))
-   mut list<int> assignment=[]
-   mut i=0
-   while i<=variables { assignment=assignment.append(0) i+=1 }
-   mut dict state=dict_clone(solver).set("assignment",assignment).set("trail",[]).set("qhead",0)
-   .set("status","unknown").set("model",[]).set("decisions",0).set("conflicts",0)
-   .set("conflict_clause",-1).set("enqueue_conflict",false).set("decision_stack",[])
-   ;; Watch positions can move during propagation and remain valid on
-   ;; backtracking. Give the search its own watch index exactly once.
-   state=state.set("watch_positions",sat__sat_copy_int_lists(solver.get("watch_positions",[])))
-   .set("watchers",dict_clone(solver.get("watchers",dict())))
-   mut list<list<int>> clauses=state.get("clauses",[])
-   state=state.set("activities",sat__sat_variable_activities(clauses,variables))
-   i=0
+   mut list<int> assignment=sat__sat_cdcl_fill_ints(variables+1,0)
+   mut list<int> levels=sat__sat_cdcl_fill_ints(variables+1,0)
+   mut list<int> reasons=sat__sat_cdcl_fill_ints(variables+1,-1)
+   mut list<int> seen=sat__sat_cdcl_fill_ints(variables+1,0)
+   mut list<int> phase=sat__sat_cdcl_fill_ints(variables+1,1)
+   mut list<float> activity=sat__sat_cdcl_fill_floats(variables+1,0.0)
+   def occurrence=sat__sat_variable_activities(solver.get("clauses",[]),variables)
+   mut int activity_i=1
+   while activity_i<=variables {
+      if activity_i<occurrence.len {
+         activity[activity_i]=float(occurrence[activity_i])
+      }
+      activity_i+=1
+   }
+   mut dict state=dict_clone(solver).
+      set("clauses",sat__sat_copy_int_lists(solver.get("clauses",[]))).
+      set("watch_positions",sat__sat_copy_int_lists(solver.get("watch_positions",[]))).
+      set("watchers",sat__sat_grow_watchers(
+         sat__sat_copy_int_lists(solver.get("watchers",[])),variables)).
+      set("assignment",assignment).set("trail",[]).set("qhead",0).
+      set("trail_lim",[]).set("decision_level",0).
+      set("var_level",levels).set("var_reason",reasons).
+      set("seen",seen).set("phase",phase).set("activity",activity).
+      set("var_inc",1.0).set("learned_count",0).set("restarts",0).
+      set("conflicts_since_restart",0).set("restart_limit",64).
+      set("status","unknown").set("model",[]).set("decisions",0).
+      set("conflicts",0).set("conflict_clause",-1).
+      set("enqueue_conflict",false).set("reason","")
+   def clauses=state.get("clauses",[])
+   state=state.set("deleted",sat__sat_cdcl_fill_ints(clauses.len,0))
+   state=state.set("learned_ids",[])
+   state=state.set("reductions",0)
+   mut int i=0
    while i<clauses.len {
-      mut list<int> clause=clauses[i]
-      if clause.len==0 { return state.set("status","unsat").set("conflicts",1) }
+      def clause=clauses[i]
+      if clause.len==0 {
+         return state.set("status","unsat").set("conflicts",1)
+      }
       if clause.len==1 {
-         state=sat__sat_enqueue(state,int(clause[0]))
+         state=sat__sat_cdcl_enqueue(state,int(clause[0]),i)
          if state.get("enqueue_conflict",false) {
             return state.set("status","unsat").set("conflicts",1)
          }
       }
       i+=1
    }
-   sat__sat_search(state,max(0,decision_limit))
+   sat__sat_cdcl_run(state,max(0,decision_limit))
 }
 
 fn sat_solver_value(dict result,int variable) int {
@@ -6431,7 +7169,7 @@ fn sat_solver_value(dict result,int variable) int {
 fn sat__sat_bool_fresh(dict state) dict {
    mut dict solver=state.get("solver",dict())
    def variable=int(solver.get("variables",0))+1
-   solver=dict_clone(solver).set("variables",variable)
+   solver=solver.set("variables",variable)
    state.set("solver",solver).set("literal",variable)
 }
 
@@ -6557,11 +7295,13 @@ fn sat__sat_gate_mux(dict initial,int condition,int when_true,int when_false) di
    def false_value=sat__sat_known_literal_value(initial,when_false)
    if true_value==1&&false_value==0 { return initial.set("literal",condition) }
    if true_value==0&&false_value==1 { return initial.set("literal",0-condition) }
-   mut dict state=sat__sat_gate_and(initial,condition,when_true)
-   def selected_true=int(state.get("literal",0))
-   state=sat__sat_gate_and(state,0-condition,when_false)
-   def selected_false=int(state.get("literal",0))
-   sat__sat_gate_or(state,selected_true,selected_false)
+   mut dict state=sat__sat_bool_fresh(initial)
+   def result=int(state.get("literal",0))
+   state=sat__sat_bool_clause(state,[0-condition,0-when_true,result])
+   state=sat__sat_bool_clause(state,[0-condition,when_true,0-result])
+   state=sat__sat_bool_clause(state,[condition,0-when_false,result])
+   state=sat__sat_bool_clause(state,[condition,when_false,0-result])
+   state.set("literal",result)
 }
 
 fn sat__sat_gate_full_add(dict initial,int a,int b,int carry_in,bool carry_out) dict {
@@ -6586,8 +7326,7 @@ fn sat__sat_gate_full_add(dict initial,int a,int b,int carry_in,bool carry_out) 
          state=sat__sat_gate_or(state,both,continued)
          carry=int(state.get("literal",0))
       }
-      state=state.set("sum_literal",sum)
-      state.set("carry_literal",carry)
+      return state.set("sum_literal",sum).set("carry_literal",carry)
    } else {
       mut dict state=sat__sat_bool_fresh(initial)
       def sum=int(state.get("literal",0))
@@ -6610,20 +7349,35 @@ fn sat__sat_gate_full_add(dict initial,int a,int b,int carry_in,bool carry_out) 
          state=sat__sat_bool_clause(state,[a,carry_in,0-carry])
          state=sat__sat_bool_clause(state,[b,carry_in,0-carry])
       }
-      state=state.set("sum_literal",sum)
-      state.set("carry_literal",carry)
+      return state.set("sum_literal",sum).set("carry_literal",carry)
    }
 }
 
 fn sat__sat_qfbv_add_bits(dict initial,list<int> left,list<int> right) dict {
    if left.len!=right.len||left.len==0 { return initial.set("supported",false) }
+   mut bool identical=true
+   mut int check=0
+   while check<left.len {
+      if int(left[check])!=int(right[check]) { identical=false }
+      check+=1
+   }
+   if identical {
+      mut dict shift_state=sat__sat_gate_constant(initial,false)
+      def zero=int(shift_state.get("literal",0))
+      mut list<int> shifted=[zero]
+      check=1
+      while check<left.len { shifted=shifted.append(left[check-1]) check+=1 }
+      return shift_state.set("bv_bits",shifted)
+   }
    mut dict state=sat__sat_gate_constant(initial,false)
    mut int carry=int(state.get("literal",0))
    mut list<int> output=[]
    mut int i=0
    while i<left.len {
       def need_carry=i+1<left.len
-      state=sat__sat_gate_full_add(state,left[i],right[i],carry,need_carry)
+      def left_bit=int(left[i])
+      def right_bit=int(right[i])
+      state=sat__sat_gate_full_add(state,left_bit,right_bit,carry,need_carry)
       output=output.append(int(state.get("sum_literal",0)))
       if need_carry { carry=int(state.get("carry_literal",0)) }
       i+=1
@@ -6674,22 +7428,31 @@ fn sat__sat_qfbv_mul_constant(dict initial,list<int> value,bigint factor) dict {
 
 fn sat__sat_qfbv_sub_bits(dict initial,list<int> left,list<int> right) dict {
    if left.len!=right.len||left.len==0 { return initial.set("supported",false) }
+   mut bool identical=true
+   mut int check=0
+   while check<left.len {
+      if int(left[check])!=int(right[check]) { identical=false }
+      check+=1
+   }
+   if identical {
+      mut dict zero_state=sat__sat_gate_constant(initial,false)
+      def zero=int(zero_state.get("literal",0))
+      mut list<int> zero_bits=[]
+      check=0
+      while check<left.len { zero_bits=zero_bits.append(zero) check+=1 }
+      return zero_state.set("bv_bits",zero_bits)
+   }
    mut dict state=sat__sat_gate_constant(initial,true)
    mut int carry=int(state.get("literal",0))
    mut list<int> output=[]
    mut int i=0
    while i<left.len {
-      def inverted=0-int(right[i])
-      state=sat__sat_gate_xor(state,left[i],inverted)
-      def propagate=int(state.get("literal",0))
-      state=sat__sat_gate_xor(state,propagate,carry)
-      output=output.append(int(state.get("literal",0)))
-      state=sat__sat_gate_and(state,left[i],inverted)
-      def both=int(state.get("literal",0))
-      state=sat__sat_gate_and(state,propagate,carry)
-      def carried=int(state.get("literal",0))
-      state=sat__sat_gate_or(state,both,carried)
-      carry=int(state.get("literal",0))
+      def need_carry=i+1<left.len
+      def left_bit=int(left[i])
+      def right_bit=int(right[i])
+      state=sat__sat_gate_full_add(state,left_bit,0-right_bit,carry,need_carry)
+      output=output.append(int(state.get("sum_literal",0)))
+      if need_carry { carry=int(state.get("carry_literal",0)) }
       i+=1
    }
    state.set("bv_bits",output)
@@ -6925,6 +7688,14 @@ fn sat__sat_qfbv_bits(dict initial,dict expression,int depth=0) dict {
       }
       return state.set("bv_bits",bits)
    }
+   if kind=="int_to_bv" {
+      def folded=_expr_eval(expression,dict())
+      if folded.get("known",false) && !folded.contains("error") {
+         return sat__sat_qfbv_bits(state,{"kind":"const","bits":width,
+               "value":folded.get("value",0),"sort":"bv"},depth+1)
+      }
+      return state.set("supported",false)
+   }
    if kind=="var" {
       def name=to_str(expression.get("name",""))
       if name.len==0 { return state.set("supported",false) }
@@ -6946,6 +7717,29 @@ fn sat__sat_qfbv_bits(dict initial,dict expression,int depth=0) dict {
          def bits=state.get("bv_bits",[])
          return state.set("bv_atoms",variables.set(name,bits)).
          set("bv_widths",widths.set(name,width))
+      }
+      def partial=state.get("fixed_bits",dict()).get(name,[])
+      if partial.len==width {
+         mut bool has_fixed=false
+         mut list<int> partial_bits=[]
+         mut int pi=0
+         while pi<width {
+            def wanted=int(partial[pi])
+            if wanted>=0 {
+               has_fixed=true
+               state=sat__sat_gate_constant(state,wanted!=0)
+            } else {
+               state=sat__sat_bool_fresh(state)
+            }
+            partial_bits=partial_bits.append(int(state.get("literal",0)))
+            pi+=1
+         }
+         if has_fixed {
+            state=state.set("fixed_hits",int(state.get("fixed_hits",0))+1)
+         }
+         variables=state.get("bv_atoms",variables).set(name,partial_bits)
+         return state.set("bv_atoms",variables).
+            set("bv_widths",widths.set(name,width)).set("bv_bits",partial_bits)
       }
       mut list<int> bits=[]
       mut int i=0
@@ -6986,31 +7780,13 @@ fn sat__sat_qfbv_bits(dict initial,dict expression,int depth=0) dict {
          while i<width { output=output.append(fill) i+=1 }
          return state.set("bv_bits",output)
       }
-      while i<width { output=output.append(0-int(input_bits[i])) i+=1 }
-      if kind=="not" { return state.set("bv_bits",output) }
-      def one_expr={"kind":"const","bits":width,"value":1,"sort":"bv"}
-      state=sat__sat_qfbv_bits(state,one_expr,depth+1)
-      def list<int> ones=state.get("bv_bits",[])
-      state=sat__sat_gate_constant(state,false)
-      mut int carry=int(state.get("literal",0))
-      mut list<int> sum=[]
-      i=0
+      if kind=="neg" { return sat__sat_qfbv_neg_bits(state,input_bits) }
       while i<width {
-         def propagate_state=sat__sat_gate_xor(state,output[i],ones[i])
-         state=propagate_state
-         def propagate=int(state.get("literal",0))
-         state=sat__sat_gate_xor(state,propagate,carry)
-         sum=sum.append(int(state.get("literal",0)))
-         def both_state=sat__sat_gate_and(state,output[i],ones[i])
-         state=both_state
-         def both=int(state.get("literal",0))
-         state=sat__sat_gate_and(state,propagate,carry)
-         def carried=int(state.get("literal",0))
-         state=sat__sat_gate_or(state,both,carried)
-         carry=int(state.get("literal",0))
+         def input_bit=int(input_bits[i])
+         output=output.append(0-input_bit)
          i+=1
       }
-      return state.set("bv_bits",sum)
+      return state.set("bv_bits",output)
    }
    if kind=="bvredand"||kind=="bvredor" {
       state=sat__sat_qfbv_bits(state,expression.get("value",dict()),depth+1)
@@ -7041,11 +7817,7 @@ fn sat__sat_qfbv_bits(dict initial,dict expression,int depth=0) dict {
       mut list<int> output=[]
       mut int i=0
       while i<width {
-         state=sat__sat_gate_and(state,condition,when_true[i])
-         def upper=int(state.get("literal",0))
-         state=sat__sat_gate_and(state,0-condition,when_false[i])
-         def lower=int(state.get("literal",0))
-         state=sat__sat_gate_or(state,upper,lower)
+         state=sat__sat_gate_mux(state,condition,when_true[i],when_false[i])
          output=output.append(int(state.get("literal",0)))
          i+=1
       }
@@ -7074,7 +7846,8 @@ fn sat__sat_qfbv_bits(dict initial,dict expression,int depth=0) dict {
          while bit<width {
             def source_index=kind=="rol" ?
             (bit-amount+width)%width : (bit+amount)%width
-            rotated=rotated.append(value[source_index])
+            def picked=int(value[source_index])
+            rotated=rotated.append(picked)
             bit+=1
          }
          return state.set("bv_bits",rotated)
@@ -7126,6 +7899,39 @@ fn sat__sat_qfbv_bits(dict initial,dict expression,int depth=0) dict {
    kind!="mul"&&kind!="shl"&&kind!="lshr"&&kind!="ashr"&&
    kind!="udiv"&&kind!="urem"&&kind!="sdiv"&&kind!="srem"&&kind!="smod" {
       return state.set("supported",false)
+   }
+   if kind=="shl"||kind=="lshr"||kind=="ashr" {
+      def shift_expr=expression.get("right",dict())
+      if to_str(shift_expr.get("kind",""))=="const" {
+         state=sat__sat_qfbv_bits(state,expression.get("left",dict()),depth+1)
+         if !state.get("supported",true) { return state }
+         def list<int> shift_value=state.get("bv_bits",[])
+         if shift_value.len!=width { return state.set("supported",false) }
+         def shift_raw=big.bigint_mod(nt.Z(shift_expr.get("value",0)),
+            big.bigint_lshift(big.bigint_from_int(1),width))
+         mut int shift_amount=width
+         if big.bigint_cmp(shift_raw,big.bigint_from_int(width))<0 {
+            shift_amount=big.bigint_to_int(shift_raw)
+         }
+         state=sat__sat_gate_constant(state,false)
+         def shift_zero=int(state.get("literal",0))
+         mut list<int> shift_output=[]
+         mut int shift_bit=0
+         while shift_bit<width {
+            if kind=="shl" {
+               shift_output=shift_output.append(
+                  shift_bit>=shift_amount?shift_value[shift_bit-shift_amount]:shift_zero)
+            } elif kind=="lshr" {
+               shift_output=shift_output.append(
+                  shift_bit+shift_amount<width?shift_value[shift_bit+shift_amount]:shift_zero)
+            } else {
+               shift_output=shift_output.append(
+                  shift_bit+shift_amount<width?shift_value[shift_bit+shift_amount]:shift_value[width-1])
+            }
+            shift_bit+=1
+         }
+         return state.set("bv_bits",shift_output)
+      }
    }
    if kind=="udiv"||kind=="urem" {
       def divisor_expr=expression.get("right",dict())
@@ -7221,6 +8027,10 @@ fn sat__sat_qfbv_bits(dict initial,dict expression,int depth=0) dict {
       while i<width { accumulator=accumulator.append(zero) i+=1 }
       mut int row=0
       while row<width {
+         if sat__sat_known_literal_value(state,right_bits[row])==0 {
+            row+=1
+            continue
+         }
          mut list<int> partial=[]
          mut int column=0
          while column<width {
@@ -7237,38 +8047,18 @@ fn sat__sat_qfbv_bits(dict initial,dict expression,int depth=0) dict {
       }
       return state.set("bv_bits",accumulator)
    }
-   mut list<int> output=[]
-   mut int carry=0
    if kind=="add" {
-      state=sat__sat_gate_constant(state,false)
-      carry=int(state.get("literal",0))
+      return sat__sat_qfbv_add_bits(state,left_bits,right_bits)
    }
-   elif kind=="sub" {
-      state=sat__sat_bool_fresh(state)
-      carry=int(state.get("literal",0))
-      state=sat__sat_bool_clause(state,[carry])
+   if kind=="sub" {
+      return sat__sat_qfbv_sub_bits(state,left_bits,right_bits)
    }
+   mut list<int> output=[]
    mut int i=0
    while i<width {
-      mut int right=right_bits[i]
-      if kind=="sub" { right=0-right }
       if kind=="and" { state=sat__sat_gate_and(state,left_bits[i],right_bits[i]) }
       elif kind=="or" { state=sat__sat_gate_or(state,left_bits[i],right_bits[i]) }
-      elif kind=="xor" { state=sat__sat_gate_xor(state,left_bits[i],right_bits[i]) }
-      else {
-         state=sat__sat_gate_xor(state,left_bits[i],right)
-         def propagate=int(state.get("literal",0))
-         state=sat__sat_gate_xor(state,propagate,carry)
-         output=output.append(int(state.get("literal",0)))
-         state=sat__sat_gate_and(state,left_bits[i],right)
-         def both=int(state.get("literal",0))
-         state=sat__sat_gate_and(state,propagate,carry)
-         def carried=int(state.get("literal",0))
-         state=sat__sat_gate_or(state,both,carried)
-         carry=int(state.get("literal",0))
-         i+=1
-         continue
-      }
+      else { state=sat__sat_gate_xor(state,left_bits[i],right_bits[i]) }
       output=output.append(int(state.get("literal",0)))
       i+=1
    }
@@ -7277,17 +8067,59 @@ fn sat__sat_qfbv_bits(dict initial,dict expression,int depth=0) dict {
 
 fn sat__sat_qfbv_equal_bits(dict initial,list<int> left,list<int> right) dict {
    if left.len!=right.len||left.len==0 { return initial.set("supported",false) }
-   mut dict state=sat__sat_gate_constant(initial,false)
-   mut int different=int(state.get("literal",0))
+   mut dict state=sat__sat_gate_constant(initial,true)
+   mut int equal=int(state.get("literal",0))
+   mut bool impossible=false
    mut int i=0
-   while i<left.len {
-      state=sat__sat_gate_xor(state,left[i],right[i])
-      def bit_diff=int(state.get("literal",0))
-      state=sat__sat_gate_or(state,different,bit_diff)
-      different=int(state.get("literal",0))
+   while i<left.len && !impossible {
+      def a=int(left[i])
+      def b=int(right[i])
+      def a_value=sat__sat_known_literal_value(state,a)
+      def b_value=sat__sat_known_literal_value(state,b)
+      def equal_value=sat__sat_known_literal_value(state,equal)
+      mut bool computed=false
+      if a==b || (a_value>=0 && b_value>=0 && a_value==b_value) {
+         computed=true
+      } elif a==0-b || (a_value>=0 && b_value>=0 && a_value!=b_value) ||
+      equal_value==0 {
+         state=sat__sat_gate_constant(state,false)
+         equal=int(state.get("literal",0))
+         impossible=true
+         computed=true
+      } elif a_value==0 {
+         state=sat__sat_gate_and(state,equal,0-b)
+         equal=int(state.get("literal",0))
+         computed=true
+      } elif a_value==1 {
+         state=sat__sat_gate_and(state,equal,b)
+         equal=int(state.get("literal",0))
+         computed=true
+      } elif b_value==0 {
+         state=sat__sat_gate_and(state,equal,0-a)
+         equal=int(state.get("literal",0))
+         computed=true
+      } elif b_value==1 {
+         state=sat__sat_gate_and(state,equal,a)
+         equal=int(state.get("literal",0))
+         computed=true
+      } elif equal_value==1 {
+         state=sat__sat_gate_xor(state,a,b)
+         equal=0-int(state.get("literal",0))
+         computed=true
+      }
+      if !computed {
+         state=sat__sat_bool_fresh(state)
+         def next=int(state.get("literal",0))
+         state=sat__sat_bool_clause(state,[0-next,equal])
+         state=sat__sat_bool_clause(state,[0-next,a,0-b])
+         state=sat__sat_bool_clause(state,[0-next,0-a,b])
+         state=sat__sat_bool_clause(state,[0-equal,0-a,0-b,next])
+         state=sat__sat_bool_clause(state,[0-equal,a,b,next])
+         equal=next
+      }
       i+=1
    }
-   state.set("literal",0-different)
+   return state.set("literal",equal)
 }
 
 fn sat__sat_qfbv_ult_bits(dict initial,list<int> left,list<int> right,bool signed_order=false) dict {
@@ -7297,23 +8129,612 @@ fn sat__sat_qfbv_ult_bits(dict initial,list<int> left,list<int> right,bool signe
    ;; Each new bit overrides the lower-bit comparison when the bits differ.
    mut int i=0
    while i<left.len {
-      mut int left_bit=left[i]
-      mut int right_bit=right[i]
+      mut int left_bit=int(left[i])
+      mut int right_bit=int(right[i])
       if signed_order&&i==left.len-1 {
          left_bit=0-left_bit
          right_bit=0-right_bit
       }
-      state=sat__sat_gate_and(state,0-left_bit,right_bit)
-      def left_less=int(state.get("literal",0))
-      state=sat__sat_gate_xor(state,left_bit,right_bit)
-      def different=int(state.get("literal",0))
-      state=sat__sat_gate_and(state,0-different,less)
-      def equal_lower_less=int(state.get("literal",0))
-      state=sat__sat_gate_or(state,left_less,equal_lower_less)
-      less=int(state.get("literal",0))
+      def a_value=sat__sat_known_literal_value(state,left_bit)
+      def b_value=sat__sat_known_literal_value(state,right_bit)
+      def l_value=sat__sat_known_literal_value(state,less)
+      mut bool computed=false
+      if left_bit==right_bit || (a_value>=0 && b_value>=0 && a_value==b_value) {
+         computed=true
+      } elif left_bit==0-right_bit || (a_value>=0 && b_value>=0 && a_value!=b_value) {
+         less=right_bit
+         state=state.set("literal",less)
+         computed=true
+      } elif a_value==0 {
+         state=sat__sat_gate_or(state,right_bit,less)
+         less=int(state.get("literal",0))
+         computed=true
+      } elif a_value==1 {
+         state=sat__sat_gate_and(state,right_bit,less)
+         less=int(state.get("literal",0))
+         computed=true
+      } elif b_value==0 {
+         state=sat__sat_gate_and(state,0-left_bit,less)
+         less=int(state.get("literal",0))
+         computed=true
+      } elif b_value==1 {
+         state=sat__sat_gate_or(state,0-left_bit,less)
+         less=int(state.get("literal",0))
+         computed=true
+      } elif l_value==0 {
+         state=sat__sat_gate_and(state,0-left_bit,right_bit)
+         less=int(state.get("literal",0))
+         computed=true
+      } elif l_value==1 {
+         state=sat__sat_gate_or(state,0-left_bit,right_bit)
+         less=int(state.get("literal",0))
+         computed=true
+      }
+      if !computed {
+         state=sat__sat_bool_fresh(state)
+         def next=int(state.get("literal",0))
+         state=sat__sat_bool_clause(state,[left_bit,right_bit,less,0-next])
+         state=sat__sat_bool_clause(state,[left_bit,right_bit,0-less,next])
+         state=sat__sat_bool_clause(state,[left_bit,0-right_bit,next])
+         state=sat__sat_bool_clause(state,[0-left_bit,right_bit,0-next])
+         state=sat__sat_bool_clause(state,[0-left_bit,0-right_bit,less,0-next])
+         state=sat__sat_bool_clause(state,[0-left_bit,0-right_bit,0-less,next])
+         less=next
+      }
       i+=1
    }
    state.set("literal",less)
+}
+
+fn sat__sat_str_lt(str left,str right) bool {
+   mut int i=0
+   def limit=min(left.len,right.len)
+   while i<limit {
+      def a=load8(left,i)
+      def b=load8(right,i)
+      if a!=b { return a<b }
+      i+=1
+   }
+   left.len<right.len
+}
+
+fn sat__sat_sorted_strings(list<str> values) list<str> {
+   mut list<str> sorted=[]
+   mut int i=0
+   while i<values.len {
+      def value=values[i]
+      mut list<str> next=[]
+      mut bool placed=false
+      mut int j=0
+      while j<sorted.len {
+         if !placed && sat__sat_str_lt(value,sorted[j]) {
+            next=next.append(value)
+            placed=true
+         }
+         next=next.append(sorted[j])
+         j+=1
+      }
+      if !placed { next=next.append(value) }
+      sorted=next
+      i+=1
+   }
+   sorted
+}
+
+fn sat__sat_ac_keys(dict expression,str kind,int depth) list<str> {
+   if depth>64 { return ["deep"] }
+   if to_str(expression.get("kind",""))==kind &&
+   expression.contains("left") && expression.contains("right") {
+      def left=sat__sat_ac_keys(expression.get("left",dict()),kind,depth+1)
+      def right=sat__sat_ac_keys(expression.get("right",dict()),kind,depth+1)
+      mut list<str> combined=[]
+      mut int i=0
+      while i<left.len { combined=combined.append(left[i]) i+=1 }
+      i=0
+      while i<right.len { combined=combined.append(right[i]) i+=1 }
+      return combined
+   }
+   [sat__sat_expr_key(expression,depth+1)]
+}
+
+fn sat__sat_expr_key(dict expression,int depth=0) str {
+   "Canonical structural key for cheap equality checks and caching. Commutative
+   and associative BV/Boolean operators are ordered canonically so equivalent
+   operand permutations produce the same key."
+   if depth>64 { return "deep" }
+   def kind=to_str(expression.get("kind",""))
+   if kind=="const" {
+      return "c"+to_str(int(expression.get("bits",0)))+":"+
+         to_str(expression.get("value",0))
+   }
+   if kind=="var" {
+      return "v"+to_str(int(expression.get("bits",0)))+":"+
+         to_str(expression.get("sort",""))+":"+to_str(expression.get("name",""))
+   }
+   if kind=="bool_const" {
+      return "bc:"+to_str(expression.get("value",false))
+   }
+   if kind=="int_const" {
+      return "ic:"+to_str(expression.get("value",0))
+   }
+   if kind=="int_var" {
+      return "iv:"+to_str(expression.get("name",""))
+   }
+   if kind=="ite" {
+      return "ite:"+to_str(int(expression.get("bits",0)))+":"+
+         sat__sat_expr_key(expression.get("condition",dict()),depth+1)+":"+
+         sat__sat_expr_key(expression.get("when_true",dict()),depth+1)+":"+
+         sat__sat_expr_key(expression.get("when_false",dict()),depth+1)
+   }
+   if kind=="add"||kind=="mul"||kind=="and"||kind=="or"||kind=="xor"||
+   kind=="bool_and"||kind=="bool_or"||kind=="bool_xor"||
+   kind=="int_add"||kind=="int_mul" {
+      def keys=sat__sat_sorted_strings(
+         sat__sat_ac_keys(expression,kind,0))
+      mut str out=kind+"("
+      mut int i=0
+      while i<keys.len {
+         if i>0 { out=out+";" }
+         out=out+keys[i]
+         i+=1
+      }
+      return out+")"
+   }
+   if expression.contains("left") && expression.contains("right") {
+      def lk=sat__sat_expr_key(expression.get("left",dict()),depth+1)
+      def rk=sat__sat_expr_key(expression.get("right",dict()),depth+1)
+      def commutative=kind=="eq"||kind=="ne"||kind=="bool_iff"
+      if commutative && sat__sat_str_lt(rk,lk) {
+         def swapped=lk
+         lk=rk
+         rk=swapped
+      }
+      return kind+":"+to_str(int(expression.get("bits",0)))+":"+lk+"|"+rk
+   }
+   if expression.contains("value") {
+      return kind+":"+to_str(int(expression.get("bits",0)))+":"+
+         sat__sat_expr_key(expression.get("value",dict()),depth+1)
+   }
+   if expression.contains("extra_bits") || expression.contains("high") ||
+   expression.contains("low") {
+      return kind+":"+to_str(int(expression.get("bits",0)))+":"+
+         to_str(int(expression.get("high",0)))+":"+
+         to_str(int(expression.get("low",0)))+":"+
+         to_str(int(expression.get("extra_bits",0)))+":"+
+         sat__sat_expr_key(expression.get("value",dict()),depth+1)
+   }
+   kind+":"+to_str(int(expression.get("bits",0)))
+}
+
+fn sat__sat_poly_norm(any value,int width) any {
+   def modulus=big.bigint_lshift(big.bigint_from_int(1),width)
+   nt.mod(nt.Z(value),modulus)
+}
+
+fn sat__sat_poly_factor_key(list<str> factors) str {
+   def sorted=sat__sat_sorted_strings(factors)
+   mut str out=""
+   mut int i=0
+   while i<sorted.len {
+      def factor=sorted[i]
+      out=out+to_str(factor.len)+":"+factor
+      i+=1
+   }
+   out
+}
+
+fn sat__sat_poly_merge(list<dict> terms,str key,list<str> factors,
+   any coeff,int width) list<dict> {
+   def normalized=sat__sat_poly_norm(coeff,width)
+   mut list<dict> result=terms
+   mut int found=-1
+   mut int i=0
+   while i<result.len {
+      if to_str(result[i].get("k",""))==key {
+         found=i
+         break
+      }
+      i+=1
+   }
+   if found>=0 {
+      def old=result[found].get("c",0)
+      def combined=sat__sat_poly_norm(
+         big.bigint_add(nt.Z(old),normalized),width)
+      result[found]={"k":key,"f":factors,"c":combined}
+   } else {
+      result=result.append({"k":key,"f":factors,"c":normalized})
+   }
+   result
+}
+
+fn sat__sat_poly_add(list<dict> left,list<dict> right,bool subtract,
+   int width) list<dict> {
+   mut list<dict> result=[]
+   mut int i=0
+   while i<left.len {
+      result=result.append(left[i])
+      i+=1
+   }
+   i=0
+   while i<right.len {
+      def term=right[i]
+      def raw=term.get("c",0)
+      def signed=subtract?
+         big.bigint_sub(big.bigint_from_int(0),nt.Z(raw)):nt.Z(raw)
+      result=sat__sat_poly_merge(result,to_str(term.get("k","")),
+         term.get("f",[]),signed,width)
+      i+=1
+   }
+   result
+}
+
+fn sat__sat_poly_scale(list<dict> terms,any factor,int width) list<dict> {
+   mut list<dict> result=[]
+   mut int i=0
+   while i<terms.len {
+      def term=terms[i]
+      def scaled=big.bigint_mul(nt.Z(term.get("c",0)),nt.Z(factor))
+      result=result.append({"k":to_str(term.get("k","")),
+         "f":term.get("f",[]),"c":sat__sat_poly_norm(scaled,width)})
+      i+=1
+   }
+   result
+}
+
+fn sat__sat_poly_mul(list<dict> left,list<dict> right,int width) dict {
+   if left.len*right.len>256 { return {"ok":false} }
+   mut list<dict> result=[]
+   mut int i=0
+   while i<left.len {
+      def a=left[i]
+      def af=a.get("f",[])
+      mut int j=0
+      while j<right.len {
+         def b=right[j]
+         def bf=b.get("f",[])
+         mut list<str> factors=[]
+         mut int fi=0
+         while fi<af.len { factors=factors.append(af[fi]) fi+=1 }
+         fi=0
+         while fi<bf.len { factors=factors.append(bf[fi]) fi+=1 }
+         def key=sat__sat_poly_factor_key(factors)
+         def coeff=big.bigint_mul(nt.Z(a.get("c",0)),nt.Z(b.get("c",0)))
+         result=sat__sat_poly_merge(result,key,factors,coeff,width)
+         j+=1
+      }
+      i+=1
+   }
+   {"ok":true,"terms":result}
+}
+
+fn sat__sat_poly_of_expr(dict expression,int width,int depth) dict {
+   if depth>64 { return {"ok":false} }
+   if to_str(expression.get("sort","bv"))!="bv" ||
+   int(expression.get("bits",0))!=width || width<=0 || width>64 {
+      return {"ok":false}
+   }
+   def kind=to_str(expression.get("kind",""))
+   if kind=="const" {
+      return {"ok":true,"terms":[{"k":"","f":[],
+         "c":sat__sat_poly_norm(expression.get("value",0),width)}]}
+   }
+   if kind=="add"||kind=="sub" {
+      def left=sat__sat_poly_of_expr(expression.get("left",dict()),
+         width,depth+1)
+      if !left.get("ok",false) { return left }
+      def right=sat__sat_poly_of_expr(expression.get("right",dict()),
+         width,depth+1)
+      if !right.get("ok",false) { return right }
+      return {"ok":true,"terms":sat__sat_poly_add(
+         left.get("terms",[]),right.get("terms",[]),kind=="sub",width)}
+   }
+   if kind=="mul" {
+      def left=sat__sat_poly_of_expr(expression.get("left",dict()),
+         width,depth+1)
+      if !left.get("ok",false) { return left }
+      def right=sat__sat_poly_of_expr(expression.get("right",dict()),
+         width,depth+1)
+      if !right.get("ok",false) { return right }
+      return sat__sat_poly_mul(left.get("terms",[]),right.get("terms",[]),
+         width)
+   }
+   if kind=="neg" {
+      def inner=sat__sat_poly_of_expr(expression.get("value",dict()),
+         width,depth+1)
+      if !inner.get("ok",false) { return inner }
+      return {"ok":true,"terms":sat__sat_poly_scale(
+         inner.get("terms",[]),big.bigint_from_int(-1),width)}
+   }
+   ;; Any other BV expression is treated as an opaque ring atom; its
+   ;; canonical structural key identifies repeated occurrences.
+   def atom=sat__sat_expr_key(expression,depth+1)
+   def factors=[atom]
+   def key=sat__sat_poly_factor_key(factors)
+   {"ok":true,"terms":[{"k":key,"f":factors,"c":
+      big.bigint_from_int(1)}]}
+}
+
+fn sat__sat_bv_poly_key(dict expression,int width) dict {
+   def converted=sat__sat_poly_of_expr(expression,width,0)
+   if !converted.get("ok",false) { return {"ok":false} }
+   def raw=converted.get("terms",[])
+   mut list<dict> terms=[]
+   mut int i=0
+   while i<raw.len {
+      def term=raw[i]
+      def coeff=term.get("c",0)
+      if !big.bigint_eq(nt.Z(coeff),big.bigint_from_int(0)) {
+         terms=terms.append(term)
+      }
+      i+=1
+   }
+   if terms.len>128 { return {"ok":false} }
+   ;; Sort terms by canonical monomial key.
+   mut list<dict> sorted=[]
+   i=0
+   while i<terms.len {
+      def term=terms[i]
+      def key=to_str(term.get("k",""))
+      mut list<dict> next=[]
+      mut bool placed=false
+      mut int j=0
+      while j<sorted.len {
+         if !placed && sat__sat_str_lt(key,to_str(sorted[j].get("k",""))) {
+            next=next.append(term)
+            placed=true
+         }
+         next=next.append(sorted[j])
+         j+=1
+      }
+      if !placed { next=next.append(term) }
+      sorted=next
+      i+=1
+   }
+   mut str key="p"
+   i=0
+   while i<sorted.len {
+      def term=sorted[i]
+      key=key+"|"+to_str(term.get("k",""))+"="+
+         nt.bigint_to_str(nt.Z(term.get("c",0)))
+      i+=1
+   }
+   {"ok":true,"key":key}
+}
+
+fn sat__sat_bv_poly_equal(dict left,dict right,int width) bool {
+   def lk=sat__sat_bv_poly_key(left,width)
+   if !lk.get("ok",false) { return false }
+   def rk=sat__sat_bv_poly_key(right,width)
+   if !rk.get("ok",false) { return false }
+   to_str(lk.get("key",""))==to_str(rk.get("key",""))
+}
+
+fn sat__sat_qfbv_expr_bit0(dict state,dict expression) int {
+   def kind=to_str(expression.get("kind",""))
+   def width=int(expression.get("bits",0))
+   if width<=0 || to_str(expression.get("sort","bv"))!="bv" { return -1 }
+   if kind=="const" {
+      def raw=expression.get("value",0)
+      if is_int(raw) { return int(raw)&1 }
+      return big.bigint_eq(big.bigint_and(nt.Z(raw),big.bigint_from_int(1)),
+         big.bigint_from_int(0))?0:1
+   }
+   if kind=="var" {
+      def name=to_str(expression.get("name",""))
+      def fixed=state.get("fixed_bv",dict()).get(name,dict())
+      if to_str(fixed.get("kind",""))=="const" &&
+      int(fixed.get("bits",0))==width {
+         return sat__sat_qfbv_expr_bit0(state,fixed)
+      }
+      def partial=state.get("fixed_bits",dict()).get(name,[])
+      if partial.len>0 && int(partial[0])>=0 {
+         return int(partial[0])==0?0:1
+      }
+   }
+   -1
+}
+
+fn sat__sat_qfbv_mul_eq_low_conflict(dict state,str kind,dict left, dict right) bool {
+   if kind!="eq"&&kind!="ne" { return false }
+   mut bool have_mul=false
+   mut dict multiplication=dict()
+   mut dict constant=dict()
+   def left_kind=to_str(left.get("kind",""))
+   def right_kind=to_str(right.get("kind",""))
+   if left_kind=="const"&&right_kind=="mul" {
+      have_mul=true
+      multiplication=right
+      constant=left
+   } elif right_kind=="const"&&left_kind=="mul" {
+      have_mul=true
+      multiplication=left
+      constant=right
+   }
+   if !have_mul { return false }
+   def width=int(multiplication.get("bits",0))
+   if width<=0 || int(constant.get("bits",0))!=width ||
+   to_str(constant.get("sort","bv"))!="bv" { return false }
+   def factor_left=multiplication.get("left",dict())
+   def factor_right=multiplication.get("right",dict())
+   def a=sat__sat_qfbv_expr_bit0(state,factor_left)
+   def b=sat__sat_qfbv_expr_bit0(state,factor_right)
+   def product_bit=(a==0||b==0)?0:((a==1&&b==1)?1:-1)
+   if product_bit<0 { return false }
+   def target_bit=sat__sat_qfbv_expr_bit0(state,constant)
+   if target_bit<0 { return false }
+   product_bit!=target_bit
+}
+
+fn sat__sat_qfbv_const_bit(dict constant,int width,int bit) int {
+   if bit<0 || bit>=width { return -1 }
+   def raw=constant.get("value",0)
+   if is_int(raw) { return (int(raw)>>bit)&1 }
+   def masked=big.bigint_and(big.bigint_rshift(nt.Z(raw),bit),
+      big.bigint_from_int(1))
+   big.bigint_eq(masked,big.bigint_from_int(0))?0:1
+}
+
+fn sat__sat_fixed_merge(dict maps,str name,int width,list<int> values) dict {
+   mut list<int> existing=[]
+   if maps.contains(name) {
+      def old=maps.get(name,[])
+      mut int i=0
+      while i<width {
+         existing=existing.append(i<old.len?int(old[i]):-1)
+         i+=1
+      }
+   } else {
+      mut int i=0
+      while i<width { existing=existing.append(-1) i+=1 }
+   }
+   mut bool conflict=false
+   mut int i=0
+   while i<values.len && i<width {
+      def wanted=int(values[i])
+      if wanted>=0 {
+         def current=int(existing[i])
+         if current>=0 && current!=wanted {
+            conflict=true
+         } else { existing[i]=wanted }
+      }
+      i+=1
+   }
+   {"bits":maps.set(name,existing),"conflict":conflict}
+}
+
+fn sat__sat_qfbv_fixed_bits(list<dict> assertions) dict {
+   "Extract partial bit assignments implied by top-level BV equalities such as
+   (x & mask) == c, (x | mask) == c, (x xor c) == k and extract(x,h,l) == c.
+   These are ordinary conjuncts, so substituting fixed bits is sound and lets
+   constant propagation prune CNF gates before solving."
+   mut dict maps=dict()
+   mut bool conflict=false
+   mut int i=0
+   while i<assertions.len && !conflict {
+      def assertion=assertions[i]
+      if to_str(assertion.get("kind",""))=="eq" &&
+      to_str(assertion.get("sort",""))=="bool" {
+         def left=assertion.get("left",dict())
+         def right=assertion.get("right",dict())
+         def lk=to_str(left.get("kind",""))
+         def rk=to_str(right.get("kind",""))
+         mut dict target=dict()
+         mut dict constant=dict()
+         if lk=="const"&&rk!="const" { target=right constant=left }
+         elif rk=="const"&&lk!="const" { target=left constant=right }
+         if target.len>0 && to_str(target.get("sort","bv"))=="bv" &&
+         to_str(constant.get("sort","bv"))=="bv" {
+            def width=int(target.get("bits",0))
+            if width>0 && width<=64 &&
+            int(constant.get("bits",0))==width {
+               def kind=to_str(target.get("kind",""))
+               def target_name=""
+               mut list<int> assignments=[]
+               if kind=="var" {
+                  target_name=to_str(target.get("name",""))
+                  mut int bit=0
+                  while bit<width {
+                     assignments=assignments.append(
+                        sat__sat_qfbv_const_bit(constant,width,bit))
+                     bit+=1
+                  }
+               } elif kind=="xor" {
+                  def a=target.get("left",dict())
+                  def b=target.get("right",dict())
+                  mut dict variable=dict()
+                  mut dict mask=dict()
+                  if to_str(a.get("kind",""))=="const" &&
+                  to_str(b.get("kind",""))=="var" { variable=b mask=a }
+                  elif to_str(b.get("kind",""))=="const" &&
+                  to_str(a.get("kind",""))=="var" { variable=a mask=b }
+                  if variable.len>0 &&
+                  int(variable.get("bits",0))==width &&
+                  int(mask.get("bits",0))==width {
+                     target_name=to_str(variable.get("name",""))
+                     mut int bit=0
+                     while bit<width {
+                        assignments=assignments.append(
+                           sat__sat_qfbv_const_bit(constant,width,bit)^
+                           sat__sat_qfbv_const_bit(mask,width,bit))
+                        bit+=1
+                     }
+                  }
+               } elif kind=="and"||kind=="or" {
+                  def a=target.get("left",dict())
+                  def b=target.get("right",dict())
+                  mut dict variable=dict()
+                  mut dict mask=dict()
+                  if to_str(a.get("kind",""))=="const" &&
+                  to_str(b.get("kind",""))=="var" { variable=b mask=a }
+                  elif to_str(b.get("kind",""))=="const" &&
+                  to_str(a.get("kind",""))=="var" { variable=a mask=b }
+                  if variable.len>0 &&
+                  int(variable.get("bits",0))==width &&
+                  int(mask.get("bits",0))==width {
+                     target_name=to_str(variable.get("name",""))
+                     mut int bit=0
+                     while bit<width {
+                        def mask_bit=sat__sat_qfbv_const_bit(mask,width,bit)
+                        def result_bit=sat__sat_qfbv_const_bit(
+                           constant,width,bit)
+                        if kind=="and" {
+                           if mask_bit==1 {
+                              assignments=assignments.append(result_bit)
+                           } else {
+                              if result_bit==1 { conflict=true }
+                              assignments=assignments.append(-1)
+                           }
+                        } else {
+                           if mask_bit==0 {
+                              assignments=assignments.append(result_bit)
+                           } else {
+                              if result_bit==0 { conflict=true }
+                              assignments=assignments.append(-1)
+                           }
+                        }
+                        bit+=1
+                     }
+                  }
+               } elif kind=="extract" {
+                  def source=target.get("value",dict())
+                  def low=int(target.get("low",0))
+                  if to_str(source.get("kind",""))=="var" &&
+                  int(source.get("bits",0))>=low+width && low>=0 {
+                     target_name=to_str(source.get("name",""))
+                     def source_width=int(source.get("bits",0))
+                     mut list<int> source_values=[]
+                     mut int bit=0
+                     while bit<source_width {
+                        source_values=source_values.append(-1)
+                        bit+=1
+                     }
+                     bit=0
+                     while bit<width {
+                        source_values[low+bit]=sat__sat_qfbv_const_bit(
+                           constant,width,bit)
+                        bit+=1
+                     }
+                     if target_name.len>0 {
+                        def merged=sat__sat_fixed_merge(maps,target_name,
+                           source_width,source_values)
+                        maps=merged.get("bits",maps)
+                        if merged.get("conflict",false) { conflict=true }
+                     }
+                     target_name=""
+                  }
+               }
+               if target_name.len>0 && !conflict {
+                  def merged=sat__sat_fixed_merge(maps,target_name,
+                     width,assignments)
+                  maps=merged.get("bits",maps)
+                  if merged.get("conflict",false) { conflict=true }
+               }
+            }
+         }
+      }
+      i+=1
+   }
+   {"bits":maps,"conflict":conflict}
 }
 
 fn sat__sat_qfbv_compare(dict initial,dict expression,int depth=0) dict {
@@ -7321,6 +8742,42 @@ fn sat__sat_qfbv_compare(dict initial,dict expression,int depth=0) dict {
    def kind=to_str(expression.get("kind",""))
    def left_expr=expression.get("left",dict())
    def right_expr=expression.get("right",dict())
+   if sat__sat_qfbv_mul_eq_low_conflict(initial,kind,left_expr,right_expr) {
+      def conflict_state=sat__sat_gate_constant(initial,kind=="ne")
+      def conflict_literal=int(conflict_state.get("literal",0))
+      return conflict_state.set("literal",conflict_literal)
+   }
+   if kind=="eq"||kind=="ne"||kind=="ult"||kind=="ule"||kind=="ugt"||
+   kind=="uge"||kind=="slt"||kind=="sle"||kind=="sgt"||kind=="sge" {
+      def width=int(left_expr.get("bits",0))
+      def same=to_str(left_expr.get("sort","bv"))=="bv" &&
+         to_str(right_expr.get("sort","bv"))=="bv" &&
+         width>0 && width<=64 &&
+         int(right_expr.get("bits",0))==width &&
+         (sat__sat_bv_poly_equal(left_expr,right_expr,width) ||
+            sat__sat_expr_key(left_expr)==sat__sat_expr_key(right_expr))
+      if same {
+         def equal_order=kind=="eq"||kind=="ule"||kind=="uge"||
+            kind=="sle"||kind=="sge"
+         def constant_state=sat__sat_gate_constant(initial,equal_order)
+         def constant_literal=int(constant_state.get("literal",0))
+         return constant_state.set("literal",constant_literal)
+      }
+   }
+   if kind=="eq"||kind=="ne"||kind=="ult"||kind=="ule"||kind=="ugt"||
+   kind=="uge"||kind=="slt"||kind=="sle"||kind=="sgt"||kind=="sge" {
+      def bool_left=left_expr
+      def bool_right=right_expr
+      if to_str(bool_left.get("sort",""))=="bool" &&
+      to_str(bool_right.get("sort",""))=="bool" &&
+      sat__sat_expr_key(bool_left)==sat__sat_expr_key(bool_right) {
+         def equal_order=kind=="eq"||kind=="ule"||kind=="uge"||
+            kind=="sle"||kind=="sge"
+         def constant_state=sat__sat_gate_constant(initial,equal_order)
+         def constant_literal=int(constant_state.get("literal",0))
+         return constant_state.set("literal",constant_literal)
+      }
+   }
    if to_str(left_expr.get("sort",""))=="bool"&&
    to_str(right_expr.get("sort",""))=="bool"&&
    (kind=="eq"||kind=="ne") {
@@ -7377,11 +8834,7 @@ fn sat__sat_bool_encode(dict initial,dict expression,int depth=0) dict {
    def kind=to_str(expression.get("kind",""))
    mut dict state=initial
    if kind=="bool_const" {
-      state=sat__sat_bool_fresh(state)
-      def literal=int(state.get("literal",0))
-      def truth=expression.get("value",false)
-      state=sat__sat_bool_clause(state,[truth?literal:0-literal])
-      return state
+      return sat__sat_gate_constant(state,expression.get("value",false))
    }
    if kind=="var" {
       def name=to_str(expression.get("name",""))
@@ -7390,7 +8843,10 @@ fn sat__sat_bool_encode(dict initial,dict expression,int depth=0) dict {
          return state.set("supported",false)
       }
       def atoms=state.get("atoms",dict())
-      if atoms.contains(name) { return state.set("literal",int(atoms.get(name,0))) }
+      if atoms.contains(name) {
+         def cached_literal=int(atoms.get(name,0))
+         return state.set("literal",cached_literal)
+      }
       state=sat__sat_bool_fresh(state)
       def literal=int(state.get("literal",0))
       return state.set("atoms",atoms.set(name,literal))
@@ -7429,37 +8885,15 @@ fn sat__sat_bool_encode(dict initial,dict expression,int depth=0) dict {
       if !state.get("supported",true) { return state }
       right=int(state.get("literal",0))
    }
-   state=sat__sat_bool_fresh(state)
-   def result=int(state.get("literal",0))
-   if kind=="bool_and" {
-      state=sat__sat_bool_clause(state,[0-result,left])
-      state=sat__sat_bool_clause(state,[0-result,right])
-      state=sat__sat_bool_clause(state,[result,0-left,0-right])
-   } elif kind=="bool_or" {
-      state=sat__sat_bool_clause(state,[result,0-left])
-      state=sat__sat_bool_clause(state,[result,0-right])
-      state=sat__sat_bool_clause(state,[0-result,left,right])
-   } elif kind=="bool_xor" {
-      state=sat__sat_bool_clause(state,[left,right,0-result])
-      state=sat__sat_bool_clause(state,[left,0-right,result])
-      state=sat__sat_bool_clause(state,[0-left,right,result])
-      state=sat__sat_bool_clause(state,[0-left,0-right,0-result])
-   } elif kind=="bool_iff" {
-      state=sat__sat_bool_clause(state,[left,right,result])
-      state=sat__sat_bool_clause(state,[left,0-right,0-result])
-      state=sat__sat_bool_clause(state,[0-left,right,0-result])
-      state=sat__sat_bool_clause(state,[0-left,0-right,result])
-   } elif kind=="bool_implies" {
-      state=sat__sat_bool_clause(state,[left,result])
-      state=sat__sat_bool_clause(state,[0-right,result])
-      state=sat__sat_bool_clause(state,[0-left,right,0-result])
-   } else {
-      state=sat__sat_bool_clause(state,[0-condition,0-result,left])
-      state=sat__sat_bool_clause(state,[0-condition,result,0-left])
-      state=sat__sat_bool_clause(state,[condition,0-result,right])
-      state=sat__sat_bool_clause(state,[condition,result,0-right])
+   if kind=="bool_and" { return sat__sat_gate_and(state,left,right) }
+   if kind=="bool_or" { return sat__sat_gate_or(state,left,right) }
+   if kind=="bool_xor" { return sat__sat_gate_xor(state,left,right) }
+   if kind=="bool_iff" {
+      state=sat__sat_gate_xor(state,left,right)
+      return state.set("literal",0-int(state.get("literal",0)))
    }
-   state.set("literal",result)
+   if kind=="bool_implies" { return sat__sat_gate_or(state,0-left,right) }
+   sat__sat_gate_mux(state,condition,left,right)
 }
 
 fn sat__sat_qfbv_direct_product_witness(list<dict> expressions,int decision_limit) dict {
@@ -7655,6 +9089,130 @@ fn sat__sat_qfbv_rewrite_theorem(list<dict> expressions) dict {
    {"supported":false}
 }
 
+fn sat__sat_bool_node_join(str kind,list<dict> nodes) dict {
+   mut list<dict> items=[]
+   mut int i=0
+   while i<nodes.len {
+      def node=nodes[i]
+      if to_str(node.get("kind",""))==kind {
+         def nested=node.get("items",[])
+         mut int j=0
+         while j<nested.len {
+            items=items.append(nested[j])
+            j+=1
+         }
+      } else { items=items.append(node) }
+      i+=1
+   }
+   {"kind":kind,"items":items}
+}
+
+fn sat__sat_bool_cnf_node(dict initial,dict expression,bool negate,int depth) dict {
+   "Convert pure Boolean formulas to negation-normal form without auxiliary
+   Tseitin variables. Returns supported=false for mixed BV comparisons and
+   other operators so the full bit-blaster still handles them."
+   if depth>128 { return {"supported":false,"state":initial} }
+   if to_str(expression.get("sort",""))!="bool"||
+   int(expression.get("bits",0))!=1 {
+      return {"supported":false,"state":initial}
+   }
+   def kind=to_str(expression.get("kind",""))
+   mut dict state=initial
+   if kind=="bool_const" {
+      def raw=expression.get("value",false)
+      def value=to_str(raw)=="true" || raw==true
+      def truth=value!=negate
+      return {"supported":true,"state":state,
+         "node":{"kind":truth?"true":"false"}}
+   }
+   if kind=="var" {
+      def name=to_str(expression.get("name",""))
+      if name.len==0 || state.get("bv_atoms",dict()).contains(name) {
+         return {"supported":false,"state":state}
+      }
+      def atoms=state.get("atoms",dict())
+      mut int literal=0
+      if atoms.contains(name) {
+         literal=int(atoms.get(name,0))
+      } else {
+         state=sat__sat_bool_fresh(state)
+         literal=int(state.get("literal",0))
+         state=state.set("atoms",atoms.set(name,literal))
+      }
+      if negate { literal=0-literal }
+      return {"supported":true,"state":state,
+         "node":{"kind":"lit","literal":literal}}
+   }
+   if kind=="bool_not" {
+      return sat__sat_bool_cnf_node(state,expression.get("value",dict()),
+         !negate,depth+1)
+   }
+   if kind=="bool_and"||kind=="bool_or" {
+      def out_kind=(kind=="bool_and")!=negate?"and":"or"
+      def left_node=sat__sat_bool_cnf_node(state,
+         expression.get("left",dict()),negate,depth+1)
+      if !left_node.get("supported",false) { return left_node }
+      state=left_node.get("state",state)
+      def right_node=sat__sat_bool_cnf_node(state,
+         expression.get("right",dict()),negate,depth+1)
+      if !right_node.get("supported",false) { return right_node }
+      state=right_node.get("state",state)
+      return {"supported":true,"state":state,
+         "node":sat__sat_bool_node_join(out_kind,
+            [left_node.get("node",dict()),right_node.get("node",dict())])}
+   }
+   {"supported":false,"state":state}
+}
+
+fn sat__sat_bool_node_clauses(dict node,int depth=0) dict {
+   if depth>128 { return {"supported":false} }
+   def kind=to_str(node.get("kind",""))
+   if kind=="true" { return {"supported":true,"clauses":[]} }
+   if kind=="false" { return {"supported":true,"clauses":[[]]} }
+   if kind=="lit" {
+      def literal=int(node.get("literal",0))
+      return {"supported":true,"clauses":[[literal]]}
+   }
+   if kind=="and" {
+      mut list<list<int>> clauses=[]
+      def items=node.get("items",[])
+      mut int i=0
+      while i<items.len {
+         def converted=sat__sat_bool_node_clauses(items[i],depth+1)
+         if !converted.get("supported",false) { return {"supported":false} }
+         def nested=converted.get("clauses",[])
+         mut int j=0
+         while j<nested.len {
+            clauses=clauses.append(nested[j])
+            j+=1
+         }
+         i+=1
+      }
+      return {"supported":true,"clauses":clauses}
+   }
+   if kind=="or" {
+      def items=node.get("items",[])
+      mut list<int> literals=[]
+      mut bool satisfied=false
+      mut int i=0
+      while i<items.len {
+         def item=items[i]
+         def item_kind=to_str(item.get("kind",""))
+         if item_kind=="true" { satisfied=true }
+         elif item_kind=="lit" {
+            literals=literals.append(int(item.get("literal",0)))
+         } elif item_kind!="false" {
+            return {"supported":false}
+         }
+         i+=1
+      }
+      if satisfied { return {"supported":true,"clauses":[]} }
+      if literals.len==0 { return {"supported":true,"clauses":[[]]} }
+      return {"supported":true,"clauses":[literals]}
+   }
+   {"supported":false}
+}
+
 fn sat_solver_check_qfbv(list<dict> expressions,int decision_limit=100000,
    bool profile=false) dict {
    def start_ns=profile?sat_time.monotonic_ns():0
@@ -7670,14 +9228,47 @@ fn sat_solver_check_qfbv(list<dict> expressions,int decision_limit=100000,
       }
       return candidate
    }
+   def fixed_info=sat__sat_qfbv_fixed_bits(expressions)
+   if fixed_info.get("conflict",false) {
+      mut dict conflict_report={"supported":true,"status":"unsat",
+         "model":dict(),"decisions":0,"conflicts":0,
+         "strategy":"qfbv_fixed_bit_conflict"}
+      if profile {
+         conflict_report=conflict_report.set("profile",
+            {"encode_ns":0,"solve_ns":0,"verify_ns":0,
+               "variables":0,"clauses":0,"fixed_symbols":0,"fixed_hits":0})
+      }
+      return conflict_report
+   }
    mut dict state={"solver":sat_solver_new(0),"atoms":dict(),"bv_atoms":dict(),
       "bv_widths":dict(),"fixed_bv":sat__sat_qfbv_fixed_constants(expressions),
+      "fixed_bits":fixed_info.get("bits",dict()),
       "supported":true,"literal":0}
    mut int i=0
    while i<expressions.len {
-      state=sat__sat_bool_encode(state,expressions[i])
-      if !state.get("supported",true) { return {"supported":false,"status":"unknown"} }
-      state=sat__sat_bool_clause(state,[int(state.get("literal",0))])
+      def cnf_node=sat__sat_bool_cnf_node(state,expressions[i],false,0)
+      mut bool encoded=false
+      if cnf_node.get("supported",false) {
+         state=cnf_node.get("state",state)
+         def converted=sat__sat_bool_node_clauses(cnf_node.get("node",dict()))
+         if converted.get("supported",false) {
+            def clauses=converted.get("clauses",[])
+            mut int ci=0
+            while ci<clauses.len {
+               state=sat__sat_bool_clause(state,clauses[ci])
+               ci+=1
+            }
+            encoded=true
+         }
+      } elif cnf_node.contains("state") {
+         state=cnf_node.get("state",state)
+      }
+      if !encoded {
+         state=sat__sat_bool_encode(state,expressions[i])
+         if !state.get("supported",true) { return {"supported":false,"status":"unknown"} }
+         def top_literal=int(state.get("literal",0))
+         state=sat__sat_bool_clause(state,[top_literal])
+      }
       i+=1
    }
    def encoded_ns=profile?sat_time.monotonic_ns():0

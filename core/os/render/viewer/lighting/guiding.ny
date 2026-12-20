@@ -15,9 +15,13 @@ def f64 _pi=3.141592653589793
 def f64 _mix=0.25
 
 fn _pixels(ptr p) int { int(read_f(p,0)*read_f(p,1)) }
+
 fn _cells(ptr p) int { int(read_f(p,2)*read_f(p,3)) }
+
 fn _observations(ptr p) ptr { p+8*_header }
+
 fn _cell(ptr p,int k) ptr { _observations(p)+64*_pixels(p)+8*_record*k }
+
 fn trained(ptr p) int { p ? int(read_f(p,4)) : 0 }
 
 fn create(int w,int h) ptr {
@@ -32,6 +36,7 @@ fn create(int w,int h) ptr {
 }
 
 fn release(ptr p) { if p { free(p) } }
+
 fn reset(ptr p) {
    if p { memset(p+32,0,8*(_header-4)+64*_pixels(p)+8*_record*_cells(p)) }
 }

@@ -1,0 +1,122 @@
+shape ownership_return_borrow_divergent_branch_alias {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "borrow", "return", "branch"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "returning a borrow requires @returns_borrow(param)"
+  source ny <<'NY'
+use core
+
+@returns_borrow(a)
+fn bad(bool choose_b, any a, any b) any {
+  def borrowed = &a
+  if choose_b {
+    borrowed = &b
+  } else {
+    borrowed = &a
+  }
+  return borrowed
+}
+
+def int left = 1
+def int right = 2
+bad(true, left, right)
+NY
+}
+
+shape ownership_return_borrow_divergent_match_alias {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "borrow", "return", "match"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "returning a borrow requires @returns_borrow(param)"
+  source ny <<'NY'
+use core
+
+@returns_borrow(a)
+fn bad(int arm, any a, any b) any {
+  def borrowed = &a
+  match arm {
+    0 -> { borrowed = &b }
+    _ -> { borrowed = &a }
+  }
+  return borrowed
+}
+
+def int left = 1
+def int right = 2
+bad(0, left, right)
+NY
+}
+
+shape ownership-return-local-borrow {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "negative", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+
+  expect_message "returning borrow of local owner 'a' would outlive its slot"
+  flags "--ownership-strict"
+  source ny <<'NY'
+use core
+
+@borrows(x)
+@returns_borrow(x)
+fn peek(x) { x }
+
+fn bad() {
+   def a = [1]
+   return peek(a)
+}
+
+bad()
+NY
+}
+
+shape ownership-return-owned-without-contract {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "negative", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+
+  expect_message "returning owned slot 'a' requires @returns_owned"
+  flags "--ownership-strict"
+  source ny <<'NY'
+use core
+
+fn bad() {
+   def a = [1]
+   return a
+}
+
+bad()
+NY
+}
+
+shape ownership-return-owner-while-borrowed {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "negative", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+
+  expect_message "cannot return owned slot 'a' while borrow 'b' is live"
+  flags "--ownership-strict"
+  source ny <<'NY'
+use core
+
+fn bad() {
+   def a = [1]
+   def b = borrow(a)
+   return a
+}
+
+bad()
+NY
+}

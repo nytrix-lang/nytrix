@@ -12,6 +12,8 @@ enum {
   /* Permit four-lane i64 loop-vectorization forms when the selected target
    * advertises AVX2 and the x86 lowering can encode them. */
   NYR_IR_OPT_AVX2_VECTORIZE = 1u << 1,
+  /* Permit fusing VEC4_MUL_F64 + VEC4_ADD/SUB_F64 into NYIR_VEC4_FMA_F64. */
+  NYR_IR_OPT_FMA_FUSE = 1u << 2,
 };
 
 /* Language-neutral ownership fact transported on NYIR values and call args.
@@ -847,8 +849,9 @@ typedef struct nyr_type_roots_t {
   size_t value_count;
   size_t *parents;
   unsigned char *root_types;
-  /* When set, answers come from nyr_type_value_bits_incremental. */
+  /* When set, answers come from nyr_type_value_bits_incremental/builder. */
   const void *incremental;
+  uint64_t builder_epoch;
 } nyr_type_roots_t;
 bool nyr_type_roots_init(nyr_type_roots_t *roots, const nyr_func_t *nyir,
                          size_t local_count);
@@ -857,6 +860,8 @@ unsigned nyr_type_roots_value_bits(const nyr_type_roots_t *roots, int value);
  * a function that is still growing; -1 when the caller must use the full
  * map. */
 int nyr_type_value_bits_incremental(const nyr_func_t *nyir, int value);
+int nyr_type_value_bits_builder(const nyr_func_t *nyir, int value,
+                                uint64_t epoch);
 bool nyr_type_map_init(nyr_type_map_t *map, const nyr_func_t *nyir,
                        size_t local_count);
 void nyr_type_map_free(nyr_type_map_t *map);
@@ -994,6 +999,8 @@ bool nyr_const_fold(nyr_func_t *f);
 bool nyr_sccp(nyr_func_t *f);
 bool nyr_copy_prop(nyr_func_t *f);
 bool nyr_peephole(nyr_func_t *f);
+/* Fuse single-use VEC4_MUL_F64 + VEC4_ADD/SUB_F64 into NYIR_VEC4_FMA_F64. */
+bool nyr_vec_fma_fuse(nyr_func_t *f);
 bool nyr_dce(nyr_func_t *f);
 bool nyr_cfg_simplify(nyr_func_t *f);
 /* Convert exact, short, side-effect-free i64 diamonds to NYIR_SELECT_I64. */

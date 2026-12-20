@@ -14,7 +14,7 @@ use core.os.render.viewer.files.routes as routes
 
 fn _contains(list r,f64 x,f64 y) bool {
    r.len==4 && x>=float(r[0]) && y>=float(r[1]) &&
-      x<float(r[0])+float(r[2]) && y<float(r[1])+float(r[3])
+   x<float(r[0])+float(r[2]) && y<float(r[1])+float(r[3])
 }
 
 fn _live_tab(dict s,dict hit) bool {
@@ -25,7 +25,7 @@ fn _live_tab(dict s,dict hit) bool {
    ;; handles via to_int is not a stable native identity operation.
    def slot=int(s.get("panes")[side].get("index",0))
    int(tab.get("serial",0))==int(hit.get("serial",-1)) && slot==int(hit.get("slot",-1)) &&
-      tab.get("dir")==hit.get("folder") && tab.get("editing","")=="" && tab.get("pending",{}).len==0
+   tab.get("dir")==hit.get("folder") && tab.get("editing","")=="" && tab.get("pending",{}).len==0
 }
 
 fn event(dict s,any window,int typ,any data) bool {
@@ -37,8 +37,8 @@ fn event(dict s,any window,int typ,any data) bool {
    if button!=MOUSE_BUTTON_MIDDLE && button!=MOUSE_BUTTON_4 && button!=MOUSE_BUTTON_5 { return false }
    def p=s.get("preview",{})
    if (p.get("active",false) && !p.get("inline",false)) || actions.reviewing(s) ||
-      gui.any_popup_open() || gui.drag_active() || gui.mouse_down() || gui.active_id()!="" ||
-      data.get("touch",false) || data.get("relative",false) { return false }
+   gui.any_popup_open() || gui.drag_active() || gui.mouse_down() || gui.active_id()!="" ||
+   data.get("touch",false) || data.get("relative",false) { return false }
    if !window || win.mouse_down(window,0) || win.mouse_down(window,1) { return false }
    def extent=win.size(window)
    def fb=win.get_framebuffer_size(window)

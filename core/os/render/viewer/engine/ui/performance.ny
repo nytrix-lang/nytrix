@@ -43,7 +43,6 @@ mut list _cached_bars = []
 mut list _cached_chart = []
 mut list _cached_guide = []
 mut list _cached_tiles = []
-
 def int _HUD_MODE_COUNT = 6
 
 fn mode() int { _mode }
@@ -313,7 +312,7 @@ fn detail_groups(dict h,dict r,any scene,f64 update,f64 world,f64 ui,f64 sim=0.0
       }
    } else { scene_rows=[["Scene","No scene loaded"]] }
    [["cadence","Frame cadence",cadence],["cpu","CPU timing",cpu],
-    ["gpu","GPU & submission",gpu],["scene","Scene & physics",scene_rows]]
+      ["gpu","GPU & submission",gpu],["scene","Scene & physics",scene_rows]]
 }
 
 fn panel(list viewport,f64 z=1.0) bool {

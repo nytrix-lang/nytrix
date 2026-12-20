@@ -1,0 +1,255 @@
+shape ownership_rule_linear_consume_every_branch {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "linear", "branch"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "linear resource 'file' must be consumed exactly once"
+  source ny <<'NY'
+@repr(c) linear struct File { int fd }
+
+fn consume_one_arm(bool take) int {
+  def File file = File(37)
+  if take {
+    forget(file)
+  } else {
+    file.fd
+  }
+  0
+}
+
+consume_one_arm(true)
+NY
+}
+
+shape ownership_linear_enum_wrapper_must_use {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "linear", "enum", "wrapper"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "linear resource 'wrapped' must be consumed exactly once"
+  source ny <<'NY'
+@repr(c) linear struct File { int fd }
+enum MaybeFile<T> { Some(T file), None }
+
+fn make_maybe_file() MaybeFile<File> {
+  MaybeFile.Some(File(37))
+}
+
+fn forget() int {
+  def wrapped = make_maybe_file()
+  0
+}
+
+forget()
+NY
+}
+
+shape ownership_linear_enum_wrapper_reused {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "linear", "enum", "move"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "linear resource 'wrapped' may be consumed at most once on every path"
+  source ny <<'NY'
+@repr(c) linear struct File { int fd }
+enum MaybeFile<T> { Some(T file), None }
+
+fn reuse(MaybeFile<File> wrapped) int {
+  def first = wrapped
+  def second = wrapped
+  0
+}
+
+reuse(MaybeFile.Some(File(41)))
+NY
+}
+
+shape ownership_linear_factory_local_must_use {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "linear", "inferred", "factory"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "linear resource 'file' must be consumed exactly once"
+  source ny <<'NY'
+@repr(c) linear struct File { int fd }
+
+fn make_file() File {
+  File(23)
+}
+
+fn forget() int {
+  def file = make_file()
+  0
+}
+
+forget()
+NY
+}
+
+shape ownership_rule_linear_inferred_local_must_use {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "linear", "inferred"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "linear resource 'file' must be consumed exactly once"
+  source ny <<'NY'
+@repr(c) linear struct File { int fd }
+
+fn forget() int {
+  def file = File(23)
+  0
+}
+
+forget()
+NY
+}
+
+shape ownership_rule_linear_local_must_use {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "linear", "local"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "linear resource 'file' must be consumed exactly once"
+  source ny <<'NY'
+@repr(c) linear struct File { int fd }
+
+fn forget() int {
+  def File file = File(7)
+  0
+}
+
+forget()
+NY
+}
+
+shape ownership_rule_linear_moved_local_must_use {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "linear", "move"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "linear resource 'second' must be consumed exactly once"
+  source ny <<'NY'
+@repr(c) linear struct File { int fd }
+
+fn forget() int {
+  def File first = File(29)
+  def second = first
+  0
+}
+
+forget()
+NY
+}
+
+shape ownership_rule_linear_read_does_not_consume {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "linear", "consume"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "linear resource 'file' must be consumed exactly once"
+  source ny <<'NY'
+@repr(c) linear struct File { int fd }
+
+fn leak_by_reading() int {
+  def File file = File(31)
+  file.fd
+}
+
+leak_by_reading()
+NY
+}
+
+shape ownership_rule_linear_resource_capture {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "linear", "closure"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "[L4] ownership"
+  source ny <<'NY'
+@repr(c) linear struct File { int fd }
+
+fn capture(File file) int {
+  def later = fn() { file.fd }
+  0
+}
+
+capture(File(37))
+NY
+}
+
+shape ownership_rule_linear_resource_must_use {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "linear"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "linear resource 'file' must be consumed exactly once"
+  source ny <<'NY'
+@repr(c) linear struct File { int fd }
+
+fn forget(File file) int { 0 }
+
+forget(File(7))
+NY
+}
+
+shape ownership_rule_linear_unreachable_consume {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "linear", "return"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "linear resource 'file' must be consumed exactly once"
+  source ny <<'NY'
+@repr(c) linear struct File { int fd }
+
+fn return_before_consume() int {
+  def File file = File(47)
+  return 0
+  forget(file)
+}
+
+return_before_consume()
+NY
+}
+
+shape ownership_rule_linear_use_after_move {
+  family "compiler-errors/ownership"
+  generator "error"
+  features ["error", "ownership", "resource", "linear", "move"]
+  template ny-compile-fail
+  expect compile_fail
+  flags "--ownership-strict"
+  expect_message "linear resource 'first'"
+  source ny <<'NY'
+@repr(c) linear struct File { int fd }
+
+fn use_after_move() int {
+  def File first = File(31)
+  def File second = first
+  first.fd + second.fd
+}
+
+use_after_move()
+NY
+}

@@ -23,7 +23,7 @@ use core.os.render.viewer.toolkit.icons as icons
 
 fn create() dict {
    {"fit":true,"scale":1.0,"pan_x":0.0,"pan_y":0.0,"grid":true,"channel":0,"zoom_readout":"—",
-    "selected":[],"hover":[],"rgba":[],"selected_rgba":[],"press":-1,"hold":false,"dragged":false}
+      "selected":[],"hover":[],"rgba":[],"selected_rgba":[],"press":-1,"hold":false,"dragged":false}
 }
 
 fn _dimensions(int iw,int ih) bool { iw>0 && ih>0 && iw<=32768 && ih<=32768 }
@@ -40,7 +40,7 @@ fn geometry(dict state,int iw,int ih,list viewport) dict {
    "Map source pixels to screen; visible and UV rectangles use half-open edges."
    if !_valid_geometry(iw,ih,viewport) {
       return {"fit":1.0,"scale":1.0,"rect":[0.0,0.0,0.0,0.0],"visible":[0.0,0.0,0.0,0.0],
-              "uv":[0.0,0.0,0.0,0.0],"pan_x":0.0,"pan_y":0.0}
+         "uv":[0.0,0.0,0.0,0.0],"pan_x":0.0,"pan_y":0.0}
    }
    def f64 x=float(viewport[0]),y=float(viewport[1]),w=float(viewport[2]),h=float(viewport[3])
    def f64 fitted=min(w/float(iw),h/float(ih))
@@ -52,8 +52,8 @@ fn geometry(dict state,int iw,int ih,list viewport) dict {
    def f64 rx=x+(w-rw)*0.5+px,ry=y+(h-rh)*0.5+py
    def f64 l=max(x,rx),t=max(y,ry),r=min(x+w,rx+rw),b=min(y+h,ry+rh)
    {"fit":fitted,"scale":z,"rect":[rx,ry,rw,rh],"visible":[l,t,max(0.0,r-l),max(0.0,b-t)],
-    "uv":[clamp((l-rx)/rw,0.0,1.0),clamp((t-ry)/rh,0.0,1.0),clamp((r-rx)/rw,0.0,1.0),clamp((b-ry)/rh,0.0,1.0)],
-    "pan_x":px,"pan_y":py}
+      "uv":[clamp((l-rx)/rw,0.0,1.0),clamp((t-ry)/rh,0.0,1.0),clamp((r-rx)/rw,0.0,1.0),clamp((b-ry)/rh,0.0,1.0)],
+      "pan_x":px,"pan_y":py}
 }
 
 fn _settle(dict state,dict geo) {
@@ -97,7 +97,7 @@ fn pan(dict state,int iw,int ih,list viewport,f64 dx,f64 dy) {
 
 fn _inside(list rect,f64 x,f64 y) bool {
    rect.len>=4 && x>=float(rect[0]) && y>=float(rect[1]) &&
-      x<float(rect[0])+float(rect[2]) && y<float(rect[1])+float(rect[3])
+   x<float(rect[0])+float(rect[2]) && y<float(rect[1])+float(rect[3])
 }
 
 fn texel(dict geo,int iw,int ih,f64 x,f64 y) list {

@@ -80,6 +80,7 @@ fn _refresh_world_env_flags() bool {
 }
 
 fn world_gui_draw_bg() bool { _ = _refresh_world_env_flags() _world_env_gui_draw_bg }
+
 fn world_proof_skybox() bool { _ = _refresh_world_env_flags() _world_env_proof_skybox }
 
 fn _world_env_textures() dict {

@@ -11,6 +11,7 @@ fn _part(dict scene,int i) dict {
 }
 
 fn hidden_count(dict scene) int { int(scene.get("editor_hidden_count",0)) }
+
 fn revision(dict scene) int { int(scene.get("editor_visibility_revision",0)) }
 
 fn visible(dict scene,int i) bool {
@@ -54,8 +55,8 @@ fn _same_gpu(dict p,any rec) bool {
       }
    }
    int(p.get("node_idx",-1))==int(rec[11]) &&
-      int(p.get("mat_idx",p.get("material_idx",-1)))==int(rec.get(47,rm.get("mat_idx",-1))) &&
-      _same_model(p.get("model",0),rec[10])
+   int(p.get("mat_idx",p.get("material_idx",-1)))==int(rec.get(47,rm.get("mat_idx",-1))) &&
+   _same_model(p.get("model",0),rec[10])
 }
 
 fn _gpu_records(dict scene) int {
@@ -85,12 +86,12 @@ fn _supported(dict scene) bool {
    ;; Dynamic/LOD representations can replace draw records or their
    ;; visibility each frame. Do not promise persistent independent hides.
    !scene.get("vertex_material_batch",false) &&
-      !scene.get("editor_visibility_blocked",false) &&
-      scene.get("procedural_kind","")!="terrain" &&
-      int(scene.get("anim_count",0))==0 && int(scene.get("skin_count",0))==0 &&
-      int(scene.get("morph_target_count",0))==0 && !scene.get("anim_playing",false) &&
-      !scene.get("anim_time_override",false) && !scene.get("physics",{}).get("world",0) &&
-      !scene.get("physics_edits",false)
+   !scene.get("editor_visibility_blocked",false) &&
+   scene.get("procedural_kind","")!="terrain" &&
+   int(scene.get("anim_count",0))==0 && int(scene.get("skin_count",0))==0 &&
+   int(scene.get("morph_target_count",0))==0 && !scene.get("anim_playing",false) &&
+   !scene.get("anim_time_override",false) && !scene.get("physics",{}).get("world",0) &&
+   !scene.get("physics_edits",false)
 }
 
 fn can_toggle(dict scene,int i) bool {

@@ -154,7 +154,7 @@ fn verify_mix(ptr actual,ptr splash,int stride,int w,int h,int alpha8) {
          def int fg=rgb(splash,stride,x,y)
          def int got=rgb(actual,stride,x,y)
          if !mix_channel(fg,bg,got,alpha8,0) || !mix_channel(fg,bg,got,alpha8,8) ||
-            !mix_channel(fg,bg,got,alpha8,16) {
+         !mix_channel(fg,bg,got,alpha8,16) {
             assert(false,"single group blend: "+to_str([x,y,alpha8,fg,bg,got]))
          }
       }
@@ -191,16 +191,18 @@ while timeline<boot.CYCLE {
    timeline=boot.advance(timeline,1000.0/60.0)
    frames+=1
 }
-assert(frames>=94 && frames<=99,"ordinary 60Hz duration: "+to_str(frames))
 
+assert(frames>=94 && frames<=99,"ordinary 60Hz duration: "+to_str(frames))
 def backend=to_str(env("NY_BOOT_TEST_BACKEND"))=="vk" ? gfx.BACKEND_VK : gfx.BACKEND_GL
 assert(gfx.set_backend_type(backend))
+
 ;; In a 2x Wayland compositor the window's logical size is 800x450.
 def half=to_str(env("NY_BOOT_TEST_HIDPI"))=="1"
 assert(gfx.init_window(half ? 800 : 1600,half ? 450 : 900,"Boot typography probe",0,false,false,1),"native window")
 assert(gfx.get_active_backend()==backend,"actual renderer, no fallback")
 defer { gfx.shutdown() }
 mut list fb=gfx.get_framebuffer_size()
+
 ;; Wayland sends the output scale and final configure after the first
 ;; commit. Wait for those before asserting the physical framebuffer size.
 for i in range(30) {
@@ -210,6 +212,7 @@ for i in range(30) {
    msleep(20)
    fb=gfx.get_framebuffer_size()
 }
+
 assert(int(fb[0])>=1600 && int(fb[1])>=900,"1600x900 physical test surface")
 def str prefix=common.env_trim("NY_BOOT_TEST_OUTPUT")
 assert(boot.prepare(),"bundled scalable monospace and SVG raster")
@@ -221,6 +224,7 @@ hold(321,181,fb,prefix!="" ? prefix+"-small.png" : "")
 hold(1279,899,fb,prefix!="" ? prefix+"-odd.png" : "")
 hold(1600,900,fb,prefix!="" ? prefix+"-2x.png" : "")
 hold(800,450,fb,prefix!="" ? prefix+"-immediate.png" : "",true)
+
 ;; Capture the actual procedural transition, not just the static hold.
 def ptr first=render(0.0,800,450,fb)
 def ptr initial_overlay=overlay_capture(0.0,800,450,fb)
@@ -232,6 +236,7 @@ def list final=ink_bounds(settled,int(fb[0]),800,450)
 assert(int(initial[3])-int(initial[1])>160,"initial ASCII emblem and title form a complete lockup")
 assert(int(initial[2])-int(initial[0])>150,"initial artwork is not a cropped fragment")
 assert(int(final[3])-int(final[1])>=int(initial[3])-int(initial[1])-3,"gentle settle")
+
 if prefix!="" { save_capture(first,int(fb[0]),800,450,prefix+"-reveal-0.png") }
 free(first)
 for phase in [160.0,320.0,480.0,640.0,800.0,879.0,880.0] {
@@ -245,11 +250,13 @@ for phase in [160.0,320.0,480.0,640.0,800.0,879.0,880.0] {
    }
    free(p)
 }
+
 free(settled)
 def ptr hidden=render(boot.CYCLE,800,450,fb)
 assert(rgb(hidden,int(fb[0]),400,225)==0,"completed animation draws nothing")
 free(hidden)
 hold(60,55,fb,"",false,false)
+
 ;; Missing faces still produce a centered smooth mark. Verify the bundled
 ;; fallback directly as well as lazy preparation and resizing during fade.
 assert(!boot.prepare("missing-font.ttf"),"missing face")
