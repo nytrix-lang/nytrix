@@ -135,7 +135,9 @@ fn net_http_options(any options, int timeout_sec=60) dict {
       "max_redirects": _opt_int(options, "max_redirects", NET_HTTP_MAX_REDIRECTS, 0, 100),
       "timeout_ms": timeout_ms, "connect_ms": connect_ms, "alpn": alpn, "roots": roots,
       "max_body": max_body, "pool": net_opt_bool(options, "pool", net_opt_bool(options, "keep_alive", false)),
-      "allow_downgrade": net_opt_bool(options, "allow_downgrade", false),
+      ;; Kept in the normalized result for compatibility; redirect handling
+      ;; always rejects HTTPS-to-HTTP transitions, even when requested.
+      "allow_downgrade": false,
       "range": _opt_str(options, "range"), "referer": _opt_str(options, "referer"),
       "cookie": _opt_str(options, "cookie"), "userpwd": _opt_str(options, "userpwd"),
       "username": _opt_str(options, "username"), "password": _opt_str(options, "password")}
@@ -279,7 +281,7 @@ fn net_http_redirect_step(str url, str method, any body, list headers, int statu
    if !startswith(next_low, "http://") && !startswith(next_low, "https://") {
       return {"ok": false, "error": "redirect to an unsupported scheme"}
    }
-   if startswith(lower(url), "https://") && startswith(next_low, "http://") && !bool(opts.get("allow_downgrade", false)) {
+   if startswith(lower(url), "https://") && startswith(next_low, "http://") {
       return {"ok": false, "error": "redirect downgrades https to http"}
    }
    mut next_headers = headers
