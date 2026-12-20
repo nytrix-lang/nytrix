@@ -1,0 +1,64 @@
+shape render_frame_allocation_budget {
+  family "probe-suite"
+  generator "regression"
+  features [ny ui render allocation p99]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "RENDER-FRAME-ALLOCATION-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.host.batch as batch
+use core.tbuf (f64buf_new, f64buf_load, f64buf_store)
+use core.math.sort (introsort)
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK), "mock backend")
+assert(gfx.init_window(16, 16, "frame allocation regression"), "mock window")
+batch.reset()
+batch.set_packet_recording(false)
+
+;; Warm the persistent rectangle staging buffer and backend before counting.
+mut int i = 0
+while i < 128 {
+   assert(gfx.begin_frame_clear([0.0, 0.0, 0.0, 1.0]), "warmup begin")
+   assert(batch.queue_rect(1.0, 1.0, 8.0, 8.0, 0xff00ffff), "warmup rectangle")
+   assert(batch.flush() == 1, "warmup flush")
+   assert(gfx.end_frame(), "warmup end")
+   i += 1
+}
+
+def int frames = 10000
+def ptr samples = f64buf_new(frames)
+def int allocations_before = __runtime_alloc_count()
+i = 0
+while i < frames {
+   def int started = ticks()
+   assert(gfx.begin_frame_clear([0.0, 0.0, 0.0, 1.0]), "frame begin")
+   assert(batch.queue_rect(float(i % 8), 1.0, 8.0, 8.0, 0xff00ffff), "frame rectangle")
+   assert(batch.flush() == 1, "frame flush")
+   assert(gfx.end_frame(), "frame end")
+   f64buf_store(samples, i, float(ticks() - started) / 1000.0)
+   i += 1
+}
+def int allocation_growth = __runtime_alloc_count() - allocations_before
+assert(allocation_growth == 0, "warmed frame path has zero runtime heap allocations")
+
+mut list ordered_us = []
+i = 0
+while i < frames {
+   ordered_us = ordered_us.append(f64buf_load(samples, i))
+   i += 1
+}
+ordered_us = introsort(ordered_us)
+def float p99_us = float(ordered_us.get(9899, 0.0))
+def float p95_us = float(ordered_us.get(9499, 0.0))
+assert(p99_us <= 20000.0, "frame P99 stays within 20 ms")
+free(samples)
+batch.shutdown()
+gfx.close_window()
+print("RENDER-FRAME-PERF p95_us=" + to_str(p95_us) + " p99_us=" + to_str(p99_us) + " allocations=" + to_str(allocation_growth))
+print("RENDER-FRAME-ALLOCATION-OK")
+NY
+}
