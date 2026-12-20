@@ -8,6 +8,9 @@ Performance figures are recorded release measurements, not fresh benchmarks.
 
 ## [0.11.0] - 2026-12-13
 
+- **Loop optimization:** pointer induction preserves the original byte offset
+  when the latch update also feeds stores, exit tests, or other consumers.
+
 - **Ed25519:** typed limb indexing preserves RFC 8032 signing results in both
   default and LLVM standalone builds.
 

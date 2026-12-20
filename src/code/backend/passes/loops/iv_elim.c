@@ -2241,9 +2241,22 @@ static int iv_pointer_base(const nyr_func_t *f, const nyr_cfg_t *cfg,
                            size_t *add_n) {
   *add_n = 0;
   if (!f || !cfg || !defs || !member || !uses || induction < 0 ||
-      induction >= f->next_value ||
+      induction >= f->next_value || update_idx >= f->len ||
       uses->offsets[induction] == uses->offsets[induction + 1])
     return -1;
+  /*
+   * Shifting the PHI by +base also shifts its latch update value by +base.
+   * Reject if the update result feeds anything other than the header PHI.
+   */
+  int upd_v = f->data[update_idx].dst;
+  if (upd_v < 0 || upd_v >= f->next_value)
+    return -1;
+  for (size_t uu = uses->offsets[upd_v]; uu < uses->offsets[upd_v + 1]; ++uu) {
+    size_t upd_user = uses->users[uu];
+    if (upd_user >= f->len || f->data[upd_user].op != NYIR_PHI ||
+        f->data[upd_user].dst != induction)
+      return -1;
+  }
   int base = -1;
   for (size_t u = uses->offsets[induction]; u < uses->offsets[induction + 1];
        ++u) {
