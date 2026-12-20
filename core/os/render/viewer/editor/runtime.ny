@@ -9244,7 +9244,7 @@ fn _draw_editor_body_runs(int font, list runs) int {
    if runs.len < 4 { return 0 }
    def flat = _colored_editor_runs(runs)
    if flat.len == 0 { return 0 }
-   ui_batch.queue_text_runs_flat_colors(font, flat)
+   ui_batch.queue_text_runs_flat_colors_shared(font, flat)
    1
 }
 
@@ -11765,13 +11765,13 @@ fn _draw_editor(dict lay, bool caret) int {
       else {
          def color_runs = _editor_get("visible_color_runs_cache")
          if color_runs.len > 0 {
-            ui_batch.queue_text_runs_flat_colors(font_body_ed, color_runs)
+            ui_batch.queue_text_runs_flat_colors_shared(font_body_ed, color_runs)
          }
       }
    }
    _draw_inlay_tooltip(lay)
-   if lens_runs.len > 0 { ui_batch.queue_text_runs_flat_colors(font_small_ed, lens_runs) }
-   if blame_runs.len > 0 { ui_batch.queue_text_runs_flat_colors(font_small_ed, blame_runs) }
+   if lens_runs.len > 0 { ui_batch.queue_text_runs_flat_colors_shared(font_small_ed, lens_runs) }
+   if blame_runs.len > 0 { ui_batch.queue_text_runs_flat_colors_shared(font_small_ed, blame_runs) }
    if caret && cursor_screen >= 0 && cursor_screen < rows {
       def cx = text_x + caret_x
       def cy = _editor_row_y(y, cursor_screen)

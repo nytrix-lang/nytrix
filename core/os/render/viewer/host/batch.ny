@@ -3,10 +3,12 @@
 ;; References:
 ;; - core.os.render
 ;; - core.os.render.viewer.toolkit.gui
-module core.os.render.viewer.host.batch(reset, shutdown, queued_count, flush, set_packet_recording, packet_recording, take_frame, begin_retained_group, end_retained_group, queue_retained_group, draw_frame, release_frame, queue_text, queue_text_transform, queue_text_center, queue_text_runs, queue_text_runs_flat_colors, queue_text_runs_flat, queue_begin_frame, queue_ortho, queue_end_frame, queue_frame_capture, queue_line_2d, queue_lines_2d, queue_color_triangles, queue_rect_rounded, queue_rect_rounded_lines_ex, queue_scissor_push, queue_scissor_pop, queue_rect, queue_sdf, queue_outline, checker, static_checker, release_static_checker, rgba_mesh, release_mesh, draw_mesh, draw_tex_uv, queue_rect_tex, queue_rect_tex_uv, queue_shader_rect)
+module core.os.render.viewer.host.batch(reset, shutdown, queued_count, flush, set_packet_recording, packet_recording, take_frame, begin_retained_group, end_retained_group, queue_retained_group, draw_frame, release_frame, queue_text, queue_text_transform, queue_text_center, queue_text_runs, queue_text_runs_flat_colors, queue_text_runs_flat_colors_shared, queue_text_runs_flat, queue_begin_frame, queue_ortho, queue_end_frame, queue_frame_capture, queue_line_2d, queue_lines_2d, queue_color_triangles, queue_rect_rounded, queue_rect_rounded_lines_ex, queue_scissor_push, queue_scissor_pop, queue_rect, queue_sdf, queue_outline, checker, static_checker, release_static_checker, rgba_mesh, release_mesh, draw_mesh, draw_tex_uv, queue_rect_tex, queue_rect_tex_uv, queue_shader_rect)
 use core
+use core.alloc as alloc
 use core.math as math
 use core.os.render as gfx
+use core.os (mutex_new, mutex_lock, mutex_unlock)
 use core.os.render.viewer.shared (color_component as _color_component)
 use core.os.render.viewer.geometry.matrix as rmat
 
@@ -30,12 +32,63 @@ mut _last_rect_x, _last_rect_y, _last_rect_w, _last_rect_h = 0.0, 0.0, 0.0, 0.0
 mut _last_rect_color = 0
 mut _packet_recording = false
 mut list _frame_actions = []
+def int FRAME_ARENA_COUNT = 2
+def int FRAME_ARENA_CAP = 4194304
+mut list _frame_arena_states = []
+mut list _frame_arena_contexts = []
+mut list _frame_arena_busy = []
+mut int _frame_arena_active = -1
+mut int _frame_retained_depth = 0
+mut any _frame_arena_mutex = 0
+mut bool _frame_copy_last_arena = false
 mut _mesh_t = rmat.mat4_identity()
 mut _mesh_r = rmat.mat4_identity()
 mut _mesh_s = rmat.mat4_identity()
 mut _mesh_tmp = rmat.mat4_identity()
 mut _mesh_model = rmat.mat4_identity()
 mut _mesh_ident = rmat.mat4_identity()
+
+fn _frame_arenas_ensure() bool {
+   if _frame_arena_states.len == FRAME_ARENA_COUNT { return true }
+   if !_frame_arena_mutex { _frame_arena_mutex = mutex_new() }
+   if !_frame_arena_mutex { return false }
+   mut states = []
+   mut contexts = []
+   mut busy = []
+   mut int i = 0
+   while i < FRAME_ARENA_COUNT {
+      def arena = alloc.bump_allocator(FRAME_ARENA_CAP)
+      states = states.append(arena.get(3, []))
+      contexts = contexts.append(alloc.new_context(arena))
+      busy = busy.append(false)
+      i += 1
+   }
+   _frame_arena_states, _frame_arena_contexts, _frame_arena_busy = states, contexts, busy
+   true
+}
+
+fn _frame_arena_claim() int {
+   if !_frame_arenas_ensure() { _frame_arena_active = -1 return -1 }
+   mutex_lock(_frame_arena_mutex)
+   mut slot = -1
+   mut int i = 0
+   while i < FRAME_ARENA_COUNT {
+      if !bool(_frame_arena_busy.get(i, false)) { slot = i break }
+      i += 1
+   }
+   if slot >= 0 { _frame_arena_busy[slot] = true }
+   mutex_unlock(_frame_arena_mutex)
+   _frame_arena_active = slot
+   slot
+}
+
+fn _frame_arena_retire(int slot) {
+   if slot < 0 || slot >= _frame_arena_states.len { return }
+   if _frame_arena_mutex { mutex_lock(_frame_arena_mutex) }
+   alloc.bump_reset(_frame_arena_states[slot])
+   _frame_arena_busy[slot] = false
+   if _frame_arena_mutex { mutex_unlock(_frame_arena_mutex) }
+}
 
 fn reset() any {
    "Drops queued rectangles without releasing the backing buffer."
@@ -218,12 +271,19 @@ fn flush() int {
 
 fn _copy_records(ptr src, int count, int stride) ptr {
    if count <= 0 { return 0 }
-   def ptr dst = malloc(count * stride)
+   def int bytes = count * stride
+   mut ptr dst = 0
+   _frame_copy_last_arena = false
+   if _frame_arena_active >= 0 && _frame_retained_depth == 0 {
+      dst = alloc.ctx_alloc(bytes, _frame_arena_contexts[_frame_arena_active])
+      _frame_copy_last_arena = bool(dst)
+   }
+   if !dst { dst = malloc(bytes) }
    if !dst { return 0 }
    ;; Validate both spans and copy every 32-bit lane, including packed
    ;; colors, signed radii and texture IDs, before publishing the frame.
    if copy_strided32(dst, stride, src, stride, count, stride / 4) { return dst }
-   free(dst)
+   if !_frame_copy_last_arena { free(dst) }
    0
 }
 
@@ -232,10 +292,12 @@ fn _take_segment() list {
    def int rect_count = _count
    def int tex_count = _tex_count
    def ptr rect_packet = _copy_records(_rects, rect_count, RECT_STRIDE)
+   def bool rect_in_arena = _frame_copy_last_arena
    if rect_count > 0 && !rect_packet { return [] }
    def ptr tex_packet = _copy_records(_tex, tex_count, TEX_STRIDE)
+   def bool tex_in_arena = _frame_copy_last_arena
    if tex_count > 0 && !tex_packet {
-      if rect_packet { free(rect_packet) }
+      if rect_packet && !rect_in_arena { free(rect_packet) }
       return []
    }
    ;; Keep the flag numeric. A mixed bool/integer packet can collapse
@@ -244,7 +306,7 @@ fn _take_segment() list {
    _count, _tex_count = 0, 0
    _last_rect_valid = false
    _shape_mode = 0
-   [rect_packet, rect_count, tex_packet, tex_count, shaped]
+   [rect_packet, rect_count, tex_packet, tex_count, shaped, rect_in_arena, tex_in_arena]
 }
 
 @effects(all)
@@ -266,12 +328,14 @@ fn take_frame() list {
 
 fn begin_retained_group() list {
    "Suspends the current packet while recording an independent group of drawing actions. Requires packet recording."
+   _frame_retained_depth += 1
    take_frame()
 }
 
 fn end_retained_group(list outer) list {
    "Returns the newly recorded group and restores the enclosing frame packet. The caller owns the group."
    def group = take_frame()
+   _frame_retained_depth = max(0, _frame_retained_depth - 1)
    _frame_actions = outer
    group
 }
@@ -372,8 +436,10 @@ fn draw_frame(list packet) int {
 
 fn release_frame(list packet) any {
    "Releases owned packet buffers after consumption. Retained groups are released separately by their owner."
+   mut int arena_slot = -1
    for action in packet {
       def int kind=int(action.get(0,-1))
+      if kind==21 { arena_slot=int(action.get(1,-1)) continue }
       if kind==18 {
          def ptr lines=action.get(1,0)
          if lines { free(lines) }
@@ -382,9 +448,10 @@ fn release_frame(list packet) any {
       if kind!=0 { continue }
       def segment = action.get(1, [])
       def rects, textures = segment.get(0, 0), segment.get(2, 0)
-      if rects { free(rects) }
-      if textures { free(textures) }
+      if rects && !bool(segment.get(5, false)) { free(rects) }
+      if textures && !bool(segment.get(6, false)) { free(textures) }
    }
+   _frame_arena_retire(arena_slot)
    0
 }
 
@@ -442,6 +509,14 @@ fn queue_text_runs_flat_colors(int font, list runs) bool {
    true
 }
 
+fn queue_text_runs_flat_colors_shared(int font, list runs) bool {
+   "Queues immutable flat runs without copying; caller must not mutate until packet release."
+   flush()
+   if !_packet_recording { return gfx.draw_text_runs_flat_colors(font, runs) }
+   _frame_actions = __append(_frame_actions, [4, font, runs])
+   true
+}
+
 fn queue_text_runs_flat(int font, list runs, any color) bool {
    flush()
    if !_packet_recording { return gfx.draw_text_runs_flat(font, runs, color) }
@@ -450,6 +525,7 @@ fn queue_text_runs_flat(int font, list runs, any color) bool {
 }
 
 fn queue_begin_frame(any clear_color) bool {
+   if _packet_recording && _frame_arena_active < 0 { _frame_arena_claim() }
    flush()
    _frame_actions = __append(_frame_actions, [6, clear_color])
    true
@@ -463,6 +539,10 @@ fn queue_ortho(f64 left, f64 right, f64 bottom, f64 top) any {
 fn queue_end_frame() any {
    flush()
    _frame_actions = __append(_frame_actions, [8])
+   if _packet_recording && _frame_arena_active >= 0 && _frame_retained_depth == 0 {
+      _frame_actions = __append(_frame_actions, [21, _frame_arena_active])
+      _frame_arena_active = -1
+   }
 }
 
 fn queue_frame_capture() any {
