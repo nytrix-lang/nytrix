@@ -35,7 +35,6 @@ mut list _frame_actions = []
 def int FRAME_ARENA_COUNT = 2
 def int FRAME_ARENA_CAP = 4194304
 mut list _frame_arena_states = []
-mut list _frame_arena_contexts = []
 mut list _frame_arena_busy = []
 mut int _frame_arena_active = -1
 mut int _frame_retained_depth = 0
@@ -53,17 +52,15 @@ fn _frame_arenas_ensure() bool {
    if !_frame_arena_mutex { _frame_arena_mutex = mutex_new() }
    if !_frame_arena_mutex { return false }
    mut states = []
-   mut contexts = []
    mut busy = []
    mut int i = 0
    while i < FRAME_ARENA_COUNT {
       def arena = alloc.bump_allocator(FRAME_ARENA_CAP)
       states = states.append(arena.get(3, []))
-      contexts = contexts.append(alloc.new_context(arena))
       busy = busy.append(false)
       i += 1
    }
-   _frame_arena_states, _frame_arena_contexts, _frame_arena_busy = states, contexts, busy
+   _frame_arena_states, _frame_arena_busy = states, busy
    true
 }
 
@@ -275,7 +272,7 @@ fn _copy_records(ptr src, int count, int stride) ptr {
    mut ptr dst = 0
    _frame_copy_last_arena = false
    if _frame_arena_active >= 0 && _frame_retained_depth == 0 {
-      dst = alloc.ctx_alloc(bytes, _frame_arena_contexts[_frame_arena_active])
+      dst = alloc.bump_alloc(_frame_arena_states[_frame_arena_active], bytes)
       _frame_copy_last_arena = bool(dst)
    }
    if !dst { dst = malloc(bytes) }
