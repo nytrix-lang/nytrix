@@ -8,6 +8,9 @@ Performance figures are recorded release measurements, not fresh benchmarks.
 
 ## [0.11.0] - 2026-12-13
 
+- **Ed25519:** typed limb indexing preserves RFC 8032 signing results in both
+  default and LLVM standalone builds.
+
 - **NYC** carries callback argument counts through array indexing and direct
   calls returning callbacks. The x86-64 encoder checks spill layout and call
   frames and validates physical call placement and return captures. Default
