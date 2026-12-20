@@ -409,8 +409,58 @@ static bool run_coupled_cycle(bool liveout) {
   nyr_ir_func_free(&f); return ok;
 }
 
+static bool run_pointer_latch_offset_case(void) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  f.param_count = 1;
+  f.param_types = malloc(sizeof(*f.param_types));
+  if (!f.param_types)
+    return false;
+  f.param_types[0] = NYIR_PARAM_I64;
+  int base = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  f.data[f.len - 1].scalar_class = NYIR_SCALAR_POINTER;
+  int zero = nyr_opt_const(&f, 0);
+  int stride = nyr_opt_const(&f, 8);
+  int limit = nyr_opt_const(&f, 24);
+  nyr_opt_label(&f, 1);
+  nyr_opt_br(&f, 10);
+  nyr_opt_label(&f, 10);
+  size_t phi = f.len;
+  int offset = f.next_value;
+  nyr_opt_phi(&f, 1, zero, 11, zero);
+  int address = nyr_opt_binop(&f, NYIR_ADD_I64, base, offset);
+  f.data[f.len - 1].scalar_class = NYIR_SCALAR_POINTER;
+  /* The latch update is also a byte offset used by the store and exit test. */
+  int next = nyr_opt_binop(&f, NYIR_ADD_I64, offset, stride);
+  nyr_opt_emit_abc(&f, NYIR_STORE_I64, address, -1, next);
+  int done = nyr_opt_cmp(&f, next, limit, NYIR_CMP_GE);
+  nyr_opt_br_if(&f, done, 12);
+  nyr_opt_label(&f, 11);
+  nyr_opt_br(&f, 10);
+  nyr_opt_label(&f, 12);
+  nyr_opt_ret(&f, next);
+  f.data[phi].phi_incoming[1].value = next;
+
+  int64_t output[3] = {0};
+  int64_t locals[] = {(int64_t)(uintptr_t)output};
+  int64_t result = 0;
+  bool ok = nyr_opt_verify(&f, "latch-offset-before") &&
+            nyr_iv_elim(&f) &&
+            nyr_opt_verify(&f, "latch-offset-after") &&
+            nyr_opt_eval_locals(&f, "latch-offset", locals, 1, &result);
+  ok = ok && result == 24 && output[0] == 8 && output[1] == 16 &&
+       output[2] == 24;
+  if (!ok)
+    fprintf(stderr, "[latch-offset] result=%lld writes=%lld,%lld,%lld\n",
+            (long long)result, (long long)output[0], (long long)output[1],
+            (long long)output[2]);
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
 int main(void) {
-  return run_case("iv-period2/even-offset-even-trip", 6, 1, 0, 894, true,
+  return run_pointer_latch_offset_case() &&
+         run_case("iv-period2/even-offset-even-trip", 6, 1, 0, 894, true,
                   false) &&
                  run_case("iv-period2/odd-offset-even-trip", 6, 1, 1, 894, true,
                           true) &&
