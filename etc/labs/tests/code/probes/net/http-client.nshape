@@ -176,6 +176,8 @@ assert(net_http_options({"http_version": "1.1"}, 5)["alpn"] == "http/1.1", "HTTP
 assert(net_http_options({"http_version": "2"}, 5)["alpn"] == "h2", "HTTP/2 only")
 assert(!net_http_options({"verify": false}, 5)["ok"], "verification cannot be disabled")
 assert(!net_http_options({"proxy": "http://p:3128"}, 5)["ok"], "proxy is refused, not ignored")
+assert(!net_http_options({"allow_downgrade": true}, 5).get("allow_downgrade", true),
+   "normalized options cannot enable HTTPS downgrade redirects")
 
 ;; RFC 3986 reference resolution, fragments dropped.
 assert(net_http_resolve_location("https://a.example/x/y?q=1", "//b.example/z") == "https://b.example/z",
@@ -188,8 +190,9 @@ assert(net_http_resolve_location("http://a/x", "HTTPS://B/c") == "HTTPS://B/c", 
 def hdrs = [["Authorization", "Basic x"], ["Cookie", "a=1"], ["Content-Type", "text/plain"], ["X-Trace", "7"]]
 def down = net_http_redirect_step("https://a.example/", "GET", nil, hdrs, 302, "http://a.example/", {})
 assert(!down["ok"] && down["error"] == "redirect downgrades https to http", "https to http is blocked")
-def allowed = net_http_redirect_step("https://a.example/", "GET", nil, hdrs, 302, "http://a.example/", {"allow_downgrade": true})
-assert(allowed["ok"] && allowed["headers"].len == 2, "an allowed downgrade still strips credentials")
+def attempted = net_http_redirect_step("https://a.example/", "GET", nil, hdrs, 302, "http://a.example/", {"allow_downgrade": true})
+assert(!attempted["ok"] && attempted["error"] == "redirect downgrades https to http",
+   "allow_downgrade cannot bypass the fail-closed redirect policy")
 def odd = net_http_redirect_step("http://a.example/", "GET", nil, hdrs, 302, "ftp://a.example/f", {})
 assert(!odd["ok"], "non-HTTP schemes are refused")
 def see_other = net_http_redirect_step("http://a.example/f", "POST", "body", hdrs, 303, "/done", {})
