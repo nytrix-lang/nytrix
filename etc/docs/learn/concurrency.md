@@ -135,4 +135,4 @@ Next:
 
 - [Runtime: concurrency](../spec/runtime.md#concurrency)
 - [Effects](effect.md)
-- [Cookbook](cookbook.md)
+- [Recipes](start.md#recipes)

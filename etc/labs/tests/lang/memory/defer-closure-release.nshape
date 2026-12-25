@@ -1,0 +1,79 @@
+shape defer_closure_release {
+  family "runtime/memory"
+  generator "embedded"
+  features ["ny", "runtime", "memory", "defer"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "DEFER-RELEASE-OK"
+  source ny <<'NY'
+use core
+use core.mem (cstr)
+#linux { extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 } }
+;; A capturing `defer` builds a closure and an environment at each
+;; registration. Native lowering frees the closure at once and the
+;; environment after the body runs, on the normal path, an early return and
+;; a panic. Deferred results stay right: snapshot captures, a by-reference
+;; capture written after the return value, and cleanup during a panic.
+;; 570k registrations must not leave their objects behind: resident memory
+;; stays flat over the steady-state frames (the leaked pairs grew it by
+;; about 50 MB).
+mut hits = 0
+fn work(int k) int {
+   def a = k * 2
+   def s = "v" + to_str(k)
+   defer { hits += a + s.len }
+   if k % 7 == 0 { return 1 }
+   mut acc = 0
+   defer { acc += 1 }
+   acc = 5
+   acc
+}
+fn by_ref(int k) int {
+   mut x = k
+   defer { x = x + 100 }
+   x += 1
+   x
+}
+fn boom(int k) int {
+   def m = k
+   defer { hits += m }
+   if k > 0 { panic("boom") }
+   0
+}
+mut total = 0
+mut int rss_mid = 0
+mut f = 0
+#linux { assert(setenv(cstr("NYTRIX_HEAP_COLLECT"), cstr("1"), 1) == 0, "opt in experimental collector") }
+while f < 100 {
+   if f == 20 { rss_mid = __heap_collect(20) }
+   mut k = 0
+   while k < 2000 {
+      total += work(k) + by_ref(k)
+      k += 1
+   }
+   __heap_collect(1)
+   f += 1
+}
+mut caught = 0
+try {
+   boom(3)
+} catch e {
+   caught = 7
+}
+mut want_total = 0
+mut want_hits = 3
+mut k = 0
+while k < 2000 {
+   want_total += (k % 7 == 0 ? 1 : 5) + k + 1
+   want_hits += 2 * k + ("v" + to_str(k)).len
+   k += 1
+}
+assert(total == 100 * want_total, f"results: {total}")
+assert(hits == 100 * (want_hits - 3) + 3, f"deferred bodies ran: {hits}")
+assert(caught == 7, "panic caught")
+def int grown = __heap_collect(20) - rss_mid
+assert(grown < 16 * 1024, f"resident growth {grown} KiB")
+print("DEFER-RELEASE-OK")
+NY
+}

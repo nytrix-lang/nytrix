@@ -3,7 +3,7 @@
 ;; References:
 ;; - https://www.rfc-editor.org/rfc/rfc1321
 ;; - https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf
-module core.math.hash(crc32, adler32, fnv1a, xxh32, sha1, md5, md5_bytes, md5_into, sha256, sha256_start, sha256_finish, sha256_into, sha512, sha512_into, sha512_bytes, sha384, sha384_bytes, sha384_hex, sha384_into, sha384_hmac, sha512_hmac, digest_mem, ripemd160_bytes, ripemd160_hex, sha3_256, sha3_512, blake2s, sha256_hex, sha256_bytes, sha256_hmac, sha256_hmac_bytes, pbkdf2_sha256, md5_hmac, md4_bytes, md4_hex, ntlm_hash, dcc_hash, dcc2_hash, native_available, native_backend_name, native_last_error, md5_padding, sha1_padding, sha256_padding, birthday, rainbow, length_extension, hash_dict_crack, hash_brute_crack)
+module core.math.hash(crc32, adler32, fnv1a, xxh32, sha1, md5, md5_bytes, md5_into, sha256, sha256_start, sha256_finish, sha256_into, sha512, sha512_into, sha512_bytes, sha384, sha384_bytes, sha384_hex, sha384_into, sha384_hmac, _sha384_hmac_fixed, sha512_hmac, _sha512_hmac_fixed, digest_mem, ripemd160_bytes, ripemd160_hex, sha3_256, sha3_512, blake2s, sha256_hex, sha256_bytes, sha256_hmac, sha256_hmac_bytes, pbkdf2_sha256, md5_hmac, md4_bytes, md4_hex, ntlm_hash, dcc_hash, dcc2_hash, native_available, native_backend_name, native_last_error, md5_padding, sha1_padding, sha256_padding, birthday, rainbow, length_extension, hash_dict_crack, hash_brute_crack)
 use core
 use core.mem (zalloc, zalloc_size, malloc, free, memcpy, __copy_mem)
 use core.math.bin (
@@ -270,6 +270,9 @@ fn _sha512_core_iv(ptr data, int n, ptr out_mem, list iv_hi, list iv_lo) bool {
    def w = malloc(640)
    def h = malloc(64)
    if !buf || !w || !h {
+      if buf { rt_secure_zero_raw(buf,size) }
+      if w { rt_secure_zero_raw(w,640) }
+      if h { rt_secure_zero_raw(h,64) }
       free(buf, w, h)
       return false
    }
@@ -291,6 +294,9 @@ fn _sha512_core_iv(ptr data, int n, ptr out_mem, list iv_hi, list iv_lo) bool {
    def ktab = _sha512_ktab()
    def fin = malloc(128)
    if !fin {
+      rt_secure_zero_raw(buf,size)
+      rt_secure_zero_raw(w,640)
+      rt_secure_zero_raw(h,64)
       free(buf, w, h)
       return false
    }
@@ -397,8 +403,227 @@ fn _sha512_core_iv(ptr data, int n, ptr out_mem, list iv_hi, list iv_lo) bool {
       store8(out_mem, bottom & 255, o + 7)
       i += 1
    }
+   ;; SHA-512 is also used inside secret-key HMAC and HKDF operations. Clear
+   ;; its padded input, expanded message schedule, chaining state, and final
+   ;; working state before returning those allocations to the allocator.
+   rt_secure_zero_raw(buf,size)
+   rt_secure_zero_raw(w,640)
+   rt_secure_zero_raw(h,64)
+   rt_secure_zero_raw(fin,128)
    free(buf, w, h, fin)
    true
+}
+
+;; SHA-384 over a typed byte buffer. The buffer length is public metadata;
+;; bytes remain tainted, and all compression rounds use fixed-index arithmetic.
+@verified
+@constant_time
+fn _sha384_digest_tbuf(list<int> msg) list<int> {
+   def n=msg.len
+   if n>16384 { return [] }
+   def size=((n+16)/128+1)*128
+   mut buf=list(size)
+   __list_set_len(buf,size)
+   mut i=0
+   while i<n { buf[i]=int(msg[i])&255 i+=1 }
+   buf[n]=128
+   mut bit_length=n*8
+   i=0
+   while i<8 { buf[size-1-i]=bit_length&255 bit_length=bit_length>>8 i+=1 }
+   mut schedule=list(160)
+   __list_set_len(schedule,160)
+   mut state=list(16)
+   __list_set_len(state,16)
+   i=0
+   while i<8 { state[i*2]=int(_SHA384_IHI[i]) state[i*2+1]=int(_SHA384_ILO[i]) i+=1 }
+   mut off=0
+   while off<size {
+      i=0
+      while i<16 {
+         def j=off+i*8
+         schedule[i*2]=((int(buf[j])<<24)|(int(buf[j+1])<<16)|(int(buf[j+2])<<8)|int(buf[j+3]))&0xffffffff
+         schedule[i*2+1]=((int(buf[j+4])<<24)|(int(buf[j+5])<<16)|(int(buf[j+6])<<8)|int(buf[j+7]))&0xffffffff
+         i+=1
+      }
+      while i<80 {
+         def xh=int(schedule[(i-15)*2])
+         def xl=int(schedule[(i-15)*2+1])
+         def yh=int(schedule[(i-2)*2])
+         def yl=int(schedule[(i-2)*2+1])
+         def s0h=(((xh>>1)|(xl<<31))^((xh>>8)|(xl<<24))^(xh>>7))&0xffffffff
+         def s0l=(((xl>>1)|(xh<<31))^((xl>>8)|(xh<<24))^((xl>>7)|(xh<<25)))&0xffffffff
+         def s1h=(((yh>>19)|(yl<<13))^((yl>>29)|(yh<<3))^(yh>>6))&0xffffffff
+         def s1l=(((yl>>19)|(yh<<13))^((yh>>29)|(yl<<3))^((yl>>6)|(yh<<26)))&0xffffffff
+         def low=int(schedule[(i-16)*2+1])+s0l+int(schedule[(i-7)*2+1])+s1l
+         schedule[i*2+1]=low&0xffffffff
+         schedule[i*2]=(int(schedule[(i-16)*2])+s0h+int(schedule[(i-7)*2])+s1h+(low>>32))&0xffffffff
+         i+=1
+      }
+      mut ah=int(state[0]) mut al=int(state[1]) mut bh=int(state[2]) mut bl=int(state[3])
+      mut ch=int(state[4]) mut cl=int(state[5]) mut dh=int(state[6]) mut dl=int(state[7])
+      mut eh=int(state[8]) mut el=int(state[9]) mut fh=int(state[10]) mut fl=int(state[11])
+      mut gh=int(state[12]) mut gl=int(state[13]) mut zh=int(state[14]) mut zl=int(state[15])
+      i=0
+      while i<80 {
+         def s1h=(((eh>>14)|(el<<18))^((eh>>18)|(el<<14))^((el>>9)|(eh<<23)))&0xffffffff
+         def s1l=(((el>>14)|(eh<<18))^((el>>18)|(eh<<14))^((eh>>9)|(el<<23)))&0xffffffff
+         def chh=(eh&fh)^((~eh)&gh)
+         def chl=(el&fl)^((~el)&gl)
+         def low1=zl+s1l+chl+int(_SHA512_KLO[i])+int(schedule[i*2+1])
+         def t1l=low1&0xffffffff
+         def t1h=(zh+s1h+chh+int(_SHA512_KHI[i])+int(schedule[i*2])+(low1>>32))&0xffffffff
+         def s0h=(((ah>>28)|(al<<4))^((al>>2)|(ah<<30))^((al>>7)|(ah<<25)))&0xffffffff
+         def s0l=(((al>>28)|(ah<<4))^((ah>>2)|(al<<30))^((ah>>7)|(al<<25)))&0xffffffff
+         def mah=(ah&bh)^(ah&ch)^(bh&ch)
+         def mal=(al&bl)^(al&cl)^(bl&cl)
+         def low2=s0l+mal
+         def t2l=low2&0xffffffff
+         def t2h=(s0h+mah+(low2>>32))&0xffffffff
+         zh=gh zl=gl gh=fh gl=fl fh=eh fl=el
+         def newel=dl+t1l
+         eh=(dh+t1h+(newel>>32))&0xffffffff el=newel&0xffffffff
+         dh=ch dl=cl ch=bh cl=bl bh=ah bl=al
+         def newal=t1l+t2l
+         ah=(t1h+t2h+(newal>>32))&0xffffffff al=newal&0xffffffff
+         i+=1
+      }
+      def add0=state[1]+al
+      state[1]=add0&0xffffffff state[0]=(state[0]+ah+(add0>>32))&0xffffffff
+      def add1=state[3]+bl
+      state[3]=add1&0xffffffff state[2]=(state[2]+bh+(add1>>32))&0xffffffff
+      def add2=state[5]+cl
+      state[5]=add2&0xffffffff state[4]=(state[4]+ch+(add2>>32))&0xffffffff
+      def add3=state[7]+dl
+      state[7]=add3&0xffffffff state[6]=(state[6]+dh+(add3>>32))&0xffffffff
+      def add4=state[9]+el
+      state[9]=add4&0xffffffff state[8]=(state[8]+eh+(add4>>32))&0xffffffff
+      def add5=state[11]+fl
+      state[11]=add5&0xffffffff state[10]=(state[10]+fh+(add5>>32))&0xffffffff
+      def add6=state[13]+gl
+      state[13]=add6&0xffffffff state[12]=(state[12]+gh+(add6>>32))&0xffffffff
+      def add7=state[15]+zl
+      state[15]=add7&0xffffffff state[14]=(state[14]+zh+(add7>>32))&0xffffffff
+      off+=128
+   }
+   mut out=list(48)
+   __list_set_len(out,48)
+   i=0
+   while i<6 {
+      def hi=int(state[i*2])
+      def lo=int(state[i*2+1])
+      out[i*8]=(hi>>24)&255 out[i*8+1]=(hi>>16)&255 out[i*8+2]=(hi>>8)&255 out[i*8+3]=hi&255
+      out[i*8+4]=(lo>>24)&255 out[i*8+5]=(lo>>16)&255 out[i*8+6]=(lo>>8)&255 out[i*8+7]=lo&255
+      i+=1
+   }
+   rt_secure_zero_raw(buf,buf.len*8)
+   rt_secure_zero_raw(schedule,schedule.len*8)
+   rt_secure_zero_raw(state,state.len*8)
+   out
+}
+
+@verified
+@constant_time
+fn _sha512_digest_tbuf(list<int> msg) list<int> {
+   def n=msg.len
+   if n>16384 { return [] }
+   def size=((n+16)/128+1)*128
+   mut buf=list(size)
+   __list_set_len(buf,size)
+   mut i=0
+   while i<n { buf[i]=int(msg[i])&255 i+=1 }
+   buf[n]=128
+   mut bit_length=n*8
+   i=0
+   while i<8 { buf[size-1-i]=bit_length&255 bit_length=bit_length>>8 i+=1 }
+   mut schedule=list(160)
+   __list_set_len(schedule,160)
+   mut state=list(16)
+   __list_set_len(state,16)
+   i=0
+   while i<8 { state[i*2]=int(_SHA512_IHI[i]) state[i*2+1]=int(_SHA512_ILO[i]) i+=1 }
+   mut off=0
+   while off<size {
+      i=0
+      while i<16 {
+         def j=off+i*8
+         schedule[i*2]=((int(buf[j])<<24)|(int(buf[j+1])<<16)|(int(buf[j+2])<<8)|int(buf[j+3]))&0xffffffff
+         schedule[i*2+1]=((int(buf[j+4])<<24)|(int(buf[j+5])<<16)|(int(buf[j+6])<<8)|int(buf[j+7]))&0xffffffff
+         i+=1
+      }
+      while i<80 {
+         def xh=int(schedule[(i-15)*2])
+         def xl=int(schedule[(i-15)*2+1])
+         def yh=int(schedule[(i-2)*2])
+         def yl=int(schedule[(i-2)*2+1])
+         def s0h=(((xh>>1)|(xl<<31))^((xh>>8)|(xl<<24))^(xh>>7))&0xffffffff
+         def s0l=(((xl>>1)|(xh<<31))^((xl>>8)|(xh<<24))^((xl>>7)|(xh<<25)))&0xffffffff
+         def s1h=(((yh>>19)|(yl<<13))^((yl>>29)|(yh<<3))^(yh>>6))&0xffffffff
+         def s1l=(((yl>>19)|(yh<<13))^((yh>>29)|(yl<<3))^((yl>>6)|(yh<<26)))&0xffffffff
+         def low=int(schedule[(i-16)*2+1])+s0l+int(schedule[(i-7)*2+1])+s1l
+         schedule[i*2+1]=low&0xffffffff
+         schedule[i*2]=(int(schedule[(i-16)*2])+s0h+int(schedule[(i-7)*2])+s1h+(low>>32))&0xffffffff
+         i+=1
+      }
+      mut ah=int(state[0]) mut al=int(state[1]) mut bh=int(state[2]) mut bl=int(state[3])
+      mut ch=int(state[4]) mut cl=int(state[5]) mut dh=int(state[6]) mut dl=int(state[7])
+      mut eh=int(state[8]) mut el=int(state[9]) mut fh=int(state[10]) mut fl=int(state[11])
+      mut gh=int(state[12]) mut gl=int(state[13]) mut zh=int(state[14]) mut zl=int(state[15])
+      i=0
+      while i<80 {
+         def s1h=(((eh>>14)|(el<<18))^((eh>>18)|(el<<14))^((el>>9)|(eh<<23)))&0xffffffff
+         def s1l=(((el>>14)|(eh<<18))^((el>>18)|(eh<<14))^((eh>>9)|(el<<23)))&0xffffffff
+         def chh=(eh&fh)^((~eh)&gh)
+         def chl=(el&fl)^((~el)&gl)
+         def low1=zl+s1l+chl+int(_SHA512_KLO[i])+int(schedule[i*2+1])
+         def t1l=low1&0xffffffff
+         def t1h=(zh+s1h+chh+int(_SHA512_KHI[i])+int(schedule[i*2])+(low1>>32))&0xffffffff
+         def s0h=(((ah>>28)|(al<<4))^((al>>2)|(ah<<30))^((al>>7)|(ah<<25)))&0xffffffff
+         def s0l=(((al>>28)|(ah<<4))^((ah>>2)|(al<<30))^((ah>>7)|(al<<25)))&0xffffffff
+         def mah=(ah&bh)^(ah&ch)^(bh&ch)
+         def mal=(al&bl)^(al&cl)^(bl&cl)
+         def low2=s0l+mal
+         def t2l=low2&0xffffffff
+         def t2h=(s0h+mah+(low2>>32))&0xffffffff
+         zh=gh zl=gl gh=fh gl=fl fh=eh fl=el
+         def newel=dl+t1l
+         eh=(dh+t1h+(newel>>32))&0xffffffff el=newel&0xffffffff
+         dh=ch dl=cl ch=bh cl=bl bh=ah bl=al
+         def newal=t1l+t2l
+         ah=(t1h+t2h+(newal>>32))&0xffffffff al=newal&0xffffffff
+         i+=1
+      }
+      def add0=state[1]+al
+      state[1]=add0&0xffffffff state[0]=(state[0]+ah+(add0>>32))&0xffffffff
+      def add1=state[3]+bl
+      state[3]=add1&0xffffffff state[2]=(state[2]+bh+(add1>>32))&0xffffffff
+      def add2=state[5]+cl
+      state[5]=add2&0xffffffff state[4]=(state[4]+ch+(add2>>32))&0xffffffff
+      def add3=state[7]+dl
+      state[7]=add3&0xffffffff state[6]=(state[6]+dh+(add3>>32))&0xffffffff
+      def add4=state[9]+el
+      state[9]=add4&0xffffffff state[8]=(state[8]+eh+(add4>>32))&0xffffffff
+      def add5=state[11]+fl
+      state[11]=add5&0xffffffff state[10]=(state[10]+fh+(add5>>32))&0xffffffff
+      def add6=state[13]+gl
+      state[13]=add6&0xffffffff state[12]=(state[12]+gh+(add6>>32))&0xffffffff
+      def add7=state[15]+zl
+      state[15]=add7&0xffffffff state[14]=(state[14]+zh+(add7>>32))&0xffffffff
+      off+=128
+   }
+   mut out=list(64)
+   __list_set_len(out,64)
+   i=0
+   while i<8 {
+      def hi=int(state[i*2])
+      def lo=int(state[i*2+1])
+      out[i*8]=(hi>>24)&255 out[i*8+1]=(hi>>16)&255 out[i*8+2]=(hi>>8)&255 out[i*8+3]=hi&255
+      out[i*8+4]=(lo>>24)&255 out[i*8+5]=(lo>>16)&255 out[i*8+6]=(lo>>8)&255 out[i*8+7]=lo&255
+      i+=1
+   }
+   rt_secure_zero_raw(buf,buf.len*8)
+   rt_secure_zero_raw(schedule,schedule.len*8)
+   rt_secure_zero_raw(state,state.len*8)
+   out
 }
 
 fn sha512_into(ptr data, int n, ptr out_mem) bool { _sha512_core(data, n, out_mem) }
@@ -437,6 +662,7 @@ fn _sha384_digest_ptr(ptr data, int n) list {
 fn sha384_bytes(any msg) list {
    "Compute SHA-384(FIPS 180-4) and return a 48-byte list."
    def data = _hash_data_bytes(msg)
+   if data.len<=16384 { return _sha384_digest_tbuf(data) }
    def buf = malloc(data.len + 1)
    if !buf { return [] }
    mut i = 0
@@ -535,6 +761,86 @@ fn sha384_hmac(any key, any data) list {
       i += 1
    }
    sha384_bytes(outer)
+}
+
+;; Internal typed-buffer HMAC path used by RFC 6979. Buffer sizes are public
+;; metadata; content loads remain secret-tainted through SHA-384 compression.
+@verified
+@constant_time
+fn _sha384_clear_tbuf(list<int> value) list<int> {
+   rt_secure_zero_raw(value,value.len*8)
+   value
+}
+
+@verified
+@constant_time
+fn _sha384_hmac_fixed(list<int> key,list<int> data) list<int> {
+   if key.len>128 || data.len>16384 { return [] }
+   mut padded=list(128)
+   __list_set_len(padded,128)
+   mut i=0
+   while i<key.len { padded[i]=int(key[i])&255 i+=1 }
+   mut inner=list(128+data.len)
+   __list_set_len(inner,128+data.len)
+   mut outer=list(176)
+   __list_set_len(outer,176)
+   i=0
+   while i<128 {
+      inner[i]=int(padded[i])^0x36
+      outer[i]=int(padded[i])^0x5c
+      i+=1
+   }
+   i=0
+   while i<data.len { inner[128+i]=int(data[i])&255 i+=1 }
+   def inner_hash=_sha384_digest_tbuf(inner)
+   i=0
+   while i<48 { outer[128+i]=int(inner_hash[i])&255 i+=1 }
+   def result=_sha384_digest_tbuf(outer)
+   rt_secure_zero_raw(padded,padded.len*8)
+   rt_secure_zero_raw(inner,inner.len*8)
+   rt_secure_zero_raw(outer,outer.len*8)
+   _=_sha384_clear_tbuf(inner_hash)
+   result
+}
+
+;; Fixed-buffer HMAC-SHA-512 for deterministic private-key algorithms.
+;; Lengths are bounded public metadata; key-derived pads, message buffers,
+;; and intermediate digests are cleared before return.
+@verified
+@constant_time
+fn _sha512_hmac_fixed(list<int> key,list<int> data) list<int> {
+   if key.len>128 || data.len>16384 { return [] }
+   mut padded=list(128)
+   __list_set_len(padded,128)
+   mut inner=list(128+data.len)
+   __list_set_len(inner,128+data.len)
+   mut outer=list(192)
+   __list_set_len(outer,192)
+   mut i=0
+   while i<key.len { padded[i]=int(key[i])&255 i+=1 }
+   i=0
+   while i<128 {
+      inner[i]=int(padded[i])^0x36
+      outer[i]=int(padded[i])^0x5c
+      i+=1
+   }
+   i=0
+   while i<data.len { inner[128+i]=int(data[i])&255 i+=1 }
+   def inner_hash=_sha512_digest_tbuf(inner)
+   if inner_hash.len!=64 {
+      rt_secure_zero_raw(padded,padded.len*8)
+      rt_secure_zero_raw(inner,inner.len*8)
+      rt_secure_zero_raw(outer,outer.len*8)
+      return []
+   }
+   i=0
+   while i<64 { outer[128+i]=int(inner_hash[i])&255 i+=1 }
+   def result=_sha512_digest_tbuf(outer)
+   rt_secure_zero_raw(padded,padded.len*8)
+   rt_secure_zero_raw(inner,inner.len*8)
+   rt_secure_zero_raw(outer,outer.len*8)
+   rt_secure_zero_raw(inner_hash,inner_hash.len*8)
+   result
 }
 
 fn sha512_hmac(any key, any data) list {

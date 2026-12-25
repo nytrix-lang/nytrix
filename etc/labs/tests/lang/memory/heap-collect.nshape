@@ -8,7 +8,9 @@ shape heap_collect_frees_unreachable_keeps_reachable {
   expect_message "HEAP-COLLECT-OK"
   source ny <<'NY'
 use core
-;; __heap_collect is the frame-boundary hook of the UI loop: lists, dicts and
+use core.mem (cstr)
+#linux { extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 } }
+;; __heap_collect is the experimental opt-in frame-boundary collector: lists, dicts and
 ;; strings that nothing refers to are freed, everything still reachable is
 ;; untouched. Reachability is conservative, so objects held only in a global,
 ;; inside another container, in raw memory, in a list that keeps growing or
@@ -44,6 +46,7 @@ fn frame(int f) int {
    grown = grown.append(f)
    sum
 }
+#linux { assert(setenv(cstr("NYTRIX_HEAP_COLLECT"), cstr("1"), 1) == 0, "opt in experimental collector") }
 def started = __heap_collect(0)
 assert(started == 0, "the first call only starts recording")
 raw = malloc(64)

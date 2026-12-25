@@ -35,6 +35,9 @@ static const nyr_runtime_effect_entry_t nyr_runtime_effects[] = {
      */
     {"rt_box_i64", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |
                        NYIR_EFFECT_ALLOCATION},
+    {"rt_flt_box_val", NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION},
+    {"rt_flt_box_val32", NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION},
+    {"rt_f64_bits", NYIR_EFFECT_CALL},
     {"rt_bool_not", NYIR_EFFECT_CALL},
     {"rt_i64_max", NYIR_EFFECT_CALL},
     {"rt_bool_to_cstr", NYIR_EFFECT_CALL},
@@ -55,6 +58,7 @@ static const nyr_runtime_effect_entry_t nyr_runtime_effects[] = {
      * Read-only raw/managed storage helpers.
      */
     {"rt_any_to_i64", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY},
+    {"rt_int_value", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY},
     {"rt_len", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |
                    NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},
     {"rt_cstr_len",
@@ -122,6 +126,8 @@ static const nyr_runtime_effect_entry_t nyr_runtime_effects[] = {
     {"rt_memcpy_raw", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |
                           NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_MAY_TRAP},
     {"rt_memset_raw",
+     NYIR_EFFECT_CALL | NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_MAY_TRAP},
+    {"rt_secure_zero_raw",
      NYIR_EFFECT_CALL | NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_MAY_TRAP},
     {"rt_memcmp_raw",
      NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_MAY_TRAP},
@@ -428,6 +434,12 @@ static const nyr_runtime_effect_entry_t nyr_runtime_effects[] = {
     /*
      * Tag tests update private runtime lookup caches in some cases.
      */
+    {"rt_free_local",
+     NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY},
+    {"rt_free_local_str",
+     NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY},
+    {"rt_free_local_if_ne",
+     NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY},
     {"rt_free_temp",
      NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY},
     {"rt_free_temp_guard1",
@@ -503,6 +515,16 @@ unsigned nyr_call_effect_summary(const nyr_inst_t *inst) {
         return NYIR_EFFECT_CALL | NYIR_EFFECT_FFI |
                NYIR_EFFECT_UNKNOWN_SIDE_EFFECT;
   }
+  static _Atomic int no_dce_pure_box = -1;
+  if (no_dce_pure_box < 0) {
+    const char *env = getenv("NYTRIX_NO_DCE_PURE_BOX");
+    no_dce_pure_box = env && *env && strcmp(env, "0") != 0;
+  }
+  if (no_dce_pure_box &&
+      (strcmp(name, "rt_flt_box_val") == 0 ||
+       strcmp(name, "rt_flt_box_val32") == 0 ||
+       strcmp(name, "rt_f64_bits") == 0))
+    return NYIR_EFFECT_CALL | NYIR_EFFECT_FFI | NYIR_EFFECT_UNKNOWN_SIDE_EFFECT;
   uint32_t hash = UINT32_C(2166136261);
   size_t len = 3;
   for (; len < sizeof(nyr_runtime_effect_cache[0].name) && name[len]; ++len)

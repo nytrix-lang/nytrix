@@ -662,6 +662,8 @@ RT_ALWAYS_INLINE bool rt_heap_ptr_registry_has_fast(uintptr_t value) {
 #define RT_FC_KIND_DICT 2u
 #define RT_FC_KIND_MANAGED 3u
 #define RT_FC_KIND_SSO 4u
+/* A 16-byte float box from math.c (header word, then the bits). */
+#define RT_FC_KIND_FLOAT 5u
 extern _Atomic(int) g_rt_fc_active;
 extern __thread int g_rt_fc_tracking;
 void rt_fc_track_slow(uintptr_t ptr, uint32_t kind, size_t bytes);
@@ -671,6 +673,21 @@ static inline void rt_fc_track(uintptr_t ptr, uint32_t kind, size_t bytes) {
       g_rt_fc_tracking)
     rt_fc_track_slow(ptr, kind, bytes);
 }
+bool rt_fc_hold_aligned(void *base);
+/* Nonzero while strings found unreachable wait to be freed: a cache that
+ * hands one out again must report it (rt_fc_weak_hit). */
+#if defined(__linux__) && defined(__GLIBC__) && !NY_WITH_ASAN
+extern _Atomic(int) g_rt_fc_weak_window;
+void rt_fc_weak_hit(int64_t v);
+static inline int64_t rt_fc_weak(int64_t v) {
+  if (__builtin_expect(
+          atomic_load_explicit(&g_rt_fc_weak_window, memory_order_relaxed), 0))
+    rt_fc_weak_hit(v);
+  return v;
+}
+#else
+static inline int64_t rt_fc_weak(int64_t v) { return v; }
+#endif
 void rt_fc_thread_enter(void);
 void rt_fc_thread_exit(void);
 int rt_fc_list_range(uintptr_t data, uintptr_t *start, uintptr_t *end,
@@ -683,6 +700,7 @@ int rt_fc_sso_range(uintptr_t bytes, uintptr_t *start, uintptr_t *end);
 void rt_fc_sso_free(uintptr_t bytes);
 void rt_str_forget_pointer(int64_t v);
 size_t rt_fc_core_excludes(uintptr_t (*out)[2], size_t cap);
+size_t rt_fc_math_excludes(uintptr_t (*out)[2], size_t cap);
 void rt_fc_intern_table(uintptr_t *start, uintptr_t *end);
 void rt_fc_str_hash_cache(uintptr_t *start, uintptr_t *end);
 void rt_fc_int_str_cache(uintptr_t *start, uintptr_t *end);
@@ -1005,6 +1023,7 @@ static inline int64_t rt_mask_ptr(int64_t v) {
 #define TAG_RANGE 106
 #define TAG_CLOSURE 107
 #define TAG_DICT_TBL 108
+#define TAG_CLOSURE_ENV 109
 #define TAG_FLOAT 110
 #define TAG_COMPLEX 111
 #define TAG_STR 120
@@ -1516,6 +1535,8 @@ int64_t rt_runtime_cleanup(void);
 void rt_async_cleanup(void);
 int64_t rt_fix_fn_ptr(int64_t fn);
 int64_t rt_fix_fn_ptr_with_hint(int64_t fn, uintptr_t code_hint);
+void rt_closure_abi_forget(uintptr_t closure);
+void rt_fc_closure_tables(void (*add)(uintptr_t, uintptr_t));
 int64_t rt_mark_dynamic_callable(int64_t fn);
 int64_t rt_mark_dynamic_bool_callable(int64_t fn);
 int64_t rt_mark_dynamic_bool_callable_tagged_args(int64_t fn);
@@ -1606,6 +1627,14 @@ int64_t rt_alloc_string_len_ptr(const char *a, size_t a_len, const char *b,
 
 /* Small-string optimization threshold and short-string interning. */
 #define RT_SSO_MAX 23
+/*
+ * Concatenation results longer than RT_SSO_MAX get this many extra payload
+ * bytes. No other string allocator over-allocates by that much (they round
+ * len + 1 up to 16), so `body >= len + 1 + RT_STR_OWNED_SLACK` marks a string
+ * made by concatenation: never interned, never a literal. rt_free_long_str
+ * frees only marked strings.
+ */
+#define RT_STR_OWNED_SLACK 16
 #define RT_INTERN_MAX_LEN 64
 int64_t rt_str_intern_lookup(const char *s, size_t len);
 /* Changes whenever a string that a literal cache may hold leaves an intern
@@ -1807,6 +1836,8 @@ int64_t rt_sound_init(int64_t force_async);
 int64_t rt_sound_shutdown(void);
 int64_t rt_poll_key(void);
 int64_t rt_file_exists(int64_t path);
+const char *rt_os_path_text(int64_t path);
+void rt_hot_child_guard(void);
 int64_t rt_file_exists_raw(int64_t path);
 int64_t rt_sound_backend_name(void);
 int64_t rt_sound_web_play(int64_t path);
@@ -1843,6 +1874,16 @@ int64_t rt_set_from_sequence(int64_t sequence);
 int64_t rt_set_key_from_any(int64_t key);
 int64_t rt_set_contains_raw(int64_t container, int64_t key);
 int64_t rt_contains_tagged_key(int64_t container, int64_t key);
+int64_t rt_contains_raw_int_key(int64_t container, int64_t key);
+int64_t rt_free_local(int64_t value);
+int64_t rt_free_local_str(int64_t value);
+int64_t rt_free_local_managed(int64_t ptr);
+int64_t rt_free_local_if_ne(int64_t value, int64_t keep);
+int64_t rt_free_long_str(int64_t ptr);
+int64_t rt_free_private_small_str(int64_t v);
+int64_t rt_alloc_small_string_private(const char *s, size_t len);
+int64_t rt_alloc_concat_result(const char *s, size_t len);
+void rt_fc_site_note_free(uintptr_t key);
 int64_t rt_set_add_raw(int64_t set, int64_t key);
 int64_t rt_set_remove(int64_t set, int64_t key);
 int64_t rt_set_remove_raw(int64_t set, int64_t key);
@@ -2066,6 +2107,7 @@ int64_t rt_bigint_to_cstr_raw(int64_t v);
 int64_t rt_any_add(int64_t left, int64_t right);
 int64_t rt_raw_add(int64_t left, int64_t right);
 int64_t rt_any_to_i64(int64_t value);
+int64_t rt_int_value(int64_t value);
 int64_t rt_bigint_neg_raw(int64_t value);
 int64_t rt_tbuf_index_read_raw(int64_t buffer, int64_t index);
 int64_t rt_tbuf_direct_elem8_ptr_raw(int64_t buffer);
@@ -2092,6 +2134,8 @@ int64_t rt_any_sub(int64_t left, int64_t right);
 int64_t rt_any_mul(int64_t left, int64_t right);
 int64_t rt_any_div(int64_t left, int64_t right);
 int64_t rt_any_mod(int64_t left, int64_t right);
+int64_t rt_any_lt(int64_t left, int64_t right);
+int64_t rt_any_le(int64_t left, int64_t right);
 
 /* GC and FFI gates. */
 #include "code/backend/runtime/ffigates.h"

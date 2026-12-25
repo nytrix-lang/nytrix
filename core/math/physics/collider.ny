@@ -8,6 +8,7 @@ use core.common as common
 use core.math.physics.storage (BOX,SPHERE,CAPSULE,HULL,FIELD)
 use core.math.physics.bvh (read_f,write_f,low,high)
 use core.math.physics.bvh as tri
+use core.math.physics.treecache as treecache
 
 fn _size(dict part) int {
    if !part.get("visible",true) || !part.get("vptr",0) || int(part.get("primitive_mode",4))<4 { return 0 }
@@ -67,7 +68,11 @@ fn from_parts(list parts,int stride=64,bool local=false,bool edges=true,bool mat
       if n>=3 { _append(tree,part,stride,n,local,material) }
    }
    def int appended=timing ? ticks() : 0
-   if !tri.build(tree,edges) { tri.destroy(tree) return 0 }
+   def int cached=treecache.key(tree,edges)
+   if !treecache.restore(tree,cached) {
+      if !tri.build(tree,edges) { tri.destroy(tree) return 0 }
+      treecache.store(tree,cached)
+   }
    if timing { print("[bake:collider] append",float(appended-started)/1e6,"build",float(ticks()-appended)/1e6) }
    tree
 }

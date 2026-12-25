@@ -20,7 +20,7 @@ use core.os.clock as sysclock
 use core.os.net.socket (ipv4_parse, ipv6_parse, udp_socket, udp_sendto, udp_recvfrom_info,
    socket_connect_ip, socket_set_timeout_ms, read_socket_exact, write_socket_bytes, close_socket)
 use core.os.net.err (NET_OK, NET_EINVAL, NET_EBADRESP, NET_ENXDOMAIN,
-   NET_ETIMEDOUT, NET_ENOTFOUND, NET_EIO, NET_ENOMEM)
+   NET_ETIMEDOUT, NET_ENOTFOUND, NET_EIO, NET_ENOMEM, NET_EAGAIN)
 
 def DNS_A = 1
 def DNS_CNAME = 5
@@ -163,10 +163,12 @@ fn dns_skip_name(any pkt, int pos) int {
    mut cur = pos
    mut end = -1
    mut hops = 0
+   mut expanded = 0
    while true {
       if cur < 0 || cur >= n { return -1 }
       def l = load8(pkt, cur) & 255
       if l == 0 {
+         if expanded + 1 > 255 { return -1 }
          if end >= 0 { return end }
          return cur + 1
       }
@@ -185,6 +187,12 @@ fn dns_skip_name(any pkt, int pos) int {
          return -1
       } else {
          if l > 63 { return -1 }
+         ;; RFC 1035 limits the expanded wire name, including the root label,
+         ;; to 255 octets. Count labels across compression targets as well as
+         ;; the uncompressed prefix, so a short pointer cannot hide an
+         ;; oversized expanded name.
+         expanded += 1 + l
+         if expanded > 254 { return -1 }
          cur += 1 + l
          if cur > n { return -1 }
       }
@@ -264,7 +272,7 @@ fn dns_parse_reply(any pkt, int txid, str qname, int qtype) dict {
    ;; read through load8(); the packet is never copied.
    if !(is_bytes(pkt) || is_str(pkt) || is_list(pkt)) { return out }
    def n = pkt.len
-   if n < 12 { return out }
+   if n < 12 || n > 65535 { return out }
    if _be16(pkt, 0) != (txid & 0xFFFF) { return _bad(out, NET_EBADRESP) }
    def flags = _be16(pkt, 2)
    if (flags & 0x8000) == 0 { return _bad(out, NET_EBADRESP) } ;; QR must be set
@@ -311,10 +319,15 @@ fn dns_parse_reply(any pkt, int txid, str qname, int qtype) dict {
          if rtype == DNS_CNAME {
             def cend = dns_skip_name(pkt, rd)
             if cend != rd + rdlen { return _bad(out, NET_EBADRESP) }
-            if _dns_name_allowed(allowed, owner) && cname_hops < 8 {
+            if _dns_name_allowed(allowed, owner) {
+               if cname_hops >= 8 { return _bad(out, NET_EBADRESP) }
                def target = _dns_decode_name(pkt, rd)
                if target.len == 0 { return _bad(out, NET_EBADRESP) }
-               if !_dns_name_allowed(allowed, target) { allowed = allowed.append(target) }
+               ;; A repeated target closes a CNAME cycle. Do not turn a
+               ;; malformed loop or an overlong alias chain into a successful
+               ;; empty answer after silently stopping the traversal.
+               if _dns_name_allowed(allowed, target) { return _bad(out, NET_EBADRESP) }
+               allowed = allowed.append(target)
                cname_hops += 1
             }
          } elif rtype == DNS_A {
@@ -342,7 +355,11 @@ fn dns_parse_reply(any pkt, int txid, str qname, int qtype) dict {
    out = out.set("error", NET_OK)
    out = out.set("addrs", addrs)
    out = out.set("ttl", ttl_min)
-   out.set("count", count)
+   out = out.set("count", count)
+   ;; A TC-marked UDP answer is only a signal to retry over TCP. Never expose
+   ;; its partial answer set as a successful DNS result.
+   if out.get("truncated",false) { return out.set("ok",false).set("error",NET_EAGAIN) }
+   out
 }
 
 ;; Host configuration, TTL caching, and UDP resolution with TCP fallback.
@@ -571,8 +588,12 @@ fn _query_udp(str server, str qname, int qtype, int txid, int timeout_ms) dict {
    }
    if !matched && int(out.get("error", 0)) == NET_EIO { out = out.set("error", NET_ETIMEDOUT) }
    if matched && out.get("truncated", false) == true {
-      def t = _query_tcp(server, qname, qtype, txid, timeout_ms)
+      def fallback_now=sysclock.monotonic_ns()
+      if fallback_now>=deadline { return out.set("ok",false).set("error",NET_ETIMEDOUT) }
+      def fallback_ms=max(1,int((deadline-fallback_now)/1000000))
+      def t = _query_tcp(server, qname, qtype, txid, fallback_ms)
       if t.get("ok", false) { return t }
+      return t.set("truncated",true)
    }
    guard[0] = -1
    close_socket(fd)

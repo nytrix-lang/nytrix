@@ -1054,6 +1054,8 @@ void ny_jit_add_runtime_symbols(void) {
   LLVMAddSymbol("rt_any_sub", (void *)(uintptr_t)rt_any_sub);
   LLVMAddSymbol("rt_any_div", (void *)(uintptr_t)rt_any_div);
   LLVMAddSymbol("rt_any_mod", (void *)(uintptr_t)rt_any_mod);
+  LLVMAddSymbol("rt_any_lt", (void *)(uintptr_t)rt_any_lt);
+  LLVMAddSymbol("rt_any_le", (void *)(uintptr_t)rt_any_le);
   LLVMAddSymbol("rt_tbuf_tag", (void *)(uintptr_t)rt_tbuf_tag);
   LLVMAddSymbol("rt_zalloc_raw", (void *)(uintptr_t)rt_zalloc_raw);
   LLVMAddSymbol("rt_malloc_i64", (void *)(uintptr_t)rt_malloc_i64);
@@ -1095,6 +1097,7 @@ void ny_jit_add_runtime_symbols(void) {
   LLVMAddSymbol("rt_ptr_add_i64", (void *)(uintptr_t)rt_ptr_add_i64);
   LLVMAddSymbol("rt_ptr_sub_i64", (void *)(uintptr_t)rt_ptr_sub_i64);
   LLVMAddSymbol("rt_any_to_i64", (void *)(uintptr_t)rt_any_to_i64);
+  LLVMAddSymbol("rt_int_value", (void *)(uintptr_t)rt_int_value);
   LLVMAddSymbol("rt_native_is_int", (void *)(uintptr_t)rt_native_is_int);
   LLVMAddSymbol("rt_native_is_str", (void *)(uintptr_t)rt_native_is_str);
   LLVMAddSymbol("rt_is_str", (void *)(uintptr_t)rt_is_str);
@@ -1155,6 +1158,8 @@ void ny_jit_add_runtime_symbols(void) {
   LLVMAddSymbol("rt_set_from_sequence",
                 (void *)(uintptr_t)rt_set_from_sequence);
   LLVMAddSymbol("rt_set_key_from_any", (void *)(uintptr_t)rt_set_key_from_any);
+  LLVMAddSymbol("rt_contains_raw_int_key",
+                (void *)(uintptr_t)rt_contains_raw_int_key);
   LLVMAddSymbol("rt_contains_tagged_key",
                 (void *)(uintptr_t)rt_contains_tagged_key);
   LLVMAddSymbol("rt_set_contains_raw", (void *)(uintptr_t)rt_set_contains_raw);
@@ -1511,6 +1516,10 @@ void ny_jit_define_runtime_trampolines(LLVMModuleRef mod) {
                                    (void *)(uintptr_t)rt_any_div);
   ny_jit_define_runtime_trampoline(mod, "rt_any_mod",
                                    (void *)(uintptr_t)rt_any_mod);
+  ny_jit_define_runtime_trampoline(mod, "rt_any_lt",
+                                   (void *)(uintptr_t)rt_any_lt);
+  ny_jit_define_runtime_trampoline(mod, "rt_any_le",
+                                   (void *)(uintptr_t)rt_any_le);
   ny_jit_define_runtime_trampoline(mod, "rt_tbuf_tag",
                                    (void *)(uintptr_t)rt_tbuf_tag);
   ny_jit_define_runtime_trampoline(mod, "rt_tbuf_concat_raw",
@@ -1596,6 +1605,8 @@ void ny_jit_define_runtime_trampolines(LLVMModuleRef mod) {
                                    (void *)(uintptr_t)rt_ptr_sub_i64);
   ny_jit_define_runtime_trampoline(mod, "rt_any_to_i64",
                                    (void *)(uintptr_t)rt_any_to_i64);
+  ny_jit_define_runtime_trampoline(mod, "rt_int_value",
+                                   (void *)(uintptr_t)rt_int_value);
   ny_jit_define_runtime_trampoline(mod, "rt_native_is_int",
                                    (void *)(uintptr_t)rt_native_is_int);
   ny_jit_define_runtime_trampoline(mod, "rt_native_is_str",
@@ -1814,6 +1825,8 @@ void ny_jit_define_runtime_trampolines(LLVMModuleRef mod) {
                                    (void *)(uintptr_t)rt_fmod_f64);
   ny_jit_define_runtime_trampoline(mod, "rt_contains_raw",
                                    (void *)(uintptr_t)rt_contains_raw);
+  ny_jit_define_runtime_trampoline(mod, "rt_contains_raw_int_key",
+                                   (void *)(uintptr_t)rt_contains_raw_int_key);
   ny_jit_define_runtime_trampoline(mod, "rt_contains_tagged_key",
                                    (void *)(uintptr_t)rt_contains_tagged_key);
   ny_jit_define_runtime_trampoline(mod, "rt_set_key_from_any",

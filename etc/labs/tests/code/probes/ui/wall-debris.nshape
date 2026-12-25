@@ -1,0 +1,61 @@
+shape wall_debris {
+  family "runtime-ui"
+  generator "embedded"
+  features [debris]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "WALL-DEBRIS-OK"
+  source ny <<'NY'
+;; A broken plaster wall: every chunk comes to rest, no corner ends below
+;; the floor, chunks that overlap lie in different layers, and the pile
+;; spreads instead of stacking (under 0.9 m).
+use core
+use core.math (sqrt,abs)
+use core.os.render.viewer.geometry.quaternion (qrotate)
+use core.os.render.viewer.engine.world.glass as glass
+
+def dict d={}
+def dict b={"x":40.0,"y":-12.3,"z":31.5,"vx":0.0,"vz":0.0}
+def walls=glass.walls(d,0,0)
+def w=walls[0]
+mut bool broke=false
+mut int n=0
+while !broke && n<40 { broke=glass.wall_damage(d,0,w["c"],[1.0,0.0,0.0],30.0) n+=1 }
+def f64 floor=float(w["floor"])
+def int chunks=w["shards"].len
+mut f64 worst=0.0
+for i in range(360) {
+   glass.tick(d,b,0,0,1.0/60.0)
+   for s in w["shards"] {
+      def qq=s["q"]
+      def rr=qrotate(qq,w["r"]),uu=qrotate(qq,w["u"]),nn=qrotate(qq,w["n"])
+      for l in s["local"] {
+         def f64 y=float(s["p"][1])+float(rr[1])*float(l[0])+float(uu[1])*float(l[1])-abs(float(nn[1]))*0.08
+         if floor-y>worst { worst=floor-y }
+      }
+   }
+}
+mut int rest=0,same=0,pairs=0
+mut f64 maxsize=0.0,pile=0.0
+def list all=w["shards"]
+for i in range(all.len) {
+   def a=all[i]
+   if a["rest"] { rest+=1 }
+   if float(a["p"][1])-floor>pile { pile=float(a["p"][1])-floor }
+   if float(a["size"])>maxsize { maxsize=float(a["size"]) }
+   for j in range(i+1,all.len) {
+      def c=all[j]
+      def f64 dx=float(a["p"][0])-float(c["p"][0]),dz=float(a["p"][2])-float(c["p"][2])
+      def f64 reach=0.38*(float(a["size"])+float(c["size"]))
+      if dx*dx+dz*dz<reach*reach {
+         pairs+=1
+         if abs(float(a["p"][1])-float(c["p"][1]))<0.15 { same+=1 }
+      }
+   }
+}
+def f64 topmost=0.0
+print("broken",broke,"chunks",chunks,"rest",rest,"worst sink",worst,"overlap pairs",pairs,"same layer",same,"largest",maxsize,"pile",pile)
+print(broke && rest==chunks && worst<0.01 && same<=pairs/10 && pile<0.9 ? "WALL-DEBRIS-OK" : "WALL-DEBRIS-FAIL")
+NY
+}

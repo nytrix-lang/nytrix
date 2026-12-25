@@ -17,13 +17,11 @@ use core.math.parse.3d.gltf.load as ld
 use core.math.parse.3d.gltf.material as mat
 use core.math.parse.3d.gltf.animation as anim
 
-fn _gltf_build_node_world_mats_rec(list nodes, int node_idx, list parent_m, dict node_world_mats, dict visiting) dict {
+fn _gltf_build_node_world_mats_rec(list nodes, int node_idx, list parent_m, dict node_world_mats) dict {
    if node_idx < 0 || node_idx >= nodes.len { return node_world_mats }
-   if visiting.get(node_idx, false) { return node_world_mats }
    if is_list(node_world_mats.get(node_idx, 0)) { return node_world_mats }
    def node = nodes[node_idx]
    if !is_dict(node) { return node_world_mats }
-   visiting[node_idx] = true
    def local_m = gltf_math.node_local_matrix(node)
    def world_m = gltf_math.mat4_mul(parent_m, local_m)
    node_world_mats[node_idx] = world_m
@@ -33,19 +31,17 @@ fn _gltf_build_node_world_mats_rec(list nodes, int node_idx, list parent_m, dict
       mut i = 0
       while i < children_n {
          def child_idx = int(children[i])
-         if child_idx >= 0 && child_idx != node_idx { node_world_mats = _gltf_build_node_world_mats_rec(nodes, child_idx, world_m, node_world_mats, visiting) }
+         if child_idx >= 0 && child_idx != node_idx { node_world_mats = _gltf_build_node_world_mats_rec(nodes, child_idx, world_m, node_world_mats) }
          i += 1
       }
    }
-   visiting[node_idx] = false
    node_world_mats
 }
 
 fn _gltf_build_node_world_mats(any g, int node_idx, list parent_m, dict node_world_mats) dict {
    def nodes = g.get("nodes")
    if !is_list(nodes) || node_idx < 0 || node_idx >= nodes.len { return node_world_mats }
-   mut visiting = dict(16)
-   _gltf_build_node_world_mats_rec(nodes, node_idx, parent_m, node_world_mats, visiting)
+   _gltf_build_node_world_mats_rec(nodes, node_idx, parent_m, node_world_mats)
 }
 
 fn _gltf_root_relevant_for_mesh_limit(any g, int node_idx, int mesh_limit) bool {
@@ -551,20 +547,18 @@ fn gltf_resolve_node_visibility(any gltf_data, any overrides=0) dict {
    vis_map
 }
 
+mut dict _gltf_no_skin_default = {
+   "skin_idx": -1, "skin_bind_vptr": 0, "skin_joints_ptr": 0,
+   "skin_weights_ptr": 0, "skin_joints": [], "skin_inv_bind_accessor": -1
+}
+
 fn _gltf_resolve_part_skin(dict gltf_data, dict g, any data, list nodes, int part_node_idx, dict meta, any vptr, int vcnt) dict {
-   if part_node_idx < 0 || part_node_idx >= nodes.len {
-      return {"skin_idx": -1,
-         "skin_bind_vptr": 0,
-         "skin_joints_ptr": 0,
-         "skin_weights_ptr": 0,
-         "skin_vcnt": vcnt,
-         "skin_joints": [],
-         "skin_inv_bind_accessor": -1}
-   }
+   if part_node_idx < 0 || part_node_idx >= nodes.len { return _gltf_no_skin_default }
    def node_obj = nodes.get(part_node_idx, 0)
    def skin_idx = is_dict(node_obj) ? int(node_obj.get("skin", -1)) : -1
+   if skin_idx < 0 { return _gltf_no_skin_default }
    def out = {"skin_idx": skin_idx, "skin_bind_vptr": 0, "skin_joints_ptr": 0, "skin_weights_ptr": 0, "skin_vcnt": vcnt, "skin_joints": [], "skin_inv_bind_accessor": -1}
-   if !(skin_idx >= 0 && meta.get("is_skinned_candidate", false) && vptr && vcnt > 0) { return out }
+   if !(meta.get("is_skinned_candidate", false) && vptr && vcnt > 0) { return out }
    def skin_bind_size_result = checked_mul(vcnt, shr._GLTF_VTX_STRIDE)
    if !is_ok(skin_bind_size_result) { return out }
    def skin_bind_size = int(unwrap(skin_bind_size_result))
@@ -694,13 +688,12 @@ fn gltf_camera_instances(any gltf_data) list {
 
 fn _gltf_model_has_negative_det(any m) bool {
    if !is_list(m) || m.len < 16 { return false }
-   def mm = shr._gltf_mat3_num(m)
-   def m00, m01 = mm.get(0), mm.get(1)
-   def m02 = mm.get(2)
-   def m10, m11 = mm.get(3), mm.get(4)
-   def m12 = mm.get(5)
-   def m20, m21 = mm.get(6), mm.get(7)
-   def m22 = mm.get(8)
+   def m00, m01 = float(m.get(0, 1.0)), float(m.get(4, 0.0))
+   def m02 = float(m.get(8, 0.0))
+   def m10, m11 = float(m.get(1, 0.0)), float(m.get(5, 1.0))
+   def m12 = float(m.get(9, 0.0))
+   def m20, m21 = float(m.get(2, 0.0)), float(m.get(6, 0.0))
+   def m22 = float(m.get(10, 1.0))
    def det = m00 * (m11 * m22 - m12 * m21) -
    m01 * (m10 * m22 - m12 * m20) +
    m02 * (m10 * m21 - m11 * m20)
@@ -709,13 +702,12 @@ fn _gltf_model_has_negative_det(any m) bool {
 
 fn _gltf_model_mean_scale(any m) f64 {
    if !is_list(m) || m.len < 16 { return 1.0 }
-   def mm = shr._gltf_mat3_num(m)
-   def m00, m01 = mm.get(0), mm.get(1)
-   def m02 = mm.get(2)
-   def m10, m11 = mm.get(3), mm.get(4)
-   def m12 = mm.get(5)
-   def m20, m21 = mm.get(6), mm.get(7)
-   def m22 = mm.get(8)
+   def m00, m01 = float(m.get(0, 1.0)), float(m.get(4, 0.0))
+   def m02 = float(m.get(8, 0.0))
+   def m10, m11 = float(m.get(1, 0.0)), float(m.get(5, 1.0))
+   def m12 = float(m.get(9, 0.0))
+   def m20, m21 = float(m.get(2, 0.0)), float(m.get(6, 0.0))
+   def m22 = float(m.get(10, 1.0))
    def sx, sy = sqrt(m00 * m00 + m10 * m10 + m20 * m20), sqrt(m01 * m01 + m11 * m11 + m21 * m21)
    def sz = sqrt(m02 * m02 + m12 * m12 + m22 * m22)
    mut s = (sx + sy + sz) / 3.0

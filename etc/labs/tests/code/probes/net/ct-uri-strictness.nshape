@@ -23,6 +23,24 @@ assert(ct_min(lo, hi) == lo && ct_max(lo, hi) == hi, "min/max use the same order
 ;; A network URI with an authority but no host cannot be dialled.
 assert(!uri_parse("http:///path")["ok"], "http authority with no host is invalid")
 assert(!uri_parse("https:///path")["ok"], "https authority with no host is invalid")
+assert(!uri_parse("http://:80/path")["ok"], "network authority cannot hide an empty host before a port")
+assert(!uri_parse("http://@example.com/path")["ok"], "empty userinfo delimiter is rejected")
+assert(!uri_parse("http://[]:80/path")["ok"], "empty IP literal is rejected")
+assert(uri_parse("http://user@example.com/path")["ok"], "nonempty userinfo remains valid")
+assert(uri_parse("http://[::1]:80/path")["ok"], "nonempty IP literal remains valid")
+assert(uri_parse("http://example.com:65535/path")["ok"], "maximum port is valid")
+assert(!uri_parse("http://example.com:65536/path")["ok"], "port above maximum is invalid")
+assert(uri_parse("http://example.com:00000000000000000000000065535/path")["ok"],
+   "leading zeroes do not overflow valid maximum port")
+assert(!uri_parse("http://example.com:999999999999999999999999999999999999999999/path")["ok"],
+   "huge overflowing decimal port is rejected")
+assert(uri_parse("http://[::1]:00000000000000000000000065535/path")["ok"],
+   "leading zeroes do not overflow valid IPv6 port")
+assert(!uri_parse("http://[::1]:999999999999999999999999999999999999999999/path")["ok"],
+   "huge overflowing IPv6 port is rejected")
+assert(uri_parse("https://example.com/a%2Fb?q=%3F")["ok"], "valid percent escapes are accepted")
+assert(!uri_parse("https://example.com/a%2/path")["ok"], "truncated percent escape is rejected")
+assert(!uri_parse("https://example.com/a%GG/path")["ok"], "non-hex percent escape is rejected")
 assert(uri_parse("file:///etc/hosts")["ok"], "file URI keeps its empty authority")
 assert(uri_parse("http://example.com/path")["ok"], "absolute http URI still parses")
 print("CT-URI-OK")

@@ -7,7 +7,10 @@ use core
 use core as core
 use core.primitives (envc, envp)
 
-def _STR_INT_MAX = 9223372036854775807
+;; Largest length the overflow guards accept: the largest tagged integer
+;; (2^62 - 1). A wider bound (2^63 - 1) is a BigInt, which made every guard
+;; allocate two BigInts per string allocation; no real length comes near it.
+def _STR_INT_MAX = 4611686018427387903
 
 fn _str_len_add(int a, int b) int {
    if a < 0 || b < 0 || a > _STR_INT_MAX - b { return -1 }
@@ -1302,7 +1305,7 @@ fn _utf8_slice(str s, int start, int stop, int step=1) str {
       while i < stop {
          def int width = _utf8_seq_len(s, byte_index, byte_len)
          if width < 1 {
-            b = builder_append(b, chr(load8(s, byte_index)))
+            b = builder_append_byte(b, load8(s, byte_index))
          } else {
             mut int byte_offset = 0
             while byte_offset < width {
@@ -1333,7 +1336,7 @@ fn _utf8_slice(str s, int start, int stop, int step=1) str {
          }
          def int width = _utf8_seq_len(s, byte_index, byte_len)
          if width < 1 {
-            b = builder_append(b, chr(load8(s, byte_index)))
+            b = builder_append_byte(b, load8(s, byte_index))
          } else {
             mut int byte_offset = 0
             while byte_offset < width {

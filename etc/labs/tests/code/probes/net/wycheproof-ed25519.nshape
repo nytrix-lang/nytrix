@@ -9,7 +9,8 @@ shape wycheproof_ed25519_full_vectors {
   source ny <<'NY'
 use core
 use core.math.parse.data.json (json_decode)
-use core.math.public_key.ecc.edwards (v_ed25519_verify)
+use core.math.public_key.ecc.edwards (v_ed25519_verify, ed25519_public_key,
+   ed25519_sign, ed25519_public_key_ct, ed25519_sign_ct)
 
 def path="etc/assets/dict/crypto/wycheproof/ed25519_test.json"
 def parsed=json_decode(unwrap(file_read(path)))
@@ -54,7 +55,19 @@ if failures.len>0 {
 }
 assert(valid_count==117 && invalid_count==64 && acceptable_count==29,"execute all pinned Ed25519 vectors")
 assert(failures.len==0,"Ed25519 Wycheproof valid and invalid vectors pass")
+def seed="9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60".unhex()
+def expected_public="d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+def expected_signature="e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+def signed=ed25519_sign(seed,[])
+assert(signed.get("ok",false)&&signed.get("public",[])==expected_public.unhex()&&
+   signed.get("sig",[])==expected_signature.unhex(),"canonical native signing API matches RFC 8032")
+assert(ed25519_public_key(seed)==expected_public.unhex(),"canonical native public-key API matches RFC 8032")
+def compat=ed25519_sign_ct(seed,[])
+assert(compat.get("ok",false)&&compat.get("public",[])==signed.get("public",[])&&
+   compat.get("sig",[])==signed.get("sig",[]),"legacy signer spelling remains compatible")
+assert(ed25519_public_key_ct(seed)==signed.get("public",[]),"legacy public-key spelling remains compatible")
 print("Wycheproof Ed25519 passed "+to_str(valid_count+invalid_count+acceptable_count)+
-   " vectors (acceptable accepted="+to_str(acceptable_accepted)+")")
+   " vectors plus RFC 8032 native signing and API alias checks (acceptable accepted="+
+   to_str(acceptable_accepted)+")")
 NY
 }

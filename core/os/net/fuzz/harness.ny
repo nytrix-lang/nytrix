@@ -18,6 +18,7 @@ use core.os.net.tls13 (tls13_new_session, tls13_feed_bytes, tls13_parse_server_h
    tls13_parse_client_hello, tls13_parse_encrypted_extensions, tls13_parse_certificate,
    tls13_parse_certificate_verify, tls13_parse_finished, tls13_handshake_message)
 use core.os.net.h2 (h2_connection_new, h2_feed, h2_frame_parse, h2_settings_parse, hpack_state_new, hpack_decode)
+use core.os.net.h2server (h2server_new, h2server_feed)
 use core.os.net.h3 (h3_response_new, h3_response_feed, h3_parse_frame, h3_settings_parse,
    h3_qpack_decode_headers)
 use core.os.net.dns (dns_parse_reply)
@@ -25,9 +26,12 @@ use core.os.net.qpack (qpack_state_new, qpack_decode_field_section, qpack_huffma
    qpack_string_decode, qpack_apply_encoder_stream, qpack_apply_decoder_stream)
 use core.os.net.quic (quic_parse_long_header, quic_crypto_frame_parse, quic_crypto_frames_parse,
    quic_stream_frame_parse, quic_ack_parse, quic_varint_decode, quic_varint_decode_bytes,
-   quic_parse_header, quic_transport_parameters_parse)
+   quic_parse_header, quic_transport_parameters_parse, quic_datagram_split,
+   quic_retry_validate, quic_retry_packet, quic_retry_token_issue,
+   quic_retry_token_validate)
 use core.os.net.x509 (x509_der_tlv, x509_parse_der, x509_pem_certificates,
    x509_verify_chain_with_roots)
+use core.os.net.x509_crl (x509_crl_parse_der, x509_crl_parse_pem)
 use core.os.net.ssh (ssh_parse_identification, ssh_parse_packet, ssh_parse_kexinit)
 use core.os.net.ftp (ftp_parse_reply)
 use core.os.net.imap (imap_parse_line)
@@ -36,7 +40,8 @@ use core.os.net.mqtt (mqtt_parse_packet)
 use core.os.net.ws (ws_parse_frame, ws_new_decoder, ws_accept_frame)
 use core.os.net.ldap (ldap_parse_message, ldap_parse_result, ldap_parse_search_entry)
 use core.os.net.gopher (gopher_parse_menu)
-use core.os.net.h1 (h1_response_new, h1_response_feed)
+use core.os.net.h1 (h1_response_new, h1_response_feed, h1_parse_response_head,
+   h1_chunked_new, h1_chunked_feed)
 use core.os.net.client (net_http_resolve_location, net_http_redirect_step)
 use core.os.net.http (http_parse_url_ex, http_parse_response, http_parse_query)
 use core.os.net.uri (uri_parse)
@@ -46,6 +51,7 @@ use core.os.net.tftp (tftp_parse_packet)
 use core.os.net.dict (dict_parse_reply)
 use core.os.net.sftp (sftp_parse_packet, sftp_parse_status, sftp_parse_handle, sftp_parse_data)
 use core.os.net.socket (ipv4_parse, ipv6_parse)
+use core.math.public_key.ecc.ecdsa (ecdsa_parse_der_signature, ecdsa_sec1_decode_point)
 use core.str (_substr, lower)
 
 fn _as_bytes(any data) list<int> {
@@ -84,6 +90,19 @@ fn fuzz_tls13_record(any input_data) dict {
    def b = _as_bytes(input_data)
    def s = tls13_new_session()
    def r1 = tls13_feed_bytes(s, b)
+   ;; Exercise the stateful handshake reassembler at a deterministic split
+   ;; boundary as well as with the original whole-buffer input.
+   def split_at=b.len/2
+   mut first_chunk=[]
+   mut second_chunk=[]
+   mut chunk_i=0
+   while chunk_i<b.len {
+      if chunk_i<split_at { first_chunk=first_chunk.append(int(b[chunk_i])&255) }
+      else { second_chunk=second_chunk.append(int(b[chunk_i])&255) }
+      chunk_i+=1
+   }
+   def split_first=tls13_feed_bytes(tls13_new_session(),first_chunk)
+   def split_second=tls13_feed_bytes(split_first.get("session",tls13_new_session()),second_chunk)
    def r2 = tls13_parse_server_hello(b)
    def r3 = tls13_handshake_message(b)
    def r4 = tls13_parse_client_hello(b)
@@ -91,21 +110,38 @@ fn fuzz_tls13_record(any input_data) dict {
    def r6 = tls13_parse_certificate(b)
    def r7 = tls13_parse_certificate_verify(b)
    def r8 = tls13_parse_finished(b, 0x1301)
-   def valid = is_dict(r1) && is_dict(r2) && is_dict(r3) && is_dict(r4) &&
-      is_dict(r5) && is_dict(r6) && is_dict(r7) && is_dict(r8)
+   def valid = is_dict(r1) && is_dict(split_first) && is_dict(split_second) &&
+   is_dict(r2) && is_dict(r3) && is_dict(r4) &&
+   is_dict(r5) && is_dict(r6) && is_dict(r7) && is_dict(r8)
    {"ok": valid, "signature": valid ? "" : "tls-parser-result-type",
-      "edge": _edge_mix(b, r1, r2) ^ _edge_mix(b, r3, r4) ^ _edge_mix(b, r5, r6) ^
-         _edge_mix(b, r7, r8)}
+      "edge": _edge_mix(b, r1, r2) ^ _edge_mix(first_chunk, split_first, split_second) ^
+      _edge_mix(b, r3, r4) ^ _edge_mix(b, r5, r6) ^ _edge_mix(b, r7, r8)}
 }
 
 @fuzz_target(grammar="h2_frame", corpus="h2")
 fn fuzz_h2_frame(any input_data) dict {
    def b = _as_bytes(input_data)
    def r1 = h2_feed(h2_connection_new(), b)
+   def split_at=b.len/2
+   mut first_chunk=[]
+   mut second_chunk=[]
+   mut chunk_i=0
+   while chunk_i<b.len {
+      if chunk_i<split_at { first_chunk=first_chunk.append(int(b[chunk_i])&255) }
+      else { second_chunk=second_chunk.append(int(b[chunk_i])&255) }
+      chunk_i+=1
+   }
+   def split_first=h2_feed(h2_connection_new(),first_chunk)
+   def split_second=h2_feed(split_first.get("conn",h2_connection_new()),second_chunk)
+   def server_first=h2server_feed(h2server_new(),first_chunk)
+   def server_second=h2server_feed(server_first.get("state",h2server_new()),second_chunk)
+   def server_all=h2server_feed(h2server_new(),b)
    def r2 = h2_frame_parse(b, 0, 16384)
    def r3 = h2_settings_parse(b)
-   {"ok": is_dict(r1) && is_dict(r2) && is_dict(r3), "signature": "",
-      "edge": _edge_mix(b, r1, r2) ^ _edge_mix(b, r3, {})}
+   {"ok": is_dict(r1) && is_dict(split_first) && is_dict(split_second) && is_dict(r2) && is_dict(r3) &&
+      is_dict(server_first)&&is_dict(server_second)&&is_dict(server_all), "signature": "",
+      "edge": _edge_mix(b, r1, r2) ^ _edge_mix(first_chunk, split_first, split_second) ^
+      _edge_mix(b, r3, server_all) ^ _edge_mix(first_chunk, server_first, server_second)}
 }
 
 @fuzz_target(grammar="h3_frame", corpus="h3")
@@ -114,7 +150,21 @@ fn fuzz_h3_frame(any input_data) dict {
    def r1 = h3_response_feed(h3_response_new(), s, false)
    def r2 = h3_parse_frame(s, 0, 65536)
    _ = h3_settings_parse(s)
-   {"ok": is_dict(r1) && is_dict(r2), "signature": "", "edge": _edge_mix(s, r1, r2)}
+   def b=_as_bytes(input_data)
+   def split_at=b.len/2
+   mut first_chunk=[]
+   mut second_chunk=[]
+   mut chunk_i=0
+   while chunk_i<b.len {
+      if chunk_i<split_at { first_chunk=first_chunk.append(int(b[chunk_i])&255) }
+      else { second_chunk=second_chunk.append(int(b[chunk_i])&255) }
+      chunk_i+=1
+   }
+   def split_first=h3_response_feed(h3_response_new(),bytes_to_str(first_chunk),false)
+   def split_second=h3_response_feed(split_first.get("state",h3_response_new()),bytes_to_str(second_chunk),false)
+   {"ok": is_dict(r1) && is_dict(r2) && is_dict(split_first) && is_dict(split_second),
+      "signature": "", "edge": _edge_mix(s, r1, r2) ^
+      _edge_mix(first_chunk, split_first, split_second)}
 }
 
 @fuzz_target(grammar="dns_message", corpus="dns")
@@ -156,10 +206,15 @@ fn fuzz_quic_packet(any input_data) dict {
    def r7 = quic_varint_decode(bytes_to_str(b), 0)
    def r8 = quic_parse_header(bytes_to_str(b))
    def r9 = quic_transport_parameters_parse(b, [1, 2, 3, 4], [1, 2, 3, 4])
+   def r10 = quic_datagram_split(b)
+   def r11 = quic_retry_validate([1, 2, 3, 4], b)
+   def r12 = quic_retry_token_validate([0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,
+         16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31], b, "192.0.2.1", 443, 1800000000)
    {"ok": is_dict(r1) && is_dict(r2) && is_dict(r3) && is_dict(r4) && is_dict(r5) &&
-      is_dict(r6) && is_dict(r7) && is_dict(r8) && is_dict(r9), "signature": "",
+      is_dict(r6) && is_dict(r7) && is_dict(r8) && is_dict(r9) && is_dict(r10) &&
+      is_dict(r11) && is_dict(r12), "signature": "",
       "edge": _edge_mix(b, r1, r2) ^ _edge_mix(b, r3, r4) ^ _edge_mix(b, r5, r6) ^
-         _edge_mix(b, r7, r8) ^ _edge_mix(b, r9, {})}
+      _edge_mix(b, r7, r8) ^ _edge_mix(b, r9, r10) ^ _edge_mix(b, r11, r12)}
 }
 
 @fuzz_target(grammar="x509_der", corpus="x509")
@@ -168,10 +223,16 @@ fn fuzz_x509_der(any input_data) dict {
    def r1 = x509_parse_der(b)
    def r2 = x509_der_tlv(b, 0, b.len)
    def r3 = x509_pem_certificates(bytes_to_str(b))
+   def crl_der=x509_crl_parse_der(b)
+   def crl_pem=x509_crl_parse_pem(bytes_to_str(b))
+   ;; Feed the untrusted byte stream directly to the bounded ECDSA signature
+   ;; parser; valid certificate structure is not required for this entry point.
+   def signature=ecdsa_parse_der_signature(b)
+   def point=ecdsa_sec1_decode_point(b,"p521")
    def r4 = r1.get("ok",false) ?
-      x509_verify_chain_with_roots([r1], [r1], "localhost", 1800000000, "tls_server") : {"ok":false}
-   {"ok": is_dict(r1) && is_dict(r2) && is_list(r3) && is_dict(r4), "signature": "",
-      "edge": _edge_mix(b, r1, r2) ^ _edge_mix(b, r3, r4)}
+   x509_verify_chain_with_roots([r1], [r1], "localhost", 1800000000, "tls_server") : {"ok":false}
+   {"ok": is_dict(r1) && is_dict(r2) && is_list(r3) && is_dict(crl_der) && is_list(crl_pem) && is_dict(r4), "signature": "",
+      "edge": _edge_mix(b, r1, r2) ^ _edge_mix(b, r3, r4) ^ _edge_mix(b, crl_der, {"ok":crl_pem.len>0}) ^ (signature.len*4099) ^ (point.len*65537)}
 }
 
 @fuzz_target(grammar="ssh_packet", corpus="ssh")
@@ -261,6 +322,8 @@ fn fuzz_http1_response(any input_data) dict {
    ;; A decoder that double-buffered a chunk spanning reads diverged here.
    def s = _as_str(input_data)
    def whole = h1_response_feed(h1_response_new("GET", 8192, 65536), s, true)
+   def head = h1_parse_response_head(s)
+   def chunked = h1_chunked_feed(h1_chunked_new(65536), s, true)
    def a = s.len / 3
    def b = (s.len * 2) / 3
    mut st = h1_response_feed(h1_response_new("GET", 8192, 65536), _substr(s, 0, a), false)
@@ -281,8 +344,10 @@ fn fuzz_http1_response(any input_data) dict {
    def sftp = sftp_parse_packet(s)
    def parsers_ok = is_dict(url) && is_dict(response) && is_dict(query) && is_dict(uri) &&
    is_dict(request) && is_dict(pop3) && is_dict(tftp) && is_dict(dict_reply) && is_dict(sftp)
-   {"ok": same && parsers_ok, "signature": same && parsers_ok ? "" : "http-parser-invariant",
-      "edge": _edge_mix(s, whole, st)}
+   def h1_parsers_ok = is_dict(head) && is_dict(chunked)
+   {"ok": same && parsers_ok && h1_parsers_ok,
+      "signature": same && parsers_ok && h1_parsers_ok ? "" : "http-parser-invariant",
+      "edge": _edge_mix(s, whole, st) ^ _edge_mix(s, head, chunked)}
 }
 
 @fuzz_target(grammar="http_location", corpus="http_location")
@@ -313,12 +378,35 @@ fn fuzz_http_location(any input_data) dict {
 }
 
 fn net_fuzz_targets() list<dict> {
+   def x509_crl_pem_seed=unwrap(file_read("etc/assets/dict/corpus/net/x509_crl.pem"))
+   def x509_crl_der_seed=unwrap(file_read("etc/assets/dict/corpus/net/x509_crl.bin"))
+   def quic_retry_odcid=[1,2,3,4]
+   mut quic_retry_seed=quic_retry_packet([1,2,3],[4,5,6],[9,8,7],quic_retry_odcid)
+   mut quic_bad_retry_seed=clone(quic_retry_seed)
+   if quic_bad_retry_seed.len>0 {
+      quic_bad_retry_seed[quic_bad_retry_seed.len-1]=int(quic_bad_retry_seed[quic_bad_retry_seed.len-1])^1
+   }
+   def quic_fuzz_token_key=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,
+      16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31]
+   def quic_token_seed=quic_retry_token_issue(quic_fuzz_token_key,"192.0.2.1",443,
+      quic_retry_odcid,1800000000)
+   mut quic_bad_token_seed=clone(quic_token_seed)
+   mut quic_short_token_seed=[]
+   mut quic_seed_index=0
+   while quic_seed_index<quic_token_seed.len {
+      def b=int(quic_token_seed.get(quic_seed_index,0))&255
+      if quic_seed_index<quic_token_seed.len-1 { quic_short_token_seed=quic_short_token_seed.append(b) }
+      else { quic_bad_token_seed[quic_seed_index]=b^1 }
+      quic_seed_index+=1
+   }
    [
       _make_target("tls13_record", fuzz_tls13_record, "tls13_record", "tls13", [
             [0x16, 0x03, 0x03, 0x00, 0x05, 0x02, 0x00, 0x00, 0x01, 0x00],
             [0x17, 0x03, 0x03, 0x00, 0x02, 0x00, 0x00]
          ]),
       _make_target("h2_frame", fuzz_h2_frame, "h2_frame", "h2", [
+            [80,82,73,32,42,32,72,84,84,80,47,50,46,48,13,10,13,10,83,77,13,10,13,10,
+               0,0,0,4,0,0,0,0,0],
             [0x00, 0x00, 0x06, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x64],
             [0x00, 0x00, 0x08, 0x06, 0x01, 0x00, 0x00, 0x00, 0x00, 1, 2, 3, 4, 5, 6, 7, 8]
          ]),
@@ -338,11 +426,15 @@ fn net_fuzz_targets() list<dict> {
             [0x00, 0x00, 0xd1, 0xd7, 0xc0]
          ]),
       _make_target("quic_packet", fuzz_quic_packet, "quic_packet", "quic", [
-            [0xc0, 0x00, 0x00, 0x00, 0x01, 0x04, 1, 2, 3, 4, 0x04, 5, 6, 7, 8, 0x00, 0x04, 0, 0, 0, 0]
+            [0xc0, 0x00, 0x00, 0x00, 0x01, 0x04, 1, 2, 3, 4, 0x04, 5, 6, 7, 8, 0x00, 0x04, 0, 0, 0, 0],
+            quic_retry_seed, quic_bad_retry_seed, quic_token_seed,
+            quic_short_token_seed, quic_bad_token_seed
          ]),
       _make_target("x509_der", fuzz_x509_der, "x509_der", "x509", [
             [0x30, 0x09, 0x30, 0x04, 0x02, 0x02, 0x00, 0x01, 0x03, 0x01, 0x00],
-            "308201243081d7a003020102020101300506032b657030143112301006035504030c096c6f63616c686f7374301e170d3230303130313030303030305a170d3430303130313030303030305a30143112301006035504030c096c6f63616c686f7374302a300506032b6570032100d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511aa34e304c30140603551d11040d300b82096c6f63616c686f7374300f0603551d130101ff040530030101ff300e0603551d0f0101ff04040302018630130603551d25040c300a06082b06010505070301300506032b65700341006057b9fe013b52c43d7f2e34fc28131b6330a6c96b1002c191f89421c9d7796f76706f9d4ba127da9032d9fd0df5499c05d20aa62e2b41118bbaba2d9ca01303".unhex()
+            "308201243081d7a003020102020101300506032b657030143112301006035504030c096c6f63616c686f7374301e170d3230303130313030303030305a170d3430303130313030303030305a30143112301006035504030c096c6f63616c686f7374302a300506032b6570032100d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511aa34e304c30140603551d11040d300b82096c6f63616c686f7374300f0603551d130101ff040530030101ff300e0603551d0f0101ff04040302018630130603551d25040c300a06082b06010505070301300506032b65700341006057b9fe013b52c43d7f2e34fc28131b6330a6c96b1002c191f89421c9d7796f76706f9d4ba127da9032d9fd0df5499c05d20aa62e2b41118bbaba2d9ca01303".unhex(),
+            x509_crl_pem_seed,
+            x509_crl_der_seed
          ]),
       _make_target("ssh_packet", fuzz_ssh_packet, "ssh_packet", "ssh", [
             "SSH-2.0-Nytrix_1.0\r\n",
@@ -389,7 +481,8 @@ fn net_fuzz_targets() list<dict> {
          ]),
       _make_target("http_location", fuzz_http_location, "http_location", "http_location", [
             "/next?x=1", "//b.example/z", "http://a.example/", "../up#frag", "?only",
-            "127.0.0.1", "2001:db8::1", "2001:db8::g", "256.0.0.1"
+            "127.0.0.1", "2001:db8::1", "2001:db8::g", "256.0.0.1",
+            "https://a.example/%", "https://a.example/%G0", "https://a.example/%2F"
          ])
    ]
 }

@@ -1,0 +1,43 @@
+shape rev-decompiler-multi-arch {
+  suite "native"
+  family "reverse-engineering"
+  generator "deterministic"
+  features [decompilation aarch64 riscv64 arm32 raw-blob single-ir]
+  ci windows-skip
+  timeout 300
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os as os
+use core.os.subprocess as sub
+use core.os.disasm as a
+use core.os.dis.decomp as decomp
+
+def dir = os.temp_dir() + "/ny-multi-arch-" + to_str(os.pid())
+assert(int(sub.run_capture(["cmake", "-E", "make_directory", dir], [], nil, false).get("code", 127)) == 0, "create work dir")
+
+;; the same IR and printer serve every front-end: one tiny function per architecture, all returning 42
+mut cases = [["aarch64", "400580521f2003d5c0035fd6"], ["riscv64", "1305a0026780000000"], ["arm", "0000a0e12a00a0e31eff2fe100000000"], ["x86_64", "554889e5b82a0000005dc3"]]
+mut i = 0
+while i < cases.len {
+   def blob = dir + "/b" + to_str(i) + ".bin"
+   assert(is_ok(os.file_write(blob, a.unhex(str(cases[i][1])))), "write blob")
+   def bs = decomp.survey(blob, {"arch": str(cases[i][0])})
+   assert(bs.get("ok", false), str(cases[i][0]) + " blob accepted")
+   assert(str.find(bs.get("entry_text", ""), "return 0x2a") >= 0, str(cases[i][0]) + " decompiled: " + bs.get("entry_text", ""))
+   i += 1
+}
+;; a 64-bit add on 32-bit ARM: adds/adc carry chain returning the r1:r0 pair
+def pb = dir + "/pair.bin"
+assert(is_ok(os.file_write(pb, a.unhex("000092e00110a3e01eff2fe1"))), "write pair blob")
+def ps = decomp.survey(pb, {"arch": "arm"})
+assert(str.find(ps.get("entry_text", ""), "<< 0x20") >= 0 && str.find(ps.get("entry_text", ""), "u32(") >= 0, "adc pair decompiled: " + ps.get("entry_text", ""))
+;; AArch64 adds/adc: a 128-bit sum returned in x1:x0
+def qb = dir + "/pair128.bin"
+assert(is_ok(os.file_write(qb, a.unhex("000002ab2100039ac0035fd6"))), "write pair128 blob")
+def qs = decomp.survey(qb, {"arch": "aarch64"})
+assert(str.find(qs.get("entry_text", ""), "pair128(") >= 0, "adc pair128 decompiled: " + qs.get("entry_text", ""))
+print("✓ x86-64, AArch64, RISC-V and ARM raw blobs decompile through one IR")
+NY
+}

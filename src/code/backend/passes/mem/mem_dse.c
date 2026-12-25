@@ -275,7 +275,10 @@ static bool md_non_addr_uses_derived(const nyr_inst_t *in, const bool *derived,
  * (only pointer arithmetic/copies/PHIs and non-escaping stores) are dead.
  */
 static void md_elim_writeonly_allocas(nyr_func_t *f) {
-  if (getenv("NYTRIX_NO_DSE_WRITEONLY_ALLOCA") || f->next_value <= 0)
+  static int no_woa = -1;
+  if (no_woa < 0)
+    no_woa = getenv("NYTRIX_NO_DSE_WRITEONLY_ALLOCA") != NULL ? 1 : 0;
+  if (no_woa || f->next_value <= 0)
     return;
   int limit = f->next_value;
   bool *derived = calloc((size_t)limit, sizeof(bool));
@@ -360,7 +363,10 @@ static void md_elim_writeonly_allocas(nyr_func_t *f) {
 }
 
 bool nyr_mem_dse(nyr_func_t *f) {
-  if (!f || f->next_value == 0 || !f->len || getenv("NYTRIX_NO_MEM_DSE"))
+  static int no_dse = -1;
+  if (no_dse < 0)
+    no_dse = getenv("NYTRIX_NO_MEM_DSE") != NULL ? 1 : 0;
+  if (!f || f->next_value == 0 || !f->len || no_dse)
     return true;
   md_elim_writeonly_allocas(f);
   int *defs = nyr_build_defs(f);

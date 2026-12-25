@@ -1,0 +1,100 @@
+shape sound_spatial_voices {
+  family "code/probes/sound"
+  generator "regression"
+  features ["sound", "mixer", "spatial", "reverb", "offline"]
+  template ny-test-case
+  flags_matrix "-O0; -O3; --native-only -O3"
+  expect compile_and_run
+  expect_message "SOUND-SPATIAL-OK"
+  source ny <<'NY'
+use core
+use core.math (sqrt,abs,sin)
+use core.os.sound.mixer as mixer
+use core.os.sound.spatial as sp
+use core.os.sound.source (make_memory_source)
+
+;; The spatial path (core/os/sound/spatial.ny, after Steam Audio): a voice to
+;; the right is louder on the right and reaches the left ear later (the
+;; interaural delay), a centred voice is balanced, cutting the top band
+;; darkens it, and the room's delay network leaves a tail after the source.
+fn tone() list {
+   def int n=4410
+   def ptr pcm=malloc(n*2)
+   for i in range(n) {
+      def f64 t=float(i)/44100.0
+      def f64 env=i<4000 ? 1.0 : 0.0
+      store16(pcm,int(9000.0*env*(sin(6.2831853*220.0*t)+0.5*sin(6.2831853*9500.0*t))),i*2)
+   }
+   make_memory_source(pcm,n*2,1,44100,16)
+}
+
+fn run(list clip,f64 side,f64 high,f64 wet,int periods) list {
+   def ptr room=sp.new()
+   sp.set(room,1.0,1.0,1.0,high,side,1.0,wet>0.0 ? 1.0 : 0.0)
+   sp.reverb_set(2.0,1.6,0.8,wet)
+   sp.reverb_clear()
+   mut list actives=[[clip,0.0,1.0,1.0,false,0.0,1,room]]
+   def int frames=512
+   def ptr buf=zalloc(frames*4)
+   mut f64 el=0.0,er=0.0,rough=0.0,tail=0.0,prev=0.0
+   mut int first_l=-1,first_r=-1
+   for p in range(periods) {
+      memset(buf,0,frames*4)
+      actives=mixer.mix_sounds(buf,frames*4,actives,1.0,0,44100,1)
+      for i in range(frames) {
+         def f64 l=float(mixer.load16_s(buf,i*4)),r=float(mixer.load16_s(buf,i*4+2))
+         if p<9 { el+=l*l er+=r*r rough+=(r-prev)*(r-prev) prev=r }
+         elif p>=12 { tail+=l*l+r*r }
+         if first_l<0 && abs(l)>50.0 { first_l=p*frames+i }
+         if first_r<0 && abs(r)>50.0 { first_r=p*frames+i }
+      }
+   }
+   free(buf)
+   [sqrt(el),sqrt(er),sqrt(rough),sqrt(tail),float(first_l),float(first_r)]
+}
+
+def clip=tone()
+def c=run(clip,0.0,1.0,0.0,14)
+def r=run(clip,1.0,1.0,0.0,14)
+def d=run(clip,1.0,0.05,0.0,14)
+def w=run(clip,0.0,1.0,0.8,60)
+assert(abs(float(c[0])-float(c[1]))<0.02*float(c[0]), "a centred voice is balanced")
+assert(float(r[1])>1.8*float(r[0]), "a voice on the right is louder on the right")
+assert(float(r[4])-float(r[5])>=20.0, "the far ear hears it about 0.6 ms later")
+assert(float(d[2])<0.6*float(r[2]), "cutting the top band darkens it")
+assert(float(c[3])<1.0 && float(w[3])>1000.0, "the room leaves a tail, the dry voice none")
+
+;; Regression: allpass ring #3 has length 556 (> 512). Previously it overflowed
+;; into memo[0] (sample rate 48000.0), emitting full-scale spikes every ~556 frames
+;; when reverb ran past 520 samples.
+fn test_reverb_no_allpass_overflow() {
+   def int n=2048
+   def ptr pcm=zalloc(n*2)
+   for i in range(64) { store16(pcm,8000,i*2) }
+   def clip=make_memory_source(pcm,n*2,1,48000,16)
+   def ptr room=sp.new()
+   sp.set(room,0.5,1.0,1.0,1.0,0.0,1.0,1.0)
+   sp.reverb_set(1.2,1.0,0.6,0.25)
+   sp.reverb_clear()
+   mut list actives=[[clip,0.0,1.0,1.0,false,0.0,1,room]]
+   def int frames=512
+   def ptr buf=zalloc(frames*4)
+   mut int spikes=0
+   for p in range(200) {
+      memset(buf,0,frames*4)
+      actives=mixer.mix_sounds(buf,frames*4,actives,1.0,0,48000,1)
+      mut int peak=0
+      for i in range(frames) {
+         def int l=abs(mixer.load16_s(buf,i*4)),r=abs(mixer.load16_s(buf,i*4+2))
+         if l>peak { peak=l }
+         if r>peak { peak=r }
+      }
+      if peak>5000 { spikes+=1 }
+   }
+   free(buf)
+   assert(spikes==0, "reverb allpass ring must not overflow into memo or emit spikes")
+}
+test_reverb_no_allpass_overflow()
+print("SOUND-SPATIAL-OK")
+NY
+}

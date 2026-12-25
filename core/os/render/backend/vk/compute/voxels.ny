@@ -15,62 +15,62 @@ fn available() bool { bool(_device) }
 fn _shader() str {
    "
    #version 450
-   layout(local_size_x=64) in ;
-   layout(push_constant) uniform PC { uint phase ; } pc;
-   layout(std430,binding=0) buffer Raster { uint res,count,capacity,words ; uint data[]; } buf;
-   uint cube(uint n) { return n*n*n ; }
-   uint dim(uint scale) { return (buf.res+scale-1u)/scale ; }
-   uint maskWords(uint scale) { return (cube(dim(scale))+31u)/32u ; }
-   uint fineBase() { return 8u*buf.capacity ; }
-   uint packedBase() { return fineBase()+cube(buf.res) ; }
-   uint maskBase() { return packedBase()+(cube(buf.res)+3u)/4u ; }
-   uint candidateBase() { return maskBase()+maskWords(2u)+maskWords(4u)+maskWords(8u) ; }
-   uint offsetOf(uvec3 c,uint d) { return c.x+d*(c.y+d*c.z) ; }
-   uvec3 coordOf(uint i,uvec3 d) { return uvec3(i%d.x,(i/d.x)%d.y,i/(d.x*d.y)) ; }
+   layout(local_size_x=64) in;
+   layout(push_constant) uniform PC { uint phase; } pc;
+   layout(std430,binding=0) buffer Raster { uint res,count,capacity,words; uint data[]; } buf;
+   uint cube(uint n) { return n*n*n; }
+   uint dim(uint scale) { return (buf.res+scale-1u)/scale; }
+   uint maskWords(uint scale) { return (cube(dim(scale))+31u)/32u; }
+   uint fineBase() { return 8u*buf.capacity; }
+   uint packedBase() { return fineBase()+cube(buf.res); }
+   uint maskBase() { return packedBase()+(cube(buf.res)+3u)/4u; }
+   uint candidateBase() { return maskBase()+maskWords(2u)+maskWords(4u)+maskWords(8u); }
+   uint offsetOf(uvec3 c,uint d) { return c.x+d*(c.y+d*c.z); }
+   uvec3 coordOf(uint i,uvec3 d) { return uvec3(i%d.x,(i/d.x)%d.y,i/(d.x*d.y)); }
    void main() {
-   uint lane=gl_LocalInvocationID.x ;
-   if pc.phase==1u {
-   uint i=gl_GlobalInvocationID.x ;
-   uint n=cube(buf.res) ;
-   if (i>=(n+3u)/4u) return ;
-   uint word=0u ;
-   for(uint k=0u ;k<4u;k++) {
-   uint j=i*4u+k ;
-   if j<n {
-   uint owner=buf.data[fineBase()+j] ;
-   uint palette=owner==0u ? 0u : buf.data[8u*(owner-1u)+6u] ;
-   word|=palette<<(8u*k) ;
-   }
-   }
-   buf.data[packedBase()+i]=word ;
-   if (i==0u) buf.data[7u]=0x56525832u ;
-   return ;
-   }
-   uint box=gl_WorkGroupID.x ;
-   if (box>=buf.count) return ;
-   uint k=box*8u ;
-   uvec3 lo=uvec3(buf.data[k],buf.data[k+1u],buf.data[k+2u]) ;
-   uvec3 hi=uvec3(buf.data[k+3u],buf.data[k+4u],buf.data[k+5u]) ;
-   uvec3 extent=hi-lo+1u ;
-   uint volume=extent.x*extent.y*extent.z ;
-   for(uint i=lane ;i<volume;i+=64u) {
-   uint at=offsetOf(lo+coordOf(i,extent),buf.res) ;
-   // Highest owner matches the ordered CPU raster on overlaps.
-   atomicMax(buf.data[fineBase()+at],box+1u) ;
-   }
-   uint base=maskBase() ;
-   for(uint scale=2u ;scale<=8u;scale*=2u) {
-   uvec3 lower=lo/scale, upper=hi/scale ;
-   extent=upper-lower+1u ;
-   volume=extent.x*extent.y*extent.z ;
-   for(uint i=lane ;i<volume;i+=64u) {
-   uint at=offsetOf(lower+coordOf(i,extent),dim(scale)) ;
-   atomicOr(buf.data[base+at/32u],1u<<(at&31u)) ;
-   if (scale==4u)
-   atomicOr(buf.data[candidateBase()+at*buf.words+box/32u],1u<<(box&31u)) ;
-   }
-   base+=maskWords(scale) ;
-   }
+      uint lane=gl_LocalInvocationID.x;
+      if(pc.phase==1u) {
+         uint i=gl_GlobalInvocationID.x;
+         uint n=cube(buf.res);
+         if(i>=(n+3u)/4u) return;
+         uint word=0u;
+         for(uint k=0u;k<4u;k++) {
+            uint j=i*4u+k;
+            if(j<n) {
+               uint owner=buf.data[fineBase()+j];
+               uint palette=owner==0u ? 0u : buf.data[8u*(owner-1u)+6u];
+               word|=palette<<(8u*k);
+            }
+         }
+         buf.data[packedBase()+i]=word;
+         if(i==0u) buf.data[7u]=0x56525832u;
+         return;
+      }
+      uint box=gl_WorkGroupID.x;
+      if(box>=buf.count) return;
+      uint k=box*8u;
+      uvec3 lo=uvec3(buf.data[k],buf.data[k+1u],buf.data[k+2u]);
+      uvec3 hi=uvec3(buf.data[k+3u],buf.data[k+4u],buf.data[k+5u]);
+      uvec3 extent=hi-lo+1u;
+      uint volume=extent.x*extent.y*extent.z;
+      for(uint i=lane;i<volume;i+=64u) {
+         uint at=offsetOf(lo+coordOf(i,extent),buf.res);
+         // Highest owner matches the ordered CPU raster on overlaps.
+         atomicMax(buf.data[fineBase()+at],box+1u);
+      }
+      uint base=maskBase();
+      for(uint scale=2u;scale<=8u;scale*=2u) {
+         uvec3 lower=lo/scale, upper=hi/scale;
+         extent=upper-lower+1u;
+         volume=extent.x*extent.y*extent.z;
+         for(uint i=lane;i<volume;i+=64u) {
+            uint at=offsetOf(lower+coordOf(i,extent),dim(scale));
+            atomicOr(buf.data[base+at/32u],1u<<(at&31u));
+            if(scale==4u)
+               atomicOr(buf.data[candidateBase()+at*buf.words+box/32u],1u<<(box&31u));
+         }
+         base+=maskWords(scale);
+      }
    }
    "
 }
@@ -122,6 +122,7 @@ fn _init(ptr ctx,int bytes) bool {
    def storage=mapped_commands(bytes)
    if !storage { return false }
    memcpy(ctx+40,storage,24) free(storage)
+
    memset(p,0,256)
    store32(p,33,0) store32(p,1,20) store32(p,1,24)
    store64_h(p,p+40,32) store32(p,7,40) store32(p,1,44)
@@ -156,7 +157,7 @@ fn _barrier(ptr scratch,any cb,int dest_stage,int dst_access) {
 
 fn run(ptr ctx,ptr grid) bool {
    if !ctx || !grid || !available() || load64_h(ctx,72)!=_device ||
-   int(load32(ctx,64))!=ray.raster_bytes(grid) || ray.dynamic_count(grid)<1 { return false }
+      int(load32(ctx,64))!=ray.raster_bytes(grid) || ray.dynamic_count(grid)<1 { return false }
    def ptr mapped=load64(ctx,56)
    ray.raster_export(grid,mapped)
    def cb=_ensure_upload_cb()

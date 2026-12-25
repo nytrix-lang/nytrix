@@ -28,6 +28,8 @@
 #include <X11/extensions/XTest.h>
 
 use core
+use core.os.render.window.platform.linux.x11.xtest as xtest
+use core.os.render.viewer.harness as harness
 use core.os (msleep, waitpid, file_read, file_exists)
 use core.common as common
 use core.str as sx
@@ -1037,6 +1039,9 @@ Usage: ytool [--] <command> [args...]
 Backends: probe | env | run SCRIPT | x11 CMD | wayland CMD
 Wayland: type TEXT | key SEQ | move X Y | click X Y | sleep SECONDS
 X11: drop FILE WINDOW [X Y]     Send an XDND file drop to a window
+     capture TITLE|0xID OUT.png  Save a window as PNG
+     replay TITLE|0xID DRIVE     Replay a drive script (+:KEY -:KEY tap: wait: shot: look: at: down: up:);
+                                 shots go to shot-NAME.png, marks to marks.txt
 
 Mouse commands:
    mousemove x y                  Move mouse to absolute position
@@ -2001,6 +2006,29 @@ def nargs = argc() - arg_offset
 mut str cmd = nargs > 1 ? xt_arg(1) : ""
 
 ;; --------------------------------------------------------------- ytool door
+;; capture/replay share core.os.render.window.platform.linux.x11.xtest and
+;; core.os.render.viewer.harness with core.os.render.viewer.diagnostics.drive.
+fn yt_target(ptr d, str spec) int {
+   if sx.startswith(spec, "0x") { return parse_int(spec) }
+   xtest.find_window(d, spec)
+}
+if cmd == "capture" || cmd == "replay" {
+   if nargs < 4 { eprint(cmd == "capture" ? "capture TITLE|0xID OUT.png" : "replay TITLE|0xID DRIVE_FILE") exit(2) }
+   def ptr d = xtest.open()
+   if !d { eprint("no X display") exit(1) }
+   def int w = yt_target(d, xt_arg(2))
+   if w == 0 { eprint("no window", xt_arg(2)) xtest.close(d) exit(1) }
+   mut int rc = 0
+   if cmd == "capture" {
+      if !xtest.save_png(xtest.capture(d, w), xt_arg(3)) { eprint("capture failed") rc = 1 }
+   } else {
+      xtest.focus(d, w)
+      def str note = harness.drive(d, w, 0, harness.read_drive(xt_arg(3)), "shot", "marks.txt")
+      if note.len > 0 { eprint(note) rc = 1 }
+   }
+   xtest.close(d)
+   exit(rc)
+}
 if cmd == "probe" { exit(yt_probe()) }
 if cmd == "env" || cmd == "doctor" { exit(yt_env()) }
 if cmd == "run" {

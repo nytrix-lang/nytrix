@@ -24,6 +24,13 @@ mut int display = 0
 mut int tone = 0
 mut f64 exposure = 0.0
 mut override_sun = false
+
+;; Set each frame by a game when the eye is somewhere no sunlight reaches
+;; (the Museum's buried halls): the sun casts no shadow maps and gives no
+;; light, which saves the three cascade passes.
+mut bool sun_blocked = false
+
+fn set_sun_blocked(bool on) bool { sun_blocked = on  on }
 mut f64 azimuth = -38.66
 mut f64 elevation = 47.55
 mut f64 intensity = 2.25
@@ -50,6 +57,25 @@ fn studio(bool enabled) {
    def method=common.env_lower("NY_UI_AO_MODE")
    if method=="ssao" { ao_mode=0 }
    elif method=="hbao" { ao_mode=1 }
+}
+
+fn game_look() {
+   "The play preset (default on capable GPUs): cascaded sun shadows, AO, surfel GI, PBR Neutral tones, soft bloom; no reflections."
+   reflections = false
+   shadows = true
+   shadow_mode = 1
+   def sm=common.env_lower("NY_UI_SHADOW_MODE")
+   if sm=="single" { shadow_mode=0 }
+   elif sm=="vsm" { shadow_mode=2 }
+   contact = 1.0
+   if common.env_lower("NY_GAME_AO")=="0" { contact=0.0 }
+   ;; Surfel GI is on: +0.3 ms on the park view (9.6 -> 9.9 ms).
+   indirect = 0.45
+   def gi=common.env_lower("NY_GAME_GI")
+   if gi=="0" || gi=="off" { indirect=0.0 }
+   bloom = 0.2
+   tone = 0
+   ao_mode = 2
 }
 
 fn set_shadow_mode(int mode) bool {

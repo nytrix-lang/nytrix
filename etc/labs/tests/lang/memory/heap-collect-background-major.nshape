@@ -1,0 +1,64 @@
+shape heap_collect_background_major {
+  family "runtime/memory"
+  generator "embedded"
+  features ["ny", "runtime", "memory", "collector"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "HEAP-COLLECT-BG-MAJOR-OK"
+  source ny <<'NY'
+use core
+use core.mem (cstr)
+#linux { extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 } }
+;; __heap_collect(3) starts a full collection in the background (a loading
+;; screen hands the marking to the following frames). Frame calls finish it,
+;; the full collection is counted, and data still referenced is intact.
+fn junk(int n) int {
+   mut t = 0
+   mut i = 0
+   while i < n {
+      def l = [i, i + 1, "s" + to_str(i)]
+      t += int(l[1])
+      i += 1
+   }
+   t
+}
+mut keep = []
+mut i = 0
+while i < 2000 {
+   keep = keep.append([i, "k" + to_str(i)])
+   i += 1
+}
+#linux { assert(setenv(cstr("NYTRIX_HEAP_COLLECT"), cstr("1"), 1) == 0, "opt in experimental collector") }
+__heap_collect(0)
+;; Long-lived garbage: survives minor collections, then dies.
+mut old = []
+i = 0
+while i < 20000 {
+   old = old.append("o" + to_str(i))
+   i += 1
+}
+__heap_collect(1)
+__heap_collect(1)
+old = []
+def int majors0 = __heap_collect(11)
+_ = __heap_collect(3)
+mut frames = 0
+mut sum = 0
+while frames < 400 && __heap_collect(11) == majors0 {
+   sum += junk(200)
+   __heap_collect(0)
+   frames += 1
+}
+;; The background path can be unavailable (no dirty-page tracking): mode 3
+;; then collects in the foreground, which counts the same way.
+assert(__heap_collect(11) > majors0, f"a full collection ran ({frames} frames)")
+i = 0
+while i < 2000 {
+   def e = keep[i]
+   assert(int(e[0]) == i && str(e[1]) == "k" + to_str(i), "kept data intact")
+   i += 1
+}
+print("HEAP-COLLECT-BG-MAJOR-OK")
+NY
+}

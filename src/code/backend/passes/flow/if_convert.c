@@ -317,10 +317,31 @@ static void ifc_local_index_free(ifc_local_index_t *index) {
  * The CFG snapshot remains immutable while collecting a batch. Most loads
  * in a long chain of diamonds have the same dominating initialization.
  */
+static bool ifc_no_batch(void) {
+  static int c = -1;
+  if (c < 0) c = getenv("NYTRIX_NO_IFCONV_BATCH") != NULL ? 1 : 0;
+  return c != 0;
+}
+static bool ifc_no_phi_raw(void) {
+  static int c = -1;
+  if (c < 0) c = getenv("NYTRIX_NO_IFCONV_PHI_RAW") != NULL ? 1 : 0;
+  return c != 0;
+}
+static bool ifc_no_both_empty(void) {
+  static int c = -1;
+  if (c < 0) c = getenv("NYTRIX_NO_IFCONV_BOTH_EMPTY") != NULL ? 1 : 0;
+  return c != 0;
+}
+static bool ifc_trace_batch(void) {
+  static int c = -1;
+  if (c < 0) c = getenv("NY_TRACE_IFCONV_BATCH") != NULL ? 1 : 0;
+  return c != 0;
+}
+
 static void ifc_local_index_init(ifc_local_index_t *index, const nyr_func_t *f) {
   size_t count = nyr_max_local(f);
   if (f->len < 512 || count == 0 || count > 65536 ||
-      getenv("NYTRIX_NO_IFCONV_BATCH"))
+      ifc_no_batch())
     return;
   index->first_store = malloc(count * sizeof(*index->first_store));
   index->escaped = calloc(count, sizeof(*index->escaped));
@@ -999,12 +1020,12 @@ static bool ifc_value_raw_visited(const nyr_func_t *f, const int *defs, int v,
   if (def->scalar_class == NYIR_SCALAR_I64_RAW)
     return true;
   if (def->scalar_class != NYIR_SCALAR_UNKNOWN ||
-      getenv("NYTRIX_NO_IFCONV_PHI_RAW"))
+      ifc_no_phi_raw())
     return false;
   /*
    * An unclassified i64 immediate is a raw integer constant.
    */
-  if (def->op == NYIR_CONST_I64 && !getenv("NYTRIX_NO_IFCONV_PHI_RAW"))
+  if (def->op == NYIR_CONST_I64 && !ifc_no_phi_raw())
     return true;
   visited[depth] = v;
   if (def->op == NYIR_COPY)
@@ -2197,8 +2218,12 @@ static bool ifc_convert_all(nyr_func_t *f, bool *any_change,
  * provenance must never be treated as evidence that speculation is safe.
  */
 static bool ifc_private_memory_enabled(void) {
-  const char *env = getenv("NYTRIX_IFCONV_PRIVATE_MEMORY");
-  return env && strcmp(env, "1") == 0;
+  static int c = -1;
+  if (c < 0) {
+    const char *env = getenv("NYTRIX_IFCONV_PRIVATE_MEMORY");
+    c = (env && strcmp(env, "1") == 0) ? 1 : 0;
+  }
+  return c != 0;
 }
 
 /*
@@ -2632,7 +2657,7 @@ static bool ifc_convert_all(nyr_func_t *f, bool *any_change,
     }
     bool changed = false;
     size_t batch_count = 0;
-    size_t batch_cap = f->len >= 512 && !getenv("NYTRIX_NO_IFCONV_BATCH")
+    size_t batch_cap = f->len >= 512 && !ifc_no_batch()
                            ? cfg.block_count / 3 + 1 : 0;
     ifc_batch_item_t *batch = batch_cap ? calloc(batch_cap, sizeof(*batch)) : NULL;
     ifc_local_index_t local_index = {0};
@@ -2708,7 +2733,7 @@ static bool ifc_convert_all(nyr_func_t *f, bool *any_change,
                         true_block == false_block && true_block > header &&
                         false_entry != SIZE_MAX && true_entry != SIZE_MAX &&
                         true_entry != false_entry &&
-                        !getenv("NYTRIX_NO_IFCONV_BOTH_EMPTY");
+                        !ifc_no_both_empty();
       if (!both_empty && (false_block >= cfg.block_count ||
                           true_block == SIZE_MAX || true_block == false_block ||
                           true_block <= header || false_entry == SIZE_MAX))
@@ -2963,7 +2988,7 @@ static bool ifc_convert_all(nyr_func_t *f, bool *any_change,
       changed = true;
     }
     if (batch_count) {
-      if (getenv("NY_TRACE_IFCONV_BATCH"))
+      if (ifc_trace_batch())
         fprintf(stderr, "[ifconv] batch=%zu\n", batch_count);
       for (size_t i = batch_count; i-- > 0;) {
         ifc_batch_item_t *item = &batch[i];

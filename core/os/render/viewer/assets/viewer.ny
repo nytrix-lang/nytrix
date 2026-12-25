@@ -213,17 +213,19 @@ fn skybox_source_is_generated(any source) bool {
 }
 
 fn skybox_source_is_default_asset(any source) bool {
-   "Runs the skybox source is default asset operation."
+   "Recognizes legacy default selectors; the viewer uses its generated sky for these."
    def raw = str.lower(str.strip(to_str(source)))
    raw.len == 0 || raw == "default" || raw == "asset" || raw == "real" || raw == "exr" || raw == "day" || raw == "daysky"
 }
 
-fn skybox_resolve_source_path(any source="", str default_rel_path="etc/assets/images/DaySkyHDRI041B_4K_HDR.exr", str default_path="") str {
-   "Runs the skybox resolve source path operation."
+fn skybox_resolve_source_path(any source="", str default_rel_path="", str default_path="") str {
+   "Resolves explicit image sources; no external image is bundled as a sky default."
    def raw = skybox_source_arg(source)
+   if skybox_source_is_off(raw) || skybox_source_is_generated(raw) { return "" }
    if skybox_source_is_default_asset(raw) {
       def resolved_default = str.strip(to_str(default_path))
       if resolved_default.len > 0 { return resolved_default }
+      if default_rel_path.len == 0 { return "" }
       def path = ospath.resolve_repo_asset(default_rel_path)
       if osfs.is_file(path) { return path }
       return path
@@ -234,7 +236,7 @@ fn skybox_resolve_source_path(any source="", str default_rel_path="etc/assets/im
    raw
 }
 
-fn load_env_skybox(default_rel_path="etc/assets/images/DaySkyHDRI041B_4K_HDR.exr", env_name="NY_UI_SKYBOX") int {
+fn load_env_skybox(default_rel_path="", env_name="NY_UI_SKYBOX") int {
    "Loads an optional equirectangular skybox from `env_name`; truthy values use `default_rel_path`, path values load that path."
    def source = _skybox_env_source(to_str(env_name), to_str(default_rel_path))
    if source.len == 0 { return -1 }
@@ -254,5 +256,7 @@ fn load_env_skybox(default_rel_path="etc/assets/images/DaySkyHDRI041B_4K_HDR.exr
    assert(icon_path("", []) == "" && icon_dirs(["/definitely/missing"], ["NY_UI_ASSET_TEST_MISSING"]).len == 0, "ui asset icon helpers")
    assert(_skybox_env_source("NY_UI_ASSET_TEST_MISSING", "fallback.exr") == "", "ui asset skybox disabled by missing env")
    assert(skybox_env_size(true).get(0) == 128 && skybox_source_is_off("off") && skybox_source_is_generated("fast"), "ui asset skybox helpers")
+   assert(skybox_resolve_source_path("default") == "" && skybox_resolve_source_path("procedural") == "", "generated sky has no image path")
+   assert(skybox_resolve_source_path("default", "", "custom.exr") == "custom.exr", "explicit image default remains supported")
    print("✓ core.os.render.viewer.assets.viewer self-test passed")
 }

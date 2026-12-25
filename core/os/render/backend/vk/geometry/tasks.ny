@@ -1,7 +1,7 @@
 ;; Optional Vulkan task/mesh graphics path for immutable triangle meshes.
 ;; All upload data and descriptor sets are owned by the mesh; no frame-time
 ;; allocation or CPU meshlet traversal is required.
-module core.os.render.backend.vk.geometry.tasks(probe,enable,available,generation,upload,upload_dag,upload_skin,release,shutdown,record,record_variant,dispatches,dag_dispatches,skin_dispatches,prepass_worthwhile,depth_release_idle,depth_rebuild_idle)
+module core.os.render.backend.vk.geometry.tasks(probe,enable,available,generation,upload,upload_dag,upload_skin,release,shutdown,record,record_variant,dispatches,dag_dispatches,skin_dispatches,prepass_worthwhile,depth_release_idle,depth_rebuild_idle,general,skin_wanted)
 use core
 use core.common as common
 use core.str as text
@@ -103,7 +103,9 @@ fn _bind_task_pipeline(any cb,?handle pipe) {
 
 fn probe(any pd,int instance_api) int {
    "Check extension advertisement, Vulkan 1.2, both feature bits and output/workgroup limits before adding the device feature chain."
-   if !pd || instance_api<0x00402000 || !common.env_truthy("NY_UI_MESH_TASKS") { return 0 }
+   ;; Skinned meshes use the task path by default (NY_UI_MESH_SKIN=0 opts
+   ;; out); the general static-mesh task draws stay behind NY_UI_MESH_TASKS.
+   if !pd || instance_api<0x00402000 || !(common.env_truthy("NY_UI_MESH_TASKS") || skin_wanted()) { return 0 }
    def ptr tmp=zalloc(1280)
    if !tmp { return 0 }
    defer { free(tmp) }
@@ -157,6 +159,11 @@ fn enable(int limit) {
 }
 
 fn available() bool { _limit>0 && bool(_draw_proc) && bool(_device) }
+
+fn skin_wanted() bool { common.env_toggle("NY_UI_MESH_SKIN",true) }
+
+;; Task draws for ordinary static meshes: only when asked for explicitly.
+fn general() bool { available() && common.env_truthy("NY_UI_MESH_TASKS") }
 
 fn generation() int { _generation }
 

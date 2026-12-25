@@ -30,7 +30,7 @@ fn quad(list center,list right,list normal,f64 half_height,int color,int materia
    }
    mut m=gfx.mesh_create_cpu(p,6,false,{"unlit":unlit,"no_cull":true,"vc_mode":0})
    m["material_slab"]=ru.pack_material_slab({"base_color_u32":color,"material_u32":material,
-         "double_sided":true,"unlit":unlit})
+      "double_sided":true,"unlit":unlit})
    allocated=allocated.append(m)
    m
 }
@@ -57,9 +57,9 @@ fn read_pixels() ptr {
 
 fn compile_rect(str fragment) handle {
    def vs=gfx.compile_shader("""#version 450
-      layout(location=1) in vec2 uv ;
-      void main(){gl_Position=vec4(uv.x*2.0-1.0,1.0-uv.y*2.0,0.0,1.0) ;}
-      ""","vert")
+layout(location=1) in vec2 uv;
+void main(){gl_Position=vec4(uv.x*2.0-1.0,1.0-uv.y*2.0,0.0,1.0);}
+""","vert")
    def fs=gfx.compile_shader(fragment,"frag")
    assert(vs&&fs,"compile native probe shader")
    def pipe=gfx.create_pipeline(vs,fs,3,0,0,0)
@@ -75,27 +75,27 @@ fn source_word(int x,int y) int {
 
 fn check_hierarchy() {
    def source=compile_rect("""#version 450
-      layout(location=0) out vec4 color ;
-      void main(){
-      ivec2 p=ivec2(gl_FragCoord.xy) ;
-      uint d=(p.x==160&&p.y==118)?6553u:((p.x*17+p.y*31)%257==0?12345u:50000u) ;
-      color=vec4(float(d>>8u)/255.0,float(d&255u)/255.0,0,1) ;
-      }
-      """)
+layout(location=0) out vec4 color;
+void main(){
+   ivec2 p=ivec2(gl_FragCoord.xy);
+   uint d=(p.x==160&&p.y==118)?6553u:((p.x*17+p.y*31)%257==0?12345u:50000u);
+   color=vec4(float(d>>8u)/255.0,float(d&255u)/255.0,0,1);
+}
+""")
    def verify=compile_rect("""#version 450
-      #extension GL_EXT_nonuniform_qualifier : require
-      layout(set=0,binding=0) uniform sampler2D texSamplers[1024] ;
-      layout(push_constant) uniform Params {layout(offset=64) uint slot ;} pc;
-      layout(location=0) out vec4 color ;
-      void main(){
-      ivec2 p=ivec2(gl_FragCoord.xy) ;
-      int i=p.x+p.y*161 ;
-      ivec2 extent=textureSize(texSamplers[nonuniformEXT(pc.slot)],0) ;
-      if i>=extent.x*extent.y {color=vec4(0,0,0,1) ;return;}
-      float z=texelFetch(texSamplers[nonuniformEXT(pc.slot)],ivec2(i%extent.x,i/extent.x),0).r ;
-      color=vec4(z,z,z,1) ;
-      }
-      """)
+#extension GL_EXT_nonuniform_qualifier : require
+layout(set=0,binding=0) uniform sampler2D texSamplers[1024];
+layout(push_constant) uniform Params {layout(offset=64) uint slot;} pc;
+layout(location=0) out vec4 color;
+void main(){
+   ivec2 p=ivec2(gl_FragCoord.xy);
+   int i=p.x+p.y*161;
+   ivec2 extent=textureSize(texSamplers[nonuniformEXT(pc.slot)],0);
+   if(i>=extent.x*extent.y){color=vec4(0,0,0,1);return;}
+   float z=texelFetch(texSamplers[nonuniformEXT(pc.slot)],ivec2(i%extent.x,i/extent.x),0).r;
+   color=vec4(z,z,z,1);
+}
+""")
    def ptr pc=zalloc(4)
    assert(gfx.begin_frame_clear(BLACK),"hierarchy frame")
    assert(vr.begin_geometry_pass(2),"view depth capture")
@@ -151,7 +151,7 @@ fn ao_frame(dict plane,dict block,int mode,f64 strength) ptr {
    gfx.clear_background(BLACK)
    setup_view()
    assert(vr.configure_lighting(ID,false,true,strength,0.0,0.0,0,3,0.0,0.0,1.0,0.0,
-         1.0,1.0,1.0,false,false,0.0,false,1.0,0.0,mode),"select native AO method")
+      1.0,1.0,1.0,false,false,0.0,false,1.0,0.0,mode),"select native AO method")
    draw_pair(plane,block)
    read_pixels()
 }
@@ -168,7 +168,7 @@ fn reflection_frame(dict mirror,dict target,bool hierarchy,bool reflect) ptr {
    gfx.clear_background(BLACK)
    setup_view()
    assert(vr.configure_lighting(ID,false,true,0.0,0.0,0.0,0,0,0.0,0.0,1.0,0.0,
-         1.0,1.0,1.0,false,true,0.0,reflect,1.0),"reflection material binding")
+      1.0,1.0,1.0,false,true,0.0,reflect,1.0),"reflection material binding")
    draw_pair(mirror,target)
    read_pixels()
 }
@@ -177,10 +177,10 @@ gfx.set_backend_type(gfx.BACKEND_VK)
 assert(gfx.init_window(W,H,"Screen-space Vulkan pixels",0,false,false,1),"initialize native Vulkan")
 assert(gfx.vk_available(),"native Vulkan, no mock fallback")
 check_hierarchy()
+
 def plane=quad([0.0,0.0,-5.0],[4.5,0.0,0.0],[0.0,0.0,1.0],3.5,WHITE,0xff00)
 def block=quad([0.55,0.0,-4.55],[0.45,0.0,0.0],[0.0,0.0,1.0],0.65,WHITE,0xff00)
 def ptr unoccluded=ao_frame(plane,block,2,0.0)
-
 fn check_ao(ptr unoccluded,ptr p,int mode) {
    mut int dark=0,flat=0
    for y in range(H) {
@@ -193,7 +193,6 @@ fn check_ao(ptr unoccluded,ptr p,int mode) {
    print(["AO pixels",mode,dark,flat])
    assert(dark>40&&flat==0,"AO darkens contacts, not flat remote receiver")
 }
-
 fn compare_ao(ptr a,ptr b,int a_mode,int b_mode) {
    mut int changed=0
    for i in range(W*H) {
@@ -202,7 +201,6 @@ fn compare_ao(ptr a,ptr b,int a_mode,int b_mode) {
    print(["AO methods differ",a_mode,b_mode,changed])
    assert(changed>30,"AO modes are distinct sampling/integration algorithms")
 }
-
 def ptr ssao=ao_frame(plane,block,0,1.8)
 def ptr hbao=ao_frame(plane,block,1,1.8)
 def ptr gtao=ao_frame(plane,block,2,1.8)
@@ -212,6 +210,7 @@ check_ao(unoccluded,gtao,2)
 compare_ao(ssao,hbao,0,1)
 compare_ao(ssao,gtao,0,2)
 compare_ao(hbao,gtao,1,2)
+
 def mirror=quad([-0.8,0.0,-3.0],[0.30,0.0,-0.60],[0.89442719,0.0,0.4472136],0.85,WHITE,0x0dff)
 def target=quad([1.5,0.0,-4.0],[0.75,0.0,0.0],[0.0,0.0,1.0],1.2,RED,0xff00,true)
 def ptr baseline=reflection_frame(mirror,target,false,false)
@@ -226,7 +225,6 @@ for y in range(20,99) {
       if int(load8(linear,i))-int(load8(linear,i+1))-contrast>20 { linear_hits+=1 }
    }
 }
-
 print(["SSR reflected red receiver pixels",hits,linear_hits])
 assert(hits>30,"hierarchical shader finds the actual red radiance target on the mirror")
 assert(linear_hits>0,"legacy reflection fallback remains usable")
@@ -238,6 +236,5 @@ for m in allocated {
    m["material_slab"]=0
    gfx.mesh_destroy(m)
 }
-
 gfx.shutdown()
 print("VULKAN-SCREEN-SPACE-PIXELS-OK")

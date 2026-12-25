@@ -14,6 +14,13 @@ bool nyr_sroa_unified(nyr_func_t *f);
 bool nyr_sroa_scalar(nyr_func_t *f);
 bool nyr_escape_sroa(nyr_func_t *f);
 
+static bool sroa_store_erase_disabled(void) {
+  static int disabled = -1;
+  if (disabled < 0)
+    disabled = getenv("NYTRIX_NO_SROA_STORE_ERASE") != NULL ? 1 : 0;
+  return disabled != 0;
+}
+
 /*
  * `pt` holds a local slot, -1 for unknown provenance, or this null marker.
  */
@@ -100,7 +107,7 @@ static bool sroa_private_stack_fields(nyr_func_t *f, bool *changed) {
     offsets[allocation->dst] = 0;
     bool safe = true;
     bool complete = cfg.inst_block[alloc] == 0 && !f->is_constant_time &&
-                    !getenv("NYTRIX_NO_SROA_STORE_ERASE");
+                    !sroa_store_erase_disabled();
     while (safe && head < tail) {
       int value = queue[head++];
       bool is_var = var_derived[value];
@@ -428,7 +435,7 @@ static bool sroa_two_offset(const nyr_func_t *f, const int *defs, int v) {
 static bool sroa_two_arrays(nyr_func_t *f, bool *changed) {
   *changed = false;
   if (f->is_constant_time || f->len > 4096 || f->next_value <= 0 ||
-      f->next_value > INT_MAX-256 || getenv("NYTRIX_NO_SROA_STORE_ERASE"))
+      f->next_value > INT_MAX-256 || sroa_store_erase_disabled())
     return true;
   bool candidate = false;
   for (size_t i = 0; i < f->len; ++i) {

@@ -2003,7 +2003,7 @@ fn exercise() {
    assert(buffers.len==2 && buffers[0]["path"]==code && buffers[1]["readonly"],"source and safe model tab")
    assert(launch.scene_request(["editor","--engine","--gltf",model])["file"]==model,"explicit glTF option")
    assert(launch.scene_request(["editor","--engine"])["file"]=="","empty scene")
-   for tail in [["--help"],["--studio","--museum"],["load","Avocado"],[model,"--dump"],[model,"--camera","1"],[model,model],["--headless"]] {
+   for tail in [["--help"],["--studio","--museum"],["load","Cow"],[model,"--dump"],[model,"--camera","1"],[model,model],["--headless"]] {
       assert(launch.scene_request(["editor","--engine"].extend(tail)).len==0,"preserve scripted launch")
    }
    assert(commands.id_for_chord("C-Shift-g")=="workspace-scene","scene binding")

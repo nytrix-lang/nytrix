@@ -12,39 +12,38 @@ def int SIZE=14800
 def int CELLS=6608
 mut ptr _ctx=0
 mut int _dispatches=0
-
 fn dispatches() int { _dispatches }
 
 fn _shader() str {
    """#version 450
-   layout(local_size_x=64) in ;
-   layout(std430,binding=0) buffer Block {
-   vec4 pos[8], col[8], dir[8] ;
-   vec4 sceneTail[25] ;
-   uvec4 info ;
-   vec4 lo, hi ;
-   uvec4 globalMask ;
-   vec4 extra[360] ;
-   uvec4 cells[512] ;
-   } data ;
-   void main(){
-   uint idx=gl_GlobalInvocationID.x ;
-   if (idx>=512u) return ;
-   ivec3 cell=ivec3(int(idx%8u),int((idx/8u)%8u),int(idx/64u)) ;
-   uvec4 mask=uvec4(0u) ;
-   vec3 width=data.hi.xyz-data.lo.xyz ;
-   for(uint i=0u ;i<data.info.x;++i){
-   uint word=i/32u, bit=1u<<(i%32u) ;
-   if ((data.globalMask[word]&bit)!=0u) continue ;
-   vec4 p=i<8u?data.pos[i]:data.extra[3u*(i-8u)] ;
-   vec4 c=i<8u?data.col[i]:data.extra[3u*(i-8u)+1u] ;
-   if (dot(c.rgb,c.rgb)<0.99e-8) continue ;
-   ivec3 a=max(ivec3(0),ivec3(clamp((p.xyz-c.w-data.lo.xyz)/width*8.0,0.0,7.0))-1) ;
-   ivec3 b=min(ivec3(7),ivec3(clamp((p.xyz+c.w-data.lo.xyz)/width*8.0,0.0,7.0))+1) ;
-   if (all(greaterThanEqual(cell,a))&&all(lessThanEqual(cell,b))) mask[word]|=bit ;
-   }
-   data.cells[idx]=mask ;
-   }"""
+layout(local_size_x=64) in;
+layout(std430,binding=0) buffer Block {
+    vec4 pos[8], col[8], dir[8];
+    vec4 sceneTail[25];
+    uvec4 info;
+    vec4 lo, hi;
+    uvec4 globalMask;
+    vec4 extra[360];
+    uvec4 cells[512];
+} data;
+void main(){
+    uint idx=gl_GlobalInvocationID.x;
+    if(idx>=512u) return;
+    ivec3 cell=ivec3(int(idx%8u),int((idx/8u)%8u),int(idx/64u));
+    uvec4 mask=uvec4(0u);
+    vec3 width=data.hi.xyz-data.lo.xyz;
+    for(uint i=0u;i<data.info.x;++i){
+        uint word=i/32u, bit=1u<<(i%32u);
+        if((data.globalMask[word]&bit)!=0u) continue;
+        vec4 p=i<8u?data.pos[i]:data.extra[3u*(i-8u)];
+        vec4 c=i<8u?data.col[i]:data.extra[3u*(i-8u)+1u];
+        if(dot(c.rgb,c.rgb)<0.99e-8) continue;
+        ivec3 a=max(ivec3(0),ivec3(clamp((p.xyz-c.w-data.lo.xyz)/width*8.0,0.0,7.0))-1);
+        ivec3 b=min(ivec3(7),ivec3(clamp((p.xyz+c.w-data.lo.xyz)/width*8.0,0.0,7.0))+1);
+        if(all(greaterThanEqual(cell,a))&&all(lessThanEqual(cell,b))) mask[word]|=bit;
+    }
+    data.cells[idx]=mask;
+}"""
 }
 
 fn release() {

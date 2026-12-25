@@ -12,41 +12,41 @@ fn _shader() str {
    #version 450
    layout(local_size_x=64) in ;
    layout(std430,binding=0) buffer Atlas {
-   int width, height, res, tiles ;
-   uint pixels[] ;
+      int width, height, res, tiles ;
+      uint pixels[] ;
    } atlas ;
    int address(ivec3 cell, int page) {
-   ivec2 uv = cell.xy + ivec2(cell.z % atlas.tiles, cell.z / atlas.tiles)*atlas.res ;
-   uv += ivec2(page % 3, page / 3)*ivec2(atlas.width, atlas.height) ;
-   return uv.x + uv.y*atlas.width*3 ;
+      ivec2 uv = cell.xy + ivec2(cell.z % atlas.tiles, cell.z / atlas.tiles)*atlas.res ;
+      uv += ivec2(page % 3, page / 3)*ivec2(atlas.width, atlas.height) ;
+      return uv.x + uv.y*atlas.width*3 ;
    }
    void main() {
-   int res = atlas.res ;
-   int id = int(gl_GlobalInvocationID.x) ;
-   if (id >= 6*res*res) return ;
-   int direction = id / (res*res), axis = direction / 2 ;
-   int sign = (direction & 1) == 0 ? 1 : -1 ;
-   ivec3 cell = ivec3(0) ;
-   cell[(axis+1)%3] = id % res ;
-   cell[(axis+2)%3] = (id / res) % res ;
-   uint nearest = 0u, acrossGap = 0u ;
-   int nearestAt = 0, acrossAt = 0 ;
-   for (int i = res-1 ; i >= 0; --i) {
-   cell[axis] = sign == 1 ? i : res-1-i ;
-   uint source = atlas.pixels[address(cell,0)] ;
-   bool empty = (source >> 24) == 0u ;
-   uint hit = empty ? nearest : acrossGap ;
-   int delta = (empty ? nearestAt : acrossAt)-i ;
-   atlas.pixels[address(cell,1+direction)] = hit == 0u ? 0u :
-   (hit & 0x00ffffffu) | (uint(delta) << 24) ;
-   if empty {
-   acrossGap = nearest ;
-   acrossAt = nearestAt ;
-   } else {
-   nearest = source ;
-   nearestAt = i ;
-   }
-   }
+      int res = atlas.res ;
+      int id = int(gl_GlobalInvocationID.x) ;
+      if (id >= 6*res*res) return ;
+      int direction = id / (res*res), axis = direction / 2 ;
+      int sign = (direction & 1) == 0 ? 1 : -1 ;
+      ivec3 cell = ivec3(0) ;
+      cell[(axis+1)%3] = id % res ;
+      cell[(axis+2)%3] = (id / res) % res ;
+      uint nearest = 0u, acrossGap = 0u ;
+      int nearestAt = 0, acrossAt = 0 ;
+      for (int i = res-1; i >= 0; --i) {
+         cell[axis] = sign == 1 ? i : res-1-i ;
+         uint source = atlas.pixels[address(cell,0)] ;
+         bool empty = (source >> 24) == 0u ;
+         uint hit = empty ? nearest : acrossGap ;
+         int delta = (empty ? nearestAt : acrossAt)-i ;
+         atlas.pixels[address(cell,1+direction)] = hit == 0u ? 0u :
+            (hit & 0x00ffffffu) | (uint(delta) << 24) ;
+         if (empty) {
+            acrossGap = nearest ;
+            acrossAt = nearestAt ;
+         } else {
+            nearest = source ;
+            nearestAt = i ;
+         }
+      }
    }
    "
 }
@@ -58,11 +58,13 @@ fn _dispatch(ptr slab,?handle buffer,int bytes,int res) bool {
    def dl_result=create_descriptor_set_layout(_device,dl_info,0,slab)
    free(dl_info) free(binding)
    if dl_result!=0 { return false }
+
    def pl_info=VkPipelineLayoutCreateInfo(1,slab,0,0)
    def pl_result=create_pipeline_layout(_device,pl_info,0,slab+8)
    free(pl_info)
    if pl_result!=0 { return false }
    def layout_handle=load64_h(slab,8)
+
    def shader_module=create_shader_module_from_source(_shader(),"comp")
    if !shader_module { return false }
    strcpy(slab+48,"main")
@@ -76,6 +78,7 @@ fn _dispatch(ptr slab,?handle buffer,int bytes,int res) bool {
    destroy_shader_module(_device,shader_module,0)
    if result!=0 { return false }
    def pipeline=load64_h(slab,16)
+
    memset(p,0,128)
    store32(p,33,0) store32(p,1,20) store32(p,1,24)
    store64_h(p,p+40,32) store32(p,7,40) store32(p,1,44)
@@ -89,6 +92,7 @@ fn _dispatch(ptr slab,?handle buffer,int bytes,int res) bool {
    store32(p,1,32) store32(p,7,36) store64_h(p,p+64,48)
    store64_h(p,buffer,64) store64_h(p,16+bytes,80)
    update_descriptor_sets(_device,1,p,0,0)
+
    def cb=_ensure_upload_cb()
    if !_begin_upload_cb(cb) { return false }
    cmd_bind_pipeline(cb,1,pipeline)
@@ -127,6 +131,7 @@ fn bake(ptr rgba,int width,int height,int res,int tiles) ptr {
    memset(mapped,0,16+bytes)
    store32(mapped,width,0) store32(mapped,height,4) store32(mapped,res,8) store32(mapped,tiles,12)
    for y in range(height) { memcpy(mapped+16+12*width*y,rgba+4*width*y,4*width) }
+
    def ptr slab=zalloc(256)
    def bool dispatched=slab ? _dispatch(slab,buffer,bytes,res) : false
    if slab { _release_dispatch(slab) }

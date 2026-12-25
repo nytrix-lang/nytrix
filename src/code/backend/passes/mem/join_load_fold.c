@@ -37,8 +37,12 @@
 #define JLF_MAX_PLAN 6
 
 static bool jlf_disabled(void) {
-  const char *env = getenv("NYTRIX_NO_JOIN_LOAD_FOLD");
-  return env && *env && strcmp(env, "0") != 0;
+  static int cached = -1;
+  if (cached < 0) {
+    const char *env = getenv("NYTRIX_NO_JOIN_LOAD_FOLD");
+    cached = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
+  }
+  return cached != 0;
 }
 
 static bool jlf_trace_enabled(void) {
@@ -888,7 +892,9 @@ static bool jlf_fold_select_index_loads(nyr_func_t *f, bool *changed) {
       }
       if (ld_t < 0 || ld_f < 0)
         continue;
-      /* Check that sel->a dominates i (same block check: sel_def < i). */
+      /*
+       * Check that sel->a dominates i (same block check: sel_def < i).
+       */
       int cond_v = sel->a;
       if (cond_v < 0 || cond_v >= f->next_value || defs[cond_v] < 0)
         continue;

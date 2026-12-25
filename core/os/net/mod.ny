@@ -93,7 +93,7 @@ module core.os.net(
    ssh_handshake, ssh_connect, ssh_send, ssh_receive, ssh_close,
    ssh_channel_open_session, ssh_channel_request, ssh_channel_write, ssh_channel_read, ssh_channel_close,
    tls13_private_key_sign, tls13_signing_available, tls13_sign_certificate_verify, tls13_parse_client_hello,
-   tls13_client_handshake, tls13_server_handshake, tls13_write_application, tls13_read_application,
+   tls13_client_handshake, tls13_client_handshake_with_crls, tls13_server_handshake, tls13_write_application, tls13_read_application,
    tls13_key_update, tls13_close,
    sftp_parse_packet, sftp_init_packet, sftp_request_packet, sftp_open_request, sftp_read_request,
    sftp_write_request, sftp_close_request, sftp_parse_status, sftp_parse_handle, sftp_parse_data, sftp_string,
@@ -127,6 +127,7 @@ use core.os.net.sftp as sftp
 use core.os.net.sign as signmod
 use core.os.net.tls13 (tls13_sign_certificate_verify, tls13_parse_client_hello,
    tls13_client_handshake as _tls13_client_handshake,
+   tls13_client_handshake_with_crls as _tls13_client_handshake_with_crls,
    tls13_server_handshake as _tls13_server_handshake,
    tls13_write_application as _tls13_write_application,
    tls13_read_application as _tls13_read_application,
@@ -148,6 +149,11 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
    _tls13_client_handshake(fd,host,roots,alpn_preference,timeout_ms)
 }
 
+fn tls13_client_handshake_with_crls(int fd, str host, list roots, list crls,
+   str alpn_preference="h2", int timeout_ms=10000) dict {
+   _tls13_client_handshake_with_crls(fd,host,roots,crls,alpn_preference,timeout_ms)
+}
+
 fn tls13_server_handshake(int fd, list cert_chain, str private_key_pem, int scheme=0,
    str alpn_preference="none", int timeout_ms=10000,list suite_preference=[]) dict {
    _tls13_server_handshake(fd,cert_chain,private_key_pem,scheme,alpn_preference,timeout_ms,suite_preference)
@@ -158,7 +164,9 @@ fn tls13_write_application(int fd, dict session, list plaintext, int content_typ
 }
 
 fn tls13_read_application(int fd, dict session) dict { _tls13_read_application(fd,session) }
+
 fn tls13_key_update(int fd, dict session, list message) dict { _tls13_key_update(fd,session,message) }
+
 fn tls13_close(int fd, dict session) dict { _tls13_close(fd,session) }
 
 fn ipv4_parse(str s) { return sock.ipv4_parse(s) }
@@ -632,12 +640,12 @@ fn quic_tls_accept_server_hello(dict state, list message) dict {
    return quic.quic_tls_accept_server_hello(state, message)
 }
 
-fn quic_tls_accept_handshake_message(dict state, list message, list roots=[], str host="") dict {
-   return quic.quic_tls_accept_handshake_message(state, message, roots, host)
+fn quic_tls_accept_handshake_message(dict state, list message, list roots=[], str host="", list crls=[]) dict {
+   return quic.quic_tls_accept_handshake_message(state, message, roots, host, crls)
 }
 
-fn quic_tls_accept_handshake_packet(dict state, list datagram, list roots=[], str host="") dict {
-   return quic.quic_tls_accept_handshake_packet(state, datagram, roots, host)
+fn quic_tls_accept_handshake_packet(dict state, list datagram, list roots=[], str host="", list crls=[]) dict {
+   return quic.quic_tls_accept_handshake_packet(state, datagram, roots, host, crls)
 }
 
 fn quic_tls_client_finished_packet(dict state) dict {
@@ -645,9 +653,9 @@ fn quic_tls_client_finished_packet(dict state) dict {
 }
 
 fn quic_tls_udp_handshake(int fd, str ip, int port, str host, list destination_cid,
-   list source_cid, list roots=[], int timeout_ms=10000) dict {
+   list source_cid, list roots=[], int timeout_ms=10000, list crls=[]) dict {
    return quic.quic_tls_udp_handshake(fd, ip, port, host, destination_cid,
-      source_cid, roots, timeout_ms)
+      source_cid, roots, timeout_ms, crls)
 }
 
 fn quic_initial_keys(list destination_cid, bool server=false) dict {

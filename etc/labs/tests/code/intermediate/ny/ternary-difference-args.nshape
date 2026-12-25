@@ -1,0 +1,26 @@
+shape ternary_difference_default_args {
+  family "runtime-native"
+  generator "native"
+  features [native nyir float dict ternary]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_stdout "ropes 1 false 1 0.5\nsample\nlift 2.25\nropes 0 true -1 0.25\nsample\nlift -0.5\nTERNARY-DIFF-OK"
+  source ny <<'NY'
+;; A difference of two dynamic ternaries passed before a defaulted f64
+;; parameter once read 0 inside the callee (museum controller `_ropes`).
+use core
+fn _ropes(dict b,list ropes,bool space,f64 climb=0.0,f64 dt=0.016) bool {
+   print("ropes", ropes.len, space, climb, dt)
+   false
+}
+fn advance(dict b,dict input,f64 elapsed) {
+   if !_ropes(b,input.get("ropes",[]),input.get("key_space",false),(input.get("key_w",false) ? 1.0 : 0.0)-(input.get("key_s",false) ? 1.0 : 0.0),elapsed) { print("sample") }
+   def f64 lift=(input.get("key_w",false) ? 2.5 : 0.5)-(input.get("key_s",false) ? 1.0 : 0.25)
+   print("lift", lift)
+}
+advance({}, {"key_w": true, "ropes": [1]}, 0.5)
+advance({}, {"key_s": true, "key_space": true}, 0.25)
+print("TERNARY-DIFF-OK")
+NY
+}

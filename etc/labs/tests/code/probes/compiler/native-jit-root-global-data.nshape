@@ -1,0 +1,26 @@
+shape native_jit_root_global_data_stays_writable {
+  family "runtime-native"
+  generator "embedded"
+  features [ny globals jit]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "JIT-TOP-GLOBAL-OK"
+  source ny <<'NY'
+use core
+
+;; Keep these in an unnamed entry source. Object writers prefix their data
+;; symbols with nyg., while the global table holds the bare source names.
+;; A named module or function-local #main binding does not exercise this path.
+mut int released=0
+mut int activated=0
+fn release_one() { released+=1 }
+fn activate() { activated=released+40 }
+assert(released==0 && activated==0,"top-level cells initialize before execution")
+release_one()
+release_one()
+activate()
+assert(released==2 && activated==42,"function writes and main reads share writable global cells")
+print("JIT-TOP-GLOBAL-OK")
+NY
+}

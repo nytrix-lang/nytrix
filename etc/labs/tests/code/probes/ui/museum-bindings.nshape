@@ -1,0 +1,55 @@
+shape museum_bindings {
+  family "runtime-ui"
+  generator "embedded"
+  features [ui]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "BINDINGS-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.engine.ui.bindings as b
+use core.os.render.window.consts as key
+assert(!b.is_bound() && b.physical(key.KEY_SPACE)==key.KEY_SPACE,"defaults")
+;; Jump (row 4) onto F, which Use (row 10) holds: the two swap.
+assert(b.assign(4,key.KEY_F),"assign")
+assert(b.physical(key.KEY_SPACE)==key.KEY_F && b.physical(key.KEY_F)==key.KEY_SPACE,"swap physical")
+assert(b.from_key(key.KEY_F)==key.KEY_SPACE && b.from_key(key.KEY_SPACE)==key.KEY_F,"swap events")
+def raw={}
+raw[key.KEY_F]=true
+def v=b.key_view(raw)
+assert(v.get(key.KEY_SPACE,false) && !v.get(key.KEY_F,false),"view follows the swap")
+assert(b.key_label(b.physical(key.KEY_SPACE))=="F" && b.key_label(key.KEY_LEFT_SHIFT)=="L Shift","names")
+;; A third action onto Space: Crouch (row 6) takes Space, Use moves to Ctrl.
+assert(b.assign(6,key.KEY_SPACE),"assign 2")
+assert(b.physical(key.KEY_LEFT_CONTROL)==key.KEY_SPACE && b.physical(key.KEY_F)==key.KEY_LEFT_CONTROL && b.physical(key.KEY_SPACE)==key.KEY_F,"three-way stays a permutation")
+def text=b.option_lines()
+b.reset_all()
+assert(!b.is_bound(),"reset")
+for line in core.str.split(text,"\n") { def str l=to_str(line) if l.len>5 { b.option_line(l[5:l.len]) } }
+assert(b.physical(key.KEY_LEFT_CONTROL)==key.KEY_SPACE && b.from_key(key.KEY_LEFT_CONTROL)==key.KEY_F,"options round trip")
+;; Binding an action back to its own key clears its entry.
+assert(b.assign(4,key.KEY_SPACE) && b.physical(key.KEY_SPACE)==key.KEY_SPACE,"back home")
+assert(!b.assign(4,key.KEY_ESCAPE),"Esc stays the menu key")
+;; The pad: Jump (A) onto Y swaps with Reload; the remap is a permutation,
+;; stored as padbind lines, and Back or Start cannot be taken.
+assert(b.pad_layout().len==0 && b.pad_physical(0)==0,"pad defaults")
+assert(b.pad_assign(0,3),"pad assign")
+assert(b.pad_physical(0)==3 && b.pad_physical(3)==0 && b.pad_label(b.pad_physical(0))=="Y","pad swap")
+assert(b.play_hint(key.KEY_SPACE,0,true)=="Y" && b.play_hint(key.KEY_R,3,true)=="A","HUD labels follow pad swaps")
+assert(b.play_hint(key.KEY_F,2,false)=="L Ctrl","HUD labels follow keyboard swaps")
+def lay=b.pad_layout()
+assert(lay.len==15 && int(lay[0])==3 && int(lay[3])==0 && int(lay[7])==7,"pad layout")
+assert(!b.pad_assign(0,7) && !b.pad_assign(0,6),"Start and Back stay")
+def lines=b.option_lines()
+b.reset_all()
+assert(b.pad_layout().len==0,"pad reset")
+b.pad_option_line("0:3")
+b.pad_option_line("3:0")
+assert(b.pad_physical(0)==3 && b.pad_physical(3)==0,"padbind lines load")
+b.reset_all()
+b.pad_option_line("0:3")
+assert(b.pad_layout().len==0,"a broken file is dropped")
+print("BINDINGS-OK")
+NY
+}

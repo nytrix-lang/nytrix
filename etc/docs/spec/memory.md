@@ -85,7 +85,11 @@ is the runtime's answer for programs with a frame loop; `core.os.render`'s
 | `0` | Frame boundary. The first call starts recording what the calling thread allocates; later calls collect when enough has accumulated and otherwise free a slice of what the last collection found. |
 | `1` | Collect the objects recorded since the last collection now. |
 | `2` | Full collection: also reconsider objects that survived earlier ones. |
+| `3` | Start a full collection in the background: the marking runs beside the program and the following mode-`0` calls finish it, so a loading screen does not hold for it. Falls back to `2` where background collection is unavailable; does nothing while a background cycle is already running. |
 | `10`-`16` | Statistics: collections, full collections, objects freed, bytes freed, last pause (microseconds), recorded survivors, longest pause (microseconds). |
+| `17`-`21` | Young bytes since the last collection, promoted bytes not yet swept by a full pass, managed-heap high-water mark (young + promoted), resident set size in KiB, 1 when the collector has not been disabled. |
+| `22`, `23` | Collector-tracked allocations since recording started: objects, bytes. The difference between two frames is that frame's allocation count. |
+| `24` | Write the `NYTRIX_HEAP_SITES` table now; 1 when sampling is on. |
 
 The result of modes 0-2 is the number of bytes found unreachable.
 
@@ -123,17 +127,43 @@ of the process, so a program run in-process by the JIT pauses for tens of
 milliseconds where a standalone executable pauses for a few; collections are
 spaced so that this part stays below a fortieth of the run time.
 
-The collector exists on Linux with glibc. Elsewhere `__heap_collect` returns
-0 and nothing is freed.
+The collector exists on Linux with glibc as an **opt-in experimental feature** (off by default across the language). Enable it with `NYTRIX_HEAP_COLLECT=1` or `-gc` / `--heap=gc` (`NYTRIX_GC=1`). Elsewhere (or when not opted in) `__heap_collect` returns 0 and nothing is freed.
 
 | Variable | Meaning |
 | --- | --- |
-| `NYTRIX_HEAP_COLLECT=0` | Never start the collector. |
+| `NYTRIX_HEAP_COLLECT=1` | Opt in to the experimental frame collector (off by default; `0` explicitly forces it off). |
 | `NYTRIX_HEAP_COLLECT_BYTES=N` | Young bytes that trigger a collection (default 2 MiB). |
 | `NYTRIX_HEAP_COLLECT_MAJOR_BYTES=N` | Promoted bytes that trigger a full collection (default 48 MiB). |
 | `NYTRIX_HEAP_COLLECT_TRACK=soft-dirty` or `none` | Force the older page-tracking method, or none. |
 | `NYTRIX_HEAP_COLLECT_TRACK=sync` | Fall back to the full root walk (`none`). The experimental synchronous fault tracker cannot guarantee coverage of private file-backed roots or kernel writes into protected pages. |
 | `NYTRIX_HEAP_COLLECT_TRACE=1` or `2` | One line per collection on stderr; `2` adds where the scan time went. |
+| `NYTRIX_HEAP_SITES=PATH` | Count every tracked allocation by call chain (up to 8 return addresses, read through frame pointers within the recording thread's stack) and write `objects bytes module+0xoffset ...` lines to `PATH` every 256 frames and at exit. Build with `NYTRIX_RUNTIME_FRAME_POINTERS=1` so runtime frames chain to the Nytrix caller. Off by default; when off it costs one branch per tracked allocation. |
+
+#### Who owns per-frame data
+
+The collector is the fallback for values whose lifetime is genuinely
+dynamic. Data whose lifetime is known gets an owner instead, so it is not
+garbage in the first place:
+
+- Values derived only from immutable input are memoized in the record that
+  owns that input and die with it. The text shaper keeps parsed OpenType
+  lookups (`_lookup_memo`, one entry per lookup used) and feature-stage lists
+  (`_stage_memo`, one per table, script and feature set) in the font record
+  that `_fonts` holds; shaped results stay in the shaper's bounded result
+  cache (cleared at 4096 entries). Callers only read these values.
+- A constant result is shared rather than rebuilt: the shaper's "did not
+  apply" record is one list that is never mutated.
+- A call argument default such as `d.get(k, dict(256))` or `d.get(k, [])`
+  is evaluated on every call, hit or miss. On hot paths, read with a scalar
+  default and build the container only on a miss.
+
+Measure before migrating anything: `NYTRIX_HEAP_SITES` names the call chains
+that produce a frame's garbage. On the idle engine frame (mock backend,
+December 2026) these changes cut tracked allocations from 3,840 to 1,360
+objects per frame. What remains (about 160 KB per frame: UI layout and
+widget dicts, shaping of text that changes every frame such as the frame-time
+readout, the CPU rasterizer's per-vertex lists, replay diagnostics) still
+depends on the collector, which therefore stays on by default.
 
 
 ## Container slots

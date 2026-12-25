@@ -11,6 +11,7 @@ module core.math.public_key.ecc.ecdsa(ecdsa_nonce_reuse, ecdsa_recover_key_from_
 
 use core.math.hash (sha256_bytes, sha256_hmac)
 use core.math.bin (bytes_to_hex, hex_to_bytes, str_to_bytes, zero_list)
+use core.math.public_key.ecc.p256 (p256_sign_rfc6979)
 use core.math.nt
 use core.math.bin (bytes_to_long)
 use core.math.public_key.ecc.ecc
@@ -78,7 +79,7 @@ fn ecdsa_verify(any m, list sig, list G, any Q, any a, any p, any curve_n) bool 
    def qx = Z(Q[0])
    def qy = Z(Q[1])
    if bigint_lt(gx, Z(0)) || bigint_ge(gx, pp) || bigint_lt(gy, Z(0)) || bigint_ge(gy, pp) ||
-      bigint_lt(qx, Z(0)) || bigint_ge(qx, pp) || bigint_lt(qy, Z(0)) || bigint_ge(qy, pp) { return false }
+   bigint_lt(qx, Z(0)) || bigint_ge(qx, pp) || bigint_lt(qy, Z(0)) || bigint_ge(qy, pp) { return false }
    ;; The generic verifier receives a, p, and G but not b. Derive b from
    ;; the supplied generator, then reject malformed/off-curve public points.
    def b = mod(bigint_sub(bigint_sub(bigint_mul(gy, gy), bigint_mul(bigint_mul(gx, gx), gx)), bigint_mul(Z(a), gx)), pp)
@@ -517,23 +518,30 @@ fn _rfc6979_k(list<int> priv32, list<int> h1) bigint {
 }
 
 fn v_ecdsa_p256_sign_rfc6979(any priv_scalar, list<int> msg_hash32) dict {
-   "VARIABLE-TIME reference signer; use for vectors/offline checks, never online or with long-term keys."
-   def prm = v_p256_params()
-   def p = Z(prm.get("p"))
-   def a = Z(prm.get("a"))
-   def n = Z(prm.get("n"))
-   def G = prm.get("G")
-   def d = _to_scalar_z(priv_scalar)
-   if bigint_le(d, Z(0)) || bigint_ge(d, n) || msg_hash32.len != 32 { return {"ok": false, "der": []} }
-   def d32 = _z_to_be32(d)
-   def z = mod(_be_to_z(msg_hash32), n)
-   def k = _rfc6979_k(d32, _z_to_be32(z))
-   def rs = ecdsa_sign(z, k, G, d, a, p, n)
-   if rs == nil || rs.len != 2 { return {"ok": false, "der": []} }
-   def r = Z(rs[0])
-   def s = Z(rs[1])
-   if bigint_le(r, Z(0)) || bigint_ge(r, n) || bigint_le(s, Z(0)) || bigint_ge(s, n) { return {"ok": false, "der": []} }
-   {"ok": true, "r": r, "s": s, "der": v_ecdsa_p256_encode_der(r, s)}
+   "Native fixed-width RFC 6979 P-256/SHA-256 signer."
+   if msg_hash32.len != 32 { return {"ok": false, "der": []} }
+   mut private_bytes=[]
+   if is_list(priv_scalar) {
+      if priv_scalar.len != 32 { return {"ok": false, "der": []} }
+      mut i=0
+      while i<32 {
+         def byte=int(priv_scalar[i])
+         if byte<0 || byte>255 { return {"ok": false, "der": []} }
+         private_bytes=private_bytes.append(byte)
+         i+=1
+      }
+   } else {
+      ;; Preserve the legacy bigint input form. Callers handling private keys
+      ;; should pass the fixed-width byte list to avoid this public adapter.
+      def d=_to_scalar_z(priv_scalar)
+      def n=Z(v_p256_params().get("n"))
+      if bigint_le(d,Z(0)) || bigint_ge(d,n) { return {"ok": false, "der": []} }
+      private_bytes=_z_to_be32(d)
+   }
+   def signed=p256_sign_rfc6979(private_bytes,msg_hash32)
+   if !signed.get("ok",false) { return {"ok": false, "der": []} }
+   {"ok": true,"r":_be_to_z(signed.get("r",[])),"s":_be_to_z(signed.get("s",[])),
+      "der":signed.get("der",[])}
 }
 
 fn v_ecdsa_p256_verify(any msg_hash32, any r, any s, list<int> sec1_pub) bool {
@@ -649,10 +657,10 @@ fn _der_int_at(any d, int pos, int end) any {
 }
 
 fn ecdsa_parse_der_signature(any der) list<bigint> {
-   "Parse DER SEQUENCE{INTEGER r, INTEGER s}; returns [r,s] or [] when malformed."
+   "Parse a bounded DER ECDSA signature; returns [r,s] or [] when malformed."
+   if !(is_list(der) || is_bytes(der) || is_str(der)) || der.len<8 || der.len>141 { return [] }
    def b = _ec_as_u8(der)
    def total = b.len
-   if total < 8 { return [] }
    if (int(b[0]) & 255) != 0x30 { return [] }
    def lh = _der_len(b, 1, total)
    if lh == nil { return [] }
@@ -670,14 +678,16 @@ fn ecdsa_parse_der_signature(any der) list<bigint> {
 }
 
 fn ecdsa_sec1_decode_point(any enc, str curve="p256") list<bigint> {
-   "Decode SEC1 0x04||x||y or 0x02/0x03||x. Returns [x,y] or [] on failure."
-   def b = _ec_as_u8(enc)
+   "Decode a bounded SEC1 point; returns [x,y] or [] on failure."
+   if !(is_list(enc) || is_bytes(enc) || is_str(enc)) { return [] }
    def prm = _ec_curve(curve)
-   if prm == nil || b.len < 1 { return [] }
+   if prm == nil || enc.len<1 { return [] }
    def p = prm[0]
    def a = prm[1]
    def bc = prm[2]
    def size = (bigint_bit_length(p) + 7) / 8
+   if enc.len!=1+size && enc.len!=1+2*size { return [] }
+   def b = _ec_as_u8(enc)
    def pre = int(b[0]) & 255
    if pre == 0x04 {
       if b.len != 1 + 2 * size { return [] }

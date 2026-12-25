@@ -1,8 +1,8 @@
 ;; Persistent contact rows. A normal points from B toward A. The cached
 ;; separation is relative to the frame-start centres, updated per substep.
-module core.math.physics.contacts(generate, record, sync_compound)
+module core.math.physics.contacts(generate, record, sync_compound, warm)
 use core
-use core.math (sqrt)
+use core.math (abs,sqrt)
 use core.math.physics.bvh (read_f,write_f,low,high)
 use core.math.physics.storage as arena
 use core.math.physics.trace as trace
@@ -12,6 +12,7 @@ use core.math.physics.convex as gjk
 use core.math.physics.manifold as patch
 use core.math.physics.voxel as voxel_patch
 use core.math.physics.bvh as tri
+use core.math.physics.narrowphase as narrow
 
 fn record(ptr w,int ca,int cb,f64 x,f64 y,f64 z,f64 gap,int key,int samples=0,f64 ox=0.0,f64 oy=0.0,f64 oz=0.0) {
    def a,b=arena.owner_row(w,ca),arena.owner_row(w,cb)
@@ -223,11 +224,12 @@ fn _pair(ptr w,int a,int b) {
    else { record(w,a,b,0.0,0.0,z<0.0 ? -1.0 : 1.0,dz,7) }
 }
 
-fn _convex_mesh(ptr w,int a,ptr p,f64 dt) {
+fn _convex_mesh(ptr w,int a,ptr tree,f64 dt) {
    ;; Slot zero is the immovable world. Use just the candidate triangle as
    ;; its temporary support map, never the convex hull of a whole level.
    def q=arena.scratch(w)
    def b=arena.body(0)
+   def bool voxel=int(read_f(w,a+10))==arena.BOX && read_f(w,a+36)>0.0 && read_f(w,a+41)< -1.0
    def shape=q+8*1536
    def bounds=q+8*1560
    write_f(shape,0,1.0) write_f(shape,3,4.0)
@@ -241,29 +243,72 @@ fn _convex_mesh(ptr w,int a,ptr p,f64 dt) {
       write_f(bounds,i+3,read_f(w,a+i)+high(0.0,d)+r)
       i+=1
    }
-   mut node=tri.BVH_ROOT
-   def stop=int(read_f(p,node+8))
    mut fraction=1.0
    mut nx,ny,nz=0.0,0.0,0.0
    mut key=0
    mut gap=0.0
-   while node<stop {
-      if tri.overlap(p,node,bounds,0) {
-         mut k=tri.face(p,int(read_f(p,node+6)))
-         def end=k+tri.triangle*int(read_f(p,node+7))
-         while k<end {
-            memcpy(shape+32,p+k*8,72)
-            def t=gjk.linear_cast(w,a,b,q,dt)
-            if t<fraction {
-               fraction=t
-               nx=read_f(q,0) ny=read_f(q,1) nz=read_f(q,2)
-               key=int(read_f(p,k+12))
-               gap=t==0.0 ? gjk.distance(w,a,b,q) : -t*dt*(nx*read_f(w,a+3)+ny*read_f(w,a+4)+nz*read_f(w,a+5))
+   mut ptr primary_tree=0,secondary_tree=0
+   mut int primary_triangle=0,secondary_triangle=0
+   mut f64 primary_distance=1e30
+   def owner=arena.owner_row(w,a)
+   ;; Resting support often has time of impact zero. Keep a second
+   ;; independent plane so the floor cannot hide an approaching wall.
+   mut primary_face=false
+   mut second=1.0
+   mut sx,sy,sz=0.0,0.0,0.0
+   mut skey=0
+   mut sgap=0.0
+   mut ptr p=tree
+   while p {
+      mut node=tri.BVH_ROOT
+      def stop=tri.nodes(p)>0 ? int(read_f(p,node+8)) : tri.BVH_ROOT
+      while node<stop {
+         if tri.overlap(p,node,bounds,0) {
+            mut k=tri.face(p,int(read_f(p,node+6)))
+            def end=k+tri.triangle*int(read_f(p,node+7))
+            while k<end {
+               memcpy(shape+32,p+k*8,72)
+               def t=gjk.linear_cast(w,a,b,q,dt)
+               if t<second {
+                  def tx,ty,tz=read_f(q,0),read_f(q,1),read_f(q,2)
+                  ;; Triangle seams produce edge normals pointing across the ramp.
+                  ;; Only face contacts qualify for the extra constraint.
+                  def on_face=abs(tx*read_f(p,k+9)+ty*read_f(p,k+10)+tz*read_f(p,k+11))>0.995
+                  if voxel && !on_face {
+                     _=narrow.closest(q,read_f(w,a),read_f(w,a+1),read_f(w,a+2),
+                        read_f(p,k),read_f(p,k+1),read_f(p,k+2),read_f(p,k+3),read_f(p,k+4),read_f(p,k+5),read_f(p,k+6),read_f(p,k+7),read_f(p,k+8))
+                     def region=int(read_f(q,27))
+                     ;; A coplanar internal edge cannot support a sideways
+                     ;; load. Keep genuine outside edges and face contacts.
+                     if region==0 || (region & tri.active_edges(p,k))==0 { k+=tri.triangle continue }
+                  }
+                  def distinct=abs(tx*nx+ty*ny+tz*nz)<0.80 && (t<fraction ? primary_face : on_face)
+                  def distance=voxel ? narrow.closest(q,read_f(w,owner),read_f(w,owner+1),read_f(w,owner+2),
+                     read_f(p,k),read_f(p,k+1),read_f(p,k+2),read_f(p,k+3),read_f(p,k+4),read_f(p,k+5),read_f(p,k+6),read_f(p,k+7),read_f(p,k+8)) : 0.0
+                  def balanced=voxel && on_face && primary_face && abs(t-fraction)<1e-8 && tx*nx+ty*ny+tz*nz>0.995 && distance<primary_distance
+                  if t<fraction || distinct || balanced {
+                     def feature=int(read_f(p,k+12))
+                     def separation=t==0.0 ? gjk.distance(w,a,b,q) : -t*dt*(tx*read_f(w,a+3)+ty*read_f(w,a+4)+tz*read_f(w,a+5))
+                     if t<fraction || balanced {
+                        if distinct {
+                           second=fraction sx=nx sy=ny sz=nz skey=key sgap=gap
+                           secondary_tree=primary_tree secondary_triangle=primary_triangle
+                        }
+                        primary_face=on_face
+                        fraction=t nx=tx ny=ty nz=tz key=feature gap=separation
+                        primary_tree=p primary_triangle=k primary_distance=distance
+                     } else {
+                        second=t sx=tx sy=ty sz=tz skey=feature sgap=separation
+                        secondary_tree=p secondary_triangle=k
+                     }
+                  }
+               }
+               k+=tri.triangle
             }
-            k+=tri.triangle
-         }
-         node+=tri.stride
-      } else { node=int(read_f(p,node+8)) }
+            node+=tri.stride
+         } else { node=int(read_f(p,node+8)) }
+      }
+      p=tri.attachment(p)
    }
    store64(w,0,8*(b+33))
    write_f(w,b+10,0.0)
@@ -272,8 +317,47 @@ fn _convex_mesh(ptr w,int a,ptr p,f64 dt) {
          i=20
          while i<23 { write_f(w,a+i,read_f(w,a+i)*fraction) i+=1 }
       }
-      record(w,a,b,nx,ny,nz,gap,key)
+      if voxel && primary_tree {
+         def samples=patch.mesh_samples(w,a,primary_tree,primary_triangle,nx,ny,nz)
+         record(w,a,b,nx,ny,nz,gap,key,samples,read_f(q,1500),read_f(q,1501),read_f(q,1502))
+      } else { record(w,a,b,nx,ny,nz,gap,key) }
+      if second<1.0 && abs(nx*sx+ny*sy+nz*sz)<0.80 && read_f(w,a+31)==0.0 {
+         if voxel && secondary_tree {
+            def samples=patch.mesh_samples(w,a,secondary_tree,secondary_triangle,sx,sy,sz)
+            record(w,a,b,sx,sy,sz,sgap,skey,samples,read_f(q,1500),read_f(q,1501),read_f(q,1502))
+         } else { record(w,a,b,sx,sy,sz,sgap,skey) }
+      }
    }
+}
+
+def int _LEAF_CAP=4096
+mut ptr _leaf_buf=0
+
+fn warm() {
+   "Pre-allocate contact leaf scratch so solver steps perform zero allocations."
+   if !_leaf_buf { _leaf_buf=malloc(_LEAF_CAP*4) }
+}
+;; How far behind a field sample its cast starts, along the motion.
+def f64 _BACK=0.02
+
+fn _front(ptr q,ptr p,int leaves,f64 x,f64 y,f64 z,f64 nx,f64 ny,f64 nz) bool {
+   "Whether the gathered face nearest (x, y, z), a struck point, faces along n. Without gathered leaves, or none near, assume so."
+   if leaves<=0 { return true }
+   mut f64 best=1e-4
+   mut bool front=true
+   mut int i=0
+   while i<leaves {
+      def int node=load32(_leaf_buf,i*4)
+      mut int k=tri.face(p,int(read_f(p,node+6)))
+      def stop=k+int(read_f(p,node+7))*tri.triangle
+      while k<stop {
+         def d=narrow.closest(q,x,y,z,read_f(p,k),read_f(p,k+1),read_f(p,k+2),read_f(p,k+3),read_f(p,k+4),read_f(p,k+5),read_f(p,k+6),read_f(p,k+7),read_f(p,k+8))
+         if d<best { best=d front=read_f(p,k+9)*nx+read_f(p,k+10)*ny+read_f(p,k+11)*nz>=0.0 }
+         k+=tri.triangle
+      }
+      i+=1
+   }
+   front
 }
 
 fn _static(ptr w,int a,f64 dt) {
@@ -284,7 +368,7 @@ fn _static(ptr w,int a,f64 dt) {
    def dx,dy,dz=read_f(w,a+3)*dt,read_f(w,a+4)*dt+read_f(w,8)*dt*dt-0.002,read_f(w,a+5)*dt
    def ex,ey,ez=read_f(w,a+7),read_f(w,a+8),read_f(w,a+9)
    def kind=int(read_f(w,a+10))
-   if kind==arena.HULL || ((kind==arena.BOX || kind==arena.CAPSULE) &&
+   if (kind==arena.BOX && read_f(w,a+36)>0.0 && read_f(w,a+41)< -1.0) || kind==arena.HULL || ((kind==arena.BOX || kind==arena.CAPSULE) &&
       (read_f(w,a+47)>0.0 || read_f(w,a+26)<0.9999999 || (kind==arena.CAPSULE && read_f(w,a+37)!=1.0))) {
       _convex_mesh(w,a,p,dt)
       return
@@ -292,21 +376,100 @@ fn _static(ptr w,int a,f64 dt) {
    if kind==arena.FIELD {
       def grid=arena.shape(w,a)
       def count=sdf.surface_count(grid)
-      mut best=2.0
-      mut nx,ny,nz=0.0,0.0,0.0
-      mut feature=0
+      ;; Samples sweep their own motion over the step, the spin's included:
+      ;; with the linear part alone a turning ring carried its samples into
+      ;; the peg between steps, and a sample that starts inside is not hit.
+      def wx,wy,wz=read_f(w,a+20)*dt,read_f(w,a+21)*dt,read_f(w,a+22)*dt
+      def f64 turn=sqrt(wx*wx+wy*wy+wz*wz)*gjk.sweep_radius(w,a)
+      ;; One sample cast per triangle walked the whole tree each time. The
+      ;; samples lie inside the body's box, so a sphere of its half diagonal
+      ;; plus 1 cm (the 6 mm lift and the 3 mm radius), the back-off and the turn holds
+      ;; every sample's swept box: gather the leaves it overlaps once and
+      ;; test only those (same leaves, same order, same result). Too many
+      ;; leaves: full walk.
+      if !_leaf_buf { _leaf_buf=malloc(_LEAF_CAP*4) }
+      def int leaves=_leaf_buf ? trace.gather(q,p,x,y,z,dx,dy,dz,gjk.sweep_radius(w,a)+0.01+_BACK+turn,_leaf_buf,_LEAF_CAP) : -1
+      ;; Attached (editable) trees are not in the gathered set: with any,
+      ;; neither "no leaves" nor the leaf box below can rule a sample out.
+      ;; gather left its box in q[0..5]: only an attached tree whose root
+      ;; box overlaps it can be struck (editable geometry is usually far).
+      mut bool attached=false
+      mut ptr at=tri.attachment(p)
+      while at && !attached {
+         if read_f(at,2)!=0.0 && tri.overlap(q,0,at,tri.BVH_ROOT) { attached=true }
+         at=tri.attachment(at)
+      }
+      if leaves==0 && !attached { return }
+      ;; A sample's cast can only strike a leaf its swept box overlaps, so
+      ;; one whose box misses all gathered leaves together is skipped: a
+      ;; body resting on a floor tests just the samples near its underside.
+      mut f64 lx,ly,lz,hx,hy,hz=1e30,1e30,1e30,-1e30,-1e30,-1e30
+      mut int k=0
+      while k<leaves {
+         def int node=load32(_leaf_buf,k*4)
+         lx=low(lx,read_f(p,node)) ly=low(ly,read_f(p,node+1)) lz=low(lz,read_f(p,node+2))
+         hx=high(hx,read_f(p,node+3)) hy=high(hy,read_f(p,node+4)) hz=high(hz,read_f(p,node+5))
+         k+=1
+      }
+      lx-=0.003+_BACK+turn+high(dx,0.0) hx+=0.003+_BACK+turn-low(dx,0.0)
+      ly-=0.003+_BACK+turn+high(dy-0.006,0.0) hy+=0.003+_BACK+turn-low(dy-0.006,0.0)
+      lz-=0.003+_BACK+turn+high(dz,0.0) hz+=0.003+_BACK+turn-low(dz,0.0)
+      ;; A hollow body can bear on several surfaces at once: a ring hangs
+      ;; from a peg by its bore while its face meets the mount behind. Keep
+      ;; the earliest hit in each of two directions (normals more than ~37
+      ;; degrees apart); one earliest hit let the face sink into the mount.
+      mut best1,best2=2.0,2.0
+      mut ax,ay,az,bx,by,bz=0.0,0.0,0.0,0.0,0.0,0.0
+      mut gap1,gap2=0.0,0.0
+      mut feature1,feature2=0,0
       mut i=0
       while i<count {
          gjk.rotate(w,a,q,40,sdf.surface(grid,i,0),sdf.surface(grid,i,1),sdf.surface(grid,i,2))
-         def u,v,t=x+read_f(q,40),y+read_f(q,41),z+read_f(q,42)
-         if trace.sphere(q,p,u,v+0.006,t,dx,dy-0.006,dz,0.003) && trace.fraction(q)<best {
-            best=trace.fraction(q)
-            nx=trace.normal(q,0) ny=trace.normal(q,1) nz=trace.normal(q,2)
-            feature=trace.owner(q)
+         def ox,oy,oz=read_f(q,40),read_f(q,41),read_f(q,42)
+         def u,v,t=x+ox,y+oy,z+oz
+         if leaves>0 && !attached && (u<lx || u>hx || v+0.006<ly || v+0.006>hy || t<lz || t>hz) { i+=1 continue }
+         ;; The cast starts 6 mm up and BACK cm behind the sample along its
+         ;; motion, so a sample just inside a surface it is pressed into
+         ;; still meets it (a surface is only struck from outside).
+         def mx0,my0,mz0=dx+wy*oz-wz*oy,dy+wz*ox-wx*oz,dz+wx*oy-wy*ox
+         def f64 run=sqrt(mx0*mx0+my0*my0+mz0*mz0)
+         def f64 back=run>1e-6 ? _BACK/run : 0.0
+         def f64 bx0,by0,bz0= -mx0*back,0.006-my0*back,-mz0*back
+         def sx,sy,sz=mx0-bx0,my0-by0,mz0-bz0
+         def bool struck=leaves>=0 ? trace.sphere_in(q,p,_leaf_buf,leaves,u+bx0,v+by0,t+bz0,sx,sy,sz,0.003) : trace.sphere(q,p,u+bx0,v+by0,t+bz0,sx,sy,sz,0.003)
+         mut f64 f=struck ? trace.fraction(q) : 2.0
+         def mx,my,mz=trace.normal(q,0),trace.normal(q,1),trace.normal(q,2)
+         def g= -f*(sx*mx+sy*my+sz*mz)-(bx0*mx+by0*my+bz0*mz)
+         ;; Faces are struck from either side. A start behind the sample
+         ;; can lie inside the solid it is leaving: its face, met from the
+         ;; back, would pull the sample in. Only a face's front side counts.
+         if struck && g< -0.0005 && !_front(q,p,leaves,u+bx0+f*sx,v+by0+f*sy,t+bz0+f*sz,mx,my,mz) { f=2.0 }
+         if f<=1.0 {
+            def int owner=trace.owner(q)
+            if best1<=1.0 && mx*ax+my*ay+mz*az>0.8 {
+               if f<best1 { best1=f ax=mx ay=my az=mz gap1=g feature1=owner }
+            } elif best2<=1.0 && mx*bx+my*by+mz*bz>0.8 {
+               if f<best2 { best2=f bx=mx by=my bz=mz gap2=g feature2=owner }
+            } elif best1>1.0 {
+               best1=f ax=mx ay=my az=mz gap1=g feature1=owner
+            } elif best2>1.0 {
+               best2=f bx=mx by=my bz=mz gap2=g feature2=owner
+            } elif f<high(best1,best2) {
+               ;; A third direction: keep the two earliest.
+               if best1>best2 { best1=f ax=mx ay=my az=mz gap1=g feature1=owner }
+               else { best2=f bx=mx by=my bz=mz gap2=g feature2=owner }
+            }
          }
          i+=1
       }
-      if best<=1.0 { record(w,a,arena.body(0),nx,ny,nz,-best*(dx*nx+(dy-0.006)*ny+dz*nz)-0.006*ny,feature) }
+      ;; The earliest first.
+      if best2<best1 {
+         if best2<=1.0 { record(w,a,arena.body(0),bx,by,bz,gap2,feature2) }
+         if best1<=1.0 { record(w,a,arena.body(0),ax,ay,az,gap1,feature1) }
+      } else {
+         if best1<=1.0 { record(w,a,arena.body(0),ax,ay,az,gap1,feature1) }
+         if best2<=1.0 { record(w,a,arena.body(0),bx,by,bz,gap2,feature2) }
+      }
       return
    }
    mut hit=false

@@ -114,5 +114,5 @@ application when preserving an inferred signature matters.
 ## Next
 
 - [Functions](../spec/functions.md) defines calls, defaults, and closure rules.
-- [Ownership](ownership.md) explains resource capture and lifetime constraints.
+- [Ownership](safety.md#ownership) explains resource capture and lifetime constraints.
 - [Effects](effect.md) distinguishes construction from deferred execution.

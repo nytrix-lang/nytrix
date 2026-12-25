@@ -64,6 +64,14 @@ bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
 void nyr_jit_image_free(nyr_jit_image_t *image);
 /* Load an unrelocated native image, resolving symbols in this process. */
 bool nyr_jit_cache_object_is_preparse(const char *path);
+/* In-process hot swap of the running native image (see jit.c). */
+bool nyr_hot_live(void);
+void nyr_hot_each_function(void (*fn)(const char *name, void *userdata),
+                           void *userdata);
+bool nyr_hot_swap(const char *path,
+                  const nyr_runtime_services_t *runtime_services);
+const char *nyr_hot_error(void);
+size_t nyr_hot_patched(void);
 bool nyr_jit_cache_load(const char *path, bool before_parse,
                         const nyr_runtime_services_t *runtime_services,
                         uint64_t expected_diag_meta_hash, char **out_diag,

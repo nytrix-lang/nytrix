@@ -1,0 +1,49 @@
+shape p521_fixed_width_arithmetic {
+  suite "native"
+  family "net"
+  generator "deterministic"
+  features [p521 fixed-width constant-time arithmetic]
+  timeout 120
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'SRC'
+use core.math.public_key.ecc.p521 (p521_field_add,p521_field_sub,p521_field_mul,
+   p521_scalar_add,p521_scalar_sub,p521_scalar_mul,p521_field_inverse,p521_scalar_inverse,p521_public_key_sec1,p521_ecdsa_sign_sha512)
+use core.math.bin (bytes_to_hex)
+
+def zero="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000".unhex()
+def one="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001".unhex()
+def two="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002".unhex()
+def six="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006".unhex()
+def pminus1="01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe".unhex()
+def pminus2="01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd".unhex()
+def nminus1="01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386408".unhex()
+def nminus2="01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386407".unhex()
+def twelve="00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c".unhex()
+assert(bytes_to_hex(p521_field_add(pminus1,one))==bytes_to_hex(zero),"P-521 field addition reduces p-1 + 1")
+assert(bytes_to_hex(p521_field_sub(zero,one))==bytes_to_hex(pminus1),"P-521 field subtraction reduces 0 - 1")
+assert(bytes_to_hex(p521_field_mul(two,six))==bytes_to_hex(twelve),"P-521 field multiplication computes 2*6")
+assert(bytes_to_hex(p521_field_mul(pminus1,pminus2))==bytes_to_hex(two),"P-521 field multiplication reduces boundary product")
+assert(bytes_to_hex(p521_scalar_add(nminus1,one))==bytes_to_hex(zero),"P-521 scalar addition reduces n-1 + 1")
+assert(bytes_to_hex(p521_scalar_sub(zero,one))==bytes_to_hex(nminus1),"P-521 scalar subtraction reduces 0 - 1")
+assert(bytes_to_hex(p521_scalar_mul(two,six))==bytes_to_hex(twelve),"P-521 scalar multiplication computes 2*6")
+assert(bytes_to_hex(p521_scalar_mul(nminus1,nminus2))==bytes_to_hex(two),"P-521 scalar multiplication reduces boundary product")
+assert(bytes_to_hex(p521_field_mul(two,p521_field_inverse(two)))==bytes_to_hex(one),"P-521 field inverse")
+assert(bytes_to_hex(p521_scalar_mul(two,p521_scalar_inverse(two)))==bytes_to_hex(one),"P-521 scalar inverse")
+assert(p521_field_inverse(zero).len==0 && p521_scalar_inverse(zero).len==0,"zero inverses fail closed")
+assert(p521_field_add("ff".unhex(),one).len==0 && p521_scalar_mul(one,"ff".unhex()).len==0,"malformed widths fail closed")
+def private="0FAD06DAA62BA3B25D2FB40133DA757205DE67F5BB0018FEE8C86E1B68C7E75CAA896EB32F1F47C70855836A6D16FCC1466F6D8FBEC67DB89EC0C08B0E996B83538".unhex()
+def public="0401894550D0785932E00EAA23B694F213F8C3121F86DC97A04E5A7167DB4E5BCD371123D46E45DB6B5D5370A7F20FB633155D38FFA16D2BD761DCAC474B9A2F5023A400493101C962CD4D2FDDF782285E64584139C2F91B47F87FF82354D6630F746A28A0DB25741B5B34A828008B22ACC23F924FAAFBD4D33F81EA66956DFEAA2BFDFCF5".unhex()
+assert(bytes_to_hex(p521_public_key_sec1(private))==bytes_to_hex(public),"RFC 6979 A.2.7 P-521 public key")
+def nonce="01DAE2EA071F8110DC26882D4D5EAE0621A3256FC8847FB9022E2B7D28E6F10198B1574FDD03A9053C08A1854A168AA5A57470EC97DD5CE090124EF52A2F7ECBFFD3".unhex()
+assert(bytes_to_hex(p521_scalar_mul(nonce,p521_scalar_inverse(nonce)))==bytes_to_hex(one),"P-521 scalar inverse at RFC nonce")
+def msg_hash="000039a5e04aaff7455d9850c605364f514c11324ce64016960d23d5dc57d3ffd8f49a739468ab8049bf18eef820cdb1ad6c9015f838556bc7fad4138b23fdf986c7".unhex()
+def rr="00c328fafcbd79dd77850370c46325d987cb525569fb63c5d3bc53950e6d4c5f174e25a1ee9017b5d450606add152b534931d7d4e8455cc91f9b15bf05ec36e377fa".unhex()
+def derived_s=p521_scalar_mul(p521_scalar_inverse(nonce),p521_scalar_add(msg_hash,p521_scalar_mul(rr,private)))
+assert(bytes_to_hex(derived_s)=="00617cce7cf5064806c467f678d3b4080d6f1cc50af26ca209417308281b68af282623eaa63e5b5c0723d8b8c37ff0777b1a20f8ccb1dccc43997f1ee0e44da4a67a","P-521 scalar formula matches RFC vector")
+def signed=p521_ecdsa_sign_sha512(private,"sample")
+def expected="00C328FAFCBD79DD77850370C46325D987CB525569FB63C5D3BC53950E6D4C5F174E25A1EE9017B5D450606ADD152B534931D7D4E8455CC91F9B15BF05EC36E377FA00617CCE7CF5064806C467F678D3B4080D6F1CC50AF26CA209417308281B68AF282623EAA63E5B5C0723D8B8C37FF0777B1A20F8CCB1DCCC43997F1EE0E44DA4A67A".unhex()
+assert(signed.get("ok",false) && bytes_to_hex(signed.get("signature",[]))==bytes_to_hex(expected),"RFC 6979 A.2.7 P-521 SHA-512 signature")
+print("P-521 fixed-width arithmetic passed")
+SRC
+}

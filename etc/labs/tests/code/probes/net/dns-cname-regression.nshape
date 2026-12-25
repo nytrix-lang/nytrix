@@ -6,8 +6,8 @@ shape dns_cname_regression {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.math.bin (bytes_to_str)
-use core.os.net.dns (dns_parse_reply, dns_build_query)
+use core.math.bin (bytes_to_str, bytes_to_list, zero_list)
+use core.os.net.dns (dns_parse_reply, dns_build_query, dns_skip_name)
 
 ;; A response for example.com contains a CNAME to alias.com, an unrelated
 ;; evil.com A record, and finally the A record owned by alias.com.
@@ -24,6 +24,23 @@ assert(parsed.get("ok", false) && parsed.get("count", 0) == 1,
    "CNAME chain resolves only the requested owner's address")
 assert(parsed.get("addrs", []).get(0).get("ip", "") == "1.2.3.4",
    "compressed CNAME target owner is decoded")
+mut truncated_packet=bytes_to_list(packet)
+truncated_packet[2]=0x83
+def truncated_reply=dns_parse_reply(bytes_to_str(truncated_packet),0x1234,"example.com",1)
+assert(!truncated_reply.get("ok",true) && truncated_reply.get("truncated",false),
+   "a TC-marked DNS reply is never exposed as a successful partial result")
+def oversized_reply=packet+bytes_to_str(zero_list(65536))
+assert(!dns_parse_reply(oversized_reply,0x1234,"example.com",1).get("ok",false),
+   "DNS replies larger than the 16-bit message limit are rejected")
+
+def cname_cycle = bytes_to_str([
+   0x12,0x34,0x81,0x80,0,1,0,2,0,0,0,0,
+   4,108,111,111,112,7,101,120,97,109,112,108,101,0,0,1,0,1,
+   0xc0,0x0c,0,5,0,1,0,0,0,60,0,15,5,97,108,105,97,115,7,101,120,97,109,112,108,101,0,
+   0xc0,0x2a,0,5,0,1,0,0,0,60,0,2,0xc0,0x0c
+])
+assert(!dns_parse_reply(cname_cycle,0x1234,"loop.example",1).get("ok",false),
+   "a cyclic CNAME answer fails closed")
 
 mut list<int> malformed = [
    0x12, 0x34, 0x81, 0x80, 0, 1, 0, 2, 0, 0, 0, 0,
@@ -37,6 +54,18 @@ assert(!dns_parse_reply(bytes_to_str(malformed), 0x1234, "example.com", 1).get("
 assert(dns_build_query("example.com", 1, 1).len > 12 &&
    dns_build_query("bad\nname", 1, 1).len == 0,
    "DNS query labels reject control bytes")
+mut overlong_name=[]
+mut label_index=0
+while label_index<128 { overlong_name=overlong_name.append(1) overlong_name=overlong_name.append(97) label_index+=1 }
+overlong_name=overlong_name.append(0)
+assert(dns_skip_name(bytes_to_str(overlong_name),0)==-1,
+   "DNS compressed-name walker rejects expanded names over the RFC 255-octet limit")
+mut max_name=[]
+label_index=0
+while label_index<127 { max_name=max_name.append(1) max_name=max_name.append(97) label_index+=1 }
+max_name=max_name.append(0)
+assert(dns_skip_name(bytes_to_str(max_name),0)==255,
+   "DNS expanded name at the RFC 255-octet limit remains valid")
 print("DNS_CNAME_REGRESSION_OK")
 NY
 }

@@ -279,9 +279,20 @@ static bool nyr_native_result_oracle_emit_asm(
       global_slots[h] = global_count;
     }
   }
-  for (size_t i = 0; i < global_count; ++i)
-    if (!nyr_printf(&w, "\t.comm\t%s,8,8\n", globals[i]))
+  for (size_t i = 0; i < global_count; ++i) {
+    /*
+     * Match the reference spelling used by the machine encoder: unqualified
+     * root cells get the `nyg.` prefix so bare names such as `read` do not
+     * collide with libc when the oracle harness links.
+     */
+    char qualified[512];
+    const char *def_name = globals[i];
+    if (def_name && !strchr(def_name, '.') &&
+        snprintf(qualified, sizeof(qualified), "nyg.%s", def_name) > 0)
+      def_name = qualified;
+    if (!nyr_printf(&w, "\t.comm\t%s,8,8\n", def_name))
       goto done_globals;
+  }
   ok = ny_write_file(path, w.data ? w.data : "", w.len) == 0;
   if (!ok)
     nyr_set_error(err, err_len, "native oracle: failed to write %s: %s", path,

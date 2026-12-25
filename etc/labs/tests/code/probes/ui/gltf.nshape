@@ -487,13 +487,13 @@ def rows = catalog.gltf_catalog_scan(["etc/assets/models"])
 def names = rows.get(0, [])
 def paths = rows.get(1, {})
 def stock = catalog.gltf_catalog_make(["etc/assets/models"])
-for exhibit in ["Avocado", "Bunny", "Cow", "Dragon", "Duck", "Milky", "Suzanne", "Teapot"] {
+for exhibit in ["Barrel", "Cow", "Dragon", "Medkit", "Milky", "Suzanne", "Teapot"] {
    def path = "etc/assets/models/" + exhibit + ".glb"
    assert(file_exists(path), "retained model " + exhibit)
    assert(paths.get(exhibit,"")==path, "missing exhibit " + exhibit)
    assert(catalog.gltf_catalog_resolve(stock,exhibit)==path, "wrong named asset " + exhibit)
 }
-for exhibit in ["Abalone", "Armadillo", "Chess", "Helmet", "Mannequin", "SheenChair", "Sofa", "Spot", "Watch", "Chair", "CarbonFibre", "Museum", "Lantern", "Lamp", "Motion", "Prism-Humanoid", "Prism-Servo"] {
+for exhibit in ["Abalone", "Armadillo", "Avocado", "Bunny", "Chess", "Duck", "Helmet", "Mannequin", "SheenChair", "Sofa", "Spot", "Watch", "Chair", "CarbonFibre", "Museum", "Lantern", "Lamp", "Motion", "Prism-Humanoid", "Prism-Servo"] {
    assert(!names.contains(exhibit), "retired or project-only model in bundled catalog: " + exhibit)
 }
 assert(names.contains("triangle"), "catalog discovers glTF fixture")

@@ -1,0 +1,55 @@
+shape untyped_param_loop_slot {
+  family "runtime/values"
+  generator "regression"
+  features ["ny", "loop", "abi", "boxing", "inference"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-only; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_stdout "UNTYPED-PARAM-LOOP-OK"
+  source ny <<'NY'
+use core
+
+;; `mut b = p1` from an untyped parameter: the store moved the `any`-typed
+;; local to the tagged contract but still decoded the word, and `b = b % p0`
+;; retyped the slot raw mid-loop, so the loop phi mixed raw and tagged words
+;; (decompiler-style code: m2 gave 15, m3 1, m4 47).
+fn m1(p) { mut v = 0
+  mut i = 0
+  while i < 2 { v = p
+    i += 1 }
+  return v }
+fn m2(p0, p1) { mut b = p1
+  mut v = 0
+  mut i = 0
+  while i < 2 { v = b
+    b = p0
+    i += 1 }
+  return v }
+fn m3(p0, p1) { mut b = p1
+  mut v = 0
+  mut i = 0
+  while i < 2 { v = b
+    b = b % p0
+    i += 1 }
+  return v }
+fn m4(p0, p1) { mut b = p1
+  mut v = 0
+  mut i = 0
+  while i < 2 { v = b
+    b = b + p0
+    i += 1 }
+  return v }
+fn gcd(a, b) { mut x = a
+  mut y = b
+  while y != 0 { def t = y
+    y = x % y
+    x = t }
+  return x }
+assert(m1(5) == 5, "m1")
+assert(m2(7, 9) == 7, "m2 copy of a parameter in the loop")
+assert(m3(5, 18) == 3, "m3 modulo update")
+assert(m4(5, 18) == 23, "m4 add update")
+assert(gcd(84, 36) == 12 && gcd(17, 5) == 1, "gcd over untyped params")
+print("UNTYPED-PARAM-LOOP-OK")
+NY
+}

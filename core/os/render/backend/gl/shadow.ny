@@ -60,7 +60,6 @@ use core.os.render.viewer.shared (VERTEX_STRIDE)
    mut int texture=0,fbo=0,shader=0,light= -1
    mut int map_slot= -1,matrix_slot= -1,sun_slot= -1
    mut bool failed=false
-
    fn release() {
       if storage {
          if texture { glDeleteTextures(1,storage+64) }
@@ -69,7 +68,6 @@ use core.os.render.viewer.shared (VERTEX_STRIDE)
       }
       storage=0 texture=0 fbo=0 shader=0 light= -1 failed=false
    }
-
    fn configure(int program,int sun,list center,f64 radius,f64 dx,f64 dy,f64 dz) {
       if shader!=program {
          shader=program
@@ -106,7 +104,6 @@ use core.os.render.viewer.shared (VERTEX_STRIDE)
       store32_f32(storage,1.0,60)
       light=sun
    }
-
    fn _target() bool {
       glActiveTexture(0x84C3)
       if !texture {
@@ -133,14 +130,12 @@ use core.os.render.viewer.shared (VERTEX_STRIDE)
       glActiveTexture(0x84C0)
       true
    }
-
    fn _restore() {
       glBindFramebuffer(0x8CA9,load32(storage,72))
       glBindFramebuffer(0x8CA8,load32(storage,76))
       glPopClientAttrib()
       glPopAttrib()
    }
-
    fn begin_depth() bool {
       if light<0 || failed { return false }
       glGetIntegerv(0x8CA6,storage+72)
@@ -181,7 +176,6 @@ use core.os.render.viewer.shared (VERTEX_STRIDE)
       glEnableClientState(0x8074)
       true
    }
-
    fn submit(dict m,ptr model) {
       if !model { return }
       def gpu=m.get("gpu_draw",0)
@@ -205,7 +199,6 @@ use core.os.render.viewer.shared (VERTEX_STRIDE)
       if ix && count>0 { glDrawElements(4,count,m.get("index_type_u32",false) ? 0x1405 : 0x1403,ix) }
       else { glDrawArrays(4,0,n) }
    }
-
    fn end_depth() {
       glPopMatrix()
       glMatrixMode(projection)

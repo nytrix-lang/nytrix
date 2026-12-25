@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.os.sound.backend
 ;; - core.os
-module core.os.sound.backend.io(create, connect, connect_backend, disconnect, get_output_device_count, get_output_device, get_default_output_device_index, outstream_create, outstream_open, outstream_start, outstream_stop, outstream_write, outstream_write_frames, outstream_destroy, get_backend_name, FORMAT_S16LE, FORMAT_FLOAT32LE)
+module core.os.sound.backend.io(create, connect, connect_backend, disconnect, get_output_device_count, get_output_device, get_default_output_device_index, outstream_create, outstream_open, outstream_start, outstream_stop, outstream_write, outstream_write_frames, outstream_underruns, outstream_destroy, get_backend_name, FORMAT_S16LE, FORMAT_FLOAT32LE)
 use core
 use core.dict
 use core.os
@@ -308,6 +308,12 @@ fn outstream_write_frames(dict stream, any buf, int frames) bool {
    elif b == 6 { return audio_coreaudio.write(handle,buf,bytes) }
    elif b == 7 { return audio_wasapi.write(handle,buf,frames,frame_bytes) }
    false
+}
+
+fn outstream_underruns(dict stream) int {
+   "Times the device ran dry after playing; 0 for backends that do not count."
+   if _stream_backend(stream)==5 { return audio_pipewire.underruns(stream) }
+   0
 }
 
 fn outstream_destroy(any stream) any {

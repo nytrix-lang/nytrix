@@ -4,16 +4,18 @@
 ;; - core.os.render.window.platform.linux
 ;; - core.os.render.window
 ;; - core.os.render.window.consts
-module core.os.render.window.platform.linux.joystick(init, terminate, poll_joysticks, joystick_present, get_joystick_name, get_joystick_guid, get_joystick_axes, get_joystick_buttons, get_joystick_hats, joystick_is_gamepad, get_gamepad_state, get_gamepad_name, set_joystick_callback, update_gamepad_mappings)
+module core.os.render.window.platform.linux.joystick(init, terminate, poll_joysticks, joystick_present, get_joystick_name, get_joystick_guid, get_joystick_axes, get_joystick_buttons, get_joystick_hats, joystick_is_gamepad, get_gamepad_state, get_gamepad_name, set_joystick_callback, update_gamepad_mappings, gamepad_rumble, gamepad_triggers)
 use core
 use core.mem
 use core.os.fs as osfs
+use core.os.path as ospath
 use core.os.time
 use core.str as str
 use core.os.render.window.debug as ui_debug
 use core.os.render.window.platform.api as backend_api
 use core.os.render.window.platform.gamepad as gamepad_map
 use core.common as common
+use core.os.render.window.platform.dualsense as dualsense
 
 def MAX_JOYSTICKS = 16
 def EV_CNT = 32
@@ -31,7 +33,6 @@ def SYN_REPORT = 0
 def SYN_DROPPED = 3
 def IN_CREATE = 0x100
 def IN_ATTRIB = 0x4
-def IN_CLOSE_WRITE = 0x8
 def IN_DELETE = 0x200
 def IN_MOVED_TO = 0x80
 def IN_NONBLOCK = 0x800
@@ -104,6 +105,13 @@ while ji < MAX_JOYSTICKS {
 mut _linux_js = {"joysticks":dict(8)}
 mut _linux_initialized = false
 mut _last_device_scan_ticks = 0
+
+;; Closing an evdev node waits about 20 ms in the kernel, so a node that is not
+;; a joystick is opened once and then skipped until the node itself changes.
+mut _rejected_nodes = dict(32)
+
+;; Counts js* node changes. A failed js pairing is retried only after one.
+mut _js_node_changes = 1
 
 fn _ensure_slot_buffers(int jid) bool {
    if jid < 0 || jid >= MAX_JOYSTICKS { return false }
@@ -234,6 +242,8 @@ fn _free_js(int jid) bool {
    if !js { return false }
    _close_fd(js.get("fd", -1))
    _close_fd(js.get("js_fd", -1))
+   _close_fd(js.get("ff_fd", -1))
+   _close_fd(js.get("hid_fd", -1))
    _reset_js_buffers(jid)
    _free_ptr(js.get("key_map_ptr", 0))
    _free_ptr(js.get("abs_map_ptr", 0))
@@ -383,10 +393,12 @@ fn _maybe_attach_js_fd(any js) any {
    if js.get("js_fd", -1) >= 0 { return js }
    def name = js.get("name", "")
    if !name || name.len == 0 { return js }
+   if int(js.get("js_node_changes", 0)) == _js_node_changes { return js }
    def now = ticks()
    def last_try = js.get("last_js_open_ticks", 0)
    if last_try > 0 && (now - last_try) < JOYSTICK_JS_RETRY_INTERVAL_NS { return js }
    js["last_js_open_ticks"] = now
+   js["js_node_changes"] = _js_node_changes
    def js_dev = _open_js_fd_for_name(name)
    def js_fd = js_dev.get(0, -1)
    if js_fd >= 0 {
@@ -612,7 +624,7 @@ fn _build_linux_guid(any id_ptr, any device_name) str {
 }
 
 fn _open_device(str path) bool {
-   if _find_slot_by_path(path) >= 0 { return false }
+   if _find_slot_by_path(path) >= 0 || _rejected_nodes.get(path, false) { return false }
    def jid = _find_free_slot()
    if jid < 0 { return false }
    _dbg("probing path='" + to_str(path) + "'")
@@ -621,6 +633,8 @@ fn _open_device(str path) bool {
       _dbg("reject path='" + to_str(path) + "' open errno=" + to_str(fd))
       return false
    }
+   ;; Cleared below once the device is accepted.
+   _rejected_nodes[path] = true
    def ev_bits = malloc((EV_CNT + 7) / 8)
    def key_bits = malloc((KEY_CNT + 7) / 8)
    def abs_bits = malloc((ABS_CNT + 7) / 8)
@@ -752,6 +766,7 @@ fn _open_device(str path) bool {
    js = _poll_js_slot(js)
    js["last_state_sync_ticks"] = ticks()
    _put_js(jid, js)
+   _rejected_nodes[path] = false
    _dbg("connected jid=" + to_str(jid) +
       " path='" + to_str(path) + "'" +
       " name='" + to_str(name) + "'" +
@@ -774,8 +789,17 @@ fn _mark_scan_now() any {
 fn _scan_devices() int {
    if !_linux_input_supported() { return 0 }
    def names = osfs.list_dir("/dev/input")
+   ;; Nodes that went away are forgotten here too, for hosts without inotify.
+   mut still_rejected = dict(32)
    mut i = 0
    def names_n = names.len
+   while i < names_n {
+      def path = "/dev/input/" + to_str(names.get(i))
+      if _rejected_nodes.get(path, false) { still_rejected[path] = true }
+      i += 1
+   }
+   _rejected_nodes = still_rejected
+   i = 0
    while i < names_n {
       def name = names.get(i)
       if _is_event_device_name(name) { _open_device("/dev/input/" + to_str(name)) }
@@ -818,9 +842,11 @@ fn _detect_connections() int {
       def mask = load32(event_ptr, INOTIFY_MASK)
       def name_len = load32(event_ptr, INOTIFY_LEN)
       def name = str.cstr_to_str(event_ptr + INOTIFY_NAME)
+      if str.startswith(name, "js") { _js_node_changes += 1 }
       if _is_event_device_name(name) {
          def path = "/dev/input/" + name
-         if mask & bor(bor(IN_CREATE, IN_ATTRIB), bor(IN_CLOSE_WRITE, IN_MOVED_TO)) {
+         _rejected_nodes[path] = false
+         if mask & bor(bor(IN_CREATE, IN_ATTRIB), IN_MOVED_TO) {
             saw_candidate = true
             _dbg("inotify create/attrib/move path='" + to_str(path) + "'")
             _open_device(path)
@@ -909,7 +935,7 @@ fn _ensure_init() bool {
    _set_js_val("inotify_fd", inotify_fd)
    if inotify_fd >= 0 {
       def watch = osfs.watch_add(inotify_fd, "/dev/input",
-         bor(bor(bor(IN_CREATE, IN_ATTRIB), bor(IN_CLOSE_WRITE, IN_MOVED_TO)), IN_DELETE))
+         bor(bor(bor(IN_CREATE, IN_ATTRIB), IN_MOVED_TO), IN_DELETE))
       _set_js_val("inotify_watch", watch)
       _dbg("inotify fd=" + to_str(inotify_fd) + " watch=" + to_str(watch))
    } else {
@@ -944,6 +970,7 @@ fn terminate() bool {
    _set_js_val("last_poll_ticks", 0)
    _linux_initialized = false
    _last_device_scan_ticks = 0
+   _rejected_nodes = dict(32)
    true
 }
 
@@ -1042,3 +1069,111 @@ fn set_joystick_callback(any cb) any {
 }
 
 fn update_gamepad_mappings(str s) int { gamepad_map.update_mappings(s, "Linux") }
+
+;; Force feedback (evdev FF_RUMBLE). The input fd is read only, so a second
+;; read/write fd is opened on first use; the device keeps one effect slot that
+;; each call re-uploads and plays. The kernel stops it after `ms`.
+def O_RDWR = 0x2
+def EV_FF = 0x15
+def FF_RUMBLE = 0x50
+def EVIOCSFF = 0x40304580
+def FF_EFFECT_SIZE = 48
+def INPUT_EVENT_SIZE = 24
+
+fn _ff_fd(any js) int {
+   def have = js.get("ff_fd", -2)
+   if have != -2 { return have }
+   def fd = _open_fd(to_str(js.get("path", "")), bor(bor(O_RDWR, O_NONBLOCK), O_CLOEXEC), 0)
+   js["ff_fd"] = fd
+   js["ff_id"] = -1
+   if fd < 0 { _dbg("rumble unavailable path='" + to_str(js.get("path", "")) + "' errno=" + to_str(fd)) }
+   fd
+}
+
+fn _u16(f64 share) int {
+   if share <= 0.0 { return 0 }
+   if share >= 1.0 { return 65535 }
+   int(share * 65535.0)
+}
+
+fn gamepad_rumble(int jid, f64 strong, f64 weak, int ms) bool {
+   "Plays a rumble effect: strong (low frequency) and weak (high frequency) motors in 0..1 for ms milliseconds; zero stops it."
+   if !joystick_present(jid) { return false }
+   def js = _get_js(jid)
+   if !js || js.get("controller_aux", false) { return false }
+   def fd = _ff_fd(js)
+   if fd < 0 { return false }
+   def effect = malloc(FF_EFFECT_SIZE)
+   def event = malloc(INPUT_EVENT_SIZE)
+   if !effect || !event { _free_ptr(effect) _free_ptr(event) return false }
+   memset(effect, 0, FF_EFFECT_SIZE)
+   memset(event, 0, INPUT_EVENT_SIZE)
+   def length = ms < 0 ? 0 : (ms > 32767 ? 32767 : ms)
+   store16(effect, FF_RUMBLE, 0)
+   store16(effect, js.get("ff_id", -1) & 0xffff, 2)
+   store16(effect, length, 10)
+   store16(effect, _u16(strong), 16)
+   store16(effect, _u16(weak), 18)
+   mut ok = _ioctl(fd, EVIOCSFF, effect) >= 0
+   if ok {
+      def id = _signed16(load16(effect, 2))
+      js["ff_id"] = id
+      store16(event, EV_FF, 16)
+      store16(event, id & 0xffff, 18)
+      store32(event, (strong > 0.0 || weak > 0.0) ? 1 : 0, 20)
+      ok = __write_off(fd, event, INPUT_EVENT_SIZE, 0) == INPUT_EVENT_SIZE
+   } else {
+      _dbg("rumble upload failed path='" + to_str(js.get("path", "")) + "'")
+   }
+   free(effect)
+   free(event)
+   ok
+}
+
+;; DualSense adaptive triggers go out as HID output reports on the hidraw
+;; node of the same device (evdev has no trigger effects). The node is
+;; found through sysfs: /sys/class/input/eventN/device/device/hidraw/.
+fn _hid_fd(any js) int {
+   def have = js.get("hid_fd", -2)
+   if have != -2 { return have }
+   js["hid_fd"] = -1
+   def guid = to_str(js.get("guid", ""))
+   ;; GUID: bus, vendor and product as little-endian hex at 0, 8 and 16.
+   def bool sony = str.find(guid, "4c050000e60c") == 8 || str.find(guid, "4c050000f20d") == 8
+   if !sony { return -1 }
+   js["hid_bt"] = str.find(guid, "0500") == 0
+   def path = to_str(js.get("path", ""))
+   def node = ospath.basename(path)
+   if node.len == 0 { return -1 }
+   def names = osfs.list_dir("/sys/class/input/" + node + "/device/device/hidraw")
+   if names.len == 0 { return -1 }
+   def fd = _open_fd("/dev/" + to_str(names[0]), bor(bor(O_RDWR, O_NONBLOCK), O_CLOEXEC), 0)
+   js["hid_fd"] = fd
+   js["hid_seq"] = 0
+   if fd < 0 { _dbg("dualsense hidraw unavailable node=" + to_str(names[0]) + " errno=" + to_str(fd)) }
+   fd
+}
+
+fn gamepad_triggers(int jid, list right, list left) bool {
+   "Sends DualSense trigger effects (11 bytes each, [] leaves a trigger as it is). False on other pads or without hidraw access."
+   if !joystick_present(jid) { return false }
+   def js = _get_js(jid)
+   if !js || js.get("controller_aux", false) { return false }
+   def fd = _hid_fd(js)
+   if fd < 0 { return false }
+   mut list report = []
+   if js.get("hid_bt", false) {
+      def int seq = int(js.get("hid_seq", 0))
+      js["hid_seq"] = (seq + 1) & 15
+      report = dualsense.bt_report(seq, right, left)
+   } else {
+      report = dualsense.usb_report(right, left)
+   }
+   def buf = malloc(report.len)
+   if !buf { return false }
+   mut i = 0
+   while i < report.len { store8(buf, int(report[i]), i) i += 1 }
+   def ok = __write_off(fd, buf, report.len, 0) == report.len
+   free(buf)
+   ok
+}

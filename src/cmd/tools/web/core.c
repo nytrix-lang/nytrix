@@ -1545,12 +1545,13 @@ static int markdown_include_path_ok(const char *path) {
          !strstr(path, "..");
 }
 
-static char *github_source_href_for_markdown(const char *href, size_t href_n) {
-  if (!href || href_n == 0)
+static char *site_href_for_markdown(const char *root, const char *source_path,
+                                    const char *href, size_t href_n) {
+  if (!href || href_n == 0 || !path_is_under(root, source_path))
     return NULL;
   const char *scheme = memchr(href, ':', href_n);
   const char *slash = memchr(href, '/', href_n);
-  if ((href_n >= 2 && href[0] == '/' && href[1] == '/') ||
+  if (href[0] == '/' ||
       (scheme && (!slash || scheme < slash)))
     return NULL;
   size_t path_n = href_n;
@@ -1570,22 +1571,106 @@ static char *github_source_href_for_markdown(const char *href, size_t href_n) {
   for (char *p = path; *p; p++)
     if (*p == '\\')
       *p = '/';
-  const char *rel = strstr(path, "etc/labs/");
-  if (!rel || strstr(rel, ".."))
+  /*
+   * Keep the established documentation-root spellings. Ordinary links are
+   * relative to the source Markdown file, not its shorter generated route.
+   */
+  if (!strncmp(path, "learn/", 6) || !strncmp(path, "spec/", 5) ||
+      !strncmp(path, "docs/", 5) || !strncmp(path, "etc/docs/", 9))
+    return NULL;
+
+  const char *source = source_path + strlen(root);
+  while (*source == '/' || *source == '\\')
+    source++;
+  char parent[PATH_MAX], combined[PATH_MAX];
+  if (!dirname_into(parent, sizeof(parent), source) ||
+      !join_path(combined, sizeof(combined), parent, path))
+    return NULL;
+  for (char *p = combined; *p; p++)
+    if (*p == '\\')
+      *p = '/';
+  char *parts[128], *save = NULL;
+  size_t count = 0;
+  for (char *part = strtok_r(combined, "/", &save); part;
+       part = strtok_r(NULL, "/", &save)) {
+    if (!strcmp(part, "."))
+      continue;
+    if (!strcmp(part, "..")) {
+      if (!count)
+        return NULL;
+      count--;
+    } else {
+      if (count == sizeof(parts) / sizeof(*parts))
+        return NULL;
+      parts[count++] = part;
+    }
+  }
+  sb_t resolved = {0};
+  for (size_t i = 0; i < count; i++) {
+    if (i)
+      sb_add(&resolved, "/");
+    sb_add(&resolved, parts[i]);
+  }
+  const char *rel = resolved.data;
+  if (!rel)
     return NULL;
   sb_t out = {0};
-  sb_add(&out, "https://github.com/nytrix-lang/nytrix/blob/main/");
-  sb_add(&out, rel);
+  if (!strncmp(rel, "etc/docs/", 9)) {
+    /*
+     * A rooted generated href also works for sibling links in the SPA.
+     */
+    sb_add(&out, "/");
+    sb_add(&out, rel + 9);
+  } else if (!strncmp(rel, "src/", 4) || !strncmp(rel, "core/", 5) ||
+             !strncmp(rel, "etc/", 4) || !strcmp(rel, "LICENSE")) {
+    const char *name = strrchr(rel, '/');
+    name = name ? name + 1 : rel;
+    int directory = path[path_n - 1] == '/' ||
+                    (!strchr(name, '.') && strcmp(name, "LICENSE"));
+    sb_add(&out, directory
+                     ? "https://github.com/nytrix-lang/nytrix/tree/main/"
+                     : "https://github.com/nytrix-lang/nytrix/blob/main/");
+    sb_add(&out, rel);
+    if (path[path_n - 1] == '/')
+      sb_add(&out, "/");
+  }
+  free(resolved.data);
+  if (!out.data)
+    return NULL;
   if (suffix)
     sb_addn(&out, suffix, href_n - (size_t)(suffix - href));
-  return out.data ? out.data : NULL;
+  return out.data;
 }
 
-static void rewrite_markdown_source_links_line(sb_t *out, const char *line,
-                                               size_t len) {
+static void rewrite_markdown_source_links_line(sb_t *out, const char *root,
+                                               const char *source_path,
+                                               const char *line, size_t len) {
   size_t last = 0;
   for (size_t i = 0; i < len; i++) {
-    if (line[i] != '[')
+    if (line[i] == '`') {
+      size_t width = 1;
+      while (i + width < len && line[i + width] == '`')
+        width++;
+      size_t end = i + width;
+      while (end < len) {
+        if (line[end] != '`') {
+          end++;
+          continue;
+        }
+        size_t run = 1;
+        while (end + run < len && line[end + run] == '`')
+          run++;
+        if (run == width) {
+          i = end + run - 1;
+          break;
+        }
+        end += run;
+      }
+      if (end == len)
+        i += width - 1;
+      continue;
+    }
+    if (line[i] != '[' || (i > 0 && line[i - 1] == '!'))
       continue;
     const char *label_end = memchr(line + i + 1, ']', len - i - 1);
     if (!label_end)
@@ -1597,12 +1682,12 @@ static void rewrite_markdown_source_links_line(sb_t *out, const char *line,
     const char *href_end = memchr(href_start, ')', line + len - href_start);
     if (!href_end)
       break;
-    char *github = github_source_href_for_markdown(
-        href_start, (size_t)(href_end - href_start));
-    if (github) {
+    char *resolved = site_href_for_markdown(
+        root, source_path, href_start, (size_t)(href_end - href_start));
+    if (resolved) {
       sb_addn(out, line + last, (size_t)(href_start - (line + last)));
-      sb_add(out, github);
-      free(github);
+      sb_add(out, resolved);
+      free(resolved);
       last = (size_t)(href_end - line);
       i = last;
     }
@@ -1610,21 +1695,36 @@ static void rewrite_markdown_source_links_line(sb_t *out, const char *line,
   sb_addn(out, line + last, len - last);
 }
 
-static char *rewrite_markdown_site_source_links(const char *md) {
+static char *rewrite_markdown_site_source_links(const char *root,
+                                                const char *source_path,
+                                                const char *md) {
   if (!md)
     return strdup("");
   sb_t out = {0};
-  int in_code = 0;
+  char fence = 0;
+  size_t fence_width = 0;
   for (const char *line = md; *line;) {
     const char *next = strchr(line, '\n');
     size_t len = next ? (size_t)(next - line) : strlen(line);
-    if (len >= 3 && strncmp(line, "```", 3) == 0) {
-      in_code = !in_code;
+    size_t indent = 0;
+    while (indent < len && isspace((unsigned char)line[indent]))
+      indent++;
+    size_t width = 0;
+    if (indent < len && (line[indent] == '`' || line[indent] == '~'))
+      while (indent + width < len && line[indent + width] == line[indent])
+        width++;
+    if (width >= 3) {
+      if (!fence) {
+        fence = line[indent];
+        fence_width = width;
+      } else if (line[indent] == fence && width >= fence_width) {
+        fence = 0;
+      }
       sb_addn(&out, line, len);
-    } else if (in_code) {
+    } else if (fence) {
       sb_addn(&out, line, len);
     } else {
-      rewrite_markdown_source_links_line(&out, line, len);
+      rewrite_markdown_source_links_line(&out, root, source_path, line, len);
     }
     if (next)
       sb_add(&out, "\n");
@@ -1709,13 +1809,14 @@ static char *splice_generated_bench_results(const char *root, const char *txt) {
   return charts;
 }
 
-static char *prepare_markdown_doc_body(const char *root, const char *txt) {
+static char *prepare_markdown_doc_body(const char *root, const char *source_path,
+                                      const char *txt) {
   char *spliced = splice_generated_bench_results(root, txt);
   if (spliced)
     txt = spliced;
   char *expanded = expand_markdown_code_includes(root, txt);
   free(spliced);
-  char *linked = rewrite_markdown_site_source_links(expanded);
+  char *linked = rewrite_markdown_site_source_links(root, source_path, expanded);
   free(expanded);
   return linked;
 }
@@ -1877,7 +1978,7 @@ static int append_markdown_doc_json_item(sb_t *json, const char *base_dir,
     fmt = "html";
     free(txt);
   } else {
-    body = prepare_markdown_doc_body(root, txt);
+    body = prepare_markdown_doc_body(root, path, txt);
     free(txt);
   }
   char *title = doc_title_from_route(name);
@@ -1998,7 +2099,7 @@ static int read_published_file(const char *root, const char *rel, char **out,
                                size_t *out_n);
 
 static void append_project_examples_json(sb_t *json, const char *root) {
-  const char *examples_dir = "etc/labs/demos";
+  const char *examples_dir = "etc/labs/demo";
   char dir_path[PATH_MAX];
   if (!join_path(dir_path, sizeof(dir_path), root, examples_dir)) {
     sb_add(json, "[]");
@@ -4590,9 +4691,9 @@ static int href_is_external(const char *href) {
 }
 
 static char *doc_route_from_href_static(const char *base_route,
-                                        const char *href, char **anchor_out) {
-  if (anchor_out)
-    *anchor_out = NULL;
+                                        const char *href, char **suffix_out) {
+  if (suffix_out)
+    *suffix_out = NULL;
   if (!href || !*href || href_is_external(href))
     return NULL;
 
@@ -4603,8 +4704,8 @@ static char *doc_route_from_href_static(const char *base_route,
     path_n = (size_t)(hash - href);
   if (query && (size_t)(query - href) < path_n)
     path_n = (size_t)(query - href);
-  if (hash && anchor_out)
-    *anchor_out = strdup(hash + 1);
+  if (path_n < strlen(href) && suffix_out)
+    *suffix_out = strdup(href + path_n);
   if (path_n == 0)
     return base_route && *base_route ? strdup(base_route) : strdup("");
 
@@ -4620,8 +4721,8 @@ static char *doc_route_from_href_static(const char *base_route,
     path_start += 2;
   while (path_start[0] == '/')
     path_start++;
-  if (strncmp(path_start, "etc/docs/", 5) == 0)
-    path_start += 5;
+  if (strncmp(path_start, "etc/docs/", 9) == 0)
+    path_start += 9;
   char *dot = strrchr(path_start, '.');
   int source_markdown = dot && !strcmp(dot, ".md");
   if (dot &&
@@ -4635,7 +4736,7 @@ static char *doc_route_from_href_static(const char *base_route,
   combined[0] = '\0';
   int root_doc_path =
       !strncmp(path_start, "learn/", 6) || !strncmp(path_start, "spec/", 5);
-  if (href[0] != '/' && strncmp(href, "etc/docs/", 5) != 0 && !root_doc_path &&
+  if (href[0] != '/' && strncmp(href, "etc/docs/", 9) != 0 && !root_doc_path &&
       base_route && *base_route) {
     snprintf(combined, sizeof(combined), "%s", base_route);
     char *slash = strrchr(combined, '/');
@@ -4676,7 +4777,7 @@ static char *doc_route_from_href_static(const char *base_route,
 
 static char *static_href_for_doc_route(const char *from_route,
                                        const char *to_route,
-                                       const char *anchor) {
+                                       const char *suffix) {
   if (!to_route)
     return NULL;
   if (!strncmp(to_route, "src/", 4) || !strncmp(to_route, "core/", 5) ||
@@ -4691,17 +4792,13 @@ static char *static_href_for_doc_route(const char *from_route,
     if (!strncmp(to_route, "info/", 5))
       sb_add(&source, "etc/docs/");
     sb_add(&source, to_route);
-    if (anchor && *anchor) {
-      sb_add(&source, "#");
-      sb_add(&source, anchor);
-    }
+    if (suffix)
+      sb_add(&source, suffix);
     return source.data;
   }
   if (from_route && to_route && strcmp(from_route, to_route) == 0) {
     sb_t same = {0};
-    sb_add(&same, "#");
-    if (anchor)
-      sb_add(&same, anchor);
+    sb_add(&same, suffix && *suffix ? suffix : "#");
     return same.data ? same.data : strdup("#");
   }
   int depth = 0;
@@ -4717,10 +4814,8 @@ static char *static_href_for_doc_route(const char *from_route,
   sb_add(&out, to_route && *to_route ? to_route : ".");
   if (out.len && out.data[out.len - 1] != '/')
     sb_add(&out, "/");
-  if (anchor && *anchor) {
-    sb_add(&out, "#");
-    sb_add(&out, anchor);
-  }
+  if (suffix)
+    sb_add(&out, suffix);
   return out.data ? out.data : strdup("#");
 }
 
@@ -5384,7 +5479,7 @@ static char *rss_doc_summary(const char *root, const ny_doc_meta_entry_t *doc) {
   char *txt = ny_read_file_raw(doc->path, NULL);
   if (!txt)
     return rss_doc_fallback_summary(doc);
-  char *expanded = prepare_markdown_doc_body(root, txt);
+  char *expanded = prepare_markdown_doc_body(root, doc->path, txt);
   char *summary = markdown_summary(expanded ? expanded : txt);
   free(expanded);
   free(txt);
@@ -5508,7 +5603,7 @@ static void generate_static_doc_file(const char *out_dir, const char *root,
   char *route = doc_route_name(docs_dir, path);
   char *title = doc_title_from_route(route);
   char *txt = ny_read_file_raw(path, NULL);
-  char *expanded = prepare_markdown_doc_body(root, txt);
+  char *expanded = prepare_markdown_doc_body(root, path, txt);
   char *summary = markdown_summary(expanded);
   char *body = rendered_body ? strdup(rendered_body)
                              : render_markdown_static(expanded, route);

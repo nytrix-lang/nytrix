@@ -10,11 +10,14 @@ shape parallel {
 use core
 use core.math.parse.img as image
 use core.os.thread
+use core.os (file_write,file_remove,temp_dir,pid)
+use core.os.render.viewer.texture.prototype as grid
+def VARIANTS=["dark_small","light_small","dark_dotted","light_dotted"]
 def FILES = [
-   "etc/assets/images/prototype/prototype_grid_dark_small.png",
-   "etc/assets/images/prototype/prototype_grid_light_small.png",
-   "etc/assets/images/prototype/prototype_grid_dark_dotted.png",
-   "etc/assets/images/prototype/prototype_grid_light_dotted.png"
+   temp_dir()+"/ny-image-parallel-"+to_str(pid())+"-dark-small.png",
+   temp_dir()+"/ny-image-parallel-"+to_str(pid())+"-light-small.png",
+   temp_dir()+"/ny-image-parallel-"+to_str(pid())+"-dark-dotted.png",
+   temp_dir()+"/ny-image-parallel-"+to_str(pid())+"-light-dotted.png"
 ]
 fn worker(args){
    def id = int(get(args, 0, 0))
@@ -35,6 +38,9 @@ fn worker(args){
    ""
 }
 fn main(){
+   for i in range(FILES.len) {
+      assert(is_ok(file_write(FILES[i],grid.encode(VARIANTS[i]))),"write generated PNG fixture")
+   }
    mut workers = 1
    ;; Exercise concurrent decode and teardown without turning a correctness
    ;; probe into a multi-minute asset benchmark on slower CI hosts.
@@ -52,11 +58,13 @@ fn main(){
       def res = to_str(thread_join(get(handles, hi, 0)))
       if(len(res) > 0){
          print("[img-parallel] fail " + res)
+         for path in FILES { _=file_remove(path) }
          return 1
       }
       hi += 1
    }
    print("[img-parallel] ok workers=" + to_str(workers) + " rounds=" + to_str(rounds))
+   for path in FILES { _=file_remove(path) }
    0
 }
 main()

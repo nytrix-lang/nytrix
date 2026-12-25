@@ -1,0 +1,137 @@
+shape exhibit_controls {
+  family "runtime-ui"
+  generator "embedded"
+  features [exhibits]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "EXHIBIT-CONTROLS-OK"
+  source ny <<'NY'
+;; The control posts by the physics exhibits act on the live bodies of
+;; their exhibit: friction, restitution and mass are written onto the body
+;; rows, gravity scale and wind act every update, reset puts the bodies back
+;; at their start at rest, and a shot or blow along a ray presses a button.
+;; The contact bay's console drops its balls, rings and stack again, and
+;; every controlled body draws live.
+use core
+use core.math.physics.bvh (read_f,write_f)
+use core.math (sin,cos,sqrt,abs)
+use core.math.physics.storage as st
+use core.math.physics.solver as solver
+use core.os.render.viewer.engine.world.controls as controls
+
+def ptr w=st.create(8)
+;; A sphere in the contact pair exhibit, one at the incline, one far away.
+fn _body(ptr w,f64 x,f64 y,f64 z) int {
+   def int a=st.resolve(w,st.add_body(w,st.DYNAMIC,st.SPHERE,x,y,z,0.2,0.2,0.2,0.65,0.62,0.02))
+   write_f(w,a+41,1.0)
+   for j in range(3) { write_f(w,a+42+j,read_f(w,a+j)) }
+   a
+}
+def int pair=_body(w,-19.0,-10.78,-10.0)
+def int slide=_body(w,-15.3,-11.01,-8.05)
+def int far=_body(w,0.0,-10.0,0.0)
+;; The contact bay: a drop ball, a ring (a field body) and a stack block.
+def int ball=_body(w,15.8,-11.28,-11.49)
+def int ring=_body(w,14.44,-10.498,-12.34)
+write_f(w,ring+10,float(st.FIELD))
+def int block=st.resolve(w,st.add_body(w,st.DYNAMIC,st.BOX,17.17,-12.27,-11.57,0.23,0.23,0.23,1.0,0.6,0.0))
+write_f(w,block+41,1.0)
+for j in range(3) { write_f(w,block+42+j,read_f(w,block+j)) }
+;; The bay's open vessel stands kinematic (here its box).
+def int vessel=st.resolve(w,st.add_body(w,st.KINEMATIC,st.BOX,16.02,-11.94,-11.49,0.6,0.465,0.6,1.0,0.65,0.0))
+write_f(w,vessel+41,1.0)
+for j in range(3) { write_f(w,vessel+42+j,read_f(w,vessel+j)) }
+def dict state={"world":w}
+def dict d={}
+def dict b={"x":-14.0,"y":-12.4,"z":-8.0,"vx":0.0,"vz":0.0}
+def list eye=[0.0,0.0,0.0]
+def list ahead=[0.0,0.0,-1.0]
+def posts=controls.posts(d)
+assert(posts.len==4,"four consoles")
+controls.update(state,d,b,eye,ahead,1.0/60.0)
+assert(posts[0]["bodies"].len==1 && posts[1]["bodies"].len==1,"each post finds its exhibit's body only")
+
+;; Friction incline: friction to ice, then mass to 0.25x.
+controls.press(d,state,1,0)
+assert(read_f(w,slide+12)==0.0,"ice friction on the slider")
+assert(read_f(w,pair+12)>0.6,"the contact pair keeps its own friction")
+controls.press(d,state,1,1)
+assert(read_f(w,slide+6)>1.0/0.65*3.9,"a quarter of the mass")
+assert(to_str(d["notice"])=="Mass  0.25x","the change is named")
+
+;; Gravity off at the contact pair: the sphere floats while the other falls.
+for k in range(3) { d["controls"][0]["press"][0]=0.0 controls.press(d,state,0,0) }
+assert(controls.posts(d)[0]["at"][0]==3,"gravity off")
+for i in range(30) {
+   controls.update(state,d,b,eye,ahead,1.0/60.0)
+   solver.step(w)
+}
+assert(abs(read_f(w,pair+1)+10.78)<0.02,"no gravity: the sphere stays where it is")
+assert(read_f(w,far+1)< -10.5,"elsewhere bodies still fall")
+
+;; Reset: the sphere back at its start, at rest.
+write_f(w,pair+3,2.0)
+controls.press(d,state,0,2)
+assert(read_f(w,pair)== -19.0 && read_f(w,pair+3)==0.0,"reset puts it back at rest")
+
+;; Restitution, and a shot along a ray presses the button it meets: aim
+;; from 1.2 m in front of and above the counter console at its first button.
+def target=controls.button(d,2,0)
+def from=[float(target[0]),float(target[1])+0.6,float(target[2])+1.0]
+def v=[float(target[0])-float(from[0]),float(target[1])-float(from[1]),float(target[2])-float(from[2])]
+def f64 n=sqrt(float(v[0])*float(v[0])+float(v[1])*float(v[1])+float(v[2])*float(v[2]))
+def dir=[float(v[0])/n,float(v[1])/n,float(v[2])/n]
+def aim=controls.ray(d,from,dir,5.0)
+assert(int(aim[0])==2 && int(aim[1])==0,"the restitution button can be aimed at")
+assert(controls.strike(d,from,dir,5.0),"a shot meets it")
+controls.update(state,d,b,eye,ahead,1.0/60.0)
+assert(controls.posts(d)[2]["at"][0]==1,"the shot pressed it")
+assert(controls.hint(d,from,dir).len>0,"looking at it names it")
+assert(controls.parts(d).len>20,"posts draw")
+
+;; Contacts: three bodies; Drop (its red button) puts them back up.
+assert(controls.posts(d)[3]["bodies"].len==3,"the contact bay's bodies")
+write_f(w,ball+1,-12.3) write_f(w,ball+4,-3.0)
+controls.press(d,state,3,1)
+assert(abs(read_f(w,ball+1)+11.28)<1e-9 && read_f(w,ball+4)==0.0,"Drop lifts the ball back to its start")
+assert(to_str(d["notice"])=="Contacts  Drop","the drop is named")
+assert(controls.hint(d,[13.25,-11.0,-8.2],[0.0,-0.5,-0.866]).len>=0,"hint")
+controls.bodies(d,state)
+
+;; The walker collides with the bodies: walking at 3 m/s into the 0.65 kg
+;; ball (on the floor in front of the bay) kicks it ahead and costs the
+;; walker almost nothing; the walker does not pass through it.
+write_f(w,ball,15.8) write_f(w,ball+1,-12.33) write_f(w,ball+2,-11.0)
+for j in range(3) { write_f(w,ball+3+j,0.0) }
+def dict walker={"x":15.8,"y":-12.32,"z":-10.6,"vx":0.0,"vz":-3.0}
+controls.update(state,d,walker,eye,ahead,1.0/60.0)
+assert(read_f(w,ball+5)< -3.0,"the ball is kicked ahead of the walker")
+assert(float(walker["vz"])< -2.8,"a light ball hardly slows the walker")
+assert(float(walker["z"])-read_f(w,ball+2)>=0.31+0.165-1e-6,"no overlap left")
+;; A 40 kg block stops a walker much more.
+write_f(w,block+6,1.0/40.0)
+write_f(w,block,15.0) write_f(w,block+1,-12.27) write_f(w,block+2,-9.0)
+for j in range(3) { write_f(w,block+3+j,0.0) }
+def dict pusher={"x":15.0,"y":-12.32,"z":-8.5,"vx":0.0,"vz":-3.0}
+controls.update(state,d,pusher,eye,ahead,1.0/60.0)
+assert(float(pusher["vz"])> -2.5 && read_f(w,block+5)<0.0,"a heavy block is shoved and slows the walker")
+;; The kinematic vessel is a wall to the walker: it gives way and stops,
+;; the vessel stays put.
+def dict visitor={"x":16.02,"y":-12.32,"z":-10.7,"vx":0.0,"vz":-1.5}
+for k in range(30) {
+   controls.update(state,d,visitor,eye,ahead,1.0/60.0)
+   visitor["z"]=float(visitor["z"])+float(visitor["vz"])/60.0
+   visitor["vz"]= -1.5
+}
+assert(float(visitor["z"])> -11.49+0.6+0.31-0.03 && read_f(w,vessel+2)== -11.49,"the walker stops at the vessel")
+;; A ring hangs edge-on: a walker beside its face, clear of its 0.15 m
+;; thickness, does not touch it (a 0.84 m disc footprint shoved it).
+write_f(w,ring+7,0.422) write_f(w,ring+8,0.422) write_f(w,ring+9,0.074)
+for j in range(3) { write_f(w,ring+j,read_f(w,ring+42+j)) write_f(w,ring+3+j,0.0) }
+def dict beside={"x":14.44,"y":-12.32,"z":-12.34+0.074+0.31+0.05,"vx":0.0,"vz":0.0}
+controls.update(state,d,beside,eye,ahead,1.0/60.0)
+assert(read_f(w,ring+2)== -12.34 && read_f(w,ring+5)==0.0,"a walker beside a ring's face leaves it")
+print("EXHIBIT-CONTROLS-OK")
+NY
+}

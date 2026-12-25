@@ -1,0 +1,248 @@
+shape hot_watch_and_live_shaders {
+  family "code/probes/runtime"
+  generator "regression"
+  features ["hot", "live", "shaders", "watch"]
+  template ny-test-case
+  flags_matrix "--native-only"
+  expect compile_and_run
+  expect_stdout "HOT-SHADERS-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os as os
+use core.os.time (msleep)
+use core.os.hot as hot
+
+def str dir = "/tmp/ny_hot_sh_" + to_str(os.pid())
+os.shell("rm -rf " + dir + " && mkdir -p " + dir)
+def str sh = dir + "/test.frag.glsl"
+os.file_write(sh, "void main() { /* v1 */ }\n")
+
+;; File watch primitives (Tier 3 foundation)
+def int wid = hot.watch(sh)
+assert(wid >= 0, "hot.watch returns non-negative id")
+assert(!hot.changed(wid), "unchanged file reports false")
+def list wids = hot.watch_all([sh])
+assert(!hot.any_changed(wids), "watch_all initially clean")
+msleep(40)
+os.file_write(sh, "void main() { /* v2 */ }\n")
+mut int wt = 0
+mut bool saw_watch = false
+while wt < 25 && !saw_watch {
+   if hot.any_changed(wids) { saw_watch = true }
+   else { msleep(25) }
+   wt += 1
+}
+assert(saw_watch, "hot.any_changed detected shader edit")
+assert(!hot.any_changed(wids), "hot.any_changed clears dirty flag")
+
+;; Real live.frame() shader watcher + on_shaders hook with NY_UI_SHADER_DIR
+def str cwd = os.shell("pwd", false, true)
+def str ny_bin = os.env("NYTRIX_HOT_NY")
+def str rel_compiler = (ny_bin.len > 0 && os.file_exists(ny_bin)) ? ny_bin :
+   (os.file_exists("build/neon/ny-full") ? "build/neon/ny-full" : "build/release/ny-full")
+def str compiler = (rel_compiler.len > 0 && load8(rel_compiler, 0) == 47) ? rel_compiler : (cwd + "/" + rel_compiler)
+def str probe = dir + "/live_probe.ny"
+os.file_write(probe,
+   "use core\n" +
+   "use core.os as os\n" +
+   "use core.os.time (msleep)\n" +
+   "use core.os.render.viewer.engine.live as live\n" +
+   "def str sh = \"" + sh + "\"\n" +
+   "mut int hits = 0\n" +
+   "live.on_shaders(fn() { hits += 1 })\n" +
+   "live.frame(0)\n" +
+   "assert(live.shader_reloads() == 0, \"no reload before edit\")\n" +
+   "msleep(40)\n" +
+   "os.file_write(sh, \"void main() { /* v3 edited */ }\\n\")\n" +
+   "mut int tries = 0\n" +
+   "while tries < 25 && live.shader_reloads() == 0 {\n" +
+   "   live.frame(0)\n" +
+   "   if live.shader_reloads() == 0 { msleep(25) }\n" +
+   "   tries += 1\n" +
+   "}\n" +
+   "assert(live.shader_reloads() == 1, \"live.frame detected edited shader\")\n" +
+   "assert(hits == 1, \"live.on_shaders hook fired once\")\n" +
+   "assert(live.last().len > 0, \"live.last populated\")\n" +
+   "live.frame(0)\n" +
+   "assert(live.shader_reloads() == 1, \"shader reload fires once per save\")\n" +
+   "print(\"LIVE-SHADERS-SUB-OK\")\n")
+def str clean_env = "env -u NYTRIX_HOT_EMIT -u NYTRIX_HOT_ONLY -u NYTRIX_MONO_IMPERATIVE -u NYTRIX_MONO_LIST_ARGS -u NYTRIX_EFFECT_REQUIRE_KNOWN -u NYTRIX_ALIAS_REQUIRE_KNOWN -u NYTRIX_RAW_INT_EXPR_FAST -u NYTRIX_RAW_INT_EXPR_FAST_OPS -u NYTRIX_PROVEN_INT_MOD_FAST -u NYTRIX_PROVEN_INT_BRANCH_FAST -u NYTRIX_PRINT_PROVEN_INT_FAST -u NYTRIX_PRINT_PROVEN_STR_FAST -u NYTRIX_SIMPLE_RAW_INT_CALL_FAST -u NYTRIX_STD_BUILTIN_OPS -u NYTRIX_OWNERSHIP -u NYTRIX_OWNERSHIP_STRICT -u NYTRIX_OWNERSHIP_CLEANUP -u NYTRIX_GC -u NYTRIX_RC_GC -u NYTRIX_ZERO_INIT -u NYTRIX_HEAP_POLICY "
+def str out = os.shell("cd " + dir + " && NY_UI_SHADER_DIR=" + dir + " NY_LIVE=1 " + clean_env + compiler + " -O0 -o " + dir + "/live_probe.bin " + probe + " 2>&1 && NY_UI_SHADER_DIR=" + dir + " NY_LIVE=1 " + dir + "/live_probe.bin 2>&1", false)
+os.shell("rm -rf " + dir)
+assert(str.find(out, "LIVE-SHADERS-SUB-OK") >= 0, "live shader probe failed:\n" + out)
+print("HOT-SHADERS-OK")
+NY
+}
+
+shape hot_reload_scene_key_closure {
+  family "code/probes/runtime"
+  generator "regression"
+  features ["hot", "scene", "cache_key", "closure"]
+  template ny-test-case
+  flags_matrix "-O0"
+  expect compile_and_run
+  expect_stdout "HOT-SCENE-KEY-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.museum.session as session
+use core.os.render.viewer.engine.assets.museum as mroute
+
+;; Verify the generator use-closure digest is formed for cached hall scenes
+;; and reacts to scene spec / live_ground inputs.
+def str k1 = session.cache_key(mroute.park, true)
+def str k2 = session.cache_key(mroute.park, true)
+def str k3 = session.cache_key(mroute.park, false)
+def str k4 = session.cache_key(mroute.chamber, true)
+assert(k1.len > 16, "museum park cache_key is non-empty")
+assert(k1 == k2, "museum park cache_key is deterministic")
+assert(k1 != k3, "cache_key changes when live_ground toggles")
+assert(k1 != k4, "cache_key changes across different hall specs")
+print("HOT-SCENE-KEY-OK")
+NY
+}
+
+shape hot_reload_aot_partial_multimodule {
+  family "code/probes/runtime"
+  generator "regression"
+  features ["hot", "aot", "partial", "licm", "state"]
+  template ny-test-case
+  flags_matrix "--native-only"
+  expect compile_and_run
+  expect_stdout "HOT-RELOAD-AOT-OK"
+  source ny <<'NY'
+use core
+use core.os as os
+use core.str as str
+
+def str dir = "/tmp/ny_hot_aot_" + to_str(os.pid())
+os.shell("rm -rf " + dir + " && mkdir -p " + dir + "/mod_a")
+
+def str cwd = os.shell("pwd", false, true)
+def str ny_bin = os.env("NYTRIX_HOT_NY")
+def str rel_compiler = (ny_bin.len > 0 && os.file_exists(ny_bin)) ? ny_bin :
+   (os.file_exists("build/neon/ny-full") ? "build/neon/ny-full" : "build/release/ny-full")
+def str compiler = (rel_compiler.len > 0 && load8(rel_compiler, 0) == 47) ? rel_compiler : (cwd + "/" + rel_compiler)
+
+os.file_write(dir + "/mod_a.ny",
+   "module mod_a(get_val, get_state, bump_state)\n" +
+   "use core\n" +
+   "mut dict _state = {\"count\": 10, \"tag\": \"orig\"}\n" +
+   "fn get_val() int { 111 }\n" +
+   "fn get_state() dict { _state }\n" +
+   "fn bump_state(int d) int {\n" +
+   "   def int v = int(_state[\"count\"]) + d\n" +
+   "   _state[\"count\"] = v\n" +
+   "   v\n" +
+   "}\n")
+
+os.file_write(dir + "/mod_a/sub.ny",
+   "module mod_a.sub(sub_val)\nuse core\nfn sub_val() int { 10 }\n")
+
+def str main_src =
+   "use core\n" +
+   "use core.str as str\n" +
+   "use core.os as os\n" +
+   "use core.os.hot as hot\n" +
+   "use core.os.time (msleep)\n" +
+   "use mod_a as ma\n" +
+   "use mod_a.sub as ms\n" +
+   "mut dict app_state = {\"hooks\": 0, \"keep\": \"alive\"}\n" +
+   "hot.on_reload(fn() { app_state[\"hooks\"] = int(app_state[\"hooks\"]) + 1 }, \"t\")\n" +
+   "def str dir = \"" + dir + "\"\n" +
+   "fn wait_next(int want_reloads) int {\n" +
+   "   mut int i = 0\n" +
+   "   while i < 600 {\n" +
+   "      def int r = hot.step()\n" +
+   "      if r == 1 && hot.reloads() >= want_reloads { return 1 }\n" +
+   "      if r == -1 { return -1 }\n" +
+   "      msleep(25)\n" +
+   "      i += 1\n" +
+   "   }\n" +
+   "   0\n" +
+   "}\n" +
+   "assert(hot.active(), \"hot reload must be active\")\n" +
+   "assert(ma.get_val() == 111, \"initial get_val\")\n" +
+   "assert(ms.sub_val() == 10, \"initial sub_val\")\n" +
+   "assert(ma.bump_state(5) == 15, \"initial state\")\n" +
+   "mut int seen_v = 0\n" +
+   "mut int sw1 = 0\n" +
+   "mut int it = 0\n" +
+   "while it < 600 {\n" +
+   "   if it == 1 {\n" +
+   "      os.file_write(dir + \"/mod_a.ny\",\n" +
+   "         \"module mod_a(get_val, get_state, bump_state, added_fn)\\n\" +\n" +
+   "         \"use core\\n\" +\n" +
+   "         \"mut dict _state = {\\\"count\\\": 999, \\\"tag\\\": \\\"reset\\\"}\\n\" +\n" +
+   "         \"fn added_fn(int x) int { x * 3 + 1 }\\n\" +\n" +
+   "         \"fn get_val() int { added_fn(73) + 2 }\\n\" +\n" +
+   "         \"fn get_state() dict { _state }\\n\" +\n" +
+   "         \"fn bump_state(int d) int { def int v = int(_state[\\\"count\\\"]) + d _state[\\\"count\\\"] = v v }\\n\")\n" +
+   "   }\n" +
+   "   def int r = hot.step()\n" +
+   "   seen_v = ma.get_val()\n" +
+   "   if r == 1 { sw1 = 1 break }\n" +
+   "   if r == -1 { print(\"SW1-ERR\", hot.status()) break }\n" +
+   "   msleep(25)\n" +
+   "   it += 1\n" +
+   "}\n" +
+   "def str st1 = hot.status()\n" +
+   "assert(sw1 == 1, \"swap 1 ok: \" + st1)\n" +
+   "assert(seen_v == 222, \"loop observed updated value immediately (LICM barrier + added_fn)\")\n" +
+   "assert(str.find(st1, \"mod_a\") >= 0 && str.find(st1, \"(program)\") < 0, \"swap 1 was partial: \" + st1)\n" +
+   "assert(int(app_state[\"hooks\"]) == 1, \"hook fired once\")\n" +
+   "assert(int(ma.get_state()[\"count\"]) == 15 && ma.get_state()[\"tag\"] == \"orig\", \"module dict state survived swap 1\")\n" +
+   "assert(app_state[\"keep\"] == \"alive\", \"main dict state survived swap 1\")\n" +
+   "msleep(200)\n" +
+   "os.file_write(dir + \"/mod_a/sub.ny\", \"module mod_a.sub(sub_val)\\nuse core\\nfn sub_val() int { 77 }\\n\")\n" +
+   "os.file_write(dir + \"/mod_a.ny\",\n" +
+   "   \"module mod_a(get_val, get_state, bump_state, added_fn)\\n\" +\n" +
+   "   \"use core\\n\" +\n" +
+   "   \"mut dict _state = {\\\"count\\\": 888, \\\"tag\\\": \\\"reset2\\\"}\\n\" +\n" +
+   "   \"fn added_fn(int x) int { x * 4 + 2 }\\n\" +\n" +
+   "   \"fn get_val() int { added_fn(100) }\\n\" +\n" +
+   "   \"fn get_state() dict { _state }\\n\" +\n" +
+   "   \"fn bump_state(int d) int { def int v = int(_state[\\\"count\\\"]) + d _state[\\\"count\\\"] = v v }\\n\")\n" +
+   "def int sw2 = wait_next(2)\n" +
+   "def str st2 = hot.status()\n" +
+   "assert(sw2 == 1, \"swap 2 ok: \" + st2)\n" +
+   "assert(ma.get_val() == 402, \"swap 2 updated added_fn\")\n" +
+   "assert(ms.sub_val() == 77, \"swap 2 updated mod_a.sub without substring collision\")\n" +
+   "assert(int(app_state[\"hooks\"]) == 2, \"hook fired twice\")\n" +
+   "assert(int(ma.get_state()[\"count\"]) == 15 && ma.get_state()[\"tag\"] == \"orig\", \"module dict state survived swap 2\")\n" +
+   "msleep(200)\n" +
+   "os.file_write(dir + \"/mod_a.ny\", \"module mod_a(get_val)\\nfn get_val( {\\n\")\n" +
+   "def int sw3 = wait_next(3)\n" +
+   "assert(sw3 == -1, \"syntax error returns -1 without crashing\")\n" +
+   "assert(ma.get_val() == 402, \"old code stays live on failed build\")\n" +
+   "assert(int(ma.get_state()[\"count\"]) == 15, \"state intact on failed build\")\n" +
+   "msleep(200)\n" +
+   "os.file_write(dir + \"/mod_a.ny\",\n" +
+   "   \"module mod_a(get_val, get_state, bump_state, added_fn)\\n\" +\n" +
+   "   \"use core\\n\" +\n" +
+   "   \"mut dict _state = {\\\"count\\\": 777, \\\"tag\\\": \\\"reset3\\\"}\\n\" +\n" +
+   "   \"fn added_fn(int x) int { x * 5 }\\n\" +\n" +
+   "   \"fn get_val() int { added_fn(111) }\\n\" +\n" +
+   "   \"fn get_state() dict { _state }\\n\" +\n" +
+   "   \"fn bump_state(int d) int { def int v = int(_state[\\\"count\\\"]) + d _state[\\\"count\\\"] = v v }\\n\")\n" +
+   "def int sw4 = wait_next(3)\n" +
+   "assert(sw4 == 1, \"recovery swap ok: \" + hot.status())\n" +
+   "assert(ma.get_val() == 555, \"recovered get_val=555\")\n" +
+   "assert(int(ma.get_state()[\"count\"]) == 15, \"state survived error and recovery\")\n" +
+   "print(\"HOT-RELOAD-AOT-OK\")\n"
+os.file_write(dir + "/main.ny", main_src)
+
+def str clean_env = "env -u NYTRIX_HOT_EMIT -u NYTRIX_HOT_ONLY -u NYTRIX_MONO_IMPERATIVE -u NYTRIX_MONO_LIST_ARGS -u NYTRIX_EFFECT_REQUIRE_KNOWN -u NYTRIX_ALIAS_REQUIRE_KNOWN -u NYTRIX_RAW_INT_EXPR_FAST -u NYTRIX_RAW_INT_EXPR_FAST_OPS -u NYTRIX_PROVEN_INT_MOD_FAST -u NYTRIX_PROVEN_INT_BRANCH_FAST -u NYTRIX_PRINT_PROVEN_INT_FAST -u NYTRIX_PRINT_PROVEN_STR_FAST -u NYTRIX_SIMPLE_RAW_INT_CALL_FAST -u NYTRIX_STD_BUILTIN_OPS -u NYTRIX_OWNERSHIP -u NYTRIX_OWNERSHIP_STRICT -u NYTRIX_OWNERSHIP_CLEANUP -u NYTRIX_GC -u NYTRIX_RC_GC -u NYTRIX_ZERO_INIT -u NYTRIX_HEAP_POLICY "
+def str build_cmd = "cd " + dir + " && NYTRIX_AOT_CACHE=0 NYTRIX_JIT_CACHE=0 " + clean_env + compiler + " -O2 -o " + dir + "/app.bin " + dir + "/main.ny"
+def str build_out = os.shell(build_cmd + " 2>&1", false)
+assert(os.file_exists(dir + "/app.bin"), "AOT app.bin built: " + build_out)
+assert(os.file_exists(dir + "/app.bin.hotdeps"), "AOT app.bin.hotdeps persisted for first-edit partial reload")
+
+def str argv_enc = compiler + "\x1f-O2\x1f" + dir + "/main.ny"
+def str run_cmd = "cd " + dir + " && " + clean_env + "NYTRIX_HOT_ROOT=" + dir + " NYTRIX_HOT_NY=" + compiler + " NYTRIX_HOT_ARGV='" + argv_enc + "' " + dir + "/app.bin 2>&1"
+def str run_out = os.shell(run_cmd, false)
+os.shell("rm -rf " + dir)
+assert(str.find(run_out, "HOT-RELOAD-AOT-OK") >= 0, "AOT hot-reload E2E failed:\n" + run_out)
+print("HOT-RELOAD-AOT-OK")
+NY
+}

@@ -118,7 +118,7 @@ shape x509_name_constraints_dns_ip_email {
   source ny <<'NY'
 use core
 use core.math.bin (str_to_bytes)
-use core.os.net.x509 (_x_constraints_allow, _x_nonself_issued_ca_below,
+use core.os.net.x509 (_x_constraints_allow, _x_dn_prefix_match, _x_nonself_issued_ca_below,
    _x_path_constraints_allow, _x_email_in_subtree, x509_der_tlv, _x_subject_emails)
 
 fn name_tlv(int tag, any content) list<int> {
@@ -167,6 +167,32 @@ assert(!_x_email_in_subtree(str_to_bytes("example.com"),str_to_bytes("alice@sub.
 assert(_x_email_in_subtree(str_to_bytes(".example.com"),str_to_bytes("alice@sub.example.com")) &&
    !_x_email_in_subtree(str_to_bytes(".example.com"),str_to_bytes("alice@example.com")),
    "leading-dot email-domain constraint matches subdomains only")
+fn dn_atv(int oid_tail,int value_tag,str value) list<int> {
+   name_tlv(48,name_tlv(6,[85,4,oid_tail])+name_tlv(value_tag,str_to_bytes(value)))
+}
+def dn_base_rdn=name_tlv(49,dn_atv(3,19,"Example Corp"))
+def dn_base=name_tlv(48,dn_base_rdn)
+def dn_child_rdn=name_tlv(49,dn_atv(3,12," example   corp "))
+def dn_child=name_tlv(48,dn_child_rdn+name_tlv(49,dn_atv(10,19,"Research")))
+assert(_x_dn_prefix_match(dn_child,dn_base),
+   "directoryName subtree matches a case/space-normalized DirectoryString prefix")
+def dn_reordered_base=name_tlv(48,name_tlv(49,dn_atv(3,19,"Example")+dn_atv(10,19,"Research")))
+def dn_reordered_child=name_tlv(48,name_tlv(49,dn_atv(10,19,"Research")+dn_atv(3,19,"Example")))
+assert(_x_dn_prefix_match(dn_reordered_child,dn_reordered_base),
+   "directoryName RDN matching is independent of AVA order")
+assert(!_x_dn_prefix_match(dn_base,dn_child),"a longer directoryName base cannot match a shorter subject")
+def dn_wrong=name_tlv(48,name_tlv(49,dn_atv(3,19,"Other Corp")))
+def dn_ca={"name_constraints":{"permitted_directory":[dn_base],"excluded_directory":[]}}
+assert(_x_constraints_allow(dn_ca,{"subject":dn_child}),"permitted directoryName subtree accepts the subject DN")
+assert(!_x_constraints_allow(dn_ca,{"subject":dn_wrong}),"permitted directoryName subtree rejects a different subject DN")
+def dn_excluded_ca={"name_constraints":{"permitted_directory":[],"excluded_directory":[dn_base]}}
+assert(!_x_constraints_allow(dn_excluded_ca,{"subject":dn_child}),"excluded directoryName subtree rejects the subject DN")
+assert(!_x_constraints_allow(dn_ca,{"subject":dn_base,"san_directory_names":[dn_wrong]}),
+   "every directoryName SAN must also satisfy the permitted subtree")
+def unknown_dn_base=name_tlv(48,name_tlv(49,name_tlv(6,[42,3])+name_tlv(19,str_to_bytes("A"))))
+def unknown_dn_child=name_tlv(48,name_tlv(49,name_tlv(6,[42,3])+name_tlv(12,str_to_bytes("a"))))
+assert(!_x_dn_prefix_match(unknown_dn_child,unknown_dn_base),
+   "unknown matching rules do not normalize different ASN.1 string encodings")
 def leaf={"is_ca":false,"subject":[1],"issuer":[2]}
 def intermediate={"is_ca":true,"subject":[3],"issuer":[4]}
 def rollover={"is_ca":true,"subject":[5],"issuer":[5]}
@@ -184,7 +210,7 @@ shape x509_name_constraints_der_parsing {
   source ny <<'NY'
 use core
 use core.math.bin (str_to_bytes)
-use core.os.net.x509 (_x_extensions)
+use core.os.net.x509 (_x_extensions, _x_constraints_allow)
 
 fn tlv(int tag, any content) list<int> {
    [tag,content.len]+content
@@ -218,10 +244,35 @@ def unsupported_nc_exts=tlv(48,unsupported_nc_ext)
 assert(!_x_extensions(unsupported_nc_exts,{"ok":true,"off":0,"next":unsupported_nc_exts.len},
    {"ok":true,"is_ca":true}).get("ok",false),
    "unsupported critical GeneralName constraints fail closed")
+def non_ia5_email=tlv(129,[97,64,255])
+def non_ia5_nc=tlv(48,tlv(160,tlv(48,non_ia5_email)))
+def non_ia5_nc_ext=tlv(48,oid+critical+tlv(4,non_ia5_nc))
+def non_ia5_nc_exts=tlv(48,non_ia5_nc_ext)
+assert(!_x_extensions(non_ia5_nc_exts,{"ok":true,"off":0,"next":non_ia5_nc_exts.len},
+   {"ok":true,"is_ca":true}).get("ok",false),
+   "rfc822Name constraints reject bytes outside IA5")
+def non_ia5_uri=tlv(48,san_oid+critical+tlv(4,tlv(48,tlv(134,[104,116,116,112,58,47,47,255]))))
+def non_ia5_uri_exts=tlv(48,non_ia5_uri)
+assert(!_x_extensions(non_ia5_uri_exts,{"ok":true,"off":0,"next":non_ia5_uri_exts.len},{"ok":true})["ok"],
+   "uniformResourceIdentifier SAN rejects bytes outside IA5")
 def constraints=cert["name_constraints"]
 assert_eq(constraints["permitted_dns"].len,1,"permitted DNS subtree recorded")
 assert_eq(constraints["excluded_ip"].len,1,"excluded IP subtree recorded")
 assert_eq(constraints["excluded_ip"][0].len,8,"IPv4 address and mask retained")
+def leading_dot_dns=tlv(130,str_to_bytes(".example.com"))
+def leading_dot_nc=tlv(48,tlv(160,tlv(48,leading_dot_dns)))
+def leading_dot_ext=tlv(48,oid+critical+tlv(4,leading_dot_nc))
+def leading_dot_exts=tlv(48,leading_dot_ext)
+assert(!_x_extensions(leading_dot_exts,{"ok":true,"off":0,"next":leading_dot_exts.len},{"ok":true,"is_ca":true}).get("ok",false),
+   "DER parser rejects a leading-dot dNSName constraint; that syntax belongs to URI and email constraints")
+def directory_name=tlv(48,tlv(49,tlv(48,tlv(6,[85,4,3])+tlv(19,str_to_bytes("Example Corp")))))
+def directory_subtree=tlv(48,tlv(164,directory_name))
+def directory_nc=tlv(48,tlv(160,directory_subtree))
+def directory_nc_ext=tlv(48,oid+critical+tlv(4,directory_nc))
+def directory_nc_exts=tlv(48,directory_nc_ext)
+def directory_cert=_x_extensions(directory_nc_exts,{"ok":true,"off":0,"next":directory_nc_exts.len},{"ok":true,"is_ca":true})
+assert(directory_cert.get("ok",false)&&directory_cert["name_constraints"]["permitted_directory"].len==1,
+   "critical directoryName subtree parses and is retained")
 ;; Unknown critical extensions are rejected during certificate parsing.
 def unknown_oid=tlv(6,[42,3])
 def unknown_ext=tlv(48,unknown_oid+critical+tlv(4,[5,0]))
@@ -255,6 +306,13 @@ assert(!_x_extensions(ku_empty_exts,{"ok":true,"off":0,"next":ku_empty_exts.len}
    "empty KeyUsage bit list is rejected")
 ;; Supported SANs may not be silently truncated at the storage bound.
 def san_oid=tlv(6,[85,29,17])
+def san_dn_name=tlv(48,tlv(49,tlv(48,tlv(6,[85,4,3])+tlv(19,str_to_bytes("SAN Directory")))))
+def san_dn_seq=tlv(48,tlv(164,san_dn_name))
+def san_dn_ext=tlv(48,san_oid+tlv(4,san_dn_seq))
+def san_dn_exts=tlv(48,san_dn_ext)
+def parsed_san_dn=_x_extensions(san_dn_exts,{"ok":true,"off":0,"next":san_dn_exts.len},{"ok":true})
+assert(parsed_san_dn.get("ok",false)&&parsed_san_dn.get("san_directory_names",[]).len==1,
+   "directoryName SAN is retained for name-constraint matching")
 mut san_many=[]
 mut san_i=0
 while san_i<33 {
@@ -288,6 +346,24 @@ def san_invalid_ext=tlv(48,san_oid+critical+tlv(4,san_invalid_seq))
 def san_invalid_exts=tlv(48,san_invalid_ext)
 assert(!_x_extensions(san_invalid_exts,{"ok":true,"off":0,"next":san_invalid_exts.len},{"ok":true})["ok"],
    "invalid GeneralName tag is rejected")
+def san_bad_ip_len_ext=tlv(48,san_oid+critical+tlv(4,tlv(48,tlv(135,[127,0,0]))))
+def san_bad_ip_len_exts=tlv(48,san_bad_ip_len_ext)
+assert(!_x_extensions(san_bad_ip_len_exts,{"ok":true,"off":0,"next":san_bad_ip_len_exts.len},{"ok":true})["ok"],
+   "iPAddress SAN rejects lengths other than IPv4 or IPv6")
+def san_v4_ext=tlv(48,san_oid+critical+tlv(4,tlv(48,tlv(135,[127,0,0,1]))))
+def san_v4_exts=tlv(48,san_v4_ext)
+def san_v4_parsed=_x_extensions(san_v4_exts,{"ok":true,"off":0,"next":san_v4_exts.len},{"ok":true})
+assert(san_v4_parsed["ok"] && san_v4_parsed["san_ip"]==[[127,0,0,1]],
+   "four-byte iPAddress SAN remains accepted")
+def san_v6_ext=tlv(48,san_oid+critical+tlv(4,tlv(48,tlv(135,[32,1,13,184,0,0,0,0,0,0,0,0,0,0,0,1]))))
+def san_v6_exts=tlv(48,san_v6_ext)
+def san_v6_parsed=_x_extensions(san_v6_exts,{"ok":true,"off":0,"next":san_v6_exts.len},{"ok":true})
+assert(san_v6_parsed["ok"] && san_v6_parsed["san_ip"].get(0,[]).len==16,
+   "sixteen-byte iPAddress SAN remains accepted")
+def san_bad_email_ext=tlv(48,san_oid+critical+tlv(4,tlv(48,tlv(129,[97,64,255]))))
+def san_bad_email_exts=tlv(48,san_bad_email_ext)
+assert(!_x_extensions(san_bad_email_exts,{"ok":true,"off":0,"next":san_bad_email_exts.len},{"ok":true})["ok"],
+   "rfc822Name SAN rejects bytes outside IA5")
 ;; A recognized critical BasicConstraints extension must be consumed fully,
 ;; and pathLenConstraint is only valid when cA is TRUE.
 def bc_oid=tlv(6,[85,29,19])
@@ -390,11 +466,9 @@ def sha1_ecdsa=[42,134,72,206,61,4,1]
 def md5_alg=classify(signature_algorithm(md5_rsa,tlv(5,[])))
 def sha1_alg=classify(signature_algorithm(sha1_rsa,tlv(5,[])))
 def sha1_ecdsa_alg=classify(signature_algorithm(sha1_ecdsa,[]))
-assert_eq(md5_alg,"weak","MD5 signature marked non-verifiable")
-assert_eq(sha1_alg,"weak","SHA-1 RSA signature marked non-verifiable")
-assert_eq(sha1_ecdsa_alg,"weak","SHA-1 ECDSA signature marked non-verifiable")
-assert(!_x_verify_sig({"pubkey":{"alg":"rsa"}}, {"sig_alg":sha1_alg,"sig":[],"tbs":[]}),
-   "weak certificate signature cannot verify a chain edge")
+assert_eq(md5_alg,"","MD5 signature algorithm rejected during certificate parsing")
+assert_eq(sha1_alg,"","SHA-1 RSA signature algorithm rejected during certificate parsing")
+assert_eq(sha1_ecdsa_alg,"","SHA-1 ECDSA signature algorithm rejected during certificate parsing")
 print("X509-SIGNATURE-ALGORITHM-OK")
 NY
   expect_message "X509-SIGNATURE-ALGORITHM-OK"
@@ -459,19 +533,36 @@ shape x509_root_store_file_dir_and_cache {
 use core
 use core.os
 use core.os.fs (make_dir)
-use core.math.bin (bytes_to_hex)
+use core.math.bin (bytes_to_hex, bytes_to_base64)
 use core.os.net.x509 (x509_load_roots, x509_load_system_roots, x509_reset_system_roots,
-   x509_root_index)
+   x509_root_index, x509_pem_certificates, x509_parse_der)
 
 ;; Borrow one real certificate from the host bundle so parsing is exercised
 ;; end to end; hosts without a bundle have nothing to load.
 mut pem = ""
 match file_read("/etc/ssl/certs/ca-certificates.crt") {
    ok(text) -> {
-      def begin = text.find("-----BEGIN CERTIFICATE-----")
-      def tail = "-----END CERTIFICATE-----"
-      def stop = text.find(tail)
-      if begin >= 0 && stop > begin { pem = slice(text, begin, stop + tail.len, 1) + "\n" }
+      ;; SHA-1-signed roots are now rejected at parse time. Select the first
+      ;; certificate in this bundle that satisfies the current parser policy.
+      def certificates=x509_pem_certificates(text)
+      mut selected=[]
+      mut i=0
+      while i<certificates.len && selected.len==0 {
+         def candidate=x509_parse_der(certificates.get(i,[]))
+         if candidate.get("ok",false) { selected=certificates.get(i,[]) }
+         i+=1
+      }
+      if selected.len>0 {
+         def encoded=bytes_to_base64(selected)
+         mut off=0
+         pem="-----BEGIN CERTIFICATE-----\n"
+         while off<encoded.len {
+            def end=min(off+64,encoded.len)
+            pem+=slice(encoded,off,end)+"\n"
+            off=end
+         }
+         pem+="-----END CERTIFICATE-----\n"
+      }
    }
    err(_) -> {}
 }
@@ -628,8 +719,8 @@ while chain_case_index<chain_cases.len {
    chain_case_index+=1
 }
 ;; Compare the same supported RFC 5280 server corpus through Go's verifier.
-;; CRL, explicit depth, unsupported per-call algorithm policy and distinct
-;; WebPKI profile inputs are excluded by the exact selection below.
+;; CRL, explicit depth, unsupported per-call algorithm policy and one
+;; unsupported NameConstraints DN case are excluded by the exact selection.
 fn differential_time(any raw,int fallback) int {
    if type(raw)!="str" { return fallback }
    def s=to_str(raw)
@@ -657,6 +748,18 @@ fn go_x509_difference_policy(str case_id) str {
       return "Go marks this self-issued NameConstraints case as a known TODO; Ny follows the corpus success"
    }
    if startswith(case_id,"webpki::forbidden-") { return "Ny applies WebPKI key-strength policy; Go x509.Verify does not" }
+   if case_id=="webpki::aki::root-with-aki-missing-keyidentifier" {
+      return "Ny rejects this incomplete root authority-key-identifier form; Go accepts the supplied trust anchor"
+   }
+   if case_id=="webpki::nc::permitted-dns-match-noncritical" {
+      return "Ny requires critical NameConstraints as RFC 5280 specifies; Go accepts the noncritical form"
+   }
+   if case_id=="webpki::nc::nc-permits-dns-san-pattern" {
+      return "Ny rejects a wildcard SAN under NameConstraints because the constrained identity set is ambiguous"
+   }
+   if case_id=="webpki::san::public-suffix-wildcard-san" {
+      return "Ny rejects wildcard DNS SAN matching; Go accepts this corpus hostname"
+   }
    if startswith(case_id,"pathological::nc-dos-") { return "Go rejects quadratic NameConstraints work; Ny completes its bounded input" }
    if startswith(case_id,"rfc5280::aki::") || startswith(case_id,"rfc5280::ski::") {
       return "Ny requires stricter AKI/SKI validity; Go treats these identifiers as optional or ordering hints"
@@ -693,13 +796,11 @@ while limbo_index<limbo_cases.len {
    def depth_limited=case_id=="pathlen::max-chain-depth-0" || case_id=="pathlen::max-chain-depth-0-exhausted" ||
       case_id=="pathlen::max-chain-depth-1" || case_id=="pathlen::max-chain-depth-1-exhausted" ||
       case_id=="pathlen::max-chain-depth-1-self-issued" || case_id=="pathological::intermediate-cycle-distinct-cas-max-depth"
-   def webpki_key_policy=startswith(case_id,"webpki::forbidden-")
    def eku=tc.get("extended_key_usage",[])
    def purpose=eku==["serverAuth"]?"tls_server":"any"
-   def supported=presented.len+1<=8 && tc.get("crls",[]).len==0 && !depth_limited && name!=0 &&
-      case_id!="rfc5280::nc::permitted-dn-match" && tc.get("key_usage",[]).len==0 &&
-      (eku.len==0 || purpose=="tls_server") && tc.get("signature_algorithms",[]).len==0 &&
-      (!startswith(case_id,"webpki::") || webpki_key_policy)
+   def supported=presented.len+1<=8 && tc.get("crls",[]).len==0 && !depth_limited &&
+      (name!=0 || case_id=="rfc5280::nc::permitted-dn-match") && tc.get("key_usage",[]).len==0 &&
+      (eku.len==0 || purpose=="tls_server") && tc.get("signature_algorithms",[]).len==0
    if !supported { limbo_skipped+=1 }
    else {
       mut chain_pem=to_str(tc.get("peer_certificate",""))+"\n"
@@ -719,7 +820,7 @@ while limbo_index<limbo_cases.len {
       mut ny_roots=[]
       j=0
       while j<root_ders.len { def item=x509_parse_der(root_ders.get(j,[])) if !item.get("ok",false) { parsed_ok=false } ny_roots=ny_roots.append(item) j+=1 }
-      def host=to_str(name.get("value",""))
+      def host=name==0?"":to_str(name.get("value",""))
       def check_time=differential_time(tc.get("validation_time",0),now)
       assert(check_time>=0,"parse x509-limbo validation time for "+case_id)
       mut ny_ok=false
@@ -740,7 +841,7 @@ while limbo_index<limbo_cases.len {
    }
    limbo_index+=1
 }
-assert(limbo_checked==126 && limbo_skipped==82,"Go differential covers every supported x509-limbo server case")
+assert(limbo_checked==173 && limbo_skipped==35,"Go differential covers every supported x509-limbo server case")
 mut untriaged=0
 mut difference_index=0
 while difference_index<limbo_disagreements.len {

@@ -5,6 +5,8 @@
 ;; - core.os.render.viewer.scene
 module core.os.render.viewer.engine.ui.inspector(TAB_ITEMS, COUNTER_PROPS, draw_body, compact_tabs, scene_context, camera_context, material_context)
 use core
+use core.os.render.viewer.engine.world.practice as tuning
+use core.os.render.viewer.environment.weather as weather
 use core.os.render.viewer.engine.editor.preview as preview
 use core.os.render.viewer.engine.editor.inspect.distance as detail
 use core.os.render.viewer.geometry.snapping as grid
@@ -202,6 +204,7 @@ fn _numeric3(str idp, str title, f64 x, f64 y, f64 z, f64 speed, f64 lo, f64 hi,
       def values=[x,y,z]
       def font=gui._numeric_font(gui._font_body())
       mut value_w=gui._text_fit_width(font,"-99.000")
+      mut bool large=false
       for value in values { value_w=max(value_w,gui._text_fit_width(font,gui._fmt_fixed(float(value),3))) }
       def cell_w=value_w+21.0*scale
       def label_w=max(54.0*scale,gui._text_fit_width(gui._font_body(),title)+2.0)
@@ -1143,12 +1146,16 @@ fn _object_transform_tab(any state) dict {
    def row_w=gui.remaining_w()
    def font=gui._numeric_font(gui._font_body())
    mut value_w=gui._text_fit_width(font,"-99.000")
+   mut bool large=false
    for value in [tx0,ty0,tz0,rx0,ry0,rz0,sx0,sy0,sz0] {
-      if float(value)<=-99.999 || float(value)>=999.999 { value_w=max(value_w,gui._text_fit_width(font,gui._fmt_fixed(float(value),3))) }
+      if float(value)<=-99.999 || float(value)>=999.999 { large=true value_w=max(value_w,gui._text_fit_width(font,gui._fmt_fixed(float(value),3))) }
    }
-   def axis_w=value_w+(gui.dense() ? 21.0 : 28.0)*scale
+   ;; The mock and a newly opened window may have no measured font yet.
+   ;; Bound the fallback width for the short XYZ values in a dense dock.
+   def bool dense_axes=compact && gui.dense() && !large
+   def axis_w=dense_axes ? min(value_w,41.0*scale)+21.0*scale : value_w+(gui.dense() ? 21.0 : 28.0)*scale
    def gutter=gui._text_fit_width(gui._font_body(),"Rotation (°)")+8.0*scale
-   def rotation=row_w>=gutter+3.0*axis_w+6.0*scale ? "Rotation (°)" : "Rot (°)"
+   def rotation=!dense_axes && row_w>=gutter+3.0*axis_w+6.0*scale ? "Rotation (°)" : "Rot (°)"
    def label_w=max(gui._text_fit_width(gui._font_body(),"Position"),gui._text_fit_width(gui._font_body(),rotation))+8.0*scale
    mut int field_mode=0
    if row_w>=3.0*axis_w+4.0*scale { field_mode=1 }
@@ -1582,6 +1589,15 @@ fn _env_tab(any state) dict {
          def overcast=gui.checkbox("studio_overcast",compact_pair ? "Overcast" : "Overcast environment",lighting.overcast)
          if compact_pair { gui.tooltip("Use constant irradiance for the environment probes.") }
          if lighting.set_overcast(overcast) { st["lighting_changed"]=true }
+      }
+      if !_studio_gl(st) && _studio_lighting_supported(st) && _group_header("inspect_clouds","Volumetric sky · Auto",false,compact) {
+         def cover=gui.slider_float("sky_cover","Cloud cover",weather.coverage(),0.0,1.0)
+         def speed=gui.slider_float("sky_wind","Wind speed",weather.speed(),0.0,4.0)
+         def evolve=gui.checkbox("sky_evolve","Evolving weather",weather.evolving())
+         if weather.configure(cover,speed,evolve) { st["lighting_changed"]=true }
+         if gui.button("sky_reset","Reset weather",gui.remaining_w()) {
+            if weather.configure(0.36,1.0,true) { st["lighting_changed"]=true }
+         }
       }
       if !compact || _group_header("inspect_env_mode","Environment resources",false,true) {
          def gap=4.0*gui.scale()
@@ -2080,6 +2096,42 @@ fn _motor_panel(dict scene,dict sim,bool compact=false) {
    }
 }
 
+fn _practice_controls(dict sim) {
+   if !_group_header("practice_controls","Museum · movement and range",false,true) { return }
+   def body=sim.get("player",{})
+   if body.contains("x") {
+      def f64 vx=float(body["vx"]),vz=float(body["vz"])
+      _context_row("Speed (m/s)",float(int(sqrt(vx*vx+vz*vz)*10.0))/10.0)
+      _context_row("Water depth (m)",float(int(float(body.get("water_depth",0.0))*10.0))/10.0)
+      _context_row("Targets hit",sim.get("drill",{}).get("score",0))
+   }
+   def rise=gui.checkbox("practice_rise","Automatic get-up",tuning.auto_rise)
+   def health=gui.checkbox("practice_health","Always show health",tuning.always_health)
+   def rest=gui.slider_float("practice_rest","Rest before rising (s)",tuning.rest_time,0.25,3.0)
+   def delay=gui.slider_float("practice_target","Target reset (s)",tuning.reset_delay,1.0,15.0)
+   def swim=gui.slider_float("practice_swim","Swim speed multiplier",tuning.swim_speed,0.5,2.0)
+   def wall=gui.slider_float("practice_wall","Wall run (s)",tuning.wall_time,0.5,3.0)
+   def zoom=gui.slider_float("practice_zoom","Relay magnification",tuning.scope_zoom,1.0,4.0)
+   def ridge=gui.slider_float("practice_ridge","Ridge magnification",tuning.ridge_zoom,2.0,8.0)
+   def hook=gui.slider_float("practice_hook","Grapple range (m)",tuning.hook_range,5.0,150.0)
+   def gain=gui.slider_float("practice_gain","Museum volume",tuning.mix_gain,0.0,1.0)
+   def density=gui.slider_float("practice_density","Lab emissions",tuning.fx_scale,0.0,1.5)
+   tuning.configure(rise,health,rest,delay,swim,wall,zoom,ridge,hook,gain,density)
+   tuning.fps_configure(gui.checkbox("practice_fps","Frame-rate counter",tuning.show_fps))
+   tuning.compass_configure(gui.checkbox("practice_compass","Compass",tuning.show_compass))
+   tuning.sentries_configure(gui.checkbox("practice_sentries","Sentries fire at you",tuning.sentries))
+   gui.text_colored("Gamepad","text_dim")
+   def look=gui.slider_float("pad_look","Look speed (deg/s)",tuning.pad_look,80.0,400.0)
+   def curve=gui.slider_float("pad_curve","Look curve",tuning.pad_curve,1.0,3.0)
+   def boost=gui.slider_float("pad_boost","Turn boost at full tilt",tuning.pad_boost,0.0,1.0)
+   def ads=gui.slider_float("pad_ads","Speed down the sights",tuning.pad_ads,0.25,1.0)
+   def invert=gui.checkbox("pad_invert","Invert vertical look",tuning.pad_invert)
+   tuning.pad_configure(look,curve,boost,ads,invert)
+   def rumble=gui.slider_float("pad_rumble","Rumble strength",tuning.pad_rumble,0.0,2.0)
+   tuning.rumble_configure(rumble,gui.checkbox("pad_triggers","Adaptive triggers (DualSense)",tuning.pad_triggers))
+   if gui.button("practice_defaults","Reset practice settings",gui.remaining_w()) { tuning.reset() }
+}
+
 fn _physics_tab(dict st) dict {
    if bool(st.get("visibility_locked",false)) {
       gui.text_colored("Show all parts to use physics.","text_dim")
@@ -2092,6 +2144,7 @@ fn _physics_tab(dict st) dict {
       gui.text("Load a glTF scene to simulate.")
       return st
    }
+   if scene.get("practice",false) { _practice_controls(sim) }
    mut cmd = ""
    if compact {
       def status=sim.get("recording",false) ? "Recording" : sim.get("playing",false) ? "Playing" : sim.get("world",0) || sim.get("edit_world",0) ? "Paused" : "Ready"
@@ -2155,7 +2208,23 @@ fn _physics_tab(dict st) dict {
    def walk = bool(sim.get("walk", false))
    def view = int(sim.get("debug", 0))
    if !compact || _group_header("inspect_physics_display",walk || view!=0 ? "Display & navigation · active" : "Display & navigation",false,true) {
-      if gui.checkbox("sim_walk", "Walk camera", walk) != walk { cmd = walk ? "fly" : "walk" }
+      def int side=int(sim.get("shoulder",0))
+      if gui.checkbox("sim_walk","Walk camera",walk)!=walk { cmd=walk ? "fly" : "walk" }
+      if walk {
+         def int mode=side==0 ? 0 : (side>0 ? 1 : 2)
+         def int camera=gui.combo_box("sim_shoulder","View",["First person","Right shoulder","Left shoulder"],mode)
+         if camera!=mode { cmd=["walk","follow","left"][camera] }
+         gui.text_colored("WASD move · Shift run","text_dim")
+         gui.text_colored("Space jump / mantle","text_dim")
+         gui.text_colored("Ctrl crouch · C prone · Z roll","text_dim")
+         gui.text_colored("RMB aim · Q / E lean","text_dim")
+         def player=sim.get("player",{})
+         if player.contains("ground") {
+            _prop("Contact",float(player["mantle"])>0.0 ? "Mantle" : player["low"] ? "Prone" : float(player.get("roll",0.0))>0.0 ? "Roll" : player.get("duck",false) ? "Crouched" : player["ground"] ? "Grounded" : (float(player["vy"])>0.0 ? "Jump" : "Falling"))
+            _prop("Steps",to_str(player["steps"]))
+            if gui.button("sim_kick","Preview recoil",gui.remaining_w()) { cmd="kick" }
+         }
+      }
       def next = gui.combo_box("sim_debug", "Display", ["Off", "Colliders", "BVH / SDF"], view)
       if next != view { cmd = next == 0 ? "hide" : next == 1 ? "colliders" : "bvh" }
    }

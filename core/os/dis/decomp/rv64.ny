@@ -6,13 +6,15 @@
 ;; "alu"/"madd"/"div"/"shv" carry a trailing sx32? flag (W-form results are sign-extended to 64 bits).
 ;; Register ids (shared with a64): 0..7 = a0..a7, 8..16 temporaries, 18..28 s1..s11, 29 s0/fp, 30 ra, 31 zero, 32 sp.
 module core.os.dis.decomp.rv64(decode, rows, size_at)
-
 use core
 use core.str as str
 
 fn _f(int w, int hi, int lo) int { (w >> lo) & ((1 << (hi - lo + 1)) - 1) }
+
 fn _bit(int w, int n) int { (w >> n) & 1 }
+
 fn _sx(int v, int bits) int { (v & (1 << (bits - 1))) != 0 ? v - (1 << bits) : v }
+
 fn _hex(int n) str { n < 0 ? "-0x" + str.to_hex(0 - n, 0) : "0x" + str.to_hex(n, 0) }
 
 ;; raw x-register number to the shared register id
@@ -46,11 +48,15 @@ fn size_at(any data, int off) int {
 
 ;; ---------------------------------------------------------------- compressed expansion
 fn _r_(int op, int f3, int f7, int rd, int rs1, int rs2) int { op | (rd << 7) | (f3 << 12) | (rs1 << 15) | (rs2 << 20) | (f7 << 25) }
+
 fn _i_(int op, int f3, int rd, int rs1, int imm) int { op | (rd << 7) | (f3 << 12) | (rs1 << 15) | ((imm & 0xfff) << 20) }
+
 fn _s_(int op, int f3, int rs1, int rs2, int imm) int { op | ((imm & 31) << 7) | (f3 << 12) | (rs1 << 15) | (rs2 << 20) | (((imm >> 5) & 127) << 25) }
+
 fn _b_(int f3, int rs1, int rs2, int imm) int {
    0x63 | (((imm >> 11) & 1) << 7) | (((imm >> 1) & 15) << 8) | (f3 << 12) | (rs1 << 15) | (rs2 << 20) | (((imm >> 5) & 63) << 25) | (((imm >> 12) & 1) << 31)
 }
+
 fn _j_(int rd, int imm) int {
    0x6f | (rd << 7) | (((imm >> 12) & 255) << 12) | (((imm >> 11) & 1) << 20) | (((imm >> 1) & 1023) << 21) | (((imm >> 20) & 1) << 31)
 }

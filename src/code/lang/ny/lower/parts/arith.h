@@ -155,6 +155,9 @@ static bool nyr_index_read_is_proven_scalar(nyr_builder_t *b, const expr_t *e) {
       !e->as.index.target->as.ident.name)
     return false;
   const char *name = e->as.index.target->as.ident.name;
+  const char *source_file = e->as.index.target->tok.filename
+                                ? e->as.index.target->tok.filename
+                                : e->tok.filename;
   if (nyr_index_of_typed_global_int_list(b, e))
     return true;
   /*
@@ -165,18 +168,24 @@ static bool nyr_index_read_is_proven_scalar(nyr_builder_t *b, const expr_t *e) {
    */
   if (nyr_index_of_promoted_top_mut(b, e))
     return true;
-  if (!nyr_has_mutable_top_var_in_prog(b, b->prog, name)) {
-    const expr_t *tuple = nyr_find_top_level_value(b, name);
-    bool raw_int_tuple =
-        tuple && tuple->kind == NY_E_TUPLE && tuple->as.list_like.len > 0;
-    for (size_t i = 0; raw_int_tuple && i < tuple->as.list_like.len; ++i) {
-      const expr_t *element = tuple->as.list_like.data[i];
-      raw_int_tuple = element && element->kind == NY_E_LITERAL &&
-                      element->as.literal.kind == NY_LIT_INT &&
-                      element->tok.kind != NY_T_NIL;
+  bool raw_int_global_literal = false;
+  if (!nyr_has_mutable_top_var_in_source(b, b->prog, name, source_file)) {
+    const expr_t *global = (source_file && b->prog)
+                               ? nyr_find_top_level_value_in_source(
+                                     b, name, source_file)
+                               : NULL;
+    if (!global)
+      global = nyr_find_top_level_value(b, name);
+    bool raw_int_global =
+        global && (global->kind == NY_E_TUPLE || global->kind == NY_E_LIST) &&
+        global->as.list_like.len > 0;
+    for (size_t i = 0; raw_int_global && i < global->as.list_like.len; ++i) {
+      const expr_t *element = global->as.list_like.data[i];
+      raw_int_global = element && element->kind == NY_E_LITERAL &&
+                       element->as.literal.kind == NY_LIT_INT &&
+                       element->tok.kind != NY_T_NIL;
     }
-    if (raw_int_tuple)
-      return true;
+    raw_int_global_literal = raw_int_global;
   }
   const nyr_local_t *seq = nyr_find_local_nearest(b, name);
   if (seq) {
@@ -190,9 +199,15 @@ static bool nyr_index_read_is_proven_scalar(nyr_builder_t *b, const expr_t *e) {
      * reads are raw machine words, and decoding them again halves every
      * odd element.  Heap-backed globals (zeros(n), append chains) keep their
      * dynamic accessor and stay decoded. */
-    if (b->prog && nyr_has_mutable_top_var_in_prog(b, b->prog, name))
+    if (b->prog &&
+        nyr_has_mutable_top_var_in_source(b, b->prog, name, source_file))
       return false;
-    const expr_t *ginit = nyr_find_top_level_value(b, name);
+    const expr_t *ginit = (source_file && b->prog)
+                              ? nyr_find_top_level_value_in_source(
+                                    b, name, source_file)
+                              : NULL;
+    if (!ginit)
+      ginit = nyr_find_top_level_value(b, name);
     if (!ginit || (ginit->kind != NY_E_LIST && ginit->kind != NY_E_TUPLE))
       return false;
     if (ginit->kind == NY_E_TUPLE) {
@@ -208,7 +223,8 @@ static bool nyr_index_read_is_proven_scalar(nyr_builder_t *b, const expr_t *e) {
     }
   }
   const char *elem = nyr_expr_type_name(b, e);
-  return elem && strcmp(elem, "int") == 0;
+  return raw_int_global_literal ||
+         (elem && strcmp(elem, "int") == 0);
 }
 
 /*
@@ -1264,6 +1280,24 @@ scalar_multiply:
       const char *decl = sequence->type_name;
       bool explicit_float = decl && (strstr(decl, "<f32>") != NULL ||
                                      strstr(decl, "<f64>") != NULL);
+      /* A float literal or a declared f64 local on the other side makes the
+       * operation float whatever the element holds: resetting it decoded
+       * `b[0]+1.0` through rt_any_to_i64 and gave 27 for 26.5. */
+      const expr_t *peer = operands[1 - oi];
+      if (peer && peer->kind == NY_E_UNARY && peer->as.unary.op &&
+          (strcmp(peer->as.unary.op, "-") == 0 ||
+           strcmp(peer->as.unary.op, "+") == 0))
+        peer = peer->as.unary.right;
+      bool float_peer = false;
+      if (peer && peer->kind == NY_E_LITERAL &&
+          peer->as.literal.kind == NY_LIT_FLOAT)
+        float_peer = true;
+      else if (peer && peer->kind == NY_E_IDENT && peer->as.ident.name) {
+        const nyr_local_t *pl = nyr_find_local_nearest(b, peer->as.ident.name);
+        float_peer = pl && pl->is_f64 && !pl->is_any;
+      }
+      if (float_peer)
+        continue;
       if (!explicit_float && (sequence->is_list || sequence->is_any) &&
           !inherited_f64 && !left_local_f64 && !right_local_f64) {
         expr_f32 = false;
@@ -2547,6 +2581,44 @@ scalar_multiply:
                           (right_raw_i64 && !right_any && !right_dynamic_index);
   bool right_peer_scalar = !cmp_eq_like || left_int_literal ||
                            (left_raw_i64 && !left_any && !left_dynamic_index);
+  /* Ordered comparisons on an untyped element decoded both sides to int,
+   * so on [2.5, 2.1, 2] `b[0] <= b[1]` held and `b[2] < b[1]` did not.
+   * rt_any_lt/rt_any_le keep int, float and BigInt order; `>`/`>=` swap. */
+  if (is_cmp &&
+      (cmp == NYIR_CMP_LT || cmp == NYIR_CMP_LE || cmp == NYIR_CMP_GT ||
+       cmp == NYIR_CMP_GE) &&
+      !expr_f64 && !expr_f32 && a >= 0 && rhs >= 0 &&
+      ((left_dynamic_index &&
+        !nyr_index_read_is_proven_scalar(b, e->as.binary.left)) ||
+       (right_dynamic_index &&
+        !nyr_index_read_is_proven_scalar(b, e->as.binary.right))) &&
+      !nyr_value_is_f64(b, a, 0) && !nyr_value_is_f32(b, a, 0) &&
+      !nyr_value_is_f64(b, rhs, 0) && !nyr_value_is_f32(b, rhs, 0) &&
+      !b->nyir.is_constant_time && !getenv("NYTRIX_DYNAMIC_INT_ARITH")) {
+    int la = a, ra = rhs;
+    if (nyr_value_scalar_class(b, la) != NYIR_SCALAR_I64_TAGGED &&
+        !nyr_expr_is_bool(b, e->as.binary.left))
+      la = nyr_emit_runtime_call(b, "rt_box_i64", la, -1, -1, 1,
+                                 NYIR_SCALAR_I64_TAGGED);
+    if (nyr_value_scalar_class(b, ra) != NYIR_SCALAR_I64_TAGGED &&
+        !nyr_expr_is_bool(b, e->as.binary.right))
+      ra = nyr_emit_runtime_call(b, "rt_box_i64", ra, -1, -1, 1,
+                                 NYIR_SCALAR_I64_TAGGED);
+    if (la < 0 || ra < 0)
+      return -1;
+    bool swap = cmp == NYIR_CMP_GT || cmp == NYIR_CMP_GE;
+    int ordered = nyr_emit_runtime_call(
+        b, (cmp == NYIR_CMP_LT || cmp == NYIR_CMP_GT) ? "rt_any_lt" : "rt_any_le",
+        swap ? ra : la, swap ? la : ra, -1, 2, 0);
+    int zero = ordered < 0 ? -1 : nyr_emit_const(b, 0);
+    if (ordered < 0 || zero < 0)
+      return -1;
+    return nyr_ir_emit(&b->nyir, (nyr_inst_t){.op = NYIR_CMP_I64,
+                                              .dst = -1,
+                                              .a = ordered,
+                                              .b = zero,
+                                              .cmp = NYIR_CMP_NE});
+  }
   if (is_cmp && !expr_f64 && !expr_f32 && !left_f64 && !right_f64 &&
       !left_f32 && !right_f32) {
     if (left_dynamic_index && left_peer_scalar &&
@@ -2585,7 +2657,77 @@ scalar_multiply:
    * result is boxed once below.  Leaving this gated by preserve_dynamic_result
    * compiled `count[r] - 1` as raw(count[r]) - tagged(1), which made the
    * permutation benchmark never advance and eventually time out. */
-  if (!is_cmp && (left_dynamic_index || right_dynamic_index) && !expr_f64 &&
+  /* `-`, `*`, `/` and `%` on an untyped element keep the tagged word for
+   * the dynamic helpers below: the element may be a float, and decoding it
+   * here truncated it (`b[1]*b[0]` on [2.5, 4] gave 8). The helper is one
+   * call where decoding took two. `+` already goes through rt_any_add. */
+  bool index_dyn_arith =
+      !is_cmp &&
+      (op == NYIR_ADD_I64 || op == NYIR_SUB_I64 || op == NYIR_MUL_I64 ||
+       op == NYIR_DIV_I64 || op == NYIR_MOD_I64) &&
+      !expr_f64 && !expr_f32 && !b->nyir.is_constant_time;
+  {
+    bool ldyn = left_dynamic_index &&
+                !nyr_index_read_is_proven_scalar(b, e->as.binary.left);
+    bool rdyn = right_dynamic_index &&
+                !nyr_index_read_is_proven_scalar(b, e->as.binary.right);
+    /* Emit the helper here: leaving the element tagged for a later branch
+     * let a raw peer (a proven byte-list load) fall through to a raw `mul`
+     * on the tagged word, which broke Ed25519 signing. Anything this does
+     * not cover (BigInt, C strings, machine floats) keeps the old decode. */
+    if (index_dyn_arith &&
+        (!(ldyn || rdyn) || left_bigint || right_bigint || left_cstr ||
+         right_cstr || a < 0 || rhs < 0 || nyr_value_is_f64(b, a, 0) ||
+         nyr_value_is_f32(b, a, 0) || nyr_value_is_f64(b, rhs, 0) ||
+         nyr_value_is_f32(b, rhs, 0)))
+      index_dyn_arith = false;
+    if (index_dyn_arith) {
+      int la = a, ra = rhs;
+      if (nyr_value_scalar_class(b, la) != NYIR_SCALAR_I64_TAGGED &&
+          !nyr_expr_is_bool(b, e->as.binary.left))
+        la = nyr_emit_runtime_call(b, "rt_box_i64", la, -1, -1, 1,
+                                   NYIR_SCALAR_I64_TAGGED);
+      if (nyr_value_scalar_class(b, ra) != NYIR_SCALAR_I64_TAGGED &&
+          !nyr_expr_is_bool(b, e->as.binary.right))
+        ra = nyr_emit_runtime_call(b, "rt_box_i64", ra, -1, -1, 1,
+                                   NYIR_SCALAR_I64_TAGGED);
+      if (la < 0 || ra < 0)
+        return -1;
+      int res = nyr_emit_runtime_call(b,
+                                      op == NYIR_ADD_I64   ? "rt_any_add"
+                                      : op == NYIR_SUB_I64 ? "rt_any_sub"
+                                      : op == NYIR_MUL_I64 ? "rt_any_mul"
+                                      : op == NYIR_DIV_I64 ? "rt_any_div"
+                                                           : "rt_any_mod",
+                                      la, ra, -1, 2, NYIR_SCALAR_I64_TAGGED);
+      if (res < 0)
+        return -1;
+      /* Elements of an untyped sequence carry canonical tagged values and
+       * may be floats or strings, so arithmetic on them stays tagged until
+       * an explicit typed boundary decodes it. Float arithmetic must not be
+       * truncated to int just because HM labels the untyped read int. */
+      bool typed_peer =
+          (!ldyn && e->as.binary.left &&
+           e->as.binary.left->kind == NY_E_INDEX &&
+           nyr_index_read_is_proven_scalar(b, e->as.binary.left)) ||
+          (!rdyn && e->as.binary.right &&
+           e->as.binary.right->kind == NY_E_INDEX &&
+           nyr_index_read_is_proven_scalar(b, e->as.binary.right));
+      if (typed_peer) {
+        b->last_arith_raw = 1;
+        b->last_arith_expr = e;
+        b->last_arith_tagged = false;
+        return nyr_emit_runtime_call(b, "rt_any_to_i64", res, -1, -1, 1,
+                                     NYIR_SCALAR_I64_RAW);
+      }
+      b->last_arith_raw = 0;
+      b->last_arith_expr = e;
+      b->last_arith_tagged = true;
+      return res;
+    }
+  }
+  if (!is_cmp && !index_dyn_arith && !left_any && !right_any &&
+      (left_dynamic_index || right_dynamic_index) && !expr_f64 &&
       !expr_f32) {
     if (left_dynamic_index &&
         !nyr_index_read_is_proven_scalar(b, e->as.binary.left)) {
@@ -2645,7 +2787,28 @@ scalar_multiply:
       nyr_value_scalar_class(b, rhs) != NYIR_SCALAR_I64_TAGGED;
   bool left_scalar_get_decoded = false;
   bool right_scalar_get_decoded = false;
-  if ((!is_cmp || right_int_literal) &&
+  /* An element of an untyped list may be a float: `-`, `*`, `/`, `%` keep
+   * such a tagged read for the dynamic helpers further down instead of
+   * truncating it here (`b[1]*b[0]` on [2.5, 4] gave 8). */
+  bool dyn_elem_arith =
+      !is_cmp && !expr_f64 && !expr_f32 &&
+      (op == NYIR_SUB_I64 || op == NYIR_MUL_I64 || op == NYIR_DIV_I64 ||
+       op == NYIR_MOD_I64) &&
+      !b->nyir.is_constant_time;
+  const expr_t *left_elem_list = nyr_attached_get_receiver(e->as.binary.left);
+  const expr_t *right_elem_list =
+      nyr_attached_get_receiver(e->as.binary.right);
+  bool left_keep_tagged =
+      dyn_elem_arith && left_elem_list &&
+      nyr_expr_is_dyn_list(b, left_elem_list) && a >= 0 &&
+      nyr_value_scalar_class(b, a) == NYIR_SCALAR_I64_TAGGED;
+  bool right_keep_tagged =
+      dyn_elem_arith && right_elem_list &&
+      nyr_expr_is_dyn_list(b, right_elem_list) && rhs >= 0 &&
+      nyr_value_scalar_class(b, rhs) == NYIR_SCALAR_I64_TAGGED;
+  if (left_keep_tagged) left_dynamic_result = true;
+  if (right_keep_tagged) right_dynamic_result = true;
+  if ((!is_cmp || right_int_literal) && !left_keep_tagged &&
       (left_scalar_get || left_scalar_get_mem) && !left_is_raw_list_get &&
       !(left_dynamic_index && !expr_f64 && !expr_f32)) {
     if (!nyr_value_is_any_decoded(b, a))
@@ -2655,7 +2818,7 @@ scalar_multiply:
     left_raw_i64 = true;
     left_scalar_get_decoded = true;
   }
-  if ((!is_cmp || left_int_literal) &&
+  if ((!is_cmp || left_int_literal) && !right_keep_tagged &&
       (right_scalar_get || right_scalar_get_mem) && !right_is_raw_list_get &&
       !(right_dynamic_index && !expr_f64 && !expr_f32)) {
     if (!nyr_value_is_any_decoded(b, rhs))
@@ -2909,7 +3072,12 @@ scalar_multiply:
    * is still a numeric NYIR result.  Unbox the helper result at this boundary
    * so a following comparison/branch does not mistake the tagged integer 1
    * (3) for the raw integer 3. */
-  if (!is_cmp && e->as.binary.op && strcmp(e->as.binary.op, "%") == 0 &&
+  /* Untyped sequence elements (index_dyn_arith) may hold floats: they take
+   * the generic tagged helper below, which keeps the boxed result. */
+  bool mod_from_dyn_index =
+      index_dyn_arith && (left_dynamic_index || right_dynamic_index);
+  if (!is_cmp && !mod_from_dyn_index && e->as.binary.op &&
+      strcmp(e->as.binary.op, "%") == 0 &&
       (left_any || right_any || left_dynamic_result || right_dynamic_result) &&
       !left_f64 && !right_f64 && !left_f32 && !right_f32) {
     int mod = nyr_emit_runtime_call(b, "rt_any_mod", a, rhs, -1, 2, 0);
@@ -2925,14 +3093,18 @@ scalar_multiply:
    * value before applying `&`, `|`, shifts, or xor.  This is the generic
    * boundary that keeps byte-oriented library code correct without teaching
    * the compiler about any particular helper such as bytes_to_str. */
-  if (bitwise_op && !left_bigint && left_dynamic_result &&
-      !nyr_expr_is_raw_dynamic_read(b, e->as.binary.left)) {
+  if (bitwise_op && !left_bigint &&
+      (nyr_value_scalar_class(b, a) == NYIR_SCALAR_I64_TAGGED ||
+       ((left_dynamic_result || left_any) &&
+        nyr_value_scalar_class(b, a) != NYIR_SCALAR_I64_RAW))) {
     a = nyr_emit_runtime_call(b, "rt_any_to_i64", a, -1, -1, 1, 0);
     if (a < 0)
       return -1;
   }
-  if (bitwise_op && !right_bigint && right_dynamic_result &&
-      !nyr_expr_is_raw_dynamic_read(b, e->as.binary.right)) {
+  if (bitwise_op && !right_bigint &&
+      (nyr_value_scalar_class(b, rhs) == NYIR_SCALAR_I64_TAGGED ||
+       ((right_dynamic_result || right_any) &&
+        nyr_value_scalar_class(b, rhs) != NYIR_SCALAR_I64_RAW))) {
     rhs = nyr_emit_runtime_call(b, "rt_any_to_i64", rhs, -1, -1, 1, 0);
     if (rhs < 0)
       return -1;
@@ -3183,9 +3355,14 @@ scalar_multiply:
         !right_f32) {
       /* Native memory intrinsics return a proven raw machine value.  Their
        * source-level `any` annotation must not tag only the literal side of
-       * an equality such as `load64(p) == 17`. */
-      if (nyr_expr_is_raw_dynamic_read(b, e->as.binary.left) ||
-          nyr_expr_is_raw_dynamic_read(b, e->as.binary.right))
+       * an equality such as `load64(p) == 17`. An inferred list receiver can
+       * still use a tagged accessor; its emitted ABI must keep string and
+       * aggregate equality in the dynamic domain rather than comparing
+       * independently allocated values by address. */
+      if ((nyr_expr_is_raw_dynamic_read(b, e->as.binary.left) &&
+           nyr_value_scalar_class(b, a) != NYIR_SCALAR_I64_TAGGED) ||
+          (nyr_expr_is_raw_dynamic_read(b, e->as.binary.right) &&
+           nyr_value_scalar_class(b, rhs) != NYIR_SCALAR_I64_TAGGED))
         goto skip_dynamic_compare;
       /*
        * rt_any_eq speaks the tagged language-value ABI.  A cstr-classified
@@ -3315,22 +3492,28 @@ scalar_multiply:
     if ((left_dynamic_index || right_dynamic_index) &&
         (left_raw_i64 || right_raw_i64) && !left_f64 && !right_f64 &&
         !left_f32 && !right_f32 && !left_cstr && !right_cstr) {
-      if ((left_any || left_dynamic_result) && !left_dynamic_index &&
-          !left_raw_i64 &&
-          !nyr_expr_is_raw_dynamic_read(b, e->as.binary.left)) {
-        a = nyr_emit_runtime_call(b, "rt_any_to_i64", a, -1, -1, 1, 0);
+      if (((left_any || left_dynamic_result) && !left_dynamic_index &&
+           !left_raw_i64 &&
+           !nyr_expr_is_raw_dynamic_read(b, e->as.binary.left)) ||
+          left_value_class == NYIR_SCALAR_I64_TAGGED) {
+        a = nyr_emit_runtime_call(b, "rt_any_to_i64", a, -1, -1, 1,
+                                  NYIR_SCALAR_I64_RAW);
         if (a < 0)
           return -1;
+        left_value_class = NYIR_SCALAR_I64_RAW;
         left_any = false;
         left_dynamic_result = false;
         left_raw_i64 = true;
       }
-      if ((right_any || right_dynamic_result) && !right_dynamic_index &&
-          !right_raw_i64 &&
-          !nyr_expr_is_raw_dynamic_read(b, e->as.binary.right)) {
-        rhs = nyr_emit_runtime_call(b, "rt_any_to_i64", rhs, -1, -1, 1, 0);
+      if (((right_any || right_dynamic_result) && !right_dynamic_index &&
+           !right_raw_i64 &&
+           !nyr_expr_is_raw_dynamic_read(b, e->as.binary.right)) ||
+          right_value_class == NYIR_SCALAR_I64_TAGGED) {
+        rhs = nyr_emit_runtime_call(b, "rt_any_to_i64", rhs, -1, -1, 1,
+                                    NYIR_SCALAR_I64_RAW);
         if (rhs < 0)
           return -1;
+        right_value_class = NYIR_SCALAR_I64_RAW;
         right_any = false;
         right_dynamic_result = false;
         right_raw_i64 = true;
@@ -3369,9 +3552,11 @@ scalar_multiply:
         (!computed_dynamic_right || !right_raw_i64) && !left_cstr &&
         !right_cstr && !left_f64 && !right_f64 && !left_f32 && !right_f32) {
       bool decoded_here = false;
-      if (!right_is_raw_list_get &&
-          !nyr_expr_is_raw_dynamic_read(b, e->as.binary.right)) {
-        rhs = nyr_emit_runtime_call(b, "rt_any_to_i64", rhs, -1, -1, 1, 0);
+      if ((!right_is_raw_list_get &&
+           !nyr_expr_is_raw_dynamic_read(b, e->as.binary.right)) ||
+          right_value_class == NYIR_SCALAR_I64_TAGGED) {
+        rhs = nyr_emit_runtime_call(b, "rt_any_to_i64", rhs, -1, -1, 1,
+                                    NYIR_SCALAR_I64_RAW);
         if (rhs < 0)
           return -1;
         decoded_here = true;
@@ -3403,9 +3588,11 @@ scalar_multiply:
         (!computed_dynamic_left || !left_raw_i64) && !left_cstr &&
         !right_cstr && !left_f64 && !right_f64 && !left_f32 && !right_f32) {
       bool decoded_here = false;
-      if (!left_is_raw_list_get &&
-          !nyr_expr_is_raw_dynamic_read(b, e->as.binary.left)) {
-        a = nyr_emit_runtime_call(b, "rt_any_to_i64", a, -1, -1, 1, 0);
+      if ((!left_is_raw_list_get &&
+           !nyr_expr_is_raw_dynamic_read(b, e->as.binary.left)) ||
+          left_value_class == NYIR_SCALAR_I64_TAGGED) {
+        a = nyr_emit_runtime_call(b, "rt_any_to_i64", a, -1, -1, 1,
+                                  NYIR_SCALAR_I64_RAW);
         if (a < 0)
           return -1;
         decoded_here = true;
@@ -3953,6 +4140,59 @@ scalar_multiply:
       nyr_global_declared_any(b, e->as.binary.right->as.ident.name) &&
       nyr_value_scalar_class(b, rhs) == NYIR_SCALAR_I64_TAGGED)
     right_tagged_input = true;
+  /*
+   * A tagged dynamic operand of `-`, `*`, `/` or `%` may hold a float: an
+   * element of an untyped list (`b[1]*b[0]` on [2.5, 4] gave 8) or any other
+   * dynamic read.  Decoding it with rt_any_to_i64 truncates the float, so
+   * hand both operands to the dynamic helper, which keeps integer semantics
+   * for integers (including division by zero) and float semantics
+   * otherwise.  Opt-in (NYTRIX_DYNAMIC_FLOAT_ARITH=1) like the element
+   * paths above: the checker types untyped elements and dynamic globals as
+   * int, so consumers read the tagged result as raw (`zq_blend * 100 +
+   * zq_mode` gave 1 for 0 + 0, a tagged product broke Ed25519 signing).
+   * Making it default needs the checker to type those values as `any`.
+   */
+  if (!is_cmp && (left_tagged_input || right_tagged_input) && !left_bigint &&
+      !right_bigint && !left_cstr && !right_cstr && !left_f64 && !right_f64 &&
+      !left_f32 && !right_f32 &&
+      (op == NYIR_SUB_I64 || op == NYIR_MUL_I64 || op == NYIR_DIV_I64 ||
+       op == NYIR_MOD_I64) &&
+      !b->nyir.is_constant_time) {
+    if (!left_tagged_input && a >= 0 &&
+        !nyr_expr_is_bool(b, e->as.binary.left) &&
+        nyr_value_scalar_class(b, a) != NYIR_SCALAR_I64_TAGGED)
+      a = nyr_emit_runtime_call(b, "rt_box_i64", a, -1, -1, 1,
+                                NYIR_SCALAR_I64_TAGGED);
+    if (!right_tagged_input && rhs >= 0 &&
+        !nyr_expr_is_bool(b, e->as.binary.right) &&
+        nyr_value_scalar_class(b, rhs) != NYIR_SCALAR_I64_TAGGED)
+      rhs = nyr_emit_runtime_call(b, "rt_box_i64", rhs, -1, -1, 1,
+                                  NYIR_SCALAR_I64_TAGGED);
+    if (a < 0 || rhs < 0)
+      return -1;
+    int res = nyr_emit_runtime_call(b,
+                                    op == NYIR_SUB_I64   ? "rt_any_sub"
+                                    : op == NYIR_MUL_I64 ? "rt_any_mul"
+                                    : op == NYIR_DIV_I64 ? "rt_any_div"
+                                                         : "rt_any_mod",
+                                    a, rhs, -1, 2, NYIR_SCALAR_I64_TAGGED);
+    if (res < 0)
+      return -1;
+    /* As for untyped elements: a result the checker did not leave dynamic
+     * feeds raw consumers (`zq_blend * 100 + zq_mode` on imported globals
+     * added the tagged product as an integer). */
+    if (!nyr_expr_is_any(b, e)) {
+      b->last_arith_raw = 1;
+      b->last_arith_expr = e;
+      b->last_arith_tagged = false;
+      return nyr_emit_runtime_call(b, "rt_any_to_i64", res, -1, -1, 1,
+                                   NYIR_SCALAR_I64_RAW);
+    }
+    b->last_arith_raw = 0;
+    b->last_arith_expr = e;
+    b->last_arith_tagged = true;
+    return res;
+  }
   if (integer_domain && left_tagged_input && !left_bigint) {
     a = nyr_emit_runtime_call(b, "rt_any_to_i64", a, -1, -1, 1, 0);
     if (a < 0)

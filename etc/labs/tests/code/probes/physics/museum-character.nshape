@@ -25,7 +25,44 @@ def q=t.query()
 use core.math (abs)
 assert(parts.len>0,"Motion Lab must contain collision geometry")
 use core.math.physics.character as mover
-def tree=c.from_parts(parts)
+use core.os.render.viewer.engine.world.island as island
+def chamber_tree=c.from_parts(parts)
+assert(chamber_tree!=0,"Motion Lab collision tree")
+tri.destroy(chamber_tree)
+;; The chamber's gallery stair and landing were removed from the museum;
+;; the stair, ramp, landing jump and mantle checks keep their geometry
+;; here: floor at 0, six 0.15 m risers climbing -z at x -12.15 onto a
+;; 0.90 m landing whose east ledge (x -8.2) is the mantle face, and a ramp
+;; back down +z at x -9.6.
+def tree=tri.create(256)
+fn _quad(ptr t,list a,list b,list cc,list d,list centre) {
+   def f64 ux=float(b[0])-float(a[0]),uy=float(b[1])-float(a[1]),uz=float(b[2])-float(a[2])
+   def f64 vx=float(cc[0])-float(a[0]),vy=float(cc[1])-float(a[1]),vz=float(cc[2])-float(a[2])
+   def f64 nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx
+   def f64 mx=(float(a[0])+float(cc[0]))*0.5-float(centre[0])
+   def f64 my=(float(a[1])+float(cc[1]))*0.5-float(centre[1])
+   def f64 mz=(float(a[2])+float(cc[2]))*0.5-float(centre[2])
+   def bool out=nx*mx+ny*my+nz*mz>=0.0
+   def p0=a,p1=out ? b : d,p2=cc,p3=out ? d : b
+   tri.add(t,float(p0[0]),float(p0[1]),float(p0[2]),float(p1[0]),float(p1[1]),float(p1[2]),float(p2[0]),float(p2[1]),float(p2[2]))
+   tri.add(t,float(p0[0]),float(p0[1]),float(p0[2]),float(p2[0]),float(p2[1]),float(p2[2]),float(p3[0]),float(p3[1]),float(p3[2]))
+}
+fn _box(ptr t,f64 x0,f64 z0,f64 x1,f64 z1,f64 top) {
+   def centre=[(x0+x1)*0.5,top*0.5,(z0+z1)*0.5]
+   _quad(t,[x0,top,z0],[x0,top,z1],[x1,top,z1],[x1,top,z0],centre)
+   _quad(t,[x0,0.0,z0],[x1,0.0,z0],[x1,top,z0],[x0,top,z0],centre)
+   _quad(t,[x0,0.0,z1],[x1,0.0,z1],[x1,top,z1],[x0,top,z1],centre)
+   _quad(t,[x0,0.0,z0],[x0,0.0,z1],[x0,top,z1],[x0,top,z0],centre)
+   _quad(t,[x1,0.0,z0],[x1,0.0,z1],[x1,top,z1],[x1,top,z0],centre)
+}
+_quad(tree,[-30.0,0.0,-30.0],[-30.0,0.0,30.0],[30.0,0.0,30.0],[30.0,0.0,-30.0],[0.0,-1.0,0.0])
+for k in range(6) {
+   def f64 near=2.5-0.3*float(k)
+   _box(tree,-12.95,near-0.3,-11.35,near,0.15*float(k+1))
+}
+_box(tree,-12.95,-5.0,-8.2,0.7,0.9)
+_quad(tree,[-10.2,0.9,0.7],[-10.2,0.0,4.75],[-9.0,0.0,4.75],[-9.0,0.9,0.7],[-9.6,-1.0,2.7])
+tri.build(tree)
 mut y,z=0.181,2.85
 mut i=0
 while i<100 {
@@ -42,7 +79,488 @@ while i<90 {
    i+=1
 }
 assert(y<0.25 && y>0.22,"descending ramp")
+use core.math.physics.controller as controller
+use core.os.render.viewer.player.rig.gait as gait
+use core.math (cos,sin)
+for distance in [0.16,0.32,0.48,0.519] {
+   def angles=gait.aim_angles(0.281,0.238,distance)
+   def f64 first=float(angles[0])*0.017453292519943295
+   def f64 second=first-float(angles[1])*0.017453292519943295
+   assert(abs(0.281*cos(first)+0.238*cos(second)-float(distance))<0.00001 &&
+      abs(0.281*sin(first)+0.238*sin(second))<0.00001,"hand target matches two-link forward kinematics")
+}
+assert(gait.aim_angles(0.281,0.238,10.0)[1]<0.001,"unreachable arm target clamps to extension")
+def body=controller.spawn(-12.15,0.181,2.85,0.0)
+def inputs={"key_w":true,"yaw":0.0}
+for frame in range(110) { controller.advance(body,q,tree,inputs,1.0/60.0) }
+assert(body["ground"] && body["steps"]>2 && body["y"]>1.07,"character climbs the gallery stairs")
+inputs["key_w"]=false
+;; Brake on the landing before testing a stationary jump.
+for frame in range(24) { controller.advance(body,q,tree,inputs,1.0/60.0) }
+inputs["key_space"]=true
+def f64 floor=float(body["y"])
+for frame in range(18) { controller.advance(body,q,tree,inputs,1.0/60.0) }
+assert(!body["ground"] && body["y"]>floor+0.65,"jump leaves the tread")
+for frame in range(48) { controller.advance(body,q,tree,inputs,1.0/60.0) }
+assert(body["ground"] && abs(float(body["y"])-floor)<0.02,"holding jump cannot auto-repeat")
+inputs["aim"]=true inputs["yaw"]=359.0 inputs["pitch"]=120.0 inputs["lean"]=1.0
+controller.kick(body)
+for frame in range(18) { controller.advance(body,q,tree,inputs,1.0/60.0) }
+assert(body["aim"]>0.95 && body["lean"]>0.9 && body["pitch"]==85.0 && body["kick"]<0.1 &&
+   abs(float(body["feet"]))<0.1 && abs(float(body["root_yaw_offset"])-1.0)<0.1,"aim, wraparound and recoil settle")
+def camera=controller.view(body,q,tree,1)
+assert(camera[1]>floor && body["boom"]<1.6,"pitched shoulder boom stops above floor")
+;; Approach the side of the gallery landing, away from the stairs.
+def jumper=controller.spawn(0.0,0.18,1.5,0.0)
+jumper["ground"]=true jumper["vz"]= -3.0
+controller.advance(jumper,q,tree,{"key_space":true},0.05)
+controller.advance(jumper,q,tree,{},0.08)
+assert(!jumper["ground"] && abs(float(jumper["vz"])+3.0)<0.02,"release carries takeoff speed")
+controller.advance(jumper,q,tree,{"key_d":true},0.05)
+assert(float(jumper["vx"])>0.0 && float(jumper["vx"])<=0.38,"bounded airborne steering")
+def climber=controller.spawn(-7.79,0.181,-2.0,-90.0)
+controller.advance(climber,q,tree,{},0.05)
+controller.advance(climber,q,tree,{"key_w":true,"key_space":true},0.05)
+assert(climber["mantle"]>0.0,"enter the swept mantle")
+for frame in range(46) { controller.advance(climber,q,tree,{},1.0/60.0) }
+assert(climber["ground"] && climber["x"]< -8.35 && abs(float(climber["y"])-1.08)<0.01,"finish on the landing")
+;; Inspect actual animated ankle matrices, not just the contact targets.
+for sample in [[59.0,0.0],[65.0,45.0],[-100.0,-90.0],[175.0,180.0]] {
+   def actor=controller.spawn(-12.15,0.181,2.85,0.0)
+   def rig=gait.player_binding(data["gltf"])
+   mut list previous=[]
+   mut int swings=0,last= -1
+   mut f64 drift=0.0,rotation_error=0.0
+   for frame in range(68) {
+      controller.advance(actor,q,tree,{"yaw":frame<4 ? 0.0 : sample[0],"aim":true},1.0/60.0)
+      def now=gltf.gltf_rebuild_animated_mats(data,gait.player_pose(rig,actor,data))
+      def feet=[now.get(rig["ids"][16]),now.get(rig["ids"][20])]
+      mut int raised= -1
+      for k in range(2) {
+         if float(rig["soles"][k]["t"])<1.0 {
+            assert(raised<0,"one weight bearing ankle throughout a turn")
+            raised=k
+         } elif previous.len==2 && last!=k {
+            for axis in range(12) {
+               def f64 change=abs(float(feet[k][axis])-float(previous[k][axis]))
+               if change>rotation_error { rotation_error=change }
+            }
+            for axis in [12,13,14] {
+               def f64 delta=abs(float(feet[k][axis])-float(previous[k][axis]))
+               if delta>drift { drift=delta }
+            }
+         }
+      }
+      if raised>=0 && raised!=last { swings+=1 }
+      last=raised previous=feet
+   }
+   assert(rotation_error<0.0001,"planted sole orientation stays fixed")
+   if sample[0]==59.0 {
+      assert(float(rig["mass"]["look"])< -55.0,"upper body aims independently of the stance")
+   }
+   assert(abs(float(actor["feet"])-float(sample[1]))<0.01,"signed turn ends at chosen increment")
+   assert(swings==(sample[1]==0.0 ? 0 : (sample[1]==180.0 ? 4 : 2)),"alternating steps")
+   assert(drift<0.002,"planted ankle stays within two millimetres")
+}
 tri.destroy(tree)
+def tunnel=tri.create(4)
+tri.add(tunnel,-3.0,0.0,-3.0,-3.0,0.0,3.0,3.0,0.0,3.0)
+tri.add(tunnel,-3.0,0.0,-3.0,3.0,0.0,3.0,3.0,0.0,-3.0)
+tri.add(tunnel,-3.0,0.75,-3.0,3.0,0.75,0.0,-3.0,0.75,0.0)
+tri.add(tunnel,-3.0,0.75,-3.0,3.0,0.75,-3.0,3.0,0.75,0.0)
+tri.build(tunnel)
+def crawler=controller.spawn(0.0,0.181,0.55,0.0)
+for i in range(80) { controller.advance(crawler,q,tunnel,{"key_c":true,"key_w":true},1.0/60.0) }
+controller.advance(crawler,q,tunnel,{"key_space":true},0.1)
+assert(crawler["z"]< -0.3 && crawler["low"] && controller.view(crawler,q,tunnel,0)[1]<0.55,"stay prone under cover")
+for i in range(105) { controller.advance(crawler,q,tunnel,{"key_s":true},1.0/60.0) }
+assert(!crawler["low"] && crawler["prone"]<0.01,"stand only after clearing cover")
+def roller=controller.spawn(0.0,0.181,2.7,0.0)
+for frame in range(20) { controller.advance(roller,q,tunnel,{"key_ctrl":true},1.0/60.0) }
+assert(roller["aim"]==0.0 && roller["crouch"]>0.95 && !roller["low"] && controller.view(roller,q,tunnel,0)[1]<1.05,"crouch is distinct from prone")
+for frame in range(20) { controller.advance(roller,q,tunnel,{"key_ctrl":true,"aim":true},1.0/60.0) }
+assert(roller["aim"]>0.95 && roller["duck"],"aim and crouch independently")
+for frame in range(17) { controller.advance(roller,q,tunnel,{"key_z":true,"aim":true},1.0/60.0) }
+assert(roller["aim"]<0.05 && roller["roll"]>0.4 && roller["z"]<1.6,"forward roll displaces swept capsule")
+for frame in range(50) { controller.advance(roller,q,tunnel,{"key_z":true,"aim":true},1.0/60.0) }
+assert(roller["roll"]==0.0 && roller["z"]>0.0,"holding roll cannot repeat or tunnel into cover")
+def slider=controller.spawn(0.0,0.181,2.7,0.0)
+slider["vz"]= -5.0
+controller.advance(slider,q,tunnel,{"key_ctrl":true,"key_w":true},0.1)
+assert(slider["slide"]>0.4 && slider["slide_pose"]>0.5 && slider["vz"]< -4.0 && slider["steps"]==0,"slide carries sprint momentum without footfalls")
+controller.advance(slider,q,tunnel,{},0.05)
+assert(slider["slide"]==0.0,"releasing crouch brakes the slide")
+def landing=controller.spawn(0.0,0.181,2.0,0.0)
+landing["placed"]=true landing["y"]=0.24 landing["vy"]= -1.0
+controller.advance(landing,q,tunnel,{"key_z":true,"key_d":true},0.1)
+assert(landing["roll"]>0.0 && landing["x"]>0.04,"buffer a lateral roll across landing")
+def rolling_binding=gait.player_binding(data["gltf"])
+landing["roll"]=0.5
+def turning_pose=gait.player_pose(rolling_binding,landing,data)
+def pelvis=turning_pose.get(rolling_binding["ids"][1])
+assert(abs(float(pelvis["R"][2]))>0.8,"lateral roll rotates about the local forward axis")
+def reverse=controller.spawn(0.0,0.181,1.0,0.0)
+reverse["vx"]=3.4
+controller.advance(reverse,q,tunnel,{"key_a":true},0.016)
+assert(float(reverse["brake"])>0.20,"reversal starts a single braking accent")
+for tick in range(23) { controller.advance(reverse,q,tunnel,{"key_a":true},0.016) }
+assert(float(reverse["brake"])==0.0 && float(reverse["vx"])<0.0,"reversal settles into opposing stride")
+def rider=controller.spawn(0.0,0.181,1.9,0.0)
+controller.advance(rider,q,tunnel,{"support_velocity":[1.25,0.0,0.0]},0.08)
+assert(abs(float(rider["x"])-0.1)<0.001 && rider["steps"]==0,"carried motion does not trigger a footstep")
+controller.advance(rider,q,tunnel,{"accelerations":[[12.0,0.0,0.0],[-4.0,0.0,0.0]]},0.05)
+assert(rider["vx"]>0.0 && rider["vx"]<0.4,"stack accelerations before fixed steps")
+tri.destroy(tunnel)
+;; A neutral swimmer converges to the waterline without holding Space.
+def swimmer=controller.spawn(0.0,-1.10,2.0,0.0)
+swimmer["placed"]=true
+def pool=tri.create(2)
+tri.add(pool,-5.0,-8.0,-5.0,-5.0,-8.0,5.0,5.0,-8.0,5.0)
+tri.add(pool,-5.0,-8.0,-5.0,5.0,-8.0,5.0,5.0,-8.0,-5.0)
+tri.build(pool)
+for frame in range(150) { controller.advance(swimmer,q,pool,{"water_level":0.0},0.016) }
+assert(swimmer["swimming"] && abs(float(swimmer["water_depth"])-1.28)<0.02 && swimmer["breath"]==1.0,"neutral buoyancy")
+for frame in range(55) { controller.advance(swimmer,q,pool,{"water_level":0.0,"key_ctrl":true},0.016) }
+assert(swimmer["water_depth"]>2.0 && swimmer["breath"]<1.0,"dive")
+for frame in range(90) { controller.advance(swimmer,q,pool,{"water_level":0.0,"key_space":true},0.016) }
+assert(swimmer["water_depth"]<1.5 && swimmer["breath"]==1.0,"surface")
+tri.destroy(pool)
+;; A half-metre box and a wall to the right of a separate lane.
+def course=tri.create(8)
+tri.add(course,-4.0,0.0,-5.0,-4.0,0.0,5.0,4.0,0.0,5.0)
+tri.add(course,-4.0,0.0,-5.0,4.0,0.0,5.0,4.0,0.0,-5.0)
+tri.add(course,-1.0,0.0,0.0,1.0,0.0,0.0,1.0,0.5,0.0)
+tri.add(course,-1.0,0.0,0.0,1.0,0.5,0.0,-1.0,0.5,0.0)
+tri.add(course,-1.0,0.5,-3.0,-1.0,0.5,0.0,1.0,0.5,0.0)
+tri.add(course,-1.0,0.5,-3.0,1.0,0.5,0.0,1.0,0.5,-3.0)
+tri.add(course,2.0,0.0,-5.0,2.0,0.0,5.0,2.0,8.0,5.0)
+tri.add(course,2.0,0.0,-5.0,2.0,8.0,5.0,2.0,8.0,-5.0)
+tri.build(course)
+use core.os.render.viewer.engine.world.sandbox as bay
+use core.os.render.viewer.engine.world.window as aperture
+;; A point on the exit plane stays fixed. Farther objects shift as the eye moves.
+def fixed=aperture.project([0.3,0.2,2.0],[-0.2,0.4,0.0])
+def parallax=aperture.project([0.3,0.2,2.0],[-0.2,0.4,2.0])
+assert(abs(float(fixed[0])+0.2)<0.00001 && abs(float(fixed[1])-0.4)<0.00001,"exit plane is fixed")
+assert(abs(float(parallax[0])-0.05)<0.00001 && abs(float(parallax[1])-0.3)<0.00001 && parallax[2]<fixed[2],"off-axis gate depth and parallax")
+use core.os.render.viewer.engine.world.loose as props
+def blue=bay.place(q,course,[0.0,1.55,2.0],[1.0,0.0,0.0])
+def amber=bay.place(q,course,[0.0,1.55,-2.0],[1.0,0.0,0.0])
+assert(blue.len==3 && amber.len==3,"upright gate pair")
+assert(bay.place(q,course,[0.0,1.55,2.0],[0.0,-1.0,0.0]).len==0,"floor rejects wall gate")
+def walker=controller.spawn(1.76,0.18,2.0,90.0)
+walker["vx"]=3.0
+def gates={"gates":[blue,amber]}
+assert(bay.cross(gates,walker,{},q,course,0.016) && float(walker["z"])< -1.9 && float(walker["vx"])< -2.9,"cross and rotate velocity")
+assert(!bay.cross(gates,walker,{},q,course,0.016),"portal cooldown")
+def toy=props.create(course)
+def cube=props.toss(toy,"cube",[0.0,1.0,2.0],[0.0,0.0,0.0,1.0],[0.29,0.29,0.29],3.2,[0.0,0.0,0.0],[0.0,0.0,0.0])
+def beam={"loose":toy,"held":10,"right":[0.0,0.0,1.0]}
+bay.operate(beam,walker,{"secondary":true},q,course,[-1.0,1.0,2.0],[1.0,0.0,0.0],false,true,0.016)
+assert(beam["carry"]==cube,"gravity beam locks onto loose body")
+beam["reach_goal"]=3.1
+for frame in range(55) {
+   def motion=frame==0 ? [140.0,0.0,0.0] : []
+   bay.operate(beam,walker,{"secondary":true,"prop_spin":motion},q,course,[-1.0,1.0,2.0],[1.0,0.0,0.0],false,false,0.016)
+   props.update(toy,0.016)
+}
+def rotated=props.frame(toy,cube)
+assert(beam["carry"]==cube && abs(float(rotated[1][1]))>0.27,"lifted crate turns under angular drive")
+assert(float(rotated[0][0])>1.0 && float(rotated[0][0])<1.6,"adjusted hold distance respects wall")
+bay.operate(beam,walker,{},q,course,[-1.0,1.0,2.0],[1.0,0.0,0.0],true,false,0.016)
+props.update(toy,0.05)
+assert(beam["carry"]==0 && float(props.frame(toy,cube)[0][0])>0.06,"gravity push releases and strikes")
+props.destroy(toy)
+def climber_hook=controller.spawn(-2.0,0.181,1.0,90.0)
+controller.advance(climber_hook,q,course,{"key_x":true},0.05)
+assert(!climber_hook["duck"] && float(climber_hook["slide"])==0.0,"X is unbound")
+for tick in range(10) { controller.advance(climber_hook,q,course,{"grapple":true,"pitch":14.0},0.016) }
+assert(climber_hook["hook"] && float(climber_hook["vx"])>1.0 && float(climber_hook["x"])> -1.95,"grapple pulls toward measured wall")
+controller.advance(climber_hook,q,course,{},0.016)
+assert(!climber_hook["hook"],"release detaches")
+for tick in range(65) { controller.advance(climber_hook,q,course,{"grapple":true},0.016) }
+assert(float(climber_hook["x"])<=1.821 && !climber_hook["hook"],"grapple releases near wall without tunnelling")
+def runner=controller.spawn(0.0,0.181,0.45,0.0)
+runner["ground"]=true runner["vz"]= -4.5
+controller.advance(runner,q,course,{"key_w":true,"key_space":true},0.04)
+assert(runner.get("vault",false),"low running obstacle selects fast vault")
+for frame in range(20) { controller.advance(runner,q,course,{"key_w":true},0.016) }
+assert(runner["mantle"]==0.0 && runner["z"]<0.0 && runner["vz"]< -2.0,"vault exits with forward velocity")
+def wallrun=controller.spawn(1.75,0.55,2.0,0.0)
+wallrun["placed"]=true wallrun["air"]=0.2 wallrun["vz"]= -4.5
+controller.advance(wallrun,q,course,{"key_shift":true,"key_w":true},0.03)
+assert(wallrun["wall"]>0.0,"wall contact at hip and shoulder")
+controller.advance(wallrun,q,course,{},0.03)
+controller.advance(wallrun,q,course,{"key_space":true},0.016)
+assert(wallrun["vx"]< -3.0 && wallrun["vy"]>4.0,"wall kick accepts late jump")
+def peek=controller.spawn(1.78,0.181,2.0,0.0)
+def vertical=controller.spawn(1.75,0.65,2.0,90.0)
+vertical["placed"]=true vertical["held"]=true vertical["air"]=0.18 vertical["vy"]=3.1
+for i in range(60) {
+   controller.advance(vertical,q,course,{"key_w":true,"key_space":true},1.0/60.0)
+   assert(vertical["mantle"]==0.0 && float(vertical["x"])<=1.822,"no mantle through a wall without a top")
+}
+assert(float(vertical.get("scramble_time",0.0))>=0.42 && float(vertical["vy"])<0.0,"wall ascent has a finite budget")
+for i in range(24) { controller.advance(peek,q,course,{"lean":1.0},0.016) }
+assert(peek["lean"]>0.0 && peek["lean"]<0.5,"lean stops at shoulder clearance")
+tri.destroy(course)
+;; A rising scramble must enter the mantle before the player starts falling.
+def high_step=tri.create(4)
+tri.add(high_step,-2.0,0.0,0.0,2.0,0.0,0.0,2.0,2.1,0.0)
+tri.add(high_step,-2.0,0.0,0.0,2.0,2.1,0.0,-2.0,2.1,0.0)
+tri.add(high_step,-2.0,2.1,-3.0,-2.0,2.1,0.0,2.0,2.1,0.0)
+tri.add(high_step,-2.0,2.1,-3.0,2.0,2.1,0.0,2.0,2.1,-3.0)
+tri.build(high_step)
+for hz in [30,60,120] {
+   def ascending=controller.spawn(0.0,0.65,0.26,0.0)
+   ascending["placed"]=true ascending["air"]=0.18 ascending["vy"]=3.1 ascending["held"]=true
+   mut bool joined=false
+   for frame in range(hz) {
+      controller.advance(ascending,q,high_step,{"key_w":true,"key_space":true},1.0/float(hz))
+      if float(ascending["mantle"])>0.0 {
+         assert(float(ascending.get("entry_lift",0.0))>0.0 && !ascending["catching"],"rising wall transfer")
+         joined=true
+      }
+      if float(ascending["z"])<0.17 { assert(float(ascending["y"])>2.26,"clear lip before crossing") }
+   }
+   assert(joined && ascending["z"]<0.0 && ascending["mantle"]==0.0,"continuous ascent finishes above obstacle")
+}
+tri.destroy(high_step)
+use core.os.render.viewer.engine.world.footfalls as footfalls
+def clip=footfalls.synthesize(1)
+def ptr pcm=clip[1]["ptr"]
+mut int peak=0
+for frame in range(4800) {
+   def int raw=load16(pcm,frame*2)
+   def int level=raw>32767 ? 65536-raw : raw
+   if level>peak { peak=level }
+}
+assert(peak>4000 && peak<24000 && load16(pcm,0)==0 && load16(pcm,9598)==0,"soft synthesized heel has headroom and silent endpoints")
+free(pcm)
+
+;; Exercise the same world, composed skin and override map used by the viewer.
+use core.os.render.viewer.engine.world.physics as physics
+use core.math.physics.world as world
+def scene={"gltf_data":data,"parts":parts}
+assert(physics.command(scene,"follow")=="Follow robot","find the one player rig in the composed scene")
+def sim={"yaw":0.0,"pitch":0.0,"key_w":true}
+physics.constrain(scene,sim,-12.15,1.601,2.85,1.0/60.0)
+def state=scene["physics"]
+def pose=state["player_pose"]
+assert(state["binding"]["clips"].len==9 && pose.len==22+state["binding"]["fingers_left"]["ids"].len+state["binding"]["fingers_right"]["ids"].len,"live controller uses imported clips")
+def ptr live_tree=state.get("tree")
+assert(!t.ray(q,live_tree,0.0,1.3,0.4,0.0,0.0,-0.8),"player bind pose does not leave a phantom collider")
+def arm=state["binding"]["arm"]
+def mats=gltf.gltf_rebuild_animated_mats(data,pose)
+assert(pose.len>10 && abs(float(mats.get(arm).get(12))+12.15)<0.001 && float(mats.get(arm).get(14))<2.85,"apply live pose in model metres")
+assert(physics.command(scene,"kick")=="Recoil preview","controller feedback")
+def z0=float(state["player"]["z"])
+assert(physics.command(scene,"walk")=="Walk camera","return to first person")
+physics.constrain(scene,sim,sim["cam_x"],sim["cam_y"],sim["cam_z"],1.0/60.0)
+assert(abs(float(sim["cam_z"])-z0)<0.10 && state["player_pose"].len==0,"camera offset never becomes player displacement")
+assert(physics.command(scene,"fly")=="Fly camera" && !state["walk"] && state["player"].len==0,"leave walk cleanly")
+scene["play_view"]=true
+sim["key_w"]=false
+assert(physics.command(scene,"walk")=="Walk camera","return from noclip")
+physics.constrain(scene,sim,-12.15,7.0,-2.0,0.0)
+assert(abs(float(state["player"]["y"])-5.58)<0.002,"noclip exit retains the free camera altitude")
+for tick in range(75) { physics.constrain(scene,sim,0.0,0.0,0.0,1.0/60.0) }
+;; The gallery landing is gone; the hall floor runs through under it.
+assert(abs(float(state["player"]["y"])-0.18)<0.002 && state["player"].get("ground",false),"fall from noclip altitude and land on the hall floor")
+def neck=state["binding"]["ids"][12]
+assert(state["player_pose"].get(neck)["S"][0]<0.01,"first person hides the local head")
+assert(physics.command(scene,"follow")=="Follow robot","switch shoulder")
+physics.constrain(scene,sim,sim["cam_x"],sim["cam_y"],sim["cam_z"],0.0)
+assert(state["player_pose"].get(neck)["S"][0]==1.0,"shoulder restores head")
+assert(physics.command(scene,"fly")=="Fly camera","leave the landing")
+assert(physics.command(scene,"walk")=="Walk camera","request return outside scene")
+physics.constrain(scene,sim,200.0,4.0,200.0,0.0)
+assert(abs(float(state["player"]["x"])-200.0)<0.001 && !state["player"]["ground"],"free camera can enter open air")
+state["player"]=controller.spawn(-12.15,1.08,-2.0,0.0)
+physics.constrain(scene,sim,0.0,0.0,0.0,0.016)
+use core.os.render.viewer.engine.world.training as drill
+def barrier=tri.create(2)
+tri.add(barrier,-2.0,0.0,-0.5,2.0,0.0,-0.5,2.0,3.0,-0.5)
+tri.add(barrier,-2.0,0.0,-0.5,2.0,3.0,-0.5,-2.0,3.0,-0.5)
+tri.build(barrier)
+def blocked=controller.spawn(0.0,0.18,0.0,0.0)
+blocked["reach"]=0.48
+def practice={"drill":drill.setup(),"shoulder":0}
+practice["drill"]["held"]=2
+drill.update(practice,blocked,[0.0,1.6,0.0],q,barrier,{},0.016)
+def barrel_pose=blocked["grip"]
+assert(float(barrel_pose[0][2])+0.603*float(barrel_pose[3][2])> -0.46,"long barrel stays outside wall")
+;; Crossing the yaw seam must not look like a full body spin.
+blocked["yaw"]=359.99
+drill.update(practice,blocked,[0.0,1.6,0.0],q,barrier,{},0.016)
+blocked["yaw"]=0.01
+drill.update(practice,blocked,[0.0,1.6,0.0],q,barrier,{},0.016)
+assert(abs(float(practice["drill"]["lag_yaw"]))<0.01,"weapon lag wraps across north")
+tri.destroy(barrier)
+;; A narrow post can obstruct the receiver but miss the optical ray.
+def post=tri.create(2)
+tri.add(post,0.075,0.0,-0.27,0.4,0.0,-0.27,0.4,2.0,-0.27)
+tri.add(post,0.075,0.0,-0.27,0.4,2.0,-0.27,0.075,2.0,-0.27)
+tri.build(post)
+blocked["yaw"]=0.0
+drill.update(practice,blocked,[0.0,1.6,0.0],q,post,{},0.016)
+assert(float(blocked["grip"][0][2])> -0.24,"offset receiver clears a narrow door frame")
+;; The lens clears the post. The fitted Pulse muzzle does not.
+def shot_state=practice["drill"]
+shot_state["held"]=0
+shot_state["queued_shot"]=true
+blocked["grip"]=[[0.16,1.42,0.0],[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,-1.0]]
+drill.resolve_shot(practice,blocked,q,post)
+assert(abs(float(shot_state["muzzle"][2])+0.145)<0.001 && shot_state["impacts"].len==1 &&
+   abs(float(shot_state["ends"][0][2])+0.27)<0.02,"offset muzzle stops at cover despite clear lens")
+drill.resolve_shot(practice,blocked,q,post)
+assert(shot_state["shots"]==1,"one queued shot resolves once")
+shot_state["queued_shot"]=true
+blocked["grip"][0]=[0.16,1.42,-0.2]
+drill.resolve_shot(practice,blocked,q,post)
+assert(shot_state["shots"]==2 && float(shot_state["muzzle"][2])> -0.27 &&
+   float(shot_state["muzzle"][2])< -0.24,"thin post crossing the barrel blocks the shot")
+tri.destroy(post)
+;; The range lanes are buried: the trainee stands 9.8 m east of the first
+;; precision target (x 62, z 19) on a pad at the hall floor.
+def trainee=controller.spawn(71.8,0.28+island.DEPTH,19.0,-90.0)
+trainee["ground"]=true
+state["shoulder"]=0
+def pad=tri.create(2)
+tri.add(pad,69.0,0.10+island.DEPTH,17.0,69.0,0.10+island.DEPTH,22.0,75.0,0.10+island.DEPTH,22.0)
+tri.add(pad,69.0,0.10+island.DEPTH,17.0,75.0,0.10+island.DEPTH,22.0,75.0,0.10+island.DEPTH,17.0)
+tri.build(pad)
+state["drill"]=drill.setup()
+def belt=state["drill"]["tools"]
+for index in [0,1,2,3,4,-1,0] {
+   state["slot"]=index state["action"]="select"
+   drill.update(state,trainee,[71.8,1.7+island.DEPTH,19.0],q,pad,{},0.016)
+   assert(state["drill"]["held"]==index && trainee["armed"]==(index>=0),"select from full starting inventory")
+}
+for expected in [2,-1,2,0] {
+   state["slot"]=expected
+   state["action"]=expected==0 || (expected==2 && trainee["armed"]) ? "select" : "toggle_hands"
+   drill.update(state,trainee,[71.8,1.7+island.DEPTH,19.0],q,pad,{},0.016)
+   assert(state["drill"]["held"]==expected,"tap Tab restores the last selected slot")
+}
+state["action"]="drop"
+drill.update(state,trainee,[71.8,1.7+island.DEPTH,19.0],q,pad,{},0.016)
+assert(!belt[0]["owned"] && !trainee["armed"],"drop clears slot")
+state["action"]="select" state["slot"]=0
+drill.update(state,trainee,[71.8,1.7+island.DEPTH,19.0],q,pad,{},0.016)
+assert(!trainee["armed"],"empty slot cannot summon a dropped item")
+for expected in [1,-1] {
+   state["action"]="toggle_hands"
+   drill.update(state,trainee,[71.8,1.7+island.DEPTH,19.0],q,pad,{},0.016)
+   assert(state["drill"]["held"]==expected && !belt[0]["owned"],"Tab skips the dropped weapon")
+}
+;; Slot 0 is dropped, so the wheel walks the n owned slots 1..n: one
+;; forward lands on 1, one back wraps to n, five forward from n.
+def int owned=belt.len-1
+for delta in [1,-1,5] {
+   state["action"]="cycle" state["cycle_steps"]=delta
+   drill.update(state,trainee,[71.8,1.7+island.DEPTH,19.0],q,pad,{},0.016)
+   def int want=delta==1 ? 1 : (delta<0 ? owned : (owned-1+5)%owned+1)
+   assert(state["drill"]["held"]==want,"wheel wraps and skips dropped items")
+}
+;; Let the thrown item settle and move the character within arm's reach.
+for tick in range(80) { drill.update(state,trainee,[71.8,1.7+island.DEPTH,19.0],q,pad,{},0.016) }
+trainee["x"]=float(belt[0]["pos"][0])+0.35 trainee["z"]=belt[0]["pos"][2]
+state["action"]="equip"
+for tick in range(25) { drill.update(state,trainee,[71.8,1.7+island.DEPTH,19.0],q,pad,{},0.016) }
+assert(float(trainee["pickup"])>0.9 && !belt[0]["owned"],"hand reaches before ownership changes")
+for tick in range(36) { drill.update(state,trainee,[71.8,1.7+island.DEPTH,19.0],q,pad,{},0.016) }
+assert(belt[0]["owned"],"pick up after the fingers close")
+trainee["x"]=71.8 trainee["z"]=19.0
+def steel=state["drill"]["targets"][0]
+assert(drill.board_hit(steel,[65.0,1.45+island.DEPTH,19.0],[-1.0,0.0,0.0],8.0)<3.0,"ray reaches metal")
+assert(drill.board_hit(steel,[65.0,1.45+island.DEPTH,19.31],[-1.0,0.0,0.0],8.0)==8.0,"no phantom arms")
+assert(drill.board_hit(steel,[65.0,1.45+island.DEPTH,19.0],[-1.0,0.0,0.0],1.0)==1.0,"near cover wins")
+state["trigger"]=true
+drill.update(state,trainee,[71.8,1.7+island.DEPTH,19.0],q,live_tree,{},0.016)
+def session_state=state["drill"]
+assert(session_state["held"]==0 && session_state["score"]==1,"equip and hit centre target")
+assert(abs(float(session_state["travel"]))<0.00001,"shot starts at rest")
+state["auxiliary_worlds"]=session_state["targets"]
+for tick in range(10) { drill.update(state,trainee,[71.8,1.7+island.DEPTH,19.0],q,live_tree,{},0.016) }
+for index in [2,0] {
+   state["slot"]=index state["action"]="select"
+   drill.update(state,trainee,[71.8,1.7+island.DEPTH,19.0],q,live_tree,{},0.016)
+}
+assert(belt[0]["rounds"]==11 && belt[2]["rounds"]==5 && trainee["pickup"]==0.0,"independent magazines and no phantom pickup")
+assert(session_state["targets"][0]["points"][1][0]<62.0,"impact moves constrained target")
+;; Stock guns: a player save may have fitted a utility muzzle (a Launcher
+;; on Ridge turns its trigger into rockets).
+session_state["fit"]={}
+state["slot"]=3 state["action"]="select"
+for tick in range(24) { drill.update(state,trainee,[71.8,1.7+island.DEPTH,19.0],q,pad,{},0.016) }
+state["trigger"]=true
+for tick in range(65) { drill.update(state,trainee,[71.8,1.7+island.DEPTH,19.0],q,pad,{"fire":true},0.016) }
+assert(belt[3]["rounds"]==5 && belt[2]["rounds"]==5,"Ridge is semi-automatic and has its own magazine")
+state["action"]="reload"
+for tick in range(260) { drill.update(state,trainee,[71.8,1.7+island.DEPTH,19.0],q,pad,{},0.016) }
+assert(belt[3]["rounds"]==6,"Ridge reload completes")
+state["action"]="fall"
+physics.constrain(scene,sim,0.0,0.0,0.0,0.0)
+use core.math.physics.storage as st
+use core.math.physics.muscles as muscles
+use core.math.physics.joints as constraints
+use core.os.render.viewer.player.layers as layers
+def motor_world=st.create(4,live_tree)
+def parent_id=st.add_body(motor_world,st.DYNAMIC,st.SPHERE,0.0,2.0,0.0,0.05,0.05,0.05,2.0,0.5)
+def child_id=st.add_body(motor_world,st.DYNAMIC,st.SPHERE,1.0,2.0,0.0,0.05,0.05,0.05,1.0,0.5)
+def link=constraints.attach(motor_world,parent_id,child_id,constraints.BALL)
+assert(muscles.drive(motor_world,link,1.0,0.0,0.0,0.016,6.0,1.0,20.0)==0.0,"no resting motor impulse")
+def force_step=muscles.drive(motor_world,link,0.0,1.0,0.0,0.016,6.0,1.0,20.0)
+assert(abs(force_step-0.32)<0.00001,"force bound scales with fixed step")
+def parent_v=tri.read_f(motor_world,st.resolve(motor_world,parent_id)+4)
+def child_v=tri.read_f(motor_world,st.resolve(motor_world,child_id)+4)
+assert(child_v>0.0 && abs(parent_v*2.0+child_v)<0.00001,"motor conserves momentum")
+st.destroy(motor_world)
+def strikes={"clock":0.0}
+def mask_ids=state["binding"]["ids"]
+def masked=state["player_pose"]
+def original_leg=masked.get(mask_ids[14])["R"]
+def original_arm=masked.get(mask_ids[6])["R"]
+assert(layers.hit(strikes,6,480.0,0.0),"queue arm reaction")
+strikes["clock"]=0.07
+layers.react(strikes,masked,mask_ids)
+assert(masked.get(mask_ids[14])["R"]==original_leg && masked.get(mask_ids[6])["R"]!=original_arm,"local arm recoil leaves legs untouched")
+strikes["clock"]=0.65
+layers.react(strikes,masked,mask_ids)
+assert(!layers.active(strikes),"reaction expires")
+def ptr falling=state["fall"]["arena"]
+assert(st.body_count(falling)==21,"current pose binds to one physical skeleton")
+def hips=state["binding"]["ids"][1]
+def before=gltf.gltf_rebuild_animated_mats(data,state["player_pose"]).get(hips)
+assert(abs(tri.read_f(falling,st.body(1))-float(before[12]))<0.0001,"no snap to bind position")
+physics.constrain(scene,sim,0.0,0.0,0.0,1.0/60.0)
+def f64 old_y=float(state["fall"]["prev_y"])
+physics.constrain(scene,sim,0.0,0.0,0.0,1.0/120.0)
+assert(abs(float(state["fall"]["anchor"]["y"])+0.75-0.5*(old_y+tri.read_f(falling,st.body(1)+1)))<0.0001,"interpolate ragdoll camera between ticks")
+for frame in range(69) { physics.constrain(scene,sim,0.0,0.0,0.0,1.0/60.0) }
+assert(tri.read_f(falling,st.body(1)+1)<float(before[13])-0.04,"ragdoll descends")
+def end_y=tri.read_f(falling,st.body(1)+1)
+state["action"]="fall"
+physics.constrain(scene,sim,0.0,0.0,0.0,0.016)
+assert(!state["fall"]["arena"] && state["player_pose"].len>0,"recover and resume animation")
+def rising=gltf.gltf_rebuild_animated_mats(data,state["player_pose"]).get(hips)
+assert(abs(float(rising[13])-end_y)<0.02,"recovery starts from the fallen pelvis")
+for tick in range(62) { physics.constrain(scene,sim,0.0,0.0,0.0,1.0/60.0) }
+assert(!state["player"]["recovery"],"physical pose is released after get-up")
+scene["practice"]=true
+def dropper=state["player"]
+dropper["placed"]=true
+dropper["ground"]=false
+dropper["y"]=float(dropper["y"])+0.085
+dropper["vy"]= -19.0
+dropper["air"]=0.60
+physics.constrain(scene,sim,0.0,0.0,0.0,1.0/60.0)
+assert(float(dropper["impact_speed"])>17.0 && state["fall"]["arena"],"hard practice impact hands off to physical pose")
+for tick in range(300) { physics.constrain(scene,sim,0.0,0.0,0.0,1.0/60.0) }
+assert(!state["fall"]["arena"] && !state["player"]["recovery"],"supported body settles and stands without input")
+world.release(state)
+tri.destroy(pad)
 print("PHYSICS-OK")
 NY
 }

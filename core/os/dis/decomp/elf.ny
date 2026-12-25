@@ -12,6 +12,7 @@ use core.os.time as ostime
 use core.os.disasm as dasm
 use core.os.dis.decomp.a64 as a64
 use core.os.dis.decomp.rv64 as rv64
+use core.os.dis.decomp.arm32 as arm32
 use core.os.dis.strings as rev_strings
 use core.os.dis.decomp.tools (tool_status, demangle)
 use core.os.dis.decomp.elfdefs (machine, file_type, symbol_bind, symbol_type, segment_perms)
@@ -881,7 +882,7 @@ fn _recover_functions_report(any source, int scan_bytes=65536) dict {
             ;; `endbr64; push rbp` is one function: the second candidate belongs to the first
             def poff = _vaddr_to_offset(bin, addr - 4)
             def after_endbr = seen.contains(to_str(addr - 4)) && poff >= 0 && poff + 4 <= data.len &&
-               load8(data, poff) == 0xf3 && load8(data, poff + 1) == 0x0f && load8(data, poff + 2) == 0x1e && load8(data, poff + 3) == 0xfa
+            load8(data, poff) == 0xf3 && load8(data, poff + 1) == 0x0f && load8(data, poff + 2) == 0x1e && load8(data, poff + 3) == 0xfa
             if _candidate_index(bin, addr) && !seen.contains(key) && !after_endbr && !_inside_sized_function(out, addr) {
                def sec = _section_for_addr(bin, addr)
                seen = seen.set(key, true)
@@ -1544,7 +1545,8 @@ fn _decode_target_bytes(dict tb) list {
    def a = str(an.get("header", dict()).get("machine", "x86_64"))
    def bytes = tb.get("byte_list", [])
    if a == "aarch64" { return a64.rows(tb.get("bytes", ""), int(tb.get("addr", 0))) }
-   if a == "riscv" && int(an.get("header", dict()).get("bits", 64)) == 64 { return rv64.rows(tb.get("bytes", ""), int(tb.get("addr", 0))) }
+   if a == "arm" && int(an.get("header", dict()).get("bits", 32)) == 32 { return arm32.rows(tb.get("bytes", ""), int(tb.get("addr", 0))) }
+   if (a == "riscv" || a == "riscv64") && int(an.get("header", dict()).get("bits", 64)) == 64 { return rv64.rows(tb.get("bytes", ""), int(tb.get("addr", 0))) }
    mut rows = dasm.disasm_lines(bytes, a, int(tb.get("addr", 0)))
    if a == "x86_64" && rows.len == 1 && rows[0][1] == "streq" && bytes.len > 8 {
       rows = dasm.disasm_lines(bytes, a, int(tb.get("addr", 0)))

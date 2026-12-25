@@ -87,7 +87,9 @@ static bool ny_linker_tool_exists(const char *name) {
 }
 
 static const char *ny_auto_linker_flag(void) {
-  /* 0 = unknown, 1 = mold, 2 = lld, 3 = system */
+  /*
+   * 0 = unknown, 1 = mold, 2 = lld, 3 = system
+   */
   static _Atomic int cached = 0;
   int v = atomic_load_explicit(&cached, memory_order_relaxed);
   if (v == 0) {
@@ -384,6 +386,7 @@ static time_t ny_runtime_latest_dep_mtime(const char *root) {
       "src/code/backend/runtime/ffi.c",
       "src/code/backend/runtime/ffigates.c",
       "src/code/backend/runtime/gc.c",
+      "src/code/backend/runtime/hot.c",
       "src/code/backend/runtime/math.c",
       "src/code/backend/runtime/memory.c",
       "src/code/backend/runtime/os.c",
@@ -1029,6 +1032,7 @@ static bool ny_builder_compile_runtime_archive(
   static const char *const units[] = {
       "ast",          "bigint",        "core",         "simmd",
       "lazym",        "ffi",           "ffigates",     "gc",
+      "hot",
       "math",         "bigfloat",      "memory",       "os",
       "proof",        "string",        "parse_ast",    "parse_lexer",
       "parse_shared", "parse_unicode", "parse_visitor",

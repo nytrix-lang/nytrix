@@ -18,12 +18,12 @@ use core.str as str
 use core.os.disasm as dasm
 use core.os.dis.decomp.a64 as a64
 use core.os.dis.decomp.rv64 as rv64
+use core.os.dis.decomp.arm32 as arm32
 
 ;; ---------------------------------------------------------------- state
 ;; Block-local symbolic state. Within a block every register read sees the
 ;; block-entry value (or a temp), so assignments are a parallel copy at the
 ;; end of the block.
-
 mut _ir_vals = dict()
 mut _ir_stmts = []
 mut _ir_tmp = 0
@@ -34,10 +34,12 @@ mut _ir_abi = ""
 mut _ir_arch = "x86_64"
 mut _ir_names = dict()
 mut _ir_fdesc = []
+mut _ir_wide = false
 mut _ir_slotlog = []
 mut _ir_out = []
 mut _ir_visited = dict()
 mut _ir_goto = dict()
+mut _ir_lcont = dict()
 mut _ir_lstack = []
 mut _ir_blocks = []
 mut _ir_term = []
@@ -150,9 +152,13 @@ fn _reg_info(str name) list {
 ;; ["zx", bits, a] ["sx", bits, a] ["ld", bytes, addr] ["sel", c, a, b]
 ;; ["call", name, args] ["u"]
 fn _c(int n) list { ["c", n + 0] }
+
 fn _v(str name) list { ["v", name] }
+
 fn _tag(any e) str { is_list(e) && e.len > 0 ? str(e[0]) : "" }
+
 fn _is_c(any e) bool { _tag(e) == "c" }
+
 fn _cv(any e) int { int(e[1]) }
 
 fn _mask_for(int bits) int {
@@ -182,6 +188,13 @@ fn _strip_low(any e, int bits) any {
       return ["un", e[1], _strip_low(e[2], bits)]
    }
    e
+}
+
+fn _w32(any e) any {
+   "Force an explicit 32-bit truncation node (the simplifier may otherwise strip it under wrapping arithmetic)."
+   if _tag(e) == "zx" && int(e[1]) <= 32 { return e }
+   if _tag(e) == "c" { return _c(_cv(e) & 4294967295) }
+   ["zx", 32, e]
 }
 
 fn _zx(int bits, any e0) any {
@@ -711,7 +724,6 @@ fn _write_op(list o, any val, int bits, int next_addr) int {
 
 ;; ---------------------------------------------------------------- flags
 ;; Flag state is carried as variables Fa/Fb plus a static [kind, bits] pair.
-
 fn _set_flags(str kind, int bits, any a, any b) int {
    _wr_var("Fa", a)
    _wr_var("Fb", b)
@@ -833,6 +845,8 @@ fn _cc_cond(str cc) any {
 fn _not_cond(any c) any {
    if _tag(c) == "op" {
       def op = str(c[1])
+      if op == "lor" { return ["op", "land", _not_cond(c[2]), _not_cond(c[3])] }
+      if op == "land" { return ["op", "lor", _not_cond(c[2]), _not_cond(c[3])] }
       def inv = _inv_cmp(op)
       if inv.len > 0 { return ["op", inv, c[2], c[3]] }
    }
@@ -904,7 +918,7 @@ fn _strip_noise2(list lines) list {
       if eqi > 0 && _sub(tr, 0, eqi) == _sub(tr, eqi + 3, tr.len) { i += 1 continue }
       if startswith(tr, "store64(&local_") && endswith(tr, ", load64_fs(0x28))") { i += 1 continue }
       if startswith(tr, "if load64(&local_") && endswith(tr, ") != load64_fs(0x28) {") && i + 2 < lines.len &&
-         str.strip(str(lines[i + 1])) == "__stack_chk_fail()" && str.strip(str(lines[i + 2])) == "}" { i += 3 continue }
+      str.strip(str(lines[i + 1])) == "__stack_chk_fail()" && str.strip(str(lines[i + 2])) == "}" { i += 3 continue }
       out = out.append(lines[i])
       i += 1
    }
@@ -1203,7 +1217,7 @@ fn _replace_word(str t, str name, str rep) str {
    mut j = 0
    while j < t.len {
       if load8(t, j) == load8(name, 0) && j + name.len <= t.len && _sub(t, j, j + name.len) == name &&
-         (j == 0 || !_is_wordc(load8(t, j - 1))) && (j + name.len >= t.len || !_is_wordc(load8(t, j + name.len))) {
+      (j == 0 || !_is_wordc(load8(t, j - 1))) && (j + name.len >= t.len || !_is_wordc(load8(t, j + name.len))) {
          out = out + rep
          j += name.len
       } else {
@@ -1214,7 +1228,7 @@ fn _replace_word(str t, str name, str rep) str {
    out
 }
 
-fn ir_arity(list rows) int {
+fn ir_arity(list rows, dict names) int {
    def ar = _arg_regs()
    mut written = dict()
    mut used = -1
@@ -1222,6 +1236,15 @@ fn ir_arity(list rows) int {
    while i < rows.len && i < 96 {
       def r = rows[i]
       def m = str(r[1])
+      if m == "call" {
+         ;; the callee reads its own arguments from the registers still holding ours
+         def ca = int(names.get("a" + to_str(int(r[0])), [-1])[0])
+         mut ci = 0
+         while ci < ca && ci < ar.len {
+            if written.get(str(ar[ci]), false) == false && ci > used { used = ci }
+            ci += 1
+         }
+      }
       if m == "call" || m == "ret" || m == "jmp" { break }
       def parts = str(r[2]).len > 0 ? dasm.split_operands(str(r[2])) : []
       mut pure_write = m == "mov" || m == "lea" || m == "movzx" || m == "movsx" || m == "movsxd" || m == "pop" || m == "cdqe" || m == "cvtsi2sd" || m == "setne" || m == "sete"
@@ -1257,6 +1280,7 @@ fn ir_arity(list rows) int {
 }
 
 fn _arg_regs() list {
+   if _ir_arch == "arm32" { return ["rdi", "rsi", "rdx", "rcx"] }
    if _ir_arch == "aarch64" || _ir_arch == "riscv64" { return ["rdi", "rsi", "rdx", "rcx", "r8", "r9", "r10", "r11"] }
    ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
 }
@@ -1410,6 +1434,9 @@ fn _a_extend(any v, int opt) any {
 fn _a_src(list src, int bits) any {
    def k = str(src[0])
    if k == "i" { return _c(bits == 32 ? int(src[1]) & 0xffffffff : int(src[1])) }
+   if k == "sv" {
+      return _a_shift(_a_rd(int(src[1]), bits), int(src[2]), _mk("and", _a_rd(int(src[3]), bits), _c(bits - 1)), bits)
+   }
    if k == "s" {
       def v = _a_rd(int(src[1]), bits)
       def amt = int(src[3])
@@ -1463,15 +1490,91 @@ fn _lift_a64(list row, dict names) list {
       _lift_call(_c(tgt0), tcn.len > 0 ? tcn : "sub_" + str.to_hex(tgt0, 0), next_addr, -1)
       return ["ret"]
    }
+   if row.len >= 5 && str(row[4]).len == 0 {
+      ;; synthetic rows from the jump-table rewrite (table.ny): remember the case index, then compare chain
+      def sm = str(row[1])
+      if sm == "swset" { _wr_var("Fsw", _zx(32, _a_rd(int(str.parse_int(str(row[2]), 10)), 64))) return [] }
+      if sm == "jsw" {
+         def parts = str.split(str(row[2]), ",")
+         return ["br", ["op", "eq", _rd_var("Fsw"), _c(int(str.parse_int(str.strip(str(parts[0])), 10)))], dasm.target_address(str.strip(str(parts[1])), "x86_64", addr), next_addr]
+      }
+      if sm == "jmp" { return ["jmp", dasm.target_address(str(row[2]), "x86_64", addr)] }
+      if sm == "ret" { _wr_var("rax", _rd_var("rdi")) return ["ret"] }
+   }
    if row.len < 5 { _fail("a64 synthetic row " + str(row[1])) return [] }
    def w = str.parse_int(str(row[4]), 16)
-   def d = _ir_arch == "riscv64" ? rv64.decode(w, addr) : a64.decode(w, addr)
-   def sem = d[2]
+   def d = _ir_arch == "riscv64" ? rv64.decode(w, addr) : (_ir_arch == "arm32" ? arm32.decode(w, addr) : a64.decode(w, addr))
+   _lift_sem(row, names, d[2], addr, next_addr)
+}
+
+;; The destination register a conditional data instruction writes, or -1.
+fn _pred_dest(list inner) int {
+   def ik = str(inner[0])
+   if ik == "alu" { return bool(inner[6]) ? -1 : int(inner[2]) }
+   if ik == "movz" || ik == "movk" || ik == "adr" || ik == "rrx" || ik == "shc" { return int(inner[1]) }
+   if ik == "bfm" || ik == "madd" || ik == "div" || ik == "shv" || ik == "shi" { return int(inner[2]) }
+   if ik == "mem" && bool(inner[1]) { return int(inner[2]) }
+   -1
+}
+
+fn _lift_sem(list row, dict names, list sem, int addr, int next_addr) list {
    def k = str(sem[0])
    def sx32 = _sem_sx32(sem)
    if k == "nop" { return [] }
    if k == "trap" { return ["halt"] }
-   if k == "unk" { _fail("a64 word " + str(d[1])) return [] }
+   if k == "unk" { _fail("a64 word " + str(sem[1])) return [] }
+   if k == "mem" && row.len > 5 && bool(sem[1]) && str(sem[5][0]) == "lit" && int(sem[3]) == 4 {
+      _a_wr(int(sem[2]), 32, _c(int(row[5])))
+      return []
+   }
+   if k == "pred" {
+      ;; ARM conditional execution: compute unconditionally, keep the old value when the condition fails
+      def inner = sem[2]
+      def dest = _pred_dest(inner)
+      if dest < 0 { _fail("conditional " + str(inner[0])) return [] }
+      def old = _a_rd(dest, 32)
+      def cv = _a_cond(int(sem[1]))
+      def r = _lift_sem(row, names, inner, addr, next_addr)
+      _a_wr(dest, 32, ["sel", cv, _a_rd(dest, 32), old])
+      return r
+   }
+   if k == "ldrpc" {
+      _lift_call(_load_mem(_a_addr(sem[1]), 4, ""), "", next_addr, -1)
+      return ["ret"]
+   }
+   if k == "pret" { return ["br", _a_cond(int(sem[1])), 1999999999, next_addr] }
+   if k == "ldm" {
+      def isld = bool(sem[1])
+      def base = int(sem[2])
+      def mask = int(sem[3])
+      def mode = str(sem[4])
+      mut cnt = 0
+      mut ci = 0
+      while ci < 16 { if (mask & (1 << ci)) != 0 { cnt += 1 } ci += 1 }
+      def b0 = _a_rd(base, 64)
+      def first = mode == "ia" ? 0 : (mode == "ib" ? 4 : (mode == "da" ? 0 - 4 * (cnt - 1) : 0 - 4 * cnt))
+      mut j = 0
+      mut ri = 0
+      mut has_pc = false
+      while ri < 16 {
+         if (mask & (1 << ri)) != 0 {
+            def off = first + 4 * j
+            def at = off == 0 ? b0 : _mk("add", b0, _c(off))
+            def rid = arm32.regid(ri)
+            if ri == 15 { has_pc = true }
+            elif isld { _a_wr(rid, 32, _load_mem(at, 4, "")) }
+            else { _store_mem(at, 4, _a_rd(rid, 32), "") }
+            j += 1
+         }
+         ri += 1
+      }
+      if bool(sem[5]) { _a_wr(base, 64, _mk("add", b0, _c((mode == "ia" || mode == "ib") ? 4 * cnt : 0 - 4 * cnt))) }
+      if has_pc && isld {
+         _wr_var("rax", _rd_var("rdi"))
+         return ["ret"]
+      }
+      return []
+   }
    if k == "alu" {
       def op = str(sem[1])
       def rd = int(sem[2])
@@ -1481,19 +1584,45 @@ fn _lift_a64(list row, dict names) list {
       def b = _a_src(sem[4], bits)
       mut bb = b
       mut mop = op
+      if op == "adc" || op == "sbc" {
+         if setf { _fail("flag-setting " + op) return [] }
+         ;; ARM C is the add carry, or NOT borrow after a subtract/compare
+         def cin = (_ir_fdesc.len > 0 && str(_ir_fdesc[0]) == "cmp") ? _cc_cond("ae") : _cc_cond("b")
+         def cv = ["sel", cin, _c(1), _c(0)]
+         def rc = op == "adc" ? _mk("add", _mk("add", a, b), cv) : _mk("sub", _mk("sub", a, b), _mk("sub", _c(1), cv))
+         _a_wr(rd, bits, bits < 64 ? _zx(bits, rc) : rc)
+         return []
+      }
       if op == "orr" { mop = "or" }
       if op == "eor" { mop = "xor" }
       if op == "bic" { mop = "and" bb = ["un", "not", b] }
       if op == "orn" { mop = "or" bb = ["un", "not", b] }
       if op == "eon" { mop = "xor" bb = ["un", "not", b] }
-      def r0 = _mk(mop, a, bb)
+      def r0 = op == "rsub" ? _mk("sub", b, a) : _mk(mop, a, bb)
       def r = bits < 64 ? _zx(bits, r0) : r0
       if !(setf && rd == 31) { if sx32 { _a_wr(rd, 64, _sx(32, r)) } else { _a_wr(rd, bits, r) } }
       if setf {
-         if op == "sub" { _set_flags("cmp", bits, a, b) }
+         if op == "rsub" { _set_flags("cmp", bits, b, a) }
+         elif op == "sub" { _set_flags("cmp", bits, a, b) }
          elif op == "add" { _set_flags("add", bits, a, b) }
-         else { _set_flags("test", bits, a, bb) }
+         elif mop == "and" { _set_flags("test", bits, a, bb) }
+         else { _set_flags("test", bits, r, r) }
       }
+      return []
+   }
+   if k == "rrx" {
+      _a_wr(int(sem[1]), 32, _mk("or", _mk("shl", _rd_var("Fcy"), _c(31)), ["op", "shr", _a_rd(int(sem[2]), 32), _c(1)]))
+      return []
+   }
+   if k == "shc" {
+      def v = _a_rd(int(sem[2]), 32)
+      def ty = int(sem[3])
+      def amt = int(sem[4])
+      def res = _a_shift(v, ty, _c(amt), 32)
+      def cv = ty == 0 ? _mk("and", ["op", "shr", v, _c(32 - amt)], _c(1)) : (amt == 1 ? _mk("and", v, _c(1)) : _mk("and", ["op", "shr", ty == 2 ? _sx(32, v) : v, _c(amt - 1)], _c(1)))
+      _wr_var("Fcy", cv)
+      _a_wr(int(sem[1]), 32, res)
+      _set_flags("test", 32, res, res)
       return []
    }
    if k == "movz" { _a_wr(int(sem[1]), int(sem[3]), _c(int(sem[2]))) return [] }
@@ -1637,6 +1766,18 @@ fn _lift_a64(list row, dict names) list {
       if ra != 31 { r = bool(sem[2]) ? _mk("sub", _a_rd(ra, 64), prod) : _mk("add", _a_rd(ra, 64), prod) }
       elif bool(sem[2]) { r = ["un", "neg", prod] }
       _a_wr(int(sem[3]), 64, r)
+      return []
+   }
+   if k == "mull" {
+      def x = _a_rd(int(sem[4]), 32)
+      def y = _a_rd(int(sem[5]), 32)
+      def sg = bool(sem[1])
+      _a_wr(int(sem[2]), 32, _zx(32, _mk("mul", x, y)))
+      _a_wr(int(sem[3]), 32, ["callx", sg ? "smulh32" : "umulh32", _c(0), x, y])
+      return []
+   }
+   if k == "mulh32" {
+      _a_wr(int(sem[1]), 32, ["callx", "smulh32", _c(0), _a_rd(int(sem[2]), 32), _a_rd(int(sem[3]), 32)])
       return []
    }
    if k == "mulh" {
@@ -1805,13 +1946,15 @@ fn _lift_a64(list row, dict names) list {
       return ["ret"]
    }
    if k == "ret" {
-      _wr_var("rax", _rd_var("rdi"))
+      if _ir_wide && _ir_arch == "aarch64" { _wr_var("rax", ["callx", "pair128", _c(0), _rd_var("rdi"), _rd_var("rsi")]) }
+      elif _ir_wide { _wr_var("rax", _mk("or", _w32(_rd_var("rdi")), _mk("shl", _w32(_rd_var("rsi")), _c(32)))) }
+      else { _wr_var("rax", _rd_var("rdi")) }
       return ["ret"]
    }
    if k == "svc" {
       _flush_mem_values()
       def rt = _new_tmp()
-      _emit_stmt(["call", "syscall", _c(0), [_ir_arch == "riscv64" ? _rd_var("r11") : _rd_var("x8"), _rd_var("rdi"), _rd_var("rsi"), _rd_var("rdx"), _rd_var("rcx"), _rd_var("r8"), _rd_var("r9")], rt])
+      _emit_stmt(["call", "syscall", _c(0), [_ir_arch == "riscv64" ? _rd_var("r11") : (_ir_arch == "arm32" ? _rd_var("r14") : _rd_var("x8")), _rd_var("rdi"), _rd_var("rsi"), _rd_var("rdx"), _rd_var("rcx"), _rd_var("r8"), _rd_var("r9")], rt])
       _wr_var("rdi", _v(rt))
       return []
    }
@@ -1820,7 +1963,7 @@ fn _lift_a64(list row, dict names) list {
 }
 
 fn _lift_insn(list row, dict names) list {
-   if _ir_arch == "aarch64" || _ir_arch == "riscv64" { return _lift_a64(row, names) }
+   if _ir_arch == "aarch64" || _ir_arch == "riscv64" || _ir_arch == "arm32" { return _lift_a64(row, names) }
    def addr = int(row[0])
    def m = str(row[1])
    def ops_txt = str(row[2])
@@ -1829,7 +1972,6 @@ fn _lift_insn(list row, dict names) list {
    mut ops = []
    mut pi = 0
    while pi < parts.len { ops = ops.append(_parse_operand(str(parts[pi]))) pi += 1 }
-
    if startswith(m, "lock ") {
       ;; the lock prefix only makes the access atomic; lift the plain operation
       mut r2 = [row[0], str._substr(m, 5, m.len), row[2], row[3]]
@@ -1885,7 +2027,8 @@ fn _lift_insn(list row, dict names) list {
          return []
       }
       if cname.len > 0 && cname != "call_indirect" {
-         _lift_call(_c(0), cname, next_addr, -1)
+         def ar1 = names.get("a" + to_str(addr), [-1])
+         _lift_call(_c(0), cname, next_addr, int(ar1[0]))
          return []
       }
       def te = ops.len == 1 ? _read_op(ops[0], 64, next_addr) : _c(0)
@@ -2270,7 +2413,7 @@ fn _find_blocks(list rows, dict names) list {
    mut i = 0
    leaders = leaders.set("0", true)
    mut by_addr = dict()
-   while i < rows.len { by_addr = by_addr.set(to_str(int(rows[i][0])), [i]) i += 1 }
+   while i < rows.len { if !by_addr.contains(to_str(int(rows[i][0]))) { by_addr = by_addr.set(to_str(int(rows[i][0])), [i]) } i += 1 }
    i = 0
    while i < rows.len {
       def r = rows[i]
@@ -2419,7 +2562,6 @@ fn _term_exprs(list t) list {
 
 ;; ---------------------------------------------------------------- lifting driver
 ;; block record: [stmts, term, entry_sp, entry_bp, exit_sp, exit_bp, fdesc_exit]
-
 fn _fix_ret(any t) list {
    def k = str(t.get(0, ""))
    if k == "ret" { return _ret_term() }
@@ -2851,7 +2993,6 @@ fn _dominates(list idom, int a, int b) bool {
 }
 
 ;; ---------------------------------------------------------------- emission state
-
 fn _pad(int ind) str {
    mut s2 = ""
    mut i = 0
@@ -2900,6 +3041,8 @@ fn _cstr(int n, int w, bool hexy) str {
 }
 
 fn _binprec(str op) int {
+   if op == "lor" { return 2 }
+   if op == "land" { return 3 }
    if op == "or" { return 3 }
    if op == "xor" { return 4 }
    if op == "and" { return 5 }
@@ -2912,6 +3055,8 @@ fn _binprec(str op) int {
 }
 
 fn _binsym(str op) str {
+   if op == "lor" { return "||" }
+   if op == "land" { return "&&" }
    if op == "or" { return "|" }
    if op == "xor" { return "^" }
    if op == "and" { return "&" }
@@ -2938,6 +3083,7 @@ fn _width_of(any e) int {
    if t == "op" {
       def op = str(e[1])
       if _binprec(op) == 7 || op == "eq" || op == "ne" { return 64 }
+      if op == "shl" && _is_c(e[3]) && _cv(e[3]) >= 32 { return 64 }
       def a = _width_of(e[2])
       def b = _width_of(e[3])
       if a == 32 && (b == 32 || _is_c(e[3])) { return 32 }
@@ -2956,6 +3102,7 @@ fn _ex(any e, int w, int need) str {
    if t == "v" { return _vname(str(e[1])) }
    if t == "u" { return "undef" }
    if t == "sp" { return "&local_" + str.to_hex(0 - int(e[1]), 0) }
+   if t == "zx" && _is_c(e[2]) { return _cstr(_cv(e[2]) & _mask_for(int(e[1])), w, true) }
    if t == "zx" {
       def bits = int(e[1])
       if bits == 32 && w == 32 && !_has_shl(e[2]) { return _ex(e[2], 32, need) }
@@ -2982,6 +3129,19 @@ fn _ex(any e, int w, int need) str {
       if op == "neg" { return "-" + _ex(e[2], w, 11) }
       if op == "not" { return "~" + _ex(e[2], w, 11) }
    }
+   if t == "op" && _is_c(e[2]) && _is_c(e[3]) {
+      ;; constants that met after substitution
+      def ca = _cv(e[2])
+      def cb = _cv(e[3])
+      def fo = str(e[1])
+      if fo == "and" { return _cstr(ca & cb, w, true) }
+      if fo == "or" { return _cstr(ca | cb, w, true) }
+      if fo == "xor" { return _cstr(ca ^ cb, w, true) }
+      if fo == "add" { return _cstr(ca + cb, w, false) }
+      if fo == "sub" { return _cstr(ca - cb, w, false) }
+      if fo == "mul" && ca < 1000000000 && cb < 1000000000 && ca > -1000000000 && cb > -1000000000 { return _cstr(ca * cb, w, false) }
+      if fo == "shl" && cb >= 0 && cb < 30 && ca < 1000000000 && ca > -1000000000 { return _cstr(ca << cb, w, false) }
+   }
    if t == "op" {
       def op = str(e[1])
       def pr = _binprec(op)
@@ -2998,7 +3158,7 @@ fn _ex(any e, int w, int need) str {
             ;; a logical shift of a possibly negative 64-bit value: shift, then clear the sign-filled bits
             return _par("(" + _ex(a, 64, 8) + " >> " + sh + ") & " + _hexs((1 << (64 - _cv(e[3]))) - 1), 5, need)
          }
-         return _par(_ex(a, w, 8) + " >> " + sh, 8, need)
+         return _par(_ex(a, (w == 32 && _tag(a) == "sel" && _known_max(a) >= 0) ? 64 : w, 8) + " >> " + sh, 8, need)
       }
       def hexy = op == "and" || op == "or" || op == "xor"
       if op == "mul" && _tag(e[2]) == "sx" && int(e[2][1]) == 32 {
@@ -3067,6 +3227,8 @@ fn _ret_norm(any e) any {
 fn _ret_text(any e0) str {
    if !_ir_retval { return "return" }
    def e = _ret_norm(e0)
+   ;; a small negative status code returned from a 32-bit function reads better as -2 than 0xfffffffe
+   if _is_c(e) && _cv(e) >= 4294967280 && _cv(e) <= 4294967295 { return "return " + to_str(_cv(e) - 4294967296) }
    def w = _width_of(e) == 32 || _tag(e0) == "zx" && int(e0[1]) == 32 ? 32 : 64
    "return " + _ex(e, w, 0)
 }
@@ -3412,7 +3574,7 @@ fn _tail_blocks(int n) list {
       if _list_has_int(seen, b) { continue }
       if _ir_lheader.get(to_str(b), false) { return [] }
       seen = append(seen, _bi(b))
-      if seen.len > 8 { return [] }
+      if seen.len > (_ir_blocks.len <= 40 ? 14 : 8) { return [] }
       def rec = _ir_blocks[b]
       if rec == nil { return [] }
       def k = str(rec[1][0])
@@ -3434,6 +3596,28 @@ fn _list_has_int(list xs, int v) bool {
    false
 }
 
+;; Blocks from n up to (not including) j when they form a small acyclic region; [] otherwise.
+fn _region_until(int n, int j) list {
+   mut seen = []
+   mut work = [_bi(n)]
+   mut wi = 0
+   while wi < work.len {
+      def b = int(work[wi])
+      wi += 1
+      if b == j || _list_has_int(seen, b) { continue }
+      if _lstack_has(b) { continue }
+      if _ir_lheader.get(to_str(b), false) { return [] }
+      seen = append(seen, _bi(b))
+      if seen.len > 8 { return [] }
+      def rec = _ir_blocks[b]
+      if rec == nil { return [] }
+      def ss = _ir_succ[b]
+      mut q = 0
+      while q < ss.len { work = append(work, _bi(int(ss[q]))) q += 1 }
+   }
+   seen
+}
+
 fn _emit_seq(int n0, int stop, int ind, bool first_is_header) bool {
    mut n = n0
    mut first = first_is_header
@@ -3447,13 +3631,42 @@ fn _emit_seq(int n0, int stop, int ind, bool first_is_header) bool {
             def top = _ir_lstack[_ir_lstack.len - 1]
             if n == int(top[0]) { _line(ind, "continue") return false }
             if n == int(top[1]) { _line(ind, "break") return false }
-            if _lstack_has(n) { _emit_goto(n, ind) return false }
+            if _lstack_has(n) {
+               ;; a jump to an outer loop's head or exit is a labelled continue / break
+               mut si = _ir_lstack.len - 2
+               while si >= 0 {
+                  def ent = _ir_lstack[si]
+                  if n == int(ent[0]) {
+                     _ir_lcont = _ir_lcont.set(to_str(int(ent[0])), true)
+                     _line(ind, "continue loop_" + str.to_hex(int(_ir_addrs[int(ent[0])]), 0))
+                     return false
+                  }
+                  if n == int(ent[1]) {
+                     _ir_lcont = _ir_lcont.set(to_str(int(ent[0])), true)
+                     _line(ind, "break loop_" + str.to_hex(int(_ir_addrs[int(ent[0])]), 0))
+                     return false
+                  }
+                  si -= 1
+               }
+               _emit_goto(n, ind)
+               return false
+            }
          }
          if _ir_visited.get(to_str(n), false) {
             if _is_ret_block(n) {
                _block_text(n, ind)
                _line(ind, _ret_text(_ir_blocks[n][1][1]))
                return false
+            }
+            if _ir_lstack.len > 0 {
+               ;; a short latch (a few statements, then back to the loop header) is repeated instead of jumped to
+               def ltop2 = _ir_lstack[_ir_lstack.len - 1]
+               def nrec = _ir_blocks[n]
+               if nrec != nil && str(nrec[1][0]) == "jmp" && _target_idx(nrec[1][1]) == int(ltop2[0]) && nrec[0].len <= 8 {
+                  _block_text(n, ind)
+                  _line(ind, "continue")
+                  return false
+               }
             }
             def tail = _tail_blocks(n)
             if tail.len > 0 {
@@ -3466,6 +3679,23 @@ fn _emit_seq(int n0, int stop, int ind, bool first_is_header) bool {
                _ir_dup -= 1
                _ir_visited = saved
                return false
+            }
+            def jn = int(_ir_ipdom[n])
+            if jn >= 0 && _ir_dup < 2 && !_ir_lheader.get(to_str(n), false) {
+               ;; a small region that rejoins at its post-dominator is repeated, then control goes on from there
+               def reg = _region_until(n, jn)
+               if reg.len > 0 && !_list_has_int(reg, jn) {
+                  def saved2 = _ir_visited
+                  mut ri = 0
+                  while ri < reg.len { _ir_visited = _ir_visited.set(to_str(int(reg[ri])), false) ri += 1 }
+                  _ir_dup += 1
+                  def rx = _emit_seq(n, jn, ind, true)
+                  _ir_dup -= 1
+                  _ir_visited = saved2
+                  if !rx { return false }
+                  n = jn
+                  continue
+               }
             }
             if _ir_lheader.get(to_str(n), false) && _ir_dup < 2 {
                ;; second entry into a small loop (peeled iteration): repeat the loop instead of jumping into it
@@ -3497,6 +3727,7 @@ fn _emit_seq(int n0, int stop, int ind, bool first_is_header) bool {
       first = false
       _ir_visited = _ir_visited.set(to_str(n), true)
       if _ir_dup == 0 { _line(ind, "@@L" + to_str(n)) }
+      else { _line(ind, "@@D" + to_str(n)) }
       _block_text(n, ind)
       def rec = _ir_blocks[n]
       def term = rec[1]
@@ -3537,7 +3768,16 @@ fn _emit_seq(int n0, int stop, int ind, bool first_is_header) bool {
          def known = _fact_value(cond)
          if known == 1 { n = tb continue }
          if known == 0 { n = fb continue }
-         def join = int(_ir_ipdom[n])
+         mut join = int(_ir_ipdom[n])
+         ;; arms that partly return merge before their post-dominator: join where their remaining paths meet
+         def dj = _dom_join(n, tb, fb)
+         if dj >= 0 && dj != join { join = dj }
+         if stop >= 0 && stop != join && stop != n {
+            ;; the enclosing sequence ends at `stop`: arms that reach it end there, not at a later post-dominator
+            def rs1 = _fwd_reach(tb, n)
+            def rs2 = _fwd_reach(fb, n)
+            if (rs1.get(to_str(stop), false) || rs2.get(to_str(stop), false)) && (join < 0 || _fwd_reach(stop, -1).get(to_str(join), false)) { join = stop }
+         }
          def armstop = join >= 0 ? join : stop
          mut fall_a = true
          mut fall_b = true
@@ -3581,6 +3821,46 @@ fn _emit_seq(int n0, int stop, int ind, bool first_is_header) bool {
    false
 }
 
+;; Blocks reachable from `start` without crossing loop back edges or `block`.
+fn _fwd_reach(int start, int block) dict {
+   mut seen = dict()
+   mut work = [_bi(start)]
+   mut wi = 0
+   while wi < work.len && wi < 400 {
+      def x = int(work[wi])
+      wi += 1
+      if x == block || seen.get(to_str(x), false) { continue }
+      seen = seen.set(to_str(x), true)
+      def ss = _ir_succ[x]
+      mut j = 0
+      while j < ss.len {
+         def y = int(ss[j])
+         if !_dominates(_ir_idom, y, x) { work = work.append(_bi(y)) }
+         j += 1
+      }
+   }
+   seen
+}
+
+;; The merge block of a two-way branch whose arms may return early: dominated by `n`, entered from both arms.
+fn _dom_join(int n, int tb, int fb) int {
+   def ra = _fwd_reach(tb, n)
+   def rb = _fwd_reach(fb, n)
+   mut best = -1
+   mut best_size = 1000000
+   def keys = ra.keys()
+   mut i = 0
+   while i < keys.len {
+      def c = int(str.parse_int(str(keys[i]), 10))
+      if rb.get(str(keys[i]), false) && int(_ir_idom[c]) == n && !_ir_lheader.get(str(keys[i]), false) && !_ir_visited.get(str(keys[i]), false) {
+         def sz = _fwd_reach(c, -1).keys().len
+         if sz < best_size { best = c best_size = sz }
+      }
+      i += 1
+   }
+   best
+}
+
 fn _natural_loop(int h) dict {
    mut body = dict()
    body = body.set(to_str(h), true)
@@ -3601,7 +3881,6 @@ fn _natural_loop(int h) dict {
    }
    body
 }
-
 
 fn _ir_preds_of(int b) list { _ir_preds[b] }
 
@@ -3629,6 +3908,7 @@ fn _emit_loop_inner(int h, int ind) int {
          def leave = tin ? fb : tb
          def cond = tin ? hterm[1] : _not_cond(hterm[1])
          _line(ind, "@@L" + to_str(h))
+         _line(ind, "@@C" + to_str(h))
          _line(ind, "while " + _cond_text(cond) + " {")
          _ir_lstack = _ir_lstack.append([h + 0, leave])
          _emit_seq(stay, h, ind + 1, false)
@@ -3651,6 +3931,7 @@ fn _emit_loop_inner(int h, int ind) int {
       }
       b += 1
    }
+   _line(ind, "@@C" + to_str(h))
    _line(ind, "while true {")
    _ir_lstack = _ir_lstack.append([h + 0, ex])
    _emit_seq(h, h, ind + 1, true)
@@ -3880,6 +4161,176 @@ fn _pad_n(int n) str {
    o
 }
 
+;; Short-circuit conditions: a block that only tests and whose other exit is shared with its single
+;; predecessor folds into that predecessor's branch (`a || b`), so no goto is needed to reach the shared exit.
+fn _aidx_first(dict aidx, any addr) int {
+   def v = aidx.get(to_str(int(addr)), [])
+   v.len > 0 ? int(v[0]) : -1
+}
+
+fn _merge_conds(list recs0, dict aidx, int n) list {
+   mut recs = recs0
+   mut changed = true
+   mut rounds = 0
+   while changed && rounds < 24 {
+      changed = false
+      rounds += 1
+      mut pc = []
+      mut z = 0
+      while z < n { pc = pc.append(0) z += 1 }
+      z = 0
+      while z < n {
+         if recs[z] != nil {
+            def ss = _succ_of_term(recs[z][1], aidx)
+            mut q = 0
+            while q < ss.len { def sv = int(ss[q]) pc = pc.set(sv, int(pc[sv]) + 1) q += 1 }
+         }
+         z += 1
+      }
+      mut i = 0
+      while i < n && !changed {
+         if recs[i] != nil && str(recs[i][1][0]) == "br" {
+            def t = recs[i][1]
+            def c = t[1]
+            def ta = _aidx_first(aidx, t[2])
+            def fa = _aidx_first(aidx, t[3])
+            if fa >= 0 && fa != i && fa != ta && int(pc[fa]) == 1 && recs[fa] != nil && recs[fa][0].len == 0 && str(recs[fa][1][0]) == "br" {
+               def u = recs[fa][1]
+               if int(u[2]) == int(t[2]) {
+                  recs = recs.set(i, [recs[i][0], ["br", ["op", "lor", c, u[1]], t[2], u[3]]])
+                  recs = recs.set(fa, nil)
+                  changed = true
+               } elif int(u[3]) == int(t[2]) {
+                  recs = recs.set(i, [recs[i][0], ["br", ["op", "lor", c, _not_cond(u[1])], t[2], u[2]]])
+                  recs = recs.set(fa, nil)
+                  changed = true
+               }
+            }
+            if !changed && ta >= 0 && ta != i && ta != fa && int(pc[ta]) == 1 && recs[ta] != nil && recs[ta][0].len == 0 && str(recs[ta][1][0]) == "br" {
+               def u = recs[ta][1]
+               if int(u[2]) == int(t[3]) {
+                  recs = recs.set(i, [recs[i][0], ["br", ["op", "lor", _not_cond(c), u[1]], t[3], u[3]]])
+                  recs = recs.set(ta, nil)
+                  changed = true
+               } elif int(u[3]) == int(t[3]) {
+                  recs = recs.set(i, [recs[i][0], ["br", ["op", "lor", _not_cond(c), _not_cond(u[1])], t[3], u[2]]])
+                  recs = recs.set(ta, nil)
+                  changed = true
+               }
+            }
+         }
+         i += 1
+      }
+   }
+   recs
+}
+
+;; Compiler scaffolding that carries no meaning: callee-saved register spills and the stack canary.
+fn _callee_saved(str v) bool { v == "rbx" || v == "rbp" || v == "r12" || v == "r13" || v == "r14" || v == "r15" }
+
+fn _is_canary_load(any e) bool {
+   _tag(e) == "ld" && _tag(e[2]) == "seg" && str(e[2][1]) == "fs" && _is_c(e[2][2]) && _cv(e[2][2]) == 40
+}
+
+fn _strip_scaffold(list recs0, int n, dict aidx) list {
+   mut recs = recs0
+   if n == 0 || recs[0] == nil { return recs }
+   mut saved = dict()
+   mut canary = dict()
+   mut restored = dict()
+   mut bi = 0
+   while bi < n {
+      if recs[bi] != nil {
+         mut written = dict()
+         def sts0 = recs[bi][0]
+         mut i = 0
+         while i < sts0.len {
+            def st = sts0[i]
+            def k = str(st[0])
+            if k == "store" && _tag(st[2]) == "sp" && _tag(st[3]) == "v" && _callee_saved(str(st[3][1])) && int(st[1]) == 8 && !written.get(str(st[3][1]), false) {
+               saved = saved.set(to_str(int(st[2][1])), str(st[3][1]))
+            }
+            if k == "store" && _tag(st[2]) == "sp" && _is_canary_load(st[3]) { canary = canary.set(to_str(int(st[2][1])), true) }
+            if k == "set" && _callee_saved(str(st[1])) && _tag(st[2]) == "ld" && _tag(st[2][2]) == "sp" { restored = restored.set(to_str(int(st[2][2][1])), true) }
+            if k == "set" { written = written.set(str(st[1]), true) }
+            i += 1
+         }
+      }
+      bi += 1
+   }
+   ;; a spill is only scaffolding when the same slot is loaded back into the register somewhere
+   mut kept = dict()
+   def skeys = saved.keys()
+   mut ki = 0
+   while ki < skeys.len {
+      if restored.contains(str(skeys[ki])) { kept = kept.set(str(skeys[ki]), saved.get(str(skeys[ki]), "")) }
+      ki += 1
+   }
+   saved = kept
+   if saved.keys().len == 0 && canary.keys().len == 0 { return recs }
+   mut b = 0
+   while b < n {
+      if recs[b] != nil {
+         mut ns = []
+         mut dropped_tmp = dict()
+         def sts = recs[b][0]
+         mut j = 0
+         while j < sts.len {
+            def st = sts[j]
+            def k = str(st[0])
+            mut drop = false
+            if k == "store" && _tag(st[2]) == "sp" {
+               def off = to_str(int(st[2][1]))
+               if saved.contains(off) && _tag(st[3]) == "v" && str(st[3][1]) == str(saved.get(off, "")) { drop = true }
+               if canary.contains(off) && _is_canary_load(st[3]) { drop = true }
+            }
+            if k == "set" && _tag(st[2]) == "ld" && _tag(st[2][2]) == "sp" {
+               def off2 = to_str(int(st[2][2][1]))
+               if saved.contains(off2) && (str(saved.get(off2, "")) == str(st[1]) || _is_temp(str(st[1]))) {
+                  drop = true
+                  if _is_temp(str(st[1])) { dropped_tmp = dropped_tmp.set(str(st[1]), str(saved.get(off2, ""))) }
+               }
+            }
+            if k == "set" && _callee_saved(str(st[1])) && _tag(st[2]) == "v" && dropped_tmp.get(str(st[2][1]), "") == str(st[1]) { drop = true }
+            if !drop { ns = ns.append(st) }
+            j += 1
+         }
+         def term = recs[b][1]
+         mut nt = term
+         if canary.keys().len > 0 && str(term[0]) == "br" {
+            def cnd = term[1]
+            if _tag(cnd) == "op" && (str(cnd[1]) == "ne" || str(cnd[1]) == "eq") {
+               def l = cnd[2]
+               def r = cnd[3]
+               def canary_cmp = (_is_canary_load(r) && _tag(l) == "ld" && _tag(l[2]) == "sp" && canary.contains(to_str(int(l[2][1])))) || (_is_canary_load(l) && _tag(r) == "ld" && _tag(r[2]) == "sp" && canary.contains(to_str(int(r[2][1]))))
+               if canary_cmp {
+                  ;; the arm that calls __stack_chk_fail is the failure path
+                  def ta = _aidx_first(aidx, term[2])
+                  def fa = _aidx_first(aidx, term[3])
+                  def fail_t = ta >= 0 && recs[ta] != nil && _calls_named(recs[ta][0], "__stack_chk_fail")
+                  def fail_f = fa >= 0 && recs[fa] != nil && _calls_named(recs[fa][0], "__stack_chk_fail")
+                  if fail_t { nt = ["jmp", term[3]] }
+                  elif fail_f { nt = ["jmp", term[2]] }
+               }
+            }
+         }
+         recs = recs.set(b, [ns, nt])
+      }
+      b += 1
+   }
+   recs
+}
+
+fn _calls_named(list stmts, str name) bool {
+   mut i = 0
+   while i < stmts.len {
+      def st = stmts[i]
+      if str(st[0]) == "call" && str(st[1]) == name { return true }
+      i += 1
+   }
+   false
+}
+
 fn _succ_of_term(list t, dict aidx) list {
    def k = str(t.get(0, ""))
    mut out = []
@@ -3985,8 +4436,171 @@ fn _merge_ret_blocks(list recs0, dict aidx, int n) list {
 }
 
 ;; rows: decoded instruction rows for ONE function. names: to_str(addr) -> callee name.
+fn _has_label(list kept, str lab) bool {
+   mut i = 0
+   while i < kept.len {
+      if str.strip(str(kept[i])) == lab + ":" { return true }
+      i += 1
+   }
+   false
+}
+
+fn _block_lines(int b) list {
+   def saved = _ir_out
+   _ir_out = []
+   _block_text(b, 0)
+   def ls = _ir_out
+   _ir_out = saved
+   ls
+}
+
+fn _resolve_dangling(list kept0, list addrs) list {
+   "A goto whose target block was emitted without a label (inlined tails, empty forwarding blocks) is redirected or the copy is labelled."
+   mut kept = kept0
+   mut round = 0
+   while round < 8 {
+      round += 1
+      mut changed = false
+      def gkeys = _ir_goto.keys()
+      mut gi = 0
+      while gi < gkeys.len {
+         def b = int(str.parse_int(str(gkeys[gi]), 10))
+         gi += 1
+         def lab = "loc_" + str.to_hex(int(addrs[b]), 0)
+         if _has_label(kept, lab) { continue }
+         def lines = _block_lines(b)
+         def rec = _ir_blocks[b]
+         if lines.len == 0 && rec != nil && str(rec[1][0]) == "jmp" {
+            def sb = _target_idx(rec[1][1])
+            if sb >= 0 && sb != b {
+               def nlab = "loc_" + str.to_hex(int(addrs[sb]), 0)
+               mut out = []
+               mut ki = 0
+               while ki < kept.len {
+                  def ln = str(kept[ki])
+                  if str.strip(ln) == "goto " + lab { out = out.append(_sub(ln, 0, ln.find("goto")) + "goto " + nlab) }
+                  else { out = out.append(ln) }
+                  ki += 1
+               }
+               kept = out
+               _ir_goto = _ir_goto.set(to_str(sb), true)
+               changed = true
+               continue
+            }
+         }
+         if lines.len == 0 && rec != nil && str(rec[1][0]) == "br" {
+            ;; an empty block that only branches: label the first `if` testing the same condition
+            def want = "if " + _cond_text(rec[1][1]) + " {"
+            mut at2 = -1
+            mut k2 = 0
+            while k2 < kept.len && at2 < 0 {
+               if str.strip(str(kept[k2])) == want { at2 = k2 }
+               k2 += 1
+            }
+            if at2 >= 0 {
+               mut out3 = []
+               k2 = 0
+               while k2 < kept.len {
+                  if k2 == at2 { out3 = out3.append(_sub(str(kept[k2]), 0, str(kept[k2]).len - str.strip(str(kept[k2])).len) + lab + ":") }
+                  out3 = out3.append(kept[k2])
+                  k2 += 1
+               }
+               kept = out3
+               changed = true
+            }
+         }
+         if lines.len > 0 {
+            ;; label the first emitted copy of the block's statements
+            def first = str.strip(str(lines[0]))
+            mut at = -1
+            mut ki = 0
+            while ki < kept.len && at < 0 {
+               if str.strip(str(kept[ki])) == first {
+                  mut ok = true
+                  mut q = 1
+                  while q < lines.len && ok {
+                     if ki + q >= kept.len || str.strip(str(kept[ki + q])) != str.strip(str(lines[q])) { ok = false }
+                     q += 1
+                  }
+                  if ok { at = ki }
+               }
+               ki += 1
+            }
+            if at >= 0 {
+               mut out2 = []
+               ki = 0
+               while ki < kept.len {
+                  if ki == at { out2 = out2.append(lab + ":") }
+                  out2 = out2.append(kept[ki])
+                  ki += 1
+               }
+               kept = out2
+               changed = true
+            }
+         }
+      }
+      if !changed { break }
+   }
+   kept
+}
+
+fn _name_shared_exit(list kept) list {
+   "A label that many gotos converge on is the function's common exit (a C `goto out`/`inf_leave`): name it so."
+   mut counts = dict()
+   mut i = 0
+   while i < kept.len {
+      def tr = str.strip(str(kept[i]))
+      if startswith(tr, "goto loc_") {
+         def k = _sub(tr, 5, tr.len)
+         counts = counts.set(k, int(counts.get(k, 0)) + 1)
+      }
+      i += 1
+   }
+   def ks = counts.keys()
+   mut best = ""
+   mut bn = 7
+   i = 0
+   while i < ks.len {
+      def n = int(counts.get(str(ks[i]), 0))
+      if n > bn { bn = n best = str(ks[i]) }
+      i += 1
+   }
+   if best.len == 0 { return kept }
+   def nn = "shared_exit_" + _sub(best, 4, best.len)
+   mut out = []
+   i = 0
+   while i < kept.len {
+      def ln = str(kept[i])
+      def tr = str.strip(ln)
+      if tr == "goto " + best { out = out.append(_sub(ln, 0, ln.len - tr.len) + "goto " + nn) }
+      elif tr == best + ":" { out = out.append(_sub(ln, 0, ln.len - tr.len) + nn + ":") }
+      else { out = out.append(ln) }
+      i += 1
+   }
+   out
+}
+
 fn ir_decompile(list rows, str fname, dict names, dict opts) dict {
    _ir_arch = str(names.get("__arch", "x86_64"))
+   _ir_wide = false
+   if _ir_arch == "aarch64" {
+      ;; a carry chain ending in x1 returns a 128-bit pair (x1:x0); Ny has no 128-bit integer, so it prints as pair128(lo, hi)
+      mut wa = 0
+      while wa < rows.len {
+         def wam = str(rows[wa][1])
+         if (startswith(wam, "adc") || startswith(wam, "sbc")) && startswith(str(rows[wa][2]), "x1,") { _ir_wide = true }
+         wa += 1
+      }
+   }
+   if _ir_arch == "arm32" {
+      ;; a function whose carry chain ends in r1 returns a 64-bit pair (r1:r0)
+      mut wi = 0
+      while wi < rows.len {
+         def wm = str(rows[wi][1])
+         if (startswith(wm, "adc") || startswith(wm, "sbc") || startswith(wm, "rsc")) && startswith(str(rows[wi][2]), "r1,") { _ir_wide = true }
+         wi += 1
+      }
+   }
    _ir_fail = ""
    _ir_trace = opts.get("trace", false) ? 1 : 0
    _ir_tmp = 0
@@ -4126,6 +4740,7 @@ fn ir_decompile(list rows, str fname, dict names, dict opts) dict {
       pnames = pnames.append("arg" + to_str(i))
       i += 1
    }
+   recs = _strip_scaffold(recs, n, aidx)
    recs = _entry_copyprop(recs, n)
    ;; clean blocks: inline temps
    i = 0
@@ -4138,6 +4753,14 @@ fn ir_decompile(list rows, str fname, dict names, dict opts) dict {
       i += 1
    }
    _tr("stage 6")
+   recs = _merge_conds(recs, aidx, n)
+   live_succ = []
+   i = 0
+   while i < n {
+      if recs[i] == nil { live_succ = live_succ.append([]) }
+      else { live_succ = live_succ.append(_succ_of_term(recs[i][1], aidx)) }
+      i += 1
+   }
    _name_vars(recs, n)
    ;; structuring
    _tr("stage 7")
@@ -4185,6 +4808,7 @@ fn ir_decompile(list rows, str fname, dict names, dict opts) dict {
    _ir_facts = []
    _ir_dup = 0
    _ir_goto = dict()
+   _ir_lcont = dict()
    _ir_lstack = []
    _tr("stage 10")
    _emit_seq(0, -2, 1, false)
@@ -4195,12 +4819,34 @@ fn ir_decompile(list rows, str fname, dict names, dict opts) dict {
    mut text = "fn " + fname + "(" + sig + ") {\n"
    mut li = 0
    mut kept = []
+   mut prim = dict()
+   while li < _ir_out.len {
+      def pl = str(_ir_out[li])
+      def pm = str.find(pl, "@@L")
+      if pm >= 0 { prim = prim.set(_sub(pl, pm + 3, pl.len), true) }
+      li += 1
+   }
+   mut used_dup = dict()
+   li = 0
    while li < _ir_out.len {
       def ln = str(_ir_out[li])
       def mk = str.find(ln, "@@L")
-      if mk >= 0 {
+      def md = str.find(ln, "@@D")
+      def mc = str.find(ln, "@@C")
+      if mc >= 0 {
+         def cidx = int(str.parse_int(_sub(ln, mc + 3, ln.len), 10))
+         if _ir_lcont.get(to_str(cidx), false) { kept = kept.append("loop_" + str.to_hex(int(addrs[cidx]), 0) + ":") }
+      } elif mk >= 0 {
          def bidx = int(str.parse_int(_sub(ln, mk + 3, ln.len), 10))
          if _ir_goto.get(to_str(bidx), false) { kept = kept.append("loc_" + str.to_hex(int(addrs[bidx]), 0) + ":") }
+      } elif md >= 0 {
+         ;; a goto target only ever emitted inside a duplicated tail: label its first copy
+         def key = _sub(ln, md + 3, ln.len)
+         def didx = int(str.parse_int(key, 10))
+         if _ir_goto.get(to_str(didx), false) && !prim.get(key, false) && !used_dup.get(key, false) {
+            used_dup = used_dup.set(key, true)
+            kept = kept.append("loc_" + str.to_hex(int(addrs[didx]), 0) + ":")
+         }
       } else { kept = kept.append(ln) }
       li += 1
    }
@@ -4210,6 +4856,8 @@ fn ir_decompile(list rows, str fname, dict names, dict opts) dict {
    kept = _fold_return_assign(kept)
    kept = _rename_temps(kept)
    kept = _name_counters(kept)
+   kept = _resolve_dangling(kept, addrs)
+   kept = _name_shared_exit(kept)
    ;; drop a trailing bare return
    if kept.len > 0 && str.strip(str(kept[kept.len - 1])) == "return" { kept = _pop_list(kept) }
    li = 0
@@ -4228,7 +4876,6 @@ fn _nonnil(list xs) list {
    }
    out
 }
-
 
 fn _function_returns_value(list recs, list succ, list preds, int n) bool {
    ;; forward "rax defined" propagation
@@ -4443,5 +5090,3 @@ fn _name_vars(list recs, int n) int {
    }
    0
 }
-
-

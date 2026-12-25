@@ -285,7 +285,7 @@ set(NYTRIX_DWARF_VERSION "5" CACHE STRING "DWARF version for Unix-like debug bui
 set_property(CACHE NYTRIX_DWARF_VERSION PROPERTY STRINGS 2 3 4 5)
 
 set(NYTRIX_VERSION_MAJOR "0")
-set(NYTRIX_VERSION_MINOR "12")
+set(NYTRIX_VERSION_MINOR "13")
 set(NYTRIX_VERSION_PATCH "0")
 set(NYTRIX_VERSION_REF "" CACHE STRING
     "Git ref used for version metadata; empty prefers the upstream remote ref")
@@ -359,7 +359,7 @@ if(NOT _version_major)
   set(_version_major "0")
 endif()
 if(NOT _version_minor)
-  set(_version_minor "12")
+  set(_version_minor "14")
 endif()
 if(NOT _version_patch)
   set(_version_patch "0")
@@ -930,6 +930,14 @@ if (NOT _nytrix_enable_z3_lc STREQUAL "off")
       "/opt/homebrew/include"
       "/usr/local/include"
       "C:/vcpkg/installed/x64-windows/include"
+  )
+  # Prefer the vendored copy: the build-tree RPATH already points at
+  # build/vendor/lib/host, and linking /usr/lib/libz3 next to it makes CMake warn
+  # that the system library may be hidden by the vendored one.
+  find_library(NYTRIX_Z3_LIBRARY
+    NAMES z3 libz3
+    PATHS "${NYTRIX_ROOT}/build/vendor/lib/host"
+    NO_DEFAULT_PATH
   )
   find_library(NYTRIX_Z3_LIBRARY
     NAMES z3 libz3
@@ -3015,6 +3023,14 @@ if (NYTRIX_BUILD_SHARED AND NOT WIN32 AND NYTRIX_USE_LLVM)
     target_link_libraries(nytrix-float-registry PRIVATE nytrixrt)
     add_test(NAME nytrix-float-registry COMMAND nytrix-float-registry)
     set_tests_properties(nytrix-float-registry PROPERTIES TIMEOUT 30)
+    add_executable(nytrix-dict-raw-int-key
+      "${NYTRIX_ROOT}/src/code/test/backend/runtime/dict_raw_int_key.c")
+    target_include_directories(nytrix-dict-raw-int-key PRIVATE
+      "${NYTRIX_ROOT}/src" "${NYTRIX_ROOT}/src/include")
+    target_compile_options(nytrix-dict-raw-int-key PRIVATE -Wall -Wextra -Werror)
+    target_link_libraries(nytrix-dict-raw-int-key PRIVATE nytrixrt)
+    add_test(NAME nytrix-dict-raw-int-key COMMAND nytrix-dict-raw-int-key)
+    set_tests_properties(nytrix-dict-raw-int-key PROPERTIES TIMEOUT 30)
     add_test(NAME nytrix-embed-api
       COMMAND ny-full --nytrix-embed-test)
     set_tests_properties(nytrix-embed-api PROPERTIES

@@ -16,40 +16,29 @@ def int BLACK=gfx.color_pack(0.0,0.0,0.0,1.0)
 def int WHITE=gfx.color_pack(1.0,1.0,1.0,1.0)
 def bool MSAA_TEST=common.env_truthy("NY_TAA_TEST_MSAA")
 def vs="""#version 450
-
-layout(location=0) in vec3 pos ;
-
-layout(location=1) in vec2 uv ;
-
-layout(location=0) out vec2 localUV ;
-
-layout(push_constant) uniform P {mat4 vp ;layout(offset=64) vec4 param;} pc;
-
-void main(){localUV=uv ;gl_Position=pc.vp*vec4(pos.xy,pc.param.x,1.0);}
+layout(location=0) in vec3 pos;
+layout(location=1) in vec2 uv;
+layout(location=0) out vec2 localUV;
+layout(push_constant) uniform P {mat4 vp;layout(offset=64) vec4 param;} pc;
+void main(){localUV=uv;gl_Position=pc.vp*vec4(pos.xy,pc.param.x,1.0);}
 """
 def fs="""#version 450
-
-layout(location=0) in vec2 localUV ;
-
-layout(location=0) out vec4 color ;
-
-layout(push_constant) uniform P {layout(offset=64) vec4 param ;} pc;
-
+layout(location=0) in vec2 localUV;
+layout(location=0) out vec4 color;
+layout(push_constant) uniform P {layout(offset=64) vec4 param;} pc;
 void main(){
-
-if pc.param.y>0.5 {
-if (localUV.x+localUV.y>1.0) discard ;
-// Green identifies the foreground for the disocclusion oracle ;
-// its red component could still ghost past RGB neighborhood clamp.
-color=vec4(1,0.25,0,1) ;
-} else {
-// High contrast, world-space stripes allow the color clamp to accept
-// red in the blue neighborhood: depth must prevent occluder ghosts.
-float stripe=step(0.5,fract(localUV.x*100.0)) ;
-color=vec4(stripe,0,1.0-stripe,1) ;
+   if(pc.param.y>0.5) {
+      if(localUV.x+localUV.y>1.0) discard;
+      // Green identifies the foreground for the disocclusion oracle;
+      // its red component could still ghost past RGB neighborhood clamp.
+      color=vec4(1,0.25,0,1);
+   } else {
+      // High contrast, world-space stripes allow the color clamp to accept
+      // red in the blue neighborhood: depth must prevent occluder ghosts.
+      float stripe=step(0.5,fract(localUV.x*100.0));
+      color=vec4(stripe,0,1.0-stripe,1);
+   }
 }
-}
-
 """
 mut ?handle pipe=0
 mut ptr pc=0
@@ -115,7 +104,6 @@ pc=zalloc(16)
 taa.set_enabled(true)
 def base=camera(0.0)
 def ptr raw=frame(base,false)
-
 if MSAA_TEST {
    def ptr fallback=frame(base,true)
    mut int diff=0
@@ -130,7 +118,6 @@ if MSAA_TEST {
    print("VULKAN-TAA-MSAA-NOOP-OK")
    exit(0)
 }
-
 def ptr seed=frame(base,true)
 assert(taa.history_ready(),"first frame seeds history")
 mut ptr resolved=0
@@ -138,7 +125,6 @@ for i in range(8) {
    if resolved { free(resolved) }
    resolved=frame(base,true)
 }
-
 def final_vp=last_vp
 def ptr jittered_raw=frame(final_vp,false)
 mut int changes=0
@@ -153,7 +139,6 @@ for y in range(4,28) {
       if load8(raw,((H-1-y)*W+x)*4)>250 && load8(raw,((H-1-y)*W+x)*4+1)>250 { bottom_white+=1 }
    }
 }
-
 def flipped=bottom_white>top_white
 for y in range(H) {
    for x in range(W) {
@@ -169,11 +154,11 @@ for y in range(H) {
       }
    }
 }
-
 print(["TAA static pixels",changes,intermediate,seed_diff,overlay_diff,top_white,bottom_white])
 assert(seed_diff==0,"unjittered first frame exactly seeds current")
 assert(changes>100&&intermediate>100,"history resolve alters real subpixel scene samples")
 assert(overlay_diff==0&&int(max(top_white,bottom_white))==288,"UI checker unaffected by temporal accumulation")
+
 def moved=camera(0.24)
 def ptr moving=frame(moved,true)
 def moving_vp=last_vp
@@ -182,10 +167,8 @@ mut int moving_changes=0
 for i in range(W*H) {
    if load8(moving,i*4)!=load8(moving_raw,i*4)||load8(moving,i*4+2)!=load8(moving_raw,i*4+2) { moving_changes+=1 }
 }
-
 print(["TAA moving pixels",moving_changes])
 assert(moving_changes>100,"camera motion reprojects and still uses history")
-
 ;; Ground disocclusion in the actual preceding raw jittered frame. Reproject
 ;; each newly exposed blue background pixel at its known world-plane depth.
 ;; Select only pixels where previous raw depth belonged to the foreground
@@ -203,7 +186,7 @@ for y in range(1,H-1) {
       if load8(moving_raw,o)>5||load8(moving_raw,o+1)>5||load8(moving_raw,o+2)<250 { continue }
       if load8(moving_raw,o-4)<250&&load8(moving_raw,o+4)<250 { continue }
       def p=mat.mat4_mul_vec4(reproj,[2.0*(float(x)+0.5)/float(W)-1.0,
-            1.0-2.0*(float(y)+0.5)/float(H),depth,1.0])
+         1.0-2.0*(float(y)+0.5)/float(H),depth,1.0])
       if float(p[3])<=0.0 { continue }
       def int ox=int((0.5+0.5*float(p[0])/float(p[3]))*float(W))
       def int oy=int((0.5-0.5*float(p[1])/float(p[3]))*float(H))
@@ -215,7 +198,6 @@ for y in range(1,H-1) {
       if load8(moving,o)>5||load8(moving,o+1)>5||load8(moving,o+2)<250 { ghosts+=1 }
    }
 }
-
 print(["TAA depth disocclusion pixels",disoccluded,ghosts])
 assert(disoccluded>30&&ghosts==0,"depth rejection prevents stale foreground red leaking into exposed background")
 taa.invalidate()
@@ -241,7 +223,6 @@ mut int spatial_diff=0
 for i in range(W*H*4) { if load8(spatial,i)!=load8(current,i) { spatial_diff+=1 } }
 assert(spatial_diff>20&&!taa.history_ready(),"dynamic/unsupported history falls back to actual FXAA pixels")
 print(["TAA FXAA fallback pixels",spatial_diff])
-
 ;; An actual silhouette over clear depth (sky) must accumulate coverage,
 ;; rather than shimmer between hard pixel masks as the projection jitters.
 def ptr sky_raw=frame(base,false,"sky",true,false)
@@ -250,7 +231,6 @@ for i in range(9) {
    if sky { free(sky) }
    sky=frame(base,true,"sky",true,false)
 }
-
 mut int sky_edge=0
 mut int sky_flat=0
 for y in range(H) {
@@ -261,7 +241,6 @@ for y in range(H) {
       if (x<20||y<20||y>100)&&load8(sky,o)!=load8(sky_raw,o) { sky_flat+=1 }
    }
 }
-
 print(["TAA clear-depth silhouette pixels",sky_edge,sky_flat])
 assert(sky_edge>20&&sky_flat==0,"static silhouette coverage accumulates without blurring flat sky")
 free(sky_raw,sky)

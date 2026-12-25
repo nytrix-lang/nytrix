@@ -1,0 +1,98 @@
+shape foreign_main_constant_is_not_a_module_fallback {
+  family "compiler-errors/frontend"
+  generator "error"
+  features [native modules scope main negative]
+  template ny-compile-fail
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_fail
+  expect_message "undefined symbol 'foreign_main_token'"
+  source ny <<'NY'
+use core
+;; Distinct token filenames model an imported module without filesystem setup.
+#line 1 "foreign-main-provider.ny"
+module foreign_provider(exported) {
+   def int exported=19
+   #main { def int foreign_main_token=73 }
+}
+#line 1 "foreign-main-consumer.ny"
+module foreign_consumer(bad) {
+   fn bad() int {
+      if false { def int foreign_main_token=5 }
+      foreign_main_token
+   }
+}
+print(foreign_consumer.bad())
+NY
+}
+
+shape foreign_main_mutable_is_not_a_module_fallback {
+  family "compiler-errors/frontend"
+  generator "error"
+  features [native modules scope main globals negative]
+  template ny-compile-fail
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_fail
+  expect_message "undefined symbol 'foreign_main_token'"
+  source ny <<'NY'
+use core
+#line 1 "foreign-main-provider.ny"
+module foreign_provider(exported) {
+   def int exported=19
+   #main { mut int foreign_main_token=73 }
+}
+#line 1 "foreign-main-consumer.ny"
+module foreign_consumer(bad) {
+   fn bad() int {
+      if false { def int foreign_main_token=5 }
+      foreign_main_token
+   }
+}
+print(foreign_consumer.bad())
+NY
+}
+
+shape current_main_bindings_remain_visible {
+  family "runtime-native"
+  generator "embedded"
+  features [native modules scope main globals]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "CURRENT-MAIN-BINDINGS-OK"
+  source ny <<'NY'
+use core
+module current_main(read_token) {
+   fn read_token() int { main_token }
+   #main {
+      def int main_token=42
+      assert(read_token()==42,"current source main constant remains visible")
+      print("CURRENT-MAIN-BINDINGS-OK")
+   }
+}
+NY
+}
+
+shape explicit_module_bindings_remain_visible {
+  family "runtime-native"
+  generator "embedded"
+  features [native modules imports scope main]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "EXPLICIT-MODULE-BINDINGS-OK"
+  source ny <<'NY'
+use core
+#line 1 "foreign-main-import-provider.ny"
+module import_provider(exported) {
+   def int exported=19
+   #main { def int foreign_main_token=73 }
+}
+#line 1 "foreign-main-import-consumer.ny"
+module import_consumer(read_exported) {
+   use import_provider (exported)
+   fn read_exported() int { exported }
+}
+assert(import_consumer.read_exported()==19,"explicit module import remains visible")
+print("EXPLICIT-MODULE-BINDINGS-OK")
+NY
+}

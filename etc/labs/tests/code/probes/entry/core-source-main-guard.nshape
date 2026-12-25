@@ -1,0 +1,71 @@
+shape core_source_main_guard {
+  family "probe/entry"
+  generator "regression"
+  features ["native", "aot", "modules", "entry", "stdlib"]
+  template ny-test-case
+  flags "--native-only -O2"
+  timeout 300
+  expect compile_and_run
+  expect_message "CORE-SOURCE-MAIN-OK"
+  source ny <<'NY'
+use core
+use core.os (env,file_write,file_remove,pid,temp_dir,run_capture)
+use core.str as str
+
+;; A source registered under core/ keeps its STDLIB token identity even when
+;; selected as the program entry. That identity must not erase its #main.
+;; This CLI's missing-argument path is headless and has no output files.
+def ny=env("NYTRIX_NY_FULL_BIN")
+def root=env("NYTRIX_ROOT")
+def cmake=env("NYTRIX_CMAKE_COMMAND")
+assert(is_str(ny) && ny.len>0,"runner provides the full compiler")
+assert(is_str(root) && root.len>0,"runner provides the source root")
+assert(is_str(cmake) && cmake.len>0,"runner provides CMake")
+def entry=to_str(root)+"/core/os/render/viewer/player/diagnostics/posesheet.ny"
+def caller=temp_dir()+"/ny-core-entry-import-"+to_str(pid())+".ny"
+defer { file_remove(caller) }
+def imported="use core\nuse core.os.render.viewer.player.diagnostics.posesheet as cli\n"+
+   "assert(cli.main()==2,\"normal imported call returns its status\")\n"+
+   "print(\"CORE-IMPORT-MAIN-OK\")\n"
+assert(is_ok(file_write(caller,imported)),"write isolated caller")
+
+;; Two modules share mod.ny, but only the selected source's guard may run.
+;; This tiny bundle uses literal returns, so a failed isolation check cannot
+;; execute any real standard-library self-test or open an application.
+def working=(temp_dir()+"/ny-core-entry-collision-"+to_str(pid())).replace("\\","/")
+def selected=working+"/root/mod.ny"
+def foreign=working+"/foreign/mod.ny"
+def bundle=working+"/core.ny"
+def made=run_capture([cmake,"-E","make_directory",working+"/root",working+"/foreign"],[],nil,false)
+assert(int(made.get("code",127))==0,"create isolated same-basename modules")
+defer {
+   def cleaned=run_capture([cmake,"-E","remove_directory",working],[],nil,false)
+   assert(int(cleaned.get("code",127))==0,"remove isolated same-basename modules")
+}
+def chosen="module witness.root()\n#main { return 17 }\n"
+def other="module witness.foreign()\n#main { return 73 }\n"
+assert(is_ok(file_write(selected,chosen)) && is_ok(file_write(foreign,other)),"write same-basename sources")
+def bundled="module core()\n#line 1 \""+foreign+"\"\n"+other+
+   "#line 1 \""+selected+"\"\n"+chosen
+assert(is_ok(file_write(bundle,bundled)),"write isolated source bundle")
+
+for route in [["--native-only","-O0"],["--native-only","-O2"],["--run=aot","-O2"]] {
+   def direct=run_capture([ny]+route+[entry],[],nil,false)
+   def text=to_str(direct.get("stdout",""))
+   assert(int(direct.get("code",127))==2,"core entry returns CLI status: "+to_str(route)+" "+text+to_str(direct.get("stderr","")))
+   assert(str.startswith(text,"usage: posesheet.ny ") && str.split(text,"usage: posesheet.ny ").len==2,"core entry executes exactly once")
+   ;; Calling the exported function is valid; the imported #main must not
+   ;; execute first and terminate this caller through exit(main()).
+   def used=run_capture([ny]+route+[caller],[],nil,false)
+   def output=to_str(used.get("stdout",""))
+   assert(int(used.get("code",127))==0,"imported entry guard stays inert: "+to_str(route)+" "+output+to_str(used.get("stderr","")))
+   assert(output.contains("CORE-IMPORT-MAIN-OK") && str.split(output,"usage: posesheet.ny ").len==2,"only the explicit imported call executes")
+   for spelling in [selected,"mod.ny","./mod.ny"] {
+      def isolated=run_capture([cmake,"-E","chdir",working+"/root",ny,"--core-path="+bundle,"-std","full"]+route+[spelling],[],nil,false)
+      assert(int(isolated.get("code",127))==17 && to_str(isolated.get("stdout",""))=="",
+         "only the selected same-basename guard runs: "+to_str(route)+" "+spelling+" "+to_str(isolated))
+   }
+}
+print("CORE-SOURCE-MAIN-OK")
+NY
+}

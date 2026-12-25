@@ -3,6 +3,7 @@
 ;; phases and a fixed delay line for the plucked string. All time is in frames.
 module core.os.sound.daw.voices(start,start_poly,render,first,slots,poly_slots,total_slots,end_offset)
 use core
+use core.os.sound.daw.grid as grid
 use core.os.sound.daw.modulation as modulator
 use core.os.sound.daw.curves as curves
 use core.os.sound.source.synth as oscillator
@@ -249,6 +250,8 @@ fn render(ptr s,ptr p,int a,int v,int modulation_offset) {
    mut f64 amplitude=1.0+0.5*get_f(s,v+30)
    mut f64 width=get_f(p,a+6)
    def int extra=plan.synth_at(a)
+   def int graph=plan.grid_at(a)
+   def int count=get_i(p,graph)
    def int wave_kind=get_i(p,extra)
    def int second=get_i(p,extra+5)
    def int blend=get_i(p,extra+8)
@@ -320,11 +323,14 @@ fn render(ptr s,ptr p,int a,int v,int modulation_offset) {
       }
       mut sample=wave_kind==0 ? _osc(s,p,a,v,patch,position,dt,age) :
       oscillator.wave_sample(wave_kind,position*tau,duty,dt*tau)
+      def f64 dry=sample
+      mut f64 layer=0.0
       if second>0 {
          ;; Keep running through zero mix for continuous modulation.
          def f64 step=dt*ratio>0.49 ? 0.49 : dt*ratio
          def f64 phase_b=get_f(s,v+layer_phase+i)
          def f64 b=oscillator.wave_sample(second,phase_b*tau,duty,step*tau)
+         layer=b
          def f64 wet=blend==1 ? sample*b : (blend==2 ? _signed_range(sample+b) : b)
          sample+=(wet-sample)*balance
          def f64 next_b=phase_b+step
@@ -339,6 +345,7 @@ fn render(ptr s,ptr p,int a,int v,int modulation_offset) {
       }
       if modulation==3 { sample*=1.0-amount+amount*wave }
       elif modulation==4 { sample*=1.0-amount*0.5*(1.0-wave) }
+      if count>0 { sample=grid.process(s,v+2104,p,graph,count,sample,dry,layer,env,get_f(s,v+19),position,age) }
       def next=phase+dt
       def f64 wrapped=next>=1.0 ? next-1.0 : next
       put_f(s,v+8+i,wrapped)

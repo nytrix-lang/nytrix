@@ -62,18 +62,30 @@ fn _load_logo() bool {
    if !data || w<16 || w!=h || w>1024 { return false }
    def ptr owned=malloc(w*h*4)
    if !owned { return false }
-   memcpy(owned,__ffi_untag_ptr(data),w*h*4)
+   ;; The PNG has straight alpha, including faint colored shadow pixels.
+   ;; Composite onto the splash backing before filtering or ASCII sampling;
+   ;; discarding alpha would make those shadow colors fully opaque.
+   def ptr source=__ffi_untag_ptr(data)
+   mut int off=0
+   while off<w*h*4 {
+      def int rgba=load32(source,off)
+      store32(owned,_mix(rgba,BACKDROP,(rgba>>24)&255)|0xff000000,off)
+      off+=4
+   }
    logo_source=owned
    source_size=w
    true
 }
 
-fn advance(f64 timeline,f64 elapsed_ms) f64 {
+fn advance(f64 timeline,f64 elapsed_ms,bool destination_ready=true) f64 {
    def f64 dt=math.min(MAX_FRAME_MS,math.max(0.0,elapsed_ms))
    ;; Bound both transitions. A cold draw cannot skip the readable hold
    ;; or jump straight from the ASCII phase into the editor.
    if timeline<REVEAL_END { return math.min(REVEAL_END,timeline+dt) }
    if timeline<HOLD_END { return math.min(HOLD_END,timeline+dt) }
+   ;; A hosted scene may still be loading or compiling its first real draw.
+   ;; Keep the final artwork opaque until that destination has presented.
+   if !destination_ready { return HOLD_END }
    math.min(CYCLE,timeline+dt)
 }
 
@@ -92,8 +104,8 @@ fn _ease(f64 value) f64 {
    t*t*(3.0-2.0*t)
 }
 
-;; Bilinear sampling from the actual SVG-derived raster, never enlarged
-;; pixel cells. Its black padding/shadow is part of the final lockup.
+;; Bilinear sampling from the SVG raster composited onto the splash backing.
+;; Filtering covered colors keeps transparent margins and faint shadows clean.
 @noinline
 fn _sample_logo(int x,int y,int size) int {
    def int n=source_size
@@ -355,7 +367,7 @@ fn prepare(str font_path="") bool {
       def str resolved=path.resolve_repo_asset(font_path)
       if file_exists(resolved) { face_path=resolved }
    } else {
-      for candidate in ["etc/assets/fonts/jetbrains.ttf","etc/assets/fonts/maplemono.ttf",
+      for candidate in ["etc/assets/fonts/profont.ttf","etc/assets/fonts/jetbrains.ttf","etc/assets/fonts/maplemono.ttf",
          "/usr/share/fonts/TTF/DejaVuSansMono.ttf","/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"] {
          def str name=to_str(candidate)
          def str resolved=path.is_abs(name) ? name : path.resolve_repo_asset(name)
@@ -435,6 +447,6 @@ fn _draw(f64 timeline,f64 width,f64 height,bool record) {
 
 fn draw(f64 timeline) { _draw(timeline,VIEW_W,VIEW_H,false) }
 
-fn draw_in(f64 timeline,f64 width,f64 height) { _draw(timeline,width,height,true) }
+fn draw_in(f64 timeline,f64 width,f64 height,bool record=true) { _draw(timeline,width,height,record) }
 
 fn overlay_in(f64 timeline,f64 width,f64 height) { _draw(timeline,width,height,true) }

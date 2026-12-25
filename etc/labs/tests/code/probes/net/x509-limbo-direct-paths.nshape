@@ -66,13 +66,11 @@ while i<cases.len {
       case_id=="pathlen::max-chain-depth-1-self-issued" || case_id=="pathological::intermediate-cycle-distinct-cas-max-depth"
    def webpki_key_policy=startswith(case_id,"webpki::forbidden-")
    def eku=tc.get("extended_key_usage",[])
-   def purpose=eku==["serverAuth"]?"tls_server":"any"
+   def purpose=eku.len>0?"tls_server":"any"
    ;; The broad API currently implements RFC path verification. Keep the
    ;; separate WebPKI profile cases visible for a later policy pass, while
    ;; retaining every unsupported-algorithm and weak-RSA rejection vector.
    def supported=intermediates.len+1<=8 && tc.get("crls",[]).len==0 && !depth_limited && name!=0 &&
-      case_id!="rfc5280::nc::permitted-dn-match" &&
-      tc.get("key_usage",[]).len==0 && (eku.len==0 || purpose=="tls_server") &&
       tc.get("signature_algorithms",[]).len==0 &&
       (!startswith(case_id,"webpki::") || webpki_key_policy)
    if !supported { skipped+=1 }
@@ -98,7 +96,10 @@ while i<cases.len {
       def peer_name=to_str(name.get("value",""))
       def check_time=limbo_time(tc.get("validation_time",0))
       mut actual=false
-      if path_ok && check_time>=0 { actual=x509_verify_chain_with_roots(chain,roots,peer_name,check_time,purpose).get("ok",false) }
+      if path_ok && check_time>=0 {
+         def verified=x509_verify_chain_with_roots(chain,roots,peer_name,check_time,purpose)
+         actual=verified.get("ok",false)
+      }
       def expected=to_str(tc.get("expected_result",""))=="SUCCESS"
       checked+=1
       if expected { expected_success+=1 } else { expected_failure+=1 }
@@ -114,7 +115,7 @@ if failures.len>0 {
    while fi<failures.len { print("x509-limbo disagreement: "+to_str(failures.get(fi,""))) fi+=1 }
 }
 print("x509-limbo totals: "+to_str(checked)+" success="+to_str(expected_success)+" failure="+to_str(expected_failure)+" skipped="+to_str(skipped))
-assert(checked==126 && expected_success==32 && expected_failure==94,
+assert(checked==127 && expected_success==33 && expected_failure==94,
    "execute every supported RFC and weak-key x509-limbo server case")
 assert(gap_ids.len==1 && gap_ids.get(0,"")=="rfc5280::nc::nc-forbids-othername-noop",
    "the only x509-limbo difference is the fail-closed unsupported critical NameConstraints policy")

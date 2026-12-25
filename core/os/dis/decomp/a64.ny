@@ -16,14 +16,17 @@
 ;;   ["br", rn] ["blr", rn] ["ret", rn] ["nop"] ["trap"] ["svc", n] ["unk", word]
 ;; Register ids: 0..30 general, 31 zero register, 32 stack pointer.
 module core.os.dis.decomp.a64(decode, rows, word_at, cond_name, cond_x86, reads_writes, arity)
-
 use core
 use core.str as str
 use core.os.dis.decomp.rv64 as rv
+use core.os.dis.decomp.arm32 as arm
 
 fn _f(int w, int hi, int lo) int { (w >> lo) & ((1 << (hi - lo + 1)) - 1) }
+
 fn _bit(int w, int n) int { (w >> n) & 1 }
+
 fn _sx(int v, int bits) int { (v & (1 << (bits - 1))) != 0 ? v - (1 << bits) : v }
+
 fn _hex(int n) str { n < 0 ? "-0x" + str.to_hex(0 - n, 0) : "0x" + str.to_hex(n, 0) }
 
 fn _gp(int n, bool sp_ok) int { n == 31 ? (sp_ok ? 32 : 31) : n }
@@ -433,7 +436,14 @@ fn _dp_reg(int w, int addr) list {
    }
    def g = _f(w, 28, 21)
    if g == 0xd0 {
-      return ["adc", "", ["unk", w]]
+      if _f(w, 15, 10) != 0 { return ["unk", ".word " + _hex(w), ["unk", w]] }
+      def asub = _bit(w, 30) == 1
+      def aset = _bit(w, 29) == 1
+      def aname = asub ? "sbc" : "adc"
+      def ard = _gp(rd, false)
+      def arn = _gp(rn, false)
+      def asrc = ["s", _gp(rm, false), 0, 0]
+      return [aname + (aset ? "s" : ""), _rn(ard, bits) + ", " + _rn(arn, bits) + ", " + _src_text(asrc, bits), ["alu", aname, ard, arn, asrc, bits, aset]]
    }
    if g == 0xd2 {
       def sub = _bit(w, 30) == 1
@@ -497,7 +507,6 @@ fn _dp_reg(int w, int addr) list {
    }
    ["unk", ".word " + _hex(w), ["unk", w]]
 }
-
 
 ;; ---------------------------------------------------------------- scalar FP and AdvSIMD
 ;; Vector and floating-point operations are modelled as named operations on the 128-bit register file (opaque, like
@@ -805,6 +814,7 @@ fn rows(any data, int base) list {
 fn _src_regs(list src) list {
    def k = str(src[0])
    if k == "i" { return [] }
+   if k == "sv" { return [int(src[1]), int(src[3])] }
    [int(src[1])]
 }
 
@@ -817,11 +827,29 @@ fn _addr_regs(list a) list {
 
 fn reads_writes(list sem) list {
    def k = str(sem[0])
+   if k == "pred" {
+      ;; a conditional data instruction reads its sources but never definitely writes
+      def prw = reads_writes(sem[2])
+      return [prw[0], []]
+   }
+   if k == "ldm" {
+      mut lr = []
+      mut i = 0
+      while i < 16 {
+         if (int(sem[3]) & (1 << i)) != 0 && i != 15 { lr = append(lr, arm.regid(i)) }
+         i += 1
+      }
+      if bool(sem[1]) { return [[int(sem[2])], lr] }
+      return [append(lr, int(sem[2])), []]
+   }
    if k == "alu" {
       mut r = _src_regs(sem[4])
       r = append(r, int(sem[3]))
       return [r, [int(sem[2])]]
    }
+   if k == "rrx" || k == "shc" { return [[int(sem[2])], [int(sem[1])]] }
+   if k == "mull" { return [[int(sem[4]), int(sem[5])], [int(sem[2]), int(sem[3])]] }
+   if k == "mulh32" { return [[int(sem[2]), int(sem[3])], [int(sem[1])]] }
    if k == "movz" || k == "adr" || k == "mrs" { return [[], [int(sem[1])]] }
    if k == "movk" { return [[int(sem[1])], [int(sem[1])]] }
    if k == "bfm" { return [[int(sem[3]), int(sem[2])], [int(sem[2])]] }
@@ -873,7 +901,7 @@ fn reads_writes(list sem) list {
 ;; Number of leading argument registers (x0..x7) a function reads before writing them.
 fn _arg_bit(int r) int { r >= 0 && r < 8 ? (1 << r) : 0 }
 
-fn arity(list rows, bool riscv) int {
+fn arity(list rows, int kind) int {
    "Argument registers (0..7) read before any write on some path from the entry: a small forward dataflow over the rows' control flow."
    def n = rows.len < 256 ? rows.len : 256
    mut index = dict()
@@ -883,7 +911,7 @@ fn arity(list rows, bool riscv) int {
       def r = rows[i]
       index = index.set(to_str(int(r[0])), i)
       def w = str.parse_int(str(r[4]), 16)
-      def d = riscv ? rv.decode(w, int(r[0])) : decode(w, int(r[0]))
+      def d = kind == 1 ? rv.decode(w, int(r[0])) : (kind == 2 ? arm.decode(w, int(r[0])) : decode(w, int(r[0])))
       sems = sems.append(d[2])
       i += 1
    }
@@ -910,7 +938,8 @@ fn arity(list rows, bool riscv) int {
             if rr >= 0 && rr < 8 && (mask & _arg_bit(rr)) == 0 && rr > used { used = rr }
             q += 1
          }
-         if k == "bl" || k == "blr" || k == "br" || k == "ret" || k == "trap" { break }
+         if k == "bl" || k == "blr" || k == "br" || k == "ret" || k == "trap" || k == "ldrpc" { break }
+         if k == "ldm" && bool(sem[1]) && (int(sem[3]) & 0x8000) != 0 { break }
          q = 0
          while q < rw[1].len { mask = mask | _arg_bit(int(rw[1][q])) q += 1 }
          mut tgt = -1

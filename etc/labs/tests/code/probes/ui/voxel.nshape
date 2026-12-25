@@ -6,346 +6,40 @@ shape voxel_fracture_chamber {
   timeout 180
   expect compile_and_run
   expect_message "VOXEL-FRACTURE-CHAMBER-OK"
-  source ny generate python <<'PY'
-from pathlib import Path
-import json
-import os
-
-root=Path(os.environ.get("NYTRIX_ROOT","."))
-launcher=(root/"etc/labs/tests/code/probes/ui/fixtures/voxel-reference.ny").resolve(strict=True)
-print("use "+json.dumps(Path(os.path.relpath(launcher,Path(__file__).resolve().parent)).as_posix())+" as voxel")
-print(r"""
+  source ny <<'NY'
 use core
 use core.math (abs)
 use core.math.physics.storage as st
 use core.math.physics.voxel as vox
-use core.math.physics.bvh (read_f)
+use core.math.physics.solver as solver
+use core.math.physics.bvh (read_f,write_f)
 use core.os.render.viewer.voxel.scene as scene
-use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
 
-fn roots(dict b) int {
+fn roots(ptr p,int chunk) int {
    mut int n=0
-   while scene.root(b["scene"],int(b["chunk"]),n) { n+=1 }
+   while scene.root(p,chunk,n) { n+=1 }
    n
 }
 
-fn owner(dict b,int x,int y,int z) int {
-   for i in range(roots(b)) {
-      def int r=scene.root(b["scene"],int(b["chunk"]),i)
-      if vox.cell_handle(b["world"],r,x,y,z) { return r }
+fn owner(ptr w,ptr p,int chunk,int x,int y,int z) int {
+   for i in range(roots(p,chunk)) {
+      def int handle=scene.root(p,chunk,i)
+      if vox.cell_handle(w,handle,x,y,z) { return handle }
    }
    0
 }
 
-fn draw(dict s,f64 width=1120.0,f64 height=720.0) str {
-   _=voxel.prepare(s,false)
-   gui.prepare_input(0,width,height)
-   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"UI frame")
-   def str result=voxel.controls(s,width,height,0)
-   assert(gfx.end_frame(),"UI submit")
-   result
-}
-
-fn node(str suffix) dict {
-   for root in gui.accessibility_tree().get("children",[]) {
-      for item in root.get("children",[]) {
-         if item.get("id","")=="voxel_workspace::"+suffix { return item }
-      }
-   }
-   {}
-}
-
-fn activate(dict s,str id,str expected) {
-   def dict item=node(id)
-   assert(item.len>0 && !item.get("disabled",false),"enabled "+id)
-   assert(gui.accessibility_action(item["id"],"activate"),"activate "+id)
-   def str action=draw(s)
-   assert(action==expected,"action "+id+" got "+action)
-   assert(voxel.apply_action(s,action),"apply "+action)
-   _=draw(s)
-}
-
-assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1120,720,"Voxel chamber fixture"),"mock renderer")
-gui.reset_state()
-gui.set_enabled(true)
-gui.set_dense(false)
-gui.set_headless_input(true)
-gui.set_scale(1.0)
-_=gui.set_theme("dark")
-def s=voxel.create(voxel.DESTRUCTION,voxel.INITIAL_SEED,false,0,true)
-def dict b=s["bridge"]
-def ptr w=b["world"]
-def ptr p=b["scene"]
-assert(st.body_count(w)==42 && roots(b)==1,"39-cell compound and two chamber floors")
-assert(owner(b,3,3,1)!=0 && owner(b,1,2,1)!=0 && owner(b,5,2,1)!=0,"all three actual fuses")
-assert(read_f(w,8)==-9.81,"gravity initially enabled")
-assert(voxel.prepare(s,false)>80*6 && scene.floor_bounce(p)>0.0,"real chamber surface and bounce")
-_=draw(s)
-_=draw(s)
-assert(node("shatter").get("disabled",false),"second stage initially disabled")
-activate(s,"pause","toggle_pause")
-activate(s,"impact","impact")
-assert(int(b["impact"])==2,"strong impact selected")
-activate(s,"gravity","gravity")
-assert(read_f(w,8)==0.0 && !b["gravity"],"zero-g toggles solver")
-activate(s,"slow","slow")
-assert(b["slow"],"quarter playback selected")
-activate(s,"cut","cut")
-assert(roots(b)==2 && !owner(b,3,3,1) && st.body_count(w)==42,"central release splits topology")
-assert(node("cut").get("disabled",false) && !node("shatter").get("disabled",true),"second stage enabled")
-def int left=owner(b,1,2,1)
-def int right=owner(b,5,2,1)
-assert(left!=right && left && right,"independent pier owners")
-assert(read_f(w,st.resolve(w,left)+3)< -1.7 && read_f(w,st.resolve(w,right)+3)>1.7,"mass-scaled separation")
-assert(abs(read_f(w,st.resolve(w,left)+22))>0.1,"actual angular motion")
-activate(s,"shatter","shatter")
-assert(roots(b)==4 && !owner(b,1,2,1) && !owner(b,5,2,1),"four real fragments")
-assert(st.body_count(w)==42 && !voxel.command(s,"shatter"),"bounded topology and no duplicate shatter")
-def int cap=owner(b,1,4,1)
-def int base=owner(b,1,0,1)
-assert(cap && base && cap!=base,"cap detached from base")
-def f64 y=read_f(w,st.resolve(w,cap)+1)
-activate(s,"step","step")
-assert(abs(read_f(w,st.resolve(w,cap)+1)-y)>0.001 && b["steps"]==1,"one real solver step")
-activate(s,"chunk#tab1","far")
-assert(roots(b)==1 && owner(b,3,3,1) && !scene.resident(p,0),"cold alternate chamber")
-activate(s,"chunk#tab0","near")
-assert(roots(b)==4 && !owner(b,3,3,1) && !owner(b,1,2,1),"streaming restores all four fragments")
-activate(s,"gi","gi")
-assert(scene.floor_bounce(p)==0.0,"actual bounce toggle")
-assert(voxel.command(s,"gravity") && read_f(w,8)==-9.81,"gravity restored")
-assert(voxel.command(s,"reset") && voxel.can_cut(s),"reset native chamber")
-def dict reset=s["bridge"]
-assert(roots(reset)==1 && reset["paused"] && reset["slow"] && int(reset["impact"])==2,"reset keeps playback preferences")
-assert(voxel.command(s,"far") && roots(reset)==1 && voxel.can_cut(s),"both chambers rebuilt")
-_=draw(s,600.0,780.0)
-_=draw(s,600.0,780.0)
-for key in ["cut","shatter","pause","step","reset","gravity","impact","slow","gi"] {
-   assert(node(key).len>0,"compact control "+key)
-}
-assert(voxel.release(s) && voxel.release(s),"release chamber and resources")
-gfx.shutdown()
-print("VOXEL-FRACTURE-CHAMBER-OK")
-""")
-PY
-}
-
-shape voxel_lab_input {
-  family "runtime-ui"
-  generator "regression"
-  template ny-test-case
-  flags_matrix "--native-only -O0; --native-only -O2"
-  timeout 180
-  expect compile_and_run
-  expect_message "VOXEL-LAB-INPUT-OK"
-  source ny generate python <<'PY'
-from pathlib import Path
-import json
-import os
-root=Path(os.environ.get("NYTRIX_ROOT","."))
-launcher=(root/"etc/labs/demos/voxel.ny").resolve(strict=True)
-print("use "+json.dumps(Path(os.path.relpath(launcher,Path(__file__).resolve().parent)).as_posix())+" as voxel")
-print(r"""
-use core
-use core.math (abs)
-use core.math.physics.storage as st
-use core.math.physics.voxel as vox
-use core.math.physics.bvh (read_f)
-use core.os.render as gfx
-use core.os.render.window.consts as k
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.voxel.scene as scene
-
-def f64 W=960.0
-def f64 H=640.0
-
-fn send(dict s,dict input,int typ,dict data) bool {
-   def bool used=voxel.route_event(s,input,typ,data,W,H)
-   if !used { _=gui.feed_event(typ,data) }
-   used
-}
-fn press(dict s,dict input,int code) bool { send(s,input,k.EVENT_KEY_PRESSED,{"key":code,"action":1,"mod":0}) }
-fn draw(dict s,f64 w=W,f64 h=H) str {
-   gui.prepare_input(0,w,h)
-   assert(gfx.begin_frame_clear(gui.theme_color("bg_canvas")),"mock UI frame")
-   def str action=voxel.controls(s,w,h,0)
-   assert(gfx.end_frame(),"submit controls")
-   action
-}
-fn node(str suffix) dict {
-   for root in gui.accessibility_tree().get("children",[]) {
-      for item in root.get("children",[]) {
-         if item.get("id","")=="river_controls::"+suffix { return item }
-      }
-   }
-   {}
-}
-fn activate(dict s,str id) {
-   def dict item=node(id)
-   assert(item.len>0 && !item.get("disabled",false),"enabled widget "+id)
-   assert(gui.accessibility_action(item["id"],"activate"),"activate "+id)
-   assert(draw(s)==id,"real control routes action "+id)
-   assert(voxel.command(s,id),"apply "+id)
-   _=draw(s)
-}
-fn cells(dict world) int {
-   def dict b=world["bridge"]
-   def ptr w=b["world"],p=b["scene"]
-   mut int n=0
-   for i in range(voxel.fragments(world)) { n+=vox.cell_count(w,scene.root(p,0,i)) }
-   n
-}
-fn test_grid() {
-   def ptr a=voxel.grid(voxel.SEED),b=voxel.grid(voxel.SEED),c=voxel.grid(voxel.SEED+1)
-   assert(a && b && c,"owned deterministic grids")
-   def ptr counts=zalloc(256*4)
-   mut bool distinct=false
-   for i in range(voxel.NX*voxel.NY*voxel.NZ) {
-      def int kind=int(load8(a,i))
-      assert(kind==int(load8(b,i)),"same seed identical cells")
-      if kind!=int(load8(c,i)) { distinct=true }
-      store32(counts,load32(counts,kind*4)+1,kind*4)
-   }
-   assert(distinct,"next seed changes actual geometry or materials")
-   for kind in [3,6,8,10,12,13,22] { assert(load32(counts,int(kind)*4)>0,"terrain, water, wood, foliage, cottage, roof and baked shadow") }
-   assert(!voxel.grid(-1) && !voxel.grid(4294967296),"invalid seeds rejected")
-   free(counts) free(a) free(b) free(c)
-}
-fn test() {
-   assert(voxel.run && !gfx.get_active_window(),"import does not open a window")
-   test_grid()
-   assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(int(W),int(H),"River controls"),"mock backend")
-   gui.reset_state() gui.set_enabled(true) gui.set_dense(false) gui.set_headless_input(true) gui.set_scale(1.0)
-   assert(gui.set_theme("dark"),"shared dark theme")
-   def dict s=voxel.create(voxel.SEED,false),input=voxel.input_state()
-   assert(s.len>0,"create one world")
-   def dict world=s["world"],land=world["land"],b=world["bridge"]
-   def dict mesh=land["mesh"]
-   def ptr w=b["world"],p=b["scene"]
-   assert(voxel.fragments(world)==1 && cells(world)==82,"real connected bridge")
-   assert(int(land["quads"])<int(land["faces"]),"greedy terrain surface")
-   def int n=voxel.prepare_world(world,false)
-   assert(n>0 && voxel.prepare_world(world,false)==n,"cached intact mesh")
-   _=draw(s) _=draw(s)
-   assert(node("bridge").len>0 && node("pause").get("disabled",false),"initial bridge control and disabled pause")
-   assert(!voxel.command(s,"pause"),"intact physics cannot be paused")
-   activate(s,"bridge")
-   assert(voxel.fragments(world)==2 && cells(world)==76,"six actual removed voxels and two compounds")
-   assert(!node("pause").get("disabled",true),"pause enabled after fracture")
-   activate(s,"pause")
-   def int root=scene.root(p,0,0)
-   def f64 y=read_f(w,st.resolve(w,root)+1)
-   assert(world["paused"] && voxel.step_world(world) && int(b["ticks"])==0,"paused simulation does not tick")
-   gui.clear_focus(true)
-   assert(press(s,input,k.KEY_PERIOD) && int(b["ticks"])==1,"one actual solver tick")
-   for i in range(60) { assert(voxel.step_world(world,true),"real solver") }
-   assert(float(abs(read_f(w,st.resolve(w,root)+1)-y))>0.1,"fragment really moves")
-   assert(voxel.prepare_world(world,false)>0,"fractured surface")
-   activate(s,"bridge")
-   assert(voxel.fragments(world)==1 && cells(world)==82 && !world["paused"],"restore bridge and playing state")
-   assert(world["land"]==land && land["mesh"]==mesh,"restore preserves terrain")
-   gui.clear_focus(true)
-   def dict cam=voxel.camera(s)
-   def f64 yaw=float(cam["yaw"]),pitch=float(cam["pitch"])
-   assert(send(s,input,k.EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":200.0,"y":150.0}),"scene owns left drag")
-   assert(send(s,input,k.EVENT_MOUSE_POS_CHANGED,{"x":250.0,"y":180.0}),"drag motion")
-   assert(float(cam["yaw"])!=yaw && float(cam["pitch"])!=pitch,"orbit updates camera")
-   assert(send(s,input,k.EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":480.0,"y":H-35.0}) && int(input["button"])==-1,"release over toolbar clears owner")
-   def f64 prior=float(cam["yaw"])
-   assert(!send(s,input,k.EVENT_MOUSE_BUTTON_PRESSED,{"button":1,"x":480.0,"y":H-35.0}),"toolbar owns pointer")
-   assert(!send(s,input,k.EVENT_MOUSE_POS_CHANGED,{"x":350.0,"y":150.0}) && float(cam["yaw"])==prior,"toolbar cannot orbit")
-   assert(send(s,input,k.EVENT_MOUSE_SCROLL,{"x":250.0,"y":150.0,"dy":1.0}),"scene wheel")
-   def f64 zoom=float(cam["zoom"])
-   assert(zoom<1.0 && !send(s,input,k.EVENT_MOUSE_SCROLL,{"x":480.0,"y":H-35.0,"dy":1.0}) && float(cam["zoom"])==zoom,"toolbar wheel does not zoom")
-   assert(send(s,input,k.EVENT_MOUSE_BUTTON_PRESSED,{"button":2,"x":200.0,"y":150.0}),"middle drag")
-   _=send(s,input,k.EVENT_FOCUS_OUT,{})
-   assert(int(input["button"])==-1,"focus loss cancels orbit")
-   assert(!voxel.command(s,"new",-1) && s["world"]==world,"invalid replacement is transactional")
-   activate(s,"new")
-   def dict next=s["world"]
-   assert(int(next["seed"])==voxel.SEED+1 && voxel.fragments(next)==1 && cells(next)==82,"new world with intact physics")
-   assert(float(voxel.camera(s)["yaw"])==prior && float(voxel.camera(s)["zoom"])==zoom,"regeneration preserves camera")
-   activate(s,"fit")
-   assert(float(voxel.camera(s)["yaw"])==yaw && float(voxel.camera(s)["zoom"])==1.0,"fit restores camera")
-   gui.clear_focus(true)
-   assert(press(s,input,k.KEY_O) && !voxel.camera(s)["ortho"],"perspective shortcut")
-   assert(voxel.camera_matrices(s,360.0,780.0).len==3,"compact camera")
-   _=draw(s,360.0,780.0) _=draw(s,360.0,780.0)
-   for id in ["bridge","pause","new","fit"] { assert(node(id).len>0,"compact control "+id) }
-   assert(node("cut").len==0 && node("terrain_greedy").len==0,"no obsolete modes or diagnostics")
-   gui.clear_focus(true)
-   assert(press(s,input,k.KEY_ESCAPE) && input["close"],"escape closes")
-   assert(voxel.release(s) && voxel.release(s),"idempotent release")
-   gfx.shutdown()
-   print("VOXEL-LAB-INPUT-OK")
-}
-test()
-""")
-PY
-}
-
-shape voxel_lab_scene {
-  family "runtime-ui"
-  generator "regression"
-  template ny-test-case
-  flags_matrix "--native-only -O0; --native-only -O2"
-  timeout 180
-  expect compile_and_run
-  expect_message "VOXEL-LAB-SCENE-OK"
-  source ny generate python <<'PY'
-from pathlib import Path
-import json
-import os
-
-# ny-test emits the Ny source alongside this generator in its temporary
-# directory. Resolve the real launcher from the repository, without copying
-# the implementation into the fixture.
-root = Path(os.environ.get("NYTRIX_ROOT", "."))
-launcher = (root / "etc/labs/tests/code/probes/ui/fixtures/voxel-reference.ny").resolve(strict=True)
-path = Path(os.path.relpath(launcher, Path(__file__).resolve().parent)).as_posix()
-print("use " + json.dumps(path, ensure_ascii=False) + " as voxel")
-print(r"""
-use core
-use core.math (abs,PI)
-use core.math.physics.storage as st
-use core.math.physics.voxel as vox
-use core.math.physics.bvh (read_f)
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.voxel.scene as scene
-
-fn legacy_view(bool canopy,int chunk=0) list {
-   def center=12.0*float(chunk)
-   canopy ? mat.mat4_look_at_xyz(22.0,21.0,29.0,0.0,10.0,0.0,0.0,1.0,0.0) :
-      mat.mat4_look_at_xyz(center+5.0,5.4,8.4,center,1.4,0.0,0.0,1.0,0.0)
-}
-
-fn matrix_equal(list a,list b) bool {
-   if a.len!=18 || b.len!=18 { return false }
-   for i in range(18) {
-      if float(a[i])!=float(b[i]) { return false }
-   }
-   true
-}
-
-fn camera_equal(dict a,dict b) bool {
-   float(a["yaw"])==float(b["yaw"]) && float(a["pitch"])==float(b["pitch"]) &&
-      float(a["zoom"])==float(b["zoom"])
-}
-
 fn same_surface(ptr a,ptr b,int vertices) bool {
-   ;; Restored chunks can have a different body iteration order. Compare
-   ;; complete six-vertex faces (including shading) as a multiset.
-   def count=int(vertices/6)
+   ;; Restoring live compounds can change iteration order. Compare complete
+   ;; exposed faces, including their colors and indirect illumination.
+   def int count=vertices/6
    def ptr matched=zalloc(count)
-   assert(matched,"surface comparison")
+   assert(matched,"surface comparison scratch")
    for i in range(count) {
-      mut found=false
+      mut bool found=false
       for j in range(count) {
          if load8(matched,j)==0 && memcmp(a+i*384,b+j*384,384)==0 {
-            store8(matched,1,j)
-            found=true
-            break
+            store8(matched,1,j) found=true break
          }
       }
       if !found { free(matched) return false }
@@ -354,127 +48,220 @@ fn same_surface(ptr a,ptr b,int vertices) bool {
    true
 }
 
-fn check_default_camera(dict s,bool canopy,int chunk=0) {
-   def w,h=canopy ? 640.0 : 800.0,canopy ? 480.0 : 560.0
-   def matrices=voxel.camera_matrices(s,w,h)
-   def expected=legacy_view(canopy,chunk)
-   def projection=mat.mat4_perspective(canopy ? 0.85 : 0.80,w/h,0.1,canopy ? 120.0 : 100.0)
-   assert(matrix_equal(matrices[0],projection) && matrix_equal(matrices[1],expected) &&
-      matrix_equal(matrices[2],mat.mat4_mul(projection,expected)),"legacy capture matrices match exactly")
+;; Retain the former application's 39-cell, three-fuse chamber as authored
+;; test data. Exercise the production scene and solver directly: no window,
+;; retired toolbar, alternate camera, or copied application controller.
+def ptr w=st.create(113)
+assert(w,"bounded physics world")
+write_f(w,8,-9.81)
+for i in range(2) {
+   assert(st.add_body(w,st.STATIC,st.BOX,float(i)*12.0,-0.75,0.0,4.5,0.75,3.5),"persistent chamber floor")
 }
-
-fn check_dock(dict s) {
-   def before=voxel.camera_matrices(s,800.0,560.0)
-   def list projection=clone(before[0])
-   def list vp=clone(before[2])
-   def after=voxel.camera_matrices(s,800.0,560.0,420.0)
-   assert(float(after[0][2])==float(projection[2])*0.75 &&
-      float(after[0][7])==float(projection[7])*0.75,"dock keeps square pixels")
-   def target=[0.0,1.4,0.0,1.0]
-   def q=mat.mat4_mul_vec4(vp,target)
-   def r=mat.mat4_mul_vec4(after[2],target)
-   ;; Renderer matrix multiplication uses single-precision lanes.
-   assert(abs(float(r[0])/float(r[3])-0.75*float(q[0])/float(q[3]))<1e-6 &&
-      abs(float(r[1])/float(r[3])-(0.75*float(q[1])/float(q[3])+0.25))<1e-6,
-      "dock moves the target into visible viewport")
-   assert(abs(float(r[2])/float(r[3])-float(q[2])/float(q[3]))<1e-6,"dock preserves depth")
+def ptr p=scene.create(w,2,1,56)
+def ptr cells=zalloc(7*5*3)
+assert(p && cells,"streamed chamber backing")
+for z in range(3) {
+   for y in range(5) {
+      for x in range(7) {
+         def int local=x<3 ? x : x>3 ? 6-x : -1
+         def bool solid=local>=0 && (y==0 ||
+            ((y==1 || y==2) && local==1 && z==1) ||
+            (y==3 && (z==1 || local==1)) || (y==4 && z==1))
+         if solid || (x==3 && y==3 && z==1) { store8(cells,1,x+7*(y+5*z)) }
+      }
+   }
 }
-
-def s=voxel.create()
-def bridge=s["bridge"]
-def ptr w=bridge["world"]
-def ptr p=bridge["scene"]
-assert(voxel.can_cut(s) && st.body_count(w)==15 && int(bridge["steps"])==0 && !bridge["paused"],"initial live bridge")
-assert(!voxel.command(s,"step"),"single step only while paused")
-check_default_camera(s,false)
-check_dock(s)
-assert(voxel.orbit(s,0.4,0.2) && voxel.zoom(s,0.8),"bridge camera changes")
-def saved_camera=clone(voxel.camera(s))
-def altered=voxel.camera_matrices(s,800.0,560.0)
-assert(!matrix_equal(altered[1],legacy_view(false)),"camera changes actual view matrix")
-
-assert(voxel.command(s,"pause") && voxel.command(s,"cut") && !voxel.can_cut(s),"cut resident bridge while paused")
-assert(!voxel.command(s,"cut"),"duplicate cut unavailable")
-def a=scene.root(p,0,0)
-def b=scene.root(p,0,1)
-assert(a && b && !scene.root(p,0,2),"two independent fragments")
-def start=read_f(w,st.resolve(w,a))
-for i in range(5) { assert(voxel.step(s),"paused frame") }
-assert(read_f(w,st.resolve(w,a))==start && int(bridge["steps"])==0,"paused frames leave real positions unchanged")
-assert(voxel.command(s,"step"),"single paused physics tick")
-def once=read_f(w,st.resolve(w,a))
-assert(abs(once-start)>0.001 && int(bridge["steps"])==1,"one tick moves real fragment")
-assert(voxel.step(s) && read_f(w,st.resolve(w,a))==once && int(bridge["steps"])==1,"next paused frame does not double-step")
-assert(voxel.command(s,"play") && voxel.step(s) && int(bridge["steps"])==2,"resume advances exactly one tick")
-for i in range(70) { assert(voxel.step(s),"advance real fragments") }
-assert(voxel.command(s,"toggle_pause") && bridge["paused"],"toggle pause")
-def n=voxel.prepare(s,false)
-assert(n==6*(80+44) && scene.floor_bounce(p)>0.0,"cut exposed faces and dynamic GI")
-def int prepared=int(bridge["prepare_count"])
-assert(voxel.prepare(s,false)==n && int(bridge["prepare_count"])==prepared,"unchanged paused scene reuses prepared surface")
-def bounce=scene.floor_bounce(p)
-def ptr copy=malloc(n*64)
-assert(copy,"copy prepared surface")
-memcpy(copy,scene.vertices(p),n*64)
-assert(voxel.command(s,"gi") && voxel.prepare(s,false)==n && scene.floor_bounce(p)==0.0,"real GI switch")
-assert(memcmp(copy,scene.vertices(p),n*64)!=0,"GI affects rendered vertices")
-assert(voxel.command(s,"gi") && voxel.command(s,"far") && voxel.can_cut(s),"far bridge has its own cut availability")
-assert(!scene.resident(p,0) && !st.resolve(w,a),"near bodies actually evicted")
-assert(camera_equal(voxel.camera(s),saved_camera),"stream retains camera orientation")
-assert(voxel.command(s,"cut") && !voxel.can_cut(s),"cut far bridge independently")
-assert(voxel.command(s,"near") && !voxel.can_cut(s),"near stays cut after restoration")
-assert(scene.resident(p,0) && st.body_count(w)==15,"bounded restored residency")
-assert(voxel.prepare(s,false)==n && same_surface(copy,scene.vertices(p),n) &&
-   abs(scene.floor_bounce(p)-bounce)<1e-8,"restored geometry and GI parity")
-free(copy)
-
-assert(voxel.command(s,"foliage") && !voxel.can_cut(s) && !voxel.command(s,"step"),"bridge hidden while foliage active")
-def tree=s["tree"]
-assert(int(tree["seed"])==voxel.INITIAL_SEED && int(tree["occupied"])==998 && int(tree["faces"])==2670,"legacy deterministic foliage")
-assert(voxel.prepare(s,false)==2670*6,"real foliage mesh")
-check_default_camera(s,true)
-assert(voxel.orbit(s,-0.6,0.1) && voxel.zoom(s,1.3),"independent foliage camera")
-def foliage_camera=clone(voxel.camera(s))
-def mesh=tree["mesh"]
-def count=int(mesh["count"])
+for chunk in range(2) {
+   assert(scene.register(p,cells,105,7,5,3,-2.275+float(chunk)*12.0,0.025,-0.975,0.65,
+      chunk==0 ? 0xff5569ee : 0xffe6aa48,0.16)==chunk,"independent chamber recipe")
+   for z in range(3) {
+      for y in range(5) {
+         for x in range(7) {
+            if load8(cells,x+7*(y+5*z))==0 { continue }
+            def bool joint=(x==3 && y==3 && z==1) || ((x==1 || x==5) && y==2 && z==1)
+            def int color=joint ? 0xff65c4ff : chunk==0 ?
+               (y==0 ? 0xff80776a : y==4 ? 0xffe2e7e8 : 0xffa3cc63) :
+               (y==0 ? 0xff8e7871 : y==4 ? 0xffe2e7e8 : 0xffe5a56f)
+            assert(scene.set_cell_color(p,chunk,x,y,z,color),"stable per-cell material")
+         }
+      }
+   }
+}
+free(cells)
+assert(scene.stream(p,0.0,2.0,0.0,8.0)==1 && roots(p,0)==1 && st.body_count(w)==42,"39 live cells, one owner and two floors")
+assert(scene.prepare(p,-4.0,0.0,-3.0,8,6,1.0,0xffa4aaa9,true,false)>80*6 && scene.floor_bounce(p)>0.0,"exposed chamber geometry and real floor bounce")
+assert(scene.cut(p,0,3,3,1)==2 && roots(p,0)==2 && !owner(w,p,0,3,3,1),"central fuse creates two physical compounds")
+def int left=owner(w,p,0,1,2,1),right=owner(w,p,0,5,2,1)
+assert(left && right && left!=right && st.body_count(w)==42,"independent stable cell identities")
+for side in [[left,-1.0],[right,1.0]] {
+   def int handle=int(side[0]),row=st.resolve(w,handle)
+   def f64 sign=float(side[1]),inverse=read_f(w,row+6)
+   assert(solver.impulse(w,handle,sign*1.8/inverse,1.08/inverse,sign*0.2/inverse),"mass-scaled physical impulse")
+   write_f(w,row+22,sign*1.17)
+}
+assert(read_f(w,st.resolve(w,left)+3)<-1.7 && read_f(w,st.resolve(w,right)+3)>1.7,"opposite fragment velocities")
+assert(scene.cut(p,0,1,2,1)==2 && scene.cut(p,0,5,2,1)==2 && roots(p,0)==4,"second-stage neck cuts yield four actual pieces")
+assert(!owner(w,p,0,1,2,1) && !owner(w,p,0,5,2,1) && scene.cut(p,0,1,2,1)<0,"removed fuses stay absent and cannot cut twice")
+assert(st.body_count(w)==42,"fragment allocation stays bounded")
+def int cap=owner(w,p,0,1,4,1),base=owner(w,p,0,1,0,1)
+assert(cap && base && cap!=base && abs(read_f(w,st.resolve(w,cap)+22))>0.1,"detached cap inherits angular motion")
+def f64 y=read_f(w,st.resolve(w,cap)+1)
+write_f(w,8,0.0)
+assert(solver.step(w) && abs(read_f(w,st.resolve(w,cap)+1)-y)>0.001,"one real zero-gravity solver step advances the pieces")
+write_f(w,8,-9.81)
+def int count=scene.prepare(p,-4.0,0.0,-3.0,8,6,1.0,0xffa4aaa9,true,false)
+def f64 bounce=scene.floor_bounce(p)
+assert(count>0 && bounce>0.0,"moved fragments illuminate the floor")
 def ptr original=malloc(count*64)
-assert(original,"copy foliage vertices")
-memcpy(original,mesh["ptr"],count*64)
-assert(!voxel.command(s,"regenerate",-1) && !voxel.command(s,"regenerate",voxel.SEED_MAX+1) &&
-   !voxel.command(s,"regenerate",1.25) && !voxel.command(s,"regenerate","123"),"invalid seed rejected")
-assert(s["tree"]["mesh"]["ptr"]==mesh["ptr"] && int(s["seed"])==voxel.INITIAL_SEED,"invalid input keeps live foliage")
-assert(voxel.command(s,"regenerate",12345678) && int(s["seed"])==12345678 &&
-   int(s["tree"]["seed"])==12345678,"explicit seed regenerates actual geometry")
-def changed=s["tree"]["mesh"]
-assert(int(changed["count"])!=count || memcmp(original,changed["ptr"],count*64)!=0,"distinct seed changes geometry")
-assert(voxel.command(s,"regenerate",voxel.SEED_MAX) && int(s["seed"])==voxel.SEED_MAX,"maximum four-byte seed")
-assert(voxel.command(s,"regenerate") && int(s["seed"])==voxel.SEED_MIN,"next seed wraps")
-assert(voxel.command(s,"reset_seed") && int(s["seed"])==voxel.INITIAL_SEED,"reset seed")
-def reset_mesh=s["tree"]["mesh"]
-assert(int(reset_mesh["count"])==count && memcmp(original,reset_mesh["ptr"],count*64)==0,"seed reset reconstructs identical vertices")
+assert(original,"saved exposed surface")
+memcpy(original,scene.vertices(p),count*64)
+assert(scene.prepare(p,-4.0,0.0,-3.0,8,6,1.0,0xffa4aaa9,false,false)==count && scene.floor_bounce(p)==0.0,
+   "disabling indirect light preserves actual geometry")
+assert(memcmp(original,scene.vertices(p),count*64)!=0,"indirect light changes the rendered vertices")
+def f64 saved_y=read_f(w,st.resolve(w,cap)+1),saved_v=read_f(w,st.resolve(w,cap)+4)
+assert(scene.stream(p,12.0,2.0,0.0,8.0)==1 && !scene.resident(p,0) && !st.resolve(w,cap),"cold chunk releases its live handles")
+assert(roots(p,1)==1 && owner(w,p,1,3,3,1),"other chamber retains its original connected assembly")
+assert(scene.cut(p,1,3,3,1)==2,"other chamber can fracture independently")
+assert(scene.stream(p,0.0,2.0,0.0,8.0)==1 && roots(p,0)==4,"all four destroyed fragments restore")
+def int restored=owner(w,p,0,1,4,1)
+assert(restored && abs(read_f(w,st.resolve(w,restored)+1)-saved_y)<1e-8 &&
+   abs(read_f(w,st.resolve(w,restored)+4)-saved_v)<1e-8,"cold state preserves real pose and velocity")
+assert(!owner(w,p,0,3,3,1) && !owner(w,p,0,1,2,1),"removed cells do not regenerate on residency")
+assert(scene.prepare(p,-4.0,0.0,-3.0,8,6,1.0,0xffa4aaa9,true,false)==count &&
+   same_surface(original,scene.vertices(p),count) && abs(scene.floor_bounce(p)-bounce)<1e-8,"restored exposed faces, materials and GI match exactly")
 free(original)
-assert(camera_equal(voxel.camera(s),foliage_camera),"seed changes retain foliage camera")
-assert(voxel.step(s) && int(bridge["steps"])==72,"hidden bridge simulation does not advance")
-assert(voxel.command(s,"destruction") && camera_equal(voxel.camera(s),saved_camera),"bridge camera preserved across modes")
-assert(bridge["paused"] && !voxel.can_cut(s),"cut and pause preserved across modes")
-assert(voxel.command(s,"camera_reset"),"reset active camera")
-check_default_camera(s,false)
-assert(voxel.command(s,"far"),"select far chunk")
-check_default_camera(s,false,1)
-assert(voxel.command(s,"reset") && voxel.can_cut(s) && bool(s["bridge"]["paused"]) &&
-   int(s["bridge"]["steps"])==0 && bool(s["bridge"]["gi"]),"reset bridge restores occupancy without resuming paused simulation")
-assert(voxel.command(s,"far") && voxel.can_cut(s),"reset restores both chunks")
-assert(voxel.command(s,"foliage") && camera_equal(voxel.camera(s),foliage_camera),"other camera untouched by bridge reset")
-assert(voxel.zoom(s,100.0) && float(voxel.camera(s)["zoom"])==2.2 &&
-   voxel.zoom(s,0.0001) && float(voxel.camera(s)["zoom"])==0.45 && !voxel.zoom(s,0.0),"bounded camera zoom")
-assert(voxel.orbit(s,100.0,100.0) && abs(float(voxel.camera(s)["yaw"]))<=PI &&
-   voxel.orbit(s,0.0,-100.0),"bounded orbit")
-assert(voxel.command(s,"camera_reset"),"reset foliage camera")
-check_default_camera(s,true)
-assert(voxel.release(s) && voxel.release(s),"idempotent owned scene release")
-print("VOXEL-LAB-SCENE-OK")
-""")
-PY
+scene.release(p)
+st.destroy(w)
+print("VOXEL-FRACTURE-CHAMBER-OK")
+NY
+}
+
+shape voxel_museum_recipes {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "VOXEL-MUSEUM-RECIPES-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.voxel.diorama as diorama
+use core.os.render.viewer.voxel.meshing as surface
+
+def ptr a=diorama.grid(diorama.SEED),b=diorama.grid(diorama.SEED),c=diorama.grid(diorama.SEED+1)
+assert(a && b && c,"owned deterministic River Crossing grids")
+def int volume=diorama.NX*diorama.NY*diorama.NZ
+assert(diorama.NX==48 && diorama.NY==24 && diorama.NZ==40,"original landscape dimensions")
+assert(memcmp(a,b,volume)==0 && memcmp(a,c,volume)!=0,"same seed is exact; next seed changes geometry or materials")
+def ptr counts=zalloc(256*4)
+for i in range(volume) {
+   def int material=int(load8(a,i))
+   store32(counts,load32(counts,material*4)+1,material*4)
+}
+for material in [3,6,8,10,12,13,22] {
+   assert(load32(counts,int(material)*4)>0,"terrain, water, wood, foliage, cottage, roof and baked shadow survive extraction")
+}
+assert(!diorama.grid(-1) && !diorama.grid(4294967296),"invalid landscape seeds reject before allocation")
+def list palette=diorama.palette()
+assert(palette.len==26,"original terrain palette")
+def dict terrain=surface.build(a,48,24,40,palette,true,true,false,[-1.44,0.0,-1.2],0.06)
+assert(terrain.len>0 && int(terrain["quads"])<int(terrain["faces"]),"tabletop landscape retains greedy exposed surface")
+assert(surface.release(terrain),"release CPU terrain mesh")
+free(counts) free(b) free(c)
+
+def ptr bridge=diorama.bridge_grid()
+assert(bridge,"owned bridge cell array")
+mut int occupied=0
+for i in range(12*3*4) {
+   def int material=int(load8(bridge,i))
+   if material>0 {
+      occupied+=1
+      assert(material>=26 && material<=29,"bridge retains four timber finishes")
+   }
+}
+assert(occupied==82,"all original bridge cells retained")
+def dict river=diorama.recipe("river")
+assert(river.len>0 && river["kind"]=="river" && river["seed"]==diorama.SEED,"canonical Museum River Crossing recipe")
+def dict landscape=river["static"]
+assert(memcmp(a,landscape["cells"],volume)==0,"Museum terrain is the original generated landscape")
+assert(river["palette"].len==30 && river["nx"]==16 && river["ny"]==10 && river["nz"]==8,"bounded bridge editing margin")
+mut int edited=0
+for z in range(8) { for y in range(10) { for x in range(16) {
+   def int value=int(load8(river["cells"],x+16*(y+10*z)))
+   if value>0 { edited+=1 }
+   if x>=2 && x<14 && y<3 && z>=2 && z<6 {
+      assert(value==int(load8(bridge,x-2+12*(y+3*(z-2)))),"editable cells preserve bridge layout exactly")
+   }
+} } }
+assert(edited==82,"editing margin begins empty")
+assert(load8(river["anchors"],2+16*10*3)==1 && load8(river["anchors"],8+16*10*3)==0,
+   "banks support the bridge while the river gap is unanchored")
+free(a) free(bridge)
+
+def dict yard=diorama.recipe("yard")
+assert(yard.len>0 && yard["nx"]==16 && yard["ny"]==12 && yard["nz"]==12,"separate bounded construction yard")
+def dict foundation=yard["static"]
+assert(foundation["ny"]==1 && foundation["offset"]==[-8,-1,-6],"foundation top is the tabletop base plane")
+mut int yard_cells=0
+for i in range(16*12*12) { if load8(yard["cells"],i)>0 { yard_cells+=1 } }
+assert(yard_cells==162,"authored arch and separate tower")
+for recipe in [river,yard] {
+   for material in recipe["placeable"] {
+      assert(int(material)>0 && int(material)<recipe["palette"].len && !recipe["water"].contains(material),
+         "build materials are solid palette entries")
+   }
+}
+assert(diorama.recipe("missing").len==0 && diorama.recipe("river",-1).len==0 &&
+   diorama.recipe("yard",4294967296).len==0,"invalid recipe requests leave existing exhibits intact")
+assert(load8(river["cells"],2+16*10*2)>0 && yard_cells==162,"failed creation does not mutate live recipe buffers")
+assert(diorama.release(river) && diorama.release(river) && !river["cells"] && !landscape["cells"],"idempotent River resource release")
+assert(diorama.release(yard) && diorama.release(yard) && !yard["anchors"] && !foundation["cells"],"independent Yard resource release")
+print("VOXEL-MUSEUM-RECIPES-OK")
+NY
+}
+
+shape voxel_foliage {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "VOXEL-FOLIAGE-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.geometry.foliage as foliage
+
+;; The former app's foliage contract belongs to the production generator,
+;; independently of any window, orbit camera or mode-selection toolbar.
+def dict tree=foliage.create(24681357)
+assert(tree.len>0 && tree["seed"]==24681357 && tree["occupied"]==998 && tree["faces"]==2670,
+   "historical deterministic foliage recipe")
+def dict mesh=tree["mesh"]
+def int count=int(mesh["count"])
+assert(count==2670*6,"real exposed voxel surface")
+def ptr original=malloc(count*64)
+assert(original,"saved foliage vertices")
+memcpy(original,mesh["ptr"],count*64)
+def dict changed=foliage.create(12345678)
+assert(changed.len>0 && changed["seed"]==12345678,"explicit seed generates native geometry")
+def dict other_mesh=changed["mesh"]
+assert(int(other_mesh["count"])!=count || memcmp(original,other_mesh["ptr"],count*64)!=0,"different seed changes actual vertices")
+assert(foliage.release(changed),"release alternate seed mesh")
+for seed in [0,4294967295] {
+   def dict boundary=foliage.create(int(seed))
+   assert(boundary.len>0 && boundary["seed"]==seed && int(boundary["faces"])>0,"complete unsigned four-byte seed domain")
+   assert(foliage.release(boundary),"release boundary seed mesh")
+}
+assert(foliage.release(tree),"release original mesh")
+def dict restored=foliage.create(24681357)
+def dict restored_mesh=restored["mesh"]
+assert(int(restored_mesh["count"])==count && memcmp(original,restored_mesh["ptr"],count*64)==0,"seed reset reconstructs identical vertices")
+free(original)
+assert(foliage.release(restored),"release reset mesh")
+print("VOXEL-FOLIAGE-OK")
+NY
 }
 
 shape voxel_landscape {

@@ -4,7 +4,7 @@
 ;; - core.os.render.backend.vk
 ;; - core.os.render
 ;; - core.os.render.viewer.geometry.matrix
-module core.os.render.backend.vk.buffers(mapped_readback, mapped_commands, create_static_buffer, create_static_index_buffer, create_static_indexed_buffer, buffer_device_address, static_buffer_address, create_gpu_storage_buffer, create_gpu_indirect_buffer, upload_submissions, _paired_staging_offset, _create_vertex_buffer, _create_staging_buffer, _create_uniform_buffer, _create_descriptor_pool, _find_memory_type, _copy_buffer, _ensure_upload_cb, _begin_upload_cb, _submit_upload_cb)
+module core.os.render.backend.vk.buffers(mapped_readback, _copy_buffer_region, _upload_host_to_buffer, mapped_commands, create_static_buffer, create_static_index_buffer, create_static_indexed_buffer, buffer_device_address, static_buffer_address, create_gpu_storage_buffer, create_gpu_indirect_buffer, upload_submissions, _paired_staging_offset, _create_vertex_buffer, _create_staging_buffer, _create_uniform_buffer, _create_descriptor_pool, _find_memory_type, _copy_buffer, _destroy_bound_buffer, _ensure_upload_cb, _begin_upload_cb, _submit_upload_cb)
 use core
 use core.mem (__copy_mem)
 use core.os (exit)
@@ -256,7 +256,8 @@ fn _map_memory_ptr(?handle mem, handle size) ?ptr {
       _buf_trace("map_memory failed code=" + to_str(map_res) + " mem=0x" + to_hex(int(mem)) + " size=" + to_str(size))
       return 0
    }
-   def p = load64(map_ptr, 0)
+   ;; vkMapMemory writes a raw address. Normalize it before pointer arithmetic.
+   def ptr p = __ffi_untag_ptr(load64(map_ptr, 0))
    if !p { _buf_trace("map_memory returned null mem=0x" + to_hex(int(mem)) + " size=" + to_str(size)) }
    p
 }
@@ -661,16 +662,18 @@ fn create_static_indexed_buffer(?ptr vert_ptr, int count, ?ptr idx_ptr, int idx_
    }
    def out = _static_buffer_desc(d_buf, d_mem, count, -1, di_buf, di_mem, idx_count, -1, use_u32)
    if task_storage { out["mesh_task_storage"]=true }
-   def cpu = _copy_cpu_buffer(vert_ptr, vsize)
-   if cpu {
-      out["cpu_ptr"] = cpu
-      out["cpu_count"] = count
-   }
-   def cpu_idx = _copy_cpu_buffer(idx_ptr, isize)
-   if cpu_idx {
-      out["cpu_idx_ptr"] = cpu_idx
-      out["cpu_idx_count"] = idx_count
-      out["cpu_index_type_u32"] = use_u32
+   if !(is_dict(opts) && opts.get("no_cpu_copy", false)) {
+      def cpu = _copy_cpu_buffer(vert_ptr, vsize)
+      if cpu {
+         out["cpu_ptr"] = cpu
+         out["cpu_count"] = count
+      }
+      def cpu_idx = _copy_cpu_buffer(idx_ptr, isize)
+      if cpu_idx {
+         out["cpu_idx_ptr"] = cpu_idx
+         out["cpu_idx_count"] = idx_count
+         out["cpu_index_type_u32"] = use_u32
+      }
    }
    out
 }

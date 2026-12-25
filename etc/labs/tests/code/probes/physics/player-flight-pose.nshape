@@ -1,0 +1,261 @@
+shape player-flight-pose {
+  ci optional
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "PLAYER-FLIGHT-POSE-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sqrt)
+use core.os.path as path
+use core.math.parse.3d.gltf as gltf
+use core.os.render.viewer.player.rig.gait as gait
+use core.os.render.viewer.player.locomotion as bones
+use core.os.render.viewer.geometry.vector as vec
+use core.os.render.viewer.geometry.quaternion (qmul,qrotate,qaxis)
+use core.math.physics.controller as controller
+use core.math.physics.glider as glider
+use core.math.physics.bvh as tri
+use core.math.physics.storage as arena
+use core.math.physics.trace as trace
+use core.math.physics.world as worlds
+use core.os.render.viewer.engine.world.physics as physics
+use core.os.render.viewer.engine.world.training as training
+use core.os.render.viewer.engine.world.loose as loose
+use core.os.render.viewer.museum.session as session
+use core.os.render.viewer.engine.assets.museum as route
+
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+assert(setenv(cstr("NY_SAVE"),cstr("0"),1)==0,"probe never reads or writes a player save")
+assert(setenv(cstr("NY_ONE_POSE"),cstr("0"),1)==0,"ordinary view selection")
+assert(setenv(cstr("NY_FIT"),cstr(""),1)==0,"default receiver attachments")
+
+fn distance(list a,list b) f64 {
+   def d=vec.vsub(a,b)
+   sqrt(vec.vdot(d,d))
+}
+fn same_turn(list a,list b) bool {
+   mut f64 dot=0.0
+   for i in range(4) { dot+=float(a[i])*float(b[i]) }
+   abs(abs(dot)-1.0)<0.000001
+}
+fn sample(dict data,bool first,f64 yaw,f64 pitch,f64 bank,f64 fly=1.0,bool active=true) list {
+   def binding=gait.player_binding(data["gltf"])
+   def b=controller.spawn(0.0,20.0,0.0,yaw)
+   b["eye_height"]=binding["eye_height"] b["hip_height"]=binding["hip_height"]
+   b["first_person"]=first b["eye_pose"]=first b["one_pose"]=false
+   b["placed"]=true b["ground"]=false b["air"]=1.0 b["landing"]=1.0
+   b["gliding"]=active b["fly_w"]=fly b["pitch"]=pitch b["armed"]=false
+   b["glide_q"]=qmul(glider._from_angles(yaw,pitch),qaxis(2,bank))
+   b["flight_pose_q"]=b["glide_q"]
+   b["glide_roll"]=glider.roll_of(b)
+   def forward=qrotate(b["glide_q"],[0.0,0.0,-1.0])
+   b["vx"]=float(forward[0])*12.0 b["vy"]=float(forward[1])*12.0 b["vz"]=float(forward[2])*12.0
+   mut dict pose={}
+   for frame in range(31) {
+      b["clock"]=float(frame)/60.0 b["head_eye"]=controller.head_eye(b)
+      pose=gait.player_pose(binding,b,data)
+   }
+   [binding,b,pose]
+}
+
+fn adapter(dict data,list seed,ptr tree,bool first) dict {
+   def dict binding=seed[0],b=seed[1]
+   def ptr world=arena.create(8,tree)
+   assert(world!=0,"isolated collision query arena")
+   def state={"world":world,"tree":tree,"walk":true,"wings":true,"binding":binding,
+      "player":b,"player_pose":seed[2],"shoulder":first ? 0 : 1}
+   def scene={"physics":state,"gltf_data":data,"play_view":true}
+   def sim={"yaw":b["yaw"],"pitch":b["pitch"]}
+   physics.constrain(scene,sim,0.0,0.0,0.0,0.0)
+   state["camera"]=[sim["cam_x"],sim["cam_y"],sim["cam_z"]]
+   arena.destroy(world)
+   state
+}
+
+fn armed_sample(dict data,dict weapon,ptr tree,bool first,f64 yaw,f64 pitch,f64 bank,f64 fly=1.0,bool active=true) list {
+   def seed=sample(data,first,yaw,pitch,bank,fly,active)
+   def dict binding=seed[0],b=seed[1]
+   def state={"drill":training.setup(),"shoulder":first ? 0 : 1}
+   def dict drill=state["drill"]
+   drill["save_loaded"]=true drill["held"]=1 drill["targets"]=[]
+   drill["tools"][1]["profile"]=weapon["gltf"]["extras"]["nyGrip"]
+   drill["tools"][1]["imported"]=true
+   def ptr q=trace.query()
+   mut dict pose=seed[2]
+   for frame in range(31) {
+      b["clock"]=1.0+float(frame)/60.0 b["head_eye"]=controller.head_eye(b)
+      training.update(state,b,controller.view(b,q,tree,first ? 0 : 1),q,tree,{},1.0/60.0)
+      pose=gait.player_pose(binding,b,data)
+   }
+   loose.destroy(drill["loose"])
+   free(q)
+   [binding,b,pose,drill["origin"]]
+}
+
+fn same_pose(dict binding,dict data,dict p3,dict p1) {
+   def list nodes=data["gltf"]["nodes"],ids=binding["ids"]
+   def int arm=int(binding["arm"])
+   def dict root3=p3.get(arm,{}),root1=p1.get(arm,{})
+   assert(same_turn(root3["R"],root1["R"]),"FPS uses the complete third-person glide rotation")
+   assert(distance(root3["T"],root1["T"])<0.000001,"flight pelvis is independent of the camera")
+   for j in range(1,22) {
+      def int id=int(ids[j])
+      def dict joint3=p3.get(id,{}),joint1=p1.get(id,{})
+      assert(same_turn(joint3["R"],joint1["R"]),"flight joint rotations are shared")
+      assert(distance(joint3.get("T",nodes[id]["translation"]),joint1.get("T",nodes[id]["translation"]))<0.000001,"flight retains anatomical bone offsets")
+   }
+}
+
+fn practice_launch() {
+   ;; Use the published Museum scene and its actual collision/training
+   ;; adapter. Its player joints are remapped into a much larger node list.
+   def dict data=session.load(route.park)
+   assert(!data.contains("error"),"merged Museum scene loads")
+   def dict group=gltf.gltf_to_mesh_group_indexed(data,0,0)
+   def dict state=worlds.build(data,group["parts"],false,{})
+   assert(state.contains("world"),"Museum collision world builds")
+   def dict binding=gait.player_binding(data["gltf"])
+   assert(int(binding["arm"])>22 && int(binding["ids"][13])>22,"launch uses remapped scene joint IDs")
+   def dict b=controller.spawn(20.0,5.0,52.0,180.0)
+   state["walk"]=true state["wings"]=true state["binding"]=binding state["player"]=b state["shoulder"]=0
+   def dict scene={"physics":state,"gltf_data":data,"play_view":true,"practice":true}
+   mut int flying_frames=0
+   mut bool full=false
+   mut list previous=[]
+   for frame in range(285) {
+      def dict sim={"yaw":180.0,"pitch":0.0,"key_w":frame>=200,"key_shift":frame>=200,
+         "key_space":frame==230 || frame==242 || frame>=255}
+      physics.constrain(scene,sim,0.0,0.0,0.0,0.02)
+      def list camera=[float(sim["cam_x"]),float(sim["cam_y"]),float(sim["cam_z"])]
+      for value in camera { assert(abs(float(value))<10000.0,"practice publishes finite camera coordinates") }
+      if b.get("gliding",false) {
+         if flying_frames==0 { assert(distance(previous,camera)<0.3,"airborne launch keeps the camera continuous") }
+         flying_frames+=1
+         assert(b.get("first_person",false),"merged-world launch exercises the flight camera")
+         if float(b["fly_w"])==1.0 {
+            full=true
+            def list head=bones.bone_chain(state["player_pose"],data["gltf"]["nodes"],binding["ids"],binding["arm"],[1,2,3,12,13])
+            def list anatomical=vec.vadd(head[0][4],qrotate(head[1][4],binding["eye_local"]))
+            assert(abs(distance(camera,anatomical)-0.06)<0.000001,"merged-world camera follows this frame's completed head")
+         }
+      }
+      previous=camera
+   }
+   assert(flying_frames>20 && full,"real airborne double jump reaches sustained full flight")
+   worlds.release(state)
+   gltf.gltf_free_data(data)
+}
+
+def data=gltf.load_gltf_file(path.resolve_repo_asset("etc/assets/models/Player.glb"))
+assert(!data.contains("error"),"real Player glTF loads")
+def tree=tri.create(2)
+tri.add(tree,-40.0,-8.0,-40.0,-40.0,-8.0,40.0,40.0,-8.0,40.0)
+tri.add(tree,-40.0,-8.0,-40.0,40.0,-8.0,40.0,40.0,-8.0,-40.0)
+tri.build(tree)
+for setting in [[0.0,0.0,0.0],[35.0,0.0,35.0],[30.0,-45.0,0.0],[80.0,30.0,165.0]] {
+   def third=sample(data,false,setting[0],setting[1],setting[2])
+   def first=sample(data,true,setting[0],setting[1],setting[2])
+   def dict binding=third[0],p3=third[2],p1=first[2]
+   same_pose(binding,data,p3,p1)
+   ;; Exercise the production adapter, not merely a camera helper. Its lens
+   ;; must use this call's finished pose, including bank and dive.
+   def state=adapter(data,first,tree,true)
+   def dict b=state["player"],pose=state["player_pose"]
+   def head=bones.bone_chain(pose,data["gltf"]["nodes"],binding["ids"],binding["arm"],[1,2,3,12,13])
+   def anatomical=vec.vadd(head[0][4],qrotate(head[1][4],binding["eye_local"]))
+   def heading=qmul(qaxis(1,-float(b["yaw"])),qaxis(0,float(b["pitch"])))
+   def clearance=vec.vsub(state["camera"],anatomical)
+   assert(abs(sqrt(vec.vdot(clearance,clearance))-0.06)<0.000001,"flight lens stays outside the head landmark")
+   assert(vec.vdot(clearance,qrotate(heading,[0.0,0.0,-1.0]))>0.059999,"flight lens is in front of the head")
+   def outside=adapter(data,third,tree,false)
+   same_pose(binding,data,outside["player_pose"],pose)
+}
+
+def weapon=gltf.load_gltf_file(path.resolve_repo_asset("etc/assets/models/Mk18.glb"))
+assert(!weapon.contains("error"),"real rifle grip profile loads")
+for setting in [[0.0,0.0,0.0],[35.0,-40.0,35.0]] {
+   def third=armed_sample(data,weapon,tree,false,setting[0],setting[1],setting[2])
+   def first=armed_sample(data,weapon,tree,true,setting[0],setting[1],setting[2])
+   def dict binding=third[0],b3=third[1],b1=first[1]
+   same_pose(binding,data,third[2],first[2])
+   assert(distance(third[3],first[3])<0.000001,"both cameras use the flight chest weapon origin")
+   for k in range(4) { assert(distance(b3["grip"][k],b1["grip"][k])<0.000001,"fitted receiver and wrists share one flight frame") }
+}
+for active in [true,false] {
+   for w in [0.25,0.5,0.75] {
+      def carried=armed_sample(data,weapon,tree,true,25.0,-20.0,180.0,w,active)
+      def dict b=carried[1]
+      def list axes=b["grip"]
+      for k in [1,2,3] { assert(abs(vec.vdot(axes[k],axes[k])-1.0)<0.000001,"inverted flight transition retains finite unit receiver axes") }
+      assert(abs(vec.vdot(axes[1],axes[3]))<0.000001 && abs(vec.vdot(axes[2],axes[3]))<0.000001,"flight transition retains an orthogonal receiver frame")
+   }
+}
+;; A valid 180-degree relative rotation used to collapse the interpolated
+;; side vector to zero at half weight. Both forward and roll opposites are
+;; covered independently of which receiver a particular weapon chooses.
+def unit=[[0.0,0.0,0.0],[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,-1.0]]
+for opposite in [[[0.0,0.0,0.0],[-1.0,0.0,0.0],[0.0,-1.0,0.0],[0.0,0.0,-1.0]],
+   [[0.0,0.0,0.0],[-1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]]] {
+   def axes=training._blend_frame(unit,opposite,0.5)
+   for k in [1,2,3] { assert(abs(vec.vdot(axes[k],axes[k])-1.0)<0.000001,"antipodal receiver blend stays normalized") }
+   assert(distance(vec.vcross(axes[1],axes[3]),axes[2])<0.000001,"antipodal frame keeps its handedness")
+}
+gltf.gltf_free_data(weapon)
+
+;; Tiny changes at both ends of the flight blend must produce tiny camera
+;; changes, including when the controller has already folded its wings.
+for active in [true,false] {
+   for w in [0.0,0.999999] {
+      def a=adapter(data,sample(data,true,25.0,-20.0,35.0,w,active),tree,true)
+      def b=adapter(data,sample(data,true,25.0,-20.0,35.0,w+0.000001,active),tree,true)
+      assert(distance(a["camera"],b["camera"])<0.00002,"flight camera blend has no endpoint jump")
+   }
+}
+;; The controller clears glide_q on folding; the visual bank must remain
+;; until fly_w eases to zero, rather than snapping upright on that frame.
+def exit=sample(data,true,25.0,-20.0,35.0)
+def dict eb=exit[1],ep=exit[2],binding=exit[0]
+def int arm=int(binding["arm"])
+def before=ep.get(arm,{})["R"]
+glider.land(eb)
+def folded=gait.player_pose(binding,eb,data)
+assert(same_turn(before,folded.get(arm,{})["R"]),"wing folding retains the final flight orientation")
+;; Preserve the last displayed roll across the controller's land() call,
+;; then release it in the production adapter together with the body pose.
+def camera_seed=sample(data,true,25.0,-20.0,65.0)
+def dict cb=camera_seed[1]
+def ptr world=arena.create(8,tree)
+def state={"world":world,"tree":tree,"walk":true,"wings":true,"binding":camera_seed[0],
+   "player":cb,"player_pose":camera_seed[2],"shoulder":0}
+def scene={"physics":state,"gltf_data":data,"play_view":true}
+def sim={"yaw":cb["yaw"],"pitch":cb["pitch"]}
+physics.constrain(scene,sim,0.0,0.0,0.0,0.0)
+def f64 bank=float(state["glide_roll"])
+assert(abs(bank)>0.5,"banked launch exercises visible view roll")
+glider.land(cb)
+physics.constrain(scene,sim,0.0,0.0,0.0,0.0)
+assert(abs(float(state["glide_roll"])-bank)<0.000001,"folding does not snap the displayed bank")
+cb["fly_w"]=0.5
+physics.constrain(scene,sim,0.0,0.0,0.0,0.0)
+assert(abs(float(state["glide_roll"])-0.5*bank)<0.000001,"view bank fades with the flight pose")
+cb["fly_w"]=0.0
+physics.constrain(scene,sim,0.0,0.0,0.0,0.0)
+assert(abs(float(state["glide_roll"]))<0.000001 && float(state["flight_roll"])==0.0,"finished folding clears the retained bank")
+cb["lean"]=0.6 cb["bank"]= -0.3
+for swimming in [false,true] {
+   cb["ground"]=!swimming cb["swimming"]=swimming cb["swim"]=swimming ? 1.0 : 0.0
+   physics.constrain(scene,sim,0.0,0.0,0.0,0.0)
+   assert(abs(float(state["glide_roll"])-(-0.087*0.6+0.12*(-0.3)))<0.000001,"ground and swim lean keep the existing view roll")
+}
+arena.destroy(world)
+tri.destroy(tree)
+gltf.gltf_free_data(data)
+practice_launch()
+print("PLAYER-FLIGHT-POSE-OK")
+NY
+}

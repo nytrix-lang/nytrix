@@ -12,44 +12,31 @@ use core.os.render.backend.vk.pipeline as pipeline
 use core.os.render.viewer.diagnostics.dump as profile
 
 def _shader="""#version 450
-
-layout(local_size_x=8,local_size_y=8) in ;
-
-layout(set=0,binding=0) uniform sampler2D sourceDepth ;
-
-layout(set=0,binding=1,std430) buffer DepthAtlas { float values[] ; } atlas;
-
-layout(push_constant) uniform Params { ivec4 sizes ; ivec4 offsets; } pc;
-
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform sampler2D sourceDepth;
+layout(set=0,binding=1,std430) buffer DepthAtlas { float values[]; } atlas;
+layout(push_constant) uniform Params { ivec4 sizes; ivec4 offsets; } pc;
 float readDepth(ivec2 p) {
-p=min(p,pc.sizes.xy-1) ;
-
-if (pc.offsets.x<0)
-{
-vec2 rg=round(texelFetch(sourceDepth,p,0).rg*255.0) ;
-return dot(rg,vec2(256.0,1.0))/65535.0 ;
+    p=min(p,pc.sizes.xy-1);
+    if(pc.offsets.x<0) {
+        vec2 rg=round(texelFetch(sourceDepth,p,0).rg*255.0);
+        return dot(rg,vec2(256.0,1.0))/65535.0;
+    }
+    return atlas.values[p.x+(p.y+pc.offsets.x)*pc.offsets.z];
 }
-
-return atlas.values[p.x+(p.y+pc.offsets.x)*pc.offsets.z] ;
-}
-
 void main() {
-ivec2 p=ivec2(gl_GlobalInvocationID.xy) ;
-
-if (p.x>=pc.offsets.z||p.y>=pc.sizes.w) return ;
-float z=1.0 ;
-
-if (p.x<pc.sizes.z)
-{
-ivec2 q=p*2 ;
-z=min(min(readDepth(q),readDepth(q+ivec2(1,0))),
-min(readDepth(q+ivec2(0,1)),readDepth(q+ivec2(1,1)))) ;
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(p.x>=pc.offsets.z||p.y>=pc.sizes.w) return;
+    float z=1.0;
+    if(p.x<pc.sizes.z) {
+        ivec2 q=p*2;
+        z=min(min(readDepth(q),readDepth(q+ivec2(1,0))),
+              min(readDepth(q+ivec2(0,1)),readDepth(q+ivec2(1,1))));
+    }
+    atlas.values[p.x+(p.y+pc.offsets.y)*pc.offsets.z]=z;
 }
-
-atlas.values[p.x+(p.y+pc.offsets.y)*pc.offsets.z]=z ;
-}
-
 """
+
 mut ?handle _owner=0
 mut ?handle _source_view=0
 mut ?handle _source_image=0
@@ -72,7 +59,6 @@ mut bool _ready=false
 mut bool _attempted=false
 
 fn texture_id() int { _ready ? _slot : -1 }
-
 fn invalidate() { _ready=false }
 
 fn release() {

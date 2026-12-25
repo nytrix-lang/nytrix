@@ -1,0 +1,141 @@
+shape player_procedural_locomotion {
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf animation skinning]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "PLAYER-LOCOMOTION-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.3d.gltf as gltf
+use core.math.parse.3d.gltf.builder as builder
+use core.math.physics.controller as controller
+use core.os.render.viewer.player.rig as rig
+use core.os.render.viewer.player.rig.gait as gait
+use core.os.render.viewer.player.locomotion as locom
+use core.os.render.viewer.geometry.quaternion (qrotate)
+
+;; Advance the pose one 60 Hz frame. Return [x,y,z] for the asked joints.
+fn tick(dict data,dict binding,dict body,f64 vz,list joints) list {
+   body["clock"]=float(body["clock"])+1.0/60.0
+   body["z"]=float(body["z"])+vz/60.0
+   body["vz"]=vz
+   body["stride"]=abs(vz)>0.1 ? 0.9 : 0.0
+   def f64 phase=float(body["phase"])+abs(vz)/102.0
+   body["phase"]=phase-float(int(phase))
+   def mats=gltf.gltf_rebuild_animated_mats(data,gait.player_pose(binding,body,data))
+   mut list out=[]
+   for j in joints {
+      def m=mats.get(binding["ids"][j])
+      out=out.append([float(m[12]),float(m[13]),float(m[14])])
+   }
+   out
+}
+
+fn span(list a,list b) f64 {
+   def f64 x=float(a[0])-float(b[0]),z=float(a[2])-float(b[2])
+   sqrt(x*x+z*z)
+}
+
+fn check(dict data,dict doc) {
+   def body=controller.spawn(0.0,0.18,0.0,0.0)
+   body["ground"]=true
+   def binding=gait.player_binding(doc)
+   def walker=controller.spawn(0.0,0.18,0.0,0.0)
+   walker["ground"]=true
+   def moving=gait.player_binding(doc)
+   mut int locked=0
+   mut list prior=[]
+   for i in range(96) {
+      def step=tick(data,moving,walker,-1.7,[16,20])
+      if i>0 && moving["soles"][0].get("stance",false) && span(step[0],prior)<0.004 { locked+=1 }
+      prior=step[0]
+   }
+   assert(locked>=6 && locked<60,"moving ankle holds through stance and releases for swing")
+   assert(walker["left_probe"].len==3,"publish terrain probe")
+   walker["vx"]=1.7
+   for i in range(60) { _=tick(data,moving,walker,-1.7,[16]) }
+   def weights=moving["directions"]
+   assert(abs(float(weights[0])-0.5)<0.002 && abs(float(weights[3])-0.5)<0.002,"diagonal travel weights")
+   mut list rest=[]
+   for i in range(90) { rest=tick(data,binding,body,0.0,[16,20,13]) }
+   ;; Look 25 degrees aside while idle: soles must not move at all.
+   for i in range(30) {
+      body["yaw"]=25.0*float(i)/29.0
+      def now=tick(data,binding,body,0.0,[16,20])
+      assert(span(now[0],rest[0])<0.002 && span(now[1],rest[1])<0.002,"feet stay planted while looking around")
+   }
+   ;; Turn the hips 70 degrees: both feet step, never together.
+   mut f64 left=0.0,right=0.0
+   mut list last=[rest[0],rest[1]]
+   for i in range(100) {
+      body["yaw"]=70.0
+      body["feet"]=min(70.0,float(i)*3.0)
+      def now=tick(data,binding,body,0.0,[16,20])
+      def f64 a=span(now[0],last[0]),b=span(now[1],last[1])
+      assert(min(a,b)<0.004,"one foot always holds the ground")
+      left+=a right+=b
+      last=now
+   }
+   assert(left>0.08 && right>0.08,"both feet follow a turn in place")
+   ;; Crouch walking keeps the pelvis low and the soles on the floor.
+   body["crouch"]=1.0
+   for i in range(60) { _=tick(data,binding,body,0.0,[1]) }
+   for i in range(120) {
+      def now=tick(data,binding,body,-1.46,[1,16,20])
+      assert(float(now[0][1])>0.50 && float(now[0][1])<0.72,"crouched pelvis height")
+      assert(min(float(now[1][1]),float(now[2][1]))>0.05,"crouched soles stay above the floor")
+   }
+   ;; A sprinting lean keeps the anatomical eye behind the first-person lens.
+   ;; Use the unscaled bone chain: rendering hides the neck and head subtree.
+   body["crouch"]=0.0 body["yaw"]=0.0 body["feet"]=0.0 body["first_person"]=true
+   for i in range(120) {
+      _=tick(data,binding,body,-5.4,[12])
+      def pose=binding["previous"],nodes=data["gltf"]["nodes"]
+      def chain=locom.bone_chain(pose,nodes,binding["ids"],binding["arm"],[1,2,3,12,13])
+      def head=chain[0][4],offset=qrotate(chain[1][4],binding["eye_local"])
+      def lens=controller.head_eye(body)
+      assert(abs(float(head[2])+float(offset[2])-float(lens[2])-0.015)<0.002,"anatomical eye keeps its clearance behind the lens")
+      assert(abs(float(head[0])+float(offset[0])-float(lens[0]))<0.002,"anatomical eye stays laterally aligned with the lens")
+   }
+   ;; Both palms meet the lip of the ledge while the body is pulled up,
+   ;; and the near hand finds the face during a wall run.
+   def climber=controller.spawn(0.0,0.18,0.0,0.0)
+   def hold=gait.player_binding(doc)
+   climber["ledge"]=[0.0,0.18,0.0,0.0,1.0,-0.6]
+   for i in range(20) {
+      climber["mantle"]=0.02+0.02*float(i)
+      ;; Same rise as controller._climb: up first, then across.
+      def f64 rise=(0.02+0.02*float(i))/0.55
+      climber["y"]=0.18+rise*rise*(3.0-2.0*rise)
+      def now=tick(data,hold,climber,0.0,[7,11])
+      ;; The ledge surface is 0.955 up; wrists stay a hand above it.
+      if i>=9 {
+         for hand in now {
+            def f64 above=float(hand[1])-0.955
+            assert(above>0.03 && above<0.13 && abs(float(hand[2])+0.35)<0.06,"palms take the ledge")
+         }
+      }
+   }
+   def runner=controller.spawn(0.0,0.18,0.0,0.0)
+   def side=gait.player_binding(doc)
+   runner["bank"]=1.0 runner["wall_x"]= -1.0 runner["wall_z"]=0.0 runner["air"]=0.4
+   mut list palm=[]
+   for i in range(30) { palm=tick(data,side,runner,-5.0,[11])[0] }
+   assert(abs(float(palm[0])-0.235)<0.03,"near palm follows the wall")
+   for gap in [0.19,0.28,0.37] {
+      runner["wall_gap"]=gap
+      runner["vx"]=gap<0.25 ? 2.0 : -1.6
+      for j in range(24) {
+         runner["wall_cycle"]=float(j)/24.0
+         palm=tick(data,side,runner,-5.0,[11])[0]
+         assert(abs(float(palm[0])+0.082-gap)<0.035,"wrist follows measured wall through stride")
+      }
+   }
+}
+def player=rig.create("motion")
+check(gltf.parse_glb_bytes(builder.encode(player)),builder.json_doc(player))
+print("PLAYER-LOCOMOTION-OK")
+NY
+}

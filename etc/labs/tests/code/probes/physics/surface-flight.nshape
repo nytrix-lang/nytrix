@@ -1,0 +1,97 @@
+shape surface-flight {
+  ci optional
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "SURFACE-FLIGHT-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.controller as controller
+use core.math.physics.glider as glider
+use core.math.physics.bvh as tri
+use core.math.physics.trace as trace
+
+fn pool(bool ceiling=false) ptr {
+   def t=tri.create(ceiling ? 4 : 2)
+   tri.add(t,-40.0,-8.0,-40.0,-40.0,-8.0,40.0,40.0,-8.0,40.0)
+   tri.add(t,-40.0,-8.0,-40.0,40.0,-8.0,40.0,40.0,-8.0,-40.0)
+   if ceiling {
+      tri.add(t,-8.0,0.68,-8.0,8.0,0.68,8.0,-8.0,0.68,8.0)
+      tri.add(t,-8.0,0.68,-8.0,8.0,0.68,-8.0,8.0,0.68,8.0)
+   }
+   tri.build(t)
+   t
+}
+fn swimmer(f64 y=-1.10,bool wings=true) dict {
+   def b=controller.spawn(0.0,y,0.0,0.0)
+   b["placed"]=true b["wings"]=wings
+   b
+}
+fn tick(dict b,ptr q,ptr t,bool jump,f64 dt=0.0166666667) {
+   controller.advance(b,q,t,{"water_level":0.0,"key_space":jump},dt)
+}
+def q=trace.query(),sea=pool()
+for fps in [30.0,60.0,144.0] {
+   def f64 dt=1.0/float(fps)
+   def b=swimmer()
+   tick(b,q,sea,false,dt)
+   tick(b,q,sea,true,dt)
+   for i in range(4) { tick(b,q,sea,true,dt) }
+   assert(!b.get("gliding",false),"holding the first ascent cannot launch")
+   tick(b,q,sea,false,dt)
+   def f64 before=float(b["y"])
+   tick(b,q,sea,true,dt)
+   assert(b.get("gliding",false) && !b["swimming"],"second surface press opens the wings")
+   assert(float(b["y"])-before>0.0 && float(b["y"])-before<0.24,"takeoff sweeps upward without teleporting")
+   for i in range(int(float(fps)*0.55)) { tick(b,q,sea,true,dt) }
+   assert(b.get("gliding",false) && float(b["y"])>0.20 && b["water_exit"]==0.0,"held launch clears the water and ends its allowance")
+}
+def held=swimmer()
+for i in range(42) { tick(held,q,sea,true) }
+assert(!held.get("gliding",false),"a held key never repeats a launch")
+tick(held,q,sea,false)
+tick(held,q,sea,true)
+assert(!held.get("gliding",false),"an expired first press must be armed again")
+tick(held,q,sea,false)
+tick(held,q,sea,true)
+assert(held.get("gliding",false),"a fresh pair after timeout works")
+
+def bare=swimmer(-1.10,false)
+tick(bare,q,sea,true) tick(bare,q,sea,false) tick(bare,q,sea,true)
+assert(!bare.get("gliding",false) && bare["swimming"],"wings are required")
+def deep=swimmer(-2.10)
+tick(deep,q,sea,true) tick(deep,q,sea,false) tick(deep,q,sea,true)
+assert(!deep.get("gliding",false) && float(deep["vy"])>0.0,"underwater jump remains ascent")
+deep["y"]= -1.10
+tick(deep,q,sea,false) tick(deep,q,sea,true)
+assert(!deep.get("gliding",false),"underwater presses cannot arm a later surface launch")
+
+def covered=pool(true),blocked=swimmer()
+tick(blocked,q,covered,true) tick(blocked,q,covered,false) tick(blocked,q,covered,true)
+for i in range(12) { tick(blocked,q,covered,true) }
+assert(!blocked.get("gliding",false) && blocked["water_exit"]==0.0 && float(blocked["y"])< -0.90,"a ceiling stops takeoff and restores swimming")
+def entry=swimmer()
+glider.takeoff(entry)
+glider.fly(entry,q,sea,{"water_level":0.0},0.016)
+assert(!entry.get("gliding",false) && entry["water_exit"]==0.0,"ordinary flight still ends on water entry")
+def folded=swimmer()
+tick(folded,q,sea,true) tick(folded,q,sea,false) tick(folded,q,sea,true)
+controller.advance(folded,q,sea,{"water_level":0.0,"key_space":true,"key_ctrl":true},0.016)
+assert(!folded.get("gliding",false) && folded["water_exit"]==0.0,"crouch cancels a water launch")
+
+def neutral=swimmer(-1.10,false)
+for i in range(150) { tick(neutral,q,sea,false,0.016) }
+assert(abs(float(neutral["water_depth"])-1.28)<0.02 && neutral["breath"]==1.0,"neutral buoyancy still converges at the surface")
+for i in range(55) { controller.advance(neutral,q,sea,{"water_level":0.0,"key_ctrl":true},0.016) }
+assert(float(neutral["water_depth"])>2.0 && float(neutral["breath"])<1.0,"diving submerges the eye")
+for i in range(90) { tick(neutral,q,sea,true,0.016) }
+assert(float(neutral["water_depth"])<1.5 && neutral["breath"]==1.0,"held jump still returns a diver to the surface")
+tri.destroy(covered) tri.destroy(sea)
+print("SURFACE-FLIGHT-OK")
+NY
+}

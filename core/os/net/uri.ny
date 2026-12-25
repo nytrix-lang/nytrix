@@ -30,6 +30,21 @@ fn _has_ctl(str s) bool {
    false
 }
 
+fn _uri_hex(int c) bool {
+   (c>=48 && c<=57) || (c>=65 && c<=70) || (c>=97 && c<=102)
+}
+
+fn _uri_percent_encoding_valid(str s) bool {
+   mut i=0
+   while i<s.len {
+      if load8(s,i)==37 {
+         if i+2>=s.len || !_uri_hex(load8(s,i+1)) || !_uri_hex(load8(s,i+2)) { return false }
+         i+=3
+      } else { i+=1 }
+   }
+   true
+}
+
 fn uri_default_port(str scheme) int {
    "Default port for a scheme(RFC 3986 §3.2.3); 0 when unknown."
    if scheme == "http" || scheme == "ws" { return 80 }
@@ -58,7 +73,7 @@ fn uri_parse(str s) dict {
    "Parse an RFC 3986 URI-reference into offset/length components."
    mut u = _new_uri()
    if !is_str(s) || s.len == 0 { return u }
-   if _has_ctl(s) { return u }
+   if _has_ctl(s) || !_uri_percent_encoding_valid(s) { return u }
    def n = s.len
    mut p = 0
    mut scheme_len = 0
@@ -110,6 +125,10 @@ fn uri_parse(str s) dict {
          i += 1
       }
       if at >= 0 {
+         ;; RFC 3986 userinfo may be empty in the grammar, but an empty
+         ;; userinfo marker is ambiguous for network clients and commonly
+         ;; hides the real host in security checks. Reject it fail-closed.
+         if at == auth_off { return u }
          uinfo_off = auth_off
          uinfo_len = at - auth_off
          hp = at + 1
@@ -121,6 +140,7 @@ fn uri_parse(str s) dict {
          if close >= b { return u }
          host_off = hp + 1
          host_len = close - hp - 1
+         if host_len == 0 { return u }
          ipv6 = true
          if close + 1 < b {
             if load8(s, close + 1) != 58 { return u }
@@ -130,8 +150,9 @@ fn uri_parse(str s) dict {
             while j < b {
                def c = load8(s, j)
                if !ascii_is_digit(c) { return u }
-               pv = pv * 10 + (c - 48)
-               if pv > 65535 { return u }
+               def digit = c - 48
+               if pv > 6553 || (pv == 6553 && digit > 5) { return u }
+               pv = pv * 10 + digit
                j += 1
             }
             port = pv
@@ -150,14 +171,16 @@ fn uri_parse(str s) dict {
          if colon >= 0 {
             host_off = hp
             host_len = colon - hp
+            if host_len == 0 { return u }
             mut j2 = colon + 1
             if j2 >= b { return u }
             mut pv2 = 0
             while j2 < b {
                def c2 = load8(s, j2)
                if !ascii_is_digit(c2) { return u }
-               pv2 = pv2 * 10 + (c2 - 48)
-               if pv2 > 65535 { return u }
+               def digit2 = c2 - 48
+               if pv2 > 6553 || (pv2 == 6553 && digit2 > 5) { return u }
+               pv2 = pv2 * 10 + digit2
                j2 += 1
             }
             port = pv2

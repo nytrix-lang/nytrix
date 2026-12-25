@@ -4,7 +4,10 @@
 module core.os.render.viewer.lighting.cascades(plan)
 use core
 use core.math
+use core.common as common
 use core.os.render.viewer.geometry.matrix as matrices
+
+mut int _trace_n=0
 
 fn _unproject(list inv,f64 x,f64 y,f64 z) list {
    def q=matrices.mat4_mul_vec4(inv,[x,y,z,1.0])
@@ -71,17 +74,25 @@ fn plan(list sun,list vp,list low,list high,int width,int height) any {
    lo=float(max(lo,near)) hi=float(min(hi,far))
    if !(hi>lo+0.00001) { return 0 }
    def f64 span=hi-lo
-   ;; Blend linear and logarithmic partitions for perspective, using the
-   ;; visible scene range instead of wasting most resolution beyond it.
+   ;; Practical split for perspective: mostly logarithmic (lambda 0.9),
+   ;; measured from at least 1 m, so the near map covers the first ~20 m at
+   ;; full resolution. The old 0.45 log weight stretched it to ~90 m over a
+   ;; large park and stair-stepped every shadow edge near the player.
    mut f64 s0=lo+span/3.0,s1=lo+span*2.0/3.0
    if perspective {
-      s0=s0*0.55+lo*pow(hi/lo,1.0/3.0)*0.45
-      s1=s1*0.55+lo*pow(hi/lo,2.0/3.0)*0.45
+      def f64 base=float(max(lo,1.0))
+      def f64 ratio=float(max(hi/base,1.0))
+      s0=float(max(lo+0.5,s0*0.10+base*pow(ratio,1.0/3.0)*0.90))
+      s1=float(max(s0+1.0,s1*0.10+base*pow(ratio,2.0/3.0)*0.90))
    }
    def f64 blend0=float(min(s0-lo,s1-s0))*0.12
    def f64 blend1=float(min(s1-s0,hi-s1))*0.12
    def f64 invspan=1.0/(far-near)
    def m0=_slice(sun,inv,(lo-near)*invspan,(s0+blend0-near)*invspan,width,height)
-   def m1=_slice(sun,inv,(s0-blend0-near)*invspan,(s1+blend1-near)*invspan,int((width+1)/2),int((height+1)/2))
+   def m1=_slice(sun,inv,(s0-blend0-near)*invspan,(s1+blend1-near)*invspan,width,height)
+   if common.env_lower("NY_CASCADE_TRACE")!="" {
+      _trace_n+=1
+      if _trace_n%120==1 { print("[cascade] near",near,"far",far,"lo",lo,"hi",hi,"s0",s0,"s1",s1,"m0_full",m0==sun,"m1_full",m1==sun) }
+   }
    {"near":m0,"mid":m1,"split0":s0,"split1":s1,"blend0":blend0,"blend1":blend1,"perspective":perspective}
 }

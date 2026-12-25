@@ -8,6 +8,7 @@
 ;; References:
 module core.math.public_key.ecc.edwards(edwards_point_add, edwards_scalar_mult, edwards_is_on_curve, twisted_edwards_add, twisted_edwards_scalar_mult, ed25519_verify, ed25519_point_decode, ed25519_is_on_curve,
    v_ed25519_public_key, v_ed25519_sign, v_ed25519_verify,
+   ed25519_public_key, ed25519_sign,
    ed25519_public_key_ct, ed25519_sign_ct
 )
 
@@ -413,24 +414,29 @@ fn ed25519_verify(any pubkey, any msg, any sig) bool {
    _ed_equal(left, right, p)
 }
 
-fn _edct_zero() list<int> { zero_list(16) }
+fn _edct_zero() list<int> { [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0] }
 
-fn _edct_copy(list<int> a) list<int> {
-   mut list<int> out=zero_list(a.len)
+fn _edct_copy16(list<int> a) list<int> {
+   mut list<int> out=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
    mut i=0
-   while i<a.len { out[i]=a[i] i+=1 }
+   while i<16 { out[i]=a[i] i+=1 }
+   out
+}
+
+fn _edct_copy32(list<int> a) list<int> {
+   mut list<int> out=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+   mut i=0
+   while i<32 { out[i]=a[i] i+=1 }
    out
 }
 
 fn _edct_carry(list<int> a) list<int> {
-   mut out=_edct_copy(a)
+   mut out=_edct_copy16(a)
    mut i=0
    while i<16 {
       out[i]+=65536
       def c=out[i]>>16
       if i<15 { out[i+1]+=c-1 } else { out[0]+=38*(c-1) }
-      ;; Carry can be negative for unreduced field differences. Scale it by
-      ;; multiplication, which fits within the carry bounds.
       out[i]-=c*65536
       i+=1
    }
@@ -439,7 +445,7 @@ fn _edct_carry(list<int> a) list<int> {
 
 fn _edct_select(list<int> p, list<int> q, int bit) list<int> {
    def mask=0-(bit&1)
-   mut list<int> out=zero_list(16)
+   mut list<int> out=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
    mut i=0
    while i<16 {
       def x=p[i]^q[i]
@@ -450,14 +456,14 @@ fn _edct_select(list<int> p, list<int> q, int bit) list<int> {
 }
 
 fn _edct_addf(list<int> a, list<int> b) list<int> {
-   mut list<int> out=zero_list(16)
+   mut list<int> out=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
    mut i=0
    while i<16 { out[i]=a[i]+b[i] i+=1 }
    out
 }
 
 fn _edct_subf(list<int> a, list<int> b) list<int> {
-   mut list<int> out=zero_list(16)
+   mut list<int> out=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
    mut i=0
    while i<16 { out[i]=a[i]-b[i] i+=1 }
    out
@@ -466,7 +472,7 @@ fn _edct_subf(list<int> a, list<int> b) list<int> {
 fn _edct_mulf(list<int> a, list<int> b) list<int> {
    ;; Keep limb arithmetic on typed integer storage. Dynamic list reads can
    ;; interpret an intermediate word as a runtime handle in standalone builds.
-   mut list<int> t=zero_list(31)
+   mut list<int> t=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
    mut i=0
    while i<16 {
       mut j=0
@@ -475,23 +481,33 @@ fn _edct_mulf(list<int> a, list<int> b) list<int> {
    }
    i=0
    while i<15 { t[i]+=38*t[i+16] i+=1 }
-   mut list<int> out=zero_list(16)
+   mut list<int> out=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
    i=0
    while i<16 { out[i]=t[i] i+=1 }
-   out=_edct_carry(out)
-   _edct_carry(out)
+   mut carry1=_edct_carry(out)
+   _=_edct_wipe(out)
+   mut result=_edct_carry(carry1)
+   _=_edct_wipe(t)
+   _=_edct_wipe(carry1)
+   result
 }
 
 fn _edct_squaref(list<int> a) list<int> { _edct_mulf(a,a) }
 
 fn _edct_pack25519(list<int> a) list<int> {
-   mut t=_edct_copy(a)
-   t=_edct_carry(t)
-   t=_edct_carry(t)
-   t=_edct_carry(t)
+   mut t=_edct_copy16(a)
+   mut next=_edct_carry(t)
+   _=_edct_wipe(t)
+   t=next
+   next=_edct_carry(t)
+   _=_edct_wipe(t)
+   t=next
+   next=_edct_carry(t)
+   _=_edct_wipe(t)
+   t=next
    mut j=0
    while j<2 {
-      mut list<int> m=zero_list(16)
+      mut list<int> m=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
       m[0]=t[0]-0xffed
       mut i=1
       while i<15 {
@@ -502,21 +518,25 @@ fn _edct_pack25519(list<int> a) list<int> {
       m[15]=t[15]-0x7fff-((m[14]>>16)&1)
       def b=(m[15]>>16)&1
       m[14]=m[14]&0xffff
-      t=_edct_select(m,t,b)
+      next=_edct_select(m,t,b)
+      _=_edct_wipe(m)
+      _=_edct_wipe(t)
+      t=next
       j+=1
    }
-   mut list<int> out=zero_list(32)
+   mut list<int> out=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
    mut i=0
    while i<16 {
       out[2*i]=t[i]&255
       out[2*i+1]=(t[i]>>8)&255
       i+=1
    }
+   _=_edct_wipe(t)
    out
 }
 
 fn _edct_unpack25519(list<int> input_bytes) list<int> {
-   mut out=zero_list(16)
+   mut out=_edct_zero()
    mut i=0
    while i<16 {
       out[i]=(int(input_bytes.get(2*i,0))&255)|((int(input_bytes.get(2*i+1,0))&255)<<8)
@@ -527,41 +547,53 @@ fn _edct_unpack25519(list<int> input_bytes) list<int> {
 }
 
 fn _edct_invf(list<int> z) list<int> {
-   mut c=_edct_copy(z)
+   mut c=_edct_copy16(z)
    mut i=253
    while i>=0 {
-      c=_edct_squaref(c)
-      if i!=2 && i!=4 { c=_edct_mulf(c,z) }
+      mut next=_edct_squaref(c)
+      _=_edct_wipe(c)
+      c=next
+      if i!=2 && i!=4 {
+         next=_edct_mulf(c,z)
+         _=_edct_wipe(c)
+         c=next
+      }
       i-=1
    }
    c
 }
 
 fn _edct_pow2523(list<int> z) list<int> {
-   mut c=_edct_copy(z)
+   mut c=_edct_copy16(z)
    mut i=250
    while i>=0 {
-      c=_edct_squaref(c)
-      if i!=1 { c=_edct_mulf(c,z) }
+      mut next=_edct_squaref(c)
+      _=_edct_wipe(c)
+      c=next
+      if i!=1 {
+         next=_edct_mulf(c,z)
+         _=_edct_wipe(c)
+         c=next
+      }
       i-=1
    }
    c
 }
 
 fn _edct_gf1() list<int> {
-   mut list<int> out=zero_list(16)
+   mut list<int> out=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
    out[0]=1
    out
 }
 
 fn _edct_d() list<int> {
    [0x78a3,0x1359,0x4dca,0x75eb,0xd8ab,0x4141,0x0a4d,0x0070,
-    0xe898,0x7779,0x4079,0x8cc7,0xfe73,0x2b6f,0x6cee,0x5203]
+      0xe898,0x7779,0x4079,0x8cc7,0xfe73,0x2b6f,0x6cee,0x5203]
 }
 
 fn _edct_d2() list<int> {
    [0xf159,0x26b2,0x9b94,0xebd6,0xb156,0x8283,0x149a,0x00e0,
-    0xd130,0xeef3,0x80f2,0x198e,0xfce7,0x56df,0xd9dc,0x2406]
+      0xd130,0xeef3,0x80f2,0x198e,0xfce7,0x56df,0xd9dc,0x2406]
 }
 
 fn _edct_identity() list<list<int>> {
@@ -569,7 +601,7 @@ fn _edct_identity() list<list<int>> {
 }
 
 fn _edct_point_copy(list<list<int>> p) list<list<int>> {
-   [_edct_copy(p[0]),_edct_copy(p[1]),_edct_copy(p[2]),_edct_copy(p[3])]
+   [_edct_copy16(p[0]),_edct_copy16(p[1]),_edct_copy16(p[2]),_edct_copy16(p[3])]
 }
 
 fn _edct_wipe_point(list<list<int>> p) list<list<int>> {
@@ -579,8 +611,8 @@ fn _edct_wipe_point(list<list<int>> p) list<list<int>> {
 }
 
 fn _edct_point_cswap(list<list<int>> p, list<list<int>> q, int bit) list<list<list<int>>> {
-   mut list<list<int>> a=list(4)
-   mut list<list<int>> b=list(4)
+   mut list<list<int>> a=[_edct_zero(),_edct_zero(),_edct_zero(),_edct_zero()]
+   mut list<list<int>> b=[_edct_zero(),_edct_zero(),_edct_zero(),_edct_zero()]
    mut i=0
    while i<4 {
       a[i]=_edct_select(p[i],q[i],bit)
@@ -606,7 +638,22 @@ fn _edct_point_add(list<list<int>> p, list<list<int>> q) list<list<int>> {
    def f=_edct_subf(d,c)
    def g=_edct_addf(d,c)
    def h=_edct_addf(b,a)
-   [_edct_mulf(e,f),_edct_mulf(h,g),_edct_mulf(g,f),_edct_mulf(e,h)]
+   mut result=[_edct_mulf(e,f),_edct_mulf(h,g),_edct_mulf(g,f),_edct_mulf(e,h)]
+   _=_edct_wipe(py_minus_px)
+   _=_edct_wipe(qy_minus_qx)
+   _=_edct_wipe(py_plus_px)
+   _=_edct_wipe(qy_plus_qx)
+   _=_edct_wipe(a)
+   _=_edct_wipe(b)
+   _=_edct_wipe(pt)
+   _=_edct_wipe(c)
+   _=_edct_wipe(pzqz)
+   _=_edct_wipe(d)
+   _=_edct_wipe(e)
+   _=_edct_wipe(f)
+   _=_edct_wipe(g)
+   _=_edct_wipe(h)
+   result
 }
 
 fn _edct_scalar_mult(list<int> scalar, list<list<int>> point) list<list<int>> {
@@ -616,13 +663,25 @@ fn _edct_scalar_mult(list<int> scalar, list<list<int>> point) list<list<int>> {
    while i>=0 {
       def bit=(scalar[i>>3]>>(i&7))&1
       mut sw=_edct_point_cswap(p,q,bit)
+      mut old_p=p
+      mut old_q=q
       p=sw[0]
       q=sw[1]
-      q=_edct_point_add(q,p)
-      p=_edct_point_add(p,p)
+      _=_edct_wipe_point(old_p)
+      _=_edct_wipe_point(old_q)
+      mut next_q=_edct_point_add(q,p)
+      mut next_p=_edct_point_add(p,p)
+      _=_edct_wipe_point(p)
+      _=_edct_wipe_point(q)
+      p=next_p
+      q=next_q
       sw=_edct_point_cswap(p,q,bit)
+      old_p=p
+      old_q=q
       p=sw[0]
       q=sw[1]
+      _=_edct_wipe_point(old_p)
+      _=_edct_wipe_point(old_q)
       i-=1
    }
    def out=_edct_point_copy(p)
@@ -640,22 +699,26 @@ fn _edct_scalar_base(list<int> scalar) list<list<int>> {
 }
 
 fn _edct_pack_point(list<list<int>> p) list<int> {
-   def zi=_edct_invf(p[2])
-   def x=_edct_mulf(p[0],zi)
-   def y=_edct_mulf(p[1],zi)
+   mut zi=_edct_invf(p[2])
+   mut x=_edct_mulf(p[0],zi)
+   mut y=_edct_mulf(p[1],zi)
    mut out=_edct_pack25519(y)
-   def x_encoded=_edct_pack25519(x)
+   mut x_encoded=_edct_pack25519(x)
    out[31]=(int(out[31])&0x7f)|((int(x_encoded.get(0,0))&1)<<7)
+   _=_edct_wipe(zi)
+   _=_edct_wipe(x)
+   _=_edct_wipe(y)
+   _=_edct_wipe(x_encoded)
    out
 }
 
 fn _edct_l() list<int> {
    [0xed,0xd3,0xf5,0x5c,0x1a,0x63,0x12,0x58,0xd6,0x9c,0xf7,0xa2,0xde,0xf9,0xde,0x14,
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0x10]
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0x10]
 }
 
 fn _edct_mod_l(list<int> input) list<int> {
-   mut list<int> x=zero_list(64)
+   mut list<int> x=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
    mut i=0
    while i<64 { x[i]=input[i] i+=1 }
    def l=_edct_l()
@@ -683,7 +746,7 @@ fn _edct_mod_l(list<int> input) list<int> {
    }
    i=0
    while i<32 { x[i]-=carry*l[i] i+=1 }
-   mut list<int> out=zero_list(32)
+   mut list<int> out=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
    i=0
    while i<32 {
       x[i+1]+=x[i]>>8
@@ -724,24 +787,49 @@ fn _edct_bytes_valid(list a, int expected_len=-1) bool {
    true
 }
 
-fn ed25519_public_key_ct(any seed32) list<int> {
-   ;; Use the signer's independent verification gate so a backend defect
-   ;; cannot expose a malformed or incorrect public key.
-   def signed=ed25519_sign_ct(seed32,[])
-   if !signed.get("ok",false) { return [] }
-   signed.get("public",[])
+fn ed25519_public_key(any seed32) list<int> {
+   "Derive an Ed25519 public key from a 32-byte seed using fixed-loop arithmetic."
+   def seed_is_text=is_str(seed32)
+   if !seed_is_text && (!is_list(seed32) || !_edct_bytes_valid(seed32,32)) { return [] }
+   mut seed=seed_is_text?str_to_bytes(seed32):_edct_copy32(seed32)
+   if !is_list(seed) || !_edct_bytes_valid(seed,32) {
+      if is_list(seed) { _=_edct_wipe(seed) }
+      return []
+   }
+   mut digest=sha512_bytes(seed)
+   if digest.len!=64 {
+      _=_edct_wipe(seed)
+      _=_edct_wipe(digest)
+      return []
+   }
+   mut scalar=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+   mut i=0
+   while i<32 {
+      scalar[i]=int(digest.get(i,0))&255
+      i+=1
+   }
+   scalar[0]=scalar[0]&248
+   scalar[31]=(scalar[31]&127)|64
+   mut point=_edct_scalar_base(scalar)
+   def public=_edct_pack_point(point)
+   _=_edct_wipe(seed)
+   _=_edct_wipe(digest)
+   _=_edct_wipe(scalar)
+   _=_edct_wipe_point(point)
+   if public.len!=32 { return [] }
+   public
 }
 
-fn ed25519_sign_ct(any seed32, any message) dict {
+fn ed25519_sign(any seed32, any message) dict {
    "Native Ed25519 signer with fixed-bound scalar and point loops."
    def seed_is_text=is_str(seed32)
    if !seed_is_text && (!is_list(seed32) || !_edct_bytes_valid(seed32,32)) {
       return {"ok":false,"public":[],"sig":[]}
    }
-   mut seed=seed_is_text?str_to_bytes(seed32):_edct_copy(seed32)
+   mut seed=seed_is_text?str_to_bytes(seed32):_edct_copy32(seed32)
    def msg=is_str(message)?str_to_bytes(message):message
    if !is_list(seed) || !_edct_bytes_valid(seed,32) || !is_list(msg) ||
-      msg.len>16777216 || !_edct_bytes_valid(msg) {
+   msg.len>16777216 || !_edct_bytes_valid(msg) {
       if is_list(seed) { _=_edct_wipe(seed) }
       return {"ok":false,"public":[],"sig":[]}
    }
@@ -751,8 +839,8 @@ fn ed25519_sign_ct(any seed32, any message) dict {
       _=_edct_wipe(digest)
       return {"ok":false,"public":[],"sig":[]}
    }
-   mut scalar=zero_list(32)
-   mut prefix=zero_list(32)
+   mut scalar=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+   mut prefix=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
    mut i=0
    while i<32 {
       scalar[i]=int(digest.get(i,0))&255
@@ -791,7 +879,7 @@ fn ed25519_sign_ct(any seed32, any message) dict {
       return {"ok":false,"public":[],"sig":[]}
    }
    def challenge=_edct_mod_l(challenge_hash)
-   mut product=zero_list(64)
+   mut product=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
    i=0
    while i<32 { product[i]=r[i] i+=1 }
    i=0
@@ -801,6 +889,14 @@ fn ed25519_sign_ct(any seed32, any message) dict {
          product[i+j]+=challenge[i]*scalar[j]
          j+=1
       }
+      i+=1
+   }
+   mut carry=0
+   i=0
+   while i<64 {
+      product[i]+=carry
+      carry=product[i]>>8
+      product[i]=product[i]&255
       i+=1
    }
    def s=_edct_mod_l(product)
@@ -820,6 +916,11 @@ fn ed25519_sign_ct(any seed32, any message) dict {
    }
    {"ok":true,"public":public,"sig":signature}
 }
+
+;; Compatibility aliases for callers that used the earlier suffix spelling.
+fn ed25519_public_key_ct(any seed32) list<int> { ed25519_public_key(seed32) }
+
+fn ed25519_sign_ct(any seed32, any message) dict { ed25519_sign(seed32,message) }
 
 #main {
    def d1, p1 = 123456789, 1000000007
@@ -883,27 +984,27 @@ fn ed25519_sign_ct(any seed32, any message) dict {
    def seed=hex_to_bytes("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
    def expected_pk="d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
    def expected_sig="e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
-   def signed=ed25519_sign_ct(seed,[])
+   def signed=ed25519_sign(seed,[])
    assert(signed.get("ok",false),"native Ed25519 signing succeeds")
-   assert(bytes_to_hex(ed25519_public_key_ct(seed))==expected_pk,"native Ed25519 public key RFC 8032 vector")
+   assert(bytes_to_hex(ed25519_public_key(seed))==expected_pk,"native Ed25519 public key RFC 8032 vector")
    assert(bytes_to_hex(signed.get("sig",[]))==expected_sig,"native Ed25519 signature RFC 8032 vector")
-   ;; RFC 8032 §7.1 TEST 2 (one-byte message) exercises the nonce and
-   ;; challenge inputs with non-empty data through the constant-time path.
+   ;; RFC 8032 §7.1 TEST 2 (one-byte message) exercises nonce and challenge
+   ;; inputs through the fixed-loop native path.
    def seed2=hex_to_bytes("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
    def message2=[0x72]
    def expected_pk2="3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
    def expected_sig2="92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
-   def signed2=ed25519_sign_ct(seed2,message2)
+   def signed2=ed25519_sign(seed2,message2)
    assert(signed2.get("ok",false),"native Ed25519 signing RFC 8032 test 2 succeeds")
-   assert(bytes_to_hex(ed25519_public_key_ct(seed2))==expected_pk2,"native Ed25519 public key RFC 8032 test 2")
+   assert(bytes_to_hex(ed25519_public_key(seed2))==expected_pk2,"native Ed25519 public key RFC 8032 test 2")
    assert(bytes_to_hex(signed2.get("sig",[]))==expected_sig2,"native Ed25519 signature RFC 8032 test 2")
    ;; RFC 8032 §7.1 TEST 3 (two-byte message).
    def seed3=hex_to_bytes("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7")
    def message3=hex_to_bytes("af82")
    def expected_pk3="fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"
    def expected_sig3="6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"
-   def signed3=ed25519_sign_ct(seed3,message3)
+   def signed3=ed25519_sign(seed3,message3)
    assert(signed3.get("ok",false),"native Ed25519 signing RFC 8032 test 3 succeeds")
-   assert(bytes_to_hex(ed25519_public_key_ct(seed3))==expected_pk3,"native Ed25519 public key RFC 8032 test 3")
+   assert(bytes_to_hex(ed25519_public_key(seed3))==expected_pk3,"native Ed25519 public key RFC 8032 test 3")
    assert(bytes_to_hex(signed3.get("sig",[]))==expected_sig3,"native Ed25519 signature RFC 8032 test 3")
 }

@@ -1,8 +1,9 @@
 ;; Turn the editable Museum description into a self-contained glTF scene.
-;; Only the eight canonical model sources are read; generated geometry shares
+;; Exhibit sources and the shared player are read; generated geometry shares
 ;; one accessor set per primitive and one mesh per material/primitive pair.
 module core.os.render.viewer.museum.author(create,encode,write,model_root,available)
 use core
+use core.str as str
 use core.math (max,min,abs,sin,cos)
 use core.os.path as path
 use core.os.fs as fs
@@ -14,16 +15,16 @@ use core.os.render.viewer.museum.labs as labs
 use core.os.render.viewer.museum.kinetics as kinetics
 use core.os.render.viewer.museum.studies as studies
 use core.os.render.viewer.museum.prototype as prototype
-use core.os.render.viewer.museum.rig as rig
+use core.os.render.viewer.player.rig as rig
 
 fn model_root() str {
-   def str first=path.resolve_repo_asset("etc/assets/models/Avocado.glb")
+   def str first=path.resolve_repo_asset("etc/assets/models/Player.glb")
    first.len>0 ? path.dirname(first) : ""
 }
 
 fn available(str root="") bool {
    def str dir=root.len>0 ? root : model_root()
-   if dir=="" { return false }
+   if dir=="" || !fs.is_file(path.join(dir,"Player.glb")) { return false }
    def list names=design.model_names()
    for name in names {
       if !fs.is_file(design.model_path(dir,to_str(name))) { return false }
@@ -42,7 +43,7 @@ fn _root(dict doc,int id) {
 
 fn _architecture(dict ctx,dict recipe) str {
    def dict doc=gb.json_doc(ctx)
-   prototype.prepare(recipe)
+   if !recipe.get("prepared",false) { prototype.prepare(recipe) }
    def dict material_ids={}
    def dict materials=recipe.get("materials",{})
    def list keys=materials.keys()
@@ -105,6 +106,7 @@ fn _architecture(dict ctx,dict recipe) str {
    if recipe.get("chamber",false) { return "" }
    if !labs.finish(ctx,material_ids,recipe,named) { return "Failed to encode gallery studies" }
    studies.finish(ctx,material_ids)
+   if !labs.bury(ctx,material_ids) { return "Failed to finish the buried halls" }
    ""
 }
 
@@ -157,10 +159,11 @@ fn _exhibit(str root,dict exhibit) dict {
 }
 
 fn create(str root="",dict options={}) dict {
-   "Generate an editable {doc,bin,ok} model, without writing any files."
+   "Generate an editable {doc,bin,ok} model, without writing any files. options.recipe takes a game's own recipe (design.ny's shape, with chamber set) in place of the Museum's."
    def str dir=root.len>0 ? root : model_root()
-   if !options.get("chamber",false) && !available(dir) { return _error("Missing one or more of the eight Museum GLBs: "+dir) }
-   def dict recipe=design.create(options)
+   def bool own=is_dict(options.get("recipe",0))
+   if !own && !options.get("chamber",false) && !options.get("lab",false) && !available(dir) { return _error("Missing one or more of the Museum GLBs: "+dir) }
+   def dict recipe=own ? options["recipe"] : design.create(options)
    def dict ctx=gb.document("Nytrix native Museum")
    def dict doc=gb.json_doc(ctx)
    _=dict_set(doc,"scenes",[{"name":"Museum","nodes":[],
@@ -181,7 +184,9 @@ fn create(str root="",dict options={}) dict {
    ;; inverse bind matrices and all local joint animation channels intact.
    for station in recipe["rigs"] {
       def str variant=station["variant"]
-      def body=gb.model(rig.create(variant))
+      def rig_ctx=rig.create(variant,dir)
+      if rig_ctx.len==0 { return _error("Unable to load player rig from "+dir) }
+      def body=gb.model(rig_ctx)
       def doc=body["doc"]
       def armature=doc["scenes"][0]["nodes"][0]
       doc["nodes"][armature]["translation"]=station["position"]
@@ -198,27 +203,47 @@ fn create(str root="",dict options={}) dict {
             imports=imports.append({"model":model,"options":{"scene":0}})
          }
       }
-      imports=studies.details(imports)
+      imports=studies.details(imports,float(recipe.get("depth",0.0)))
+   }
+   def int own_materials=model["doc"]["materials"].len
+   def bool buried=recipe.get("buried",false)
+   ;; Reuse the occlusion map labs.bury already wrote: the buffer is sealed
+   ;; by now, so encoding another image here breaks the BIN length.
+   mut int dim=-1
+   if buried {
+      for m in model["doc"]["materials"] {
+         def occ=m.get("occlusionTexture",nil)
+         if is_dict(occ) && str.endswith(to_str(m.get("name",""))," / under") { dim=int(occ["index"]) break }
+      }
    }
    def batch=compose.append_batch(model,imports)
    if !batch.get("ok",false) { return batch }
+   ;; Imported exhibits, rigs and details stand in the buried halls too: no
+   ;; skylight for them either, unless they bring their own occlusion map.
+   if dim>=0 {
+      def list mats=model["doc"]["materials"]
+      for i in range(own_materials,mats.len) {
+         def dict m=mats[i]
+         if !m.contains("occlusionTexture") { m["occlusionTexture"]={"index":dim,"strength":0.9} }
+      }
+   }
    for i in range(exhibits.len) {
       if batch["results"][i].get("roots",[]).len!=1 { return _error("Missing exhibit root") }
    }
    if !recipe.get("chamber",false) {
       ;; Resolve by name so camera reordering never breaks clip navigation.
       def views={"Kinetics / Eight second tide":"Skin and morph study",
-         "Kinetics / Step · Linear · Spline":"Interpolation / Pendulums",
+         "Kinetics / Pendulum wave":"Pendulum Wave / Length & Period",
          "Orrery / Nested transforms":"Orrery","Dynamics / Slide, rebound and cascade":"Cascade",
          "Morph trace / Dense and sparse":"Morph storage","UV / Independent texture transforms":"Independent UVs",
          "Motion / Pointer radiance and fill":"Pointer / UV & Material Factors",
-         "motion / Humanoid / Reach":"Motion Lab","motion / Humanoid / Step cycle":"Motion Lab",
          "Motion / Three-bone armature":"Skin and morph study","Detail / morph-targets-12":"Morph / Twelve targets",
          "Detail / morph-multiple-primitives":"Morph / Two primitives","Detail / nested-skin-instances":"Skin / Nested instances",
          "Detail / pointer-color-and-visibility":"Pointer / Visibility"}
       for clip in model["doc"]["animations"] {
          def name=clip["name"]
          if views.contains(name) { clip["extras"]={"camera":views[name]} }
+         elif str.startswith(name,"motion / ") { clip["extras"]["camera"]="Motion Lab" }
       }
    }
    def list cameras=recipe.get("cameras",[])

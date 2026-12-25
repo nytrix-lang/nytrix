@@ -27,6 +27,7 @@
 #include "ffi.c"
 #include "ffigates.c"
 #include "gc.c"
+#include "hot.c"
 #include "math.c"
 #include "memory.c"
 #include "os.c"

@@ -96,7 +96,7 @@ that all ownership shapes or runtime services have identical backend support.
 
 Focused positive and negative fixtures live under `etc/labs/tests/lang/ownership/`.
 For a safety-sensitive API, run the fixture with the same ownership options and
-execution route used by the application. See [Ownership guide](../learn/ownership.md)
+execution route used by the application. See [Ownership guide](../learn/safety.md#ownership)
 for practical API design.
 
 ## Related
@@ -104,4 +104,4 @@ for practical API design.
 - [Runtime](runtime.md#heap-policy) for allocation and reclamation.
 - [Functions](functions.md#attributes) for ownership contract attributes.
 - [Types](types.md) for value and resource type forms.
-- [Ownership guide](../learn/ownership.md) for API design examples.
+- [Ownership guide](../learn/safety.md#ownership) for API design examples.

@@ -1,0 +1,73 @@
+shape player_wall_hand {
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf animation traversal]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 120
+  expect compile_and_run
+  expect_message "PLAYER-WALL-HAND-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sqrt,is_nan,is_inf)
+use core.math.parse.3d.gltf as gltf
+use core.math.parse.3d.gltf.builder as builder
+use core.math.physics.controller as controller
+use core.os.render.viewer.player.rig as rig
+use core.os.render.viewer.player.rig.gait as gait
+use core.os.render.viewer.player.locomotion as locom
+
+fn turn_gap(list a,list b) f64 {
+   mut f64 same=0.0,opposite=0.0
+   for i in range(4) {
+      same+=abs(float(a[i])-float(b[i]))
+      opposite+=abs(float(a[i])+float(b[i]))
+   }
+   min(same,opposite)
+}
+
+fn wall_hand(dict data,dict doc,f64 nx,f64 nz,f64 vx,f64 vz,f64 bank) list {
+   def dict binding=gait.player_binding(doc)
+   def dict body=controller.spawn(0.0,1.2,0.0,0.0)
+   body["ground"]=false
+   def dict pose=gait.player_pose(binding,body,data)
+   def list nodes=data["gltf"]["nodes"],ids=binding["ids"]
+   def int joint=bank<0.0 ? 5 : 9
+   mut list before=[]
+   for j in range(joint,joint+3) { before=before.append(pose.get(ids[j],{})["R"]) }
+   body["wall_x"]=nx body["wall_z"]=nz body["wall_gap"]=0.317
+   body["vx"]=vx body["vz"]=vz body["bank"]=bank
+   locom.traverse(binding,pose,nodes,body,1.0/60.0)
+   mut list after=[]
+   mut f64 change=0.0
+   for j in range(joint,joint+3) {
+      def list turn=pose.get(ids[j],{})["R"]
+      def f64 norm=sqrt(float(turn[0])*float(turn[0])+float(turn[1])*float(turn[1])+float(turn[2])*float(turn[2])+float(turn[3])*float(turn[3]))
+      assert(!is_nan(norm) && !is_inf(norm) && abs(norm-1.0)<0.00001,"wall hand joints remain finite and normalized")
+      change+=turn_gap(turn,before[j-joint])
+      after=after.append(turn)
+   }
+   assert(change>0.001,"wall contact actually changes the trailing arm")
+   after
+}
+
+def dict model=rig.create("motion")
+def dict doc=builder.json_doc(model)
+def dict data=gltf.parse_glb_bytes(builder.encode(model))
+assert(!data.contains("error"),"real player rig is readable")
+;; Once the lead reaches its existing speed clamp, scaling velocity along
+;; one wall must not alter the elbow pole: it depends on travel direction.
+for normal in [[1.0,0.0],[-1.0,0.0],[0.0,1.0],[0.0,-1.0]] {
+   def f64 nx=float(normal[0]),nz=float(normal[1])
+   for bank in [-0.5,0.5] {
+      def list slow=wall_hand(data,doc,nx,nz,-nz*2.0,nx*2.0,bank)
+      def list fast=wall_hand(data,doc,nx,nz,-nz*8.0,nx*8.0,bank)
+      for j in range(3) { assert(turn_gap(slow[j],fast[j])<0.000001,"wall elbow direction is independent of travel speed") }
+      _=wall_hand(data,doc,nx,nz,0.0,0.0,bank)
+      _=wall_hand(data,doc,nx,nz,-nz*0.000000001,nx*0.000000001,bank)
+   }
+}
+gltf.gltf_free_data(data)
+print("PLAYER-WALL-HAND-OK")
+NY
+}

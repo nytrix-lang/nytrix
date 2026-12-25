@@ -436,6 +436,8 @@ fn _vkr_pipeline_known(?handle p) bool {
       _vkr_pipe_eq(p, _ring_pipeline) ||
       _vkr_pipe_eq(p, _rounded_rect_pipeline) ||
       _vkr_pipe_eq(p, _skybox_pipeline) ||
+      _vkr_pipe_eq(p, _meadow_pipeline) ||
+      _vkr_pipe_eq(p, _meadow_water_pipeline) ||
       _vkr_pipe_eq(p, _mesh_opaque_pipeline) ||
       _vkr_pipe_eq(p, _mesh_opaque_nocull_pipeline) ||
       _vkr_pipe_eq(p, _mesh_opaque_nocull_flip_pipeline) ||

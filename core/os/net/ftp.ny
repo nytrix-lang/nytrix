@@ -121,7 +121,7 @@ fn ftp_command(dict session, str command, str argument="") dict {
       return {"ok": false, "error": NET_EINVAL, "code": 0, "session": session}
    }
    if !session.get("secure",false) && !session.get("allow_plaintext",false) &&
-      !(verb=="AUTH" && upper(strip(argument))=="TLS") && verb!="QUIT" {
+   !(verb=="AUTH" && upper(strip(argument))=="TLS") && verb!="QUIT" {
       return {"ok":false,"error":NET_EPROTO,"code":0,"session":session}
    }
    def sent=netline_write(session,verb+(argument.len>0?" "+argument:""))

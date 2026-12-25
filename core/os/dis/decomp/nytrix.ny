@@ -94,7 +94,7 @@ fn _rewrite_one(str helper, list a, dict lits) str {
    if op.len > 0 && a.len == 2 { return "(" + str(a[0]) + " " + op + " " + str(a[1]) + ")" }
    if a.len == 1 {
       if helper == "rt_any_to_i64" || helper == "rt_any_to_f64" || helper == "rt_tag" || helper == "rt_untag" ||
-         helper == "rt_box_i64" || helper == "rt_unbox_i64" { return str(a[0]) }
+      helper == "rt_box_i64" || helper == "rt_unbox_i64" { return str(a[0]) }
       if helper == "rt_tbuf_len_raw" || helper == "rt_len" { return str(a[0]) + ".len" }
       if helper == "rt_cstr_to_str" || helper == "rt_alloc_string" || helper == "rt_str_const" {
          def hit = lits.get(str.strip(str(a[0])), nil)
@@ -113,7 +113,7 @@ fn _fold_calls(str text, dict lits) str {
    mut i = 0
    while i < text.len {
       if load8(text, i) == 114 && i + 2 < text.len && load8(text, i + 1) == 116 && load8(text, i + 2) == 95 &&
-         (i == 0 || !_is_ident_char(load8(text, i - 1))) {
+      (i == 0 || !_is_ident_char(load8(text, i - 1))) {
          def e = _ident_end(text, i)
          def helper = _sub(text, i, e)
          if e < text.len && load8(text, e) == 40 {
@@ -352,7 +352,6 @@ fn _demangle_text(str t) str {
    }
    out + rest
 }
-
 
 fn _is_ident_char(int c) bool {
    c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 95

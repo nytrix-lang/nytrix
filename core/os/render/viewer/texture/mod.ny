@@ -912,6 +912,14 @@ fn generate_env_image(int kind=0, int w=1024, int h=512) any {
             c0 += key1 * 0.10 + key2 * 0.08 + top_strip * 0.034 + horizon
             c1 += key1 * 0.10 + key2 * 0.08 + top_strip * 0.034 + horizon
             c2 += key1 * 0.11 + key2 * 0.09 + top_strip * 0.038 + horizon
+         } elif kind == 4 {
+            ;; Low-frequency daylight for reflection and diffuse lighting.
+            ;; Keep the lower hemisphere dim to preserve contact contrast.
+            def f64 up = sqrt(top_t)
+            def f64 down = sqrt(floor_t)
+            c0 = 0.34 - 0.25*up - 0.285*down
+            c1 = 0.42 - 0.22*up - 0.365*down
+            c2 = 0.49 - 0.11*up - 0.435*down
          } elif kind == 1 {
             c0 = 0.70 + 0.15 * top_t - 0.08 * floor_t
             c1 = 0.66 + 0.14 * top_t - 0.07 * floor_t

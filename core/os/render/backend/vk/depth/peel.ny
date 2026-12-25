@@ -27,46 +27,34 @@ mut list _peel_depths=[]
 
 ;; The UV attributes already emitted by draw_shader_rect span the viewport.
 def _vertex="""#version 450
-
-layout(location=1) in vec2 uv ;
-
-void main(){gl_Position=vec4(uv.x*2.0-1.0,1.0-uv.y*2.0,0.0,1.0) ;}
+layout(location=1) in vec2 uv;
+void main(){gl_Position=vec4(uv.x*2.0-1.0,1.0-uv.y*2.0,0.0,1.0);}
 """
 def _fragment="""#version 450
 #extension GL_EXT_nonuniform_qualifier : require
-
-layout(set=0,binding=0) uniform sampler2D texSamplers[1024] ;
-
+layout(set=0,binding=0) uniform sampler2D texSamplers[1024];
 layout(push_constant) uniform Params {
-
-layout(offset=64) uvec4 info ; // background slot, nearest depth, layer count, reversed
-
-layout(offset=80) uvec4 layers0 ;
-
-layout(offset=96) uvec4 layers1 ;
-
-} pc ;
-
-layout(location=0) out vec4 outColor ;
-
-vec4 sampleSlot(uint slot,ivec2 p){return texelFetch(texSamplers[nonuniformEXT(slot)],p,0) ;}
+    layout(offset=64) uvec4 info; // background slot, nearest depth, layer count, reversed
+    layout(offset=80) uvec4 layers0;
+    layout(offset=96) uvec4 layers1;
+} pc;
+layout(location=0) out vec4 outColor;
+vec4 sampleSlot(uint slot,ivec2 p){return texelFetch(texSamplers[nonuniformEXT(slot)],p,0);}
 void main(){
-ivec2 pixel=ivec2(gl_FragCoord.xy) ;
-// Begin with the opaque sky/grid/background. Each extracted layer is
-// straight RGBA ; source-over from back to front gives the material alpha
-// exactly once and leaves uncovered pixels unchanged.
-vec3 rgb=sampleSlot(pc.info.x,pixel).rgb ;
-for(int i=int(pc.info.z)-1 ;i>=0;--i){
-uint slot=i<4?pc.layers0[i]:pc.layers1[i-4] ;
-vec4 layer=sampleSlot(slot,pixel) ;
-rgb=mix(rgb,layer.rgb,layer.a) ;
+    ivec2 pixel=ivec2(gl_FragCoord.xy);
+    // Begin with the opaque sky/grid/background. Each extracted layer is
+    // straight RGBA; source-over from back to front gives the material alpha
+    // exactly once and leaves uncovered pixels unchanged.
+    vec3 rgb=sampleSlot(pc.info.x,pixel).rgb;
+    for(int i=int(pc.info.z)-1;i>=0;--i){
+        uint slot=i<4?pc.layers0[i]:pc.layers1[i-4];
+        vec4 layer=sampleSlot(slot,pixel);
+        rgb=mix(rgb,layer.rgb,layer.a);
+    }
+    outColor=vec4(rgb,1.0);
+    // Restore the nearest visible scene depth for any later editor geometry.
+    gl_FragDepth=pc.info.z==0u?(pc.info.w!=0u?0.0:1.0):sampleSlot(pc.info.y,pixel).r;
 }
-
-outColor=vec4(rgb,1.0) ;
-// Restore the nearest visible scene depth for any later editor geometry.
-gl_FragDepth=pc.info.z==0u?(pc.info.w!=0u?0.0:1.0):sampleSlot(pc.info.y,pixel).r ;
-}
-
 """
 
 fn _drop_texture(int id) {
@@ -143,15 +131,10 @@ fn prepare(int w,int h,int format,int layers) bool {
 }
 
 fn color_slot(int layer) int { int(_peel_colors.get(layer+1,-1)) }
-
 fn depth_slot(int layer) int { int(_peel_depths.get(layer==0 ? 0 : 1+((layer-1)%2),-1)) }
-
 fn buffer() ?handle { _peel_buffer }
-
 fn scratch() ?ptr { _peel_scratch }
-
 fn composite_pipe() ?handle { _peel_pipe }
-
 fn composite_params(int count,bool reverse) ?ptr {
    store32(_peel_pc,color_slot(-1),0)
    store32(_peel_pc,depth_slot(0),4)

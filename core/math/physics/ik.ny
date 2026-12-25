@@ -13,7 +13,7 @@ use core.math.physics.sdf as sdf
 use core.math.physics.joints as constraints
 use core.math.physics.bvh (read_f,write_f,low,high)
 
-def list labels=["Pelvis","Left hand","Right hand","Left foot","Right foot","Head"]
+mut list labels=["Pelvis","Left hand","Right hand","Left foot","Right foot","Head"]
 
 fn bind(ptr w,str name,int handle) {
    def slot=name=="hips" ? 0 : name=="hand.l" ? 1 : name=="hand.r" ? 2 :

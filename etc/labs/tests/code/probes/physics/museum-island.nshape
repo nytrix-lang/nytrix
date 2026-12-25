@@ -20,6 +20,7 @@ use core.math.physics.bvh (read_f)
 use core.math.physics.solver as solver
 use core.math.physics.trace as trace
 use core.math.physics.character as mover
+use core.os.render.viewer.engine.world.island as island
 
 def data=session.load(route.park)
 assert(!data.contains("error"),data.get("error","load"))
@@ -37,16 +38,18 @@ for i in range(1,st.body_count(live)+1) {
    def a=st.body(i)
    def node=data["gltf"]["nodes"][int(read_f(live,a+41))]
    def label=node["name"]
-   def x=read_f(live,a),y=read_f(live,a+1),z=read_f(live,a+2)
+   ;; The halls are buried island.DEPTH under the meadow: heights are
+   ;; checked in the hall's own frame.
+   def x=read_f(live,a),y=read_f(live,a+1)-island.DEPTH,z=read_f(live,a+2)
    assert(y>0.0 && y<5.0,"body supported "+label)
    if label=="Range / Slider" {
-      assert(z>38.0 ? abs(x+36.74)<0.05 : x> -34.5 && x< -33.3,"friction and end stop")
+      assert(z> -6.5 ? abs(x+15.3)<0.05 : x> -13.06 && x< -11.86,"friction and end stop")
       checked+=1
    } elif label=="Convex / Contact sphere" {
-      assert(z<23.7 && y<0.6,"deflected from pyramid")
+      assert(z< -10.55 && y<0.6,"deflected from pyramid")
       checked+=1
    } elif label=="Concave / Contact sphere" {
-      assert(abs(z-27.99)<0.08 && abs(y-0.565)<0.01,"held by receiver")
+      assert(abs(z+6.26)<0.08 && abs(y-0.565)<0.01,"held by receiver")
       checked+=1
    } elif node.get("extras",{}).get("test","")=="ring" {
       assert(abs(y-1.788)<0.018,"threaded on peg")
@@ -68,24 +71,46 @@ fn walk(ptr q,ptr tree,f64 x,f64 y,f64 z,f64 dx,f64 dz,int steps) list {
    }
    [x,y,z]
 }
-def summit=walk(q,tree,-5.66,0.281,-5.3,0.0,-0.05,342)
-assert(float(summit[2])< -21.2 && abs(float(summit[1])-2.83)<0.01,"three uphill grades")
-def back=walk(q,tree,summit[0],summit[1],summit[2],0.0,0.05,342)
-assert(float(back[2])> -5.8 && abs(float(back[1])-0.28)<0.01,"downhill grounding")
-def list cross_island=walk(q,tree,23.5,0.281,32.0,-0.08,0.0,580)
+;; The graded hill by the workshop (and its uphill/downhill walks) was
+;; removed from the park (design._range); slopes are covered by the yard
+;; slope fan and the terrain now.
+;; The compact hall moved the wing rows 8 m north. A partition on the z 24.1
+;; ceiling beam divides the promenade between the B/D/F and A/C/E rooms, so
+;; the clear cross path runs on its B/D/F side.
+def list cross_island=walk(q,tree,23.5,0.281+island.DEPTH,22.0,-0.08,0.0,580)
 assert(float(cross_island[0])< -22.4,"clear cross-island path")
+;; Rooms (design._rooms): the partitions stop the capsule between doorways
+;; and pass it through them; the z 1 one likewise.
+def wall_b=walk(q,tree,5.5,0.281+island.DEPTH,22.0,0.0,0.05,120)
+assert(float(wall_b[2])<23.9,"room partition blocks")
+def door_b=walk(q,tree,0.0,0.281+island.DEPTH,22.0,0.0,0.05,120)
+assert(float(door_b[2])>26.0,"room doorway passes")
+def door_a=walk(q,tree,0.0,0.281+island.DEPTH,-1.0,0.0,0.05,80)
+assert(float(door_a[2])>2.5,"workshop doorway passes")
+def wall_a=walk(q,tree,-5.5,0.281+island.DEPTH,-1.0,0.0,0.05,80)
+assert(float(wall_a[2])<0.8,"workshop partition blocks")
+;; The loop door: east out of the A/C/E room into the vestibule (the
+;; training hall wall stops it there), then north-east past the backstop.
+def loop_in=walk(q,tree,23.5,0.281+island.DEPTH,26.0,0.05,0.0,300)
+assert(float(loop_in[0])>33.0 && float(loop_in[0])<36.0,"loop door opens into the vestibule")
+def loop_out=walk(q,tree,33.0,0.281+island.DEPTH,35.3,0.05,0.0,200)
+assert(float(loop_out[0])>40.0,"loop door reaches the training hall")
 for side in [-1.0,1.0] {
-   def pier=walk(q,tree,8.64*side,0.281,32.0,0.0,-0.05,120)
-   assert(float(pier[2])>28.69 && float(pier[2])<29.3,"loggia pier stops the capsule")
-   def aisle=walk(q,tree,11.0*side,0.281,32.0,0.0,-0.05,120)
-   assert(float(aisle[2])<26.2 && abs(float(aisle[1])-0.28)<0.01,"clear level loggia crossing")
+   ;; The loggia is gone; the south wing frame now stops the capsule.
+   def pier=walk(q,tree,8.64*side,0.281+island.DEPTH,32.0,0.0,-0.05,120)
+   assert(float(pier[2])>25.7 && float(pier[2])<26.3,"wing frame stops the capsule")
+   def aisle=walk(q,tree,11.0*side,0.281+island.DEPTH,24.0,0.0,-0.05,120)
+   assert(float(aisle[2])<18.2 && abs(float(aisle[1])-island.DEPTH-0.28)<0.01,"clear level aisle crossing")
 }
-def stopped=walk(q,tree,10.35,0.281,0.65,0.0,-0.04,90)
-assert(float(stopped[2])> -1.78,"cannot pass through a wall")
-def plinth=walk(q,tree,7.15,0.281,14.4,0.0,-0.05,46)
-assert(float(plinth[2])>13.0,"solid side aisle plinth")
-def screen=walk(q,tree,0.0,0.281,53.0,0.0,-0.05,63)
-assert(float(screen[2])>51.0,"transmission bench blocks forward motion")
+;; Between the Cow and Dragon bays (z 24 is the room partition now).
+def stopped=walk(q,tree,-22.0,0.281+island.DEPTH,18.2,-0.05,0.0,140)
+assert(float(stopped[0])> -26.9,"cannot pass through a wall")
+def north=walk(q,tree,10.35,0.281+island.DEPTH,-8.0,0.0,-0.05,140)
+assert(float(north[2])> -12.9,"cannot pass the north wall")
+def plinth=walk(q,tree,7.15,0.281+island.DEPTH,6.4,0.0,-0.05,46)
+assert(float(plinth[2])>5.0,"solid side aisle plinth")
+def screen=walk(q,tree,12.0,0.281+island.DEPTH,39.0,0.0,0.05,140)
+assert(float(screen[2])<41.7,"transmission bench blocks forward motion")
 def nodes=data["gltf"]["nodes"]
 def named={}
 for i in range(nodes.len) { named[nodes[i].get("name","")]=i }
@@ -102,7 +127,75 @@ for t in [0.0,0.75,2.38,4.0,6.12] {
 def mats=gltf.gltf_rebuild_animated_mats(data,gltf.gltf_sample_animation(data,3,1.15))["__world_list"]
 def lead=mats[named["Cascade / Tile 1"]]
 def last=mats[named["Cascade / Tile 10"]]
-assert(float(lead[14])>37.60 && abs(float(last[14])-40.12)<0.01,"edge pivot and delayed follower")
+assert(float(lead[14])> -9.08 && abs(float(last[14])+6.56)<0.01,"edge pivot and delayed follower")
+use core.math.physics.controller as fps
+def runner=fps.spawn(36.21,0.281+island.DEPTH,42.0,0.0)
+def move={"key_shift":true,"key_w":true}
+for i in range(18) { fps.advance(runner,q,tree,move,1.0/60.0) }
+move["key_space"]=true
+fps.advance(runner,q,tree,move,1.0/60.0)
+move["key_space"]=false
+for i in range(18) { fps.advance(runner,q,tree,move,1.0/60.0) }
+;; The buried hall layout puts this face on either hand; the side is
+;; read from the bank so the push-off is checked against it.
+def f64 side=float(runner["bank"])>0.0 ? 1.0 : -1.0
+assert(runner["wall"]!=0.0 && abs(float(runner["bank"]))>0.6 && runner["vy"]>0.0,"continuous wall supports sprint")
+move["key_space"]=true
+fps.advance(runner,q,tree,move,1.0/60.0)
+assert(float(runner["vx"])*side< -3.0 && runner["vy"]>4.0 && runner["wall"]==0.0,"second press pushes away from the face")
+;; The hall stair is gone; the yard switchback flight carries the check:
+;; facing west on a riser edge, the right foot stands one tread higher.
+def feet=fps.spawn(59.0,1.2+island.DEPTH,-11.6,270.0)
+for i in range(60) { fps.advance(feet,q,tree,{},1.0/60.0) }
+assert(float(feet["right"])-float(feet["left"])>0.11,"independent support heights on adjacent treads")
+;; On descending stairs the ground under each sole is flat. A held slide
+;; must retain momentum over the risers, while the same input on a level
+;; floor slows back to walking speed.
+def chute=fps.spawn(61.0,2.32+island.DEPTH,-14.45,180.0)
+def flat=fps.spawn(50.0,0.281+island.DEPTH,-19.0,180.0)
+chute["vz"]=6.5 flat["vz"]=6.5
+for i in range(32) {
+   fps.advance(chute,q,tree,{"key_w":true,"key_ctrl":true},1.0/60.0)
+   fps.advance(flat,q,tree,{"key_w":true,"key_ctrl":true},1.0/60.0)
+}
+assert(float(chute["z"])> -11.5 && float(chute["y"])-island.DEPTH<1.0,"slide descends the whole stair flight")
+assert(float(chute["vz"])>float(flat["vz"])+1.2 && float(chute["slide"])>0.0,"descending stairs preserve slide momentum")
+;; Yard slope fan: 30 degrees walks up onto the 2 m deck, 60 slides back.
+for ramp in [[70.34,-19.3],[72.65,-13.3]] {
+   def walker=fps.spawn(float(ramp[0]),0.281+island.DEPTH,float(ramp[1]),90.0)
+   mut f64 top=0.0
+   for i in range(240) {
+      fps.advance(walker,q,tree,{"key_w":true},1.0/60.0)
+      if float(walker["y"])-island.DEPTH>top { top=float(walker["y"])-island.DEPTH }
+   }
+   if float(ramp[1])< -19.0 { assert(top>2.2,"30 degree ramp climbs to the deck") }
+   else { assert(top<0.6,"60 degree ramp is too steep to walk") }
+}
+;; The rendered southern shelf continues beyond the old z=-85 collision
+;; edge. Exercise the real imported BVH and controller, without the runtime
+;; below-ground teleport guard that previously masked this missing bed.
+fn _seabed(ptr q,ptr tree,f64 x,f64 z) f64 {
+   assert(trace.ray(q,tree,x,5.0,z,0.0,-40.0,0.0),"southern seabed ray "+to_str(x)+","+to_str(z))
+   5.0-40.0*trace.fraction(q)
+}
+for at in [[-15.2,-84.9],[-15.2,-85.1],[-40.0,-98.0],[-15.2,-98.0],[0.0,-98.0],[15.0,-98.0],[-15.2,-108.0]] {
+   def f64 x=float(at[0]),z=float(at[1]),bed=_seabed(q,tree,x,z)
+   assert(abs(bed-island.ground(x,z))<0.12,"southern collision follows the two-metre terrain facets")
+   assert(mover.stick(q,tree,x,bed+0.25,z,0.18,1.42,0.50),"capsule support across the former southern edge")
+}
+for at in [[-40.0,-98.0],[-15.2,-98.0],[0.0,-98.0],[-15.2,-108.0]] {
+   def diver=fps.spawn(float(at[0]),island.sea-1.10,float(at[1]),0.0)
+   diver["placed"]=true
+   mut bool touched=false
+   for frame in range(600) {
+      fps.advance(diver,q,tree,{"water_level":island.sea,"key_ctrl":true},1.0/60.0)
+      def f64 bed=_seabed(q,tree,float(diver["x"]),float(diver["z"]))
+      assert(float(diver["y"])-0.18>=bed-0.025,"held dive cannot cross the collision seabed")
+      if float(diver["y"])-bed<0.25 { touched=true }
+   }
+   assert(touched && mover.stick(q,tree,float(diver["x"]),float(diver["y"]),float(diver["z"]),0.18,1.42,0.10),"held dive reaches and remains supported on the seabed")
+}
+print("SEABED-SUPPORT-OK")
 world.release(preview)
 gltf.gltf_free_data(data)
 print("ISLAND-OK")

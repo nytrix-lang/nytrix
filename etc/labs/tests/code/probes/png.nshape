@@ -165,11 +165,15 @@ shape png-sweep {
 use core
 use core.math.parse.img as image
 use core.math.parse.img.png as png
+use core.os (file_write,file_remove,temp_dir,pid)
+use core.os.render.viewer.texture.prototype as grid
 fn main(){
-   def path = "etc/assets/images/prototype/prototype_grid_dark_small.png"
+   def path = temp_dir()+"/ny-png-sweep-"+to_str(pid())+".png"
+   assert(is_ok(file_write(path,grid.encode("dark_small"))),"write generated PNG fixture")
    def img = image.load(path)
    assert(is_dict(img), "decode " + path)
    image.free(img)
+   _=file_remove(path)
    print("PNG_OK\t" + path)
    0
 }

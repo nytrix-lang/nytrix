@@ -1,0 +1,38 @@
+shape tilted-landing {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "PHYSICS-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sin,cos)
+use core.math.physics.storage as st
+use core.math.physics.solver as solver
+use core.math.physics.bvh (read_f,write_f)
+
+;; A box dropped corner-first must settle flat on its face and sleep. The
+;; contact patch used to slice it at its own deepest corner: a one-sided
+;; sliver that rocked it forever while it sank 17 cm into the ground.
+def w=st.create(8)
+st.add_body(w,st.KINEMATIC,st.BOX,0.0,-0.25,0.0,8.0,0.25,8.0)
+def b=st.add_body(w,st.DYNAMIC,st.BOX,0.0,2.0,0.0,0.5,0.5,0.5)
+def a=st.resolve(w,b)
+def f64 s=sin(0.35),c=cos(0.35)
+write_f(w,a+23,s*0.6) write_f(w,a+24,0.0) write_f(w,a+25,s*0.8) write_f(w,a+26,c)
+mut slept= -1
+mut i=0
+while i<400 {
+   assert(solver.step(w),"contact rows fit")
+   if slept<0 && st.active_count(w)==0 { slept=i }
+   i+=1
+}
+assert(slept>0 && slept<200,"tilted box comes to rest")
+assert(abs(read_f(w,a+1)-0.5)<0.01,"rests on its face without sinking")
+st.destroy(w)
+print("PHYSICS-OK")
+NY
+}

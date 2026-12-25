@@ -194,10 +194,6 @@ static inline bool ny_is_digit8(const unsigned char *p) {
          (ny_lex_table[p[6]] & 4) && (ny_lex_table[p[7]] & 4);
 }
 
-static inline bool ny_digit_sep_before_digit(const char *src, size_t pos) {
-  return src[pos] == '_' && IS_DIGIT(src[pos + 1]);
-}
-
 static inline bool ny_digit_sep_before(const char *src, size_t pos,
                                        bool (*pred)(char)) {
   return src[pos] == '_' && pred(src[pos + 1]);
@@ -619,12 +615,6 @@ static token_kind identifier_type_fast(lexer_t *lx, const char *start,
     if (w == ny_kw_lit8("try", 3)) return NY_T_TRY;
     if (w == ny_kw_lit8("del", 3)) return NY_T_DEL;
     if (w == ny_kw_lit8("asm", 3)) return NY_T_ASM;
-    if (w == ny_kw_lit8("var", 3)) {
-      lexer_error(lx, (size_t)(start - lx->src),
-                  "'var' is not a keyword in Nytrix",
-                  "use 'mut' or 'def' instead");
-      return NY_T_IDENT;
-    }
     return NY_T_IDENT;
   case 4:
     if (w == ny_kw_lit8("else", 4)) return NY_T_ELSE;
@@ -854,12 +844,6 @@ static token_kind identifier_type(lexer_t *lx, const char *start, size_t len) {
     }
     break;
   case 'v':
-    if (len == 3 && memcmp(start, "var", 3) == 0) {
-      lexer_error(lx, (size_t)(start - lx->src),
-                  "'var' is not a keyword in Nytrix",
-                  "use 'mut' or 'def' instead");
-      return NY_T_IDENT;
-    }
     if (len == 4 && memcmp(start, "void", 4) == 0) {
       lexer_error(lx, (size_t)(start - lx->src), "'void' is not used in Nytrix",
                   "simply omit it or use 'none'");
@@ -1084,20 +1068,20 @@ token_t lexer_next(lexer_t *lx) {
       }
     } else {
       if (ny_lexer_loop_fast_enabled()) {
-        const char *src = lx->src;
-        size_t pos = lx->pos;
-        size_t limit = (lx->split_pos > pos) ? lx->split_pos : lx->len;
+        const char *f_src = lx->src;
+        size_t scan_pos = lx->pos;
+        size_t limit = (lx->split_pos > scan_pos) ? lx->split_pos : lx->len;
         int newlines = 0;
         size_t last_nl_idx = 0;
         bool saw_nl = false;
-        pos = lex_scan_string_body(src, pos, limit, quote, &newlines,
+        scan_pos = lex_scan_string_body(f_src, scan_pos, limit, quote, &newlines,
                                    &last_nl_idx, &saw_nl);
-        size_t consumed = pos - lx->pos;
-        lx->pos = pos;
+        size_t consumed = scan_pos - lx->pos;
+        lx->pos = scan_pos;
         if (saw_nl) {
           lx->line += newlines;
           lx->real_line += newlines;
-          lx->col = 1 + (int)(pos - (last_nl_idx + 1));
+          lx->col = 1 + (int)(scan_pos - (last_nl_idx + 1));
           lx->skipped_newline = true;
         } else {
           lx->col += (int)consumed;
@@ -1316,19 +1300,19 @@ token_t lexer_next(lexer_t *lx) {
     } else {
       if (ny_lexer_loop_fast_enabled()) {
         const char *p_src = lx->src;
-        size_t pos = lx->pos;
-        size_t limit = (lx->split_pos > pos) ? lx->split_pos : lx->len;
+        size_t scan_pos = lx->pos;
+        size_t limit = (lx->split_pos > scan_pos) ? lx->split_pos : lx->len;
         int newlines = 0;
         size_t last_nl_idx = 0;
         bool saw_nl = false;
-        pos = lex_scan_string_body(p_src, pos, limit, quote, &newlines,
+        scan_pos = lex_scan_string_body(p_src, scan_pos, limit, quote, &newlines,
                                    &last_nl_idx, &saw_nl);
-        size_t consumed = pos - lx->pos;
-        lx->pos = pos;
+        size_t consumed = scan_pos - lx->pos;
+        lx->pos = scan_pos;
         if (saw_nl) {
           lx->line += newlines;
           lx->real_line += newlines;
-          lx->col = 1 + (int)(pos - (last_nl_idx + 1));
+          lx->col = 1 + (int)(scan_pos - (last_nl_idx + 1));
           lx->skipped_newline = true;
         } else {
           lx->col += (int)consumed;

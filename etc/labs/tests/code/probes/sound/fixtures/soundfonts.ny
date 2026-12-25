@@ -61,7 +61,7 @@ fn generate(bool compressed, str dir) int {
       def oggp = path.join(dir, ".tone.ogg")
       file_write(rawp, raw)
       def r = run_capture(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "s16le", "-ar", to_str(RATE),
-         "-ac", "1", "-i", rawp, "-c:a", "libvorbis", "-q:a", "5", "-f", "ogg", oggp], [], nil, false)
+            "-ac", "1", "-i", rawp, "-c:a", "libvorbis", "-q:a", "5", "-f", "ogg", oggp], [], nil, false)
       if !bool(r.get("ok", false)) { print("ffmpeg failed: " + to_str(r.get("stdout", ""))) return 1 }
       sample = unwrap(file_read(oggp))
       file_remove(rawp)
@@ -92,9 +92,9 @@ fn generate(bool compressed, str dir) int {
    for pan in [0, -450, 450] { igen = igen + hh(17, pan) + hh(38, -12000) + hh(54, 1) + hh(53, 0) }
    igen = igen + hh(0, 0)
    def shdr = name("Generated tone") + le(0, 4) + le(end, 4) + le(120, 4) + le(COUNT - 120, 4) + le(RATE, 4) + le(60, 1) + le(0, 1) + le(0, 2) + le(sample_type, 2)
-      + name("EOS") + le(end, 4) + le(end, 4) + le(end, 4) + le(end, 4) + le(RATE, 4) + le(0, 1) + le(0, 1) + le(0, 2) + le(1, 2)
+   + name("EOS") + le(end, 4) + le(end, 4) + le(end, 4) + le(end, 4) + le(RATE, 4) + le(0, 1) + le(0, 1) + le(0, 2) + le(1, 2)
    def pdta = chunk("phdr", phdr) + chunk("pbag", pbag) + chunk("pmod", zeros(10)) + chunk("pgen", pgen) + chunk("inst", inst)
-      + chunk("ibag", ibag) + chunk("imod", zeros(10)) + chunk("igen", igen) + chunk("shdr", shdr)
+   + chunk("ibag", ibag) + chunk("imod", zeros(10)) + chunk("igen", igen) + chunk("shdr", shdr)
    def info = chunk("ifil", version) + chunk("isng", "EMU8000" + zeros(1)) + chunk("INAM", "Nytrix original test tones" + zeros(2))
    def payload = "sfbk" + group("INFO", info) + group("sdta", chunk("smpl", sample)) + group("pdta", pdta)
    file_write(path.join(dir, compressed ? "nytrix-tone.sf3" : "nytrix-tone.sf2"), chunk("RIFF", payload))

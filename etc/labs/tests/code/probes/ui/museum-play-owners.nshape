@@ -1,0 +1,73 @@
+shape museum_play_owners {
+  family "runtime-ui"
+  generator "embedded"
+  features [physics ownership]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "MUSEUM-PLAY-OWNERS-OK"
+  source ny <<'NY'
+use core
+use core.math.physics.world as world
+use core.math.physics.storage as arena
+use core.math.physics.bvh as tri
+use core.math.physics.controller as controller
+use core.os.render.viewer.engine.world.physics as physics
+
+fn populate_fall(dict state,f64 x) dict {
+   ;; Use the owner registered by the public command path. A real body gives
+   ;; the standing command a pelvis and query arena without loading a scene.
+   def fall=state.get("fall",{})
+   assert(fall.len>0 && !fall.get("arena",0),"public player initialization owns an empty fall")
+   def ptr w=arena.create(24,state["tree"])
+   assert(w && arena.add_body(w,arena.DYNAMIC,arena.SPHERE,x,3.0,0.0,0.2,0.2,0.2)!=0,"fall has a real owned body arena")
+   state["player"]=controller.spawn(x,3.0,0.0,0.0) state["walk"]=true
+   fall["arena"]=w
+   fall
+}
+
+def data={"gltf":{"nodes":[],"scenes":[]}}
+def ptr tree=tri.create(1)
+def edit={"world":arena.create(4,tree),"tree":tree,"fields":{},"hulls":[],"museum_live":true}
+assert(physics.command({"physics":edit,"gltf_data":data},"walk")=="Walk camera","public walk command registers player lifetime")
+def suspended=populate_fall(edit,-2.0)
+def ptr suspended_arena=suspended["arena"]
+def f64 suspended_x=tri.read_f(suspended_arena,arena.body(1))
+def play=world.begin_play(edit)
+def empty_fall=play.get("fall",{})
+assert(empty_fall.len>0 && !empty_fall.get("arena",0) && empty_fall!=suspended,"play starts with an independent empty fall owner")
+assert(physics.command({"physics":play,"gltf_data":data},"fly")=="Fly camera","empty play fall can stand independently")
+assert(suspended["arena"]==suspended_arena && arena.body_count(suspended_arena)>0,"standing in play preserves the suspended edit fall")
+play["playing"]=true
+assert(physics.advance({"physics":play},1.0/60.0),"Museum ticks create the replay checkpoint")
+def first=play["exhibit"]
+assert(first["arena"] && first["source"]==play["world"],"checkpoint belongs to the active arena")
+def active=populate_fall(play,2.0)
+assert(active==empty_fall && active["arena"]!=suspended_arena,"a new fall populates only the play owner")
+assert(play.get("auxiliary_worlds",[]).len==0,"fall ownership does not depend on transient publication")
+assert(physics.command({"physics":play,"gltf_data":data},"fly")=="Fly camera" && !active["arena"],"standing releases the active fall exactly once")
+def again=populate_fall(play,3.0)
+assert(again==active && again["arena"],"another fall reuses the registered owner")
+def scene={"physics":play,"gltf_data":data}
+assert(physics.command(scene,"stop")=="Edit state restored" && scene["physics"]==edit,"Stop restores edit ownership")
+assert(!first["arena"] && !first["source"] && !again["arena"],"stop frees checkpoint and fallen-player arena")
+assert(suspended["arena"]==suspended_arena && tri.read_f(suspended_arena,arena.body(1))==suspended_x,"Stop preserves the suspended fall and its pose")
+assert(edit["world"] && edit["tree"] && !edit.get("exhibit",0),"edit state retains its arena without the play checkpoint")
+
+def next=world.begin_play(edit)
+assert(!next["fall"]["arena"] && next["fall"]!=suspended,"repeated play starts with an empty fall owner")
+def final_fall=populate_fall(next,4.0)
+assert(final_fall["arena"] && !active["arena"] && final_fall["arena"]!=suspended_arena,"new play does not reuse either fall owner")
+next["playing"]=true
+assert(physics.advance({"physics":next},1.0/60.0),"second play creates a fresh checkpoint")
+def final=next["exhibit"]
+assert(final["arena"] && final!=first,"repeated play does not reuse released checkpoints")
+world.release(next)
+assert(!final["arena"] && !edit["world"] && !edit["tree"],"scene unload frees play checkpoint before borrowed collision tree")
+assert(!final_fall["arena"] && !suspended["arena"],"unload releases both the active and suspended fall owners")
+world.release(next)
+world.release(edit)
+print("MUSEUM-PLAY-OWNERS-OK")
+NY
+}

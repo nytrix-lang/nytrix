@@ -1,0 +1,46 @@
+shape float_slot_int_assign {
+  family "runtime-native"
+  generator "native"
+  features [native nyir float branch]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_stdout "clamp 60.5 21.5 0 0\nsector true false\nf32 1.5 0\nvar 2.5 7\nFLOAT-SLOT-INT-OK"
+  source ny <<'NY'
+;; An integer assigned to a float local inside a branch must be converted:
+;; `if r < 0 { r = 0 }` on an f64 parameter left raw 0 on one edge, and
+;; later reads took the f64 bits as an integer (gfx.draw_sector).
+use core
+
+fn clamp0(f64 r) f64 {
+   if r < 0 { r = 0 }
+   r
+}
+
+fn sector(f64 inner, f64 outer) bool {
+   if inner < 0 { inner = 0 }
+   if outer <= inner { return false }
+   true
+}
+
+fn clamp32(f32 r) f32 {
+   if r < 0.0 { r = 0 }
+   r
+}
+
+fn pick(f64 r, int z) f64 {
+   if r > 5.0 { r = z }
+   r
+}
+
+mut list v=[]
+for i in range(4) { v=v.append(60.5+float(i)-float(i/2)*80.0) }
+print("clamp", clamp0(v[0]), clamp0(v[1]), clamp0(v[2]), clamp0(v[3]))
+print("sector", sector(v[0], 133.8), sector(v[0], 20.0))
+mut list w=[]
+for i in range(2) { w=w.append(1.5-float(i)*3.0) }
+print("f32", float(clamp32(f32(w[0]))), float(clamp32(f32(w[1]))))
+print("var", pick(2.5, 7), pick(9.5, 7))
+print("FLOAT-SLOT-INT-OK")
+NY
+}

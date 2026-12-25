@@ -16,24 +16,19 @@ use core.os.fs as fs
 use core.os.subprocess (run_capture)
 
 def vertex="""#version 450
-
-layout(location=0) in vec3 position ;
-
-layout(location=1) in vec2 uv ;
-
-layout(location=0) out vec2 previewUV ;
-
-layout(push_constant) uniform View { mat4 vp ; } view;
-
+layout(location=0) in vec3 position;
+layout(location=1) in vec2 uv;
+layout(location=0) out vec2 previewUV;
+layout(push_constant) uniform View { mat4 vp; } view;
 void main() {
-gl_Position = view.vp * vec4(position,1.0) ;
-previewUV = uv ;
+    gl_Position = view.vp * vec4(position,1.0);
+    previewUV = uv;
 }
-
 """
 mut ?handle pipe=0
 mut ?handle device=0
 mut ?handle pass_id=0
+
 mut list controls=[]
 mut str vertex_binary=""
 mut int worker=0

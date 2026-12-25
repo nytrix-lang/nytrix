@@ -5,8 +5,8 @@
 ;; - core.os.render.viewer.geometry.matrix
 module core.os.render.viewer.scene(
    scene_asset_name_from_gltf_path, first_gltf_in_dir, prefetch_gltf_asset_path, format_name_list,
-   sync_indexed_pool, load_scene_mesh, load_scene_path, destroy_scene, unload_scene, scene_apply_fit,
-   build_material_records, scene_apply_material_tweak, apply_gltf_animation,
+   sync_indexed_pool, scene_runtime_lights_sync, load_scene_mesh, load_scene_path, destroy_scene, unload_scene, scene_apply_fit,
+   build_material_records, scene_apply_material_tweak, apply_gltf_animation, update_player_skin, scene_player_rim,
    scene_mesh_num, scene_mesh_int, scene_mesh_bool, scene_model_baked_for_draw,
    scene_edit_scale, scene_has_edit_transform, scene_edit_transform_matrix_into,
    scene_active_model_matrix_into, scene_fit_transform_into,
@@ -40,9 +40,11 @@ use core.math.parse.img as lib_img
 use core.math.parse.3d.gltf as gltf
 use core.math.parse.3d.gltf.source as model_source
 use core.math.physics.world as dynamics
+use core.math.physics.ragdoll as ragdoll_pose
 use core.os.render.viewer.geometry.pose as posing
 use core.math.physics.instances as instances
 use core.common as common
+use core.os.render.window (replay_frame,replay_release)
 use core.os.render.viewer.term as terminal
 use core.math
 use core.math.checked (checked_add, checked_mul)
@@ -630,7 +632,7 @@ fn _scene_material_build_limit() int {
 
 fn _scene_many_part_orbit_scan_limit() int {
    def raw = ui_profile.env_int_cached("NY_UI_MANY_PART_ORBIT_SCAN_LIMIT", 0, 0, 2147483647)
-   raw > 0 ? raw : 1024
+   raw > 0 ? raw : 512
 }
 
 fn _scene_full_many_part_orbit_scan() bool {
@@ -958,8 +960,14 @@ fn _scene_apply_anim_part(dict part, any gltf_data, dict anim_mats, any vis_map,
    if skin_idx >= 0 {
       def pp_on = _scene_perf_test_enabled()
       def pp_t0 = pp_on ? ticks() : 0
-      part = gltf.gltf_apply_skinning(part, gltf_data, anim_mats, skin_mats_cache)
-      _=render.mesh_update_gltf_skin(part,gltf_data,anim_mats,skin_mats_cache)
+      ;; GPU skin first. While the last frame drew this part through the
+      ;; skinning task shader, the CPU deform is not needed; when that draw
+      ;; falls back, the CPU stream is regenerated from the next frame.
+      def bool gpu_skin=render.mesh_update_gltf_skin(part,gltf_data,anim_mats,skin_mats_cache)
+      def gm=part.get("mesh",0)
+      if !gpu_skin || !is_dict(gm) || !gm.get("mesh_skin_gpu_drawn",false) {
+         part = gltf.gltf_apply_skinning(part, gltf_data, anim_mats, skin_mats_cache)
+      }
       if pp_on { _pp_skin_ns += ticks() - pp_t0 _pp_skin_calls += 1 _pp_skin_verts += int(part.get("skin_vcnt", part.get("vcnt", 0))) }
       if _scene_skin_model_identity_enabled() {
          part["model"] = [
@@ -1484,7 +1492,12 @@ fn _scene_light_visibility_matches(any light_nodes, any vis, any snapshot) bool 
 
 fn _scene_refresh_anim_lights(dict scene, any gltf_data, dict overrides, any posed_mats=0, any posed_vis=0) dict {
    def int old_count = int(scene.get("scene_lights_count", 0))
-   if !_scene_gltf_has_punctual_lights(gltf_data) && old_count == 0 {
+   ;; runtime_lights: scene-space lights a game sets each frame (a held
+   ;; flashlight). They follow the glTF lights in the slab and disable the
+   ;; static no-repack shortcut while any is present.
+   def any runtime_lights = scene.get("runtime_lights", 0)
+   def bool has_runtime = is_list(runtime_lights) && runtime_lights.len > 0
+   if !_scene_gltf_has_punctual_lights(gltf_data) && old_count == 0 && !has_runtime {
       return scene
    }
    def fit_scale = float(scene.get("fit_scale", 1.0))
@@ -1511,7 +1524,7 @@ fn _scene_refresh_anim_lights(dict scene, any gltf_data, dict overrides, any pos
       def any khr = is_dict(exts) ? exts.get("KHR_lights_punctual", 0) : 0
       if is_dict(khr) { light_defs = khr.get("lights", 0) }
    }
-   def any cached = static_raw ? scene.get("__anim_lights_static_key", 0) : 0
+   def any cached = static_raw && !has_runtime ? scene.get("__anim_lights_static_key", 0) : 0
    ;; A static visibility map is document-owned and read-only; only animated
    ;; visibility maps can change between frames and need a node scan.
    mut bool light_vis_static = false
@@ -1606,13 +1619,14 @@ fn _scene_refresh_anim_lights(dict scene, any gltf_data, dict overrides, any pos
    ;; Fit/pose code owns the model-baked flag. Lights own only slab/count
    ;; and their content revision, including when a new slab is required.
    scene["gpu_draw_state"] = _scene_gpu_state_set_lights(scene.get("gpu_draw_state", 0), scene_lights_slab, scene_lights_count)
-   if static_raw && (scene_lights_slab || scene_lights_count == 0) {
+   if static_raw && !has_runtime && (scene_lights_slab || scene_lights_count == 0) {
       scene["__anim_lights_static_key"] = [raw_ctx, gltf_data, scene_lights, scene_lights_slab, scene_lights_count,
          int(scene.get("scene_lights_revision", 0)), fit_scale, fit_tx, fit_ty, fit_tz,
          gltf_data.get("__light_nodes", 0), scene.get("gpu_draw_state", 0), _scene_light_source_snapshot(light_defs),
          _scene_light_visibility_snapshot(gltf_data.get("__light_nodes", 0), light_vis),
          light_vis, light_vis_static ? 1 : 0]
    }
+   if has_runtime { _ = scene_runtime_lights_sync(scene) }
    scene
 }
 
@@ -1878,6 +1892,238 @@ mut int _ap_rep_ns = 0
 mut int _ap_sync_ns = 0
 mut int _ap_calls = 0
 
+fn scene_player_rim(dict scene, list rgb, f64 strength) bool {
+   "Light the player's silhouette: rim emission (lit shader, alpha word bit 2) in `rgb` at `strength` on every player skin part; strength 0 restores the parts. Returns false until the skin parts are known."
+   def state=scene.get("physics",{})
+   if !is_dict(state) || !state.contains("player_parts") { return false }
+   def parts=scene.get("parts",[])
+   if !is_list(parts) { return false }
+   def bool on=strength>0.0
+   for i in state["player_parts"] {
+      def int k=int(i)
+      if k<0 || k>=parts.len { continue }
+      mut part=parts[k]
+      if !is_dict(part) { continue }
+      if !part.contains("rim_saved") { part["rim_saved"]=[int(part.get("emissive_u32",0)),int(part.get("alpha_u32",0))] }
+      def saved=part["rim_saved"]
+      if on {
+         part["emissive_u32"]=render_utils.pack_emissive_u32(rgb,strength)
+         part["alpha_u32"]=bor(int(saved[1]),4)
+      } else {
+         part["emissive_u32"]=int(saved[0])
+         part["alpha_u32"]=int(saved[1])
+      }
+      parts[k]=_scene_refresh_part_material_slab(part)
+   }
+   true
+}
+
+;; Gallery nodes driven by baked clips while the solver owns the rest:
+;; orrery, cascade tiles and the pendulum wave ("Pendulum i", not its parts).
+fn _scene_gallery_clip_node(str name) bool {
+   str.startswith(name,"Orrery / ") || str.startswith(name,"Cascade / Tile ") ||
+   (str.startswith(name,"Pendulum ") && str.find(name,"/")<0)
+}
+
+fn update_player_skin(dict scene) bool {
+   ;; A walking frame only changes the controller joints. Leave the rigid
+   ;; draw list, light bindings and morph buffers from the full pass intact.
+   def state=scene.get("physics",{})
+   def binding=state.get("binding",{})
+   def bool gallery=state.get("museum_live",false) && !state.get("ragdoll",false)
+   if !binding.contains("clips") || (state.get("playing",false) && !gallery) || scene.contains("pose_layer") ||
+   scene.contains("physics_edits") || !(state.get("walk",false) || state.get("ghost",false)) { return false }
+   def data=scene["gltf_data"]
+   def parts=scene["parts"]
+   def overrides=gallery ? dict_clone(state["player_pose"]) : state["player_pose"]
+   if !state.contains("player_parts") || __ffi_untag_ptr(state.get("player_source",0))!=__ffi_untag_ptr(parts) {
+      def nodes=data["gltf"]["nodes"]
+      mut list selected=[]
+      if gallery {
+         mut list clips=[]
+         def animations=data["gltf"].get("animations",[])
+         for i in range(animations.len) {
+            def name=animations[i].get("name","")
+            if name=="Orrery / Nested transforms" || name=="Dynamics / Slide, rebound and cascade" || name=="Kinetics / Pendulum wave" { clips=clips.append(i) }
+         }
+         state["exhibits"]=clips
+      }
+      for i in range(parts.len) {
+         def part=parts[i]
+         def int id=int(part.get("node_idx",-1))
+         if gallery && id>=0 && id<nodes.len {
+            def name=nodes[id].get("name","")
+            if state["ids"].contains(id) || _scene_gallery_clip_node(name) {
+               selected=selected.append(i)
+               continue
+            }
+         }
+         if int(part.get("skin_idx",-1))>=0 && id>=0 && id<nodes.len &&
+         nodes[id].get("extras",{}).get("playerSkin",false) { selected=selected.append(i) }
+      }
+      state["player_parts"]=selected
+      state["player_source"]=parts
+   }
+   if state["player_parts"].len==0 { return false }
+   mut list changed=[overrides.get(binding["arm"])]
+   def joints=binding["ids"]
+   for i in range(1,joints.len) { changed=changed.append(overrides.get(joints[i])) }
+   if gallery {
+      ;; The cascade clip also contains baked rigid motion. Only sample
+      ;; its tiles. The solver owns boxes, rings, sliders and thrown props.
+      def nodes=data["gltf"]["nodes"]
+      for clip in state.get("exhibits",[]) {
+         ;; The pendulum wave keeps its own monotonic clock: the world frame
+         ;; restarts whenever the gallery replays its sleeping bodies.
+         def bool steady=data["gltf"]["animations"][int(clip)].get("name","")=="Kinetics / Pendulum wave"
+         def f64 at=steady ? float(ticks())*0.000000001 : float(state.get("frame",0))/60.0
+         def pose=gltf.gltf_sample_animation(data,int(clip),at,false)
+         if !is_dict(pose) { continue }
+         for sample in pose.get("__nodes",[]) {
+            def int node_id=int(sample.get("node",-1))
+            if node_id<0 || node_id>=nodes.len { continue }
+            def name=nodes[node_id].get("name","")
+            if _scene_gallery_clip_node(name) {
+               overrides[node_id]=sample
+               changed=changed.append(sample)
+            }
+         }
+      }
+      ;; Mark every simulated node dirty before applying its absolute
+      ;; displacement. This gives it a fresh owned rest matrix each tick.
+      for idx in dict_keys(state["ids"]) { changed=changed.append({"node":int(idx)}) }
+   }
+   overrides["__nodes"]=changed
+   def ptr fall=state.get("fall",{}).get("arena",0)
+   def mats=gltf.gltf_rebuild_animated_mats(data,overrides,!fall)
+   if gallery { dynamics.pose(state["world"],mats) }
+   if fall {
+      ;; Fingers have no bodies: carry them with the simulated hands.
+      def riders=ragdoll_pose.trail(data,mats)
+      dynamics.pose(fall,mats)
+      ragdoll_pose.follow(mats,riders)
+   }
+   ;; Share the rendered wrist position with shoulder-view props. The
+   ;; first-person camera has its own sight alignment and wall clearance.
+   if !fall && state.contains("drill") && int(state.get("shoulder",0))!=0 {
+      def wrist=mats.get(joints[11],[])
+      if wrist.len>=16 { state["drill"]["wrist"]=[wrist[12],wrist[13],wrist[14]] }
+   }
+   ;; A held replay clock (scripted play) starts with the player's first pose.
+   if !fall && !state.contains("replay_started") { state["replay_started"]=true _=replay_release() }
+   if !state.contains("pose_dump") { state["pose_dump"]=common.env_trim("NY_POSE_DUMP") }
+   if to_str(state["pose_dump"]).len>0 { _scene_pose_dump(state,data,mats) }
+   def cache=data.get("__skin_mats_cache",0)
+   if !is_dict(cache) { return false }
+   for i in state["player_parts"] {
+      parts[i]=_scene_apply_anim_part(parts[i],data,mats,0,false,0,cache)
+   }
+   scene["geometry_revision"]=int(scene.get("geometry_revision",0))+1
+   true
+}
+
+;; Debug: NY_POSE_DUMP=file appends one JSON line per skinned player frame:
+;; time, held slot, body state and every skin joint's world position in mm.
+;; The first line lists the joint names. tmp/scratch/play/posedump.py draws them.
+fn _pose_frame_ms() int {
+   def str v=common.env_trim("NYTRIX_FIXTURE_FRAME_MS")
+   def int ms=v.len>0 ? int(v) : 16
+   ms>0 ? ms : 16
+}
+
+fn _scene_pose_dump(dict state,dict data,any mats) {
+   def str file=to_str(state["pose_dump"])
+   def skins=data["gltf"].get("skins",[])
+   if skins.len==0 || !is_dict(mats) { return }
+   def ids=skins[0].get("joints",[])
+   def nodes=data["gltf"]["nodes"]
+   if !state.get("pose_dump_head",false) {
+      state["pose_dump_head"]=true
+      mut list names=[]
+      for id in ids { names=names.append(to_str(nodes[int(id)].get("name",""))) }
+      _=file_append(file,json.json_encode({"names":names})+"\n")
+   }
+   def body=state.get("player",{})
+   def drill=state.get("drill",{})
+   ;; Joints are written as text: boxed ints in nested lists could reach the
+   ;; JSON encoder as null.
+   mut str joints="["
+   mut bool first=true
+   for id in ids {
+      def m=mats.get(int(id),[])
+      mut str cell="[0,0,0]"
+      if m.len>=16 { cell="["+to_str(int(float(m[12])*1000.0))+","+to_str(int(float(m[13])*1000.0))+","+to_str(int(float(m[14])*1000.0))+"]" }
+      joints=joints+(first ? "" : ",")+cell
+      first=false
+   }
+   joints=joints+"]"
+   ;; NY_POSE_DUMP_FULL=1 adds every joint's world matrix (16 numbers,
+   ;; column-major) so the pose sheet can skin the real mesh.
+   if !state.contains("pose_dump_full") { state["pose_dump_full"]=common.env_truthy("NY_POSE_DUMP_FULL") }
+   mut str full=""
+   if state["pose_dump_full"] {
+      full=",\"mat\":["
+      mut bool lead=true
+      for id in ids {
+         def m=mats.get(int(id),[])
+         for k in range(16) {
+            mut f64 v=0.0
+            if m.len>=16 { v=float(m[k]) }
+            full=full+(lead ? "" : ",")+to_str(float(int(v*100000.0))/100000.0)
+            lead=false
+         }
+      }
+      full=full+"]"
+   }
+   ;; The row is written as text too: the encoder mangled this small dict.
+   ;; "m" is the clock drive marks use: monotonic ms, or under replay the
+   ;; frame clock (frame * NYTRIX_FIXTURE_FRAME_MS), so a scripted run dumps
+   ;; the same frames whatever the machine's speed. "f" is the frame.
+   def int rf=replay_frame()
+   mut int clock_ms=ticks()/1000000
+   if rf>0 { clock_ms=rf*_pose_frame_ms() }
+   mut str line="{\"t\":"+to_str(int(float(drill.get("lab_time",0.0))*1000.0))+",\"m\":"+to_str(clock_ms)+",\"f\":"+to_str(rf)+",\"held\":"+to_str(int(drill.get("held",-1)))
+   for key in ["prone","crouch","swim","aim","lean","yaw","pitch","x","y","z"] {
+      line=line+",\""+key+"\":"+to_str(int(float(body.get(key,0.0))*1000.0))
+   }
+   mut int ground=0
+   if body.get("ground",false) { ground=1 }
+   mut int swimming=0
+   if body.get("swimming",false) { swimming=1 }
+   ;; Hand targets against where the wrists ended up (NY_HAND_DEBUG=1), and
+   ;; the receiver origin and forward axis, in mm.
+   mut str hold=""
+   def hd=body.get("hand_debug",{})
+   if is_dict(hd) && hd.get("armed",false) {
+      hold=",\"hd\":["
+      mut bool lead=true
+      for key in ["support_t","support_at","trigger_t","trigger_at"] {
+         def v=hd.get(key,[])
+         for k in range(3) {
+            mut int n=0
+            if is_list(v) && v.len==3 { n=int(float(v[k])*1000.0) }
+            hold=hold+(lead ? "" : ",")+to_str(n)
+            lead=false
+         }
+      }
+      hold=hold+"]"
+      def g=body.get("grip",[])
+      if is_list(g) && g.len==4 {
+         hold=hold+",\"gp\":["+to_str(int(float(g[0][0])*1000.0))+","+to_str(int(float(g[0][1])*1000.0))+","+to_str(int(float(g[0][2])*1000.0))+","+to_str(int(float(g[3][0])*1000.0))+","+to_str(int(float(g[3][1])*1000.0))+","+to_str(int(float(g[3][2])*1000.0))+"]"
+      }
+   }
+   ;; The floor under each foot (the controller's unfiltered sole probes,
+   ;; world mm): the pose check measures each sole against its own tread,
+   ;; so steps and slopes are not one flat floor for the whole move.
+   mut str floor=""
+   if ground==1 && body.contains("left_raw") && body.contains("right_raw") {
+      def f64 base=float(body.get("y",0.0))-0.18
+      floor=",\"fl\":["+to_str(int((base+float(body["left_raw"]))*1000.0))+","+to_str(int((base+float(body["right_raw"]))*1000.0))+"]"
+   }
+   line=line+",\"ground\":"+to_str(ground)+",\"swimming\":"+to_str(swimming)+floor+",\"j\":"+joints+full+hold+"}\n"
+   _=file_append(file,line)
+}
+
 fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
    "Applies glTF animation overrides to part visibility and model matrices in-place."
    if !is_dict(scene) { return scene }
@@ -1914,7 +2160,7 @@ fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
    mut ap_t = ap_start
    def pose_layer = scene.get("pose_layer", 0)
    def raw_candidate = anim_idx < 0 && render.get_active_backend() == 2 && !world && !is_dict(pose_layer) && !scene.contains("physics_edits") && !(anim_count > 0 && skin_count <= 0 && morph_count_total <= 0)
-   mut overrides = world ? dict(0) : (raw_candidate ? gltf.gltf_sample_animation_merged_raw(gltf_data, t) : _scene_anim_overrides(gltf_data, anim_count, anim_idx, t))
+   mut overrides = world ? phys.get("player_pose",dict(0)) : (raw_candidate ? gltf.gltf_sample_animation_merged_raw(gltf_data, t) : _scene_anim_overrides(gltf_data, anim_count, anim_idx, t))
    if ap_on { def nt = ticks() _ap_ov_ns += nt - ap_t ap_t = nt }
    if is_dict(pose_layer) && !phys.get("ragdoll", false) && is_dict(overrides) {
       overrides = posing.apply(pose_layer, gltf_data.get("gltf").get("nodes"), overrides)
@@ -1939,7 +2185,13 @@ fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
    def bind_pose = _scene_skin_bind_pose_enabled()
    if bind_pose { anim_mats = gltf.gltf_rebuild_animated_mats(gltf_data, dict(0)) }
    if scene.contains("physics_edits") { instances.matrices(anim_mats, scene.get("physics_edits"), scene.get("copies", _scene_empty_sig_list)) }
-   if world { dynamics.pose(world, anim_mats) }
+   if world {
+      def riders=ragdoll_pose.trail(gltf_data,anim_mats)
+      dynamics.pose(world, anim_mats)
+      def ptr fallen=phys.get("fall",{}).get("arena",0)
+      if fallen { dynamics.pose(fallen,anim_mats) }
+      ragdoll_pose.follow(anim_mats,riders)
+   }
    if is_dict(pose_layer) { pose_layer["matrices"] = anim_mats }
    def fast_numeric_anim = overrides.get("__fast_numeric", false) ? true : false
    def vis_active = (!fast_numeric_anim || bool(overrides.get("__has_vis", false))) && gltf.gltf_has_node_visibility(gltf_data, overrides)
@@ -3775,6 +4027,15 @@ fn _scene_fit_pick_orbit(
 
 fn _scene_static_pose_upload_part(any part) any {
    if !is_dict(part) { return part }
+   if int(part.get("skin_idx", -1)) < 0 &&
+   !part.get("skin_bind_vptr", 0) && !part.get("skin_joints_ptr", 0) &&
+   !part.get("skin_weights_ptr", 0) && !part.get("skin_runtime_slab", 0) &&
+   !part.get("dynamic_vertices", false) {
+      def existing_opts = part.get("opts", 0)
+      if !is_dict(existing_opts) || to_str(existing_opts.get("storage", "static")) == "static" {
+         return part
+      }
+   }
    mut out = dict_clone(part)
    out["skin_idx"] = -1
    out["skin_bind_vptr"] = 0
@@ -4425,6 +4686,7 @@ fn _mat_tex_req_realize(any req_map, any inspected=0) any {
    def trace_on = _gltf_tex_trace_enabled()
    def stage_trace = _scene_stage_trace_enabled()
    mut specs = []
+   def t_real0 = ticks()
    def ks = keys(req_map)
    mut ki = 0
    def ks_n = ks.len
@@ -4459,7 +4721,7 @@ fn _mat_tex_req_realize(any req_map, any inspected=0) any {
       }
       ki += 1
    }
-   _scene_stage(stage_trace, "materials.predecode.realize specs=" + to_str(specs.len) + " cached=" + to_str(ks.len - specs.len))
+   _scene_stage(stage_trace, "materials.predecode.realize specs=" + to_str(specs.len) + " cached=" + to_str(ks.len - specs.len) + " ms=" + to_str(ui_profile.elapsed_ms(t_real0)))
    if specs.len <= 0 { return req_map }
    def t_decode0 = ticks()
    ;; Channel planning has already inspected these images. Do not decode
@@ -5174,20 +5436,24 @@ fn _gltf_decode_texture_specs_parallel(any specs) dict {
    def safe_n = safe_specs.len
    def want_env = _gltf_decode_threads()
    mut worker_count = want_env
-   if worker_count <= 0 { worker_count = safe_n >= 32 ? 8 : (safe_n >= 8 ? 4 : 1) }
+   if worker_count <= 0 { worker_count = safe_n >= 8 ? 8 : (safe_n >= 4 ? 4 : 1) }
    if worker_count > safe_n { worker_count = safe_n }
    mut handles = []
    if worker_count > 1 && safe_n > 0 {
       ;; Warm the shared CRC table before workers touch PNG chunks.
       def _crc_warm = csum.crc32_raw(0, 0, 0)
-      def chunk = int((safe_n + worker_count - 1) / worker_count)
+      ;; Deal the images out in turn rather than in contiguous runs: a
+      ;; model's large textures tend to sit together, and one worker took
+      ;; all four 1024-pixel park textures (480 ms of a 640 ms decode).
       mut wi = 0
       while wi < worker_count {
-         def start = wi * chunk
-         if start >= safe_n { break }
-         mut end = start + chunk
-         if end > safe_n { end = safe_n }
-         def batch = slice(safe_specs, start, end, 1)
+         mut batch = []
+         mut bi = wi
+         while bi < safe_n {
+            batch = batch.append(safe_specs.get(bi, 0))
+            bi += worker_count
+         }
+         if batch.len == 0 { break }
          ;; Pass the batch as the thread argument; a closure capturing `batch`
          ;; faults on the worker thread.
          def h = thread_spawn(_gltf_decode_texture_batch, batch)
@@ -6400,6 +6666,49 @@ fn _mat_base_atlas_plan(list specs,str base_path,dict inspected,bool default_mip
    specs
 }
 
+;; Channel verdicts: the uniform word channels.uniform_word found for a
+;; source image and slot, kept on disk so a later load can skip decoding
+;; images that were only decoded for that check. Only images extracted from
+;; a GLB qualify: they are named by the SHA-256 of their bytes, so the name
+;; alone fixes the pixels and a verdict never goes stale.
+fn _mat_verdict_key(str path, str slot) str {
+   if path.len == 0 || str.startswith(path, "data:") { return "" }
+   def b = ospath.basename(path)
+   if !str.startswith(b, "ny_gltf_v2_") || b.len < 11 + 64 + 4 { return "" }
+   b + "|" + slot
+}
+
+fn _mat_verdicts_path() str { ospath.join(ospath.cache_dir(), "ny_gltf_channel_verdicts_v1.txt") }
+
+fn _mat_verdicts_load() dict {
+   mut dict out = dict(64)
+   if !ui_profile.env_toggle_cached("NY_GLTF_CHANNEL_VERDICTS", true) { return out }
+   def r = file_read(_mat_verdicts_path())
+   if is_err(r) { return out }
+   for line in str.split(to_str(unwrap(r)), "\n") {
+      def parts = str.split(to_str(line), "\t")
+      if parts.len != 2 { continue }
+      def k = to_str(parts[0])
+      def v = to_str(parts[1])
+      def int w = str.atoi(v)
+      if k.len == 0 || to_str(w) != v { continue }
+      out[k] = w
+   }
+   out
+}
+
+fn _mat_verdicts_save(dict verdicts) {
+   if !ui_profile.env_toggle_cached("NY_GLTF_CHANNEL_VERDICTS", true) { return }
+   mut list lines = []
+   for k in keys(verdicts) { lines = lines.append(to_str(k) + "\t" + to_str(int(verdicts.get(k, -1)))) }
+   ;; Write a private file and rename it over the old one, so a reader or
+   ;; a second loader never sees a torn line.
+   def final_path = _mat_verdicts_path()
+   def tmp_path = final_path + "." + to_str(ticks()) + ".tmp"
+   if is_err(file_write(tmp_path, str.join(lines, "\n") + "\n")) { return }
+   if is_err(osfs.rename(tmp_path, final_path)) { _ = file_remove(tmp_path) }
+}
+
 fn _mat_channel_plan(list infos, str base_path, bool stage_trace,bool allow_atlas=false) dict {
    def inspected = dict(32)
    if !ui_profile.env_toggle_cached("NY_GLTF_CHANNEL_PACKING",true) || render.get_active_backend() != int(render.BACKEND_VK) { return {"specs":infos,"inspected":inspected} }
@@ -6408,6 +6717,24 @@ fn _mat_channel_plan(list infos, str base_path, bool stage_trace,bool allow_atla
    ;; main thread inside _mat_channel_source and defeated predecode threading.
    mut preloaded_specs = []
    def seen_src = dict(128)
+   ;; Images whose every use already has a verdict are not decoded. Packing
+   ;; occlusion with metal-roughness needs the pixels, so those always are.
+   def verdicts = _mat_verdicts_load()
+   def must_decode = dict(32)
+   def unknown = dict(64)
+   for info in infos {
+      if !is_dict(info) || !_mat_channel_core_only(info) { continue }
+      def bool pair = to_str(info.get("occlusion_uri","")) != "" && to_str(info.get("metallic_roughness_uri","")) != ""
+      for slot in _MAT_CHANNEL_SOURCE_SLOTS {
+         def uri = to_str(info.get(slot + "_uri", ""))
+         if uri.len == 0 || str.startswith(uri, "data:") { continue }
+         def path = _resolve_texture_path(uri, base_path)
+         if path.len == 0 { continue }
+         if pair && (slot == "occlusion" || slot == "metallic_roughness") { must_decode[path] = true }
+         def vkey = _mat_verdict_key(path, slot)
+         if vkey.len == 0 || !verdicts.contains(vkey) { unknown[path] = true }
+      }
+   }
    for info in infos {
       if !is_dict(info) || !_mat_channel_core_only(info) { continue }
       for slot in _MAT_CHANNEL_SOURCE_SLOTS {
@@ -6416,6 +6743,7 @@ fn _mat_channel_plan(list infos, str base_path, bool stage_trace,bool allow_atla
          def path = _resolve_texture_path(uri, base_path)
          if path.len == 0 || seen_src.contains(path) { continue }
          seen_src[path] = true
+         if !unknown.contains(path) && !must_decode.contains(path) { continue }
          def lower = str.lower(path)
          if !osfs.is_file(path) || !(str.endswith(lower,".png") || str.endswith(lower,".jpg") || str.endswith(lower,".jpeg") || str.endswith(lower,".webp") || str.endswith(lower,".bmp") || str.endswith(lower,".tga")) { continue }
          preloaded_specs = preloaded_specs.append({"path": path})
@@ -6441,6 +6769,7 @@ fn _mat_channel_plan(list infos, str base_path, bool stage_trace,bool allow_atla
    mut int rejected = 0
    mut int max_error = 0
    def t_ch0 = stage_trace ? ticks() : 0
+   mut bool verdicts_dirty = false
    ;; Shared source images are scanned once per slot instead of once per
    ;; material referencing them.
    def uniform_cache = dict(64)
@@ -6453,14 +6782,25 @@ fn _mat_channel_plan(list infos, str base_path, bool stage_trace,bool allow_atla
       mut spec = dict_clone(info)
       def images = dict(4)
       for slot in _MAT_CHANNEL_SOURCE_SLOTS {
-         def im = _mat_channel_source(spec,slot,base_path,inspected,budget,channel_checks)
-         if !im { continue }
-         images[slot] = im
-         def int ukey = int(__ffi_untag_ptr(im)) * 4 + (slot == "base_color" ? 0 : slot == "metallic_roughness" ? 1 : slot == "occlusion" ? 2 : 3)
-         mut int word = int(uniform_cache.get(ukey, -2))
-         if word == -2 {
-            word = channels.uniform_word(im,slot)
-            uniform_cache[ukey] = word
+         def vuri = to_str(spec.get(slot + "_uri", ""))
+         def vpath = vuri.len > 0 && !str.startswith(vuri, "data:") ? _resolve_texture_path(vuri, base_path) : ""
+         def vkey = _mat_verdict_key(vpath, slot)
+         mut int word = -2
+         if vkey.len > 0 && verdicts.contains(vkey) && !must_decode.contains(vpath) && !inspected.contains(vpath) {
+            ;; Authored virtual textures keep their source (as in _mat_channel_source).
+            if slot == "base_color" && osfs.is_file(vpath + ".nvt") { continue }
+            word = int(verdicts.get(vkey, -1))
+         } else {
+            def im = _mat_channel_source(spec,slot,base_path,inspected,budget,channel_checks)
+            if !im { continue }
+            images[slot] = im
+            def int ukey = int(__ffi_untag_ptr(im)) * 4 + (slot == "base_color" ? 0 : slot == "metallic_roughness" ? 1 : slot == "occlusion" ? 2 : 3)
+            word = int(uniform_cache.get(ukey, -2))
+            if word == -2 {
+               word = channels.uniform_word(im,slot)
+               uniform_cache[ukey] = word
+            }
+            if vkey.len > 0 && int(verdicts.get(vkey, -3)) != word { verdicts[vkey] = word verdicts_dirty = true }
          }
          if word < 0 { continue }
          ;; A blend texture can be a vertex coverage mask. Keep a one-texel
@@ -6511,8 +6851,9 @@ fn _mat_channel_plan(list infos, str base_path, bool stage_trace,bool allow_atla
       }
       specs=specs.append(spec)
    }
+   if verdicts_dirty { _mat_verdicts_save(verdicts) }
    if allow_atlas && material_atlas { specs=_mat_base_atlas_plan(specs,base_path,inspected,default_mips,predecode,stage_trace) }
-   _scene_stage(stage_trace,"materials.channels neutral="+to_str(neutral)+" constants="+to_str(constants)+" swatches="+to_str(swatches)+" orm="+to_str(packed)+" rejected="+to_str(rejected)+" max_error="+to_str(max_error)+" ms="+to_str(ui_profile.elapsed_ms(t_ch0)))
+   _scene_stage(stage_trace,"materials.channels neutral="+to_str(neutral)+" constants="+to_str(constants)+" swatches="+to_str(swatches)+" orm="+to_str(packed)+" rejected="+to_str(rejected)+" max_error="+to_str(max_error)+" verdicts="+to_str(verdicts.len)+" decoded="+to_str(inspected.len)+" ms="+to_str(ui_profile.elapsed_ms(t_ch0)))
    {"specs":specs,"inspected":inspected}
 }
 
@@ -6521,7 +6862,9 @@ fn build_material_records(list material_infos, str base_path,bool allow_atlas=fa
    def diag_on = _scene_diag_enabled()
    def stage_trace = _scene_stage_trace_enabled()
    def mat_count = material_infos.len
+   def t_plan0 = stage_trace ? ticks() : 0
    def channel_plan = _mat_channel_plan(material_infos,base_path,stage_trace,allow_atlas)
+   _scene_stage(stage_trace, "materials.plan ms=" + to_str(stage_trace ? ui_profile.elapsed_ms(t_plan0) : 0.0))
    def mat_specs = channel_plan.get("specs",material_infos)
    def inspected = channel_plan.get("inspected",0)
    _scene_stage(stage_trace, "materials.begin count=" + to_str(mat_count) + " base=" + base_path)
@@ -6539,6 +6882,7 @@ fn build_material_records(list material_infos, str base_path,bool allow_atlas=fa
    def tex_req_map = predecode.get("req_map", dict(0))
    def predecode_active = bool(predecode.get("active", false))
    mut mi = 0
+   def t_rec0 = stage_trace ? ticks() : 0
    while mi < mat_count {
       def built = _mat_slow_record_from_spec(mat_specs.get(mi, 0), tex_req_map, predecode_active, base_path, mi, diag_on)
       loaded_tex_count += int(built.get("loaded_count", 0))
@@ -6546,7 +6890,7 @@ fn build_material_records(list material_infos, str base_path,bool allow_atlas=fa
       mi += 1
    }
    if diag_on { terminal.log("[gltf] Loaded " + to_str(loaded_tex_count) + " textures for " + to_str(mat_count) + " materials") }
-   _scene_stage(stage_trace, "materials.end count=" + to_str(mat_records.len))
+   _scene_stage(stage_trace, "materials.end count=" + to_str(mat_records.len) + " records_ms=" + to_str(stage_trace ? ui_profile.elapsed_ms(t_rec0) : 0.0))
    return mat_records
 }
 
@@ -7051,6 +7395,44 @@ fn _pack_scene_lights_slab(
       i += 1
    }
    slab
+}
+
+fn scene_runtime_lights_sync(dict scene) bool {
+   "Points the scene's light state at the authored lights plus scene.runtime_lights (scene space, set by a game each frame), packed into a scene-owned slab. Static scenes never rerun the animated-light refresh, so a moving light needs this every frame; with no runtime lights it restores the authored slab once. Returns whether the GPU light state changed."
+   def any rl = scene.get("runtime_lights", 0)
+   def int n_rt = is_list(rl) ? rl.len : 0
+   def bool was = bool(scene.get("__rt_lights_on", false))
+   if n_rt == 0 && !was { return false }
+   def any base = scene.get("scene_lights", 0)
+   mut int n_base = int(scene.get("scene_lights_count", 0))
+   if !is_list(base) { n_base = 0 }
+   if n_base > (is_list(base) ? base.len : 0) { n_base = base.len }
+   if n_rt == 0 {
+      scene["__rt_lights_on"] = false
+      scene["gpu_draw_state"] = _scene_gpu_state_set_lights(scene.get("gpu_draw_state", 0), scene.get("scene_lights_slab", 0), n_base)
+      scene["scene_lights_revision"] = int(scene.get("scene_lights_revision", 0)) + 1
+      return true
+   }
+   mut any slab = scene.get("__rt_lights_slab", 0)
+   if !slab {
+      slab = _scene_alloc_zero_slab(_SCENE_LIGHT_MAX, 56)
+      if !slab { return false }
+      scene["__rt_lights_slab"] = slab
+   }
+   mut any all = scene.get("__rt_lights_all", 0)
+   if !is_list(all) { all = list(_SCENE_LIGHT_MAX) }
+   if all.len != 0 { __list_set_len(all, 0) }
+   mut int i = 0
+   while i < n_base && all.len < _SCENE_LIGHT_MAX { all = append(all, base[i]) i += 1 }
+   i = 0
+   while i < n_rt && all.len < _SCENE_LIGHT_MAX { all = append(all, rl[i]) i += 1 }
+   scene["__rt_lights_all"] = all
+   def bool changed = _pack_scene_lights_slab_into(all, all.len, slab, float(scene.get("fit_scale", 1.0)),
+      float(scene.get("fit_tx", 0.0)), float(scene.get("fit_ty", 0.0)), float(scene.get("fit_tz", 0.0)), true, !was)
+   scene["__rt_lights_on"] = true
+   scene["gpu_draw_state"] = _scene_gpu_state_set_lights(scene.get("gpu_draw_state", 0), slab, all.len)
+   if changed { scene["scene_lights_revision"] = int(scene.get("scene_lights_revision", 0)) + 1 }
+   changed
 }
 
 @inline
@@ -7593,6 +7975,30 @@ fn _scene_part_model_bakeable(any part) bool {
    _scene_model_affine_bakeable(m)
 }
 
+fn _scene_indices_range_valid(ptr iptr, int icnt, int vcnt, int wide) bool {
+   mut int i = 0
+   if wide != 0 {
+      while i < icnt {
+         def vi = __load32_idx(iptr, i * 4)
+         if vi < 0 || vi >= vcnt { return false }
+         i += 1
+      }
+   } else {
+      def int limit = icnt - 3
+      while i < limit {
+         def int v = int(__load64_idx(iptr, i * 2))
+         if band(v, 0xffff) >= vcnt || band(bshr(v, 16), 0xffff) >= vcnt || band(bshr(v, 32), 0xffff) >= vcnt || band(bshr(v, 48), 0xffff) >= vcnt { return false }
+         i += 4
+      }
+      while i < icnt {
+         def vi = __load16_idx(iptr, i * 2)
+         if vi < 0 || vi >= vcnt { return false }
+         i += 1
+      }
+   }
+   true
+}
+
 fn _scene_part_indices_valid(any part) bool {
    def iptr = part.get("iptr", 0)
    def icnt = int(part.get("icnt", 0))
@@ -7609,12 +8015,7 @@ fn _scene_part_indices_valid(any part) bool {
    bool(part.get("__idx_valid_u32", false)) == idx_u32 {
       return true
    }
-   mut i = 0
-   while i < icnt {
-      def vi = idx_u32 ? load32(iptr, i * 4) : load16(iptr, i * 2)
-      if vi < 0 || vi >= vcnt { return false }
-      i += 1
-   }
+   if !_scene_indices_range_valid(iptr, icnt, vcnt, idx_u32 ? 1 : 0) { return false }
    part["__idx_valid_ok"] = true
    part["__idx_valid_ptr"] = to_int(iptr)
    part["__idx_valid_icnt"] = icnt
@@ -7651,19 +8052,45 @@ fn _scene_source_part_cpu_resource(any part) dict {
    {"ptr": part.get("vptr", 0), "idx_ptr": part.get("iptr", 0)}
 }
 
+fn _scene_stamp_vertices(ptr base, int vcnt, int stride, int tex_off, int tex_id, int mat_off, int material_u32, int set_material) {
+   ;; ptr-typed so the loop runs on raw words; flags are ints (see
+   ;; _scene_rebase_indices).
+   mut int at = 0
+   mut int k = 0
+   while k < vcnt {
+      if set_material != 0 { __store32_idx(base, at + mat_off, material_u32) }
+      __store32_idx(base, at + tex_off, tex_id)
+      at += stride
+      k += 1
+   }
+}
+
 fn _scene_store_vertex_attrs(any vptr, int vcnt, int tex_id, int material_u32=0, bool set_material=false) bool {
    if !vptr || vcnt <= 0 { return false }
-   mut vi = 0
-   while vi < vcnt {
-      def vv = vptr + vi * VERTEX_STRIDE
-      if set_material { store32(vv, material_u32, _VKR_OFF_C) }
-      store32(vv, tex_id, _VKR_OFF_TEX)
-      vi += 1
-   }
+   _scene_stamp_vertices(vptr, vcnt, int(VERTEX_STRIDE), int(_VKR_OFF_TEX), tex_id, int(_VKR_OFF_C), material_u32, set_material ? 1 : 0)
    true
 }
 
+fn _scene_rebase_indices(ptr dst, int at0, ptr src, int n, int base, int wide) {
+   ;; `wide` is an int: a bool handed from one bool parameter to another
+   ;; arrived truthy when false in an -O2 test (16-bit data read as 32-bit).
+   mut int at = at0
+   mut int k = 0
+   if wide != 0 {
+      while k < n { __store32_idx(dst, at, __load32_idx(src, k * 4) + base) at += 4 k += 1 }
+   } else {
+      while k < n { __store32_idx(dst, at, __load16_idx(src, k * 2) + base) at += 4 k += 1 }
+   }
+}
+
 fn _scene_copy_indices_u32(any iout, int iwrite, any iptr, int icnt, int vcnt, int vbase, bool idx_u32, bool validate=false) bool {
+   ;; Unvalidated copies (the packed upload: 1.54M indices on the park)
+   ;; go through a ptr-typed helper with one loop per index width. With
+   ;; `any` pointers the loop ran at about 36 ns an index, typed under 1 ns.
+   if !validate {
+      _scene_rebase_indices(iout, iwrite * 4, iptr, icnt, vbase, idx_u32 ? 1 : 0)
+      return true
+   }
    mut ii = 0
    while ii < icnt {
       def local_vi = idx_u32 ? load32(iptr, ii * 4) : load16(iptr, ii * 2)
@@ -7877,7 +8304,14 @@ fn _scene_merge_indexed_part_run(
 
 fn _merge_scene_static_indexed_parts(any parts, f64 scene_area_like) dict {
    if !is_list(parts) || parts.len <= 1 { return {"parts": parts, "source_resources": list(0), "merge_count": 0} }
-   if _scene_merge_sort_enabled() { parts = _sort_scene_parts_for_merge(_scene_shallow_copy_parts(parts), scene_area_like) }
+   ;; The state sort is an insertion sort (O(n^2) merge-order checks). On
+   ;; the museum park (1119 static parts) it cost 260 ms of load, merged
+   ;; fewer parts than the source order (1 vs 3) and did not change frame
+   ;; time, so scenes past the quick-orbit part count (1024) skip it unless
+   ;; NY_UI_MERGE_SORT=1 asks for it.
+   if _scene_merge_sort_enabled() && (parts.len < 1024 || common.env_enabled("NY_UI_MERGE_SORT")) {
+      parts = _sort_scene_parts_for_merge(_scene_shallow_copy_parts(parts), scene_area_like)
+   }
    def parts_n = parts.len
    mut out = list(parts_n)
    mut out_n = 0
@@ -8320,7 +8754,7 @@ fn sync_indexed_pool(ptr pool,any resident=0) any {
    }
    def vrev,irev=assets.version(pool,1),assets.version(pool,2)
    def next=mesh_create_indexed(assets.data(pool,1),int(vb/VERTEX_STRIDE),assets.data(pool,2),int(ib/4),
-      {"storage":"static","index_type_u32":true})
+      {"storage":"static","index_type_u32":true,"no_cpu_copy":true})
    if !is_dict(next) { return 0 }
    ;; The two interior pointers are borrowed views. The resource owns one
    ;; allocation and must never pass either view to the legacy mesh free path.
@@ -8441,7 +8875,7 @@ fn _upload_scene_gpu_parts(any parts,bool allow_master=false) dict {
       def vertex_batch = _upload_scene_gpu_parts_vertex_material_batch(parts, scene_area_like)
       if is_dict(vertex_batch)&& int(vertex_batch.get("upload_ok", 0)) > 0 { return vertex_batch }
    }
-   if is_list(parts) && parts.len >= 4096 && !common.env_enabled("NY_UI_FORCE_MERGE_BEFORE_PACKED_UPLOAD") {
+   if is_list(parts) && !common.env_enabled("NY_UI_FORCE_MERGE_BEFORE_PACKED_UPLOAD") {
       def packed_first = _upload_scene_gpu_parts_packed(parts, scene_area_like)
       if is_dict(packed_first)&& int(packed_first.get("upload_ok", 0)) > 0 { return packed_first }
    }
@@ -8859,6 +9293,16 @@ fn _build_scene_cpu_parts(any parts, bool fallback_unlit=false) list {
    }
    def part_count = parts.len
    def bake_cpu_model = false && common.env_enabled("NY_GLTF_CPU_BAKE_MODEL")
+   def bool pt_on = _scene_prof_enabled()
+   mut int pt_clone = 0
+   mut int pt_opts = 0
+   mut int pt_attrs = 0
+   mut int pt_mesh = 0
+   mut int pt_fin = 0
+   mut int pt_t = 0
+   mut int pt_attach = 0
+   mut int pt_skin = 0
+   mut int pt_skins = 0
    mut pi = 0
    while pi < part_count {
       mut part = parts.get(pi, 0)
@@ -8870,7 +9314,9 @@ fn _build_scene_cpu_parts(any parts, bool fallback_unlit=false) list {
          def icnt = int(part.get("icnt", 0))
          def tex_id = int(part.get("tex_id", -1))
          def skinned_indexed = can_dynamic_indexed && int(part.get("skin_idx", -1)) >= 0 && iptr && icnt > 0
+         if int(part.get("skin_idx", -1)) >= 0 && common.env_truthy("NY_SKIN_TRACE") { print("[skin] part="+to_str(pi)+" gpu="+to_str(can_dynamic_indexed)+" iptr="+to_str(iptr!=0)+" icnt="+to_str(icnt)) }
          mut vptr = 0
+         if pt_on { pt_t = ticks() }
          if src_vptr && vcnt > 0 {
             def live_vptr = _clone_vertices(src_vptr, vcnt)
             if live_vptr {
@@ -8881,7 +9327,17 @@ fn _build_scene_cpu_parts(any parts, bool fallback_unlit=false) list {
          if (int(part.get("alpha_u32", 0)) & 3) == 2 { has_blend = true }
          def model_m = part.get("model", 0)
          if group_trace { terminal.log("[cpu_parts] part=" + to_str(pi) + " opts") }
+         if pt_on {
+            def int n0 = ticks()
+            pt_clone += n0 - pt_t
+            pt_t = n0
+         }
          mut opts = _scene_part_opts(part, scene_area_like)
+         if pt_on {
+            def int n1 = ticks()
+            pt_opts += n1 - pt_t
+            pt_t = n1
+         }
          if group_trace { terminal.log("[cpu_parts] part=" + to_str(pi) + " opts_ok storage=" + to_str(is_dict(opts) ? opts.get("storage", "") : "?")) }
          if fallback_unlit {
             opts["unlit"] = true
@@ -8899,6 +9355,11 @@ fn _build_scene_cpu_parts(any parts, bool fallback_unlit=false) list {
                terminal.log("[cpu_parts:v0] pos=(" + to_str(x0) + "," + to_str(y0) + "," + to_str(z0) + ") color=0x" + str.to_hex(c0) + " tex=" + to_str(t0))
             }
             total_v += vcnt
+         }
+         if pt_on {
+            def int n2 = ticks()
+            pt_attrs += n2 - pt_t
+            pt_t = n2
          }
          if iptr && icnt > 0 { total_i += icnt }
          if vptr && vcnt > 0 && iptr && icnt > 0 {
@@ -8939,17 +9400,37 @@ fn _build_scene_cpu_parts(any parts, bool fallback_unlit=false) list {
                }
             }
             if group_trace { terminal.log("[cpu_parts] part=" + to_str(pi) + " mesh_done ok=" + to_str(is_dict(mesh))) }
+            if pt_on {
+               def int n3 = ticks()
+               pt_mesh += n3 - pt_t
+               pt_t = n3
+            }
             if is_dict(mesh) {
                if skinned_indexed { mesh["dynamic_vertices"] = true }
                built_meshes += 1
                if group_trace { terminal.log("[cpu_parts] part=" + to_str(pi) + " finalize") }
                def finalized = _scene_finalize_cpu_mesh_part(mesh, part, baked_ok)
                mesh, part = finalized.get(0, mesh), finalized.get(1, part)
-               if skinned_indexed && !baked_ok { _=render.mesh_attach_gltf_skin(mesh,part) }
+               if pt_on {
+                  def int n4 = ticks()
+                  pt_attach += n4 - pt_t
+                  pt_t = n4
+               }
+               if skinned_indexed && !baked_ok {
+                  pt_skins += 1
+                  def bool attached=render.mesh_attach_gltf_skin(mesh,part)
+                  if common.env_truthy("NY_SKIN_TRACE") { print("[skin] attach part="+to_str(pi)+" ok="+to_str(attached)) }
+               }
+               if pt_on {
+                  def int n5 = ticks()
+                  pt_skin += n5 - pt_t
+                  pt_t = n5
+               }
                if !skinned_indexed && !baked_ok && mesh.get("mesh_dag_data",0) && render.mesh_dag_scene_eligible(part) {
                   mesh["mesh_dag_scene"]=true
                }
                if group_trace { terminal.log("[cpu_parts] part=" + to_str(pi) + " finalize_ok") }
+               if pt_on { pt_fin += ticks() - pt_t }
             } else {
                failed_meshes += 1
             }
@@ -8972,6 +9453,12 @@ fn _build_scene_cpu_parts(any parts, bool fallback_unlit=false) list {
       pi += 1
    }
    if group_trace { terminal.log("[cpu_parts] sort begin out=" + to_str(out.len)) }
+   if pt_on {
+      _scene_prof(true, "stage=cpu_build_parts clone_ms=" + str.to_fixed(float(pt_clone) / 1e6, 1) +
+         " opts_ms=" + str.to_fixed(float(pt_opts) / 1e6, 1) + " attrs_ms=" + str.to_fixed(float(pt_attrs) / 1e6, 1) +
+         " mesh_ms=" + str.to_fixed(float(pt_mesh) / 1e6, 1) + " finalize_ms=" + str.to_fixed(float(pt_fin) / 1e6, 1) + " (metadata " + str.to_fixed(float(pt_attach) / 1e6, 1) + " skin " + str.to_fixed(float(pt_skin) / 1e6, 1) + " x" + to_str(pt_skins) + ")" +
+         " resident=" + to_str(retained_count) + " expanded=" + to_str(expanded_indexed))
+   }
    _sort_cpu_parts_by_blend_tex(out)
    if group_trace { terminal.log("[cpu_parts] done out=" + to_str(out.len) + " built=" + to_str(built_meshes) + " failed=" + to_str(failed_meshes)) }
    if diag_on { terminal.log("[cpu_parts] src=" + to_str(parts.len) + " built=" + to_str(built_meshes) + " failed=" + to_str(failed_meshes) + " v=" + to_str(total_v) + " i=" + to_str(total_i)) }
@@ -9257,7 +9744,9 @@ fn _scene_render_view_stage(list src_parts, dict upload_stage, bool use_fit, f64
    mut render_parts = []
    mut render_parts_baked = false
    if force_cpu_group || !gpu_upload_usable {
+      def t_cpu_build0 = ticks()
       def cpu_build = _build_scene_cpu_parts(src_parts, false)
+      _scene_prof_elapsed(prof_on, "cpu_build", t_cpu_build0)
       render_parts = cpu_build.get(0, [])
       gpu_v_count = int(cpu_build.get(1, gpu_v_count))
       gpu_i_count = int(cpu_build.get(2, gpu_i_count))
@@ -9276,8 +9765,10 @@ fn _scene_render_view_stage(list src_parts, dict upload_stage, bool use_fit, f64
       render_parts_baked = fit_applied
    }
    if use_fit && is_list(render_parts) && render_parts.len > 0 && !render_parts_baked && !runtime_deform_parts {
+      def t_cpu_prebake0 = ticks()
       def scene_fit_m = _scene_fit_model_mat4(sp_sc, fit_tx, fit_ty, fit_tz)
       render_parts = _prebake_scene_render_parts(render_parts, scene_fit_m)
+      _scene_prof_elapsed(prof_on, "cpu_prebake", t_cpu_prebake0)
       render_parts_baked = true
       fit_applied = true
    }
@@ -9611,6 +10102,10 @@ fn _scene_load_anim_fit_stage(dict mesh0, int anim_cnt, int skin_cnt, int morph_
    if !is_list(scene_lights_pipeline) { scene_lights_pipeline = [] }
    if prof_on { _scene_prof(true, "stage=anim_fit_pre is_dict=" + to_str(is_dict(mesh)) + " type=" + to_str(type(mesh)) + " tagof=" + to_str(__tagof(mesh))) }
    mut load_anim_fit = skin_cnt > 0 || morph_cnt > 0
+   ;; A whole scene (past the quick-orbit part count) keeps its bind-pose
+   ;; fit: posing every clip to reframe the orbit cost 0.4 s on the museum
+   ;; park (1170 parts) and left the same frame. Characters still refit.
+   if load_anim_fit && _scene_many_part_orbit_quick(_scene_safe_count(mesh.get("parts", []))) { load_anim_fit = false }
    if common.env_present("NY_GLTF_LOAD_ANIM_FIT") { load_anim_fit = common.env_enabled("NY_GLTF_LOAD_ANIM_FIT") }
    if (anim_cnt > 0 || skin_cnt > 0 || morph_cnt > 0) && load_anim_fit {
       def t_anim_fit0 = ticks()
@@ -9873,13 +10368,13 @@ fn _scene_build_hybrid_gpu_stage(any mesh_in, int scene_lights_count, bool prof_
          def int node_idx = int(part.get("node_idx", -1))
          def int mat_idx = int(part.get("mat_idx", part.get("material_idx", -1)))
          def bool hard_dyn = int(part.get("skin_idx", -1)) >= 0 || int(part.get("morph_source", -1)) >= 0 ||
-            bool(part.get("morphable", false)) || bool(part.get("dynamic_vertices", false)) ||
-            bool(part.get("is_skinned", false)) ||
-            (mat_idx >= 0 && dyn_mat_set.get(mat_idx,false)) ||
-            !part.get("vptr", 0) || int(part.get("vcnt", 0)) <= 0 ||
-            int(part.get("primitive_mode", 4)) != 4 ||
-            _scene_part_bool_field(part, "instanced_part", false) ||
-            ((part.get("iptr", 0) && int(part.get("icnt", 0)) > 0) && !_scene_part_indices_valid(part))
+         bool(part.get("morphable", false)) || bool(part.get("dynamic_vertices", false)) ||
+         bool(part.get("is_skinned", false)) ||
+         (mat_idx >= 0 && dyn_mat_set.get(mat_idx,false)) ||
+         !part.get("vptr", 0) || int(part.get("vcnt", 0)) <= 0 ||
+         int(part.get("primitive_mode", 4)) != 4 ||
+         _scene_part_bool_field(part, "instanced_part", false) ||
+         ((part.get("iptr", 0) && int(part.get("icnt", 0)) > 0) && !_scene_part_indices_valid(part))
          def bool node_dyn = node_idx >= 0 && dyn_node_set.get(node_idx,false)
          if hard_dyn || node_dyn {
             is_dyn = true

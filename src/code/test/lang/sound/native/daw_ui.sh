@@ -11,7 +11,7 @@ export NY_AUDIO_BACKEND=pulse NY_WINDOW_NAME='Nytrix Studio   /   DAW'
 : "${NY_AUDIO_PULSE_DEVICE:?private sink required}"
 mkdir -p "$out"
 cc -O2 -Wall -Wextra "$base/synth_input.c" -o "$out/input" -lX11 -lXtst
-"$ny" --run=jit --no-progress -O2 etc/labs/daw.ny -- --plugin "$vst/Native.vst3" 2A112233445566778899AABBCCDDEEFF "$vst/vst-song.nydaw" --state "$vst/gain.nyvst3state" >"$out/app.log" 2>&1 & app=$!
+"$ny" --run=jit --no-progress -O2 core/os/render/viewer/daw/app.ny -- --plugin "$vst/Native.vst3" 2A112233445566778899AABBCCDDEEFF "$vst/vst-song.nydaw" --state "$vst/gain.nyvst3state" >"$out/app.log" 2>&1 & app=$!
 recorder=
 cleanup() {
   if [ -n "$recorder" ]; then kill "$recorder" 2>/dev/null || true; wait "$recorder" 2>/dev/null || true; fi

@@ -84,18 +84,32 @@ vec3 sampleGibsIrradiance(vec3 normal){
   uint slot=uint(scene.shadowOptions.w)-1u;
   ivec2 extent=textureSize(texSamplers[nonuniformEXT(slot)],0);
   int tiles=extent.x/2;
-  ivec2 p=ivec2(gl_FragCoord.xy)/16;
-  if(!all(lessThan(p,ivec2(tiles,extent.y)))) return vec3(0);
-  vec4 bounce=texelFetch(texSamplers[nonuniformEXT(slot)],p,0);
-  if(bounce.a<0.5) return vec3(0);
-  vec4 receiver=texelFetch(texSamplers[nonuniformEXT(slot)],p+ivec2(tiles,0),0);
   float z=gl_FragCoord.z;
 #ifdef NY_VK_REVERSE_Z
   z=1.0-z;
 #endif
-  float normalWeight=smoothstep(0.7,0.95,dot(normal,receiver.xyz));
-  float depthWeight=1.0-smoothstep(0.0005,0.004,abs(z-receiver.w));
-  return bounce.rgb*normalWeight*depthWeight;
+  // Edge-aware bilinear upsample over the four nearest tile centres: one
+  // fetch per tile left 16 px blocks with hard steps between them. Each
+  // tile counts by its bilinear share times how well its receiver normal
+  // and depth match this pixel; the result is renormalised, so the bounce
+  // stays smooth across a wall and still stops at its edges.
+  vec2 t=gl_FragCoord.xy/16.0-0.5;
+  ivec2 b0=ivec2(floor(t));
+  vec2 f=t-vec2(b0);
+  vec3 sum=vec3(0); float wsum=0.0;
+  for(int k=0;k<4;k++){
+    ivec2 o=ivec2(k&1,k>>1);
+    ivec2 q=clamp(b0+o,ivec2(0),ivec2(tiles-1,extent.y-1));
+    vec4 bounce=texelFetch(texSamplers[nonuniformEXT(slot)],q,0);
+    if(bounce.a<0.5) continue;
+    vec4 receiver=texelFetch(texSamplers[nonuniformEXT(slot)],q+ivec2(tiles,0),0);
+    float bil=(o.x==1?f.x:1.0-f.x)*(o.y==1?f.y:1.0-f.y);
+    float normalWeight=smoothstep(0.7,0.95,dot(normal,receiver.xyz));
+    float depthWeight=1.0-smoothstep(0.0005,0.004,abs(z-receiver.w));
+    float w=bil*normalWeight*depthWeight+1e-5*bil;
+    sum+=bounce.rgb*(normalWeight*depthWeight)*w; wsum+=w;
+  }
+  return wsum>1e-6 ? sum/wsum : vec3(0);
 }
 vec3 sampleVoxelIrradiance(vec3 world){
   if(scene.voxelAtlas.x < 1.0) return vec3(0.0);
@@ -337,6 +351,79 @@ vec2 applyUvXf(vec2 uv, uint xf0, uint xf1){
   // KHR_texture_transform: scale, rotate (CW in UV), then offset.
   return vec2(cr * suv.x + sr * suv.y, -sr * suv.x + cr * suv.y) + off ;
 }
+// World effects (smoke, sparks, glow, brass, chips). The kind is the band of
+// vUV.x, so one stream of plain vertices carries every shape without textures.
+float fxHash(vec3 p){ p=fract(p*vec3(.1031,.1030,.0973)); p+=dot(p,p.yxz+33.33); return fract((p.x+p.y)*p.z) ; }
+float fxNoise(vec3 p){
+  vec3 i=floor(p),f=fract(p); f=f*f*f*(f*(f*6.0-15.0)+10.0);
+  return mix(mix(mix(fxHash(i),fxHash(i+vec3(1,0,0)),f.x),mix(fxHash(i+vec3(0,1,0)),fxHash(i+vec3(1,1,0)),f.x),f.y),
+             mix(mix(fxHash(i+vec3(0,0,1)),fxHash(i+vec3(1,0,1)),f.x),mix(fxHash(i+vec3(0,1,1)),fxHash(i+vec3(1,1,1)),f.x),f.y),f.z) ;
+}
+float fxFbm(vec3 p){ return fxNoise(p)*0.5+fxNoise(p*2.03+7.1)*0.27+fxNoise(p*4.11+3.7)*0.15+fxNoise(p*8.2+1.3)*0.08 ; }
+// Opaque procedural surfaces opt in through bands 5/6/7: paint, metal,
+// rubber. UV.y is roughness and UV2 is face-local metres, so grain stays
+// attached to an animated lid. Return albedo gain and roughness variation.
+vec2 solidSurfaceDetail(float kind){
+#ifdef NY_SMALL_RASTER_SHADE
+  // The small raster dispatcher admits ordinary untextured mesh materials,
+  // not tagged effect buffers; it has no UV2 derivative contract.
+  return vec2(1.0,0.0);
+#else
+  vec2 uv=vUV2;
+  float footprint=max(length(dFdx(uv)),length(dFdy(uv)));
+  float coating=(fxNoise(vec3(uv*11.3,kind*7.17))-.5)*(1.0-smoothstep(.35,1.0,footprint*11.3));
+  float grain=(fxNoise(vec3(uv*137.0,kind*11.31+3.7))-.5)*(1.0-smoothstep(.30,.85,footprint*137.0));
+  if(kind<5.5){ return vec2(1.0+.055*coating+.025*grain,.045*coating+.055*grain); }
+  if(kind<6.5){ return vec2(1.0+.025*coating+.018*grain,.055*coating+.070*grain); }
+  return vec2(1.0+.045*coating+.045*grain,.020*coating+.035*grain);
+#endif
+}
+vec4 effectColor(vec4 tint){
+  float kind=floor((vUV.x+4.0)/8.0);
+  if(kind<0.5){ return tint ; }
+  vec3 V=normalize(NY_CAM_POS-vWorldPos);
+  vec3 L=dot(scene.sun.xyz,scene.sun.xyz)>0.5 ? normalize(scene.sun.xyz) : normalize(vec3(0.4,0.8,0.45));
+  if(kind<1.5){
+    // A puff: noise eats the density from the rim as it thins, and a round
+    // normal roughened by the same noise takes the sun.
+    float seed=floor((vUV.y+2.0)/4.0);
+    vec2 p=vec2(vUV.x-8.0,vUV.y-4.0*seed);
+    float r=length(p);
+    if(r>=1.0){ return vec4(0.0) ; }
+    vec3 q=vec3(p*1.55,seed*3.17+(1.0-tint.a)*1.1);
+    float n=fxFbm(q);
+    float gx=fxFbm(q+vec3(0.16,0,0))-n, gy=fxFbm(q+vec3(0,0.16,0))-n;
+    float body=clamp((1.0-r)*1.75+(n-0.56)*2.4,0.0,1.0);
+    body*=smoothstep(1.0,0.72,r);
+    vec3 R=normalize(cross(vec3(0,1,0),V)+vec3(1e-5,0,0)),U=cross(V,R);
+    vec3 N=normalize(R*(p.x-gx*4.0)+U*(p.y-gy*4.0)+V*sqrt(max(1.0-r*r,0.05)));
+    float sun=clamp(dot(N,L)*0.62+0.38,0.0,1.0);
+    float through=pow(clamp(dot(-V,L),0.0,1.0),5.0)*(1.0-body)*0.7;
+    vec3 light=mix(vec3(0.50,0.57,0.68),vec3(0.62),0.5+0.5*N.y)*0.66+vec3(1.0,0.95,0.86)*(sun*0.62+through);
+    return vec4(tint.rgb*light,tint.a*body) ;
+  }
+  if(kind<2.5){
+    // Solid bits with a real normal. vUV.y is the roughness.
+    vec3 N=normalize(vNormal); if(dot(N,V)<0.0){ N=-N ; }
+    vec3 H=normalize(L+V),Rv=reflect(-V,N);
+    float metal=1.0-vUV.y;
+    float diff=clamp(dot(N,L),0.0,1.0),spec=pow(clamp(dot(N,H),0.0,1.0),mix(12.0,120.0,metal));
+    vec3 env=mix(vec3(0.20,0.19,0.18),vec3(0.74,0.84,0.98),smoothstep(-0.15,0.35,Rv.y));
+    vec3 matte=tint.rgb*(vec3(0.36,0.40,0.46)+vec3(0.78,0.74,0.66)*diff);
+    vec3 shiny=tint.rgb*(env*1.05+vec3(0.25)*diff)+mix(vec3(1.0),tint.rgb,0.5)*spec*1.6;
+    return vec4(mix(matte,shiny,metal),tint.a) ;
+  }
+  if(kind<3.5){
+    float r2=dot(vec2(vUV.x-24.0,vUV.y),vec2(vUV.x-24.0,vUV.y));
+    float glow=max(exp(-3.6*r2)-0.0273,0.0);
+    return vec4(mix(tint.rgb,vec3(1.0),glow*glow*0.55),tint.a*glow) ;
+  }
+  // Spark: a thin white-hot core inside a coloured halo, brightest in front.
+  float across=vUV.x-32.0,along=clamp(vUV.y,0.0,1.0);
+  float core=exp(-22.0*across*across),halo=exp(-4.5*across*across)*0.42;
+  float k=(core+halo)*along*along*smoothstep(1.0,0.93,along);
+  return vec4(mix(tint.rgb,vec3(1.0,0.97,0.88),core*along*0.85),tint.a*k) ;
+}
 vec2 baseUv(){ return applyUvXf(((pc.baseUvXf1 & 0xc0000000u) == 0x40000000u) ? vUV2 : vUV, pc.baseUvXf0, pc.baseUvXf1) ; }
 vec2 baseAtlasUv(vec2 uv,vec4 rect,uint index){
   // Clamp in the source tile's texel space, including linear edge samples.
@@ -557,12 +644,15 @@ vec3 fallbackEnv(vec3 d){
 }
 // Cosine-weighted irradiance / PI, approximated by a low mip of the map
 // (a 16x8 lat-long texel spans ~22 degrees).
+// Buried halls see no sky: sunColor.w = -1-f scales the sky fill to f so
+// lamps and occlusion carry the contrast.
+float envFill(){ return scene.sunColor.w < -0.5 ? clamp(-scene.sunColor.w-1.0,0.0,1.0) : 1.0 ; }
 vec3 sampleEnvDiffuse(vec3 d){
   if(scene.sunColor.w>0.5){return OVERCAST_RADIANCE;}
   int envIndex = envDiffuseTexIndex() ;
-  if(envIndex < 0 || envIndex >= 1024){ return fallbackEnv(d) ; }
+  if(envIndex < 0 || envIndex >= 1024){ return fallbackEnv(d)*envFill() ; }
   float levels = float(textureQueryLevels(texSamplers[nonuniformEXT(uint(envIndex))])) ;
-  return sampleLatLong(envIndex, d, max(levels - 5.0, 0.0), envDiffuseLinear()) ;
+  return sampleLatLong(envIndex, d, max(levels - 5.0, 0.0), envDiffuseLinear())*envFill() ;
 }
 // Box-filtered mips double the angular footprint per level while the GGX lobe
 // width scales with alpha, so the matching level is kmax + log2(alpha), with
@@ -570,11 +660,11 @@ vec3 sampleEnvDiffuse(vec3 d){
 vec3 sampleEnvSpec(vec3 d, float roughness){
   if(scene.sunColor.w>0.5){return OVERCAST_RADIANCE;}
   int envIndex = envSpecTexIndex() ;
-  if(envIndex < 0 || envIndex >= 1024){ return fallbackEnv(d) ; }
+  if(envIndex < 0 || envIndex >= 1024){ return fallbackEnv(d)*envFill() ; }
   float levels = float(textureQueryLevels(texSamplers[nonuniformEXT(uint(envIndex))])) ;
   float kmax = max(levels - 5.0, 0.0) ;
   float lod = clamp(kmax + log2(max(roughness * roughness, 1e-4)), 0.0, kmax) ;
-  return sampleLatLong(envIndex, d, lod, envSpecLinear()) ;
+  return sampleLatLong(envIndex, d, lod, envSpecLinear())*envFill() ;
 }
 
 #ifndef NY_LIT_FAST
@@ -822,9 +912,9 @@ vec2 atlasMoments(int id,vec2 center,ivec2 extent,int row,int planeHeight){
 float cascadeVisibility(int cascade,vec3 world,vec3 geomNormal,vec3 L){
   int id=int(scene.shadowAtlas.x)-1;
   ivec2 full=ivec2(scene.shadowAtlas.yz);
-  int stepSize=1<<cascade;
+  int stepSize=cascade==2?4:1;
   ivec2 sz=(full+stepSize-1)/stepSize;
-  int row=cascade==0?0:cascade==1?full.y:full.y+(full.y+1)/2;
+  int row=cascade==0?0:cascade==1?full.y:2*full.y;
   mat4 lightVP=cascade==0?scene.shadowNearVP:cascade==1?scene.shadowMidVP:scene.sunVP;
   vec3 q=(lightVP*vec4(world,1)).xyz;
   vec2 uv=q.xy*vec2(0.5,-0.5)+0.5;
@@ -832,7 +922,7 @@ float cascadeVisibility(int cascade,vec3 world,vec3 geomNormal,vec3 L){
   vec2 center=uv*vec2(sz);
   float bias=0.34/float(min(sz.x,sz.y));
   if(abs(scene.shadowAtlas.w)>1.5){
-    int planeHeight=full.y+(full.y+1)/2+(full.y+3)/4;
+    int planeHeight=2*full.y+(full.y+3)/4;
     vec2 moment=atlasMoments(id,center,sz,row,planeHeight);
     float delta=q.z-bias-moment.x;
     if(delta<=0.0) return 1.0;
@@ -1338,7 +1428,12 @@ void main(){
     return ;
   }
 
-  uint alphaMode = pc.alphaPacked & 3u ;
+  // Only explicitly tagged solid effects enter the existing material path.
+  // Ordinary solid primitives and effect bands 0..4 keep their unlit route.
+  float solidKind=floor((vUV.x+4.0)/8.0);
+  bool solidMaterial=pc.isUnlit!=0 && vertexColorPrimary &&
+      (pc.alphaPacked&0xffffu)==0xef02u && solidKind>=5.0 && solidKind<=7.0;
+  uint alphaMode = solidMaterial ? 0u : (pc.alphaPacked & 3u) ;
   float alphaCutoff = unpackByte(pc.alphaPacked, 8u) ;
   float occStrength = unpackByte(pc.alphaPacked, 16u) ;
   bool extSpecularMap = (pc.alphaPacked & 0x01000000u) != 0u ;
@@ -1452,14 +1547,24 @@ void main(){
     if(geometryPass==1){z=1.0-z;}
 #endif
     float energy = max3(unpackEmissive(pc.emissivePacked)) ;
+    // Rim emission (alpha bit 2) lights only the silhouette and is not a
+    // light source: kept out of the bloom capture, which is not redrawn
+    // while the static world image is reused, so it left a glowing smudge
+    // where the player stood when the wings went on.
+    if((pc.alphaPacked & 4u) != 0u){ energy = 0.0 ; }
     // Shared draw pipelines may blend. Keep alpha opaque in both data passes.
     uint d = uint(clamp(z,0.0,1.0)*65535.0+0.5) ;
     vec3 packed = vec3(vec2(d>>8u,d&255u)/255.0,clamp((energy-1.0)*0.5,0.0,1.0)) ;
     outColor = vec4(geometryPass==1 ? packDepth(z) : packed,1.0) ;
     return ;
   }
-  if(pc.isUnlit != 0){
+  if(pc.isUnlit != 0 && !solidMaterial){
     if(geometryPass==5){outColor=vec4(0.0);return;}
+    if(vertexColorPrimary && (pc.alphaPacked & 0xffffu)==0xef02u && geometryPass==0){
+      outColor=effectColor(baseTint) ;
+      if(outColor.a<0.002){ discard ; }
+      return ;
+    }
     vec3 unlitRgb = vertexCoverageMask ? baseTint.rgb : tex.rgb * baseTint.rgb ;
     if(geometryPass==3){outColor=vec4(unlitRgb/(1.0+unlitRgb),1.0);return;}
     vec3 baseRgb = (vertexColorPrimary || vertexCoverageMask || baseTextureLinear) ? unlitRgb : linearToSrgb(unlitRgb) ;
@@ -1480,12 +1585,21 @@ void main(){
   }
 
   vec3 baseColor = vertexColorPrimary ? baseTint.rgb : (vertexCoverageMask ? baseTint.rgb : tex.rgb * baseTint.rgb) ;
+  vec2 solidDetail=vec2(1.0,0.0);
+  if(solidMaterial){
+    solidDetail=solidSurfaceDetail(solidKind);
+    // Solid tints historically describe display colours. Decode them once
+    // before applying the same lamps, environment and display transform as
+    // the rest of the world; metalness remains independent of roughness.
+    baseColor=srgbToLinear(baseTint.rgb)*solidDetail.x;
+  }
 
   // ------------------------------------------------------------ normals
   vec3 N = getNormal() ;
-  if(backFace){ N = -N ; }
-  vec3 Ngeom = N ;
+  if(backFace && !solidMaterial){ N = -N ; }
   vec3 V = normalize(surfaceToEye(vWorldPos)) ;
+  if(solidMaterial && dot(N,V)<0.0){ N=-N; }
+  vec3 Ngeom = N ;
   float normalScale = decodeNormalScale7(pc.normalTexIndex) ;
 #ifndef NY_LIT_FAST
   bool clearcoatOnlyNormal = (pc.normalTexIndex & 0x80000000u) != 0u ;
@@ -1508,6 +1622,14 @@ void main(){
   vec3 specularColor = unpackRgb8(pc.bsdf1Packed) ;
   float ior = 1.0 + unpackByte(pc.bsdf1Packed, 24u) * 1.5 ;
   float specularFactor = unpackByte(pc.bsdf0Packed, 0u) ;
+  if(solidMaterial){
+    bool metal=solidKind>5.5 && solidKind<6.5,rubber=solidKind>6.5;
+    metallic=metal ? 1.0 : 0.0;
+    roughness=clamp(vUV.y+solidDetail.y,rubber ? .78 : metal ? .20 : .32,1.0);
+    mrPacked=0u; mrWord=0u;
+    ior=rubber ? 1.46 : 1.50;
+    specularColor=vec3(1.0); specularFactor=1.0;
+  }
   if(!vertexPackedMaterial && mrWord == 0u && (pc.mrUvXf1 & 0x80000000u) != 0u){
     roughness *= unpackByte(pc.mrUvXf0,8u);
     metallic *= unpackByte(pc.mrUvXf0,16u);
@@ -1789,10 +1911,13 @@ void main(){
     outColor=lpUsed?vec4(0,1,0,1):vec4(1,0,1,1);
     return;
   }
+  // The sun as the ambient bounce below sees it.
+  vec3 bounceCol = vec3(0.0), bounceDir = vec3(0.0,1.0,0.0) ;
   if(!lpUsed){
   bool anyLight = customSun ;
   if(customSun){
     vec3 L = normalize(scene.sun.xyz) ;
+    bounceCol = scene.sunColor.rgb*scene.sun.w ; bounceDir = L ;
     Lo += evalPunctual(s,L,scene.sunColor.rgb*scene.sun.w)*sunVisibility(Ngeom,L) ;
   }
 #ifndef NY_FAST_ENV_ONLY
@@ -1847,7 +1972,7 @@ void main(){
     if(lType < 0.5){
       if(customSun){continue;}
       L = normalize(-lDirOuter.xyz) ;
-      if(li==0){atten *= sunVisibility(Ngeom,L);}
+      if(li==0){atten *= sunVisibility(Ngeom,L); bounceCol = lColRange.rgb ; bounceDir = L ;}
     } else {
       vec3 toLight = lPosType.xyz - vWorldPos ;
       float dist2 = max(dot(toLight, toLight), 1e-8) ;
@@ -1878,6 +2003,22 @@ void main(){
   vec3 irradiance = sampleEnvDiffuse(N) ;
   // Approximate the missing lower hemisphere on an overcast ground plane.
   if(scene.sunColor.w>0.5){irradiance *= 0.76 + 0.24*N.y;}
+  else if(dot(bounceCol,bounceCol)>0.0){
+    // One cheap bounce: sunlit ground lights faces that turn away from the
+    // sky, and the sky fill is pulled toward a warm neutral, so shade reads
+    // as shade instead of navy.
+    float lum = dot(irradiance, vec3(0.2126,0.7152,0.0722));
+    irradiance = mix(irradiance, vec3(lum)*vec3(1.08,1.0,0.88), 0.55);
+    irradiance += bounceCol*max(bounceDir.y,0.0)*vec3(0.40,0.35,0.27)
+                  *(0.45*(0.5-0.5*N.y)+0.13)*0.3183;
+  }
+  // Buried halls: no sun bounce, but the lamp-lit pale floor lights what
+  // faces down (beam and shelf undersides, soffits), so they read as shade
+  // instead of black. Scaled by the missing sky so open ground is unchanged.
+  float burial = 1.0-envFill() ;
+  if(scene.sunColor.w<-0.5 && burial>0.0){
+    irradiance += vec3(0.34,0.31,0.26)*burial*(0.5-0.5*N.y)*0.3183 ;
+  }
   vec3 FssEss = s.F0 * ab.x + s.F90 * ab.y ;
   vec3 FdEss = s.dielectricF0 * ab.x + vec3(s.dielectricF90) * ab.y ;
 #ifndef NY_LIT_FAST
@@ -1965,6 +2106,14 @@ void main(){
     emissive = dot(emissive, emissive) <= 1e-12 ? eTex : eTex * emissive ;
   }
 
+  // Rim emission (alpha word bit 2): the emissive colour lights only the
+  // silhouette, strongest where the surface turns away from the eye. The
+  // game sets it on the player for its outline glow.
+  if((pc.alphaPacked & 4u) != 0u){
+    float rim = 1.0 - sat1(s.NoV) ;
+    float rim2 = rim * rim ;
+    emissive *= rim2 * rim2 * 3.0 ;
+  }
   vec3 color = max(Lo, vec3(0.0)) + emissive ;
   if(geometryPass==3){
     outColor = vec4(color/(1.0+color),1.0) ;

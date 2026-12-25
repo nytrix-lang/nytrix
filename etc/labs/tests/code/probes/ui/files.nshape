@@ -2634,9 +2634,10 @@ shape files_preview {
   source ny <<'NY'
 use core
 use core.str as str
-use core.os (msleep, ticks)
+use core.os (msleep,ticks,file_write,file_remove,temp_dir,pid)
 use core.os.ui.font.freetype as ft
 use core.os.render.viewer.files.preview as preview
+use core.os.render.viewer.texture.prototype as grid
 fn result(dict state) dict {
    def deadline = ticks() + 15000000000
    while ticks() < deadline {
@@ -2646,8 +2647,10 @@ fn result(dict state) dict {
    }
    panic("preview timed out")
 }
+def image_path=temp_dir()+"/ny-files-preview-"+to_str(pid())+".png"
+assert(is_ok(file_write(image_path,grid.encode("dark_large"))),"write generated PNG fixture")
 def state = preview.create()
-preview.request(state, "etc/assets/images/prototype/prototype_grid_dark_large.png")
+preview.request(state,image_path)
 def png = result(state)
 assert(png.get("kind") == "Image" && png.get("width") > 0, "PNG decode")
 preview.request(state, "etc/assets/images/icons/folder.svg")
@@ -2679,7 +2682,7 @@ if ft.available() {
 preview.request(state, "etc/assets/fonts/jetbrains.ttf", true)
 def binary = result(state)
 assert(binary.get("kind") == "Hex" && binary.get("lines").len == 256 && binary.get("limited"), "bounded hex")
-preview.request(state, "etc/assets/images/prototype/prototype_grid_dark_large.png")
+preview.request(state,image_path)
 preview.cancel(state)
 preview.request(state, "etc/labs/editor.ny")
 def source = result(state)
@@ -2719,6 +2722,7 @@ preview.request(state, "etc/labs/does-not-exist")
 assert(result(state).contains("error"), "unreadable file")
 preview.close(state)
 assert(preview.poll(state).len == 0, "release")
+_=file_remove(image_path)
 print("FILES-PREVIEW-OK")
 NY
 }
@@ -2812,12 +2816,13 @@ shape files_raster {
   expect_message "FILES-RASTER-OK"
   source ny <<'NY'
 use core
-use core.os (file_read)
+use core.os (file_read,file_write,file_remove,temp_dir,pid)
 use core.os.atomic as atom
 use core.math.parse.img.svg as svg
 use core.math.parse.img.png as png
 use core.math.parse.img.jpeg as jpeg
 use core.checksum as checksum
+use core.os.render.viewer.texture.prototype as grid
 def icons = "etc/assets/images/icons/"
 for pair in [["alert",3957085823],["search",2539831763],["folder",2766873823],["refresh",3883567816]] {
    def img = svg.load_path(icons + pair[0] + ".svg", 32)
@@ -2838,7 +2843,12 @@ assert(ratio > 0.659 && ratio < 0.661, "large circle coverage")
 def stop = atom.atomic_i64(1)
 assert(!svg.decode(circle, "", 512, stop), "cancel SVG")
 assert(!jpeg.decode_bounded(unwrap(file_read("etc/assets/images/tests/ui-baseline.jpg")), 16777216, stop), "cancel JPEG")
-assert(!png.decode(unwrap(file_read("etc/assets/images/prototype/prototype_grid_dark_large.png")), stop), "cancel PNG")
+def image_path=temp_dir()+"/ny-files-raster-"+to_str(pid())+".png"
+assert(is_ok(file_write(image_path,grid.encode("dark_large"))),"write generated PNG fixture")
+def encoded=unwrap(file_read(image_path))
+assert(is_dict(png.decode(encoded)),"generated PNG decodes before cancellation")
+assert(!png.decode(encoded, stop), "cancel PNG")
+_=file_remove(image_path)
 atom.atomic_free(stop)
 print("FILES-RASTER-OK")
 NY
@@ -3355,6 +3365,37 @@ fn copy_bytes(str source,int n) str {
    init_str(p,n)
 }
 
+fn padded_exr(str source) str {
+   ;; Keep the >8 MiB input regression without a large checked-in image.
+   ;; This fixture has one PIZ chunk; insert a valid unknown string attribute
+   ;; and relocate its absolute chunk offset, preserving every pixel.
+   mut table=8
+   while load8(source,table)!=0 {
+      while load8(source,table)!=0 { table+=1 }
+      table+=1
+      while load8(source,table)!=0 { table+=1 }
+      table+=1
+      table+=4+load32(source,table)
+   }
+   table+=1
+   assert(load32(source,table+4)==0,"small fixture chunk offset")
+   def prefix="previewPadding\x00string\x00"
+   def padding=8388608
+   def shift=prefix.len+4+padding
+   def total=source.len+shift
+   def ptr p=bytes_new_raw(total+1)
+   assert(p,"padded EXR fixture")
+   memcpy(p,source,8)
+   memcpy(ptr_add(p,8),prefix,prefix.len)
+   store32(p,padding,8+prefix.len)
+   __memset(ptr_add(p,8+prefix.len+4),0,padding)
+   memcpy(ptr_add(p,8+shift),ptr_add(source,8),source.len-8)
+   store32(p,load32(source,table)+shift,table+shift)
+   store32(p,0,table+shift+4)
+   store8(p,0,total)
+   init_str(p,total)
+}
+
 fn exercise() {
    def root=str.strip(run_capture("mktemp",["-d"],nil,false).get("stdout",""))
    assert(root.len>1 && fs.is_dir(root),"private fixture directory")
@@ -3383,16 +3424,15 @@ fn exercise() {
       def str pixels=unwrap(file_read(fixtures+stem+".rgba"))
       check_pixels(load(host,fixtures+stem+".exr",false),pixels)
    }
-   ;; The bundled sky exceeds the old universal 8 MiB read cap; its
-   ;; PIZ payload and 4K display pixels still fit the explicit EXR budgets.
-   def sky=load(host,"etc/assets/images/DaySkyHDRI041B_4K_HDR.exr",false)
-   assert(sky.get("kind")=="Image" && sky.get("size",0)>8388608 &&
-      sky.get("width")==4096 && sky.get("height")==2048,"actual large HDR sky decodes")
-   def str sky_pixels=sky.get("image").get("data")
-   def at=(50*4096+1500)*4
-   assert(sky_pixels.len==4096*2048*4 && load8(sky_pixels,at)==110 &&
-      load8(sky_pixels,at+1)==122 && load8(sky_pixels,at+2)==131 && load8(sky_pixels,at+3)==255,
-      "large sky pixel reference")
+   def str ramp=unwrap(file_read(fixtures+"ui-exr-hdr-ramp.exr"))
+   def str ramp_pixels=unwrap(file_read(fixtures+"ui-exr-hdr-ramp.rgba"))
+   check_pixels(load(host,fixtures+"ui-exr-hdr-ramp.exr",false),ramp_pixels)
+   def padded=root+"/padded.exr"
+   write(padded,padded_exr(ramp))
+   def large=load(host,padded,false)
+   assert(large.get("size",0)>8388608 && large.get("width")==64 &&
+      large.get("height")==32,"EXR above the old 8 MiB input cap decodes")
+   check_pixels(large,ramp_pixels)
    def bad=root+"/malformed.exr"
    def window=attr_offset(exr,"dataWindow")
    assert(window>=8,"dataWindow fixture offset")

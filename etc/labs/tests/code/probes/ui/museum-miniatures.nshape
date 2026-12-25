@@ -1,0 +1,189 @@
+shape museum_miniatures {
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf physics voxel ownership]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 120
+  expect compile_and_run
+  expect_message "MUSEUM-MINIATURES-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.bvh as tri
+use core.math.physics.trace as trace
+use core.math.physics.storage as arena
+use core.math.physics.world as worlds
+use core.math.physics.controller as controller
+use core.os.render.viewer.engine.world.blocks as blocks
+use core.os.render.viewer.engine.world.training as training
+use core.os.render.viewer.engine.world.loose as loose
+use core.os.render.viewer.engine.runtime as runtime
+use core.os.render.viewer.voxel.construction as construction
+
+fn marker(str kind,list position,list scale) dict {
+   {"name":kind,"translation":position,"scale":scale,
+      "extras":{"miniature":{"version":1,"recipe":kind,"seed":24681357,"title":kind}}}
+}
+fn exhibit(dict state,str kind) dict {
+   for item in state["blocks"]["items"] { if item["kind"]==kind { return item["state"] } }
+   {}
+}
+
+;; Authoritative glTF parents move and scale the lattice exactly once. An
+;; inactive scene, malformed scale and rotated lattice cannot leak into it.
+def dict yard_marker=marker("yard",[-2.0,1.0,1.0],[0.075,0.075,0.075])
+def dict river_marker=marker("river",[2.0,1.0,1.0],[0.03,0.03,0.03])
+def dict turned=marker("yard",[0.0,0.0,0.0],[0.075,0.075,0.075])
+turned["rotation"]=[0.0,0.3826834323650898,0.0,0.9238795325112867]
+def dict doc={"scene":0,"scenes":[{"nodes":[0]},{"nodes":[5]}],"nodes":[
+   {"translation":[4.0,2.0,-3.0],"scale":[2.0,2.0,2.0],"children":[1,2,3,4]},
+   yard_marker,river_marker,marker("yard",[0.0,0.0,0.0],[0.075,0.10,0.075]),turned,
+   marker("river",[100.0,0.0,0.0],[0.06,0.06,0.06])]}
+def list anchors=blocks.anchors(doc)
+assert(anchors.len==2,"only compatible markers in the active scene")
+for anchor in anchors {
+   def list p=anchor["origin"]
+   def f64 x=anchor["kind"]=="yard" ? 0.0 : 8.0,h=anchor["kind"]=="yard" ? 0.15 : 0.06
+   assert(abs(float(p[0])-x)<1e-8 && abs(float(p[1])-4.0)<1e-8 && abs(float(p[2])+1.0)<1e-8,
+      "parent translation and scale determine the world lattice origin")
+   assert(abs(float(anchor["cell"])-h)<1e-8,"parent scale determines voxel size")
+}
+assert(blocks.anchors({"gltf":doc,"scene_index":1}).len==1,"selected scene is authoritative")
+assert(blocks.anchors({"gltf":doc,"scene_index":2}).len==0,"invalid scene cannot initialize hidden exhibits")
+def list materials=blocks.materials()
+assert(materials.len==5 && materials[0]["id"]==17,"five named solid building materials")
+for material in materials { assert(material["name"].len>0 && material["color"].len==4,"contextual material labels and colors") }
+
+;; A real hall surface above River Crossing must occlude interaction, while
+;; the adjacent Yard remains reachable. The controller queries the same BVH.
+def ptr base=tri.create(2)
+assert(tri.add(base,6.0,5.4,-3.0,10.0,5.4,1.0,10.0,5.4,-3.0,700) &&
+   tri.add(base,6.0,5.4,-3.0,6.0,5.4,1.0,10.0,5.4,1.0,700) && tri.build(base),"hall occluder")
+def dict drill=training.setup()
+drill["held"]=1 drill["mode"]=1
+def dict edit={"world":arena.create(4,base),"tree":base,"fields":{},"hulls":[],"walk":true,"player":{},"drill":drill}
+assert(blocks.initialize(edit,doc),"two scene-owned miniatures initialize")
+def dict yard=exhibit(edit,"yard"),river=exhibit(edit,"river")
+assert(yard.len>0 && river.len>0 && yard["arena"]!=river["arena"],"exhibits have independent mutable physics")
+assert(blocks.initialize(edit,doc) && exhibit(edit,"yard")["arena"]==yard["arena"],"initialization is idempotent")
+def ptr q=trace.query(),player_tree=blocks.collision(edit)
+assert(player_tree && player_tree!=base && tri.attachment(base)==construction.collision(yard),"player and base borrow exact exhibit colliders")
+assert(trace.capsule(q,player_tree,0.825,5.9,-0.625,0.0,-2.0,0.0,0.18,1.42) && trace.normal(q,1)>0.9,
+   "the player capsule lands on the actual tower")
+assert(trace.ray(q,player_tree,0.825,5.75,-0.625,0.0,-3.0,0.0),"initial roof ray")
+def f64 original_fraction=trace.fraction(q)
+assert(abs(original_fraction-0.4/3.0)<0.00001,"collision has the authored transformed roof height")
+def list eye=[0.825,5.75,-0.625],down=[0.0,-1.0,0.0]
+;; The runtime samples the displayed ray in scene metres before controller
+;; actions. Its transformed camera must acquire the same roof as physics.
+def dict scene={"physics":edit,"fit_scale":2.0,"fit_tx":10.0,"fit_ty":-4.0,"fit_tz":6.0}
+def dict input={"cam_x":11.65,"cam_y":20.0,"cam_z":4.75,"yaw":0.0,"pitch":-90.0,
+   "mine_controls":true,"mine_primary":true,"mine_secondary":false,"fire":true,"secondary":false,"grapple":true,"reel":true}
+edit["trigger"]=true
+runtime._mine_context_input(scene,input)
+assert(!drill["mine_active"] && input["fire"] && edit["trigger"],"out-of-reach miniature leaves the equipped weapon available")
+input["cam_y"]=7.5
+runtime._mine_context_input(scene,input)
+assert(drill["mine_active"] && !drill["mine_ready"] && !input["fire"] && !input["grapple"] && !input["reel"] && !edit["trigger"],
+   "target acquisition consumes held controls before the player controller")
+assert(!blocks.edit(edit,false,17) && construction.get(yard,13,8,8)==13,"acquisition cannot break with a stale edge")
+input["mine_primary"]=false
+runtime._mine_context_input(scene,input)
+assert(drill["mine_ready"] && int(input["mine_action"])==0,"release arms the visible target without editing")
+input["mine_primary"]=true input["fire"]=true edit["trigger"]=true
+runtime._mine_context_input(scene,input)
+assert(int(input["mine_action"])==1 && !input["fire"],"fresh construction edge cannot also fire")
+assert(training.mine_context(edit,edit["player"],input,[0.825,12.0,-0.625],down,true)==0 && !drill["mine_active"] &&
+   !blocks.edit(edit,false,17),"movement beyond reach invalidates the sampled edit before it runs")
+assert(int(drill["held"])==1 && int(drill["mode"])==1 && int(drill["tools"][1]["rounds"])==24,
+   "acquisition and loss preserve the equipped receiver, mode and ammunition")
+input["cam_x"]=26.06 input["cam_y"]=9.0 input["cam_z"]=4.54 input["fire"]=true
+runtime._mine_context_input(scene,input)
+assert(!drill["mine_active"] && !input["fire"],"occluded target cannot turn a held construction click into a shot")
+def dict blocked=blocks.aim(edit,{},[8.03,6.5,-0.73],down)
+assert(!blocked["can_break"] && !blocked["can_place"] && !blocked["can_reset"] && !blocks.edit(edit,false,17),
+   "hall geometry blocks editing through another surface")
+
+input["cam_x"]=11.65 input["cam_y"]=7.5 input["cam_z"]=4.75
+runtime._mine_context_input(scene,input)
+input["mine_primary"]=false
+runtime._mine_context_input(scene,input)
+input["mine_primary"]=true
+runtime._mine_context_input(scene,input)
+assert(int(input["mine_action"])==1,"reacquisition requires release and a fresh edit edge")
+def dict target=drill["mine_aim"]
+assert(target["name"]=="yard" && target["can_break"] && target["can_place"] && target["can_reset"],"context aims at the exact roof cell")
+assert(training.mine_context(edit,edit["player"],input,eye,down,true)==1,"post-movement refresh preserves one accepted edge")
+assert(blocks.edit(edit,false,17) && construction.get(yard,13,8,8)==0,"aimed break changes one cell")
+assert(trace.ray(q,blocks.collision(edit),0.825,5.75,-0.625,0.0,-3.0,0.0) &&
+   trace.fraction(q)>original_fraction+0.049,"breaking updates actual player collision immediately")
+_=blocks.aim(edit,{},eye,down)
+assert(!blocks.edit(edit,true,9999) && construction.get(yard,13,8,8)==0,"invalid material cannot mutate the exhibit")
+assert(blocks.edit(edit,true,17) && construction.get(yard,13,8,8)==17,"aimed placement uses the adjoining face")
+assert(trace.ray(q,blocks.collision(edit),0.825,5.75,-0.625,0.0,-3.0,0.0) &&
+   abs(trace.fraction(q)-original_fraction)<1e-8,"placed cell restores the same visible collision surface")
+_=blocks.aim(edit,{},eye,down)
+_=blocks.aim(edit,{},[],down)
+assert(!blocks.edit(edit,false,17),"invalid camera clears the last target rather than editing stale geometry")
+
+;; Exercise the actual training caller as well as its input gate. A held
+;; automatic rifle becomes a sample block only while the scene is targeted;
+;; its magazine and selection survive real break/place actions and exit.
+def dict body=controller.spawn(0.825,6.0,-0.625,0.0)
+body["ground"]=true body["pitch"]= -90.0 body["first_person"]=true
+edit["player"]=body edit["defer_shot"]=true
+drill["save_loaded"]=true drill["targets"]=[]
+def list lens=[0.825,7.42,-0.625]
+def dict controls={"mine_controls":true,"mine_primary":false,"mine_secondary":false,"fire":false,"secondary":false}
+training.update(edit,body,lens,q,blocks.collision(edit),controls,1.0/60.0)
+assert(body["mine_grip"].len==4 && body["grip"].len==0 && !body["armed"],"visible target presents the construction block")
+controls["mine_primary"]=true controls["fire"]=true edit["trigger"]=true
+training.update(edit,body,lens,q,blocks.collision(edit),controls,1.0/60.0)
+assert(construction.get(yard,13,8,8)==0 && int(drill["tools"][1]["rounds"])==24 && !drill["queued_shot"],
+   "production break edits exactly one cell without firing the equipped rifle")
+controls["mine_primary"]=false
+training.update(edit,body,lens,q,blocks.collision(edit),controls,1.0/60.0)
+controls["mine_secondary"]=true controls["secondary"]=true
+training.update(edit,body,lens,q,blocks.collision(edit),controls,1.0/60.0)
+assert(construction.get(yard,13,8,8)==17 && int(drill["held"])==1,"production place retains equipped weapon and restores the cell")
+body["pitch"]=0.0 controls["mine_primary"]=true controls["fire"]=true edit["trigger"]=true
+training.update(edit,body,lens,q,blocks.collision(edit),controls,1.0/60.0)
+assert(!drill["mine_active"] && body["mine_grip"].len==0 && body["grip"].len==4 && int(drill["tools"][1]["rounds"])==24,
+   "looking away restores the same rifle without firing held controls")
+controls["mine_primary"]=false controls["mine_secondary"]=false controls["fire"]=false
+training.update(edit,body,lens,q,blocks.collision(edit),controls,1.0/60.0)
+controls["mine_primary"]=true controls["fire"]=true edit["trigger"]=true
+training.update(edit,body,lens,q,blocks.collision(edit),controls,1.0/60.0)
+assert(int(drill["tools"][1]["rounds"])==23 && drill["queued_shot"],"fresh press after release fires the preserved rifle normally")
+controls["mine_primary"]=false controls["fire"]=false
+_=training.mine_context(edit,body,controls,eye,down)
+_=training.mine_context(edit,body,controls,eye,down)
+loose.destroy(drill["loose"])
+drill.remove("loose")
+
+;; A play snapshot owns independent cells and links. Reset targets only the
+;; aimed miniature, and leaving play restores the suspended edit world.
+def ptr river_arena=river["arena"]
+def dict play=worlds.begin_play(edit)
+assert(play.get("world",0) && exhibit(play,"yard")["arena"]!=yard["arena"] &&
+   exhibit(play,"river")["arena"]!=river_arena,"both construction arenas are copied for play")
+_=blocks.aim(play,{},eye,down)
+assert(blocks.edit(play,false,17) && construction.get(exhibit(play,"yard"),13,8,8)==0 &&
+   construction.get(yard,13,8,8)==17,"play edits preserve the original cells")
+_=blocks.aim(play,{},eye,down)
+assert(blocks.reset(play) && construction.get(exhibit(play,"yard"),13,8,8)==13,"reset restores the authored roof in the aimed copy")
+assert(construction.stats(exhibit(play,"river"))["detached"]==82,"resetting Yard preserves the independent River bridge")
+assert(worlds.end_play(play)==edit && construction.get(yard,13,8,8)==17 &&
+   tri.attachment(base)==construction.collision(yard),"stop restores edited cells and their original collision links")
+_=blocks.aim(edit,{},eye,down)
+assert(blocks.reset(edit) && construction.get(yard,13,8,8)==13 && river["arena"]==river_arena,
+   "targeted reset cannot recreate or replace the other exhibit")
+assert(construction.stats(yard)["anchored"]==162 && construction.stats(river)["detached"]==82,"both authored structures remain intact")
+free(q)
+worlds.release(edit)
+assert(!yard.get("arena",0) && !river.get("arena",0) && !edit.get("tree",0),"scene release frees both owners and the hall exactly once")
+worlds.release(edit)
+print("MUSEUM-MINIATURES-OK")
+NY
+}

@@ -215,6 +215,8 @@ fn gltf_free_data(any gltf_data) bool {
    if !is_dict(gltf_data) { return false }
    _gltf_acc_res_cache = dict(256)
    _gltf_anim_sample_cache = dict(64)
+   def g_free = gltf_data.get("gltf", 0)
+   if is_dict(g_free) { _=dict_remove(g_free, "_ny_acc_res_cache") }
    def buffer_data = gltf_data.get("buffer_data", 0)
    if is_list(buffer_data) {
       def buffer_data_n = buffer_data.len
@@ -444,6 +446,11 @@ fn _gltf_sparse_materialize(
 fn _gltf_resolve_accessor_data(any g, int acc_idx, any data) any {
    def accs = g.get("accessors", [])
    if acc_idx < 0 || acc_idx >= accs.len { return 0 }
+   mut any acc_cache = g.get("_ny_acc_res_cache", 0)
+   if is_dict(acc_cache) {
+      def cached_acc = acc_cache.get(acc_idx, 0)
+      if is_dict(cached_acc) { return cached_acc }
+   }
    def acc = accs[acc_idx]
    def sparse = acc.get("sparse", 0)
    def count = acc.get("count", 0)
@@ -459,6 +466,7 @@ fn _gltf_resolve_accessor_data(any g, int acc_idx, any data) any {
    mut any ptr = 0
    mut int stride = 0
    mut owned = false
+   mut bool cache_ok = false
    if bv_idx >= 0 && bv_idx < bv_list.len {
       def bv = bv_list[bv_idx]
       def bv_ext = is_dict(bv) ? bv.get("extensions", 0) : 0
@@ -477,6 +485,7 @@ fn _gltf_resolve_accessor_data(any g, int acc_idx, any data) any {
       if is_dict(meshopt_ext) && !has_fallback_buf && !common.env_truthy("NY_GLTF_UNSAFE_UNDECODED_MESHOPT") { return 0 }
       if base_ptr {
          def int total_off = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+         cache_ok = has_fallback_buf
          stride = int(bv.get("byteStride", 0))
          if stride == 0 { stride = int(elem_size) }
          if (total_off & 1) != 0 {
@@ -513,6 +522,10 @@ fn _gltf_resolve_accessor_data(any g, int acc_idx, any data) any {
       "normalized": normalized, "type_count": type_cnt, "type_str": type_str,
       "cols": cols, "rows": rows,
       "elem_size": elem_size, "owned": owned
+   }
+   if cache_ok && !owned && ptr {
+      if !is_dict(acc_cache) { acc_cache = dict(256) g["_ny_acc_res_cache"] = acc_cache }
+      acc_cache[acc_idx] = out
    }
    out
 }

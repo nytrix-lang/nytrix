@@ -278,16 +278,41 @@ fn _gltf_indexed_material_slots(
 fn _gltf_part_world_bounds(any lbs, any model) list {
    mut wmin_x, wmin_y, wmin_z = 0.0, 0.0, 0.0
    mut wmax_x, wmax_y, wmax_z = 0.0, 0.0, 0.0
-   if is_list(lbs) && is_list(model) && model.len >= 16 {
-      def wb = shr._gltf_transform_aabb(lbs.get(0), lbs.get(1), model)
-      if is_list(wb) && wb.len >= 2 {
-         def wmin = wb.get(0)
-         def wmax = wb.get(1)
-         wmin_x, wmin_y = float(wmin.get(0, 0.0)), float(wmin.get(1, 0.0))
-         wmin_z = float(wmin.get(2, 0.0))
-         wmax_x = float(wmax.get(0, 0.0))
-         wmax_y = float(wmax.get(1, 0.0))
-         wmax_z = float(wmax.get(2, 0.0))
+   if is_list(lbs) && lbs.len >= 2 && is_list(model) && model.len >= 16 {
+      def mn = lbs.get(0)
+      def mx = lbs.get(1)
+      if is_list(mn) && is_list(mx) {
+         def x1 = shr._gltf_num_or(mn.get(0, 0.0), 0.0)
+         def y1 = shr._gltf_num_or(mn.get(1, 0.0), 0.0)
+         def z1 = shr._gltf_num_or(mn.get(2, 0.0), 0.0)
+         def x2 = shr._gltf_num_or(mx.get(0, 0.0), 0.0)
+         def y2 = shr._gltf_num_or(mx.get(1, 0.0), 0.0)
+         def z2 = shr._gltf_num_or(mx.get(2, 0.0), 0.0)
+         if !(shr._gltf_float6_bad(x1, y1, z1, x2, y2, z2) || x1 > x2 || y1 > y2 || z1 > z2) {
+            def m00 = shr._gltf_num_or(model.get(0, 1.0), 1.0)
+            def m01 = shr._gltf_num_or(model.get(4, 0.0), 0.0)
+            def m02 = shr._gltf_num_or(model.get(8, 0.0), 0.0)
+            def tx = shr._gltf_num_or(model.get(12, 0.0), 0.0)
+            def m10 = shr._gltf_num_or(model.get(1, 0.0), 0.0)
+            def m11 = shr._gltf_num_or(model.get(5, 1.0), 1.0)
+            def m12 = shr._gltf_num_or(model.get(9, 0.0), 0.0)
+            def ty = shr._gltf_num_or(model.get(13, 0.0), 0.0)
+            def m20 = shr._gltf_num_or(model.get(2, 0.0), 0.0)
+            def m21 = shr._gltf_num_or(model.get(6, 0.0), 0.0)
+            def m22 = shr._gltf_num_or(model.get(10, 1.0), 1.0)
+            def tz = shr._gltf_num_or(model.get(14, 0.0), 0.0)
+            def cx, cy, cz = (x1 + x2) * 0.5, (y1 + y2) * 0.5, (z1 + z2) * 0.5
+            def hx, hy, hz = (x2 - x1) * 0.5, (y2 - y1) * 0.5, (z2 - z1) * 0.5
+            def wcx = m00 * cx + m01 * cy + m02 * cz + tx
+            def wcy = m10 * cx + m11 * cy + m12 * cz + ty
+            def wcz = m20 * cx + m21 * cy + m22 * cz + tz
+            def ex = abs(m00) * hx + abs(m01) * hy + abs(m02) * hz
+            def ey = abs(m10) * hx + abs(m11) * hy + abs(m12) * hz
+            def ez = abs(m20) * hx + abs(m21) * hy + abs(m22) * hz
+            wmin_x, wmax_x = wcx - ex, wcx + ex
+            wmin_y, wmax_y = wcy - ey, wcy + ey
+            wmin_z, wmax_z = wcz - ez, wcz + ez
+         }
       }
    }
    [wmin_x, wmin_y, wmin_z, wmax_x, wmax_y, wmax_z]
@@ -892,6 +917,26 @@ fn gltf_material_infos_limited(any gltf_data, int limit=0) list {
 
 fn _gltf_indexed_material_fast_record(any texrec_fast, any info_fast) dict {
    def double_sided_fast = texrec_fast.get("double_sided", false) ? true : false
+   if bool(texrec_fast.get("fast_core_pbr", false)) {
+      return {
+         "packed_color": int(texrec_fast.get("base_color_u32", 0xffffffff)),
+         "material_u32": int(texrec_fast.get("material_u32", 0x0000ff00)),
+         "unlit": false, "nocull": double_sided_fast, "double_sided": double_sided_fast,
+         "uv_set": int(texrec_fast.get("base_color_texcoord", 0)), "uv_xform": 0,
+         "emit_uv_set": 0, "emissive_u32": 0, "normal_uv_set": 0, "mr_uv_set": 0,
+         "alpha_u32": int(texrec_fast.get("alpha_u32", 0)), "occlusion_uv_set": 0,
+         "base_uv_xf0": int(texrec_fast.get("base_uv_xf0", 0)), "base_uv_xf1": int(texrec_fast.get("base_uv_xf1", 0)),
+         "normal_uv_xf0": 0, "normal_uv_xf1": 0, "mr_uv_xf0": 0, "mr_uv_xf1": 0,
+         "occlusion_uv_xf0": 0, "occlusion_uv_xf1": 0, "emissive_uv_xf0": 0, "emissive_uv_xf1": 0,
+         "bsdf0_u32": int(texrec_fast.get("bsdf0_u32", 0x000000ff)),
+         "bsdf1_u32": int(texrec_fast.get("bsdf1_u32", 0x55ffffff)),
+         "bsdf2_u32": int(texrec_fast.get("bsdf2_u32", 0)),
+         "bsdf3_u32": int(texrec_fast.get("bsdf3_u32", 0xffffffff)),
+         "bsdf4_u32": int(texrec_fast.get("bsdf4_u32", 0)),
+         "bsdf5_u32": int(texrec_fast.get("bsdf5_u32", 0xff000000)),
+         "ext2_tex_word": int(texrec_fast.get("ext2_tex_word", 0x80000000))
+      }
+   }
    {
       "packed_color": int(texrec_fast.get("base_color_u32", 0xffffffff)),
       "material_u32": int(texrec_fast.get("material_u32", 0x0000ff00)),
@@ -963,28 +1008,68 @@ fn _gltf_indexed_uv_xforms(any info) dict {
 }
 
 fn _gltf_indexed_material_info_record(any info, any texrec_uv) dict {
-   def base = _gltf_indexed_base_color_state(info)
-   def mr = _gltf_indexed_mr_state(info, texrec_uv)
-   def uv_props = shr._gltf_pick_primary_uv_props(info, texrec_uv)
-   def xfs = _gltf_indexed_uv_xforms(info)
-   def base_uv_xf = xfs.get("base")
-   def normal_uv_xf = xfs.get("normal")
-   def mr_uv_xf = xfs.get("mr")
-   def occ_uv_xf = xfs.get("occlusion")
-   def emit_uv_xf = xfs.get("emissive")
-   def alpha_base_word = bor(int(base.get("alpha_mode_code", 0)), bor(bshl(int(base.get("alpha_cutoff_u8", 0)), 8), bshl(int(base.get("occ_strength_u8", 0)), 16)))
-   def double_sided = base.get("double_sided", false)
+   def bool has_info = is_dict(info)
+   def bool has_tex = is_dict(texrec_uv)
+   def f = has_info ? info.get("base_color_factor", [1.0, 1.0, 1.0, 1.0]) : [1.0, 1.0, 1.0, 1.0]
+   def r = int((clamp01(float(f.get(0, 1.0))) * 255.0))
+   def g_val = int((clamp01(float(f.get(1, 1.0))) * 255.0))
+   def b = int((clamp01(float(f.get(2, 1.0))) * 255.0))
+   def alpha_mode = has_info ? str.upper(str.strip(to_str(info.get("alpha_mode", "OPAQUE")))) : "OPAQUE"
+   def uses_alpha_factor = alpha_mode == "BLEND" || alpha_mode == "MASK"
+   def alpha_mode_code = shr._gltf_alpha_mode_code(alpha_mode)
+   def alpha_cutoff_u8 = band(int((clamp01(has_info ? float(info.get("alpha_cutoff", 0.5)) : 0.5) * 255.0)), 255)
+   def occ_strength_u8 = band(int((clamp01(has_info ? float(info.get("occlusion_strength", 1.0)) : 1.0) * 255.0)), 255)
+   def double_sided = has_info ? info.get("double_sided", false) : false
+   def a = uses_alpha_factor ? int((clamp01(float(f.get(3, 1.0))) * 255.0)) : 255
+   def packed_color = bor(bor(r, bshl(g_val, 8)), bor(bshl(b, 16), bshl(a, 24)))
+   mut metallic_u8 = band(int((clamp01(has_info ? float(info.get("metallic_factor", 1.0)) : 1.0) * 255.0)), 255)
+   def rough_u8 = band(int((clamp01(has_info ? float(info.get("roughness_factor", 1.0)) : 1.0) * 255.0)), 255)
+   if has_info && info.get("specular_glossiness", false) { metallic_u8 = 0 }
+   def mr_tex_id = has_tex ? int(texrec_uv.get("metallic_roughness", -1)) : -1
+   def mr_uv_set = has_info ? int(info.get("metallic_roughness_texcoord", 0)) : 0
+   mut mr_tid = 0
+   if mr_tex_id >= 0 { mr_tid = band(mr_tex_id + 1, 0x7fff) }
+   mut mr_word = mr_tid
+   if mr_uv_set != 0 { mr_word = bor(mr_word, 0x8000) }
+   def material_word = _pack_material_word(metallic_u8, rough_u8, mr_word)
+   mut prefix = "base_color"
+   def has_base = (has_tex && (int(texrec_uv.get("base", -1)) >= 0 || int(texrec_uv.get("base_color", -1)) >= 0)) || (has_info && to_str(info.get("base_color_uri", "")) != "")
+   if !has_base {
+      def has_emissive = (has_tex && int(texrec_uv.get("emissive", -1)) >= 0) || (has_info && to_str(info.get("emissive_uri", "")) != "")
+      if has_emissive { prefix = "emissive" } else {
+         def has_normal = (has_tex && int(texrec_uv.get("normal", -1)) >= 0) || (has_info && to_str(info.get("normal_uri", "")) != "")
+         if has_normal { prefix = "normal" } else {
+            def has_mr = (has_tex && int(texrec_uv.get("metallic_roughness", -1)) >= 0) || (has_info && to_str(info.get("metallic_roughness_uri", "")) != "")
+            if has_mr { prefix = "metallic_roughness" } else {
+               def has_occ = (has_tex && int(texrec_uv.get("occlusion", -1)) >= 0) || (has_info && to_str(info.get("occlusion_uri", "")) != "")
+               if has_occ { prefix = "occlusion" }
+            }
+         }
+      }
+   }
+   def uv_set = has_info ? int(info.get(prefix + "_texcoord", 0)) : 0
+   def uv_xform = {
+      "offset": has_info ? info.get(prefix + "_uv_offset", [0.0, 0.0]) : [0.0, 0.0],
+      "scale": has_info ? info.get(prefix + "_uv_scale", [1.0, 1.0]) : [1.0, 1.0],
+      "rotation": has_info ? shr._gltf_num_or(info.get(prefix + "_uv_rotation", 0.0), 0.0) : 0.0
+   }
+   def base_uv_xf = shr._gltf_pack_uv_xform_words(info, "base_color")
+   def normal_uv_xf = shr._gltf_pack_uv_xform_words(info, "normal")
+   def mr_uv_xf = shr._gltf_pack_uv_xform_words(info, "metallic_roughness")
+   def occ_uv_xf = shr._gltf_pack_uv_xform_words(info, "occlusion")
+   def emit_uv_xf = shr._gltf_pack_uv_xform_words(info, "emissive")
+   def alpha_base_word = bor(alpha_mode_code, bor(bshl(alpha_cutoff_u8, 8), bshl(occ_strength_u8, 16)))
    {
-      "packed_color": base.get("packed_base"), "material_u32": mr.get("material_word"),
-      "unlit": is_dict(info) ? info.get("unlit", false) : false,
+      "packed_color": packed_color, "material_u32": material_word,
+      "unlit": has_info ? info.get("unlit", false) : false,
       "nocull": double_sided, "double_sided": double_sided,
-      "uv_set": int(uv_props.get(0, 0)), "uv_xform": uv_props.get(1, 0),
-      "emit_uv_set": is_dict(info) ? int(info.get("emissive_texcoord", 0)) : 0,
+      "uv_set": uv_set, "uv_xform": uv_xform,
+      "emit_uv_set": has_info ? int(info.get("emissive_texcoord", 0)) : 0,
       "emissive_u32": _gltf_pack_emissive_word(info),
-      "normal_uv_set": is_dict(info) ? int(info.get("normal_texcoord", 0)) : 0,
-      "mr_uv_set": is_dict(info) ? int(info.get("metallic_roughness_texcoord", 0)) : 0,
+      "normal_uv_set": has_info ? int(info.get("normal_texcoord", 0)) : 0,
+      "mr_uv_set": mr_uv_set,
       "alpha_u32": bor(alpha_base_word, _gltf_pack_alpha_ext_flags(info)),
-      "occlusion_uv_set": is_dict(info) ? int(info.get("occlusion_texcoord", 0)) : 0,
+      "occlusion_uv_set": has_info ? int(info.get("occlusion_texcoord", 0)) : 0,
       "base_uv_xf0": int(base_uv_xf.get(0, 0)), "base_uv_xf1": int(base_uv_xf.get(1, 0)),
       "normal_uv_xf0": int(normal_uv_xf.get(0, 0)), "normal_uv_xf1": int(normal_uv_xf.get(1, 0)),
       "mr_uv_xf0": int(mr_uv_xf.get(0, 0)), "mr_uv_xf1": int(mr_uv_xf.get(1, 0)),
@@ -993,7 +1078,78 @@ fn _gltf_indexed_material_info_record(any info, any texrec_uv) dict {
       "bsdf0_u32": _gltf_pack_bsdf0(info), "bsdf1_u32": _gltf_pack_bsdf1(info),
       "bsdf2_u32": _gltf_pack_bsdf2(info), "bsdf3_u32": _gltf_pack_bsdf3(info),
       "bsdf4_u32": _gltf_pack_bsdf4(info), "bsdf5_u32": _gltf_pack_bsdf5(info),
-      "ext2_tex_word": int(info.get("ext2_tex_word", 0x80000000))
+      "ext2_tex_word": int(has_info ? info.get("ext2_tex_word", 0x80000000) : 0x80000000)
+   }
+}
+
+fn _gltf_indexed_material_texrec_record(dict texrec, any info) dict {
+   def bool has_info = is_dict(info)
+   def double_sided = has_info ? info.get("double_sided", false) : false
+   mut prefix = "base_color"
+   def has_base = int(texrec.get("base", -1)) >= 0 || int(texrec.get("base_color", -1)) >= 0 || (has_info && to_str(info.get("base_color_uri", "")) != "")
+   if !has_base {
+      def has_emissive = int(texrec.get("emissive", -1)) >= 0 || (has_info && to_str(info.get("emissive_uri", "")) != "")
+      if has_emissive { prefix = "emissive" } else {
+         def has_normal = int(texrec.get("normal", -1)) >= 0 || (has_info && to_str(info.get("normal_uri", "")) != "")
+         if has_normal { prefix = "normal" } else {
+            def has_mr = int(texrec.get("metallic_roughness", -1)) >= 0 || (has_info && to_str(info.get("metallic_roughness_uri", "")) != "")
+            if has_mr { prefix = "metallic_roughness" } else {
+               def has_occ = int(texrec.get("occlusion", -1)) >= 0 || (has_info && to_str(info.get("occlusion_uri", "")) != "")
+               if has_occ { prefix = "occlusion" }
+            }
+         }
+      }
+   }
+   def uv_set = has_info ? int(info.get(prefix + "_texcoord", 0)) : 0
+   def uv_xform = {
+      "offset": has_info ? info.get(prefix + "_uv_offset", [0.0, 0.0]) : [0.0, 0.0],
+      "scale": has_info ? info.get(prefix + "_uv_scale", [1.0, 1.0]) : [1.0, 1.0],
+      "rotation": has_info ? shr._gltf_num_or(info.get(prefix + "_uv_rotation", 0.0), 0.0) : 0.0
+   }
+   mut metallic_u8 = band(int((clamp01(has_info ? float(info.get("metallic_factor", 1.0)) : 1.0) * 255.0)), 255)
+   def rough_u8 = band(int((clamp01(has_info ? float(info.get("roughness_factor", 1.0)) : 1.0) * 255.0)), 255)
+   if has_info && info.get("specular_glossiness", false) { metallic_u8 = 0 }
+   def mr_tex_id = int(texrec.get("metallic_roughness", -1))
+   def mr_uv_set = has_info ? int(info.get("metallic_roughness_texcoord", 0)) : 0
+   mut mr_tid = 0
+   if mr_tex_id >= 0 { mr_tid = band(mr_tex_id + 1, 0x7fff) }
+   mut mr_word = mr_tid
+   if mr_uv_set != 0 { mr_word = bor(mr_word, 0x8000) }
+   def material_word = _pack_material_word(metallic_u8, rough_u8, mr_word)
+   mut bsdf0 = int(texrec.get("bsdf0_u32", 0))
+   if bsdf0 == 0 { bsdf0 = _gltf_pack_bsdf0(info) }
+   mut bsdf1 = int(texrec.get("bsdf1_u32", 0))
+   if bsdf1 == 0 { bsdf1 = _gltf_pack_bsdf1(info) }
+   mut bsdf2 = int(texrec.get("bsdf2_u32", 0))
+   if bsdf2 == 0 { bsdf2 = _gltf_pack_bsdf2(info) }
+   mut bsdf3 = int(texrec.get("bsdf3_u32", 0))
+   if bsdf3 == 0 { bsdf3 = _gltf_pack_bsdf3(info) }
+   mut bsdf4 = int(texrec.get("bsdf4_u32", 0))
+   if bsdf4 == 0 { bsdf4 = _gltf_pack_bsdf4(info) }
+   mut bsdf5 = int(texrec.get("bsdf5_u32", 0))
+   if bsdf5 == 0 { bsdf5 = _gltf_pack_bsdf5(info) }
+   mut ext2 = int(texrec.get("ext2_tex_word", 0x80000000))
+   if ext2 == 0x80000000 { ext2 = int(has_info ? info.get("ext2_tex_word", 0x80000000) : 0x80000000) }
+   {
+      "packed_color": int(texrec.get("base_color_u32", 0xffffffff)), "material_u32": material_word,
+      "unlit": has_info ? info.get("unlit", false) : false,
+      "nocull": double_sided, "double_sided": double_sided,
+      "uv_set": uv_set, "uv_xform": uv_xform,
+      "emit_uv_set": int(texrec.get("emissive_uv_set", 0)),
+      "emissive_u32": int(texrec.get("emissive_u32", 0)),
+      "normal_uv_set": int(texrec.get("normal_uv_set", 0)),
+      "mr_uv_set": int(texrec.get("metallic_roughness_uv_set", mr_uv_set)),
+      "alpha_u32": int(texrec.get("alpha_u32", 0)),
+      "occlusion_uv_set": int(texrec.get("occlusion_uv_set", 0)),
+      "base_uv_xf0": int(texrec.get("base_uv_xf0", 0)), "base_uv_xf1": int(texrec.get("base_uv_xf1", 0)),
+      "normal_uv_xf0": int(texrec.get("normal_uv_xf0", 0)), "normal_uv_xf1": int(texrec.get("normal_uv_xf1", 0)),
+      "mr_uv_xf0": int(texrec.get("mr_uv_xf0", 0)), "mr_uv_xf1": int(texrec.get("mr_uv_xf1", 0)),
+      "occlusion_uv_xf0": int(texrec.get("occlusion_uv_xf0", 0)), "occlusion_uv_xf1": int(texrec.get("occlusion_uv_xf1", 0)),
+      "emissive_uv_xf0": int(texrec.get("emissive_uv_xf0", 0)), "emissive_uv_xf1": int(texrec.get("emissive_uv_xf1", 0)),
+      "bsdf0_u32": bsdf0, "bsdf1_u32": bsdf1,
+      "bsdf2_u32": bsdf2, "bsdf3_u32": bsdf3,
+      "bsdf4_u32": bsdf4, "bsdf5_u32": bsdf5,
+      "ext2_tex_word": ext2
    }
 }
 
@@ -1012,8 +1168,14 @@ fn _gltf_indexed_material_records(list mat_infos, any material_tex_ids, int mate
       }
       def info = mat_infos.get(mj)
       def texrec_uv = (mj >= 0 && mj < material_tex_ids_n) ? material_tex_ids.get(mj, 0) : 0
-      def rec = _gltf_indexed_material_info_record(info, texrec_uv)
-      records = records.append(rec)
+      if is_dict(texrec_uv) && texrec_uv.contains("base_color_u32") && texrec_uv.contains("normal_tex_word") &&
+      texrec_uv.contains("bsdf0_u32") && texrec_uv.contains("base_uv_xf0") && texrec_uv.contains("emissive_uv_xf0") &&
+      texrec_uv.contains("occlusion_uv_xf0") && texrec_uv.contains("metallic_roughness_uv_set") {
+         records = records.append(_gltf_indexed_material_texrec_record(texrec_uv, info))
+      } else {
+         def rec = _gltf_indexed_material_info_record(info, texrec_uv)
+         records = records.append(rec)
+      }
       mj += 1
    }
    records
@@ -1063,15 +1225,32 @@ fn _gltf_indexed_part_material_defaults(int packed_color) dict {
 
 fn _gltf_indexed_part_material_apply_record(dict st, any mat_state) dict {
    if !is_dict(mat_state) { return st }
-   st = _gltf_indexed_copy_i32_fields(st, mat_state, [
-         ["prim_packed_color", "packed_color"], ["material_u32"], ["normal_uv_set"],
-         ["emissive_uv_set", "emit_uv_set"], ["emissive_u32"], ["met_rough_uv_set", "mr_uv_set"],
-         ["alpha_u32"], ["occlusion_uv_set"], ["base_uv_xf0"], ["base_uv_xf1"],
-         ["normal_uv_xf0"], ["normal_uv_xf1"], ["mr_uv_xf0"], ["mr_uv_xf1"],
-         ["occlusion_uv_xf0"], ["occlusion_uv_xf1"], ["emissive_uv_xf0"], ["emissive_uv_xf1"],
-         ["bsdf0_u32"], ["bsdf1_u32"], ["bsdf2_u32"], ["bsdf3_u32"], ["bsdf4_u32"], ["bsdf5_u32"],
-         ["ext2_tex_word"], ["uv_set"],
-      ])
+   st["prim_packed_color"] = int(mat_state.get("packed_color", st.get("prim_packed_color", 0)))
+   st["material_u32"] = int(mat_state.get("material_u32", st.get("material_u32", 0)))
+   st["normal_uv_set"] = int(mat_state.get("normal_uv_set", st.get("normal_uv_set", 0)))
+   st["emissive_uv_set"] = int(mat_state.get("emit_uv_set", st.get("emissive_uv_set", 0)))
+   st["emissive_u32"] = int(mat_state.get("emissive_u32", st.get("emissive_u32", 0)))
+   st["met_rough_uv_set"] = int(mat_state.get("mr_uv_set", st.get("met_rough_uv_set", 0)))
+   st["alpha_u32"] = int(mat_state.get("alpha_u32", st.get("alpha_u32", 0)))
+   st["occlusion_uv_set"] = int(mat_state.get("occlusion_uv_set", st.get("occlusion_uv_set", 0)))
+   st["base_uv_xf0"] = int(mat_state.get("base_uv_xf0", st.get("base_uv_xf0", 0)))
+   st["base_uv_xf1"] = int(mat_state.get("base_uv_xf1", st.get("base_uv_xf1", 0)))
+   st["normal_uv_xf0"] = int(mat_state.get("normal_uv_xf0", st.get("normal_uv_xf0", 0)))
+   st["normal_uv_xf1"] = int(mat_state.get("normal_uv_xf1", st.get("normal_uv_xf1", 0)))
+   st["mr_uv_xf0"] = int(mat_state.get("mr_uv_xf0", st.get("mr_uv_xf0", 0)))
+   st["mr_uv_xf1"] = int(mat_state.get("mr_uv_xf1", st.get("mr_uv_xf1", 0)))
+   st["occlusion_uv_xf0"] = int(mat_state.get("occlusion_uv_xf0", st.get("occlusion_uv_xf0", 0)))
+   st["occlusion_uv_xf1"] = int(mat_state.get("occlusion_uv_xf1", st.get("occlusion_uv_xf1", 0)))
+   st["emissive_uv_xf0"] = int(mat_state.get("emissive_uv_xf0", st.get("emissive_uv_xf0", 0)))
+   st["emissive_uv_xf1"] = int(mat_state.get("emissive_uv_xf1", st.get("emissive_uv_xf1", 0)))
+   st["bsdf0_u32"] = int(mat_state.get("bsdf0_u32", st.get("bsdf0_u32", 0)))
+   st["bsdf1_u32"] = int(mat_state.get("bsdf1_u32", st.get("bsdf1_u32", 0)))
+   st["bsdf2_u32"] = int(mat_state.get("bsdf2_u32", st.get("bsdf2_u32", 0)))
+   st["bsdf3_u32"] = int(mat_state.get("bsdf3_u32", st.get("bsdf3_u32", 0)))
+   st["bsdf4_u32"] = int(mat_state.get("bsdf4_u32", st.get("bsdf4_u32", 0)))
+   st["bsdf5_u32"] = int(mat_state.get("bsdf5_u32", st.get("bsdf5_u32", 0)))
+   st["ext2_tex_word"] = int(mat_state.get("ext2_tex_word", st.get("ext2_tex_word", 0)))
+   st["uv_set"] = int(mat_state.get("uv_set", st.get("uv_set", 0)))
    st["is_unlit"] = mat_state.get("unlit", false)
    st["is_nocull"] = mat_state.get("nocull", false)
    st["is_double_sided"] = mat_state.get("double_sided", false)
@@ -1080,16 +1259,34 @@ fn _gltf_indexed_part_material_apply_record(dict st, any mat_state) dict {
 }
 
 fn _gltf_indexed_part_material_apply_texrec(dict st, dict texrec) dict {
-   st = _gltf_indexed_copy_i32_fields(st, texrec, [
-         ["prim_packed_color", "base_color_u32"], ["normal_tex_id", "normal"], ["normal_tex_word"],
-         ["emissive_tex_id", "emissive"], ["emissive_u32"], ["occlusion_tex_id", "occlusion"],
-         ["emissive_uv_set"], ["normal_uv_set"], ["met_rough_uv_set", "metallic_roughness_uv_set"],
-         ["occlusion_uv_set"], ["alpha_u32"], ["base_uv_xf0"], ["base_uv_xf1"],
-         ["normal_uv_xf0"], ["normal_uv_xf1"], ["mr_uv_xf0"], ["mr_uv_xf1"],
-         ["occlusion_uv_xf0"], ["occlusion_uv_xf1"], ["emissive_uv_xf0"], ["emissive_uv_xf1"],
-      ])
+   st["prim_packed_color"] = int(texrec.get("base_color_u32", st.get("prim_packed_color", 0)))
+   st["normal_tex_id"] = int(texrec.get("normal", st.get("normal_tex_id", -1)))
+   st["normal_tex_word"] = int(texrec.get("normal_tex_word", st.get("normal_tex_word", 0)))
+   st["emissive_tex_id"] = int(texrec.get("emissive", st.get("emissive_tex_id", -1)))
+   st["emissive_u32"] = int(texrec.get("emissive_u32", st.get("emissive_u32", 0)))
+   st["occlusion_tex_id"] = int(texrec.get("occlusion", st.get("occlusion_tex_id", -1)))
+   st["emissive_uv_set"] = int(texrec.get("emissive_uv_set", st.get("emissive_uv_set", 0)))
+   st["normal_uv_set"] = int(texrec.get("normal_uv_set", st.get("normal_uv_set", 0)))
+   st["met_rough_uv_set"] = int(texrec.get("metallic_roughness_uv_set", st.get("met_rough_uv_set", 0)))
+   st["occlusion_uv_set"] = int(texrec.get("occlusion_uv_set", st.get("occlusion_uv_set", 0)))
+   st["alpha_u32"] = int(texrec.get("alpha_u32", st.get("alpha_u32", 0)))
+   st["base_uv_xf0"] = int(texrec.get("base_uv_xf0", st.get("base_uv_xf0", 0)))
+   st["base_uv_xf1"] = int(texrec.get("base_uv_xf1", st.get("base_uv_xf1", 0)))
+   st["normal_uv_xf0"] = int(texrec.get("normal_uv_xf0", st.get("normal_uv_xf0", 0)))
+   st["normal_uv_xf1"] = int(texrec.get("normal_uv_xf1", st.get("normal_uv_xf1", 0)))
+   st["mr_uv_xf0"] = int(texrec.get("mr_uv_xf0", st.get("mr_uv_xf0", 0)))
+   st["mr_uv_xf1"] = int(texrec.get("mr_uv_xf1", st.get("mr_uv_xf1", 0)))
+   st["occlusion_uv_xf0"] = int(texrec.get("occlusion_uv_xf0", st.get("occlusion_uv_xf0", 0)))
+   st["occlusion_uv_xf1"] = int(texrec.get("occlusion_uv_xf1", st.get("occlusion_uv_xf1", 0)))
+   st["emissive_uv_xf0"] = int(texrec.get("emissive_uv_xf0", st.get("emissive_uv_xf0", 0)))
+   st["emissive_uv_xf1"] = int(texrec.get("emissive_uv_xf1", st.get("emissive_uv_xf1", 0)))
    st["tex_id"] = int(texrec.get("base_color", texrec.get("base", st.get("tex_id", -1))))
-   st = _gltf_keep_indexed_bsdf_fields(st, texrec)
+   st["bsdf0_u32"] = _gltf_keep_bsdf_record_value(int(texrec.get("bsdf0_u32", 0)), int(st.get("bsdf0_u32", 0)))
+   st["bsdf1_u32"] = _gltf_keep_bsdf_record_value(int(texrec.get("bsdf1_u32", 0)), int(st.get("bsdf1_u32", 0)))
+   st["bsdf2_u32"] = _gltf_keep_bsdf_record_value(int(texrec.get("bsdf2_u32", 0)), int(st.get("bsdf2_u32", 0)))
+   st["bsdf3_u32"] = _gltf_keep_bsdf_record_value(int(texrec.get("bsdf3_u32", 0)), int(st.get("bsdf3_u32", 0)))
+   st["bsdf4_u32"] = _gltf_keep_bsdf_record_value(int(texrec.get("bsdf4_u32", 0)), int(st.get("bsdf4_u32", 0)))
+   st["bsdf5_u32"] = _gltf_keep_bsdf_record_value(int(texrec.get("bsdf5_u32", 0)), int(st.get("bsdf5_u32", 0)))
    st["ext2_tex_word"] = _gltf_keep_ext2_record_value(int(texrec.get("ext2_tex_word", 0x80000000)), int(st.get("ext2_tex_word", 0x80000000)))
    st["prim_vc_mode"] = bor(int(st.get("prim_vc_mode", 0)), int(texrec.get("vc_mode", 0)))
    mut tex_material_u32 = int(texrec.get("material_u32", st.get("material_u32", 0x0000ff00)))
@@ -1135,9 +1332,16 @@ fn _gltf_indexed_part_material_force_uv0(dict st) dict {
 
 fn _gltf_indexed_prim_material_state(
    any material_tex_ids, int material_tex_ids_n, list mat_records, int packed_color,
-   dict meta
+   dict meta, any state_cache=0
 ) dict {
    def mat_idx = int(meta.get("mat_idx", 0))
+   def has_uv1 = int(meta.get("uv1_cnt", 0)) > 0
+   def vc_on = !common.env_falsey("NY_GLTF_VERTEX_COLORS") && int(meta.get("c_acc_idx", -1)) >= 0 && int(meta.get("c_cnt", 0)) > 0
+   def cache_key = mat_idx * 4 + (has_uv1 ? 2 : 0) + (vc_on ? 1 : 0)
+   if is_dict(state_cache) {
+      def cached_state = state_cache.get(cache_key, 0)
+      if is_dict(cached_state) { return cached_state }
+   }
    def mat_record = (mat_idx >= 0 && mat_idx < mat_records.len) ? mat_records.get(mat_idx, 0) : 0
    mut material_state = _gltf_indexed_part_material_apply_record(_gltf_indexed_part_material_defaults(packed_color), mat_record)
    if mat_idx >= 0 && mat_idx < material_tex_ids_n {
@@ -1148,16 +1352,14 @@ fn _gltf_indexed_prim_material_state(
          material_state["tex_id"] = int(texrec)
       }
    }
-   def has_uv1 = int(meta.get("uv1_cnt", 0)) > 0
    if !has_uv1 { material_state = _gltf_indexed_part_material_force_uv0(material_state) }
    if !has_uv1 && int(material_state.get("uv_set", 0)) != 0 { material_state["uv_set"] = 0 }
    ;; glTF COLOR_0 is part of the PBR base-color equation and must be
    ;; multiplied by the material base color/texture by default.  Keep an escape
    ;; hatch for diagnostics with NY_GLTF_VERTEX_COLORS=0, but do not require an
    ;; opt-in env var for conformance samples such as VertexColorTest.
-   if !common.env_falsey("NY_GLTF_VERTEX_COLORS") && int(meta.get("c_acc_idx", -1)) >= 0 && int(meta.get("c_cnt", 0)) > 0 {
-      material_state["prim_vc_mode"] = bor(int(material_state.get("prim_vc_mode", 0)), 4)
-   }
+   if vc_on { material_state["prim_vc_mode"] = bor(int(material_state.get("prim_vc_mode", 0)), 4) }
+   if is_dict(state_cache) { state_cache[cache_key] = material_state }
    material_state
 }
 
@@ -1187,11 +1389,30 @@ fn _gltf_indexed_default_color(any gltf_data) int {
 fn _gltf_indexed_material_record_setup(any gltf_data, any material_tex_ids, int mesh_limit) list {
    def material_tex_ids_n = is_list(material_tex_ids) ? material_tex_ids.len : 0
    def fast_core_input_records = material_tex_ids_n > 0 && is_dict(material_tex_ids.get(0, 0)) && bool(material_tex_ids.get(0, 0).get("fast_core_pbr", false))
+   if fast_core_input_records {
+      mut all_fast = true
+      mut afi = 0
+      while afi < material_tex_ids_n {
+         def t = material_tex_ids.get(afi, 0)
+         if !(is_dict(t) && bool(t.get("fast_core_pbr", false))) { all_fast = false break }
+         afi += 1
+      }
+      if all_fast {
+         mut records = list(material_tex_ids_n)
+         mut mj = 0
+         while mj < material_tex_ids_n {
+            records[mj] = _gltf_indexed_material_fast_record(material_tex_ids.get(mj, 0), 0)
+            mj += 1
+         }
+         return [material_tex_ids_n, records]
+      }
+   }
    def limited_mat_infos = gltf_data.get("__material_infos_limited", 0)
    def mat_infos = is_list(limited_mat_infos) ? limited_mat_infos : gltf_material_infos_limited(gltf_data, mesh_limit)
    def mat_count_pre = fast_core_input_records ? material_tex_ids_n : mat_infos.len
    def use_fast_core_records = fast_core_input_records && material_tex_ids_n == mat_count_pre
-   [material_tex_ids_n, _gltf_indexed_material_records(mat_infos, material_tex_ids, material_tex_ids_n, mat_count_pre, use_fast_core_records)]
+   def recs = _gltf_indexed_material_records(mat_infos, material_tex_ids, material_tex_ids_n, mat_count_pre, use_fast_core_records)
+   [material_tex_ids_n, recs]
 }
 
 fn _gltf_has_uri(any info, str slot_key) bool { to_str(info.get(slot_key + "_uri", "")) != "" }

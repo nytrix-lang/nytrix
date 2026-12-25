@@ -1,0 +1,25 @@
+shape global_container_def_evaluates_once {
+  family "runtime/execution"
+  generator "embedded"
+  features ["ny", "test"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "GLOBAL-CONTAINER-OK"
+  source ny <<'NY'
+use core
+mut int calls=0
+fn make(int n) dict { calls+=1 return {"n":n} }
+fn row(int n) list { calls+=1 return [n,n+1] }
+def data=make(3)
+def dict typed=make(4)
+def cells=row(7)
+fn read() int { return int(data["n"])+int(typed["n"])+int(cells[1]) }
+fn bump() { data["n"]=int(data["n"])+1 }
+assert(read()==15 && read()==15,"values")
+bump()
+assert(read()==16,"every reader shares one object")
+assert(calls==3,"each initializer runs once")
+print("GLOBAL-CONTAINER-OK")
+NY
+}

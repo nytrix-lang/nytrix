@@ -1,13 +1,105 @@
 ;; Owned local-space f32 signed-distance grids. Cache lifetime belongs to
 ;; the world. The triangle tree may be disposed after baking.
+;;
+;; Baked grids are also kept on disk (cache_dir()/sdf/<version>/), named by
+;; the same key as the in-memory cache (resolution and a hash of the
+;; triangles). The version digests this file and narrowphase.ny (size and
+;; mtime; the executable when no sources are on disk) with CACHE_EDITION,
+;; so changing the bake regenerates and older versions are removed. At most
+;; DISK_LIMIT grids are stored. NYTRIX_SDF_CACHE=0 turns it off.
 module core.math.physics.sdf(cache, release, bake, sample, gradient, spacing, surface_count, surface)
 use core
+use core.os (file_read,file_write,file_rename,file_remove)
+use core.os.path as path
+use core.os.fs as fs
+use core.os.sys as sys
+use core.math.hash as digest
+use core.common as common
 use core.tbuf (f32buf_load)
 use core.math (sqrt)
 use core.math.physics.bvh (read_f,write_f,BVH_ROOT,stride,face,triangle,face_count,low,high)
 use core.math.physics.narrowphase (closest)
 
 fn cache() dict { dict(16) }
+
+;; Raise when grids change without either source file changing.
+def int CACHE_EDITION=1
+def int DISK_LIMIT=2000
+mut str _disk_dir=""
+mut int _disk_room=0
+
+fn _stamp(str file) str {
+   #linux {
+      def ptr info=malloc(256)
+      if !info { return "" }
+      defer { free(info) }
+      mut number=332
+      #aarch64 { number=291 } #endif
+      if sys.syscall(number,-100,file,0,2047,info)!=0 { return "" }
+      return to_str(load64_i(info,40))+"."+to_str(load64_i(info,112))+"."+to_str(load32(info,120))
+   }
+   #endif
+   ""
+}
+
+fn _disk() str {
+   "This version's grid folder, made on first use; empty when off."
+   if _disk_dir!="" { return _disk_dir=="-" ? "" : _disk_dir }
+   _disk_dir="-"
+   if common.env_falsey("NYTRIX_SDF_CACHE") { return "" }
+   def str a=path.resolve_repo_asset("core/math/physics/sdf.ny")
+   def str b=path.resolve_repo_asset("core/math/physics/narrowphase.ny")
+   def str stamp=a.len>0 && b.len>0 ? _stamp(a)+"|"+_stamp(b) : "exe="+_stamp("/proc/self/exe")
+   if stamp=="|" || stamp=="exe=" { return "" }
+   def str key=digest.sha256_hex("sdf-"+to_str(CACHE_EDITION)+"|"+stamp)[0:16]
+   def str top=path.join(path.cache_dir(),"sdf")
+   if !fs.is_dir(top) { _=fs.make_dir(top) }
+   def str dir=path.join(top,key)
+   if !fs.is_dir(dir) {
+      ;; A new version: drop the grids of older ones.
+      for name in fs.list_dir(top) {
+         def str old=path.join(top,to_str(name))
+         if !fs.is_dir(old) { continue }
+         for f in fs.list_dir(old) { _=file_remove(path.join(old,to_str(f))) }
+         _=fs.remove_dir(old)
+      }
+      _=fs.make_dir(dir)
+   }
+   if !fs.is_dir(dir) { return "" }
+   _disk_room=DISK_LIMIT-fs.list_dir(dir).len
+   _disk_dir=dir
+   dir
+}
+
+fn _load(str key,int total) ptr {
+   def str dir=_disk()
+   if dir=="" { return 0 }
+   match file_read(path.join(dir,key+".grid")) {
+      ok(data) -> {
+         if data.len!=total { return 0 }
+         def ptr g=malloc(total)
+         if !g { return 0 }
+         memcpy(g,data,total)
+         return g
+      }
+      err(e) -> { _=e }
+   }
+   0
+}
+
+fn _save(str key,ptr g,int total) {
+   def str dir=_disk()
+   if dir=="" || _disk_room<=0 { return }
+   _disk_room-=1
+   def str file=path.join(dir,key+".grid"),part=file+".part"
+   mut b=bytes(total)
+   memcpy(b,g,total)
+   match file_write(part,b) {
+      ok(k) -> { if int(k)!=total { _=file_remove(part) return } }
+      err(e) -> { _=e return }
+   }
+   match file_rename(part,file) { ok(z) -> { _=z } err(e) -> { _=e _=file_remove(part) } }
+}
 
 fn release(dict fields) {
    "Release every field once. Reuse an empty cache in the next world."
@@ -90,7 +182,10 @@ fn bake(dict fields,ptr p,int resolution=36) ptr {
    def found=fields.get(key,0)
    if found { return found }
    def size=n*n*n
-   def g=malloc(64+4*(2+size+3*face_count(p)))
+   def int total=64+4*(2+size+3*face_count(p))
+   def ptr kept=_load(key,total)
+   if kept { fields[key]=kept return kept }
+   def g=malloc(total)
    if !g { return 0 }
    def q=malloc(256)
    if !q { free(g) return 0 }
@@ -133,6 +228,7 @@ fn bake(dict fields,ptr p,int resolution=36) ptr {
    }
    free(q)
    fields[key]=g
+   _save(key,g,total)
    g
 }
 

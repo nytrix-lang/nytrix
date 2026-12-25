@@ -2411,7 +2411,9 @@ static bool ny_target_in_bare_core_surface(const char *target) {
        ++mi) {
     const char *mod = k_core_bare_surface_modules[mi];
     size_t n = strlen(mod);
-    /* The symbol's own module must be the surface module (no deeper path). */
+    /*
+     * The symbol's own module must be the surface module (no deeper path).
+     */
     if (strncmp(target, mod, n) == 0 && target[n] == '.' &&
         !strchr(target + n + 1, '.'))
       return true;
@@ -2431,8 +2433,10 @@ static void ny_add_explicit_import_alias_from_full(codegen_t *cg,
                                                    const char *used_module,
                                                    const char *full_name) {
   const char *leaf = ny_name_leaf(full_name);
-  /* Only symbols the used module defines itself take priority; re-exported
-   * children keep the weak first-wins rule. */
+  /*
+   * Only symbols the used module defines itself take priority; re-exported
+   * children keep the weak first-wins rule.
+   */
   size_t used_len = used_module ? strlen(used_module) : 0;
   bool own_module = leaf && used_len && leaf > full_name + 1 &&
                     (size_t)(leaf - full_name - 1) == used_len &&
@@ -2455,7 +2459,6 @@ static void ny_add_explicit_import_alias_from_full(codegen_t *cg,
   }
   ny_add_import_aliases_from_full_scoped_weak(cg, user_use, full_name);
 }
-
 
 void process_default_core_imports(codegen_t *cg) {
   if (!cg)

@@ -10,13 +10,19 @@ shape byte_exact_substrings_and_h1_framing {
   source ny <<'NY'
 use core
 use core.str (_substr)
-use core.os.net.h1 (h1_response_new, h1_response_feed)
+use core.os.net.h1 (h1_response_new, h1_response_feed, h1_chunked_new)
 
 ;; `slice` on a str counts UTF-8 code points while find/load8/.len count
 ;; bytes; wire parsers now use the byte-exact _substr.
 def word = "héllo"
 assert(word.len == 6 && _substr(word, 0, 3).len == 3 && _substr(word, 1, 3) == "é", "byte offsets")
 assert(_substr("hello", 1, 4) == "ell" && _substr("abc", 2, 9) == "c" && _substr("abc", 3, 1) == "", "clamping")
+
+assert(!h1_chunked_new(-1).get("ok",true), "negative chunked body limit is rejected")
+assert(!h1_chunked_new(67108865).get("ok",true), "chunked body limit cannot exceed the global cap")
+assert(!h1_response_new("GET",65537,1000).get("ok",true), "HTTP response header limit cannot exceed the global cap")
+assert(!h1_response_new("GET",65536,67108865).get("ok",true), "HTTP response body limit cannot exceed the global cap")
+assert(h1_response_new("GET",65536,67108864).get("ok",false), "global HTTP response caps remain accepted")
 
 ;; A chunk spanning two feeds used to be duplicated (the decoder buffer was
 ;; fed twice), which broke chunked responses from real servers.

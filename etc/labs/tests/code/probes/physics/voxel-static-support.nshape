@@ -1,0 +1,74 @@
+shape voxel-static-support {
+  ci optional
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 120
+  expect compile_and_run
+  expect_message "VOXEL-STATIC-SUPPORT-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.storage as st
+use core.math.physics.solver as solver
+use core.math.physics.voxel as vox
+use core.math.physics.bvh as bvh
+use core.math.physics.bvh (read_f)
+
+fn floor_mesh(f64 left,f64 right) ptr {
+   def ptr tree=bvh.create(2)
+   assert(tree!=0,"floor allocation")
+   assert(bvh.add(tree,left,0.0,-2.0,right,0.0,2.0,right,0.0,-2.0),"floor first triangle")
+   assert(bvh.add(tree,left,0.0,-2.0,left,0.0,2.0,right,0.0,2.0),"floor second triangle")
+   assert(bvh.build(tree),"floor BVH")
+   tree
+}
+def ptr cells=zalloc(5),scratch=vox.create(16)
+assert(cells && scratch,"voxel scratch")
+store8(cells,1,0)
+def ptr floor=floor_mesh(-2.0,2.0)
+def ptr centred=st.create(16,floor)
+assert(vox.spawn(centred,scratch,cells,5,1,1,1,0.05,0.001,-0.03,0.2)==1,"centred cube")
+def int cube=vox.component_handle(scratch,0)
+for i in range(180) { assert(solver.step(centred),"centred floor tick") }
+def int c=st.resolve(centred,cube)
+assert(abs(read_f(centred,c)-0.15)<0.001 && abs(read_f(centred,c+2)-0.07)<0.001,"seam does not push centred cube")
+assert(abs(read_f(centred,c+1)-0.1)<0.004,"centred cube rests on actual floor")
+assert(abs(read_f(centred,c+23))+abs(read_f(centred,c+24))+abs(read_f(centred,c+25))<0.002,"centred support has no spurious torque")
+st.destroy(centred)
+
+;; Sphere and vertical capsule still use their established static path.
+def ptr round=st.create(8,floor)
+def int sphere=st.add_body(round,st.DYNAMIC,st.SPHERE,-0.7,1.0,0.0,0.1,0.1,0.1)
+def int capsule=st.add_body(round,st.DYNAMIC,st.CAPSULE,0.7,1.0,0.0,0.1,0.4,0.1)
+for i in range(150) { assert(solver.step(round),"round static contact tick") }
+assert(abs(read_f(round,st.resolve(round,sphere)+1)-0.1)<0.01,"sphere static contact unchanged")
+assert(abs(read_f(round,st.resolve(round,capsule)+1)-0.4)<0.01,"capsule static contact unchanged")
+st.destroy(round)
+bvh.destroy(floor)
+
+;; The load axis is ten centimetres past the actual bank. No release force
+;; or artificial initial angular velocity is applied to this cantilever.
+memset(cells,1,5)
+def ptr bank=floor_mesh(-2.0,0.0),base=bvh.create(1)
+assert(bvh.attach(base,bank),"borrowed bank attachment")
+def ptr overhang=st.create(16,base)
+assert(vox.spawn(overhang,scratch,cells,5,5,1,1,-0.4,0.001,-0.1,0.2)==1,"overhanging compound")
+def int root=vox.component_handle(scratch,0),tip=vox.cell_handle(overhang,root,4,0,0)
+def f64 start=read_f(overhang,st.resolve(overhang,tip)+1)
+def int allocations=__runtime_alloc_count()
+mut int tick=0
+while tick<120 { assert(solver.step(overhang),"cantilever tick") tick+=1 }
+assert(__runtime_alloc_count()==allocations,"static voxel contact path allocates nothing")
+def int row=st.resolve(overhang,root)
+assert(abs(read_f(overhang,row+25))>0.05,"bank contact produces actual angular response")
+assert(read_f(overhang,st.resolve(overhang,tip)+1)<start-0.1,"unsupported tip falls")
+st.destroy(overhang)
+_=bvh.attach(base,0)
+bvh.destroy(base) bvh.destroy(bank)
+vox.release(scratch) free(cells)
+print("VOXEL-STATIC-SUPPORT-OK")
+NY
+}

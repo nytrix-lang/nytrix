@@ -20,6 +20,7 @@ def SHADER_BACKEND_VK450 = "vkglsl450"
 def SHADER_BACKEND_GL120 = "glsl120"
 def SHADER_BACKEND_GL330 = "glsl330"
 def SHADER_BACKEND_GLES300 = "glsl300es"
+
 mut str _stage_cache_path = ""
 mut str _stage_cache_val = ""
 
@@ -72,30 +73,30 @@ fn preview_program(str source) list {
       body=join(lines,"\n")
    }
    def fragment="""#version 450
-   #extension GL_EXT_nonuniform_qualifier : require
-   layout(location=0) in vec2 previewUV ;
-   layout(location=0) out vec4 previewColor ;
-   layout(push_constant) uniform Preview {
-   layout(offset=64) vec3 resolution ;
-   float clockTime ;
-   vec2 controls ;
-   uint channel ;
-   uint alphaOnly ;
-   } preview ;
-   layout(set=0,binding=0) uniform sampler2D previewImages[1024] ;
-   #define iResolution preview.resolution
-   #define iTime preview.clockTime
-   #define iControls preview.controls
-   #define iChannel0 previewImages[nonuniformEXT(preview.channel)]
-   #line 1
-   """ + body + """
-   void main() {
-   """ + init + """
-   vec4 result = vec4(0.0) ;
-   mainImage(result, vec2(previewUV.x, 1.0-previewUV.y)*iResolution.xy) ;
-   previewColor = preview.alphaOnly != 0u ? vec4(vec3(result.a),1.0) : result ;
-   }
-   """
+#extension GL_EXT_nonuniform_qualifier : require
+layout(location=0) in vec2 previewUV;
+layout(location=0) out vec4 previewColor;
+layout(push_constant) uniform Preview {
+    layout(offset=64) vec3 resolution;
+    float clockTime;
+    vec2 controls;
+    uint channel;
+    uint alphaOnly;
+} preview;
+layout(set=0,binding=0) uniform sampler2D previewImages[1024];
+#define iResolution preview.resolution
+#define iTime preview.clockTime
+#define iControls preview.controls
+#define iChannel0 previewImages[nonuniformEXT(preview.channel)]
+#line 1
+""" + body + """
+void main() {
+""" + init + """
+    vec4 result = vec4(0.0);
+    mainImage(result, vec2(previewUV.x, 1.0-previewUV.y)*iResolution.xy);
+    previewColor = preview.alphaOnly != 0u ? vec4(vec3(result.a),1.0) : result;
+}
+"""
    [fragment,names]
 }
 

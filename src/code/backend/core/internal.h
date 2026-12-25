@@ -94,7 +94,10 @@ typedef struct nyr_writer_impl_t {
  * hostile-input guards, preserving bounded diagnostics without stack tables.
  * Large UI bundles need a wider relocation transport than small fixtures. */
 #define NY_NATIVE_MAX_SYMBOLS 65536u
-#define NY_NATIVE_MAX_RELOCS 1048576u
+/* Whole-program images reach ~1M relocations (the museum game: 816k before
+ * the post-prune inline sweep, over 1M after). Buffers are calloc'd, so the
+ * ceiling costs only the pages a program actually fills. */
+#define NY_NATIVE_MAX_RELOCS 4194304u
 
 bool nyr_put(nyr_writer_t *w, const char *s);
 bool nyr_printf(nyr_writer_t *w, const char *fmt, ...)
@@ -146,6 +149,8 @@ bool nyr_strtab_entry(size_t i, const char **bytes, size_t *len);
 void nyr_consttab_clear(void);
 bool nyr_consttab_add(const char *name, int64_t value);
 bool nyr_consttab_has(const char *name);
+size_t nyr_consttab_count(void);
+bool nyr_consttab_at(size_t index, const char **name, int64_t *value);
 bool nyr_consttab_get(const char *name, int64_t *value);
 bool nyr_consttab_get_tail(const char *name, int64_t *value);
 bool nyr_globaltab_add(const char *name);

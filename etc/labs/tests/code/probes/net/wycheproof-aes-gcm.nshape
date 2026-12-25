@@ -9,7 +9,7 @@ shape wycheproof_aes_gcm_full_vectors {
   source ny <<'NY'
 use core
 use core.math.parse.data.json (json_decode)
-use core.math.cipher.block.mode.gcm (v_aes_gcm_encrypt, v_aes_gcm_decrypt)
+use core.math.cipher.block.mode.gcm (gcm_encrypt, gcm_decrypt, v_aes_gcm_encrypt, v_aes_gcm_decrypt)
 
 def path="etc/assets/dict/crypto/wycheproof/aes_gcm_test.json"
 def parsed=json_decode(unwrap(file_read(path)))
@@ -32,19 +32,22 @@ while group_index<groups.len {
       def tag=to_str(test.get("tag","")).unhex()
       def result=to_str(test.get("result",""))
       def opened=v_aes_gcm_decrypt(key,iv,aad,ct,tag)
+      def public_opened=gcm_decrypt(key,iv,aad,ct,tag)
       if result=="valid" {
          valid_count+=1
-         if !opened.get("ok",false) || opened.get("pt",[])!=msg {
+         if !opened.get("ok",false) || opened.get("pt",[])!=msg || public_opened!=msg {
             failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" valid decrypt")
          } else {
             def sealed=v_aes_gcm_encrypt(key,iv,aad,msg)
-            if !sealed.get("ok",false) || sealed.get("ct",[])!=ct || sealed.get("tag",[])!=tag {
+            def public_sealed=gcm_encrypt(key,iv,aad,msg)
+            if !sealed.get("ok",false) || sealed.get("ct",[])!=ct || sealed.get("tag",[])!=tag ||
+               public_sealed!=[ct,tag] {
                failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" valid encrypt")
             }
          }
       } elif result=="invalid" {
          invalid_count+=1
-         if opened.get("ok",false) {
+         if opened.get("ok",false) || public_opened!=nil {
             failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" invalid decrypt accepted")
          }
       } else {
@@ -61,5 +64,32 @@ if failures.len>0 {
 assert(valid_count==229 && invalid_count==87,"execute all pinned AES-GCM vectors")
 assert(failures.len==0,"AES-GCM Wycheproof KAT and rejection vectors pass")
 print("Wycheproof AES-GCM passed "+to_str(valid_count+invalid_count)+" vectors")
+NY
+}
+
+shape aes_gcm_standalone_known_answer {
+  suite "native"
+  family "net"
+  generator "deterministic"
+  features [crypto aes-gcm aot]
+  timeout 60
+  template ny-test-case
+  flags_matrix "--run=aot; --native-backend=llvm --run=aot"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.bin (hex_to_bytes, zero_list)
+use core.math.cipher.block.mode.gcm (gcm_encrypt, gcm_decrypt)
+
+def key=zero_list(16)
+def nonce=zero_list(12)
+def plaintext=zero_list(16)
+def ciphertext=hex_to_bytes("0388dace60b6a392f328c2b971b2fe78")
+def tag=hex_to_bytes("ab6e47d42cec13bdf53a67b21257bddf")
+def sealed=gcm_encrypt(key,nonce,[],plaintext)
+assert(sealed==[ciphertext,tag],"standalone AES-GCM encrypts the NIST vector")
+assert(gcm_decrypt(key,nonce,[],ciphertext,tag)==plaintext,"standalone AES-GCM decrypts the NIST vector")
+def altered=hex_to_bytes("aa6e47d42cec13bdf53a67b21257bddf")
+assert(gcm_decrypt(key,nonce,[],ciphertext,altered)==nil,"standalone AES-GCM rejects an altered tag")
 NY
 }

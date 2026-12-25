@@ -1,0 +1,31 @@
+shape mail_protocol_plaintext_guards {
+  family "code/probes/net"
+  generator "regression"
+  features ["net", "smtp", "imap", "pop3", "starttls", "offline"]
+  template ny-test-case
+  expect compile_and_run
+  expect_message "MAIL-PLAINTEXT-GUARDS-OK"
+  source ny <<'NY'
+use core
+use core.os.net.smtp (smtp_command)
+use core.os.net.imap (imap_command)
+use core.os.net.pop3 (pop3_command)
+use core.os.net.ftp (ftp_command)
+use core.os.net.err (NET_EPROTO)
+
+def plain={"fd":0,"secure":false,"allow_plaintext":false,"closed":false,"tag":0}
+def smtp=smtp_command(plain,"AUTH PLAIN dXNlcjpwYXNz")
+def imap=imap_command(plain,"LOGIN user password")
+def pop3=pop3_command(plain,"PASS password")
+def ftp=ftp_command(plain,"PASS","password")
+assert(!smtp.get("ok",false) && int(smtp.get("error",0))==NET_EPROTO,
+   "SMTP authentication is refused before plaintext transport")
+assert(!imap.get("ok",false) && int(imap.get("error",0))==NET_EPROTO,
+   "IMAP login is refused before plaintext transport")
+assert(!pop3.get("ok",false) && int(pop3.get("error",0))==NET_EPROTO,
+   "POP3 password is refused before plaintext transport")
+assert(!ftp.get("ok",false) && int(ftp.get("error",0))==NET_EPROTO,
+   "FTP password is refused before plaintext transport")
+print("MAIL-PLAINTEXT-GUARDS-OK")
+NY
+}

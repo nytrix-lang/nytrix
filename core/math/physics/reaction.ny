@@ -31,7 +31,7 @@ fn effort(ptr w) f64 {
 }
 
 ;; Stored in the world header so rewinding also restores controller timers.
-def list states=["Balance","Stumble","Step recovery","Brace","Catch fall","Grab","Flail","Fall","Get up"]
+mut list states=["Balance","Stumble","Step recovery","Brace","Catch fall","Grab","Flail","Fall","Get up"]
 
 fn mode(ptr w) int { int(read_f(w,56)) }
 

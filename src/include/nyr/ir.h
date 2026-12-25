@@ -1140,6 +1140,11 @@ bool nyr_null_check_elim(nyr_func_t *f);
 bool nyr_overflow_check_elim(nyr_func_t *f);
 bool nyr_egraph_local(nyr_func_t *f);
 bool nyr_apply_rules(nyr_func_t *f);
+/* True for a function that calls core.os.hot.step/poll: a program's frame
+ * boundary for live reload. The inliner leaves its calls as real calls and
+ * never copies it into a caller, so a swapped function takes effect on the
+ * next frame even when the frame loop itself never returns. */
+bool nyr_hot_frame_func(const nyr_func_t *f);
 bool nyr_inline_small(nyr_func_t *f);
 bool nyr_inline_general(nyr_func_t *f);
 /* Peel one level of a small directly recursive function at its non-tail
@@ -1231,6 +1236,18 @@ void nyr_set_symbol_reference_funcs(const nyr_func_t *funcs, size_t count);
  * snapshot[index] when that slot is non-NULL. Pass NULL to clear. */
 void nyr_inline_set_thread_snapshot(const nyr_func_t *const *snapshot,
                                     size_t first);
+/*
+ * Live-reload dependency notes. A transform that bakes facts of a callee's
+ * body into the function being optimized (beyond removing the call, which the
+ * build driver observes itself) reports the callee here. The driver names the
+ * function it is optimizing on this thread; with no sink installed both calls
+ * are no-ops.
+ */
+typedef void (*nyr_hot_dep_sink_t)(const char *caller, const char *callee);
+void nyr_hot_dep_set_sink(nyr_hot_dep_sink_t sink);
+/* Returns the previous name. */
+const char *nyr_hot_dep_set_current(const char *function_name);
+void nyr_hot_dep_note(const char *callee);
 /** Whether a collected callee can observe a global cell. */
 bool nyr_inline_callees_reference_symbol(const char *symbol,
                                          const nyr_func_t *exclude);

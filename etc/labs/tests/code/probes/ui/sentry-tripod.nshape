@@ -1,0 +1,80 @@
+shape sentry_tripod {
+  family "runtime-ui"
+  generator "embedded"
+  features [sentries]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "TURRET-TRIPOD-OK"
+  source ny <<'NY'
+;; Walkers step one leg at a time with exact bone lengths, follow the player
+;; to their keep distance, stop at the end of their leash and back off when
+;; crowded; posts never move.
+use core
+use core.math (sqrt,abs)
+use core.os.render.viewer.engine.world.turrets as turrets
+
+fn _len(list a,list b) f64 {
+   def f64 dx=float(a[0])-float(b[0]),dy=float(a[1])-float(b[1]),dz=float(a[2])-float(b[2])
+   sqrt(dx*dx+dy*dy+dz*dz)
+}
+
+def dict d={"lab_time":0.0}
+def dict state={}
+def all0=turrets.spots()
+def w0=all0[2]
+;; Player 12 m east of walker 3, standing, in clear sight (no tree).
+def dict b={"x":float(w0[0])+6.0,"y":float(w0[1])+0.9,"z":float(w0[2])-10.4,"vx":0.0,"vz":0.0}
+mut int swings=0,last=-2,twice=0
+mut f64 worst_bone=0.0
+for i in range(600) {
+   d["lab_time"]=float(i)/60.0
+   turrets.update(state,d,b,1.0/60.0,0,0)
+   def t=d["turrets"][2]
+   def int s=int(t["swing"])
+   if s>=0 && s!=last { swings+=1 }
+   last=s
+   ;; never two legs in the air: feet off the floor
+   mut int air=0
+   for f in t["feet"] { if float(f[1])>float(t["p"][1])+0.005 { air+=1 } }
+   if air>1 { twice+=1 }
+}
+def t=d["turrets"][2]
+def p=t["p"]
+def f64 dx=float(b["x"])-float(p[0]),dz=float(b["z"])-float(p[2])
+def f64 gap=sqrt(dx*dx+dz*dz)
+def base=t["base"]
+def f64 leash=sqrt((float(p[0])-float(base[0]))*(float(p[0])-float(base[0]))+(float(p[2])-float(base[2]))*(float(p[2])-float(base[2])))
+def parts=turrets.parts(d)
+print("walker gap",gap,"leash",leash,"swings",swings,"two-up frames",twice)
+;; Bone lengths from the drawn segments: thigh boxes have w 0.085, shins 0.05.
+mut f64 thigh_err=0.0,shin_err=0.0
+for q in parts {
+   if abs(float(q[4])-0.085)<1e-6 { def f64 e=abs(float(q[6])-0.38) if e>thigh_err { thigh_err=e } }
+   if abs(float(q[4])-0.05)<1e-6 && abs(float(q[5])-0.045)<1e-6 { def f64 e=abs(float(q[6])-0.32) if e>shin_err { shin_err=e } }
+}
+print("thigh err",thigh_err,"shin err",shin_err)
+mut bool ok=gap>4.0 && gap<8.5 && leash<=8.01 && leash>3.0 && swings>=4 && twice==0 && thigh_err<0.01 && shin_err<0.01
+;; Far player: walker stays on its leash.
+b["x"]=float(w0[0])+19.0 b["z"]=float(w0[2])
+for i in range(900) { d["lab_time"]=10.0+float(i)/60.0 turrets.update(state,d,b,1.0/60.0,0,0) }
+def t2=d["turrets"][2]
+def p2=t2["p"]
+def f64 l2=sqrt((float(p2[0])-float(base[0]))*(float(p2[0])-float(base[0]))+(float(p2[2])-float(base[2]))*(float(p2[2])-float(base[2])))
+print("far leash",l2)
+ok=ok && l2<=8.05 && l2>6.0
+;; Posts never move.
+def post=d["turrets"][1]
+ok=ok && abs(float(post["p"][0])-float(all0[1][0]))<1e-9
+print("post moved",abs(float(post["p"][0])-float(all0[1][0])))
+;; Close player: the walker backs off.
+def p3=t2["p"]
+b["x"]=float(p3[0])+2.0 b["z"]=float(p3[2])
+for i in range(120) { d["lab_time"]=30.0+float(i)/60.0 turrets.update(state,d,b,1.0/60.0,0,0) }
+def p4=d["turrets"][2]["p"]
+def f64 back=sqrt((float(b["x"])-float(p4[0]))*(float(b["x"])-float(p4[0]))+(float(b["z"])-float(p4[2]))*(float(b["z"])-float(p4[2])))
+print("backed to",back)
+ok=ok && back>3.0
+print(ok ? "TURRET-TRIPOD-OK" : "TURRET-TRIPOD-FAIL")
+NY
+}

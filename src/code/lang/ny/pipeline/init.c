@@ -52,11 +52,37 @@
 #include <sys/stat.h>
 #ifndef _WIN32
 #include <dlfcn.h>
+#include <pthread.h>
 #include <sys/wait.h>
 #endif
 #if defined(__linux__) && defined(__x86_64__)
 #include <dlfcn.h>
 #include <elf.h>
+#endif
+
+#ifndef _WIN32
+typedef struct {
+  const char *cc;
+  const char *rto;
+  bool debug;
+  bool profile;
+  int speed_level;
+  bool native_tune;
+  const char *sanitize;
+  bool ok;
+  ny_tick_t t_done;
+  bool do_timing;
+} ny_rt_obj_job_t;
+
+static void *ny_rt_obj_thread_fn(void *arg) {
+  ny_rt_obj_job_t *job = (ny_rt_obj_job_t *)arg;
+  job->ok = ny_builder_compile_runtime(
+      job->cc, job->rto, NULL, job->debug, job->profile, job->speed_level,
+      job->native_tune, job->sanitize);
+  if (job->do_timing)
+    job->t_done = ny_ticks_now();
+  return NULL;
+}
 #endif
 
 #include <errno.h>
@@ -528,6 +554,85 @@ static const char *ny_cross_runner(const ny_options *opt) {
              : NULL;
 }
 
+/*
+ * An AOT program run by `ny` can take live code swaps: tell it how to
+ * rebuild itself (this compiler, this command line, the source root). The
+ * runtime arms on the program's first __hot_poll(); a program that never
+ * polls never reads these.
+ */
+#if defined(__linux__) && defined(__x86_64__)
+/* The NYTRIX_* names the user set, read before main: by the time a program
+ * is launched the compiler has written its own option settings (GC, heap
+ * policy, fast paths) into the environment. A rebuild child that inherited
+ * those would build, and run its own collector, as the program was built. */
+static char g_ny_hot_user_env[8192];
+extern char **environ;
+__attribute__((constructor)) static void ny_hot_snapshot_user_env(void) {
+  size_t at = 0;
+  for (char **e = environ; e && *e; ++e) {
+    if (strncmp(*e, "NYTRIX_", 7) != 0)
+      continue;
+    const char *eq = strchr(*e, '=');
+    size_t n = eq ? (size_t)(eq - *e) : strlen(*e);
+    if (at + n + 2 >= sizeof(g_ny_hot_user_env))
+      break;
+    memcpy(g_ny_hot_user_env + at, *e, n);
+    at += n;
+    g_ny_hot_user_env[at++] = ',';
+  }
+  g_ny_hot_user_env[at] = '\0';
+}
+#endif
+
+static void ny_hot_export_rebuild_recipe(void) {
+#if defined(__linux__) && defined(__x86_64__)
+  if (getenv("NYTRIX_HOT_EMIT"))
+    return;
+  char self[4096];
+  ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
+  FILE *f = fopen("/proc/self/cmdline", "rb");
+  if (n <= 0 || !f) {
+    if (f)
+      fclose(f);
+    return;
+  }
+  self[n] = '\0';
+  char buf[32768];
+  size_t len = fread(buf, 1, sizeof(buf) - 1, f);
+  fclose(f);
+  for (size_t i = 0; i + 1 < len; ++i)
+    if (buf[i] == '\0')
+      buf[i] = '\x1f';
+  buf[len ? len - 1 : 0] = '\0';
+  setenv("NYTRIX_HOT_NY", self, 1);
+  setenv("NYTRIX_HOT_ARGV", buf, 1);
+  setenv("NYTRIX_HOT_USER_ENV", g_ny_hot_user_env, 1);
+  const char *root = ny_src_root();
+  if (root && *root)
+    setenv("NYTRIX_HOT_ROOT", root, 0);
+#endif
+}
+
+static void ny_hot_copy_hotdeps(const char *src_bin, const char *dst_bin) {
+  if (!src_bin || !*src_bin || !dst_bin || !*dst_bin ||
+      strcmp(src_bin, dst_bin) == 0)
+    return;
+  char src[4200], dst[4200];
+  snprintf(src, sizeof(src), "%s.hotdeps", src_bin);
+  if (ny_access(src, R_OK) != 0)
+    return;
+  snprintf(dst, sizeof(dst), "%s.hotdeps", dst_bin);
+  (void)ny_copy_file(src, dst);
+}
+
+static void ny_hot_unlink_hotdeps(const char *bin_path) {
+  if (!bin_path || !*bin_path)
+    return;
+  char dep[4200];
+  snprintf(dep, sizeof(dep), "%s.hotdeps", bin_path);
+  (void)unlink(dep);
+}
+
 static int ny_spawn_aot_program(const ny_options *opt, const char *path,
                                 const char *const argv[], bool safe) {
   const char *runner = ny_cross_runner(opt);
@@ -562,6 +667,8 @@ static int ny_spawn_aot_program(const ny_options *opt, const char *path,
     run_argv = cross_argv;
   }
   const char *executable = runner ? runner : path;
+  if (!runner)
+    ny_hot_export_rebuild_recipe();
   ny_elevate_enter();
   int result = safe
                    ? ny_safe_run_spawn_argv0(
@@ -3470,6 +3577,7 @@ int ny_pipeline_run(ny_options *opt) {
         strcmp(aot_cache_path, output_path) != 0) {
       if (ny_valid_native_artifact(aot_cache_path)) {
         if (ny_copy_file(aot_cache_path, output_path) == 0) {
+          ny_hot_copy_hotdeps(aot_cache_path, output_path);
 #ifndef _WIN32
           chmod(output_path, 0755);
 #endif
@@ -3495,8 +3603,10 @@ int ny_pipeline_run(ny_options *opt) {
               ny_free_program_argv(program_argv);
               if (rc != 0)
                 exit_code = rc;
-              if (aot_run_temp)
+              if (aot_run_temp) {
                 (void)unlink(output_path);
+                ny_hot_unlink_hotdeps(output_path);
+              }
             }
             goto exit_success;
           }
@@ -5211,27 +5321,6 @@ skip_compilation:
       progress_node = ny_progress_task_begin("finalize object", 1);
       ny_progress_task_end(progress_node);
     } else {
-      progress_node = ny_progress_task_begin("emit object", 1);
-      ny_tick_t t_emit_obj = opt->do_timing ? ny_ticks_now() : 0;
-      char native_obj_err[512] = {0};
-      bool emitted_obj =
-          use_native_object
-              ? ny_pipeline_emit_program_object(&prog, opt, obj, "main", false,
-                                                native_obj_err,
-                                                sizeof(native_obj_err))
-              : ny_llvm_emit_object(cg.module, obj, opt->opt_level);
-      ny_progress_task_end(progress_node);
-      maybe_log_phase_time(opt->do_timing, "Emit obj:", t_emit_obj);
-      if (!emitted_obj) {
-        NY_LOG_ERR("Failed to emit object file%s%s\n",
-                   native_obj_err[0] ? ": " : "", native_obj_err);
-        dump_debug_bundle(opt, user_src, cg.module, "object",
-                          "native object emission failed");
-        debug_bundle_written = opt->dump_on_error;
-        exit_code = 1;
-        goto exit_success;
-      }
-      ny_trace_file_size("emit_obj_tmp", obj);
       const char *cc = ny_builder_choose_cc();
       char rto[4096];
       char rto_name[64];
@@ -5263,9 +5352,74 @@ skip_compilation:
           rto, cc, opt->debug_symbols, runtime_speed_level,
           runtime_native ? 1 : 0);
       ny_tick_t t_runtime_obj = opt->do_timing ? ny_ticks_now() : 0;
-      if (!ny_builder_compile_runtime(cc, rto, NULL, opt->debug_symbols,
-                                      opt->gprof == 1, runtime_speed_level,
-                                      runtime_native, opt->sanitize)) {
+      bool rto_ok = false;
+      bool rto_async = false;
+#ifndef _WIN32
+      ny_rt_obj_job_t rto_job = {cc,
+                                 rto,
+                                 opt->debug_symbols,
+                                 opt->gprof == 1,
+                                 runtime_speed_level,
+                                 runtime_native,
+                                 opt->sanitize,
+                                 false,
+                                 0,
+                                 opt->do_timing};
+      pthread_t rto_thread;
+      if (!ny_env_enabled("NYTRIX_NO_PARALLEL_RUNTIME_OBJ")) {
+        pthread_attr_t rto_attr;
+        bool has_attr = pthread_attr_init(&rto_attr) == 0;
+        if (has_attr)
+          (void)pthread_attr_setstacksize(&rto_attr, 16u * 1024u * 1024u);
+        if (pthread_create(&rto_thread, has_attr ? &rto_attr : NULL,
+                           ny_rt_obj_thread_fn, &rto_job) == 0) {
+          rto_async = true;
+        }
+        if (has_attr)
+          pthread_attr_destroy(&rto_attr);
+      }
+#endif
+      progress_node = ny_progress_task_begin("emit object", 1);
+      ny_tick_t t_emit_obj = opt->do_timing ? ny_ticks_now() : 0;
+      char native_obj_err[512] = {0};
+      bool emitted_obj =
+          use_native_object
+              ? ny_pipeline_emit_program_object(&prog, opt, obj, "main", false,
+                                                native_obj_err,
+                                                sizeof(native_obj_err))
+              : ny_llvm_emit_object(cg.module, obj, opt->opt_level);
+      ny_progress_task_end(progress_node);
+      maybe_log_phase_time(opt->do_timing, "Emit obj:", t_emit_obj);
+      if (!emitted_obj) {
+#ifndef _WIN32
+        if (rto_async) {
+          pthread_join(rto_thread, NULL);
+          unlink(rto);
+        }
+#endif
+        NY_LOG_ERR("Failed to emit object file%s%s\n",
+                   native_obj_err[0] ? ": " : "", native_obj_err);
+        dump_debug_bundle(opt, user_src, cg.module, "object",
+                          "native object emission failed");
+        debug_bundle_written = opt->dump_on_error;
+        exit_code = 1;
+        goto exit_success;
+      }
+      ny_trace_file_size("emit_obj_tmp", obj);
+#ifndef _WIN32
+      if (rto_async) {
+        pthread_join(rto_thread, NULL);
+        rto_ok = rto_job.ok;
+      }
+#endif
+      if (!rto_async) {
+        t_runtime_obj = opt->do_timing ? ny_ticks_now() : 0;
+        rto_ok = ny_builder_compile_runtime(cc, rto, NULL, opt->debug_symbols,
+                                            opt->gprof == 1,
+                                            runtime_speed_level,
+                                            runtime_native, opt->sanitize);
+      }
+      if (!rto_ok) {
         maybe_log_phase_time(opt->do_timing, "Runtime obj:", t_runtime_obj);
         unlink(obj);
         dump_debug_bundle(opt, user_src, cg.module, "runtime-object",
@@ -5315,6 +5469,7 @@ skip_compilation:
       ny_link_lib_vec_dispose(&merged_libs);
       unlink(obj);
       unlink(rto);
+      nyr_hot_build_commit(output_path);
       if (aot_cache_path[0] != '\0' &&
           strcmp(aot_cache_path, output_path) != 0 &&
           ny_valid_native_artifact(output_path)) {
@@ -5322,8 +5477,10 @@ skip_compilation:
          * Publish the executable first, then its provenance marker. Readers
          * reject an artifact without a marker, including interrupted writes.
          */
-        if (ny_copy_file(output_path, aot_cache_path) == 0)
+        if (ny_copy_file(output_path, aot_cache_path) == 0) {
+          ny_hot_copy_hotdeps(output_path, aot_cache_path);
           (void)ny_cache_artifact_manifest_save(aot_cache_path, source);
+        }
       }
 #ifndef _WIN32
       chmod(output_path, 0755);
@@ -5353,8 +5510,10 @@ skip_compilation:
       ny_free_program_argv(program_argv);
       if (rc != 0)
         exit_code = rc;
-      if (aot_run_temp)
+      if (aot_run_temp) {
         (void)unlink(output_path);
+        ny_hot_unlink_hotdeps(output_path);
+      }
     }
   }
   /*

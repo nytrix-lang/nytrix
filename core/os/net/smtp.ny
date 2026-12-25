@@ -108,7 +108,7 @@ fn smtp_command(dict session, str command) dict {
    def verb_end=find(upper_command," ")
    if verb_end>=0 { verb=slice(upper_command,0,verb_end) }
    if !session.get("secure",false) && !session.get("allow_plaintext",false) &&
-      verb!="STARTTLS" && verb!="EHLO" && verb!="HELO" && verb!="QUIT" {
+   verb!="STARTTLS" && verb!="EHLO" && verb!="HELO" && verb!="QUIT" {
       return {"ok":false,"error":NET_EPROTO,"session":session}
    }
    def sent = _smtp_send(session, command + "\r\n")

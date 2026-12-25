@@ -36,7 +36,7 @@ use core.os.clock as sysclock
 use core.os.net.http as http
 use core.os.net.h1 (h1_response_new, h1_response_feed)
 use core.os.net.h2 (h2_client_request_fd)
-use core.os.net.tls13 (tls13_client_handshake, tls13_write_application, tls13_read_application,
+use core.os.net.tls13 (tls13_client_handshake, tls13_client_handshake_with_crls, tls13_write_application, tls13_read_application,
    tls13_close)
 use core.os.net.x509 (x509_load_roots)
 use core.os.net.dns (dns_resolve)
@@ -244,6 +244,25 @@ fn net_http_resolve_location(str base, str location) str {
    def hash = find(l, "#")
    if hash >= 0 { l = _substr(l, 0, hash) }
    def ll = lower(l)
+   ;; Any URI scheme marker makes Location absolute, even when it is an
+   ;; opaque URI without `//` (for example javascript: or data:). Preserve it
+   ;; for the redirect step's scheme allowlist to reject it instead of
+   ;; accidentally appending it to the current HTTP path.
+   def colon0 = find(ll, ":")
+   def slash0 = find(ll, "/")
+   def query0 = find(ll, "?")
+   def fragment0 = find(ll, "#")
+   if colon0 > 0 && (slash0 < 0 || colon0 < slash0) &&
+   (query0 < 0 || colon0 < query0) && (fragment0 < 0 || colon0 < fragment0) {
+      mut valid_scheme = ascii_is_alpha(load8(ll,0))
+      mut si=1
+      while si<colon0 {
+         def sc=load8(ll,si)
+         if !((sc>=97&&sc<=122)||(sc>=48&&sc<=57)||sc==43||sc==45||sc==46) { valid_scheme=false }
+         si+=1
+      }
+      if valid_scheme { return l }
+   }
    if find(ll, "://") > 0 {
       def colon = find(ll, ":")
       mut alpha = colon > 0
@@ -277,16 +296,22 @@ fn net_http_redirect_step(str url, str method, any body, list headers, int statu
    if net_has_ctl_header(location) || strip(location).len == 0 {
       return {"ok": false, "error": "invalid redirect location"}
    }
-   def next_url = net_http_resolve_location(url, location)
+   def base_url=strip(url)
+   def base_low=lower(base_url)
+   if net_has_ctl_header(base_url)||
+   (!startswith(base_low,"http://")&&!startswith(base_low,"https://")) {
+      return {"ok":false,"error":"invalid redirect base URL"}
+   }
+   def next_url = net_http_resolve_location(base_url, location)
    def next_low = lower(next_url)
    if !startswith(next_low, "http://") && !startswith(next_low, "https://") {
       return {"ok": false, "error": "redirect to an unsupported scheme"}
    }
-   if startswith(lower(url), "https://") && startswith(next_low, "http://") {
+   if startswith(base_low, "https://") && startswith(next_low, "http://") {
       return {"ok": false, "error": "redirect downgrades https to http"}
    }
    mut next_headers = headers
-   if _origin(url) != _origin(next_url) {
+   if _origin(base_url) != _origin(next_url) {
       next_headers = _pairs_without(next_headers, ["authorization", "proxy-authorization", "cookie"])
    }
    mut next_method = method
@@ -346,7 +371,9 @@ fn _connect(str scheme, str host, int port, dict opts, int deadline_ns) dict {
    }
    if !secure { return {"ok": true, "fd": fd, "secure": false, "session": nil, "alpn": "http/1.1", "reused": false, "key": key} }
    ;; tls13_client_handshake closes fd itself on every failure.
-   def hs = tls13_client_handshake(fd, host, opts.get("roots", []), to_str(opts.get("alpn", "h2,http/1.1")), left)
+   def hs = opts.has("crls")?
+   tls13_client_handshake_with_crls(fd,host,opts.get("roots",[]),opts.get("crls",[]),to_str(opts.get("alpn","h2,http/1.1")),left):
+   tls13_client_handshake(fd, host, opts.get("roots", []), to_str(opts.get("alpn", "h2,http/1.1")), left)
    if !hs.get("ok", false) {
       return {"ok": false, "code": int(hs.get("error", NET_EPROTO)), "stage": to_str(hs.get("stage", "tls_handshake")),
          "error": "TLS handshake with " + host + " failed (" + to_str(hs.get("stage", "tls_handshake")) + ")"}

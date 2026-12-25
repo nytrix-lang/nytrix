@@ -1,0 +1,54 @@
+shape native_call_return_context {
+  family "probe/runtime"
+  generator "regression"
+  features ["native", "modules", "typing", "ownership"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 90
+  expect compile_and_run
+  expect_message "NATIVE-CALL-RETURN-CONTEXT-OK"
+  source ny <<'NY'
+module native_call_return_context_probe()
+use core
+use core.os.render as gfx
+use core.math.physics.storage as st
+use core.os.render.viewer.voxel.diorama as diorama
+use core.os.render.viewer.voxel.construction as construction
+use core.os.render.viewer.voxel.scene as scene
+
+#main {
+   ;; Retain the renderer's bool-returning snapshot without invoking it or
+   ;; opening a graphics backend. A different module's internal snapshot
+   ;; returns a dict; shared query caches must retain its lexical owner.
+   def list callbacks=[gfx.snapshot]
+   assert(callbacks.len==1,"retain same-name bool function")
+   def dict recipe=diorama.recipe("yard")
+   assert(recipe.len>0,"construction recipe")
+   def dict built=construction.create(recipe,[0.0,1.0,0.0],0.15)
+   _=diorama.release(recipe)
+   assert(built.len>0 && is_dict(built["initial"]),"internal snapshot remains a dictionary")
+   assert(construction.reset(built),"checkpoint still owns its resources")
+   assert(construction.release(built),"bool return still succeeds")
+
+   ;; scene._erase uses an inferred local from its own int-returning root().
+   ;; A leaked dynamic/string return double-decodes generation handles and
+   ;; makes eviction loop forever, even for these two single-cell chunks.
+   def ptr world=st.create(8)
+   def ptr bridge=scene.create(world,2,1,2)
+   assert(world && bridge,"stream owners")
+   def ptr cells=zalloc(1)
+   assert(cells,"single-cell storage")
+   store8(cells,1)
+   assert(scene.register(bridge,cells,1,1,1,1,0.0,0.0,0.0,0.5,0xff88aacc,0.1)==0,"first chunk")
+   assert(scene.register(bridge,cells,1,1,1,1,10.0,0.0,0.0,0.5,0xff88aacc,0.1)==1,"second chunk")
+   free(cells)
+   assert(scene.stream(bridge,0.0,0.0,0.0,2.0)==1,"first resident")
+   assert(scene.root(bridge,0)>0 && st.body_count(world)==2,"raw generation handle")
+   assert(scene.stream(bridge,10.0,0.0,0.0,2.0)==1,"evict using the unchanged integer handle")
+   assert(!scene.resident(bridge,0) && scene.resident(bridge,1),"second resident replaces first")
+   scene.release(bridge)
+   st.destroy(world)
+   print("NATIVE-CALL-RETURN-CONTEXT-OK")
+}
+NY
+}

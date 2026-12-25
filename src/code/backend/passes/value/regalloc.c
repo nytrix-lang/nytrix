@@ -1210,6 +1210,38 @@ static bool segment_uses_call_arg(const nyr_mach_func_t *mach,
   return false;
 }
 
+static bool regalloc_fast_coalesce_disabled(void) {
+  static _Atomic int disabled = -1;
+  return ny_env_flag_cached(&disabled, "NYTRIX_NO_REGALLOC_FAST_COALESCE",
+                            false);
+}
+
+static bool segment_uses_call_arg_fast(const nyr_mach_func_t *mach,
+                                       const nyr_mach_live_segment_t *seg,
+                                       const size_t *next_call) {
+  if (!mach || !seg || seg->start > seg->end || seg->start >= mach->inst_len)
+    return false;
+  if (!next_call)
+    return segment_uses_call_arg(mach, seg);
+  const bool elide_dead_call_arg = !nyr_mach_caller_save_loop_gpr_disabled();
+  size_t end = seg->end < mach->inst_len ? seg->end : mach->inst_len - 1;
+  for (size_t pc = next_call[seg->start]; pc <= end; pc = next_call[pc + 1]) {
+    const nyr_mach_inst_t *in = &mach->insts[pc];
+    if (in->src0.kind == NYR_MACH_OPERAND_VREG &&
+        in->src0.as.reg == seg->vreg)
+      return true;
+    if (elide_dead_call_arg && pc == seg->end &&
+        seg->spill_reason != NYR_MACH_SPILL_LIVE_OUT &&
+        in->src0.kind == NYR_MACH_OPERAND_SYMBOL)
+      continue;
+    for (size_t ai = 0; ai < in->args_len; ++ai)
+      if (in->args[ai].kind == NYR_MACH_OPERAND_VREG &&
+          in->args[ai].as.reg == seg->vreg)
+        return true;
+  }
+  return false;
+}
+
 static int x64_call_arg_hint_color(const nyr_mach_func_t *mach,
                                    const nyr_mach_live_segment_t *seg) {
   static const int gp_arg_color[6] = {6, 5, 11, 10, 8, 9};
@@ -1959,6 +1991,26 @@ static bool color_segments(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
     affinity_index_free(&affinity_index);
     return false;
   }
+  const bool fast_opt = !regalloc_fast_coalesce_disabled();
+  size_t *next_call = NULL;
+  bool has_any_call = false;
+  if (fast_opt && preserve_gpr_calls && reg_class == NYR_MACH_REGCLASS_GPR &&
+      mach->inst_len < SIZE_MAX &&
+      mach->inst_len + 1 <= SIZE_MAX / sizeof(size_t)) {
+    next_call = malloc((mach->inst_len + 1) * sizeof(*next_call));
+    if (next_call) {
+      next_call[mach->inst_len] = SIZE_MAX;
+      for (size_t pc = mach->inst_len; pc-- > 0;)
+        next_call[pc] = mach->insts[pc].opcode == NYR_MACH_CALL
+                            ? pc
+                            : next_call[pc + 1];
+      has_any_call = next_call[0] != SIZE_MAX;
+    }
+  }
+  uint64_t non_empty_clobbers = 0;
+  for (size_t c = 0; c < clobber_color_count && c < 64; ++c)
+    if (clobber_sites[c].len)
+      non_empty_clobbers |= UINT64_C(1) << c;
   size_t active_n = 0;
   /*
    * Segments are sorted by start, so each color's clobber cursor only moves
@@ -1981,14 +2033,31 @@ static bool color_segments(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
      * clobbered by instructions covered by this live segment. A definition
      * at the clobber instruction is produced after the fixed-register work.
      */
-    for (size_t c = 0; c < color_limit && c < clobber_color_count; ++c)
-      if (segment_blocks_color(mach, s, &clobber_sites[c],
-                               &clobber_cursor[c])) {
-        if (use_color_mask)
-          blocked_mask |= UINT64_C(1) << c;
-        else
-          blocked[c] = true;
+    if (fast_opt && clobber_color_count <= 64) {
+      uint64_t cmask = non_empty_clobbers;
+      while (cmask) {
+        size_t c = (size_t)__builtin_ctzll((unsigned long long)cmask);
+        cmask &= cmask - 1;
+        if (c >= color_limit)
+          break;
+        if (segment_blocks_color(mach, s, &clobber_sites[c],
+                                 &clobber_cursor[c])) {
+          if (use_color_mask)
+            blocked_mask |= UINT64_C(1) << c;
+          else
+            blocked[c] = true;
+        }
       }
+    } else {
+      for (size_t c = 0; c < color_limit && c < clobber_color_count; ++c)
+        if (segment_blocks_color(mach, s, &clobber_sites[c],
+                                 &clobber_cursor[c])) {
+          if (use_color_mask)
+            blocked_mask |= UINT64_C(1) << c;
+          else
+            blocked[c] = true;
+        }
+    }
     for (size_t j = 0; j < active_n;) {
       if (active[j].end < s->start)
         active_remove(active, &active_n, j);
@@ -2014,7 +2083,9 @@ static bool color_segments(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
      */
     bool prefer_callee =
         preserve_gpr_calls && reg_class == NYR_MACH_REGCLASS_GPR &&
-        segment_uses_call_arg(mach, s);
+        (next_call
+             ? (has_any_call && segment_uses_call_arg_fast(mach, s, next_call))
+             : segment_uses_call_arg(mach, s));
     uint32_t affinity_source = UINT32_MAX;
     int color =
         affinity_hint_color(mach, a, &affinity_index, reg_class, allow_rhs_tie,
@@ -2343,6 +2414,7 @@ static bool color_segments(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
           .start = s->start, .end = s->end, .seg = i, .color = color};
     }
   }
+  free(next_call);
   free(active);
   free(used);
   free(blocked);
@@ -2775,33 +2847,12 @@ static bool loop_phi_carry_enabled(nyr_mach_reg_class_t reg_class) {
    * opt-out for diagnosis. Scalar GPR/FPR carry remains opt-in.
    */
   const bool vector = reg_class == NYR_MACH_REGCLASS_VECTOR;
-  if (vector) {
-    static _Atomic int vec_carry = -1;
-    int vc = atomic_load_explicit(&vec_carry, memory_order_relaxed);
-    if (vc < 0) {
-      const char *value = getenv("NYTRIX_VECTOR_LOOP_CARRY");
-      vc = (!value || (strcmp(value, "0") != 0 && strcmp(value, "off") != 0 &&
-                       strcmp(value, "false") != 0))
-               ? 1
-               : 0;
-      atomic_store_explicit(&vec_carry, vc, memory_order_relaxed);
-    }
-    return vc != 0;
-  }
+  if (vector)
+    return ny_env_flag("NYTRIX_VECTOR_LOOP_CARRY", true);
   if (reg_class != NYR_MACH_REGCLASS_GPR &&
       reg_class != NYR_MACH_REGCLASS_FPR)
     return false;
-  static _Atomic int gpr_carry = -1;
-  int gc = atomic_load_explicit(&gpr_carry, memory_order_relaxed);
-  if (gc < 0) {
-    const char *value = getenv("NYTRIX_GPR_LOOP_CARRY");
-    gc = (value && strcmp(value, "0") != 0 && strcmp(value, "off") != 0 &&
-          strcmp(value, "false") != 0)
-             ? 1
-             : 0;
-    atomic_store_explicit(&gpr_carry, gc, memory_order_relaxed);
-  }
-  return gc != 0;
+  return ny_env_flag("NYTRIX_GPR_LOOP_CARRY", false);
 }
 
 /*
@@ -2975,6 +3026,12 @@ static bool vector_phi_reads_precede_source(const nyr_mach_func_t *mach,
   return true;
 }
 
+static int cmp_size_asc(const void *pa, const void *pb) {
+  size_t a = *(const size_t *)pa;
+  size_t b = *(const size_t *)pb;
+  return a < b ? -1 : a > b;
+}
+
 static void
 coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
                     const size_vec_t *succ, const size_vec_t *pred,
@@ -3037,6 +3094,29 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
       free(by_vreg[k].data);
     free(by_vreg);
     free(expensive_vreg);
+    return;
+  }
+  const bool use_fast = !regalloc_fast_coalesce_disabled() && !carry_debug;
+  bool *edge_block = calloc(nb, sizeof(*edge_block));
+  bool *reaches_h = calloc(nb, sizeof(*reaches_h));
+  size_t *work = malloc(nb * sizeof(*work));
+  uint32_t *edge_mark =
+      use_fast ? calloc(nv ? nv : 1, sizeof(*edge_mark)) : NULL;
+  uint8_t *coalesced_here =
+      !use_fast ? calloc(nv ? nv : 1, sizeof(*coalesced_here)) : NULL;
+  uint32_t edge_gen = 1;
+  size_vec_t phi_cands = {0};
+  if (!edge_block || !reaches_h || !work || (use_fast && !edge_mark)) {
+    free(edge_block);
+    free(reaches_h);
+    free(work);
+    free(edge_mark);
+    free(coalesced_here);
+    for (size_t k = 0; k < nv; ++k)
+      free(by_vreg[k].data);
+    free(by_vreg);
+    free(expensive_vreg);
+    free(block_index.slots);
     return;
   }
   for (size_t h = 0; h < nb; ++h) {
@@ -3110,20 +3190,48 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
     if (edge_count != pred[h].len)
       continue;
 
+    if (use_fast) {
+      phi_cands.len = 0;
+      if (edge_gen == 0 || edge_gen > UINT32_MAX - 258u) {
+        memset(edge_mark, 0, (nv ? nv : 1) * sizeof(*edge_mark));
+        edge_gen = 1;
+      }
+      for (size_t ei = 0; ei < edge_count; ++ei) {
+        const nyr_mach_block_t *eb = &mach->blocks[edge_blocks[ei]];
+        uint32_t target = edge_gen + (uint32_t)ei;
+        uint32_t next_mark = target + 1u;
+        for (size_t n = 0; n + 1 < eb->inst_count; ++n) {
+          const nyr_mach_inst_t *in = &mach->insts[eb->first_inst + n];
+          if (in->opcode != NYR_MACH_COPY ||
+              in->dst.kind != NYR_MACH_OPERAND_VREG ||
+              in->src0.kind != NYR_MACH_OPERAND_VREG)
+            continue;
+          uint32_t dst = in->dst.as.reg;
+          if (dst >= nv || in->src0.as.reg >= a->vreg_len)
+            continue;
+          if (ei == 0) {
+            if (edge_mark[dst] < target)
+              edge_mark[dst] = next_mark;
+          } else if (edge_mark[dst] == target) {
+            edge_mark[dst] = next_mark;
+            if (ei + 1 == edge_count)
+              (void)size_vec_push(&phi_cands, dst);
+          }
+        }
+      }
+      edge_gen += (uint32_t)edge_count + 1u;
+      if (!phi_cands.len)
+        continue;
+      if (phi_cands.len > 1)
+        qsort(phi_cands.data, phi_cands.len, sizeof(*phi_cands.data),
+              cmp_size_asc);
+    }
+
     /*
      * Discover the predecessor region before choosing a color. Every segment
      * of the phi destination that reaches the header must remain conflict-free
      * in its own block even though its reload/spill home stays intact.
      */
-    bool *edge_block = calloc(nb, sizeof(*edge_block));
-    bool *reaches_h = calloc(nb, sizeof(*reaches_h));
-    size_t *work = malloc(nb * sizeof(*work));
-    if (!edge_block || !reaches_h || !work) {
-      free(edge_block);
-      free(reaches_h);
-      free(work);
-      continue;
-    }
     for (size_t ei = 0; ei < edge_count; ++ei)
       edge_block[edge_blocks[ei]] = true;
     size_t work_len = 1;
@@ -3145,10 +3253,17 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
      * segments may serve as `hv`, and recoalescing the same PHI into another
      * color would repeat evictions without carrying anything new.
      */
-    uint8_t *coalesced_here = calloc(nv ? nv : 1, sizeof(*coalesced_here));
-    for (size_t i = 0; coalesced_here && i < a->segment_len; ++i) {
+    if (!use_fast && coalesced_here)
+      memset(coalesced_here, 0, (nv ? nv : 1) * sizeof(*coalesced_here));
+    size_t cand_count = use_fast ? phi_cands.len : a->segment_len;
+    for (size_t ci_outer = 0; (use_fast || coalesced_here) && ci_outer < cand_count;
+         ++ci_outer) {
+      size_t seg_count = use_fast ? by_vreg[phi_cands.data[ci_outer]].len : 1;
+      for (size_t si_outer = 0; si_outer < seg_count; ++si_outer) {
+      size_t i =
+          use_fast ? by_vreg[phi_cands.data[ci_outer]].data[si_outer] : ci_outer;
       nyr_mach_live_segment_t *hv = &a->segments[i];
-      if (hv->vreg < nv && coalesced_here[hv->vreg])
+      if (!use_fast && hv->vreg < nv && coalesced_here[hv->vreg])
         continue;
       if (hv->block >= nb ||
           (!hv->reload && !nyr_mach_regalloc_live_in(a, hv->block, hv->vreg)) ||
@@ -3319,8 +3434,11 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
             .eseg = eseg,
             .srcseg = srcseg};
       }
-      if (!ok || copy_len != edge_count)
+      if (!ok || copy_len != edge_count) {
+        if (use_fast)
+          break;
         continue;
+      }
 
       /*
        * The encoder's carried bit is per machine vreg, while this coalescing
@@ -3353,8 +3471,11 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
           ok = false;
         }
       }
-      if (!ok)
+      if (!ok) {
+        if (use_fast)
+          break;
         continue;
+      }
 
       /*
        * Candidate colors: distinct srcseg colors, backedges (pred after the
@@ -3546,7 +3667,8 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
       }
       if (chosen < 0)
         continue;
-      coalesced_here[v] = 1;
+      if (!use_fast)
+        coalesced_here[v] = 1;
       uint32_t excl_v[1] = {v};
       block_evict_color_conflicts_excl(a, hv, chosen, by_block, excl_v, 1);
       block_evict_color_all_excl(a, h, chosen, by_block, excl_v, 1);
@@ -3770,18 +3892,27 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
           carry_chain_ok = false;
         }
       }
+      if (use_fast)
+        break;
+      }
     }
 
     /*
      * Retain every spill/reload boundary. Color equality can still eliminate
      * the edge copy, while homes remain authoritative across nested CFG.
      */
-    free(coalesced_here);
-    free(edge_block);
-    free(reaches_h);
-    free(work);
+    for (size_t ei = 0; ei < edge_count; ++ei)
+      edge_block[edge_blocks[ei]] = false;
+    for (size_t wi = 0; wi < work_len; ++wi)
+      reaches_h[work[wi]] = false;
   }
 
+  free(phi_cands.data);
+  free(coalesced_here);
+  free(edge_mark);
+  free(edge_block);
+  free(reaches_h);
+  free(work);
   for (size_t v = 0; v < nv; ++v)
     free(by_vreg[v].data);
   free(by_vreg);

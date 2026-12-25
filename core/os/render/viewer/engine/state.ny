@@ -14,7 +14,9 @@ mut bool APP_VSYNC = false
 mut bool APP_FILTER_LINEAR = false
 mut list APP_BG = own([0.055, 0.070, 0.095, 1.0])
 mut bool APP_WIRE = false
-mut bool APP_STATS = false
+
+;; The performance view (F3) starts open.
+mut bool APP_STATS = true
 mut bool print_to_stdout = false
 mut list cam = []
 mut list camthreed = []
@@ -388,7 +390,7 @@ mut bool _hotkey_f1_down = false
 mut bool _hotkey_f3_down = false
 mut int _hotkey_f1_last_ns = 0
 mut int _hotkey_text_suppress_until_ns = 0
-mut list _gui_editor_tab_items = ["Assets", "Scene", "Appearance", "Workspace"]
+mut list _gui_editor_tab_items = ["Assets", "Scene", "Appearance", "Workspace", "Game"]
 mut list _gui_layout_preset_items = ["default", "probe", "graph", "compact"]
 mut list _gui_env_mode_items = ["Auto", "Studio", "Neutral", "Raw Sky", "None"]
 mut list _gui_msaa_items = ["1x off", "2x", "4x", "8x"]
@@ -423,7 +425,7 @@ fn _ensure_ui_lists() bool {
    ;; (they read back as empty non-lists), which left the editor tab strip and
    ;; every preset combo without items. Rebuild them on first use, as
    ;; ensure_matrices does for the matrices.
-   if !is_list(_gui_editor_tab_items) || _gui_editor_tab_items.len == 0 { _gui_editor_tab_items = ["Assets", "Scene", "Appearance", "Workspace"] }
+   if !is_list(_gui_editor_tab_items) || _gui_editor_tab_items.len == 0 { _gui_editor_tab_items = ["Assets", "Scene", "Appearance", "Workspace", "Game"] }
    if !is_list(_gui_layout_preset_items) || _gui_layout_preset_items.len == 0 { _gui_layout_preset_items = ["default", "probe", "graph", "compact"] }
    if !is_list(_gui_env_mode_items) || _gui_env_mode_items.len == 0 { _gui_env_mode_items = ["Auto", "Studio", "Neutral", "Raw Sky", "None"] }
    if !is_list(_gui_msaa_items) || _gui_msaa_items.len == 0 { _gui_msaa_items = ["1x off", "2x", "4x", "8x"] }

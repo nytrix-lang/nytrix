@@ -222,9 +222,15 @@ bool nyr_tbuf_inline(nyr_func_t *f) {
 
   size_t capacity = f->len + extra;
   nyr_inst_t *out = malloc(capacity * sizeof(*out));
-  const char *disabled = getenv("NYTRIX_NO_TBUF_INLINE_CSE");
-  bool cse = !disabled || !*disabled || strcmp(disabled, "0") == 0 ||
-             strcmp(disabled, "false") == 0 || strcmp(disabled, "off") == 0;
+  static int cse_cached = -1;
+  if (cse_cached < 0) {
+    const char *disabled = getenv("NYTRIX_NO_TBUF_INLINE_CSE");
+    cse_cached = (!disabled || !*disabled || strcmp(disabled, "0") == 0 ||
+                  strcmp(disabled, "false") == 0 || strcmp(disabled, "off") == 0)
+                     ? 1
+                     : 0;
+  }
+  bool cse = cse_cached != 0;
   size_t *defs = NULL;
   int64_t *constants = NULL;
   bool *known = NULL;

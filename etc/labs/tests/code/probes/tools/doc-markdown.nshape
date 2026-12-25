@@ -56,3 +56,82 @@ assert(str.str_contains(indented, "<pre><code class=\"language-sh\"># still code
    "a subsequent shell block does not turn its comment into a heading")
 SRC
 }
+
+shape doc_source_relative_links {
+  family "probe/tools"
+  generator "embedded"
+  features ["documentation", "markdown", "relative-links", "static-site"]
+  requires_tools "cmake rsvg-convert"
+  template ny-test-case
+  flags "--native-only"
+  timeout 90
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+use core.str as str
+
+def doc = env("NYTRIX_TEST_DOC_BIN")
+assert(is_str(doc) && doc.len > 0, "runner exposes the documentation tool")
+def root = temp_dir() + "/doc-relative-links-" + to_str(pid())
+def output = root + "/site"
+def created = run_capture(["cmake", "-E", "make_directory",
+   root + "/etc/docs/learn", root + "/etc/docs/spec",
+   root + "/etc/assets/website", root + "/etc/assets/images/icons"], [], nil, false)
+assert(created.get("code", 127) == 0, "create isolated documentation tree")
+defer { run_capture(["cmake", "-E", "rm", "-rf", root], [], nil, false) }
+def svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\"><rect width=\"8\" height=\"8\" fill=\"white\"/></svg>"
+unwrap(file_write(root + "/etc/assets/website/favicon.svg", svg))
+unwrap(file_write(root + "/etc/assets/images/logo.svg", svg))
+unwrap(file_write(root + "/etc/assets/website/web.html",
+   "<!doctype html><html><head>SEO_PLACEHOLDER</head><body><script>const data=DATA_PLACEHOLDER;</script></body></html>"))
+unwrap(file_write(root + "/input.ny", "module core.link_fixture(value)\nfn value() int { 1 }\n"))
+unwrap(file_write(root + "/etc/docs/spec/verification.md", "# Verification\n\n## Evidence\n"))
+def links = "\n## Terminal\n\n" +
+   "[Long lab](../../../etc/labs/editor.ny?view=plain#L1)\n\n" +
+   "[Short lab](../../labs/editor.ny?view=plain#L1)\n\n" +
+   "[Long asset](../../../etc/assets/images/moon.png)\n\n" +
+   "[Short asset](../../assets/images/moon.png)\n\n" +
+   "[Models](../../assets/models/)\n\n" +
+   "[Terminal source](../../../core/os/render/viewer/term/app.ny#L4)\n\n" +
+   "[Renderer source](../../../src/cmd/tools/web/core.c)\n\n" +
+   "[Sibling](rendering.md?view=plain#terminal)\n\n" +
+   "[Long sibling](../../../etc/docs/learn/rendering.md?view=plain#terminal)\n\n" +
+   "[Spec](../spec/verification.md#evidence)\n\n" +
+   "[Local](#terminal)\n\n" +
+   "[External](https://example.test/a?b=1#c)\n\n" +
+   "`[inline example](../../labs/code-example.ny)`\n\n" +
+   "   ```text\n[code example](../../labs/code-example.ny)\n   ```\n"
+unwrap(file_write(root + "/etc/docs/learn/ui.md", "# UI\n" + links))
+unwrap(file_write(root + "/etc/docs/learn/rendering.md", "# Rendering\n\n## Terminal\n"))
+def generated = run_capture(["cmake", "-E", "env", "NYTRIX_SHARE_ROOT=" + root,
+   doc, "-o", output, root + "/input.ny"], [], nil, false)
+assert(generated.get("code", 127) == 0,
+   "generate actual static documentation: " + generated.get("stdout", ""))
+def html = unwrap(file_read(output + "/learn/ui/index.html"))
+def repo = "https://github.com/nytrix-lang/nytrix/"
+for label in ["Long lab", "Short lab"] {
+   assert(str.str_contains(html, "href=\"" + repo + "blob/main/etc/labs/editor.ny?view=plain#L1\" rel=\"noopener noreferrer\">" + label + "</a>"),
+      label + " resolves against the Markdown source directory with query and fragment")
+}
+for label in ["Long asset", "Short asset"] {
+   assert(str.str_contains(html, "href=\"" + repo + "blob/main/etc/assets/images/moon.png\" rel=\"noopener noreferrer\">" + label + "</a>"),
+      label + " retains the repository asset target")
+}
+assert(str.str_contains(html, repo + "tree/main/etc/assets/models/"), "directory links retain tree URLs")
+assert(str.str_contains(html, repo + "blob/main/core/os/render/viewer/term/app.ny#L4"), "core links retain source fragments")
+assert(str.str_contains(html, repo + "blob/main/src/cmd/tools/web/core.c"), "C source links retain their source target")
+for label in ["Sibling", "Long sibling"] {
+   assert(str.str_contains(html, "href=\"../../learn/rendering/?view=plain#terminal\">" + label + "</a>"),
+      label + " remains a local documentation link")
+}
+assert(str.str_contains(html, "href=\"../../spec/verification/#evidence\""), "specification anchor remains local")
+assert(str.str_contains(html, "href=\"#terminal\">Local</a>"), "same-page anchor remains local")
+assert(str.str_contains(html, "href=\"https://example.test/a?b=1#c\""), "external URL remains unchanged")
+assert(str.str_contains(html, "<code>[inline example](../../labs/code-example.ny)</code>"), "inline code is not rewritten")
+assert(str.str_contains(html, "[code example](../../labs/code-example.ny)"), "indented fenced code is not rewritten")
+def portal = unwrap(file_read(output + "/index.html"))
+assert(str.str_contains(portal, repo + "blob/main/etc/labs/editor.ny?view=plain#L1"), "interactive portal receives the same resolved source links")
+print("DOC-SOURCE-RELATIVE-LINKS-OK")
+NY
+}

@@ -1,0 +1,39 @@
+shape svg_paints {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "svg", "image"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect_message "SVG-PAINTS-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.img.svg as svg
+
+fn pixel(dict image,int x,int y,int channel) int {
+   int(load8(image["data"],(y*int(image["width"])+x)*4+channel))
+}
+def gradient=svg.decode("<svg viewBox='0 0 32 32'><defs><linearGradient id='g' x1='0' y1='0' x2='32' y2='0' gradientUnits='userSpaceOnUse'><stop offset='0' stop-color='#ff0000'/><stop offset='.5' stop-color='#00ff00'/><stop offset='1' stop-color='#0000ff'/></linearGradient></defs><rect width='32' height='32' fill='url(#g)'/></svg>","",32)
+assert(pixel(gradient,1,16,0)>220 && pixel(gradient,1,16,2)==0,"gradient starts red")
+assert(pixel(gradient,15,16,1)>240,"gradient keeps its middle stop")
+assert(pixel(gradient,30,16,2)>220 && pixel(gradient,30,16,0)==0,"gradient ends blue")
+def transformed=svg.decode("<svg viewBox='0 0 32 32'><defs><linearGradient id='g'><stop offset='0' stop-color='#000000'/><stop offset='1' stop-color='#ffffff'/></linearGradient></defs><g transform='translate(8 4)' fill='url(#g)'><rect width='16' height='24'/><rect x='6' y='6' width='4' height='4' fill='#ff0000'/></g></svg>","",32)
+assert(pixel(transformed,9,16,0)<35 && pixel(transformed,22,16,0)>220,"object-bounds gradient follows the transformed shape")
+assert(pixel(transformed,15,11,0)==255 && pixel(transformed,15,11,2)==0,"solid child overrides a parent gradient")
+def clipped=svg.decode("<svg viewBox='0 0 32 32'><defs><path id='p' d='M0 0H32V32H0Z'/><clipPath id='c'><rect x='8' y='4' width='16' height='24'/></clipPath></defs><g clip-path='url(#c)'><use href='#p' fill='#abcdef'/></g></svg>","",32)
+assert(pixel(clipped,5,16,3)==0 && pixel(clipped,26,16,3)==0,"clip excludes outside the group")
+assert(pixel(clipped,16,16,3)==255 && pixel(clipped,16,16,0)==171,"clip preserves the use instance inside")
+def shifted=svg.decode("<svg viewBox='0 0 32 32'><defs><rect id='p' width='8' height='8'/></defs><use href='#p' x='12' y='10' fill='#ffffff'/></svg>","",32)
+assert(pixel(shifted,16,14,3)==255 && pixel(shifted,4,4,3)==0,"use instance numeric offsets preserve their SVG coordinates")
+def shadow=svg.decode("<svg viewBox='0 0 32 32'><defs><filter id='s' x='-100%' y='-100%' width='300%' height='300%'><feDropShadow dx='4' dy='3' stdDeviation='1.5' flood-color='#0000ff' flood-opacity='.6'/></filter></defs><rect x='8' y='8' width='10' height='10' fill='#ff0000' filter='url(#s)'/></svg>","",32)
+assert(pixel(shadow,12,12,0)==255 && pixel(shadow,12,12,3)==255,"shadow stays behind its source")
+assert(pixel(shadow,20,19,2)>200 && pixel(shadow,20,19,3)>20 && pixel(shadow,20,19,3)<160,"offset colored shadow has soft transparent coverage")
+assert(pixel(shadow,0,0,3)==0,"shadow preserves transparent margins")
+def logo=svg.load_path("etc/assets/images/logo.svg",128,true)
+assert(is_dict(logo) && pixel(logo,64,64,3)==255,"logo filtered slash remains opaque at its centre")
+assert(pixel(logo,64,64,2)>160 && pixel(logo,64,64,0)>80 && pixel(logo,64,64,0)<200,"logo retains the purple gradient through its clip and shadow")
+assert(pixel(logo,0,0,3)==0,"logo viewBox retains transparent margins")
+print("SVG-PAINTS-OK")
+NY
+}

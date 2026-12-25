@@ -1,5 +1,4 @@
 #!/usr/bin/env ny
-
 ;; Code, Files, Input, Sound player and Scene share a window. Scripted scene sessions
 ;; keep the engine's renderer and capture options. See --engine --help.
 use core.os.args as args
@@ -13,6 +12,9 @@ use core.os.render.viewer.toolkit.gui as gui
 use core.os.render.viewer.toolkit.theme as appearance
 use core.os.render.viewer.engine.runtime as engine
 use core.os.render.viewer.editor.daw_link as daw_link
+;; The Museum is this editor's default game; etc/labs/demo/game.ny is the
+;; same game as a standalone file.
+use core.os.render.viewer.museum.game as museum_game
 
 fn scene_options() dict {
    _ = gui.set_theme(appearance.preferred())
@@ -27,6 +29,7 @@ fn scene_options() dict {
 }
 
 #main {
+   museum_game.register()
    ;; Compatibility for old invocations: the separate executable/source owns
    ;; all Studio dependencies, even when requested through the old switch.
    def argv=args.args()

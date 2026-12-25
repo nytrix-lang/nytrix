@@ -33,6 +33,14 @@ mut int _mr_axpy_ns = 0
 mut int _mr_bounds_ns = 0
 mut int _mr_skin_ns = 0
 mut int _mr_make_ns = 0
+mut int _gltf_zero_init_mode = 0
+
+fn _gltf_malloc_payload_zeroed() bool {
+   if _gltf_zero_init_mode == 0 {
+      _gltf_zero_init_mode = common.env_falsey("NYTRIX_ZERO_INIT") ? -1 : 1
+   }
+   _gltf_zero_init_mode > 0
+}
 
 fn _gltf_make_indexed_part_from_state(
    any vptr, int vcnt, any iptr, int icnt, dict part_opts,
@@ -51,7 +59,8 @@ fn _gltf_make_indexed_part_from_state(
    def occlusion_uv_set = int(material_state.get("occlusion_uv_set", 0))
    def met_rough_uv_set = int(material_state.get("met_rough_uv_set", 0))
    def skin_joints = skin_state.get("skin_joints", [])
-   def bsdf2_u32 = scn._gltf_scale_bsdf2_thickness(int(material_state.get("bsdf2_u32", 0)), scn._gltf_model_mean_scale(model))
+   def bsdf2_word = int(material_state.get("bsdf2_u32", 0))
+   def bsdf2_u32 = band(bshr(bsdf2_word, 24), 255) > 0 ? scn._gltf_scale_bsdf2_thickness(bsdf2_word, scn._gltf_model_mean_scale(model)) : bsdf2_word
    {
       "vptr": vptr,
       "vcnt": vcnt,
@@ -96,7 +105,6 @@ fn _gltf_make_indexed_part_from_state(
       "bsdf4_u32": int(material_state.get("bsdf4_u32", 0)),
       "bsdf5_u32": int(material_state.get("bsdf5_u32", 0)),
       "ext2_tex_word": int(material_state.get("ext2_tex_word", 0x80000000)),
-      "material_slots": mat._gltf_indexed_material_slots(material_state, tex_id, normal_tex_id, normal_uv_set, emissive_tex_id, emissive_uv_set, occlusion_tex_id, occlusion_uv_set, material_u32, uv_set, met_rough_uv_set),
       "model": model,
       "node_idx": part_node_idx,
       "skin_idx": int(skin_state.get("skin_idx", -1)),
@@ -201,10 +209,6 @@ fn _gltf_prim_meta(dict prim, list accs) dict {
          n_cnt = acc.get("count", 0)
       }
    }
-   def texcoord_sets = _gltf_collect_indexed_semantics(attrs, "TEXCOORD")
-   def color_sets = _gltf_collect_indexed_semantics(attrs, "COLOR")
-   def joints_sets = _gltf_collect_indexed_semantics(attrs, "JOINTS")
-   def weights_sets = _gltf_collect_indexed_semantics(attrs, "WEIGHTS")
    def joints_acc_idx = is_dict(attrs) ? int(attrs.get("JOINTS_0", attrs.get("JOINT_0", -1))) : -1
    def weights_acc_idx = is_dict(attrs) ? int(attrs.get("WEIGHTS_0", attrs.get("WEIGHT_0", -1))) : -1
    def is_skinned_candidate = joints_acc_idx >= 0 && weights_acc_idx >= 0
@@ -232,10 +236,6 @@ fn _gltf_prim_meta(dict prim, list accs) dict {
       "n_cnt": n_cnt,
       "t_acc_idx": t_acc_idx,
       "t_cnt": t_cnt,
-      "texcoord_sets": texcoord_sets,
-      "color_sets": color_sets,
-      "joints_sets": joints_sets,
-      "weights_sets": weights_sets,
       "is_skinned_candidate": is_skinned_candidate,
       "joints_acc_idx": joints_acc_idx,
       "weights_acc_idx": weights_acc_idx,
@@ -295,8 +295,10 @@ fn _gltf_try_pack_vertices_pnc_raw(
    ;; per stream instead of two runtime registry lookups per lane, which made
    ;; large scenes (the museum) spend minutes here behind a black window.
    def int vs = shr._GLTF_VTX_STRIDE
+   ;; Managed malloc already zero-initializes payloads unless explicitly disabled;
+   ;; only pay for a redundant clear when the runtime zero-init is off.
+   if !_gltf_malloc_payload_zeroed() { memset(buf, 0, count * vs) }
    if !copy_strided32(ptr_add(buf, shr._GLTF_VTX_OFF_X), vs, pos_ptr, pos_stride, count, 3) { return false }
-   if !fill_strided32(ptr_add(buf, shr._GLTF_VTX_OFF_U), vs, count, 0) || !fill_strided32(ptr_add(buf, shr._GLTF_VTX_OFF_V), vs, count, 0) { return false }
    if uv0_valid {
       def int rows = min(count, uv0_cnt)
       if rows > 0 && !copy_strided32(ptr_add(buf, shr._GLTF_VTX_OFF_U), vs, uv0_ptr, uv0_stride, rows, 2) { return false }
@@ -322,18 +324,12 @@ fn _gltf_try_pack_vertices_pnc_raw(
          vi += 1
       }
    }
-   for field in [shr._GLTF_VTX_OFF_NX, shr._GLTF_VTX_OFF_NY, shr._GLTF_VTX_OFF_NZ] {
-      if !fill_strided32(ptr_add(buf, field), vs, count, 0) { return false }
-   }
    if n_valid {
       def int rows = min(count, n_cnt)
       if rows > 0 {
          if !copy_strided32(ptr_add(buf, shr._GLTF_VTX_OFF_NX), vs, n_ptr, n_stride, rows, 3) { return false }
          if !normalize_strided3_f32(ptr_add(buf, shr._GLTF_VTX_OFF_NX), vs, rows) { return false }
       }
-   }
-   for field in [shr._GLTF_VTX_OFF_TX, shr._GLTF_VTX_OFF_TY, shr._GLTF_VTX_OFF_TZ] {
-      if !fill_strided32(ptr_add(buf, field), vs, count, 0) { return false }
    }
    ;; 0x3f800000 is the f32 bit pattern of 1.0 (default tangent handedness).
    if !fill_strided32(ptr_add(buf, shr._GLTF_VTX_OFF_TW), vs, count, 0x3f800000) { return false }
@@ -344,7 +340,6 @@ fn _gltf_try_pack_vertices_pnc_raw(
          if !normalize_strided3_f32(ptr_add(buf, shr._GLTF_VTX_OFF_TX), vs, rows) { return false }
       }
    }
-   if !fill_strided32(ptr_add(buf, shr._GLTF_VTX_OFF_U2), vs, count, 0) || !fill_strided32(ptr_add(buf, shr._GLTF_VTX_OFF_V2), vs, count, 0) { return false }
    if uv1_valid {
       def int rows = min(count, uv1_cnt)
       if rows > 0 && !copy_strided32(ptr_add(buf, shr._GLTF_VTX_OFF_U2), vs, uv1_ptr, uv1_stride, rows, 2) { return false }
@@ -492,6 +487,7 @@ fn _gltf_apply_morph_vec3_into(list morph_targets, int morph_targets_n, int vi, 
 }
 
 fn _gltf_pack_unique_vertices(dict g, any data, dict meta, int packed_color, int tex_id, int uv_set=0, int uv_xform=0) any {
+   def vp_on = anim._anim_perf_on()
    def pos_res = ld._gltf_resolve_accessor_data(g, meta.get("pos_acc_idx", -1), data)
    def uv0_idx = meta.get("uv_acc_idx", -1)
    def uv1_idx = meta.get("uv1_acc_idx", -1)
@@ -591,12 +587,13 @@ fn _gltf_pack_unique_vertices(dict g, any data, dict meta, int packed_color, int
       c_norm = c_res.get("normalized", false) || c_comp != shr.GLTF_COMP_FLOAT
    }
    def c_valid = c_ptr && c_cnt > 0 && c_stride > 0 && (c_type_count == 3 || c_type_count == 4)
-   if _gltf_try_pack_vertices_pnc_raw(buf, count, pos_ptr, pos_comp, pos_norm, pos_stride,
+   def vp_raw_ok = _gltf_try_pack_vertices_pnc_raw(buf, count, pos_ptr, pos_comp, pos_norm, pos_stride,
       uv0_valid, uv0_ptr, uv0_cnt, uv0_comp, uv0_norm, uv0_stride, uv1_valid, uv1_ptr, uv1_cnt, uv1_comp, uv1_norm, uv1_stride,
       n_valid, n_ptr, n_cnt, n_comp, n_norm, n_stride,
       t_valid, t_ptr, t_cnt, t_comp, t_norm, t_stride,
       c_valid, c_ptr, c_cnt, c_stride, c_comp, c_type_count, c_norm,
-      tex_id, morph_targets_n){
+      tex_id, morph_targets_n)
+   if vp_raw_ok {
       _gltf_release_vertex_pack_accessors(pos_res, uv0_res, uv1_res, c_res, n_res, t_res)
       buf_cleanup = 0
       mut out = dict(4)
@@ -949,13 +946,14 @@ fn _gltf_pack_indices(any g, any data, any meta) any {
    }
    def src_count = has_idx ? i_cnt : pos_cnt
    def use_u32 = pos_cnt > 65535
-   def max_out_result = checked_mul(src_count, 3)
+   def int index_multiplier = (prim_mode == 5 || prim_mode == 6) ? 3 : 1
+   def max_out_result = checked_mul(src_count, index_multiplier)
    def esize = use_u32 ? 4 : 2
    if !is_ok(max_out_result) {
       if has_idx { ld._gltf_release_accessor_data(idx_res) }
       return 0
    }
-   def max_out = int(unwrap(max_out_result))
+   def max_out = int(unwrap(max_out_result)) + 2
    def out_size_result = checked_mul(max_out, esize)
    if !is_ok(out_size_result) {
       if has_idx { ld._gltf_release_accessor_data(idx_res) }
@@ -1014,13 +1012,13 @@ fn _gltf_expand_primitive_vertices(?ptr vptr, int vcnt, ?ptr iptr, int icnt, boo
 fn _gltf_copy_part_opts(any opts) dict {
    mut out = dict(8)
    if !is_dict(opts) { return out }
-   def flags = ["index_type_u32", "is_points", "is_lines", "unlit", "no_cull", "double_sided", "flip_winding"]
-   mut i = 0
-   while i < flags.len {
-      def key = to_str(flags.get(i))
-      if opts.get(key, false) { out[key] = true }
-      i += 1
-   }
+   if opts.get("index_type_u32", false) { out["index_type_u32"] = true }
+   if opts.get("is_points", false) { out["is_points"] = true }
+   if opts.get("is_lines", false) { out["is_lines"] = true }
+   if opts.get("unlit", false) { out["unlit"] = true }
+   if opts.get("no_cull", false) { out["no_cull"] = true }
+   if opts.get("double_sided", false) { out["double_sided"] = true }
+   if opts.get("flip_winding", false) { out["flip_winding"] = true }
    def storage = opts.get("storage", "")
    if is_str(storage) && storage.len > 0 { out["storage"] = storage }
    out
@@ -1139,6 +1137,7 @@ fn _gltf_indexed_append_instance_parts(
       def sub_mats_n = sub_mats_list.len
       mut smi = 0
       while smi < sub_mats_n {
+         def ap_on = anim._anim_perf_on()
          def model = gltf_math.safe_model_mat4(sub_mats_list.get(smi))
          def bool part_visible = part_node_idx < 0 || bool(node_vis_map.get(part_node_idx, true))
          mut part_opts = _gltf_copy_part_opts(mesh_opts)
@@ -1146,7 +1145,6 @@ fn _gltf_indexed_append_instance_parts(
          if flip_winding { part_opts["flip_winding"] = true }
          def world_bounds = mat._gltf_part_world_bounds(lbs, model)
          if part_visible { scene_bounds = mat._gltf_scene_bounds_accum_part(scene_bounds, world_bounds) }
-         def ap_on = anim._anim_perf_on()
          def ap_sk0 = ap_on ? ticks() : 0
          def skin_state = scn._gltf_resolve_part_skin(gltf_data, g, data, nodes, part_node_idx, meta, vptr, vcnt)
          if ap_sk0 { _mr_skin_ns += ticks() - ap_sk0 }
@@ -1690,6 +1688,7 @@ fn gltf_to_mesh_group_indexed(any gltf_data, any color=0, any material_tex_ids=0
    ;; walking every primitive and material of the scene again.
    mut list morph_plan = []
    mut static_bounds = mat._gltf_scene_bounds_new()
+   mut mat_state_cache = dict(64)
    mut mesh_idx = 0
    while mesh_idx < meshes_n {
       def mesh = meshes.get(mesh_idx)
@@ -1746,7 +1745,8 @@ fn gltf_to_mesh_group_indexed(any gltf_data, any color=0, any material_tex_ids=0
                material_tex_ids_n,
                mat_records,
                packed_color,
-               meta)
+               meta,
+               mat_state_cache)
             def uv_set = int(material_state.get("uv_set", 0))
             def uv_xform = material_state.get("uv_xform", 0)
             def tex_id = int(material_state.get("tex_id", -1))

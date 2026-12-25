@@ -11,7 +11,7 @@ shape vulkan_source_shader_cache {
   source ny <<'NY'
 use core
 use core.mem (cstr, memcpy, memcmp)
-use core.os (uid, file_read, file_write, file_remove)
+use core.os (uid, env, file_read, file_write, file_remove)
 use core.os.fs as fs
 use core.os.path as path
 use core.os.subprocess (run_capture)
@@ -50,6 +50,18 @@ fn exercise() {
    assert(ref.len>=20 && load32(ref,0)==0x07230203,"reference SPIR-V")
    assert(equal_binary(compile_glsl_to_spirv(source,"comp"),ref),"cold parity")
    assert(equal_binary(compile_glsl_to_spirv(source,"comp"),ref),"warm parity")
+   #linux {
+      #if x86_64 || aarch64 {
+         ;; The warm compile must come from the cache, not a second glslc run:
+         ;; with glslc off PATH only a hit can succeed. (Every lookup missed
+         ;; while bytes_new_raw(n + 1) gave half-size read buffers.)
+         def saved_path=str(env("PATH") ?? "")
+         assert(setenv(cstr("PATH"),cstr(root),1)==0,"hide glslc")
+         def hit=compile_glsl_to_spirv(source,"comp")
+         assert(setenv(cstr("PATH"),cstr(saved_path),1)==0,"restore PATH")
+         assert(equal_binary(hit,ref),"warm compile served from the cache")
+      } #endif
+   } #endif
    #linux {
       #if x86_64 || aarch64 {
          mut names=[]

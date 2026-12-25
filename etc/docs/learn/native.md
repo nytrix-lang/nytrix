@@ -40,7 +40,7 @@ assert(length > 4.999 && length < 5.001, "C sqrt")
 Save the example as a `.ny` file and run it with `ny`. It checks that the
 computed value crosses the C floating-point argument ABI and that
 `sqrt` returns the expected result. The `test_ffi` fixture in
-[`etc/labs/tests/lang/interop/ny/ffi.nshape`](../../../etc/labs/tests/lang/interop/ny/ffi.nshape)
+[`etc/labs/tests/lang/interop/ny/ffi.nshape`](../../labs/tests/lang/interop/ny/ffi.nshape)
 also covers a runtime-computed C `sqrt` argument.
 
 ## Check the boundary

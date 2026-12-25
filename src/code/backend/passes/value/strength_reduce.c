@@ -1579,7 +1579,9 @@ static bool sr_header_trip_bound(const nyr_func_t *f,
       continue;
     if (!sr_val_bounded_sub(f, facts, fact_count, nd->b, c->dst, 1024, 0))
       continue;
-    /* Require a header guard requiring c > 0 (or c >= 1) to stay in loop. */
+    /*
+     * Require a header guard requiring c > 0 (or c >= 1) to stay in loop.
+     */
     bool guarded = false;
     for (size_t i = hend; i < f->len; ++i) {
       const nyr_inst_t *g = &f->data[i];

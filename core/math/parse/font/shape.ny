@@ -630,6 +630,59 @@ fn _lookup_masks(dict font, str table_key, list script_tags, list stages, dict f
 }
 
 ;; -------------------------------------------------------------- lookups ----
+;; Lookup records and lookup stage lists are pure functions of the font's
+;; immutable data, so they are memoized in the font record and live exactly as
+;; long as it does (owner: `_fonts`). Bounds: one entry per lookup index used
+;; and one per (table, script, feature set) used. Callers only read them.
+;; NY_SHAPE_MEMO=0 turns the memo off (A/B and debugging).
+mut int _shape_memo_flag = -1
+
+fn _shape_memo_on() bool {
+   if _shape_memo_flag < 0 {
+      def v = env("NY_SHAPE_MEMO")
+      _shape_memo_flag = is_str(v) && to_str(v) == "0" ? 0 : 1
+   }
+   _shape_memo_flag == 1
+}
+
+fn _font_lookup(dict font, int table, int index) any {
+   if !_shape_memo_on() { return _lookup(to_str(font.get("data", "")), table, index) }
+   mut any memo = font.get("_lookup_memo", 0)
+   if !memo {
+      memo = dict(64)
+      font["_lookup_memo"] = memo
+   }
+   ;; Boxed: a raw typed-int key is stored by `memo[key] = v` but never found
+   ;; again by `memo.contains(key)` (compiler defect; every lookup missed).
+   def key = __box_i64(table * 65536 + index)
+   if memo.contains(key) { return memo.get(key, 0) }
+   def lk = _lookup(to_str(font.get("data", "")), table, index)
+   memo[key] = lk
+   lk
+}
+
+fn _font_lookup_masks(dict font, str memo_key, str table_key, list script_tags, list stages, dict feature_masks) list {
+   if !_shape_memo_on() { return _lookup_masks(font, table_key, script_tags, stages, feature_masks) }
+   mut any memo = font.get("_stage_memo", 0)
+   if !memo {
+      memo = dict(16)
+      font["_stage_memo"] = memo
+   }
+   def cached = memo.get(memo_key, 0)
+   if is_list(cached) { return cached }
+   def list out = _lookup_masks(font, table_key, script_tags, stages, feature_masks)
+   memo[memo_key] = out
+   out
+}
+
+;; A lookup's subtables. Not `lk.get("subs", [])`: the default list was
+;; built on every call (per glyph, per lookup), although _lookup always sets it.
+fn _lk_subs(dict lk) list {
+   def any subs = lk.get("subs", 0)
+   if is_list(subs) { return subs }
+   []
+}
+
 fn _lookup(str d, int table, int index) any {
    def ll = table + _u16(d, table + 8)
    if index >= _u16(d, ll) { return 0 }
@@ -761,25 +814,36 @@ fn _gsub_single(dict font, str d, int st, list g) bool {
 mut _lig_counter = 0
 
 ;; Applies one GSUB subtable at position i. Returns [applied, new_buf, next_i].
+;; The "did not apply" result of the apply functions. Callers read only
+;; element 0 of a failed result, so one shared record serves every failure
+;; (it was a new three-element list per rule tried, most of the shaper's
+;; garbage). Never mutate it.
+mut any _no_match_v = nil
+
+fn _no_match() list {
+   if is_nil(_no_match_v) { _no_match_v = [false, 0, 0] }
+   _no_match_v
+}
+
 fn _gsub_apply(dict font, dict lk, int type, int st, list buf, int i) list {
    def d = to_str(font.get("data", ""))
    def g = buf.get(i)
    def gid = int(g.get(G_GID))
    if type == 1 {
       if _gsub_single(font, d, st, g) { return [true, buf, i + 1] }
-      return [false, buf, i]
+      return _no_match()
    }
    if type == 2 || type == 3 {
       def idx = _coverage(d, st + _u16(d, st + 2), gid)
-      if idx < 0 || idx >= _u16(d, st + 4) { return [false, buf, i] }
+      if idx < 0 || idx >= _u16(d, st + 4) { return _no_match() }
       def seq = st + _u16(d, st + 6 + idx * 2)
       def n = _u16(d, seq)
       if type == 3 {
-         if n == 0 { return [false, buf, i] }
+         if n == 0 { return _no_match() }
          _set_gid(font, g, _u16(d, seq + 2))
          return [true, buf, i + 1]
       }
-      if n == 0 { return [false, buf, i] }
+      if n == 0 { return _no_match() }
       mut out = []
       mut k = 0
       while k < i {
@@ -802,7 +866,7 @@ fn _gsub_apply(dict font, dict lk, int type, int st, list buf, int i) list {
    }
    if type == 4 {
       def idx = _coverage(d, st + _u16(d, st + 2), gid)
-      if idx < 0 || idx >= _u16(d, st + 4) { return [false, buf, i] }
+      if idx < 0 || idx >= _u16(d, st + 4) { return _no_match() }
       def set = st + _u16(d, st + 6 + idx * 2)
       def nlig = _u16(d, set)
       mut l = 0
@@ -815,7 +879,7 @@ fn _gsub_apply(dict font, dict lk, int type, int st, list buf, int i) list {
          }
          l += 1
       }
-      return [false, buf, i]
+      return _no_match()
    }
    if type == 5 || type == 6 {
       return _context_apply(font, lk, type == 6, st, buf, i, true)
@@ -824,18 +888,18 @@ fn _gsub_apply(dict font, dict lk, int type, int st, list buf, int i) list {
       ;; Reverse chaining single substitution: applied by _apply_lookup in
       ;; reverse order; here it is a single in-place replacement.
       def idx = _coverage(d, st + _u16(d, st + 2), gid)
-      if idx < 0 { return [false, buf, i] }
+      if idx < 0 { return _no_match() }
       def bc = _u16(d, st + 4)
-      if !_match_backtrack(font, lk, buf, i, bc, 2, d, st + 6, st) { return [false, buf, i] }
+      if !_match_backtrack(font, lk, buf, i, bc, 2, d, st + 6, st) { return _no_match() }
       def la = st + 6 + bc * 2
       def lc = _u16(d, la)
-      if !_match_lookahead(font, lk, buf, i, lc, 2, d, la + 2, st) { return [false, buf, i] }
+      if !_match_lookahead(font, lk, buf, i, lc, 2, d, la + 2, st) { return _no_match() }
       def sub = la + 2 + lc * 2
-      if idx >= _u16(d, sub) { return [false, buf, i] }
+      if idx >= _u16(d, sub) { return _no_match() }
       _set_gid(font, g, _u16(d, sub + 2 + idx * 2))
       return [true, buf, i]
    }
-   [false, buf, i]
+   _no_match()
 }
 
 fn _ligate(dict font, list buf, list pos, int lig_gid) list {
@@ -901,14 +965,14 @@ fn _context_apply(dict font, dict lk, bool chain, int st, list buf, int i, bool 
          records_n = _u16(d, o + 2)
          input_base = o + 4
       }
-      if input == 0 || _coverage(d, st + _u16(d, input_base), gid) < 0 { return [false, buf, i] }
+      if input == 0 || _coverage(d, st + _u16(d, input_base), gid) < 0 { return _no_match() }
       def pos = _match_input(font, lk, buf, i, input, 2, d, input_base + 2, 2, st)
-      if pos.len != input { return [false, buf, i] }
+      if pos.len != input { return _no_match() }
       o = input_base + input * 2
       if chain {
-         if !_match_backtrack(font, lk, buf, i, back, 2, d, back_base, st) { return [false, buf, i] }
+         if !_match_backtrack(font, lk, buf, i, back, 2, d, back_base, st) { return _no_match() }
          def ahead = _u16(d, o)
-         if !_match_lookahead(font, lk, buf, int(pos.get(pos.len - 1)), ahead, 2, d, o + 2, st) { return [false, buf, i] }
+         if !_match_lookahead(font, lk, buf, int(pos.get(pos.len - 1)), ahead, 2, d, o + 2, st) { return _no_match() }
          o = o + 2 + ahead * 2
          records_n = _u16(d, o)
          o = o + 2
@@ -916,10 +980,10 @@ fn _context_apply(dict font, dict lk, bool chain, int st, list buf, int i, bool 
       return _apply_records(font, buf, pos, d, o, records_n, gsub, i)
    }
    def cov_idx = _coverage(d, st + _u16(d, st + 2), gid)
-   if cov_idx < 0 { return [false, buf, i] }
+   if cov_idx < 0 { return _no_match() }
    if format == 1 {
       def sets = _u16(d, st + 4)
-      if cov_idx >= sets { return [false, buf, i] }
+      if cov_idx >= sets { return _no_match() }
       def set = st + _u16(d, st + 6 + cov_idx * 2)
       return _rule_set(font, lk, chain, buf, i, d, set, 0, 0, 0, 0, gsub)
    }
@@ -939,12 +1003,12 @@ fn _context_apply(dict font, dict lk, bool chain, int st, list buf, int i, bool 
       }
       def cls = _class_def(d, input_cd, gid)
       def sets = _u16(d, o)
-      if cls >= sets { return [false, buf, i] }
+      if cls >= sets { return _no_match() }
       def set_off = _u16(d, o + 2 + cls * 2)
-      if !set_off { return [false, buf, i] }
+      if !set_off { return _no_match() }
       return _rule_set(font, lk, chain, buf, i, d, st + set_off, 1, back_cd, input_cd, ahead_cd, gsub)
    }
-   [false, buf, i]
+   _no_match()
 }
 
 fn _rule_set(dict font, dict lk, bool chain, list buf, int i, str d, int set, int kind, int back_cd, int input_cd, int ahead_cd, bool gsub) list {
@@ -981,7 +1045,7 @@ fn _rule_set(dict font, dict lk, bool chain, list buf, int i, str d, int set, in
       if ok { return _apply_records(font, buf, pos, d, o, records_n, gsub, i) }
       r += 1
    }
-   [false, buf, i]
+   _no_match()
 }
 
 fn _apply_records(dict font, list buf, list pos, str d, int o, int n, bool gsub, int i) list {
@@ -1015,12 +1079,11 @@ fn _apply_records(dict font, list buf, list pos, str d, int o, int n, bool gsub,
 
 fn _apply_nested(dict font, bool gsub, int li, list buf, int at) list {
    if at >= buf.len { return buf }
-   def d = to_str(font.get("data", ""))
    def table = int(font.get(gsub ? "gsub" : "gpos", 0))
-   def lk = _lookup(d, table, li)
+   def lk = _font_lookup(font, table, li)
    if !lk { return buf }
    if _skip(font, lk, buf.get(at)) { return buf }
-   for sub in lk.get("subs", []) {
+   for sub in _lk_subs(lk) {
       def res = gsub ? _gsub_apply(font, lk, int(sub.get(0)), int(sub.get(1)), buf, at)
       : _gpos_apply(font, lk, int(sub.get(0)), int(sub.get(1)), buf, at)
       if bool(res.get(0)) { return res.get(1) }
@@ -1030,15 +1093,15 @@ fn _apply_nested(dict font, bool gsub, int li, list buf, int at) list {
 
 fn _apply_gsub_lookup(dict font, int li, int mask, list buf) list {
    def d = to_str(font.get("data", ""))
-   def lk = _lookup(d, int(font.get("gsub", 0)), li)
+   def lk = _font_lookup(font, int(font.get("gsub", 0)), li)
    if !lk { return buf }
    mut out = buf
-   if int(lk.get("type")) == 8 || (int(lk.get("type")) == 7 && lk.get("subs", []).len > 0 && int(lk.get("subs").get(0).get(0)) == 8) {
+   if int(lk.get("type")) == 8 || (int(lk.get("type")) == 7 && _lk_subs(lk).len > 0 && int(lk.get("subs").get(0).get(0)) == 8) {
       mut i = out.len - 1
       while i >= 0 {
          def g = out.get(i)
          if (int(g.get(G_MASK)) & mask) && !_skip(font, lk, g) {
-            for sub in lk.get("subs", []) {
+            for sub in _lk_subs(lk) {
                def res = _gsub_apply(font, lk, int(sub.get(0)), int(sub.get(1)), out, i)
                if bool(res.get(0)) { break }
             }
@@ -1055,7 +1118,7 @@ fn _apply_gsub_lookup(dict font, int li, int mask, list buf) list {
          continue
       }
       mut applied = false
-      for sub in lk.get("subs", []) {
+      for sub in _lk_subs(lk) {
          def res = _gsub_apply(font, lk, int(sub.get(0)), int(sub.get(1)), out, i)
          if bool(res.get(0)) {
             out = res.get(1)
@@ -1131,27 +1194,27 @@ fn _gpos_apply(dict font, dict lk, int type, int st, list buf, int i) list {
    def format = _u16(d, st)
    if type == 1 {
       def idx = _coverage(d, st + _u16(d, st + 2), gid)
-      if idx < 0 { return [false, buf, i] }
+      if idx < 0 { return _no_match() }
       def vf = _u16(d, st + 4)
       if format == 1 { _apply_value(d, st + 6, vf, _gpos_pos.get(i)) }
       elif format == 2 {
-         if idx >= _u16(d, st + 6) { return [false, buf, i] }
+         if idx >= _u16(d, st + 6) { return _no_match() }
          _apply_value(d, st + 8 + idx * _value_size(vf), vf, _gpos_pos.get(i))
-      } else { return [false, buf, i] }
+      } else { return _no_match() }
       return [true, buf, i + 1]
    }
    if type == 2 {
       def idx = _coverage(d, st + _u16(d, st + 2), gid)
-      if idx < 0 { return [false, buf, i] }
+      if idx < 0 { return _no_match() }
       def j = _next(font, lk, buf, i)
-      if j >= buf.len { return [false, buf, i] }
+      if j >= buf.len { return _no_match() }
       def gid2 = int(buf.get(j).get(G_GID))
       def vf1 = _u16(d, st + 4)
       def vf2 = _u16(d, st + 6)
       def s1 = _value_size(vf1)
       def s2 = _value_size(vf2)
       if format == 1 {
-         if idx >= _u16(d, st + 8) { return [false, buf, i] }
+         if idx >= _u16(d, st + 8) { return _no_match() }
          def set = st + _u16(d, st + 10 + idx * 2)
          def count = _u16(d, set)
          def rec = 2 + s1 + s2
@@ -1168,31 +1231,31 @@ fn _gpos_apply(dict font, dict lk, int type, int st, list buf, int i) list {
             }
             if second < gid2 { lo = mid + 1 } else { hi = mid }
          }
-         return [false, buf, i]
+         return _no_match()
       }
       if format == 2 {
          def c1 = _class_def(d, st + _u16(d, st + 8), gid)
          def c2 = _class_def(d, st + _u16(d, st + 10), gid2)
          def n1 = _u16(d, st + 12)
          def n2 = _u16(d, st + 14)
-         if c1 >= n1 || c2 >= n2 { return [false, buf, i] }
+         if c1 >= n1 || c2 >= n2 { return _no_match() }
          def r = st + 16 + (c1 * n2 + c2) * (s1 + s2)
          _apply_value(d, r, vf1, _gpos_pos.get(i))
          _apply_value(d, r + s1, vf2, _gpos_pos.get(j))
          return [true, buf, vf2 ? j + 1 : j]
       }
-      return [false, buf, i]
+      return _no_match()
    }
    if type == 3 {
       ;; Cursive attachment format 1. In RTL runs the current glyph's entry
       ;; anchor attaches to the next glyph's exit anchor; LTR uses exit-to-entry.
       def idx = _coverage(d, st + _u16(d, st + 2), gid)
-      if idx < 0 { return [false, buf, i] }
+      if idx < 0 { return _no_match() }
       def j = _next(font, lk, buf, i)
-      if j >= buf.len { return [false, buf, i] }
+      if j >= buf.len { return _no_match() }
       def idx2 = _coverage(d, st + _u16(d, st + 2), int(buf.get(j).get(G_GID)))
       def count = _u16(d, st + 4)
-      if idx >= count || idx2 < 0 || idx2 >= count { return [false, buf, i] }
+      if idx >= count || idx2 < 0 || idx2 >= count { return _no_match() }
       def rec1 = st + 6 + idx * 4
       def rec2 = st + 6 + idx2 * 4
       def p1 = _gpos_pos.get(i)
@@ -1200,7 +1263,7 @@ fn _gpos_apply(dict font, dict lk, int type, int st, list buf, int i) list {
       if _gpos_rtl {
          def entry_off = _u16(d, rec1)
          def exit_off = _u16(d, rec2 + 2)
-         if !entry_off || !exit_off { return [false, buf, i] }
+         if !entry_off || !exit_off { return _no_match() }
          def entry = _anchor(d, st + entry_off)
          def exit = _anchor(d, st + exit_off)
          p2[2] = int(p2.get(2)) + int(p1.get(2)) + int(p2.get(0)) + int(entry.get(0)) - int(exit.get(0))
@@ -1208,7 +1271,7 @@ fn _gpos_apply(dict font, dict lk, int type, int st, list buf, int i) list {
       } else {
          def exit_off = _u16(d, rec1 + 2)
          def entry_off = _u16(d, rec2)
-         if !exit_off || !entry_off { return [false, buf, i] }
+         if !exit_off || !entry_off { return _no_match() }
          def exit = _anchor(d, st + exit_off)
          def entry = _anchor(d, st + entry_off)
          p2[2] = int(p2.get(2)) + int(p1.get(2)) + int(exit.get(0)) - int(p1.get(0)) - int(entry.get(0))
@@ -1218,45 +1281,45 @@ fn _gpos_apply(dict font, dict lk, int type, int st, list buf, int i) list {
    }
    if type == 4 || type == 5 || type == 6 {
       def midx = _coverage(d, st + _u16(d, st + 2), gid)
-      if midx < 0 { return [false, buf, i] }
+      if midx < 0 { return _no_match() }
       ;; Find the attachment target: the previous base/ligature (4, 5) or the
       ;; immediately preceding mark (6).
       mut j = i - 1
       if type == 6 {
          while j >= 0 && _skip(font, lk, buf.get(j)) { j -= 1 }
-         if j < 0 || int(buf.get(j).get(G_CLASS)) != 3 { return [false, buf, i] }
+         if j < 0 || int(buf.get(j).get(G_CLASS)) != 3 { return _no_match() }
       } else {
          while j >= 0 && int(buf.get(j).get(G_CLASS)) == 3 { j -= 1 }
-         if j < 0 { return [false, buf, i] }
+         if j < 0 { return _no_match() }
       }
       def bidx = _coverage(d, st + _u16(d, st + 4), int(buf.get(j).get(G_GID)))
-      if bidx < 0 { return [false, buf, i] }
+      if bidx < 0 { return _no_match() }
       def class_count = _u16(d, st + 6)
       def marks = st + _u16(d, st + 8)
       def bases = st + _u16(d, st + 10)
-      if midx >= _u16(d, marks) { return [false, buf, i] }
+      if midx >= _u16(d, marks) { return _no_match() }
       def mrec = marks + 2 + midx * 4
       def mclass = _u16(d, mrec)
-      if mclass >= class_count { return [false, buf, i] }
+      if mclass >= class_count { return _no_match() }
       def manchor = _anchor(d, marks + _u16(d, mrec + 2))
       mut banchor_off = 0
       if type == 5 {
-         if bidx >= _u16(d, bases) { return [false, buf, i] }
+         if bidx >= _u16(d, bases) { return _no_match() }
          def attach = bases + _u16(d, bases + 2 + bidx * 2)
          def comps = _u16(d, attach)
-         if comps == 0 { return [false, buf, i] }
+         if comps == 0 { return _no_match() }
          def mg = buf.get(i)
          mut comp = comps - 1
          if int(mg.get(G_LIG_ID)) == int(buf.get(j).get(G_LIG_ID)) && int(mg.get(G_LIG_COMP)) > 0 {
             comp = min(comps, int(mg.get(G_LIG_COMP))) - 1
          }
          def ao = _u16(d, attach + 2 + (comp * class_count + mclass) * 2)
-         if !ao { return [false, buf, i] }
+         if !ao { return _no_match() }
          banchor_off = attach + ao
       } else {
-         if bidx >= _u16(d, bases) { return [false, buf, i] }
+         if bidx >= _u16(d, bases) { return _no_match() }
          def ao = _u16(d, bases + 2 + (bidx * class_count + mclass) * 2)
-         if !ao { return [false, buf, i] }
+         if !ao { return _no_match() }
          banchor_off = bases + ao
       }
       def banchor = _anchor(d, banchor_off)
@@ -1269,12 +1332,12 @@ fn _gpos_apply(dict font, dict lk, int type, int st, list buf, int i) list {
    if type == 7 || type == 8 {
       return _context_apply(font, lk, type == 8, st, buf, i, false)
    }
-   [false, buf, i]
+   _no_match()
 }
 
 fn _apply_gpos_lookup(dict font, int li, int mask, list buf) {
    def d = to_str(font.get("data", ""))
-   def lk = _lookup(d, int(font.get("gpos", 0)), li)
+   def lk = _font_lookup(font, int(font.get("gpos", 0)), li)
    if !lk { return 0 }
    mut i = 0
    while i < buf.len {
@@ -1284,7 +1347,7 @@ fn _apply_gpos_lookup(dict font, int li, int mask, list buf) {
          continue
       }
       mut applied = false
-      for sub in lk.get("subs", []) {
+      for sub in _lk_subs(lk) {
          def res = _gpos_apply(font, lk, int(sub.get(0)), int(sub.get(1)), buf, i)
          if bool(res.get(0)) {
             i = max(i + 1, int(res.get(2)))
@@ -1337,7 +1400,7 @@ fn _apply_kern_table(dict font, list buf) {
 }
 
 fn _gpos_has_feature(dict font, list script_tags, str tag) bool {
-   def stages = _lookup_masks(font, "gpos", script_tags, [[tag]], {tag: MASK_GLOBAL})
+   def stages = _font_lookup_masks(font, "has|" + tag + "|" + to_str(script_tags.get(0, "")), "gpos", script_tags, [[tag]], {tag: MASK_GLOBAL})
    stages.len > 0 && stages.get(0).len > 0
 }
 
@@ -1428,7 +1491,7 @@ fn _shape_script_run(str path, int size, str text, bool direction_rtl=false, boo
    def feature_masks = {"isol": MASK_ISOL, "fina": MASK_FINA, "fin2": MASK_FINA, "fin3": MASK_FINA,
       "medi": MASK_MEDI, "med2": MASK_MEDI, "init": MASK_INIT,
       "frac": MASK_FRAC, "numr": MASK_NUMR, "dnom": MASK_DNOM}
-   for stage in _lookup_masks(font, "gsub", script_tags, gsub_stages, feature_masks) {
+   for stage in _font_lookup_masks(font, (arabic ? "gsub|a|" : "gsub|") + script_tag, "gsub", script_tags, gsub_stages, feature_masks) {
       for pair in stage { buf = _apply_gsub_lookup(font, int(pair.get(0)), int(pair.get(1)), buf) }
    }
    ;; Positioning in logical order, in HarfBuzz's 26.6 units.
@@ -1443,7 +1506,7 @@ fn _shape_script_run(str path, int size, str text, bool direction_rtl=false, boo
    ;; attachment inactive; preserve its cluster order without adding anchors.
    def gpos_stages = script_tag == "hebr" ? [["kern"]] :
    [["abvm", "blwm", "dist", "kern", "mark", "mkmk", "curs"]]
-   for stage in _lookup_masks(font, "gpos", script_tags, gpos_stages, dict(0)) {
+   for stage in _font_lookup_masks(font, "gpos|" + script_tag, "gpos", script_tags, gpos_stages, dict(0)) {
       for pair in stage { _apply_gpos_lookup(font, int(pair.get(0)), int(pair.get(1)), buf) }
    }
    if !_gpos_has_feature(font, script_tags, "kern") { _apply_kern_table(font, buf) }

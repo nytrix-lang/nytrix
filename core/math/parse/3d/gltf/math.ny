@@ -69,24 +69,29 @@ fn mat4_mul(any a, any b) list {
    ]
 }
 
+def list _NODE_DEFAULT_T = [0.0, 0.0, 0.0]
+def list _NODE_DEFAULT_S = [1.0, 1.0, 1.0]
+def list _NODE_DEFAULT_R = [0.0, 0.0, 0.0, 1.0]
+
 fn node_local_matrix(any node) list {
    "Runs the node local matrix operation."
    if is_dict(node) {
       def raw_m = node.get("matrix")
       if is_list(raw_m) && raw_m.len >= 16 {
-         mut out = [0.0, 0.0, 0.0, 0.0,  0.0, 0.0, 0.0, 0.0,  0.0, 0.0, 0.0, 0.0,  0.0, 0.0, 0.0, 0.0, "mat4", 400]
-         mut i = 0
-         while i < 16 {
-            out[i] = 0.0 + raw_m.get(i, (i % 5) == 0 ? 1.0 : 0.0)
-            i += 1
-         }
-         return out
+         return [
+            0.0 + raw_m.get(0, 1.0), 0.0 + raw_m.get(1, 0.0), 0.0 + raw_m.get(2, 0.0), 0.0 + raw_m.get(3, 0.0),
+            0.0 + raw_m.get(4, 0.0), 0.0 + raw_m.get(5, 1.0), 0.0 + raw_m.get(6, 0.0), 0.0 + raw_m.get(7, 0.0),
+            0.0 + raw_m.get(8, 0.0), 0.0 + raw_m.get(9, 0.0), 0.0 + raw_m.get(10, 1.0), 0.0 + raw_m.get(11, 0.0),
+            0.0 + raw_m.get(12, 0.0), 0.0 + raw_m.get(13, 0.0), 0.0 + raw_m.get(14, 0.0), 0.0 + raw_m.get(15, 1.0), "mat4", 400
+         ]
       }
+      return mat4_from_trs(
+         node.get("translation", _NODE_DEFAULT_T),
+         node.get("rotation", _NODE_DEFAULT_R),
+         node.get("scale", _NODE_DEFAULT_S)
+      )
    }
-   def t = is_dict(node) ? node.get("translation", [0.0, 0.0, 0.0]) : [0.0, 0.0, 0.0]
-   def s = is_dict(node) ? node.get("scale", [1.0, 1.0, 1.0]) : [1.0, 1.0, 1.0]
-   def q = is_dict(node) ? node.get("rotation", [0.0, 0.0, 0.0, 1.0]) : [0.0, 0.0, 0.0, 1.0]
-   mat4_from_trs(t, q, s)
+   mat4_from_trs(_NODE_DEFAULT_T, _NODE_DEFAULT_R, _NODE_DEFAULT_S)
 }
 
 @jit

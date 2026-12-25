@@ -2,9 +2,9 @@
 ;; and a short description of the result to inspect in the camera extras.
 module core.os.render.viewer.museum.collection(populate,finish)
 use core
-use core.math (sin,cos,sqrt)
+use core.math (sin,cos)
 use core.math.parse.3d.gltf.primitives as mesh
-use core.os.render.viewer.museum.lettering as lettering
+use core.os.render.viewer.geometry.lettering as lettering
 use core.math.parse.3d.gltf.builder as gb
 
 fn _piece(dict r,str name,str shape,str finish,list pos,list size,list q=[]) {
@@ -15,54 +15,25 @@ fn _piece(dict r,str name,str shape,str finish,list pos,list size,list q=[]) {
    r["objects"]=items.append(item)
 }
 
-fn _shell() dict {
-   ;; Corrugated nacre, with normals derived from the radial profile.
-   mut list p=[],n=[],ix=[],uv=[]
-   for i in range(129) {
-      def f64 a=2.48*(float(i)/128.0-0.5)
-      def f64 s=sin(a),c=cos(a)
-      def f64 h=0.16+0.052*cos(38.0*a)
-      def f64 d= -1.976*sin(38.0*a)
-      def f64 inv=1.0/sqrt(1.0+h*h+d*d)
-      for j in range(2) {
-         def f64 radius=j==0 ? 0.13 : 1.07+0.023*cos(38.0*a)
-         p=p.extend([radius*s,radius*c,radius*h])
-         n=n.extend([(-h*s-d*c)*inv,(-h*c+d*s)*inv,inv])
-         uv=uv.extend([float(i)/128.0,float(j)])
-      }
-      def int a0=i*2
-      if i<128 { ix=ix.extend([a0,a0+2,a0+1,a0+1,a0+2,a0+3]) }
-   }
-   {"positions":p,"normals":n,"indices":ix,"uv":uv}
-}
-
 fn _lamp(dict r,f64 x,f64 z) {
+   ;; A low-poly lamp: an octagonal faceted shade of tinted glass round a
+   ;; glowing core, on a slim stem, capped in bronze.
    def g=r["geometry"]
-   g["lamp foot"]=mesh.revolve([[0,0],[0.44,0],[0.43,0.07],[0.14,0.12],[0.047,0.28],[0.047,1.14],[0,1.14]],40)
+   g["lamp foot"]=mesh.revolve([[0,0],[0.40,0],[0.40,0.05],[0.12,0.11],[0.045,0.24],[0.045,1.10],[0,1.10]],8)
+   g["lamp shade"]=mesh.revolve([[0,0],[0.26,0.0],[0.44,0.20],[0.47,0.42],[0.40,0.66],[0.22,0.80],[0,0.82]],8,true)
+   g["lamp cap"]=mesh.revolve([[0,0],[0.24,0],[0.24,0.04],[0.10,0.10],[0,0.11]],8)
+   if !r["materials"].contains("lamp_core") {
+      def dict core={"name":"Lamp / Warm core","pbrMetallicRoughness":{"baseColorFactor":[1.0,0.86,0.62,1.0],"roughnessFactor":0.5,"metallicFactor":0.0}}
+      core["emissiveFactor"]=[1.0,0.72,0.40]
+      r["materials"]["lamp_core"]=core
+   }
    _piece(r,"Lamp / Stem","lamp foot","bronze",[x,0.87,z],[1,1,1])
-   _piece(r,"Lamp / Opal","sphere","cove",[x,1.95,z],[0.61,0.61,0.61])
-   for i in range(16) {
-      def f64 a=6.28318530718*float(i)/16.0
-      def f64 s=sin(a*0.5),c=cos(a*0.5)
-      _piece(r,"Lamp / Pane","box",i%2==0 ? "glass" : "flint",[x+0.48*sin(a),1.96,z+0.48*cos(a)],
-         [0.174,0.77,0.034],[0,s,0,c])
-      _piece(r,"Lamp / Lead","box","bronze",[x+0.49*sin(a+0.19635),1.96,z+0.49*cos(a+0.19635)],
-         [0.018,0.8,0.033],[0,s,0,c])
-   }
-   for y in [1.56,2.36] { _piece(r,"Lamp / Rim","cylinder","bronze",[x,y,z],[1.0,0.038,1.0]) }
-}
-
-fn _helmet(dict r,f64 x,f64 z) {
-   def g=r["geometry"]
-   g["helm"]=mesh.revolve([[0.49,0],[0.55,0.07],[0.58,0.42],[0.51,0.65],[0.35,0.8],[0.18,0.86],[0,0.88]],48,true)
-   _piece(r,"Helmet / Mount","cylinder","dark",[x,1.17,z],[0.41,0.6,0.41])
-   _piece(r,"Helmet / Shell","helm","brushed",[x,1.43,z],[1.19,1,1.35])
-   _piece(r,"Helmet / Visor","sphere","ink",[x,1.69,z+0.4],[1.25,0.64,1.01])
-   for side in [-1.0,1.0] {
-      _piece(r,"Helmet / Hinge","cylinder","bronze",[x+0.67*float(side),1.68,z],[0.41,0.14,0.41],[0,0,0.70710678,0.70710678])
-      _piece(r,"Helmet / Cheek","bevel","dark",[x+0.38*float(side),1.4,z+0.41],
-         [0.23,0.47,0.48],[0,0,-0.17*float(side),0.985444])
-   }
+   _piece(r,"Lamp / Shade","lamp shade","glass",[x,1.55,z],[1,1,1])
+   _piece(r,"Lamp / Opal","sphere","lamp_core",[x,1.95,z],[0.30,0.36,0.30])
+   _piece(r,"Lamp / Cap","lamp cap","bronze",[x,2.36,z],[1,1,1])
+   def list lights=r["lights"]
+   r["lights"]=lights.append({"name":"Lamp / Glow","type":"point","color":[1.0,0.78,0.50],
+         "translation":[x,1.95,z],"intensity":8.0,"range":3.5})
 }
 
 def _steps=24
@@ -109,12 +80,10 @@ fn populate(dict r) {
       "Inspect the brushed shell against the dark visor.","Compare repeat, mirrored repeat and clamp at the tile boundaries."]
    def g=r["geometry"]
    def m=r["materials"]
-   g["nacre"]=_shell()
-   m["nacre"]={"doubleSided":true,"pbrMetallicRoughness":{"baseColorFactor":[0.27,0.52,0.41,1.0],
-         "metallicFactor":0.38,"roughnessFactor":0.24},"extensions":{"KHR_materials_iridescence":{
-            "iridescenceFactor":1.0,"iridescenceThicknessMinimum":350.0,"iridescenceThicknessMaximum":650.0}}}
    def depths=[12.44,21.70,37.68,47.51]
    for i in range(8) {
+      ;; Two bays stay open: a calmer walk, with room between the studies.
+      if i==1 || i==6 { continue }
       def f64 x=i<4 ? -7.15 : 7.15
       def f64 z=float(depths[i%4])
       def str key=names[i]
@@ -122,12 +91,8 @@ fn populate(dict r) {
       _piece(r,key+" / Plinth","bevel","wall",[x,0.54,z],[2.68,0.66,1.23])
       def list views=r["cameras"]
       r["cameras"]=views.append({"name":key,"eye":[x+0.26,1.81,z+2.96],"target":[x,1.55,z],"fov":42.0,"expected":checks[i]})
-      if i==1 {
-         _piece(r,"Nacre / Cast","nacre","nacre",[x,0.97,z],[1.1,1.18,1.0])
-         _piece(r,"Nacre / Pin","cylinder","bronze",[x,1.02,z],[0.16,0.30,0.16])
-      } elif i==4 { _lamp(r,x,z) }
+      if i==4 { _lamp(r,x,z) }
       elif i==5 { _channels(r,x,z) }
-      elif i==6 { _helmet(r,x,z) }
       elif i==3 {
          for j in range(2) {
             def name=j==0 ? "Dense" : "Sparse"

@@ -47,6 +47,7 @@ use core.os.net.tls13 (tls13_random_bytes, tls13_client_hello_quic,
    tls13_derive_application_keys, tls13_finished_data, _t_normalize_roots)
 use core.os.net.x509 (x509_parse_der, x509_verify_chain_with_roots,
    x509_load_system_roots)
+use core.os.net.x509_crl (x509_verify_chain_with_crls)
 use core.math.public_key.ecc.montgomery (x25519_clamp, x25519_public_key,
    x25519_derive_shared)
 use core.os.net.socket (udp_sendto, udp_recvfrom_info)
@@ -784,7 +785,7 @@ fn _quic_tls_hash(int suite,list transcript) list<int> {
    if suite==4866 { sha384_bytes(transcript) } else { sha256_bytes(transcript) }
 }
 
-fn quic_tls_accept_handshake_message(dict state,list message,list roots=[],str host="") dict {
+fn quic_tls_accept_handshake_message(dict state,list message,list roots=[],str host="",list crls=[]) dict {
    "Consume one complete TLS handshake message from QUIC CRYPTO data."
    def parsed=tls13_handshake_message(message)
    if !parsed.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"state":state} }
@@ -820,22 +821,34 @@ fn quic_tls_accept_handshake_message(dict state,list message,list roots=[],str h
    }
    if (stage=="wait_certificate_request_or_certificate"||stage=="wait_certificate")&&typ==11 {
       def certmsg=tls13_parse_certificate(body)
-      if !certmsg.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"state":state} }
+      if !certmsg.get("ok",false) {
+         return {"ok":false,"error":NET_EPROTO,"state":state,
+            "certificate_stage":"tls_certificate_message","certificate_error":certmsg}
+      }
       def certificate_der=certmsg.get("certificates",[])
       if certificate_der.len==0||certificate_der.len>8||host.len==0 {
-         return {"ok":false,"error":NET_EINVAL,"state":state}
+         return {"ok":false,"error":NET_EINVAL,"state":state,
+            "certificate_stage":"certificate_list_bounds","certificate_count":certificate_der.len}
       }
       mut list<dict> chain=[]
       mut cert_index=0
       while cert_index<certificate_der.len {
          def parsed_cert=x509_parse_der(certificate_der[cert_index])
-         if !parsed_cert.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"state":state} }
+         if !parsed_cert.get("ok",false) {
+            return {"ok":false,"error":NET_EPROTO,"state":state,
+               "certificate_stage":"x509_parse_der","certificate_index":cert_index,
+               "certificate_parse_error":parsed_cert}
+         }
          chain=chain.append(parsed_cert)
          cert_index+=1
       }
       def trust=_t_normalize_roots(roots)
-      if !trust.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"state":state} }
-      def verified=x509_verify_chain_with_roots(chain,trust.get("roots",[]),host,0,"tls_server")
+      if !trust.get("ok",false) {
+         return {"ok":false,"error":NET_EPROTO,"state":state,
+            "certificate_stage":"normalize_trust_roots","certificate_error":trust}
+      }
+      def verified=crls.len>0?x509_verify_chain_with_crls(chain,trust.get("roots",[]),crls,host,0,"tls_server"):
+      x509_verify_chain_with_roots(chain,trust.get("roots",[]),host,0,"tls_server")
       if !verified.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"state":state,"certificate":verified} }
       def leaf=chain[0]
       state["leaf_certificate"]=leaf
@@ -953,7 +966,7 @@ fn _quic_tls_handshake_ack_packet(dict state,int server_packet_number,int client
    {"ok":true,"packet":protected.get("packet",[]),"packet_number":client_packet_number}
 }
 
-fn quic_tls_accept_handshake_packet(dict state,list datagram,list roots=[],str host="") dict {
+fn quic_tls_accept_handshake_packet(dict state,list datagram,list roots=[],str host="",list crls=[]) dict {
    "Authenticate a server Handshake packet, reassemble its CRYPTO bytes, and feed complete TLS messages."
    if to_str(state.get("stage",""))=="wait_server_hello" { return {"ok":false,"error":NET_EPROTO,"state":state} }
    def header=quic_parse_long_header(datagram)
@@ -993,7 +1006,7 @@ fn quic_tls_accept_handshake_packet(dict state,list datagram,list roots=[],str h
    mut accepted={"ok":false,"error":NET_EAGAIN,"state":state}
    mut count=0
    while count<messages.len {
-      accepted=quic_tls_accept_handshake_message(state,messages[count],roots,host)
+      accepted=quic_tls_accept_handshake_message(state,messages[count],roots,host,crls)
       if !accepted.get("ok",false) {
          accepted["stage"]="handshake_message"
          accepted["tls_stage"]=to_str(state.get("stage",""))
@@ -1323,7 +1336,7 @@ fn _quic_tls_zeroize_state(dict state) dict {
 }
 
 fn quic_tls_udp_handshake(int fd,str ip,int port,str host,list destination_cid,
-   list source_cid,list roots=[],int timeout_ms=10000) dict {
+   list source_cid,list roots=[],int timeout_ms=10000,list crls=[]) dict {
    "Drive the TLS 1.3 QUIC handshake over a UDP socket, including one Retry and client Finished."
    if fd<0||ip.len==0||port<1||port>65535||timeout_ms<1||destination_cid.len<1||
    destination_cid.len>20||source_cid.len>20 { return {"ok":false,"error":NET_EINVAL} }
@@ -1404,7 +1417,7 @@ fn quic_tls_udp_handshake(int fd,str ip,int port,str host,list destination_cid,
          if !initial_done&&int(header.get("packet_type",-1))==0 {
             accepted=quic_tls_accept_server_initial(state,packet)
          } elif initial_done&&int(header.get("packet_type",-1))==2 {
-            accepted=quic_tls_accept_handshake_packet(state,packet,roots,host)
+            accepted=quic_tls_accept_handshake_packet(state,packet,roots,host,crls)
          } else { packet_index+=1 continue }
          state=accepted.get("state",state)
          if int(header.get("packet_type",-1))==0&&
@@ -1462,6 +1475,10 @@ fn quic_tls_udp_handshake(int fd,str ip,int port,str host,list destination_cid,
                "close_frame_type":accepted.get("close_frame_type",-1),
                "close_reason":accepted.get("close_reason",""),
                "certificate":accepted.get("certificate",dict()),
+               "certificate_stage":accepted.get("certificate_stage",""),
+               "certificate_error":accepted.get("certificate_error",dict()),
+               "certificate_index":accepted.get("certificate_index",-1),
+               "certificate_parse_error":accepted.get("certificate_parse_error",dict()),
                "transport_parameters":accepted.get("transport_parameters",dict())}
          }
          if to_str(state.get("stage",""))=="connected" {

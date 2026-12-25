@@ -9,7 +9,7 @@ linked fixtures for tested cases.
 
 The specification states language rules and implementation boundaries. The
 [learn guides](../learn/index.md) teach workflows; the
-[cookbook](../learn/cookbook.md) collects copy-paste patterns with links to
+[recipes in Start](../learn/start.md#recipes) collect copy-paste patterns with links to
 their full contracts.
 
 ## Language
@@ -50,6 +50,7 @@ Compiler architecture and compile-time facilities:
 - [Effect rows](functions.md#effect-rows)
 - [Compiler pipeline](pipeline.md)
 - [NYIR](ir.md)
+- [Compiler verification in C](verification.md)
 
 ## Reading a boundary
 

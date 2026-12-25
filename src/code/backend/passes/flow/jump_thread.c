@@ -800,12 +800,16 @@ static bool jt_noninc_phi_max(const nyr_func_t *f, const int *defs, int v,
     int64_t k = 0;
     if (!nyr_const_i64(f, defs, d->b, &k) || k <= 0 || k > 64)
       return false;
-    /* Only safe against wrapping if the source stays >= k or is bounded. */
+    /*
+     * Only safe against wrapping if the source stays >= k or is bounded.
+     */
     visited[depth] = v;
     int64_t base_max = 0;
     if (!jt_noninc_phi_max(f, defs, d->a, &base_max, visited, depth + 1))
       return false;
-    /* Require a direct positive equality/comparison exit guard on this sub. */
+    /*
+     * Require a direct positive equality/comparison exit guard on this sub.
+     */
     bool guarded = false;
     for (size_t i = 0; i < f->len; ++i) {
       const nyr_inst_t *u = &f->data[i];
@@ -951,8 +955,12 @@ static bool jt_step_decides_cmp(const nyr_func_t *f, const int *defs,
 }
 
 static bool jt_thread_step_exits(nyr_func_t *f) {
-  const char *disable = getenv("NYTRIX_NO_LOOP_EXIT_THREAD");
-  if (disable && *disable && strcmp(disable, "0") != 0)
+  static int dis_c = -1;
+  if (dis_c < 0) {
+    const char *disable = getenv("NYTRIX_NO_LOOP_EXIT_THREAD");
+    dis_c = (disable && *disable && strcmp(disable, "0") != 0) ? 1 : 0;
+  }
+  if (dis_c)
     return true;
   nyr_cfg_t cfg = {0};
   if (!nyr_cfg_build(f, &cfg))
@@ -1155,7 +1163,10 @@ bool nyr_jump_thread(nyr_func_t *f) {
     return false;
   }
 
-  const bool debug_jt = getenv("NYC_DEBUG_JT") != NULL;
+  static int debug_jt_c = -1;
+  if (debug_jt_c < 0)
+    debug_jt_c = getenv("NYC_DEBUG_JT") != NULL ? 1 : 0;
+  const bool debug_jt = debug_jt_c != 0;
   for (;;) {
     nyr_cfg_t cfg = {0};
     if (!nyr_cfg_build(f, &cfg)) {

@@ -6,19 +6,32 @@ use core.math (min,max,pow)
 use core.math.parse.3d.gltf.builder as gb
 use core.math.parse.3d.gltf.primitives as mesh
 use core.math.parse.img.png as png
-use core.os.render.viewer.museum.lettering as lettering
-use core.os.render.viewer.museum.probes as probes
+use core.os.render.viewer.geometry.lettering as lettering
+use core.os.render.viewer.diagnostics.gltf.probes as probes
+use core.common as cmn
 
 def arcade=[
    [13.0,"Primitive assembly","TOPOLOGY","Compare the seven primitive modes with their expanded reference above."],
-   [17.8,"Study / Lantern","LANTERN","Inspect the mantle through the curved glass."],
    [22.6,"Sampler arithmetic","SAMPLING","Midpoint, NPOT and vertex tint above match the linear references below."],
    [38.6,"Morph / Twelve targets","TWELVE","One target per second, including targets nine to twelve.","morph-targets-12"],
    [43.4,"Morph / Two primitives","PRIMITIVES","Both peaks lift in sync.","morph-multiple-primitives"],
    [48.2,"Skin / Nested instances","INSTANCES","The two tips move together. Their bases stay fixed.","nested-skin-instances"],
    [53.0,"Pointer / Visibility","VISIBILITY","The light switches off, the tile hides, then both return.","pointer-color-and-visibility"]
 ]
+
 def face=[0.0,-0.707106781,0.0,0.707106781]
+
+;; Compact hall (design.ny NY_MUSEUM_COMPACT): the arcade stands on the
+;; real east wall (x 27.2), and the VISIBILITY bay, which was past the new
+;; south wall at z 53, fills the gap between TOPOLOGY and SAMPLING.
+fn _compact() bool { cmn.env_toggle("NY_MUSEUM_COMPACT",true) }
+
+fn _ax() f64 { _compact() ? 2.95 : 0.0 }
+
+fn _bay_z(list bay) f64 {
+   def f64 z=float(bay[0])
+   _compact() && z>52.0 ? 17.8 : z
+}
 
 fn _part(dict r,str name,str shape,str finish,list pos,list size,list q=[],bool solid=false) {
    def obj={"name":name,"primitive":shape,"material":finish,"translation":pos,"scale":size}
@@ -26,23 +39,6 @@ fn _part(dict r,str name,str shape,str finish,list pos,list size,list q=[],bool 
    if solid { obj["extras"]={"physics":"static","shape":"box"} }
    def list items=r["objects"]
    r["objects"]=items.append(obj)
-}
-
-fn _lantern(dict r,f64 z) {
-   def profile=[[0,0],[0.44,0],[0.45,0.045],[0.41,0.12],[0.28,0.17],[0.27,0.21],[0,0.21]]
-   r["geometry"]["lantern foot"]=mesh.revolve(profile,48)
-   r["geometry"]["lantern globe"]=mesh.revolve([[0,0],[0.28,0.02],[0.34,0.18],[0.33,0.31],[0.23,0.59],[0.23,0.78],[0,0.78]],40,true)
-   r["geometry"]["lantern crown"]=mesh.revolve([[0,0],[0.39,0],[0.39,0.055],[0.23,0.12],[0.18,0.17],[0.18,0.25],[0.21,0.26],[0.21,0.29],[0,0.29]],40)
-   r["geometry"]["bail"]=mesh.arc(0.47,0.024,0.035,0.0,3.14159265,36)
-   _part(r,"Lantern / Reservoir","lantern foot","dark",[23.4,0.91,z],[1,1,1])
-   _part(r,"Lantern / Hurricane glass","lantern globe","glass",[23.4,1.12,z],[1,1,1])
-   _part(r,"Lantern / Mantle","sphere","cove",[23.4,1.42,z],[0.24,0.54,0.24])
-   _part(r,"Lantern / Chimney","lantern crown","bronze",[23.4,1.90,z],[1,1,1])
-   _part(r,"Lantern / Bail","bail","bronze",[23.4,1.94,z],[1,1,1],face)
-   for sign in [-1.0,1.0] {
-      _part(r,"Lantern / Guard","cylinder","bronze",[23.4,1.51,z+0.407*float(sign)],[0.053,0.99,0.053])
-      _part(r,"Lantern / Hinge","sphere","dark",[23.4,1.94,z+0.43*float(sign)],[0.14,0.14,0.18])
-   }
 }
 
 fn _arithmetic(dict r,f64 z) {
@@ -56,36 +52,43 @@ fn _arithmetic(dict r,f64 z) {
          def list factor=j==1 ? refs[i] : (i==2 ? [0.70,0.58,0.40,1.0] : [1,1,1,1])
          r["materials"][key]={"name":key,"extensions":{"KHR_materials_unlit":{}},
             "pbrMetallicRoughness":{"baseColorFactor":factor,"metallicFactor":0.0}}
-         _part(r,key,"uvSquare",key,[23.4,1.94-0.51*float(j),z+0.815*float(i-1)],[0.787,0.487,1.0],face)
+         _part(r,key,"uvSquare",key,[23.4+_ax(),1.94-0.51*float(j),z+0.815*float(i-1)],[0.787,0.487,1.0],face)
       }
    }
 }
 
 fn populate(dict r) {
    for bay in arcade {
-      def f64 z=float(bay[0])
+      def f64 z=_bay_z(bay)
       def str key=bay[1],label=bay[2]
-      _part(r,key+" / Plinth","bevel","stone",[23.43,0.49,z],[1.29,0.78,2.79],[],true)
-      _part(r,key+" / Top","box","dark",[23.43,0.895,z],[1.30,0.03,2.80])
-      _part(r,key+" / Recess","box","mineral",[24.03,1.705,z],[0.1,1.61,2.79],[],true)
-      _part(r,key+" / Soffit","box","wall",[23.68,2.55,z],[0.81,0.08,2.79])
-      _part(r,key+" / Reveal","box","cove",[23.55,2.499,z],[0.09,0.018,2.56])
+      _part(r,key+" / Plinth","bevel","stone",[23.43+_ax(),0.49,z],[1.29,0.78,2.79],[],true)
+      _part(r,key+" / Top","box","dark",[23.43+_ax(),0.895,z],[1.30,0.03,2.80])
+      _part(r,key+" / Recess","box","mineral",[24.03+_ax(),1.705,z],[0.1,1.61,2.79],[],true)
+      _part(r,key+" / Soffit","box","wall",[23.68+_ax(),2.55,z],[0.81,0.08,2.79])
+      _part(r,key+" / Reveal","box","cove",[23.55+_ax(),2.499,z],[0.09,0.018,2.56])
       def str sign="Legend / "+label
       r["geometry"][sign]=lettering.sign(label)
-      _part(r,sign,sign,"dark",[22.765,0.56,z],[0.028,0.028,0.028],face)
+      _part(r,sign,sign,"dark",[22.765+_ax(),0.56,z],[0.028,0.028,0.028],face)
       def list views=r["cameras"]
-      r["cameras"]=views.append({"name":key,"eye":[20.16,1.58,z+(label=="LANTERN" ? 0.52 : 0.0)],"target":[23.42,1.47,z],"fov":44.0,"expected":bay[3]})
+      r["cameras"]=views.append({"name":key,"eye":[20.16+_ax(),1.58,z],"target":[23.42+_ax(),1.47,z],"fov":44.0,"expected":bay[3]})
       if label=="TOPOLOGY" {
          r["materials"]["Topology"]={"name":"Topology / Ochre","extensions":{"KHR_materials_unlit":{}},
             "pbrMetallicRoughness":{"baseColorFactor":[0.92,0.63,0.29,1.0]}}
          ;; Replace the temporary face with a single multi-primitive sheet.
-         _part(r,"Topology / Modes","uvSquare","Topology",[23.4,1.71,z],[0.59,0.89,1.0],face)
-      } elif label=="LANTERN" { _lantern(r,z) }
-      elif label=="SAMPLING" { _arithmetic(r,z) }
+         _part(r,"Topology / Modes","uvSquare","Topology",[23.4+_ax(),1.71,z],[0.59,0.89,1.0],face)
+      } elif label=="SAMPLING" { _arithmetic(r,z) }
    }
 }
 
-fn details(list imports) list {
+;; Imported details skip design.ny's cube pass, which moves the cases (and
+;; everything else south of z 5.5) 8 m north: move them the same way.
+fn _detail_z(list bay) f64 {
+   def f64 z=_bay_z(bay)
+   if _compact() && z>5.5 { return z-8.0 }
+   z
+}
+
+fn details(list imports,f64 dy=0.0) list {
    mut list result=imports
    def catalog=probes.manifest()
    for bay in arcade {
@@ -100,8 +103,8 @@ fn details(list imports) list {
       def int normal=gb.add_accessor(ctx,gb.pack_f32([0,0,1,0,0,1,0,0,1]),5126,"VEC3",3,{},{"target":34962})
       for prim in doc["meshes"][0]["primitives"] { prim["attributes"]["NORMAL"]=normal }
       def f64 size=name=="morph-targets-12" || name=="pointer-color-and-visibility" ? 0.52 : 0.44
-      def f64 z=float(bay[0])
-      def position=[23.4,1.56,z]
+      def f64 z=_detail_z(bay)
+      def position=[23.4+_ax(),1.56+dy,z]
       def scale=[size,size,size]
       def opts={"scene":0,"name":name,"rotation":face,"scale":scale,"translation":position}
       doc["animations"][0]["name"]="Detail / "+name
@@ -110,7 +113,7 @@ fn details(list imports) list {
          ;; Transform the two skeletons. Skinned draw nodes stay at scene root.
          for n in [0,5] {
             def root=doc["nodes"][n]
-            root["translation"]=[23.4,1.56,z+size*float(root["translation"][0])]
+            root["translation"]=[23.4+_ax(),1.56+dy,z+size*float(root["translation"][0])]
             root["rotation"]=face
             root["scale"]=scale
             root["children"]=[n+1]

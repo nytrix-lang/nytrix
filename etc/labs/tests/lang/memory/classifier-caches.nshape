@@ -8,6 +8,8 @@ shape classifier_caches_follow_frees_and_collections {
   expect_message "CLASSIFIER-CACHES-OK"
   source ny <<'NY'
 use core
+use core.mem (cstr)
+#linux { extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 } }
 ;; The runtime remembers what it learned about words: which string a literal
 ;; converts to, which addresses are managed objects or typed lists, and the
 ;; answer for "not one". Frames free and reallocate those objects at the same
@@ -35,6 +37,7 @@ fn frame(int f, dict seen) int {
    }
    sum
 }
+#linux { assert(setenv(cstr("NYTRIX_HEAP_COLLECT"), cstr("1"), 1) == 0, "opt in experimental collector") }
 def started = __heap_collect(0)
 mut seen = {"edit_tx": -1}
 mut f = 0

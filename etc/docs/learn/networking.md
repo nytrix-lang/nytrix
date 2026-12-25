@@ -41,12 +41,7 @@ API. The native route currently performs one request per connection. For
 redirect handling, proxies, other TLS versions, and the full libcurl option
 set, keep the default curl-backed route.
 
-On Linux, TLS 1.3 AES-GCM records of at least 128 bytes use authenticated
-OpenSSL EVP operations through the system `libcrypto` for throughput. This
-is a runtime/link requirement of the accelerated Linux path, independent of
-Z3 and Unicorn. Other targets, unusual nonce lengths, and small records use
-the portable Ny AES-GCM implementation; set `NY_GCM_DISABLE_ACCEL=1` to
-exercise that fallback on Linux. Decryption authenticates the complete GCM
+TLS 1.3 AES-GCM records use the Ny AES-GCM implementation. Decryption authenticates the complete GCM
 tag before returning plaintext. The native H2 route does not disable
 certificate or hostname verification when trust checks fail.
 
@@ -83,58 +78,134 @@ command, limited capability discovery, and session close. A caller that
 intentionally accepts plaintext can set allow_plaintext=true on the returned
 session.
 
-QUIC packet protection and QPACK have local regression fixtures. Loopback
-HTTP/3 exchanges with quic-go v0.48.2 and aioquic v1.3.0 verified the handshake,
-HTTP 200 response, and response body. The aioquic run also required a QUIC
-Retry. The manual probe in `etc/labs/interop/quic-client.ny` takes the peer's
-UDP port, PEM trust bundle or `-` for the system store, hostname, request path,
-and expected response body. Append `retry` to require a validated Retry. The
-peer must listen on `127.0.0.1` and return a small response without requiring a
-dynamic QPACK table.
+QUIC packet protection and QPACK have local regression fixtures. The manual
+probe in `etc/labs/tests/code/probes/net/quic-client.ny` completed TLS 1.3 and an HTTP/3
+request against `cloudflare-quic.com`; it validated the response body against
+an independently fetched body. The probe takes a peer IPv4 address, UDP port,
+PEM trust bundle or `-` for an empty root set, hostname, request path, and
+expected body (or `@path` to preserve trailing newlines). Append `retry` to
+require a validated QUIC Retry. A broader peer matrix and loss/interleaving
+coverage remain outstanding.
 
 ## Security verification boundaries
 
-The focused offline network probe set covers RFC known-answer vectors, the
-pinned Wycheproof AES-GCM, ChaCha20-Poly1305, ECDSA P-256/P-384, Ed25519,
+The focused offline network probe set covers RFC 8448's simple 1-RTT X25519
+agreement and TLS 1.3 key-schedule known answers, plus RFC known-answer vectors
+for the other primitives and the pinned Wycheproof AES-GCM, ChaCha20-Poly1305,
+ECDSA P-256/P-384, Ed25519,
 X25519, RSA-PKCS#1 v1.5, and RSA-PSS suites, parser mutation smoke tests, and
-local TLS/HTTP/2 integration. The Go `crypto/x509` differential runs the same
-126 supported x509-limbo server cases through both verifiers, plus generated
+local TLS/HTTP/2 integration. The QUIC grammar corpus includes valid and
+corrupted Retry packets plus valid, truncated, and tampered address tokens;
+its fuzzer exercises datagram splitting and Retry/token validation. The
+HTTP/2 grammar fuzzer sends its seeded and
+mutated inputs through frame/settings, client, and stateful server decoders,
+including split-feed input. The shared HTTP/1 fuzz target now sends its seeded
+and mutated inputs through the standalone response-head and chunked-body
+decoders as well as the streaming response parser. The X.509 fuzz target also includes valid CRL
+DER and PEM seeds and feeds mutations to both parsers. The Go `crypto/x509`
+differential runs the same
+173 supported x509-limbo server cases through both verifiers, plus generated
 leaf/intermediate/root chains and hostname, time, and trust-store variations.
 It prints each disagreement and fails on any case without an explicit policy
 classification. Current differences cover Go's stricter self-issued pathLen
-handling and known self-issued NameConstraints TODO, Go's more permissive
+handling, Go's more permissive
 criticality, AKI/SKI, serial, SAN, EKU, and root/key-usage behavior, its
-quadratic NameConstraints guard, and Ny's stricter WebPKI weak-key policy.
+quadratic NameConstraints guard, and Ny's stricter WebPKI weak-key,
+NameConstraints, and wildcard-host policies.
 
 The pinned x509-limbo asset contains 208 server cases. The native path probe
-executes 126 RFC/weak-key cases using the presented intermediate set; 125
+executes 127 RFC/weak-key cases using the presented intermediate set; 126
 agree with the corpus. One case expects a no-op for an unsupported critical
-`otherName` NameConstraints subtree, which Ny rejects fail-closed. The other
-82 cases exercise chain or depth limits, CRL processing, EKU/KeyUsage and
-NameConstraints policy, or the separate WebPKI profile. The Go differential
-uses the same support boundary, so it does not claim coverage for those cases.
-`h2spec` exercises an HTTP/2 server. The current native HTTP/2 module is a
-client, which is covered by loopback and frame validation fixtures. A Nytrix
-HTTP/2 server and the broader QUIC interop runner matrix remain outstanding.
+`otherName` NameConstraints subtree, which Ny rejects fail-closed. The Go
+differential also checks 46 WebPKI cases, including malformed AIA (now rejected
+by Ny). It reports explicit policy differences for WebPKI key strength,
+NameConstraints, and wildcard hostname handling. The other
+35 cases exercise chain or depth limits, CRL-based revocation, and KeyUsage.
+NameConstraints now includes `directoryName` subtree checks: RDN order is
+preserved, AVAs within an RDN compare independent of order, and common ASCII
+DirectoryString attributes use case and whitespace normalization. Unsupported
+cross-encoding values fail closed. Ny now has a
+bounded structural DER/PEM CRL parser with regression coverage; CRL signature
+authentication, issuer and time policy, and revocation enforcement are still
+available through `x509_verify_chain_with_crls` and the additive
+`tls13_client_handshake_with_crls` entry point. HTTP client options accept a
+`crls` list of parsed CRLs to require revocation checks. The QUIC TLS path
+also accepts an optional parsed `crls` list as the final argument to
+`quic_tls_udp_handshake`; its certificate-message and packet paths apply the
+same verifier. The verifier fails closed if a presented non-anchor certificate
+has no fresh, authenticated CRL coverage for every applicable reason from its
+selected issuer, or if its serial appears on any covering CRL. Delta processing
+is supported when the caller provides exactly one fresh full-reason complete
+base CRL and may provide fresh delta CRLs for the same issuer and key. The
+verifier checks the base and delta CRL numbers, chooses the current delta with
+the latest `thisUpdate` (using the greater CRL number to break timestamp ties), merges
+new revocations, and applies `removeFromCRL`. Conflicting candidates with the
+same timestamp and CRL number, stale candidates, and invalid signatures fail
+closed. The input list is capped at 64 CRLs. The parsers retain validated
+certificate distribution-point names, reasons, CRL issuer names, and critical
+CRL issuing-distribution-point flags. The verifier matches direct CRLs against
+distribution-point names and user/CA scope. It combines authenticated,
+non-overlapping reason partitions and requires their union to cover every
+reason requested by the certificate; incomplete or overlapping coverage fails
+closed. ReasonFlags are decoded as ASN.1 MSB-first named bits, with reserved
+bit zero and non-canonical encodings rejected. Delta CRLs are currently
+accepted only with full-scope complete CRLs and must match the complete CRL's
+IDP scope. CRL fetching, indirect CRLs,
+cRLIssuer, and FreshestCRL delta discovery remain unsupported and fail closed.
+GeneralName matching currently
+requires matching tag and encoded value, so semantically equivalent values
+with different encodings can be rejected. Revoked-entry
+`reasonCode` and `invalidityDate` extensions
+are parsed; unsupported critical entry extensions and `certificateIssuer`
+are rejected. CRLNumber supports the RFC 5280 maximum of 20 value octets.
+The native HTTP/2 module has a bounded request decoder and response frame
+encoder with per-stream request headers, body, reset, and flow-control state,
+up to a fixed stream-count limit. A feed returns each completed request header
+block separately. It validates request pseudoheader order and required fields,
+field names, `Host`/`:authority` agreement, connection-specific fields, and
+Content-Length; trailing HEADERS are kept apart
+from the initial headers and may not contain pseudoheaders. It has no socket/TLS
+listener. The repository does not currently define an `h2spec` harness, and
+`h2spec` is not installed in the validated environment, so no `h2spec`
+conformance result is claimed. The decoder validates the client preface,
+requires initial SETTINGS, acknowledges SETTINGS and PING, decodes padded or
+prioritized HEADERS plus CONTINUATION, accumulates a bounded DATA body, and
+tracks RST_STREAM, GOAWAY, and WINDOW_UPDATE state. The encoder emits bounded
+HPACK response headers and DATA frames, applies the peer's connection and
+stream windows, queues a body when credit runs out, and resumes it on
+`WINDOW_UPDATE`. It serializes queued response bodies and refuses to replace
+a body that is waiting for flow-control credit. Response fields receive the
+same lowercase, control-byte, connection-header, and Content-Length checks.
+Unknown extension frames are ignored per RFC 9113. Full stream scheduling,
+socket integration, and `h2spec` coverage remain outstanding. Ny has QUIC
+client handshake support plus a stateless server Retry gate, but no QUIC server
+transport or HTTP/3 serving path; consequently, there is no cross-implementation
+QUIC interoperability suite yet. A live single-request HTTP/3 client smoke test
+against Cloudflare completed successfully, including TLS/QUIC setup and response
+body delivery; this does not cover Retry negotiation or interoperability across
+multiple implementations.
 
 On Linux with OpenSSL 3+, Nytrix has native TLS 1.3 client and server
 handshakes over connected TCP sockets. The server verifies that the unencrypted
 PEM private key matches the leaf certificate before sending its
-CertificateVerify. Ed25519 signing uses Ny's fixed-limb implementation;
-ECDSA P-256/P-384/P-521 and RSA-PSS signing still use OpenSSL EVP.
+CertificateVerify. Ed25519, ECDSA P-256/P-384/P-521, and RSA-PSS signing use Ny
+implementations.
 The server negotiates X25519 and AES-128-GCM, AES-256-GCM, or
 ChaCha20-Poly1305, then exposes `tls13_read_application`,
 `tls13_write_application`, and `tls13_close` for the established session.
-AES-GCM uses the system EVP implementation for supported Linux records; the
-portable fallback uses the constant-time bitsliced AES path, including short
-records and platforms without EVP.
+AES-GCM uses the Ny bitsliced AES path for all supported records.
 ChaCha20-Poly1305 uses the constant-time tag check and wipes its per-record
 one-time key and working ChaCha state after use.
-TLS X25519 public keys and shared secrets use OpenSSL's provider-backed EVP
-implementation on Linux; temporary raw key buffers are wiped after each call.
-TLS handshakes return `NET_EUNSUP` on other platforms until a constant-time
-X25519 provider is available there; the standalone bigint reference remains
-for offline vectors and research.
+TLS X25519 public keys and shared secrets use Ny's fixed-workspace Montgomery
+ladder, with secret scalar and workspace buffers wiped before release. P-256
+HelloRetryRequest key exchange now uses Ny's fixed-width ECDH on every target;
+the client advertises both X25519 and P-256. Native Ed25519, P-256, P-384,
+and P-521 CertificateVerify signing do not use EVP. The fixed-limb P-384 and
+P-521 signers use RFC 6979 with SHA-384 and
+SHA-512 respectively. Their RFC 6979 public-key and signature vectors pass;
+fixed-size nonce, arithmetic, and HMAC temporaries use the runtime volatile
+secure-zero primitive. The complete signing path still needs an independent
+secret-lifetime audit.
 `tls13_close` sends an encrypted TLS `close_notify` before closing the socket
 after a completed handshake.
 Client trust roots can be supplied as parsed X.509 records or DER certificates;
@@ -166,10 +237,14 @@ The server probes verify interoperability in both directions with OpenSSL and
 Go `crypto/tls`: the external clients validate the Ny server, and the Ny
 client validates each external server. They cover trust-anchor and hostname
 checks, TLS 1.3, ALPN negotiation, and bidirectional application data.
-TLS server CertificateVerify signing uses Ny's native fixed-limb Ed25519 path
-for `ed25519` and OpenSSL EVP for ECDSA P-256/P-384/P-521 and RSA-PSS with
-SHA-256, SHA-384, or SHA-512. ECDSA P-521 uses `ecdsa_secp521r1_sha512`; the
-focused TLS probe parses its SPKI and verifies its CertificateVerify signature.
+TLS server CertificateVerify signing uses Ny's native Ed25519, P-256, P-384,
+P-521, and RSA-PSS paths. Native RSA-PSS uses
+fresh OS-CSPRNG salts and self-verifies each signature. Its private modular
+exponentiation currently uses variable-time bigint operations, so it does not
+yet meet constant-time requirements for production online private keys. ECDSA
+P-521 uses `ecdsa_secp521r1_sha512`; its focused loopback probe parses the P-521
+private key, verifies CertificateVerify against the certificate SPKI, and
+completes bidirectional TLS application data.
 The Ed25519 signer self-checks with the existing Ny verifier, whose arithmetic
 is not audited as constant-time. Its native-only loopback, Go-client, and
 OpenSSL-client TLS probes pass. The standalone RFC 8032 signing vector passes

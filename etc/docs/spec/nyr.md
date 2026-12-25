@@ -77,7 +77,7 @@ compiler driver's application build or supply a target runtime automatically.
 
 ## Brainfuck frontend
 
-The complete frontend below is also maintained at `etc/labs/demos/brainfuck.ny`.
+The complete frontend below is also maintained at `etc/labs/demo/brainfuck.ny`.
 It includes `<nyr/nyr.h>`, builds NYIR directly with Nyr's constructors,
 verifies and optimizes it, then runs the function in Nyr's in-process native JIT.
 Assembly emission is optional: `-a` prints assembly to standard error and
@@ -93,8 +93,8 @@ Run the build and example commands from the repository root. The example's
 ```sh
 cmake --build build/release --target nyr-backend-ir-acceptance-test nytrixrt ny
 printf '++++++++[>++++++++<-]>+.' > /tmp/hello.bf
-build/release/ny etc/labs/demos/brainfuck.ny /tmp/hello.bf
-build/release/ny etc/labs/demos/brainfuck.ny -c '++++++++[>++++++++<-]>+.'
+build/release/ny etc/labs/demo/brainfuck.ny /tmp/hello.bf
+build/release/ny etc/labs/demo/brainfuck.ny -c '++++++++[>++++++++<-]>+.'
 ```
 
 Both commands write `A`. `-c` takes
@@ -105,10 +105,10 @@ before and pipe input separately:
 
 ```sh
 printf ',.' > /tmp/echo.bf
-printf 'Z' | build/release/ny etc/labs/demos/brainfuck.ny /tmp/echo.bf
+printf 'Z' | build/release/ny etc/labs/demo/brainfuck.ny /tmp/echo.bf
 ```
 
-<!-- ny-doc-include-code: ny etc/labs/demos/brainfuck.ny -->
+<!-- ny-doc-include-code: ny etc/labs/demo/brainfuck.ny -->
 
 ## Ownership and errors
 

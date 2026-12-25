@@ -1,0 +1,49 @@
+shape native_nested_index_context {
+  family "probe/runtime"
+  generator "regression"
+  features ["native", "lists", "typing"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 60
+  expect compile_and_run
+  expect_message "NATIVE-NESTED-INDEX-CONTEXT-OK"
+  source ny <<'NY'
+module native_nested_index_context_probe()
+use core
+use core.math(abs)
+
+mut list ROWS=[["Precision",19.5],["Steel row",23.5],["Movers",27.5],["Close quarters",31.5]]
+mut list VOLUMES=[[["Near",1.25]],[["Far",8.5]]]
+
+fn closest(f64 z) int {
+   mut int found=-1
+   mut int i=0
+   while i<ROWS.len {
+      ;; The float consumer belongs to the final element, never ROWS[i].
+      if abs(z-float(ROWS[i][1]))<0.6 { found=i }
+      i+=1
+   }
+   found
+}
+fn scaled(list rows,int i) f64 { 2.0+float(rows[i][1])*0.5 }
+fn record_value(dict state,int i) f64 { 1.0+float(state["rows"][i][1]) }
+fn deep_value(int i) f64 { 1.0+float(VOLUMES[i][0][1]) }
+fn last_value() f64 { 1.0+float(ROWS[-1][-1]) }
+fn scalar_value(list<f64> values,int i) f64 { 1.0+values[i]*0.5 }
+
+#main {
+   assert(closest(19.5)==0,"first row in arithmetic")
+   assert(closest(27.5)==2,"nonzero row in arithmetic")
+   assert(closest(60.0)==-1,"no matching row")
+   assert(scaled(ROWS,1)==13.75,"list formal keeps its receiver")
+   assert(record_value({"rows":ROWS},2)==28.5,"dictionary receiver stays a container")
+   assert(deep_value(0)==2.25 && deep_value(1)==9.5,"three nested receivers")
+   assert(last_value()==32.5,"negative nested indices")
+   assert(scalar_value([1.25,8.5],1)==5.25,"final typed scalar remains f64")
+   assert(str(ROWS[2][0])=="Movers","heterogeneous row preserves text")
+   ROWS=[["Replacement",42.25]]
+   assert(closest(42.25)==0 && scaled(ROWS,0)==23.125,"rebound global descriptor")
+   print("NATIVE-NESTED-INDEX-CONTEXT-OK")
+}
+NY
+}

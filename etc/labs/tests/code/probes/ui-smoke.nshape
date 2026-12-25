@@ -29,7 +29,7 @@ shape ui_native_pong {
   timeout 180
   estimate_ms 29000
   flags "--native-only --native-backend=x86_64 --native-tier=baseline -emit-only -o /tmp/nytrix-ui-pong.o --no-progress --color=never"
-  source ny file "etc/labs/demos/pong.ny"
+  source ny file "etc/labs/demo/pong.ny"
 }
 
 shape ui_native_daw {
@@ -46,5 +46,5 @@ shape ui_native_term {
   estimate_ms 65000
   timeout 180
   flags "--native-only --native-backend=x86_64 --native-tier=baseline -emit-only -o /tmp/nytrix-ui-term.o --no-progress --color=never"
-  source ny file "etc/labs/term.ny"
+  source ny file "core/os/render/viewer/term/app.ny"
 }

@@ -620,7 +620,8 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
     } else if (id_len == 3 && strncmp(id, "let", 3) == 0) {
       parser_error(p, ident_tok, "unrecognised keyword 'let'",
                    "use 'def' for immutable or 'mut' for mutable variables");
-    } else if (id_len == 3 && strncmp(id, "var", 3) == 0) {
+    } else if (id_len == 3 && strncmp(id, "var", 3) == 0 &&
+               next.kind == NY_T_IDENT) {
       parser_error(p, ident_tok, "unrecognised keyword 'var'",
                    "use 'mut' for mutable variables");
     } else if (id_len == 6 && strncmp(id, "import", 6) == 0) {

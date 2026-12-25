@@ -1287,12 +1287,12 @@ and teardown at several working-set sizes.
 
 | Public fixture | Question covered |
 | --- | --- |
-| [Graph BFS](../../../etc/labs/tests/bench/algorithms/graph-bfs.nshape) | CSR construction and traversal at 4K, 32K, and 256K vertices, four starts per size. |
-| [Expression tree](../../../etc/labs/tests/bench/algorithms/expression-tree.nshape) | Indexed recursive interpretation with a changed leaf before each of 4,096 evaluations. |
-| [Records](../../../etc/labs/tests/bench/datastructures/records.nshape) | Mixed tag/two-word rows at 32K, 256K, and 2M records, matching C's 24-byte AoS. |
-| [Repeat](../../../etc/labs/tests/bench/string/repeat.nshape) | String construction at 1, 16, and 128 MB without turning validation into a full byte-scan benchmark. |
-| [Word frequency](../../../etc/labs/tests/bench/string/word-frequency.nshape) | General string-key aggregation, including owned splitting/counting costs. |
-| [Known-vocabulary scan](../../../etc/labs/tests/bench/string/word-frequency-scan.nshape) | Allocation/token scanning and a small counting kernel without hashing. |
+| [Graph BFS](../../labs/tests/bench/algorithms/graph-bfs.nshape) | CSR construction and traversal at 4K, 32K, and 256K vertices, four starts per size. |
+| [Expression tree](../../labs/tests/bench/algorithms/expression-tree.nshape) | Indexed recursive interpretation with a changed leaf before each of 4,096 evaluations. |
+| [Records](../../labs/tests/bench/datastructures/records.nshape) | Mixed tag/two-word rows at 32K, 256K, and 2M records, matching C's 24-byte AoS. |
+| [Repeat](../../labs/tests/bench/string/repeat.nshape) | String construction at 1, 16, and 128 MB without turning validation into a full byte-scan benchmark. |
+| [Word frequency](../../labs/tests/bench/string/word-frequency.nshape) | General string-key aggregation, including owned splitting/counting costs. |
+| [Known-vocabulary scan](../../labs/tests/bench/string/word-frequency-scan.nshape) | Allocation/token scanning and a small counting kernel without hashing. |
 
 The old repeat fixture scanned every byte; the revised sparse-page checksum
 measures string construction instead. Earlier word-counting baselines are

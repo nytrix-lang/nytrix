@@ -22,6 +22,7 @@ use core.os.time as ostime
 use core.os.disasm as dasm
 use core.os.dis.decomp.a64 as a64
 use core.os.dis.decomp.rv64 as rv64
+use core.os.dis.decomp.arm32 as arm32
 use core.math.smt as smt
 use core.os.dis.strings as rev_strings
 use core.os.dis.decomp.tools (tool_status, demangle)
@@ -49,6 +50,8 @@ use core.os.dis.decomp.elf (
 use core.os.dis.decomp.cfg (basic_blocks, cfg, cfg_control_dependence, cfg_dominators, cfg_loops, cfg_postdominators, jump_tables, _cfg_from_rows, _relative_jump_table_entries, _jump_table_for_row)
 use core.os.dis.decomp.abi
 use core.os.dis.decomp.ir as ir_engine
+use core.os.dis.decomp.table as jtable
+use core.os.dis.decomp.polish as polish
 use core.os.dis.decomp.symex as symex
 use core.os.dis.decomp.nytrix as nytrix
 use core.os.dis.decomp.container as container
@@ -119,6 +122,105 @@ fn _import_name_for_reloc(dict bin, int addr) str {
    def rels = bin.contains("relocations") ? bin.get("relocations", []) : relocations(bin)
    def r = _reloc_by_offset(rels, addr)
    r.len > 0 ? _rename_name(bin, _safe_name(_display_symbol(r.get("symbol", "")), "")) : ""
+}
+
+fn _function_addr_by_name(dict bin, str name) int {
+   def fns = bin.get("functions", [])
+   mut i = 0
+   while i < fns.len {
+      def f = fns[i]
+      if str(f.get("name", "")) == name { return int(f.get("addr", f.get("value", 0))) }
+      i += 1
+   }
+   def sy = bin.get("symbols", [])
+   i = 0
+   while i < sy.len {
+      def e = sy[i]
+      if str(e.get("name", "")) == name && int(e.get("value", 0)) != 0 { return int(e.get("value", 0)) }
+      i += 1
+   }
+   0
+}
+
+fn _thunk_name(dict bin, int addr, str family) str {
+   "A function that only forwards to another named function is that function's thunk."
+   if family.len > 0 || addr == 0 { return "" }
+   def rows = disassemble(bin, addr, 3)
+   mut i = 0
+   while i < rows.len && str(rows[i][1]) == "endbr64" { i += 1 }
+   if i >= rows.len || str(rows[i][1]) != "jmp" { return "" }
+   def probe = [int(rows[i][0]), "call", str(rows[i][2]), int(rows[i][3]), ""]
+   def nm = _call_name_for_row(bin, probe)
+   if nm.len == 0 || nm == "call_indirect" || startswith(nm, "sub_") { return "" }
+   nm + "_thunk"
+}
+
+fn _string_slug(str v) str {
+   "A short identifier built from the first words of a string literal."
+   mut out = ""
+   mut i = 0
+   mut words = 0
+   mut gap = true
+   while i < v.len && words < 4 && out.len < 24 {
+      def c = load8(v, i)
+      if str.ascii_is_alnum(c) {
+         out = out + chr(c >= 65 && c <= 90 ? c + 32 : c)
+         gap = false
+      } elif !gap {
+         out = out + "_"
+         words += 1
+         gap = true
+      }
+      i += 1
+   }
+   while out.len > 0 && load8(out, out.len - 1) == 95 { out = slice(out, 0, out.len - 1, 1) }
+   out
+}
+
+fn _behavior_name(dict bin, int addr, str family) str {
+   "Name a small internal function from what it does: sole library callee, or the message it prints."
+   if family.len > 0 || addr == 0 { return "" }
+   def rows = disassemble(bin, addr, 40)
+   mut calls = []
+   mut ncall = 0
+   mut msg = ""
+   mut ended = false
+   mut i = 0
+   while i < rows.len && !ended {
+      def r = rows[i]
+      def mn = str(r[1])
+      if mn == "call" {
+         ncall += 1
+         def cn = _call_name_for_row(bin, r)
+         if cn.len == 0 || cn == "call_indirect" || startswith(cn, "sub_") { return "" }
+         mut seen = false
+         mut k = 0
+         while k < calls.len { if str(calls[k]) == cn { seen = true } k += 1 }
+         if !seen { calls = append(calls, cn) }
+      } elif (mn == "lea" || mn == "mov") && msg.len == 0 {
+         def ref = _best_ref_for_row(bin, r)
+         if ref.len > 0 && str(ref.get("kind", "")) == "string" { msg = str(ref.get("value", "")) }
+      } elif mn == "ret" { ended = true }
+      elif mn == "jmp" {
+         ended = true
+         def cn = _call_name_for_row(bin, [int(r[0]), "call", str(r[2]), int(r[3]), ""])
+         if cn.len == 0 || cn == "call_indirect" || startswith(cn, "sub_") { return "" }
+         mut seen = false
+         mut k = 0
+         while k < calls.len { if str(calls[k]) == cn { seen = true } k += 1 }
+         if !seen { calls = append(calls, cn) }
+      }
+      i += 1
+   }
+   if !ended || calls.len != 1 || ncall > 3 { return "" }
+   def callee = str(calls[0])
+   def printer = callee == "puts" || callee == "printf" || callee == "fputs" || callee == "__printf_chk" || callee == "perror"
+   if printer && msg.len > 0 {
+      def slug = _string_slug(msg)
+      if startswith(slug, "usage") { return "usage" }
+      if slug.len > 0 { return "print_" + slug }
+   }
+   callee + "_wrapper"
 }
 
 fn _call_name_for_row(dict bin, list row) str {
@@ -4312,11 +4414,11 @@ fn _incoming_call_signature(dict bin, int callee, int max_bytes=512) dict {
                      def idx = _abi_arg_index(family, reg)
                      def arg_name = str("arg" + to_str(idx >= 0 ? idx : params.len))
                      params = params.append(dict_clone({"name": arg_name,
-                           "reg": reg, "kind": "incoming_call_guess",
-                           "example": a.get("value", ""), "site": int(c.get("addr", 0)),
-                           "caller": _rename_name(bin, f.get("name", "sub_" + str.to_hex(faddr, 0))),
-                           "ref_kind": a.get("ref_kind", ""), "ref_name": a.get("ref_name", ""),
-                           "ref_target": int(a.get("ref_target", 0))}))
+                              "reg": reg, "kind": "incoming_call_guess",
+                              "example": a.get("value", ""), "site": int(c.get("addr", 0)),
+                              "caller": _rename_name(bin, f.get("name", "sub_" + str.to_hex(faddr, 0))),
+                              "ref_kind": a.get("ref_kind", ""), "ref_name": a.get("ref_name", ""),
+                              "ref_target": int(a.get("ref_target", 0))}))
                   }
                   ai += 1
                }
@@ -4549,9 +4651,9 @@ fn _propagate_outgoing_struct_fields(dict bin, dict sig, list rows, int max_byte
                      def arg_name = str("arg" + to_str(idx))
                      def source = str("callee_" + str.to_hex(int(r.get("target", 0)), 0))
                      params = params.append(dict_clone({"name": arg_name, "reg": reg, "kind": "outgoing_call_struct_guess",
-                           "type": "struct", "shape": "struct_ptr",
-                           "fields": _copy_fields_for_param(bin, {"name": arg_name, "reg": reg}, cp.get("fields", []), source),
-                           "callee": int(r.get("target", 0)), "site": int(r.get("addr", 0))}))
+                              "type": "struct", "shape": "struct_ptr",
+                              "fields": _copy_fields_for_param(bin, {"name": arg_name, "reg": reg}, cp.get("fields", []), source),
+                              "callee": int(r.get("target", 0)), "site": int(r.get("addr", 0))}))
                   } else {
                      def p = params[pp]
                      if p.get("shape", "") != "struct_ptr" {
@@ -4674,8 +4776,8 @@ fn _signature_stack_params(list rows) list {
          def arg_name = str("arg" + to_str(i))
          def stack_reg = str("stack" + to_str(i))
          out = out.append(dict_clone({"name": arg_name, "reg": stack_reg,
-               "kind": "x86_stack_frame_gap", "stack_offset": 8 + i * 4,
-               "abi_index": i, "type": "unknown", "shape": "unknown"}))
+                  "kind": "x86_stack_frame_gap", "stack_offset": 8 + i * 4,
+                  "abi_index": i, "type": "unknown", "shape": "unknown"}))
       }
       i += 1
    }
@@ -27536,18 +27638,20 @@ fn _risc_arch(dict bin) str {
    "The decoded-semantics front-end a binary needs, or an empty string for the native x86 lifter."
    def mach = str(bin.get("header", dict()).get("machine", ""))
    if mach == "aarch64" { return "aarch64" }
-   if mach == "riscv" && int(bin.get("header", dict()).get("bits", 64)) == 64 { return "riscv64" }
+   if (mach == "riscv" || mach == "riscv64") && int(bin.get("header", dict()).get("bits", 64)) == 64 { return "riscv64" }
+   if mach == "arm" && int(bin.get("header", dict()).get("bits", 32)) == 32 { return "arm32" }
    ""
 }
 
 fn _a64_normalize(list rows, str family) list {
    "Rows from a decoded-semantics front-end in the engine's control-flow vocabulary (jmp / jcc / call / ret); the lifter re-decodes the word."
    mut out = []
+   mut need_ret = false
    mut i = 0
    while i < rows.len {
       def r = rows[i]
       def w = str.parse_int(str(r[4]), 16)
-      def d = family == "riscv64" ? rv64.decode(w, int(r[0])) : a64.decode(w, int(r[0]))
+      def d = family == "riscv64" ? rv64.decode(w, int(r[0])) : (family == "arm32" ? arm32.decode(w, int(r[0])) : a64.decode(w, int(r[0])))
       def sem = d[2]
       def k = str(sem[0])
       mut m = str(r[1])
@@ -27560,10 +27664,48 @@ fn _a64_normalize(list rows, str family) list {
       elif k == "br" { m = "jmp" ops = "x" + to_str(int(sem[1])) }
       elif k == "ret" { m = "ret" ops = "" }
       elif k == "trap" { m = "ud2" ops = "" }
-      out = append(out, [r[0], m, ops, int(r[3]), r[4]])
+      elif k == "pret" { m = "jcc" ops = "0x" + str.to_hex(1999999999, 0) need_ret = true }
+      elif k == "ldrpc" { m = "jmp" ops = "x33" }
+      elif k == "ldm" && bool(sem[1]) && (int(sem[3]) & 0x8000) != 0 { m = "ret" ops = "" }
+      mut nr = [r[0], m, ops, int(r[3]), r[4]]
+      if r.len > 5 { nr = append(nr, r[5]) }
+      out = append(out, nr)
       i += 1
    }
+   if need_ret { out = append(out, [1999999999, "ret", "", 4, ""]) }
    out
+}
+
+mut _arity_memo = dict()
+
+fn _callee_arity(dict bin, int addr, int depth, bool is_a64, str family) int {
+   "Argument count of the function at addr: registers read before written, following calls one level down."
+   def key = to_str(addr)
+   if _arity_memo.contains(key) { return int(_arity_memo.get(key, -1)) }
+   _arity_memo = _arity_memo.set(key, -1)
+   def crows = disassemble(bin, addr, 96)
+   if crows.len == 0 { return -1 }
+   if is_a64 {
+      def ra = a64.arity(crows, family == "riscv64" ? 1 : (family == "arm32" ? 2 : 0))
+      _arity_memo = _arity_memo.set(key, ra)
+      return ra
+   }
+   mut inner = dict()
+   if depth > 0 {
+      mut ci = 0
+      while ci < crows.len && ci < 96 {
+         def cr = crows[ci]
+         if str(cr[1]) == "call" {
+            def tt = _row_target(arch(bin), int(cr[0]), cr[2])
+            if tt != 0 { inner = inner.set("a" + to_str(int(cr[0])), [_callee_arity(bin, tt, depth - 1, false, family)]) }
+         }
+         if str(cr[1]) == "ret" || str(cr[1]) == "jmp" { break }
+         ci += 1
+      }
+   }
+   def r = ir_engine.ir_arity(crows, inner)
+   _arity_memo = _arity_memo.set(key, r)
+   r
 }
 
 fn _ir_prepare(dict bin, list rows0) list {
@@ -27574,23 +27716,34 @@ fn _ir_prepare(dict bin, list rows0) list {
    mut names = dict()
    if is_a64 { names = names.set("__arch", family) }
    mut arity_cache = dict()
+   _arity_memo = dict()
    mut i = 0
    while i < rows.len {
       def r = rows[i]
       if str(r[1]) == "call" {
-         names = names.set("c" + to_str(int(r[0])), _call_name_for_row(bin, r))
-         def cta = _row_target(arch(bin), int(r[0]), r[2])
-         if cta != 0 && _import_name_for_addr(bin, cta).len == 0 {
+         def cn0 = _call_name_for_row(bin, r)
+         def cta0 = _row_target(arch(bin), int(r[0]), r[2])
+         mut tn = startswith(cn0, "sub_") && cta0 != 0 ? _thunk_name(bin, cta0, family) : ""
+         if tn.len == 0 && startswith(cn0, "sub_") && cta0 != 0 { tn = _behavior_name(bin, cta0, family) }
+         names = names.set("c" + to_str(int(r[0])), tn.len > 0 ? tn : cn0)
+         mut cta = _row_target(arch(bin), int(r[0]), r[2])
+         mut via_got = false
+         if cta == 0 && str.find(str(r[2]), "[") >= 0 {
+            ;; a call through a GOT slot whose symbol this very binary defines (interposable export)
+            def gmem = _rip_memory_target(r)
+            def gnm = gmem != 0 ? _import_name_for_reloc(bin, gmem) : ""
+            if gnm.len > 0 { cta = _function_addr_by_name(bin, gnm) via_got = cta != 0 }
+         }
+         if cta != 0 && (via_got || _import_name_for_addr(bin, cta).len == 0) {
             if !arity_cache.contains(to_str(cta)) {
-               def crows = disassemble(bin, cta, 96)
-               arity_cache = arity_cache.set(to_str(cta), [crows.len > 0 ? (is_a64 ? a64.arity(crows, family == "riscv64") : ir_engine.ir_arity(crows)) : -1])
+               arity_cache = arity_cache.set(to_str(cta), [_callee_arity(bin, cta, 1, is_a64, family)])
             }
             names = names.set("a" + to_str(int(r[0])), arity_cache.get(to_str(cta), [-1]))
          }
       }
       i += 1
    }
-   _ir_tail_rewrite(bin, _ir_switch_rewrite(bin, rows), names)
+   _ir_tail_rewrite(bin, is_a64 ? jtable.rewrite(bin, rows, family) : _ir_switch_rewrite(bin, rows), names)
 }
 
 fn _decompile_with_ir(dict bin, dict selected, list rows, any opts) dict {
@@ -27598,7 +27751,7 @@ fn _decompile_with_ir(dict bin, dict selected, list rows, any opts) dict {
    def fname = str(selected.get("name", "sub_" + str.to_hex(int(selected.get("addr", 0)), 0)))
    def tr = _ir_prepare(bin, rows)
    mut fold = nil
-   if opts.get("prove", true) && rows.len <= 400 {
+   if opts.get("prove", true) && rows.len <= 400 && _risc_arch(bin) != "arm32" {
       ;; native SMT: branches that cannot go both ways (opaque predicates) are folded before structuring
       def cfg = symex.lift_function(tr[0], tr[1], fname)
       if cfg != nil {
@@ -27760,9 +27913,10 @@ fn survey(any source, any opts=dict()) dict {
       while j < entry_text.len && load8(entry_text, j) != 44 && load8(entry_text, j) != 41 { j += 1 }
       def tok = str.strip(str._substr(entry_text, mi + mark.len, j))
       def hexv = startswith(tok, "0x") ? str.parse_int(str._substr(tok, 2, tok.len), 16) : 0
-      def target = hexv > 0 ? hexv : tok
       if tok.len > 0 {
-         def mr = decompile(bin, target, {"max_bytes": int(opts.get("max_bytes", 30000)), "engine": "ir"})
+         mut mr = dict()
+         if hexv > 0 { mr = decompile(bin, hexv, {"max_bytes": int(opts.get("max_bytes", 30000)), "engine": "ir"}) }
+         else { mr = decompile(bin, tok, {"max_bytes": int(opts.get("max_bytes", 30000)), "engine": "ir"}) }
          if mr.get("ok", false) {
             main_text = str(mr.get("text", ""))
             def fi = str.find(main_text, "fn ")
@@ -27854,7 +28008,7 @@ fn _ir_annotate(dict bin, str text0) str {
    def hs = _hex_literals(text)
    def fns = bin.get("functions", [])
    mut i = 0
-   while i < hs.len && i < 40 {
+   while i < hs.len && i < 400 {
       def h = str(hs[i])
       def addr = str.parse_int(str._substr(h, 2, h.len), 16)
       mut fname = ""
@@ -27890,7 +28044,33 @@ fn _ir_annotate(dict bin, str text0) str {
       }
       i += 1
    }
-   out
+   _polish_text(bin, out)
+}
+
+fn _polish_text(dict bin, str text) str {
+   "Field and global names for the finished text (polish.ny): data segments and object symbols come from the binary."
+   mut segs = []
+   def ss = bin.get("segments", [])
+   mut si = 0
+   while si < ss.len {
+      def sg = ss[si]
+      if sg.get("load", false) && (int(sg.get("flags", 0)) & 1) == 0 && int(sg.get("memsz", 0)) > 0 {
+         segs = segs.append([int(sg.get("vaddr", 0)), int(sg.get("vaddr", 0)) + int(sg.get("memsz", 0))])
+      }
+      si += 1
+   }
+   mut syms = dict()
+   def sy = bin.get("symbols", [])
+   mut yi = 0
+   while yi < sy.len {
+      def e = sy[yi]
+      def nm = str(e.get("name", ""))
+      def v = int(e.get("value", 0))
+      if nm.len > 0 && v != 0 && str(e.get("type", e.get("type_name", ""))) != "func" && !startswith(nm, "$") && _symbol_token_ok(nm) { syms = syms.set(to_str(v), nm) }
+      yi += 1
+   }
+   def folded = polish.fold_masks(text)
+   segs.len == 0 ? folded : polish.fields(folded, segs, syms)
 }
 
 fn _hex_literals(str text) list {
@@ -28707,7 +28887,6 @@ fn report(any source, int string_limit=12) str {
    def out = _builder_finish(b)
    out
 }
-
 
 fn extract(any source, dict opts=dict()) dict {
    "Recover Ny source from a Nytrix-built executable: every user function (`ny_fn_*`, or all named

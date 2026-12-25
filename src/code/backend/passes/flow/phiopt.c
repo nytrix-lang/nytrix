@@ -386,9 +386,12 @@ bool nyr_phiopt(nyr_func_t *f) {
        * does not give: the vectorizer appends its blocks at the end.
        * NYTRIX_NO_PHIOPT_TEXT_ORDER=1 restores the old check.
        */
-      const char *no_order = getenv("NYTRIX_NO_PHIOPT_TEXT_ORDER");
-      if (!dominates ||
-          (def_idx >= i && !(no_order && *no_order && strcmp(no_order, "0"))))
+      static int no_order_c = -1;
+      if (no_order_c < 0) {
+        const char *no_order = getenv("NYTRIX_NO_PHIOPT_TEXT_ORDER");
+        no_order_c = (no_order && *no_order && strcmp(no_order, "0")) ? 1 : 0;
+      }
+      if (!dominates || (def_idx >= i && !no_order_c))
         continue;
       nir_make_copy(phi, unique_v);
       made[i] = true;
@@ -443,9 +446,13 @@ bool nyr_phiopt(nyr_func_t *f) {
     return false;
   }
 
-  const char *no_select = getenv("NYTRIX_NO_PHIOPT_SELECT");
-  bool allow_select = !no_select || !*no_select ||
-                      strcmp(no_select, "0") == 0;
+  static int allow_select_c = -1;
+  if (allow_select_c < 0) {
+    const char *no_select = getenv("NYTRIX_NO_PHIOPT_SELECT");
+    allow_select_c = (!no_select || !*no_select ||
+                      strcmp(no_select, "0") == 0) ? 1 : 0;
+  }
+  bool allow_select = allow_select_c != 0;
   bool *in_loop = NULL;
   if (allow_select) {
     bool has_backedge = false;

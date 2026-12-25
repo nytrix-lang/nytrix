@@ -22,6 +22,27 @@ bool nyr_prune_phis(nyr_func_t *f);
 /* Borrow only topology for the current instruction layout. */
 bool nyr_prune_phis_with_cfg(nyr_func_t *f, const nyr_cfg_t *cfg);
 bool nyr_temp_recycle(nyr_func_t *f);
+typedef struct nyr_local_free_ctx nyr_local_free_ctx_t;
+/* par, when given, runs task(0..n-1, arg) concurrently and returns false
+ * when it could not (the caller then runs the tasks itself). */
+typedef bool (*nyr_local_free_par_fn)(size_t n, bool (*task)(size_t, void *),
+                                      void *arg, void *par_ctx);
+nyr_local_free_ctx_t *nyr_local_free_ctx_build(const nyr_func_t *funcs,
+                                               const char **names,
+                                               size_t count,
+                                               nyr_local_free_par_fn par,
+                                               void *par_ctx);
+void nyr_local_free_ctx_free(nyr_local_free_ctx_t *ctx);
+/* Facts of a function outside the analysed set: true when known. */
+typedef bool (*nyr_local_free_external_fn)(const char *name, bool *fresh,
+                                           uint64_t *borrow,
+                                           uint64_t *passthrough);
+void nyr_local_free_set_external(nyr_local_free_external_fn fn);
+/* The facts the context holds for `name` (false/0 when none). */
+bool nyr_local_free_ctx_facts(const nyr_local_free_ctx_t *ctx,
+                              const char *name, bool *fresh, uint64_t *borrow,
+                              uint64_t *passthrough);
+bool nyr_local_free(nyr_func_t *f, const nyr_local_free_ctx_t *ctx);
 bool nyr_promote_private_entry_globals(nyr_func_t *f);
 bool nyr_recursive_add_to_loop(nyr_func_t *f, const char *func_name);
 bool nyr_recursive_affine_base(nyr_func_t *f, const char *func_name);

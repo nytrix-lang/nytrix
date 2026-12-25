@@ -380,7 +380,7 @@ int64_t rt_i64_to_cstr_raw(int64_t v) {
   if (v >= 0 && v < NY_INT_STR_CACHE_SIZE) {
     int64_t cached = s_cached_int_strs[v];
     if (cached)
-      return cached;
+      return rt_fc_weak(cached);
     char buf[32];
     int n = snprintf(buf, sizeof(buf), "%lld", (long long)v);
     if (n < 0 || (size_t)n >= sizeof(buf))
@@ -604,15 +604,20 @@ int64_t rt_str_concat(int64_t a, int64_t b) {
   if (lb > (int)sizeof(buf_b) && sb == buf_b)
     lb = sizeof(buf_b);
 
-  if (la + lb <= 23) {
-    char small[24];
+  if (la + lb <= RT_INTERN_MAX_LEN) {
+    char small[RT_INTERN_MAX_LEN + 1];
     memcpy(small, sa, la);
     memcpy(small + la, sb, lb);
     small[la + lb] = '\0';
-    return rt_alloc_string_len(small, (size_t)(la + lb));
+    return rt_alloc_concat_result(small, (size_t)(la + lb));
   }
 
-  int64_t res = rt_malloc((int64_t)((la + lb + 1) << 1 | 1));
+  /*
+   * RT_STR_OWNED_SLACK extra bytes mark a private concatenation result
+   * (rt_free_long_str); every other string allocator stays below it.
+   */
+  int64_t res =
+      rt_malloc((int64_t)((la + lb + 1 + RT_STR_OWNED_SLACK) << 1 | 1));
   if (!res)
     return 0;
   *(int64_t *)(uintptr_t)((char *)res - 8) = TAG_STR;
@@ -816,7 +821,7 @@ int64_t rt_str_intern_lookup(const char *s, size_t len) {
     }
     if (slot->hash == h && slot->len == len &&
         memcmp((const char *)(uintptr_t)slot->ptr, s, len) == 0)
-      return slot->ptr;
+      return rt_fc_weak(slot->ptr);
     idx = (idx + 1) & (g_intern_cap - 1);
   }
   return 0;
@@ -969,6 +974,12 @@ void rt_fc_int_str_cache(uintptr_t *start, uintptr_t *end) {
   *end = *start + sizeof(s_cached_int_strs);
 }
 
+/*
+ * Set by rt_free_long_str around its rt_free: the string carries the
+ * concatenation mark, so it was never interned.
+ */
+_Thread_local bool rt_str_forget_not_interned;
+
 void rt_str_forget_pointer(int64_t v) {
   uint64_t idx = ((uint64_t)(uintptr_t)v >> 4) & (RT_STR_HASH_CACHE - 1);
   if (g_str_hash_cache && g_str_hash_cache[idx].ptr == v)
@@ -982,7 +993,7 @@ void rt_str_forget_pointer(int64_t v) {
   if (!is_v_str(v) || (!is_heap_ptr(v) && !rt_is_sso_string(v)))
     return;
   rt_int_str_cache_forget(v);
-  if (!g_intern_cap)
+  if (!g_intern_cap || rt_str_forget_not_interned)
     return;
   size_t len = rt_tagged_str_len(v);
   /*
@@ -1079,7 +1090,7 @@ int64_t rt_to_str(int64_t v) {
     if (val >= 0 && val < NY_INT_STR_CACHE_SIZE) {
       int64_t cached = s_cached_int_strs[val];
       if (cached)
-        return cached;
+        return rt_fc_weak(cached);
       char ibuf[32];
       int ilen = snprintf(ibuf, sizeof(ibuf), "%lld", (long long)val);
       int64_t s = rt_alloc_string_len(ibuf, ilen);

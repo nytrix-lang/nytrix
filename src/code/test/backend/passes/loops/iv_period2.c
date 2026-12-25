@@ -430,7 +430,9 @@ static bool run_pointer_latch_offset_case(void) {
   nyr_opt_phi(&f, 1, zero, 11, zero);
   int address = nyr_opt_binop(&f, NYIR_ADD_I64, base, offset);
   f.data[f.len - 1].scalar_class = NYIR_SCALAR_POINTER;
-  /* The latch update is also a byte offset used by the store and exit test. */
+  /*
+   * The latch update is also a byte offset used by the store and exit test.
+   */
   int next = nyr_opt_binop(&f, NYIR_ADD_I64, offset, stride);
   nyr_opt_emit_abc(&f, NYIR_STORE_I64, address, -1, next);
   int done = nyr_opt_cmp(&f, next, limit, NYIR_CMP_GE);

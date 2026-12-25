@@ -11,7 +11,7 @@ use core.os.render.viewer.editor.ui.colorpicker as colorpicker
 use core.os.render.viewer.host.app as ui_app
 use core.os.render.viewer.diagnostics.dump as ui_profile
 
-def EDITOR_TAB_ITEMS = ["Assets", "Scene", "Appearance", "Workspace"]
+def EDITOR_TAB_ITEMS = ["Assets", "Scene", "Appearance", "Workspace", "Game"]
 def SHOT_PRESET_ITEMS = [
    "full_editor",
    "full_editor_workspace",

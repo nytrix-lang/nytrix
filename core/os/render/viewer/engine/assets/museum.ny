@@ -1,21 +1,30 @@
 ;; Stable scene requests, independent of the generated storage and old Prism.
-module core.os.render.viewer.engine.assets.museum(park, chamber, mannequin, servo, embedded_scene, available, preview, previews, is_scene, title, startup_scene)
+module core.os.render.viewer.engine.assets.museum(park, pieces, chamber, lab, mannequin, servo, embedded_scene, available, preview, previews, is_scene, title, startup_scene)
 use core
 use core.os.path as path
 use core.os.fs as fs
 use core.str as str
+use core.common as cmn
 use core.os.render.viewer.museum.design as design
-use core.os.render.viewer.museum.probes as probes
-use core.os.render.viewer.museum.stress as stress
+use core.os.render.viewer.diagnostics.gltf.probes as probes
+use core.os.render.viewer.diagnostics.gltf.stress as stress
 
 def str chamber = "museum:chamber"
 def str park = "museum:park"
+;; The same Museum with its architecture unmerged: every wall, beam, panel
+;; and sign its own node, for picking and editing one piece in the editor
+;; (design._merge bakes them into one mesh per finish and cell for play).
+def str pieces = "museum:pieces"
+
+;; Debug lab: a near-empty grid floor with the player, every weapon and
+;; reference props; loads in a moment. NY_MUSEUM_SCENE=lab starts in it.
+def str lab = "museum:lab"
 def str mannequin = "museum:motion"
 def str servo = "museum:servo"
 def int embedded_scene = 0
 
 fn available() bool {
-   def list names=design.model_names()
+   def list names=design.model_names().append("Player")
    for name in names {
       def str file=path.resolve_repo_asset("etc/assets/models/"+to_str(name)+".glb")
       if file=="" || !fs.is_file(file) { return false }
@@ -45,18 +54,21 @@ fn preview(str name) dict {
 }
 
 fn is_scene(str name) bool {
-   name==park || name==chamber || name==mannequin || name==servo || preview(name).len>0
+   name==park || name==pieces || name==chamber || name==lab || name==mannequin || name==servo || preview(name).len>0
 }
 
 fn title(str name) str {
    if name==chamber { return "Physics Chamber" }
+   if name==lab { return "Debug Lab" }
    if name==mannequin { return "Motion Lab" }
    if name==servo { return "Servo Lab" }
-   if name==park { return "Museum" }
+   if name==park || name==pieces { return "Museum" }
    preview(name).get("title","Museum")
 }
 
 fn startup_scene(str requested,bool allow_demo=true) str {
    if requested!="" || !allow_demo { return requested }
+   def str pick=cmn.env_trim("NY_MUSEUM_SCENE")
+   if pick.len>0 && is_scene("museum:"+pick) { return "museum:"+pick }
    park
 }

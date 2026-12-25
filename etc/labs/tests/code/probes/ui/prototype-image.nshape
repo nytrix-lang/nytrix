@@ -1,0 +1,92 @@
+shape prototype_image_pixels {
+  family "runtime-ui"
+  generator "embedded"
+  features [image procedural png]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "PROTOTYPE-IMAGE-PIXELS-OK"
+  source ny <<'NY'
+use core
+use core.checksum as checksum
+use core.math.parse.img.png as png
+use core.os.render.viewer.texture.prototype as grid
+;; Independent oracles from the original twelve decoded 512x512 RGBA exports,
+;; recorded before removing the external PNG/SVG asset directory.
+def originals=[
+   ["dark_large",757841542],["dark_small",158776318],["dark_dotted",3298577424],
+   ["dark_large_text",3985282209],["dark_small_text",3206025655],["dark_dotted_text",3590444540],
+   ["light_large",1860339421],["light_small",2388421219],["light_dotted",1324063217],
+   ["light_large_text",3827927695],["light_small_text",3826395327],["light_dotted_text",439058000]
+]
+def list available=grid.variants
+assert(available.len==originals.len,"all twelve variants remain available")
+for row in originals {
+   def str variant=to_str(row[0])
+   assert(available.contains(variant),"public variant "+variant)
+   def image=grid.raster(variant)
+   assert(is_dict(image) && image["width"]==512 && image["height"]==512 && image["channels"]==4,"RGBA grid dimensions")
+   def pixels=image["data"]
+   assert(pixels.len==512*512*4 && checksum.crc32(pixels)==int(row[1]),"original pixels "+variant)
+   def encoded=grid.encode(variant)
+   def decoded=png.decode(encoded)
+   assert(is_dict(decoded) && decoded["width"]==512 && decoded["height"]==512 && decoded["channels"]==4,"PNG grid dimensions")
+   assert(memcmp(pixels,decoded["data"],pixels.len)==0,"native PNG preserves all pixels "+variant)
+}
+assert(!grid.raster("unknown") && !grid.encode("unknown"),"invalid variant has no image")
+print("PROTOTYPE-IMAGE-PIXELS-OK")
+NY
+}
+
+shape prototype_image_materials {
+  family "runtime-ui"
+  generator "embedded"
+  features [image procedural gltf materials]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "PROTOTYPE-IMAGE-MATERIALS-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.img.png as png
+use core.math.parse.3d.gltf.builder as gb
+use core.os.render.viewer.museum.prototype as prototype
+use core.os.render.viewer.texture.prototype as grid
+def finishes=[
+   ["Porcelain","light_dotted"],["Workshop","light_large"],["Promenade","dark_large"],
+   ["Blueprint","dark_dotted"],["Traction","dark_small"],["Ochre","light_small"],["Sage","light_small"]
+]
+def ctx=gb.document()
+def doc=gb.json_doc(ctx)
+def ids={}
+for row in finishes {
+   def str name="Prototype / "+to_str(row[0])
+   ids[name]=gb.push(doc,"materials",{"name":name,"pbrMetallicRoughness":{
+      "baseColorFactor":[0.2,0.3,0.4,1.0],"roughnessFactor":0.82}})
+}
+assert(prototype.bind(ctx,ids),"bind native grid images")
+assert(doc["images"].len==6 && doc["textures"].len==6,"shared light-small texture is embedded once")
+def sampler=doc["samplers"][0]
+assert(sampler["magFilter"]==9729 && sampler["minFilter"]==9987 &&
+   sampler["wrapS"]==10497 && sampler["wrapT"]==10497,"linear mipmapped repeating grids")
+for row in finishes {
+   def str variant=to_str(row[1])
+   def material=doc["materials"][ids["Prototype / "+to_str(row[0])]]["pbrMetallicRoughness"]
+   assert(material["baseColorFactor"][0]==0.2 && material["roughnessFactor"]==0.82,"preserve finish factors")
+   def texture=doc["textures"][material["baseColorTexture"]["index"]]
+   assert(texture["sampler"]==0 && texture["name"]=="prototype_grid_"+variant,"texture identity")
+   def image=doc["images"][texture["source"]]
+   assert(image["name"]==texture["name"] && image["mimeType"]=="image/png" && !image.contains("uri"),"embedded native PNG")
+   def view=doc["bufferViews"][image["bufferView"]]
+   mut any encoded=0
+   for chunk in ctx["chunks"] {
+      if chunk[0]==view["byteOffset"] { encoded=chunk[1] }
+   }
+   assert(encoded && encoded.len==view["byteLength"],"bufferView retains PNG payload")
+   def decoded=png.decode(encoded)
+   def expected=grid.raster(variant)
+   assert(is_dict(decoded) && memcmp(decoded["data"],expected["data"],512*512*4)==0,"correct grid for finish "+variant)
+}
+print("PROTOTYPE-IMAGE-MATERIALS-OK")
+NY
+}

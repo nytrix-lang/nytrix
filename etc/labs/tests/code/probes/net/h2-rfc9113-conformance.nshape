@@ -1,0 +1,70 @@
+shape h2_rfc9113_mandatory_frame_conformance {
+  family "probe-suite"
+  generator "deterministic"
+  features ["http2", "rfc9113", "framing", "state-machine"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.net.h2 (h2_connection_new, h2_frame_encode, h2_feed, h2_settings_encode)
+
+fn ready_connection() dict {
+   def ready=h2_feed(h2_connection_new(),h2_settings_encode([]))
+   assert(ready.get("ok",false),"SETTINGS establishes the connection test state")
+   ready.get("conn",dict())
+}
+
+;; A SETTINGS frame fragmented in the 9-byte HTTP/2 header is buffered until
+;; the payload arrives, then consumed exactly once.
+def settings_wire=[0,0,0,4,0,0,0,0,0]
+def unsplit=h2_feed(h2_connection_new(),settings_wire)
+def partial=h2_feed(h2_connection_new(),[0,0,0,4,0])
+assert(partial.get("ok",false) && partial["conn"]["buffer"]==[0,0,0,4,0],
+   "partial frame header remains buffered")
+def completed=h2_feed(partial["conn"],[0,0,0,0])
+assert(completed.get("ok",false) && completed["conn"]["buffer"].len==0,
+   "completed frame clears buffered bytes")
+assert_eq(completed["conn"],unsplit["conn"],"split and unsplit SETTINGS reach the same state")
+
+;; SETTINGS is stream 0 only; SETTINGS ACK has an empty payload.
+def settings_stream=h2_feed(ready_connection(),h2_frame_encode(4,0,1,[]))
+assert(!settings_stream["ok"] && settings_stream["h2_error"]==1,
+   "SETTINGS on nonzero stream is PROTOCOL_ERROR")
+def settings_ack_payload=h2_feed(ready_connection(),h2_frame_encode(4,1,0,[0,0,0,1,0,0]))
+print("settings ack result="+to_str(settings_ack_payload))
+assert(!settings_ack_payload.get("ok",true) && int(settings_ack_payload.get("h2_error",0))==6,
+   "SETTINGS ACK with payload is FRAME_SIZE_ERROR")
+
+;; CONTINUATION must follow an unfinished HEADERS block on the same stream.
+def orphan_cont=h2_feed(ready_connection(),h2_frame_encode(9,4,1,[]))
+assert(!orphan_cont["ok"] && orphan_cont["h2_error"]==1,
+   "CONTINUATION without an open header block is PROTOCOL_ERROR")
+def zero_headers=h2_feed(ready_connection(),h2_frame_encode(1,4,0,[0x88]))
+assert(!zero_headers["ok"] && zero_headers["h2_error"]==1,
+   "HEADERS on stream zero is PROTOCOL_ERROR")
+
+;; RFC 9113 §6.9: zero increments are PROTOCOL_ERROR; overflow is FLOW_CONTROL_ERROR.
+def zero_conn_window=h2_feed(ready_connection(),h2_frame_encode(8,0,0,[0,0,0,0]))
+assert(!zero_conn_window["ok"] && zero_conn_window["h2_error"]==1,
+   "connection WINDOW_UPDATE increment zero is PROTOCOL_ERROR")
+def zero_stream_window=h2_feed(ready_connection(),h2_frame_encode(8,0,1,[0,0,0,0]))
+assert(!zero_stream_window["ok"] && zero_stream_window["h2_error"]==1,
+   "stream WINDOW_UPDATE increment zero is PROTOCOL_ERROR")
+def short_window=h2_feed(ready_connection(),h2_frame_encode(8,0,0,[0,0,1]))
+assert(!short_window["ok"] && short_window["h2_error"]==6,
+   "WINDOW_UPDATE payload other than four octets is FRAME_SIZE_ERROR")
+
+;; RST_STREAM is stream-scoped and exactly four octets.
+def reset_conn=h2_feed(ready_connection(),h2_frame_encode(3,0,0,[0,0,0,8]))
+assert(!reset_conn["ok"] && reset_conn["h2_error"]==1,
+   "RST_STREAM on stream zero is PROTOCOL_ERROR")
+def reset_size=h2_feed(ready_connection(),h2_frame_encode(3,0,1,[0,0,8]))
+assert(!reset_size["ok"] && reset_size["h2_error"]==6,
+   "RST_STREAM payload other than four octets is FRAME_SIZE_ERROR")
+
+;; Unknown SETTINGS identifiers are ignored per RFC 9113 §6.5.2.
+def unknown_setting=h2_feed(ready_connection(),h2_settings_encode([[0xface,1234]]))
+assert(unknown_setting["ok"],"unknown SETTINGS identifier is ignored")
+print("✓ RFC 9113 mandatory frame conformance passed")
+NY
+}

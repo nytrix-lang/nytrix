@@ -1770,7 +1770,7 @@ assert(ensure_matrices(),"engine matrices")
 _win_w=320.0 _win_h=240.0
 runtime._setup_camera()
 def a_path="etc/labs/tests/code/probes/ui/fixtures/hierarchy-eight.gltf"
-def b_path="etc/assets/models/Duck.glb"
+def b_path="etc/assets/models/Cow.glb"
 
 fn raw_parts(dict group) list {
    def parts=group.get("collision_parts",[])
@@ -1821,7 +1821,7 @@ for i in range(a_parts.len) {
    assert(to_int(a_parts[i]["vptr"])!=to_int(cached_parts[i]["vptr"]) &&
       to_int(a_parts[i]["iptr"])!=to_int(cached_parts[i]["iptr"]),"snapshot cannot borrow live allocations")
 }
-assert(runtime._load_scene_runtime_sync(b_path,false,false),"replace Hierarchy with real Duck")
+assert(runtime._load_scene_runtime_sync(b_path,false,false),"replace Hierarchy with real Cow")
 def dict b=scenes.active_scene
 assert(raw_parts(b).len==1 && a.get("parts",[]).len==0,"old draw group released")
 assert(geometry_signature(cached_parts)==a_sig,"unloading scene cannot invalidate cached buffers")
@@ -1846,7 +1846,7 @@ for i in range(other_parts.len) {
 _=renderer.destroy_scene(other)
 assert(geometry_signature(restored_parts)==a_sig,"destroying one cache hit preserves the other")
 ;; Repeat replacement with both assets now hot.
-assert(runtime._load_scene_runtime_sync(b_path,false,false) && scenes.active_scene.get("cached",false),"hot Duck")
+assert(runtime._load_scene_runtime_sync(b_path,false,false) && scenes.active_scene.get("cached",false),"hot Cow")
 assert(runtime._load_scene_runtime_sync(a_path,false,false) && scenes.active_scene.get("cached",false),"hot Hierarchy again")
 assert(geometry_signature(raw_parts(scenes.active_scene))==a_sig,"repeated replacement retains source geometry")
 runtime._gui_unload_scene()

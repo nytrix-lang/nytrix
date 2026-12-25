@@ -1,0 +1,45 @@
+shape heap_collect_frees_ranges {
+  family "runtime/memory"
+  generator "embedded"
+  features ["ny", "runtime", "memory", "collector"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "HEAP-COLLECT-RANGE-OK"
+  source ny <<'NY'
+use core
+use core.mem (cstr)
+#linux { extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 } }
+;; range() objects are collectable: a loop that builds ranges every frame
+;; must not keep them. They used to stay registered forever, which filled the
+;; managed-pointer table in a long game session until every lookup crawled.
+;; A range still referenced survives the collection unchanged.
+fn make(int k) any { range(0, 3 + (k % 5)) }
+mut kept = [range(2, 11, 3)]
+mut slot = 0
+#linux { assert(setenv(cstr("NYTRIX_HEAP_COLLECT"), cstr("1"), 1) == 0, "opt in experimental collector") }
+__heap_collect(0)
+def int before = __heap_collect(12)
+mut total = 0
+mut f = 0
+while f < 40 {
+   mut k = 0
+   while k < 2000 {
+      def r = make(k)
+      slot = r
+      total += len(r)
+      k += 1
+   }
+   slot = 0
+   __heap_collect(1)
+   f += 1
+}
+def int freed = __heap_collect(12) - before
+assert(total == 40 * 2000 * 5, "range lengths")
+assert(freed >= 40 * 2000 * 9 / 10, f"ranges freed: {freed}")
+def r = kept[0]
+assert(len(r) == 3, "kept range length")
+assert(r[0] == 2 && r[1] == 5 && r[2] == 8, "kept range values")
+print("HEAP-COLLECT-RANGE-OK")
+NY
+}

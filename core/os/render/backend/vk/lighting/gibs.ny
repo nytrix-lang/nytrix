@@ -18,7 +18,6 @@ def int _gibs_max_pool=4096
 def int _gibs_stack_off=64
 def int _gibs_surfel_off=64+4096*4
 def int _gibs_transform_off=64+4096*4+4096*80
-
 ;; Four frame slots x 256 owner transforms, written directly by the host into
 ;; the coherent pool buffer so no per-owner compute dispatch is needed.
 def int _gibs_transform_slots=1024
@@ -27,287 +26,235 @@ def int _gibs_heads_off=_gibs_radiance_off+4096*16
 def int _gibs_next_off=_gibs_heads_off+20480*4
 def int _gibs_tile_off=_gibs_next_off+4096*4
 def _gibs_shader="""#version 450
-
-layout(local_size_x=16,local_size_y=16) in ;
-
-layout(set=0,binding=0) uniform sampler2D geometry ;
-
-struct Surfel { vec4 localPos ; vec4 localNormal; vec4 worldPos; vec4 worldNormal; uvec4 meta; };
-
-struct Transform { mat4 model ; uvec4 meta; };
-
+layout(local_size_x=16,local_size_y=16) in;
+layout(set=0,binding=0) uniform sampler2D geometry;
+struct Surfel { vec4 localPos; vec4 localNormal; vec4 worldPos; vec4 worldNormal; uvec4 meta; };
+struct Transform { mat4 model; uvec4 meta; };
 layout(set=0,binding=1,std430) buffer Pool {
-
-uint top, liveCount, spawned, recycled, retained, dropped, moved, frame ;
-uint capacity, ownerCount, errors, innerCount, outerCount, gatherCount, skinCount, overflowCount ;
-uint stack[4096] ;
-Surfel surfels[4096] ;
-Transform transforms[1024] ;
-vec4 radiance[4096] ;
-uint heads[20480] ;
-uint next[4096] ;
-uint tiles[] ;
-} pool ;
-
-layout(set=0,binding=2,std430) buffer Gather { uvec2 pixels[] ; } gather;
-
-layout(set=0,binding=3) uniform sampler2D sourceRadiance ;
-
-layout(push_constant) uniform Params { mat4 matrix ; uvec4 args; uvec4 info; vec4 camera; } pc;
-
-shared uint candidate ;
-const uint NONE=0xffffffffu ;
+    uint top, liveCount, spawned, recycled, retained, dropped, moved, frame;
+    uint capacity, ownerCount, errors, innerCount, outerCount, gatherCount, skinCount, overflowCount;
+    uint stack[4096];
+    Surfel surfels[4096];
+    Transform transforms[1024];
+    vec4 radiance[4096];
+    uint heads[20480];
+    uint next[4096];
+    uint tiles[];
+} pool;
+layout(set=0,binding=2,std430) buffer Gather { uvec2 pixels[]; } gather;
+layout(set=0,binding=3) uniform sampler2D sourceRadiance;
+layout(push_constant) uniform Params { mat4 matrix; uvec4 args; uvec4 info; vec4 camera; } pc;
+shared uint candidate;
+const uint NONE=0xffffffffu;
 vec3 normalOf(uint b) {
-vec2 f=vec2(b>>4u,b&15u)/15.0*2.0-1.0 ;
-vec3 n=vec3(f,1.0-abs(f.x)-abs(f.y)) ;
-n.xy+=(step(vec2(0),n.xy)*-2.0+1.0)*max(-n.z,0.0) ;
-return normalize(n) ;
+    vec2 f=vec2(b>>4u,b&15u)/15.0*2.0-1.0;
+    vec3 n=vec3(f,1.0-abs(f.x)-abs(f.y));
+    n.xy+=(step(vec2(0),n.xy)*-2.0+1.0)*max(-n.z,0.0);
+    return normalize(n);
 }
-
-uvec4 sampleAt(ivec2 p) { return uvec4(round(clamp(texelFetch(geometry,p,0),0.0,1.0)*255.0)) ; }
+uvec4 sampleAt(ivec2 p) { return uvec4(round(clamp(texelFetch(geometry,p,0),0.0,1.0)*255.0)); }
 vec3 worldAt(ivec2 p,float depth,mat4 inv) {
-vec2 ndc=(vec2(p)+0.5)/vec2(pc.args.yz)*2.0-1.0 ;
-vec4 h=inv*vec4(ndc.x,-ndc.y,depth,1.0) ;
-return h.xyz/h.w ;
+    vec2 ndc=(vec2(p)+0.5)/vec2(pc.args.yz)*2.0-1.0;
+    vec4 h=inv*vec4(ndc.x,-ndc.y,depth,1.0);
+    return h.xyz/h.w;
 }
-
-bool finite3(vec3 p) {return !any(isnan(p))&&!any(isinf(p)) ;}
-// Near the eye use regular world cells ; beyond the cube use logarithmic
+bool finite3(vec3 p) {return !any(isnan(p))&&!any(isinf(p));}
+// Near the eye use regular world cells; beyond the cube use logarithmic
 // view-depth slices with expanding perspective frustum cross sections.
-const ivec3 INNER=ivec3(16) ;
-const ivec3 OUTER=ivec3(32,32,16) ;
-const uint OUTER_BASE=4096u ;
+const ivec3 INNER=ivec3(16);
+const ivec3 OUTER=ivec3(32,32,16);
+const uint OUTER_BASE=4096u;
 ivec3 innerCoord(vec3 p) {
-return ivec3(floor((p-pc.camera.xyz)/(pc.camera.w/8.0)+8.0)) ;
+    return ivec3(floor((p-pc.camera.xyz)/(pc.camera.w/8.0)+8.0));
 }
-
 ivec3 outerCoord(vec3 p) {
-vec4 clip=pc.matrix*vec4(p,1) ;
-vec2 uv=clip.xy/max(abs(clip.w),1e-6)*0.5+0.5 ;
-bool perspective=length(vec3(pc.matrix[0].w,pc.matrix[1].w,pc.matrix[2].w))>0.000001 ;
-float depth=(perspective?abs(clip.w):length(p-pc.camera.xyz))/pc.camera.w ;
-return ivec3(clamp(floor(uv*32.0),vec2(0),vec2(31)),
-clamp(floor(log2(1.0+depth)*2.0),0.0,15.0)) ;
+    vec4 clip=pc.matrix*vec4(p,1);
+    vec2 uv=clip.xy/max(abs(clip.w),1e-6)*0.5+0.5;
+    bool perspective=length(vec3(pc.matrix[0].w,pc.matrix[1].w,pc.matrix[2].w))>0.000001;
+    float depth=(perspective?abs(clip.w):length(p-pc.camera.xyz))/pc.camera.w;
+    return ivec3(clamp(floor(uv*32.0),vec2(0),vec2(31)),
+                 clamp(floor(log2(1.0+depth)*2.0),0.0,15.0));
 }
-
 bool inside(ivec3 p,ivec3 size) {
-return all(greaterThanEqual(p,ivec3(0)))&&all(lessThan(p,size)) ;
+    return all(greaterThanEqual(p,ivec3(0)))&&all(lessThan(p,size));
 }
-
 uint cellId(ivec3 q,ivec3 dim,uint base) {
-return base+uint(q.x+dim.x*(q.y+dim.y*q.z)) ;
+    return base+uint(q.x+dim.x*(q.y+dim.y*q.z));
 }
-
 vec3 readRadiance(ivec2 p) {
-
-if (pc.info.z==0u) return vec3(0) ;
-vec3 encoded=clamp(texelFetch(sourceRadiance,p,0).rgb,vec3(0),vec3(16.0/17.0)) ;
-return encoded/(1.0-encoded) ;
+    if(pc.info.z==0u) return vec3(0);
+    vec3 encoded=clamp(texelFetch(sourceRadiance,p,0).rgb,vec3(0),vec3(16.0/17.0));
+    return encoded/(1.0-encoded);
 }
-
 void atlasWrite(uint i,vec4 v) {
-gather.pixels[i]=uvec2(packHalf2x16(v.xy),packHalf2x16(v.zw)) ;
+    gather.pixels[i]=uvec2(packHalf2x16(v.xy),packHalf2x16(v.zw));
 }
-
 vec3 gatherGrid(vec3 pos,vec3 normal,float radius,ivec3 center,ivec3 reach,ivec3 dim,uint base,inout float support) {
-vec3 sum=vec3(0) ;
-for(int z=-reach.z ;z<=reach.z;z++)for(int y=-reach.y;y<=reach.y;y++)for(int x=-reach.x;x<=reach.x;x++){
-ivec3 q=center+ivec3(x,y,z) ;
-
-if (!inside(q,dim)) continue ;
-uint link=pool.heads[cellId(q,dim,base)] ;
-uint n=0u ;
-while link!=0u && n<128u {
-uint id=link-1u ;
-
-if id>=pool.capacity { atomicAdd(pool.errors,1) ; break; }
-Surfel s=pool.surfels[id] ;
-vec3 delta=s.worldPos.xyz-pos ;
-float dist2=dot(delta,delta) ;
-float maxRadius=max(radius,s.worldPos.w) ;
-
-if dist2>maxRadius*maxRadius*0.04 && dist2<maxRadius*maxRadius*64.0 {
-vec3 dir=delta*inversesqrt(dist2) ;
-float form=max(dot(normal,dir),0.0)*max(dot(s.worldNormal.xyz,-dir),0.0) ;
-form*=s.worldPos.w*s.worldPos.w/(dist2+s.worldPos.w*s.worldPos.w) ;
-sum+=pool.radiance[id].rgb*form ;
-support+=form ;
+    vec3 sum=vec3(0);
+    for(int z=-reach.z;z<=reach.z;z++)for(int y=-reach.y;y<=reach.y;y++)for(int x=-reach.x;x<=reach.x;x++){
+        ivec3 q=center+ivec3(x,y,z);
+        if(!inside(q,dim)) continue;
+        uint link=pool.heads[cellId(q,dim,base)];
+        uint n=0u;
+        while(link!=0u && n<128u){
+            uint id=link-1u;
+            if(id>=pool.capacity) { atomicAdd(pool.errors,1); break; }
+            Surfel s=pool.surfels[id];
+            vec3 delta=s.worldPos.xyz-pos;
+            float dist2=dot(delta,delta);
+            float maxRadius=max(radius,s.worldPos.w);
+            if(dist2>maxRadius*maxRadius*0.04 && dist2<maxRadius*maxRadius*64.0){
+                vec3 dir=delta*inversesqrt(dist2);
+                float form=max(dot(normal,dir),0.0)*max(dot(s.worldNormal.xyz,-dir),0.0);
+                form*=s.worldPos.w*s.worldPos.w/(dist2+s.worldPos.w*s.worldPos.w);
+                sum+=pool.radiance[id].rgb*form;
+                support+=form;
+            }
+            link=pool.next[id];n++;
+        }
+        if(link!=0u) atomicAdd(pool.overflowCount,1);
+    }
+    return sum;
 }
-
-link=pool.next[id] ;n++;
-}
-
-if (link!=0u) atomicAdd(pool.overflowCount,1) ;
-}
-
-return sum ;
-}
-
 uint popSlot() {
-for( ;;) {
-uint n=atomicAdd(pool.top,0) ;
-
-if (n==0u) return NONE ;
-if n>pool.capacity {atomicAdd(pool.errors,1) ;return NONE;}
-if (atomicCompSwap(pool.top,n,n-1u)==n) return pool.stack[n-1u] ;
+    for(;;) {
+        uint n=atomicAdd(pool.top,0);
+        if(n==0u) return NONE;
+        if(n>pool.capacity){atomicAdd(pool.errors,1);return NONE;}
+        if(atomicCompSwap(pool.top,n,n-1u)==n) return pool.stack[n-1u];
+    }
 }
-}
-
 void pushSlot(uint slot) {
-for( ;;) {
-uint n=atomicAdd(pool.top,0) ;
-
-if n>=pool.capacity {atomicAdd(pool.errors,1) ;return;}
-if atomicCompSwap(pool.top,n,n+1u)==n {pool.stack[n]=slot ;return;}
+    for(;;) {
+        uint n=atomicAdd(pool.top,0);
+        if(n>=pool.capacity){atomicAdd(pool.errors,1);return;}
+        if(atomicCompSwap(pool.top,n,n+1u)==n) {pool.stack[n]=slot;return;}
+    }
 }
-}
-
 void main() {
-uint lane=gl_LocalInvocationIndex ;
-uint op=pc.args.x ;
-uint tbase=(pool.frame&3u)*256u ;
-
-if op==0u {
-if lane==0u {
-pool.spawned=0u ;pool.recycled=0u;pool.retained=0u;pool.dropped=0u;
-pool.moved=0u ;pool.frame=pc.info.x;pool.ownerCount=pc.info.y;
-pool.innerCount=0u ;pool.outerCount=0u;pool.gatherCount=0u;
-pool.skinCount=0u ;pool.overflowCount=0u;
+    uint lane=gl_LocalInvocationIndex;
+    uint op=pc.args.x;
+    uint tbase=(pool.frame&3u)*256u;
+    if(op==0u) {
+        if(lane==0u) {
+            pool.spawned=0u;pool.recycled=0u;pool.retained=0u;pool.dropped=0u;
+            pool.moved=0u;pool.frame=pc.info.x;pool.ownerCount=pc.info.y;
+            pool.innerCount=0u;pool.outerCount=0u;pool.gatherCount=0u;
+            pool.skinCount=0u;pool.overflowCount=0u;
+        }
+        return;
+    }
+    if(op==4u) {
+        uint i=gl_WorkGroupID.x*256u+lane;
+        if(i<20480u) pool.heads[i]=0u;
+        return;
+    }
+    if(op==5u) {
+        uint i=gl_WorkGroupID.x*256u+lane;
+        if(i>=pool.capacity || pool.surfels[i].meta.x==0u) return;
+        Surfel s=pool.surfels[i];
+        ivec3 inner=innerCoord(s.worldPos.xyz);
+        bool near=inside(inner,INNER);
+        uint cell=near?cellId(inner,INNER,0u):cellId(outerCoord(s.worldPos.xyz),OUTER,OUTER_BASE);
+        pool.next[i]=atomicExchange(pool.heads[cell],i+1u);
+        if(near) atomicAdd(pool.innerCount,1); else atomicAdd(pool.outerCount,1);
+        if(pool.transforms[tbase+s.meta.x].meta.z==1u) atomicAdd(pool.skinCount,1);
+        return;
+    }
+    if(lane==0u) candidate=NONE;
+    barrier();
+    ivec2 pixel=ivec2(gl_GlobalInvocationID.xy);
+    if(all(lessThan(pixel,ivec2(pc.args.yz)))) {
+        uvec4 g=sampleAt(pixel);
+        if(g.a>0u && pool.transforms[tbase+g.a].meta.x==pc.info.x) {
+            ivec2 delta=ivec2(gl_LocalInvocationID.xy)*2-15;
+            uint score=uint(dot(vec2(delta),vec2(delta)))*256u+lane;
+            atomicMin(candidate,score);
+        }
+    }
+    barrier();
+    if(lane!=0u) return;
+    uint tile=gl_WorkGroupID.x+gl_NumWorkGroups.x*gl_WorkGroupID.y;
+    uint old=pool.tiles[tile]; // slot+1, zero for empty
+    bool valid=candidate!=NONE;
+    uint owner=0u;
+    vec3 pos=vec3(0),normal=vec3(0);
+    float radius=0.0, depth=1.0;
+    vec3 outgoing=vec3(0);
+    if(valid) {
+        uint index=candidate&255u;
+        ivec2 p=ivec2(gl_WorkGroupID.xy)*16+ivec2(index&15u,index>>4u);
+        uvec4 g=sampleAt(p);
+        owner=g.a;
+        float z=float(g.r*256u+g.g)/65535.0;
+        depth=z;
+        outgoing=readRadiance(p);
+        mat4 inv=inverse(pc.matrix);
+        pos=worldAt(p,z,inv);
+        normal=normalOf(g.b);
+        // Fixed eight-pixel projected radius; world radius scales with depth.
+        radius=max(length(worldAt(p+ivec2(8,0),z,inv)-pos),
+                   length(worldAt(p+ivec2(0,8),z,inv)-pos));
+        valid=finite3(pos)&&radius>0.0&&radius<1e10&&abs(determinant(mat3(pool.transforms[tbase+owner].model)))>1e-12;
+    }
+    if(op==6u) {
+        uint pitch=gl_NumWorkGroups.x*2u;
+        uint i=gl_WorkGroupID.x+gl_WorkGroupID.y*pitch;
+        if(!valid){atlasWrite(i,vec4(0));atlasWrite(i+gl_NumWorkGroups.x,vec4(0));return;}
+        float support=0.0;
+        // The neighbourhood scales with the projected footprint; tiny
+        // viewports still reach adjacent tiles, with bounded query work.
+        int reachInner=int(clamp(ceil(radius*2.5/(pc.camera.w/8.0)),1.0,4.0));
+        ivec2 reachOuter=ivec2(clamp(ceil(vec2(32.0*24.0)/vec2(pc.args.yz)),vec2(1),vec2(4)));
+        vec3 energy=gatherGrid(pos,normal,radius,innerCoord(pos),ivec3(reachInner),INNER,0u,support);
+        energy+=gatherGrid(pos,normal,radius,outerCoord(pos),ivec3(reachOuter,1),OUTER,OUTER_BASE,support);
+        energy=clamp(energy/max(1.0,support),vec3(0),vec3(16));
+        atlasWrite(i,vec4(energy,1));
+        atlasWrite(i+gl_NumWorkGroups.x,vec4(normal,depth));
+        if(any(greaterThan(energy,vec3(0.00001)))) atomicAdd(pool.gatherCount,1);
+        return;
+    }
+    if(op==2u) { // recycle pass; no concurrent pops
+        if(old==0u) return;
+        uint slot=old-1u;
+        Surfel s=pool.surfels[slot];
+        if(valid && s.meta.x==owner && s.meta.y==pool.transforms[tbase+owner].meta.y) {
+            mat4 model=pool.transforms[tbase+owner].model;
+            vec3 movedPos=(model*vec4(s.localPos.xyz,1)).xyz;
+            vec3 movedNormal=normalize(transpose(inverse(mat3(model)))*s.localNormal.xyz);
+            if(finite3(movedPos)&&length(movedPos-pos)<=radius&&
+               abs(dot(movedPos-pos,normal))<=max(radius*0.2,0.0001)&&dot(movedNormal,normal)>0.8) {
+                if(length(movedPos-s.worldPos.xyz)>1e-5) atomicAdd(pool.moved,1);
+                pool.surfels[slot].worldPos=vec4(movedPos,radius);
+                pool.surfels[slot].worldNormal=vec4(movedNormal,0);
+                pool.radiance[slot]=vec4(outgoing,0);
+                atomicAdd(pool.retained,1);
+                return;
+            }
+        }
+        pool.tiles[tile]=0u;
+        pool.surfels[slot].meta=uvec4(0);
+        pushSlot(slot);
+        atomicAdd(pool.recycled,1);
+        atomicAdd(pool.liveCount,0xffffffffu);
+    } else if(op==3u && old==0u && valid) { // spawn; no concurrent pushes
+        uint slot=popSlot();
+        if(slot==NONE){atomicAdd(pool.dropped,1);return;}
+        if(slot>=pool.capacity){atomicAdd(pool.errors,1);return;}
+        mat4 model=pool.transforms[tbase+owner].model;
+        pool.surfels[slot].localPos=vec4((inverse(model)*vec4(pos,1)).xyz,0);
+        pool.surfels[slot].localNormal=vec4(normalize(transpose(mat3(model))*normal),0);
+        pool.surfels[slot].worldPos=vec4(pos,radius);
+        pool.surfels[slot].worldNormal=vec4(normal,0);
+        pool.radiance[slot]=vec4(outgoing,0);
+        pool.surfels[slot].meta=uvec4(owner,pool.transforms[tbase+owner].meta.y,tile+1u,pc.info.x);
+        pool.tiles[tile]=slot+1u;
+        atomicAdd(pool.spawned,1);
+        atomicAdd(pool.liveCount,1);
+    }
 }
-
-return ;
-}
-
-if op==4u {
-uint i=gl_WorkGroupID.x*256u+lane ;
-
-if (i<20480u) pool.heads[i]=0u ;
-return ;
-}
-
-if op==5u {
-uint i=gl_WorkGroupID.x*256u+lane ;
-
-if (i>=pool.capacity || pool.surfels[i].meta.x==0u) return ;
-Surfel s=pool.surfels[i] ;
-ivec3 inner=innerCoord(s.worldPos.xyz) ;
-bool near=inside(inner,INNER) ;
-uint cell=near?cellId(inner,INNER,0u):cellId(outerCoord(s.worldPos.xyz),OUTER,OUTER_BASE) ;
-pool.next[i]=atomicExchange(pool.heads[cell],i+1u) ;
-
-if (near) atomicAdd(pool.innerCount,1) ; else atomicAdd(pool.outerCount,1);
-if (pool.transforms[tbase+s.meta.x].meta.z==1u) atomicAdd(pool.skinCount,1) ;
-return ;
-}
-
-if (lane==0u) candidate=NONE ;
-barrier() ;
-ivec2 pixel=ivec2(gl_GlobalInvocationID.xy) ;
-
-if all(lessThan(pixel,ivec2(pc.args.yz))) {
-uvec4 g=sampleAt(pixel) ;
-
-if g.a>0u && pool.transforms[tbase+g.a].meta.x==pc.info.x {
-ivec2 delta=ivec2(gl_LocalInvocationID.xy)*2-15 ;
-uint score=uint(dot(vec2(delta),vec2(delta)))*256u+lane ;
-atomicMin(candidate,score) ;
-}
-}
-
-barrier() ;
-
-if (lane!=0u) return ;
-uint tile=gl_WorkGroupID.x+gl_NumWorkGroups.x*gl_WorkGroupID.y ;
-uint old=pool.tiles[tile] ; // slot+1, zero for empty
-bool valid=candidate!=NONE ;
-uint owner=0u ;
-vec3 pos=vec3(0),normal=vec3(0) ;
-float radius=0.0, depth=1.0 ;
-vec3 outgoing=vec3(0) ;
-
-if valid {
-uint index=candidate&255u ;
-ivec2 p=ivec2(gl_WorkGroupID.xy)*16+ivec2(index&15u,index>>4u) ;
-uvec4 g=sampleAt(p) ;
-owner=g.a ;
-float z=float(g.r*256u+g.g)/65535.0 ;
-depth=z ;
-outgoing=readRadiance(p) ;
-mat4 inv=inverse(pc.matrix) ;
-pos=worldAt(p,z,inv) ;
-normal=normalOf(g.b) ;
-// Fixed eight-pixel projected radius ; world radius scales with depth.
-radius=max(length(worldAt(p+ivec2(8,0),z,inv)-pos),
-length(worldAt(p+ivec2(0,8),z,inv)-pos)) ;
-valid=finite3(pos)&&radius>0.0&&radius<1e10&&abs(determinant(mat3(pool.transforms[tbase+owner].model)))>1e-12 ;
-}
-
-if op==6u {
-uint pitch=gl_NumWorkGroups.x*2u ;
-uint i=gl_WorkGroupID.x+gl_WorkGroupID.y*pitch ;
-
-if !valid {atlasWrite(i,vec4(0)) ;atlasWrite(i+gl_NumWorkGroups.x,vec4(0));return;}
-float support=0.0 ;
-// The neighbourhood scales with the projected footprint ; tiny
-// viewports still reach adjacent tiles, with bounded query work.
-int reachInner=int(clamp(ceil(radius*2.5/(pc.camera.w/8.0)),1.0,4.0)) ;
-ivec2 reachOuter=ivec2(clamp(ceil(vec2(32.0*24.0)/vec2(pc.args.yz)),vec2(1),vec2(4))) ;
-vec3 energy=gatherGrid(pos,normal,radius,innerCoord(pos),ivec3(reachInner),INNER,0u,support) ;
-energy+=gatherGrid(pos,normal,radius,outerCoord(pos),ivec3(reachOuter,1),OUTER,OUTER_BASE,support) ;
-energy=clamp(energy/max(1.0,support),vec3(0),vec3(16)) ;
-atlasWrite(i,vec4(energy,1)) ;
-atlasWrite(i+gl_NumWorkGroups.x,vec4(normal,depth)) ;
-
-if (any(greaterThan(energy,vec3(0.00001)))) atomicAdd(pool.gatherCount,1) ;
-return ;
-}
-
-if op==2u { // recycle pass ; no concurrent pops
-if (old==0u) return ;
-uint slot=old-1u ;
-Surfel s=pool.surfels[slot] ;
-
-if valid && s.meta.x==owner && s.meta.y==pool.transforms[tbase+owner].meta.y {
-mat4 model=pool.transforms[tbase+owner].model ;
-vec3 movedPos=(model*vec4(s.localPos.xyz,1)).xyz ;
-vec3 movedNormal=normalize(transpose(inverse(mat3(model)))*s.localNormal.xyz) ;
-
-if(finite3(movedPos)&&length(movedPos-pos)<=radius&&
-abs(dot(movedPos-pos,normal))<=max(radius*0.2,0.0001)&&dot(movedNormal,normal)>0.8) {
-
-if (length(movedPos-s.worldPos.xyz)>1e-5) atomicAdd(pool.moved,1) ;
-pool.surfels[slot].worldPos=vec4(movedPos,radius) ;
-pool.surfels[slot].worldNormal=vec4(movedNormal,0) ;
-pool.radiance[slot]=vec4(outgoing,0) ;
-atomicAdd(pool.retained,1) ;
-return ;
-}
-}
-
-pool.tiles[tile]=0u ;
-pool.surfels[slot].meta=uvec4(0) ;
-pushSlot(slot) ;
-atomicAdd(pool.recycled,1) ;
-atomicAdd(pool.liveCount,0xffffffffu) ;
-} else if op==3u && old==0u && valid { // spawn ; no concurrent pushes
-uint slot=popSlot() ;
-
-if slot==NONE {atomicAdd(pool.dropped,1) ;return;}
-if slot>=pool.capacity {atomicAdd(pool.errors,1) ;return;}
-mat4 model=pool.transforms[tbase+owner].model ;
-pool.surfels[slot].localPos=vec4((inverse(model)*vec4(pos,1)).xyz,0) ;
-pool.surfels[slot].localNormal=vec4(normalize(transpose(mat3(model))*normal),0) ;
-pool.surfels[slot].worldPos=vec4(pos,radius) ;
-pool.surfels[slot].worldNormal=vec4(normal,0) ;
-pool.radiance[slot]=vec4(outgoing,0) ;
-pool.surfels[slot].meta=uvec4(owner,pool.transforms[tbase+owner].meta.y,tile+1u,pc.info.x) ;
-pool.tiles[tile]=slot+1u ;
-atomicAdd(pool.spawned,1) ;
-atomicAdd(pool.liveCount,1) ;
-}
-}
-
 """
+
 mut ?handle _gibs_device=0
 mut ?handle _gibs_view=0
 mut ?handle _gibs_source=0
@@ -528,7 +475,7 @@ fn owner_id(int key,int subkey,ptr model,?ptr joint=0,bool deforming=false) int 
    def id=_gibs_count
    def ptr p=_gibs_owners+96*id
    if load64(p,0)!=key || load64(p,8)!=subkey || load32(p,16)!=_gibs_epoch-1 ||
-   load32(p,24)!=(joint ? 1 : 0) || (deforming && !joint) {
+      load32(p,24)!=(joint ? 1 : 0) || (deforming && !joint) {
       store32(p,load32(p,20)+1,20)
    }
    store64(p,key,0) store64(p,subkey,8)
@@ -634,9 +581,9 @@ fn snapshot(bool inspect=false) dict {
          if slot<0 || slot>=_gibs_cap { continue }
          def ptr p=_gibs_mapped+_gibs_surfel_off+80*slot
          entries=entries.append({"tile":t,"slot":slot,"owner":load32(p,64),"birth":load32(p,76),
-               "local":[load32_f32(p,0),load32_f32(p,4),load32_f32(p,8)],
-               "world":[load32_f32(p,32),load32_f32(p,36),load32_f32(p,40)],
-               "normal":[load32_f32(p,48),load32_f32(p,52),load32_f32(p,56)],"radius":load32_f32(p,44)})
+            "local":[load32_f32(p,0),load32_f32(p,4),load32_f32(p,8)],
+            "world":[load32_f32(p,32),load32_f32(p,36),load32_f32(p,40)],
+            "normal":[load32_f32(p,48),load32_f32(p,52),load32_f32(p,56)],"radius":load32_f32(p,44)})
       }
       mut list indexed=[]
       mut list cells=[]

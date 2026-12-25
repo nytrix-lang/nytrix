@@ -1,0 +1,24 @@
+shape list_self_reassignment {
+  family "runtime/execution"
+  generator "embedded"
+  features ["ny", "test"]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "LIST-REASSIGN-OK"
+  source ny <<'NY'
+use core
+fn bounce(dict part) {
+   mut list p=part["p"]
+   if float(p[1])<0.0 {
+      p=[p[0],0.006,p[2]]
+   }
+   part["p"]=p
+}
+def particle={"p":[2.5,-1.0,3.75]}
+bounce(particle)
+def list pos=particle["p"]
+assert(float(pos[0])==2.5 && float(pos[1])==0.006 && float(pos[2])==3.75,"replacement reads the old list")
+print("LIST-REASSIGN-OK")
+NY
+}

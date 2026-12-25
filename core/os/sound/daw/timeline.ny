@@ -2,6 +2,7 @@
 ;; once per boundary so odd sample rates never accumulate step-length drift.
 module core.os.sound.daw.timeline(PPQ,STEPS,BARS,PATTERNS,TRACKS,patches,block,paste,command,order,project,valid,compile_map,decode,encode,step_tick,note_events,valid_notes,set_notes,clip_block,clip_paste)
 use core
+use core.os.sound.daw.grid as grid
 use core.str as str
 use core.os.sound.daw.plugin.config as plugins
 use core.os.sound.daw.modulation as modulator
@@ -301,6 +302,7 @@ fn valid(any doc) bool {
       ;; These optional controls are dormant on non-oscillator patches.
       ;; Absence is the legacy sound; explicit values must still validate
       ;; so changing a patch cannot activate malformed saved settings.
+      if t.contains("grid") && !grid.valid(t["grid"]) { return false }
       for field in ["osc_wave","layer_wave","layer_mode","sample_loop"] {
          if !t.contains(field) { continue }
          def value=t.get(field,nil)
@@ -379,6 +381,7 @@ fn compile_map(ptr out,int rate,list bars,f64 swing) int {
 }
 
 fn _default_synth_field(dict t,str field,any value) bool {
+   if field=="grid" { return t.contains(field) && t[field].len==0 }
    t.contains(field) && float(t.get(field))==float(value)
 }
 
@@ -388,8 +391,8 @@ fn encode(dict doc) str {
    ;; controls are at their defaults. Explicit non-default settings remain
    ;; optional track fields; decoding never inserts defaults into old songs.
    ;; Canonicalize a copy, never mutate the editing model while saving.
-   def list fields=["osc_wave","pulse_width","sub","phase_spread","filter_resonance","layer_wave","layer_mix","layer_tune","layer_mode","grain_ms","grain_scan","sample_loop"]
-   def list defaults=[0,0.5,0.0,0.0,0.0,0,0.0,0.0,0,64.0,0.45,0]
+   def list fields=["osc_wave","pulse_width","sub","phase_spread","filter_resonance","layer_wave","layer_mix","layer_tune","layer_mode","grain_ms","grain_scan","sample_loop","grid"]
+   def list defaults=[0,0.5,0.0,0.0,0.0,0,0.0,0.0,0,64.0,0.45,0,[]]
    mut bool sparse=false
    for t in doc["tracks"] {
       for i in range(fields.len) {

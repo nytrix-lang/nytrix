@@ -40,6 +40,7 @@ fn churn(int round) int {
    total
 }
 #linux {
+   assert(setenv(cstr("NYTRIX_HEAP_COLLECT"), cstr("1"), 1) == 0, "opt in experimental collector")
    assert(setenv(cstr("NYTRIX_HEAP_COLLECT_TRACK"), cstr("sync"), 1) == 0, "request sync tracker")
    def fd = memfd_create(cstr("nytrix-gc-file-root"), 1)
    assert(fd >= 0, "create file backing")

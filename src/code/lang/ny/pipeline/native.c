@@ -256,8 +256,54 @@ bool ny_pipeline_jit_compile(const program_t *program,
     nyr_set_error(err, err_len, "native JIT function pool allocation failed");
     return false;
   }
-  if (!nyr_build_ir(program, options, &entry, functions, &count, names,
-                    NYR_BUNDLE_MAX_FUNCS, err, err_len)) {
+  nyr_hot_build_retry_reset();
+  bool built = nyr_build_ir(program, options, &entry, functions, &count,
+                            names, NYR_BUNDLE_MAX_FUNCS, err, err_len);
+  const char *hot_only = getenv("NYTRIX_HOT_ONLY");
+  /* A partial build may ask for another attempt that also rebuilds the live
+   * callers of functions whose facts changed. */
+  for (int attempt = 0; !built && attempt < 4 && hot_only && *hot_only &&
+                        getenv("NYTRIX_HOT_EMIT") && nyr_hot_build_retry();
+       ++attempt) {
+    if (getenv("NYTRIX_HOT_TRACE"))
+      fprintf(stderr, "[hot] partial rebuild of %s: retrying with callers\n",
+              hot_only);
+    nyr_ir_func_free(&entry);
+    for (size_t i = 0; i < count; ++i)
+      nyr_ir_func_free(&functions[i]);
+    memset(&entry, 0, sizeof(entry));
+    memset(functions, 0, NYR_BUNDLE_MAX_FUNCS * sizeof(*functions));
+    memset((void *)names, 0, NYR_BUNDLE_MAX_FUNCS * sizeof(*names));
+    count = 0;
+    if (err && err_len)
+      err[0] = '\0';
+    built = nyr_build_ir(program, options, &entry, functions, &count, names,
+                         NYR_BUNDLE_MAX_FUNCS, err, err_len);
+  }
+  if (!built && hot_only && *hot_only && getenv("NYTRIX_HOT_EMIT")) {
+    /* A live-reload child could not build just the changed modules: build
+     * the whole program, as without NYTRIX_HOT_ONLY. */
+    char why[256] = {0};
+    (void)nyr_hot_build_abandoned(why, sizeof(why));
+    if (getenv("NYTRIX_HOT_TRACE"))
+      fprintf(stderr, "[hot] partial rebuild of %s not possible (%s): "
+                      "building the program\n",
+              hot_only, why[0] ? why : (err && *err ? err : "error"));
+    unsetenv("NYTRIX_HOT_ONLY");
+    nyr_hot_build_retry_reset();
+    nyr_ir_func_free(&entry);
+    for (size_t i = 0; i < count; ++i)
+      nyr_ir_func_free(&functions[i]);
+    memset(&entry, 0, sizeof(entry));
+    memset(functions, 0, NYR_BUNDLE_MAX_FUNCS * sizeof(*functions));
+    memset((void *)names, 0, NYR_BUNDLE_MAX_FUNCS * sizeof(*names));
+    count = 0;
+    if (err && err_len)
+      err[0] = '\0';
+    built = nyr_build_ir(program, options, &entry, functions, &count, names,
+                         NYR_BUNDLE_MAX_FUNCS, err, err_len);
+  }
+  if (!built) {
     free(functions);
     free(names);
     return false;
@@ -270,6 +316,8 @@ bool ny_pipeline_jit_compile(const program_t *program,
   if (program->raw_src && program->raw_src_len > 0)
     cache_path = ny_pipeline_native_cache_path(program->raw_src, options);
 #endif
+  /* Dependency record for live reload (next to the native cache). */
+  nyr_hot_build_commit(cache_path);
   nyr_backend_module_t module = {&entry, functions, names, count,
                                  &ny_pipeline_runtime_services};
   const char *diag_data = NULL;

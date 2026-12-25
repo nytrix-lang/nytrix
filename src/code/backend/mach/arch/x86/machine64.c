@@ -159,9 +159,19 @@ static int ny_x64_nir_slot(ny_x64_nir_ctx_t *c, int value_id) {
 
 static const char *ny_x64_nir_link_symbol(const char *symbol) {
   static const char prefix[] = "__nyc_extern_";
-  return symbol && strncmp(symbol, prefix, sizeof(prefix) - 1) == 0
-             ? symbol + sizeof(prefix) - 1
-             : symbol;
+  if (!symbol)
+    return symbol;
+  if (strncmp(symbol, prefix, sizeof(prefix) - 1) == 0)
+    return symbol + sizeof(prefix) - 1;
+  if (!strchr(symbol, '.') &&
+      (nyr_globaltab_has(symbol) || nyr_consttab_has(symbol))) {
+    static _Thread_local char buf[8][256];
+    static _Thread_local unsigned next;
+    char *out = buf[next++ % 8];
+    if (snprintf(out, sizeof(buf[0]), "nyg.%s", symbol) > 0)
+      return out;
+  }
+  return symbol;
 }
 
 static bool ny_x64_nir_local_label_id(const char *symbol, uint64_t *id) {

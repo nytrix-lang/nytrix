@@ -96,20 +96,20 @@ is a blocker, not a pass.
    Explorer/Finder.
    Include spaces, literal percent signs, UTF-8 filenames, and multiple
    selections. Check actual file bytes, count and destination; cancel one
-   drag and confirm it made no changes. Repeat with `ny etc/labs/daw.ny` for
+   drag and confirm it made no changes. Repeat with `ny core/os/render/viewer/daw/app.ny` for
    a supported audio file drop. For `ny etc/labs/editor.ny -- --audio`, select
    a supported mono or stereo file in the asset browser, test playback,
    seeking, volume and returning to the editor with playback stopped.
    Player file-drop support is not part of this acceptance check.
    Record event delivery and screenshots on each
    OS; do not infer it from the payload test.
-2. Launch `ny etc/labs/daw.ny -- --legacy-synth` with `NY_AUDIO_BACKEND=winmm` on Windows or
+2. Launch `ny core/os/render/viewer/daw/app.ny -- --legacy-synth` with `NY_AUDIO_BACKEND=winmm` on Windows or
    `NY_AUDIO_BACKEND=coreaudio` on macOS. Play and release a note, change the
    patch, and verify physical output or an independent audio capture. The
    generic Windows mixer defaults to WinMM; WASAPI's apartment-owned stream
    is used by the DAW device worker. A forced WASAPI generic stream is
    synchronous, rather than sharing its COM pointers across threads.
-3. In `ny etc/labs/daw.ny`, explicitly trust the locally compiled fixtures,
+3. In `ny core/os/render/viewer/daw/app.ny`, explicitly trust the locally compiled fixtures,
    start playback, adjust gain, save the project, stop and reopen. Check
    output, state recall, error reporting, and release of device/plug-in
    resources. An actual native editor attachment and non-Linux supervised

@@ -18,26 +18,58 @@ use core.str (ascii_is_digit)
 
 mut _json_error = ""
 
-;; Keep source, byte size, cursor, and error in separate logical list slots.
-fn _json_pos(list st) int { int(st.get(4, 0)) }
-
-fn _json_size(list st) int { int(st.get(3, 0)) }
-
-fn _json_set_pos(list st, int pos) int {
-   __store_item_fast(st, 4, pos)
-   0
-}
+;; Decoder state is one raw block, so the hot paths read and write plain
+;; integers instead of boxed list slots (the list version spent most of its
+;; time in slot access and boxing). The source travels as a typed `str`.
+;;   +0 cursor   +8 byte size   +16 error code (0 = none)   +24 depth limit
+def int _JS_POS = 0
+def int _JS_SIZE = 8
+def int _JS_ERR = 16
+def int _JS_DEPTH = 24
 
 fn json_last_error() str {
    "Returns the error from the last decode attempt(empty string on success)."
    _json_error
 }
 
-fn _json_set_error(list st, str msg) int {
-   def cur = st.get(5, "")
-   if !is_str(cur) || cur.len == 0 { __store_item_fast(st, 5, msg) }
+fn _json_error_text(int code) str {
+   match code {
+      1 -> "unexpected end of input"
+      2 -> "JSON nesting limit exceeded"
+      3 -> "unexpected token"
+      4 -> "expected '{'"
+      5 -> "expected string key"
+      6 -> "expected ':' after object key"
+      7 -> "expected ',' or '}' in object"
+      8 -> "expected '['"
+      9 -> "expected ',' or ']' in array"
+      10 -> "expected string"
+      11 -> "invalid control character in string"
+      12 -> "unterminated string"
+      13 -> "unterminated escape sequence"
+      14 -> "invalid unicode escape"
+      15 -> "invalid unicode surrogate pair"
+      16 -> "invalid escape sequence"
+      17 -> "invalid number"
+      18 -> "leading zero in number"
+      19 -> "invalid fraction in number"
+      20 -> "invalid exponent in number"
+      21 -> "unexpected end while parsing literal"
+      22 -> "invalid literal"
+      23 -> "trailing characters after JSON value"
+      _ -> "invalid JSON"
+   }
+}
+
+@inline
+fn _json_fail(ptr st, int code) int {
+   "Records the first error only; later ones are consequences."
+   if load64(st, _JS_ERR) == 0 { store64(st, code, _JS_ERR) }
    0
 }
+
+@inline
+fn _json_failed(ptr st) bool { load64(st, _JS_ERR) != 0 }
 
 fn _json_make_result(bool ok, any value, str err, int pos) dict {
    mut r = dict(8)
@@ -48,38 +80,25 @@ fn _json_make_result(bool ok, any value, str err, int pos) dict {
    r
 }
 
-fn _json_peek(list st) int {
-   def int pos = _json_pos(st)
-   def int n = _json_size(st)
-   if pos < 0 || pos >= n { return -1 }
-   load8(st.get(0), pos)
-}
-
 @inline
 fn _json_is_ws(int c) bool {
    c == 9 || c == 10 || c == 13 || c == 32
 }
 
-fn _json_skip_ws(list st) any {
-   def s = st.get(0)
-   def int n = _json_size(st)
-   mut int pos = _json_pos(st)
-   def start = pos
+fn _json_skip_ws(str s, ptr st) int {
+   "Moves the cursor past whitespace and returns the next byte, or -1 at the end."
+   def int n = load64(st, _JS_SIZE)
+   mut int pos = load64(st, _JS_POS)
    while pos < n {
-      if _json_is_ws(load8(s, pos)) { pos += 1 } else { break }
+      def int c = load8(s, pos)
+      if !_json_is_ws(c) {
+         store64(st, pos, _JS_POS)
+         return c
+      }
+      pos += 1
    }
-   if pos != start { _json_set_pos(st, pos) }
-}
-
-fn _json_expect(list st, int want, str msg) any {
-   def int pos = _json_pos(st)
-   def int n = _json_size(st)
-   def s = st.get(0)
-   mut int c = -1
-   if pos >= 0 && pos < n { c = load8(s, pos) }
-   if c != want { return _json_set_error(st, msg) }
-   _json_set_pos(st, pos + 1)
-   true
+   store64(st, pos, _JS_POS)
+   -1
 }
 
 fn _json_hex4(str s, int start) int {
@@ -94,127 +113,123 @@ fn _json_hex4(str s, int start) int {
    cp
 }
 
-fn _json_parse_literal(list st, str lit, any value) any {
-   def s = st.get(0)
-   def int n = _json_size(st)
-   def int pos = _json_pos(st)
-   def m = lit.len
-   if pos + m > n { return _json_set_error(st, "unexpected end while parsing literal") }
-   mut i = 0
+fn _json_parse_literal(str s, ptr st, str lit, any value) any {
+   def int n = load64(st, _JS_SIZE)
+   def int pos = load64(st, _JS_POS)
+   def int m = lit.len
+   if pos + m > n { return _json_fail(st, 21) }
+   mut int i = 0
    while i < m {
-      if load8(s, pos + i) != load8(lit, i) { return _json_set_error(st, "invalid literal") }
+      if load8(s, pos + i) != load8(lit, i) { return _json_fail(st, 22) }
       i += 1
    }
-   _json_set_pos(st, pos + m)
+   store64(st, pos + m, _JS_POS)
    value
 }
 
-fn _json_parse_float_text(str s) f64 { str.atof(s) }
-
-fn _json_parse_val(list st, int depth) any {
-   _json_skip_ws(st)
-   def int pos = _json_pos(st)
-   def int n = _json_size(st)
-   def s = st.get(0)
-   mut int c = -1
-   if pos >= 0 && pos < n { c = load8(s, pos) }
-   if c < 0 { return _json_set_error(st, "unexpected end of input") }
+fn _json_parse_val(str s, ptr st, int depth) any {
+   def int c = _json_skip_ws(s, st)
+   if c < 0 { return _json_fail(st, 1) }
    if c == 123 || c == 91 {
-      def max_depth = int(st.get(6, 0))
-      if max_depth > 0 && depth >= max_depth {
-         return _json_set_error(st, "JSON nesting limit exceeded")
-      }
-      if c == 123 { return _json_parse_obj(st, depth + 1) }
-      return _json_parse_arr(st, depth + 1)
+      def int max_depth = load64(st, _JS_DEPTH)
+      if max_depth > 0 && depth >= max_depth { return _json_fail(st, 2) }
+      if c == 123 { return _json_parse_obj(s, st, depth + 1) }
+      return _json_parse_arr(s, st, depth + 1)
    }
-   if c == 34 { return _json_parse_str(st) }
-   if c == 116 { return _json_parse_literal(st, "true", true) }
-   if c == 102 { return _json_parse_literal(st, "false", false) }
-   if c == 110 { return _json_parse_literal(st, "null", nil) }
-   if c == 45 || ascii_is_digit(c) { return _json_parse_num(st) }
-   _json_set_error(st, "unexpected token")
+   if c == 34 { return _json_parse_str(s, st) }
+   if c == 116 { return _json_parse_literal(s, st, "true", true) }
+   if c == 102 { return _json_parse_literal(s, st, "false", false) }
+   if c == 110 { return _json_parse_literal(s, st, "null", nil) }
+   if c == 45 || ascii_is_digit(c) { return _json_parse_num(s, st) }
+   _json_fail(st, 3)
    ""
 }
 
-fn _json_parse_obj(list st, int depth) any {
-   if !_json_expect(st, 123, "expected '{'") { return 0 }
+fn _json_parse_obj(str s, ptr st, int depth) any {
+   ;; The caller saw '{' at the cursor.
+   store64(st, load64(st, _JS_POS) + 1, _JS_POS)
    mut d = dict(8)
-   _json_skip_ws(st)
-   if _json_peek(st) == 125 {
-      _json_set_pos(st, _json_pos(st) + 1)
+   if _json_skip_ws(s, st) == 125 {
+      store64(st, load64(st, _JS_POS) + 1, _JS_POS)
       return d
    }
    while 1 {
-      _json_skip_ws(st)
-      if _json_peek(st) != 34 { return _json_set_error(st, "expected string key") }
-      def key = _json_parse_str(st)
-      if len(st.get(5, "")) > 0 { return 0 }
-      _json_skip_ws(st)
-      if !_json_expect(st, 58, "expected ':' after object key") { return 0 }
-      def val = _json_parse_val(st, depth)
-      if len(st.get(5, "")) > 0 { return 0 }
+      if _json_skip_ws(s, st) != 34 { return _json_fail(st, 5) }
+      def key = _json_parse_str(s, st)
+      if _json_failed(st) { return 0 }
+      if _json_skip_ws(s, st) != 58 { return _json_fail(st, 6) }
+      store64(st, load64(st, _JS_POS) + 1, _JS_POS)
+      def val = _json_parse_val(s, st, depth)
+      if _json_failed(st) { return 0 }
       d = dict_set(d, key, val)
-      _json_skip_ws(st)
-      def c = _json_peek(st)
+      def int c = _json_skip_ws(s, st)
       if c == 44 {
-         _json_set_pos(st, _json_pos(st) + 1)
+         store64(st, load64(st, _JS_POS) + 1, _JS_POS)
          continue
       }
       if c == 125 {
-         _json_set_pos(st, _json_pos(st) + 1)
+         store64(st, load64(st, _JS_POS) + 1, _JS_POS)
          return d
       }
-      return _json_set_error(st, "expected ',' or '}' in object")
+      return _json_fail(st, 7)
    }
 }
 
-fn _json_parse_arr(list st, int depth) any {
-   if !_json_expect(st, 91, "expected '['") { return 0 }
+fn _json_parse_arr(str s, ptr st, int depth) any {
+   ;; The caller saw '[' at the cursor.
+   store64(st, load64(st, _JS_POS) + 1, _JS_POS)
    mut l = list(8)
-   _json_skip_ws(st)
-   if _json_peek(st) == 93 {
-      _json_set_pos(st, _json_pos(st) + 1)
+   if _json_skip_ws(s, st) == 93 {
+      store64(st, load64(st, _JS_POS) + 1, _JS_POS)
       return l
    }
    while 1 {
-      def any val = _json_parse_val(st, depth)
+      def any val = _json_parse_val(s, st, depth)
       l = l.append(val)
-      if len(st.get(5, "")) > 0 { return 0 }
-      _json_skip_ws(st)
-      def c = _json_peek(st)
+      if _json_failed(st) { return 0 }
+      def int c = _json_skip_ws(s, st)
       if c == 44 {
-         _json_set_pos(st, _json_pos(st) + 1)
+         store64(st, load64(st, _JS_POS) + 1, _JS_POS)
          continue
       }
       if c == 93 {
-         _json_set_pos(st, _json_pos(st) + 1)
+         store64(st, load64(st, _JS_POS) + 1, _JS_POS)
          return l
       }
-      return _json_set_error(st, "expected ',' or ']' in array")
+      return _json_fail(st, 9)
    }
 }
 
-@inline
-fn _json_parse_str(list st) str {
-   mut int pos = _json_pos(st)
-   def str s = st.get(0)
-   def int n = _json_size(st)
+fn _json_copy_str(str s, int start, int count) str {
+   "Copies `count` bytes of `s` from `start` into a new counted string."
+   if count <= 0 { return "" }
+   def out = malloc(count + 1)
+   if !out { return "" }
+   init_str(out, count)
+   memcpy(out, ptr_add(s, start), count)
+   store8(out, 0, count)
+   out
+}
+
+fn _json_parse_str(str s, ptr st) str {
+   mut int pos = load64(st, _JS_POS)
+   def int n = load64(st, _JS_SIZE)
    if pos >= n || load8(s, pos) != 34 {
-      _json_set_error(st, "expected string")
+      _json_fail(st, 10)
       return ""
    }
    pos += 1
    mut int scan_pos = pos
-   mut int has_esc = 0
+   mut bool has_esc = false
    while scan_pos < n {
-      def c = load8(s, scan_pos)
+      def int c = load8(s, scan_pos)
       if c >= 0 && c < 32 {
-         _json_set_error(st, "invalid control character in string")
+         _json_fail(st, 11)
          return ""
       }
       if c == 34 { break }
       if c == 92 {
-         has_esc = 1
+         has_esc = true
          ;; Skip the escaped byte so an escaped quote does not terminate the
          ;; string. Unicode escape digits are scanned normally after `u`.
          scan_pos += 2
@@ -223,33 +238,25 @@ fn _json_parse_str(list st) str {
       }
    }
    if scan_pos >= n {
-      _json_set_error(st, "unterminated string")
+      _json_fail(st, 12)
       return ""
    }
-   if has_esc == 0 {
-      def out_len = scan_pos - pos
-      mut out = Builder(out_len + 1)
-      mut i = pos
-      while i < scan_pos {
-         out = builder_append_byte(out, load8(s, i))
-         i += 1
-      }
-      def result = builder_to_str(out)
-      builder_free(out)
-      _json_set_pos(st, scan_pos + 1)
-      return result
+   if !has_esc {
+      def str plain = _json_copy_str(s, pos, scan_pos - pos)
+      store64(st, scan_pos + 1, _JS_POS)
+      return plain
    }
    mut out = Builder(scan_pos - pos + 1)
    mut int cur = pos
    while cur < scan_pos {
-      def c = load8(s, cur)
+      def int c = load8(s, cur)
       if c == 92 {
          cur += 1
          if cur >= scan_pos {
-            _json_set_error(st, "unterminated escape sequence")
+            _json_fail(st, 13)
             return ""
          }
-         def esc = load8(s, cur)
+         def int esc = load8(s, cur)
          if esc == 34 {
             out = builder_append_byte(out, 34)
          } elif esc == 92 {
@@ -268,35 +275,35 @@ fn _json_parse_str(list st) str {
             out = builder_append_byte(out, 9)
          } elif esc == 117 {
             if cur + 4 >= scan_pos {
-               _json_set_error(st, "invalid unicode escape")
+               _json_fail(st, 14)
                return ""
             }
             mut int cp1 = _json_hex4(s, cur + 1)
             if cp1 < 0 {
-               _json_set_error(st, "invalid unicode escape")
+               _json_fail(st, 14)
                return ""
             }
             cur = cur + 4
             mut int cp = cp1
             if cp1 >= 55296 && cp1 <= 56319 {
                if cur + 6 >= scan_pos {
-                  _json_set_error(st, "invalid unicode surrogate pair")
+                  _json_fail(st, 15)
                   return ""
                }
                if load8(s, cur + 1) != 92 || load8(s, cur + 2) != 117 {
-                  _json_set_error(st, "invalid unicode surrogate pair")
+                  _json_fail(st, 15)
                   return ""
                }
-               def cp2 = _json_hex4(s, cur + 3)
+               def int cp2 = _json_hex4(s, cur + 3)
                if cp2 < 56320 || cp2 > 57343 {
-                  _json_set_error(st, "invalid unicode surrogate pair")
+                  _json_fail(st, 15)
                   return ""
                }
                cp = 65536 + ((cp1 - 55296) * 1024) + (cp2 - 56320)
                cur = cur + 6
             }
             if cp1 >= 56320 && cp1 <= 57343 {
-               _json_set_error(st, "invalid unicode surrogate pair")
+               _json_fail(st, 15)
                return ""
             }
             if cp == 0 {
@@ -317,12 +324,12 @@ fn _json_parse_str(list st) str {
                out = builder_append_byte(out, 128 | (cp & 63))
             }
          } else {
-            _json_set_error(st, "invalid escape sequence")
+            _json_fail(st, 16)
             return ""
          }
       } else {
          if c >= 0 && c < 32 {
-            _json_set_error(st, "invalid control character in string")
+            _json_fail(st, 11)
             return ""
          }
          out = builder_append_byte(out, c)
@@ -331,62 +338,109 @@ fn _json_parse_str(list st) str {
    }
    def str result = builder_to_str(out)
    builder_free(out)
-   _json_set_pos(st, scan_pos + 1)
+   store64(st, scan_pos + 1, _JS_POS)
    result
 }
 
-fn _json_parse_num(list st) any {
-   mut int pos = _json_pos(st)
-   def s = st.get(0)
-   def int n = _json_size(st)
-   mut start = pos
-   mut int neg = 0
+fn _json_pow10(int k) f64 {
+   "10^k for 0 <= k <= 22; every step is exact (5^22 < 2^53)."
+   mut f64 p = 1.0
+   mut int i = 0
+   while i < k {
+      p = p * 10.0
+      i += 1
+   }
+   p
+}
+
+fn _json_parse_num(str s, ptr st) any {
+   mut int pos = load64(st, _JS_POS)
+   def int n = load64(st, _JS_SIZE)
+   def int start = pos
+   mut bool neg = false
    if pos < n && load8(s, pos) == 45 {
-      neg = 1
+      neg = true
       pos += 1
    }
-   if pos >= n { return _json_set_error(st, "invalid number") }
-   mut int_val = 0
+   if pos >= n { return _json_fail(st, 17) }
+   ;; `mant` collects every significant digit (integer and fraction) while
+   ;; there are at most 18 of them; `digits` counts them, `scale` is the
+   ;; power of ten the fraction shifts by.
+   mut int int_val = 0
+   mut int mant = 0
+   mut int digits = 0
+   mut int scale = 0
    if load8(s, pos) == 48 {
       pos += 1
-      if pos < n && ascii_is_digit(load8(s, pos)) { return _json_set_error(st, "leading zero in number") }
+      if pos < n && ascii_is_digit(load8(s, pos)) { return _json_fail(st, 18) }
    } elif ascii_is_digit(load8(s, pos)) {
       while pos < n && ascii_is_digit(load8(s, pos)) {
-         int_val = int_val * 10 + (load8(s, pos) - 48)
+         def int d = load8(s, pos) - 48
+         int_val = int_val * 10 + d
+         if mant != 0 || d != 0 {
+            digits += 1
+            if digits <= 18 { mant = mant * 10 + d } else { scale += 1 }
+         }
          pos += 1
       }
    } else {
-      return _json_set_error(st, "invalid number")
+      return _json_fail(st, 17)
    }
-   mut int has_frac = 0
-   mut int has_exp = 0
+   mut bool has_frac = false
+   mut bool has_exp = false
    if pos < n && load8(s, pos) == 46 {
-      has_frac = 1
+      has_frac = true
       pos += 1
-      if pos >= n || !ascii_is_digit(load8(s, pos)) { return _json_set_error(st, "invalid fraction in number") }
-      while pos < n && ascii_is_digit(load8(s, pos)) { pos += 1 }
+      if pos >= n || !ascii_is_digit(load8(s, pos)) { return _json_fail(st, 19) }
+      while pos < n && ascii_is_digit(load8(s, pos)) {
+         def int d = load8(s, pos) - 48
+         if mant != 0 || d != 0 {
+            digits += 1
+            if digits <= 18 {
+               mant = mant * 10 + d
+               scale -= 1
+            }
+         } else {
+            scale -= 1
+         }
+         pos += 1
+      }
    }
+   mut int exp_val = 0
+   mut bool exp_big = false
    if pos < n && (load8(s, pos) == 101 || load8(s, pos) == 69) {
-      has_exp = 1
+      has_exp = true
       pos += 1
-      if pos < n && (load8(s, pos) == 43 || load8(s, pos) == 45) { pos += 1 }
-      if pos >= n || !ascii_is_digit(load8(s, pos)) { return _json_set_error(st, "invalid exponent in number") }
-      while pos < n && ascii_is_digit(load8(s, pos)) { pos += 1 }
+      mut bool exp_neg = false
+      if pos < n && (load8(s, pos) == 43 || load8(s, pos) == 45) {
+         exp_neg = load8(s, pos) == 45
+         pos += 1
+      }
+      if pos >= n || !ascii_is_digit(load8(s, pos)) { return _json_fail(st, 20) }
+      while pos < n && ascii_is_digit(load8(s, pos)) {
+         if exp_val < 100000 { exp_val = exp_val * 10 + (load8(s, pos) - 48) } else { exp_big = true }
+         pos += 1
+      }
+      if exp_neg { exp_val = 0 - exp_val }
    }
-   if has_frac == 0 && has_exp == 0 {
-      _json_set_pos(st, pos)
-      return neg == 1 ? (0 - int_val) : int_val
+   if !has_frac && !has_exp {
+      store64(st, pos, _JS_POS)
+      return neg ? (0 - int_val) : int_val
    }
-   mut ptr number_text = str.Builder(pos - start + 1)
-   mut int number_pos = start
-   while number_pos < pos {
-      number_text = str.builder_append_byte(number_text, load8(s, number_pos))
-      number_pos += 1
+   ;; Exact fast path (Clinger): a mantissa below 2^53 times an exactly
+   ;; representable power of ten rounds once, so it equals the correctly
+   ;; rounded decimal. Anything else goes through the full conversion.
+   def int e10 = scale + exp_val
+   if !exp_big && digits <= 15 && e10 >= -22 && e10 <= 22 {
+      mut f64 v = float(mant)
+      if e10 >= 0 { v = v * _json_pow10(e10) } else { v = v / _json_pow10(0 - e10) }
+      if neg { v = v * -1.0 }
+      store64(st, pos, _JS_POS)
+      return v
    }
-   def str text = str.builder_to_str(number_text)
-   str.builder_free(number_text)
-   def f64 res = _json_parse_float_text(text)
-   _json_set_pos(st, pos)
+   def str text = _json_copy_str(s, start, pos - start)
+   def f64 res = str.atof(text)
+   store64(st, pos, _JS_POS)
    return res
 }
 
@@ -398,17 +452,24 @@ fn _json_try_decode(any s, int max_depth) dict {
    ;; Keep the input in a string-typed local before crossing the runtime ABI;
    ;; on Legacy LLVM a raw `any` can be passed as the boxed handle here.
    def str input = s
-   def st = [input, 0, 0, input.len, 0, "", max_depth]
-   def val = _json_parse_val(st, 0)
-   _json_skip_ws(st)
-   mut err = st.get(5, "")
-   if err.len == 0 && _json_pos(st) != _json_size(st) {
-      err = "trailing characters after JSON value"
-      __store_item_fast(st, 5, err)
+   def ptr st = zalloc(32)
+   if !st {
+      _json_error = "out of memory"
+      return _json_make_result(false, 0, _json_error, 0)
    }
-   _json_error = st.get(5, "")
-   if _json_error.len == 0 { return _json_make_result(true, val, "", _json_pos(st)) }
-   _json_make_result(false, 0, _json_error, _json_pos(st))
+   defer { free(st) }
+   store64(st, input.len, _JS_SIZE)
+   store64(st, max_depth, _JS_DEPTH)
+   def val = _json_parse_val(input, st, 0)
+   _ = _json_skip_ws(input, st)
+   if !_json_failed(st) && load64(st, _JS_POS) != input.len { _json_fail(st, 23) }
+   def int pos = load64(st, _JS_POS)
+   if !_json_failed(st) {
+      _json_error = ""
+      return _json_make_result(true, val, "", pos)
+   }
+   _json_error = _json_error_text(load64(st, _JS_ERR))
+   _json_make_result(false, 0, _json_error, pos)
 }
 
 fn json_try_decode(any s) dict {

@@ -1,0 +1,158 @@
+shape tumble {
+  ci optional
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "TUMBLE-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sqrt,sin,cos)
+use core.math.physics.storage as st
+use core.math.physics.solver as solver
+use core.math.physics.ragdoll as rig
+use core.math.physics.ik as ik
+use core.math.physics.tumble as tumble
+use core.math.physics.bvh as tri
+use core.math.physics.bvh (read_f,write_f)
+use core.os.render.viewer.engine.assets.museum as museum
+use core.os.render.viewer.museum.session as session
+
+def bool dump=env("TUMBLE_DUMP")!=0
+def ptr floor=tri.create(2)
+tri.add(floor,-40.0,0.0,-40.0,-40.0,0.0,40.0,40.0,0.0,40.0)
+tri.add(floor,-40.0,0.0,-40.0,40.0,0.0,40.0,40.0,0.0,-40.0)
+assert(tri.build(floor),"floor")
+
+;; Linear momentum and spin about the origin, six values.
+fn totals(ptr w,ptr out) {
+   for i in range(6) { write_f(out,i,0.0) }
+   for i in range(st.body_count(w)) {
+      def int a=st.body(i+1)
+      def f64 k=1.0/read_f(w,a+6)
+      def f64 x=read_f(w,a),y=read_f(w,a+1),z=read_f(w,a+2)
+      def f64 vx=read_f(w,a+3),vy=read_f(w,a+4),vz=read_f(w,a+5)
+      write_f(out,0,read_f(out,0)+k*vx)
+      write_f(out,1,read_f(out,1)+k*vy)
+      write_f(out,2,read_f(out,2)+k*vz)
+      write_f(out,3,read_f(out,3)+k*(y*vz-z*vy))
+      write_f(out,4,read_f(out,4)+k*(z*vx-x*vz))
+      write_f(out,5,read_f(out,5)+k*(x*vy-y*vx))
+   }
+}
+
+fn speed(ptr w) f64 {
+   mut f64 most=0.0
+   for i in range(st.body_count(w)) {
+      def int a=st.body(i+1)
+      def f64 x=read_f(w,a+3),y=read_f(w,a+4),z=read_f(w,a+5)
+      def f64 v=sqrt(x*x+y*y+z*z)
+      if v>most { most=v }
+   }
+   most
+}
+
+fn show(ptr w,str name,int tick) {
+   mut line=name+" "+to_str(tick)+" "+to_str(tumble.phase(w))
+   for i in range(st.joint_count(w)) {
+      def j=st.joint(w,i)
+      def int a=st.resolve(w,int(read_f(w,j))),b=st.resolve(w,int(read_f(w,j+1)))
+      for k in range(3) { line=line+" "+to_str(read_f(w,a+k)) }
+      for k in range(3) { line=line+" "+to_str(read_f(w,b+k)) }
+   }
+   print("POSE "+line)
+}
+
+;; Forward bend of a knee in radians: how far the foot sits in front of the
+;; line through the thigh, seen along the hips. Zero or less is anatomical.
+fn backward(ptr w,int foot,int pelvis,int left,int right) f64 {
+   def int shin=owner(w,foot)
+   def int thigh=owner(w,shin)
+   def f64 sx=read_f(w,left)-read_f(w,right),sy=read_f(w,left+1)-read_f(w,right+1),sz=read_f(w,left+2)-read_f(w,right+2)
+   def f64 tx=read_f(w,shin)-read_f(w,thigh),ty=read_f(w,shin+1)-read_f(w,thigh+1),tz=read_f(w,shin+2)-read_f(w,thigh+2)
+   def f64 fx=read_f(w,foot)-read_f(w,shin),fy=read_f(w,foot+1)-read_f(w,shin+1),fz=read_f(w,foot+2)-read_f(w,shin+2)
+   def f64 cx=ty*fz-tz*fy,cy=tz*fx-tx*fz,cz=tx*fy-ty*fx
+   def f64 scale=sqrt(sx*sx+sy*sy+sz*sz)*sqrt(tx*tx+ty*ty+tz*tz)*sqrt(fx*fx+fy*fy+fz*fz)
+   -(cx*sx+cy*sy+cz*sz)/scale
+}
+
+fn owner(ptr w,int child) int {
+   for i in range(st.joint_count(w)) {
+      def j=st.joint(w,i)
+      if st.resolve(w,int(read_f(w,j+1)))==child { return st.resolve(w,int(read_f(w,j))) }
+   }
+   0
+}
+
+;; Returns [lowest head height, highest hand contact lead, final top speed].
+fn fall(dict data,str name,f64 height,f64 vx,f64 vy,f64 vz,f64 pitch) list {
+   def ptr w=st.create(32,floor)
+   assert(w && rig.bind(w,data,-1,0.0,height,0.0)==21,"rig")
+   def ptr before=malloc(48),after=malloc(48)
+   ;; Tip the body: a velocity that grows with height.
+   for i in range(st.body_count(w)) {
+      def int a=st.body(i+1)
+      write_f(w,a+3,vx)
+      write_f(w,a+4,vy)
+      write_f(w,a+5,vz+pitch*(read_f(w,a+1)-height))
+   }
+   def int head=ik.body(w,5),lhand=ik.body(w,1),rhand=ik.body(w,2)
+   mut f64 lowest=9.0,worst=0.0,first_hand= -1.0,first_head= -1.0
+   def int lfoot=ik.body(w,3),rfoot=ik.body(w,4)
+   def int lhip=owner(w,owner(w,lfoot)),rhip=owner(w,owner(w,rfoot))
+   mut f64 bent= -1.0
+   mut bool braced=false,flailed=false
+   for tick in range(420) {
+      if dump && tick%6==0 && tick<240 { show(w,name,tick) }
+      totals(w,before)
+      _=tumble.update(w,1.0/60.0,floor)
+      totals(w,after)
+      for i in range(6) {
+         def f64 d=abs(read_f(after,i)-read_f(before,i))
+         if d>worst { worst=d }
+      }
+      tumble.ground(w,1.0/60.0)
+      if tumble.phase(w)==2 { braced=true }
+      if tumble.phase(w)==3 { flailed=true }
+      assert(solver.step(w),"step")
+      tumble.contain(w,floor)
+      for i in range(st.body_count(w)) { assert(read_f(w,st.body(i+1)+1)>0.0,"every link stays above the floor") }
+      assert(rig.max_error(w)<0.09,"links hold")
+      for foot in [lfoot,rfoot] {
+         def f64 k=backward(w,foot,ik.body(w,0),lhip,rhip)
+         if k>bent { bent=k }
+      }
+      def f64 h=read_f(w,head+1)
+      if h<lowest { lowest=h }
+      if first_head<0.0 && h<0.14 { first_head=float(tick) }
+      if first_hand<0.0 && (read_f(w,lhand+1)<0.10 || read_f(w,rhand+1)<0.10) { first_hand=float(tick) }
+   }
+   def f64 still=speed(w)
+   print(name+" head "+to_str(lowest)+" drift "+to_str(worst)+" hand "+to_str(first_hand)+
+      " head_at "+to_str(first_head)+" still "+to_str(still)+" active "+to_str(st.active_count(w))+
+      " knee "+to_str(bent)+" braced "+to_str(braced)+" flailed "+to_str(flailed))
+   assert(worst<0.0001,"muscles change neither momentum nor spin")
+   assert(bent<0.35,"knees never fold forwards")
+   assert(still<0.25,"the body comes to rest")
+   assert(tumble.phase(w)==0,"and goes limp there")
+   free(before)
+   free(after)
+   st.destroy(w)
+   [first_hand,first_head,lowest,braced,flailed]
+}
+
+def data=session.load(museum.mannequin)
+def front=fall(data,"front",0.0,0.0,0.0,1.2,1.6)
+assert(front[3],"a forward fall is braced")
+assert(front[0]>=0.0 && (front[1]<0.0 || front[0]<front[1]),"hands land before the head")
+def back=fall(data,"back",0.0,0.0,0.0,-1.0,-1.5)
+def side=fall(data,"side",0.0,2.6,0.0,0.4,0.0)
+def drop=fall(data,"drop",5.0,1.5,0.0,2.5,0.6)
+assert(drop[4] && drop[3],"a long drop flails, then braces")
+tri.destroy(floor)
+print("TUMBLE-OK")
+NY
+}

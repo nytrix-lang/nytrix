@@ -1,0 +1,351 @@
+shape local_list_free {
+  family "runtime/memory"
+  generator "regression"
+  features ["ny", "test", "runtime", "memory"]
+  flags_matrix "--native --run; --native-only"
+  template ny-test-case
+  expect compile_and_run
+  expect_stdout "LOCAL_LIST_FREE_OK"
+  source ny <<'NY'
+use core
+
+;; A list built and dropped inside a loop is freed by the compiler
+;; (passes/mem/local_free.c) without the frame collector. Lists that escape
+;; (returned, stored, captured, passed to Ny code) must stay intact.
+fn proj(f64 x, f64 y) any {
+   if x < -1000.0 { return 0 }
+   [x * 2.0, y * 2.0, x + y]
+}
+
+fn sum_proj(int n) f64 {
+   mut f64 acc = 0.0
+   mut i = 0
+   while i < n {
+      def p = proj(float(i), 1.0)
+      acc = acc + p.get(0, 0.0) + p.get(2, 0.0)
+      i = i + 1
+   }
+   acc
+}
+
+fn keep_all(int n) list {
+   mut list out = []
+   mut i = 0
+   while i < n {
+      def p = [i, i * 10]
+      out = out.append(p)
+      i = i + 1
+   }
+   out
+}
+
+fn consume(any p) int { p.get(1, 0) }
+
+fn via_user_fn(int n) int {
+   mut acc = 0
+   mut i = 0
+   while i < n {
+      def p = [i, i + 1]
+      acc = acc + consume(p)
+      i = i + 1
+   }
+   acc
+}
+
+mut any saved = 0
+fn store_global() int {
+   def p = [7, 8, 9]
+   saved = p
+   p.get(0, 0)
+}
+
+fn count_or_default(dict d, str k) int {
+   def xs = d.get(k, [])
+   xs.len
+}
+
+fn default_loop(dict d, int n) int {
+   mut acc = 0
+   mut i = 0
+   while i < n {
+      acc = acc + count_or_default(d, "items") + count_or_default(d, "missing")
+      i = i + 1
+   }
+   acc
+}
+
+def before = __heap_collect(20)
+assert(sum_proj(2000000) == 5999999000000.0, "sum of projected lists")
+def grown = __heap_collect(20) - before
+;; Without the free about 230 MB stay allocated (2M lists of 3 floats).
+assert(grown < 65536, "dropped lists are freed: grew " + str(grown) + " KiB")
+
+def kept = keep_all(1000)
+mut ok = true
+mut i = 0
+while i < 1000 {
+   def any p = kept.get(i, 0)
+   if p.get(0, -1) != i || p.get(1, -1) != i * 10 { ok = false }
+   i = i + 1
+}
+assert(ok, "stored lists survive")
+assert(via_user_fn(1000) == 500500, "lists passed to Ny code survive")
+assert(store_global() == 7, "stored in global")
+assert(saved.get(2, 0) == 9, "global list survives")
+fn dict_loop(int n) int {
+   mut acc = 0
+   mut i = 0
+   while i < n {
+      mut dict d = dict(8)
+      d["a"] = i
+      d["b"] = i + 1
+      acc = acc + d.get("b", 0) - d.get("a", 0)
+      i = i + 1
+   }
+   acc
+}
+
+mut list kept_dicts = []
+fn dict_keep(int n) int {
+   mut i = 0
+   while i < n {
+      mut dict d = dict(8)
+      d["v"] = i
+      kept_dicts = kept_dicts.append(d)
+      i = i + 1
+   }
+   kept_dicts.len
+}
+
+def b3 = __heap_collect(20)
+assert(dict_loop(1000000) == 1000000, "dict loop sum")
+assert(__heap_collect(20) - b3 < 65536, "dropped dicts are freed")
+assert(dict_keep(500) == 500, "stored dicts counted")
+mut dict_ok = true
+mut di = 0
+while di < 500 {
+   def any d = kept_dicts.get(di, 0)
+   if d.get("v", -1) != di { dict_ok = false }
+   di = di + 1
+}
+assert(dict_ok, "stored dicts survive")
+
+fn build(int n) list {
+   mut list out = []
+   mut i = 0
+   while i < n {
+      out = out.append(i * 2)
+      i = i + 1
+   }
+   out
+}
+
+fn build_drop_loop(int rounds) int {
+   mut acc = 0
+   mut r = 0
+   while r < rounds {
+      def xs = build(64)
+      acc = acc + xs.get(63, 0) + xs.len
+      r = r + 1
+   }
+   acc
+}
+
+fn old_alias_after_growth(int n) int {
+   mut list out = [1]
+   def first = out
+   mut i = 0
+   while i < n {
+      out = out.append(i)
+      i = i + 1
+   }
+   first.len + out.len
+}
+
+def b4 = __heap_collect(20)
+assert(build_drop_loop(100000) == 100000 * (126 + 64), "accumulated lists")
+assert(__heap_collect(20) - b4 < 65536, "dropped accumulated lists are freed")
+def kept_built = build(1000)
+assert(kept_built.len == 1000 && kept_built.get(999, 0) == 1998, "kept accumulated list survives")
+assert(old_alias_after_growth(100) == 102, "an older name keeps its own length after growth")
+
+@noinline
+fn reads_list(list xs, int k) int {
+   mut t = 0
+   for x in xs { t = t + x }
+   if t > 1000000000 { print("big", k) }
+   t + xs.len + k
+}
+
+mut list stash = []
+@noinline
+fn stashes(list xs) int {
+   stash = stash.append(xs)
+   xs.len
+}
+
+@noinline
+fn hands_back(list xs) list {
+   if xs.len > 100 { print("long") }
+   xs
+}
+
+@noinline
+fn forwards(list xs) int {
+   if xs.len > 100 { print("long") }
+   stashes(xs)
+}
+
+fn borrow_loop(int n) int {
+   mut t = 0
+   mut i = 0
+   while i < n {
+      def xs = [i, 1, 2, 3, 4, 5, 6, 7]
+      t = t + reads_list(xs, i % 3)
+      i = i + 1
+   }
+   t
+}
+
+fn keep_through_calls(int n) int {
+   mut list back = []
+   mut i = 0
+   while i < n {
+      def a = [i, 10]
+      def b = [i, 20]
+      def c = [i, 30]
+      stashes(a)
+      back = back.append(hands_back(b))
+      forwards(c)
+      i = i + 1
+   }
+   mut t = 0
+   for l in back { t = t + l.get(1, 0) }
+   for l in stash { t = t + l.get(1, 0) }
+   t
+}
+
+def b5 = __heap_collect(20)
+assert(borrow_loop(1000000) > 0, "borrowed lists")
+assert(__heap_collect(20) - b5 < 65536, "lists passed to a borrowing function are freed")
+assert(keep_through_calls(300) == 300 * (20 + 10 + 30), "kept arguments survive")
+
+@noinline
+fn match_pair(int i) list {
+   mut list pos = [i]
+   if i % 7 == 0 { return [] }
+   pos = pos.append(i + 1)
+   pos
+}
+
+fn first_match(int n, int want) list {
+   mut j = 0
+   while j < n {
+      def pos = match_pair(j)
+      if pos.len == 2 && pos.get(0, 0) == want {
+         return [true, pos.get(1, 0)]
+      }
+      j = j + 1
+   }
+   [false, 0]
+}
+
+fn multi_exit_loop(int rounds) int {
+   mut t = 0
+   mut r = 0
+   while r < rounds {
+      def m = first_match(40, 30)
+      t = t + m.get(1, 0)
+      r = r + 1
+   }
+   t
+}
+
+def b6 = __heap_collect(20)
+assert(multi_exit_loop(40000) == 40000 * 31, "multi-exit results")
+assert(__heap_collect(20) - b6 < 65536, "lists freed on every path out of a loop")
+
+fn merged_loop(int n) int {
+   mut t = 0
+   mut i = 0
+   while i < n {
+      def pick = i % 2 == 0 ? [i, 1, 2, 3, 4, 5] : [0, i, 9]
+      t = t + pick.len + pick.get(0, 0) % 2
+      i = i + 1
+   }
+   t
+}
+
+def b7 = __heap_collect(20)
+assert(merged_loop(1000000) == 500000 * 6 + 500000 * 3, "merged lists")
+assert(__heap_collect(20) - b7 < 65536, "lists that meet in a merge are freed")
+
+fn joined(list m) str {
+   mut str out = ""
+   mut int i = 0
+   while i < m.len {
+      if i > 0 { out += "," }
+      out += to_str(m.get(i, 0)) + "-item-with-a-long-enough-suffix"
+      i += 1
+   }
+   out
+}
+
+fn join_loop(int n) int {
+   def xs = [11, 22, 33, 44, 55, 66, 77, 88]
+   mut t = 0
+   mut k = 0
+   while k < n {
+      t = t + joined(xs).len
+      k = k + 1
+   }
+   t
+}
+
+def LONG_SEED = "a literal seed that is longer than sixty-four bytes so it is never interned ok"
+fn seeded(int n) str {
+   mut str out = LONG_SEED
+   mut i = 0
+   while i < n {
+      out += "+" + to_str(i)
+      i += 1
+   }
+   out
+}
+
+mut list kept_strs = []
+mut str last_str = ""
+fn keep_strings(int n) int {
+   mut i = 0
+   while i < n {
+      def s = "kept string number " + to_str(i) + " padded past the sixty-four byte limit"
+      kept_strs = kept_strs.append(s)
+      last_str = s + "!"
+      i += 1
+   }
+   kept_strs.len
+}
+
+def one = joined([1, 2])
+assert(one == "1-item-with-a-long-enough-suffix,2-item-with-a-long-enough-suffix", "accumulated string")
+def b8 = __heap_collect(20)
+assert(join_loop(200000) > 0, "string loop")
+assert(__heap_collect(20) - b8 < 65536, "intermediate strings are freed")
+assert(seeded(3) == LONG_SEED + "+0+1+2", "literal seed")
+assert(seeded(50).len > LONG_SEED.len, "literal seed reused")
+assert(LONG_SEED == "a literal seed that is longer than sixty-four bytes so it is never interned ok", "literal survives")
+assert(keep_strings(200) == 200, "kept strings")
+mut sum_len = 0
+for s in kept_strs { sum_len = sum_len + s.len }
+assert(kept_strs.get(7, "") == "kept string number 7 padded past the sixty-four byte limit", "kept string intact")
+assert(last_str == "kept string number 199 padded past the sixty-four byte limit!", "global string intact")
+
+def holder = {"items": [1, 2, 3]}
+def b2 = __heap_collect(20)
+assert(default_loop(holder, 1000000) == 3000000, "default list or stored list")
+assert(__heap_collect(20) - b2 < 65536, "unused default lists are freed")
+def any stored = holder.get("items", 0)
+assert(stored.len == 3 && stored.get(2, 0) == 3, "stored list returned by get survives")
+print("LOCAL_LIST_FREE_OK")
+NY
+}

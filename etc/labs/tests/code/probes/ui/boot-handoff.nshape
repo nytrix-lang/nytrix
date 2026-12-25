@@ -1,0 +1,149 @@
+shape boot_handoff {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "boot", "startup"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect_message "BOOT-HANDOFF-OK"
+  source ny <<'NY'
+use core
+use core.os.time (ticks)
+use core.os.render as gfx
+use core.os.render.viewer.boot as boot
+use core.os.render.viewer.editor.runtime as editor
+use core.os.render.viewer.editor.runtime (_editor_values)
+use core.os.render.viewer.engine.runtime as scene
+use core.os.render.viewer.engine.runtime (_workspace_boot_time,_workspace_boot_state,
+   _workspace_boot_empty,_workspace_boot_scene_drawn,_workspace_boot_draw_failed,
+   _gui_pending_model_load_name,_gui_pending_unload_scene,_scene_load_finalizing,_scene_load_status)
+use core.os.render.viewer.engine.state
+use core.os.render.viewer.scene.identity (active_scene)
+use core.os.render.window.consts
+
+fn editor_clock(f64 timeline,str next="scene") {
+   ;; _configure normally binds this borrowed view to EditorState.data.
+   ;; Give the clock an isolated owner without initializing editor resources.
+   _editor_values=dict(16)
+   def dict values=_editor_values
+   values["boot_done"]=false
+   values["boot_scene"]=next==""
+   values["boot_start"]=1
+   values["boot_presented_at"]=ticks()-1000000000
+   values["boot_timeline"]=timeline
+   values["boot_next"]=next
+   values["workspace_pending"]=""
+   values["force_full_redraw"]=0
+}
+
+fn waiting_scene() {
+   _workspace_boot_time=boot.HOLD_END
+   _workspace_boot_state=0
+   _workspace_boot_empty=false
+   _workspace_boot_scene_drawn=false
+   _workspace_boot_draw_failed=false
+   _gui_pending_model_load_name=""
+   _gui_pending_unload_scene=false
+   _scene_load_async_thread=0
+   _scene_load_async_job=nil
+   _scene_load_finalizing=false
+   _startup_post_load_pending=false
+   _scene_load_status=""
+   active_scene={"parts_count":1}
+   show_scene=true
+}
+
+;; Completing the ASCII reveal is not enough: the final opaque artwork
+;; must itself have presented before scene initialization may take over.
+editor_clock(boot.REVEAL_END-50.0)
+editor._boot_presented(boot.REVEAL_END-50.0,0)
+assert(float(_editor_values["boot_timeline"])==boot.REVEAL_END,"reveal reaches exact final artwork")
+assert(to_str(_editor_values["workspace_pending"])=="","last partial reveal does not start cold scene work")
+editor._boot_presented(boot.REVEAL_END,-1)
+assert(to_str(_editor_values["workspace_pending"])=="","failed final-artwork present cannot hand off")
+editor._boot_presented(boot.REVEAL_END,0)
+assert(to_str(_editor_values["workspace_pending"])=="scene","opaque final artwork hands off to the requested scene")
+
+;; Twenty seconds of successful loading-only presents cannot fade the logo.
+editor_clock(boot.HOLD_END,"")
+def dict loading_values=_editor_values
+for i in range(400) {
+   loading_values["boot_presented_at"]=ticks()-50000000
+   editor._boot_presented(boot.HOLD_END,0,false)
+}
+assert(float(_editor_values["boot_timeline"])==boot.HOLD_END && !bool(_editor_values["boot_done"]),"loading keeps the final opaque hold")
+editor_clock(boot.HOLD_END,"")
+editor._boot_presented(boot.HOLD_END,-1,true)
+assert(float(_editor_values["boot_timeline"])==boot.HOLD_END,"failed destination present cannot advance the fade")
+editor._boot_presented(boot.HOLD_END,0,true)
+assert(float(_editor_values["boot_timeline"])>boot.HOLD_END && float(_editor_values["boot_timeline"])<=boot.HOLD_END+50.0,"first ready present starts a bounded fade")
+assert(boot.advance(boot.HOLD_END,16000.0)==boot.HOLD_END+50.0,"ordinary code boot retains its default timing")
+
+;; Exercise the production readiness latch without a renderer: an uploaded
+;; target must actually be drawn in the frame that successfully presented.
+waiting_scene()
+scene._workspace_boot_presented(true)
+assert(scene.workspace_boot_status()==0,"loading/sky-only presentation is not a world frame")
+scene._workspace_boot_note_scene_draw(true)
+_gui_pending_model_load_name="target"
+scene._workspace_boot_presented(true)
+assert(scene.workspace_boot_status()==0,"queued target blocks readiness")
+_gui_pending_model_load_name=""
+_scene_load_async_thread=1 _scene_load_async_job={}
+scene._workspace_boot_presented(true)
+assert(scene.workspace_boot_status()==0,"background target load blocks readiness")
+_scene_load_async_thread=0 _scene_load_async_job=nil
+_scene_load_finalizing=true
+scene._workspace_boot_presented(true)
+assert(scene.workspace_boot_status()==0,"GPU finalization blocks readiness")
+_scene_load_finalizing=false _startup_post_load_pending=true
+scene._workspace_boot_presented(true)
+assert(scene.workspace_boot_status()==0,"post-load setup blocks readiness")
+_startup_post_load_pending=false
+scene._workspace_boot_presented(false)
+assert(scene.workspace_boot_status()==0,"drawn target with failed submit is not ready")
+scene._workspace_boot_presented(true)
+assert(scene.workspace_boot_status()==1,"successful real-world presentation releases hold")
+_workspace_boot_scene_drawn=false
+scene._workspace_boot_presented(false)
+assert(scene.workspace_boot_status()==1,"readiness survives later failed frames")
+
+waiting_scene()
+scene._workspace_boot_note_scene_draw(true)
+_workspace_boot_draw_failed=true
+scene._workspace_boot_presented(true)
+assert(scene.workspace_boot_status()==2,"failed required world draw exposes the workspace instead of claiming readiness")
+waiting_scene()
+_scene_load_status="error"
+scene._workspace_boot_presented(true)
+assert(scene.workspace_boot_status()==2,"terminal load error cannot trap the user behind the logo")
+waiting_scene()
+active_scene=nil show_scene=false _workspace_boot_empty=true
+scene._workspace_boot_presented(false)
+assert(scene.workspace_boot_status()==0,"empty destination still needs a successful present")
+scene._workspace_boot_presented(true)
+assert(scene.workspace_boot_status()==1,"explicit empty scene is a valid destination")
+
+;; Dismissal consumes only the initiating press. Cached splash color must
+;; never survive to the normal workspace; close/resize events stay usable.
+waiting_scene()
+_static_world_color_reuse_frames=5
+_static_world_redraw_frames=0
+assert(!scene._workspace_boot_consume(EVENT_QUIT) && !scene._workspace_boot_consume(EVENT_WINDOW_RESIZED),"boot leaves close and resize events alone")
+assert(scene._workspace_boot_consume(EVENT_KEY_PRESSED),"key skips hosted intro")
+assert(_workspace_boot_time<0.0 && scene.workspace_boot_status()==2,"skip clears the actual overlay")
+assert(_static_world_color_reuse_frames==0 && _static_world_redraw_frames>=2,"skip invalidates logo-containing color")
+assert(!scene._workspace_boot_consume(EVENT_KEY_PRESSED),"normal keys resume after skip")
+waiting_scene()
+assert(scene._workspace_boot_consume(EVENT_MOUSE_BUTTON_PRESSED),"mouse skips hosted intro")
+editor_clock(boot.HOLD_END,"")
+editor._finish_boot()
+assert(bool(_editor_values["boot_done"]) && !bool(_editor_values["boot_scene"]) && editor._boot_timeline()<0.0,"dismissal cannot restart the intro")
+editor_clock(boot.CYCLE,"")
+editor._boot_presented(boot.CYCLE,0)
+assert(bool(_editor_values["boot_done"]) && !bool(_editor_values["boot_scene"]),"finished fade returns to ordinary workspace frames")
+assert(!gfx.get_active_window(),"gating regression opens no window or GPU")
+print("BOOT-HANDOFF-OK")
+NY
+}

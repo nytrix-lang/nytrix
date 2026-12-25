@@ -1151,13 +1151,20 @@ for code in [key.KEY_G,key.KEY_R,key.KEY_S] {
    assert(commands.hotkey(code,false,true,true,7)=="","direct modal keys are not dispatched as ordinary commands")
 }
 assert(commands.hotkey(key.KEY_S,true,true,true,7)=="camera save","save shortcut")
-assert(commands.hotkey(key.KEY_7,false,false,false,7)=="camera 7","authored shot")
+assert(commands.hotkey(key.KEY_7,false,true,false,7)=="camera 7","authored shot from the editor")
+assert(commands.hotkey(key.KEY_7,false,false,false,7)=="","number keys never move the camera in play")
 assert(commands.hotkey(key.KEY_8,false,true,true,7)=="" && commands.hotkey(key.KEY_9,false,true,true,9)=="camera 9","bound and unbound camera slots")
 assert(commands.hotkey(key.KEY_SPACE,false,true,true,7)=="physics toggle","transport")
 assert(commands.hotkey(key.KEY_PERIOD,false,true,true,7)=="physics step","step")
 assert(commands.hotkey(key.KEY_M,false,false,false,71)=="map","map shortcut from viewport")
 assert(commands.hotkey(key.KEY_M,false,true,false,0)=="","no map without a camera")
 def gallery=["Wing A","Wing C","Wing E","Wing B","Wing D","Wing F","Prism Court","Classic Forms","Museum / Campus","Museum / East concourse"]
+def review={"names":gallery}
+_=guide.compare(review,2,0,true)
+_=guide.compare(review,4,1,true)
+_=guide.compare(review,-1,1,true)
+assert(guide.compare(review,4,0,false)==2 && guide.compare(review,2,1,false)==4,"shot comparison keeps independent pins")
+assert(guide.compare({"names":["Other scene"]},0,0,false)== -1,"camera pins are per scene")
 def plan=guide.plan({"names":gallery})
 assert(plan.len==10 && plan.get(0)==2 && plan.get(5)==3,"pavilion order follows promenade")
 assert(guide.plan({"names":["Other scene"]}).len==0,"no museum links in other models")
@@ -3401,9 +3408,18 @@ for id in ["inspect_shot_lens#header","inspect_saved_views#header"] {
 }
 _=draw(camera_meta,"studio-saved-lens",182.0,0.85)
 assert(nodes("studio-saved-lens").contains("studio-saved-lens::view_search"),"saved camera search remains available")
+assert(gui.accessibility_action("studio-saved-lens::pinA","activate"),"store the active lens in A")
+_=draw(camera_meta,"studio-saved-lens",182.0,0.85)
+assert(camera_meta["shots"].get("preview_a",-1)==1,"pin does not switch the camera")
 assert(gui.accessibility_action("studio-saved-lens::saved_view_2","activate"),"pick saved camera from browser")
 def saved_request=draw(camera_meta,"studio-saved-lens",182.0,0.85)
 assert(saved_request.get("action")=="shot" && saved_request.get("shot")==2,"saved browser dispatch retains exact camera index")
+
+camera_meta["shot"]=2
+_=draw(camera_meta,"studio-saved-lens",182.0,0.85)
+assert(gui.accessibility_action("studio-saved-lens::recallA","activate"),"switch back to A")
+def recalled=draw(camera_meta,"studio-saved-lens",182.0,0.85)
+assert(recalled.get("action")=="shot" && recalled.get("shot")==1,"comparison uses the saved lens")
 
 ;; The compact Physics page keeps simulation transport visible and groups
 ;; the secondary workflows. These are inspector result requests only:
@@ -4377,7 +4393,7 @@ fn inside(list r,list parent) bool {
 def viewport = [240.0,56.0,800.0,480.0]
 for s in [0.8,1.0,1.5,2.0] {
    def z = float(s)
-   def cmd = loading.status_commands(viewport,"Preparing asset","Duck.glb",z)
+   def cmd = loading.status_commands(viewport,"Preparing asset","Cow.glb",z)
    assert(cmd.len==4,"unknown progress has no progress track or fill")
    def card = cmd[0][1]
    assert(inside(card,viewport),"card fits the docked viewport")
@@ -4386,7 +4402,7 @@ for s in [0.8,1.0,1.5,2.0] {
    assert(close(float(card[1])+float(card[3]),float(viewport[1])+float(viewport[3])-12.0*z),"bottom inset follows scale")
    for c in cmd { assert(inside(c[1],card),"all drawing stays inside the card") }
    assert(cmd[2][0]=="text" && cmd[2][3]=="Preparing asset","actual stage")
-   assert(cmd[3][0]=="text" && cmd[3][3]=="Duck.glb","actual filename")
+   assert(cmd[3][0]=="text" && cmd[3][3]=="Cow.glb","actual filename")
    assert(float(cmd[2][1][1])+float(cmd[2][1][3])<=float(cmd[3][1][1])+0.001,"two text rows do not overlap")
 }
 def narrow = loading.status_commands([25.0,40.0,160.0,130.0],"Parsing","A.glb")
@@ -4394,13 +4410,13 @@ assert(narrow.len==4 && inside(narrow[0][1],[25.0,40.0,160.0,130.0]),"narrow vie
 assert(loading.status_commands([0.0,0.0,100.0,60.0],"Parsing","A.glb").len==0,"undersized viewport has no overflowing card")
 assert(loading.status_commands([],"Parsing","A.glb").len==0 && loading.status_commands(viewport,"Parsing","A.glb",0.0).len==0,"invalid viewport or scale")
 
-def zero = loading.status_commands(viewport,"Uploading to GPU","Duck.glb",1.0,0.0)
+def zero = loading.status_commands(viewport,"Uploading to GPU","Cow.glb",1.0,0.0)
 assert(zero.len==5 && zero[4][2]=="surface_hover","measured zero has track without fake fill")
-def quarter = loading.status_commands(viewport,"Uploading to GPU","Duck.glb",1.0,0.25)
+def quarter = loading.status_commands(viewport,"Uploading to GPU","Cow.glb",1.0,0.25)
 assert(quarter.len==6 && quarter[2][3]=="Uploading to GPU","real progress and current stage")
 assert(close(float(quarter[5][1][2]),float(quarter[4][1][2])*0.25),"real progress fraction")
 assert(inside(quarter[5][1],quarter[4][1]),"fill stays in track")
-def full = loading.status_commands(viewport,"Finalizing","Duck.glb",1.0,1.0)
+def full = loading.status_commands(viewport,"Finalizing","Cow.glb",1.0,1.0)
 assert(close(float(full[5][1][2]),float(full[4][1][2])),"real completion fills track")
 assert(loading.status_commands(viewport,"Parsing","A.glb",1.0,1.1).len==4,"out of range progress is unknown")
 def lines = loading.status_commands(viewport,"  Parsing\nasset\t"," path/模型.glb\r ")
@@ -4417,15 +4433,15 @@ def measure = fn(str s) f64 {
    }
    width
 }
-assert(loading.fit_text("Duck.glb",100.0,measure,true)=="Duck.glb","short filename unmodified")
+assert(loading.fit_text("Cow.glb",100.0,measure,true)=="Cow.glb","short filename unmodified")
 def stage = loading.fit_text("WWWWWW preparing a long asset",70.0,measure)
 assert(measure(stage)<=70.0 && str.endswith(stage,"..."),"stage fits actual glyph widths")
 def filename = loading.fit_text("模型-very-long-texture.glb",91.0,measure,true)
 assert(measure(filename)<=91.0 && str.utf8_valid(filename) && str.endswith(filename,".glb"),"filename fits and retains suffix without splitting Unicode")
 assert(loading.fit_text("Long filename",10.0,measure,true)=="","ellipsis omitted when it cannot fit")
 
-def startup = loading.startup_commands(800.0,450.0,"Loading Duck.glb",1.5)
-assert(startup.len==6 && startup[4][3]=="NYTRIX" && startup[5][3]=="Loading Duck.glb","legacy startup has its own title and status")
+def startup = loading.startup_commands(800.0,450.0,"Loading Cow.glb",1.5)
+assert(startup.len==6 && startup[4][3]=="NYTRIX" && startup[5][3]=="Loading Cow.glb","legacy startup has its own title and status")
 def startup_card = startup[0][1]
 assert(close(float(startup_card[0])+float(startup_card[2])*0.5,400.0) && close(float(startup_card[1])+float(startup_card[3])*0.5,225.0),"startup card stays centered")
 for c in startup { assert(inside(c[1],startup_card),"startup draws only its own card, without fake progress or full-window cover") }
@@ -4521,7 +4537,7 @@ free(pixels)
 
 ;; Draw two actual software frames on a distinctive clear color. The
 ;; indicator changes but no pixel outside the card may change.
-def start_cmd=loading.startup_status_commands(mock_view,"Preparing asset","Duck.glb",1.0,0.0)
+def start_cmd=loading.startup_status_commands(mock_view,"Preparing asset","Cow.glb",1.0,0.0)
 def sr=start_cmd[0][1]
 def sx, sy, sw, sh=int(sr[0]),int(sr[1]),int(sr[2]),int(sr[3])
 def dot=start_cmd[1][1]
@@ -4532,7 +4548,7 @@ for p in [0.0,0.6] {
    assert(gfx.begin_frame_clear([0.25,0.5,0.75,1.0]),"mock startup frame")
    gfx.set_ortho_2d(0.0,640.0,360.0,0.0)
    gui.begin_frame(0,font,640.0,360.0)
-   assert(loading.draw_startup_status(mock_view,font,font,"Preparing asset","Duck.glb",1.0,float(p)),"paint animated startup")
+   assert(loading.draw_startup_status(mock_view,font,font,"Preparing asset","Cow.glb",1.0,float(p)),"paint animated startup")
    gui.end_frame()
    assert(gfx.end_frame(),"present animated startup")
    assert(!gui.hit_test(float(sx+20),float(sy+20)),"startup does not capture input")
@@ -7026,7 +7042,7 @@ def nav_tests=path.join(nav_models,"test")
 def nav_images=path.join(nav_root,"images")
 assert(is_ok(fs.make_dir(nav_root)) && is_ok(fs.make_dir(nav_models)) &&
    is_ok(fs.make_dir(nav_tests)) && is_ok(fs.make_dir(nav_images)),"navigation fixture folders")
-mut list nav_files=[path.join(nav_tests,"Avocado.glb")]
+mut list nav_files=[path.join(nav_tests,"Cow.glb")]
 for i in range(16) { nav_files=nav_files.append(path.join(nav_tests,"Fixture_"+to_str(i)+".glb")) }
 for file in nav_files { assert(is_ok(file_write(file,"fixture")),"navigation fixture file") }
 def model=picker.create_project(nav_tests,"files",nav_root,[nav_models,"etc/labs"])
@@ -7130,9 +7146,9 @@ def history_len=model["history"].len
 assert(gui.accessibility_action("files::file_reload","activate"),"toolbar refresh")
 _=frame(model,280.0,1.0,240.0)
 assert(model["history"].len==history_len && model["filtered"].len>10,"refresh without new history")
-assert(gui.accessibility_action("files::file_filter","set_value","Avocado"),"search accessibility edit")
+assert(gui.accessibility_action("files::file_filter","set_value","Cow"),"search accessibility edit")
 _=frame(model,280.0,1.0,240.0)
-assert(model["filtered"].len>0 && model["query"]=="Avocado","filter")
+assert(model["filtered"].len>0 && model["query"]=="Cow","filter")
 gui.request_focus("files::file_filter")
 assert(picker.shortcut(model,KEY_ENTER,false,false),"open matching model")
 _=frame(model,280.0,1.0,240.0)

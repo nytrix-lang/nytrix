@@ -70,11 +70,12 @@ fn _command_rows() list {
       [3,"Map and saved views","map","M",key.KEY_M,false],
       [3,"Previous","camera prev","",0,false],
       [3,"Next","camera next","",0,false],
-      [3,"Walk","physics walk","",0,false],
+      [3,"First person","physics walk","",0,false],
       [3,"Fly","physics fly","",0,false],
       [3,"Hierarchy","outliner","Ctrl+2",key.KEY_2,true],
       [3,"Appearance","appearance","Ctrl+3",key.KEY_3,true],
       [3,"Workspace layout","workspace_layout","Ctrl+4",key.KEY_4,true],
+      [3,"Game","game","Ctrl+5",key.KEY_5,true],
       [4,"Play / pause","physics toggle","Space",key.KEY_SPACE,false],
       [4,"Stop and restore","physics stop","",0,false],
       [4,"Step","physics step",".",key.KEY_PERIOD,false],
@@ -102,7 +103,9 @@ fn _command_rows() list {
       [4,"Voxel command help","voxel help","",0,false],
       [2,"Museum · Servo Lab","museum servo","",0,false],
       [2,"Museum · Physics Chamber","museum chamber","",0,false],
-      [5,"List Museum tests","museum tests","",0,false]
+      [5,"List Museum tests","museum tests","",0,false],
+      ;; Appended so the action_N ids above keep their numbers.
+      [2,"Museum · Edit pieces","museum pieces","",0,false]
    ]
 }
 
@@ -120,7 +123,9 @@ fn _rows() list {
 def list keys=["edit_tx","edit_ty","edit_tz","edit_rx","edit_ry","edit_rz","edit_sx","edit_sy","edit_sz","edit_scale"]
 
 fn hotkey(int code,bool ctrl,bool editor,bool selected,int cameras) str {
-   if !ctrl && code>=key.KEY_1 && code<=key.KEY_9 && code-key.KEY_1<cameras {
+   ;; Number keys belong to the belt in play. They recall views only from
+   ;; the open editor.
+   if editor && !ctrl && code>=key.KEY_1 && code<=key.KEY_9 && code-key.KEY_1<cameras {
       return "camera "+to_str(code-key.KEY_1+1)
    }
    if !editor && code!=key.KEY_F && code!=key.KEY_M { return "" }
@@ -204,7 +209,7 @@ fn _section(dict state,list names,int index,int section,bool mesh,bool snap,bool
             gui.menu_separator()
          }
          mut bool enabled=cmd=="drawer console" || cmd=="stats" || cmd=="stats details" || cmd=="assets" || cmd=="files" ||
-         cmd=="load "+cli.museum_path || cmd=="museum tests" || cmd=="museum chamber" || cmd=="museum motion" || cmd=="museum servo" || cmd=="outliner" || cmd=="appearance" || cmd=="workspace_layout" || (state.contains("gltf_data") &&
+         cmd=="load "+cli.museum_path || cmd=="museum tests" || cmd=="museum chamber" || cmd=="museum pieces" || cmd=="museum motion" || cmd=="museum servo" || cmd=="outliner" || cmd=="appearance" || cmd=="workspace_layout" || (state.contains("gltf_data") &&
             ((cmd!="map" && cmd!="camera next" && cmd!="camera prev") || names.len>0) &&
             (cmd!="undo" || state.get("undo",[]).len>0) &&
             (cmd!="redo" || state.get("redo",[]).len>0) &&
@@ -226,6 +231,9 @@ fn _section(dict state,list names,int index,int section,bool mesh,bool snap,bool
          def checked=(cmd=="snap" && snap) || (cmd=="physics toggle" && state.get("physics",{}).get("playing",false))
          def item=viewport_tools.menu_row("action_"+to_str(i),label,save_mesh ? "save_mesh" : cmd,"",row.get(3),enabled,checked)
          if viewport_tools.draw_row(item) { chosen=item["action"] }
+         if section==3 && cmd=="physics walk" {
+            if gui.menu_item("camera_follow_player","Follow player","",false,enabled) { chosen="physics follow" }
+         }
          if compact && section==3 && cmd=="physics fly" { gui.menu_separator() }
       }
       i+=1
@@ -380,7 +388,9 @@ fn _unified_cameras(dict state,list names,int index,dict viewport) str {
       gui.end_menu()
    }
    if gui.begin_menu("camera_navigation","Physics navigation",loaded) {
-      if gui.menu_item("camera_walk","Walk") { chosen="physics walk" }
+      if gui.menu_item("camera_walk","First person") { chosen="physics walk" }
+      if gui.menu_item("camera_follow","Right shoulder") { chosen="physics follow" }
+      if gui.menu_item("camera_left","Left shoulder") { chosen="physics left" }
       if gui.menu_item("camera_fly","Fly") { chosen="physics fly" }
       gui.end_menu()
    }

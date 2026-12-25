@@ -1,7 +1,7 @@
 ;; Native parametric mesh geometry. Right-handed, Y-up, outward CCW triangles.
 ;; All arrays are flat (XYZ positions/normals, scalar triangle indices).
 ;; Geometry is material-independent so a scene can share accessor storage.
-module core.math.parse.3d.gltf.primitives(box,sphere,revolve,extrude,torus,arc,geometry)
+module core.math.parse.3d.gltf.primitives(box,chamfer_box,sphere,spline,revolve,extrude,torus,arc,arc_beveled,geometry)
 use core
 use core.math (sin,cos,max,min,sqrt,abs)
 
@@ -108,6 +108,130 @@ fn _finish(list p,list n,list uv,list ix) dict {
       hi[axis]=max(float(hi[axis]),float(p[i]))
    }
    {"positions":p,"normals":n,"indices":ix,"uv":uv,"min":lo,"max":hi}
+}
+
+fn _cb_face(list p0,list n0,list uv0,list ix0,list pts,list out,list half) list {
+   ;; One flat face: its corners in any order around it, the outward
+   ;; direction, and the box half extents for the face-relative UVs.
+   mut f64 cx=0.0,cy=0.0,cz=0.0
+   for q in pts { cx+=float(q[0]) cy+=float(q[1]) cz+=float(q[2]) }
+   def f64 k=float(pts.len)
+   cx/=k cy/=k cz/=k
+   def list a=pts[0],b=pts[1],c=pts[2]
+   def f64 ux=float(b[0])-float(a[0]),uy=float(b[1])-float(a[1]),uz=float(b[2])-float(a[2])
+   def f64 vx=float(c[0])-float(a[0]),vy=float(c[1])-float(a[1]),vz=float(c[2])-float(a[2])
+   mut f64 nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx
+   def f64 len=sqrt(nx*nx+ny*ny+nz*nz)
+   if len<=0.0 { return [p0,n0,uv0,ix0] }
+   nx/=len ny/=len nz/=len
+   mut list p=p0,n=n0,uv=uv0,ix=ix0
+   def bool flip=nx*float(out[0])+ny*float(out[1])+nz*float(out[2])<0.0
+   if flip { nx= -nx ny= -ny nz= -nz }
+   ;; UVs as box() lays them, 0..1 across the face it belongs to.
+   def f64 ax=abs(float(out[0])),ay=abs(float(out[1])),az=abs(float(out[2]))
+   def int base=p.len/3
+   for q in pts {
+      def f64 x=float(q[0]),y=float(q[1]),z=float(q[2])
+      p=p.append(x).append(y).append(z)
+      n=n.append(nx).append(ny).append(nz)
+      mut f64 u=0.0,v=0.0
+      if ax>=ay && ax>=az { u=0.5+z/(2.0*float(half[2])) v=0.5-y/(2.0*float(half[1])) }
+      elif ay>=az { u=0.5+x/(2.0*float(half[0])) v=0.5-z/(2.0*float(half[2])) }
+      else { u=0.5+x/(2.0*float(half[0])) v=0.5-y/(2.0*float(half[1])) }
+      uv=uv.append(u).append(v)
+   }
+   for j in range(1,pts.len-1) {
+      if flip { ix=ix.append(base).append(base+j+1).append(base+j) }
+      else { ix=ix.append(base).append(base+j).append(base+j+1) }
+   }
+   [p,n,uv,ix]
+}
+
+fn chamfer_box(f64 w,f64 h,f64 d,f64 c) dict {
+   "Box of w x h x d metres centred at the origin, every edge chamfered by c, flat shaded: 6 faces, 12 bevels, 8 corners."
+   def list half=[w*0.5,h*0.5,d*0.5]
+   def f64 cc=min(c,0.45*min(w,min(h,d)))
+   mut list p=[],n=[],uv=[],ix=[]
+   ;; A point from a sign per axis and which axes sit at the full extent.
+   for axis in range(3) {
+      for s in [-1.0,1.0] {
+         mut list pts=[]
+         for corner in [[-1.0,-1.0],[1.0,-1.0],[1.0,1.0],[-1.0,1.0]] {
+            mut list q=[0.0,0.0,0.0]
+            q[axis]=s*float(half[axis])
+            def int i=(axis+1)%3,j=(axis+2)%3
+            q[i]=float(corner[0])*(float(half[i])-cc)
+            q[j]=float(corner[1])*(float(half[j])-cc)
+            pts=pts.append(q)
+         }
+         mut list out=[0.0,0.0,0.0]
+         out[axis]=s
+         def r=_cb_face(p,n,uv,ix,pts,out,half)
+         p=r[0] n=r[1] uv=r[2] ix=r[3]
+      }
+   }
+   for m in range(3) {
+      def int i=(m+1)%3,j=(m+2)%3
+      for si in [-1.0,1.0] {
+         for sj in [-1.0,1.0] {
+            mut list pts=[]
+            for t in [-1.0,1.0] {
+               mut list q=[0.0,0.0,0.0]
+               q[m]=t*(float(half[m])-cc) q[i]=si*float(half[i]) q[j]=sj*(float(half[j])-cc)
+               pts=pts.append(q)
+            }
+            for t in [1.0,-1.0] {
+               mut list q=[0.0,0.0,0.0]
+               q[m]=t*(float(half[m])-cc) q[i]=si*(float(half[i])-cc) q[j]=sj*float(half[j])
+               pts=pts.append(q)
+            }
+            mut list out=[0.0,0.0,0.0]
+            out[i]=si out[j]=sj
+            def r=_cb_face(p,n,uv,ix,pts,out,half)
+            p=r[0] n=r[1] uv=r[2] ix=r[3]
+         }
+      }
+   }
+   for sx in [-1.0,1.0] {
+      for sy in [-1.0,1.0] {
+         for sz in [-1.0,1.0] {
+            def f64 x=sx*float(half[0]),y=sy*float(half[1]),z=sz*float(half[2])
+            def f64 xi=sx*(float(half[0])-cc),yi=sy*(float(half[1])-cc),zi=sz*(float(half[2])-cc)
+            def r=_cb_face(p,n,uv,ix,[[x,yi,zi],[xi,y,zi],[xi,yi,z]],[sx,sy,sz],half)
+            p=r[0] n=r[1] uv=r[2] ix=r[3]
+         }
+      }
+   }
+   _finish(p,n,uv,ix)
+}
+
+fn spline(list points,int steps=4) list {
+   "Smooth curve through every [radius,height] point, for lathe profiles."
+   if points.len<3 || steps<2 { return points }
+   mut list out=[]
+   for i in range(points.len-1) {
+      def list a=points[max(0,i-1)],b=points[i],c=points[i+1],d=points[min(points.len-1,i+2)]
+      ;; Centripetal spacing: no loops or overshoot between uneven points.
+      def f64 u=_knot(a,b),v=_knot(b,c),w=_knot(c,d)
+      for k in range(steps) {
+         def f64 t=float(k)/float(steps),t2=t*t,t3=t2*t
+         mut list p=[]
+         for j in range(2) {
+            def f64 p0=float(a[j]),p1=float(b[j]),p2=float(c[j]),p3=float(d[j])
+            def f64 m1=u>0.000001 ? v*((p1-p0)/u-(p2-p0)/(u+v)+(p2-p1)/v) : p2-p1
+            def f64 m2=w>0.000001 ? v*((p2-p1)/v-(p3-p1)/(v+w)+(p3-p2)/w) : p2-p1
+            def f64 q=(2.0*t3-3.0*t2+1.0)*p1+(t3-2.0*t2+t)*m1+(3.0*t2-2.0*t3)*p2+(t3-t2)*m2
+            p=p.append(j==0 && q<0.0 ? 0.0 : q)
+         }
+         out=out.append(p)
+      }
+   }
+   out.append(points[points.len-1])
+}
+
+fn _knot(list a,list b) f64 {
+   def f64 x=float(b[0])-float(a[0]),y=float(b[1])-float(a[1])
+   sqrt(sqrt(x*x+y*y))
 }
 
 fn revolve(list profile,int segments=32,bool smooth=false) dict {
@@ -241,6 +365,55 @@ fn extrude(list polygon,f64 height=1.0,f64 bevel=0.0) dict {
             uv=uv.append(corner<2 ? 0.0 : 1.0).append(0.5-float(levels[row])/height)
          }
          ix=ix.append(first).append(first+1).append(first+2).append(first).append(first+2).append(first+3)
+      }
+   }
+   _finish(p,n,uv,ix)
+}
+
+fn arc_beveled(f64 radius,f64 width,f64 depth,f64 start,f64 end,f64 bevel,int steps=90) dict {
+   "Sweep a rectangular section with 45-degree chamfered edges (`bevel`
+   wide) along a circular arc in XY, flat shaded per face, octagon caps."
+   def f64 c=min(bevel,min(width,depth)*0.45)
+   if c<=0.0 { return arc(radius,width,depth,start,end,steps) }
+   if !(radius>width && width>0.0 && depth>0.0 && end>start && end-start<6.28318530718) { return {} }
+   def int count=max(3,min(steps,512))
+   def f64 ro=radius,ri=radius-width,hd=depth*0.5
+   ;; Section, counterclockwise seen from the arc start: [radial, axial].
+   def list sec=[[ro,-hd+c],[ro,hd-c],[ro-c,hd],[ri+c,hd],[ri,hd-c],[ri,-hd+c],[ri+c,-hd],[ro-c,-hd]]
+   mut list p=[],n=[],uv=[],ix=[]
+   for face in range(8) {
+      def e0=sec[face],e1=sec[(face+1)%8]
+      def f64 dr=float(e1[0])-float(e0[0]),dh=float(e1[1])-float(e0[1])
+      def f64 l=sqrt(dr*dr+dh*dh)
+      ;; Outward normal of the section edge (the section runs counterclockwise).
+      def f64 nr=dh/l,nh= -dr/l
+      for i in range(count+1) {
+         def f64 t=float(i)/float(count)
+         def f64 a=start+(end-start)*t
+         def int k=p.len/3
+         for j in range(2) {
+            ;; Indexed, not a ternary of two lists (the native route typed it f64).
+            def e=sec[(face+j)%8]
+            def f64 r=float(e[0])
+            p=p.append(r*cos(a)).append(r*sin(a)).append(float(e[1]))
+            n=n.append(nr*cos(a)).append(nr*sin(a)).append(nh)
+            uv=uv.append(t).append(float(j))
+         }
+         if i<count { ix=ix.extend([k,k+2,k+3,k,k+3,k+1]) }
+      }
+   }
+   for side in [-1,1] {
+      def f64 a=side<0 ? start : end
+      def int k=p.len/3
+      for i in range(8) {
+         def e=sec[i]
+         def f64 r=float(e[0])
+         p=p.append(r*cos(a)).append(r*sin(a)).append(float(e[1]))
+         n=n.append(-float(side)*sin(a)).append(float(side)*cos(a)).append(0.0)
+         uv=uv.append((r-ri)/width).append((float(e[1])+hd)/depth)
+      }
+      for i in range(1,7) {
+         if side<0 { ix=ix.extend([k,k+i,k+i+1]) } else { ix=ix.extend([k,k+i+1,k+i]) }
       }
    }
    _finish(p,n,uv,ix)

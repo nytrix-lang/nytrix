@@ -1,0 +1,45 @@
+shape museum_keypad {
+  family "runtime-ui"
+  generator "embedded"
+  features [ui]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "KEYPAD-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.engine.ui.keypad as pad
+use core.os.render.viewer.engine.world.doors as doors
+use core.os.render.viewer.engine.world.island as island
+use core.os.render.window.consts as key
+;; The keypad: digits from the number row or the keypad, the fourth submits.
+pad.open()
+assert(pad.is_open(),"opens")
+assert(to_str(pad.press(key.KEY_4)[0])=="" && to_str(pad.press(key.KEY_KP_1)[0])=="","two digits")
+_=pad.press(key.KEY_BACKSPACE)
+_=pad.press(key.KEY_1)
+_=pad.press(key.KEY_7)
+def r=pad.press(key.KEY_2)
+assert(to_str(r[0])=="try" && to_str(r[1])=="4172","fourth digit submits after an erase")
+pad.wrong()
+;; The pad's dial: Up turns it, Enter enters its digit.
+for i in range(3) { _=pad.press(key.KEY_UP) }
+_=pad.press(key.KEY_ENTER)
+_=pad.press(key.KEY_DOWN)
+_=pad.press(key.KEY_ENTER)
+_=pad.press(key.KEY_ENTER)
+def r2=pad.press(key.KEY_ENTER)
+assert(to_str(r2[0])=="try" && to_str(r2[1])=="3222","dial digits")
+assert(to_str(pad.press(key.KEY_ESCAPE)[0])=="close" && !pad.is_open(),"Esc closes")
+;; The close-quarters door (lock 2) stays shut at its keypad until the code.
+def d={}
+def b={"x":67.4,"y":0.28+island.DEPTH,"z":31.5}
+doors.update(d,b,0.5)
+assert(doors.keypad_near(d)==0 && float(d["door_open"][0])==0.0,"locked at the keypad")
+assert(!doors.try_code(d,"1234") && !d.get("door_code",false),"wrong code")
+assert(doors.try_code(d,doors.CODE),"right code")
+doors.update(d,b,0.5)
+assert(doors.keypad_near(d)== -1 && float(d["door_open"][0])>0.5,"opens once unlocked")
+print("KEYPAD-OK")
+NY
+}

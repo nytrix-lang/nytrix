@@ -1387,6 +1387,7 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
       bool loop_has_call = false, loop_has_memory_access = false;
       bool loop_has_memory_write = false, loop_calls_only_len = true;
       bool loop_calls_only_tbuf_len = true;
+      bool loop_has_hot_poll = false;
       bool readonly_tbuf_enabled = licm_readonly_tbuf_enabled();
       for (size_t block = 0; block < cfg.block_count; ++block) {
         if (!in_loop[block])
@@ -1398,6 +1399,18 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
             loop_calls_only_len &= licm_readonly_len_call(in);
             loop_calls_only_tbuf_len &=
                 in->symbol && strcmp(in->symbol, "rt_tbuf_len_raw") == 0;
+            if (!loop_has_hot_poll && in->symbol) {
+              const char *no_hb = getenv("NYTRIX_NO_HOT_LICM_BARRIER");
+              if (!(no_hb && *no_hb && strcmp(no_hb, "0") != 0)) {
+                const char *hs = strncmp(in->symbol, "ny_fn_", 6) == 0
+                                     ? in->symbol + 6
+                                     : in->symbol;
+                if (strcmp(hs, "core.os.hot.step") == 0 ||
+                    strcmp(hs, "core.os.hot.poll") == 0 ||
+                    strcmp(hs, "rt_hot_poll") == 0)
+                  loop_has_hot_poll = true;
+              }
+            }
           }
           switch (in->op) {
           case NYIR_LOAD_I64:
@@ -1523,6 +1536,8 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
           for (size_t i = cfg.block_start[block]; i < cfg.block_end[block];
                ++i) {
             nyr_inst_t *in = &f->data[i];
+            if (loop_has_hot_poll && in->op == NYIR_CALL)
+              continue;
             unsigned effects = nyr_effective_effects(in);
             bool is_may_trap = (effects & NYIR_EFFECT_MAY_TRAP) != 0;
             bool trap_equivalent_read =

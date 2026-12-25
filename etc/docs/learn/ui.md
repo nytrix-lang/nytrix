@@ -9,19 +9,11 @@ Prerequisites: a supported display or browser host for the UI path being used.
 
 ## Start from a working project
 
-The repository has focused programs under [`etc/labs/`](../../../etc/labs/):
+The repository has focused programs under [`etc/labs/`](../../labs/):
 
-- Use **Scene** beside the editor tabs or press **Ctrl+Shift+G** to open the
-  active `.glb` or `.gltf` model. From a source tab, the same control resumes
-  the viewport. In Files or Quick Look the shortcut opens the selected model.
-  Press it again, click **Editor**, or use Ctrl+Shift+M to return.
-  In the Scene asset browser, **Open tab** opens or selects the file in the
-  editor. **Show in Files** reveals it in the sidebar without opening a tab.
-  Start in Scene with a source tab ready for the return trip using
-  `./make ny etc/labs/editor.ny -- --engine etc/labs/editor.ny etc/assets/models/Suzanne.glb`.
-  Scripted commands and capture flags still use the engine startup path.
-  Set `NY_VK_QUEUE_TIMESTAMPS=1` before launch to include the last completed
-  graphics interval in F3 on Vulkan devices with timestamp support.
+- Use the editor's **Scene** tab or **Ctrl+Shift+G** for the 3D viewport. The
+  [Rendering guide](rendering.md) covers scene editing, player controls,
+  world APIs, model inspection and capture diagnostics.
 - In Vulkan fragment previews, use `mainImage` and declare up to two float
   controls on their own lines, for example `uniform float gain;`. They share
   the two 0–1 sliders with `iControls.xy` in declaration order. The preview
@@ -59,7 +51,7 @@ The repository has focused programs under [`etc/labs/`](../../../etc/labs/):
   to the editor session; leaving the player stops playback. For song projects,
   instruments, mixing, plug-ins and offline rendering, launch the
   [standalone DAW](#audio-workstation).
-- [`editor.ny`](../../../etc/labs/editor.ny) combines the code editor with a
+- [`editor.ny`](../../labs/editor.ny) combines the code editor with a
   shared Files browser and Display and System tools.
   Open it with `ny etc/labs/editor.ny -- --files [DIRECTORY]` (or
   `ny etc/labs/editor.ny -- files`). The `NY_MANAGER_ROOT` environment variable
@@ -175,7 +167,8 @@ The repository has focused programs under [`etc/labs/`](../../../etc/labs/):
     `ny etc/labs/editor.ny -- img --help` lists terminal image modes.
     `ny etc/labs/editor.ny -- hexdump -s 256 -n 64 -w 16 FILE` prints four
     hex rows starting at byte 256. Both terminal commands run without a display.
-- `term.ny` demonstrates terminal rendering.
+- The [standalone terminal](#terminal) runs a shell or command in its own
+  rendered window and shares the terminal emulator with the editor's dock.
 
 Run a project only on a host with its required display, graphics backend, and
 assets. For browser builds, use [Browser and WebAssembly](browser.md).
@@ -339,7 +332,7 @@ ny-test --bin build/release/ny etc/labs/tests/code/probes/ui/wayland-compositor-
 `NY_WAYLAND_SEAT_DRIVER` names the seat driver: a dependency-free Wayland
 client that binds `zwp_virtual_keyboard_v1`, `zwlr_virtual_pointer_v1`, and
 `zwp_input_method_v2`, and replays a step script. Without it the probe skips.
-The repository driver is [`etc/labs/ytool.ny`](../../../etc/labs/ytool.ny),
+The repository driver is [`etc/labs/ytool.ny`](../../labs/ytool.ny),
 which merges the Wayland seat driver with the X11 automation command set in one
 file and picks a backend at runtime. When the driver name ends in `.ny` the
 probe runs it with the test compiler named by `NYTRIX_TEST_NY_FULL_BIN` (or
@@ -442,9 +435,47 @@ different file symbols, the underline on the active tab and the solid background
 behind menu commands. Set `NY_EDITOR_PERF_MONITOR=1` to see frame pacing and CPU
 timings, or `NY_EDITOR_PERF_LOG=1` for a summary on exit.
 
+## Terminal
+
+Launch the [terminal app](../../../core/os/render/viewer/term/app.ny) from the
+repository root. With no command, it opens a window and starts an interactive
+shell. On Unix it uses `SHELL` when that executable exists, then falls back to
+`/bin/sh`. It starts in the invoking process's working directory.
+
+```bash
+./make ny core/os/render/viewer/term/app.ny
+./make ny core/os/render/viewer/term/app.ny -- --help
+./make ny core/os/render/viewer/term/app.ny -- -vk --window id
+./make ny core/os/render/viewer/term/app.ny -- --direct id
+```
+
+Use `-gl` for OpenGL, `-vk` for Vulkan or `-auto` for automatic renderer
+selection. Simple commands such as `id` run in the invoking terminal by
+default; `--window` gives them a separate terminal window, and `--direct`
+forces host-terminal execution. An explicitly supplied window command keeps
+its output visible after it exits. Set `NY_TERM_STAY_OPEN_ON_EXIT=0` to close
+that window automatically, or `1` to keep an interactive shell's final output.
+The help command returns before opening a window or starting a shell.
+
+Press **Ctrl+Shift+F** to search the screen and scrollback, **Enter** for the
+next match and **Shift+Enter** for the previous one. **Esc** leaves search and
+restores the previous scroll position. **Ctrl+Shift+Home** visits the oldest
+output; **Ctrl+Shift+End** follows live output. The app resizes the shell's
+terminal grid with the window. `--help` lists font, padding and diagnostic
+options.
+
+In the editor, choose **Toggle terminal** from the command palette or use
+**Ctrl+Space**, then **T**, **T**. The dock has shell tabs alongside command
+output and a separate **Toggle REPL** action (**Ctrl+Space**, **T**, **R**).
+Both the dock and standalone app use
+[`term.vterm`](../../../core/os/render/viewer/term/vterm.ny) for terminal
+state, input and rendering; the standalone app owns its own window and child
+shell. Use the dock when commands belong to the current editor session and the
+standalone entrypoint for an independent terminal.
+
 ## Audio workstation
 
-Launch [`daw.ny`](../../../etc/labs/daw.ny) as its own application, with an
+Launch [`daw.ny`](../../../core/os/render/viewer/daw/app.ny) as its own application, with an
 empty project or a saved `.nydaw` project. The Editor's Audio workspace is a
 sound player and asset browser; the DAW owns song editing and rendering. The
 render commands work without opening a window or an audio device.
@@ -454,13 +485,13 @@ application. Set `NY_DAW_EXECUTABLE` if the Editor should launch a particular
 compiled DAW executable instead of running the repository source.
 
 ```sh
-build/release/ny-full --run=jit etc/labs/daw.ny
-build/release/ny-full --run=jit etc/labs/daw.ny -- Song.nydaw
-build/release/ny-full --run=jit etc/labs/daw.ny -- --render demo.wav
-build/release/ny-full --run=jit etc/labs/daw.ny -- --stems mix.flac Song.nydaw
+build/release/ny-full --run=jit core/os/render/viewer/daw/app.ny
+build/release/ny-full --run=jit core/os/render/viewer/daw/app.ny -- Song.nydaw
+build/release/ny-full --run=jit core/os/render/viewer/daw/app.ny -- --render demo.wav
+build/release/ny-full --run=jit core/os/render/viewer/daw/app.ny -- --stems mix.flac Song.nydaw
 ```
 
-The DAW opens in Arrangement. Choose **Notes** for the piano roll or tracker
+The DAW opens in Arrangement. Choose **Notes** for Piano, Steps, Tracker or Generate
 and **Instrument** to edit the selected instrument. Pass `--synth` to open
 the Instrument workspace directly. Use `--legacy-synth --preset MyPatch.nysynth`
 for the standalone preset instrument, or `--sound-test --no-play --output
@@ -469,11 +500,23 @@ build/tone.wav` for a WAV diagnostic without an audio device. Pass
 
 **Space** starts or pauses playback. **Esc** stops playback. Close the window to leave the DAW. Play the selected instrument with **A W S E D F T G Y H U J K** and change octaves with **Z** and **X**. Choose a bar, then click a step to set or clear its note. In the piano roll, click an empty cell to add a note, drag an existing note to move it, and right-click to remove it. Octave and time controls navigate the grid. Bars can share patterns while keeping their own tempo and meter. The project holds six tracks, four pattern banks and up to eight arrangement bars. Additive notes support polyphonic chords independently of the original step-note grid.
 
-Open **Generate → Arpeggiate** to transform the selected clip. **Chord changes** spreads simultaneous notes in their original chord spans while retaining unrelated onsets. **Pitch pool** repeats the pitches from the visible clip range. Choose upward, downward, up/down, as-played or seeded random order, one to four octaves, a sixteenth-, eighth- or quarter-note rate, and a gate measured in whole grid steps. Preview the resulting notes, confirm the replacement and apply it as one undoable edit. This is a clip editor, not a live MIDI arpeggiator; editing a shared pattern also changes the bars that reference it.
+Open **Notes → Generate → Arpeggiate** to transform the selected clip. **Chord changes** spreads simultaneous notes in their original chord spans while retaining unrelated onsets. **Pitch pool** repeats the pitches from the visible clip range. Choose upward, downward, up/down, as-played or seeded random order, one to four octaves, a sixteenth-, eighth- or quarter-note rate, and a gate measured in whole grid steps. Preview the resulting notes, confirm the replacement and apply it as one undoable edit. This is a clip editor, not a live MIDI arpeggiator; editing a shared pattern also changes the bars that reference it.
 
 In **Arrangement**, use **Ctrl+Left/Right** to select a bar and **Ctrl+Up/Down** to select a track. The wide transport shows a miniature score for the selected track. In Session it switches to track selection without launching clips. Click a pitch in the step editor to open Notes, or click a pad to toggle that pitch at the start of a step. **First row** changes which pitches are shown. **Velocity** applies to new notes. Shared banks show how many bars will change. Use **Actions → Make independent bar** before editing a variation. In the piano roll, the wide toolbar transposes a selection by one semitone or one octave.
 
 Open **Instrument → Panel → Sound** on a pitched instrument (Sub through Bell). Choose a waveform for oscillator A or keep the original instrument. Add oscillator B, tune it up or down by up to 36 semitones, and use **Crossfade**, **Ring multiply** or **Clipped sum**. The four tuning buttons set the octave below, unison, fifth or octave above. Use **Mix LFO**, **Vibrato** or **Pulse motion** to open a modulation route. Selecting the same source and destination again opens its existing cable. Both pulse oscillators share the width control. The graph and panel edit the same instrument.
+
+Open **Instrument → Graph → Grid** to build a per-note patch. Start with **Shimmer** or **FM bell**, or select a source and add a module. Select a module to choose its inputs. On a wide screen you can also drag a source card onto an input selector. The six sources are the complete voice, raw A, layer B, amplitude envelope, velocity and a pitch-tracking sine. Enable oscillator B before using its output. Each of the eight slots can take earlier outputs, so one signal can feed several branches. The final module feeds the voice processing chain. Removing a module reconnects its consumers to input A. Removing all modules restores direct sound. External instruments and SoundFont use their own voice engines.
+
+**Panel → Motion** connects a source and destination and opens the corresponding cable. In **Graph → Mod**, choose a source to see which targets already have cables and their signed depths. Click a target to adjust the existing cable or create one.
+
+The Atelier example writes a new eight-bar project with three audio patches. Open the second track to trace the reed through Fold, Ring and Blend.
+
+```sh
+build/release/ny-full --run=jit core/os/render/viewer/daw/atelier.ny -- Atelier.nydaw
+NY_DAW_TRACK=2 NY_DAW_VIEW=synth NY_DAW_GRAPH=grid build/release/ny-full --run=jit core/os/render/viewer/daw/app.ny -- Atelier.nydaw
+build/release/ny-full --run=jit core/os/render/viewer/daw/app.ny -- --render Atelier.wav Atelier.nydaw
+```
 
 Try **Fifth horizon**, **Glass mallet**, **Folded reed** or **Slow orbit** in **Presets** to hear layering, ring modulation, folding or grains. The 20 factory voices use built-in sources. A saved preset can include sample references. Older projects open with oscillator B off.
 
@@ -482,7 +525,7 @@ Open **Instrument → Panel → FX** and choose Track, Per voice or Delay send. 
 For a reproducible view, set `NY_DAW_TRACK=1` through `6` and start the demo with `NY_DAW_VIEW=arrange`, `session`, `piano`, `tracker`, `steps`, `instrument`, `envelope`, `motion`, `fx`, `mixer` or `generate`.
 
 ```sh
-NY_DAW_VIEW=fx NY_DAW_TRACK=3 build/release/ny-full --run=jit etc/labs/daw.ny -- --demo --no-startup-sound
+NY_DAW_VIEW=fx NY_DAW_TRACK=3 build/release/ny-full --run=jit core/os/render/viewer/daw/app.ny -- --demo --no-startup-sound
 ```
 
 Use **Ctrl+O** to browse projects and samples. **Ctrl+L** edits the path, **Ctrl+F** focuses the filter, and **Alt+Left** returns to the previous folder. Drop a sample on a track or use Load selected. The project references local sample files by absolute path. **Ctrl+S** saves, **Ctrl+Z** undoes and **Ctrl+Y** redoes. Save changes before switching songs. The default name is `Untitled.nydaw`. The app refuses to overwrite an unopened project.
@@ -497,132 +540,17 @@ In the mixer, use **Sidechain** to choose a separate detector input for a compre
 
 **Ctrl+E** renders using the Export settings. Choose 44.1, 48 or 96 kHz, a tail up to 10 seconds, optional peak normalization and TPDF dither. WAV uses the native writer. FLAC and Ogg Vorbis need libsndfile. Separate stems render each track in isolation through its own send and the shared mix processing. Nonlinear master effects and per-file normalization can change the sum of those stems.
 
-## Models and the native museum
+## Magnifier application
 
-Drop a local GLB or glTF onto Studio to open it. Studio uses the first supported
-model in a selection. Drop a folder to browse it in Files. Ctrl+O opens the same
-panel. Use Alt+Left to return to the previous folder.
+Standalone application policy stays with its entrypoint. [`etc/labs/zoomer.ny`](../../labs/zoomer.ny) owns the magnifier's configuration, screenshot-tool choices, image and texture lifetime, blur, camera and picker. It calls the shared image decoder and rendering APIs directly. Run `ny etc/labs/zoomer.ny -- --help` for its options, or add `--pattern --windowed` to inspect the synthetic desktop without taking a screenshot.
 
-**Alt+1** through **Alt+7** focus Scene, View, Render, Cam, Phys, Pose and Mesh in the Studio inspector. A narrow inspector shows a section picker in place of the tab row. Close any popup or the terminal before using these shortcuts.
+## Boot artwork
 
-The bundled models live directly under [`etc/assets/models/`](../../../etc/assets/models/). The [`models/tests/`](../../../etc/assets/models/tests/) subdirectory is reserved for importer regression cases, including the minimal [`triangle.gltf`](../../../etc/assets/models/tests/triangle.gltf) engine replay fixture.
-
-The [Nytrix museum module](../../../core/os/render/viewer/museum/) builds the island in memory. Open it with `--engine --museum`. The park runs without Blender or a saved Museum GLB. Use `museum tests` in the engine console for isolated import and stress previews. OpenGL with `--studio` supports directional shadows. Vulkan offers cascades, screen-space occlusion and indirect lighting.
-
-Run the viewer from the repository root with `--run=jit`:
-
-```bash
-build/release/ny-full --run=jit --no-progress etc/labs/editor.ny -- --engine -vk --studio --museum --camera "Museum / East concourse"
-build/release/ny-full --run=jit --no-progress etc/labs/editor.ny -- --engine -vk --studio --museum --camera 41 --pose
-build/release/ny-full --run=jit --no-progress etc/labs/editor.ny -- --engine -vk --studio load etc/assets/models/Suzanne.glb
-```
-
-For headless GPU FPS profiling of the museum (Vulkan offscreen hardware rendering without a display server):
-
-```bash
-env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
-  NY_UI_BACKEND=none NY_UI_HEADLESS=1 NY_UI_HEADLESS_GUI=1 NY_UI_OFFSCREEN_CAPTURE=1 \
-  NYTRIX_VK_ALLOW_HEADLESS=1 NY_UI_RENDER_FALLBACK=0 NY_UI_FULLSCREEN=0 \
-  NY_UI_WIDTH=1600 NY_UI_HEIGHT=900 NY_UI_WINDOW_W=1600 NY_UI_WINDOW_H=900 \
-  NY_UI_FPS_LOG=1 NY_UI_STATS=1 \
-  build/release/ny-full --run=jit --no-progress etc/labs/editor.ny -- --engine -vk --museum --ms-profile --timeout 4
-```
-
-Open the editor with **F1** and the performance HUD with **F3**. Press **F10** to open the Studio menu bar. Left and Right switch headings, Up and Down select enabled commands, Enter accepts and Escape closes the current menu. The standalone text editor uses **Shift+F10** for the context menu. To edit an XYZ component, double-click or press Enter, type a number and press Enter again. Invalid and out-of-range values keep the previous transform and stay selected for correction.
-
-On Vulkan, use **Render → Ambient occlusion** or **Render → Indirect light** to inspect contact and diffuse bounce separately. The matching command line options are `--shading ao` and `--shading gi`. In **View → Lighting and shading**, adjust the sampling radius and bounce independently of reflections. These effects use the visible perspective depth buffer. Surfaces outside the viewport cannot contribute.
-
-The Camera tab lists 85 views. Select a clip to recall its camera. The island has 14 animation clips. For live contacts, start at camera 54 and run `physics step 120`.
-
-| Saved camera | What to check |
-| --- | --- |
-| Motion Lab | Inspect the mannequin’s shoulder rotation and foot contact. |
-| Museum / Silhouette | Inspect the vessel contour against the backdrop. |
-| Orrery | Watch the moon follow the moving planet. |
-| Cascade | Scrub the tiles as they tip around their hinges. |
-| Hill climb and Ridge outlook | Walk up all three grades and descend along the same route. |
-| 78–81 | Compare morph weights, primitives, nested skin instances and visibility. |
-| 82–85 | Check shadow spacing, oblique exhibit lighting, the bronze sculpture and concrete joint scale. |
-
-In the Pose tab, click a joint and drag its ring. **R** starts rotation and **X**, **Y**, **Z** set the local axis. **Esc** cancels. The same keymap is always active: **G/R/S** directly transform the selected scene root, **W/E/T** choose its gizmo, and **Shift+Tab** toggles snapping. Middle drag pans; Alt+left or Alt+middle drag orbits. Hold the right button to fly, and release to resume normal editing.
-
-### Native Museum
-
-Engine also generates its own Museum island natively, with no Prism file. These commands open Engine with it. Code mode, an explicit model and an intentionally empty viewport (`--empty`) keep their own startup paths.
-
-```sh
-build/release/ny-full --run=jit --no-progress etc/labs/editor.ny -- --engine -vk
-build/release/ny-full --run=jit --no-progress etc/labs/editor.ny -- --engine -gl --museum --studio --camera 41
-build/release/ny-full --run=jit --no-progress etc/labs/editor.ny -- --engine -vk --museum-chamber --physics "step 120"
-```
-
-The Engine terminal accepts `museum`, `museum motion`, `museum chamber` and `museum servo`. Only Motion appears in the park. Servo stays isolated for the legacy rig tests. The scene uses metres and Y up. Camera numbers are one-based.
-
-| Views | What to inspect |
-| --- | --- |
-| 1–4 | Overview, promenade, east concourse and material wall |
-| 5–12 | Avocado, Bunny, Cow, Dragon, Duck, Milky, Suzanne and Teapot |
-| 13–30 | Six wings with two detail views each, from surface response to interpolation |
-| 31–42 | Nested orbits, bronze arcs, rebound, ramps, arrival and Motion |
-| 43–53 | Nonuniform transforms, UVs, thickness, lobes, radiance, tessellation, cascade, dynamics and park walk |
-| 54–61 | Contact fixtures, stairs, colour chart, library, skylight, convex and concave shapes, hill and outlook |
-| 62–69 | Relief normals, shell, carbon fibre, dense and sparse morphs, lamp, channel pairs, helmet and sampler wrapping |
-| 70–74 | Orthographic transfer chart, thickness atlas, infinite perspective transmission archive, animated UV pointer and point emitters |
-| 75–78 | Seven primitive modes, banded bronze Armadillo, Lantern and paired sampling controls |
-| 79–82 | Twelve morph targets, two primitives, nested skin instances and animated visibility |
-
-There are 14 clips. In the web viewer, selecting one recalls its camera. At 43, compare the nonuniformly scaled top row with the baked inverse-transpose normals below. At 44 the colour and normal maps use separate UV sets. The five columns at 67 isolate occlusion, roughness, metallic, specular and normal map inputs. At 73 the right panel animates UV offset, tint and roughness while a light and the emissive strip pulse; the left panel stays fixed.
-
-The dynamics clip uses sampled trajectories for scrubbing. It covers both friction sliders, three rebounds, the convex and concave contacts, and ten delayed edge pivots. For live collisions, try `physics step 120` at 54 or `physics ragdoll` in the chamber. `physics bvh` and `physics colliders` show the world used for collision queries. The physics world is built on demand.
-
-Use `museum tests` for the individual import and stress previews, for example `load museum:probe/morph-targets-12` and `load museum:stress/Hierarchy-depth-384`. The two text glTF cases for data and relative URIs run in the file suite. Required extension probes can deliberately exercise an unsupported decoder. The stress scenes are optional and allocate substantially more memory than a normal bookmark.
-
-**Edit and build.** The sources live in [`core/os/render/viewer/museum/`](../../../core/os/render/viewer/museum/).
-
-- `design.ny` builds the editable recipe. Change `spacing`, `aisle`, `pedestal_height` and `exhibit_size` through the options passed to `author.create`. Keep camera and node names stable because tests, animation and scene selection refer to them.
-- `landscape.ny` builds the limestone contour rings. `prototype.ny` projects the six original Prism PNGs in metres and shares images between tints. Positive and negative UV coordinates both repeat. Collision positions stay in the original coordinate frame.
-- `labs.ny`, `collection.ny`, `comparators.ny`, `kinetics.ny` and `studies.ny` author the gallery studies. `chamber.ny` shares the old physics fixtures between the workshop and the isolated chamber.
-- `author.ny` assembles geometry and the eight source models. `session.ny` registers transient GLB bytes for the normal loader. [`etc/labs/demos/museum.ny`](../../../etc/labs/demos/museum.ny) sends the same data to stdout for tools that consume a binary stream.
-- The port draws on Prism revision `b48a466d70df93e2d6de913664291681321597c9` and reinterprets the historical studies with native geometry. Camera order and animation clips differ from the archive.
-
-**Regression checks.** One native runner, [`museum.ny`](../../../etc/labs/tests/bench/graphics/museum.ny), covers both the probe suite and the visual captures.
-
-```sh
-# Probes: compiles and runs the embedded Ny probes at O0 and O2 in throw-away profiles.
-build/release/ny-full --run=jit --no-progress etc/labs/tests/bench/graphics/museum.ny -- suite --throughput --jobs 2
-build/release/ny-full --run=jit --no-progress etc/labs/tests/bench/graphics/museum.ny -- suite --only museum-native museum-island museum-replay
-```
-
-Add `--engine` for the wider Engine set. Results and case logs go under `build/museum-tests`. The island probe steps an isolated ragdoll world, verifies the original world remains unchanged, checks contact pairs, traverses the island and climbs and descends the graded path.
-
-With a compiled editor and an isolated X11 display, capture and check the views. Put the binary and output directory first. Split the captures with `--cameras` if needed.
-
-```sh
-build/release/ny-full --run=jit --no-progress etc/labs/tests/bench/graphics/museum.ny -- views build/editor build/views-vk --backend vk --extras --diagnostics
-build/release/ny-full --run=jit --no-progress etc/labs/tests/bench/graphics/museum.ny -- views build/editor build/views-gl --backend gl --cameras 2 14 26 38 41 43 44 54 67 70 73 74 75 76 77 78 79 80 81 82 --extras --compare build/views-vk
-```
-
-Linux compatibility OpenGL loads `etc/assets/shaders/compat.vert.glsl` and `compat.frag.glsl` from the asset tree. It uses the fitted scene lights, normal and occlusion maps, material factors and an approximate sky response. The GI view isolates ambient lighting. Vulkan adds screen-space GI, shadows and more complete transmission. The visual run checks for repeated frames, missing detail geometry and the three colour pairs at 78, and writes `contact.png` for reviewing framing and shading differences.
-
-### Bundled model provenance
-
-The bundled model catalog combines original work with third-party assets. Review the upstream terms before redistributing the individual models. The Cow source table gives no clear license. Optional Prism assets have their own project provenance and are not included here.
-
-| File | Source and credits |
-| --- | --- |
-| [Avocado](../../../etc/assets/models/Avocado.glb) | Microsoft (Public) · CC0-1.0 · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/Avocado/LICENSE.md) |
-| [Bunny](../../../etc/assets/models/Bunny.glb) | [Stanford Computer Graphics Laboratory](https://graphics.stanford.edu/data/3Dscanrep/) |
-| [Cow](../../../etc/assets/models/Cow.glb) | [Viewpoint Animation Engineering / Sun Microsystems, via Alec Jacobson](https://github.com/alecjacobson/common-3d-test-models) |
-| [Dragon](../../../etc/assets/models/Dragon.glb) | Stanford University Computer Graphics Laboratory · LicenseRef-Stanford-Graphics, Morgan McGuire's Computer Graphics Archive (Morgan McGuire) · LicenseRef-Stanford-Graphics, Adobe (Public) · CC0-1.0 · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/DragonAttenuation/LICENSE.md) |
-| [Duck](../../../etc/assets/models/Duck.glb) | Sony · SCEA · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/Duck/LICENSE.md) |
-| [Milky](../../../etc/assets/models/Milky.glb) | [Keenan Crane](https://www.cs.cmu.edu/~kmcrane/Projects/ModelRepository/), CC0 |
-| [Suzanne](../../../etc/assets/models/Suzanne.glb) | Blender Suzanne mesh |
-| [Teapot](../../../etc/assets/models/Teapot.glb) | [Martin Newell, University of Utah, 1975](https://graphics.cs.utah.edu/teapot/) |
+The editor shows a short, skippable boot animation using the viewer boot library. Set `NY_EDITOR_BOOT=0` to disable it. Its logo is shared with the documentation portal: the canonical image assets are [`logo.svg`](../../assets/images/logo.svg) and [`logo.png`](../../assets/images/logo.png) under `etc/assets/images/`. Input is available in the sidebar and command palette.
 
 Next:
 
+- [Rendering](rendering.md) — edit scenes and use player, world and diagnostic APIs.
 - [Browser](browser.md) — use the browser rendering route.
 - [Networking](networking.md) — inspect network and host APIs.
 - [Performance](performance.md) — measure frame cost.
-
-The editor shows a short, skippable boot animation using the viewer boot library. Set `NY_EDITOR_BOOT=0` to disable it. Its logo is shared with the documentation portal: the canonical image assets are [`logo.svg`](../../../etc/assets/images/logo.svg) and [`logo.png`](../../../etc/assets/images/logo.png) under `etc/assets/images/`. Input is available in the sidebar and command palette.

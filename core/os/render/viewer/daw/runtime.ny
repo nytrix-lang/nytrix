@@ -82,7 +82,7 @@ fn _initial_workspace(dict s) {
    def list panels=["sound","rack","plugins","project"]
    for i in range(panels.len) { if panel==panels[i] { s["inspector_page"]=i } }
    def str graph=common.env_lower("NY_DAW_GRAPH")
-   def list graphs=["signal","modulation","routing","rack"]
+   def list graphs=["signal","modulation","routing","rack","grid"]
    for i in range(graphs.len) { if graph==graphs[i] { s["synth_graph"]=i } }
    def str node=common.env_trim("NY_DAW_NODE")
    if node!="" { s["synth_node"]=node }
@@ -228,7 +228,7 @@ fn run(list args) int {
    def export=command=="--render" || stems
    if command=="--help" || command=="-h" {
       print("Nytrix Studio DAW")
-      print("Usage: ny etc/labs/daw.ny -- [OPTIONS]")
+      print("Usage: ny core/os/render/viewer/daw/app.ny -- [OPTIONS]")
       print("Launches the standalone DAW; no Editor window is required.")
       print("daw [song.nydaw]    or    daw --render|--stems mix.wav|.flac|.ogg [song.nydaw]")
       print("daw --demo    Open an editable six-track example without writing any files.")
@@ -241,7 +241,7 @@ fn run(list args) int {
       print("  --gl / --vk / --mock select the renderer; -v / -vv enable diagnostics.")
       print("  Ctrl +/- and Ctrl 0 change or reset the shared Studio UI zoom (NY_UI_SCALE).")
       print("NY_DAW_VIEW=arrange|session|notes|steps|tracker|instrument|envelope|motion|fx|mixer|generate|panel; NY_DAW_TRACK=1..6")
-      print("NY_DAW_PANEL=sound|rack|plugins|project; NY_DAW_GRAPH=signal|modulation|routing|rack")
+      print("NY_DAW_PANEL=sound|rack|plugins|project; NY_DAW_GRAPH=signal|modulation|routing|rack|grid")
       print("NY_DAW_NODE and NY_DAW_STRIP select the initial graph node and insert strip.")
       print("daw --scan-plugins [--retry] [--metadata] [CLAP files, VST3 bundles or directories]")
       print("  --metadata and --retry also accept the same paths directly.")

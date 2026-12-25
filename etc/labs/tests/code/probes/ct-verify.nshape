@@ -35,6 +35,19 @@ fn ct_mask_select(int a, int b, int flag) int {
    (a & m) | (b & (m ^ (-1)))
 }
 
+@verified @constant_time
+fn ct_buffer_sized_by_public_length(list<int> input) int {
+   def copy=list(input.len)
+   __list_set_len(copy,input.len)
+   copy.len
+}
+
+@verified @constant_time
+fn ct_wipe_secret_buffer(list<int> input) int {
+   rt_secure_zero_raw(input,input.len*8)
+   input[0]
+}
+
 @fuzz_target(grammar="tls13_record", corpus="tls13")
 fn ct_dummy_target(int x) int { x ^ 1 }
 
@@ -43,6 +56,10 @@ assert_eq(ct_eq_words(42, 43), 0, "ct_eq unequal")
 assert_eq(ct_xor_loop([1, 2, 3, 4], [1, 2, 3, 4]), 0, "ct_xor_loop zero")
 assert_eq(ct_mask_select(11, 22, 1), 11, "ct_mask_select true")
 assert_eq(ct_mask_select(11, 22, 0), 22, "ct_mask_select false")
+assert_eq(ct_buffer_sized_by_public_length([1,2,3]),3,
+   "constant-time buffer allocation may use public typed-buffer length")
+assert_eq(ct_wipe_secret_buffer([7,8,9]),0,
+   "constant-time secret-buffer wipe uses public byte length")
 assert_eq(ct_dummy_target(5), 4, "@fuzz_target callable")
 
 mut ny_bin = to_str(env("NYTRIX_NY_BIN"))
@@ -53,7 +70,9 @@ def bad_cases = [
    "\n@constant_time fn bad_br(int a, int b) int {\n  if a < b { return 1 }\n  0\n}\nprint(bad_br(1, 2))",
    "\n@constant_time fn bad_idx(list<int> t, int s) int {\n  t[s]\n}\nprint(bad_idx([1, 2, 3, 4], 1))",
    "\n@constant_time fn bad_div(int a, int b) int {\n  a / b\n}\nprint(bad_div(9, 3))",
-   "\n@constant_time fn bad_call(int a) int {\n  print(a)\n  0\n}\nprint(bad_call(1))"
+   "\n@constant_time fn bad_call(int a) int {\n  print(a)\n  0\n}\nprint(bad_call(1))",
+   "\n@constant_time fn bad_secret_sized_alloc(int n) int {\n  def b=list(n)\n  b.len\n}\nprint(bad_secret_sized_alloc(3))",
+   "\n@constant_time fn bad_secret_sized_wipe(list<int> b, int n) int {\n  rt_secure_zero_raw(b,n)\n  0\n}\nprint(bad_secret_sized_wipe([1],1))"
 ]
 
 mut i = 0

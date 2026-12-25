@@ -8,9 +8,13 @@ shape mix_loop {
   source ny <<'NY'
 use core
 use core.math.parse.img as img
+use core.os (file_write,file_remove,temp_dir,pid)
+use core.os.render.viewer.texture.prototype as grid
 fn main(){
-   def path = "etc/assets/images/prototype/prototype_grid_light_small_text.png"
+   def path = temp_dir()+"/ny-image-mix-"+to_str(pid())+".png"
+   assert(is_ok(file_write(path,grid.encode("light_small_text"))),"write generated PNG fixture")
    assert(img.load(path), "decode " + path)
+   _=file_remove(path)
    print("decoded " + path)
    0
 }

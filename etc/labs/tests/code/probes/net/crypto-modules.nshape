@@ -11,10 +11,10 @@ use core
 use core.math.cipher.block.mode.gcm (gcm_encrypt, gcm_decrypt, v_aes_gcm_encrypt, v_aes_gcm_decrypt)
 use core.math.cipher.symmetric.poly1305 (v_chacha20_poly1305_encrypt, v_chacha20_poly1305_decrypt)
 use core.math.public_key.ecc.montgomery (v_x25519_public_key, v_x25519_shared_secret)
-use core.math.public_key.ecc.ecdsa (v_ecdsa_p256_public_key, v_ecdsa_p256_sign_rfc6979, v_ecdsa_p256_verify, ecdsa_parse_der_signature, ecdsa_verify_sec1)
+use core.math.public_key.ecc.ecdsa (v_ecdsa_p256_public_key, v_ecdsa_p256_sign_rfc6979, v_ecdsa_p256_verify, ecdsa_parse_der_signature, ecdsa_sec1_decode_point, ecdsa_verify_sec1)
 use core.math.public_key.ecc.edwards (v_ed25519_public_key, v_ed25519_sign, v_ed25519_verify)
 use core.math.hash.hkdf (v_hkdf_extract, v_hkdf_expand, v_hkdf_expand_label)
-use core.math.hash (sha256, sha384_bytes, sha512_bytes, sha256_hmac, sha384_hmac, sha512_hmac)
+use core.math.hash (sha256, sha384_bytes, sha512_bytes, sha256_hmac, sha384_hmac, sha512_hmac, _sha512_hmac_fixed)
 use core.math.bin (bytes_to_long)
 use core.math.public_key.rsa.pss (rsa_pss_verify, v_rsa_pss_verify)
 use core.math.public_key.rsa.pkcs1_v15 (rsa_pkcs1_v15_sign, rsa_pkcs1_v15_verify, emsa_pkcs1_v15_encode)
@@ -176,9 +176,17 @@ assert(!v_ecdsa_p256_verify(sha256("tampered".to_bytes()), rfc_ecdsa_r, rfc_ecds
 def p256_n = bytes_to_long("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551".unhex())
 assert(!v_ecdsa_p256_verify(rfc_ecdsa_hash, 0, rfc_ecdsa_s, rfc_ecdsa_pub), "ECDSA rejects r=0")
 assert(!v_ecdsa_p256_verify(rfc_ecdsa_hash, rfc_ecdsa_r, p256_n, rfc_ecdsa_pub), "ECDSA rejects s=n")
+mut oversized_sec1=list(134)
+__list_set_len(oversized_sec1,134)
+assert(ecdsa_sec1_decode_point(oversized_sec1,"p521").len==0,
+   "SEC1 P-521 decoder rejects oversized points before conversion")
 assert(ecdsa_parse_der_signature([48,7,2,2,0,1,2,1,1]).len==0, "ECDSA rejects redundant positive DER padding")
 assert(ecdsa_parse_der_signature([48,6,2,1,128,2,1,1]).len==0, "ECDSA rejects negative DER INTEGER")
 assert(ecdsa_parse_der_signature([48,6,2,1,1,2,1,1,0]).len==0, "ECDSA rejects trailing DER bytes")
+mut oversized_ecdsa_der=list(142)
+__list_set_len(oversized_ecdsa_der,142)
+assert(ecdsa_parse_der_signature(oversized_ecdsa_der).len==0,
+   "ECDSA rejects oversized DER before converting attacker input")
 
 ;; Wycheproof ecdsa_secp256r1_sha256_test.json tcId 1 (valid) and tcId 6
 ;; (invalid: the positive s integer omits its required leading zero octet).
@@ -303,6 +311,15 @@ assert_eq(sha384_hmac(rfc4231_key, "Hi There".to_bytes()),
 assert_eq(sha512_hmac(rfc4231_key, "Hi There".to_bytes()),
    "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854".unhex(),
    "RFC 4231 HMAC-SHA-512 case 1")
+assert_eq(_sha512_hmac_fixed(rfc4231_key,"Hi There".to_bytes()),
+   "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854".unhex(),
+   "fixed-buffer RFC 4231 HMAC-SHA-512 case 1")
+mut oversized_hmac_key=list(129)
+__list_set_len(oversized_hmac_key,129)
+mut oversized_hmac_data=list(16385)
+__list_set_len(oversized_hmac_data,16385)
+assert(_sha512_hmac_fixed(oversized_hmac_key,[])==[] && _sha512_hmac_fixed([],oversized_hmac_data)==[],
+   "fixed-buffer HMAC-SHA-512 rejects oversized inputs")
 
 ;; RFC 5869 §A.2 (SHA-256, longer inputs and maximum test-case output).
 def rfc5869_ikm2="000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f".unhex()

@@ -1,10 +1,11 @@
 ;; A query is a reusable f64 scratch buffer, one per thread. Slots 0..5
 ;; hold swept bounds, 6..11 hit output, 12..22 motion, 23..30 SAT scratch.
-module core.math.physics.trace(recover, query, fraction, normal, owner, start_solid, position, ray, sphere, capsule, box, slide, walk)
+module core.math.physics.trace(recover, query, gather, sphere_in, fraction, normal, owner, start_solid, position, ray, sphere, capsule, box, slide, walk)
 use core
 use core.math (sqrt)
 use core.tbuf (f64buf_new)
 use core.math.physics.bvh (read_f, write_f, low, high, BVH_ROOT, stride, triangle, face, overlap)
+use core.math.physics.bvh as trees
 use core.math.physics.narrowphase (round_face, box_face, closest)
 
 fn query() ptr { f64buf_new(38) }
@@ -30,7 +31,13 @@ fn _cast(ptr q,ptr tree,f64 x,f64 y,f64 z,f64 dx,f64 dy,f64 dz,
    write_f(q,15,dx) write_f(q,16,dy) write_f(q,17,dz)
    write_f(q,18,r) write_f(q,19,h)
    write_f(q,20,ex) write_f(q,21,ey) write_f(q,22,ez)
-   if !tree || read_f(tree,2)==0.0 { return false }
+   mut ptr at=tree
+   while at { _scan(q,at,r) at=trees.attachment(at) }
+   fraction(q)<1.0
+}
+
+fn _scan(ptr q,ptr tree,f64 r) {
+   if !tree || read_f(tree,2)==0.0 { return }
    mut node=BVH_ROOT
    def end=int(read_f(tree,BVH_ROOT+8))
    while node<end {
@@ -47,10 +54,68 @@ fn _cast(ptr q,ptr tree,f64 x,f64 y,f64 z,f64 dx,f64 dy,f64 dz,
          node+=stride
       } else {
          def skip=int(read_f(tree,node+8))
-         if skip<=node { return false }
+         if skip<=node { return }
          node=skip
       }
    }
+}
+
+fn gather(ptr q,ptr tree,f64 x,f64 y,f64 z,f64 dx,f64 dy,f64 dz,f64 r,ptr out,int cap) int {
+   "Write to out (int32 each) the leaves overlapping the box swept by a sphere of radius r, in walk order. Return the count, or -1 when more than cap."
+   ;; Only the base tree's leaves are gathered (offsets are local to it).
+   ;; sphere_in walks every attached tree in full afterwards, in the same
+   ;; order as a full cast, so attachments no longer force the slow path.
+   write_f(q,0,x+low(dx,0.0)-r) write_f(q,3,x+high(dx,0.0)+r)
+   write_f(q,1,y+low(dy,0.0)-r) write_f(q,4,y+high(dy,0.0)+r)
+   write_f(q,2,z+low(dz,0.0)-r) write_f(q,5,z+high(dz,0.0)+r)
+   if !tree || read_f(tree,2)==0.0 { return 0 }
+   mut int n=0
+   mut node=BVH_ROOT
+   def end=int(read_f(tree,BVH_ROOT+8))
+   while node<end {
+      if overlap(q,0,tree,node) {
+         if int(read_f(tree,node+7))>0 {
+            if n>=cap { return -1 }
+            store32(out,node,n*4)
+            n+=1
+         }
+         node+=stride
+      } else {
+         def skip=int(read_f(tree,node+8))
+         if skip<=node { return n }
+         node=skip
+      }
+   }
+   n
+}
+
+fn sphere_in(ptr q,ptr tree,ptr leaves,int count,f64 x,f64 y,f64 z,f64 dx,f64 dy,f64 dz,f64 r) bool {
+   "sphere over only the leaves from gather. When the gather box holds this cast's box, the leaves tested and their order match a full walk, so the result is the same."
+   write_f(q,0,x+low(dx,0.0)-r) write_f(q,3,x+high(dx,0.0)+r)
+   write_f(q,1,y+low(dy,0.0)-r) write_f(q,4,y+high(dy,0.0)+r)
+   write_f(q,2,z+low(dz,0.0)-r) write_f(q,5,z+high(dz,0.0)+r)
+   write_f(q,6,1.0) write_f(q,10,0.0) write_f(q,11,-1.0)
+   write_f(q,7,0.0) write_f(q,8,0.0) write_f(q,9,0.0)
+   write_f(q,12,x) write_f(q,13,y) write_f(q,14,z)
+   write_f(q,15,dx) write_f(q,16,dy) write_f(q,17,dz)
+   write_f(q,18,r) write_f(q,19,0.0)
+   write_f(q,20,r) write_f(q,21,r) write_f(q,22,r)
+   if !tree { return false }
+   mut int i=0
+   while i<count {
+      def int node=load32(leaves,i*4)
+      if overlap(q,0,tree,node) {
+         mut k=face(tree,int(read_f(tree,node+6)))
+         def stop=k+int(read_f(tree,node+7))*triangle
+         while k<stop {
+            round_face(q,tree,k)
+            k+=triangle
+         }
+      }
+      i+=1
+   }
+   mut ptr at=trees.attachment(tree)
+   while at { _scan(q,at,r) at=trees.attachment(at) }
    fraction(q)<1.0
 }
 
@@ -117,28 +182,32 @@ fn recover(ptr q,ptr tree,f64 x,f64 y,f64 z,f64 r) bool {
    "Deepest sphere contact for correcting residual joint projection overlap."
    write_f(q,0,x-r) write_f(q,1,y-r) write_f(q,2,z-r)
    write_f(q,3,x+r) write_f(q,4,y+r) write_f(q,5,z+r)
-   mut node=BVH_ROOT
-   def end=int(read_f(tree,BVH_ROOT+8))
    mut best=r*r
-   while node<end {
-      if overlap(q,0,tree,node) {
-         mut k=face(tree,int(read_f(tree,node+6)))
-         def stop=k+int(read_f(tree,node+7))*triangle
-         while k<stop {
-            def d=closest(q,x,y,z,read_f(tree,k),read_f(tree,k+1),read_f(tree,k+2),
-               read_f(tree,k+3),read_f(tree,k+4),read_f(tree,k+5),read_f(tree,k+6),read_f(tree,k+7),read_f(tree,k+8))
-            if d<best && d>1e-20 {
-               best=d
-               memcpy(q+56,q+224,24)
+   mut ptr at=tree
+   while at {
+      mut node=BVH_ROOT
+      def end=read_f(at,2)>0.0 ? int(read_f(at,BVH_ROOT+8)) : BVH_ROOT
+      while node<end {
+         if overlap(q,0,at,node) {
+            mut k=face(at,int(read_f(at,node+6)))
+            def stop=k+int(read_f(at,node+7))*triangle
+            while k<stop {
+               def d=closest(q,x,y,z,read_f(at,k),read_f(at,k+1),read_f(at,k+2),
+                  read_f(at,k+3),read_f(at,k+4),read_f(at,k+5),read_f(at,k+6),read_f(at,k+7),read_f(at,k+8))
+               if d<best && d>1e-20 {
+                  best=d
+                  memcpy(q+56,q+224,24)
+               }
+               k+=triangle
             }
-            k+=triangle
+            node+=stride
+         } else {
+            def skip=int(read_f(at,node+8))
+            if skip<=node { break }
+            node=skip
          }
-         node+=stride
-      } else {
-         def skip=int(read_f(tree,node+8))
-         if skip<=node { return false }
-         node=skip
       }
+      at=trees.attachment(at)
    }
    if best>=r*r { return false }
    def dist=sqrt(best)

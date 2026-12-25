@@ -115,7 +115,7 @@ fn _studio_index(int tab) int {
    if tab>=0 && tab<=2 { return 2 }
    if tab==7 { return 3 }
    if tab==5 { return 4 }
-   if tab==8 { return 5 }
+   if tab==8 { return 2 }
    -1
 }
 
@@ -133,20 +133,21 @@ fn _studio_nav(dict s,f64 width,f64 scale) {
    def int selected=_studio_index(tab)
    if tab>=0 && tab<=2 { s["note_workspace"]=tab }
    ;; Full words at ordinary desktop sizes, two short rows at narrow widths.
-   if width<560.0*scale {
+   if width<330.0*scale {
       def int a=gui.tab_strip("studioViewTop",["Arrange","Session","Notes"],selected<3 ? selected : -1,0.0,25.0*scale)
-      def int b=gui.tab_strip("studioViewBottom",["Instrument","Mixer","Generate"],selected>=3 && a<0 ? selected-3 : -1,0.0,25.0*scale)
+      def int b=gui.tab_strip("studioViewBottom",["Instrument","Mixer"],selected>=3 && a<0 ? selected-3 : -1,0.0,25.0*scale)
       def int choice=b>=0 ? b+3 : a
       if choice>=0 && choice!=selected { _studio_select(s,choice) }
    } else {
-      def int choice=gui.tab_strip("studioView",["Arrangement","Session","Notes","Instrument","Mixer","Generate"],selected,0.0,28.0*scale)
+      def list labels=width<560.0*scale ? ["Song","Live","Notes","Synth","Mix"] : ["Arrangement","Session","Notes","Instrument","Mixer"]
+      def int choice=gui.tab_strip("studioView",labels,selected,0.0,28.0*scale)
       if choice>=0 && choice!=selected { _studio_select(s,choice) }
    }
 }
 
 fn _studio_nav_height(f64 width,f64 scale) f64 {
    def f64 inner=max(1.0,width-2.0*gui._pad())
-   def f64 rows=inner<560.0*scale ? 50.0*scale+gui._gap() : 28.0*scale
+   def f64 rows=inner<330.0*scale ? 50.0*scale+gui._gap() : 28.0*scale
    rows+2.0*gui._pad()+gui._gap()
 }
 
@@ -588,11 +589,12 @@ fn _editor_context(dict s,f64 scale) {
       mut int current=2
       if int(s["tab"])==1 { current=0 }
       elif int(s["tab"])==0 { current=1 }
-      def int mode=gui.tab_strip("noteMode",["Piano","Steps","Tracker"],current)
+      def int mode=gui.tab_strip("noteMode",["Piano","Steps","Tracker","Generate"],current)
       if mode!=current {
          if mode==0 { _select_view(s,1) }
          elif mode==1 { _select_view(s,0) }
          elif mode==2 { _select_view(s,2) }
+         elif mode==3 { _select_view(s,8) }
       }
       return
    }
@@ -617,11 +619,12 @@ fn _editor_context(dict s,f64 scale) {
       mut int current=2
       if int(s["tab"])==1 { current=0 }
       elif int(s["tab"])==0 { current=1 }
-      def int mode=gui.tab_strip("noteMode",["Piano","Steps","Tracker"],current)
+      def int mode=gui.tab_strip("noteMode",["Piano","Steps","Tracker","Generate"],current)
       if mode!=current {
          if mode==0 { _select_view(s,1) }
          elif mode==1 { _select_view(s,0) }
          elif mode==2 { _select_view(s,2) }
+         elif mode==3 { _select_view(s,8) }
       }
    }
 }

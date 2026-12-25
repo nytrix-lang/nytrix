@@ -6,7 +6,250 @@ Expanded release notes cover the underlying engineering and correctness work.
 Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Performance figures are recorded release measurements, not fresh benchmarks.
 
+## [0.13.0] - 2026-12-24
+
+- **Museum and construction:** explore redesigned halls and training areas, with
+  two tabletop exhibits where blocks can be placed, broken and rebuilt.
+- **World appearance:** clearer water, refined terrain, fuller vegetation and
+  improved shadows give the island more natural detail.
+- **Player movement:** swimming, flight, climbing and equipment handling share
+  more consistent character poses and keyboard or controller behaviour.
+- **Program reliability:** native execution handles complex values, script
+  entrypoints and module boundaries more consistently.
+- **Decompiler:** added ARM32 support and cleaner recovered control flow make more
+  native programs readable.
+- **Performance:** scene loading, rendering and memory management have
+  improvements backed by recorded measurements.
+- **Tools and documentation:** applications, examples and guides have clearer
+  locations, updated workflows and more reliable links.
+
+<details>
+<summary>Details</summary>
+
+### Engine and games
+
+- The engine no longer imports Museum code. `engine/game.ny` is a hook registry
+  for scenes, world queries, play rules, world drawing, HUD, editor panel and
+  keypad; `museum/game.ny` registers the Museum, and `etc/labs/editor.ny` does
+  so by default. `etc/labs/demo/game.ny` runs the Museum as one game file and
+  `etc/labs/demo/beacons.ny` is a second, self-contained game built from its own
+  scene recipe (`author.create` accepts `options["recipe"]`).
+- The editor gains a Game section next to Scene (View > Game, Ctrl+5) that edits
+  the running game: player position, health, shield and checkpoint, credits, XP,
+  vault key and keypad code, time scale, doors, and traversal pieces with Go
+  buttons that move the player there.
+- `museum:pieces` builds the Museum with unmerged architecture for per-piece
+  editing; `museum:lab` is a near-empty debug floor with a grid, step blocks and
+  the full belt.
+
+### Museum and exhibits
+
+- The Museum and training halls sit 12.6 m under the meadow, entered by a ladder
+  through a bare 2 m hatch in the grass. The museum hall is one compact box with
+  rounded corners and an open plan: room lines are free-standing screens with
+  hanging name boards (`NY_MUSEUM_ROOMS=0` removes the dividers). A route grid on
+  a 2 m module reaches every exhibit group, and portals join the museum,
+  training hall and course hall in loops on one floor height.
+- The training areas include a proving ground, a parkour yard (wall-run
+  gauntlet, slope fan from 10 to 60 degrees, window jumps, slide lane,
+  switchback stairs with a balustrade, zipline and climbing poles), a firing range
+  with timed lane drills, a course hall with moving platforms and a lift that
+  answers calls, a Field Lab, and a locked vault opened with a key from a loot
+  crate. A keypad door takes a code found inside the vault.
+- River Crossing and Construction Yard are contextual construction exhibits:
+  aiming at one within reach lets the player break and place blocks, cycle five
+  materials and reset the exhibit. Unsupported pieces become rigid fragments
+  that can crumble on impact. Edits belong to the play session and are restored
+  on Stop.
+- Exhibit consoles change gravity, wind, friction, mass, bounce and time scale on
+  the live bodies; a shot or punch also presses a button. Exhibit bodies are
+  drawn from their physics state, and the walker pushes them by mass.
+- A simulation gallery shows procedural martial arts, an active ragdoll that
+  recovers from pushes and rises after a knock-down, physics melee, particles
+  and an SDF metaball morph. Gallery figures use a segmented capsule dummy.
+- Idle exhibits replay from a snapshot once every body has slept for 4 s.
+  Duck and Avocado are removed from the exhibits and assets.
+
+### World rendering
+
+- One terrain system covers the island and three swimmable neighbouring
+  islands with a camera-centred clipmap (1 m cells near the eye). Distant cells
+  draw trees, boulders and simplified far trees captured from the real
+  generator; collision tiles stream around the player.
+- Five tree species (broadleaf, birch, fir, palm and umbrella pine) have
+  branching skeletons, curved trunks, buttress roots, painted leaf clumps and
+  plate bark. Fallen logs, leaf litter, wildflower meadows, ground props and
+  gravel clearings fill the ground; the dense grass band reaches 80 m and distant
+  grass 320 m.
+- Island probe GI traces terrain-following irradiance probes through tree
+  crowns, terrain and sky, replacing painted sky fill and fake bounce
+  (`NY_MEADOW_GI=0` restores the painted lighting). The meadow samples the sun
+  shadow map, and buried halls drop the sun and its cascades.
+- The sea is a separate depth-tested transparent pass with depth absorption,
+  a refracted sky window from below, crossing swells, shoreline foam, darker deep
+  water, kelp and fish schools. A 30 km far plane removes the dark horizon strip.
+- A day and night cycle moves a limb-darkened sun and a phased moon textured
+  from NASA's LROC map (`NY_DAY`, `NY_DAY_HOUR`, `NY_DAY_MINUTES`).
+- Depth of field with autofocus is on in the Museum walk (`NY_UI_DOF=0` turns it
+  off). The game look (cascaded shadows, AO, bloom) is on by default on discrete
+  and virtual GPUs (`NY_GAME_LOOK=0` turns it off).
+- Hall lighting uses wall lamps plus downlights, a warm floor bounce and
+  bilinear surfel GI upsampling. Signs use extruded TrueType outlines.
+- Large static meshes get automatic LOD from `meshopt.simplify_sloppy`
+  (`NY_UI_LOD_PIXELS`, `NY_UI_NO_LOD=1`), and every view culls static GPU parts
+  against its own frustum.
+- Barrel blasts use a stylised cel-shaded explosion; glass panes and a
+  breakable wall shatter into radial fragments that settle on the floor.
+
+### Movement and animation
+
+- Movement adds dash (double-tap or pad L3), wall bounce, air flips, bunny hops,
+  curb step-ups, downhill slides that keep momentum, rope and pole climbing,
+  ladders, ziplines, swimming with a surface launch into flight, and a glider
+  with eased pitch, rocket boost, rolls and loops.
+- The worn wings power-up shows as a rim glow on the player instead of wing
+  membranes.
+- Procedural layers place feet on stair treads, rest a hand on stair rails,
+  keep elbows out of the torso, soften wrist bends, and pose prone, ladder,
+  wall-run and get-up limbs without crossing or sinking. In flight, first
+  person uses the same body pose as the third-person model.
+- The player rig is bound in a true T-pose. Weapon holds are solved from each
+  mesh at first use and cached; no finger bone ends inside a weapon.
+- The ragdoll has hinged elbows and elliptical hip and shoulder limits. Running
+  out of health leaves the body down for 3 s before respawning at the current
+  checkpoint.
+
+### Weapons and gameplay
+
+- The belt holds pistols, rifles, a shotgun and a katana.
+  Attachments cover Muzzle, Rail, Optic, Magazine and Stock mounts; utility
+  muzzles turn any gun into the Gravity, Gates, Grapple or Launcher tool. Rifles
+  offer their own stock positions, magazines change size on the gun, and
+  credits unlock attachments once.
+- Magnifying scopes zoom inside the lens while the rest of the view takes only
+  part of the power (`NY_SCOPE_LENS=0` restores the whole-view zoom).
+- Gameplay adds per-gun spread patterns and damage falloff, AP rounds through
+  walls, frag, stun and remote charges, quick and charged melee, explosive and
+  physics barrels, breakable crates, stacking props, sentries (fixed posts and
+  three-legged walkers), point capture, pickups and power-ups, checkpoints, XP
+  and credits, resupply, and a save file in `<config>/nytrix/museum-save.txt`
+  (`NY_SAVE=0` turns it off).
+- Gates (paired portals) work on walls, floors and ceilings and carry loose
+  boxes. The grapple is a rope pendulum that reels in, hooks items and has aim
+  assist.
+- The HUD has a compass, kill feed, damage numbers, weapon wheel, stamina and
+  shield, low-health warning, frame-rate counter, and an F3 card with System
+  and memory pages. Weapon icons are rasterised from the models at run time.
+- A pause menu offers options and key bindings for 18 keyboard actions and eight
+  pad buttons; HUD prompts follow remapped controls.
+- Gamepad support covers full play bindings, look tuning, rumble on every
+  backend, and DualSense adaptive triggers. Linux writes trigger reports to
+  hidraw; Windows and macOS send DualSense reports but have not been tested on
+  hardware.
+
+### Audio
+
+- `core/os/sound/spatial.ny` and `engine/world/acoustics.ny` add Steam
+  Audio-style spatial sound: three bands, interaural delay and head shadow, air
+  absorption, occlusion, per-band transmission and a room estimate from
+  listener rays feeding a shared reverb network.
+- Footsteps and bullet impacts follow the surface (metal, wood, stone, soil).
+  Reload, impact, explosion, shell, chime, crate and door sounds are
+  resynthesised as mechanical noise rather than pure tones, and ambience is
+  quieter.
+
+### Compiler and runtime
+
+- Shared type-query caches resolve expressions in the calling module's scope;
+  nested indexing keeps intermediate containers inside float arithmetic.
+- Static integer tables, value equality after nested lookups, untyped list
+  ordering, float and bool list elements, `nil` in lists, integer assignment to
+  float locals in branches, ternaries over module `ptr` globals, untyped
+  parameters in loops and `??` over dynamic text all produce correct values.
+- Inactive `#main` bindings from other files are no longer visible; unnamed
+  native script globals stay writable; launching a registered core source runs
+  its own `#main` while importing it does not.
+- `bytes_new_raw` maps to the raw-length runtime call, so odd lengths are no
+  longer halved and the SPIR-V cache hits again.
+- `range()` objects and boxed floats are collected, and capturing `defer`
+  closures release their environments. A 10-minute play session now holds a
+  steady frame time instead of slowing to multi-second frames.
+- At -O2, `passes/mem/local_free.c` frees lists, dictionaries and concatenated
+  strings that never escape, including append chains, borrowed arguments and
+  merges (`NYTRIX_NO_LOCAL_FREE=1` turns it off).
+- `__heap_collect(3)` starts a full collection in the background; heap modes
+  17-25 report young, promoted, resident and driver-mapped memory, and
+  `NYTRIX_HEAP_SITES` samples allocation sites.
+- Under MSan, raw allocations go to libc so uninitialised reads are reported.
+
+### Decompiler and native libraries
+
+- A new ARM32 (A32) front-end lowers into the shared IR, including conditional
+  execution, literal pools and jump tables; it matches native results on the C
+  corpus at O0-O3. ARM32 and AArch64 carry chains lift exactly, with 128-bit
+  results returned as `pair128`.
+- Switch tables are recovered on AArch64 and RISC-V. Output uses field access
+  on pointer parameters, named globals, short-circuit conditions and labelled
+  `continue`/`break`; stripped helpers get descriptive names. On libz, 11 of 82
+  functions still need a `goto` and none jump to a missing label.
+- `packers.ny` identifies packers and unpacks UPX ELF images without running
+  them (byte-exact on ten samples).
+- X25519 uses a fixed-workspace Montgomery ladder; X.509 rejects malformed IP
+  SANs, non-IA5 names and MD5/SHA-1 signatures; ECDSA DER, HTTP/1 limits and
+  QPACK Huffman decoding enforce input caps.
+- The cloud noise, logo, Prototype Grid textures and moon texture are generated
+  by native Nytrix sources with exact pixel parity. The bundled 4K HDRI is
+  removed in favour of the procedural atmosphere.
+
+### Tools and documentation
+
+- The Rendering guide documents the viewer engine, Museum, player APIs,
+  contextual construction, captures and regression workflows. Docs links
+  resolve relative to each Markdown file.
+- Viewer modules are reorganised under `viewer.player`, `viewer.geometry`,
+  `viewer.environment` and `viewer.diagnostics`. DAW, Atelier and terminal
+  launchers live beside their modules, demos move to `etc/labs/demo/`, and
+  Zoomer moves to `etc/labs/zoomer.ny`.
+- `etc/labs/drive.ny` and new XTest and harness modules replace the Python
+  capture tools (drive replay, frame statistics, pacing, pose cuts and contact
+  sheets).
+- Capture switches include `NY_SPAWN`, `NY_TIME_SCALE_PCT`, `NY_POSE_DUMP`,
+  `NY_SIDE_CAM`, `NY_STUDY_ZOOM`, `NY_HOOK` and `NY_PAD_FAKE`.
+- TLS server and signing fixtures generate fresh keys and certificates per run
+  instead of storing private keys in source.
+- The splash keeps the logo's soft shadow, and X11 framebuffer queries keep the
+  native pixel size.
+
+### Performance
+
+- Museum entry is faster: SDF grids, synthesised sounds and generated scenes are
+  cached on disk (`NYTRIX_SDF_CACHE=0`, `NY_SYNTH_CACHE=0`, `NY_MUSEUM_CACHE=0`),
+  shader cache hits cut skin attaches from 1099 to 23 ms, and the warm physics
+  build drops from 2335 to 560 ms. Old cache entries are pruned.
+- JSON decoding is 3.8x faster; the worker glTF parse at entry drops from 288 to
+  81 ms. The park mesh load falls from 1767 to 836 ms through parallel texture
+  decoding, typed copy loops and an allocator ownership fix.
+- Rendering wins include the hybrid draw path with physics (38 to 54 fps on the
+  park shot), default GPU skinning, buried halls rendering 2.3x faster with the
+  sun blocked, per-pass meadow shaders, compute grass culling, and allocation-free
+  exhibit drawing.
+- Idle engine frame garbage falls by two thirds through shaper memoisation and
+  fewer per-glyph allocations.
+- Register allocation and loop peeling compile the decompiler test program
+  about 6% faster with byte-identical output.
+
+</details>
+
 ## [0.12.0] - 2026-12-20
+
+- **Decompiler:** several processor families share one analysis pipeline, with
+  broader binary-format support.
+- **Standard library:** networking, rendering and asset handling receive new
+  capabilities and fixes.
+- **Development tools:** compiler sources and the test collection are reorganised.
+
+<details>
+<summary>Details</summary>
 
 - **Decompiler:** one IR for every architecture. `core/os/dis/decomp/ir.ny` is
   the single middle-end; x86-64, AArch64 (`a64.ny`) and RISC-V RV64GC
@@ -34,8 +277,6 @@ Performance figures are recorded release measurements, not fresh benchmarks.
 - **Version:** bumped to 0.12.0 across `CMakeLists.txt`, `src/base/version.c`,
   `src/base/common.h` and the README badge.
 
-<details>
-<summary>Details</summary>
 
 This section was cut from a working tree that held roughly 1,850 uncommitted
 paths from several sessions; the bullets above describe the parts that were
@@ -63,6 +304,19 @@ the commit body records the gate state.
 </details>
 
 ## [0.11.0] - 2026-12-13
+
+- **Performance:** native execution and compilation improve across loops,
+  arithmetic and memory-heavy workloads.
+- **Native tooling:** C compilation, debugging and program analysis cover more
+  cases.
+- **Program reliability:** language, runtime and memory handling receive
+  correctness fixes.
+- **Standard library:** networking, media and numerical capabilities expand.
+- **Rendering:** the engine, editor and terminal gain more integrated tools and
+  rendering improvements.
+
+<details>
+<summary>Details</summary>
 
 - **Loop optimization:** pointer induction preserves the original byte offset
   when the latch update also feeds stores, exit tests, or other consumers.
@@ -256,8 +510,6 @@ the commit body records the gate state.
   argument-count mismatches, fused indexed stores keep their base pointer, and
   the pristine Linux 7.3 gate builds and boots with no objtool warnings.
 
-<details>
-<summary>Technical details</summary>
 
 ### Compiler and code generation
 
@@ -421,6 +673,16 @@ for broader benchmark results and remaining optimization gaps.
 
 ## [0.10.0] - 2026-12-06
 
+- **Performance:** faster startup, compilation and native execution across
+  measured workloads.
+- **Native development:** broader C support, debugging and program analysis.
+- **Safety:** stronger ownership, cleanup and runtime checks.
+- **Standard library:** networking and media capabilities expand.
+- **Interfaces:** richer declarative components, layout and reusable rendering.
+
+<details>
+<summary>Details</summary>
+
 - **Compiler:** lower compilation latency through cached native executables,
   demand-driven inference and faster compiler lookups, alongside improved
   vectorization and native code generation.
@@ -435,8 +697,6 @@ for broader benchmark results and remaining optimization gaps.
 - **UI framework:** declarative XML components, richer grid/flex layout and
   reusable rendering state.
 
-<details>
-<summary>Technical details</summary>
 
 ### NYC and native Linux compilation
 
@@ -561,6 +821,12 @@ See the [runtime measurements](spec/stats.md#native-and-c-runtime-comparison) an
 
 ## [0.9] - 2026-08-21
 
+- Expanded C integration and optional compilation backends.
+- Faster native operations, richer diagnostics and additional execution controls.
+
+<details>
+<summary>Details</summary>
+
 - In-tree C header frontend for GNU C declarations, aggregates, macros and
   variadics, with bounded parsing of untrusted headers.
 - Optional GMP acceleration, `-Oz`, compile-time `#assert`, `core.report`
@@ -572,7 +838,15 @@ See the [runtime measurements](spec/stats.md#native-and-c-runtime-comparison) an
 - Linux/x86-64 syscall restrictions for process creation and executable-memory
   remapping.
 
+</details>
+
 ## [0.8] - 2026-07-13
+
+- Compile-time proof checking and native filesystem watching.
+- More efficient compilation, hot reload and stronger cache isolation.
+
+<details>
+<summary>Details</summary>
 
 - Compile-time proof witnesses through `prove(condition[, message])`, backed by
   `core.math.logic` rewriting, certificates, bounded solvers and Prolog-style
@@ -583,7 +857,15 @@ See the [runtime measurements](spec/stats.md#native-and-c-runtime-comparison) an
   selection and x86-64 call lowering.
 - Stronger JIT/AOT cache integrity, source-bound REPL snapshots and sanitizer isolation.
 
+</details>
+
 ## [0.7] - 2026-06-30
+
+- Native compilation expands across processor families and object formats.
+- More pointer operations and standalone WebAssembly output.
+
+<details>
+<summary>Details</summary>
 
 - LLVM-free native backends for x86-64, i386, ARM, AArch64 and RISC-V;
   experimental paths for WebAssembly, BPF, PowerPC, MIPS and AVR.
@@ -593,7 +875,17 @@ See the [runtime measurements](spec/stats.md#native-and-c-runtime-comparison) an
 - Standalone WebAssembly output for `wasm-emscripten`, with `_ny_top_entry`
   and explicit import aliases.
 
+</details>
+
 ## [0.6] - 2026-06-30
+
+- Public testing and benchmarking tools, with expanded standard-library
+  capabilities.
+- Improved graphics and terminal support, with more control over ownership
+  checking.
+
+<details>
+<summary>Details</summary>
 
 - Public fuzzing and benchmarking tools, radix helpers, stream and block
   ciphers, public-key cryptography and lattice/factorization modules.
@@ -602,7 +894,15 @@ See the [runtime measurements](spec/stats.md#native-and-c-runtime-comparison) an
 - Independent `--borrow-check` and `--ownership-strict` controls, Z3 enabled
   by default and elimination of proven-unnecessary floating-point division checks.
 
+</details>
+
 ## [0.5] - 2026-06-05
+
+- A native editor and engine viewer add asset browsing and scene tools.
+- More rendering backends and updated function declaration syntax.
+
+<details>
+<summary>Details</summary>
 
 - Native editor and engine viewer with asset browsing, scene inspection and
   transform tools.
@@ -611,7 +911,15 @@ See the [runtime measurements](spec/stats.md#native-and-c-runtime-comparison) an
 - Function declarations adopt `fn foo(type arg) ret` instead of
   `fn foo(type: arg): ret`; module self-checks use `#main` blocks.
 
+</details>
+
 ## [0.4] - 2026-05-30
+
+- Stronger type inference and ownership features.
+- Broader platform support and a unified command-line interface.
+
+<details>
+<summary>Details</summary>
 
 - Hindley–Milner type inference, monomorphic specialization, ownership
   contracts, borrow syntax and `--safe-mode`.
@@ -621,7 +929,15 @@ See the [runtime measurements](spec/stats.md#native-and-c-runtime-comparison) an
   `ny pkg` and `ny new`.
 - Standardized raw integer representations and default native optimization at `-O2`.
 
+</details>
+
 ## [0.3] - 2026-04-13
+
+- Expanded scene, image, terminal and platform support.
+- Improved graphics performance and a more organised platform library.
+
+<details>
+<summary>Details</summary>
 
 - glTF and Meshopt support, image parsers, Vulkan scene rendering and shader
   infrastructure.
@@ -631,7 +947,16 @@ See the [runtime measurements](spec/stats.md#native-and-c-runtime-comparison) an
 - Default loop register allocation, expanded BigInt support and faster graphics
   workloads.
 
+</details>
+
 ## [0.2] - 2026-03-09
+
+- The language gains its compiler, native runtime and interactive development
+  tools.
+- Core language features and the standard library expand.
+
+<details>
+<summary>Details</summary>
 
 - Parser, AST, semantic analysis, lowering, JIT and native runtime bridge.
 - Enums, packed layouts, `sizeof`, pointers, `try`, reflection, effects and
@@ -642,7 +967,17 @@ See the [runtime measurements](spec/stats.md#native-and-c-runtime-comparison) an
 - Standard library relocated to `lib/`, with native build and bundle tooling
   replacing Python implementations.
 
+</details>
+
 ## [0.1] - 2025-12-24
+
+- The first buildable Nytrix launcher and runtime, with initial build and
+  smoke-test tooling.
+
+<details>
+<summary>Details</summary>
 
 - First buildable Nytrix launcher and runtime scaffold, with CMake, build tooling
   and smoke tests.
+
+</details>

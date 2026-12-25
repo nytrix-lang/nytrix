@@ -263,7 +263,10 @@ static unsigned cfg_cmp_rel_mask(nyr_cmp_t op, bool flipped) {
  */
 static int8_t *cfg_dominated_conditions(const nyr_func_t *f,
                                          nyr_cfg_t *retained) {
-  const bool allow_ord = !getenv("NYTRIX_NO_CFG_DOM_ORD_CMP");
+  static int allow_ord_c = -1;
+  if (allow_ord_c < 0)
+    allow_ord_c = !getenv("NYTRIX_NO_CFG_DOM_ORD_CMP") ? 1 : 0;
+  const bool allow_ord = allow_ord_c != 0;
   size_t comparisons = 0;
   for (size_t i = 0; i < f->len; ++i) {
     if (f->data[i].op != NYIR_CMP_I64)
