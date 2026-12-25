@@ -490,10 +490,24 @@ if fs.is_dir("etc/assets/images") {
    action(named("window:stockdlg:demo_file","images/"))
    action(named("window:stockdlg:demo_file","Open"))
    frame()
-   def item=named("window:stockdlg:demo_file","DaySkyHDRI041B_4K_HDR.exr")
+   action(named("window:stockdlg:demo_file","tests/"))
+   action(named("window:stockdlg:demo_file","Open"))
+   frame()
+   ;; Directory order is native and the stock list is virtualized. Reveal
+   ;; the fixture through scrolling instead of assuming it is in view.
+   mut item=named("window:stockdlg:demo_file","ui-exr-hdr-ramp.exr")
+   def list_point=point(named("window:stockdlg:demo_file",".."))
+   mut attempts=0
+   while item.len==0 && attempts<fs.list_dir("etc/assets/images/tests").len {
+      move(list_point[0],list_point[1])
+      _=gui.feed_event(key.EVENT_MOUSE_SCROLL,{"dx":0.0,"dy":-3.0,"x":list_point[0],"y":list_point[1]})
+      frame()
+      item=named("window:stockdlg:demo_file","ui-exr-hdr-ramp.exr")
+      attempts+=1
+   }
    action(item)
    action(named("window:stockdlg:demo_file","Open"))
-   assert(path.basename(st["file_path"])=="DaySkyHDRI041B_4K_HDR.exr" && fs.is_file(st["file_path"]),"actual returned path, no file mutation")
+   assert(path.basename(st["file_path"])=="ui-exr-hdr-ramp.exr" && fs.is_file(st["file_path"]),"actual returned path, no file mutation")
 } else {
    action(named("window:stockdlg:demo_file","Cancel"))
    assert(st["file_path"]=="","file dialog cancellation")
@@ -1033,7 +1047,7 @@ fn detail() dict { gui._window_lookup("showcase_detail") }
 
 @effects(all)
 fn frame(dict st,any win,f64 w=1120.0,f64 h=720.0,bool prep=true,str capture="",bool request=false) {
-   ;; Same phase order as etc/labs/demos/widgets.ny. The very first frame
+   ;; Same phase order as etc/labs/demo/widgets.ny. The very first frame
    ;; has no previously submitted example to prepare.
    if prep { gallery.frame(st,0.02) }
    def int body=gallery.configure_fonts(st,1.0)

@@ -14,7 +14,7 @@ use core.str (_substr)
 use core.os.net.text (net_is_tchar)
 use core.str (lower, strip, find, upper, split)
 use core.dict as _d
-use core.os.net.err (NET_OK, NET_EPROTO, NET_EOVERFLOW, NET_EAGAIN)
+use core.os.net.err (NET_OK, NET_EINVAL, NET_EPROTO, NET_EOVERFLOW, NET_EAGAIN)
 
 def H1_MAX_HEADER = 65536
 def H1_MAX_LINE = 8192
@@ -140,6 +140,11 @@ fn _h1_chunk_fail(dict s, int code, str why) dict {
 
 fn h1_chunked_new(int max_body=H1_MAX_BODY) dict {
    "Create an incremental chunked body decoder."
+   if max_body<0 || max_body>H1_MAX_BODY {
+      return {"ok":false,"done":false,"error":NET_EINVAL,"message":"body limit out of range",
+         "state":"failed","buffer":"","remaining":0,"total":0,"max_body":max_body,
+         "trailers":_d.dict(1)}
+   }
    {"ok": true, "done": false, "error": NET_OK, "message": "", "state": "size",
       "buffer": "", "remaining": 0, "total": 0, "max_body": max_body,
       "trailers": _d.dict(8)}
@@ -251,6 +256,12 @@ fn h1_chunked_feed(dict decoder, str data, bool eof=false) dict {
 
 fn h1_response_new(str method="GET", int max_header=H1_MAX_HEADER, int max_body=H1_MAX_BODY) dict {
    "Create an incremental response framing state, with method used for HEAD semantics."
+   if max_header<1 || max_header>H1_MAX_HEADER || max_body<0 || max_body>H1_MAX_BODY {
+      return {"ok":false,"error":NET_EINVAL,"message":"response limits out of range",
+         "method":upper(method),"buffer":"","headers":_d.dict(1),"body":"","phase":"failed",
+         "max_header":max_header,"max_body":max_body,"remaining":0,"chunked":h1_chunked_new(0),
+         "response":{},"done":false}
+   }
    {"ok": true, "error": NET_OK, "method": upper(method), "buffer": "", "headers": _d.dict(16),
       "body": "", "phase": "head", "max_header": max_header, "max_body": max_body,
       "remaining": 0, "chunked": h1_chunked_new(max_body), "response": {}, "done": false}

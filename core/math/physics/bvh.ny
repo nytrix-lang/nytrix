@@ -1,6 +1,6 @@
 ;; Owned flat triangle BVH. Nodes are in preorder with a skip offset, so a
 ;; query needs no traversal stack. All offsets are in f64 elements.
-module core.math.physics.bvh(create, destroy, add, build, active_edges, read_f, write_f, BVH_ROOT, stride, triangle, face, face_count, nodes, area, reset_box, grow, include_box, overlap, low, high)
+module core.math.physics.bvh(create, destroy, attach, attachment, add, build, owned, above, move, active_edges, read_f, write_f, BVH_ROOT, stride, triangle, face, face_count, nodes, area, reset_box, grow, include_box, overlap, low, high)
 use core
 use core.tbuf (f64buf_load,f64buf_store)
 use core.math (sqrt)
@@ -32,16 +32,38 @@ fn create(int capacity) ptr {
    "Reserve an owned triangle array. Call destroy after the last query."
    if capacity < 1 || capacity > 50000000 { return 0 }
    def base = BVH_ROOT+2*capacity*stride
-   def p = malloc(8*(base+capacity*triangle))
+   ;; A borrowed collision extension lives after the reserved faces. Keeping
+   ;; it outside the serialized header preserves cached trees and face offsets.
+   def p = malloc(8*(base+capacity*triangle+1))
    if !p { return 0 }
    write_f(p,0,0.0)
    write_f(p,1,float(capacity))
    write_f(p,2,0.0)
    write_f(p,3,float(base))
+   store64(p,0,8*(base+capacity*triangle))
    p
 }
 
 fn destroy(ptr p) { if p { free(p) } }
+
+fn attachment(ptr p) ptr {
+   "Borrowed collision tree, never freed or serialized with its parent."
+   p ? load64(p,8*face(p,int(read_f(p,1)))) : 0
+}
+
+fn attach(ptr p,ptr next) bool {
+   "Replace a borrowed collision extension without moving existing faces. Detach before freeing it."
+   if !p { return false }
+   mut ptr at=next
+   mut int count=0
+   while at {
+      if at==p || count>=64 { return false }
+      at=attachment(at)
+      count+=1
+   }
+   store64(p,next,8*face(p,int(read_f(p,1))))
+   true
+}
 
 fn add(ptr p, f64 ax,f64 ay,f64 az, f64 bx,f64 by,f64 bz, f64 cx,f64 cy,f64 cz, int owner=0) bool {
    "Copy the three corners, unit face normal and source index. Ignore collapsed faces."
@@ -131,7 +153,7 @@ fn _bin_add(ptr b,int j,f64 lx,f64 ly,f64 lz,f64 hx,f64 hy,f64 hz) {
 
 ;; Scan corners once instead of reloading them for each SAH axis.
 ;; All three sets of bins retain the original triangle iteration order.
-fn _bins(ptr p,int node,int first,int end,ptr b) {
+fn _bins(ptr p,int node,int first,int end,ptr b,int step) {
    def f64 ox=read_f(p,node),oy=read_f(p,node+1),oz=read_f(p,node+2)
    def f64 sx=read_f(p,node+3)-ox,sy=read_f(p,node+4)-oy,sz=read_f(p,node+5)-oz
    def bool bx=sx>1e-10,by=sy>1e-10,bz=sz>1e-10
@@ -157,16 +179,20 @@ fn _bins(ptr p,int node,int first,int end,ptr b) {
          j=128+int(low(7.0,high(0.0,((az+cz+ez)/3.0-oz)*8.0/sz)))*8
          _bin_add(b,j,lx,ly,lz,hx,hy,hz)
       }
-      k+=triangle
+      k+=triangle*step
    }
 }
 
+;; A large node picks its plane from an even sample of at most 4096 faces;
+;; the partition below still moves every face.
 ;; Eight bins per axis and two scratch bounds shared by all recursion.
 fn _split(ptr p,int node,int first,int end,ptr b) int {
-   mut f64 best = area(p,node)*float(end-first)
+   def int step=(end-first)>4096 ? (end-first)/4096 : 1
+   def f64 count=float((end-first+step-1)/step)
+   mut f64 best = area(p,node)*count
    mut int axis = -1
    mut f64 plane = 0.0
-   _bins(p,node,first,end,b)
+   _bins(p,node,first,end,b,step)
    mut int a = 0
    while a<3 {
       def f64 origin = read_f(p,node+a)
@@ -188,7 +214,7 @@ fn _split(ptr p,int node,int first,int end,ptr b) int {
             include_box(b,198,b,base+j)
             n+=read_f(b,base+j+6)
             def f64 cost=read_f(b,base+j-1)+n*area(b,198)
-            if n>0.0 && n<float(end-first) && cost<best {
+            if n>0.0 && n<count && cost<best {
                best=cost
                axis=a
                plane=origin+span*float(j)/64.0
@@ -267,6 +293,62 @@ fn build(ptr p,bool mark_edges=true) bool {
    true
 }
 
+fn owned(ptr p,int owner) list {
+   "Faces copied from one source index."
+   mut list found=[]
+   for i in range(face_count(p)) { if int(read_f(p,face(p,i)+12))==owner { found=found.append(i) } }
+   found
+}
+
+fn above(ptr p,list faces) list {
+   "Every node whose bounds hold one of the faces, in preorder."
+   mut dict seen=dict(64)
+   def int root=BVH_ROOT,end=BVH_ROOT+nodes(p)*stride
+   mut int lo=face_count(p),hi= -1
+   for f in faces { if int(f)<lo { lo=int(f) } if int(f)>hi { hi=int(f) } }
+   mut int leaf=root
+   while leaf<end {
+      def int n=int(read_f(p,leaf+7)),first=int(read_f(p,leaf+6))
+      if n>0 && first<=hi && first+n>lo {
+         mut bool holds=false
+         for f in faces { if int(f)>=first && int(f)<first+n { holds=true } }
+         if holds {
+            mut int i=root
+            while i<=leaf && i<end {
+               def int skip=int(read_f(p,i+8))
+               if skip>leaf { seen[i]=true i+=stride } else { i=skip }
+            }
+         }
+      }
+      leaf+=stride
+   }
+   mut list all=[]
+   mut int i=root
+   while i<end { if seen.contains(i) { all=all.append(i) } i+=stride }
+   all
+}
+
+fn move(ptr p,list faces,list holders,f64 dx,f64 dy,f64 dz) {
+   "Translate faces and refit the nodes above them, children first."
+   for f in faces {
+      mut int k=face(p,int(f)),j=0
+      while j<9 {
+         write_f(p,k+j,read_f(p,k+j)+dx) write_f(p,k+j+1,read_f(p,k+j+1)+dy) write_f(p,k+j+2,read_f(p,k+j+2)+dz)
+         j+=3
+      }
+   }
+   mut int i=holders.len-1
+   while i>=0 {
+      def int node=int(holders[i]),n=int(read_f(p,node+7))
+      if n>0 { def int first=int(read_f(p,node+6)) _node_bounds(p,node,first,first+n) }
+      else {
+         def int l=node+stride,r=int(read_f(p,l+8))
+         reset_box(p,node) include_box(p,node,p,l) include_box(p,node,p,r)
+      }
+      i-=1
+   }
+}
+
 fn active_edges(ptr p,int k) int { int(read_f(p,k+13)) }
 
 fn _same(ptr p,int a,int b) bool {
@@ -278,11 +360,16 @@ fn _hash(ptr p,int a) int {
    mut h=12345
    mut j=a
    while j<a+3 {
-      if read_f(p,j)!=0.0 { h=((h ^ load32(p,8*j))*16777619 ^ load32(p,8*j+4)) & 0x7FFFFFFF }
+      ;; Both words go through the multiply: round coordinates (a 2 m grid,
+      ;; a flat sea bed) differ only in the high word's top bits, and
+      ;; xoring that in last left the table's low bits nearly constant.
+      if read_f(p,j)!=0.0 { h=(((h ^ load32(p,8*j))*16777619 ^ load32(p,8*j+4))*16777619) & 0x7FFFFFFF }
       h=(h*31) & 0x7FFFFFFF
       j+=1
    }
-   h
+   ;; Spread the high bits down into the slot bits.
+   h=((h ^ (h>>16))*0x45d9f3b) & 0x7FFFFFFF
+   (h ^ (h>>16)) & 0x7FFFFFFF
 }
 
 fn _mark_edges(ptr p) {

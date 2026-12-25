@@ -1,0 +1,34 @@
+shape gltf_stress {
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf procedural geometry renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "GLTF-STRESS-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.diagnostics.gltf.stress as stress
+use core.math.parse.3d.gltf.builder as gb
+
+def counts=[1,32768,1,1,386,162,145,1,1]
+assert(stress.case_names().len==9 && stress.make_case(9).len==0,"bounded stress catalog")
+for i in range(counts.len) {
+   def ctx=stress.make_case(i)
+   def doc=gb.json_doc(ctx)
+   assert(doc["nodes"].len==counts[i],"stress topology "+to_str(i))
+   def prim=doc["meshes"][0]["primitives"][0]
+   if i==0 {
+      def attr=doc["nodes"][0]["extensions"]["EXT_mesh_gpu_instancing"]["attributes"]
+      assert(doc["accessors"][attr["TRANSLATION"]]["count"]==32768,"instanced field")
+   } elif i==1 { assert(doc["meshes"].len==1,"repeated nodes share geometry") }
+   elif i==2 || i==3 { assert(doc["accessors"][prim["indices"]]["componentType"]==(i==2 ? 5125 : 5123),"index boundary") }
+   elif i==5 { assert(doc["skins"][0]["joints"].len==160,"joint palette") }
+   elif i==7 { assert(prim["targets"].len==48 && doc["accessors"][prim["targets"][0]["POSITION"]].contains("sparse"),"sparse morphs") }
+   elif i==8 { assert(doc["images"].len==1,"embedded upload chart") }
+   assert(gb.encode(ctx).len>20,"binary stress scene")
+}
+print("GLTF-STRESS-OK")
+NY
+}

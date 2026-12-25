@@ -1,0 +1,339 @@
+shape x509_crl_strict_der_parse {
+  family "code/probes/net"
+  generator "regression"
+  features ["x509", "crl", "der", "offline"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.os.net.x509_crl (x509_crl_parse_der, x509_crl_parse_pem, x509_verify_chain_with_crls)
+use core.os.net.x509 (x509_parse_der, x509_pem_certificates)
+use core.math.hash (sha256_bytes)
+use core.math.public_key.ecc.ecdsa (v_ecdsa_p256_public_key,v_ecdsa_p256_sign_rfc6979)
+
+fn tlv(int tag, any content) list<int> {
+   if content.len<128 { return [tag,content.len]+content }
+   if content.len<256 { return [tag,129,content.len]+content }
+   [tag,130,(content.len>>8)&255,content.len&255]+content
+}
+
+fn crl_bytes(str text) list<int> {
+   mut out=[]
+   mut i=0
+   while i<text.len { out=out.append(load8(text,i)&255) i+=1 }
+   out
+}
+
+fn entry_test_crl(any signature_algorithm,any name,any utc,any number_ext,any aki_ext,any entry_extensions,any extra_crl_extensions=[],any this_update=nil,any next_update=nil,bool include_entry=true) list<int> {
+   def entry=tlv(48,tlv(2,[1])+utc+tlv(48,entry_extensions))
+   def from_time=this_update==nil ? utc : this_update
+   def until_time=next_update==nil ? utc : next_update
+   def revoked=include_entry?tlv(48,entry):[]
+   def tbs=tlv(48,tlv(2,[1])+signature_algorithm+name+from_time+until_time+
+      revoked+tlv(160,tlv(48,number_ext+aki_ext+extra_crl_extensions)))
+   tlv(48,tbs+signature_algorithm+tlv(3,[0,1]))
+}
+
+;; A valid CRLDistributionPoints extension must be retained for the revocation
+;; verifier's fail-closed scope check. The original test certificate signature
+;; is preserved because this fixture exercises parsing, not path validation.
+def cert_with_cdp=(
+   "30820246308201a8a003020102021431799436426111709e5c74d61d70dcbf3e2a5d10300a06082a8648ce3d04030430143112301006035504030c096c6f6361"+
+   "6c686f73743020170d3236313232303131303532375a180f32313236313132363131303532375a30143112301006035504030c096c6f63616c686f737430819b"+
+   "301006072a8648ce3d020106052b81040023038186000400afa865ea28503bc23053fe4d6c200633123992a608bba61d6a6766ef452d70e42644708eceb989a1"+
+   "b4b60f1c53f61c460fbf227e0e13a098c791b990e4921a653c01c4f54410d471b8dabaa95dfab0ebdb415082505718a3c0e92fe2d7d9e1b5ceb9d77d6288402c"+
+   "ba66f844770570b5b3defc6d7a58700a7069988e90a9ab2a27f813a3819230818f301d0603551d0e041604147154054ff3ff844b527f86e7ab44eb9a8417f306"+
+   "30140603551d11040d300b82096c6f63616c686f7374300f0603551d130101ff040530030101ff300e0603551d0f0101ff04040302028430130603551d25040c"+
+   "300a06082b0601050507030130220603551d1f041b30193017a015a0138611687474703a2f2f63726c2e746573742f61300a06082a8648ce3d04030403818b00"+
+   "3081870242019330798fe0eecb29629c31f227834f2f6b4d91cdf3e5e5d38118e71bb0d7c06c2b7183cea198d2f0b1a754cc589172f6dc3868458a2dfe68e57a"+
+   "8386149afd382d0241700f11ccd125241df18b9d0f37420305e8f2b904372e81dc408b7aa1a50a73993d1eab14a6ee1d06780c26c92b2da737a8095564aa7bc7"+
+   "1dc19350e5971e13cbbd"
+).unhex()
+def parsed_cdp_cert=x509_parse_der(cert_with_cdp)
+assert(parsed_cdp_cert.get("ok",false)&&parsed_cdp_cert.get("crl_distribution_points_present",false),
+   "X.509 parser records certificate CRL distribution-point scope")
+def parsed_cdp_point=parsed_cdp_cert.get("crl_distribution_points",[]).get(0,{})
+def parsed_cdp_name=parsed_cdp_point.get("distribution_point",{}).get("names",[]).get(0,{})
+assert(parsed_cdp_point.get("distribution_point",{}).get("kind","")=="full_name"&&
+   parsed_cdp_name.get("tag",0)==134&&parsed_cdp_name.get("value",[])==crl_bytes("http://crl.test/a"),
+   "X.509 CRL distribution point retains validated URI GeneralName")
+mut cert_with_freshest=cert_with_cdp
+mut freshest_oid_index=-1
+mut freshest_scan=0
+while freshest_scan+2<cert_with_freshest.len {
+   if cert_with_freshest[freshest_scan]==85&&cert_with_freshest[freshest_scan+1]==29&&cert_with_freshest[freshest_scan+2]==31 {
+      freshest_oid_index=freshest_scan
+      freshest_scan=cert_with_freshest.len
+   } else { freshest_scan+=1 }
+}
+assert(freshest_oid_index>=0,"test certificate contains the CDP OID")
+cert_with_freshest[freshest_oid_index+2]=46
+def parsed_freshest_cert=x509_parse_der(cert_with_freshest)
+assert(parsed_freshest_cert.get("ok",false)&&parsed_freshest_cert.get("freshest_crl_present",false)&&
+   parsed_freshest_cert.get("freshest_crl_points",[]).len==1,
+   "FreshestCRL is parsed into bounded distribution point records")
+
+;; A syntactically valid but profile-incomplete v1 CRL must fail closed.
+def incomplete="3041302c300d06092a864886f70d01010b0500300c310a300806035504030c0178170d3236303130313030303030305a300d06092a864886f70d01010b0500030200aa".unhex()
+def parsed=x509_crl_parse_der(incomplete)
+assert(!parsed.get("ok",false),"CRL without required v2 fields is rejected")
+mut oversized_crl_list=[]
+mut crl_limit_index=0
+while crl_limit_index<65 { oversized_crl_list=oversized_crl_list.append({}) crl_limit_index+=1 }
+def oversized_crl_result=x509_verify_chain_with_crls([],[],oversized_crl_list,"",0,"any")
+assert(!oversized_crl_result.get("ok",true)&&oversized_crl_result.get("stage","")=="crl-list-limit",
+   "caller-supplied CRL list is bounded before chain processing")
+assert(!x509_crl_parse_der(incomplete+[0]).get("ok",false),"trailing DER is rejected")
+assert(!x509_crl_parse_der([48,129,1,0]).get("ok",false),"non-minimal DER length is rejected")
+def seeded_pem=x509_crl_parse_pem(unwrap(file_read("etc/assets/dict/corpus/net/x509_crl.pem")))
+def seeded_der=x509_crl_parse_der(crl_bytes(unwrap(file_read("etc/assets/dict/corpus/net/x509_crl.bin"))))
+assert(seeded_pem.len==1&&seeded_pem.get(0,{}).get("ok",false),"seeded CRL PEM corpus entry parses")
+assert(seeded_der.get("ok",false),"seeded CRL DER corpus entry parses")
+;; Build a bounded v2 CRL with a standard reasonCode and invalidityDate entry.
+def signature_algorithm=tlv(48,tlv(6,[42,134,72,206,61,4,3,2]))
+def name=tlv(48,tlv(49,tlv(48,tlv(6,[85,4,3])+tlv(12,[120]))))
+def utc=tlv(23,[50,54,48,49,48,49,48,48,48,48,48,48,90])
+def reason_extension=tlv(48,tlv(6,[85,29,21])+tlv(4,tlv(10,[1])))
+def invalidity_time=tlv(24,[50,48,50,53,49,50,48,49,48,48,48,48,48,48,90])
+def invalidity_extension=tlv(48,tlv(6,[85,29,24])+tlv(4,invalidity_time))
+def unknown_entry_extension=tlv(48,tlv(6,[42,3])+tlv(4,[5,0]))
+def crl_number_extension=tlv(48,tlv(6,[85,29,20])+tlv(4,tlv(2,[1])))
+def aki_extension=tlv(48,tlv(6,[85,29,35])+tlv(4,tlv(48,tlv(128,[1,2,3]))))
+def reason_crl=entry_test_crl(signature_algorithm,name,utc,crl_number_extension,aki_extension,
+   reason_extension+invalidity_extension+unknown_entry_extension)
+def parsed_reason=x509_crl_parse_der(reason_crl)
+assert(parsed_reason.get("ok",false),"standard noncritical CRL entry extensions parse")
+assert(parsed_reason["revoked"].len==1&&parsed_reason["revoked"][0]["reason_code"]==1&&
+   parsed_reason["revoked"][0]["invalidity_date"]>0,
+   "CRL entry preserves reasonCode and parsed invalidityDate")
+def critical_unknown=tlv(48,tlv(6,[42,3])+tlv(1,[255])+tlv(4,[5,0]))
+assert(!x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,crl_number_extension,aki_extension,critical_unknown)).get("ok",false),
+   "unknown critical CRL entry extension is rejected")
+def reason_remove=tlv(48,tlv(6,[85,29,21])+tlv(4,tlv(10,[8])))
+assert(!x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,crl_number_extension,aki_extension,reason_remove)).get("ok",false),
+   "removeFromCRL is rejected without delta CRL support")
+def delta_number_extension=tlv(48,tlv(6,[85,29,20])+tlv(4,tlv(2,[2])))
+def delta_indicator=tlv(48,tlv(6,[85,29,27])+tlv(1,[255])+tlv(4,tlv(2,[1])))
+def parsed_delta=x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,delta_number_extension,aki_extension,reason_remove,delta_indicator))
+assert(parsed_delta.get("ok",false)&&parsed_delta.get("is_delta",false)&&parsed_delta.get("delta_base_number",[])==[1],
+   "critical deltaCRLIndicator and removeFromCRL entry parse")
+def noncritical_delta=tlv(48,tlv(6,[85,29,27])+tlv(4,tlv(2,[1])))
+assert(!x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,delta_number_extension,aki_extension,[],noncritical_delta)).get("ok",false),
+   "deltaCRLIndicator must be critical")
+def idp_extension=tlv(48,tlv(6,[85,29,28])+tlv(1,[255])+tlv(4,tlv(48,[130,1,255])))
+def parsed_idp=x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,crl_number_extension,aki_extension,[],idp_extension))
+assert(parsed_idp.get("ok",false)&&parsed_idp.get("issuing_distribution_point",{}).get("only_ca_certs",false),
+   "critical issuingDistributionPoint scope is parsed and retained")
+def idp_user_extension=tlv(48,tlv(6,[85,29,28])+tlv(1,[255])+tlv(4,tlv(48,[129,1,255])))
+def parsed_idp_user=x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,crl_number_extension,aki_extension,[],idp_user_extension))
+assert(parsed_idp_user.get("ok",false)&&parsed_idp_user.get("issuing_distribution_point",{}).get("only_user_certs",false)&&
+   !parsed_idp_user.get("issuing_distribution_point",{}).get("only_ca_certs",true),
+   "onlyContainsUserCerts uses the RFC 5280 context tag [1]")
+def idp_reasons_extension=tlv(48,tlv(6,[85,29,28])+tlv(1,[255])+tlv(4,tlv(48,[131,2,6,64])))
+def parsed_idp_reasons=x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,crl_number_extension,aki_extension,[],idp_reasons_extension))
+assert(parsed_idp_reasons.get("ok",false)&&
+   parsed_idp_reasons.get("issuing_distribution_point",{}).get("reasons",[])==[6,64],
+   "onlySomeReasons uses context tag [3] BIT STRING")
+def invalid_reason_zero=tlv(48,tlv(6,[85,29,28])+tlv(1,[255])+tlv(4,tlv(48,[131,2,7,128])))
+assert(!x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,crl_number_extension,aki_extension,[],invalid_reason_zero)).get("ok",false),
+   "ReasonFlags rejects the reserved bit zero")
+def conflicting_idp_scope=tlv(48,tlv(6,[85,29,28])+tlv(1,[255])+tlv(4,tlv(48,[129,1,255,130,1,255])))
+assert(!x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,crl_number_extension,aki_extension,[],conflicting_idp_scope)).get("ok",false),
+   "mutually exclusive only-user and only-CA CRL scopes are rejected")
+def malformed_idp=tlv(48,tlv(6,[85,29,28])+tlv(1,[255])+tlv(4,tlv(48,[130,1,0])))
+assert(!x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,crl_number_extension,aki_extension,[],malformed_idp)).get("ok",false),
+   "non-canonical false issuingDistributionPoint default is rejected")
+def unordered_delta=tlv(48,tlv(6,[85,29,27])+tlv(1,[255])+tlv(4,tlv(2,[2])))
+assert(!x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,delta_number_extension,aki_extension,[],unordered_delta)).get("ok",false),
+   "delta CRL number must exceed its base CRL number")
+;; Exercise the actual certificate-path revocation merger with signed base and
+;; delta CRLs. The base revokes serial 1; the delta releases that hold.
+mut issuer_scalar=zero_list(32)
+issuer_scalar[31]=1
+def issuer_point=v_ecdsa_p256_public_key(issuer_scalar)
+def issuer_cert={"ok":true,"der":[1],"subject":name,"issuer":name,"is_ca":true,"path_len":-1,
+   "not_before":0,"not_after":2000000000,"has_key_usage":false,"ski":[1,2,3],
+   "pubkey":{"alg":"p256","point":issuer_point}}
+mut signed_base=parsed_reason
+signed_base["signature"]=v_ecdsa_p256_sign_rfc6979(issuer_scalar,sha256_bytes(signed_base["tbs"])).get("der",[])
+mut signed_delta=parsed_delta
+signed_delta["signature"]=v_ecdsa_p256_sign_rfc6979(issuer_scalar,sha256_bytes(signed_delta["tbs"])).get("der",[])
+mut signed_leaf={"ok":true,"der":[2],"subject":tlv(48,tlv(49,tlv(48,tlv(6,[85,4,3])+tlv(12,[108])))),
+   "issuer":name,"serial":[1],"is_ca":false,"path_len":-1,"not_before":0,"not_after":2000000000,
+   "has_key_usage":false,"pubkey":{"alg":"p256","point":issuer_point},"san_present":true,
+   "san_dns":[[101,120,97,109,112,108,101,46,99,111,109]],"san_ip":[],"san_email":[],"tbs":[9,8,7],"sig_alg":"ecdsa-sha256"}
+signed_leaf["sig"]=v_ecdsa_p256_sign_rfc6979(issuer_scalar,sha256_bytes(signed_leaf["tbs"])).get("der",[])
+mut signed_scoped=x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,crl_number_extension,aki_extension,[],idp_extension))
+signed_scoped["signature"]=v_ecdsa_p256_sign_rfc6979(issuer_scalar,sha256_bytes(signed_scoped["tbs"])).get("der",[])
+def scoped_crl_result=x509_verify_chain_with_crls([signed_leaf,issuer_cert],[issuer_cert],[signed_scoped],"example.com",1767225600,"any")
+assert(!scoped_crl_result.get("ok",true)&&scoped_crl_result.get("stage","")=="crl-missing-or-ambiguous",
+   "a CA-only CRL cannot establish revocation status for a non-CA certificate")
+mut signed_cdp_leaf=signed_leaf
+signed_cdp_leaf["crl_distribution_points_present"]=true
+signed_cdp_leaf["crl_distribution_points"]=[parsed_cdp_point]
+def matching_idp_name=tlv(160,tlv(160,tlv(134,crl_bytes("http://crl.test/a"))))
+def matching_idp_extension=tlv(48,tlv(6,[85,29,28])+tlv(1,[255])+tlv(4,tlv(48,matching_idp_name+tlv(129,[255]))))
+mut matching_scoped_crl=x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,crl_number_extension,aki_extension,[],matching_idp_extension,nil,nil,false))
+matching_scoped_crl["signature"]=v_ecdsa_p256_sign_rfc6979(issuer_scalar,sha256_bytes(matching_scoped_crl["tbs"])).get("der",[])
+def matching_scope_result=x509_verify_chain_with_crls([signed_cdp_leaf,issuer_cert],[issuer_cert],[matching_scoped_crl],"example.com",1767225600,"any")
+assert(matching_scope_result.get("ok",false)&&matching_scope_result.get("revocation_checked",false),
+   "a direct full-reason IDP URI matching the certificate DP can establish status: "+to_str(matching_scope_result))
+def all_reason_idp_extension=tlv(48,tlv(6,[85,29,28])+tlv(1,[255])+tlv(4,
+   tlv(48,matching_idp_name+tlv(129,[255])+tlv(131,[7,127,128]))))
+mut all_reason_scoped_crl=x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,crl_number_extension,aki_extension,[],all_reason_idp_extension,nil,nil,false))
+all_reason_scoped_crl["signature"]=v_ecdsa_p256_sign_rfc6979(issuer_scalar,sha256_bytes(all_reason_scoped_crl["tbs"])).get("der",[])
+def all_reason_scope_result=x509_verify_chain_with_crls([signed_cdp_leaf,issuer_cert],[issuer_cert],[all_reason_scoped_crl],"example.com",1767225600,"any")
+assert(all_reason_scope_result.get("ok",false),
+   "a direct IDP reason mask covering every ReasonFlags reason can establish status")
+mut full_reason_cdp_leaf=clone(signed_cdp_leaf)
+def full_reason_dp=clone(parsed_cdp_point)
+full_reason_dp["reasons"]=[7,127,128]
+full_reason_cdp_leaf["crl_distribution_points"]=[full_reason_dp]
+def all_reason_cdp_result=x509_verify_chain_with_crls([full_reason_cdp_leaf,issuer_cert],[issuer_cert],[all_reason_scoped_crl],"example.com",1767225600,"any")
+assert(all_reason_cdp_result.get("ok",false),
+   "a certificate DP mask covering every ReasonFlags reason can establish status")
+mut partial_reason_cdp_leaf=clone(signed_cdp_leaf)
+def partial_reason_dp=clone(parsed_cdp_point)
+partial_reason_dp["reasons"]=[7,63,128]
+partial_reason_cdp_leaf["crl_distribution_points"]=[partial_reason_dp]
+def partial_reason_cdp_result=x509_verify_chain_with_crls([partial_reason_cdp_leaf,issuer_cert],[issuer_cert],[matching_scoped_crl],"example.com",1767225600,"any")
+assert(!partial_reason_cdp_result.get("ok",true)&&partial_reason_cdp_result.get("stage","")=="crl-reason-coverage-incomplete",
+   "a certificate DP whose reason masks do not cover all reasons fails closed")
+def partial_reason_idp_extension=tlv(48,tlv(6,[85,29,28])+tlv(1,[255])+tlv(4,
+   tlv(48,matching_idp_name+tlv(129,[255])+tlv(131,[7,63,128]))))
+mut partial_reason_scoped_crl=x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,crl_number_extension,aki_extension,[],partial_reason_idp_extension,nil,nil,false))
+partial_reason_scoped_crl["signature"]=v_ecdsa_p256_sign_rfc6979(issuer_scalar,sha256_bytes(partial_reason_scoped_crl["tbs"])).get("der",[])
+def partial_reason_scope_result=x509_verify_chain_with_crls([signed_cdp_leaf,issuer_cert],[issuer_cert],[partial_reason_scoped_crl],"example.com",1767225600,"any")
+assert(!partial_reason_scope_result.get("ok",true)&&partial_reason_scope_result.get("stage","")=="crl-missing-or-ambiguous",
+   "one reason-limited CRL cannot establish complete revocation status")
+def complementary_reason_idp_extension=tlv(48,tlv(6,[85,29,28])+tlv(1,[255])+tlv(4,
+   tlv(48,matching_idp_name+tlv(129,[255])+tlv(131,[6,64]))))
+mut complementary_reason_crl=x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,crl_number_extension,aki_extension,[],complementary_reason_idp_extension,nil,nil,false))
+complementary_reason_crl["signature"]=v_ecdsa_p256_sign_rfc6979(issuer_scalar,sha256_bytes(complementary_reason_crl["tbs"])).get("der",[])
+def combined_reason_result=x509_verify_chain_with_crls([signed_cdp_leaf,issuer_cert],[issuer_cert],
+   [partial_reason_scoped_crl,complementary_reason_crl],"example.com",1767225600,"any")
+assert(combined_reason_result.get("ok",false)&&combined_reason_result.get("revocation_checked",false),
+   "authenticated non-overlapping reason-limited CRLs combine to full coverage: "+to_str(combined_reason_result))
+mut partial_reason_revoking_crl=x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,crl_number_extension,aki_extension,reason_extension,partial_reason_idp_extension))
+partial_reason_revoking_crl["signature"]=v_ecdsa_p256_sign_rfc6979(issuer_scalar,sha256_bytes(partial_reason_revoking_crl["tbs"])).get("der",[])
+def combined_revoked_result=x509_verify_chain_with_crls([signed_leaf,issuer_cert],[issuer_cert],
+   [partial_reason_revoking_crl,complementary_reason_crl],"example.com",1767225600,"any")
+assert(!combined_revoked_result.get("ok",true)&&combined_revoked_result.get("stage","")=="certificate-revoked",
+   "revocation found in any covered reason partition rejects the certificate: ok="+to_str(combined_revoked_result.get("ok",false))+" stage="+to_str(combined_revoked_result.get("stage",""))+" revoked="+to_str(partial_reason_revoking_crl.get("revoked",[])))
+def matching_idp_many=tlv(160,tlv(160,tlv(134,crl_bytes("http://crl.test/b"))+tlv(134,crl_bytes("http://crl.test/a"))))
+def matching_many_extension=tlv(48,tlv(6,[85,29,28])+tlv(1,[255])+tlv(4,tlv(48,matching_idp_many+tlv(129,[255]))))
+mut matching_many_crl=x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,crl_number_extension,aki_extension,[],matching_many_extension,nil,nil,false))
+matching_many_crl["signature"]=v_ecdsa_p256_sign_rfc6979(issuer_scalar,sha256_bytes(matching_many_crl["tbs"])).get("der",[])
+def matching_many_idp=matching_many_crl.get("issuing_distribution_point",{})
+assert(matching_many_idp.get("ok",false)&&matching_many_idp.get("distribution_point_kind","")=="full_name"&&
+   matching_many_idp.get("distribution_point_names",[]).len==2&&matching_many_idp.get("only_user_certs",false)&&
+   !matching_many_idp.get("indirect_crl",true)&&!matching_many_idp.get("only_attribute_certs",true)&&
+   matching_many_idp.get("reasons",[]).len==0,"multiple IDP GeneralNames retain a supported direct full-reason scope")
+def matching_many_result=x509_verify_chain_with_crls([signed_cdp_leaf,issuer_cert],[issuer_cert],[matching_many_crl],"example.com",1767225600,"any")
+assert(matching_many_result.get("ok",false),
+   "a certificate distribution point matches any GeneralName in the CRL IDP fullName: "+to_str(matching_many_result)+
+   " idp="+to_str(matching_many_crl.get("issuing_distribution_point",{})))
+def scoped_delta_number=tlv(48,tlv(6,[85,29,20])+tlv(4,tlv(2,[2])))
+def scoped_delta_base=tlv(48,tlv(6,[85,29,27])+tlv(1,[255])+tlv(4,tlv(2,[1])))
+mut differently_scoped_delta=x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,scoped_delta_number,aki_extension,[],scoped_delta_base+matching_many_extension,nil,nil,false))
+differently_scoped_delta["signature"]=v_ecdsa_p256_sign_rfc6979(issuer_scalar,sha256_bytes(differently_scoped_delta["tbs"])).get("der",[])
+def scope_delta_result=x509_verify_chain_with_crls([signed_cdp_leaf,issuer_cert],[issuer_cert],[matching_scoped_crl,differently_scoped_delta],"example.com",1767225600,"any")
+assert(!scope_delta_result.get("ok",true)&&scope_delta_result.get("stage","")=="crl-delta-scope",
+   "a delta CRL with a different IDP scope cannot update its complete CRL")
+def wrong_idp_name=tlv(160,tlv(160,tlv(134,crl_bytes("http://crl.test/b"))))
+def wrong_idp_extension=tlv(48,tlv(6,[85,29,28])+tlv(1,[255])+tlv(4,tlv(48,wrong_idp_name+tlv(129,[255]))))
+mut wrong_scoped_crl=x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,crl_number_extension,aki_extension,[],wrong_idp_extension,nil,nil,false))
+wrong_scoped_crl["signature"]=v_ecdsa_p256_sign_rfc6979(issuer_scalar,sha256_bytes(wrong_scoped_crl["tbs"])).get("der",[])
+def wrong_scope_result=x509_verify_chain_with_crls([signed_cdp_leaf,issuer_cert],[issuer_cert],[wrong_scoped_crl],"example.com",1767225600,"any")
+assert(!wrong_scope_result.get("ok",true)&&wrong_scope_result.get("stage","")=="crl-missing-or-ambiguous",
+   "a signed IDP URI that differs from the certificate distribution point is not applied")
+def base_only=x509_verify_chain_with_crls([signed_leaf,issuer_cert],[issuer_cert],[signed_base],"example.com",1767225600,"any")
+assert(!base_only.get("ok",true)&&base_only.get("stage","")=="certificate-revoked",
+   "complete CRL revocation is enforced before applying a delta")
+def merged_delta=x509_verify_chain_with_crls([signed_leaf,issuer_cert],[issuer_cert],[signed_base,signed_delta],"example.com",1767225600,"any")
+assert(merged_delta.get("ok",false)&&merged_delta.get("revocation_checked",false),
+   "valid delta CRL removeFromCRL clears a held serial from its complete base")
+mut freshest_signed_leaf=clone(signed_leaf)
+freshest_signed_leaf["freshest_crl_present"]=true
+freshest_signed_leaf["freshest_crl_points"]=parsed_freshest_cert.get("freshest_crl_points",[])
+def supplied_freshest_delta=x509_verify_chain_with_crls([freshest_signed_leaf,issuer_cert],[issuer_cert],
+   [signed_base,signed_delta],"example.com",1767225600,"any")
+assert(supplied_freshest_delta.get("ok",false)&&supplied_freshest_delta.get("revocation_checked",false),
+   "a caller-supplied authenticated delta is usable when the certificate advertises FreshestCRL")
+;; With several current deltas, only the one with latest thisUpdate is applied.
+;; The older delta releases serial 1; the later delta revokes it again.
+def delta_older_time=tlv(23,[50,54,48,49,49,53,48,48,48,48,48,48,90])
+def delta_newer_time=tlv(23,[50,54,48,50,48,49,48,48,48,48,48,48,90])
+def delta_until_time=tlv(23,[50,54,49,50,48,49,48,48,48,48,48,48,90])
+mut current_base=x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,crl_number_extension,aki_extension,reason_extension,[],utc,delta_until_time))
+current_base["signature"]=v_ecdsa_p256_sign_rfc6979(issuer_scalar,sha256_bytes(current_base["tbs"])).get("der",[])
+def older_delta_number=tlv(48,tlv(6,[85,29,20])+tlv(4,tlv(2,[3])))
+def older_delta_base=tlv(48,tlv(6,[85,29,27])+tlv(1,[255])+tlv(4,tlv(2,[1])))
+mut older_delta=x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,older_delta_number,aki_extension,reason_remove,older_delta_base,delta_older_time,delta_until_time))
+older_delta["signature"]=v_ecdsa_p256_sign_rfc6979(issuer_scalar,sha256_bytes(older_delta["tbs"])).get("der",[])
+def latest_delta_number=tlv(48,tlv(6,[85,29,20])+tlv(4,tlv(2,[4])))
+def latest_delta_base=tlv(48,tlv(6,[85,29,27])+tlv(1,[255])+tlv(4,tlv(2,[1])))
+mut latest_delta=x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,latest_delta_number,aki_extension,reason_extension,latest_delta_base,delta_newer_time,delta_until_time))
+latest_delta["signature"]=v_ecdsa_p256_sign_rfc6979(issuer_scalar,sha256_bytes(latest_delta["tbs"])).get("der",[])
+def latest_delta_result=x509_verify_chain_with_crls([signed_leaf,issuer_cert],[issuer_cert],[current_base,older_delta,latest_delta],"example.com",1769990400,"any")
+assert(!latest_delta_result.get("ok",true)&&latest_delta_result.get("stage","")=="certificate-revoked",
+   "latest current delta wins over an older delta that removes the revocation")
+def conflicting_reason=tlv(48,tlv(6,[85,29,21])+tlv(4,tlv(10,[2])))
+mut same_number_delta=x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,latest_delta_number,aki_extension,conflicting_reason,latest_delta_base,delta_newer_time,delta_until_time))
+same_number_delta["signature"]=v_ecdsa_p256_sign_rfc6979(issuer_scalar,sha256_bytes(same_number_delta["tbs"])).get("der",[])
+def ambiguous_delta_result=x509_verify_chain_with_crls([signed_leaf,issuer_cert],[issuer_cert],[current_base,latest_delta,same_number_delta],"example.com",1769990400,"any")
+assert(!ambiguous_delta_result.get("ok",true)&&ambiguous_delta_result.get("stage","")=="crl-delta-ambiguous",
+   "conflicting current deltas with identical time and number fail closed")
+def newer_delta_number=tlv(48,tlv(6,[85,29,20])+tlv(4,tlv(2,[3])))
+def newer_delta_base=tlv(48,tlv(6,[85,29,27])+tlv(1,[255])+tlv(4,tlv(2,[2])))
+mut mismatched_delta=x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,newer_delta_number,aki_extension,reason_remove,newer_delta_base))
+mismatched_delta["signature"]=v_ecdsa_p256_sign_rfc6979(issuer_scalar,sha256_bytes(mismatched_delta["tbs"])).get("der",[])
+def wrong_base=x509_verify_chain_with_crls([signed_leaf,issuer_cert],[issuer_cert],[signed_base,mismatched_delta],"example.com",1767225600,"any")
+assert(!wrong_base.get("ok",true)&&wrong_base.get("stage","")=="crl-delta-base",
+   "delta CRL is rejected when its referenced base number exceeds the complete CRL")
+def max_crl_number=tlv(48,tlv(6,[85,29,20])+tlv(4,tlv(2,[1]+zero_list(19))))
+def max_number_crl=x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,max_crl_number,aki_extension,[]))
+assert(max_number_crl.get("ok",false)&&max_number_crl["crl_number"].len==20,
+   "CRLNumber accepts the RFC 5280 maximum of 20 value octets")
+def oversized_crl_number=tlv(48,tlv(6,[85,29,20])+tlv(4,tlv(2,[1]+zero_list(20))))
+assert(!x509_crl_parse_der(entry_test_crl(signature_algorithm,name,utc,oversized_crl_number,aki_extension,[])).get("ok",false),
+   "CRLNumber longer than 20 value octets fails closed")
+;; Exercise the pinned RFC 5280 CRL corpus against the native chain+CRL verifier.
+def corpus=json_decode(unwrap(file_read("etc/assets/dict/crypto/x509-limbo/server-cases.json")))
+def cases=corpus.get("testcases",[])
+mut crl_cases=0
+mut crl_failed=[]
+mut ci=0
+while ci<cases.len {
+   def tc=cases.get(ci,{})
+   def case_id=to_str(tc.get("id",""))
+   def encoded_crls=tc.get("crls",[])
+   if startswith(case_id,"rfc5280::crl::") {
+      mut chain=[]
+      def leaf_der=x509_pem_certificates(to_str(tc.get("peer_certificate","")))
+      mut valid=leaf_der.len==1
+      if valid { chain=chain.append(x509_parse_der(leaf_der.get(0,[]))) }
+      mut roots=[]
+      def root_ders=x509_pem_certificates(join(tc.get("trusted_certs",[]),"\n"))
+      mut ri=0
+      while ri<root_ders.len { def root=x509_parse_der(root_ders.get(ri,[])) if !root.get("ok",false) { valid=false } roots=roots.append(root) ri+=1 }
+      mut crls=[]
+      mut qi=0
+      while qi<encoded_crls.len {
+         def parsed_crls=x509_crl_parse_pem(to_str(encoded_crls.get(qi,"")))
+         if parsed_crls.len!=1 { valid=false }
+         else { crls=crls.append(parsed_crls.get(0,{})) }
+         qi+=1
+      }
+      def expected=tc.get("expected_result","")=="SUCCESS"
+      def check_time=startswith(to_str(tc.get("validation_time","")),"1970")?3:1704067200
+      def host=to_str(tc.get("expected_peer_name",{}).get("value",""))
+      def result=valid?x509_verify_chain_with_crls(chain,roots,crls,host,check_time,"tls_server"): {"ok":false}
+      if bool(result.get("ok",false))!=expected { crl_failed=crl_failed.append(case_id+":"+to_str(result.get("stage",result.get("error","parse")))) }
+      crl_cases+=1
+   }
+   ci+=1
+}
+assert(crl_cases==21,"all pinned x509-limbo CRL cases execute")
+assert(crl_failed.len==0,"native CRL verifier matches all pinned CRL verdicts: "+to_str(crl_failed))
+NY
+}

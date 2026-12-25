@@ -1,0 +1,61 @@
+shape native_nested_lookup_equality {
+  family "compiler"
+  generator "embedded"
+  features [native equality strings dynamic]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "NATIVE-NESTED-LOOKUP-EQUALITY-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.data.json as json
+
+fn recall(dict book,any data,int index) int {
+   if index<0 || !is_dict(data) { return -1 }
+   def clip=data.get("gltf",{}).get("animations",[]).get(index,0)
+   if !is_dict(clip) || !is_dict(clip.get("extras",0)) { return -1 }
+   def hint=clip["extras"].get("camera",0)
+   if !is_str(hint) || hint=="" { return -1 }
+   def names=book.get("names",[])
+   for i in range(names.len) {
+      if names[i]==hint { return i }
+   }
+   -1
+}
+
+fn raw_equal(list<int> values,int i,int value) bool { values[i]==value }
+fn raw_different(list<int> values,int i,int value) bool { values[i]!=value }
+fn slot_equal(dict book,any target) bool {
+   def values=book.get("values",[])
+   values[0]==target && target==values[0]
+}
+fn slot_different(dict book,any target) bool {
+   def values=book.get("values",[])
+   values[0]!=target && target!=values[0]
+}
+
+def literal={"gltf":{"animations":[{"extras":{"camera":"Target"}}]}}
+def decoded=json.json_decode("{\"gltf\":{\"animations\":[{\"extras\":{\"camera\":\"Target\"}}]}}")
+def names={"names":["Other","Target"]}
+def decoded_names=json.json_decode("{\"names\":[\"Other\",\"Target\"]}")
+assert(recall(names,literal,0)==1,"literal control")
+assert(recall(names,decoded,0)==1,"decoded hint compares by content after nested lookup")
+assert(recall(decoded_names,literal,0)==1,"decoded list element compares by content")
+assert(recall(decoded_names,decoded,0)==1,"independently decoded strings compare by content")
+assert(recall({"names":["Other"]},decoded,0)==-1,"different contents remain different")
+assert(recall(names,decoded,1)==-1 && recall(names,{},0)==-1,"missing entries stay missing")
+assert(recall(names,{"gltf":{"animations":[{"extras":{"camera":0}}]}},0)==-1,"nonstring hints are rejected")
+
+assert(slot_equal({"values":json.json_decode("[\"Target\"]")},json.json_decode("\"Target\"")),"symmetric dynamic equality")
+assert(slot_different({"values":json.json_decode("[\"Target\"]")},json.json_decode("\"Other\"")),"symmetric dynamic inequality")
+assert(slot_equal({"values":[17]},17) && slot_different({"values":[17]},16),"dynamic integers retain their value")
+assert(raw_equal([2,5,-12],0,2) && raw_equal([2,5,-12],1,5) && raw_equal([2,5,-12],2,-12),"typed integer slot equality")
+assert(raw_different([2,5,-12],0,5) && raw_different([2,5,-12],1,2),"odd raw integers are not tagged twice")
+def ptr word=malloc(8)
+assert(word!=0,"raw word allocation")
+store64(word,17)
+assert(load64(word)==17 && load64(word)!=8,"memory reads retain raw integer comparison")
+free(word)
+print("NATIVE-NESTED-LOOKUP-EQUALITY-OK")
+NY
+}

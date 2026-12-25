@@ -1,0 +1,34 @@
+shape museum_controls {
+  family "runtime-ui"
+  generator "embedded"
+  features [ui]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "GUIDE-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.engine.ui.keyguide as guide
+use core.os.render.window.consts as key
+assert(!guide.is_open(),"starts closed")
+guide.toggle()
+assert(guide.is_open() && guide.count()==81,"catalog")
+for k in [key.KEY_R,key.KEY_E,key.KEY_L,key.KEY_O,key.KEY_A,key.KEY_D] { guide.press(k) }
+assert(guide.count()==1,"reload filter")
+guide.press(key.KEY_Y)
+assert(guide.count()==0,"empty")
+guide.press(key.KEY_BACKSPACE)
+assert(guide.count()==1,"erase")
+guide.press(key.KEY_DELETE)
+assert(guide.count()==81,"clear")
+for k in [key.KEY_W,key.KEY_H,key.KEY_E,key.KEY_E,key.KEY_L] { guide.press(k) }
+assert(guide.count()==2,"wheel control is discoverable")
+guide.press(key.KEY_DELETE)
+guide.press(key.KEY_ESCAPE)
+assert(!guide.is_open(),"escape")
+guide.toggle()
+guide.press(key.KEY_F1)
+assert(!guide.is_open(),"F1 again")
+print("GUIDE-OK")
+NY
+}

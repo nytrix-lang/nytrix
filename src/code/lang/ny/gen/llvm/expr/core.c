@@ -1015,6 +1015,20 @@ LLVMValueRef gen_closure(codegen_t *cg, scope *scopes, size_t depth,
   }
   LLVMValueRef env_raw =
       LLVMBuildIntToPtr(cg->builder, env_ptr, ny_ptr_i64_ty(cg), "env_raw");
+  if (!is_defer) {
+    /*
+     * Match native closure environments: the tag lets the frame collector
+     * trace captured slots and reclaim the block together with the closure.
+     */
+    LLVMValueRef env_tag_addr = LLVMBuildGEP2(
+        cg->builder, ny_i8_ty(cg),
+        ny_bitcast(cg, env_raw, LLVMPointerType(ny_i8_ty(cg), 0), ""),
+        (LLVMValueRef[]){LLVMConstInt(cg->type_i64, -8, true)}, 1, "");
+    if (env_tag_addr) {
+      ny_store(cg, ny_bitcast(cg, env_tag_addr, ny_ptr_i64_ty(cg), ""),
+               LLVMConstInt(cg->type_i64, TAG_CLOSURE_ENV, false));
+    }
+  }
   for (size_t i = 0; i < captures.len; i++) {
     LLVMValueRef slot_val;
     if (captures.data[i].capture_by_ref) {

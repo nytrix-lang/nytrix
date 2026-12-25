@@ -8,7 +8,7 @@ module core.math.parse.3d.meshopt(
    node_count, root_first, root_count, node_first, node_indices, node_source_first, node_source_count,
    node_child_first, node_child_count, node_level, node_error, node_cluster_first, node_cluster_count,
    cluster_first, cluster_indices, select_cut, select_cut_f32, cut_count, cut_node, cut_indices,
-   projected_error, gpu_node
+   projected_error, gpu_node, simplify_sloppy, lod_pixels
 )
 
 use core
@@ -1545,4 +1545,159 @@ fn select_cut_f32(ptr p,any vp,any model,f64 width,f64 height,f64 budget) int {
    def ptr mat=_matrix_scratch(p)
    if !_matrix_f32(mat,vp,model) { return -1 }
    _select_ready(p,mat,width,height,budget)
+}
+
+;; Discrete LOD for big static parts (the museum scans: Bunny 69k, Dragon
+;; 91k triangles). simplify_sloppy is a quadric-weighted vertex clustering
+;; (meshoptimizer's "sloppy" mode): it snaps vertices to a grid, keeps per
+;; cell the ORIGINAL vertex with the least plane error, and drops collapsed
+;; triangles. Kept vertices are original ones, so the part's vertex buffer
+;; and every attribute stay valid; only a new index list is produced.
+;; Linear time per try; the grid is binary searched for the target count.
+
+fn _cell_ids(ptr src,int vcnt,int stride,ptr cells,f64 lx,f64 ly,f64 lz,f64 inv,int g) {
+   mut int v=0
+   def int gm=g-1
+   while v<vcnt {
+      def int ix=clamp(int((load32_f32(src,v*stride)-lx)*inv),0,gm)
+      def int iy=clamp(int((load32_f32(src,v*stride+4)-ly)*inv),0,gm)
+      def int iz=clamp(int((load32_f32(src,v*stride+8)-lz)*inv),0,gm)
+      store64(cells,(ix*g+iy)*g+iz,v*8)
+      v+=1
+   }
+}
+
+fn _ix(ptr input,bool wide,int i) int { wide ? int(load32(input,i*4)) : int(load16(input,i*2)) }
+
+fn _kept(ptr input,bool wide,int icnt,ptr cells) int {
+   mut int n=0
+   mut int i=0
+   while i<icnt {
+      def int a=load64(cells,_ix(input,wide,i)*8)
+      def int b=load64(cells,_ix(input,wide,i+1)*8)
+      def int c=load64(cells,_ix(input,wide,i+2)*8)
+      if a!=b && b!=c && a!=c { n+=3 }
+      i+=3
+   }
+   n
+}
+
+@inline
+fn _quad_add(ptr q,f64 area,f64 nx,f64 ny,f64 nz,f64 d) {
+   store64_f64(q,load64_f64(q,0)+area*nx*nx,0)
+   store64_f64(q,load64_f64(q,8)+area*nx*ny,8)
+   store64_f64(q,load64_f64(q,16)+area*nx*nz,16)
+   store64_f64(q,load64_f64(q,24)+area*nx*d,24)
+   store64_f64(q,load64_f64(q,32)+area*ny*ny,32)
+   store64_f64(q,load64_f64(q,40)+area*ny*nz,40)
+   store64_f64(q,load64_f64(q,48)+area*ny*d,48)
+   store64_f64(q,load64_f64(q,56)+area*nz*nz,56)
+   store64_f64(q,load64_f64(q,64)+area*nz*d,64)
+   store64_f64(q,load64_f64(q,72)+area*d*d,72)
+}
+
+fn simplify_sloppy(ptr src,int vcnt,int stride,ptr input,int icnt,bool wide,int target,ptr out) f64 {
+   "Write at most icnt u32 indices to out, about target of them, reusing original vertices. Returns the grid cell size (geometric error, model units) and stores the index count at out-8 as i64; zero if nothing useful."
+   if !src || !input || !out || vcnt<3 || icnt<3 || icnt%3!=0 || stride<12 || target<3 { return 0.0 }
+   mut f64 lx=1e30,ly=1e30,lz=1e30,hx=-1e30,hy=-1e30,hz=-1e30
+   mut int v=0
+   while v<vcnt {
+      def f64 x=load32_f32(src,v*stride),y=load32_f32(src,v*stride+4),z=load32_f32(src,v*stride+8)
+      lx=min(lx,x) ly=min(ly,y) lz=min(lz,z) hx=max(hx,x) hy=max(hy,y) hz=max(hz,z)
+      v+=1
+   }
+   def f64 ext=max(hx-lx,max(hy-ly,hz-lz))
+   if !(ext>0.0 && ext<1e20) { return 0.0 }
+   def ptr cells=zalloc(vcnt*8)
+   if !cells { return 0.0 }
+   defer { free(cells) }
+   ;; Largest grid whose kept count stays within the target.
+   mut int lo=2,hi=1024,best=0
+   while lo<=hi {
+      def int g=(lo+hi)/2
+      _cell_ids(src,vcnt,stride,cells,lx,ly,lz,float(g)/ext*0.99999,g)
+      if _kept(input,wide,icnt,cells)<=target { best=g lo=g+1 } else { hi=g-1 }
+   }
+   if best<2 { return 0.0 }
+   _cell_ids(src,vcnt,stride,cells,lx,ly,lz,float(best)/ext*0.99999,best)
+   ;; Cell -> slot through an open-addressed table, then one area-weighted
+   ;; plane quadric (10 terms) per slot from the surviving triangles.
+   mut int cap=16
+   while cap<vcnt*2 { cap*=2 }
+   def ptr table=zalloc(cap*16)
+   def ptr slot=zalloc(vcnt*8)
+   def ptr quad=zalloc(vcnt*80)
+   def ptr pick=zalloc(vcnt*16)
+   defer { free(table) free(slot) free(quad) free(pick) }
+   if !table || !slot || !quad || !pick { return 0.0 }
+   mut int slots=0
+   v=0
+   while v<vcnt {
+      def int key=load64(cells,v*8)+1
+      mut int h=(key*2654435761)&(cap-1)
+      while true {
+         def int k=load64(table,h*16)
+         if k==0 { store64(table,key,h*16) store64(table,slots,h*16+8) store64(slot,slots,v*8) slots+=1 break }
+         if k==key { store64(slot,load64(table,h*16+8),v*8) break }
+         h=(h+1)&(cap-1)
+      }
+      v+=1
+   }
+   mut int i=0
+   while i<icnt {
+      def int a=_ix(input,wide,i),b=_ix(input,wide,i+1),c=_ix(input,wide,i+2)
+      def f64 ax=load32_f32(src,a*stride),ay=load32_f32(src,a*stride+4),az=load32_f32(src,a*stride+8)
+      def f64 ux=load32_f32(src,b*stride)-ax,uy=load32_f32(src,b*stride+4)-ay,uz=load32_f32(src,b*stride+8)-az
+      def f64 wx=load32_f32(src,c*stride)-ax,wy=load32_f32(src,c*stride+4)-ay,wz=load32_f32(src,c*stride+8)-az
+      mut f64 nx=uy*wz-uz*wy,ny=uz*wx-ux*wz,nz=ux*wy-uy*wx
+      def f64 l=sqrt(nx*nx+ny*ny+nz*nz)
+      if l>1e-30 {
+         def f64 area=l*0.5
+         nx/=l ny/=l nz/=l
+         def f64 d=-(nx*ax+ny*ay+nz*az)
+         _quad_add(ptr_add(quad,int(load64(slot,a*8))*80),area,nx,ny,nz,d)
+         _quad_add(ptr_add(quad,int(load64(slot,b*8))*80),area,nx,ny,nz,d)
+         _quad_add(ptr_add(quad,int(load64(slot,c*8))*80),area,nx,ny,nz,d)
+      }
+      i+=3
+   }
+   ;; Representative per slot: the member vertex with the least error.
+   i=0
+   while i<slots { store64(pick,-1,i*16) i+=1 }
+   v=0
+   while v<vcnt {
+      def int s=load64(slot,v*8)
+      def ptr q=ptr_add(quad,s*80)
+      def f64 x=load32_f32(src,v*stride),y=load32_f32(src,v*stride+4),z=load32_f32(src,v*stride+8)
+      def f64 e=load64_f64(q,0)*x*x+2.0*load64_f64(q,8)*x*y+2.0*load64_f64(q,16)*x*z+2.0*load64_f64(q,24)*x+
+         load64_f64(q,32)*y*y+2.0*load64_f64(q,40)*y*z+2.0*load64_f64(q,48)*y+
+         load64_f64(q,56)*z*z+2.0*load64_f64(q,64)*z+load64_f64(q,72)
+      if load64(pick,s*16)<0 || e<load64_f64(pick,s*16+8) { store64(pick,v,s*16) store64_f64(pick,e,s*16+8) }
+      v+=1
+   }
+   mut int n=0
+   i=0
+   while i<icnt {
+      def int a=load64(pick,load64(slot,_ix(input,wide,i)*8)*16)
+      def int b=load64(pick,load64(slot,_ix(input,wide,i+1)*8)*16)
+      def int c=load64(pick,load64(slot,_ix(input,wide,i+2)*8)*16)
+      if a!=b && b!=c && a!=c { store32(out,a,n*4) store32(out,b,n*4+4) store32(out,c,n*4+8) n+=3 }
+      i+=3
+   }
+   store64(out,n,-8)
+   ext/float(best)
+}
+
+fn lod_pixels(any vp,any model,f64 cx,f64 cy,f64 cz,f64 err,f64 height) f64 {
+   "Screen pixels covered by a model-space error err at model-space point (cx,cy,cz), from the f32 column-major VP and model matrices sent to the shader."
+   if !vp || !model || !(height>0.0) { return 1e30 }
+   def f64 wx=load32_f32(model,0)*cx+load32_f32(model,16)*cy+load32_f32(model,32)*cz+load32_f32(model,48)
+   def f64 wy=load32_f32(model,4)*cx+load32_f32(model,20)*cy+load32_f32(model,36)*cz+load32_f32(model,52)
+   def f64 wz=load32_f32(model,8)*cx+load32_f32(model,24)*cy+load32_f32(model,40)*cz+load32_f32(model,56)
+   def f64 w=load32_f32(vp,12)*wx+load32_f32(vp,28)*wy+load32_f32(vp,44)*wz+load32_f32(vp,60)
+   if !(w>1e-4) { return 1e30 }
+   def f64 sx=load32_f32(model,0),sy=load32_f32(model,4),sz=load32_f32(model,8)
+   def f64 scale=sqrt(sx*sx+sy*sy+sz*sz)
+   def f64 p0=load32_f32(vp,4),p1=load32_f32(vp,20),p2=load32_f32(vp,36)
+   err*scale*sqrt(p0*p0+p1*p1+p2*p2)*height*0.5/w
 }

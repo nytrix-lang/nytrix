@@ -7,6 +7,7 @@ module core.os.sound.mixer(sample_at, mix_sounds, clamp_s16, load16_s, set_fx_en
 use core
 use core.math
 use core.os (mutex_lock, mutex_unlock)
+use core.os.sound.spatial as spatial
 
 mut ?ptr _acc_buf = 0
 mut _acc_frames = 0
@@ -85,8 +86,8 @@ fn _load24_s(?ptr p, int off) int {
    v
 }
 
-fn _load32_s(?ptr p, int off) any {
-   def v = load32(p, off)
+fn _load32_s(?ptr p, int off) int {
+   def int v = load32(p, off)
    if v > 2147483647 { return v - 4294967296 }
    v
 }
@@ -105,12 +106,12 @@ fn sample_at(?ptr p, int frame_idx, int channel_idx, int channels, int sample_fm
    load16_s(p, off) / 32768.0
 }
 
-fn _sample_bytes(any fmt, any bits) int {
+fn _sample_bytes(int fmt, int bits) int {
    if fmt == SAMPLE_FMT_U8 { return 1 }
    if fmt == SAMPLE_FMT_S16 { return 2 }
    if fmt == SAMPLE_FMT_S24 { return 3 }
    if fmt == SAMPLE_FMT_S32 || fmt == SAMPLE_FMT_F32 { return 4 }
-   mut b = bits / 8
+   mut int b = bits / 8
    if b <= 0 { b = 2 }
    b
 }
@@ -122,41 +123,43 @@ fn _read_cursor(any inst) f64 {
 
 fn _write_cursor(any inst, any val) any { inst[1] = float(val) }
 
-fn _mix_one_s16(?ptr acc, ?ptr s_ptr, any s_channels, any total_frames, any cursor_start, any period_frames, any looping, any gain_l, any gain_r, any unit_gain) f64 {
-   mut idx = __flt_to_int(cursor_start + 0.0)
-   mut f = 0
+;; The mixer runs on its own thread for as long as a sound loops. Everything in
+;; these loops is typed: one boxed number a sample is 9 MB a second.
+fn _mix_one_s16(?ptr acc, ?ptr s_ptr, int s_channels, int total_frames, f64 cursor_start, int period_frames, bool looping, f64 gain_l, f64 gain_r, bool unit_gain) f64 {
+   mut int idx = __flt_to_int(cursor_start)
+   mut int f = 0
    while f < period_frames {
       if idx >= total_frames { if looping { while idx >= total_frames { idx = idx - total_frames } } else { break } }
       def ai = f * 2
       def al_off = ai * 4
       def ar_off = (ai + 1) * 4
-      mut s_l = load16_s(s_ptr, idx * s_channels * 2)
-      mut s_r = s_l
+      mut int s_l = load16_s(s_ptr, idx * s_channels * 2)
+      mut int s_r = s_l
       if s_channels > 1 { s_r = load16_s(s_ptr, (idx * s_channels + 1) * 2) }
-      mut add_l = s_l
-      mut add_r = s_r
+      mut int add_l = s_l
+      mut int add_r = s_r
       if !unit_gain {
-         add_l = __flt_to_int((s_l + 0.0) * gain_l)
-         add_r = __flt_to_int((s_r + 0.0) * gain_r)
+         add_l = __flt_to_int(float(s_l) * gain_l)
+         add_r = __flt_to_int(float(s_r) * gain_r)
       }
       store32(acc, _load32_s(acc, al_off) + add_l, al_off)
       store32(acc, _load32_s(acc, ar_off) + add_r, ar_off)
       idx += 1
       f += 1
    }
-   idx + 0.0
+   float(idx)
 }
 
 fn _mix_one_f32(?ptr acc, ?ptr s_ptr, int s_channels, int total_frames, f64 cursor_start, int period_frames, bool looping, f64 gain_l, f64 gain_r) f64 {
-   mut idx = __flt_to_int(cursor_start + 0.0)
-   mut f = 0
+   mut int idx = __flt_to_int(cursor_start)
+   mut int f = 0
    while f < period_frames {
       if idx >= total_frames { if looping { while idx >= total_frames { idx = idx - total_frames } } else { break } }
       def ai = f * 2
       def al_off = ai * 4
       def ar_off = (ai + 1) * 4
-      mut s_l = load32_f32(s_ptr, idx * s_channels * 4)
-      mut s_r = s_l
+      mut f64 s_l = load32_f32(s_ptr, idx * s_channels * 4)
+      mut f64 s_r = s_l
       if s_channels > 1 { s_r = load32_f32(s_ptr, (idx * s_channels + 1) * 4) }
       def add_l = __flt_to_int(s_l * gain_l * 32767.0)
       def add_r = __flt_to_int(s_r * gain_r * 32767.0)
@@ -165,19 +168,19 @@ fn _mix_one_f32(?ptr acc, ?ptr s_ptr, int s_channels, int total_frames, f64 curs
       idx += 1
       f += 1
    }
-   idx + 0.0
+   float(idx)
 }
 
 fn _mix_one_generic(?ptr acc, ?ptr s_ptr, int s_channels, int s_fmt, int s_bits, int total_frames, f64 cursor_start, int period_frames, bool looping, f64 step, f64 gain_l, f64 gain_r) f64 {
-   mut current = cursor_start + 0.0
-   def total_f = total_frames + 0.0
-   mut f = 0
+   mut f64 current = cursor_start
+   def f64 total_f = float(total_frames)
+   mut int f = 0
    while f < period_frames {
       if current >= total_f { if looping { while current >= total_f { current = current - total_f } } else { break } }
-      def idx = __flt_to_int(current)
-      mut idx_next = idx + 1
+      def int idx = __flt_to_int(current)
+      mut int idx_next = idx + 1
       if idx_next >= total_frames { idx_next = looping ? 0 : (total_frames - 1) }
-      def frac = current - (idx + 0.0)
+      def f64 frac = current - float(idx)
       def f64 l0 = sample_at(s_ptr, idx, 0, s_channels, s_fmt, s_bits)
       def f64 l1 = sample_at(s_ptr, idx_next, 0, s_channels, s_fmt, s_bits)
       def f64 left = l0 + (l1 - l0) * frac
@@ -422,7 +425,11 @@ fn _fx_alpha(f64 hz, f64 rate) f64 {
    clamp01(dt / (rc + dt))
 }
 
-fn _fx_soft(f64 x) f64 { x / (1.0 + abs(x) * 0.72) }
+fn _fit(f64 x, f64 low, f64 high) f64 { x < low ? low : (x > high ? high : x) }
+
+fn _size_of(f64 x) f64 { x < 0.0 ? 0.0 - x : x }
+
+fn _fx_soft(f64 x) f64 { x / (1.0 + _size_of(x) * 0.72) }
 
 fn _fx_quant(f64 x, f64 crush) f64 {
    if crush <= 0.0001 { return x }
@@ -442,19 +449,19 @@ fn _fx_wrap_pos(int pos, int frames) int {
    p
 }
 
-fn _fx_read_delay(any buf, int frames, f64 pos, int ch) f64 {
+fn _fx_read_delay(?ptr buf, int frames, f64 pos, int ch) f64 {
    if !buf || frames <= 1 { return 0.0 }
-   mut p = pos
-   def ff = frames + 0.0
+   mut f64 p = pos
+   def f64 ff = float(frames)
    while p < 0.0 { p += ff }
    while p >= ff { p -= ff }
-   mut i0 = int(p)
-   mut i1 = i0 + 1
+   def int i0 = __flt_to_int(p)
+   mut int i1 = i0 + 1
    if i1 >= frames { i1 = 0 }
-   def t = p - (i0 + 0.0)
+   def f64 t = p - float(i0)
    def off = ch * 4
-   def a = load32_f32(buf, i0 * 8 + off)
-   def b = load32_f32(buf, i1 * 8 + off)
+   def f64 a = load32_f32(buf, i0 * 8 + off)
+   def f64 b = load32_f32(buf, i1 * 8 + off)
    a + (b - a) * t
 }
 
@@ -480,13 +487,15 @@ fn _fx_comp_gain(f64 env, f64 amt) f64 {
    (thr + (env - thr) / ratio) / env
 }
 
+fn _unit(f64 x) f64 { x < 0.0 ? 0.0 : (x > 1.0 ? 1.0 : x) }
+
 fn _fx_apply(?ptr acc, int period_frames, int out_rate) any {
    if !_fx_enabled { return nil }
-   def rate = max(1000.0, out_rate + 0.0)
-   def hp_a = _fx_alpha(_fx_hpf, rate)
-   def lp_hz = clamp(_fx_lpf * (0.70 + _fx_tone * 0.45), 200.0, rate * 0.46)
+   def f64 rate = max(1000.0, out_rate + 0.0)
+   def f64 hp_a = _fx_alpha(_fx_hpf, rate)
+   def f64 lp_hz = _fit(_fx_lpf * (0.70 + _fx_tone * 0.45), 200.0, rate * 0.46)
    def lp_on = lp_hz < rate * 0.44
-   def lp_a = _fx_alpha(lp_hz, rate)
+   def f64 lp_a = _fx_alpha(lp_hz, rate)
    def use_delay = _fx_delay > 0.0001 || _fx_reverb > 0.0001
    def use_mod = _fx_chorus > 0.0001 || _fx_flanger > 0.0001
    def use_crush = _fx_crush > 0.0001
@@ -503,128 +512,177 @@ fn _fx_apply(?ptr acc, int period_frames, int out_rate) any {
       _fx_clear_mod()
    }
    if !use_crush { _fx_hold_i = 0 }
-   def comp_att = 1.0 - exp((0.0 - 1.0) / (max(0.002, 0.004 + _fx_comp * 0.010) * rate))
-   def comp_rel = 1.0 - exp((0.0 - 1.0) / (max(0.020, 0.060 + _fx_comp * 0.160) * rate))
-   mut f = 0
+   def f64 comp_att = 1.0 - exp((0.0 - 1.0) / (max(0.002, 0.004 + _fx_comp * 0.010) * rate))
+   def f64 comp_rel = 1.0 - exp((0.0 - 1.0) / (max(0.020, 0.060 + _fx_comp * 0.160) * rate))
+   ;; Module state lives in locals for the period and is written back once.
+   mut f64 v_hp_l = float(_fx_hp_l)
+   mut f64 v_hp_r = float(_fx_hp_r)
+   mut f64 v_lp_l = float(_fx_lp_l)
+   mut f64 v_lp_r = float(_fx_lp_r)
+   mut f64 v_hold_l = float(_fx_hold_l)
+   mut f64 v_hold_r = float(_fx_hold_r)
+   mut f64 v_mod_phase = float(_fx_mod_phase)
+   mut f64 v_motion_phase = float(_fx_motion_phase)
+   mut f64 v_delay_lp_l = float(_fx_delay_lp_l)
+   mut f64 v_delay_lp_r = float(_fx_delay_lp_r)
+   mut f64 v_comp_env_l = float(_fx_comp_env_l)
+   mut f64 v_comp_env_r = float(_fx_comp_env_r)
+   def f64 v_drive = float(_fx_drive)
+   def f64 v_comp = float(_fx_comp)
+   def f64 v_crush = float(_fx_crush)
+   def f64 v_chorus = float(_fx_chorus)
+   def f64 v_flanger = float(_fx_flanger)
+   def f64 v_trem = float(_fx_trem)
+   def f64 v_pan = float(_fx_pan)
+   def f64 v_delay = float(_fx_delay)
+   def f64 v_delay_time = float(_fx_delay_time)
+   def f64 v_delay_fb = float(_fx_delay_fb)
+   def f64 v_reverb = float(_fx_reverb)
+   mut int v_hold_i = int(_fx_hold_i)
+   mut int v_mod_pos = int(_fx_mod_pos)
+   mut int v_delay_pos = int(_fx_delay_pos)
+   def int v_mod_frames = int(_fx_mod_frames)
+   def int v_delay_frames = int(_fx_delay_frames)
+   def f64 drive_pre = 1.0 + v_drive * 3.2
+   def f64 drive_post = 1.0 / (1.0 + v_drive * 1.15)
+   def f64 mod_step = (0.045 + v_chorus * 0.12 + v_flanger * 0.32) / rate
+   def f64 motion_step = (0.42 + v_trem * 4.20 + v_pan * 0.56) / rate
+   def f64 mod_base = 0.0048 + v_chorus * 0.010 + v_flanger * 0.0010
+   def f64 mod_depth = v_chorus * 0.0075 + v_flanger * 0.0028
+   def f64 mod_wet = _unit(v_chorus * 0.18 + v_flanger * 0.24)
+   def f64 mod_fb = _fit(v_flanger * 0.16, 0.0, 0.24)
+   def f64 dtime = _fit(v_delay_time, 0.025, 1.5)
+   def f64 d_off = dtime * rate
+   def f64 h_off = max(1.0, dtime * 0.43 * rate)
+   def f64 q_off = max(1.0, dtime * 0.67 * rate)
+   def f64 d_wet = _unit(v_delay) * 0.55
+   def f64 d_rv = _unit(v_reverb) * 0.62
+   def f64 d_fb = _fit(v_delay_fb * 0.55 + d_rv * 0.16, 0.0, 0.62)
+   mut int crush_hold = int(1.0 + v_crush * v_crush * 20.0)
+   if crush_hold < 1 { crush_hold = 1 }
+   mut int f = 0
    while f < period_frames {
-      def loff = f * 8
-      def roff = loff + 4
+      def int loff = f * 8
+      def int roff = loff + 4
       ;; Typed on purpose: untyped float locals reassigned from module f64
-      ;; globals inside a branch (`l = _fx_lp_l`) came back boxed, and the
+      ;; globals inside a branch (`l = v_lp_l`) came back boxed, and the
       ;; next `l * 1.025` read the box pointer as a double (4.8e-310), which
       ;; silenced or garbled every period whenever fx were on (the default).
       mut f64 l = _load32_s(acc, loff) / 32768.0
       mut f64 r = _load32_s(acc, roff) / 32768.0
       ;; Cleanup EQ: DC/high-pass first, musical one-pole low-pass after.
-      _fx_hp_l += hp_a * (l - _fx_hp_l)
-      _fx_hp_r += hp_a * (r - _fx_hp_r)
-      l = l - _fx_hp_l
-      r = r - _fx_hp_r
+      v_hp_l += hp_a * (l - v_hp_l)
+      v_hp_r += hp_a * (r - v_hp_r)
+      l = l - v_hp_l
+      r = r - v_hp_r
       if lp_on {
-         _fx_lp_l += lp_a * (l - _fx_lp_l)
-         _fx_lp_r += lp_a * (r - _fx_lp_r)
-         l = _fx_lp_l
-         r = _fx_lp_r
+         v_lp_l += lp_a * (l - v_lp_l)
+         v_lp_r += lp_a * (r - v_lp_r)
+         l = v_lp_l
+         r = v_lp_r
       } else {
-         _fx_lp_l = l
-         _fx_lp_r = r
+         v_lp_l = l
+         v_lp_r = r
       }
       ;; Character stage: soft drive with makeup compensation, not harsh clipping.
-      if _fx_drive > 0.0001 {
-         def pre = 1.0 + _fx_drive * 3.2
-         def post = 1.0 / (1.0 + _fx_drive * 1.15)
-         l = _fx_soft(l * pre) * post
-         r = _fx_soft(r * pre) * post
+      if v_drive > 0.0001 {
+         l = _fx_soft(l * drive_pre) * drive_post
+         r = _fx_soft(r * drive_pre) * drive_post
       }
       ;; Bitcrush is intentionally conservative: fewer DC jumps, sane hold times.
       if use_crush {
-         mut hold = int(1.0 + _fx_crush * _fx_crush * 20.0)
-         if hold < 1 { hold = 1 }
-         if _fx_hold_i <= 0 {
-            _fx_hold_l = _fx_quant(l, _fx_crush * 0.86)
-            _fx_hold_r = _fx_quant(r, _fx_crush * 0.86)
-            _fx_hold_i = hold
+         if v_hold_i <= 0 {
+            v_hold_l = _fx_quant(l, v_crush * 0.86)
+            v_hold_r = _fx_quant(r, v_crush * 0.86)
+            v_hold_i = crush_hold
          }
-         l = _fx_hold_l
-         r = _fx_hold_r
-         _fx_hold_i -= 1
+         l = v_hold_l
+         r = v_hold_r
+         v_hold_i -= 1
       }
-      _fx_mod_phase += (0.045 + _fx_chorus * 0.12 + _fx_flanger * 0.32) / rate
-      _fx_motion_phase += (0.42 + _fx_trem * 4.20 + _fx_pan * 0.56) / rate
-      while _fx_mod_phase >= 1.0 { _fx_mod_phase -= 1.0 }
-      while _fx_motion_phase >= 1.0 { _fx_motion_phase -= 1.0 }
+      v_mod_phase += mod_step
+      v_motion_phase += motion_step
+      while v_mod_phase >= 1.0 { v_mod_phase -= 1.0 }
+      while v_motion_phase >= 1.0 { v_motion_phase -= 1.0 }
       ;; Chorus/flanger: fractional short delay, very damped feedback.
-      if use_mod && _fx_mod_buf != 0 && _fx_mod_frames > 1 {
-         def ph = _fx_mod_phase * 6.283185307179586
-         def m1 = (sin(ph) + 1.0) * 0.5
-         def m2 = (sin(ph + 3.141592653589793) + 1.0) * 0.5
-         def base = 0.0048 + _fx_chorus * 0.010 + _fx_flanger * 0.0010
-         def depth = _fx_chorus * 0.0075 + _fx_flanger * 0.0028
-         def dl = _fx_read_delay(_fx_mod_buf, _fx_mod_frames, (_fx_mod_pos + 0.0) - (base + m1 * depth) * rate, 0)
-         def dr = _fx_read_delay(_fx_mod_buf, _fx_mod_frames, (_fx_mod_pos + 0.0) - (base + m2 * depth) * rate, 1)
-         def wet = clamp01(_fx_chorus * 0.18 + _fx_flanger * 0.24)
-         def fb = clamp(_fx_flanger * 0.16, 0.0, 0.24)
-         store32_f32(_fx_mod_buf, l + dl * fb, _fx_mod_pos * 8)
-         store32_f32(_fx_mod_buf, r + dr * fb, _fx_mod_pos * 8 + 4)
-         l = l * (1.0 - wet) + dl * wet
-         r = r * (1.0 - wet) + dr * wet
-         _fx_mod_pos += 1
-         if _fx_mod_pos >= _fx_mod_frames { _fx_mod_pos = 0 }
+      if use_mod && _fx_mod_buf != 0 && v_mod_frames > 1 {
+         def f64 ph = v_mod_phase * 6.283185307179586
+         def f64 m1 = (sin(ph) + 1.0) * 0.5
+         def f64 m2 = (sin(ph + 3.141592653589793) + 1.0) * 0.5
+         def f64 dl = _fx_read_delay(_fx_mod_buf, v_mod_frames, (v_mod_pos + 0.0) - (mod_base + m1 * mod_depth) * rate, 0)
+         def f64 dr = _fx_read_delay(_fx_mod_buf, v_mod_frames, (v_mod_pos + 0.0) - (mod_base + m2 * mod_depth) * rate, 1)
+         store32_f32(_fx_mod_buf, l + dl * mod_fb, v_mod_pos * 8)
+         store32_f32(_fx_mod_buf, r + dr * mod_fb, v_mod_pos * 8 + 4)
+         l = l * (1.0 - mod_wet) + dl * mod_wet
+         r = r * (1.0 - mod_wet) + dr * mod_wet
+         v_mod_pos += 1
+         if v_mod_pos >= v_mod_frames { v_mod_pos = 0 }
       }
       ;; Echo/space: damped feedback path with crossfeed and lower wet ceiling.
-      if use_delay && _fx_delay_buf != 0 && _fx_delay_frames > 1 {
-         def dtime = clamp(_fx_delay_time, 0.025, 1.5)
-         def dpos = (_fx_delay_pos + 0.0) - dtime * rate
-         def hpos = (_fx_delay_pos + 0.0) - max(1.0, dtime * 0.43 * rate)
-         def qpos = (_fx_delay_pos + 0.0) - max(1.0, dtime * 0.67 * rate)
-         def el = _fx_read_delay(_fx_delay_buf, _fx_delay_frames, dpos, 0)
-         def er = _fx_read_delay(_fx_delay_buf, _fx_delay_frames, dpos, 1)
-         def hl = _fx_read_delay(_fx_delay_buf, _fx_delay_frames, hpos, 0)
-         def hr = _fx_read_delay(_fx_delay_buf, _fx_delay_frames, hpos, 1)
-         def ql = _fx_read_delay(_fx_delay_buf, _fx_delay_frames, qpos, 0)
-         def qr = _fx_read_delay(_fx_delay_buf, _fx_delay_frames, qpos, 1)
-         def wet = clamp01(_fx_delay) * 0.55
-         def rv = clamp01(_fx_reverb) * 0.62
-         def fb = clamp(_fx_delay_fb * 0.55 + rv * 0.16, 0.0, 0.62)
-         _fx_delay_lp_l += 0.11 * ((el * 0.68 + hl * 0.20 + qr * 0.12) - _fx_delay_lp_l)
-         _fx_delay_lp_r += 0.11 * ((er * 0.68 + hr * 0.20 + ql * 0.12) - _fx_delay_lp_r)
-         def feed_l = _fx_soft(_fx_delay_lp_l * fb)
-         def feed_r = _fx_soft(_fx_delay_lp_r * fb)
-         store32_f32(_fx_delay_buf, l + feed_l, _fx_delay_pos * 8)
-         store32_f32(_fx_delay_buf, r + feed_r, _fx_delay_pos * 8 + 4)
-         l = l + el * wet + (hl * 0.24 + qr * 0.14) * rv
-         r = r + er * wet + (hr * 0.24 + ql * 0.14) * rv
-         _fx_delay_pos += 1
-         if _fx_delay_pos >= _fx_delay_frames { _fx_delay_pos = 0 }
+      if use_delay && _fx_delay_buf != 0 && v_delay_frames > 1 {
+         def f64 dpos = (v_delay_pos + 0.0) - d_off
+         def f64 hpos = (v_delay_pos + 0.0) - h_off
+         def f64 qpos = (v_delay_pos + 0.0) - q_off
+         def f64 el = _fx_read_delay(_fx_delay_buf, v_delay_frames, dpos, 0)
+         def f64 er = _fx_read_delay(_fx_delay_buf, v_delay_frames, dpos, 1)
+         def f64 hl = _fx_read_delay(_fx_delay_buf, v_delay_frames, hpos, 0)
+         def f64 hr = _fx_read_delay(_fx_delay_buf, v_delay_frames, hpos, 1)
+         def f64 ql = _fx_read_delay(_fx_delay_buf, v_delay_frames, qpos, 0)
+         def f64 qr = _fx_read_delay(_fx_delay_buf, v_delay_frames, qpos, 1)
+         v_delay_lp_l += 0.11 * ((el * 0.68 + hl * 0.20 + qr * 0.12) - v_delay_lp_l)
+         v_delay_lp_r += 0.11 * ((er * 0.68 + hr * 0.20 + ql * 0.12) - v_delay_lp_r)
+         def f64 feed_l = _fx_soft(v_delay_lp_l * d_fb)
+         def f64 feed_r = _fx_soft(v_delay_lp_r * d_fb)
+         store32_f32(_fx_delay_buf, l + feed_l, v_delay_pos * 8)
+         store32_f32(_fx_delay_buf, r + feed_r, v_delay_pos * 8 + 4)
+         l = l + el * d_wet + (hl * 0.24 + qr * 0.14) * d_rv
+         r = r + er * d_wet + (hr * 0.24 + ql * 0.14) * d_rv
+         v_delay_pos += 1
+         if v_delay_pos >= v_delay_frames { v_delay_pos = 0 }
       }
       ;; Motion after spatial FX, equal-power-ish autopan and gentle tremolo.
-      if _fx_trem > 0.0001 || _fx_pan > 0.0001 {
-         def ph = _fx_motion_phase * 6.283185307179586
-         def trem = (sin(ph) + 1.0) * 0.5
-         def amp = 1.0 - _fx_trem * trem * 0.36
-         def pan = sin(ph * 0.73) * _fx_pan * 0.48
-         def lg = sqrt(clamp01(0.5 - pan * 0.5)) * 1.41421356
-         def rg = sqrt(clamp01(0.5 + pan * 0.5)) * 1.41421356
+      if v_trem > 0.0001 || v_pan > 0.0001 {
+         def f64 ph = v_motion_phase * 6.283185307179586
+         def f64 trem = (sin(ph) + 1.0) * 0.5
+         def f64 amp = 1.0 - v_trem * trem * 0.36
+         def f64 pan = sin(ph * 0.73) * v_pan * 0.48
+         def f64 lg = sqrt(_unit(0.5 - pan * 0.5)) * 1.41421356
+         def f64 rg = sqrt(_unit(0.5 + pan * 0.5)) * 1.41421356
          l = l * amp * lg
          r = r * amp * rg
       }
       ;; Smooth compressor and safety limiter.
-      if _fx_comp > 0.0001 {
-         def al = abs(l)
-         def ar = abs(r)
-         _fx_comp_env_l += (al > _fx_comp_env_l ? comp_att : comp_rel) * (al - _fx_comp_env_l)
-         _fx_comp_env_r += (ar > _fx_comp_env_r ? comp_att : comp_rel) * (ar - _fx_comp_env_r)
-         l = l * _fx_comp_gain(_fx_comp_env_l, _fx_comp)
-         r = r * _fx_comp_gain(_fx_comp_env_r, _fx_comp)
+      if v_comp > 0.0001 {
+         def f64 al = _size_of(l)
+         def f64 ar = _size_of(r)
+         v_comp_env_l += (al > v_comp_env_l ? comp_att : comp_rel) * (al - v_comp_env_l)
+         v_comp_env_r += (ar > v_comp_env_r ? comp_att : comp_rel) * (ar - v_comp_env_r)
+         l = l * _fx_comp_gain(v_comp_env_l, v_comp)
+         r = r * _fx_comp_gain(v_comp_env_r, v_comp)
       }
       l = _fx_soft(l * 1.025)
       r = _fx_soft(r * 1.025)
-      l = clamp(l, -0.985, 0.985)
-      r = clamp(r, -0.985, 0.985)
+      l = _fit(l, -0.985, 0.985)
+      r = _fit(r, -0.985, 0.985)
       store32(acc, __flt_to_int(l * 32767.0), loff)
       store32(acc, __flt_to_int(r * 32767.0), roff)
       f += 1
    }
+   _fx_hp_l = v_hp_l
+   _fx_hp_r = v_hp_r
+   _fx_lp_l = v_lp_l
+   _fx_lp_r = v_lp_r
+   _fx_hold_l = v_hold_l
+   _fx_hold_r = v_hold_r
+   _fx_mod_phase = v_mod_phase
+   _fx_motion_phase = v_motion_phase
+   _fx_delay_lp_l = v_delay_lp_l
+   _fx_delay_lp_r = v_delay_lp_r
+   _fx_comp_env_l = v_comp_env_l
+   _fx_comp_env_r = v_comp_env_r
+   _fx_hold_i = v_hold_i
+   _fx_mod_pos = v_mod_pos
+   _fx_delay_pos = v_delay_pos
 }
 
 fn mix_sounds(?ptr mix_buf, int buf_size, any active_sounds, any master_vol, any mtx, any out_rate=44100, any out_format=1) list {
@@ -658,7 +716,7 @@ fn mix_sounds(?ptr mix_buf, int buf_size, any active_sounds, any master_vol, any
       mut total_frames = 0
       mut s_channels = 2
       mut s_bits = 16
-      mut s_rate = 44100.0
+      mut f64 s_rate = 44100.0
       mut s_fmt = SAMPLE_FMT_S16
       if is_list(sound) && eq(sound.get(0), "SOUND_SOURCE") {
          def data = sound.get(1)
@@ -692,7 +750,12 @@ fn mix_sounds(?ptr mix_buf, int buf_size, any active_sounds, any master_vol, any
       def fast_f32 = (s_fmt == SAMPLE_FMT_F32) && (s_channels <= 2) && (abs(step - 1.0) < 0.000001)
       def unit_gain = (abs(gain_l - 1.0) < 0.000001) && (abs(gain_r - 1.0) < 0.000001)
       mut new_cursor = cursor_i
-      if fast_s16 { new_cursor = _mix_one_s16(acc, s_ptr, s_channels, total_frames, cursor_i, period_frames, looping, gain_l, gain_r, unit_gain) } elif fast_f32 {
+      ;; Spatial voices (eighth entry: a spatial.ny slab) run the band, head
+      ;; and reverb-send path instead of the plain pan.
+      def ?ptr room = inst.len > 7 ? inst.get(7, 0) : 0
+      if room && s_fmt == SAMPLE_FMT_S16 && s_channels <= 2 {
+         new_cursor = spatial.mix(acc, s_ptr, s_channels, total_frames, cursor_i, period_frames, looping, step, room, master_vol, int(out_rate_f))
+      } elif fast_s16 { new_cursor = _mix_one_s16(acc, s_ptr, s_channels, total_frames, cursor_i, period_frames, looping, gain_l, gain_r, unit_gain) } elif fast_f32 {
          new_cursor = _mix_one_f32(acc, s_ptr, s_channels, total_frames, cursor_i, period_frames, looping, gain_l, gain_r)
       } else {
          new_cursor = _mix_one_generic(acc, s_ptr, s_channels, s_fmt, s_bits, total_frames, cursor_i, period_frames, looping, step, gain_l, gain_r)
@@ -704,14 +767,15 @@ fn mix_sounds(?ptr mix_buf, int buf_size, any active_sounds, any master_vol, any
       i += 1
    }
    _unlock(mtx)
+   spatial.reverb_process(acc, period_frames, int(out_rate_f))
    _fx_apply(acc, period_frames, int(out_rate_f))
    mut s = 0
    def total_samples = period_frames * 2
    while s < total_samples {
       def off = s * 4
-      mut x = _load32_s(acc, off)
+      def int x = _load32_s(acc, off)
       if out_format == 2 {
-         mut fv = x / 32768.0
+         mut f64 fv = float(x) / 32768.0
          if fv > 1.0 { fv = 1.0 }
          if fv < -1.0 { fv = -1.0 }
          store32_f32(mix_buf, fv, s * 4)
@@ -729,7 +793,7 @@ fn get_item(any lst, int idx, any defval) any {
    defval
 }
 
-fn clamp_s16(any v) any {
+fn clamp_s16(int v) int {
    "Implements `clamp_s16`."
    if v > 32767 { return 32767 }
    if v < -32768 { return -32768 }

@@ -492,11 +492,16 @@ static __thread void *g_flt_cache = NULL;
  */
 #define RT_FLT_CHUNK_BYTES 4096u
 typedef struct {
-  uintptr_t page; /* address >> 12 of one page the chunk touches, 0 = empty */
-  uintptr_t base; /* first byte of the chunk */
+  _Atomic(uintptr_t) page; /* address >> 12 of one page the chunk touches, 0 = empty */
+  uintptr_t base;          /* first byte of the chunk */
 } rt_float_chunk_entry_t;
-static rt_float_chunk_entry_t *rt_float_chunks;
-static size_t rt_float_chunk_capacity;
+typedef struct rt_float_chunk_table {
+  rt_float_chunk_entry_t *entries;
+  size_t capacity;
+  struct rt_float_chunk_table *retired_next;
+} rt_float_chunk_table_t;
+static _Atomic(rt_float_chunk_table_t *) rt_float_chunk_table = NULL;
+static rt_float_chunk_table_t *rt_float_chunk_retired = NULL;
 static size_t rt_float_chunk_used;
 static atomic_flag rt_float_registry_lock = ATOMIC_FLAG_INIT;
 
@@ -520,14 +525,16 @@ static inline size_t rt_float_chunk_slot(uintptr_t page, size_t mask) {
 
 /*
  * Called with the registry locked.
+ * Stores base before release-storing page so lock-free readers observing a
+ * non-zero page always see the matching base.
  */
 static void rt_float_chunk_insert(rt_float_chunk_entry_t *entries, size_t mask,
                                   uintptr_t page, uintptr_t base) {
   size_t slot = rt_float_chunk_slot(page, mask);
-  while (entries[slot].page)
+  while (atomic_load_explicit(&entries[slot].page, memory_order_relaxed))
     slot = (slot + 1) & mask;
-  entries[slot].page = page;
   entries[slot].base = base;
+  atomic_store_explicit(&entries[slot].page, page, memory_order_release);
 }
 
 /*
@@ -537,22 +544,38 @@ static void rt_float_chunk_register(uintptr_t base) {
   uintptr_t first = base >> 12;
   uintptr_t last = (base + RT_FLT_CHUNK_BYTES - 1) >> 12;
   rt_float_registry_acquire();
-  if (rt_float_chunk_used + 2 >= rt_float_chunk_capacity / 2) {
-    size_t capacity = rt_float_chunk_capacity ? rt_float_chunk_capacity * 2 : 256;
+  rt_float_chunk_table_t *cur =
+      atomic_load_explicit(&rt_float_chunk_table, memory_order_relaxed);
+  size_t cur_cap = cur ? cur->capacity : 0;
+  if (!cur || rt_float_chunk_used + 2 >= cur_cap / 2) {
+    size_t capacity = cur_cap ? cur_cap * 2 : 256;
+    rt_float_chunk_table_t *next = malloc(sizeof(*next));
     rt_float_chunk_entry_t *entries = calloc(capacity, sizeof(*entries));
-    if (!entries)
+    if (!next || !entries)
       abort();
-    for (size_t i = 0; i < rt_float_chunk_capacity; ++i)
-      if (rt_float_chunks[i].page)
-        rt_float_chunk_insert(entries, capacity - 1, rt_float_chunks[i].page,
-                              rt_float_chunks[i].base);
-    free(rt_float_chunks);
-    rt_float_chunks = entries;
-    rt_float_chunk_capacity = capacity;
+    if (cur) {
+      for (size_t i = 0; i < cur_cap; ++i) {
+        uintptr_t p =
+            atomic_load_explicit(&cur->entries[i].page, memory_order_relaxed);
+        if (p)
+          rt_float_chunk_insert(entries, capacity - 1, p, cur->entries[i].base);
+      }
+      cur->retired_next = rt_float_chunk_retired;
+      rt_float_chunk_retired = cur;
+    }
+    next->entries = entries;
+    next->capacity = capacity;
+    next->retired_next = NULL;
+    for (uintptr_t page = first; page <= last; ++page) {
+      rt_float_chunk_insert(entries, capacity - 1, page, base);
+      ++rt_float_chunk_used;
+    }
+    atomic_store_explicit(&rt_float_chunk_table, next, memory_order_release);
+    rt_float_registry_release();
+    return;
   }
   for (uintptr_t page = first; page <= last; ++page) {
-    rt_float_chunk_insert(rt_float_chunks, rt_float_chunk_capacity - 1, page,
-                          base);
+    rt_float_chunk_insert(cur->entries, cur_cap - 1, page, base);
     ++rt_float_chunk_used;
   }
   rt_float_registry_release();
@@ -569,13 +592,19 @@ bool rt_float_registry_has(uintptr_t value) {
   uintptr_t header = value - 8;
   uintptr_t page = header >> 12;
   bool in_chunk = false;
-  rt_float_registry_acquire();
-  if (rt_float_chunk_capacity) {
-    size_t mask = rt_float_chunk_capacity - 1;
+  rt_float_chunk_table_t *tbl =
+      atomic_load_explicit(&rt_float_chunk_table, memory_order_acquire);
+  if (__builtin_expect(tbl != NULL, 1)) {
+    size_t mask = tbl->capacity - 1;
+    rt_float_chunk_entry_t *entries = tbl->entries;
     size_t slot = rt_float_chunk_slot(page, mask);
-    while (rt_float_chunks[slot].page) {
-      uintptr_t base = rt_float_chunks[slot].base;
-      if (rt_float_chunks[slot].page == page && header >= base &&
+    for (;;) {
+      uintptr_t ep =
+          atomic_load_explicit(&entries[slot].page, memory_order_acquire);
+      if (!ep)
+        break;
+      uintptr_t base = entries[slot].base;
+      if (ep == page && header >= base &&
           header - base < RT_FLT_CHUNK_BYTES && ((header - base) & 15) == 0) {
         in_chunk = true;
         break;
@@ -583,7 +612,6 @@ bool rt_float_registry_has(uintptr_t value) {
       slot = (slot + 1) & mask;
     }
   }
-  rt_float_registry_release();
   if (!in_chunk)
     return false;
   int64_t tag = 0;
@@ -629,9 +657,38 @@ static void *rt_flt_alloc_slot(void) {
  * releases.
  */
 #define RT_FLT_INTERN_SLOTS (1u << 16)
-static _Alignas(16) unsigned char g_flt_intern_store[RT_FLT_INTERN_SLOTS * 16];
-static _Atomic(uint8_t) g_flt_intern_claim[RT_FLT_INTERN_SLOTS];
-static _Atomic(uintptr_t) g_flt_intern_box[RT_FLT_INTERN_SLOTS];
+#define RT_FLT_INTERN_FILL_LIMIT ((RT_FLT_INTERN_SLOTS * 3u) / 4u)
+static _Alignas(4096) unsigned char g_flt_intern_store[RT_FLT_INTERN_SLOTS * 16];
+static _Alignas(4096) _Atomic(uint8_t) g_flt_intern_claim[RT_FLT_INTERN_SLOTS];
+static _Alignas(4096) _Atomic(uintptr_t) g_flt_intern_box[RT_FLT_INTERN_SLOTS];
+static _Atomic(uint32_t) g_flt_intern_used = 0;
+
+size_t rt_fc_math_excludes(uintptr_t (*out)[2], size_t cap) {
+  size_t n = 0;
+  if (n < cap) {
+    out[n][0] = (uintptr_t)g_flt_intern_store;
+    out[n][1] = out[n][0] + sizeof(g_flt_intern_store);
+    ++n;
+  }
+  if (n < cap) {
+    out[n][0] = (uintptr_t)g_flt_intern_claim;
+    out[n][1] = out[n][0] + sizeof(g_flt_intern_claim);
+    ++n;
+  }
+  if (n < cap) {
+    out[n][0] = (uintptr_t)g_flt_intern_box;
+    out[n][1] = out[n][0] + sizeof(g_flt_intern_box);
+    ++n;
+  }
+  rt_float_chunk_table_t *tbl =
+      atomic_load_explicit(&rt_float_chunk_table, memory_order_acquire);
+  if (n < cap && tbl && tbl->entries && tbl->capacity) {
+    out[n][0] = (uintptr_t)tbl->entries;
+    out[n][1] = out[n][0] + tbl->capacity * sizeof(rt_float_chunk_entry_t);
+    ++n;
+  }
+  return n;
+}
 
 static bool rt_flt_interned(uintptr_t v) {
   uintptr_t lo = (uintptr_t)g_flt_intern_store;
@@ -662,7 +719,7 @@ static size_t rt_flt_intern_slot(int64_t bits) {
  * slot per value, every value hashing onto an occupied slot was boxed afresh
  * on each use.
  */
-#define RT_FLT_INTERN_PROBES 8u
+#define RT_FLT_INTERN_PROBES 4u
 
 static int64_t rt_flt_intern(int64_t bits) {
   size_t home = rt_flt_intern_slot(bits);
@@ -677,11 +734,15 @@ static int64_t rt_flt_intern(int64_t bits) {
         return (int64_t)box;
       continue;
     }
+    if (atomic_load_explicit(&g_flt_intern_used, memory_order_relaxed) >=
+        RT_FLT_INTERN_FILL_LIMIT)
+      return 0;
     uint8_t unclaimed = 0;
     if (!atomic_compare_exchange_strong_explicit(
             &g_flt_intern_claim[i], &unclaimed, 1, memory_order_acq_rel,
             memory_order_relaxed))
       return 0; /* another thread is filling this slot right now */
+    atomic_fetch_add_explicit(&g_flt_intern_used, 1u, memory_order_relaxed);
     unsigned char *slot = g_flt_intern_store + i * 16;
     *(int64_t *)slot = TAG_FLOAT;
     memcpy(slot + 8, &bits, 8);
@@ -706,6 +767,24 @@ void rt_flt_free(int64_t v) {
   void *slot = (void *)((char *)(uintptr_t)v - 8);
   *(void **)slot = g_flt_cache;
   g_flt_cache = slot;
+}
+
+/*
+ * Fresh (not interned) boxes are recorded with the frame collector, which
+ * frees the unreachable ones through rt_flt_free. Without it, every value
+ * that misses the intern table stayed allocated for good: skinned
+ * animation boxes about 1,500 new values a frame, which grew the engine by
+ * about 1.2 MB/s. NYTRIX_FLT_COLLECT=0 turns the recording off.
+ */
+static int g_flt_collect = -1;
+static inline int rt_flt_collect_on(void) {
+  int on = g_flt_collect;
+  if (__builtin_expect(on < 0, 0)) {
+    const char *e = getenv("NYTRIX_FLT_COLLECT");
+    on = !(e && (*e == '0' || strcmp(e, "off") == 0));
+    g_flt_collect = on;
+  }
+  return on;
 }
 
 #define RT_FLT_BOX_CACHE_BITS 12u
@@ -735,7 +814,10 @@ int64_t rt_flt_box_val(int64_t bits) {
       int64_t have = 0;
       memcpy(&have, (const void *)box, 8);
       if (__builtin_expect(have == bits, 1))
-        return (int64_t)box;
+        /*
+         * Handing out a box a running collection may have found dead.
+         */
+        return rt_flt_collect_on() ? rt_fc_weak((int64_t)box) : (int64_t)box;
     }
   }
   int64_t interned = rt_flt_intern(bits);
@@ -755,6 +837,8 @@ int64_t rt_flt_box_val(int64_t bits) {
   cache->bits = bits;
   cache->box = (uintptr_t)out;
   cache->interned = 0;
+  if (rt_flt_collect_on())
+    rt_fc_track((uintptr_t)out, RT_FC_KIND_FLOAT, 16);
   return out;
 }
 

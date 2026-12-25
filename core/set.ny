@@ -18,6 +18,7 @@ fn _set_hash(any x) int {
       return h
    }
    if is_int(x) { return x }
+   if __is_float_obj(x) { return __flt_hash(x) }
    return x
 }
 

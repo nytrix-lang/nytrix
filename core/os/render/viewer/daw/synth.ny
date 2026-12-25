@@ -775,6 +775,7 @@ fn draw_workspace(dict s) {
    gui.spacing(0.5)
    def bool one_row=gui.remaining_w()>=280.0*scale
    def bool separated=gui.remaining_w()>=500.0*scale
+   def bool wide_graph=gui.remaining_w()>=940.0*scale
    ;; A page selector is a small control group on desktop, with the
    ;; independent piano switch aligned to the other edge.
    if separated { gui.layout_row([90.0*scale,90.0*scale,90.0*scale,0.0,76.0*scale],4.0*scale) }
@@ -792,7 +793,9 @@ fn draw_workspace(dict s) {
       s["synth_sf_library"]=0
    }
    gui.tooltip(modular.soundfont_active(s,lane) ? "Browse SoundFont programs and instrument snapshots" : "Browse instrument presets and snapshots")
-   if separated { gui.text_cell("") }
+   def bool inline_mode=wide_graph && !s.get("synth_front",false) && !s.get("synth_presets",false)
+   if inline_mode { _=modular.mode_switch(s) }
+   elif separated { gui.text_cell("") }
    def bool keys=s.get("synth_keys",true)
    if gui.segment("keyboard","Piano",keys,one_row ? 0.0 : min(gui.remaining_w(),90.0*scale),27.0*scale,true) {
       s["synth_keys"]=!keys
@@ -820,7 +823,7 @@ fn draw_workspace(dict s) {
       if !programs { presets.draw(s,lane,scale) }
       gui.end_scroll_area()
    } elif s.get("synth_front",false) { panel.draw(s,lane,footer) }
-   else { modular.draw(s,lane,footer,false) }
+   else { modular.draw(s,lane,footer,false,inline_mode) }
    ;; The scroll body restores the root widget ID prefix. Re-enter Synth so
    ;; the live audition controls keep their existing accessibility IDs.
    gui.pop_id()

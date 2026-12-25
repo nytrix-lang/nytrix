@@ -3,16 +3,16 @@
 module core.os.render.viewer.engine.assets.preparation(prepare,discard)
 use core
 use core.os (ticks)
+use core.os.render as gfx
 use core.math.parse.3d.gltf as gltf
 use core.math.parse.3d.gltf.source as source
-use core.os.render.viewer.engine.assets.museum as route
-use core.os.render.viewer.museum.session as museum
+use core.os.render.viewer.engine.game as game
 
 fn prepare(str spec,str path) dict {
    def start=ticks()
    mut file=path
-   if route.is_scene(spec) {
-      def generated=museum.prepare(spec)
+   if game.is_scene(spec) {
+      def generated=game.prepare(spec,gfx.meadow_supported())
       if generated.contains("error") { return generated }
       file=to_str(generated.get("path",""))
    }

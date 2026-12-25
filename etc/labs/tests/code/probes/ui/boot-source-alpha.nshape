@@ -1,0 +1,77 @@
+shape boot_source_alpha {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "image", "boot"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect_message "BOOT-SOURCE-ALPHA-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read)
+use core.math as math
+use core.math.parse.img.png as png
+use core.os.render.viewer.boot as boot
+
+;; Exercise the actual PNG decoder and boot sampler without creating a GPU.
+def encoded=file_read("etc/assets/images/logo.png")
+assert(is_ok(encoded),"canonical logo asset")
+def dict image=png.decode(unwrap(encoded))
+def int n=int(image["width"])
+def str pixels=image["data"]
+assert(int(image["height"])==n && int(image["channels"])==4,"RGBA logo source")
+boot.release()
+assert(boot._load_logo(),"load actual splash source")
+defer { boot.release() }
+
+mut int opaque=0,translucent=0,transparent=0
+mut int y=0
+while y<n {
+   mut int x=0
+   while x<n {
+      def int at=(y*n+x)*4
+      def int alpha=load8(pixels,at+3)
+      def int got=boot._sample_logo(x,y,n)
+      if alpha==255 { opaque+=1 }
+      elif alpha==0 { transparent+=1 }
+      else { translucent+=1 }
+      mut int channel=0
+      while channel<3 {
+         def int expected=(int(load8(pixels,at+channel))*alpha+127)/255
+         assert(((got>>(channel*8))&255)==expected,"source alpha composites onto black before sampling")
+         channel+=1
+      }
+      x+=1
+   }
+   y+=1
+}
+assert(opaque>1000 && translucent>1000 && transparent>1000,"opaque artwork, soft shadows and clear margins are all exercised")
+
+;; A floating reference interpolates covered color directly. This checks the
+;; real 444px splash resampling, including faint purple edge pixels, without
+;; reproducing its packed integer interpolation implementation.
+fn covered(str pixels,int n,int x,int y,int channel) f64 {
+   def int at=(y*n+x)*4
+   float(load8(pixels,at+channel))*float(load8(pixels,at+3))/255.0
+}
+for point in [[78,222],[86,222],[222,222],[154,89],[0,0],[443,443]] {
+   def int x=int(point[0]),y=int(point[1]),size=444
+   def f64 fx=math.max(0.0,math.min(float(n-1),(float(x)+0.5)*float(n)/float(size)-0.5))
+   def f64 fy=math.max(0.0,math.min(float(n-1),(float(y)+0.5)*float(n)/float(size)-0.5))
+   def int ix=int(fx),iy=int(fy)
+   def int nx=ix+1<n ? ix+1 : ix,ny=iy+1<n ? iy+1 : iy
+   def f64 tx=fx-float(ix),ty=fy-float(iy)
+   def int got=boot._sample_logo(x,y,size)
+   for channel in range(3) {
+      def f64 top=covered(pixels,n,ix,iy,channel)*(1.0-tx)+covered(pixels,n,nx,iy,channel)*tx
+      def f64 bottom=covered(pixels,n,ix,ny,channel)*(1.0-tx)+covered(pixels,n,nx,ny,channel)*tx
+      def f64 expected=top*(1.0-ty)+bottom*ty
+      assert(math.abs(float((got>>(channel*8))&255)-expected)<=2.0,"bilinear sampling interpolates covered colors")
+   }
+}
+boot.release()
+assert(!boot.logo_source && boot.source_size==0,"source ownership released without a renderer")
+print("BOOT-SOURCE-ALPHA-OK",opaque,translucent,transparent)
+NY
+}

@@ -17,7 +17,7 @@
 ;; - core.os.ui.font
 ;; - core.os.ui.font.freetype
 ;; - core.os
-module core.os.ui.font.truetype(load, load_path, unload, shutdown, available, scale_for_pixel_height, scale_for_em, get_vmetrics, get_hmetrics, get_kern, get_glyph_index, get_glyph_bitmap, get_glyph_bitmap_lcd, get_glyph_box)
+module core.os.ui.font.truetype(load, load_path, unload, shutdown, available, scale_for_pixel_height, scale_for_em, get_vmetrics, get_hmetrics, get_kern, get_glyph_index, get_glyph_bitmap, get_glyph_bitmap_lcd, get_glyph_box, get_glyph_contours)
 use core
 use core.str as str
 use core.mem
@@ -1414,6 +1414,111 @@ fn get_hmetrics(dict info, int gi, int px_hint=0) list {
    def adv = _pix_round(_pp2x) - _pix_round(_pp1x)
    _nt_cbox()
    [float(adv) / 64.0, float(_cb_x0) / 64.0]
+}
+
+fn _ct_conic(list pts, f64 x0, f64 y0, f64 cx, f64 cy, f64 x1, f64 y1, int steps) list {
+   mut list out = pts
+   mut int k = 1
+   while k <= steps {
+      def f64 t = float(k) / float(steps)
+      def f64 u = 1.0 - t
+      out = out.append(u * u * x0 + 2.0 * u * t * cx + t * t * x1).append(u * u * y0 + 2.0 * u * t * cy + t * t * y1)
+      k += 1
+   }
+   out
+}
+
+fn get_glyph_contours(dict info, int px, int gi, int steps=6) list {
+   "Returns glyph `gi` at `px` pixels per em as closed contours, each a flat
+   `[x0, y0, x1, y1, ...]` list in pixels(y up), quadratic arcs flattened
+   into `steps` segments. Native faces only ; [] otherwise."
+   if !_is_native(info) || px <= 0 { return [] }
+   _nt_set_size(info, px)
+   if !_nt_outline(info, gi) { return [] }
+   mut list all = []
+   mut int last = -1
+   mut int ci = 0
+   while ci < _onc {
+      def int first = last + 1
+      last = load64_i(_oc, ci * 8)
+      ci += 1
+      if last < first { continue }
+      mut int limit = last
+      mut f64 sx = float(_px_at(first)) / 64.0
+      mut f64 sy = float(_py_at(first)) / 64.0
+      def f64 lx = float(_px_at(last)) / 64.0
+      def f64 ly = float(_py_at(last)) / 64.0
+      mut int pt = first
+      if _ptag_at(first) == 0 {
+         if _ptag_at(last) == 1 {
+            sx = lx
+            sy = ly
+            limit -= 1
+         } else {
+            sx = (sx + lx) * 0.5
+            sy = (sy + ly) * 0.5
+         }
+         pt -= 1
+      }
+      mut list c = [sx, sy]
+      mut f64 x = sx
+      mut f64 y = sy
+      mut bool closed = false
+      while !closed && pt < limit {
+         pt += 1
+         if _ptag_at(pt) == 1 {
+            x = float(_px_at(pt)) / 64.0
+            y = float(_py_at(pt)) / 64.0
+            c = c.append(x).append(y)
+         } else {
+            mut f64 cx = float(_px_at(pt)) / 64.0
+            mut f64 cy = float(_py_at(pt)) / 64.0
+            mut bool conic = true
+            while conic {
+               if pt < limit {
+                  pt += 1
+                  def f64 vx = float(_px_at(pt)) / 64.0
+                  def f64 vy = float(_py_at(pt)) / 64.0
+                  if _ptag_at(pt) == 1 {
+                     c = _ct_conic(c, x, y, cx, cy, vx, vy, steps)
+                     x = vx
+                     y = vy
+                     conic = false
+                  } else {
+                     def f64 mx = (cx + vx) * 0.5
+                     def f64 my = (cy + vy) * 0.5
+                     c = _ct_conic(c, x, y, cx, cy, mx, my, steps)
+                     x = mx
+                     y = my
+                     cx = vx
+                     cy = vy
+                  }
+               } else {
+                  c = _ct_conic(c, x, y, cx, cy, sx, sy, steps)
+                  conic = false
+                  closed = true
+               }
+            }
+         }
+      }
+      ;; Drop the closing duplicate of the first point.
+      if c.len >= 4 {
+         def int n = c.len
+         def f64 dx = float(c[n - 2]) - float(c[0])
+         def f64 dy = float(c[n - 1]) - float(c[1])
+         if dx * dx + dy * dy < 0.000001 {
+            mut list cut = []
+            mut int i = 0
+            while i < n - 2 {
+               cut = cut.append(c[i])
+               i += 1
+            }
+            c = cut
+         }
+      }
+      if c.len >= 6 { all = all.append(c) }
+   }
+   all
 }
 
 fn get_glyph_box(dict info, int gi) any {

@@ -528,8 +528,10 @@ void codegen_prepare(codegen_t *cg) {
       deadline = (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec + 15000000000LL;
     ny_ffi_set_global_deadline(deadline);
   }
-  /* Pre-reserve fun_sigs so repeated vector growth does not keep invalidating
-   * and rebuilding the fun_exact hash table during collect_sigs. */
+  /*
+   * Pre-reserve fun_sigs so repeated vector growth does not keep invalidating
+   * and rebuilding the fun_exact hash table during collect_sigs.
+   */
   if (cg->prog->body.len > 16) {
     size_t est_fns = 0;
     for (size_t i = 0; i < cg->prog->body.len; i++) {

@@ -19139,7 +19139,9 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
                            retry.result.nyc.failure_count;
       if (!failures_after && unstable_after < unstable_before)
         job->result = retry.result;
-      /* Still conflicting alone: one more isolated attempt before NOISY. */
+      /*
+       * Still conflicting alone: one more isolated attempt before NOISY.
+       */
       if (!failures_after && unstable_after > 0) {
         BenchJob again = *job;
         bench_run_worker_jobs(&again, 1, 0, 1, bin, opt_level, tier, engine,

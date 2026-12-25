@@ -1,0 +1,25 @@
+shape heap_collect_resident_and_shared {
+  family "runtime/memory"
+  generator "embedded"
+  features ["ny", "runtime", "memory"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3"
+  expect compile_and_run
+  expect_message "RSS-SHARED-OK"
+  source ny <<'NY'
+use core
+;; __heap_collect(20) is the resident set in KiB and (25) the shared part of
+;; it (file-backed and shmem pages, such as GPU buffers a driver maps in).
+;; The F3 card shows the shared part apart when it is large. On Linux both
+;; are positive and shared never exceeds resident; elsewhere both are 0.
+fn main() int {
+   def int rss=int(__heap_collect(20))
+   def int shared=int(__heap_collect(25))
+   if rss<0 || shared<0 { print("negative", rss, shared) return 1 }
+   if shared>rss { print("shared above resident", rss, shared) return 1 }
+   if rss>0 && shared==0 { print("no shared pages", rss) return 1 }
+   print("RSS-SHARED-OK")
+   0
+}
+NY
+}

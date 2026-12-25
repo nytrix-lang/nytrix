@@ -9,7 +9,7 @@ shape wycheproof_x25519_full_vectors {
   source ny <<'NY'
 use core
 use core.math.parse.data.json (json_decode)
-use core.math.public_key.ecc.montgomery (v_x25519_shared_secret)
+use core.math.public_key.ecc.montgomery (v_x25519_shared_secret, _x_ws_ladder)
 
 def path="etc/assets/dict/crypto/wycheproof/x25519_test.json"
 def parsed=json_decode(unwrap(file_read(path)))
@@ -30,6 +30,13 @@ while group_index<groups.len {
       def expected=to_str(test.get("shared","")).unhex()
       def result=to_str(test.get("result",""))
       def actual=v_x25519_shared_secret(private_key,public_key)
+      def candidate=_x_ws_ladder(private_key,public_key)
+      mut combined=0
+      for byte in candidate { combined=combined|int(byte) }
+      if candidate.len!=32 || (combined!=0 && candidate!=expected) ||
+         (result=="valid" && combined==0) {
+         failures=failures.append("tcId "+to_str(test.get("tcId",-1))+" fixed-workspace mismatch")
+      }
       if result=="valid" {
          valid_count+=1
          if !actual.get("ok",false) || actual.get("shared",[])!=expected {
@@ -56,5 +63,41 @@ assert(valid_count==264 && acceptable_count==254,"execute all pinned X25519 vect
 assert(failures.len==0,"X25519 Wycheproof valid and acceptable vectors pass")
 print("Wycheproof X25519 passed "+to_str(valid_count+acceptable_count)+
    " vectors (acceptable rejected="+to_str(acceptable_rejected)+")")
+NY
+}
+
+shape x25519_native_fixed_workspace {
+  suite "native"
+  family "net"
+  generator "deterministic"
+  features [crypto x25519 aot]
+  timeout 60
+  template ny-test-case
+  flags_matrix "--run=aot; --native-backend=llvm --run=aot"
+  expect compile_and_run
+  source ny <<'NY'
+use core.math.bin (hex_to_bytes, bytes_to_hex)
+use core.math.public_key.ecc.montgomery (_x_ws_ladder)
+
+def scalar=hex_to_bytes("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4")
+def coordinate=hex_to_bytes("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")
+def expected="c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552"
+assert(bytes_to_hex(_x_ws_ladder(scalar,coordinate))==expected,"RFC 7748 X25519 result")
+assert(_x_ws_ladder([],coordinate).len==0 && _x_ws_ladder(scalar,[]).len==0,
+   "fixed-workspace ladder rejects truncated inputs")
+def wipe=malloc(32)
+assert(wipe!=0,"secure wipe test buffer allocation")
+memset(wipe,165,32)
+assert(rt_secure_zero_raw(wipe,32)==wipe,"secure wipe returns the original pointer")
+mut zeroed=true
+mut i=0
+while i<32 { if load8(wipe,i)!=0 { zeroed=false } i+=1 }
+free(wipe)
+assert(zeroed,"secure wipe clears every byte")
+mut list<int> scalar_copy=[11,22,33,44]
+assert(rt_secure_zero_raw(scalar_copy,scalar_copy.len*8)==scalar_copy,
+   "secure wipe accepts native integer list storage")
+assert(scalar_copy[0]==0 && scalar_copy[1]==0 && scalar_copy[2]==0 && scalar_copy[3]==0,
+   "secure wipe clears native integer list storage")
 NY
 }

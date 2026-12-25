@@ -90,10 +90,20 @@ fn qpack_huffman_encode(str input) list<int> {
 }
 
 fn qpack_huffman_decode(list input,int max_output=65536) dict {
-   "Decode the RFC 7541 Huffman code used by QPACK; reject EOS symbols and invalid padding."
+   "Decode the RFC 7541 Huffman code; reject EOS, bad padding, and encoded input above 1 MiB."
    def codes=_qp_huffman_codes()
    def lengths=_qp_huffman_lengths()
+   if input.len>1048576 { return {"ok":false,"error":NET_EOVERFLOW} }
    if codes.len!=257||lengths.len!=257||max_output<0||max_output>1048576 { return {"ok":false,"error":NET_EINVAL} }
+   ;; Index codes by their length-prefixed integer so each input bit performs
+   ;; one bounded lookup instead of rescanning all 257 symbols.
+   mut decode_table={}
+   mut symbol_index=0
+   while symbol_index<257 {
+      def code_len=int(lengths[symbol_index])
+      decode_table[(1<<code_len)|int(codes[symbol_index])]=symbol_index
+      symbol_index+=1
+   }
    mut out=[]
    mut code=0
    mut bits=0
@@ -106,12 +116,7 @@ fn qpack_huffman_decode(list input,int max_output=65536) dict {
          code=(code<<1)|((byte>>bit)&1)
          bits+=1
          tail=((tail<<1)|((byte>>bit)&1))&255
-         mut symbol=-1
-         mut s=0
-         while s<257 {
-            if int(lengths[s])==bits&&int(codes[s])==code { symbol=s break }
-            s+=1
-         }
+         def symbol=int(decode_table.get((1<<bits)|code,-1))
          if symbol>=0 {
             if symbol==256||out.len>=max_output { return {"ok":false,"error":NET_EPROTO} }
             out=out.append(symbol)

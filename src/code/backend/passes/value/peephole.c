@@ -1160,9 +1160,145 @@ static bool peep_mod_x_nonneg_iv(const nyr_func_t *f, const int *defs,
   return ok;
 }
 
+static bool peep_float_roundtrip_disabled(void) {
+  static int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_FLOAT_ROUNDTRIP_FOLD");
+    disabled = env && *env && strcmp(env, "0") != 0;
+  }
+  return disabled != 0;
+}
+
+static int peep_strip_copies(const nyr_func_t *f, const int *defs, int v) {
+  for (int depth = 0; depth < 16 && v >= 0 && v < f->next_value; ++depth) {
+    const nyr_inst_t *d = nir_def_inst(f, defs, v);
+    if (!d || d->op != NYIR_COPY || d->a < 0)
+      break;
+    v = d->a;
+  }
+  return v;
+}
+
+static bool peep_is_call(const nyr_inst_t *in, const char *sym) {
+  return in && in->op == NYIR_CALL && in->symbol &&
+         strcmp(in->symbol, sym) == 0 && in->extra_args_len == 0;
+}
+
+/*
+ * Eliminate redundant f64 -> rt_f64_bits -> rt_flt_box_val ->
+ * rt_any_to_f64 / rt_flt_unbox_double roundtrips (2,951 sites in Museum,
+ * ~75% of all rt_flt_intern CPU on the audio thread).  Also removes the
+ * unused rt_flt_box_val / rt_f64_bits calls once their last use drops.
+ */
+static bool nir_fold_float_roundtrips(nyr_func_t *f) {
+  if (!f || !f->data || f->len == 0 || f->next_value <= 0)
+    return true;
+  bool any = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (peep_is_call(in, "rt_any_to_f64") ||
+        peep_is_call(in, "rt_flt_unbox_double")) {
+      any = true;
+      break;
+    }
+  }
+  if (!any)
+    return true;
+  int *defs = nyr_build_defs(f);
+  if (!defs)
+    return false;
+  int nv = f->next_value;
+  int *uses = calloc((size_t)nv, sizeof(*uses));
+  if (!uses) {
+    free(defs);
+    return false;
+  }
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_NOP)
+      continue;
+    int ops[6] = {in->a, in->b, in->c, in->d, in->e, in->f};
+    for (int k = 0; k < 6; ++k)
+      if (ops[k] >= 0 && ops[k] < nv)
+        uses[ops[k]]++;
+    for (size_t k = 0; k < in->extra_args_len; ++k)
+      if (in->extra_args[k] >= 0 && in->extra_args[k] < nv)
+        uses[in->extra_args[k]]++;
+    for (size_t k = 0; k < in->phi_incoming_len; ++k)
+      if (in->phi_incoming[k].value >= 0 && in->phi_incoming[k].value < nv)
+        uses[in->phi_incoming[k].value]++;
+  }
+  bool changed = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    nyr_inst_t *in = &f->data[i];
+    if (!peep_is_call(in, "rt_any_to_f64") &&
+        !peep_is_call(in, "rt_flt_unbox_double"))
+      continue;
+    if (in->a < 0 || in->a >= nv)
+      continue;
+    int box_v = peep_strip_copies(f, defs, in->a);
+    const nyr_inst_t *box_def = nir_def_inst(f, defs, box_v);
+    if (!peep_is_call(box_def, "rt_flt_box_val") || box_def->a < 0 ||
+        box_def->a >= nv)
+      continue;
+    int bits_v = peep_strip_copies(f, defs, box_def->a);
+    const nyr_inst_t *bits_def = nir_def_inst(f, defs, bits_v);
+    if (!peep_is_call(bits_def, "rt_f64_bits") || bits_def->a < 0 ||
+        bits_def->a >= nv)
+      continue;
+    int src_f64 = bits_def->a;
+    int old_arg = in->a;
+    int dst = in->dst;
+    nyr_debug_loc_t debug = in->debug;
+    uint8_t own = in->semantic_ownership;
+    bool mut_flag = in->semantic_mutable;
+    /* Release old operand use count before rewriting. */
+    if (old_arg >= 0 && old_arg < nv)
+      uses[old_arg]--;
+    uses[src_f64]++;
+    nir_make_const(in, 0);
+    in->op = NYIR_COPY;
+    in->dst = dst;
+    in->a = src_f64;
+    in->imm = 0;
+    in->scalar_class = NYIR_SCALAR_F64;
+    in->semantic_ownership = own;
+    in->semantic_mutable = mut_flag;
+    in->debug = debug;
+    in->range = (nyr_range_t){0};
+    in->effects = nyr_inst_effects(in);
+    changed = true;
+  }
+  /*
+   * Drop now-dead copy -> rt_flt_box_val -> rt_f64_bits chains bottom-up.
+   */
+  while (changed) {
+    changed = false;
+    for (size_t i = 0; i < f->len; ++i) {
+      nyr_inst_t *in = &f->data[i];
+      if (in->op == NYIR_NOP || in->dst < 0 || in->dst >= nv ||
+          uses[in->dst] != 0)
+        continue;
+      if (in->op == NYIR_COPY || peep_is_call(in, "rt_flt_box_val") ||
+          peep_is_call(in, "rt_f64_bits")) {
+        if (in->a >= 0 && in->a < nv)
+          uses[in->a]--;
+        nir_make_const(in, 0);
+        nyr_inst_discard(in);
+        changed = true;
+      }
+    }
+  }
+  free(uses);
+  free(defs);
+  return true;
+}
+
 bool nyr_peephole(nyr_func_t *f) {
   if (!f || f->next_value <= 0)
     return true;
+  if (!peep_float_roundtrip_disabled() && !nir_fold_float_roundtrips(f))
+    return false;
   if (!peep_mul_cmp_select_disabled() && !nir_fold_mul_cmp_select(f))
     return false;
   bool *known = (bool *)calloc((size_t)f->next_value, sizeof(bool));

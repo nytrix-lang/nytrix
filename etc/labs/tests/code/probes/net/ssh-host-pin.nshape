@@ -1,0 +1,35 @@
+shape ssh_ed25519_host_key_pinning {
+  family "code/probes/net"
+  generator "regression"
+  features ["net", "ssh", "host-key", "pinning", "offline"]
+  template ny-test-case
+  expect compile_and_run
+  expect_message "SSH-HOST-PIN-OK"
+  source ny <<'NY'
+use core
+use core.os.net.ssh (ssh_ed25519_fingerprint, ssh_verify_ed25519_host_pin, ssh_connect)
+use core.math.bin (bytes_to_base64, sha256_bytes)
+
+;; RFC 4253 host-key blob: SSH string "ssh-ed25519" + SSH string 32-byte key.
+def key=[0,0,0,11]+"ssh-ed25519".to_bytes()+[0,0,0,32]
+mut i=0
+while i<32 { key=key.append(i) i+=1 }
+def digest=sha256_bytes(key)
+mut b64=bytes_to_base64(digest)
+while b64.len>0 && load8(b64,b64.len-1)==61 { b64=slice(b64,0,b64.len-1) }
+def fingerprint="SHA256:"+b64
+def blob=bytes_to_str(key)
+def actual=ssh_ed25519_fingerprint(blob)
+assert(actual.len>7 && startswith(actual,"SHA256:"),"fingerprint is the SSH SHA-256 form")
+assert(ssh_verify_ed25519_host_pin(blob,actual),"matching pin is accepted")
+assert(!ssh_verify_ed25519_host_pin(blob,actual+"x"),"mismatched pin is rejected")
+assert(!ssh_verify_ed25519_host_pin(blob,""),"missing pin is rejected")
+assert(ssh_ed25519_fingerprint("ssh-rsa")=="","unsupported host key is rejected")
+def no_pin=ssh_connect("127.0.0.1","user","password","",1,100)
+assert(!no_pin.get("ok",false) && no_pin.get("stage","")!="host-pin" &&
+   to_str(no_pin.get("error",""))!="","missing host pin fails before opening a socket")
+def short_pin=ssh_connect("127.0.0.1","user","password","SHA256:x",0,100)
+assert(!short_pin.get("ok",false),"invalid connection parameters fail closed")
+print("SSH-HOST-PIN-OK")
+NY
+}

@@ -4390,7 +4390,8 @@ static bool ct_symbol_in_list(const char *sym, const char *const *list,
 }
 
 static bool ct_call_is_meta_public(const char *sym) {
-  static const char *const kMeta[] = {"rt_tbuf_len_raw", "rt_len"};
+  static const char *const kMeta[] = {"rt_tbuf_len_raw", "rt_len",
+                                     "rt_list_set_len_raw"};
   return ct_symbol_in_list(sym, kMeta, sizeof(kMeta) / sizeof(kMeta[0]));
 }
 
@@ -4398,12 +4399,14 @@ static bool ct_call_returns_fresh_ptr(const char *sym) {
   static const char *const kFresh[] = {
       "rt_tbuf_register_static_handle", "rt_tbuf_clone_raw",
       "rt_tbuf_new_i64_raw", "rt_tbuf_new_raw", "rt_list_new",
+      "rt_list_new_raw",
       "rt_tbuf_set_i64_raw", "rt_tbuf_set_tagged"};
   return ct_symbol_in_list(sym, kFresh, sizeof(kFresh) / sizeof(kFresh[0]));
 }
 
 static bool ct_call_is_elem_load(const char *sym) {
-  static const char *const kElem[] = {"rt_tbuf_index_any_raw",
+  static const char *const kElem[] = {"rt_tbuf_index_read_raw",
+                                      "rt_tbuf_index_any_raw",
                                       "rt_tbuf_get_i64_raw", "rt_load_item"};
   return ct_symbol_in_list(sym, kElem, sizeof(kElem) / sizeof(kElem[0]));
 }
@@ -4417,7 +4420,8 @@ static bool ct_call_is_elem_store(const char *sym) {
 static bool ct_call_is_value_intrinsic(const char *sym) {
   static const char *const kIntrinsics[] = {
       "rt_ct_select", "rt_ct_compare", "rt_tag", "rt_untag",
-      "rt_box_i64", "rt_unbox_i64", "rt_any_to_i64"};
+      "rt_box_i64", "rt_unbox_i64", "rt_any_to_i64",
+      "rt_secure_zero_raw"};
   return ct_symbol_in_list(sym, kIntrinsics,
                            sizeof(kIntrinsics) / sizeof(kIntrinsics[0]));
 }
@@ -4759,6 +4763,39 @@ bool nyr_verify_constant_time(const nyr_func_t *f, char *err,
               f, err, err_len, in, i,
               "@constant_time violation: indexed buffer access on secret");
         }
+      } else if (in->symbol &&
+                 strcmp(in->symbol, "rt_list_new_raw") == 0 && sa) {
+        free(val_secret);
+        free(val_ptr);
+        free(val_neg_const);
+        free(val_tbuf_hdr);
+        free(slot_secret);
+        free(slot_ptr);
+        return nir_verify_inst_err(
+            f, err, err_len, in, i,
+            "@constant_time violation: allocation size depends on secret");
+      } else if (in->symbol &&
+                 strcmp(in->symbol, "rt_list_set_len_raw") == 0 && sb) {
+        free(val_secret);
+        free(val_ptr);
+        free(val_neg_const);
+        free(val_tbuf_hdr);
+        free(slot_secret);
+        free(slot_ptr);
+        return nir_verify_inst_err(
+            f, err, err_len, in, i,
+            "@constant_time violation: buffer length depends on secret");
+      } else if (in->symbol &&
+                 strcmp(in->symbol, "rt_secure_zero_raw") == 0 && sb) {
+        free(val_secret);
+        free(val_ptr);
+        free(val_neg_const);
+        free(val_tbuf_hdr);
+        free(slot_secret);
+        free(slot_ptr);
+        return nir_verify_inst_err(
+            f, err, err_len, in, i,
+            "@constant_time violation: secure wipe length depends on secret");
       } else if (!(in->flags & NYIR_INST_F_CONSTANT_TIME) &&
                  !ct_call_is_meta_public(in->symbol) &&
                  !ct_call_returns_fresh_ptr(in->symbol) &&

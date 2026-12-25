@@ -1,0 +1,53 @@
+shape framebuffer_pixel_size {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "window"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect_message "FRAMEBUFFER-PIXEL-SIZE-OK"
+  source ny <<'NY'
+use core
+use core.os.render.window.platform as platform
+use core.os.render.window.platform.state as state
+
+;; A cached X11 ConfigureNotify extent is already in physical pixels.
+;; The display's content DPI may be fractional and independent on each axis.
+def previous=state._get_platform_val("backend_name", "")
+def windows=state._get_platform_dict("native_windows",dict(8))
+defer {
+   state._set_platform_val("backend_name",previous)
+   state._set_platform_dict("native_windows",windows)
+}
+mut dict native={"handle":700001,"display":0,"w":1600,"h":900,
+   "scale_x":1.25,"scale_y":1.5,"content_scale":2.0}
+mut dict registry=dict(8)
+registry[700001]=native
+state._set_platform_dict("native_windows",registry)
+state._set_platform_val("backend_name","x11")
+assert(platform.get_window_content_scale(native)==[1.25,1.5],"preserve UI content DPI")
+assert(platform.get_framebuffer_size(native)==[1600,900],"X11 client pixels are not DPI-scaled twice")
+assert(platform.get_framebuffer_size(700001)==[1600,900],"native handle has the same physical extent")
+native["w"]=1279
+native["h"]=899
+native["scale_x"]=1.0
+native["scale_y"]=1.002
+registry[700001]=native
+state._set_platform_dict("native_windows",registry)
+assert(platform.get_framebuffer_size(native)==[1279,899],"odd extents retain every exact pixel")
+
+;; Wayland's client size is logical: its buffer still expands by its scale.
+native["w"]=800
+native["h"]=450
+registry[700001]=native
+state._set_platform_dict("native_windows",registry)
+state._set_platform_val("backend_name","wayland")
+assert(platform.get_framebuffer_size(native)==[1600,900],"Wayland 2x physical buffer")
+native["content_scale"]=1.5
+registry[700001]=native
+state._set_platform_dict("native_windows",registry)
+assert(platform.get_framebuffer_size(native)==[1200,675],"Wayland fractional physical buffer")
+print("FRAMEBUFFER-PIXEL-SIZE-OK")
+NY
+}

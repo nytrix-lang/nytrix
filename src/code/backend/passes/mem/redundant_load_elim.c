@@ -33,6 +33,15 @@ static bool rle_edge_store_fwd_disabled(void) {
   return disabled != 0;
 }
 
+static bool rle_join_disabled(void) {
+  static int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_RLE_JOIN");
+    disabled = env != NULL ? 1 : 0;
+  }
+  return disabled != 0;
+}
+
 static bool rle_const_value(const nyr_func_t *f, const int *definition, int v,
                             int64_t *out, unsigned depth) {
   if (!f || !definition || v < 0 || v >= f->next_value || depth > 16)
@@ -852,7 +861,7 @@ static bool ny_rle_single_pred_edges(nyr_func_t *f, const int *definition,
          * address-taken labels. Require ordinary SSA control flow for joins.
          */
         if (p1 > p0 + 1 && (!ordinary_cfg || f->is_constant_time ||
-            getenv("NYTRIX_NO_RLE_JOIN"))) state.len = 0;
+            rle_join_disabled())) state.len = 0;
         for (size_t p = p0 + 1; state.len && p < p1; ++p) {
           pred = cfg.pred_blocks[p];
           if (pred >= block || !cfg.reachable[pred]) {
@@ -864,7 +873,7 @@ static bool ny_rle_single_pred_edges(nyr_func_t *f, const int *definition,
       }
     }
     bool phi_prefix = ordinary_cfg && !f->is_constant_time &&
-        !getenv("NYTRIX_NO_RLE_JOIN") && !rle_edge_store_fwd_disabled();
+        !rle_join_disabled() && !rle_edge_store_fwd_disabled();
     for (size_t pc = cfg.block_start[block]; pc < cfg.block_end[block]; ++pc) {
       nyr_inst_t *in = &f->data[pc];
       if (phi_prefix && in->op == NYIR_LOAD_I64 && in->dst >= 0 && in->a >= 0 &&

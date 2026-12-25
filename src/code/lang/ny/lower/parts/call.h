@@ -45,12 +45,34 @@ static int nyr_raw_byte_address(nyr_builder_t *b, int base, int offset) {
  * address through nyr_raw_byte_address.  NYTRIX_NO_RAW_SIZED_MEM=1 restores
  * the helper route for A/B.
  */
+static bool nyr_raw_sized_mem_expr_ok(nyr_builder_t *b, const expr_t *addr_expr,
+                                      int depth) {
+  if (!addr_expr || depth > 4)
+    return false;
+  if (nyr_expr_is_ptr(b, addr_expr) && !nyr_expr_is_any(b, addr_expr))
+    return true;
+  if (nyr_expr_is_bytes(b, addr_expr))
+    return true;
+  if (addr_expr->kind == NY_E_IDENT && addr_expr->as.ident.name) {
+    const nyr_local_t *loc =
+        nyr_find_local_nearest(b, addr_expr->as.ident.name);
+    if (loc && (loc->scalar_class == NYIR_SCALAR_POINTER ||
+                (loc->type_name && (strcmp(loc->type_name, "ptr") == 0 ||
+                                    strcmp(loc->type_name, "?ptr") == 0))))
+      return true;
+  }
+  if (addr_expr->kind == NY_E_BINARY && addr_expr->as.binary.op &&
+      (strcmp(addr_expr->as.binary.op, "+") == 0 ||
+       strcmp(addr_expr->as.binary.op, "-") == 0))
+    return nyr_raw_sized_mem_expr_ok(b, addr_expr->as.binary.left, depth + 1);
+  return false;
+}
+
 static bool nyr_raw_sized_mem_ok(nyr_builder_t *b, const expr_t *addr_expr) {
   static int disabled = -1;
   if (disabled < 0)
     disabled = ny_env_enabled("NYTRIX_NO_RAW_SIZED_MEM") ? 1 : 0;
-  return !disabled && addr_expr && nyr_expr_is_ptr(b, addr_expr) &&
-         !nyr_expr_is_any(b, addr_expr);
+  return !disabled && nyr_raw_sized_mem_expr_ok(b, addr_expr, 0);
 }
 
 static int nyr_emit_sized_load(nyr_builder_t *b, int addr, unsigned flags) {
@@ -1219,6 +1241,114 @@ lower_f64_as_value:
  * A conditional expression must normalize each arm before the arms are
  * joined: decoding only the merged value is unsafe because one arm may
  * already be raw while the other still carries the tagged dynamic ABI. */
+/* NYTRIX_NO_INT_VALUE_CONV=1 restores the old `int(any)` lowering, where a
+ * string argument came back as its address (A/B and bisection only). */
+static bool nyr_no_int_value_conv(void) {
+  static int cached = -1;
+  if (cached < 0)
+    cached = getenv("NYTRIX_NO_INT_VALUE_CONV") != NULL ? 1 : 0;
+  return cached == 1;
+}
+
+/* True when `value` was just boxed from an integer (rt_tag / rt_box_i64):
+ * decoding it can never meet a string. */
+static bool nyr_value_is_boxed_proven_int(nyr_builder_t *b, int value) {
+  const nyr_inst_t *def = NULL;
+  return nyr_def_of(b, value, &def) && def && def->op == NYIR_CALL &&
+         def->symbol &&
+         (strcmp(def->symbol, "rt_tag") == 0 ||
+          strcmp(def->symbol, "rt_box_i64") == 0);
+}
+
+static int nyr_lower_int_value(nyr_builder_t *builder,
+                               const expr_t *value_expr);
+
+/*
+ * The argument of `int(x)`. Like nyr_lower_int_value, except that text
+ * parses as decimal (`int(text)`): an arm that is statically a str goes
+ * through rt_atoi, and a dynamic word is decoded by rt_int_value, which
+ * parses strings, instead of rt_any_to_i64, which passes them through (so
+ * `int(os.env("N") ?? "5")` used to return the string's address). Each arm
+ * of a conditional (including `??`) is converted before the join.
+ */
+/*
+ * `int(ptr_add(s, 0))`, `int(malloc(n))`, `int(__ffi_untag_ptr(x))`: these
+ * take an address on purpose. A pointer to a string's bytes is the same word
+ * as the string, so parsing it as text would turn the address into 0.
+ */
+static bool nyr_int_arg_is_address_call(const expr_t *e) {
+  if (!e || e->kind != NY_E_CALL || !e->as.call.callee ||
+      e->as.call.callee->kind != NY_E_IDENT ||
+      !e->as.call.callee->as.ident.name)
+    return false;
+  const char *name = e->as.call.callee->as.ident.name;
+  const char *leaf = strrchr(name, '.');
+  leaf = leaf ? leaf + 1 : name;
+  return strncmp(leaf, "__", 2) == 0 || strncmp(leaf, "ptr_", 4) == 0 ||
+         strcmp(leaf, "malloc") == 0 || strcmp(leaf, "realloc") == 0 ||
+         strcmp(leaf, "calloc") == 0;
+}
+
+/*
+ * int() of a value held in `any` keeps its old meaning (the word itself):
+ * byte buffers are strings, and `int(ctx.get("pcm"))` takes their address on
+ * purpose. Text is parsed only where the expression itself mixes in text: a
+ * `??` or ternary with a string arm, such as `int(os.env("N") ?? "6000")`.
+ * `text` is true inside such an expression.
+ */
+static int nyr_lower_int_conv_in(nyr_builder_t *b, const expr_t *e, bool text);
+
+static int nyr_lower_int_conv(nyr_builder_t *b, const expr_t *e) {
+  return nyr_lower_int_conv_in(b, e, false);
+}
+
+static int nyr_lower_int_conv_in(nyr_builder_t *b, const expr_t *e,
+                                 bool text) {
+  if (!e)
+    return -1;
+  if (nyr_int_arg_is_address_call(e))
+    return nyr_lower_int_value(b, e);
+  if (e->kind == NY_E_TERNARY && e->as.ternary.cond &&
+      e->as.ternary.true_expr && e->as.ternary.false_expr &&
+      e->as.ternary.cond->kind != NY_E_LITERAL) {
+    int result_slot = nyr_temp_slot(b);
+    int true_label = b->next_label++;
+    int false_label = b->next_label++;
+    int end_label = b->next_label++;
+    int cond = nyr_lower_expr(b, e->as.ternary.cond);
+    if (cond < 0 || !nyr_emit_br_if(b, cond, true_label) ||
+        !nyr_emit_br(b, false_label) || !nyr_emit_label(b, true_label))
+      return -1;
+    bool arm_text = text || nyr_expr_is_cstr(b, e->as.ternary.true_expr) ||
+                    nyr_expr_is_cstr(b, e->as.ternary.false_expr);
+    int value = nyr_lower_int_conv_in(b, e->as.ternary.true_expr, arm_text);
+    if (value < 0 || !nyr_store_local_value(b, result_slot, value) ||
+        !nyr_emit_br(b, end_label) || !nyr_emit_label(b, false_label))
+      return -1;
+    value = nyr_lower_int_conv_in(b, e->as.ternary.false_expr, arm_text);
+    if (value < 0 || !nyr_store_local_value(b, result_slot, value) ||
+        !nyr_emit_label(b, end_label))
+      return -1;
+    return nyr_load_local_value(b, result_slot);
+  }
+  if (nyr_expr_is_cstr(b, e)) {
+    int str = nyr_lower_expr(b, e);
+    return str < 0 ? -1
+                   : nyr_emit_runtime_call(b, "rt_atoi", str, -1, -1, 1,
+                                           NYIR_SCALAR_I64_RAW);
+  }
+  int value = nyr_lower_int_value(b, e);
+  if (value < 0)
+    return -1;
+  const nyr_inst_t *producer = NULL;
+  if (text && nyr_def_of(b, value, &producer) && producer &&
+      producer->op == NYIR_CALL && producer->symbol &&
+      strcmp(producer->symbol, "rt_any_to_i64") == 0 &&
+      !nyr_value_is_boxed_proven_int(b, producer->a))
+    ((nyr_inst_t *)producer)->symbol = "rt_int_value";
+  return value;
+}
+
 static int nyr_lower_int_value(nyr_builder_t *builder,
                                const expr_t *value_expr) {
   if (!value_expr)
@@ -2445,12 +2575,12 @@ static int nyr_lower_call(nyr_builder_t *b, const expr_t *e) {
       int stop = -1;
       int step = nyr_emit_const(b, 1);
       if (e->as.call.args.len == 1) {
-        stop = nyr_lower_expr(b, e->as.call.args.data[0].val);
+        stop = nyr_lower_int_value(b, e->as.call.args.data[0].val);
       } else {
-        start = nyr_lower_expr(b, e->as.call.args.data[0].val);
-        stop = nyr_lower_expr(b, e->as.call.args.data[1].val);
+        start = nyr_lower_int_value(b, e->as.call.args.data[0].val);
+        stop = nyr_lower_int_value(b, e->as.call.args.data[1].val);
         if (e->as.call.args.len == 3)
-          step = nyr_lower_expr(b, e->as.call.args.data[2].val);
+          step = nyr_lower_int_value(b, e->as.call.args.data[2].val);
       }
       if (start < 0 || stop < 0 || step < 0)
         return -1;
@@ -2938,7 +3068,7 @@ static int nyr_lower_call(nyr_builder_t *b, const expr_t *e) {
       if (strcmp(canonical_leaf, "add") == 0 && e->as.call.args.len == 1 &&
           nyr_expr_is_set(b, receiver)) {
         int set = nyr_lower_expr(b, receiver);
-        int key = nyr_lower_expr(b, e->as.call.args.data[0].val);
+        int key = nyr_lower_dict_key(b, e->as.call.args.data[0].val);
         if (set >= 0 &&
             nyr_value_scalar_class(b, set) == NYIR_SCALAR_I64_TAGGED)
           set = nyr_emit_runtime_call(b, "rt_untag", set, -1, -1, 1,
@@ -3024,14 +3154,33 @@ static int nyr_lower_call(nyr_builder_t *b, const expr_t *e) {
         if (!receiver_is_dict && !receiver_is_list &&
             !nyr_expr_is_any(b, key_arg->val) &&
             !nyr_expr_is_cstr(b, key_arg->val)) {
-          int one = nyr_emit_const(b, 1);
-          int shifted =
-              one < 0 ? -1
-                      : nyr_ir_emit(&b->nyir, (nyr_inst_t){.op = NYIR_SHL_I64,
-                                                           .dst = -1,
-                                                           .a = key,
-                                                           .b = one});
-          key = shifted < 0 ? -1 : nyr_emit_binop(b, NYIR_OR_I64, shifted, one);
+          nyr_scalar_class_t key_class = nyr_value_scalar_class(b, key);
+          if (key_class == NYIR_SCALAR_F32 || key_class == NYIR_SCALAR_F64 ||
+              (key_class == NYIR_SCALAR_UNKNOWN &&
+               nyr_expr_is_f64(b, key_arg->val))) {
+            if (key_class == NYIR_SCALAR_F32) {
+              key = nyr_emit_f32_to_f64(b, key);
+            }
+            if (key >= 0) {
+              int bits = nyr_emit_runtime_call(b, "rt_f64_bits", key, -1, -1,
+                                               1, 0);
+              key = bits < 0
+                        ? -1
+                        : nyr_emit_runtime_call(b, "rt_flt_box_val", bits,
+                                                -1, -1, 1,
+                                                NYIR_SCALAR_I64_TAGGED);
+            }
+          } else {
+            int one = nyr_emit_const(b, 1);
+            int shifted = one < 0
+                              ? -1
+                              : nyr_ir_emit(&b->nyir,
+                                            (nyr_inst_t){.op = NYIR_SHL_I64,
+                                                         .dst = -1,
+                                                         .a = key,
+                                                         .b = one});
+            key = shifted < 0 ? -1 : nyr_emit_binop(b, NYIR_OR_I64, shifted, one);
+          }
         }
         int fallback = fallback_arg ? nyr_lower_expr(b, fallback_arg->val)
                                     : nyr_emit_const(b, 0);
@@ -3887,6 +4036,19 @@ ordinary_call:
     if (!decimal_key_expr && dynamic_access && key_is_raw_int &&
         !nyr_expr_is_any(b, key_expr) && !nyr_expr_is_cstr(b, key_expr)) {
       key_v = nyr_emit_runtime_call(b, "rt_box_i64", key_v, -1, -1, 1, 0);
+    } else if (!decimal_key_expr && dynamic_access) {
+      nyr_scalar_class_t key_class = nyr_value_scalar_class(b, key_v);
+      if (key_class == NYIR_SCALAR_F32 || key_class == NYIR_SCALAR_F64 ||
+          (key_class == NYIR_SCALAR_UNKNOWN && nyr_expr_is_f64(b, key_expr))) {
+        if (key_class == NYIR_SCALAR_F32)
+          key_v = nyr_emit_f32_to_f64(b, key_v);
+        int bits = key_v < 0 ? -1
+                             : nyr_emit_runtime_call(b, "rt_f64_bits", key_v,
+                                                     -1, -1, 1, 0);
+        key_v = bits < 0 ? -1
+                         : nyr_emit_runtime_call(b, "rt_flt_box_val", bits, -1,
+                                                 -1, 1, NYIR_SCALAR_I64_TAGGED);
+      }
     }
     int fallback = e->as.call.args.len == 3
                        ? nyr_lower_expr(b, e->as.call.args.data[2].val)
@@ -4556,16 +4718,8 @@ ordinary_call:
     b->f64_context_depth = saved_f64_depth;
     if (addr < 0 || idx < 0)
       return -1;
-    /* The f32 runtime bridge consumes the tagged indexed-memory ABI; the
-     * source-level offset is a raw native integer.  Tag it at this boundary,
-     * including non-constant offsets, so odd byte offsets remain unchanged.
-     */
-    int runtime_idx = idx;
-    if (strcmp(canon_leaf, "load32_f32") == 0 ||
-        strcmp(canon_leaf, "store32_f32") == 0)
-      runtime_idx = nyr_emit_runtime_call(b, "rt_tag", idx, -1, -1, 1, 0);
-    if (runtime_idx < 0)
-      return -1;
+    bool is_f32_mem = strcmp(canon_leaf, "load32_f32") == 0 ||
+                      strcmp(canon_leaf, "store32_f32") == 0;
     if (!store) {
       /*
        * A statically typed `ptr` loads its f32 inline, as load32/load16 do
@@ -4579,9 +4733,16 @@ ordinary_call:
         int f32 = raw_addr < 0 ? -1 : nyr_emit_load_f32(b, raw_addr);
         return f32 < 0 ? -1 : nyr_emit_f32_to_f64(b, f32);
       }
-      if (strcmp(canon_leaf, "load32_f32") == 0)
-        return nyr_emit_runtime_call(b, "rt_load32_f64", addr, runtime_idx, -1,
-                                     2, NYIR_SCALAR_F64);
+      if (strcmp(canon_leaf, "load32_f32") == 0) {
+        int runtime_idx =
+            is_f32_mem
+                ? nyr_emit_runtime_call(b, "rt_tag", idx, -1, -1, 1, 0)
+                : idx;
+        return runtime_idx < 0
+                   ? -1
+                   : nyr_emit_runtime_call(b, "rt_load32_f64", addr,
+                                           runtime_idx, -1, 2, NYIR_SCALAR_F64);
+      }
       int effective = nyr_emit_add_i64(b, addr, idx);
       return effective < 0 ? -1 : nyr_emit_load_f64(b, effective);
     }
@@ -4638,9 +4799,15 @@ ordinary_call:
                  ? -1
                  : value;
     }
-    if (strcmp(canon_leaf, "store32_f32") == 0)
-      return nyr_emit_runtime_call(b, "rt_store32_f64", addr, runtime_idx,
-                                   value, 3, 0);
+    if (strcmp(canon_leaf, "store32_f32") == 0) {
+      int runtime_idx =
+          is_f32_mem ? nyr_emit_runtime_call(b, "rt_tag", idx, -1, -1, 1, 0)
+                     : idx;
+      return runtime_idx < 0
+                 ? -1
+                 : nyr_emit_runtime_call(b, "rt_store32_f64", addr, runtime_idx,
+                                         value, 3, 0);
+    }
     int effective = nyr_emit_add_i64(b, addr, idx);
     return effective < 0 || !nyr_emit_store_f64(b, effective, value) ? -1
                                                                      : value;
@@ -4779,7 +4946,8 @@ ordinary_call:
                         : nyr_emit_runtime_call(b, "rt_atoi", string, -1, -1, 1,
                                                 NYIR_SCALAR_I64_RAW);
     }
-    int arg = nyr_lower_int_value(b, arg_expr);
+    int arg = nyr_no_int_value_conv() ? nyr_lower_int_value(b, arg_expr)
+                                      : nyr_lower_int_conv(b, arg_expr);
     if (arg < 0)
       return -1;
     /* `int(p)` of a pointer is the address as an integer. Keep the register
@@ -5719,10 +5887,12 @@ ordinary_call:
          * result directly to rt_tbuf_set_tagged makes 3 look like tagged 1,
          * which corrupts every dynamic-list update (vector, heapsort, and
          * insertion sort). */
+        nyr_scalar_class_t stored_value_class =
+            nyr_value_scalar_class(b, value);
         bool raw_dynamic_scalar =
             value_expr && value_expr->kind == NY_E_BINARY &&
-            ((b->last_arith_expr == value_expr && b->last_arith_raw) ||
-             nyr_value_scalar_class(b, value) == NYIR_SCALAR_I64_RAW) &&
+            stored_value_class == NYIR_SCALAR_I64_RAW &&
+            (b->last_arith_expr == value_expr && b->last_arith_raw) &&
             !nyr_expr_is_f64(b, value_expr) &&
             !nyr_expr_is_f32(b, value_expr) && !nyr_expr_is_bool(b, value_expr);
         /*
@@ -5773,8 +5943,6 @@ ordinary_call:
           raw_dynamic_local = value_local && !value_local->is_any &&
                               value_local->semantic_rep == NY_SEM_REP_RAW_INT;
         }
-        nyr_scalar_class_t stored_value_class =
-            nyr_value_scalar_class(b, value);
         bool is_f64 = nyr_expr_is_f64(b, value_expr) ||
                       stored_value_class == NYIR_SCALAR_F64;
         bool is_f32 = !is_f64 && (nyr_expr_is_f32(b, value_expr) ||
@@ -5812,7 +5980,8 @@ ordinary_call:
           value = nyr_box_bool(b, value);
         } else if (callable_value) {
           /* The marker already normalized the function pointer and ABI. */
-        } else if ((!canonical_value || raw_dynamic_scalar ||
+        } else if (stored_value_class != NYIR_SCALAR_I64_TAGGED &&
+                   (!canonical_value || raw_dynamic_scalar ||
                     raw_dynamic_local) &&
                    (!nyr_expr_is_any(b, value_expr) || raw_dynamic_scalar ||
                     raw_dynamic_local) &&
@@ -6370,6 +6539,12 @@ ordinary_call:
     if (!append_value_is_raw_integer && value_expr &&
         nyr_expr_is_raw_integer_conversion(b, value_expr))
       append_value_is_raw_integer = true;
+    /* A binding already in the tagged ABI (a loop variable over a descriptor
+     * literal) can still carry a stale RAW_INT stamp from inference; tagging
+     * it again stored false/true as the integers 2/8. */
+    if (append_value_local && append_value_local->is_any &&
+        append_value_local->semantic_rep == NY_SEM_REP_TAGGED_DYNAMIC)
+      append_value_is_raw_integer = false;
     bool use_tagged_append =
         (((nyr_expr_is_any(b, value_expr) || value_expr->kind == NY_E_CALL ||
            value_expr->kind == NY_E_MEMCALL) &&
@@ -6377,9 +6552,22 @@ ordinary_call:
          nyr_expr_is_dict(b, value_expr) || nyr_expr_is_list(b, value_expr) ||
          nyr_expr_is_bytes(b, value_expr) || value_is_async ||
          (!scalar_list && (value_is_f64 || value_is_f32)));
+    /* nil must reach a descriptor slot as a tag-0 zero; the raw elem-8
+     * append stored it as the integer 0. */
+    if (!declared_scalar_list && value_expr &&
+        value_expr->kind == NY_E_LITERAL && value_expr->tok.kind == NY_T_NIL) {
+      use_tagged_append = true;
+      scalar_list = false;
+      append_value_is_raw_integer = false;
+    }
     /* A raw 0/1 in an untyped list is indistinguishable from an integer. */
+    /* `is_bool` locals hold raw 0/1 (see nyr_local_t); they need boxing
+     * even though nyr_value_is_dynamic treats their loads as tagged. */
+    bool raw_bool_local = append_value_local && append_value_local->is_bool &&
+                          !append_value_local->is_any;
     bool append_value_is_bool =
-        !declared_scalar_list && nyr_expr_is_bool(b, value_expr);
+        !declared_scalar_list &&
+        (raw_bool_local || nyr_expr_is_bool(b, value_expr));
     if (append_value_is_bool) {
       use_tagged_append = true;
       scalar_list = false;
@@ -6391,7 +6579,8 @@ ordinary_call:
     b->value_for_any_call = saved_value_for_any_call;
     if (list < 0 || value < 0)
       return -1;
-    if (append_value_is_bool && !nyr_value_is_dynamic(b, value)) {
+    if (append_value_is_bool &&
+        (raw_bool_local || !nyr_value_is_dynamic(b, value))) {
       value = nyr_box_bool(b, value);
       if (value < 0)
         return -1;
@@ -8811,7 +9000,6 @@ ordinary_call:
     }
     const expr_t *condition_expr = e->as.call.args.data[0].val;
     int condition = nyr_lower_expr(b, condition_expr);
-    int message = -1;
     if (condition < 0)
       return -1;
     if (nyr_expr_is_bool(b, condition_expr))
@@ -8821,6 +9009,53 @@ ordinary_call:
     condition = nyr_emit_truthy(b, condition);
     if (condition < 0)
       return -1;
+    if (!ny_env_enabled("NYTRIX_NO_LAZY_ASSERT")) {
+      int ok_label = b->next_label++;
+      int fail_label = b->next_label++;
+      bool saved_return = b->emitted_return;
+      int saved_last = b->last_value;
+      if (!nyr_emit_br_if(b, condition, ok_label) ||
+          !nyr_emit_br(b, fail_label) || !nyr_emit_label(b, fail_label))
+        return -1;
+      b->emitted_return = false;
+      int message = -1;
+      if (e->as.call.args.len == 2) {
+        const expr_t *message_expr = e->as.call.args.data[1].val;
+        message = nyr_lower_expr(b, message_expr);
+        if (message >= 0 && !nyr_expr_is_cstr(b, message_expr)) {
+          const char *format =
+              nyr_expr_is_bool(b, message_expr)  ? "rt_bool_to_cstr"
+              : nyr_expr_is_f64(b, message_expr) ? "rt_f64_to_cstr_raw"
+              : nyr_expr_is_f32(b, message_expr) ? "rt_f64_to_cstr_raw"
+              : (message_expr &&
+                 ((message_expr->kind == NY_E_LITERAL &&
+                   message_expr->as.literal.kind == NY_LIT_INT) ||
+                  message_expr->semantic.rep == NY_SEM_REP_RAW_INT))
+                  ? "rt_i64_to_cstr_raw"
+                  : "rt_any_to_cstr";
+          if (nyr_expr_is_f32(b, message_expr))
+            message = nyr_emit_f32_to_f64(b, message);
+          if (message >= 0)
+            message = nyr_emit_runtime_call(b, format, message, -1, -1, 1, 0);
+        }
+      } else {
+        message = nyr_emit_const(b, 0);
+      }
+      int zero = nyr_emit_const(b, 0);
+      if (message < 0 || zero < 0)
+        return -1;
+      if (nyr_emit_runtime_call(b, "rt_assert_cstr", zero, message, -1, 2, 0) <
+          0)
+        return -1;
+      if (!b->emitted_return && !nyr_emit_br(b, ok_label))
+        return -1;
+      if (!nyr_emit_label(b, ok_label))
+        return -1;
+      b->emitted_return = saved_return;
+      b->last_value = saved_last;
+      return nyr_emit_const(b, 0);
+    }
+    int message = -1;
     if (e->as.call.args.len == 2) {
       const expr_t *message_expr = e->as.call.args.data[1].val;
       message = nyr_lower_expr(b, e->as.call.args.data[1].val);
@@ -8962,6 +9197,7 @@ ordinary_call:
                         !is_list_arg && !is_tuple_arg && !is_dict_arg &&
                         !is_bigint_arg && !nyr_expr_is_cstr(b, arg) &&
                         nyr_expr_is_any(b, arg);
+
       if (!is_any_arg && arg && arg->kind == NY_E_INDEX &&
           arg->as.index.target && arg->as.index.target->kind == NY_E_IDENT &&
           arg->as.index.target->as.ident.name) {
@@ -10149,7 +10385,15 @@ ordinary_call:
     if (value_expr && nyr_expr_is_any(b, value_expr) &&
         !nyr_expr_is_callable_value(b, value_expr) &&
         nyr_value_scalar_class(b, value) != NYIR_SCALAR_I64_RAW) {
-      value = nyr_emit_runtime_call(b, "rt_any_to_i64", value, -1, -1, 1, 0);
+      /*
+       * Decode tagged integer and callable words, but preserve boxed
+       * objects such as strings and floats. rt_any_to_i64 casts a float to
+       * its numeric double value zero instead of keeping the boxed handle,
+       * which made raw-slot collections store 0 for every float key.
+       */
+      value =
+          nyr_emit_runtime_call(b, "rt_untag", value, -1, -1, 1,
+                                NYIR_SCALAR_I64_RAW);
       if (value < 0)
         return -1;
     }
@@ -11175,6 +11419,11 @@ ordinary_call:
     int off = nyr_emit_const(b, rt_tag_v(offset));
     if (base < 0 || off < 0)
       return -1;
+    if (wide && load_result_f64 && !ny_env_enabled("NYTRIX_NO_RAW_SIZED_MEM")) {
+      int raw_off = nyr_emit_const(b, offset);
+      int addr = raw_off < 0 ? -1 : nyr_raw_byte_address(b, base, raw_off);
+      return addr < 0 ? -1 : nyr_emit_load_f64(b, addr);
+    }
     const char *load = wide              ? "rt_load64_idx"
                        : field_size == 1 ? "rt_load8_idx"
                        : field_size == 2 ? "rt_load16_idx"
@@ -14799,7 +15048,8 @@ ordinary_call:
      * contract for raw-int helpers even when semantic inference already set a
      * class.  Otherwise the consumer decodes a raw integer as a tagged value.
      */
-    if (ny_native_runtime_abi_result_is_raw_int(call_result_abi))
+    if (ny_native_runtime_abi_result_is_raw_int(call_result_abi) ||
+        ny_native_runtime_abi_result_is_raw_word(call_result_abi))
       result_class = NYIR_SCALAR_I64_RAW;
     else if (ny_native_runtime_abi_result_is_tagged_value(call_result_abi))
       result_class = NYIR_SCALAR_I64_TAGGED;
@@ -14842,7 +15092,8 @@ ordinary_call:
    * false. Extern C bools keep the target's raw scalar ABI. */
   if (callee_fn && callee_fn->as.fn.return_type &&
       ny_type_name_is_bool(callee_fn->as.fn.return_type) &&
-      !ny_native_runtime_abi_result_is_raw_int(call_result_abi))
+      !ny_native_runtime_abi_result_is_raw_int(call_result_abi) &&
+      !ny_native_runtime_abi_result_is_raw_word(call_result_abi))
     result_class = NYIR_SCALAR_I64_TAGGED;
   if (ny_dbg_is_enabled(NY_DBG_HEURISTIC))
     ny_dbg_heuristic_event(
@@ -14872,6 +15123,34 @@ ordinary_call:
       return -1;
     args[0] = product;
     argc = 1;
+  }
+  if (symbol && argc >= 2 && args[1] >= 0 &&
+      (strcmp(symbol, "rt_dict_get_raw") == 0 ||
+       strcmp(symbol, "rt_value_get_tagged") == 0 ||
+       strcmp(symbol, "rt_dict_has_raw") == 0 ||
+       strcmp(symbol, "rt_dict_delete_raw") == 0 ||
+       strcmp(symbol, "rt_native_dict_set_nir_i64") == 0 ||
+       strcmp(symbol, "rt_set_add_raw") == 0 ||
+       strcmp(symbol, "rt_set_remove_raw") == 0 ||
+       strcmp(symbol, "rt_set_contains_raw") == 0)) {
+    nyr_scalar_class_t key_class = nyr_value_scalar_class(b, args[1]);
+    if (key_class == NYIR_SCALAR_F32 || key_class == NYIR_SCALAR_F64) {
+      if (key_class == NYIR_SCALAR_F32)
+        args[1] = nyr_emit_f32_to_f64(b, args[1]);
+      int bits = args[1] < 0
+                     ? -1
+                     : nyr_emit_runtime_call(b, "rt_f64_bits", args[1], -1,
+                                             -1, 1, NYIR_SCALAR_I64_RAW);
+      int boxed = bits < 0
+                      ? -1
+                      : nyr_emit_runtime_call(b, "rt_flt_box_val", bits, -1,
+                                              -1, 1, NYIR_SCALAR_I64_TAGGED);
+      if (boxed < 0)
+        return -1;
+      args[1] = boxed;
+      nyr_call_arg_class_set(c_arg_scalar_classes, 1,
+                             NYIR_SCALAR_I64_TAGGED);
+    }
   }
   /*
    * Materialize the already-resolved semantic and physical call facts once.

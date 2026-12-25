@@ -7,7 +7,7 @@
 ;; - core.os.net
 ;; - RFC 5280
 module core.os.net.x509(x509_der_tlv, x509_parse_der, x509_match_host,
-   x509_verify_chain, x509_verify_chain_with_roots, x509_pem_certificates, x509_load_system_roots,
+   x509_verify_chain, x509_verify_chain_with_roots, x509_crl_signature_valid, x509_pem_certificates, x509_load_system_roots,
    x509_root_index, x509_reset_system_roots, x509_load_roots, x509_parse_time)
 use core
 use core.str (_substr)
@@ -151,6 +151,232 @@ fn _x_oid(any b, dict t, str hex) bool {
       def c = _substr(digits, v & 15, (v & 15) + 1)
       if _substr(hex, i * 2, i * 2 + 2) != a + c { return false }
       i += 1
+   }
+   true
+}
+
+fn _x_aia_valid(any b, dict octets) bool {
+   "Validate the DER structure and GeneralName choices in AuthorityInfoAccess."
+   def seq=_x_tlv(b,octets["off"],octets["next"],48)
+   if !seq["ok"] || seq["next"]!=octets["next"] || seq["len"]==0 ||
+   !_x_der_valid(b,seq["start"],seq["next"],0) { return false }
+   mut p=seq["off"]
+   mut count=0
+   while p<seq["next"] {
+      def desc=_x_tlv(b,p,seq["next"],48)
+      if !desc["ok"] { return false }
+      def method=_x_tlv(b,desc["off"],desc["next"],6)
+      if !method["ok"] || !_x_oid_canonical(b,method) { return false }
+      def location=x509_der_tlv(b,method["next"],desc["next"])
+      if !location["ok"] || location["next"]!=desc["next"] { return false }
+      def tag=int(location["tag"])
+      if tag!=160 && tag!=129 && tag!=130 && tag!=163 && tag!=164 && tag!=165 && tag!=134 && tag!=135 && tag!=136 {
+         return false
+      }
+      if tag==129 || tag==130 || tag==134 {
+         if int(location["len"])==0 { return false }
+         mut i=0
+         while i<int(location["len"]) {
+            def c=_xbyte(b,int(location["off"])+i)
+            if c<1 || c>127 { return false }
+            i+=1
+         }
+      }
+      if tag==135 && int(location["len"])!=4 && int(location["len"])!=16 { return false }
+      if tag==136 {
+         if int(location["len"])==0 { return false }
+         mut at_start=true
+         mut i=0
+         while i<int(location["len"]) {
+            def c=_xbyte(b,int(location["off"])+i)
+            if at_start && c==128 { return false }
+            at_start=(c&128)==0
+            i+=1
+         }
+         if !at_start { return false }
+      }
+      p=desc["next"]
+      count+=1
+   }
+   p==seq["next"] && count>0
+}
+
+fn _x_dn_caseignore_oid(any b,dict oid) bool {
+   _x_oid(b,oid,"550403") || _x_oid(b,oid,"550406") || _x_oid(b,oid,"550407") ||
+   _x_oid(b,oid,"550408") || _x_oid(b,oid,"550409") || _x_oid(b,oid,"55040a") ||
+   _x_oid(b,oid,"55040b") || _x_oid(b,oid,"55040c") || _x_oid(b,oid,"2a864886f70d010901")
+}
+
+fn _x_dn_string_value(any b,dict value) dict {
+   "Normalize supported ASCII DirectoryString values for X.500 case-ignore matching."
+   def tag=int(value.get("tag",0))
+   def off=int(value.get("off",0))
+   def len=int(value.get("len",0))
+   mut raw=[]
+   mut i=0
+   if tag==30 {
+      if (len&1)!=0 { return {"ok":false} }
+      while i<len {
+         def cp=(_xbyte(b,off+i)<<8)|_xbyte(b,off+i+1)
+         if cp<32 || cp>126 { return {"ok":false} }
+         raw=raw.append(cp)
+         i+=2
+      }
+   } elif tag==28 {
+      if len%4!=0 { return {"ok":false} }
+      while i<len {
+         def cp=(_xbyte(b,off+i)<<24)|(_xbyte(b,off+i+1)<<16)|(_xbyte(b,off+i+2)<<8)|_xbyte(b,off+i+3)
+         if cp<32 || cp>126 { return {"ok":false} }
+         raw=raw.append(cp)
+         i+=4
+      }
+   } elif tag==12 || tag==19 || tag==20 || tag==22 || tag==18 {
+      while i<len {
+         def c=_xbyte(b,off+i)
+         if c<32 || c>126 { return {"ok":false} }
+         raw=raw.append(c)
+         i+=1
+      }
+   } else { return {"ok":false} }
+   mut normalized=[]
+   mut pending_space=false
+   i=0
+   while i<raw.len {
+      def c=int(raw[i])
+      if c==32 { if normalized.len>0 { pending_space=true } }
+      else {
+         if pending_space { normalized=normalized.append(32) pending_space=false }
+         normalized=normalized.append(c>=65&&c<=90?c+32:c)
+      }
+      i+=1
+   }
+   {"ok":true,"value":normalized}
+}
+
+fn _x_dn_atv_equal(any left,dict left_atv,any right,dict right_atv) bool {
+   def loid=_x_tlv(left,int(left_atv.get("off",0)),int(left_atv.get("next",0)),6)
+   def roid=_x_tlv(right,int(right_atv.get("off",0)),int(right_atv.get("next",0)),6)
+   if !loid.get("ok",false)||!roid.get("ok",false)||
+   !_x_eq(left,int(loid.get("off",0)),int(loid.get("len",0)),right,int(roid.get("off",0)),int(roid.get("len",0))) { return false }
+   def lv=x509_der_tlv(left,int(loid.get("next",0)),int(left_atv.get("next",0)))
+   def rv=x509_der_tlv(right,int(roid.get("next",0)),int(right_atv.get("next",0)))
+   if !lv.get("ok",false)||!rv.get("ok",false)||lv.get("next",-1)!=left_atv.get("next",-2)||rv.get("next",-1)!=right_atv.get("next",-2) { return false }
+   if lv.get("tag",0)==rv.get("tag",1)&&lv.get("len",0)==rv.get("len",-1)&&
+   _x_eq(left,int(lv.get("off",0)),int(lv.get("len",0)),right,int(rv.get("off",0)),int(rv.get("len",0))) { return true }
+   if !_x_dn_caseignore_oid(left,loid) { return false }
+   def lnorm=_x_dn_string_value(left,lv)
+   def rnorm=_x_dn_string_value(right,rv)
+   lnorm.get("ok",false)&&rnorm.get("ok",false)&&
+   net_bytes_eq(lnorm.get("value",[]),rnorm.get("value",[]))
+}
+
+fn _x_dn_rdn_equal(any left,dict lrdn,any right,dict rrdn) bool {
+   if lrdn.get("tag",0)!=49||rrdn.get("tag",0)!=49 { return false }
+   mut litems=[]
+   mut p=int(lrdn.get("off",0))
+   while p<int(lrdn.get("next",0)) {
+      def atv=_x_tlv(left,p,int(lrdn.get("next",0)),48)
+      if !atv.get("ok",false) { return false }
+      litems=litems.append(atv)
+      p=int(atv.get("next",p))
+   }
+   mut ritems=[]
+   p=int(rrdn.get("off",0))
+   while p<int(rrdn.get("next",0)) {
+      def atv=_x_tlv(right,p,int(rrdn.get("next",0)),48)
+      if !atv.get("ok",false) { return false }
+      ritems=ritems.append(atv)
+      p=int(atv.get("next",p))
+   }
+   if litems.len==0||litems.len!=ritems.len { return false }
+   mut used=[]
+   mut i=0
+   while i<ritems.len { used=used.append(false) i+=1 }
+   i=0
+   while i<litems.len {
+      mut found=false
+      mut j=0
+      while j<ritems.len {
+         if !used[j] && _x_dn_atv_equal(left,litems[i],right,ritems[j]) {
+            used[j]=true
+            found=true
+            j=ritems.len
+         } else { j+=1 }
+      }
+      if !found { return false }
+      i+=1
+   }
+   true
+}
+
+fn _x_dn_name_valid(any b,int start,int end) bool {
+   def name=_x_tlv(b,start,end,48)
+   if !name.get("ok",false)||name.get("next",-1)!=end { return false }
+   mut p=int(name.get("off",0))
+   mut rdn_count=0
+   while p<int(name.get("next",0)) {
+      def rdn=_x_tlv(b,p,int(name.get("next",0)),49)
+      if !rdn.get("ok",false)||rdn.get("len",0)==0 { return false }
+      mut q=int(rdn.get("off",0))
+      mut count=0
+      while q<int(rdn.get("next",0)) {
+         def atv=_x_tlv(b,q,int(rdn.get("next",0)),48)
+         if !atv.get("ok",false) { return false }
+         def oid=_x_tlv(b,int(atv.get("off",0)),int(atv.get("next",0)),6)
+         def value=x509_der_tlv(b,int(oid.get("next",0)),int(atv.get("next",0)))
+         if !oid.get("ok",false)||!_x_oid_canonical(b,oid)||!value.get("ok",false)||
+         value.get("next",-1)!=atv.get("next",-2)||!_x_der_valid(b,int(value.get("start",0)),int(value.get("next",0)),0) { return false }
+         count+=1
+         if count>X509_MAX_SAN { return false }
+         q=int(atv.get("next",q))
+      }
+      if count==0 { return false }
+      p=int(rdn.get("next",p))
+      rdn_count+=1
+      if rdn_count>X509_MAX_SAN { return false }
+   }
+   true
+}
+
+fn _x_dn_prefix_match(any child,any base) bool {
+   if !_x_dn_name_valid(child,0,child.len)||!_x_dn_name_valid(base,0,base.len) { return false }
+   def cn=_x_tlv(child,0,child.len,48)
+   def bn=_x_tlv(base,0,base.len,48)
+   mut cp=int(cn.get("off",0))
+   mut bp=int(bn.get("off",0))
+   while bp<int(bn.get("next",0)) {
+      if cp>=int(cn.get("next",0)) { return false }
+      def crdn=_x_tlv(child,cp,int(cn.get("next",0)),49)
+      def brdn=_x_tlv(base,bp,int(bn.get("next",0)),49)
+      if !crdn.get("ok",false)||!brdn.get("ok",false)||!_x_dn_rdn_equal(child,crdn,base,brdn) { return false }
+      cp=int(crdn.get("next",cp))
+      bp=int(brdn.get("next",bp))
+   }
+   true
+}
+
+fn _x_dn_constraints_allow(list permitted,list excluded,any subject,list san_names) bool {
+   mut names=[]
+   if is_list(subject)&&subject.len>0 { names=names.append(subject) }
+   mut i=0
+   while i<san_names.len { names=names.append(san_names.get(i,[])) i+=1 }
+   i=0
+   while i<names.len {
+      def name=names.get(i,[])
+      if !is_list(name)||!_x_dn_name_valid(name,0,name.len) { return false }
+      mut matched=permitted.len==0
+      mut j=0
+      while j<permitted.len {
+         if _x_dn_prefix_match(name,permitted.get(j,[])) { matched=true }
+         j+=1
+      }
+      if !matched { return false }
+      j=0
+      while j<excluded.len {
+         if _x_dn_prefix_match(name,excluded.get(j,[])) { return false }
+         j+=1
+      }
+      i+=1
    }
    true
 }
@@ -305,7 +531,7 @@ fn _x_pss_key_allows(dict pk, str hash_name, int salt_len) bool {
    if pk.get("alg","")!="rsa-pss" { return false }
    if !pk.get("pss_restricted",false) { return true }
    pk.get("pss_hash","")==hash_name && pk.get("pss_mgf_hash","")==hash_name &&
-      int(pk.get("pss_trailer",0))==1 && salt_len>=int(pk.get("pss_salt_min",65536))
+   int(pk.get("pss_trailer",0))==1 && salt_len>=int(pk.get("pss_salt_min",65536))
 }
 
 ;; TLS certificate RSA keys follow the deployed WebPKI bounds: at least
@@ -354,6 +580,17 @@ fn _x_dns_name_valid(any name) bool {
       start=stop+1
    }
    labels>=1
+}
+
+fn _x_ia5_text_valid(any value) bool {
+   if value.len==0 { return false }
+   mut i=0
+   while i<value.len {
+      def c=int(value.get(i,0))&255
+      if c<1 || c>127 { return false }
+      i+=1
+   }
+   true
 }
 
 fn _x_spki(any b, dict spki) dict {
@@ -521,7 +758,7 @@ fn _x_pss_hash(any b, dict alg) str {
    }
    if hash_name=="" || hash_name!=mgf_hash { return "" }
    if (hash_name=="sha256" && salt_len!=32) || (hash_name=="sha384" && salt_len!=48) ||
-      (hash_name=="sha512" && salt_len!=64) { return "" }
+   (hash_name=="sha512" && salt_len!=64) { return "" }
    hash_name
 }
 
@@ -552,13 +789,119 @@ fn _x_signature_algorithm(any b, dict alg) str {
       if pss_hash=="sha512" { return "rsa-pss-sha512" }
       return ""
    }
-   ;; Keep weak signature identifiers distinguishable so an explicitly
-   ;; trusted root can be loaded even when its self-signature is old. The
-   ;; chain verifier has no acceptance path for "weak", so these algorithms
-   ;; cannot authenticate an intermediate or leaf.
+   ;; Reject MD5 and SHA-1 signature OIDs at certificate parse time, including
+   ;; self-signed roots. Trust anchors are configured out of band and do not
+   ;; need their certificate signature treated as a supported algorithm.
    if _x_oid(b,oid,"2a864886f70d010104") || _x_oid(b,oid,"2a864886f70d010105") ||
-      _x_oid(b,oid,"2a8648ce3d0401") { return "weak" }
+   _x_oid(b,oid,"2a8648ce3d0401") { return "" }
    "unknown"
+}
+
+fn _x_general_names_scope(any b,int start,int end) dict {
+   mut names=[]
+   mut p=start
+   while p<end {
+      def gn=x509_der_tlv(b,p,end)
+      if !gn.get("ok",false) { return {"ok":false} }
+      def tag=int(gn["tag"])
+      if tag!=160&&tag!=129&&tag!=130&&tag!=163&&tag!=164&&tag!=165&&tag!=134&&tag!=135&&tag!=136 {
+         return {"ok":false}
+      }
+      if (tag==129||tag==130||tag==134)&&!_x_ia5_text_valid(_x_copy(b,int(gn["off"]),int(gn["len"]))) { return {"ok":false} }
+      if tag==135&&int(gn["len"])!=4&&int(gn["len"])!=16 { return {"ok":false} }
+      if tag==164&&!_x_dn_name_valid(b,int(gn["off"]),int(gn["next"])) { return {"ok":false} }
+      if tag==136 {
+         def oid={"ok":true,"tag":6,"off":int(gn["off"]),"len":int(gn["len"])}
+         if !_x_oid_canonical(b,oid) { return {"ok":false} }
+      }
+      names=names.append({"tag":tag,"value":_x_copy(b,int(gn["off"]),int(gn["len"])),
+            "der":_x_copy(b,int(gn["start"]),int(gn["next"])-int(gn["start"]))})
+      if names.len>X509_MAX_SAN { return {"ok":false} }
+      p=int(gn["next"])
+   }
+   if names.len==0 { return {"ok":false} }
+   {"ok":true,"names":names}
+}
+
+fn _x_relative_name_scope_valid(any b,dict rdn) bool {
+   if !rdn.get("ok",false)||int(rdn.get("len",0))==0 { return false }
+   mut p=int(rdn["off"])
+   mut count=0
+   while p<int(rdn["next"]) {
+      def atv=_x_tlv(b,p,int(rdn["next"]),48)
+      if !atv.get("ok",false) { return false }
+      def oid=_x_tlv(b,int(atv["off"]),int(atv["next"]),6)
+      if !oid.get("ok",false)||!_x_oid_canonical(b,oid) { return false }
+      def value=x509_der_tlv(b,int(oid["next"]),int(atv["next"]))
+      if !value.get("ok",false)||int(value["next"])!=int(atv["next"])||
+      !_x_der_valid(b,int(value["start"]),int(value["next"]),0) { return false }
+      count+=1
+      if count>X509_MAX_SAN { return false }
+      p=int(atv["next"])
+   }
+   count>0
+}
+
+fn _x_distribution_points(any b,dict value) dict {
+   def seq=_x_tlv(b,int(value["off"]),int(value["next"]),48)
+   if !seq.get("ok",false)||int(seq["next"])!=int(value["next"])||int(seq["len"])==0 { return {"ok":false} }
+   mut points=[]
+   mut p=int(seq["off"])
+   while p<int(seq["next"]) {
+      def dp=_x_tlv(b,p,int(seq["next"]),48)
+      if !dp.get("ok",false) { return {"ok":false} }
+      mut q=int(dp["off"])
+      mut previous=-1
+      mut distribution_point={}
+      mut reasons=[]
+      mut crl_issuer=[]
+      mut seen=false
+      while q<int(dp["next"]) {
+         def field=x509_der_tlv(b,q,int(dp["next"]))
+         if !field.get("ok",false) { return {"ok":false} }
+         def tag=int(field["tag"])
+         def rank=tag==160?0:(tag==129?1:(tag==162?2:-1))
+         if rank<0||rank<=previous { return {"ok":false} }
+         previous=rank
+         if tag==160 {
+            def choice=x509_der_tlv(b,int(field["off"]),int(field["next"]))
+            if !choice.get("ok",false)||int(choice["next"])!=int(field["next"])||
+            (int(choice["tag"])!=160&&int(choice["tag"])!=161) { return {"ok":false} }
+            if int(choice["tag"])==160 {
+               def names=_x_general_names_scope(b,int(choice["off"]),int(choice["next"]))
+               if !names.get("ok",false) { return {"ok":false} }
+               distribution_point={"kind":"full_name","names":names["names"],
+                  "der":_x_copy(b,int(field["start"]),int(field["next"])-int(field["start"]))}
+            } else {
+               if !_x_relative_name_scope_valid(b,choice) { return {"ok":false} }
+               distribution_point={"kind":"relative_name",
+                  "der":_x_copy(b,int(field["start"]),int(field["next"])-int(field["start"]))}
+            }
+            seen=true
+         } elif tag==129 {
+            if int(field["len"])<2||int(field["len"])>3 { return {"ok":false} }
+            def unused=_xbyte(b,int(field["off"]))
+            if unused<0||unused>7 { return {"ok":false} }
+            def last=_xbyte(b,int(field["next"])-1)
+            if unused>0&&(last&((1<<unused)-1))!=0 { return {"ok":false} }
+            reasons=_x_copy(b,int(field["off"]),int(field["len"]))
+            seen=true
+         } else {
+            def names=_x_general_names_scope(b,int(field["off"]),int(field["next"]))
+            if !names.get("ok",false) { return {"ok":false} }
+            crl_issuer=names["names"]
+            seen=true
+         }
+         q=int(field["next"])
+      }
+      if !seen { return {"ok":false} }
+      points=points.append({"distribution_point":distribution_point,"reasons":reasons,
+            "crl_issuer":crl_issuer})
+      if points.len>X509_MAX_SAN { return {"ok":false} }
+      p=int(dp["next"])
+   }
+   if points.len==0 { return {"ok":false} }
+   {"ok":true,"points":points}
 }
 
 fn _x_extensions(any b, dict wrapper, dict cert) dict {
@@ -589,11 +932,28 @@ fn _x_extensions(any b, dict wrapper, dict cert) dict {
       }
       def value = _x_tlv(b,q,ext["next"],4)
       if !value["ok"] || value["next"] != ext["next"] { return {"ok":false} }
+      if _x_oid(b,oid,"2b06010505070101") {
+         if critical || !_x_aia_valid(b,value) { return {"ok":false} }
+      }
+      ;; Preserve bounded CRL scope data for the revocation verifier, which
+      ;; compares certificate distribution points against CRL issuing scope.
+      if _x_oid(b,oid,"551d1f") {
+         def points=_x_distribution_points(b,value)
+         if !points.get("ok",false) { return {"ok":false} }
+         cert["crl_distribution_points_present"]=true
+         cert["crl_distribution_points"]=points["points"]
+      }
+      if _x_oid(b,oid,"551d2e") {
+         def points=_x_distribution_points(b,value)
+         if !points.get("ok",false) { return {"ok":false} }
+         cert["freshest_crl_present"]=true
+         cert["freshest_crl_points"]=points["points"]
+      }
       ;; SubjectKeyIdentifier is required to be noncritical by RFC 5280 and
       ;; is not otherwise consumed here. Do not treat it as a supported
       ;; critical extension merely because its OID is familiar.
       def known = _x_oid(b,oid,"551d13") || _x_oid(b,oid,"551d0f") || _x_oid(b,oid,"551d11")
-      || _x_oid(b,oid,"551d25") || _x_oid(b,oid,"551d1e")
+      || _x_oid(b,oid,"551d25") || _x_oid(b,oid,"551d1e") || _x_oid(b,oid,"551d1f") || _x_oid(b,oid,"551d2e")
       if critical && !known { return {"ok":false} }
       ;; NameConstraints and PolicyConstraints are defined as critical in
       ;; RFC 5280. This verifier does not implement policy-tree processing.
@@ -604,6 +964,7 @@ fn _x_extensions(any b, dict wrapper, dict cert) dict {
          def ski=_x_tlv(b,value["off"],value["next"],4)
          if !ski["ok"] || ski["len"]==0 || ski["next"]!=value["next"] { return {"ok":false} }
          cert["ski_present"]=true
+         cert["ski"]=_x_copy(b,ski["off"],ski["len"])
       }
       if _x_oid(b,oid,"551d23") {
          if critical { return {"ok":false} }
@@ -646,7 +1007,7 @@ fn _x_extensions(any b, dict wrapper, dict cert) dict {
          if r < bc["next"] {
             def pl = _x_tlv(b,r,bc["next"],2)
             if !is_ca || !pl["ok"] || pl["next"]!=bc["next"] || pl["len"]==0 ||
-               (_xbyte(b,pl["off"])&128)!=0 || pl["len"]>4 { return {"ok":false} }
+            (_xbyte(b,pl["off"])&128)!=0 || pl["len"]>4 { return {"ok":false} }
             mut n=0
             mut k=0
             while k < pl["len"] {
@@ -677,6 +1038,7 @@ fn _x_extensions(any b, dict wrapper, dict cert) dict {
          cert["has_key_usage"]=true
          cert["digital_signature"]=((first_bits >> 7) & 1) == 1
          cert["key_cert_sign"]=((first_bits >> 2) & 1) == 1
+         cert["crl_sign"]=((first_bits >> 1) & 1) == 1
       }
       if _x_oid(b,oid,"551d25") {
          def eku = _x_tlv(b,value["off"],value["next"],48)
@@ -702,13 +1064,14 @@ fn _x_extensions(any b, dict wrapper, dict cert) dict {
          mut dns=[]
          mut ips=[]
          mut emails=[]
+         mut directory_names=[]
          mut count=0
          mut general_name_count=0
          while r < names["next"] {
             def gn=x509_der_tlv(b,r,names["next"])
             if !gn["ok"] { return {"ok":false} }
             if gn["tag"]!=160 && gn["tag"]!=129 && gn["tag"]!=130 && gn["tag"]!=163 &&
-               gn["tag"]!=164 && gn["tag"]!=165 && gn["tag"]!=134 && gn["tag"]!=135 && gn["tag"]!=136 {
+            gn["tag"]!=164 && gn["tag"]!=165 && gn["tag"]!=134 && gn["tag"]!=135 && gn["tag"]!=136 {
                return {"ok":false}
             }
             general_name_count+=1
@@ -721,14 +1084,28 @@ fn _x_extensions(any b, dict wrapper, dict cert) dict {
                count+=1
             }
             if gn["tag"] == 135 {
-               if count>=X509_MAX_SAN { return {"ok":false} }
+               ;; RFC 5280 iPAddress SAN values are exactly a 4-byte IPv4
+               ;; address or a 16-byte IPv6 address. Keep malformed lengths
+               ;; from surviving parsing and being treated as an absent name
+               ;; during hostname matching.
+               if count>=X509_MAX_SAN || (gn["len"]!=4 && gn["len"]!=16) { return {"ok":false} }
                ips=ips.append(_x_copy(b,gn["off"],gn["len"]))
                count+=1
             }
             if gn["tag"] == 129 {
                if count>=X509_MAX_SAN { return {"ok":false} }
-               emails=emails.append(_x_copy(b,gn["off"],gn["len"]))
+               def email=_x_copy(b,gn["off"],gn["len"])
+               if !_x_ia5_text_valid(email) { return {"ok":false} }
+               emails=emails.append(email)
                count+=1
+            }
+            if gn["tag"] == 164 {
+               if count>=X509_MAX_SAN || !_x_dn_name_valid(b,gn["off"],gn["next"]) { return {"ok":false} }
+               directory_names=directory_names.append(_x_copy(b,gn["off"],gn["len"]))
+               count+=1
+            }
+            if gn["tag"] == 134 {
+               if !_x_ia5_text_valid(_x_copy(b,gn["off"],gn["len"])) { return {"ok":false} }
             }
             r=gn["next"]
          }
@@ -737,6 +1114,7 @@ fn _x_extensions(any b, dict wrapper, dict cert) dict {
          cert["san_dns"]=dns
          cert["san_ip"]=ips
          cert["san_email"]=emails
+         cert["san_directory_names"]=directory_names
       }
       if _x_oid(b,oid,"551d1e") {
          ;; RFC 5280 NameConstraints. Keep DNS, rfc822Name and iPAddress subtrees;
@@ -749,6 +1127,8 @@ fn _x_extensions(any b, dict wrapper, dict cert) dict {
          mut excluded_ip=[]
          mut permitted_email=[]
          mut excluded_email=[]
+         mut permitted_directory=[]
+         mut excluded_directory=[]
          mut nr=nc["off"]
          mut seen_permitted=false
          mut seen_excluded=false
@@ -770,8 +1150,11 @@ fn _x_extensions(any b, dict wrapper, dict cert) dict {
                if base["next"]!=subtree["next"] { return {"ok":false} }
                if base["tag"]==130 {
                   def dns_constraint=_x_copy(b,base["off"],base["len"])
+                  ;; dNSName constraints use a DNS host/domain base; leading
+                  ;; dots are defined for URI and mail-domain constraints,
+                  ;; not for dNSName (RFC 5280 §4.2.1.10).
                   if dns_constraint.len==0 || int(dns_constraint.get(0,0))==46 ||
-                     int(dns_constraint.get(dns_constraint.len-1,0))==46 || !_x_dns_name_valid(dns_constraint) { return {"ok":false} }
+                  int(dns_constraint.get(dns_constraint.len-1,0))==46 || !_x_dns_name_valid(dns_constraint) { return {"ok":false} }
                   if is_permitted { permitted_dns=permitted_dns.append(dns_constraint) }
                   else { excluded_dns=excluded_dns.append(dns_constraint) }
                } elif base["tag"]==135 {
@@ -779,8 +1162,13 @@ fn _x_extensions(any b, dict wrapper, dict cert) dict {
                   if is_permitted { permitted_ip=permitted_ip.append(_x_copy(b,base["off"],base["len"])) }
                   else { excluded_ip=excluded_ip.append(_x_copy(b,base["off"],base["len"])) }
                } elif base["tag"]==129 {
+                  if !_x_ia5_text_valid(_x_copy(b,base["off"],base["len"])) { return {"ok":false} }
                   if is_permitted { permitted_email=permitted_email.append(_x_copy(b,base["off"],base["len"])) }
                   else { excluded_email=excluded_email.append(_x_copy(b,base["off"],base["len"])) }
+               } elif base["tag"]==164 {
+                  if !_x_dn_name_valid(b,base["off"],base["next"]) { return {"ok":false} }
+                  if is_permitted { permitted_directory=permitted_directory.append(_x_copy(b,base["off"],base["len"])) }
+                  else { excluded_directory=excluded_directory.append(_x_copy(b,base["off"],base["len"])) }
                } else { return {"ok":false} }
                subtree_count+=1
                if subtree_count>X509_MAX_SAN { return {"ok":false} }
@@ -792,7 +1180,8 @@ fn _x_extensions(any b, dict wrapper, dict cert) dict {
          if !seen_permitted && !seen_excluded { return {"ok":false} }
          cert["name_constraints"]={"permitted_dns":permitted_dns,"excluded_dns":excluded_dns,
             "permitted_ip":permitted_ip,"excluded_ip":excluded_ip,
-            "permitted_email":permitted_email,"excluded_email":excluded_email}
+            "permitted_email":permitted_email,"excluded_email":excluded_email,
+            "permitted_directory":permitted_directory,"excluded_directory":excluded_directory}
       }
       p=ext["next"]
    }
@@ -872,11 +1261,14 @@ fn x509_parse_der(any der) dict {
       "issuer":_x_copy(der,issuer["start"],issuer["next"]-issuer["start"]),
       "subject":_x_copy(der,subject["start"],subject["next"]-subject["start"]),
       "sig_alg":sig_alg,"sig":_x_copy(der,bit["off"]+1,bit["len"]-1),"pubkey_alg":pk["alg"],
-      "pubkey":pk,"not_before":valid["not_before"],"not_after":valid["not_after"],
+      "pubkey":pk,"serial":_x_copy(der,serial["off"],serial["len"]),
+      "not_before":valid["not_before"],"not_after":valid["not_after"],
       "is_ca":false,"path_len":-1,"has_key_usage":false,"key_cert_sign":false,
-      "digital_signature":false,"extended_key_usage_present":false,"server_auth":false,
+      "digital_signature":false,"crl_sign":false,"extended_key_usage_present":false,"server_auth":false,
       "any_extended_key_usage":false,"ski_present":false,"aki_present":false,
       "san_present":false,"san_critical":false,"san_dns":[],"san_ip":[],"san_email":[],
+      "san_directory_names":[],
+      "crl_distribution_points_present":false,"freshest_crl_present":false,
       "subject_email":subject_emails.get("emails",[])}
    if ext_wrapper["ok"] { cert = _x_extensions(der,ext_wrapper,cert) }
    if !cert["ok"] { return {"ok":false,"error":NET_EBADRESP} }
@@ -1134,6 +1526,8 @@ fn _x_constraints_allow(dict ca, dict child) bool {
       while j<ee.len { if _x_email_in_subtree(ee.get(j),email) { return false } j+=1 }
       i+=1
    }
+   if !_x_dn_constraints_allow(nc.get("permitted_directory",[]),nc.get("excluded_directory",[]),
+      child.get("subject",[]),child.get("san_directory_names",[])) { return false }
    true
 }
 
@@ -1173,6 +1567,20 @@ fn _x_verify_sig(dict issuer, dict child) bool {
    false
 }
 
+;; Verify an already parsed CRL with an issuer certificate. This does not
+;; decide CRL freshness or certificate revocation; x509_crl owns those checks.
+fn x509_crl_signature_valid(dict issuer, dict crl) bool {
+   if !issuer.get("ok",false) || !issuer.get("is_ca",false) ||
+   (issuer.get("has_key_usage",false) && !issuer.get("crl_sign",false)) ||
+   !_x_certificate_key_allowed(issuer) { return false }
+   def tbs=crl.get("tbs",[])
+   mut contiguous=bytes(tbs.len)
+   mut i=0
+   while i<tbs.len { contiguous=bytes_set(contiguous,i,int(tbs.get(i,0))&255) i+=1 }
+   def signed={"sig_alg":crl.get("signature_alg",""),"sig":crl.get("signature",[]),"tbs":contiguous}
+   _x_verify_sig(issuer,signed)
+}
+
 fn _x_same_public_key(dict a, dict b) bool {
    if a["alg"] != b["alg"] { return false }
    if a["alg"] == "rsa" {
@@ -1182,9 +1590,9 @@ fn _x_same_public_key(dict a, dict b) bool {
    }
    if a["alg"] == "rsa-pss" {
       return net_bytes_eq(a["n"],b["n"]) && net_bytes_eq(a["e"],b["e"]) &&
-         a.get("pss_restricted",false)==b.get("pss_restricted",false) &&
-         a.get("pss_hash","")==b.get("pss_hash","") && a.get("pss_mgf_hash","")==b.get("pss_mgf_hash","") &&
-         int(a.get("pss_salt_min",0))==int(b.get("pss_salt_min",0)) && int(a.get("pss_trailer",1))==int(b.get("pss_trailer",1))
+      a.get("pss_restricted",false)==b.get("pss_restricted",false) &&
+      a.get("pss_hash","")==b.get("pss_hash","") && a.get("pss_mgf_hash","")==b.get("pss_mgf_hash","") &&
+      int(a.get("pss_salt_min",0))==int(b.get("pss_salt_min",0)) && int(a.get("pss_trailer",1))==int(b.get("pss_trailer",1))
    }
    net_bytes_eq(a["point"],b["point"])
 }
@@ -1195,7 +1603,7 @@ fn _x_certificate_key_allowed(dict cert) bool {
    ;; otherwise parseable certificates without silently changing their data.
    if cert.get("ski_present",nil)!=nil && cert.get("is_ca",false) && !cert.get("ski_present",false) { return false }
    if cert.get("aki_present",nil)!=nil &&
-      !net_bytes_eq(cert.get("subject",[]),cert.get("issuer",[])) && !cert.get("aki_present",false) { return false }
+   !net_bytes_eq(cert.get("subject",[]),cert.get("issuer",[])) && !cert.get("aki_present",false) { return false }
    def pk=cert.get("pubkey",{})
    if pk.get("alg","")=="rsa" || pk.get("alg","")=="rsa-pss" {
       return _x_rsa_public_key_allowed(pk.get("n",[]),pk.get("e",[]))
@@ -1225,7 +1633,7 @@ fn _x_root_candidates(dict index, dict c) list {
 
 fn _x_server_eku_allowed(dict cert) bool {
    !bool(cert.get("extended_key_usage_present",false)) ||
-      bool(cert.get("server_auth",false)) || bool(cert.get("any_extended_key_usage",false))
+   bool(cert.get("server_auth",false)) || bool(cert.get("any_extended_key_usage",false))
 }
 
 fn _x_verify_ordered_chain(list chain, list roots, str host, int now, str purpose) dict {
@@ -1242,11 +1650,15 @@ fn _x_verify_ordered_chain(list chain, list roots, str host, int now, str purpos
       index = x509_root_index(trust)
    }
    mut i = 0
+   mut verified_anchor={}
    while i < chain.len {
       def c = chain.get(i)
       if !c["ok"] || now < c["not_before"] || now > c["not_after"] { return {"ok":false,"error":NET_EPROTO} }
       if !_x_certificate_key_allowed(c) { return {"ok":false,"error":NET_EPROTO} }
-      if i == 0 && !x509_match_host(c,host) { return {"ok":false,"error":NET_EPROTO} }
+      ;; RFC 5280 path validation is independent of service identity. Callers
+      ;; that provide a host request the additional RFC 6125 name check; an
+      ;; empty host is used by validators that check a chain without a target.
+      if i == 0 && host.len>0 && !x509_match_host(c,host) { return {"ok":false,"error":NET_EPROTO} }
       if purpose=="tls_server" &&
       ((i == 0 && bool(c.get("has_key_usage",false)) && !bool(c.get("digital_signature",false))) ||
          !_x_server_eku_allowed(c)) {
@@ -1281,7 +1693,7 @@ fn _x_verify_ordered_chain(list chain, list roots, str host, int now, str purpos
             }
             if net_bytes_eq(c["der"],root["der"]) && root["is_ca"] && _x_certificate_key_allowed(root) &&
             (!root.get("has_key_usage",false) || root.get("key_cert_sign",false)) &&
-            now>=root["not_before"] && now<=root["not_after"] && names_ok { trusted=true }
+            now>=root["not_before"] && now<=root["not_after"] && names_ok { trusted=true verified_anchor=root }
             ;; A cross-signed CA may stand in for a trusted root when the
             ;; system store holds the same subject and public key. Never let
             ;; the peer leaf itself take this shortcut: its subject and SPKI
@@ -1293,18 +1705,18 @@ fn _x_verify_ordered_chain(list chain, list roots, str host, int now, str purpos
             now>=root["not_before"] && now<=root["not_after"] &&
             names_ok &&
             (root["path_len"]<0 || _x_nonself_issued_ca_below(chain,chain.len)<=root["path_len"]) &&
-            _x_same_public_key(c["pubkey"],root["pubkey"]) { trusted=true }
+            _x_same_public_key(c["pubkey"],root["pubkey"]) { trusted=true verified_anchor=root }
             if !trusted && net_bytes_eq(c["issuer"],root["subject"]) && root["is_ca"] && _x_certificate_key_allowed(root) && (!root["has_key_usage"] || root["key_cert_sign"]) &&
             now>=root["not_before"] && now<=root["not_after"] &&
             names_ok &&
-            (root["path_len"]<0 || _x_nonself_issued_ca_below(chain,chain.len)<=root["path_len"]) && _x_verify_sig(root,c) { trusted=true }
+            (root["path_len"]<0 || _x_nonself_issued_ca_below(chain,chain.len)<=root["path_len"]) && _x_verify_sig(root,c) { trusted=true verified_anchor=root }
             r+=1
          }
          if !trusted { return {"ok":false,"error":NET_ENOTFOUND} }
       }
       i += 1
    }
-   {"ok":true,"error":NET_OK}
+   {"ok":true,"error":NET_OK,"verified_chain":chain,"trust_anchor":verified_anchor}
 }
 
 fn _x_path_contains_der(list path, dict candidate) bool {
@@ -1340,8 +1752,8 @@ fn x509_verify_chain_with_roots(list chain, list roots, str host, int now=0, str
          while i<chain.len && queue.len<256 {
             def candidate=chain.get(i,{})
             if candidate.get("ok",false) && candidate.get("is_ca",false) &&
-               net_bytes_eq(tail.get("issuer",[]),candidate.get("subject",[])) &&
-               !_x_path_contains_der(path,candidate) {
+            net_bytes_eq(tail.get("issuer",[]),candidate.get("subject",[])) &&
+            !_x_path_contains_der(path,candidate) {
                ;; list.append mutates its receiver. Clone before extending so
                ;; sibling search branches keep independent certificate paths.
                def next_path=clone(path)

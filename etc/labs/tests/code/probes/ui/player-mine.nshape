@@ -1,0 +1,203 @@
+shape player_mine {
+  family "probe/ui"
+  generator "regression"
+  features ["native", "player", "input", "mine"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 90
+  expect compile_and_run
+  expect_message "PLAYER-MINE-OK"
+  source ny <<'NY'
+use core
+use core.math (sin,cos)
+use core.os.render.viewer.engine.world.training as training
+use core.os.render.viewer.engine.world.hud as hud
+use core.os.render.viewer.engine.runtime as runtime
+
+def d=training.setup()
+assert(d["tools"].len==5,"construction has no inventory or numbered slot")
+for tool in d["tools"] { assert(tool["kind"]=="weapon" && tool["name"]!="Mine","ordinary weapon inventory only") }
+assert(training.model_index(5)== -1 && training.model_mesh(5)== -1 && training.model_index(7)== -1,"removed slot cannot select a gun model")
+d["held"]=1 d["mode"]=1 d["mine_active"]=true
+def state={"drill":d,"walk":true,"trigger":false,"wheel":{"open":false},"inspect":{"open":false},"fall":{}}
+def body={}
+def sim={"mine_controls":true,"mine_primary":true,"mine_secondary":false,"mine_reset":false,"mine_cycle":false}
+
+assert(training.mine_input(state,body,sim,true)==0,"acquiring a miniature while primary is held cannot edit")
+for i in range(8) { assert(training.mine_input(state,body,sim)==0,"held primary waits for release") }
+sim["mine_primary"]=false
+assert(training.mine_input(state,body,sim)==0 && d["mine_ready"],"release arms without editing")
+sim["mine_primary"]=true
+assert(training.mine_input(state,body,sim)==1,"fresh primary breaks once")
+assert(training.mine_input(state,body,sim)==0,"held primary does not repeat")
+sim["mine_primary"]=false
+assert(training.mine_input(state,body,sim)==0,"primary release is inert")
+sim["mine_secondary"]=true
+assert(training.mine_input(state,body,sim)==2,"fresh secondary places once")
+assert(training.mine_input(state,body,sim)==0,"held secondary does not repeat")
+sim["mine_primary"]=true
+assert(training.mine_input(state,body,sim)==0,"simultaneous mouse buttons never make two edits")
+sim["mine_secondary"]=false
+assert(training.mine_input(state,body,sim)==0,"releasing one of two held buttons is not a new edit")
+sim["mine_primary"]=false
+_=training.mine_input(state,body,sim)
+
+;; Closing a wheel or inspector with a held button must not edit. The
+;; latched gun trigger is consumed too, without changing its selected slot.
+for modal in ["wheel","inspect"] {
+   state[modal]={"open":true}
+   state["trigger"]=true d["buffer"]=0.14 sim["mine_secondary"]=true
+   assert(training.mine_input(state,body,sim)==0 && !d["mine_ready"],"modal blocks Mine")
+   assert(!state["trigger"] && float(d["buffer"])==0.0,"modal consumes the latched gun trigger")
+   state[modal]={"open":false}
+   assert(training.mine_input(state,body,sim)==0,"closing modal with held secondary stays blocked")
+   sim["mine_secondary"]=false
+   assert(training.mine_input(state,body,sim)==0,"modal release arms without editing")
+   sim["mine_secondary"]=true
+   assert(training.mine_input(state,body,sim)==2,"new secondary works after modal release")
+   sim["mine_secondary"]=false
+   _=training.mine_input(state,body,sim)
+}
+
+;; The runtime supplies this sticky transition when simulation is skipped
+;; by pause/keypad/help, editor, focus loss or free camera.
+state["mine_input_blocked"]=true sim["mine_primary"]=true
+assert(training.mine_input(state,body,sim)==0,"sticky runtime transition blocks an already-held click")
+assert(training.mine_input(state,body,sim)==0,"transition cannot arm while held")
+sim["mine_primary"]=false
+_=training.mine_input(state,body,sim)
+sim["mine_controls"]=false sim["mine_primary"]=true
+assert(training.mine_input(state,body,sim)==0,"inactive controls block edits")
+sim["mine_controls"]=true
+assert(training.mine_input(state,body,sim)==0,"returning control requires release")
+sim["mine_primary"]=false
+_=training.mine_input(state,body,sim)
+
+for flag in ["swimming","gliding","hook","on_ladder","on_rope","on_zip","recovery"] {
+   body[flag]=true sim["mine_primary"]=true
+   assert(training.mine_input(state,body,sim)==0,"body action blocks construction: "+flag)
+   body[flag]=false
+   assert(training.mine_input(state,body,sim)==0,"body action recovery does not reuse held click")
+   sim["mine_primary"]=false
+   _=training.mine_input(state,body,sim)
+}
+for phase in ["mantle","roll","flip","scramble"] {
+   body[phase]=0.5 sim["mine_primary"]=true
+   assert(training.mine_input(state,body,sim)==0,"traversal phase blocks construction: "+phase)
+   body[phase]=0.0
+   assert(training.mine_input(state,body,sim)==0,"finishing traversal requires release")
+   sim["mine_primary"]=false
+   _=training.mine_input(state,body,sim)
+}
+for direction in [-1.0,1.0] {
+   body["wall"]=direction sim["mine_primary"]=true
+   assert(training.mine_input(state,body,sim)==0,"both wall-running directions block construction")
+   body["wall"]=0.0
+   assert(training.mine_input(state,body,sim)==0,"leaving the wall requires release")
+   sim["mine_primary"]=false
+   _=training.mine_input(state,body,sim)
+}
+state["fall"]={"arena":1} sim["mine_primary"]=true
+assert(training.mine_input(state,body,sim)==0,"ragdoll cannot edit")
+state["fall"]={}
+assert(training.mine_input(state,body,sim)==0,"standing up cannot reuse a held click")
+sim["mine_primary"]=false
+_=training.mine_input(state,body,sim)
+state["walk"]=false sim["mine_primary"]=true
+assert(training.mine_input(state,body,sim)==0,"free camera cannot edit")
+state["walk"]=true
+assert(training.mine_input(state,body,sim)==0,"returning to player requires release")
+sim["mine_primary"]=false
+_=training.mine_input(state,body,sim)
+
+sim["mine_reset"]=true
+assert(training.mine_input(state,body,sim)==4,"fresh R requests targeted reset")
+assert(training.mine_input(state,body,sim)==0,"held R never repeats reset")
+sim["mine_reset"]=false
+_=training.mine_input(state,body,sim)
+sim["mine_cycle"]=true
+assert(training.mine_input(state,body,sim)==8,"fresh T requests next material")
+assert(training.mine_input(state,body,sim)==0,"held T never repeats material changes")
+sim["mine_cycle"]=false
+_=training.mine_input(state,body,sim)
+sim["mine_cycle_held"]=true state["mine_input_blocked"]=true
+assert(training.mine_input(state,body,sim)==0,"held pad Back blocks rearming even before its hold threshold")
+assert(training.mine_input(state,body,sim)==0 && !d["mine_ready"],"pad Back must be released after a modal")
+sim["mine_cycle_held"]=false
+_=training.mine_input(state,body,sim)
+sim["mine_reset_allowed"]=false sim["mine_reset"]=true
+assert(training.mine_input(state,body,sim)==0,"disallowed key chord does not reset")
+sim["mine_reset_allowed"]=true
+assert(training.mine_input(state,body,sim)==0,"releasing a modifier is not a new reset key edge")
+sim["mine_reset"]=false
+_=training.mine_input(state,body,sim)
+
+;; Losing a target while either trigger is held cannot fire the equipped
+;; weapon, launch its grapple, or reuse the edge when a target is regained.
+d["mine_active"]=false state["trigger"]=true sim["mine_primary"]=true sim["mine_secondary"]=true
+sim["fire"]=true sim["secondary"]=true sim["grapple"]=true sim["reel"]=true
+assert(training.mine_input(state,body,sim,true)==0 && !state["trigger"],"target loss consumes the firearm edge")
+assert(!sim["fire"] && !sim["secondary"] && !sim["grapple"] && !sim["reel"],"target loss consumes continuous tool controls")
+sim["mine_primary"]=false sim["fire"]=true
+assert(training.mine_input(state,body,sim)==0 && !sim["fire"],"one trigger still held keeps both tools blocked")
+sim["mine_secondary"]=false sim["fire"]=true
+assert(training.mine_input(state,body,sim)==0 && !sim["fire"] && !d["mine_release"],"release frame never fires")
+sim["mine_primary"]=true sim["fire"]=true state["trigger"]=true
+assert(training.mine_input(state,body,sim)==0 && sim["fire"] && state["trigger"],"a fresh press outside construction reaches the same weapon")
+assert(int(d["held"])==1 && int(d["mode"])==1 && int(d["tools"][1]["rounds"])==24,"context preserves equipped slot, mode and ammunition")
+body["gliding"]=true
+assert(training.mine_input(state,body,sim)==0 && sim["fire"],"ordinary flight fire outside a miniature is preserved")
+body["gliding"]=false
+d["mine_active"]=true
+assert(training.mine_input(state,body,sim,true)==0 && !state["trigger"],"reacquiring a target consumes stale firearm input")
+sim["mine_primary"]=false
+_=training.mine_input(state,body,sim)
+
+;; Exercise the runtime's shared wheel boundary with a firearm selected:
+;; raw mouse/pad triggers must be released, while movement stays untouched.
+d["held"]=0 state["wheel"]={"open":true} state["trigger"]=true d["buffer"]=0.14
+def wheel_sim={"mine_primary":true,"mine_secondary":true,"fire":true,"secondary":true,"grapple":true,"reel":true,"key_w":true}
+runtime._wheel_button_gate(state,wheel_sim)
+_=training.mine_context(state,body,wheel_sim,[],[])
+assert(!state["trigger"] && float(d["buffer"])==0.0,"wheel consumes firearm edge and buffer")
+assert(!wheel_sim["fire"] && !wheel_sim["secondary"] && !wheel_sim["grapple"] && !wheel_sim["reel"],"wheel owns fire and secondary")
+assert(wheel_sim["key_w"],"wheel does not mask movement")
+state["wheel"]={"open":false} wheel_sim["mine_controls"]=true wheel_sim["fire"]=true wheel_sim["secondary"]=true state["trigger"]=true
+runtime._wheel_button_gate(state,wheel_sim)
+_=training.mine_context(state,body,wheel_sim,[],[])
+assert(!wheel_sim["fire"] && !wheel_sim["secondary"] && !state["trigger"],"closing wheel cannot resume held fire")
+wheel_sim["mine_primary"]=false wheel_sim["mine_controls"]=true wheel_sim["fire"]=true
+runtime._wheel_button_gate(state,wheel_sim)
+_=training.mine_context(state,body,wheel_sim,[],[])
+assert(!wheel_sim["fire"] && state["wheel_release"],"one trigger still held keeps the wheel latch")
+wheel_sim["mine_secondary"]=false wheel_sim["mine_controls"]=true
+runtime._wheel_button_gate(state,wheel_sim)
+_=training.mine_context(state,body,wheel_sim,[],[])
+assert(!state["wheel_release"] && !wheel_sim["fire"],"release frame clears the latch without firing")
+wheel_sim["mine_primary"]=true wheel_sim["fire"]=true state["trigger"]=true
+runtime._wheel_button_gate(state,wheel_sim)
+_=training.mine_context(state,body,wheel_sim,[],[])
+assert(wheel_sim["fire"] && state["trigger"],"fresh firearm action works after wheel release")
+wheel_sim["mine_primary"]=false
+runtime._block_mine_input(state)
+_=training.mine_context(state,body,wheel_sim,[],[])
+wheel_sim["mine_primary"]=true wheel_sim["fire"]=true state["trigger"]=true
+_=training.mine_context(state,body,wheel_sim,[],[])
+assert(wheel_sim["fire"] && state["trigger"],"already-released controls resume after focus handoff without a second release")
+;; Real wheel geometry: hands, five weapons and Super make seven wedges.
+;; Even a suspended scene carrying the obsolete tail tool has no Mine wedge.
+def list expected=[-1,0,1,2,3,4,-3]
+for k in range(expected.len) {
+   def f64 angle=float(k)*6.283185307179586/float(expected.len)
+   state["wheel"]={"open":true,"x":24.0*sin(angle),"y":24.0*cos(angle)}
+   assert(hud.wheel_pick(state)==int(expected[k]),"wheel exposes only hands, weapons and Super")
+}
+d["tools"]=d["tools"].append({"name":"Mine","kind":"mine","owned":true})
+state["wheel"]={"open":true,"x":-15.4269026325,"y":18.3850666349}
+assert(hud.wheel_pick(state)== -3,"legacy tail inventory does not recreate slot8")
+state["wheel"]={"open":true,"x":0.0,"y":0.0}
+assert(hud.wheel_pick(state)== -2,"wheel centre does not select or edit")
+
+print("PLAYER-MINE-OK")
+NY
+}

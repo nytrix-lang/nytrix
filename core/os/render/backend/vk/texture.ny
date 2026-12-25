@@ -6,9 +6,11 @@
 ;; - core.os.render.viewer.geometry.matrix
 module core.os.render.backend.vk.texture(create_texture, update_texture_rect, bind_texture, bind_default_texture, texture_size, texture_format, texture_descriptor, material_descriptor, destroy_texture, read_framebuffer, blit_buffer, _record_image_readback_to_buffer, _ensure_readback_slab, _release_readback_slab, create_texture_ex, _create_default_texture, _texture_meta, set_texture_debug_meta, set_texture_protected, create_cubemap, draw_skybox, bindless_sync_texture_slot, last_created_texture_id, texture_count, tex_job_make, tex_job_queue_make, tex_job_queue_push, tex_job_queue_pop, tex_job_result_make, tex_job_cache_key, tex_job_worker_plan, tex_job_upload_plan, resize, rgba_mip_level_count, rgba_mip_total_bytes, generate_rgba_mips, RECT_PACK_HEURISTIC_BL, RECT_PACK_HEURISTIC_BF, rect_pack_init, rect_pack, srgb_to_linear_chan, linear_to_srgb_chan, linear_to_srgb_u8, image_sample_linear_rgb_uv, env_dir_to_uv, generate_spec_env_slab, generate_env_image, generate_neutral_env_image, generate_compare_visible_env_image, generate_compare_reflect_env_image, generate_studio_env_image, scene_prefers_studio_env, scene_prefers_neutral_env, scene_prefers_compare_reflect_env, scene_prefers_optical_spec_env, scene_prefers_black_visible_env, scene_prefers_gray_proof_bg)
 use core
+use core.os.render.viewer.environment.weather as weather
 use core.mem
 use core.math
 use core.os.render.backend.vk.state
+use core.os.time (ticks)
 use core.os.render.backend.vk.renderer as vk_renderer
 use core.os.render.viewer.diagnostics.dump as ui_profile
 use core.os.render.backend.vk.vulkan
@@ -1620,15 +1622,17 @@ fn create_cubemap(int face_size, list face_pixels_list) int {
    return tex_id
 }
 
+mut int _sky_epoch=0
+mut f64 _sky_phase=0.0
+
 fn draw_skybox(int tex_id) bool {
-   "Draws draw skybox."
-   if tex_id < 0 || tex_id >= _textures.len { return false }
-   def tex = _textures.get(tex_id)
-   if !is_dict(tex) { return false }
+   "Draw a sampled environment or use -2 for texture-free atmospheric scattering."
+   def bool volume=tex_id== -2
+   if !volume && (tex_id<0 || tex_id>=_textures.len || !is_dict(_textures.get(tex_id))) { return false }
    if !_skybox_pipeline && !_ensure_skybox_pipeline() { return false }
    if !_skybox_pipeline { return false }
-   def int fmt = texture_format(tex_id)
-   def int sky_word = tex_id | ((fmt == 97 || fmt == 143 || fmt == 144 || render_texture.texture_format_is_srgb(fmt)) ? 0x10000 : 0)
+   def int fmt = volume ? 0 : texture_format(tex_id)
+   def int sky_word = volume ? 0x20000 | (weather.noise_texture()>=0 ? weather.noise_texture() : 0xffff) : tex_id | ((fmt == 97 || fmt == 143 || fmt == 144 || render_texture.texture_format_is_srgb(fmt)) ? 0x10000 : 0)
    def needs_rebuild = (!_skybox_cube || _skybox_cube_tex_id != sky_word || !_skybox_cube.get("cpu_ptr", 0))
    if needs_rebuild {
       if is_dict(_skybox_cube) {
@@ -1690,7 +1694,7 @@ fn draw_skybox(int tex_id) bool {
    }
    if !_skybox_cube { return false }
    if !_bindless_ds || !_pipeline_layout { return false }
-   def tex_obj = _textures.get(tex_id, 0)
+   def tex_obj = volume ? 0 : _textures.get(tex_id, 0)
    mut tex_view = 0
    mut tex_sampler = 0
    if is_dict(tex_obj) { tex_view, tex_sampler = tex_obj.get("view", 0), tex_obj.get("sampler", 0) }
@@ -1703,9 +1707,24 @@ fn draw_skybox(int tex_id) bool {
       _last_synced_skybox_view = tex_view
       _last_synced_skybox_sampler = tex_sampler
    }
+   if volume && weather.noise_texture()>=0 && needs_rebuild { bindless_sync_texture_slot(weather.noise_texture()) }
    def cpu_ptr = _skybox_cube.get("cpu_ptr", 0)
    def count = int(_skybox_cube.get("count", 36))
    if !cpu_ptr || count <= 0 { return false }
+   if volume {
+      ;; The sky stream owns its UV channel. Keep time relative for f32 precision.
+      def int now=ticks()
+      ;; Integrate speed so dragging the wind control never jumps in time.
+      if _sky_epoch>0 && now>_sky_epoch && now-_sky_epoch<1000000000 {
+         _sky_phase+=float(now-_sky_epoch)*0.000000001*weather.speed()
+      }
+      _sky_epoch=now
+      def f64 cover=weather.coverage()+(weather.evolving() ? weather.coverage()*(1.0-weather.coverage())*0.48*sin(_sky_phase*0.041) : 0.0)
+      for j in range(count) {
+         store32_f32(cpu_ptr,_sky_phase,j*_VKR_VERT_STRIDE+_VKR_OFF_U)
+         store32_f32(cpu_ptr,cover,j*_VKR_VERT_STRIDE+_VKR_OFF_V)
+      }
+   }
    if !_draw_raw_stream_current_material(cpu_ptr, count, _skybox_pipeline) { return false }
    _last_bound_pipe = 0
    _pc_dirty = true

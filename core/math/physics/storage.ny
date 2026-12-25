@@ -112,6 +112,16 @@ fn snapshot(ptr w) ptr {
    copy
 }
 
+fn restore(ptr w,ptr copy) bool {
+   "Write a snapshot of this same world back over it. The live moving tree keeps its buffer."
+   if !w || !copy || capacity(w)!=capacity(copy) || read_f(w,19)!=read_f(copy,19) { return false }
+   def moving=layer(w)
+   memcpy(w,copy,8*int(read_f(copy,19)))
+   store64(w,moving,104)
+   memcpy(moving,layer(copy),8*db.offset((capacity(w)+1)*2))
+   true
+}
+
 fn destroy(ptr w) {
    if w { db.destroy(layer(w)) free(w) }
 }

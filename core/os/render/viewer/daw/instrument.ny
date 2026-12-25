@@ -473,6 +473,18 @@ fn _motion(dict s,dict t,int lane) {
       gui.paint_text(float(r[0])+4.0,float(r[1])+4.0,"No timed modulation route on this track",gui.theme_color("text_dim"),true)
       gui.pop_clip_rect()
    }
+   gui.layout_row([0.0,0.0],5.0*gui.scale())
+   def int from=gui.combo_box("motionFrom","Source",mod.sources,int(s.get("motion_from",0)))
+   def int dest=gui.combo_box("motionTo","Destination",mod.targets,int(s.get("motion_to",0)))
+   s["motion_from"]=from s["motion_to"]=dest
+   gui.finish_layout_row()
+   if gui.button("motionConnect",mod.sources[from]+" → "+mod.targets[dest],gui.remaining_w()) {
+      def int index=modular.connect_route(s,lane,from,dest)
+      if index>=0 {
+         s["synth_patch_source"]=from
+         _graph(s,1,"mod"+to_str(index))
+      } else { gui.toast("Remove a cable to free a modulation slot.",true) }
+   }
    if action.button("modulationGraph","mod","Open modulation matrix") { _graph(s,1,picked>=0 ? "mod"+to_str(picked) : "") }
 }
 
@@ -501,13 +513,8 @@ fn _external(dict s,int lane) bool {
    false
 }
 
-fn _track_links(dict s,dict t,f64 z,bool voice=false) {
-   def f64 width=gui.remaining_w()
-   if voice && width>=480.0*z { gui.layout_row([0.0,0.0,0.0],6.0*z) }
-   if voice {
-      if action.button("frontVoiceRack","rack","Voice FX · "+to_str(t["voice_rack"].len)+" inserts") { _graph(s,3,"rackInput",5) }
-   }
-   if (!voice || width<480.0*z) && width>=300.0*z { gui.layout_row([0.0,0.0],6.0*z) }
+fn _track_links(dict s,dict t,f64 z) {
+   if gui.remaining_w()>=300.0*z { gui.layout_row([0.0,0.0],6.0*z) }
    if action.button("frontRack","rack","Track FX · "+to_str(t["rack"].len)+" inserts") { _graph(s,3,"rackInput",0) }
    if action.button("frontRouting","route","Output & sends") { _graph(s,2,"routing") }
    gui.finish_layout_row()
@@ -621,17 +628,13 @@ fn draw(dict s,int lane,f64 footer) {
       _track_links(s,t,z)
    } else {
       def f64 width=gui.remaining_w()
-      ;; Match the actual processing order shown in the patch graph.
-      if width>=420.0*z {
-         gui.text_colored("Source → Amplitude → Filter / drive → Voice FX","text_dim")
-      } else {
-         gui.text_colored("Source → Amplitude","text_dim")
-         gui.text_colored("→ Filter / drive → Voice FX","text_dim")
-      }
-      _track_links(s,t,z,true)
-      gui.separator()
+      if width>=600.0*z { gui.layout_row([0.0,152.0*z],8.0*z) }
       def int page=gui.tab_strip("frontPage",["Sound","Envelope","Motion","FX"],int(s.get("synth_front_page",0)))
       s["synth_front_page"]=page
+      if width>=600.0*z {
+         if gui.button("patchGrid","Grid · "+to_str(t.get("grid",[]).len)+" modules",0.0) { _graph(s,4,"patchOut") }
+         gui.finish_layout_row()
+      }
       if page==0 {
          if width>=1000.0*z { gui.begin_columns([1.08,1.0,1.0],14.0*z) }
          elif width>=560.0*z { gui.begin_columns([1.15,1.0],10.0*z) }

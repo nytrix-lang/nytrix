@@ -13,7 +13,7 @@ def int Texture=5
 fn create(int slots,int bytes) ptr {
    if slots<1 || slots>1048576 || bytes<1 || bytes>4294967296 { return 0 }
    def base=(slots+1)*64
-   def p=malloc(base+bytes)
+   def p=malloc_raw(base+bytes)
    if !p { return 0 }
    memset(p,0,base)
    i64buf_store(p,0,slots)
@@ -22,7 +22,7 @@ fn create(int slots,int bytes) ptr {
    p
 }
 
-fn release(ptr p) { if p { free(p) } }
+fn release(ptr p) { if p { free_raw(p) } }
 
 fn slot_count(ptr p) int { p ? i64buf_load(p,3) : 0 }
 

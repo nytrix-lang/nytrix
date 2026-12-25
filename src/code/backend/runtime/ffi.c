@@ -247,6 +247,18 @@ static bool rt_dynamic_closure_abi_grow(void) {
   return true;
 }
 
+/*
+ * The side table stores closure addresses as lookup keys, not roots. Keep its
+ * live range visible to the frame collector's exclude list so a collected
+ * closure is not retained by its own ABI record.
+ */
+void rt_fc_closure_tables(void (*add)(uintptr_t, uintptr_t)) {
+  if (!add || !rt_closure_callable_abis || !rt_closure_callable_abis_cap)
+    return;
+  add((uintptr_t)rt_closure_callable_abis,
+      (uintptr_t)(rt_closure_callable_abis + rt_closure_callable_abis_cap));
+}
+
 static bool rt_dynamic_callable_is_closure(int64_t fn, uintptr_t *closure_out) {
   if (!is_heap_ptr(fn))
     return false;
@@ -297,6 +309,45 @@ static _Thread_local rt_closure_call_memo_t rt_closure_call_memo;
 static void rt_closure_call_memo_invalidate(uintptr_t closure) {
   if (rt_closure_call_memo.closure == closure)
     rt_closure_call_memo.closure = 0;
+}
+
+/*
+ * Drop a freed closure's ABI facts. Open addressing cannot clear the slot in
+ * place: shift the following probe cluster back so later lookups still find
+ * their entries, and invalidate the calling thread's memo. Without this a
+ * recycled closure address would inherit flags latched for the old closure.
+ */
+void rt_closure_abi_forget(uintptr_t closure) {
+  if (!closure)
+    return;
+  rt_dynamic_callable_lock_acquire();
+  if (rt_closure_callable_abis && rt_closure_callable_abis_cap) {
+    size_t mask = rt_closure_callable_abis_cap - 1;
+    size_t at = rt_dynamic_callable_hash(closure) & mask;
+    while (rt_closure_callable_abis[at].closure &&
+           rt_closure_callable_abis[at].closure != closure)
+      at = (at + 1) & mask;
+    if (rt_closure_callable_abis[at].closure == closure) {
+      size_t hole = at;
+      size_t next = (hole + 1) & mask;
+      while (rt_closure_callable_abis[next].closure) {
+        size_t ideal =
+            rt_dynamic_callable_hash(rt_closure_callable_abis[next].closure) &
+            mask;
+        if (((hole - ideal) & mask) < ((next - ideal) & mask)) {
+          rt_closure_callable_abis[hole] = rt_closure_callable_abis[next];
+          hole = next;
+        }
+        next = (next + 1) & mask;
+      }
+      rt_closure_callable_abis[hole].closure = 0;
+      rt_closure_callable_abis[hole].flags = 0;
+      if (rt_closure_callable_abis_len)
+        --rt_closure_callable_abis_len;
+      rt_closure_call_memo_invalidate(closure);
+    }
+  }
+  rt_dynamic_callable_lock_release();
 }
 
 static uint64_t rt_dynamic_closure_abi_flags_at(uintptr_t closure) {

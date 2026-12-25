@@ -34,7 +34,8 @@ def int voice_base=128
 
 ;; Reserve the tail beyond the plucked-string delay for the expanded
 ;; modulation followers and per-channel filter resonance state.
-def int voice_words=2104
+;; Temporary patch signals are reused across unison voices.
+def int voice_words=2120
 def int legacy_voice_end=voice_base+6*legacy_voices*voice_words
 def int first=legacy_voice_end+6*poly_voices*voice_words
 def int stride=8352

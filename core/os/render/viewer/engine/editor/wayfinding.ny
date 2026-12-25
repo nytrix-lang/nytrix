@@ -1,5 +1,5 @@
 ;; Saved cameras are the source of truth. No numeric scene or camera offsets.
-module core.os.render.viewer.engine.editor.wayfinding(plan, matches, draw)
+module core.os.render.viewer.engine.editor.wayfinding(plan, matches, compare, draw)
 use core
 use core.str as str
 use core.math (max, min)
@@ -77,10 +77,49 @@ fn _plan(dict book,int current) int {
    clicked
 }
 
+;; Store the two authored camera indices in this scene's shot catalog.
+;; A recall still goes through the normal lens, gizmo and navigation reset.
+fn compare(dict book,int current,int slot,bool pin) int {
+   def int count=book.get("names",[]).len
+   if slot<0 || slot>1 { return -1 }
+   def str key=slot==0 ? "preview_a" : "preview_b"
+   if pin {
+      if current>=0 && current<count { book[key]=current }
+      return -1
+   }
+   def int value=int(book.get(key,-1))
+   value>=0 && value<count ? value : -1
+}
+
+fn _comparison(dict book,int current) int {
+   def names=book.get("labels",book["names"])
+   if names.len<2 { return -1 }
+   mut int target=-1
+   def bool wide=gui.remaining_w()>=310.0*gui.scale()
+   if wide { gui.layout_row([0.0,66.0*gui.scale(),0.0,66.0*gui.scale()],4.0*gui.scale()) }
+   for slot in range(2) {
+      def str id=slot==0 ? "A" : "B"
+      def int pin=compare(book,current,slot,false)
+      if !wide { gui.layout_row([0.0,58.0*gui.scale()],4.0*gui.scale()) }
+      gui.begin_disabled(pin<0)
+      if gui.segment("recall"+id,id+(pin<0 ? "  —" : "  "+to_str(pin+1)),pin>=0 && pin==current,0.0,25.0*gui.scale(),true) { target=pin }
+      gui.end_disabled()
+      gui.tooltip(pin>=0 ? "Recall "+to_str(names[pin]) : "Choose a saved view and pin it here")
+      gui.begin_disabled(current<0 || current>=names.len || current==pin)
+      if gui.button("pin"+id,"Set "+id,0.0,25.0*gui.scale()) { _=compare(book,current,slot,true) }
+      gui.end_disabled()
+      gui.tooltip("Remember the last recalled camera for comparison")
+   }
+   gui.finish_layout_row()
+   target
+}
+
 fn draw(dict book,int current) int {
    def names=book.get("names",[])
    if names.len==0 { return -1 }
-   mut chosen=_plan(book,current)
+   mut chosen=_comparison(book,current)
+   def int link=_plan(book,current)
+   if link>=0 { chosen=link }
    def last=to_str(book.get("view_query",""))
    def query=gui.input_text("view_search","",last,"Find a view or camera number",0.0)
    if last!=query || !book.contains("view_results") {

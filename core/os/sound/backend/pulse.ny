@@ -41,10 +41,11 @@ use core.os.sound.backend.shared as backend_shared
 
 #endif
 
-fn _get_latency_ms() int { common.env_int_clamped("NY_AUDIO_LATENCY_MS", 40, 10, 500) }
+fn _get_latency_ms() int { common.env_int_clamped("NY_AUDIO_LATENCY_MS", 100, 10, 500) }
 def PA_STREAM_PLAYBACK = 1
 def PA_SAMPLE_S16LE = 3
 def PA_SAMPLE_FLOAT32LE = 5
+mut ?ptr _write_err_ptr = 0
 
 fn is_available() bool {
    "Returns whether the PulseAudio backend is available on this host."
@@ -76,18 +77,20 @@ fn stream_open(any stream) any {
    store8(ss, 0, 9)
    store8(ss, 0, 10)
    store8(ss, 0, 11)
-   mut attr = 0
-   if common.env_truthy("NY_AUDIO_PULSE_TUNE") {
+   mut ?ptr attr = 0
+   if !common.env_falsey("NY_AUDIO_PULSE_TUNE") {
       mut sample_bytes = bits / 8
       if sample_bytes <= 0 { sample_bytes = 2 }
       mut frame_bytes = sample_bytes * channels
       if frame_bytes <= 0 { frame_bytes = 4 }
       mut tlength = (rate * frame_bytes * _get_latency_ms()) / 1000
-      mut min_tlength = frame_bytes * 128
-      if min_tlength < frame_bytes * 32 { min_tlength = frame_bytes * 32 }
+      mut min_tlength = frame_bytes * 512
       if tlength < min_tlength { tlength = min_tlength }
+      mut prebuf = tlength / 2
+      if prebuf < frame_bytes * 256 { prebuf = frame_bytes * 256 }
+      if prebuf > tlength { prebuf = tlength }
       mut minreq = tlength / 4
-      mut min_minreq = frame_bytes * 32
+      mut min_minreq = frame_bytes * 64
       if minreq < min_minreq { minreq = min_minreq }
       if minreq > tlength { minreq = tlength }
       attr = malloc(20)
@@ -97,7 +100,7 @@ fn stream_open(any stream) any {
       }
       store32(attr, 4294967295, 0)
       store32(attr, tlength, 4)
-      store32(attr, 0, 8)
+      store32(attr, prebuf, 8)
       store32(attr, minreq, 12)
       store32(attr, 4294967295, 16)
    }
@@ -187,7 +190,8 @@ fn write(any pa, any buf, int size) bool {
    mut ?ptr data = buf
    def n = size
    if n <= 0 { return true }
-   def err_ptr = malloc(4)
+   if !_write_err_ptr { _write_err_ptr = malloc(4) }
+   def err_ptr = _write_err_ptr
    if !err_ptr { return false }
    store32(err_ptr, 0, 0)
    def rc = pa_simple_write(stream_handle, data, n, err_ptr)
@@ -196,6 +200,5 @@ fn write(any pa, any buf, int size) bool {
       def msg = pa_strerror(err)
       if msg != 0 { print(f"Pulse: write failed: {str.cstr_to_str(msg)}") }
    }
-   free(err_ptr)
    rc >= 0
 }

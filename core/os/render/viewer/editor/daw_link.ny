@@ -12,7 +12,7 @@ fn command(list options=[]) list {
    mut list args=[]
    if binary!="" { args=[binary] }
    else {
-      def source=path.resolve_repo_asset("etc/labs/daw.ny")
+      def source=path.resolve_repo_asset("core/os/render/viewer/daw/app.ny")
       if !file_exists(source) { return [] }
       def local=path.resolve_repo_asset("build/release/ny")
       args=[file_exists(local) ? local : "ny",source,"--"]
@@ -23,7 +23,7 @@ fn command(list options=[]) list {
 
 fn _run(list args) int {
    if args.len==0 {
-      eprint("DAW launcher not found. Run ny etc/labs/daw.ny or set NY_DAW_EXECUTABLE.")
+      eprint("DAW launcher not found. Run ny core/os/render/viewer/daw/app.ny or set NY_DAW_EXECUTABLE.")
       return 127
    }
    process.run(to_str(args[0]),args)

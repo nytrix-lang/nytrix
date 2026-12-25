@@ -21,15 +21,13 @@ def TEXT_MIME = "text/plain;charset=utf-8"
 def URI_MIME = "text/uri-list"
 def GNOME_MIME = "x-special/gnome-copied-files"
 def UNSET = ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "SWAYSOCK", "I3SOCK", "DBUS_SESSION_BUS_ADDRESS"]
-
-mut ENVV = []          ;; KEY=VALUE assignments applied to every child
-mut PROCS = []         ;; [name, pid]
+mut ENVV = [] ;; KEY=VALUE assignments applied to every child
+mut PROCS = [] ;; [name, pid]
 mut WORK = ""
 mut NY = ""
 mut OPT = "-O0"
 
 ;; ---------------------------------------------------------------- plumbing
-
 fn cleanup() int {
    mut i = PROCS.len - 1
    while i >= 0 {
@@ -137,7 +135,6 @@ fn pct(str s) str {
 fn as_uri(str p) str { "file://" + pct(p) }
 
 ;; ---------------------------------------------------------------- protocol helpers
-
 fn command(str client, str text) str {
    file_remove(path.join(client, "reply"))
    def tmp = path.join(client, "command.tmp")
@@ -223,7 +220,6 @@ fn drag_script(str from_dir, int x0, int x1, str tail) str {
 }
 
 ;; ---------------------------------------------------------------- the test
-
 fn run_test() int {
    def a = path.join(WORK, "a")
    def b = path.join(WORK, "b")
@@ -234,14 +230,13 @@ fn run_test() int {
    set_env("TMPDIR", path.join(WORK, "tmp"))
    set_env("NYTRIX_CACHE_DIR", path.join(path.dirname(WORK), "cache"))
    for kv in ["WLR_BACKENDS=headless", "WLR_HEADLESS_OUTPUTS=1", "WLR_RENDERER=pixman", "WLR_LIBINPUT_NO_DEVICES=1",
-              "NY_DRIVER_OUTPUT_W=1280", "NY_DRIVER_OUTPUT_H=720"] {
+      "NY_DRIVER_OUTPUT_W=1280", "NY_DRIVER_OUTPUT_H=720"] {
       def eq = str.find(kv, "=")
       set_env(str.str_slice(kv, 0, eq), str.str_slice(kv, eq + 1, kv.len))
    }
    def cfg = path.join(WORK, "sway.conf")
    write_bytes(cfg, "output * mode 1280x720 scale 1\nxwayland disable\nfocus_follows_mouse no\nseat seat0 fallback true\n")
    print("Private Wayland fixture: " + WORK)
-
    def compositor = spawn_bg("sway", ["sway", "--config", cfg], [], "")
    mut sock = ""
    mut ipc = ""
@@ -262,7 +257,6 @@ fn run_test() int {
    def probe = run_fg(driver + ["probe"], 45)
    check(bool(probe.get("ok", false)), "driver probe: " + to_str(probe.get("stdout", "")))
    print(str.strip(to_str(probe.get("stdout", ""))))
-
    def file = path.join(WORK, "real file # ü.txt")
    write_bytes(file, "fixture bytes")
    ;; Cross the old fixed 64 KiB receive boundary with a real multi-file offer.
@@ -281,7 +275,6 @@ fn run_test() int {
    def uri_payload = url + "\r\n"
    def gnome_cut = "cut\n" + url
    def gnome_copy = "copy\n" + url
-
    def steps = [
       ["key-a", "key 30"],
       ["click-a", "click 240 200"],
@@ -303,13 +296,12 @@ fn run_test() int {
    for client in [a, b] {
       def title = "Ny clipboard " + str.upper(path.basename(client))
       apps = apps.append(spawn_bg(path.basename(client), [NY, "--native-only", OPT, "--warn=none",
-         "etc/labs/tests/code/probes/ui/wayland-file-clipboard-client.ny"],
-         ["NY_WL_TEST_CLIENT=" + client, "NY_WL_TEST_FILE=" + file, "NY_WL_TEST_LIST=" + manifest, "NY_WL_TEST_TITLE=" + title], ""))
+               "etc/labs/tests/code/probes/ui/wayland-file-clipboard-client.ny"],
+            ["NY_WL_TEST_CLIENT=" + client, "NY_WL_TEST_FILE=" + file, "NY_WL_TEST_LIST=" + manifest, "NY_WL_TEST_TITLE=" + title], ""))
       await_file(path.join(client, "ready"), 90)
    }
    sway("[title=\"Ny clipboard A\"] floating enable, resize set width 480 height 300, move position 40 80")
    sway("[title=\"Ny clipboard B\"] floating enable, resize set width 480 height 300, move position 640 80")
-
    ;; A focus enter alone must not invent a serial or claim ownership.
    focus(a)
    expect(a, "set-text", "false")
@@ -330,7 +322,6 @@ fn run_test() int {
    expect_offer(b, "get-text", "Nytrix file text")
    expect_offer(b, "get-files", GNOME_MIME + "\n" + gnome_cut)
    print("PASS outgoing text, URI, GNOME cut and focus serials")
-
    external(TEXT_MIME, "External text ß", "external-text")
    expect_offer(b, "get-text", "External text ß")
    external(URI_MIME, uri_payload, "external-uri")
@@ -342,7 +333,6 @@ fn run_test() int {
    paste(GNOME_MIME, gnome_copy)
    paste(URI_MIME, uri_payload)
    print("PASS incoming text, URI, GNOME cut and replacement")
-
    focus(a)
    trigger("key-a-again", a, "key")
    expect(a, "set-cut", "true")
@@ -370,7 +360,6 @@ fn run_test() int {
    paste(TEXT_MIME, "Nytrix copy text")
    paste(URI_MIME, uri_payload)
    print("PASS native URI drags in both directions preserve clipboard")
-
    focus(a)
    file_remove(path.join(a, "started"))
    file_remove(path.join(b, "drop"))
@@ -383,7 +372,6 @@ fn run_test() int {
    check(read_bytes(path.join(b, "drop")) == large, "large drop payload")
    paste(GNOME_MIME, gnome_copy)
    print("PASS native multi-file drag (" + to_str(count) + " paths, " + to_str(large.len) + " bytes)")
-
    focus(a)
    file_remove(path.join(a, "started"))
    file_remove(path.join(b, "drop"))
@@ -408,7 +396,6 @@ fn run_test() int {
    check(read_bytes(path.join(b, "drop")) == uri_payload, "recovery drop")
    paste(GNOME_MIME, gnome_copy)
    print("PASS malformed URI rejection and next drag recovery")
-
    trigger("driver-done")
    check(reap(seat, 10) == 0, "virtual seat driver exit")
    ;; Destroying the virtual devices removes seat capabilities. Reattach a new
@@ -428,7 +415,6 @@ fn run_test() int {
    trigger("reconnect-done")
    check(reap(seat2, 10) == 0, "reconnected virtual seat driver exit")
    print("PASS virtual seat removal and reacquisition")
-
    mut i = 0
    for client in [a, b] {
       expect(client, "quit", "quit")

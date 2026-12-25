@@ -47,7 +47,7 @@ fn capture(dict group,str label) list {
 }
 
 def a_path="etc/labs/tests/code/probes/ui/fixtures/hierarchy-eight.gltf"
-def b_path="etc/assets/models/Duck.glb"
+def b_path="etc/assets/models/Cow.glb"
 def a=renderer.load_scene_path(a_path)
 assert(is_dict(a) && int(a.get("gpu_parts_count",0))==8,"Hierarchy has eight actual GPU draws")
 def initial=capture(a,"Hierarchy first")

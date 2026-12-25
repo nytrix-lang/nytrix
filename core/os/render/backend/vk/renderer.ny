@@ -4,7 +4,7 @@
 ;; - core.os.render.backend.vk
 ;; - core.os.render
 ;; - core.os.render.viewer.geometry.matrix
-module core.os.render.backend.vk.renderer(inspection_targets, inspection_scene_supported, ui_cache_epoch, ui_cache_image, ui_cache_supported, ui_cache_guard, ui_cache_loaded, peel_prepare, peel_layer_begin, peel_layer_end, peel_capture, instancing_allowed, draw_flat_instanced, gibs_draw_owner, gibs_capture_active, gibs_skin_begin, gibs_skin_end, draw_mesh_tasks, bake_reflection_atlas, meshlet_depth, begin_geometry_pass, finish_geometry_pass, configure_lighting, set_voxel_irradiance, renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_model_matrix_f32, set_mvp, set_ortho, set_perspective, set_frame_time_sec, set_skip_default_mvp, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, scissor_rect_unchanged, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, temporal_depth_available, temporal_color_format, capture_temporal_scene, capture_temporal_history, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, frame_stats, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_scene_unit_scale, set_ui_material, set_material_from_slab, set_material_from_slab_base, set_material_from_slab_cached, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, draw_part0_flat_direct, debug_stage, set_flat_mdi_parts_baked, invalidate_flat_mdi_bake, invalidate_flat_mdi_slab, update_flat_mdi_models)
+module core.os.render.backend.vk.renderer(reload_shaders, meadow_blades, invalidate_pc, inspection_targets, inspection_scene_supported, ui_cache_epoch, ui_cache_image, ui_cache_supported, ui_cache_guard, ui_cache_loaded, peel_prepare, peel_layer_begin, peel_layer_end, peel_capture, instancing_allowed, draw_flat_instanced, gibs_draw_owner, gibs_capture_active, gibs_skin_begin, gibs_skin_end, draw_mesh_tasks, bake_reflection_atlas, meshlet_depth, begin_geometry_pass, finish_geometry_pass, configure_lighting, set_voxel_irradiance, renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_model_matrix_f32, set_mvp, set_ortho, set_perspective, set_frame_time_sec, set_skip_default_mvp, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, scissor_rect_unchanged, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, temporal_depth_available, temporal_color_format, capture_temporal_scene, capture_temporal_history, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, frame_stats, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_scene_unit_scale, set_ui_material, set_material_from_slab, set_material_from_slab_base, set_material_from_slab_cached, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, draw_part0_flat_direct, debug_stage, set_flat_mdi_parts_baked, invalidate_flat_mdi_bake, invalidate_flat_mdi_slab, update_flat_mdi_models)
 use core
 use core.os.render.backend.vk.geometry.indirect as stream
 use core.os.render.backend.vk.compute.queues as async_compute
@@ -19,6 +19,7 @@ use core.os.render.backend.vk.lighting.clusters as forward_plus
 use core.os.render.backend.vk.lighting.binning as forward_compute
 use core.os.render.backend.vk.lighting.prepass as light_prepass
 use core.os.render.backend.vk.lighting.gibs as gibs
+use core.os.render.backend.vk.compute.blades as blades
 use core.mem
 use core.math
 use core.math.matrix
@@ -340,6 +341,7 @@ fn _release_geometry_targets() {
    screen_hiz.release()
    shadow_atlas.release()
    gibs.release()
+   blades.release()
    if _gibs_geometry >= 0 { destroy_texture(_gibs_geometry) }
    _gibs_geometry = -1
    _gibs_frame_atlas=-1
@@ -463,7 +465,7 @@ fn finish_geometry_pass(int revision=0, bool screen_hierarchy=false,int cascade=
 
 fn configure_lighting(any sun_vp, bool shadow, bool depth, f64 ao, f64 bloom, f64 exposure,
    int tone, int display, f64 sx, f64 sy, f64 sz, f64 energy, f64 red, f64 green, f64 blue, bool overcast, bool captured,
-   f64 indirect=0.0, bool reflections=true, f64 radius=0.22, f64 sun_diameter=0.0, int ao_mode=2,any cascades=0,int shadow_mode=0,bool peel=false) bool {
+   f64 indirect=0.0, bool reflections=true, f64 radius=0.22, f64 sun_diameter=0.0, int ao_mode=2,any cascades=0,int shadow_mode=0,bool peel=false,f64 sky_fill=1.0) bool {
    "Stage the std140 scene tail. The light slab may be rebound by later mesh buckets."
    if !_lighting_block { _lighting_block = _renderer_alloc(156) }
    if !_lighting_block { return false }
@@ -483,7 +485,8 @@ fn configure_lighting(any sun_vp, bool shadow, bool depth, f64 ao, f64 bloom, f6
    store32_f32(buf, red, 108)
    store32_f32(buf, green, 112)
    store32_f32(buf, blue, 116)
-   store32_f32(buf, overcast ? 1.0 : 0.0, 120)
+   ;; sunColor.w: 1 overcast, 0 open sky, -1-f a sky fill of f (buried halls).
+   store32_f32(buf, overcast ? 1.0 : (sky_fill<0.999 ? -1.0-max(sky_fill,0.0) : 0.0), 120)
    if captured { store32_f32(buf, float(_reflection_source+1), 124) }
    store32_f32(buf, captured ? indirect : 0.0, 128)
    store32_f32(buf, captured && reflections ? 1.0 : 0.0, 132)
@@ -1189,6 +1192,37 @@ fn set_scissor_rect(int x, int y, int w, int h) bool {
 fn reset_scissor_rect() bool {
    "Restores scissor to the full swapchain extent."
    _apply_scissor_rect_i32(0, 0, _swapchain_extent_w, _swapchain_extent_h)
+}
+
+fn invalidate_pc() {
+   "A draw pushed bytes outside the shared constant state: push all of it next time."
+   _pc_dirty = true
+   _pc_full_valid = false
+}
+
+fn meadow_blades(list near, list mid) int {
+   "Cull the near and mid grass bands on the GPU. Returns the record address, or 0 to draw them directly."
+   if _geometry_pass != 0 || !vk_state.frame_open() || !_current_frame_cb || _use_custom_pc { return 0 }
+   if !blades.ready() { return 0 }
+   def ptr pcs = zalloc(512)
+   if !pcs { return 0 }
+   defer { free(pcs) }
+   ;; Stage each band's constants exactly as its draw would push them.
+   set_model_matrix(near)
+   _pc_dirty = true
+   _sync_pc()
+   memcpy(pcs, _pc_buffer, 256)
+   set_model_matrix(mid)
+   _pc_dirty = true
+   _sync_pc()
+   memcpy(pcs + 256, _pc_buffer, 256)
+   _flush()
+   cmd_end_render_pass(_current_frame_cb)
+   ;; scene.sun sits at byte 480 of the std140 scene block (display.glsl).
+   def bool ok = blades.record(_current_frame_cb, pcs, pcs + 256, _scene_light_ubo_slab + 480, _total_frames)
+   invalidate_pc()
+   _begin_load_render_pass()
+   ok ? blades.address() : 0
 }
 
 fn capture_scene_color_resume_pass() bool {
@@ -2811,6 +2845,20 @@ fn _mdi_ensure_run_cache() bool {
 }
 
 @jit
+fn _mdi_visibility_hash(ptr slab_ptr, int start_idx, int end_idx) int {
+   ;; Visibility words of a part range folded into one key, so passes that
+   ;; cull differently in one frame (shadow cascades) never share a slice.
+   mut int h = 1469598103
+   mut int i = start_idx
+   while i < end_idx {
+      def int active = load32_h(slab_ptr + i * 256, 228) != 0 ? 1 : 0
+      h = ((h * 31) + active + 1) & 0x3fffffffffff
+      i += 1
+   }
+   h
+}
+
+@jit
 fn _mdi_visibility_matches(ptr slab_ptr, int start_idx, int end_idx, ptr mask) bool {
    mut int i = start_idx
    while i < end_idx {
@@ -3094,12 +3142,16 @@ fn _mdi_try_draw(ptr slab_ptr, int start_idx, int end_idx, any base_model, bool 
    def int stamp = load64_h(sk, 24)
    ;; Reuse an already-built indirect command/run slice for the same
    ;; (stamp, start_idx, end_idx) within this frame (multiple --studio passes).
+   ;; The commands are read when the GPU runs the frame, so a slice built
+   ;; for one visibility must not serve a pass that culls differently.
    def ptr rr_base = _mdi_range_reuse + slot * _MDI_REUSE_CAP * 40
+   def int vis_hash = _mdi_visibility_hash(slab_ptr, start_idx, end_idx)
    mut int use_base_cmd = -1
    mut int ri = 0
    while ri < _MDI_REUSE_CAP {
       def ptr re = rr_base + ri * 40
-      if load64(re, 0) == stamp && load32_h(re, 8) == start_idx && load32_h(re, 12) == end_idx {
+      if load64(re, 0) == stamp && load32_h(re, 8) == start_idx && load32_h(re, 12) == end_idx &&
+      load64(re, 32) == vis_hash {
          use_base_cmd = load32_h(re, 16)
          _mdi_run_count = load32_h(re, 20)
          _mdi_cmd_count = load32_h(re, 24)
@@ -3129,6 +3181,7 @@ fn _mdi_try_draw(ptr slab_ptr, int start_idx, int end_idx, any base_model, bool 
             store32(re, _mdi_run_count, 20)
             store32(re, _mdi_cmd_count, 24)
             store32(re, _mdi_last_part + 1, 28)
+            store64(re, vis_hash, 32)
             break
          }
          wi += 1
@@ -5731,7 +5784,9 @@ fn _reset_texture_descriptor_state() any {
    0
 }
 
-fn _destroy_pipeline_resources() any {
+fn _destroy_pipelines() {
+   ;; Pipelines and shader modules only: layouts, render passes and the
+   ;; command pool stay, so a shader reload rebuilds just what it must.
    invalidate_flat_mdi_bake()
    def pipelines = [
       _pipeline,
@@ -5743,7 +5798,7 @@ fn _destroy_pipeline_resources() any {
       _mesh_fast_opaque_nocull_flip_pipeline, _mesh_fast_env_opaque_pipeline, _mesh_fast_env_opaque_nocull_pipeline, _mesh_fast_env_opaque_flip_pipeline,
       _mesh_fast_env_opaque_nocull_flip_pipeline, _flip_pipeline, _flip_unlit_pipeline, _line_pipeline,
       _sdf_line_pipeline, _point_pipeline, _wire_pipeline, _circle_pipeline,
-      _ring_pipeline, _rounded_rect_pipeline, _lcd_attenuate_pipeline, _lcd_ink_pipeline, _skybox_pipeline, _target_pipeline
+      _ring_pipeline, _rounded_rect_pipeline, _lcd_attenuate_pipeline, _lcd_ink_pipeline, _skybox_pipeline, _meadow_pipeline, _meadow_water_pipeline, _target_pipeline
    ]
    mut seen = dict(64)
    mut i = 0
@@ -5757,6 +5812,7 @@ fn _destroy_pipeline_resources() any {
       i += 1
    }
    release_blend_pipelines(_target_pipeline)
+   release_meadow_passes()
    _pipeline = 0
    _nocull_pipeline = 0
    _unlit_pipeline = 0
@@ -5795,14 +5851,33 @@ fn _destroy_pipeline_resources() any {
    _lcd_attenuate_pipeline = 0
    _lcd_ink_pipeline = 0
    _skybox_pipeline = 0
+   _meadow_pipeline = 0
+   _meadow_water_pipeline = 0
    _target_pipeline = 0
-   if _pipeline_layout { destroy_pipeline_layout(_device, _pipeline_layout, 0) }
-   if _descriptor_set_layout { destroy_descriptor_set_layout(_device, _descriptor_set_layout, 0) }
-   if _descriptor_set_layout_ubo { destroy_descriptor_set_layout(_device, _descriptor_set_layout_ubo, 0) }
    if _vert_module { destroy_shader_module(_device, _vert_module, 0) }
    if _frag_module { destroy_shader_module(_device, _frag_module, 0) }
    if _frag_fast_module { destroy_shader_module(_device, _frag_fast_module, 0) }
    if _frag_fast_env_module { destroy_shader_module(_device, _frag_fast_env_module, 0) }
+   _vert_module = 0
+   _frag_module = 0
+   _frag_fast_module = 0
+   _frag_fast_env_module = 0
+   release_shader_module_cache()
+}
+
+fn reload_shaders() bool {
+   "Rebuilds the graphics pipelines from the shader sources on disk, keeping layouts, passes and every resource. The lit pipeline comes back at once; the rest rebuild on first use. False when a shader failed to compile: the next draw rebuilds from whatever source is current."
+   if !_device || !_pipeline_layout || !_render_pass { return false }
+   _ = device_wait_idle(_device)
+   _destroy_pipelines()
+   _create_graphics_pipeline(true)
+}
+
+fn _destroy_pipeline_resources() any {
+   _destroy_pipelines()
+   if _pipeline_layout { destroy_pipeline_layout(_device, _pipeline_layout, 0) }
+   if _descriptor_set_layout { destroy_descriptor_set_layout(_device, _descriptor_set_layout, 0) }
+   if _descriptor_set_layout_ubo { destroy_descriptor_set_layout(_device, _descriptor_set_layout_ubo, 0) }
    if _render_pass_load { destroy_render_pass(_device, _render_pass_load, 0) }
    if _render_pass_load_color_clear_depth { destroy_render_pass(_device, _render_pass_load_color_clear_depth, 0) }
    if _render_pass { destroy_render_pass(_device, _render_pass, 0) }
@@ -6371,6 +6446,14 @@ fn _has_valid_surface() bool {
 @inline
 fn _has_valid_surface_fast() bool { _surface_handle != 0 && _surface_handle != 0x8000000000 }
 
+;; The selected adapter's deviceName and its largest device-local heap
+;; in MB, for the stats overlay.
+mut str _device_label = ""
+mut int _device_vram_mb = 0
+
+;; VkPhysicalDeviceType of the adapter: 1 integrated, 2 discrete, 3 virtual, 4 CPU.
+mut int _device_type = 0
+
 @inline
 fn _pick_physical_device() bool {
    mut c_ptr = _renderer_alloc(4)
@@ -6419,6 +6502,7 @@ fn _pick_physical_device() bool {
    }
    _physical_device = best_dev
    get_physical_device_properties(_physical_device, props)
+   _device_type = load32(props, 16)
    ;; VkPhysicalDeviceProperties::limits, verified against the 64-bit ABI:
    ;; maxStorageBufferRange=324, maxDrawIndirectCount=560,
    ;; minStorageBufferOffsetAlignment=624. Descriptor offsets are per slot.
@@ -6427,19 +6511,36 @@ fn _pick_physical_device() bool {
    def int mdi_align = load64_h(props, 624)
    _mdi_storage_supported = mdi_align > 0 && mdi_range % mdi_align == 0 &&
    mdi_range <= load32_h(props, 324)
+   ;; deviceName is an inline UTF-8 array, not a string literal. Read
+   ;; only the selected adapter and keep the scan inside its 256 bytes.
+   ;; Kept for the stats overlay (frame_stats "device").
+   mut name = text.Builder(256)
+   mut i = 0
+   while i < 256 {
+      def byte = load8(props, 20 + i) & 255
+      if byte == 0 { break }
+      name = text.builder_append_byte(name, byte)
+      i += 1
+   }
+   _device_label = text.builder_to_str(name)
+   text.builder_free(name)
+   ;; VkPhysicalDeviceMemoryProperties: memoryHeapCount at 260, then
+   ;; 16-byte VkMemoryHeap {size u64, flags u32} from 264 (520 bytes).
+   def heaps = _renderer_alloc(520)
+   memset(heaps, 0, 520)
+   get_physical_device_memory_properties(_physical_device, heaps)
+   mut int heap_i = 0
+   mut int vram = 0
+   def int heap_n = load32_h(heaps, 260)
+   while heap_i < heap_n && heap_i < 16 {
+      def int heap_size = load64_h(heaps, 264 + heap_i * 16)
+      if (load32_h(heaps, 272 + heap_i * 16) & 1) != 0 && heap_size > vram { vram = heap_size }
+      heap_i += 1
+   }
+   _device_vram_mb = vram / 1048576
+   free(heaps)
    if vk_state._debug_gfx_enabled {
-      ;; deviceName is an inline UTF-8 array, not a string literal. Read
-      ;; only the selected adapter and keep the scan inside its 256 bytes.
-      mut name = text.Builder(256)
-      mut i = 0
-      while i < 256 {
-         def byte = load8(props, 20 + i) & 255
-         if byte == 0 { break }
-         name = text.builder_append_byte(name, byte)
-         i += 1
-      }
-      def device_name = text.builder_to_str(name)
-      text.builder_free(name)
+      def device_name = _device_label
       def rawp = _renderer_alloc(8)
       store64(rawp, _physical_device, 0)
       ui_profile.print_text("[gfx:vulkan] physical raw_dec=" + to_str(load64(rawp, 0)))
@@ -7949,6 +8050,9 @@ fn frame_stats() dict {
    def f64 flush_us = _last_frame_flush_cpu_us
    def f64 end_us = _last_frame_end_cpu_us
    {
+      "device": _device_label,
+      "vram_mb": _device_vram_mb,
+      "device_type": _device_type,
       "gpu_ms": async_compute.last_graphics_ms(),
       "draws": vk_state._last_frame_draw_calls,
       "dynamic_draws": vk_state._last_frame_dynamic_draw_calls,

@@ -4,6 +4,7 @@
  */
 #include "code/backend/runtime/shared.h"
 void rt_str_forget_pointer(int64_t v);
+extern _Thread_local bool rt_str_forget_not_interned;
 #include <inttypes.h>
 #include <math.h>
 #include <stdatomic.h>
@@ -182,10 +183,17 @@ static _Atomic(uintptr_t) g_rt_main_alloc_tp;
 
 static __attribute__((noinline)) rt_alloc_tls_t *
 rt_alloc_tls_slow(uintptr_t tp) {
+  /*
+   * Only an unclaimed owner can be taken. Every non-owner thread lands here
+   * on each lookup, and a failing CAS still takes the line exclusive, so
+   * worker threads decoding in parallel serialized on it. Read first.
+   */
   uintptr_t expected = 0;
-  if (tp && atomic_compare_exchange_strong_explicit(
-                &g_rt_main_alloc_tp, &expected, tp, memory_order_acq_rel,
-                memory_order_acquire))
+  if (tp &&
+      atomic_load_explicit(&g_rt_main_alloc_tp, memory_order_relaxed) == 0 &&
+      atomic_compare_exchange_strong_explicit(
+          &g_rt_main_alloc_tp, &expected, tp, memory_order_acq_rel,
+          memory_order_acquire))
     return &g_rt_main_alloc_tls;
   return &g_rt_alloc_tls;
 }
@@ -338,6 +346,28 @@ static inline void rt_managed_ptr_writer_unlock(void) {
  */
 _Atomic(uintptr_t) rt_managed_ptr_lo = UINTPTR_MAX;
 _Atomic(uintptr_t) rt_managed_ptr_hi = 0;
+/*
+ * NYTRIX_MANAGED_PTR_TRACE=1: every 65536 registrations, print the table's
+ * live entries, tombstones and the longest register probe since the last
+ * line. Counters change under the writer lock only.
+ */
+static int rt_mp_trace = -1;
+static size_t rt_mp_live, rt_mp_tomb, rt_mp_regs, rt_mp_probe_max;
+static inline void rt_mp_note(size_t probe) {
+  if (rt_mp_trace < 0) {
+    const char *e = getenv("NYTRIX_MANAGED_PTR_TRACE");
+    rt_mp_trace = e && e[0] && e[0] != '0';
+  }
+  if (!rt_mp_trace)
+    return;
+  if (probe > rt_mp_probe_max)
+    rt_mp_probe_max = probe;
+  if ((++rt_mp_regs & 65535u) == 0) {
+    fprintf(stderr, "[managed-ptr] regs %zu live %zu tomb %zu probe_max %zu\n",
+            rt_mp_regs, rt_mp_live, rt_mp_tomb, rt_mp_probe_max);
+    rt_mp_probe_max = 0;
+  }
+}
 static void rt_managed_ptr_register(uintptr_t value) {
   if (!value || value == RT_MANAGED_PTR_TOMBSTONE)
     return;
@@ -374,6 +404,10 @@ static void rt_managed_ptr_register(uintptr_t value) {
       atomic_store_explicit(&rt_managed_ptr_table[target], value,
                             memory_order_release);
       rt_managed_ptr_cache_invalidate(value);
+      rt_mp_live++;
+      if (tombstone != SIZE_MAX)
+        rt_mp_tomb--;
+      rt_mp_note(probe);
       rt_managed_ptr_writer_unlock();
       return;
     }
@@ -412,6 +446,7 @@ static const rt_block_chunk_t *rt_managed_ptr_unregister_chunk(uintptr_t value) 
                              memory_order_relaxed) != 0) {
       atomic_store_explicit(&rt_managed_ptr_table[slot],
                             RT_MANAGED_PTR_TOMBSTONE, memory_order_release);
+      rt_mp_tomb++;
     } else {
       /*
        * Nothing probes past an empty slot: this one, and any run of
@@ -425,10 +460,12 @@ static const rt_block_chunk_t *rt_managed_ptr_unregister_chunk(uintptr_t value) 
              RT_MANAGED_PTR_TOMBSTONE) {
         atomic_store_explicit(&rt_managed_ptr_table[prev], 0,
                               memory_order_release);
+        rt_mp_tomb--;
         prev = (prev - 1) & RT_MANAGED_PTR_TABLE_MASK;
       }
     }
     rt_managed_ptr_cache_invalidate(value);
+    rt_mp_live--;
     break;
   }
   rt_managed_ptr_writer_unlock();
@@ -1905,6 +1942,18 @@ static inline bool raw_ptr_unregister(uintptr_t p) {
  */
 static _Atomic int g_raw_chunk_alloc_disabled = -1;
 
+#if !NY_WITH_ASAN && defined(__GNUC__) && !defined(_WIN32)
+/*
+ * Present only when the program links the MemorySanitizer runtime
+ * (`--sanitize=memory`).  The runtime itself is not instrumented.
+ */
+extern void __msan_poison(const volatile void *a, size_t size)
+    __attribute__((weak));
+#define RT_MSAN_LINKED() (&__msan_poison != NULL)
+#else
+#define RT_MSAN_LINKED() 0
+#endif
+
 static inline bool raw_chunk_alloc_enabled(void) {
 #if NY_WITH_ASAN
   return false;
@@ -1915,6 +1964,13 @@ static inline bool raw_chunk_alloc_enabled(void) {
     return v == 0;
   const char *e = getenv("NYTRIX_NO_RAW_CHUNK_ALLOC");
   int dis = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+  /*
+   * Pooled raw chunks bypass MSan's malloc interceptor, so their bytes
+   * never become poisoned and an uninitialized `load8` after `malloc_raw`
+   * went unreported.  Under MSan every raw allocation takes libc.
+   */
+  if (RT_MSAN_LINKED())
+    dis = 1;
   atomic_store_explicit(&g_raw_chunk_alloc_disabled, dis,
                         memory_order_relaxed);
   return dis == 0;
@@ -2506,6 +2562,8 @@ static int64_t rt_free_direct(int64_t ptr) {
       tls->pools[slot] = node;
       return 1;
     }
+    if (rt_fc_hold_aligned(base))
+      return 1;
 #ifndef _WIN32
     rt_oracle_before_release(base);
 #endif
@@ -2612,19 +2670,89 @@ static inline bool rt_mem_free_epoch_enabled(void) {
 }
 
 int64_t rt_free(int64_t ptr) {
+  rt_fc_site_note_free((uintptr_t)ptr);
   if (__builtin_expect(rt_mem_free_epoch_enabled(), 0))
     atomic_fetch_add_explicit(&rt_mem_free_epoch, 1, memory_order_release);
   ptr = sh_normalize(ptr);
   if (g_sh_cap)
     sh_check_double_free((uintptr_t)ptr);
-  if (is_heap_ptr(ptr))
+  if (is_heap_ptr(ptr)) {
+    int64_t closure = rt_untag_v(ptr);
+    if (closure && *(int64_t *)((uintptr_t)closure - 8) == TAG_CLOSURE)
+      rt_closure_abi_forget((uintptr_t)closure);
     rt_rc_forget(ptr);
+  }
   return rt_free_direct(ptr);
 }
 
 bool rt_bigint_cache_allowed(void) {
   return !rt_rc_enabled() && g_sh_cap == 0 &&
          !atomic_load_explicit(&g_rt_fc_active, memory_order_relaxed);
+}
+
+/*
+ * rt_free_local's string case: release a managed string the compiler proved
+ * dead, only when it carries the concatenation mark (RT_STR_OWNED_SLACK):
+ * interned strings, literals and small inline strings never do, so a name
+ * that may also hold one of those is released only when it holds the
+ * concatenation result.
+ */
+int64_t rt_free_long_str(int64_t ptr) {
+  if (!ptr || (ptr & 7))
+    return 0;
+  if (__builtin_expect(rt_rc_enabled() || g_sh_cap != 0, 0))
+    return 0;
+  uintptr_t uptr = (uintptr_t)ptr;
+  const rt_block_chunk_t *chunk = rt_block_chunk_find(uptr);
+  if (chunk) {
+    if ((uptr & 15u) != 0 || !rt_block_chunk_live_get(chunk, uptr))
+      return 0;
+  } else if (!rt_heap_ptr_registry_has_fast(uptr)) {
+    return 0;
+  }
+  const char *base = (const char *)uptr - 32;
+  if (*(const uint64_t *)base != NY_MAGIC1 ||
+      *(const int64_t *)(base + 24) != TAG_STR)
+    return 0;
+  int64_t len_word = *(const int64_t *)(base + 16);
+  uint64_t body_word = *(const uint64_t *)(base + 8);
+  if (!(len_word & 1) || !(body_word & 1))
+    return 0;
+  uint64_t len = (uint64_t)(len_word >> 1), body = body_word >> 1;
+  if (len <= RT_SSO_MAX || body < len + 1 + RT_STR_OWNED_SLACK)
+    return 0;
+  rt_str_forget_not_interned = true;
+  rt_free(ptr);
+  rt_str_forget_not_interned = false;
+  return 1;
+}
+
+/*
+ * rt_free_local's managed-object case: release a TAG_RANGE, TAG_BYTES,
+ * TAG_OK, or TAG_ERR allocation that the compiler proved non-escaping and dead.
+ */
+int64_t rt_free_local_managed(int64_t ptr) {
+  if (!ptr || (ptr & 7))
+    return 0;
+  if (__builtin_expect(rt_rc_enabled() || g_sh_cap != 0, 0))
+    return 0;
+  uintptr_t uptr = (uintptr_t)ptr;
+  const rt_block_chunk_t *chunk = rt_block_chunk_find(uptr);
+  if (chunk) {
+    if ((uptr & 15u) != 0 || !rt_block_chunk_live_get(chunk, uptr))
+      return 0;
+  } else if (!rt_heap_ptr_registry_has_fast(uptr)) {
+    return 0;
+  }
+  const char *base = (const char *)uptr - 32;
+  if (*(const uint64_t *)base != NY_MAGIC1)
+    return 0;
+  int64_t tag = *(const int64_t *)(base + 24);
+  if (tag != TAG_RANGE && tag != TAG_BYTES && tag != TAG_OK && tag != TAG_ERR)
+    return 0;
+  rt_fc_site_note_free(uptr);
+  rt_free(ptr);
+  return 1;
 }
 
 /*
@@ -3296,6 +3424,18 @@ int64_t rt_memset_raw(int64_t dst, int64_t v, int64_t n) {
   unsigned char c = (unsigned char)(v & 0xff);
   while (n-- > 0)
     *p++ = c;
+  return dst;
+}
+
+/*
+ * Security-sensitive wipe: volatile stores prevent dead-store elimination.
+ */
+int64_t rt_secure_zero_raw(int64_t dst, int64_t n) {
+  if (n <= 0)
+    return dst;
+  volatile unsigned char *p = (volatile unsigned char *)(uintptr_t)dst;
+  while (n-- > 0)
+    *p++ = 0;
   return dst;
 }
 
@@ -4222,6 +4362,7 @@ __thread int g_rt_fc_tracking = 0;
 #include <sys/ioctl.h>
 #include <time.h>
 #include <ucontext.h>
+#include <dlfcn.h>
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
 #include <immintrin.h>
 #endif
@@ -4270,6 +4411,12 @@ enum {
   FC_BUF_WRITTEN_TMP, /* merge scratch */
   FC_BUF_SYNC_PAGES,  /* synchronous fault tracker dirty pages */
   FC_BUF_SYNC_SORT,   /* synchronous fault tracker sort scratch */
+  FC_BUF_SNAPSHOT,    /* young records a background cycle works on */
+  FC_BUF_JOBS,        /* background cycle: address pieces */
+  FC_BUF_BG_STACKS,   /* background cycle: per-helper mark stacks */
+  FC_BUF_BG_SHARED,   /* background cycle: marked objects to share out */
+  FC_BUF_CARRY,       /* pages the last background scan protected */
+  FC_BUF_WEAK,        /* strings looked up again after they were condemned */
   FC_BUF_COUNT
 };
 
@@ -4283,6 +4430,10 @@ static size_t fc_young_n, fc_old_n, fc_old_after_major;
 static size_t fc_pending_n, fc_pending_pos; /* unreachable, not yet freed */
 static size_t fc_young_bytes, fc_promoted_bytes;
 static size_t fc_minor_threshold = (size_t)2 << 20;
+/*
+ * Set by the user: do not scale the threshold with the heap.
+ */
+static bool fc_minor_fixed;
 static size_t fc_major_threshold = (size_t)48 << 20;
 static size_t fc_young_limit = (size_t)256 << 20;
 static uint64_t fc_last_end_ns;
@@ -4292,8 +4443,55 @@ static int fc_soft_dirty; /* 0 = untested, 1 = usable, -1 = unavailable */
 static int fc_in_collect;
 static uint64_t fc_stat_collections, fc_stat_major, fc_stat_freed_objects,
     fc_stat_freed_bytes, fc_stat_last_ns, fc_stat_max_ns;
-static size_t fc_trace_pages, fc_trace_words;
+static __thread size_t fc_trace_pages, fc_trace_words;
 static int fc_trace_level;
+/*
+ * Managed-heap high-water mark: young + promoted bytes the collector tracks.
+ * Read through __heap_collect(17..21); costs one compare per allocation.
+ */
+static size_t fc_live_high_water;
+/*
+ * Tracked managed allocations since start (objects, bytes): __heap_collect(22,
+ * 23). Differences between frames give per-frame allocation counts.
+ */
+static uint64_t fc_stat_track_n, fc_stat_track_bytes;
+/*
+ * Allocation-site sampling (diagnostic, off by default).
+ * NYTRIX_HEAP_SITES=PATH counts every tracked allocation by its call chain:
+ * up to FC_SITE_DEPTH return addresses read through frame pointers, inside
+ * the recording thread's stack only. Runtime frames are chained only when the
+ * runtime keeps frame pointers (NYTRIX_RUNTIME_FRAME_POINTERS=1). PATH gets
+ * one line per chain at exit: "objects bytes module+0xoffset ...".
+ */
+#define FC_SITE_DEPTH 8u
+#define FC_SITE_SLOTS 32768u
+typedef struct fc_site {
+  uintptr_t pc[FC_SITE_DEPTH];
+  uint64_t n, bytes;
+  /*
+   * Released by the program (rt_free_local, rt_free, container frees).
+   */
+  uint64_t freed, freed_bytes;
+} fc_site_t;
+static fc_site_t *fc_sites;
+/*
+ * Live-object map for the site table: tracked pointer -> site slot + 1, and
+ * its size. Lets `n - freed` per site show what would leak with the
+ * collector off (run with NYTRIX_HEAP_SITES_NOCOLLECT=1). Diagnostic only.
+ */
+#define FC_SITE_MAP_BITS 23u
+#define FC_SITE_MAP_TOMB ((uintptr_t)1)
+typedef struct {
+  uintptr_t key;
+  uint32_t site;
+  uint32_t bytes;
+} fc_site_live_t;
+static fc_site_live_t *fc_site_map;
+static atomic_flag fc_site_map_lock = ATOMIC_FLAG_INIT;
+static int fc_sites_nocollect;
+static const char *fc_sites_path;
+static uint64_t fc_sites_dropped, fc_sites_frames;
+static uintptr_t fc_stack_high;
 static uint64_t fc_trace_t[6];
 static uintptr_t
     fc_stack_low; /* lowest address of the recording thread's stack */
@@ -4354,6 +4552,54 @@ static uintptr_t fc_chunk_lo = UINTPTR_MAX, fc_chunk_hi;
 static uintptr_t fc_bump, fc_bump_end;
 static uintptr_t fc_pool_free[FC_POOL_CLASSES];
 static _Atomic(uintptr_t) fc_foreign_free;
+/*
+ * While a background scan runs, a released block must not become another
+ * object: the scan would take the new one for the one recorded there and
+ * miss what it refers to. Such blocks wait here (linked through their first
+ * word, complemented; the second holds the size class or FC_HOLD_LIBC).
+ */
+#define FC_HOLD_LIBC UINTPTR_MAX
+#define FC_HOLD_ALIGNED (UINTPTR_MAX - 1u)
+static _Atomic bool fc_hold;
+static _Atomic(uintptr_t) fc_held;
+
+static bool fc_hold_block(void *ptr, uintptr_t kind) {
+  if (__builtin_expect(
+          !atomic_load_explicit(&fc_hold, memory_order_acquire), 1))
+    return false;
+  uintptr_t *words = (uintptr_t *)ptr;
+  words[1] = kind;
+  uintptr_t head = atomic_load_explicit(&fc_held, memory_order_relaxed);
+  do {
+    words[0] = ~head;
+  } while (!atomic_compare_exchange_weak_explicit(
+      &fc_held, &head, (uintptr_t)ptr, memory_order_acq_rel,
+      memory_order_acquire));
+  return true;
+}
+
+/*
+ * The cycle is over: hand the blocks out again. Recording thread only.
+ */
+static void fc_hold_end(void) {
+  atomic_store_explicit(&fc_hold, false, memory_order_release);
+  uintptr_t node = atomic_exchange_explicit(&fc_held, 0, memory_order_acq_rel);
+  while (node) {
+    uintptr_t *words = (uintptr_t *)node;
+    uintptr_t next = ~words[0], kind = words[1];
+    words[0] = words[1] = 0;
+    if (kind == FC_HOLD_LIBC) {
+      rt_oracle_free((void *)node);
+    } else if (kind == FC_HOLD_ALIGNED) {
+      rt_oracle_before_release((void *)node);
+      ny_aligned_free((void *)node);
+    } else {
+      words[0] = ~fc_pool_free[kind];
+      fc_pool_free[kind] = node;
+    }
+    node = next;
+  }
+}
 
 /*
  * 16-byte steps to 1 KiB, then eight steps per doubling.
@@ -4389,6 +4635,13 @@ static inline bool fc_pool_owns(uintptr_t p) {
   return false;
 }
 
+/*
+ * A large managed object: true when the block waits for the scan.
+ */
+bool rt_fc_hold_aligned(void *base) {
+  return fc_hold_block(base, FC_HOLD_ALIGNED);
+}
+
 bool rt_fc_pool_owns(const void *ptr) { return fc_pool_owns((uintptr_t)ptr); }
 
 static void fc_pool_drain_foreign(void) {
@@ -4419,7 +4672,8 @@ void *rt_fc_block_alloc(size_t bytes) {
     words[0] = 0;
     return (void *)block;
   }
-  if (atomic_load_explicit(&fc_foreign_free, memory_order_relaxed)) {
+  if (atomic_load_explicit(&fc_foreign_free, memory_order_relaxed) &&
+      !atomic_load_explicit(&fc_hold, memory_order_relaxed)) {
     fc_pool_drain_foreign();
     block = fc_pool_free[cls];
     if (block) {
@@ -4469,12 +4723,16 @@ void rt_fc_block_free(void *ptr, size_t bytes) {
      */
     if (fc_state > 0 && bytes <= ((size_t)1 << 20))
       memset(ptr, 0, bytes);
+    if (bytes >= 16 && fc_hold_block(ptr, FC_HOLD_LIBC))
+      return;
     rt_oracle_free(ptr);
     return;
   }
   size_t rounded = 0;
   unsigned cls = fc_pool_class(bytes, &rounded);
   memset(ptr, 0, rounded);
+  if (fc_hold_block(ptr, cls))
+    return;
   uintptr_t *words = (uintptr_t *)ptr;
   if (g_rt_fc_tracking) {
     words[0] = ~fc_pool_free[cls];
@@ -4493,6 +4751,112 @@ void rt_fc_block_free(void *ptr, size_t bytes) {
       memory_order_acquire));
 }
 
+static void fc_site_map_put(uintptr_t key, uint32_t site, size_t bytes) {
+  if (!fc_site_map || key < 4096)
+    return;
+  size_t mask = ((size_t)1 << FC_SITE_MAP_BITS) - 1u;
+  size_t h = (size_t)((key >> 3) * 0x9E3779B97F4A7C15ull) >> 20;
+  while (atomic_flag_test_and_set_explicit(&fc_site_map_lock,
+                                           memory_order_acquire)) {
+  }
+  for (size_t probe = 0; probe < 4096; ++probe) {
+    fc_site_live_t *e = &fc_site_map[(h + probe) & mask];
+    if (e->key == 0 || e->key == FC_SITE_MAP_TOMB || e->key == key) {
+      e->key = key;
+      e->site = site + 1u;
+      e->bytes = (uint32_t)(bytes > UINT32_MAX ? UINT32_MAX : bytes);
+      break;
+    }
+  }
+  atomic_flag_clear_explicit(&fc_site_map_lock, memory_order_release);
+}
+
+/*
+ * A tracked object was released by the program: credit its site.
+ */
+void rt_fc_site_note_free(uintptr_t key) {
+  if (__builtin_expect(!fc_site_map, 1) || key < 4096)
+    return;
+  size_t mask = ((size_t)1 << FC_SITE_MAP_BITS) - 1u;
+  size_t h = (size_t)((key >> 3) * 0x9E3779B97F4A7C15ull) >> 20;
+  while (atomic_flag_test_and_set_explicit(&fc_site_map_lock,
+                                           memory_order_acquire)) {
+  }
+  for (size_t probe = 0; probe < 4096; ++probe) {
+    fc_site_live_t *e = &fc_site_map[(h + probe) & mask];
+    if (e->key == 0)
+      break;
+    if (e->key == key) {
+      fc_site_t *s = &fc_sites[e->site - 1u];
+      ++s->freed;
+      s->freed_bytes += e->bytes;
+      e->key = FC_SITE_MAP_TOMB;
+      break;
+    }
+  }
+  atomic_flag_clear_explicit(&fc_site_map_lock, memory_order_release);
+}
+
+__attribute__((noinline)) static void fc_site_record(size_t bytes,
+                                                     uintptr_t ptr) {
+  uintptr_t pc[FC_SITE_DEPTH] = {0};
+  uintptr_t *fp = (uintptr_t *)__builtin_frame_address(0);
+  for (unsigned i = 0; i < FC_SITE_DEPTH; ++i) {
+    uintptr_t at = (uintptr_t)fp;
+    if (!fc_stack_high || at < fc_stack_low || at + 16 > fc_stack_high ||
+        (at & 7u))
+      break;
+    pc[i] = fp[1];
+    uintptr_t *next = (uintptr_t *)fp[0];
+    if ((uintptr_t)next <= at)
+      break;
+    fp = next;
+  }
+  uint64_t h = 1469598103934665603ull;
+  for (unsigned i = 0; i < FC_SITE_DEPTH; ++i)
+    h = (h ^ pc[i]) * 1099511628211ull;
+  for (unsigned probe = 0; probe < 64u; ++probe) {
+    fc_site_t *s = &fc_sites[(h + probe) & (FC_SITE_SLOTS - 1u)];
+    if (s->n == 0) {
+      memcpy(s->pc, pc, sizeof pc);
+    } else if (memcmp(s->pc, pc, sizeof pc) != 0) {
+      continue;
+    }
+    ++s->n;
+    s->bytes += bytes;
+    fc_site_map_put(ptr, (uint32_t)(s - fc_sites), bytes);
+    return;
+  }
+  ++fc_sites_dropped;
+}
+
+static void fc_sites_dump(void) {
+  if (!fc_sites || !fc_sites_path)
+    return;
+  FILE *out = fopen(fc_sites_path, "w");
+  if (!out)
+    return;
+  fprintf(out, "# v2 tracked=%" PRIu64 " bytes=%" PRIu64 " dropped=%" PRIu64 "\n",
+          fc_stat_track_n, fc_stat_track_bytes, fc_sites_dropped);
+  for (size_t i = 0; i < FC_SITE_SLOTS; ++i) {
+    const fc_site_t *s = &fc_sites[i];
+    if (!s->n)
+      continue;
+    fprintf(out, "%" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64, s->n,
+            s->bytes, s->freed, s->freed_bytes);
+    for (unsigned d = 0; d < FC_SITE_DEPTH && s->pc[d]; ++d) {
+      Dl_info info;
+      if (dladdr((void *)s->pc[d], &info) && info.dli_fname)
+        fprintf(out, " %s+0x%" PRIxPTR, info.dli_fname,
+                s->pc[d] - (uintptr_t)info.dli_fbase);
+      else
+        fprintf(out, " ?+0x%" PRIxPTR, s->pc[d]);
+    }
+    fputc('\n', out);
+  }
+  fclose(out);
+}
+
 void rt_fc_track_slow(uintptr_t ptr, uint32_t kind, size_t bytes) {
   if (fc_in_collect || !ptr)
     return;
@@ -4504,6 +4868,12 @@ void rt_fc_track_slow(uintptr_t ptr, uint32_t kind, size_t bytes) {
   young[fc_young_n].mark = 0;
   ++fc_young_n;
   fc_young_bytes += bytes ? bytes : 96;
+  if (fc_young_bytes + fc_promoted_bytes > fc_live_high_water)
+    fc_live_high_water = fc_young_bytes + fc_promoted_bytes;
+  ++fc_stat_track_n;
+  fc_stat_track_bytes += bytes ? bytes : 96;
+  if (__builtin_expect(fc_sites != NULL, 0))
+    fc_site_record(bytes ? bytes : 96, ptr);
 }
 
 void rt_fc_thread_enter(void) {
@@ -4691,6 +5061,11 @@ typedef struct fc_ctx {
   uint32_t *stack;
   size_t stack_n;
   size_t marked;
+  /*
+   * Final pass of a background cycle: an object marked earlier was read
+   * earlier, so its part of a page written since is read again.
+   */
+  bool rescan;
 } fc_ctx_t;
 
 /*
@@ -4723,9 +5098,13 @@ static __attribute__((noinline)) void fc_mark_addr(fc_ctx_t *c,
   if (i >= c->range_n || c->ranges[i].start > addr)
     return;
   fc_obj_t *o = &c->cand[c->ranges[i].obj];
-  if (o->mark)
+  if (__atomic_load_n(&o->mark, __ATOMIC_RELAXED))
     return;
-  o->mark = 1;
+  /*
+   * Several helpers may find the object at once; one of them records it.
+   */
+  if (__atomic_exchange_n(&o->mark, 1u, __ATOMIC_RELAXED))
+    return;
   ++c->marked;
   c->stack[c->stack_n++] = c->ranges[i].obj;
 }
@@ -4941,6 +5320,14 @@ static void fc_scan_root_piece(fc_ctx_t *c, uintptr_t base,
     if (i < c->range_n) {
       if (c->ranges[i].start <= s) {
         uintptr_t after = (c->ranges[i].end + 7u) & ~(uintptr_t)7u;
+        if (c->rescan &&
+            __atomic_load_n(&c->cand[c->ranges[i].obj].mark,
+                            __ATOMIC_RELAXED) == 1u) {
+          uintptr_t upto = after < e ? after : e;
+          if (upto > s)
+            fc_scan_words(c, (const uintptr_t *)(copy + (s - base)),
+                          (upto - s) / sizeof(uintptr_t));
+        }
         ++i;
         if (after > s)
           s = after;
@@ -5176,7 +5563,7 @@ static int fc_uffd = -1;
 static int fc_pagemap_fd = -1;
 static bool fc_register_due;
 static unsigned fc_register_age;
-static size_t fc_trace_unregistered_pages;
+static size_t fc_unregistered_pages;
 
 static size_t fc_written_n, fc_written_new_n;
 static bool fc_written_ok;
@@ -5997,6 +6384,17 @@ static size_t fc_sync_refresh(fc_ctx_t *c, bool dirty_only) {
         fc_sync_excl_n++;
     }
   }
+  if (fc_sync_excl_n < FC_SYNC_MAX_RANGES) {
+    size_t math_n = rt_fc_math_excludes(
+        &fc_sync_excl[fc_sync_excl_n],
+        FC_SYNC_MAX_RANGES - fc_sync_excl_n);
+    for (size_t i = 0; i < math_n; ++i) {
+      uintptr_t cs = fc_sync_excl[fc_sync_excl_n + i][0];
+      uintptr_t ce = fc_sync_excl[fc_sync_excl_n + i][1];
+      if (ce > cs && !(cs & 4095u) && !(ce & 4095u))
+        fc_sync_excl_n++;
+    }
+  }
 #undef FC_SYNC_EXCL_ARRAY
   for (size_t i = 0; i < fc_sync_raw_n; ++i) {
     if (fc_sync_raw_stack[i] != 2)
@@ -6381,19 +6779,25 @@ static bool fc_scan_roots_uffd(fc_ctx_t *c, bool dirty_only) {
     other = fc_pagemap_pass(c, 0, PAGE_IS_WPALLOWED | PAGE_IS_FILE,
                             PAGE_IS_PRESENT | PAGE_IS_SWAPPED,
                             PAGE_IS_WPALLOWED | PAGE_IS_FILE, true);
-    /*
-     * New mappings appear all the time (allocator arenas, thread stacks,
-     * the collector's own heap); pick them up every few collections.
-     */
-    if (other > 256 && ++fc_register_age >= 8) {
-      fc_register_due = true;
-      fc_register_age = 0;
-    }
-    fc_trace_unregistered_pages = other > 0 ? (size_t)other : 0;
   } else {
     other =
         fc_pagemap_pass(c, 0, PAGE_IS_FILE, PAGE_IS_PRESENT | PAGE_IS_SWAPPED,
                         PAGE_IS_FILE, true);
+  }
+  /*
+   * Scene loading can add hundreds of MiB between collections. Include
+   * full passes in the observation and refresh before the next scan on
+   * growth of at least 64 MiB. Persistent unregistrable mappings keep
+   * the normal retry cadence. Every pass still scans untracked pages.
+   */
+  if (other >= 0) {
+    size_t pages = (size_t)other;
+    if (pages >= fc_unregistered_pages + 16384u ||
+        (pages > 256 && ++fc_register_age >= 8)) {
+      fc_register_due = true;
+      fc_register_age = 0;
+    }
+    fc_unregistered_pages = pages;
   }
   if (fc_trace_level > 1)
     fprintf(stderr,
@@ -6603,12 +7007,19 @@ static size_t fc_managed_total(uintptr_t ptr) {
  * tags is memory the program asked for with malloc and frees itself.
  */
 static inline bool fc_managed_has_references(int64_t tag) {
-  return tag == TAG_OK || tag == TAG_ERR;
+  return tag == TAG_OK || tag == TAG_ERR || tag == TAG_CLOSURE ||
+         tag == TAG_CLOSURE_ENV;
 }
 
+/*
+ * A range is three raw integers. Leaving it out meant every range() a loop
+ * built stayed registered forever: a ten-minute game session filled the
+ * managed-pointer table (4.1M of 4.2M slots) and every lookup walked
+ * probe chains thousands of slots long.
+ */
 static inline bool fc_managed_collectable(int64_t tag) {
   return tag == TAG_STR || tag == TAG_BYTES || tag == TAG_BIGINT ||
-         fc_managed_has_references(tag);
+         tag == TAG_RANGE || fc_managed_has_references(tag);
 }
 
 static void fc_free_object(const fc_obj_t *o) {
@@ -6625,9 +7036,258 @@ static void fc_free_object(const fc_obj_t *o) {
   case RT_FC_KIND_SSO:
     rt_fc_sso_free(o->ptr);
     break;
+  case RT_FC_KIND_FLOAT:
+    /*
+     * Checks the box is still a live pool slot before linking it free.
+     */
+    rt_flt_free((int64_t)o->ptr);
+    break;
   default:
     break;
   }
+}
+
+/*
+ * The memory a recorded object owns now: one or two [start, end) pairs in
+ * `r`. 0 when the record no longer names a collectable object.
+ */
+static size_t fc_object_extent(const fc_obj_t *o, bool old, uintptr_t r[4]) {
+  uintptr_t ptr = o->ptr;
+  if (o->kind == RT_FC_KIND_LIST)
+    return rt_fc_list_range(ptr, &r[0], &r[1], old) ? 1 : 0;
+  if (o->kind == RT_FC_KIND_DICT)
+    return rt_fc_dict_ranges(ptr, r) ? 2 : 0;
+  if (o->kind == RT_FC_KIND_SSO)
+    return rt_fc_sso_range(ptr, &r[0], &r[1]) ? 1 : 0;
+  if (o->kind == RT_FC_KIND_FLOAT) {
+    /*
+     * Pool chunks are never unmapped; a freed slot's first word is a link.
+     */
+    if (*(const int64_t *)(ptr - 8) != TAG_FLOAT)
+      return 0;
+    r[0] = ptr - 8;
+    r[1] = ptr + 8;
+    return 1;
+  }
+  if (o->kind == RT_FC_KIND_MANAGED && rt_heap_ptr_registry_has(ptr) &&
+      fc_managed_collectable(*(const int64_t *)(ptr - 8)) &&
+      !(*(const int64_t *)(ptr - 8) == TAG_BIGINT &&
+        *(const uint64_t *)(ptr - 16) != 0)) {
+    r[0] = ptr - 32;
+    r[1] = r[0] + fc_managed_total(ptr);
+    return 1;
+  }
+  return 0;
+}
+
+/*
+ * Drops duplicate ranges from the sorted list and builds the filters the
+ * scan tests words against. False when ranges overlap in a way the books
+ * cannot explain; nothing may be freed then.
+ */
+static bool fc_index_candidates(fc_ctx_t *c) {
+  /*
+   * The same address recorded twice (released and reused) yields identical
+   * ranges; keep one and mark the duplicate object so it is not freed
+   * twice. Overlap of any other kind means the books are wrong: keep all.
+   */
+  bool sane = true;
+  size_t w = 0;
+  for (size_t i = 0; i < c->range_n; ++i) {
+    if (w > 0 && c->ranges[i].start < c->ranges[w - 1].end) {
+      if (c->ranges[i].start == c->ranges[w - 1].start &&
+          c->ranges[i].end == c->ranges[w - 1].end &&
+          c->cand[c->ranges[i].obj].ptr == c->cand[c->ranges[w - 1].obj].ptr &&
+          c->cand[c->ranges[i].obj].kind == c->cand[c->ranges[w - 1].obj].kind) {
+        c->cand[c->ranges[i].obj].mark = 2; /* duplicate record */
+        continue;
+      }
+      sane = false;
+      break;
+    }
+    c->ranges[w++] = c->ranges[i];
+  }
+  c->range_n = w;
+
+  if (sane && c->range_n > 0) {
+    c->filter = (uint64_t *)fc_bufs[FC_BUF_FILTER].data;
+    memset(c->filter, 0, ((size_t)1 << FC_FILTER_BITS) / 8u);
+    uintptr_t a_lo = UINTPTR_MAX, a_hi = 0, b_lo = UINTPTR_MAX, b_hi = 0;
+    for (size_t i = 0; i < c->range_n; ++i) {
+      if (c->ranges[i].start >= fc_chunk_lo && c->ranges[i].end <= fc_chunk_hi) {
+        if (c->ranges[i].start < a_lo)
+          a_lo = c->ranges[i].start;
+        if (c->ranges[i].end > a_hi)
+          a_hi = c->ranges[i].end;
+      } else {
+        if (c->ranges[i].start < b_lo)
+          b_lo = c->ranges[i].start;
+        if (c->ranges[i].end > b_hi)
+          b_hi = c->ranges[i].end;
+      }
+    }
+    c->lo_a = a_hi ? a_lo & ~(uintptr_t)4095u : 0;
+    c->span_a = a_hi ? a_hi - c->lo_a : 0;
+    c->lo_b = b_hi ? b_lo & ~(uintptr_t)4095u : 0;
+    c->span_b = b_hi ? b_hi - c->lo_b : 0;
+    /*
+     * Page bitmaps for both spans (skipped for an absurdly wide span).
+     */
+    size_t words_a = ((c->span_a >> 12) + 64u) / 64u;
+    size_t words_b = ((c->span_b >> 12) + 64u) / 64u;
+    if (words_a + words_b <= ((size_t)64 << 20) / 8u &&
+        fc_buf_reserve(FC_BUF_PAGEBITS, (words_a + words_b) * 8u)) {
+      uint64_t *bits = (uint64_t *)fc_bufs[FC_BUF_PAGEBITS].data;
+      memset(bits, 0, (words_a + words_b) * 8u);
+      for (size_t i = 0; i < c->range_n; ++i) {
+        bool in_a = c->span_a && c->ranges[i].start - c->lo_a < c->span_a;
+        uint64_t *dst = in_a ? bits : bits + words_a;
+        uintptr_t base = in_a ? c->lo_a : c->lo_b;
+        for (uintptr_t pg = (c->ranges[i].start - base) >> 12;
+             pg <= (c->ranges[i].end - 1u - base) >> 12; ++pg)
+          dst[pg >> 6] |= UINT64_C(1) << (pg & 63u);
+      }
+      c->pages_a = bits;
+      c->pages_b = bits + words_a;
+    }
+    for (size_t i = 0; i < c->range_n; ++i) {
+      for (uintptr_t g = c->ranges[i].start >> 6;
+           g <= (c->ranges[i].end - 1u) >> 6; ++g) {
+        uint64_t bit = fc_filter_bit(g << 6);
+        c->filter[bit >> 6] |= UINT64_C(1) << (bit & 63u);
+      }
+    }
+  }
+  return sane && c->range_n > 0;
+}
+
+/*
+ * Runtime tables that hold addresses without referring to them.
+ */
+static void fc_common_excludes(void) {
+    fc_add_exclude((uintptr_t)rt_managed_ptr_table,
+                   (uintptr_t)rt_managed_ptr_table +
+                       sizeof(rt_managed_ptr_table));
+    fc_add_exclude((uintptr_t)rt_managed_ptr_cache,
+                   (uintptr_t)rt_managed_ptr_cache +
+                       sizeof(rt_managed_ptr_cache));
+    fc_add_exclude((uintptr_t)g_rt_block_chunks,
+                   (uintptr_t)g_rt_block_chunks + sizeof(g_rt_block_chunks));
+#if defined(__linux__) && defined(__x86_64__) &&                               \
+    (defined(__GNUC__) || defined(__clang__))
+    fc_add_exclude((uintptr_t)&g_rt_main_alloc_tls,
+                   (uintptr_t)&g_rt_main_alloc_tls +
+                       sizeof(g_rt_main_alloc_tls));
+#endif
+    uintptr_t intern_start = 0, intern_end = 0;
+    rt_fc_intern_table(&intern_start, &intern_end);
+    fc_add_exclude(intern_start, intern_end);
+    rt_fc_str_hash_cache(&intern_start, &intern_end);
+    fc_add_exclude(intern_start, intern_end);
+    rt_fc_int_str_cache(&intern_start, &intern_end);
+    fc_add_exclude(intern_start, intern_end);
+    /*
+     * Per-thread classification caches: addresses, not references.
+     */
+#define FC_EXCLUDE_ARRAY(a)                                                    \
+  fc_add_exclude((uintptr_t)(a), (uintptr_t)(a) + sizeof(a))
+    for (size_t i = 0; i < fc_cache_reporter_n; ++i)
+      fc_cache_reporters[i](fc_add_exclude);
+    rt_fc_closure_tables(fc_add_exclude);
+    FC_EXCLUDE_ARRAY(rt_float_cache_keys);
+    FC_EXCLUDE_ARRAY(rt_non_float_cache_keys);
+    FC_EXCLUDE_ARRAY(rt_const_str_cache_keys);
+    FC_EXCLUDE_ARRAY(rt_non_str_cache_keys);
+    FC_EXCLUDE_ARRAY(g_rt_sso_probe_cache);
+    FC_EXCLUDE_ARRAY(g_rt_probe_cache);
+#undef FC_EXCLUDE_ARRAY
+    fc_exclude_n += rt_fc_core_excludes(&fc_excludes[fc_exclude_n],
+                                        FC_MAX_EXCLUDES - fc_exclude_n);
+    fc_exclude_n += rt_fc_math_excludes(&fc_excludes[fc_exclude_n],
+                                        FC_MAX_EXCLUDES - fc_exclude_n);
+}
+
+/*
+ * Content-indexed string caches (the intern table, the decimal strings) do
+ * not keep a string alive, but they can hand it out again between the moment
+ * it was found unreachable and the moment it is freed, some frames later.
+ * While such a window is open the caches report every hit here, and the
+ * sweep gives the string back to the program instead of freeing it.
+ */
+_Atomic(int) g_rt_fc_weak_window = 0;
+static pthread_mutex_t fc_weak_lock = PTHREAD_MUTEX_INITIALIZER;
+static size_t fc_weak_n, fc_weak_cap;
+
+static inline size_t fc_weak_slot(uintptr_t v) {
+  return (size_t)(((uint64_t)v >> 4) * UINT64_C(0x9E3779B97F4A7C15) >> 32) &
+         (fc_weak_cap - 1u);
+}
+
+static bool fc_weak_has(uintptr_t v) {
+  if (!fc_weak_n)
+    return false;
+  const uintptr_t *t = (const uintptr_t *)fc_bufs[FC_BUF_WEAK].data;
+  for (size_t at = fc_weak_slot(v); t[at]; at = (at + 1u) & (fc_weak_cap - 1u))
+    if (t[at] == v)
+      return true;
+  return false;
+}
+
+void rt_fc_weak_hit(int64_t v) {
+  uintptr_t p = (uintptr_t)v;
+  pthread_mutex_lock(&fc_weak_lock);
+  if ((fc_weak_n + 1u) * 2u > fc_weak_cap) {
+    size_t old_cap = fc_weak_cap, cap = old_cap ? old_cap * 2u : 8192u;
+    uintptr_t *old = (uintptr_t *)fc_bufs[FC_BUF_WEAK].data;
+    uintptr_t *fresh =
+        (uintptr_t *)mmap(NULL, cap * sizeof(uintptr_t), PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (fresh == MAP_FAILED) {
+      /*
+       * Cannot remember it: free nothing more from this collection.
+       */
+      atomic_store_explicit(&g_rt_fc_weak_window, 2, memory_order_release);
+      pthread_mutex_unlock(&fc_weak_lock);
+      return;
+    }
+    fc_weak_cap = cap;
+    for (size_t i = 0; i < old_cap; ++i) {
+      if (!old[i])
+        continue;
+      size_t at = fc_weak_slot(old[i]);
+      while (fresh[at])
+        at = (at + 1u) & (cap - 1u);
+      fresh[at] = old[i];
+    }
+    if (old)
+      munmap(old, old_cap * sizeof(uintptr_t));
+    fc_bufs[FC_BUF_WEAK].data = fresh;
+    fc_bufs[FC_BUF_WEAK].bytes = cap * sizeof(uintptr_t);
+  }
+  if (!fc_weak_has(p)) {
+    uintptr_t *t = (uintptr_t *)fc_bufs[FC_BUF_WEAK].data;
+    size_t at = fc_weak_slot(p);
+    while (t[at])
+      at = (at + 1u) & (fc_weak_cap - 1u);
+    t[at] = p;
+    ++fc_weak_n;
+  }
+  pthread_mutex_unlock(&fc_weak_lock);
+}
+
+static void fc_weak_open(void) {
+  atomic_store_explicit(&g_rt_fc_weak_window, 1, memory_order_release);
+}
+
+static void fc_weak_close(void) {
+  if (!atomic_load_explicit(&g_rt_fc_weak_window, memory_order_relaxed))
+    return;
+  pthread_mutex_lock(&fc_weak_lock);
+  atomic_store_explicit(&g_rt_fc_weak_window, 0, memory_order_release);
+  if (fc_weak_n)
+    memset(fc_bufs[FC_BUF_WEAK].data, 0, fc_weak_cap * sizeof(uintptr_t));
+  fc_weak_n = 0;
+  pthread_mutex_unlock(&fc_weak_lock);
 }
 
 static __attribute__((noinline)) int64_t fc_collect(bool major,
@@ -6674,27 +7334,7 @@ static __attribute__((noinline)) int64_t fc_collect(bool major,
     size_t n = pass == 0 ? fc_young_n : fc_old_n;
     for (size_t i = 0; i < n; ++i) {
       uintptr_t r[4];
-      size_t nr = 0;
-      uintptr_t ptr = src[i].ptr;
-      if (src[i].kind == RT_FC_KIND_LIST) {
-        if (rt_fc_list_range(ptr, &r[0], &r[1], pass != 0))
-          nr = 1;
-      } else if (src[i].kind == RT_FC_KIND_DICT) {
-        if (rt_fc_dict_ranges(ptr, r))
-          nr = 2;
-      } else if (src[i].kind == RT_FC_KIND_SSO) {
-        if (rt_fc_sso_range(ptr, &r[0], &r[1]))
-          nr = 1;
-      } else if (src[i].kind == RT_FC_KIND_MANAGED) {
-        if (rt_heap_ptr_registry_has(ptr) &&
-            fc_managed_collectable(*(const int64_t *)(ptr - 8)) &&
-            !(*(const int64_t *)(ptr - 8) == TAG_BIGINT &&
-              *(const uint64_t *)(ptr - 16) != 0)) {
-          r[0] = ptr - 32;
-          r[1] = r[0] + fc_managed_total(ptr);
-          nr = 1;
-        }
-      }
+      size_t nr = fc_object_extent(&src[i], pass != 0, r);
       if (nr == 0)
         continue;
       bool large = false;
@@ -6723,100 +7363,15 @@ static __attribute__((noinline)) int64_t fc_collect(bool major,
   fc_trace_t[1] = fc_now_ns();
   fc_sort_ranges(c.ranges, (fc_range_t *)fc_bufs[FC_BUF_SORT].data, c.range_n);
   fc_trace_t[2] = fc_now_ns();
-  /*
-   * The same address recorded twice (released and reused) yields identical
-   * ranges; keep one and mark the duplicate object so it is not freed
-   * twice. Overlap of any other kind means the books are wrong: keep all.
-   */
-  bool sane = true;
-  size_t w = 0;
-  for (size_t i = 0; i < c.range_n; ++i) {
-    if (w > 0 && c.ranges[i].start < c.ranges[w - 1].end) {
-      if (c.ranges[i].start == c.ranges[w - 1].start &&
-          c.ranges[i].end == c.ranges[w - 1].end &&
-          c.cand[c.ranges[i].obj].ptr == c.cand[c.ranges[w - 1].obj].ptr &&
-          c.cand[c.ranges[i].obj].kind == c.cand[c.ranges[w - 1].obj].kind) {
-        c.cand[c.ranges[i].obj].mark = 2; /* duplicate record */
-        continue;
-      }
-      sane = false;
-      break;
-    }
-    c.ranges[w++] = c.ranges[i];
-  }
-  c.range_n = w;
-
   int64_t freed_bytes = 0;
   bool scanned = false;
-  if (sane && c.range_n > 0) {
-    c.filter = (uint64_t *)fc_bufs[FC_BUF_FILTER].data;
-    memset(c.filter, 0, ((size_t)1 << FC_FILTER_BITS) / 8u);
-    uintptr_t a_lo = UINTPTR_MAX, a_hi = 0, b_lo = UINTPTR_MAX, b_hi = 0;
-    for (size_t i = 0; i < c.range_n; ++i) {
-      if (c.ranges[i].start >= fc_chunk_lo && c.ranges[i].end <= fc_chunk_hi) {
-        if (c.ranges[i].start < a_lo)
-          a_lo = c.ranges[i].start;
-        if (c.ranges[i].end > a_hi)
-          a_hi = c.ranges[i].end;
-      } else {
-        if (c.ranges[i].start < b_lo)
-          b_lo = c.ranges[i].start;
-        if (c.ranges[i].end > b_hi)
-          b_hi = c.ranges[i].end;
-      }
-    }
-    c.lo_a = a_hi ? a_lo & ~(uintptr_t)4095u : 0;
-    c.span_a = a_hi ? a_hi - c.lo_a : 0;
-    c.lo_b = b_hi ? b_lo & ~(uintptr_t)4095u : 0;
-    c.span_b = b_hi ? b_hi - c.lo_b : 0;
-    /*
-     * Page bitmaps for both spans (skipped for an absurdly wide span).
-     */
-    size_t words_a = ((c.span_a >> 12) + 64u) / 64u;
-    size_t words_b = ((c.span_b >> 12) + 64u) / 64u;
-    if (words_a + words_b <= ((size_t)64 << 20) / 8u &&
-        fc_buf_reserve(FC_BUF_PAGEBITS, (words_a + words_b) * 8u)) {
-      uint64_t *bits = (uint64_t *)fc_bufs[FC_BUF_PAGEBITS].data;
-      memset(bits, 0, (words_a + words_b) * 8u);
-      for (size_t i = 0; i < c.range_n; ++i) {
-        bool in_a = c.span_a && c.ranges[i].start - c.lo_a < c.span_a;
-        uint64_t *dst = in_a ? bits : bits + words_a;
-        uintptr_t base = in_a ? c.lo_a : c.lo_b;
-        for (uintptr_t pg = (c.ranges[i].start - base) >> 12;
-             pg <= (c.ranges[i].end - 1u - base) >> 12; ++pg)
-          dst[pg >> 6] |= UINT64_C(1) << (pg & 63u);
-      }
-      c.pages_a = bits;
-      c.pages_b = bits + words_a;
-    }
-    for (size_t i = 0; i < c.range_n; ++i) {
-      for (uintptr_t g = c.ranges[i].start >> 6;
-           g <= (c.ranges[i].end - 1u) >> 6; ++g) {
-        uint64_t bit = fc_filter_bit(g << 6);
-        c.filter[bit >> 6] |= UINT64_C(1) << (bit & 63u);
-      }
-    }
-  }
+  bool sane = fc_index_candidates(&c);
   if (sane && c.range_n > 0) {
     fc_exclude_n = 0;
     for (int i = 0; i < FC_BUF_COUNT; ++i)
       if (fc_bufs[i].data)
         fc_add_exclude((uintptr_t)fc_bufs[i].data,
                        (uintptr_t)fc_bufs[i].data + fc_bufs[i].bytes);
-    fc_add_exclude((uintptr_t)rt_managed_ptr_table,
-                   (uintptr_t)rt_managed_ptr_table +
-                       sizeof(rt_managed_ptr_table));
-    fc_add_exclude((uintptr_t)rt_managed_ptr_cache,
-                   (uintptr_t)rt_managed_ptr_cache +
-                       sizeof(rt_managed_ptr_cache));
-    fc_add_exclude((uintptr_t)g_rt_block_chunks,
-                   (uintptr_t)g_rt_block_chunks + sizeof(g_rt_block_chunks));
-#if defined(__linux__) && defined(__x86_64__) &&                               \
-    (defined(__GNUC__) || defined(__clang__))
-    fc_add_exclude((uintptr_t)&g_rt_main_alloc_tls,
-                   (uintptr_t)&g_rt_main_alloc_tls +
-                       sizeof(g_rt_main_alloc_tls));
-#endif
     /*
      * Everything below the caller's frame on this stack is dead: frames
      * that already returned (full of stale references to this frame's
@@ -6826,29 +7381,7 @@ static __attribute__((noinline)) int64_t fc_collect(bool major,
       fc_add_exclude(fc_stack_low, stack_mark);
     else
       fc_add_exclude(stack_mark - ((size_t)256 << 10), stack_mark);
-    uintptr_t intern_start = 0, intern_end = 0;
-    rt_fc_intern_table(&intern_start, &intern_end);
-    fc_add_exclude(intern_start, intern_end);
-    rt_fc_str_hash_cache(&intern_start, &intern_end);
-    fc_add_exclude(intern_start, intern_end);
-    rt_fc_int_str_cache(&intern_start, &intern_end);
-    fc_add_exclude(intern_start, intern_end);
-    /*
-     * Per-thread classification caches: addresses, not references.
-     */
-#define FC_EXCLUDE_ARRAY(a)                                                    \
-  fc_add_exclude((uintptr_t)(a), (uintptr_t)(a) + sizeof(a))
-    for (size_t i = 0; i < fc_cache_reporter_n; ++i)
-      fc_cache_reporters[i](fc_add_exclude);
-    FC_EXCLUDE_ARRAY(rt_float_cache_keys);
-    FC_EXCLUDE_ARRAY(rt_non_float_cache_keys);
-    FC_EXCLUDE_ARRAY(rt_const_str_cache_keys);
-    FC_EXCLUDE_ARRAY(rt_non_str_cache_keys);
-    FC_EXCLUDE_ARRAY(g_rt_sso_probe_cache);
-    FC_EXCLUDE_ARRAY(g_rt_probe_cache);
-#undef FC_EXCLUDE_ARRAY
-    fc_exclude_n += rt_fc_core_excludes(&fc_excludes[fc_exclude_n],
-                                        FC_MAX_EXCLUDES - fc_exclude_n);
+    fc_common_excludes();
     fc_excludes_sort();
     bool dirty_only = !major && (fc_uffd >= 0 || fc_soft_dirty > 0);
     fc_fault_guard_install();
@@ -6860,7 +7393,8 @@ static __attribute__((noinline)) int64_t fc_collect(bool major,
         /*
          * Strings, byte buffers and big integers hold no references.
          */
-        if (c.cand[idx].kind == RT_FC_KIND_SSO)
+        if (c.cand[idx].kind == RT_FC_KIND_SSO ||
+            c.cand[idx].kind == RT_FC_KIND_FLOAT)
           continue;
         if (c.cand[idx].kind == RT_FC_KIND_MANAGED &&
             !fc_managed_has_references(*(const int64_t *)(c.cand[idx].ptr - 8)))
@@ -6906,6 +7440,7 @@ static __attribute__((noinline)) int64_t fc_collect(bool major,
    */
   if (fc_uffd < 0)
     fc_kernel_ns = (fc_trace_t[5] - fc_trace_t[4]) * 4u;
+  fc_weak_open();
   fc_start_world();
 
   size_t kept = major ? 0 : fc_old_n;
@@ -6985,8 +7520,10 @@ static __attribute__((noinline)) int64_t fc_collect(bool major,
  * `budget_ns`. Returns true when the queue is empty.
  */
 static bool fc_sweep(uint64_t budget_ns) {
-  if (fc_pending_pos >= fc_pending_n)
+  if (fc_pending_pos >= fc_pending_n) {
+    fc_weak_close();
     return true;
+  }
   const fc_obj_t *pending = (const fc_obj_t *)fc_bufs[FC_BUF_PENDING].data;
   uint64_t deadline = budget_ns ? fc_now_ns() + budget_ns : 0;
   fc_in_collect = 1;
@@ -6994,8 +7531,34 @@ static bool fc_sweep(uint64_t budget_ns) {
     size_t stop = fc_pending_pos + 256;
     if (stop > fc_pending_n)
       stop = fc_pending_n;
-    for (; fc_pending_pos < stop; ++fc_pending_pos)
-      fc_free_object(&pending[fc_pending_pos]);
+    for (; fc_pending_pos < stop; ++fc_pending_pos) {
+      const fc_obj_t *o = &pending[fc_pending_pos];
+      if (o->kind == RT_FC_KIND_SSO || o->kind == RT_FC_KIND_MANAGED ||
+          o->kind == RT_FC_KIND_FLOAT) {
+        int window =
+            atomic_load_explicit(&g_rt_fc_weak_window, memory_order_acquire);
+        bool again = window == 2;
+        if (window == 1) {
+          pthread_mutex_lock(&fc_weak_lock);
+          again = fc_weak_has(o->ptr);
+          pthread_mutex_unlock(&fc_weak_lock);
+        }
+        if (again) {
+          /*
+           * In use again: record it as if it had just been allocated.
+           */
+          if (fc_buf_reserve(FC_BUF_YOUNG,
+                             (fc_young_n + 1u) * sizeof(fc_obj_t))) {
+            fc_obj_t *y =
+                &((fc_obj_t *)fc_bufs[FC_BUF_YOUNG].data)[fc_young_n++];
+            *y = *o;
+            y->mark = 0;
+          }
+          continue;
+        }
+      }
+      fc_free_object(o);
+    }
     if (deadline && fc_now_ns() >= deadline)
       break;
   }
@@ -7003,20 +7566,1224 @@ static bool fc_sweep(uint64_t budget_ns) {
   if (fc_pending_pos < fc_pending_n)
     return false;
   fc_pending_n = fc_pending_pos = 0;
+  fc_weak_close();
   return true;
 }
 
+/*
+ * Background collection.
+ *
+ * fc_collect stops the program for the whole of a collection: tens of
+ * milliseconds for a minor one in a program with a gigabyte resident, half a
+ * second for a full one, a visible freeze either way. Here the same work is
+ * split so that only short parts stop it:
+ *
+ *   begin  (frame boundary)  the young records become the candidates and
+ *                            their extents are read.
+ *   scan   (program running) helper threads protect the written pages, read
+ *                            them, and follow what they find.
+ *   final  (frame boundary)  the world stops; pages written since the scan
+ *                            began, thread stacks and memory that is not
+ *                            tracked are read, marking is completed, and
+ *                            every object about to be condemned is checked to
+ *                            still be the one recorded.
+ *   finish (program running) the survivor and free lists are built.
+ *
+ * Why this is safe: a reference that exists at the final stop is either in a
+ * page not written since the scan protected it, and the scan read it, or in a
+ * page read during the stop. An object marked by the scan was read by the
+ * scan, so the final pass reads its part of a page again if the page was
+ * written since (fc_ctx_t.rescan). Reading memory the program is changing can
+ * only add stray marks: anything changed is read again.
+ *
+ * The final pass leaves the pages it read marked as written, so the next
+ * scan reports them. That is required, not only cheaper: they may hold
+ * references to objects allocated during this cycle.
+ *
+ * Objects freed and reallocated between begin and final are the subtle case.
+ * The new object at an old address is found through references like any
+ * other; its own record is in the new young list and is recognised as a
+ * duplicate later. A candidate that is unmarked but no longer has the extent
+ * it had at begin is not condemned.
+ */
+enum { FC_BG_IDLE, FC_BG_SCAN, FC_BG_SCANNED, FC_BG_FINISH, FC_BG_FINISHED };
+static _Atomic int fc_bg_phase = FC_BG_IDLE;
+/*
+ * A scan protects a page and reads it, so the next one does not see it as
+ * written. But the page may refer to an object allocated after the cycle
+ * began, which is a candidate only in the next cycle. The pages a scan
+ * protected are therefore read once more by the cycle after it.
+ */
+static size_t fc_bg_carry_n;
+static bool fc_bg_carry_lost; /* not all could be recorded: read everything */
+static uint64_t fc_bg_pace = 10; /* idle time per scan time between cycles */
+
+#if FC_HAVE_WRITE_TRACKING
+
+#define FC_BG_MAX_HELPERS 16u
+#define FC_BG_STACK_BYTES ((size_t)8 << 20)
+#define FC_BG_PIECES 256u
+#define FC_BG_CHUNK 4096u
+#define FC_BG_SPILL 1024u
+
+typedef struct fc_bg_helper {
+  fc_ctx_t c;
+  uintptr_t stack_lo;
+  uint64_t kernel_ns;
+  size_t pages, words;
+  size_t t_pages, o_pages, p_pages;
+  uint64_t t_ns, o_ns, p_ns;
+  uintptr_t top_s[8], top_e[8];
+  uint8_t top_k[8];
+  size_t top_n;
+  bool failed;
+  fc_range_t *written; /* ranges this helper's pieces reported */
+  size_t written_n, written_cap;
+  struct page_region regions[512];
+} fc_bg_helper_t;
+
+/*
+ * A piece of the address space and what to read in it.
+ */
+enum { FC_PIECE_TRACKED = 1, FC_PIECE_OTHER = 2, FC_PIECE_PRESENT = 4 };
+typedef struct fc_bg_piece {
+  uintptr_t from, to;
+  uint32_t what;
+} fc_bg_piece_t;
+
+static unsigned fc_bg_n; /* participants, the caller included; 0 = untested */
+static bool fc_bg_off;
+static pid_t fc_bg_pid;
+static fc_bg_helper_t *fc_bg_helpers;
+static fc_ctx_t fc_bg_ctx;
+static bool fc_bg_major, fc_bg_final, fc_bg_ok;
+static size_t fc_bg_young_n, fc_bg_total, fc_bg_snapshot_bytes;
+static uintptr_t fc_bg_cuts[FC_BG_PIECES + 1];
+static size_t fc_bg_piece_n;
+static uint64_t fc_bg_begin_ns, fc_bg_scan_ns, fc_bg_pause_ns, fc_bg_t0;
+static size_t fc_bg_kept, fc_bg_condemned, fc_bg_survivor_bytes,
+    fc_bg_freed_bytes;
+static unsigned fc_bg_stop_failures;
+
+/*
+ * Parallel-for over the helpers. One caller at a time.
+ */
+static pthread_mutex_t fc_team_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t fc_team_wake = PTHREAD_COND_INITIALIZER;
+static void (*fc_team_fn)(size_t job, fc_bg_helper_t *h);
+static size_t fc_team_jobs;
+static unsigned fc_team_round;
+static _Atomic size_t fc_team_next;
+static _Atomic unsigned fc_team_busy;
+
+/*
+ * The coordinator: runs the parts that go on beside the program.
+ */
+static pthread_mutex_t fc_lead_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t fc_lead_wake = PTHREAD_COND_INITIALIZER;
+static int fc_lead_task; /* 0 none, 1 scan, 2 finish */
+
+static inline void fc_bg_relax(unsigned *spins) {
+  if (++*spins < 2000u) {
+#if defined(__x86_64__)
+    _mm_pause();
+#endif
+  } else {
+    sched_yield();
+  }
+}
+
+static void fc_team_work(fc_bg_helper_t *h) {
+  for (;;) {
+    size_t job = atomic_fetch_add_explicit(&fc_team_next, 1u,
+                                           memory_order_relaxed);
+    if (job >= fc_team_jobs)
+      return;
+    fc_team_fn(job, h);
+  }
+}
+
+static void fc_bg_block_signals(void) {
+  sigset_t all;
+  sigfillset(&all);
+  sigdelset(&all, SIGSEGV);
+  sigdelset(&all, SIGBUS);
+  pthread_sigmask(SIG_SETMASK, &all, NULL);
+}
+
+static void *fc_team_main(void *arg) {
+  fc_bg_helper_t *h = (fc_bg_helper_t *)arg;
+  unsigned seen = 0;
+  for (;;) {
+    pthread_mutex_lock(&fc_team_lock);
+    while (fc_team_round == seen)
+      pthread_cond_wait(&fc_team_wake, &fc_team_lock);
+    seen = fc_team_round;
+    pthread_mutex_unlock(&fc_team_lock);
+    fc_team_work(h);
+    atomic_fetch_sub_explicit(&fc_team_busy, 1u, memory_order_release);
+  }
+  return NULL;
+}
+
+/*
+ * Every helper takes part in every round, so a round never sees a helper
+ * still finishing the one before.
+ */
+static void fc_team_run(void (*fn)(size_t, fc_bg_helper_t *), size_t jobs) {
+  if (jobs == 0)
+    return;
+  pthread_mutex_lock(&fc_team_lock);
+  fc_team_fn = fn;
+  fc_team_jobs = jobs;
+  atomic_store_explicit(&fc_team_next, 0, memory_order_relaxed);
+  atomic_store_explicit(&fc_team_busy, fc_bg_n - 1u, memory_order_relaxed);
+  ++fc_team_round;
+  pthread_cond_broadcast(&fc_team_wake);
+  pthread_mutex_unlock(&fc_team_lock);
+  fc_team_work(&fc_bg_helpers[0]);
+  unsigned spins = 0;
+  while (atomic_load_explicit(&fc_team_busy, memory_order_acquire))
+    fc_bg_relax(&spins);
+}
+
+/*
+ * begin: extents of the candidates. Slot i belongs to record i.
+ */
+static void fc_bg_job_extents(size_t job, fc_bg_helper_t *h) {
+  (void)h;
+  fc_ctx_t *c = &fc_bg_ctx;
+  const fc_obj_t *young = (const fc_obj_t *)fc_bufs[FC_BUF_SNAPSHOT].data;
+  const fc_obj_t *old = (const fc_obj_t *)fc_bufs[FC_BUF_OLD].data;
+  size_t end = (job + 1u) * FC_BG_CHUNK;
+  if (end > fc_bg_total)
+    end = fc_bg_total;
+  for (size_t i = job * FC_BG_CHUNK; i < end; ++i) {
+    bool is_old = i >= fc_bg_young_n;
+    const fc_obj_t *src = is_old ? &old[i - fc_bg_young_n] : &young[i];
+    fc_obj_t *o = &c->cand[i];
+    fc_extent_t *x = &c->extents[i];
+    *o = *src;
+    o->mark = 0;
+    size_t nr = fc_object_extent(src, is_old, x->r);
+    for (size_t k = 0; k < nr; ++k)
+      if (x->r[2 * k + 1] <= x->r[2 * k] ||
+          x->r[2 * k + 1] - x->r[2 * k] >= FC_LARGE_OBJECT) {
+        nr = 0;
+        break;
+      }
+    x->count = (uint32_t)nr;
+    if (nr == 0)
+      o->mark = 2; /* not collectable any more: forget the record */
+  }
+}
+
+/*
+ * final: is what is about to be condemned still what was recorded?
+ */
+static void fc_bg_job_verify(size_t job, fc_bg_helper_t *h) {
+  (void)h;
+  fc_ctx_t *c = &fc_bg_ctx;
+  size_t end = (job + 1u) * FC_BG_CHUNK;
+  if (end > fc_bg_total)
+    end = fc_bg_total;
+  for (size_t i = job * FC_BG_CHUNK; i < end; ++i) {
+    fc_obj_t *o = &c->cand[i];
+    if (o->mark)
+      continue;
+    uintptr_t r[4];
+    size_t nr = fc_object_extent(o, i >= fc_bg_young_n, r);
+    if (nr == 0)
+      o->mark = 2; /* the program freed it */
+    else if (nr != c->extents[i].count ||
+             memcmp(r, c->extents[i].r, nr * 2u * sizeof(uintptr_t)) != 0)
+      o->mark = 1; /* changed since: keep */
+  }
+}
+
+/*
+ * One PAGEMAP_SCAN over [from, to); see fc_pagemap_pass_range.
+ */
+static void fc_bg_pass(fc_bg_helper_t *h, uint64_t from, uint64_t to,
+                       uint64_t flags, uint64_t mask, uint64_t inverted,
+                       bool scan, bool record) {
+  while (from < to) {
+    struct pm_scan_arg arg;
+    memset(&arg, 0, sizeof(arg));
+    arg.size = sizeof(arg);
+    arg.flags = flags;
+    arg.start = from;
+    arg.end = to;
+    arg.vec = (uintptr_t)h->regions;
+    arg.vec_len = sizeof(h->regions) / sizeof(h->regions[0]);
+    arg.category_mask = mask;
+    arg.category_anyof_mask = PAGE_IS_PRESENT | PAGE_IS_SWAPPED;
+    arg.category_inverted = inverted;
+    arg.return_mask = PAGE_IS_PRESENT;
+    uint64_t t = fc_now_ns();
+    long n = ioctl(fc_pagemap_fd, PAGEMAP_SCAN, &arg);
+    h->kernel_ns += fc_now_ns() - t;
+    if (n < 0) {
+      h->failed = true;
+      return;
+    }
+    for (long i = 0; i < n; ++i) {
+      uintptr_t s = (uintptr_t)h->regions[i].start;
+      uintptr_t e = (uintptr_t)h->regions[i].end;
+      if (record) {
+        if (h->written_n == h->written_cap) {
+          size_t cap = h->written_cap ? h->written_cap * 2u : 4096u;
+          void *fresh = mmap(NULL, cap * sizeof(fc_range_t),
+                             PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+          if (fresh == MAP_FAILED) {
+            h->failed = true;
+            return;
+          }
+          if (h->written) {
+            memcpy(fresh, h->written, h->written_n * sizeof(fc_range_t));
+            munmap(h->written, h->written_cap * sizeof(fc_range_t));
+          }
+          h->written = (fc_range_t *)fresh;
+          h->written_cap = cap;
+        }
+        h->written[h->written_n].start = s;
+        h->written[h->written_n].end = e;
+        h->written[h->written_n++].obj = 0;
+      }
+      if (scan) {
+        if (fc_trace_level >= 2 && h->top_n < 8 && (e - s) >= (16u << 12)) {
+          h->top_s[h->top_n] = s;
+          h->top_e[h->top_n] = e;
+          h->top_k[h->top_n] = (uint8_t)(flags == 0 && mask == (PAGE_IS_WPALLOWED | PAGE_IS_FILE) ? 2 : 1);
+          h->top_n++;
+        }
+        fc_scan_root_span(&h->c, s, e);
+      }
+    }
+    if (arg.walk_end <= from || arg.walk_end >= to)
+      return;
+    from = arg.walk_end;
+  }
+}
+
+static void fc_bg_job_piece(size_t job, fc_bg_helper_t *h) {
+  const fc_bg_piece_t *p =
+      &((const fc_bg_piece_t *)fc_bufs[FC_BUF_JOBS].data)[job];
+  fc_trace_pages = fc_trace_words = 0;
+  if (p->what & FC_PIECE_TRACKED) {
+    size_t b = fc_trace_pages;
+    uint64_t tb = fc_now_ns();
+    fc_bg_pass(h, p->from, p->to, fc_bg_final ? 0 : PM_SCAN_WP_MATCHING,
+               PAGE_IS_WRITTEN | PAGE_IS_FILE | PAGE_IS_WPALLOWED,
+               PAGE_IS_FILE, fc_bg_final || !fc_bg_major, !fc_bg_final);
+    h->t_pages += fc_trace_pages - b;
+    h->t_ns += fc_now_ns() - tb;
+  }
+  if (p->what & FC_PIECE_OTHER) {
+    size_t before = fc_trace_pages;
+    uint64_t tb = fc_now_ns();
+    fc_bg_pass(h, p->from, p->to, 0, PAGE_IS_WPALLOWED | PAGE_IS_FILE,
+               PAGE_IS_WPALLOWED | PAGE_IS_FILE, true, false);
+    size_t diff = fc_trace_pages - before;
+    h->o_pages += diff;
+    h->o_ns += fc_now_ns() - tb;
+    __atomic_fetch_add(&fc_unregistered_pages, diff, __ATOMIC_RELAXED);
+  }
+  if (p->what & FC_PIECE_PRESENT) {
+    size_t b = fc_trace_pages;
+    uint64_t tb = fc_now_ns();
+    fc_bg_pass(h, p->from, p->to, 0, PAGE_IS_FILE, PAGE_IS_FILE, true, false);
+    h->p_pages += fc_trace_pages - b;
+    h->p_ns += fc_now_ns() - tb;
+  }
+  h->pages += fc_trace_pages;
+  h->words += fc_trace_words;
+}
+
+/*
+ * Following references. Each helper works from its own stack and shares
+ * the older half when others have run dry.
+ */
+
+static pthread_mutex_t fc_drain_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic size_t fc_drain_shared;
+static _Atomic unsigned fc_drain_idle;
+
+static void fc_bg_trace_object(fc_ctx_t *c, uint32_t idx) {
+  const fc_obj_t *o = &c->cand[idx];
+  /*
+   * During the final stop the memory may hold a newer object than the one
+   * recorded, of another kind, so nothing is skipped then.
+   */
+  if (!fc_bg_final) {
+    if (o->kind == RT_FC_KIND_SSO || o->kind == RT_FC_KIND_FLOAT)
+      return;
+    if (o->kind == RT_FC_KIND_MANAGED &&
+        !fc_managed_has_references(*(const int64_t *)(o->ptr - 8)))
+      return;
+  }
+  const fc_extent_t *x = &c->extents[idx];
+  for (size_t k = 0; k < x->count; ++k) {
+    uintptr_t s = (x->r[2 * k] + 7u) & ~(uintptr_t)7u;
+    uintptr_t e = x->r[2 * k + 1] & ~(uintptr_t)7u;
+    if (o->kind == RT_FC_KIND_LIST && k == 0 &&
+        ((const uint64_t *)(o->ptr - 32))[0] == UINT64_C(0x4e5954464f525744)) {
+      /*
+       * A forwarded list refers only to its current storage: the second
+       * header word. (Read only: the program owns the header.)
+       */
+      e = o->ptr - 32 + 16;
+    }
+    if (e > s)
+      fc_scan_words(c, (const uintptr_t *)s, (e - s) / sizeof(uintptr_t));
+  }
+}
+
+static void fc_bg_job_drain(size_t job, fc_bg_helper_t *h) {
+  (void)job;
+  fc_ctx_t *c = &h->c;
+  uint32_t *shared = (uint32_t *)fc_bufs[FC_BUF_BG_SHARED].data;
+  sigjmp_buf jmp;
+  (void)sigsetjmp(jmp, 0); /* a freed block may be unmapped: go on */
+  fc_fault_jmp = &jmp;
+  for (;;) {
+    while (c->stack_n) {
+      if (c->stack_n >= FC_BG_SPILL &&
+          atomic_load_explicit(&fc_drain_shared, memory_order_relaxed) == 0 &&
+          atomic_load_explicit(&fc_drain_idle, memory_order_relaxed)) {
+        size_t give = c->stack_n / 2u;
+        pthread_mutex_lock(&fc_drain_lock);
+        size_t n = atomic_load_explicit(&fc_drain_shared, memory_order_relaxed);
+        memcpy(shared + n, c->stack, give * sizeof(uint32_t));
+        atomic_store_explicit(&fc_drain_shared, n + give,
+                              memory_order_release);
+        pthread_mutex_unlock(&fc_drain_lock);
+        c->stack_n -= give;
+        memmove(c->stack, c->stack + give, c->stack_n * sizeof(uint32_t));
+      }
+      uint32_t idx = c->stack[--c->stack_n];
+      fc_bg_trace_object(c, idx);
+    }
+    atomic_fetch_add_explicit(&fc_drain_idle, 1u, memory_order_acq_rel);
+    unsigned spins = 0;
+    bool got = false;
+    while (!got) {
+      if (atomic_load_explicit(&fc_drain_shared, memory_order_acquire)) {
+        pthread_mutex_lock(&fc_drain_lock);
+        size_t n = atomic_load_explicit(&fc_drain_shared, memory_order_relaxed);
+        if (n) {
+          size_t take = n / 4u + 1u;
+          memcpy(c->stack, shared + n - take, take * sizeof(uint32_t));
+          c->stack_n = take;
+          atomic_fetch_sub_explicit(&fc_drain_idle, 1u, memory_order_acq_rel);
+          atomic_store_explicit(&fc_drain_shared, n - take,
+                                memory_order_release);
+          got = true;
+        }
+        pthread_mutex_unlock(&fc_drain_lock);
+      } else if (atomic_load_explicit(&fc_drain_idle, memory_order_acquire) ==
+                 fc_bg_n) {
+        /*
+         * Taking work lowers the idle count before the shared count, so
+         * "all idle" with nothing shared means there is none left.
+         */
+        if (atomic_load_explicit(&fc_drain_shared, memory_order_acquire) == 0)
+          goto done;
+      } else {
+        fc_bg_relax(&spins);
+      }
+    }
+  }
+done:
+  fc_fault_jmp = NULL;
+}
+
+static void fc_bg_drain(void) {
+  atomic_store_explicit(&fc_drain_shared, 0, memory_order_relaxed);
+  atomic_store_explicit(&fc_drain_idle, 0, memory_order_release);
+  fc_team_run(fc_bg_job_drain, fc_bg_n);
+}
+
+static void fc_bg_excludes(uintptr_t main_from, uintptr_t main_to) {
+  fc_exclude_n = 0;
+  for (int i = 0; i < FC_BUF_COUNT; ++i)
+    if (fc_bufs[i].data)
+      fc_add_exclude((uintptr_t)fc_bufs[i].data,
+                     (uintptr_t)fc_bufs[i].data + fc_bufs[i].bytes);
+  fc_add_exclude((uintptr_t)fc_bg_helpers,
+                 (uintptr_t)fc_bg_helpers + sizeof(*fc_bg_helpers) * fc_bg_n);
+  for (unsigned i = 0; i < fc_bg_n; ++i) {
+    fc_bg_helper_t *h = &fc_bg_helpers[i];
+    fc_add_exclude(h->stack_lo, h->stack_lo + FC_BG_STACK_BYTES);
+    if (h->written)
+      fc_add_exclude((uintptr_t)h->written,
+                     (uintptr_t)(h->written + h->written_cap));
+  }
+  fc_add_exclude((uintptr_t)&fc_bg_ctx, (uintptr_t)(&fc_bg_ctx + 1));
+  fc_add_exclude(main_from, main_to);
+  fc_common_excludes();
+  fc_excludes_sort();
+}
+
+static void fc_bg_reset_helpers(void) {
+  uint32_t *stacks = (uint32_t *)fc_bufs[FC_BUF_BG_STACKS].data;
+  for (unsigned i = 0; i < fc_bg_n; ++i) {
+    fc_bg_helper_t *h = &fc_bg_helpers[i];
+    h->c = fc_bg_ctx;
+    h->c.stack = stacks + (size_t)i * fc_bg_total;
+    h->c.stack_n = 0;
+    h->c.marked = 0;
+    h->kernel_ns = 0;
+    h->pages = h->words = 0;
+    h->t_pages = h->o_pages = h->p_pages = 0;
+    h->t_ns = h->o_ns = h->p_ns = 0;
+    h->top_n = 0;
+    h->failed = false;
+    h->written_n = 0;
+  }
+}
+
+static bool fc_bg_failed(void) {
+  for (unsigned i = 0; i < fc_bg_n; ++i)
+    if (fc_bg_helpers[i].failed)
+      return true;
+  return false;
+}
+
+/*
+ * Cuts the address space into pieces of similar mapped size. The cuts only
+ * balance the work: together the pieces always cover everything.
+ */
+static void fc_bg_make_cuts(void) {
+  size_t len = fc_read_maps();
+  const char *p = (const char *)fc_bufs[FC_BUF_MAPS].data;
+  const uintptr_t top = ((uintptr_t)1 << 47) - 4096u;
+  uint64_t total = 0;
+  for (int pass = 0; pass < 2 && len; ++pass) {
+    uint64_t step = total / FC_BG_PIECES + 1u, run = 0, next = step;
+    if (pass) {
+      fc_bg_cuts[0] = 4096;
+      fc_bg_piece_n = 0;
+    }
+    const char *q = p;
+    while (*q) {
+      uintptr_t s = fc_parse_hex(&q), e = 0;
+      if (*q == '-') {
+        ++q;
+        e = fc_parse_hex(&q);
+        /*
+         * A huge reservation holds little: count at most 4 GiB of it. Read-only
+         * mappings are walked, not read. Every mapping has a cost of its own.
+         */
+        uint64_t size = e - s;
+        if (q[0] == ' ' && e <= top && size) {
+          bool data = q[1] == 'r' && q[2] == 'w';
+          uint64_t weight = data ? size : size / 8u;
+          if (weight > (UINT64_C(4) << 30))
+            weight = UINT64_C(4) << 30;
+          weight += (uint64_t)256 << 10;
+          if (pass) {
+            while (run + weight >= next && fc_bg_piece_n + 1u < FC_BG_PIECES) {
+              uintptr_t at =
+                  s + (uintptr_t)((double)(next - run) / (double)weight *
+                                  (double)size);
+              at &= ~(uintptr_t)4095u;
+              if (at > fc_bg_cuts[fc_bg_piece_n] && at < top)
+                fc_bg_cuts[++fc_bg_piece_n] = at;
+              next += step;
+            }
+            run += weight;
+          } else {
+            total += weight;
+          }
+        }
+      }
+      const char *eol = strchr(q, '\n');
+      if (!eol)
+        break;
+      q = eol + 1;
+    }
+  }
+  if (!len) {
+    fc_bg_cuts[0] = 4096;
+    fc_bg_piece_n = 0;
+  }
+  fc_bg_cuts[++fc_bg_piece_n] = top;
+}
+
+static bool fc_rwp_cuts_enabled(void) {
+  static int enabled = -1;
+  if (enabled < 0) {
+    const char *env = getenv("NYTRIX_NO_GC_RWP_CUTS");
+    enabled = !(env && *env && strcmp(env, "0") != 0);
+  }
+  return enabled != 0;
+}
+
+static size_t fc_bg_cut_jobs(uint32_t what) {
+  fc_bg_piece_t *out = (fc_bg_piece_t *)fc_bufs[FC_BUF_JOBS].data;
+  size_t raw_cap = fc_bufs[FC_BUF_JOBS].bytes / sizeof(*out);
+  if (raw_cap == 0)
+    return 0;
+  if (!fc_rwp_cuts_enabled() || !fc_read_maps()) {
+    for (size_t i = 0; i < fc_bg_piece_n && i < raw_cap; ++i) {
+      out[i].from = fc_bg_cuts[i];
+      out[i].to = fc_bg_cuts[i + 1u];
+      out[i].what = what;
+    }
+    return fc_bg_piece_n < raw_cap ? fc_bg_piece_n : raw_cap;
+  }
+  size_t cap = raw_cap > 3072u ? 3072u : (raw_cap > 1u ? raw_cap - 1u : 1u);
+  const uintptr_t top = ((uintptr_t)1 << 47) - 4096u;
+  const uintptr_t max_chunk = (uintptr_t)4 << 20;
+  const char *p = (const char *)fc_bufs[FC_BUF_MAPS].data;
+  size_t n = 0;
+  while (*p) {
+    const char *eol = strchr(p, '\n');
+    uintptr_t s = fc_parse_hex(&p);
+    if (*p == '-') {
+      ++p;
+      uintptr_t e = fc_parse_hex(&p);
+      if (p[0] == ' ' && p[1] == 'r' && p[2] == 'w' && p[4] == 'p' &&
+          e > s && e <= top) {
+        uintptr_t cur = s;
+        size_t x = fc_exclude_lower(cur);
+        while (cur < e) {
+          uintptr_t ex_s = 0, ex_e = 0;
+          bool have_ex = false;
+          while (x < fc_exclude_n) {
+            /* Only subtract full 4 KiB pages so partial pages stay scanned. */
+            uintptr_t cs = (fc_excludes[x][0] + 4095u) & ~(uintptr_t)4095u;
+            uintptr_t ce = fc_excludes[x][1] & ~(uintptr_t)4095u;
+            if (ce <= cs || ce <= cur) {
+              ++x;
+              continue;
+            }
+            if (cs >= e)
+              break;
+            ex_s = cs;
+            ex_e = ce;
+            have_ex = true;
+            break;
+          }
+          uintptr_t seg_end = (have_ex && ex_s < e) ? ex_s : e;
+          if (have_ex && ex_s <= cur) {
+            cur = ex_e > cur ? ex_e : cur + 4096u;
+            ++x;
+            continue;
+          }
+          for (uintptr_t at = cur; at < seg_end; ) {
+            uintptr_t to = at + max_chunk;
+            if (to > seg_end)
+              to = seg_end;
+            if (n > 0 && at == out[n - 1].to &&
+                to - out[n - 1].from <= max_chunk) {
+              out[n - 1].to = to;
+            } else if (n < cap) {
+              out[n].from = at;
+              out[n].to = to;
+              out[n++].what = what;
+            } else {
+              out[cap - 1].to = to;
+            }
+            at = to;
+          }
+          cur = have_ex ? ex_e : e;
+          if (have_ex)
+            ++x;
+        }
+      }
+    }
+    if (!eol)
+      break;
+    p = eol + 1;
+  }
+  return n;
+}
+
+/*
+ * Merges what the helpers reported into the written-since-start set.
+ */
+static void fc_bg_note_written(void) {
+  size_t n = 0;
+  for (unsigned i = 0; i < fc_bg_n; ++i)
+    n += fc_bg_helpers[i].written_n;
+  if (!fc_written_ok || n == 0)
+    return;
+  if (!fc_buf_reserve(FC_BUF_SYNC_SORT, 2u * n * sizeof(fc_range_t))) {
+    fc_written_ok = false;
+    return;
+  }
+  fc_range_t *v = (fc_range_t *)fc_bufs[FC_BUF_SYNC_SORT].data;
+  size_t w = 0;
+  for (unsigned i = 0; i < fc_bg_n; ++i) {
+    memcpy(v + w, fc_bg_helpers[i].written,
+           fc_bg_helpers[i].written_n * sizeof(fc_range_t));
+    w += fc_bg_helpers[i].written_n;
+  }
+  fc_sort_ranges(v, v + n, n);
+  fc_written_new_n = 0;
+  for (size_t i = 0; i < n; ++i)
+    fc_written_note(v[i].start, v[i].end);
+  fc_written_merge();
+}
+
+/*
+ * Appends the pages carried over from the last scan as jobs from `n` on.
+ */
+static size_t fc_bg_carry_jobs(size_t n) {
+  const fc_range_t *v = (const fc_range_t *)fc_bufs[FC_BUF_CARRY].data;
+  fc_bg_piece_t *out = (fc_bg_piece_t *)fc_bufs[FC_BUF_JOBS].data;
+  for (size_t i = 0; i < fc_bg_carry_n;) {
+    /*
+     * Neighbouring runs share a job; the kernel skips the gaps.
+     */
+    uintptr_t from = v[i].start, to = v[i].end;
+    ++i;
+    while (i < fc_bg_carry_n && v[i].start >= to &&
+           v[i].end - from <= ((uintptr_t)1 << 20)) {
+      to = v[i].end;
+      ++i;
+    }
+    for (uintptr_t at = from; at < to; at += (uintptr_t)4 << 20) {
+      uintptr_t end = at + ((uintptr_t)4 << 20);
+      out[n].from = at;
+      out[n].to = end < to ? end : to;
+      out[n++].what = FC_PIECE_PRESENT;
+    }
+  }
+  return n;
+}
+
+/*
+ * Remembers what this scan protected, for the next cycle.
+ */
+static void fc_bg_carry_store(void) {
+  size_t n = 0;
+  for (unsigned i = 0; i < fc_bg_n; ++i)
+    n += fc_bg_helpers[i].written_n;
+  fc_bg_carry_n = 0;
+  fc_bg_carry_lost = fc_bg_failed() ||
+                     !fc_buf_reserve(FC_BUF_CARRY, (n + 1u) * sizeof(fc_range_t));
+  if (fc_bg_carry_lost)
+    return;
+  fc_range_t *out = (fc_range_t *)fc_bufs[FC_BUF_CARRY].data;
+  for (unsigned i = 0; i < fc_bg_n; ++i) {
+    if (!fc_bg_helpers[i].written_n)
+      continue;
+    memcpy(out + fc_bg_carry_n, fc_bg_helpers[i].written,
+           fc_bg_helpers[i].written_n * sizeof(fc_range_t));
+    fc_bg_carry_n += fc_bg_helpers[i].written_n;
+  }
+}
+
+/*
+ * Sorted candidate ranges and the filters in front of them.
+ */
+static bool fc_bg_index(void) {
+  fc_ctx_t *c = &fc_bg_ctx;
+  c->range_n = 0;
+  c->lo = UINTPTR_MAX;
+  c->hi = 0;
+  for (size_t i = 0; i < fc_bg_total; ++i) {
+    if (c->cand[i].mark)
+      continue;
+    for (size_t k = 0; k < c->extents[i].count; ++k) {
+      fc_range_t *out = &c->ranges[c->range_n++];
+      out->start = c->extents[i].r[2 * k];
+      out->end = c->extents[i].r[2 * k + 1];
+      out->obj = (uint32_t)i;
+      if (out->start < c->lo)
+        c->lo = out->start;
+      if (out->end > c->hi)
+        c->hi = out->end;
+    }
+  }
+  fc_sort_ranges(c->ranges, (fc_range_t *)fc_bufs[FC_BUF_SORT].data,
+                 c->range_n);
+  return fc_index_candidates(c);
+}
+
+static void fc_bg_scan(void) {
+  fc_bg_ok = false;
+  if (!fc_bg_index())
+    return;
+  /*
+   * Memory mapped since the last cycle is not tracked, so the final stop
+   * would have to read all of it. Registering costs nothing there.
+   */
+  fc_uffd_register_all();
+  fc_bg_make_cuts();
+  fc_bg_final = false;
+  fc_bg_reset_helpers();
+  fc_unregistered_pages = 0;
+  if (!fc_bg_major) {
+    const fc_range_t *v = (const fc_range_t *)fc_bufs[FC_BUF_CARRY].data;
+    size_t need = fc_bg_piece_n + 4096u;
+    for (size_t i = 0; i < fc_bg_carry_n; ++i)
+      need += (v[i].end - v[i].start) / ((size_t)4 << 20) + 1u;
+    if (!fc_buf_reserve(FC_BUF_JOBS, need * sizeof(fc_bg_piece_t)))
+      return;
+    size_t n = fc_bg_carry_jobs(
+        fc_bg_cut_jobs(FC_PIECE_TRACKED | FC_PIECE_OTHER));
+    fc_team_run(fc_bg_job_piece, n);
+    fc_bg_carry_store();
+    if (fc_bg_failed())
+      return;
+    fc_bg_note_written();
+  } else {
+    if (!fc_buf_reserve(FC_BUF_JOBS, (fc_bg_piece_n + 4096u) * sizeof(fc_bg_piece_t)))
+      return;
+    fc_team_run(fc_bg_job_piece, fc_bg_cut_jobs(FC_PIECE_TRACKED));
+    fc_bg_carry_store();
+    if (fc_bg_failed())
+      return;
+    fc_bg_note_written();
+    size_t n;
+    if (fc_written_ok) {
+      /*
+       * Everything written since the start, in pieces of at most 4 MiB, and
+       * everything that is not tracked.
+       */
+      const uintptr_t *w = (const uintptr_t *)fc_bufs[FC_BUF_WRITTEN].data;
+      size_t need = fc_bg_piece_n;
+      for (size_t i = 0; i < fc_written_n; ++i)
+        need += (w[2 * i + 1] - w[2 * i]) / ((size_t)4 << 20) + 1u;
+      if (!fc_buf_reserve(FC_BUF_JOBS, need * sizeof(fc_bg_piece_t)))
+        return;
+      n = fc_bg_cut_jobs(FC_PIECE_OTHER);
+      fc_bg_piece_t *out = (fc_bg_piece_t *)fc_bufs[FC_BUF_JOBS].data;
+      for (size_t i = 0; i < fc_written_n; ++i)
+        for (uintptr_t at = w[2 * i]; at < w[2 * i + 1];
+             at += (uintptr_t)4 << 20) {
+          uintptr_t to = at + ((uintptr_t)4 << 20);
+          out[n].from = at;
+          out[n].to = to < w[2 * i + 1] ? to : w[2 * i + 1];
+          out[n++].what = FC_PIECE_PRESENT;
+        }
+    } else {
+      n = fc_bg_cut_jobs(FC_PIECE_PRESENT);
+    }
+    fc_team_run(fc_bg_job_piece, n);
+    if (fc_bg_failed())
+      return;
+  }
+  fc_bg_drain();
+  fc_bg_ok = true;
+}
+
+static void fc_bg_finish(void) {
+  fc_ctx_t *c = &fc_bg_ctx;
+  fc_obj_t *old = (fc_obj_t *)fc_bufs[FC_BUF_OLD].data;
+  fc_obj_t *pending = (fc_obj_t *)fc_bufs[FC_BUF_PENDING].data;
+  size_t kept = fc_bg_major ? 0 : fc_old_n, dead = 0, live_b = 0, dead_b = 0;
+  for (size_t i = 0; i < fc_bg_total; ++i) {
+    const fc_obj_t *o = &c->cand[i];
+    if (o->mark == 2)
+      continue;
+    size_t bytes = 0;
+    for (size_t k = 0; k < c->extents[i].count; ++k)
+      bytes += c->extents[i].r[2 * k + 1] - c->extents[i].r[2 * k];
+    if (o->mark == 1 || !fc_bg_ok) {
+      old[kept] = *o;
+      old[kept++].mark = 0;
+      live_b += bytes;
+    } else {
+      pending[dead++] = *o;
+      dead_b += bytes;
+    }
+  }
+  fc_bg_kept = kept;
+  fc_bg_condemned = dead;
+  fc_bg_survivor_bytes = live_b;
+  fc_bg_freed_bytes = dead_b;
+}
+
+static void *fc_lead_main(void *arg) {
+  (void)arg;
+  for (;;) {
+    pthread_mutex_lock(&fc_lead_lock);
+    while (!fc_lead_task)
+      pthread_cond_wait(&fc_lead_wake, &fc_lead_lock);
+    int task = fc_lead_task;
+    fc_lead_task = 0;
+    pthread_mutex_unlock(&fc_lead_lock);
+    if (task == 1) {
+      uint64_t t = fc_now_ns();
+      fc_bg_scan();
+      fc_bg_scan_ns = fc_now_ns() - t;
+      atomic_store_explicit(&fc_bg_phase, FC_BG_SCANNED, memory_order_release);
+    } else {
+      fc_bg_finish();
+      atomic_store_explicit(&fc_bg_phase, FC_BG_FINISHED,
+                            memory_order_release);
+    }
+  }
+  return NULL;
+}
+
+static void fc_lead_post(int task) {
+  pthread_mutex_lock(&fc_lead_lock);
+  fc_lead_task = task;
+  pthread_cond_signal(&fc_lead_wake);
+  pthread_mutex_unlock(&fc_lead_lock);
+}
+
+static bool fc_bg_thread(void *(*fn)(void *), void *arg, uintptr_t *stack_lo) {
+  void *stack = mmap(NULL, FC_BG_STACK_BYTES, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (stack == MAP_FAILED)
+    return false;
+  pthread_attr_t attr;
+  pthread_t tid;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  bool ok = pthread_attr_setstack(&attr, stack, FC_BG_STACK_BYTES) == 0 &&
+            pthread_create(&tid, &attr, fn, arg) == 0;
+  pthread_attr_destroy(&attr);
+  if (!ok) {
+    munmap(stack, FC_BG_STACK_BYTES);
+    return false;
+  }
+  *stack_lo = (uintptr_t)stack;
+  return true;
+}
+
+static uintptr_t fc_lead_stack;
+
+/*
+ * NYTRIX_HEAP_COLLECT_THREADS=N sets the number of scanning threads (0 or 1:
+ * collect with the program stopped, as before). By default a quarter of the
+ * processors, two to twelve; a machine with fewer than four keeps the old way.
+ */
+static bool fc_bg_start(void) {
+  if (fc_bg_off)
+    return false;
+  if (fc_bg_n)
+    return true;
+  fc_bg_off = true;
+  if (fc_uffd < 0 || fc_sync_mode)
+    return false;
+  long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+  unsigned n = cpus < 4 ? 0 : (unsigned)(cpus / 4);
+  if (n && n < 2)
+    n = 2;
+  if (n > 12)
+    n = 12;
+  const char *env = getenv("NYTRIX_HEAP_COLLECT_THREADS");
+  if (env && *env)
+    n = (unsigned)atoi(env);
+  if (n > FC_BG_MAX_HELPERS)
+    n = FC_BG_MAX_HELPERS;
+  /*
+   * 0 runs cycles back to back (tests).
+   */
+  const char *pace = getenv("NYTRIX_HEAP_COLLECT_PACE");
+  if (pace && *pace)
+    fc_bg_pace = (uint64_t)atoi(pace);
+  if (n < 2)
+    return false;
+  void *mem = mmap(NULL, sizeof(fc_bg_helper_t) * FC_BG_MAX_HELPERS,
+                   PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (mem == MAP_FAILED)
+    return false;
+  fc_bg_helpers = (fc_bg_helper_t *)mem;
+  sigset_t keep;
+  pthread_sigmask(SIG_SETMASK, NULL, &keep);
+  fc_bg_block_signals(); /* the new threads inherit this */
+  unsigned made = 1;     /* helper 0 is whoever calls fc_team_run */
+  if (fc_bg_thread(fc_lead_main, NULL, &fc_lead_stack)) {
+    /*
+     * Helper 0's stack slot names the coordinator's stack.
+     */
+    fc_bg_helpers[0].stack_lo = fc_lead_stack;
+    while (made < n && fc_bg_thread(fc_team_main, &fc_bg_helpers[made],
+                                    &fc_bg_helpers[made].stack_lo))
+      ++made;
+  }
+  pthread_sigmask(SIG_SETMASK, &keep, NULL);
+  if (made < 2)
+    return false;
+  fc_bg_n = made;
+  fc_bg_pid = getpid();
+  fc_bg_off = false;
+  return true;
+}
+
+/*
+ * Starts a cycle; false when this collection must run the old way.
+ */
+static bool fc_bg_begin(bool major) {
+  if (!fc_bg_start())
+    return false;
+  if (getpid() != fc_bg_pid) {
+    /*
+     * A forked child has no helpers.
+     */
+    fc_bg_off = true;
+    return false;
+  }
+  if (fc_bg_carry_lost)
+    major = true;
+  uint64_t t0 = fc_now_ns();
+  /*
+   * The background part costs other cores: keep it under a tenth.
+   */
+  if (fc_young_bytes < fc_young_limit &&
+      t0 - fc_last_end_ns < fc_bg_scan_ns * fc_bg_pace)
+    return true;
+  size_t total = fc_young_n + (major ? fc_old_n : 0);
+  if (total == 0 || total > UINT32_MAX / 2)
+    return false;
+  if (!fc_buf_reserve(FC_BUF_CAND, total * sizeof(fc_obj_t)) ||
+      !fc_buf_reserve(FC_BUF_EXTENTS, total * sizeof(fc_extent_t)) ||
+      !fc_buf_reserve(FC_BUF_RANGES, total * 2 * sizeof(fc_range_t)) ||
+      !fc_buf_reserve(FC_BUF_SORT, total * 2 * sizeof(fc_range_t)) ||
+      !fc_buf_reserve(FC_BUF_BG_STACKS,
+                      total * fc_bg_n * sizeof(uint32_t)) ||
+      !fc_buf_reserve(FC_BUF_BG_SHARED, total * 2 * sizeof(uint32_t)) ||
+      !fc_buf_reserve(FC_BUF_OLD, (fc_old_n + total) * sizeof(fc_obj_t)) ||
+      !fc_buf_reserve(FC_BUF_PENDING, total * sizeof(fc_obj_t)) ||
+      !fc_buf_reserve(FC_BUF_MAPS, (size_t)8 << 20) ||
+      !fc_buf_reserve(FC_BUF_FILTER, ((size_t)1 << FC_FILTER_BITS) / 8u) ||
+      !fc_buf_reserve(FC_BUF_JOBS, FC_BG_PIECES * 2u * sizeof(fc_bg_piece_t)))
+    return false;
+  fc_buf_t swap = fc_bufs[FC_BUF_SNAPSHOT];
+  fc_bufs[FC_BUF_SNAPSHOT] = fc_bufs[FC_BUF_YOUNG];
+  fc_bufs[FC_BUF_YOUNG] = swap;
+  fc_bg_young_n = fc_young_n;
+  fc_bg_snapshot_bytes = fc_young_bytes;
+  fc_bg_total = total;
+  fc_bg_major = major;
+  fc_young_n = 0;
+  fc_young_bytes = 0;
+  memset(&fc_bg_ctx, 0, sizeof(fc_bg_ctx));
+  fc_bg_ctx.cand = (fc_obj_t *)fc_bufs[FC_BUF_CAND].data;
+  fc_bg_ctx.cand_n = total;
+  fc_bg_ctx.ranges = (fc_range_t *)fc_bufs[FC_BUF_RANGES].data;
+  fc_bg_ctx.extents = (fc_extent_t *)fc_bufs[FC_BUF_EXTENTS].data;
+  /*
+   * This thread's stack is read at the final stop, whole; what it holds in
+   * between only comes and goes.
+   */
+  fc_bg_excludes(fc_stack_low, fc_stack_high);
+  atomic_store_explicit(&fc_hold, true, memory_order_seq_cst);
+  fc_team_run(fc_bg_job_extents, (total + FC_BG_CHUNK - 1u) / FC_BG_CHUNK);
+  fc_fault_guard_install();
+  fc_bg_t0 = t0;
+  atomic_store_explicit(&fc_bg_phase, FC_BG_SCAN, memory_order_release);
+  fc_lead_post(1);
+  fc_bg_begin_ns = fc_now_ns() - t0;
+  return true;
+}
+
+/*
+ * The short stop. False when the other threads could not be stopped.
+ */
+static bool fc_bg_stop_and_finish(uintptr_t stack_mark) {
+  uint64_t t0 = fc_now_ns(), t1 = t0, t2 = t0, t3 = t0;
+  size_t early = 0, late = 0, pages = 0;
+  if (fc_bg_ok) {
+    if (!fc_stop_world()) {
+      if (++fc_bg_stop_failures < 3)
+        return false;
+      fc_bg_ok = false; /* give up on this cycle: keep everything */
+    } else {
+      t1 = fc_now_ns();
+      for (unsigned i = 0; i < fc_bg_n; ++i)
+        early += fc_bg_helpers[i].c.marked;
+      uintptr_t low = fc_stack_low && fc_stack_low < stack_mark
+                          ? fc_stack_low
+                          : stack_mark - ((size_t)256 << 10);
+      fc_bg_excludes(low, stack_mark);
+      fc_bg_final = true;
+      fc_bg_reset_helpers();
+      for (unsigned i = 0; i < fc_bg_n; ++i)
+        fc_bg_helpers[i].c.rescan = true;
+      size_t n = fc_bg_cut_jobs(FC_PIECE_TRACKED | FC_PIECE_OTHER);
+      /*
+       * This thread's live frames, written lately or not.
+       */
+      if (fc_stack_high > stack_mark) {
+        fc_bg_piece_t *out = (fc_bg_piece_t *)fc_bufs[FC_BUF_JOBS].data;
+        out[n].from = stack_mark & ~(uintptr_t)4095u;
+        out[n].to = fc_stack_high;
+        out[n++].what = FC_PIECE_PRESENT;
+      }
+      fc_team_run(fc_bg_job_piece, n);
+      t2 = fc_now_ns();
+      fc_bg_ok = !fc_bg_failed();
+      if (fc_bg_ok) {
+        fc_bg_drain();
+        fc_team_run(fc_bg_job_verify,
+                    (fc_bg_total + FC_BG_CHUNK - 1u) / FC_BG_CHUNK);
+      }
+      for (unsigned i = 0; i < fc_bg_n; ++i) {
+        late += fc_bg_helpers[i].c.marked;
+        pages += fc_bg_helpers[i].pages;
+      }
+      t3 = fc_now_ns();
+      fc_weak_open();
+      fc_start_world();
+    }
+  }
+  fc_bg_stop_failures = 0;
+  fc_fault_guard_remove();
+  atomic_store_explicit(&fc_bg_phase, FC_BG_FINISH, memory_order_release);
+  fc_lead_post(2);
+  fc_bg_pause_ns = fc_now_ns() - t0;
+  if (fc_trace_level > 0) {
+    fprintf(stderr,
+            "[heap-collect] background %s candidates=%zu marked=%zu+%zu "
+            "scanned=%d begin %.2f ms, stop %.2f ms (park %.2f read %.2f "
+            "mark %.2f; %zu pages), beside the program %.2f ms\n",
+            fc_bg_major ? "major" : "minor", fc_bg_total, early, late,
+            (int)fc_bg_ok, (double)fc_bg_begin_ns / 1e6,
+            (double)fc_bg_pause_ns / 1e6, (double)(t1 - t0) / 1e6,
+            (double)(t2 - t1) / 1e6, (double)(t3 - t2) / 1e6, pages,
+            (double)fc_bg_scan_ns / 1e6);
+    if (fc_trace_level >= 2) {
+      size_t tp = 0, op = 0, pp = 0;
+      uint64_t tn = 0, on = 0, pn = 0, kn = 0;
+      for (unsigned i = 0; i < fc_bg_n; ++i) {
+        tp += fc_bg_helpers[i].t_pages;
+        op += fc_bg_helpers[i].o_pages;
+        pp += fc_bg_helpers[i].p_pages;
+        tn += fc_bg_helpers[i].t_ns;
+        on += fc_bg_helpers[i].o_ns;
+        pn += fc_bg_helpers[i].p_ns;
+        kn += fc_bg_helpers[i].kernel_ns;
+      }
+      fprintf(stderr,
+              "[heap-collect]   detail n=%u tracked=%zu(%.2fms) other=%zu(%.2fms) "
+              "present=%zu(%.2fms) kernel_sum=%.2fms\n",
+              fc_bg_n, tp, (double)tn / 1e6, op, (double)on / 1e6, pp,
+              (double)pn / 1e6, (double)kn / 1e6);
+      if (fc_trace_level >= 3) {
+        for (unsigned i = 0; i < fc_bg_n; ++i)
+          for (size_t k = 0; k < fc_bg_helpers[i].top_n; ++k)
+            fprintf(stderr, "[heap-collect]   span kind=%u 0x%lx-0x%lx (%zu p)\n",
+                    fc_bg_helpers[i].top_k[k],
+                    (unsigned long)fc_bg_helpers[i].top_s[k],
+                    (unsigned long)fc_bg_helpers[i].top_e[k],
+                    (fc_bg_helpers[i].top_e[k] - fc_bg_helpers[i].top_s[k]) >> 12);
+      }
+    }
+  }
+  return true;
+}
+
+static void fc_bg_adopt(void) {
+  fc_hold_end();
+  fc_old_n = fc_bg_kept;
+  fc_pending_n = fc_bg_condemned;
+  fc_pending_pos = 0;
+  fc_promoted_bytes =
+      fc_bg_major ? 0 : fc_promoted_bytes + fc_bg_survivor_bytes;
+  if (fc_bg_major)
+    fc_old_after_major = fc_old_n;
+  fc_stat_freed_objects += fc_bg_condemned;
+  fc_stat_freed_bytes += fc_bg_freed_bytes;
+  ++fc_stat_collections;
+  if (fc_bg_major)
+    ++fc_stat_major;
+  fc_kernel_ns = fc_bg_pause_ns;
+  fc_last_end_ns = fc_now_ns();
+  fc_stat_last_ns =
+      fc_bg_pause_ns > fc_bg_begin_ns ? fc_bg_pause_ns : fc_bg_begin_ns;
+  if (fc_stat_last_ns > fc_stat_max_ns)
+    fc_stat_max_ns = fc_stat_last_ns;
+  atomic_store_explicit(&fc_bg_phase, FC_BG_IDLE, memory_order_release);
+}
+
+/*
+ * Moves a running cycle along; with `wait`, to its end. True once idle.
+ */
+static bool fc_bg_step(bool wait, uintptr_t stack_mark) {
+  if (getpid() != fc_bg_pid) {
+    /*
+     * Forked during a cycle: the child stops collecting.
+     */
+    fc_state = -1;
+    fc_hold_end();
+    return false;
+  }
+  for (;;) {
+    int phase = atomic_load_explicit(&fc_bg_phase, memory_order_acquire);
+    if (phase == FC_BG_IDLE)
+      return true;
+    if (phase == FC_BG_SCANNED) {
+      fc_in_collect = 1;
+      bool ok = fc_bg_stop_and_finish(stack_mark);
+      fc_in_collect = 0;
+      if (!wait || !ok) {
+        if (!wait)
+          return false;
+      }
+      continue;
+    }
+    if (phase == FC_BG_FINISHED) {
+      fc_bg_adopt();
+      return true;
+    }
+    if (!wait)
+      return false;
+    sched_yield();
+  }
+}
+
+#else
+static bool fc_bg_begin(bool major) {
+  (void)major;
+  return false;
+}
+static bool fc_bg_step(bool wait, uintptr_t stack_mark) {
+  (void)wait;
+  (void)stack_mark;
+  return true;
+}
+#endif
+
+static bool fc_env_truthy(const char *s) {
+  if (!s || !*s)
+    return false;
+  return strcmp(s, "1") == 0 || strcmp(s, "on") == 0 ||
+         strcmp(s, "true") == 0 || strcmp(s, "yes") == 0 ||
+         strcmp(s, "experimental") == 0;
+}
+
+static bool fc_env_falsey(const char *s) {
+  if (!s || !*s)
+    return false;
+  return strcmp(s, "0") == 0 || strcmp(s, "off") == 0 ||
+         strcmp(s, "false") == 0 || strcmp(s, "no") == 0;
+}
+
 static bool fc_start(void) {
-  const char *off = getenv("NYTRIX_HEAP_COLLECT");
-  if (off && (*off == '0' || strcmp(off, "off") == 0)) {
+  /*
+   * The frame collector is an opt-in experimental feature and stays off by
+   * default across the language (no userfaultfd faults, no tracking overhead,
+   * no stop-the-world pauses). Enable explicitly with NYTRIX_HEAP_COLLECT=1,
+   * NYTRIX_GC=1 (-gc / --heap=gc), NYTRIX_HEAP_COLLECT_TRACE!=0, or
+   * NYTRIX_HEAP_SITES=<path>.
+   */
+  const char *hc = getenv("NYTRIX_HEAP_COLLECT");
+  const char *gc = getenv("NYTRIX_GC");
+  const char *trace = getenv("NYTRIX_HEAP_COLLECT_TRACE");
+  const char *sites = getenv("NYTRIX_HEAP_SITES");
+  bool trace_on = trace && *trace && strcmp(trace, "0") != 0;
+  bool sites_on = sites && *sites;
+  bool opt_in = !fc_env_falsey(hc) &&
+                (fc_env_truthy(hc) || fc_env_truthy(gc) || trace_on || sites_on);
+  if (!opt_in) {
     fc_state = -1;
     return false;
   }
-  const char *trace = getenv("NYTRIX_HEAP_COLLECT_TRACE");
   fc_trace_level = trace ? atoi(trace) : 0;
   const char *minor = getenv("NYTRIX_HEAP_COLLECT_BYTES");
   if (minor && atoll(minor) > 0)
-    fc_minor_threshold = (size_t)atoll(minor);
+    fc_minor_threshold = (size_t)atoll(minor), fc_minor_fixed = true;
   const char *major = getenv("NYTRIX_HEAP_COLLECT_MAJOR_BYTES");
   if (major && atoll(major) > 0)
     fc_major_threshold = (size_t)atoll(major);
@@ -7059,9 +8826,23 @@ static bool fc_start(void) {
   if (pthread_getattr_np(pthread_self(), &attr) == 0) {
     void *stack_addr = NULL;
     size_t stack_size = 0;
-    if (pthread_attr_getstack(&attr, &stack_addr, &stack_size) == 0)
+    if (pthread_attr_getstack(&attr, &stack_addr, &stack_size) == 0) {
       fc_stack_low = (uintptr_t)stack_addr;
+      fc_stack_high = (uintptr_t)stack_addr + stack_size;
+    }
     pthread_attr_destroy(&attr);
+  }
+  const char *sites_env = getenv("NYTRIX_HEAP_SITES");
+  if (sites_env && *sites_env) {
+    fc_sites = (fc_site_t *)calloc(FC_SITE_SLOTS, sizeof(fc_site_t));
+    if (fc_sites) {
+      fc_sites_path = sites_env;
+      atexit(fc_sites_dump);
+      fc_site_map = (fc_site_live_t *)calloc((size_t)1 << FC_SITE_MAP_BITS,
+                                             sizeof(fc_site_live_t));
+      const char *nc = getenv("NYTRIX_HEAP_SITES_NOCOLLECT");
+      fc_sites_nocollect = nc && *nc && strcmp(nc, "0") != 0;
+    }
   }
   fc_state = 1;
   atomic_store_explicit(&g_rt_fc_active, 1, memory_order_release);
@@ -7073,6 +8854,9 @@ static bool fc_start(void) {
  * mode 0: frame boundary; starts recording on the first call and collects
  *         when enough young objects have accumulated.
  * mode 1: collect young objects now.  mode 2: full collection now.
+ * mode 3: start a full collection in the background now (a loading screen:
+ *         the work then runs beside the program instead of stopping it);
+ *         a full collection now when the background path is unavailable.
  * mode 10..15: statistics (collections, full collections, objects freed,
  *         bytes freed, last pause in microseconds, recorded old objects).
  * Returns the bytes freed by this call, or the statistic.
@@ -7093,10 +8877,46 @@ int64_t rt_heap_collect_raw(int64_t mode) {
     return (int64_t)fc_old_n;
   case 16:
     return (int64_t)(fc_stat_max_ns / 1000u);
+  case 17: /* managed bytes allocated since the last collection */
+    return (int64_t)fc_young_bytes;
+  case 18: /* managed bytes that survived and are not yet swept by a full pass */
+    return (int64_t)fc_promoted_bytes;
+  case 19: /* managed-heap high-water mark (young + promoted), bytes */
+    return (int64_t)fc_live_high_water;
+  case 20: { /* resident set size now, KiB (Linux; 0 elsewhere) */
+    long pages = 0, rss = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (!f)
+      return 0;
+    if (fscanf(f, "%ld %ld", &pages, &rss) != 2)
+      rss = 0;
+    fclose(f);
+    return (int64_t)(rss * (sysconf(_SC_PAGESIZE) / 1024));
+  }
+  case 25: { /* shared resident KiB (file-backed and shmem pages, such as
+                driver-mapped GPU buffers); part of case 20 */
+    long pages = 0, rss = 0, shared = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (!f)
+      return 0;
+    if (fscanf(f, "%ld %ld %ld", &pages, &rss, &shared) != 3)
+      shared = 0;
+    fclose(f);
+    return (int64_t)(shared * (sysconf(_SC_PAGESIZE) / 1024));
+  }
+  case 21: /* 1 when the frame collector is active, 0 when disabled/unstarted */
+    return fc_state > 0 ? 1 : 0;
+  case 22: /* managed allocations tracked since start (objects) */
+    return (int64_t)fc_stat_track_n;
+  case 23: /* managed allocations tracked since start (bytes) */
+    return (int64_t)fc_stat_track_bytes;
+  case 24: /* write the NYTRIX_HEAP_SITES table now; 1 when written */
+    fc_sites_dump();
+    return fc_sites ? 1 : 0;
   default:
     break;
   }
-  if (mode < 0 || mode > 2 || fc_state < 0)
+  if (mode < 0 || mode > 3 || fc_state < 0)
     return 0;
   if (fc_state == 0) {
     (void)fc_start();
@@ -7105,19 +8925,61 @@ int64_t rt_heap_collect_raw(int64_t mode) {
   if (!g_rt_fc_tracking || fc_in_collect)
     return 0; /* only the recording thread collects */
   /*
+   * A background cycle already runs: frame calls finish it.
+   */
+  if (mode == 3 && fc_bg_phase != FC_BG_IDLE)
+    return 0;
+  if (fc_bg_phase != FC_BG_IDLE) {
+    ucontext_t bg_regs;
+    getcontext(&bg_regs);
+    if (!fc_bg_step(mode != 0 || fc_young_bytes >= fc_young_limit,
+                    (uintptr_t)&bg_regs) ||
+        mode == 0)
+      return 0;
+  }
+  /*
+   * rt_exit uses _exit (no atexit): keep the site table current on disk.
+   */
+  if (__builtin_expect(fc_sites != NULL, 0) && mode == 0 &&
+      (++fc_sites_frames & 255u) == 0)
+    fc_sites_dump();
+  /*
+   * Keep tracking but never collect: live sites = collector-off leaks.
+   */
+  if (__builtin_expect(fc_sites_nocollect, 0) && mode == 0)
+    return 0;
+  /*
    * What the last collection found unreachable is freed a slice per frame.
    * Until that is done its memory still holds old references, so the next
    * collection waits for it.
+   *
+   * The slice grows with what was allocated meanwhile: a burst of garbage
+   * must not outrun the sweep and make the next collection a large one.
    */
-  if (!fc_sweep(mode == 0 ? UINT64_C(700000) : 0))
+  uint64_t slice = UINT64_C(700000) + (uint64_t)fc_young_n * 12u;
+  if (slice > UINT64_C(4000000))
+    slice = UINT64_C(4000000);
+  if (!fc_sweep(mode == 0 ? slice : 0))
     return 0;
   /*
    * A full collection when enough has been promoted, by bytes or by count:
    * objects that outlive one collection and die later are found only there.
    */
-  bool major = mode == 2 || fc_promoted_bytes >= fc_major_threshold ||
+  bool major = mode >= 2 || fc_promoted_bytes >= fc_major_threshold ||
                fc_old_n >= fc_old_after_major * 2 + 8192;
-  if (mode == 0 && !major && fc_young_bytes < fc_minor_threshold)
+  /*
+   * A collection reads written pages, and a large program writes many of
+   * them whatever it allocates. Let the young part grow with the old one
+   * (48 bytes an object, the size of a short list), so a small program
+   * stays small and a large one collects less often.
+   */
+  size_t minor = fc_minor_threshold;
+  if (!fc_minor_fixed && fc_old_n * 48u > minor) {
+    minor = fc_old_n * 48u;
+    if (minor > (size_t)48 << 20)
+      minor = (size_t)48 << 20;
+  }
+  if (mode == 0 && !major && fc_young_bytes < minor)
     return 0;
   /*
    * Asking the kernel which pages were written costs time for every
@@ -7128,9 +8990,19 @@ int64_t rt_heap_collect_raw(int64_t mode) {
    * past the limit. (The rest of a collection grows with the young objects
    * themselves, so pacing on it would only make each collection larger.)
    */
-  if (mode == 0 && fc_young_bytes < fc_young_limit &&
+  if (mode == 0 && fc_young_bytes < fc_young_limit && fc_bg_pace &&
       fc_now_ns() - fc_last_end_ns < fc_kernel_ns * 40u)
     return 0;
+  if ((mode == 0 || mode == 3) && fc_bg_begin(major))
+    return 0;
+  if (fc_bg_carry_n || fc_bg_carry_lost) {
+    /*
+     * This collection does not read those pages; a full one does.
+     */
+    major = true;
+    fc_bg_carry_n = 0;
+    fc_bg_carry_lost = false;
+  }
   /*
    * Spill callee-saved registers: a reference may live only there.
    */
@@ -7151,6 +9023,7 @@ void rt_fc_track_slow(uintptr_t ptr, uint32_t kind, size_t bytes) {
   (void)kind;
   (void)bytes;
 }
+void rt_fc_site_note_free(uintptr_t key) { (void)key; }
 void rt_fc_thread_enter(void) {}
 void rt_fc_thread_exit(void) {}
 void *rt_fc_block_alloc(size_t bytes) {
@@ -7160,6 +9033,10 @@ void *rt_fc_block_alloc(size_t bytes) {
 void rt_fc_block_free(void *ptr, size_t bytes) {
   (void)bytes;
   rt_oracle_free(ptr);
+}
+bool rt_fc_hold_aligned(void *base) {
+  (void)base;
+  return false;
 }
 bool rt_fc_pool_owns(const void *ptr) {
   (void)ptr;

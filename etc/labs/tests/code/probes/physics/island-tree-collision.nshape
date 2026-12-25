@@ -1,0 +1,85 @@
+shape island-tree-collision {
+  ci optional
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "TREE-COLLISION-OK"
+  source ny <<'NY'
+use core
+use core.math (sqrt,abs)
+use core.math.physics.bvh as tri
+use core.math.physics.collider as collider
+use core.math.physics.trace as trace
+use core.os.render.viewer.engine.world.island as island
+
+fn cell_hash(int x,int z,int salt) f64 {
+   mut int h=((x&0xffffffff)*0x27d4eb2d+(z&0xffffffff)*0x165667b1+salt*0x9e3779b9)&0xffffffff
+   h=h^(h>>15) h=(h*0x5ebca6b+((h&31)<<31))&0xffffffff
+   h=h^(h>>13) h=(h*0x42b2ae35+((h&1)<<31))&0xffffffff
+   h=h^(h>>16)
+   float(h>>8)/16777216.0
+}
+fn mesh_bvh(dict mesh) ptr {
+   def list positions=mesh["positions"],indices=mesh["indices"]
+   def ptr vp=malloc(positions.len*4),ip=malloc(indices.len*4)
+   assert(vp && ip,"collision import allocation")
+   for i in range(positions.len) { store32_f32(vp,float(positions[i]),i*4) }
+   for i in range(indices.len) { store32(ip,int(indices[i]),i*4) }
+   def ptr out=collider.from_parts([{"vptr":vp,"vcnt":positions.len/3,"iptr":ip,"icnt":indices.len,"index_type_u32":true}],12)
+   free(vp) free(ip)
+   assert(out && tri.face_count(out)==indices.len/3,"all authored faces survive the real collider importer")
+   out
+}
+mut list counts=[0,0,0,0,0],chosen=[]
+mut f64 largest=0.0
+for j in range(26) { for i in range(34) {
+   def t=island.tree(i,j)
+   if t.len!=4 { continue }
+   def int species=int(t[3])
+   def list tally=counts
+   tally[species]=int(tally[species])+1
+   assert(float(t[0])>= -172.0 && float(t[0])<180.0 && float(t[1])>= -109.0 && float(t[1])<139.0,"tree root belongs to the fixed dense terrain grid")
+   def mesh=island.trunk(i,j)
+   def list p=mesh["positions"],ix=mesh["indices"]
+   assert(p.len==(species==2 ? 74 : 66)*3 && ix.len==(species==2 ? 144 : 128)*3,"bounded closed trunk topology")
+   def ptr faces=tri.create(ix.len/3)
+   for k in range(0,ix.len,3) {
+      def int a=int(ix[k])*3,b=int(ix[k+1])*3,c=int(ix[k+2])*3
+      assert(tri.add(faces,float(p[a]),float(p[a+1]),float(p[a+2]),float(p[b]),float(p[b+1]),float(p[b+2]),float(p[c]),float(p[c+1]),float(p[c+2])),"no collapsed apex or cap triangles")
+   }
+   tri.destroy(faces)
+   if species==2 {
+      def f64 lx=(cell_hash(i,j,9)-0.5)*0.62*float(t[2]),lz=(cell_hash(i,j,10)-0.5)*0.62*float(t[2])
+      def f64 bend=sqrt(lx*lx+lz*lz)
+      if bend>largest { largest=bend chosen=[i,j,t,lx,lz] }
+   }
+} }
+for count in counts { assert(int(count)>0,"exercise every tree species") }
+assert(chosen.len==5 && largest>2.0,"a strongly curved palm is present")
+def t=chosen[2]
+def f64 x=float(t[0]),z=float(t[1]),tall=float(t[2]),lx=float(chosen[3]),lz=float(chosen[4])
+def stem=island.trunk(int(chosen[0]),int(chosen[1]))
+def list p=stem["positions"]
+;; The bottom-cap centre is the exact sampled terrain foot. The expected
+;; half-height/crown points below use the shader's independent palm formula.
+def f64 foot=float(p[72*3+1]),dx= -lz/largest,dz=lx/largest
+def f64 cx=x+lx*0.6,cy=foot+tall*0.46,cz=z+lz*0.6
+def ptr whole=mesh_bvh(island.mesh()),q=trace.query()
+assert(trace.ray(q,whole,cx-dx,cy,cz-dz,2.0*dx,0.0,2.0*dz),"ray hits the visible bent palm trunk")
+assert(trace.fraction(q)>0.25 && trace.fraction(q)<0.6,"trunk contact is at the rendered curve")
+assert(trace.capsule(q,whole,cx-dx,cy-0.60,cz-dz,2.0*dx,0.0,2.0*dz,0.18,1.42),"character capsule cannot cross the curved trunk")
+assert(!trace.capsule(q,whole,x-dx,cy-0.30,z-dz,2.0*dx,0.0,2.0*dz,0.18,1.42),"free space below the bent crown has no obsolete upright cylinder")
+def f64 topx=x+lx*0.8,topy=foot+tall*0.92,topz=z+lz*0.8
+assert(trace.ray(q,whole,topx,topy+0.7,topz,0.0,-1.2,0.0),"finite palm crown has a cap at its full visible height")
+assert(abs(topy+0.7-1.2*trace.fraction(q)-topy)<0.001,"palm cap height matches the visual trunk")
+def ptr single=mesh_bvh(stem)
+assert(trace.ray(q,single,x,foot-0.7,z,0.0,1.2,0.0),"bottom cap is closed from below")
+assert(abs(foot-0.7+1.2*trace.fraction(q)-foot)<0.001,"bottom cap stays on the terrain foot")
+tri.destroy(single) tri.destroy(whole) free(q)
+print("TREE-COLLISION-OK",counts,"palm",chosen[0],chosen[1],"lean",largest)
+NY
+}

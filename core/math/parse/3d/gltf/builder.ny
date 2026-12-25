@@ -231,29 +231,67 @@ fn primitive(dict ctx,dict geometry) dict {
    def list ix=geometry.get("indices",[])
    def int count=p.len/3
    if count<3 || p.len%3!=0 || n.len!=p.len || ix.len==0 || ix.len%3!=0 { return {} }
-   if (uv.len>0 && uv.len!=2*count) || !_floats(p) || !_floats(n) || !_floats(uv) { return {} }
-   def list lo=[1e38,1e38,1e38]
-   def list hi=[-1e38,-1e38,-1e38]
-   for i in range(count) {
-      mut f64 length2=0.0
-      for axis in range(3) {
-         def int k=3*i+axis
-         def f64 v=float(n[k])
-         length2+=v*v
-         lo[axis]=min(float(lo[axis]),float(p[k]))
-         hi[axis]=max(float(hi[axis]),float(p[k]))
-      }
-      if abs(length2-1.0)>0.0005 { return {} }
-   }
-   for index in ix { if !is_int(index) || index<0 || index>=count { return {} } }
+   if uv.len>0 && uv.len!=2*count { return {} }
    ;; The maximum unsigned integer of the selected type is reserved by glTF.
    def int width=count<=65535 ? 2 : 4
    if _aligned(int(ctx["size"]))+4*(p.len+n.len+uv.len)+width*ix.len>0xffffffff { return {} }
+   ;; Pack and validate positions, bounds, normals and indices in one pass.
+   def bytes pos_b=bytes(p.len*4)
+   def bytes nor_b=bytes(n.len*4)
+   def bytes uv_b=bytes(uv.len*4)
+   def bytes idx_b=bytes(ix.len*width)
+   mut f64 lx=1e38,ly=1e38,lz=1e38
+   mut f64 hx=-1e38,hy=-1e38,hz=-1e38
+   mut int i=0
+   while i<count {
+      def int k=i*3
+      def any p0=p[k],p1=p[k+1],p2=p[k+2]
+      if !(is_float(p0) || is_int(p0)) || !(is_float(p1) || is_int(p1)) || !(is_float(p2) || is_int(p2)) { return {} }
+      def f64 x=float(p0),y=float(p1),z=float(p2)
+      if !(abs(x)<=3.4028234e38) || !(abs(y)<=3.4028234e38) || !(abs(z)<=3.4028234e38) { return {} }
+      if x<lx { lx=x }
+      if y<ly { ly=y }
+      if z<lz { lz=z }
+      if x>hx { hx=x }
+      if y>hy { hy=y }
+      if z>hz { hz=z }
+      def int o=k*4
+      store32_f32(pos_b,x,o) store32_f32(pos_b,y,o+4) store32_f32(pos_b,z,o+8)
+      def any n0=n[k],n1=n[k+1],n2=n[k+2]
+      if !(is_float(n0) || is_int(n0)) || !(is_float(n1) || is_int(n1)) || !(is_float(n2) || is_int(n2)) { return {} }
+      def f64 nx=float(n0),ny=float(n1),nz=float(n2)
+      if !(abs(nx)<=3.4028234e38) || !(abs(ny)<=3.4028234e38) || !(abs(nz)<=3.4028234e38) { return {} }
+      def f64 length2=nx*nx+ny*ny+nz*nz
+      if abs(length2-1.0)>0.0005 { return {} }
+      store32_f32(nor_b,nx,o) store32_f32(nor_b,ny,o+4) store32_f32(nor_b,nz,o+8)
+      i+=1
+   }
+   mut int j=0
+   while j<uv.len {
+      def any v=uv[j]
+      if !(is_float(v) || is_int(v)) { return {} }
+      def f64 fv=float(v)
+      if !(abs(fv)<=3.4028234e38) { return {} }
+      store32_f32(uv_b,fv,j*4)
+      j+=1
+   }
+   j=0
+   while j<ix.len {
+      def any raw=ix[j]
+      if !is_int(raw) { return {} }
+      def int v=int(raw)
+      if v<0 || v>=count { return {} }
+      def int o=j*width
+      store8(idx_b,v&255,o)
+      store8(idx_b,(v>>8)&255,o+1)
+      if width==4 { store8(idx_b,(v>>16)&255,o+2) store8(idx_b,(v>>24)&255,o+3) }
+      j+=1
+   }
    def dict attrs={}
    def dict vertex={"target":34962}
-   attrs["POSITION"]=add_accessor(ctx,pack_f32(p),5126,"VEC3",count,{"min":lo,"max":hi},vertex)
-   attrs["NORMAL"]=add_accessor(ctx,pack_f32(n),5126,"VEC3",count,{},vertex)
-   if uv.len>0 { attrs["TEXCOORD_0"]=add_accessor(ctx,pack_f32(uv),5126,"VEC2",count,{},vertex) }
-   def int indices=add_accessor(ctx,pack_uint(ix,width),width==2 ? 5123 : 5125,"SCALAR",ix.len,{},{"target":34963})
+   attrs["POSITION"]=add_accessor(ctx,pos_b,5126,"VEC3",count,{"min":[lx,ly,lz],"max":[hx,hy,hz]},vertex)
+   attrs["NORMAL"]=add_accessor(ctx,nor_b,5126,"VEC3",count,{},vertex)
+   if uv.len>0 { attrs["TEXCOORD_0"]=add_accessor(ctx,uv_b,5126,"VEC2",count,{},vertex) }
+   def int indices=add_accessor(ctx,idx_b,width==2 ? 5123 : 5125,"SCALAR",ix.len,{},{"target":34963})
    {"attributes":attrs,"indices":indices}
 }

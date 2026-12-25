@@ -44,7 +44,7 @@ interactive execution, and [Browser](browser.md) for browser capabilities.
 
 | Area | Current boundary | Reference |
 | --- | --- | --- |
-| Memory safety checks | `--heap=safe` checks Nytrix-managed raw allocations. LLVM routes also support emitted-code ASan, UBSan, MSan, and TSan lanes. Static ownership checking remains opt-in and covers documented local shapes; these checks do not prove safety of every FFI buffer, alias graph, or control-flow path. | [Safety](safety.md), [Ownership](ownership.md) |
+| Memory safety checks | `--heap=safe` checks Nytrix-managed raw allocations. LLVM routes also support emitted-code ASan, UBSan, MSan, and TSan lanes. Static ownership checking remains opt-in and covers documented local shapes; these checks do not prove safety of every FFI buffer, alias graph, or control-flow path. | [Safety](safety.md), [Ownership](safety.md#ownership) |
 | Types, traits, and overloads | Shared semantic checks precede backend selection; lowering still has target- and shape-specific limits. | [Types](../spec/types.md), [Traits](../spec/traits.md) |
 | Refinements and proofs | A bounded calculus; false and unknown proof obligations are not evidence. | [Types](../spec/types.md#proof-and-refinement-types), [Proofs](proofs.md) |
 | Dependent types and indexed data | Value-indexed `Fin`, dependent parameters and returns with call-site substitution, Sigma pairs, GADT evidence, first-class `Type` values, type-level functions, and runtime-index checks are implemented within the spec's boundaries. | [Dependent types](../spec/dependent.md), [Types](../spec/types.md#proof-and-refinement-types) |

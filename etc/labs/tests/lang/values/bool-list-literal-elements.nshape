@@ -1,0 +1,76 @@
+shape bool_list_literal_elements {
+  family "runtime/values"
+  generator "regression"
+  features ["ny", "for", "list", "bool", "nil", "abi", "boxing"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-only; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_stdout "BOOL-LIST-LITERAL-OK"
+  source ny <<'NY'
+use core
+
+;; Bool literals are interned as tagged words (false=2, true=8) in 24-byte
+;; descriptor slots. Iterating, indexing with a variable, and appending the
+;; elements used to read them as raw ints: `for x in [false,true]` printed
+;; 2 and 8 and `if x` was true for both; `lit[i]` read slot padding.
+
+fn truthy(v) { return v ? 1 : 0 }
+
+fn check(n) {
+  mut hits = 0
+  mut seen = ""
+  for x in [false, true] {
+    if x { hits += 1 }
+    seen = seen + to_str(x) + ","
+  }
+  assert(hits == 1, "for-in over a bool literal tests each element")
+  assert(seen == "false,true,", "for-in over a bool literal prints bools")
+
+  def flags = [true, false, false, true]
+  mut on = 0
+  for f in flags { if f { on += 1 } }
+  assert(on == 2, "for-in over a def bool literal")
+
+  mut i = 0
+  mut idx_on = 0
+  while i < n {
+    if flags[i] { idx_on += 1 }
+    i += 1
+  }
+  assert(idx_on == 2, "variable index into a bool literal")
+  assert(to_str(flags[n - 1]) == "true", "variable index keeps the bool value")
+
+  mut nils = 0
+  for v in [nil, nil] { if v == nil { nils += 1 } }
+  assert(nils == 2, "for-in over a nil literal")
+
+  mut calls = 0
+  for x in [false, true] { calls += truthy(x) }
+  assert(calls == 1, "loop bool passed to an untyped parameter")
+
+  mut list q = []
+  for x in [false, true] { q = q.append(x) }
+  mut b = 1 > n
+  q = q.append(b)
+  mut c = true
+  q = q.append(c)
+  def d = n > 5
+  q = q.append(d)
+  assert(to_str(q) == "[false, true, false, true, false]", "bool appends stay bools")
+
+  ;; nil is a tag-0 zero in a descriptor slot; it used to print as 0.
+  assert(to_str([nil, 1]) == "[nil, 1]", "nil literal element prints nil")
+  assert(to_str([0, 1]) == "[0, 1]", "zero stays an integer")
+  def holes = [nil, 5]
+  assert(holes[n - 4] == nil && holes[n - 3] == 5, "variable index over a nil literal")
+  mut list r = []
+  r = r.append(0)
+  r = r.append(nil)
+  r = r.append("x")
+  assert(to_str(r) == "[0, nil, \"x\"]", "appended nil stays nil")
+}
+
+check(4)
+print("BOOL-LIST-LITERAL-OK")
+NY
+}

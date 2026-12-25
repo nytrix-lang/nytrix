@@ -3,10 +3,11 @@
 ;; References:
 ;; - core.os.render.viewer.assets.viewer
 ;; - core.os.render.viewer.scene
-module core.os.render.viewer.engine.world.env(load_skybox, build_generated_textures, prefetch_skybox_image)
+module core.os.render.viewer.engine.world.env(load_atmosphere_probe,load_skybox, build_generated_textures, prefetch_skybox_image,lunar_albedo_texture,release_lunar_albedo)
 use core
 use core.str as str
 use core.os.fs as osfs
+use core.os.path as path
 use core.os.render.viewer.assets.viewer as ui_assets
 use core.os.render.viewer.diagnostics.dump as ui_profile
 use core.os.render
@@ -14,6 +15,8 @@ use core.os.render.viewer.scene as render_scene
 use core.os.render.viewer.term as terminal
 use core.os.render.viewer.engine.state
 use core.math.parse.img as img
+use core.os.render.viewer.environment.weather as weather
+use core.os.render.viewer.engine.game as game
 use core.math.parse.img.exr as exr
 
 fn _reset_skybox_texture_resources() {
@@ -115,10 +118,11 @@ mut any _sky_prefetch_path = ""
 mut any _sky_prefetch_img = nil
 
 fn prefetch_skybox_image(any source="") bool {
-   "Decodes the default(or `source`) EXR sky for a later upload; safe on a worker thread."
+   "Decodes an explicitly selected EXR sky for a later upload; safe on a worker thread."
    if skybox_tex_id >= 0 || is_dict(_sky_prefetch_img) { return true }
    def source_arg = ui_assets.skybox_source_arg(source)
-   if ui_assets.skybox_source_is_off(source_arg) || ui_assets.skybox_source_is_generated(source_arg) { return false }
+   if ui_assets.skybox_source_is_off(source_arg) || ui_assets.skybox_source_is_generated(source_arg) ||
+   ui_assets.skybox_source_is_default_asset(source_arg) { return false }
    def path = ui_assets.skybox_resolve_source_path(source_arg)
    if !str.endswith(str.lower(path), ".exr") || !osfs.is_file(path) { return false }
    if texture_hdr_cache_ready(path, true, 1, 10497, 33071) { return true }
@@ -138,6 +142,13 @@ fn _take_prefetched_skybox_image(str path) any {
    if same { return im }
    img.free(im)
    nil
+}
+
+fn _discard_prefetched_skybox_image() {
+   def im = _sky_prefetch_img
+   _sky_prefetch_img = nil
+   _sky_prefetch_path = ""
+   if is_dict(im) { img.free(im) }
 }
 
 fn _load_skybox_source_tex(path, verbose) {
@@ -270,6 +281,7 @@ fn load_skybox(visible=true, source="") {
    def verbose = ui_profile.env_truthy_cached("NY_UI_STARTUP_TRACE")
    def source_arg = ui_assets.skybox_source_arg(source)
    if ui_assets.skybox_source_is_off(source_arg) {
+      _discard_prefetched_skybox_image()
       _reset_skybox_resources()
       skybox_enabled = false
       ui_profile.set_bool("NY_UI_PROOF_SKYBOX", false)
@@ -279,7 +291,10 @@ fn load_skybox(visible=true, source="") {
    if visible && source_arg.len > 0 {
       ui_profile.set_bool("NY_UI_PROOF_SKYBOX", true)
    }
-   if ui_assets.skybox_source_is_generated(source_arg) {
+   ;; An empty source and the legacy default-asset aliases use the generated
+   ;; environment. External image skies are loaded only by an explicit path.
+   if ui_assets.skybox_source_is_generated(source_arg) || ui_assets.skybox_source_is_default_asset(source_arg) {
+      _discard_prefetched_skybox_image()
       _reset_skybox_resources()
       def ok = _load_fast_generated_skybox(visible)
       if verbose { terminal.log(ok ? "skybox generated: tex=" + to_str(skybox_tex_id) : "skybox generated failed") }
@@ -309,6 +324,44 @@ fn load_skybox(visible=true, source="") {
       }
    }
    false
+}
+
+fn _load_cloud_noise() {
+   if weather.noise_texture()>=0 { return }
+   def im=img.load(path.resolve_repo_asset("etc/assets/images/clouds.png"))
+   if !im || !is_dict(im) { return }
+   weather.use_noise(render_scene.upload_generated_texture(im,37,1,10497,10497,false))
+   img.free(im)
+}
+
+mut int _lunar_albedo_tex= -1
+
+fn lunar_albedo_texture() int { _lunar_albedo_tex>0 ? _lunar_albedo_tex : -1 }
+
+fn release_lunar_albedo() {
+   if _lunar_albedo_tex>0 { texture_destroy(_lunar_albedo_tex) }
+   _lunar_albedo_tex= -1
+}
+
+fn _load_lunar_albedo() {
+   if _lunar_albedo_tex>=0 || get_active_backend()!=BACKEND_VK { return }
+   ;; Load before the frame starts. This is linear scalar data with clamped,
+   ;; filtered mipmaps; its lifetime belongs to the engine environment.
+   _lunar_albedo_tex=texture_load_ex(path.resolve_repo_asset("etc/assets/images/moon.png"),37,true,false,1,33071,33071,false)
+}
+
+fn load_atmosphere_probe() bool {
+   "Provide indirect light for the procedural sky without an external image."
+   game.backdrop_prepare()
+   _load_cloud_noise()
+   _load_lunar_albedo()
+   def im=generate_env_image(4,128,64)
+   if !im || !is_dict(im) { return false }
+   def tex=render_scene.upload_generated_texture(im)
+   img.free(im)
+   if tex<0 { return false }
+   _reset_skybox_texture_resources()
+   _install_skybox_tex(tex,false)
 }
 
 fn _load_fast_generated_skybox(visible=true) {

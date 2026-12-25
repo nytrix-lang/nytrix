@@ -1,0 +1,57 @@
+shape sim_gallery {
+  family "runtime-ui"
+  generator "embedded"
+  features [exhibits]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "SIM-GALLERY-OK"
+  source ny <<'NY'
+;; The simulation gallery: the active ragdoll stands on its own muscles,
+;; falls to a hard shove and gets back up; the physics blade swings into
+;; the bag and moves it; the fighters and stands draw; the SDF morph's
+;; field is a closed surface that polygonizes and changes with time.
+use core
+use core.os.render.viewer.engine.world.gallery as gallery
+use core.os.render.viewer.engine.world.blobs as blobs
+
+def dict d={}
+def dict state={}
+;; The walker stands in the south room, out of the way.
+def dict b={"x":10.0,"y":-12.4,"z":33.0,"vx":0.0,"vz":0.0}
+def list eye=[10.0,-10.8,33.0]
+def list ahead=[0.0,0.0,-1.0]
+for i in range(180) { gallery.update(state,d,b,eye,ahead,1.0/60.0) }
+def g=d["gallery"]
+assert(int(g["mode"])==0,"standing after 3 s")
+assert(int(g["falls"])==0,"it does not fall on its own")
+;; A small push: it stays up (a recovery step at most).
+gallery.hit(d,int(g["figure"][1]),[0.0,0.0,1.0],12.0)
+for i in range(120) { gallery.update(state,d,b,eye,ahead,1.0/60.0) }
+assert(int(g["falls"])==0,"a small push is taken on the feet")
+;; A hard shove knocks it down.
+gallery.hit(d,int(g["figure"][1]),[0.0,0.0,1.0],140.0)
+mut bool down=false
+mut bool rose=false
+for i in range(900) {
+   gallery.update(state,d,b,eye,ahead,1.0/60.0)
+   if int(g["mode"])>=1 { down=true }
+   if down && int(g["mode"])==0 { rose=true }
+}
+assert(down,"a hard shove knocks it down")
+assert(rose,"and it gets back up")
+assert(int(g["hits"])>0,"the blade hits the bag")
+assert(gallery.parts(d).len>=8,"stands draw")
+;; SDF morph: inside at the core, outside at the cube's edge, a surface
+;; of some thousands of faces, and the paint blends between balls.
+assert(float(blobs.field(0.0,0.0,0.0,0.0)[0])<0.0,"the core is inside")
+assert(float(blobs.field(0.64,0.64,0.64,0.0)[0])>0.0,"the corner is outside")
+blobs.draw(0.0,0.0,0.0,0.0)
+def int t0=blobs.triangles_last()
+blobs.draw(0.0,0.0,0.0,4.0)
+def int t1=blobs.triangles_last()
+assert(t0>1000 && t1>1000,"the field polygonizes")
+assert(t0!=t1,"and morphs with time")
+print("SIM-GALLERY-OK","falls",g["falls"],"bag hits",g["hits"],"sdf faces",t0,t1)
+NY
+}

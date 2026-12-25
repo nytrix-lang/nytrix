@@ -96,7 +96,7 @@ fn rsa_pkcs1_v15_verify(any msg, any sig, any e, any n, str algo="sha256") bool 
    if algo != "sha256" && algo != "sha384" { return false }
    ;; Keep large bigint arguments boxed across this call boundary.
    if !(is_int(sig) || is_bigint(sig) || is_list(sig) || is_bytes(sig)) ||
-      !(is_int(e) || is_bigint(e)) || !(is_int(n) || is_bigint(n)) { return false }
+   !(is_int(e) || is_bigint(e)) || !(is_int(n) || is_bigint(n)) { return false }
    def nn = Z(n)
    def ee = Z(e)
    if bit_length(nn) < 2048 || ee < Z(65537) || ee > Z(4294967295) || (ee & Z(1)) == Z(0) { return false }

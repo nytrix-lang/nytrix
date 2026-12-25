@@ -1,0 +1,41 @@
+shape int_dynamic_text {
+  family "runtime/values"
+  generator "regression"
+  features ["ny", "test", "runtime", "conversion"]
+  flags_matrix "--native --run; --native-only; --native-only -O0; --native-backend=llvm --jit --jit-engine=orc"
+  template ny-test-case
+  expect compile_and_run
+  expect_stdout "INT_DYNAMIC_TEXT_OK"
+  source ny <<'NY'
+use core
+use core.os as os
+
+;; `int(x)` parses text where the expression mixes in text: a `??` or
+;; ternary with a string arm (`int(os.env("N") ?? "6000")` used to return the
+;; env string's address). A string held in a plain `any` keeps the old
+;; meaning, its word: byte buffers are strings and `int(buf)` takes their
+;; address on purpose.
+fn id_any(any v) any { v }
+
+def missing = os.env("NYTRIX_INT_DYNAMIC_TEXT_UNSET")
+assert(int(missing ?? "6000") == 6000, "?? fallback text parses")
+assert(int(id_any("-42") ?? "0") == -42, "present any text beside a text fallback parses")
+assert(int(id_any("abc") ?? "0") == 0, "non-numeric text is 0")
+assert(int(id_any(7) ?? "0") == 7, "int beside a text fallback is unchanged")
+assert(int(id_any(-1)) == -1, "any-held -1 is unchanged")
+assert(int(id_any(2.9)) == 2, "any-held float truncates")
+def any buf = "abcdefgh-not-a-number"
+assert(int(id_any(buf)) != 0, "a buffer in plain any keeps its address")
+def pick = missing == nil
+assert(int(pick ? "12" : id_any("34")) == 12, "statically-str ternary arm parses")
+assert(int(pick ? id_any("34") : "12") == 34, "dynamic ternary arm parses")
+mut total = 0
+mut i = 0
+while i < 1000 {
+   total += int(id_any(i))
+   i += 1
+}
+assert(total == 499500, "dynamic ints in a loop are unchanged")
+print("INT_DYNAMIC_TEXT_OK")
+NY
+}

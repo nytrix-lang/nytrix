@@ -2185,6 +2185,51 @@ static int ny_wants_blank_before(enum NyTopKind prev, enum NyTopKind cur) {
   return 0;
 }
 
+/*
+ * Triple-quoted strings hold other languages (GLSL, WGSL, HTML) whose text
+ * must survive formatting byte for byte. Scans `line` (a line of Ny source,
+ * starting inside a triple string when `in_triple`) and returns whether it
+ * ends inside one. When it opens one it does not close, `*open_at` is the
+ * offset of that opening quote run; otherwise SIZE_MAX.
+ */
+static int ny_fmt_triple_scan(const char *line, int in_triple,
+                              size_t *open_at) {
+  *open_at = SIZE_MAX;
+  int quote = 0;
+  for (size_t i = 0; line[i]; ++i) {
+    if (in_triple) {
+      if (line[i] == '\\' && line[i + 1]) {
+        ++i;
+        continue;
+      }
+      if (strncmp(line + i, "\"\"\"", 3) == 0) {
+        in_triple = 0;
+        *open_at = SIZE_MAX;
+        i += 2;
+      }
+      continue;
+    }
+    if (quote) {
+      if (line[i] == '\\' && line[i + 1])
+        ++i;
+      else if (line[i] == quote)
+        quote = 0;
+      continue;
+    }
+    if (line[i] == ';' && line[i + 1] == ';')
+      break; /* comment */
+    if (strncmp(line + i, "\"\"\"", 3) == 0) {
+      in_triple = 1;
+      *open_at = i;
+      i += 2;
+      continue;
+    }
+    if (line[i] == '"' || line[i] == '\'')
+      quote = line[i];
+  }
+  return in_triple;
+}
+
 static char *format_ny_text(const char *in) {
   char *norm = NULL;
   normalize_line_endings(in, &norm);
@@ -2206,9 +2251,41 @@ static char *format_ny_text(const char *in) {
 
   char *code = NULL, *comment = NULL, *code_stripped = NULL, *merged = NULL;
   size_t line_cap = 0;
-  char *save = NULL;
-  for (char *ln = strtok_r(work, "\n", &save); ln;
-       ln = strtok_r(NULL, "\n", &save)) {
+  int in_triple = 0;
+  char *next_line = NULL;
+  for (char *ln = work; ln; ln = next_line) {
+    next_line = strchr(ln, '\n');
+    if (next_line) {
+      *next_line++ = '\0';
+      if (!*next_line)
+        next_line = NULL;
+    }
+    /* Inside a triple-quoted string: the text is not Ny, keep it as is
+     * (blank lines too) and only follow where the string ends. */
+    if (in_triple) {
+      size_t ignored = SIZE_MAX;
+      in_triple = ny_fmt_triple_scan(ln, 1, &ignored);
+      buf_append_str(&out, &out_len, &out_cap, ln);
+      buf_append_char(&out, &out_len, &out_cap, '\n');
+      wrote_any = 1;
+      pending_blank = 0;
+      continue;
+    }
+    /* A line that opens a triple string it does not close: format the code
+     * before the quotes, then append the string's first line untouched. */
+    char *triple_tail = NULL;
+    {
+      size_t open_at = SIZE_MAX;
+      if (ny_fmt_triple_scan(ln, 0, &open_at) && open_at != SIZE_MAX) {
+        in_triple = 1;
+        triple_tail = strdup(ln + open_at);
+        if (!triple_tail)
+          abort();
+        ln[open_at] = '\0';
+      }
+    }
+    if (!*ln && !triple_tail)
+      continue; /* blank code lines: spacing comes from the layout rules */
     int cidx = split_comment_index(ln);
     {
       /*
@@ -2257,6 +2334,17 @@ static char *format_ny_text(const char *in) {
     trim_trailing_ws(merged);
 
     int blank = (merged[0] == '\0');
+    if (blank && triple_tail) {
+      /* The line is only the opening quotes (a continued expression). */
+      for (int j = 0; j < indent; j++)
+        buf_append_str(&out, &out_len, &out_cap, "   ");
+      buf_append_str(&out, &out_len, &out_cap, triple_tail);
+      buf_append_char(&out, &out_len, &out_cap, '\n');
+      free(triple_tail);
+      wrote_any = 1;
+      pending_blank = 0;
+      continue;
+    }
     if (blank) {
       if (wrote_any)
         pending_blank = 1;
@@ -2286,12 +2374,20 @@ static char *format_ny_text(const char *in) {
       for (int j = 0; j < eff; j++)
         buf_append_str(&out, &out_len, &out_cap, "   ");
       buf_append_str(&out, &out_len, &out_cap, logical.items[i]);
+      if (triple_tail && i + 1 == logical.len) {
+        /* Keep `= """` spelled as written before the string body. */
+        if (out_len && out[out_len - 1] != ' ' && triple_tail[0] == '"' &&
+            ln[0] && ln[strlen(ln) - 1] == ' ')
+          buf_append_char(&out, &out_len, &out_cap, ' ');
+        buf_append_str(&out, &out_len, &out_cap, triple_tail);
+      }
       buf_append_char(&out, &out_len, &out_cap, '\n');
       if (cur_top != NY_TOP_OTHER)
         prev_top = cur_top;
       wrote_any = 1;
     }
     sv_free(&logical);
+    free(triple_tail);
     indent += delta;
     if (indent < 0)
       indent = 0;

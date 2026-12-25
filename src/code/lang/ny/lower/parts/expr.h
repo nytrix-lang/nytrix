@@ -11,6 +11,10 @@ static int nyr_emit_raw_const_value(nyr_builder_t *b, int64_t value) {
 
 static bool ny_native_target_platform_ident(const ny_options *opt,
                                             const char *name, bool *out);
+static bool nyr_fn_accepts_arity(const stmt_t *fn, size_t argc);
+static const stmt_t *nyr_find_ufcs_method_for_arity(nyr_builder_t *b,
+                                                    const char *method,
+                                                    size_t argc);
 
 static bool nyr_negative_literal_i64(const expr_t *e, int64_t *out) {
   if (!e)
@@ -2112,6 +2116,28 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
               element->semantic.rep == NY_SEM_REP_RAW_INT) &&
             !nyr_expr_is_raw_int(element))
           all_raw_i64 = false;
+        /* So does an element read from a list without an int element type:
+         * `def list b=[26.5,-0.3]` then `[b[0],b[1]]` built an 8-byte list
+         * through rt_any_to_i64 and gave [26, 0]. Only a `list<int>` target
+         * (or a checker-resolved raw int) proves the read is an integer. */
+        if (element->kind == NY_E_INDEX &&
+            !(element->semantic.resolved &&
+              element->semantic.rep == NY_SEM_REP_RAW_INT) &&
+            !nyr_expr_is_raw_int(element)) {
+          bool int_list = false;
+          const expr_t *target = element->as.index.target;
+          if (target && target->kind == NY_E_IDENT && target->as.ident.name) {
+            const nyr_local_t *tl =
+                nyr_find_local_nearest(b, target->as.ident.name);
+            const char *tn = tl ? tl->type_name : NULL;
+            const char *lt = tn ? strchr(tn, '<') : NULL;
+            int_list = tl && tl->is_list && !tl->is_any && lt &&
+                       strncmp(lt + 1, "int", 3) == 0 &&
+                       (lt[4] == '>' || isspace((unsigned char)lt[4]));
+          }
+          if (!int_list)
+            all_raw_i64 = false;
+        }
         /* Comparison results lower as raw 0/1.  Stored raw, a boxed read
          * classifies `true` as tagged integer 0 (it printed 0 and was falsy
          * after leaving the list), so bool elements need the descriptor
@@ -2517,7 +2543,14 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
         free(values);
         return -1;
       }
-      if (el->as.literal.kind == NY_LIT_INT) {
+      if (!negate && el->as.literal.kind == NY_LIT_INT &&
+          el->tok.kind == NY_T_NIL) {
+        /* nil is a tag-0 zero word in a descriptor slot (what
+         * rt_tbuf_get_any reads as nil); as a tag-3 int it printed 0. */
+        values[i].value = 0;
+        values[i].tag = 0;
+        saw_bool_word = true;
+      } else if (el->as.literal.kind == NY_LIT_INT) {
         if (string_elements) {
           nyr_fail(b,
                    "native NYIR lower: heterogeneous constant list "
@@ -2610,6 +2643,11 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
       return -1;
     if (count <= INT64_MAX / stride)
       nyr_record_alloc_fact(b, addr, (int64_t)(count * stride));
+    /* Preserve the storage proof even when a module constant is expanded at
+     * its use site and has no typed local binding. */
+    if (stride == 8 && saw_int_word &&
+        !nyr_record_fact(b, addr, NYR_FACT_RAW_INT_BUFFER, 1))
+      return -1;
     return e->kind == NY_E_TUPLE
                ? nyr_emit_runtime_call(b, "__list_as_tuple", addr, -1, -1, 1, 0)
                : addr;
@@ -2745,7 +2783,10 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
          nyr_expr_is_dyn_list(b, e->as.index.target->as.index.target) ||
          nyr_expr_is_any(b, e->as.index.target->as.index.target)) &&
         e->as.index.start && !e->as.index.stop && !e->as.index.step) {
-      int inner = nyr_lower_expr(b, e->as.index.target);
+      /* The enclosing scalar consumer does not describe the receiver.
+       * Keep an inner list/get result in its container ABI until the final
+       * indexed element is selected, even inside f64 arithmetic. */
+      int inner = nyr_lower_integer_expr(b, e->as.index.target);
       int index = nyr_lower_int_value(b, e->as.index.start);
       if (inner < 0 || index < 0)
         return -1;
@@ -2938,7 +2979,10 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
         !nyr_expr_is_list(b, e->as.index.target)) {
       dynamic_elements = true;
     }
-    int base = nyr_lower_expr(b, e->as.index.target);
+    /* A receiver is a container word, not the floating-point result of this
+     * access. The context-free helper preserves its native/tagged carrier;
+     * it does not convert it to an integer. */
+    int base = nyr_lower_integer_expr(b, e->as.index.target);
     int idx = nyr_lower_int_value(b, e->as.index.start);
     if (base < 0 || idx < 0)
       return -1;
@@ -3263,6 +3307,15 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
                                  local_list_literal->kind == NY_E_TUPLE)) {
         for (size_t i = 0; i < local_list_literal->as.list_like.len; ++i) {
           const expr_t *element = local_list_literal->as.list_like.data[i];
+          /* Bool and nil literal elements are stored in 24-byte tagged
+           * descriptor slots; a fixed elem-8 load read the slot padding
+           * (`[false,true][i]` gave 2 then 0). */
+          if (element && ((element->kind == NY_E_LITERAL &&
+                           element->tok.kind == NY_T_NIL) ||
+                          nyr_expr_is_bool(b, element))) {
+            typed_descriptor_target = true;
+            break;
+          }
           const char *constructor =
               element && element->kind == NY_E_CALL
                   ? ny_native_call_leaf(element)
@@ -3625,7 +3678,8 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
         return nyr_emit_runtime_call(b, "rt_tbuf_index_f64", base, idx, -1, 2,
                                      NYIR_SCALAR_F64);
       bool raw_int_element =
-          typed_int_target && !typed_descriptor_target && !dynamic_elements;
+          (typed_int_target && !typed_descriptor_target && !dynamic_elements) ||
+          nyr_peek_fact(b, base, NYR_FACT_RAW_INT_BUFFER) > 0;
       int value =
           nyr_emit_runtime_call(b, "rt_tbuf_index_read_raw", base, idx, -1, 2,
                                 raw_int_element ? NYIR_SCALAR_I64_RAW : 0);
@@ -4355,6 +4409,8 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
            nyr_expr_is_list(b, append_value) ||
            nyr_expr_is_bytes(b, append_value) || append_value_is_async ||
            nyr_expr_is_bool(b, append_value) ||
+           (append_value && append_value->kind == NY_E_LITERAL &&
+            append_value->tok.kind == NY_T_NIL) ||
            (append_local && append_local->is_dyn_list)) &&
                   !nyr_expr_is_raw_dynamic_read(b, append_value)
               ? "rt_tbuf_append_tagged"
@@ -4390,7 +4446,13 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
         if (is_bool_val) {
           value = nyr_box_bool(b, value);
         } else {
-          if (append_value_is_raw_integer) {
+          /* A value already in the tagged ABI (a loop binding over a
+           * descriptor literal, an any read) must not be tagged twice. */
+          bool already_tagged =
+              (append_value_local && append_value_local->is_any &&
+               append_value_local->semantic_rep == NY_SEM_REP_TAGGED_DYNAMIC) ||
+              nyr_value_scalar_class(b, value) == NYIR_SCALAR_I64_TAGGED;
+          if (append_value_is_raw_integer && !already_tagged) {
             value = nyr_emit_runtime_call(b, "rt_tag", value, -1, -1, 1, 0);
           } else if (nyr_expr_is_f64(b, append_value) ||
                      nyr_expr_is_f32(b, append_value)) {
@@ -5453,11 +5515,13 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
       call.as.call.args = e->as.memcall.args;
       return nyr_lower_expr(b, &call);
     }
-    const stmt_t *method_fn = nyr_find_user_function(b, e->as.memcall.name);
+    const stmt_t *method_fn = nyr_find_ufcs_method_for_arity(
+        b, e->as.memcall.name, e->as.memcall.args.len + 1);
     const stmt_t *target_callee = e->semantic.canonical_callee_stmt;
     if (!target_callee && e->semantic.canonical_callee)
       target_callee = nyr_find_user_function(b, e->semantic.canonical_callee);
-    if (!target_callee)
+    if (!target_callee ||
+        !nyr_fn_accepts_arity(target_callee, e->as.memcall.args.len + 1))
       target_callee = method_fn;
     if (target_callee) {
       call_arg_t args[NYIR_CALL_MAX_ARGS] = {{.val = e->as.memcall.target}};
@@ -5748,6 +5812,14 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
             return nyr_emit_runtime_call(b, "rt_load32_f64", target, offset, -1,
                                          2, NYIR_SCALAR_F64);
           if (field_size <= 4) {
+            if (!ny_env_enabled("NYTRIX_NO_RAW_SIZED_MEM")) {
+              int raw_addr = nyr_raw_byte_address(b, target, offset);
+              unsigned mem_flag = field_size == 1   ? NYIR_INST_F_MEM_BYTE
+                                  : field_size == 2 ? NYIR_INST_F_MEM_U16
+                                                    : NYIR_INST_F_MEM_I32;
+              return raw_addr < 0 ? -1
+                                  : nyr_emit_sized_load(b, raw_addr, mem_flag);
+            }
             int loaded =
                 nyr_emit_runtime_call(b,
                                       field_size == 1   ? "rt_load8_idx"
@@ -6134,7 +6206,10 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
      * or bool result. Record that result representation at closure creation;
      * later argument markers preserve these flags. */
     const char *result_marker = NULL;
-    if (lambda->fn && lambda->fn->kind == NY_S_FUNC) {
+    /* A defer body's result is discarded and the runtime calls it as a raw
+     * f(env); registration frees the closure object right away, so it must
+     * not enter the closure ABI side table. */
+    if (lambda->fn && lambda->fn->kind == NY_S_FUNC && !lambda->defer_body) {
       int result_kind = nyr_fn_result_kind(b, lambda->fn);
       bool callback_params_raw = true;
       bool callback_params_fnptr_only = lambda->fn->as.fn.params.len > 0;
@@ -6212,6 +6287,17 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
                           : nyr_emit_runtime_call(b, "rt_malloc", count, -1, -1,
                                                   1, 0);
       if (env < 0)
+        return -1;
+      /* Tag the capture block so the frame collector traces its slots and
+       * reclaims it together with the closure instead of leaking both. */
+      int env_tag_off = nyr_emit_const(b, -8);
+      int env_tag_addr = env_tag_off < 0
+                             ? -1
+                             : nyr_emit_add_i64(b, env, env_tag_off);
+      int env_tag = env_tag_addr < 0 ? -1
+                                     : nyr_emit_const(b, TAG_CLOSURE_ENV);
+      if (env_tag_addr < 0 || env_tag < 0 ||
+          !nyr_emit_store_i64(b, env_tag_addr, env_tag))
         return -1;
       for (size_t i = 0; i < lambda->capture_count; ++i) {
         nyr_local_t *outer = nyr_find_local(b, lambda->capture_names[i]);
@@ -6395,6 +6481,68 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
                b->current_fn_name ? b->current_fn_name : "<unknown>"),
            -1;
   }
+}
+
+static bool nyr_fn_accepts_arity(const stmt_t *fn, size_t argc) {
+  if (!fn || fn->kind != NY_S_FUNC)
+    return false;
+  size_t total = fn->as.fn.params.len;
+  size_t req = 0;
+  for (size_t i = 0; i < total; ++i) {
+    if (!fn->as.fn.params.data[i].def)
+      req++;
+  }
+  if (argc < req)
+    return false;
+  if (fn->as.fn.is_variadic)
+    return true;
+  return argc <= total;
+}
+
+static const stmt_t *nyr_find_ufcs_method_for_arity(nyr_builder_t *b,
+                                                    const char *method,
+                                                    size_t argc) {
+  if (!b || !method || !method[0])
+    return NULL;
+  const stmt_t *direct = nyr_find_user_function(b, method);
+  if (direct && nyr_fn_accepts_arity(direct, argc))
+    return direct;
+  /* Prefer core.str.<method> then core.<method> when the bare name resolved
+   * to an unrelated module function with a different arity (e.g. curves.split
+   * shadowing str.split in monolithic core.ny). */
+  char cand[512];
+  static const char *const PREFIXES[] = {"core.str.", "core."};
+  for (size_t p = 0; p < sizeof(PREFIXES) / sizeof(PREFIXES[0]); ++p) {
+    int n = snprintf(cand, sizeof(cand), "%s%s", PREFIXES[p], method);
+    if (n > 0 && (size_t)n < sizeof(cand)) {
+      const stmt_t *fn = nyr_find_user_function(b, cand);
+      if (fn && nyr_fn_accepts_arity(fn, argc))
+        return fn;
+    }
+  }
+  if (b->prog) {
+    size_t mlen = strlen(method);
+    const stmt_t *fallback = NULL;
+    for (size_t i = 0; i < b->prog->body.len; ++i) {
+      const stmt_t *s = b->prog->body.data[i];
+      if (!s || s->kind != NY_S_FUNC || !s->as.fn.name)
+        continue;
+      const char *fn_name = s->as.fn.name;
+      const char *dot = strrchr(fn_name, '.');
+      const char *leaf = dot ? dot + 1 : fn_name;
+      if (strlen(leaf) != mlen || memcmp(leaf, method, mlen) != 0)
+        continue;
+      if (!nyr_fn_accepts_arity(s, argc))
+        continue;
+      if (strncmp(fn_name, "core.str.", 9) == 0)
+        return s;
+      if (!fallback)
+        fallback = s;
+    }
+    if (fallback)
+      return fallback;
+  }
+  return direct;
 }
 
 static int nyr_lower_expr(nyr_builder_t *b, const expr_t *e) {
@@ -6738,6 +6886,43 @@ static int nyr_box_float_dynamic(nyr_builder_t *b, int value) {
                                           NYIR_SCALAR_I64_TAGGED);
 }
 
+/* The module-level `mut`/`def` declaration an unshadowed identifier names
+ * (source-qualified first, so a same-named global elsewhere is not taken),
+ * with its declared type in *type_out when it has one. */
+static const stmt_t *nyr_ident_global_decl(nyr_builder_t *b, const expr_t *e,
+                                           const char **type_out) {
+  if (type_out)
+    *type_out = NULL;
+  if (!b || !e || e->kind != NY_E_IDENT || !e->as.ident.name ||
+      nyr_find_expr_local(b, e))
+    return NULL;
+  const char *name = e->as.ident.name;
+  const stmt_t *decl =
+      e->tok.filename ? nyr_find_top_level_var_in_source_in_prog(
+                            b, b->prog, name, e->tok.filename)
+                      : NULL;
+  char qualified[256];
+  if (!decl && b->module_name && *b->module_name &&
+      snprintf(qualified, sizeof(qualified), "%s.%s", b->module_name, name) <
+          (int)sizeof(qualified))
+    decl = nyr_find_top_level_var_stmt(b, qualified);
+  if (!decl)
+    decl = nyr_find_top_level_var_stmt(b, name);
+  if (!decl || decl->kind != NY_S_VAR)
+    return NULL;
+  for (size_t i = 0; i < decl->as.var.names.len; ++i) {
+    const char *candidate = decl->as.var.names.data[i];
+    const char *leaf = candidate ? strrchr(candidate, '.') : NULL;
+    leaf = leaf ? leaf + 1 : candidate;
+    if (!leaf || strcmp(leaf, name) != 0)
+      continue;
+    if (type_out && i < decl->as.var.types.len)
+      *type_out = decl->as.var.types.data[i];
+    return decl;
+  }
+  return NULL;
+}
+
 static const stmt_t *nyr_callable_function_value(nyr_builder_t *b,
                                                  const expr_t *value) {
   if (!b || !value)
@@ -6756,6 +6941,12 @@ static const stmt_t *nyr_callable_function_value(nyr_builder_t *b,
         return nyr_callable_function_value(b, local->callable_expr);
       return NULL;
     }
+    /* A module variable names its value, not a function that happens to
+     * share the spelling in another module: `slot==0 ? _blue : _amber` over
+     * two `ptr` globals wrapped the pointer as lighting.ny's `fn _blue`
+     * (0x8800000000000024 in the editor build). */
+    if (nyr_ident_global_decl(b, value, NULL))
+      return NULL;
     return nyr_find_user_function(b, value->as.ident.name);
   }
   if (value->kind == NY_E_MEMBER)
@@ -6960,6 +7151,18 @@ static int nyr_lower_ternary(nyr_builder_t *b, const expr_t *cond,
        * literals and comparisons use raw predicates. Give
        * both arms one representation before the PHI. */
       (nyr_expr_is_bool(b, true_expr) && nyr_expr_is_bool(b, false_expr));
+  /* Two module globals declared `ptr` (or `int`) are raw words; the
+   * checker leaves such idents unresolved, which made the join box both
+   * arms and return 2p+1 from a function declared `ptr`. */
+  {
+    const char *true_type = NULL, *false_type = NULL;
+    if (nyr_ident_global_decl(b, true_expr, &true_type) &&
+        nyr_ident_global_decl(b, false_expr, &false_type) && true_type &&
+        false_type && strcmp(true_type, false_type) == 0 &&
+        (ny_native_type_name_is_ptr(true_type) ||
+         strcmp(true_type, "int") == 0))
+      dynamic_join = false;
+  }
   /* `cond ? 0 : win` mixes a raw integer with a managed handle; the joined
    * value is dynamic, so box the integer arm (it read back as nil). */
   {

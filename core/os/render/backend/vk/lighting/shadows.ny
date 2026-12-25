@@ -10,50 +10,36 @@ use core.os.render.backend.vk.pipeline as pipeline
 use core.os.render.viewer.diagnostics.dump as profile
 
 def _shader="""#version 450
-
-layout(local_size_x=8,local_size_y=8) in ;
-
-layout(set=0,binding=0) uniform sampler2D sourceDepth ;
-
-layout(set=0,binding=1,std430) buffer ShadowAtlas { float values[] ; } atlas;
-
-layout(push_constant) uniform Params { ivec4 sizes ; ivec4 offsets; } pc;
-
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform sampler2D sourceDepth;
+layout(set=0,binding=1,std430) buffer ShadowAtlas { float values[]; } atlas;
+layout(push_constant) uniform Params { ivec4 sizes; ivec4 offsets; } pc;
 float readDepth(ivec2 p) {
-vec3 rgb=round(texelFetch(sourceDepth,clamp(p,ivec2(0),pc.sizes.xy-1),0).rgb*255.0) ;
-return dot(rgb,vec3(65536.0,256.0,1.0))/16777215.0 ;
+    vec3 rgb=round(texelFetch(sourceDepth,clamp(p,ivec2(0),pc.sizes.xy-1),0).rgb*255.0);
+    return dot(rgb,vec3(65536.0,256.0,1.0))/16777215.0;
 }
-
 void main() {
-ivec2 p=ivec2(gl_GlobalInvocationID.xy) ;
-
-if (p.x>=pc.sizes.x||p.y>=pc.sizes.w) return ;
-vec2 moment=vec2(1.0) ;
-
-if (p.x<pc.sizes.z)
-{
-ivec2 q=min(p*pc.offsets.z+pc.offsets.z/2,pc.sizes.xy-1) ;
-
-if (pc.offsets.w==0)
-{
-float z=readDepth(q) ; moment=vec2(z,z*z);
-} else {
-moment=vec2(0.0) ; float sum=0.0;
-// Tent filter the first AND second depth moments independently.
-for(int y=-2 ;y<=2;y++) for(int x=-2;x<=2;x++) {
-float z=readDepth(q+ivec2(x,y)*pc.offsets.z) ;
-float weight=float((3-abs(x))*(3-abs(y))) ;
-moment+=weight*vec2(z,z*z) ; sum+=weight;
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(p.x>=pc.sizes.x||p.y>=pc.sizes.w) return;
+    vec2 moment=vec2(1.0);
+    if(p.x<pc.sizes.z) {
+        ivec2 q=min(p*pc.offsets.z+pc.offsets.z/2,pc.sizes.xy-1);
+        if(pc.offsets.w==0) {
+            float z=readDepth(q); moment=vec2(z,z*z);
+        } else {
+            moment=vec2(0.0); float sum=0.0;
+            // Tent filter the first AND second depth moments independently.
+            for(int y=-2;y<=2;y++) for(int x=-2;x<=2;x++) {
+                float z=readDepth(q+ivec2(x,y)*pc.offsets.z);
+                float weight=float((3-abs(x))*(3-abs(y)));
+                moment+=weight*vec2(z,z*z); sum+=weight;
+            }
+            moment/=sum;
+        }
+    }
+    atlas.values[p.x+(p.y+pc.offsets.x)*pc.sizes.x]=moment.x;
+    atlas.values[p.x+(p.y+pc.offsets.x+pc.offsets.y)*pc.sizes.x]=moment.y;
 }
-
-moment/=sum ;
-}
-}
-
-atlas.values[p.x+(p.y+pc.offsets.x)*pc.sizes.x]=moment.x ;
-atlas.values[p.x+(p.y+pc.offsets.x+pc.offsets.y)*pc.sizes.x]=moment.y ;
-}
-
 """
 mut ?handle _owner=0
 mut ?handle _source_view=0
@@ -177,10 +163,11 @@ fn prepare(int source,int w,int h,int cascade) bool {
    free(props)
    if !supported { return false }
    _pitch=w
-   _atlas_h=2*(h+int((h+1)/2)+int((h+3)/4))
+   ;; Near and mid cascades at full size, the far one at a quarter.
+   _atlas_h=2*(2*h+int((h+3)/4))
    def bytes=_pitch*_atlas_h*4
    ;; Bound the atlas allocation and the required staging initialization.
-   if bytes<=0 || bytes>134217728 { return false }
+   if bytes<=0 || bytes>201326592 { return false }
    def storage=buffers.create_gpu_storage_buffer(0,bytes,1)
    if !is_dict(storage) { return false }
    _buffer=storage.get("handle",0)
@@ -215,9 +202,9 @@ fn record(any cb,int cascade,bool variance) bool {
    cmd_bind_pipeline(cb,1,_pipe)
    store64_h(pc,_set,0)
    cmd_bind_descriptor_sets(cb,1,_layout,0,1,pc,0,0)
-   def step=1<<cascade
+   def step=cascade==2 ? 4 : 1
    def dw=int((_w+step-1)/step), dh=int((_h+step-1)/step)
-   def row=cascade==0 ? 0 : cascade==1 ? _h : _h+int((_h+1)/2)
+   def row=cascade==0 ? 0 : cascade==1 ? _h : 2*_h
    store32(pc,_w,0) store32(pc,_h,4) store32(pc,dw,8) store32(pc,dh,12)
    store32(pc,row,16) store32(pc,int(_atlas_h/2),20) store32(pc,step,24) store32(pc,variance ? 1 : 0,28)
    cmd_push_constants(cb,_layout,32,0,32,pc)

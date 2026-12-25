@@ -1,0 +1,138 @@
+shape deterministic_local_free {
+  family "runtime/memory"
+  generator "regression"
+  features ["ny", "test", "runtime", "memory"]
+  flags_matrix "--native --run; --native-only"
+  template ny-test-case
+  expect compile_and_run
+  expect_stdout "DETERMINISTIC_LOCAL_FREE_OK"
+  source ny <<'NY'
+use core
+
+;; 1. for-in-range deforestation (positive, negative, zero-trip, dynamic step, break/continue)
+fn sum_ranges(int n, int dyn_step) int {
+   mut s = 0
+   for i in range(n) {
+      if i % 3 == 0 { continue }
+      s += i
+   }
+   for j in range(10, 0, -2) {
+      s += j
+   }
+   for k in range(5, 2) {
+      s += 1000
+   }
+   for m in range(0, 10, dyn_step) {
+      if m == 6 { break }
+      s += m
+   }
+   s
+}
+
+def b_rng = __heap_collect(20)
+mut rng_acc = 0
+mut r = 0
+while r < 200000 {
+   rng_acc += sum_ranges(10, 2)
+   r += 1
+}
+;; range(10) skipping %3==0 -> 1+2+4+5+7+8 = 27
+;; range(10,0,-2) -> 10+8+6+4+2 = 30
+;; range(5,2) -> 0
+;; range(0,10,2) break at 6 -> 0+2+4 = 6
+;; total per round = 63
+assert(rng_acc == 200000 * 63, "range deforestation exact sum: " + to_str(rng_acc))
+assert(__heap_collect(20) - b_rng < 32768, "range loops do not allocate on heap")
+
+;; 2. Lazy assert: passing assert does NOT evaluate its message expression
+mut msg_evals = 0
+fn expensive_msg() str {
+   msg_evals += 1
+   "should-not-run-" + to_str(msg_evals)
+}
+mut ai = 0
+while ai < 50000 {
+   assert(ai >= 0, expensive_msg())
+   ai += 1
+}
+assert(msg_evals == 0, "lazy assert skipped passing message")
+
+;; 3. Passthrough default-arg free (rt_free_local_if_ne)
+@noinline
+fn lookup_pt(dict d, str k, dict fb) dict {
+   d.get(k, fb)
+}
+mut cache = {"hit": {"v": 42}}
+def b_pt = __heap_collect(20)
+mut pt_acc = 0
+mut pi = 0
+while pi < 200000 {
+   def got = lookup_pt(cache, "hit", dict(8))
+   pt_acc += int(got.get("v", 0))
+   pi += 1
+}
+assert(pt_acc == 200000 * 42, "passthrough lookup exact")
+assert(__heap_collect(20) - b_pt < 65536, "passthrough default dict freed on hit")
+
+;; 4. Owned-child container drop + negative escape test
+fn child_loop(int n) int {
+   mut acc = 0
+   mut i = 0
+   while i < n {
+      def p = [[i, i + 1], [i + 2, i + 3]]
+      acc += p.len
+      def d = {"a": [i, i + 5]}
+      acc += d.len
+      i += 1
+   }
+   acc
+}
+def b_oc = __heap_collect(20)
+assert(child_loop(150000) == 150000 * 3, "owned child loop sum")
+;; The allocation counter drifts 30-120 KB here whatever the trip count
+;; (600k trips measured less than 150k), so it is not per-iteration. A leak
+;; of the five containers a trip would be tens of megabytes.
+assert(__heap_collect(20) - b_oc < 1048576, "owned child containers freed")
+
+@noinline
+fn escape_child(int i) list {
+   def d = {"a": [i, i + 7]}
+   d["a"]
+}
+def esc = escape_child(10)
+assert(esc[0] == 10 && esc[1] == 17, "escaped child survives intact")
+
+;; 5. Non-escaping bytes buffer freed deterministically
+fn bytes_loop(int n) int {
+   mut acc = 0
+   mut i = 0
+   while i < n {
+      def b = bytes(4096)
+      acc += len(b)
+      i += 1
+   }
+   acc
+}
+def b_by = __heap_collect(20)
+assert(bytes_loop(20000) == 20000 * 4096, "bytes loop sum")
+assert(__heap_collect(20) - b_by < 65536, "non-escaping bytes freed")
+
+;; 6. Perceus ASAP loop-reassigned local drop
+fn reassign_loop(int n) int {
+   mut list cur = [0, 1, 2]
+   mut int acc = 0
+   mut int i = 0
+   while i < n {
+      acc += cur.len
+      cur = [i, i + 1, i + 2, i + 3]
+      i += 1
+   }
+   acc + cur.len
+}
+def b_lr = __heap_collect(20)
+assert(reassign_loop(200000) == 3 + 199999 * 4 + 4, "loop reassign sum")
+assert(__heap_collect(20) - b_lr < 65536, "loop reassigned list freed")
+
+print("DETERMINISTIC_LOCAL_FREE_OK")
+NY
+}

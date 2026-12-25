@@ -1,22 +1,45 @@
 CompileFlags:
   CompilationDatabase: ./build/release
   Add:
-    - -std=c11
-    - -Ibuild
-    - -Isrc
-    - -Isrc/base
-    - -Isrc/code
-    - -Isrc/code/lang
-    - -Isrc/code/lang/c/parser
-    - -Isrc/code/lang/ny/parser
-    - -Isrc/code/lang/ny/semantics
-    - -Isrc/cmd/ny/repl
-    - -Isrc/code/backend/runtime
-    - -Isrc/code/backend/core
-    - -Isrc/code/backend/lower
-    - -Isrc/code/backend/mach
+    - -std=gnu11
     - -D_GNU_SOURCE
-
+    - -I../../src
+    - -I../../src/include
+    - -I../../src/code/backend/runtime
+    - -I../../build/release
+    - -I../../build/release/include
+---
+If:
+  PathMatch: .*\.h
+CompileFlags:
+  Add:
+    - -include
+    - stdbool.h
+    - -include
+    - stddef.h
+    - -include
+    - stdint.h
+    - -include
+    - stdio.h
+    - -include
+    - stdlib.h
+    - -include
+    - string.h
+    - -include
+    - unistd.h
+    - -include
+    - stdarg.h
+    - -include
+    - pthread.h
+---
+# Lowering "parts" are textual fragments pasted into lower.c; alone they
+# reference that file's statics and every diagnostic is noise. Keep
+# navigation, hover and completion, drop the diagnostics.
+If:
+  PathMatch: src/code/lang/ny/lower/parts/.*\.h
+Diagnostics:
+  Suppress: '*'
+---
 Diagnostics:
   Suppress:
     - unused-parameter

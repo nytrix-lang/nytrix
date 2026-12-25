@@ -4541,7 +4541,7 @@ fn _xi_set_raw_motion_enabled(any display, any root, bool enabled) bool {
    def mask = zalloc(mask_len)
    if !mask { return false }
    if enabled {
-      store8(mask, XI_RawMotion >> 3, bor(load8(mask, XI_RawMotion >> 3), 1 << band(XI_RawMotion, 7)))
+      store8(mask, bor(load8(mask, XI_RawMotion >> 3), 1 << band(XI_RawMotion, 7)), XI_RawMotion >> 3)
    }
    def evmask = zalloc(16)
    if !evmask {
@@ -4579,15 +4579,18 @@ fn _translate_raw_motion_event(any win, any event_ptr, list events) list {
    def sourceid = load32(data, 52)
    def mask_len = load32(data, 64)
    def mask = load64_h(data, 72)
+   def valuator_values = load64_h(data, 80)
    def raw_values = load64_h(data, 88)
+   def use_unaccel = ui_debug.env_truthy_cached("NY_UI_RAW_MOUSE_UNACCEL")
+   def values_ptr = (!use_unaccel && valuator_values) ? valuator_values : raw_values
    mut dx, dy = 0.0, 0.0
    mut debug_vals = ""
-   if mask_len > 0 && mask && raw_values {
+   if mask_len > 0 && mask && values_ptr {
       mut value_idx = 0
       mut axis = 0
       while axis < mask_len * 8 {
          if _ximask_is_set(mask, axis) {
-            def v = load64_f64(raw_values, value_idx * 8)
+            def v = load64_f64(values_ptr, value_idx * 8)
             if debug_vals.len < 192 {
                if debug_vals.len > 0 { debug_vals = debug_vals + " " }
                debug_vals = debug_vals + to_str(axis) + ":" + to_str(v)

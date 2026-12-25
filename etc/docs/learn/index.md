@@ -9,8 +9,8 @@ Prerequisites: none; start with the [first program](start.md).
 
 - **Learn** pages teach workflows and concepts with examples.
 - **Spec** pages define language rules and implementation boundaries.
-- **Cookbook** recipes are copy-paste starting points; check linked contracts
-  before adapting them.
+- **Recipes** in [Start](start.md#recipes) are copy-paste starting points;
+  check linked contracts before adapting them.
 
 Next:
 
@@ -30,16 +30,16 @@ Next:
   users.
 - [Currying and partial application](currying.md) for binding leading function
   arguments and adapting binary callables.
-- [Numbers](numbers.md), [ownership](ownership.md), [effects](effect.md),
+- [Numbers](numbers.md), [ownership](safety.md#ownership), [effects](effect.md),
   [proofs](proofs.md), and [compile-time programming](comptime.md).
 - [Concurrency](concurrency.md) and [native interfaces](native.md) when your
   program needs those boundaries.
 
 ## Application guides
 
-- [Networking](networking.md), [UI](ui.md), and
-  [browser and WebAssembly](browser.md).
-- [Cookbook](cookbook.md) for short task-oriented patterns.
+- [Networking](networking.md), [UI](ui.md), [Rendering](rendering.md),
+  and [browser and WebAssembly](browser.md).
+- [Recipes](start.md#recipes) for short task-oriented patterns.
 
 ## Workflows
 

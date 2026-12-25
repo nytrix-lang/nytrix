@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.os.sound
 ;; - core.os
-module core.os.sound.backend(init, shutdown, play, stop, stop_all, is_playing, set_master_volume, get_master_volume, get_backend_name, available_backends, is_ready, set_fx_enabled, fx_enabled, set_fx_param, get_fx_param, reset_fx, fx_preset)
+module core.os.sound.backend(init, shutdown, play, play_spatial, stop, stop_all, is_playing, set_master_volume, get_master_volume, get_backend_name, available_backends, is_ready, set_fx_enabled, fx_enabled, set_fx_param, get_fx_param, reset_fx, fx_preset)
 use core
 use core.math (abs)
 use core.os
@@ -14,12 +14,13 @@ use core.common as common
 use core.os.sound.diag as sound_debug
 use core.os.sound.backend.io (
    create as audio_create, connect, connect_backend, disconnect, get_output_device_count, get_output_device, get_default_output_device_index,
-   outstream_create, outstream_open, outstream_start, outstream_write_frames as audio_write_frames, outstream_destroy,
+   outstream_create, outstream_open, outstream_start, outstream_write_frames as audio_write_frames, outstream_underruns, outstream_destroy,
    FORMAT_S16LE, FORMAT_FLOAT32LE, get_backend_name as io_backend_name,
 )
 
 use core.os.sound.backend.alsa as alsa
 use core.os.sound.backend.jack as jack
+use core.os.sound.backend.pipewire as pipewire
 use core.os.sound.backend.pulse as pulse
 use core.os.sound.backend.winmm as winmm
 use core.os.sound.backend.coreaudio as coreaudio
@@ -43,6 +44,14 @@ mut _out_format = FORMAT_S16LE
 mut _prime_periods = -1
 mut _idle_sleep_ms = 0
 mut _next_inst_id = 1
+mut int _fade_frames_done = 0
+mut int _fade_frames_total = 0
+;; Stall gate: after the device runs dry (the mixer thread was stalled, as
+;; by a GC pause while a scene loads), stay quiet until writes have been on
+;; time for a while, then fade back in. Repeated stalls stay silent rather
+;; than stuttering.
+mut int _seen_underruns = 0
+mut int _quiet_frames = 0
 
 fn _is_debug() bool { sound_debug.enabled() }
 
@@ -80,8 +89,8 @@ fn _is_async_mode() bool {
 
 fn _get_period_frames() int {
    if _period_frames > 0 { return _period_frames }
-   mut pf = 256
-   if _ctx && eq(io_backend_name(_ctx), "alsa") { pf = 512 } elif _ctx && eq(io_backend_name(_ctx), "jack") { pf = 128 }
+   mut pf = 512
+   if _ctx && eq(io_backend_name(_ctx), "jack") { pf = 128 }
    pf = common.env_int_clamped("NY_AUDIO_PERIOD_FRAMES", pf, 64, 4096)
    _period_frames = pf
    _period_frames
@@ -118,7 +127,7 @@ fn _frame_bytes() int {
 
 fn _get_prime_periods() int {
    if _prime_periods >= 0 { return _prime_periods }
-   _prime_periods = common.env_int_clamped("NY_AUDIO_PRIME_PERIODS", 0, 0, 8)
+   _prime_periods = common.env_int_clamped("NY_AUDIO_PRIME_PERIODS", 6, 0, 8)
    _prime_periods
 }
 
@@ -161,6 +170,10 @@ fn _start_mixer_thread() bool {
       }
       _active_sounds = []
    }
+   _fade_frames_done = 0
+   _fade_frames_total = (_get_output_rate() * 250) / 1000
+   _seen_underruns = _stream ? outstream_underruns(_stream) : 0
+   _quiet_frames = 0
    _running = true
    _thread = thread_spawn(_audio_thread, mix_buf)
    if !_thread {
@@ -188,6 +201,10 @@ fn _cleanup_partial() any {
    _async_mode = -1
    _prime_periods = -1
    _idle_sleep_ms = 0
+   _fade_frames_done = 0
+   _fade_frames_total = 0
+   _seen_underruns = 0
+   _quiet_frames = 0
 }
 
 fn _backend_try_order() list {
@@ -206,11 +223,11 @@ fn _backend_try_order_for_os(bool full) list {
    if eq(name, "windows") { return ["winmm"] }
    if eq(name,"macos") { return ["coreaudio"] }
    if eq(name, "linux") {
-      if full || common.env_truthy("NY_AUDIO_ALLOW_JACK") { return ["pulse", "alsa", "jack"] }
-      return ["pulse", "alsa"]
+      if full || common.env_truthy("NY_AUDIO_ALLOW_JACK") { return ["pipewire", "pulse", "alsa", "jack"] }
+      return ["pipewire", "pulse", "alsa"]
    }
-   if full { return ["pulse", "alsa", "jack", "winmm"] }
-   ["pulse", "alsa", "winmm"]
+   if full { return ["pipewire", "pulse", "alsa", "jack", "winmm"] }
+   ["pipewire", "pulse", "alsa", "winmm"]
 }
 
 fn _open_current_stream(any ctx) bool {
@@ -388,6 +405,50 @@ fn _audio_thread(any arg) int {
          actives = _active_sounds
       }
       mutex_unlock(_mtx)
+      def int underruns = outstream_underruns(_stream)
+      if underruns != _seen_underruns {
+         _seen_underruns = underruns
+         _quiet_frames = (out_rate * 300) / 1000
+      }
+      if _quiet_frames > 0 {
+         memset(mix_buf, 0, buf_size)
+         _quiet_frames -= period_frames
+         if _quiet_frames <= 0 {
+            _quiet_frames = 0
+            _fade_frames_done = 0
+            _fade_frames_total = (out_rate * 250) / 1000
+         }
+      } elif actives.len > 0 && _fade_frames_done < _fade_frames_total && _fade_frames_total > 0 {
+         def int tot = _fade_frames_total
+         mut int done = _fade_frames_done
+         mut int i = 0
+         if _out_format == FORMAT_FLOAT32LE {
+            while i < period_frames && done < tot {
+               def f64 t = float(done) / float(tot)
+               def f64 g = t * t
+               def int off = i * 8
+               store32_f32(mix_buf, load32_f32(mix_buf, off) * g, off)
+               store32_f32(mix_buf, load32_f32(mix_buf, off + 4) * g, off + 4)
+               done += 1
+               i += 1
+            }
+         } else {
+            while i < period_frames && done < tot {
+               def f64 t = float(done) / float(tot)
+               def f64 g = t * t
+               def int off = i * 4
+               mut int l = load16(mix_buf, off)
+               if l > 32767 { l -= 65536 }
+               mut int r = load16(mix_buf, off + 2)
+               if r > 32767 { r -= 65536 }
+               store16(mix_buf, __flt_to_int(float(l) * g) & 65535, off)
+               store16(mix_buf, __flt_to_int(float(r) * g) & 65535, off + 2)
+               done += 1
+               i += 1
+            }
+         }
+         _fade_frames_done = done
+      }
       if _is_mix_debug() {
          mut probe = 0
          mut has_signal = false
@@ -433,6 +494,20 @@ fn play(any sound, any pitch=1.0, any vol=1.0, bool looping=false, any pan=0.0) 
    if !is_list(_active_sounds) { _active_sounds = [] }
    _active_sounds = _active_sounds.append(inst)
    if _is_debug() { print("Sound: queued sound") }
+   mutex_unlock(_mtx)
+   inst
+}
+
+fn play_spatial(any sound, ?ptr room, f64 pitch=1.0, bool looping=false) any {
+   "Play a voice through the spatial path: room is a core.os.sound.spatial slab the caller updates and frees after the voice ends. Needs the mixer thread."
+   if !room { return 0 }
+   if !_ctx && !_do_init() { return 0 }
+   if !_thread && !_start_mixer_thread() { return 0 }
+   mutex_lock(_mtx)
+   mut inst = _make_inst(sound, pitch, 1.0, looping, 0.0)
+   inst = inst.append(room)
+   if !is_list(_active_sounds) { _active_sounds = [] }
+   _active_sounds = _active_sounds.append(inst)
    mutex_unlock(_mtx)
    inst
 }
@@ -496,6 +571,7 @@ fn get_backend_name() str {
 fn available_backends() list {
    "Lists drivers whose host library/API probe succeeds; this does not imply a device is ready."
    mut out = list()
+   if pipewire.is_available() { out = out.append("pipewire") }
    if pulse.is_available() { out = out.append("pulse") }
    if alsa.is_available() { out = out.append("alsa") }
    if jack.is_available() { out = out.append("jack") }

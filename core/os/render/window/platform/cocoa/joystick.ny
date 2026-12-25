@@ -4,12 +4,14 @@
 ;; - core.os.render.window.platform.cocoa
 ;; - core.os.render.window
 ;; - core.os.render.window.consts
-module core.os.render.window.platform.cocoa.joystick(init, terminate, poll_joysticks, joystick_present, get_joystick_name, get_joystick_guid, get_joystick_axes, get_joystick_buttons, joystick_is_gamepad, get_gamepad_state, get_gamepad_name, set_joystick_callback, update_gamepad_mappings)
+module core.os.render.window.platform.cocoa.joystick(init, terminate, poll_joysticks, joystick_present, get_joystick_name, get_joystick_guid, get_joystick_axes, get_joystick_buttons, joystick_is_gamepad, get_gamepad_state, get_gamepad_name, set_joystick_callback, update_gamepad_mappings, gamepad_rumble, gamepad_triggers)
 use core
 use core.mem
 use core.str as str
 use core.os.render.window.platform.api as backend_api
 use core.os.render.window.platform.gamepad as gamepad_map
+use core.os.render.window.platform.dualsense as dualsense
+use core.os.time (ticks)
 
 def MAX_JOYSTICKS = 16
 def MAX_ELEMENTS  = 128
@@ -70,6 +72,7 @@ def kCFTypeDictionaryValueCallBacks = 0
       fn IOHIDManagerSetDeviceMatchingMultiple(any mgr, any arr) any
       fn IOHIDManagerUnscheduleFromRunLoop(any mgr, any loop, any mode) any
       fn IOHIDValueGetIntegerValue(any value) int
+      fn IOHIDDeviceSetReport(any device, int typ, int report_id, any report, int length) int
    }
 } #else {
    "Runs the IOHIDValueGetIntegerValue operation."
@@ -185,6 +188,7 @@ def kCFTypeDictionaryValueCallBacks = 0
       "Runs the IOHIDValueGetIntegerValue operation."
       0
    }
+   fn IOHIDDeviceSetReport(any _device, int _typ, int _report_id, any _report, int _length) int { -1 }
 }
 
 mut _initialized = false
@@ -572,6 +576,7 @@ fn poll_joysticks() bool {
    if !_has_native_support() { return false }
    if !_initialized { return false }
    if _run_loop_mode { CFRunLoopRunInMode(_run_loop_mode, 0.0, 0) }
+   _ds_rumble_expire()
    mut jid = 0
    while jid < MAX_JOYSTICKS {
       if _get_js(jid) { _poll_js(jid) }
@@ -646,3 +651,70 @@ fn set_joystick_callback(any cb) any {
 }
 
 fn update_gamepad_mappings(str s) int { gamepad_map.update_mappings(s, "Mac OS X") }
+
+fn gamepad_rumble(int jid, f64 strong, f64 weak, int ms) bool {
+   "Plays rumble on a DualSense (strong and weak motors in 0..1 for ms milliseconds; zero stops it) through a HID output report. Other pads return false: they would need GCController haptics."
+   def js = _get_js(jid)
+   if !js || !_ds_is(js) { return false }
+   def ok = _ds_send(js, [], [], [strong, weak])
+   js["ds_rumble_until"] = ok && ms > 0 && (strong > 0.0 || weak > 0.0) ? ticks() + ms * 1000000 : 0
+   ok
+}
+
+fn gamepad_triggers(int jid, list right, list left) bool {
+   "Sends DualSense trigger effects (11 bytes each, [] leaves a trigger as it is) as a HID output report. False on other pads."
+   def js = _get_js(jid)
+   if !js || !_ds_is(js) { return false }
+   _ds_send(js, right, left, 0)
+}
+
+;; DualSense output: the same report bytes the Linux backend writes to
+;; hidraw, sent with IOHIDDeviceSetReport on the device the manager already
+;; opened. The report keeps its ID byte (0x02 on USB, 0x31 over Bluetooth,
+;; where it also carries a sequence number and a CRC).
+fn _ds_is(any js) bool {
+   def guid = to_str(js.get("guid", ""))
+   str.find(guid, "4c050000e60c") == 8 || str.find(guid, "4c050000f20d") == 8
+}
+
+fn _ds_send(any js, list right, list left, any rumble) bool {
+   def device = js.get("device", 0)
+   if !device { return false }
+   if !js.contains("ds_bt") {
+      def key = _cf_str("Transport")
+      def transport = key ? _cf_str_to_str(IOHIDDeviceGetProperty(device, key)) : ""
+      if key { CFRelease(key) }
+      js["ds_bt"] = str.find(str.lower(transport), "bluetooth") != -1
+      js["ds_seq"] = 0
+   }
+   mut list report = []
+   if js.get("ds_bt", false) {
+      def int seq = int(js.get("ds_seq", 0))
+      js["ds_seq"] = (seq + 1) & 15
+      report = dualsense.bt_report(seq, right, left, rumble)
+   } else {
+      report = dualsense.usb_report(right, left, rumble)
+   }
+   def buf = malloc(report.len)
+   if !buf { return false }
+   mut i = 0
+   while i < report.len { store8(buf, int(report[i]) & 0xff, i) i += 1 }
+   ;; kIOHIDReportTypeOutput
+   def ok = IOHIDDeviceSetReport(device, 1, int(report[0]), buf, report.len) == kIOReturnSuccess
+   free(buf)
+   ok
+}
+
+fn _ds_rumble_expire() any {
+   def now = ticks()
+   mut jid = 0
+   while jid < MAX_JOYSTICKS {
+      def js = _get_js(jid)
+      if js && int(js.get("ds_rumble_until", 0)) > 0 && now >= int(js["ds_rumble_until"]) {
+         js["ds_rumble_until"] = 0
+         _ = _ds_send(js, [], [], [0.0, 0.0])
+      }
+      jid += 1
+   }
+   nil
+}

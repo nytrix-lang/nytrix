@@ -1,0 +1,175 @@
+shape tls_identity_provider {
+  suite "native"
+  family "net"
+  generator "embedded"
+  features [tls ephemeral-fixtures openssl]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+;; Shared test support, materialized beside the importing .nshape sources.
+;; Keys are generated for each run, never retained as repository fixtures.
+;; The runner owns TMPDIR. Generated key files are removed before create()
+;; returns; synchronous oracle calls remove their key files before returning.
+module tls_identity(create, cleanup, cert_file, key_file, remove_key,
+   ed_signature, verify, bad_base64, malformed_der)
+use core
+use core.os (file_read, file_write, file_remove, file_exists, temp_dir, pid)
+use core.os.subprocess (run_capture)
+use core.math.bin (str_to_bytes, bytes_to_str, bytes_to_base64)
+use core.str (find, str_slice)
+
+fn cleanup(dict material) {
+   def prefix=to_str(material.get("prefix",""))
+   if prefix.len==0 { return }
+   mut clean=true
+   for suffix in [".key.pem",".key.der",".sec1.pem",".cert.pem",".cert.der",
+      ".pub.pem",".pub.der",".message",".signature",".go",".bin"] {
+      def path=prefix+suffix
+      if file_exists(path) && is_err(file_remove(path)) { clean=false }
+   }
+   assert(clean,"remove generated TLS fixture files")
+}
+
+fn _checked(dict material, list args, str operation, any input=nil) dict {
+   def result=run_capture(args,[],input,false)
+   if !result.get("ok",false) {
+      cleanup(material)
+      panic("OpenSSL fixture "+operation+" failed (exit "+to_str(result.get("code",-1))+")")
+   }
+   result
+}
+
+fn _read(dict material, str suffix) str {
+   def result=file_read(to_str(material["prefix"])+suffix)
+   if is_err(result) { cleanup(material) panic("read generated TLS fixture failed") }
+   to_str(unwrap(result))
+}
+
+fn _tail(list bytes, int size) list {
+   if size<0 || bytes.len<size { return [] }
+   mut out=[]
+   mut int at=bytes.len-size
+   while at<bytes.len { out=out.append(bytes[at]) at+=1 }
+   out
+}
+
+fn create(str kind) dict {
+   def prefix=temp_dir()+"/ny-tls-"+to_str(pid())+"-"+to_str(ticks())
+   mut material={"prefix":prefix,"kind":kind}
+   mut args=["openssl","genpkey","-algorithm","ED25519"]
+   mut digest=""
+   mut int point_bytes=32
+   if kind=="p256" || kind=="p384" || kind=="p521" {
+      def curve=kind=="p256"?"prime256v1":kind=="p384"?"secp384r1":"secp521r1"
+      args=["openssl","genpkey","-algorithm","EC","-pkeyopt","ec_paramgen_curve:"+curve]
+      digest=kind=="p256"?"-sha256":kind=="p384"?"-sha384":"-sha512"
+      point_bytes=kind=="p256"?65:kind=="p384"?97:133
+   } elif kind=="rsa" || kind=="rsa-pss" {
+      args=["openssl","genpkey","-algorithm",kind=="rsa"?"RSA":"RSA-PSS",
+         "-pkeyopt","rsa_keygen_bits:2048"]
+      if kind=="rsa-pss" {
+         args=args+["-pkeyopt","rsa_pss_keygen_md:sha256",
+            "-pkeyopt","rsa_pss_keygen_mgf1_md:sha256",
+            "-pkeyopt","rsa_pss_keygen_saltlen:32"]
+      }
+      digest="-sha256"
+      point_bytes=0
+   } else { assert(kind=="ed25519","supported ephemeral TLS identity") }
+   _checked(material,args+["-out",prefix+".key.pem"],"key generation")
+   mut cert_args=["openssl","req","-new","-x509","-key",prefix+".key.pem",
+      "-out",prefix+".cert.pem","-subj","/CN=localhost","-days","1",
+      "-addext","subjectAltName=DNS:localhost",
+      "-addext","basicConstraints=critical,CA:TRUE",
+      "-addext","keyUsage=critical,digitalSignature,keyCertSign",
+      "-addext","extendedKeyUsage=serverAuth"]
+   if digest.len>0 { cert_args=cert_args.append(digest) }
+   _checked(material,cert_args,"certificate generation")
+   _checked(material,["openssl","x509","-in",prefix+".cert.pem","-outform","DER",
+      "-out",prefix+".cert.der"],"certificate export")
+   _checked(material,["openssl","pkey","-in",prefix+".key.pem","-pubout",
+      "-out",prefix+".pub.pem"],"public key export")
+   _checked(material,["openssl","pkey","-in",prefix+".key.pem","-pubout","-outform","DER",
+      "-out",prefix+".pub.der"],"public DER export")
+   material["key"]=_read(material,".key.pem")
+   material["certificate_pem"]=_read(material,".cert.pem")
+   material["public_pem"]=_read(material,".pub.pem")
+   def cert=str_to_bytes(_read(material,".cert.der"))
+   material["cert"]=cert
+   material["point"]=_tail(str_to_bytes(_read(material,".pub.der")),point_bytes)
+   if kind=="ed25519" {
+      _checked(material,["openssl","pkey","-in",prefix+".key.pem","-outform","DER",
+         "-out",prefix+".key.der"],"Ed25519 PKCS8 export")
+      material["seed"]=_tail(str_to_bytes(_read(material,".key.der")),32)
+   }
+   if kind=="p256" {
+      _checked(material,["openssl","ec","-in",prefix+".key.pem","-out",prefix+".sec1.pem"],"SEC1 export")
+      material["sec1"]=_read(material,".sec1.pem")
+   }
+   cleanup(material)
+   material
+}
+
+fn cert_file(dict material) str {
+   def path=to_str(material["prefix"])+".cert.pem"
+   assert(is_ok(file_write(path,material["certificate_pem"])),"write temporary public certificate")
+   path
+}
+
+fn key_file(dict material) str {
+   def path=to_str(material["prefix"])+".key.pem"
+   ;; OpenSSL creates a private output file; do not write PEM through the
+   ;; general file_write default permissions. The key travels only on stdin.
+   _checked(material,["openssl","pkey","-out",path],"private key staging",material["key"])
+   path
+}
+
+fn remove_key(dict material) {
+   def path=to_str(material["prefix"])+".key.pem"
+   if file_exists(path) { assert(is_ok(file_remove(path)),"remove temporary private key") }
+}
+
+fn ed_signature(dict material, list message) list {
+   def prefix=to_str(material["prefix"])
+   def key_path=key_file(material)
+   if is_err(file_write(prefix+".message",bytes_to_str(message))) {
+      cleanup(material) panic("write OpenSSL oracle message failed")
+   }
+   _checked(material,["openssl","pkeyutl","-sign","-rawin","-inkey",key_path,
+      "-in",prefix+".message","-out",prefix+".signature"],"Ed25519 oracle signing")
+   def signature=str_to_bytes(_read(material,".signature"))
+   cleanup(material)
+   signature
+}
+
+fn verify(dict material, list message, list signature, str digest="sha256", bool pss=false) bool {
+   def prefix=to_str(material["prefix"])
+   if is_err(file_write(prefix+".message",bytes_to_str(message))) ||
+      is_err(file_write(prefix+".signature",bytes_to_str(signature))) ||
+      is_err(file_write(prefix+".pub.pem",material["public_pem"])) {
+      cleanup(material) panic("write OpenSSL verification input failed")
+   }
+   mut args=["openssl","dgst","-"+digest,"-verify",prefix+".pub.pem","-signature",prefix+".signature"]
+   if pss { args=args+["-sigopt","rsa_padding_mode:pss","-sigopt","rsa_pss_saltlen:digest",
+      "-sigopt","rsa_mgf1_md:"+digest] }
+   args=args.append(prefix+".message")
+   if material["kind"]=="ed25519" {
+      args=["openssl","pkeyutl","-verify","-pubin","-inkey",prefix+".pub.pem","-rawin",
+         "-in",prefix+".message","-sigfile",prefix+".signature"]
+   }
+   def result=run_capture(args,[],nil,false)
+   cleanup(material)
+   result.get("ok",false)
+}
+
+fn bad_base64(str key) str {
+   def int body=find(key,"\n")+1
+   str_slice(key,0,body)+"!"+str_slice(key,body+1,key.len)
+}
+
+fn malformed_der(str key) str {
+   def int body=find(key,"\n")+1
+   def int end=find(key,"\n-----END")
+   str_slice(key,0,body)+bytes_to_base64([0,1,0])+str_slice(key,end,key.len)
+}
+NY
+}

@@ -61,6 +61,31 @@ assert(is_ok(os.file_write(blob, a.unhex("554889e5b82a0000005dc3"))), "write blo
 def bs = decomp.survey(blob, {})
 assert(bs.get("ok", false) && bs.get("bin", dict()).get("raw", false), "blob accepted")
 assert(str.find(bs.get("entry_text", ""), "return 0x2a") >= 0, "blob decompiled: " + bs.get("entry_text", ""))
+;; stripped internal helpers are named from what they do
+def nsrc = dir + "/n.c"
+assert(is_ok(os.file_write(nsrc, "#include <stdio.h>\n#include <stdlib.h>\n__attribute__((noinline,used)) static void help(void){ puts(\"usage: tool [-v] file\"); }\n__attribute__((noinline,used)) static void* grab(unsigned long n){ return malloc(n); }\nint main(int c, char **v){ if (c < 2) { help(); return 1; } free(grab(c)); return 0; }\n")), "write named source")
+def nexe = dir + "/n"
+if int(sub.run_capture(["cc", "-O1", "-fno-inline", "-fno-pie", "-no-pie", nsrc, "-o", nexe], [], nil, false).get("code", 127)) == 0 &&
+   int(sub.run_capture(["strip", nexe], [], nil, false).get("code", 127)) == 0 {
+   def ns = decomp.survey(nexe, {})
+   def mt = str(ns.get("main_text", ""))
+   assert(str.find(mt, "usage()") >= 0, "message printer named: " + mt)
+   assert(str.find(mt, "malloc_wrapper()") >= 0, "sole-callee wrapper named: " + mt)
+}
+;; UPX: every method unpacks natively and the section table is rebuilt
+if int(sub.run_capture(["upx", "--version"], [], nil, false).get("code", 127)) == 0 {
+   def methods = ["--nrv2b", "--nrv2d", "--nrv2e", "--lzma"]
+   mut mi = 0
+   while mi < methods.len {
+      def up = dir + "/n_up" + str(mi)
+      if int(sub.run_capture(["upx", "-q", "-9", methods[mi], "-o", up, nexe], [], nil, false).get("code", 127)) == 0 {
+         def us = decomp.survey(up, {})
+         assert(us.get("chain", []).len == 1 && str(us.get("chain", [])[0]) == "upx", methods[mi] + " layer removed")
+         assert(str(us.get("main_name", "")) == "main", methods[mi] + " main found: " + str(us.get("main_name", "")))
+      }
+      mi += 1
+   }
+}
 print("✓ any-format open, unwrap, declarative packers and raw blobs passed")
 NY
 }

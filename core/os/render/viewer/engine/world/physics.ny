@@ -1,17 +1,37 @@
 ;; Runtime adapter. Only the editor knows about commands and wall-clock time.
-module core.os.render.viewer.engine.world.physics(look,command,advance,constrain,playing,edit)
+module core.os.render.viewer.engine.world.physics(look,command,advance,drift,constrain,playing,edit)
 use core
 use core.str as str
+use core.common as cmn
+use core.math (abs,sqrt,exp,sin,pow)
+use core.os.render.viewer.player.rig.geometry as geo
+use core.os.render.viewer.geometry.vector as vec
+use core.os.render.viewer.geometry.quaternion (qmul,qrotate,qinverse,qbetween,qslerp,qnorm,qaxis)
 use core.math.physics.storage as st
+use core.math.physics.trace as cast
+use core.math.physics.ragdoll as rag
+use core.os.render.viewer.engine.world.practice as tuning
+use core.math.physics.tumble as tumble
+use core.math.physics.skeleton as skeleton
+use core.os.render.viewer.player.layers as layers
+use core.os.render.viewer.player.locomotion as limbs
+use core.os.render.viewer.engine.world.blocks as blocks
+use core.os.render.viewer.engine.game as game
 use core.math.physics.instances as instances
 use core.math.parse.3d.gltf as gltf
 use core.math.physics.world as world
 use core.math.physics.replay as tape
 use core.math.physics.solver as solver
-use core.math.physics.character as mover
-use core.math.physics.trace as cast
+use core.math.physics.controller as controller
+use core.os.render.viewer.engine.world.vitals as vitals
+use core.os.render.viewer.player.rig.gait as gait
 use core.math.physics.reaction as reaction
-use core.math.physics.bvh (read_f,low,high)
+use core.math.physics.bvh (read_f,write_f,low,high)
+
+;; Wall-run camera tilt in radians per unit of bank; the sign tilts away from the wall.
+def f64 WALL_TILT=0.12
+mut bool _one_read=false
+mut bool _one_pose=false
 
 fn playing(any scene) bool {
    if !is_dict(scene) { return false }
@@ -30,6 +50,7 @@ fn _stats(dict state,int start) {
       a+=st.BODY
    }
    state["active"]=awake state["sleeping"]=asleep
+
    state["contacts"]=st.contact_count(w)
    if state.get("react",false) { state["brace"]=reaction.effort(w) }
    state["frame"]=int(read_f(w,3))
@@ -45,10 +66,32 @@ fn _tick(dict state) bool {
 fn advance(dict scene,f64 dt) bool {
    def state=scene.get("physics",0)
    if !is_dict(state) || !state.get("playing",false) { return false }
-   mut clock=float(state.get("clock",0.0))+low(0.1,high(0.0,dt))*float(state.get("rate",1.0))
+   ;; NY_TIME_SCALE_PCT slows the simulation for frame-by-frame captures.
+   if !state.contains("time_scale") { state["time_scale"]=float(cmn.env_int_clamped("NY_TIME_SCALE_PCT",100,1,400))/100.0 }
+   _=blocks.step(state,low(0.1,high(0.0,dt))*float(state.get("rate",1.0))*float(state["time_scale"]))
+   mut clock=float(state.get("clock",0.0))+low(0.1,high(0.0,dt))*float(state.get("rate",1.0))*float(state["time_scale"])
    def start=ticks()
    def step=1.0/60.0
+   ;; At most NY_PHYS_MAX_STEPS (default 2) ticks a frame; older debt is
+   ;; dropped. Catching up six ticks after one slow frame made the next frame
+   ;; slow too, and bodies waking together then held the game at 15-20 fps
+   ;; for ten frames at a time. Under load the world now runs briefly slow.
+   if !state.contains("max_steps") { state["max_steps"]=float(cmn.env_int_clamped("NY_PHYS_MAX_STEPS",2,1,6)) }
+   clock=low(clock,step*(float(state["max_steps"])+0.5))
    mut changed=false
+   ;; A body sleeps after 0.5 s of quiet, and every body starts with none,
+   ;; so on entry the whole buried museum ran awake for 30 ticks even where
+   ;; it already stood at rest (~20 frames at 33 ms). Bodies below ground
+   ;; (y < -3) start with the quiet time already served: those at rest
+   ;; sleep on the first tick, anything moving resets it and runs as before.
+   def ptr pw=state.get("world",0)
+   if pw && __ffi_untag_ptr(state.get("primed",0))!=__ffi_untag_ptr(pw) {
+      state["primed"]=pw
+      for i in range(st.body_count(pw)) {
+         def a=st.body(i+1)
+         if read_f(pw,a+6)>0.0 && read_f(pw,a+1)< -3.0 { write_f(pw,a+15,0.5) }
+      }
+   }
    while clock>=step {
       if !_tick(state) {
          state["playing"]=false state["recording"]=false state["error"]="Contact or tape capacity exceeded"
@@ -59,7 +102,54 @@ fn advance(dict scene,f64 dt) bool {
    }
    state["clock"]=clock
    if changed { _stats(state,start) }
+   if changed && state.get("museum_live",false) { _replay(state,dt) }
    changed
+}
+
+;; Museum exhibits replay. Once every body has slept for a few seconds,
+;; the gallery world returns to how it stood when play began, so the
+;; slides, rebounds and cascades run again instead of lying still. A
+;; body the player holds or has just knocked stays awake and holds the
+;; replay off. The copy belongs to one world: a rebuilt world takes a
+;; fresh copy, and the old one is released.
+fn _exhibit_copy(dict checkpoint) dict {
+   ;; A new play arena captures its own initial pose on its first tick.
+   {"arena":0,"source":0,"still":0.0}
+}
+
+fn _exhibit_release(dict checkpoint) {
+   st.destroy(checkpoint.get("arena",0))
+   checkpoint["arena"]=0 checkpoint["source"]=0 checkpoint["still"]=0.0
+}
+
+fn _replay(dict state,f64 dt) {
+   def ptr w=state.get("world",0)
+   if !w { return }
+   if !state.get("exhibit",0) {
+      if !world.own(state,"exhibit",_exhibit_copy({}),_exhibit_copy,_exhibit_release) { return }
+   }
+   def checkpoint=state["exhibit"]
+   if __ffi_untag_ptr(checkpoint["source"])!=__ffi_untag_ptr(w) {
+      _exhibit_release(checkpoint)
+      checkpoint["arena"]=st.snapshot(w)
+      if checkpoint["arena"] { checkpoint["source"]=w }
+      return
+   }
+   if int(state.get("active",0))>0 { checkpoint["still"]=0.0 return }
+   ;; The exhibits stand in the buried halls. From the surface none of them
+   ;; can be seen, and each replay woke every body at once: twenty frames
+   ;; of settling at 30+ ms. Hold it until the player is below ground
+   ;; (the meadow's own rule: under y -3), then wait the usual four seconds.
+   def pl=state.get("player",0)
+   if is_dict(pl) && pl.contains("y") && float(pl["y"])> -3.0 { checkpoint["still"]=0.0 return }
+   def f64 still=float(checkpoint["still"])+low(0.1,high(0.0,dt))
+   checkpoint["still"]=still
+   if still<4.0 { return }
+   def ptr copy=checkpoint["arena"]
+   if copy && st.restore(w,copy) {
+      checkpoint["still"]=0.0
+      if cmn.env_truthy("NY_EXHIBIT_TRACE") { print("[exhibit] replay at",ticks()) }
+   }
 }
 
 fn look(dict state,f64 x,f64 y,f64 z,f64 weight) bool {
@@ -67,6 +157,320 @@ fn look(dict state,f64 x,f64 y,f64 z,f64 weight) bool {
    if !(weight>=0.0 && weight<=1.0) { return false }
    def track=state.get("recording",false) ? state.get("tape") : 0
    tape.input(state.get("world",0),track,tape.Look,int(weight*1000.0+0.5),x,y,z)
+}
+
+;; Snapshot the simulated skeleton before destroying its arena. Use the
+;; same bone rotations as ragdoll.pose. Cache local transforms only,
+;; so movement during recovery carries the whole character with it.
+fn _capture_fall(dict state,ptr w) dict {
+   def bind=state["binding"],pose=state["player_pose"]
+   def ids=bind["ids"],parents=geo.joint_parents()
+   def arm=pose.get(bind["arm"])
+   def points=dict(24),turns=dict(24)
+   def bool whole=skeleton.solve(w)
+   for i in range(st.body_count(w)) {
+      def a=st.body(i+1)
+      points[int(read_f(w,a+41))]=[read_f(w,a),read_f(w,a+1),read_f(w,a+2)]
+      if whole { turns[int(read_f(w,a+41))]=skeleton.rotation(a) }
+   }
+   for i in range(whole ? 0 : st.joint_count(w)) {
+      def j=st.joint(w,i)
+      def a=st.resolve(w,int(read_f(w,j)))
+      def b=st.resolve(w,int(read_f(w,j+1)))
+      def id=int(read_f(w,a+41))
+      if turns.contains(id) { continue }
+      def delta=vec.vsub(points[int(read_f(w,b+41))],points[id])
+      ;; Bind offset as ragdoll.pose reads it. The joint's own reference
+      ;; direction follows the live body while the muscles run.
+      def start=[read_f(w,b+42)-read_f(w,a+42),read_f(w,b+43)-read_f(w,a+43),read_f(w,b+44)-read_f(w,a+44)]
+      if vec.vdot(delta,delta)>1e-10 && vec.vdot(start,start)>1e-10 { turns[id]=qbetween(start,delta) }
+   }
+   ;; Rebase the skeleton at the simulated pelvis. Keeping the original
+   ;; armature origin would rotate the entire fall displacement on get-up.
+   def hip=pose.get(ids[1])["T"]
+   def root=vec.vsub(points[ids[1]],qrotate(arm["R"],hip))
+   def chest=vec.vsub(points[ids[3]],points[ids[1]])
+   def across=vec.vsub(points[ids[9]],points[ids[5]])
+   def facing=vec.vcross(chest,across)
+   ;; A body on its side (chest normal near level) rolls to hands and knees
+   ;; like a face-down one; only a clearly face-up body rocks up over the
+   ;; shoes. The plain sign test picked either at random for side landings
+   ;; (facing y -0.06 and +0.005 in two 2026-12-22 falls).
+   def f64 up_amount=float(facing[1])/high(0.001,sqrt(vec.vdot(facing,facing)))
+   state["face_down"]=up_amount<0.35
+   if cmn.env_truthy("NY_STEP_TRACE") { print("[getup] face_down",state["face_down"],"up",up_amount) }
+   def local=dict(24)
+   mut list original=[arm["R"]],world=[arm["R"]]
+   for j in range(1,ids.len) {
+      def id=ids[j],parent=parents[j]
+      def base=qmul(original[parent],pose.get(id)["R"])
+      original=original.append(base)
+      def rotation=turns.contains(id) ? qmul(turns[id],base) : base
+      world=world.append(rotation)
+      def inverse=qinverse(world[parent])
+      def origin=j==1 ? root : points[ids[parent]]
+      local[id]=[qnorm(qmul(inverse,rotation)),qrotate(inverse,vec.vsub(points[id],origin))]
+   }
+   local[bind["arm"]]=[arm["R"],root]
+   local
+}
+
+def f64 RISE_TIME=1.0
+
+;; Share of the get-up spent reaching the squat.
+def f64 SQUAT=0.52
+
+;; Deep squat between lying and standing: weight over the shoes, chest over
+;; the knees. Face down the hands push, face up they swing forward.
+fn _squat(dict binding,bool prone) dict {
+   def str key=prone ? "squat_push" : "squat_rock"
+   if !binding.contains(key) {
+      def calm=binding["calm"],ids=binding["ids"],made=dict(32)
+      for j in range(1,ids.len) {
+         def id=ids[j]
+         mut list r=calm.get(id)["R"]
+         if j==1 { r=qaxis(0,prone ? 38.0 : 16.0) }
+         if j==2 || j==3 { r=qaxis(0,prone ? 13.0 : 19.0) }
+         if j==12 || j==13 { r=qaxis(0,prone ? -21.0 : -14.0) }
+         if j==14 { r=qmul(qaxis(2,9.0),qaxis(0,prone ? -132.0 : -112.0)) }
+         if j==18 { r=qmul(qaxis(2,-9.0),qaxis(0,prone ? -112.0 : -104.0)) }
+         if j==15 { r=qaxis(0,130.0) }
+         if j==19 { r=qaxis(0,prone ? 126.0 : 128.0) }
+         if j==16 { r=qaxis(0,prone ? -36.0 : -34.0) }
+         if j==20 { r=qaxis(0,prone ? -34.0 : -40.0) }
+         if j==5 || j==9 { r=qmul(qaxis(0,prone ? -78.0 : -58.0),r) }
+         if j==6 || j==10 { r=qmul(qaxis(0,prone ? -8.0 : -30.0),r) }
+         made[id]=r
+      }
+      binding[key]=made
+   }
+   binding[key]
+}
+
+fn _glide(f64 x) f64 {
+   def f64 t=low(1.0,high(0.0,x))
+   t*t*(3.0-2.0*t)
+}
+
+fn _recover(dict state,dict data,dict body) {
+   def saved=body["recovery"]
+   def t=low(1.0,high(0.0,float(body["clock"])/RISE_TIME))
+   if t>=1.0 { body["recovery"]=0 return }
+   def bool prone=state.get("face_down",false)
+   def pose=state["player_pose"],binding=state["binding"]
+   def nodes=data["gltf"]["nodes"]
+   if !binding.contains("calm") { body["recovery"]=0 return }
+   def squat=_squat(binding,prone)
+   ;; Two eased halves. Face down the hands and knees lead. Face up the
+   ;; knees come to the chest first, then the trunk rocks over the shoes.
+   def f64 travel=_glide(t/0.86)
+   for i in range(binding["ids"].len) {
+      def id=i==0 ? binding["arm"] : binding["ids"][i]
+      def rec=pose.get(id),from=saved.get(id)
+      def goal=rec.get("T",nodes[id].get("translation",[0.0,0.0,0.0]))
+      ;; Never feed the physical blend back through clip smoothing.
+      if !rec.contains("base_rotation") { rec["base_rotation"]=rec["R"] }
+      if i==1 && !rec.contains("base_translation") { rec["base_translation"]=goal }
+      def bool leg=i>=14,trunk=i<=3
+      def f64 begin=prone ? (trunk ? 0.05 : 0.0) : (leg ? 0.0 : (trunk ? 0.14 : 0.07))
+      def f64 finish=prone ? (trunk ? SQUAT : 0.46) : (leg ? 0.30 : SQUAT+0.04)
+      def f64 gather=_glide((t-begin)/(finish-begin)),stand=_glide((t-SQUAT+0.10)/(1.10-SQUAT))
+      def middle=i==0 ? rec["R"] : squat.get(id)
+      rec["R"]=qslerp(qslerp(from[0],middle,gather),rec["R"],i==0 ? 0.0 : stand)
+      rec["T"]=vec.vmad(from[1],vec.vsub(goal,from[1]),travel)
+   }
+   ;; Whatever is lowest carries the weight: chest and knees, then the shoes.
+   def f64 weight=low(1.0,3.6*(0.92-t))*_glide(t*7.0)
+   limbs.cradle(binding,pose,nodes,body,high(0.0,weight))
+}
+
+fn _fall_copy(dict fall) dict {
+   ;; A play session starts upright; the suspended edit fall keeps its arena.
+   {"arena":0,"anchor":{},"age":0.0,"tick":0.0,"still":0.0}
+}
+
+fn _fall_release(dict fall) {
+   def ptr w=fall.get("arena",0)
+   fall["arena"]=0 fall["anchor"]={}
+   fall["age"]=0.0 fall["tick"]=0.0 fall["still"]=0.0
+   st.destroy(w)
+}
+
+fn _fall_owner(dict state) dict {
+   if !state.get("fall",0) {
+      if !world.own(state,"fall",_fall_copy({}),_fall_copy,_fall_release) { return {} }
+   }
+   state["fall"]
+}
+
+fn _stand(dict state,bool recover=false) {
+   def fall=state.get("fall",{})
+   def ptr w=fall.get("arena",0)
+   if !w { return }
+   def a=st.body(1)
+   def b=state["player"]
+   def safe=controller.spawn(read_f(w,a),read_f(w,a+1),read_f(w,a+2),float(b["yaw"]))
+   controller.rejoin(safe,b,st.scratch(w),state["tree"])
+   if recover {
+      safe["recovery"]=_capture_fall(state,w)
+      safe["recovery_eye"]=state.get("fall_eye",[])
+      state["binding"]["previous"]={}
+      state["binding"]["time"]=0.0
+      state["drill"]["reload"]=0.0
+      state["drill"]["flash"]=0.0
+      state["drill"]["draw"]=1.0
+      state["drill"]["pickup"]=false
+      state["binding"]["reset_contacts"]=true
+   }
+   state["player"]=safe
+   _fall_release(fall)
+   state["player_pose"]={}
+}
+
+fn common_trace() bool { cmn.env_truthy("NY_RAGDOLL_TRACE") }
+
+fn _collapse(dict state,dict data) {
+   def pose=state.get("player_pose",{})
+   if common_trace() { print("[ragdoll] pose",pose.len,"clips",state["binding"].contains("clips")) }
+   if pose.len==0 || !state["binding"].contains("clips") { return }
+   def fall=_fall_owner(state)
+   if fall.len==0 { return }
+   ;; Restore the locally hidden head before measuring live bone lengths.
+   def neck=state["binding"]["ids"][12]
+   pose.get(neck)["S"]=[1.0,1.0,1.0]
+   def ptr w=st.create(24,state["tree"])
+   if !w { return }
+   def binding=state["binding"]
+   def initial=dict(24)
+   initial[binding["arm"]]=pose.get(binding["arm"])
+   for i in range(1,binding["ids"].len) {
+      def id=binding["ids"][i]
+      initial[id]=pose.get(id)
+   }
+   def int count=rag.bind(w,data,binding.get("skin",-1),0.0,0.0,0.0,initial,float(state["player"]["feet"]))
+   if common_trace() { print("[ragdoll] bound",count,"of",binding["ids"].len-1) }
+   if count!=binding["ids"].len-1 { st.destroy(w) return }
+   def b=state["player"]
+   ;; Carry the last two animated samples into the physical links. Remove
+   ;; pelvis drift first so the capsule owns the translational momentum.
+   def f64 interval=float(b.get("sample_interval",0.0))
+   def history=b.get("outgoing",{})
+   def older=interval>=0.002 && interval<=0.10 && history.len>0 ? gltf.gltf_rebuild_animated_mats(data,history) : {}
+   def root=st.body(1)
+   def old_root=older.get(int(read_f(w,root+41)),[])
+   for i in range(st.body_count(w)) {
+      def a=st.body(i+1)
+      def old=older.get(int(read_f(w,a+41)),[])
+      mut f64 dx=0.0,dy=0.0,dz=0.0
+      if old.len>=16 && old_root.len>=16 {
+         dx=read_f(w,a)-read_f(w,root)-float(old[12])+float(old_root[12])
+         dy=read_f(w,a+1)-read_f(w,root+1)-float(old[13])+float(old_root[13])
+         dz=read_f(w,a+2)-read_f(w,root+2)-float(old[14])+float(old_root[14])
+      }
+      def f64 gain=0.72/high(0.002,high(interval,sqrt(dx*dx+dy*dy+dz*dz)/4.5))
+      write_f(w,a+3,float(b["vx"])+gain*dx)
+      write_f(w,a+4,float(b["vy"])+gain*dy)
+      write_f(w,a+5,float(b["vz"])+gain*dz)
+   }
+   def a=st.body(1)
+   def anchor=controller.spawn(read_f(w,a),read_f(w,a+1)-0.75,read_f(w,a+2),float(b["yaw"]))
+   _fall_release(fall)
+   fall["arena"]=w fall["anchor"]=anchor
+   fall["prev_x"]=read_f(w,a) fall["prev_y"]=read_f(w,a+1) fall["prev_z"]=read_f(w,a+2)
+}
+
+;; Use mean kinetic energy per unit mass, not average velocity. Opposing
+;; limb velocities can cancel even while the torso is still rolling.
+fn _settled(ptr w) bool {
+   mut f64 mass=0.0,energy=0.0
+   for i in range(st.body_count(w)) {
+      def a=st.body(i+1)
+      def f64 inv=read_f(w,a+6)
+      if inv<=0.0 { continue }
+      def f64 x=read_f(w,a+3),y=read_f(w,a+4),z=read_f(w,a+5)
+      mass+=1.0/inv
+      energy+=(x*x+y*y+z*z)/inv
+   }
+   mass>0.0 && energy<0.36*mass
+}
+
+;; Knocked out (vitals.out): lie for DOWN_TIME seconds with a countdown,
+;; then stand at once with full health and shield; the next walking frame
+;; moves the player to the checkpoint (the game's recall hook). True when it stood.
+def f64 DOWN_TIME=3.0
+
+fn _down(dict state,f64 dt) bool {
+   def v=vitals.of(state)
+   if !v.get("out",false) { return false }
+   def d=state["drill"]
+   def f64 t=float(d.get("down_t",0.0))+low(0.1,high(dt,0.0))
+   d["down_t"]=t
+   def int left=1+int(DOWN_TIME-t)
+   d["post_msg"]="Down. Back at the checkpoint in "+to_str(left)
+   d["post_msg_time"]=0.3
+   if t<DOWN_TIME { return false }
+   v["out"]=false v["health"]=1.0 v["shield"]=1.0 v["hurt"]=0.0
+   d["down_t"]=0.0
+   d["downs"]=int(d.get("downs",0))+1
+   d["respawn"]=true
+   d["sentry_grace"]=3.0
+   if cmn.env_truthy("NY_TARGET_TRACE") { print("[down] back, downs",d["downs"]) }
+   _stand(state,false)
+   true
+}
+
+fn _fallen(dict state,dict sim,f64 dt) bool {
+   def fall=state.get("fall",{})
+   def ptr w=fall.get("arena",0)
+   if !w { return false }
+   mut f64 t=float(fall["tick"])+low(0.1,high(dt,0.0))
+   def a=st.body(1)
+   mut bool advanced=false
+   while t>=1.0/60.0 {
+      fall["prev_x"]=read_f(w,a)
+      fall["prev_y"]=read_f(w,a+1)
+      fall["prev_z"]=read_f(w,a+2)
+      def f64 age=float(fall["age"])
+      if tumble.update(w,1.0/60.0,state["tree"]) { tumble.ground(w,1.0/60.0) }
+      fall["age"]=age+1.0/60.0
+      solver.step(w)
+      tumble.contain(w,state["tree"])
+      ;; Judge rest from the pelvis, not from the time since a fall.
+      ;; Require support, low velocity and space to rise at the same spot.
+      def f64 vx=read_f(w,a+3),vy=read_f(w,a+4),vz=read_f(w,a+5)
+      def bool quiet=vx*vx+vy*vy+vz*vz<0.20 && _settled(w)
+      fall["still"]=quiet ? float(fall.get("still",0.0))+1.0/60.0 : 0.0
+      ;; Knocked out: no standing up here; _down brings the player back.
+      if tuning.auto_rise && age>=1.25 && float(fall["still"])>=tuning.rest_time && !vitals.of(state).get("out",false) {
+         def q=st.scratch(w)
+         def f64 x=read_f(w,a),y=read_f(w,a+1),z=read_f(w,a+2)
+         if cast.sphere(q,state["tree"],x,y+0.18,z,0.0,-0.98,0.0,0.105) && cast.normal(q,1)>0.68 {
+            def f64 foot=y+0.18-0.98*cast.fraction(q)+0.08
+            if !cast.sphere(q,state["tree"],x,foot,z,0.0,1.42,0.0,0.18) {
+               _stand(state,true)
+               return false
+            }
+         }
+      }
+      advanced=true
+      t-=1.0/60.0
+   }
+   fall["tick"]=t
+   ;; Render the camera between the two known pelvis samples. Never
+   ;; extrapolate a fast impact through a collider.
+   def f64 f=t*60.0
+   def anchor=fall["anchor"]
+   anchor["x"]=float(fall["prev_x"])*(1.0-f)+read_f(w,a)*f
+   anchor["y"]=float(fall["prev_y"])*(1.0-f)+read_f(w,a+1)*f-0.75
+   anchor["z"]=float(fall["prev_z"])*(1.0-f)+read_f(w,a+2)*f
+   anchor["clock"]=float(anchor["clock"])+low(0.1,high(dt,0.0))
+   anchor["yaw"]=float(sim.get("yaw",anchor["yaw"]))
+   anchor["pitch"]=float(sim.get("pitch",0.0))
+   state["trigger"]=false
+   state["action"]=""
+   if advanced { state["pose_changed"]=true }
+   state["fall_eye"]=controller.view(anchor,st.scratch(w),state["tree"],1)
+   true
 }
 
 fn command(dict scene,str action,int count=1) str {
@@ -95,11 +499,28 @@ fn command(dict scene,str action,int count=1) str {
    }
    if action=="toggle" { return command(scene,playing(scene) ? "pause" : "play",1) }
    if action=="pause" { state["playing"]=false return "Paused" }
-   if action=="fly" { state["walk"]=false return "Fly camera" }
+   if action=="fly" {
+      _stand(state)
+      state["trigger"]=false state["action"]=""
+      ;; The range and its player stay in the world. Without a range there
+      ;; is nobody to leave behind.
+      def bool stay=scene.get("practice",false) && state.contains("drill") && state.get("player",{}).contains("x")
+      if state.get("walk",false) { state["return_player"]=state.get("player",{}) }
+      state["walk"]=false state["ghost"]=stay state["idle_shoulder"]= -1
+      if !stay { state["player"]={} state["player_pose"]={} }
+      return "Fly camera"
+   }
+   if action=="kick" {
+      if !state.get("walk",false) || !state.get("player",{}).contains("kick") { return "Start walking first" }
+      controller.kick(state["player"])
+      return "Recoil preview"
+   }
    def rebuild=action=="ragdoll" || action=="rebuild"
    if !state.contains("world") || rebuild {
       ;; Uploaded primitives can be batched, skinned or stripped of CPU pointers.
       ;; Reacquire the original indexed glTF stream once per editable scene.
+      def bool staged=cmn.env_truthy("NY_SCENE_STAGE_TRACE")
+      def int t_source=ticks()
       if !scene.contains("physics_source") {
          def group=gltf.gltf_to_mesh_group_indexed(data,0,0)
          if !is_dict(group) { return "Missing CPU geometry" }
@@ -108,9 +529,12 @@ fn command(dict scene,str action,int count=1) str {
       def original=scene.get("physics_source",[])
       def edits=scene.get("physics_edits",{})
       def copies=scene.get("copies",[])
+      def int t_expand=ticks()
       def parts=instances.expand(original,edits,copies,false)
       if parts.len==0 { return "Missing CPU geometry" }
+      def int t_build=ticks()
       def next=world.build(data,parts,action=="ragdoll",edits)
+      if staged { print("[scene:stage] physics source_ms",float(t_expand-t_source)/1e6,"expand_ms",float(t_build-t_expand)/1e6,"build_ms",float(ticks()-t_build)/1e6,"parts",parts.len) }
       if !next.contains("world") { return to_str(next.get("error","Could not bind scene or skin")) }
       if !scene.contains("original_parts") {
          scene["original_parts"]=scene.get("parts",[])
@@ -122,9 +546,13 @@ fn command(dict scene,str action,int count=1) str {
       state["has_torso"]=reaction.chest(state.get("world"))>0
       scene["physics"]=state
    }
+   _=blocks.initialize(state,data)
+   _=_fall_owner(state)
    if action=="play" || action=="step" || action=="start" || action=="ragdoll" || action=="record" {
       if !state.get("edit_world",0) {
+         def int t_copy=ticks()
          def copy=world.begin_play(state)
+         if cmn.env_truthy("NY_SCENE_STAGE_TRACE") { print("[scene:stage] physics begin_play_ms",float(ticks()-t_copy)/1e6) }
          if !copy.get("world",0) { return "Could not allocate simulation snapshot" }
          scene["physics"]=copy
          state=copy
@@ -136,10 +564,16 @@ fn command(dict scene,str action,int count=1) str {
       state["debug"]=action=="colliders" ? 1 : action=="bvh" ? 2 : 0
       return "Overlay "+action
    }
-   if action=="walk" {
+   if action=="walk" || action=="follow" || action=="left" || action=="front" {
+      _stand(state)
       if !st.geometry(w) { return "No static geometry" }
       state["walk"]=true
-      return "Walk camera"
+      if state.get("ghost",false) { state["ghost"]=false state["return_player"]=state["player"] state["player"]={} }
+      state["binding"]=state.get("ragdoll",false) ? dict(0) : gait.player_binding(data.get("gltf",{}))
+      state["shoulder"]=action=="walk" ? 0 : (action=="left" ? -1 : (action=="front" ? 2 : 1))
+      state["player_pose"]={}
+      if action=="walk" { return "Walk camera" }
+      return state["binding"].len>0 ? "Follow robot" : "Shoulder camera"
    }
    def track=state.get("recording",false) ? state.get("tape") : 0
    if action=="nudge" || action=="impulse" || action=="impact" || action=="shot" {
@@ -203,22 +637,369 @@ fn command(dict scene,str action,int count=1) str {
    "Frame "+to_str(state.get("frame"))+" / "+to_str(st.body_count(w))+" bodies / "+to_str(state.get("contacts"))+" contacts"
 }
 
-fn constrain(dict scene,dict sim,f64 px,f64 py,f64 pz,f64 dt) {
+fn _wet_hands(dict state,dict body) {
+   ;; Both arms are needed in the water. Put the weapon away on the way in
+   ;; and give the same one back on the way out.
+   if !state.contains("drill") { return }
+   def d=state["drill"]
+   def bool wet=body.get("swimming",false)
+   if wet && int(d["held"])>=0 {
+      d["dry"]=int(d["held"])
+      state["action"]="select" state["slot"]= -1
+   } elif wet { if state.get("action","")!="" && state["action"]!="fall" { state["action"]="" } }
+   elif int(d.get("dry",-1))>=0 && body["ground"] {
+      state["action"]="select" state["slot"]=int(d["dry"])
+      d["dry"]= -1
+   }
+}
+
+fn _present(dict state,dict scene,dict body,ptr q,ptr tree,int shoulder,bool first,f64 dt) {
+   ;; Sample the player's pose for this display frame.
+   if (shoulder!=0 || first) && state.get("binding",{}).len>0 {
+      ;; Only decimate a settled breathing clip. All actions and view
+      ;; changes invalidate immediately, including the first frame of a shot.
+      def armed=body.get("armed",false)
+      ;; The receiver is evaluated every frame, including at rest.
+      def steady=!armed && float(body.get("jab",0.0))==0.0 && float(body.get("guard",0.0))<0.01 && float(body.get("hook_weight",0.0))<0.01 && float(body.get("holster",0.0))<=0.0
+      def f64 now=float(body["clock"])
+      def bool quiet=float(body.get("fly_w",0.0))<=0.0 && float(body.get("brake",0.0))<=0.0 && !body.get("wall_rotation",0) && !body.get("recovery",0) && !layers.active(body) && steady && body["ground"] && float(body["landing"])>=0.7 &&
+      float(body["stride"])<0.001 && float(body["roll"])==0.0 && float(body["mantle"])==0.0 &&
+      float(body["crouch"])<0.001 && !body["duck"] && !body["low"] && float(body["prone"])<0.001 &&
+      (float(body["aim"])<0.001 || float(body["aim"])>0.999) && float(body["kick"])<0.001 && abs(float(body["lean"]))<0.001 &&
+      abs(float(body["sway"]))<0.001 && abs(float(body["heave"]))<0.001 && !body.get("pivot",false)
+      if quiet && state.get("idle_shoulder",-1)==shoulder && state.get("idle_first",false)==first &&
+      state.get("idle_yaw",9999.0)==body["yaw"] && state.get("idle_pitch",9999.0)==body["pitch"] &&
+      state.get("idle_feet",9999.0)==body["feet"] && state.get("idle_tool",-2)==body.get("tool",-1) &&
+      state.get("idle_ads",false)==(float(body["aim"])>0.999) && state.get("player_pose",{}).len>0 &&
+      dt>0.0 && now>=float(state["idle_time"]) && now-float(state["idle_time"])<1.0/30.0 { return }
+      state["idle_shoulder"]=quiet ? shoulder : -1
+      state["idle_tool"]=body.get("tool",-1)
+      state["idle_ads"]=float(body["aim"])>0.999
+      state["idle_first"]=first
+      state["idle_yaw"]=body["yaw"]
+      state["idle_pitch"]=body["pitch"]
+      state["idle_feet"]=body["feet"]
+      state["idle_time"]=now
+      ;; Sample body and receiver on the same display frame.
+      ;; Keep breathing in shoulder view. An idle, level first-person
+      ;; camera cannot see the body, so avoid reskinning it every tick.
+      def list key=[first,body.get("tool",-1),body["x"],body["y"],body["z"],body["yaw"],body["pitch"],body["feet"],body["phase"],body["reach"],
+         int(float(body["stride"])*500.0),int(float(body["sway"])*500.0),int(float(body["land"])*500.0),
+         int(float(body["aim"])*500.0),int(float(body["lean"])*500.0),int(float(body["kick"])*500.0),body["ground"],float(body.get("fly_w",0.0))]
+      def bool visible=float(body.get("fly_w",0.0))>0.0 || float(body.get("jab",0.0))>0.0 || float(body.get("guard",0.0))>0.05 || float(body.get("hook_weight",0.0))>=0.01 || float(body.get("holster",0.0))>0.0 || body.get("recovery",0) || layers.active(body) || float(body["crouch"])>0.001 || body.get("armed",false) || !first || float(body["pitch"])< -18.0 || float(body["aim"])>0.001 ||
+      float(body["prone"])>0.001 || float(body["landing"])<0.7 || !body["ground"]
+      ;; A pending collapse needs a fresh pose even from an idle first-person
+      ;; view, or a knock-out while standing still never drops the body.
+      if (visible && state["binding"].contains("clips")) || state.get("player_pose",{}).len==0 || key!=state.get("player_key",[]) || body.get("collapse_pending",false) {
+         state["player_key"]=key
+         body["outgoing"]=state.get("player_pose",{})
+         body["sample_interval"]=now-float(state["binding"].get("time",now))
+         body["probe"]=[q,tree]
+         state["player_pose"]=gait.player_pose(state["binding"],body,scene["gltf_data"])
+         if body.get("recovery",0) { _recover(state,scene["gltf_data"],body) }
+         state["pose_changed"]=true
+         if body.get("collapse_pending",false) {
+            body["collapse_pending"]=false
+            _collapse(state,scene["gltf_data"])
+         }
+      }
+   }
+}
+
+fn _flight_eye(dict binding,dict pose,list nodes,dict b,list eye,ptr q,ptr tree) list {
+   def f64 fly=low(1.0,high(0.0,float(b.get("fly_w",0.0))))
+   if fly<=0.0 || !binding.contains("arm") || pose.len==0 { return eye }
+   def head=limbs.bone_chain(pose,nodes,binding["ids"],binding["arm"],[1,2,3,12,13])
+   def anatomical=vec.vadd(head[0][4],qrotate(head[1][4],binding.get("eye_local",[0.0,0.055,0.060])))
+   def heading=qmul(qaxis(1,-float(b["yaw"])),qaxis(0,float(b["pitch"])))
+   def forward=qrotate(heading,[0.0,0.0,-1.0])
+   ;; The helmet is hidden in FPS; retain six centimetres in front of its
+   ;; eye landmark and follow the completed, shared pose rather than an
+   ;; upright controller height. The same fly_w eases in and out.
+   def target=vec.vmad(anatomical,forward,0.06)
+   def lens=vec.vmad(eye,vec.vsub(target,eye),fly)
+   ;; This chain already contains the chest (joint 3), so keep its typed
+   ;; point instead of unpacking a second temporary chest-chain result.
+   def list chest=head[0][2]
+   def ray=vec.vsub(lens,chest)
+   if cast.sphere(q,tree,chest[0],chest[1],chest[2],ray[0],ray[1],ray[2],0.085) {
+      return vec.vmad(chest,ray,high(0.0,cast.fraction(q)-0.01))
+   }
+   lens
+}
+
+fn drift(dict scene,list eye,f64 dt) bool {
+   "Keep the range alive under a free camera: platforms travel, targets fall and the player stands where they were left."
+   def state=scene.get("physics",0)
+   if !is_dict(state) || state.get("walk",false) || !state.get("ghost",false) { return false }
+   def tree=state.get("tree",0),body=state.get("player",{})
+   if !tree || !body.contains("x") { return false }
+   def q=st.scratch(state.get("world"))
+   game.platforms(state,body,scene["gltf_data"]["gltf"]["nodes"],q,dt)
+   controller.advance(body,q,tree,{"yaw":body["yaw"],"pitch":0.0,"water_level":game.water(float(body["x"]),float(body["y"]),float(body["z"]))},dt)
+   if dt>0.0 { game.platforms_after(state,body) }
+   body["first_person"]=false body["eye_pose"]=false
+   def int before=int(state.get("shoulder",0))
+   state["shoulder"]=1 state["view_shoulder"]=1 state["trigger"]=false state["action"]=""
+   state["defer_shot"]=false
+   game.update(state,body,controller.view(body,q,tree,1),q,tree,{},dt)
+   if state.contains("drill") { state["drill"]["eye"]=eye }
+   _present(state,scene,body,q,tree,1,false,dt)
+   state["shoulder"]=before
+   true
+}
+
+;; The camera already follows the lower cap. Do not subtract the prone swim pose twice.
+fn eye_height(dict body) f64 { float(controller.head_eye(body)[1]) }
+
+fn constrain(dict scene,dict sim,f64 px,f64 py,f64 pz,f64 frame_dt) {
    def state=scene.get("physics",0)
    if !is_dict(state) { return }
-   def tree=state.get("tree",0)
+   ;; NY_TIME_SCALE_PCT slows the player as well as the props (debug captures).
+   if !state.contains("time_scale") { state["time_scale"]=float(cmn.env_int_clamped("NY_TIME_SCALE_PCT",100,1,400))/100.0 }
+   def f64 dt=frame_dt*float(state["time_scale"])
+   def tree=blocks.collision(state)
    if !tree || !state.get("walk",false) { return }
    def q=st.scratch(state.get("world"))
    def s=high(1e-8,float(scene.get("fit_scale",1.0)))
    def x,y,z=float(scene.get("fit_tx",0.0)),float(scene.get("fit_ty",0.0)),float(scene.get("fit_tz",0.0))
-   def vy=high(-15.0,float(state.get("vy",0.0))-9.81*dt)
-   def grounded=mover.move(q,tree,(px-x)/s,(py-y)/s-1.42,(pz-z)/s,
-      (float(sim.get("cam_x",px))-px)/s,vy*dt,(float(sim.get("cam_z",pz))-pz)/s,0.18,1.2)
-   state["vy"]=grounded ? 0.0 : vy
-   sim["cam_x"]=x+cast.position(q,0)*s
-   sim["cam_y"]=y+(cast.position(q,1)+1.42)*s
-   sim["cam_z"]=z+cast.position(q,2)*s
-   sim["vy"]=0.0
+   if !state.get("player",{}).contains("x") {
+      state["player"]=controller.spawn((px-x)/s,(py-y)/s-1.42,(pz-z)/s,float(sim.get("yaw",0.0)))
+      ;; Debug: NY_SPAWN="x,y,z[,yaw[,pitch]]" starts the player there (scene metres,
+      ;; yaw in degrees, 90 faces +X), for filming moves at a chosen wall or
+      ;; ledge. Default off.
+      def str at=cmn.env_trim("NY_SPAWN")
+      if at.len>0 {
+         def parts=at.split(",")
+         if parts.len>=3 { state["player"]["x"]=to_str(parts[0]).atof() state["player"]["y"]=to_str(parts[1]).atof() state["player"]["z"]=to_str(parts[2]).atof() }
+         if parts.len>=4 {
+            def f64 yaw=to_str(parts[3]).atof()
+            state["player"]["yaw"]=yaw state["player"]["feet"]=yaw
+            state["spawn_yaw"]=[yaw,30]
+            if parts.len>=5 { state["spawn_pitch"]=to_str(parts[4]).atof() }
+         }
+      }
+      if state.get("return_player",{}).contains("x") {
+         controller.rejoin(state["player"],state["return_player"],q,tree)
+         state["return_player"]={}
+      }
+   }
+   ;; The play camera starts after the spawn: hold the NY_SPAWN yaw a while.
+   if state.contains("spawn_yaw") && int(state["spawn_yaw"][1])>0 {
+      def f64 yaw=float(state["spawn_yaw"][0])
+      sim["yaw"]=yaw sim["target_yaw"]=yaw
+      if state.contains("spawn_pitch") { sim["pitch"]=float(state["spawn_pitch"]) sim["target_pitch"]=float(state["spawn_pitch"]) }
+      state["spawn_yaw"]=[yaw,int(state["spawn_yaw"][1])-1]
+   }
+   if state.get("action","")=="fall" {
+      state["action"]=""
+      if state.get("fall",{}).get("arena",0) { if !vitals.of(state).get("out",false) { _stand(state,true) } }
+      elif state.contains("drill") { _collapse(state,scene["gltf_data"]) }
+   }
+   if _fallen(state,sim,dt) {
+      if scene.get("practice",false) && state.contains("drill") {
+         game.platforms(state,{},scene["gltf_data"]["gltf"]["nodes"],q,dt)
+         game.background(state["drill"],state["player"],low(0.1,high(dt,0.0)),true)
+         state["trigger"]=false
+         if _down(state,dt) { return }
+      }
+      def camera=state["fall_eye"]
+      sim["cam_x"]=x+float(camera[0])*s
+      sim["cam_y"]=y+float(camera[1])*s
+      sim["cam_z"]=z+float(camera[2])*s
+      return
+   }
+   def body=state["player"]
+   def binding=state.get("binding",{})
+   body["eye_height"]=float(binding.get("eye_height",1.42))
+   body["hip_height"]=float(binding.get("hip_height",0.69))
+   ;; Equipment is sampled before jump handling, including the first
+   ;; frame after equipping wings at the waterline.
+   if !state.contains("wings") { state["wings"]=cmn.env_int_clamped("NY_WINGS",0,0,1)==1 }
+   body["wings"]=state.get("wings",false)
+   if state.contains("drill") && state["drill"].get("respawn",false) {
+      ;; Back from going down: at the current checkpoint, or the first one.
+      def d=state["drill"]
+      d["respawn"]=false
+      if int(d.get("checkpoint",-1))<0 { d["checkpoint"]=0 }
+      _=game.recall(d,body,sim)
+   }
+   _wet_hands(state,body)
+   def bool open_air=scene.get("practice",false)
+   if open_air {
+      state["lab"]=true
+      if state.contains("drill") && game.cross(state["drill"],body,sim,q,tree,dt) {
+         state["binding"]["reset_contacts"]=true
+      }
+      game.platforms(state,body,scene["gltf_data"]["gltf"]["nodes"],q,dt)
+      sim["water_level"]=game.water(float(body["x"]),float(body["y"]),float(body["z"]))
+      def dict reach=game.traversal()
+      sim["ropes"]=reach.get("ropes",[])
+      sim["ladders"]=reach.get("ladders",[])
+      sim["zips"]=reach.get("zips",[])
+      sim["poles"]=reach.get("poles",[])
+      sim["swim_speed"]=tuning.swim_speed
+      sim["wall_limit"]=tuning.wall_time
+      sim["hook_range"]=tuning.hook_range
+   }
+   ;; The feet planted during the rise belong to the crouch: once the body
+   ;; stands, drop those contacts so the idle feet settle at standing height
+   ;; (one sole stayed 6 cm under the floor otherwise).
+   def bool rising=body.get("recovery",0) ? true : false
+   if state.get("was_rising",false) && !rising && state.contains("binding") { state["binding"]["reset_contacts"]=true }
+   state["was_rising"]=rising
+   ;; Do not translate the get-up target away from the simulated hips.
+   ;; Rise through a crouch: gather the feet under the hips, then stand.
+   if body.get("recovery",0) && float(body["clock"])<0.66*RISE_TIME {
+      controller.advance(body,q,tree,{"yaw":sim.get("yaw",body["yaw"]),"pitch":sim.get("pitch",0.0),"key_ctrl":true},dt)
+   } else {
+      ;; Sprinting spends stamina; winded, the run key does nothing.
+      if state.contains("drill") && dt>0.0 && !body.get("gliding",false) {
+         def bool moving=sim.get("key_w",false) || sim.get("key_a",false) || sim.get("key_s",false) || sim.get("key_d",false)
+         _=vitals.run(state,sim.get("key_shift",false) && moving && body["ground"],dt)
+         if moving && vitals.of(state).get("winded",false) { sim["key_shift"]=false }
+         ;; The view breathes: 6 mm at rest, up to 15 mm out of stamina.
+         body["puff"]=1.0-float(vitals.of(state).get("stamina",1.0))
+         body["breath_amp"]=0.006
+      }
+      controller.advance(body,q,tree,sim,dt)
+      ;; Safety net for the island: a body well below the heightfield (past
+      ;; the collision grid, or squeezed through a seam while swimming) is
+      ;; put back on top. The 0.6 m slack leaves normal contact to the mesh,
+      ;; whose 2 m facets can sit a little off the smooth height.
+      if open_air && game.outside(float(body["x"]),float(body["z"]))>1.0 {
+         def f64 g=game.ground(float(body["x"]),float(body["z"]))
+         if float(body["y"])<g-0.6 {
+            body["y"]=g+0.18
+            if float(body["vy"])<0.0 { body["vy"]=0.0 }
+         }
+      }
+   }
+   ;; In flight the glider owns the view: hand its nose back to the camera.
+   if body.get("gliding",false) {
+      sim["yaw"]=body["yaw"] sim["pitch"]=body["pitch"]
+      sim["target_yaw"]=body["yaw"] sim["target_pitch"]=body["pitch"]
+   }
+   ;; Keep the last flight bank while the wings fold, then hand the view
+   ;; back to the walking lean continuously with the same pose weight.
+   def f64 flight_w=low(1.0,high(0.0,float(body.get("fly_w",0.0))))
+   if body.get("gliding",false) {
+      state["flight_roll"]=float(body.get("glide_roll",0.0))
+      state["glide_roll"]=state["flight_roll"]
+   } else {
+      state["glide_roll"]=float(state.get("flight_roll",0.0))*flight_w-0.087*float(body.get("lean",0.0))*(1.0-flight_w)
+      if flight_w<=0.0 { state["flight_roll"]=0.0 }
+   }
+   ;; On a wall run the view tilts away from the wall (about 7 degrees),
+   ;; following the eased bank, so the run reads without looking down.
+   if !body.get("gliding",false) { state["glide_roll"]=float(state["glide_roll"])+WALL_TILT*float(body.get("bank",0.0))*(1.0-flight_w) }
+   ;; A nearby blast rocks the view, fading over half a second.
+   def f64 quake=float(state.get("drill",{}).get("quake",0.0))
+   if quake>0.0 {
+      def f64 t=float(state["drill"].get("quake_time",0.0))
+      state["glide_roll"]=float(state["glide_roll"])+quake*quake*0.06*(sin(t*47.0)+0.6*sin(t*83.0))
+   }
+   if open_air && dt>0.0 { game.platforms_after(state,body) }
+   ;; Read the actual contact substep. A queued roll absorbs the landing.
+   def f64 impact=float(body.get("impact_speed",0.0))
+   def bool rolling=float(body["roll"])>0.0 || float(body.get("roll_queue",0.0))>0.0
+   if impact>5.0 && !rolling { _=layers.hit(body,3,low(360.0,32.0*impact),0.0) }
+   if open_air && dt>0.0 && state.contains("drill") {
+      def bool under=eye_height(body)<game.water(float(body["x"]),float(body["y"]),float(body["z"]))-0.04
+      def bool failed=impact>5.0 && vitals.land(state,impact,rolling),spent=vitals.update(state,under,dt)
+      ;; Defer until the landing pose has been evaluated. The next
+      ;; frame binds at ground height instead of the previous air pose.
+      if (failed || spent) && !under && !body.get("recovery",0) { body["collapse_pending"]=true }
+   }
+   if state.get("hit_event",0) {
+      def event=state["hit_event"]
+      if event.len==3 { _=layers.hit(body,int(event[0]),float(event[1]),float(event[2])) }
+      state["hit_event"]=0
+   }
+   def int selected=int(state.get("shoulder",0))
+   def int shoulder=selected==0 && scene.get("inspect_player",false) ? 1 : selected
+   state["view_shoulder"]=shoulder
+   mut list eye=controller.view(body,q,tree,shoulder)
+   if body.get("recovery",0) && body["recovery_eye"].len==3 {
+      ;; Ease back along the unobstructed section of the camera boom.
+      def t=low(1.0,high(0.0,float(body["clock"])/RISE_TIME))
+      def ray=vec.vsub(body["recovery_eye"],eye)
+      mut f64 remain=1.0-t*t*(3.0-2.0*t)
+      if cast.sphere(q,tree,eye[0],eye[1],eye[2],ray[0],ray[1],ray[2],0.085) {
+         remain=low(remain,high(0.0,cast.fraction(q)-0.02))
+      }
+      eye=vec.vadd(eye,vec.vscale(ray,remain))
+   }
+   ;; A wall behind the player can push the boom into the helmet. Drop the
+   ;; head for that moment too.
+   def bool inside=shoulder!=0 && abs(float(body.get("boom",1.0)))<(state.get("inside",false) ? 0.62 : 0.50)
+   state["inside"]=inside
+   def bool first=(shoulder==0 || inside) && scene.get("play_view",false) && state.get("binding",{}).contains("clips")
+   body["first_person"]=first
+   ;; One body pose for both cameras (NY_ONE_POSE): the shoulder view poses
+   ;; the player exactly as first person does and only the camera moves, so
+   ;; swapping views never changes the arms, the hold or the stance.
+   if !_one_read { _one_read=true _one_pose=cmn.env_truthy("NY_ONE_POSE") }
+   body["eye_pose"]=first || (_one_pose && scene.get("play_view",false) && state.get("binding",{}).contains("clips"))
+   body["head_eye"]=controller.head_eye(body)
+   body["one_pose"]=_one_pose
+   if scene.get("practice",false) {
+      state["defer_shot"]=true
+      game.update(state,body,eye,q,tree,sim,dt)
+      state["defer_shot"]=false
+      if state.contains("drill") {
+         def push=game.punch(state["drill"],dt)
+         sim["pitch"]=low(88.0,float(sim.get("pitch",0.0))+float(push[0]))
+         sim["yaw"]=float(sim.get("yaw",0.0))+float(push[1])
+      }
+   }
+   ;; The lens opens with speed, and closes again when aiming.
+   def f64 run=sqrt(float(body["vx"])*float(body["vx"])+float(body["vz"])*float(body["vz"]))
+   def f64 wide=(high(0.0,low(1.0,(run-3.0)/4.4))*9.0+4.0*float(body.get("flow",0.0)))*(1.0-float(body["aim"]))
+   body["lens"]=float(body.get("lens",0.0))+(wide-float(body.get("lens",0.0)))*low(1.0,dt*5.0)
+   sim["fov_add"]=body["lens"]
+   def int slot=int(body.get("slot",body.get("tool",-1)))
+   def int optic_kind=state.contains("drill") ? game.optic(state["drill"],slot) : 0
+   def f64 power=optic_kind==3 ? tuning.ridge_zoom : optic_kind==2 ? tuning.scope_zoom : 1.0
+   def bool optic=first && power>1.0 && !body.get("recovery",0) &&
+   float(state.get("drill",{}).get("draw",0.0))<0.05 &&
+   float(body.get("service",0.0))<0.02 && float(body.get("lower",0.0))<0.05
+   ;; An already-held aim key must not jump the lens to full power
+   ;; when drawing a new rifle or finishing a reload.
+   ;; Let the aperture settle onto the camera ray before magnifying it.
+   ;; Release focus early if the stock folds or the barrel hits a jamb.
+   def dict sight_state=state.get("drill",{})
+   def f64 folded=float(sight_state.get("tuck",0.0))
+   def f64 room=1.0-_glide((folded-0.015)/0.15)
+   def bool aligned=optic && !body.get("wall_rotation",0) && !body.get("swimming",false) &&
+   float(body.get("scramble",0.0))<0.04 && float(body.get("mantle",0.0))==0.0
+   def f64 requested=aligned ? room*_glide((float(body["aim"])-0.60)/0.38) : 0.0
+   def f64 previous=first && slot==int(body.get("optic_slot",-1)) ? float(body.get("optic",0.0)) : 0.0
+   body["optic_slot"]=slot
+   def f64 focus=requested+(previous-requested)*exp(-(requested<previous ? 34.0 : 20.0)*high(dt,0.0))
+   body["optic"]=focus
+   ;; With the lens view the whole picture takes three quarters of the
+   ;; power (in log terms); rangeview magnifies the lens by the rest, a copy
+   ;; of the frame. At the square root the 5x lens stretched it 2.24 times
+   ;; and edges stepped; now 1.5 (2.8x: 1.29).
+   def f64 view_power=tuning.lens_view() ? pow(power,0.75) : power
+   body["zoom"]=1.0+(view_power-1.0)*focus
+   ;; Aim sensitivity follows what the eye sees through the glass.
+   body["aim_power"]=1.0+(power-1.0)*focus
+   ;; Debug: NY_STUDY_ZOOM=N (percent) magnifies the view to inspect hands.
+   def int study=cmn.env_int_clamped("NY_STUDY_ZOOM",100,100,800)
+   if study>100 { body["zoom"]=float(body["zoom"])*float(study)/100.0 }
+   for field in ["vx","vy","vz","spdx","spdy","spdz"] { sim[field]=0.0 }
+   _present(state,scene,body,q,tree,shoulder,first,dt)
+   if first && float(body.get("fly_w",0.0))>0.0 {
+      eye=_flight_eye(binding,state.get("player_pose",{}),scene["gltf_data"]["gltf"]["nodes"],body,eye,q,tree)
+      if state.contains("drill") { state["drill"]["eye"]=eye }
+   }
+   sim["cam_x"]=x+float(eye[0])*s
+   sim["cam_y"]=y+float(eye[1])*s
+   sim["cam_z"]=z+float(eye[2])*s
+   if cmn.env_truthy("NY_STAIR_TRACE") { print("[stair] x",body["x"],"z",body["z"],"y",body["y"],"stair",body.get("stair",0.0),"cam",sim["cam_y"],"ground",body["ground"]) }
+   if scene.get("practice",false) { game.resolve_shot(state,body,q,tree) }
 }
 
 fn edit(dict scene,int idx,str action,dict settings) str {

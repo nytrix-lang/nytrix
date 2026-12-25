@@ -1,6 +1,6 @@
 ;; Flatten meshopt hierarchy records once. A cut emits a child exactly when
 ;; its parent error exceeds the pixel budget and its own error fits.
-module core.os.render.viewer.geometry.clusters(create,release,put,pack,select_cut,reset_cut,indirect,visible,plane,frustum,intersects,world_box,intersects_box,local_planes,tier,Near,Mid,Voxel,Proxy)
+module core.os.render.viewer.geometry.clusters(create,release,put,pack,select_cut,reset_cut,indirect,visible,plane,frustum,intersects,intersects_lohi,world_box,intersects_box,cull_boxes,local_planes,tier,Near,Mid,Voxel,Proxy)
 use core
 use core.math (sqrt)
 use core.os.render.viewer.visibility.hiz as hiz
@@ -185,6 +185,67 @@ fn intersects_box(ptr p,ptr box) bool {
    true
 }
 
+@jit
+fn cull_boxes(ptr p,ptr boxes,ptr flags,int count,ptr slab,int stride,int vis_off) int {
+   "Write a visible word per part into slab from the world boxes (six f64 each) and flags (1 test, 2 keep, other values hide). Return how many are visible."
+   if !p || !boxes || !flags || !slab { return 0 }
+   ;; Hoist all 6 frustum planes and their |normal| components once per call.
+   def f64 n0x=f64buf_load(p,8),  n0y=f64buf_load(p,9),  n0z=f64buf_load(p,10), d0=f64buf_load(p,11)
+   def f64 a0x=abs(n0x), a0y=abs(n0y), a0z=abs(n0z)
+   def f64 n1x=f64buf_load(p,12), n1y=f64buf_load(p,13), n1z=f64buf_load(p,14), d1=f64buf_load(p,15)
+   def f64 a1x=abs(n1x), a1y=abs(n1y), a1z=abs(n1z)
+   def f64 n2x=f64buf_load(p,16), n2y=f64buf_load(p,17), n2z=f64buf_load(p,18), d2=f64buf_load(p,19)
+   def f64 a2x=abs(n2x), a2y=abs(n2y), a2z=abs(n2z)
+   def f64 n3x=f64buf_load(p,20), n3y=f64buf_load(p,21), n3z=f64buf_load(p,22), d3=f64buf_load(p,23)
+   def f64 a3x=abs(n3x), a3y=abs(n3y), a3z=abs(n3z)
+   def f64 n4x=f64buf_load(p,24), n4y=f64buf_load(p,25), n4z=f64buf_load(p,26), d4=f64buf_load(p,27)
+   def f64 a4x=abs(n4x), a4y=abs(n4y), a4z=abs(n4z)
+   def f64 n5x=f64buf_load(p,28), n5y=f64buf_load(p,29), n5z=f64buf_load(p,30), d5=f64buf_load(p,31)
+   def f64 a5x=abs(n5x), a5y=abs(n5y), a5z=abs(n5z)
+   mut int seen=0
+   mut int i=0
+   while i<count {
+      def int flag=load8(flags,i)
+      mut bool vis=flag==2
+      if flag==1 {
+         def ptr box=boxes+i*48
+         def f64 cx=load64_f64(box,0)
+         def f64 cy=load64_f64(box,8)
+         def f64 cz=load64_f64(box,16)
+         def f64 ex=load64_f64(box,24)
+         def f64 ey=load64_f64(box,32)
+         def f64 ez=load64_f64(box,40)
+         vis=true
+         def f64 p0=cx*n0x+cy*n0y+cz*n0z+d0
+         if p0< -0.0001 && p0+ex*a0x+ey*a0y+ez*a0z< -0.0001 { vis=false }
+         else {
+            def f64 p1=cx*n1x+cy*n1y+cz*n1z+d1
+            if p1< -0.0001 && p1+ex*a1x+ey*a1y+ez*a1z< -0.0001 { vis=false }
+            else {
+               def f64 p2=cx*n2x+cy*n2y+cz*n2z+d2
+               if p2< -0.0001 && p2+ex*a2x+ey*a2y+ez*a2z< -0.0001 { vis=false }
+               else {
+                  def f64 p3=cx*n3x+cy*n3y+cz*n3z+d3
+                  if p3< -0.0001 && p3+ex*a3x+ey*a3y+ez*a3z< -0.0001 { vis=false }
+                  else {
+                     def f64 p4=cx*n4x+cy*n4y+cz*n4z+d4
+                     if p4< -0.0001 && p4+ex*a4x+ey*a4y+ez*a4z< -0.0001 { vis=false }
+                     else {
+                        def f64 p5=cx*n5x+cy*n5y+cz*n5z+d5
+                        if p5< -0.0001 && p5+ex*a5x+ey*a5y+ez*a5z< -0.0001 { vis=false }
+                     }
+                  }
+               }
+            }
+         }
+      }
+      store32(slab+i*stride,vis ? 1 : 0,vis_off)
+      if vis { seen+=1 }
+      i+=1
+   }
+   seen
+}
+
 fn local_planes(ptr p,list m,ptr out) bool {
    "Transform the six world-space frustum planes into local mesh space. Write six packed f64 vec4 planes. Invalid/non-affine models fail open."
    if !p || !out || m.len<16 { return false }
@@ -215,7 +276,13 @@ fn local_planes(ptr p,list m,ptr out) bool {
 fn intersects(ptr p,list bounds,list m) bool {
    "Project a transformed box onto each plane using its three signed half axes."
    if !p || m.len<16 || bounds.len<2 { return true }
-   def lo,hi=bounds[0],bounds[1]
+   intersects_lohi(p,bounds[0],bounds[1],m)
+}
+
+@jit
+fn intersects_lohi(ptr p,list lo,list hi,list m) bool {
+   "intersects with the box corners passed apart, so a caller holding them separately builds no bounds list."
+   if !p || m.len<16 || lo.len<3 || hi.len<3 { return true }
    def hx=(float(hi[0])-float(lo[0]))*0.5
    def hy=(float(hi[1])-float(lo[1]))*0.5
    def hz=(float(hi[2])-float(lo[2]))*0.5

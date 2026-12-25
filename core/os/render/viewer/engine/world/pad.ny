@@ -1,0 +1,237 @@
+;; Gamepad state for play: one poll per frame, with edges.
+;; Buttons follow the standard mapping (A B X Y LB RB Back Start Guide L3
+;; R3 Up Right Down Left); axes are LX LY RX RY LT RT, triggers in 0..1.
+;; A test may pass a fake state instead of reading the device, so the
+;; bindings can be driven headless without a virtual controller that
+;; every other program on the machine would also see.
+module core.os.render.viewer.engine.world.pad(A,B,X,Y,LB,RB,BACK,START,L3,R3,UP,RIGHT,DOWN,LEFT,
+   poll,live,down,pressed,released,raw_pressed,remap,mapped,stick,trigger,look_stick,rumble,rumble_scale,rumble_count,triggers,release)
+use core
+use core.math (sqrt,exp,log)
+use core.math.physics.bvh (low,high)
+use core.os.render.window as uiw
+use core.common as cmn
+use core.os.time (ticks)
+use core.os.render.window.platform.dualsense as dualsense
+
+def A=0
+def B=1
+def X=2
+def Y=3
+def LB=4
+def RB=5
+def BACK=6
+def START=7
+def L3=9
+def R3=10
+def UP=11
+def RIGHT=12
+def DOWN=13
+def LEFT=14
+mut list _now=[]
+mut list _was=[]
+mut list _axes=[0.0,0.0,0.0,0.0,0.0,0.0]
+mut bool _live=false
+
+;; The first joystick with a gamepad mapping. A DualSense also lists its
+;; touchpad and motion sensors as joysticks, often ahead of the pad, so
+;; slot 0 is not reliably the controller.
+mut int _jid= -1
+mut int _scan=0
+mut int _off= -1
+
+fn _find() int {
+   if _jid>=0 && uiw.joystick_is_gamepad(_jid) { return _jid }
+   _jid= -1
+   if _scan>0 { _scan-=1 return -1 }
+   _scan=90
+   mut j=0
+   while j<16 {
+      if uiw.joystick_is_gamepad(j) {
+         _jid=j
+         if cmn.env_truthy("NY_PAD_TRACE") { print("[pad] using joystick",j,uiw.gamepad_name(j)) }
+         return j
+      }
+      j+=1
+   }
+   -1
+}
+
+;; fake is [] for the device, else [15 bools, 6 axes].
+fn poll(bool allowed,list fake) bool {
+   if _now.len!=15 {
+      _now=[] _was=[]
+      mut i=0
+      while i<15 { _now=append(_now,false) _was=append(_was,false) i+=1 }
+   }
+   mut i=0
+   while i<15 { _was[i]=_now[i] i+=1 }
+   ;; NY_PAD_OFF=1 ignores the device: a headless test must not follow
+   ;; a controller someone is playing with on the same machine.
+   if _off<0 { _off=cmn.env_truthy("NY_PAD_OFF") ? 1 : 0 }
+   def int jid=fake.len==2 || !allowed || _off==1 ? -1 : _find()
+   _live=allowed && (fake.len==2 || jid>=0)
+   def int read=jid<0 ? 0 : jid
+   i=0
+   while i<15 {
+      _now[i]=_live && (fake.len==2 ? bool(fake[0][i]) : uiw.gamepad_button(read,i))
+      i+=1
+   }
+   i=0
+   while i<6 {
+      def f64 v=!_live ? 0.0 : (fake.len==2 ? float(fake[1][i]) : uiw.gamepad_axis(read,i))
+      ;; Some drivers report triggers as -1..1 at rest -1.
+      _axes[i]=i>=4 && !(fake.len==2) && v<0.0 ? (v+1.0)*0.5 : v
+      i+=1
+   }
+   _flush_rumble(jid,fake.len==2)
+   _flush_triggers(jid,fake.len==2)
+   if _live && fake.len!=2 && cmn.env_truthy("NY_PAD_TRACE") {
+      _trace_n+=1
+      if _trace_n%30==0 { print("[pad] axes",_axes[0],_axes[1],_axes[2],_axes[3],_axes[4],_axes[5],"count",uiw.gamepad_axis_count(read)) }
+   }
+   _live
+}
+
+mut int _trace_n=0
+
+fn live() bool { _live }
+
+;; Remapped play buttons: `_swap[b]` is the physical button that stands
+;; for button b while `mapped` is on (play, not the menu or the cards,
+;; which keep A to choose and B to go back).
+mut list _swap=[]
+mut bool _mapped=false
+
+fn remap(list buttons) {
+   "Set the play remap: 15 physical button indices, or [] for none."
+   _swap=buttons.len==15 ? buttons : []
+}
+
+fn mapped(bool on) { _mapped=on }
+
+fn _p(int b) int { _mapped && _swap.len==15 ? int(_swap[b]) : b }
+
+fn down(int b) bool { _now.len==15 && bool(_now[_p(b)]) }
+
+fn pressed(int b) bool { _now.len==15 && bool(_now[_p(b)]) && !bool(_was[_p(b)]) }
+
+fn released(int b) bool { _now.len==15 && !bool(_now[_p(b)]) && bool(_was[_p(b)]) }
+
+fn raw_pressed(int b) bool {
+   "The physical button b went down this frame, whatever the remap."
+   _now.len==15 && bool(_now[b]) && !bool(_was[b])
+}
+
+;; A stick with a radial dead zone and a squared response: fine aim near
+;; the centre, full speed at the rim. side 0 is the left stick.
+fn stick(int side) list {
+   def f64 x=float(_axes[side*2]),y=float(_axes[side*2+1])
+   def f64 m=sqrt(x*x+y*y)
+   if m<0.16 { return [0.0,0.0] }
+   def f64 k=low(1.0,(m-0.16)/0.80)
+   def f64 s=k*k/m
+   [x*s,y*s]
+}
+
+fn look_stick(int side,f64 curve) list {
+   "Look stick: radial dead zone 0.12, full at 92% tilt (worn sticks rarely reach the rim), magnitude raised to `curve`."
+   def f64 x=float(_axes[side*2]),y=float(_axes[side*2+1])
+   def f64 m=sqrt(x*x+y*y)
+   if m<0.12 { return [0.0,0.0] }
+   def f64 k=low(1.0,(m-0.12)/0.80)
+   def f64 shaped=k>=1.0 ? 1.0 : exp(curve*log(k))
+   [x*shaped/m,y*shaped/m]
+}
+
+fn trigger(int side) f64 { high(0.0,low(1.0,float(_axes[4+side]))) }
+
+;; Rumble. Game code asks for a pulse whenever something happens; the
+;; strongest request of a frame is sent on the next poll, and a weaker one
+;; does not cut short a stronger pulse that is still playing. strong is the
+;; low-frequency motor (thuds), weak the high-frequency one (buzz, ticks).
+mut f64 _rs=0.0
+mut f64 _rw=0.0
+mut int _rms=0
+mut str _rtag=""
+mut f64 _rscale=1.0
+mut f64 _hold_s=0.0
+mut int _hold_until=0
+mut int _rsent=0
+
+fn rumble_scale(f64 scale) f64 {
+   _rscale=high(0.0,low(2.0,scale))
+   _rscale
+}
+
+fn rumble_count() int { _rsent }
+
+fn rumble(f64 strong,f64 weak,int ms,str tag) bool {
+   if !_live || _rscale<=0.0 { return false }
+   if strong+weak<=_rs+_rw { return false }
+   _rs=strong _rw=weak _rms=ms _rtag=tag
+   true
+}
+
+fn _flush_rumble(int jid,bool fake) any {
+   if _rms<=0 { return nil }
+   ;; Base gain 0.5: at the designed levels a DualSense's voice-coil
+   ;; actuators (and most rumble motors) felt too strong. The practice
+   ;; slider (0..2) still scales on top, so 2 is the old full strength.
+   def f64 s=high(0.0,low(1.0,_rs*_rscale*0.5))
+   def f64 w=high(0.0,low(1.0,_rw*_rscale*0.5))
+   def int ms=_rms
+   def str tag=_rtag
+   _rs=0.0 _rw=0.0 _rms=0 _rtag=""
+   if !_live { return nil }
+   def int now=ticks()
+   if now<_hold_until && s+w<_hold_s { return nil }
+   _hold_s=s+w
+   _hold_until=now+ms*1000000
+   mut bool sent=false
+   if !fake && jid>=0 { sent=uiw.gamepad_rumble(jid,s,w,ms) }
+   _rsent+=1
+   if cmn.env_truthy("NY_PAD_TRACE") || cmn.env_truthy("NY_RUMBLE_TRACE") { print("[rumble]",tag,"strong",s,"weak",w,"ms",ms,"device",sent) }
+   nil
+}
+
+;; Adaptive triggers (DualSense). Game code states the feel it wants each
+;; frame as [mode,a,b,c] (see platform.dualsense.effect); only a change is
+;; sent. Leaving play, or losing the pad, lets both triggers go.
+mut list _want_r=[]
+mut list _want_l=[]
+mut str _sent_trig=""
+
+fn triggers(list right,list left) bool {
+   _want_r=right _want_l=left
+   true
+}
+
+fn _spec(list w) list {
+   if w.len!=4 { return dualsense.effect(dualsense.OFF) }
+   dualsense.effect(int(w[0]),int(w[1]),int(w[2]),int(w[3]))
+}
+
+fn _flush_triggers(int jid,bool fake) any {
+   def list r=_live ? _want_r : []
+   def list l=_live ? _want_l : []
+   _want_r=[] _want_l=[]
+   def str key=to_str(r)+to_str(l)
+   if key==_sent_trig { return nil }
+   ;; With no pad there is nothing to release; remember the state anyway.
+   _sent_trig=key
+   mut bool sent=false
+   if !fake && _jid>=0 { sent=uiw.gamepad_triggers(_jid,_spec(r),_spec(l)) }
+   if cmn.env_truthy("NY_PAD_TRACE") || cmn.env_truthy("NY_RUMBLE_TRACE") { print("[triggers] right",r,"left",l,"device",sent) }
+   nil
+}
+
+fn release() bool {
+   "Let both triggers go and stop the motors before the program exits."
+   if _jid<0 || _sent_trig=="" { return false }
+   def off=dualsense.effect(dualsense.OFF)
+   uiw.gamepad_triggers(_jid,off,off)
+   uiw.gamepad_rumble(_jid,0.0,0.0,0)
+   _sent_trig=""
+   true
+}

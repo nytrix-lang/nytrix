@@ -64,13 +64,13 @@ static inline ny_builtin_alloc_kind_t ny_builtin_alloc_kind(const char *name) {
 #ifdef NYTRIX_VERSION
 #define VERSION NYTRIX_VERSION
 #else
-#define VERSION "0.12.0+source"
+#define VERSION "0.13.0+source"
 #endif
 #endif
 #ifndef NYTRIX_VERSION
 #define NYTRIX_VERSION VERSION
 #define NYTRIX_VERSION_MAJOR 0
-#define NYTRIX_VERSION_MINOR 12
+#define NYTRIX_VERSION_MINOR 14
 #define NYTRIX_VERSION_PATCH 0
 #define NYTRIX_VERSION_BUILD 0
 #define NYTRIX_VERSION_COMMIT "source"

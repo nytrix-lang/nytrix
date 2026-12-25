@@ -8,10 +8,11 @@ use core
 use core.common as common
 use core.os.args as process_args
 use core.str as str
-use core.os.render.viewer.engine.assets.museum as museum
 
-def str museum_path = museum.park
-def int motion_scene = museum.embedded_scene
+;; Scene names the Museum game answers to (museum/game.ny). The CLI only
+;; spells them; the registered game decides whether it can build them.
+def str museum_path = "museum:park"
+def int motion_scene = 0
 
 fn argv_list() list {
    "Returns process argv as a Nytrix list."
@@ -75,7 +76,7 @@ fn _set_headless(out, bool bench=false, bool sim=false) {
 
 fn _parse_mode_option(out, str key) bool {
    if key == "--museum-chamber" || key == "--museum-motion" || key == "--museum-servo" {
-      if !out.contains("scene_index") { out["scene_index"] = museum.embedded_scene }
+      if !out.contains("scene_index") { out["scene_index"] = motion_scene }
    } elif key == "--headless" {
       _set_headless(out)
    } elif key == "--compare-headless" || key == "--surfaced-headless" {
@@ -241,7 +242,7 @@ fn startup_plan(args, one_arg_cmds=[]) dict {
          continue
       }
       if token_l == "--museum-chamber" || token_l == "--museum-motion" || token_l == "--museum-servo" {
-         direct_scene = token_l=="--museum-chamber" ? museum.chamber : token_l=="--museum-motion" ? museum.mannequin : museum.servo
+         direct_scene = token_l=="--museum-chamber" ? "museum:chamber" : token_l=="--museum-motion" ? "museum:motion" : "museum:servo"
          actions = actions.append({"kind":"scene","value":direct_scene})
          i += 1
          continue
@@ -304,13 +305,13 @@ fn startup_plan(args, one_arg_cmds=[]) dict {
 }
 
 #main {
-   def args = ["ny", "--headless-sim", "--gl", "--timeout", "2.5", "--gui-shot", "probe", "load", "Avocado"]
+   def args = ["ny", "--headless-sim", "--gl", "--timeout", "2.5", "--gui-shot", "probe", "load", "Cow"]
    def opt = parse_options(args)
    def plan = startup_plan(args, ["load"])
    assert(bool(opt.get("headless", false)) && bool(opt.get("sim", false)) && float(opt.get("timeout_sec", 0.0)) == 2.5, "viewer cli options")
    def actions = plan.get("actions", [])
    assert(to_str(opt.get("render_backend", "")) == "gl", "viewer cli render backend")
-   assert(to_str(opt.get("gui_shot", "")) == "probe" && bool(opt.get("gui_probe", false)) && to_str(plan.get("direct_scene", "")) == "Avocado", "viewer cli startup")
+   assert(to_str(opt.get("gui_shot", "")) == "probe" && bool(opt.get("gui_probe", false)) && to_str(plan.get("direct_scene", "")) == "Cow", "viewer cli startup")
    assert(is_list(actions) && actions.len == 1 && actions.get(0, {}).get("kind", "") == "scene", "viewer cli action order")
    print("✓ core.os.render.viewer.engine.cli self-test passed")
 }
@@ -354,7 +355,7 @@ fn print_help() any {
    _ui_help_line("load NAME", "load asset/model by catalog name")
    _ui_help_line("--studio", "Vulkan shadows, horizon AO, indirect light, bloom and AgX")
    _ui_help_line("--spawn NODE", "Duplicate a mesh from the active glTF by node index")
-   _ui_help_line("--physics ACTION", "play, pause, step N, reset, ragdoll, drive, react, nudge, walk, fly, record, replay, colliders, bvh, hide")
+   _ui_help_line("--physics ACTION", "play, pause, step N, reset, ragdoll, drive, react, nudge, walk, follow, left, kick, fly, record, replay, colliders, bvh, hide")
    _ui_help_line("--shading MODE", "Inspect lit, normals, mr, ao, gi or wireframe")
    _ui_help_line("F3", "toggle the compact all-in-one frame profiler HUD")
    _ui_help_line("F3 + Tab/arrows", "cycle optional HUD focus modes")
@@ -398,6 +399,6 @@ fn print_help() any {
    print("")
    print(_ui_cli_color("1;33", "Examples"))
    print("  ./make ny etc/labs/editor.ny --engine -v -vk load BoxAnimated")
-   print("  ./make ny etc/labs/editor.ny --engine --headless --inspect load Avocado")
+   print("  ./make ny etc/labs/editor.ny --engine --headless --inspect load Cow")
    0
 }

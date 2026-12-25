@@ -430,7 +430,7 @@ fn _pad_pitches(dict track,int bank,int count) list {
    for event in tl.note_events(track,bank) {
       if int(event[0])<count && !pitches.contains(event[1]) { pitches=pitches.append(int(event[1])) }
    }
-   for note in (int(track["patch"])==0 ? [36,38,42] : [60,64,67]) {
+   for note in(int(track["patch"])==0 ? [36,38,42] : [60,64,67]) {
       if !pitches.contains(note) { pitches=pitches.append(note) }
    }
    pitches

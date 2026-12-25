@@ -24,7 +24,7 @@ use core.math.parse.img as img
 use core.os.ui.font.truetype as ttf
 
 def PROBE_DIR = "etc/labs/tests/code/probes"
-def FOCUS = ["museum-import-probes", "ui/museum-native", "ui/museum-rig", "ui/museum-stress",
+def FOCUS = ["gltf-import-probes", "ui/museum-native", "ui/player-rig", "ui/gltf-stress",
    "ui/gltf-primitives", "ui/gltf-compose", "ui/gltf-cameras", "ui/gltf-cameras-prism",
    "ui/editor-scene-workspace", "ui/engine-startup-async", "ui/viewer-cli-invariants",
    "ui/engine-commands", "ui/engine-loading", "ui/engine-viewport-integration"]
@@ -402,6 +402,7 @@ fn capture(str binary, str out, str backend, list spec, list base_env, str home)
       return "!" + log + " (exit " + to_str(r.get("code", 1)) + ")"
    }
    if str.find(trace, "[viewer] Camera " + to_str(camera) + " / ") < 0 { return "!Bad camera or rendering command in " + log }
+   if (name=="follow" || name=="left") && str.find(trace,"Follow robot")<0 { return "!No live player rig in "+log }
    for bad in BAD_TRACE { if str.find(trace, bad) >= 0 { return "!Bad camera or rendering command in " + log } }
    if opts.contains("--physics") && str.find(trace, "[viewer] Physics") < 0 { return "!Physics command did not run in " + log }
    png
@@ -481,6 +482,8 @@ fn view_cases(list ag) list {
       cases = cases.append(["servo", "--museum-servo", 1, []])
       cases = cases.append(["chamber", "--museum-chamber", 1, ["--physics", "step 120"]])
       cases = cases.append(["physics", "--museum", 54, ["--physics", "step 120"]])
+      cases = cases.append(["follow", "--museum", 2, ["--physics", "follow"]])
+      cases = cases.append(["left", "--museum", 2, ["--physics", "left"]])
       ;; Occlusion texture, two spotlights and normal-mapped tiles; fixed camera across modes.
       for mode in ["lit", "normals", "mr", "ao", "gi", "wireframe"] { cases = cases.append([mode, "--museum", 26, ["--shading", mode]]) }
    }
@@ -522,7 +525,7 @@ fn run_views(list ag) int {
          if !is_dict(image) { err = "Unreadable image " + res }
          else {
             err = check_image(name, backend, res, image)
-            if err.len == 0 && (str.find(name, "-") < 0 && (str.atoi(name) > 0 || opts.contains("--shading"))) {
+            if err.len == 0 && (str.find(name, "-") < 0 && (str.atoi(name) > 0 || name=="follow" || name=="left" || opts.contains("--shading"))) {
                def key = (opts.contains("--shading") ? "s" : "v") + to_str(frame_hash(image))
                if hashes.has(key) { err = "Duplicate frame " + name + " and " + to_str(hashes.get(key)) }
                else { hashes[key] = name }

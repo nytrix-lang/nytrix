@@ -1,0 +1,57 @@
+shape viewer-api {
+  ci optional
+  family "runtime-ui"
+  generator "embedded"
+  features [modules ui]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 120
+  expect compile_and_run
+  expect_message "VIEWER-API-OK"
+  source ny <<'NY'
+use core
+use core.math(abs)
+use core.os.render.viewer.player as player
+use core.os.render.viewer.environment as environment
+use core.os.render.viewer.environment.weather as weather
+use core.os.render.viewer.geometry.vector as vec
+use core.os.render.viewer.geometry.quaternion as quat
+use core.os.render.viewer.diagnostics.drive as drive
+use core.os.render.viewer.player.diagnostics.posesheet as posesheet
+use core.os.render.viewer.museum as museum
+
+;; A caller can use the player facade without owning an Engine world or UI.
+assert(!player.layers.active({}),"empty player impact layer")
+assert(player.gait.rest_rotation(0).len==4,"rig pose API through the player facade")
+assert(player.rig.create("unknown").len==0,"rig generation rejects unknown variants without a scene")
+
+;; Generic geometry no longer obtains these functions from a player model.
+def unit=vec.vunit([3.0,4.0,0.0])
+assert(abs(float(vec.vdot(unit,unit))-1.0)<0.000001,"unit vector contract")
+def turn=quat.qaxis(1,63.0),point=[0.3,1.4,-0.8]
+def restored=quat.qrotate(quat.qinverse(turn),quat.qrotate(turn,point))
+for k in range(3) { assert(abs(float(restored[k])-float(point[k]))<0.000001,"quaternion round trip") }
+
+;; Leaf imports and the public facade must observe the same mutable state.
+def old=[weather.coverage(),weather.speed(),weather.evolving()]
+assert(environment.weather.configure(0.47,1.2,false),"environment update through facade")
+assert(weather.coverage()==0.47 && weather.speed()==1.2 && !weather.evolving(),"shared weather state")
+assert(!weather.configure(0.47,1.2,false),"idempotent leaf update")
+assert(!environment.weather.evolving(),"typed false through the facade")
+assert(!weather.configure(1.1,1.0,true),"reject invalid cloud cover")
+assert(weather.coverage()==0.47 && !weather.evolving(),"invalid updates preserve state")
+def int old_texture=weather.noise_texture()
+weather.use_noise(17)
+assert(environment.weather.noise_texture()==17,"shared cloud texture handle")
+weather.use_noise(old_texture)
+_=weather.configure(float(old[0]),float(old[1]),bool(old[2]))
+assert(environment.daylight.sun(0.5).len==3 && environment.daylight.key(0.5).len==9,"daylight API through facade")
+
+;; Merely importing callable command entrypoints must not run a command,
+;; print a usage banner, open a window or emit a Museum GLB on stdout.
+def commands=[drive.main,posesheet.main,museum.main]
+assert(commands.len==3,"command entrypoints remain exported")
+assert(museum.generate("unknown").contains("error"),"Museum facade delegates validation")
+print("VIEWER-API-OK")
+NY
+}

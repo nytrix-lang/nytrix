@@ -1,0 +1,49 @@
+shape untyped_list_float_elements {
+  family "runtime/values"
+  generator "regression"
+  features ["ny", "abi", "boxing", "inference", "lists", "floats"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-only; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_stdout "UNTYPED-LIST-FLOAT-OK"
+  source ny <<'NY'
+;; Float elements read from an untyped list. A list literal built from such
+;; reads took the raw-int path (`[b[0],b[1]]` gave [26, 0]), and arithmetic
+;; with a float literal or f64 local peer decoded the element as an int
+;; (`b[0]+1.0` gave 27). Both truncated the game's capture-aid parse.
+use core
+
+fn parse(str spec) list {
+   mut list at = []
+   for c in spec.split(",") { at = at.append(to_str(c).atof()) }
+   at
+}
+
+fn first(list v) f64 { float(v[0]) }
+
+fn main() {
+   def list b = [26.5, -0.3]
+   def y = [b[0], b[1]]
+   assert(float(y[0]) == 26.5, "literal element 0")
+   assert(float(y[1]) == -0.3, "literal element 1")
+   def at = parse("26.5,2.0,14.5,0,-1,-0.3")
+   def eye = [at[0], at[1], at[2]]
+   assert(first(eye) == 26.5, "parsed eye x")
+   def dir = [at[3], at[4], at[5]]
+   assert(float(dir[2]) == -0.3, "parsed dir z")
+   def f64 s = b[0] + 1.0
+   assert(s == 27.5, "float literal peer")
+   def f64 k = 2.0
+   def f64 m = b[0] * k
+   assert(m == 53.0, "f64 local peer")
+   def f64 n = -0.5 + b[0]
+   assert(n == 26.0, "negative literal peer")
+   def list ints = [3, 4]
+   def z = [ints[0], ints[1]]
+   assert(int(z[0]) + int(z[1]) == 7, "int elements")
+   print("UNTYPED-LIST-FLOAT-OK")
+}
+
+main()
+NY
+}

@@ -1,0 +1,76 @@
+shape untyped_raw_pointer_local {
+  family "runtime/values"
+  generator "regression"
+  features ["ny", "abi", "boxing", "inference", "pointers"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-only; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_stdout "UNTYPED-RAW-PTR-OK"
+  source ny <<'NY'
+;; The font glyph-page pattern: an untyped `def page = load64(...)` (and
+;; `mut page_ptr = load64(...)` then `page_ptr = malloc(n)`) is settled raw
+;; by inference. A store fix that kept the boxed word for every `any`
+;; local made its loads read the box as the page pointer: the engine's
+;; text drew boxes, and this program crashed (SIGSEGV).
+use core
+
+mut dict _fonts = {}
+
+fn _font_get(int id) any { _fonts.get(id, 0) }
+
+fn sync_glyph(int font_id, int cp, f64 adv) bool {
+   if cp < 0 { return false }
+   mut f = _font_get(font_id)
+   if !f { return false }
+   def root_ptr = f.get("fast_glyphs", 0)
+   if !root_ptr { return false }
+   def page_idx = cp >> 8
+   if page_idx >= 4352 { return false }
+   mut page_ptr = load64(root_ptr, page_idx * 8)
+   if !page_ptr {
+      page_ptr = malloc(256 * 48)
+      if !page_ptr { return false }
+      memset(page_ptr, 0, 256 * 48)
+      store64_h(root_ptr, page_ptr, page_idx * 8)
+   }
+   def off = ptr_add(page_ptr, (cp & 255) * 48)
+   store32_f32(off, adv, 0)
+   store32(off, 1, 40)
+   true
+}
+
+fn glyph_off(ptr glyphs_ptr, int cp) ptr {
+   if !glyphs_ptr || cp < 0 { return 0 }
+   def page_idx = cp >> 8
+   if page_idx >= 4352 { return 0 }
+   def page = load64(glyphs_ptr, page_idx * 8)
+   if !page { return 0 }
+   ptr_add(page, (cp & 255) * 48)
+}
+
+fn measure(int font_id, list cps) f64 {
+   def f = _font_get(font_id)
+   def ptr root = f.get("fast_glyphs", 0)
+   def page0 = load64(root, 0)
+   mut f64 w = 0.0
+   for c in cps {
+      def int cp = int(c)
+      mut ptr g = 0
+      if cp < 256 && page0 { g = ptr_add(page0, cp * 48) } else { g = glyph_off(root, cp) }
+      if g && load32(g, 40) != 0 { w += float(load32_f32(g, 0)) }
+   }
+   w
+}
+
+def ptr root = malloc(4352 * 8)
+memset(root, 0, 4352 * 8)
+_fonts[3] = {"fast_glyphs": root}
+def a = [72, 101, 108, 108, 111]
+for cp in a { _ = sync_glyph(3, int(cp), 2.0) }
+assert(measure(3, a) == 10.0, "ascii page after the first sync")
+def bb = [67, 80, 85, 32, 49, 50, 51, 50, 228, 246, 8364, 960]
+for cp in bb { _ = sync_glyph(3, int(cp), 1.0) }
+assert(measure(3, bb) == 12.0, "pages added later")
+print("UNTYPED-RAW-PTR-OK")
+NY
+}

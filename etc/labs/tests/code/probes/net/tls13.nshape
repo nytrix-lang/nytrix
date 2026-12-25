@@ -258,9 +258,14 @@ shape tls13_rfc8448_handshake_key_schedule {
   source ny <<'NY'
 use core
 use core.os.net.tls13 (tls13_derive_handshake_keys)
+use core.math.public_key.ecc.montgomery (x25519_derive_shared)
 
 ;; RFC 8448 §3 simple 1-RTT handshake, AES-128-GCM/SHA-256.
-def shared = "8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d".unhex()
+def client_private = "49af42ba7f7994852d713ef2784bcbcaa7911de26adc5642cb634540e7ea5005".unhex()
+def server_public = "c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f".unhex()
+def shared = x25519_derive_shared(client_private,server_public)
+assert_eq(shared,"8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d".unhex(),
+   "RFC 8448 X25519 key agreement")
 def transcript_hash = "860c06edc07858ee8e78f0e7428c58edd6b43f2ca3e6e95f02ed063cf0e1cad8".unhex()
 def keys = tls13_derive_handshake_keys(0x1301, shared, transcript_hash)
 assert(keys.get("ok", false), "RFC 8448 handshake schedule accepts inputs")
@@ -327,4 +332,40 @@ assert(!two_alpn["ok"] && two_alpn["error"] == NET_EPROTO,
 print("TLS13-STRICTNESS-OK")
 NY
   expect_message "TLS13-STRICTNESS-OK"
+}
+
+shape tls13_handshake_reassembly_across_feed_boundaries {
+  family "code/probes/net"
+  generator "regression"
+  features ["tls", "tls13", "parsing", "fragmentation", "offline"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.net.tls13 (tls13_new_session, tls13_feed_bytes)
+
+;; A tiny syntactically framed handshake message: type 1, two-byte body.
+;; The reassembler treats handshake content as opaque at this layer.
+def encoded=[1,0,0,2,0xaa,0xbb]
+mut whole=tls13_feed_bytes(tls13_new_session(),encoded)
+assert(whole.get("ok",false) && whole.get("messages",[]).len==1,
+   "complete handshake encoding emits one message")
+assert_eq(whole["messages"][0],encoded,"whole input preserves the complete encoding")
+assert(whole["session"]["hs_frag"].len==0,"whole input leaves no pending fragment")
+
+mut split_session=tls13_new_session()
+def first=tls13_feed_bytes(split_session,[1,0])
+assert(first.get("ok",false) && first.get("messages",[]).len==0,
+   "incomplete two-byte header emits no message")
+assert_eq(first["session"]["hs_frag"],[1,0],"incomplete header remains buffered")
+
+def second=tls13_feed_bytes(first["session"],[0,2,0xaa,0xbb])
+assert(second.get("ok",false) && second.get("messages",[]).len==1,
+   "second feed completes the handshake message")
+assert_eq(second["messages"][0],whole["messages"][0],
+   "split and whole feeds emit identical message bytes")
+assert(second["session"]["hs_frag"].len==0,"completed split input clears pending bytes")
+print("TLS13-REASSEMBLY-OK")
+NY
+  expect_message "TLS13-REASSEMBLY-OK"
 }

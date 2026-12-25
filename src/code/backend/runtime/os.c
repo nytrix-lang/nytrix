@@ -2260,6 +2260,13 @@ int64_t rt_poll_key(void) {
   return rt_tag_v(key);
 }
 
+/* A path argument as a C string, or NULL when the value is not one. */
+const char *rt_os_path_text(int64_t path) {
+  if (!path || !rt_os_path_is_string(path))
+    return NULL;
+  return (const char *)rt_os_path_cstr(path);
+}
+
 int64_t rt_file_exists(int64_t path) {
   if (!path || !rt_os_path_is_string(path))
     return 0;
@@ -4518,19 +4525,34 @@ static DWORD WINAPI rt_thread_trampoline(LPVOID p) {
     ret = rt_thread_call_dispatch_abi(fn, ta->argc, ta->argv, ta->raw_fn,
                                       ta->result_kind);
   } else if (ta->argc == -2) {
-    ret = ((int64_t (*)(int64_t))fn)(arg);
+    /*
+     * A raw callback is either a code address or a closure object whose
+     * captured environment must be passed as the first argument.
+     */
+    int64_t closure_base = is_heap_ptr(fn) ? rt_untag_v(fn) : 0;
+    if (closure_base &&
+        *(int64_t *)(closure_base - 8) == TAG_CLOSURE) {
+      int64_t code = *(int64_t *)closure_base;
+      int64_t env = *(int64_t *)(closure_base + 8);
+      ret = ((int64_t (*)(int64_t, int64_t))code)(env, arg);
+    } else if (NY_NATIVE_IS(fn)) {
+      int64_t (*f)(int64_t) = (int64_t (*)(int64_t))NY_NATIVE_DECODE(fn);
+      ret = f(rt_untag_v(arg));
+    } else {
+      ret = ((int64_t (*)(int64_t))fn)(arg);
+    }
   } else {
     if (NY_NATIVE_IS(fn)) {
       int64_t (*f)(int64_t) = (int64_t (*)(int64_t))NY_NATIVE_DECODE(fn);
       ret = rt_tag_v(f(rt_untag_v(arg)));
-    } else if ((fn & 1) == 0) {
-      ret = ((int64_t (*)(int64_t))fn)(arg);
     } else if (is_heap_ptr(fn) &&
                *(int64_t *)(rt_untag_v(fn) - 8) == TAG_CLOSURE) {
       int64_t base = rt_untag_v(fn);
       int64_t code = *(int64_t *)base;
       int64_t env = *(int64_t *)(base + 8);
       ret = ((int64_t (*)(int64_t, int64_t))code)(env, arg);
+    } else if ((fn & 1) == 0) {
+      ret = ((int64_t (*)(int64_t))fn)(arg);
     } else {
       ret = ((int64_t (*)(int64_t))fn)(arg);
     }
@@ -4799,19 +4821,34 @@ static void *rt_thread_trampoline(void *p) {
     res = rt_thread_call_dispatch_abi(fn, ta->argc, ta->argv, ta->raw_fn,
                                       ta->result_kind);
   } else if (ta->argc == -2) {
-    res = ((int64_t (*)(int64_t))fn)(arg);
+    /*
+     * A raw callback is either a code address or a closure object whose
+     * captured environment must be passed as the first argument.
+     */
+    int64_t closure_base = is_heap_ptr(fn) ? rt_untag_v(fn) : 0;
+    if (closure_base &&
+        *(int64_t *)(closure_base - 8) == TAG_CLOSURE) {
+      int64_t code = *(int64_t *)closure_base;
+      int64_t env = *(int64_t *)(closure_base + 8);
+      res = ((int64_t (*)(int64_t, int64_t))code)(env, arg);
+    } else if (NY_NATIVE_IS(fn)) {
+      int64_t (*f)(int64_t) = __extension__ (int64_t (*)(int64_t))NY_NATIVE_DECODE(fn);
+      res = f(rt_untag_v(arg));
+    } else {
+      res = ((int64_t (*)(int64_t))fn)(arg);
+    }
   } else {
     if (NY_NATIVE_IS(fn)) {
       int64_t (*f)(int64_t) = __extension__ (int64_t (*)(int64_t))NY_NATIVE_DECODE(fn);
       res = rt_tag_v(f(rt_untag_v(arg)));
-    } else if ((fn & 1) == 0) {
-      res = ((int64_t (*)(int64_t))fn)(arg);
     } else if (is_heap_ptr(fn) &&
                *(int64_t *)(rt_untag_v(fn) - 8) == TAG_CLOSURE) {
       int64_t base = rt_untag_v(fn);
       int64_t code = *(int64_t *)base;
       int64_t env = *(int64_t *)(base + 8);
       res = ((int64_t (*)(int64_t, int64_t))code)(env, arg);
+    } else if ((fn & 1) == 0) {
+      res = ((int64_t (*)(int64_t))fn)(arg);
     } else {
       res = ((int64_t (*)(int64_t))fn)(arg);
     }

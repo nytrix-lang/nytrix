@@ -1,0 +1,108 @@
+shape museum_layout_cache {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf cache procedural]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "MUSEUM-LAYOUT-CACHE-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.mem (cstr)
+use core.os (file_exists,file_read,file_remove)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.subprocess (run_capture)
+use core.str as str
+use core.math.parse.3d.gltf as gltf
+use core.math.parse.3d.gltf.source as source
+use core.os.render.viewer.museum.session as session
+use core.os.render.viewer.museum.design as design
+use core.os.render.viewer.engine.assets.museum as route
+use core.os.render.viewer.engine.world.blocks as blocks
+
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+fn setting(str name,str value) { assert(setenv(cstr(name),cstr(value),1)==0,"set test option") }
+fn equal_blob(any a,any b) bool {
+   if a.len!=b.len { return false }
+   def ptr left=a,right=b
+   memcmp(left,right,a.len)==0
+}
+fn verify_layout(any blob) {
+   def str file=source.register_memory("museum-cache-probe",blob)
+   assert(file!="","register generated cache bytes")
+   def dict data=gltf.load_gltf_file(file)
+   assert(!data.contains("error"),"cached GLB is readable")
+   def list places=blocks.anchors(data)
+   assert(places.len==2,"cached layout contains both interactive exhibits")
+   def dict recipe=design.create()
+   for place in places {
+      mut int matches=0
+      for item in recipe["objects"] {
+         def dict tag=item.get("extras",{}).get("miniature",{})
+         if tag.get("recipe","")!=place["kind"] { continue }
+         matches+=1
+         for axis in range(3) {
+            assert(abs(float(place["origin"][axis])-float(item["translation"][axis]))<0.00001,
+               "cached miniature belongs to the selected authored hall layout")
+            assert(abs(float(place["cell"])-float(item["scale"][axis]))<0.000001,
+               "cached miniature retains its authored voxel scale")
+         }
+      }
+      assert(matches==1,"one current authored marker for each cached miniature")
+   }
+   gltf.gltf_free_data(data)
+   assert(source.forget_memory(file),"release transient source")
+}
+
+fn exercise() {
+   def dict temp=run_capture("mktemp",["-d",path.join(path.temp_dir(),"ny-museum-layout-XXXXXX")],nil,false)
+   assert(temp.get("ok",false),"private Museum cache")
+   def str root=str.strip(temp.get("stdout","")),dir=path.join(root,"museum")
+   assert(root.len>0,"private cache path")
+   setting("NYTRIX_CACHE_DIR",root)
+   setting("NY_MUSEUM_CACHE","1")
+   assert(path.cache_dir()==root,"cache is isolated from the user's scenes")
+   defer {
+      if fs.is_dir(dir) { for name in fs.list_dir(dir) { _=file_remove(path.join(dir,name)) } _=fs.remove_dir(dir) }
+      _=fs.remove_dir(root)
+   }
+   setting("NY_MUSEUM_COMPACT","1")
+   def str compact=session.cache_key(route.park,false)
+   setting("NY_MUSEUM_COMPACT","0")
+   def str wide=session.cache_key(route.park,false)
+   assert(compact.len==64 && wide.len==64 && compact!=wide,"compact and wide generated geometry cannot share a cache key")
+   setting("NY_MUSEUM_COMPACT","true")
+   assert(session.cache_key(route.park,false)==compact,"equivalent effective options share a key")
+
+   def dict first=session.generate(route.park)
+   assert(!first.contains("error"),"compact scene generated")
+   def any first_blob=first["blob"]
+   verify_layout(first_blob)
+   def str compact_file=path.join(dir,"park-"+str.str_slice(compact,0,16)+".glb")
+   assert(file_exists(compact_file) && equal_blob(unwrap(file_read(compact_file)),first_blob),"actual compact cache payload")
+   assert(equal_blob(session.generate(route.park)["blob"],first_blob),"compact cache hit is exact")
+
+   setting("NY_MUSEUM_COMPACT","0")
+   def dict second=session.generate(route.park)
+   assert(!second.contains("error"),"wide scene generated after compact")
+   def any second_blob=second["blob"]
+   verify_layout(second_blob)
+   assert(!equal_blob(second_blob,first_blob),"wide layout has its own geometry")
+   def str wide_file=path.join(dir,"park-"+str.str_slice(wide,0,16)+".glb")
+   assert(file_exists(wide_file) && equal_blob(unwrap(file_read(wide_file)),second_blob),"actual wide cache payload")
+   assert(equal_blob(session.generate(route.park)["blob"],second_blob),"wide cache hit is exact")
+
+   setting("NY_MUSEUM_COMPACT","1")
+   assert(session.cache_key(route.park,false)==compact,"returning to compact restores its identity")
+   def dict third=session.generate(route.park)
+   assert(!third.contains("error") && equal_blob(third["blob"],first_blob),"compact to wide to compact is deterministic with caching enabled")
+   verify_layout(third["blob"])
+}
+exercise()
+print("MUSEUM-LAYOUT-CACHE-OK")
+NY
+}

@@ -45,13 +45,17 @@ fn app_resolve_repo_asset(any rel) str {
 }
 
 fn app_key_is_shift(any k, any sc=0) bool {
-   "Returns true for shift key codes or common shift scancodes."
-   k == uin.KEY_LEFT_SHIFT || k == uin.KEY_RIGHT_SHIFT || k == uin.KEY_SHIFT || sc == 50 || sc == 62
+   "Returns true for shift key codes, or the X11 shift keycodes when no key code came."
+   ;; 50 and 62 are X11 keycodes. Wayland reports evdev codes, where they
+   ;; are M and F4, so the scancode only counts for a key with no code.
+   k == uin.KEY_LEFT_SHIFT || k == uin.KEY_RIGHT_SHIFT || k == uin.KEY_SHIFT || (int(k) <= 0 && (sc == 50 || sc == 62))
 }
 
 fn app_key_is_ctrl(any k, any sc=0) bool {
-   "Returns true for control key codes or common control scancodes."
-   k == uin.KEY_LEFT_CONTROL || k == uin.KEY_RIGHT_CONTROL || k == uin.KEY_CTRL || sc == 37 || sc == 105
+   "Returns true for control key codes, or the X11 control keycodes when no key code came."
+   ;; 37 and 105 are X11 keycodes; as evdev codes (Wayland) they are K and
+   ;; Left, which made K crouch.
+   k == uin.KEY_LEFT_CONTROL || k == uin.KEY_RIGHT_CONTROL || k == uin.KEY_CTRL || (int(k) <= 0 && (sc == 37 || sc == 105))
 }
 
 fn app_effective_mods(any mods, any k=0, any sc=0, any shift_down=false, any ctrl_down=false) int {

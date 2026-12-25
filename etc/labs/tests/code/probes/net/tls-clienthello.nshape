@@ -22,6 +22,9 @@ assert_eq(parsed.get("sni",""),"example.test","SNI extracted")
 assert_eq(parsed.get("session_id",[]),[7,8,9],"legacy session id preserved")
 assert_eq(parsed.get("key_share",[]),share,"X25519 key share extracted")
 assert(parsed.get("cipher_suites",[]).contains(0x1301),"AES-128-GCM suite detected")
+assert(parsed.get("groups",[]).contains(29),"X25519 remains a supported group")
+assert(parsed.get("groups",[]).contains(23),
+   "native fixed-width P-256 HRR key exchange is advertised on every target")
 assert(parsed.get("signature_algorithms",[]).contains(0x0807),"Ed25519 signature scheme detected")
 assert(parsed.get("signature_algorithms",[]).contains(0x0809) &&
    parsed.get("signature_algorithms",[]).contains(0x080a) &&

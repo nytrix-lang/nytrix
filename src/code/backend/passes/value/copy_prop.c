@@ -192,8 +192,10 @@ static bool nir_copy_addr_only_base(const nyr_func_t *f, const int *defs,
   const nyr_inst_t *def = &f->data[(size_t)defs[s]];
   if (def->op == NYIR_ALLOCA)
     return true;
-  /* Typed-buffer allocators return an untagged raw pointer; a ptr copy used
-   * exclusively as load/store base addresses can alias it directly. */
+  /*
+   * Typed-buffer allocators return an untagged raw pointer; a ptr copy used
+   * exclusively as load/store base addresses can alias it directly.
+   */
   if (def->op == NYIR_CALL && def->symbol &&
       (strcmp(def->symbol, "rt_tbuf_new_typed_raw") == 0 ||
        strcmp(def->symbol, "rt_tbuf_new_raw") == 0))

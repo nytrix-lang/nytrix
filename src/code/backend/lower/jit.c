@@ -11,6 +11,7 @@
 #include "code/backend/lower/jit.h"
 #include "code/backend/core/module.h"
 #include "code/backend/lower/native.h"
+#include "code/backend/lower/hot.h"
 #include "code/backend/mach/object.h"
 #include <nyr/nyr.h>
 
@@ -385,6 +386,11 @@ static bool nyr_native_jit_target_is_code(const void *target) {
 static bool nyr_native_jit_def_is_data(const char *name) {
   return name &&
          (strncmp(name, ".Lnyarr.", 8) == 0 || nyr_globaltab_has(name) ||
+          /*
+           * Object writers give unnamed root globals a private nyg. prefix;
+           * the registration table still holds their original source names.
+           */
+          (strncmp(name, "nyg.", 4) == 0 && nyr_globaltab_has(name + 4)) ||
           /*
            * String literals are emitted by the native object
            * builder into the same trailing data pool as arrays and
@@ -1056,6 +1062,292 @@ static void nyr_native_jit_cache_save(
  * The same relocation path handles newly encoded and cached code. The
  * serialized image contains symbols and bytes, never process addresses.
  */
+/*
+ * In-process hot swap of native images (the dynamic linking trick, done by
+ * the JIT's own linker). The first image the program runs is recorded: every
+ * function and every module state cell (an 8-byte data symbol named after
+ * its module, `core.x.y.var` or a root `nyg.var`; literals are `ny_str_*`
+ * and `.Lnyarr*`). A reload materializes a freshly compiled image next to
+ * the live one (within the +-2 GiB PC32 reach), binds its state cells to
+ * the live cells so every value, handle and dict the program holds is kept,
+ * then overwrites the entry of every live function with a jump to its new
+ * version. Frames already running finish in the old code; the next call
+ * runs the new. Module initialisers do not rerun: a module value keeps its
+ * live value, and a new state cell refuses the swap (restart to add one).
+ */
+#if !defined(_WIN32) && defined(__x86_64__)
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
+typedef struct {
+  char *name;
+  uintptr_t addr;
+  uintptr_t *entries; /* every entry this function has had, oldest first */
+  uint32_t entry_count, entry_cap;
+  uint32_t size; /* bytes of the current version */
+  bool is_data;
+} nyr_hot_sym_t;
+
+static nyr_hot_sym_t *g_nyr_hot_syms;
+static size_t g_nyr_hot_cap, g_nyr_hot_count;
+static bool g_nyr_hot_linking;
+static uintptr_t g_nyr_hot_near;
+static char g_nyr_hot_error[512];
+/* Text extents of every linked image: a page that also holds the image's
+ * writable data must stay writable after a patch. */
+static struct { uintptr_t start, end; } g_nyr_hot_text[64];
+static size_t g_nyr_hot_text_count;
+
+static int nyr_hot_page_prot(uintptr_t page) {
+  for (size_t i = 0; i < g_nyr_hot_text_count; ++i)
+    if (page >= (g_nyr_hot_text[i].start & ~(uintptr_t)4095u) &&
+        page < g_nyr_hot_text[i].end)
+      return page + 4096 > g_nyr_hot_text[i].end
+                 ? PROT_READ | PROT_WRITE | PROT_EXEC
+                 : PROT_READ | PROT_EXEC;
+  /* Past every text range: the image's writable data. */
+  return PROT_READ | PROT_WRITE;
+}
+static size_t g_nyr_hot_patched;
+static size_t g_nyr_hot_added __attribute__((unused));
+
+static bool nyr_hot_recording(void) {
+  static _Atomic int off = -1;
+  return !ny_env_flag_cached(&off, "NYTRIX_HOT_OFF", false);
+}
+
+static bool nyr_hot_is_state(const char *name, size_t size) {
+  return size == 8 && strncmp(name, "ny_str_", 7) != 0 && name[0] != '.';
+}
+
+static uint64_t nyr_hot_hash(const char *s) {
+  uint64_t h = UINT64_C(1469598103934665603);
+  for (; *s; ++s)
+    h = (h ^ (unsigned char)*s) * UINT64_C(1099511628211);
+  return h;
+}
+
+static nyr_hot_sym_t *nyr_hot_find(const char *name, bool create) {
+  if (create && (g_nyr_hot_count + 1) * 2 > g_nyr_hot_cap) {
+    size_t cap = g_nyr_hot_cap ? g_nyr_hot_cap * 2 : 65536;
+    nyr_hot_sym_t *grown = calloc(cap, sizeof(*grown));
+    if (!grown)
+      return NULL;
+    for (size_t i = 0; i < g_nyr_hot_cap; ++i) {
+      if (!g_nyr_hot_syms[i].name)
+        continue;
+      size_t k = (size_t)nyr_hot_hash(g_nyr_hot_syms[i].name) & (cap - 1);
+      while (grown[k].name)
+        k = (k + 1) & (cap - 1);
+      grown[k] = g_nyr_hot_syms[i];
+    }
+    free(g_nyr_hot_syms);
+    g_nyr_hot_syms = grown;
+    g_nyr_hot_cap = cap;
+  }
+  if (!g_nyr_hot_cap)
+    return NULL;
+  size_t k = (size_t)nyr_hot_hash(name) & (g_nyr_hot_cap - 1);
+  while (g_nyr_hot_syms[k].name) {
+    if (strcmp(g_nyr_hot_syms[k].name, name) == 0)
+      return &g_nyr_hot_syms[k];
+    k = (k + 1) & (g_nyr_hot_cap - 1);
+  }
+  if (!create)
+    return NULL;
+  g_nyr_hot_syms[k].name = strdup(name);
+  if (!g_nyr_hot_syms[k].name)
+    return NULL;
+  ++g_nyr_hot_count;
+  return &g_nyr_hot_syms[k];
+}
+
+bool nyr_hot_live(void) { return g_nyr_hot_count > 0; }
+
+void nyr_hot_each_function(void (*fn)(const char *name, void *userdata),
+                           void *userdata) {
+  for (size_t i = 0; i < g_nyr_hot_cap; ++i)
+    if (g_nyr_hot_syms[i].name && !g_nyr_hot_syms[i].is_data)
+      fn(g_nyr_hot_syms[i].name, userdata);
+}
+
+const char *nyr_hot_error(void) { return g_nyr_hot_error; }
+
+size_t nyr_hot_patched(void) { return g_nyr_hot_patched; }
+
+/* The live address of a state cell a reloaded image must share, or NULL. */
+static void *nyr_hot_state_cell(const char *name, size_t size) {
+  if (!g_nyr_hot_linking || !nyr_hot_is_state(name, size))
+    return NULL;
+  nyr_hot_sym_t *sym = nyr_hot_find(name, false);
+  return sym && sym->is_data ? (void *)sym->addr : NULL;
+}
+
+/* A mapping within PC32 reach of the live image, so new code reaches the
+ * live state cells with the same rip-relative accesses. */
+static void *nyr_hot_alloc_near(size_t size) {
+  uintptr_t live = g_nyr_hot_near;
+  size_t step = (size_t)64 << 20;
+  for (size_t i = 1; i < 28; ++i) {
+    for (int dir = 1; dir >= -1; dir -= 2) {
+      uintptr_t want = dir > 0 ? live + step * i : live - step * i - size;
+      want &= ~(uintptr_t)0xfff;
+      void *p = mmap((void *)want, size, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+      if (p == MAP_FAILED)
+        continue;
+      intptr_t far = (intptr_t)((uintptr_t)p > live ? (uintptr_t)p + size - live
+                                                    : live - (uintptr_t)p);
+      if (far < ((intptr_t)1 << 31) - ((intptr_t)1 << 26))
+        return p;
+      munmap(p, size);
+    }
+  }
+  return NULL;
+}
+
+static bool nyr_hot_write_jump(uintptr_t from, uintptr_t to) {
+  int32_t disp;
+  if (!nyr_jit_rel32(to, from + 5, &disp))
+    return false;
+  uintptr_t page = from & ~(uintptr_t)4095u;
+  size_t span = (from + 8 > page + 4096) ? 8192 : 4096;
+  if (mprotect((void *)page, span, PROT_READ | PROT_WRITE | PROT_EXEC) != 0)
+    return false;
+  unsigned char jump[5] = {0xe9};
+  memcpy(jump + 1, &disp, 4);
+  if ((from & 7u) <= 3u) {
+    /* One aligned 8-byte store: a thread entering the function sees the old
+     * or the new instruction, never half of each. */
+    uint64_t *word = (uint64_t *)(from & ~(uintptr_t)7u);
+    uint64_t value = __atomic_load_n(word, __ATOMIC_RELAXED);
+    memcpy((unsigned char *)&value + (from & 7u), jump, 5);
+    __atomic_store_n(word, value, __ATOMIC_RELEASE);
+  } else {
+    memcpy((void *)from, jump, 5);
+  }
+  __builtin___clear_cache((char *)from, (char *)from + 5);
+  mprotect((void *)page, 4096, nyr_hot_page_prot(page));
+  if (span > 4096)
+    mprotect((void *)(page + 4096), 4096, nyr_hot_page_prot(page + 4096));
+  return true;
+}
+
+/* Called once an image is linked: record the program's first image, or
+ * check and patch the live one toward a reloaded image. */
+static bool nyr_hot_after_materialize(const nyr_x64_obj_symbol_def_t *defs,
+                                      size_t def_count, unsigned char *memory,
+                                      size_t text_size,
+                                      unsigned char *data_memory,
+                                      size_t data_start) {
+  if (g_nyr_hot_text_count < 64 && (g_nyr_hot_linking || !g_nyr_hot_count)) {
+    g_nyr_hot_text[g_nyr_hot_text_count].start = (uintptr_t)memory;
+    g_nyr_hot_text[g_nyr_hot_text_count].end = (uintptr_t)memory + text_size;
+    ++g_nyr_hot_text_count;
+    if (getenv("NYTRIX_HOT_TRACE"))
+      fprintf(stderr, "[hot] image %p text %zx data %p (%s)\n", (void *)memory,
+              text_size, (void *)data_memory,
+              g_nyr_hot_linking ? "reload" : "live");
+  }
+  if (!g_nyr_hot_linking) {
+    if (g_nyr_hot_count || !nyr_hot_recording())
+      return true;
+    for (size_t i = 0; i < def_count; ++i) {
+      bool data = defs[i].is_data;
+      if (data && !nyr_hot_is_state(defs[i].name, defs[i].size))
+        continue;
+      nyr_hot_sym_t *sym = nyr_hot_find(defs[i].name, true);
+      if (!sym)
+        return true;
+      sym->is_data = data;
+      sym->size = (uint32_t)defs[i].size;
+      sym->addr = data ? (uintptr_t)(data_memory + (defs[i].off - data_start))
+                       : (uintptr_t)(memory + defs[i].off);
+    }
+    g_nyr_hot_near = (uintptr_t)memory;
+    return true;
+  }
+  /* A state cell the live program never had would read as zero: its module
+   * initialiser has not run. Refuse instead of running on a broken value. */
+  for (size_t i = 0; i < def_count; ++i) {
+    if (!defs[i].is_data || !nyr_hot_is_state(defs[i].name, defs[i].size))
+      continue;
+    nyr_hot_sym_t *sym = nyr_hot_find(defs[i].name, false);
+    if (!sym || !sym->is_data) {
+      snprintf(g_nyr_hot_error, sizeof(g_nyr_hot_error),
+               "new module state '%s': restart to add a module variable",
+               defs[i].name);
+      return false;
+    }
+  }
+  size_t patched = 0, added = 0;
+  for (size_t i = 0; i < def_count; ++i) {
+    if (defs[i].is_data)
+      continue;
+    if (strcmp(defs[i].name, "main") == 0 ||
+        strcmp(defs[i].name, "rt_main") == 0)
+      continue;
+    uintptr_t now = (uintptr_t)(memory + defs[i].off);
+    nyr_hot_sym_t *sym = nyr_hot_find(defs[i].name, true);
+    if (!sym)
+      continue;
+    if (!sym->addr) {
+      sym->addr = now;
+      sym->size = (uint32_t)defs[i].size;
+      ++added;
+      continue;
+    }
+    if (sym->size < 5) {
+      /* Too short to hold a jump: callers keep the old body. */
+      sym->addr = now;
+      sym->size = (uint32_t)defs[i].size;
+      continue;
+    }
+    if (sym->entry_count == sym->entry_cap) {
+      uint32_t cap = sym->entry_cap ? sym->entry_cap * 2 : 2;
+      uintptr_t *grown = realloc(sym->entries, cap * sizeof(*grown));
+      if (!grown)
+        continue;
+      sym->entries = grown;
+      sym->entry_cap = cap;
+    }
+    sym->entries[sym->entry_count++] = sym->addr;
+    /* Every earlier version jumps straight to the newest, no chains. */
+    for (uint32_t k = 0; k < sym->entry_count; ++k)
+      patched += nyr_hot_write_jump(sym->entries[k], now) ? 1u : 0u;
+    sym->addr = now;
+    sym->size = (uint32_t)defs[i].size;
+  }
+  g_nyr_hot_patched = patched;
+  g_nyr_hot_added = added;
+  return true;
+}
+
+/* Link a compiled image (`path`.obj, as the JIT cache writes it) into the
+ * running program. False leaves the program untouched; nyr_hot_error says
+ * why. The new image's memory is never released: old frames may still run
+ * old code, and old code jumps here. */
+bool nyr_hot_swap(const char *path,
+                  const nyr_runtime_services_t *runtime_services) {
+  g_nyr_hot_error[0] = '\0';
+  if (!g_nyr_hot_count) {
+    snprintf(g_nyr_hot_error, sizeof(g_nyr_hot_error),
+             "no live native image to patch");
+    return false;
+  }
+  nyr_jit_image_t image = {0};
+  char err[256] = {0};
+  g_nyr_hot_linking = true;
+  bool ok = nyr_jit_cache_load(path, false, runtime_services, 0, NULL, NULL,
+                               &image, err, sizeof(err));
+  g_nyr_hot_linking = false;
+  if (!ok && !g_nyr_hot_error[0])
+    snprintf(g_nyr_hot_error, sizeof(g_nyr_hot_error), "%s",
+             err[0] ? err : "could not load the new image");
+  return ok;
+}
+#endif
+
 static bool nyr_native_jit_materialize_x64(
     nyr_obj_buf_t code, nyr_x64_obj_symbol_def_t *defs, size_t def_count,
     nyr_x64_obj_reloc_t *relocs, size_t reloc_count,
@@ -1099,7 +1391,11 @@ static bool nyr_native_jit_materialize_x64(
   size_t alloc_size = layout.code_size;
   size_t data_len = layout.data_size;
   size_t mapping_size = layout.mapping_size;
-  unsigned char *memory = (unsigned char *)nyr_native_jit_alloc(mapping_size);
+  unsigned char *memory =
+#if !defined(_WIN32) && defined(__x86_64__)
+      g_nyr_hot_linking ? (unsigned char *)nyr_hot_alloc_near(mapping_size) :
+#endif
+      (unsigned char *)nyr_native_jit_alloc(mapping_size);
   if (!memory) {
     nyr_set_error(err, err_len, "native JIT: executable allocation failed");
     nyr_obj_free(&code);
@@ -1182,7 +1478,20 @@ static bool nyr_native_jit_materialize_x64(
                        : NULL;
     } else if (data_memory && def_index >= 0 && defs[def_index].is_data) {
       target_ptr = data_memory + (defs[def_index].off - data_start);
+#if !defined(_WIN32) && defined(__x86_64__)
+      void *live = nyr_hot_state_cell(defs[def_index].name, defs[def_index].size);
+      if (live)
+        target_ptr = live;
+#endif
     } else {
+#if !defined(_WIN32) && defined(__x86_64__)
+      if (def_index < 0 && g_nyr_hot_linking) {
+        nyr_hot_sym_t *live_sym = nyr_hot_find(relocs[i].symbol, false);
+        if (live_sym && live_sym->addr)
+          target_ptr = (void *)live_sym->addr;
+      }
+      if (!target_ptr)
+#endif
       target_ptr = nyr_native_jit_symbol(memory, defs, def_count, def_index,
                                          relocs[i].symbol, runtime_services);
     }
@@ -1260,7 +1569,12 @@ static bool nyr_native_jit_materialize_x64(
   free(memo);
 
   int entry_index = nyr_x64_obj_def_index(defs, def_count, "rt_main");
-  if (entry_index < 0 || defs[entry_index].off >= text_len ||
+  /* A hot image may hold part of a program: it has no entry of its own. */
+  bool partial_ok = false;
+#if !defined(_WIN32) && defined(__x86_64__)
+  partial_ok = g_nyr_hot_linking && entry_index < 0;
+#endif
+  if ((!partial_ok && (entry_index < 0 || defs[entry_index].off >= text_len)) ||
       !nyr_native_jit_seal(memory, alloc_size)) {
     nyr_set_error(err, err_len, "native JIT: executable finalization failed");
     image->memory = memory;
@@ -1270,7 +1584,15 @@ static bool nyr_native_jit_materialize_x64(
   }
   image->memory = memory;
   image->size = mapping_size;
-  image->entry = memory + defs[entry_index].off;
+  image->entry = entry_index >= 0 ? memory + defs[entry_index].off : memory;
+#if !defined(_WIN32) && defined(__x86_64__)
+  if (!nyr_hot_after_materialize(defs, def_count, memory, alloc_size,
+                                 data_memory, data_start)) {
+    nyr_set_error(err, err_len, "hot swap: %s", g_nyr_hot_error);
+    nyr_jit_image_free(image);
+    goto fail_nir;
+  }
+#endif
   nyr_native_jit_write_perf_map(defs, def_count, memory);
   nyr_native_jit_dump_code_image(defs, def_count, memory, alloc_size);
   nyr_jit_pool_free(defs);
@@ -1327,7 +1649,11 @@ bool nyr_jit_cache_load(const char *path, bool before_parse,
     fclose(f);
     return false;
   }
-  if (header.diag_len > 0 && header.diag_meta_hash != expected_diag_meta_hash) {
+  if (header.diag_len > 0 && header.diag_meta_hash != expected_diag_meta_hash
+#if !defined(_WIN32) && defined(__x86_64__)
+      && !g_nyr_hot_linking
+#endif
+  ) {
     fclose(f);
     return false;
   }
@@ -1420,6 +1746,30 @@ bool nyr_jit_cache_load(const char *path, bool before_parse,
                                       err_len)) {
     free(diag);
     return false;
+  }
+  if (!g_nyr_hot_linking) {
+    const char *emit = getenv("NYTRIX_HOT_EMIT");
+    if (emit && *emit) {
+      /* A hot rebuild child found the image already compiled. */
+      char target[4200];
+      snprintf(target, sizeof(target), "%s.obj", emit);
+      bool copied = false;
+      FILE *in = fopen(object_path, "rb"), *out = in ? fopen(target, "wb") : NULL;
+      if (in && out) {
+        char chunk[65536];
+        size_t got;
+        copied = true;
+        while ((got = fread(chunk, 1, sizeof(chunk), in)) > 0)
+          copied = copied && fwrite(chunk, 1, got, out) == got;
+      }
+      if (out && fclose(out) != 0)
+        copied = false;
+      if (in)
+        fclose(in);
+      fflush(NULL);
+      _exit(copied ? 0 : 1);
+    }
+    nyr_hot_arm(path);
   }
   if (out_diag && diag && diag_len > 0) {
     *out_diag = diag;
@@ -1679,12 +2029,17 @@ bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
   bool used_mir = false;
   /*
    * Tier-0 stencil: const/local shell; also fold pure helper calls.
+   * Skip during NYTRIX_HOT_ONLY emits: rt_main is a stub and the stencil
+   * shortcut would emit only rt_main while dropping the hot module functions.
    */
-  if (func_count == 0 &&
+  const char *hot_only_jit = getenv("NYTRIX_HOT_ONLY");
+  bool skip_stencil_for_hot =
+      hot_only_jit && *hot_only_jit && getenv("NYTRIX_HOT_EMIT");
+  if (!skip_stencil_for_hot && func_count == 0 &&
       nyr_x64_try_stencil_bundle(top, &target, &code, defs, &def_count, relocs,
                                  &reloc_count, err, err_len)) {
     used_mir = true;
-  } else if (func_count > 0 &&
+  } else if (!skip_stencil_for_hot && func_count > 0 &&
              nyr_x64_try_stencil_bundle_calls(
                  top, funcs, names, func_count, &target, &code, defs,
                  &def_count, relocs, &reloc_count, err, err_len)) {
@@ -1807,14 +2162,141 @@ bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
      * floating constants can remain among executable code bytes.
      */
     defs[i].is_data = nyr_native_jit_def_is_data(defs[i].name);
-  nyr_native_jit_cache_save(stencil_cache_path, load_before_parse, &code, defs,
-                            def_count, relocs, reloc_count, diag_bytes,
-                            diag_len, diag_meta_hash);
+  const char *hot_emit_path = getenv("NYTRIX_HOT_EMIT");
+  const char *hot_only_modules = getenv("NYTRIX_HOT_ONLY");
+  /* A partial live-reload image is not the program: never cache it. */
+  bool hot_partial_image = hot_emit_path && *hot_emit_path &&
+                           hot_only_modules && *hot_only_modules;
+  if (!hot_partial_image)
+    nyr_native_jit_cache_save(stencil_cache_path, load_before_parse, &code,
+                              defs, def_count, relocs, reloc_count, diag_bytes,
+                              diag_len, diag_meta_hash);
+#if !defined(_WIN32) && defined(__x86_64__)
+  {
+    /* A hot rebuild child (backend/lower/hot.c): hand the image to the
+     * running program and stop before running anything. */
+    const char *emit = hot_emit_path;
+    if (emit && *emit) {
+      /*
+       * The live linker binds image functions and 8-byte state cells to the
+       * live ones by name and patches the live entries of the functions.
+       * Constants the encoder placed among the code (`core.math.PI`) are no
+       * functions: give them image-private names so no live constant is
+       * patched. A partial image also keeps only the data its code refers
+       * to, carries no entry (rt_main), and its lambdas (numbered in build
+       * order, which differs from the live build's) get private names too.
+       */
+      size_t ref_cap = 64;
+      while (ref_cap < reloc_count * 2 + 2)
+        ref_cap <<= 1;
+      const char **refs = calloc(ref_cap, sizeof(*refs));
+      size_t renamed = 0, dropped = 0;
+      if (refs) {
+        for (size_t i = 0; i < reloc_count; ++i) {
+          uint64_t h = UINT64_C(1469598103934665603);
+          for (const char *c = relocs[i].symbol; *c; ++c)
+            h = (h ^ (unsigned char)*c) * UINT64_C(1099511628211);
+          size_t k = (size_t)h & (ref_cap - 1);
+          while (refs[k] && strcmp(refs[k], relocs[i].symbol) != 0)
+            k = (k + 1) & (ref_cap - 1);
+          refs[k] = relocs[i].symbol;
+        }
+        char suffix[32];
+        snprintf(suffix, sizeof(suffix), "@hot%ld", (long)getpid());
+        size_t kept = 0;
+        for (size_t i = 0; i < def_count; ++i) {
+          const char *name = defs[i].name;
+          bool is_fn = strncmp(name, "ny_fn_", 6) == 0;
+          bool lambda = is_fn && strncmp(name + 6, "__ny_lambda_", 12) == 0;
+          bool referenced = false;
+          {
+            uint64_t h = UINT64_C(1469598103934665603);
+            for (const char *c = name; *c; ++c)
+              h = (h ^ (unsigned char)*c) * UINT64_C(1099511628211);
+            size_t k = (size_t)h & (ref_cap - 1);
+            while (refs[k] && !referenced) {
+              referenced = strcmp(refs[k], name) == 0;
+              k = (k + 1) & (ref_cap - 1);
+            }
+          }
+          if (hot_partial_image &&
+              (strcmp(name, "rt_main") == 0 || (!is_fn && !referenced))) {
+            ++dropped;
+            continue;
+          }
+          bool rename = (!is_fn && !defs[i].is_data &&
+                         strcmp(name, "rt_main") != 0) ||
+                        (hot_partial_image && lambda);
+          if (rename && strlen(name) + strlen(suffix) < sizeof(defs[i].name)) {
+            /* Mark: renamed below with the relocations that use it. */
+            defs[i].name[sizeof(defs[i].name) - 1] = '\1';
+            ++renamed;
+          }
+          if (kept != i)
+            defs[kept] = defs[i];
+          ++kept;
+        }
+        def_count = kept;
+        /* Reuse the table for the renamed names. */
+        memset(refs, 0, ref_cap * sizeof(*refs));
+        size_t ren_cap = 64;
+        while (ren_cap < renamed * 2 + 2)
+          ren_cap <<= 1;
+        const char **ren = renamed ? calloc(ren_cap, sizeof(*ren)) : NULL;
+        for (size_t i = 0; ren && i < def_count; ++i) {
+          if (defs[i].name[sizeof(defs[i].name) - 1] != '\1')
+            continue;
+          uint64_t h = UINT64_C(1469598103934665603);
+          for (const char *c = defs[i].name; *c; ++c)
+            h = (h ^ (unsigned char)*c) * UINT64_C(1099511628211);
+          size_t k = (size_t)h & (ren_cap - 1);
+          while (ren[k])
+            k = (k + 1) & (ren_cap - 1);
+          ren[k] = defs[i].name;
+        }
+        for (size_t r = 0; ren && r < reloc_count; ++r) {
+          uint64_t h = UINT64_C(1469598103934665603);
+          for (const char *c = relocs[r].symbol; *c; ++c)
+            h = (h ^ (unsigned char)*c) * UINT64_C(1099511628211);
+          size_t k = (size_t)h & (ren_cap - 1);
+          while (ren[k] && strcmp(ren[k], relocs[r].symbol) != 0)
+            k = (k + 1) & (ren_cap - 1);
+          if (ren[k] && strlen(relocs[r].symbol) + strlen(suffix) <
+                            sizeof(relocs[r].symbol))
+            strcat(relocs[r].symbol, suffix);
+        }
+        for (size_t i = 0; i < def_count; ++i) {
+          if (defs[i].name[sizeof(defs[i].name) - 1] != '\1')
+            continue;
+          defs[i].name[sizeof(defs[i].name) - 1] = '\0';
+          if (ren)
+            strcat(defs[i].name, suffix);
+        }
+        free(ren);
+        free(refs);
+      }
+      if (getenv("NYTRIX_HOT_TRACE"))
+        fprintf(stderr,
+                "[hot] %s image: %zu symbols (%zu private, %zu dropped)\n",
+                hot_partial_image ? "partial" : "whole", def_count, renamed,
+                dropped);
+      nyr_native_jit_cache_save(emit, false, &code, defs, def_count, relocs,
+                                reloc_count, diag_bytes, diag_len,
+                                diag_meta_hash);
+      fflush(NULL);
+      _exit(0);
+    }
+  }
+#endif
   nyr_jit_phase_end(profile_phases, "symbol-resolution-and-cache", &phase);
   nyr_jit_phase_clock_t materialize_phase = phase;
   bool materialized = nyr_native_jit_materialize_x64(
       code, defs, def_count, relocs, reloc_count, module->runtime_services,
       image, err, err_len);
+#if !defined(_WIN32) && defined(__x86_64__)
+  if (materialized)
+    nyr_hot_arm(stencil_cache_path);
+#endif
   nyr_jit_phase_end(profile_phases, "materialize", &materialize_phase);
   return materialized;
 

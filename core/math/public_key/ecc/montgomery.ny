@@ -1,7 +1,6 @@
 ;; Keywords: ecc montgomery math crypto public-key
 ;; Elliptic-curve routines for Montgomery-curve arithmetic.
-;; Linux X25519 secret operations use OpenSSL EVP. The non-Linux bigint ladder
-;; is a variable-time reference fallback and must not be used for online secrets.
+;; X25519 secret operations use the fixed-workspace Montgomery ladder below.
 ;; Reference:
 ;; - https://cr.yp.to/ecdh/curve25519-20060209.pdf
 ;; References:
@@ -13,113 +12,10 @@ module core.math.public_key.ecc.montgomery(montgomery_is_on_curve, montgomery_ne
 use core.math.nt
 use core.math.random (rand)
 use core.math.bin (bytes_to_hex, hex_to_bytes, zero_list)
-use core.os.ffi (cstr)
-
-#linux {
-   #link "crypto"
-   extern "crypto" {
-      fn _x_evp_raw_private(ptr libctx, ptr name, ptr props, ptr key, u64 key_len) ptr as "EVP_PKEY_new_raw_private_key_ex"
-      fn _x_evp_raw_public(ptr libctx, ptr name, ptr props, ptr key, u64 key_len) ptr as "EVP_PKEY_new_raw_public_key_ex"
-      fn _x_evp_get_raw_public(ptr key, ptr out, ptr out_len) i32 as "EVP_PKEY_get_raw_public_key"
-      fn _x_evp_pkey_free(ptr key) as "EVP_PKEY_free"
-      fn _x_evp_ctx_new(ptr key, ptr engine) ptr as "EVP_PKEY_CTX_new"
-      fn _x_evp_ctx_free(ptr ctx) as "EVP_PKEY_CTX_free"
-      fn _x_evp_derive_init(ptr ctx) i32 as "EVP_PKEY_derive_init"
-      fn _x_evp_derive_set_peer(ptr ctx, ptr peer) i32 as "EVP_PKEY_derive_set_peer"
-      fn _x_evp_derive(ptr ctx, ptr out, ptr out_len) i32 as "EVP_PKEY_derive"
-   }
-} #endif
-
-fn _x_evp_name() ptr { cstr("X25519") }
 
 fn _x_wipe_bytes(list bytes) list {
-   mut i=0
-   while i<bytes.len { bytes[i]=0 i+=1 }
+   rt_secure_zero_raw(bytes,bytes.len*8)
    bytes
-}
-
-fn _x_evp_public_key(list private_key) list {
-   #linux {
-      if private_key.len!=32 { return [] }
-      def raw=malloc(32)
-      def out=malloc(32)
-      def out_len=malloc(8)
-      if !raw || !out || !out_len {
-         if raw { memset(raw,0,32) free(raw) }
-         if out { memset(out,0,32) free(out) }
-         if out_len { free(out_len) }
-         return []
-      }
-      mut i=0
-      while i<32 { store8(raw,int(private_key[i])&255,i) i+=1 }
-      memset(out,0,32)
-      store64(out_len,32,0)
-      def name=_x_evp_name()
-      def key=_x_evp_raw_private(0,name,0,raw,32)
-      mut result=[]
-      if key && _x_evp_get_raw_public(key,out,out_len)==1 && load64(out_len,0)==32 {
-         i=0
-         while i<32 { result=result.append(load8(out,i)&255) i+=1 }
-      }
-      if key { _x_evp_pkey_free(key) }
-      memset(raw,0,32)
-      memset(out,0,32)
-      free(raw)
-      free(out)
-      free(out_len)
-      return result
-   }
-   []
-}
-
-fn _x_evp_shared_secret(list private_key, list peer_public) list {
-   #linux {
-      if private_key.len!=32 || peer_public.len!=32 { return [] }
-      def raw_private=malloc(32)
-      def raw_public=malloc(32)
-      def out=malloc(32)
-      def out_len=malloc(8)
-      if !raw_private || !raw_public || !out || !out_len {
-         if raw_private { memset(raw_private,0,32) free(raw_private) }
-         if raw_public { memset(raw_public,0,32) free(raw_public) }
-         if out { memset(out,0,32) free(out) }
-         if out_len { free(out_len) }
-         return []
-      }
-      mut i=0
-      while i<32 {
-         store8(raw_private,int(private_key[i])&255,i)
-         store8(raw_public,int(peer_public[i])&255,i)
-         i+=1
-      }
-      memset(out,0,32)
-      store64(out_len,32,0)
-      def name=_x_evp_name()
-      def key=_x_evp_raw_private(0,name,0,raw_private,32)
-      def peer=_x_evp_raw_public(0,name,0,raw_public,32)
-      mut ctx=0
-      mut result=[]
-      if key && peer {
-         ctx=_x_evp_ctx_new(key,0)
-         if ctx && _x_evp_derive_init(ctx)==1 && _x_evp_derive_set_peer(ctx,peer)==1 &&
-            _x_evp_derive(ctx,out,out_len)==1 && load64(out_len,0)==32 {
-            i=0
-            while i<32 { result=result.append(load8(out,i)&255) i+=1 }
-         }
-      }
-      if ctx { _x_evp_ctx_free(ctx) }
-      if peer { _x_evp_pkey_free(peer) }
-      if key { _x_evp_pkey_free(key) }
-      memset(raw_private,0,32)
-      memset(raw_public,0,32)
-      memset(out,0,32)
-      free(raw_private)
-      free(raw_public)
-      free(out)
-      free(out_len)
-      return result
-   }
-   []
 }
 
 fn montgomery_is_on_curve(any P, any A, any B, any p) bool {
@@ -195,6 +91,152 @@ fn montgomery_base_point(any x, any A, any B, any p) any {
    [xx, y]
 }
 
+;; RFC 7748 fixed-workspace production ladder. Scalar bits select field limbs
+;; with masks, and ladder loops have fixed public bounds.
+fn _x_ws_rd(ptr p,int n) int { load64_i(p,n*8) }
+
+fn _x_ws_wr(ptr p,int n,int v) { store64_i(p,v,n*8) }
+
+fn _x_ws_copyf(ptr out,ptr input) {
+   mut i=0
+   while i<16 { _x_ws_wr(out,i,_x_ws_rd(input,i)) i+=1 }
+}
+
+fn _x_ws_addf(ptr out,ptr a,ptr b) {
+   mut i=0
+   while i<16 { _x_ws_wr(out,i,_x_ws_rd(a,i)+_x_ws_rd(b,i)) i+=1 }
+}
+
+fn _x_ws_subf(ptr out,ptr a,ptr b) {
+   mut i=0
+   while i<16 { _x_ws_wr(out,i,_x_ws_rd(a,i)-_x_ws_rd(b,i)) i+=1 }
+}
+
+fn _x_ws_carry(ptr a) {
+   mut i=0
+   while i<16 {
+      def v=_x_ws_rd(a,i)+65536
+      def c=v>>16
+      if i<15 { _x_ws_wr(a,i+1,_x_ws_rd(a,i+1)+c-1) }
+      else { _x_ws_wr(a,0,_x_ws_rd(a,0)+38*(c-1)) }
+      _x_ws_wr(a,i,v-c*65536)
+      i+=1
+   }
+}
+
+fn _x_ws_mulf(ptr out,ptr a,ptr b,ptr t) {
+   mut i=0
+   while i<31 { _x_ws_wr(t,i,0) i+=1 }
+   i=0
+   while i<16 {
+      mut j=0
+      while j<16 { _x_ws_wr(t,i+j,_x_ws_rd(t,i+j)+_x_ws_rd(a,i)*_x_ws_rd(b,j)) j+=1 }
+      i+=1
+   }
+   i=0
+   while i<15 { _x_ws_wr(t,i,_x_ws_rd(t,i)+38*_x_ws_rd(t,i+16)) i+=1 }
+   i=0
+   while i<16 { _x_ws_wr(out,i,_x_ws_rd(t,i)) i+=1 }
+   _x_ws_carry(out) _x_ws_carry(out)
+}
+
+fn _x_ws_cswap(ptr a,ptr b,int bit) {
+   def mask=0-(bit&1)
+   mut i=0
+   while i<16 {
+      def av=_x_ws_rd(a,i)
+      def bv=_x_ws_rd(b,i)
+      def d=(av^bv)&mask
+      _x_ws_wr(a,i,av^d) _x_ws_wr(b,i,bv^d)
+      i+=1
+   }
+}
+
+fn _x_ws_ladder(list<int> scalar,list<int> input) list<int> {
+   if scalar.len!=32||input.len!=32 { return [] }
+   ;; 20 field slots and a 31-word multiplication workspace.
+   def ptr workspace=malloc(20*128+31*8)
+   if !workspace { return [] }
+   rt_secure_zero_raw(workspace,20*128+31*8)
+   def ptr x1=workspace
+   def ptr x2=workspace+128
+   def ptr z2=workspace+256
+   def ptr x3=workspace+384
+   def ptr z3=workspace+512
+   def ptr a=workspace+640
+   def ptr aa=workspace+768
+   def ptr b=workspace+896
+   def ptr bb=workspace+1024
+   def ptr e=workspace+1152
+   def ptr c=workspace+1280
+   def ptr d=workspace+1408
+   def ptr da=workspace+1536
+   def ptr cb=workspace+1664
+   def ptr tmp=workspace+1792
+   def ptr constant=workspace+1920
+   def ptr inv=workspace+2048
+   def ptr m=workspace+2176
+   def ptr mulscratch=workspace+2560
+   mut i=0
+   while i<16 { _x_ws_wr(x1,i,(input[2*i]&255)|((input[2*i+1]&255)<<8)) i+=1 }
+   _x_ws_wr(x1,15,_x_ws_rd(x1,15)&32767)
+   _x_ws_copyf(x3,x1)
+   _x_ws_wr(x2,0,1) _x_ws_wr(z3,0,1)
+   _x_ws_wr(constant,0,56129) _x_ws_wr(constant,1,1)
+   mut swap=0
+   mut bit_index=254
+   while bit_index>=0 {
+      mut byte=scalar[bit_index>>3]&255
+      if bit_index>>3==0 { byte=byte&248 }
+      if bit_index>>3==31 { byte=(byte&127)|64 }
+      def bit=(byte>>(bit_index&7))&1
+      swap=swap^bit
+      _x_ws_cswap(x2,x3,swap) _x_ws_cswap(z2,z3,swap)
+      swap=bit
+      _x_ws_addf(a,x2,z2) _x_ws_mulf(aa,a,a,mulscratch)
+      _x_ws_subf(b,x2,z2) _x_ws_mulf(bb,b,b,mulscratch)
+      _x_ws_subf(e,aa,bb) _x_ws_addf(c,x3,z3) _x_ws_subf(d,x3,z3)
+      _x_ws_mulf(da,d,a,mulscratch) _x_ws_mulf(cb,c,b,mulscratch)
+      _x_ws_addf(tmp,da,cb) _x_ws_mulf(x3,tmp,tmp,mulscratch)
+      _x_ws_subf(tmp,da,cb) _x_ws_mulf(z3,tmp,tmp,mulscratch)
+      _x_ws_mulf(z3,x1,z3,mulscratch) _x_ws_mulf(x2,aa,bb,mulscratch)
+      _x_ws_mulf(tmp,constant,e,mulscratch) _x_ws_addf(tmp,aa,tmp)
+      _x_ws_mulf(z2,e,tmp,mulscratch)
+      bit_index-=1
+   }
+   _x_ws_cswap(x2,x3,swap) _x_ws_cswap(z2,z3,swap)
+   _x_ws_copyf(inv,z2)
+   i=253
+   while i>=0 {
+      _x_ws_mulf(inv,inv,inv,mulscratch)
+      if i!=2&&i!=4 { _x_ws_mulf(inv,inv,z2,mulscratch) }
+      i-=1
+   }
+   _x_ws_mulf(x2,x2,inv,mulscratch)
+   _x_ws_carry(x2) _x_ws_carry(x2) _x_ws_carry(x2)
+   mut round=0
+   while round<2 {
+      _x_ws_wr(m,0,_x_ws_rd(x2,0)-0xffed)
+      i=1
+      while i<15 {
+         _x_ws_wr(m,i,_x_ws_rd(x2,i)-0xffff-((_x_ws_rd(m,i-1)>>16)&1))
+         _x_ws_wr(m,i-1,_x_ws_rd(m,i-1)&0xffff)
+         i+=1
+      }
+      _x_ws_wr(m,15,_x_ws_rd(x2,15)-0x7fff-((_x_ws_rd(m,14)>>16)&1))
+      def borrow=(_x_ws_rd(m,15)>>16)&1
+      _x_ws_wr(m,14,_x_ws_rd(m,14)&0xffff)
+      _x_ws_cswap(x2,m,1-borrow)
+      round+=1
+   }
+   mut list<int> out=zero_list(32)
+   i=0
+   while i<16 { out[2*i]=_x_ws_rd(x2,i)&255 out[2*i+1]=(_x_ws_rd(x2,i)>>8)&255 i+=1 }
+   rt_secure_zero_raw(workspace,20*128+31*8)
+   free(workspace)
+   out
+}
+
 ;; RFC 7748 X25519 byte API.
 ;; References:
 ;; - RFC 7748 §5 (Montgomery ladder, decode/encode), §6 (clamping, low order)
@@ -208,6 +250,8 @@ fn _x_u8_at(any x, int i) int {
 fn _x_as_u8(any x, int want=0) list {
    mut out = []
    if is_list(x) || is_bytes(x) || is_str(x) {
+      ;; Reject a wrong-sized input before copying it into a new buffer.
+      if want > 0 && x.len != want { return [] }
       mut i = 0
       while i < x.len {
          out = out.append(_x_u8_at(x, i))
@@ -327,20 +371,14 @@ fn x25519_scalarmult(any priv, any pub) list {
    def p = _x_p()
    def u = mod(_x_le_to_z(ub), p)
    if x25519_is_low_order(u) { _=_x_wipe_bytes(kb) return [] }
-   #linux {
-      def shared=_x_evp_shared_secret(kb,ub)
-      _=_x_wipe_bytes(kb)
-      if shared.len!=32 { return [] }
-      mut nonzero=0
-      mut i=0
-      while i<32 { nonzero=nonzero|(int(shared[i])&255) i+=1 }
-      if nonzero==0 { return [] }
-      return shared
-   }
-   def out = _x_ladder(_x_le_to_z(kb), u, p)
+   def out = _x_ws_ladder(kb, ub)
    _=_x_wipe_bytes(kb)
-   if out == Z(0) { return [] }
-   _x_z_to_le(out, 32)
+   if out.len!=32 { return [] }
+   mut nonzero=0
+   mut i=0
+   while i<32 { nonzero=nonzero|(int(out[i])&255) i+=1 }
+   if nonzero==0 { return [] }
+   out
 }
 
 fn x25519_derive_shared(any priv, any pub) list {
@@ -351,16 +389,11 @@ fn x25519_public_key(any priv) list {
    "X25519(clamp(priv), 9), the RFC 7748 §6.1 base point."
    mut kb=x25519_clamp(priv)
    if kb.len!=32 { return [] }
-   #linux {
-      def public_key=_x_evp_public_key(kb)
-      _=_x_wipe_bytes(kb)
-      return public_key
-   }
    mut base = []
    mut i = 0
    while i < 32 { base = base.append(0)  i += 1 }
    base[0] = 9
-   def public_key=x25519_scalarmult(kb, base)
+   def public_key=_x_ws_ladder(kb, base)
    _=_x_wipe_bytes(kb)
    public_key
 }

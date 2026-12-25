@@ -369,7 +369,9 @@ static bool vrt_extract_vec_addr(const nyr_func_t *f, const int *defs,
   else if (vrt_is_iv_shl3(f, defs, in->a, iv_c))
     cand_base = in->b;
   else if (out_off) {
-    /* Also allow (base + (iv << 3)) + inv_off (e.g. unrolled B rows). */
+    /*
+     * Also allow (base + (iv << 3)) + inv_off (e.g. unrolled B rows).
+     */
     for (int side = 0; side < 2; ++side) {
       int sub = nyr_strip_copy_chain(f, defs, side ? in->b : in->a, 16);
       int off = side ? in->a : in->b;

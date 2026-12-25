@@ -69,8 +69,9 @@ fn verify_lockup(ptr p,int stride,int w,int h,bool label) list {
    assert(left>0 && top>0 && right<w && bottom<h,"no clipped ink")
    assert(abs(left+right-w)<=max(2,w/70) && abs(top+bottom-h)<=max(2,h/80),"centered lockup: "+to_str([w,h,b]))
    if label {
-      assert(bottom-top>right-left,"vertical SVG mark and ASCII lockup")
       mut int blank_rows=0
+      mut int ink_bands=0
+      mut bool previous_row=false
       mut int edge=0,solid=0,brand=0
       for y in range(top,bottom) {
          mut bool occupied=false
@@ -84,8 +85,14 @@ fn verify_lockup(ptr p,int stride,int w,int h,bool label) list {
                } elif ((c>>16)&255)>(c&255)+30 { brand+=1 }
             }
          }
+         if occupied && !previous_row { ink_bands+=1 }
+         previous_row=occupied
          if !occupied { blank_rows+=1 }
       }
+      ;; Wide fallback faces may make the title wider than the full lockup
+      ;; is tall. Verify the three separate vertical artwork bands instead
+      ;; of imposing the default font's bounding-box aspect ratio.
+      assert(ink_bands>=3,"separate mark, caption and title bands: "+to_str([w,h,b,ink_bands]))
       assert(blank_rows>=2 && edge>0 && solid>0 && brand>0,"separate SVG brand mark and antialiased ASCII title")
    } else {
       assert(abs((right-left)-(bottom-top))<=max(3,(right-left)/12),"mark only fallback")
@@ -201,18 +208,42 @@ def half=to_str(env("NY_BOOT_TEST_HIDPI"))=="1"
 assert(gfx.init_window(half ? 800 : 1600,half ? 450 : 900,"Boot typography probe",0,false,false,1),"native window")
 assert(gfx.get_active_backend()==backend,"actual renderer, no fallback")
 defer { gfx.shutdown() }
-mut list fb=gfx.get_framebuffer_size()
+mut list fb=[0,0]
+mut list reported=[0,0]
+mut int stable_frames=0
 
-;; Wayland sends the output scale and final configure after the first
-;; commit. Wait for those before asserting the physical framebuffer size.
-for i in range(30) {
-   if int(fb[0])>=1600 && int(fb[1])>=900 { break }
+;; A plausible initial configure can precede the real swapchain extent.
+;; Poll and present before accepting it, then require three consecutive
+;; readbacks to agree with the configured size. Each warmup readback is owned
+;; and released here, so no cached capture leaks into the artwork assertions.
+for i in range(60) {
    _=window.poll_events()
-   if gfx.begin_frame_clear(gfx.BLACK) { _=gfx.end_frame() }
-   msleep(20)
-   fb=gfx.get_framebuffer_size()
+   reported=gfx.get_framebuffer_size()
+   mut bool captured=false
+   if gfx.begin_frame_clear(gfx.BLACK) {
+      _=gfx.request_frame_capture()
+      if gfx.end_frame() {
+         def image=gfx.read_framebuffer()
+         if is_dict(image) {
+            def int cw=int(image.get("width",0)),ch=int(image.get("height",0))
+            def ptr pixels=gfx._snapshot_data_ptr(image.get("data",0))
+            if pixels {
+               free(pixels)
+               captured=true
+               if cw>=1600 && ch>=900 && cw==int(reported[0]) && ch==int(reported[1]) {
+                  stable_frames=cw==int(fb[0]) && ch==int(fb[1]) ? stable_frames+1 : 1
+               } else { stable_frames=0 }
+               fb=[cw,ch]
+            }
+         }
+      }
+   }
+   if !captured { stable_frames=0 }
+   if stable_frames>=3 { break }
+   msleep(10)
 }
 
+assert(stable_frames>=3,"stable configured and captured framebuffer extent: "+to_str([reported,fb,stable_frames]))
 assert(int(fb[0])>=1600 && int(fb[1])>=900,"1600x900 physical test surface")
 def str prefix=common.env_trim("NY_BOOT_TEST_OUTPUT")
 assert(boot.prepare(),"bundled scalable monospace and SVG raster")
@@ -260,9 +291,9 @@ hold(60,55,fb,"",false,false)
 ;; Missing faces still produce a centered smooth mark. Verify the bundled
 ;; fallback directly as well as lazy preparation and resizing during fade.
 assert(!boot.prepare("missing-font.ttf"),"missing face")
-hold(800,450,fb,"",false,false)
+hold(800,450,fb,prefix!="" ? prefix+"-missing-face.png" : "",false,false)
 assert(boot.prepare("etc/assets/fonts/quantico.ttf"),"bundled alternate scalable face")
-hold(800,450,fb,"")
+hold(800,450,fb,prefix!="" ? prefix+"-alternate-face.png" : "")
 boot.release()
 hold(800,450,fb,"")
 check_crossfade(800,450,fb,prefix)

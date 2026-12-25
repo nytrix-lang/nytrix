@@ -11,6 +11,7 @@
 #include "code/backend/passes/util.h"
 #include <assert.h>
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3844,6 +3845,26 @@ static int peel_map_value(const int *map, size_t map_len, int value) {
   return value;
 }
 
+/*
+ * Probe mode: run a peel attempt's read-only analysis on the original
+ * function and stop at its first write. The driver clones the function only
+ * for loops that pass the probe, so rejected loops (the common case) cost no
+ * whole-function clone. Rejection decisions are identical: the probe reads
+ * the same IR the clone would hold. NYTRIX_NO_PEEL_PROBE=1 disables.
+ */
+static _Thread_local bool peel_probe_mode;
+
+static bool peel_probe_disabled(void) {
+  static _Atomic int cached = -1;
+  int v = atomic_load_explicit(&cached, memory_order_relaxed);
+  if (v < 0) {
+    const char *env = getenv("NYTRIX_NO_PEEL_PROBE");
+    v = env && *env && strcmp(env, "0") != 0;
+    atomic_store_explicit(&cached, v, memory_order_relaxed);
+  }
+  return v != 0;
+}
+
 static bool peel_try_one(nyr_func_t *work, const nyr_scev_loop_t *loop) {
   if (!work || !loop || !loop->trip_count_known || loop->trip_count == 0)
     return false;
@@ -3958,6 +3979,10 @@ static bool peel_try_one(nyr_func_t *work, const nyr_scev_loop_t *loop) {
   size_t body_cap = lend > body_begin ? lend - body_begin - 1 : 0;
   if (body_cap == 0)
     goto out;
+  if (peel_probe_mode) {
+    changed = true;
+    goto out;
+  }
   clone = calloc(body_cap, sizeof(*clone));
   if (!clone)
     goto out;
@@ -5023,6 +5048,10 @@ static bool peel_multiblock_try_one(nyr_func_t *work,
     if (members[b])
       raw_loop_insts += cfg.block_end[b] - cfg.block_start[b] + 2;
   const size_t clone_cap = K * raw_loop_insts + 8;
+  if (peel_probe_mode) {
+    ok = true;
+    goto cleanup;
+  }
   clones = calloc(clone_cap, sizeof(*clones));
   if (!clones)
     goto cleanup;
@@ -5359,6 +5388,13 @@ bool nyr_loop_peel(nyr_func_t *f) {
         loop->limit_value < 0)
       continue;
 
+    if (!peel_probe_disabled()) {
+      peel_probe_mode = true;
+      bool pass = peel_try_one(f, loop);
+      peel_probe_mode = false;
+      if (!pass)
+        continue;
+    }
     nyr_func_t candidate = {0};
     if (!nyr_ir_func_clone(f, &candidate)) {
       nyr_scev_free(&info);
@@ -5378,6 +5414,13 @@ bool nyr_loop_peel(nyr_func_t *f) {
   if (!getenv("NYTRIX_NO_MULTI_BLOCK_PEEL")) {
     for (size_t i = 0; i < info.count; ++i) {
       const nyr_scev_loop_t *loop = &info.loops[i];
+      if (!peel_probe_disabled()) {
+        peel_probe_mode = true;
+        bool pass = peel_multiblock_try_one(f, loop);
+        peel_probe_mode = false;
+        if (!pass)
+          continue;
+      }
       nyr_func_t candidate = {0};
       if (!nyr_ir_func_clone(f, &candidate)) {
         nyr_scev_free(&info);

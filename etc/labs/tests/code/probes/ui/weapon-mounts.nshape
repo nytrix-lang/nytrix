@@ -1,0 +1,46 @@
+shape weapon_mounts {
+  family "runtime-ui"
+  generator "embedded"
+  features [attachments]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "WEAPON-MOUNTS-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.engine.world.attachments as attach
+
+;; Only mounts with real models or plain stat changes: the code-drawn Grip
+;; and Stock add-ons are gone, and old saves naming them fit nothing. The
+;; Stock mount works on the rifles' own stocks (rangeview._stock): the
+;; Mk18 collapses, the FAL folds, both come off; the pistol has none.
+mut dict d={"held":1}
+assert(attach.MOUNTS().len==5,"five mounts")
+for m in attach.MOUNTS() { assert(to_str(m)!="Grip","no drawn grip mount") }
+assert(attach.options("Grip").len==0,"no grip options")
+assert(!attach.fit(d,1,"Grip","Vertical grip"),"old grip refused")
+assert(!attach.fit(d,1,"Stock","Recoil pad"),"old stock refused")
+assert(attach.stock(d,1)=="Fixed","fixed stock by default")
+assert(attach.fit(d,1,"Stock","Collapsed") && attach.stock(d,1)=="Collapsed","Mk18 stock collapses")
+assert(!attach.fit(d,3,"Stock","Collapsed") && attach.fit(d,3,"Stock","Folded"),"FAL stock folds, does not collapse")
+assert(!attach.fit(d,0,"Stock","Stockless") && attach.fit(d,2,"Stock","Stockless"),"no stock to remove on the pistol")
+assert(attach.stat(d,2,"recoil")>1.3,"stockless kicks harder")
+assert(attach.fit(d,1,"Stock","Fixed"),"stock back on")
+assert(attach.stat(d,1,"recoil")==1.0,"no change unfitted")
+assert(attach.fit(d,1,"Muzzle","Grapple"),"utility muzzles stay")
+assert(int(attach.fitted(d,1,"Muzzle")["tool"])==attach.GRAPPLE,"grapple tool")
+assert(attach.fit(d,1,"Magazine","Extended"),"magazines stay")
+;; Credits unlock a part once (attachments.buy); a gun's own parts and the
+;; utility muzzles are free, and a part found in a save stays unlocked.
+mut dict shop={"held":1,"credits":100}
+assert(attach.buy(shop,1,"Muzzle","Grapple")=="Grapple" && int(shop["credits"])==100,"utility muzzles are free")
+assert(attach.buy(shop,1,"Optic","Holo")=="Holo" && int(shop["credits"])==100,"a gun's own optic is free")
+assert(attach.buy(shop,1,"Optic","5x scope")!="5x scope" && int(shop["credits"])==100,"too dear: nothing changes")
+assert(attach.fitted(shop,1,"Optic")["name"]=="Holo","still the holo")
+assert(attach.buy(shop,1,"Muzzle","Suppressor")=="Unlocked Suppressor, -80 credits" && int(shop["credits"])==20,"bought once")
+assert(attach.buy(shop,1,"Muzzle","None")=="None" && attach.buy(shop,2,"Muzzle","Suppressor")=="Suppressor" && int(shop["credits"])==20,"then free on any gun")
+assert(attach.buy(shop,0,"Stock","Stockless")=="Does not fit this gun","fit rules first")
+assert(attach.price(attach.options("Optic")[5],3)==0,"the Ridge's 5x is its own")
+print("WEAPON-MOUNTS-OK")
+NY
+}

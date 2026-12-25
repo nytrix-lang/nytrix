@@ -4,7 +4,7 @@
 ;; - core.os.render.backend.vk
 ;; - core.os.render
 ;; - core.os.render.viewer.geometry.matrix
-module core.os.render.backend.vk.pipeline(small_triangle_shade_source,create_peel_flip_pipeline, release_blend_pipelines,create_instanced_pipeline,blend_op_pipeline, _ensure_lcd_pipelines, compile_glsl_to_spirv, create_shader_module_from_source, create_shader_module_from_binary, create_pipeline, create_pipeline_no_vertex_input, bind_pipeline, push_constants, shader_pc_bytes, _get_default_pipeline, _get_nocull_pipeline, _get_unlit_nocull_pipeline, _get_flip_pipeline, _get_flip_unlit_pipeline, _get_mesh_opaque_pipeline, _get_mesh_opaque_nocull_pipeline, _get_mesh_opaque_nocull_flip_pipeline, _get_mesh_opaque_unlit_pipeline, _get_mesh_opaque_unlit_nocull_pipeline, _get_mesh_opaque_unlit_nocull_flip_pipeline, _get_mesh_fast_opaque_pipeline, _get_mesh_fast_opaque_nocull_pipeline, _get_mesh_fast_opaque_flip_pipeline, _get_mesh_fast_opaque_nocull_flip_pipeline, _get_mesh_fast_env_opaque_pipeline, _get_mesh_fast_env_opaque_nocull_pipeline, _get_mesh_fast_env_opaque_flip_pipeline, _get_mesh_fast_env_opaque_nocull_flip_pipeline, _get_mesh_alpha_pipeline, _get_mesh_alpha_nocull_pipeline, _get_mesh_alpha_nocull_flip_pipeline, _get_mesh_alpha_unlit_pipeline, _get_mesh_alpha_unlit_nocull_pipeline, _get_mesh_alpha_unlit_nocull_flip_pipeline, _get_mesh_alpha_flip_pipeline, _get_mesh_alpha_unlit_flip_pipeline, _create_shader_module, _ensure_shader_binaries, _create_graphics_pipeline, _ensure_nocull_pipeline, _ensure_line_pipeline, _ensure_sdf_line_pipeline, _ensure_point_pipeline, _ensure_wire_pipeline, _ensure_circle_pipeline, _ensure_ring_pipeline, _ensure_rounded_rect_pipeline, _ensure_skybox_pipeline)
+module core.os.render.backend.vk.pipeline(release_shader_module_cache, _ensure_meadow_pipeline, meadow_pass_pipeline, release_meadow_passes, _shader_ui_source_text, small_triangle_shade_source,create_peel_flip_pipeline, release_blend_pipelines,create_instanced_pipeline,blend_op_pipeline, _ensure_lcd_pipelines, compile_glsl_to_spirv, create_shader_module_from_source, create_shader_module_from_binary, create_pipeline, create_pipeline_no_vertex_input, bind_pipeline, push_constants, shader_pc_bytes, _get_default_pipeline, _get_nocull_pipeline, _get_unlit_nocull_pipeline, _get_flip_pipeline, _get_flip_unlit_pipeline, _get_mesh_opaque_pipeline, _get_mesh_opaque_nocull_pipeline, _get_mesh_opaque_nocull_flip_pipeline, _get_mesh_opaque_unlit_pipeline, _get_mesh_opaque_unlit_nocull_pipeline, _get_mesh_opaque_unlit_nocull_flip_pipeline, _get_mesh_fast_opaque_pipeline, _get_mesh_fast_opaque_nocull_pipeline, _get_mesh_fast_opaque_flip_pipeline, _get_mesh_fast_opaque_nocull_flip_pipeline, _get_mesh_fast_env_opaque_pipeline, _get_mesh_fast_env_opaque_nocull_pipeline, _get_mesh_fast_env_opaque_flip_pipeline, _get_mesh_fast_env_opaque_nocull_flip_pipeline, _get_mesh_alpha_pipeline, _get_mesh_alpha_nocull_pipeline, _get_mesh_alpha_nocull_flip_pipeline, _get_mesh_alpha_unlit_pipeline, _get_mesh_alpha_unlit_nocull_pipeline, _get_mesh_alpha_unlit_nocull_flip_pipeline, _get_mesh_alpha_flip_pipeline, _get_mesh_alpha_unlit_flip_pipeline, _create_shader_module, _ensure_shader_binaries, _create_graphics_pipeline, _ensure_nocull_pipeline, _ensure_line_pipeline, _ensure_sdf_line_pipeline, _ensure_point_pipeline, _ensure_wire_pipeline, _ensure_circle_pipeline, _ensure_ring_pipeline, _ensure_rounded_rect_pipeline, _ensure_skybox_pipeline)
 use core
 use core.mem
 use core.os (file_exists, file_read, file_remove, file_write, file_rename, ticks)
@@ -258,10 +258,16 @@ fn _shader_ui_source_text(str name) str {
                if trace_shader { ui_profile.print_line("vk:shader", "source=" + path + " bytes=" + to_str(txt.len) + " hash=0x" + to_hex(shader_mod.shader_hash32(txt))) }
                ;; Expand the shared header before hashing. A change to a transfer
                ;; function must invalidate both the sky and material variants.
-               if name == "lit.frag.glsl" || name == "sky.frag.glsl" {
+               if name == "lit.frag.glsl" || name == "sky.frag.glsl" || name == "meadow.glsl" {
                   def display = _shader_ui_source_text("display.glsl")
                   if display.len == 0 { return "" }
-                  def expanded=replace(txt, "#include \"display.glsl\"", display)
+                  mut expanded=replace(txt, "#include \"display.glsl\"", display)
+                  if name!="lit.frag.glsl" {
+                     for part in ["air.glsl","clouds.glsl","isle.glsl"] {
+                        def line="#include \""+part+"\""
+                        if str_contains(expanded,line) { expanded=replace(expanded,line,_shader_ui_source_text(part)) }
+                     }
+                  }
                   if name == "lit.frag.glsl" {
                      ;; Include the conditional small-raster helpers in the
                      ;; hashed/cached source too, so no unresolved #include
@@ -344,8 +350,10 @@ comptime emit _shader_cache_path_getter(_shader_frag_spv, "nytrix_lit.v29.frag.s
 comptime emit _shader_cache_path_getter(_shader_fast_frag_spv, "nytrix_lit_fast.v29.frag.spv")
 comptime emit _shader_cache_path_getter(_shader_fast_env_frag_spv, "nytrix_lit_fast_env.v29.frag.spv")
 comptime emit _shader_cache_path_getter(_shader_sdf_spv, "nytrix_sdf.vert.spv")
-comptime emit _shader_cache_path_getter(_shader_sky_vert_spv, "nytrix_sky.vert.spv")
-comptime emit _shader_cache_path_getter(_shader_sky_frag_spv, "nytrix_sky.v2.frag.spv")
+comptime emit _shader_cache_path_getter(_shader_sky_vert_spv, "nytrix_sky.v3.vert.spv")
+comptime emit _shader_cache_path_getter(_shader_sky_frag_spv, "nytrix_sky.v3.frag.spv")
+comptime emit _shader_cache_path_getter(_shader_meadow_vert_spv, "nytrix_meadow.vert.spv")
+comptime emit _shader_cache_path_getter(_shader_meadow_frag_spv, "nytrix_meadow.frag.spv")
 comptime emit _shader_cache_path_getter(_shader_circle_spv, "nytrix_circle.frag.spv")
 comptime emit _shader_cache_path_getter(_shader_sdf_line_spv, "nytrix_line.frag.spv")
 comptime emit _shader_cache_path_getter(_shader_ring_spv, "nytrix_ring.frag.spv")
@@ -355,6 +363,13 @@ fn _shader_temp(str parent) str {
    def r = subprocess.run_capture("mktemp", ["-d", ospath.join(parent, ".ny-shader-XXXXXX")], nil, false)
    if !r.get("ok", false) { return "" }
    strip(to_str(r.get("stdout", "")))
+}
+
+fn _read_shader_file(str path) str {
+   match file_read(path) {
+      ok(bytes) -> { return bytes }
+      err(_) -> { return "" }
+   }
 }
 
 fn _compile_shader_spv(str source, str stage_ext, str out_spv) str {
@@ -367,9 +382,9 @@ fn _compile_shader_spv(str source, str stage_ext, str out_spv) str {
    if !_write_tmp_text_file(tmp_src, source) { return "" }
    def rc = proc.run("glslc", ["glslc", "-fshader-stage=" + stage_ext, tmp_src, "-o", tmp_spv])
    if rc != 0 { return "" }
-   def binary = file_read(tmp_spv)
-   if is_err(binary) || unwrap(binary).len < 20 { return "" }
-   def digest = shader_hash.sha256_hex(unwrap(binary))
+   def binary = _read_shader_file(tmp_spv)
+   if binary.len < 20 { return "" }
+   def digest = shader_hash.sha256_hex(binary)
    if !is_ok(file_rename(tmp_spv, out_spv)) { return "" }
    digest
 }
@@ -389,9 +404,9 @@ fn _shader_compile_cached(str source, str stage_ext, str out_spv) bool {
    def sig = shader_hash.sha256_hex("ny-shader-v2|glslc|-fshader-stage=" + stage_ext + "|" + _shader_compiler_version + "|" + source)
    def sig_path = out_spv + ".hash"
    if !_shader_recompile_forced() && file_exists(out_spv) && file_exists(sig_path) {
-      def res = file_read(sig_path)
-      def binary = file_read(out_spv)
-      if is_ok(res) && is_ok(binary) && unwrap(binary).len >= 20 && unwrap(res) == sig + ":" + shader_hash.sha256_hex(unwrap(binary)) { return true }
+      def signature = _read_shader_file(sig_path)
+      def binary = _read_shader_file(out_spv)
+      if binary.len >= 20 && signature == sig + ":" + shader_hash.sha256_hex(binary) { return true }
    }
    def digest = _compile_shader_spv(source, stage_ext, out_spv)
    if digest.len == 0 { return false }
@@ -718,6 +733,8 @@ fn _engine_pipeline_handle(?handle p) bool {
    _pipe_eq(p, _ring_pipeline) ||
    _pipe_eq(p, _rounded_rect_pipeline) ||
    _pipe_eq(p, _skybox_pipeline) ||
+   _pipe_eq(p, _meadow_pipeline) ||
+   _pipe_eq(p, _meadow_water_pipeline) ||
    _pipe_eq(p, _mesh_opaque_pipeline) ||
    _pipe_eq(p, _mesh_opaque_nocull_pipeline) ||
    _pipe_eq(p, _mesh_opaque_nocull_flip_pipeline) ||
@@ -789,23 +806,10 @@ fn set_custom_push_constants(any data_ptr, int size, int offset=0) any {
 }
 
 fn _create_shader_module(str path) ?handle {
-   def res = file_read(path)
-   if is_err(res) { return 0 }
-   def code = unwrap(res)
-   def size = code.len
-   mut ci = _pipe_alloc(128)
-   store32(ci, 16, 0)
-   store32(ci, 0, 8) store32(ci, 0, 12)
-   store32(ci, 0, 16)
-   store64_h(ci, size, 24)
-   store64_h(ci, code, 32)
-   mut mod_ptr = _pipe_alloc(8)
-   def vk_res = create_shader_module(_device, ci, 0, mod_ptr)
-   def mod = vk_res != 0 ? 0 : load64_h(mod_ptr, 0)
-   free(ci, mod_ptr)
-   if vk_res != 0 { return 0 }
+   def code = _read_shader_file(path)
+   def mod = create_shader_module_from_binary(code)
    if _shader_trace_enabled() {
-      ui_profile.print_line("vk:shader", "module path=" + path + " size=" + to_str(size) + " handle=" + to_str(mod))
+      ui_profile.print_line("vk:shader", "module path=" + path + " size=" + to_str(code.len) + " handle=" + to_str(mod))
    }
    mod
 }
@@ -939,6 +943,8 @@ fn _ensure_line_pipeline() bool {
    _line_pipeline != 0
 }
 
+;; The SDF shapes are screen-space interface. They ignore scene depth, so a
+;; hand or a weapon close to the lens can not cover the HUD.
 fn _ensure_sdf_line_pipeline() bool {
    if _sdf_line_pipeline { return _sdf_line_pipeline != 0 }
    if !_device || !_pipeline_layout || !_render_pass { return false }
@@ -950,7 +956,7 @@ fn _ensure_sdf_line_pipeline() bool {
    def vert_sdf_mod = _sdf_vert_module()
    def frag_mod = _create_shader_module(_shader_sdf_line_spv())
    if vert_sdf_mod && frag_mod {
-      _sdf_line_pipeline = create_pipeline(vert_sdf_mod, frag_mod, _VK_TOPO_TRIANGLES, 1, 1, _VK_CULL_NONE, _VK_FRONT_DEFAULT, 0, 0)
+      _sdf_line_pipeline = create_pipeline(vert_sdf_mod, frag_mod, _VK_TOPO_TRIANGLES, 0, 0, _VK_CULL_NONE, _VK_FRONT_DEFAULT, 0, 0)
    }
    if frag_mod { destroy_shader_module(_device, frag_mod, 0) }
    _pipe_log_ms("ensure_sdf_line_pipeline", _t0)
@@ -974,7 +980,7 @@ fn _ensure_circle_pipeline() bool {
    def vert_sdf_mod = _sdf_vert_module()
    def frag_circle_mod = _create_shader_module(_shader_circle_spv())
    if vert_sdf_mod && frag_circle_mod {
-      _circle_pipeline = create_pipeline(vert_sdf_mod, frag_circle_mod, _VK_TOPO_TRIANGLES, 1, 1, _VK_CULL_NONE, _VK_FRONT_DEFAULT, 0, 0)
+      _circle_pipeline = create_pipeline(vert_sdf_mod, frag_circle_mod, _VK_TOPO_TRIANGLES, 0, 0, _VK_CULL_NONE, _VK_FRONT_DEFAULT, 0, 0)
    }
    if frag_circle_mod { destroy_shader_module(_device, frag_circle_mod, 0) }
    _circle_pipeline != 0
@@ -991,7 +997,7 @@ fn _ensure_ring_pipeline() bool {
    def vert_sdf_mod = _sdf_vert_module()
    def frag_ring_mod = _create_shader_module(_shader_ring_spv())
    if vert_sdf_mod && frag_ring_mod {
-      _ring_pipeline = create_pipeline(vert_sdf_mod, frag_ring_mod, _VK_TOPO_TRIANGLES, 1, 1, _VK_CULL_NONE, _VK_FRONT_DEFAULT, 0, 0)
+      _ring_pipeline = create_pipeline(vert_sdf_mod, frag_ring_mod, _VK_TOPO_TRIANGLES, 0, 0, _VK_CULL_NONE, _VK_FRONT_DEFAULT, 0, 0)
    }
    if frag_ring_mod { destroy_shader_module(_device, frag_ring_mod, 0) }
    _pipe_log_ms("ensure_ring_pipeline", _t0)
@@ -1009,7 +1015,7 @@ fn _ensure_rounded_rect_pipeline() bool {
    def vert_sdf_mod = _sdf_vert_module()
    def frag_mod = _create_shader_module(_shader_rounded_rect_spv())
    if vert_sdf_mod && frag_mod {
-      _rounded_rect_pipeline = create_pipeline(vert_sdf_mod, frag_mod, _VK_TOPO_TRIANGLES, 1, 1, _VK_CULL_NONE, _VK_FRONT_DEFAULT, 0, 0)
+      _rounded_rect_pipeline = create_pipeline(vert_sdf_mod, frag_mod, _VK_TOPO_TRIANGLES, 0, 0, _VK_CULL_NONE, _VK_FRONT_DEFAULT, 0, 0)
    }
    if frag_mod { destroy_shader_module(_device, frag_mod, 0) }
    _pipe_log_ms("ensure_rounded_rect_pipeline", _t0)
@@ -1033,6 +1039,90 @@ fn _ensure_skybox_pipeline() bool {
    destroy_shader_module(_device, sky_f_mod, 0)
    _pipe_log_ms("ensure_skybox_pipeline", _t0)
    _skybox_pipeline != 0
+}
+
+;; One pipeline per group of meadow passes (meadow.glsl NY_PASS): the
+;; driver then compiles seven small vertex shaders instead of one holding
+;; every pass. Group 3 (grass) is _meadow_pipeline, group 1 (water, blended
+;; over the scene) _meadow_water_pipeline; the rest are typed globals (a
+;; handle read back from a list is not a raw handle).
+mut ?handle _meadow_p2=0
+mut ?handle _meadow_p4=0
+mut ?handle _meadow_p5=0
+mut ?handle _meadow_p6=0
+mut ?handle _meadow_p7=0
+
+fn meadow_pass_pipeline(int mode) ?handle {
+   "The meadow pipeline that draws one pass mode."
+   if mode==5 { return _meadow_water_pipeline }
+   if mode==13 && _meadow_p2 { return _meadow_p2 }
+   if (mode==4 || mode==15) && _meadow_p4 { return _meadow_p4 }
+   if (mode==6 || mode==7 || mode==16) && _meadow_p5 { return _meadow_p5 }
+   if (mode==8 || mode==10) && _meadow_p6 { return _meadow_p6 }
+   if (mode==17 || mode==18) && _meadow_p7 { return _meadow_p7 }
+   _meadow_pipeline
+}
+
+fn release_meadow_passes() {
+   "Destroy the per-group meadow pipelines (the two shared ones go with the rest)."
+   if _meadow_p2 { destroy_pipeline(_device,_meadow_p2,0) }
+   if _meadow_p4 { destroy_pipeline(_device,_meadow_p4,0) }
+   if _meadow_p5 { destroy_pipeline(_device,_meadow_p5,0) }
+   if _meadow_p6 { destroy_pipeline(_device,_meadow_p6,0) }
+   if _meadow_p7 { destroy_pipeline(_device,_meadow_p7,0) }
+   _meadow_p2=0 _meadow_p4=0 _meadow_p5=0 _meadow_p6=0 _meadow_p7=0
+}
+
+fn _meadow_group_pipeline(str text,int g,?handle frag) ?handle {
+   def str spv=replace(_shader_meadow_vert_spv(),".vert.spv",".p"+to_str(g)+".vert.spv")
+   def vert=replace(text,"#version 450","#version 450\n#define NY_VERTEX 1\n#define NY_PASS "+to_str(g))
+   if !_shader_compile_cached(vert,"vert",spv) { return 0 }
+   def a=_create_shader_module(spv)
+   if !a { return 0 }
+   ;; Water composites over the completed scene, tests existing depth and
+   ;; leaves it intact. All solid meadow passes keep the opaque state.
+   def ?handle pipe=g==1 ? _create_pipeline_ex(a,frag,_VK_TOPO_TRIANGLES,1,0,_VK_CULL_NONE,_VK_FRONT_DEFAULT,0,0,1.0,_PIPE_BLEND_ALPHA,_VK_POLYGON_FILL,0)
+      : _create_pipeline_ex(a,frag,_VK_TOPO_TRIANGLES,1,1,_VK_CULL_NONE,_VK_FRONT_DEFAULT,0,0,1.0,_PIPE_BLEND_OPAQUE,_VK_POLYGON_FILL,0)
+   destroy_shader_module(_device,a,0)
+   pipe
+}
+
+fn _ensure_meadow_pipeline() bool {
+   "Procedural landscape: opaque land and a separate transparent water surface, one pipeline per pass group."
+   if _meadow_pipeline && _meadow_water_pipeline && _meadow_p7 { return true }
+   if !_device || !_pipeline_layout || !_render_pass { return false }
+   def text=_shader_ui_source_text("meadow.glsl")
+   if text.len==0 { return false }
+   def frag=replace(text,"#version 450","#version 450\n#define NY_FRAGMENT 1")
+   if !_shader_compile_cached(frag,"frag",_shader_meadow_frag_spv()) { return false }
+   def b=_create_shader_module(_shader_meadow_frag_spv())
+   if !b { return false }
+   if !_meadow_water_pipeline { _meadow_water_pipeline=_meadow_group_pipeline(text,1,b) }
+   if !_meadow_p2 { _meadow_p2=_meadow_group_pipeline(text,2,b) }
+   ;; Grass (group 3) is the deepest overdraw on screen. Its kinds (blades 1,
+   ;; flowers 15-17) never take a discarding branch, but any discard in the
+   ;; module turns off early depth testing, so every hidden blade was shaded
+   ;; in full. Give it its own module: early tests on, the unreachable
+   ;; discards removed. NY_MEADOW_EARLY_Z=0 restores the shared module.
+   if !_meadow_pipeline {
+      mut ?handle grass=b
+      if !ui_profile.env_present_cached("NY_MEADOW_EARLY_Z") || ui_profile.env_truthy_cached("NY_MEADOW_EARLY_Z") {
+         def str early=replace(replace(text,"#version 450","#version 450\n#define NY_FRAGMENT 1\n#define NY_EARLY_Z 1"),"discard;",";")
+         def str espv=replace(_shader_meadow_frag_spv(),".frag.spv",".early.frag.spv")
+         if _shader_compile_cached(replace(early,"#define NY_EARLY_Z 1","#define NY_EARLY_Z 1\nlayout(early_fragment_tests) in;"),"frag",espv) {
+            def e=_create_shader_module(espv)
+            if e { grass=e }
+         }
+      }
+      _meadow_pipeline=_meadow_group_pipeline(text,3,grass)
+      if grass!=b { destroy_shader_module(_device,grass,0) }
+   }
+   if !_meadow_p4 { _meadow_p4=_meadow_group_pipeline(text,4,b) }
+   if !_meadow_p5 { _meadow_p5=_meadow_group_pipeline(text,5,b) }
+   if !_meadow_p6 { _meadow_p6=_meadow_group_pipeline(text,6,b) }
+   if !_meadow_p7 { _meadow_p7=_meadow_group_pipeline(text,7,b) }
+   destroy_shader_module(_device,b,0)
+   _meadow_pipeline && _meadow_water_pipeline && _meadow_p2 && _meadow_p4 && _meadow_p5 && _meadow_p6 && _meadow_p7
 }
 
 fn _create_graphics_layouts() bool {
@@ -1206,7 +1296,14 @@ fn _create_eager_primitive_pipelines() bool {
    true
 }
 
-fn _create_graphics_pipeline() bool {
+fn release_shader_module_cache() {
+   "Drop the cached SDF vertex module (shader reload)."
+   if _sdf_vert_module_cache && _sdf_vert_module_device == _device { destroy_shader_module(_device, _sdf_vert_module_cache, 0) }
+   _sdf_vert_module_cache = 0
+   _sdf_vert_module_device = 0
+}
+
+fn _create_graphics_pipeline(bool keep_layouts=false) bool {
    def _t_total = _pipe_deep_trace_enabled() ? ticks() : 0
    mut _t = _pipe_deep_trace_enabled() ? ticks() : 0
    if !_ensure_shader_binaries() {
@@ -1220,7 +1317,7 @@ fn _create_graphics_pipeline() bool {
    _pipe_log_ms("create_main_shader_modules", _t)
    if !_vert_module || !_frag_module { return false }
    _t = _pipe_deep_trace_enabled() ? ticks() : 0
-   if !_create_graphics_layouts() { return false }
+   if !keep_layouts && !_create_graphics_layouts() { return false }
    _pipe_log_ms("create_layouts", _t)
    _t = _pipe_deep_trace_enabled() ? ticks() : 0
    _pipeline = _create_default_lit_pipeline()

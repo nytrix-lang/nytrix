@@ -9,14 +9,19 @@ shape decode {
 #!/bin/ny
 use core
 use core.math.parse.img as image
+use core.os (file_write,file_remove,temp_dir,pid)
+use core.os.render.viewer.texture.prototype as grid
 fn main(){
-   mut in_path = "etc/assets/images/prototype/prototype_grid_dark_small.png"
+   def bool generated=argc()<=1
+   mut in_path = temp_dir()+"/ny-image-decode-"+to_str(pid())+".png"
    mut out_path = ""
    mut save_fmt = "auto"
    if(argc() > 1){ in_path = argv(1) }
    if(argc() > 2){ out_path = argv(2) }
    if(argc() > 3){ save_fmt = argv(3) }
+   if generated { assert(is_ok(file_write(in_path,grid.encode("dark_small"))),"write generated PNG fixture") }
    def img = image.load(in_path)
+   if generated { _=file_remove(in_path) }
    if(!img){
       print("[img-probe] decode failed: " + in_path)
       return 1

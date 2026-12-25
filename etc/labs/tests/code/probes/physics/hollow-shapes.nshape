@@ -27,7 +27,7 @@ assert(parts.len>0,"Motion Lab must contain collision geometry")
 use core.math.physics.sdf as sdf
 use core.math.physics.storage as st
 use core.math.physics.solver as solver
-use core.math.physics.bvh (read_f,write_f)
+use core.math.physics.bvh (read_f,write_f,low)
 def fields=sdf.cache()
 def w=st.create(16)
 def peg=st.add_body(w,0,3,0.0,1.87,0.0,0.092,0.092,0.89)
@@ -74,6 +74,59 @@ while i<360 {
 assert(read_f(w,st.body(3))>2.79 && st.active_count(w)==0,"settled after 0.8m motion")
 st.destroy(w)
 sdf.release(fields)
+;; The contact bay as built: three rings hang from the chrome peg in front
+;; of the bronze mount. Shoved hard along the peg, and then pressed there
+;; every step (a walker leaning on them), they stack against the mount
+;; without entering it or each other, and keep hanging from the bore.
+use core.math.physics.world as world
+use core.math.physics.convex as gjk
+def bay=world.build(data,parts,false,{})
+def ptr bw=bay["world"]
+def ids=bay.get("ids")
+def nodes=data.get("gltf").get("nodes")
+mut list rings=[]
+for idx in ids.keys() {
+   if to_str(nodes[int(idx)].get("name","")).startswith("Drop ring") { rings=rings.append(int(st.resolve(bw,int(ids.get(idx))))) }
+}
+assert(rings.len==3,"three bay rings")
+mut int outer=int(rings[0])
+for r in rings { def int a=int(r) if read_f(bw,a+2)>read_f(bw,outer+2) { outer=a } }
+fn _clear(ptr w,int a,int b) f64 {
+   ;; Least field value of a's surface samples in b, or the mount face's
+   ;; clearance (b 0; mount flange: axis z through 8.24, 1.87; face z -1.72, r 0.40).
+   def ptr g=st.shape(w,a)
+   def q=st.scratch(w)
+   mut f64 least=1e9
+   for i in range(sdf.surface_count(g)) {
+      gjk.rotate(w,a,q,16,sdf.surface(g,i,0),sdf.surface(g,i,1),sdf.surface(g,i,2))
+      def px,py,pz=read_f(w,a)+read_f(q,16),read_f(w,a+1)+read_f(q,17),read_f(w,a+2)+read_f(q,18)
+      if b==0 {
+         if (px-8.24)*(px-8.24)+(py-1.87)*(py-1.87)<0.40*0.40 { least=min(least,pz+1.72) }
+      } else {
+         gjk.rotate(w,b,q,16,px-read_f(w,b),py-read_f(w,b+1),pz-read_f(w,b+2),true)
+         least=min(least,sdf.sample(st.shape(w,b),read_f(q,16),read_f(q,17),read_f(q,18)))
+      }
+   }
+   least
+}
+for k in range(480) {
+   if k==120 { st.wake(bw,outer) write_f(bw,outer+5,-8.0) }
+   if k>=240 && k<360 { st.wake(bw,outer) write_f(bw,outer+5,low(read_f(bw,outer+5),-1.7)) }
+   assert(solver.step(bw),"bay step")
+   if k>=120 && k%4==0 {
+      for ra in rings {
+         def int a=int(ra)
+         assert(_clear(bw,a,0)> -0.02,"ring stays out of the mount")
+         for rb in rings { if a!=int(rb) { assert(_clear(bw,a,int(rb))> -0.01,"rings stay out of each other") } }
+      }
+   }
+}
+for ra in rings {
+   def int a=int(ra)
+   assert(abs(read_f(bw,a+1)-1.688)<0.02 && read_f(bw,a+26)>0.999,"rings hang plumb from the bore")
+   assert(read_f(bw,a+2)> -1.66 && read_f(bw,a+2)< -1.2,"stacked along the peg against the mount")
+}
+world.release(bay)
 print("PHYSICS-OK")
 NY
 }

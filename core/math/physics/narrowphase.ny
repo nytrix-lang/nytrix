@@ -123,7 +123,9 @@ fn _axis(ptr q,ptr p,int k,f64 x,f64 y,f64 z) bool {
       write_f(q,25,x*sign) write_f(q,26,y*sign) write_f(q,27,z*sign)
    }
    write_f(q,23,low(read_f(q,23),exit_t))
-   read_f(q,24)<=read_f(q,23)
+   ;; A ray enters and leaves a flat face at one instant, which every axis
+   ;; computes with its own rounding.
+   read_f(q,24)<=read_f(q,23)+1e-9
 }
 
 fn _internal_feature(ptr p,int k,f64 nx,f64 ny,f64 nz) bool {

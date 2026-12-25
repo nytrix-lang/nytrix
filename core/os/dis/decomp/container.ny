@@ -11,6 +11,8 @@ use core.math.parse.data.zlib as zl
 use core.math.parse.data.lz4 as lz4
 use core.os.disasm as dasm
 use core.os.dis.decomp.bytes (_u16, _u32)
+use core.os.dis.decomp.arm32 as arm32
+use core.os.dis.decomp.packers as packers
 
 fn _bytes_at(str d, int a, int b) str { str._substr(d, a, b) }
 
@@ -263,6 +265,10 @@ fn unwrap(str data, any opts=dict()) dict {
          elif k == "zip" { next = _pick(_zip_members(d)) layer = "zip" }
          elif k == "tar" { next = _pick(_tar_members(d)) layer = "tar" }
          elif k == "ar" { next = _pick(_ar_members(d)) layer = "ar" }
+         if next.len == 0 && (k == "elf" || k == "pe" || k == "macho") && str.find(d, "UPX!") >= 0 {
+            def up = packers.upx_unpack(d)
+            if up.get("ok", false) { next = str(up.get("data", "")) layer = "upx" }
+         }
       }
       if next.len == 0 { break }
       chain = append(chain, layer)
@@ -274,25 +280,28 @@ fn unwrap(str data, any opts=dict()) dict {
 ;; ---------------------------------------------------------------- headerless blobs
 fn guess_arch(str d) str {
    "Pick the architecture whose decoder accepts the most of the leading bytes and sees code-shaped instructions."
-   def n = (d.len > 384 ? 384 : d.len) & -4
+   def n = d.len > 384 ? 384 : d.len
    if n < 8 { return "x86_64" }
    mut probe = []
    mut k = 0
    while k < n { probe = append(probe, load8(d, k)) k += 1 }
+   mut probe4 = []
+   k = 0
+   while k < (n & -4) { probe4 = append(probe4, load8(d, k)) k += 1 }
    mut best = "x86_64"
    mut best_score = -1
    def names = ["x86_64", "aarch64", "riscv64", "arm"]
    mut i = 0
    while i < names.len {
       def a = str(names[i])
-      def rows = dasm.disasm_lines(probe, a, 0)
+      def rows = a == "arm" ? arm32.rows(str._substr(d, 0, n & -4), 0) : dasm.disasm_lines(a == "x86_64" ? probe : probe4, a, 0)
       mut covered = 0
       mut shape = 0
       mut j = 0
       while j < rows.len {
          def m = str(rows[j][1])
          def ln = int(rows[j][3])
-         if m != "unsupported" && m != "(bad)" {
+         if m != "unsupported" && m != "(bad)" && !str.startswith(m, "unk") {
             covered += ln
             if m == "ret" || m == "call" || m == "bl" || m == "push" || m == "stp" || m == "jal" || m == "jalr" || m == "bx" { shape += 1 }
          }
@@ -310,7 +319,7 @@ fn raw_image(str d, any opts=dict()) dict {
    def base = int(opts.get("base", 4096))
    def arch = str(opts.get("arch", "")).len > 0 ? str(opts.get("arch", "")) : guess_arch(d)
    {"ok": true, "path": "", "name": "blob", "raw": true,
-      "header": {"machine": arch, "bits": 64, "entry": base + int(opts.get("entry", 0)), "ok": true},
+      "header": {"machine": arch, "bits": arch == "arm" ? 32 : 64, "entry": base + int(opts.get("entry", 0)), "ok": true},
       "data": d, "sections": [{"index": 1, "name": ".text", "type": 1, "flags": 6, "addr": base, "offset": 0, "size": d.len, "exec": true, "align": 16}],
       "segments": [{"index": 0, "type": 1, "flags": 5, "offset": 0, "vaddr": base, "filesz": d.len, "memsz": d.len, "align": 16, "load": true}],
       "symbols": [], "functions": [], "imports": [], "relocations": [], "import_sites": [], "strings": []}

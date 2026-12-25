@@ -1,5 +1,7 @@
 ;; Keywords: image svg vector parse
 ;; Native SVG image loader for Nytrix with 4 x 4 sample coverage.
+;; Linear gradient paints, clip paths and chained drop shadows retain the
+;; source artwork's colors and transparent margins when rasterizing assets.
 ;; References:
 ;; - core.math.parse.img
 ;; - core.math.parse
@@ -326,13 +328,22 @@ fn _paint_url_id(any raw) str {
    end > hash_pos + 1 ? str.str_slice(s, hash_pos + 1, end) : ""
 }
 
-fn _gradient_paint(dict defs, any raw) any {
+fn _gradient_coord(any raw,f64 reference,f64 fallback) f64 {
+   def s=str.strip(to_str(raw))
+   if s.len==0 { return fallback }
+   def v=_num(s,fallback)
+   str.endswith(s,"%") ? v*reference*0.01 : v
+}
+
+fn _gradient_paint(dict defs, any raw, list matrix, list paths) any {
    def id = _paint_url_id(raw)
    if id.len <= 0 || !defs.contains(id) { return 0 }
    def node = defs[id]
    if !is_dict(node) { return 0 }
    def children = node.get("children", [])
    mut last = 0
+   mut stops=[]
+   mut f64 previous=0.0
    mut i = 0
    while i < children.len {
       def child = children.get(i)
@@ -346,11 +357,38 @@ fn _gradient_paint(dict defs, any raw) any {
                c["a"] = _clamp01(float(c.get("a", 1.0)) * _opacity(op, 1.0))
             }
             last = c
+            previous=max(previous,_opacity(_style_attr(attrs,"offset","0"),0.0))
+            stops=stops.append([previous,float(c["r"]),float(c["g"]),float(c["b"]),float(c["a"])])
          }
       }
       i += 1
    }
-   last
+   if stops.len<2 || str.lower(to_str(node.get("name","")))!="lineargradient" { return last }
+   def attrs=node.get("attr",dict())
+   def local=str.lower(to_str(attrs.get("gradientUnits","objectBoundingBox")))!="userspaceonuse"
+   mut transform=matrix
+   mut f64 rw=float(defs.get("__viewport_w",1.0)),rh=float(defs.get("__viewport_h",1.0))
+   if local {
+      def bounds=_sub_path_bounds(paths)
+      mut f64 x0=1e30,y0=1e30,x1= -1e30,y1= -1e30
+      for b in bounds { x0=min(x0,float(b[0])) y0=min(y0,float(b[1])) x1=max(x1,float(b[2])) y1=max(y1,float(b[3])) }
+      if x1<=x0 || y1<=y0 { return last }
+      transform=_mat_mul(transform,[x1-x0,0.0,0.0,y1-y0,x0,y0])
+      rw=1.0 rh=1.0
+   }
+   transform=_mat_mul(transform,_transform_matrix(attrs.get("gradientTransform","")))
+   def f64 determinant=float(transform[0])*float(transform[3])-float(transform[1])*float(transform[2])
+   if math.abs(determinant)<1e-12 { return last }
+   def f64 x0=_gradient_coord(attrs.get("x1","0%"),rw,0.0),y0=_gradient_coord(attrs.get("y1","0%"),rh,0.0)
+   def f64 dx=_gradient_coord(attrs.get("x2","100%"),rw,rw)-x0,dy=_gradient_coord(attrs.get("y2","0%"),rh,0.0)-y0
+   def f64 length2=dx*dx+dy*dy
+   if length2<1e-12 { return last }
+   def f64 ax=(float(transform[3])*dx-float(transform[1])*dy)/(determinant*length2)
+   def f64 ay=(float(transform[0])*dy-float(transform[2])*dx)/(determinant*length2)
+   def f64 bias= -ax*float(transform[4])-ay*float(transform[5])-(x0*dx+y0*dy)/length2
+   def paint=_rgba(0,0,0,1.0)
+   paint["linear"]=[ax,ay,bias,stops,to_str(attrs.get("spreadMethod","pad"))]
+   paint
 }
 
 fn _color_alpha(dict c, f64 opacity=1.0) f64 {
@@ -560,12 +598,14 @@ fn _state_child(dict parent, any attrs) dict {
    def fill_raw = _style_attr(attrs, "fill", 0)
    if fill_raw {
       def fill_str = str.strip(to_str(fill_raw))
+      s["_fill_url"] = 0
       if str.startswith(str.lower(fill_str), "url(") { s["_fill_url"] = fill_str }
       s["fill"] = _parse_color(fill_raw, s.get("color", _rgba(255, 255, 255, 1.0)))
    }
    def stroke_raw = _style_attr(attrs, "stroke", 0)
    if stroke_raw {
       def stroke_str = str.strip(to_str(stroke_raw))
+      s["_stroke_url"] = 0
       if str.startswith(str.lower(stroke_str), "url(") { s["_stroke_url"] = stroke_str }
       s["stroke"] = _parse_color(stroke_raw, s.get("color", _rgba(255, 255, 255, 1.0)))
    }
@@ -1120,11 +1160,12 @@ fn _path_bounds(list paths, f64 pad, int w, int h) list {
 }
 
 fn _blend(any out, int off, dict color, f64 alpha) any {
+   _blend_channels(out,off,float(color.get("r",0)),float(color.get("g",0)),float(color.get("b",0)),alpha)
+}
+
+fn _blend_channels(any out,int off,f64 sr,f64 sg,f64 sb,f64 alpha) any {
    alpha = _clamp01(alpha)
    if alpha <= 0.0 { return 0 }
-   def sr = float(color.get("r", 0))
-   def sg = float(color.get("g", 0))
-   def sb = float(color.get("b", 0))
    def dr = float(load8(out, off) & 255)
    def dg = float(load8(out, off + 1) & 255)
    def db = float(load8(out, off + 2) & 255)
@@ -1139,6 +1180,29 @@ fn _blend(any out, int off, dict color, f64 alpha) any {
    store8(out, max(0, min(255, int(b + 0.5))), off + 2)
    store8(out, max(0, min(255, int(oa * 255.0 + 0.5))), off + 3)
    0
+}
+
+fn _paint_blend(any out,int off,dict color,f64 alpha,f64 x,f64 y) {
+   def gradient=color.get("linear",0)
+   if !is_list(gradient) { _blend(out,off,color,alpha) return }
+   mut f64 t=float(gradient[0])*x+float(gradient[1])*y+float(gradient[2])
+   def spread=gradient[4]
+   if spread=="repeat" { t-=math.floor(t) }
+   elif spread=="reflect" { t-=2.0*math.floor(t*0.5) if t>1.0 { t=2.0-t } }
+   def list stops=gradient[3]
+   mut list lo=stops[0],hi=lo
+   for stop in stops {
+      hi=stop
+      if t<float(stop[0]) { break }
+      lo=stop
+   }
+   def f64 span=float(hi[0])-float(lo[0])
+   def f64 mix=span>0.0 ? _clamp01((t-float(lo[0]))/span) : 0.0
+   _blend_channels(out,off,
+      float(lo[1])+(float(hi[1])-float(lo[1]))*mix,
+      float(lo[2])+(float(hi[2])-float(lo[2]))*mix,
+      float(lo[3])+(float(hi[3])-float(lo[3]))*mix,
+      alpha*(float(lo[4])+(float(hi[4])-float(lo[4]))*mix))
 }
 
 fn _fill_events(list paths, list bounds, f64 y, int width) list {
@@ -1262,6 +1326,7 @@ fn _raster_rows(any out, int w, list paths, list bounds, list box, dict color, f
    def int r = int(color.get("r"))
    def int g = int(color.get("g"))
    def int b = int(color.get("b"))
+   def bool gradient=is_list(color.get("linear",0))
    mut int y = int(box[1])
    while y <= int(box[3]) {
       if stop && atom.atomic_load(stop) != 0 { return true }
@@ -1279,12 +1344,12 @@ fn _raster_rows(any out, int w, list paths, list bounds, list box, dict color, f
       while x <= int(box[2]) {
          cov += load64_i(delta, x * 8)
          def int off = (y * w + x) * 4
-         if cov == 16 && alpha == 1.0 {
+         if cov == 16 && alpha == 1.0 && !gradient {
             store8(out, r, off)
             store8(out, g, off + 1)
             store8(out, b, off + 2)
             store8(out, 255, off + 3)
-         } elif cov > 0 { _blend(out, off, color, alpha * float(cov) * 0.0625) }
+         } elif cov > 0 { _paint_blend(out, off, color, alpha * float(cov) * 0.0625,float(x)+0.5,float(y)+0.5) }
          x += 1
       }
       y += 1
@@ -1323,7 +1388,7 @@ fn _draw_paths(any out, int w, int h, list paths, dict color, f64 opacity, str m
             }
             sy += 1
          }
-         if cov > 0 { _blend(out, (y * w + x) * 4, color, ca * float(cov) * 0.0625) }
+         if cov > 0 { _paint_blend(out, (y * w + x) * 4, color, ca * float(cov) * 0.0625,float(x)+0.5,float(y)+0.5) }
          x += 1
       }
       y += 1
@@ -1401,11 +1466,160 @@ fn _open_path_tag(str name) int {
    0
 }
 
-fn _draw_node(any out, int w, int h, any node, dict state, dict defs, int depth=0, ptr stop=0) any {
+fn _alpha_bounds(any pixels,int w,int h) list {
+   mut int x0=w,y0=h,x1=0,y1=0
+   for y in range(h) { for x in range(w) {
+         if load8(pixels,(y*w+x)*4+3)==0 { continue }
+         if x<x0 { x0=x } if y<y0 { y0=y }
+         if x+1>x1 { x1=x+1 } if y+1>y1 { y1=y+1 }
+      } }
+   [x0,y0,x1,y1]
+}
+
+fn _gaussian_axis(ptr source,ptr destination,int w,int h,f64 sigma,bool horizontal,ptr stop) {
+   if sigma<0.001 { memcpy(destination,source,w*h*8) return }
+   def int radius=min(1024,int(math.ceil(sigma*3.0)))
+   def ptr weights=malloc((radius*2+1)*8)
+   if !weights { memcpy(destination,source,w*h*8) return }
+   defer { free(weights) }
+   mut f64 total=0.0
+   for k in range(-radius,radius+1) {
+      def f64 value=math.exp(-float(k*k)/(2.0*sigma*sigma))
+      store64_f64(weights,value,(k+radius)*8) total+=value
+   }
+   for k in range(radius*2+1) { store64_f64(weights,float(load64_f64(weights,k*8))/total,k*8) }
+   for y in range(h) {
+      if stop && atom.atomic_load(stop)!=0 { return }
+      for x in range(w) {
+         def int at=horizontal ? x : y,limit=horizontal ? w : h
+         def int low=max(-radius,-at),high=min(radius,limit-1-at)
+         mut f64 sum=0.0
+         mut int k=low
+         while k<=high {
+            def int index=horizontal ? y*w+x+k : (y+k)*w+x
+            sum+=float(load64_f64(source,index*8))*float(load64_f64(weights,(k+radius)*8))
+            k+=1
+         }
+         store64_f64(destination,sum,(y*w+x)*8)
+      }
+   }
+}
+
+fn _alpha_at(ptr image,int w,int h,int x,int y) f64 {
+   x<0 || y<0 || x>=w || y>=h ? 0.0 : float(load64_f64(image,(y*w+x)*8))
+}
+
+fn _drop_shadow(any pixels,int w,int h,dict attrs,list matrix,ptr stop) {
+   def ptr alpha=malloc(w*h*8),scratch=malloc(w*h*8)
+   if !alpha || !scratch { if alpha { free(alpha) } if scratch { free(scratch) } return }
+   defer { free(alpha) free(scratch) }
+   for i in range(w*h) { store64_f64(alpha,float(load8(pixels,i*4+3))/255.0,i*8) }
+   def deviation=_number_list(attrs.get("stdDeviation","2"))
+   def f64 sx=max(0.0,deviation.len>0 ? float(deviation[0]) : 2.0)
+   def f64 sy=max(0.0,deviation.len>1 ? float(deviation[1]) : sx)
+   _gaussian_axis(alpha,scratch,w,h,sx*math.sqrt(float(matrix[0])*float(matrix[0])+float(matrix[1])*float(matrix[1])),true,stop)
+   if stop && atom.atomic_load(stop)!=0 { return }
+   _gaussian_axis(scratch,alpha,w,h,sy*math.sqrt(float(matrix[2])*float(matrix[2])+float(matrix[3])*float(matrix[3])),false,stop)
+   if stop && atom.atomic_load(stop)!=0 { return }
+   def f64 dx=_num(_attr(attrs,"dx","2"),2.0)
+   def f64 dy=_num(_attr(attrs,"dy","2"),2.0)
+   def f64 ox=float(matrix[0])*dx+float(matrix[2])*dy,oy=float(matrix[1])*dx+float(matrix[3])*dy
+   def color=_parse_color(_style_attr(attrs,"flood-color","black"))
+   def f64 opacity=_opacity(_style_attr(attrs,"flood-opacity","1"))
+   for y in range(h) {
+      if stop && atom.atomic_load(stop)!=0 { return }
+      for x in range(w) {
+         def f64 px=float(x)-ox,py=float(y)-oy
+         def int ix=int(math.floor(px)),iy=int(math.floor(py)),off=(y*w+x)*4
+         def f64 tx=px-float(ix),ty=py-float(iy)
+         def f64 blurred=(_alpha_at(alpha,w,h,ix,iy)*(1.0-tx)+_alpha_at(alpha,w,h,ix+1,iy)*tx)*(1.0-ty)+
+         (_alpha_at(alpha,w,h,ix,iy+1)*(1.0-tx)+_alpha_at(alpha,w,h,ix+1,iy+1)*tx)*ty
+         def f64 source_alpha=float(load8(pixels,off+3))/255.0
+         def f64 shadow_alpha=_clamp01(blurred*opacity)*(1.0-source_alpha)
+         def f64 combined=source_alpha+shadow_alpha
+         if combined<=0.0 { continue }
+         for channel in range(3) {
+            def key=channel==0 ? "r" : (channel==1 ? "g" : "b")
+            def f64 value=(float(load8(pixels,off+channel))*source_alpha+float(color[key])*shadow_alpha)/combined
+            store8(pixels,int(value+0.5),off+channel)
+         }
+         store8(pixels,int(combined*255.0+0.5),off+3)
+      }
+   }
+}
+
+fn _filter_layer(any pixels,int w,int h,dict node,list matrix,ptr stop) {
+   ;; feDropShadow chains consume the preceding result, including its alpha.
+   ;; Blur only alpha, keep source color intact, then composite underneath.
+   ;; Reference: https://www.w3.org/TR/filter-effects-1/#feDropShadowElement
+   def bounds=_alpha_bounds(pixels,w,h)
+   if float(bounds[2])<=float(bounds[0]) || float(bounds[3])<=float(bounds[1]) { return }
+   for child in node.get("children",[]) {
+      if stop && atom.atomic_load(stop)!=0 { return }
+      if str.lower(to_str(child.get("name","")))=="fedropshadow" {
+         _drop_shadow(pixels,w,h,child.get("attr",dict()),matrix,stop)
+      }
+   }
+   def attrs=node.get("attr",dict())
+   def f64 bw=float(bounds[2])-float(bounds[0]),bh=float(bounds[3])-float(bounds[1])
+   mut f64 x0=0.0,y0=0.0,x1=float(w),y1=float(h)
+   if str.lower(to_str(attrs.get("filterUnits","objectBoundingBox")))!="userspaceonuse" {
+      x0=float(bounds[0])+_gradient_coord(attrs.get("x","-10%"),1.0,-0.1)*bw
+      y0=float(bounds[1])+_gradient_coord(attrs.get("y","-10%"),1.0,-0.1)*bh
+      x1=x0+_gradient_coord(attrs.get("width","120%"),1.0,1.2)*bw
+      y1=y0+_gradient_coord(attrs.get("height","120%"),1.0,1.2)*bh
+   }
+   for y in range(h) {
+      if stop && atom.atomic_load(stop)!=0 { return }
+      for x in range(w) {
+         if float(x)+0.5<x0 || float(x)+0.5>=x1 || float(y)+0.5<y0 || float(y)+0.5>=y1 { store32(pixels,0,(y*w+x)*4) }
+      }
+   }
+}
+
+fn _clip_shapes(any mask,int w,int h,dict node,list matrix,dict defs,int depth,ptr stop) {
+   if depth>16 || (stop && atom.atomic_load(stop)!=0) { return }
+   def attrs=node.get("attr",dict()),name=str.lower(to_str(node.get("name","")))
+   def transform=_mat_mul(matrix,_transform_matrix(attrs.get("transform","")))
+   if name=="use" {
+      def href=to_str(attrs.get("href",attrs.get("xlink:href","")))
+      def id=str.startswith(href,"#") ? str.str_slice(href,1,href.len) : ""
+      if defs.contains(id) { _clip_shapes(mask,w,h,defs[id],_mat_mul(transform,_mat_translate(_num(_attr(attrs,"x","0")),_num(_attr(attrs,"y","0")))),defs,depth+1,stop) }
+      return
+   }
+   def scale=max(math.abs(float(transform[0]))+math.abs(float(transform[1])),math.abs(float(transform[2]))+math.abs(float(transform[3])))
+   def paths=_node_paths(name,attrs,scale)
+   if paths.len>0 { _draw_paths(mask,w,h,_apply_path(paths,transform),_rgba(255,255,255),1.0,"fill",1.0,to_str(_style_attr(attrs,"clip-rule","nonzero")),"butt","miter",stop) }
+   for child in node.get("children",[]) { _clip_shapes(mask,w,h,child,transform,defs,depth+1,stop) }
+}
+
+fn _clip_layer(any pixels,int w,int h,dict clip,list matrix,dict defs,ptr stop) {
+   def ptr mask=malloc(w*h*4)
+   if !mask { return }
+   defer { free(mask) }
+   memset(mask,0,w*h*4)
+   mut transform=matrix
+   if str.lower(to_str(clip.get("attr",dict()).get("clipPathUnits","userSpaceOnUse")))=="objectboundingbox" {
+      def b=_alpha_bounds(pixels,w,h)
+      transform=[float(b[2])-float(b[0]),0.0,0.0,float(b[3])-float(b[1]),float(b[0]),float(b[1])]
+   }
+   _clip_shapes(mask,w,h,clip,transform,defs,0,stop)
+   if stop && atom.atomic_load(stop)!=0 { return }
+   for y in range(h) {
+      if stop && atom.atomic_load(stop)!=0 { return }
+      for x in range(w) {
+         def int i=y*w+x
+         def int a=(int(load8(pixels,i*4+3))*int(load8(mask,i*4+3))+127)/255
+         if a==0 { store32(pixels,0,i*4) } else { store8(pixels,a,i*4+3) }
+      }
+   }
+}
+
+fn _draw_node(any out, int w, int h, any node, dict state, dict defs, int depth=0, ptr stop=0, bool effects=true) any {
    if stop && atom.atomic_load(stop) != 0 { return 0 }
    if !is_dict(node) || depth > 16 { return 0 }
    def name = str.lower(to_str(node.get("name", "")))
-   if name == "defs" || name == "lineargradient" || name == "radialgradient" || name == "clippath" || name == "mask" || name == "style" { return 0 }
+   if name == "defs" || name == "lineargradient" || name == "radialgradient" || name == "clippath" || name == "filter" || name == "mask" || name == "style" { return 0 }
    def attrs_raw = node.get("attr", dict())
    def class_str = to_str(attrs_raw.get("class", ""))
    mut attrs = attrs_raw
@@ -1432,13 +1646,39 @@ fn _draw_node(any out, int w, int h, any node, dict state, dict defs, int depth=
    }
    if to_str(_style_attr(attrs, "display", "")) == "none" { return 0 }
    def st = _state_child(state, attrs)
+   if effects {
+      def filter_id=_paint_url_id(_style_attr(attrs,"filter",""))
+      def clip_id=_paint_url_id(_style_attr(attrs,"clip-path",""))
+      def has_filter=filter_id.len>0 && defs.contains(filter_id)
+      def has_clip=clip_id.len>0 && defs.contains(clip_id)
+      if has_filter || has_clip {
+         def ptr layer=malloc(w*h*4)
+         if !layer { return 0 }
+         defer { free(layer) }
+         memset(layer,0,w*h*4)
+         _draw_node(layer,w,h,node,state,defs,depth,stop,false)
+         if stop && atom.atomic_load(stop)!=0 { return 0 }
+         if has_filter { _filter_layer(layer,w,h,defs[filter_id],st["transform"],stop) }
+         if stop && atom.atomic_load(stop)!=0 { return 0 }
+         if has_clip { _clip_layer(layer,w,h,defs[clip_id],st["transform"],defs,stop) }
+         if stop && atom.atomic_load(stop)!=0 { return 0 }
+         for y in range(h) {
+            if stop && atom.atomic_load(stop)!=0 { return 0 }
+            for x in range(w) {
+               def int at=(y*w+x)*4,a=load8(layer,at+3)
+               if a>0 { _blend_channels(out,at,float(load8(layer,at)),float(load8(layer,at+1)),float(load8(layer,at+2)),float(a)/255.0) }
+            }
+         }
+         return 0
+      }
+   }
    if name == "use" {
       mut href = to_str(attrs.get("xlink:href", attrs.get("href", "")))
       if str.startswith(href, "#") { href = str.str_slice(href, 1, href.len) }
       if defs.contains(href) {
          mut use_state = dict_api.dict_clone(st)
-         def tx = _num(attrs.get("x", 0.0), 0.0)
-         def ty = _num(attrs.get("y", 0.0), 0.0)
+         def tx = _num(_attr(attrs, "x", "0"), 0.0)
+         def ty = _num(_attr(attrs, "y", "0"), 0.0)
          if tx != 0.0 || ty != 0.0 { use_state["transform"] = _mat_mul(use_state.get("transform", _mat_identity()), _mat_translate(tx, ty)) }
          _draw_node(out, w, h, defs[href], use_state, defs, depth + 1, stop)
       }
@@ -1459,13 +1699,13 @@ fn _draw_node(any out, int w, int h, any node, dict state, dict defs, int depth=
       mut fill = st.get("fill", _rgba_none())
       def fill_url = st.get("_fill_url", 0)
       if fill_url {
-         def gc = _gradient_paint(defs, fill_url)
-         if is_dict(gc) { fill = gc }
+         def gc = _gradient_paint(defs, fill_url,matrix,raw_paths)
+         if is_dict(gc) { gc["a"]=float(gc.get("a",1.0))*float(fill.get("a",1.0)) fill = gc }
       } else {
          def fill_raw = _style_attr(attrs, "fill", 0)
          if fill_raw && str.startswith(str.lower(str.strip(to_str(fill_raw))), "url(") {
-            def gc = _gradient_paint(defs, fill_raw)
-            if is_dict(gc) { fill = gc }
+            def gc = _gradient_paint(defs, fill_raw,matrix,raw_paths)
+            if is_dict(gc) { gc["a"]=float(gc.get("a",1.0))*float(fill.get("a",1.0)) fill = gc }
          }
       }
       if _color_alpha(fill, opacity) > 0.0 {
@@ -1477,13 +1717,13 @@ fn _draw_node(any out, int w, int h, any node, dict state, dict defs, int depth=
       mut stroke = st.get("stroke", _rgba_none())
       def stroke_url = st.get("_stroke_url", 0)
       if stroke_url {
-         def gc = _gradient_paint(defs, stroke_url)
-         if is_dict(gc) { stroke = gc }
+         def gc = _gradient_paint(defs, stroke_url,matrix,raw_paths)
+         if is_dict(gc) { gc["a"]=float(gc.get("a",1.0))*float(stroke.get("a",1.0)) stroke = gc }
       } else {
          def stroke_raw = _style_attr(attrs, "stroke", 0)
          if stroke_raw && str.startswith(str.lower(str.strip(to_str(stroke_raw))), "url(") {
-            def gc = _gradient_paint(defs, stroke_raw)
-            if is_dict(gc) { stroke = gc }
+            def gc = _gradient_paint(defs, stroke_raw,matrix,raw_paths)
+            if is_dict(gc) { gc["a"]=float(gc.get("a",1.0))*float(stroke.get("a",1.0)) stroke = gc }
          }
       }
       if _color_alpha(stroke, opacity) > 0.0 {
@@ -1557,6 +1797,8 @@ fn _decode_root(any root, int raster_size=0, ptr stop=0, bool exact_size=false) 
    memset(ptr, 0, byte_count)
    mut defs = dict(32)
    _collect_defs(root, defs)
+   defs["__viewport_w"]=float(vp[2])
+   defs["__viewport_h"]=float(vp[3])
    mut root_color = 0
    if defs.contains("__css__") {
       def css_rules = defs["__css__"]

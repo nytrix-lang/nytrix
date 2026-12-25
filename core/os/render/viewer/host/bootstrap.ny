@@ -102,6 +102,9 @@ fn finish_window(any win, bool fullscreen, bool headless_enabled) list {
    if !headless_enabled {
       window.show(win)
       window.focus(win)
+      window.request_window_attention(win)
+      window.focus(win)
+      window.show_centered_cursor(win)
    }
    live_framebuffer_size(win)
 }

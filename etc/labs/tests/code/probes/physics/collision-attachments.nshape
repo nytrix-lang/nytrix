@@ -1,0 +1,88 @@
+shape collision-attachments {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "COLLISION-ATTACHMENTS-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sqrt)
+use core.math.physics.bvh as tri
+use core.math.physics.trace as trace
+use core.math.physics.storage as st
+use core.math.physics.contacts as contacts
+use core.math.physics.solver as solver
+use core.math.physics.bvh (read_f,write_f)
+
+fn floor(ptr tree,f64 y,int owner) {
+   assert(tri.add(tree,-5.0,y,-5.0,-5.0,y,5.0,5.0,y,5.0,owner),"floor first face")
+   assert(tri.add(tree,-5.0,y,-5.0,5.0,y,5.0,5.0,y,-5.0,owner),"floor second face")
+}
+fn box(ptr tree,list lo,list hi,int owner) {
+   def pts=[[lo[0],lo[1],lo[2]],[hi[0],lo[1],lo[2]],[hi[0],lo[1],hi[2]],[lo[0],lo[1],hi[2]],
+      [lo[0],hi[1],lo[2]],[hi[0],hi[1],lo[2]],[hi[0],hi[1],hi[2]],[lo[0],hi[1],hi[2]]]
+   for face in [[0,1,2],[0,2,3],[4,6,5],[4,7,6],[0,4,5],[0,5,1],
+      [1,5,6],[1,6,2],[2,6,7],[2,7,3],[3,7,4],[3,4,0]] {
+      def a=pts[int(face[0])],b=pts[int(face[1])],c=pts[int(face[2])]
+      assert(tri.add(tree,a[0],a[1],a[2],b[0],b[1],b[2],c[0],c[1],c[2],owner),"block face")
+   }
+}
+def base=tri.create(2),edit=tri.create(12),empty=tri.create(1),whole=tri.create(14)
+assert(base && edit && empty && whole,"owned collision trees")
+floor(base,0.0,1) floor(whole,0.0,1)
+box(edit,[0.4,0.0,-1.0],[1.4,0.15,1.0],2)
+box(whole,[0.4,0.0,-1.0],[1.4,0.15,1.0],2)
+assert(tri.build(base) && tri.build(edit) && tri.build(whole),"built independent surfaces")
+assert(tri.attachment(base)==0,"fresh tree has no borrowed geometry")
+assert(tri.attach(base,edit) && tri.attach(empty,base),"attach edit tree without rebuilding hall")
+assert(!tri.attach(edit,empty) && !tri.attach(base,base),"cycles rejected without changing links")
+assert(tri.attachment(base)==edit && tri.attachment(edit)==0,"failed attachment is atomic")
+def q=trace.query(),other=trace.query()
+assert(trace.ray(q,empty,0.8,2.0,0.0,0.0,-3.0,0.0),"empty parent reaches attached geometry")
+assert(trace.owner(q)==2 && abs(trace.fraction(q)-1.85/3.0)<1e-8,"nearest attached block wins")
+assert(trace.capsule(q,base,0.8,2.0,0.0,0.0,-3.0,0.0,0.18,1.2),"capsule lands on placed block")
+assert(trace.capsule(other,whole,0.8,2.0,0.0,0.0,-3.0,0.0,0.18,1.2),"reference capsule")
+assert(abs(trace.fraction(q)-trace.fraction(other))<1e-8 && trace.normal(q,1)>0.99,"attached landing equals one authored mesh")
+trace.walk(q,base,0.0,0.18001,0.0,0.8,0.0,0.18,1.2,0.2)
+trace.walk(other,whole,0.0,0.18001,0.0,0.8,0.0,0.18,1.2,0.2)
+assert(trace.position(q,0)>0.7 && trace.position(q,1)>0.32,"placed block participates in step and support queries")
+for axis in range(3) { assert(abs(trace.position(q,axis)-trace.position(other,axis))<1e-8,"step agrees with monolithic collision") }
+assert(trace.recover(q,base,0.8,0.16,0.0,0.18),"residual overlap recovery includes attached geometry")
+assert(trace.recover(other,whole,0.8,0.16,0.0,0.18),"reference recovery")
+assert(abs(trace.fraction(q)-trace.fraction(other))<1e-8,"recovery chooses deepest surface across trees")
+def leaves=malloc(64)
+def gathered=trace.gather(q,base,0.8,2.0,0.0,0.0,-3.0,0.0,0.2,leaves,16)
+assert(gathered>=0,"leaf cache gathers the base tree with attachments present")
+assert(trace.sphere_in(q,base,leaves,gathered,0.8,2.0,0.0,0.0,-3.0,0.0,0.2)==trace.sphere(other,base,0.8,2.0,0.0,0.0,-3.0,0.0,0.2),"gathered cast hits what a full cast hits")
+assert(abs(trace.fraction(q)-trace.fraction(other))<1e-12 && trace.owner(q)==trace.owner(other),"gathered cast reaches attached trees in full-cast order")
+assert(trace.sphere_in(q,empty,leaves,0,0.8,2.0,0.0,0.0,-3.0,0.0,0.18),"cached empty parent still tests borrowed surfaces")
+assert(tri.attach(base,0),"detach before owned extension is released")
+assert(trace.ray(q,base,0.8,2.0,0.0,0.0,-3.0,0.0) && trace.owner(q)==1,"removed block leaves no ghost collider")
+assert(tri.attach(base,edit),"placement reuses existing world")
+
+;; A rotating falling rigid block must land on attached geometry too; the
+;; convex path does not go through the ordinary ray/capsule helper.
+def ground=tri.create(1),raised=tri.create(2)
+floor(raised,1.0,7)
+assert(tri.build(raised) && tri.attach(ground,raised),"raised platform attached to empty arena geometry")
+def arena=st.create(4,ground,4,55.0,1.0)
+assert(arena,"rigid body arena")
+def body=st.add_body(arena,st.DYNAMIC,st.BOX,0.0,1.0+sqrt(0.5)-0.005,0.0,0.5,0.5,0.5)
+def row=st.resolve(arena,body)
+write_f(arena,row+25,0.3826834323650898) write_f(arena,row+26,0.9238795325112867)
+contacts.generate(arena)
+assert(st.contact_count(arena)>0,"rotated compound path sees attached floor")
+for i in range(90) { assert(solver.step(arena),"falling block solver") }
+assert(read_f(arena,row+1)>1.45 && read_f(arena,row+1)<1.9,"rigid block settles on the raised platform")
+st.destroy(arena)
+assert(tri.attach(ground,0),"detach borrowed platform")
+tri.destroy(ground) tri.destroy(raised)
+assert(tri.attach(empty,0) && tri.attach(base,0),"release links before independent owners")
+tri.destroy(empty) tri.destroy(edit) tri.destroy(base) tri.destroy(whole)
+free(leaves) free(q) free(other)
+print("COLLISION-ATTACHMENTS-OK")
+NY
+}

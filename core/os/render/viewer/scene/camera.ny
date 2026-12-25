@@ -806,10 +806,11 @@ fn get_fov(list cam) f64 {
    cam.get(16, 45.0)
 }
 
-fn set_fov(list cam, f64 fov) list {
+fn set_fov(list cam, f64 fov, bool scoped=false) list {
    "Sets the field of view for the camera(degrees)."
    mut v = fov + 0.0
-   if v < 15.0 { v = 15.0 }
+   def f64 minimum=scoped ? 1.5 : 15.0
+   if v < minimum { v = minimum }
    if v > 120.0 { v = 120.0 }
    cam[16] = v
    cam

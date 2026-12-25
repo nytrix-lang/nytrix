@@ -1,6 +1,6 @@
 ;; Scene-owned collision resources. Dictionary access is confined to import,
 ;; editing and the render boundary. The solver receives just one arena pointer.
-module core.math.physics.world(build,release,pose,attach,begin_play,end_play)
+module core.math.physics.world(build,release,pose,attach,own,begin_play,end_play)
 use core
 use core.math.physics.storage as arena
 use core.math.physics.instances as instances
@@ -9,7 +9,38 @@ use core.math.physics.bvh (read_f,write_f,low,high)
 use core.math.physics.sdf as sdf
 use core.math.physics.collider as collider
 use core.math.physics.ragdoll as rig
+use core.math.physics.contacts as contacts
 use core.math.physics.replay as tape
+
+fn own(dict state,str key,any resource,any copy,any drop,any activate=0) bool {
+   "Own an application resource with explicit copy/release hooks. activate restores borrowed links after a play-state switch."
+   if key.len==0 || state.contains(key) || !resource || !copy || !drop { return false }
+   for item in state.get("owned_resources",[]) { if item[0]==key { return false } }
+   state[key]=resource
+   state["owned_resources"]=state.get("owned_resources",[]).append([key,copy,drop,activate])
+   if activate { activate(resource) }
+   true
+}
+
+fn _release_resources(dict state) {
+   def items=state.get("owned_resources",[])
+   state["owned_resources"]=[]
+   mut int i=items.len
+   while i>0 {
+      i-=1
+      def item=items[i],drop=item[2]
+      def resource=state.get(item[0],0)
+      state[item[0]]=0
+      if resource && drop { drop(resource) }
+   }
+}
+
+fn _activate_resources(dict state) {
+   for item in state.get("owned_resources",[]) {
+      def activate=item[3]
+      if activate { activate(state.get(item[0],0)) }
+   }
+}
 
 fn begin_play(dict edit) dict {
    if edit.get("edit_world",0) { return edit }
@@ -22,10 +53,37 @@ fn begin_play(dict edit) dict {
    state["lines"]=0
    state["recording"]=false
    state["clock"]=0.0
+   ;; Transient simulations are created on demand by the active play state.
+   ;; Keep suspended edit arenas out of its release list.
+   state["auxiliary_worlds"]=[]
+   ;; A dictionary clone alone aliases editable cells and GPU/physics owners.
+   ;; Only copied resources belong to the play state; failed copies unwind
+   ;; without destroying the edit state's owners or borrowed collision links.
+   state["owned_resources"]=[]
+   for item in edit.get("owned_resources",[]) {
+      def copier=item[1]
+      def resource=copier(edit.get(item[0],0))
+      if !resource {
+         _release_resources(state)
+         arena.destroy(copy)
+         _activate_resources(edit)
+         return {}
+      }
+      state[item[0]]=resource
+      state["owned_resources"]=state["owned_resources"].append(item)
+   }
+   _activate_resources(state)
    state
 }
 
 fn _release_dynamic(dict state) {
+   _release_resources(state)
+   def auxiliary=state.get("auxiliary_worlds",[])
+   state["auxiliary_worlds"]=[]
+   for item in auxiliary {
+      arena.destroy(item.get("arena",0))
+      item["arena"]=0
+   }
    tape.release(state.get("tape",0))
    if state.get("lines",0) { free(state.get("lines")) state["lines"]=0 }
    arena.destroy(state.get("world",0))
@@ -38,6 +96,7 @@ fn end_play(dict state) dict {
    _release_dynamic(state)
    state["edit_world"]=0
    state["tree"]=0 state["hulls"]=[] state["fields"]={}
+   _activate_resources(edit)
    edit
 }
 
@@ -83,14 +142,21 @@ fn build(dict data,list parts,bool ragdoll,dict edits) dict {
    mut settings=dict(64)
    for part in parts {
       def idx=int(part.get("node_idx",-1))
-      def node=nodes.get(idx,{})
-      if ragdoll && node.contains("skin") {
+      ;; Spawned copies have synthetic IDs past the source node table.
+      def node=idx>=0 && idx<nodes.len ? nodes[idx] : dict(0)
+      def bool skinned=is_dict(node) && node.contains("skin")
+      if ragdoll && skinned {
          ;; A multi-scene GLB can have a different rig in each scene.
          if active_skin<0 { active_skin=int(node.get("skin")) }
          if active_skin==int(node.get("skin")) { continue }
       }
       def extras=node.get("extras",{})
       def meta=is_dict(extras) ? extras : {}
+      ;; The controlled skin follows a swept capsule or the ragdoll.
+      ;; Baking its T-pose here leaves an invisible obstacle at the origin.
+      if skinned && meta.get("playerSkin",false) && !edits.contains(idx) { continue }
+      ;; Decoration that the body passes through (sign lettering).
+      if meta.get("collide",true)==false && !edits.contains(idx) { continue }
       def mode=instances.base_mode(node)
       def config=edits.get(idx,meta.get("physics",{"mode":mode}))
       if !is_dict(config) || int(config.get("mode",0))==arena.STATIC {
@@ -112,6 +178,7 @@ fn build(dict data,list parts,bool ragdoll,dict edits) dict {
       ids[idx]=id
    }
    if ragdoll && (active_skin<0 || rig.bind(w,data,active_skin)==0) { release(state) return {"error":"Missing skin"} }
+   contacts.warm()
    state
 }
 

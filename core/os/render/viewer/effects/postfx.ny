@@ -41,6 +41,8 @@ use core.os.render.viewer.lighting as lighting
 use core.os.render.viewer.lighting.cascades as shadow_cascades
 use core.os.render.viewer.diagnostics.dump as pass_profile
 use core.os.render as gfx
+use core.os.render.viewer.environment.daylight as daylight
+use core.str as str
 use core.os.render.viewer.engine.editor.voxel as voxel_edit
 use core.os.render.viewer.shared as shared
 
@@ -574,7 +576,7 @@ fn _fit_sun_bounds(list low,list high,f64 dx,f64 dy,f64 dz) {
 fn _geometry_pass(dict mesh, list model, list vp, int pass_id,any surface,int prepared_revision=0,bool screen_hierarchy=false,int cascade=-1,bool variance=false) bool {
    if pass_id==2 { hiz.set_active_revision(0) hiz.set_previous_revision(0) }
    if !vk_pass.begin_geometry_pass(pass_id) { return false }
-   gfx.set_view_proj(vp,true)
+   gfx.set_view_proj(vp,true,pass_id==1)
    gfx.set_model_matrix(model)
    gfx.reset_overlay_state()
    gfx.set_unlit(false)
@@ -688,6 +690,34 @@ fn prepare_scene(dict mesh, list model, list view_proj, any background,any surfa
          dx, dy, dz = -float(dir[0]), -float(dir[1]), -float(dir[2])
       } else { cast = false }
    }
+   ;; The island's clock moves the authored sun, and the moon at night.
+   mut f64 energy=lighting.override_sun ? lighting.intensity : -1.0
+   mut f64 fill=1.0
+   mut f64 lift=0.0
+   if !lighting.override_sun && !lighting.sun_blocked && daylight.live() && pass_profile.env_trim_cached("NY_DAY")!="0" {
+      def list keys=mesh.get("scene_lights",[])
+      def any slab=mesh.get("scene_lights_slab",0)
+      if keys.len>0 && slab && to_str(keys[0].get("type",""))=="directional" {
+         def str hour=pass_profile.env_trim_cached("NY_DAY_HOUR")
+         def str span=pass_profile.env_trim_cached("NY_DAY_MINUTES")
+         def f64 f=daylight.advance(hour=="" ? 13.968 : str.atof(hour),span=="" ? 24.0 : str.atof(span))
+         def list k=daylight.key(f)
+         dx, dy, dz = float(k[0]), float(k[1]), float(k[2])
+         def ptr base=__ffi_untag_ptr(slab)
+         store32_f32(base,float(k[3]),12)
+         store32_f32(base,float(k[4]),16)
+         store32_f32(base,float(k[5]),20)
+         store32_f32(base,float(k[6]),24)
+         store32_f32(base,-dx,36)
+         store32_f32(base,-dy,40)
+         store32_f32(base,-dz,44)
+         if float(k[6])<=0.0 { cast=false }
+         energy= -2.0-f
+         fill=float(k[7])
+         lift=float(k[8])
+      }
+   }
+   if lighting.sun_blocked { cast = false }
    mut shadow, depth = false, false
    mut any cascades=0
    def length = sqrt(dx*dx+dy*dy+dz*dz)
@@ -708,7 +738,9 @@ fn prepare_scene(dict mesh, list model, list view_proj, any background,any surfa
    }
    def contact = lighting.display == 3 && lighting.contact == 0.0 ? 1.0 : lighting.contact
    def reflect = lighting.reflections && lighting.display == 0
-   def gain = lighting.display == 4 ? 1.0 : (lighting.display == 0 ? lighting.indirect : 0.0)
+   ;; The bounce is mostly sunlight: with the sun blocked (buried halls) it
+   ;; changed a capture by 0.6/255 on average yet cost 26 ms a frame, so skip it.
+   def gain = lighting.display == 4 ? 1.0 : (lighting.display == 0 && !lighting.sun_blocked ? lighting.indirect : 0.0)
    def radiance = reflect || gain > 0.0
    if contact > 0.0 || lighting.bloom > 0.0 || radiance || hiz_pass || peel {
       depth = _geometry_pass(mesh, model, view_proj, 2,surface,peel ? 0 : revision,reflect)
@@ -723,8 +755,9 @@ fn prepare_scene(dict mesh, list model, list view_proj, any background,any surfa
    if pass_profile.env_truthy_cached("NY_UI_STUDIO_TRACE") { print("[studio] passes", shadow, depth, lighting.tone, lighting.display, dx, dy, dz, _sun_vp) }
    if peel { hiz.set_active_revision(0) }
    vk_pass.configure_lighting(_sun_vp, shadow, depth, contact, lighting.bloom,
-      lighting.exposure, lighting.tone, lighting.display, dx, dy, dz,
-      lighting.override_sun ? lighting.intensity : -1.0, lighting.red, lighting.green, lighting.blue, lighting.overcast, captured, gain, reflect, lighting.radius, lighting.sun_diameter, lighting.ao_mode,cascades,lighting.shadow_mode,peel && depth)
+      lighting.exposure+lift, lighting.tone, lighting.display, dx, dy, dz,
+      lighting.sun_blocked ? 0.0 : energy, lighting.red, lighting.green, lighting.blue, lighting.overcast, captured, gain, reflect, lighting.radius, lighting.sun_diameter, lighting.ao_mode,cascades,lighting.shadow_mode,peel && depth,
+      lighting.sun_blocked && lighting.display == 0 ? float(pass_profile.env_int_cached("NY_HALL_SKY_FILL",35,0,100))*0.01 : fill)
    if peel && depth { vk_pass.set_mask(_PEEL_DRAW_FLAG) }
 }
 

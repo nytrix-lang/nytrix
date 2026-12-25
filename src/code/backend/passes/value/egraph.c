@@ -421,12 +421,15 @@ static bool eg_pow2_shift(int64_t divisor, int *shift) {
 }
 
 static bool eg_facts_enabled(void) {
-  const char *env = getenv("NY_EGRAPH_FACTS");
-  if (!env || !*env)
-    return true;
-  if (*env == '0' || strcmp(env, "false") == 0 || strcmp(env, "off") == 0)
-    return false;
-  return true;
+  static int c = -1;
+  if (c < 0) {
+    const char *env = getenv("NY_EGRAPH_FACTS");
+    c = (!env || !*env ||
+         !(*env == '0' || strcmp(env, "false") == 0 || strcmp(env, "off") == 0))
+            ? 1
+            : 0;
+  }
+  return c != 0;
 }
 
 /*
@@ -875,8 +878,12 @@ static int eg_extract(const ny_egraph_t *g, const ny_eg_vm_t *vm, int goal,
 bool nyr_egraph_rewrite(nyr_func_t *f) {
   if (!f || f->len < 2 || f->next_value <= 0)
     return true;
-  const char *env = getenv("NY_EGRAPH");
-  if (env && (*env == '0' || strcmp(env, "false") == 0))
+  static int eg_on_c = -1;
+  if (eg_on_c < 0) {
+    const char *env = getenv("NY_EGRAPH");
+    eg_on_c = (env && (*env == '0' || strcmp(env, "false") == 0)) ? 0 : 1;
+  }
+  if (!eg_on_c)
     return true;
   ++ny_eg_runs;
   nyr_cfg_t cfg = {0};
@@ -947,9 +954,12 @@ bool nyr_egraph_rewrite(nyr_func_t *f) {
    * The reuse map is dominance-aware, so the output remains in original CFG
    * order while parent materializations are still available to descendants.
    */
-  const char *profile = getenv("NY_PGO_SATURATE");
-  bool profile_costs = profile && strcmp(profile, "1") == 0 &&
-                       ny_native_profile_steps() > 0;
+  static int pgo_sat_c = -1;
+  if (pgo_sat_c < 0) {
+    const char *profile = getenv("NY_PGO_SATURATE");
+    pgo_sat_c = (profile && strcmp(profile, "1") == 0) ? 1 : 0;
+  }
+  bool profile_costs = pgo_sat_c && ny_native_profile_steps() > 0;
   for (size_t b = 0; b < cfg.block_count; ++b) {
     int hot_edge_cost = profile_costs ? eg_hot_edge_cost(&cfg, b) : 0;
     size_t start = cfg.block_start[b], end = cfg.block_end[b];

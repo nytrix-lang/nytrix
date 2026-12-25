@@ -5605,6 +5605,12 @@ static void ny_options_usage_impl(const char *prog, bool show_env, const char *t
          "Enabled-GC heap sizes; accepts bytes, K, M, or G"},
         {NY_CLR_YELLOW, "NYTRIX_GC_LOS_THRESHOLD", "Large-object cutoff for enabled GC"},
         {NY_CLR_YELLOW, "NYTRIX_GC_VALIDATE", "Validate GC spaces before and after collection"},
+        {NY_CLR_YELLOW, "NYTRIX_HEAP_COLLECT",
+         "Experimental frame collector (__heap_collect, off by default); 1 "
+         "enables it"},
+        {NY_CLR_YELLOW, "NYTRIX_HEAP_SITES",
+         "Write per-call-site counts of collector-tracked allocations to this "
+         "path (diagnostic)"},
         {NY_CLR_YELLOW, "NYTRIX_MONO_TYPES", "Demand-driven numeric monomorphization"},
         {NY_CLR_YELLOW, "NYTRIX_MONO_MAX_PER_FN / NYTRIX_MONO_MAX_GLOBAL", "Cap generated clones"},
         {NY_CLR_YELLOW, "NYTRIX_MONO_TRACE", "Trace generated monomorphized functions"},

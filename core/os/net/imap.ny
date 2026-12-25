@@ -64,7 +64,7 @@ fn imap_command(dict session, str command, int max_lines=4096) dict {
    def verb_end=find(upper_command," ")
    if verb_end>=0 { verb=slice(upper_command,0,verb_end) }
    if !session.get("secure",false) && !session.get("allow_plaintext",false) &&
-      verb!="STARTTLS" && verb!="CAPABILITY" && verb!="LOGOUT" {
+   verb!="STARTTLS" && verb!="CAPABILITY" && verb!="LOGOUT" {
       return {"ok":false,"error":NET_EPROTO,"session":session}
    }
    def n=int(session.get("tag",0))+1

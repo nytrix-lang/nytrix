@@ -28,7 +28,7 @@ fn _orbit(dict ctx,dict nodes) {
    _=gb.push(gb.json_doc(ctx),"animations",clip)
 }
 
-fn _cascade(dict ctx,dict nodes) {
+fn _cascade(dict ctx,dict nodes,f64 floor_offset) {
    ;; Compute the contact wave backwards from the leading tile.
    ;; h sin(theta - phi) + thickness = pitch cos(phi).
    def clip={"name":"Dynamics / Slide, rebound and cascade","channels":[],"samplers":[]}
@@ -64,7 +64,7 @@ fn _cascade(dict ctx,dict nodes) {
       _track(ctx,clip,idx,time,"translation",offset,397)
       _track(ctx,clip,idx,time,"rotation",turn,397)
    }
-   _dynamics(ctx,clip)
+   _dynamics(ctx,clip,floor_offset)
    _=gb.push(gb.json_doc(ctx),"animations",clip)
 }
 
@@ -89,9 +89,9 @@ fn _storage(dict ctx,dict nodes) {
    _=gb.push(doc,"animations",{"name":"Morph trace / Dense and sparse","samplers":[{"input":time,"output":output}],"channels":channels})
 }
 
-fn animate(dict ctx,dict nodes) {
+fn animate(dict ctx,dict nodes,f64 floor_offset=0.0) {
    _orbit(ctx,nodes)
-   _cascade(ctx,nodes)
+   _cascade(ctx,nodes,floor_offset)
    _storage(ctx,nodes)
    _uv(ctx,nodes)
 }
@@ -167,9 +167,10 @@ fn _uv(dict ctx,dict nodes) {
    _=gb.push(gb.json_doc(ctx),"animations",clip)
 }
 
-fn _dynamics(dict ctx,dict clip) {
+fn _dynamics(dict ctx,dict clip,f64 floor_offset) {
    ;; Repeatable release for scrubbing without a running physics world.
    ;; The same node poses and coefficients seed the interactive solver.
+   ;; Nodes already include the hall translation; supports share that frame.
    def doc=gb.json_doc(ctx)
    mut list times=[]
    for k in range(145) { times=times.append(float(k)/30.0) }
@@ -190,15 +191,16 @@ fn _dynamics(dict ctx,dict clip) {
          if name=="Range / Slider" {
             def f64 travel=min(3.08,4.905*max(0.0,0.362-0.932*friction)*t*t)
             def f64 pitch=max(0.0,min(1.0,(2.92-travel)/0.42))
-            points=points.extend([x+travel,max(0.39,y-0.388*travel),z])
+            points=points.extend([x+travel,max(floor_offset+0.39,y-0.388*travel),z])
             turn=turn.extend([0,0,-sin(0.18505*pitch),cos(0.18505*pitch)])
          } elif name=="Convex / Contact sphere" {
             def f64 roll=min(0.96,2.7*max(0.0,t-0.39)*max(0.0,t-0.39))
-            def f64 support=max(0.48,0.972-0.71*roll)
+            def f64 support=floor_offset+max(0.48,0.972-0.71*roll)
             points=points.extend([x,max(support,y-4.905*t*t),z-roll])
             turn=turn.extend([-sin(2.5*roll),0,0,cos(2.5*roll)])
          } else {
-            def f64 floor=name=="Concave / Contact sphere" ? 0.565 : 0.92+radius
+            ;; Rebound balls land on their anvils ("rest", the strike face).
+            def f64 floor=floor_offset+(name=="Concave / Contact sphere" ? 0.565 : float(node["extras"].get("rest",0.92))+radius)
             def f64 hit=sqrt((y-floor)/4.905)
             mut f64 h=y-4.905*t*t
             if t>hit {

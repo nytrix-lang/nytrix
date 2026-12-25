@@ -74,6 +74,8 @@ static int runtime_operations(void) {
       ny_native_runtime_operation("rt_memset") != NY_NATIVE_RUNTIME_OP_MEMSET ||
       ny_native_runtime_operation("rt_memset_raw") !=
           NY_NATIVE_RUNTIME_OP_MEMSET ||
+      ny_native_runtime_operation("rt_secure_zero_raw") !=
+          NY_NATIVE_RUNTIME_OP_NONE ||
       ny_native_runtime_operation("rt_memcpy_raw") !=
           NY_NATIVE_RUNTIME_OP_MEMCPY ||
       ny_native_runtime_operation("rt_memcmp_raw") !=

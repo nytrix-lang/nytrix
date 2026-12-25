@@ -321,7 +321,9 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
     if (op == 0x90 && !(rex & 1))
       DIS_SET(m, rep == 0xf3 ? "pause" : "nop");
     else if (op >= 0x90 && op <= 0x97) {
-      /* xchg rAX, r (short form); 41 90 is xchg r8, rax */
+      /*
+       * xchg rAX, r (short form); 41 90 is xchg r8, rax
+       */
       unsigned r = (op & 7) + ((rex & 1) ? 8 : 0);
       DIS_SET(m, "xchg");
       snprintf(args, sizeof(args), "%s, %s", nyr_x64_reg(r, w, rex),
@@ -687,7 +689,9 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
         else
           snprintf(args, sizeof(args), "%s, %s", reg_name, rm_name);
       } else if (op2 == 0xc2 && i < n) {
-        /* cmpps/cmppd/cmpss/cmpsd xmm, xmm/m, imm8 predicate */
+        /*
+         * cmpps/cmppd/cmpss/cmpsd xmm, xmm/m, imm8 predicate
+         */
         unsigned char mr = b[i++];
         reg = ((mr >> 3) & 7) + ((rex & 4) ? 8 : 0);
         char reg_name[16], rm_name[192];
@@ -779,7 +783,9 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
                                  : "psllq");
         snprintf(args, sizeof(args), "%s, %s", reg_name, rm_name);
       } else if (op16 && !rep && i < n && nyr_x64_sse_int_name(op2)) {
-        /* 66 0F packed-integer two-operand family (punpck*, pcmp*, padd*, ...) */
+        /*
+         * 66 0F packed-integer two-operand family (punpck*, pcmp*, padd*, ...)
+         */
         unsigned char mr = b[i++];
         reg = ((mr >> 3) & 7) + ((rex & 4) ? 8 : 0);
         char reg_name[16], rm_name[192];
@@ -790,7 +796,9 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
         DIS_SET(m, nyr_x64_sse_int_name(op2));
         snprintf(args, sizeof(args), "%s, %s", reg_name, rm_name);
       } else if ((op2 == 0x7e && rep == 0xf3) || (op2 == 0xd6 && op16 && !rep)) {
-        /* movq xmm, xmm/m64 (F3 0F 7E) and movq xmm/m64, xmm (66 0F D6) */
+        /*
+         * movq xmm, xmm/m64 (F3 0F 7E) and movq xmm/m64, xmm (66 0F D6)
+         */
         if (i >= n)
           goto unsupported;
         unsigned char mr = b[i++];
@@ -807,7 +815,9 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
           snprintf(args, sizeof(args), "%s, %s", rm_name, reg_name);
       } else if ((op2 == 0x71 || op2 == 0x72 || op2 == 0x73) && op16 && !rep &&
                  i + 2 <= n) {
-        /* 66 0F 71/72/73 /r ib: packed shift by immediate */
+        /*
+         * 66 0F 71/72/73 /r ib: packed shift by immediate
+         */
         unsigned char mr = b[i++];
         unsigned sub = (mr >> 3) & 7;
         const char *nm = NULL;
@@ -1947,7 +1957,7 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
         } else if (op == 0xd2 || op == 0xd3) {
           snprintf(args, sizeof(args), "%s, cl", dst);
         } else {
-          snprintf(args, sizeof(args), "%s, 0x1", dst);
+          snprintf(args, sizeof(args), "%s", dst);
         }
       } else if (op == 0x80 || op == 0x81 || op == 0x83 || op == 0xc6 ||
                  op == 0xc7) {

@@ -112,16 +112,19 @@ fn _sky_prefetch_worker() {
 }
 
 fn _start_sky_prefetch() bool {
-   ;; The first scene needs the EXR sky; decoding it on the main thread was a
-   ;; ~0.8 s frame stall. Start it at startup so it is ready by the first load.
+   ;; Only an explicitly selected image sky needs background decoding.
+   ;; The default atmosphere and generated environments have no image source.
    if skybox_tex_id >= 0 || _batch_dump_enabled() || ui_profile.env_truthy_cached("NY_UI_SKY_PREFETCH_OFF") { return false }
    ;; Runs that never show the sky (environment disabled, mock rendering,
    ;; scripted boot scenes) gain nothing from a second thread; the replay
    ;; probes crashed intermittently with it running beside the boot load.
    if ui_profile.env_truthy_cached("NY_UI_DISABLE_ENV") || ui_profile.env_lower_cached("NY_UI_RENDER_BACKEND") == "mock" ||
    ui_profile.env_trim_cached("NY_UI_BOOT_SCENE").len > 0 { return false }
-   def sky_path = ui_assets.skybox_resolve_source_path("")
-   if sky_path.len > 0 && gfx.texture_hdr_cache_ready(sky_path, true, 1, 10497, 33071) { return false }
+   def source = ui_assets.skybox_source_arg("")
+   if ui_assets.skybox_source_is_off(source) || ui_assets.skybox_source_is_generated(source) ||
+   ui_assets.skybox_source_is_default_asset(source) { return false }
+   def sky_path = ui_assets.skybox_resolve_source_path(source)
+   if sky_path.len == 0 || gfx.texture_hdr_cache_ready(sky_path, true, 1, 10497, 33071) { return false }
    _sky_prefetch_thread = int(thread_spawn(_sky_prefetch_worker))
    _sky_prefetch_thread != 0
 }

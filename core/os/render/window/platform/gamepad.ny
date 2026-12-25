@@ -437,9 +437,12 @@ fn _mapped_state_value(
       return down
    }
    if typ == JOYSTICK_AXIS {
-      def scale = e[_E_SCALE]
-      def offset = e[_E_OFFSET]
-      def value = _get_axis_fast(js, axis_reader, axes_ptr, axis_count, idx) * scale + offset
+      ;; The parsed entry holds scale and offset as boxed integers for
+      ;; whole values; mixing them into float math produced denormal
+      ;; garbage, so every mapped axis read as zero. Convert explicitly.
+      def f64 scale = float(e[_E_SCALE])
+      def f64 offset = float(e[_E_OFFSET])
+      def f64 value = float(_get_axis_fast(js, axis_reader, axes_ptr, axis_count, idx)) * scale + offset
       if axis_mode { return _clamp_axis(value) }
       return _axis_button_pressed(value, scale, offset) ? backend_api.ACTION_PRESS : 0
    }
@@ -449,6 +452,30 @@ fn _mapped_state_value(
       return down ? backend_api.ACTION_PRESS : 0
    }
    0
+}
+
+;; Axis reads stay f64 end to end. Returned through `any`, a raw float came
+;; back as an integer bit pattern (about 2e-316), so every mapped stick
+;; and trigger read zero.
+fn _mapped_axis_value(
+   any e, any js, any axis_reader, any button_reader, any hat_reader,
+   any axes_ptr, any buttons_ptr, any hats_ptr, int axis_count, int button_count, int hat_count
+) f64 {
+   if !e { return 0.0 }
+   def typ = e[_E_TYPE]
+   def idx = e[_E_INDEX]
+   if typ == JOYSTICK_AXIS {
+      def f64 scale = float(e[_E_SCALE])
+      def f64 offset = float(e[_E_OFFSET])
+      return _clamp_axis(float(_get_axis_fast(js, axis_reader, axes_ptr, axis_count, idx)) * scale + offset)
+   }
+   if typ == JOYSTICK_BUTTON {
+      return _get_button_fast(js, button_reader, buttons_ptr, button_count, idx) != 0 ? 1.0 : -1.0
+   }
+   if typ == JOYSTICK_HATBIT {
+      return _hat_bit_set(js, hat_reader, hats_ptr, hat_count, idx) ? 1.0 : -1.0
+   }
+   0.0
 }
 
 fn _mapped_trigger_axis_value(any js, any e, any value) f64 {
@@ -519,30 +546,29 @@ fn get_gamepad_state(any js, any state_ptr) bool {
    def axis_count = int(js.get("axis_count", 0))
    def button_count = int(js.get("button_count", 0))
    def hat_count = int(js.get("hat_count", 0))
-   mut i = 0
-   while i <= GAMEPAD_BUTTON_LAST {
+   ;; Iterate with range: a raw loop counter used as a dict key misses the
+   ;; boxed integer keys the mapping parser stored, which left every
+   ;; mapped button and axis at zero.
+   for i in range(GAMEPAD_BUTTON_LAST + 1) {
       def e = buttons.get(i, 0)
       if e {
          def int pressed = int(_mapped_state_value(
                e, false, js, axis_reader, button_reader, hat_reader,
                axes_ptr, buttons_ptr, hats_ptr, axis_count, button_count, hat_count
             ))
-         store8(state_ptr, pressed, i)
+         store8(state_ptr, pressed, int(i))
       }
-      i += 1
    }
-   i = 0
-   while i <= GAMEPAD_AXIS_LAST {
+   for i in range(GAMEPAD_AXIS_LAST + 1) {
       def e = axes.get(i, 0)
       if e {
-         mut value = _mapped_state_value(
-            e, true, js, axis_reader, button_reader, hat_reader,
+         mut f64 value = _mapped_axis_value(
+            e, js, axis_reader, button_reader, hat_reader,
             axes_ptr, buttons_ptr, hats_ptr, axis_count, button_count, hat_count
          )
          if i == 4 || i == 5 { value = _mapped_trigger_axis_value(js, e, value) }
-         store32_f32(state_ptr, value, _state_axis_offset(i))
+         store32_f32(state_ptr, value, _state_axis_offset(int(i)))
       }
-      i += 1
    }
    true
 }

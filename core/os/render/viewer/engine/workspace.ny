@@ -132,7 +132,7 @@ fn _gui_shell_show(
    {
       "show_editor": _gui_show_editor, "show_gallery": _gui_show_gallery,
       "show_probe": _gui_show_probe, "show_browser": _gui_show_browser,
-      "show_inspector": _gui_show_inspector, "show_profiler": APP_STATS,
+      "show_inspector": _gui_show_inspector, "show_profiler": APP_STATS, "performance_open": APP_STATS,
       "show_workspace": _gui_show_workspace, "show_graph": _gui_show_graph
    }
 }
@@ -219,7 +219,9 @@ fn _gui_apply_layout_state(any st) bool {
    _gui_show_gallery = bool(st.get("show_gallery", _gui_show_gallery))
    _gui_show_probe = bool(st.get("show_probe", _gui_show_probe))
    _gui_show_browser = bool(st.get("show_browser", _gui_show_browser))
-   APP_STATS = bool(st.get("show_profiler", APP_STATS))
+   ;; The performance view opens with the engine and stays as the user left
+   ;; it. Layouts saved under the older key only knew it as closed.
+   APP_STATS = bool(st.get("performance_open", APP_STATS))
    if !APP_STATS { _=perf_hud.set_details(false) }
    _gui_show_workspace = bool(st.get("show_workspace", _gui_show_workspace))
    _gui_show_graph = bool(st.get("show_graph", _gui_show_graph))

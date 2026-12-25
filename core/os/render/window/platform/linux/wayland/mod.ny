@@ -448,7 +448,8 @@ def _WG_DRAG_PRESS_SURFACE = 640
 def _WG_DRAG_PRESS_BUTTON = 648
 def _WG_DRAG_PRESS_SERIAL = 656
 def _WG_DND_READ_DEADLINE = 664
-def _WG_SIZE = 672
+def _WG_ACTIVATION = 672
+def _WG_SIZE = 680
 def _WRS_HANDLE = 0
 def _WRS_WIDTH = 8
 def _WRS_HEIGHT = 16
@@ -692,6 +693,8 @@ mut _xdg_positioner_interface = 0
 mut _xdg_toplevel_interface = 0
 mut _xdg_surface_interface = 0
 mut _xdg_wm_base_interface = 0
+mut _xdg_activation_interface = 0
+mut _xdg_activation_token_interface = 0
 mut _wl_registry_interface_local = 0
 mut _wl_compositor_interface_local = 0
 mut _wl_surface_interface_local = 0
@@ -925,6 +928,24 @@ fn _init_xdg_interfaces() any {
          ["get_xdg_surface", "no", [_xdg_surface_interface, wl_surface_iface]],
          ["pong", "u", 0]],
       [["ping", "u", 0]])
+}
+
+fn _init_activation_interfaces() any {
+   _init_core_interfaces()
+   if _xdg_activation_interface { return 0 }
+   def wl_seat_iface = _interface_symbol("wl_seat_interface")
+   def wl_surface_iface = _interface_symbol("wl_surface_interface")
+   _xdg_activation_token_interface = _create_interface("xdg_activation_token_v1", 1,
+      [["set_serial", "uo", [0, wl_seat_iface]],
+         ["set_app_id", "s", 0],
+         ["set_surface", "o", [wl_surface_iface]],
+         ["commit", "", 0],
+         ["destroy", "", 0]],
+      [["done", "s", 0]])
+   _xdg_activation_interface = _create_interface("xdg_activation_v1", 1,
+      [["destroy", "", 0],
+         ["get_activation_token", "n", [_xdg_activation_token_interface]],
+         ["activate", "so", [0, wl_surface_iface]]])
 }
 
 fn _init_unstable_interfaces() any {
@@ -4335,6 +4356,15 @@ fn _registry_handle_global(ptr data, ptr registry, u32 name, ptr iface_cstr, u32
       _ensure_seat_objects(data)
       return 0
    }
+   if str._str_eq(iface, "xdg_activation_v1") && load64_h(data, _WG_ACTIVATION) == 0 {
+      _init_activation_interfaces()
+      _bind_registry_iface_once(
+         data, registry, iface, "xdg_activation_v1",
+         global_name, global_version, _xdg_activation_interface,
+         _WG_ACTIVATION, -1, 1,
+      )
+      return 0
+   }
    if str._str_eq(iface, "wl_output") {
       def sym = _interface_symbol("wl_output_interface")
       if !sym || global_version < 2 { return 0 }
@@ -4489,6 +4519,7 @@ fn bootstrap_globals(any display) any {
    out = out.set("relative_pointer_manager", load64_h(state, _WG_RELATIVE_POINTER_MANAGER))
    out = out.set("pointer_constraints", load64_h(state, _WG_POINTER_CONSTRAINTS))
    out = out.set("decoration_manager", load64_h(state, _WG_DECORATION_MANAGER))
+   out = out.set("activation", load64_h(state, _WG_ACTIVATION))
    out
 }
 
@@ -4507,6 +4538,7 @@ fn destroy_globals(any globals) bool {
    def sub = globals.get("subcompositor", 0)
    def comp = globals.get("compositor", 0)
    def wm_base = globals.get("wm_base", 0)
+   def activation = state ? load64_h(state, _WG_ACTIVATION) : globals.get("activation", 0)
    def rel_ptr_mgr = globals.get("relative_pointer_manager", 0)
    def ptr_constraints = globals.get("pointer_constraints", 0)
    def registry = globals.get("registry", 0)
@@ -4560,6 +4592,7 @@ fn destroy_globals(any globals) bool {
       if kl { free(kl) }
    }
    if wm_base { destroy_proxy(wm_base) }
+   if activation { destroy_proxy(activation) }
    if rel_ptr_mgr { destroy_proxy(rel_ptr_mgr) }
    if ptr_constraints { destroy_proxy(ptr_constraints) }
    if ddm { destroy_proxy(ddm) }
@@ -5193,9 +5226,59 @@ fn get_window_frame_size(any win) list {
    [0, 0, 0, 0]
 }
 
+fn _activation_token_done(ptr data, ptr token, ptr token_str) any {
+   if !data || !token_str { return 0 }
+   mut i = 0
+   while i < 255 {
+      def c = load8(token_str, i)
+      store8(data, c, i)
+      if c == 0 { break }
+      i += 1
+   }
+   store8(data, 0, i)
+}
+
 fn request_window_attention(any win) bool {
-   "Best-effort attention request; currently a no-op that returns true."
-   true
+   "Asks the compositor to activate the window through xdg_activation_v1."
+   if !win || !is_dict(win) { return false }
+   def globals = win.get("globals", 0)
+   def surface = win.get("handle", 0)
+   if !globals || !surface { return false }
+   def state = globals.get("listener_state", 0)
+   def display = globals.get("handle", globals.get("display", 0))
+   def activation = state ? load64_h(state, _WG_ACTIVATION) : 0
+   if !activation || !display { return false }
+   _init_activation_interfaces()
+   def token = _wl_proxy_marshal_new_id0(activation, 1, _xdg_activation_token_interface)
+   if !token { return false }
+   def token_buf = zalloc(256)
+   def listener = zalloc(8)
+   if !token_buf || !listener {
+      if token_buf { free(token_buf) }
+      if listener { free(listener) }
+      destroy_proxy(token)
+      return false
+   }
+   store64_h(listener, _activation_token_done, 0)
+   wl_proxy_add_listener(token, listener, token_buf)
+   def app_id = to_str(win.get("app_id", "nytrix"))
+   if app_id.len > 0 { _wl_proxy_marshal_str(token, 1, cstr(app_id)) }
+   wl_proxy_marshal_flags_ptr(token, 2, 0, int(get_proxy_version(token)), 0, surface)
+   _wl_proxy_marshal_void(token, 3)
+   wl_display_roundtrip(display)
+   def token_text = str.cstr_to_str(token_buf)
+   mut activated = false
+   if token_text.len > 0 {
+      wl_proxy_marshal_flags_ptr_obj(
+         activation, 2, 0, int(get_proxy_version(activation)), 0, cstr(token_text), surface,
+      )
+      wl_display_flush(display)
+      activated = true
+   }
+   _wl_proxy_marshal_void(token, 4)
+   destroy_proxy(token)
+   free(listener, token_buf)
+   activated
 }
 
 fn get_content_scale(any win) list {
@@ -5262,7 +5345,7 @@ fn get_wayland_monitor(any mon) any {
    assert(other_result.get(1, []).len == 1, "wayland preserves events for other windows")
    assert(get_window_attrib(win, FOCUSED) == 1, "wayland focused attrib")
    assert(get_window_content_scale(win) == [1.5, 1.5] && get_window_opacity(win) == 1.0, "wayland window scale")
-   assert(get_window_frame_size(win) == [0, 0, 0, 0] && request_window_attention(win), "wayland frame fallback")
+   assert(get_window_frame_size(win) == [0, 0, 0, 0] && !request_window_attention(win), "wayland frame fallback")
    def standard_cursor = create_standard_cursor(ARROW_CURSOR)
    def custom_cursor = create_cursor({"pixels": []}, 1, 2)
    assert(standard_cursor.get("shape", 0) == ARROW_CURSOR && custom_cursor.get("xhot", 0) == 1 && custom_cursor.get("yhot", 0) == 2, "wayland cursor records")

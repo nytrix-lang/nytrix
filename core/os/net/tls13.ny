@@ -14,7 +14,7 @@ module core.os.net.tls13(tls13_hash_len, tls13_expand_label, tls13_derive_secret
    tls13_hrr_transcript, tls13_state_accept,
    tls13_client_hello_quic, tls13_parse_server_hello, tls13_parse_encrypted_extensions, tls13_parse_certificate,
    tls13_parse_certificate_verify, tls13_parse_finished, tls13_parse_client_hello, tls13_random_bytes,
-   tls13_client_handshake, tls13_server_handshake, tls13_write_application, tls13_read_application, tls13_close,
+   tls13_client_handshake, tls13_client_handshake_with_crls, tls13_server_handshake, tls13_write_application, tls13_read_application, tls13_close,
    tls13_key_update)
 use core
 use core.os.net.bytes (net_cat, net_put_u16, net_put_u24, net_be16, net_be24, net_quic_varint)
@@ -34,33 +34,11 @@ use core.math.bin (bytes_to_str, str_to_bytes)
 use core.str (find)
 use core.os.net.socket (read_socket_exact, write_socket_all, close_socket, socket_set_timeout_ms, ipv4_parse)
 use core.math.public_key.ecc.montgomery (x25519_clamp, x25519_public_key, x25519_derive_shared)
+use core.math.public_key.ecc.p256 (p256_public_key_sec1, p256_ecdh_shared)
 use core.os.net.x509 (x509_parse_der, x509_verify_chain_with_roots, x509_load_system_roots, _x_pss_key_allows)
+use core.os.net.x509_crl (x509_verify_chain_with_crls)
 use core.os.net.sign (tls13_private_key_sign)
-use core.math.cipher.symmetric.aes (v_ct_eq_bytes, v_zeroize)
-
-#linux {
-   #link "crypto"
-   extern "crypto" {
-      fn _t_ec_key_new(i32 nid) ptr as "EC_KEY_new_by_curve_name"
-      fn _t_ec_key_free(ptr key) as "EC_KEY_free"
-      fn _t_ec_key_generate(ptr key) i32 as "EC_KEY_generate_key"
-      fn _t_ec_key_private(ptr key) ptr as "EC_KEY_get0_private_key"
-      fn _t_ec_key_public(ptr key) ptr as "EC_KEY_get0_public_key"
-      fn _t_ec_key_group(ptr key) ptr as "EC_KEY_get0_group"
-      fn _t_ec_key_set_private(ptr key, ptr scalar) i32 as "EC_KEY_set_private_key"
-      fn _t_ec_point_new(ptr group) ptr as "EC_POINT_new"
-      fn _t_ec_point_free(ptr point) as "EC_POINT_free"
-      fn _t_ec_point_to_oct(ptr group, ptr point, i32 form, ptr out, u64 out_len, ptr ctx) u64 as "EC_POINT_point2oct"
-      fn _t_ec_point_from_oct(ptr group, ptr point, ptr input, u64 input_len, ptr ctx) i32 as "EC_POINT_oct2point"
-      fn _t_ec_point_on_curve(ptr group, ptr point, ptr ctx) i32 as "EC_POINT_is_on_curve"
-      fn _t_ec_point_infinity(ptr group, ptr point) i32 as "EC_POINT_is_at_infinity"
-      fn _t_ecdh_compute(ptr out, u64 out_len, ptr point, ptr key, ptr kdf) i32 as "ECDH_compute_key"
-      fn _t_bn_to_bin_pad(ptr value, ptr out, i32 out_len) i32 as "BN_bn2binpad"
-      fn _t_bn_from_bin(ptr input, i32 input_len, ptr ret) ptr as "BN_bin2bn"
-      fn _t_bn_clear_free(ptr value) as "BN_clear_free"
-      fn _t_bn_set_flags(ptr value, i32 flags) as "BN_set_flags"
-   }
-} #endif
+use core.math.cipher.symmetric.aes (v_ct_eq_bytes)
 
 #windows {
    #link "bcrypt.lib"
@@ -74,10 +52,9 @@ def TLS13_AES_128_GCM_SHA256 = 4865
 def TLS13_AES_256_GCM_SHA384 = 4866
 def TLS13_CHACHA20_POLY1305_SHA256 = 4867
 
-fn _t_secure_x25519_available() bool {
-   "TLS key exchange is enabled only where the provider-backed X25519 path is compiled."
-   #linux { return true }
-   false
+fn _t_tls_p256_backend_available() bool {
+   "Native fixed-workspace P-256 key exchange is available on every target."
+   true
 }
 
 fn tls13_random_bytes(int n) list<int> {
@@ -108,105 +85,29 @@ fn tls13_random_bytes(int n) list<int> {
       mut i=0
       while i<n { out=out.append(load8(buf,i)&255) i+=1 }
    }
-   memset(buf,0,n)
+   rt_secure_zero_raw(buf,n)
    free(buf)
    if failed { return [] }
    out
 }
 
 fn _t_p256_keypair() dict {
-   #linux {
-      "Generate P-256 ephemeral key material through OpenSSL's constant-time EC implementation."
-      def key=_t_ec_key_new(415)
-      def secret=malloc(32)
-      def public_buf=malloc(65)
-      if !key || !secret || !public_buf {
-         if key { _t_ec_key_free(key) }
-         if secret { memset(secret,0,32) free(secret) }
-         if public_buf { memset(public_buf,0,65) free(public_buf) }
-         return {"ok":false}
-      }
-      memset(secret,0,32)
-      memset(public_buf,0,65)
-      mut ok=_t_ec_key_generate(key)==1
-      mut stage=ok?"generated":"generate failed"
-      def group=_t_ec_key_group(key)
-      if ok {
-         ok=group!=0 && _t_ec_point_to_oct(group,_t_ec_key_public(key),4,public_buf,65,0)==65
-         if !ok { stage="public key export failed" }
-      }
-      if ok {
-         ok=_t_bn_to_bin_pad(_t_ec_key_private(key),secret,32)==32
-         if !ok { stage="private key export failed" }
-      }
-      mut private=[]
-      mut public=[]
-      if ok {
-         mut i=0
-         while i<32 { private=private.append(load8(secret,i)&255) i+=1 }
-         i=0
-         while i<65 { public=public.append(load8(public_buf,i)&255) i+=1 }
-      }
-      _t_ec_key_free(key)
-      memset(secret,0,32)
-      memset(public_buf,0,65)
-      free(secret)
-      free(public_buf)
-      if ok && (private.len!=32 || public.len!=65) { ok=false stage="material copy failed" }
-      if !ok { _=_t_wipe(private) return {"ok":false,"private":private,"stage":stage} }
-      return {"ok":true,"private":private,"public":public}
+   "Generate P-256 ephemeral key material from the system CSPRNG."
+   mut attempt=0
+   while attempt<64 {
+      mut private=tls13_random_bytes(32)
+      if private.len!=32 { return {"ok":false,"stage":"random generation failed"} }
+      def public=p256_public_key_sec1(private)
+      if public.len==65 { return {"ok":true,"private":private,"public":public} }
+      _=_t_wipe(private)
+      attempt+=1
    }
-   {"ok":false}
+   {"ok":false,"stage":"scalar rejection limit"}
 }
 
 fn _t_p256_shared(list private, list peer) list<int> {
-   #linux {
-      "Derive P-256 ECDH through OpenSSL and mark the private scalar constant-time."
-      if private.len!=32 || peer.len!=65 || int(peer.get(0,0))!=4 { return [] }
-      def key=_t_ec_key_new(415)
-      def scalar_buf=malloc(32)
-      def peer_buf=malloc(65)
-      def out=malloc(32)
-      if !key || !scalar_buf || !peer_buf || !out {
-         if key { _t_ec_key_free(key) }
-         if scalar_buf { memset(scalar_buf,0,32) free(scalar_buf) }
-         if peer_buf { memset(peer_buf,0,65) free(peer_buf) }
-         if out { memset(out,0,32) free(out) }
-         return []
-      }
-      mut i=0
-      while i<32 { store8(scalar_buf,int(private.get(i,0))&255,i) i+=1 }
-      i=0
-      while i<65 { store8(peer_buf,int(peer.get(i,0))&255,i) i+=1 }
-      memset(out,0,32)
-      def scalar=_t_bn_from_bin(scalar_buf,32,0)
-      def group=_t_ec_key_group(key)
-      def point=group?_t_ec_point_new(group):0
-      mut ok=scalar!=0 && point!=0 && _t_ec_key_set_private(key,scalar)==1
-      if ok {
-         def owned_scalar=_t_ec_key_private(key)
-         if owned_scalar { _t_bn_set_flags(owned_scalar,4) } else { ok=false }
-      }
-      if ok { ok=_t_ec_point_from_oct(group,point,peer_buf,65,0)==1 }
-      if ok { ok=_t_ec_point_infinity(group,point)==0 && _t_ec_point_on_curve(group,point,0)==1 }
-      if ok { ok=_t_ecdh_compute(out,32,point,key,0)==32 }
-      mut shared=[]
-      if ok {
-         i=0
-         while i<32 { shared=shared.append(load8(out,i)&255) i+=1 }
-      }
-      if point { _t_ec_point_free(point) }
-      if scalar { _t_bn_clear_free(scalar) }
-      _t_ec_key_free(key)
-      memset(scalar_buf,0,32)
-      memset(peer_buf,0,65)
-      memset(out,0,32)
-      free(scalar_buf)
-      free(peer_buf)
-      free(out)
-      return shared
-   }
-   []
+   "Derive P-256 ECDH with Ny's fixed-width constant-work scalar multiplier."
+   p256_ecdh_shared(private,peer)
 }
 
 fn tls13_hash_len(int suite) int {
@@ -322,8 +223,8 @@ fn tls13_sign_certificate_verify(str private_key_pem, int scheme, list transcrip
    ;; The transcript hash length is determined by the negotiated cipher suite,
    ;; independently of the CertificateVerify signature scheme.
    if (transcript_hash.len!=32 && transcript_hash.len!=48) ||
-      (scheme!=0x0403 && scheme!=0x0503 && scheme!=0x0603 && scheme!=0x0804 && scheme!=0x0805 && scheme!=0x0806 &&
-       scheme!=0x0807 && scheme!=0x0809 && scheme!=0x080a && scheme!=0x080b) {
+   (scheme!=0x0403 && scheme!=0x0503 && scheme!=0x0603 && scheme!=0x0804 && scheme!=0x0805 && scheme!=0x0806 &&
+      scheme!=0x0807 && scheme!=0x0809 && scheme!=0x080a && scheme!=0x080b) {
       return {"ok":false,"error":"invalid CertificateVerify parameters"}
    }
    def signed=tls13_private_key_sign(private_key_pem,_t_cv_input(transcript_hash),scheme)
@@ -756,12 +657,12 @@ fn tls13_parse_client_hello(list message) dict {
       p+=n
    }
    if !tls13 || key_share.len!=32 ||
-      (!suites.contains(TLS13_AES_128_GCM_SHA256) &&
-       !suites.contains(TLS13_AES_256_GCM_SHA384) &&
-       !suites.contains(TLS13_CHACHA20_POLY1305_SHA256)) ||
-       (!sigalgs.contains(0x0807) && !sigalgs.contains(0x0403) && !sigalgs.contains(0x0503) && !sigalgs.contains(0x0603) &&
-       !sigalgs.contains(0x0804) && !sigalgs.contains(0x0805) && !sigalgs.contains(0x0806) &&
-       !sigalgs.contains(0x0809) && !sigalgs.contains(0x080a) && !sigalgs.contains(0x080b)) {
+   (!suites.contains(TLS13_AES_128_GCM_SHA256) &&
+      !suites.contains(TLS13_AES_256_GCM_SHA384) &&
+      !suites.contains(TLS13_CHACHA20_POLY1305_SHA256)) ||
+   (!sigalgs.contains(0x0807) && !sigalgs.contains(0x0403) && !sigalgs.contains(0x0503) && !sigalgs.contains(0x0603) &&
+      !sigalgs.contains(0x0804) && !sigalgs.contains(0x0805) && !sigalgs.contains(0x0806) &&
+      !sigalgs.contains(0x0809) && !sigalgs.contains(0x080a) && !sigalgs.contains(0x080b)) {
       return {"ok":false,"error":NET_EPROTO,"stage":"required-extension-or-suite-missing","tls13":tls13,"key_share_len":key_share.len,
          "cipher_suites":suites,"signature_algorithms":sigalgs}
    }
@@ -772,6 +673,7 @@ fn tls13_parse_client_hello(list message) dict {
 fn tls13_client_hello(str host, list random, list key_share, list session_id=[], str alpn_preference="h2", int key_share_group=29) list<int> {
    if host.len == 0 || host.len > 253 || random.len != 32 || session_id.len > 32 { return [] }
    if (key_share_group==29 && key_share.len!=32) || (key_share_group==23 && key_share.len!=65) || (key_share_group!=29 && key_share_group!=23) { return [] }
+   if key_share_group==23 && !_t_tls_p256_backend_available() { return [] }
    def sid = session_id
    mut body=[]
    body=net_put_u16(body,0x0303)
@@ -796,12 +698,14 @@ fn tls13_client_hello(str host, list random, list key_share, list session_id=[],
       exts=net_put_u16(exts,sni.len)
       exts=net_cat(exts,sni)
    }
-   ;; supported_groups: X25519 + secp256r1
+   ;; X25519 and the P-256 HRR key exchange are native on every target.
+   mut groups=[]
+   groups=net_put_u16(groups,29)
+   groups=net_put_u16(groups,23)
    exts=net_put_u16(exts,10)
-   exts=net_put_u16(exts,6)
-   exts=net_put_u16(exts,4)
-   exts=net_put_u16(exts,29)
-   exts=net_put_u16(exts,23)
+   exts=net_put_u16(exts,groups.len+2)
+   exts=net_put_u16(exts,groups.len)
+   exts=net_cat(exts,groups)
    ;; signature_algorithms
    exts=net_put_u16(exts,13)
    exts=net_put_u16(exts,22)
@@ -965,7 +869,8 @@ fn tls13_feed_bytes(dict session, list data) dict {
 
 fn _t_wipe(any secret) any {
    if !is_list(secret) { return secret }
-   v_zeroize(secret)
+   rt_secure_zero_raw(secret,secret.len*8)
+   secret
 }
 
 fn _t_wipe_record_keys(dict session) {
@@ -1161,16 +1066,15 @@ fn _t_server_signature_scheme(dict pubkey, list offered) int {
 
 fn tls13_server_handshake(int fd,list cert_chain,str private_key_pem,int scheme=0,
    str alpn_preference="none",int timeout_ms=10000,list suite_preference=[]) dict {
-   "Perform a bounded TLS 1.3 server handshake using X25519 and EVP CertificateVerify signing. Scheme 0 selects from the leaf key and peer offer."
+   "Perform a bounded TLS 1.3 server handshake using X25519 and native or EVP CertificateVerify signing. Scheme 0 selects from the leaf key and peer offer."
    mut session=tls13_new_session()
    session["role"]="server"
    session["stage"]="read_client_hello"
    if fd<0 || timeout_ms<1 || cert_chain.len==0 || cert_chain.len>TLS13_MAX_CERTS ||
-      (scheme!=0 && scheme!=0x0403 && scheme!=0x0503 && scheme!=0x0603 && scheme!=0x0804 && scheme!=0x0805 && scheme!=0x0806 &&
-       scheme!=0x0807 && scheme!=0x0809 && scheme!=0x080a && scheme!=0x080b) {
+   (scheme!=0 && scheme!=0x0403 && scheme!=0x0503 && scheme!=0x0603 && scheme!=0x0804 && scheme!=0x0805 && scheme!=0x0806 &&
+      scheme!=0x0807 && scheme!=0x0809 && scheme!=0x080a && scheme!=0x080b) {
       return _t_handshake_error(fd,session,NET_EINVAL)
    }
-   if !_t_secure_x25519_available() { return _t_handshake_error(fd,session,NET_EUNSUP) }
    if suite_preference.len==0 {
       suite_preference=[TLS13_AES_128_GCM_SHA256,TLS13_CHACHA20_POLY1305_SHA256,TLS13_AES_256_GCM_SHA384]
    }
@@ -1178,7 +1082,7 @@ fn tls13_server_handshake(int fd,list cert_chain,str private_key_pem,int scheme=
    while preference_index<suite_preference.len {
       def candidate=int(suite_preference.get(preference_index,0))
       if candidate!=TLS13_AES_128_GCM_SHA256 && candidate!=TLS13_AES_256_GCM_SHA384 &&
-         candidate!=TLS13_CHACHA20_POLY1305_SHA256 {
+      candidate!=TLS13_CHACHA20_POLY1305_SHA256 {
          return _t_handshake_error(fd,session,NET_EINVAL)
       }
       mut duplicate_index=0
@@ -1207,7 +1111,7 @@ fn tls13_server_handshake(int fd,list cert_chain,str private_key_pem,int scheme=
    if client_hello.len==0 { return _t_handshake_error(fd,session,NET_EPROTO) }
    def ch=tls13_parse_client_hello(client_hello)
    if !ch.get("ok",false) || !ch.get("groups",[]).contains(29) ||
-      (scheme!=0 && !ch.get("signature_algorithms",[]).contains(scheme)) {
+   (scheme!=0 && !ch.get("signature_algorithms",[]).contains(scheme)) {
       return _t_handshake_error(fd,session,NET_EPROTO)
    }
    mut suite=0
@@ -1318,7 +1222,7 @@ fn tls13_server_handshake(int fd,list cert_chain,str private_key_pem,int scheme=
    def fin_hs=tls13_handshake_message(client_finished)
    def fin=tls13_parse_finished(fin_hs.get("body",[]),suite)
    if !fin_hs.get("ok",false) || int(fin_hs.get("type",0))!=20 || !fin.get("ok",false) ||
-      !tls13_verify_finished(suite,session["c_hs_secret"],_t_hash(suite,session["transcript"]),fin.get("verify_data",[])) {
+   !tls13_verify_finished(suite,session["c_hs_secret"],_t_hash(suite,session["transcript"]),fin.get("verify_data",[])) {
       return _t_handshake_error(fd,session,NET_EPROTO)
    }
    session=_t_append_transcript(session,client_finished)
@@ -1364,9 +1268,20 @@ fn _t_normalize_roots(list roots) dict {
 }
 
 fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="h2", int timeout_ms=10000) dict {
-   "Perform a verified TLS 1.3 client handshake on an already-connected TCP socket."
+   _t_client_handshake(fd,host,roots,[],false,alpn_preference,timeout_ms)
+}
+
+;; Additive strict-revocation entry point. The caller supplies parsed CRLs;
+;; every non-anchor certificate must have exactly one fresh issuer-matched CRL.
+fn tls13_client_handshake_with_crls(int fd,str host,list roots,list crls,
+   str alpn_preference="h2",int timeout_ms=10000) dict {
+   _t_client_handshake(fd,host,roots,crls,true,alpn_preference,timeout_ms)
+}
+
+fn _t_client_handshake(int fd,str host,list roots,list crls,bool check_revocation,
+   str alpn_preference,int timeout_ms) dict {
+   "Perform a verified TLS 1.3 client handshake with native X25519 and P-256 HRR on an already-connected TCP socket."
    if fd<0 || host.len==0 { return {"ok":false,"error":NET_EINVAL} }
-   if !_t_secure_x25519_available() { return _t_handshake_error(fd,tls13_new_session(),NET_EUNSUP) }
    def normalized_roots=_t_normalize_roots(roots)
    if !normalized_roots.get("ok",false) { return {"ok":false,"error":int(normalized_roots.get("error",NET_EPROTO))} }
    roots=normalized_roots.get("roots",[])
@@ -1419,6 +1334,7 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
    mut retry_suite=0
    if shv["hrr"] {
       if session["hrr_seen"] || int(shv["group"])!=23 { return _t_handshake_error(fd,session,NET_EPROTO) }
+      if !_t_tls_p256_backend_available() { return _t_handshake_error(fd,session,NET_EUNSUP) }
       _=_t_wipe(priv)
       retry_suite=int(shv["suite"])
       session["hrr_seen"]=true
@@ -1544,7 +1460,9 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
             }
             session["stage"]="verify_chain"
             ;; Empty `roots` selects the cached, indexed system store.
-            def verified=x509_verify_chain_with_roots(chain,roots,host,0,"tls_server")
+            def verified=check_revocation?
+            x509_verify_chain_with_crls(chain,roots,crls,host,0,"tls_server"):
+            x509_verify_chain_with_roots(chain,roots,host,0,"tls_server")
             if !verified["ok"] { return _t_handshake_error(fd,session,int(verified["error"])) }
             got_cert=true
          } elif mt==15 && got_cert && !got_cv {
@@ -1672,7 +1590,7 @@ fn tls13_key_update(int fd, dict session, list message) dict {
    def updates_in=int(session.get("key_updates_in",0))
    def updates_out=int(session.get("key_updates_out",0))
    if updates_in<0 || updates_out<0 || updates_in>=TLS13_MAX_KEY_UPDATES ||
-      (request==1 && updates_out>=TLS13_MAX_KEY_UPDATES) {
+   (request==1 && updates_out>=TLS13_MAX_KEY_UPDATES) {
       return {"ok":false,"error":NET_EPROTO}
    }
    def in_secret_key=server_side?"client_app_secret":"server_app_secret"

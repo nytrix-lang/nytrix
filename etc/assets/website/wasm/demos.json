@@ -53,7 +53,7 @@
     "title": "Pong",
     "area": "UI",
     "mode": "webgl",
-    "source": "etc/labs/demos/pong.ny",
+    "source": "etc/labs/demo/pong.ny",
     "asyncify": true
   }
 ]

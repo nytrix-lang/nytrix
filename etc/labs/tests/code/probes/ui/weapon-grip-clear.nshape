@@ -1,0 +1,54 @@
+shape weapon_grip_clear {
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf grasp]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "GRIP-CLEAR-OK"
+  source ny <<'NY'
+use core
+use core.os.path as path
+use core.math.parse.3d.gltf as gltf
+use core.math.parse.3d.gltf.geometry as geometry
+use core.math.physics.grasp as grasp
+use core.math.physics.bvh as tri
+use core.os.render.viewer.engine.world.grips as grips
+
+;; Solved holds leave no finger bone inside the tool. The Mk18's trigger
+;; finger used to sit in the receiver: the index reach fitted the pad to
+;; the trigger and ignored the mesh (grasp._hand_reach).
+def body=gltf.load_gltf_file(path.resolve_repo_asset("etc/assets/models/Player.glb"))
+def nodes=body["gltf"]["nodes"]
+mut int a= -1
+mut int b= -1
+for i in range(nodes.len) {
+   def str name=to_str(nodes[i].get("name",""))
+   if name=="Hand.R" { a=i }
+   if name=="Hand.L" { b=i }
+}
+assert(a>=0 && b>=0,"rig hands")
+def right=grasp.hand(nodes,a),left=grasp.hand(nodes,b)
+
+def gun=gltf.load_gltf_file(path.resolve_repo_asset("etc/assets/models/Mk18.glb"))
+def s=geometry.soup(gun)
+def ptr tree=geometry.collide(s)
+def g=grasp.trigger_hold(right,left,tree,geometry.bounds(s),false)
+def int r=grasp.clips(right,tree,g["right"]),l=grasp.clips(left,tree,g["left"])
+print("Mk18 clips",r,l)
+assert(r==0 && l==0,"Mk18 hold clear")
+tri.destroy(tree)
+
+def blade=gltf.load_gltf_file(path.resolve_repo_asset("etc/assets/models/Katana.glb"))
+def ks=geometry.soup(blade)
+def ptr kt=geometry.collide(ks)
+def sp=grips.hold_specs("Katana.glb")
+def rs=sp["right"],ls=sp["left"]
+def one=grasp.hold(right,kt,rs[0],rs[1],rs[2],[],[],float(rs[3]))
+def two=grasp.hold(left,kt,ls[0],ls[1],ls[2],one["spheres"],[],float(ls[3]))
+def int kr=grasp.clips(right,kt,one),kl=grasp.clips(left,kt,two)
+print("Katana clips",kr,kl)
+assert(kr==0 && kl==0,"Katana hold clear")
+print("GRIP-CLEAR-OK")
+NY
+}

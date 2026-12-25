@@ -550,7 +550,13 @@ const nyr_runtime_alias_t nyr_runtime_aliases[] = {
     {"args", "rt_args_raw"},
     {"bytes", "rt_bytes_new_raw"},
     {"bytes_get", "rt_bytes_get_raw"},
-    {"bytes_new_raw", "rt_bytes_new"},
+    /*
+     * The raw-length entry: a length built by arithmetic (`n + 1`) reached
+     * the tagged rt_bytes_new unboxed, so an odd length was read as a tagged
+     * integer and the buffer came out half the size (shader cache reads
+     * failed; writes of the full length overran the block).
+     */
+    {"bytes_new_raw", "rt_bytes_new_raw"},
     {"bytes_set", "rt_bytes_set_raw"},
     {"calloc_raw", "rt_calloc_raw_i64"},
     {"canvas", "rt_canvas"},
@@ -682,6 +688,8 @@ const nyr_runtime_alias_t nyr_runtime_aliases[] = {
     {"os", "rt_os_name"},
     {"realloc", "rt_realloc_raw"},
     {"rt_any_div", "rt_any_div"},
+    {"rt_any_le", "rt_any_le"},
+    {"rt_any_lt", "rt_any_lt"},
     {"rt_any_mod", "rt_any_mod"},
     {"rt_any_mul", "rt_any_mul"},
     {"rt_any_sub", "rt_any_sub"},
@@ -827,7 +835,15 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
                     NY_NATIVE_RUNTIME_ABI_TAGGED_ARG(0) |
                         NY_NATIVE_RUNTIME_ABI_TAGGED_ARG(1),
                     NY_NATIVE_VM_CALL_NONE),
+    NY_NATIVE_ENTRY("rt_any_le",
+                    NY_NATIVE_RUNTIME_ABI_TAGGED_ARG(0) |
+                        NY_NATIVE_RUNTIME_ABI_TAGGED_ARG(1),
+                    NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_any_len", NY_NATIVE_RUNTIME_ABI_TAGGED_ARG(0),
+                    NY_NATIVE_VM_CALL_NONE),
+    NY_NATIVE_ENTRY("rt_any_lt",
+                    NY_NATIVE_RUNTIME_ABI_TAGGED_ARG(0) |
+                        NY_NATIVE_RUNTIME_ABI_TAGGED_ARG(1),
                     NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_any_mod",
                     NY_NATIVE_RUNTIME_ABI_TAGGED_ARG(0) |
@@ -1390,6 +1406,10 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
                        rt_complex_real),
     NY_NATIVE_ENTRY("rt_contains_raw", NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
                     NY_NATIVE_VM_CALL_NONE),
+    NY_NATIVE_ENTRY_FN("rt_contains_raw_int_key",
+                       NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
+                       NY_NATIVE_VM_I64_BINARY_TO_I64, i64_binary_i64,
+                       rt_contains_raw_int_key),
     NY_NATIVE_ENTRY_FN("rt_contains_tagged_key",
                        NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
                        NY_NATIVE_VM_I64_BINARY_TO_I64, i64_binary_i64,
@@ -1473,10 +1493,13 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
                         NY_NATIVE_RUNTIME_ABI_TAGGED_ARG(2) |
                         NY_NATIVE_RUNTIME_ABI_RESULT_TAGGED_VALUE,
                     NY_NATIVE_VM_CALL_NONE),
-    NY_NATIVE_ENTRY("rt_dict_has_raw", NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
+    NY_NATIVE_ENTRY("rt_dict_has_raw",
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
                     NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_dict_has_str_raw",
-                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
                     NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_dict_items_raw",
                     NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
@@ -1669,6 +1692,15 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
                        NY_NATIVE_VM_F64_BINARY_TO_F64, f64_binary_f64,
                        rt_fmod_f64),
     {"rt_free", 0, NY_NATIVE_VM_CALL_NONE, {0}},
+    NY_NATIVE_ENTRY("rt_free_local",
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
+                    NY_NATIVE_VM_CALL_NONE),
+    NY_NATIVE_ENTRY("rt_free_local_str",
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
+                    NY_NATIVE_VM_CALL_NONE),
+    NY_NATIVE_ENTRY("rt_free_local_if_ne",
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
+                    NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_free_raw", NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
                     NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_free_temp", NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
@@ -1717,6 +1749,13 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
     {"rt_init_str", 0, NY_NATIVE_VM_CALL_NONE, {0}},
     NY_NATIVE_ENTRY("rt_init_str_raw", NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
                     NY_NATIVE_VM_CALL_NONE),
+    NY_NATIVE_ENTRY_FN("rt_int_value",
+                       NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
+                           NY_NATIVE_RUNTIME_ABI_VALUE_CONVERSION |
+                           NY_NATIVE_RUNTIME_ABI_TAGGED_ARG(0) |
+                           NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
+                       NY_NATIVE_VM_I64_UNARY_TO_I64, i64_unary_i64,
+                       rt_int_value),
     NY_NATIVE_ENTRY("rt_is_dir",
                     NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
                         NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
@@ -1938,6 +1977,9 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
                     NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
                         NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
                     NY_NATIVE_VM_CALL_NONE),
+    NY_NATIVE_ENTRY("rt_secure_zero_raw",
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
+                    NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY_FN(
         "rt_sequence_len_raw", NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
         NY_NATIVE_VM_I64_UNARY_TO_I64, i64_unary_i64, rt_sequence_len_raw),
@@ -1947,7 +1989,8 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
                        NY_NATIVE_VM_I64_BINARY_TO_I64, i64_binary_i64,
                        rt_set_add_raw),
     NY_NATIVE_ENTRY_FN("rt_set_contains_raw",
-                       NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
+                       NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
+                           NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
                        NY_NATIVE_VM_I64_BINARY_TO_I64, i64_binary_i64,
                        rt_set_contains_raw),
     NY_NATIVE_ENTRY_FN("rt_set_from_sequence",
@@ -2719,7 +2762,11 @@ const ny_native_runtime_arg_abi_decl_t ny_native_runtime_arg_abi_decls[] = {
      NYIR_ARG_CONTRACT_BORROWS | (NYIR_ARG_CONTRACT_BORROWS << 2)},
     {"rt_any_eq", 0, 0, 0, 0, 0, 0,
      NYIR_ARG_CONTRACT_BORROWS | (NYIR_ARG_CONTRACT_BORROWS << 2)},
+    {"rt_any_le", 0, 0, 0, 0, 0, 0,
+     NYIR_ARG_CONTRACT_BORROWS | (NYIR_ARG_CONTRACT_BORROWS << 2)},
     {"rt_any_len", 0, 0, 0, 0, 0, 0, NYIR_ARG_CONTRACT_BORROWS},
+    {"rt_any_lt", 0, 0, 0, 0, 0, 0,
+     NYIR_ARG_CONTRACT_BORROWS | (NYIR_ARG_CONTRACT_BORROWS << 2)},
     {"rt_any_mod", 0, 0, 0, 0, 0, 0,
      NYIR_ARG_CONTRACT_BORROWS | (NYIR_ARG_CONTRACT_BORROWS << 2)},
     {"rt_any_mul", 0, 0, 0, 0, 0, 0,
@@ -2831,6 +2878,8 @@ const ny_native_runtime_arg_abi_decl_t ny_native_runtime_arg_abi_decls[] = {
     {"rt_complex_real", 0, 0, 0, 0, 0, 0, NYIR_ARG_CONTRACT_BORROWS},
     {"rt_contains_raw", 0, 0, 0, 0, 0, 0,
      NYIR_ARG_CONTRACT_BORROWS | (NYIR_ARG_CONTRACT_BORROWS << 2)},
+    {"rt_contains_raw_int_key", 0, 0, 0, 0, 0, 0,
+     NYIR_ARG_CONTRACT_BORROWS | (NYIR_ARG_CONTRACT_BORROWS << 2)},
     {"rt_contains_tagged_key", 0, 0, 0, 0, 0, 0,
      NYIR_ARG_CONTRACT_BORROWS | (NYIR_ARG_CONTRACT_BORROWS << 2)},
     {"rt_copy_mem", 0, 0, 0, 0, 0, 0,
@@ -2915,6 +2964,12 @@ const ny_native_runtime_arg_abi_decl_t ny_native_runtime_arg_abi_decls[] = {
     {"rt_file_exists_raw", 0, 0, 0, (uint16_t)(1u << 0), 0, 0,
      NYIR_ARG_CONTRACT_BORROWS},
     {"rt_free", 0, 0, 0, (uint16_t)(1u << 0), 0, 0, NYIR_ARG_CONTRACT_CONSUMES},
+    {"rt_free_local", 0, 0, 0, (uint16_t)(1u << 0), 0, 0,
+     NYIR_ARG_CONTRACT_CONSUMES},
+    {"rt_free_local_str", 0, 0, 0, (uint16_t)(1u << 0), 0, 0,
+     NYIR_ARG_CONTRACT_CONSUMES},
+    {"rt_free_local_if_ne", 0, 0, 0, (uint16_t)(1u << 0), 0, 0,
+     NYIR_ARG_CONTRACT_CONSUMES},
     {"rt_free_raw", 0, 0, 0, (uint16_t)(1u << 0), 0, 0,
      NYIR_ARG_CONTRACT_CONSUMES},
     {"rt_free_temp", 0, 0, 0, (uint16_t)(1u << 0), 0, 0,
@@ -2930,6 +2985,7 @@ const ny_native_runtime_arg_abi_decl_t ny_native_runtime_arg_abi_decls[] = {
     {"rt_init_str", 0, 0, 0, (uint16_t)(1u << 0), 0, 0,
      NYIR_ARG_CONTRACT_RETURNS_BORROW},
     {"rt_init_str_raw", 0, 0, 0, 0, 0, 0, NYIR_ARG_CONTRACT_RETURNS_BORROW},
+    {"rt_int_value", 0, 0, 0, 0, 0, 0, NYIR_ARG_CONTRACT_BORROWS},
     {"rt_kqueue_close", 0, 0, 0, 0, 0, 0, NYIR_ARG_CONTRACT_CONSUMES},
     {"rt_len_strict", 0, 0, 0, 0, 0, 0, NYIR_ARG_CONTRACT_BORROWS},
     {"rt_list_set_len_raw", 0, 0, 0, 0, 0, 0, NYIR_ARG_CONTRACT_RETURNS_BORROW},
@@ -3014,6 +3070,8 @@ const ny_native_runtime_arg_abi_decl_t ny_native_runtime_arg_abi_decls[] = {
     {"rt_result_unwrap_raw", 0, 0, 0, 0, 0, 0, NYIR_ARG_CONTRACT_BORROWS},
     {"rt_retain_owned", 0, 0, 0, (uint16_t)(1u << 0), 0, 0,
      NYIR_ARG_CONTRACT_BORROWS},
+    {"rt_secure_zero_raw", 0, 0, 0, 0, 0, 0,
+     NYIR_ARG_CONTRACT_RETURNS_BORROW},
     {"rt_sequence_len_raw", 0, 0, 0, 0, 0, 0, NYIR_ARG_CONTRACT_BORROWS},
     {"rt_set_add_raw", 0, 0, 0, 0, 0, 0,
      NYIR_ARG_CONTRACT_RETURNS_BORROW | (NYIR_ARG_CONTRACT_BORROWS << 2)},
@@ -3398,6 +3456,7 @@ typedef struct {
   bool sb_candidate; /* unobserved mutable local initialized from a literal */
   int sb_slot;       /* slot holding the native builder handle, or -1 */
   bool is_any;       /* any-typed: runtime tag dispatch required, not raw i64 */
+  bool holds_tagged; /* the last store left a tagged word in an any slot */
   bool is_bigint;    /* bigint handle, not a raw integer payload */
   bool is_dict;      /* dictionary handle used by string/integer indexing */
   bool is_capture;   /* value lives in a lambda environment slot */
@@ -3768,6 +3827,7 @@ typedef enum {
   NYR_FACT_LIST_LEN = 3,
   NYR_FACT_DYN_STR_LEN = 4,
   NYR_FACT_DYN_TAG = 5,
+  NYR_FACT_RAW_INT_BUFFER = 6,
 } nyr_fact_kind_t;
 
 typedef struct {
@@ -7458,10 +7518,16 @@ static bool nyr_expr_is_dyn_list_core(nyr_builder_impl_t *b, const expr_t *e) {
        * integer literals (for example SHA-256's [a..h] state vector) stay on
        * the elem-8 scalar-list ABI instead of acquiring an unreachable
        * descriptor fallback on every index.
+       * Bool literals are interned with NY_TBUF_TAG_BOOL in 24-byte
+       * descriptor slots (see the constant-list emitter), so a literal that
+       * holds one is a descriptor list, not an elem-8 scalar list.
        */
+      if (scalar && scalar->kind == NY_E_LITERAL &&
+          (scalar->as.literal.kind == NY_LIT_BOOL ||
+           scalar->tok.kind == NY_T_NIL))
+        return true;
       bool raw_i64 = scalar && scalar->kind == NY_E_LITERAL &&
-                     (scalar->as.literal.kind == NY_LIT_INT ||
-                      scalar->as.literal.kind == NY_LIT_BOOL);
+                     scalar->as.literal.kind == NY_LIT_INT;
       raw_i64 = raw_i64 || (el && el->semantic.resolved &&
                             el->semantic.rep == NY_SEM_REP_RAW_INT);
       if (!raw_i64 && el && el->kind == NY_E_IDENT && el->as.ident.name) {
@@ -7921,7 +7987,8 @@ static bool nyr_is_boxed_bool_value(const nyr_builder_impl_t *b, int value) {
 static bool nyr_value_is_any_decoded(const nyr_builder_impl_t *b, int value) {
   const nyr_inst_t *def = NULL;
   return nyr_def_of(b, value, &def) && def->op == NYIR_CALL && def->symbol &&
-         strcmp(def->symbol, "rt_any_to_i64") == 0;
+         (strcmp(def->symbol, "rt_any_to_i64") == 0 ||
+          strcmp(def->symbol, "rt_int_value") == 0);
 }
 
 static bool nyr_value_is_dynamic(const nyr_builder_impl_t *b, int value) {
@@ -8667,7 +8734,15 @@ static int nyr_emit_runtime_call(nyr_builder_impl_t *b, const char *symbol,
   /*
    * Select a tagged-key bridge from the producer class, never from the
    * value's low bit. Raw integers 1, 3, 5 must remain distinct keys.
+   *
+   * A raw integer key on a receiver of unknown type: dictionaries hold
+   * integer keys tagged, so let the runtime tag it for them (see
+   * rt_contains_raw_int_key). NYTRIX_NO_CONTAINS_RAW_INT_KEY=1 disables this.
    */
+  if (argc == 2 && b_arg >= 0 && strcmp(symbol, "rt_contains_raw") == 0 &&
+      nyr_value_scalar_class(b, b_arg) == NYIR_SCALAR_I64_RAW &&
+      !getenv("NYTRIX_NO_CONTAINS_RAW_INT_KEY"))
+    symbol = "rt_contains_raw_int_key";
   if (argc == 2 && b_arg >= 0 &&
       nyr_value_scalar_class(b, b_arg) == NYIR_SCALAR_I64_TAGGED) {
     if (strcmp(symbol, "rt_contains_raw") == 0) {
@@ -8700,14 +8775,54 @@ static int nyr_emit_runtime_call(nyr_builder_impl_t *b, const char *symbol,
    * would decode as a different integer and miss; box it here, where the
    * physical class is known, whatever the AST said about the key.
    */
-  if ((strcmp(symbol, "rt_value_get_tagged") == 0 ||
-       strcmp(symbol, "rt_dict_has_raw") == 0) &&
-      argc >= 2 && b_arg >= 0 &&
-      nyr_value_scalar_class(b, b_arg) == NYIR_SCALAR_I64_RAW) {
-    b_arg = nyr_emit_runtime_call(b, "rt_box_i64", b_arg, -1, -1, 1,
-                                  NYIR_SCALAR_I64_TAGGED);
-    if (b_arg < 0)
-      return -1;
+  bool dict_key_arg =
+      strcmp(symbol, "rt_value_get_tagged") == 0 ||
+      strcmp(symbol, "rt_dict_has_raw") == 0 ||
+      strcmp(symbol, "rt_dict_get_raw") == 0 ||
+      strcmp(symbol, "rt_dict_delete_raw") == 0 ||
+      strcmp(symbol, "rt_native_dict_set_nir_i64") == 0;
+  if (dict_key_arg && argc >= 2 && b_arg >= 0) {
+    nyr_scalar_class_t key_class = nyr_value_scalar_class(b, b_arg);
+    if (key_class == NYIR_SCALAR_F32 || key_class == NYIR_SCALAR_F64) {
+      if (key_class == NYIR_SCALAR_F32) {
+        b_arg = nyr_emit_f32_to_f64(b, b_arg);
+        if (b_arg < 0)
+          return -1;
+      }
+      int bits = nyr_emit_runtime_call(b, "rt_f64_bits", b_arg, -1, -1, 1,
+                                       NYIR_SCALAR_I64_RAW);
+      b_arg = bits < 0 ? -1
+                       : nyr_emit_runtime_call(b, "rt_flt_box_val", bits, -1,
+                                               -1, 1, NYIR_SCALAR_I64_TAGGED);
+      if (b_arg < 0)
+        return -1;
+    } else if (key_class == NYIR_SCALAR_I64_RAW) {
+      b_arg = nyr_emit_runtime_call(b, "rt_box_i64", b_arg, -1, -1, 1,
+                                    NYIR_SCALAR_I64_TAGGED);
+      if (b_arg < 0)
+        return -1;
+    }
+  }
+  if ((strcmp(symbol, "rt_set_add_raw") == 0 ||
+       strcmp(symbol, "rt_set_remove_raw") == 0 ||
+       strcmp(symbol, "rt_set_contains_raw") == 0) &&
+      argc >= 2 && b_arg >= 0) {
+    nyr_scalar_class_t set_key_class = nyr_value_scalar_class(b, b_arg);
+    if (set_key_class == NYIR_SCALAR_F32 ||
+        set_key_class == NYIR_SCALAR_F64) {
+      if (set_key_class == NYIR_SCALAR_F32) {
+        b_arg = nyr_emit_f32_to_f64(b, b_arg);
+        if (b_arg < 0)
+          return -1;
+      }
+      int bits = nyr_emit_runtime_call(b, "rt_f64_bits", b_arg, -1, -1, 1,
+                                       NYIR_SCALAR_I64_RAW);
+      b_arg = bits < 0 ? -1
+                       : nyr_emit_runtime_call(b, "rt_flt_box_val", bits, -1,
+                                               -1, 1, NYIR_SCALAR_I64_TAGGED);
+      if (b_arg < 0)
+        return -1;
+    }
   }
   if ((strcmp(symbol, "rt_native_dict_set_nir_i64") == 0 ||
        strcmp(symbol, "rt_native_dict_set_str_compact") == 0) &&
@@ -10986,8 +11101,7 @@ static bool nyr_expr_is_cstr_impl(nyr_builder_impl_t *b, const expr_t *e) {
    * in native lowering.  Consult the resolved target before the generic
    * semantic fallback so a local initialized from `"x".upper()` is printed
    * through the string path instead of as an integer address.
-   */
-  /*
+   *
    * A sequence `get(index, "default")` yields the raw C string; the attached
    * `any.get` declaration below returns `any` and must not hide that.
    */
@@ -12044,7 +12158,8 @@ static bool nyr_expr_is_any_core(nyr_builder_impl_t *b, const expr_t *e) {
     return true;
   if (e->kind == NY_E_INDEX && e->as.index.target &&
       !nyr_expr_is_any(b, e->as.index.target) &&
-      (nyr_expr_is_list(b, e->as.index.target) ||
+      ((nyr_expr_is_list(b, e->as.index.target) &&
+        !nyr_expr_is_dyn_list(b, e->as.index.target)) ||
        nyr_expr_is_range(b, e->as.index.target) ||
        nyr_expr_is_bytes(b, e->as.index.target)))
     return false;
@@ -12734,8 +12849,16 @@ static bool nyr_expr_is_raw_dynamic_read(nyr_builder_impl_t *b,
           return false;
         if (target_local && target_local->is_dict)
           return false;
-        if (target_local && target_local->is_list)
+        if (target_local && target_local->is_list) {
+          /* An unparameterized list captures dynamic sequence reads on the
+           * canonical tagged accessor; only a concrete scalar element type
+           * proves a raw slot load. */
+          if (!target_local->type_name || !*target_local->type_name)
+            return false;
+          if (ny_native_type_name_is_dyn_list(target_local->type_name))
+            return false;
           return true;
+        }
       }
       /*
        * Dynamic sequence receivers return canonical any values.  Only a
@@ -13903,19 +14026,6 @@ ny_native_fn_cache_find_unique_leaf(ny_native_fn_index_t *index,
   return multiple ? NULL : unique;
 }
 
-static const stmt_t *ny_native_fn_cache_lookup(ny_native_fn_index_t *index,
-                                               const char *name) {
-  if (!index || !name || !index->fn_exact_next)
-    return NULL;
-  const stmt_t *exact = ny_native_fn_cache_lookup_exact_in_index(index, name);
-  if (exact)
-    return exact;
-  bool ambiguous = false;
-  const stmt_t *leaf =
-      ny_native_fn_cache_find_unique_leaf(index, name, &ambiguous);
-  return ambiguous ? NULL : leaf;
-}
-
 static void ny_native_fn_cache_add(ny_native_fn_index_t *index, const stmt_t *s,
                                    const char *module) {
   if (!index || !s || s->kind != NY_S_FUNC || !s->as.fn.name)
@@ -14781,7 +14891,9 @@ static bool nyr_pkg_surface_collect_module_fns(ny_native_fn_index_t *index,
                                               opt, depth + 1))
         return false;
   } else if (s->kind == NY_S_IF) {
-    /* Only the branch selected for this target exports its functions. */
+    /*
+     * Only the branch selected for this target exports its functions.
+     */
     bool selected = false;
     if (s->as.iff.test && nyr_target_eval_bool(opt, s->as.iff.test, &selected))
       return nyr_pkg_surface_collect_module_fns(
@@ -15053,7 +15165,9 @@ static bool ny_native_any_fn_match_top_indices(ny_native_fn_index_t *index,
       return false;
     out[len++] = top;
   }
-  /* Insertion sort ascending so first-match order equals 0..prog->body.len. */
+  /*
+   * Insertion sort ascending so first-match order equals 0..prog->body.len.
+   */
   for (size_t a = 1; a < len; ++a) {
     uint32_t key = out[a];
     size_t b = a;
@@ -15651,8 +15765,10 @@ static const stmt_t *nyr_find_user_function_in_stmt(const stmt_t *s,
     return NULL;
   }
   if (s->kind == NY_S_IF) {
-    /* Platform guards select one branch for this target; an inactive
-     * `#else` stub must never be found as the callee of the active extern. */
+    /*
+     * Platform guards select one branch for this target; an inactive
+     * `#else` stub must never be found as the callee of the active extern.
+     */
     bool selected = false;
     if (s->as.iff.test && opt &&
         nyr_target_eval_bool(opt, s->as.iff.test, &selected)) {
@@ -16594,8 +16710,16 @@ nyr_find_top_level_value_uncached(const nyr_builder_impl_t *b,
       if (!found)
         continue;
       /*
-       * Imported modules can contain same-named #main/self-test bindings.
-       * Prefer the declaration from the source currently being lowering so
+       * Self-test globals belong to their own source, even when no local
+       * declaration matches. They must never become another module's
+       * fallback for an unresolved identifier.
+       */
+      if (owner->tlv_ents[it].main_body &&
+          !nyr_same_source_file(b->source_file, found->tok.filename))
+        continue;
+      /*
+       * Imported modules can contain same-named top-level bindings.
+       * Prefer the declaration from the source currently being lowered so
        * a user binding cannot resolve to a same-named stdlib def.  The
        * chain is in program pre-order, matching the previous root walk.
        * NOTE: selecting the LAST same-file binding instead (for top-level
@@ -16620,7 +16744,10 @@ nyr_find_top_level_value_uncached(const nyr_builder_impl_t *b,
       qh %= NY_TLV_BUCKETS;
       for (int32_t it = owner->tlv_head ? owner->tlv_head[qh] : -1; it >= 0;
            it = owner->tlv_ents[it].next) {
-        if (strcmp(owner->tlv_ents[it].name, qualified) == 0)
+        if (strcmp(owner->tlv_ents[it].name, qualified) == 0 &&
+            (!owner->tlv_ents[it].main_body ||
+             nyr_same_source_file(b->source_file,
+                                  owner->tlv_ents[it].val->tok.filename)))
           return owner->tlv_ents[it].val;
       }
     }
@@ -17411,6 +17538,27 @@ static bool nyr_same_source_file(const char *a, const char *b) {
   }
   const char *tail = b + (blen - alen);
   return tail[-1] == '/' && tail[0] == a[0] && strcmp(tail, a) == 0;
+}
+
+/*
+ * Entry guards need file identity: a bare input such as mod.ny must not
+ * select every imported module with that basename. Keep the permissive
+ * source spelling rules above for symbol/import lookup only.
+ */
+static bool nyr_same_entry_source_file(const char *file, const char *entry) {
+  if (!file || !entry || !*file || !*entry)
+    return false;
+  if (file == entry || strcmp(file, entry) == 0)
+    return true;
+  char canonical_file[PATH_MAX], canonical_entry[PATH_MAX];
+  if (!ny_realpath(file, canonical_file) ||
+      !ny_realpath(entry, canonical_entry))
+    return false;
+#ifdef _WIN32
+  return _stricmp(canonical_file, canonical_entry) == 0;
+#else
+  return strcmp(canonical_file, canonical_entry) == 0;
+#endif
 }
 
 /*
@@ -18504,9 +18652,13 @@ static const expr_t *
 nyr_find_imported_module_member_rec(const nyr_builder_impl_t *b,
                                     const stmt_t *mod, const char *member,
                                     unsigned depth, const stmt_t **visited,
-                                    size_t *visited_len, size_t visited_cap) {
-  if (!b || !b->prog || !mod || !member || depth > 64)
+                                    size_t *visited_len, size_t visited_cap,
+                                    bool *hit_cycle_or_limit) {
+  if (!b || !b->prog || !mod || !member || depth > 64) {
+    if (hit_cycle_or_limit && depth > 64)
+      *hit_cycle_or_limit = true;
     return NULL;
+  }
   const ny_stmt_list *body = NULL;
   if (mod->kind == NY_S_MODULE)
     body = &mod->as.module.body;
@@ -18515,18 +18667,62 @@ nyr_find_imported_module_member_rec(const nyr_builder_impl_t *b,
   if (!body || body->len == 0)
     return NULL;
   for (size_t v = 0; v < *visited_len; ++v)
-    if (visited[v] == mod)
+    if (visited[v] == mod) {
+      if (hit_cycle_or_limit)
+        *hit_cycle_or_limit = true;
       return NULL;
+    }
   if (*visited_len < visited_cap)
     visited[(*visited_len)++] = mod;
-  else
+  else {
+    if (hit_cycle_or_limit)
+      *hit_cycle_or_limit = true;
     return NULL; /* Explicit bound: refuse to search past the visited cap. */
+  }
+  ny_native_fn_index_t *index = ny_native_fn_index_for(b);
+  static int transitive_cache_disabled = -1;
+  if (transitive_cache_disabled < 0)
+    transitive_cache_disabled =
+        ny_env_enabled("NYTRIX_NO_TRANSITIVE_MEMBER_CACHE") ? 1 : 0;
+  bool cache_here = !transitive_cache_disabled && depth > 0 && index &&
+                    b->prog && index->functions.prog == b->prog;
+  size_t cache_slot = 0;
+  uint32_t cache_hash = 0;
+  if (cache_here) {
+    if (!index->imported_members)
+      index->imported_members =
+          calloc(NY_MODULE_MEMBER_CACHE_SIZE, sizeof(*index->imported_members));
+    if (index->imported_members) {
+      cache_hash = ny_module_member_cache_hash(mod, member);
+      size_t base = ny_module_member_cache_set(cache_hash);
+      cache_slot = base + ((cache_hash >> 12) & (NY_MODULE_MEMBER_CACHE_WAYS - 1u));
+      size_t stale_slot = SIZE_MAX;
+      for (size_t way = 0; way < NY_MODULE_MEMBER_CACHE_WAYS; ++way) {
+        size_t candidate = base + way;
+        ny_native_imported_member_entry_t *entry =
+            &index->imported_members[candidate];
+        if (entry->resolved &&
+            entry->generation == index->module_member_generation &&
+            entry->module == mod && entry->hash == cache_hash && entry->member &&
+            (entry->member == member || strcmp(entry->member, member) == 0))
+          return entry->result;
+        if (stale_slot == SIZE_MAX &&
+            (!entry->resolved ||
+             entry->generation != index->module_member_generation))
+          stale_slot = candidate;
+      }
+      if (stale_slot != SIZE_MAX)
+        cache_slot = stale_slot;
+    } else {
+      cache_here = false;
+    }
+  }
+  bool sub_cycle = false;
   body = nyr_module_use_declarations(b, mod, body);
   if (!body || body->len == 0)
     return NULL;
   const char member0 = member[0];
   const size_t member_len = strlen(member);
-  ny_native_fn_index_t *index = ny_native_fn_index_for(b);
   bool index_loaded = true;
   bool use_mod_index = index && index->modules.prog == b->prog;
   const char *last_imported_name = NULL;
@@ -18574,8 +18770,18 @@ nyr_find_imported_module_member_rec(const nyr_builder_impl_t *b,
     if (imported_mod) {
       const expr_t *direct =
           nyr_find_module_member_in(b, imported_mod, target_member, 0);
-      if (direct)
+      if (direct) {
+        if (cache_here && index->imported_members)
+          index->imported_members[cache_slot] =
+              (ny_native_imported_member_entry_t){
+                  .module = mod,
+                  .member = ny_intern_get(ny_intern_cstr(member)),
+                  .result = direct,
+                  .hash = cache_hash,
+                  .generation = index->module_member_generation,
+                  .resolved = true};
         return direct;
+      }
     }
     char qualified[1024];
     size_t mod_len = strlen(imported_name);
@@ -18587,8 +18793,18 @@ nyr_find_imported_module_member_rec(const nyr_builder_impl_t *b,
       qualified[mod_len] = '.';
       memcpy(qualified + mod_len + 1, target_member, target_len + 1);
       const expr_t *v = nyr_find_qualified_value_direct(b, qualified);
-      if (v)
+      if (v) {
+        if (cache_here && index->imported_members)
+          index->imported_members[cache_slot] =
+              (ny_native_imported_member_entry_t){
+                  .module = mod,
+                  .member = ny_intern_get(ny_intern_cstr(member)),
+                  .result = v,
+                  .hash = cache_hash,
+                  .generation = index->module_member_generation,
+                  .resolved = true};
         return v;
+      }
     }
     /*
      * Transitive: the imported module itself re-exports the constant.
@@ -18609,12 +18825,34 @@ nyr_find_imported_module_member_rec(const nyr_builder_impl_t *b,
       if (imported && imported != mod) {
         const expr_t *value = nyr_find_imported_module_member_rec(
             b, imported, target_member, depth + 1, visited, visited_len,
-            visited_cap);
-        if (value)
+            visited_cap, &sub_cycle);
+        if (value) {
+          if (cache_here && index->imported_members)
+            index->imported_members[cache_slot] =
+                (ny_native_imported_member_entry_t){
+                    .module = mod,
+                    .member = ny_intern_get(ny_intern_cstr(member)),
+                    .result = value,
+                    .hash = cache_hash,
+                    .generation = index->module_member_generation,
+                    .resolved = true};
           return value;
+        }
       }
+    } else if (hit_cycle_or_limit) {
+      sub_cycle = true;
     }
   }
+  if (sub_cycle && hit_cycle_or_limit)
+    *hit_cycle_or_limit = true;
+  if (cache_here && !sub_cycle && index->imported_members)
+    index->imported_members[cache_slot] = (ny_native_imported_member_entry_t){
+        .module = mod,
+        .member = ny_intern_get(ny_intern_cstr(member)),
+        .result = NULL,
+        .hash = cache_hash,
+        .generation = index->module_member_generation,
+        .resolved = true};
   return NULL;
 }
 
@@ -18660,9 +18898,10 @@ nyr_find_imported_module_member(const nyr_builder_impl_t *b, const stmt_t *mod,
   }
   const stmt_t *visited[256];
   size_t visited_len = 0;
+  bool hit_cycle = false;
   const expr_t *result = nyr_find_imported_module_member_rec(
-      b, mod, member, depth, visited, &visited_len, 256);
-  if (cacheable && index->imported_members)
+      b, mod, member, depth, visited, &visited_len, 256, &hit_cycle);
+  if (cacheable && (result || !hit_cycle) && index->imported_members)
     index->imported_members[slot] = (ny_native_imported_member_entry_t){
         .module = mod,
         /*
@@ -19255,6 +19494,11 @@ static const expr_t *nyr_resolve_member_expr(const nyr_builder_impl_t *b,
   if (!cur || cur->kind != NY_E_IDENT || !cur->as.ident.name || npath == 0)
     return NULL;
   const char *root = cur->as.ident.name;
+  /*
+   * A local receiver is a value/property access, never a module constant.
+   */
+  if (nyr_find_local((nyr_builder_t *)b, root))
+    return NULL;
 
   /*
    * Build the module path: the root resolved through its use alias, then the
@@ -19276,9 +19520,11 @@ static const expr_t *nyr_resolve_member_expr(const nyr_builder_impl_t *b,
   }
 
   ny_native_fn_index_t *mod_index = ny_native_fn_index_for(b);
+  bool module_found = false;
   if (mod_index && mod_index->modules.prog == b->prog) {
     const stmt_t *mod = nyr_find_module_in_prog(mod_index, b->prog, module);
     if (mod) {
+      module_found = true;
       const expr_t *v = nyr_find_module_member_in(b, mod, path[0], 0);
       if (!v)
         v = nyr_find_imported_module_member(b, mod, path[0], 0);
@@ -19289,6 +19535,8 @@ static const expr_t *nyr_resolve_member_expr(const nyr_builder_impl_t *b,
     for (size_t i = 0; i < b->prog->body.len; ++i) {
       const stmt_t *mod =
           nyr_find_module_in_root_cached(b, b->prog->body.data[i], module);
+      if (mod)
+        module_found = true;
       const expr_t *v = nyr_find_module_member_in(b, mod, path[0], 0);
       if (!v)
         v = nyr_find_imported_module_member(b, mod, path[0], 0);
@@ -19304,6 +19552,14 @@ static const expr_t *nyr_resolve_member_expr(const nyr_builder_impl_t *b,
     if (v)
       return v;
   }
+  /*
+   * A member chain below a known module (or more than one component) is a
+   * property access, not a bare top-level global whose name happens to match
+   * the final selector. Falling back to `len` made `mod.table.len` read an
+   * unrelated module global `len` instead of the container length.
+   */
+  if (module_found || npath > 1)
+    return NULL;
   return nyr_find_top_level_value(b, path[0]);
 }
 
@@ -19312,12 +19568,63 @@ static const expr_t *nyr_resolve_member_expr(const nyr_builder_impl_t *b,
  * via a top-level def, or via a member access.  Used for .len folding and
  * index element-type detection.
  */
-static bool nyr_expr_is_list(const nyr_builder_impl_t *b, const expr_t *e) {
-  if (!b || !e)
+static bool nyr_expr_is_list_d(const nyr_builder_impl_t *b, const expr_t *e,
+                               unsigned depth);
+
+static bool nyr_stmt_tail_is_list_d(const nyr_builder_impl_t *b, const stmt_t *s,
+                                    unsigned depth) {
+  if (!b || !s || depth > 32)
+    return false;
+  switch (s->kind) {
+  case NY_S_FUNC:
+    return s->as.fn.body &&
+           nyr_stmt_tail_is_list_d(b, s->as.fn.body, depth + 1);
+  case NY_S_BLOCK: {
+    const stmt_t *last = NULL;
+    for (size_t i = s->as.block.body.len; i > 0; --i) {
+      last = s->as.block.body.data[i - 1];
+      if (last)
+        break;
+    }
+    return last &&
+           nyr_stmt_tail_is_list_d(b, last, depth + 1);
+  }
+  case NY_S_RETURN:
+  case NY_S_EXPR: {
+    const expr_t *value = s->kind == NY_S_RETURN ? s->as.ret.value
+                                                 : s->as.expr.expr;
+    if (!value)
+      return false;
+    /*
+     * A tail local belongs to the inspected function's scope, not to the
+     * caller's builder. Resolve identifiers only from their recorded semantic
+     * carrier; an unregistered name such as `x` must not pick up an unrelated
+     * top-level or stdlib binding during the cross-function probe.
+     */
+    if (value->kind == NY_E_IDENT)
+      return value->semantic.resolved &&
+             value->semantic.rep == NY_SEM_REP_TYPED_BUFFER &&
+             (!value->semantic.resolved_type_name ||
+              strncmp(value->semantic.resolved_type_name, "list", 4) == 0 ||
+              strcmp(value->semantic.resolved_type_name, "seq") == 0);
+    return nyr_expr_is_list_d(b, value, depth + 1);
+  }
+  case NY_S_IF:
+    return s->as.iff.conseq && s->as.iff.alt &&
+           nyr_stmt_tail_is_list_d(b, s->as.iff.conseq, depth + 1) &&
+           nyr_stmt_tail_is_list_d(b, s->as.iff.alt, depth + 1);
+  default:
+    return false;
+  }
+}
+
+static bool nyr_expr_is_list_d(const nyr_builder_impl_t *b, const expr_t *e,
+                               unsigned depth) {
+  if (!b || !e || depth > 32)
     return false;
   if (e->kind == NY_E_TERNARY)
-    return nyr_expr_is_list(b, e->as.ternary.true_expr) &&
-           nyr_expr_is_list(b, e->as.ternary.false_expr);
+    return nyr_expr_is_list_d(b, e->as.ternary.true_expr, depth + 1) &&
+           nyr_expr_is_list_d(b, e->as.ternary.false_expr, depth + 1);
   if (e->kind == NY_E_COMPTIME && e->as.comptime_expr.body) {
     const stmt_t *body = e->as.comptime_expr.body;
     if (body->kind == NY_S_BLOCK) {
@@ -19326,14 +19633,14 @@ static bool nyr_expr_is_list(const nyr_builder_impl_t *b, const expr_t *e) {
         if (!item)
           continue;
         if (item->kind == NY_S_RETURN && item->as.ret.value)
-          return nyr_expr_is_list(b, item->as.ret.value);
+          return nyr_expr_is_list_d(b, item->as.ret.value, depth + 1);
         if (item->kind == NY_S_EXPR && item->as.expr.expr)
-          return nyr_expr_is_list(b, item->as.expr.expr);
+          return nyr_expr_is_list_d(b, item->as.expr.expr, depth + 1);
       }
     } else if (body->kind == NY_S_RETURN && body->as.ret.value) {
-      return nyr_expr_is_list(b, body->as.ret.value);
+      return nyr_expr_is_list_d(b, body->as.ret.value, depth + 1);
     } else if (body->kind == NY_S_EXPR && body->as.expr.expr) {
-      return nyr_expr_is_list(b, body->as.expr.expr);
+      return nyr_expr_is_list_d(b, body->as.expr.expr, depth + 1);
     }
   }
   if (e->kind == NY_E_IDENT && e->as.ident.name &&
@@ -19346,7 +19653,7 @@ static bool nyr_expr_is_list(const nyr_builder_impl_t *b, const expr_t *e) {
         if (name && strcmp(name, e->as.ident.name) == 0 &&
             i < decl->as.var.exprs.len && decl->as.var.exprs.data[i] &&
             decl->as.var.exprs.data[i]->kind == NY_E_COMPTIME)
-          return nyr_expr_is_list(b, decl->as.var.exprs.data[i]);
+          return nyr_expr_is_list_d(b, decl->as.var.exprs.data[i], depth + 1);
       }
     }
   }
@@ -19363,8 +19670,6 @@ static bool nyr_expr_is_list(const nyr_builder_impl_t *b, const expr_t *e) {
         e->as.call.args.data[0].val &&
         nyr_expr_is_dict(b, e->as.call.args.data[0].val))
       return false;
-    if (leaf && strcmp(leaf, "get") == 0)
-      return false;
   }
   if (e->kind == NY_E_MEMCALL && e->as.memcall.name &&
       strcmp(e->as.memcall.name, "set") == 0 && e->as.memcall.target &&
@@ -19372,6 +19677,7 @@ static bool nyr_expr_is_list(const nyr_builder_impl_t *b, const expr_t *e) {
     return false;
   if (e->kind == NY_E_LIST)
     return true;
+
   /*
    * The semantic pass records the canonical declaration for attached and
    * qualified calls. Prefer that declaration over the surface-name lookup
@@ -19395,6 +19701,11 @@ static bool nyr_expr_is_list(const nyr_builder_impl_t *b, const expr_t *e) {
      * are different language types with different attached-method sets.  Do
      * not infer `list` from the carrier alone.
      */
+    if (e->kind == NY_E_MEMBER) {
+      const expr_t *member = nyr_resolve_member_expr(b, e);
+      if (member && member != e)
+        return nyr_expr_is_list_d(b, member, depth + 1);
+    }
     if (e->kind == NY_E_IDENT && e->as.ident.name) {
       nyr_local_t *local = nyr_find_local((nyr_builder_t *)b, e->as.ident.name);
       if (local && local->is_list)
@@ -19407,10 +19718,10 @@ static bool nyr_expr_is_list(const nyr_builder_impl_t *b, const expr_t *e) {
                 : nyr_find_unshadowed_top_level_value(b, e->as.ident.name);
         if (!global)
           global = nyr_find_unshadowed_top_level_value(b, e->as.ident.name);
-        for (unsigned depth = 0;
-             global && global->kind == NY_E_IDENT && depth < 64; ++depth) {
+        for (unsigned hops = 0;
+             global && global->kind == NY_E_IDENT && hops < 64; ++hops) {
           const char *name = global->as.ident.name;
-          if (!name || (global == e && depth == 0))
+          if (!name || (global == e && hops == 0))
             break;
           const expr_t *next = global->tok.filename
                                    ? nyr_find_top_level_value_in_source(
@@ -19423,7 +19734,7 @@ static bool nyr_expr_is_list(const nyr_builder_impl_t *b, const expr_t *e) {
           global = next;
         }
         if (global && global != e && global->kind != NY_E_IDENT)
-          return nyr_expr_is_list(b, global);
+          return nyr_expr_is_list_d(b, global, depth + 1);
       }
     }
     const stmt_t *fn = e->semantic.canonical_callee_stmt;
@@ -19488,14 +19799,17 @@ static bool nyr_expr_is_list(const nyr_builder_impl_t *b, const expr_t *e) {
     }
     if (fn && fn->as.fn.return_type)
       return ny_native_type_name_is_list(fn->as.fn.return_type);
+    if (fn && fn->kind == NY_S_FUNC && !fn->as.fn.return_type &&
+        nyr_stmt_tail_is_list_d(b, fn, depth + 1))
+      return true;
     if (e->kind == NY_E_LIST)
       return true;
     return false;
   }
   if (e->kind == NY_E_BINARY && e->as.binary.op &&
       strcmp(e->as.binary.op, "*") == 0) {
-    bool left_list = nyr_expr_is_list(b, e->as.binary.left);
-    bool right_list = nyr_expr_is_list(b, e->as.binary.right);
+    bool left_list = nyr_expr_is_list_d(b, e->as.binary.left, depth + 1);
+    bool right_list = nyr_expr_is_list_d(b, e->as.binary.right, depth + 1);
     return left_list != right_list;
   }
   if (e->kind == NY_E_CALL) {
@@ -19508,12 +19822,12 @@ static bool nyr_expr_is_list(const nyr_builder_impl_t *b, const expr_t *e) {
       return true;
     if (leaf && (strcmp(leaf, "borrow") == 0 || strcmp(leaf, "own") == 0) &&
         e->as.call.args.len == 1)
-      return nyr_expr_is_list(b, e->as.call.args.data[0].val);
+      return nyr_expr_is_list_d(b, e->as.call.args.data[0].val, depth + 1);
     if (leaf &&
         (strcmp(leaf, "sort") == 0 || strcmp(leaf, "sorted") == 0 ||
          strcmp(leaf, "reverse") == 0 || strcmp(leaf, "clone") == 0) &&
         e->as.call.args.len >= 1)
-      return nyr_expr_is_list(b, e->as.call.args.data[0].val);
+      return nyr_expr_is_list_d(b, e->as.call.args.data[0].val, depth + 1);
     const char *call_name =
         e->as.call.callee && e->as.call.callee->kind == NY_E_IDENT
             ? e->as.call.callee->as.ident.name
@@ -19548,18 +19862,42 @@ static bool nyr_expr_is_list(const nyr_builder_impl_t *b, const expr_t *e) {
     }
     if (!fn && leaf)
       fn = nyr_find_user_function((nyr_builder_t *)b, leaf);
-    return fn && ny_native_type_name_is_list(fn->as.fn.return_type);
+    if (fn && fn->as.fn.return_type)
+      return ny_native_type_name_is_list(fn->as.fn.return_type);
+    if (fn && fn->kind == NY_S_FUNC && !fn->as.fn.return_type &&
+        nyr_stmt_tail_is_list_d(b, fn, depth + 1))
+      return true;
+    return false;
   }
   if (e->kind == NY_E_MEMCALL) {
-    if (e->as.memcall.name && (strcmp(e->as.memcall.name, "slice") == 0 ||
-                               strcmp(e->as.memcall.name, "append") == 0 ||
-                               strcmp(e->as.memcall.name, "extend") == 0 ||
-                               strcmp(e->as.memcall.name, "push") == 0 ||
-                               strcmp(e->as.memcall.name, "concat") == 0 ||
-                               strcmp(e->as.memcall.name, "insert") == 0 ||
-                               strcmp(e->as.memcall.name, "sort") == 0 ||
-                               strcmp(e->as.memcall.name, "sorted") == 0 ||
-                               strcmp(e->as.memcall.name, "clear") == 0))
+    /*
+     * A namespace call (`core.slice(xs, ...)`) is represented as a memcall
+     * whose target is the module alias, not the value being sliced. Do not
+     * apply the receiver-shape shortcut to it: those generics declare `any`
+     * results, and classifying them as lists made string slices print,
+     * `type()` and `is_str` paths treat the result as a list. Fall through to
+     * the resolved function's declared return type instead.
+     */
+    const expr_t *mc_target = e->as.memcall.target;
+    const expr_t *mc_root = mc_target;
+    while (mc_root && mc_root->kind == NY_E_MEMBER)
+      mc_root = mc_root->as.member.target;
+    bool namespace_call =
+        mc_root && mc_root->kind == NY_E_IDENT && mc_root->as.ident.name &&
+        nyr_resolve_use_alias(b, mc_root->as.ident.name) != NULL;
+    if (!namespace_call && e->as.memcall.name && strcmp(e->as.memcall.name, "slice") == 0 &&
+        mc_target && nyr_expr_is_cstr((nyr_builder_impl_t *)b, mc_target))
+      return false;
+    if (!namespace_call && e->as.memcall.name &&
+        (strcmp(e->as.memcall.name, "slice") == 0 ||
+         strcmp(e->as.memcall.name, "append") == 0 ||
+         strcmp(e->as.memcall.name, "extend") == 0 ||
+         strcmp(e->as.memcall.name, "push") == 0 ||
+         strcmp(e->as.memcall.name, "concat") == 0 ||
+         strcmp(e->as.memcall.name, "insert") == 0 ||
+         strcmp(e->as.memcall.name, "sort") == 0 ||
+         strcmp(e->as.memcall.name, "sorted") == 0 ||
+         strcmp(e->as.memcall.name, "clear") == 0))
       return true;
     if (e->as.memcall.name && strcmp(e->as.memcall.name, "reverse") == 0) {
       /*
@@ -19570,15 +19908,15 @@ static bool nyr_expr_is_list(const nyr_builder_impl_t *b, const expr_t *e) {
       const expr_t *sequence = e->as.memcall.args.len > 0
                                    ? e->as.memcall.args.data[0].val
                                    : e->as.memcall.target;
-      return nyr_expr_is_list(b, sequence) ||
+      return nyr_expr_is_list_d(b, sequence, depth + 1) ||
              nyr_expr_is_cstr((nyr_builder_impl_t *)b, sequence);
     }
     if (e->as.memcall.name && strcmp(e->as.memcall.name, "clone") == 0)
-      return nyr_expr_is_list(b, e->as.memcall.target) &&
+      return nyr_expr_is_list_d(b, e->as.memcall.target, depth + 1) &&
              !nyr_expr_is_dict(b, e->as.memcall.target);
     if (e->as.memcall.name && strcmp(e->as.memcall.name, "get") == 0 &&
         e->as.memcall.args.len == 2)
-      return nyr_expr_is_list(b, e->as.memcall.args.data[1].val);
+      return nyr_expr_is_list_d(b, e->as.memcall.args.data[1].val, depth + 1);
     const stmt_t *fn = e->semantic.canonical_callee_stmt;
     /*
      * A namespace call is represented as a memcall whose target is the
@@ -19604,11 +19942,17 @@ static bool nyr_expr_is_list(const nyr_builder_impl_t *b, const expr_t *e) {
     }
     if (!fn && e->as.memcall.name)
       fn = nyr_find_user_function((nyr_builder_t *)b, e->as.memcall.name);
-    return fn && ny_native_type_name_is_list(fn->as.fn.return_type);
+    if (fn && fn->as.fn.return_type)
+      return ny_native_type_name_is_list(fn->as.fn.return_type);
+    if (fn && fn->kind == NY_S_FUNC && !fn->as.fn.return_type &&
+        nyr_stmt_tail_is_list_d(b, fn, depth + 1))
+      return true;
+    return false;
   }
   if (e->kind == NY_E_MEMBER) {
     const expr_t *global = nyr_resolve_member_expr(b, e);
-    return global && global != e && nyr_expr_is_list(b, global);
+    return global && global != e &&
+           nyr_expr_is_list_d(b, global, depth + 1);
   }
   if (e->kind == NY_E_IDENT) {
     nyr_local_t *local = nyr_find_local((nyr_builder_t *)b, e->as.ident.name);
@@ -19629,10 +19973,10 @@ static bool nyr_expr_is_list(const nyr_builder_impl_t *b, const expr_t *e) {
      * indexing, calls, and ownership decisions.  Bound the walk to keep
      * malformed cyclic definitions from turning type probing into recursion.
      */
-    for (unsigned depth = 0; global && global->kind == NY_E_IDENT && depth < 64;
-         ++depth) {
+    for (unsigned hops = 0; global && global->kind == NY_E_IDENT && hops < 64;
+         ++hops) {
       const char *name = global->as.ident.name;
-      if (!name || (global == e && depth == 0))
+      if (!name || (global == e && hops == 0))
         break;
       const expr_t *next = global->tok.filename
                                ? nyr_find_top_level_value_in_source(
@@ -19645,10 +19989,14 @@ static bool nyr_expr_is_list(const nyr_builder_impl_t *b, const expr_t *e) {
       global = next;
     }
     if (global && global != e && global->kind != NY_E_IDENT)
-      return nyr_expr_is_list(b, global);
+      return nyr_expr_is_list_d(b, global, depth + 1);
     return false;
   }
   return false;
+}
+
+static bool nyr_expr_is_list(const nyr_builder_impl_t *b, const expr_t *e) {
+  return nyr_expr_is_list_d(b, e, 0);
 }
 
 /*
@@ -19773,6 +20121,10 @@ static bool nyr_expr_is_dict(const nyr_builder_impl_t *b, const expr_t *e) {
     return false;
   if (e->kind == NY_E_DICT)
     return true;
+  if (e->kind == NY_E_MEMBER) {
+    const expr_t *v = nyr_resolve_member_expr(b, e);
+    return v && v != e && nyr_expr_is_dict(b, v);
+  }
   if (e->kind == NY_E_CALL) {
     const char *leaf = ny_native_call_leaf(e);
     /*
@@ -19988,6 +20340,10 @@ static bool nyr_expr_is_tuple_depth(const nyr_builder_impl_t *b,
     return false;
   if (e->kind == NY_E_TUPLE)
     return true;
+  if (e->kind == NY_E_MEMBER) {
+    const expr_t *v = nyr_resolve_member_expr(b, e);
+    return v && v != e && nyr_expr_is_tuple_depth(b, v, depth + 1);
+  }
   if (e->kind == NY_E_CALL) {
     const char *leaf = ny_native_call_leaf(e);
     if (leaf && strcmp(leaf, "tuple") == 0)
@@ -20351,6 +20707,9 @@ static bool nyr_fold_top_level_int_impl(const nyr_builder_impl_t *b,
          it = owner->tlv_ents[it].next) {
       if (strcmp(owner->tlv_ents[it].name, e->as.ident.name) != 0)
         continue;
+      if (owner->tlv_ents[it].main_body &&
+          !nyr_same_source_file(e->tok.filename, owner->tlv_ents[it].file))
+        continue;
       if (owner->tlv_ents[it].is_mut)
         return false;
       const expr_t *val = owner->tlv_ents[it].val;
@@ -20445,7 +20804,8 @@ static bool nyr_fold_top_level_int_impl(const nyr_builder_impl_t *b,
         value->as.call.callee->as.ident.name &&
         strcmp(value->as.call.callee->as.ident.name, "__main") == 0) {
       *out = b->source_main_file && value->tok.filename &&
-             nyr_same_source_file(value->tok.filename, b->source_main_file);
+             nyr_same_entry_source_file(value->tok.filename,
+                                        b->source_main_file);
       return true;
     }
     return value && value != e &&
@@ -20653,6 +21013,9 @@ static bool nyr_fold_top_level_int_in_module(const nyr_builder_impl_t *b,
            it = owner->tlv_ents[it].next) {
         if (strcmp(owner->tlv_ents[it].name, qualified) == 0 &&
             owner->tlv_ents[it].val != e) {
+          if (owner->tlv_ents[it].main_body &&
+              !nyr_same_source_file(e->tok.filename, owner->tlv_ents[it].file))
+            continue;
           if (owner->tlv_ents[it].is_mut) {
             if (ny_dbg_is_enabled(NY_DBG_HEURISTIC))
               ny_dbg_heuristic_event(
@@ -21374,23 +21737,14 @@ static void ny_native_register_const_defs(nyr_builder_impl_t *fold_cache,
    * `#main` is a runtime entry guard, not a module-global declaration
    * scope. Imported modules may contain self-test locals there; registering
    * them as bare globals makes an unrelated root program resolve those names
-   * by accident. Keep the guarded body out of the global/constant tables.
+   * by accident. Only the entry file's guard may populate the global/constant
+   * tables, matching the top-level variable index below.
    */
-  if (ny_is_stdlib_tok(s->tok) && s->kind == NY_S_IF && s->as.iff.test &&
-      s->as.iff.test->kind == NY_E_COMPTIME &&
-      s->as.iff.test->as.comptime_expr.body &&
-      s->as.iff.test->as.comptime_expr.body->kind == NY_S_BLOCK) {
-    const stmt_t *body = s->as.iff.test->as.comptime_expr.body;
-    if (body->as.block.body.len == 1 && body->as.block.body.data[0] &&
-        body->as.block.body.data[0]->kind == NY_S_RETURN) {
-      const expr_t *value = body->as.block.body.data[0]->as.ret.value;
-      if (value && value->kind == NY_E_CALL && value->as.call.callee &&
-          value->as.call.callee->kind == NY_E_IDENT &&
-          value->as.call.callee->as.ident.name &&
-          strcmp(value->as.call.callee->as.ident.name, "__main") == 0)
-        return;
-    }
-  }
+  if (s->kind == NY_S_IF && ny_tlv_is_main_guard(s->as.iff.test) &&
+      fold_cache && fold_cache->source_main_file && s->tok.filename &&
+      !nyr_same_entry_source_file(s->tok.filename,
+                                 fold_cache->source_main_file))
+    return;
   if (s->kind == NY_S_DEFINE) {
     if (s->as.def.name && *s->as.def.name && s->as.def.value &&
         *s->as.def.value) {
@@ -21469,7 +21823,28 @@ static void ny_native_register_const_defs(nyr_builder_impl_t *fold_cache,
       bool untyped_ptr_call = !def_type && init->kind == NY_E_CALL &&
                               init->semantic.resolved &&
                               init->semantic.rep == NY_SEM_REP_POINTER;
-      if (untyped_ptr_call) {
+      /*
+       * `def data = load(path)` read by a function: containers keep their
+       * boxed handle in the cell exactly like `mut dict`, so one evaluation
+       * serves every reader. Only when the declared type, or the callee's
+       * declared return type, proves the container.
+       */
+      const char *held_type = def_type;
+      if (!held_type && init->kind == NY_E_CALL && init->as.call.callee &&
+          init->as.call.callee->kind == NY_E_IDENT &&
+          init->as.call.callee->as.ident.name) {
+        for (size_t fi = 0; fi < prog->body.len; ++fi) {
+          const stmt_t *fs = prog->body.data[fi];
+          if (fs && fs->kind == NY_S_FUNC && fs->as.fn.name &&
+              strcmp(fs->as.fn.name, init->as.call.callee->as.ident.name) == 0)
+            held_type = fs->as.fn.return_type;
+        }
+      }
+      bool container_call =
+          held_type && init->kind == NY_E_CALL &&
+          (strcmp(held_type, "dict") == 0 || strcmp(held_type, "list") == 0) &&
+          !getenv("NYTRIX_NO_CONTAINER_DEF_CELL");
+      if (untyped_ptr_call || container_call) {
         /*
          * A shared cell is only needed when a function reads the def;
          * a script that uses it at top level keeps the plain local, which
@@ -21482,10 +21857,12 @@ static void ny_native_register_const_defs(nyr_builder_impl_t *fold_cache,
               nyr_stmt_uses_ident(fs->as.fn.body, name))
             read_by_function = true;
         }
-        untyped_ptr_call = read_by_function;
+        untyped_ptr_call = untyped_ptr_call && read_by_function;
+        container_call = container_call && read_by_function;
       }
       bool scalar_def =
-          (def_type && strcmp(def_type, "ptr") == 0) || untyped_ptr_call;
+          (def_type && strcmp(def_type, "ptr") == 0) || untyped_ptr_call ||
+          container_call;
       /*
        * Limited to `ptr` defs for now: integer defs whose initializer
        * returns `any` (`def int x = echo(17)`) store a tagged word into the
@@ -21496,6 +21873,30 @@ static void ny_native_register_const_defs(nyr_builder_impl_t *fold_cache,
           (!module_name || !*module_name) && !ny_is_stdlib_tok(s->tok) &&
           (init->kind == NY_E_CALL || init->kind == NY_E_MEMCALL))
         nyr_globaltab_add(name);
+      /*
+       * An immutable container literal is also a real stored value: allocate
+       * it once at its declaration instead of rebuilding and cloning it at
+       * every read inside functions. Modules qualify the cell so same-named
+       * literals in two modules do not share one object.
+       */
+      bool container_literal_def =
+          !s->as.var.is_mut && init &&
+          (init->kind == NY_E_LIST || init->kind == NY_E_DICT) &&
+          !ny_is_stdlib_tok(s->tok);
+      if (container_literal_def) {
+        if (!module_name || !*module_name) {
+          nyr_globaltab_add(name);
+        } else {
+          char qualified[512];
+          int n = (strncmp(name, module_name, strlen(module_name)) == 0 &&
+                   name[strlen(module_name)] == '.')
+                      ? snprintf(qualified, sizeof(qualified), "%s", name)
+                      : snprintf(qualified, sizeof(qualified), "%s.%s",
+                                 module_name, name);
+          if (n > 0 && (size_t)n < sizeof(qualified))
+            nyr_globaltab_add(qualified);
+        }
+      }
       bool is_tag = false;
       bool is_float = false;
       if (!folded && init->kind == NY_E_LITERAL &&
@@ -21995,6 +22396,26 @@ static bool nyr_store_local_value(nyr_builder_impl_t *b, int slot, int value) {
     value = as_f64;
   }
   /*
+   * A declared f64/f32 local owns a slot of its declared width. A narrower
+   * or wider float producer (for example `f32le` returning f32 into an f64
+   * local) must be converted at the store boundary so the local store ABI
+   * matches the slot class.
+   */
+  if (local && !local->is_any && !local->is_capture) {
+    bool slot_f64 = local->is_f64 || local->semantic_rep == NY_SEM_REP_F64;
+    bool slot_f32 = local->is_f32 || local->semantic_rep == NY_SEM_REP_F32;
+    nyr_scalar_class_t value_class = nyr_value_scalar_class(b, value);
+    if (slot_f64 && value_class == NYIR_SCALAR_F32) {
+      value = nyr_emit_f32_to_f64(b, value);
+      if (value < 0)
+        return nyr_fail(b, NY_NATIVE_ALLOC_FAIL);
+    } else if (slot_f32 && value_class == NYIR_SCALAR_F64) {
+      value = nyr_emit_f64_to_f32(b, value);
+      if (value < 0)
+        return nyr_fail(b, NY_NATIVE_ALLOC_FAIL);
+    }
+  }
+  /*
    * A machine-float slot contract must receive machine-float bits. When the
    * initializer's operator lowering kept a dynamic operand in the canonical
    * tagged domain (the rt_any_mul bridge and siblings), decode at this slot
@@ -22041,14 +22462,30 @@ static bool nyr_store_local_value(nyr_builder_impl_t *b, int slot, int value) {
    * the write boundary so the slot never contains a tagged word on one path
    * and a raw integer on another (the merge otherwise silently doubles odd
    * values when a later load chooses the raw representation).
+   * raw_integer_slot was computed before the `any`-typed normalization
+   * above. A local it just moved to the tagged contract with no machine
+   * class settled yet keeps the tagged word (`mut b = p1` from an untyped
+   * parameter: decoding here left an `any` slot holding a raw word, and
+   * the next tagged store into the same loop phi doubled it). A local that
+   * inference already settled raw keeps the decode (`def page =
+   * load64(...)`, `mut k = ints[i]`): its loads and later stores stay raw,
+   * and keeping the boxed word broke every glyph page lookup in the font
+   * atlas. holds_tagged records which one happened for the assignment
+   * lowering (stmt.h), which must not retype a tagged slot raw.
    */
-  if (raw_integer_slot &&
+  bool keep_tagged_word = local && local->is_any && !declared_int &&
+                          local->scalar_class == NYIR_SCALAR_UNKNOWN;
+  if (raw_integer_slot && !keep_tagged_word &&
       nyr_value_scalar_class(b, value) == NYIR_SCALAR_I64_TAGGED) {
     value = nyr_emit_runtime_call(b, "rt_any_to_i64", value, -1, -1, 1,
                                   NYIR_SCALAR_I64_RAW);
     if (value < 0)
       return nyr_fail(b, NY_NATIVE_ALLOC_FAIL);
   }
+  if (local)
+    local->holds_tagged =
+        local->is_any &&
+        nyr_value_scalar_class(b, value) == NYIR_SCALAR_I64_TAGGED;
   /*
    * Nominal values imported through a module alias can arrive with the
    * aggregate producer class while their resolved local contract is an
@@ -23099,27 +23536,6 @@ typedef struct {
   const char *main_file;
 } ny_top_var_index_builder_t;
 
-/*
- * Same source file, tolerating one spelling being relative ("t.ny") and
- * the other absolute ("/dir/t.ny").
- */
-static bool ny_top_var_same_file(const char *a, const char *b) {
-  if (strcmp(a, b) == 0)
-    return true;
-  size_t la = strlen(a), lb = strlen(b);
-  const char *longer = la >= lb ? a : b;
-  const char *shorter = la >= lb ? b : a;
-  size_t ls = la >= lb ? lb : la, ll = la >= lb ? la : lb;
-  if (shorter[0] == '/')
-    return false;
-  if (shorter[0] == '.' && shorter[1] == '/') {
-    shorter += 2;
-    ls -= 2;
-  }
-  return ls < ll && longer[ll - ls - 1] == '/' &&
-         strcmp(longer + ll - ls, shorter) == 0;
-}
-
 static bool ny_top_var_index_collect(ny_top_var_index_builder_t *builder,
                                      const stmt_t *stmt, unsigned depth) {
   if (!stmt || depth > 64)
@@ -23164,7 +23580,7 @@ static bool ny_top_var_index_collect(ny_top_var_index_builder_t *builder,
      */
     if (stmt->as.iff.test && ny_tlv_is_main_guard(stmt->as.iff.test) &&
         builder->main_file && stmt->tok.filename &&
-        !ny_top_var_same_file(stmt->tok.filename, builder->main_file))
+        !nyr_same_entry_source_file(stmt->tok.filename, builder->main_file))
       return true;
     return ny_top_var_index_collect(builder, stmt->as.iff.conseq, depth + 1) &&
            ny_top_var_index_collect(builder, stmt->as.iff.alt, depth + 1);
@@ -24498,15 +24914,6 @@ static bool ny_type_context_cache_lookup(const nyr_builder_impl_t *owner,
   }
 }
 
-static const char *ny_type_context_cache_get(const nyr_builder_impl_t *owner,
-                                             const expr_t *expr,
-                                             const nyr_builder_impl_t *scope_ref) {
-  const char *type_name = NULL;
-  return ny_type_context_cache_lookup(owner, expr, scope_ref, &type_name)
-             ? type_name
-             : NULL;
-}
-
 static void ny_type_context_cache_reset(nyr_builder_impl_t *owner) {
   if (!owner)
     return;
@@ -24694,7 +25101,8 @@ static const char *nyr_expr_type_name(const nyr_builder_impl_t *b,
         return ident_type;
       }
     }
-    if (b->local_count == 0 && owner->transient_query_depth == 0)
+    if (b->local_count == 0 && !b->source_file && !b->module_name &&
+        !b->current_fn_name && owner->transient_query_depth == 0)
       return nyr_expr_type_name(owner, e);
     if (owner->transient_query_depth == 0)
       ny_type_context_cache_reset(owner);
@@ -24763,7 +25171,14 @@ static const char *nyr_expr_type_name(const nyr_builder_impl_t *b,
     mutable_b->type_query_cap = next;
   }
   mutable_b->type_query_stack[mutable_b->type_query_depth++] = e;
-  const char *result = nyr_expr_type_name_impl(b, e);
+  /*
+   * The owner stores the memo, but its context is not the caller's scope.
+   * Bare library calls and import aliases need the delegating module just
+   * as identifiers need its locals. Resolving here against the owner can
+   * borrow a same-named function's return (snapshot: dict becomes bool).
+   */
+  const char *result =
+      nyr_expr_type_name_impl(context_scope ? context_scope : b, e);
   --mutable_b->type_query_depth;
   if (contextual_query)
     ny_type_context_cache_put(mutable_b, e, context_scope, result);
@@ -24809,9 +25224,9 @@ static const char *nyr_expr_type_name(const nyr_builder_impl_t *b,
 
 /*
  * Resolve an identifier through the calling builder's own lexical local
- * table (plus the program's top-level bindings).  Ident resolution is the
- * one type query that is NOT a pure function of the expression node: it
- * depends on which locals the active function has bound, and the shared
+ * table (plus the program's top-level bindings). Like module call lookup,
+ * identifier typing depends on the active scope: which locals the active
+ * function has bound. The shared
  * cache owner has no locals at all.  Callers that would otherwise delegate
  * to the cache owner must consult this first, or a locally typed binding
  * such as `def SelfBox a` resolves to NULL and loses its nominal owner for
@@ -25172,6 +25587,7 @@ static const char *nyr_expr_type_name_impl(const nyr_builder_impl_t *b,
         }
       }
     }
+
     if (fn && fn->kind == NY_S_FUNC && fn->as.fn.return_type) {
       if (strcmp(fn->as.fn.return_type, "self") == 0) {
         /*
@@ -26526,7 +26942,11 @@ nyr_value_scalar_class_impl(const nyr_builder_impl_t *b,
       if (prev->op == NYIR_STORE_LOCAL && prev->imm == def->imm) {
         if (prev->scalar_class != NYIR_SCALAR_UNKNOWN)
           return prev->scalar_class;
-        return nyr_value_scalar_class_impl(b, types, prev->a, depth + 1);
+        nyr_scalar_class_t stored =
+            nyr_value_scalar_class_impl(b, types, prev->a, depth + 1);
+        if (stored != NYIR_SCALAR_UNKNOWN)
+          return stored;
+        break;
       }
       if (prev->op == NYIR_LABEL || prev->op == NYIR_BR ||
           prev->op == NYIR_BR_IF || prev->op == NYIR_CALL ||
@@ -26542,6 +26962,14 @@ nyr_value_scalar_class_impl(const nyr_builder_impl_t *b,
         nyr_find_local_slot((nyr_builder_impl_t *)b, (int)def->imm);
     if (local && local->is_bool && !local->is_any)
       return NYIR_SCALAR_I64_RAW;
+    /* A typed float local keeps its physical register class across calls and
+     * control-flow merges even when the reaching store is not in this block. */
+    if (local && local->is_f64)
+      return NYIR_SCALAR_F64;
+    if (local && local->is_f32)
+      return NYIR_SCALAR_F32;
+    if (def->scalar_class != NYIR_SCALAR_UNKNOWN)
+      return def->scalar_class;
   }
 
   /*
@@ -26689,6 +27117,23 @@ static int nyr_lower_dict_key(nyr_builder_impl_t *b, const expr_t *e) {
    */
   if (key >= 0 && e && nyr_expr_is_bool(b, e))
     return nyr_box_bool(b, key);
+  /* Dictionary keys use the canonical dynamic value ABI.  Box raw f64/f32
+   * keys just like f64 values; passing IEEE bits directly to the tagged key
+   * bridge makes structural float-key lookup compare the wrong payload. */
+  nyr_scalar_class_t key_class = nyr_value_scalar_class(b, key);
+  if (key >= 0 &&
+      (key_class == NYIR_SCALAR_F32 || key_class == NYIR_SCALAR_F64 ||
+       (key_class == NYIR_SCALAR_UNKNOWN && e && nyr_expr_is_f64(b, e)))) {
+    if (key_class == NYIR_SCALAR_F32) {
+      key = nyr_emit_f32_to_f64(b, key);
+      if (key < 0)
+        return -1;
+    }
+    int bits = nyr_emit_runtime_call(b, "rt_f64_bits", key, -1, -1, 1, 0);
+    return bits < 0 ? -1
+                    : nyr_emit_runtime_call(b, "rt_flt_box_val", bits, -1, -1,
+                                            1, NYIR_SCALAR_I64_TAGGED);
+  }
   if (key < 0 || !e || nyr_expr_is_cstr(b, e) ||
       nyr_expr_is_immutable_nil(b, e, 0) || !raw_integer)
     return key;

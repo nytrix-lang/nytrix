@@ -6,14 +6,16 @@ use core.str as str
 use core.os.process as process
 use core.os.render.viewer.term.vterm as vterm
 
-fn color(str code, str text) str {
+fn _term_cli_color(str code, str text) str {
    if common.env_truthy("NO_COLOR") { return text }
    def esc = chr(27)
    esc + "[" + code + "m" + text + esc + "[0m"
 }
 
+fn color(str code,str text) str { _term_cli_color(code,text) }
+
 fn diag(str label, any value) any {
-   eprint("  " + color("90", label + ": ") + to_str(value))
+   eprint("  " + _term_cli_color("90", label + ": ") + to_str(value))
    0
 }
 
@@ -38,18 +40,18 @@ fn has_help(list cli_argv) bool {
 }
 
 fn _term_help_line(str left, str right) any {
-   print("  " + color("1;36", left) + "  " + right)
+   print("  " + _term_cli_color("1;36", left) + "  " + right)
    0
 }
 
 fn print_help() any {
-   print(color("1;37", "Nytrix Terminal"))
-   print(color("90", "GPU terminal emulator / shell runner"))
+   print(_term_cli_color("1;37", "Nytrix Terminal"))
+   print(_term_cli_color("90", "GPU terminal emulator / shell runner"))
    print("")
-   print(color("1;33", "Usage"))
-   print("  ./make ny etc/labs/term.ny " + color("36", "[options]") + " " + color("90", "[shell command]") )
+   print(_term_cli_color("1;33", "Usage"))
+   print("  ./make ny core/os/render/viewer/term/app.ny " + _term_cli_color("36", "[options]") + " " + _term_cli_color("90", "[shell command]") )
    print("")
-   print(color("1;33", "Renderer"))
+   print(_term_cli_color("1;33", "Renderer"))
    _term_help_line("-gl, --gl", "use OpenGL")
    _term_help_line("-vk, --vk", "use Vulkan")
    _term_help_line("-auto", "auto-select renderer")
@@ -59,12 +61,12 @@ fn print_help() any {
    _term_help_line("--window", "force GUI terminal even for simple commands")
    _term_help_line("--direct", "force direct host-terminal command passthrough")
    print("")
-   print(color("1;33", "Debug"))
+   print(_term_cli_color("1;33", "Debug"))
    _term_help_line("-v, --verbose", "bounded startup/input/render diagnostics")
    _term_help_line("-vv", "compact deep diagnostics/profiler summaries")
    _term_help_line("--trace-spam", "last-resort per-stage/per-glyph/per-frame tracing")
    print("")
-   print(color("1;33", "Useful env"))
+   print(_term_cli_color("1;33", "Useful env"))
    _term_help_line("NY_TERM_PADDING=n", "terminal inset in pixels (0–32)")
    _term_help_line("NY_TERM_FONT_REG=path", "regular font override")
    _term_help_line("NY_TERM_FONT_BOLD/ITAL/EMOJI=path", "optional weight and emoji font overrides")
@@ -81,11 +83,11 @@ fn print_help() any {
    _term_help_line("NY_VK_FAST_TEXT=0", "disable Vulkan atlas fast text")
    _term_help_line("NY_VK_TEXTURE_TEXT=1", "debug Vulkan texture-atlas TTF path")
    print("")
-   print(color("1;33", "Examples"))
-   print("  ./make ny etc/labs/term.ny -v -gl")
-   print("  ./make ny etc/labs/term.ny -vk htop")
-   print("  ./make ny etc/labs/term.ny id")
-   print("  ./make ny etc/labs/term.ny --window id")
+   print(_term_cli_color("1;33", "Examples"))
+   print("  ./make ny core/os/render/viewer/term/app.ny -v -gl")
+   print("  ./make ny core/os/render/viewer/term/app.ny -vk htop")
+   print("  ./make ny core/os/render/viewer/term/app.ny id")
+   print("  ./make ny core/os/render/viewer/term/app.ny --window id")
    0
 }
 

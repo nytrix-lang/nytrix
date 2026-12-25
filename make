@@ -4376,7 +4376,7 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
     else:
         raise SystemExit("web-test: native process fixture unexpectedly passed browser portability analysis")
     app_dir = build_root / "web" / "app"
-    if run_web(build_root, kind, ["etc/labs/demos/pong.ny", "--out", str(app_dir),
+    if run_web(build_root, kind, ["etc/labs/demo/pong.ny", "--out", str(app_dir),
                                   "--assets", "etc/assets/fonts", "--preload-all"]) != 0:
         return 1
     try:
@@ -7359,8 +7359,8 @@ def parse(argv: list[str]) -> tuple[list[str], list[str], int, bool, bool, bool,
 
     def implicit_ny_invocation(raw: list[str]) -> bool:
         # Allow fast direct usage:
-        #   ./make etc/labs/term.ny -h
-        #   ./make -trace etc/labs/term.ny -vk
+        #   ./make core/os/render/viewer/term/app.ny -h
+        #   ./make -trace core/os/render/viewer/term/app.ny -vk
         # without treating -h as make's own help or rejecting the source path as
         # an unknown make target. Stop as soon as an explicit make command appears.
         for item in raw:
@@ -9863,7 +9863,7 @@ def main() -> int:
             # Watch documentation, demo sources, and website assets/tooling for changes.
             watch_dirs = [
                 ROOT / "etc" / "docs",
-                ROOT / "etc" / "labs" / "demos",
+                ROOT / "etc" / "labs" / "demo",
                 ROOT / "core",
                 ROOT / "etc" / "assets" / "website",
                 ROOT / "etc" / "assets" / "images" / "icons",

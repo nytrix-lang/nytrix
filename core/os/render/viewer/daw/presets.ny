@@ -24,12 +24,11 @@ def int _max_revision=999999999
 def list _fields=["patch","tone","drive","width","unison","detune","attack","decay","sustain","release",
    "modulation","ratio","depth","warp","routes","mod_steps","envelope","pan_depth","pan_hz",
    "rack","voice_rack","send_rack","sample","zones","root","one_shot","stretch","reverse","start","end","warp_markers",
-   "soundfont","sf_bank","sf_program","osc_wave","pulse_width","sub","phase_spread","filter_resonance","layer_wave","layer_mix","layer_tune","layer_mode","grain_ms","grain_scan","sample_loop"]
-def list _optional_fields=["soundfont","sf_bank","sf_program","osc_wave","pulse_width","sub","phase_spread","filter_resonance","layer_wave","layer_mix","layer_tune","layer_mode","grain_ms","grain_scan","sample_loop"]
-
+   "soundfont","sf_bank","sf_program","osc_wave","pulse_width","sub","phase_spread","filter_resonance","layer_wave","layer_mix","layer_tune","layer_mode","grain_ms","grain_scan","sample_loop","grid"]
+def list _optional_fields=["soundfont","sf_bank","sf_program","osc_wave","pulse_width","sub","phase_spread","filter_resonance","layer_wave","layer_mix","layer_tune","layer_mode","grain_ms","grain_scan","sample_loop","grid"]
 def dict _defaults={"soundfont":"","sf_bank":0,"sf_program":0,"osc_wave":0,"pulse_width":0.5,
    "sub":0.0,"phase_spread":0.0,"filter_resonance":0.0,"layer_wave":0,"layer_mix":0.0,
-   "layer_tune":0.0,"layer_mode":0,"sample_loop":0,"grain_ms":64.0,"grain_scan":0.45}
+   "layer_tune":0.0,"layer_mode":0,"sample_loop":0,"grain_ms":64.0,"grain_scan":0.45,"grid":[]}
 
 fn _field(dict settings,str key) any {
    if _optional_fields.contains(key) { return settings.get(key,_defaults[key]) }

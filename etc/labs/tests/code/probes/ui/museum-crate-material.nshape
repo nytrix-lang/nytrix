@@ -1,0 +1,137 @@
+shape museum_crate_material {
+  family "runtime-ui"
+  generator "embedded"
+  features [procedural geometry materials gameplay]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "CRATE-MATERIAL-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sin,cos)
+use core.os.render.viewer.shared (store_vertex64_typed)
+use core.os.render.viewer.engine.world.solid as solid
+use core.os.render.viewer.engine.world.vault as vault
+
+def list origin=[0.0,0.0,0.0],right=[1.0,0.0,0.0],up=[0.0,1.0,0.0],ahead=[0.0,0.0,1.0]
+def list tint=[0.8,0.3,0.1,1.0]
+solid.release()
+assert(solid.proof_material_layout(),"paint band, roughness, face normals, local metric UV2 and legacy zero UV")
+
+;; A mixed material batch is reusable, including the last face at capacity.
+def list exact_key=["material-exact-capacity"]
+assert(!solid.begin_cache(0,exact_key),"new cache starts empty")
+for i in range(341) { solid.box_material(origin,right,up,ahead,2.0,1.0,0.6,tint,5,0.57) }
+solid.quad_material(origin,right,[1.0,1.0,0.0],up,tint,7,0.94,
+   [0.0,0.0],[1.0,0.0],[1.0,1.0],[0.0,1.0])
+solid.quad_material(origin,right,[1.0,1.0,0.0],up,tint,6,0.28,
+   [0.0,0.0],[1.0,0.0],[1.0,1.0],[0.0,1.0])
+solid.end_cache(0,exact_key)
+solid.flush()
+assert(solid.begin_cache(0,exact_key),"exactly 12288 vertices remain cacheable")
+solid.release()
+
+;; Overflow must invalidate the whole cache instead of replaying only its tail.
+def list overflow_key=["material-overflow"]
+assert(!solid.begin_cache(1,overflow_key),"second cache starts empty")
+for i in range(342) { solid.box_material(origin,right,up,ahead,2.0,1.0,0.6,tint,6,0.28) }
+solid.end_cache(1,overflow_key)
+solid.flush()
+assert(!solid.begin_cache(1,overflow_key),"material overflow cannot cache a partial crate")
+solid.release()
+
+def list legacy_key=["legacy-overflow"]
+assert(!solid.begin_cache(0,legacy_key),"legacy cache starts empty")
+for i in range(2049) { solid.quad(origin,right,[1.0,1.0,0.0],up,tint) }
+solid.end_cache(0,legacy_key)
+solid.flush()
+assert(!solid.begin_cache(0,legacy_key),"legacy overflow cannot cache only the final six vertices")
+solid.release()
+
+;; Exercise the public closed/open draw paths without selecting a GPU backend.
+def list all=vault.crates()
+assert(all.len==4,"four crate placements")
+;; Draw consumes this exact private frame. Recover the physical hinge from
+;; each packed rear-bottom shell corner after allowing for its 1.75 cm overhang.
+;; Checking every placement also exercises 30, 90 and 180 degree yaw bases.
+def ptr hinge_vertex=malloc(64)
+assert(hinge_vertex!=0,"hinge vertex scratch allocation")
+mut f64 hinge_error=0.0
+for placement in all {
+   def f64 yaw=float(placement[3])*0.017453292519943295
+   def list axis_r=[cos(yaw),0.0,sin(yaw)],axis_f=[-sin(yaw),0.0,cos(yaw)]
+   def list at=[float(placement[0]),float(placement[1]),float(placement[2])]
+   for tilt in [0.0,0.43,0.86,1.29,1.72] {
+      def list frame=vault._lid_frame(at,axis_f,0.49,0.70,0.11,tilt)
+      for side in [-1.0,1.0] {
+         def list corner=vault._crate_at(frame[0],axis_r,frame[1],frame[2],side*0.4275,-0.055,-0.3675)
+         store_vertex64_typed(hinge_vertex,0,corner[0],corner[1],corner[2],0.0,0.0,0xffffffff)
+         def list pivot=vault._crate_at(at,axis_r,up,axis_f,side*0.4275,0.503,-0.35)
+         for axis in range(3) {
+            def f64 recovered=float(load32_f32(hinge_vertex,axis*4))+float(frame[2][axis])*0.0175
+            def f64 error=abs(recovered-float(pivot[axis]))
+            if error>hinge_error { hinge_error=error }
+            assert(error<0.00002,"packed lid geometry retains the fixed rear-bottom hinge")
+         }
+      }
+   }
+}
+free(hinge_vertex)
+print("CRATE-HINGE-MAX-ERROR",hinge_error)
+def any key=all[0],plain=all[1],gold=all[3]
+def dict d={"vault_key":false,"lab_time":0.0,"credits":0,"nades":0,
+   "tools":[{"rounds":1,"capacity":8},{"rounds":2,"capacity":17}]}
+vault.update(d,0.0)
+for left in d["crate_wait"] { assert(float(left)==0.0,"fresh crate is closed and full") }
+vault.draw(d,0.0,up)
+solid.flush()
+assert(!vault.open_near(d,{"x":0.0,"y":0.0,"z":0.0}),"remote interaction cannot open a crate")
+assert(!vault.open_near(d,{"x":key[0],"y":float(key[1])+3.0,"z":key[2]}),"another floor cannot open a crate")
+def dict key_player={"x":float(key[0])+0.8,"y":float(key[1])+0.18,"z":key[2]}
+assert(vault.open_near(d,key_player),"key crate opens within reach")
+assert(d["vault_key"] && int(d["crates_opened"])==1,"key awarded exactly once")
+assert(float(d["crate_wait"][0])==90.0 && float(d["crate_open"])==0.0,"opening starts refill and animation")
+assert(!vault.open_near(d,key_player),"open crate does not pay twice")
+assert(int(d["crates_opened"])==1 && int(d["credits"])==0 && int(d["nades"])==0,"key reward has no duplicate ordinary payout")
+vault.update(d,0.23)
+vault.draw(d,0.23,up)
+solid.flush()
+vault.update(d,0.27)
+vault.draw(d,0.5,up)
+solid.flush()
+assert(abs(float(d["crate_wait"][0])-89.5)<0.00001,"opening draw does not change the refill timer")
+
+;; Gold pays all rewards, regardless of the ordinary reward roll.
+def dict gold_player={"x":float(gold[0])+0.8,"y":float(gold[1])+0.18,"z":gold[2]}
+assert(vault.open_near(d,gold_player),"vault crate opens")
+assert(int(d["credits"])==120 && int(d["nades"])==1,"vault currency and grenade")
+for tool in d["tools"] { assert(tool["rounds"]==tool["capacity"],"vault fills each magazine") }
+assert(float(d["power"])==10.0 && float(d["armour"])==15.0,"vault power and armour")
+vault.update(d,77.0)
+vault.draw(d,77.5,up)
+solid.flush()
+vault.update(d,13.0)
+for left in d["crate_wait"] { assert(float(left)==0.0,"refill clamps expired timers to zero") }
+assert(vault.open_near(d,key_player),"refilled key crate opens again")
+assert(d["vault_key"] && int(d["crates_opened"])==3,"refilled key crate retains key")
+assert(d["post_msg"]=="Magazines filled","owned-key crate follows the ordinary reward roll")
+
+;; Select every ordinary reward deterministically through the public clock input.
+def list roll_times=[1.0,3.0,0.0,2.0,4.0]
+def dict plain_player={"x":float(plain[0])+0.8,"y":float(plain[1])+0.18,"z":plain[2]}
+for roll in range(5) {
+   def dict q={"vault_key":true,"lab_time":roll_times[roll],"credits":0,"nades":0,
+      "tools":[{"rounds":0,"capacity":9}]}
+   assert(vault.open_near(q,plain_player),"ordinary crate opens for each reward")
+   if roll==0 { assert(int(q["credits"])==26,"ordinary credits") }
+   elif roll==1 { assert(q["tools"][0]["rounds"]==9,"ordinary ammunition") }
+   elif roll==2 { assert(int(q["nades"])==1,"ordinary grenade") }
+   elif roll==3 { assert(float(q["power"])==10.0,"ordinary power") }
+   else { assert(float(q["armour"])==15.0,"ordinary armour") }
+}
+solid.release()
+assert(solid.proof_material_layout(),"release permits clean material and legacy reuse")
+solid.release()
+print("CRATE-MATERIAL-OK")
+NY
+}

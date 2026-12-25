@@ -8986,6 +8986,11 @@ static bool mach_add_reloc(nyr_x64_mach_enc_t *e, const char *sym, int type) {
   static const char c_extern_prefix[] = "__nyc_extern_";
   if (sym && strncmp(sym, c_extern_prefix, sizeof(c_extern_prefix) - 1) == 0)
     sym += sizeof(c_extern_prefix) - 1;
+  char prefixed[512];
+  if (sym && *sym && !strchr(sym, '.') &&
+      (nyr_globaltab_has(sym) || nyr_consttab_has(sym)) &&
+      snprintf(prefixed, sizeof(prefixed), "nyg.%s", sym) > 0)
+    sym = prefixed;
   snprintf(r->symbol, sizeof(r->symbol), "%s", sym ? sym : "");
   r->disp_off = e->code.len;
   r->type = type;
@@ -27543,6 +27548,16 @@ bool nyr_x64_mach_append_function_debug(
   size_t captured_count = enc.mach ? enc.mach->inst_len : 0;
   enc.inst_offsets = NULL;
   mach_free_remat_maps(&enc);
+  /* Check every capacity before emitting anything: a failure here must leave
+   * the object as it was, because the caller retries the function through
+   * the NYIR writer, which would otherwise find a half-emitted duplicate. */
+  if (*reloc_count + enc.reloc_count > NY_X64_OBJ_MAX_RELOCS) {
+    nyr_set_error(err, err_len,
+                  "x86-64 machine form append: relocation limit exceeded");
+    free(captured_offsets);
+    mach_enc_dispose(&enc);
+    return false;
+  }
   if (*def_count >= NY_NATIVE_MAX_DEFS ||
       !nyr_obj_emit(code, enc.code.data, enc.code.len)) {
     nyr_set_error(err, err_len,

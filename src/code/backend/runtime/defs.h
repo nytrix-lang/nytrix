@@ -1279,6 +1279,9 @@ RT_DEF("__get_backtrace", rt_get_backtrace, 1, "fn __get_backtrace(n)",
        "func] frames.")
 RT_DEF("__push_defer", rt_push_defer, 2, "fn __push_defer(f, e)",
        "Internal: push defer.")
+RT_DEF("__push_defer_owned", rt_push_defer_owned, 2,
+       "fn __push_defer_owned(f, e)",
+       "Internal: push defer whose environment is freed after it runs.")
 RT_DEF("__pop_run_defer", rt_pop_run_defer, 0, "fn __pop_run_defer()",
        "Internal: pop and run one defer.")
 RT_DEF("__run_defers_to", rt_run_defers_to, 1, "fn __run_defers_to(n)",
@@ -1402,6 +1405,9 @@ RT_DEF("rt_memcpy_raw", rt_memcpy_raw, 3, "fn rt_memcpy_raw(d, s, n)",
        "Native raw-ABI byte copy bridge.")
 RT_DEF("rt_memset_raw", rt_memset_raw, 3, "fn rt_memset_raw(p, v, n)",
        "Native raw-ABI byte fill bridge.")
+RT_DEF("rt_secure_zero_raw", rt_secure_zero_raw, 2,
+       "fn rt_secure_zero_raw(p, n)",
+       "Wipes n bytes through volatile stores; cannot be removed as dead stores.")
 RT_DEF("__copy_strided32", rt_copy_strided32, 6,
        "fn __copy_strided32(dst, dst_stride, src, src_stride, count, words)",
        "Copies `words` 32-bit lanes per record between strided buffers; "
@@ -1685,6 +1691,16 @@ RT_DEF("__mat4_to_buffer", rt_mat4_to_buffer, 2, "fn __mat4_to_buffer(m, buf)",
 RT_DEF("__mat4_from_buffer", rt_mat4_from_buffer, 2,
        "fn __mat4_from_buffer(m, buf)",
        "Optimized conversion of raw float buffer back into 4x4 matrix object.")
+RT_DEF("__hot_poll", rt_hot_poll, 0, "fn __hot_poll() int",
+       "Hot swap step: 0 idle, 1 swapped in a new build, 2 building, -1 failed.")
+RT_DEF("__hot_request", rt_hot_request, 0, "fn __hot_request() int",
+       "Rebuilds and swaps the running program now; 0 when hot swap is off.")
+RT_DEF("__hot_status", rt_hot_status, 0, "fn __hot_status() str",
+       "The last hot swap message, or off.")
+RT_DEF("__hot_watch", rt_hot_watch, 1, "fn __hot_watch(path) int",
+       "Watches a file; returns an id for __hot_changed, or -1.")
+RT_DEF("__hot_changed", rt_hot_changed, 1, "fn __hot_changed(id) int",
+       "Returns 1 once after a watched file's size or mtime changes.")
 RT_DEF("__os_name", rt_os_name, 0, "fn __os_name() str",
        "Returns the name of the operating system.")
 RT_DEF("__arch_name", rt_arch_name, 0, "fn __arch_name() str",

@@ -2,6 +2,9 @@
 ;; Single-session editor application. The launcher calls run(); importing it
 ;; never starts a window, opens a buffer, or launches LSP/DAP/terminal.
 module core.os.render.viewer.editor.runtime(run)
+use core.os.render.backend.vk.effects.dof as dof
+use core.os.hot as hot
+use core.os.render.viewer.engine.live as live
 use core
 use core.common as common
 use core.str as str
@@ -760,7 +763,10 @@ fn _workspace_transition() bool {
          _editor_values["scene_theme"]=gui.theme_revision()
          _set_cursor_kind("arrow")
          window.set_title(win,"Nytrix Editor - Scene")
-         scene_view.enter_workspace(win,project.root(_editor_get("project_state")),selected,_editor_font_set())
+         def f64 boot_time=_editor_values.get("boot_next","")=="scene" ? _boot_timeline() : -1.0
+         _editor_values["boot_next"]=""
+         _editor_values["boot_scene"]=boot_time>=0.0
+         scene_view.enter_workspace(win,project.root(_editor_get("project_state")),selected,_editor_font_set(),boot_time)
          return true
       }
       if target == "input" {
@@ -802,6 +808,7 @@ fn _workspace_transition() bool {
       def scene_mode=_editor_get("workspace")=="scene"
       mut scene_result={}
       if scene_mode {
+         if bool(_editor_values.get("boot_scene",false)) { _finish_boot() }
          scene_result=scene_view.suspend_workspace()
          _editor_values["scene_file"]=scene_result.get("scene","")
          if gui.theme_revision()!=_editor_get("scene_theme") {
@@ -918,7 +925,13 @@ fn _workspace_frame(f64 sw, f64 sh, int fps, f64 dt, bool ui_replay=false, int u
    def snapshot = to_str(req.get("snapshot",""))
    def capture = snapshot != "" && fc + 1 == limit
    if capture { gfx.request_frame_capture() }
-   def result=scene_mode ? scene_view.workspace_frame(dt) : 0
+   def f64 boot_time=scene_mode && bool(_editor_values.get("boot_scene",false)) ? _boot_timeline() : -1.0
+   def result=scene_mode ? scene_view.workspace_frame(dt,boot_time) : 0
+   if boot_time>=0.0 {
+      def int boot_status=scene_view.workspace_boot_status()
+      if boot_status==2 { _finish_boot() }
+      else { _boot_presented(boot_time,result==1 ? 0 : -1,boot_status==1) }
+   }
    if result==2 {
       _editor_values["workspace_pending"]="code"
       _=_workspace_transition()
@@ -12481,6 +12494,7 @@ fn _boot_enabled() bool {
 
 fn _finish_boot() {
    _editor_values["boot_done"]=true
+   _editor_values["boot_scene"]=false
    _editor_values["boot_start"]=0
    _editor_values["boot_presented_at"]=0
    _editor_values["boot_timeline"]=0.0
@@ -12505,7 +12519,7 @@ fn _boot_timeline() f64 {
    float(_editor_values.get("boot_timeline",0.0))
 }
 
-fn _boot_presented(f64 timeline,int result) {
+fn _boot_presented(f64 timeline,int result,bool destination_ready=true) {
    if result<0 || bool(_editor_values.get("boot_done",false)) { return }
    if timeline>=boot_view.CYCLE {
       _finish_boot()
@@ -12514,16 +12528,22 @@ fn _boot_presented(f64 timeline,int result) {
    def int now=ticks()
    def int previous=int(_editor_values.get("boot_presented_at",0))
    _editor_values["boot_presented_at"]=now
+   ;; Start the destination only after the final opaque artwork has really
+   ;; reached the screen. It remains visible through the renderer handoff.
+   if timeline>=boot_view.REVEAL_END && _editor_values.get("boot_next","")=="scene" {
+      _editor_values["workspace_pending"]="scene"
+   }
    ;; Start timing only after the first actual present. A slow cold
    ;; shader/font initialization or resize cannot skip the title.
    if previous>0 {
-      _editor_values["boot_timeline"]=boot_view.advance(timeline,float(now-previous)/1000000.0)
+      def bool ready=destination_ready && _editor_values.get("boot_next","")!="scene"
+      _editor_values["boot_timeline"]=boot_view.advance(timeline,float(now-previous)/1000000.0,ready)
    }
 }
 
 fn _launch_daw(str file="") bool {
    if daw_link.launch(file) { _status("Opening Nytrix Studio in a separate window") return true }
-   _status("Run ny etc/labs/daw.ny to open Studio")
+   _status("Run ny core/os/render/viewer/daw/app.ny to open Studio")
    false
 }
 
@@ -13147,7 +13167,11 @@ fn _configure() {
 }
 
 fn _initialize_window() bool {
-   _editor_values["win"] = gfx.init_window(START_W, START_H, "Nytrix Editor", START_FLAGS, EDITOR_PRESENT_MODE, false, 4)
+   ;; Post passes that read scene depth (depth of field, TAA, FXAA) need
+   ;; the single-sample scene; FXAA then stands in for MSAA.
+   def int samples=dof.requested() || common.env_truthy("NY_UI_TAA") ||
+   common.env_truthy("NY_UI_FXAA") ? 1 : 4
+   _editor_values["win"] = gfx.init_window(START_W, START_H, "Nytrix Editor", START_FLAGS, EDITOR_PRESENT_MODE, false, samples)
    if !_editor_get("win") { panic("window init failed") }
    window.set_exit_key(_editor_get("win"), key.KEY_NULL)
    if is_dict(_editor_get("win")) && !!_editor_get("win").get("_mock", false) && !common.env_truthy("NYTRIX_UI_REPLAY") {
@@ -14118,6 +14142,12 @@ fn _frame_loop() {
       def int alloc_frame_start = ALLOC_GATE ? int(__runtime_alloc_count()) : 0
       if _editor_should_close() { break }
       _inspector_poll()
+      def int _hot_swapped = hot.step()
+      def int _sh_before = live.shader_reloads()
+      live.frame(_hot_swapped)
+      if _hot_swapped != 0 || live.shader_reloads() != _sh_before {
+         _status("Live: " + live.last())
+      }
       mut perf_visible = bool(_editor_get("perf_visible"))
       def bool profile_timing = FRAME_TRACE || PERF_ADVISOR || PERF_LOG || perf_visible || ALLOC_GATE
       def t_frame0 = profile_timing ? ticks() : 0
@@ -14428,12 +14458,14 @@ fn _frame_loop() {
          ui_runtime.close_on_timeout(win, int(fps_st.get("start", 0)), timeout_limit)
          continue
       }
-      ui_batch.queue_begin_frame(C_BG)
+      def f64 boot_time=_boot_timeline()
+      ;; The logo artwork sits on pure black; clear to the same black under
+      ;; it so no theme colour shows around the lockup.
+      ui_batch.queue_begin_frame(boot_time>=0.0 && boot_time<boot_view.REVEAL_END+60.0 ? [0.0,0.0,0.0,1.0] : C_BG)
       def t_begin = profile_timing ? ticks() : 0
       ui_batch.queue_ortho(0.0, sw, 0.0, sh)
       mut t_top= t_begin, t_rail=t_begin, t_editor=t_begin
       mut t_terminal=t_begin, t_status=t_begin, t_draw=t_begin
-      def f64 boot_time=_boot_timeline()
       ;; An explicit engine launch still hands off directly to its scene
       ;; workspace; never flash the temporary code workspace underneath.
       def bool boot_to_scene=boot_time>=0.0 && _editor_values.get("boot_next","")=="scene"
@@ -14598,8 +14630,8 @@ fn _shutdown() {
 
 mut bool _run_started = false
 
-fn run(dict scene={}) int {
-   "Run one editor session using the current process arguments and environment."
+fn run(dict scene={},bool engine=false) int {
+   "Run one editor session using the current process arguments and environment. engine opens the Scene workspace as --engine does (a game's own entry file)."
    def argv = cli.args()
    def req = files_workspace.request(argv)
    def first=to_str(argv.get(1,""))=="--" ? 2 : 1
@@ -14626,7 +14658,7 @@ fn run(dict scene={}) int {
    elif cli.flag("--preview") { _set_view_mode("preview") }
    if common.env_truthy("NY_EDITOR_SHADER_PREVIEW") && tools.shader_stage(_current_path())=="frag" { _set_view_mode("split") }
    _run_startup_probes()
-   if cli.flag("--engine") {
+   if engine || cli.flag("--engine") {
       if _boot_enabled() {
          _editor_values["boot_next"]="scene"
          _start_render_worker()

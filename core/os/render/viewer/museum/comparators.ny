@@ -5,9 +5,10 @@ use core
 use core.math (pow)
 use core.math.parse.3d.gltf.builder as gb
 use core.math.parse.img.png as png
-use core.os.render.viewer.museum.lettering as lettering
+use core.os.render.viewer.geometry.lettering as lettering
 
 def codes=[24,64,96,128,176,224]
+def _fill_name="Motion / Pointer-driven fill"
 
 fn _piece(dict r,str name,str shape,str finish,list pos,list size,bool solid=false) {
    def item={"name":name,"primitive":shape,"material":finish,"translation":pos,"scale":size}
@@ -106,7 +107,7 @@ fn populate(dict r) {
       } else { _emitters(r,x,z) }
    }
    def list lights=r["lights"]
-   r["lights"]=lights.append({"name":"Motion / Pointer-driven fill","type":"point","color":[0.65,0.91,0.33],
+   r["lights"]=lights.append({"name":_fill_name,"type":"point","color":[0.65,0.91,0.33],
          "translation":[-4.505,1.81,53.01],"intensity":0.9,"range":1.26})
 }
 
@@ -131,6 +132,12 @@ fn _strip(dict ctx,bool gray) int {
 fn finish(dict ctx,dict ids,int tile,int time,int color,list lights) bool {
    def doc=gb.json_doc(ctx)
    def mats=doc["materials"]
+   ;; Other rooms may append lights after this study is authored.
+   mut int fill_slot=-1
+   for i in range(lights.len) {
+      if lights[i].get("name","")==_fill_name { fill_slot=i break }
+   }
+   if fill_slot<0 { return false }
    def gray=_strip(ctx,true),depth=_strip(ctx,false)
    if gray<0 || depth<0 { return false }
    mats[ids["sRGB strip"]]["pbrMetallicRoughness"]["baseColorTexture"]={"index":gray}
@@ -149,7 +156,7 @@ fn finish(dict ctx,dict ids,int tile,int time,int color,list lights) bool {
    for pair in [[offset,base+"baseColorTexture/extensions/KHR_texture_transform/offset"],[color,base+"baseColorFactor"],
       [rough,base+"roughnessFactor"],[factor,pulse+"emissiveFactor"],
       [power,pulse+"extensions/KHR_materials_emissive_strength/emissiveStrength"],
-      [fill,"/extensions/KHR_lights_punctual/lights/"+to_str(lights.len-1)+"/intensity"]] {
+      [fill,"/extensions/KHR_lights_punctual/lights/"+to_str(fill_slot)+"/intensity"]] {
       def s=gb.push(clip,"samplers",{"input":time,"output":pair[0]})
       _=gb.push(clip,"channels",{"sampler":s,"target":{"path":"pointer",
                "extensions":{"KHR_animation_pointer":{"pointer":pair[1]}}}})

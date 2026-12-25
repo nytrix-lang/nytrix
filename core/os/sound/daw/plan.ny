@@ -1,7 +1,8 @@
 ;; Control-thread compilation. Each plan owns its decoded mono tables until
 ;; the audio thread returns the slot. Nothing in a published plan is mutable.
-module core.os.sound.daw.plan(create,release,compile,track,synth_at,modulation_at,routing,lines,frames,cell,at,rate,poly_count,poly_event,poly_gate,sf_resource,sf_handle,beat_frames,beat_at)
+module core.os.sound.daw.plan(create,release,compile,track,synth_at,grid_at,modulation_at,routing,lines,frames,cell,at,rate,poly_count,poly_event,poly_gate,sf_resource,sf_handle,beat_frames,beat_at)
 use core
+use core.os.sound.daw.grid as grid
 use core.os.sound.daw.modulation as modulator
 use core.os.sound.daw.curves as curves
 use core.os.sound.daw.latency as latency
@@ -40,7 +41,8 @@ def int source_base=beat_base+256
 ;; Do not consume legacy track offsets, which end at the note cells.
 def int synth_base=source_base+tl.TRACKS
 def int synth_stride=12
-def int size=synth_base+tl.TRACKS*synth_stride
+def int grid_base=synth_base+tl.TRACKS*synth_stride
+def int size=grid_base+tl.TRACKS*grid.words
 
 ;; The producer owns the reference count. The consumer sees only the
 ;; immutable handle and exclusively mutates the synth it points to.
@@ -114,6 +116,8 @@ fn create() ptr {
 fn track(int index) int { 800+160*index }
 
 @inline
+fn grid_at(int controls) int { grid_base+((controls-800)/160)*grid.words }
+
 fn synth_at(int controls) int {
    synth_base+((controls-800)/160)*synth_stride
 }
@@ -337,6 +341,7 @@ fn compile(ptr p,dict doc,int hz,ptr previous=0) bool {
       i64buf_store(p,a+12,int(t["unison"]))
       def int patch=int(t["patch"])
       def int extra=synth_at(a)
+      if t.contains("grid") { grid.compile(p,grid_at(a),t["grid"],hz) }
       if patch==8 || patch==11 {
          f64buf_store(p,extra+9,float(t.get("grain_ms",64.0))*0.001)
          f64buf_store(p,extra+10,float(t.get("grain_scan",0.45)))

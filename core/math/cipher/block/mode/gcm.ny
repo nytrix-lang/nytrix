@@ -19,108 +19,6 @@ use core.math.bin
 use core.math.cipher.symmetric.aes
 use core.math.cipher.symmetric.aes (v_ct_eq_bytes, v_zeroize, v_aes_key_schedule, v_aes_encrypt_block_rk)
 
-;; On Linux, offload whole-record AES-GCM to the system libcrypto. The TLS
-;; record path otherwise performs AES rounds and GHASH in Nytrix for every
-;; 16-byte block, which is too slow for megabyte-sized HTTP responses.
-;; Typed extern declarations matter here: an untyped FFI NULL output pointer
-;; for the AAD update can be misrepresented and crash the native process.
-#linux {
-   #link "crypto"
-   extern "crypto" {
-      fn _gcm_ossl_new() ptr as "EVP_CIPHER_CTX_new"
-      fn _gcm_ossl_free(ptr ctx) as "EVP_CIPHER_CTX_free"
-      fn _gcm_ossl_aes128() ptr as "EVP_aes_128_gcm"
-      fn _gcm_ossl_aes192() ptr as "EVP_aes_192_gcm"
-      fn _gcm_ossl_aes256() ptr as "EVP_aes_256_gcm"
-      fn _gcm_ossl_enc_init(ptr ctx, ptr cipher, ptr impl, ptr key, ptr iv) i32 as "EVP_EncryptInit_ex"
-      fn _gcm_ossl_enc_update(ptr ctx, ptr out, ptr n, ptr src, i32 len) i32 as "EVP_EncryptUpdate"
-      fn _gcm_ossl_enc_final(ptr ctx, ptr out, ptr n) i32 as "EVP_EncryptFinal_ex"
-      fn _gcm_ossl_dec_init(ptr ctx, ptr cipher, ptr impl, ptr key, ptr iv) i32 as "EVP_DecryptInit_ex"
-      fn _gcm_ossl_dec_update(ptr ctx, ptr out, ptr n, ptr src, i32 len) i32 as "EVP_DecryptUpdate"
-      fn _gcm_ossl_dec_final(ptr ctx, ptr out, ptr n) i32 as "EVP_DecryptFinal_ex"
-      fn _gcm_ossl_ctrl(ptr ctx, i32 command, i32 arg, ptr value) i32 as "EVP_CIPHER_CTX_ctrl"
-   }
-} #endif
-
-fn _gcm_copy_to_raw(ptr dest, list src) any {
-   mut int i=0
-   while i<src.len {
-      store8(dest,int(src[i])&255,i)
-      i+=1
-   }
-}
-
-fn _gcm_copy_from_raw(ptr src, int n) list<int> {
-   mut list<int> result=list(n)
-   mut int i=0
-   while i<n {
-      result=result.append(load8(src,i)&255)
-      i+=1
-   }
-   result
-}
-
-fn _gcm_native_record(bool encrypt, list key, list nonce, list ad, list data, list tag=[]) any {
-   if nonce.len!=12 || (key.len!=16 && key.len!=24 && key.len!=32) ||
-   (!encrypt && tag.len!=16) || data.len>2147483647 || ad.len>2147483647 { return nil }
-   #linux {
-      def ptr cipher=key.len==16 ? _gcm_ossl_aes128() : (key.len==24 ? _gcm_ossl_aes192() : _gcm_ossl_aes256())
-      if !cipher { return nil }
-      def ptr ctx=_gcm_ossl_new()
-      if !ctx { return nil }
-      ;; Keep all C input and output buffers separate. No unverified data is
-      ;; exposed until EVP_DecryptFinal_ex has authenticated the complete tag.
-      def int aadoff=key.len+12
-      def int dataoff=aadoff+ad.len
-      def int outoff=dataoff+data.len
-      def int tagoff=outoff+data.len+16
-      def int lenoff=tagoff+16
-      def int size=lenoff+16
-      def ptr raw=malloc(size)
-      if !raw {
-         _gcm_ossl_free(ctx)
-         return nil
-      }
-      memset(raw,0,size)
-      _gcm_copy_to_raw(raw,key)
-      _gcm_copy_to_raw(raw+key.len,nonce)
-      _gcm_copy_to_raw(raw+aadoff,ad)
-      _gcm_copy_to_raw(raw+dataoff,data)
-      if !encrypt { _gcm_copy_to_raw(raw+tagoff,tag) }
-      mut bool ok=true
-      if encrypt {
-         ok=_gcm_ossl_enc_init(ctx,cipher,0,raw,raw+key.len)==1
-         if ok && ad.len>0 { ok=_gcm_ossl_enc_update(ctx,0,raw+lenoff,raw+aadoff,ad.len)==1 }
-         if ok && data.len>0 {
-            ok=_gcm_ossl_enc_update(ctx,raw+outoff,raw+lenoff,raw+dataoff,data.len)==1 &&
-            load32(raw+lenoff,0)==data.len
-         }
-         if ok { ok=_gcm_ossl_enc_final(ctx,raw+outoff+data.len,raw+lenoff)==1 }
-         if ok { ok=_gcm_ossl_ctrl(ctx,0x10,16,raw+tagoff)==1 }
-      } else {
-         ok=_gcm_ossl_dec_init(ctx,cipher,0,raw,raw+key.len)==1
-         if ok && ad.len>0 { ok=_gcm_ossl_dec_update(ctx,0,raw+lenoff,raw+aadoff,ad.len)==1 }
-         if ok && data.len>0 {
-            ok=_gcm_ossl_dec_update(ctx,raw+outoff,raw+lenoff,raw+dataoff,data.len)==1 &&
-            load32(raw+lenoff,0)==data.len
-         }
-         if ok { ok=_gcm_ossl_ctrl(ctx,0x11,16,raw+tagoff)==1 }
-         if ok { ok=_gcm_ossl_dec_final(ctx,raw+outoff+data.len,raw+lenoff)==1 }
-      }
-      mut any result=nil
-      if ok {
-         def output=_gcm_copy_from_raw(raw+outoff,data.len)
-         result=encrypt ? [output,_gcm_copy_from_raw(raw+tagoff,16)] : output
-      }
-      memset(raw,0,size)
-      free(raw)
-      _gcm_ossl_free(ctx)
-      return result
-   } #else {
-      return nil
-   } #endif
-}
-
 fn _gf128_one() list { [128,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0] }
 
 fn _gf128_zero() list { [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0] }
@@ -431,19 +329,7 @@ fn gcm_auth_ghash(list h, list ad, list ciphertext) list {
 
 fn gcm_encrypt(list key, list nonce, list ad, list plaintext) list {
    "Authenticated Encryption using AES-GCM. Returns [ciphertext, tag]."
-   #linux {
-      if nonce.len==12 && (key.len==16 || key.len==24 || key.len==32) &&
-      to_str(__env_get("NY_GCM_DISABLE_ACCEL"))!="1" {
-         def native=_gcm_native_record(true,key,nonce,ad,plaintext)
-         if is_list(native) && native.len==2 { return native }
-         ;; The accelerator is unavailable for this input; fall through to the
-         ;; in-language implementation instead of returning an invalid result.
-      }
-   } #endif
-   ;; Never route secret-key record work through aes_init: its compact AES
-   ;; implementation indexes the S-box with secret state. EVP handles Linux
-   ;; records when available; the constant-time bitsliced implementation
-   ;; covers disabled acceleration and other targets.
+   ;; Use the Ny implementation for every supported platform.
    def secure=v_aes_gcm_encrypt(key,nonce,ad,plaintext)
    if !secure.get("ok",false) { return [] }
    [secure.get("ct",[]),secure.get("tag",[])]
@@ -464,14 +350,6 @@ fn gcm_verify_tag(list a, list b) bool {
 fn gcm_decrypt(list key, list nonce, list ad, list ciphertext, list tag) any {
    "Authenticated AES-GCM decryption. Returns plaintext, or nil when tag verification fails."
    if tag.len != 16 { return nil }
-   #linux {
-      if nonce.len==12 && (key.len==16 || key.len==24 || key.len==32) &&
-      to_str(__env_get("NY_GCM_DISABLE_ACCEL"))!="1" {
-         return _gcm_native_record(false,key,nonce,ad,ciphertext,tag)
-      }
-   } #endif
-   ;; Match the encryption fallback: authenticate and decrypt through the
-   ;; constant-time bitsliced implementation when the EVP path is not active.
    def secure=v_aes_gcm_decrypt(key,nonce,ad,ciphertext,tag)
    if !secure.get("ok",false) { return nil }
    secure.get("pt",[])

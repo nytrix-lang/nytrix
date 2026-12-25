@@ -651,3 +651,49 @@ for route in [["--native-only"], ["--native-only", "-O2"], ["--native-backend=ll
 print("UNARY-NEG-TERNARY-OK")
 NY
 }
+
+shape module_ptr_global_ternary {
+  family "runtime/modules"
+  generator "regression"
+  features ["ny", "modules", "globals", "ptr", "ternary"]
+  template ny-test-case
+  flags "--native-only"
+  timeout 180
+  expect compile_and_run
+  expect_message "PTR-GLOBAL-TERNARY-OK"
+  source ny <<'NY'
+use core
+use core.os (env, file_remove, file_write, pid, run_capture, temp_dir)
+
+;; `slot==0 ? _blue : _amber` over two module `ptr` globals boxed both arms
+;; (2p+1 returned from a function declared `ptr`), and when another module
+;; had a private `fn _blue` the arm was wrapped as that function's handle
+;; (0x8800000000000024 in the editor; the gate cache crashed in memcpy).
+def ny = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(ny) && ny.len > 0, "full compiler is available")
+def dir = temp_dir() + "/ny-ptr-ternary-" + to_str(pid())
+def light_path = dir + "/ptlight.ny"
+def solid_path = dir + "/ptsolid.ny"
+def main_path = dir + "/main.ny"
+run_capture(["mkdir", "-p", dir], [], nil, false)
+defer {
+   file_remove(light_path)
+   file_remove(solid_path)
+   file_remove(main_path)
+}
+def light_src = "module ptlight(noise)\nuse core\nfn _blue(int x) int { x * 3 }\nfn noise(int x) int { _blue(x) }\n"
+def solid_src = "module ptsolid(setup,pick,pick_if)\nuse core\nmut ptr _blue=0\nmut ptr _amber=0\nfn setup() { _blue=malloc(64) _amber=malloc(64) }\nfn pick(int slot) ptr { slot==0 ? _blue : _amber }\nfn pick_if(int slot) ptr {\n   if slot==0 { return _blue }\n   _amber\n}\n"
+def main_src = "use core\nuse ptlight (noise)\nuse ptsolid (setup, pick, pick_if)\nsetup()\nprint(\"noise\", noise(2))\nprint(\"same\", pick(0) == pick_if(0), pick(1) == pick_if(1))\n"
+assert(is_ok(file_write(light_path, light_src)), "write light module")
+assert(is_ok(file_write(solid_path, solid_src)), "write solid module")
+assert(is_ok(file_write(main_path, main_src)), "write main")
+for route in [["--native-only"], ["--native-only", "-O2"], ["--native-backend=llvm", "--jit"]] {
+   mut args = [ny]
+   for flag in route { args = args.append(flag) }
+   def out = run_capture(args.append(main_path), [], nil, false)
+   def text = to_str(out.get("stdout", ""))
+   assert(out.get("code", 127) == 0 && text.contains("noise 6") && text.contains("same true true"), "route " + to_str(route) + " -> " + text + to_str(out.get("stderr", "")))
+}
+print("PTR-GLOBAL-TERNARY-OK")
+NY
+}

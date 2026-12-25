@@ -28,7 +28,7 @@ module core.os.render.window.platform(
    set_window_resizable, get_clipboard, get_file_clipboard, set_clipboard, text_input_start, text_input_stop,
    text_input_state, get_surface_support, joystick_present,
    get_joystick_axes, get_joystick_buttons, get_joystick_hats, get_joystick_name, get_joystick_guid,
-   joystick_is_gamepad, get_gamepad_name, get_gamepad_state, update_gamepad_mappings,
+   joystick_is_gamepad, get_gamepad_name, get_gamepad_state, gamepad_rumble, gamepad_triggers, update_gamepad_mappings,
    get_joystick_user_pointer, set_joystick_user_pointer, get_gamma_ramp, set_gamma_ramp, get_monitors,
    get_primary_monitor, get_monitor_pos, get_monitor_workarea, get_monitor_physical_size,
    get_monitor_content_scale, get_monitor_name, get_x11_monitor, get_x11_adapter, get_monitor_user_pointer,
@@ -1498,8 +1498,13 @@ fn get_size(any win) list {
 fn get_window_size(any win) list { get_size(win) }
 
 fn get_framebuffer_size(any win) list {
-   "Returns the framebuffer size after content-scale expansion."
-   def sz, sc = get_size(win), get_window_content_scale(win)
+   "Returns the framebuffer size in physical pixels."
+   def sz = get_size(win)
+   ;; X11 client extents already count drawable pixels. Monitor DPI scales
+   ;; UI content, not the native buffer; applying it here invents a larger
+   ;; extent than Vulkan/GL can present and repeatedly requests a resize.
+   if _select_backend_name() == "x11" { return sz }
+   def sc = get_window_content_scale(win)
    def w, h = int(float(sz.get(0, 0)) * float(sc.get(0, 1.0))), int(float(sz.get(1, 0)) * float(sc.get(1, 1.0)))
    [w, h]
 }
@@ -1540,6 +1545,7 @@ fn focus_window(any win) any {
    }
    elif b == "win32" { win32_impl.focus_window(native) }
    elif b == "cocoa" { cocoa_impl.focus_window(native) }
+   elif b == "wayland" { wayland_backend.request_window_attention(native) }
 }
 
 fn apply_hints(any hints) any {
@@ -2265,6 +2271,7 @@ fn request_window_attention(any win) any {
    if b == "x11" { x11_backend.request_window_attention(native) }
    elif b == "win32" { win32_impl.request_window_attention(native) }
    elif b == "cocoa" { cocoa_impl.request_user_attention() }
+   elif b == "wayland" { wayland_backend.request_window_attention(native) }
 }
 
 fn get_window_user_pointer(any win) any {
@@ -2440,6 +2447,22 @@ fn get_gamepad_name(int jid) str {
    #windows { return win32_joystick.get_gamepad_name(jid) }
    #macos { return cocoa_joystick.get_gamepad_name(jid) }
    "Unknown"
+}
+
+fn gamepad_triggers(int jid, list right, list left) bool {
+   "Sends DualSense adaptive trigger effects; false when unsupported."
+   #linux { return linux_joystick.gamepad_triggers(jid, right, left) }
+   #windows { return win32_joystick.gamepad_triggers(jid, right, left) }
+   #macos { return cocoa_joystick.gamepad_triggers(jid, right, left) }
+   false
+}
+
+fn gamepad_rumble(int jid, f64 strong, f64 weak, int ms) bool {
+   "Plays a rumble effect on the joystick; false when unsupported."
+   #linux { return linux_joystick.gamepad_rumble(jid, strong, weak, ms) }
+   #windows { return win32_joystick.gamepad_rumble(jid, strong, weak, ms) }
+   #macos { return cocoa_joystick.gamepad_rumble(jid, strong, weak, ms) }
+   false
 }
 
 fn get_gamepad_state(int jid, any state_out) bool {

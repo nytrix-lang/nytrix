@@ -2166,14 +2166,20 @@ static bool ny_a64_emit_inst(ny_a64_obj_ctx_t *c, const nyr_inst_t *in) {
   case NYIR_ADDR_SYMBOL: {
     if (!in->symbol || !*in->symbol)
       return false;
+    char sym[512];
+    const char *addr_symbol = in->symbol;
+    if (!strchr(addr_symbol, '.') &&
+        (nyr_globaltab_has(addr_symbol) || nyr_consttab_has(addr_symbol)) &&
+        snprintf(sym, sizeof(sym), "nyg.%s", addr_symbol) > 0)
+      addr_symbol = sym;
     /*
      * adrp x0, symbol@PAGE; add x0, x0, symbol@PAGEOFF
      */
-    if (!ny_a64_record_reloc(c, in->symbol,
+    if (!ny_a64_record_reloc(c, addr_symbol,
                              NY_RELOC_AARCH64_ADR_PREL_PG_HI21) ||
         !ny_a64_u32(c, 0x90000000u))
       return false;
-    if (!ny_a64_record_reloc(c, in->symbol, NY_RELOC_AARCH64_ADD_ABS_LO12_NC) ||
+    if (!ny_a64_record_reloc(c, addr_symbol, NY_RELOC_AARCH64_ADD_ABS_LO12_NC) ||
         !ny_a64_u32(c, 0x91000000u))
       return false;
     return ny_a64_store_value(c, in->dst, 0);

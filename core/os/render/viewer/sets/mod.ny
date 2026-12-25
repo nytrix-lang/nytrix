@@ -215,60 +215,56 @@ fn pixel_color(list sample,int palette) list {
 }
 
 def shader_vertex="""#version 450
-
-layout(location=1) in vec2 uv ;
-
-layout(push_constant) uniform Params { layout(offset=124) float width_ratio ; } pc;
-
+layout(location=1) in vec2 uv;
+layout(push_constant) uniform Params { layout(offset=124) float width_ratio; } pc;
 void main(){
-gl_Position=vec4(2.0*uv.x*pc.width_ratio-1.0,1.0-2.0*uv.y,0.0,1.0) ;
+    gl_Position=vec4(2.0*uv.x*pc.width_ratio-1.0,1.0-2.0*uv.y,0.0,1.0);
 }
-
 """
 
 fn shader_fragment(bool wide) str {
    def prefix=wide ? "#version 450\n#extension GL_ARB_gpu_shader_fp64 : require\n#define REAL double\n#define VEC dvec2\n" : "#version 450\n#define REAL float\n#define VEC vec2\n"
    prefix+"""
-   layout(location=0) out vec4 color ;
-   layout(push_constant) uniform Params {
-   layout(offset=64) REAL cx ; layout(offset=72) REAL cy; layout(offset=80) REAL span;
-   layout(offset=88) REAL jr ; layout(offset=96) REAL ji;
-   layout(offset=104) float width ; layout(offset=108) float height;
-   layout(offset=112) int mode ; layout(offset=116) int iterations; layout(offset=120) int palette;
-   } pc ;
-   void main(){
-   // Sample exact framebuffer pixel centres ; interpolated float UVs would
-   // discard part of the precision gained by the double-precision shader.
-   VEC point=VEC(pc.cx,pc.cy)+(VEC(gl_FragCoord.xy)-VEC(pc.width,pc.height)*REAL(0.5))*(pc.span/REAL(pc.height)) ;
-   bool julia=(pc.mode & 1)!=0 ;
-   int formula=pc.mode >> 1 ;
-   VEC c=julia?VEC(pc.jr,pc.ji):point ;
-   VEC z=julia?point:VEC(0.0) ;
-   REAL qx=c.x-REAL(0.25), q=qx*qx+c.y*c.y ;
-   bool inside=formula==0 && !julia && (q*(q+qx)<=REAL(0.25)*c.y*c.y || dot(c+VEC(1,0),c+VEC(1,0))<=REAL(0.0625)) ;
-   REAL r2=dot(z,z) ;
-   VEC checkpoint=z ;
-   int block=8,next=8,i=0 ;
-   if (!inside) for( ;i<pc.iterations && r2<=REAL(256.0);){
-   VEC a=formula==2?abs(z):z ;
-   if (formula==3) a.y=-a.y ;
-   if (formula==1) z=VEC(a.x*(a.x*a.x-REAL(3.0)*a.y*a.y),a.y*(REAL(3.0)*a.x*a.x-a.y*a.y))+c ;
-   else z=VEC(a.x*a.x-a.y*a.y,REAL(2.0)*a.x*a.y)+c ;
-   r2=dot(z,z) ;
-   i++ ;
-   if (r2>REAL(256.0)) break ;
-   if all(equal(z,checkpoint)) {i=pc.iterations ;break;}
-   if i==next {checkpoint=z ;block*=2;next+=block;}
-   }
-   if inside || r2<=REAL(256.0) {color=vec4(0.027,0.039,0.075,1.0) ;return;}
-   float degree=formula==1?3.0:2.0 ;
-   float n=max(0.0,float(i)+1.0-log(log(max(float(r2),4.0))*0.5)/log(degree)) ;
-   float t=log(1.0+n)*2.1 ;
-   vec3 rgb=vec3(130,130,150)+vec3(120,120,105)*cos(t+vec3(2,.2,-.7)) ;
-   if (pc.palette==1) rgb=vec3(140,105,80)+vec3(115,100,75)*cos(t+vec3(0,.9,2)) ;
-   if (pc.palette==2) rgb=vec3(255.0*n/(n+64.0)) ;
-   if (pc.palette==3) rgb=vec3(95,145,175)+vec3(85,105,75)*cos(t+vec3(2,.6,-.5)) ;
-   color=vec4(clamp(rgb/255.0,0.0,1.0),1.0) ;
-   }
-   """
+layout(location=0) out vec4 color;
+layout(push_constant) uniform Params {
+    layout(offset=64) REAL cx; layout(offset=72) REAL cy; layout(offset=80) REAL span;
+    layout(offset=88) REAL jr; layout(offset=96) REAL ji;
+    layout(offset=104) float width; layout(offset=108) float height;
+    layout(offset=112) int mode; layout(offset=116) int iterations; layout(offset=120) int palette;
+} pc;
+void main(){
+    // Sample exact framebuffer pixel centres; interpolated float UVs would
+    // discard part of the precision gained by the double-precision shader.
+    VEC point=VEC(pc.cx,pc.cy)+(VEC(gl_FragCoord.xy)-VEC(pc.width,pc.height)*REAL(0.5))*(pc.span/REAL(pc.height));
+    bool julia=(pc.mode & 1)!=0;
+    int formula=pc.mode >> 1;
+    VEC c=julia?VEC(pc.jr,pc.ji):point;
+    VEC z=julia?point:VEC(0.0);
+    REAL qx=c.x-REAL(0.25), q=qx*qx+c.y*c.y;
+    bool inside=formula==0 && !julia && (q*(q+qx)<=REAL(0.25)*c.y*c.y || dot(c+VEC(1,0),c+VEC(1,0))<=REAL(0.0625));
+    REAL r2=dot(z,z);
+    VEC checkpoint=z;
+    int block=8,next=8,i=0;
+    if(!inside) for(;i<pc.iterations && r2<=REAL(256.0);){
+        VEC a=formula==2?abs(z):z;
+        if(formula==3) a.y=-a.y;
+        if(formula==1) z=VEC(a.x*(a.x*a.x-REAL(3.0)*a.y*a.y),a.y*(REAL(3.0)*a.x*a.x-a.y*a.y))+c;
+        else z=VEC(a.x*a.x-a.y*a.y,REAL(2.0)*a.x*a.y)+c;
+        r2=dot(z,z);
+        i++;
+        if(r2>REAL(256.0)) break;
+        if(all(equal(z,checkpoint))){i=pc.iterations;break;}
+        if(i==next){checkpoint=z;block*=2;next+=block;}
+    }
+    if(inside || r2<=REAL(256.0)){color=vec4(0.027,0.039,0.075,1.0);return;}
+    float degree=formula==1?3.0:2.0;
+    float n=max(0.0,float(i)+1.0-log(log(max(float(r2),4.0))*0.5)/log(degree));
+    float t=log(1.0+n)*2.1;
+    vec3 rgb=vec3(130,130,150)+vec3(120,120,105)*cos(t+vec3(2,.2,-.7));
+    if(pc.palette==1) rgb=vec3(140,105,80)+vec3(115,100,75)*cos(t+vec3(0,.9,2));
+    if(pc.palette==2) rgb=vec3(255.0*n/(n+64.0));
+    if(pc.palette==3) rgb=vec3(95,145,175)+vec3(85,105,75)*cos(t+vec3(2,.6,-.5));
+    color=vec4(clamp(rgb/255.0,0.0,1.0),1.0);
+}
+"""
 }

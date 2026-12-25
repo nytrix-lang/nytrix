@@ -4182,6 +4182,7 @@ bool nyr_ipa_finite_specialize(nyr_func_t *f) {
     free(memo);
     if (!eligible)
       continue;
+    nyr_hot_dep_note(in->symbol);
     bool same = true;
     uint64_t largest = 0;
     bool nonnegative = true;
@@ -4563,6 +4564,7 @@ bool nyr_ipa_constprop(nyr_func_t *f) {
                              &eval_budget,
                              formal_store_body ? &memory_writes : NULL, 0, NULL, NULL))
       continue;
+    nyr_hot_dep_note(in->symbol);
     int forwarded_load_dst = -1;
     int64_t forwarded_load_value = 0;
     if (formal_store_body && memory_writes.complete && i + 1 < f->len &&
@@ -4651,6 +4653,9 @@ static _Thread_local const char *nyr_inline_ool_last_reason;
 static void nyr_inline_ool_flush(const char *fn_name);
 static void nyr_inline_small_trace(size_t pc, const char *symbol,
                                    const char *action, const char *reason) {
+  /* Every acceptance copies or folds the callee's body here. */
+  if (action && action[0] == 'a' && strcmp(action, "accept") == 0)
+    nyr_hot_dep_note(symbol);
   if (!ny_dbg_is_enabled(NY_DBG_HEURISTIC))
     return;
   if (action && strcmp(action, "keep-out-of-line") == 0) {
@@ -4946,6 +4951,7 @@ static bool nyr_devirt_known_callables(nyr_func_t *f) {
     free(unbox->arg_sizes);
     free(unbox->extra_args);
     *unbox = direct;
+    nyr_hot_dep_note(sym->symbol);
     int *grown = realloc(markers, (marker_count + 1) * sizeof(*markers));
     if (grown) {
       markers = grown;
@@ -4978,11 +4984,49 @@ static bool nyr_devirt_known_callables(nyr_func_t *f) {
   return true;
 }
 
+static _Atomic(nyr_hot_dep_sink_t) nyr_hot_dep_sink;
+static _Thread_local const char *nyr_hot_dep_current;
+
+void nyr_hot_dep_set_sink(nyr_hot_dep_sink_t sink) {
+  atomic_store(&nyr_hot_dep_sink, sink);
+}
+
+const char *nyr_hot_dep_set_current(const char *function_name) {
+  const char *previous = nyr_hot_dep_current;
+  nyr_hot_dep_current = function_name;
+  return previous;
+}
+
+void nyr_hot_dep_note(const char *callee) {
+  nyr_hot_dep_sink_t sink = atomic_load(&nyr_hot_dep_sink);
+  if (sink && callee)
+    sink(nyr_hot_dep_current, callee);
+}
+
+bool nyr_hot_frame_func(const nyr_func_t *f) {
+  if (!f || !f->has_symbol_calls)
+    return false;
+  for (size_t k = 0; k < f->len; ++k) {
+    const nyr_inst_t *in = &f->data[k];
+    if (in->op != NYIR_CALL || !in->symbol)
+      continue;
+    const char *sym = in->symbol;
+    if (strncmp(sym, "ny_fn_", 6) == 0)
+      sym += 6;
+    if (strcmp(sym, "core.os.hot.step") == 0 ||
+        strcmp(sym, "core.os.hot.poll") == 0)
+      return true;
+  }
+  return false;
+}
+
 bool nyr_inline_small(nyr_func_t *f) {
   if (!f || nyr_inline_callee_count == 0)
     return true;
   if (!nyr_devirt_known_callables(f))
     return false;
+  if (nyr_hot_frame_func(f))
+    return true;
   size_t wrapper_inlines = 0;
   for (size_t i = 0; i < f->len; ++i) {
     nyr_inst_t *in = &f->data[i];
@@ -5056,7 +5100,9 @@ bool nyr_inline_small(nyr_func_t *f) {
       if (wrap_ok && inner_call && ret_n == 1 && ret_src >= 0 &&
           inner_call->scalar_class == in->scalar_class &&
           callee->next_value > 0 && callee->next_value <= 32) {
-        /* Chase COPY chain from ret_src to inner_call->dst. */
+        /*
+         * Chase COPY chain from ret_src to inner_call->dst.
+         */
         int cur = ret_src;
         for (int hops = 0; hops < 8 && cur != inner_call->dst; ++hops) {
           int next = -1;
@@ -5070,7 +5116,9 @@ bool nyr_inline_small(nyr_func_t *f) {
           cur = next;
         }
         if (cur == inner_call->dst) {
-          /* Map each inner_call operand to outer arg or a const_i64 value. */
+          /*
+           * Map each inner_call operand to outer arg or a const_i64 value.
+           */
           int c_ops[6] = {inner_call->a, inner_call->b, inner_call->c,
                           inner_call->d, inner_call->e, inner_call->f};
           int mapped_ops[6] = {-1, -1, -1, -1, -1, -1};
@@ -5163,6 +5211,7 @@ bool nyr_inline_small(nyr_func_t *f) {
             repl.d = c_arity > 3 ? mapped_ops[3] : -1;
             repl.e = c_arity > 4 ? mapped_ops[4] : -1;
             repl.f = c_arity > 5 ? mapped_ops[5] : -1;
+            nyr_hot_dep_note(f->data[w].symbol);
             nyr_inst_discard(&f->data[w]);
             f->data[w] = repl;
             i = w;
@@ -6347,7 +6396,6 @@ static nyr_scalar_class_t nyr_inline_value_class(const nyr_func_t *f,
     return NYIR_SCALAR_UNKNOWN;
   if (def->op == NYIR_LOAD_LOCAL) {
     nyr_scalar_class_t joined = NYIR_SCALAR_UNKNOWN;
-    bool saw_store = false;
     for (size_t i = 0; i < f->len; ++i) {
       const nyr_inst_t *store = &f->data[i];
       if (store->op != NYIR_STORE_LOCAL || store->imm != def->imm)
@@ -6355,13 +6403,13 @@ static nyr_scalar_class_t nyr_inline_value_class(const nyr_func_t *f,
       nyr_scalar_class_t cls = store->scalar_class;
       if (cls == NYIR_SCALAR_UNKNOWN)
         cls = nyr_inline_value_class(f, types, store->a, depth + 1);
-      if (cls == NYIR_SCALAR_UNKNOWN ||
-          (joined != NYIR_SCALAR_UNKNOWN && joined != cls))
+      if (cls == NYIR_SCALAR_UNKNOWN)
+        continue;
+      if (joined != NYIR_SCALAR_UNKNOWN && joined != cls)
         return NYIR_SCALAR_UNKNOWN;
       joined = cls;
-      saw_store = true;
     }
-    if (saw_store)
+    if (joined != NYIR_SCALAR_UNKNOWN)
       return joined;
   }
   if (def->scalar_class != NYIR_SCALAR_UNKNOWN)
@@ -6415,6 +6463,7 @@ static size_t nyr_inline_clone_body(nyr_func_t *caller, size_t call_idx,
   int materialized_count = 0;
   int next_value = caller->next_value;
   nyr_scalar_class_t call_result_class = caller->data[call_idx].scalar_class;
+  nyr_scalar_class_t formal_actual_class[NYIR_CALL_MAX_ARGS] = {0};
   int64_t next_label = 0, continuation = -1;
   size_t ret_count = 0, ret_at = 0, committed = 0;
   size_t call_block = 0;
@@ -6427,6 +6476,10 @@ static size_t nyr_inline_clone_body(nyr_func_t *caller, size_t call_idx,
   if (caller->param_count && !caller->param_types)
     goto done; /* the type map rejected such callers */
   caller_types.f = caller;
+  for (int p = 0; p < arity; ++p)
+    if (arg_values && arg_values[p] >= 0 && arg_values[p] < caller->next_value)
+      formal_actual_class[p] =
+          nyr_inline_value_class(caller, &caller_types, arg_values[p], 0);
   if (*local_count_cache < 0)
     *local_count_cache = nyr_inline_local_count(caller);
   caller_local_count = *local_count_cache;
@@ -6579,8 +6632,9 @@ static size_t nyr_inline_clone_body(nyr_func_t *caller, size_t call_idx,
         int actual = arg_values ? arg_values[p] : -1;
         if (actual < 0 || actual >= caller->next_value || formal_local[p] < 0)
           goto done;
-        nyr_scalar_class_t actual_class =
-            nyr_inline_value_class(caller, &caller_types, actual, 0);
+        nyr_scalar_class_t actual_class = formal_actual_class[p];
+        if (actual_class == NYIR_SCALAR_UNKNOWN)
+          actual_class = nyr_inline_value_class(caller, &caller_types, actual, 0);
         if (ny_trace_enabled("NY_TRACE_ABI"))
           ny_trace_line("inline-local",
                         "formal=%d actual=v%d class=%d local=%d", p, actual,
@@ -6735,6 +6789,27 @@ static size_t nyr_inline_clone_body(nyr_func_t *caller, size_t call_idx,
                           "callee-store a=v%d class=%d mapped-slot=%lld", in->a,
                           (int)in->scalar_class, (long long)in->imm);
         }
+        int orig_b = in->b;
+        nyr_scalar_class_t key_class = NYIR_SCALAR_UNKNOWN;
+        if (in->op == NYIR_CALL && in->symbol && in->imm >= 2 &&
+            (strcmp(in->symbol, "rt_dict_get_raw") == 0 ||
+             strcmp(in->symbol, "rt_value_get_tagged") == 0 ||
+             strcmp(in->symbol, "rt_dict_has_raw") == 0 ||
+             strcmp(in->symbol, "rt_dict_delete_raw") == 0 ||
+             strcmp(in->symbol, "rt_native_dict_set_nir_i64") == 0 ||
+             strcmp(in->symbol, "rt_set_add_raw") == 0 ||
+             strcmp(in->symbol, "rt_set_remove_raw") == 0 ||
+             strcmp(in->symbol, "rt_set_contains_raw") == 0)) {
+          for (size_t di = clone.len; di > 0; --di) {
+            const nyr_inst_t *arg_def = &clone.data[di - 1];
+            if (arg_def->dst != orig_b)
+              continue;
+            if (arg_def->op == NYIR_LOAD_LOCAL && arg_def->imm >= 0 &&
+                arg_def->imm < arity)
+              key_class = formal_actual_class[arg_def->imm];
+            break;
+          }
+        }
         if (in->dst >= 0 &&
             (in->dst = nyr_inline_value(vmap, clone.next_value, in->dst)) < 0)
           goto done;
@@ -6749,6 +6824,72 @@ static size_t nyr_inline_clone_body(nyr_func_t *caller, size_t call_idx,
           if ((in->extra_args[p] = nyr_inline_value(vmap, clone.next_value,
                                                     in->extra_args[p])) < 0)
             goto done;
+        if (key_class == NYIR_SCALAR_UNKNOWN && in->op == NYIR_CALL &&
+            in->symbol && in->imm >= 2 && in->b >= 0 &&
+            in->b < caller->next_value &&
+            (strcmp(in->symbol, "rt_dict_get_raw") == 0 ||
+             strcmp(in->symbol, "rt_value_get_tagged") == 0 ||
+             strcmp(in->symbol, "rt_dict_has_raw") == 0 ||
+             strcmp(in->symbol, "rt_dict_delete_raw") == 0 ||
+             strcmp(in->symbol, "rt_native_dict_set_nir_i64") == 0 ||
+             strcmp(in->symbol, "rt_set_add_raw") == 0 ||
+             strcmp(in->symbol, "rt_set_remove_raw") == 0 ||
+             strcmp(in->symbol, "rt_set_contains_raw") == 0))
+          key_class = nyr_inline_value_class(caller, &caller_types, in->b, 0);
+        if ((key_class == NYIR_SCALAR_F64 || key_class == NYIR_SCALAR_F32) &&
+            in->op == NYIR_CALL && in->symbol && in->imm >= 2 && in->b >= 0) {
+          int key = in->b;
+          if (key_class == NYIR_SCALAR_F32) {
+            int wide = next_value++;
+            if (!nyr_inline_push(
+                    &body, (nyr_inst_t){.op = NYIR_F32_TO_F64,
+                                        .dst = wide,
+                                        .a = key,
+                                        .b = -1,
+                                        .c = -1,
+                                        .d = -1,
+                                        .e = -1,
+                                        .f = -1,
+                                        .scalar_class = NYIR_SCALAR_F64}))
+              goto done;
+            key = wide;
+          }
+          int bits = next_value++;
+          if (!nyr_inline_push(
+                  &body,
+                  (nyr_inst_t){.op = NYIR_CALL,
+                               .dst = bits,
+                               .a = key,
+                               .b = -1,
+                               .c = -1,
+                               .d = -1,
+                               .e = -1,
+                               .f = -1,
+                               .imm = 1,
+                               .flags = NYIR_INST_F_EXTERN,
+                               .scalar_class = NYIR_SCALAR_I64_RAW,
+                               .arg_scalar_classes = {NYIR_SCALAR_F64},
+                               .symbol = "rt_f64_bits"}))
+            goto done;
+          int boxed = next_value++;
+          if (!nyr_inline_push(
+                  &body,
+                  (nyr_inst_t){.op = NYIR_CALL,
+                               .dst = boxed,
+                               .a = bits,
+                               .b = -1,
+                               .c = -1,
+                               .d = -1,
+                               .e = -1,
+                               .f = -1,
+                               .imm = 1,
+                               .flags = NYIR_INST_F_EXTERN,
+                               .scalar_class = NYIR_SCALAR_I64_TAGGED,
+                               .arg_scalar_classes = {NYIR_SCALAR_I64_RAW},
+                               .symbol = "rt_flt_box_val"}))
+            goto done;
+          in->b = boxed;
+        }
       }
 
       if (!nyr_inline_take(&body, in))
@@ -7134,7 +7275,8 @@ static size_t nyr_inline_splice_cap(void) {
  * General inliner: inline profitable calls using the above machinery.
  */
 bool nyr_inline_general(nyr_func_t *f) {
-  if (!f || nyr_inline_callee_count == 0 || !f->has_symbol_calls)
+  if (!f || nyr_inline_callee_count == 0 || !f->has_symbol_calls ||
+      nyr_hot_frame_func(f))
     return true;
 
   const size_t body_cap = nyr_inline_body_cap();
@@ -7263,8 +7405,10 @@ bool nyr_inline_general(nyr_func_t *f) {
           nyr_inline_expansion_reserve(&expansions, &expansion_capacity,
                                        f->len + 7)) {
         size_t old_len = f->len;
+        const char *folded_symbol = call->symbol;
         size_t inserted = nyr_fold_recursive_affine_call(f, i, callee);
         if (inserted > 0) {
+          nyr_hot_dep_note(folded_symbol);
           nyr_inline_expansion_splice(expansions, old_len, i, inserted,
                                       expansion);
           changed = changed_any = true;
@@ -7311,6 +7455,7 @@ bool nyr_inline_general(nyr_func_t *f) {
           nyr_inline_clone_body(f, i, callee, args, arity, call_dst, &ret_dst,
                                 &local_count_cache);
       if (inserted > 0) {
+        nyr_hot_dep_note(symbol);
         nyr_inline_expansion_splice(expansions, old_len, i, inserted, child);
         /*
          * This scan skips the inserted body. Its branches target fresh local

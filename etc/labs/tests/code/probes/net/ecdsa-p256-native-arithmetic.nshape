@@ -1,0 +1,104 @@
+shape ecdsa_p256_fixed_width_field_arithmetic {
+  suite "native"
+  family "net"
+  generator "deterministic"
+  features [crypto ecdsa p256 fixed-width montgomery]
+  timeout 60
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.bin (hex_to_bytes, bytes_to_hex, zero_list, str_to_bytes)
+use core.math.hash (sha256_bytes)
+use core.math.public_key.ecc.p256 (p256_field_add, p256_field_sub, p256_field_mul,
+   p256_scalar_add, p256_scalar_sub, p256_scalar_mul, p256_scalar_inverse,
+   p256_public_key_sec1, p256_ecdh_shared, p256_sign_rfc6979)
+
+def one=hex_to_bytes("0000000000000000000000000000000000000000000000000000000000000001")
+def two=hex_to_bytes("0000000000000000000000000000000000000000000000000000000000000002")
+def three=hex_to_bytes("0000000000000000000000000000000000000000000000000000000000000003")
+def six=hex_to_bytes("0000000000000000000000000000000000000000000000000000000000000006")
+def p=hex_to_bytes("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff")
+def p_minus_one=hex_to_bytes("ffffffff00000001000000000000000000000000fffffffffffffffffffffffe")
+def p_minus_two=hex_to_bytes("ffffffff00000001000000000000000000000000fffffffffffffffffffffffd")
+def two_mod_p=hex_to_bytes("0000000000000000000000000000000000000000000000000000000000000002")
+def zero=hex_to_bytes("0000000000000000000000000000000000000000000000000000000000000000")
+def a=hex_to_bytes("123456789abcdef00112233445566778899aabbccddeeff00123456789abcdef")
+def b=hex_to_bytes("fedcba9876543210ffeeddccbbaa99887766554433221100fedcba9876543210")
+def ab_product=hex_to_bytes("72fc582ed25acc6d4afe859c35e1e6739d074c05ce4a7821bffd976c7c7c6a21")
+def n=hex_to_bytes("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")
+def n_minus_one=hex_to_bytes("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550")
+def n_minus_two=hex_to_bytes("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc63254f")
+def scalar_a_plus_b=hex_to_bytes("11111112111111000101010101010101441a065359e9626c0c46353d039cdaae")
+def scalar_a_minus_b=hex_to_bytes("13579bdf2468ace00123456789abcdefcf1b512641d47d73f60055920fbac130")
+def scalar_ab_product=hex_to_bytes("dccd154f2f76607c398ec63f2d9d755ed898c72cda492b62a5df5959505fd2c7")
+def scalar_inverse_two=hex_to_bytes("7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a9")
+def generator_sec1=hex_to_bytes("046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
+def double_generator_sec1=hex_to_bytes("047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1")
+def triple_generator_sec1=hex_to_bytes("045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032")
+def generator_x=hex_to_bytes("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296")
+def double_generator_x=hex_to_bytes("7cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc47669978")
+
+assert(bytes_to_hex(p256_field_add(p_minus_one,one))==bytes_to_hex(zero),
+   "P-256 field add reduces p-1 plus 1 to zero")
+assert(bytes_to_hex(p256_field_sub(zero,one))==bytes_to_hex(p_minus_one),
+   "P-256 field subtract wraps zero minus 1 to p-1")
+assert(bytes_to_hex(p256_field_add(p_minus_one,p_minus_one))==bytes_to_hex(p_minus_two),
+   "P-256 field addition reduces a carry out of the top limb")
+assert(bytes_to_hex(p256_field_mul(two,three))==bytes_to_hex(six),
+   "P-256 Montgomery multiplication computes 2 times 3")
+assert(bytes_to_hex(p256_field_mul(p_minus_one,p_minus_one))==bytes_to_hex(one),
+   "P-256 Montgomery multiplication reduces (p-1)^2 to 1")
+assert(bytes_to_hex(p256_field_mul(p_minus_one,p_minus_two))==bytes_to_hex(two_mod_p),
+   "P-256 Montgomery multiplication reduces a near-modulus product")
+assert(bytes_to_hex(p256_field_mul(a,b))==bytes_to_hex(ab_product),
+   "P-256 Montgomery multiplication matches a full-width cross-check vector")
+assert(bytes_to_hex(p256_scalar_add(n_minus_one,n_minus_one))==bytes_to_hex(n_minus_two),
+   "P-256 scalar addition reduces a carry out of the top limb")
+assert(bytes_to_hex(p256_scalar_sub(zero,one))==bytes_to_hex(n_minus_one),
+   "P-256 scalar subtraction wraps zero minus 1 to n-1")
+assert(bytes_to_hex(p256_scalar_mul(a,b))==bytes_to_hex(scalar_ab_product),
+   "P-256 scalar Montgomery multiplication matches a full-width vector")
+assert(bytes_to_hex(p256_scalar_add(a,b))==bytes_to_hex(scalar_a_plus_b),
+   "P-256 scalar addition reduces a full-width carry")
+assert(bytes_to_hex(p256_scalar_sub(a,b))==bytes_to_hex(scalar_a_minus_b),
+   "P-256 scalar subtraction matches a full-width vector")
+assert(bytes_to_hex(p256_scalar_inverse(two))==bytes_to_hex(scalar_inverse_two),
+   "P-256 scalar inversion uses the fixed exponent n-2")
+assert(bytes_to_hex(p256_scalar_mul(two,p256_scalar_inverse(two)))==bytes_to_hex(one),
+   "P-256 scalar inverse multiplies back to one")
+assert(p256_scalar_inverse(zero).len==0,
+   "P-256 scalar inversion rejects zero")
+assert(bytes_to_hex(p256_public_key_sec1(one))==bytes_to_hex(generator_sec1),
+   "P-256 fixed-work generator multiplication matches the generator")
+assert(bytes_to_hex(p256_public_key_sec1(two))==bytes_to_hex(double_generator_sec1),
+   "P-256 fixed-work generator multiplication matches 2G")
+assert(bytes_to_hex(p256_public_key_sec1(three))==bytes_to_hex(triple_generator_sec1),
+   "P-256 fixed-work generator multiplication matches 3G")
+assert(p256_public_key_sec1(zero).len==0 && p256_public_key_sec1(n).len==0,
+   "P-256 public-key derivation rejects zero and out-of-range scalars")
+assert(bytes_to_hex(p256_ecdh_shared(one,generator_sec1))==bytes_to_hex(generator_x) &&
+      bytes_to_hex(p256_ecdh_shared(two,generator_sec1))==bytes_to_hex(double_generator_x) &&
+      bytes_to_hex(p256_ecdh_shared(one,double_generator_sec1))==bytes_to_hex(double_generator_x),
+   "native fixed-width P-256 ECDH matches generator and doubled-generator vectors")
+assert(p256_ecdh_shared(one,zero_list(65)).len==0 &&
+      p256_ecdh_shared(zero,generator_sec1).len==0,
+   "native P-256 ECDH rejects invalid points and zero scalars")
+def signing_key=hex_to_bytes("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721")
+def signing_hash=sha256_bytes(str_to_bytes("sample"))
+def native_signature=p256_sign_rfc6979(signing_key,signing_hash)
+def repeated_signature=p256_sign_rfc6979(signing_key,signing_hash)
+def rfc6979_signature=hex_to_bytes("3046022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8")
+assert(native_signature.get("ok",false) &&
+      bytes_to_hex(native_signature.get("der",[]))==bytes_to_hex(rfc6979_signature),
+   "native P-256 RFC 6979 signature matches RFC 6979 A.2.5 SHA-256 sample")
+assert(bytes_to_hex(repeated_signature.get("der",[]))==bytes_to_hex(native_signature.get("der",[])),
+   "native RFC 6979 signing is deterministic")
+assert(!p256_sign_rfc6979(zero,signing_hash).get("ok",false) &&
+      !p256_sign_rfc6979(signing_key,zero_list(31)).get("ok",false),
+   "native P-256 signing rejects invalid scalar and digest lengths")
+assert(p256_field_mul(one,p).len==0 && p256_field_add(one,zero_list(31)).len==0 &&
+      p256_scalar_add(one,n).len==0,
+   "P-256 field and scalar APIs reject noncanonical and short operands")
+NY
+}

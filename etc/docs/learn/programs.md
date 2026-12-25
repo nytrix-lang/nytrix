@@ -76,28 +76,42 @@ Keep reusable code in modules and application startup in one entry point. Use
 interfaces. `module name { export profile(...) }` can publish a named profile
 when the same module needs multiple public surfaces.
 
-Examples under [`etc/labs/demos/`](../../../etc/labs/demos/) are complete programs.
+Examples under [`etc/labs/demo/`](../../labs/demo/) are complete programs.
 
 ## Runnable projects
 
-The checkout keeps runnable demos under `etc/labs/demos/`, standalone application
-launchers under `etc/labs/`, and focused runtime checks under `etc/labs/tests/`.
+The checkout keeps runnable demos under `etc/labs/demo/`, application entry
+points beside their modules in `core/os/render/viewer/` or under `etc/labs/`,
+and focused runtime checks under `etc/labs/tests/`.
 
 | Area | Projects |
 | --- | --- |
-| Terminal demos | [110.ny](../../../etc/labs/demos/110.ny), [donut.ny](../../../etc/labs/demos/donut.ny) |
-| Compiler demo | [brainfuck.ny](../../../etc/labs/demos/brainfuck.ny) |
-| UI demos | [conway.ny](../../../etc/labs/demos/conway.ny), [pong.ny](../../../etc/labs/demos/pong.ny), [widgets.ny](../../../etc/labs/demos/widgets.ny), [voxel.ny](../../../etc/labs/demos/voxel.ny) |
-| Applications | [term.ny](../../../etc/labs/term.ny), [editor.ny](../../../etc/labs/editor.ny) (code, Files, input, sound player and scene tools), [daw.ny](../../../etc/labs/daw.ny) (standalone audio workstation) |
+| Terminal demos | [110.ny](../../labs/demo/110.ny), [donut.ny](../../labs/demo/donut.ny) |
+| Compiler demo | [brainfuck.ny](../../labs/demo/brainfuck.ny) |
+| UI demos | [conway.ny](../../labs/demo/conway.ny), [pong.ny](../../labs/demo/pong.ny), [widgets.ny](../../labs/demo/widgets.ny) |
+| Museum miniatures | [River Crossing and Construction Yard](../../../core/os/render/viewer/museum/miniatures.ny), using the shared [voxel recipes](../../../core/os/render/viewer/voxel/diorama.ny) and construction simulation |
+| Applications | [Terminal](../../../core/os/render/viewer/term/app.ny), [editor.ny](../../labs/editor.ny) (code, Files, input, sound player and scene tools), [DAW](../../../core/os/render/viewer/daw/app.ny) (audio workstation), [Atelier](../../../core/os/render/viewer/daw/atelier.ny) |
 
 Run a project directly, build it as a native executable, or build the browser
 demo runner:
 
 ```bash
-ny etc/labs/demos/conway.ny
-ny --output=build/conway etc/labs/demos/conway.ny
+ny etc/labs/demo/conway.ny
+ny --output=build/conway etc/labs/demo/conway.ny
 ./make web-demos
 ```
+
+The voxel scenes are interactive tabletop exhibits in the Editor's Museum.
+Point at a miniature to use the left mouse button to break a block and the
+right button to place one on the aimed face. **T** changes the building
+material; **R** resets the aimed miniature. These controls are contextual;
+the equipped weapon stays selected and resumes its ordinary controls away
+from the tables.
+Removing a support releases the disconnected blocks into the simulation.
+The named cameras **Miniatures / River Crossing** and **Miniatures /
+Construction Yard** frame the two tables. See the [Rendering
+guide](rendering.md#construction-at-the-hall-miniatures) for controls, world APIs
+and capture diagnostics.
 
 The generated `build/web/demos/index.html` is a compact WebGL-backed Wasm
 runner. Load a `.wasm` file from the page, or add browser-ready entries to
@@ -109,11 +123,11 @@ Fixtures under `etc/labs/tests/` exercise one language surface or runtime bounda
 
 | Topic | Fixtures |
 | --- | --- |
-| ADTs and matching | [adt.nshape](../../../etc/labs/tests/lang/types/aggregates/adt.nshape), [match.nshape](../../../etc/labs/tests/lang/control-flow/match.nshape) |
-| Concurrency and threads | [concurrency.nshape](../../../etc/labs/tests/lang/concurrency/concurrency.nshape), [thread.nshape](../../../etc/labs/tests/lang/concurrency/thread.nshape) |
-| Comptime | [comptime.nshape](../../../etc/labs/tests/lang/comptime/comptime.nshape), [table.nshape](../../../etc/labs/tests/lang/values/table.nshape) |
-| Native boundary | [ffi.nshape](../../../etc/labs/tests/lang/interop/ny/ffi.nshape), [extern.nshape](../../../etc/labs/tests/lang/interop/ny/extern.nshape), [asm.nshape](../../../etc/labs/tests/lang/interop/ny/asm.nshape) |
-| Ownership and safety | [ownership.nshape](../../../etc/labs/tests/lang/memory/ownership.nshape), [safe.nshape](../../../etc/labs/tests/lang/memory/safe.nshape), [memory.nshape](../../../etc/labs/tests/lang/memory/memory.nshape) |
+| ADTs and matching | [adt.nshape](../../labs/tests/lang/types/aggregates/adt.nshape), [match.nshape](../../labs/tests/lang/control-flow/match.nshape) |
+| Concurrency and threads | [concurrency.nshape](../../labs/tests/lang/concurrency/concurrency.nshape), [thread.nshape](../../labs/tests/lang/concurrency/thread.nshape) |
+| Comptime | [comptime.nshape](../../labs/tests/lang/comptime/comptime.nshape), [table.nshape](../../labs/tests/lang/values/table.nshape) |
+| Native boundary | [ffi.nshape](../../labs/tests/lang/interop/ny/ffi.nshape), [extern.nshape](../../labs/tests/lang/interop/ny/extern.nshape), [asm.nshape](../../labs/tests/lang/interop/ny/asm.nshape) |
+| Ownership and safety | [ownership.nshape](../../labs/tests/lang/memory/ownership.nshape), [safe.nshape](../../labs/tests/lang/memory/safe.nshape), [memory.nshape](../../labs/tests/lang/memory/memory.nshape) |
 
 Run a focused test by pattern:
 

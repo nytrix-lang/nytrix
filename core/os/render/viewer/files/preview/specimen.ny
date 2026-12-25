@@ -65,7 +65,7 @@ fn render(str data, ptr stop=0) dict {
    if !is_dict(face) { return {} }
    defer { _ = ft.unload(face) }
    if !face.get("is_scalable", false) || face.get("is_color", false) { return {} }
-   def size = width * height * 4
+   def int size = width * height * 4
    def ptr target = bytes_new_raw(size + 1)
    if !target { return {} }
    mut i = 0

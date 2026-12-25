@@ -416,6 +416,18 @@ bool nyr_consttab_add(const char *name, int64_t value) {
   return true;
 }
 
+size_t nyr_consttab_count(void) { return ny_consttab_len; }
+
+bool nyr_consttab_at(size_t index, const char **name, int64_t *value) {
+  if (index >= ny_consttab_len)
+    return false;
+  if (name)
+    *name = ny_consttab[index].name;
+  if (value)
+    *value = ny_consttab[index].value;
+  return true;
+}
+
 bool nyr_consttab_has(const char *name) {
   if (!name)
     return false;
@@ -470,7 +482,12 @@ bool nyr_consttab_append_defs(nyr_obj_buf_t *code,
   if (!code || !defs || !def_count)
     return false;
   for (size_t i = 0; i < ny_consttab_len; ++i) {
-    if (nyr_x64_obj_def_index(defs, *def_count, ny_consttab[i].name) >= 0)
+    const char *def_name = ny_consttab[i].name;
+    char prefixed[512];
+    if (!strchr(def_name, '.') &&
+        snprintf(prefixed, sizeof(prefixed), "nyg.%s", def_name) > 0)
+      def_name = prefixed;
+    if (nyr_x64_obj_def_index(defs, *def_count, def_name) >= 0)
       continue;
     if (*def_count >= NY_NATIVE_MAX_DEFS) {
       nyr_set_error(err, err_len, "native consttab: too many symbols");
@@ -495,7 +512,7 @@ bool nyr_consttab_append_defs(nyr_obj_buf_t *code,
       }
     }
     snprintf(defs[*def_count].name, sizeof(defs[*def_count].name), "%s",
-             ny_consttab[i].name);
+             def_name);
     defs[*def_count].off = off;
     defs[*def_count].size = 8;
     defs[*def_count].is_data = true;
@@ -595,11 +612,21 @@ bool nyr_globaltab_append_defs(nyr_obj_buf_t *code,
     return false;
   for (size_t i = 0; i < ny_globaltab_len; ++i) {
     /*
+     * Root global cells are private, but a bare name like `read` or `dup`
+     * collides with libc when linked. Reserve the same `nyg.<name>` spelling
+     * the LLVM emitter uses; qualified module cells keep their shared symbol.
+     */
+    const char *def_name = ny_globaltab[i].name;
+    char prefixed[512];
+    if (!strchr(def_name, '.') &&
+        snprintf(prefixed, sizeof(prefixed), "nyg.%s", def_name) > 0)
+      def_name = prefixed;
+    /*
      * A symbol may also have been discovered as a foldable top-level value.
      * Emit exactly one definition: strict system linkers reject duplicate
      * globals even when both definitions come from the same object.
      */
-    if (nyr_x64_obj_def_index(defs, *def_count, ny_globaltab[i].name) >= 0)
+    if (nyr_x64_obj_def_index(defs, *def_count, def_name) >= 0)
       continue;
     if (*def_count >= NY_NATIVE_MAX_DEFS) {
       nyr_set_error(err, err_len, "native globaltab: too many symbols");
@@ -615,7 +642,7 @@ bool nyr_globaltab_append_defs(nyr_obj_buf_t *code,
         return nyr_set_error(err, err_len, "native globaltab: out of memory"),
                false;
     snprintf(defs[*def_count].name, sizeof(defs[*def_count].name), "%s",
-             ny_globaltab[i].name);
+             def_name);
     defs[*def_count].off = off;
     defs[*def_count].size = 8;
     defs[*def_count].is_data = true;

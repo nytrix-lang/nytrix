@@ -1,15 +1,19 @@
-;; F3 reports frame cadence, percentile stability, stage breakdown, and GPU batch telemetry.
+;; The F3 live view: one themed card with a page per question (how smooth, what
+;; costs time, what is drawn, where am I) over a graph of every presented frame.
 module core.os.render.viewer.engine.ui.performance(reset, input, presented, sample, summary, describe, draw,
    cadence_label, hud_rect, panel_rect, detail_groups, details_visible, set_details, panel,
    mode, mode_count, mode_name, set_mode, cycle_mode, set_mode_name)
 use core
 use core.str as str
 use core.os.render.viewer.toolkit.gui as gui
-use core.math (min, max, floor)
+use core.math (min, max, floor, sqrt)
 use core.tbuf (f64buf_new, f64buf_load, f64buf_store)
 use core.os.render as gfx
 use core.os.render.viewer.diagnostics.dump as ui_profile
 use core.os.render.viewer.engine.assets.loading as loading
+use core.os.info as sysinfo
+use core.os.platform as os_platform
+use core.os (file_read)
 
 def int capacity = 120
 mut ptr samples = 0
@@ -18,7 +22,6 @@ mut int count = 0
 mut int previous = 0
 mut int refresh = 0
 mut list _cached_runs = []
-mut f64 chart_max = 36.0
 mut int pending_event = 0
 mut f64 last_input_ms = -1.0
 mut f64 _last_sample_ms = 0.0
@@ -38,19 +41,25 @@ mut int _pt_hud_calls = 0
 mut int _pt_hud_rfs_ns = 0
 mut int _pt_hud_sum_ns = 0
 mut int _pt_hud_fit_ns = 0
-mut int _mode = 0
-mut list _cached_bars = []
-mut list _cached_chart = []
-mut list _cached_guide = []
-mut list _cached_tiles = []
-def int _HUD_MODE_COUNT = 6
+mut int _hud_page = 0
 
-fn mode() int { _mode }
+;; Overview header, Graphy style: the big frame rate and its colour, then
+;; the min/avg/max fps and ms beside it, as text runs. Built with the rows.
+mut list _head_big = []
+def int _HUD_MODE_COUNT = 7
+
+;; System page (Graphy's "Advanced"): OS, CPU, threads and RAM are read
+;; once on first view, since some probes start a process; the GPU comes
+;; from the renderer's adapter name and the screen from the viewport.
+mut list _system_static = []
+mut list _screen_size = [0, 0]
+
+fn mode() int { _hud_page }
 
 fn mode_count() int { _HUD_MODE_COUNT }
 
 fn mode_name(int m=-1) str {
-   def idx = m < 0 ? _mode : m
+   def idx = m < 0 ? _hud_page : m
    match idx {
       0 -> "Overview"
       1 -> "Frame graph"
@@ -58,14 +67,15 @@ fn mode_name(int m=-1) str {
       3 -> "Renderer"
       4 -> "Scene"
       5 -> "All"
+      6 -> "System"
       _ -> "Overview"
    }
 }
 
 fn set_mode(int m) bool {
    if m < 0 || m >= _HUD_MODE_COUNT { return false }
-   if m != _mode {
-      _mode = m
+   if m != _hud_page {
+      _hud_page = m
       refresh = 0
    }
    true
@@ -73,7 +83,7 @@ fn set_mode(int m) bool {
 
 fn cycle_mode(int delta) bool {
    if delta == 0 { return true }
-   mut int n = (_mode + delta) % _HUD_MODE_COUNT
+   mut int n = (_hud_page + delta) % _HUD_MODE_COUNT
    if n < 0 { n += _HUD_MODE_COUNT }
    set_mode(n)
 }
@@ -86,6 +96,7 @@ fn set_mode_name(str name) bool {
    if s == "3" || s == "renderer" || s == "draw" || s == "gpu" || s == "r" { return set_mode(3) }
    if s == "4" || s == "scene" || s == "physics" || s == "s" { return set_mode(4) }
    if s == "5" || s == "all" || s == "dev" || s == "a" { return set_mode(5) }
+   if s == "6" || s == "system" || s == "sys" || s == "info" { return set_mode(6) }
    false
 }
 
@@ -98,10 +109,6 @@ fn reset() {
    _cached_rect = []
    _cached_summary = {}
    _detail_groups = []
-   _cached_bars = []
-   _cached_chart = []
-   _cached_guide = []
-   _cached_tiles = []
    _last_sample_ms = 0.0
    pending_event = 0
    last_input_ms = -1.0
@@ -186,7 +193,6 @@ fn _ms1(any v) str { f"{float(v):.1f}" }
 
 fn describe(dict r, any scene, f64 update, f64 world, f64 ui) list {
    def h = summary()
-   chart_max = max(36.0, float(h.get("p99", 0.0)) * 1.15)
    def rate = int(float(h.get("fps", 0.0)) + 0.5)
    def heading = to_str(rate) + " FPS    " + _ms(h.get("mean", 0.0)) + " ms    " + to_str(r.get("backend", ""))
    def tri = r.contains("triangles") ? to_str(r.get("triangles")) : "n/a"
@@ -218,15 +224,20 @@ fn cadence_label(dict h) str {
    to_str(int(float(h.get("fps",0.0))+0.5))+" FPS  "+_ms(h.get("mean",0.0))+" ms"
 }
 
-fn hud_rect(list viewport,f64 z=1.0) list {
-   "Compact passive bottom-left HUD tiled into aligned metric cards and a graph strip."
+def f64 _LINE=18.0
+def f64 _GRAPH=34.0
+def int _ROWS=8
+
+fn hud_rect(list viewport,f64 z=1.0,bool play=false) list {
+   "Card bounds: the lower left of the editor viewport, or the free upper right corner in play."
    if viewport.len!=4 || !(z>0.0) { return [] }
-   def w=float(viewport[2]), h=float(viewport[3]), pad=8.0*z
+   def w=float(viewport[2]), h=float(viewport[3]), pad=10.0*z
    if w<100.0*z || h<68.0*z { return [] }
-   def pw=min(440.0*z,w-2.0*pad)
-   if pw<100.0*z { return [] }
-   def ph=111.0*z
-   if h<ph+2.0*pad { return [] }
+   ;; "All" sets two pages side by side when they fit.
+   def pw=min((_hud_page==5 ? 500.0 : 262.0)*z,w-2.0*pad)
+   def ph=min((_LINE*float(_ROWS+1)+_GRAPH+30.0)*z,h-2.0*pad)
+   if pw<80.0*z || ph<48.0*z { return [] }
+   play ? [float(viewport[0])+w-pw-pad,float(viewport[1])+pad,pw,ph] :
    [float(viewport[0])+pad,float(viewport[1])+h-ph-pad,pw,ph]
 }
 
@@ -367,168 +378,184 @@ fn _short_count(any v) str {
    to_str(int(n))
 }
 
-fn _build_bars(list rect,f64 z,f64 maxv,f64 height,f64 bottom) list {
-   if rect.len!=4 || count<=0 || maxv<=0.0 || height<=0.0 { return [] }
-   def gx=float(rect[0])+8.0*z
-   def gw=float(rect[2])-16.0*z
-   if gw<=0.0 { return [] }
-   def cols=min(64,max(8,int(gw/(2.0*z))))
-   def colw=gw/float(cols)
-   def ok=gui.theme_color_u32("ok",0.95)
-   def mid=gui.theme_color_u32("warn",0.95)
-   def bad=gui.theme_color_u32("danger",0.95)
-   def start=(cursor+capacity-count)%capacity
-   mut list out=[]
-   mut int c=0
-   while c<cols {
-      def int i0=int(floor(float(c*count)/float(cols)))
-      mut int i1=int(floor(float((c+1)*count)/float(cols)))
-      if i1<=i0 { i1=i0+1 }
-      if i1>count { i1=count }
-      mut f64 peak=0.0
-      mut int i=i0
-      while i<i1 {
-         def v=f64buf_load(samples,(start+i)%capacity)
-         if v>peak { peak=v }
-         i+=1
+fn _signed(f64 v) str { v<0.0 ? "-"+_ms1(-v) : _ms1(v) }
+
+fn _place_rows(any scene) list {
+   if !is_dict(scene) { return [] }
+   def ps=scene.get("physics",0)
+   if !is_dict(ps) || !ps.get("walk",false) { return [] }
+   def b=ps.get("player",0)
+   if !is_dict(b) { return [] }
+   def f64 vx=float(b.get("vx",0.0)),vz=float(b.get("vz",0.0))
+   [["Position",_signed(float(b.get("x",0.0)))+"  "+_signed(float(b.get("y",0.0)))+"  "+_signed(float(b.get("z",0.0)))],
+      ["Speed",_ms1(sqrt(vx*vx+vz*vz))+" m/s  "+(b.get("ground",false) ? "ground" : "air")]]
+}
+
+;; Rows of one page as [label, value].
+fn _os_label() str {
+   if os_platform.is_linux() {
+      mut str release=""
+      match file_read("/proc/sys/kernel/osrelease") {
+         ok(text) -> { release=str.strip(to_str(text)) }
+         err(e) -> { e }
       }
-      if peak>0.0 {
-         def frac=min(1.0,peak/maxv)
-         def bh=max(1.0,frac*height)
-         out=out.append([gx+float(c)*colw,bottom-bh,max(1.0,colw-0.5*z),bh,peak<=16.7 ? ok : (peak<=33.3 ? mid : bad)])
-      }
-      c+=1
+      return release.len>0 ? "Linux "+release : "Linux"
+   }
+   if os_platform.is_macos() { return "macOS" }
+   if os_platform.is_windows() { return "Windows" }
+   "Unknown"
+}
+
+;; Shorter hardware names for a narrow card: no trademarks, no
+;; "Processor", no driver suffix in brackets, no vendor word.
+fn _short_name(str name) str {
+   mut str out=name
+   for junk in ["(R)","(TM)","(tm)"," Processor"," CPU"] { out=str.str_replace(out,junk,"") }
+   def int cut=str.find(out," (")
+   if cut>0 { out=str._substr(out,0,cut) }
+   out=str.strip(out)
+   ;; The model says enough ("EPYC 7642", "Radeon RX ..."); drop the vendor.
+   for vendor in ["AMD ","Intel ","NVIDIA ","Apple "] {
+      if str.startswith(out,vendor) && out.len>vendor.len+4 { return str._substr(out,vendor.len,out.len) }
    }
    out
 }
 
-fn _tile_runs(list runs,str title,list rows,f64 tx,f64 ty,f64 tw,f64 th,f64 z,any measure,int accent,int primary,int dim) list {
+;; "used/totalMB" as "used / total GB".
+fn _ram_label(str raw) str {
+   def parts=str.split(str.str_replace(raw,"MB",""),"/")
+   if parts.len!=2 { return raw }
+   def f64 used=float(str.atoi(str.strip(to_str(parts[0]))))/1024.0,total=float(str.atoi(str.strip(to_str(parts[1]))))/1024.0
+   if !(total>0.0) { return raw }
+   _ms1(used)+" / "+_ms1(total)+" GB"
+}
+
+fn _system_rows(dict r) list {
+   if _system_static.len==0 {
+      def str cpu=str.strip(to_str(sysinfo.cpu_name()))
+      _system_static=own([["OS",_os_label()],["CPU",cpu.len>0 ? _short_name(cpu) : "Unknown"],
+            ["Threads",to_str(sysinfo.cpu_logical_count())],["RAM",_ram_label(to_str(sysinfo.ram_short()))]])
+   }
+   def str device=to_str(r.get("device",""))
+   def int vram=int(r.get("vram_mb",0))
+   _system_static+[["GPU",device.len>0 ? _short_name(device) : "n/a"],["VRAM",vram>0 ? _ms1(float(vram)/1024.0)+" GB" : "n/a"],["Screen",to_str(_screen_size[0])+" x "+to_str(_screen_size[1])],
+      ["Backend",to_str(r.get("backend","n/a"))]]
+}
+
+fn _page(int page,dict h,dict r,any scene,f64 update,f64 world,f64 ui,f64 sim,int gpu_parts,int dyn_parts,int culled_parts,f64 events,f64 gui_prep,f64 cpu_frame) list {
+   if page==6 { return _system_rows(r) }
+   ;; Resident memory. Pages the GPU driver maps into the process count as
+   ;; resident too; when they are large, show them apart from the program.
+   def int rss_mb=int(__heap_collect(20))/1024,mapped_mb=int(__heap_collect(25))/1024
+   def memory=["Memory",mapped_mb>=512 ? to_str(rss_mb-mapped_mb)+" MB +"+to_str(mapped_mb)+" map" : to_str(rss_mb)+" MB  gc "+_ms1(float(__heap_collect(14))*0.001)+" ms"]
+   if page==1 {
+      return [["Median",_ms(h.get("p50",0.0))+" ms"],["Mean",_ms(h.get("mean",0.0))+" ms"],["P95",_ms(h.get("p95",0.0))+" ms"],
+         ["P99",_ms(h.get("p99",0.0))+" ms"],["Worst",_ms(h.get("max",0.0))+" ms"],["Jitter",_ms(h.get("jitter",0.0))+" ms"],
+         ["1% low",to_str(int(float(h.get("low1",0.0))+0.5))+" fps"],["History",to_str(count)+" frames"]]
+   }
+   if page==2 {
+      return [["Work",_ms(cpu_frame)+" ms"],["Update",_ms(update)+" ms"],["Physics",_ms(sim)+" ms"],["World",_ms(world)+" ms"],
+         ["Interface",_ms(ui)+" ms"],["UI layout",_ms(gui_prep)+" ms"],["Events",_ms(events)+" ms"],
+         ["Host",_ms1(r.get("begin_ms",0.0))+" / "+_ms1(r.get("end_ms",0.0))+" ms"]]
+   }
+   if page==3 {
+      def f64 gpu=float(r.get("gpu_ms",0.0))
+      return [["Backend",to_str(r.get("backend","n/a"))],["GPU",gpu>0.0 ? _ms(gpu)+" ms" : "Not measured"],["Draws",_counter(r,"draws")],
+         ["Triangles",_short_count(r.get("triangles",0))],["Indices",_short_count(r.get("submitted_vertices",0))],
+         ["Pipelines",_counter(r,"pipeline_binds")],["Descriptors",_counter(r,"descriptor_binds")],["Flushes",_counter(r,"flushes")]]
+   }
+   def place=_place_rows(scene)
+   if page==4 {
+      def ps=is_dict(scene) ? scene.get("physics",{}) : {}
+      def list bodies=is_dict(ps) ? [["Contacts",to_str(int(ps.get("contacts",0)))],
+         ["Bodies",to_str(int(ps.get("active",0)))+" awake  "+to_str(int(ps.get("sleeping",0)))+" asleep"]] : []
+      return [["Parts",to_str(gpu_parts)],["Culled",to_str(culled_parts)],["Moving",to_str(dyn_parts)]]+bodies+[memory]+place
+   }
+   mut list rows=_head_big.len>0 ? [["",""],["",""],["CPU",_ms1(cpu_frame)+" ms"]] : [["Frame",_ms1(h.get("mean",0.0))+" ms  "+to_str(int(float(h.get("fps",0.0))+0.5))+" fps"],
+      ["Worst",_ms1(h.get("max",0.0))+" ms"],["CPU",_ms1(cpu_frame)+" ms"]]
+   rows=rows+[
+      ["Draws",_counter(r,"draws")],["Triangles",_short_count(r.get("triangles",0))],memory]
+   if place.len>0 { return rows+place }
+   rows=rows.append(["P99",_ms1(h.get("p99",0.0))+" ms"])
+   rows.append(["Backend",to_str(r.get("backend","n/a"))])
+}
+
+fn _put(list runs,list rows,f64 x,f64 y,f64 w,f64 bottom,f64 z,any measure) list {
+   def int ink=gui.theme_color_u32("text"),dim=gui.theme_color_u32("text_dim")
    mut list out=runs
-   def pad=5.0*z
-   out=out.append(loading.fit_text(title,max(1.0,tw-pad*2.0),measure)).append(tx+pad).append(ty+2.0*z).append(accent)
-   def label_w=min(68.0*z,max(12.0*z,tw*0.43))
-   def value_x=tx+pad+label_w+2.0*z
-   def value_w=max(6.0*z,tx+tw-pad-value_x)
-   mut i=0
-   def row_h=rows.len>5 ? 11.0*z : (rows.len==4 ? 16.0*z : 12.0*z)
-   while i<rows.len && i<6 && 15.0*z+float(i+1)*row_h<=th {
-      def row=rows[i]
-      def ry=ty+15.0*z+float(i)*row_h
-      out=out.append(loading.fit_text(to_str(row.get(0,"")),label_w,measure)).append(tx+pad).append(ry).append(dim)
-      def value=loading.fit_text(to_str(row.get(1,"")),value_w,measure)
-      out=out.append(value).append(tx+tw-pad-float(measure(value))).append(ry).append(primary)
-      i+=1
+   def f64 key=min(82.0*z,w*0.42)
+   for i in range(rows.len) {
+      def f64 at=y+float(i)*_LINE*z
+      if i>=_ROWS || at+_LINE*z>bottom { break }
+      out=out.append(loading.fit_text(rows[i][0],key-4.0*z,measure)).append(x).append(at).append(dim)
+      out=out.append(loading.fit_text(rows[i][1],w-key,measure)).append(x+key).append(at).append(ink)
    }
    out
 }
 
-fn _rebuild_runs(int font,list rect,f64 z,dict h,dict r,any scene,f64 update,f64 world,f64 ui,f64 sim,int gpu_parts,int dyn_parts,int culled_parts,f64 events,f64 gui_prep,f64 cpu_frame,bool locked) list {
-   _cached_bars=[]
-   _cached_chart=[]
-   _cached_guide=[]
-   _cached_tiles=[]
+fn _rebuild_runs(int font,list rect,f64 z,dict h,dict r,any scene,f64 update,f64 world,f64 ui,f64 sim,int gpu_parts,int dyn_parts,int culled_parts,f64 events,f64 gui_prep,f64 cpu_frame,bool locked,int big=0) list {
+   _head_big=[]
    if rect.len!=4 { return [] }
-   def x=float(rect[0])+8.0*z, y=float(rect[1]), w=float(rect[2])-16.0*z
-   def c=gui.theme_color_u32("text",1.0)
-   def dim=gui.theme_color_u32("text_dim",1.0)
-   def accent=gui.theme_color_u32("accent",1.0)
+   def f64 x=float(rect[0])+12.0*z,y=float(rect[1])+7.0*z,w=float(rect[2])-24.0*z
+   def f64 bottom=float(rect[1])+float(rect[3])-(_GRAPH+12.0)*z
+   def int dim=gui.theme_color_u32("text_dim")
    def measure=fn(str s) f64 {
       def v=float(gfx.measure_text_plain(font,s))
       v>0.0 ? v : float(s.len)*8.7
    }
-   if locked { return [loading.fit_text("Timing locked",w,measure),x,y+6.0*z,c] }
-   def ready=int(h.get("n",0))>0
-   if !ready {
-      def tag=["OVERVIEW","GRAPH","CPU","RENDER","SCENE","ALL"][_mode<0 || _mode>=_HUD_MODE_COUNT ? 0 : _mode]
-      return [loading.fit_text(tag+"  "+cadence_label(h),w,measure),x,y+6.0*z,c]
+   mut list runs=[loading.fit_text(mode_name(),w,measure),x,y,gui.theme_color_u32("accent")]
+   def hint="F3 + Tab   "+to_str(_hud_page+1)+" / "+to_str(_HUD_MODE_COUNT)
+   def f64 hint_w=float(measure(hint))
+   if hint_w+float(measure(mode_name()))+12.0*z<w { runs=runs.append(hint).append(x+w-hint_w).append(y).append(dim) }
+   def f64 top=y+(_LINE+3.0)*z
+   if locked || int(h.get("n",0))<=0 {
+      return runs.append(loading.fit_text(locked ? "Timing locked for capture" : "Collecting frames",w,measure)).append(x).append(top).append(dim)
    }
-   def rate=int(float(h.get("fps",0.0))+0.5)
-   def mean=float(h.get("mean",0.0))
-   def rich=_mode==0 || _mode==5
-   def wide=rich && float(rect[2])>=420.0*z
-   def cols=wide ? 4 : 2
-   def tile_count=rich ? 4 : 2
-   def tile_h=(rich && !wide ? 42.0 : 86.0)*z
-   def gap=4.0*z
-   def tile_w=(w-gap*float(cols-1))/float(cols)
-   def grid_top=y+4.0*z
-   mut int contacts=0, awake=0, asleep=0
-   if is_dict(scene) {
-      def ps=scene.get("physics",0)
-      if is_dict(ps) {
-         contacts=int(ps.get("contacts",0))
-         awake=int(ps.get("active",0))
-         asleep=int(ps.get("sleeping",0))
-      }
+   def bool pair=_hud_page==5 && float(rect[2])>=420.0*z
+   def int page=_hud_page==5 ? 0 : _hud_page
+   def f64 column=pair ? (w-20.0*z)*0.5 : w
+   if page==0 && big>0 {
+      ;; Big frame rate, green from 55, amber from 30, red below; beside it
+      ;; the window's min / avg / max in fps and the mean and worst frame.
+      def f64 fps=float(h.get("fps",0.0)),worst=float(h.get("max",0.0)),best=float(h.get("min",0.0))
+      def str n=to_str(int(fps+0.5))
+      def int tone=fps>=55.0 ? gui.theme_color_u32("ok") : (fps>=30.0 ? gui.theme_color_u32("warn") : gui.theme_color_u32("danger"))
+      def f64 bw=float(gfx.measure_text_plain(big,n))
+      _head_big=own([n,x,top-2.0*z,tone])
+      def f64 sx=x+(bw>0.0 ? bw : 30.0*z)+10.0*z
+      def str low_hi="min "+to_str(worst>0.0 ? int(1000.0/worst+0.5) : 0)+"  avg "+n+"  max "+to_str(best>0.0 ? int(1000.0/best+0.5) : 0)
+      def str times=_ms1(h.get("mean",0.0))+" ms   worst "+_ms1(worst)
+      runs=runs.append(loading.fit_text(low_hi,column-(sx-x),measure)).append(sx).append(top).append(gui.theme_color_u32("text"))
+      runs=runs.append(loading.fit_text(times,column-(sx-x),measure)).append(sx).append(top+_LINE*z).append(dim)
    }
-   mut list titles=["FRAME","CPU","RENDER","SCENE"]
-   mut list r0=[], r1=[], r2=[], r3=[]
-   if rich {
-      r0=[["FPS",to_str(rate)],["Mean",_ms(mean)+" ms"]]
-      r1=[["Work",_ms(cpu_frame)+" ms"],["UI",_ms1(ui)+" ms"]]
-      r2=[["Draws",_counter(r,"draws")],["Tris",_short_count(r.get("triangles",0))]]
-      r3=[["Parts",to_str(gpu_parts)],["Culled",to_str(culled_parts)]]
-      if wide {
-         r0=r0.append(["P95",_ms1(h.get("p95",0.0))+" ms"]).append(["P99",_ms1(h.get("p99",0.0))+" ms"])
-         r1=r1.append(["Update",_ms1(update)+" ms"]).append(["World",_ms1(world)+" ms"])
-         r2=r2.append(["Binds",_counter(r,"pipeline_binds")]).append(["Flush",_counter(r,"flushes")])
-         r3=r3.append(["Moving",to_str(dyn_parts)]).append(["Awake",to_str(awake)])
-         if _mode==5 {
-            r0=r0.append(["Max",_ms1(h.get("max",0.0))]).append(["Jitter",_ms1(h.get("jitter",0.0))])
-            r1=r1.append(["Sim",_ms1(sim)]).append(["Prep",_ms1(gui_prep)])
-            r2=r2.append(["Static",_counter(r,"static_draws")]).append(["Index",_counter(r,"indexed_draws")])
-            r3=r3.append(["Sleep",to_str(asleep)]).append(["Hits",to_str(contacts)])
-         }
-      } elif _mode==5 {
-         r0=[["P95",_ms1(h.get("p95",0.0))],["P99",_ms1(h.get("p99",0.0))]]
-         r1=[["Update",_ms1(update)],["World",_ms1(world)]]
-         r2=[["Binds",_counter(r,"pipeline_binds")],["Flush",_counter(r,"flushes")]]
-         r3=[["Awake",to_str(awake)],["Sleep",to_str(asleep)]]
-      }
-   } elif _mode==1 {
-      titles=["CADENCE","STABILITY"]
-      r0=[["FPS",to_str(rate)],["mean",_ms(mean)+" ms"],["p95",_ms1(h.get("p95",0.0))],["p99",_ms1(h.get("p99",0.0))],["max",_ms1(h.get("max",0.0))],["last",_ms(h.get("last",0.0))+" ms"]]
-      r1=[["jitter",_ms1(h.get("jitter",0.0))+" ms"],["FPS p99",_ms1(h.get("low1",0.0))],["FPS p99.9",_ms1(h.get("low01",0.0))],["samples",to_str(h.get("n",0))],["interval",_ms(h.get("last",0.0))+" ms"],["history",to_str(count)+"f"]]
-   } elif _mode==2 {
-      titles=["CPU FRAME","STAGES"]
-      r0=[["frame work",_ms(cpu_frame)+" ms"],["pre + evt",_ms1(events)],["GUI prep",_ms1(gui_prep)],["begin",_time(r.get("begin_ms",0.0))],["end",_time(r.get("end_ms",0.0))],["flush/sync",_ms1(r.get("flush_ms",0.0))+"/"+_ms1(r.get("syncpc_ms",0.0))]]
-      r1=[["update",_ms1(update)],["world",_ms1(world)],["UI draw",_ms1(ui)],["simulation",_ms1(sim)],["GUI/evt",_ms1(gui_prep)+"/"+_ms1(events)],["host",_ms1(float(r.get("begin_ms",0.0))+float(r.get("end_ms",0.0)))]]
-   } elif _mode==3 {
-      titles=["SUBMISSION","GEOMETRY"]
-      r0=[["backend",to_str(r.get("backend","?"))],["draws",_counter(r,"draws")],["dynamic",_counter(r,"dynamic_draws")],["indexed",_counter(r,"indexed_draws")],["flushes",_counter(r,"flushes")],["indirect",_counter(r,"indirect_draws")]]
-      r1=[["triangles",_short_count(r.get("triangles",0))],["verts/idx",_counter(r,"submitted_vertices")],["pipeline",_counter(r,"pipeline_binds")],["descriptors",_counter(r,"descriptor_binds")],["static",_counter(r,"static_draws")],["backend",to_str(r.get("backend","?"))]]
-   } else {
-      titles=["PARTS","BODIES"]
-      r0=[["GPU parts",to_str(gpu_parts)],["dynamic",to_str(dyn_parts)],["culled",to_str(culled_parts)],["physics",_ms1(sim)+" ms"],["contacts",to_str(contacts)],["awake/slp",to_str(awake)+"/"+to_str(asleep)]]
-      r1=[["FPS",to_str(rate)],["mean",_ms(mean)+" ms"],["P99",_ms1(h.get("p99",0.0))+" ms"],["samples",to_str(h.get("n",0))],["awake",to_str(awake)],["sleeping",to_str(asleep)]]
+   runs=_put(runs,_page(page,h,r,scene,update,world,ui,sim,gpu_parts,dyn_parts,culled_parts,events,gui_prep,cpu_frame),x,top,column,bottom,z,measure)
+   if pair {
+      runs=_put(runs,_page(2,h,r,scene,update,world,ui,sim,gpu_parts,dyn_parts,culled_parts,events,gui_prep,cpu_frame),x+column+20.0*z,top,column,bottom,z,measure)
    }
-   def rows_by_tile=[r0,r1,r2,r3]
-   def tile_bg=gui.theme_color_u32("surface_hover",0.32)
-   mut list runs=[]
-   mut int t=0
-   while t<tile_count {
-      def col=t%cols, row=t/cols
-      def tx=x+float(col)*(tile_w+gap)
-      def ty=grid_top+float(row)*(tile_h+gap)
-      _cached_tiles=_cached_tiles.append([tx,ty,tile_w,tile_h,tile_bg])
-      runs=_tile_runs(runs,titles[t],rows_by_tile[t],tx,ty,tile_w,tile_h,z,measure,accent,c,dim)
-      t+=1
-   }
-   chart_max=max(36.0,max(float(h.get("max",0.0))*1.08,float(h.get("p99",0.0))*1.15))
-   def bottom=y+float(rect[3])-3.0*z
-   def height=12.0*z
-   def top=bottom-height
-   _cached_chart=[x,top,w,height,gui.theme_color_u32("surface_hover",0.55)]
-   if chart_max>16.7 {
-      _cached_guide=[x,top+height-(16.7/chart_max)*height,w,1.0*z,gui.theme_color_u32("border",0.55)]
-   }
-   _cached_bars=_build_bars(rect,z,chart_max,height,bottom)
    runs
 }
 
-fn draw(int font, int now, list viewport, any scene, f64 update, f64 world, f64 ui, f64 sim=0.0, int gpu_parts=0, int dyn_parts=0, int culled_parts=0, f64 events=0.0, f64 gui_prep=0.0, f64 cpu_frame=0.0) {
+;; Every presented frame, oldest first. Full height is 33 ms and the rule
+;; marks a 60 Hz frame, so a stutter stands out as a tall red bar.
+fn _graph(list rect,f64 z) {
+   if float(rect[3])<(_GRAPH+40.0)*z { return }
+   def f64 x=float(rect[0])+12.0*z,w=float(rect[2])-24.0*z,height=_GRAPH*z
+   def f64 bottom=float(rect[1])+float(rect[3])-9.0*z,bar=w/float(capacity)
+   gfx.draw_rect_fast(x,bottom-height,w,height,gui.theme_color_u32("surface",0.75))
+   def int ok=gui.theme_color_u32("ok"),mid=gui.theme_color_u32("warn"),bad=gui.theme_color_u32("danger")
+   def int start=(cursor+capacity-count)%capacity
+   for i in range(count) {
+      def f64 v=f64buf_load(samples,(start+i)%capacity)
+      def f64 size=min(1.0,v/33.3)*height
+      gfx.draw_rect_fast(x+float(capacity-count+i)*bar,bottom-size,bar,size,v<=17.5 ? ok : (v<=25.0 ? mid : bad))
+   }
+   gfx.draw_rect_fast(x,bottom-height*0.5,w,1.0,gui.theme_color_u32("text",0.35))
+}
+
+fn draw(int font, int now, list viewport, any scene, f64 update, f64 world, f64 ui, f64 sim=0.0, int gpu_parts=0, int dyn_parts=0, int culled_parts=0, f64 events=0.0, f64 gui_prep=0.0, f64 cpu_frame=0.0, bool play=false, int big=0) {
    def z=gui.scale()
-   def rect=hud_rect(viewport,z)
+   def rect=hud_rect(viewport,z,play)
+   if viewport.len==4 { _screen_size=[int(float(viewport[2])),int(float(viewport[3]))] }
    def detail=details_visible()
    if rect.len!=4 && !detail { return }
    def locked=ui_profile.parity_lock_stats_enabled()
@@ -540,7 +567,7 @@ fn draw(int font, int now, list viewport, any scene, f64 update, f64 world, f64 
       def t_sum=pt_on ? ticks() : 0
       _cached_summary=own(locked ? {} : summary())
       if pt_on { _pt_hud_sum_ns+=ticks()-t_sum }
-      def need_r=detail || _mode==0 || _mode==2 || _mode==3 || _mode==5
+      def need_r=detail || _hud_page==0 || _hud_page==2 || _hud_page==3 || _hud_page==5 || _hud_page==6
       def t_rfs=pt_on ? ticks() : 0
       def r=(need_r && !locked) ? gfx.renderer_frame_stats() : {}
       if pt_on && need_r { _pt_hud_rfs_ns+=ticks()-t_rfs }
@@ -549,7 +576,7 @@ fn draw(int font, int now, list viewport, any scene, f64 update, f64 world, f64 
             detail_groups(_cached_summary,r,scene,update,world,ui,sim,gpu_parts,dyn_parts,culled_parts,events,gui_prep,cpu_frame))
       }
       def t_fit=pt_on ? ticks() : 0
-      if !detail { _cached_runs=own(_rebuild_runs(font,rect,z,_cached_summary,r,scene,update,world,ui,sim,gpu_parts,dyn_parts,culled_parts,events,gui_prep,cpu_frame,locked)) }
+      if !detail { _cached_runs=own(_rebuild_runs(font,rect,z,_cached_summary,r,scene,update,world,ui,sim,gpu_parts,dyn_parts,culled_parts,events,gui_prep,cpu_frame,locked,big)) }
       if pt_on { _pt_hud_fit_ns+=ticks()-t_fit }
       _cached_rect=own(rect)
       _cached_scale=z _cached_font=font _cached_theme=revision _cached_lock=locked
@@ -558,28 +585,15 @@ fn draw(int font, int now, list viewport, any scene, f64 update, f64 world, f64 
    def pt_t1=pt_on ? ticks() : 0
    if pt_on { _pt_hud_rebuild+=pt_t1-pt_t0 }
    if !detail && rect.len==4 {
-      gfx.draw_rect_fast(float(rect[0]),float(rect[1]),float(rect[2]),float(rect[3]),gui.theme_color_u32("popup",0.86))
+      gfx.draw_rect_rounded_sdf(float(rect[0]),float(rect[1]),float(rect[2]),float(rect[3]),7.0*z,gui.theme_color_u32("popup",0.93))
+      gfx.draw_rect_rounded_sdf_outline(float(rect[0]),float(rect[1]),float(rect[2]),float(rect[3]),7.0*z,1.0,gui.theme_color_u32("border"))
    }
    def pt_t2=pt_on ? ticks() : 0
    if pt_on { _pt_hud_rects+=pt_t2-pt_t1 }
-   if !detail && rect.len==4 && (_cached_chart.len>=5 || _cached_runs.len>=4) {
-      gfx.scissor_push(float(rect[0]),float(rect[1]),float(rect[2]),float(rect[3]))
-      for tile in _cached_tiles {
-         gfx.draw_rect_fast(float(tile[0]),float(tile[1]),float(tile[2]),float(tile[3]),int(tile[4]))
-      }
-      if _cached_chart.len>=5 {
-         gfx.draw_rect_fast(float(_cached_chart[0]),float(_cached_chart[1]),float(_cached_chart[2]),float(_cached_chart[3]),int(_cached_chart[4]))
-      }
-      if _cached_guide.len>=5 {
-         gfx.draw_rect_fast(float(_cached_guide[0]),float(_cached_guide[1]),float(_cached_guide[2]),float(_cached_guide[3]),int(_cached_guide[4]))
-      }
-      for bar in _cached_bars {
-         gfx.draw_rect_fast(float(bar[0]),float(bar[1]),float(bar[2]),float(bar[3]),int(bar[4]))
-      }
-      if _cached_runs.len>=4 {
-         gfx.draw_text_runs_flat_colors(font,_cached_runs)
-      }
-      gfx.scissor_pop()
+   if !detail && rect.len==4 {
+      if !locked && samples { _graph(rect,z) }
+      if _cached_runs.len>=4 { _=gfx.draw_text_runs_flat_colors(font,_cached_runs) }
+      if _head_big.len==4 && big>0 { _=gfx.draw_text_runs_flat_colors(big,_head_big) }
    }
    if pt_on {
       _pt_hud_text+=ticks()-pt_t2

@@ -1,0 +1,44 @@
+shape museum_foley {
+  family "runtime-ui"
+  generator "embedded"
+  features [sound]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "MIX-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.engine.world.foley as f
+use core.os.render.viewer.engine.world.synth as synth
+fn check(list clip) int {
+   def data=clip[1]
+   def ptr p=data["ptr"]
+   def int count=int(data["total_frames"])*2
+   mut int peak=0
+   for i in range(count) {
+      def int u=load16(p,2*i)
+      def int mag=u>=32768 ? 65536-u : u
+      if mag>peak { peak=mag }
+   }
+   assert(peak>1000 && peak<32000,"clip has signal and headroom")
+   assert(load16(p,0)==0 && load16(p,2)==0 && load16(p,2*count-4)==0 && load16(p,2*count-2)==0,"silent endpoints in stereo")
+   synth.release(clip)
+   peak
+}
+fn test_bank() {
+   def bank=f.render()
+   ;; A bank entry is one clip or a list of takes (brass, boom, clunk, crate).
+   for k in ["shots","out","in","bolt","dry","steel","dirt","brass","hit","palm","cloth","spring","rush","push","flap","boom","clunk","crate","whoosh","chime"] {
+      def v=bank.get(k)
+      if k=="shots" { for gun in v { for clip in gun { _=check(clip) } } }
+      elif is_list(v[0]) { for clip in v { _=check(clip) } }
+      else { _=check(v) }
+   }
+   for surface in ["water","sand","grass","rock"] {
+      for i in range(3) { _=check(synth.footstep(surface,i)) }
+   }
+   print("MIX-OK")
+}
+test_bank()
+NY
+}

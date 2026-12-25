@@ -1,21 +1,30 @@
 ;; Lit materials and inspection for the Linux compatibility profile. Use the same
 ;; arrays, UV matrix and transforms as a regular scene draw. The shader is
 ;; lazy and active only between the scene's begin/end calls.
-module core.os.render.backend.gl.inspect(begin_view,end_view,material,release,mode)
+module core.os.render.backend.gl.inspect(draw_sky,begin_view,end_view,material,release,mode)
 use core
 use core.mem
+use core.str as text
 use core.math (sin,cos,pow)
 use core.os.render.viewer.lighting as lighting
 use core.os.render.backend.gl.shadow as shadow
 use core.os (file_read)
+use core.os.time (ticks)
+use core.os.render.viewer.environment.weather as weather
 use core.os.path as path
 
 mut int mode=0
 #linux {
    #link "libGL.so"
    extern "" {
+      fn glPushAttrib(u32 mask)
+      fn glPopAttrib()
+      fn glDisable(u32 key)
+      fn glRectf(f32 x,f32 y,f32 u,f32 v)
       fn glCreateShader(u32 kind) u32
       fn glShaderSource(u32 shader,i32 count,ptr strings,ptr lengths)
+      fn glGetShaderInfoLog(u32 shader,i32 size,ptr len,ptr log)
+      fn glGetProgramInfoLog(u32 program,i32 size,ptr len,ptr log)
       fn glCompileShader(u32 shader)
       fn glGetShaderiv(u32 shader,u32 key,ptr out)
       fn glDeleteShader(u32 shader)
@@ -35,31 +44,97 @@ mut int mode=0
    mut int maps_id= -1,relief_id= -1,tint_id= -1,ao_id= -1
    mut int eye_id= -1, emission_id= -1, count_id= -1
    mut list sources=[],energies=[],cones=[]
-   fn _attach(int kind,str source,ptr scratch) bool {
+   fn _attach(int kind,str source,ptr scratch,int dest) bool {
       def shader=glCreateShader(kind)
       if !shader { return false }
-      store64_h(scratch,cstr(source),0)
-      glShaderSource(shader,1,scratch,0)
+      ;; Keep the source and length alive across the driver call.
+      def ptr buffer=zalloc(source.len+1)
+      if !buffer { glDeleteShader(shader) return false }
+      memcpy(buffer,source,source.len)
+      store64_h(scratch,buffer,0)
+      store32(scratch,source.len,8)
+      glShaderSource(shader,1,scratch,scratch+8)
+      free(buffer)
       glCompileShader(shader)
       glGetShaderiv(shader,0x8B81,scratch)
       def ok=load32(scratch,0)!=0
-      if ok { glAttachShader(program,shader) }
+      if ok { glAttachShader(dest,shader) }
+      else {
+         glGetShaderInfoLog(shader,2048,0,scratch)
+         print("[gl] shader",kind,source.len,load8(source,0),text.cstr_to_str(scratch))
+      }
       glDeleteShader(shader)
       ok
    }
+   fn _load_shader(int kind,str file,ptr scratch) bool {
+      match file_read(path.resolve_repo_asset(file)) {
+         ok(source) -> { return _attach(kind,source,scratch,program) }
+         err(code) -> { print("[gl] missing shader",file,code) return false }
+      }
+   }
+   mut int sky=0,sky_tick=0,sky_cam= -1,sky_sun= -1,sky_weather= -1
+   mut f64 phase=0.0
+   fn _sky_init(ptr scratch) bool {
+      def vertex="#version 330 compatibility\nout vec2 screen; void main(){screen=gl_Vertex.xy;gl_Position=gl_Vertex;}"
+      sky=glCreateProgram()
+      if !sky { return false }
+      if !_attach(0x8B31,vertex,scratch,sky) { return false }
+      match file_read(path.resolve_repo_asset("etc/assets/shaders/sky.frag.glsl")) {
+         ok(source) -> {
+            def frag=replace(source,"#version 450","#version 330 compatibility\n#define NY_COMPAT_SKY 1")
+            if !_attach(0x8B30,frag,scratch,sky) { return false }
+         }
+         err(code) -> { return false }
+      }
+      glLinkProgram(sky)
+      glGetProgramiv(sky,0x8B82,scratch)
+      if !load32(scratch,0) { glGetProgramInfoLog(sky,2048,0,scratch) print("[gl] sky",text.cstr_to_str(scratch)) return false }
+      sky_cam=glGetUniformLocation(sky,cstr("camera"))
+      sky_sun=glGetUniformLocation(sky,cstr("daylight"))
+      sky_weather=glGetUniformLocation(sky,cstr("windCover"))
+      true
+   }
+   fn draw_sky(f64 yaw,f64 pitch,f64 fov,f64 aspect) bool {
+      if sky<0 { return false }
+      if sky==0 {
+         def scratch=zalloc(2048)
+         if !scratch { return false }
+         defer { free(scratch) }
+         if !_sky_init(scratch) { if sky>0 { glDeleteProgram(sky) } sky= -1 return false }
+      }
+      def int now=ticks()
+      if sky_tick>0 && now>sky_tick && now-sky_tick<1000000000 { phase+=float(now-sky_tick)*1e-9*weather.speed() }
+      sky_tick=now
+      def f64 cover=weather.coverage()+(weather.evolving() ? weather.coverage()*(1.0-weather.coverage())*0.48*sin(phase*0.041) : 0.0)
+      def f64 rad=0.01745329252,a=lighting.azimuth*rad,e=lighting.elevation*rad
+      ;; The sky precedes the material pass. Restore its active program
+      ;; if the caller is already inside an inspection view.
+      glPushAttrib(0x2000)
+      glDisable(0x0B71) glDisable(0x0B44) glDisable(0x0BE2)
+      glUseProgram(sky)
+      glUniform4f(sky_cam,yaw*rad,pitch*rad,sin(fov*rad*0.5)/cos(fov*rad*0.5),aspect)
+      glUniform4f(sky_sun,sin(a)*cos(e),sin(e),cos(a)*cos(e),pow(2.0,lighting.exposure))
+      glUniform4f(sky_weather,phase,cover,0.0,0.0)
+      glRectf(-1.0,-1.0,1.0,1.0)
+      if mode!=0 { glUseProgram(program) } else { glUseProgram(0) }
+      glPopAttrib()
+      true
+   }
    fn _init() bool {
-      def scratch=zalloc(8)
+      def scratch=zalloc(2048)
       if !scratch { return false }
       defer { free(scratch) }
-      def vs=file_read(path.resolve_repo_asset("etc/assets/shaders/compat.vert.glsl"))
-      def fs=file_read(path.resolve_repo_asset("etc/assets/shaders/compat.frag.glsl"))
-      if !is_ok(vs) || !is_ok(fs) { return false }
-      def str vertex=unwrap(vs),fragment=unwrap(fs)
       program=glCreateProgram()
-      if !program || !_attach(0x8B31,vertex,scratch) || !_attach(0x8B30,fragment,scratch) { return false }
+      if !program { return false }
+      if !_load_shader(0x8B31,"etc/assets/shaders/compat.vert.glsl",scratch) { return false }
+      if !_load_shader(0x8B30,"etc/assets/shaders/compat.frag.glsl",scratch) { return false }
       glLinkProgram(program)
       glGetProgramiv(program,0x8B82,scratch)
-      if !load32(scratch,0) { return false }
+      if !load32(scratch,0) {
+         glGetProgramInfoLog(program,2048,0,scratch)
+         print("[gl] link",text.cstr_to_str(scratch))
+         return false
+      }
       location=glGetUniformLocation(program,cstr("params"))
       tint_id=glGetUniformLocation(program,cstr("tint"))
       maps_id=glGetUniformLocation(program,cstr("maps"))
@@ -146,11 +221,14 @@ mut int mode=0
    fn release() {
       end_view()
       shadow.release()
+      if sky>0 { glDeleteProgram(sky) }
+      sky=0 sky_tick=0 phase=0.0
       if program>0 { glDeleteProgram(program) }
       program=0
       location= -1
    }
 } #else {
+   fn draw_sky(f64 yaw,f64 pitch,f64 fov,f64 aspect) bool { false }
    fn begin_view(int view,ptr slab,int lights,f64 x,f64 y,f64 z,list focus,f64 radius) {}
    fn material(int word,bool textured,bool unlit,int glow,int transmission,int normal,int color,bool decoded,int specular,int ao,int strength) {}
    fn end_view() {}

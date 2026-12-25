@@ -1,0 +1,203 @@
+shape voxel-construction {
+  ci optional
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "VOXEL-CONSTRUCTION-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.storage as st
+use core.math.physics.solver as solver
+use core.math.physics.voxel as vox
+use core.math.physics.bvh as bvh
+use core.math.physics.bvh (read_f,write_f)
+use core.math.physics.trace as trace
+use core.os.render.viewer.voxel.diorama as diorama
+use core.os.render.viewer.voxel.construction as build
+
+fn place(dict s,int x,int y,int z,int material=17,dict player={}) dict {
+   build.edit(s,{"hit":true,"adjacent":[x,y,z]},true,material,player)
+}
+fn cut(dict s,int x,int y,int z) dict {
+   build.edit(s,{"hit":true,"cell":[x,y,z]},false,0,{})
+}
+fn cut_moving(dict s,int x,int y,int z) dict {
+   def list fragments=s["fragments"]
+   for item in fragments {
+      def dict f=item
+      def int root=int(f["root"]),cell=vox.cell_handle(s["arena"],root,x,y,z)
+      if cell!=0 { return build.edit(s,{"hit":true,"root":root,"handle":cell},false,0,{}) }
+   }
+   {"ok":false}
+}
+fn counts(dict s,int anchored,int detached,int fragments) {
+   def dict c=build.stats(s)
+   assert(int(c["anchored"])==anchored,"supported cells")
+   assert(int(c["detached"])==detached,"detached cells")
+   assert(int(c["fragments"])==fragments,"connected components")
+}
+
+def dict recipe=diorama.recipe("yard")
+def dict yard=build.create(recipe,[5.4,-11.74,19.6],0.15)
+assert(yard.len>0,"create Museum yard at actual buried tabletop")
+_=diorama.release(recipe)
+counts(yard,162,0,0)
+def ptr fixed=build.collision(yard),moving=build.dynamic_collision(yard)
+def ptr q=trace.query()
+assert(q!=0,"ray scratch")
+
+;; Removing one pier preserves support through the lintel and other pier.
+for z in range(4,7) { for x in range(3,5) { def dict r=cut(yard,x,0,z) assert(r["ok"],"remove left foot") } }
+counts(yard,156,0,0)
+for z in range(4,7) { for x in range(10,12) { def dict r=cut(yard,x,0,z) assert(r["ok"],"remove right foot") } }
+counts(yard,36,114,1)
+assert(build.collision(yard)==fixed && build.dynamic_collision(yard)==moving,"stable borrowed BVH pointers")
+def list fallen=yard["fragments"]
+def dict arch=fallen[0]
+def int arch_row=st.resolve(yard["arena"],int(arch["root"]))
+def f64 initial_y=read_f(yard["arena"],arch_row+1)
+assert(build.step(yard,0.1),"detached arch integrates")
+assert(read_f(yard["arena"],arch_row+1)<initial_y-0.02,"unsupported component really falls")
+assert(build.reset(yard),"reset authored yard")
+counts(yard,162,0,0)
+assert(bvh.face_count(moving)==0,"reset removes dynamic collider")
+
+;; First placement hits a genuine foundation; water is never a foundation.
+def f64 px=5.4-7.5*0.15,pz=19.6-5.5*0.15
+def dict foundation=build.aim(yard,[px,-9.0,pz],[0.0,-1.0,0.0],4.0)
+assert(foundation["hit"] && foundation["foundation"],"empty foundation target")
+def dict a=build.edit(yard,foundation,true,17,{})
+assert(a["ok"],"place first block")
+def dict b=place(yard,0,1,0)
+assert(b["ok"],"six-neighbour vertical attachment")
+def dict diagonal=place(yard,1,2,1)
+assert(!diagonal["ok"],"corner contact is not structural attachment")
+def dict water=place(yard,1,0,0,6)
+assert(!water["ok"],"water is not a building material")
+def dict player=place(yard,1,0,0,17,{"x":px+0.15,"y":-11.65,"z":pz,"height":0.5})
+assert(!player["ok"],"placement cannot enclose player")
+assert(trace.ray(q,fixed,px,-10.0,pz,0.0,-3.0,0.0),"placed block collision is live")
+assert(abs((-10.0-3.0*trace.fraction(q))-(-11.44))<0.00001,"collision has the actual placed top")
+def dict checkpoint=build.snapshot(yard)
+assert(checkpoint.len>0,"checkpoint occupancy and physics")
+def dict removed=cut(yard,0,0,0)
+assert(removed["ok"],"mine support")
+counts(yard,162,1,1)
+def list pieces=yard["fragments"]
+def dict single=pieces[0]
+def int handle=int(single["root"])
+def f64 high=read_f(yard["arena"],st.resolve(yard["arena"],handle)+1)
+for i in range(35) { assert(build.step(yard,1.0/60.0),"falling block tick") }
+assert(read_f(yard["arena"],st.resolve(yard["arena"],handle)+1)<high-0.08,"falling block motion")
+assert(trace.ray(q,moving,px,-10.0,pz,0.0,-3.0,0.0),"falling and settled fragments are collidable")
+assert(build.restore(yard,checkpoint),"restore checkpoint")
+counts(yard,164,0,0)
+assert(bvh.face_count(moving)==0,"restore removes old detached collision")
+_=build.release_snapshot(checkpoint)
+_=build.release_snapshot(checkpoint)
+
+;; Play owns independent grids, arena, colliders and reset state.
+def dict play=build.duplicate(yard)
+assert(play.len>0 && play["arena"]!=yard["arena"] && build.collision(play)!=fixed,"independent play owner")
+def dict pc=cut(play,0,0,0)
+assert(pc["ok"] && build.get(yard,0,0,0)==17,"play edit never changes edit owner")
+assert(build.reset(play),"clone reset retains authored checkpoint")
+counts(play,162,0,0)
+_=build.release(play)
+assert(build.get(yard,0,0,0)==17,"releasing clone preserves original")
+assert(build.reset(yard),"reset before impact")
+
+;; The three-block compound receives an actual upward impulse, falls, and
+;; chips only after a sufficiently fast real contact with the foundation.
+for y in range(4) { def dict r=place(yard,0,y,0) assert(r["ok"],"impact tower") }
+def dict root_cut=cut(yard,0,0,0)
+assert(root_cut["ok"],"release impact tower")
+for i in range(50) { assert(build.step(yard,1.0/60.0),"settle impact tower") }
+def list impact_parts=yard["fragments"]
+def dict target=impact_parts[0]
+def int impact_root=int(target["root"]),row=st.resolve(yard["arena"],impact_root)
+assert(solver.impulse(yard["arena"],impact_root,0.0,4.0/read_f(yard["arena"],row+6),0.0),"physical impulse")
+for i in range(150) { assert(build.step(yard,1.0/60.0),"impact simulation") }
+def dict impact_counts=build.stats(yard)
+assert(int(impact_counts["crumbles"])>0,"real impact crumbles a cell")
+assert(int(impact_counts["detached"])<3,"impact edits actual rigid topology")
+print("yard support / placement / collision / clone / impact passed")
+
+;; Capacity failure leaves cells, generation handles and collision intact.
+def dict full_recipe=diorama.recipe("yard")
+memset(full_recipe["cells"],0,16*12*12)
+memset(full_recipe["cells"],17,build.MAX_CELLS)
+def dict full=build.create(full_recipe,[0.0,0.0,0.0],0.15)
+_=diorama.release(full_recipe)
+assert(full.len>0,"full supported scene")
+def int faces=bvh.face_count(build.collision(full))
+def dict rejected=place(full,0,8,2)
+assert(!rejected["ok"] && !rejected["changed"],"capacity rejects atomically")
+counts(full,build.MAX_CELLS,0,0)
+assert(build.get(full,0,8,2)==0 && bvh.face_count(build.collision(full))==faces,"rejected edit preserves geometry")
+_=build.release(full)
+
+;; A player can stand in a mined-out space. Reset must reject before any
+;; fixed or dynamic geometry is restored through that capsule.
+for mode in range(2) {
+   def bool dynamic=int(mode)==1
+   def dict reset_recipe=diorama.recipe("yard")
+   memset(reset_recipe["cells"],0,16*12*12) store8(reset_recipe["cells"],17,0)
+   reset_recipe["initial_dynamic"]=dynamic
+   def dict exhibit=build.create(reset_recipe,[0.0,0.0,0.0],1.0)
+   _=diorama.release(reset_recipe)
+   def dict mined=dynamic ? cut_moving(exhibit,0,0,0) : cut(exhibit,0,0,0)
+   assert(mined["ok"],"mine the reset cell")
+   counts(exhibit,0,0,0)
+   def ptr tree=build.collision(exhibit),moving_tree=build.dynamic_collision(exhibit)
+   def int before_faces=bvh.face_count(tree)
+   assert(!build.reset(exhibit,{"x":-7.5,"y":0.18,"z":-5.5}),"cannot reset a block through the player")
+   counts(exhibit,0,0,0)
+   assert(bvh.face_count(tree)==before_faces && bvh.face_count(moving_tree)==0,"blocked reset preserves collision atomically")
+   assert(build.reset(exhibit,{"x":8.0,"y":0.18,"z":8.0}),"reset succeeds after the player leaves")
+   counts(exhibit,dynamic ? 0 : 1,dynamic ? 1 : 0,dynamic ? 1 : 0)
+   _=build.release(exhibit)
+}
+
+def dict river_recipe=diorama.recipe("river")
+def dict river=build.create(river_recipe,[-5.4,-11.74,19.6],0.06)
+_=diorama.release(river_recipe)
+assert(river.len>0,"River miniature")
+counts(river,0,82,1)
+def list original=river["fragments"]
+def dict bridge=original[0]
+def int whole_row=st.resolve(river["arena"],int(bridge["root"]))
+def f64 whole_height=read_f(river["arena"],whole_row+1)
+for i in range(120) { assert(build.step(river,1.0/60.0),"intact bridge rests on both banks") }
+counts(river,0,82,1)
+assert(abs(read_f(river["arena"],whole_row+1)-whole_height)<0.006,"intact bridge height remains stable")
+assert(abs(read_f(river["arena"],whole_row+23))+abs(read_f(river["arena"],whole_row+24))+abs(read_f(river["arena"],whole_row+25))<0.015,"intact bridge does not tip")
+def int survivor=vox.cell_handle(river["arena"],int(bridge["root"]),2,0,2)
+def int inner_tip=vox.cell_handle(river["arena"],int(bridge["root"]),6,0,3)
+assert(survivor!=0,"bridge physical cell")
+for z in range(2,6) { def dict r=cut_moving(river,7,0,z) assert(r["ok"],"cut bridge deck") }
+for z in [2,5] { def dict r=cut_moving(river,7,2,int(z)) assert(r["ok"],"cut bridge rails") }
+counts(river,0,76,2)
+assert(st.resolve(river["arena"],survivor)!=0,"surviving cell keeps its generation handle")
+assert(build.prepare(river)>0,"greedy meshes without GPU")
+def dict prepared=build.stats(river)
+assert(build.prepare(river)>0,"cached preparation")
+def dict cached=build.stats(river)
+assert(prepared["mesh_builds"]==cached["mesh_builds"],"unchanged geometry is not remeshed")
+def f64 before=read_f(river["arena"],st.resolve(river["arena"],inner_tip)+1)
+for i in range(90) { assert(build.step(river,1.0/60.0),"cut physical bridge simulation") }
+assert(st.resolve(river["arena"],survivor)!=0,"bridge endpoint survives fall")
+assert(st.resolve(river["arena"],inner_tip)!=0 && read_f(river["arena"],st.resolve(river["arena"],inner_tip)+1)<before-0.05,"unsupported bridge tip falls after resting on the banks")
+assert(build.reset(river),"restore River authored topology")
+counts(river,0,82,1)
+assert(build.release(river) && build.release(river),"River idempotent release")
+assert(build.release(yard) && build.release(yard),"Yard idempotent release")
+free(q)
+print("VOXEL-CONSTRUCTION-OK")
+NY
+}

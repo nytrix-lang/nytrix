@@ -1,0 +1,85 @@
+shape swim-camera {
+  ci optional
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "SWIM-CAMERA-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sqrt)
+use core.os.path as path
+use core.math.parse.3d.gltf.load as gltf
+use core.os.render.viewer.player.rig.gait as gait
+use core.os.render.viewer.player.locomotion as bones
+use core.os.render.viewer.geometry.vector as geo
+use core.os.render.viewer.geometry.quaternion (qrotate)
+use core.math.physics.controller as controller
+use core.math.physics.bvh as tri
+use core.math.physics.trace as trace
+
+def data=gltf.load_gltf_file(path.resolve_repo_asset("etc/assets/models/Player.glb"))
+def binding=gait.player_binding(data["gltf"])
+assert(binding.contains("clips"),"real Player model with authored clips")
+assert(float(binding["eye_height"])>1.44 && float(binding["eye_height"])<1.53,"camera calibration follows the model's eye line")
+def nodes=data["gltf"]["nodes"],ids=binding["ids"],arm=binding["arm"]
+def q=trace.query(),sea=tri.create(2)
+tri.add(sea,-40.0,-8.0,-40.0,-40.0,-8.0,40.0,40.0,-8.0,40.0)
+tri.add(sea,-40.0,-8.0,-40.0,40.0,-8.0,40.0,40.0,-8.0,-40.0)
+tri.build(sea)
+def b=controller.spawn(0.0,-1.10,0.0,0.0)
+b["eye_height"]=binding["eye_height"] b["hip_height"]=binding["hip_height"]
+b["first_person"]=true b["eye_pose"]=true
+b["swimming"]=true b["swim"]=1.0 b["crest"]=1.0
+b["water_level"]=0.0 b["water_depth"]=1.28 b["vz"]= -1.9
+mut f64 min_eye=1000.0,max_eye= -1000.0,max_step=0.0
+mut list previous=[]
+for i in range(121) {
+   b["clock"]=float(i)/60.0 b["stroke"]=float(i%120)/120.0
+   b["head_eye"]=controller.head_eye(b)
+   def view=controller.view(b,q,sea,0),eye=b["head_eye"]
+   assert(sqrt(geo.vdot(geo.vsub(view,eye),geo.vsub(view,eye)))<0.000001,"FPS and weapon use one stable eye")
+   min_eye=tri.low(min_eye,float(eye[1])) max_eye=tri.high(max_eye,float(eye[1]))
+   def pose=gait.player_pose(binding,b,data)
+   def head=bones.bone_chain(pose,nodes,ids,arm,[1,2,3,12,13])
+   def anatomical=geo.vadd(head[0][4],qrotate(head[1][4],binding["eye_local"]))
+   assert(abs(float(anatomical[0])-float(eye[0]))<0.00001 && abs(float(anatomical[1])-float(eye[1]))<0.00001 &&
+      abs(float(anatomical[2])-float(eye[2])-0.015)<0.00001,"swim head remains aligned behind the lens after body tilt")
+   mut list joints=[]
+   for j in [5,9,14,18] {
+      def chain=bones.bone_chain(pose,nodes,ids,arm,j<14 ? [1,2,3,j-1,j,j+1,j+2] : [1,j,j+1,j+2])
+      def int a=j<14 ? 4 : 1
+      for k in [1,2] {
+         def d=geo.vsub(chain[0][a+k],chain[0][a+k-1])
+         def local=nodes[ids[j+k]]["translation"]
+         assert(abs(sqrt(geo.vdot(d,d))-sqrt(geo.vdot(local,local)))<0.00001,"swimming preserves each limb's actual bone length")
+      }
+      joints=joints.append(chain[0][a+2])
+   }
+   if previous.len==4 && i>8 {
+      for k in range(4) {
+         def delta=geo.vsub(joints[k],previous[k])
+         max_step=tri.high(max_step,sqrt(geo.vdot(delta,delta)))
+      }
+   }
+   previous=joints
+}
+assert(max_eye-min_eye<0.0121,"stroke bob stays within twelve millimetres peak to peak")
+assert(max_step<0.075,"full stroke and its wrap remain continuous without limb pops")
+;; Neither a fast look nor clip-phase changes feed a sampled head position
+;; back into the camera. Lean and stance still use their explicit controls.
+b["swim"]=0.0 b["crest"]=0.0 b["phase"]=0.0 b["stride"]=0.0
+def stable=controller.head_eye(b)
+for pitch in [-75.0,0.0,70.0] {
+   b["pitch"]=pitch b["phase"]=0.73
+   def eye=controller.head_eye(b)
+   assert(abs(float(eye[1])-float(stable[1]))<0.000001,"looking around cannot jiggle the eye origin")
+}
+tri.destroy(sea)
+gltf.gltf_free_data(data)
+print("SWIM-CAMERA-OK")
+NY
+}

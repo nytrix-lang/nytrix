@@ -1,36 +1,45 @@
-shape exr_default_sky_decode {
+shape exr_hdr_ramp_decode {
   family "runtime-ui"
   generator "embedded"
   features [image exr]
   template ny-test-case
   flags_matrix "--native-only -O0; --native-backend=llvm --jit --jit-engine=mcjit -O0"
   expect compile_and_run
-  expect_message "EXR-DEFAULT-SKY-DECODE-OK"
+  expect_message "EXR-HDR-RAMP-DECODE-OK"
   source ny <<'NY'
 use core
 use core.math.parse.img.exr as exr
 
-;; The bundled HDR sky decodes to tone-mapped RGBA8. On the LLVM route the
-;; half-float table used to decode to zero (black sky), and the conversion
-;; loop took ~2 s on the main thread. Skipped when OpenEXR is not installed.
-if !exr.available() {
-   print("EXR-DEFAULT-SKY-DECODE-OK")
-} else {
-   assert(exr._half_to_float(0x3c00) == 1.0 && exr._half_to_float(0x3800) == 0.5, "half floats decode")
-   def im = exr.load_path("etc/assets/images/DaySkyHDRI041B_4K_HDR.exr")
-   assert(is_dict(im), "default sky decodes")
-   def w = int(im.get("width", 0))
-   assert(w == 4096 && int(im.get("height", 0)) == 2048, "default sky size")
-   def d = im.get("data", 0)
-   assert(is_str(d) && d.len == w * 2048 * 4, "default sky returns owned RGBA8 bytes")
-   def top = (50 * w + 1500) * 4
-   def low = (350 * w + 1500) * 4
-   assert(load8(d, top) == 110 && load8(d, top + 1) == 122 && load8(d, top + 2) == 131 && load8(d, top + 3) == 255,
-      "sky pixel near the top")
-   assert(load8(d, low) == 139 && load8(d, low + 1) == 149 && load8(d, low + 2) == 155 && load8(d, low + 3) == 255,
-      "sky pixel lower down")
-   print("EXR-DEFAULT-SKY-DECODE-OK")
+;; A tiny PIZ fixture exercises both the display lookup table (which once
+;; decoded to black on LLVM) and linear HDR pixels consumed by the renderer.
+assert(exr.available(), "native EXR decoder is available")
+assert(exr._half_to_float(0x3c00) == 1.0 && exr._half_to_float(0x3800) == 0.5, "half floats decode")
+def path = "etc/assets/images/tests/ui-exr-hdr-ramp.exr"
+def im = exr.load_path(path)
+assert(is_dict(im), "small PIZ ramp decodes: " + exr.last_error())
+assert(int(im.get("width")) == 64 && int(im.get("height")) == 32, "ramp size")
+def d = im.get("data", 0)
+def expected = unwrap(file_read("etc/assets/images/tests/ui-exr-hdr-ramp.rgba"))
+assert(is_str(d) && d.len == 64 * 32 * 4 && d.len == expected.len &&
+   memcmp(d, expected, d.len) == 0, "display RGBA8 matches the exposure ramp")
+def hdr = exr.load_hdr_path(path)
+assert(is_dict(hdr) && bool(hdr.get("linear_hdr")) && int(hdr.get("format")) == 97 &&
+   int(hdr.get("bytes_per_pixel")) == 8, "renderer receives linear RGBA16F")
+def linear = hdr.get("data", 0)
+assert(is_str(linear) && linear.len == 64 * 32 * 8, "HDR byte size")
+def levels = [0x0000, 0x3000, 0x3400, 0x3800, 0x3c00, 0x4000, 0x4400, 0x4800]
+for y in range(32) {
+   def row = int(y / 8)
+   for x in range(64) {
+      def at = (y * 64 + x) * 8
+      for c in range(3) {
+         def value = row == 0 || row == c + 1 ? levels[int(x / 8)] : 0
+         assert(load16(linear, at + c * 2) == value, "linear HALF exposure is preserved")
+      }
+      assert(load16(linear, at + 6) == 0x3c00, "missing alpha decodes opaque")
+   }
 }
+print("EXR-HDR-RAMP-DECODE-OK")
 NY
 }
 
@@ -271,6 +280,7 @@ check_file("ui-exr-rle-float-rgb", 1, 5)
 check_file("ui-exr-zips-half-rgba", 1, 5)
 check_file("ui-exr-none-uint-rgba", 5, 3)
 check_file("ui-exr-decreasing-zip-7x65", 7, 65)
+check_file("ui-exr-hdr-ramp", 64, 32)
 check_reverse(read_fixture("ui-exr-decreasing-zip-7x65.exr"), 5)
 
 def raw = read_fixture("ui-exr-none-half-rgb.exr")

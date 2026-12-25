@@ -16,7 +16,7 @@
 #endif
 
 #ifndef NYTRIX_VERSION
-#define NYTRIX_VERSION "0.12.0+source"
+#define NYTRIX_VERSION "0.13.0+source"
 #endif
 #ifndef NYTRIX_VERSION_COMMIT
 #define NYTRIX_VERSION_COMMIT "source"

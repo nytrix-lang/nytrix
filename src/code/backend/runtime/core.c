@@ -954,10 +954,6 @@ static bool rt_tbuf_registered_handle(uintptr_t data) {
   return rt_tbuf_registered_handle_slow(data);
 }
 
-static bool rt_tbuf_cached_handle(uintptr_t data) {
-  return data && rt_tbuf_cache_hit(data);
-}
-
 /*
  * Store hot paths may skip the registry lookup on a current cache hit, but
  * must not consume stale entries or change the refresh semantics of other
@@ -1053,7 +1049,94 @@ static int64_t rt_tbuf_resolve_handle(int64_t buffer) {
   return buffer;
 }
 
+/*
+ * Growth leaves the old block as a forwarder to the new one. These links go
+ * the other way (new -> old) so that rt_free_local, which has proven every
+ * version of a list dead, can release the whole chain instead of leaving the
+ * forwarders to the collector. Entries are dropped whenever a version is
+ * released (rt_fc_list_free), by whichever path releases it.
+ */
+#define RT_TBUF_PREV_BITS 16u
+typedef struct {
+  uintptr_t key, prev;
+} rt_tbuf_prev_t;
+static rt_tbuf_prev_t *rt_tbuf_prev_table;
+static size_t rt_tbuf_prev_count;
+static atomic_flag rt_tbuf_prev_lock = ATOMIC_FLAG_INIT;
+#define RT_TBUF_PREV_TOMB ((uintptr_t)1)
+
+static size_t rt_tbuf_prev_hash(uintptr_t key) {
+  return (size_t)((key >> 4) * 0x9E3779B97F4A7C15ull) >>
+         (64u - RT_TBUF_PREV_BITS);
+}
+
+static void rt_tbuf_prev_lock_acquire(void) {
+  while (atomic_flag_test_and_set_explicit(&rt_tbuf_prev_lock,
+                                           memory_order_acquire)) {
+  }
+}
+
+static void rt_tbuf_prev_put(uintptr_t key, uintptr_t prev) {
+  rt_tbuf_prev_lock_acquire();
+  if (!rt_tbuf_prev_table)
+    rt_tbuf_prev_table = (rt_tbuf_prev_t *)calloc(
+        (size_t)1 << RT_TBUF_PREV_BITS, sizeof(rt_tbuf_prev_t));
+  size_t mask = ((size_t)1 << RT_TBUF_PREV_BITS) - 1u;
+  /*
+   * Full table: the link is only an optimization, the collector still
+   * releases forwarders. Keep it under 3/4 load.
+   */
+  if (rt_tbuf_prev_table &&
+      rt_tbuf_prev_count < (((size_t)1 << RT_TBUF_PREV_BITS) / 4u) * 3u) {
+    size_t h = rt_tbuf_prev_hash(key);
+    for (size_t probe = 0; probe <= mask; ++probe) {
+      rt_tbuf_prev_t *e = &rt_tbuf_prev_table[(h + probe) & mask];
+      if (e->key == key) {
+        e->prev = prev;
+        break;
+      }
+      if (e->key == 0 || e->key == RT_TBUF_PREV_TOMB) {
+        e->key = key;
+        e->prev = prev;
+        ++rt_tbuf_prev_count;
+        break;
+      }
+    }
+  }
+  atomic_flag_clear_explicit(&rt_tbuf_prev_lock, memory_order_release);
+}
+
+/*
+ * Removes key's link; returns its predecessor (0 when none).
+ */
+static uintptr_t rt_tbuf_prev_take(uintptr_t key) {
+  if (!rt_tbuf_prev_count)
+    return 0;
+  uintptr_t prev = 0;
+  rt_tbuf_prev_lock_acquire();
+  if (rt_tbuf_prev_table) {
+    size_t mask = ((size_t)1 << RT_TBUF_PREV_BITS) - 1u;
+    size_t h = rt_tbuf_prev_hash(key);
+    for (size_t probe = 0; probe <= mask; ++probe) {
+      rt_tbuf_prev_t *e = &rt_tbuf_prev_table[(h + probe) & mask];
+      if (e->key == 0)
+        break;
+      if (e->key == key) {
+        prev = e->prev;
+        e->key = RT_TBUF_PREV_TOMB;
+        e->prev = 0;
+        --rt_tbuf_prev_count;
+        break;
+      }
+    }
+  }
+  atomic_flag_clear_explicit(&rt_tbuf_prev_lock, memory_order_release);
+  return prev;
+}
+
 static void rt_tbuf_replace_handle(uintptr_t old_data, uintptr_t new_data) {
+  if (old_data && new_data && old_data != new_data)
+    rt_tbuf_prev_put(new_data, old_data);
   if (old_data && new_data && old_data != new_data) {
     uintptr_t header = old_data - RT_NATIVE_TBUF_HEADER;
     if (rt_header_readable_cached(header, RT_NATIVE_TBUF_HEADER)) {
@@ -1992,6 +2075,17 @@ int64_t rt_set_key_from_any(int64_t key) {
   return is_int(key) && !is_v_flt(key) ? rt_any_to_i64(key) : key;
 }
 
+static bool ny_set_key_equal(int64_t a, int64_t b) {
+  if (a == b)
+    return true;
+  if (is_v_flt(a) && is_v_flt(b))
+    return rt_f64_bits(rt_flt_unbox_double(a)) ==
+           rt_f64_bits(rt_flt_unbox_double(b));
+  if (is_v_str(a) && is_v_str(b))
+    return rt_cstr_eq(a, b);
+  return false;
+}
+
 static int64_t rt_set_add_in_place(int64_t set_value, int64_t key) {
   int64_t heap = rt_heap_object_ptr(set_value);
   int64_t tag = 0;
@@ -2033,15 +2127,15 @@ static int64_t rt_set_add_in_place(int64_t set_value, int64_t key) {
     const unsigned char *s = (const unsigned char *)(uintptr_t)key;
     for (int64_t i = 0; i < n; ++i)
       hash = ((hash ^ s[i]) * 16777619u) & 0x7fffffffu;
+  } else if (is_v_flt(key)) {
+    hash = (uint64_t)rt_f64_bits(rt_flt_unbox_double(key));
   }
   int64_t idx = (int64_t)(hash & (uint64_t)(cap - 1));
   for (int64_t probes = 0; probes < cap; ++probes) {
     int64_t off = 16 + idx * 24;
     int64_t state = *(int64_t *)((char *)(uintptr_t)set_value + off + 16);
     int64_t old = *(int64_t *)((char *)(uintptr_t)set_value + off);
-    bool old_is_string = is_v_str(old);
-    if (state == 1 && (old == key || (old_is_string && key_is_string &&
-                                      rt_cstr_eq(old, key))))
+    if (state == 1 && ny_set_key_equal(old, key))
       return set_value;
     if (state == 0 || state == 2) {
       *(int64_t *)((char *)(uintptr_t)set_value + off) = key;
@@ -2185,6 +2279,20 @@ int64_t rt_any_to_i64(int64_t value) {
   if (rt_tbuf_check_fast_lookup(value, NULL) == RT_TBUF_OK)
     return value;
   return value;
+}
+
+/*
+ * `int(x)` for a dynamic x. Same as rt_any_to_i64, except that a string
+ * parses as decimal text, as `int(text)` does when the argument is statically
+ * a str; rt_any_to_i64 passes strings through, so `int(os.env("N") ?? "5")`
+ * used to return the string's address. Only words rt_any_to_i64 left
+ * unchanged pay the string test.
+ */
+int64_t rt_int_value(int64_t value) {
+  int64_t r = rt_any_to_i64(value);
+  if (r == value && rt_is_str(value))
+    return rt_atoi(value);
+  return r;
 }
 
 /*
@@ -3668,7 +3776,17 @@ int64_t rt_tbuf_to_cstr(int64_t buffer) {
     }
     char item[64];
     int n;
-    if (slot_tag == NY_TBUF_TAG_BOOL) {
+    if (elem_size >= 24 && slot_tag == 0 && value == 0) {
+      /*
+       * Descriptor ints carry tag 1 or 3; a tag-0 zero word is nil.
+       */
+      if (used + 4 >= cap) {
+        free(out);
+        return 0;
+      }
+      memcpy(out + used, "nil", 3);
+      used += 3;
+    } else if (slot_tag == NY_TBUF_TAG_BOOL) {
       const char *word = value == NY_IMM_TRUE || value == 1 ? "true" : "false";
       size_t len = value == NY_IMM_TRUE || value == 1 ? 4 : 5;
       if (used + len + 1 >= cap) {
@@ -5394,6 +5512,30 @@ static bool ny_native_managed_dict_ptr(int64_t v) {
   return rt_try_read_i64(p - 8, &tag) && tag == TAG_DICT;
 }
 
+static bool ny_native_managed_dict_layout(int64_t v, int64_t *count_out,
+                                          int64_t *cap_out,
+                                          int64_t *table_out,
+                                          bool *tagged_out) {
+  if (!ny_native_managed_dict_ptr(v))
+    return false;
+  int64_t cap_word = *(int64_t *)((char *)(uintptr_t)v + 8);
+  bool tagged = is_int(cap_word);
+  int64_t count_word = *(int64_t *)((char *)(uintptr_t)v + 0);
+  int64_t table_word = *(int64_t *)((char *)(uintptr_t)v + 16);
+  int64_t count = tagged && is_int(count_word) ? (count_word >> 1) : count_word;
+  int64_t cap = tagged ? (cap_word >> 1) : cap_word;
+  int64_t table = is_int(table_word) ? (table_word >> 1) : table_word;
+  if (count_out)
+    *count_out = count;
+  if (cap_out)
+    *cap_out = cap;
+  if (table_out)
+    *table_out = table;
+  if (tagged_out)
+    *tagged_out = tagged;
+  return true;
+}
+
 /*
  * String-key native bridges receive raw C-string pointers.  Legacy managed
  * dictionaries store keys as tagged Ny strings, so materialize the lookup
@@ -5448,12 +5590,12 @@ static int64_t ny_native_managed_dict_has(int64_t d, int64_t key) {
 
 static int64_t ny_native_managed_dict_set(int64_t d, int64_t key,
                                           int64_t item) {
-  int64_t count = is_int(*(int64_t *)((char *)(uintptr_t)d + 0))
-                      ? (*(int64_t *)((char *)(uintptr_t)d + 0) >> 1)
-                      : *(int64_t *)((char *)(uintptr_t)d + 0);
-  int64_t cap_raw = is_int(*(int64_t *)((char *)(uintptr_t)d + 8))
-                        ? (*(int64_t *)((char *)(uintptr_t)d + 8) >> 1)
-                        : *(int64_t *)((char *)(uintptr_t)d + 8);
+  bool tagged = is_int(*(int64_t *)((char *)(uintptr_t)d + 8));
+  int64_t count_raw = *(int64_t *)((char *)(uintptr_t)d + 0);
+  int64_t count =
+      tagged && is_int(count_raw) ? (count_raw >> 1) : count_raw;
+  int64_t cap_raw = tagged ? (*(int64_t *)((char *)(uintptr_t)d + 8) >> 1)
+                           : *(int64_t *)((char *)(uintptr_t)d + 8);
   int64_t t = is_int(*(int64_t *)((char *)(uintptr_t)d + 16))
                   ? (*(int64_t *)((char *)(uintptr_t)d + 16) >> 1)
                   : *(int64_t *)((char *)(uintptr_t)d + 16);
@@ -5466,7 +5608,6 @@ static int64_t ny_native_managed_dict_set(int64_t d, int64_t key,
   int64_t state = *(int64_t *)((char *)(uintptr_t)t + off + 16);
   *(int64_t *)((char *)(uintptr_t)t + off) = key;
   *(int64_t *)((char *)(uintptr_t)t + off + 8) = item;
-  bool tagged = is_int(*(int64_t *)((char *)(uintptr_t)d + 8));
   int64_t occupied = tagged ? rt_tag_v(1) : 1;
   *(int64_t *)((char *)(uintptr_t)t + off + 16) = occupied;
   if (state != occupied)
@@ -5563,7 +5704,7 @@ static int64_t ny_native_dict_bridge_key_mode(int64_t dict, int64_t key,
        * distinct from nil. Only box an untagged raw integer at this boundary;
        * boxing a tagged key again makes set and get use different key values.
        */
-      if (string_key == 0 && !is_int(key)) {
+      if (string_key == 0 && !is_int(key) && !is_v_flt(key)) {
         if (managed < 0)
           managed = !ny_native_dict_ptr(dict) && ny_native_managed_dict_ptr(dict);
         if (managed)
@@ -5722,14 +5863,6 @@ static int64_t ny_native_dict_get_impl_ex(int64_t value, int64_t key,
   if (slot->value_raw_int)
     return rt_tag_v(slot->value);
   return slot->value;
-}
-
-static int64_t ny_native_dict_get_impl(int64_t value, int64_t key,
-                                       int64_t fallback,
-                                       uint8_t key_is_string) {
-  return ny_native_dict_get_impl_ex(value, key, fallback, key_is_string,
-                                    (uintptr_t)__builtin_return_address(0),
-                                    NULL);
 }
 
 static int64_t ny_native_dict_set_native_impl(ny_native_dict_t *dict,
@@ -6688,6 +6821,12 @@ int64_t rt_native_dict_set_nir_i64(int64_t value, int64_t key, int64_t item) {
         key == NY_IMM_NIL
             ? 2
             : (is_v_str(key) ? 1 : 0);
+    if (string_key == 1) {
+      int64_t key_heap =
+          (is_int(key) && !NY_NATIVE_IS(key)) ? 0 : rt_heap_object_ptr(key);
+      if (key_heap && is_v_str_managed(key_heap))
+        key = key_heap;
+    }
     return ny_native_dict_set_native_impl(native, value, key, item, string_key);
   }
   uint8_t string_key = 0;
@@ -6855,24 +6994,93 @@ int64_t rt_dict_set_str_raw(int64_t value, int64_t key, int64_t item) {
   return rt_native_dict_set_str_compact(value, key, item);
 }
 
+static void ny_native_dict_copy_entry(int64_t dst, int64_t key, int64_t item,
+                                      uint8_t key_is_string) {
+  if (ny_native_dict_ptr(dst)) {
+    if (key_is_string == 1 && is_v_str(key)) {
+      int64_t payload = rt_heap_object_ptr(key);
+      if (payload)
+        key = payload;
+    } else if (key_is_string == 0 && is_int(key) &&
+               !rt_is_bool_imm(key) && !is_v_flt(key)) {
+      key = rt_untag_v(key);
+    }
+    ny_native_dict_set_impl(dst, key, item, key_is_string);
+    return;
+  }
+  if (ny_native_managed_dict_ptr(dst)) {
+    if (key_is_string == 1 && !is_v_str(key))
+      key = ny_native_managed_string_key(key);
+    if (key)
+      ny_native_managed_dict_set(dst, key, item);
+  }
+}
+
 int64_t rt_dict_merge_raw(int64_t value, int64_t other_value) {
   ny_native_dict_t *other = ny_native_dict_ptr(other_value);
-  if (!other || !other->slots)
-    return value;
-  for (int64_t i = 0; i < other->capacity; ++i) {
-    ny_native_dict_slot_t *slot = &other->slots[i];
-    if (other->ctrl[i] >= 0x80u) {
-      ny_native_dict_set_impl(value, slot->key, slot->value,
-                              slot->key_is_string);
+  if (other && other->slots) {
+    const bool native_dst = ny_native_dict_ptr(value) != NULL;
+    for (int64_t i = 0; i < other->capacity; ++i) {
+      ny_native_dict_slot_t *slot = &other->slots[i];
+      if (other->ctrl[i] < 0x80u)
+        continue;
+      /* Native slots already hold the stored key form (raw integer or
+       * string payload): copy it as is. copy_entry decodes tagged keys, and
+       * a raw odd integer would read as tagged and be halved (7 -> 3). */
+      if (native_dst)
+        ny_native_dict_set_impl(value, slot->key, slot->value,
+                                slot->key_is_string);
+      else
+        ny_native_dict_copy_entry(value, slot->key, slot->value,
+                                  slot->key_is_string);
     }
+    return value;
+  }
+  int64_t count = 0, cap = 0, table = 0;
+  bool tagged = false;
+  if (!ny_native_managed_dict_layout(other_value, &count, &cap, &table,
+                                     &tagged) ||
+      count <= 0 || cap <= 0 || (uint64_t)table < 4096 ||
+      !rt_addr_readable_safe((uintptr_t)table, (size_t)cap * 24u))
+    return value;
+  for (int64_t i = 0; i < cap; ++i) {
+    int64_t off = i * 24;
+    int64_t state = *(int64_t *)((char *)(uintptr_t)table + off + 16);
+    if (tagged && state)
+      state = rt_untag_v(state);
+    if (state != 1)
+      continue;
+    int64_t key = *(int64_t *)((char *)(uintptr_t)table + off);
+    int64_t item = *(int64_t *)((char *)(uintptr_t)table + off + 8);
+    ny_native_dict_copy_entry(value, key, item, is_v_str(key) ? 1 : 0);
   }
   return value;
 }
 
 int64_t rt_dict_clone_raw(int64_t value) {
   ny_native_dict_t *src = ny_native_dict_ptr(value);
-  if (!src)
-    return value;
+  if (!src) {
+    int64_t count = 0, cap = 0, table = 0;
+    bool tagged = false;
+    if (!ny_native_managed_dict_layout(value, &count, &cap, &table, &tagged))
+      return value;
+    int64_t dst_val = rt_dict_new_raw(cap > 0 ? cap : 8);
+    if (count <= 0 || cap <= 0 || (uint64_t)table < 4096 ||
+        !rt_addr_readable_safe((uintptr_t)table, (size_t)cap * 24u))
+      return dst_val;
+    for (int64_t i = 0; i < cap; ++i) {
+      int64_t off = i * 24;
+      int64_t state = *(int64_t *)((char *)(uintptr_t)table + off + 16);
+      if (tagged && state)
+        state = rt_untag_v(state);
+      if (state != 1)
+        continue;
+      int64_t key = *(int64_t *)((char *)(uintptr_t)table + off);
+      int64_t item = *(int64_t *)((char *)(uintptr_t)table + off + 8);
+      ny_native_dict_copy_entry(dst_val, key, item, is_v_str(key) ? 1 : 0);
+    }
+    return dst_val;
+  }
   int64_t dst_val = rt_dict_new_raw(src->capacity);
   ny_native_dict_t *dst = ny_native_dict_ptr(dst_val);
   if (!dst || !dst->slots || !src->slots)
@@ -7017,6 +7225,53 @@ int64_t rt_vec_div_component_raw(int64_t left, int64_t right) {
   return ny_vec_new_from_coords(dim, x, y, z, w);
 }
 
+/*
+ * Ordered comparison of two dynamic values (an untyped list element on at
+ * least one side): integers compare as integers, any float compares both
+ * sides as doubles (NaN orders false), BigInts by value, and everything else
+ * keeps the integer decode the compiler used before these helpers. Raw 0/1;
+ * `>` and `>=` call these with the operands swapped.
+ */
+static int rt_any_order_kind(int64_t left, int64_t right) {
+  if (is_int(left) && is_int(right))
+    return 0;
+  if ((!is_int(left) && rt_value_tag(left) == TAG_FLOAT) ||
+      (!is_int(right) && rt_value_tag(right) == TAG_FLOAT))
+    return 1;
+  if ((!is_int(left) && rt_value_tag(left) == TAG_BIGINT) ||
+      (!is_int(right) && rt_value_tag(right) == TAG_BIGINT))
+    return 2;
+  return 3;
+}
+
+int64_t rt_any_lt(int64_t left, int64_t right) {
+  switch (rt_any_order_kind(left, right)) {
+  case 0:
+    return rt_untag_v(left) < rt_untag_v(right);
+  case 1:
+    return rt_any_to_f64(left) < rt_any_to_f64(right);
+  case 2:
+    return rt_bigint_cmp_raw(rt_bigint_operand(left),
+                             rt_bigint_operand(right)) < 0;
+  default:
+    return rt_any_to_i64(left) < rt_any_to_i64(right);
+  }
+}
+
+int64_t rt_any_le(int64_t left, int64_t right) {
+  switch (rt_any_order_kind(left, right)) {
+  case 0:
+    return rt_untag_v(left) <= rt_untag_v(right);
+  case 1:
+    return rt_any_to_f64(left) <= rt_any_to_f64(right);
+  case 2:
+    return rt_bigint_cmp_raw(rt_bigint_operand(left),
+                             rt_bigint_operand(right)) <= 0;
+  default:
+    return rt_any_to_i64(left) <= rt_any_to_i64(right);
+  }
+}
+
 int64_t rt_any_sub(int64_t left, int64_t right) {
   if (is_int(left) && is_int(right)) {
     int64_t difference = 0;
@@ -7112,6 +7367,14 @@ int64_t rt_any_mod(int64_t left, int64_t right) {
     }
     return rt_tag_v(rt_untag_v(left) % r);
   }
+  /*
+   * A float on either side (an untyped list element reaches here from
+   * `xs[i] % y`) uses the same remainder as the typed f64 operator.
+   */
+  if ((!is_int(left) && rt_value_tag(left) == TAG_FLOAT) ||
+      (!is_int(right) && rt_value_tag(right) == TAG_FLOAT))
+    return rt_flt_box_double(
+        rt_fmod_f64(rt_any_to_f64(left), rt_any_to_f64(right)));
   return 0;
 }
 
@@ -7504,6 +7767,12 @@ int64_t rt_dict_has_raw(int64_t value, int64_t key) {
   uint8_t key_is_string =
       key == NY_IMM_NIL ? 2
                         : (is_v_str(key) ? 1 : 0);
+  if (key_is_string == 1 && ny_native_dict_ptr(value)) {
+    int64_t key_heap =
+        (is_int(key) && !NY_NATIVE_IS(key)) ? 0 : rt_heap_object_ptr(key);
+    if (key_heap && is_v_str_managed(key_heap))
+      key = key_heap;
+  }
   if (key_is_string == 0 && !ny_native_dict_ptr(value) &&
       ny_native_managed_dict_ptr(value)) {
     /*
@@ -7539,7 +7808,16 @@ int64_t rt_dict_has_str_raw(int64_t value, int64_t key) {
 
 int64_t rt_dict_len_raw(int64_t value) {
   ny_native_dict_t *dict = ny_native_dict_ptr(value);
-  return dict ? dict->length : 0;
+  if (dict)
+    return dict->length;
+  if (ny_native_managed_dict_ptr(value)) {
+    int64_t count = *(int64_t *)(uintptr_t)value;
+    int64_t capacity = *(int64_t *)((uintptr_t)value + 8);
+    if (is_int(capacity))
+      return is_int(count) ? rt_untag_v(count) : count;
+    return count;
+  }
+  return 0;
 }
 
 int64_t rt_set_len_raw(int64_t value) {
@@ -7617,8 +7895,10 @@ static inline int64_t rt_len_managed_value(int64_t managed) {
     }
     break;
   case TAG_SET:
-    /* Set counts are stored raw (see rt_set_len_raw); an odd count such as 1
-     * must not be mistaken for a tagged integer and untagged to 0. */
+    /*
+     * Set counts are stored raw (see rt_set_len_raw); an odd count such as 1
+     * must not be mistaken for a tagged integer and untagged to 0.
+     */
     return *(int64_t *)(uintptr_t)managed;
   default:
     return 0;
@@ -7847,7 +8127,7 @@ static int64_t ny_native_managed_dict_delete(int64_t value, int64_t key) {
   *(int64_t *)((char *)(uintptr_t)table + off + 8) = 0;
   *state_slot = tagged ? rt_tag_v(2) : 2;
   int64_t count_word = *(int64_t *)((char *)(uintptr_t)value);
-  int64_t count = is_int(count_word) ? count_word >> 1 : count_word;
+  int64_t count = tagged && is_int(count_word) ? count_word >> 1 : count_word;
   *(int64_t *)((char *)(uintptr_t)value) =
       tagged ? rt_tag_v(count > 0 ? count - 1 : 0)
              : (count > 0 ? count - 1 : 0);
@@ -7884,22 +8164,20 @@ int64_t rt_dict_clear_raw(int64_t value) {
 int64_t rt_dict_keys_raw(int64_t value) {
   ny_native_dict_t *dict = ny_native_dict_ptr(value);
   if (!dict && ny_native_managed_dict_ptr(value)) {
-    int64_t n = *(int64_t *)((char *)(uintptr_t)value + 0);
-    int64_t cap = *(int64_t *)((char *)(uintptr_t)value + 8);
-    int64_t table = *(int64_t *)((char *)(uintptr_t)value + 16);
-    if (is_int(n))
-      n = n >> 1;
-    if (is_int(cap))
-      cap = cap >> 1;
-    if (is_int(table))
-      table = table >> 1;
+    int64_t n = 0, cap = 0, table = 0;
+    bool tagged = false;
+    (void)ny_native_managed_dict_layout(value, &n, &cap, &table, &tagged);
     int64_t out = rt_tbuf_new_raw(n, 24);
-    if (!out || n <= 0 || cap <= 0 || (uint64_t)table < 4096)
+    if (!out || n <= 0 || cap <= 0 || (uint64_t)table < 4096 ||
+        !rt_addr_readable_safe((uintptr_t)table, (size_t)cap * 24u))
       return out;
     int64_t pos = 0;
     for (int64_t i = 0; i < cap && pos < n; ++i) {
       int64_t off = i * 24;
-      if (*(int64_t *)((char *)(uintptr_t)table + off + 16) == 1) {
+      int64_t state = *(int64_t *)((char *)(uintptr_t)table + off + 16);
+      if (tagged && state)
+        state = rt_untag_v(state);
+      if (state == 1) {
         int64_t key = *(int64_t *)((char *)(uintptr_t)table + off);
         bool is_s = is_v_str(key);
         int64_t tag =
@@ -7946,6 +8224,39 @@ int64_t rt_dict_keys_raw(int64_t value) {
 
 int64_t rt_dict_values_raw(int64_t value) {
   ny_native_dict_t *dict = ny_native_dict_ptr(value);
+  if (!dict && ny_native_managed_dict_ptr(value)) {
+    int64_t n = 0, cap = 0, table = 0;
+    bool tagged = false;
+    (void)ny_native_managed_dict_layout(value, &n, &cap, &table, &tagged);
+    int64_t out = rt_tbuf_new_raw(n, 24);
+    if (!out || n <= 0 || cap <= 0 || (uint64_t)table < 4096 ||
+        !rt_addr_readable_safe((uintptr_t)table, (size_t)cap * 24u))
+      return out;
+    int64_t pos = 0;
+    for (int64_t i = 0; i < cap && pos < n; ++i) {
+      int64_t off = i * 24;
+      int64_t state = *(int64_t *)((char *)(uintptr_t)table + off + 16);
+      if (tagged && state)
+        state = rt_untag_v(state);
+      if (state != 1)
+        continue;
+      int64_t v = *(int64_t *)((char *)(uintptr_t)table + off + 8);
+      bool is_s = is_v_str(v);
+      int64_t tag =
+          is_s ? 121
+               : (rt_is_bool_imm(v) ? NY_TBUF_TAG_BOOL : rt_value_tag(v));
+      if (!is_s && is_int(v) && !rt_is_bool_imm(v)) {
+        v = rt_untag_v(v);
+        tag = 1;
+      }
+      char *elem = (char *)(uintptr_t)out + pos * 24;
+      *(int64_t *)elem = v;
+      *(int64_t *)(elem + 8) = is_s ? rt_cstr_len(v) : 0;
+      *(int64_t *)(elem + 16) = tag;
+      ++pos;
+    }
+    return out;
+  }
   int64_t len = dict ? dict->length : 0;
   int64_t list_val = rt_tbuf_new_raw(len, 24);
   if (!dict || len <= 0 || !list_val)
@@ -7980,6 +8291,55 @@ int64_t rt_dict_values_raw(int64_t value) {
 
 int64_t rt_dict_items_raw(int64_t value) {
   ny_native_dict_t *dict = ny_native_dict_ptr(value);
+  if (!dict && ny_native_managed_dict_ptr(value)) {
+    int64_t n = 0, cap = 0, table = 0;
+    bool tagged = false;
+    (void)ny_native_managed_dict_layout(value, &n, &cap, &table, &tagged);
+    int64_t out = rt_tbuf_new_raw(n, 8);
+    if (!out || n <= 0 || cap <= 0 || (uint64_t)table < 4096 ||
+        !rt_addr_readable_safe((uintptr_t)table, (size_t)cap * 24u))
+      return out;
+    int64_t pos = 0;
+    for (int64_t i = 0; i < cap && pos < n; ++i) {
+      int64_t off = i * 24;
+      int64_t state = *(int64_t *)((char *)(uintptr_t)table + off + 16);
+      if (tagged && state)
+        state = rt_untag_v(state);
+      if (state != 1)
+        continue;
+      int64_t pair = rt_tbuf_new_raw(2, 24);
+      if (!pair)
+        return out;
+      int64_t key = *(int64_t *)((char *)(uintptr_t)table + off);
+      int64_t val = *(int64_t *)((char *)(uintptr_t)table + off + 8);
+      bool key_s = is_v_str(key);
+      int64_t key_tag =
+          key_s ? 121
+                : (rt_is_bool_imm(key) ? NY_TBUF_TAG_BOOL : rt_value_tag(key));
+      if (!key_s && is_int(key) && !rt_is_bool_imm(key)) {
+        key = rt_untag_v(key);
+        key_tag = 1;
+      }
+      char *elem0 = (char *)(uintptr_t)pair;
+      *(int64_t *)elem0 = key;
+      *(int64_t *)(elem0 + 8) = key_s ? rt_cstr_len(key) : 0;
+      *(int64_t *)(elem0 + 16) = key_tag;
+      bool val_s = is_v_str(val);
+      int64_t val_tag =
+          val_s ? 121
+                : (rt_is_bool_imm(val) ? NY_TBUF_TAG_BOOL : rt_value_tag(val));
+      if (!val_s && is_int(val) && !rt_is_bool_imm(val)) {
+        val = rt_untag_v(val);
+        val_tag = 1;
+      }
+      char *elem1 = (char *)(uintptr_t)pair + 24;
+      *(int64_t *)elem1 = val;
+      *(int64_t *)(elem1 + 8) = val_s ? rt_cstr_len(val) : 0;
+      *(int64_t *)(elem1 + 16) = val_tag;
+      ((int64_t *)(uintptr_t)out)[pos++] = pair;
+    }
+    return out;
+  }
   int64_t len = dict ? dict->length : 0;
   int64_t out = rt_tbuf_new_raw(len, 8);
   if (!dict || len <= 0 || !out)
@@ -8064,10 +8424,7 @@ int64_t rt_contains_raw(int64_t container, int64_t item) {
       int64_t st = *(int64_t *)((char *)(uintptr_t)managed_v + off + 16);
       if (st == 1 || st == 3) {
         int64_t k = *(int64_t *)((char *)(uintptr_t)managed_v + off);
-        bool key_is_string = is_v_str(k);
-        bool item_is_string = is_v_str(item);
-        if (k == item ||
-            (key_is_string && item_is_string && rt_cstr_eq(k, item)))
+        if (ny_set_key_equal(k, item))
           return NY_IMM_TRUE;
       }
     }
@@ -8093,10 +8450,7 @@ int64_t rt_contains_raw(int64_t container, int64_t item) {
         int64_t st = *(int64_t *)((char *)(uintptr_t)heap_v + off + 16);
         if (st == 1 || st == 3) {
           int64_t k = *(int64_t *)((char *)(uintptr_t)heap_v + off);
-          bool key_is_string = is_v_str(k);
-          bool item_is_string = is_v_str(item);
-          if (k == item ||
-              (key_is_string && item_is_string && rt_cstr_eq(k, item)))
+          if (ny_set_key_equal(k, item))
             return NY_IMM_TRUE;
         }
       }
@@ -8151,6 +8505,21 @@ int64_t rt_contains_tagged_key(int64_t container, int64_t key) {
   return rt_contains_raw(container, key);
 }
 
+/*
+ * `c.contains(k)` with a raw (untagged) integer key and a receiver of unknown
+ * type. A dictionary stores integer keys tagged (the store path tags them),
+ * so the key is tagged for a dictionary; every other receiver keeps the raw
+ * key, exactly as rt_contains_raw treated it before. Without this a computed
+ * int key such as `a * 65536 + b` was found by `d[k] = v` but never by
+ * `d.contains(k)`.
+ */
+int64_t rt_contains_raw_int_key(int64_t container, int64_t key) {
+  if (container && !is_int(container) &&
+      ny_native_dict_ptr(container) != NULL)
+    return rt_contains_raw(container, rt_tag_v(key));
+  return rt_contains_raw(container, key);
+}
+
 int g_trace_requested = 0;
 int g_trace_suspended = 0;
 static int g_trace_env_ready = 0;
@@ -8177,6 +8546,7 @@ static const char *g_trace_env_filter = NULL;
 typedef struct {
   int64_t fn;
   int64_t env;
+  int64_t owned; /* env is a heap block this entry frees after running */
 } defer_t;
 
 typedef VEC(defer_t) defer_vec;
@@ -8244,6 +8614,41 @@ static _Atomic(rt_sso_block_t *) g_retired_sso_strings = NULL;
 _Atomic uint64_t g_rt_sso_generation = 1;
 _Atomic(uint32_t) g_rt_sso_slot_gen[RT_SSO_PROBE_CACHE_SIZE];
 RT_TLS rt_sso_probe_cache_entry_t g_rt_sso_probe_cache[RT_SSO_PROBE_CACHE_SIZE];
+
+/*
+ * A small string made by concatenation that no table refers to: fake_size
+ * (unused while a slot is live) is RT_SSO_PRIVATE instead of 0, which lets
+ * rt_free_local release it. Interned and literal strings keep 0.
+ */
+#define RT_SSO_PRIVATE 2u
+extern _Thread_local bool rt_str_forget_not_interned;
+
+int64_t rt_alloc_small_string_private(const char *s, size_t len) {
+  int64_t v = rt_alloc_small_string_len(s, len);
+  if (v) {
+    rt_sso_slot_t *slot =
+        (rt_sso_slot_t *)((uintptr_t)v - offsetof(rt_sso_slot_t, bytes));
+    slot->fake_size = RT_SSO_PRIVATE;
+  }
+  return v;
+}
+
+/*
+ * rt_free_local's small-string case.
+ */
+int64_t rt_free_private_small_str(int64_t v) {
+  if (!rt_is_sso_string(v))
+    return 0;
+  rt_sso_slot_t *slot =
+      (rt_sso_slot_t *)((uintptr_t)v - offsetof(rt_sso_slot_t, bytes));
+  if (slot->fake_magic != NY_SSO_STRING_MAGIC || slot->tag != TAG_STR ||
+      slot->fake_size != RT_SSO_PRIVATE)
+    return 0;
+  rt_str_forget_not_interned = true;
+  rt_fc_sso_free((uintptr_t)v);
+  rt_str_forget_not_interned = false;
+  return 1;
+}
 
 int64_t rt_alloc_small_string_len(const char *s, size_t len) {
   if (len > RT_SSO_MAX)
@@ -8761,18 +9166,64 @@ int64_t rt_alloc_string_len_ptr(const char *a, size_t a_len, const char *b,
     return rt_alloc_string_len(b, b_len);
   if (b_len == 0)
     return rt_alloc_string_len(a, a_len);
-  if (a_len > SIZE_MAX - b_len - 1)
+  if (a_len > SIZE_MAX - b_len - 1 - RT_STR_OWNED_SLACK)
     return 0;
   size_t total = a_len + b_len;
-  char *joined = malloc(total + 1);
-  if (!joined)
+  char small[RT_INTERN_MAX_LEN + 1];
+  if (total <= RT_INTERN_MAX_LEN) {
+    memcpy(small, a, a_len);
+    memcpy(small + a_len, b, b_len);
+    small[total] = '\0';
+    return rt_alloc_concat_result(small, total);
+  }
+  /*
+   * Never interned: build the marked result in place (no scratch copy).
+   */
+  int64_t p = rt_malloc((int64_t)((total + 1 + RT_STR_OWNED_SLACK) << 1) | 1);
+  if (!p)
     return 0;
-  memcpy(joined, a, a_len);
-  memcpy(joined + a_len, b, b_len);
-  joined[total] = '\0';
-  int64_t res = rt_alloc_string_len(joined, total);
-  free(joined);
-  return res;
+  *(int64_t *)((char *)(uintptr_t)p - 8) = TAG_STR;
+  *(int64_t *)((char *)(uintptr_t)p - 16) = ((int64_t)total << 1) | 1;
+  memcpy((void *)(uintptr_t)p, a, a_len);
+  memcpy((char *)(uintptr_t)p + a_len, b, b_len);
+  ((char *)(uintptr_t)p)[total] = '\0';
+  return p;
+}
+
+/*
+ * A concatenation result: for small ones an equal interned string when one
+ * exists, else a private string the table does not keep (computed strings would otherwise
+ * fill the intern table for the life of the thread). Private ones carry a
+ * mark that rt_free_local checks.
+ * Computed small strings a thread may add to its intern table: shared
+ * repeats stay cheap, while unique ones (`"frame=" + n`) cannot grow the
+ * table without bound when no collector runs.
+ */
+#define RT_INTERN_COMPUTED_BUDGET 4096u
+static NY_TLS uint32_t rt_intern_computed;
+
+int64_t rt_alloc_concat_result(const char *s, size_t len) {
+  if (len <= RT_SSO_MAX) {
+    int64_t existing = rt_str_intern_lookup(s, len);
+    if (existing)
+      return existing;
+    if (rt_intern_computed < RT_INTERN_COMPUTED_BUDGET) {
+      ++rt_intern_computed;
+      return rt_alloc_string_len(s, len);
+    }
+    int64_t small = rt_alloc_small_string_private(s, len);
+    if (small)
+      return small;
+    return rt_alloc_string_len(s, len);
+  }
+  int64_t p = rt_malloc((int64_t)((len + 1 + RT_STR_OWNED_SLACK) << 1) | 1);
+  if (!p)
+    return 0;
+  *(int64_t *)((char *)(uintptr_t)p - 8) = TAG_STR;
+  *(int64_t *)((char *)(uintptr_t)p - 16) = ((int64_t)len << 1) | 1;
+  memcpy((void *)(uintptr_t)p, s, len);
+  ((char *)(uintptr_t)p)[len] = '\0';
+  return p;
 }
 
 int64_t rt_alloc_string(const char *s) {
@@ -9860,29 +10311,41 @@ int64_t rt_push_defer(int64_t fn, int64_t env) {
   fn = (uintptr_t)fn > NY_VALUE_PTR_MIN_ADDR && !NY_DYNAMIC_CALLABLE_IS(fn)
            ? rt_fix_fn_ptr(fn)
            : 0;
-  vec_push(&g_defer_stack, ((defer_t){fn, env}));
+  vec_push(&g_defer_stack, ((defer_t){fn, env, 0}));
   return 0;
 }
 
+/*
+ * Like rt_push_defer, for an environment built for this registration only
+ * (native lowering of a capturing `defer`): it is freed once the body has
+ * run. The NYIR VM pops through rt_defer_pop_raw and keeps it.
+ */
+int64_t rt_push_defer_owned(int64_t fn, int64_t env) {
+  rt_push_defer(fn, env);
+  if (env && g_defer_stack.len > 0)
+    g_defer_stack.data[g_defer_stack.len - 1].owned = 1;
+  return 0;
+}
+
+static inline void rt_defer_run(defer_t d) {
+  int64_t (*f)(int64_t) = (int64_t (*)(int64_t))d.fn;
+  if (f)
+    f(d.env);
+  if (d.owned)
+    rt_free(d.env);
+}
+
 int64_t rt_pop_run_defer(void) {
-  if (g_defer_stack.len > 0) {
-    defer_t d = g_defer_stack.data[--g_defer_stack.len];
-    int64_t (*f)(int64_t) = (int64_t (*)(int64_t))d.fn;
-    if (f)
-      f(d.env);
-  }
+  if (g_defer_stack.len > 0)
+    rt_defer_run(g_defer_stack.data[--g_defer_stack.len]);
   return 0;
 }
 
 int64_t rt_run_defers_to(int64_t target_len_v) {
   size_t target_len =
       (size_t)(is_int(target_len_v) ? (target_len_v >> 1) : target_len_v);
-  while (g_defer_stack.len > target_len) {
-    defer_t d = g_defer_stack.data[--g_defer_stack.len];
-    int64_t (*f)(int64_t) = (int64_t (*)(int64_t))d.fn;
-    if (f)
-      f(d.env);
-  }
+  while (g_defer_stack.len > target_len)
+    rt_defer_run(g_defer_stack.data[--g_defer_stack.len]);
   return 0;
 }
 
@@ -10615,6 +11078,7 @@ int64_t rt_set_args_raw(int argc, char **argv_ptr, char **envp_ptr) {
 }
 
 int64_t rt_set_args(int64_t argc_v, int64_t argv_ptr_v, int64_t envp_ptr_v) {
+  rt_hot_child_guard();
   int64_t argc = is_int(argc_v) ? rt_untag_v(argc_v) : argc_v;
   int64_t argv_ptr = (is_int(argv_ptr_v) || NY_NATIVE_IS(argv_ptr_v))
                          ? rt_untag_v(argv_ptr_v)
@@ -12994,6 +13458,22 @@ int rt_fc_list_range(uintptr_t data, uintptr_t *start, uintptr_t *end,
 }
 
 void rt_fc_list_free(uintptr_t data) {
+  rt_fc_site_note_free(data);
+  /*
+   * Drop growth links that name this block, as key or as predecessor.
+   */
+  if (rt_tbuf_prev_count) {
+    (void)rt_tbuf_prev_take(data);
+    const int64_t *fh = (const int64_t *)(data - RT_NATIVE_TBUF_HEADER);
+    if ((uint64_t)fh[0] == (uint64_t)NY_NATIVE_TBUF_FORWARD_MAGIC) {
+      uintptr_t next = (uintptr_t)fh[1];
+      if (next) {
+        uintptr_t p = rt_tbuf_prev_take(next);
+        if (p && p != data)
+          rt_tbuf_prev_put(next, p);
+      }
+    }
+  }
   if (rt_tbuf_release_handle((int64_t)data) != 1)
     return;
   int64_t *hdr = (int64_t *)(data - RT_NATIVE_TBUF_HEADER);
@@ -13014,6 +13494,129 @@ void rt_fc_list_free(uintptr_t data) {
   rt_fc_block_free(hdr, RT_NATIVE_TBUF_HEADER);
 }
 
+/*
+ * True only for a list allocated at run time (not a static literal handle)
+ * that is still registered. Read-only: unlike rt_tbuf_release_handle it never
+ * unregisters, so a static list passed here stays intact.
+ */
+static bool rt_tbuf_handle_freeable(uintptr_t data) {
+  if (!data || (data & RT_TBUF_HANDLE_FLAG_MASK) != 0)
+    return false;
+  if (!rt_tbuf_registered_handle(data))
+    return false;
+  uint32_t count =
+      atomic_load_explicit(&rt_tbuf_segment_count, memory_order_acquire);
+  for (uint32_t s = count; s-- > 0;) {
+    _Atomic(uintptr_t) *seg = rt_tbuf_segment(s);
+    if (!seg)
+      continue;
+    size_t i = rt_tbuf_segment_find(seg, data);
+    if (i == SIZE_MAX)
+      continue;
+    uintptr_t seen = atomic_load_explicit(&seg[i], memory_order_acquire);
+    return (seen & ~RT_TBUF_HANDLE_FLAG_MASK) == data &&
+           (seen & RT_TBUF_HANDLE_FLAG_MASK) == RT_TBUF_HANDLE_FREEABLE;
+  }
+  return false;
+}
+
+/*
+ * Releases a list or dictionary the compiler proved dead
+ * (passes/mem/local_free.c): it was made in the calling function, or
+ * returned fresh by a callee, and no use remains. Anything else (ints, nil,
+ * strings, static or already released lists) is left alone, so a merged
+ * value that is not a container is safe to pass. Linux only, like the
+ * collector whose release path this shares; elsewhere the value is left to
+ * the collector. NYTRIX_LOCAL_FREE_STATS=1 prints call/free counts at
+ * powers of two. Returns 1 when something was released.
+ *
+ * rt_free_local for a string web (passes/mem/local_free.c): the value is a
+ * concatenation result, a literal or a constant, so only the private-string
+ * cases apply. Each checks its own mark.
+ */
+int64_t rt_free_local_str(int64_t value) {
+#if defined(__linux__)
+  if (!value || is_int(value) || ((uintptr_t)value & 7u))
+    return 0;
+  return rt_free_long_str(value) || rt_free_private_small_str(value);
+#else
+  (void)value;
+  return 0;
+#endif
+}
+
+int64_t rt_free_local(int64_t value) {
+#if defined(__linux__)
+  uintptr_t data = (uintptr_t)value;
+  static _Atomic uint64_t calls, freed;
+  static int stats = -1;
+  if (__builtin_expect(stats < 0, 0)) {
+    const char *e = getenv("NYTRIX_LOCAL_FREE_STATS");
+    stats = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+  }
+  if (__builtin_expect(stats, 0)) {
+    uint64_t c = atomic_fetch_add_explicit(&calls, 1, memory_order_relaxed);
+    if ((c & (c - 1)) == 0 && c >= 1024)
+      fprintf(stderr, "[local-free] calls=%llu freed=%llu\n",
+              (unsigned long long)c,
+              (unsigned long long)atomic_load_explicit(&freed,
+                                                       memory_order_relaxed));
+  }
+  if (!data || is_int(value) || (data & 7u))
+    return 0;
+  ny_native_dict_t *dict = ny_native_dict_ptr(value);
+  if (dict) {
+    if ((uintptr_t)dict + 16u != data)
+      return 0;
+    rt_fc_dict_free(data);
+  } else if (rt_tbuf_handle_freeable(data)) {
+    /*
+     * Every version of the list is dead: newer ones (through forwarders)
+     * and older ones (through growth links).
+     */
+    uintptr_t newest = data;
+    for (unsigned depth = 0; depth < 64; ++depth) {
+      const int64_t *h = (const int64_t *)(newest - RT_NATIVE_TBUF_HEADER);
+      if ((uint64_t)h[0] != (uint64_t)NY_NATIVE_TBUF_FORWARD_MAGIC)
+        break;
+      uintptr_t next = (uintptr_t)h[1];
+      if (!next || next == newest || !rt_tbuf_handle_freeable(next))
+        break;
+      newest = next;
+    }
+    uintptr_t cur = newest;
+    for (unsigned depth = 0; cur && depth < 64; ++depth) {
+      uintptr_t prev = rt_tbuf_prev_take(cur);
+      if (rt_tbuf_handle_freeable(cur))
+        rt_fc_list_free(cur);
+      if (!prev || prev == cur)
+        break;
+      cur = prev;
+    }
+  } else if (rt_free_long_str(value) || rt_free_private_small_str(value) ||
+             rt_free_local_managed(value)) {
+    /*
+     * A private concatenation result (checked by its mark) or a
+     * non-escaping TAG_RANGE/TAG_BYTES/TAG_OK/TAG_ERR allocation.
+     */
+  } else {
+    return 0;
+  }
+  if (__builtin_expect(stats, 0))
+    atomic_fetch_add_explicit(&freed, 1, memory_order_relaxed);
+  return 1;
+#else
+  (void)value;
+  return 0;
+#endif
+}
+
+int64_t rt_free_local_if_ne(int64_t value, int64_t keep) {
+  if (!value || value == keep)
+    return 0;
+  return rt_free_local(value);
+}
+
 int rt_fc_dict_ranges(uintptr_t payload, uintptr_t out[4]) {
   ny_native_dict_t *dict = (ny_native_dict_t *)(payload - 16);
   if (dict->magic != NY_NATIVE_DICT_MAGIC || dict->capacity < 8 ||
@@ -13029,6 +13632,7 @@ int rt_fc_dict_ranges(uintptr_t payload, uintptr_t out[4]) {
 }
 
 void rt_fc_dict_free(uintptr_t payload) {
+  rt_fc_site_note_free(payload);
   ny_native_dict_t *dict = (ny_native_dict_t *)(payload - 16);
   ny_native_dict_registry_remove(payload);
   if (ny_native_dict_last_address == payload)
@@ -13117,6 +13721,7 @@ int rt_fc_sso_range(uintptr_t bytes, uintptr_t *start, uintptr_t *end) {
 }
 
 void rt_fc_sso_free(uintptr_t bytes) {
+  rt_fc_site_note_free(bytes);
   rt_sso_slot_t *slot =
       (rt_sso_slot_t *)(bytes - offsetof(rt_sso_slot_t, bytes));
   if (slot->fake_magic != NY_SSO_STRING_MAGIC || slot->tag != TAG_STR)

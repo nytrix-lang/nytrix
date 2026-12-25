@@ -362,6 +362,11 @@ static bool ny_obj_reloc_symbol(char *out, size_t out_len, const char *prefix,
     int n = snprintf(out, out_len, "%s", symbol);
     return n > 0 && (size_t)n < out_len;
   }
+  if (!strchr(symbol, '.') &&
+      (nyr_globaltab_has(symbol) || nyr_consttab_has(symbol))) {
+    int n = snprintf(out, out_len, "nyg.%s", symbol);
+    return n > 0 && (size_t)n < out_len;
+  }
   if (nyr_globaltab_has(symbol) || nyr_consttab_has(symbol) ||
       strncmp(symbol, "ny_fn_", 6) == 0 ||
       ny_native_runtime_abi_decl(symbol) != NULL) {

@@ -1,0 +1,40 @@
+shape sentry_turns {
+  family "runtime-ui"
+  generator "embedded"
+  features [sentries]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "SENTRY-TURNS-OK"
+  source ny <<'NY'
+;; All four sentries see a player standing between them (no tree, so no
+;; cover), yet at most two shoot at once (turrets.SHOOTERS): a burst takes
+;; a turn and hands it on, so every sentry still gets to fire.
+use core
+use core.os.render.viewer.engine.world.turrets as turrets
+
+def dict d={"lab_time":0.0}
+def dict state={}
+def dict b={"x":65.5,"y":0.9+turrets.spots()[1][1],"z":-20.5,"vx":0.0,"vz":0.0}
+mut int most=0
+mut f64 f0=0.0,f1=0.0,f2=0.0,f3=0.0
+mut f64 p0=0.0,p1=0.0,p2=0.0,p3=0.0
+for i in range(1200) {
+   d["lab_time"]=float(i)/60.0
+   turrets.update(state,d,b,1.0/60.0,0,0)
+   mut int n=0
+   for k in range(4) { if d["turrets"][k].get("token",false) { n+=1 } }
+   if n>most { most=n }
+   ;; A shot sets the flash; count each rise.
+   def f64 a0=float(d["turrets"][0]["flash"]),a1=float(d["turrets"][1]["flash"]),a2=float(d["turrets"][2]["flash"]),a3=float(d["turrets"][3]["flash"])
+   if a0>p0 { f0+=1.0 } if a1>p1 { f1+=1.0 } if a2>p2 { f2+=1.0 } if a3>p3 { f3+=1.0 }
+   p0=a0 p1=a1 p2=a2 p3=a3
+}
+assert(most<=2,"at most two sentries shoot at once")
+mut int firing=0
+if f0>0.0 { firing+=1 } if f1>0.0 { firing+=1 } if f2>0.0 { firing+=1 } if f3>0.0 { firing+=1 }
+assert(firing>=3,"the turns go round")
+assert(int(d.get("sentry_fired",0))>10,"they fire")
+print("SENTRY-TURNS-OK")
+NY
+}

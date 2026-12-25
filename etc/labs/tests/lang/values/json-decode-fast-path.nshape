@@ -1,0 +1,58 @@
+shape test_json_decode_fast_path {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test", "json"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2; --native-backend=llvm --jit --jit-engine=orc"
+  expect compile_and_run
+  expect_message "JSON-FAST-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.data.json (json_decode, json_try_decode, json_try_decode_bounded, json_encode)
+
+;; The decoder keeps its cursor in a raw state block and converts short
+;; decimals with the exact power-of-ten path; longer ones or exponents past
+;; 10^22 must still round exactly like the full conversion.
+fn num(str text) f64 { float(json_decode("[" + text + "]")[0]) }
+
+assert(num("0.1") == 0.1 && num("0.2") == 0.2, "short fractions")
+assert(num("1e22") == 1e22, "largest exact power of ten")
+assert(num("1e23") == 1e23, "1e23 needs the full conversion")
+assert(num("123e21") == 123e21, "scaled mantissa beyond 10^22")
+assert(num("427407879097372e26") == 427407879097372e26 && num("132762829599805e30") == 132762829599805e30,
+   "past 10^22 a power-of-ten product would round twice")
+assert(num("1.5e-22") == 1.5e-22, "smallest exact negative power")
+assert(num("123456789012.34567") == 123456789012.34567, "17 significant digits")
+assert(num("12345678901234567e-5") == 123456789012.34567, "long mantissa with exponent")
+assert(num("9007199254740993.0") == 9007199254740992.0, "2^53 + 1 rounds to even")
+assert(num("3.14159265358979323846") == 3.141592653589793, "digits past 18 are rounded")
+assert(num("0.000123") == 0.000123, "leading fraction zeros")
+assert(num("-98765.4321e-3") == -98.7654321, "negative with exponent")
+def mz = num("-0.0")
+assert(mz == 0.0 && json_encode(mz) == "-0.0", "negative zero keeps its sign")
+assert(json_encode(json_decode("[1.7976931348623157e308]")) == "[1.7976931348623157e308]" ||
+   num("1.7976931348623157e308") > 1.79e308, "largest finite double")
+assert(is_int(json_decode("[42]")[0]) && json_decode("[-7]")[0] == -7, "integers stay integers")
+
+def doc = json_decode("{\"name\": \"plain\", \"esc\": \"a\\\"b\\u00e9\", \"list\": [1, 2.5, true, null, {\"k\": []}]}")
+assert(doc.get("name") == "plain" && doc.get("name").len == 5, "plain string copy")
+assert(doc.get("esc").len == 5 && load8(doc.get("esc"), 1) == 34, "escaped string")
+assert(doc.get("list").len == 5 && float(doc.get("list")[1]) == 2.5, "nested array")
+
+fn err(str text) str {
+   def r = json_try_decode(text)
+   to_str(r.get("error")) + "@" + to_str(r.get("pos"))
+}
+assert(err("[1 2]") == "expected ',' or ']' in array@3", "array separator error and position")
+assert(err("{\"a\" 1}") == "expected ':' after object key@5", "object colon error")
+assert(err("01") == "leading zero in number@0", "leading zero")
+assert(err("1.") == "invalid fraction in number@0", "fraction")
+assert(err("\"\\uD800\"") == "invalid unicode surrogate pair@0", "surrogate")
+assert(err("[1]x") == "trailing characters after JSON value@3", "trailing text")
+assert(err("") == "unexpected end of input@0", "empty input")
+assert(err("[1]") == "@3", "success reports the consumed length")
+assert(!json_try_decode_bounded("[[[1]]]", 2).get("ok") &&
+   json_try_decode_bounded("[[1]]", 2).get("ok"), "depth limit")
+print("JSON-FAST-OK")
+NY
+}

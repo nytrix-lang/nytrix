@@ -1,0 +1,22 @@
+shape museum_effects {
+  family "runtime-ui"
+  generator "embedded"
+  features [particles]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "EFFECTS-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.engine.world.effects as e
+e.reset()
+for i in range(120) {
+   e.muzzle([0.0,0.0,0.0],[0.02,0.0,-0.2],[0.0,0.0,1.0],[1.0,0.0,0.0],[0.0,1.0,0.0],1.0)
+   e.impact([0.0,0.0,0.0],[0.0,1.0,0.0],[0.0,-1.0,0.0],false)
+}
+assert(e.counts()[0]==512 && e.counts()[1]==96,"effects caps")
+e.reset()
+assert(e.counts()[0]==0 && e.counts()[1]==0,"effects reset")
+print("EFFECTS-OK")
+NY
+}

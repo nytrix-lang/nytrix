@@ -50,14 +50,20 @@ fn _fresh(str source, str stage, str target) any {
    ? proc.run("glslc",["glslc",target,flag,src,"-o",spv])
    : proc.run("glslc",["glslc",flag,src,"-o",spv])
    if rc!=0 {
-      print("[vk:shader] glslc failed rc="+to_str(rc)+" stage="+stage+" (is glslc installed?)")
+      ;; Keep the failing source: the temp dir is removed, and glslc's line
+      ;; numbers refer to generated text no file on disk holds.
+      def keep=path.join(path.temp_dir(),"ny-shader-failed."+stage)
+      _=file_write(keep,source)
+      print("[vk:shader] glslc failed rc="+to_str(rc)+" stage="+stage+"; source kept at "+keep)
       return 0
    }
-   def res=file_read(spv)
-   if is_err(res) { return 0 }
-   def binary=unwrap(res)
-   if !_valid_binary(binary) { return 0 }
-   unwrap(res)
+   match file_read(spv) {
+      ok(binary) -> {
+         if !_valid_binary(binary) { return 0 }
+         return binary
+      }
+      err(_) -> { return 0 }
+   }
 }
 
 fn _supported() bool {

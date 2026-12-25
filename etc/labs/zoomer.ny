@@ -1,5 +1,4 @@
 #!/usr/bin/env ny
-
 ;; Keywords: ui zoom magnifier screen flashlight bubble color-picker wayland x11 example
 ;; Zoomer — screen magnifier inspired by https://github.com/tsoding/boomer
 ;; Wayland/X11 capture, inertial camera, liquid-glass flashlight, pixel color picker.
@@ -7,20 +6,417 @@
 ;; Q/Esc quit; wheel/+/- zoom; left drag or arrows/HJKL pan; 0/middle recenter.
 ;; F flashlight; Ctrl+wheel/+/- radius; T filter (nearest default); C/P picker.
 ;; NYTRIX_ZOOMER_IMAGE=path overrides capture. --pattern uses a synthetic desktop.
-;; Keep the magnifier's behavior here; core supplies configuration and capture helpers.
+;; App policy and owned capture state live here; core supplies image decoding and rendering.
 
 use core
 use core.math as math
-use core.os (exit, msleep, env, ticks)
+use core.os (exit, msleep, env, ticks, file_read, file_write, file_exists, file_remove, temp_dir, run_capture)
+use core.os.fs (make_dir)
 use core.os.args as process_args
-use core.str (startswith)
+use core.str (startswith, split, strip, lower, atof, atoi, find_last, chr, upper, to_hex)
+use core.math.parse.img as image
 use core.os.render as gfx
 use core.os.render.viewer.toolkit.theme as appearance
 use core.os.render.window as window
 use core.os.render.window.consts as keyc
 use core.os.render.viewer.assets.viewer as assets
-use core.os.render.viewer.zoomer.config as config
-use core.os.render.viewer.zoomer.capture as capture
+
+;; Zoomer configuration, defaults, environment and diagnostics.
+
+def str CONFIG_DEFAULT_PATH = "/.config/zoomer/config"
+
+;; Config: the same keys, defaults and file syntax as the C original.
+def list CONFIG_DEFAULTS = [
+   ["min_scale", "0.01"],
+   ["scroll_speed", "1.5"],
+   ["drag_friction", "6.0"],
+   ["scale_friction", "4.0"],
+   ["scale_lerp_speed", "3.0"],
+   ["camera_pan_amount", "200.0"],
+   ["camera_position_lerp_speed", "3.0"],
+   ["flashlight_lerp_speed", "8.0"],
+   ["flashlight_disable_radius_multiplier", "2.0"],
+   ["lerp_camera_recenter", "true"],
+   ["camera_recenter_lerp_speed", "3.0"],
+   ["blur_background", "true"],
+   ["background_blur_radius", "10.0"],
+   ["blur_outside_flashlight", "true"],
+   ["outside_flashlight_blur_radius", "10.0"],
+   ["hide_cursor_on_flashlight", "true"],
+   ["bubble_mass", "1.0"],
+   ["bubble_spring_k", "80.0"],
+   ["bubble_damping", "8.0"],
+   ["bubble_stretch_factor", "0.0001"],
+   ["bubble_squeeze_factor", "0.5"],
+   ["bubble_deform_smoothing", "8.0"],
+   ["vertex_shader_path", "/etc/zoomer/vert.glsl"],
+   ["fragment_shader_path", "/etc/zoomer/frag.glsl"]
+]
+
+mut dict zcfg = dict(40)
+
+fn cfg_defaults() any {
+   zcfg = dict(40)
+   mut int i = 0
+   while i < CONFIG_DEFAULTS.len {
+      def list entry = CONFIG_DEFAULTS.get(i, [])
+      def str key = to_str(entry.get(0, ""))
+      def str value = to_str(entry.get(1, ""))
+      zcfg[key] = 0.0
+      cfg_set(key, value)
+      i += 1
+   }
+   0
+}
+
+fn cfg_float(str k) f64 { float(zcfg.get(k, 0.0)) }
+
+fn cfg_bool(str k) bool { cfg_float(k) > 0.5 }
+
+fn cfg_parse_bool(str v) bool {
+   def str t = to_str(lower(strip(v)))
+   t == "true" || t == "yes" || t == "on" || t == "1"
+}
+
+fn cfg_set(str key, str value) bool {
+   def str k = to_str(lower(key))
+   if !zcfg.contains(k) || k == "vertex_shader_path" || k == "fragment_shader_path" { return false }
+   if k == "lerp_camera_recenter" || k == "blur_background" ||
+   k == "blur_outside_flashlight" || k == "hide_cursor_on_flashlight" {
+      zcfg[k] = cfg_parse_bool(value) ? 1.0 : 0.0
+   } else { zcfg[k] = atof(value) }
+   true
+}
+
+fn cfg_load(str path) bool {
+   cfg_defaults()
+   if !file_exists(path) {
+      eprint("Config file not found: " + path + ". Using defaults.")
+      return false
+   }
+   mut bool loaded = false
+   match file_read(path) {
+      ok(text) -> {
+         def list lines = split(to_str(text), "\n")
+         mut int i = 0
+         while i < lines.len {
+            def list body = split(to_str(lines.get(i, "")), "#")
+            def list pair = split(to_str(body.get(0, "")), "=")
+            if pair.len >= 2 {
+               def str key = strip(to_str(pair.get(0, "")))
+               def str value = strip(to_str(pair.get(1, "")))
+               if cfg_set(key, value) { loaded = true }
+            }
+            i += 1
+         }
+      }
+      err(_) -> { eprint("Could not read config: " + path) }
+   }
+   loaded
+}
+
+fn cfg_text() str {
+   mut str out = "# Zoomer configuration\n# Booleans: true/false, yes/no, on/off, 1/0\n"
+   mut int i = 0
+   while i < CONFIG_DEFAULTS.len {
+      def list entry = CONFIG_DEFAULTS.get(i, [])
+      out = out + to_str(entry.get(0, "")) + " = " + to_str(entry.get(1, "")) + "\n"
+      i += 1
+   }
+   out
+}
+
+fn cfg_write(str path) bool {
+   def int slash = find_last(path, "/")
+   if slash > 0 { make_dir(cfg_prefix(path, slash)) }
+   match file_write(path, cfg_text()) {
+      ok(_) -> { true }
+      err(_) -> {
+         eprint("Failed to create config file: " + path)
+         false
+      }
+   }
+}
+
+fn cfg_prefix(str s, int stop) str {
+   mut str out = ""
+   mut int i = 0
+   while i < stop && i < s.len {
+      out = out + chr(load8(s, i))
+      i += 1
+   }
+   out
+}
+
+fn cfg_env_flag(str name) bool {
+   def v = env(name)
+   is_str(v) && cfg_parse_bool(to_str(v))
+}
+
+fn cfg_env_int(str name, int fallback) int {
+   def v = env(name)
+   if !is_str(v) { return fallback }
+   def int n = atoi(strip(to_str(v)))
+   n > 0 ? n : fallback
+}
+
+fn cfg_trace(str msg) any {
+   if cfg_env_flag("NYTRIX_ZOOMER_TRACE") { print("[zoomer] " + msg) }
+   0
+}
+
+fn cfg_default_path() str {
+   def home = env("HOME")
+   if is_str(home) && to_str(home).len > 0 { return to_str(home) + CONFIG_DEFAULT_PATH }
+   CONFIG_DEFAULT_PATH
+}
+
+;; Owned screen pixels, image loading, blur and resident GPU samplers.
+
+fn shot_clamp(int v, int lo, int hi) int { v < lo ? lo : (v > hi ? hi : v) }
+
+;; RGBA8, clamp-to-edge, nearest/linear samplers.
+def int FMT_RGBA = 37
+def int WRAP_CLAMP = 33071
+def int FILTER_NEAREST = 0
+def int FILTER_LINEAR = 1
+
+;; Prefer native Wayland capture, then X11 tools.
+def list CAPTURE_TOOLS = [
+   ["grim", "-t", "png"],
+   ["spectacle", "-b", "-n", "-o"],
+   ["gnome-screenshot", "-f"],
+   ["scrot", "-o"],
+   ["maim"]
+]
+
+;; Screen capture
+mut ptr shot = 0
+mut int shot_w = 0
+mut int shot_h = 0
+
+;; Keep both samplers resident: toggling never destroys an in-flight texture.
+mut int shot_tex = 0
+mut int shot_tex_nearest = 0
+mut int shot_tex_linear = 0
+mut int image_filter = FILTER_NEAREST
+mut ptr shot_blur = 0
+mut int blur_tex = 0
+mut str shot_source = "none"
+
+fn shot_release_pixels() any {
+   if shot != 0 { free(shot) shot = 0 }
+   if shot_blur != 0 { free(shot_blur) shot_blur = 0 }
+   shot_w = 0
+   shot_h = 0
+   0
+}
+
+fn shot_adopt_rgba(ptr pixels, int w, int h, str label) bool {
+   "Take ownership of an RGBA8 pixel buffer on success; the caller retains it on failure."
+   if pixels == 0 || w <= 0 || h <= 0 { return false }
+   if pixels != shot {
+      shot_release_pixels()
+      shot = pixels
+   } elif shot_blur != 0 {
+      free(shot_blur)
+      shot_blur = 0
+   }
+   shot_w = w
+   shot_h = h
+   shot_source = label
+   true
+}
+
+;; Normalize decoded RGB/RGBA bytes to owned RGBA8.
+fn shot_load_shot_file(str path) bool {
+   def im = image.load(path)
+   if !is_dict(im) { return false }
+   def int iw = int(im.get("width", 0))
+   def int ih = int(im.get("height", 0))
+   if iw <= 0 || ih <= 0 { return false }
+   def raw = im.get("data", 0)
+   if !is_str(raw) { return false }
+   def str bytes = to_str(raw)
+   def int pixels = iw * ih
+   if pixels <= 0 || bytes.len < pixels * 3 { return false }
+   mut int bpp = 4
+   if bytes.len < pixels * 4 { bpp = 3 }
+   def ptr buf = malloc(pixels * 4)
+   if buf == 0 { return false }
+   mut int i = 0
+   while i < pixels {
+      def int si = i * bpp
+      def int r = load8(bytes, si)
+      def int g = load8(bytes, si + 1)
+      def int b = load8(bytes, si + 2)
+      def int a = bpp == 4 ? load8(bytes, si + 3) : 255
+      store32(buf, r | (g << 8) | (b << 16) | (a << 24), i * 4)
+      i += 1
+   }
+   shot_release_pixels()
+   shot = buf
+   shot_w = iw
+   shot_h = ih
+   true
+}
+
+fn shot_capture_tool() bool {
+   def str path = temp_dir() + "/nytrix-zoomer-shot.png"
+   mut int i = 0
+   while i < CAPTURE_TOOLS.len {
+      def list tool = CAPTURE_TOOLS.get(i, [])
+      def str name = to_str(tool.get(0, ""))
+      mut list args = []
+      mut int j = 1
+      while j < tool.len {
+         args = args.append(to_str(tool.get(j, "")))
+         j += 1
+      }
+      args = args.append(path)
+      if file_exists(path) { file_remove(path) }
+      cfg_trace("capture tool: " + name)
+      run_capture(name, args, nil, false)
+      def bool captured = file_exists(path) && shot_load_shot_file(path)
+      if file_exists(path) { file_remove(path) }
+      if captured {
+         shot_source = name
+         return true
+      }
+      i += 1
+   }
+   false
+}
+
+fn shot_screen() bool {
+   def img_env = env("NYTRIX_ZOOMER_IMAGE")
+   if is_str(img_env) {
+      def str p = to_str(img_env)
+      if p.len > 0 {
+         if shot_load_shot_file(p) {
+            shot_source = p
+            return true
+         }
+         eprint("zoomer: could not decode " + p + "; trying a screenshot tool")
+      }
+   }
+   if shot_capture_tool() { return true }
+   eprint("zoomer: no screenshot tool worked (grim, spectacle, gnome-screenshot, scrot, maim); using the synthetic desktop")
+   false
+}
+
+;; Precompute the static flashlight backdrop.
+fn shot_blur_pass(ptr src, ptr dst, int radius, int length, int count, int stride, int pitch) any {
+   def int samples = radius * 2 + 1
+   mut int row = 0
+   while row < count {
+      def int base = row * pitch
+      mut int ar, ag, ab = 0, 0, 0
+      mut int k = -radius
+      while k <= radius {
+         def int pos = base + shot_clamp(k, 0, length - 1) * stride
+         ar += load8(src, pos)
+         ag += load8(src, pos + 1)
+         ab += load8(src, pos + 2)
+         k += 1
+      }
+      mut int x = 0
+      while x < length {
+         store32(dst, (ar / samples) | ((ag / samples) << 8) |
+            ((ab / samples) << 16) | (255 << 24), base + x * stride)
+         def int old = base + shot_clamp(x - radius, 0, length - 1) * stride
+         def int next = base + shot_clamp(x + radius + 1, 0, length - 1) * stride
+         ar += load8(src, next) - load8(src, old)
+         ag += load8(src, next + 1) - load8(src, old + 1)
+         ab += load8(src, next + 2) - load8(src, old + 2)
+         x += 1
+      }
+      row += 1
+   }
+   0
+}
+
+fn shot_build_blur(int radius) bool {
+   if shot_blur != 0 { free(shot_blur) shot_blur = 0 }
+   def int r = math.max(1, radius)
+   def int n = shot_w * shot_h
+   if n <= 0 || shot == 0 { return false }
+   def ptr tmp = malloc(n * 4)
+   def ptr out = malloc(n * 4)
+   if tmp == 0 || out == 0 {
+      if tmp != 0 { free(tmp) }
+      if out != 0 { free(out) }
+      return false
+   }
+   shot_blur_pass(shot, tmp, r, shot_w, shot_h, 4, shot_w * 4)
+   shot_blur_pass(tmp, out, r, shot_h, shot_w, shot_w * 4, 4)
+   free(tmp)
+   shot_blur = out
+   true
+}
+
+fn shot_release_textures() any {
+   shot_tex = 0
+   if shot_tex_nearest > 0 { gfx.texture_destroy(shot_tex_nearest) shot_tex_nearest = 0 }
+   if shot_tex_linear > 0 { gfx.texture_destroy(shot_tex_linear) shot_tex_linear = 0 }
+   if blur_tex > 0 { gfx.texture_destroy(blur_tex) blur_tex = 0 }
+   0
+}
+
+fn shot_upload_texture(ptr pixels, int filter) int {
+   if pixels == 0 || shot_w <= 0 || shot_h <= 0 { return 0 }
+   gfx.texture_create_rgba(shot_w, shot_h, pixels, FMT_RGBA, filter, WRAP_CLAMP, WRAP_CLAMP, true)
+}
+
+fn shot_upload() any {
+   shot_release_textures()
+   shot_tex_nearest = shot_upload_texture(shot, FILTER_NEAREST)
+   shot_tex_linear = shot_upload_texture(shot, FILTER_LINEAR)
+   blur_tex = shot_upload_texture(shot_blur, FILTER_LINEAR)
+   shot_tex = shot_tex_nearest
+   image_filter = FILTER_NEAREST
+   0
+}
+
+fn shot_toggle_filter() any {
+   def int next_filter = image_filter == FILTER_NEAREST ? FILTER_LINEAR : FILTER_NEAREST
+   def int next_tex = next_filter == FILTER_NEAREST ? shot_tex_nearest : shot_tex_linear
+   if next_tex <= 0 {
+      eprint("zoomer: requested image filter is unavailable")
+      return 0
+   }
+   image_filter = next_filter
+   shot_tex = next_tex
+   cfg_trace(image_filter == FILTER_NEAREST ? "filter nearest" : "filter linear")
+   0
+}
+
+fn shot_pixel(int x, int y) int {
+   if shot == 0 || shot_w <= 0 || shot_h <= 0 { return 0 }
+   def int cx = shot_clamp(x, 0, shot_w - 1)
+   def int cy = shot_clamp(y, 0, shot_h - 1)
+   load32(shot, (cy * shot_w + cx) * 4) & 0xffffff
+}
+
+fn shot_rgb_hex(int c) str {
+   "#" + to_str(upper(to_hex((c >> 16) & 255, 2))) +
+   to_str(upper(to_hex((c >> 8) & 255, 2))) +
+   to_str(upper(to_hex(c & 255, 2)))
+}
+
+fn shot_width() int { shot_w }
+
+fn shot_height() int { shot_h }
+
+fn shot_texture() int { shot_tex }
+
+fn shot_nearest_texture() int { shot_tex_nearest }
+
+fn shot_blurred_texture() int { blur_tex }
+
+fn shot_source_label() str { shot_source }
+
+fn shot_has_image() bool { shot != 0 }
 
 mut dict chrome={}
 fn chrome_ink(str role,f64 alpha=1.0) list {
@@ -59,7 +455,7 @@ fn camera_reset(bool smooth) any {
    cam_vx = 0.0
    cam_vy = 0.0
    cam_delta_scale = 0.0
-   if !smooth || !config.cbool("lerp_camera_recenter") {
+   if !smooth || !cfg_bool("lerp_camera_recenter") {
       cam_scale = 1.0
       cam_x = 0.0
       cam_y = 0.0
@@ -68,7 +464,7 @@ fn camera_reset(bool smooth) any {
 }
 
 fn camera_zoom_pivot(f64 factor, f64 pivot_x, f64 pivot_y) any {
-   cam_delta_scale = clamp(cam_delta_scale + factor * config.cf("scroll_speed"), -400.0, 400.0)
+   cam_delta_scale = clamp(cam_delta_scale + factor * cfg_float("scroll_speed"), -400.0, 400.0)
    cam_pivot_x = pivot_x
    cam_pivot_y = pivot_y
    0
@@ -101,16 +497,16 @@ fn camera_drag(f64 dx, f64 dy, f64 dt) any {
 }
 
 fn camera_pan(f64 dx, f64 dy) any {
-   cam_tx = cam_tx + dx * config.cf("camera_pan_amount")
-   cam_ty = cam_ty + dy * config.cf("camera_pan_amount")
+   cam_tx = cam_tx + dx * cfg_float("camera_pan_amount")
+   cam_ty = cam_ty + dy * cfg_float("camera_pan_amount")
    0
 }
 
 ;; Keep the capture center reachable at every zoom.
 fn clamp_camera() any {
-   if capture.width() <= 0 || capture.height() <= 0 { return 0 }
-   def f64 lim_x = float(capture.width()) * 0.5
-   def f64 lim_y = float(capture.height()) * 0.5
+   if shot_width() <= 0 || shot_height() <= 0 { return 0 }
+   def f64 lim_x = float(shot_width()) * 0.5
+   def f64 lim_y = float(shot_height()) * 0.5
    if (cam_x <= -lim_x && cam_vx < 0.0) || (cam_x >= lim_x && cam_vx > 0.0) { cam_vx = 0.0 }
    if (cam_y <= -lim_y && cam_vy < 0.0) || (cam_y >= lim_y && cam_vy > 0.0) { cam_vy = 0.0 }
    cam_x = clamp(cam_x, -lim_x, lim_x)
@@ -132,7 +528,7 @@ fn update_camera(f64 dt, bool dragging_now, f64 win_w, f64 win_h) any {
    }
    ;; Lerp scale towards target (recenter animation).
    if float(math.abs(cam_target_scale - cam_scale)) > 0.001 {
-      cam_scale = cam_scale + (cam_target_scale - cam_scale) * config.cf("scale_lerp_speed") * dt
+      cam_scale = cam_scale + (cam_target_scale - cam_scale) * cfg_float("scale_lerp_speed") * dt
    }
    ;; Manual zoom keeps the point under the wheel fixed.
    if float(math.abs(cam_delta_scale)) > 0.5 {
@@ -140,7 +536,7 @@ fn update_camera(f64 dt, bool dragging_now, f64 win_w, f64 win_h) any {
       def f64 hh = win_h * 0.5
       def f64 p0x = (cam_pivot_x - hw) / cam_scale
       def f64 p0y = (cam_pivot_y - hh) / cam_scale
-      cam_scale = math.max(cam_scale + cam_delta_scale * dt, config.cf("min_scale"))
+      cam_scale = math.max(cam_scale + cam_delta_scale * dt, cfg_float("min_scale"))
       cam_target_scale = cam_scale
       def f64 p1x = (cam_pivot_x - hw) / cam_scale
       def f64 p1y = (cam_pivot_y - hh) / cam_scale
@@ -148,21 +544,21 @@ fn update_camera(f64 dt, bool dragging_now, f64 win_w, f64 win_h) any {
       cam_y = cam_y + (p0y - p1y)
       cam_tx = cam_x
       cam_ty = cam_y
-      cam_delta_scale = cam_delta_scale - cam_delta_scale * dt * config.cf("scale_friction")
+      cam_delta_scale = cam_delta_scale - cam_delta_scale * dt * cfg_float("scale_friction")
    }
    if math.sqrt(cam_vx * cam_vx + cam_vy * cam_vy) > VELOCITY_THRESHOLD {
       cam_x = cam_x + cam_vx * dt
       cam_y = cam_y + cam_vy * dt
       cam_tx = cam_x
       cam_ty = cam_y
-      def f64 decay = 1.0 - clamp(dt * config.cf("drag_friction"), 0.0, 1.0)
+      def f64 decay = 1.0 - clamp(dt * cfg_float("drag_friction"), 0.0, 1.0)
       cam_vx = cam_vx * decay
       cam_vy = cam_vy * decay
    } else {
       cam_vx = 0.0
       cam_vy = 0.0
    }
-   def f64 lerp = clamp(config.cf("camera_position_lerp_speed") * dt, 0.0, 1.0)
+   def f64 lerp = clamp(cfg_float("camera_position_lerp_speed") * dt, 0.0, 1.0)
    cam_x = cam_x + (cam_tx - cam_x) * lerp
    cam_y = cam_y + (cam_ty - cam_y) * lerp
    clamp_camera()
@@ -209,7 +605,7 @@ fn flashlight_toggle(f64 win_w, f64 win_h) any {
       fl_radius = float(math.max(win_w, win_h)) * 1.5
       fl_target_radius = FL_START_RADIUS
    } else {
-      fl_target_radius = fl_target_radius * config.cf("flashlight_disable_radius_multiplier")
+      fl_target_radius = fl_target_radius * cfg_float("flashlight_disable_radius_multiplier")
    }
    0
 }
@@ -226,24 +622,24 @@ fn update_flashlight(f64 dt, f64 cursor_x, f64 cursor_y) any {
       fl_target_radius = float(math.max(50.0, fl_target_radius + fl_delta_radius * dt))
       fl_delta_radius = fl_delta_radius - fl_delta_radius * FL_DELTA_RADIUS_DECELERATION * dt
    }
-   def f64 speed = config.cf("flashlight_lerp_speed")
+   def f64 speed = cfg_float("flashlight_lerp_speed")
    if fl_on {
       ;; Spring: F = -k*(p - target) - c*v, integrated with the frame dt.
-      def f64 mass = math.max(0.05, config.cf("bubble_mass"))
+      def f64 mass = math.max(0.05, cfg_float("bubble_mass"))
       def f64 dx = fl_x - cursor_x
       def f64 dy = fl_y - cursor_y
-      def f64 ax = (-dx * config.cf("bubble_spring_k") - fl_vx * config.cf("bubble_damping")) / mass
-      def f64 ay = (-dy * config.cf("bubble_spring_k") - fl_vy * config.cf("bubble_damping")) / mass
+      def f64 ax = (-dx * cfg_float("bubble_spring_k") - fl_vx * cfg_float("bubble_damping")) / mass
+      def f64 ay = (-dy * cfg_float("bubble_spring_k") - fl_vy * cfg_float("bubble_damping")) / mass
       fl_vx = fl_vx + ax * dt
       fl_vy = fl_vy + ay * dt
       fl_x = fl_x + fl_vx * dt
       fl_y = fl_y + fl_vy * dt
       def f64 vel = math.sqrt(fl_vx * fl_vx + fl_vy * fl_vy)
-      def f64 smooth = config.cf("bubble_deform_smoothing") * dt
-      def f64 stretch = vel > 0.1 ? config.cf("bubble_stretch_factor") : 0.0
+      def f64 smooth = cfg_float("bubble_deform_smoothing") * dt
+      def f64 stretch = vel > 0.1 ? cfg_float("bubble_stretch_factor") : 0.0
       fl_stretch_x = fl_stretch_x + (fl_vx * stretch - fl_stretch_x) * smooth
       fl_stretch_y = fl_stretch_y + (fl_vy * stretch - fl_stretch_y) * smooth
-      fl_squeeze = fl_squeeze + (vel * stretch * config.cf("bubble_squeeze_factor") - fl_squeeze) * smooth
+      fl_squeeze = fl_squeeze + (vel * stretch * cfg_float("bubble_squeeze_factor") - fl_squeeze) * smooth
    } else {
       fl_x = cursor_x
       fl_y = cursor_y
@@ -413,13 +809,13 @@ mut int font_big = 0
 mut int font_small = 0
 
 fn uv_x(f64 px, f64 win_w) f64 {
-   if capture.width() <= 0 { return 0.0 }
-   0.5 + ((px - win_w * 0.5) / cam_scale + cam_x) / float(capture.width())
+   if shot_width() <= 0 { return 0.0 }
+   0.5 + ((px - win_w * 0.5) / cam_scale + cam_x) / float(shot_width())
 }
 
 fn uv_y(f64 py, f64 win_h) f64 {
-   if capture.height() <= 0 { return 0.0 }
-   0.5 + ((py - win_h * 0.5) / cam_scale + cam_y) / float(capture.height())
+   if shot_height() <= 0 { return 0.0 }
+   0.5 + ((py - win_h * 0.5) / cam_scale + cam_y) / float(shot_height())
 }
 
 ;; GPU focus / liquid-glass shader (Vulkan)
@@ -584,11 +980,11 @@ fn free_focus_shader() any {
 }
 
 fn draw_focus_gpu(f64 win_w, f64 win_h) bool {
-   if !focus_pipe || !focus_pc || capture.texture() <= 0 { return false }
+   if !focus_pipe || !focus_pc || shot_texture() <= 0 { return false }
    store32_f32(focus_pc, win_w, 0)
    store32_f32(focus_pc, win_h, 4)
-   store32_f32(focus_pc, float(capture.width()), 8)
-   store32_f32(focus_pc, float(capture.height()), 12)
+   store32_f32(focus_pc, float(shot_width()), 8)
+   store32_f32(focus_pc, float(shot_height()), 12)
    store32_f32(focus_pc, cam_x, 16)
    store32_f32(focus_pc, cam_y, 20)
    store32_f32(focus_pc, cam_scale, 24)
@@ -599,18 +995,18 @@ fn draw_focus_gpu(f64 win_w, f64 win_h) bool {
    store32_f32(focus_pc, fl_squeeze, 44)
    store32_f32(focus_pc, fl_stretch_x, 48)
    store32_f32(focus_pc, fl_stretch_y, 52)
-   store32_f32(focus_pc, float(capture.texture()), 56)
-   store32_f32(focus_pc, float(capture.blurred_texture() > 0 ? capture.blurred_texture() : -1), 60)
+   store32_f32(focus_pc, float(shot_texture()), 56)
+   store32_f32(focus_pc, float(shot_blurred_texture() > 0 ? shot_blurred_texture() : -1), 60)
    gfx.draw_shader_rect(0.0, 0.0, win_w, win_h, focus_pipe, focus_pc, 64, 64)
 }
 
 fn draw_desktop(f64 win_w, f64 win_h) any {
    ;; Avoid flashing a blurred frame on a quick toggle.
-   def int tex = (fl_on && fl_shadow > 0.15 && capture.blurred_texture() > 0) ? capture.blurred_texture() : capture.texture()
+   def int tex = (fl_on && fl_shadow > 0.15 && shot_blurred_texture() > 0) ? shot_blurred_texture() : shot_texture()
    if tex <= 0 { return 0 }
    ;; Draw only the actual capture rectangle; outside it is the clear color.
-   def f64 rw = float(capture.width()) * cam_scale
-   def f64 rh = float(capture.height()) * cam_scale
+   def f64 rw = float(shot_width()) * cam_scale
+   def f64 rh = float(shot_height()) * cam_scale
    def f64 x = win_w * 0.5 - rw * 0.5 - cam_x * cam_scale
    def f64 y = win_h * 0.5 - rh * 0.5 - cam_y * cam_scale
    gfx.draw_rect_tex_uv(x, y, rw, rh, tex,
@@ -638,12 +1034,12 @@ fn draw_flashlight(f64 win_w, f64 win_h) any {
    }
    gfx.draw_ring(fl_x, fl_y, radius * (1.0 + float(steps) * band), radius + reach,
       [0.0, 0.0, 0.0, dim], 128)
-   if !fl_on || capture.texture() <= 0 { return 0 }
+   if !fl_on || shot_texture() <= 0 { return 0 }
 
    ;; The glass: a seamless grid of cells sampling the magnified capture.
    if !lens_tables(win_w, win_h) { return 0 }
-   if !lens_traced { config.trace("lens tables n=" + to_str(lens_n)) }
-   def int tex = capture.texture()
+   if !lens_traced { cfg_trace("lens tables n=" + to_str(lens_n)) }
+   def int tex = shot_texture()
    def int n = lens_n
    def f64 cell = lens_cell
    def int stride = (n + 1) * 4
@@ -670,11 +1066,11 @@ fn draw_flashlight(f64 win_w, f64 win_h) any {
       gy += 1
    }
 
-   if !lens_traced { config.trace("lens grid drawn") }
+   if !lens_traced { cfg_trace("lens grid drawn") }
    ;; Keep the magnified pixels clear; shade only the rim.
    gfx.draw_ring(fl_x, fl_y, radius * 0.992, radius, [1.0, 1.0, 1.0, 0.10 * dim], 160)
    gfx.draw_ring(fl_x, fl_y, radius, radius * 1.02, [0.0, 0.0, 0.0, 0.24 * dim], 160)
-   if !lens_traced { config.trace("lens shaded") lens_traced = true }
+   if !lens_traced { cfg_trace("lens shaded") lens_traced = true }
    0
 }
 
@@ -693,22 +1089,22 @@ mut f64 last_mouse_x = -1.0
 mut f64 last_mouse_y = -1.0
 
 fn pick_point_from_mouse(f64 cursor_x, f64 cursor_y, f64 win_w, f64 win_h) any {
-   pick_cx = (cursor_x - win_w * 0.5) / cam_scale + cam_x + float(capture.width()) * 0.5
-   pick_cy = (cursor_y - win_h * 0.5) / cam_scale + cam_y + float(capture.height()) * 0.5
+   pick_cx = (cursor_x - win_w * 0.5) / cam_scale + cam_x + float(shot_width()) * 0.5
+   pick_cy = (cursor_y - win_h * 0.5) / cam_scale + cam_y + float(shot_height()) * 0.5
    pick_has_point = true
    0
 }
 
 fn pick_screen_x(f64 win_w) f64 {
-   (pick_cx - float(capture.width()) * 0.5 - cam_x) * cam_scale + win_w * 0.5
+   (pick_cx - float(shot_width()) * 0.5 - cam_x) * cam_scale + win_w * 0.5
 }
 
 fn pick_screen_y(f64 win_h) f64 {
-   (pick_cy - float(capture.height()) * 0.5 - cam_y) * cam_scale + win_h * 0.5
+   (pick_cy - float(shot_height()) * 0.5 - cam_y) * cam_scale + win_h * 0.5
 }
 
 fn update_picker(f64 cursor_x, f64 cursor_y, f64 win_w, f64 win_h) any {
-   if !picker_on || !capture.has_image() { return 0 }
+   if !picker_on || !shot_has_image() { return 0 }
    def bool moved = float(math.abs(cursor_x - last_mouse_x)) > 0.01 ||
       float(math.abs(cursor_y - last_mouse_y)) > 0.01
    last_mouse_x = cursor_x
@@ -716,9 +1112,9 @@ fn update_picker(f64 cursor_x, f64 cursor_y, f64 win_w, f64 win_h) any {
    if moved || !pick_has_point {
       pick_point_from_mouse(cursor_x, cursor_y, win_w, win_h)
    }
-   pick_cx = clamp(pick_cx, 0.0, float(capture.width() - 1))
-   pick_cy = clamp(pick_cy, 0.0, float(capture.height() - 1))
-   def int c = capture.pixel(int(math.floor(pick_cx)), int(math.floor(pick_cy)))
+   pick_cx = clamp(pick_cx, 0.0, float(shot_width() - 1))
+   pick_cy = clamp(pick_cy, 0.0, float(shot_height() - 1))
+   def int c = shot_pixel(int(math.floor(pick_cx)), int(math.floor(pick_cy)))
    pick_r = c & 255
    pick_g = (c >> 8) & 255
    pick_b = (c >> 16) & 255
@@ -752,12 +1148,12 @@ fn draw_picker(f64 win_w, f64 win_h) any {
    def f64 lx = x0 + 8.0
    def f64 ly = y0 + 10.0
    def f64 ls = 96.0
-   if capture.nearest_texture() > 0 && capture.width() > 0 && capture.height() > 0 {
-      def f64 u0 = (float(math.floor(pick_cx)) - float(half)) / float(capture.width())
-      def f64 v0 = (float(math.floor(pick_cy)) - float(half)) / float(capture.height())
-      def f64 u1 = u0 + float(span) / float(capture.width())
-      def f64 v1 = v0 + float(span) / float(capture.height())
-      gfx.draw_rect_tex_uv(lx, ly, ls, ls, capture.nearest_texture(), u0, v0, u1, v1, 1.0, 1.0, 1.0, 1.0)
+   if shot_nearest_texture() > 0 && shot_width() > 0 && shot_height() > 0 {
+      def f64 u0 = (float(math.floor(pick_cx)) - float(half)) / float(shot_width())
+      def f64 v0 = (float(math.floor(pick_cy)) - float(half)) / float(shot_height())
+      def f64 u1 = u0 + float(span) / float(shot_width())
+      def f64 v1 = v0 + float(span) / float(shot_height())
+      gfx.draw_rect_tex_uv(lx, ly, ls, ls, shot_nearest_texture(), u0, v0, u1, v1, 1.0, 1.0, 1.0, 1.0)
    }
    def f64 cell = ls / float(span)
    gfx.draw_rect_lines(lx + float(half) * cell, ly + float(half) * cell, cell, cell,
@@ -769,7 +1165,7 @@ fn draw_picker(f64 win_w, f64 win_h) any {
    gfx.draw_rect(sx, y0 + 10.0, 44.0, 44.0, [cr, cg, cb, 1.0])
    gfx.draw_rect_lines(sx, y0 + 10.0, 44.0, 44.0, [1.0, 1.0, 1.0, 0.35], 1.0)
    if font_big > 0 {
-      gfx.draw_text(font_big, capture.rgb_hex(packed), sx + 56.0, y0 + 14.0, chrome_ink("text"))
+      gfx.draw_text(font_big, shot_rgb_hex(packed), sx + 56.0, y0 + 14.0, chrome_ink("text"))
    }
    if font_small > 0 {
       gfx.draw_text(font_small, to_str(pick_r) + " " + to_str(pick_g) + " " + to_str(pick_b),
@@ -891,7 +1287,7 @@ fn handle_key(int key, int mod, bool fresh, f64 mx, f64 my, f64 win_w, f64 win_h
       return 0
    }
    if key == keyc.KEY_T {
-      if fresh { capture.toggle_filter() }
+      if fresh { shot_toggle_filter() }
       return 0
    }
    if key == keyc.KEY_0 {
@@ -948,7 +1344,7 @@ fn handle_event(any e, f64 mx, f64 my, f64 win_w, f64 win_h) any {
       def int button = int(data.get("button", -1))
       if picker_on && button == 0 {
          update_picker(mx, my, win_w, win_h)
-         print(capture.rgb_hex(pick_r | (pick_g << 8) | (pick_b << 16)))
+         print(shot_rgb_hex(pick_r | (pick_g << 8) | (pick_b << 16)))
          quit_with_color = true
          running = false
       } elif button == 2 {
@@ -1012,7 +1408,7 @@ fn capture_pattern() bool {
       draw_rect_px(buf, w, h, dx, 640, 48, 48, 60 + i * 22, 200 - i * 16, 120 + i * 10)
       i += 1
    }
-   if capture.adopt_rgba(buf, w, h, "pattern") { return true }
+   if shot_adopt_rgba(buf, w, h, "pattern") { return true }
    free(buf)
    false
 }
@@ -1077,7 +1473,7 @@ fn run(list argv) int {
    }
 
    if process_args.flag_from(argv, "--new-config") {
-      mut str out_path = config.default_path()
+      mut str out_path = cfg_default_path()
       mut int idx = 0
       mut int i = 0
       while i < argv.len {
@@ -1090,12 +1486,12 @@ fn run(list argv) int {
          def str next = to_str(argv.get(idx, ""))
          if next.len > 0 && !startswith(next, "-") { out_path = next }
       }
-      if config.write(out_path) { print("Generated config at " + out_path) }
+      if cfg_write(out_path) { print("Generated config at " + out_path) }
       return 0
    }
 
-   def str config_path = config_path_opt.len > 0 ? config_path_opt : config.default_path()
-   config.load(config_path)
+   def str config_path = config_path_opt.len > 0 ? config_path_opt : cfg_default_path()
+   cfg_load(config_path)
    chrome=appearance.palette(appearance.preferred())
 
    if delay_sec > 0.0 {
@@ -1104,27 +1500,27 @@ fn run(list argv) int {
    }
 
    ;; Capture before the window is mapped, so the magnifier never captures itself.
-   config.trace("capture start")
+   cfg_trace("capture start")
    mut bool captured = false
-   if !force_pattern { captured = capture.screen() }
+   if !force_pattern { captured = shot_screen() }
    if !captured { captured = capture_pattern() }
    if !captured { panic("zoomer: could not obtain a screen image") }
-   config.trace("capture " + capture.source() + " " + to_str(capture.width()) + "x" + to_str(capture.height()))
+   cfg_trace("capture " + shot_source_label() + " " + to_str(shot_width()) + "x" + to_str(shot_height()))
 
-   if config.cbool("blur_outside_flashlight") {
-      capture.build_blur(math.max(1, int(config.cf("outside_flashlight_blur_radius"))))
-      config.trace("blur ready")
+   if cfg_bool("blur_outside_flashlight") {
+      shot_build_blur(math.max(1, int(cfg_float("outside_flashlight_blur_radius"))))
+      cfg_trace("blur ready")
    }
 
-   if config.env_flag("NY_UI_HEADLESS") { gfx.set_backend_type(gfx.BACKEND_MOCK) }
+   if cfg_env_flag("NY_UI_HEADLESS") { gfx.set_backend_type(gfx.BACKEND_MOCK) }
    else {
       gfx.apply_backend_env()
       gfx.apply_backend_argv(1, argv)
    }
 
    ;; Start at capture size for a 1:1 fullscreen view.
-   def int capture_w = capture.width() > 0 ? capture.width() : 1600
-   def int capture_h = capture.height() > 0 ? capture.height() : 900
+   def int capture_w = shot_width() > 0 ? shot_width() : 1600
+   def int capture_h = shot_height() > 0 ? shot_height() : 900
    mut int init_w = capture_w
    mut int init_h = capture_h
    if windowed {
@@ -1133,40 +1529,40 @@ fn run(list argv) int {
    }
    ;; Keep the overlay focused and above other windows.
    def int win_flags = windowed ? (keyc.WINDOW_CENTER | keyc.WINDOW_FOCUS_ON_SHOW | keyc.WINDOW_FLOATING) : (keyc.WINDOW_FULLSCREEN | keyc.WINDOW_NO_BORDER | keyc.WINDOW_FOCUS_ON_SHOW | keyc.WINDOW_FLOATING)
-   config.trace("opening window " + to_str(init_w) + "x" + to_str(init_h))
+   cfg_trace("opening window " + to_str(init_w) + "x" + to_str(init_h))
    mut any win = gfx.init_window(init_w, init_h, "zoomer", win_flags, true, false, 1)
 
    if !win {
       eprint("zoomer: no window: " + gfx.window_error())
-      capture.release_pixels()
+      shot_release_pixels()
       return 1
    }
 
    window.set_exit_key(win, keyc.KEY_NULL)
 
-   if config.cbool("hide_cursor_on_flashlight") || start_pick {
+   if cfg_bool("hide_cursor_on_flashlight") || start_pick {
       window.set_cursor_mode(win, window.CURSOR_NORMAL)
    }
 
-   config.trace("window ready on " + gfx.get_active_backend_name())
-   capture.upload()
+   cfg_trace("window ready on " + gfx.get_active_backend_name())
+   shot_upload()
    def bool use_focus_gpu = init_focus_shader()
-   config.trace("textures " + to_str(capture.texture()) + " " + to_str(capture.blurred_texture()) + " gpu_focus=" + to_str(use_focus_gpu))
+   cfg_trace("textures " + to_str(shot_texture()) + " " + to_str(shot_blurred_texture()) + " gpu_focus=" + to_str(use_focus_gpu))
    def bool headless = gfx.get_active_backend_name() == "mock"
 
-   if capture.texture() <= 0 {
+   if shot_texture() <= 0 {
       eprint("zoomer: backend '" + gfx.get_active_backend_name() +
-         "' cannot sample textures; the " + capture.source() + " capture needs a GPU backend")
+         "' cannot sample textures; the " + shot_source_label() + " capture needs a GPU backend")
       free_focus_shader()
-      capture.release_textures()
-      capture.release_pixels()
+      shot_release_textures()
+      shot_release_pixels()
       gfx.close_window()
       return headless ? 0 : 1
    }
 
    ;; Log capture and actual texture size for diagnostics.
-   def list diag_tex = gfx.texture_size(capture.texture())
-   print("zoomer: " + capture.source() + " " + to_str(capture.width()) + "x" + to_str(capture.height()) +
+   def list diag_tex = gfx.texture_size(shot_texture())
+   print("zoomer: " + shot_source_label() + " " + to_str(shot_width()) + "x" + to_str(shot_height()) +
       " -> texture " + to_str(int(diag_tex.get(0, 0))) + "x" + to_str(int(diag_tex.get(1, 0))) +
       " on " + gfx.get_active_backend_name() + " (scale 1 is 1:1, wheel or +/- to zoom)")
    font_big = gfx.font_load_first(assets.MONO_FONT_CANDIDATES, 22)
@@ -1178,14 +1574,14 @@ fn run(list argv) int {
    picker_on = start_pick
 
    ;; Optional scripted flashlight and frame dump.
-   if config.env_flag("NYTRIX_ZOOMER_FLASHLIGHT") {
+   if cfg_env_flag("NYTRIX_ZOOMER_FLASHLIGHT") {
       fl_on = true
       fl_shadow = 0.8
       fl_radius = FL_START_RADIUS
       fl_target_radius = FL_START_RADIUS
    }
    def str dump_path = is_str(env("NYTRIX_ZOOMER_DUMP")) ? to_str(env("NYTRIX_ZOOMER_DUMP")) : ""
-   def int max_frames = config.env_int("NYTRIX_ZOOMER_MAX_FRAMES", 0)
+   def int max_frames = cfg_env_int("NYTRIX_ZOOMER_MAX_FRAMES", 0)
    ;; Request readback before submitting the frame.
    mut bool dump_pending = dump_path.len > 0
    def int startup = ticks()
@@ -1260,7 +1656,7 @@ fn run(list argv) int {
          if !windowed { _ = window.maximize(win) }
          def list wsz = window.size(win)
          def list wpos = window.pos(win)
-         config.trace("shown visible=" + to_str(window.is_window_visible(win)) +
+         cfg_trace("shown visible=" + to_str(window.is_window_visible(win)) +
             " size=" + to_str(int(wsz.get(0, 0))) + "x" + to_str(int(wsz.get(1, 0))) +
             " pos=" + to_str(int(wpos.get(0, 0))) + "," + to_str(int(wpos.get(1, 0))))
          first_frame = false
@@ -1276,9 +1672,9 @@ fn run(list argv) int {
    if font_big > 0 { gfx.font_destroy(font_big) }
    if font_small > 0 { gfx.font_destroy(font_small) }
    free_focus_shader()
-   capture.release_pixels()
+   shot_release_pixels()
    free_lens_tables()
-   capture.release_textures()
+   shot_release_textures()
    gfx.close_window()
    quit_with_color ? 0 : (surface_failures >= 120 ? 1 : 0)
 }

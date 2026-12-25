@@ -57,6 +57,7 @@ fn _plus(list xs, any v) list {
 
 ;; ---------------------------------------------------------------- values
 fn _small(int v) bool { v < 1073741824 && v > -1073741824 }
+
 fn _fits(int v) bool { v < BIG && v > 0 - BIG }
 
 fn _mkc(int v) any {
@@ -72,6 +73,7 @@ fn _E(any v) dict {
 fn _is_sym(any v) bool { is_dict(v) }
 
 fn _one() dict { smt.expr_bv_const(64, 1) }
+
 fn _zero() dict { smt.expr_bv_const(64, 0) }
 
 fn _ult_c(int a, int b) bool {
@@ -202,7 +204,7 @@ fn _binop0(str op, any a, any b) any {
       if _fok { return f }
    }
    if (op == "umod" || op == "udiv") && is_dict(a) && !is_dict(b) && int(b) > 1 && (int(b) & (int(b) - 1)) != 0 &&
-      str(a.get("kind", "")) == "zero_extend" && int(a.get("value", dict()).get("bits", 64)) <= 32 {
+   str(a.get("kind", "")) == "zero_extend" && int(a.get("value", dict()).get("bits", 64)) <= 32 {
       ;; x / d and x % d for a 32-bit x and constant d: a divider circuit is quadratic, so
       ;; instead introduce q, r with x = q*d + r and r < d (const multiply + compare only)
       def q = _fresh("q", 32)
@@ -571,12 +573,15 @@ fn _cstring_at(int addr, int limit) str {
 
 ;; ---- symbolic stdin: opts.stdin = N makes N unconstrained-printable bytes "stdin_i"
 fn _stdin_pos() int { int(_rd_pos()) }
+
 fn _rd_pos() int {
    def hit = _sx_mem.get("stdinpos", nil)
    if hit == nil { return 0 }
    int(str.parse_int(str(hit[0]), 10))
 }
+
 fn _stdin_left() int { _sx_stdin_n - _rd_pos() }
+
 fn _stdin_next() any {
    def i = _rd_pos()
    def v = _fresh_byte("stdin_" + to_str(i))
@@ -585,6 +590,7 @@ fn _stdin_next() any {
    _sx_mem = _sx_mem.set("stdinpos", [to_str(i + 1)])
    v
 }
+
 ;; copy up to n stdin bytes to dst; word=1 forbids whitespace (scanf %s); nul terminates
 fn _stdin_fill(int dst, int n, bool nul, int word) int {
    mut k = 0
@@ -788,7 +794,7 @@ fn _compare_cstr(int p, int q) any {
 ;; ---------------------------------------------------------------- state save/load
 fn _save(dict st) dict {
    st.set("env", _sx_env).set("mem", _sx_mem).set("cons", _sx_cons).set("nsym", [_bi(_sx_nsym)])
-      .set("out", _sx_out).set("syms", _sx_syms)
+   .set("out", _sx_out).set("syms", _sx_syms)
 }
 
 fn _load(dict st) int {
@@ -1077,7 +1083,7 @@ fn _lookup(any cfg, int addr) int {
 fn _pack(dict st0, str fk, int bi, int si, list frames, dict visits, list trace, int steps) dict {
    def st = dict_clone(_save(dict_clone(st0)))
    st.set("fk", fk).set("blk", to_str(bi)).set("si", to_str(si)).set("frames", frames)
-      .set("visits", visits).set("trace", trace).set("steps", to_str(steps))
+   .set("visits", visits).set("trace", trace).set("steps", to_str(steps))
 }
 
 fn _finish(dict st0, str status, str msg) dict {
@@ -1293,7 +1299,6 @@ fn _solution(dict st, list inputs, dict model) dict {
    {"values": vals, "buffers": bufs, "stdout": str(st.get("out", "")), "trace": st.get("trace", []),
       "reason": str(st.get("msg", "")), "model": model}
 }
-
 
 ;; ---------------------------------------------------------------- SMT branch proofs
 ;; Every conditional branch is evaluated over fresh symbolic inputs (loads are

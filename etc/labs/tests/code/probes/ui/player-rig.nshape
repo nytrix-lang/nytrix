@@ -1,0 +1,289 @@
+shape player_native_rig {
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf animation skinning]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "PLAYER-RIG-OK"
+  source ny <<'NY'
+use core
+use core.os (temp_dir,pid,file_exists,file_remove)
+use core.math.parse.3d.gltf as gltf
+use core.math.parse.3d.gltf.builder as builder
+use core.os.render.viewer.player.rig as rig
+use core.os.render.viewer.player.rig.geometry as geo
+use core.os.render.viewer.player.rig.gait as gait
+
+fn offset(dict doc,int id) int {
+   def a=doc["accessors"][id]
+   int(doc["bufferViews"][a["bufferView"]].get("byteOffset",0))+int(a.get("byteOffset",0))
+}
+fn near(f64 a,f64 b,f64 tolerance=0.00001) bool { abs(a-b)<tolerance }
+
+fn check(str variant,int sections,int triangles,int material_count,int camera_count) int {
+   def ctx=rig.create(variant)
+   def doc=builder.json_doc(ctx)
+   def bytes bin=builder.binary(ctx)
+   def p=bin
+   def skin=doc["skins"][0]
+   assert(skin["joints"].len==22 && skin["skeleton"]==0,"one 22-joint skin")
+   assert(doc["accessors"][skin["inverseBindMatrices"]]["count"]==22,"one inverse bind per joint")
+   def mesh=doc["meshes"][0]
+   assert(mesh["extras"]["sections"].len==sections && mesh["primitives"].len==material_count,"all authored closed sections in material batches")
+   def list nodes=doc["nodes"]
+   def names=geo.joint_names()
+   for j in range(22) { assert(nodes[j]["name"]==names[j],"joint order and name") }
+   mut int tris=0
+   mut list covered=list(22)
+   for i in range(22) { covered=covered.append(false) }
+   for prim in mesh["primitives"] {
+      def attr=prim["attributes"]
+      def pos=doc["accessors"][attr["POSITION"]]
+      def int n=pos["count"]
+      def int po=offset(doc,attr["POSITION"])
+      def int no=offset(doc,attr["NORMAL"])
+      def int jo=offset(doc,attr["JOINTS_0"])
+      def int wo=offset(doc,attr["WEIGHTS_0"])
+      assert(doc["accessors"][attr["WEIGHTS_0"]]["normalized"],"normalized rigid skin weights")
+      for i in range(n) {
+         mut f64 nsq=0.0
+         for k in range(3) {
+            def f64 v=load32_f32(p,po+i*12+k*4)
+            assert(v>=float(pos["min"][k])-0.000001 && v<=float(pos["max"][k])+0.000001,"POSITION accessor bounds")
+            def f64 norm=load32_f32(p,no+i*12+k*4)
+            nsq+=norm*norm
+         }
+         assert(near(nsq,1.0),"unit shell normal")
+         def int joint=load8(p,jo+i*4)
+         assert(joint>0 && joint<22,"valid rigid joint")
+         covered[joint]=true
+         assert(load8(p,wo+i*4)==255 && load8(p,wo+i*4+1)==0 &&
+            load8(p,wo+i*4+2)==0 && load8(p,wo+i*4+3)==0,"unit normalized skin weight")
+      }
+      def int ix=offset(doc,prim["indices"])
+      def int indices=doc["accessors"][prim["indices"]]["count"]
+      for i in range(indices) { assert(load16(p,ix+i*2)<n,"indices reference this material batch") }
+      tris+=indices/3
+   }
+   assert(tris==triangles,"authored triangle count")
+   for j in range(1,22) { assert(covered[j],"every non-root joint has geometry") }
+   assert(doc["animations"].len==2 && doc["cameras"].len==camera_count,"authored clips and cameras")
+   for clip in doc["animations"] {
+      assert(clip["channels"].len==66,"translation/rotation/scale channels for all joints")
+      for channel in clip["channels"] {
+         def sampler=clip["samplers"][channel["sampler"]]
+         def input=doc["accessors"][sampler["input"]]
+         def output=doc["accessors"][sampler["output"]]
+         assert(input["count"]==output["count"] && sampler["interpolation"]=="LINEAR","aligned animation samples")
+         def int to=offset(doc,sampler["input"])
+         for i in range(1,int(input["count"])) {
+            assert(load32_f32(p,to+i*4)>load32_f32(p,to+(i-1)*4),"strictly increasing animation time")
+         }
+         if channel["target"]["path"]=="rotation" {
+            def int ro=offset(doc,sampler["output"])
+            for i in range(int(output["count"])) {
+               mut f64 qsq=0.0
+               for k in range(4) {
+                  def f64 q=load32_f32(p,ro+i*16+k*4)
+                  qsq+=q*q
+               }
+               assert(near(qsq,1.0),"packed rotation is normalized")
+            }
+         }
+      }
+   }
+   ;; Verify a measurable grounded gait at 120 Hz, independently from the
+   ;; generated JSON metadata. The lowest sole starts at 0.233 mm.
+   def parts=geo.parts(variant=="motion")
+   def soles=gait.sole_vertices(parts)
+   def piv=geo.joint_pivots()
+   def parents=geo.joint_parents()
+   def f64 rest=gait.ground_height(soles,piv,gait.world_pose(piv,parents,false,true,0.0))
+   assert(near(rest,0.0002326,0.000001),"authored tread rests above the floor")
+   def list step=doc["animations"][1]["channels"]
+   def int hip=step[3]["sampler"]
+   def samp=doc["animations"][1]["samplers"][hip]
+   def int ho=offset(doc,samp["output"])
+   assert(doc["accessors"][samp["output"]]["count"]==241,"120 Hz step support correction")
+   mut f64 minimum=1.0
+   for i in range(241) {
+      def f64 h=load32_f32(p,ho+i*12+4)
+      if h<minimum { minimum=h }
+      def world=gait.world_pose(piv,parents,true,true,float(i)/120.0,h-0.87)
+      assert(near(gait.ground_height(soles,piv,world),rest,0.000001),"packed hip track maintains foot contact")
+   }
+   assert(minimum<0.85 && minimum>0.83,"pelvis moves to maintain support")
+   ;; Exercise the production GLB writer and reader with no old model input.
+   def str path=temp_dir()+"/nytrix-player-rig-"+to_str(pid())+"-"+variant+".glb"
+   assert(!file_exists(path),"isolated fixture path")
+   assert(builder.write_glb(ctx,path),"native GLB written")
+   def loaded=gltf.load_gltf_file(path)
+   assert(!loaded.contains("error"),"native GLB loaded")
+   assert(gltf.gltf_skin_count(loaded)==1 && gltf.gltf_animation_count(loaded)==2,"loader recognizes skin and animation")
+   assert(gltf.gltf_skin_info(loaded,0)["joints"].len==22 && gltf.gltf_camera_count(loaded)==camera_count,"loader recognizes all joints and cameras")
+   assert(near(float(gltf.gltf_animation_info(loaded,0)["duration"]),4.0) &&
+      near(float(gltf.gltf_animation_info(loaded,1)["duration"]),2.0),"loader recognizes authored durations")
+   def before=gltf.gltf_sample_animation(loaded,1,0.0)
+   def after=gltf.gltf_sample_animation(loaded,1,0.5)
+   assert(is_dict(before) && is_dict(after) && before!=after,"loader samples changing native animation")
+   gltf.gltf_free_data(loaded)
+   assert(is_ok(file_remove(path)),"remove generated scratch fixture")
+   tris
+}
+use core.math.physics.controller as controller
+use core.math.physics.ragdoll as rag
+use core.math.physics.storage as arena
+def player=rig.create("motion")
+def doc=builder.json_doc(player)
+def binding=gait.player_binding(doc)
+assert(binding["clips"].len==9 && doc["cameras"].len==5,"controller library and inspection angles")
+assert(doc["images"].len==3 && doc["materials"].len==3,"three player albedos")
+for mat in doc["materials"] {
+   def pbr=mat["pbrMetallicRoughness"]
+   def tex=doc["textures"][pbr["baseColorTexture"]["index"]]
+   assert(doc["images"][tex["source"]].contains("bufferView"),"embedded player albedo")
+   assert(float(pbr["metallicFactor"])==0.0 && float(pbr["roughnessFactor"])==1.0,"matte player")
+   assert(float(mat["extensions"]["KHR_materials_specular"]["specularFactor"])==0.0,"no player highlights")
+}
+mut int triangles=0
+for prim in doc["meshes"][0]["primitives"] {
+   def a=prim["attributes"]
+   assert(a.contains("TANGENT") && a.contains("JOINTS_0") && a.contains("WEIGHTS_0"),"skinned tangent frame")
+   triangles+=int(doc["accessors"][prim["indices"]]["count"])/3
+}
+assert(triangles==47884,"full controller geometry")
+def data=gltf.parse_glb_bytes(builder.encode(player))
+for i in range(9) {
+   def info=gltf.gltf_animation_info(data,i)
+   def sample=gltf.gltf_sample_animation(data,i,float(info["duration"])*0.45)
+   assert(sample["__nodes"].len==21 && sample.get(1)["T"].len==3,"animated joints and hips")
+}
+def body=controller.spawn(0.0,0.18,0.0,0.0)
+body["ground"]=true
+mut list frames=[]
+for i in range(31) {
+   body["clock"]=float(i)/30.0
+   body["aim"]=float(i)/30.0
+   body["pitch"]=float(i)
+   frames=frames.append(gait.player_pose(binding,body,data))
+}
+def shooter=controller.spawn(0.0,0.18,0.0,0.0)
+shooter["ground"]=true shooter["first_person"]=true shooter["armed"]=true
+shooter["tool"]=0 shooter["aim"]=1.0
+shooter["grip"]=[[0.0,1.52,-0.34],[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,-1.0]]
+def view_binding=gait.player_binding(doc)
+def neck_id=view_binding["ids"][12]
+def grip=gait.player_pose(view_binding,shooter,data)
+assert(near(float(grip[neck_id]["S"][0]),0.001),"first person hides neck and helmet")
+shooter["first_person"]=false
+def external_pose=gait.player_pose(view_binding,shooter,data)
+assert(near(float(external_pose[neck_id]["S"][0]),1.0),"switching view restores neck and helmet")
+shooter["first_person"]=true
+def joint_mats=gltf.gltf_rebuild_animated_mats(data,grip)
+for hand in [7,11] {
+   def wrist=joint_mats.get(binding["ids"][hand])
+   assert(near(float(wrist[12]),hand==7 ? -0.041 : 0.041,0.002) &&
+      near(float(wrist[13]),hand==7 ? 1.420 : 1.416,0.002) &&
+      near(float(wrist[14]),hand==7 ? -0.256 : -0.195,0.002),"hands meet the first-person grip")
+}
+;; Receiver-space contacts from the Mk18 character clip.
+shooter["tracked"]=true shooter["tool"]=1
+shooter["contacts"]=[-0.056,-0.00869,0.10895,0.01674,0.00126,0.08549,0.01495,-0.08649,-0.1436,0.01768,0.01922,0.07886,-0.01897,0.05023,0.02483,-0.00893,0.05708,0.01289]
+shooter["grip"]=[[0.0,1.508,-0.4152],[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,-1.0]]
+def carried=gait.player_binding(doc)
+for tick in range(4) {
+   shooter["clock"]=float(tick)/120.0
+   def moved=gltf.gltf_rebuild_animated_mats(data,gait.player_pose(carried,shooter,data))
+   for hand in [7,11] {
+      def wrist=moved.get(binding["ids"][hand])
+      ;; Test the finger pad and the pinky-to-index direction separately.
+      def f64 side=hand==7 ? -1.0 : 1.0
+      def f64 pad_z= -side*0.082*float(wrist[2])-0.081*float(wrist[6])+0.067*float(wrist[10])
+      def f64 edge_y=side*0.038*float(wrist[1])-0.008*float(wrist[5])+0.052*float(wrist[9])
+      assert(pad_z< -0.126 && edge_y>0.050,"receiver controls finger direction and wrist roll")
+      assert(near(float(wrist[12]),hand==7 ? -0.056 : 0.01495,0.003) &&
+         near(float(wrist[13]),hand==7 ? 1.49931 : 1.42151,0.003) &&
+         near(float(wrist[14]),hand==7 ? -0.52415 : -0.2716,0.003),"tracked rifle wrists stay locked")
+   }
+}
+shooter["tool"]=2
+shooter["contacts"]=[-0.05213,-0.02152,0.20493,0.01901,-0.01014,0.08441,0.01401,-0.08,-0.09779,0.01961,0.0089,0.08023,-0.02803,0.04009,0.03326,-0.01059,0.05435,0.02093]
+shooter["grip"]=[[0.0,1.531,-0.4152],[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,-1.0]]
+def long_pose=gltf.gltf_rebuild_animated_mats(data,gait.player_pose(carried,shooter,data))
+;; The receiver can retract to keep the long support grip within arm reach.
+;; Both wrists must follow its final contacts, not its original world position.
+for hand in [7,11] {
+   def wrist=long_pose.get(binding["ids"][hand])
+   def axes=shooter["grip"],c=shooter["contacts"],offset=hand==7 ? 0 : 6
+   mut f64 error=0.0
+   for k in range(3) {
+      def f64 target=float(axes[0][k])+float(axes[1][k])*float(c[offset])+float(axes[2][k])*float(c[offset+1])+float(axes[3][k])*float(c[offset+2])
+      def f64 delta=float(wrist[12+k])-target
+      error+=delta*delta
+   }
+   assert(error<=0.000004,"FAL wrists follow the fitted receiver contacts within 2 mm")
+}
+def world=arena.create(24)
+assert(rag.bind(world,data,binding["skin"],0.0,0.0,0.0,frames[30])==21,"live player pose binds every deforming joint")
+assert(arena.joint_count(world)==20,"articulated player hierarchy")
+arena.destroy(world)
+assert(rig.bake(player,"Aim",frames)==9 && rig.bake(player,"Aim",frames)== -1,"bake without duplicate clips")
+assert(rig.bake(player,"Empty",[{},{}])== -1,"incomplete pose rejected")
+def baked=gltf.parse_glb_bytes(builder.encode(player))
+assert(near(float(gltf.gltf_animation_info(baked,9)["duration"]),1.0),"baked frame rate")
+def start=gltf.gltf_sample_animation(baked,9,0.0)
+def end=gltf.gltf_sample_animation(baked,9,0.95)
+assert(start.get(5)["R"]!=end.get(5)["R"],"generated arm IK survives encoding")
+gltf.gltf_free_data(baked)
+assert(rig.animate(player,"Crawl",[{"time":0.0},{"time":0.4,"prone":1.0},{"time":1.0,"speed":0.8}])==10,"generate from intent keys")
+assert(rig.animate(player,"Bad",[{"time":0.0},{"time":0.0}])== -1,"reject duplicate times")
+;; Imported grip profiles across cameras, pitch, aim and full lean.
+use core.math.physics.bvh as tri
+use core.math.physics.trace as cast
+use core.os.render.viewer.engine.world.training as drill
+def q=cast.query()
+def tree=tri.create(2)
+tri.add(tree,-6.0,-2.0,-6.0,-6.0,-2.0,6.0,6.0,-2.0,6.0)
+tri.build(tree)
+for tool in range(3) {
+   def model=gltf.load_gltf_file("etc/assets/models/"+["Mk23","Mk18","FAL"][tool]+".glb")
+   for view in range(2) {
+      for tilt in [-80.0,-40.0,0.0,45.0,80.0] {
+         for aim in [0.0,1.0] {
+            for lean in [-1.0,0.0,1.0] {
+               def b=controller.spawn(0.0,0.18,0.0,0.0)
+               b["lean"]=lean b["ground"]=true b["aim"]=aim b["reach"]=0.48 b["pitch"]=tilt b["first_person"]=view==0
+               def state={"drill":drill.setup(),"shoulder":view}
+               state["drill"]["held"]=tool
+               def item=state["drill"]["tools"][tool]
+               item["profile"]=model["gltf"]["extras"]["nyGrip"]
+               item["imported"]=true
+               drill.update(state,b,[0.18*lean,1.6,0.0],q,tree,{},0.016)
+               def axes=b["grip"],c=b["contacts"]
+               def bind=gait.player_binding(doc)
+               def mats=gltf.gltf_rebuild_animated_mats(data,gait.player_pose(bind,b,data))
+               for hand in [7,11] {
+                  def wrist=mats.get(bind["ids"][hand])
+                  def offset=hand==7 ? 0 : 6
+                  mut f64 error=0.0
+                  for k in range(3) {
+                     def f64 diff=float(wrist[12+k])-float(axes[0][k])-float(axes[1][k])*float(c[offset])-float(axes[2][k])*float(c[offset+1])-float(axes[3][k])*float(c[offset+2])
+                     error+=diff*diff
+                  }
+                  assert(error<=0.000004,"wrist exceeds 2 mm at "+to_str([tool,view,tilt,aim,lean,hand]))
+               }
+            }
+         }
+      }
+   }
+   gltf.gltf_free_data(model)
+}
+tri.destroy(tree)
+free(q)
+gltf.gltf_free_data(data)
+assert(check("servo",168,29312,6,7)==29312,"servo study")
+assert(rig.create("unknown").len==0,"reject unknown model")
+print("PLAYER-RIG-OK")
+NY
+}

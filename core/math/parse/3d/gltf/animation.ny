@@ -67,13 +67,44 @@ fn _gltf_pack_skin_sidecars(dict g, any data, int joints_acc_idx, int weights_ac
       return 0
    }
    def joints_sidecar = malloc(use_count * 16)
-   def weights_sidecar = malloc(use_count * 16)
+   def weights_sidecar = malloc(use_count * 16 + 64)
    if !joints_sidecar || !weights_sidecar {
       if joints_sidecar { free(joints_sidecar) }
       if weights_sidecar { free(weights_sidecar) }
       ld._gltf_release_accessor_data(joints_res)
       ld._gltf_release_accessor_data(weights_res)
       return 0
+   }
+   def int joints_width = shr._gltf_comp_size(joints_comp)
+   def bool joints_unsigned = joints_comp == GLTF_COMP_UBYTE || joints_comp == GLTF_COMP_USHORT || joints_comp == GLTF_COMP_UINT
+   def bool joints_tight = joints_unsigned && joints_width > 0 && joints_stride == joints_width * 4
+   def bool weights_f32_tight = weights_comp == GLTF_COMP_FLOAT && !weights_norm && weights_stride > 0
+   if joints_tight && weights_f32_tight {
+      if copy_uint_strided(joints_sidecar, 4, joints_ptr, joints_width, joints_width, use_count * 4) &&
+      copy_strided32(weights_sidecar, 16, weights_ptr, weights_stride, use_count, 4) {
+         def pad_ptr = ptr_add(weights_sidecar, use_count * 16)
+         def scratch_ptr = ptr_add(pad_ptr, 16)
+         memset(pad_ptr, 0, 64)
+         mut single_fast = false
+         if bounds_strided3_f32(weights_sidecar, 16, use_count, scratch_ptr) {
+            def f64 min_w0 = load64_f64(scratch_ptr, 0)
+            def f64 min_w1 = load64_f64(scratch_ptr, 8)
+            def f64 min_w2 = load64_f64(scratch_ptr, 16)
+            def f64 max_w0 = load64_f64(scratch_ptr, 24)
+            def f64 max_w1 = load64_f64(scratch_ptr, 32)
+            def f64 max_w2 = load64_f64(scratch_ptr, 40)
+            if min_w0 >= 0.999 && max_w0 >= 0.999 && max_w0 <= 1.0001 && max_w1 >= -0.0001 && min_w1 >= -0.0001 && max_w1 <= 0.0001 && max_w2 >= -0.0001 && min_w2 >= -0.0001 && max_w2 <= 0.0001 {
+               if bounds_strided3_f32(ptr_add(weights_sidecar, 12), 16, use_count, scratch_ptr) {
+                  def f64 min_w3 = load64_f64(scratch_ptr, 0)
+                  def f64 max_w3 = load64_f64(scratch_ptr, 24)
+                  single_fast = min_w3 >= -0.0001 && max_w3 >= -0.0001 && max_w3 <= 0.0001
+               }
+            }
+         }
+         ld._gltf_release_accessor_data(joints_res)
+         ld._gltf_release_accessor_data(weights_res)
+         return {"joints_ptr": joints_sidecar, "weights_ptr": weights_sidecar, "count": use_count, "single_influence": single_fast}
+      }
    }
    memset(joints_sidecar, 0, use_count * 16)
    memset(weights_sidecar, 0, use_count * 16)
@@ -622,13 +653,23 @@ fn _gltf_skin_joint_slab_fill_fast(any gltf_data, int skin_idx, dict node_world_
 @jit
 fn _gltf_skin_mats_cache_record(any gltf_data, int skin_idx, dict node_world_mats, any mesh_bind_world, any skin_mats_cache) any {
    def bind_ptr = to_int(mesh_bind_world)
+   def mats_key = to_int(node_world_mats)
+   def int mats_rev = int(node_world_mats.get("__revision", -1))
    if is_dict(skin_mats_cache) {
       def cached = skin_mats_cache.get(skin_idx, 0)
       if is_list(cached) && cached.len >= 4 && is_int(cached.get(0, -1)) && int(cached.get(0, -1)) == 0 && to_int(cached.get(3, 0)) == bind_ptr {
          def slab0 = cached.get(1, 0)
          def count0 = int(cached.get(2, 0))
          if slab0 && count0 > 0 {
+            ;; Several parts often share one skin and the rebuilt pose in a
+            ;; frame. The revision stamp lets them reuse the already-filled
+            ;; slab instead of recomputing every joint matrix per part.
+            if mats_rev >= 0 && cached.len >= 6 && int(cached.get(4, 0)) == mats_key && int(cached.get(5, -1)) == mats_rev { return cached }
             if _gltf_skin_joint_slab_fill_fast(gltf_data, skin_idx, node_world_mats, mesh_bind_world, slab0, count0) {
+               if cached.len >= 6 {
+                  cached[4] = mats_key
+                  cached[5] = mats_rev
+               }
                return cached
             }
             free(slab0)
@@ -640,14 +681,16 @@ fn _gltf_skin_mats_cache_record(any gltf_data, int skin_idx, dict node_world_mat
    def fast_slab = _gltf_skin_joint_slab_fast(gltf_data, skin_idx, node_world_mats, mesh_bind_world)
    if is_list(fast_slab) {
       def dest = is_dict(skin_mats_cache) ? skin_mats_cache.get(skin_idx, 0) : 0
-      if is_list(dest) && dest.len >= 4 && is_int(dest.get(0, -1)) && int(dest.get(0, -1)) == 0 {
+      if is_list(dest) && dest.len >= 6 && is_int(dest.get(0, -1)) && int(dest.get(0, -1)) == 0 {
          dest[0] = 0
          dest[1] = fast_slab.get(0, 0)
          dest[2] = int(fast_slab.get(1, 0))
          dest[3] = bind_ptr
+         dest[4] = mats_key
+         dest[5] = mats_rev
          return dest
       }
-      def rec_fast = [0, fast_slab.get(0, 0), int(fast_slab.get(1, 0)), bind_ptr]
+      def rec_fast = [0, fast_slab.get(0, 0), int(fast_slab.get(1, 0)), bind_ptr, mats_key, mats_rev]
       if is_dict(skin_mats_cache) {
          skin_mats_cache[skin_idx] = rec_fast
          mut keys_fast = skin_mats_cache.get("__keys", 0)
@@ -4301,6 +4344,7 @@ fn _gltf_rebuild_animated_mats_incremental(dict gltf_data, list nodes, any base_
          gltf_data["__anim_mats_reuse"] = [order, node_world_mats, world_list]
       }
    }
+   node_world_mats["__revision"] = int(node_world_mats.get("__revision", 0)) + 1
    node_world_mats
 }
 

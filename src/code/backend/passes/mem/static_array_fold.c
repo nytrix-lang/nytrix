@@ -26,7 +26,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* tbuf data pointer minus RT_NATIVE_TBUF_HEADER (32) plus hdr[1]. */
+/*
+ * tbuf data pointer minus RT_NATIVE_TBUF_HEADER (32) plus hdr[1].
+ */
 #define SAF_HDR_COUNT_OFF (-24)
 
 static bool saf_disabled(void) {
@@ -36,6 +38,44 @@ static bool saf_disabled(void) {
     disabled = env && *env && strcmp(env, "0") != 0;
   }
   return disabled != 0;
+}
+
+static bool saf_noclone_disabled(void) {
+  static int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_STATIC_ARRAY_NOCLONE");
+    disabled = env && *env && strcmp(env, "0") != 0;
+  }
+  return disabled != 0;
+}
+
+static bool saf_is_readonly_tbuf_call(const nyr_inst_t *in) {
+  if (!in || in->op != NYIR_CALL || !in->symbol)
+    return false;
+  const char *s = in->symbol;
+  return strcmp(s, "rt_tbuf_index_read_raw") == 0 ||
+         strcmp(s, "rt_tbuf_index_any_raw") == 0 ||
+         strcmp(s, "rt_tbuf_index_any_f64") == 0 ||
+         strcmp(s, "rt_tbuf_index_f64") == 0 ||
+         strcmp(s, "rt_tbuf_get") == 0 ||
+         strcmp(s, "rt_tbuf_get_raw") == 0 ||
+         strncmp(s, "rt_tbuf_get_", 12) == 0 ||
+         strcmp(s, "rt_value_get_f64") == 0 ||
+         strncmp(s, "rt_value_get_", 13) == 0 ||
+         strcmp(s, "rt_tbuf_len_raw") == 0 ||
+         strcmp(s, "rt_tbuf_count") == 0 ||
+         strcmp(s, "rt_magic_tbuf_elem_size") == 0 ||
+         strcmp(s, "rt_is_list") == 0 ||
+         strcmp(s, "rt_len") == 0 ||
+         strcmp(s, "rt_len_strict") == 0 ||
+         strcmp(s, "rt_list_len") == 0 ||
+         strcmp(s, "rt_tbuf_tag") == 0 ||
+         strcmp(s, "rt_tbuf_contains") == 0 ||
+         strcmp(s, "rt_tbuf_contains_raw") == 0 ||
+         strcmp(s, "rt_value_tag") == 0 ||
+         strcmp(s, "rt_native_has_tag") == 0 ||
+         strcmp(s, "rt_any_to_i64") == 0 ||
+         strcmp(s, "rt_any_to_f64") == 0;
 }
 
 static bool saf_plain_i64_load(const nyr_inst_t *in) {
@@ -48,8 +88,10 @@ static bool saf_is_sym_call(const nyr_inst_t *in, const char *name) {
   return in->op == NYIR_CALL && in->symbol && strcmp(in->symbol, name) == 0;
 }
 
-/* The `.Lnyarr` table behind a clone call, or NULL when it is not a clone of
- * a registered static scalar table. */
+/*
+ * The `.Lnyarr` table behind a clone call, or NULL when it is not a clone of
+ * a registered static scalar table.
+ */
 static const nyr_array_elem_t *saf_table_of_clone(const nyr_func_t *f,
                                                   const int *defs,
                                                   const nyr_inst_t *clone,
@@ -74,9 +116,10 @@ static const nyr_array_elem_t *saf_table_of_clone(const nyr_func_t *f,
   return elems;
 }
 
-
-/* A PHI whose every incoming value is one value (or the PHI itself) is that
- * value; returns it, or -1. */
+/*
+ * A PHI whose every incoming value is one value (or the PHI itself) is that
+ * value; returns it, or -1.
+ */
 static int saf_phi_unique(const nyr_func_t *f, const int *defs,
                           const nyr_inst_t *phi) {
   int uniq = -1;
@@ -101,7 +144,9 @@ static bool *saf_equal_values(const nyr_func_t *f, const int *defs, int root) {
   if (!eq)
     return NULL;
   eq[root] = true;
-  /* Candidates: any copy/phi that mentions an equal value. */
+  /*
+   * Candidates: any copy/phi that mentions an equal value.
+   */
   bool changed = true;
   while (changed) {
     changed = false;
@@ -123,7 +168,9 @@ static bool *saf_equal_values(const nyr_func_t *f, const int *defs, int root) {
       }
     }
   }
-  /* Retract candidates that merge anything else. */
+  /*
+   * Retract candidates that merge anything else.
+   */
   changed = true;
   while (changed) {
     changed = false;
@@ -231,9 +278,11 @@ static bool saf_fold_root(nyr_func_t *f, const int *defs, size_t clone_idx,
   for (int v = 0; v < f->next_value; ++v)
     if (eq[v])
       set[v] = true;
-  /* Grow the set of values derived from the copy; every other use disqualifies
+  /*
+   * Grow the set of values derived from the copy; every other use disqualifies
    * it (stores, calls, returns, phis and compares all let the table escape or
-   * be written). */
+   * be written).
+   */
   bool grew = true;
   bool ok = true;
   while (grew && ok) {
@@ -260,7 +309,9 @@ static bool saf_fold_root(nyr_func_t *f, const int *defs, size_t clone_idx,
           grew = true;
         }
       } else if (in->op == NYIR_ADD_I64) {
-        /* Either operand may be the table; the other must not be. */
+        /*
+         * Either operand may be the table; the other must not be.
+         */
         bool a_in = in->a >= 0 && in->a < f->next_value && set[in->a];
         bool b_in = in->b >= 0 && in->b < f->next_value && set[in->b];
         if (a_in && b_in) {
@@ -297,9 +348,11 @@ static bool saf_fold_root(nyr_func_t *f, const int *defs, size_t clone_idx,
       changed = true;
     } else if (saf_flatten(f, defs, set, eq, root, in->a, &off, 0) &&
                off == SAF_HDR_COUNT_OFF) {
-      /* tbuf header element count: the clone is never resized (any call that
+      /*
+       * tbuf header element count: the clone is never resized (any call that
        * could append would have made the root escape), so the checked-index
-       * guard `idx < count` sees the literal's length. */
+       * guard `idx < count` sees the literal's length.
+       */
       nir_make_const(in, (int64_t)count);
       changed = true;
     } else {
@@ -307,8 +360,10 @@ static bool saf_fold_root(nyr_func_t *f, const int *defs, size_t clone_idx,
     }
   }
   if (changed && !remaining_load) {
-    /* Nothing reads the copy any more: retire the address arithmetic, the
-     * clone and its registered handle (all are side-effect free). */
+    /*
+     * Nothing reads the copy any more: retire the address arithmetic, the
+     * clone and its registered handle (all are side-effect free).
+     */
     for (size_t i = 0; i < f->len; ++i) {
       nyr_inst_t *in = &f->data[i];
       if (in->dst >= 0 && in->dst < f->next_value && set[in->dst] &&
@@ -321,7 +376,9 @@ static bool saf_fold_root(nyr_func_t *f, const int *defs, size_t clone_idx,
                           : NULL;
     nir_make_const(&f->data[clone_idx], 0);
     if (reg && saf_is_sym_call(reg, "rt_tbuf_register_static_handle")) {
-      /* The handle may feed another clone; only retire it when unique. */
+      /*
+       * The handle may feed another clone; only retire it when unique.
+       */
       size_t users = 0;
       for (size_t i = 0; i < f->len; ++i) {
         const nyr_inst_t *u = &f->data[i];
@@ -347,8 +404,129 @@ static bool saf_fold_root(nyr_func_t *f, const int *defs, size_t clone_idx,
   return changed;
 }
 
+static bool saf_elide_readonly_clone(nyr_func_t *f, const int *defs,
+                                     size_t clone_idx) {
+  const nyr_inst_t *clone = &f->data[clone_idx];
+  if (!saf_is_sym_call(clone, "rt_tbuf_clone_raw") || clone->dst < 0 ||
+      clone->dst >= f->next_value)
+    return false;
+  int h = nyr_strip_copy_chain(f, defs, clone->a, 16);
+  const nyr_inst_t *reg = nyr_value_def(f, defs, h);
+  if (!reg || !saf_is_sym_call(reg, "rt_tbuf_register_static_handle"))
+    return false;
+  int s = nyr_strip_copy_chain(f, defs, reg->a, 16);
+  const nyr_inst_t *sym = nyr_value_def(f, defs, s);
+  if (!sym || sym->op != NYIR_ADDR_SYMBOL || !sym->symbol ||
+      strncmp(sym->symbol, ".Lnyarr.", 8) != 0)
+    return false;
+  const nyr_array_elem_t *elems = NULL;
+  size_t n = 0, stride = 0;
+  if (!nyr_arraytab_get(sym->symbol, &elems, &n, &stride) ||
+      (stride != 8 && stride != 24))
+    return false;
+  const int root = clone->dst;
+  bool *set = calloc((size_t)f->next_value, sizeof(*set));
+  if (!set)
+    return false;
+  bool *eq = saf_equal_values(f, defs, root);
+  if (!eq) {
+    free(set);
+    return false;
+  }
+  for (int v = 0; v < f->next_value; ++v)
+    if (eq[v])
+      set[v] = true;
+  size_t *free_sites = NULL;
+  size_t free_count = 0, free_cap = 0;
+  bool grew = true;
+  bool ok = true;
+  while (grew && ok) {
+    grew = false;
+    free_count = 0;
+    for (size_t i = 0; i < f->len && ok; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      if (in->op == NYIR_NOP || i == clone_idx ||
+          (in->dst >= 0 && in->dst < f->next_value && eq[in->dst]))
+        continue;
+      bool in_a = false, elsewhere = false;
+      if (!saf_uses(in, f->next_value, set, &in_a, &elsewhere))
+        continue;
+      if (in->op == NYIR_COPY && in->a >= 0 && set[in->a] && !elsewhere) {
+        if (in->dst >= 0 && in->dst < f->next_value && !set[in->dst]) {
+          set[in->dst] = true;
+          grew = true;
+        }
+      } else if (in->op == NYIR_PHI) {
+        int u = saf_phi_unique(f, defs, in);
+        if (u < 0 || u >= f->next_value || !set[u]) {
+          ok = false;
+        } else if (in->dst >= 0 && in->dst < f->next_value && !set[in->dst]) {
+          set[in->dst] = true;
+          grew = true;
+        }
+      } else if (in->op == NYIR_ADD_I64) {
+        bool a_in = in->a >= 0 && in->a < f->next_value && set[in->a];
+        bool b_in = in->b >= 0 && in->b < f->next_value && set[in->b];
+        if (a_in && b_in) {
+          ok = false;
+        } else if (in->dst >= 0 && in->dst < f->next_value && !set[in->dst]) {
+          set[in->dst] = true;
+          grew = true;
+        }
+      } else if (in->op == NYIR_LOAD_I64) {
+        if (elsewhere || !in_a)
+          ok = false;
+      } else if (in->op == NYIR_BOUNDS_CHECK || in->op == NYIR_CMP_I64 ||
+                 in->op == NYIR_BR_IF) {
+        /* Read-only bounds/null/tag checks never mutate or escape the table. */
+        continue;
+      } else if ((saf_is_sym_call(in, "rt_free_local") ||
+                  saf_is_sym_call(in, "rt_free_local_if_ne")) &&
+                 in_a && !elsewhere && in->a >= 0 && in->a < f->next_value &&
+                 eq[in->a]) {
+        /* Remember local-free sites so they become 0 when the clone is elided. */
+        if (free_count == free_cap) {
+          size_t ncap = free_cap ? free_cap * 2 : 4;
+          size_t *grown = realloc(free_sites, ncap * sizeof(*grown));
+          if (!grown) {
+            ok = false;
+          } else {
+            free_sites = grown;
+            free_cap = ncap;
+          }
+        }
+        if (ok)
+          free_sites[free_count++] = i;
+      } else if (saf_is_readonly_tbuf_call(in)) {
+        if (elsewhere || !in_a || !eq[in->a])
+          ok = false;
+      } else {
+        ok = false;
+      }
+    }
+  }
+  free(eq);
+  free(set);
+  if (!ok) {
+    free(free_sites);
+    return false;
+  }
+  for (size_t k = 0; k < free_count; ++k)
+    nir_make_const(&f->data[free_sites[k]], 0);
+  free(free_sites);
+  nyr_inst_t *mut_clone = &f->data[clone_idx];
+  int handle_val = mut_clone->a;
+  nir_make_const(mut_clone, 0);
+  mut_clone->op = NYIR_COPY;
+  mut_clone->a = handle_val;
+  mut_clone->imm = 0;
+  mut_clone->range = (nyr_range_t){0};
+  return true;
+}
+
 bool nyr_static_array_fold(nyr_func_t *f) {
-  if (!f || !f->data || f->len == 0 || saf_disabled() || nyr_arraytab_len == 0)
+  if (!f || !f->data || f->len == 0 ||
+      (saf_disabled() && saf_noclone_disabled()) || nyr_arraytab_len == 0)
     return true;
   bool any = false;
   for (size_t i = 0; i < f->len && !any; ++i)
@@ -358,13 +536,20 @@ bool nyr_static_array_fold(nyr_func_t *f) {
   int *defs = nyr_build_defs(f);
   if (!defs)
     return true;
+  const bool do_fold = !saf_disabled();
+  const bool do_noclone = !saf_noclone_disabled();
   for (size_t i = 0; i < f->len; ++i) {
-    size_t count = 0;
-    const nyr_array_elem_t *elems =
-        saf_table_of_clone(f, defs, &f->data[i], &count);
-    if (!elems)
-      continue;
-    (void)saf_fold_root(f, defs, i, elems, count);
+    if (do_fold) {
+      size_t count = 0;
+      const nyr_array_elem_t *elems =
+          saf_table_of_clone(f, defs, &f->data[i], &count);
+      if (elems && saf_fold_root(f, defs, i, elems, count) &&
+          f->data[i].op != NYIR_CALL) {
+        continue;
+      }
+    }
+    if (do_noclone)
+      (void)saf_elide_readonly_clone(f, defs, i);
   }
   free(defs);
   return true;

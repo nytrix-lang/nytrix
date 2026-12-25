@@ -15,6 +15,7 @@ use core.os.net.tls13 (tls13_client_handshake)
 use core.os.net.err (NET_OK, NET_EINVAL, NET_EPROTO, NET_EIO, NET_EOVERFLOW)
 
 def POP3_MAX_RESPONSE=16777216
+
 ;; RFC 1939 caps single-line responses at 512 octets including CRLF. This
 ;; parser receives the line without CRLF from netline_read.
 def POP3_MAX_STATUS_LINE=510
@@ -52,7 +53,7 @@ fn pop3_command(dict session,str command) dict {
    def verb_end=find(upper_command," ")
    if verb_end>=0 { verb=slice(upper_command,0,verb_end) }
    if !session.get("secure",false) && !session.get("allow_plaintext",false) &&
-      verb!="STLS" && verb!="CAPA" && verb!="QUIT" {
+   verb!="STLS" && verb!="CAPA" && verb!="QUIT" {
       return {"ok":false,"error":NET_EPROTO,"session":session}
    }
    def sent=netline_write(session,command)

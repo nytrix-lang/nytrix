@@ -10,7 +10,7 @@ export NY_AUDIO_BACKEND=pulse
 mkdir -p "$out"
 cc -O2 -Wall -Wextra "$base/synth_input.c" -o "$out/input" -lX11 -lXtst
 cp "$3" "$out/instrument.nysynth"
-"$ny" --run=jit --no-progress -O2 etc/labs/daw.ny -- --legacy-synth --preset="$out/instrument.nysynth" >"$out/app.log" 2>&1 & app=$!
+"$ny" --run=jit --no-progress -O2 core/os/render/viewer/daw/app.ny -- --legacy-synth --preset="$out/instrument.nysynth" >"$out/app.log" 2>&1 & app=$!
 trap 'kill "$app" 2>/dev/null || true' EXIT
 for i in $(seq 1 300); do
   if grep -q 'audio backend=pulse ok=true' "$out/app.log"; then break; fi

@@ -1,0 +1,59 @@
+shape native_static_integer_table_reads {
+  family "probe/runtime"
+  generator "regression"
+  features ["native", "tables", "integers", "unicode"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "NATIVE-STATIC-INTEGER-TABLE-OK"
+  source ny <<'NY'
+use core
+use core.unicode as uni
+
+;; These module constants expand to cloned elem-8 tables. Odd payloads must
+;; reach a typed return and a byte consumer without being decoded as tags.
+assert(uni.simple_upper(115)==83,"odd raw table value survives typed return")
+assert(uni.simple_upper(116)==84,"even raw table value stays unchanged")
+assert(uni.simple_upper(97)==65 && uni.simple_upper(101)==69,"other odd table values")
+def str uppercase=uni.to_upper("straße")
+assert(uppercase=="STRASSE","raw ASCII and expansion tables reach byte builder intact")
+def list points=uni.code_points(uppercase)
+assert(points[0]==83 && points[1]==84 && points[2]==82 && points[3]==65,"leading codepoints")
+assert(points[4]==83 && points[5]==83 && points[6]==69,"expanded codepoints")
+print("NATIVE-STATIC-INTEGER-TABLE-OK")
+NY
+}
+
+shape native_user_table_read_boundaries {
+  family "probe/runtime"
+  generator "regression"
+  features ["native", "tables", "integers", "modules", "dynamic"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "NATIVE-USER-TABLE-BOUNDARIES-OK"
+  source ny <<'NY'
+use core
+module table_source(typed,tagged,dynamic) {
+   def list<int> words=[83,84,65,-69]
+   def list entries=[83,"separator",84,65,-69]
+   fn typed(int index) int { words[index] }
+   fn tagged(int index) int { entries[index] }
+   fn dynamic(int index) any { entries[index] }
+}
+module table_consumer(typed,tagged,dynamic) {
+   use table_source as src
+   fn typed(int index) int { src.typed(index) }
+   fn tagged(int index) int { src.tagged(index) }
+   fn dynamic(int index) int { src.dynamic(index) }
+}
+
+assert(table_consumer.typed(0)==83 && table_consumer.typed(1)==84,"typed table odd and even")
+assert(table_consumer.typed(2)==65 && table_consumer.typed(3)==-69,"typed table signs")
+assert(table_consumer.tagged(0)==83 && table_consumer.tagged(2)==84,"descriptor table odd and even")
+assert(table_consumer.tagged(3)==65 && table_consumer.tagged(4)==-69,"descriptor table signs")
+assert(table_consumer.dynamic(0)==83 && table_consumer.dynamic(2)==84,"explicit any boundary decodes once")
+assert(table_consumer.dynamic(3)==65 && table_consumer.dynamic(4)==-69,"explicit any signs")
+print("NATIVE-USER-TABLE-BOUNDARIES-OK")
+NY
+}

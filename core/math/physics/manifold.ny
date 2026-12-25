@@ -1,12 +1,13 @@
 ;; A contact patch stores up to four world-space support points in a row.
 ;; The solver shares the normal and friction budget across the patch.
 ;; Clip convex support faces in tangent coordinates before computing torque.
-module core.math.physics.manifold(prepare_patch,box_patch,contact_point,point_count,contact_basis,reduce_patch)
+module core.math.physics.manifold(prepare_patch,box_patch,contact_point,point_count,contact_basis,reduce_patch,mesh_samples)
 use core
 use core.math (sqrt)
 use core.math.physics.convex as gjk
 use core.math.physics.storage as arena
 use core.math.physics.bvh as tri
+use core.math.physics.narrowphase as narrow
 use core.math.physics.bvh (read_f,write_f,low,high)
 
 fn point_count(ptr w,int j) int { int(read_f(w,j+15)) }
@@ -189,11 +190,68 @@ fn _polytope(ptr w,int j,int a,int b,ptr q) {
    contact_basis(q,x,y,z)
    write_f(q,64,-r) write_f(q,65,-r) write_f(q,66,r) write_f(q,67,-r)
    write_f(q,68,r) write_f(q,69,r) write_f(q,70,-r) write_f(q,71,r)
-   mut n=_clip_shape(w,a,q,4,ox,oy,oz)
    gjk.support(w,b,q,8,x,y,z)
    def gap=(ox-read_f(w,b))*x+(oy-read_f(w,b+1))*y+(oz-read_f(w,b+2))*z-_dot_plane(q,8,x,y,z)
-   n=_clip_shape(w,b,q,n,ox-gap*x,oy-gap*y,oz-gap*z)
+   ;; Slice each body where the other's extreme lies (at least 2 mm in),
+   ;; not at its own deepest point: a sunk, slightly tilted box crosses
+   ;; that in a sliver, and the one-sided patch rocked it forever while
+   ;; the push-out went into spin. Offsets run along -n, toward B.
+   def ca,cb=low(gap,-0.002),high(0.0,gap+0.002)
+   mut n=_clip_shape(w,a,q,4,ox-ca*x,oy-ca*y,oz-ca*z)
+   n=_clip_shape(w,b,q,n,ox-cb*x,oy-cb*y,oz-cb*z)
    reduce_patch(w,j,q,n,ox,oy,oz)
+}
+
+fn mesh_samples(ptr w,int a,ptr tree,int face,f64 nx,f64 ny,f64 nz) int {
+   "Clip the winning static triangle to a voxel box's actual support face."
+   def q=arena.scratch(w)
+   gjk.support(w,a,q,8,-nx,-ny,-nz)
+   def d=read_f(q,8)*nx+read_f(q,9)*ny+read_f(q,10)*nz
+   def ox=read_f(w,a)+nx*d,oy=read_f(w,a+1)+ny*d,oz=read_f(w,a+2)+nz*d
+   contact_basis(q,nx,ny,nz)
+   mut i=0
+   while i<3 {
+      def k=face+3*i
+      def x=read_f(tree,k)-ox,y=read_f(tree,k+1)-oy,z=read_f(tree,k+2)-oz
+      write_f(q,64+2*i,x*read_f(q,32)+y*read_f(q,33)+z*read_f(q,34))
+      write_f(q,65+2*i,x*read_f(q,35)+y*read_f(q,36)+z*read_f(q,37))
+      i+=1
+   }
+   def n=_clip_shape(w,a,q,3,ox,oy,oz)
+   ;; Keep the origin outside the clipping scratch and temporary mesh hull.
+   write_f(q,1500,ox) write_f(q,1501,oy) write_f(q,1502,oz)
+   n
+}
+
+fn _mesh_resultant(ptr w,int j,int owner,ptr q) {
+   ;; Distributed support may move under the load within the clipped patch.
+   ;; A triangle seam must not turn a centred box into an off-centre load.
+   def n=point_count(w,j)
+   def x=read_f(w,owner),y=read_f(w,owner+1),z=read_f(w,owner+2)
+   mut px=contact_point(w,j,0,0),py=contact_point(w,j,0,1),pz=contact_point(w,j,0,2)
+   if n==2 {
+      def dx=contact_point(w,j,1,0)-px,dy=contact_point(w,j,1,1)-py,dz=contact_point(w,j,1,2)-pz
+      def t=low(1.0,high(0.0,((x-px)*dx+(y-py)*dy+(z-pz)*dz)/high(1e-20,dx*dx+dy*dy+dz*dz)))
+      px+=t*dx py+=t*dy pz+=t*dz
+   } elif n>=3 {
+      mut best=1e30
+      mut a=0
+      while a<n-2 {
+         mut b=a+1
+         while b<n-1 {
+            mut c=b+1
+            while c<n {
+               def d=narrow.closest(q,x,y,z,contact_point(w,j,a,0),contact_point(w,j,a,1),contact_point(w,j,a,2),
+                  contact_point(w,j,b,0),contact_point(w,j,b,1),contact_point(w,j,b,2),contact_point(w,j,c,0),contact_point(w,j,c,1),contact_point(w,j,c,2))
+               if d<best { best=d px=x-read_f(q,28) py=y-read_f(q,29) pz=z-read_f(q,30) }
+               c+=1
+            }
+            b+=1
+         }
+         a+=1
+      }
+   }
+   write_f(q,0,px) write_f(q,1,py) write_f(q,2,pz)
 }
 
 fn _lever(ptr w,int a,int j,int dst,f64 x,f64 y,f64 z) f64 {
@@ -236,7 +294,7 @@ fn prepare_patch(ptr w,int j,int ca,int cb) {
    ;; Slots 32..43 are r cross n and I^-1 (r cross n) for A and B.
    ;; Slot 44 is the angular contribution to the inverse effective mass.
    write_f(w,j+44,0.0) write_f(w,j+45,0.0)
-   if cb==arena.body(0) { return }
+   if cb==arena.body(0) && point_count(w,j)==0 { return }
    def ta,tb=int(read_f(w,ca+10)),int(read_f(w,cb+10))
    if (ta==arena.FIELD || tb==arena.FIELD) && point_count(w,j)==0 { return }
    def a,b=int(read_f(w,j)),int(read_f(w,j+1))
@@ -253,7 +311,11 @@ fn prepare_patch(ptr w,int j,int ca,int cb) {
       if _balanced(w,top,j,x,z) { return }
    }
    mut x,y,z=0.0,0.0,0.0
-   if ta==arena.SPHERE || tb==arena.SPHERE {
+   if cb==arena.body(0) {
+      def q=arena.scratch(w)
+      _mesh_resultant(w,j,a,q)
+      x=read_f(q,0) y=read_f(q,1) z=read_f(q,2)
+   } elif ta==arena.SPHERE || tb==arena.SPHERE {
       def c=ta==arena.SPHERE ? ca : cb
       x=read_f(w,c) y=read_f(w,c+1) z=read_f(w,c+2)
    } else {

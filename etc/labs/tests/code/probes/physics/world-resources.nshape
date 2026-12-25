@@ -1,0 +1,68 @@
+shape world-resources {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "WORLD-RESOURCES-OK"
+  source ny <<'NY'
+use core
+use core.math.physics.world as world
+use core.math.physics.storage as arena
+use core.math.physics.bvh as tri
+fn resource(int value,dict metrics) dict {
+   def ptr data=malloc(8)
+   store64(data,value)
+   {"data":data,"fail":false,"metrics":metrics}
+}
+fn copy_resource(dict item) any {
+   if item.get("fail",false) { return 0 }
+   resource(load64_i(item["data"]),item["metrics"])
+}
+fn release_resource(dict item) {
+   def ptr data=item.get("data",0)
+   if data { item["metrics"]["released"]=int(item["metrics"]["released"])+1 free(data) item["data"]=0 }
+}
+fn activate_resource(dict item) { item["metrics"]["activated"]=load64_i(item["data"]) }
+
+def tree=tri.create(1)
+def original={"world":arena.create(4,tree),"tree":tree,"fields":{},"hulls":[]}
+def suspended={"arena":arena.create(2,tree)}
+original["auxiliary_worlds"]=[suspended]
+def metrics={"released":0,"activated":0}
+def first=resource(7,metrics),second=resource(11,metrics)
+assert(world.own(original,"first",first,copy_resource,release_resource,activate_resource),"owned cell resource")
+assert(!world.own(original,"first",second,copy_resource,release_resource),"duplicate registration rejected")
+assert(!world.own(original,"world",second,copy_resource,release_resource),"resource cannot replace the arena")
+assert(world.own(original,"second",second,copy_resource,release_resource),"second independent resource")
+def play=world.begin_play(original)
+assert(play["auxiliary_worlds"].len==0 && suspended["arena"],"play does not alias suspended auxiliary arenas")
+def fallen={"arena":arena.create(2,tree)}
+play["auxiliary_worlds"]=[fallen]
+assert(play.get("world",0) && play.get("world")!=original.get("world"),"independent play arena")
+assert(play["first"]["data"]!=first["data"] && play["second"]["data"]!=second["data"],"mutable buffers are copied")
+store64(play["first"]["data"],99)
+assert(load64_i(first["data"])==7,"play edits preserve edit state")
+assert(world.end_play(play)==original,"stop returns original owner")
+assert(!fallen["arena"] && play["auxiliary_worlds"].len==0 && suspended["arena"],"stop releases only play-created auxiliary arenas")
+assert(metrics["released"]==2 && metrics["activated"]==7,"stop frees copied resources and resumes original links")
+assert(first["data"] && second["data"],"original resources survive play teardown")
+second["fail"]=true
+assert(world.begin_play(original).len==0,"failed copy rejects play transaction")
+assert(metrics["released"]==3 && metrics["activated"]==7 && load64_i(first["data"])==7,"failed snapshot unwinds only completed copies")
+second["fail"]=false
+def next=world.begin_play(original)
+assert(next.get("world",0),"snapshot after failure remains usable")
+def final_fall={"arena":arena.create(2,tree)}
+next["auxiliary_worlds"]=[final_fall]
+world.release(next)
+assert(!final_fall["arena"] && !suspended["arena"],"scene unload releases active and suspended auxiliary arenas")
+assert(metrics["released"]==7 && !first["data"] && !second["data"],"scene unload releases active and suspended owners once")
+world.release(next)
+world.release(original)
+assert(metrics["released"]==7,"release is idempotent after ownership transfer")
+print("WORLD-RESOURCES-OK")
+NY
+}

@@ -4,7 +4,7 @@
 ;; - core.os.render.window.platform.win32
 ;; - core.os.render.window
 ;; - core.os.render.window.consts
-module core.os.render.window.platform.win32.joystick(init, terminate, poll_joysticks, joystick_present, get_joystick_name, get_joystick_guid, get_joystick_axes, get_joystick_buttons, get_joystick_hats, joystick_is_gamepad, get_gamepad_state, get_gamepad_name, set_joystick_callback, update_gamepad_mappings)
+module core.os.render.window.platform.win32.joystick(init, terminate, poll_joysticks, joystick_present, get_joystick_name, get_joystick_guid, get_joystick_axes, get_joystick_buttons, get_joystick_hats, joystick_is_gamepad, get_gamepad_state, get_gamepad_name, set_joystick_callback, update_gamepad_mappings, gamepad_rumble, gamepad_triggers)
 use core
 use core.mem
 use core.os.time
@@ -13,6 +13,7 @@ use core.os.ffi as calls
 use core.str as str
 use core.os.render.window.platform.api as backend_api
 use core.os.render.window.platform.gamepad as gamepad_map
+use core.os.render.window.platform.dualsense as dualsense
 
 def XINPUT_MAX_CONTROLLERS = 4
 def ERROR_SUCCESS = 0
@@ -392,24 +393,36 @@ fn _dinput_shutdown() any {
    #link "xinput9_1_0"
    #link "winmm"
    #link "dinput8"
+   #link "hid"
    #include <windows.h>
    #include <xinput.h>
    #include <mmsystem.h>
    extern "" {
       fn _ny_GetModuleHandleA(ptr _name) ptr as "GetModuleHandleA"
       fn XInputGetState(u32 _idx, ptr _state) u32
+      fn XInputSetState(u32 _idx, ptr _vibration) u32
       fn joyGetNumDevs() u32
       fn joyGetPosEx(u32 _id, ptr _info) u32
       fn joyGetDevCapsW(u32 _id, ptr _caps, u32 _size) u32
       fn DirectInput8Create(ptr _inst, u32 _version, ptr _iid, ptr _out, ptr _outer) i32
       fn GetRawInputDeviceList(ptr _devices, ptr _count, u32 _size) u32
       fn GetRawInputDeviceInfoA(ptr _device, u32 _cmd, ptr _data, ptr _size) u32
+      fn CreateFileA(ptr _name, u32 _access, u32 _share, ptr _security, u32 _disposition, u32 _flags, ptr _template) ptr
+      fn WriteFile(ptr _handle, ptr _data, u32 _bytes, ptr _done, ptr _overlapped) i32
+      fn CloseHandle(ptr _handle) i32
+      fn HidD_GetPreparsedData(ptr _handle, ptr _out) u8
+      fn HidD_FreePreparsedData(ptr _data) u8
+      fn HidP_GetCaps(ptr _data, ptr _caps) i32
    }
 } #else {
    "Runs the GetRawInputDeviceInfoA operation."
    fn _ny_GetModuleHandleA(ptr _name) ptr { 0 }
    fn XInputGetState(any _idx, any _state) int {
       "Runs the XInputGetState operation."
+      ERROR_DEVICE_NOT_CONNECTED
+   }
+   fn XInputSetState(any _idx, any _vibration) int {
+      "Runs the XInputSetState operation."
       ERROR_DEVICE_NOT_CONNECTED
    }
    fn joyGetNumDevs() u32 {
@@ -436,6 +449,12 @@ fn _dinput_shutdown() any {
       "Runs the GetRawInputDeviceInfoA operation."
       0xffffffff
    }
+   fn CreateFileA(ptr _name, u32 _access, u32 _share, ptr _security, u32 _disposition, u32 _flags, ptr _template) ptr { 0 }
+   fn WriteFile(ptr _handle, ptr _data, u32 _bytes, ptr _done, ptr _overlapped) i32 { 0 }
+   fn CloseHandle(ptr _handle) i32 { 0 }
+   fn HidD_GetPreparsedData(ptr _handle, ptr _out) u8 { 0 }
+   fn HidD_FreePreparsedData(ptr _data) u8 { 0 }
+   fn HidP_GetCaps(ptr _data, ptr _caps) i32 { 0 }
 }
 
 fn _signed16(any v) int {
@@ -1198,6 +1217,7 @@ fn init() bool {
 fn terminate() bool {
    "Runs the terminate operation."
    if !_initialized { return true }
+   if _ds_h { _ = CloseHandle(_ds_h) _ds_h = 0 }
    mut jid = 0
    while jid < _MAX_JOYSTICKS {
       if _get_js(jid) {
@@ -1219,6 +1239,7 @@ fn terminate() bool {
 }
 
 fn poll_joysticks() bool {
+   _rumble_expire()
    "Polls poll joysticks."
    if !_ensure_init() { return false }
    def now = ticks()
@@ -1537,3 +1558,179 @@ fn set_joystick_callback(any cb) any {
 }
 
 fn update_gamepad_mappings(str s) int { gamepad_map.update_mappings(s, "Windows") }
+
+;; DualSense HID output state (see _ds_send).
+mut _ds_h = 0
+mut int _ds_out_len = 0
+mut int _ds_seq = 0
+mut int _ds_retry_at = 0
+mut int _ds_rumble_until = 0
+
+;; XInput has no effect length: the stop time is kept here and checked on poll.
+mut _rumble_until = [0, 0, 0, 0]
+mut _rumble_live = 0
+
+fn _rumble_set(int jid, int strong, int weak) bool {
+   def vib = malloc(4)
+   if !vib { return false }
+   store16(vib, strong, 0)
+   store16(vib, weak, 2)
+   def ok = XInputSetState(jid, vib) == ERROR_SUCCESS
+   free(vib)
+   ok
+}
+
+fn _rumble_expire() any {
+   if _ds_rumble_until > 0 && ticks() >= _ds_rumble_until {
+      _ds_rumble_until = 0
+      _ = _ds_send([], [], [0.0, 0.0])
+   }
+   if _rumble_live == 0 { return nil }
+   def now = ticks()
+   mut live = 0
+   mut jid = 0
+   while jid < 4 {
+      def until = _rumble_until.get(jid, 0)
+      if until > 0 {
+         if now >= until {
+            _rumble_set(jid, 0, 0)
+            _rumble_until[jid] = 0
+         } else { live = live + 1 }
+      }
+      jid = jid + 1
+   }
+   _rumble_live = live
+   nil
+}
+
+fn _u16(f64 share) int {
+   if share <= 0.0 { return 0 }
+   if share >= 1.0 { return 65535 }
+   int(share * 65535.0)
+}
+
+fn gamepad_rumble(int jid, f64 strong, f64 weak, int ms) bool {
+   "Plays a rumble effect: strong (low frequency) and weak (high frequency) motors in 0..1 for ms milliseconds; zero stops it."
+   def js = _get_js(jid)
+   if js && _ds_is(js) {
+      def ok = _ds_send([], [], [strong, weak])
+      _ds_rumble_until = ok && ms > 0 && (strong > 0.0 || weak > 0.0) ? ticks() + ms * 1000000 : 0
+      return ok
+   }
+   if jid < 0 || jid >= 4 || !js || js.get("kind", "") != "xinput" { return false }
+   def ok = _rumble_set(jid, _u16(strong), _u16(weak))
+   if ok && ms > 0 && (strong > 0.0 || weak > 0.0) {
+      _rumble_until[jid] = ticks() + ms * 1000000
+      _rumble_live = _rumble_live + 1
+   } else { _rumble_until[jid] = 0 }
+   ok
+}
+
+fn gamepad_triggers(int jid, list right, list left) bool {
+   "Sends DualSense trigger effects (11 bytes each, [] leaves a trigger as it is) as a HID output report. False on other pads or when the HID path cannot be opened."
+   def js = _get_js(jid)
+   if !js || !_ds_is(js) { return false }
+   _ds_send(right, left, 0)
+}
+
+;; A DualSense shows up through DirectInput, which has neither rumble nor
+;; trigger effects, so both go out as HID output reports (the same bytes
+;; the Linux backend writes to hidraw). Raw Input names the HID path,
+;; CreateFileA opens it, and WriteFile sends a report padded to the
+;; collection's output report length: 48 bytes on USB, 78 over Bluetooth,
+;; where the report carries a sequence number and a CRC. One pad at a time.
+fn _ds_is(any js) bool {
+   def guid = to_str(js.get("guid", ""))
+   str.find(guid, "4c050000e60c") == 8 || str.find(guid, "4c050000f20d") == 8
+}
+
+fn _ds_path() str {
+   def count_ptr = zalloc(4)
+   if !count_ptr { return "" }
+   if GetRawInputDeviceList(0, count_ptr, _RAWINPUTDEVICELIST_SIZE) != 0 { free(count_ptr) return "" }
+   mut count = int(load32(count_ptr, 0))
+   if count <= 0 { free(count_ptr) return "" }
+   def list = zalloc(count * _RAWINPUTDEVICELIST_SIZE)
+   def info = zalloc(_RID_DEVICE_INFO_SIZE)
+   def name = zalloc(_RAWINPUT_NAME_MAX)
+   mut str found = ""
+   if list && info && name && int(GetRawInputDeviceList(list, count_ptr, _RAWINPUTDEVICELIST_SIZE)) != 0xffffffff {
+      count = int(load32(count_ptr, 0))
+      mut i = 0
+      while i < count && found.len == 0 {
+         def item = list + i * _RAWINPUTDEVICELIST_SIZE
+         if load32(item, 8) == _RIM_TYPEHID {
+            store32(info, _RID_DEVICE_INFO_SIZE, 0)
+            store32(count_ptr, _RID_DEVICE_INFO_SIZE, 0)
+            if int(GetRawInputDeviceInfoA(load64(item, 0), _RIDI_DEVICEINFO, info, count_ptr)) != 0xffffffff &&
+            dualsense.is_dualsense(load32(info, _RID_DEVICE_INFO_HID_VENDOR) & 0xffff, load32(info, _RID_DEVICE_INFO_HID_PRODUCT) & 0xffff) {
+               store32(count_ptr, _RAWINPUT_NAME_MAX, 0)
+               if int(GetRawInputDeviceInfoA(load64(item, 0), _RIDI_DEVICENAME, name, count_ptr)) != 0xffffffff {
+                  found = _ascii_cstr(name, _RAWINPUT_NAME_MAX)
+               }
+            }
+         }
+         i += 1
+      }
+   }
+   if list { free(list) }
+   if info { free(info) }
+   if name { free(name) }
+   free(count_ptr)
+   found
+}
+
+fn _ds_open() bool {
+   if _ds_h { return true }
+   ;; A failed open (no pad, or no access) is retried every two seconds.
+   def now = ticks()
+   if now < _ds_retry_at { return false }
+   _ds_retry_at = now + 2000000000
+   def path = _ds_path()
+   if path.len == 0 { return false }
+   ;; GENERIC_READ | GENERIC_WRITE, shared read and write, OPEN_EXISTING.
+   def h = CreateFileA(cstr(path), 0xC0000000, 3, 0, 3, 0, 0)
+   if !h || int(h) == -1 { return false }
+   mut int out_len = 0
+   def pp = zalloc(8)
+   def caps = zalloc(64)
+   if pp && caps && int(HidD_GetPreparsedData(h, pp)) != 0 {
+      def prep = load64(pp, 0)
+      ;; HIDP_STATUS_SUCCESS; OutputReportByteLength is the fourth USHORT.
+      if int(HidP_GetCaps(prep, caps)) == 0x110000 { out_len = load16(caps, 6) }
+      _ = HidD_FreePreparsedData(prep)
+   }
+   if pp { free(pp) }
+   if caps { free(caps) }
+   _ds_h = h
+   _ds_out_len = out_len > 0 ? out_len : 48
+   _ds_seq = 0
+   true
+}
+
+fn _ds_send(list right, list left, any rumble) bool {
+   if !_ds_open() { return false }
+   mut list report = []
+   if _ds_out_len >= 78 {
+      report = dualsense.bt_report(_ds_seq, right, left, rumble)
+      _ds_seq = (_ds_seq + 1) & 15
+   } else {
+      report = dualsense.usb_report(right, left, rumble)
+   }
+   def int n = _ds_out_len
+   def buf = zalloc(n)
+   def done = zalloc(4)
+   if !buf || !done {
+      if buf { free(buf) }
+      if done { free(done) }
+      return false
+   }
+   mut i = 0
+   while i < n && i < report.len { store8(buf, int(report[i]) & 0xff, i) i += 1 }
+   def ok = int(WriteFile(_ds_h, buf, n, done, 0)) != 0
+   free(buf)
+   free(done)
+   ;; Unplugged or asleep: drop the handle and look the pad up again later.
+   if !ok { _ = CloseHandle(_ds_h) _ds_h = 0 }
+   ok
+}

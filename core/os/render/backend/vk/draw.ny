@@ -4,7 +4,7 @@
 ;; - core.os.render.backend.vk
 ;; - core.os.render
 ;; - core.os.render.viewer.geometry.matrix
-module core.os.render.backend.vk.draw(draw_static_instanced,draw_prepared, set_blend_mode, draw_rect_fast, draw_rect_outline_fast, draw_rects_fast_ptr, draw_rects_sdf_ptr, draw_line_fast, draw_lines_2d_fast_ptr, draw_rect, draw_rect_tex, draw_rect_tex_uv, draw_rect_tex_uv_rot, _vk_draw_shader_rect, draw_line, draw_glyph, _draw_triangle_2d, draw_triangle_3d, draw_quad_3d, draw_rect_lines_2d, draw_chamfer_rect_2d, draw_rounded_rect_2d, draw_rounded_rect_sdf, draw_glass_panel, draw_rounded_rect_sdf_clipped, draw_rounded_rect_outline_sdf, draw_rounded_rect_outline_sdf_clipped, draw_rounded_rect_shadow_sdf, draw_fan_2d, draw_ellipse_lines_2d, draw_arc_2d, draw_sector_2d, draw_star_2d, draw_vertices, draw_vertices_raw, draw_lines_raw, draw_vertices_indexed_raw, draw_line_3d, draw_grid_3d, draw_axes_3d, draw_cube_3d, draw_line_strip_2d, draw_points_raw, draw_static_buffer, draw_static_buffer_raw, draw_static_buffer_indexed, draw_static_buffer_indexed_raw, draw_circle_sdf, draw_ring_sdf, _ensure_default_triangle_pipeline, _draw_raw_stream_current_material, mesh_build_axes_3d)
+module core.os.render.backend.vk.draw(draw_meadow,draw_meadow_records,draw_meadow_trees,draw_static_instanced,draw_prepared, set_blend_mode, draw_rect_fast, draw_rect_outline_fast, draw_rects_fast_ptr, draw_rects_sdf_ptr, draw_line_fast, draw_lines_2d_fast_ptr, draw_rect, draw_rect_tex, draw_rect_tex_uv, draw_rect_tex_uv_rot, _vk_draw_shader_rect, draw_line, draw_glyph, _draw_triangle_2d, draw_triangle_3d, draw_quad_3d, draw_rect_lines_2d, draw_chamfer_rect_2d, draw_rounded_rect_2d, draw_rounded_rect_sdf, draw_glass_panel, draw_rounded_rect_sdf_clipped, draw_rounded_rect_outline_sdf, draw_rounded_rect_outline_sdf_clipped, draw_rounded_rect_shadow_sdf, draw_fan_2d, draw_ellipse_lines_2d, draw_arc_2d, draw_sector_2d, draw_star_2d, draw_vertices, draw_vertices_raw, draw_lines_raw, draw_vertices_indexed_raw, draw_line_3d, draw_grid_3d, draw_axes_3d, draw_cube_3d, draw_line_strip_2d, draw_points_raw, draw_static_buffer, draw_static_buffer_raw, draw_static_buffer_indexed, draw_static_buffer_indexed_raw, draw_circle_sdf, draw_ring_sdf, _ensure_default_triangle_pipeline, _draw_raw_stream_current_material, mesh_build_axes_3d)
 use core
 use core.os.render.backend.vk.geometry.indirect as stream
 use core.mem
@@ -12,6 +12,7 @@ use core.math
 use core.math.simd as simmd
 use core.os.render.window.consts (WINDOW_TRANSPARENT)
 use core.os.render.backend.vk.state as vk_state
+use core.os.render.backend.vk.compute.blades as blades
 use core.os.render.backend.vk.vulkan (
    cmd_bind_descriptor_sets, cmd_push_constants, cmd_bind_vertex_buffers, cmd_bind_index_buffer,
    cmd_set_line_width, cmd_bind_pipeline, cmd_draw, cmd_draw_indexed,
@@ -19,7 +20,7 @@ use core.os.render.backend.vk.vulkan (
 
 use core.os.render.viewer.diagnostics.dump as ui_profile
 use core.os.render.backend.vk.utils
-use core.os.render.backend.vk.pipeline (blend_op_pipeline, _ensure_lcd_pipelines, _ensure_circle_pipeline,
+use core.os.render.backend.vk.pipeline (_ensure_meadow_pipeline, meadow_pass_pipeline, blend_op_pipeline, _ensure_lcd_pipelines, _ensure_circle_pipeline,
    _ensure_ring_pipeline,
    _ensure_rounded_rect_pipeline,
    _ensure_line_pipeline,
@@ -28,7 +29,7 @@ use core.os.render.backend.vk.pipeline (blend_op_pipeline, _ensure_lcd_pipelines
    _get_nocull_pipeline,
    _get_unlit_nocull_pipeline,
    push_constants)
-use core.os.render.backend.vk.renderer (gibs_draw_owner, _check_flush, _flush, _sync_pc, set_ui_material, set_unlit, set_target_pipeline, capture_scene_color_resume_pass, scene_color_capture_texture_id)
+use core.os.render.backend.vk.renderer (invalidate_pc, gibs_draw_owner, _check_flush, _flush, _sync_pc, set_ui_material, set_unlit, set_target_pipeline, capture_scene_color_resume_pass, scene_color_capture_texture_id)
 use core.os.render.backend.vk.texture (bind_texture, bind_default_texture, bindless_sync_texture_slot, texture_format)
 use core.os.render.viewer.texture (texture_format_is_srgb)
 
@@ -72,6 +73,7 @@ fn color_pack(any r, any g, any b, any a=1.0) int { _pack_color(r, g, b, a) }
 mut int _draw_env_gen = -1
 mut bool _draw_light_trace_bind_on = false
 mut bool _draw_gui_trace_on = false
+mut int _ui_sector_trace_hits = 0
 
 fn _refresh_draw_env_flags() bool {
    def int gen = ui_profile.env_generation()
@@ -420,6 +422,8 @@ fn _select_static_draw_pipeline(?handle cb, bool is_lines, f64 width, ?handle pi
          || target == _ring_pipeline
          || target == _rounded_rect_pipeline
          || target == _skybox_pipeline
+         || target == _meadow_pipeline
+         || target == _meadow_water_pipeline
          || target == _flip_pipeline
          || target == _flip_unlit_pipeline
          || target == _sdf_line_pipeline
@@ -1174,7 +1178,7 @@ fn draw_chamfer_rect_2d(f64 x, f64 y, f64 w, f64 h, f64 rad, f64 r, f64 g, f64 b
    "Batches a 45-degree chamfered rectangle as one convex fan."
    if w <= 0.0 || h <= 0.0 { return 0 }
    if rad <= 0.0 { draw_rect(x, y, w, h, r, g, b, a) return 0 }
-   if !_bind_default_stream_vertices(24) { return 0 }
+   if !_begin_default_stream_vertices(24) { return 0 }
    def c = _pack_color(r, g, b, a)
    def x0 = float(x)
    def y0 = float(y)
@@ -1221,7 +1225,7 @@ fn draw_rounded_rect_2d(f64 x, f64 y, f64 w, f64 h, f64 radius, int segments, f6
    segments = max(2, int(segments))
    def cs_count = max(2, int(segments / 4))
    def vert_count = 18 + cs_count * 12
-   _bind_default_texture_fast()
+   if !_begin_ui_default_triangle_stream() { return 0 }
    if !_check_flush(_VKR_VERT_STRIDE * vert_count) { return 0 }
    def c = _pack_color(r, g, b, a)
    def fx = float(x)
@@ -1313,7 +1317,7 @@ fn draw_fan_2d(f64 cx,
    if !vk_state.frame_open() { return 0 }
    segments = int(segments)
    if segments < 1 || rx <= 0.0 || ry <= 0.0 || span_rad == 0.0 { return 0 }
-   _bind_default_texture_fast()
+   if !_begin_ui_default_triangle_stream() { return 0 }
    def c = _pack_color(r, g, b, a)
    def max_batch = max(1, int(_vertex_capacity / (_VKR_VERT_STRIDE * 3)))
    def step = float(span_rad) / float(segments)
@@ -1436,10 +1440,14 @@ fn draw_sector_2d(f64 cx,
    f64 b,
    f64 a) any {
    "Batches a filled ring sector as raw vertices."
+   if _draw_gui_trace_enabled() && _ui_sector_trace_hits < 12 {
+      ui_profile.print_text("[vk:gui-sector] open=" + to_str(vk_state.frame_open()) + " steps=" + to_str(steps) + " r=" + to_str(inner_radius) + ".." + to_str(outer_radius) + " offset=" + to_str(_vertex_offset) + " unlit=" + to_str(_current_is_unlit) + " mask=" + to_str(_last_is_mask))
+      _ui_sector_trace_hits += 1
+   }
    if !vk_state.frame_open() { return 0 }
    steps = int(steps)
    if steps < 1 || outer_radius <= inner_radius || span_rad == 0.0 { return 0 }
-   _bind_default_texture_fast()
+   if !_begin_ui_default_triangle_stream() { return 0 }
    def c = _pack_color(r, g, b, a)
    def max_batch = max(1, int(_vertex_capacity / (_VKR_VERT_STRIDE * 6)))
    def step = float(span_rad) / float(steps)
@@ -1496,7 +1504,7 @@ fn draw_star_2d(f64 cx,
    if pts < 2 || outer_radius <= 0.0 { return 0 }
    if inner_radius <= 0.0 { inner_radius = outer_radius * 0.5 }
    def total = pts * 2
-   _bind_default_texture_fast()
+   if !_begin_ui_default_triangle_stream() { return 0 }
    def c = _pack_color(r, g, b, a)
    def max_batch = max(1, int(_vertex_capacity / (_VKR_VERT_STRIDE * 3)))
    def step = TAU / float(total)
@@ -1839,7 +1847,7 @@ fn draw_cube_3d(f64 x,
 fn draw_line_strip_2d(f64 x, f64 y, f64 w, f64 h, list history, f64 scale, f64 r, f64 g, f64 b, f64 a) any {
    "Batches a UI line strip from a history list."
    if !vk_state.frame_open() { return 0 }
-   _bind_default_texture_fast()
+   if !_begin_ui_default_triangle_stream() { return 0 }
    def count = history.len
    if count < 2 { return 0 }
    if !_check_flush((count-1) * (_VKR_VERT_STRIDE * 6)) { return 0 }
@@ -1948,6 +1956,54 @@ fn draw_prepared(dict sbuf, ptr commands, int count) bool {
       }
       i+=1
    }
+   true
+}
+
+fn draw_meadow(int vertices) bool {
+   "Draw grassland from vertex numbers alone. The model matrix holds its frame constants."
+   if !vk_state.frame_open() || vertices<3 || !_ensure_meadow_pipeline() { return false }
+   ;; field[1].y is the mode, packed as the sixth float of the model matrix.
+   def ?handle pipe=meadow_pass_pipeline(_current_model ? int(load32_f32(_current_model,20)) : 3)
+   def cb=_begin_static_draw(false,1.0,pipe,false)
+   if !cb { return false }
+   ;; Sun key and probe GI address for the meadow shader (bytes 224..255).
+   blades.push_meadow(cb,_pipeline_layout,vk_state._scene_light_ubo_slab+480)
+   invalidate_pc()
+   cmd_draw(cb,vertices,1,0,0)
+   vk_state.record_draw_call(false,true)
+   true
+}
+
+fn draw_meadow_trees() bool {
+   "Draw the far trees from their simplified templates (meadow.glsl mode 18): one indirect draw per template level. False when the templates are not ready."
+   if !vk_state.frame_open() || !blades.tree_templates() || !_ensure_meadow_pipeline() { return false }
+   def ?handle buf=blades.gi_buffer()
+   if !buf { return false }
+   def cb=_begin_static_draw(false,1.0,meadow_pass_pipeline(18),false)
+   if !cb { return false }
+   blades.push_meadow(cb,_pipeline_layout,vk_state._scene_light_ubo_slab+480)
+   invalidate_pc()
+   ;; meadow.glsl TPL_CMDS, 16 bytes per command.
+   def int base=(8000*4+884*2+112*112*2+1)*16
+   mut int i=0
+   while i<30 {
+      cmd_draw_indirect(cb,buf,base+i*16,1,16)
+      i+=1
+   }
+   vk_state.record_draw_call(false,true)
+   true
+}
+
+fn draw_meadow_records(int band,int address) bool {
+   "Draw one culled grass band (0 near, 1 mid) from its GPU-written records."
+   if !vk_state.frame_open() || address==0 || !_ensure_meadow_pipeline() { return false }
+   def cb=_begin_static_draw(false,1.0,_meadow_pipeline,false)
+   if !cb { return false }
+   blades.push_meadow(cb,_pipeline_layout,vk_state._scene_light_ubo_slab+480)
+   ;; Bytes 224..255 are shared material state for other draws.
+   invalidate_pc()
+   cmd_draw_indirect(cb,blades.buffer(),band*16,1,16)
+   vk_state.record_draw_call(false,true)
    true
 }
 

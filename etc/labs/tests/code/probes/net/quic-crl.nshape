@@ -1,0 +1,63 @@
+shape quic_tls_crl_enforcement {
+  family "code/probes/net"
+  generator "regression"
+  features ["quic", "tls13", "x509", "crl", "offline"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.net (quic_tls_client_state_new, quic_tls_accept_handshake_message,
+   tls13_client_handshake_with_crls)
+use core.os.net.bytes (net_put_u24, net_put_u16)
+use core.os.net.x509 (x509_parse_der, x509_pem_certificates)
+use core.os.net.x509_crl (x509_crl_parse_pem,x509_verify_chain_with_crls)
+
+def corpus=json_decode(unwrap(file_read("etc/assets/dict/crypto/x509-limbo/server-cases.json")))
+def cases=corpus.get("testcases",[])
+mut selected={}
+mut i=0
+while i<cases.len {
+   def tc=cases.get(i,{})
+   if to_str(tc.get("id",""))=="rfc5280::crl::certificate-not-on-crl" { selected=tc }
+   i+=1
+}
+assert(selected.len>0,"find positive CRL certificate fixture")
+def host=to_str(selected.get("expected_peer_name",{}).get("value",""))
+def leaf_ders=x509_pem_certificates(to_str(selected.get("peer_certificate","")))
+def root_ders=x509_pem_certificates(join(selected.get("trusted_certs",[]),"\n"))
+def crl_list=x509_crl_parse_pem(to_str(selected.get("crls",[]).get(0,"")))
+assert(leaf_ders.len==1&&root_ders.len==1&&crl_list.len==1,"parse the certificate, trust anchor, and CRL")
+def leaf=x509_parse_der(leaf_ders.get(0,[]))
+def root=x509_parse_der(root_ders.get(0,[]))
+assert(leaf.get("ok",false)&&root.get("ok",false),"parse chain records")
+
+;; Build a TLS 1.3 Certificate handshake message containing the trusted leaf.
+def der=leaf_ders.get(0,[])
+def cert_entry=net_put_u24([],der.len)+der+net_put_u16([],0)
+def cert_body=[0]+net_put_u24([],cert_entry.len)+cert_entry
+def cert_message=[11]+net_put_u24([],cert_body.len)+cert_body
+def state=quic_tls_client_state_new(host,[1],[2]).set("stage","wait_certificate").set("suite",4865)
+def accepted=quic_tls_accept_handshake_message(state,cert_message,[root],host,crl_list)
+assert(accepted.get("ok",false),"QUIC TLS accepts an unrevoked certificate with its CRL: error="+to_str(accepted.get("error",-1))+" stage="+to_str(accepted.get("stage",""))+" tls="+to_str(accepted.get("tls_stage",""))+" cert="+to_str(accepted.get("certificate_stage",""))+" inner="+to_str(accepted.get("certificate",{})))
+mut scoped_leaf=leaf
+scoped_leaf["crl_distribution_points_present"]=true
+scoped_leaf["crl_distribution_points"]=[{"reasons":[1,0],"crl_issuer":[],"distribution_point":{"kind":"full_name","names":[]}}]
+def scoped_check=x509_verify_chain_with_crls([scoped_leaf],[root],crl_list,host,0,"tls_server")
+assert(!scoped_check.get("ok",false)&&to_str(scoped_check.get("stage",""))=="crl-scope-unsupported",
+   "CRL verifier rejects unsupported reason-limited distribution-point coverage")
+
+;; Corrupt the authenticated CRL signature; the QUIC TLS path must reject it.
+mut bad_crl=crl_list.get(0,{})
+mut bad_signature=bad_crl.get("signature",[])
+bad_signature[0]=int(bad_signature.get(0,0))^1
+bad_crl["signature"]=bad_signature
+def rejected=quic_tls_accept_handshake_message(
+   quic_tls_client_state_new(host,[1],[2]).set("stage","wait_certificate").set("suite",4865),
+   cert_message,[root],host,[bad_crl])
+assert(!rejected.get("ok",false)&&to_str(rejected.get("certificate",{}).get("stage",""))=="crl-signature",
+   "QUIC TLS rejects a certificate when the supplied CRL signature is invalid")
+def invalid_fd=tls13_client_handshake_with_crls(-1,host,[root],crl_list,"h2",10)
+assert(!invalid_fd.get("ok",false)&&int(invalid_fd.get("error",0))==1,
+   "core.os.net exposes the additive TLS client CRL entry point")
+NY
+}

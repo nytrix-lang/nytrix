@@ -9,6 +9,7 @@ shape rev-qpack {
   source ny <<'NY'
 use core
 use core.math.bin (bytes_to_hex, bytes_to_str)
+use core.os.net.err (NET_EOVERFLOW)
 use core.os.net (qpack_static_entry, qpack_huffman_encode, qpack_huffman_decode,
    qpack_string_encode, qpack_string_decode, qpack_state_new, qpack_set_capacity,
    qpack_insert_literal, qpack_apply_encoder_stream, qpack_apply_decoder_stream,
@@ -23,7 +24,18 @@ def encoded = qpack_huffman_encode("www.example.com")
 assert(bytes_to_hex(encoded)=="f1e3c2e5f23a6ba0ab90f4ff","RFC 7541 Huffman example")
 def decoded = qpack_huffman_decode(encoded)
 assert(decoded.get("ok",false)&&decoded.get("value","")=="www.example.com","Huffman decode round trip")
+mut ascii_bytes=[]
+mut ascii_i=0
+while ascii_i<256 { ascii_bytes=ascii_bytes.append(ascii_i) ascii_i+=1 }
+def ascii_roundtrip=qpack_huffman_decode(qpack_huffman_encode(bytes_to_str(ascii_bytes)))
+assert(ascii_roundtrip.get("ok",false) && ascii_roundtrip.get("bytes",[])==ascii_bytes,
+   "Huffman lookup decodes every byte symbol")
 assert(!qpack_huffman_decode([255]).get("ok",false),"reject invalid Huffman EOS/padding")
+mut oversized_bytes=list(1048577)
+__list_set_len(oversized_bytes,1048577)
+def oversized_huffman=qpack_huffman_decode(oversized_bytes,65536)
+assert(!oversized_huffman.get("ok",false) && int(oversized_huffman.get("error",0))==NET_EOVERFLOW,
+   "Huffman parser rejects encoded input above its hard byte limit")
 def static25 = qpack_static_entry(25)
 assert(static25.get("name","")==":status"&&static25.get("value","")=="200","complete QPACK static table")
 def str h3block = h3_qpack_encode_headers("GET","https","www.example.com","/",[])

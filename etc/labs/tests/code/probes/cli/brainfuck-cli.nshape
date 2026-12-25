@@ -14,7 +14,7 @@ use core.str as str
 def str compiler = to_str(env("NYTRIX_NY_FULL_BIN"))
 def str cmake = to_str(env("NYTRIX_CMAKE_COMMAND"))
 def str root = to_str(env("NYTRIX_ROOT"))
-def project = root + "/etc/labs/demos/brainfuck.ny"
+def project = root + "/etc/labs/demo/brainfuck.ny"
 def working_dir = temp_dir() + "/ny-brainfuck-cli-" + to_str(pid())
 def setup = run_capture([cmake, "-E", "make_directory", working_dir],
                         [], nil, false)

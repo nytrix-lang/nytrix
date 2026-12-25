@@ -12,7 +12,8 @@ module core.os.render.window.native(
    create_surface, get_instance_proc_address, make_context_current, get_current_context,
    extension_supported, get_osmesa_context, get_osmesa_color_buffer, get_osmesa_depth_buffer,
    get_win32_window, get_win32_adapter, get_win32_monitor, get_wgl_context, get_cocoa_window,
-   get_cocoa_monitor, get_cocoa_view, get_nsgl_context, apply_hints, focus_window, set_clipboard,
+   get_cocoa_monitor, get_cocoa_view, get_nsgl_context, apply_hints, focus_window, request_window_attention,
+   set_clipboard,
    get_clipboard, joystick_present, get_joystick_name, get_joystick_guid, get_joystick_axes,
    get_joystick_buttons, get_joystick_hats, joystick_is_gamepad, get_gamepad_state, get_gamepad_name,
    set_joystick_callback, update_gamepad_mappings, JOYSTICK_1, JOYSTICK_2, JOYSTICK_3, JOYSTICK_4,
@@ -298,6 +299,13 @@ fn focus_window(any win) any {
    if win {
       _dbg("focus_window: win=0x" + to_hex(win))
       ui_backend.focus_window(win)
+   }
+}
+
+fn request_window_attention(any win) any {
+   "Requests user attention without requiring synthetic input."
+   if win {
+      ui_backend.request_window_attention(win)
    }
 }
 

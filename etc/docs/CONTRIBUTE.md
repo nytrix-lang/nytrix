@@ -11,7 +11,8 @@ compiler subsystems.
 | Need | Reference |
 | --- | --- |
 | Dependent types and GADTs | [Feature contract](spec/dependent.md) |
-| UI, engine, and editor work | [UI guide](learn/ui.md#verification) |
+| UI and editor toolkit work | [UI guide](learn/ui.md#verification) |
+| Engine, Museum, player and world work | [Rendering guide](learn/rendering.md) |
 | Compiler performance gaps and target | [Benchmark dashboard](spec/stats.md#benchmark-dashboard) and [how to read the results](spec/stats.md#reading-the-results) |
 | NYC C compiler | [Compiler and verification evidence](spec/nyc.md) |
 | Source ownership | [Compiler architecture](learn/architecture.md) |

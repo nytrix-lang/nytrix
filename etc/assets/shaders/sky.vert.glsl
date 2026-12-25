@@ -19,7 +19,15 @@ layout(push_constant) uniform PC {
 } pc ;
 layout(location=0) out vec3 vDir ;
 layout(location=1) flat out uint vTexIndex ;
+layout(location=2) flat out vec2 weather;
+layout(location=3) flat out float waterDepth;
+layout(location=4) flat out uint moonTexIndex;
 void main(){
+   weather = inUV;
+   // The procedural sky carries lunar material and optional island eye
+   // depth in its otherwise unused model payload. Image skies use identity.
+   waterDepth = pc.model[3].w<0. ? pc.model[0].x : -1.;
+   moonTexIndex = pc.model[3].w<0. && pc.model[0].y>=0. ? uint(pc.model[0].y) : 0xffffu;
    vDir = inPos ;
    vTexIndex = inTexIndex ;
    gl_Position = (pc.vp * vec4(inPos, 1.0)).xyww ;

@@ -1,0 +1,44 @@
+shape p384_fixed_width_arithmetic {
+  suite "native"
+  family "net"
+  generator "deterministic"
+  features [p384 fixed-width constant-time arithmetic]
+  timeout 60
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.math.public_key.ecc.p384 (p384_field_add,p384_field_sub,p384_field_mul,
+   p384_scalar_add,p384_scalar_sub,p384_scalar_mul,p384_field_inverse,p384_scalar_inverse,
+   p384_public_key_sec1,p384_ecdsa_sign_sha384)
+use core.math.bin (hex_to_bytes,bytes_to_hex)
+
+def zero="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000".unhex()
+def one="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001".unhex()
+def two="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002".unhex()
+def six="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006".unhex()
+def pminus1="FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFFFF0000000000000000FFFFFFFE".unhex()
+def pminus2="FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFFFF0000000000000000FFFFFFFD".unhex()
+def nminus1="FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC7634D81F4372DDF581A0DB248B0A77AECEC196ACCC52972".unhex()
+def nminus2="FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC7634D81F4372DDF581A0DB248B0A77AECEC196ACCC52971".unhex()
+assert(bytes_to_hex(p384_field_add(pminus1,one))==bytes_to_hex(zero),"P-384 field addition reduces p-1 + 1")
+assert(bytes_to_hex(p384_field_sub(zero,one))==bytes_to_hex(pminus1),"P-384 field subtraction reduces 0 - 1")
+assert(bytes_to_hex(p384_field_mul(two,six))==bytes_to_hex("00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c".unhex()),"P-384 fixed-work field multiplication")
+assert(bytes_to_hex(p384_field_mul(pminus1,pminus2))==bytes_to_hex(two),"P-384 field multiplication reduces a full-width near-modulus product")
+assert(bytes_to_hex(p384_scalar_add(nminus1,one))==bytes_to_hex(zero),"P-384 scalar addition reduces n-1 + 1")
+assert(bytes_to_hex(p384_scalar_sub(zero,one))==bytes_to_hex(nminus1),"P-384 scalar subtraction reduces 0 - 1")
+assert(bytes_to_hex(p384_scalar_mul(two,six))==bytes_to_hex("00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c".unhex()),"P-384 fixed-work scalar multiplication")
+assert(bytes_to_hex(p384_scalar_mul(nminus1,nminus2))==bytes_to_hex(two),"P-384 scalar multiplication reduces a full-width near-order product")
+assert(bytes_to_hex(p384_field_mul(two,p384_field_inverse(two)))==bytes_to_hex(one),"P-384 fixed-round field inverse")
+assert(bytes_to_hex(p384_scalar_mul(two,p384_scalar_inverse(two)))==bytes_to_hex(one),"P-384 fixed-round scalar inverse")
+assert(p384_field_inverse(zero).len==0 && p384_scalar_inverse(zero).len==0,"zero has no field or scalar inverse")
+assert(p384_field_add(pminus1,pminus1).len==48 && p384_scalar_mul(nminus1,nminus1).len==48,"full-width boundary operations return canonical byte widths")
+assert(p384_field_add(pminus1,one).len==48 && p384_field_add(pminus1,one)[47]==0,"field result is zero at modulus boundary")
+def d="6B9D3DAD2E1B8C1C05B19875B6659F4DE23C3B667BF297BA9AA47740787137D896D5724E4C70A825F872C9EA60D2EDF5".unhex()
+assert(bytes_to_hex(p384_public_key_sec1(d))=="04ec3a4e415b4e19a4568618029f427fa5da9a8bc4ae92e02e06aae5286b300c64def8f0ea9055866064a254515480bc138015d9b72d7d57244ea8ef9ac0c621896708a59367f9dfb9f54ca84b3f1c9db1288b231c3ae0d4fe7344fd2533264720","RFC 6979 A.2.6 P-384 public key vector")
+def sig=p384_ecdsa_sign_sha384(d,"sample")
+assert(sig.get("ok",false) && bytes_to_hex(sig.get("signature",[]))=="94edbb92a5ecb8aad4736e56c691916b3f88140666ce9fa73d64c4ea95ad133c81a648152e44acf96e36dd1e80fabe4699ef4aeb15f178cea1fe40db2603138f130e740a19624526203b6351d0a3a94fa329c145786e679e7b82c71a38628ac8","RFC 6979 A.2.6 P-384/SHA-384 deterministic signature")
+assert(p384_scalar_add(nminus1,one).len==48 && p384_scalar_add(nminus1,one)[47]==0,"scalar result is zero at order boundary")
+assert(p384_field_add("ff".unhex(),one).len==0 && p384_scalar_mul(one,"ff".unhex()).len==0,"malformed-width operands fail closed")
+print("P-384 fixed-width arithmetic passed")
+NY
+}

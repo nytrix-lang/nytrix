@@ -1,0 +1,63 @@
+shape bytes_new_raw_length {
+  family "runtime/memory"
+  generator "embedded"
+  features ["ny", "runtime", "memory", "bytes"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "BYTES-NEW-RAW-OK"
+  source ny <<'NY'
+use core
+use core.os (env, pid, run_capture, temp_dir, file_write)
+;; bytes_new_raw(n) allocates n bytes whatever expression gives n. A length
+;; built by arithmetic (`n + 1`, `size - header + 1`) reached the tagged
+;; runtime entry unboxed: an odd length was read as a tagged integer and the
+;; buffer came out half the size, so a full-length read failed its bounds
+;; check (the shader cache never hit) and a full-length write overran it.
+;; The unboxed call showed only inside a `module`, so the last part compiles
+;; one with the full compiler.
+fn body(ptr p) int {
+   def int w = int(load64(ptr_add(p, -24)))
+   (w & 1) == 1 ? w >> 1 : w
+}
+fn plus_one(int n) ptr { bytes_new_raw(n + 1) }
+fn header(int size) ptr {
+   def int n = size - 128
+   bytes_new_raw(n + 1)
+}
+fn dyn(any n) ptr { bytes_new_raw(n) }
+fn read_full(int n) int {
+   def int fd = __open_raw("/dev/zero", 0, 0)
+   def ptr data = bytes_new_raw(n + 1)
+   def int got = __read_fd_raw(fd, data, n)
+   _ = __close(fd)
+   got
+}
+for n in [1, 2, 99, 100, 4097, 13412, 13413] {
+   assert(body(plus_one(n)) >= n + 1, f"n+1 body for {n}")
+   assert(body(header(n + 128)) >= n + 1, f"size-header body for {n}")
+   assert(body(dyn(n)) >= n, f"dynamic body for {n}")
+   assert(body(bytes_new_raw(n)) >= n, f"plain body for {n}")
+   assert(read_full(n) == n, f"full read for {n}")
+}
+def ny = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(ny) && ny.len > 0, "full compiler is available")
+def dir = temp_dir() + "/ny-bytes-new-raw-" + to_str(pid())
+assert(run_capture("mkdir", ["-p", dir + "/bnrmod"], nil, false).get("ok", false), "fixture directory")
+assert(is_ok(file_write(dir + "/bnrmod/probe.ny",
+   "module bnrmod.probe(cap1, cap2)\nuse core\nfn cap1(int n) int {\n   def ptr data=bytes_new_raw(n+1)\n   int(load64(ptr_add(data,-24)))\n}\n" +
+   "fn cap2(int size) int {\n   def int n=size-128\n   def ptr data=bytes_new_raw(n+1)\n   if !data { return 0 }\n   int(load64(ptr_add(data,-24)))\n}\n")), "write module")
+assert(is_ok(file_write(dir + "/main.ny",
+   "use core\nuse bnrmod.probe as pr\nprint(\"cap \" + to_str(pr.cap1(13412)) + \" \" + to_str(pr.cap2(13540)))\n")), "write main")
+for flags in ["", "--native-only -O2"] {
+   def out = run_capture("sh", ["-c", "cd '" + dir + "' && NYTRIX_AOT_CACHE=0 NYTRIX_JIT_CACHE=0 '" + str(ny) + "' " + flags + " main.ny"], nil, false)
+   def text = to_str(out.get("stdout", ""))
+   def words = text.strip().split(" ")
+   assert(words.len >= 3 && words[0] == "cap", flags + ": " + text)
+   ;; The header word is the tagged body size: (13424 << 1) | 1 for 13413.
+   assert(atoi(words[1]) >= 2 * 13413 && atoi(words[2]) >= 2 * 13413, flags + " module bodies: " + text)
+}
+_ = run_capture("rm", ["-rf", dir], nil, false)
+print("BYTES-NEW-RAW-OK")
+NY
+}
